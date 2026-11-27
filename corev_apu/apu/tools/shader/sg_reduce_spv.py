@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# Copyright 2026 Etienne Cimon
+# SPDX-License-Identifier: MIT
+"""Hand-assembled subgroup-reduce modules for the shwave corpus.
+
+Each module is one workgroup of 8 lanes.  Lane i loads word i and
+stores the subgroup Reduce of those eight words.  Float16 operands
+are the low 16 bits of the loaded word; the committed result is the
+narrowed half, not a 32-bit encoding of the bits.
+"""
+import os
+import struct
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORPUS = os.path.join(HERE, 'corpus')
+
+# (name, family, op)
+# family: f32, f16, i8, i16.  i8/i16 are 32-bit subgroup adds of the
+# sign-extended register form shaderInt8 / shaderInt16 already use.
+MODULES = [
+    ('sg_f32_add', 'f32', 350),
+    ('sg_f32_mul', 'f32', 352),
+    ('sg_f32_min', 'f32', 355),
+    ('sg_f32_max', 'f32', 358),
+    ('sg_f16_add', 'f16', 350),
+    ('sg_f16_mul', 'f16', 352),
+    ('sg_f16_min', 'f16', 355),
+    ('sg_f16_max', 'f16', 358),
+    ('sg_i8_add', 'i8', 349),
+    ('sg_i16_add', 'i16', 349),
+]
+
+
+def build(family, opc):
+    """Return the SPIR-V word list."""
+    words = []
+
+    def op(opcode, *args):
+        words.append(((len(args) + 1) << 16) | opcode)
+        words.extend(int(a) & 0xFFFFFFFF for a in args)
+
+    # ids
+    void, fnty = 1, 2
+    u32, i32, f32, f16 = 3, 4, 5, 6
+    c0, cscope = 7, 8
+    in_elem = {'f32': f32, 'f16': u32, 'i8': i32, 'i16': i32}[family]
+    out_elem = {'f32': f32, 'f16': f16, 'i8': i32, 'i16': i32}[family]
+    arr_in, blk_in, pblk_in, var_in = 9, 10, 11, 12
+    arr_out, blk_out, pblk_out, var_out = 13, 14, 15, 16
+    pel_in, pel_out = 17, 18
+    pidx, vidx = 19, 20
+    main, label = 21, 22
+    # result ids inside the function
+    id_idx, id_pin, id_val, id_red, id_pout = 23, 24, 25, 26, 27
+    bound = 28
+
+    header = [0x07230203, 0x00010300, 0, bound, 0]
+    op(17, 1)
+    op(17, 61)
+    op(17, 63)
+    if family == 'f16':
+        op(17, 9)
+    if family == 'i8':
+        op(17, 39)
+    if family == 'i16':
+        op(17, 22)
+    op(14, 0, 1)
+    # "main\0"
+    op(15, 5, main, 0x6E69616D, 0, vidx, var_in, var_out)
+    op(16, main, 17, 8, 1, 1)
+    # decorations before the runtime arrays so the scanner sees stride
+    op(71, arr_in, 6, 4)                   # ArrayStride 4
+    op(71, arr_out, 6, 4)
+    op(72, blk_in, 0, 35, 0)               # Member Offset 0
+    op(72, blk_out, 0, 35, 0)
+    op(71, blk_in, 2)                      # Block
+    op(71, blk_out, 2)
+    op(71, var_in, 34, 0)                  # DescriptorSet 0
+    op(71, var_in, 33, 0)                  # Binding 0
+    op(71, var_out, 34, 0)
+    op(71, var_out, 33, 1)
+    op(71, vidx, 11, 29)                   # Builtin LocalInvocationIndex
+    op(19, void)
+    op(33, fnty, void)
+    op(21, u32, 32, 0)
+    op(21, i32, 32, 1)
+    op(22, f32, 32)
+    if family == 'f16':
+        op(22, f16, 16)
+    op(43, u32, c0, 0)                     # OpConstant
+    op(43, u32, cscope, 3)                 # ScopeSubgroup
+    op(29, arr_in, in_elem)
+    op(30, blk_in, arr_in)
+    op(32, pblk_in, 12, blk_in)            # StorageBuffer
+    op(59, pblk_in, var_in, 12)
+    op(29, arr_out, out_elem)
+    op(30, blk_out, arr_out)
+    op(32, pblk_out, 12, blk_out)
+    op(59, pblk_out, var_out, 12)
+    op(32, pel_in, 12, in_elem)
+    op(32, pel_out, 12, out_elem)
+    op(32, pidx, 1, u32)                   # Input uint
+    op(59, pidx, vidx, 1)
+    op(54, void, main, 0, fnty)
+    op(248, label)
+    op(61, u32, id_idx, vidx)              # load invocation index
+    op(65, pel_in, id_pin, var_in, c0, id_idx)
+    op(61, in_elem, id_val, id_pin)
+    # result type, result, scope, Reduce, value
+    op(opc, out_elem, id_red, cscope, 0, id_val)
+    op(65, pel_out, id_pout, var_out, c0, id_idx)
+    op(62, id_pout, id_red)
+    op(253)
+    op(56)
+    return header + words
+
+
+def write_all():
+    os.makedirs(CORPUS, exist_ok=True)
+    for name, family, opc in MODULES:
+        data = b''.join(struct.pack('<I', x) for x in build(family, opc))
+        path = os.path.join(CORPUS, name + '.spv')
+        open(path, 'wb').write(data)
+        print(path, len(data) // 4)
+
+
+if __name__ == '__main__':
+    write_all()

@@ -145,7 +145,7 @@ DEC_MBR_OK = {DEC['RelaxedPrecision'], DEC['RowMajor'], DEC['ColMajor'],
               DEC['NonReadable'], DEC['NoContraction'], DEC['SpecId'],
               DEC['Builtin']}
 
-CAP_OK = {1, 22, 25, 34, 39, 40, 46, 47, 49, 50, 51, 53,
+CAP_OK = {1, 9, 22, 25, 34, 39, 40, 46, 47, 49, 50, 51, 53,
           61, 62, 63, 64, 65, 66, 67,
           4427, 4429, 4433, 4434, 4441, 4442, 4448, 4449,
           5301, 5345, 5346, 5347, 5379, 5629, 6026,
@@ -392,11 +392,14 @@ class Scanner:
                      storage=0, elem=0, nmemb=0, length=0,
                      size=max(1, width // 8), stride=0)
         elif opc == OP['TypeFloat']:
-            if ops[0] != 32:
+            # 16-bit floats stay in the low half of a 32-bit register
+            # word.  size 2 is the signal the subgroup float reduce uses
+            # to widen before the arithmetic and narrow the commit.
+            if ops[0] not in (16, 32):
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['FLOAT'], sign=0, comps=1, cols=0,
                      storage=0, elem=0, nmemb=0, length=0,
-                     size=4, stride=0)
+                     size=ops[0] // 8, stride=0)
         elif opc == OP['TypeVector']:
             elem, n = ops
             if elem not in self.types:

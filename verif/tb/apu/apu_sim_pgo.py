@@ -260,6 +260,13 @@ def publish(report, identity, mdir, executable):
         local = binding.with_suffix('.pending-' + str(os.getpid()))
         local.write_text(json.dumps(data, indent=2) + '\n')
         local.replace(binding)
+    # A cache hit does not re-run prepare(), so the build log would
+    # otherwise omit the plugin that this binary was tuned with.
+    tuning = (report.get('request') or {}).get('tuning') or {}
+    plugin = tuning.get('plugin')
+    if plugin:
+        overlay = Path(report['binary']).resolve().parent / 'hyp8-packed-tiled' / 'rules.mk'
+        print('SIM TUNING overlay=' + str(overlay) + ' plugin=' + plugin)
     print(f'SIMULATOR PGO READY mode=profile-use binary={report["binary"]} receipt={target}')
 
 

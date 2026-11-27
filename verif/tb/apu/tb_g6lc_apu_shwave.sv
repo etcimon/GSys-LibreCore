@@ -1413,7 +1413,7 @@ module tb_g6lc_apu_shwave
   // carry the base offset (flags bit4 header extension)
   string fault_names [3] = '{"fn_deep", "zerodim", "dispbase"};
 
-  string names [100] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
+  string names [110] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
       "builtin_lid", "builtin_lindex", "compare", "composite",
       "intmix", "localsize32", "localsize64", "math450", "oob",
       "pushscale", "pushwide", "vec4arith",
@@ -1538,7 +1538,11 @@ module tb_g6lc_apu_shwave
       // whole-aggregate values: struct OpLoad/OpStore, OpCopyLogical
       // across ArrayStride / MatrixStride / row-major layouts
       "agg_struct", "cl_arr", "cl_mix",
-      "agg_arr", "agg_local", "agg_ins", "agg_con", "agg_sel"};
+      "agg_arr", "agg_local", "agg_ins", "agg_con", "agg_sel",
+      // subgroup Reduce: f32/f16 add,mul,min,max and sign-extended i8/i16
+      "sg_f32_add", "sg_f32_mul", "sg_f32_min", "sg_f32_max",
+      "sg_f16_add", "sg_f16_mul", "sg_f16_min", "sg_f16_max",
+      "sg_i8_add", "sg_i16_add"};
 
   int n_names, n_fault, n_gfx, n_seeds;
 
@@ -1613,7 +1617,12 @@ module tb_g6lc_apu_shwave
           // (sequential model vs SIMD wave).
           names[i] == "imgcopy_rgba32ui" || names[i] == "imgcopy_rgba16f" ||
           names[i] == "imgcopy_rg32f" || names[i] == "imgcopy_swz" ||
-          names[i] == "texfetch_rgba32ui" || names[i] == "texbuf_query")
+          names[i] == "texfetch_rgba32ui" || names[i] == "texbuf_query" ||
+          names[i] == "sg_f32_add" || names[i] == "sg_f32_mul" ||
+          names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
+          names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
+          names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add")
         continue;
       cases++;
       run_vec(names[i], {names[i], "_mut_0"});
@@ -1623,7 +1632,12 @@ module tb_g6lc_apu_shwave
       if (names[i] == "ssbo_sarr" || names[i] == "ssbo_cap" ||
           names[i] == "texbuf" || names[i] == "texbuf_img" ||
           names[i] == "texbuf_wr" || names[i] == "texbuf_atom" ||
-          names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" || names[i] == "texbuf_query") continue;
+          names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" || names[i] == "texbuf_query" ||
+          names[i] == "sg_f32_add" || names[i] == "sg_f32_mul" ||
+          names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
+          names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
+          names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add") continue;
       cases++;
       run_vec(names[i], {names[i], "_bad_0"});
     end
@@ -1664,7 +1678,12 @@ module tb_g6lc_apu_shwave
           names[i] == "agg_con" || names[i] == "agg_sel" ||
           names[i] == "texbuf" || names[i] == "texbuf_img" ||
           names[i] == "texbuf_wr" || names[i] == "texbuf_atom" ||
-          names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st")
+          names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" ||
+          names[i] == "sg_f32_add" || names[i] == "sg_f32_mul" ||
+          names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
+          names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
+          names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add")
         continue;
       for (int s = 1; s <= n_seeds; s++) begin
         if (only_skip(names[i])) continue;
