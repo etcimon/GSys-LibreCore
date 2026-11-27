@@ -77,6 +77,15 @@ OUT="$(cd "$OUT" && pwd)"
 
 has() { case ",$STAGES," in *",$1,"*) return 0;; esac; return 1; }
 
+# Empty APU_UNIT_SUITES runs every unit suite. A comma list such as
+# shwave runs only those names, so a leaf can skip the long suites.
+unit_suite() {
+  local name="$1" list="${APU_UNIT_SUITES:-}"
+  [[ -z "$list" ]] && return 0
+  case ",$list," in *",$name,"*) return 0;; esac
+  return 1
+}
+
 source_manifest() {
   python3 -B "$TB/apu_source_manifest.py" "$ROOT" "$STAGES"
 }
@@ -119,24 +128,41 @@ if has perf; then
 fi
 
 if has unit; then
+  unit_suite objtab && \
   run_suite objtab   env APU_OBJTAB_OUT="$OUT/objtab"   "$TB/run-apu-objtab.sh"
+  unit_suite vgpages && \
   run_suite vgpages  env APU_VGPAGES_OUT="$OUT/vgpages" "$TB/run-apu-vgpages.sh"
+  unit_suite vgctl && \
   run_suite vgctl    env APU_VGCTL_OUT="$OUT/vgctl"     "$TB/run-apu-vgctl.sh"
+  unit_suite vnfront && \
   run_suite vnfront  env APU_VNFRONT_OUT="$OUT/vnfront" "$TB/run-apu-vnfront.sh"
+  unit_suite cmdexec && \
   run_suite cmdexec  env APU_CMDEXEC_OUT="$OUT/cmdexec" "$TB/run-apu-cmdexec.sh"
+  unit_suite xfer && \
   run_suite xfer     env APU_XFER_OUT="$OUT/xfer"       "$TB/run-apu-xfer.sh"
+  unit_suite rast && \
   run_suite rast     env APU_RAST_OUT="$OUT/rast"       "$TB/run-apu-rast.sh"
+  unit_suite gcs && \
   run_suite gcs      env APU_GCS_OUT="$OUT/gcs"         "$TB/run-apu-gcs.sh"
+  unit_suite doneq && \
   run_suite doneq    env APU_DONEQ_OUT="$OUT/doneq"     "$TB/run-apu-doneq.sh"
+  unit_suite vndec && \
   run_suite vndec    env APU_VNDEC_OUT="$OUT/vndec"     "$TB/run-apu-vndec.sh"
+  unit_suite vnrep && \
   run_suite vnrep    env APU_VNREP_OUT="$OUT/vnrep"     "$TB/run-apu-vnrep.sh"
+  unit_suite vnpump && \
   run_suite vnpump   env APU_VNPUMP_OUT="$OUT/vnpump"   "$TB/run-apu-vnpump.sh"
+  unit_suite shmod && \
   run_suite shmod    env APU_SHMOD_OUT="$OUT/shmod"     "$TB/run-apu-shmod.sh"
+  unit_suite dmprog && \
   run_suite dmprog   python3 -B \
     "$ROOT/corev_apu/apu/tools/shader/gen_dmprog.py" --check
+  unit_suite shwave-sfu && \
   run_suite shwave-sfu python3 -B \
     "$ROOT/corev_apu/apu/tools/shader/gen_sfu_tables.py" --check
+  unit_suite shwave && \
   run_suite shwave   env APU_SHWAVE_OUT="$OUT/shwave"   "$TB/run-apu-shwave.sh"
+  unit_suite shcore && \
   run_suite shcore   env APU_SHCORE_OUT="$OUT/shcore"   "$TB/run-apu-shcore.sh"
 fi
 if has top; then
