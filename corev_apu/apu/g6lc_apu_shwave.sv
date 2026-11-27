@@ -6538,11 +6538,22 @@ module g6lc_apu_shwave
                   for (int c = 0; c < VEC; c++)
                     if (act_w[l] && c < ncomp_q &&
                         (!tx_1lane_q ||
-                         4'(l) == {1'b0, ls_lane_q[2:0]}))
+                         4'(l) == {1'b0, ls_lane_q[2:0]})) begin
                       jstore(jdst_q, 4'(l),
                              3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
                              fma_ov[l][c] ? fma_res[l][c]
                                           : fu_rc_q[l][c]);
+                      // The fold's accumulator is t1[0] for every lane.
+                      // jstore above skips an inactive lane 0, so copy
+                      // this step's broadcast result there from the lane
+                      // whose value was just folded.
+                      if (sg_fold_q && jdst_q == 3'd2 &&
+                          4'(l) == {1'b0, sg_src_q} && l != 0)
+                        jstore(3'd2, 4'd0,
+                               3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
+                               fma_ov[l][c] ? fma_res[l][c]
+                                            : fu_rc_q[l][c]);
+                    end
                 st_q <= ret_q;
               end
             end
@@ -6653,13 +6664,25 @@ module g6lc_apu_shwave
             if (&((nc_dn_q | nc_ov) | ~ncact_q)) begin
               for (int l = 0; l < LAN; l++)
                 if (act_w[l] &&
-                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]}))
+                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]})) begin
                   jstore(jdst_q, 4'(l),
                              3'(jucc_q ? {1'b0, ccc_q} : 3'(tc_q)),
                          xop_q[0]
                            ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
                            : {31'h0, (nc_ov[l] ? nc_res[l][0]
                                               : nc_rc_q[l][0])});
+                  // Same accumulator capture as W_FU1: min/max also
+                  // commit from t1[0], which an inactive lane 0 never
+                  // receives from the act_w-gated jstore.
+                  if (sg_fold_q && jdst_q == 3'd2 &&
+                      4'(l) == {1'b0, sg_src_q} && l != 0)
+                    jstore(3'd2, 4'd0,
+                           3'(jucc_q ? {1'b0, ccc_q} : 3'(tc_q)),
+                           xop_q[0]
+                             ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
+                             : {31'h0, (nc_ov[l] ? nc_res[l][0]
+                                                : nc_rc_q[l][0])});
+                end
               if (tc_q + 1 >= ncomp_q) st_q <= ret_q;
               else begin
                 tc_q <= tc_q + 1;

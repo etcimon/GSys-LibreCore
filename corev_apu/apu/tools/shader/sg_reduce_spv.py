@@ -115,6 +115,99 @@ def build(family, opc):
     return header + words
 
 
+def build_mask():
+    """f32 add where only invocations 1 and 2 take the reduce.
+
+    Lane 0 is inactive at the GroupNonUniform op, so a retire that
+    keeps the accumulator only in an active lane's t1 commits the
+    add identity.  The else path stores 1.0, which is neither that
+    identity nor the 2.0+3.0 fold.
+    """
+    words = []
+
+    def op(opcode, *args):
+        words.append(((len(args) + 1) << 16) | opcode)
+        words.extend(int(a) & 0xFFFFFFFF for a in args)
+
+    void, fnty = 1, 2
+    u32, f32, bool_ty = 3, 5, 4
+    c0, cscope, c1, c2, fone = 7, 8, 9, 10, 11
+    arr_in, blk_in, pblk_in, var_in = 12, 13, 14, 15
+    arr_out, blk_out, pblk_out, var_out = 16, 17, 18, 19
+    pel_in, pel_out = 20, 21
+    pidx, vidx = 22, 23
+    main = 24
+    lab_entry, lab_then, lab_else, lab_merge = 25, 26, 27, 28
+    id_idx, id_pin, id_val = 29, 30, 31
+    cmp1, cmp2, sel = 32, 33, 34
+    id_red, id_pout, id_pelse = 35, 36, 37
+    bound = 38
+
+    header = [0x07230203, 0x00010300, 0, bound, 0]
+    op(17, 1)
+    op(17, 61)
+    op(17, 63)
+    op(14, 0, 1)
+    op(15, 5, main, 0x6E69616D, 0, vidx, var_in, var_out)
+    op(16, main, 17, 8, 1, 1)
+    op(71, arr_in, 6, 4)
+    op(71, arr_out, 6, 4)
+    op(72, blk_in, 0, 35, 0)
+    op(72, blk_out, 0, 35, 0)
+    op(71, blk_in, 2)
+    op(71, blk_out, 2)
+    op(71, var_in, 34, 0)
+    op(71, var_in, 33, 0)
+    op(71, var_out, 34, 0)
+    op(71, var_out, 33, 1)
+    op(71, vidx, 11, 29)
+    op(19, void)
+    op(33, fnty, void)
+    op(21, u32, 32, 0)
+    op(22, f32, 32)
+    op(20, bool_ty)
+    op(43, u32, c0, 0)
+    op(43, u32, cscope, 3)
+    op(43, u32, c1, 1)
+    op(43, u32, c2, 2)
+    op(43, f32, fone, 0x3F800000)
+    op(29, arr_in, f32)
+    op(30, blk_in, arr_in)
+    op(32, pblk_in, 12, blk_in)
+    op(59, pblk_in, var_in, 12)
+    op(29, arr_out, f32)
+    op(30, blk_out, arr_out)
+    op(32, pblk_out, 12, blk_out)
+    op(59, pblk_out, var_out, 12)
+    op(32, pel_in, 12, f32)
+    op(32, pel_out, 12, f32)
+    op(32, pidx, 1, u32)
+    op(59, pidx, vidx, 1)
+    op(54, void, main, 0, fnty)
+    op(248, lab_entry)
+    op(61, u32, id_idx, vidx)
+    op(65, pel_in, id_pin, var_in, c0, id_idx)
+    op(61, f32, id_val, id_pin)
+    op(170, bool_ty, cmp1, id_idx, c1)
+    op(170, bool_ty, cmp2, id_idx, c2)
+    op(166, bool_ty, sel, cmp1, cmp2)
+    op(247, lab_merge, 0)
+    op(250, sel, lab_then, lab_else)
+    op(248, lab_then)
+    op(350, f32, id_red, cscope, 0, id_val)
+    op(65, pel_out, id_pout, var_out, c0, id_idx)
+    op(62, id_pout, id_red)
+    op(249, lab_merge)
+    op(248, lab_else)
+    op(65, pel_out, id_pelse, var_out, c0, id_idx)
+    op(62, id_pelse, fone)
+    op(249, lab_merge)
+    op(248, lab_merge)
+    op(253)
+    op(56)
+    return header + words
+
+
 def write_all():
     os.makedirs(CORPUS, exist_ok=True)
     for name, family, opc in MODULES:
@@ -122,6 +215,10 @@ def write_all():
         path = os.path.join(CORPUS, name + '.spv')
         open(path, 'wb').write(data)
         print(path, len(data) // 4)
+    data = b''.join(struct.pack('<I', x) for x in build_mask())
+    path = os.path.join(CORPUS, 'sg_f32_add_mask.spv')
+    open(path, 'wb').write(data)
+    print(path, len(data) // 4)
 
 
 if __name__ == '__main__':

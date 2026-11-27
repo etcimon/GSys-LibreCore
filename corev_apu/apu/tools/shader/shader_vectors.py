@@ -669,6 +669,12 @@ DESC = {
     'sg_i16_add': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
                        bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
                        infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    # Lane 0 stays inactive at the reduce.  Lanes 1 and 2 hold 2 and 3;
+    # the else path stores 1.0.  A t1[0] identity commit stores 0 there.
+    'sg_f32_add_mask': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
+                            mut=False,
+                            bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                            infn=lambda s, bi, w: sg_mask_in(s, bi, w)),
     'matvec':       dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
                          bindings=[(0, 0, 128, 0), (0, 1, 128, 1)]),
     'matmat':       dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
@@ -1802,6 +1808,20 @@ def sg_lane_in(family, seed, bi, w):
     }
     src = i8 if family == 'i8' else i16
     return [v & 0xFFFFFFFF for v in src[seed]]
+
+
+def sg_mask_in(seed, bi, w):
+    """Inputs for sg_f32_add_mask.
+
+    Lanes 1 and 2 are the only invocations that reach the reduce, and
+    they are 2.0 and 3.0 on every seed.  Lane 0 and lanes 3..7 are
+    large enough that folding them cannot produce 5.0.  The output
+    binding stays zero until the shader stores.
+    """
+    if bi != 0:
+        return [0.0] * w
+    lane0 = {1: 100.0, 2: 200.0, 3: 50.0}[seed]
+    return [lane0, 2.0, 3.0, 10.0, 10.0, 10.0, 10.0, 10.0]
 
 
 def gfx_inputs(name, g, seed):

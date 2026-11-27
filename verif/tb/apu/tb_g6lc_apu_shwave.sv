@@ -1413,7 +1413,7 @@ module tb_g6lc_apu_shwave
   // carry the base offset (flags bit4 header extension)
   string fault_names [3] = '{"fn_deep", "zerodim", "dispbase"};
 
-  string names [110] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
+  string names [111] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
       "builtin_lid", "builtin_lindex", "compare", "composite",
       "intmix", "localsize32", "localsize64", "math450", "oob",
       "pushscale", "pushwide", "vec4arith",
@@ -1542,7 +1542,9 @@ module tb_g6lc_apu_shwave
       // subgroup Reduce: f32/f16 add,mul,min,max and sign-extended i8/i16
       "sg_f32_add", "sg_f32_mul", "sg_f32_min", "sg_f32_max",
       "sg_f16_add", "sg_f16_mul", "sg_f16_min", "sg_f16_max",
-      "sg_i8_add", "sg_i16_add"};
+      "sg_i8_add", "sg_i16_add",
+      // lane 0 inactive; lanes 1 and 2 fold 2.0+3.0
+      "sg_f32_add_mask"};
 
   int n_names, n_fault, n_gfx, n_seeds;
 
@@ -1622,7 +1624,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
           names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
           names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
-          names[i] == "sg_i8_add" || names[i] == "sg_i16_add")
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add" ||
+          names[i] == "sg_f32_add_mask")
         continue;
       cases++;
       run_vec(names[i], {names[i], "_mut_0"});
@@ -1637,7 +1640,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
           names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
           names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
-          names[i] == "sg_i8_add" || names[i] == "sg_i16_add") continue;
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add" ||
+          names[i] == "sg_f32_add_mask") continue;
       cases++;
       run_vec(names[i], {names[i], "_bad_0"});
     end
@@ -1683,7 +1687,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_f32_min" || names[i] == "sg_f32_max" ||
           names[i] == "sg_f16_add" || names[i] == "sg_f16_mul" ||
           names[i] == "sg_f16_min" || names[i] == "sg_f16_max" ||
-          names[i] == "sg_i8_add" || names[i] == "sg_i16_add")
+          names[i] == "sg_i8_add" || names[i] == "sg_i16_add" ||
+          names[i] == "sg_f32_add_mask")
         continue;
       for (int s = 1; s <= n_seeds; s++) begin
         if (only_skip(names[i])) continue;
