@@ -203,6 +203,7 @@ module cva6_hpdcache_subsystem
 
   function automatic hpdcache_pkg::hpdcache_user_cfg_t hpdcacheSetConfig();
     hpdcache_pkg::hpdcache_user_cfg_t userCfg;
+    int unsigned mshr_depth;
     userCfg.nRequesters = HPDCACHE_NREQUESTERS;
     userCfg.paWidth = CVA6Cfg.PLEN;
     userCfg.wordWidth = CVA6Cfg.XLEN;
@@ -226,12 +227,15 @@ module cva6_hpdcache_subsystem
     // a foreign line and the other never completes (g6lc64_ooo_server:
     // the fourth consecutive consumed L1 miss hung mc_l2_write_read). Round
     // the set count up; MEM_TID_WIDTH is checked against the rounded geometry.
-    userCfg.mshrSets = CVA6Cfg.NrLoadBufEntries < 16 ? 1 : 2 ** $clog2(CVA6Cfg.NrLoadBufEntries / 2);
-    userCfg.mshrWays = CVA6Cfg.NrLoadBufEntries < 16 ? CVA6Cfg.NrLoadBufEntries : 2;
-    userCfg.mshrWaysPerRamWord = CVA6Cfg.NrLoadBufEntries < 16 ? CVA6Cfg.NrLoadBufEntries : 2;
+    // G6LC: DcacheMshrDepth overrides the MSHR geometry when nonzero
+    // (0 = legacy NrLoadBufEntries sizing).
+    mshr_depth = (CVA6Cfg.DcacheMshrDepth == 0) ? CVA6Cfg.NrLoadBufEntries : CVA6Cfg.DcacheMshrDepth;
+    userCfg.mshrSets = mshr_depth < 16 ? 1 : 2 ** $clog2(mshr_depth / 2);
+    userCfg.mshrWays = mshr_depth < 16 ? mshr_depth : 2;
+    userCfg.mshrWaysPerRamWord = mshr_depth < 16 ? mshr_depth : 2;
     userCfg.mshrSetsPerRam = userCfg.mshrSets;
     userCfg.mshrRamByteEnable = 1'b1;
-    userCfg.mshrUseRegbank = (CVA6Cfg.NrLoadBufEntries < 16);
+    userCfg.mshrUseRegbank = (mshr_depth < 16);
     userCfg.cbufEntries = CVA6Cfg.WtDcacheWbufDepth;
     userCfg.refillCoreRspFeedthrough = 1'b1;
     if (CVA6Cfg.NOCType == config_pkg::NOC_TYPE_L15_BIG_ENDIAN || CVA6Cfg.NOCType == config_pkg::NOC_TYPE_L15_LITTLE_ENDIAN) begin
