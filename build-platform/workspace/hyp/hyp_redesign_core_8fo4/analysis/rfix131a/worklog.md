@@ -13691,3 +13691,35 @@ Watcher .devin-tmp/watch_pfchain.sh armed -> mc-directed-pfchain-t1.
 SUCCESS CRITERION: scan cycles drop materially below 419k AND scan dmiss falls well
 below 100%. Census discrimination: snoopwait should collapse toward 0; if capwait
 becomes dominant, ninflight is the next lever.
+
+### PFCHAIN VERDICT: scan=419,308 BIT-IDENTICAL, census bit-identical — chaining never executed
+pfchain scan log (fresh, Nov 28 05:59): 419,308 cycles, engine census trig=386 req=12223
+done=342 snoopwait=139933 capwait=67443 idle=139317, trainer arm=385 disarm=384 —
+BIT-IDENTICAL to hwpfcensus. Closure file verified patched (md5 82f679b1..., self-chaining
+present), launcher points at correct closure. Bit-identical behavior with 342 DONE-rearm
+opportunities means the chaining code never executed. MECHANISM DISCOVERED:
+- trig=386 ~= arm=385: each arming produces exactly ONE trigger. In the ORIGINAL design the
+  rearm-to-SNOOP path NEVER retriggered either — snoopwait is dominated by INITIAL trigger
+  waits (arm->trig), not retrigger waits.
+- DONE-exit (both rearm paths) requires inflight_cnt_q==0 (full drain ~20-40cy) while
+  csr_base_q.enable is still set. The trainer disarms ~once per stream (disarm=384 ~
+  done=342) — the disable almost certainly lands DURING THE DRAIN WINDOW, forcing ABORT
+  before the rearm/chaining logic can execute. Self-chain never fires -> bit-identical.
+ROOT CAUSE SHIFTS TO THE TRAINER: why does disable_event fire once per stream when scan
+is perfectly constant-stride? disable_event = active && !repeat && !(forward && delta==stride).
+NEXT SESSION INVESTIGATE FIRST: (a) print/log the trainer delta sequence or add a
+disable-cause census; (b) candidate causes: snoop sees non-scan demand traffic (loop
+overhead loads, pass transitions), delta aliasing at pass boundaries, or the snoop
+registration skipping beats under backpressure (snoop_valid_q is a 1-cycle registered
+sample — TWO demand accesses in consecutive cycles are fine, but the trainer state only
+updates on hwpf_load_fire — check for missed/doubled beats).
+CANDIDATE FIXES (decide after disable-cause known):
+1. Fix the false disarm at the trainer (correctness fix — the real bug).
+2. Make DONE-rearm independent of drain-window csr enable (use shadow enable) AND/OR drop
+   the inflight drain requirement for chaining (chain with fills still in flight —
+   inflight carries over naturally since inflight_cnt is not reset).
+3. Both — they are complementary: (2) hardens the engine, (1) removes the false kill.
+NOTE: the engine chaining logic itself is verified correct by inspection (continuation
+arithmetic mirrors SNOOP-match init; base walks correctly for nlines=0 stride-1).
+Builds: pfchain closure intact at /opt/testharness/src/closure-mc-hpdautopf-pfchain with
+the chaining patch — a trainer fix can be patched on top WITHOUT re-cloning.
