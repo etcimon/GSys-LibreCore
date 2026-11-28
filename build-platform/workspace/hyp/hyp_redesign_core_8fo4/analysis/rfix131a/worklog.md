@@ -13914,3 +13914,37 @@ now demonstrably works end-to-end (83% demand hit rate on a stride stream) — i
 does not matter for scan. It may still matter for memory-bound workloads; scan is
 proven not to be one. The autopf promotion question should be re-evaluated in that
 light — correct but scan-irrelevant.
+
+## stall-census decode — the retirement-head attribution (pfpace2 scan final, hart0)
+
+Semantics: every cycle commit port 0 retires nothing is charged to ONE bucket from
+the head instruction's state — empty (frontend), notissued (operand/IQ wait),
+inflight (memory/FP/mul latency), held (sb/ex/csr/halt).
+
+Scan final (419k cycles total): ret=114,723 ipc=0.274
+- inflight ld=112,356 (27% of all cycles — retirement blocked on an in-flight LOAD)
+- inflight alu=48,385, inflight br=16,387, inflight st=32,768
+- notissued alu=82,484 (20% — head ALU op waiting on operands = mostly load-dependent
+  checksum/address chain)
+- notissued st=40,960 (=5×8192 exactly — pass0 stores), notissued ld=2,821
+- empty=484 (frontend NEVER the bottleneck — branch prediction is fine, branch
+  analysis todo is closed: br notissued=15 total, branches are not the problem)
+
+### The structural conclusion
+With an 83% L1 hit rate, retirement STILL spends 27% of all cycles blocked on
+in-flight loads (~6.9cy per load at the head). Loads are slow even when they hit.
+Scan's memory-invariance (bit-identical 418,945 across prefetch configs) means the
+cadence is set by the hit-path/LSU serialization itself, not the miss path:
+either (a) L1 hit latency is intrinsically multi-cycle deep (adapter + hpdcache
+st0/st1 pipeline + response routing), or (b) the cache port accepts a new load at
+most once per N cycles (port occupancy / request-grant serialization).
+The dependency structure amplifies it: the checksum add depends on each load, so
+notissued alu=82k is downstream of the same latency.
+
+### Campaign redirect
+The scan-performance question is no longer a memory-system question. It is: why
+does a load — hit or miss — cost ~7cy at the retirement head, and why doesn't the
+OoO overlap iterations despite a trivially predictable 5-instruction loop?
+Candidates in order of prior: (1) LSU/cache-port serialization — one load in the
+pipe at a time; (2) deep hit-latency path through the hpdcache adapter; (3) limited
+speculation overlap (ROB/LSQ depth) turning latency into throughput.
