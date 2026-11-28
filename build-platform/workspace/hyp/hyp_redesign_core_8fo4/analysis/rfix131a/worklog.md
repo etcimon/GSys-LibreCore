@@ -13760,3 +13760,18 @@ SUCCESS CRITERIA (pre-registered): scan drops materially below 419k; census show
 disarm collapses toward ~2-3 (pass boundaries only), engine req count explodes past
 12223 (continuous chaining), snoopwait collapses, capwait may rise (next lever:
 ninflight). If scan improves but cap dominates, raise ninflight 4->8 next.
+
+### BUILD-PIPELINE ROOT CAUSE: patches were landing in the wrong tree — ALL bit-identical results explained
+The closure contains TWO copies of every source: the canonical `core/` tree and the hyp8
+workspace tree `build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/`. The hyp8 build
+uses the WORKSPACE tree. Both the chaining and hysteresis patches were copied into the
+canonical tree — the binary never contained either fix (proven: `dev_cnt` absent from the
+verilated C++, scan bit-identical 419,308 with bit-identical census twice). The original
+census instrumentation HAD been correctly patched into the workspace tree in the earlier
+session, which is why [hwpf]/[hwpft] printed. LESSON: after patching a closure, verify the
+patch at the WORKSPACE path (`build-platform/workspace/hyp/...`) — or grep the generated
+C++ for a patch-specific symbol before trusting a result.
+CORRECTED: both fixes now verified at the workspace paths in closure-mc-hpdautopf-pfhyst
+(wrapper f526153a hysteresis + census, engine 82f679b1 chaining + census). Build relaunched
+~07:30 UTC with output/model wiped. Watcher re-armed. The pfhyst measurement verdict is
+therefore still PENDING — no evidence yet against the chaining+hysteresis theory.
