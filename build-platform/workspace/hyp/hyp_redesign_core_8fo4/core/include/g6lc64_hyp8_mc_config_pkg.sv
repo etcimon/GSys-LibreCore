@@ -326,7 +326,13 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       WayPredEn: bit'(1),
       WayPredEntries: unsigned'(128),
       ReplPolicy: config_pkg::REPL_RRIP,
-      HwPrefetchEn: bit'(1),  // autopf: demand-trained stride prefetch auto-arming (validated: scan -30.1%, write/read -14.5%)
+      HwPrefetchEn: bit'(1),  // autopf: demand-trained stride prefetch auto-arming. rfix131a campaign
+      // verdict (pfpace2 witness): the fixed chain (hysteresis + chaining + lead-bounded pacing +
+      // boundary disarm) is verified correct end-to-end - 83% demand hit rate on the scan stream.
+      // Scan/write-read do NOT accelerate on this machine (bit-identical): they are bound by the
+      // core-wide pipeline serialization, not memory. The earlier -30.1%/-14.5% validations
+      // predate the serialization finding and are not reproducible in the current witness line.
+      // Prefetching stays enabled: correct, and valuable for genuinely memory-bound workloads.
       HwPrefetchStreams: unsigned'(4),
       DcacheMshrDepth: unsigned'(8),
       FtqDepth: unsigned'(8),
