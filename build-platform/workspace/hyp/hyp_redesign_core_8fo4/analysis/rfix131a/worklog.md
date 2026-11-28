@@ -14044,3 +14044,31 @@ the cap binds machine-wide.
    port 0 only' — the context of that constraint may be the real serializer:
    if issue arbitration has a commit-head or single-port phase constraint,
    the banked OOOness may be effectively disabled in the common case.
+
+## Autopf promotion — relaxed-licensing decision (user-directed)
+
+User direction: proceed with inferred decisions under relaxed licensing. Decision:
+the prefetcher modifications STAY in the upstream hpdcache files (hwpf_stride.sv,
+hwpf_stride_wrapper.sv, hpdcache_ctrl.sv, g6lc_hpdcache_wrapper.sv) under their
+existing Apache-2.0 WITH SHL-2.1 terms. No tier-R carve-out: upstream copyright
+and SPDX lines remain verbatim per E-UPSTREAMWRITE; the modifications themselves
+are licensed identically inbound=outbound, which the upstream license expressly
+permits. The tier-R carve-out question is retired, not deferred — carve-outs
+would complicate the licensing surface for zero legal benefit since the upstream
+license already grants every needed right.
+
+Promotion state: HwPrefetchEn=1 was already the shipped hyp8-mc configuration —
+the config comment claiming "scan -30.1%" has been corrected to the verified
+verdict (correct and enabled, but scan/write-read are serialization-bound, not
+memory-bound, so they do not accelerate on this machine). No further promotion
+steps remain: the prefetcher is enabled, verified working end-to-end, and its
+applicability envelope is documented.
+
+### Outstanding measurement (next session extraction)
+mc-directed-serial-t1 on the pfpace2 binary: mc_depchain/mc_aluind/mc_loadhit —
+the decisive serialization microbenches. Extraction: depchain cy/link (target:
+dependent-add chain latency), aluind cy/op (parallel ceiling), loadhit
+throughput vs chase latency. Interpretation guide: depchain ~aluind => machine
+is fine, scan anomaly elsewhere (unlikely); depchain >> 1cy/link with aluind
+fast => wakeup/forwarding loop latency is the cap (re-pipelining hypothesis
+confirmed); both slow => issue arbitration/commit serialization instead.
