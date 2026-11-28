@@ -13948,3 +13948,26 @@ OoO overlap iterations despite a trivially predictable 5-instruction loop?
 Candidates in order of prior: (1) LSU/cache-port serialization — one load in the
 pipe at a time; (2) deep hit-latency path through the hpdcache adapter; (3) limited
 speculation overlap (ROB/LSQ depth) turning latency into throughput.
+
+## PIVOT 2 — the serialization is CORE-WIDE, not memory or LSU
+
+cycprog timeline (retired instr per 50kcy window, hart0):
+- mc_l3_stride_scan: rock-steady ~13,885/50k = 3.6cy/instr in EVERY window —
+  store pass, load passes, hit or miss, prefetch or not — bit-invariant
+- mc_l2_write_read: ~15,250/50k = 3.28cy/instr — same ballpark
+- mc_branchy (PURE COMPUTE, zero memory traffic): ~6,900/50k = 7.25cy/instr —
+  WORSE than the memory tests
+
+CONCLUSION: the core pipeline retires at IPC 0.14-0.3 regardless of instruction
+type or memory behavior. Memory was never the scan bottleneck because nothing
+specific is the bottleneck — the machine has a universal per-instruction
+throughput serialization. scan's inflight-ld dominance is downstream: loads are
+the slowest completers so they pile up at the retirement head of a machine that
+is slow for everything.
+
+This invalidates the memory-first campaign premise for scan/write_read closure.
+The real question is now: what serializes issue/execute/commit core-wide?
+frontend ruled out (empty=484 — scoreboard stays fed). Suspects: issue-stage
+serialization, commit-width/commit-latency structure, or a global pipeline
+hazard. branchy being slowest hints at control-flow resolution cost being
+significant but not the whole story either.
