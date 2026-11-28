@@ -14299,3 +14299,36 @@ The throughput cap is co-primary. This refines the experiment matrix:
 3. window-depth experiment — scoreboard entries 32->64 is a config knob
    (NrScoreboardEntries) needing no RTL design work: cheapest test of the
    window hypothesis. LOAD BUFFER 8 entries may also cap scan specifically.
+
+## SCAN-ON-ARB1 VERDICT — FLAT, scan is not ALU-chain-bound
+arb1 scan cyc400k retired=109,497 vs baseline 109,472 — identical cadence.
+The campaign-level confirmation of the aluind divergence: dependent-ALU-
+chain repair (proven real by depchain) does NOT move scan at all.
+Scan's binding is the LOAD path and/or the throughput cap, not the ALU chain.
+
+CONSOLIDATED PICTURE (all measurements to date):
+1. depchain: improved exactly 1cy/link — chain staging cost is REAL, fixable
+2. aluind: FLAT — independent throughput capped by non-chain serializer
+3. scan: FLAT — scan cadence bound by load-path/throughput, not ALU chain
+4. (boot_sanity FAILED tohost=125 in the scan witness — needs triage;
+   scan/aluind/depchain all run correctly so machine is broadly functional;
+   could be a test-harness artifact or a real arb1 corner — investigate
+   before any promotion)
+
+THE THROUGHPUT CAP IS NOW THE PRIMARY CAMPAIGN TARGET. Ranked suspects:
+a. NrLoadBufEntries=8 — scan needs deep load overlap; 8 entries caps it.
+   Pure config knob. Also LsqLoadEntries derives from it.
+b. NrScoreboardEntries=32 — window too small for loop overlap.
+   Pure config knob.
+c. Branch-in-flight / resolution serialization — aluind evidence points
+   here for pure-compute code (notissued br=100k/540k baseline).
+d. load-path hit latency padding (LoadUseExtra=2, DcacheHitExtra=2) —
+   scan-relevant specifically; loadhit verdict will discriminate.
+
+NEXT EXPERIMENTS in cheapness order:
+- ex2 (revised): window+loadbuf expansion — NrScoreboardEntries 32->64,
+  NrLoadBufEntries 8->16 — pure config, one build, directly tests (a)+(b)
+- ex3: loadhit analysis once it lands — hit-path latency breakdown
+- chain repair continuation (payload-read collapse) remains validated but
+  is now SECONDARY — it helps chain-bound code only, and scan/real loops
+  are throughput-bound
