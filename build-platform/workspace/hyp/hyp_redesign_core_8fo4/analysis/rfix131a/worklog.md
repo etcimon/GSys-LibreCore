@@ -13836,3 +13836,26 @@ Track the demand position in the engine and gate issue when the frontier runs to
   close enough to survive eviction);
 - chaining retained: no retrigger race, no runaway, correct lines only.
 Secondary/follow-up: DECERR stream-kill, buffer-end termination, rebase-on-overshoot.
+
+## Pass-boundary re-sync defect + steady-state throughput arithmetic (session 6b)
+
+### The hysteresis/pass-boundary interaction (fixed in hyp8, NOT in the pfpace build)
+Scan pass restarts produce exactly ONE backward deviation (pass-N end line high ->
+pass-N+1 start line low), then forward stride resumes — hysteresis-4 suppresses the
+disarm. In the original pre-hysteresis design that single deviation disarmed the engine
+and the re-train/re-trigger re-synced the prefetcher at the new pass — the disarm was
+FUNCTIONAL, not just noise response. With the lead-paced engine the missed disarm is
+fatal for the pass: demand restarts thousands of lines below the stalled frontier and
+never reaches it — zero prefetching for the entire pass. Fix committed: backward jumps
+larger than 256 lines bypass hysteresis (replay noise is few-lines; pass restarts are
+thousands). pfpace measures pass1-benefit only; pfpace2 (staged, not yet built) adds
+the boundary fix.
+
+### Steady-state throughput arithmetic (for verdict interpretation)
+Scan consumes 1 NEW line per iteration (stride-4 lines x 16B). Perfect-prefetch cadence
+= fill_latency/ninflight per line. At ninflight-8 and ~100cy round trip: ~12.5cy/iter
+vs baseline ~25cy — scan should roughly halve even in the best case for nin8; nin16
+would quarter it. LEAD_LINES=64 gives ~64 iterations of temporal lead (800cy at that
+cadence) — comfortably above fill latency, small footprint (64x16B=1KB) — eviction
+risk negligible. If pfpace improves but plateaus near 2x, ninflight is the next lever;
+if it improves less, inspect pass1/pass2 asymmetry in periodic fire/cycprog data.
