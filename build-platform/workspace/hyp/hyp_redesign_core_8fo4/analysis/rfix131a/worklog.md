@@ -13557,3 +13557,97 @@ so proxy py/pull/sync upload paths fail — use chunked echo-base64 upload inste
   core/cache_subsystem/hpdcache (vendored upstream, tier-U) AND upstream cv-hpdcache
   master itself — these are upstream-worthy fixes. Canonical promotion decision pending
   (tier-U write policy vs the relaxed-licensing precedent used for the autopf wrapper).
+
+### Canonical promotion committed (same pass)
+- cv-hpdcache submodule (fork etcimon/cv-hpdcache, branch g6lc) commit 2e0cdfd:
+  the three hwpf demand-snoop integration fixes. The canonical hpdcache is a git
+  submodule of the project fork already carrying G6LC patches — the correct home.
+- parent commit 60ad21496: submodule bump + cva6_hpdcache_subsystem DcacheMshrDepth
+  plumbing + axi_arbiter declaration hoisting.
+- hyp8 workspace commit ba523cc9d: the witness-parity backport + prior-session
+  autopf-wrapper sync + socw tap. Commit 188d59a5f: l2svc instrumentation.
+- Attribution: original CEA headers verbatim; "Modified by Etienne Cimon" notices
+  already present on the integration files; modification notice added to the
+  vendored hwpf wrapper after its license header.
+
+### l2svc witness in flight
+- closure-mc-hpdautopf-l2svc = mshr12 closure + ONLY the instrumented g6lc_l2_top.sv
+  (byte-verified upload). Control property: scan must reproduce ~418,931 bit-close
+  (instrumentation is translate_off; any drift indicates build/closure error).
+- build launched with the harness recipe recovered from the mshr12 run's launch.sh
+  (custom verilator v5.008-g6lc pgo build, Flist.hyp8_mc_sim, target g6lc64_hyp8_mc).
+  NOTE: launch_mshr12.sh's Makefile.model path was stale — the harness script
+  verif/regress/remote/hyp8/hyp8-build-harness.sh is the real build driver.
+- watcher .devin-tmp/watch_l2svc.sh auto-launches run_directed_model.py
+  hyp8-witness-hpdautopf-l2svc mc-directed-l2svc-t1 when the binary appears.
+- Interpretation key: serve-stall% high -> hpdcache refill acceptance paces serves
+  (sink-stretch; fix in refill path); npF high -> fill-latency starvation (fill
+  engine/completion order); npNF high -> demand starvation (hpdcache/hub issue
+  rate upstream); idleP high -> arbitration bubbles (the D1 overlap target).
+  serve=8/line exactly confirms the drain floor; hit=~0 expected in scan.
+
+### Scan census deep-analysis (rtab16 witness run 1043) — the L1-side discovery
+While the l2svc build compiled, the already-harvested census of the rtab16 scan
+(run 1043, cycles bit-identical to baseline) yielded the decisive L1-side facts:
+
+- mshr_occ histogram hart0: {0:218986, 1:28017, 2-3:51631, 4-7:97854, 8-15:22806}
+  over cyc=419294 — **52% of scan cycles have ZERO L1 misses in flight**.
+  Mean occupancy ~2.24 -> effective round-trip latency ~57cy at the measured rate.
+- dmiss=16402 vs 16384 scan loads — every load misses; **L1 prefetch hit rate ~0**
+  despite l2_pf_useful=13906 (85% L2-side prefetch coverage).
+- cycprog retirement uniform ~13.5k/50kcy across the whole test — pass-2
+  (L2/L3-resident data) is NOT faster than pass-1 (first-touch DRAM): per-access
+  cost is INVARIANT to data location, i.e. the bottleneck is the miss-handling
+  pipeline serialization, not where the data comes from.
+- pass-0 (WT stores) runs at the same rate — every memory access, load or
+  store, hit or miss, pays the same ~17-25cy serialization.
+- dc_req=75755 vs dc_gnt=36800 (49% grant) — heavy request backpressure/churn.
+
+Conclusion direction: the L1 prefetcher is the highest-leverage mechanism —
+a hit bypasses the entire serialized miss pipeline. Static analysis of the
+engine/trainer says it SHOULD work (throttle ninflight=4/nwait=0 delivery
+~1/10cy > demand 1/25.5cy; trainer arms after 3 stride-consistent loads;
+VIPT tag timing makes the engine match correct). Yet zero hits — an unknown
+unknown. Candidate defects ranked:
+1. Retrigger race: engine re-enters SNOOP waiting for demand == shadow_base
+   exact match; if demand passed the frontier during the program (accelerated
+   by hits, or the initial demand lead), the match never fires again — and the
+   trainer never re-arms while hwpf_active_q holds (no stream deviation in a
+   consistent stream), so prefetching dies permanently after the first program.
+2. First-program latency race: fill latency L must be < ~25cy for line base+1
+   to hit; L ~40-50cy means only mid/late-program lines can hit at all.
+3. inflight response starvation: inflight spans full fill latency; if prefetch
+   responses are delayed, the cap-4 throttle strangles delivery below demand rate.
+4. Trainer tag off-by-one at index-boundary crossings (benign for scan).
+
+Instrumentation committed (0e316a8c5) for the next witness build:
+[hwpf] per-engine trig/req/rsp/done/snoopwait/capwait/idle, [hwpft] trainer
+fire/fwd/arm/disarm. Verdict key: arm=0 -> trainer broken; arm>0+trig=0 ->
+match path broken; trig>0+req=0 -> engine never issues; req high+snoopwait
+dominant -> retrigger race confirmed; capwait high -> throttle strangling.
+
+### SESSION STATE CHECKPOINT (hwpf-census build in flight)
+- l2svc-only build KILLED at ~50% — replaced by COMBINED closure
+  `closure-mc-hpdautopf-hwpfcensus` = l2svc closure (instrumented L2, byte-exact)
+  + hwpf engine/trainer instrumentation (commit 0e316a8c5). One build yields both
+  decompositions. Rationale: forward-time saving ~65min vs serial builds.
+- Combined build launched 03:18 UTC at /opt/testharness/runs/hyp8-witness-hpdautopf-hwpfcensus/
+  generation PASSED (2638 cpp files — instrumentation elaborates clean), compiling.
+- Watcher .devin-tmp/watch_hwpfcensus.sh armed: auto-launches
+  `python .devin-tmp/run_directed_model.py hyp8-witness-hpdautopf-hwpfcensus mc-directed-hwpfcensus-t1`
+- Extraction tooling ready: `python .devin-tmp/extract_census_verdict.py mc-directed-hwpfcensus-t1`
+- NEW STRUCTURAL FACTS documented in architecture/l2-l3-cache/memory-parallelism-parametering.md:
+  (a) DramLatency=0 in the testbench — no DRAM latency exists; all cost is structural
+  pipeline serialization. (b) axi2mem sink is SINGLE-THREADED (one transaction at a time,
+  ~10cy/line floor shared by all traffic). Scan sink-only floor ~165k; measured 419k.
+  Sink NOT saturated (~37-56% est.) — pipeline structure is the constraint, but the sink
+  becomes binding at ~2x improvement. NOTE: sink is a testbench artifact, not RTL.
+- Scan census analysis (run 1043): L1 mshr_occ ZERO 52% of scan; dmiss=100% (L1 prefetch
+  produces ZERO hits) despite l2_pf_useful=85%; retirement uniform across all passes —
+  per-access cost invariant to data location. occ mean 2.24 -> effective latency ~57cy.
+- hwpf deep analysis: trainer arms correctly after 3 loads (stride detection OK for scan);
+  engine trigger match VIPT-correct; throttle ninflight=4/nwait=0 delivery ~1/10cy should
+  outrun demand 1/25.5cy — yet zero hits => unknown unknown, census will discriminate:
+  arm=0 trainer broken / trig=0 match broken / req=0 starvation / snoopwait-dom retrigger race.
+  CANDIDATE DEFECTS documented above in this log.
+- Verdict interpretation key in extraction script; hwpf fix design deferred to census verdict.

@@ -9,6 +9,30 @@ knobs. It is a sizing guide for anyone touching these parameters, written
 because four independent "obvious" concurrency increases all measured neutral
 for reasons that are structural and non-obvious.
 
+## Testbench memory-system structure (measurement interpretation anchor)
+
+All campaign cycle measurements run on the Verilator testharness, whose memory
+end-point has two structural properties that frame every number in this document:
+
+- **`DramLatency = 0`** (`g6lc_testharness.sv:40`, pure-wire bypass): there is no
+  modeled DRAM latency at all. The round-trip latency a miss observes is entirely
+  *structural* — pipeline stages through hpdcache, hub, L2, and back (~20-30cy).
+  Nothing in this testbench needs latency *hiding* in the classic DRAM sense;
+  what matters is the throughput of the serialized pipeline stages.
+- **The memory sink is single-threaded**: `axi2mem`
+  (`corev_apu/axi_mem_if/src/axi2mem.sv:170-174`) accepts one transaction at a
+  time (IDLE -> serve burst -> IDLE). One 8-beat line burst plus turnaround is
+  ~10cy, so the sink imposes a hard throughput floor of roughly **1 line per
+  10 cycles shared across all traffic** (demand fills, prefetch fills, write
+  drains). For the scan test (16,384 lines) the sink-only floor is ~165k cycles;
+  the measured ~419k means the hierarchy above the sink accounts for the rest.
+  No cache configuration can ever beat the sink floor in this testbench — and
+  prefetch fills compete with demand fills for the same serialized sink.
+
+Consequence for interpretation: WT stores costing the same per-access time as
+loads (~15-25cy) is expected when the shared stages (hub arbitration, the sink,
+the L2 FSM) dominate; it is not evidence about the R-channel serve path alone.
+
 ## The parameter stack, in series
 
 A demand load that misses the L1 traverses these concurrency caps **in series**.
