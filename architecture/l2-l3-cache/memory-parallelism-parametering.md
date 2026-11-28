@@ -146,3 +146,36 @@ the determinism control for scan's flaky ±few-hundred-cycle noise.
   rather than exposed through `CVA6Cfg`; any adoption of a non-default depth
   should lift it into the config surface with a `check_cfg` legality assert
   per the prime directive, and the same applies to the autopf throttle value.
+
+## Design-change decisions inferred from the closure campaign (2026-10 SERIES-CAP PROOF)
+
+With every concurrency cap verifiably eliminated and scan still pinned at 419k
+(rtab16/combo verdicts), the codebase analysis localizes the residue to the
+**serialized per-line response path**, not any parallelism parameter:
+
+1. **The L2 is single-stream by design** (`g6lc_l2_top.sv` FSM comment: "the
+   slave side keeps a single ordered response stream"). Misses do not park the
+   FSM (decoupled fill engine, true MLP in fills), but *every* line's data
+   return serializes through the one FSM/serve path.
+2. **The width math**: `AXI_DATA_WIDTH=64`, `BEATS = LINE_WIDTH/64 = 8` per
+   64B line. A line cannot cross the L1↔L2 interface in fewer than 8 cycles —
+   the hard bandwidth floor is 1 line/8cy, i.e. scan floor ≈ 131k cycles.
+   Measured 419k ≈ 25.6cy/line → a **3x gap** between the bus floor and the
+   effective throughput, spent in non-overlapped FSM occupancy (tag → serve →
+   turnaround serialized per transaction) and the hpdcache
+   refill→install→replay completion chain.
+3. **Decisions this implies**:
+   - *D1 (highest value/effort)*: overlap serve with next-request tag lookup
+     in the L2 FSM — pipelining the response stream toward the 8cy/line bus
+     floor. Bounded, single-module microarchitecture work; the scan prize is
+     up to ~3x. Must preserve the ordered-response ownership invariants
+     documented in this README's P2 section.
+   - *D2*: widen the L1↔L2 fill/return datapath to 128/256 bits — raises the
+     bus floor itself (1 line/4cy or /2cy). Larger cross-module cost; only
+     worth it after D1 closes the gap to the current floor.
+   - *D3*: reduce hpdcache replay-chain occupancy per miss (the dc_req/dc_gnt
+     churn is gone with rtab16 but the completion path is still serial).
+   - *Rejected*: any further concurrency-depth, distance, or throttle tuning —
+     proven closed with census-level evidence. Do not reopen.
+   - *Write/read-class*: untouched by all of this — core dependency-chain
+     frontier, not a memory-hierarchy matter.
