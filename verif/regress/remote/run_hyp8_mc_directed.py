@@ -125,6 +125,7 @@ TESTS = [
     # loadhit: L1-resident round-robin throughput + pointer-chase hit latency.
     ('mc_depchain',           'mc_depchain.S',             ['-DITER=20000'], 'pass'),
     ('mc_aluind',             'mc_aluind.S',               ['-DITER=20000'], 'pass'),
+    ('mc_aluunroll',          'mc_aluunroll.S',            ['-DITER=5000'],  'pass'),
     ('mc_loadhit',            'mc_loadhit.S',              ['-DITER=10000'], 'pass'),
     # --- LR/SC / AMO / atomics --------------------------------------------
     ('mc_lrsc_set_zombie',    'mc_lrsc_set_zombie.S',     [], 'pass'),
