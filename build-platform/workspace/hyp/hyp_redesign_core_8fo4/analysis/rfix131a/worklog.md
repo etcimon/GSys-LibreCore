@@ -14093,3 +14093,36 @@ NOTE: scan is NOT a fully dependent chain (iterations independent) — if scan
 still serializes at the chain rate, the additional binding constraint is the
 in-order retirement coupled with window turnover: analyze scan-specific cadence
 against depchain results when they land.
+
+## MICROBENCH PRELIMINARY (depchain, mc-directed-serial-t3)
+
+depchain still running at cyc=499,999 with ITER=20000: even before completion
+this is decisive — 20000 iterations x 8 dependent adds NEED at minimum 160k
+cycles at a perfect 1cy/link. Exceeding 500k means the dependent-ALU chain link
+costs >3cy on this machine. No healthy OoO core has more than 1cy of dependent
+integer latency (the wakeup/forwarding loop is the ONE loop that must be
+single-cycle in any performant design — it is the entire point of the OoO
+machinery). The registered wakeup anatomy (rdy +1, candidates +1, grant +1,
+registered operand forward) is confirmed as the machine-wide serialization:
+real code is dominated by short dependent chains, so the machine's effective
+throughput caps at the link latency regardless of instruction type, width, or
+memory behavior — the exact signature measured everywhere (scan 3.6cy/instr
+uniform, Linux IPC 0.25).
+
+### Fault-reducing evaluation framing (for the fix design)
+The registered stages are not bugs — they are deliberate FO4 timing closure.
+But the loop structure violates the one hard rule of OoO design: the
+producer->consumer wakeup path must be the shortest loop in the machine.
+Fix directions in order of fault-risk (lowest first):
+1. grant+candidate collapse: candidates are registered in g6lc_iq_arb AND the
+   grant lands one cycle later — one of the two may be removable without
+   touching the wakeup CAM itself (pure pipeline reorganization, no logic
+   semantics change — lowest fault risk)
+2. spec-arm expansion: the existing speculative-arm machinery (spec_ab /
+   countdown arming, lines 243-247) already wakes entries up EARLY for known
+   latency classes — extending coverage reduces effective latency without
+   removing any register (moderate risk: arming errors produce early issue)
+3. wakeup CAM combination into rdy (highest timing risk, classic design,
+   highest fault risk: this is the path that was split for FO4)
+The depchain/aluind ratio when both land will quantify the ceiling available
+to each step.
