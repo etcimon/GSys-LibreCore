@@ -14072,3 +14072,24 @@ throughput vs chase latency. Interpretation guide: depchain ~aluind => machine
 is fine, scan anomaly elsewhere (unlikely); depchain >> 1cy/link with aluind
 fast => wakeup/forwarding loop latency is the cap (re-pipelining hypothesis
 confirmed); both slow => issue arbitration/commit serialization instead.
+
+## Wakeup-loop anatomy (g6lc_iq_bank.sv lines 6-8, 139, 243-247) — the serialization mechanism
+
+The dependency loop is heavily registered for FO4 timing:
+1. producer publishes result (writeback)
+2. wakeup CAM match captured at edge -> REGISTERED rdy bit (+1cy)
+3. in-bank ready->ranked candidate combinational, but candidates REGISTERED
+   one level up in g6lc_iq_arb (+1cy)
+4. grant one cycle after cand (+1cy)
+5. issue -> registered fu_data operand forward select (+1cy?)
+6. execute (AluStages up to 3 for full ops)
+
+Dependent chain link latency ~= producer-exec + 3-4 registered wakeup/select/grant
+cycles. For dependency-dense code (real-world instruction streams are dominated
+by short dependent chains) this caps machine throughput at the LINK latency,
+not the width — explaining the uniform per-instruction cost independent of type.
+The microbench trio discriminates: depchain per-link cost vs aluind per-op cost.
+NOTE: scan is NOT a fully dependent chain (iterations independent) — if scan
+still serializes at the chain rate, the additional binding constraint is the
+in-order retirement coupled with window turnover: analyze scan-specific cadence
+against depchain results when they land.
