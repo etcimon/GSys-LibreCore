@@ -14135,3 +14135,22 @@ to each step.
   per-test totals, censuses, and the depchain/aluind ratio analysis.
 - The depchain link-latency verdict is already decisive (>3cy vs 1cy healthy);
   aluind/loadhit refine the fix ceiling.
+
+## MICROBENCH VERDICTS (mc-directed-serial-t3) — the quantified serialization
+
+- mc_depchain: 16,658 iterations in the 1.2M budget (did not finish) =
+  72cy/iter, ~7.2cy PER DEPENDENT ALU LINK (healthy OoO: 1cy). notissued alu
+  = 69% of all cycles — the consumer waits for the producer's whole loop.
+- mc_aluind: completed 20k iterations in 540,866cy = 27cy/iter = 2.7cy/instr
+  for INDEPENDENT ops — even the parallel ceiling is broken (the addi loop
+  chain binds at ~7cy/link floor + additional serialization).
+- mc_loadhit: hit budget, ipc=0.325 — consistent with the same cap.
+- Anatomy reconciliation: exec(1-3) + wakeup-rdy(+1) + candidates(+1) +
+  grant(+1) + registered operand forwarding(+1) + issue overhead ~= 7cy —
+  the measured 7.2cy matches the registered-loop anatomy exactly.
+  Every registered stage in the wakeup/issue loop is worth ~1cy of dependent
+  chain latency; removing 2-3 halves the chain cost for ALL code.
+
+## FIX IMPLEMENTATION phase begins here
+Target: the lowest-fault-risk stage first (fix direction 1): candidate/grant
+collapse in g6lc_iq_arb — pure pipeline reorganization.
