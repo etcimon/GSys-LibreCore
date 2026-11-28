@@ -276,6 +276,8 @@ module g6lc_hpdcache_wrapper
     logic hwpf_active_q;
     logic hwpf_line_forward;
     logic hwpf_line_repeat;
+    logic hwpf_line_backward;
+    logic hwpf_back_large;
     hpdcache_nline_t hwpf_line_delta;
     logic hwpf_delta_small;
     logic hwpf_delta_repeat;
@@ -316,9 +318,17 @@ module g6lc_hpdcache_wrapper
     // the rearm path entirely). Require four consecutive deviating loads before
     // disarming; any in-stride or repeat load resets the count. Sparse noise
     // never reaches the threshold, a real stream end deviates persistently.
+    // G6LC pass-restart exception: a large backward jump is never replay noise
+    // (noise deltas are a few lines; scan pass restarts jump thousands). It is
+    // the legitimate stream-end signal — disarm immediately, bypassing the
+    // hysteresis, or the re-arm/retrigger re-sync at pass boundaries dies and
+    // the lead-paced engine stalls ahead of a demand position it never reaches.
+    assign hwpf_line_backward = hwpf_last_valid_q && (hwpf_load_line < hwpf_last_line_q);
+    assign hwpf_back_large    = hwpf_line_backward &&
+                                ((hwpf_last_line_q - hwpf_load_line) > hpdcache_nline_t'(256));
     assign hwpf_disable_event = hwpf_load_fire && hwpf_active_q && hwpf_last_valid_q &&
                                 !hwpf_line_repeat && !hwpf_in_stride &&
-                                (hwpf_dev_cnt_q >= 3);
+                                ((hwpf_dev_cnt_q >= 3) || hwpf_back_large);
 
     always_comb begin
       hwpf_auto_base = '0;
