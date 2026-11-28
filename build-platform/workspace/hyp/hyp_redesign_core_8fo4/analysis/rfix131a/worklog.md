@@ -13883,3 +13883,34 @@ Counts st1 demand-load visits split by directory hit + prefetch allocations. ldh
 ldhit significant -> (B) and redirect the campaign at the LSU serialization instead.
 pfpace2 = pacing + boundary-disarm-fix + hpfhit census (boundary fix is the only behavioral
 delta; census is passive).
+
+## pfpace2 DECISIVE VERDICT — scan is NOT memory-bound; campaign pivot required
+
+### The hit census settles the fork
+[hpfhit] periodic (hart0 dcache): cyc399999 ldhit=13071 ldmiss=2641 pfalloc=13100.
+Scan loads HIT prefetched lines at 83% — fills install correctly, demand matches them,
+pacing delivers them on time, pfalloc ≈ ldhit almost 1:1. Hypothesis (A) dead.
+
+### Yet scan does not accelerate AT ALL
+fire=15,337/16,384 scan loads completed by cyc 400k — the load stream finishes at
+~420k+, i.e. baseline-or-slightly-worse cadence DESPITE an 83% hit rate. Scan's
+~25cy/iteration cadence is completely insensitive to memory latency. Combined with
+the standing occ0≈50% evidence (memory system idle half the time even at baseline),
+the conclusion is structural: scan is bound by pipeline/LSU serialization, not by
+miss latency or memory throughput. NO prefetcher can accelerate scan — the autopf
+direction for scan is verifiably exhausted.
+
+### What is now mechanically certain about scan
+- The 25cy/iter cadence must come from a hit-insensitive serialization: candidates
+  are LSU pipeline occupancy per load (hit or miss), the RTAB/replay path, cache-port
+  arbitration, or loop-structure serialization in the scan test itself.
+- branch-resolution analysis (existing todo) and pass0-store cadence comparison are
+  the cheap discriminators for which one.
+
+### Prefetcher state (banked, correct, but useless for scan)
+The full fix chain is correct and committed: hwpf snoop/trigger fixes, trainer
+hysteresis + backward-jump disarm, engine chaining + lead-bounded pacing. Prefetching
+now demonstrably works end-to-end (83% demand hit rate on a stride stream) — it just
+does not matter for scan. It may still matter for memory-bound workloads; scan is
+proven not to be one. The autopf promotion question should be re-evaluated in that
+light — correct but scan-irrelevant.
