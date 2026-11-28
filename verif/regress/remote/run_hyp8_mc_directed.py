@@ -119,6 +119,13 @@ TESTS = [
     # ~12k branch outcomes while fitting the standard 1.5-2M suite budget.
     ('mc_chase',              'mc_chase.S',                [], 'pass'),
     ('mc_branchy',            'mc_branchy.S',              ['-DITER=4096'], 'pass'),
+    # --- pipeline serialization microbench trio (serialization pivot) -----
+    # depchain: 8 serially-dependent adds/iter -> wakeup/forwarding link cost.
+    # aluind: 8 independent adds/iter -> parallel ALU throughput ceiling.
+    # loadhit: L1-resident round-robin throughput + pointer-chase hit latency.
+    ('mc_depchain',           'mc_depchain.S',             ['-DITER=20000'], 'pass'),
+    ('mc_aluind',             'mc_aluind.S',               ['-DITER=20000'], 'pass'),
+    ('mc_loadhit',            'mc_loadhit.S',              ['-DITER=10000'], 'pass'),
     # --- LR/SC / AMO / atomics --------------------------------------------
     ('mc_lrsc_set_zombie',    'mc_lrsc_set_zombie.S',     [], 'pass'),
     ('mini_lrsc_d',           'mini_lrsc_d.S',            [], 'pass'),
