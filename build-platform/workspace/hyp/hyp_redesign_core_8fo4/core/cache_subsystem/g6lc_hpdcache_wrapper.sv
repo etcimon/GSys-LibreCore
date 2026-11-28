@@ -281,6 +281,8 @@ module g6lc_hpdcache_wrapper
     logic hwpf_delta_repeat;
     logic hwpf_program_event;
     logic hwpf_disable_event;
+    logic hwpf_in_stride;
+    logic [2:0] hwpf_dev_cnt_q;
     hwpf_stride_pkg::hwpf_stride_base_t hwpf_auto_base;
 
     assign hwpf_load_paddr = G6LCCfg.PLEN'({hwpf_snoop_tag_q, hwpf_snoop_offset_q});
@@ -306,9 +308,17 @@ module g6lc_hpdcache_wrapper
     assign hwpf_delta_small  = hwpf_line_forward && (hwpf_line_delta <= hpdcache_nline_t'(7'd64));
     assign hwpf_delta_repeat = hwpf_delta_small && hwpf_stride_valid_q && (hwpf_line_delta == hwpf_stride_q);
     assign hwpf_program_event = hwpf_load_fire && !hwpf_active_q && hwpf_delta_repeat;
+    assign hwpf_in_stride = hwpf_line_forward && (hwpf_line_delta == hwpf_stride_q);
+    // G6LC replay-tolerant deviation hysteresis: hpdcache RTAB replays re-enter
+    // the snoop stream out of order, so a replayed older line reads as a
+    // backward/non-stride delta even though the demand stream is perfectly
+    // constant-stride (hyp8 mc census: disarm ~= done once per stream, masking
+    // the rearm path entirely). Require four consecutive deviating loads before
+    // disarming; any in-stride or repeat load resets the count. Sparse noise
+    // never reaches the threshold, a real stream end deviates persistently.
     assign hwpf_disable_event = hwpf_load_fire && hwpf_active_q && hwpf_last_valid_q &&
-                                !hwpf_line_repeat &&
-                                !(hwpf_line_forward && (hwpf_line_delta == hwpf_stride_q));
+                                !hwpf_line_repeat && !hwpf_in_stride &&
+                                (hwpf_dev_cnt_q >= 3);
 
     always_comb begin
       hwpf_auto_base = '0;
@@ -343,9 +353,15 @@ module g6lc_hpdcache_wrapper
         hwpf_stride_q <= '0;
         hwpf_stride_valid_q <= 1'b0;
         hwpf_active_q <= 1'b0;
+        hwpf_dev_cnt_q <= '0;
       end else if (hwpf_load_fire) begin
         hwpf_last_line_q <= hwpf_load_line;
         hwpf_last_valid_q <= 1'b1;
+        if (!hwpf_active_q || hwpf_in_stride || hwpf_line_repeat) begin
+          hwpf_dev_cnt_q <= '0;
+        end else if (!hwpf_in_stride) begin
+          hwpf_dev_cnt_q <= hwpf_dev_cnt_q + 1'b1;
+        end
         if (!hwpf_active_q) begin
           if (hwpf_line_forward) begin
             if (hwpf_delta_repeat) begin

@@ -13737,3 +13737,26 @@ or (c) require N consecutive deviations before disarming (hysteresis). Complemen
 engine hardening: chain independent of drain-window csr enable / drop drain requirement.
 This is the final link in the scan chain: trainer false-disarm -> engine dies in drain
 -> prefetch lead never persists -> dmiss=100% -> scan pinned at 419k.
+
+### PFHYST EXPERIMENT LAUNCHED (replay-tolerant trainer hysteresis + chaining)
+FIX implemented in hyp8-only g6lc_hpdcache_wrapper.sv: hwpf_disable_event now requires
+FOUR CONSECUTIVE deviating loads (hwpf_dev_cnt_q >= 3) instead of a single deviation.
+Any in-stride or repeat load resets the count. Rationale: hpdcache RTAB replays re-enter
+the snoop stream out of order; sparse noise produces at most ~2 consecutive deviations
+(the backward noise beat plus the recovery beat against the noise-corrupted last_line)
+before an in-stride load resets, while a real stream end deviates persistently. This is
+mechanism-agnostic — it tolerates any sparse snoop noise, whether replay scrambling,
+double-sampled valids, or pass-boundary transients shorter than 4 loads.
+Combined with the self-chaining rearm (already in the pfchain base closure): with false
+disarms suppressed, the engine survives the drain window and chains continuously.
+EQUILIBRIUM ANALYSIS (why pollution self-regulates): once the lead covers fill latency,
+demand hits accelerate (~1/4cy) past prefetch delivery (~1/10cy) — demand consumes the
+lead faster than the frontier extends it. The lead stabilizes near latency/bandwidth
+product; no runaway pollution for streaming workloads.
+Closure closure-mc-hpdautopf-pfhyst: engine md5 82f679b1 (chaining), wrapper md5
+f526153a (hysteresis) — both byte-exact. Build launched; watcher armed ->
+mc-directed-pfhyst-t1.
+SUCCESS CRITERIA (pre-registered): scan drops materially below 419k; census shows
+disarm collapses toward ~2-3 (pass boundaries only), engine req count explodes past
+12223 (continuous chaining), snoopwait collapses, capwait may rise (next lever:
+ninflight). If scan improves but cap dominates, raise ninflight 4->8 next.
