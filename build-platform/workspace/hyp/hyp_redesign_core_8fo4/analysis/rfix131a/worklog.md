@@ -14267,3 +14267,14 @@ Next experiments in validated order:
   campaign-level effect (scan iteration has 2 dependent links -> expect
   ~2cy/iter improvement of 25cy -> scan ~370k if chain-bound portion
   dominates; measurement decides)
+
+## PRELIMINARY SCAN-ON-ARB1 EVIDENCE (partial, monitoring continues)
+arb1 scan cyc100k retired=26,472 vs baseline 26,465 at the same cycle —
+essentially identical. Early indication: scan cadence does NOT yet respond
+to the ALU-chain repair, consistent with the prediction that scan's
+binding is the LOAD-USE path (LoadUseExtra=2, DcacheHitExtra=2,
+LoadPubStages padding) rather than the ALU chain. The checksum chain is
+only one ALU link per iteration; the load hit latency dominates. If
+confirmed at later samples, the scan-relevant experiment is the load-path
+stage reduction, not more ALU chain work. aluind remains the key chain
+vs window divergence datapoint.
