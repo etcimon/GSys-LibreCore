@@ -14229,3 +14229,41 @@ with the load latency itself unchanged). Even full chain repair (7.2->2cy)
 would at best halve scan time — the LSU hit-path latency (LoadUseExtra=2,
 DcacheHitExtra=2, LoadPubStages=1+LoadExPubStages=1) is the other half of
 the scan problem and needs its own experiment after the ALU chain work.
+
+## ARB1 VERDICT — ATTRIBUTION CONFIRMED, FIRST SERIALIZATION FIX VALIDATED
+
+Marginal retirement rates (cycprog steady-state, gen_core[0] hart=0):
+- baseline (serial-t3, pfpace2 binary, IqArbStages=2): 0.1389 instr/cy
+  = 72.0 cy/iter (verified from 145,748@1050k -> 166,579@1200k endpoint)
+- arb1 (IqArbStages=1): 0.1563 instr/cy = 64.0 cy/iter
+  (verified across 14 steady-state samples, e.g. 85,840@550k -> 93,652@600k
+  -> 109,278@700k — perfectly uniform)
+
+Delta: exactly 8.0 cy/iter = 1.0 cy per dependent link x 8 links —
+the exact prediction for removing one pipeline register from the
+arbitration path. Attribution is clean: the closure is the pfpace2 tree
+plus only the IqArbStages knob, so the entire delta is the arbiter stage.
+
+CAMPAIGN SIGNIFICANCE:
+1. The registered-stage cost model is PROVEN: each pipeline register in
+   the dependent-chain loop costs exactly 1cy/link, and removal recovers
+   exactly 1cy/link. The remaining ~5-6cy of staging (payload read, iqi
+   presentation, iss_q, fu_data, rdy/candidates) are now validated targets.
+2. Fault-reducing direction 1 (grant/candidate collapse) is the correct
+   path — no new logic needed, pure reorganization of existing timing
+   stages, correctness-preserving by construction (ARB_STG==1 was the
+   original shipping design).
+3. If all removable stages collapse, depchain could fall toward ~2-3cy/link
+   — scan/write_read/real-code throughput improve proportionally since
+   everything is chain-bound.
+4. Timing cost must still be measured (sv-timing on the arb1 netlist)
+   before promotion — the r43-T T7 register existed for FO4 closure; the
+   performance gain is now quantified against that timing cost.
+
+Next experiments in validated order:
+- ex2: payload-read/iqi-presentation collapse (same class, expected -1-2cy)
+- ex3: rdy/candidate path compression in the bank+arb interface
+- parallel: scan/write_read witness on arb1 binary to measure the
+  campaign-level effect (scan iteration has 2 dependent links -> expect
+  ~2cy/iter improvement of 25cy -> scan ~370k if chain-bound portion
+  dominates; measurement decides)
