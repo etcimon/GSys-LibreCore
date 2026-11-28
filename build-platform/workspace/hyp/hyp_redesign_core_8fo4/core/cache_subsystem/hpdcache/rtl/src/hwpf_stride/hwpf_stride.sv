@@ -345,7 +345,27 @@ import hpdcache_pkg::*;
 
                         // Check the rearm bit
                         if ( shadow_base_q.rearm ) begin
-                            state_d = SNOOP;
+                            // G6LC self-chaining rearm: do not wait for a demand
+                            // access to re-trigger the stream. Requiring demand to
+                            // first reach the rearm base meant the prefetch frontier
+                            // could never build a lead over the demand stream, so
+                            // demand never hit prefetched lines (hyp8 mc census:
+                            // snoopwait 33% of scan cycles, dmiss ~100%). Instead,
+                            // re-initialize the stream counters exactly as the
+                            // SNOOP-match path does and continue issuing directly.
+                            if ( shadow_param_q.nlines == 0 ) begin
+                                request_nline_d = shadow_base_q.base_cline +
+                                                  hpdcache_nline_t'(increment_stride);
+                                nblocks_cnt_d = ( shadow_param_q.nblocks > 0 ) ?
+                                                shadow_param_q.nblocks - 1 : 0;
+                                nlines_cnt_d = 0;
+                                shadow_base_d.base_cline = request_nline_d;
+                            end else begin
+                                request_nline_d = shadow_base_q.base_cline + 1'b1;
+                                nblocks_cnt_d = shadow_param_q.nblocks;
+                                nlines_cnt_d = shadow_param_q.nlines - 1;
+                            end
+                            state_d = SEND_REQ;
                         end else begin
                             state_d = IDLE;
 

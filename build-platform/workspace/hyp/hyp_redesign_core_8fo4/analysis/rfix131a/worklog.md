@@ -13651,3 +13651,43 @@ dominant -> retrigger race confirmed; capwait high -> throttle strangling.
   arm=0 trainer broken / trig=0 match broken / req=0 starvation / snoopwait-dom retrigger race.
   CANDIDATE DEFECTS documented above in this log.
 - Verdict interpretation key in extraction script; hwpf fix design deferred to census verdict.
+
+### HWPF-CENSUS VERDICT (mc-directed-hwpfcensus-t1) — THE SCAN MYSTERY CRACKED
+scan=419,308 baseline-reproduced (instrumentation passive). Hart-0 census:
+- [hwpft] fire=16384 fwd=16126 arm=385 disarm=384 — trainer detects stride on every load,
+  but ARMS and DISARMS oscillate (385/384) — engine never stays continuously armed.
+- [hwpf] trig=386 req=12223 rsp=12223 done=342 snoopwait=139933 capwait=67443 idle=139317
+  * responses all return — sid plumbing correct, fills install.
+  * 342 streams run to completion (~32 lines each) — the engine DOES prefetch 12k lines.
+  * snoopwait 33% of scan — after each stream the engine waits for a demand-trigger at the
+    next base_cline: the RETRIGGER RACE confirmed as dominant structural defect.
+  * capwait 16% — inflight cap throttles delivery to demand-like rates.
+  * idle 33% — disarmed half the time (arm/disarm oscillation).
+- KEY INFERENCE: prefetch never gets AHEAD of demand. Trigger requires demand to first reach
+  base_cline, so each stream starts even with demand; cap-throttled delivery means both move
+  at ~the same rate; the lead never forms, so demand always misses first — 12k prefetches are
+  ISSUED but effectively useless (they chase the demand stream). Explains: dmiss=100%,
+  uniform retirement across passes, all concurrency experiments neutral, l2_pf_useful high
+  yet zero benefit. The FIX: self-chaining retrigger — on stream completion with rearm=1,
+  re-program base += stream_len*stride and continue WITHOUT waiting for demand. Once a lead
+  forms, demand hits perpetually and the stream is demand-validation-free.
+
+### PFCHAIN EXPERIMENT LAUNCHED (self-chaining rearm fix)
+FIX implemented in hyp8-only hwpf_stride.sv: DONE-state rearm no longer returns to SNOOP
+to wait for a demand trigger. It re-initializes the stream counters exactly as the
+SNOOP-match path does and continues issuing immediately (G6LC self-chaining rearm).
+Theory (pre-registered): the original rearm requires demand to REACH the walked base
+before the next stream starts; since delivery (~1/10-14cy at ninflight=4) barely exceeds
+demand consumption (1/25.6cy) and the retrigger dead-time consumes the marginal lead,
+the net lead oscillates around zero — demand never hits (dmiss=100%, scan invariant 419k).
+Self-chaining lets the frontier run ahead bounded only by ninflight; once the lead exceeds
+fill latency, every demand load hits. ninflight KEPT at 4 for clean attribution.
+RISK (accepted for measurement): unbounded lead = cache pollution + runaway bandwidth.
+Scan is a no-reuse streaming workload so pollution is costless THERE; production bounding
+is a follow-up design question (lead-limit or demand-validation retrigger hybrid).
+Closure closure-mc-hpdautopf-pfchain = hwpfcensus closure + patched hwpf_stride.sv
+(md5 82f679b1deea713e61079c1a8fc4a377 byte-exact). Build launched 04:36 UTC.
+Watcher .devin-tmp/watch_pfchain.sh armed -> mc-directed-pfchain-t1.
+SUCCESS CRITERION: scan cycles drop materially below 419k AND scan dmiss falls well
+below 100%. Census discrimination: snoopwait should collapse toward 0; if capwait
+becomes dominant, ninflight is the next lever.
