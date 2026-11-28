@@ -13859,3 +13859,27 @@ would quarter it. LEAD_LINES=64 gives ~64 iterations of temporal lead (800cy at 
 cadence) — comfortably above fill latency, small footprint (64x16B=1KB) — eviction
 risk negligible. If pfpace improves but plateaus near 2x, ninflight is the next lever;
 if it improves less, inspect pass1/pass2 asymmetry in periodic fire/cycprog data.
+
+## pfpace verdict (mc-directed-pfpace-t1): scan = 418,945 — regression eliminated, benefit still zero
+
+Pacing WORKS as designed: runaway gone (L2 total traffic collapsed 26,602 -> 16,432 ≈ exactly one
+L2 access per scan load; pftrace's useless flood eliminated), no regression (418,945 ≈ baseline
+419,308, vs pfhyst 428k / pftrace 438k). write_read unchanged 296,317.
+
+But demand acceleration is still ZERO — cadence stays 25cy/iter throughout. Trigger census:
+trig=22 with metronome regularity — retrigger every ~8,000 cycles, bases advancing exactly ~1,280
+lines (320 iterations) each time: the chain breaks and re-couples on a strict period. arm=33/
+disarm=32 — the hysteresis-suppressed deviation noise still disarms the engine 32 times in scan.
+The restart regularity suggests a structural period, not random noise — unresolved.
+
+### The zero-benefit fork (both consistent with all evidence so far)
+(A) Fills never produce demand hits — install/lookup defect in the refill/directory path.
+(B) Fills DO hit but scan is not memory-bound: occ0 = 49-52% even at baseline (memory idle half
+    the time!) — the 25cy/iter cadence may be LSU/issue/serialization-bound, in which case NO
+    prefetcher can ever help scan and the campaign target itself is wrong.
+
+### Decisive instrumentation: [hpfhit] census in hpdcache_ctrl (committed, in pfpace2 build)
+Counts st1 demand-load visits split by directory hit + prefetch allocations. ldhit ~0 -> (A);
+ldhit significant -> (B) and redirect the campaign at the LSU serialization instead.
+pfpace2 = pacing + boundary-disarm-fix + hpfhit census (boundary fix is the only behavioral
+delta; census is passive).

@@ -1177,6 +1177,41 @@ import hpdcache_pkg::*;
     assign st2_mshr_alloc_dirty_o       = st2_mshr_alloc_dirty_q;
     //  }}}
 
+//pragma translate_off
+`ifndef SYNTHESIS
+    //  [hpfhit] G6LC decisive census (hyp8 campaign): does a demand load ever
+    //  hit in the L1 during scan? Distinguishes the two remaining zero-benefit
+    //  hypotheses — fills never hit (install/lookup defect, ldhit~0) versus
+    //  hits happen but scan is not memory-bound (ldhit significant). Counts
+    //  st1 demand-load visits split by directory hit, plus prefetch MSHR
+    //  allocations. Gated on +smt_stats; %m names the cache instance.
+    bit hp_en;
+    longint unsigned hp_cyc, hp_ldhit, hp_ldmiss, hp_pfalloc;
+    initial begin
+      hp_en = $test$plusargs("smt_stats");
+      hp_cyc = 0; hp_ldhit = 0; hp_ldmiss = 0; hp_pfalloc = 0;
+    end
+    always_ff @(posedge clk_i) begin
+      if (hp_en) begin
+        hp_cyc <= hp_cyc + 1;
+        if (st1_req_valid_q && st1_req_is_load) begin
+          if (st1_dir_hit) hp_ldhit  <= hp_ldhit + 1;
+          else             hp_ldmiss <= hp_ldmiss + 1;
+        end
+        if (st2_mshr_alloc_q && st2_mshr_alloc_is_prefetch_q)
+          hp_pfalloc <= hp_pfalloc + 1;
+        if ((hp_cyc % 100000) == 99999)
+          $display("[hpfhit] %m cyc=%0d ldhit=%0d ldmiss=%0d pfalloc=%0d",
+                   hp_cyc, hp_ldhit, hp_ldmiss, hp_pfalloc);
+      end
+    end
+    final begin
+      if (hp_en)
+        $display("[hpfhit] final %m cyc=%0d ldhit=%0d ldmiss=%0d pfalloc=%0d",
+                 hp_cyc, hp_ldhit, hp_ldmiss, hp_pfalloc);
+    end
+`endif
+
     //  Uncacheable request handler outputs
     //  {{{
     assign uc_lrsc_snoop_o           = st1_req_valid_q & st1_req_is_store;
