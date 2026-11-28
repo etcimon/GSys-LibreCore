@@ -66,6 +66,13 @@ import hpdcache_pkg::*;
     output hpdcache_nline_t             snoop_nline_o,
     //   If set to one, the snoop address matched one of the requests
     input  logic                        snoop_match_i,
+    //   G6LC: current demand-stream position for lead-bounded pacing. The
+    //   chaining re-arm removed the DONE->SNOOP re-coupling that bounded the
+    //   prefetch lead in the original design; without this gate the engine
+    //   free-runs ahead of demand, fills lines that scan's thrashing footprint
+    //   evicts before use, and streams past the buffer end into unmapped space.
+    input  hpdcache_nline_t             snoop_pos_i,
+    input  logic                        snoop_pos_valid_i,
 
     // D-Cache interface
     output logic                        hpdcache_req_valid_o,
@@ -120,6 +127,23 @@ import hpdcache_pkg::*;
     logic csr_base_update;
     hpdcache_nline_t increment_stride;
     logic is_inflight_max;
+
+    //  G6LC lead-bounded pacing: track the demand stream position and hold
+    //  request issue while the prefetch frontier is more than LEAD_LINES ahead.
+    //  64 lines = 16 scan iterations, roughly two fill latencies — far enough to
+    //  cover the round trip, close enough to survive scan's thrashing eviction.
+    localparam int LEAD_LINES = 64;
+    hpdcache_nline_t demand_pos_q;
+    logic signed [31:0] lead_diff;
+    logic lead_ok;
+
+    assign lead_diff = 32'(request_nline_q) - 32'(demand_pos_q);
+    assign lead_ok   = (lead_diff <= LEAD_LINES);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) demand_pos_q <= '0;
+        else if (snoop_pos_valid_i) demand_pos_q <= snoop_pos_i;
+    end
 
     //      Default assignment
     assign increment_stride = hpdcache_nline_t'(shadow_param_q.stride) + 1'b1;
@@ -277,11 +301,16 @@ import hpdcache_pkg::*;
             SEND_REQ: begin
                 busy_o = 1'b1;
 
-                // make the prefetch request to memory
-                hpdcache_req_valid_o = 1'b1;
+                // make the prefetch request to memory (paced: hold when the
+                // frontier is more than LEAD_LINES ahead of demand)
+                hpdcache_req_valid_o = lead_ok;
+
+                // G6LC: the disable abort must be live even while the pacing
+                // gate holds issue — otherwise a mid-stream disarm deadlocks.
+                if ( !csr_base_q.enable ) state_d = ABORT;
 
                 // we've got a grant, so we can move to the next request
-                if ( hpdcache_req_ready_i ) begin
+                if ( hpdcache_req_ready_i && lead_ok ) begin
                     inflight_inc = 1'b1;
 
                     if ( nlines_cnt_q == 0 ) begin

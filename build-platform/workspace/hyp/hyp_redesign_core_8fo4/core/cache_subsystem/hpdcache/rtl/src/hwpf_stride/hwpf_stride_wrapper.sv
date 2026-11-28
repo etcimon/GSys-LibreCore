@@ -120,6 +120,13 @@ import hpdcache_pkg::*;
     hpdcache_nline_t [NUM_HW_PREFETCH-1:0] hwpf_snoop_nline;
     logic            [NUM_HW_PREFETCH-1:0] hwpf_snoop_match;
 
+    //  G6LC: demand-stream position feeding the engines' lead-bounded pacing.
+    //  Tracks the furthest-forward valid snooped line each cycle — for scan's
+    //  monotonic stream that is the demand frontier regardless of which port
+    //  carries it.
+    hpdcache_nline_t                     hwpf_snoop_pos;
+    logic                                hwpf_snoop_pos_valid;
+
     logic            [NUM_HW_PREFETCH-1:0] hwpf_stride_req_valid;
     logic            [NUM_HW_PREFETCH-1:0] hwpf_stride_req_ready;
     hpdcache_req_t   [NUM_HW_PREFETCH-1:0] hwpf_stride_req;
@@ -183,6 +190,38 @@ import hpdcache_pkg::*;
         end
     end
 
+    //  G6LC: demand-position tracking for lead-bounded pacing — the furthest
+    //  forward valid snooped line this cycle (scan's stream is monotonic, so
+ 	//  the max is the demand frontier independent of port).
+    always_comb
+    begin : pos_comb
+        hwpf_snoop_pos = '0;
+        hwpf_snoop_pos_valid = 1'b0;
+        for (int j = 0; j < NUM_SNOOP_PORTS; j++) begin
+            automatic logic                 pos_valid;
+            automatic logic                 pos_abort;
+            automatic hpdcache_req_offset_t pos_offset;
+            automatic hpdcache_nline_t      pos_nline;
+
+            if (snoop_phys_indexed_i[j]) begin
+                pos_valid  = snoop_valid_i[j];
+                pos_abort  = snoop_abort_i[j];
+                pos_offset = snoop_addr_offset_i[j];
+            end else begin
+                pos_valid  = snoop_valid_q[j];
+                pos_abort  = snoop_abort_q[j];
+                pos_offset = snoop_addr_offset_q[j];
+            end
+            pos_nline = hpdcache_nline_t'(
+                {snoop_addr_tag_i[j], pos_offset} >> HPDcacheCfg.clOffsetWidth);
+            if (pos_valid && !pos_abort &&
+                (!hwpf_snoop_pos_valid || (pos_nline > hwpf_snoop_pos))) begin
+                hwpf_snoop_pos = pos_nline;
+                hwpf_snoop_pos_valid = 1'b1;
+            end
+        end
+    end
+
     for (genvar i = 0; i < NUM_HW_PREFETCH; i++) begin : gen_hwpf_stride
         assign hwpf_stride_enable[i] = hwpf_stride_base_o[i].enable;
 
@@ -240,6 +279,8 @@ import hpdcache_pkg::*;
 
             .snoop_nline_o        (hwpf_snoop_nline[i]),
             .snoop_match_i        (hwpf_snoop_match[i]),
+            .snoop_pos_i          (hwpf_snoop_pos),
+            .snoop_pos_valid_i    (hwpf_snoop_pos_valid),
 
             .hpdcache_req_valid_o (hwpf_stride_req_valid[i]),
             .hpdcache_req_ready_i (hwpf_stride_req_ready[i]),

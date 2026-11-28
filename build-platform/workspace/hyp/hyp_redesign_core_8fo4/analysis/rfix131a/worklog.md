@@ -13798,3 +13798,41 @@ ninflight 4->8 (capwait dominant). Verdict interpretation:
 - nlines sweep scan region sequentially => addresses correct => install/eviction is the
   defect => next: hit/miss split counting + bounded lead
 - nlines wrong region/scrambled => address construction defect => fix units/split
+
+## pftrace verdict + ROOT CAUSE of zero-hit paradox (session 6)
+
+### Measurement (mc-directed-pftrace-t1, chaining+hysteresis+ninflight8+traces)
+- scan = **438,360** (REGRESSION vs baseline 419,308 and pfhyst 428,622). write path unaffected.
+- Trainer: fire=16384 (exactly all scan loads), arm=6/disarm=5 — hysteresis perfect.
+- Engine: trig=3, req=12,246, rsp=12,237 — chaining CONFIRMED working (3x32=96 max without it).
+- [hpfaddr] decisive: requests sweep CORRECT scan region with CORRECT stride-4 (16B lines!
+  DCACHE_LINE_WIDTH=128 bits; scan stride-64B = 4 lines): 0x8010220,224,228... base+4 start correct.
+- [hpftrig]: 3 demand-retriggers at cyc 126250/138923/226566 — then NONE; engine never re-couples.
+- capwait=32,211, snoopwait=33,853 FROZEN after ~cyc300k; req rate collapsed in the back half.
+
+### ROOT CAUSE — chaining destroyed pacing (the zero-hit mechanism)
+The hwpf_stride FSM has NO demand-coupling after the initial snoop trigger. The original design's
+pacing is structural: DONE → SNOOP, where shadow_base_q.base_cline has been updated to the stream
+frontier (SEND_REQ updates it as it streams) — the engine waits for demand to REACH the frontier
+before streaming the next block. Lead bounded to one block (~32 lines).
+
+My self-chaining fix (DONE → immediate re-arm) bypassed the retrigger — and with it the pacing.
+The engine free-runs forward at memory speed, decoupled from demand:
+1. streams ahead thousands of lines, past the scan buffer end into unmapped/following memory
+   (12,246 reqs x 4 lines x 16B = 784KB of forward progress vs 512KB buffer);
+2. the fills it installs are so far ahead of demand that scan's thrashing footprint
+   (8192 touched lines/pass vs ~2048-line L1) EVICTS them before demand arrives — zero hits;
+3. the useless traffic consumes memory bandwidth and cache-port slots, evicting demand-needed
+   lines — net regression, scaling with ninflight (pfhyst-nin4 428k < pftrace-nin8 438k both worse
+   than baseline 419k). DECERR stream-kill absence compounds: errored lines don't stop the stream.
+
+### THE FIX — lead-bounded pacing (additive, keeps chaining)
+Track the demand position in the engine and gate issue when the frontier runs too far ahead:
+- new inputs: snoop_pos_i (hpdcache_nline_t) + snoop_pos_valid_i, wired in the wrapper from the
+  same snoop port the trainer/match uses (port that fires for scan loads);
+- engine registers demand_pos_q on every valid snoop (monotonic scan ⇒ latest ≈ max);
+- SEND_REQ/WAIT hold issue while (request_nline_q - demand_pos_q) > LEAD lines
+  (LEAD = 64 lines = 16 scan iterations ≈ 2 fill latencies — ahead enough to cover latency,
+  close enough to survive eviction);
+- chaining retained: no retrigger race, no runaway, correct lines only.
+Secondary/follow-up: DECERR stream-kill, buffer-end termination, rebase-on-overshoot.
