@@ -14154,3 +14154,31 @@ to each step.
 ## FIX IMPLEMENTATION phase begins here
 Target: the lowest-fault-risk stage first (fix direction 1): candidate/grant
 collapse in g6lc_iq_arb — pure pipeline reorganization.
+
+## ARB1 EXPERIMENT — the first fault-reducing serialization fix witness
+
+Design decision record:
+- IqSpecWakeup is LITERAL-OFF in RTL (iq_bank fatal assert; select path
+  failed timing at 70.7 FO4 in analyze-wake-r1/r2) — not a config flip;
+  re-enabling it is a timing redesign, the highest-fault-risk path.
+- The only legal single-knob reduction: IqArbStages 2->1 (constraint
+  admits {1,2}; the ARB_STG==1 path is the pre-r43 original design, fully
+  implemented in g6lc_iq_arb.sv). Expected gain: 1cy of the measured
+  7.2cy dependent-link cost (~14% chain improvement if attribution holds).
+- Experiment seams added: hyp_arb1() transform in g6lc_hyp_pkg.sv,
+  -DG6LC_HYP8_ARB1 binding in the mc config pkg, g6lc64_hyp8_mc_arb1
+  target in the build harness. Closure closure-mc-arb1 cloned from
+  pfpace2 (same tree = clean attribution; depchain baseline 7.2cy/link
+  measured on that exact binary).
+- Fault-reducing rationale: this is fix-direction-1 (grant/candidate
+  collapse) in its mildest form — no new logic, no interface change,
+  purely removing one pipeline register from the arbitration path. The
+  risk is timing closure (the r43-T T7 register existed for a reason);
+  correctness risk is minimal because ARB_STG==1 was the original
+  shipping design before the timing rework.
+- Measurement plan: rebuild mc_depchain/mc_aluind/mc_loadhit verdicts on
+  the arb1 binary; then scan/write_read for the campaign-level effect.
+  If depchain drops ~1cy/link, attribution confirms the take-path staging
+  cost and justifies evaluating deeper collapses; if unchanged, the
+  staging is elsewhere (operand-forward/iss_q side) and the next target
+  shifts.
