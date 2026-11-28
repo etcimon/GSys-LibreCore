@@ -128,6 +128,14 @@ case "$TARGET" in
     TARGET_HARTS=1
     TARGET_NCORES=1
     ;;
+  g6lc64_hyp8_arb1)
+    # rfix131a: single-stage IQ arbiter experiment (IqArbStages=1) --
+    # one cycle less in every dependent chain's take path.
+    TARGET_VLT_DEFS="-DG6LC_HYP8_ARB1"
+    TARGET_CFLAGS="-DG6LC_TB_OOO"
+    TARGET_HARTS=1
+    TARGET_NCORES=1
+    ;;
   g6lc64_hyp8_aes3)
     # r127 AES: 3-stage AES/SHA pipe, AesStages=3. Composes with the
     # DEEP/MMU_STAGED/IQSTEER2 config seams; default AesStages==1 is
