@@ -13775,3 +13775,26 @@ CORRECTED: both fixes now verified at the workspace paths in closure-mc-hpdautop
 (wrapper f526153a hysteresis + census, engine 82f679b1 chaining + census). Build relaunched
 ~07:30 UTC with output/model wiped. Watcher re-armed. The pfhyst measurement verdict is
 therefore still PENDING — no evidence yet against the chaining+hysteresis theory.
+
+### PFHYST VERDICT (correct binary this time): hysteresis WORKED, hits did NOT — deeper defect exposed
+scan=428,622 (+2.2% vs 419,308 — slight regression). Census proof the fixes work as designed:
+- disarm collapsed 384 -> 14 (97% — replay/crossing noise suppressed; arm churn 385 -> 15)
+- trig 386 -> 10, done=0 (chaining artifact: done only counts terminating streams)
+- req=14,122 rsp=14,122 — the engine chains and covers ~scan footprint once
+- capwait=87,848 (dominant streaming-state occupation), snoopwait grows per-window
+  (initial trigger waits per arming, 5 of 15 armings never triggered — page-crossing bases)
+- occupancy histogram shifted massively upward: occ0 219k->145k, 8-15 bucket 23k->63k —
+  MSHRs run hot with PREFETCH fills, but demand sees no benefit.
+KEY INFERENCE: even slow CORRECT prefetching ahead of demand would produce some hits and
+some improvement. Zero improvement + slight regression (sink contention) means prefetch
+lines are not usable by demand: either (a) wrong addresses, (b) no usable install, or
+(c) runaway lead evicts before demand arrives (self-thrash). Analysis eliminated:
+struct packing correct, install path identical to loads (ctrl_pe:683), MSHR merge exists.
+The eviction-runaway theory weakens because even a partial/late lead should yield some
+hits in pass2 (L2/L3-resident lines refill fast, delivery 6x demand at ninflight=4).
+NEXT EXPERIMENT (pftrace, building): [hpfaddr] traces the first 24 prefetch nlines per
+engine + [hpftrig] every trigger base — direct address-correctness verdict. Bundled:
+ninflight 4->8 (capwait dominant). Verdict interpretation:
+- nlines sweep scan region sequentially => addresses correct => install/eviction is the
+  defect => next: hit/miss split counting + bounded lead
+- nlines wrong region/scrambled => address construction defect => fix units/split

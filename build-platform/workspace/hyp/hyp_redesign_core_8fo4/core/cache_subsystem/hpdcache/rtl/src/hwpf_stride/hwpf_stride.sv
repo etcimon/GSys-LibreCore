@@ -425,6 +425,14 @@ import hpdcache_pkg::*;
         if (inflight_inc)      pf_req  <= pf_req + 1;
         if (inflight_dec)      pf_rsp  <= pf_rsp + 1;
         if ((state_q == DONE) && (state_d == SNOOP || state_d == IDLE)) pf_done <= pf_done + 1;
+        // [hpfaddr] decisive address-correctness trace: the first prefetch
+        // nlines each engine issues plus every trigger base. If the nlines do
+        // not sweep the scan region sequentially, the address construction is
+        // broken — the reason demand never hits regardless of timing.
+        if (inflight_inc && (pf_req < 24))
+          $display("[hpfaddr] %m nline=%x req=%0d", request_nline_q, pf_req);
+        if ((state_q == SNOOP) && snoop_match_i)
+          $display("[hpftrig] %m base=%x cyc=%0d", shadow_base_q.base_cline, pf_cyc);
         if ((pf_cyc % 100000) == 99999)
           $display("[hwpf] %m cyc=%0d trig=%0d req=%0d rsp=%0d done=%0d snoopwait=%0d capwait=%0d idle=%0d",
                    pf_cyc, pf_trig, pf_req, pf_rsp, pf_done, pf_snoopwait, pf_capwait, pf_idle);

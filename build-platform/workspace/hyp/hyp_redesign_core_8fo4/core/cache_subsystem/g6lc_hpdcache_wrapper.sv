@@ -340,7 +340,7 @@ module g6lc_hpdcache_wrapper
         hwpf_param_set_sel[0] = 1'b1;
         hwpf_param_sel[0] = {16'd32, 16'd0, (32'(hwpf_stride_q) - 32'd1)};
         hwpf_throttle_set_sel[0] = 1'b1;
-        hwpf_throttle_sel[0] = 64'(32'h0004_0000);
+        hwpf_throttle_sel[0] = 64'(32'h0008_0000);
       end else if (hwpf_disable_event) begin
         hwpf_base_set_sel[0] = 1'b1;
       end
