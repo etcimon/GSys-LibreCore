@@ -439,9 +439,18 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
   // composes with the IQSTEER2/MMU seams above. Default AesStages==1 is
   // bit/cycle-identical to the pre-change netlist.
 `ifdef G6LC_HYP8_AES3
-  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_hyp_pkg::hyp_aes3(HypCfgPre);
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgAes = g6lc_hyp_pkg::hyp_aes3(HypCfgPre);
 `else
-  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = HypCfgPre;
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgAes = HypCfgPre;
+`endif
+  // rfix131a serialization campaign: -DG6LC_HYP8_ARB1 selects the
+  // single-stage IQ arbiter (IqArbStages=1), one cycle less in every
+  // dependent chain's take path. Experiment witness only -- not the
+  // default until depchain/scan measurement + sv-timing clearance.
+`ifdef G6LC_HYP8_ARB1
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_hyp_pkg::hyp_arb1(HypCfgAes);
+`else
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = HypCfgAes;
 `endif
 
   // hyp8 bring-up: `initial` is illegal at package scope (a package body

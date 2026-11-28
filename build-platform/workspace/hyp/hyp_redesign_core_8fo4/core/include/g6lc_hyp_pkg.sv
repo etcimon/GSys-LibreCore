@@ -333,6 +333,18 @@ package g6lc_hyp_pkg;
     return r;
   endfunction
 
+  // rfix131a serialization campaign: the profile with the single-stage IQ
+  // arbiter (IqArbStages=1). One cycle less in every dependent chain's
+  // take path. Selected with -DG6LC_HYP8_ARB1; not the default until a
+  // depchain/scan witness measures the gain and sv-timing clears the
+  // arbitration cone at the 8-FO4 budget.
+  function automatic g6lc_hyp_cfg_t hyp_arb1(input g6lc_hyp_cfg_t h);
+    g6lc_hyp_cfg_t r;
+    r = h;
+    r.IqArbStages = 1;
+    return r;
+  endfunction
+
   // r127 AES: the profile with the 3-stage AES/SHA pipe (AesStages=3 ->
   // aes.sv AesPipe3 + the matching ex_stage lane / ooo_flu_cycles /
   // g6lc_flu_reserve contract). Selected with -DG6LC_HYP8_AES3; not the
