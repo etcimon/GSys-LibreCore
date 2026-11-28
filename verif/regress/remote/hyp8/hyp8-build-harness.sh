@@ -152,6 +152,14 @@ case "$TARGET" in
     TARGET_NCORES=4
     FLIST_MC="verif/regress/remote/hyp8/Flist.hyp8_mc_sim"
     ;;
+  g6lc64_hyp8_mc_arb1)
+    # rfix131a: mc + single-stage IQ arbiter experiment (IqArbStages=1).
+    TARGET_VLT_DEFS="-DG6LC_HYP8_MC -DG6LC_HYP8_ARB1"
+    TARGET_CFLAGS="-DG6LC_TB_BANKED -DG6LC_TB_OOO"
+    TARGET_HARTS=8
+    TARGET_NCORES=4
+    FLIST_MC="verif/regress/remote/hyp8/Flist.hyp8_mc_sim"
+    ;;
   g6lc64_hyp8_mc_sleep)
     # Sleep-gate qualification: identical mc build with -DG6LC_HYP8_MC_SLEEP
     # -> CoreSleepGate=1 (per-core WFI ICG). Dedicated model only — the gate
