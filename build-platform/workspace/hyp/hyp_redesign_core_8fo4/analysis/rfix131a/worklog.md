@@ -14278,3 +14278,24 @@ only one ALU link per iteration; the load hit latency dominates. If
 confirmed at later samples, the scan-relevant experiment is the load-path
 stage reduction, not more ALU chain work. aluind remains the key chain
 vs window divergence datapoint.
+
+## ALUIND DIVERGENCE VERDICT — chain latency is NOT the whole story
+- mc_aluind arb1: 540,847 cycles vs baseline 540,866 — FLAT (noise).
+- mc_depchain same binary: exactly -1cy/link (72->64 cy/iter).
+INTERPRETATION: the dependent-chain latency improved exactly as predicted,
+but independent-op throughput is completely unchanged. aluind's 2.7cy/instr
+cap is therefore NOT chain-latency-bound — a different serializer dominates
+independent throughput: candidates are (a) branch resolution serialization
+(baseline census: notissued br=100k/540k cycles — the loop branch waits for
+the addi chain link, which DID get faster, yet no improvement — so the
+branch cost is NOT the addi-wakeup but branch resolution/steering itself),
+(b) window/speculation depth — 32-entry scoreboard / branch-in-flight
+limits throttling loop overlap, (c) dispatch/rename bandwidth.
+CAMPAIGN CONSEQUENCE: chain repair alone cannot rescue scan or real code.
+The throughput cap is co-primary. This refines the experiment matrix:
+1. scan verdict on arb1 (running) — if flat, confirms throughput binding.
+2. branch-resolution anatomy — how many branches can be in flight, what
+   serializes resolution-to-redirect (the FeEpoch/override machinery).
+3. window-depth experiment — scoreboard entries 32->64 is a config knob
+   (NrScoreboardEntries) needing no RTL design work: cheapest test of the
+   window hypothesis. LOAD BUFFER 8 entries may also cap scan specifically.
