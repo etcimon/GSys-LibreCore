@@ -2793,6 +2793,75 @@ assign mst_req_o  = slv_req_i;
 `endif
     //pragma translate_on
 
+    //pragma translate_off
+`ifndef SYNTHESIS
+    // [l2svc] serve-path occupancy decomposition (D1 instrumentation, hyp8 only):
+    // discriminates the serialized per-line cost into sink-stretch (r_ready low
+    // during serve/hit bursts), arbitration bubbles (S_IDLE while a serve is
+    // pending), fill-latency starvation (S_IDLE, nothing ready, fills in flight)
+    // and demand starvation (S_IDLE, nothing in flight at all). Periodic print
+    // every 100k cycles plus final, gated on +smt_stats like the ls_ dump.
+    bit svc_en;
+    longint unsigned svc_cyc, svc_serve_cyc, svc_serve_stall;
+    longint unsigned svc_hitresp_cyc, svc_hitresp_stall;
+    longint unsigned svc_idle_pend, svc_idle_np_nofill, svc_idle_np_fill;
+    longint unsigned svc_tag_cyc, svc_hitwait_cyc, svc_other_cyc;
+    longint unsigned svc_serve_done, svc_hit_done;
+    initial begin
+      svc_en = $test$plusargs("smt_stats");
+      svc_cyc = 0; svc_serve_cyc = 0; svc_serve_stall = 0;
+      svc_hitresp_cyc = 0; svc_hitresp_stall = 0;
+      svc_idle_pend = 0; svc_idle_np_nofill = 0; svc_idle_np_fill = 0;
+      svc_tag_cyc = 0; svc_hitwait_cyc = 0; svc_other_cyc = 0;
+      svc_serve_done = 0; svc_hit_done = 0;
+    end
+    always @(posedge clk_i) begin
+      if (!rst_ni) begin
+        svc_cyc <= 0; svc_serve_cyc <= 0; svc_serve_stall <= 0;
+        svc_hitresp_cyc <= 0; svc_hitresp_stall <= 0;
+        svc_idle_pend <= 0; svc_idle_np_nofill <= 0; svc_idle_np_fill <= 0;
+        svc_tag_cyc <= 0; svc_hitwait_cyc <= 0; svc_other_cyc <= 0;
+        svc_serve_done <= 0; svc_hit_done <= 0;
+      end else if (svc_en) begin
+        svc_cyc <= svc_cyc + 1;
+        if (state_q == S_SERVE) begin
+          svc_serve_cyc <= svc_serve_cyc + 1;
+          if (!slv_req_i.r_ready) svc_serve_stall <= svc_serve_stall + 1;
+        end else if (state_q == S_HIT_RESP) begin
+          svc_hitresp_cyc <= svc_hitresp_cyc + 1;
+          if (!slv_req_i.r_ready) svc_hitresp_stall <= svc_hitresp_stall + 1;
+        end else if (state_q == S_IDLE) begin
+          if (serve_pend) svc_idle_pend <= svc_idle_pend + 1;
+          else if (|fill_act_q) svc_idle_np_fill <= svc_idle_np_fill + 1;
+          else svc_idle_np_nofill <= svc_idle_np_nofill + 1;
+        end else if (state_q == S_TAG) begin
+          svc_tag_cyc <= svc_tag_cyc + 1;
+        end else if (state_q == S_HIT_WAIT) begin
+          svc_hitwait_cyc <= svc_hitwait_cyc + 1;
+        end else begin
+          svc_other_cyc <= svc_other_cyc + 1;
+        end
+        if ((state_q == S_SERVE) && slv_req_i.r_ready && (serve_beat_q == serve_len_q))
+          svc_serve_done <= svc_serve_done + 1;
+        if ((state_q == S_HIT_RESP) && slv_req_i.r_ready && (beat_q == len_q))
+          svc_hit_done <= svc_hit_done + 1;
+        if ((svc_cyc % 100000) == 99999)
+          $display("[l2svc] %m cyc=%0d serve=%0d/%0d hit=%0d/%0d idleP=%0d npNF=%0d npF=%0d tag=%0d hw=%0d oth=%0d sdone=%0d hdone=%0d",
+                   svc_cyc, svc_serve_cyc, svc_serve_stall, svc_hitresp_cyc, svc_hitresp_stall,
+                   svc_idle_pend, svc_idle_np_nofill, svc_idle_np_fill,
+                   svc_tag_cyc, svc_hitwait_cyc, svc_other_cyc, svc_serve_done, svc_hit_done);
+      end
+    end
+    final begin
+      if (svc_en)
+        $display("[l2svc] final %m cyc=%0d serve=%0d/%0d hit=%0d/%0d idleP=%0d npNF=%0d npF=%0d tag=%0d hw=%0d oth=%0d sdone=%0d hdone=%0d",
+                 svc_cyc, svc_serve_cyc, svc_serve_stall, svc_hitresp_cyc, svc_hitresp_stall,
+                 svc_idle_pend, svc_idle_np_nofill, svc_idle_np_fill,
+                 svc_tag_cyc, svc_hitwait_cyc, svc_other_cyc, svc_serve_done, svc_hit_done);
+    end
+`endif
+    //pragma translate_on
+
   end  // gen_l2
 
 endmodule
