@@ -377,4 +377,44 @@ import hpdcache_pkg::*;
         endcase
     end
     //  }}}
+
+//pragma translate_off
+`ifndef SYNTHESIS
+    // [hwpf] engine activity census (hyp8 only): discriminates the prefetch
+    // inactivity hypotheses — never armed (trig=0), trigger-starved
+    // (snoopwait dominant), inflight-capped (capwait), or response-starved
+    // (req without rsp). Gated on +smt_stats; %m names the engine instance.
+    bit pf_en;
+    longint unsigned pf_cyc, pf_trig, pf_req, pf_rsp, pf_done;
+    longint unsigned pf_snoopwait, pf_capwait, pf_idle;
+    initial begin
+      pf_en = $test$plusargs("smt_stats");
+      pf_cyc = 0; pf_trig = 0; pf_req = 0; pf_rsp = 0; pf_done = 0;
+      pf_snoopwait = 0; pf_capwait = 0; pf_idle = 0;
+    end
+    always @(posedge clk_i) begin
+      if (!rst_ni) begin
+        pf_cyc <= 0; pf_trig <= 0; pf_req <= 0; pf_rsp <= 0; pf_done <= 0;
+        pf_snoopwait <= 0; pf_capwait <= 0; pf_idle <= 0;
+      end else if (pf_en) begin
+        pf_cyc <= pf_cyc + 1;
+        if (state_q == SNOOP)  pf_snoopwait <= pf_snoopwait + 1;
+        if (state_q == IDLE)   pf_idle      <= pf_idle + 1;
+        if ((state_q == WAIT) && is_inflight_max) pf_capwait <= pf_capwait + 1;
+        if ((state_q == SNOOP) && snoop_match_i)  pf_trig <= pf_trig + 1;
+        if (inflight_inc)      pf_req  <= pf_req + 1;
+        if (inflight_dec)      pf_rsp  <= pf_rsp + 1;
+        if ((state_q == DONE) && (state_d == SNOOP || state_d == IDLE)) pf_done <= pf_done + 1;
+        if ((pf_cyc % 100000) == 99999)
+          $display("[hwpf] %m cyc=%0d trig=%0d req=%0d rsp=%0d done=%0d snoopwait=%0d capwait=%0d idle=%0d",
+                   pf_cyc, pf_trig, pf_req, pf_rsp, pf_done, pf_snoopwait, pf_capwait, pf_idle);
+      end
+    end
+    final begin
+      if (pf_en)
+        $display("[hwpf] final %m cyc=%0d trig=%0d req=%0d rsp=%0d done=%0d snoopwait=%0d capwait=%0d idle=%0d",
+                 pf_cyc, pf_trig, pf_req, pf_rsp, pf_done, pf_snoopwait, pf_capwait, pf_idle);
+    end
+`endif
+//pragma translate_on
 endmodule

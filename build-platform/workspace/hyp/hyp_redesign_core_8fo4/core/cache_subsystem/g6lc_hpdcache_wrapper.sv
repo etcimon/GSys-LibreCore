@@ -363,6 +363,40 @@ module g6lc_hpdcache_wrapper
         end
       end
     end
+
+//pragma translate_off
+`ifndef SYNTHESIS
+    // [hwpft] trainer activity census (hyp8 only): with the [hwpf] engine
+    // census this discriminates never-trained (fire high, arm=0) from
+    // never-triggered (arm high, engine trig=0) from trained-and-dead
+    // (arm then disarm churn). Gated on +smt_stats.
+    bit tr_en;
+    longint unsigned tr_cyc, tr_fire, tr_arm, tr_disarm, tr_fwd;
+    initial begin
+      tr_en = $test$plusargs("smt_stats");
+      tr_cyc = 0; tr_fire = 0; tr_arm = 0; tr_disarm = 0; tr_fwd = 0;
+    end
+    always @(posedge clk_i) begin
+      if (!rst_ni) begin
+        tr_cyc <= 0; tr_fire <= 0; tr_arm <= 0; tr_disarm <= 0; tr_fwd <= 0;
+      end else if (tr_en) begin
+        tr_cyc <= tr_cyc + 1;
+        if (hwpf_load_fire)      tr_fire   <= tr_fire + 1;
+        if (hwpf_program_event)  tr_arm    <= tr_arm + 1;
+        if (hwpf_disable_event)  tr_disarm <= tr_disarm + 1;
+        if (hwpf_load_fire && hwpf_line_forward) tr_fwd <= tr_fwd + 1;
+        if ((tr_cyc % 100000) == 99999)
+          $display("[hwpft] %m cyc=%0d fire=%0d fwd=%0d arm=%0d disarm=%0d",
+                   tr_cyc, tr_fire, tr_fwd, tr_arm, tr_disarm);
+      end
+    end
+    final begin
+      if (tr_en)
+        $display("[hwpft] final %m cyc=%0d fire=%0d fwd=%0d arm=%0d disarm=%0d",
+                 tr_cyc, tr_fire, tr_fwd, tr_arm, tr_disarm);
+    end
+`endif
+//pragma translate_on
   end else begin : gen_hwpf_csr_passthrough
     assign hwpf_base_set_sel = hwpf_base_set_i;
     assign hwpf_base_sel = hwpf_base_i;
