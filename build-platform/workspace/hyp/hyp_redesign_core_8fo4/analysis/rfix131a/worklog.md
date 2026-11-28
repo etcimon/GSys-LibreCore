@@ -14182,3 +14182,50 @@ Design decision record:
   cost and justifies evaluating deeper collapses; if unchanged, the
   staging is elsewhere (operand-forward/iss_q side) and the next target
   shifts.
+
+## SESSION HANDOFF STATE (arb1 experiment in flight)
+
+Infrastructure in place:
+- closure-mc-arb1 on the testharness: pfpace2 tree + hyp_arb1 transform
+  (IqArbStages=1) + harness target g6lc64_hyp8_mc_arb1. All uploads
+  md5-verified (hyp_pkg MATCH, mc_cfg MATCH, harness patched in place
+  remotely, verify count=1).
+- Build: /opt/testharness/runs/hyp8-witness-arb1/output/model/build.log
+- Watcher: auto_directed_when_ready.py hyp8-witness-arb1 mc-directed-arb1
+  "mc_depchain mc_aluind mc_loadhit" — auto-fires measurement when the
+  binary appears (pid file .devin-tmp/auto_arb1.log locally).
+- Extraction: python .devin-tmp/extract_arb1.py — one command, includes
+  the serial-t3 baseline numbers for direct comparison.
+
+Post-take pipeline anatomy mapped (for the followup experiment matrix):
+- take -> pay_read registered (+1, g6lc_iq.sv:646 "Registered payload read")
+  -> iqi presentation (+1) -> iss_q (+1) -> ex_stage fu_data (+1) -> A1 (+1)
+- IqSteerStages already at minimum 1 (same-cycle steer); IqSelStages at 1.
+- The followup targets in fault-reducing order after arb1:
+  1. payload-read/issue-presentation collapse (same class of change as
+     arb1 — pure pipeline reorganization, no new logic)
+  2. LoadPubStages/LoadUseExtra reduction for the load-use chain
+     (scan-relevant: LoadUseExtra=2 + DcacheHitExtra=2 pad the hit path)
+  3. operand-forward bypass deepening (highest complexity)
+- CRITICAL WARNING for any IqSpecWakeup work: the spec-broadcast path is
+  LITERAL-OFF in RTL with a fatal assert (g6lc_iq_bank.sv:1496); enabling
+  it is a timing redesign (failed at 70.7 FO4 in analyze-wake-r1/r2),
+  NOT a config experiment. Do not waste a build on it.
+
+Interpretation guide for the arb1 verdict:
+- depchain ~6.2cy/link (1cy drop): take-path attribution confirmed; each
+  remaining stage worth ~1cy; proceed down the matrix.
+- depchain unchanged: arbitration is not in the dependent-chain critical
+  loop (the candidates may already be registered upstream of the arb);
+  the cost lives in the post-take staging — retarget there.
+- aluind improvement with flat depchain: throughput vs latency divergence
+  — would indicate width/port effects rather than chain latency.
+
+Scan-impact expectation model: scan iteration = addr-add -> load ->
+checksum-add chain. If chain latency drops X cy and the load-use path is
+part of the chain, scan cadence improves roughly X/2 per iteration in the
+best case (two dependent links per iteration: agu-add and checksum-add,
+with the load latency itself unchanged). Even full chain repair (7.2->2cy)
+would at best halve scan time — the LSU hit-path latency (LoadUseExtra=2,
+DcacheHitExtra=2, LoadPubStages=1+LoadExPubStages=1) is the other half of
+the scan problem and needs its own experiment after the ALU chain work.
