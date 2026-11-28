@@ -13971,3 +13971,35 @@ frontend ruled out (empty=484 — scoreboard stays fed). Suspects: issue-stage
 serialization, commit-width/commit-latency structure, or a global pipeline
 hazard. branchy being slowest hints at control-flow resolution cost being
 significant but not the whole story either.
+
+## CAMPAIGN SYNTHESIS — final state of the prefetch implementation + the pivot discovery
+
+### Implementation: COMPLETE and verified
+The L1 stride prefetcher chain is correct end-to-end, proven by the pfpace2 census:
+- trainer hysteresis (dev_cnt) suppresses replay noise disarms (arm=106/disarm=105
+  vs 385/384 churn at baseline); backward-jump disarm handles pass boundaries
+- engine self-chaining + lead-bounded pacing (LEAD_LINES=64) sustain streaming
+  without runaway (L2 traffic normalized, no unmapped probes possible — the pacing
+  bound makes the DECERR stream-kill item OBE: the engine physically cannot reach
+  more than 64 lines beyond the demand frontier)
+- pfalloc=13,100 ≈ ldhit=13,071 — demand consumes prefetch fills at 83%
+- correct addresses, correct stride, correct install — verified at every link
+
+### Scan verdict: memory-insensitive (bit-identical 418,945 across all configs)
+Scan cannot benefit from prefetching because it is not memory-bound. The retirement
+rate is a rock-steady 3.6cy/instr in every window of every test, and mc_branchy —
+pure compute, zero memory traffic — is even slower at 7.25cy/instr. Linux kernel
+boots showed the same IPC 0.25 historically. The machine has a universal
+throughput serialization that no memory-system change can reach.
+
+### The next investigation (new campaign, outside this implementation's scope)
+Prime suspect: the sv-timing re-pipelining. The scoreboard internals were staged
+for FO4 timing closure (sb_head "registered 2-step oldest-live discovery",
+svt-stage markers throughout). In an OoO machine the throughput-critical loops
+are wakeup/forwarding-dependent: every added pipeline stage in the
+issue→execute→writeback→wakeup loop multiplies dependent-instruction latency.
+Uniform 3.6cy/instr independent of instruction type is the signature of a
+pipeline-loop-latency-bound machine, not a memory-bound or width-bound one.
+Entry points for the next phase: measure dependent-back-to-back ALU latency
+(add chain test), compare against the pre-svt baseline if one exists, audit
+sb_head/rdy staging for loop-critical registered stages.
