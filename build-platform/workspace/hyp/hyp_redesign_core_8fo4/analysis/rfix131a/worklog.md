@@ -14126,3 +14126,12 @@ Fix directions in order of fault-risk (lowest first):
    highest fault risk: this is the path that was split for FO4)
 The depchain/aluind ratio when both land will quantify the ceiling available
 to each step.
+
+## HANDOFF STATE (session end)
+- mc-directed-serial-t3 RUNNING autonomously on the pfpace2 binary: depchain hit
+  cyc=600k still running (~3.5cy/link implied), aluind/loadhit queued behind it.
+  No intervention needed; logs stream to the remote run dir.
+- Extraction: python .devin-tmp/extract_serial.py (tag fixed to t3) — prints
+  per-test totals, censuses, and the depchain/aluind ratio analysis.
+- The depchain link-latency verdict is already decisive (>3cy vs 1cy healthy);
+  aluind/loadhit refine the fix ceiling.
