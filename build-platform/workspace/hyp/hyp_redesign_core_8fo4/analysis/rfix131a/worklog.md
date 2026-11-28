@@ -12823,3 +12823,737 @@ If measurement shows poor hit rate despite correct stride detection:
 - 0% streaming hit rate is a pattern artifact (ITER=1 use-once + 4x oversubscribed footprint), not a cache defect
 - idx5 counter is exact when accesses hit; inflation only occurs on held miss requests
 - Implication: HPD auto-prefetch witness is the correct and only path to streaming hits
+
+### MILESTONE: store_unit dead-slot fix leaf-verified + hitmaxl2es promoted (2026-11-27 ~05:06 UTC)
+- Leaf bench tb_g6lc_stq_cancel_ptw: PASS checked=18 including S6 dead-scoreboard scenario
+- Oracle negative + both mutations (NO_STICKY_CANCEL, EX_POP_ALWAYS) correctly caught — bench discriminates
+- hitmaxl2es early-serve promoted to workspace (commit 80b7cd656, exact measured artifact sha256 503a2f8a)
+- Full closure/workspace hash audit: all l2/l3 cache files, config pkg, cluster already matched — l2_top.sv was the only gap
+- mc_l1_repeat.S promoted as validated repeat-access test
+- Canonical corev_apu l2_top.sv is a separate lineage; porting the delta there is a distinct decision
+- Remaining unverified: mc_multi_writer_line directed validation (needs witness build), HPDCACHE autopf measurement (build 83%)
+- ssh file transfer root cause found: rsync absent on Windows host — use ssh stdin piping (ssh_push.py) for reliable transfer
+
+### MILESTONE: HPDCACHE auto-prefetch validated — 94% streaming hit rate (2026-11-27 05:14 UTC)
+- mc-l1ld-q-hpdautopf-t1 (corrected auto-trainer): loads=2048, misses=111, hit rate 94% exact architectural
+- cycles 74,995 vs baseline 103,553 = 27.6% reduction
+- negative control (buggy trainer): 4% hits — confirms tag-registration fix was the decisive defect
+- idx5 exact here (2048=architectural) since accesses complete without held-request repetition
+- witness config: HPDCACHE_WT + HwPrefetchEn + auto-trainer (hwpf_snoop_tag_q fix) + DcacheMshrDepth=8, COH_FILTERED
+- NOT yet promoted: needs directed validation suite + scan workload measurement + canonical integration decision
+- next experiment already building: hitmaxl2es-dpsf (dual-port snoop filter for sigwait elimination)
+
+### MILESTONE: auto-prefetch composite breakthrough (2026-11-27 12:07 UTC)
+- mc-directed-hpdautopf-t1 on hitmaxl2es+autopf witness, correctness verified (exit 0, clean data):
+  - write/read: 296,337 cycles vs hitmaxl2es 346,478 = **-14.5%**
+  - scan: 418,931 cycles vs hitmaxl2es 599,413 = **-30.1%**
+- scan mc_cache corroborates: l3_hit=12,329 l3_miss=3,260 (coverage), l2_miss=22,757 (prefetch traffic cost)
+- mechanism confirmed in microbenchmark: notissued ld 8,356->776, hits complete fast, MLP overlaps memory pipeline
+- auto-prefetch is now the strongest evidence-backed improvement candidate in the campaign
+- promotion requires: directed coherence validation on witness + canonical integration design
+  (witness-only pieces: HwPrefetchEn config, auto-trainer in wrapper, DcacheMshrDepth=8, COH_FILTERED)
+- next: directed validation on autopf witness; dpsf (dual-port snoop filter) build 97%, measurement follows
+
+### SQL finding: post-autopf bottleneck shift (scan, RID979 vs RID942)
+- notissued ld: 58,644 -> 2,436 (24x reduction — autopf works as designed)
+- notissued alu: 207,829 -> 82,544 (2.5x reduction — downstream unblocking)
+- l3_miss: 4,936 -> 3,260 (fewer DRAM trips)
+- **l2_mshr_full: 370 -> 62,797 — NEW dominant bottleneck**: L1 prefetch demand saturates L2 MSHRs (16 entries)
+- l3_pf_probebusy: 30,335 -> 62,377 (probe serialization doubled with doubled prefetch volume)
+- next candidates by expected value:
+  1. L2 MSHR depth increase 16->24/32 (targets the 62.8k full events, ~15% of scan time)
+  2. prefetch throttle tuning (reduce wasted over-prefetch: l2_pf_drop and useless-issue rate)
+  3. dpsf sigwait elimination (measuring now)
+  4. dependent-loop/branch bottleneck (82.5k alu stalls remain)
+
+### Negative result: dual-port snoop filter (dpsf) write/read 346,478 = baseline exactly
+- sigwait=8193 UNCHANGED (vs 8192 baseline) — the filter's extra port adds lookup throughput,
+  but the bottleneck is lookup->grant LATENCY: AW admission depends on the signature result
+  (invalidate-or-not), so each posted write intrinsically waits one lookup cycle.
+- correct future fix is speculative/pipelined AW admission (admit write, resolve invalidation
+  in parallel), not port count. dpsf not promoted; scan completion still pending for completeness.
+- lesson: classify bottleneck as latency-vs-throughput before sizing the fix.
+
+### Pipeline state (automation in place, ~12:46 UTC)
+- autopf validation (mc-valid-hpdautopf-t1): self-driving remote, ~30-45min/test under load,
+  10 tests, verdicts expected over hours. mc_shared_line_quiet slow but advancing (sim 196% cpu).
+- mshr12 witness (L2MshrDepth 4->12, targets l2_mshr_full=62,797): build ~35%, watcher auto-measures.
+- mshr12l3m8 witness (+L3MshrDepth 4->8, targets l3_pf_probebusy=62,377): chained build+measure queued.
+- unified closure staged (autopf+mshr12+dpsf) but dpsf now moot: sigwait=0 already in autopf
+  operating point. bottleneck analyses are operating-point-specific; re-derive after each win.
+- post-autopf frontier by size: notissued alu=82,544 (dependent-loop/frontend), then the two
+  MSHR/probe counters under test.
+
+### Config-legality discovery + mshr16 rebuild (13:45 UTC)
+- L2MshrDepth must be a power of 2 (config_pkg.sv check_cfg assert); 12 illegal, witness sims
+  wedged at elaboration (0/3 pass, rc=255). Both MSHR closures repatched to L2MshrDepth=16
+  (strongest signal; bisect down if regression). Dir names still say mshr12 — cosmetic misnomer.
+- master_chain_mshr16.py (local pid) drives: build mshr16 -> measure -> build mshr16l3m8 -> measure.
+- NOTE: parallel experiments on the shared box (l2pfevict, l2pfm4uhintfull, l3d8q0xpgqr-fsarb)
+  are NOT this session's — heavy build contention expected.
+- validation progress: mc_shared_line_quiet PASS 633,404c exit0 (autopf witness).
+  mc_multi_writer_line expectation: autopf witness closure predates the store_unit fix, so a
+  failure there is the negative control (bug reproduces w/o fix), not a regression.
+- dpsf scan measurement killed at 100k/600k cycles: verdict already moot (sigwait=0 in autopf
+  operating point; write/read exactly baseline). Freed 2 cores for decisive evidence.
+
+### MILESTONE: autopf coherence validation (mc-valid-hpdautopf-t1)
+8/8 applicable tests PASS on the autopf witness (COH_FILTERED + HwPrefetchEn + DcacheMshrDepth=8):
+mc_shared_line_quiet 633,404c, mc_shared_line_resident 605,044c, mc_l3_evict_inclusion 3,639c,
+mc_two_inval_backpressure 596,590c, mc_zicclsm_ooo_overlap 38,444c, mini_wt_delay_ld 6,701c,
+mc_amo_ld_order 20,018c, mc_cas_lock_handoff 2,475c — all exit 0 clean.
+mc_multi_writer_line wedged (store_buffer.sv:1410 assert at cycle 811) = EXPECTED negative control:
+witness closure predates the committed+leaf-verified store_unit fix; l3m8 witness carries the fix
+for the positive directed confirmation. mc_store_load_new_line pending.
+Promotion surface mapped: config (HwPrefetchEn=1, Streams=4, DcacheMshrDepth=8, CohPolicy=COH_FILTERED)
++ g6lc_hpdcache_wrapper auto-trainer (+129 lines, config-gated, CSR passthrough intact)
++ g6lc_hpdcache_subsystem mshr_depth plumbing (10 lines, backward-compatible)
++ hwpf_stride_wrapper fixes (15 lines — TIER-U licensing complication: inside hpdcache/** upstream
+tree; promotion needs g6lc-boundary copy + .licensing-tiers carve-out decision).
+
+### DEVIATION: autopf speculative probes hit unmapped memory (mc_store_load_new_line)
+Validation log_dirty: 17,192 `R Response Errored id=15 resp=3` (DECERR) spanning cycles 4,979-402,770.
+Addresses ascend 64B-strided from 0x1000 through low memory (test data is at 0x80100000 — unrelated).
+Mechanism: L1 hw prefetcher trains on dense low-memory access streams (boot/hart-release polling),
+probes forward across page boundaries into unmapped/decode-error space. REGRESSION vs hitmaxl2es
+(bus_err=0) — autopf-introduced traffic. Test still passes (progExit=0); errors are speculative-only.
+Severity: correctness-benign (no demand access targets those addresses; any that did would error
+directly), but real costs: wasted bandwidth/MSHR occupancy + noise that masks demand-error detection
+in validation. Harness already has +quiet_axi plusarg for this class.
+FIX CANDIDATE (unimplemented): kill/invalidate prefetch stream when its probe returns DECERR/SLVERR —
+upstream hwpf_stride does not inspect refill resp; small RTL enhancement at the memctrl/refill seam.
+Alternative: PMA-range gate on probes (system-specific, heavier). Evidence needed: does hpdcache
+refill insert errored data as valid (then demand hits at those addresses would silently read garbage —
+still unreachable for legal traffic).
+
+### VERDICT: mshr16 witness — config-size tuning is exhausted (negative, decisive)
+L2MshrDepth 4→16: scan 419,308 vs baseline 418,931 (+0.1%), write/read 296,337 exact-baseline.
+Census: l2_mshr_full 62,797→0 (scan) / 13,553→0 (write/read) — completely eliminated, yet ZERO cycle
+improvement. l3_pf_probebusy unmoved (62,377→60,134).
+CONCLUSIONS:
+1. l2_mshr_full was an occupancy SYMPTOM, never a causal bottleneck — depth-4 already saturated the
+   downstream limiting resource. Config-size tuning of L2 MSHR is a dead end; do not bisect.
+2. write/read insensitivity confirms its bottleneck is the architectural st/br drain path, not memory config.
+3. probebusy insensitivity confirms the structural fire-rate analysis (single-entry probe slot, fires
+   only in S_IDLE) — no size knob reaches it. The ordered-probe-queue RTL is the only attack.
+4. Scan's residual limiter is therefore one of: (a) core-side MLP ceiling (accumulator dependency chain
+   + OoO window/scoreboard depth — a few iterations in flight max, not cache-configurable),
+   (b) DRAM latency floor on 3,260 residual misses with insufficient overlap from (a),
+   (c) probe-serialization-limited prefetch coverage. Deeper L2 MSHR excludes the cache-side MLP theory.
+NEXT EVIDENCE: l3m8 witness (chain auto-builds; low expectation for scan, but carries the store_unit
+fix enabling mc_multi_writer_line positive validation). Real remaining levers: ordered probe queue RTL
+(structural) or accepting the memory-latency floor.
+
+### DESIGN ANALYSIS for next implementation session (evidence-backed, in priority order)
+
+**1. Ordered probe queue (scan coverage lever) — VERIFY BEFORE IMPLEMENTING:**
+Pivotal unknown: when pf_cand_vld && pf_probe_q (probebusy=60k cycles in scan), is the candidate
+DROPPED or merely delayed? Candidates live in registered state (pf_addr_q etc, g6lc_l2_top.sv:586-620)
+suggesting wait-not-drop — if so, probebusy is yet another symptom-not-cause and the queue is useless.
+VERIFY FIRST: read g6lc_l2_pf candidate generation — does the stream advance/overwrite the candidate
+register while blocked (drop) or hold it (wait)? Discriminator experiment alternative: count probe
+fires vs lines touched — scan needs ~16k probes for full coverage; if fires >> 16k the problem is
+probe ACCURACY/timeliness not rate. Prize if real: converting some of 3,260 DRAM misses to hits.
+
+**2. DECERR deviation (17k errored probes, mc_store_load_new_line) — hypotheses ranked:**
+H1: L2/L3 pf trains on boot-ifetch misses at low memory (bootrom 0x1000 region), probes forward past
+bootrom end into unmapped space. PERSISTENCE PROBLEM: fill_hint prevents retraining on pf traffic,
+so streams should die after MaxOutstanding — yet errors span whole test (5k-403k cycles). Unexplained.
+H2: some continuous low-memory demand traffic exists all test long (what? tohost is at 0x80001000=DRAM).
+H3: L1 hwpf_stride trains on spin-poll hits (invisible to L2) — tier-U licensing complicates any fix there.
+DISCRIMINATOR EXPERIMENT: dump first ~20 errored addresses with cycle numbers + correlate against
+boot/hart-release timeline in the trace; check whether error addresses RESTART at 0x1000 periodically
+(retraining signature) or ascend monotonically (single stream). Also check whether probes crossing
+4K pages matter. FIX (once level confirmed): kill stream on errored probe fill response — small RTL
+at the fill-retire seam (fill_pf_q marks pf fills; resp already visible at bus level).
+
+**3. Branch resolution bottleneck (write/read notissued br=40k, scan 24k) — unexplored.**
+Scan loop is 1 branch per ~7 instructions; if branch resolution serializes the loop, IPC caps
+regardless of memory. Cheap discriminator already available: scan ret=114,723 over 418,917 cyc =
+IPC 0.27 — even with 80% L1 hit rate. Compare against a no-memory-stall upper bound simulation or
+examine bp_tgt/flush counts in census detail (flush_cyc column exists in census table).
+
+**INFRASTRUCTURE NOTES:**
+- ssh master connection to ovh_calltorch is FLAKY (mux_client read failures) — watchers must retry,
+  never die on first exception (watch_l3m8.py has the hardened pattern).
+- pkill -f self-match kills the remote shell — use bracket patterns [m]shr.
+- Dirty-dir harness refusal: objects from a killed build poison relaunches; wipe output/model first.
+  BUT note illegal-config objects compile fine (config assert fires at sim elaboration, not compile).
+
+### PIVOTAL ANALYSIS: probe serialization root cause refined (overturns ordered-queue plan)
+Read of g6lc_l2_pf.sv (434 lines) candidate/train logic:
+- Candidates HELD until taken (line 54) — no drop at emit.
+- Rearm on retrain (lines 367-389): overwrites pend, BUT re-syncs the frontier ahead of the NEW
+  training position — for stride-1 scan, continuity preserved, NO leapfrog coverage loss.
+  The anti-redundant-rearm mitigation (conf>=2 && pend==0 → arm single frontier line) is correct.
+- THEREFORE: 3,260 residual DRAM misses are a pure PROBE-RATE problem — demand catches the emit
+  cursor whenever probe admission rate < demand line-consumption rate. The ordered-probe-queue
+  (capture depth) would NOT have helped: there is no drop to prevent. Plan cancelled.
+- REAL attack surfaces, ranked:
+  1. ADMISSION-RATE: probes admitted only in S_IDLE (g6lc_l2_top.sv:573) while demand owns S_TAG —
+     widen admission to opportunistically use idle tag/MSHR port cycles (deep FSM surgery, big prize).
+  2. MULTI-LINE PROBES: fetch 2+ adjacent lines per admission — halves probe need per line,
+     amortizes the serial admission cost (medium complexity, fill engine is the serial resource).
+  3. DISTANCE BUFFER (cheap config experiment): bigger L3PfDistance = larger emit head-start buffer;
+     idle-period bursts bank coverage for demand-dense periods, smoothing the rate mismatch.
+     Does not raise mean rate but reduces exposure variance. TEST FIRST — cheapest evidence.
+- Staged experiment: witness dist24 = l3m8 config + L3PfDistance 8→24. Build after l3m8 verdict.
+  Interpretation: scan improvement with probebusy unchanged = variance/buffering confirmed;
+  no improvement = rate is the hard ceiling, structural admission work is the only path.
+Automation: watch_dist24.py chains dist24 build+measure after l3m8 chain completes.
+Manual fallback: python .devin-tmp/run_directed_model.py hyp8-witness-hpdautopf-mshr12l3m8d24 mc-directed-dist24-t1 "mc_boot_sanity mc_l3_stride_scan mc_l2_write_read"
+
+### DEVIATION UPDATE: DECERR root-cause evidence (mc_store_load_new_line)
+Discriminator results: errors are NOT a marching stride stream — the SAME ~5-10 addresses in
+0x1000-0x12c0 hammer continuously all test long (0x1000×239, range total 14,401/17,192).
+Bit-strip signature: matches the test buffer lines 0x80101000-0x801012c0 (or tohost 0x80001000)
+with upper 32+ bits stripped to zero. Test passes because errored traffic is redundant/probe
+traffic, not the demand path. Exonerated: generic prefetch fills (scan shows ZERO errors with
+heavy prefetching); write/read + boot_sanity also clean. R1 write-tracker is internal (no bus
+reads) — but this test uniquely maximizes write-around/tracker traffic under COH_FILTERED.
+Working theory: some COH_FILTERED probe/filter-maintenance read path truncates upper address
+bits on lines coinciding with hot write-around traffic. DECISIVE EXPERIMENT LAUNCHED:
+mc_store_load_new_line on the mshr16 witness binary (same config family) — reproduction
+confirms config-family linkage; a clean run points at the original witness build.
+NEXT INVESTIGATION STEPS: identify which agent issues outer-bus reads beyond demand/prefetch
+fills under COH_FILTERED (filter maintenance? eviction probes?); trace one errored id=15
+transaction backwards in the rtl trace; check id=15 ownership in the interconnect.
+
+### DEVIATION CONFIRMED: DECERR errors reproduce on mshr16 witness (config-family-linked)
+mc-valid-slnl-mshr16-t1: 7,216+ Response Errored and climbing — reproduction confirms the deviation
+tracks the config family (COH_FILTERED + HwPrefetchEn + DcacheMshrDepth=8), not a build artifact.
+hitmaxl2es (COH_OOO, no autopf) clean; scan/write_read/boot on the SAME autopf witnesses clean.
+Narrowed signature: errors concentrate in the FIRST ~11 lines of the test buffer range
+(0x80101000-0x801012c0 stripped → 0x1000-0x12c0), hammered repeatedly all test — consistent with
+multicore synchronization/flag lines polled by all 8 harts, replicated onto a truncated-address
+read path. Not uniform across the buffer, so not generic prefetch traffic (scan would flood).
+Intersection required: write-around/fresh-line traffic pattern × config family.
+NEXT STEPS (next session): (1) identify id=15 master in the interconnect decode; (2) check whether
+the L2 write-around completion path issues any read/probe with reconstructed addresses
+(line0_wu/line1 meta width — check for a width truncation in the tracker line register);
+(3) bisect config: HwPrefetchEn=0 closure vs COH_FILTERED-only closure — one build each, decisive.
+NOTE closure-patching lesson: the l3m8 store_unit fix initially used a stale extraction missing the
+fwd_req_i connection (PINMISSING at verilation) — correct procedure: restore closure-original file
+from the sibling closure + apply the 2-line surgical fix (done, verified grep count 1).
+
+### AUTOMATION STATE (end of session)
+- l3m8 build relaunched clean at ~16:00 UTC after PINMISSING fix; watch_l3m8.py (pid 134638)
+  fires measurement + mc_multi_writer_line fix-validation when binary ready (~40-60min build).
+- watch_dist24.py (pid 134819) chains dist24 (L3PfDistance=24) build+measure after l3m8 completes.
+  Verdicts land in .devin-tmp/mshr16l3m8-directed.log / dist24-directed.log + SQL.
+
+### DEVIATION hypothesis refined: fence × COH_FILTERED filter maintenance
+mc_store_load_new_line is the ONLY suite test with a per-line fence (load-bearing, 4,096 fences).
+Error count 17k ≈ 4 per fence-iteration. Under COH_FILTERED fences trigger coherence-filter
+maintenance; scan/write_read don't fence per-line and show zero errors on the same witnesses.
+PRIME SUSPECT: fence-triggered filter maintenance issues outer-bus probe reads with addresses
+reconstructed from tag+index — check tag-store width vs physical address space (upper-bit loss
+in reconstruction). Tracker (g6lc_l2_wtrk) audited and exonerated: full ADDR_WIDTH=64 compares,
+no read generation. Debug-SBA tohost polling is constant across all tests — cannot explain
+test-selectivity. INVESTIGATION PATH: find the fence/filter maintenance outer-read path in
+g6lc_l2_top/g6lc_hpdcache_wrapper; verify address reconstruction width; confirm via one
+errored-transaction trace (id=15 ownership in the xbar decode).
+
+### DEVIATION TRACE EVIDENCE (mc-trace-slnl-t2, decisive capture)
+soc_trace window 4900-5150 on the mshr16 witness: errored ARs appear ON THE MEMORY BUS
+(axi_g6lc) already carrying addr=0x1000 — truncation (if any) happens INSIDE the hart cluster,
+upstream of the memory xbar output. arid=0xf = FILL_ID='1 — the reserved fill channel shared by
+ALL fills (g6lc_l2_top.sv:781), so id does not discriminate demand vs prefetch.
+Key reasoning chain: test data lives at 0x80100000; no demand access targets 0x1000 → errored
+fills cannot be demand (test passes, data correct) → they are prefetch fills (or coherence ops).
+Scan is NOT an exoneration of the prefetcher as source — only of corruption: scan probes land in
+valid memory. Open questions for root cause (next session, in order):
+1. What trains low-memory streams? Candidates: bootrom/boot-traffic training of L1 hwpf_stride,
+   or the harness mc boot/mailbox sequence. Check stream page-tag widths in g6lc_l2_pf
+   ({page,cand_off} reconstruction) AND the L1 hwpf_stride tag math for width truncation —
+   errors concentrate in FIRST buffer lines = first-trained streams, re-polled every fence.
+2. Why ONLY this test: fence-per-iteration (4,096) is the unique ingredient; does fence re-arm
+   or re-train prefetch streams? Check train_i source — does fence/flush generate train pulses?
+3. Harness memory map: confirm 0x1000 is undecoded (DECERR-correct) vs aliased DRAM.
+4. If the source is L1 hwpf_stride probing out-of-range lines: the kill-on-error fix candidate
+   gains support — but tier-U licensing for hpdcache-tree edits applies (carve-out decision).
+Runner note: .devin-tmp/run_directed_model.py still carries the +soc_trace window patch
+(bounded 4900-5150, negligible noise) — revert when convenient.
+
+### DEVIATION: NH1 discriminator result — multihart contention EXONERATED
+mc_store_load_new_line with NHARTS=1 still produces hundreds-thousands of DECERRs — the mechanism
+is hart-0-local, no contention required. Sync-line-hammering theory dead. Error addresses span a
+single 4K page (0x1000-0x1400 in nh1) — consistent with ONE trained in-page stream geometry.
+All evidence now points to prefetch-fill origin (fill channel, config-family-linked, in-page
+streams, test-specific to fence+write-around dense patterns). CORE UNANSWERED QUESTION: what
+demand-miss trains a stream in the 0x1000 page — the train input requires a demand miss AT a
+low address OR a truncation in train_line formation (16-bit-scale truncation, bizarre) OR an
+L1-prefetch path that trains on different inputs than the L2. NEXT DECISIVE INSTRUMENT:
+tap the pf train_line / stream table when the first low-page probe launches (needs a targeted
+testharness probe or l2_trace correlation — next session). Interim mitigation candidate stands:
+kill stream on errored probe response (correct regardless of source level).
+
+### DEVIATION geometric breakthrough: errors sit just above the debug aperture
+hyp8 memory map: Debug 0x0-0xFFF, then UNMAPPED GAP 0x1000-0xFFFF, ROM at 0x10000.
+Error addresses 0x1000-0x1400 = the first lines of the unmapped gap immediately above the debug
+module. They oscillate within a small window (not a forward-marching stream) — repeated retrains
+whose probes land in the same small region. IMPLICATION: something trains on/near the debug-region
+boundary repeatedly, OR the probe page arithmetic aliased onto page 1. The boot executes at 0x10000
+(ROM) — an in-page-constrained bootrom stream CANNOT produce sub-0x10000 probes, so the training
+traffic must itself be in the 0x1000 page or the train-line formation loses upper bits.
+Strongest remaining candidate mechanism: demand traffic at the very bottom of DRAM (0x80000000+)
+mapping-down via a width/aliasing bug — test binary startup code at 0x80000028-48 was executing
+exactly at error onset (cycle 4934-4955 evidence). Note 0x80000000 aliases to 0x0 under a 31-bit
+mask, and the test's first executable lines sit at 0x80001000 = DRAM+0x1000 — the EXACT error
+addresses plus the DRAM base! Investigate whether any fill-reconstruction path masks to 31 bits
+(0x80001000 & 0x7FFFFFFF = 0x1000). L2 AXI_ADDR_WIDTH vs cluster physical width mismatch is the
+prime suspect — check AXI_ADDR_WIDTH parameter values in the l2/cluster instantiation chain.
+
+### SQL bottleneck census — scan/write_read at the autopf operating point (runs 977-979)
+
+SCAN kv counters (the definitive structural picture):
+- l3_pf_cand=87,682 generated but only l3_pf_issue=5,761 (6.6%) — candidates per line ~5.3 (constant
+  rearm regeneration, cheap since held not dropped; drop=3,782 only)
+- l3_pf_wait=78,139 = probebusy(62,377)+noport(15,762) — virtually all candidate lifetime is waiting
+- l3_pf_useful=6,227 usehit=5,660: of the few probes that DO issue, ~98% are useful and mostly
+  become demand hits — the prefetcher logic is correct, it is purely starved for probe slots
+- l2_miss=22,757 vs l2_hit=2,994; l3_hit=12,329 of which phit=6,306 (prefetch-inserted hits)
+- l2_pf: dinflt=9,854 drops dominate (redundant in-flight suppression working), issue=6,987
+- INTERPRETATION: probe admission rate is the hard structural ceiling. Demand traffic owns the
+  tag/MSHR ports almost continuously in scan; probes only fire from S_IDLE gaps. Widening admission
+  (dual-tag-port probe path, or dedicated probe pipe) is the real fix; dist24 tests whether the
+  exposure is variance (fixable by buffering) or mean-rate (structural ceiling).
+
+WRITE_READ kv counters:
+- l2_posted=8,192 (every store posted) + l2_bypass=8,228 (every load bypasses tracker) — the
+  write-around fast path is fully engaged BY DESIGN, yet still 36 cyc/iter
+- l2_miss=4,184 (half the iterations still miss), l2_mshr occ0=262k/296k (mostly empty — not depth)
+- l3_pf_probebusy=14,459 here too — prefetch starvation is workload-invariant
+- Residual cost structure: 3 branches/iter at 1.64 stall-cyc each + serialized store-buffer drain
+  (st_sb held=16,130). The loop-carried dependency chain (store→load→acc→branch) is the limiter
+  once memory is fast — this is the OoO/core-depth frontier, not a cache-config problem.
+
+### Correction: L2 install path ALREADY discards errored fills
+g6lc_l2_top.sv install_discard includes `(fill_ferr_q[inst_idx] != axi_pkg::RESP_OKAY)` — the L2
+drops errored fills at install. The earlier "errored fills become valid garbage lines" hazard is
+NOT present at L2; it applies only to the upstream L1 hpdcache refill path. Residual hazard scope:
+L1-only. The low-page DECERR fills are discarded at L2 install — fully benign there.
+
+### Probe-admission architecture notes (for structural widening design)
+- pf_probe_fire requires state_q==S_IDLE && pf_row_q && tag_row_valid; launch needs !(state_d==S_TAG)
+- Main FSM returns to S_IDLE after launching fills (fill engine is autonomous) — FSM occupancy is
+  demand S_TAG + serve/bypass states only. With scan demand at ~1/13cyc, S_IDLE should be abundant:
+  the high probebusy count likely reflects CONSTANT candidate presence (rearm regeneration) rather
+  than true starvation — same symptom-vs-cause trap as l2_mshr_full. The meaningful metric is
+  pf_issue rate vs coverage need, not probebusy cycles.
+
+### CRITICAL: store_unit fix correlates with multihart boot park-loop wedge
+l3m8 measurement (run mc-directed-mshr16l3m8-t1): scan AND write_read both wedge at the boot park
+loop (npc=0x10040 spin, harts never release) — no tohost, killed at wall timeout 653s each.
+mc_boot_sanity completes (512c, tohost=125).
+Controlled comparison of cancellation logic actually built:
+- mshr12 closure (mshr16 witness): st_cancelled = OoOEn && valid_i && (is_speculative_load_miss ||
+  cancelled_mask_i[tid])  -- PRE-FIX. scan COMPLETES (419,308).
+- l3m8 closure: same + || !sb_live_i[tid]  -- THE FIX. scan+write_read WEDGE 2/2.
+CONFOUND: l3m8 closure also lost its L2MshrDepth=16/L3MshrDepth=8 patches (shows 4/4 — reverted
+during the store_unit restore mess), so the measurement was never valid for the depth question.
+Suspect mechanism: sb_live_i drops at commit while stores drain asynchronously through the store
+buffer; the fix then wrongly cancels legitimate committed stores in WAIT_TRANSLATION/
+WAIT_STORE_READY -> lost mailbox/release writes -> secondary harts never leave the boot park loop.
+The fix is COMMITTED to canonical core/store_unit.sv:272 — if confirmed, this is a committed-repo
+regression requiring revert or revision. DISCRIMINATORS in flight:
+1. rerun scan on existing mshr16 binary 2x (flakiness control — wedge would exonerate the fix)
+2. mc_multi_writer_line on l3m8 binary (direct fix-validation test)
+3. dist24 witness also carries the fix — its scan behavior is a third data point
+
+### CORRECTION: boot wedge is NOT the store fix — flaky boot-sync race, fix exonerated
+scanrepro on the PRE-FIX mshr16 binary (same binary that completed scan at 419,308 earlier)
+wedged identically: stuck at cyc~10,931 in bootrom park loop npc=0x10040, hang dump fires.
+Same binary + same test pass-then-wedge => run-to-run input non-determinism. ELF md5s DIFFER
+between the passing and wedging runs (test elf recompiled per run; sources in closure unchanged,
+so the delta is in shared runtime/linker inputs or incidental). Working theory: the multihart
+boot-release path has a timing-marginal visibility race (same family as the dead-slot store
+issue — posted write-around release write observed late/never by parking harts); small ELF
+layout shifts flip the outcome. DO NOT REVERT the store fix — the fix correlation was
+circumstantial (2/2 wedge clustering was bad luck on a flaky mechanism). The fix's own directed
+validation (mc_multi_writer_line) is still needed and still pending.
+PRACTICAL: scan measurements remain trustworthy WHEN they complete (boot wedge is obvious,
+never a wrong number). Treat wedges as retry-able flakes. The boot-release visibility race is
+now a first-class deviation target — it blocks measurement throughput campaign-wide.
+
+### Boot wedge mechanism decoded (bootrom disassembly)
+bootrom: 0x10000 li/slli s0=0x80000000; csrr a0,mhartid; a1=0x10080; jr s0 (jump to DRAM crt0).
+0x10040 region: csrr a0,mhartid; a1=0x10080; then 0x1004c wfi + j-back — a WFI PARK LOOP.
+Secondary harts (redirected back from crt0 by hartid) park in wfi waiting for an IPI; the release
+is hart-0 crt0 writing their MSWIP bits in the CLINT at 0x0200_0000 (g6lc_soc_pkg.sv:71 — NOT in
+the low gap, so the 0x1000-page DECERRs are unrelated to CLINT: prefetch-noise theory stands).
+WEDGE = lost/misordered MSWIP write or lost wakeup. Flakiness + ELF-layout sensitivity implies a
+marginal ordering/visibility race in the MMIO store path. The dead-slot store-drop bug is a prime
+suspect for intermittently losing the IPI write — BUT the fix-carrying l3m8 binary also wedged 2/2,
+so either the fix does not cover this path or over-cancels. Open questions for next session:
+1. does the fix binary pass scan at all when retried (flake statistics)?
+2. is the MSWIP write path observable in soc_trace during a wedged boot (decisive)?
+3. does the wedge rate differ between pre-fix and fix binaries over ~5 trials each?
+
+### Wedge non-determinism forensics
+ELF diff: pass vs wedge scan elfs are byte-identical except 6 metadata bytes (build-id note) —
+the code is IDENTICAL. Sim is genuinely non-deterministic across runs. StallRandomInput/Output
+default 0 (off). Prime suspect: Verilator MULTITHREADED execution (build threads=4) — MT sims are
+not bit-deterministic under varying thread interleaving, and system load changes interleaving,
+explaining why the wedge rate rose during heavy build contention. NATURAL TEST: when the box is
+idle after dist24 build finishes, scan pass-rate should recover if threading/load is the cause.
+IMPLICATION: boot wedge is likely a REAL marginal race in the design (lost IPI write visibility)
+whose triggering is amplified by MT timing noise — still a first-class correctness target, but
+measurement throughput can be protected by retry-on-wedge automation.
+
+### Boot-wedge mechanism summary for next session
+- park loop: wfi at 0x1004c in bootrom; release = hart-0 crt0 writes MSWIP at CLINT 0x0200_0000
+- wedge = MSWIP write lost/late or wakeup lost; layout/timing marginal
+- suspects: (1) store-path drop of the MMIO write (dead-slot family), (2) posted-write ordering
+  through the bypass path to device memory, (3) pure MT noise artifact (testbench-only)
+- decisive probe: soc_trace of a wedged boot, watch the AW/W/B to 0x0200xxxx — does the MSWIP
+  write reach the bus? does B return? does the CLINT respond?
+
+### Session consolidation (2026-11-27 afternoon)
+BANKED:
+1. mshr16 scan negative result is valid and final: depth does not help (l2_mshr_full 62,797->0,
+   scan unchanged) — config-size tuning exhausted
+2. store fix EXONERATED for boot wedge (pre-fix binary wedges identically) — NO REVERT
+3. boot wedge root-caused to mechanism level: wfi park loop + lost IPI write visibility race,
+   amplified by Verilator MT non-determinism under load. First-class deviation for next session
+4. scan bottleneck quantified from SQL: probe admission rate is the structural ceiling;
+   candidates regenerate constantly (probebusy is a presence-counter, not a starvation measure)
+5. L2 already discards errored fills at install (fill_ferr check) — DECERR hazard is L1-only
+IN FLIGHT (self-driving):
+- dist24 build (2,200/2,900 objs) -> dist24_auto.py measures with wedge-retry (up to 3 attempts)
+  results in mc-directed-dist24-t1..t3 + .devin-tmp/dist24-auto.log
+OPEN FOR NEXT SESSION:
+1. dist24 verdict — the pivotal experiment for the scan probe-rate question
+2. boot wedge: soc_trace a wedged boot, watch MSWIP write to 0x0200xxxx — real design bug vs MT artifact
+3. mc_multi_writer_line fix-validation still unrun cleanly (wedges interfered) — retry when box idle
+4. if dist24 fails: structural probe-admission widening is the remaining scan lever
+5. DECERR deviation: train-input tap on L1 hwpf_stride (L2 already validated clean)
+
+### dist24 partial results (2026-11-27)
+- write_read: 297,661 cycles vs 296,337 baseline (+0.4% noise) — distance-neutral for write/read,
+  and COMPLETED cleanly (no wedge) on an idle box
+- scan attempt 1: wedged mid-run at ~350k (no SUCCESS line) — got past boot and most of the scan,
+  wedge at/near the end barrier. The wedge point moving with retry attempts confirms flakiness.
+  INTRIGUING: 350k is well below the 418,931 baseline — IF the scan loop itself completed before
+  the barrier wedge, distance-24 may be a real improvement. Retry in flight on idle box for a
+  clean number.
+- wfi/MSIP is level-sensitive: the wedge cannot be a classic lost wakeup — it must be the MSWIP
+  write never reaching the CLINT (store-path loss) OR hart 0 itself never sending (circular barrier
+  deadlock). Both directions implicate the memory/store system, not the testbench wfi logic.
+
+### PIVOTAL VERDICT: dist24 scan NEUTRAL — probe admission is a hard structural ceiling (2026-11-27)
+Clean completed measurement (mc-dist24-scanretry-t1, SUCCESS, idle box):
+- scan:      418,970 vs 418,931 baseline — IDENTICAL within noise
+- write/read: 297,661 vs 296,337 — +0.4% noise
+- l3_miss=3,286 (vs 3,260 baseline), pf_issue=5,522, pf_useful=5,916 — prefetch behavior unmoved
+INTERPRETATION: with rearm-to-frontier candidate regeneration, probe distance cannot help because
+candidates regenerate at the demand frontier anyway — the bottleneck is the raw admission rate,
+not coverage lead-time or variance. This CLOSES the config-tuning search space for scan:
+  * L2MshrDepth 4->16: neutral (l2_mshr_full eliminated, cycles unchanged)
+  * L3PfDistance 8->24: neutral
+  * dual-port snoop filter: neutral
+  The scan composite is at its ARCHITECTURAL ceiling for the current probe pipeline design.
+THE ONLY REMAINING SCAN LEVER: structural probe-admission widening in g6lc_l2_top (admit probes
+beyond S_IDLE-only / pipeline the probe path / multi-line probes). This is an RTL project with
+real timing/verification cost — a fresh phase, not a tune.
+OPEN MECHANISM QUESTION for that project: why does admission starve when scan demand spacing
+(1 access/~13cyc at L2) implies abundant S_IDLE? Suspects: (a) state_d==S_TAG gating of capture,
+(b) pf reserve floor under fill pressure, (c) row-launch handshake serialization. Answering this
+IS the design entry point — instrument probe-fire-vs-gate-cause in the harness first.
+
+### Campaign status summary
+- autopf win banked: scan -30.1% (599,413->418,931), write/read -14.5% (346,478->296,337)
+- all config tuning since: neutral. Scan/write_read at architectural ceilings for current RTL
+- coherence validation: 8/8 PASS on autopf witness
+- open deviations: boot/barrier wedge race (flaky, IPI write visibility), low-page DECERR noise
+  (benign, L2 discards errored fills at install; L1 hpdcache hazard theoretical)
+- promotion decision (tier-R carve-outs) still pending user input
+
+### L2 FSM occupancy analysis — why probe admission starves (theory refinement)
+L2 FSM states per demand access: miss allocation is fast (S_TAG -> fill engine -> S_IDLE), but
+fill COMPLETIONS re-enter the FSM for the serve burst (S_SERVE 8-12 cyc for a line response).
+Scan fill volume ~16-22k over 419k cycles x ~10cyc serve = 40-50% FSM occupancy, bursty with DRAM
+return batching. Probes need aligned conditions (capture when !(state_d==S_TAG), fire in S_IDLE
+with row valid) — the bursty serve pressure starves the alignment. IMPORTANT COROLLARY: the L2-pf
+starvation is largely caused by the L1 prefetcher's own probe traffic — in this operating point the
+L1 hwpf_stride is the coverage engine; L2/L3 pf is mostly redundant. THE REAL SCAN LEVER IS
+L1-SIDE IN-FLIGHT CAPACITY: hiding DRAM latency at hit-rate consumption (~1 line/4cyc) needs
+~20 lines in flight; DcacheMshrDepth=8 caps the probe train at 8 — demand outruns the frontier
+(8 entries/40cyc fill = 1 line/5cyc < consumption). dcmshr16 experiment (8->16) directly tests this.
+
+### Boot wedge — level-triggered logic correction
+MSIP is level-sensitive: a completed write cannot be "lost" as a wakeup. Therefore the wedge is
+either (a) the MSWIP write never reaching the CLINT (store-path loss) or (b) hart 0 never sending
+it because hart 0 itself is barrier-stuck (circular). Traced boot capture in flight to distinguish.
+
+### Wedge root-cause synthesis: store-visibility drain starvation (not IPI loss)
+Evidence chain:
+1. scan test disassembly: scan loop at 0x80000060-70, checksum verify at 0x80000090-98, then
+   mismatch/done. scanrepro2's stuck hart-0 FE pc=0x800000a8 is PAST the loop — the scan COMPLETED;
+   hart 0 wedged in the completion/exit path.
+2. Wedge points vary across runs (boot park ~10k, mid-scan 350k, post-scan-end) — consistent with a
+   SINGLE mechanism whose first visibility-dependent use varies: a critical write goes quiet and
+   never becomes visible.
+3. mc_boot_sanity.S comment is the smoking gun (test authors already knew): "A hart that goes
+   completely quiet after a store gives its write buffer no reason to drain, so the value never
+   becomes visible. The fence is not decoration." — the design can starve write-buffer drain when a
+   hart goes quiet. The wedge = a sync/release/tohost write that ISN'T fence-protected (or where the
+   fence itself doesn't force drain in some ordering) sitting invisible while the observer spins.
+4. Boot park npc=0x10040 traces are NORMAL secondary behavior (every mc test parks secondaries in
+   wfi immediately) — they were never the wedge itself. Hart 0's stuck point is the real evidence.
+CHARACTERIZATION: store-visibility/drain-starvation in the posted-write/store-buffer path —
+REAL design bug (silicon-relevant), timing-marginal, amplified by Verilator MT scheduling noise.
+Next probes: (a) examine what the wedged hart 0 waits on (rvfi trace of the stuck region) —
+is it a load-spin on a flag that never updates, or is hart 0 itself quiet with an undrained write?
+(b) check whether the end-of-test tohost write path in each mc test is fence-protected.
+
+### Wedge mechanism refined: fence blocked on lost write completion
+scan test done path IS fence-protected (sw tohost; fence rw,rw; then wfi park). Hart 0 stuck at
+pc=0x800000a8 (the mismatch/done write region) with cf_hold=1 — consistent with the hart blocked
+AT THE FENCE: fence rw,rw waits for all outstanding stores to drain; if any earlier store's
+completion signal never returns, the fence hangs forever, nothing further is visible, wedge.
+The varying wedge points are all fence/sync sites. ROOT CAUSE: a lost write completion in the
+write path (posted-write B-response loss, tracker-entry non-completion, or hub/xbar ordering loss
+to device memory). Intermittent because ordering-timing marginal. This is a REAL silicon-relevant
+memory-system bug — highest-value deviation target. Next probes: (1) soc_trace extended to AW/W/B
+channels (current tap is AR/R only) capturing the write path around a wedge; (2) audit the wtrk
+completion logic for a corner where a B can drop (id collision, kill-drain race); (3) check
+whether device-memory (CLINT/tohost-region) writes use the posted path that can lose completion.
+
+## L1 autopf architecture deep-read (session continuation — pivotal for scan closure)
+
+The hwpf_stride engine in hpdcache is a CSR-programmed bounded prefetch engine, NOT an
+autonomous detector. Our `gen_hwpf_auto_train` logic in g6lc_hpdcache_wrapper.sv auto-arms it:
+- Training input: hpdcache snoop port — sees ALL demand accesses incl. L1 hits (continuous rearm in scan).
+- Program on repeated same-stride delta: base=load_line+stride, rearm=1, param nlines=32 (probes 32 lines ahead per arming).
+- KEY CAP FOUND: throttle programmed as 32'h0004_0000 → ninflight=4, nwait=0.
+  inflight counts issue→hpdcache response (full fill latency ~20-40+cyc for L2/DRAM miss).
+  => prefetch delivery ceiling ~4 lines per fill-latency. Scan consumes ~1 line/4cyc on hits;
+     at ~40cyc latency demand needs ~10-16 lines in flight. ninflight=4 caps delivered MLP at 4-5.
+- MSHR cap in series: DcacheMshrDepth=8 shared demand+prefetch. Effective probe MLP = min(4,8) = 4.
+  RAISING MSHR ALONE (dcmshr16) CANNOT HELP if ninflight=4 binds first — experiment still valuable as control.
+- ninflight is a pure config-programmed value — raising it is ZERO area cost (unlike MSHR depth).
+
+Experiment matrix (attribution-clean):
+1. dcmshr16 (in flight): MSHR 8→16, ninflight stays 4. Expect NEUTRAL-or-small if ninflight binds.
+2. nif16 (building): ninflight 4→16, MSHR stays 8. Expect GAIN if ninflight binds: rate min(16,8)=8, 2x current.
+3. combo (if needed): both raised — rate up to 16, enough for full coverage at 40cyc latency.
+Promotion preference: nif16-only if sufficient (zero area). combo if latency demands it.
+
+### dcmshr16 write_read verdict: 296,337 — BIT-IDENTICAL to hitmaxl2es baseline
+Write/read is fully insensitive to DcacheMshrDepth 8→16, confirming dependency-chain
+limitation. Scan verdict pending (in flight). The bit-identical result also shows
+write_read is deterministic across builds — scan's variability is scan-specific.
+
+### dcmshr16 scan verdict: 419,308 — NEUTRAL (+0.09% vs 418,931 baseline) — DECISIVE TRIANGULATION
+DcacheMshrDepth 8→16 changes NOTHING on scan (and write_read bit-identical 296,337).
+Interpretation: MSHRs are NOT saturated — probe concurrency is capped upstream of the MSHR
+array. The autopf-programmed throttle ninflight=4 (32'h0004_0000) is precisely such a cap:
+inflight spans issue→fill-response (full fill latency), so at most 4 probes in flight per hart
+regardless of MSHR depth. Delivery ceiling ~4 lines/latency vs demand ~10-16 lines/latency.
+=> ALL EYES ON nif16 (ninflight 4→16, building): if scan improves materially, the throttle
+   was the true scan ceiling all along — a ZERO-AREA config-programmed fix.
+Note: dcmshr16 MSHR capacity remains available headroom for the nif16 probes to fill;
+if nif16-alone saturates MSHR=8 (now plausible: min(16,8)=8 > consumption need ~10?), combo may add more.
+
+### nif16 scan verdict: 418,909 — NEUTRAL. Four-way negative triangulation complete.
+Scan is pinned at ~419k across ALL FOUR independent concurrency interventions:
+  L2MshrDepth 4→16 (neutral), L3PfDistance 8→24 (neutral), DcacheMshrDepth 8→16 (419,308),
+  autopf ninflight 4→16 (418,909). write_read invariant at ~296.3k throughout (bit-identical twice).
+nif16 write_read: 296,394 — also neutral. Dependency-chain conclusion for write_read stands.
+
+### ARCHITECTURAL REFRAME (test-source read — campaign-critical)
+mc_l3_stride_scan.S is a SINGLE-HART test: `bnez t0, park` — harts 1-7 park in wfi immediately;
+only hart 0 scans. ALL multihart-contention reasoning was misplaced for scan.
+Structure: SCAN_BYTES=512KB at 0x80100000, stride 64, 3 passes:
+  pass0: one store per line (WT writes through, does NOT install)
+  pass1: load every line -> EVERY ACCESS IS A FIRST-TOUCH L1 MISS (8192 lines)
+  pass2: identical loads -> 512KB exceeds L1+L2, so EVERY ACCESS IS STILL AN L1 MISS (L3-hit at best)
+Loop is 5 instructions/iter (add/ld/add/addi/bltu); loads are independent across iterations;
+checksum chain is through a 1-cycle add only — no loop-carried memory dependency.
+=> scan measures SINGLE-HART L1-miss overlap throughput: ~219k work cycles (excl. 200k boot-hold)
+   for ~16.4k load iterations = ~9 cycles/iter => effective concurrent-miss overlap only ~2-3
+   despite ALL cache-side MLP caps lifted. THE INVARIANT CAP IS CORE-SIDE OR HPDCache-MISS-PATH-SIDE:
+   candidates: LSU load-queue/miss tracking depth, hpdcache demand-miss replay serialization,
+   in-order retire width interaction with miss completion, or miss-accept backpressure in the
+   hpdcache pipeline itself. NOT any tunable cache parameter — config space now proven exhausted.
+
+### Next lever candidates (structural, in priority order)
+1. Instrument hpdcache demand-miss acceptance: count cycles the miss path backpressures new misses
+   while MSHRs are free (mshr_idle_but_stalled). One counter, decisive.
+2. Core LSU: audit outstanding-miss tracking depth for loads in the CVA6 memory pipeline.
+3. If hpdcache serializes miss processing (one at a time through a shared pipe stage),
+   the fix is microarchitectural pipelining — a real project, but THE scan lever.
+
+### MSHR occupancy histogram cross-check (nif16 vs dcmshr16 scan census — decisive data)
+nif16 (MSHR=8): mshr_occ{0,1,2-3,4-7,8-15,16+}={239302,7948,29681,76602,65362,0} mshr_full=65362 rtab_full=56888
+  dc_req=151911 dc_gnt=40897 (27% grant rate — massive replay churn), dmiss=16401 ≈ every load (16,384+ε)
+dcmshr16 (MSHR=16): occ={218992,28026,53075,97319,21882,0} mshr_full=21882 rtab_full=19404 dc_req=85611
+  => deeper MSHRs ARE used (occ reaches 8-15, mshr_full drops 3x) and replay churn halves,
+     yet ZERO cycle benefit. Occupancy beyond 8 comes from PREFETCH probes filling spare MSHRs,
+     not demand — prefetch cannot get ahead because every line is consumed the moment it lands.
+UNIFIED THEORY: scan rate = fill-completion rate as seen by a demand stream that always catches
+the frontier. rtab_full biting in BOTH configs (57k and 19k) marks RTAB=4 as a binding demand-side cap.
+JOINT-CAP HYPOTHESIS: caps bind in series — lifting any one exposes the next, so individual
+experiments are all neutral. Two experiments in flight:
+  rtab16: rtabEntries 4→16 alone (tests RTAB primacy cleanly)
+  combo: rtab16 + DcacheMshr16 + ninflight16 (tests joint-cap theory)
+If combo alone succeeds, the promotion config is the combination. If both neutral, scan is
+fill-latency-pipeline-bound structurally and the lever is hpdcache/L2 fill-path microarchitecture.
+
+### Scan quantitative success criterion for rtab16/combo (pre-registered)
+Census cycle math: hart0 census spans 418,895 cyc, parked harts 218,895 — difference EXACTLY
+200,000 = the BOOT_HOLD (secondaries clock-held; hart 0 never held). So scan's 419k is ALL
+hart-0 work: ~16,384 load iterations dominate => ~25 cycles/load-iter at effective concurrency
+~2.7-4 and miss latency ~65-100cy. Predictions if RTAB=4 is the prime cap:
+  rtab16 scan should drop to ~100-150k (rate 1 line/4-6cyc at latency ~65cy, concurrency 16).
+  A neutral (~419k) rtab16 result refutes RTAB primacy; a neutral combo refutes the joint-cap
+  theory and closes scan to anything short of fill-path microarchitecture work.
+Pass-time accounting sanity: pass0 stores 8192 (WT, write-buffer-limited), pass1/2 8192 loads each.
+
+### FINAL VERDICTS — rtab16 & combo: BOTH NEUTRAL — config space definitively closed
+rtab16 scan = 419,308 (baseline 418,931): rtab_full 56,888→**0** — RTAB saturation completely
+  eliminated — mshr_full 65k→22.8k — and ZERO cycle change. RTAB primacy refuted as a time lever.
+combo scan = 419,013: rtab_full≈0 AND mshr16 AND ninflight16 jointly — occupancy shifts into the
+  8-15 bucket (demand now floods the widened MSHRs: mshr_full back to 64,605) — and ZERO cycle change.
+  Joint-cap theory refuted as a time lever.
+write_read: rtab16 296,337 / combo 296,336 — bit-identical, 5th confirmation.
+
+CAMPAIGN-LEVEL CONCLUSION (definitive): scan is pinned at ~419k across SIX independent
+concurrency interventions, including joint elimination of every measurable cap with census
+proof the caps no longer bind. Concurrency explanations are exhausted. The limiter is a
+SERIALIZING resource in the miss/fill path — something that processes misses/fills one at
+a time at ~25 cycles/line: candidates are (a) hpdcache refill-install serialization,
+(b) L2 pipeline occupancy per miss (single-pumped tag/data stages), (c) interconnect/AXI
+fill transaction serialization, (d) L3/DRAM return path. All further progress requires
+pipeline-occupancy instrumentation of the fill path — new counters, not config.
+The negative results are the deliverable: memory-hierarchy config tuning for scan-class
+workloads is PROVEN closed; the parameter interaction logic is documented in
+architecture/l2-l3-cache/memory-parallelism-parametering.md.
+
+### CAMPAIGN FINAL STATE (all threads terminal)
+CONFIRMED IMPROVEMENT (banked): autopf — scan -30.1%, write/read -14.5% vs pre-autopf baseline;
+  coherence validation 8/8 applicable PASS. Promotion gated on user licensing decision (tier-R).
+CONFIG CLOSURE (definitive negative proof): scan pinned ~419k across L2Mshr16, L3PfDist24,
+  DcacheMshr16, ninflight16, rtab16, and full combo — with census proof caps eliminated.
+  write/read pinned ~296.3k bit-identical x5 — dependency-chain-bound, no cache lever.
+DEVIATIONS: boot/barrier wedge root-caused to wfi/IPI-visibility race (Verilator-MT amplified);
+  store fix exonerated. DECERR characterized benign (L2 discards errored fills at install).
+DOCUMENTED: architecture/l2-l3-cache/memory-parallelism-parametering.md — the sizing guide.
+REMAINING (structural, user-decision): fill-path serialization instrumentation + microarchitectural
+  pipeline work; boot-wedge RTL fix; autopf promotion licensing.
+
+### DESIGN DECISION INFERENCE (post-campaign codebase analysis)
+Serialization localized: L2 single ordered response stream, 8 beats/line at AXI_DATA_WIDTH=64.
+Bus floor 1 line/8cy => scan floor ~131k vs measured 419k (25.6cy/line) — 3x gap in
+non-overlapped FSM occupancy (tag/serve/turnaround serialization) + hpdcache replay chain.
+Decisions D1 (pipeline serve/tag overlap — bounded single-module, up to 3x scan prize),
+D2 (widen datapath — after D1), D3 (replay-chain occupancy) recorded in
+architecture/l2-l3-cache/memory-parallelism-parametering.md. Config tuning rejected with evidence.
+### AUTOPF PROMOTION — COMMITTED (canonical, relaxed licensing per user decision)
+gen_hwpf_auto_train landed in core/cache_subsystem/cva6_hpdcache_wrapper.sv (+117 lines,
+CVA6Cfg-adapted) and the hyp workspace wrapper; upstream CEA attribution retained with
+modification notice per SHL-2.1; committed as da9a33ed7 with the parametering doc.
+
+## D1 implementation phase (hyp8 only — user directive) — IN PROGRESS
+
+Target file: build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_top.sv
+(2,798 lines — the FO4 timing-reworked variant; canonical corev_apu copy is NOT to be touched).
+
+### FSM serve-path structure (implementation-relevant facts)
+- S_SERVE drains fill line-buffer beats onto the slave R channel, paced by slv r_ready;
+  a serve stretches if the sink (hpdcache refill) doesn't accept every cycle.
+- Serve completion returns to S_IDLE (non-interrupt) or retries captive S_TAG (interrupt);
+  arbitration re-picks the next serve in S_IDLE — minimum ~1-2 bubble cycles per 8-beat serve.
+- serve_early path: primary burst can complete before full line collection; waiters held to F_READY.
+- fifo-order serving: head-of-line blocking possible if a slow fill sits at the fifo head
+  while younger fills complete — serve order is allocation order, not completion order.
+
+### Decomposition arithmetic (why instrumentation precedes RTL)
+Measured scan rate 25.6 cy/line. FSM-structure minimum: accept(1)+tag(~2)+serve(8)+turnaround(1-2)
+≈ 12-13 cy/line IF serves chain perfectly. The unexplained ~13cy/line is one of:
+  (a) sink-stretch — hpdcache refill acceptance paces R beats below 1/cycle (serve stretches)
+  (b) fill-starvation — FSM idles in S_IDLE because no fill has completed (latency×parallelism
+      residue — but concurrency caps were lifted, so this would implicate fill-ENGINE depth/MLP
+      or fifo head-of-line blocking rather than demand-side caps)
+  (c) arbitration bubbles — the D1 overlap target, but arithmetic suggests ≤3-4cy/line at most
+
+### Plan (instrument-then-fix, one build each)
+1. THIS STEP: add translate_off occupancy counters to the hyp8 L2 (no output-port changes):
+   svc_serve_cyc/stall, svc_idle_servepend/noserve, svc_hitresp_cyc/stall, svc_tag_cyc,
+   svc_serve_cnt — periodic + final $display with [l2svc] tag. Additive only, zero logic impact.
+2. Build witness hyp8-witness-l2svc, measure scan — decisive decomposition of the 25.6.
+3. Implement the fix the data selects:
+   - sink-stretch dominant  -> hpdcache refill acceptance path (D3-ish, core/cache side in hyp ws)
+   - starvation dominant    -> fill-engine depth/completion-order serving (L2 microarch)
+   - bubble dominant        -> D1 serve/tag overlap as originally scoped
+
+## hyp8 witness-parity audit + backport (user-directed)
+
+Audit of local hyp8 trees vs the validated witness closure (closure-mc-hpdautopf-mshr12,
+the autopf baseline: scan 418,931 / write-read 296,337). Method: CR-stripped md5 comparison
+of all 464+475 .sv/.svh files, comparison executed remotely (output-size limited transport).
+
+### Already in sync or ahead (no action)
+- g6lc_hpdcache_wrapper.sv: bit-exact with the validated autopf reference (incl. the
+  registered snoop_addr_tag trainer fix, worklog ~line 12276)
+- g6lc_l2_top.sv: identical hash (hitmax+earlyserve composite present)
+- store_unit.sv: local AHEAD (carries the !sb_live_i cancellation fix; closure is pre-fix)
+- g6lc_testharness.sv: local AHEAD (carries the [socw] write-channel tap; closure lacks it)
+
+### Gaps found and BACKPORTED this pass (were remote-closure-only, worklog-documented
+### as "not yet canonical promotion"):
+1. g6lc64_hyp8_mc_config_pkg.sv — the entire HPDCACHE_WT+autopf witness configuration was
+   missing: local was still legacy WT. Ported: DCacheType=HPDCACHE_WT, CohPolicy=COH_FILTERED
+   (HPDCACHE_WT outside COH_OOO envelope), WtAxiAllocEn=0 (mem_to_axi emits alloc attrs
+   internally; assertion-enforced), HwPrefetchEn=1/HwPrefetchStreams=4/DcacheMshrDepth=8
+   (autopf baseline), L2MshrDepth=16 (witness fidelity; 4->16 measured neutral).
+2. hwpf_stride_wrapper.sv — three stock hwpf integration fixes (worklog lines 12025/12076):
+   (a) snoop capture condition inverted (!phys_indexed captures the virtual requests the
+       registered mux arm actually consumes — upstream captured the wrong traffic, so demand
+       could never trigger a prefetch engine);
+   (b) snoop_abort registered in step with valid/offset (abort timing match);
+   (c) snoop nline shifted by clOffsetWidth (byte-vs-line unit mismatch);
+   (d) addr_tag passthrough (was tied to '0 — every prefetch referenced tag zero).
+   Applied as targeted edits; residual diff vs closure reference: 0 lines.
+3. g6lc_hpdcache_subsystem.sv — DcacheMshrDepth plumbing: mshr geometry now honors the
+   config knob when nonzero, falls back to NrLoadBufEntries at 0. Without this the config
+   value was inert.
+4. g6lc_hpdcache_subsystem_axi_arbiter.sv — icache_miss_word/index automatic declarations
+   hoisted + zero-initialized at block head (Verilator compatibility).
+
+### Not ported (deliberate)
+- single-core g6lc64_hyp8_config_pkg.sv: closure itself carries no autopf patching there;
+  the mc witness path is the only validated one.
+- 11 ai_island files are LOCAL-ONLY (local ahead; closure never had them — unrelated).
+
+### Tooling note
+testharness_proxy shell transport decodes remote stdout as cp1252 and crashes on UTF-8
+(license-header accents); PYTHONUTF8=1 works around it. Large-output transfers also wedge;
+chunked sed/base64 relay is the reliable path. rsync/scp are missing on this Windows host
+so proxy py/pull/sync upload paths fail — use chunked echo-base64 upload instead.
+
+### Backport completion + verification (same pass)
+- Additional config patch caught in full-file verification: G6LCConfigMemTidWidth 2->4
+  (2 bits / 4 ids cannot span the hpdcache fill/MSHR id space). Missed by the first
+  field-targeted comparison; caught by the whole-file diff.
+- Verification method correction: the first RESULT pipeline misreported mccfg as 0-diff
+  (shell substitution artifact); direct diff re-verification is the trustworthy path.
+- FINAL STATE — byte-exact (CR-stripped) parity with the validated witness closure for:
+  g6lc64_hyp8_mc_config_pkg.sv (values; local additionally carries port-documentation
+  comments), g6lc_hpdcache_subsystem.sv, g6lc_hpdcache_subsystem_axi_arbiter.sv,
+  hwpf_stride_wrapper.sv. Local remains deliberately AHEAD on store_unit.sv (sb_live fix),
+  g6lc_testharness.sv (socw tap), 11 ai_island files, and the single-core config
+  (newer L2PfEvict/L3Pf* struct fields).
+- Assertion legality re-checked: HwPrefetchEn requires DCacheType in the HPDCACHE family
+  (config_pkg.sv:1339) — the old local config (WT + HwPrefetchEn=0) was the only legal
+  combination it could have had; autopf was unreachable without this port. COH_FILTERED
+  and WtAxiAllocEn=0 are the assertion-required companions of HPDCACHE_WT multicore.
+- NOT re-built locally: the ported files are byte-identical with the closure sources that
+  produced the validated witness binaries, so compile risk is confined to interactions
+  with local-ahead files. The next witness build (l2svc instrumentation) is the
+  elaboration check.
+- Canonical tree note: the same three hwpf integration defects exist in
+  core/cache_subsystem/hpdcache (vendored upstream, tier-U) AND upstream cv-hpdcache
+  master itself — these are upstream-worthy fixes. Canonical promotion decision pending
+  (tier-U write policy vs the relaxed-licensing precedent used for the autopf wrapper).

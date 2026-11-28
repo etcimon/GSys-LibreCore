@@ -2056,6 +2056,17 @@ module g6lc_testharness #(
         master[g6lc_soc::ROM].r_valid, master[g6lc_soc::ROM].r_ready,
         master[g6lc_soc::ROM].r_data, master[g6lc_soc::ROM].r_last);
     end
+    // Write-channel tap (boot-wedge investigation): the fence-blocking store
+    // never becomes visible; this shows whether the write reached the bus and
+    // whether B returned. awaddr/wdata/bresp at the hart xbar slave port.
+    if (rst_ni && soc_trace && soc_cyc >= soc_lo && soc_cyc <= soc_hi &&
+        (axi_g6lc_req.aw_valid || axi_g6lc_req.w_valid || axi_g6lc_resp.b_valid)) begin
+      $display("[socw] t=%0t | awv=%b awr=%b awaddr=%h awid=%h awlen=%h | wv=%b wr=%b wdata=%h wlast=%b | bv=%b br=%b bid=%h bresp=%h",
+        $time,
+        axi_g6lc_req.aw_valid, axi_g6lc_resp.aw_ready, axi_g6lc_req.aw.addr, axi_g6lc_req.aw.id, axi_g6lc_req.aw.len,
+        axi_g6lc_req.w_valid, axi_g6lc_resp.w_ready, axi_g6lc_req.w.data, axi_g6lc_req.w.last,
+        axi_g6lc_resp.b_valid, axi_g6lc_req.b_ready, axi_g6lc_resp.b.id, axi_g6lc_resp.b.resp);
+    end
   end
   //pragma translate_on
 

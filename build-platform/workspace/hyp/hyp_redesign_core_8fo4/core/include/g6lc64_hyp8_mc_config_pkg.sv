@@ -94,7 +94,7 @@ package g6lc_config_pkg;
   // truncated"); it was never propagated to the OoO packages, which
   // could not reach simulation to expose it.
   localparam G6LCConfigDcacheIdWidth = 5;  // hyp8-mc: NrLoadBufEntries floors at NrIssuePorts*4 = 32 (r71: 3 fired the time-0 assert on model2)
-  localparam G6LCConfigMemTidWidth = 2;
+  localparam G6LCConfigMemTidWidth = 4;  // witness baseline: 2 bits (4 ids) cannot span the hpdcache fill/MSHR id space
 
   localparam G6LCConfigWtDcacheWbufDepth = 8;
   // T28 (2026-10-14): the SL-W post-ACK fixup queue is ON here as on smt2.
@@ -125,7 +125,10 @@ package g6lc_config_pkg;
 
   localparam G6LCConfigPerfCounterEn = 1;
 
-  localparam config_pkg::cache_type_t G6LCConfigDcacheType = config_pkg::WT;
+  // hyp8-mc: HPDCACHE_WT is the validated witness baseline (autopf campaign,
+  // closure-mc-hpdautopf-*): the CV-HPDcache WT L1 carries the stride
+  // prefetcher the autopf auto-arming drives; legacy WT predates it.
+  localparam config_pkg::cache_type_t G6LCConfigDcacheType = config_pkg::HPDCACHE_WT;
 
   localparam G6LCConfigMmuPresent = 1;
 
@@ -300,7 +303,7 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       L2ByteSize: unsigned'(262144),
       L2SetAssoc: unsigned'(8),
       L2LineWidth: unsigned'(512),
-      L2MshrDepth: unsigned'(4),
+      L2MshrDepth: unsigned'(16),  // witness baseline (4->16 measured neutral; kept for closure fidelity)
       L2DataBanks: unsigned'(4),
       L2RoundRobinEn: bit'(1),  // LLC (L2 + L3) round-robin victim: WT data traffic is cacheable here (WtAxiAllocEn)
       NrHarts: unsigned'(G6LCConfigNrHarts),
@@ -314,7 +317,7 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       SmtStarveLimit: unsigned'(16),
       CoreSleepGate: bit'(G6LCConfigCoreSleepGate),
       NrCores: unsigned'(4),  // hyp8-mc
-      CohPolicy: config_pkg::COH_OOO,  // hyp8-mc: OoO multi-core WT (also derived by build_config)
+      CohPolicy: config_pkg::COH_FILTERED,  // HPDCACHE_WT is outside the COH_OOO envelope; use filtered coherence
       SnoopFilterEn: bit'(1),  // hyp8-mc: hub snoop filter on
       SnoopFilterEntries: unsigned'(0),  // auto -> 64xNrCores
       CohInvalDepth: unsigned'(4),
@@ -323,9 +326,9 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       WayPredEn: bit'(1),
       WayPredEntries: unsigned'(128),
       ReplPolicy: config_pkg::REPL_RRIP,
-      HwPrefetchEn: bit'(0),
-      HwPrefetchStreams: unsigned'(0),
-      DcacheMshrDepth: unsigned'(0),
+      HwPrefetchEn: bit'(1),  // autopf: demand-trained stride prefetch auto-arming (validated: scan -30.1%, write/read -14.5%)
+      HwPrefetchStreams: unsigned'(4),
+      DcacheMshrDepth: unsigned'(8),
       FtqDepth: unsigned'(8),
       FdipEn: bit'(1),
       FdipDistance: unsigned'(2),
@@ -360,7 +363,7 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       // WtAxiAllocEn emits BUFFERABLE|MODIFIABLE|RD_ALLOC|WR_ALLOC at the
       // WT boundary — without the attributes the L2/L3 chain is a bypass
       // (T8a). Inclusive off; tag SRAM and write-update per the reference.
-      WtAxiAllocEn: bit'(1),
+      WtAxiAllocEn: bit'(0),  // HPDCACHE mem_to_axi emits cacheable allocation attrs internally; WT-shim knob must stay off
       L3InclusiveEn: bit'(0),
       L2TagSramEn: bit'(1),
       L2WriteUpdateEn: bit'(1),

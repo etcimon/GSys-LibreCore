@@ -106,6 +106,7 @@ import hpdcache_pkg::*;
     //  Internal registers
     //  {{{
     logic                 [NUM_SNOOP_PORTS-1:0] snoop_valid_q;
+    logic                 [NUM_SNOOP_PORTS-1:0] snoop_abort_q;
     hpdcache_req_offset_t [NUM_SNOOP_PORTS-1:0] snoop_addr_offset_q;
     //  }}}
 
@@ -170,10 +171,12 @@ import hpdcache_pkg::*;
         begin : snoop_ff
             if (!rst_ni) begin
                 snoop_valid_q[j]       <= 1'b0;
+                snoop_abort_q[j]       <= 1'b0;
                 snoop_addr_offset_q[j] <= '0;
             end else begin
-                if (snoop_phys_indexed_i[j]) begin
+                if (!snoop_phys_indexed_i[j]) begin
                     snoop_valid_q[j]       <= snoop_valid_i[j];
+                    snoop_abort_q[j]       <= snoop_abort_i[j];
                     snoop_addr_offset_q[j] <= snoop_addr_offset_i[j];
                 end
             end
@@ -190,18 +193,22 @@ import hpdcache_pkg::*;
             hwpf_snoop_match[i] = 1'b0;
             for (int j = 0; j < NUM_SNOOP_PORTS; j++) begin
                 automatic logic                 snoop_valid;
+                automatic logic                 snoop_abort;
                 automatic hpdcache_req_offset_t snoop_offset;
                 automatic hpdcache_nline_t      snoop_nline;
 
                 if (snoop_phys_indexed_i[j]) begin
                     snoop_valid  = snoop_valid_i[j];
+                    snoop_abort  = snoop_abort_i[j];
                     snoop_offset = snoop_addr_offset_i[j];
                 end else begin
                     snoop_valid  = snoop_valid_q[j];
+                    snoop_abort  = snoop_abort_q[j];
                     snoop_offset = snoop_addr_offset_q[j];
                 end
-                snoop_nline = {snoop_addr_tag_i[j], snoop_offset};
-                hwpf_snoop_match[i] |= (snoop_valid         && !snoop_abort_i[j] &&
+                snoop_nline = hpdcache_nline_t'(
+                    {snoop_addr_tag_i[j], snoop_offset} >> HPDcacheCfg.clOffsetWidth);
+                hwpf_snoop_match[i] |= (snoop_valid         && !snoop_abort &&
                                        (hwpf_snoop_nline[i] ==  snoop_nline));
             end
         end
@@ -252,7 +259,7 @@ import hpdcache_pkg::*;
                hwpf_stride_arb_in_req[i].tid          = hpdcache_req_tid_t'(i),
                hwpf_stride_arb_in_req[i].need_rsp     = hwpf_stride_req[i].need_rsp,
                hwpf_stride_arb_in_req[i].phys_indexed = hwpf_stride_req[i].phys_indexed,
-               hwpf_stride_arb_in_req[i].addr_tag     = '0,
+               hwpf_stride_arb_in_req[i].addr_tag     = hwpf_stride_req[i].addr_tag,
                hwpf_stride_arb_in_req[i].pma          = '0;
     end
     //  }}}

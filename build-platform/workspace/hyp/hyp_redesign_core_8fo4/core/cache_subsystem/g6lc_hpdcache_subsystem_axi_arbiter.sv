@@ -227,10 +227,12 @@ module g6lc_hpdcache_subsystem_axi_arbiter
 
   //  In the case of uncacheable accesses, the Icache expects the data to be right-aligned
   always_comb begin : icache_miss_resp_data_comb
+    automatic logic [ICACHE_UC_WORD_INDEX-1:0] icache_miss_word_index;
+    automatic logic [63:0] icache_miss_word;
+    icache_miss_word_index = '0;
+    icache_miss_word = '0;
     icache_miss_rdata = icache_miss_resp_data_rdata;
     if (!icache_miss_req_rdata.mem_req_cacheable) begin
-      automatic logic [ICACHE_UC_WORD_INDEX-1:0] icache_miss_word_index;
-      automatic logic [63:0] icache_miss_word;
       icache_miss_word_index = (G6LCCfg.AxiDataWidth > 64) ?
           icache_miss_req_rdata.mem_req_addr[3+:ICACHE_UC_WORD_INDEX] : '0;
       icache_miss_word  = icache_miss_resp_data_rdata[icache_miss_word_index*64+:64];
