@@ -31,6 +31,11 @@ Detail: [`../uncore/dram-channel-scaling.md`](../uncore/dram-channel-scaling.md)
 | Prefetch | `g6lc_server_prefetcher` | `ServerPrefetchEn`, streams, distance |
 | L2 prefetch | `g6lc_l2_pf` (inside `g6lc_l2_top`) | `L2PrefetchEn`, `L2PfStreams`, `L2PfDistance`, `L2PfStrideEn`, `L2PfMshrReserve`, `L2PfMaxOutstanding`, `L2PfQuiet` — default off (M5); throttling knobs from T10b/N3 |
 
+**Before sizing any concurrency parameter** (MSHR depths, replay-table entries,
+prefetch throttle/distance), read [`memory-parallelism-parametering.md`](memory-parallelism-parametering.md):
+the caps bind *in series*, single-cap lifts measure neutral even when the cap is real,
+and the census occupancy histogram — not intuition — is what identifies the binding one.
+
 ## P2 read-response ownership increment
 
 `review-l2-read-order-before-v1` reproduces four response-data/order failures

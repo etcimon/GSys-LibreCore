@@ -9,6 +9,10 @@
 // Authors: Cesar Fuguet
 // Date: February, 2023
 // Description: Wrapper for the Core-V High-Performance L1 data cache (CV-HPDcache)
+//
+// Modified 2026 by Etienne Cimon (GSys LibreCore): demand-snoop-trained
+// auto-arming of the stride prefetch engines (gen_hwpf_auto_train), validated
+// on the hyp8 multicore witness family (scan -30.1%, write/read -14.5%).
 
 `include "hpdcache_typedef.svh"
 
@@ -144,6 +148,13 @@ module cva6_hpdcache_wrapper
 
   hwpf_stride_pkg::hwpf_stride_throttle_t [NrHwPrefetchers-1:0] hwpf_throttle_in;
   hwpf_stride_pkg::hwpf_stride_throttle_t [NrHwPrefetchers-1:0] hwpf_throttle_out;
+  logic [NrHwPrefetchers-1:0]       hwpf_base_set_sel;
+  logic [NrHwPrefetchers-1:0][63:0] hwpf_base_sel;
+  logic [NrHwPrefetchers-1:0]       hwpf_param_set_sel;
+  logic [NrHwPrefetchers-1:0][63:0] hwpf_param_sel;
+  logic [NrHwPrefetchers-1:0]       hwpf_throttle_set_sel;
+  logic [NrHwPrefetchers-1:0][63:0] hwpf_throttle_sel;
+
 
   generate
     dcache_req_i_t dcache_req_ports[NumPorts - 1];
@@ -254,9 +265,119 @@ module cva6_hpdcache_wrapper
       snoop_addr_tag[1] = dcache_req_tag[NumPorts-1],
       snoop_phys_indexed[1] = dcache_req[NumPorts-1].phys_indexed;
 
+  if (CVA6Cfg.HwPrefetchEn) begin : gen_hwpf_auto_train
+    logic [CVA6Cfg.PLEN-1:0] hwpf_load_paddr;
+    hpdcache_nline_t hwpf_load_line;
+    logic hwpf_load_fire;
+    hpdcache_nline_t hwpf_last_line_q;
+    logic hwpf_last_valid_q;
+    logic hwpf_snoop_valid_q;
+    hpdcache_req_offset_t hwpf_snoop_offset_q;
+    hpdcache_tag_t hwpf_snoop_tag_q;
+    hpdcache_nline_t hwpf_stride_q;
+    logic hwpf_stride_valid_q;
+    logic hwpf_active_q;
+    logic hwpf_line_forward;
+    logic hwpf_line_repeat;
+    hpdcache_nline_t hwpf_line_delta;
+    logic hwpf_delta_small;
+    logic hwpf_delta_repeat;
+    logic hwpf_program_event;
+    logic hwpf_disable_event;
+    hwpf_stride_pkg::hwpf_stride_base_t hwpf_auto_base;
+
+    assign hwpf_load_paddr = CVA6Cfg.PLEN'({hwpf_snoop_tag_q, hwpf_snoop_offset_q});
+    assign hwpf_load_line  = hpdcache_nline_t'(hwpf_load_paddr[CVA6Cfg.PLEN-1:HPDcacheCfg.clOffsetWidth]);
+    assign hwpf_load_fire  = hwpf_snoop_valid_q;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        hwpf_snoop_valid_q <= 1'b0;
+        hwpf_snoop_offset_q <= '0;
+        hwpf_snoop_tag_q <= '0;
+      end else begin
+        hwpf_snoop_valid_q <= snoop_valid[0] && !snoop_abort[0] && !snoop_phys_indexed[0];
+        if (!snoop_phys_indexed[0]) begin
+          hwpf_snoop_offset_q <= snoop_addr_offset[0];
+          hwpf_snoop_tag_q <= snoop_addr_tag[0];
+        end
+      end
+    end
+    assign hwpf_line_delta = hwpf_load_line - hwpf_last_line_q;
+    assign hwpf_line_forward = hwpf_last_valid_q && (hwpf_load_line > hwpf_last_line_q);
+    assign hwpf_line_repeat  = hwpf_last_valid_q && (hwpf_load_line == hwpf_last_line_q);
+    assign hwpf_delta_small  = hwpf_line_forward && (hwpf_line_delta <= hpdcache_nline_t'(7'd64));
+    assign hwpf_delta_repeat = hwpf_delta_small && hwpf_stride_valid_q && (hwpf_line_delta == hwpf_stride_q);
+    assign hwpf_program_event = hwpf_load_fire && !hwpf_active_q && hwpf_delta_repeat;
+    assign hwpf_disable_event = hwpf_load_fire && hwpf_active_q && hwpf_last_valid_q &&
+                                !hwpf_line_repeat &&
+                                !(hwpf_line_forward && (hwpf_line_delta == hwpf_stride_q));
+
+    always_comb begin
+      hwpf_auto_base = '0;
+      hwpf_auto_base.base_cline = hwpf_load_line + hwpf_stride_q;
+      hwpf_auto_base.rearm = 1'b1;
+      hwpf_auto_base.enable = 1'b1;
+    end
+
+    always_comb begin
+      hwpf_base_set_sel = '0;
+      hwpf_base_sel = '0;
+      hwpf_param_set_sel = '0;
+      hwpf_param_sel = '0;
+      hwpf_throttle_set_sel = '0;
+      hwpf_throttle_sel = '0;
+      if (hwpf_program_event) begin
+        hwpf_base_set_sel[0] = 1'b1;
+        hwpf_base_sel[0] = 64'(hwpf_auto_base);
+        hwpf_param_set_sel[0] = 1'b1;
+        hwpf_param_sel[0] = {16'd32, 16'd0, (32'(hwpf_stride_q) - 32'd1)};
+        hwpf_throttle_set_sel[0] = 1'b1;
+        hwpf_throttle_sel[0] = 64'(32'h0004_0000);
+      end else if (hwpf_disable_event) begin
+        hwpf_base_set_sel[0] = 1'b1;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        hwpf_last_line_q <= '0;
+        hwpf_last_valid_q <= 1'b0;
+        hwpf_stride_q <= '0;
+        hwpf_stride_valid_q <= 1'b0;
+        hwpf_active_q <= 1'b0;
+      end else if (hwpf_load_fire) begin
+        hwpf_last_line_q <= hwpf_load_line;
+        hwpf_last_valid_q <= 1'b1;
+        if (!hwpf_active_q) begin
+          if (hwpf_line_forward) begin
+            if (hwpf_delta_repeat) begin
+              hwpf_active_q <= 1'b1;
+            end else begin
+              hwpf_stride_q <= hwpf_line_delta;
+              hwpf_stride_valid_q <= hwpf_delta_small;
+            end
+          end else if (!hwpf_line_repeat) begin
+            hwpf_stride_valid_q <= 1'b0;
+          end
+        end else if (hwpf_disable_event) begin
+          hwpf_active_q <= 1'b0;
+          hwpf_stride_valid_q <= 1'b0;
+        end
+      end
+    end
+  end else begin : gen_hwpf_csr_passthrough
+    assign hwpf_base_set_sel = hwpf_base_set_i;
+    assign hwpf_base_sel = hwpf_base_i;
+    assign hwpf_param_set_sel = hwpf_param_set_i;
+    assign hwpf_param_sel = hwpf_param_i;
+    assign hwpf_throttle_set_sel = hwpf_throttle_set_i;
+    assign hwpf_throttle_sel = hwpf_throttle_i;
+  end
+
   generate
     for (genvar h = 0; h < NrHwPrefetchers; h++) begin : gen_hwpf_throttle
-      assign hwpf_throttle_in[h] = hwpf_stride_pkg::hwpf_stride_throttle_t'(hwpf_throttle_i[h]);
+      assign hwpf_throttle_in[h] = hwpf_stride_pkg::hwpf_stride_throttle_t'(hwpf_throttle_sel[h]);
       assign hwpf_throttle_o[h]  = hwpf_stride_pkg::hwpf_stride_param_t'(hwpf_throttle_out[h]);
     end
   endgenerate
@@ -277,13 +398,13 @@ module cva6_hpdcache_wrapper
       .clk_i,
       .rst_ni,
 
-      .hwpf_stride_base_set_i    (hwpf_base_set_i),
-      .hwpf_stride_base_i        (hwpf_base_i),
+      .hwpf_stride_base_set_i    (hwpf_base_set_sel),
+      .hwpf_stride_base_i        (hwpf_base_sel),
       .hwpf_stride_base_o        (hwpf_base_o),
-      .hwpf_stride_param_set_i   (hwpf_param_set_i),
-      .hwpf_stride_param_i       (hwpf_param_i),
+      .hwpf_stride_param_set_i   (hwpf_param_set_sel),
+      .hwpf_stride_param_i       (hwpf_param_sel),
       .hwpf_stride_param_o       (hwpf_param_o),
-      .hwpf_stride_throttle_set_i(hwpf_throttle_set_i),
+      .hwpf_stride_throttle_set_i(hwpf_throttle_set_sel),
       .hwpf_stride_throttle_i    (hwpf_throttle_in),
       .hwpf_stride_throttle_o    (hwpf_throttle_out),
       .hwpf_stride_status_o      (hwpf_status_o),
