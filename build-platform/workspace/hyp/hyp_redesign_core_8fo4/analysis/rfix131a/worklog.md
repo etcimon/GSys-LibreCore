@@ -14003,3 +14003,44 @@ pipeline-loop-latency-bound machine, not a memory-bound or width-bound one.
 Entry points for the next phase: measure dependent-back-to-back ALU latency
 (add chain test), compare against the pre-svt baseline if one exists, audit
 sb_head/rdy staging for loop-critical registered stages.
+
+## SERIALIZATION INVESTIGATION — structural endpoint (session 3)
+
+### Eliminated hypotheses
+- In-order-issue serialization: REFUTED by config — the hyp8 mc config runs
+  OoOEn=1 with SliceOoOEn=0, so the active issue machinery is the U5.3 banked
+  OoO IQ (g6lc_ooo_dispatch -> g6lc_iq, IqBanks=8 x IqBankEntries=4 = 32 slots,
+  matching the 32-entry scoreboard). The U4 in-order slice FIFOs
+  (g6lc_slice_iq, head-only pop) exist in the tree but are NOT the active path.
+- Memory system: REFUTED (bit-identical scan across all memory configs)
+- Frontend/branches: REFUTED (scan empty=484)
+- Instruction-count inflation: REFUTED (retired counts match loop structure exactly)
+
+### Established facts
+- Uniform retirement ~3.6cy/instr independent of type/mix/memory; branchy 7.25
+  (mispredict-inflated, empty=165k); Linux IPC 0.25 historically — machine-wide,
+  long-standing
+- branchy census: notissued alu=375k (31%) inflight alu=275k (23%) — pure-ALU ops
+  spend ~2.5cy in flight each (consistent with re-pipelined AluStages=3) AND
+  huge time unissued at the retirement head
+- scan: inflight ld 6.9cy/load at head with 83% hits — the hit path itself is
+  deep (re-pipelined adapter + hpdcache st0/st1 + response routing)
+
+### Surviving hypothesis (next session entry points)
+The machine HAS OoO hardware yet behaves latency-serialized. The signature —
+uniform per-instruction cost regardless of type — implicates loop latency in
+the wakeup/forwarding/issue-arbitration paths, all re-pipelined for FO4 timing.
+A dependent chain link that costs N cycles (registered wakeup + registered
+select + registered operand read + multi-stage ALU) caps dependent-instruction
+throughput at 1/N, and the scan/branchy loops are dependency-dense enough that
+the cap binds machine-wide.
+1. MEASURE: depchain microbench (serial add chain vs independent adds, load-hit
+   throughput) — runs on the EXISTING pfpace2 model binary via
+   run_directed_model.py hyp8-witness-hpdautopf-pfpace2 <tag> <testlist>;
+   no model rebuild needed. Write mc_depchain.S + mc_aluind.S + mc_loadhit.S.
+2. AUDIT: g6lc_iq_bank wakeup-select staging — count registered steps from
+   producer-writeback to consumer-issue.
+3. AUDIT: g6lc_iq.sv:182 'hold at the commit head (head-only) and issue on
+   port 0 only' — the context of that constraint may be the real serializer:
+   if issue arbitration has a commit-head or single-port phase constraint,
+   the banked OOOness may be effectively disabled in the common case.
