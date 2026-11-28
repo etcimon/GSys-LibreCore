@@ -13723,3 +13723,17 @@ NOTE: the engine chaining logic itself is verified correct by inspection (contin
 arithmetic mirrors SNOOP-match init; base walks correctly for nlines=0 stride-1).
 Builds: pfchain closure intact at /opt/testharness/src/closure-mc-hpdautopf-pfchain with
 the chaining patch — a trainer fix can be patched on top WITHOUT re-cloning.
+
+### TRAINER FALSE-DISARM ROOT CAUSE (analysis — high confidence): RTAB replay scrambling
+The scan demand stream is perfectly stride-1 as ISSUED, but hpdcache RTAB replays
+re-inject requests into the snoop stream out of order (scan census: dc_req=151911 vs
+dc_gnt=40897 — 3.7x replay churn!). A replayed older line appearing AFTER a newer one
+reads as a backward/non-stride delta -> disable_event fires -> engine disarmed mid-drain.
+384 disarms ~ one per stream is consistent with replay density. FIX DIRECTION for next
+session: make the trainer replay-tolerant — (a) filter replayed requests at the snoop
+if hpdcache marks them (check rtab replay signaling), or (b) track max-line-seen and
+treat backward deltas within the replay window as noise rather than stream deviation,
+or (c) require N consecutive deviations before disarming (hysteresis). Complementary
+engine hardening: chain independent of drain-window csr enable / drop drain requirement.
+This is the final link in the scan chain: trainer false-disarm -> engine dies in drain
+-> prefetch lead never persists -> dmiss=100% -> scan pinned at 419k.
