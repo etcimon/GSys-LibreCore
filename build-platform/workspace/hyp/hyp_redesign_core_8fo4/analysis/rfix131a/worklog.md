@@ -16608,3 +16608,22 @@ CORRECTED POSITIONAL RETIRE (for the follow-up build once hardened verdicts):
   ret_fire_w[r] = retire_ack_i[r] && rob_q[rhid].valid  -- drop the complete-bit
   requirement; normal commits always have complete set, drops must free regardless.
   The mutant as-written leaks slots by construction.
+
+### PROBE DECODE IS UNRELIABLE — forensic methodology correction (2026-11-29 night III)
+
+The mutserial long-boot probe window shows the SAME vt/nv signature as w20c/posfree
+(n=3 nv=15, scattered slots, duplicate tid-63 entries) while the machine runs cleanly
+for 2M+ cycles. A real count desync of that magnitude corrupts rob_full/empty and wedges
+any machine in thousands of cycles — impossible for a healthy 2M run. Therefore the tb
+probe's reverse-engineered 519-bit rob_slot_t layout decode is WRONG (Verilator struct
+packing/padding diverges from the assumed layout). ALL vt/nv-based forensic conclusions
+are retracted, including the zombie-formation count-desync evidence chain.
+
+SOLID evidence remaining: (1) w20c pipelined aborts at cycle 26778 on the RTL head-stop
+assertion — ground truth; (2) mutserial clean 2M — ground truth; (3) posfree
+wedged-not-progressing verdict — ground truth; (4) fh flush marker active at abort.
+The mechanistic analysis (non-positional free_hit + count-increment head skip) remains
+structurally plausible as a hazard but is unproven as the actual trigger.
+
+INSTRUMENT going forward: the RTL ooo_rob_count_sync assertion (hardened build) — reads
+the REAL rob_q inside the module, no probe decode. Plus boot-progress census/pc evidence.
