@@ -1600,6 +1600,16 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign pub_idx_w   = pub_itree[1];
   assign drn_idx_w   = drn_itree[1];
   assign ldbuf_rdata = pub_ptree[1].meta;
+  // A140: direct per-bit OR-gather for publish trans_id off one-hot pub_oh
+  // (bypasses pub_select_oh -> 120b pub_ptree on trans_id_o).
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] pub_tid_w;
+  for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_pub_tid_bit
+    logic [NLD-1:0] tcol;
+    for (genvar j = 0; j < NLD; j++) begin : gen_pub_tid_j
+      assign tcol[j] = pub_oh[j] & ldbuf_q[j].trans_id[tb];
+    end
+    assign pub_tid_w[tb] = |tcol;
+  end
   // Same predicate as the old exception arm, using kill_req_w rather than
   // the FSM output so the kill OR is not behind load_control.
   // flushed_d reduction: on a valid slot new_hit is unreachable
@@ -1799,7 +1809,7 @@ assign ldbuf_full = &ldbuf_valid_q;
                               (L5_AMASK | !a_head)}} &
          ldbuf_q[rresp_idx].trans_id)
       | ({G6LCCfg.TRANS_ID_BITS{a_data & (L5_AMASK | !a_head)}} &
-         pub_ptree[1].meta.trans_id)
+         pub_tid_w)
       | ({G6LCCfg.TRANS_ID_BITS{a_head}} & lsu_ctrl_i.trans_id)
       | ({G6LCCfg.TRANS_ID_BITS{~(a_pend | (LU_EXPEND ? 1'b0 : a_expub) |
                                      a_data | a_head)}} &

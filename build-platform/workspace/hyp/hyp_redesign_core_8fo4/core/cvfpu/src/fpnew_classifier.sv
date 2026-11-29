@@ -37,38 +37,26 @@ module fpnew_classifier #(
   // Iterate through all operands
   for (genvar op = 0; op < int'(NumOperands); op++) begin : gen_num_values
 
-    fp_t value;
-    logic is_boxed;
-    logic is_normal;
-    logic is_inf;
-    logic is_nan;
-    logic is_signalling;
-    logic is_quiet;
-    logic is_zero;
-    logic is_subnormal;
+    fp_t  value;
+    logic is_boxed, exp_zero, exp_ones, man_zero, man_msb;
 
-    // ---------------
-    // Classify Input
-    // ---------------
-    always_comb begin : classify_input
-      value         = operands_i[op];
-      is_boxed      = is_boxed_i[op];
-      is_normal     = is_boxed && (value.exponent != '0) && (value.exponent != '1);
-      is_zero       = is_boxed && (value.exponent == '0) && (value.mantissa == '0);
-      is_subnormal  = is_boxed && (value.exponent == '0) && !is_zero;
-      is_inf        = is_boxed && ((value.exponent == '1) && (value.mantissa == '0));
-      is_nan        = !is_boxed || ((value.exponent == '1) && (value.mantissa != '0));
-      is_signalling = is_boxed && is_nan && (value.mantissa[MAN_BITS-1] == 1'b0);
-      is_quiet      = is_nan && !is_signalling;
-      // Assign output for current input
-      info_o[op].is_normal     = is_normal;
-      info_o[op].is_subnormal  = is_subnormal;
-      info_o[op].is_zero       = is_zero;
-      info_o[op].is_inf        = is_inf;
-      info_o[op].is_nan        = is_nan;
-      info_o[op].is_signalling = is_signalling;
-      info_o[op].is_quiet      = is_quiet;
-      info_o[op].is_boxed      = is_boxed;
-    end
+    // Flat parallel classification directly from (is_boxed, exp_zero, exp_ones,
+    // man_zero, man_msb) — breaks the is_zero -> is_subnormal and is_nan ->
+    // is_signalling -> is_quiet serial chains and removes the always_comb bundle.
+    assign value    = operands_i[op];
+    assign is_boxed = is_boxed_i[op];
+    assign exp_zero = (value.exponent == '0);
+    assign exp_ones = (&value.exponent);
+    assign man_zero = (value.mantissa == '0);
+    assign man_msb  = value.mantissa[MAN_BITS-1];
+
+    assign info_o[op].is_normal     = is_boxed && !exp_zero && !exp_ones;
+    assign info_o[op].is_zero       = is_boxed &&  exp_zero &&  man_zero;
+    assign info_o[op].is_subnormal  = is_boxed &&  exp_zero && !man_zero;
+    assign info_o[op].is_inf        = is_boxed &&  exp_ones &&  man_zero;
+    assign info_o[op].is_nan        = !is_boxed || (exp_ones && !man_zero);
+    assign info_o[op].is_signalling = is_boxed && exp_ones && !man_zero && !man_msb;
+    assign info_o[op].is_quiet      = !is_boxed || (exp_ones && !man_zero && man_msb);
+    assign info_o[op].is_boxed      = is_boxed;
   end
 endmodule

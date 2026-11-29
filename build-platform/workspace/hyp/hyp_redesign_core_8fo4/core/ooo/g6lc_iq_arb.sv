@@ -801,23 +801,31 @@ module g6lc_iq_arb
                             ? (pres_live[p] ? pres_q[p].entry : win_q[p].entry)
                             : '0;
       end
-      // payload: driven whenever a source record is present; only the
-      // live source's payload is architecturally visible.
-      if (pres_live[p]) begin
-        issue_spec_o[p] = pres_q[p].spec;
-        issue_spec_ab_o[p] = pres_q[p].spec_ab;
-        issue_ptid_o[p] = pres_q[p].ptid;
-        issue_sbe_o[p] = pres_q[p].sbe;
-        issue_orig_o[p] = pres_q[p].orig;
-        issue_prd_o[p] = pres_q[p].prd;
-      end else begin
-        issue_spec_o[p] = win_q[p].spec;
-        issue_spec_ab_o[p] = win_q[p].spec_ab;
-        issue_ptid_o[p] = win_q[p].ptid;
-        issue_sbe_o[p] = pay_sbe_i[p];
-        issue_orig_o[p] = pay_orig_i[p];
-        issue_prd_o[p] = pay_prd_i[p];
-      end
+      // narrow payload fields: local pres_live copies keep 300b SBE fanout
+      // off issue_spec_o / issue_spec_ab_o / issue_ptid_o / issue_prd_o.
+      issue_spec_o[p]    = pres_live[p] ? pres_q[p].spec    : win_q[p].spec;
+      issue_spec_ab_o[p] = pres_live[p] ? pres_q[p].spec_ab : win_q[p].spec_ab;
+      issue_ptid_o[p]    = pres_live[p] ? pres_q[p].ptid    : win_q[p].ptid;
+      issue_prd_o[p]     = pres_live[p] ? pres_q[p].prd     : pay_prd_i[p];
+    end
+    // A146: byte-sliced payload muxes for wide issue_sbe_o and issue_orig_o
+    // (removes 20.3-FO4 >64-load broadcast on pres_live[p]).
+    localparam int unsigned SBE_BITS = $bits(scoreboard_entry_t);
+    logic [SBE_BITS-1:0] pres_sbe_bits, pay_sbe_bits, iss_sbe_bits;
+    assign pres_sbe_bits = pres_q[p].sbe;
+    assign pay_sbe_bits  = pay_sbe_i[p];
+    for (genvar bi = 0; bi < (SBE_BITS + 7) / 8; bi++) begin : gen_iss_sbe_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < SBE_BITS) ? (LO + 7) : (SBE_BITS - 1);
+      logic pl_b;
+      assign pl_b = pres_q[p].v && !cancelled_mask_i[pres_q[p].tid];
+      assign iss_sbe_bits[HI:LO] = pl_b ? pres_sbe_bits[HI:LO] : pay_sbe_bits[HI:LO];
+    end
+    assign issue_sbe_o[p] = scoreboard_entry_t'(iss_sbe_bits);
+    for (genvar bi = 0; bi < 4; bi++) begin : gen_iss_orig_b
+      logic pl_o;
+      assign pl_o = pres_q[p].v && !cancelled_mask_i[pres_q[p].tid];
+      assign issue_orig_o[p][bi*8 +: 8] = pl_o ? pres_q[p].orig[bi*8 +: 8] : pay_orig_i[p][bi*8 +: 8];
     end
 
     always_comb begin

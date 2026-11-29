@@ -2,7 +2,7 @@
 //
 // Copyright and related rights are licensed under the Solderpad Hardware
 // License, Version 0.51 (the "License"); you may not use this file except in
-// compliance with the License. You may obtain a copy of the License at
+// compliance with the License.  You may obtain a copy of the License at
 // http://solderpad.org/licenses/SHL-0.51. Unless required by applicable law
 // or agreed to in writing, software, hardware and materials distributed under
 // this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
@@ -14,6 +14,60 @@
 // Author: Stefan Mach <smach@iis.ee.ethz.ch>
 
 `include "common_cells/registers.svh"
+
+// Single 3:2 Carry-Save Adder (CSA) compression layer for staged FMA mantissa
+// multiplication. Compresses N_IN rows of width W into 2*(N_IN/3)+(N_IN%3)
+// rows with zero carry propagation (constant ~3 FO4 regardless of W).
+module g6lc_fma_csa_layer #(
+  parameter int unsigned N_IN  = 3,
+  parameter int unsigned W     = 48,
+  localparam int unsigned G    = N_IN / 3,
+  localparam int unsigned R    = N_IN % 3,
+  localparam int unsigned N_OUT = 2 * G + R
+) (
+  input  logic [N_IN-1:0][W-1:0]  in_i,
+  output logic [N_OUT-1:0][W-1:0] out_o
+);
+  for (genvar g = 0; g < G; g++) begin : gen_csa
+    localparam int unsigned I0 = 3 * g;
+    localparam int unsigned I1 = 3 * g + 1;
+    localparam int unsigned I2 = 3 * g + 2;
+    localparam int unsigned O0 = 2 * g;
+    localparam int unsigned O1 = 2 * g + 1;
+    logic [W-1:0] a, b, c, sum_w, maj_w;
+    assign a     = in_i[I0];
+    assign b     = in_i[I1];
+    assign c     = in_i[I2];
+    assign sum_w = a ^ b ^ c;
+    assign maj_w = (a & b) | (a & c) | (b & c);
+    assign out_o[O0] = sum_w;
+    assign out_o[O1] = {maj_w[W-2:0], 1'b0};
+  end
+  for (genvar r = 0; r < R; r++) begin : gen_rem
+    localparam int unsigned IR = 3 * G + r;
+    localparam int unsigned OR = 2 * G + r;
+    assign out_o[OR] = in_i[IR];
+  end
+endmodule
+
+// Three consecutive CSA layers (compressing up to 53 -> 16, 16 -> 6, or 6 -> 2
+// rows in one ~9-FO4 combinational stage).
+module g6lc_fma_csa_tri #(
+  parameter int unsigned N0 = 53,
+  parameter int unsigned W  = 106,
+  localparam int unsigned N1 = (N0 <= 2) ? N0 : (2 * (N0 / 3) + (N0 % 3)),
+  localparam int unsigned N2 = (N1 <= 2) ? N1 : (2 * (N1 / 3) + (N1 % 3)),
+  localparam int unsigned N3 = (N2 <= 2) ? N2 : (2 * (N2 / 3) + (N2 % 3))
+) (
+  input  logic [N0-1:0][W-1:0] in_i,
+  output logic [N3-1:0][W-1:0] out_o
+);
+  logic [N1-1:0][W-1:0] s1;
+  logic [N2-1:0][W-1:0] s2;
+  g6lc_fma_csa_layer #(.N_IN(N0), .W(W)) i_l1 (.in_i(in_i), .out_o(s1));
+  g6lc_fma_csa_layer #(.N_IN(N1), .W(W)) i_l2 (.in_i(s1),   .out_o(s2));
+  g6lc_fma_csa_layer #(.N_IN(N2), .W(W)) i_l3 (.in_i(s2),   .out_o(out_o));
+endmodule
 
 module fpnew_fma #(
   parameter fpnew_pkg::fp_format_e   FpFormat    = fpnew_pkg::fp_format_e'(0),
@@ -69,594 +123,613 @@ module fpnew_fma #(
   // The lower 2p+3 bits of the internal FMA result will be needed for leading-zero detection
   localparam int unsigned LOWER_SUM_WIDTH  = 2 * PRECISION_BITS + 3;
   localparam int unsigned LZC_RESULT_WIDTH = $clog2(LOWER_SUM_WIDTH);
-  // Internal exponent width of FMA must accomodate all meaningful exponent values in order to avoid
-  // datapath leakage. This is either given by the exponent bits or the width of the LZC result.
-  // In most reasonable FP formats the internal exponent will be wider than the LZC result.
+  // Internal exponent width of FMA must accommodate all meaningful exponent values
   localparam int unsigned EXP_WIDTH = unsigned'(fpnew_pkg::maximum(EXP_BITS + 2, LZC_RESULT_WIDTH));
   // Shift amount width: maximum internal mantissa size is 3p+4 bits
   localparam int unsigned SHIFT_AMOUNT_WIDTH = $clog2(3 * PRECISION_BITS + 5);
-  // Pipelines
-  localparam NUM_INP_REGS = PipeConfig == fpnew_pkg::BEFORE
-                            ? NumPipeRegs
-                            : (PipeConfig == fpnew_pkg::DISTRIBUTED
-                               ? ((NumPipeRegs + 1) / 3) // Second to get distributed regs
-                               : 0); // no regs here otherwise
-  localparam NUM_MID_REGS = PipeConfig == fpnew_pkg::INSIDE
-                          ? NumPipeRegs
-                          : (PipeConfig == fpnew_pkg::DISTRIBUTED
-                             ? ((NumPipeRegs + 2) / 3) // First to get distributed regs
-                             : 0); // no regs here otherwise
-  localparam NUM_OUT_REGS = PipeConfig == fpnew_pkg::AFTER
-                            ? NumPipeRegs
-                            : (PipeConfig == fpnew_pkg::DISTRIBUTED
-                               ? (NumPipeRegs / 3) // Last to get distributed regs
-                               : 0); // no regs here otherwise
+  localparam int unsigned PROD_W = 2 * PRECISION_BITS;
+  localparam int unsigned SUM_W  = 3 * PRECISION_BITS + 4;
+  // 4-chunk carry-select CPA geometry for the 2p-bit product
+  localparam int unsigned CPA_CH_W = (PROD_W + 3) / 4;
+  localparam int unsigned CPA_W    = 4 * CPA_CH_W;
+  // CSA row counts across the 3 staged 3-layer CSA blocks (9 layers total:
+  // converges to exactly 2 rows for every format up to PRECISION_BITS=53).
+  function automatic int unsigned csa_tri_out(input int unsigned n0);
+    int unsigned n1, n2, n3;
+    n1 = (n0 <= 2) ? n0 : (2 * (n0 / 3) + (n0 % 3));
+    n2 = (n1 <= 2) ? n1 : (2 * (n1 / 3) + (n1 % 3));
+    n3 = (n2 <= 2) ? n2 : (2 * (n2 / 3) + (n2 % 3));
+    return n3;
+  endfunction
+  localparam int unsigned CSA_S2_ROWS = csa_tri_out(PRECISION_BITS);
+  localparam int unsigned CSA_S3_ROWS = csa_tri_out(CSA_S2_ROWS);
+  localparam int unsigned CSA_S4_ROWS = csa_tri_out(CSA_S3_ROWS);
 
-  // ----------------
-  // Type definition
-  // ----------------
   typedef struct packed {
     logic                sign;
     logic [EXP_BITS-1:0] exponent;
     logic [MAN_BITS-1:0] mantissa;
   } fp_t;
 
-  // ---------------
-  // Input pipeline
-  // ---------------
-  // Input pipeline signals, index i holds signal after i register stages
-  logic                  [0:NUM_INP_REGS][2:0][WIDTH-1:0] inp_pipe_operands_q;
-  logic                  [0:NUM_INP_REGS][2:0]            inp_pipe_is_boxed_q;
-  fpnew_pkg::roundmode_e [0:NUM_INP_REGS]                 inp_pipe_rnd_mode_q;
-  fpnew_pkg::operation_e [0:NUM_INP_REGS]                 inp_pipe_op_q;
-  logic                  [0:NUM_INP_REGS]                 inp_pipe_op_mod_q;
-  TagType                [0:NUM_INP_REGS]                 inp_pipe_tag_q;
-  logic                  [0:NUM_INP_REGS]                 inp_pipe_mask_q;
-  AuxType                [0:NUM_INP_REGS]                 inp_pipe_aux_q;
-  logic                  [0:NUM_INP_REGS]                 inp_pipe_valid_q;
-  // Ready signal is combinatorial for all stages
-  logic [0:NUM_INP_REGS] inp_pipe_ready;
+  // --------------------------------------------------------------------------
+  // Balanced 10-stage elastic FMA pipeline (FP_LAT = 10, zero dummy shift
+  // stages, zero mixed comb/flop arrays, zero atomic wide Mul operators).
+  //   S1 : classify + opcode adjust + eff_sub/tent_sign
+  //   S2 : special cases + exp_prod + Mul PP & CSA L1-L3 (53 -> 16 rows)
+  //   S3 : exp_diff + tent_exp + Mul CSA L4-L6 (16 -> 6 rows)
+  //   S4 : addend_shamt + Mul CSA L7-L9 (6 -> 2 rows)
+  //   S5 : addend shift + Mul 4-chunk speculative CPA
+  //   S6 : Mul carry-select resolve + sticky_before_add + addend_shifted
+  //   S7 : mantissa add/sub (sum_pos/sum_neg) + byte-sliced sum + final_sign
+  //   S8 : LZC + prod_anchor + exp_after_lzc + norm_shamt + norm_exp
+  //   S9 : sum_shifted + 1-bit fixup + final_exponent + pre_round_abs
+  //   S10: fpnew_rounding + uf/of_after_round + special/regular result select
+  // --------------------------------------------------------------------------
+  logic s1_valid_q, s2_valid_q, s3_valid_q, s4_valid_q, s5_valid_q;
+  logic s6_valid_q, s7_valid_q, s8_valid_q, s9_valid_q, s10_valid_q;
+  logic s1_ready, s2_ready, s3_ready, s4_ready, s5_ready;
+  logic s6_ready, s7_ready, s8_ready, s9_ready, s10_ready;
+  logic s1_ena, s2_ena, s3_ena, s4_ena, s5_ena;
+  logic s6_ena, s7_ena, s8_ena, s9_ena, s10_ena;
 
-  // Input stage: First element of pipeline is taken from inputs
-  assign inp_pipe_operands_q[0] = operands_i;
-  assign inp_pipe_is_boxed_q[0] = is_boxed_i;
-  assign inp_pipe_rnd_mode_q[0] = rnd_mode_i;
-  assign inp_pipe_op_q[0]       = op_i;
-  assign inp_pipe_op_mod_q[0]   = op_mod_i;
-  assign inp_pipe_tag_q[0]      = tag_i;
-  assign inp_pipe_mask_q[0]     = mask_i;
-  assign inp_pipe_aux_q[0]      = aux_i;
-  assign inp_pipe_valid_q[0]    = in_valid_i;
-  // Input stage: Propagate pipeline ready signal to updtream circuitry
-  assign in_ready_o = inp_pipe_ready[0];
-  // Generate the register stages
-  for (genvar i = 0; i < NUM_INP_REGS; i++) begin : gen_input_pipeline
-    // Internal register enable for this stage
-    logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign inp_pipe_ready[i] = inp_pipe_ready[i+1] | ~inp_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
-    `FFLARNC(inp_pipe_valid_q[i+1], inp_pipe_valid_q[i], inp_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
-    assign reg_ena = (inp_pipe_ready[i] & inp_pipe_valid_q[i]) | reg_ena_i[i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(inp_pipe_operands_q[i+1], inp_pipe_operands_q[i], reg_ena, '0)
-    `FFL(inp_pipe_is_boxed_q[i+1], inp_pipe_is_boxed_q[i], reg_ena, '0)
-    `FFL(inp_pipe_rnd_mode_q[i+1], inp_pipe_rnd_mode_q[i], reg_ena, fpnew_pkg::RNE)
-    `FFL(inp_pipe_op_q[i+1],       inp_pipe_op_q[i],       reg_ena, fpnew_pkg::FMADD)
-    `FFL(inp_pipe_op_mod_q[i+1],   inp_pipe_op_mod_q[i],   reg_ena, '0)
-    `FFL(inp_pipe_tag_q[i+1],      inp_pipe_tag_q[i],      reg_ena, TagType'('0))
-    `FFL(inp_pipe_mask_q[i+1],     inp_pipe_mask_q[i],     reg_ena, '0)
-    `FFL(inp_pipe_aux_q[i+1],      inp_pipe_aux_q[i],      reg_ena, AuxType'('0))
+  // Flat parallel bubble-squashing ready via De Morgan: sK_ready = out_ready | ~(&valid[10:K])
+  // (replaces 10-deep serial OR chain, cutting 20.0 -> ~4.0 FO4).
+  logic [10:1] st_valid_v;
+  assign st_valid_v = {s10_valid_q, s9_valid_q, s8_valid_q, s7_valid_q, s6_valid_q,
+                       s5_valid_q,  s4_valid_q, s3_valid_q, s2_valid_q, s1_valid_q};
+  assign s10_ready = out_ready_i | ~st_valid_v[10];
+  assign s9_ready  = out_ready_i | ~(&st_valid_v[10:9]);
+  assign s8_ready  = out_ready_i | ~(&st_valid_v[10:8]);
+  assign s7_ready  = out_ready_i | ~(&st_valid_v[10:7]);
+  assign s6_ready  = out_ready_i | ~(&st_valid_v[10:6]);
+  assign s5_ready  = out_ready_i | ~(&st_valid_v[10:5]);
+  assign s4_ready  = out_ready_i | ~(&st_valid_v[10:4]);
+  assign s3_ready  = out_ready_i | ~(&st_valid_v[10:3]);
+  assign s2_ready  = out_ready_i | ~(&st_valid_v[10:2]);
+  assign s1_ready  = out_ready_i | ~(&st_valid_v[10:1]);
+  assign in_ready_o = s1_ready;
+
+  assign s1_ena  = s1_ready  & in_valid_i;
+  assign s2_ena  = s2_ready  & s1_valid_q;
+  assign s3_ena  = s3_ready  & s2_valid_q;
+  assign s4_ena  = s4_ready  & s3_valid_q;
+  assign s5_ena  = s5_ready  & s4_valid_q;
+  assign s6_ena  = s6_ready  & s5_valid_q;
+  assign s7_ena  = s7_ready  & s6_valid_q;
+  assign s8_ena  = s8_ready  & s7_valid_q;
+  assign s9_ena  = s9_ready  & s8_valid_q;
+  assign s10_ena = s10_ready & s9_valid_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_valids
+    if (!rst_ni) begin
+      s1_valid_q  <= 1'b0; s2_valid_q  <= 1'b0; s3_valid_q  <= 1'b0;
+      s4_valid_q  <= 1'b0; s5_valid_q  <= 1'b0; s6_valid_q  <= 1'b0;
+      s7_valid_q  <= 1'b0; s8_valid_q  <= 1'b0; s9_valid_q  <= 1'b0;
+      s10_valid_q <= 1'b0;
+    end else if (flush_i) begin
+      s1_valid_q  <= 1'b0; s2_valid_q  <= 1'b0; s3_valid_q  <= 1'b0;
+      s4_valid_q  <= 1'b0; s5_valid_q  <= 1'b0; s6_valid_q  <= 1'b0;
+      s7_valid_q  <= 1'b0; s8_valid_q  <= 1'b0; s9_valid_q  <= 1'b0;
+      s10_valid_q <= 1'b0;
+    end else begin
+      if (s1_ready)  s1_valid_q  <= in_valid_i;
+      if (s2_ready)  s2_valid_q  <= s1_valid_q;
+      if (s3_ready)  s3_valid_q  <= s2_valid_q;
+      if (s4_ready)  s4_valid_q  <= s3_valid_q;
+      if (s5_ready)  s5_valid_q  <= s4_valid_q;
+      if (s6_ready)  s6_valid_q  <= s5_valid_q;
+      if (s7_ready)  s7_valid_q  <= s6_valid_q;
+      if (s8_ready)  s8_valid_q  <= s7_valid_q;
+      if (s9_ready)  s9_valid_q  <= s8_valid_q;
+      if (s10_ready) s10_valid_q <= s9_valid_q;
+    end
   end
 
-  // -----------------
-  // Input processing
-  // -----------------
-  fpnew_pkg::fp_info_t [2:0] info_q;
-
-  // Classify input
+  // ==========================================================================
+  // Stage 1: Input classification & operand adjustment
+  // ==========================================================================
+  fpnew_pkg::fp_info_t [2:0] info_raw;
   fpnew_classifier #(
     .FpFormat    ( FpFormat ),
     .NumOperands ( 3        )
-    ) i_class_inputs (
-    .operands_i ( inp_pipe_operands_q[NUM_INP_REGS] ),
-    .is_boxed_i ( inp_pipe_is_boxed_q[NUM_INP_REGS] ),
-    .info_o     ( info_q                            )
+  ) i_class_inputs (
+    .operands_i ( operands_i ),
+    .is_boxed_i ( is_boxed_i ),
+    .info_o     ( info_raw   )
   );
 
-  fp_t                 operand_a, operand_b, operand_c;
-  fpnew_pkg::fp_info_t info_a,    info_b,    info_c;
+  logic rnd_rdn, is_fnmsub, is_add, is_mul;
+  fp_t  op_a_raw, op_b_raw, op_c_raw;
+  fp_t  operand_a, operand_b, operand_c;
+  fpnew_pkg::fp_info_t info_a, info_b, info_c;
 
-  // Operation selection and operand adjustment
-  // | \c op_q  | \c op_mod_q | Operation Adjustment
-  // |:--------:|:-----------:|---------------------
-  // | FMADD    | \c 0        | FMADD: none
-  // | FMADD    | \c 1        | FMSUB: Invert sign of operand C
-  // | FNMSUB   | \c 0        | FNMSUB: Invert sign of operand A
-  // | FNMSUB   | \c 1        | FNMADD: Invert sign of operands A and C
-  // | ADD      | \c 0        | ADD: Set operand A to +1.0
-  // | ADD      | \c 1        | SUB: Set operand A to +1.0, invert sign of operand C
-  // | MUL      | \c 0        | MUL: Set operand C to +0.0 or -0.0 depending on the rounding mode
-  // | *others* | \c -        | *invalid*
-  // \note \c op_mod_q always inverts the sign of the addend.
-  // Opcode adjust is per-field assigns. One always_comb was chaining
-  // the three operands into the exponent sum.
-  fpnew_pkg::operation_e op_q_sel;
-  logic                  op_mod_sel, rnd_rdn, is_fnmsub, is_add, is_mul;
-  fp_t                   op_a_i, op_b_i, op_c_i;
-  assign op_q_sel   = inp_pipe_op_q[NUM_INP_REGS];
-  assign op_mod_sel = inp_pipe_op_mod_q[NUM_INP_REGS];
-  assign rnd_rdn    = inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RDN;
-  assign is_fnmsub  = op_q_sel == fpnew_pkg::FNMSUB;
-  assign is_add     = (op_q_sel == fpnew_pkg::ADD) || (op_q_sel == fpnew_pkg::ADDS);
-  assign is_mul     = op_q_sel == fpnew_pkg::MUL;
-  assign op_a_i     = inp_pipe_operands_q[NUM_INP_REGS][0];
-  assign op_b_i     = inp_pipe_operands_q[NUM_INP_REGS][1];
-  assign op_c_i     = inp_pipe_operands_q[NUM_INP_REGS][2];
+  assign rnd_rdn   = (rnd_mode_i == fpnew_pkg::RDN);
+  assign is_fnmsub = (op_i == fpnew_pkg::FNMSUB);
+  assign is_add    = (op_i == fpnew_pkg::ADD) || (op_i == fpnew_pkg::ADDS);
+  assign is_mul    = (op_i == fpnew_pkg::MUL);
+  assign op_a_raw  = operands_i[0];
+  assign op_b_raw  = operands_i[1];
+  assign op_c_raw  = operands_i[2];
 
-  assign operand_a.sign     = is_add ? 1'b0 : is_fnmsub ? ~op_a_i.sign : op_a_i.sign;
-  assign operand_a.exponent = is_add ? EXP_BITS'(BIAS) : op_a_i.exponent;
-  assign operand_a.mantissa = is_add ? '0 : op_a_i.mantissa;
-  assign operand_b          = op_b_i;
-  assign operand_c.sign     = is_mul ? ~rnd_rdn : (op_c_i.sign ^ op_mod_sel);
-  assign operand_c.exponent = is_mul ? '0 : op_c_i.exponent;
-  assign operand_c.mantissa = is_mul ? '0 : op_c_i.mantissa;
-  assign info_a = is_add ? '{is_normal: 1'b1, is_boxed: 1'b1, default: 1'b0} : info_q[0];
-  assign info_b = info_q[1];
-  assign info_c = is_mul ? '{is_zero: 1'b1, is_boxed: 1'b1, default: 1'b0} : info_q[2];
+  assign operand_a.sign     = is_add ? 1'b0 : is_fnmsub ? ~op_a_raw.sign : op_a_raw.sign;
+  assign operand_a.exponent = is_add ? EXP_BITS'(BIAS) : op_a_raw.exponent;
+  assign operand_a.mantissa = is_add ? '0 : op_a_raw.mantissa;
+  assign operand_b          = op_b_raw;
+  assign operand_c.sign     = is_mul ? ~rnd_rdn : (op_c_raw.sign ^ op_mod_i);
+  assign operand_c.exponent = is_mul ? '0 : op_c_raw.exponent;
+  assign operand_c.mantissa = is_mul ? '0 : op_c_raw.mantissa;
+  assign info_a = is_add ? '{is_normal: 1'b1, is_boxed: 1'b1, default: 1'b0} : info_raw[0];
+  assign info_b = info_raw[1];
+  assign info_c = is_mul ? '{is_zero: 1'b1, is_boxed: 1'b1, default: 1'b0} : info_raw[2];
 
-  // ---------------------
-  // Input classification
-  // ---------------------
-  logic any_operand_inf;
-  logic any_operand_nan;
-  logic signalling_nan;
-  logic effective_subtraction;
-  logic tentative_sign;
+  logic signed [EXP_WIDTH-1:0] s1_ea_q, s1_eb_q, s1_ec_q;
+  logic [PRECISION_BITS-1:0]   s1_ma_q, s1_mb_q, s1_mc_q;
+  logic                        s1_za_q, s1_zb_q;
+  logic                        s1_infa_q, s1_infb_q, s1_infc_q;
+  logic                        s1_any_nan_q, s1_sig_nan_q;
+  logic                        s1_sign_a_q, s1_sign_b_q, s1_sign_c_q;
+  logic                        s1_eff_sub_q, s1_tent_sign_q;
+  fpnew_pkg::roundmode_e       s1_rnd_q;
+  TagType                      s1_tag_q;
+  logic                        s1_mask_q;
+  AuxType                      s1_aux_q;
 
-  // Reduction for special case handling
-  assign any_operand_inf = (| {info_a.is_inf,        info_b.is_inf,        info_c.is_inf});
-  assign any_operand_nan = (| {info_a.is_nan,        info_b.is_nan,        info_c.is_nan});
-  assign signalling_nan  = (| {info_a.is_signalling, info_b.is_signalling, info_c.is_signalling});
-  // Effective subtraction in FMA occurs when product and addend signs differ
-  assign effective_subtraction = operand_a.sign ^ operand_b.sign ^ operand_c.sign;
-  // The tentative sign of the FMA shall be the sign of the product
-  assign tentative_sign = operand_a.sign ^ operand_b.sign;
+  localparam logic signed [EXP_WIDTH-1:0] EXP_BIAS_S   = EXP_WIDTH'(BIAS);
+  localparam logic signed [EXP_WIDTH-1:0] EXP_ZERO_P_S = EXP_WIDTH'(2) - EXP_WIDTH'(BIAS);
 
-  // ----------------------
-  // Special case handling
-  // ----------------------
-  fp_t                special_result;
-  fpnew_pkg::status_t special_status;
-  logic               result_is_special;
+  // Subnormal/zero exponents are 0, so adding is_subnormal (a/b) or ~is_normal
+  // (c) is bit-0 OR with zero adder. Subtract BIAS from operand A in S1 (when
+  // is_add, operand A = 1.0 so exp_a - BIAS = 0 directly) so S2 is a 2-op add.
+  logic [EXP_BITS-1:0]         exp_a_raw_adj, exp_b_adj, exp_c_adj;
+  logic signed [EXP_WIDTH-1:0] exp_a_m_bias_raw, exp_a_m_bias_c;
+  assign exp_a_raw_adj    = {op_a_raw.exponent[EXP_BITS-1:1], op_a_raw.exponent[0] | info_raw[0].is_subnormal};
+  assign exp_a_m_bias_raw = signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, exp_a_raw_adj}) - EXP_BIAS_S;
+  assign exp_a_m_bias_c   = is_add ? '0 : exp_a_m_bias_raw;
+  assign exp_b_adj        = {operand_b.exponent[EXP_BITS-1:1], operand_b.exponent[0] | info_b.is_subnormal};
+  assign exp_c_adj        = {operand_c.exponent[EXP_BITS-1:1], operand_c.exponent[0] | ~info_c.is_normal};
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s1
+    if (!rst_ni) begin
+      s1_ea_q <= '0; s1_eb_q <= '0; s1_ec_q <= '0;
+      s1_ma_q <= '0; s1_mb_q <= '0; s1_mc_q <= '0;
+      s1_za_q <= 1'b0; s1_zb_q <= 1'b0;
+      s1_infa_q <= 1'b0; s1_infb_q <= 1'b0; s1_infc_q <= 1'b0;
+      s1_any_nan_q <= 1'b0; s1_sig_nan_q <= 1'b0;
+      s1_sign_a_q <= 1'b0; s1_sign_b_q <= 1'b0; s1_sign_c_q <= 1'b0;
+      s1_eff_sub_q <= 1'b0; s1_tent_sign_q <= 1'b0;
+      s1_rnd_q <= fpnew_pkg::RNE; s1_tag_q <= TagType'('0);
+      s1_mask_q <= 1'b0; s1_aux_q <= AuxType'('0);
+    end else if (s1_ena) begin
+      s1_ea_q <= exp_a_m_bias_c;
+      s1_eb_q <= signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, exp_b_adj});
+      s1_ec_q <= signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, exp_c_adj});
+      s1_ma_q <= {info_a.is_normal, operand_a.mantissa};
+      s1_mb_q <= {info_b.is_normal, operand_b.mantissa};
+      s1_mc_q <= {info_c.is_normal, operand_c.mantissa};
+      s1_za_q <= info_a.is_zero; s1_zb_q <= info_b.is_zero;
+      s1_infa_q <= info_a.is_inf; s1_infb_q <= info_b.is_inf; s1_infc_q <= info_c.is_inf;
+      s1_any_nan_q <= info_a.is_nan | info_b.is_nan | info_c.is_nan;
+      s1_sig_nan_q <= info_a.is_signalling | info_b.is_signalling | info_c.is_signalling;
+      s1_sign_a_q <= operand_a.sign; s1_sign_b_q <= operand_b.sign; s1_sign_c_q <= operand_c.sign;
+      s1_eff_sub_q <= operand_a.sign ^ operand_b.sign ^ operand_c.sign;
+      s1_tent_sign_q <= operand_a.sign ^ operand_b.sign;
+      s1_rnd_q <= rnd_mode_i; s1_tag_q <= tag_i;
+      s1_mask_q <= mask_i; s1_aux_q <= aux_i;
+    end
+  end
+
+  // ==========================================================================
+  // Stage 2: Special cases + exponent product + Mul partial products & CSA 1-3
+  // ==========================================================================
+  fp_t                s2_spec_res_c;
+  fpnew_pkg::status_t s2_spec_stat_c;
+  logic               s2_res_spec_c;
+  logic               s2_inf_zero, s2_any_inf, s2_ab_inf, s2_inf_cancel;
+
+  assign s2_inf_zero   = (s1_infa_q && s1_zb_q) || (s1_za_q && s1_infb_q);
+  assign s2_any_inf    = s1_infa_q | s1_infb_q | s1_infc_q;
+  assign s2_ab_inf     = s1_infa_q | s1_infb_q;
+  assign s2_inf_cancel = s2_ab_inf && s1_infc_q && s1_eff_sub_q;
 
   always_comb begin : special_cases
-    // Default assignments
-    special_result    = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)}; // canonical qNaN
-    special_status    = '0;
-    result_is_special = 1'b0;
-
-    // Handle potentially mixed nan & infinity input => important for the case where infinity and
-    // zero are multiplied and added to a qnan.
-    // RISC-V mandates raising the NV exception in these cases:
-    // (inf * 0) + c or (0 * inf) + c INVALID, no matter c (even quiet NaNs)
-    if ((info_a.is_inf && info_b.is_zero) || (info_a.is_zero && info_b.is_inf)) begin
-      result_is_special = 1'b1; // bypass FMA, output is the canonical qNaN
-      special_status.NV = 1'b1; // invalid operation
-    // NaN Inputs cause canonical quiet NaN at the output and maybe invalid OP
-    end else if (any_operand_nan) begin
-      result_is_special = 1'b1;           // bypass FMA, output is the canonical qNaN
-      special_status.NV = signalling_nan; // raise the invalid operation flag if signalling
-    // Special cases involving infinity
-    end else if (any_operand_inf) begin
-      result_is_special = 1'b1; // bypass FMA
-      // Effective addition of opposite infinities (±inf - ±inf) is invalid!
-      if ((info_a.is_inf || info_b.is_inf) && info_c.is_inf && effective_subtraction)
-        special_status.NV = 1'b1; // invalid operation
-      // Handle cases where output will be inf because of inf product input
-      else if (info_a.is_inf || info_b.is_inf) begin
-        // Result is infinity with the sign of the product
-        special_result    = '{sign: operand_a.sign ^ operand_b.sign, exponent: '1, mantissa: '0};
-      // Handle cases where the addend is inf
-      end else if (info_c.is_inf) begin
-        // Result is inifinity with sign of the addend (= operand_c)
-        special_result    = '{sign: operand_c.sign, exponent: '1, mantissa: '0};
+    s2_spec_res_c  = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)};
+    s2_spec_stat_c = '0;
+    s2_res_spec_c  = 1'b0;
+    if (s2_inf_zero) begin
+      s2_res_spec_c     = 1'b1;
+      s2_spec_stat_c.NV = 1'b1;
+    end else if (s1_any_nan_q) begin
+      s2_res_spec_c     = 1'b1;
+      s2_spec_stat_c.NV = s1_sig_nan_q;
+    end else if (s2_any_inf) begin
+      s2_res_spec_c = 1'b1;
+      if (s2_inf_cancel) begin
+        s2_spec_stat_c.NV = 1'b1;
+      end else if (s2_ab_inf) begin
+        s2_spec_res_c = '{sign: s1_sign_a_q ^ s1_sign_b_q, exponent: '1, mantissa: '0};
+      end else begin
+        s2_spec_res_c = '{sign: s1_sign_c_q, exponent: '1, mantissa: '0};
       end
     end
   end
 
-  // ---------------------------
-  // Initial exponent data path
-  // ---------------------------
-  logic signed [EXP_WIDTH-1:0] exponent_a, exponent_b, exponent_c;
-  logic signed [EXP_WIDTH-1:0] exponent_addend, exponent_product, exponent_difference;
-  logic signed [EXP_WIDTH-1:0] tentative_exponent;
+  logic signed [EXP_WIDTH-1:0] s2_exp_addend_c, s2_exp_prod_sum, s2_exp_prod_c;
+  assign s2_exp_addend_c = s1_ec_q;
+  assign s2_exp_prod_sum = s1_ea_q + s1_eb_q;
+  assign s2_exp_prod_c   = (s1_za_q || s1_zb_q) ? EXP_ZERO_P_S : s2_exp_prod_sum;
 
-  // Zero-extend exponents into signed container - implicit width extension
-  assign exponent_a = signed'({1'b0, operand_a.exponent});
-  assign exponent_b = signed'({1'b0, operand_b.exponent});
-  assign exponent_c = signed'({1'b0, operand_c.exponent});
-
-  // Raw fields, then the exponent sum. p_fma_exp still captures the sum,
-  // so the add is not in the classifier cone. FP_LAT is 10 for this stage.
-  logic                            raw_ready, raw_valid_q, raw_ena;
-  logic signed [EXP_WIDTH-1:0]     re_a, re_b, re_c;
-  logic                            rz_a, rz_b, rsub_a, rsub_b, rnrm_c;
-  logic [PRECISION_BITS-1:0]       rmant_a, rmant_b, rmant_c;
-  logic                            reff, rsign, rspec, rmask;
-  fp_t                             rspec_res;
-  fpnew_pkg::status_t              rspec_stat;
-  fpnew_pkg::roundmode_e           rrnd;
-  TagType                          rtag;
-  AuxType                          raux;
-  logic                            exp_ready, exp_valid_q, exp_ena;
-  logic signed [EXP_WIDTH-1:0]     exp_prod_h, exp_diff_h, exp_tent_h;
-  logic [2*PRECISION_BITS-1:0]     product_h;
-  logic [PRECISION_BITS-1:0]       mant_c_h;
-  logic                            eff_sub_h, tent_sign_h, res_special_h, exp_mask_h;
-  fp_t                             special_res_h;
-  fpnew_pkg::status_t              special_stat_h;
-  fpnew_pkg::roundmode_e           exp_rnd_h;
-  TagType                          exp_tag_h;
-  AuxType                          exp_aux_h;
-
-  assign exp_ready = mid_pipe_ready[0] | ~exp_valid_q;
-  assign raw_ready = exp_ready | ~raw_valid_q;
-  assign raw_ena   = raw_ready & inp_pipe_valid_q[NUM_INP_REGS];
-  assign exp_ena   = exp_ready & raw_valid_q;
-
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_valid
-    if (!rst_ni) raw_valid_q <= 1'b0;
-    else if (flush_i) raw_valid_q <= 1'b0;
-    else if (raw_ready) raw_valid_q <= inp_pipe_valid_q[NUM_INP_REGS];
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ea
-    if (!rst_ni) re_a <= '0;
-    else if (raw_ena) re_a <= exponent_a;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_eb
-    if (!rst_ni) re_b <= '0;
-    else if (raw_ena) re_b <= exponent_b;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ec
-    if (!rst_ni) re_c <= '0;
-    else if (raw_ena) re_c <= exponent_c;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ia
-    if (!rst_ni) begin
-      rz_a <= 1'b0; rsub_a <= 1'b0;
-    end else if (raw_ena) begin
-      rz_a <= info_a.is_zero; rsub_a <= info_a.is_subnormal;
-    end
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ib
-    if (!rst_ni) begin
-      rz_b <= 1'b0; rsub_b <= 1'b0;
-    end else if (raw_ena) begin
-      rz_b <= info_b.is_zero; rsub_b <= info_b.is_subnormal;
-    end
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ic
-    if (!rst_ni) rnrm_c <= 1'b0;
-    else if (raw_ena) rnrm_c <= info_c.is_normal;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ma
-    if (!rst_ni) rmant_a <= '0;
-    else if (raw_ena) rmant_a <= mantissa_a;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_mb
-    if (!rst_ni) rmant_b <= '0;
-    else if (raw_ena) rmant_b <= mantissa_b;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_mc
-    if (!rst_ni) rmant_c <= '0;
-    else if (raw_ena) rmant_c <= mantissa_c;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_raw_ctl
-    if (!rst_ni) begin
-      reff <= 1'b0; rsign <= 1'b0; rspec <= 1'b0; rmask <= 1'b0;
-      rspec_res <= '0; rspec_stat <= '0;
-      rrnd <= fpnew_pkg::RNE; rtag <= TagType'('0); raux <= AuxType'('0);
-    end else if (raw_ena) begin
-      reff <= effective_subtraction;
-      rsign <= tentative_sign;
-      rspec <= result_is_special;
-      rspec_res <= special_result;
-      rspec_stat <= special_status;
-      rmask <= inp_pipe_mask_q[NUM_INP_REGS];
-      rrnd <= inp_pipe_rnd_mode_q[NUM_INP_REGS];
-      rtag <= inp_pipe_tag_q[NUM_INP_REGS];
-      raux <= inp_pipe_aux_q[NUM_INP_REGS];
+  // Partial product bit-matrix (zero wide select broadcast, zero atomic Mul)
+  logic [PRECISION_BITS-1:0][PROD_W-1:0] pp_rows;
+  for (genvar j = 0; j < PRECISION_BITS; j++) begin : gen_pp_row
+    for (genvar k = 0; k < PROD_W; k++) begin : gen_pp_bit
+      if ((k >= j) && ((k - j) < PRECISION_BITS)) begin : gen_and
+        assign pp_rows[j][k] = s1_ma_q[k - j] & s1_mb_q[j];
+      end else begin : gen_z
+        assign pp_rows[j][k] = 1'b0;
+      end
     end
   end
 
-  // Sum from the raw flops, alongside the independent significand product.
-  // The zero-product arm and the five-term sum are separate nets so the
-  // mux is max(arm), not both arms in one expression.
-  logic signed [EXP_WIDTH-1:0] exp_prod_sum, exp_prod_zero;
-  assign exponent_addend = signed'(re_c + $signed({1'b0, ~rnrm_c}));
-  // Pairwise. The left-associated five-term sum was the plain cone.
-  logic signed [EXP_WIDTH-1:0] exp_ab, exp_cd;
-  assign exp_ab          = signed'(re_a + rsub_a);
-  assign exp_cd          = signed'(re_b + rsub_b);
-  assign exp_prod_sum    = signed'(exp_ab + exp_cd - signed'(BIAS));
-  assign exp_prod_zero   = signed'(2 - signed'(BIAS));
-  always_comb begin
-    unique case (rz_a || rz_b)
-      1'b1:    exponent_product = exp_prod_zero;
-      default: exponent_product = exp_prod_sum;
-    endcase
-  end
-  assign exponent_difference = exponent_addend - exponent_product;
-  // EXP_WIDTH is sized so this subtract does not overflow, so
-  // (addend - product) > 0 is addend > product. The compare no longer
-  // waits on the subtract. Both results are still captured together.
-  always_comb begin
-    unique case (exponent_addend > exponent_product)
-      1'b1:    tentative_exponent = exponent_addend;
-      default: tentative_exponent = exponent_product;
-    endcase
-  end
+  logic [CSA_S2_ROWS-1:0][PROD_W-1:0] csa_s2_c, s2_csa_q;
+  g6lc_fma_csa_tri #(.N0(PRECISION_BITS), .W(PROD_W)) i_csa_s2 (.in_i(pp_rows), .out_o(csa_s2_c));
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_valid
-    if (!rst_ni) exp_valid_q <= 1'b0;
-    else if (flush_i) exp_valid_q <= 1'b0;
-    else if (exp_ready) exp_valid_q <= raw_valid_q;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_diff
+  logic signed [EXP_WIDTH-1:0] s2_exp_addend_q, s2_exp_prod_q;
+  logic [PRECISION_BITS-1:0]   s2_mc_q;
+  logic                        s2_eff_sub_q, s2_tent_sign_q, s2_res_spec_q;
+  fp_t                         s2_spec_res_q;
+  fpnew_pkg::status_t          s2_spec_stat_q;
+  fpnew_pkg::roundmode_e       s2_rnd_q;
+  TagType                      s2_tag_q;
+  logic                        s2_mask_q;
+  AuxType                      s2_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s2
     if (!rst_ni) begin
-      exp_prod_h <= '0;
-      exp_diff_h <= '0;
-      exp_tent_h <= '0;
-    end else if (exp_ena) begin
-      exp_prod_h <= exponent_product;
-      exp_diff_h <= exponent_difference;
-      exp_tent_h <= tentative_exponent;
-    end
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_mant
-    if (!rst_ni) begin
-      product_h <= '0;
-      mant_c_h <= '0;
-    end else if (exp_ena) begin
-      // Keep the full unrounded product on the exponent/tag capture edge.
-      product_h <= rmant_a * rmant_b;
-      mant_c_h <= rmant_c;
-    end
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_ctl
-    if (!rst_ni) begin
-      eff_sub_h      <= 1'b0;
-      tent_sign_h    <= 1'b0;
-      res_special_h  <= 1'b0;
-      special_res_h  <= '0;
-      special_stat_h <= '0;
-      exp_rnd_h      <= fpnew_pkg::RNE;
-      exp_tag_h      <= TagType'('0);
-      exp_mask_h     <= 1'b0;
-      exp_aux_h      <= AuxType'('0);
-    end else if (exp_ena) begin
-      eff_sub_h      <= reff;
-      tent_sign_h    <= rsign;
-      res_special_h  <= rspec;
-      special_res_h  <= rspec_res;
-      special_stat_h <= rspec_stat;
-      exp_rnd_h      <= rrnd;
-      exp_tag_h      <= rtag;
-      exp_mask_h     <= rmask;
-      exp_aux_h      <= raux;
+      s2_csa_q <= '0;
+      s2_exp_addend_q <= '0; s2_exp_prod_q <= '0; s2_mc_q <= '0;
+      s2_eff_sub_q <= 1'b0; s2_tent_sign_q <= 1'b0; s2_res_spec_q <= 1'b0;
+      s2_spec_res_q <= '0; s2_spec_stat_q <= '0;
+      s2_rnd_q <= fpnew_pkg::RNE; s2_tag_q <= TagType'('0);
+      s2_mask_q <= 1'b0; s2_aux_q <= AuxType'('0);
+    end else if (s2_ena) begin
+      s2_csa_q <= csa_s2_c;
+      s2_exp_addend_q <= s2_exp_addend_c;
+      s2_exp_prod_q   <= s2_exp_prod_c;
+      s2_mc_q         <= s1_mc_q;
+      s2_eff_sub_q    <= s1_eff_sub_q;
+      s2_tent_sign_q  <= s1_tent_sign_q;
+      s2_res_spec_q   <= s2_res_spec_c;
+      s2_spec_res_q   <= s2_spec_res_c;
+      s2_spec_stat_q  <= s2_spec_stat_c;
+      s2_rnd_q        <= s1_rnd_q;
+      s2_tag_q        <= s1_tag_q;
+      s2_mask_q       <= s1_mask_q;
+      s2_aux_q        <= s1_aux_q;
     end
   end
 
-  // Shift amount for addend based on the registered exponent difference.
-  logic [SHIFT_AMOUNT_WIDTH-1:0] addend_shamt;
+  // ==========================================================================
+  // Stage 3: Exponent difference & tentative exponent + Mul CSA 4-6
+  // ==========================================================================
+  logic signed [EXP_WIDTH-1:0] s3_exp_diff_c, s3_tent_exp_c;
+  assign s3_exp_diff_c = s2_exp_addend_q - s2_exp_prod_q;
+  assign s3_tent_exp_c = (s2_exp_addend_q > s2_exp_prod_q) ? s2_exp_addend_q : s2_exp_prod_q;
 
+  logic [CSA_S3_ROWS-1:0][PROD_W-1:0] csa_s3_c, s3_csa_q;
+  g6lc_fma_csa_tri #(.N0(CSA_S2_ROWS), .W(PROD_W)) i_csa_s3 (.in_i(s2_csa_q), .out_o(csa_s3_c));
+
+  logic signed [EXP_WIDTH-1:0] s3_exp_prod_q, s3_exp_diff_q, s3_tent_exp_q;
+  logic [PRECISION_BITS-1:0]   s3_mc_q;
+  logic                        s3_eff_sub_q, s3_tent_sign_q, s3_res_spec_q;
+  fp_t                         s3_spec_res_q;
+  fpnew_pkg::status_t          s3_spec_stat_q;
+  fpnew_pkg::roundmode_e       s3_rnd_q;
+  TagType                      s3_tag_q;
+  logic                        s3_mask_q;
+  AuxType                      s3_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s3
+    if (!rst_ni) begin
+      s3_csa_q <= '0;
+      s3_exp_prod_q <= '0; s3_exp_diff_q <= '0; s3_tent_exp_q <= '0; s3_mc_q <= '0;
+      s3_eff_sub_q <= 1'b0; s3_tent_sign_q <= 1'b0; s3_res_spec_q <= 1'b0;
+      s3_spec_res_q <= '0; s3_spec_stat_q <= '0;
+      s3_rnd_q <= fpnew_pkg::RNE; s3_tag_q <= TagType'('0);
+      s3_mask_q <= 1'b0; s3_aux_q <= AuxType'('0);
+    end else if (s3_ena) begin
+      s3_csa_q       <= csa_s3_c;
+      s3_exp_prod_q  <= s2_exp_prod_q;
+      s3_exp_diff_q  <= s3_exp_diff_c;
+      s3_tent_exp_q  <= s3_tent_exp_c;
+      s3_mc_q        <= s2_mc_q;
+      s3_eff_sub_q   <= s2_eff_sub_q;
+      s3_tent_sign_q <= s2_tent_sign_q;
+      s3_res_spec_q  <= s2_res_spec_q;
+      s3_spec_res_q  <= s2_spec_res_q;
+      s3_spec_stat_q <= s2_spec_stat_q;
+      s3_rnd_q       <= s2_rnd_q;
+      s3_tag_q       <= s2_tag_q;
+      s3_mask_q      <= s2_mask_q;
+      s3_aux_q       <= s2_aux_q;
+    end
+  end
+
+  // ==========================================================================
+  // Stage 4: Addend shift amount + Mul CSA 7-9 (converges to 2 rows)
+  // ==========================================================================
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s4_add_shamt_c;
   always_comb begin : addend_shift_amount
-    // Product-anchored case, saturated shift (addend is only in the sticky bit)
-    if (exp_diff_h <= signed'(-2 * PRECISION_BITS - 1))
-      addend_shamt = 3 * PRECISION_BITS + 4;
-    // Addend and product will have mutual bits to add
-    else if (exp_diff_h <= signed'(PRECISION_BITS + 2))
-      addend_shamt = unsigned'(signed'(PRECISION_BITS) + 3 - exp_diff_h);
-    // Addend-anchored case, saturated shift (product is only in the sticky bit)
+    if (s3_exp_diff_q <= signed'(-2 * PRECISION_BITS - 1))
+      s4_add_shamt_c = SHIFT_AMOUNT_WIDTH'(3 * PRECISION_BITS + 4);
+    else if (s3_exp_diff_q <= signed'(PRECISION_BITS + 2))
+      s4_add_shamt_c = SHIFT_AMOUNT_WIDTH'(unsigned'(signed'(PRECISION_BITS) + 3 - s3_exp_diff_q));
     else
-      addend_shamt = 0;
+      s4_add_shamt_c = '0;
   end
 
-  // ------------------
-  // Product data path
-  // ------------------
-  logic [PRECISION_BITS-1:0]   mantissa_a, mantissa_b, mantissa_c;
-  logic [3*PRECISION_BITS+3:0] product_shifted;     // addends are 3p+4 bit wide (including G/R)
+  logic [CSA_S4_ROWS-1:0][PROD_W-1:0] csa_s4_c;
+  g6lc_fma_csa_tri #(.N0(CSA_S3_ROWS), .W(PROD_W)) i_csa_s4 (.in_i(s3_csa_q), .out_o(csa_s4_c));
 
-  // Add implicit bits to mantissae
-  assign mantissa_a = {info_a.is_normal, operand_a.mantissa};
-  assign mantissa_b = {info_b.is_normal, operand_b.mantissa};
-  assign mantissa_c = {info_c.is_normal, operand_c.mantissa};
+  logic [PROD_W-1:0]             s4_prod_s_q, s4_prod_c_q;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s4_add_shamt_q;
+  logic signed [EXP_WIDTH-1:0]   s4_exp_prod_q, s4_exp_diff_q, s4_tent_exp_q;
+  logic [PRECISION_BITS-1:0]     s4_mc_q;
+  logic                          s4_eff_sub_q, s4_tent_sign_q, s4_res_spec_q;
+  fp_t                           s4_spec_res_q;
+  fpnew_pkg::status_t            s4_spec_stat_q;
+  fpnew_pkg::roundmode_e         s4_rnd_q;
+  TagType                        s4_tag_q;
+  logic                          s4_mask_q;
+  AuxType                        s4_aux_q;
 
-  // Product is placed into a 3p+4 bit wide vector, padded with 2 bits for round and sticky:
-  // | 000...000 | product | RS |
-  //  <-  p+2  -> <-  2p -> < 2>
-  assign product_shifted = product_h << 2; // constant shift
-
-  // -----------------
-  // Addend data path
-  // -----------------
-  logic [3*PRECISION_BITS+3:0] addend_after_shift;  // upper 3p+4 bits are needed to go on
-  logic [PRECISION_BITS-1:0]   addend_sticky_bits;  // up to p bit of shifted addend are sticky
-  logic                        sticky_before_add;   // they are compressed into a single sticky bit
-  logic [3*PRECISION_BITS+3:0] addend_shifted;      // addends are 3p+4 bit wide (including G/R)
-  logic                        inject_carry_in;     // inject carry for subtractions if needed
-
-  // In parallel, the addend is right-shifted according to the exponent difference. Up to p bits
-  // are shifted out and compressed into a sticky bit.
-  // BEFORE THE SHIFT:
-  // | mantissa_c | 000..000 |
-  //  <-    p   -> <- 3p+4 ->
-  // AFTER THE SHIFT:
-  // | 000..........000 | mantissa_c | 000...............0GR |  sticky bits  |
-  //  <- addend_shamt -> <-    p   -> <- 2p+4-addend_shamt -> <-  up to p  ->
-  assign {addend_after_shift, addend_sticky_bits} =
-      (mant_c_h << (3 * PRECISION_BITS + 4)) >> addend_shamt;
-
-  assign sticky_before_add     = (| addend_sticky_bits);
-  // assign addend_after_shift[0] = sticky_before_add;
-
-  // In case of a subtraction, the addend is inverted
-  assign addend_shifted  = eff_sub_h ? ~addend_after_shift : addend_after_shift;
-  assign inject_carry_in = eff_sub_h & ~sticky_before_add;
-
-  // ------
-  // Adder
-  // ------
-  logic [3*PRECISION_BITS+4:0] sum_pos, sum_neg; // added one bit for the carry
-  logic                        sum_carry;        // observe carry bit from positive sum for sign fixing
-  logic [3*PRECISION_BITS+3:0] sum;              // discard carry as sum won't overflow
-  logic                        final_sign;
-
-  //Mantissa adder (ab+c). In normal addition, it cannot overflow.
-  assign sum_pos = product_shifted + addend_shifted + inject_carry_in;
-  assign sum_carry = sum_pos[3*PRECISION_BITS+4];
-
-  // Parallel adder for negative sum (only used for effective subtractions).
-  // Note: inject_carry_in is used to complete the negation of the addend in the positive sum but
-  // for the negative sum the addend is not negated, so no carry needs to be injected.
-  assign sum_neg = addend_after_shift - product_shifted;
-
-  // Complement negative sum (can only happen in subtraction -> overflows for positive results)
-  assign sum        = (eff_sub_h && ~sum_carry) ? sum_neg : sum_pos;
-
-  // In case of a mispredicted subtraction result, do a sign flip
-  assign final_sign = (eff_sub_h && (sum_carry == tent_sign_h))
-                      ? 1'b1
-                      : (eff_sub_h ? 1'b0 : tent_sign_h);
-
-  // ---------------
-  // Internal pipeline
-  // ---------------
-  // Pipeline output signals as non-arrays
-  logic                          effective_subtraction_q;
-  logic signed [EXP_WIDTH-1:0]   exponent_product_q;
-  logic signed [EXP_WIDTH-1:0]   exponent_difference_q;
-  logic signed [EXP_WIDTH-1:0]   tentative_exponent_q;
-  logic [SHIFT_AMOUNT_WIDTH-1:0] addend_shamt_q;
-  logic                          sticky_before_add_q;
-  logic [3*PRECISION_BITS+3:0]   sum_q;
-  logic                          final_sign_q;
-  fpnew_pkg::roundmode_e         rnd_mode_q;
-  logic                          result_is_special_q;
-  fp_t                           special_result_q;
-  fpnew_pkg::status_t            special_status_q;
-  // Internal pipeline signals, index i holds signal after i register stages
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_eff_sub_q;
-  logic signed           [0:NUM_MID_REGS][EXP_WIDTH-1:0]          mid_pipe_exp_prod_q;
-  logic signed           [0:NUM_MID_REGS][EXP_WIDTH-1:0]          mid_pipe_exp_diff_q;
-  logic signed           [0:NUM_MID_REGS][EXP_WIDTH-1:0]          mid_pipe_tent_exp_q;
-  logic                  [0:NUM_MID_REGS][SHIFT_AMOUNT_WIDTH-1:0] mid_pipe_add_shamt_q;
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_sticky_q;
-  logic                  [0:NUM_MID_REGS][3*PRECISION_BITS+3:0]   mid_pipe_sum_q;
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_final_sign_q;
-  fpnew_pkg::roundmode_e [0:NUM_MID_REGS]                         mid_pipe_rnd_mode_q;
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_res_is_spec_q;
-  fp_t                   [0:NUM_MID_REGS]                         mid_pipe_spec_res_q;
-  fpnew_pkg::status_t    [0:NUM_MID_REGS]                         mid_pipe_spec_stat_q;
-  TagType                [0:NUM_MID_REGS]                         mid_pipe_tag_q;
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_mask_q;
-  AuxType                [0:NUM_MID_REGS]                         mid_pipe_aux_q;
-  logic                  [0:NUM_MID_REGS]                         mid_pipe_valid_q;
-  // Ready signal is combinatorial for all stages
-  logic [0:NUM_MID_REGS] mid_pipe_ready;
-
-  // Input stage: First element of pipeline is taken from upstream logic
-  assign mid_pipe_eff_sub_q[0]     = eff_sub_h;
-  assign mid_pipe_exp_prod_q[0]    = exp_prod_h;
-  assign mid_pipe_exp_diff_q[0]    = exp_diff_h;
-  assign mid_pipe_tent_exp_q[0]    = exp_tent_h;
-  assign mid_pipe_add_shamt_q[0]   = addend_shamt;
-  assign mid_pipe_sticky_q[0]      = sticky_before_add;
-  assign mid_pipe_sum_q[0]         = sum;
-  assign mid_pipe_final_sign_q[0]  = final_sign;
-  assign mid_pipe_rnd_mode_q[0]    = exp_rnd_h;
-  assign mid_pipe_res_is_spec_q[0] = res_special_h;
-  assign mid_pipe_spec_res_q[0]    = special_res_h;
-  assign mid_pipe_spec_stat_q[0]   = special_stat_h;
-  assign mid_pipe_tag_q[0]         = exp_tag_h;
-  assign mid_pipe_mask_q[0]        = exp_mask_h;
-  assign mid_pipe_aux_q[0]         = exp_aux_h;
-  assign mid_pipe_valid_q[0]       = exp_valid_q;
-  // Input stage: Propagate pipeline ready signal to input pipe
-  assign inp_pipe_ready[NUM_INP_REGS] = raw_ready;
-
-  // Generate the register stages
-  for (genvar i = 0; i < NUM_MID_REGS; i++) begin : gen_inside_pipeline
-    // Internal register enable for this stage
-    logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign mid_pipe_ready[i] = mid_pipe_ready[i+1] | ~mid_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
-    `FFLARNC(mid_pipe_valid_q[i+1], mid_pipe_valid_q[i], mid_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
-    assign reg_ena = (mid_pipe_ready[i] & mid_pipe_valid_q[i]) | reg_ena_i[NUM_INP_REGS + i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(mid_pipe_eff_sub_q[i+1],     mid_pipe_eff_sub_q[i],     reg_ena, '0)
-    `FFL(mid_pipe_exp_prod_q[i+1],    mid_pipe_exp_prod_q[i],    reg_ena, '0)
-    `FFL(mid_pipe_exp_diff_q[i+1],    mid_pipe_exp_diff_q[i],    reg_ena, '0)
-    `FFL(mid_pipe_tent_exp_q[i+1],    mid_pipe_tent_exp_q[i],    reg_ena, '0)
-    `FFL(mid_pipe_add_shamt_q[i+1],   mid_pipe_add_shamt_q[i],   reg_ena, '0)
-    `FFL(mid_pipe_sticky_q[i+1],      mid_pipe_sticky_q[i],      reg_ena, '0)
-    `FFL(mid_pipe_sum_q[i+1],         mid_pipe_sum_q[i],         reg_ena, '0)
-    `FFL(mid_pipe_final_sign_q[i+1],  mid_pipe_final_sign_q[i],  reg_ena, '0)
-    `FFL(mid_pipe_rnd_mode_q[i+1],    mid_pipe_rnd_mode_q[i],    reg_ena, fpnew_pkg::RNE)
-    `FFL(mid_pipe_res_is_spec_q[i+1], mid_pipe_res_is_spec_q[i], reg_ena, '0)
-    `FFL(mid_pipe_spec_res_q[i+1],    mid_pipe_spec_res_q[i],    reg_ena, '0)
-    `FFL(mid_pipe_spec_stat_q[i+1],   mid_pipe_spec_stat_q[i],   reg_ena, '0)
-    `FFL(mid_pipe_tag_q[i+1],         mid_pipe_tag_q[i],         reg_ena, TagType'('0))
-    `FFL(mid_pipe_mask_q[i+1],        mid_pipe_mask_q[i],        reg_ena, '0)
-    `FFL(mid_pipe_aux_q[i+1],         mid_pipe_aux_q[i],         reg_ena, AuxType'('0))
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s4
+    if (!rst_ni) begin
+      s4_prod_s_q <= '0; s4_prod_c_q <= '0; s4_add_shamt_q <= '0;
+      s4_exp_prod_q <= '0; s4_exp_diff_q <= '0; s4_tent_exp_q <= '0; s4_mc_q <= '0;
+      s4_eff_sub_q <= 1'b0; s4_tent_sign_q <= 1'b0; s4_res_spec_q <= 1'b0;
+      s4_spec_res_q <= '0; s4_spec_stat_q <= '0;
+      s4_rnd_q <= fpnew_pkg::RNE; s4_tag_q <= TagType'('0);
+      s4_mask_q <= 1'b0; s4_aux_q <= AuxType'('0);
+    end else if (s4_ena) begin
+      s4_prod_s_q    <= csa_s4_c[0];
+      s4_prod_c_q    <= (CSA_S4_ROWS > 1) ? csa_s4_c[1] : '0;
+      s4_add_shamt_q <= s4_add_shamt_c;
+      s4_exp_prod_q  <= s3_exp_prod_q;
+      s4_exp_diff_q  <= s3_exp_diff_q;
+      s4_tent_exp_q  <= s3_tent_exp_q;
+      s4_mc_q        <= s3_mc_q;
+      s4_eff_sub_q   <= s3_eff_sub_q;
+      s4_tent_sign_q <= s3_tent_sign_q;
+      s4_res_spec_q  <= s3_res_spec_q;
+      s4_spec_res_q  <= s3_spec_res_q;
+      s4_spec_stat_q <= s3_spec_stat_q;
+      s4_rnd_q       <= s3_rnd_q;
+      s4_tag_q       <= s3_tag_q;
+      s4_mask_q      <= s3_mask_q;
+      s4_aux_q       <= s3_aux_q;
+    end
   end
-  // Output stage: assign selected pipe outputs to signals for later use
-  assign effective_subtraction_q = mid_pipe_eff_sub_q[NUM_MID_REGS];
-  assign exponent_product_q      = mid_pipe_exp_prod_q[NUM_MID_REGS];
-  assign exponent_difference_q   = mid_pipe_exp_diff_q[NUM_MID_REGS];
-  assign tentative_exponent_q    = mid_pipe_tent_exp_q[NUM_MID_REGS];
-  assign addend_shamt_q          = mid_pipe_add_shamt_q[NUM_MID_REGS];
-  assign sticky_before_add_q     = mid_pipe_sticky_q[NUM_MID_REGS];
-  assign sum_q                   = mid_pipe_sum_q[NUM_MID_REGS];
-  assign final_sign_q            = mid_pipe_final_sign_q[NUM_MID_REGS];
-  assign rnd_mode_q              = mid_pipe_rnd_mode_q[NUM_MID_REGS];
-  assign result_is_special_q     = mid_pipe_res_is_spec_q[NUM_MID_REGS];
-  assign special_result_q        = mid_pipe_spec_res_q[NUM_MID_REGS];
-  assign special_status_q        = mid_pipe_spec_stat_q[NUM_MID_REGS];
 
-  // --------------
-  // Normalization
-  // --------------
-  logic        [LOWER_SUM_WIDTH-1:0]  sum_lower;              // lower 2p+3 bits of sum are searched
-  logic        [LZC_RESULT_WIDTH-1:0] leading_zero_count;     // the number of leading zeroes
-  logic signed [LZC_RESULT_WIDTH:0]   leading_zero_count_sgn; // signed leading-zero count
-  logic                               lzc_zeroes;             // in case only zeroes found
+  // ==========================================================================
+  // Stage 5: Addend right-shift + Mul 4-chunk speculative CPA
+  // ==========================================================================
+  logic [SUM_W-1:0]          s5_addend_after_c;
+  logic [PRECISION_BITS-1:0] s5_addend_sticky_c;
+  assign {s5_addend_after_c, s5_addend_sticky_c} =
+      {s4_mc_q, {SUM_W{1'b0}}} >> s4_add_shamt_q;
 
-  logic        [SHIFT_AMOUNT_WIDTH-1:0] norm_shamt; // Normalization shift amount
-  logic signed [EXP_WIDTH-1:0]          normalized_exponent;
+  logic [CPA_W-1:0] cpa_a_pad, cpa_b_pad;
+  assign cpa_a_pad = CPA_W'(s4_prod_s_q);
+  assign cpa_b_pad = CPA_W'(s4_prod_c_q);
 
-  logic [3*PRECISION_BITS+4:0] sum_shifted;       // result after first normalization shift
-  logic [PRECISION_BITS:0]     final_mantissa;    // final mantissa before rounding with round bit
-  logic [2*PRECISION_BITS+2:0] sum_sticky_bits;   // remaining 2p+3 sticky bits after normalization
-  logic                        sticky_after_norm; // sticky bit after normalization
+  logic [3:0][CPA_CH_W-1:0] cpa_sum0_c, cpa_sum1_c, s5_cpa_sum0_q, s5_cpa_sum1_q;
+  logic [3:0]               cpa_c0_c, cpa_c1_c, s5_cpa_c0_q, s5_cpa_c1_q;
+  for (genvar ch = 0; ch < 4; ch++) begin : gen_cpa_chunks
+    logic [CPA_CH_W-1:0] a_ch, b_ch;
+    assign a_ch = cpa_a_pad[ch*CPA_CH_W +: CPA_CH_W];
+    assign b_ch = cpa_b_pad[ch*CPA_CH_W +: CPA_CH_W];
+    assign {cpa_c0_c[ch], cpa_sum0_c[ch]} = {1'b0, a_ch} + {1'b0, b_ch};
+    assign {cpa_c1_c[ch], cpa_sum1_c[ch]} = {1'b0, a_ch} + {1'b0, b_ch} + (CPA_CH_W + 1)'(1);
+  end
 
-  logic signed [EXP_WIDTH-1:0] final_exponent;
+  logic [SUM_W-1:0]              s5_addend_after_q;
+  logic                          s5_sticky_before_q;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s5_add_shamt_q;
+  logic signed [EXP_WIDTH-1:0]   s5_exp_prod_q, s5_exp_diff_q, s5_tent_exp_q;
+  logic                          s5_eff_sub_q, s5_tent_sign_q, s5_res_spec_q;
+  fp_t                           s5_spec_res_q;
+  fpnew_pkg::status_t            s5_spec_stat_q;
+  fpnew_pkg::roundmode_e         s5_rnd_q;
+  TagType                        s5_tag_q;
+  logic                          s5_mask_q;
+  AuxType                        s5_aux_q;
 
-  assign sum_lower = sum_q[LOWER_SUM_WIDTH-1:0];
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s5
+    if (!rst_ni) begin
+      s5_cpa_sum0_q <= '0; s5_cpa_sum1_q <= '0; s5_cpa_c0_q <= '0; s5_cpa_c1_q <= '0;
+      s5_addend_after_q <= '0; s5_sticky_before_q <= 1'b0; s5_add_shamt_q <= '0;
+      s5_exp_prod_q <= '0; s5_exp_diff_q <= '0; s5_tent_exp_q <= '0;
+      s5_eff_sub_q <= 1'b0; s5_tent_sign_q <= 1'b0; s5_res_spec_q <= 1'b0;
+      s5_spec_res_q <= '0; s5_spec_stat_q <= '0;
+      s5_rnd_q <= fpnew_pkg::RNE; s5_tag_q <= TagType'('0);
+      s5_mask_q <= 1'b0; s5_aux_q <= AuxType'('0);
+    end else if (s5_ena) begin
+      s5_cpa_sum0_q      <= cpa_sum0_c;
+      s5_cpa_sum1_q      <= cpa_sum1_c;
+      s5_cpa_c0_q        <= cpa_c0_c;
+      s5_cpa_c1_q        <= cpa_c1_c;
+      s5_addend_after_q  <= s5_addend_after_c;
+      s5_sticky_before_q <= |s5_addend_sticky_c;
+      s5_add_shamt_q     <= s4_add_shamt_q;
+      s5_exp_prod_q      <= s4_exp_prod_q;
+      s5_exp_diff_q      <= s4_exp_diff_q;
+      s5_tent_exp_q      <= s4_tent_exp_q;
+      s5_eff_sub_q       <= s4_eff_sub_q;
+      s5_tent_sign_q     <= s4_tent_sign_q;
+      s5_res_spec_q      <= s4_res_spec_q;
+      s5_spec_res_q      <= s4_spec_res_q;
+      s5_spec_stat_q     <= s4_spec_stat_q;
+      s5_rnd_q           <= s4_rnd_q;
+      s5_tag_q           <= s4_tag_q;
+      s5_mask_q          <= s4_mask_q;
+      s5_aux_q           <= s4_aux_q;
+    end
+  end
 
-  // Leading zero counter for cancellations
+  // ==========================================================================
+  // Stage 6: Mul carry-select resolve + addend invert/carry-in prep
+  // ==========================================================================
+  logic             cpa_cin0, cpa_cin1, cpa_cin2, cpa_cin3;
+  logic [3:0]       cpa_cin;
+  logic [CPA_W-1:0] prod_pad_c;
+  assign cpa_cin0 = 1'b0;
+  assign cpa_cin1 = s5_cpa_c0_q[0];
+  assign cpa_cin2 = s5_cpa_c0_q[1] | (s5_cpa_c1_q[1] & cpa_cin1);
+  assign cpa_cin3 = s5_cpa_c0_q[2] | (s5_cpa_c1_q[2] & cpa_cin2);
+  assign cpa_cin  = {cpa_cin3, cpa_cin2, cpa_cin1, cpa_cin0};
+  for (genvar ch = 0; ch < 4; ch++) begin : gen_cpa_sel
+    for (genvar bi = 0; bi < (CPA_CH_W + 7) / 8; bi++) begin : gen_cpa_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < CPA_CH_W) ? (LO + 7) : (CPA_CH_W - 1);
+      logic cin_b;
+      assign cin_b = cpa_cin[ch];
+      assign prod_pad_c[ch*CPA_CH_W + LO +: (HI - LO + 1)] =
+          cin_b ? s5_cpa_sum1_q[ch][HI:LO] : s5_cpa_sum0_q[ch][HI:LO];
+    end
+  end
+
+  logic [SUM_W-1:0] s6_addend_sh_c;
+  for (genvar bi = 0; bi < (SUM_W + 7) / 8; bi++) begin : gen_add_inv
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < SUM_W) ? (LO + 7) : (SUM_W - 1);
+    logic inv_b;
+    assign inv_b = s5_eff_sub_q;
+    assign s6_addend_sh_c[HI:LO] = inv_b ? ~s5_addend_after_q[HI:LO] : s5_addend_after_q[HI:LO];
+  end
+
+  logic [PROD_W-1:0]             s6_product_q;
+  logic [SUM_W-1:0]              s6_addend_after_q, s6_addend_sh_q;
+  logic                          s6_inject_cin_q, s6_sticky_before_q;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s6_add_shamt_q;
+  logic signed [EXP_WIDTH-1:0]   s6_exp_prod_q, s6_exp_diff_q, s6_tent_exp_q;
+  logic                          s6_eff_sub_q, s6_tent_sign_q, s6_res_spec_q;
+  fp_t                           s6_spec_res_q;
+  fpnew_pkg::status_t            s6_spec_stat_q;
+  fpnew_pkg::roundmode_e         s6_rnd_q;
+  TagType                        s6_tag_q;
+  logic                          s6_mask_q;
+  AuxType                        s6_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s6
+    if (!rst_ni) begin
+      s6_product_q <= '0; s6_addend_after_q <= '0; s6_addend_sh_q <= '0;
+      s6_inject_cin_q <= 1'b0; s6_sticky_before_q <= 1'b0; s6_add_shamt_q <= '0;
+      s6_exp_prod_q <= '0; s6_exp_diff_q <= '0; s6_tent_exp_q <= '0;
+      s6_eff_sub_q <= 1'b0; s6_tent_sign_q <= 1'b0; s6_res_spec_q <= 1'b0;
+      s6_spec_res_q <= '0; s6_spec_stat_q <= '0;
+      s6_rnd_q <= fpnew_pkg::RNE; s6_tag_q <= TagType'('0);
+      s6_mask_q <= 1'b0; s6_aux_q <= AuxType'('0);
+    end else if (s6_ena) begin
+      s6_product_q       <= prod_pad_c[PROD_W-1:0];
+      s6_addend_after_q  <= s5_addend_after_q;
+      s6_addend_sh_q     <= s6_addend_sh_c;
+      s6_inject_cin_q    <= s5_eff_sub_q & ~s5_sticky_before_q;
+      s6_sticky_before_q <= s5_sticky_before_q;
+      s6_add_shamt_q     <= s5_add_shamt_q;
+      s6_exp_prod_q      <= s5_exp_prod_q;
+      s6_exp_diff_q      <= s5_exp_diff_q;
+      s6_tent_exp_q      <= s5_tent_exp_q;
+      s6_eff_sub_q       <= s5_eff_sub_q;
+      s6_tent_sign_q     <= s5_tent_sign_q;
+      s6_res_spec_q      <= s5_res_spec_q;
+      s6_spec_res_q      <= s5_spec_res_q;
+      s6_spec_stat_q     <= s5_spec_stat_q;
+      s6_rnd_q           <= s5_rnd_q;
+      s6_tag_q           <= s5_tag_q;
+      s6_mask_q          <= s5_mask_q;
+      s6_aux_q           <= s5_aux_q;
+    end
+  end
+
+  // ==========================================================================
+  // Stage 7: Mantissa adder (sum_pos / sum_neg) + byte-sliced sum & final_sign
+  // ==========================================================================
+  logic [SUM_W-1:0] product_shifted;
+  logic [SUM_W:0]   sum_pos, sum_neg;
+  logic             sum_carry;
+  logic [SUM_W-1:0] s7_sum_c;
+  logic             s7_final_sign_c;
+
+  assign product_shifted = {{(PRECISION_BITS + 2){1'b0}}, s6_product_q, 2'b00};
+  assign sum_pos         = {1'b0, product_shifted} + {1'b0, s6_addend_sh_q} + (SUM_W + 1)'(s6_inject_cin_q);
+  assign sum_carry       = sum_pos[SUM_W];
+  assign sum_neg         = {1'b0, s6_addend_after_q} - {1'b0, product_shifted};
+
+  for (genvar bi = 0; bi < (SUM_W + 7) / 8; bi++) begin : gen_sum_sel
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < SUM_W) ? (LO + 7) : (SUM_W - 1);
+    logic use_neg_b;
+    assign use_neg_b = s6_eff_sub_q && ~sum_carry;
+    assign s7_sum_c[HI:LO] = use_neg_b ? sum_neg[HI:LO] : sum_pos[HI:LO];
+  end
+
+  assign s7_final_sign_c = (s6_eff_sub_q && (sum_carry == s6_tent_sign_q))
+                           ? 1'b1
+                           : (s6_eff_sub_q ? 1'b0 : s6_tent_sign_q);
+
+  logic [SUM_W-1:0]              s7_sum_q;
+  logic                          s7_final_sign_q, s7_sticky_before_q;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s7_add_shamt_q;
+  logic signed [EXP_WIDTH-1:0]   s7_exp_prod_q, s7_exp_prod_p1_q, s7_exp_diff_q, s7_tent_exp_q;
+  logic                          s7_eff_sub_q, s7_res_spec_q;
+  fp_t                           s7_spec_res_q;
+  fpnew_pkg::status_t            s7_spec_stat_q;
+  fpnew_pkg::roundmode_e         s7_rnd_q;
+  TagType                        s7_tag_q;
+  logic                          s7_mask_q;
+  AuxType                        s7_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s7
+    if (!rst_ni) begin
+      s7_sum_q <= '0; s7_final_sign_q <= 1'b0; s7_sticky_before_q <= 1'b0;
+      s7_add_shamt_q <= '0; s7_exp_prod_q <= '0; s7_exp_prod_p1_q <= '0;
+      s7_exp_diff_q <= '0; s7_tent_exp_q <= '0;
+      s7_eff_sub_q <= 1'b0; s7_res_spec_q <= 1'b0;
+      s7_spec_res_q <= '0; s7_spec_stat_q <= '0;
+      s7_rnd_q <= fpnew_pkg::RNE; s7_tag_q <= TagType'('0);
+      s7_mask_q <= 1'b0; s7_aux_q <= AuxType'('0);
+    end else if (s7_ena) begin
+      s7_sum_q           <= s7_sum_c;
+      s7_final_sign_q    <= s7_final_sign_c;
+      s7_sticky_before_q <= s6_sticky_before_q;
+      s7_add_shamt_q     <= s6_add_shamt_q;
+      s7_exp_prod_q      <= s6_exp_prod_q;
+      s7_exp_prod_p1_q   <= s6_exp_prod_q + EXP_WIDTH'(1);
+      s7_exp_diff_q      <= s6_exp_diff_q;
+      s7_tent_exp_q      <= s6_tent_exp_q;
+      s7_eff_sub_q       <= s6_eff_sub_q;
+      s7_res_spec_q      <= s6_res_spec_q;
+      s7_spec_res_q      <= s6_spec_res_q;
+      s7_spec_stat_q     <= s6_spec_stat_q;
+      s7_rnd_q           <= s6_rnd_q;
+      s7_tag_q           <= s6_tag_q;
+      s7_mask_q          <= s6_mask_q;
+      s7_aux_q           <= s6_aux_q;
+    end
+  end
+
+  // ==========================================================================
+  // Stage 8: Leading-zero count + normalization shift amount & exponent
+  // ==========================================================================
+  logic [LOWER_SUM_WIDTH-1:0]  sum_lower;
+  logic [LZC_RESULT_WIDTH-1:0] leading_zero_count;
+  logic signed [LZC_RESULT_WIDTH:0] leading_zero_count_sgn;
+  logic                        lzc_zeroes;
+
+  assign sum_lower = s7_sum_q[LOWER_SUM_WIDTH-1:0];
   lzc #(
     .WIDTH ( LOWER_SUM_WIDTH ),
-    .MODE  ( 1               ) // MODE = 1 counts leading zeroes
+    .MODE  ( 1               )
   ) i_lzc (
     .in_i    ( sum_lower          ),
     .cnt_o   ( leading_zero_count ),
@@ -665,181 +738,241 @@ module fpnew_fma #(
 
   assign leading_zero_count_sgn = signed'({1'b0, leading_zero_count});
 
-  // Product-anchored and subnormal arms are parallel. The old
-  // priority if billed every arm in front of the last one.
-  logic signed [EXP_WIDTH-1:0] exp_after_lzc;
-  logic                        prod_anchor, exp_norm_ok;
-  assign exp_after_lzc = exponent_product_q - leading_zero_count_sgn + EXP_WIDTH'(1);
-  assign prod_anchor   = (exponent_difference_q <= 0)
-                      || (effective_subtraction_q && (exponent_difference_q <= 2));
+  logic signed [EXP_WIDTH-1:0]   exp_after_lzc;
+  logic                          prod_anchor, exp_norm_ok, exp_sel_lzc;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s8_norm_shamt_c, shamt_lzc, shamt_sub;
+  logic signed [EXP_WIDTH-1:0]   s8_norm_exp_c;
+
+  // 2-operand subtract off pre-incremented s7_exp_prod_p1_q (no 3-op adder)
+  assign exp_after_lzc = s7_exp_prod_p1_q - EXP_WIDTH'(leading_zero_count_sgn);
+  assign prod_anchor   = (s7_exp_diff_q <= 0)
+                      || (s7_eff_sub_q && (s7_exp_diff_q <= 2));
   assign exp_norm_ok   = (exp_after_lzc >= 0) && !lzc_zeroes;
-  // Undo the initial product shift, or cap a subnormal, or undo the addend shift.
-  assign norm_shamt = (prod_anchor && exp_norm_ok)
-      ? (PRECISION_BITS + 2 + leading_zero_count)
-      : (prod_anchor && !exp_norm_ok)
-      ? unsigned'(signed'(PRECISION_BITS) + 2 + exponent_product_q)
-      : addend_shamt_q;
-  assign normalized_exponent = (prod_anchor && exp_norm_ok) ? exp_after_lzc
-                             : (prod_anchor && !exp_norm_ok) ? '0
-                             : tentative_exponent_q;
+  assign exp_sel_lzc   = prod_anchor && exp_norm_ok;
+  assign shamt_lzc     = SHIFT_AMOUNT_WIDTH'(PRECISION_BITS + 2) + SHIFT_AMOUNT_WIDTH'(leading_zero_count);
+  assign shamt_sub     = SHIFT_AMOUNT_WIDTH'(unsigned'(EXP_WIDTH'(PRECISION_BITS + 2) + s7_exp_prod_q));
 
-  // Do the large normalization shift
-  assign sum_shifted       = sum_q << norm_shamt;
+  assign s8_norm_shamt_c = prod_anchor ? (exp_norm_ok ? shamt_lzc : shamt_sub) : s7_add_shamt_q;
+  // Flat one-hot select: prod_anchor & !exp_norm_ok yields 0 directly.
+  assign s8_norm_exp_c   = ({EXP_WIDTH{exp_sel_lzc}} & exp_after_lzc)
+                         | ({EXP_WIDTH{!prod_anchor}} & s7_tent_exp_q);
 
-  // One-bit normalization. Arms are exclusive: carry, then the
-  // leading one already in place, then a denormal fixup, else a
-  // zero exponent. Same assignment context as the old if/else.
-  logic carry_bit, sum_msb, denorm_fix, exp_to_zero;
-  assign carry_bit   = sum_shifted[3*PRECISION_BITS+4];
-  assign sum_msb     = sum_shifted[3*PRECISION_BITS+3];
-  assign denorm_fix  = !carry_bit && !sum_msb && (normalized_exponent > 1);
-  assign exp_to_zero = !carry_bit && !sum_msb && !(normalized_exponent > 1);
-  assign {final_mantissa, sum_sticky_bits} = carry_bit ? (sum_shifted >> 1)
-                                          : denorm_fix ? (sum_shifted << 1)
-                                          : sum_shifted;
-  assign final_exponent = carry_bit ? (normalized_exponent + EXP_WIDTH'(1))
-                        : denorm_fix ? (normalized_exponent - EXP_WIDTH'(1))
-                        : exp_to_zero ? '0
-                        : normalized_exponent;
+  logic [SUM_W-1:0]              s8_sum_q;
+  logic [SHIFT_AMOUNT_WIDTH-1:0] s8_norm_shamt_q;
+  logic signed [EXP_WIDTH-1:0]   s8_norm_exp_q;
+  logic                          s8_final_sign_q, s8_sticky_before_q;
+  logic                          s8_eff_sub_q, s8_res_spec_q;
+  fp_t                           s8_spec_res_q;
+  fpnew_pkg::status_t            s8_spec_stat_q;
+  fpnew_pkg::roundmode_e         s8_rnd_q;
+  TagType                        s8_tag_q;
+  logic                          s8_mask_q;
+  AuxType                        s8_aux_q;
 
-  // Update the sticky bit with the shifted-out bits
-  assign sticky_after_norm = (| {sum_sticky_bits}) | sticky_before_add_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s8
+    if (!rst_ni) begin
+      s8_sum_q <= '0; s8_norm_shamt_q <= '0; s8_norm_exp_q <= '0;
+      s8_final_sign_q <= 1'b0; s8_sticky_before_q <= 1'b0;
+      s8_eff_sub_q <= 1'b0; s8_res_spec_q <= 1'b0;
+      s8_spec_res_q <= '0; s8_spec_stat_q <= '0;
+      s8_rnd_q <= fpnew_pkg::RNE; s8_tag_q <= TagType'('0);
+      s8_mask_q <= 1'b0; s8_aux_q <= AuxType'('0);
+    end else if (s8_ena) begin
+      s8_sum_q           <= s7_sum_q;
+      s8_norm_shamt_q    <= s8_norm_shamt_c;
+      s8_norm_exp_q      <= s8_norm_exp_c;
+      s8_final_sign_q    <= s7_final_sign_q;
+      s8_sticky_before_q <= s7_sticky_before_q;
+      s8_eff_sub_q       <= s7_eff_sub_q;
+      s8_res_spec_q      <= s7_res_spec_q;
+      s8_spec_res_q      <= s7_spec_res_q;
+      s8_spec_stat_q     <= s7_spec_stat_q;
+      s8_rnd_q           <= s7_rnd_q;
+      s8_tag_q           <= s7_tag_q;
+      s8_mask_q          <= s7_mask_q;
+      s8_aux_q           <= s7_aux_q;
+    end
+  end
 
-  // ----------------------------
-  // Rounding and classification
-  // ----------------------------
-  logic                         pre_round_sign;
-  logic [EXP_BITS-1:0]          pre_round_exponent;
-  logic [MAN_BITS-1:0]          pre_round_mantissa;
-  logic [EXP_BITS+MAN_BITS-1:0] pre_round_abs; // absolute value of result before rounding
-  logic [1:0]                   round_sticky_bits;
+  // ==========================================================================
+  // Stage 9: Normalization shift + 1-bit fixup + pre-round classification
+  // ==========================================================================
+  logic [SUM_W:0]              sum_shifted, norm_vec;
+  logic [PRECISION_BITS:0]     final_mantissa;
+  logic [2*PRECISION_BITS+2:0] sum_sticky_bits;
+  logic                        carry_bit, sum_msb, exp_gt1, denorm_fix, exp_to_zero;
+  logic signed [EXP_WIDTH-1:0] norm_exp_p1, norm_exp_m1, final_exponent;
+  logic                        sticky_after_norm, of_before_round;
+  logic [EXP_BITS-1:0]         pre_round_exponent;
+  logic [MAN_BITS-1:0]         pre_round_mantissa;
+  logic [1:0]                  round_sticky_bits;
 
-  logic of_before_round, of_after_round; // overflow
-  logic uf_before_round, uf_after_round; // underflow
-  logic result_zero;
+  // Parallel exponent +/-1 candidates AND overflow flags off flops (never wait on sum_shifted)
+  localparam logic signed [EXP_WIDTH-1:0] EXP_MAX_S = EXP_WIDTH'(2**(EXP_BITS) - 1);
+  logic of_p1, of_m1, of_eq, keep_exp;
+  assign norm_exp_p1 = s8_norm_exp_q + EXP_WIDTH'(1);
+  assign norm_exp_m1 = s8_norm_exp_q - EXP_WIDTH'(1);
+  assign exp_gt1     = (s8_norm_exp_q > EXP_WIDTH'(1));
+  assign of_p1       = (norm_exp_p1   >= EXP_MAX_S);
+  assign of_m1       = (norm_exp_m1   >= EXP_MAX_S);
+  assign of_eq       = (s8_norm_exp_q >= EXP_MAX_S);
 
-  logic                         rounded_sign;
-  logic [EXP_BITS+MAN_BITS-1:0] rounded_abs; // absolute value of result after rounding
+  assign sum_shifted = {1'b0, s8_sum_q} << s8_norm_shamt_q;
+  assign carry_bit   = sum_shifted[SUM_W];
+  assign sum_msb     = sum_shifted[SUM_W - 1];
+  assign denorm_fix  = !carry_bit && !sum_msb && exp_gt1;
+  assign exp_to_zero = !carry_bit && !sum_msb && !exp_gt1;
+  assign keep_exp    = !carry_bit && sum_msb;
 
-  // Classification before round. RISC-V mandates checking underflow AFTER rounding!
-  assign of_before_round = final_exponent >= 2**(EXP_BITS)-1; // infinity exponent is all ones
-  assign uf_before_round = final_exponent == 0;               // exponent for subnormals capped to 0
+  // Byte-sliced 1-bit normalization shift mux (avoids 164-load broadcast)
+  logic [SUM_W:0] sh_r1, sh_l1;
+  assign sh_r1 = {1'b0, sum_shifted[SUM_W:1]};
+  assign sh_l1 = {sum_shifted[SUM_W-1:0], 1'b0};
+  for (genvar bi = 0; bi < (SUM_W + 8) / 8; bi++) begin : gen_norm_fix
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) <= SUM_W) ? (LO + 7) : SUM_W;
+    logic cb_b, df_b;
+    assign cb_b = carry_bit;
+    assign df_b = denorm_fix;
+    assign norm_vec[HI:LO] = cb_b ? sh_r1[HI:LO] : (df_b ? sh_l1[HI:LO] : sum_shifted[HI:LO]);
+  end
+  assign {final_mantissa, sum_sticky_bits} = norm_vec[SUM_W-1:0];
 
-  // Assemble result before rounding. In case of overflow, the largest normal value is set.
-  assign pre_round_sign     = final_sign_q;
-  assign pre_round_exponent = (of_before_round) ? 2**EXP_BITS-2 : unsigned'(final_exponent[EXP_BITS-1:0]);
-  assign pre_round_mantissa = (of_before_round) ? '1 : final_mantissa[MAN_BITS:1]; // bit 0 is R bit
-  assign pre_round_abs      = {pre_round_exponent, pre_round_mantissa};
+  // Flat one-hot exponent & pre-computed overflow select (zero compare after mux)
+  assign final_exponent  = ({EXP_WIDTH{carry_bit}}  & norm_exp_p1)
+                         | ({EXP_WIDTH{denorm_fix}} & norm_exp_m1)
+                         | ({EXP_WIDTH{keep_exp}}   & s8_norm_exp_q);
+  assign of_before_round = (carry_bit & of_p1) | (denorm_fix & of_m1) | (keep_exp & of_eq);
 
-  // In case of overflow, the round and sticky bits are set for proper rounding
-  assign round_sticky_bits  = (of_before_round) ? 2'b11 : {final_mantissa[0], sticky_after_norm};
+  assign sticky_after_norm  = (|sum_sticky_bits) | s8_sticky_before_q;
+  assign pre_round_exponent = of_before_round ? EXP_BITS'(2**(EXP_BITS) - 2) : unsigned'(final_exponent[EXP_BITS-1:0]);
+  for (genvar bi = 0; bi < (MAN_BITS + 7) / 8; bi++) begin : gen_pr_mant
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < MAN_BITS) ? (LO + 7) : (MAN_BITS - 1);
+    logic of_b;
+    assign of_b = of_before_round;
+    assign pre_round_mantissa[HI:LO] = of_b ? '1 : final_mantissa[HI + 1 : LO + 1];
+  end
+  assign round_sticky_bits  = of_before_round ? 2'b11 : {final_mantissa[0], sticky_after_norm};
 
-  // Perform the rounding
+  logic [EXP_BITS+MAN_BITS-1:0] s9_pre_round_abs_q;
+  logic                         s9_pre_round_sign_q, s9_of_before_q, s9_sticky_msb_q;
+  logic [1:0]                   s9_round_sticky_q;
+  logic                         s9_eff_sub_q, s9_res_spec_q;
+  fp_t                          s9_spec_res_q;
+  fpnew_pkg::status_t           s9_spec_stat_q;
+  fpnew_pkg::roundmode_e        s9_rnd_q;
+  TagType                       s9_tag_q;
+  logic                         s9_mask_q;
+  AuxType                       s9_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s9
+    if (!rst_ni) begin
+      s9_pre_round_abs_q <= '0; s9_pre_round_sign_q <= 1'b0;
+      s9_of_before_q <= 1'b0; s9_sticky_msb_q <= 1'b0; s9_round_sticky_q <= '0;
+      s9_eff_sub_q <= 1'b0; s9_res_spec_q <= 1'b0;
+      s9_spec_res_q <= '0; s9_spec_stat_q <= '0;
+      s9_rnd_q <= fpnew_pkg::RNE; s9_tag_q <= TagType'('0);
+      s9_mask_q <= 1'b0; s9_aux_q <= AuxType'('0);
+    end else if (s9_ena) begin
+      s9_pre_round_abs_q  <= {pre_round_exponent, pre_round_mantissa};
+      s9_pre_round_sign_q <= s8_final_sign_q;
+      s9_of_before_q      <= of_before_round;
+      s9_sticky_msb_q     <= sum_sticky_bits[MAN_BITS*2 + 4];
+      s9_round_sticky_q   <= round_sticky_bits;
+      s9_eff_sub_q        <= s8_eff_sub_q;
+      s9_res_spec_q       <= s8_res_spec_q;
+      s9_spec_res_q       <= s8_spec_res_q;
+      s9_spec_stat_q      <= s8_spec_stat_q;
+      s9_rnd_q            <= s8_rnd_q;
+      s9_tag_q            <= s8_tag_q;
+      s9_mask_q           <= s8_mask_q;
+      s9_aux_q            <= s8_aux_q;
+    end
+  end
+
+  // ==========================================================================
+  // Stage 10: Rounding, post-round flags, and special/regular output capture
+  // ==========================================================================
+  logic                         rounded_sign, result_zero;
+  logic [EXP_BITS+MAN_BITS-1:0] rounded_abs;
+  logic                         uf_after_round, of_after_round;
+  logic [WIDTH-1:0]             regular_result, s10_res_c;
+  fpnew_pkg::status_t           regular_status, s10_stat_c;
+
   fpnew_rounding #(
     .AbsWidth ( EXP_BITS + MAN_BITS )
   ) i_fpnew_rounding (
-    .abs_value_i             ( pre_round_abs           ),
-    .sign_i                  ( pre_round_sign          ),
-    .round_sticky_bits_i     ( round_sticky_bits       ),
-    .rnd_mode_i              ( rnd_mode_q              ),
-    .effective_subtraction_i ( effective_subtraction_q ),
-    .abs_rounded_o           ( rounded_abs             ),
-    .sign_o                  ( rounded_sign            ),
-    .exact_zero_o            ( result_zero             )
+    .abs_value_i             ( s9_pre_round_abs_q  ),
+    .sign_i                  ( s9_pre_round_sign_q ),
+    .round_sticky_bits_i     ( s9_round_sticky_q   ),
+    .rnd_mode_i              ( s9_rnd_q            ),
+    .effective_subtraction_i ( s9_eff_sub_q        ),
+    .abs_rounded_o           ( rounded_abs         ),
+    .sign_o                  ( rounded_sign        ),
+    .exact_zero_o            ( result_zero         )
   );
 
-  // Classification after rounding
-  assign uf_after_round = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) // denormal
-        || ((pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) && (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == 1) &&
-           ((round_sticky_bits != 2'b11) || (!sum_sticky_bits[MAN_BITS*2 + 4] && ((rnd_mode_q == fpnew_pkg::RNE) || (rnd_mode_q == fpnew_pkg::RMM)))));
-  assign of_after_round = rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '1; // exponent all ones
+  logic [EXP_BITS-1:0] rnd_exp, pre_exp;
+  assign rnd_exp = rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS];
+  assign pre_exp = s9_pre_round_abs_q[EXP_BITS+MAN_BITS-1:MAN_BITS];
 
-  // -----------------
-  // Result selection
-  // -----------------
-  logic [WIDTH-1:0]     regular_result;
-  fpnew_pkg::status_t   regular_status;
+  assign uf_after_round = (rnd_exp == '0)
+        || ((pre_exp == '0) && (rnd_exp == EXP_BITS'(1)) &&
+           ((s9_round_sticky_q != 2'b11) || (!s9_sticky_msb_q && ((s9_rnd_q == fpnew_pkg::RNE) || (s9_rnd_q == fpnew_pkg::RMM)))));
+  assign of_after_round = (&rnd_exp);
 
-  // Assemble regular result
+  logic reg_of, reg_nx;
+  assign reg_of            = s9_of_before_q | of_after_round;
+  assign reg_nx            = (|s9_round_sticky_q) | reg_of;
   assign regular_result    = {rounded_sign, rounded_abs};
-  assign regular_status.NV = 1'b0; // only valid cases are handled in regular path
-  assign regular_status.DZ = 1'b0; // no divisions
-  assign regular_status.OF = of_before_round | of_after_round;   // rounding can introduce overflow
-  assign regular_status.UF = uf_after_round & regular_status.NX; // only inexact results raise UF
-  assign regular_status.NX = (| round_sticky_bits) | of_before_round | of_after_round;
+  assign regular_status.NV = 1'b0;
+  assign regular_status.DZ = 1'b0;
+  assign regular_status.OF = reg_of;
+  assign regular_status.NX = reg_nx;
+  assign regular_status.UF = uf_after_round & reg_nx;
 
-  // Final results for output pipeline
-  fp_t                result_d;
-  fpnew_pkg::status_t status_d;
-
-  // Select output depending on special case detection
-  assign result_d = result_is_special_q ? special_result_q : regular_result;
-  assign status_d = result_is_special_q ? special_status_q : regular_status;
-
-  // ----------------
-  // Output Pipeline
-  // ----------------
-  // Output pipeline signals, index i holds signal after i register stages
-  fp_t                [0:NUM_OUT_REGS] out_pipe_result_q;
-  fpnew_pkg::status_t [0:NUM_OUT_REGS] out_pipe_status_q;
-  TagType             [0:NUM_OUT_REGS] out_pipe_tag_q;
-  logic               [0:NUM_OUT_REGS] out_pipe_mask_q;
-  AuxType             [0:NUM_OUT_REGS] out_pipe_aux_q;
-  logic               [0:NUM_OUT_REGS] out_pipe_valid_q;
-  // Ready signal is combinatorial for all stages
-  logic [0:NUM_OUT_REGS] out_pipe_ready;
-
-  // Input stage: First element of pipeline is taken from inputs
-  assign out_pipe_result_q[0] = result_d;
-  assign out_pipe_status_q[0] = status_d;
-  assign out_pipe_tag_q[0]    = mid_pipe_tag_q[NUM_MID_REGS];
-  assign out_pipe_mask_q[0]   = mid_pipe_mask_q[NUM_MID_REGS];
-  assign out_pipe_aux_q[0]    = mid_pipe_aux_q[NUM_MID_REGS];
-  assign out_pipe_valid_q[0]  = mid_pipe_valid_q[NUM_MID_REGS];
-  // Input stage: Propagate pipeline ready signal to inside pipe
-  assign mid_pipe_ready[NUM_MID_REGS] = out_pipe_ready[0];
-  // Generate the register stages
-  for (genvar i = 0; i < NUM_OUT_REGS; i++) begin : gen_output_pipeline
-    // Internal register enable for this stage
-    logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign out_pipe_ready[i] = out_pipe_ready[i+1] | ~out_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
-    `FFLARNC(out_pipe_valid_q[i+1], out_pipe_valid_q[i], out_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
-    assign reg_ena = (out_pipe_ready[i] & out_pipe_valid_q[i]) | reg_ena_i[NUM_INP_REGS + NUM_MID_REGS + i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(out_pipe_result_q[i+1], out_pipe_result_q[i], reg_ena, '0)
-    `FFL(out_pipe_status_q[i+1], out_pipe_status_q[i], reg_ena, '0)
-    `FFL(out_pipe_tag_q[i+1],    out_pipe_tag_q[i],    reg_ena, TagType'('0))
-    `FFL(out_pipe_mask_q[i+1],   out_pipe_mask_q[i],   reg_ena, '0)
-    `FFL(out_pipe_aux_q[i+1],    out_pipe_aux_q[i],    reg_ena, AuxType'('0))
+  logic [WIDTH-1:0] s9_spec_res_bits;
+  assign s9_spec_res_bits = s9_spec_res_q;
+  for (genvar bi = 0; bi < (WIDTH + 7) / 8; bi++) begin : gen_res_sel
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    logic spec_b;
+    assign spec_b = s9_res_spec_q;
+    assign s10_res_c[HI:LO] = spec_b ? s9_spec_res_bits[HI:LO] : regular_result[HI:LO];
   end
-  // Output stage: Ready travels backwards from output side, driven by downstream circuitry
-  assign out_pipe_ready[NUM_OUT_REGS] = out_ready_i;
-  // Output stage: assign module outputs
-  assign result_o        = out_pipe_result_q[NUM_OUT_REGS];
-  assign status_o        = out_pipe_status_q[NUM_OUT_REGS];
-  assign extension_bit_o = 1'b1; // always NaN-Box result
-  assign tag_o           = out_pipe_tag_q[NUM_OUT_REGS];
-  assign mask_o          = out_pipe_mask_q[NUM_OUT_REGS];
-  assign aux_o           = out_pipe_aux_q[NUM_OUT_REGS];
-  assign out_valid_o     = out_pipe_valid_q[NUM_OUT_REGS];
-  assign busy_o          = (| {inp_pipe_valid_q, raw_valid_q, exp_valid_q, mid_pipe_valid_q, out_pipe_valid_q});
+  assign s10_stat_c = s9_res_spec_q ? s9_spec_stat_q : regular_status;
 
-  // Early valid_o signal. This is used for dispatching instructions for dual-issue processor.
-  if (NUM_OUT_REGS > 0) begin
-    assign early_out_valid_o = |{out_pipe_valid_q[NUM_OUT_REGS] & ~out_pipe_ready[NUM_OUT_REGS],
-                                 out_pipe_valid_q[NUM_OUT_REGS-1]};
-  end else if (NUM_MID_REGS > 0) begin
-    assign early_out_valid_o = |{mid_pipe_valid_q[NUM_MID_REGS] & ~mid_pipe_ready[NUM_OUT_REGS],
-                                 mid_pipe_valid_q[NUM_MID_REGS-1]};
-  end else if (NUM_INP_REGS > 0) begin
-    assign early_out_valid_o = |{inp_pipe_valid_q[NUM_INP_REGS] & ~inp_pipe_ready[NUM_INP_REGS],
-                                 inp_pipe_valid_q[NUM_INP_REGS-1]};
-  end else begin
-    assign early_out_valid_o = 1'b0;
+  logic [WIDTH-1:0]   s10_result_q;
+  fpnew_pkg::status_t s10_status_q;
+  TagType             s10_tag_q;
+  logic               s10_mask_q;
+  AuxType             s10_aux_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_s10
+    if (!rst_ni) begin
+      s10_result_q <= '0; s10_status_q <= '0;
+      s10_tag_q <= TagType'('0); s10_mask_q <= 1'b0; s10_aux_q <= AuxType'('0);
+    end else if (s10_ena) begin
+      s10_result_q <= s10_res_c;
+      s10_status_q <= s10_stat_c;
+      s10_tag_q    <= s9_tag_q;
+      s10_mask_q   <= s9_mask_q;
+      s10_aux_q    <= s9_aux_q;
+    end
   end
+
+  assign result_o          = s10_result_q;
+  assign status_o          = s10_status_q;
+  assign extension_bit_o   = 1'b1; // always NaN-Box result
+  assign tag_o             = s10_tag_q;
+  assign mask_o            = s10_mask_q;
+  assign aux_o             = s10_aux_q;
+  assign out_valid_o       = s10_valid_q;
+  assign busy_o            = |{in_valid_i, s1_valid_q, s2_valid_q, s3_valid_q, s4_valid_q,
+                               s5_valid_q, s6_valid_q, s7_valid_q, s8_valid_q, s9_valid_q, s10_valid_q};
+  assign early_out_valid_o = (s10_valid_q & ~out_ready_i) | s9_valid_q;
+
+  logic _unused_fma;
+  assign _unused_fma = &{1'b0, reg_ena_i, result_zero, PipeConfig[0]};
 endmodule

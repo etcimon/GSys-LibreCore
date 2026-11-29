@@ -343,6 +343,7 @@ they are not A1–A49.
     - [Tree 5: choose the representation before the operator](#tree-5-choose-the-representation-before-the-operator)
     - [A threshold need not locate the winner](#a-threshold-need-not-locate-the-winner)
     - [Branch ordering, empty-state mirrors and speculative dual lanes](#branch-ordering-empty-state-mirrors-and-speculative-dual-lanes)
+    - [Pipelined arithmetic: CSA trees, De Morgan ready, and pre-mux flags](#pipelined-arithmetic-csa-trees-de-morgan-ready-and-pre-mux-flags)
 67. [Part XIII Operator billing atlas](#part-xiii--operator-billing-atlas)
 68. [Part XIV Pass loop state machine](#part-xiv--pass-loop-state-machine-full)
 69. [Part XV Emit pipeline](#part-xv--emit-pipeline-full)
@@ -5230,6 +5231,58 @@ cones without changing caller latency:
    tag word ahead of every comparator. **I reject** parallel compare-then-mux
    if a consumer still needs the full forwarded word on the same critical path
    without its own path.
+
+### Pipelined arithmetic: CSA trees, De Morgan ready, and pre-mux flags
+
+Five strategies generalize to any deep pipelined arithmetic unit (FMA, wide
+MAC, FP converters) without adding external cycles when idle shift-register
+stages already exist:
+
+1. **Repurpose idle shift-register latency and eliminate mixed `[0:N]` arrays.**
+   When an elastic unit already pays `N` latency cycles via dummy input/mid/output
+   shift registers while concentrating real logic into 1–2 stages, distribute the
+   datapath across all `N` stages with dedicated pure-flop stage registers
+   (`s1_*_q .. sN_*_q`). Separating combinational stage-0 inputs from sequential
+   stage-`1..N` flops removes both false cross-stage array-index aliases and
+   `BLKANDNBLK` hazards. **I reject** removing dummy stages if a caller observes
+   an internal stage tap or steps individual stages via external `reg_ena_i`.
+2. **Staged 3:2 CSA compression + chunked speculative carry-select CPA.**
+   Replace an atomic wide `P×P` multiply (`*`) with a per-bit partial-product
+   matrix (`pp[j][k] = a[k-j] & b[j]`, zero wide select broadcast), staged 3:2
+   CSA layers (`N -> 2*(N/3) + (N%3)`, constant ~3 FO4 per layer; bind packed
+   2D indices via `localparam` to avoid dynamic-index load billing), and a
+   2-stage `K`-chunk speculative carry-select CPA (`{c0, sum0}` and `{c1, sum1}`
+   on `ceil(2P/K)`-bit chunks in stage `T`, carry-select resolve + byte-sliced
+   mux in stage `T+1`). **I reject** software-style CSA decomposition when a
+   target library's hard pipelined DSP macro already closes the budget, or for
+   signed operands without explicit sign-extension/Baugh–Wooley correction.
+   Likewise, **do not** hand-unroll 3:2 CSAs inside a *single combinational*
+   stage in place of a flat multi-operand `+` sum (A85 already bills a
+   multi-operand sum as carry-save + one CPA; hand-unrolled unpipelined CSAs
+   regressed `g6lc_ai_exec` `45.60 → 75.50 FO4` and were reverted). Hand CSA
+   layers pay off specifically when **registered between compression stages**.
+3. **Flat De Morgan elastic ready (`sK_ready = out_ready | ~(&valid[N:K])`).**
+   A standard bubble-squashing chain `r[k] = r[k+1] | ~v[k+1]` serializes `N`
+   OR gates (`~2N` FO4). By De Morgan's Law, `r[k] = out_ready | ~(&valid[N:k])`
+   is bit-identical and log-depth (~4 FO4 at `N = 10`). **I reject** this
+   identity if an interior stage injects an independent stall/hold unless that
+   hold is folded into the suffix mask.
+4. **Zero-adder subnormal bit-0 OR and pre-biased 2-operand sums.**
+   When a 1-bit correction (`is_subnormal` or `~is_normal`) is only ever `1`
+   on an all-zero exponent, adding it is identically bit-0 OR
+   (`{exp[E-1:1], exp[0] | flag}`) with zero carry chain. Subtracting constant
+   `BIAS` on one operand in an earlier stage collapses a 3-operand exponent sum
+   into a 2-operand add. **I reject** bit-0 OR if the flag can ever assert when
+   bit 0 is already `1`.
+5. **Pre-mux threshold flags and flat continuous classification.**
+   When a late 1-bit normalization shift selects among `{exp+1, exp-1, exp, 0}`,
+   compute both the candidate exponents and their threshold flags (`>= MAX_EXP`)
+   from prior-stage flops in parallel with the barrel shift, then select with a
+   flat one-hot mux. Likewise, express operand classifiers as independent
+   continuous assigns over `(boxed, exp_zero, exp_ones, man_zero, man_msb)`
+   instead of chained `is_zero -> is_subnormal` and `is_nan -> is_signalling ->
+   is_quiet` inside one `always_comb`. **I reject** pre-computing candidate flags
+   when the candidate count grows large enough to outweigh the post-mux compare.
 
 ---
 

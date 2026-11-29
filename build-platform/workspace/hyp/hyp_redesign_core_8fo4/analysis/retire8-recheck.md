@@ -313,3 +313,55 @@ lint clean (`-Werror-LATCH`), and `run_gemm_gate.sh` (`rc=0`). `tb_g6lc_l2_pf` f
 at time `[10745000]` (`L2PF_NO_FILL_AR`) identically on both Wave 20 and baseline
 `a2a8668c9` (same open baseline prefetch issue as remote HUM scenario 62).
 Remote pinned scalar/SMT2/MC re-lint and OpenSBI+Linux boot witnesses remain owed.
+
+## Wave 21: Unconstrained `fpnew_fma` + `fpnew_classifier` 10-stage redesign (`retire8-fma-v3`)
+
+Replaced `fpnew_fma`'s 8 idle `inp`/`mid`/`out` shift-register stages + 2 heavy
+compute stages (`FP_LAT = 10` under `NumPipeRegs=8, DISTRIBUTED`) with a
+balanced 10-stage elastic pipeline (`s1..s10`) using zero atomic wide `*`
+operators and zero mixed `[0:N]` comb/flop arrays:
+
+- **`fpnew_fma`**: **101.32 → 58.50 → 13.50 FO4** `rr` (**−87.82 FO4** cumulative;
+  all 10 stages balanced at 12.90–13.50 FO4):
+  - Pure per-bit partial-product matrix + 3 staged 3-layer 3:2 CSA modules
+    (`g6lc_fma_csa_tri` / `g6lc_fma_csa_layer`, **3.50 FO4** per layer,
+    `53 → 16 → 6 → 2` rows across S2–S4, stitched `fpnew_fma.i_csa_s{2,3,4}`
+    = **12.00 FO4**) + 2-stage 4-chunk speculative carry-select CPA (S5–S6).
+  - Flat De Morgan ready (`sK_ready = out_ready_i | ~(&st_valid_v[10:K])`,
+    cutting 20.0 → ~4.0 FO4).
+  - Zero-adder subnormal bit-0 OR + S1 pre-biased `exp_a - BIAS`, pre-incremented
+    `s7_exp_prod_p1_q`, and pre-mux `of_p1`/`of_m1`/`of_eq` overflow flags in S9.
+- **`fpnew_classifier`**: **14.69 → 5.70 FO4** `io` (**−8.99 FO4**, under 8 FO4;
+  stitched `fpnew_fma.i_class_inputs`: **26.69 → 16.00 FO4**).
+- **Verification**:
+  - Cycle-for-cycle, bit-for-bit stall/flush equivalence miter against pre-edit
+    `a2a8668c9` (`NumPipeRegs=8, DISTRIBUTED`, 10-cycle `FP_LAT` preserved):
+    - **FP64**: `PASS tb_fma_stall_flush FP64 cyc=4039 accepted=2374 retired=1682 stalls=1264 flushes=90`
+    - **FP32**: `PASS tb_fma_stall_flush FP32 cyc=4039 accepted=2374 retired=1682 stalls=1264 flushes=90`
+    - **FP16**: `PASS tb_fma_stall_flush FP16 cyc=4039 accepted=2374 retired=1682 stalls=1264 flushes=90`
+    - **Negative control** (1-LSB `s6_product_q` corruption): caught (`FMA_DATA_MISMATCH cyc=28`).
+  - `elab_three.sh fma-v3`: **0 errors, 0 fatal-class** across `default`, `staged`, and `deep` profiles.
+  - Note: for `NumPipeRegs != 8` (e.g. `FpuLatOverride=0`), `fpnew_fma` now always
+    has 10 elastic handshake stages (`in_valid`/`in_ready` + `out_valid`/`out_ready`),
+    matching `FP_LAT = 10` on Hyp8. Remote re-lint and OpenSBI+Linux witnesses remain owed.
+
+## Wave 22: Dispatch, IQ arbiter, and load-unit publish reductions (`retire8-wave22`)
+
+Kept reductions verified on matched `delay-v50` (`5000 MHz / 20 ps / margin 0.2`)
+and `elab_three.sh`:
+
+- **`g6lc_ooo_dispatch`**: **31.80 → 28.60 FO4** `ro/rr` (**−3.20**, now **< 30 FO4**;
+  dedicated low-fanout `cap_pop_en` for `capture_pop_o` + byte-sliced packed
+  selects for `ld_sbe[p]` / `ld_orig[p]`, eliminating the 23.6-FO4 `select_tail`
+  broadcast).
+- **`g6lc_iq_arb`**: **31.80 → 31.21 FO4** `rr` (**−0.59**; byte-sliced packed
+  `issue_sbe_o` / `issue_orig_o` keeping 300-bit SBE load off `pres_live -> issue_spec_o`).
+- **`load_unit`**: **35.45 → 35.20 FO4** `rr` (**−0.25**; direct per-bit OR-gather
+  `pub_tid_w` off `pub_oh` bypassing `pub_ptree` on `trans_id_o`).
+- **Rejected & reverted after measurement**: unpipelined hand-CSA rewrite in
+  `g6lc_ai_exec` (`45.60 → 75.50`, documenting that hand CSAs only win across
+  pipeline registers, not inside a single combinational stage where A85 already
+  models multi-operand `+` as CSA+CPA); standalone `fifo_cnt_d` net-delta in
+  `g6lc_l2_top` (`38.62 → 46.57`, pulling `dem_mshr_alloc` into counter D-input);
+  and `g6lc_ai_gemm_seq` `col_v_rd`/`mac_quiet` trials (`31.75 → 32.05`, +0.30
+  launch load on `acc_mode_q`).

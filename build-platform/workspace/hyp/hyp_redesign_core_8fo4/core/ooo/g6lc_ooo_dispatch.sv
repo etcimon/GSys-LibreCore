@@ -741,8 +741,11 @@ module g6lc_ooo_dispatch
     end
   end
 
-  // capture-pop strobe: exactly the captured lanes, in the capture cycle.
-  assign capture_pop_o = ren_capture ? dispatch_valid_i : '0;
+  // capture-pop strobe: dedicated low-fanout copy of ren_capture (off
+  // grp capture/credit load).
+  logic cap_pop_en;
+  assign cap_pop_en    = can_go && (|dispatch_valid_i);
+  assign capture_pop_o = cap_pop_en ? dispatch_valid_i : '0;
   // alloc re-presentation: the held group's frozen lanes. alloc_fire in the
   // lifecycle ANDs these with issue_ack_i, so aligning to grp_v_q is enough.
   assign alloc_valid_o = grp_v_q;
@@ -904,11 +907,30 @@ module g6lc_ooo_dispatch
   logic [LDW-1:0]             ld_need_ld;
   logic [STW-1:0]             ld_need_st;
   logic [CSR_W-1:0]           ld_csr_need;
+  localparam int unsigned DISP_SBE_BITS = $bits(scoreboard_entry_t);
   for (genvar p = 0; p < NP; p++) begin : gen_ldsrc
+    // A146: byte-sliced select on wide ld_sbe[p] and ld_orig[p] keeps >64-load
+    // broadcast off select_tail (removes 23.6-FO4 fanout penalty).
+    logic [DISP_SBE_BITS-1:0] pq_sbe_b, pub_sbe_b, ld_sbe_b;
+    scoreboard_entry_t        ld_sbe_raw;
+    assign pq_sbe_b  = pq_sbe_q[cf_alloc_q][p];
+    assign pub_sbe_b = sbe_pub[p];
+    for (genvar bi = 0; bi < (DISP_SBE_BITS + 7) / 8; bi++) begin : gen_ldsbe_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < DISP_SBE_BITS) ? (LO + 7) : (DISP_SBE_BITS - 1);
+      logic st_b;
+      assign st_b = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign ld_sbe_b[HI:LO] = st_b ? pq_sbe_b[HI:LO] : pub_sbe_b[HI:LO];
+    end
+    assign ld_sbe_raw = scoreboard_entry_t'(ld_sbe_b);
+    for (genvar bi = 0; bi < 4; bi++) begin : gen_ldorig_b
+      logic st_o;
+      assign st_o = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_q[cf_alloc_q][p][bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
+    end
     always_comb begin
-      ld_sbe[p]       = select_tail ? pq_sbe_q[cf_alloc_q][p]  : sbe_pub[p];
+      ld_sbe[p]          = ld_sbe_raw;
       ld_sbe[p].trans_id = rvfi_issue_pointer_i[p];
-      ld_orig[p]      = select_tail ? pq_orig_q[cf_alloc_q][p] : pub_orig_src[p];
       ld_vmask[p]     = select_tail ? pq_vmask_q[cf_alloc_q][p] : grp_v_pre[p];
       ld_bypass[p]    = select_tail ? pq_bypass_q[cf_alloc_q][p]
                                     : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);

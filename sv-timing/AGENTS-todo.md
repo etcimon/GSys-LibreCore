@@ -17,6 +17,10 @@ Live tracker for **this package only**. Read [`AGENTS.md`](AGENTS.md) and
   lanes, low-fanout companion/deferred-policy, boolean absorption across
   exclusive grants, and case-fold / compare-before-forward patterns to Tree 5
   of `ALGORITHMS-EXPERTS.md` (with rejection conditions). Documentation only.
+- [x] Add pipelined-arithmetic strategies (repurposing idle shift stages,
+  staged 3:2 CSA + chunked carry-select CPA, flat De Morgan ready, zero-adder
+  subnormal bit-0 OR, pre-mux threshold flags & flat classification) to
+  Part XII of `ALGORITHMS-EXPERTS.md`. Documentation only.
 
 ## r99 - Loop-carried liveness + CI test truth (implemented and tested)
 
