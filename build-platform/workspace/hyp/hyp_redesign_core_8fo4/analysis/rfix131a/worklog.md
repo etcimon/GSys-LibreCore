@@ -15654,3 +15654,27 @@ between a demand accept and its response would clobber the demand's want —
 no such corruption occurs in practice, implying the serialization itself
 currently prevents the collision (any overlap fix must preserve this:
 either strict demand priority or want vectorization).
+
+## FDIP vicious-cycle mechanism — leading dblk hypothesis (pre-verdict)
+
+g6lc_fdip.sv: `pf_req = cand_valid && epoch-match && !demand_active &&
+icache_ready && !flush`. Demand has combinationally strict priority — BUT
+the flip side is a vicious cycle: whenever demand fails to fire in an
+icache-ready cycle for ANY reason X, FDIP snatches the slot (it's a hit-
+useless prefetch in resident streams), the icache then busy-READs for 1-2cy,
+and demand's next opportunity is pushed out — amplifying even a 1-cycle
+hiccup into a persistent per-window tax. FdipEn=1, FdipDistance=2 in the
+hyp8_mc config — live in all measurements.
+
+Verdict discrimination (already instrumented): if FDIP-stealing dominates,
+dblk leads AND acc >> rsp (prefetch accepts inflate acc). Fix directions by
+scenario:
+  - dblk + acc>>rsp: suppress pf while a demand want is outstanding
+    (`pf_req &= ~(want_valid_q && !want_pf_q)`) — want stays valid through
+    the response cycle, exactly covering the vulnerable slot. Preserves FDIP
+    for cold code (want empty during miss stalls).
+  - dblk + acc~rsp: true icache FSM serialization — pipeline the accept path.
+  - noftq: FTQ/frontier runahead — separate fix.
+  - noq: queue accounting — separate fix.
+Reason X (why demand ever misses the response-cycle slot) remains the
+probe's core measurement — noftq/noq/holds directly attribute it.
