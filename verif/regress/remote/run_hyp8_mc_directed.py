@@ -130,6 +130,7 @@ TESTS = [
     ('mc_aluflat',            'mc_aluflat.S',             ['-DITER=1000'],  'pass'),
     ('mc_aluflat2h',          'mc_aluflat2h.S',           ['-DITER=1000'],  'pass'),
     ('mc_nopstream4',         'mc_nopstream4.S',          ['-DITER=1000'],  'pass'),
+    ('mc_nopshort',           'mc_nopshort.S',            ['-DITER=2000'],  'pass'),
     ('mc_nopstream2',         'mc_nopstream2.S',          ['-DITER=1000'],  'pass'),
     ('mc_loadhit',            'mc_loadhit.S',              ['-DITER=10000'], 'pass'),
     # --- LR/SC / AMO / atomics --------------------------------------------
