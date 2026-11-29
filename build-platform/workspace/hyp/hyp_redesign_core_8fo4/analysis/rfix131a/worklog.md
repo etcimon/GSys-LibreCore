@@ -15238,3 +15238,16 @@ streaming cap. Yet grpslow (+1 dead cycle) was bit-flat. Resolution: either
 handshake has slack — probe shows grpv/iq dominant; or (b) the cadence is
 real but the dead cycle absorbs into existing slack in a way the period
 model misses. The pend/grpv split in probe v3 discriminates directly.
+
+## Two-hart discriminator — COMPLETE series, shared cap confirmed decisively
+
+mc_aluflat2h full marginal rates (combined hart0+hart1 retired per 50kcy):
+0.640, 0.640, 0.639, 0.640 instr/cy — uniform. Single-hart mc_aluflat control:
+0.647. **Two simultaneous instruction streams achieve ZERO additional
+throughput** — per-hart rates split almost exactly evenly (h0 ~0.325, h1
+~0.315, slight h0 arbitration bias). The 0.64-0.65 instr/cy ceiling is a
+shared-core saturated resource, full stop. Per-hart serialization,
+per-hart ROB partitioning, or independent per-hart pipelines are all refuted
+as the cap mechanism. The probe's supply-vs-backend arbitration now decides
+between the only two remaining families: shared supply (fetch/decode/
+dispatch cadence) vs shared downstream acceptance (IQ/issue/commit).
