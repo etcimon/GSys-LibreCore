@@ -16164,3 +16164,38 @@ now lands a full cycle before the earliest possible publish. Performance-only
 corruption (speculation is replay-verified); irrelevant to the nop/alu
 witness tests, so the in-flight witness binary remains valid for the overlap
 measurement. Required before store-heavy validation and promotion.
+
+## Operational handoff — disppipe witness verdict procedure (2026-11-29)
+
+State: hyp8-witness-disppipe compile ~75% (1985/2624 objects), zero errors.
+Watcher `.devin-tmp/auto_disppipe_watch.py` (WSL pid-file-less, check with
+`wsl -e bash -c "pgrep -fa auto_disppipe"`) waits for the binary, then runs
+run_directed_model.py with tests `mc_nopstream4 mc_nopstream2 mc_aluflat
+mc_aluunroll` and extracts `.devin-tmp/disppipe_verdict.txt`. If the watcher
+died: relaunch with `wsl -e bash -c "cd /mnt/e/cva6 && nohup python3
+.devin-tmp/auto_disppipe_watch.py > .devin-tmp/disppipe_watch.log 2>&1 &"`.
+
+Verdict reading (see interpretation key above):
+1. DISP capture period (cyc/capture): baseline 6.0cy/group. Target: large
+   drop toward 2cy. If ~unchanged, the overlap never engages — debug gates.
+2. mc_nopstream2 marginal IPC: compressed-stream ceiling. Baseline 1.295
+   (capped at 8/6=1.333). Success: climb toward 2.0. mc_nopstream4 should
+   stay ~0.95 (fetch-bound, unchanged). aluflat/aluunroll unchanged-ish.
+3. Gate attribution: cfifo= (cfifo-full), slots= (slot credit), iq/rob/ren=
+   downstream. grp/pend/grpv counts are INVALID under overlap (scalar
+   grp_pend caveat) — ignore them.
+4. Deadlock signature: cycprog stalls, capture stops with cfifo/slots
+   neither binding — suspect pointer desync or credit leak. Corruption
+   signature: wrong results/traps — suspect trans_id/record misalignment.
+
+IMPORTANT: the witness binary lacks the memdep early-verdict fix (committed
+post-build). Irrelevant for these memoryless tests, but any store-heavy
+follow-up needs a rebuild with the fix. Rebuild = re-push the 5 changed RTL
+files to closure-mc-disppipe + relaunch build; ccache makes it fast.
+
+After verdict: (a) if success — rebuild with memdep fix, run functional
+regressions (trap/MMU/PMP via run_hyp8_integration.py), timing closure on
+the 32.45 FO4 grp_go cone (architectural, not register insertion — paths
+are handshake-locked), then promotion review; (b) if deadlock/corruption —
+debug with the periodic [disp-supply] lines in the test logs (they print
+every 500k cycles even in a hung sim).
