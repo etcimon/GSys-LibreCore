@@ -312,9 +312,6 @@ module issue_stage
   logic              [G6LCCfg.NrIssuePorts-1:0]       sb_capture_pop;
   logic              [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_valid;
   scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_sbe;
-  assign sb_capture_pop = '0;
-  assign sb_alloc_valid = '0;
-  assign sb_alloc_sbe   = '0;
   // rfix131a: prefix-masked dispatch valid. The scoreboard slot allocator,
   // in-order ROB fill and commit contract all require the OoO dispatch
   // group to be a leading contiguous run; issue_instr_valid_sb can go
@@ -533,6 +530,9 @@ assign issue_instr_o    = issue_instr_iro[0];
         .dispatch_valid_i (disp_valid_ctx_pre),
         .dispatch_valid_pub_i (disp_valid_ctx_pub_pre),
         .dispatch_ack_o   (issue_ack_sb),
+        .capture_pop_o    (sb_capture_pop),
+        .alloc_valid_o    (sb_alloc_valid),
+        .alloc_sbe_o      (sb_alloc_sbe),
         .issue_sbe_o      (issue_instr_iro),
         .issue_orig_o     (orig_instr_iro),
         .issue_valid_o    (issue_instr_valid_iro),
@@ -614,6 +614,9 @@ assign issue_instr_o    = issue_instr_iro[0];
     assign ooo_lsq_stall_o    = 1'b0;
     assign ooo_stl_forward_o  = 1'b0;
     assign ooo_drained_o      = 1'b1;
+    assign sb_capture_pop = '0;
+    assign sb_alloc_valid = '0;
+    assign sb_alloc_sbe   = '0;
     g6lc_slice_dispatch #(
         .G6LCCfg(G6LCCfg),
         .scoreboard_entry_t(scoreboard_entry_t)
@@ -635,6 +638,9 @@ assign issue_instr_o    = issue_instr_iro[0];
     );
   end else begin : gen_inorder_issue
     // Netlist-identity path: SB dispatch is FU issue
+    assign sb_capture_pop = '0;
+    assign sb_alloc_valid = '0;
+    assign sb_alloc_sbe   = '0;
     assign hyp_wb_reserve_stall_ooo = 1'b0;
     assign hyp_wb_reserve_stall_o = hyp_wb_reserve_stall_iro;
     assign ld_checked       = '1;

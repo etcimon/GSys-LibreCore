@@ -77,6 +77,16 @@ module g6lc_ooo_dispatch
     // dispatch_valid_i stays quiesced for NEW captures (ren_capture).
     input  logic              [G6LCCfg.NrIssuePorts-1:0]       dispatch_valid_pub_i,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       dispatch_ack_o,
+    // G6LC_HYP8_DISPPIPE (rfix131a Fix#2): pipelined-dispatch seams toward
+    // sb_lifecycle. capture_pop_o strobes the captured lanes at the capture
+    // edge so the decode side pops early and the presentation can advance
+    // while the group is still traversing the rename pipe; alloc_valid_o/
+    // alloc_sbe_o re-present the allocating group's frozen record at the
+    // alloc-ack edge for the slot writes. Unused (tied off) in the legacy
+    // fall-through contract.
+    output logic              [G6LCCfg.NrIssuePorts-1:0]       capture_pop_o,
+    output logic              [G6LCCfg.NrIssuePorts-1:0]       alloc_valid_o,
+    output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       alloc_sbe_o,
     output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       issue_sbe_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0][31:0] issue_orig_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       issue_valid_o,
@@ -260,10 +270,19 @@ module g6lc_ooo_dispatch
     // lanes that were alive at capture even if quiesce has since masked
     // dispatch_valid_i. Capture-path consumers (need_rd/.is_branch_i/
     // lsq_disp_block via need_ld/need_st) keep the quiesced is_* above.
-    assign is_br_p[p] = dispatch_valid_pub_i[p] && (dispatch_sbe_i[p].fu == CTRL_FLOW);
-    assign is_ld_p[p] = dispatch_valid_pub_i[p] && (dispatch_sbe_i[p].fu == LOAD);
-    assign is_st_p[p] = dispatch_valid_pub_i[p] && (dispatch_sbe_i[p].fu == STORE);
+    assign is_br_p[p] = pub_valid_src[p] && (pub_sbe_src[p].fu == CTRL_FLOW);
+    assign is_ld_p[p] = pub_valid_src[p] && (pub_sbe_src[p].fu == LOAD);
+    assign is_st_p[p] = pub_valid_src[p] && (pub_sbe_src[p].fu == STORE);
   end
+
+  // Publish-time group record source. Legacy: the live presentation
+  // (re-read at the publish strobe; zombie-masked by dispatch_valid_pub_i).
+  // G6LC_HYP8_DISPPIPE: the frozen capture FIFO entry. Assigned near the
+  // capture FIFO below; both are the publish view of the captured group.
+  scoreboard_entry_t [NP-1:0] pub_sbe_src;
+  logic [NP-1:0][31:0]        pub_orig_src;
+  logic [NP-1:0]              pub_valid_src;
+  logic [NP-1:0]              pub_bypass_src;
 
   logic rob_full, iq_full, ld_full, st_full;
   logic rob_empty, iq_empty;
@@ -623,8 +642,94 @@ module g6lc_ooo_dispatch
   // group captured before SMT quiesce/halt still publishes (dispatch_ack ->
   // scoreboard alloc -> phys regs owned). Zombie lanes are still dropped:
   // dispatch_valid_pub_i reflects the scoreboard's live view minus only the
+`ifdef G6LC_HYP8_DISPPIPE
+  // ---------------------------------------------------------------------
+  // rfix131a Fix#2 (step 2): capture FIFO. The group record the publish
+  // path today re-reads from the live presentation is frozen at the capture
+  // edge instead, so the decode side may pop early (capture_pop_o) and the
+  // presentation can advance while the group traverses the rename pipe.
+  // Under the (still serial) capture gate at most one group is in flight
+  // end-to-end, so the frozen capture-time trans_ids are exactly the
+  // alloc-time ids — no id rewrite is needed at this step. Publish order ==
+  // capture order == alloc order, so single monotonic read/write pointers
+  // suffice; entries are never freed explicitly because the serial window
+  // (pipe 4 + alloc-wait) is bounded by the fifo depth and kill events
+  // reset the pointers together.
+  // ---------------------------------------------------------------------
+  localparam int unsigned CF_DEPTH = 8;
+  localparam int unsigned CFW = $clog2(CF_DEPTH);
+  scoreboard_entry_t cf_sbe_q  [CF_DEPTH][NP];
+  logic [31:0]         cf_orig_q [CF_DEPTH][NP];
+  logic [NP-1:0]       cf_valid_q [CF_DEPTH];
+  logic [NP-1:0]       cf_bypass_q [CF_DEPTH];
+  logic [CFW-1:0]      cf_wr_q, cf_pub_q;
+  // memdep verdict side-write: the query fired at the capture edge and the
+  // registered verdict lands one cycle later — carry the write position.
+  logic [CFW-1:0]      cf_wr_z1_q;
+  logic                cap_z1_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      cf_wr_q    <= '0;
+      cf_pub_q   <= '0;
+      cf_wr_z1_q <= '0;
+      cap_z1_q   <= 1'b0;
+    end else begin
+      if (mispredict_i || flush_i || flush_unissued_i) begin
+        cf_wr_q  <= '0;
+        cf_pub_q <= '0;
+        cap_z1_q <= 1'b0;
+      end else begin
+        if (ren_capture) begin
+          cf_sbe_q[cf_wr_q]   <= dispatch_sbe_i;
+          cf_orig_q[cf_wr_q]  <= dispatch_orig_i;
+          cf_valid_q[cf_wr_q] <= dispatch_valid_i;
+          cf_wr_q             <= cf_wr_q + CFW'(1);
+        end
+        // Verdict side-write one cycle after its capture. Kill edges clear
+        // cap_z1 so a verdict never lands in an entry the kill recycled.
+        if (cap_z1_q)
+          cf_bypass_q[cf_wr_z1_q] <= md_predict_v;
+        cap_z1_q   <= ren_capture;
+        cf_wr_z1_q <= cf_wr_q;
+        if (ren_pub)
+          cf_pub_q <= cf_pub_q + CFW'(1);
+      end
+    end
+  end
+
+  // capture-pop strobe: exactly the captured lanes, in the capture cycle.
+  assign capture_pop_o = ren_capture ? dispatch_valid_i : '0;
+  // alloc re-presentation: the held group's frozen lanes. alloc_fire in the
+  // lifecycle ANDs these with issue_ack_i, so aligning to grp_v_q is enough.
+  assign alloc_valid_o = grp_v_q;
+  for (genvar p = 0; p < NP; p++) begin : gen_alloc_sbe
+    assign alloc_sbe_o[p] = grp_sbe_q[p];
+  end
+  // Publish-time record source: the frozen capture FIFO entry.
+  assign pub_sbe_src    = cf_sbe_q[cf_pub_q];
+  assign pub_orig_src   = cf_orig_q[cf_pub_q];
+  assign pub_valid_src  = cf_valid_q[cf_pub_q];
+  assign pub_bypass_src = cf_bypass_q[cf_pub_q];
+`else
+  assign capture_pop_o = '0;
+  assign alloc_valid_o = '0;
+  assign alloc_sbe_o   = '0;
+  assign pub_sbe_src    = dispatch_sbe_i;
+  assign pub_orig_src   = dispatch_orig_i;
+  assign pub_valid_src  = dispatch_valid_pub_i;
+  assign pub_bypass_src = md_predict_v;
+`endif
+
   // quiesce term, so genuinely consumed/squashed lanes still read 0.
+`ifdef G6LC_HYP8_DISPPIPE
+  // Frozen capture-time valid: zombie lanes cannot exist — the lanes were
+  // popped at capture and left the presentation, so nothing can retract
+  // them afterwards. ren_group_valid tracks the pipe's own lane survival.
+  assign grp_v_raw = ren_group_valid & cf_valid_q[cf_pub_q];
+`else
   assign grp_v_raw = ren_group_valid & dispatch_valid_pub_i;
+`endif
   always_comb begin
     grp_v_pre[0] = grp_v_raw[0];
     for (int unsigned p = 1; p < NP; p++)
@@ -678,7 +783,7 @@ module g6lc_ooo_dispatch
         // does not clear bypass on the other lanes or the other hart.
         for (int unsigned p = 0; p < NP; p++)
           grp_may_bypass_q[p] <= G6LCCfg.MemDepPredEn && is_ld_p[p] &&
-                                 !md_predict_v[p];
+                                 !pub_bypass_src[p];
         // hyp8: bank steering -- lanes spread across consecutive banks
         // starting at a rotating base, so consecutive groups rotate and a
         // group's siblings wake each other through the short local path
@@ -700,8 +805,8 @@ module g6lc_ooo_dispatch
   // is_ld/is_st shape (grp_is_*_q were stored unmasked too).
   logic [NP-1:0] ren_csr_pub;
   for (genvar p = 0; p < NP; p++) begin : gen_ren_csr_pub
-    assign ren_csr_pub[p] = ren_group_valid[p] && dispatch_valid_pub_i[p] &&
-                            (dispatch_sbe_i[p].fu == CSR);
+    assign ren_csr_pub[p] = ren_group_valid[p] && pub_valid_src[p] &&
+                            (pub_sbe_src[p].fu == CSR);
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -720,7 +825,7 @@ module g6lc_ooo_dispatch
   scoreboard_entry_t [NP-1:0] sbe_pub;
   for (genvar p = 0; p < NP; p++) begin : gen_sbe_pub
     always_comb begin
-      sbe_pub[p] = dispatch_sbe_i[p];
+      sbe_pub[p] = pub_sbe_src[p];
       sbe_pub[p].p_rs1 = 8'(prs1[p]);
       sbe_pub[p].p_rs2 = 8'(prs2[p]);
       sbe_pub[p].p_rd  = 8'(prd[p]);
@@ -732,7 +837,7 @@ module g6lc_ooo_dispatch
       // rs3==rd for AMOCAS, so the OLD physical register that rd overwrote
       // (prd_old) is exactly the expected value's physical location.
       sbe_pub[p].p_rs3 = 8'(prd_old[p]);
-      sbe_pub[p].ooo_renamed = ren_group_valid[p] && dispatch_valid_pub_i[p];
+      sbe_pub[p].ooo_renamed = ren_group_valid[p] && pub_valid_src[p];
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -748,7 +853,7 @@ module g6lc_ooo_dispatch
         grp_is_fpr_rd_q[p] <= '0;
       end else if (ren_pub) begin
         grp_sbe_q[p]   <= sbe_pub[p];
-        grp_orig_q[p]  <= dispatch_orig_i[p];
+        grp_orig_q[p]  <= pub_orig_src[p];
         grp_prs1_q[p]  <= prs1[p];
         grp_prs2_q[p]  <= prs2[p];
         grp_prd_q[p]   <= prd[p];
@@ -1360,37 +1465,27 @@ module g6lc_ooo_dispatch
                         (fwb_prd[w] == FPRF_W'(iss_sbe_q[p].p_frs1));
       assign fh_b[w]  = fwb_value_valid[w] &&
                         (fwb_prd[w] == FPRF_W'(iss_sbe_q[p].p_frs2));
-      assign ta[w]  = {G6LCCfg.XLEN{hit_a[w]}} & wb_data_i[w];
-      assign tb[w]  = {G6LCCfg.XLEN{hit_b[w]}} & wb_data_i[w];
-      assign tfa[w] = {G6LCCfg.XLEN{fh_a[w]}} & wb_data_i[w];
-      assign tfb[w] = {G6LCCfg.XLEN{fh_b[w]}} & wb_data_i[w];
-      assign oa[0][w]  = ta[w];
-      assign ob[0][w]  = tb[w];
-      assign ofa[0][w] = tfa[w];
-      assign ofb[0][w] = tfb[w];
     end
-    for (genvar l = 0; l < WLV; l++) begin : gen_lvl
-      for (genvar i = 0; i < G6LCCfg.NrWbPorts; i++) begin : gen_or
-        if (i < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> l)) begin : gen_pair
-            assign oa[l+1][i]  = oa[l][2*i]  | oa[l][2*i+1];
-            assign ob[l+1][i]  = ob[l][2*i]  | ob[l][2*i+1];
-            assign ofa[l+1][i] = ofa[l][2*i] | ofa[l][2*i+1];
-            assign ofb[l+1][i] = ofb[l][2*i] | ofb[l][2*i+1];
-          end else begin : gen_odd
-            assign oa[l+1][i]  = oa[l][2*i];
-            assign ob[l+1][i]  = ob[l][2*i];
-            assign ofa[l+1][i] = ofa[l][2*i];
-            assign ofb[l+1][i] = ofb[l][2*i];
-          end
-        end else begin : gen_pad
-          assign oa[l+1][i]  = '0;
-          assign ob[l+1][i]  = '0;
-          assign ofa[l+1][i] = '0;
-          assign ofb[l+1][i] = '0;
-        end
+    // A140/A146: flat per-bit OR-reduction across NrWbPorts with per-byte
+    // hit replication (eliminates 2D array oa[l+1][i] tree + XLEN broadcast).
+    logic [G6LCCfg.XLEN-1:0] wb_a_or, wb_b_or, wb_fa_or, wb_fb_or;
+    for (genvar b = 0; b < G6LCCfg.XLEN; b++) begin : gen_wb_or_bit
+      logic [G6LCCfg.NrWbPorts-1:0] ba, bb, bfa, bfb;
+      for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_col
+        assign ba[w]  = hit_a[w] & wb_data_i[w][b];
+        assign bb[w]  = hit_b[w] & wb_data_i[w][b];
+        assign bfa[w] = fh_a[w]  & wb_data_i[w][b];
+        assign bfb[w] = fh_b[w]  & wb_data_i[w][b];
       end
+      assign wb_a_or[b]  = |ba;
+      assign wb_b_or[b]  = |bb;
+      assign wb_fa_or[b] = |bfa;
+      assign wb_fb_or[b] = |bfb;
     end
+    assign oa[WLV][0]  = wb_a_or;
+    assign ob[WLV][0]  = wb_b_or;
+    assign ofa[WLV][0] = wb_fa_or;
+    assign ofb[WLV][0] = wb_fb_or;
     logic fp_a, fp_b;
     assign fp_a = iss_fpa_q[p];
     assign fp_b = iss_fpb_q[p];
