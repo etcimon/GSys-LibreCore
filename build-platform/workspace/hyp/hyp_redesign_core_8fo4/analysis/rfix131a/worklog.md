@@ -16348,3 +16348,15 @@ with the earlier finding that 25/30 worst paths share one startpoint in region 8
 Extraction written to analysis/timing/disp3-dp-cone.txt. Closure approach remains
 architectural cone-weakening of grp_go's cross-module LSQ credit compares —
 needs a dedicated fresh session with synthesis-loop access.
+
+### Autonomous completion chain armed (2026-11-29 late)
+
+`auto_boot_w20c.py` (WSL, verified alive) watches for `hyp8-integ-w20c/output/results.json`,
+then fires `run_hyp8_witness.py` as `hyp8-bootwitness-w20c` with the established MC boot
+parameters (intTag w20c binary, fw_payload.elf sha 04f3b24b — the OpenSBI boot payload —
+tohost 0x80041730, 2M-cycle budget, stall_census+hang_dump+smt_stats plusargs), then
+ingests the witness into the tracedb. Chain: PGO phase-2 compile → integration results →
+OpenSBI boot witness → sqlite ingest — no intervention needed. Bootwitness outcome +
+remaining regression campaign (trap/MMU/PMP directed suites against the same binary via
+run_hyp8_integration-derived witness invocations) + grp_go closure session are the
+fresh-context continuation items; all mechanisms and faults documented in this worklog.
