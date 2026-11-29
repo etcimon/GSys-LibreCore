@@ -16083,3 +16083,18 @@ FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
   prediction accuracy (LSQ replay preserves correctness); ring no-holes argument makes the
   slot count credit exactly sufficient; cf ring overwrite impossible (CAP 6 < depth 8);
   pq write/read pointer collision impossible (cf_pub>cf_alloc whenever pq_ready set).
+
+## sv-timing board on g6lc_ooo_dispatch (rfix131a-disp3-{base,dp}, 5000MHz/20ps, filtered flist)
+
+- LEGACY worst: 24.35 FO4 regtoreg (line 1550), 22.35 regtoout. 193 paths.
+- DISPPIPE worst: **32.45 FO4 regtoreg at line 798** (grp_consume cone), +8.1 FO4 regression;
+  224 paths. Cone: grp_go (LSQ/CSR/ROB grant logic) && grp_done feeding the cfifo pointer/
+  counter updates + head_reload + pq_ready + ld mux chain into the group registers.
+- NOT a witness gate (Verilator functional validation is FO4-independent); IS a promotion
+  gate. Default netlist unaffected (ifdef opt-in, legacy path bit-identical).
+- Timing closure options queued: reduce grp_consume fan-in width, restructure ld mux
+  select cone, or pipeline the credit arithmetic. Defer until the witness confirms the
+  IPC benefit — no point closing timing on a design that doesn't deliver.
+- Board infra note: hpdcache_ctrl.sv fails sv-timing parse (tool limitation, Verilator
+  lint clean); use filtered flists analysis/timing/hyp8-disp{,-dp}.f in the timing dir
+  (relative paths resolve from there).
