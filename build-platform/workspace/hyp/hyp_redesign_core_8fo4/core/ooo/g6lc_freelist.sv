@@ -93,25 +93,57 @@ module g6lc_freelist #(
     end
   end
   for (genvar p = 0; p < NR_LANES; p++) begin : gen_lane_oh
-    logic [PRF_ENTRIES-1:0] excl, pool;
-    always_comb begin
-      excl = '0;
-      for (int unsigned q = 0; q < NR_LANES; q++)
-        if ((q < p) && ((q % BANKS) == (p % BANKS))) excl |= lane_oh[q];
+    logic [PRF_ENTRIES-1:0] pool;
+    if (p < BANKS) begin : gen_first_in_bank
+      assign pool = lane_av[p];
+    end else begin : gen_share_bank
+      logic [PRF_ENTRIES-1:0] excl;
+      for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_excl_bit
+        logic [p-1:0] prev_hit;
+        for (genvar q = 0; q < p; q++) begin : gen_prev
+          if ((q % BANKS) == (p % BANKS))
+            assign prev_hit[q] = lane_oh[q][i];
+          else
+            assign prev_hit[q] = 1'b0;
+        end
+        assign excl[i] = |prev_hit;
+      end
+      assign pool = lane_av[p] & ~excl;
     end
-    assign pool = lane_av[p] & ~excl;
-    assign lane_oh[p] = pool & (~pool + {{PRF_ENTRIES-1{1'b0}}, 1'b1});
+    // Parallel prefix-OR lowest-set isolate (no PRF_ENTRIES-bit carry chain).
+    for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_lo
+      if (i == 0) begin : gen_lo0
+        assign lane_oh[p][0] = pool[0];
+      end else begin : gen_lon
+        assign lane_oh[p][i] = pool[i] & ~(|pool[i-1:0]);
+      end
+    end
+    assign pick_avail_o[p] = |lane_oh[p];
+    for (genvar b = 0; b < PRF_W; b++) begin : gen_pick_enc
+      logic [PRF_ENTRIES-1:0] bm;
+      for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_bm
+        assign bm[i] = ((i >> b) & 1) ? lane_oh[p][i] : 1'b0;
+      end
+      assign pick_o[p][b] = |bm;
+    end
   end
-  always_comb begin : pick_lanes
-    pick_o = '0;
-    pick_avail_o = '0;
-    bank_taken = '0;
-    for (int unsigned p = 0; p < NR_LANES; p++) begin
-      pick_avail_o[p] = |lane_oh[p];
-      for (int unsigned i = 0; i < PRF_ENTRIES; i++)
-        if (lane_oh[p][i]) pick_o[p] = PRF_W'(i);
-      bank_taken |= lane_oh[p];
+  for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_bank_taken
+    logic [NR_LANES-1:0] taken_i;
+    for (genvar p = 0; p < NR_LANES; p++) begin : gen_tp
+      assign taken_i[p] = lane_oh[p][i];
     end
+    assign bank_taken[i] = |taken_i;
+  end
+
+  // Direct one-hot reservation mask off lane_oh (avoids pick_o -> dynamic
+  // index decode back into rsv_d).
+  logic [PRF_ENTRIES-1:0] rsv_pick_mask;
+  for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_rsv_pick
+    logic [NR_LANES-1:0] rp_l;
+    for (genvar p = 0; p < NR_LANES; p++) begin : gen_rpl
+      assign rp_l[p] = pick_req_i[p] & lane_oh[p][i];
+    end
+    assign rsv_pick_mask[i] = |rp_l;
   end
 
   // ----------------------------------------------------------------------
@@ -119,17 +151,13 @@ module g6lc_freelist #(
   // ----------------------------------------------------------------------
   always_comb begin : upd
     free_d = free_q;
-    rsv_d = rsv_q;
+    rsv_d = rsv_q | rsv_pick_mask;
     // commit frees
     for (int unsigned f = 0; f < NR_FREE; f++) begin
       if (free_i[f] && free_prd_i[f] != '0) free_d[free_prd_i[f]] = 1'b1;
     end
     // mispredict repair (squashed speculative allocations return)
     if (repair_i) free_d |= repair_mask_i;
-    // picked registers become reserved this edge
-    for (int unsigned p = 0; p < NR_LANES; p++) begin
-      if (pick_req_i[p] && pick_avail_o[p]) rsv_d[pick_o[p]] = 1'b1;
-    end
     // publish consumes the reservation and allocates the register
     for (int unsigned p = 0; p < NR_LANES; p++) begin
       if (commit_i[p]) begin

@@ -292,6 +292,7 @@ they are not A1–A49.
 18. [A18 Multi-cycle tagging](#a18--multi-cycle-tagging)
 19. [A19 Reference-order tree](#a19--reference-order-tree)
 20. [A20 Parallel-timing scratchboard](#a20--parallel-timing-scratchboard)
+    - [Which inputs must actually meet?](#which-inputs-must-actually-meet)
 21. [A21 Path classification (detector 24)](#a21--path-classification-detector-24)
 22. [A22 Exclusive-case / exclusive-if](#a22--exclusive-case--exclusive-if)
 23. [A23 Independent-LHS bundle](#a23--independent-lhs-bundle)
@@ -305,6 +306,7 @@ they are not A1–A49.
 31. [A31 Cleanliness catalog](#a31--cleanliness-catalog)
 32. [A32 Exception policy](#a32--exception-policy)
 33. [A33 Relocation T0–T3](#a33--relocation-t0t3)
+    - [How far may the work move?](#how-far-may-the-work-move)
 34. [A34 Optimization levels and dials](#a34--optimization-levels-and-dials)
 35. [A35 Worklist](#a35--worklist)
 36. [A36 Clock-aware `always_ff` factorize](#a36--clock-aware-always_ff-factorize)
@@ -338,6 +340,9 @@ they are not A1–A49.
 64. [Part X Formal invariants](#part-x--formal-invariants-the-type-system)
 65. [Part XI Laboratory walkthroughs](#part-xi--laboratory-walkthroughs)
 66. [Part XII Decision trees](#part-xii--decision-trees-for-a-maintainer)
+    - [Tree 5: choose the representation before the operator](#tree-5-choose-the-representation-before-the-operator)
+    - [A threshold need not locate the winner](#a-threshold-need-not-locate-the-winner)
+    - [Branch ordering, empty-state mirrors and speculative dual lanes](#branch-ordering-empty-state-mirrors-and-speculative-dual-lanes)
 67. [Part XIII Operator billing atlas](#part-xiii--operator-billing-atlas)
 68. [Part XIV Pass loop state machine](#part-xiv--pass-loop-state-machine-full)
 69. [Part XV Emit pipeline](#part-xv--emit-pipeline-full)
@@ -1783,6 +1788,65 @@ Replace serial ghosts with a schedule. Justify JIT cuts.
 
 Fills `design.parallel_timing`. Does not rewrite RTL.
 
+### Which inputs must actually meet?
+
+**Manual path reading, not another deflation rule.** Write down the value
+the caller samples, the edge on which it samples it, and the meaning of
+the no-hit value. Then walk backwards through the *bits* of the value.
+A decoder's valid, an encoder's index zero, and a selected payload of zero
+are three different facts. Treating them as interchangeable loses a request;
+treating them all as prerequisites for every output bit can invent a dependency.
+
+**Example: a bypass and a fallback.** Let \(h_i\) be eligible matches,
+\(H=\bigvee_i h_i\), and \(Y_b=\bigvee_i(h_i\land D_{ib})\) for data bit
+\(b\). If no input matches, every bit of \(Y\) is zero *by construction*.
+Thus \(H\land Y_b=Y_b\), without assuming one-hot matches. It is **not**
+true that \(Y=0\) implies a miss: a matching writer can write zero.
+For the original masked-OR contract the exact rewrite is:
+
+```systemverilog
+// Before: (masked_data & {W{any_hit}}) | (file_data & {W{!any_hit}})
+assign result = masked_data | (file_data & {W{!any_hit}});
+```
+
+The file arm still waits for `any_hit`. The bypass arm need not. In A20
+notation the last join now waits for `max(C(masked_data), C(file_arm))`;
+it need not qualify `masked_data` *after* the match reduction. If multiple
+matches are legal and the contract chooses the youngest, `h` must denote
+the **winners**, not the raw equality matches. A tree of bitwise ORs cannot
+supply missing priority. Keep width, signed extension, and mask granularity
+at the original boundary; in particular a partial last byte is not padding.
+
+Two historical controls keep this rule honest. A per-entry commit-ID
+comparison followed by one packed OR reduced a ready path from 11.75 to
+8.75 structural FO4 (`234d719fb`, delay-v50). A proposed priority-tree
+rewrite on a different miss table instead raised its 39.8 estimate to
+64.8. The first consumer asked **whether any entry matches**; the second
+needed **which entry wins**. Both loops looked like scans. Only the first
+result is specified by an unordered OR. Structural numbers here describe
+their own boards, not the cost of an OR in the abstract.
+
+**Same identity, different consumer: arbitration.** For priority tiers
+\(T_k\), let \(P_{kc}\) select lane \(c\) as first within tier \(k\).
+Then \(P_{kc}\Rightarrow |T_k|\), and the unheld winner bit is
+\(\bigvee_k(P_{kc}\land\neg\bigvee_{j<k}|T_j|)\). Each term tests only
+*higher* tiers, never its own presence. The within-tier order (including
+round-robin wrap) remains part of \(P\). An owner already held across a
+stall overrides this calculation; its grant must not be re-elected.
+
+```text
+THOUGHT    Is this a data dependency, or a second proof of presence?
+  TRIGGER  A path fans in to a hit reduction and fans back out over a word.
+  I ASK    If no lane wins, who supplies each bit? If a winner supplies
+           zero, who prevents the fallback from driving that same bit?
+  I ACCEPT Removing the positive guard when its arm is already zero on
+           absence; scheduling the fallback decision beside that arm.
+  I REJECT Removing the negative guard, a higher-tier inhibit, an error
+           result, or the valid strobe for a side effect.
+  YIELDS   The old and new expression for one bit, and the caller that
+           still owns acceptance. No FO4 credit until remeasurement.
+```
+
 ### Behavioural study
 
 ```systemverilog
@@ -2592,6 +2656,65 @@ Order tools. Keep T3 human.
 ### Mutations
 
 Plan JSON, not RTL.
+
+### How far may the work move?
+
+**Manual relocation judgement.** The cheapest *correct* option is the one
+that changes the fewest promises to other stages, not necessarily the fewest
+lines of RTL. A function split that preserves every dependency is just a
+name. A small register on `ready` can change which transaction is accepted.
+These are design choices for the reader of a card, not new `preferred_auto`
+scores or permission for the emitter to cross a handshake.
+
+| Observation | Smallest useful move | Keep the counterexample |
+|---|---|---|
+| Each destination scans all slots and rewrites the preceding result. | Compute each slot's match from the same old state; use a prefix to choose first/last, and gather once. Parallelize independent destination rows (A38/A39). | Two writers hit one row on the same edge. Preserve write priority, byte enables and read-before-write behavior. An OR of all hits is not a priority mux. |
+| A wide barrel shift, multiply or subtract computes only a byte lane, aligned offset or page crossing. | Derive the range of the *intermediate* value (A10); specialize power-of-two geometry at elaboration and keep the general arm. | A negative stride shifted before sign extension, the last byte crossing a page, or a non-power-of-two bank count. A narrow destination alone licenses no truncation before the comparison. |
+| A late select drives every bit of a word. | Compare the arrival of a shared predicate with local byte/field predicates, including the launch load (A146). | Synthesis can merge identical aliases. A lighter reported load on the select is not a gain if the fallback, its producer, or the routing becomes slower. |
+| Many readers reconstruct an index, end address, or mode from stable state. | Keep a derived fact with its owner. Define \(q=f(s)\); on **every** legal edge require \(q'=f(s')\), including reset. Readers can now start at Q. | Pop and issue together, wrap a non-power-of-two ring, or replace a job while the old result is stalled. A cached fact of the right value for the wrong owner is stale. |
+| A long operation has a short independent prefix, and the consumer is already waiting. | Move the prefix into that window or rebalance levels across **existing** edges. Split a leaf when it owns a separately named result and its lifetime. | The fast path skips the wait, a replay changes operands, or two jobs overlap. Average idle cycles are not guaranteed slack. Reassociating FP sums to balance a tree can change rounding. |
+| The remaining path carries a demand, a reservation and its identity on one edge. | If an exact same-edge rewrite is exhausted, design an elastic boundary for the *whole* offer: payload, owner, valid, credit, cancellation and completion. | The last credit is spent as a flush or competing grant arrives. Delaying only the payload, index, or ack breaks conservation even if the unit usually has bubbles. |
+
+For a proposed hidden pipeline of \(d\) edges, let \(a(x)\) be the edge
+when all inputs for transaction \(x\) become available and \(u(x)\) its
+**earliest legal** consumption edge. Hiding the latency requires
+\(d\le\min_x(u(x)-a(x))\), *plus* enough acceptance bandwidth and storage
+for every overlapping \(x\). Carry the result on a stall; invalidate or
+drain the right owner on cancellation. A descriptor check that runs during
+a required header fetch can meet this bound. The same three registers on
+a resident-data bypass may not. Optional training can lag demand only if
+its updated prediction, accounting and response ownership are allowed to
+lag; an AXI offer already made cannot change while waiting for `ready`.
+
+An existing enabled register offers a narrower option than a new stage.
+Suppose `x_q` and `y_q` are captured together and only their full-width
+product is consumed. Storing `p_q <= x*y` on **the same enable** replaces
+“capture inputs, multiply, add” with “multiply, capture product, add”.
+The invariant is `p_q == x_q*y_q` in the original product width: establish
+it at reset, then consider capture and hold separately. If operand enables
+differ, a consumer reads either operand separately, or reset/flush can expose
+a different value, the substitution is incomplete. Carry any separately
+needed facts (e.g. sign or zero) on that same enable. This moves the
+multiplier's cost upstream; it does not reduce its intrinsic delay.
+
+```text
+JUDGEMENT
+  GIVEN    A shorter local cone and an unchanged caller port list.
+  I ASK    Which field crosses that port, in which direction, for which
+           owner? Is the caller's slowest consumer on that same edge?
+  THEN     Prefer the same-edge identity; next try an existing owner's
+           spare window; only then change latency with all consumers.
+  I REJECT A claim of improvement if the old local peak merely moved to
+           a fallback, to the return path, or to the above-budget neighbor.
+  YIELDS   A local path, a field-specific caller path, and a separately
+           stated latency/throughput consequence for the same configuration.
+```
+
+Keep these outcomes distinct: **predicted** from the SV; **measured** with
+matched sources, parameters, widths, target, FO4 and margin; **mapped/timed**
+for a library and constraints. A faster accepted-window cadence with an
+unchanged source peak is a latency result. A smaller leaf peak under an
+unchanged caller maximum is a local result. Neither is physical closure.
 
 ### Behavioural study
 
@@ -4927,6 +5050,186 @@ Is a same-edge fifo head billed as a cuttable add? ──► real protocol, not 
                                                        still not cuttable (I8)
 Is a 32-bit add of two runtime nets billed 10? ──► real. At B=10 it IS the period.
 ```
+
+## Tree 5: choose the representation before the operator
+
+These are **manual RTL design heuristics**, not emit recipes. None requires
+moving a register. Start by writing the reference result for one consumer:
+what distinctions between input values can it observe? The following
+answers lead to different circuits and, importantly, different reasons to
+reject a rewrite.
+
+| If the result is ... | First question |
+|---|---|
+| A small controller's next state | How many distinct transitions are there, including the endpoints? |
+| An address extent or a lane mask | Which bits locate the item, and which bits prove it lies in bounds? |
+| Several constant transforms of one word | In which algebra can they share intermediate values? |
+| A merge of partial writes | What is the smallest unit that can have a different winner? |
+| A set of possible recipients | Must membership be exact, or may the answer be a superset? |
+| A class derived from the highest set bit | Does class membership change monotonically with bit position? |
+
+### Small state: derive the transition, not the arithmetic
+
+**I ask:** Does `+1/-1` describe an actual count, or is it shorthand for a
+small transition table? For a two-bit saturating counter, in old-state
+order `00,01,10,11`, the increment row is `01,10,11,11` and the decrement
+row is `00,00,01,10`. The next MSB is therefore the majority of the two
+old bits and `up`: `(q[1] & q[0]) | (up & (q[1] | q[0]))`. There is no
+need to compute both a sum and an endpoint comparison. Derive the low bit
+from the same rows. Hold/write-enable remains outside this transition.
+
+**Evidence:** `bht.gen_bht_slot` in `234d719fb` uses this form. The recorded
+module estimate fell from 42.25 to 25.70 FO4 **with** a per-slot update
+rewrite; the record does not isolate the Boolean equation's share.
+**I reject** extending a four-state table mechanically to a wide configurable
+counter: the decoder can cost more than a carry chain. Preserve reset, hold
+and simultaneous events; if X behavior matters, a table over known binary
+inputs does not establish equivalence to a procedural `if` on an unknown.
+
+### Address arithmetic: separate coordinates from the range proof
+
+**I ask:** Can a comparison use an offset without losing the evidence of
+overflow? For a block of \(P=2^k\) bytes, a contiguous span of \(n>0\)
+bytes beginning at offset \(o\) fits iff \(n-1<P\) **and**
+\(o+(n-1)<P\). After the first predicate, the second addition needs
+\(k+1\) bits, not a full address adder. Another exact case: the last byte
+of an *aligned* power-of-two wrap region is `addr | (span-1)`, since
+the aligned base has zeros everywhere the mask has ones.
+
+**Evidence:** `g6lc_storamic_axi_req_check` in `c21fd1b8c` keeps
+`span_m1[15:12]` and `last_lo12[12]` separately; it also keeps distinct
+FIXED, INCR and WRAP semantics and checks legal WRAP lengths/alignment.
+**I reject** truncating the span to the page offset before the first
+predicate: at offset zero, a page **plus one byte** would appear to fit.
+A legal flag also does not make a malformed request's reported address a
+don't-care if a caller uses that address for a fault record.
+
+### Repeated transforms: factor in the correct algebra
+
+**I ask:** Do several outputs need different constant multiples of the
+same input? In a binary polynomial field let `t2 = xtime(b)`,
+`t4 = xtime(t2)`, `t8 = xtime(t4)`, where `xtime` includes reduction by
+the field polynomial. Multiplication by field element `0x0e` is then
+`t8 ^ t4 ^ t2`; `0x09` uses `t8 ^ b`. Compute the powers once per byte
+and combine just the required subsets. This is stronger than inlining a
+function: writing the same multiply body four times removes no dependency.
+
+**Evidence:** `aes_mc_inv_fast` in `04b696ff4` uses three `aes_xtime`
+steps per input byte across four inverse MixColumns outputs (historical
+AES peak 32.9 to 29.5 FO4). **I reject** transferring XOR to ordinary
+integer multiplication, where carries matter, or crossing a nonlinear
+substitution or rounding operation. Even an exact factorization may lose
+on load or routing: sharing the basis across nearby outputs is a hypothesis,
+not a requirement to drive the entire block from one copy.
+
+### Partial writes: resolve priority at the granularity of ownership
+
+**I ask:** Can two eligible records supply different parts of the same
+answer? For each byte \(b\), form the set of visible writers covering it.
+In a domain with a strict youngest-writer order, \(i\) wins byte \(b\)
+iff it covers \(b\) and **no younger eligible writer covers \(b\)**.
+Share word-address and age information across lanes, but apply coverage
+*before* selecting the winner. Select the byte's data and any byte-specific
+metadata from that winner. A word-wide winner is valid only when the
+coverage contract makes the winner identical for every requested byte.
+
+**Evidence:** `stb_fwd.spec_win_c` uses a byte candidate column against
+an age row; the committed queue uses ring order instead. A block-zero
+operation supplies a covered byte with value zero, not a miss. **I reject**
+“pick the youngest word and mask it afterwards”: if an older store writes
+both bytes and a younger store writes only the high byte, that loses the
+older low byte. Keep the priority among pending, speculative and committed
+sources as well; slot number alone need not denote program age.
+
+### Approximate membership: state which error is safe
+
+**I ask:** Does the consumer need proof of presence, or only proof of
+absence? If \(S(a)\) is the true recipient set, a filter that omits
+unnecessary probes is correct only if \(S(a)\subseteq F(a)\) at the
+decision edge **and** an extra probe is protocol-safe. A compact signature
+can then replace an exact membership lookup on that decision. An entry
+means *possibly present*, never *owns the data*. This is a one-sided
+contract, not a Boolean identity like the previous examples.
+
+**Evidence:** `g6lc_ooo_snoop_filter.sf_idx` in `234d719fb` folds line
+address bits for both allocation and lookup, sets per-core presence, and
+reports all cores possible when the result is invalid. Folding reduced
+aliasing for a documented page-stride case; that is a traffic observation,
+not evidence of a shorter FO4 path. **I reject** clearing a shared bit
+when one of two colliding lines leaves, trusting a negative before the
+allocation is visible, or using a signature hit to forward data or grant
+permission. If extra recipients themselves have observable side effects,
+even the superset is not safe.
+
+### A threshold need not locate the winner
+
+**Given** a binary vector `m` and an upper-suffix mask `hi`, the highest
+set bit belongs to `hi` iff `|(m & hi)`. For a lower-prefix mask `lo`,
+the corresponding result is `(|m) && !(|(m & ~lo))`. One high hit proves
+overflow; one low hit does **not** prove underflow, because a higher bit
+may also be set. Both expressions return false for an empty vector.
+The masks may depend on another operand, provided each has the stated
+shape for *every* legal value of that operand.
+
+**I accept** two separate cones when a normalizer needs both a class and
+an exact shift: compute the class directly from the masks; retain the
+leading-one logic only for the fraction and exponent that need its position.
+**I reject** this rewrite for an arbitrary set of positions: with bits
+1 and 3 set and mask `{1}`, an intersection reports true but the winner
+is 3. Splitting the cones saves no cycles by itself and can increase load
+on `m`; only a matched board can establish a timing gain.
+
+### Branch ordering, empty-state mirrors and speculative dual lanes
+
+Four additional structural patterns separate late control from deep data
+cones without changing caller latency:
+
+1. **Order the cheaper discriminator first.** In
+   `if ((A && X) || (!A && Y)) ... else if (A) ...`, the `else if (A)`
+   arm is identically `A && !X`, independent of `Y`. Nesting `if (A)`
+   outermost prevents a slow miss-only predicate `Y` from entering the
+   guard cone of every `A`-arm output. **I reject** reordering when `A`
+   is slower than `Y` or when `X` and `Y` share an unguarded side effect.
+2. **Empty-state initialization for monotone mirrors.** When a hot path
+   reads `state[fifo[rd]] == FINAL` and the status transitions monotonically
+   from `INIT` to `FINAL`, mirror both the head index and its `FINAL` bit
+   in dedicated flops. Clear the `FINAL` mirror when the *last* entry
+   retires (`count == 1`). An empty queue then already holds `INIT`, so
+   neither status mirror depends on `alloc` when pushing into an empty
+   queue. **I reject** this whenever push and retire can coincide at
+   `count == 1`, whenever status can revert, or whenever a same-cycle
+   transition targeting the incoming next head is omitted.
+3. **Speculate both directions before a late byte-sliced select.** When a
+   narrow compare chooses both operand swap and shift direction ahead of a
+   barrel shifter, run both fixed-operand shifts off `ea - eb` and `eb - ea`
+   in parallel and fuse the shift-saturation clamp into a late per-byte
+   select. **I reject** duplicating wide shifters when area/power dominates
+   or when the clamped output is not a constant.
+4. **Isolate high-fanout launch loads with low-fanout companions.** A
+   central FSM state register or a wide dynamic-index selector accumulates
+   launch load (A146). A 1-bit companion flop updated from `state_d` (or a
+   dedicated narrow copy of an encoded index for non-indexed sinks) keeps
+   that fanout off unrelated cones, and registering a slow policy-RAM update
+   by one cycle with same-set forwarding severs policy writes from main
+   control without adding lookup latency. **I reject** companion flops
+   whose D-input becomes the new peak, or deferred updates that lack
+   forwarding for back-to-back same-index reads.
+5. **Boolean absorption across mutually exclusive grants.** When a secondary
+   grant already carries `!primary_req` (`G1 = R1 && !B && !P`), a primary
+   acknowledgement of the form `Ack = W && P && !B && !G1` reduces identically
+   to `W && P && !B` by absorption (`P && !(Q && !P) === P`), removing `G1`'s
+   entire arbitration cone from `Ack`. **I reject** dropping `!G1` unless
+   `!P` is proven inside `G1` under every configuration and mode.
+6. **Fold parameter-gated opcodes into the exclusive `case` and compare
+   before forwarding.** Standalone `if (op == X)` guards outside a `unique case`
+   bill as separate wide-data broadcasts even when statically gated off;
+   folding them into the `unique case` preserves the exclusive mux class.
+   Similarly, when a single registered entry forwards over a multi-way SRAM
+   read row, compare the forwarded tag and every raw way against the lookup
+   tag in parallel and mux the 1-bit match result rather than muxing the wide
+   tag word ahead of every comparator. **I reject** parallel compare-then-mux
+   if a consumer still needs the full forwarded word on the same critical path
+   without its own path.
 
 ---
 

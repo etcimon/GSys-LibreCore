@@ -1713,6 +1713,11 @@ module g6lc_ai_gemm_seq #(
   // later read may therefore reuse this bank after that edge.
   logic [31:0] c_seed_data_q [PeLanes];
   logic [LaneW-1:0] seed_bank_q [2];
+  logic seed_valid_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) seed_valid_q <= 1'b0;
+    else seed_valid_q <= acc_mode_q && (dot_pipe_en ? (dot_valid && dot_first_out) : sum_first_d);
+  end
   for (genvar p = 0; p < PeLanes; p++) begin : gen_seed_response
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) c_seed_data_q[p] <= '0;
@@ -1729,6 +1734,10 @@ module g6lc_ai_gemm_seq #(
   end
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni)
+      state_q == ST_MAC && sum_v_q |-> seed_valid_q == (sum_first_q && acc_mode_q));
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      state_q != ST_MAC && acc_mode_q && state_d == ST_MAC |-> state_q == ST_LC);
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
       state_q == ST_MAC && acc_mode_q && sum_v_q && sum_first_q |->
       $past(seed_capture) && sum_i_q == $past(seed_i) && sum_j_q == $past(seed_j));
   // pragma translate_on
@@ -1739,10 +1748,14 @@ module g6lc_ai_gemm_seq #(
   // Stage 2 (s1_v_q): the normalized result updates the set's accumulator.
   for (genvar g = 0; g < OutCols; g++) begin : gen_accumulate_column
     logic [31:0] base, fp_result_bits;
-    logic seed_case;
-    assign seed_case = acc_mode_q && g == 0;
-    assign base = sum_first_q ? (seed_case ? mac_seed_q[sum_ph_q] : 32'd0)
-                              : acc_q[sum_ph_q][g];
+    // A partial uses exactly one of the previous sum, the returning C seed,
+    // or zero. Only column zero has a seed read port.
+    if (g == 0) begin : gen_seeded_base
+      assign base = ({32{seed_valid_q}} & mac_seed_q[sum_ph_q]) |
+                    ({32{!sum_first_q}} & acc_q[sum_ph_q][g]);
+    end else begin : gen_unseeded_base
+      assign base = sum_first_q ? 32'd0 : acc_q[sum_ph_q][g];
+    end
     if (Fp32Pipe2) begin : gen_acc_add_p3
       g6lc_ai_gemm_fp32_add_p3 i_acc_add (
         .clk_i, .rst_ni, .en_i(sum_v_q),
@@ -1761,7 +1774,7 @@ module g6lc_ai_gemm_seq #(
       end else if (sum_v_q) begin
         s1_int_q[g] <= base + sum_q[g];
         s1_raw_q[g] <= sum_q[g];
-        s1_bypass_q[g] <= sum_first_q && !seed_case;
+        s1_bypass_q[g] <= sum_first_q && !(g == 0 && seed_valid_q);
       end
     end
     // use_s2 (Fp32Pipe2 && pe_float_en) reads the stage-2 bundle: fp_result_bits
@@ -1960,7 +1973,7 @@ module g6lc_ai_gemm_seq #(
         // ST_LA -> ST_MAC is a B skip with A loaded; ST_CHK -> ST_MAC is a B
         // skip with A resident too.  Both must report, or the counter would
         // under-report exactly when the engine saved the most traffic.
-        if ((state_q == ST_LA || state_q == ST_CHK) && state_d == ST_MAC)
+        if ((state_q == ST_LA || state_q == ST_CHK) && state_d inside {ST_MAC, ST_LC})
           pmu_reuse_b_hit_o <= 1'b1;
         if (state_q == ST_DONE) begin
           valid_q[cur_q] <= cacheable_q && !invalidated_q && !err_q;
@@ -2784,6 +2797,18 @@ module g6lc_ai_gemm_seq #(
   // pragma translate_on
   assign ar_plan_valid = ar_plan_phase_q == 3'd5 &&
       ((state_q == ST_LA && !ar_plan_b_q) || (state_q == ST_LB && ar_plan_b_q));
+  // A146: per-byte replicated select on 64-bit aligned operand AR address
+  // (avoids 64-load broadcast on (state_q == ST_LA) inside plan_operand_burst).
+  logic [AddrWidth-1:0] ar_plan_addr_a, ar_plan_addr_b, ar_plan_addr_n;
+  assign ar_plan_addr_a = beat_align(a_ar_cur);
+  assign ar_plan_addr_b = beat_align(b_ar_cur);
+  for (genvar bi = 0; bi < (AddrWidth + 7) / 8; bi++) begin : gen_ar_plan_addr
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic sel_la_b;
+    assign sel_la_b = (state_q == ST_LA);
+    assign ar_plan_addr_n[HI:LO] = sel_la_b ? ar_plan_addr_a[HI:LO] : ar_plan_addr_b[HI:LO];
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : plan_operand_burst
     if (!rst_ni) begin
       ar_plan_phase_q <= '0;
@@ -2804,7 +2829,7 @@ module g6lc_ai_gemm_seq #(
       unique case (ar_plan_phase_q)
         3'd0: begin
           ar_plan_b_q <= state_q == ST_LB;
-          ar_plan_addr_q <= beat_align(state_q == ST_LA ? a_ar_cur : b_ar_cur);
+          ar_plan_addr_q <= ar_plan_addr_n;
           ar_plan_lane_q <= BeatLaneW'(state_q == ST_LA ? a_ar_cur : b_ar_cur);
           ar_plan_rem_q <= k_bytes - ar_t_q;
           ar_plan_final_row_q <= state_q == ST_LA ?
@@ -2852,14 +2877,18 @@ module g6lc_ai_gemm_seq #(
 `endif
 
   // Shared with the seed-product launch, including the reference control arm.
-  logic bad_job;
-  assign bad_job = m_q == 0 || n_q == 0 || k_q == 0 ||
-      m_q > LimM || n_q > LimN || !cap_ok_c ||
-      ai_fmt_bytes() > MaxElementBytes || lda_q < k_q[15:0] ||
-      ldb_q < k_q[15:0] ||
-      !g6lc_ai_island_cfg_pkg::ai_elem_aligned(pa_q, numfmt_q) ||
-      !g6lc_ai_island_cfg_pkg::ai_elem_aligned(pb_q, numfmt_q) ||
-      !g6lc_ai_island_cfg_pkg::ai_c_aligned(pc_q, n_q[0]);
+  // A38/A39: evaluate independent job-legality checks in parallel and combine
+  // with a flat packed OR (removes 17.4-FO4 12-term chained ||).
+  logic [5:0] bad_job_terms;
+  logic       bad_job;
+  assign bad_job_terms[0] = (m_q == 0) || (n_q == 0) || (k_q == 0);
+  assign bad_job_terms[1] = (m_q > LimM) || (n_q > LimN) || !cap_ok_c;
+  assign bad_job_terms[2] = (ai_fmt_bytes() > MaxElementBytes);
+  assign bad_job_terms[3] = (lda_q < k_q[15:0]) || (ldb_q < k_q[15:0]);
+  assign bad_job_terms[4] = !g6lc_ai_island_cfg_pkg::ai_elem_aligned(pa_q, numfmt_q) ||
+                            !g6lc_ai_island_cfg_pkg::ai_elem_aligned(pb_q, numfmt_q);
+  assign bad_job_terms[5] = !g6lc_ai_island_cfg_pkg::ai_c_aligned(pc_q, n_q[0]);
+  assign bad_job = |bad_job_terms;
 
 `ifndef G6LC_AI_GEMM_LEGACY_CONTROL
   // r16 hand split. Each next-state/output family has one owner. Cross-family
@@ -2883,9 +2912,16 @@ module g6lc_ai_gemm_seq #(
   logic        stc_row_done;    // r127: that column closes the row
   wbeat_t store_word;
 
+  // A134 low-fanout 1-bit state mirror for load_active (cuts 8.0-FO4
+  // load_a -> load_active chain off load_ar_offer -> load_ar_fire).
+  logic load_active_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_load_active_q
+    if (!rst_ni) load_active_q <= 1'b0;
+    else         load_active_q <= (state_d == ST_LA) || (state_d == ST_LB);
+  end
   assign load_a = state_q == ST_LA;
   assign load_b = state_q == ST_LB;
-  assign load_active = load_a || load_b;
+  assign load_active = load_active_q;
   assign load_ar_offer = load_active && !load_complete_q && !load_all_issued_q &&
       ar_plan_valid && (ar_hold_q || ar_inflight_q < ar_max_eff);
   assign load_r_ready = load_active && ar_inflight_q != '0 &&
@@ -3197,8 +3233,16 @@ module g6lc_ai_gemm_seq #(
   assign ar_slot_ridx = receive_slot;
   assign ar_slot_r_last = axi_resp_s.r.last;
   assign ar_slot_ntake = receive_count;
-  assign la_n_d = (load_a && load_r_fire) ? receive_count[7:0] : 8'd0;
-  assign lb_n_d = (load_b && load_r_fire) ? receive_count[7:0] : 8'd0;
+  // A118/A146: direct per-operand R-fire predicates skip load_active ->
+  // load_r_ready -> load_r_fire fanout (under axi_resp_s.r_valid,
+  // (!SplitArId || !r_valid || load_r_match) reduces identically to (!SplitArId || load_r_match)).
+  logic la_r_fire, lb_r_fire;
+  assign la_r_fire = (state_q == ST_LA) && (ar_inflight_q != '0) &&
+                     axi_resp_s.r_valid && (!SplitArId || load_r_match);
+  assign lb_r_fire = (state_q == ST_LB) && (ar_inflight_q != '0) &&
+                     axi_resp_s.r_valid && (!SplitArId || load_r_match);
+  assign la_n_d = la_r_fire ? receive_count[7:0] : 8'd0;
+  assign lb_n_d = lb_r_fire ? receive_count[7:0] : 8'd0;
   always_comb begin : advance_issue_cursor
     ar_i_en = 1'b0; ar_j_en = 1'b0; ar_t_en = 1'b0;
     ar_i_d = ar_i_q; ar_j_d = ar_j_q; ar_t_d = ar_t_q;
@@ -3290,6 +3334,14 @@ module g6lc_ai_gemm_seq #(
   // pragma translate_on
   assign w_payload_available = w_fetch_needed && (!store_pair ||
       (aw_sent_q && (DualCRead || (c_pair_hold_q && !w_payload_valid_q))));
+  // A146: per-byte replicated select on 32-bit w_column_q restart value
+  // (avoids 32-load broadcast on (state_q == ST_IDLE && start_i) in always_ff).
+  logic [31:0] w_col_restart_n;
+  for (genvar bi = 0; bi < 4; bi++) begin : gen_wcol_restart
+    logic sel_idle_start_b;
+    assign sel_idle_start_b = (state_q == ST_IDLE) && start_i;
+    assign w_col_restart_n[bi*8 +: 8] = sel_idle_start_b ? 8'd0 : stc_j_d[bi*8 +: 8];
+  end
   // Fetch advances on raw capture, independently of AXI retirement. Therefore
   // drain+refill captures the next bank word and sustains one beat per cycle.
   // Both cursors are bounded by the same immutable, committed-credit plan.
@@ -3302,7 +3354,7 @@ module g6lc_ai_gemm_seq #(
       w_payload_valid_q <= 1'b0;
       w_fetch_q <= '0;
       // The read column restarts at the store cursor's new value on B.
-      w_column_q <= (state_q == ST_IDLE && start_i) ? 32'd0 : stc_j_d;
+      w_column_q <= w_col_restart_n;
     end else if (!w_payload_valid_q || axi_resp_s.w_ready) begin
       w_payload_valid_q <= w_payload_available;
       if (w_payload_available) begin
@@ -3443,6 +3495,9 @@ module g6lc_ai_gemm_seq #(
   end
 
   // FSM depends on completion events, not on fields assigned in channel blocks.
+  // Resident operands skip A/B traffic, never the C seed of an accumulate job.
+  state_e compute_entry;
+  assign compute_entry = !acc_mode_q ? ST_MAC : (lc_mul_ready_q ? ST_LC : state_q);
   always_comb begin : advance_job
     state_d = state_q;
     unique case (state_q)
@@ -3451,15 +3506,15 @@ module g6lc_ai_gemm_seq #(
       ST_CHK: begin
         if (bad_job) state_d = ST_DONE;
         else if (ReuseAEn && reuse_a_skip_q && reuse_a_safe && !reuse_a_invalidate_i)
-          state_d = skip_b ? ST_MAC : ST_LB;
+          state_d = skip_b ? compute_entry : ST_LB;
         else state_d = ST_LA;
       end
       // r21: the FSM consumes the recorded completion one edge after the
       // terminal handshake; no acceptance logic sits on the state path.
       ST_LA: if (load_complete_q)
-        state_d = skip_b ? (acc_mode_q ? (lc_mul_ready_q ? ST_LC : ST_LA) : ST_MAC) : ST_LB;
+        state_d = skip_b ? compute_entry : ST_LB;
       ST_LB: if (load_complete_q)
-        state_d = acc_mode_q ? (lc_mul_ready_q ? ST_LC : ST_LB) : ST_MAC;
+        state_d = compute_entry;
       ST_LC: begin
         if (err_q) begin
           if (!lc_ar_busy_q) state_d = ST_DONE;
@@ -4897,13 +4952,22 @@ module g6lc_ai_gemm_seq #(
   );
 
   // ST_LC loader state. Idle outside ST_LC so entry always starts clean.
+  // A136: pre-register n_q - 1 and lc_total - 1 before ST_LC entry so row/job
+  // end compares run directly on flops without a 32-bit +1 adder in series.
+  logic [31:0] lc_n_m1_q, lc_total_m1_q;
+  logic        lc_row_last, lc_elem_last;
+  assign lc_row_last  = (lc_j_q >= lc_n_m1_q);
+  assign lc_elem_last = (lc_e_q >= lc_total_m1_q);
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       lc_total_q <= '0; lc_beats_q <= '0; lc_issued_q <= '0; lc_recv_q <= '0;
       lc_burst_left_q <= '0; lc_ar_busy_q <= 1'b0; lc_buf_q <= '0; lc_buf_v_q <= 1'b0;
       lc_word_q <= '0; lc_e_q <= '0; lc_i_q <= '0; lc_j_q <= '0;
+      lc_n_m1_q <= '0; lc_total_m1_q <= '0;
     end else if (state_q != ST_LC) begin
       lc_total_q <= lc_mul_prod[31:0];
+      lc_total_m1_q <= lc_mul_prod[31:0] - 32'd1;
+      lc_n_m1_q <= n_q - 32'd1;
       lc_beats_q <= (32'((pc_q >> 2) & AddrWidth'(WordsPerBeat - 1)) + lc_mul_prod[31:0]
                      + 32'(WordsPerBeat) - 32'd1) >> LcWordW;
       lc_issued_q <= '0; lc_recv_q <= '0; lc_burst_left_q <= '0; lc_ar_busy_q <= 1'b0;
@@ -4926,9 +4990,9 @@ module g6lc_ai_gemm_seq #(
       end
       if (lc_w_fire) begin
         lc_e_q <= lc_e_q + 32'd1;
-        if (lc_j_q + 32'd1 >= n_q) begin lc_j_q <= '0; lc_i_q <= lc_i_q + 32'd1; end
+        if (lc_row_last) begin lc_j_q <= '0; lc_i_q <= lc_i_q + 32'd1; end
         else lc_j_q <= lc_j_q + 32'd1;
-        if (lc_word_q == LcWordW'(WordsPerBeat - 1) || lc_e_q + 32'd1 >= lc_total_q)
+        if (lc_word_q == LcWordW'(WordsPerBeat - 1) || lc_elem_last)
           lc_buf_v_q <= 1'b0;
         else
           lc_word_q <= lc_word_q + LcWordW'(1);

@@ -250,7 +250,7 @@ module g6lc_iq
   logic [NP-1:0][BW-1:0] c_asgn;
   logic [NP-1:0][CW-1:0] c_used;
   for (genvar p = 0; p < NP; p++) begin : gen_steer_lane
-    logic [BANKS-1:0] elig, rot, pick_r;
+    logic [BANKS-1:0] elig, ge_p, hi_p, lo_p, hi_oh, lo_oh;
     // eligibility of this lane at each bank = "free > # earlier picks".
     for (genvar b = 0; b < BANKS; b++) begin : gen_lane_elig
       logic [CW-1:0] nused;
@@ -264,17 +264,22 @@ module g6lc_iq
       end
       assign elig[b] = ge[nused + 1][b];
     end
-    // Flat parallel prefix-OR lowest-set isolate (eliminates ~rot+1 carry chain)
-    // and parallel genvar c_asgn/c_used encoders.
-    assign rot = rotr(elig, sh[p]);
-    for (genvar b = 0; b < BANKS; b++) begin : gen_pick_r
-      if (b == 0) begin : gen_pr0
-        assign pick_r[0] = rot[0];
-      end else begin : gen_prn
-        assign pick_r[b] = rot[b] && !(|rot[b-1:0]);
+    // A136 absolute-order ring search + A20 support/fallback: split elig at
+    // sh[p] with a bank thermometer and parallel prefix-OR isolates (eliminates
+    // both rotr and rotl barrel shifters; bit-exact for all power-of-2 BANKS).
+    for (genvar b = 0; b < BANKS; b++) begin : gen_pick_abs
+      assign ge_p[b] = (BW'(b) >= sh[p]);
+      assign hi_p[b] = elig[b] &  ge_p[b];
+      assign lo_p[b] = elig[b] & ~ge_p[b];
+      if (b == 0) begin : gen_p0
+        assign hi_oh[0] = hi_p[0];
+        assign lo_oh[0] = lo_p[0];
+      end else begin : gen_pn
+        assign hi_oh[b] = hi_p[b] & ~(|hi_p[b-1:0]);
+        assign lo_oh[b] = lo_p[b] & ~(|lo_p[b-1:0]);
       end
     end
-    assign pick_oh[p] = rotl(pick_r, sh[p]);
+    assign pick_oh[p] = hi_oh | (lo_oh & {BANKS{~(|hi_p)}});
     assign c_found[p] = sv[p] & (|pick_oh[p]);
     for (genvar bit_i = 0; bit_i < BW; bit_i++) begin : gen_asgn_bit
       logic [BANKS-1:0] ab_m;

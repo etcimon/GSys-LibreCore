@@ -294,7 +294,8 @@ module fpnew_fma #(
   AuxType                          raux;
   logic                            exp_ready, exp_valid_q, exp_ena;
   logic signed [EXP_WIDTH-1:0]     exp_prod_h, exp_diff_h, exp_tent_h;
-  logic [PRECISION_BITS-1:0]       mant_a_h, mant_b_h, mant_c_h;
+  logic [2*PRECISION_BITS-1:0]     product_h;
+  logic [PRECISION_BITS-1:0]       mant_c_h;
   logic                            eff_sub_h, tent_sign_h, res_special_h, exp_mask_h;
   fp_t                             special_res_h;
   fpnew_pkg::status_t              special_stat_h;
@@ -372,7 +373,7 @@ module fpnew_fma #(
     end
   end
 
-  // Sum from the raw flops. p_fma_exp captures it with the mantissae.
+  // Sum from the raw flops, alongside the independent significand product.
   // The zero-product arm and the five-term sum are separate nets so the
   // mux is max(arm), not both arms in one expression.
   logic signed [EXP_WIDTH-1:0] exp_prod_sum, exp_prod_zero;
@@ -418,12 +419,11 @@ module fpnew_fma #(
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_mant
     if (!rst_ni) begin
-      mant_a_h <= '0;
-      mant_b_h <= '0;
+      product_h <= '0;
       mant_c_h <= '0;
     end else if (exp_ena) begin
-      mant_a_h <= rmant_a;
-      mant_b_h <= rmant_b;
+      // Keep the full unrounded product on the exponent/tag capture edge.
+      product_h <= rmant_a * rmant_b;
       mant_c_h <= rmant_c;
     end
   end
@@ -470,7 +470,6 @@ module fpnew_fma #(
   // Product data path
   // ------------------
   logic [PRECISION_BITS-1:0]   mantissa_a, mantissa_b, mantissa_c;
-  logic [2*PRECISION_BITS-1:0] product;             // the p*p product is 2p bits wide
   logic [3*PRECISION_BITS+3:0] product_shifted;     // addends are 3p+4 bit wide (including G/R)
 
   // Add implicit bits to mantissae
@@ -478,13 +477,10 @@ module fpnew_fma #(
   assign mantissa_b = {info_b.is_normal, operand_b.mantissa};
   assign mantissa_c = {info_c.is_normal, operand_c.mantissa};
 
-  // Mantissa multiplier (a*b)
-  assign product = mant_a_h * mant_b_h;
-
   // Product is placed into a 3p+4 bit wide vector, padded with 2 bits for round and sticky:
   // | 000...000 | product | RS |
   //  <-  p+2  -> <-  2p -> < 2>
-  assign product_shifted = product << 2; // constant shift
+  assign product_shifted = product_h << 2; // constant shift
 
   // -----------------
   // Addend data path

@@ -508,6 +508,14 @@ assign issue_instr_o    = issue_instr_iro[0];
       disp_valid_ctx_pub_pre[p] = disp_valid_ctx_pub_pre[p-1] & disp_valid_ctx_pub[p];
   end
 
+  // Only full OoO has a captured allocation record. Both other dispatchers
+  // consume the live decode record on the same edge that pops it.
+  if (!G6LCCfg.OoOEn) begin : gen_live_sb_alloc
+    assign sb_capture_pop = issue_ack_sb;
+    assign sb_alloc_valid = issue_instr_valid_sb;
+    assign sb_alloc_sbe   = decoded_instr_i;
+  end
+
   if (G6LCCfg.OoOEn) begin : gen_full_ooo
     logic [G6LCCfg.NrWbPorts-1:0] wb_exc_bits;
     for (genvar wi = 0; wi < G6LCCfg.NrWbPorts; wi++) begin : gen_wb_exc
@@ -618,12 +626,6 @@ assign issue_instr_o    = issue_instr_iro[0];
     assign ooo_lsq_stall_o    = 1'b0;
     assign ooo_stl_forward_o  = 1'b0;
     assign ooo_drained_o      = 1'b1;
-    // DISPPIPE compile with a non-OoO config: the lifecycle pops only on
-    // capture_pop, so route the legacy ack strobe through it -- bit-identical
-    // pop timing to the legacy contract (same loop topology).
-    assign sb_capture_pop = issue_ack_sb;
-    assign sb_alloc_valid = '0;
-    assign sb_alloc_sbe   = '0;
     g6lc_slice_dispatch #(
         .G6LCCfg(G6LCCfg),
         .scoreboard_entry_t(scoreboard_entry_t)
@@ -645,9 +647,6 @@ assign issue_instr_o    = issue_instr_iro[0];
     );
   end else begin : gen_inorder_issue
     // Netlist-identity path: SB dispatch is FU issue
-    assign sb_capture_pop = issue_ack_sb;
-    assign sb_alloc_valid = '0;
-    assign sb_alloc_sbe   = '0;
     assign hyp_wb_reserve_stall_ooo = 1'b0;
     assign hyp_wb_reserve_stall_o = hyp_wb_reserve_stall_iro;
     assign ld_checked       = '1;

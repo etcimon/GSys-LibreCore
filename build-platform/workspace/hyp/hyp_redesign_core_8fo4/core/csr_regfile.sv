@@ -6192,56 +6192,39 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     end
   end
 
+  // A146: low-fanout csr_apply_wfi copy off csr_apply's wide CSR write load,
+  // plus flat boolean next-state equations for wfi/wrs wait control.
+  logic csr_apply_wfi, wfi_irq_wake, wfi_enter, wfi_wrs_wake;
+  assign csr_apply_wfi = csr_request_match && commit_ack_i[0] && !ex_i.valid;
+  assign wfi_irq_wake  = (|(mip_q & mie_q)) || (G6LCCfg.DebugEn && debug_req_i) || irq_i[1];
+  assign wfi_enter     = csr_apply_wfi && (!G6LCCfg.DebugEn || !debug_mode_q) && (req_op == WFI);
+  assign wfi_wrs_wake  = wrs_wait_q && zawrs_wake;
+
   g6lc_zawrs #(
       .G6LCCfg(G6LCCfg)
   ) i_zawrs (
       // hyp8: the applying WRS transaction is csr_apply-qualified on req_op
       // (the csr_decode request op), mirroring the WFI arm in wfi_ctrl.
-      .wrs_i(G6LCCfg.ZawrsEn && csr_apply && is_wrs(req_op)),
+      .wrs_i(G6LCCfg.ZawrsEn && csr_apply_wfi && is_wrs(req_op)),
       .nto_i(req_op == WRS_NTO),
       .res_valid_i(res_v_q),
-      .irq_i((|(mip_q & mie_q)) || (G6LCCfg.DebugEn && debug_req_i) || irq_i[1]),
+      .irq_i(wfi_irq_wake),
       .timeout_i(wrs_sto_q && (sto_cnt_q >= 4'd8)),
       .enter_wait_o(zawrs_enter),
       .wake_o(zawrs_wake)
   );
 
-  always_comb begin : wfi_ctrl
-    // wait for interrupt register
-    wfi_d      = wfi_q;
-    wrs_wait_d = wrs_wait_q;
-    wrs_sto_d  = wrs_sto_q;
-    sto_cnt_d  = (wrs_wait_q && wrs_sto_q) ? (sto_cnt_q + 4'd1) : 4'd0;
-    // if there is any (enabled) interrupt pending un-stall the core
-    // also un-stall if we want to enter debug mode
-    if (|(mip_q & mie_q) || (G6LCCfg.DebugEn && debug_req_i) || irq_i[1]) begin
-      wfi_d      = 1'b0;
-      wrs_wait_d = 1'b0;
-      wrs_sto_d  = 1'b0;
-      sto_cnt_d  = 4'd0;
-      // or alternatively if there is no exception pending and we are not in debug mode wait here
-      // for the interrupt
-    end else if (csr_apply &&
-        (((G6LCCfg.DebugEn && !debug_mode_q) && req_op == WFI && !ex_i.valid) || (!G6LCCfg.DebugEn && req_op == WFI && !ex_i.valid))) begin
-      // hyp8: entering sleep is an architectural side effect; only the
-      // applying WFI transaction may raise it -- and a WFI that does not
-      // apply must never clear an existing sleep
-      wfi_d      = 1'b1;
-      wrs_wait_d = 1'b0;
-      wrs_sto_d  = 1'b0;
-      sto_cnt_d  = 4'd0;
-    end else if (zawrs_enter) begin
-      wfi_d      = 1'b1;
-      wrs_wait_d = 1'b1;
-      wrs_sto_d  = (req_op == WRS_STO);
-      sto_cnt_d  = 4'd0;
-    end else if (wrs_wait_q && zawrs_wake) begin
-      wfi_d      = 1'b0;
-      wrs_wait_d = 1'b0;
-      wrs_sto_d  = 1'b0;
-      sto_cnt_d  = 4'd0;
-    end
-  end
+  assign wfi_d      = wfi_irq_wake ? 1'b0
+                    : (wfi_enter || zawrs_enter) ? 1'b1
+                    : wfi_wrs_wake ? 1'b0 : wfi_q;
+  assign wrs_wait_d = (wfi_irq_wake || wfi_enter) ? 1'b0
+                    : zawrs_enter ? 1'b1
+                    : wfi_wrs_wake ? 1'b0 : wrs_wait_q;
+  assign wrs_sto_d  = (wfi_irq_wake || wfi_enter) ? 1'b0
+                    : zawrs_enter ? (req_op == WRS_STO)
+                    : wfi_wrs_wake ? 1'b0 : wrs_sto_q;
+  assign sto_cnt_d  = (wfi_irq_wake || wfi_enter || zawrs_enter || wfi_wrs_wake) ? 4'd0
+                    : ((wrs_wait_q && wrs_sto_q) ? (sto_cnt_q + 4'd1) : 4'd0);
 
   // -------------------
   // Output Assignments

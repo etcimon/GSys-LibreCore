@@ -85,6 +85,7 @@ module g6lc_l2_pf #(
     logic [PAGETAG_W-1:0]      next_page;    // A136 registered page + 1 for xcont compare
     logic [LINE_BITS-1:0]      last;         // last trained line index
     logic signed [DLT_W-1:0]   stride;       // previous within-page delta
+    logic signed [DLT_W:0]     exp_sum;      // A136 registered last_off + stride for confirm compare
     logic                      seen;         // a first delta has been recorded
     logic [1:0]                conf;         // confirmed-delta count (saturates 3)
     logic [PW-1:0]             pend;         // armed candidates not yet emitted
@@ -199,8 +200,8 @@ module g6lc_l2_pf #(
 
   assign train_line = tr_line_q;
   logic [PAGETAG_W-1:0] train_page, train_next_page;
-  assign train_page      = page_of(train_line);
-  assign train_next_page = train_page + PAGETAG_W'(1);
+  assign train_page      = tr_line_q[LINE_BITS-1:PAGE_LBITS];
+  assign train_next_page = tr_line_q[LINE_BITS-1:PAGE_LBITS] + PAGETAG_W'(1);
 
   // A136/A140: flat genvar train match against registered st_q[s].next_page
   // and prefix-OR single-owner cross-page continuation select.
@@ -208,23 +209,24 @@ module g6lc_l2_pf #(
     logic [DLT_W-1:0] rem_s, xgap_s;
     logic             xcont_armed, xcont_pg, xcont_gap;
     assign rem_s       = DLT_W'(1 << PAGE_LBITS) - DLT_W'(st_q[s].last[PAGE_LBITS-1:0]);
-    assign xgap_s      = rem_s + DLT_W'(train_line[PAGE_LBITS-1:0]);
+    assign xgap_s      = rem_s + DLT_W'(tr_line_q[PAGE_LBITS-1:0]);
     assign xcont_armed = st_q[s].valid && (st_q[s].conf >= 2'd2) && (st_q[s].stride == DLT_W'(1));
-    assign xcont_pg    = (train_page == st_q[s].next_page);
+    assign xcont_pg    = (tr_line_q[LINE_BITS-1:PAGE_LBITS] == st_q[s].next_page);
     assign xcont_gap   = (xgap_s <= DLT_W'(PF_DISTANCE + 4));
 `ifdef G6LC_MUT_PF_NO_XPAGE_CONTINUE
     assign train_xcont[s] = 1'b0;
 `else
     assign train_xcont[s] = xcont_armed && xcont_pg && xcont_gap;
 `endif
-    assign train_same[s] = st_q[s].valid && (st_q[s].page == train_page);
+    assign train_same[s] = st_q[s].valid && (st_q[s].page == tr_line_q[LINE_BITS-1:PAGE_LBITS]);
     if (s == 0) begin : gen_xs0
       assign train_xcont_sel[0] = train_xcont[0];
     end else begin : gen_xsn
       assign train_xcont_sel[s] = train_xcont[s] & ~(|train_xcont[s-1:0]);
     end
   end
-  assign train_match = (|train_same) ? train_same : train_xcont_sel;
+  // A20 support/fallback: train_same is zero on miss, so only train_xcont_sel waits on |train_same.
+  assign train_match = train_same | (train_xcont_sel & {NR_STREAMS{~(|train_same)}});
   assign train_hit   = |train_match;
 
   // BEGIN sv-timing auto-correct (balance_mux rewrite)
@@ -306,12 +308,16 @@ module g6lc_l2_pf #(
   logic [PAGE_LBITS-1:0]   tr_front_off_s [NR_STREAMS];
   logic [NR_STREAMS-1:0]   tr_front_ip_s;
   logic [NR_STREAMS-1:0]   tr_confirm_s;
+  logic [NR_STREAMS-1:0]   tr_off_ne_s;
+  logic signed [DLT_W:0]   tr_exp_next_s [NR_STREAMS];
   logic [1:0]              tr_conf_inc_s [NR_STREAMS];
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_train_prep
     logic signed [DLT_W-1:0] d_s, str_s, arm_str_s;
-    logic signed [DLT_W:0]   axs;
+    logic signed [DLT_W:0]   axs, cur_off_s;
     logic signed [EM_W-1:0]  str_ext, str_pcap, fxs;
-    assign d_s              = delta_of(train_line, st_q[s].last);
+    assign cur_off_s        = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]});
+    assign d_s              = DLT_W'($signed({1'b0, train_line[PAGE_LBITS-1:0]}) -
+                                     $signed({1'b0, st_q[s].last[PAGE_LBITS-1:0]}));
     assign str_s            = train_xcont[s] ? st_q[s].stride : (STRIDE_EN ? d_s : DLT_W'(1));
     // A118 exact identity: axs/fxs are only consumed under tr_confirm_s, where
     // either train_xcont or (d_s == st_q[s].stride) holds, so the arming stride
@@ -323,18 +329,21 @@ module g6lc_l2_pf #(
     end else begin : gen_pcap_mul
       assign str_pcap = str_ext * $signed(EM_W'(PEND_CAP));
     end
-    assign axs              = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
-                              $signed(arm_str_s);
+    assign axs              = cur_off_s + $signed(arm_str_s);
     assign fxs              = $signed({{(EM_W-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
                               str_pcap;
     assign tr_d_s[s]        = d_s;
     assign tr_str_s[s]      = str_s;
+    assign tr_exp_next_s[s] = cur_off_s + $signed(str_s);
+    assign tr_off_ne_s[s]   = (train_line[PAGE_LBITS-1:0] != st_q[s].last[PAGE_LBITS-1:0]);
     assign tr_arm_off_s[s]  = axs[PAGE_LBITS-1:0];
     assign tr_arm_ip_s[s]   = !(|axs[DLT_W:PAGE_LBITS]);
     assign tr_front_off_s[s]= fxs[PAGE_LBITS-1:0];
     assign tr_front_ip_s[s] = !(|fxs[EM_W-1:PAGE_LBITS]);
+    // A136: cur_off_s == st_q[s].exp_sum is exact for (d_s == st_q[s].stride)
+    // without waiting on the delta_of subtractor.
     assign tr_confirm_s[s]  = train_xcont[s] ||
-                              (st_q[s].seen && (d_s == st_q[s].stride));
+                              (st_q[s].seen && (cur_off_s == st_q[s].exp_sum));
     assign tr_conf_inc_s[s] = (st_q[s].conf == 2'd3) ? 2'd3 : (st_q[s].conf + 2'd1);
   end
 
@@ -395,8 +404,9 @@ module g6lc_l2_pf #(
           st_d[s].page      = train_page;
           st_d[s].next_page = train_next_page;
         end
-        if (tr_d_s[s] != '0) begin
-          st_d[s].stride = tr_str_s[s];
+        if (tr_off_ne_s[s]) begin
+          st_d[s].stride  = tr_str_s[s];
+          st_d[s].exp_sum = tr_exp_next_s[s];
           if (tr_confirm_s[s]) begin
             st_d[s].conf = tr_conf_inc_s[s];
             if (st_q[s].conf >= 2'd1) begin
@@ -433,6 +443,7 @@ module g6lc_l2_pf #(
         st_d[s].next_page    = train_next_page;
         st_d[s].last         = train_line;
         st_d[s].stride       = '0;
+        st_d[s].exp_sum      = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]});
         st_d[s].seen         = 1'b0;
         st_d[s].conf         = '0;
         st_d[s].pend         = '0;

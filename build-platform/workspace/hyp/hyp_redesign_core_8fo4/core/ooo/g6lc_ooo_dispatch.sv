@@ -804,14 +804,14 @@ module g6lc_ooo_dispatch
   assign slot_credit_ok =
       ({4'b0, inflight_lanes_q} + {4'b0, cap_lanes}) <= {1'b0, sb_free_cnt_i};
 
-  logic head_reload, head_free_pub, grp_consume, pub_tail;
+  logic head_empty, select_tail, head_reload, grp_consume, pub_tail;
   assign grp_consume   = grp_go && grp_done;
-  assign head_reload   = (grp_v_q == '0) && pq_ready_q[cf_alloc_q] &&
-                         !(mispredict_i || flush_i || flush_unissued_i);
-  // Direct publish-load only when no tail entry is reloading into the head
-  // at this edge: the reload is the older group and must go first.
-  assign head_free_pub = (grp_v_q == '0) && !head_reload;
-  assign pub_tail      = ren_pub && !head_free_pub &&
+  assign head_empty    = grp_v_q == '0;
+  // The payload can select the oldest source before the head is available.
+  // Only head_load writes it; a coincident publish then queues behind it.
+  assign select_tail   = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
+  assign head_reload   = head_empty && select_tail;
+  assign pub_tail      = ren_pub && (!head_empty || pq_ready_q[cf_alloc_q]) &&
                          !(mispredict_i || flush_i || flush_unissued_i);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -906,38 +906,38 @@ module g6lc_ooo_dispatch
   logic [CSR_W-1:0]           ld_csr_need;
   for (genvar p = 0; p < NP; p++) begin : gen_ldsrc
     always_comb begin
-      ld_sbe[p]       = head_reload ? pq_sbe_q[cf_alloc_q][p]  : sbe_pub[p];
+      ld_sbe[p]       = select_tail ? pq_sbe_q[cf_alloc_q][p]  : sbe_pub[p];
       ld_sbe[p].trans_id = rvfi_issue_pointer_i[p];
-      ld_orig[p]      = head_reload ? pq_orig_q[cf_alloc_q][p] : pub_orig_src[p];
-      ld_vmask[p]     = head_reload ? pq_vmask_q[cf_alloc_q][p] : grp_v_pre[p];
-      ld_bypass[p]    = head_reload ? pq_bypass_q[cf_alloc_q][p]
+      ld_orig[p]      = select_tail ? pq_orig_q[cf_alloc_q][p] : pub_orig_src[p];
+      ld_vmask[p]     = select_tail ? pq_vmask_q[cf_alloc_q][p] : grp_v_pre[p];
+      ld_bypass[p]    = select_tail ? pq_bypass_q[cf_alloc_q][p]
                                     : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
-      ld_prs1[p]      = head_reload ? pq_prs1_q[cf_alloc_q][p] : prs1[p];
-      ld_prs2[p]      = head_reload ? pq_prs2_q[cf_alloc_q][p] : prs2[p];
-      ld_prd[p]       = head_reload ? pq_prd_q[cf_alloc_q][p]  : prd[p];
-      ld_prd_old[p]   = head_reload ? pq_prd_old_q[cf_alloc_q][p] : prd_old[p];
-      ld_fprs1[p]     = head_reload ? pq_fprs1_q[cf_alloc_q][p] : fprs1[p];
-      ld_fprs2[p]     = head_reload ? pq_fprs2_q[cf_alloc_q][p] : fprs2[p];
-      ld_fprs3[p]     = head_reload ? pq_fprs3_q[cf_alloc_q][p] : fprs3[p];
-      ld_fprd[p]      = head_reload ? pq_fprd_q[cf_alloc_q][p]  : fprd[p];
-      ld_fprd_old[p]  = head_reload ? pq_fprd_old_q[cf_alloc_q][p] : fprd_old[p];
-      ld_is_fpr_rs1[p] = head_reload ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_p[p];
-      ld_is_fpr_rs2[p] = head_reload ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_p[p];
-      ld_is_fpr_rs3[p] = head_reload ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_p[p];
-      ld_is_st[p]     = head_reload ? pq_is_st_q[cf_alloc_q][p] : is_st_p[p];
-      ld_is_ld[p]     = head_reload ? pq_is_ld_q[cf_alloc_q][p] : is_ld_p[p];
-      ld_is_br[p]     = head_reload ? pq_is_br_q[cf_alloc_q][p] : is_br_p[p];
-      ld_is_fpr_rd[p] = head_reload ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_p[p];
-      ld_ckpt[p]      = head_reload ? pq_ckpt_q[cf_alloc_q][p] : ren_ckpt_id[p];
+      ld_prs1[p]      = select_tail ? pq_prs1_q[cf_alloc_q][p] : prs1[p];
+      ld_prs2[p]      = select_tail ? pq_prs2_q[cf_alloc_q][p] : prs2[p];
+      ld_prd[p]       = select_tail ? pq_prd_q[cf_alloc_q][p]  : prd[p];
+      ld_prd_old[p]   = select_tail ? pq_prd_old_q[cf_alloc_q][p] : prd_old[p];
+      ld_fprs1[p]     = select_tail ? pq_fprs1_q[cf_alloc_q][p] : fprs1[p];
+      ld_fprs2[p]     = select_tail ? pq_fprs2_q[cf_alloc_q][p] : fprs2[p];
+      ld_fprs3[p]     = select_tail ? pq_fprs3_q[cf_alloc_q][p] : fprs3[p];
+      ld_fprd[p]      = select_tail ? pq_fprd_q[cf_alloc_q][p]  : fprd[p];
+      ld_fprd_old[p]  = select_tail ? pq_fprd_old_q[cf_alloc_q][p] : fprd_old[p];
+      ld_is_fpr_rs1[p] = select_tail ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_p[p];
+      ld_is_fpr_rs2[p] = select_tail ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_p[p];
+      ld_is_fpr_rs3[p] = select_tail ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_p[p];
+      ld_is_st[p]     = select_tail ? pq_is_st_q[cf_alloc_q][p] : is_st_p[p];
+      ld_is_ld[p]     = select_tail ? pq_is_ld_q[cf_alloc_q][p] : is_ld_p[p];
+      ld_is_br[p]     = select_tail ? pq_is_br_q[cf_alloc_q][p] : is_br_p[p];
+      ld_is_fpr_rd[p] = select_tail ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_p[p];
+      ld_ckpt[p]      = select_tail ? pq_ckpt_q[cf_alloc_q][p] : ren_ckpt_id[p];
     end
   end
-  assign ld_steer    = head_reload ? pq_steer_q[cf_alloc_q] : (steer_q + BW'(NP));
-  assign ld_need_ld  = head_reload ? pq_need_ld_q[cf_alloc_q] : LDW'($countones(is_ld_p));
-  assign ld_need_st  = head_reload ? pq_need_st_q[cf_alloc_q] : STW'($countones(is_st_p));
-  assign ld_csr_need = head_reload ? pq_csr_need_q[cf_alloc_q] : CSR_W'($countones(ren_csr_pub));
+  assign ld_steer    = select_tail ? pq_steer_q[cf_alloc_q] : (steer_q + BW'(NP));
+  assign ld_need_ld  = select_tail ? pq_need_ld_q[cf_alloc_q] : LDW'($countones(is_ld_p));
+  assign ld_need_st  = select_tail ? pq_need_st_q[cf_alloc_q] : STW'($countones(is_st_p));
+  assign ld_csr_need = select_tail ? pq_csr_need_q[cf_alloc_q] : CSR_W'($countones(ren_csr_pub));
   // head-load strobe shared by all group-record writers
   logic head_load;
-  assign head_load = head_reload || (ren_pub && head_free_pub);
+  assign head_load = head_empty && (select_tail || ren_pub);
 `else
   assign capture_pop_o = '0;
   assign alloc_valid_o = '0;
@@ -1833,76 +1833,51 @@ module g6lc_ooo_dispatch
     //pragma translate_on
   end
 
-  // hyp8: per-port independent assigns; the op_c FP bypass uses the same
-  // masked-OR form as gen_op_asm (at most one hit per cycle).
+  // hyp8: per-port independent assigns; flat per-bit OR-reduction across
+  // NrWbPorts for both FP and Zacas AMOCAS op_c bypasses (matches gen_op_asm).
   for (genvar p = 0; p < NP; p++) begin : gen_issue_op
-    localparam int unsigned WLV =
-        (G6LCCfg.NrWbPorts > 1) ? $clog2(G6LCCfg.NrWbPorts) : 1;
-    logic [G6LCCfg.NrWbPorts-1:0] fh_c;
-    logic [WLV:0][G6LCCfg.NrWbPorts-1:0][G6LCCfg.FLen-1:0] oc;
+    logic [G6LCCfg.NrWbPorts-1:0] fh_c, hit_cg;
+    logic [G6LCCfg.FLen-1:0] wb_fc_or, prf_c_w, ocg_w;
+    logic [G6LCCfg.XLEN-1:0] wb_gc_or;
     for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_hit_c
       assign fh_c[w] = G6LCCfg.FpPresent && fwb_value_valid[w] &&
                        iss_fpsel_q[p] &&
                        (fwb_prd[w] == FPRF_W'(iss_sbe_q[p].p_frs3));
-      assign oc[0][w] = {G6LCCfg.FLen{fh_c[w]}} &
-                        wb_data_i[w][G6LCCfg.FLen-1:0];
-    end
-    for (genvar l = 0; l < WLV; l++) begin : gen_lvl
-      for (genvar i = 0; i < G6LCCfg.NrWbPorts; i++) begin : gen_or
-        if (i < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> l)) begin : gen_pair
-            assign oc[l+1][i] = oc[l][2*i] | oc[l][2*i+1];
-          end else begin : gen_odd
-            assign oc[l+1][i] = oc[l][2*i];
-          end
-        end else begin : gen_pad
-          assign oc[l+1][i] = '0;
-        end
-      end
-    end
-    // Zacas AMOCAS: GPR operand_c = the expected value, read from the PRF
-    // at p_rs3 (= prd_old, the OLD physical register rd overwrote).
-    // A134 + A146: pre-registered iss_amocas_q[p] and per-byte replicated
-    // one-hot quadrant selects (same pattern as gen_op_lane for op_a/op_b).
-    logic [G6LCCfg.NrWbPorts-1:0] hit_cg;
-    logic [WLV:0][G6LCCfg.NrWbPorts-1:0][G6LCCfg.XLEN-1:0] ocg;
-    logic [G6LCCfg.FLen-1:0] prf_c_w, ocg_w;
-    for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_hit_cg
       assign hit_cg[w] = wb_value_valid[w] && iss_amocas_q[p] &&
-                        (wb_prd[w] == PRF_W'(iss_sbe_q[p].p_rs3)) &&
-                        (wb_prd[w] != '0);
-      assign ocg[0][w] = {G6LCCfg.XLEN{hit_cg[w]}} & wb_data_i[w];
+                         (wb_prd[w] == PRF_W'(iss_sbe_q[p].p_rs3)) &&
+                         (wb_prd[w] != '0);
     end
-    for (genvar l = 0; l < WLV; l++) begin : gen_lvl_cg
-      for (genvar i = 0; i < G6LCCfg.NrWbPorts; i++) begin : gen_or_cg
-        if (i < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> (l + 1))) begin : gen_cmp_cg
-          if ((2 * i + 1) < ((G6LCCfg.NrWbPorts + (1 << l) - 1) >> l)) begin : gen_pair_cg
-            assign ocg[l+1][i] = ocg[l][2*i] | ocg[l][2*i+1];
-          end else begin : gen_odd_cg
-            assign ocg[l+1][i] = ocg[l][2*i];
-          end
-        end else begin : gen_pad_cg
-          assign ocg[l+1][i] = '0;
-        end
+    for (genvar b = 0; b < G6LCCfg.FLen; b++) begin : gen_wb_fc_bit
+      logic [G6LCCfg.NrWbPorts-1:0] bfc;
+      for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_fc_col
+        assign bfc[w] = fh_c[w] & wb_data_i[w][b];
       end
+      assign wb_fc_or[b] = |bfc;
+    end
+    for (genvar b = 0; b < G6LCCfg.XLEN; b++) begin : gen_wb_gc_bit
+      logic [G6LCCfg.NrWbPorts-1:0] bgc;
+      for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_gc_col
+        assign bgc[w] = hit_cg[w] & wb_data_i[w][b];
+      end
+      assign wb_gc_or[b] = |bgc;
     end
     assign prf_c_w = G6LCCfg.FLen'(prf_rdata[NP*2+p]);
-    assign ocg_w   = G6LCCfg.FLen'(ocg[WLV][0]);
+    assign ocg_w   = G6LCCfg.FLen'(wb_gc_or);
     assign issue_op_a_o[p] = op_a_agu[p];
     assign issue_op_b_o[p] = op_b_pre[p];
     assign issue_op_a_valid_o[p] = issue_valid_o[p] && iss_sbe_q[p].ooo_renamed;
     assign issue_op_b_valid_o[p] = issue_valid_o[p] && iss_sbe_q[p].ooo_renamed;
     for (genvar ol = 0; ol < G6LCCfg.FLen / 8; ol++) begin : gen_opc_lane
-      logic lc_amo, lc_gb, lc_gf, lc_fb, lc_ff;
+      logic lc_amo, lc_gf, lc_ff;
       assign lc_amo = iss_amocas_q[p];
-      assign lc_gb  = lc_amo && (|hit_cg);
       assign lc_gf  = lc_amo && !(|hit_cg);
-      assign lc_fb  = !lc_amo && (|fh_c);
       assign lc_ff  = !lc_amo && !(|fh_c);
+      // Both gathers are zero on a miss. hit_cg already includes AMOCAS;
+      // only the FP gather still needs to exclude that mode.
       assign issue_op_c_o[p][8*ol +: 8] =
-          (ocg_w[8*ol +: 8]         & {8{lc_gb}}) |
+           ocg_w[8*ol +: 8] |
           (prf_c_w[8*ol +: 8]       & {8{lc_gf}}) |
-          (oc[WLV][0][8*ol +: 8]    & {8{lc_fb}}) |
+          (wb_fc_or[8*ol +: 8]      & {8{!lc_amo}}) |
           (fprf_rdata[2][8*ol +: 8] & {8{lc_ff}});
     end
     assign issue_op_c_valid_o[p] = issue_valid_o[p] &&

@@ -324,6 +324,10 @@ Wave 3+4 edits are verified via matched `sv-timing` boards, local Verilator
 
 ## Wave 9: Strategic return pass on worst `>30` FO4 modules (A118/A134/A146)
 
+For the **post-promotion** current-source board, corrected caller contracts,
+paired negative controls and remaining gates, use [the recheck](retire8-recheck.md).
+The numbers and remote status in this wave are historical.
+
 - `instr_queue`: **43.2 → 31.8 FO4** `any` (`ro` **43.2 → 15.0**, `rr` **29.9**; A118 exact boolean identities for `consumed_o[s]` and `replay_o = win_live & (instr_overflow | (full_address & any_taken_valid))`, eliminating `lo_partial` + `push_address` + `address_overflow` off both outputs; `core/` live-worst drops **43.2 → 35.5**).
 - `g6lc_server_prefetcher`: **37.0 → 29.6 FO4** `rr` (`ro` **29.5 → 22.0**, `io` **35.7 → 15.0**; pre-sign-extended 64-bit `rt_d_q` with A146 per-byte sign-extension replication — now under 30 FO4).
 - `g6lc_ai_gemm_seq`: **41.5 → 35.8 FO4** `any/rr` (`io` **38.2 → 29.5**; A134 registered job-static `pe_float_en_q`/`dot_pipe_en_q` alongside `numfmt_q` + A118 pure-flop `(state_q == ST_MAC && acc_mode_q)` bank/addr mux on `c_r0_bank`/`c_r0_addr`).

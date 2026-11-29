@@ -3,6 +3,21 @@
 Live tracker for **this package only**. Read [`AGENTS.md`](AGENTS.md) and
 [`architecture/DESIGN.md`](architecture/DESIGN.md) first. Update this file every pass.
 
+- [x] Document manual support/fallback reasoning at A20 and the owner/window
+  decision at A33 in `ALGORITHMS-EXPERTS.md`. No new detector, score,
+  timing-model credit, or emitter behavior. Source study only.
+- [x] Add [Tree 5: choosing the representation](ALGORITHMS-EXPERTS.md#tree-5-choose-the-representation-before-the-operator):
+  finite-state transitions, bounded address arithmetic, shared field arithmetic,
+  per-byte ownership and conservative membership. Historical evidence only;
+  the last pattern is a protocol trade-off, not an exact rewrite or FO4 result.
+- [x] Extend Tree 5 with the prefix/suffix test for the highest active bit
+  and A33 with the capture/hold proof for storing a function instead of its
+  operands. Manual design inferences only, not analyzer or emitter changes.
+- [x] Add branch ordering, empty-state monotone mirrors, speculative dual
+  lanes, low-fanout companion/deferred-policy, boolean absorption across
+  exclusive grants, and case-fold / compare-before-forward patterns to Tree 5
+  of `ALGORITHMS-EXPERTS.md` (with rejection conditions). Documentation only.
+
 ## r99 - Loop-carried liveness + CI test truth (implemented and tested)
 
 - [x] delay-v51: live-node pruning (delay-v48) follows loop-carried

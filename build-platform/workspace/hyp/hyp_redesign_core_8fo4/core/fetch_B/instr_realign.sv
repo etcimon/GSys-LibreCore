@@ -572,10 +572,19 @@ module instr_realign
       end
     end
     assign cv_s[side] = |rl_coh[side];
+    logic [15:0] ci_new;
     if (NrHalfWords == 4) begin : gen_cor4
-      assign ci_fin[side] = cv_s[side] ? ((c_terms[0] | c_terms[1]) | (c_terms[2] | c_terms[3])) : carry_instr_q;
+      assign ci_new = (c_terms[0] | c_terms[1]) | (c_terms[2] | c_terms[3]);
     end else begin : gen_corn
-      assign ci_fin[side] = cv_s[side] ? carry_i_acc[side][NrHalfWords-1] : carry_instr_q;
+      assign ci_new = carry_i_acc[side][NrHalfWords-1];
+    end
+    // A20 support/fallback + A146 byte-sliced fallback: ci_new is already zero
+    // when !cv_s[side], so only the carry_instr_q fallback waits on cv_s.
+    for (genvar cb = 0; cb < 2; cb++) begin : gen_ci_byte
+      logic keep_c;
+      assign keep_c = !cv_s[side];
+      assign ci_fin[side][cb*8 +: 8] =
+          ci_new[cb*8 +: 8] | (carry_instr_q[cb*8 +: 8] & {8{keep_c}});
     end
     // FastContinuation: the split PC is window_last_pc for every side.
     assign ca_fin[side] = cv_s[side] ? window_last_pc : carry_addr_q;

@@ -125,7 +125,7 @@ import hpdcache_pkg::*;
     hpdcache_tag_t hpdcache_req_tag;
 
     logic csr_base_update;
-    hpdcache_nline_t increment_stride;
+    hpdcache_nline_t increment_stride_q, increment_stride_d, next_block_base;
     logic is_inflight_max;
 
     //  G6LC lead-bounded pacing: track the demand stream position and hold
@@ -146,7 +146,7 @@ import hpdcache_pkg::*;
     end
 
     //      Default assignment
-    assign increment_stride = hpdcache_nline_t'(shadow_param_q.stride) + 1'b1;
+    assign next_block_base  = shadow_base_q.base_cline + increment_stride_q;
     assign inflight_dec     = hpdcache_rsp_valid_i;
     assign snoop_nline_o    = shadow_base_q.base_cline;
     assign is_inflight_max  = (shadow_throttle_q.ninflight == '0) ?
@@ -184,6 +184,7 @@ import hpdcache_pkg::*;
             csr_param_q <= '0;
             shadow_base_q <= '0;
             shadow_param_q <= '0;
+            increment_stride_q <= hpdcache_nline_t'(1);
             shadow_throttle_q <= '0;
             request_nline_q <= '0;
             state_q <= IDLE;
@@ -194,6 +195,7 @@ import hpdcache_pkg::*;
             if      (csr_throttle_set_i) csr_throttle_q <= csr_throttle_i;
             shadow_base_q <= shadow_base_d;
             shadow_param_q <= shadow_param_d;
+            increment_stride_q <= increment_stride_d;
             shadow_throttle_q <= shadow_throttle_d;
             request_nline_q <= request_nline_d;
             state_q <= state_d;
@@ -246,6 +248,7 @@ import hpdcache_pkg::*;
 
         shadow_base_d = shadow_base_q;
         shadow_param_d = shadow_param_q;
+        increment_stride_d = increment_stride_q;
         shadow_throttle_d = shadow_throttle_q;
         request_nline_d = request_nline_q;
         state_d = state_q;
@@ -258,6 +261,7 @@ import hpdcache_pkg::*;
                     shadow_base_d = csr_base_q;
                     if (( csr_param_q.nlines > 0 ) || ( csr_param_q.nblocks > 0 )) begin
                         shadow_param_d = csr_param_q;
+                        increment_stride_d = hpdcache_nline_t'(csr_param_q.stride) + 1'b1;
                         shadow_throttle_d = csr_throttle_q;
                         state_d = SNOOP;
                     end else begin
@@ -277,14 +281,13 @@ import hpdcache_pkg::*;
 
                         if ( shadow_param_q.nlines == 0 ) begin
                             //  skip the first block
-                            request_nline_d = shadow_base_q.base_cline +
-                                              hpdcache_nline_t'(increment_stride);
+                            request_nline_d = next_block_base;
                             nblocks_cnt_d = ( shadow_param_q.nblocks > 0 ) ?
                                             shadow_param_q.nblocks - 1 : 0;
                             nlines_cnt_d = 0;
 
                             //  update the base cacheline to the first one of the next block
-                            shadow_base_d.base_cline = request_nline_d;
+                            shadow_base_d.base_cline = next_block_base;
                         end else begin
                             //  skip the first cacheline (of the first block)
                             request_nline_d = shadow_base_q.base_cline + 1'b1;
@@ -315,13 +318,12 @@ import hpdcache_pkg::*;
 
                     if ( nlines_cnt_q == 0 ) begin
                         //  go to the first cacheline of the next block
-                        request_nline_d = shadow_base_q.base_cline +
-                                          hpdcache_nline_t'(increment_stride);
+                        request_nline_d = next_block_base;
                         nblocks_cnt_d = ( nblocks_cnt_q > 0 ) ? nblocks_cnt_q - 1 : 0;
                         nlines_cnt_d = shadow_param_q.nlines;
 
                         //  update the base cacheline to the first one of the next block
-                        shadow_base_d.base_cline = request_nline_d;
+                        shadow_base_d.base_cline = next_block_base;
                     end else begin
                         //  go to the next cacheline (within the same block)
                         request_nline_d = request_nline_q + 1'b1;
@@ -383,12 +385,11 @@ import hpdcache_pkg::*;
                             // re-initialize the stream counters exactly as the
                             // SNOOP-match path does and continue issuing directly.
                             if ( shadow_param_q.nlines == 0 ) begin
-                                request_nline_d = shadow_base_q.base_cline +
-                                                  hpdcache_nline_t'(increment_stride);
+                                request_nline_d = next_block_base;
                                 nblocks_cnt_d = ( shadow_param_q.nblocks > 0 ) ?
                                                 shadow_param_q.nblocks - 1 : 0;
                                 nlines_cnt_d = 0;
-                                shadow_base_d.base_cline = request_nline_d;
+                                shadow_base_d.base_cline = next_block_base;
                             end else begin
                                 request_nline_d = shadow_base_q.base_cline + 1'b1;
                                 nblocks_cnt_d = shadow_param_q.nblocks;

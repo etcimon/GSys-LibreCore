@@ -85,6 +85,7 @@ build_nch() {
   "$ROOT/common/local/util/sram.sv" \
   "$AI_INC/g6lc_ai_island_cfg_pkg.sv" \
   "$AI_RTL/g6lc_ai_cap_window.sv" \
+  "${G6LC_STORAMIC_PKG:-$ROOT/g6lc_storamic/rtl/include/g6lc_storamic_pkg.sv}" \
   "$AI_SRC/g6lc_ai_dram_backend.sv" \
   "$AI_RTL/include/g6lc_ai_fp_pkg.sv" \
   "$AI_RTL/g6lc_ai_pe_dot.sv" \

@@ -203,10 +203,11 @@ assign dn_req_o  = up_req_i;
     logic signed [AXI_ADDR_WIDTH-1:0] rt_d_next [NR_STREAMS];
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_rt_sext
       assign rt_d_next[s][31:0] = delta_s[s];
-      for (genvar bi = 4; bi < (AXI_ADDR_WIDTH / 8); bi++) begin : gen_sext_b
+      for (genvar bi = 4; bi < (AXI_ADDR_WIDTH + 7) / 8; bi++) begin : gen_sext_b
+        localparam int unsigned W = (AXI_ADDR_WIDTH - bi*8 < 8) ? AXI_ADDR_WIDTH - bi*8 : 8;
         logic sb_b;
         assign sb_b = delta_s[s][31];
-        assign rt_d_next[s][bi*8 +: 8] = {8{sb_b}};
+        assign rt_d_next[s][bi*8 +: W] = {W{sb_b}};
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_rt_pipe

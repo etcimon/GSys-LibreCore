@@ -27,10 +27,10 @@ module g6lc_ai_gemm_fp32_align (
   output g6lc_ai_fp_pkg::fp32_align_t align_o
 );
   logic az, bz, an, bn, ai, bi, sa, sb, swap;
-  logic [7:0] ea, eb, delta_ab, delta_ba, delta;
-  logic [23:0] mag_a, mag_b, y_full;
-  logic [24:0] below_or;
-  logic sticky;
+  logic [7:0] ea, eb, delta_ab, delta_ba;
+  logic [23:0] mag_a, mag_b;
+  logic [24:0] below_or_a, below_or_b;
+  logic sticky_ab, sticky_ba, sticky;
 
   assign sa = a_i[31];
   assign sb = b_i[31];
@@ -46,38 +46,49 @@ module g6lc_ai_gemm_fp32_align (
   assign eb = bz ? 8'd150 : (b_i[30:23] == 0 ? 8'd1 : b_i[30:23]);
   assign mag_a = {(|a_i[30:23]), a_i[22:0]};
   assign mag_b = {(|b_i[30:23]), b_i[22:0]};
-  // A118/A146: derive swap from the borrow bit of {1'b0, ea} - {1'b0, eb} and
-  // replicate swap per byte lane on the 24-bit x_mag/y_full muxes to avoid
-  // 66-load unbuffered select broadcast.
+  // Speculate both alignment directions in parallel off delta_ab/delta_ba so
+  // the barrel shifter and sticky lookup never wait on swap -> delta -> y_full.
+  // Late byte-sliced swap mux selects the winning direction.
   logic [8:0] diff_ab_wide;
   assign diff_ab_wide = {1'b0, ea} - {1'b0, eb};
   assign delta_ab = diff_ab_wide[7:0];
   assign delta_ba = eb - ea;
   assign swap = diff_ab_wide[8];
-  logic swap_ec, swap_d, swap_s;
+  logic swap_ec, swap_s;
   assign swap_ec = diff_ab_wide[8];
-  assign swap_d  = diff_ab_wide[8];
   assign swap_s  = diff_ab_wide[8];
-  assign delta = swap_d ? delta_ba : delta_ab;
-  for (genvar bi = 0; bi < 3; bi++) begin : gen_mag_swap
-    logic swap_y_b, swap_x_b;
-    assign swap_y_b = diff_ab_wide[8];
-    assign swap_x_b = diff_ab_wide[8];
-    assign y_full[bi*8 +: 8]        = swap_y_b ? mag_a[bi*8 +: 8] : mag_b[bi*8 +: 8];
-    assign align_o.x_mag[bi*8 +: 8] = swap_x_b ? mag_b[bi*8 +: 8] : mag_a[bi*8 +: 8];
+  logic [23:0] sh_ab, sh_ba, y_shift_w, x_mag_w;
+  assign sh_ab = mag_b >> delta_ab[4:0];
+  assign sh_ba = mag_a >> delta_ba[4:0];
+  for (genvar bl = 0; bl < 3; bl++) begin : gen_mag_swap
+    logic swap_y_b, swap_x_b, ge24_ab_b, ge24_ba_b;
+    assign swap_y_b  = diff_ab_wide[8];
+    assign swap_x_b  = diff_ab_wide[8];
+    assign ge24_ab_b = (delta_ab >= 8'd24);
+    assign ge24_ba_b = (delta_ba >= 8'd24);
+    assign y_shift_w[bl*8 +: 8] = swap_y_b
+        ? (ge24_ba_b ? 8'd0 : sh_ba[bl*8 +: 8])
+        : (ge24_ab_b ? 8'd0 : sh_ab[bl*8 +: 8]);
+    assign x_mag_w[bl*8 +: 8] = swap_x_b ? mag_b[bl*8 +: 8] : mag_a[bl*8 +: 8];
   end
+  assign align_o.y_shift = y_shift_w;
+  assign align_o.x_mag   = x_mag_w;
   // Shifts of 24 or more clear every bit; the sticky then covers the whole
   // operand, reproducing the reference's -1 for a shifted-out negative value.
   // Sticky = any bit below the shift amount: constant-width prefix ORs run
-  // beside the shifter and the amount only selects one of them.
+  // beside the shifters on both mag_a and mag_b independently of swap.
   for (genvar k = 0; k <= 24; k++) begin : gen_below_or
     if (k == 0) begin : gen_none
-      assign below_or[k] = 1'b0;
+      assign below_or_a[k] = 1'b0;
+      assign below_or_b[k] = 1'b0;
     end else begin : gen_prefix
-      assign below_or[k] = |y_full[k-1:0];
+      assign below_or_a[k] = |mag_a[k-1:0];
+      assign below_or_b[k] = |mag_b[k-1:0];
     end
   end
-  assign sticky = delta >= 8'd24 ? below_or[24] : below_or[delta[4:0]];
+  assign sticky_ab = (delta_ab >= 8'd24) ? below_or_b[24] : below_or_b[delta_ab[4:0]];
+  assign sticky_ba = (delta_ba >= 8'd24) ? below_or_a[24] : below_or_a[delta_ba[4:0]];
+  assign sticky    = swap ? sticky_ba : sticky_ab;
 
   assign align_o.nan = an || bn || (ai && bi && sa != sb);
   assign align_o.inf_a = ai;
@@ -89,8 +100,30 @@ module g6lc_ai_gemm_fp32_align (
   // X keeps the larger (or equal) exponent and is never shifted.
   assign align_o.sx = swap_s ? sb : sa;
   assign align_o.sy = swap_s ? sa : sb;
-  assign align_o.y_shift = delta >= 8'd24 ? 24'd0 : (y_full >> delta);
   assign align_o.corr = align_o.sy && sticky;
+endmodule
+
+// Exponent class needs a range, not the position of the leading one.
+// Overflow positions form an upper suffix; subnormal positions a lower prefix.
+module g6lc_ai_gemm_fp32_range (
+  input  logic [7:0]  ec_i,
+  input  logic [24:0] magnitude_i,
+  output logic [24:0] normal_pos_o,
+  output logic        overflow_o,
+  output logic        subnormal_o
+);
+  logic [24:0] above, below;
+  for (genvar b = 0; b < 25; b++) begin : gen_position
+    assign above[b] = {1'b0, ec_i} > 9'(277 - b);
+    if (b == 24) begin : gen_below_top
+      assign below[b] = 1'b0;
+    end else begin : gen_below_n
+      assign below[b] = {1'b0, ec_i} < 9'(24 - b);
+    end
+  end
+  assign normal_pos_o = ~(above | below);
+  assign overflow_o   = |(magnitude_i & above);
+  assign subnormal_o  = (|magnitude_i) && !(|(magnitude_i & ~below));
 endmodule
 
 // Stage 2: parallel magnitude sums, select, normalize, pack.
@@ -107,7 +140,8 @@ module g6lc_ai_gemm_fp32_norm (
   logic [1:0] low_sum, round_inc;
   logic [24:0] leading;
   logic [22:0] subnormal_fraction;
-  logic [24:0] overflow_hit, subnormal_hit, normal_hit;
+  logic [24:0] normal_pos, normal_hit;
+  logic ovf_any, sub_any;
   logic [22:0] normal_fraction [25];
   logic [7:0] normal_exponent [25];
   logic [36:0] finite_result;
@@ -136,10 +170,13 @@ module g6lc_ai_gemm_fp32_norm (
   assign round_inc = 2'(low_sum[1]) +
                      2'(low_sum[0] && (x_mag[1] ^ y_shift[1] ^ low_sum[1]));
   assign rounded = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'(round_inc);
+  g6lc_ai_gemm_fp32_range i_range (
+    .ec_i(ec), .magnitude_i(magnitude), .normal_pos_o(normal_pos),
+    .overflow_o(ovf_any), .subnormal_o(sub_any)
+  );
   for (genvar b = 0; b < 25; b++) begin : gen_leading
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    logic overflow_sel, subnormal_sel, normal_sel;
     if (b == 24) begin : gen_top
       assign leading[b] = magnitude[b];
     end else begin : gen_suffix
@@ -153,19 +190,14 @@ module g6lc_ai_gemm_fp32_norm (
     end
     // The exponent-range selects depend on ec only and settle beside the
     // adders; the candidate is a masked OR, not a select chain.
-    assign overflow_sel = {1'b0, ec} > 9'(277 - b);
-    assign subnormal_sel = {1'b0, ec} < 9'(24 - b);
-    assign normal_sel = !overflow_sel && !subnormal_sel;
-    assign overflow_hit[b] = leading[b] && overflow_sel;
-    assign subnormal_hit[b] = leading[b] && subnormal_sel;
-    assign normal_hit[b] = leading[b] && normal_sel;
+    assign normal_hit[b] = leading[b] && normal_pos[b];
     // A146: per-byte replicated normal_hit mask on 23-bit fraction (avoids
     // 23-load unbuffered broadcast penalty on normal_hit[b]).
     for (genvar bi = 0; bi < 3; bi++) begin : gen_nfrac_slice
       localparam int unsigned LO = bi * 8;
       localparam int unsigned HI = ((LO + 7) < 23) ? (LO + 7) : 22;
       logic nh_b;
-      assign nh_b = leading[b] && normal_sel;
+      assign nh_b = leading[b] && normal_pos[b];
       assign normal_fraction[b][HI:LO] = nh_b ? fraction[HI:LO] : '0;
     end
     assign normal_exponent[b] = {8{normal_hit[b]}} & exponent_field;
@@ -193,17 +225,17 @@ module g6lc_ai_gemm_fp32_norm (
       end
     end
   end
-  assign finite_result[36:32] = {2'b00, (|overflow_hit), 1'b0,
+  assign finite_result[36:32] = {2'b00, ovf_any, 1'b0,
                                 (normal_hit[24] && low_sum[0])};
   assign finite_result[31] = sign && (|magnitude);
-  assign finite_result[30:23] = {8{|overflow_hit}} | gen_normal_or[5].exponent[0];
+  assign finite_result[30:23] = {8{ovf_any}} | gen_normal_or[5].exponent[0];
   assign finite_result[22:0] = gen_normal_or[5].fraction[0] |
-                             ({23{|subnormal_hit}} & subnormal_fraction);
+                             ({23{sub_any}} & subnormal_fraction);
   // At most one significand bit is discarded: msb <= 24. There is no
   // subnormal right shift because ec >= 1 (integer exponent >= -149).
-  // r127-t: subnormal_fraction is only consumed under |subnormal_hit, which
+  // r127-t: subnormal_fraction is only consumed under sub_any, which
   // needs ec < 24-b for some b <= 24, i.e. ec <= 23 and ec-1 <= 22. Larger
-  // ec leave |subnormal_hit = 0 and mask the term to zero, so the shift
+  // ec leave sub_any = 0 and mask the term to zero, so the shift
   // amount is clamped to 5 bits -- identical on every consumed value, and
   // the 44.1-FO4 8-bit barrel collapses to a 5-bit one.
   logic [4:0] sub_shift;
@@ -246,7 +278,7 @@ module g6lc_ai_gemm_fp32_norm_p1 (
   logic [1:0] low_sum, round_inc;
   logic [24:0] leading;
   logic [22:0] subnormal_fraction;
-  logic [24:0] overflow_hit, subnormal_hit, normal_hit;
+  logic [24:0] normal_pos, normal_hit;
   logic [22:0] normal_fraction [25];
   logic [7:0] normal_exponent [25];
   logic        magn_nonzero, ovf_any, sub_any, topnl;
@@ -275,10 +307,13 @@ module g6lc_ai_gemm_fp32_norm_p1 (
   assign round_inc = 2'(low_sum[1]) +
                      2'(low_sum[0] && (x_mag[1] ^ y_shift[1] ^ low_sum[1]));
   assign rounded = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'(round_inc);
+  g6lc_ai_gemm_fp32_range i_range (
+    .ec_i(ec), .magnitude_i(magnitude), .normal_pos_o(normal_pos),
+    .overflow_o(ovf_any), .subnormal_o(sub_any)
+  );
   for (genvar b = 0; b < 25; b++) begin : gen_leading
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    logic overflow_sel, subnormal_sel, normal_sel;
     if (b == 24) begin : gen_top
       assign leading[b] = magnitude[b];
     end else begin : gen_suffix
@@ -290,19 +325,14 @@ module g6lc_ai_gemm_fp32_norm_p1 (
     end else begin : gen_exact
       assign fraction = 23'(magnitude << (23 - b));
     end
-    assign overflow_sel = {1'b0, ec} > 9'(277 - b);
-    assign subnormal_sel = {1'b0, ec} < 9'(24 - b);
-    assign normal_sel = !overflow_sel && !subnormal_sel;
-    assign overflow_hit[b] = leading[b] && overflow_sel;
-    assign subnormal_hit[b] = leading[b] && subnormal_sel;
-    assign normal_hit[b] = leading[b] && normal_sel;
+    assign normal_hit[b] = leading[b] && normal_pos[b];
     // A146: per-byte replicated normal_hit mask on 23-bit fraction (avoids
     // 23-load unbuffered broadcast penalty on normal_hit[b]).
     for (genvar bi = 0; bi < 3; bi++) begin : gen_nfrac_slice
       localparam int unsigned LO = bi * 8;
       localparam int unsigned HI = ((LO + 7) < 23) ? (LO + 7) : 22;
       logic nh_b;
-      assign nh_b = leading[b] && normal_sel;
+      assign nh_b = leading[b] && normal_pos[b];
       assign normal_fraction[b][HI:LO] = nh_b ? fraction[HI:LO] : '0;
     end
     assign normal_exponent[b] = {8{normal_hit[b]}} & exponent_field;
@@ -312,8 +342,6 @@ module g6lc_ai_gemm_fp32_norm_p1 (
   assign subnormal_fraction = 23'(magnitude[22:0] << sub_shift);
   // Scalar terms the pack stage needs (pre-reduced so stage B stays shallow).
   assign magn_nonzero = |magnitude;
-  assign ovf_any     = |overflow_hit;
-  assign sub_any     = |subnormal_hit;
   assign topnl       = normal_hit[24] && low_sum[0];
   assign nan_q_in      = align_i.nan;
   assign inf_a_q_in    = align_i.inf_a;

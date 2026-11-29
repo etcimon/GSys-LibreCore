@@ -25,8 +25,8 @@
 //     unchanged -- STABLE_HANDSHAKE=0 still deasserts in_rdy_o in the accept
 //     cycle, so the caller sees the same handshake.
 //  2. The DIVIDE digit step is one 65-bit subtract whose top bit is the
-//     borrow; ab_comp (a==b, a>b unsigned) is derived from that same
-//     difference, so no separate 64-bit compare sits in series. (r90: the
+//     borrow; equality is computed from the operands alongside that
+//     difference, not by reducing the subtract result. (r90: the
 //     earlier carry-select 32/32 form paid a 64-bit select on the
 //     speculative high halves under delay-v49.) Still exactly one
 //     quotient digit per cycle.
@@ -119,9 +119,9 @@ module serdiv
   logic lzc_a_no_one, lzc_b_no_one;
   logic div_res_zero_d, div_res_zero_q;
 
-  // hyp8: raw operands captured at accept; the sign/zero work reads these
-  // in NORM instead of recomputing from the inputs in the accept cycle.
-  logic [WIDTH-1:0] op_a_raw_q, op_b_raw_q;
+  // The initial remainder and A's zero flag belong to the accepted divide.
+  logic [WIDTH-1:0] initial_rem_q, op_b_raw_q;
+  logic op_a_zero_q, signs_differ, signs_differ_q;
   logic [1:0] opcode_q;
 
   /////////////////////////////////////
@@ -131,6 +131,7 @@ module serdiv
 
   assign op_a_sign    = op_a_i[$high(op_a_i)];
   assign op_b_sign    = op_b_i[$high(op_b_i)];
+  assign signs_differ = op_a_sign ^ op_b_sign;
   assign op_b_zero    = lzc_b_no_one & ~op_b_sign;
   assign op_b_neg_one = lzc_b_no_one & op_b_sign;
 
@@ -158,7 +159,7 @@ module serdiv
   // hyp8: shift_a/div_shift/op_b are computed in NORM from the registered
   // counts and operands.
   logic [$clog2(WIDTH+1)-1:0] shift_a_n;
-  assign shift_a_n = (op_a_raw_q == '0) ? $clog2(WIDTH+1)'(WIDTH) : {1'b0, lzc_a_q};
+  assign shift_a_n = op_a_zero_q ? $clog2(WIDTH+1)'(WIDTH) : {1'b0, lzc_a_q};
   assign div_shift = {1'b0, lzc_b_q} - shift_a_n;
   assign op_b = op_b_raw_q <<< div_shift;
 
@@ -170,10 +171,6 @@ module serdiv
   // Datapath
   /////////////////////////////////////
 
-  logic pm_sel_q;
-  // hyp8: pm_sel is decided at accept and registered; in DIVIDE the step
-  // always subtracts (pm_sel_q==0), matching the original where
-  // pm_sel = load_en & ... is 0 outside the load cycle.
   assign b_mux = (norm_en) ? op_b : {comp_inv_q, (op_b_q[$high(op_b_q):1])};
 
   // in case of bad timing, we could output from regs -> needs a cycle more in the FSM
@@ -185,29 +182,43 @@ module serdiv
   // hyp8 r90: the digit step is one 65-bit subtract; the carry-select
   // form paid a 64-bit select on the speculative high halves
   // (delay-v49: the adder is cheaper than b0/b1 + the borrow mux).
-  // Borrow = bit WIDTH; equality and unsigned-greater come off the same
-  // difference -- one quotient digit per cycle.
+  // Borrow = bit WIDTH. Check equality alongside the subtract, not after it.
   logic [WIDTH:0]    step_sub;
   logic [WIDTH-1:0]  step_diff;
-  logic              step_borrow, step_zero, step_gt;
+  logic              step_borrow, step_equal;
   logic [WIDTH-1:0]  add_out;
 
   assign step_sub    = {1'b0, op_a_q} - {1'b0, op_b_q};
   assign step_diff   = step_sub[WIDTH-1:0];
   assign step_borrow = step_sub[WIDTH];
-  assign step_zero   = (step_diff == '0);
-  assign step_gt     = ~step_borrow & ~step_zero;
+  assign step_equal  = (op_a_q == op_b_q);
 
   // at NORM the first partial remainder is +/- op_a (two's complement of
   // the captured operand); in DIVIDE it is the step subtract difference
-  // op_a_q - op_b_q.
-  assign add_out = (state_q == NORM) ? (pm_sel_q ? op_a_raw_q : (~op_a_raw_q + {{WIDTH-1{1'b0}}, 1'b1}))
-                                     : step_diff;
+  // op_a_q - op_b_q. Per-byte replicated select avoids 64-load broadcast.
+  for (genvar bi = 0; bi < (WIDTH + 7) / 8; bi++) begin : gen_add_out
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    logic sel_norm_b;
+    assign sel_norm_b = (state_q == NORM);
+    assign add_out[HI:LO] = sel_norm_b ? initial_rem_q[HI:LO] : step_diff[HI:LO];
+  end
+
+  // Precompute signed initial remainder with per-byte replicated select.
+  logic [WIDTH-1:0] neg_op_a, initial_rem_n;
+  assign neg_op_a = -op_a_i;
+  for (genvar bi = 0; bi < (WIDTH + 7) / 8; bi++) begin : gen_init_rem
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    logic neg_sel_b;
+    assign neg_sel_b = opcode_i[0] & signs_differ;
+    assign initial_rem_n[HI:LO] = neg_sel_b ? neg_op_a[HI:LO] : op_a_i[HI:LO];
+  end
 
   // main comparator (unsigned compare of the current remainder vs. the
   // shifted divisor, comp_inv flips the sense for the negative-divisor
   // convention exactly as the original).
-  assign ab_comp = ((step_zero) | (step_gt ^ comp_inv_q)) & ((|op_a_q) | op_b_zero_q);
+  assign ab_comp = (step_equal | (~step_borrow ^ comp_inv_q)) & ((|op_a_q) | op_b_zero_q);
 
   /////////////////////////////////////
   // FSM, counter
@@ -235,8 +246,8 @@ module serdiv
           // upstream note: there is a cycle delay until the valid signal is asserted by the id stage
           // Ara:  we need a stable handshake
           in_rdy_o = (STABLE_HANDSHAKE) ? 1'b1 : 1'b0;
-          // hyp8: capture raw operands + lzc counts; the shifted operand
-          // and the flag resolution happen in NORM.
+          // Capture the prepared remainder, raw divisor and LZC counts.
+          // Divisor alignment and flag resolution still happen in NORM.
           load_en  = 1'b1;
           state_d  = NORM;
         end
@@ -302,7 +313,7 @@ module serdiv
   assign op_b_zero_n    = lzc_b_full & ~op_b_raw_q[$high(op_b_raw_q)];
   assign op_b_neg_one_n = lzc_b_full & op_b_raw_q[$high(op_b_raw_q)];
   assign res_inv_n      = (~op_b_zero_n | opcode_q[1]) & opcode_q[0] &
-                          (op_a_raw_q[$high(op_a_raw_q)] ^ op_b_raw_q[$high(op_b_raw_q)] ^ op_b_neg_one_n);
+                          (signs_differ_q ^ op_b_neg_one_n);
   assign comp_inv_n     = opcode_q[0] & op_b_raw_q[$high(op_b_raw_q)];
 
   assign rem_sel_d      = (norm_en) ? opcode_q[1] : rem_sel_q;
@@ -315,22 +326,19 @@ module serdiv
   assign id_d = (load_en) ? id_i : id_q;
   assign id_o = id_q;
 
-  assign op_a_d = (a_reg_en) ? add_out : op_a_q;
-  assign op_b_d = (b_reg_en) ? b_mux : op_b_q;
-  assign res_d = (norm_en) ? '0 : (res_reg_en) ? {res_q[$high(res_q)-1:0], ab_comp} : res_q;
-
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
     if (~rst_ni) begin
       state_q        <= IDLE;
       op_a_q         <= '0;
       op_b_q         <= '0;
-      op_a_raw_q     <= '0;
+      initial_rem_q  <= '0;
+      op_a_zero_q    <= 1'b0;
+      signs_differ_q <= 1'b0;
       op_b_raw_q     <= '0;
       opcode_q       <= '0;
       lzc_a_q        <= '0;
       lzc_b_q        <= '0;
       lzc_b_empty_q  <= 1'b0;
-      pm_sel_q       <= 1'b0;
       res_q          <= '0;
       cnt_q          <= '0;
       id_q           <= '0;
@@ -342,9 +350,10 @@ module serdiv
       div_res_zero_q <= 1'b0;
     end else begin
       state_q        <= state_d;
-      op_a_q         <= op_a_d;
-      op_b_q         <= op_b_d;
-      res_q          <= res_d;
+      if (a_reg_en) op_a_q <= add_out;
+      if (b_reg_en) op_b_q <= b_mux;
+      if (norm_en)       res_q <= '0;
+      else if (res_reg_en) res_q <= {res_q[$high(res_q)-1:0], ab_comp};
       cnt_q          <= cnt_d;
       id_q           <= id_d;
       rem_sel_q      <= rem_sel_d;
@@ -354,20 +363,22 @@ module serdiv
       op_b_neg_one_q <= op_b_neg_one_d;
       div_res_zero_q <= div_res_zero_d;
       if (load_en) begin
-        op_a_raw_q <= op_a_i;
+        initial_rem_q  <= initial_rem_n;
+        // Signed-negative A feeds an LZC input ending in 1; otherwise the
+        // input is A itself. Empty (not the count) therefore means A == 0.
+        op_a_zero_q    <= lzc_a_no_one;
+        signs_differ_q <= signs_differ;
         op_b_raw_q <= op_b_i;
         opcode_q   <= opcode_i;
         lzc_a_q    <= lzc_a_result;
         lzc_b_q    <= lzc_b_result;
         lzc_b_empty_q <= lzc_b_no_one;
-        pm_sel_q   <= ~(opcode_i[0] & (op_a_sign ^ op_b_sign));
       end
     end
   end
 
-  // Accept-cycle comb flags (op_b_zero/op_b_neg_one and the lzc empty
-  // outputs) are superseded by the NORM forms; keep them consumed.
+  // Accept-cycle B flags are superseded by the NORM forms.
   logic _unused;
-  assign _unused = &{1'b0, lzc_a_no_one, op_b_zero, op_b_neg_one};
+  assign _unused = &{1'b0, op_b_zero, op_b_neg_one};
 
 endmodule

@@ -1027,7 +1027,9 @@ module wt_dcache_wbuffer
       // Fixup write / invalidate completion.  These are driven by the wbuffer
       // write-port priority mux: wr_req_o is only granted to the queue when
       // neither check_wr nor the ACK writeback is using the port.
-      assign fixup_wr_ack  = wr_ack_i && fixup_wr_pend && !check_wr && !ack_wr_active;
+      // Boolean absorption: ack_wr_active includes !fixup_wr_pend, so under
+      // fixup_wr_pend == 1, !ack_wr_active is identically 1.
+      assign fixup_wr_ack  = wr_ack_i && fixup_wr_pend && !check_wr;
       assign fixup_inv_ack = inv_ack_i && inv_req_o;
 
       // Controller: allocate, retire, and arbitrate the shared read/write ports.

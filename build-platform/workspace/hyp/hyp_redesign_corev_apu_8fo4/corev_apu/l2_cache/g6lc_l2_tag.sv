@@ -392,13 +392,10 @@ always_comb begin
     );
     assign row_raw = sram_rdata[0];
 
-    // Forward substitution: only the launch-cycle write is replayed
-    // (registered). A use-cycle combinational forward would (a) diverge from
-    // the flop array — its compare reads tags_q, so a write landing in the
-    // compare cycle is invisible there too — and (b) close a combinational
-    // loop hit_way -> tag_way -> data-bank conflict -> write_i -> row_tag.
-    // Writes landing in the use cycle reach the compare one cycle later
-    // through the re-launched row, exactly like the flop path.
+    // Forward substitution (A122 PushSelect): compare fwd_tag_q and each
+    // sram row_raw[w] against tag_i in parallel, then mux the 1-bit match per
+    // way instead of muxing a 48-bit tag ahead of the comparator. Keep row_tag
+    // for probe_tag_o.
     always_comb begin
       row_tag = row_raw;
       if (fwd_valid_q) begin
@@ -409,22 +406,24 @@ always_comb begin
     // Parallel compare against the forwarded row (contention-critical path:
     // now a registered SRAM row + valid flops instead of a NUM_SETS-deep
     // flop mux — see tech-spec for the timing note).
+    logic                 fwd_tag_eq;
     logic [SET_ASSOC-1:0] hit_way;
-    always_comb begin
-      hit_way = '0;
-      for (int unsigned w = 0; w < SET_ASSOC; w++) begin
-        hit_way[w] = lookup_i && row_valid_q && valid_q[index_i][w] &&
-                     (row_tag[w] == tag_i);
-      end
+    assign fwd_tag_eq = (fwd_tag_q == tag_i);
+    for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_hit_way
+      logic raw_eq_w, tag_eq_w;
+      assign raw_eq_w   = (row_raw[w] == tag_i);
+      assign tag_eq_w   = (fwd_valid_q && (fwd_way_q == WAY_W'(w))) ? fwd_tag_eq : raw_eq_w;
+      assign hit_way[w] = lookup_i && row_valid_q && valid_q[index_i][w] && tag_eq_w;
     end
     assign hit_o = |hit_way;
 
-    // One-hot → binary way
-    always_comb begin
-      way_o = '0;
-      for (int unsigned w = 0; w < SET_ASSOC; w++) begin
-        if (hit_way[w]) way_o = WAY_W'(w);
+    // One-hot → binary way (flat per-bit OR-encode off hit_way).
+    for (genvar b = 0; b < WAY_W; b++) begin : gen_way_enc
+      logic [SET_ASSOC-1:0] wb;
+      for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_wb
+        assign wb[w] = ((w >> b) & 1) ? hit_way[w] : 1'b0;
       end
+      assign way_o[b] = |wb;
     end
 
     always_comb begin

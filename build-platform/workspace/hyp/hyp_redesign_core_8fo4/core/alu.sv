@@ -981,12 +981,11 @@ module alu
           BREV8: a3_d = brev8_reversed;
           XPERM8: a3_d = xperm8_result;
           XPERM4: a3_d = xperm4_result;
+          // A146: fold UNZIP/ZIP into the unique case (removes 24.5-FO4 64b if-guard broadcast).
+          UNZIP: if (G6LCCfg.IS_XLEN32) a3_d = G6LCCfg.XLEN'(unzip_gen);
+          ZIP:   if (G6LCCfg.IS_XLEN32) a3_d = G6LCCfg.XLEN'(zip_gen);
           default: ;
         endcase
-        if (G6LCCfg.IS_XLEN32) begin
-          if (s3_op == UNZIP) a3_d = G6LCCfg.XLEN'(unzip_gen);
-          if (s3_op == ZIP) a3_d = G6LCCfg.XLEN'(zip_gen);
-        end
       end
     end
 

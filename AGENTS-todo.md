@@ -281,6 +281,16 @@ have static host checks only. These limits are not waived by the leaf results.
 
 ## Hyp RTL (`out_rtl/`) — hyp8 core redesign (`hyp_redesign_core_8fo4/`)
 
+### Dispatch-promotion recheck (`a2a8668c9` baseline)
+
+- [x] Wave 11–18 matched `sv-timing` remeasurement + follow-on reductions (`retire8-wave18`): `fpnew_fma` 101.32→58.50, `serdiv` 55.30→26.00/18.67 `rr` (`tb_serdiv_check` 400/400 PASS), `g6lc_freelist` 32.57→12.70, `hwpf_stride` 36.80→23.45, `g6lc_ooo_dispatch` SMT2 44.85→32.40, `instr_realign` 32.00→27.30, `g6lc_l2_top` 43.27→39.85 (`L2TB_MODE=units` PASS), `g6lc_coherence_hub` 37.72→34.85 (`HUB_BENCH` 14/14 PASS), `g6lc_ai_gemm_fp32_norm` 37.84→29.69 & `_align` 32.39→25.04 (`tb_fp32_miter` 2256/2256 PASS), `g6lc_ai_gemm_seq` 34.80→33.10 (`g6lc_bp_ckpt` 32.30→42.00 trial reverted). See [Wave 11–18 ledger](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/retire8-recheck.md#wave-1118-matched-remeasurement--follow-on-reductions-retire8-wave18).
+- [x] Wave 19–20 matched follow-on reductions (`retire8-wave20`): `alu` 31.35→26.90, `g6lc_iq` 31.67→27.36, `wt_dcache_wbuffer` 31.02→28.40/27.07 `rr`, `csr_regfile` 30.45→30.30 (`fp_live_wr` trial reverted), `g6lc_l2_top` 39.85→38.62, `g6lc_l2_pf` 31.20→30.06, `g6lc_l2_tag` 30.02→29.45, `g6lc_ai_gemm_seq` 33.10→31.75; `elab_three.sh w20-final` 0 errors/0 fatal-class across all 3 profiles. See [Wave 19–20 ledger](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/retire8-recheck.md#wave-1920-matched-follow-on-reductions-retire8-wave20).
+- [ ] Re-run remote pinned scalar/SMT2/MC integration lint and matched OpenSBI+Linux boot witnesses over the Wave 11–20 closure (and FMA stall/flush directed witness); no 8-FO4 closure or physical STA sign-off claimed.
+- [x] Build the [322-task module/caller queue](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/retire8-recheck-tasks.tsv) before edits; record matched local and stitched results, acceptance rules, rejected collector cut and configuration limits in the [recheck](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/retire8-recheck.md).
+- [x] Restore live scoreboard allocation for non-full-OoO callers; exercise double-resident accumulate and separate issue eligibility from L2 fill payload without adding an AXI stage. Scalar, SMT2 and MC current-source remote integration lint all return zero.
+- [ ] Isolate L2 HUM prefetch scenario 62 (no issues after three misses on both baseline and candidate), stalled server-prefetch AR stability, and the L2 policy-install mismatch before claiming full memory-system qualification.
+- [ ] Match actual boot-model, ELF and DTB identities; verify per-hart retirement through branch/flush, PMP/MMU traps, AMO election and Linux. Obtain calibrated per-instance stages or mapped evidence before making a frequency claim.
+
 ### Checked retirement and 8-FO4 continuation (2026-11-29)
 
 - [x] Refresh the structural triage and queue work per module and caller.

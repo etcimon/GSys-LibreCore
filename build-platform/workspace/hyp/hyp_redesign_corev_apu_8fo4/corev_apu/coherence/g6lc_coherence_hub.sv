@@ -399,8 +399,8 @@ assign mem_req_o            = core_req_i[0];
     logic [NC-1:0] ar_hi, ar_lo, ar_hi_oh, ar_lo_oh, ar_pick_oh;
     logic [NC-1:0] ar_shi, ar_slo, ar_shi_oh, ar_slo_oh;
     logic [NC-1:0] aw_win_oh, ar_win_oh;
-    logic          aw_s_hi, aw_s_lo, aw_n_hi, aw_n_lo;
-    logic          ar_s_hi, ar_s_lo, ar_n_hi, ar_n_lo;
+    logic          aw_slo_en, aw_hi_en, aw_lo_en;
+    logic          ar_slo_en, ar_hi_en, ar_lo_en;
     logic [CID_W-1:0] aw_sel_enc, ar_sel_enc, aw_rr_pick, ar_rr_pick;
     assign aw_arb_reqs = (|aw_starved_req) ? aw_starved_req : aw_req;
     assign ar_arb_reqs = (|ar_starved_req) ? ar_starved_req : ar_req;
@@ -439,34 +439,39 @@ assign mem_req_o            = core_req_i[0];
         assign ar_slo_oh[c] = ar_slo[c] & ~(|ar_slo[c-1:0]);
       end
     end
-    assign aw_s_hi = (|aw_shi);
-    assign aw_s_lo = ~aw_s_hi & (|aw_slo);
-    assign aw_n_hi = ~aw_s_hi & ~(|aw_slo) & (|aw_hi);
-    assign aw_n_lo = ~aw_s_hi & ~(|aw_slo) & ~(|aw_hi);
-    assign ar_s_hi = (|ar_shi);
-    assign ar_s_lo = ~ar_s_hi & (|ar_slo);
-    assign ar_n_hi = ~ar_s_hi & ~(|ar_slo) & (|ar_hi);
-    assign ar_n_lo = ~ar_s_hi & ~(|ar_slo) & ~(|ar_hi);
+    // Each local winner already implies its tier is occupied. Precompute
+    // higher-tier inhibit enables outside the per-core gather so each arm is
+    // at most a 2-input AND (no self-presence gate, no 3-input inner AND).
+    assign aw_slo_en = ~(|aw_shi);
+    assign aw_hi_en  = ~(|aw_shi) & ~(|aw_slo);
+    assign aw_lo_en  = ~(|aw_shi) & ~(|aw_slo) & ~(|aw_hi);
+    assign ar_slo_en = ~(|ar_shi);
+    assign ar_hi_en  = ~(|ar_shi) & ~(|ar_slo);
+    assign ar_lo_en  = ~(|ar_shi) & ~(|ar_slo) & ~(|ar_hi);
     for (genvar c = 0; c < NC; c++) begin : gen_pick_flat
-      assign aw_pick_oh[c] = (aw_s_hi & aw_shi_oh[c]) | (aw_s_lo & aw_slo_oh[c]) |
-                             (aw_n_hi & aw_hi_oh[c])  | (aw_n_lo & aw_lo_oh[c]);
-      assign ar_pick_oh[c] = (ar_s_hi & ar_shi_oh[c]) | (ar_s_lo & ar_slo_oh[c]) |
-                             (ar_n_hi & ar_hi_oh[c])  | (ar_n_lo & ar_lo_oh[c]);
+      assign aw_pick_oh[c] = aw_shi_oh[c] | (aw_slo_en & aw_slo_oh[c]) |
+                             (aw_hi_en & aw_hi_oh[c]) | (aw_lo_en & aw_lo_oh[c]);
+      assign ar_pick_oh[c] = ar_shi_oh[c] | (ar_slo_en & ar_slo_oh[c]) |
+                             (ar_hi_en & ar_hi_oh[c]) | (ar_lo_en & ar_lo_oh[c]);
       assign aw_win_oh[c]  = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
                              aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) :
                                                          aw_pick_oh[c];
       assign ar_win_oh[c]  = ar_hold_q ? (ar_hold_owner_q == CID_W'(c)) : ar_pick_oh[c];
     end
-    // A122: encode aw_winner / ar_winner directly from one-hot win_oh
-    // (eliminates the serial ar_sel_enc -> ar_rr_pick -> ar_winner mux chain).
+    // A122/A146: encode aw_winner / ar_winner directly from one-hot win_oh,
+    // plus a low-fanout ar_win_core copy off the wide core_req_i[ar_winner]
+    // dynamic-index load.
+    logic [CID_W-1:0] ar_win_core;
     for (genvar b = 0; b < CID_W; b++) begin : gen_win_enc
-      logic [NC-1:0] aw_wb, ar_wb;
+      logic [NC-1:0] aw_wb, ar_wb, ar_cb;
       for (genvar c = 0; c < NC; c++) begin : gen_wb
         assign aw_wb[c] = ((c >> b) & 1) ? aw_win_oh[c] : 1'b0;
         assign ar_wb[c] = ((c >> b) & 1) ? ar_win_oh[c] : 1'b0;
+        assign ar_cb[c] = ((c >> b) & 1) ? ar_win_oh[c] : 1'b0;
       end
-      assign aw_winner[b] = |aw_wb;
-      assign ar_winner[b] = |ar_wb;
+      assign aw_winner[b]   = |aw_wb;
+      assign ar_winner[b]   = |ar_wb;
+      assign ar_win_core[b] = |ar_cb;
     end
 
     // A122: next RR pointers directly from one-hot win_oh (zero winner+1 mod NC)
@@ -666,14 +671,14 @@ assign mem_req_o            = core_req_i[0];
     logic [OT_MAX-1:0] aw_free_oh_q;
     logic [OT_W-1:0]   ar_free_enc_q, aw_free_enc_q;
     logic              any_free_slot_q, two_free_slots_q;
-    logic              ar_hold_next;
-    logic [OT_W-1:0]   ar_hold_slot_next;
-    assign ar_hold_next      = ar_grant && !mem_resp_i.ar_ready;
-    assign ar_hold_slot_next = (ar_grant && !mem_resp_i.ar_ready && !ar_hold_q)
-                               ? ar_free_slot : ar_hold_slot_q;
+    // A118: ar_free_slot already equals ar_hold_q ? ar_hold_slot_q : ar_free_enc_q
+    // (pure flop), and ar_grant marks ar_free_slot occupied whether accepted
+    // (ar_ot_d[ar_free_slot].valid=1) or stalled (ar_hold_next=1).
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_used_next
+      logic ar_slot_is_s;
+      assign ar_slot_is_s = (ar_free_slot == OT_W'(s));
       assign slot_used_next[s] = ar_ot_d[s].valid | aw_ot_d[s].valid |
-          (ar_hold_next && (ar_hold_slot_next == OT_W'(s)));
+          (ar_grant && ar_slot_is_s);
     end
     assign free_vec_next = ~slot_used_next;
     assign any_free_next = |free_vec_next;
@@ -1016,7 +1021,7 @@ assign mem_req_o            = core_req_i[0];
         ar_ot_cnt_d = ar_ot_cnt_q + 1'b1;
         //pragma translate_on
         ar_ot_d[ar_free_slot].valid   = 1'b1;
-        ar_ot_d[ar_free_slot].core    = ar_winner;
+        ar_ot_d[ar_free_slot].core    = ar_win_core;
         ar_ot_d[ar_free_slot].orig_id = core_req_i[ar_winner].ar.id;
         ar_ot_d[ar_free_slot].line_addr =
             coh_line_tag(core_req_i[ar_winner].ar.addr, LINE_BYTES);

@@ -224,7 +224,6 @@ module tb_g6lc_ai_gemm_backend
       .AXI_USER_WIDTH   ( 1 ),
       .NO_SLV_PORTS     ( 2 )
   ) i_mux (
-      .storamic_ctrl_req_i('0),
       .clk_i  ( clk ),
       .rst_ni ( rst_ni ),
       .test_i ( 1'b0 ),
@@ -917,24 +916,43 @@ module tb_g6lc_ai_gemm_backend
             if (got !== got_chain[row][column]) $fatal(1, "FLAT reuse C fmt=%0d", fmt);
           end
         checks++;
+        // A and B are now both resident. Change only C in memory: a MAC
+        // launched directly from the key check will use the stale tile.
+        if (fmt == 0) begin
+          for (int wi = 0; wi < 4; wi++)
+            wr8(gemm_pc + 64'(wi * 8), {32'd101, 32'd37});
+          cycles = 0; reuse_a_req = 1'b1; reuse_b_req = 1'b1; accumulate = 1'b1;
+          kick_gemm;
+          reuse_a_req = 1'b0; reuse_b_req = 1'b0; accumulate = 1'b0;
+          // Phase 0 also counts C seed loads. Use the A reuse flag and
+          // absence of B load cycles, then check every returned C word.
+          if (err || reuse_a_hit !== 1'b1 || pmu_phase[1] !== 32'd0)
+            $fatal(1, "FLAT accumulate did not exercise dual operand reuse");
+          for (int wi = 0; wi < 4; wi++) begin
+            rd8(gemm_pc + 64'(wi * 8), word);
+            if (word !== {got_chain[wi/2][2*(wi%2)+1] + 32'd101,
+                          got_chain[wi/2][2*(wi%2)] + 32'd37})
+              $fatal(1, "FLAT dual-reuse accumulate word %0d got %h", wi, word);
+            checks++;
+          end
+        end
         reuse_b_inv = 1'b1; reuse_a_inv = 1'b1; tick; reuse_b_inv = 1'b0; reuse_a_inv = 1'b0;
         reuse_epoch = 32'd0;
       end
     end
-    // Negative: n = LimN rows of FP32 at k = 2*MAXDIM overflow the B bank
-    // (pitch 64 words x 64 rows = 4096 > 2048): refused, no memory traffic.
+    // Fill all provisioned B rows at double their FP32 K capacity.
+    // MAX_N and MAX_K can independently exceed the square default.
     begin
-      logic [31:0] r_before;
-      r_before = pmu_r;
-      gemm_m = 1; gemm_n = 32'(GEMM_MAXDIM); gemm_k = k_full; gemm_numfmt = 3'd7;
-      gemm_lda = 16'(k_full); gemm_ldb = 16'(k_full);
+      gemm_m = 1; gemm_n = MAX_N == 0 ? GEMM_MAXDIM : MAX_N;
+      gemm_k = 2 * (MAX_K == 0 ? GEMM_MAXDIM : MAX_K);
+      gemm_numfmt = 3'd7; gemm_lda = 16'(gemm_k); gemm_ldb = 16'(gemm_k);
       cycles = 0;
       // kick_gemm counts err as a test error; this job must be refused, so drive it here.
       pulse_start;
       while (!done && cycles < TO_RSP) tick;
       if (!done) $fatal(1, "FLAT capacity: refusal did not complete");
-      if (!err) $fatal(1, "FLAT capacity: n=%0d k=%0d FP32 must be refused", GEMM_MAXDIM, k_full);
-      if (pmu_r != 0 && pmu_r != r_before) $fatal(1, "FLAT capacity refusal moved read beats");
+      if (!err) $fatal(1, "FLAT capacity: n=%0d k=%0d FP32 must be refused", gemm_n, gemm_k);
+      if (pmu_r != 0 || pmu_w != 0) $fatal(1, "FLAT capacity refusal moved beats");
       checks++;
     end
     gemm_numfmt = 3'd0;
