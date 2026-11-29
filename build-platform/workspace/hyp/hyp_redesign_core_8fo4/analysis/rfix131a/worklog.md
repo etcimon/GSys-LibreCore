@@ -14820,3 +14820,26 @@ EXPERIMENT DESIGN (next build, fault-reducing):
 3. IMPORTANT correctness note: publish must never overwrite a live
    grp_v_q — any overlap relaxation needs pipe backpressure or the second
    slot; simply dropping !(|grp_v_q) from can_go corrupts allocation.
+
+## WHY THE SERIALIZATION EXISTS — SB presentation constraint
+Designing the double-buffer exposed the structural reason: the scoreboard
+presents its head lanes combinationally as dispatch_valid_i and advances
+ONLY on dispatch_ack_o (alloc_fire). A second capture before the first
+group consumes would re-capture THE SAME lanes — duplication. Hence
+!(|grp_v_q) in can_go is not conservative accident but load-bearing.
+CORRECT FIX OPTIONS (in increasing depth):
+A. consume-on-capture: SB presentation advances at ren_capture instead of
+   dispatch_ack; ownership of in-flight captured lanes moves to the
+   dispatch pipe; kill/rollback semantics need rework — deep redesign.
+B. wider amortization: fewer, bigger groups — but group width is the SB
+   presentation width NP=2, so this requires A anyway.
+C. shave segments of the existing period (rename pipe depth,
+   drain-to-capture bubble, publish-to-ack round trip). Cheap, partial,
+   validates the theory by throughput scaling. The drain-to-capture
+   segment looks shavable: grp_done is combinational; can_go could fire
+   same-cycle as the drain (grp_v_q clearing this edge) rather than one
+   cycle later — a registered fall-through. Est. saving 1cy of ~3.7 —
+   throughput 0.54 -> ~0.7 instr/cy if the theory holds.
+EXPERIMENT PLAN: implement C (fall-through capture on drain edge) as the
+single-variable validation probe. If throughput scales as predicted, the
+dispatch theory is confirmed and option A becomes the promotion design.
