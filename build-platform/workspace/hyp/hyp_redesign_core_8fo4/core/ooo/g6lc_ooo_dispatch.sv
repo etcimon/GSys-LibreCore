@@ -350,9 +350,26 @@ module g6lc_ooo_dispatch
   assign lsq_disp_block = (need_ld > ld_free) || (need_st > st_free);
   assign lsq_grp_block  = (grp_need_ld > ld_free) || (grp_need_st > st_free);
 
+`ifdef G6LC_HYP8_GRPSLOW
+  // grpslow negative-control probe: insert one dead cycle after each group
+  // consume before the next capture may fire. If the dispatch group
+  // handshake is the throughput serializer, per-instruction throughput
+  // degrades in proportion to the lengthened period (4cy -> 5cy per group
+  // predicts 0.5 -> 0.4 instr/cy). Pure additive wait state, no existing
+  // logic altered.
+  logic grp_wait_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) grp_wait_q <= 1'b0;
+    else         grp_wait_q <= grp_go && grp_done;
+  end
+`endif
+
   // can_go: registered counts only, plus "no group already in flight".
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
                   !flush_unissued_i && !lsq_disp_block &&
+`ifdef G6LC_HYP8_GRPSLOW
+                  !grp_wait_q &&
+`endif
                   !grp_pend_q && !(|grp_v_q);
   assign rename_stall_o = (|dispatch_valid_i) && !can_go;
   assign freelist_empty_o = ren_stall;
