@@ -716,8 +716,12 @@ module g6lc_ooo_dispatch
         cap_z1_q <= 1'b0;
       end else begin
         if (ren_capture) begin
-          cf_sbe_q[cf_wr_q]   <= dispatch_sbe_i;
-          cf_orig_q[cf_wr_q]  <= dispatch_orig_i;
+          // per-lane writes: pinned Verilator rejects a variable-select
+          // assignment whose target is an unpacked array slice
+          for (int unsigned p = 0; p < NP; p++) begin
+            cf_sbe_q[cf_wr_q][p]  <= dispatch_sbe_i[p];
+            cf_orig_q[cf_wr_q][p] <= dispatch_orig_i[p];
+          end
           cf_valid_q[cf_wr_q] <= dispatch_valid_i;
           cf_wr_q             <= cf_wr_q + CFW'(1);
         end
@@ -742,8 +746,11 @@ module g6lc_ooo_dispatch
     assign alloc_sbe_o[p] = grp_sbe_q[p];
   end
   // Publish-time record source: the frozen capture FIFO entry.
-  assign pub_sbe_src    = cf_sbe_q[cf_pub_q];
-  assign pub_orig_src   = cf_orig_q[cf_pub_q];
+  for (genvar p = 0; p < NP; p++) begin : gen_pubsrc
+    // per-lane selects: whole-slice unpacked reads are rejected likewise
+    assign pub_sbe_src[p]  = cf_sbe_q[cf_pub_q][p];
+    assign pub_orig_src[p] = cf_orig_q[cf_pub_q][p];
+  end
   assign pub_valid_src  = cf_valid_q[cf_pub_q];
   assign pub_bypass_src = cf_bypass_q[cf_pub_q];
 
@@ -841,8 +848,10 @@ module g6lc_ooo_dispatch
         // tail write at publish when the head cannot take the group
         if (pub_tail) begin
           pq_ready_q[cf_pub_q]   <= 1'b1;
-          pq_sbe_q[cf_pub_q]     <= sbe_pub;
-          pq_orig_q[cf_pub_q]    <= pub_orig_src;
+          for (int unsigned p = 0; p < NP; p++) begin
+            pq_sbe_q[cf_pub_q][p]  <= sbe_pub[p];
+            pq_orig_q[cf_pub_q][p] <= pub_orig_src[p];
+          end
           pq_vmask_q[cf_pub_q]   <= grp_v_pre;
           pq_prs1_q[cf_pub_q]    <= prs1;
           pq_prs2_q[cf_pub_q]    <= prs2;
