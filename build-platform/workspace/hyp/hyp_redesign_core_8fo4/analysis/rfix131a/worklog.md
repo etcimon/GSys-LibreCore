@@ -14967,3 +14967,48 @@ The probe does not touch chain-latency-bound code (as predicted —
 depchain iterations exercise far below the dispatch ceiling). Half the
 validation in. Decisive half: mc_aluunroll rate — prediction 0.54 -> ~0.43.
 Extraction: same hart=0 filter on mc_aluunroll.log when it appears.
+
+## DISPPIPE IMPLEMENTATION DESIGN — backpressure and resource accounting
+Established contracts (verified in RTL):
+1. sb_lifecycle: issue_instr_valid_o = decoded_instr_valid_i & issue_open;
+   decoded_instr_ack_o = issue_ack_i & issue_open — decode is combinationally
+   backpressured by dispatch_ack. Firing ack at capture unthrottles the
+   ENTIRE upstream (decode/id-queue/frontend), not just dispatch.
+2. Entry state is safe: trans_id = issue_pointer slot at capture-ack; entries
+   persist to commit regardless of dispatch outcome.
+3. g6lc_rename s2 publishes UNCONDITIONALLY (s2_pub = s2_v_q) — no output
+   hold exists. can_capture already supports pipe-internal headroom.
+DESIGN:
+A. ack move: dispatch_ack_o = ren_capture & grp_v_pre-equivalent prefix mask
+   (the capture lane mask). Consume no longer acks the SB.
+B. publish backpressure in g6lc_rename: new input pub_accept_i; when low,
+   s2 holds (s2_load gated, s2_v_q preserved), and the hold propagates:
+   res_vld does not drain, r1 does not drain, can_capture falls. Kill
+   decode unchanged (lanes die in place regardless of hold).
+   In dispatch: pub_accept = !(|grp_v_q) || (grp_go && grp_done) —
+   publish into empty-or-draining grp_v_q.
+C. resource accounting for capture legality: can_go currently uses exact
+   counts because only one group is in flight. Pipelined: capture admits
+   speculatively — grp_go re-checks everything at consume, so WRONG
+   admission cannot corrupt, only waste pipe slots. The one hard constraint
+   is forward progress: a group in grp_v_q waits for resources that free
+   by retirement, which is independent of dispatch — no deadlock. LSQ/CSR
+   ordering: consume remains in publish order (single grp_v_q slot drains
+   in order — the pipe is in-order) so all ordering contracts hold.
+   => capture-time checks can stay CONSERVATIVE-approximate: keep using the
+   live free counts as today (they err on the side of stalling capture,
+   never over-admitting). No speculative bookkeeping needed for v1.
+D. memdep: query fires at capture (lane-local), verdict must ride the pipe
+   to the group it belongs to — simplest correct v1: keep the memdep query
+   at PUBLISH as today (the registered verdict path is unchanged because
+   publishes remain in order and non-overlapping). Verify: the original
+   comment said the query fired at capture; moving it to publish is a
+   no-op semantically because the predictor is advisory.
+E. residual serialization after the fix: consume round trip still gates
+   grp_v_q drain, but the pipe behind it hides the latency — captures
+   continue while groups drain. Expected ceiling -> width-limited 2/cy.
+IMPLEMENTATION ORDER (each compile-checked):
+ 1. rename: pub_accept_i backpressure plumbing
+ 2. dispatch: ack-at-capture + can_go resimplification + pub_accept drive
+ 3. directed suite on the DISPIPE build: scan/depchain/aluunroll correctness
+    bit-exactness is the regression gate
