@@ -15149,3 +15149,40 @@ backp high => downstream acceptance despite grpslow. Build:
 hyp8-witness-supprobe (target field mislabeled arb1, cosmetically wrong but
 functionally correct — the probe needs no define; grpslow is ifdef-guarded
 and correctly excluded).
+
+## Census cross-comparison — unified cost model (branch exposure + stream rate)
+
+mc_aluflat (202 instr/iter, ipc 0.644) vs mc_aluunroll (34 instr/iter, ipc
+0.538), hart=0 stall-census finals:
+
+| category            | aluflat | aluunroll |
+|---------------------|---------|-----------|
+| empty               | 726     | 505       |
+| notissued br        | 4004    | 20474     |
+| inflight  br        | 3005    | 14539     |
+| notissued alu       | 8604    | 15582     |
+| inflight  alu       | 194947  | 174593    |
+| branches retired    | 1003    | 5003      |
+
+Per-branch head exposure: notissued+inflight per branch ~= (4004+3005)/1003
+= 7.0cy in aluflat and (20474+14539)/5003 = 7.0cy in aluunroll — a FIXED
+~7cy per backward branch, independent of loop body size. Consistency check:
+subtracting 7cy/iter for the branch, the residual stream rate is
+(63.2-7)/36 = 1.56 cy/instr (unroll) and (312-7)/202 = 1.51 cy/instr (flat)
+— CONSISTENT. The machine model is now quantitative:
+  throughput(iter) = N_body / (N_body * 1.5cy + 7cy_branch)
+Small loops are dominated by the 7cy branch exposure; even branch-free
+streams cap at ~0.66 instr/cy.
+
+Branch exposure decomposition: notissued ~4cy = the addi->bnez counter
+dependency wakeup+issue loop (the SAME chain machinery arb1 partially
+repaired — ex2 territory), inflight ~3cy = branch execute+resolve+complete.
+The exposure is visible at the commit head because the window is shallow
+(3-8 entries): too few independent instructions sit behind the branch to
+overlap its resolution. **A deep-enough window would amortize most of the
+7cy** — so the streaming-cap fix is upstream of the branch-cost fix. The
+inflight-alu dominance (62%/55% of all cycles) is the shallow-window
+symptom: every instruction reaches the head before completing because the
+window is barely deeper than the completion latency.
+
+This makes the disp-supply probe verdict decisive for BOTH limiters.
