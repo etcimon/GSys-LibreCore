@@ -15468,3 +15468,21 @@ the only serial constraint. Kill/miss/flush/invalidation semantics are
 the careful part. Implement behind a mutation define, witness nopstream4.
 Complementary cheap lever: enlarge LoopBufEntries if mc_nopshort shows
 the loop buffer supplying full speed (measurement in flight).
+
+## Alternative hypothesis registered — nopshort discriminates
+
+The byte-proportional scaling admits TWO mechanisms (both predict scaling
+with instructions-per-window):
+  A. fetch-loop latency serialization: window cadence fixed by the
+     request/response/demand loop (~3.1cy), throughput = instrs-per-window /
+     cadence. Fix: overlap windows (want vectorization + icache pipeline).
+  B. window-granular downstream acceptance: the realign/instr_queue accepts
+     one window per ~3.1cy regardless of content. Fix: downstream windowing.
+mc_nopshort (12-instr loop fitting the 8-entry loop buffer) discriminates:
+the loop buffer bypasses the icache loop entirely (demand_req is masked by
+lbuf_active) but still feeds the queue downstream. If nopshort streams
+FAST (>1.2): the cap is upstream of the queue — mechanism A — and the loop
+buffer is a proven fast path (LoopBufEntries enlargement becomes a cheap
+partial fix). If nopshort is ALSO slow (~0.6): the cap is downstream of the
+loop buffer too — mechanism B or deeper — redirect investigation to the
+realign/queue/decode window acceptance.
