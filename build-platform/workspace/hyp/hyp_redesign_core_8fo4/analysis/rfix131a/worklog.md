@@ -16387,3 +16387,21 @@ Priority investigation for the next session:
    is implicated; if it persists, look at the wave changes
 Note: the wave-21/22 work (fpnew_fma 13.50, dispatch 28.60 <30 FO4) postdates this
 closure; the ROB fault analysis applies to the promoted-dispatch baseline either way.
+
+### ROB abort evidence — flush/head-reanchor interaction, early-boot reproduction
+
+Witness log facts (hyp8-bootwitness-w20c/output/run-hyp8.log:168):
+- abort at sim cycle **26778** — very early boot, cheap to reproduce in focused sim
+- rob telemetry immediately before: `t=1559/1560 h=26 tl=29 n=3 nv=6
+  vt={17:63,20:63,23:63,26:18,46:38,48:8,} vm=8000004000040100 ev=8100004001040110 fh`
+- the **`fh` flush marker is active** in the cycles around the failure; head then
+  lands on 10 (neither valid nor tail 29) — the invariant `chk_stop[head_q] ||
+  chk_stop_q[head_q] || count_q=='0` fails: flush-driven head re-anchoring leaves
+  head_q pointing at a dead slot beyond the one-cycle tolerance window.
+- strongest hypothesis: flush/restart interaction with pipelined allocation —
+  under overlap the head-advance/re-anchor ordering assumed entries are valid
+  the cycle after a stop is freed, but pipelined capture changes when entries
+  become valid, stretching the dead-head window past one cycle.
+Reproduction path: any boot-payload sim reaches it in <30k cycles — minutes, not
+hours. A fast focused repro (single-core boot payload or even the mc boot smoke)
+suffices; no full OpenWrt image needed for the bisect/fix loop.
