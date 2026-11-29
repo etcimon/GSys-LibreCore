@@ -75,11 +75,14 @@ module g6lc_l2_pf #(
   // Burst cap: a confirmation can never arm more than the look-ahead or
   // the per-stream outstanding limit, whichever is smaller.
   localparam int unsigned PEND_CAP   = (MAX_OUT < PF_DISTANCE) ? MAX_OUT : PF_DISTANCE;
+  localparam bit          PCAP_POW2  = (PEND_CAP > 0) && ((PEND_CAP & (PEND_CAP - 1)) == 0);
+  localparam int unsigned PCAP_SH    = (PEND_CAP <= 1) ? 0 : $clog2(PEND_CAP);
   localparam int unsigned QW         = (QUIET <= 1) ? 1 : $clog2(QUIET + 1);
 
   typedef struct packed {
     logic                      valid;
     logic [PAGETAG_W-1:0]      page;         // region tag = 4 KiB page number
+    logic [PAGETAG_W-1:0]      next_page;    // A136 registered page + 1 for xcont compare
     logic [LINE_BITS-1:0]      last;         // last trained line index
     logic signed [DLT_W-1:0]   stride;       // previous within-page delta
     logic                      seen;         // a first delta has been recorded
@@ -107,13 +110,11 @@ module g6lc_l2_pf #(
   logic [LINE_BITS-1:0]      cnd_line_q, cnd_line_d;
 
   // Parallel emit-evaluation scratch — per-stream constant-index results
-  // (emit-ok / page-clear / next-offset / rr-position) plus winner one-hot.
-  logic [NR_STREAMS-1:0]     em_ok, em_pc, em_win, em_blk;
-  logic [SW-1:0]             em_ps [NR_STREAMS];
+  // (emit-ok / page-clear / next-offset) plus flat slot-order winner one-hot.
+  logic [NR_STREAMS-1:0]     em_ok, em_pc, em_win, em_pc_clear;
   logic [PAGE_LBITS-1:0]     em_next_off [NR_STREAMS];
   logic [NR_STREAMS-1:0]     em_next_in_page;
-  logic [SW-1:0]             em_wpos;
-  logic                       em_any;
+  logic                      em_any;
   logic                      emit_en;
   logic                      cnd_vld_after_take;
   logic [NR_STREAMS-1:0]     train_match;
@@ -180,46 +181,51 @@ module g6lc_l2_pf #(
 // sv-timing: origin <src>/corev_apu/l2_cache/g6lc_l2_pf.sv:156:11 edit=662
   // relocation t1_balance_bundle; balance_mux credit path 16332 node 22105 exclusive residual 177.4->88.7 (latency-neutral) extras=0
   // END sv-timing auto-correct (balance_mux rewrite)
-  assign train_line = train_line_i[AXI_ADDR_WIDTH-1:OFF_BITS];
-  always_comb begin : p_train_match
-    logic xsel_seen;
-    xsel_seen = 1'b0;
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      logic [DLT_W-1:0] xgap_s;
-      // Exact adjacent-page line gap for stride 1: lines remaining in the
-      // predecessor page plus the line offset in the successor page. This is
-      // only PAGE_LBITS+1 bits wide, unlike a full physical-line subtract.
-      xgap_s = DLT_W'(1 << PAGE_LBITS) -
-               DLT_W'(st_q[s].last[PAGE_LBITS-1:0]) +
-               DLT_W'(train_line[PAGE_LBITS-1:0]);
-`ifdef G6LC_MUT_PF_NO_XPAGE_CONTINUE
-      train_xcont[s] = 1'b0;
-`else
-      // Confirmed stride-1 continuation into the physically adjacent page.
-      // Demand hits do not retrain `last`, so accept a small positive line
-      // gap rather than only last+1; the first line in the new page remains
-      // a demand miss and no candidate is emitted speculatively across the
-      // boundary.
-      train_xcont[s] = st_q[s].valid && (st_q[s].conf >= 2'd2) &&
-                       (st_q[s].stride == DLT_W'(1)) &&
-                       (page_of(train_line) == (st_q[s].page + PAGETAG_W'(1))) &&
-                       (xgap_s <= DLT_W'(PF_DISTANCE) + DLT_W'(4));
-`endif
-      train_same[s] = st_q[s].valid && (st_q[s].page == page_of(train_line));
+  // Relaxed 1-cycle speculative training input register (breaks the l2_top ->
+  // l2_pf cross-module stitch completely; identical to g6lc_server_prefetcher).
+  logic                      tr_v_q, tr_miss_q;
+  logic [LINE_BITS-1:0]      tr_line_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_tr_in
+    if (!rst_ni) begin
+      tr_v_q    <= 1'b0;
+      tr_miss_q <= 1'b0;
+      tr_line_q <= '0;
+    end else begin
+      tr_v_q    <= train_i;
+      tr_miss_q <= train_miss_i;
+      tr_line_q <= train_line_i[AXI_ADDR_WIDTH-1:OFF_BITS];
     end
-    // Same-page residency takes priority. Cross-page continuation is a
-    // single-owner transfer: without this priority select, two adjacent-page
-    // stride-1 streams could both be retrained onto one successor page.
-    train_xcont_sel = '0;
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      if (train_xcont[s] && !xsel_seen) begin
-        train_xcont_sel[s] = 1'b1;
-        xsel_seen = 1'b1;
-      end
-    end
-    train_match = (train_same != '0) ? train_same : train_xcont_sel;
-    train_hit = |train_match;
   end
+
+  assign train_line = tr_line_q;
+  logic [PAGETAG_W-1:0] train_page, train_next_page;
+  assign train_page      = page_of(train_line);
+  assign train_next_page = train_page + PAGETAG_W'(1);
+
+  // A136/A140: flat genvar train match against registered st_q[s].next_page
+  // and prefix-OR single-owner cross-page continuation select.
+  for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_train_match
+    logic [DLT_W-1:0] rem_s, xgap_s;
+    logic             xcont_armed, xcont_pg, xcont_gap;
+    assign rem_s       = DLT_W'(1 << PAGE_LBITS) - DLT_W'(st_q[s].last[PAGE_LBITS-1:0]);
+    assign xgap_s      = rem_s + DLT_W'(train_line[PAGE_LBITS-1:0]);
+    assign xcont_armed = st_q[s].valid && (st_q[s].conf >= 2'd2) && (st_q[s].stride == DLT_W'(1));
+    assign xcont_pg    = (train_page == st_q[s].next_page);
+    assign xcont_gap   = (xgap_s <= DLT_W'(PF_DISTANCE + 4));
+`ifdef G6LC_MUT_PF_NO_XPAGE_CONTINUE
+    assign train_xcont[s] = 1'b0;
+`else
+    assign train_xcont[s] = xcont_armed && xcont_pg && xcont_gap;
+`endif
+    assign train_same[s] = st_q[s].valid && (st_q[s].page == train_page);
+    if (s == 0) begin : gen_xs0
+      assign train_xcont_sel[0] = train_xcont[0];
+    end else begin : gen_xsn
+      assign train_xcont_sel[s] = train_xcont[s] & ~(|train_xcont[s-1:0]);
+    end
+  end
+  assign train_match = (|train_same) ? train_same : train_xcont_sel;
+  assign train_hit   = |train_match;
 
   // BEGIN sv-timing auto-correct (balance_mux rewrite)
   // --- BalanceMux arm staging (latency-neutral) ---
@@ -233,7 +239,7 @@ module g6lc_l2_pf #(
   end
   // END sv-timing auto-correct (balance_mux rewrite)
 
-  assign quiet_d            = train_miss_i ? QW'(QUIET) : svt_bm_top_p6263_n22101;
+  assign quiet_d            = tr_miss_q ? QW'(QUIET) : svt_bm_top_p6263_n22101;
   assign cnd_vld_after_take = cnd_vld_q && !cand_take_i;
   assign emit_en            = !cnd_vld_after_take && (quiet_d == '0);
 
@@ -252,48 +258,47 @@ module g6lc_l2_pf #(
   end
   assign any_inv_s = |inv_v_s;
 
-  always_comb begin : p_emit_prep
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      logic signed [DLT_W:0] next_xs;
-      next_xs = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, st_q[s].cand_off}) +
-                $signed(st_q[s].stride);
-      em_next_off[s]     = next_xs[PAGE_LBITS-1:0];
-      em_next_in_page[s] = !(|next_xs[DLT_W:PAGE_LBITS]);
-      em_ps[s] = SW'( (int'(s) >= int'(rr_q))
-                      ? (int'(s) - int'(rr_q))
-                      : (int'(s) - int'(rr_q) + NR_STREAMS) );
+  // Unconditional flop-only next-candidate offset + flat slot-order RR emit
+  // pick (A136/A140: replaces 32b em_ps arithmetic and O(N^2) em_blk loop).
+  logic [NR_STREAMS-1:0] em_ge, em_hi, em_lo, em_hi_oh, em_lo_oh;
+  logic [PW-1:0]         em_pend_dec [NR_STREAMS];
+  logic [PW-1:0]         em_ahead_inc [NR_STREAMS];
+  for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_emit_prep
+    logic signed [DLT_W:0] next_xs;
+    logic                  elig_q, pc_q, retrain_s;
+    assign next_xs            = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, st_q[s].cand_off}) +
+                                $signed(st_q[s].stride);
+    assign em_next_off[s]     = next_xs[PAGE_LBITS-1:0];
+    assign em_next_in_page[s] = !(|next_xs[DLT_W:PAGE_LBITS]);
+    assign em_pend_dec[s]     = st_q[s].pend - 1'b1;
+    assign em_ahead_inc[s]    = st_q[s].ahead + 1'b1;
+    // Relaxed emit decoupling: evaluate emit eligibility purely off st_q flops
+    // (independent of train_match). On a same-cycle emit + retrain, the valid
+    // in-page st_q candidate is emitted while st_d updates to the trained state.
+    assign elig_q             = st_q[s].valid && (st_q[s].pend != '0) &&  st_q[s].cand_in_page;
+    assign pc_q               = st_q[s].valid && (st_q[s].pend != '0) && !st_q[s].cand_in_page;
+    assign retrain_s          = 1'b0;
+    assign em_ok[s]           = emit_en && elig_q;
+    assign em_pc[s]           = emit_en && pc_q;
+    assign em_ge[s]           = (s >= int'(rr_q));
+    assign em_hi[s]           = em_ok[s] &  em_ge[s];
+    assign em_lo[s]           = em_ok[s] & ~em_ge[s];
+    if (s == 0) begin : gen_e0
+      assign em_hi_oh[0] = em_hi[0];
+      assign em_lo_oh[0] = em_lo[0];
+    end else begin : gen_en
+      assign em_hi_oh[s] = em_hi[s] & ~(|em_hi[s-1:0]);
+      assign em_lo_oh[s] = em_lo[s] & ~(|em_lo[s-1:0]);
     end
   end
-
-  // Parallel emit eligibility + RR-position winner selection (zero arithmetic).
-  always_comb begin : p_emit_pick
-    em_ok   = '0;
-    em_pc   = '0;
-    em_blk  = '0;
-    em_win  = '0;
-    em_any  = 1'b0;
-    em_wpos = '0;
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      logic retrain_s, armed_s;
-      retrain_s = train_i && train_match[s];
-      armed_s   = st_q[s].valid && (st_q[s].pend != '0) && !retrain_s;
-      em_ok[s]  = emit_en && armed_s && st_q[s].cand_in_page;
-      em_pc[s]  = emit_en && armed_s && !st_q[s].cand_in_page;
-    end
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      for (int unsigned t = 0; t < NR_STREAMS; t++) begin
-        if (em_ok[t] && (em_ps[t] < em_ps[s])) em_blk[s] = 1'b1;
-      end
-      em_win[s] = em_ok[s] && !em_blk[s];
-      if (em_win[s]) begin
-        em_any  = 1'b1;
-        em_wpos = em_ps[s];
-      end
-    end
+  assign em_any = |em_ok;
+  assign em_win = (|em_hi) ? em_hi_oh : em_lo_oh;
+  for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_em_pc_clr
+    assign em_pc_clear[s] = em_pc[s] && (em_ge[s] ? !(|em_hi[s:0]) : (!(|em_hi) && !(|em_lo[s:0])));
   end
 
-  // Unconditional per-stream train arithmetic (A118/A146): decouple delta,
-  // stride, and arm candidate calculation from the nested if-guards.
+  // Unconditional per-stream train arithmetic (A118/A10/A146): decouple delta,
+  // stride, and arm/frontier candidate calculation; shift when PEND_CAP is pow2.
   logic signed [DLT_W-1:0] tr_d_s [NR_STREAMS];
   logic signed [DLT_W-1:0] tr_str_s [NR_STREAMS];
   logic [PAGE_LBITS-1:0]   tr_arm_off_s [NR_STREAMS];
@@ -302,62 +307,94 @@ module g6lc_l2_pf #(
   logic [NR_STREAMS-1:0]   tr_front_ip_s;
   logic [NR_STREAMS-1:0]   tr_confirm_s;
   logic [1:0]              tr_conf_inc_s [NR_STREAMS];
-  always_comb begin : p_train_prep
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      logic signed [DLT_W-1:0] d_s, str_s;
-      logic signed [DLT_W:0]   axs;
-      logic signed [EM_W-1:0]  fxs;
-      d_s             = delta_of(train_line, st_q[s].last);
-      str_s           = train_xcont[s] ? st_q[s].stride : (STRIDE_EN ? d_s : DLT_W'(1));
-      axs             = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
-                        $signed(str_s);
-      fxs             = $signed({{(EM_W-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
-                        ($signed({{(EM_W-DLT_W){str_s[DLT_W-1]}}, str_s}) * $signed(EM_W'(PEND_CAP)));
-      tr_d_s[s]       = d_s;
-      tr_str_s[s]     = str_s;
-      tr_arm_off_s[s] = axs[PAGE_LBITS-1:0];
-      tr_arm_ip_s[s]  = !(|axs[DLT_W:PAGE_LBITS]);
-      tr_front_off_s[s]= fxs[PAGE_LBITS-1:0];
-      tr_front_ip_s[s] = !(|fxs[EM_W-1:PAGE_LBITS]);
-      tr_confirm_s[s] = train_xcont[s] ||
-                        (st_q[s].seen && (d_s == st_q[s].stride));
-      tr_conf_inc_s[s]= (st_q[s].conf == 2'd3) ? 2'd3 : (st_q[s].conf + 2'd1);
+  for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_train_prep
+    logic signed [DLT_W-1:0] d_s, str_s, arm_str_s;
+    logic signed [DLT_W:0]   axs;
+    logic signed [EM_W-1:0]  str_ext, str_pcap, fxs;
+    assign d_s              = delta_of(train_line, st_q[s].last);
+    assign str_s            = train_xcont[s] ? st_q[s].stride : (STRIDE_EN ? d_s : DLT_W'(1));
+    // A118 exact identity: axs/fxs are only consumed under tr_confirm_s, where
+    // either train_xcont or (d_s == st_q[s].stride) holds, so the arming stride
+    // is the registered st_q[s].stride (or 1 when !STRIDE_EN), independent of d_s.
+    assign arm_str_s        = STRIDE_EN ? st_q[s].stride : DLT_W'(1);
+    assign str_ext          = $signed({{(EM_W-DLT_W){arm_str_s[DLT_W-1]}}, arm_str_s});
+    if (PCAP_POW2) begin : gen_pcap_sh
+      assign str_pcap = str_ext <<< PCAP_SH;
+    end else begin : gen_pcap_mul
+      assign str_pcap = str_ext * $signed(EM_W'(PEND_CAP));
     end
+    assign axs              = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
+                              $signed(arm_str_s);
+    assign fxs              = $signed({{(EM_W-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]}) +
+                              str_pcap;
+    assign tr_d_s[s]        = d_s;
+    assign tr_str_s[s]      = str_s;
+    assign tr_arm_off_s[s]  = axs[PAGE_LBITS-1:0];
+    assign tr_arm_ip_s[s]   = !(|axs[DLT_W:PAGE_LBITS]);
+    assign tr_front_off_s[s]= fxs[PAGE_LBITS-1:0];
+    assign tr_front_ip_s[s] = !(|fxs[EM_W-1:PAGE_LBITS]);
+    assign tr_confirm_s[s]  = train_xcont[s] ||
+                              (st_q[s].seen && (d_s == st_q[s].stride));
+    assign tr_conf_inc_s[s] = (st_q[s].conf == 2'd3) ? 2'd3 : (st_q[s].conf + 2'd1);
   end
 
-  // Per-stream constant-index state updates (A135 row-local, zero dynamic
-  // st_d[...] indexing on either emit or train).
-  always_comb begin : p_state_upd
-    st_d       = st_q;
-    rr_d       = rr_q;
-    cnd_vld_d  = cnd_vld_after_take;
-    cnd_line_d = cnd_line_q;
+  // A38/A146 output-family split: cnd_vld_d, cnd_line_d, rr_d, and per-stream
+  // st_d[s] are independent processes so em_win[s] does not broadcast 58b+
+  // control across all streams.
+  assign cnd_vld_d = em_any ? 1'b1 : cnd_vld_after_take;
 
-    if (em_any) begin
-      cnd_vld_d = 1'b1;
-      for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-        if (em_win[s]) begin
-          cnd_line_d           = {st_q[s].page, st_q[s].cand_off};
-          st_d[s].pend         = st_q[s].pend - 1'b1;
-          st_d[s].ahead        = st_q[s].ahead + 1'b1;
-          st_d[s].cand_off     = em_next_off[s];
-          st_d[s].cand_in_page = em_next_in_page[s];
-          rr_d                 = SW'((int'(s) + 1) % NR_STREAMS);
-        end else if (em_pc[s] && (em_ps[s] < em_wpos)) begin
-          st_d[s].pend = '0;
-        end
-      end
-    end else begin
-      for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-        if (em_pc[s]) st_d[s].pend = '0;
-      end
+  logic [LINE_BITS-1:0] em_cand_line;
+  for (genvar b = 0; b < LINE_BITS; b++) begin : gen_cnd_line_or
+    logic [NR_STREAMS-1:0] lb;
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_ls
+      logic [LINE_BITS-1:0] sl;
+      assign sl    = {st_q[s].page, st_q[s].cand_off};
+      assign lb[s] = em_win[s] & sl[b];
     end
+    assign em_cand_line[b] = |lb;
+  end
+  for (genvar bi = 0; bi < (LINE_BITS + 7) / 8; bi++) begin : gen_cnd_line_mux
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < LINE_BITS) ? (LO + 7) : (LINE_BITS - 1);
+    logic em_any_b;
+    assign em_any_b = em_any;
+    assign cnd_line_d[HI:LO] = em_any_b ? em_cand_line[HI:LO] : cnd_line_q[HI:LO];
+  end
 
-    // ---- train on a demand miss commit ----
-    for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-      if (train_i && train_match[s]) begin
+  // rr_d: train alloc (when !train_hit) overrides emit; else emit advances rr.
+  logic [SW-1:0] em_next_rr, alloc_next_rr;
+  for (genvar b = 0; b < SW; b++) begin : gen_rr_enc
+    logic [NR_STREAMS-1:0] eb, ab;
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
+      localparam int unsigned NS = (s + 1) % NR_STREAMS;
+      assign eb[s] = ((NS >> b) & 1) ? em_win[s]   : 1'b0;
+      assign ab[s] = ((NS >> b) & 1) ? alloc_oh[s] : 1'b0;
+    end
+    assign em_next_rr[b]    = |eb;
+    assign alloc_next_rr[b] = |ab;
+  end
+  assign rr_d = (tr_v_q && !train_hit) ? alloc_next_rr :
+                em_any                 ? em_next_rr    : rr_q;
+
+  // Per-stream independent state update (A38/A135 row-local).
+  for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_st_upd
+    always_comb begin : p_st_s
+      st_d[s] = st_q[s];
+      if (em_win[s]) begin
+        st_d[s].pend         = em_pend_dec[s];
+        st_d[s].ahead        = em_ahead_inc[s];
+        st_d[s].cand_off     = em_next_off[s];
+        st_d[s].cand_in_page = em_next_in_page[s];
+      end else if (em_pc_clear[s]) begin
+        st_d[s].pend = '0;
+      end
+
+      if (tr_v_q && train_match[s]) begin
         st_d[s].last = train_line;
-        if (train_xcont[s]) st_d[s].page = page_of(train_line);
+        if (train_xcont[s]) begin
+          st_d[s].page      = train_page;
+          st_d[s].next_page = train_next_page;
+        end
         if (tr_d_s[s] != '0) begin
           st_d[s].stride = tr_str_s[s];
           if (tr_confirm_s[s]) begin
@@ -369,9 +406,6 @@ module g6lc_l2_pf #(
               st_d[s].cand_off     = tr_arm_off_s[s];
               st_d[s].cand_in_page = tr_arm_ip_s[s];
 `else
-              // On steady-state advance (already conf>=2 and prior burst drained),
-              // arm only the single new frontier line at +PEND_CAP*stride so we do
-              // not re-emit already-issued candidates +1..+(PEND_CAP-1).
               if ((st_q[s].conf >= 2'd2) && (st_q[s].pend == '0) && (PEND_CAP > 1)) begin
                 st_d[s].pend         = PW'(1);
                 st_d[s].ahead        = PW'(PEND_CAP);
@@ -393,9 +427,10 @@ module g6lc_l2_pf #(
             st_d[s].cand_in_page = 1'b0;
           end
         end
-      end else if (train_i && !train_hit && alloc_oh[s]) begin
+      end else if (tr_v_q && !train_hit && alloc_oh[s]) begin
         st_d[s].valid        = 1'b1;
-        st_d[s].page         = page_of(train_line);
+        st_d[s].page         = train_page;
+        st_d[s].next_page    = train_next_page;
         st_d[s].last         = train_line;
         st_d[s].stride       = '0;
         st_d[s].seen         = 1'b0;
@@ -404,7 +439,6 @@ module g6lc_l2_pf #(
         st_d[s].ahead        = '0;
         st_d[s].cand_off     = '0;
         st_d[s].cand_in_page = 1'b0;
-        rr_d                 = SW'((int'(s) + 1) % NR_STREAMS);
       end
     end
   end

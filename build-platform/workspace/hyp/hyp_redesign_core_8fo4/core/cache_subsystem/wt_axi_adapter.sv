@@ -771,15 +771,20 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
   // grants ahead of it. Same five values (a grant ahead is its request
   // minus the requests ahead of that one), without the serial chain.
   logic rq_self, rq_ext, rq_inv, rq_rd;
+  // A118 exact boolean simplification: under !rq_self && !rq_ext && !rq_inv,
+  // axi_rd_rdy is identically 1, so !rq_rd simplifies to !(axi_rd_valid &&
+  // axi_rd_id_out[0]) without waiting on invalidate -> axi_rd_rdy -> rq_rd.
+  logic rq_rd_raw;
+  assign rq_rd_raw = axi_rd_valid && axi_rd_id_out[0];
   assign rq_self   = G6LCCfg.RVA && self_inval_pend_q;
   assign rq_ext    = inval_valid_i;
   assign rq_inv    = G6LCCfg.RVA && invalidate;
-  assign rq_rd     = axi_rd_valid && axi_rd_id_out[0] && axi_rd_rdy;
+  assign rq_rd     = rq_rd_raw && axi_rd_rdy;
   assign rtrn_self = rq_self;
   assign rtrn_ext  = rq_ext && !rq_self;
   assign rtrn_inv  = rq_inv && !rq_self && !rq_ext;
-  assign rtrn_rd   = rq_rd && !rq_self && !rq_ext && !rq_inv;
-  assign rtrn_b    = !b_empty && !rq_rd && !rq_inv && !rq_ext && !rq_self;
+  assign rtrn_rd   = rq_rd_raw && !rq_self && !rq_ext && !rq_inv;
+  assign rtrn_b    = !b_empty && !rq_rd_raw && !rq_inv && !rq_ext && !rq_self;
   //pragma translate_off
   // r127 equivalence: the pre-r127 chained form, every cycle.
   logic rf_self, rf_ext, rf_inv, rf_rd, rf_b;

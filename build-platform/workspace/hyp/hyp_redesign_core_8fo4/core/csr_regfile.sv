@@ -3395,9 +3395,14 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   logic [G6LCCfg.XLEN-1:0] vscause_vs_w;
   assign cause_msb_w = ex_i.cause[G6LCCfg.XLEN-1];
   assign cause_lo_w  = ex_i.cause[$clog2(G6LCCfg.XLEN)-1:0];
-  assign take_ex_w   = (G6LCCfg.DebugEn && !debug_mode_q && ex_i.cause != riscv::DEBUG_REQUEST && ex_i.valid)
-                    || (!G6LCCfg.DebugEn && ex_i.valid)
-                    || (!G6LCCfg.DebugEn && G6LCCfg.SDTRIG && break_from_trigger);
+  // A119/A38: specialize take_ex_w on DebugEn and compute mepc_trap_s /
+  // sepc_trap_s per byte lane directly outside csr_update (removes 9.5-FO4
+  // giant-always_comb broadcast off mepc_d/sepc_d).
+  if (G6LCCfg.DebugEn) begin : gen_take_ex_dbg
+    assign take_ex_w = !debug_mode_q && (ex_i.cause != riscv::DEBUG_REQUEST) && ex_i.valid;
+  end else begin : gen_take_ex_nodbg
+    assign take_ex_w = ex_i.valid || (G6LCCfg.SDTRIG && break_from_trigger);
+  end
   assign deleg_s_w   = G6LCCfg.RVS && ((cause_msb_w && mideleg_q[cause_lo_w]) || (!cause_msb_w && medeleg_q[cause_lo_w]));
   assign deleg_vs_w  = G6LCCfg.RVH && ((cause_msb_w && hideleg_q[cause_lo_w]) || (!cause_msb_w && hedeleg_q[cause_lo_w]));
   assign vscause_vs_w = cause_msb_w ? {ex_i.cause[G6LCCfg.XLEN-1:2], 2'b01} : ex_i.cause;
@@ -3427,6 +3432,16 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   assign cz_ecall   = cz_eu | cz_es | cz_em;
   assign cz_fetch   = cz_iaf | cz_ipf | cz_igpf;
   assign cz_fetch_h = cz_fetch | cz_vi | cz_iam;
+  // A146: per-byte replicated zero-tval select on 64-bit mtval_val_w/stval_val_w
+  // (eliminates 24.0-FO4 64-load broadcast on tval_zero_m and tval_zero_s).
+  logic [G6LCCfg.XLEN-1:0] mtval_val_w, stval_val_w;
+  for (genvar gb = 0; gb < (G6LCCfg.XLEN / 8); gb++) begin : gen_tval_lanes
+    logic tzm_b, tzs_b;
+    assign tzm_b = g6lc_core_pkg::ZERO_TVAL && (cz_ebase | cz_ecall | cz_gmsb);
+    assign tzs_b = g6lc_core_pkg::ZERO_TVAL && (cz_ebase | cz_ecall | cz_xmsb);
+    assign mtval_val_w[8*gb +: 8] = tzm_b ? 8'd0 : ex_i.tval[8*gb +: 8];
+    assign stval_val_w[8*gb +: 8] = tzs_b ? 8'd0 : ex_i.tval[8*gb +: 8];
+  end
   assign tval_zero_vs = g6lc_core_pkg::ZERO_TVAL && (cz_ebase | cz_eu | cz_xmsb);
   assign tval_zero_s  = g6lc_core_pkg::ZERO_TVAL && (cz_ebase | cz_ecall | cz_xmsb);
   assign tval_zero_m  = g6lc_core_pkg::ZERO_TVAL && (cz_ebase | cz_ecall | cz_gmsb);
@@ -3456,7 +3471,11 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     {G6LCCfg.XLEN - G6LCCfg.VLEN{commit_instr_i.pc[G6LCCfg.VLEN-1]}},
     commit_instr_i.pc + (commit_instr_i.is_compressed ? 'h2 : 'h4)
   };
+  logic trap_to_s_w;
+  assign trap_to_s_w = G6LCCfg.RVS && deleg_s_w && (2'(priv_lvl_o) != 2'b11);
   for (genvar gb = 0; gb < EPC_NB; gb++) begin : gen_epc_lane
+    assign mepc_trap_s[gb] = take_ex_w && !trap_to_s_w;
+    assign sepc_trap_s[gb] = take_ex_w &&  trap_to_s_w;
     assign mepc_d[8*gb +: 8] = mepc_trap_s[gb] ? epc_pc_w[8*gb +: 8]
                              : (csr_apply ? mepc_w[8*gb +: 8] : mepc_q[8*gb +: 8]);
     assign sepc_d[8*gb +: 8] = sepc_trap_s[gb] ? epc_pc_w[8*gb +: 8]
@@ -3518,7 +3537,7 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     mcounteren_d = csr_apply ? mcounteren_w : mcounteren_q;
     mcountinhibit_d = csr_apply ? mcountinhibit_w : mcountinhibit_q;
     medeleg_d = csr_apply ? medeleg_w : medeleg_q;
-    mepc_trap_s = '0;
+    // mepc_trap_s / sepc_trap_s are driven per-byte outside csr_update above.
     mideleg_d = csr_apply ? mideleg_w : mideleg_q;
     mie_d = csr_apply ? mie_w : mie_q;
     mip_d = csr_apply ? mip_w : mip_q;
@@ -3541,7 +3560,7 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     scbze_d = csr_apply ? scbze_w : scbze_q;
     scontext_d = csr_apply ? scontext_w : scontext_q;
     scounteren_d = csr_apply ? scounteren_w : scounteren_q;
-    sepc_trap_s = '0;
+    // sepc_trap_s driven outside csr_update above.
     sscratch_d = csr_apply ? sscratch_w : sscratch_q;
     stimecmp_d = csr_apply ? stimecmp_w : stimecmp_q;
     stval_d = csr_apply ? stval_w : stval_q;
@@ -3712,10 +3731,9 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
           mstatus_d.spp = priv_lvl_q[0];
           // set cause
           scause_d = ex_i.cause;
-          // set epc
-          sepc_trap_s = '1;
+          // sepc_trap_s driven outside csr_update above.
           // set mtval or stval
-          stval_d        = tval_zero_s ? '0 : ex_i.tval;
+          stval_d        = stval_val_w;
           if (G6LCCfg.RVH) begin
             htinst_d       = tval_zero_ht ? '0 : {{G6LCCfg.XLEN - 32 {1'b0}}, ex_i.tinst};
             hstatus_d.spvp = v_q ? priv_lvl_q[0] : hstatus_d.spvp;
@@ -3731,11 +3749,10 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
         // save the previous privilege mode
         mstatus_d.mpp = priv_lvl_q;
         mcause_d = (break_from_trigger) ? G6LCCfg.XLEN'(32'h00000003) : ex_i.cause;
-        // set epc
-        mepc_trap_s = '1;
+        // mepc_trap_s driven outside csr_update above.
         // set mtval or stval
         if (G6LCCfg.TvalEn) begin
-          mtval_d        = tval_zero_m ? '0 : ex_i.tval;
+          mtval_d        = mtval_val_w;
         end else begin
           mtval_d = '0;
         end

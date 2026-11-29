@@ -104,12 +104,14 @@ assign dn_req_o  = up_req_i;
 
     typedef struct packed {
       logic                      valid;
-      logic [AXI_ADDR_WIDTH-1:0] addr;     // last demand line
-      // A136 registered expected next address (addr + stride) so match is a
-      // pure equality compare with no 64-bit add ahead of it.
+      logic [AXI_ADDR_WIDTH-1:0] addr;      // last demand line
+      // A136 registered expected next address (addr + stride) and pre-scaled
+      // prefetch stride (stride * PF_DISTANCE) so match->issue->pf_addr has
+      // zero multiply on the critical path.
       logic [AXI_ADDR_WIDTH-1:0] exp_addr;
-      logic signed [31:0]        stride;   // bytes
-      logic [2:0]                conf;     // train confidence
+      logic signed [31:0]        stride;    // bytes
+      logic signed [AXI_ADDR_WIDTH-1:0] pf_stride; // stride * PF_DISTANCE
+      logic [2:0]                conf;      // train confidence
     } stream_t;
 
     stream_t [NR_STREAMS-1:0] st_q, st_d;
@@ -159,64 +161,129 @@ assign dn_req_o  = up_req_i;
 
     logic [AXI_ADDR_WIDTH-1:0] match_exp_s [NR_STREAMS];
     logic [AXI_ADDR_WIDTH-1:0] retrain_exp_s [NR_STREAMS];
+    logic signed [AXI_ADDR_WIDTH-1:0] retrain_pf_str_s [NR_STREAMS];
     logic [AXI_ADDR_WIDTH-1:0] alloc_exp_addr;
     assign alloc_exp_addr = tr_line_q + AXI_ADDR_WIDTH'(LINE_BYTES);
 
-    // Parallel per-stream match / retrain evaluation off registered tr_line_q
-    // and st_q (constant-index per stream, all 64b adds unconditional outside
-    // if-guards to avoid A146 broadcast billing).
-    always_comb begin : gen_match_eval
-      for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-        logic signed [31:0] d_s;
-        logic signed [AXI_ADDR_WIDTH-1:0] str_ext, d_ext, str_dist;
-        d_s = signed'(tr_line_q[31:0] - st_q[s].addr[31:0]);
-        delta_s[s] = d_s;
-        match_s[s] = st_q[s].valid && (tr_line_q == st_q[s].exp_addr);
-        retrain_s[s] = st_q[s].valid && !match_s[s] && (d_s != '0) && (st_q[s].conf < 3'd2);
-        hit_stream[s] = match_s[s] | retrain_s[s];
-        str_ext  = {{(AXI_ADDR_WIDTH-32){st_q[s].stride[31]}}, st_q[s].stride};
-        d_ext    = {{(AXI_ADDR_WIDTH-32){d_s[31]}}, d_s};
-        str_dist = PF_DIST_POW2 ? (str_ext <<< PF_DIST_SH)
-                                : (str_ext * $signed(AXI_ADDR_WIDTH'(PF_DISTANCE)));
-        hit_pf_addr[s]   = tr_line_q + AXI_ADDR_WIDTH'(str_dist);
-        match_exp_s[s]   = tr_line_q + AXI_ADDR_WIDTH'(str_ext);
-        retrain_exp_s[s] = tr_line_q + AXI_ADDR_WIDTH'(d_ext);
+    // Relaxed 2-cycle staged retrain: cycle T captures pre-sign-extended 64-bit
+    // delta + base line into rt_pend_q/rt_d_q/rt_line_q (eliminating the 21.5-FO4
+    // 32-load sign-bit broadcast on rt_ext); cycle T+1 computes pf_stride & exp_addr.
+    logic [NR_STREAMS-1:0] hit_issue_s;
+    logic [NR_STREAMS-1:0] rt_pend_q;
+    logic signed [AXI_ADDR_WIDTH-1:0] rt_d_q [NR_STREAMS];
+    logic [AXI_ADDR_WIDTH-1:0] rt_line_q [NR_STREAMS];
+    logic signed [AXI_ADDR_WIDTH-1:0] rt_pf_str_s [NR_STREAMS];
+    logic [AXI_ADDR_WIDTH-1:0] rt_exp_s [NR_STREAMS];
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_match_eval
+      logic signed [31:0]               d_s;
+      logic signed [AXI_ADDR_WIDTH-1:0] str_ext;
+      assign d_s          = signed'(tr_line_q[31:0] - st_q[s].addr[31:0]);
+      assign delta_s[s]   = d_s;
+      assign match_s[s]   = st_q[s].valid && !rt_pend_q[s] && (tr_line_q == st_q[s].exp_addr);
+      // A118: (tr_line_q[31:0] != st_q[s].addr[31:0]) is exact for (d_s != 0)
+      // without waiting on the 32-bit subtractor carry chain.
+      assign retrain_s[s] = st_q[s].valid && !match_s[s] &&
+                            (tr_line_q[31:0] != st_q[s].addr[31:0]) &&
+                            (st_q[s].conf < 3'd2);
+      assign hit_stream[s] = match_s[s] | retrain_s[s];
+      assign hit_issue_s[s] = match_s[s] && (st_q[s].conf >= 3'd2);
+      assign str_ext      = {{(AXI_ADDR_WIDTH-32){st_q[s].stride[31]}}, st_q[s].stride};
+      if (PF_DIST_POW2) begin : gen_dist_sh
+        assign rt_pf_str_s[s] = rt_d_q[s] <<< PF_DIST_SH;
+      end else begin : gen_dist_mul
+        assign rt_pf_str_s[s] = rt_d_q[s] * $signed(AXI_ADDR_WIDTH'(PF_DISTANCE));
       end
-      any_hit = |hit_stream;
+      assign hit_pf_addr[s]   = tr_line_q + AXI_ADDR_WIDTH'(st_q[s].pf_stride);
+      assign match_exp_s[s]   = tr_line_q + AXI_ADDR_WIDTH'(str_ext);
+      assign rt_exp_s[s]      = rt_line_q[s] + AXI_ADDR_WIDTH'(rt_d_q[s]);
+    end
+    assign any_hit = |hit_stream;
+    // A146 per-byte sign-extension of delta_s into 64-bit rt_d_next (avoids
+    // 21.5-FO4 32-load unbuffered sign-bit broadcast into rt_d_q).
+    logic signed [AXI_ADDR_WIDTH-1:0] rt_d_next [NR_STREAMS];
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_rt_sext
+      assign rt_d_next[s][31:0] = delta_s[s];
+      for (genvar bi = 4; bi < (AXI_ADDR_WIDTH / 8); bi++) begin : gen_sext_b
+        logic sb_b;
+        assign sb_b = delta_s[s][31];
+        assign rt_d_next[s][bi*8 +: 8] = {8{sb_b}};
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rt_pipe
+      if (!rst_ni) begin
+        rt_pend_q <= '0;
+        for (int unsigned s = 0; s < NR_STREAMS; s++) begin
+          rt_d_q[s]    <= '0;
+          rt_line_q[s] <= '0;
+        end
+      end else begin
+        for (int unsigned s = 0; s < NR_STREAMS; s++) begin
+          rt_pend_q[s] <= tr_ar_q && retrain_s[s];
+          if (tr_ar_q && retrain_s[s]) begin
+            rt_d_q[s]    <= rt_d_next[s];
+            rt_line_q[s] <= tr_line_q;
+          end
+        end
+      end
     end
 
-    // Per-stream constant-index state update + decoupled hit/alloc issue select
-    always_comb begin : gen_stream_upd
-      logic                      hit_issue;
-      logic [AXI_ADDR_WIDTH-1:0] hit_addr;
-      st_d      = st_q;
-      hit_issue = 1'b0;
-      hit_addr  = '0;
-      for (int unsigned s = 0; s < NR_STREAMS; s++) begin
+    // Decoupled hit/alloc issue select (A38/A140 flat priority-last match gather
+    // matching the original loop override order when multiple streams match).
+    logic [NR_STREAMS-1:0] match_last_oh;
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_match_last
+      if (s == NR_STREAMS - 1) begin : gen_ml_top
+        assign match_last_oh[s] = match_s[s];
+      end else begin : gen_ml_n
+        assign match_last_oh[s] = match_s[s] & ~(|match_s[NR_STREAMS-1:s+1]);
+      end
+    end
+    logic                      hit_issue;
+    logic [AXI_ADDR_WIDTH-1:0] hit_addr;
+    assign hit_issue = |(match_last_oh & hit_issue_s);
+    for (genvar b = 0; b < AXI_ADDR_WIDTH; b++) begin : gen_hit_addr
+      logic [NR_STREAMS-1:0] hb;
+      for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
+        assign hb[s] = match_last_oh[s] & hit_pf_addr[s][b];
+      end
+      assign hit_addr[b] = |hb;
+    end
+    assign train   = tr_ar_q && (any_hit || any_free);
+    assign issue   = tr_ar_q && (any_hit ? hit_issue : any_free);
+    for (genvar bi = 0; bi < (AXI_ADDR_WIDTH + 7) / 8; bi++) begin : gen_pf_addr_mux
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+      logic any_hit_b;
+      assign any_hit_b = any_hit;
+      assign pf_addr[HI:LO] = any_hit_b ? hit_addr[HI:LO] : alloc_pf_addr[HI:LO];
+    end
+
+    // Per-stream independent state update (A38/A135 row-local).
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_stream_upd
+      always_comb begin : p_st_s
+        st_d[s] = st_q[s];
+        if (rt_pend_q[s]) begin
+          st_d[s].pf_stride = rt_pf_str_s[s];
+          st_d[s].exp_addr  = rt_exp_s[s];
+        end
         if (tr_ar_q) begin
           if (match_s[s]) begin
             st_d[s].addr     = tr_line_q;
             st_d[s].exp_addr = match_exp_s[s];
             if (st_q[s].conf != 3'b111) st_d[s].conf = st_q[s].conf + 1'b1;
-            hit_issue = (st_q[s].conf >= 3'd2);
-            hit_addr  = hit_pf_addr[s];
           end else if (retrain_s[s]) begin
-            st_d[s].stride   = delta_s[s];
-            st_d[s].addr     = tr_line_q;
-            st_d[s].exp_addr = retrain_exp_s[s];
-            st_d[s].conf     = 3'd1;
+            st_d[s].stride    = delta_s[s];
+            st_d[s].addr      = tr_line_q;
+            st_d[s].conf      = 3'd1;
           end else if (!any_hit && alloc_oh[s]) begin
-            st_d[s].valid    = 1'b1;
-            st_d[s].addr     = tr_line_q;
-            st_d[s].exp_addr = alloc_exp_addr;
-            st_d[s].stride   = LINE_BYTES[31:0];
-            st_d[s].conf     = 3'd0;
+            st_d[s].valid     = 1'b1;
+            st_d[s].addr      = tr_line_q;
+            st_d[s].exp_addr  = alloc_exp_addr;
+            st_d[s].stride    = LINE_BYTES[31:0];
+            st_d[s].pf_stride = AXI_ADDR_WIDTH'(LINE_BYTES * PF_DISTANCE);
+            st_d[s].conf      = 3'd0;
           end
         end
       end
-      train   = tr_ar_q && (any_hit || any_free);
-      issue   = tr_ar_q && (any_hit ? hit_issue : any_free);
-      pf_addr = any_hit ? hit_addr : alloc_pf_addr;
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

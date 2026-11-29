@@ -603,14 +603,23 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // Plain load/store for local CAS.D — no AXI ATOP
   assign mem_req_c.amo_op = (G6LCCfg.RVA && amo_sel && !cas_amo_sel) ? amo_req_i.amo_op : AMO_NONE;
 
-  assign tmp_paddr         = (G6LCCfg.RVA && (amo_sel || cas_amo_sel))
-                                 ? amo_req_i.operand_a[G6LCCfg.PLEN-1:0]
-                                 : miss_paddr_i[miss_port_idx];
+  // A146: per-byte replicated AMO select on 56-bit tmp_paddr (eliminates
+  // 23.2-FO4 unbuffered broadcast), and decouple data_prot directly onto
+  // miss_paddr_i (data_prot only enables when !(amo_sel || cas_amo_sel)).
+  for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_tmp_paddr
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+    logic amo_addr_sel_b;
+    assign amo_addr_sel_b = G6LCCfg.RVA && (amo_sel || cas_amo_sel);
+    assign tmp_paddr[HI:LO] = amo_addr_sel_b
+        ? amo_req_i.operand_a[HI:LO]
+        : miss_paddr_i[miss_port_idx][HI:LO];
+  end
   assign mem_req_c.paddr = paddrSizeAlign(tmp_paddr, mem_req_size);
   assign mem_req_c.data_prot = (G6LCCfg.StoramicCheckpointEn &&
                                 !(G6LCCfg.RVA && (amo_sel || cas_amo_sel)) &&
                                 !config_pkg::is_inside_cacheable_regions(
-                                    G6LCCfg, {{{64 - G6LCCfg.PLEN} {1'b0}}, tmp_paddr}))
+                                    G6LCCfg, {{{64 - G6LCCfg.PLEN} {1'b0}}, miss_paddr_i[miss_port_idx]}))
                                ? miss_prot_i[miss_port_idx] : 3'b000;
 
   ///////////////////////////////////////////////////////

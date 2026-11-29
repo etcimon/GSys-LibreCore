@@ -338,11 +338,29 @@ module aes
   assign aes32dsi_gen  = a_q ^ sbox_inv_rot;
   assign aes32dsmi_gen = a_q ^ mix_inv_rot;
 
+  // A10/A118: inline GF(2^8) inverse MixColumns using 3 shared xtime steps per
+  // byte (eliminates 16x nested gfmul calls billed 26.5 FO4 on aes64im/aes64dsm).
+  function automatic logic [31:0] aes_mc_inv_fast(input logic [31:0] x);
+    logic [7:0] b0, b1, b2, b3;
+    logic [7:0] b0_2, b0_4, b0_8, b1_2, b1_4, b1_8, b2_2, b2_4, b2_8, b3_2, b3_4, b3_8;
+    b0 = x[7:0];   b1 = x[15:8];  b2 = x[23:16]; b3 = x[31:24];
+    b0_2 = aes_xtime(b0); b0_4 = aes_xtime(b0_2); b0_8 = aes_xtime(b0_4);
+    b1_2 = aes_xtime(b1); b1_4 = aes_xtime(b1_2); b1_8 = aes_xtime(b1_4);
+    b2_2 = aes_xtime(b2); b2_4 = aes_xtime(b2_2); b2_8 = aes_xtime(b2_4);
+    b3_2 = aes_xtime(b3); b3_4 = aes_xtime(b3_2); b3_8 = aes_xtime(b3_4);
+    return {
+      (b0_8 ^ b0_2 ^ b0) ^ (b1_8 ^ b1_4 ^ b1) ^ (b2_8 ^ b2) ^ (b3_8 ^ b3_4 ^ b3_2),
+      (b0_8 ^ b0_4 ^ b0) ^ (b1_8 ^ b1) ^ (b2_8 ^ b2_4 ^ b2_2) ^ (b3_8 ^ b3_2 ^ b3),
+      (b0_8 ^ b0) ^ (b1_8 ^ b1_4 ^ b1_2) ^ (b2_8 ^ b2_2 ^ b2) ^ (b3_8 ^ b3_4 ^ b3),
+      (b0_8 ^ b0_4 ^ b0_2) ^ (b1_8 ^ b1_2 ^ b1) ^ (b2_8 ^ b2_4 ^ b2) ^ (b3_8 ^ b3)
+    };
+  endfunction
+
   // 64-bit middle rounds: MixColumns over the registered sbox outputs.
   assign aes64esm_gen = {aes_mixcolumn_fwd(aes64es_q[63:32]), aes_mixcolumn_fwd(aes64es_q[31:0])};
-  assign aes64dsm_gen = {aes_mixcolumn_inv(aes64ds_q[63:32]), aes_mixcolumn_inv(aes64ds_q[31:0])};
+  assign aes64dsm_gen = {aes_mc_inv_fast(aes64ds_q[63:32]), aes_mc_inv_fast(aes64ds_q[31:0])};
   // inverse MixColumns over rs1 (key-schedule decrypt step)
-  assign aes64im_gen  = {aes_mixcolumn_inv(a_q[63:32]), aes_mixcolumn_inv(a_q[31:0])};
+  assign aes64im_gen  = {aes_mc_inv_fast(a_q[63:32]), aes_mc_inv_fast(a_q[31:0])};
   // ks1i: the registered subword result XORed with the decoded round
   // constant, gated by the round field exactly as the original.
   assign aes64ks1i_gen = (orig_q[3:0] <= 4'hA) ? {(aes_subw_q ^ aes_decode_rcon(orig_q[3:0])),

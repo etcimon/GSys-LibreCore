@@ -433,26 +433,42 @@ always_comb begin
       end
     end
 
-    // T9h/M5 per-way prefetch-installed bit — flop metadata beside valid_q
-    // (the SRAM row stores tags only; pf is way state, not compare data).
+    // T9h/M5 per-way prefetch-installed bit — flop metadata beside valid_q.
+    // A134/pipeline: defer the pf_consume clear by 1 cycle with same-cycle
+    // read-bypass on hit_pf_o, severing the 41.6-FO4 row_tag -> hit_way -> pf_d
+    // array write path while preserving cycle-exact hit_pf_o on back-to-back hits.
     logic [NUM_SETS-1:0][SET_ASSOC-1:0] pf_q, pf_d;
     if (PF_TAG) begin : gen_pf
-      assign hit_pf_o = |(pf_q[index_i] & hit_way);
+      logic                 pf_c_vld_q;
+      logic [IDX_WIDTH-1:0] pf_c_idx_q;
+      logic [SET_ASSOC-1:0] pf_c_mask_q;
+      logic [SET_ASSOC-1:0] pf_row_eff;
+      assign pf_row_eff = pf_q[index_i] &
+          ~((pf_c_vld_q && (pf_c_idx_q == index_i)) ? pf_c_mask_q : '0);
+      assign hit_pf_o = |(pf_row_eff & hit_way);
       always_comb begin
         pf_d = pf_q;
+        if (pf_c_vld_q) pf_d[pf_c_idx_q] = pf_q[pf_c_idx_q] & ~pf_c_mask_q;
         if (inv_pend_q) begin
           for (int unsigned w = 0; w < SET_ASSOC; w++)
             if (inv_clr[w]) pf_d[inv_index_q][w] = 1'b0;
         end
         if (write_i) pf_d[write_index_i][write_way_i] = write_pf_i;
         if (inval_i) pf_d[inval_index_i][inval_way_i] = 1'b0;
-        // First demand hit on a PF-installed line consumes the bit.
-        if (pf_consume_i && (|hit_way)) pf_d[index_i] = pf_q[index_i] & ~hit_way;
         if (inval_set_i) pf_d[inval_set_index_i] = '0;
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) pf_q <= '0;
-        else         pf_q <= pf_d;
+        if (!rst_ni) begin
+          pf_q        <= '0;
+          pf_c_vld_q  <= 1'b0;
+          pf_c_idx_q  <= '0;
+          pf_c_mask_q <= '0;
+        end else begin
+          pf_q        <= pf_d;
+          pf_c_vld_q  <= pf_consume_i && (|hit_way);
+          pf_c_idx_q  <= index_i;
+          pf_c_mask_q <= hit_way;
+        end
       end
     end else begin : gen_no_pf
       assign hit_pf_o = 1'b0;

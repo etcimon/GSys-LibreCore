@@ -916,15 +916,30 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
 
-  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_rs_fpr
     assign rs1_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_rs1_fpr(issue_instr_i[i].op));
     assign rs2_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_rs2_fpr(issue_instr_i[i].op));
     assign rs3_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_imm_fpr(issue_instr_i[i].op));
-    // Third GPR source: CVXIF offload or Zacas AMOCAS (rd = expected)
-    assign rs3_gpr_cvxif[i] = (OPERANDS_PER_INSTR == 3) && (
-        (G6LCCfg.CvxifEn && issue_instr_i[i].op == OFFLOAD) ||
-        (G6LCCfg.RVZacas && g6lc_core_pkg::is_amo_cas(issue_instr_i[i].op))
-    );
+    // A119: generate-specialize third GPR source (CVXIF / Zacas AMOCAS) and
+    // inline the 3-way opcode equality so disabled CVXIF folds away cleanly.
+    if (OPERANDS_PER_INSTR == 3) begin : gen_rs3_gpr
+      logic rs3_cvx_i, rs3_cas_i;
+      if (G6LCCfg.CvxifEn) begin : gen_cvx_on
+        assign rs3_cvx_i = (issue_instr_i[i].op == OFFLOAD);
+      end else begin : gen_cvx_off
+        assign rs3_cvx_i = 1'b0;
+      end
+      if (G6LCCfg.RVZacas) begin : gen_cas_on
+        assign rs3_cas_i = (issue_instr_i[i].op == AMO_CASW) ||
+                           (issue_instr_i[i].op == AMO_CASD) ||
+                           (issue_instr_i[i].op == AMO_CASQ);
+      end else begin : gen_cas_off
+        assign rs3_cas_i = 1'b0;
+      end
+      assign rs3_gpr_cvxif[i] = rs3_cvx_i | rs3_cas_i;
+    end else begin : gen_rs3_gpr_off
+      assign rs3_gpr_cvxif[i] = 1'b0;
+    end
   end
 
   // ----------------------------------
@@ -1041,17 +1056,38 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
         !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[s].op));
   end
 
-  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
+  // A118/A120: direct per-issue-port writeback tag compare in parallel with
+  // sbe valid/AMO lookup (eliminates 32-slot wb_hit broadcast -> 32:1 mux on
+  // rs{1,2,3}_valid and stall_raw_w). Exact equivalent of fwd_res_valid[idx].
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_port_fwd_v
+    logic [G6LCCfg.NrWbPorts-1:0] wb_h1, wb_h2, wb_h3;
+    logic sbe_v1, sbe_v2, sbe_v3;
+    logic no_amo1, no_amo2, no_amo3;
+    for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_pwb
+      assign wb_h1[w] = fwd_i.wb[w].valid && !fwd_i.wb[w].ex_valid &&
+                        (fwd_i.wb[w].trans_id == idx_hzd_rs1[i]);
+      assign wb_h2[w] = fwd_i.wb[w].valid && !fwd_i.wb[w].ex_valid &&
+                        (fwd_i.wb[w].trans_id == idx_hzd_rs2[i]);
+      assign wb_h3[w] = fwd_i.wb[w].valid && !fwd_i.wb[w].ex_valid &&
+                        (fwd_i.wb[w].trans_id == idx_hzd_rs3[i]);
+    end
+    assign sbe_v1  = fwd_i.sbe[idx_hzd_rs1[i]].valid & ~fwd_i.sbe[idx_hzd_rs1[i]].ex.valid;
+    assign sbe_v2  = fwd_i.sbe[idx_hzd_rs2[i]].valid & ~fwd_i.sbe[idx_hzd_rs2[i]].ex.valid;
+    assign sbe_v3  = fwd_i.sbe[idx_hzd_rs3[i]].valid & ~fwd_i.sbe[idx_hzd_rs3[i]].ex.valid;
+    assign no_amo1 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs1[i]].op));
+    assign no_amo2 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs2[i]].op));
+    assign no_amo3 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs3[i]].op));
+
     assign rs1_res[i] = fwd_res[idx_hzd_rs1[i]];
     assign rs1_is_not_csr[i] = rs1_fpr[i] || (fwd_i.sbe[idx_hzd_rs1[i]].fu != g6lc_core_pkg::CSR) || (G6LCCfg.RVS && issue_instr_i[i].op == g6lc_core_pkg::SFENCE_VMA);
-    assign rs1_valid[i] = fwd_res_valid[idx_hzd_rs1[i]] && rs1_is_not_csr[i];
+    assign rs1_valid[i] = ((|wb_h1) || sbe_v1) && no_amo1 && rs1_is_not_csr[i];
 
     assign rs2_res[i] = fwd_res[idx_hzd_rs2[i]];
     assign rs2_is_not_csr[i] = rs2_fpr[i] || (fwd_i.sbe[idx_hzd_rs2[i]].fu != g6lc_core_pkg::CSR) || (G6LCCfg.RVS && issue_instr_i[i].op == g6lc_core_pkg::SFENCE_VMA);
-    assign rs2_valid[i] = fwd_res_valid[idx_hzd_rs2[i]] && rs2_is_not_csr[i];
+    assign rs2_valid[i] = ((|wb_h2) || sbe_v2) && no_amo2 && rs2_is_not_csr[i];
 
     assign rs3[i] = fwd_res[idx_hzd_rs3[i]];
-    assign rs3_valid[i] = fwd_res_valid[idx_hzd_rs3[i]];
+    assign rs3_valid[i] = ((|wb_h3) || sbe_v3) && no_amo3;
 
     if (G6LCCfg.NrRgprPorts == 3) begin
       assign rs3_res[i] = rs3[i][G6LCCfg.XLEN-1:0];

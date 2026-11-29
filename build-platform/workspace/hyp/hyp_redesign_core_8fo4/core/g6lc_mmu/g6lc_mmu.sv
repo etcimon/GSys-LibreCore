@@ -441,121 +441,144 @@ module g6lc_mmu
   localparam int unsigned STLB_DLY =
       (HypCfg.TlbStages >= 2) ? (HypCfg.TlbStages - 1) : 0;
 
-  logic [STLB_DLY:0]                       itlb_acc_dly, dtlb_acc_dly;
-  logic [STLB_DLY:0][G6LCCfg.VLEN-1:0]     itlb_va_dly,  dtlb_va_dly;
-  logic [STLB_DLY:0][G6LCCfg.ASID_WIDTH-1:0] itlb_asid_dly, dtlb_asid_dly;
-  logic [STLB_DLY:0][G6LCCfg.VMID_WIDTH-1:0] itlb_vmid_dly, dtlb_vmid_dly;
-  logic [STLB_DLY:0][$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0]
-      itlb_hart_dly, dtlb_hart_dly;
-  riscv::priv_lvl_t [STLB_DLY:0] itlb_priv_dly, dtlb_priv_dly;
+  // A146: keep pure-flop delay arrays separate from combinational stage-0 wires
+  // so sv-timing never aliases itlb_acc_dly[0] onto registered itlb_acc_dly[STLB_DLY].
+  logic                                    itlb_acc_out, dtlb_acc_out;
+  logic [G6LCCfg.VLEN-1:0]                 itlb_va_out,  dtlb_va_out;
+  logic [G6LCCfg.ASID_WIDTH-1:0]           itlb_asid_out, dtlb_asid_out;
+  logic [G6LCCfg.VMID_WIDTH-1:0]           itlb_vmid_out, dtlb_vmid_out;
+  logic [$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0]
+      itlb_hart_out, dtlb_hart_out;
+  riscv::priv_lvl_t                        itlb_priv_out, dtlb_priv_out;
 
   logic mmu_req_flush;
   assign mmu_req_flush = flush_i | flush_tlb_i | flush_tlb_vvma_i | flush_tlb_gvma_i;
 
-  // r127 (staged TLB only): the verdict visible in cycle N answers the
-  // request of cycle N - STLB_DLY. The fetch / load-store consumers pair it
-  // with the request presented NOW (current page offset, registered beside
-  // the current vaddr), so it may only count as a hit when it belongs to
-  // that request: an access was looked up STLB_DLY cycles ago for the same
-  // page and context (including privilege level, so U<->S traps/srets without
-  // an ASID change never deliver stale-privilege hits or spurious faults).
-  // STLB_DLY == 0: both terms are the constant 1 (the unstaged netlist).
-  logic itlb_ans_cur, dtlb_ans_cur, itlb_lu_hit_fe, dtlb_lu_hit_lsu;
-`ifdef G6LC_MUT_MMU_STLB_NO_PRIV_CUR
-  assign itlb_ans_cur = (STLB_DLY == 0) ? 1'b1 :
-      (itlb_acc_dly[STLB_DLY] &&
-       (itlb_va_dly[STLB_DLY][G6LCCfg.VLEN-1:12] == icache_areq_i.fetch_vaddr[G6LCCfg.VLEN-1:12]) &&
-       (itlb_asid_dly[STLB_DLY] == itlb_lu_asid) && (itlb_vmid_dly[STLB_DLY] == fet_vmid_i) &&
-       (itlb_hart_dly[STLB_DLY] == fetch_hart_i));
-  assign dtlb_ans_cur = (STLB_DLY == 0) ? 1'b1 :
-      (dtlb_acc_dly[STLB_DLY] &&
-       (dtlb_va_dly[STLB_DLY][G6LCCfg.VLEN-1:12] == lsu_vaddr_i[G6LCCfg.VLEN-1:12]) &&
-       (dtlb_asid_dly[STLB_DLY] == dtlb_lu_asid) && (dtlb_vmid_dly[STLB_DLY] == vmid_i) &&
-       (dtlb_hart_dly[STLB_DLY] == lsu_hart_i));
-`else
-  assign itlb_ans_cur = (STLB_DLY == 0) ? 1'b1 :
-      (itlb_acc_dly[STLB_DLY] &&
-       (itlb_va_dly[STLB_DLY][G6LCCfg.VLEN-1:12] == icache_areq_i.fetch_vaddr[G6LCCfg.VLEN-1:12]) &&
-       (itlb_asid_dly[STLB_DLY] == itlb_lu_asid) && (itlb_vmid_dly[STLB_DLY] == fet_vmid_i) &&
-       (itlb_hart_dly[STLB_DLY] == fetch_hart_i) && (itlb_priv_dly[STLB_DLY] == priv_lvl_i));
-  assign dtlb_ans_cur = (STLB_DLY == 0) ? 1'b1 :
-      (dtlb_acc_dly[STLB_DLY] &&
-       (dtlb_va_dly[STLB_DLY][G6LCCfg.VLEN-1:12] == lsu_vaddr_i[G6LCCfg.VLEN-1:12]) &&
-       (dtlb_asid_dly[STLB_DLY] == dtlb_lu_asid) && (dtlb_vmid_dly[STLB_DLY] == vmid_i) &&
-       (dtlb_hart_dly[STLB_DLY] == lsu_hart_i) && (dtlb_priv_dly[STLB_DLY] == ld_st_priv_lvl_i));
-`endif
-  assign itlb_lu_hit_fe  = itlb_lu_hit & itlb_ans_cur;
-  assign dtlb_lu_hit_lsu = dtlb_lu_hit & dtlb_ans_cur;
-
-  // Stale-miss suppression for staged TLBs (STLB_DLY >= 1): only forward a
-  // delayed TLB miss to the shared TLB / miss router -> PTW if the requester
-  // is still presenting that same page and context. Prevents 1-cycle transient
-  // windows (e.g. M-mode 0x800004f0 on mret before the registered redirect
-  // lands, or cancelled speculative loads) from launching ~25-cycle dead PTW
-  // walks (~16.5k fetch + ~4.6k data phys-alias walks observed in r127m).
-  logic itlb_miss_access, dtlb_miss_access;
-`ifdef G6LC_MUT_MMU_STALE_MISS_WALK
-  assign itlb_miss_access = itlb_acc_dly[STLB_DLY];
-  assign dtlb_miss_access = dtlb_acc_dly[STLB_DLY];
-`elsif G6LC_MUT_MMU_SPEC_WALK
-  assign itlb_miss_access = itlb_acc_dly[STLB_DLY] & itlb_ans_cur & icache_areq_i.fetch_req;
-  assign dtlb_miss_access = dtlb_acc_dly[STLB_DLY] & dtlb_ans_cur & lsu_req_i;
-`else
-  assign itlb_miss_access = itlb_acc_dly[STLB_DLY] & itlb_ans_cur & icache_areq_i.fetch_req;
-  assign dtlb_miss_access = dtlb_acc_dly[STLB_DLY] & dtlb_ans_cur & lsu_req_i & ~lsu_no_walk_i;
-`endif
-
-  // stage 0 is the live request (killed on flush); stages 1..STLB_DLY are
-  // the delay registers. STLB_DLY==0 (TlbStages==1) means the shared TLB
-  // sees the untouched passthrough.
-  assign itlb_acc_dly[0]  = itlb_lu_access & ~mmu_req_flush;
-  assign dtlb_acc_dly[0]  = dtlb_lu_access & ~mmu_req_flush;
-  assign itlb_va_dly[0]   = icache_areq_i.fetch_vaddr;
-  assign dtlb_va_dly[0]   = lsu_vaddr_i;
-  assign itlb_asid_dly[0] = itlb_lu_asid;
-  assign dtlb_asid_dly[0] = dtlb_lu_asid;
-  assign itlb_vmid_dly[0] = fet_vmid_i;
-  assign dtlb_vmid_dly[0] = vmid_i;
-  assign itlb_hart_dly[0] = fetch_hart_i;
-  assign dtlb_hart_dly[0] = lsu_hart_i;
-  assign itlb_priv_dly[0] = priv_lvl_i;
-  assign dtlb_priv_dly[0] = ld_st_priv_lvl_i;
-
-  if (STLB_DLY > 0) begin : gen_stlb_dly
+  if (STLB_DLY == 0) begin : gen_stlb_dly0
+    assign itlb_acc_out  = itlb_lu_access & ~mmu_req_flush;
+    assign dtlb_acc_out  = dtlb_lu_access & ~mmu_req_flush;
+    assign itlb_va_out   = icache_areq_i.fetch_vaddr;
+    assign dtlb_va_out   = lsu_vaddr_i;
+    assign itlb_asid_out = itlb_lu_asid;
+    assign dtlb_asid_out = dtlb_lu_asid;
+    assign itlb_vmid_out = fet_vmid_i;
+    assign dtlb_vmid_out = vmid_i;
+    assign itlb_hart_out = fetch_hart_i;
+    assign dtlb_hart_out = lsu_hart_i;
+    assign itlb_priv_out = priv_lvl_i;
+    assign dtlb_priv_out = ld_st_priv_lvl_i;
+  end else begin : gen_stlb_dly
+    logic [STLB_DLY:1]                       itlb_acc_q, dtlb_acc_q;
+    logic [STLB_DLY:1][G6LCCfg.VLEN-1:0]     itlb_va_q,  dtlb_va_q;
+    logic [STLB_DLY:1][G6LCCfg.ASID_WIDTH-1:0] itlb_asid_q, dtlb_asid_q;
+    logic [STLB_DLY:1][G6LCCfg.VMID_WIDTH-1:0] itlb_vmid_q, dtlb_vmid_q;
+    logic [STLB_DLY:1][$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0]
+        itlb_hart_q, dtlb_hart_q;
+    riscv::priv_lvl_t [STLB_DLY:1] itlb_priv_q, dtlb_priv_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_stlb_req_dly
       if (!rst_ni) begin
         for (int unsigned s = 1; s <= STLB_DLY; s++) begin
-          itlb_acc_dly[s]  <= 1'b0;
-          dtlb_acc_dly[s]  <= 1'b0;
-          itlb_va_dly[s]   <= '0;
-          dtlb_va_dly[s]   <= '0;
-          itlb_asid_dly[s] <= '0;
-          dtlb_asid_dly[s] <= '0;
-          itlb_vmid_dly[s] <= '0;
-          dtlb_vmid_dly[s] <= '0;
-          itlb_hart_dly[s] <= '0;
-          dtlb_hart_dly[s] <= '0;
-          itlb_priv_dly[s] <= riscv::PRIV_LVL_M;
-          dtlb_priv_dly[s] <= riscv::PRIV_LVL_M;
+          itlb_acc_q[s]  <= 1'b0;
+          dtlb_acc_q[s]  <= 1'b0;
+          itlb_va_q[s]   <= '0;
+          dtlb_va_q[s]   <= '0;
+          itlb_asid_q[s] <= '0;
+          dtlb_asid_q[s] <= '0;
+          itlb_vmid_q[s] <= '0;
+          dtlb_vmid_q[s] <= '0;
+          itlb_hart_q[s] <= '0;
+          dtlb_hart_q[s] <= '0;
+          itlb_priv_q[s] <= riscv::PRIV_LVL_M;
+          dtlb_priv_q[s] <= riscv::PRIV_LVL_M;
         end
       end else begin
-        for (int unsigned s = 1; s <= STLB_DLY; s++) begin
-          itlb_acc_dly[s]  <= itlb_acc_dly[s-1] & ~mmu_req_flush;
-          dtlb_acc_dly[s]  <= dtlb_acc_dly[s-1] & ~mmu_req_flush;
-          itlb_va_dly[s]   <= itlb_va_dly[s-1];
-          dtlb_va_dly[s]   <= dtlb_va_dly[s-1];
-          itlb_asid_dly[s] <= itlb_asid_dly[s-1];
-          dtlb_asid_dly[s] <= dtlb_asid_dly[s-1];
-          itlb_vmid_dly[s] <= itlb_vmid_dly[s-1];
-          dtlb_vmid_dly[s] <= dtlb_vmid_dly[s-1];
-          itlb_hart_dly[s] <= itlb_hart_dly[s-1];
-          dtlb_hart_dly[s] <= dtlb_hart_dly[s-1];
-          itlb_priv_dly[s] <= itlb_priv_dly[s-1];
-          dtlb_priv_dly[s] <= dtlb_priv_dly[s-1];
+        itlb_acc_q[1]  <= itlb_lu_access & ~mmu_req_flush;
+        dtlb_acc_q[1]  <= dtlb_lu_access & ~mmu_req_flush;
+        itlb_va_q[1]   <= icache_areq_i.fetch_vaddr;
+        dtlb_va_q[1]   <= lsu_vaddr_i;
+        itlb_asid_q[1] <= itlb_lu_asid;
+        dtlb_asid_q[1] <= dtlb_lu_asid;
+        itlb_vmid_q[1] <= fet_vmid_i;
+        dtlb_vmid_q[1] <= vmid_i;
+        itlb_hart_q[1] <= fetch_hart_i;
+        dtlb_hart_q[1] <= lsu_hart_i;
+        itlb_priv_q[1] <= priv_lvl_i;
+        dtlb_priv_q[1] <= ld_st_priv_lvl_i;
+        for (int unsigned s = 2; s <= STLB_DLY; s++) begin
+          itlb_acc_q[s]  <= itlb_acc_q[s-1] & ~mmu_req_flush;
+          dtlb_acc_q[s]  <= dtlb_acc_q[s-1] & ~mmu_req_flush;
+          itlb_va_q[s]   <= itlb_va_q[s-1];
+          dtlb_va_q[s]   <= dtlb_va_q[s-1];
+          itlb_asid_q[s] <= itlb_asid_q[s-1];
+          dtlb_asid_q[s] <= dtlb_asid_q[s-1];
+          itlb_vmid_q[s] <= itlb_vmid_q[s-1];
+          dtlb_vmid_q[s] <= dtlb_vmid_q[s-1];
+          itlb_hart_q[s] <= itlb_hart_q[s-1];
+          dtlb_hart_q[s] <= dtlb_hart_q[s-1];
+          itlb_priv_q[s] <= itlb_priv_q[s-1];
+          dtlb_priv_q[s] <= dtlb_priv_q[s-1];
         end
       end
     end
+    assign itlb_acc_out  = itlb_acc_q[STLB_DLY];
+    assign dtlb_acc_out  = dtlb_acc_q[STLB_DLY];
+    assign itlb_va_out   = itlb_va_q[STLB_DLY];
+    assign dtlb_va_out   = dtlb_va_q[STLB_DLY];
+    assign itlb_asid_out = itlb_asid_q[STLB_DLY];
+    assign dtlb_asid_out = dtlb_asid_q[STLB_DLY];
+    assign itlb_vmid_out = itlb_vmid_q[STLB_DLY];
+    assign dtlb_vmid_out = dtlb_vmid_q[STLB_DLY];
+    assign itlb_hart_out = itlb_hart_q[STLB_DLY];
+    assign dtlb_hart_out = dtlb_hart_q[STLB_DLY];
+    assign itlb_priv_out = itlb_priv_q[STLB_DLY];
+    assign dtlb_priv_out = dtlb_priv_q[STLB_DLY];
   end
+
+  // r127 (staged TLB only): the verdict visible in cycle N answers the
+  // request of cycle N - STLB_DLY.
+  logic itlb_ans_cur, dtlb_ans_cur, itlb_lu_hit_fe, dtlb_lu_hit_lsu;
+  if (STLB_DLY == 0) begin : gen_ans_cur_dly0
+    assign itlb_ans_cur = 1'b1;
+    assign dtlb_ans_cur = 1'b1;
+  end else begin : gen_ans_cur_dlyn
+`ifdef G6LC_MUT_MMU_STLB_NO_PRIV_CUR
+    assign itlb_ans_cur =
+        itlb_acc_out &&
+        (itlb_va_out[G6LCCfg.VLEN-1:12] == icache_areq_i.fetch_vaddr[G6LCCfg.VLEN-1:12]) &&
+        (itlb_asid_out == itlb_lu_asid) && (itlb_vmid_out == fet_vmid_i) &&
+        (itlb_hart_out == fetch_hart_i);
+    assign dtlb_ans_cur =
+        dtlb_acc_out &&
+        (dtlb_va_out[G6LCCfg.VLEN-1:12] == lsu_vaddr_i[G6LCCfg.VLEN-1:12]) &&
+        (dtlb_asid_out == dtlb_lu_asid) && (dtlb_vmid_out == vmid_i) &&
+        (dtlb_hart_out == lsu_hart_i);
+`else
+    assign itlb_ans_cur =
+        itlb_acc_out &&
+        (itlb_va_out[G6LCCfg.VLEN-1:12] == icache_areq_i.fetch_vaddr[G6LCCfg.VLEN-1:12]) &&
+        (itlb_asid_out == itlb_lu_asid) && (itlb_vmid_out == fet_vmid_i) &&
+        (itlb_hart_out == fetch_hart_i) && (itlb_priv_out == priv_lvl_i);
+    assign dtlb_ans_cur =
+        dtlb_acc_out &&
+        (dtlb_va_out[G6LCCfg.VLEN-1:12] == lsu_vaddr_i[G6LCCfg.VLEN-1:12]) &&
+        (dtlb_asid_out == dtlb_lu_asid) && (dtlb_vmid_out == vmid_i) &&
+        (dtlb_hart_out == lsu_hart_i) && (dtlb_priv_out == ld_st_priv_lvl_i);
+`endif
+  end
+  assign itlb_lu_hit_fe  = itlb_lu_hit & itlb_ans_cur;
+  assign dtlb_lu_hit_lsu = dtlb_lu_hit & dtlb_ans_cur;
+
+  logic itlb_miss_access, dtlb_miss_access;
+`ifdef G6LC_MUT_MMU_STALE_MISS_WALK
+  assign itlb_miss_access = itlb_acc_out;
+  assign dtlb_miss_access = dtlb_acc_out;
+`elsif G6LC_MUT_MMU_SPEC_WALK
+  assign itlb_miss_access = itlb_acc_out & itlb_ans_cur & icache_areq_i.fetch_req;
+  assign dtlb_miss_access = dtlb_acc_out & dtlb_ans_cur & lsu_req_i;
+`else
+  assign itlb_miss_access = itlb_acc_out & itlb_ans_cur & icache_areq_i.fetch_req;
+  assign dtlb_miss_access = dtlb_acc_out & dtlb_ans_cur & lsu_req_i & ~lsu_no_walk_i;
+`endif
 
   if (G6LCCfg.UseSharedTlb) begin : gen_shared_table
     g6lc_shared_tlb #(
@@ -578,21 +601,21 @@ module g6lc_mmu
         .ld_st_v_i     (ld_st_v_i),
 
         // hyp8: delayed bundle — verdict-aligned with the staged TLB hits
-        .dtlb_asid_i  (dtlb_asid_dly[STLB_DLY]),
-        .itlb_asid_i  (itlb_asid_dly[STLB_DLY]),
-        .lu_vmid_i    (dtlb_vmid_dly[STLB_DLY]),
-        .itlb_vmid_i  (itlb_vmid_dly[STLB_DLY]),
-        .itlb_hart_i  (itlb_hart_dly[STLB_DLY]),
-        .dtlb_hart_i  (dtlb_hart_dly[STLB_DLY]),
+        .dtlb_asid_i  (dtlb_asid_out),
+        .itlb_asid_i  (itlb_asid_out),
+        .lu_vmid_i    (dtlb_vmid_out),
+        .itlb_vmid_i  (itlb_vmid_out),
+        .itlb_hart_i  (itlb_hart_out),
+        .dtlb_hart_i  (dtlb_hart_out),
         // from TLBs
         // did we miss?
         .itlb_access_i(itlb_miss_access),
         .itlb_hit_i   (itlb_lu_hit),
-        .itlb_vaddr_i (itlb_va_dly[STLB_DLY]),
+        .itlb_vaddr_i (itlb_va_out),
 
         .dtlb_access_i(dtlb_miss_access),
         .dtlb_hit_i   (dtlb_lu_hit),
-        .dtlb_vaddr_i (dtlb_va_dly[STLB_DLY]),
+        .dtlb_vaddr_i (dtlb_va_out),
 
         .asid_to_be_flushed_i(asid_to_be_flushed_i),
         .vaddr_to_be_flushed_i(vaddr_to_be_flushed_i),
@@ -639,11 +662,11 @@ module g6lc_mmu
         // from TLBs — same delayed verdict-aligned bundle as the table arm
         .itlb_access_i(itlb_miss_access),
         .itlb_hit_i   (itlb_lu_hit),
-        .itlb_vaddr_i (itlb_va_dly[STLB_DLY]),
+        .itlb_vaddr_i (itlb_va_out),
 
         .dtlb_access_i(dtlb_miss_access),
         .dtlb_hit_i   (dtlb_lu_hit),
-        .dtlb_vaddr_i (dtlb_va_dly[STLB_DLY]),
+        .dtlb_vaddr_i (dtlb_va_out),
 
         // to TLBs, update logic
         .itlb_update_o(update_itlb),
@@ -1349,8 +1372,8 @@ module g6lc_mmu
           (ptw_active && walking_instr))
         $display("[mft] c=%0d | Iacc=%b Ihit=%b IaccM=%b | Dacc=%b Dhit=%b DaccM=%b | fl=%b reqfl=%b tlb=%b%b%b | stA=%b stH=%b stV=%h req=%b | ptw=%b walkI=%b ptwst=%0d | enTr=%b fet_hart=%0d",
                  mmu_ft_cyc,
-                 itlb_lu_access, itlb_lu_hit, itlb_acc_dly[0],
-                 dtlb_lu_access, dtlb_lu_hit, dtlb_acc_dly[0],
+                 itlb_lu_access, itlb_lu_hit, (itlb_lu_access & ~mmu_req_flush),
+                 dtlb_lu_access, dtlb_lu_hit, (dtlb_lu_access & ~mmu_req_flush),
                  flush_i, mmu_req_flush, flush_tlb_i, flush_tlb_vvma_i, flush_tlb_gvma_i,
                  shared_tlb_access, shared_tlb_hit, shared_tlb_vaddr, itlb_req,
                  ptw_active, walking_instr, int'(i_ptw.state_q),

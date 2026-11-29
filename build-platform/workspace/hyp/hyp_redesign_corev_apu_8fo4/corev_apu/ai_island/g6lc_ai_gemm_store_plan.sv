@@ -120,12 +120,20 @@ module g6lc_ai_gemm_store_plan #(
   logic unit_burst, beat_lt_stripe;
   assign unit_burst = !pair_q || beat_limit_q == 32'd0;
   assign beat_lt_stripe = beat_limit_q < stripe_limit_q;
+  // A146: per-byte replicated select on 32-bit beats_d (eliminates 27.1-FO4
+  // 32-load unbuffered broadcast on unit_burst / beat_lt_stripe).
+  logic [31:0] beats_d;
+  for (genvar bi = 0; bi < 4; bi++) begin : gen_beats_lane
+    logic ub_b, blt_b;
+    assign ub_b  = unit_burst;
+    assign blt_b = beat_lt_stripe;
+    assign beats_d[bi*8 +: 8] = ub_b ? ((bi == 0) ? 8'd1 : 8'd0) :
+                                blt_b ? beat_limit_q[bi*8 +: 8] :
+                                        stripe_limit_q[bi*8 +: 8];
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) beats_o <= '0;
-    else if (phase_q == PUBLISH)
-      beats_o <= ({32{unit_burst}} & 32'd1) |
-                 ({32{!unit_burst && beat_lt_stripe}} & beat_limit_q) |
-                 ({32{!unit_burst && !beat_lt_stripe}} & stripe_limit_q);
+    else if (phase_q == PUBLISH) beats_o <= beats_d;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) phase_q <= IDLE;

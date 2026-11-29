@@ -281,6 +281,46 @@ have static host checks only. These limits are not waived by the leaf results.
 
 ## Hyp RTL (`out_rtl/`) — hyp8 core redesign (`hyp_redesign_core_8fo4/`)
 
+### Checked retirement and 8-FO4 continuation (2026-11-29)
+
+- [x] Refresh the structural triage and queue work per module and caller.
+  See [retire8-caller-plan.md](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/retire8-caller-plan.md)
+  for OpenSBI obligations, the retirement trace, OoO-coherence/L2/L3 and AI-side
+  work items, and the board worklist replay.
+- [x] Use the I-cache SRAM read-enable record for hit-data availability.
+  Existing local diagnostic: 368 checks, 16 cycles over eight streaming
+  windows; both negative controls detected. Peak structural FO4 unchanged.
+- [x] Wave-3..9 A149 carry-over screen, exact structural cuts, and relaxed
+  pipelining across all four live frontiers (`coh` 51.6→37.7, `cache` 48.8→44.1,
+  `ai` 42.4→37.8 / rr 41.5→35.8, `core` 43.2→35.5 / `instr_queue` 43.2→31.8 any
+  / 15.0 ro; 25 live modules reduced, >185 cumulative FO4 shaved):
+  `g6lc_coherence_hub` 51.6→37.7 rr / 34.2 ro (`HUB_BENCH` 14/14),
+  `g6lc_inval_bus` 33.9→17.5 ro / 29.9→12.4 rr (`INVBUS_BENCH` 12/12 + neg
+  oracle), `g6lc_l2_pf` 48.0→31.2 rr (stitch 77.3→56.2, A149 `train_match`
+  bottleneck cleared), `g6lc_l2_tag` 41.6→30.0 / 26.1 rr (`L2TB_MODE=units` PASS),
+  `g6lc_l2_top` 48.8→44.1 rr / 39.0 ro / 39.6 io, `g6lc_server_prefetcher`
+  37.0→29.6 rr / 22.0 ro / 15.0 io, `g6lc_ptw_leg_decode` 38.8→24.0 io (stitch
+  58.2→38.8), `g6lc_rename_read` 34.8→22.2 io, `g6lc_mmu` 37.8→29.2 / 24.1 ro /
+  4.5 rr, `g6lc_ptw` 35.7→27.7 io / 19.1 rr (stitch 59.9→52.5), `ras` 31.7→23.7 /
+  17.1 io, `g6lc_ooo_dispatch` 30.8→24.4 / 22.4 ro, `instr_queue` 43.2→31.8 any
+  / 29.9 rr / 15.0 ro, `issue_read_operands` 40.0→34.5 io, `wt_dcache_missunit`
+  32.5→27.7 / 26.0 io, `csr_regfile` 34.9→30.4 rr, `wt_axi_adapter` 32.0→28.0 rr,
+  `wt_dcache_wbuffer` 31.4→31.0 rr, `aes` 32.9→29.5 / 22.9 ro, `alu` 32.9→31.4 rr,
+  `g6lc_iq_arb` 32.2→31.2 rr, `g6lc_ai_gemm_fp32_norm` 42.4→37.8 io,
+  `g6lc_ai_gemm_fp32_align` 36.7→32.4 io, `g6lc_ai_island_top` 39.6→28.1 rr /
+  22.1 io, `g6lc_ai_gemm_seq` 41.5→35.8 rr / 29.5 io, `g6lc_ai_gemm_store_plan`
+  30.6→28.5 rr.
+  Remote full-top Verilator fork (`hyp8-wave8-sentinel-v1`): scalar/smt2/mc
+  lints all `rc=0` / 0 `%Error`, `verilator-v5.008-g6lc-clkskip` active with
+  `-fclock-skip-sink -fdfg-peephole-pack-bitwise-mux`, `hyp8_mc_sentinel.lua`,
+  `Vg6lc_testharness_*_sentinel_dfg.json` emitted, `gcc-16.2.0-znver4`, `pgo=1`.
+  Evidence in `build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/retire8-caller-plan.md`.
+- [ ] Re-elaborate the promoted defaults + Wave-3/4 reductions against a fresh,
+  hash-pinned config and width census; run `run_hyp8_integration.py`, directed
+  smokes/leaves (incl. `tb_g6lc_l2_pf`, `tb_g6lc_l2`, `tb_g6lc_hyp8_queue`,
+  AI FP32 miter), and matched OpenSBI/Linux witnesses. The focused benches and
+  structural boards do not qualify full boot, synthesis, or 8-FO4 closure.
+
 ### Main-tree fixes carried to the hyp tree
 
 - [x] `hyp8_amo_ready_order` wedge on in-order `cv64a6_imafdc_sv39` (v3

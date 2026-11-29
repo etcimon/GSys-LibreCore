@@ -539,102 +539,95 @@ module g6lc_ptw
     assign pte_gpptr    = {pte.ppn, vaddr_lvl[0][ptw_lvl_q[0]],
                            (G6LCCfg.PtLevels)'(0)};
 
-    // r43-T T2 bundle capture, verbatim from the FSM arm.
+    // r43-T T2 bundle capture: compute dec_n unconditionally and gate the flop
+    // clock-enable with pdec_cap (A38/A146 — eliminates the 120b dec_d guard
+    // broadcast while keeping dec_q identical every cycle).
+    logic pdec_cap;
+    assign pdec_cap = (state_q == PTE_LOOKUP) && data_rvalid_q;
+
     always_comb begin : pdec_dec
-      dec_d = dec_q;
-      if (state_q == PTE_LOOKUP && data_rvalid_q) begin
-              // svt-stage: begin PTW-DEC
-              // r43-T T2: the rdata cycle computes + registers the decode
-              // bundle; PTE_DECODE consumes bundle bits only next cycle.
-              dec_d = '0;
-              dec_d.pte     = pte;
-              dec_d.is_leaf = pte_is_leaf;
-              dec_d.g_map   = pte.g && (ptw_stage_q == S_STAGE || !G6LCCfg.RVH);
-              dec_d.invalid = !pte.v || (!pte.r && pte.w) ||
-                  (|pte.reserved && G6LCCfg.IS_XLEN64) ||
-                  (!G6LCCfg.SvpbmtEn && |pte.pbmt && G6LCCfg.IS_XLEN64) ||
-                  (G6LCCfg.SvpbmtEn && (pte.pbmt == 2'b11) && G6LCCfg.IS_XLEN64) ||
+      // svt-stage: begin PTW-DEC
+      dec_d              = '0;
+      dec_d.pte          = pte;
+      dec_d.is_leaf      = pte_is_leaf;
+      dec_d.g_map        = pte.g && (ptw_stage_q == S_STAGE || !G6LCCfg.RVH);
+      dec_d.invalid      = !pte.v || (!pte.r && pte.w) ||
+          (|pte.reserved && G6LCCfg.IS_XLEN64) ||
+          (!G6LCCfg.SvpbmtEn && |pte.pbmt && G6LCCfg.IS_XLEN64) ||
+          (G6LCCfg.SvpbmtEn && (pte.pbmt == 2'b11) && G6LCCfg.IS_XLEN64) ||
 `ifndef G6LC_MUT_PTW_PBMT_NONLEAF
-                  (G6LCCfg.SvpbmtEn && !(pte.r || pte.x) && |pte.pbmt && G6LCCfg.IS_XLEN64) ||
+          (G6LCCfg.SvpbmtEn && !(pte.r || pte.x) && |pte.pbmt && G6LCCfg.IS_XLEN64) ||
 `endif
-                  (!G6LCCfg.SvnapotEn && pte.n) ||
-                  (G6LCCfg.SvnapotEn && !(pte.r || pte.x) && pte.n);
-              dec_d.napot_n   = pte.n;
-              dec_d.napot64k  = pte_napot64k;
-              dec_d.napot_fault = G6LCCfg.SvnapotEn && pte.n && pte_is_leaf &&
-                                  !pte_napot64k;
-              dec_d.perm_i_fault = pte_perm_i_fault;
-              dec_d.itlb_upd_ok = !pte_perm_i_fault &&
-                  ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
-                                    !enable_g_translation_i)) || !G6LCCfg.RVH);
-              dec_d.perm_d_ok = pte_perm_d_ok;
-              dec_d.dtlb_upd_ok = pte_perm_d_ok &&
-                  ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
-                                    !en_ld_st_g_translation_i)) || !G6LCCfg.RVH);
-              dec_d.misaligned = |misaligned_page;
-              dec_d.ptr_last   = pte_ptr_last;
-              dec_d.lvl_n0     = ptw_lvl_q[0] + 1'b1;
-              // Pointer-arm next-level pointer (the {ppn,vpn,pad}
-              // concatenation), covering every RVH arm; leaf/non-pointer
-              // arms never read pptr_out in the verdict.
-              if (!pte_is_leaf && !pte_ptr_last) begin
-                if (G6LCCfg.RVH) begin
-                  case (ptw_stage_q)
-                    S_STAGE: begin
-                      if (pte_g_tr) begin
-                        dec_d.g_ptr_s   = 1'b1;
-                        dec_d.gpptr_out = pte_gpptr;
-                        dec_d.pptr_out  = {
-                          hgatp_ppn_i[G6LCCfg.PPNW-1:2],
-                          pte_gpptr[G6LCCfg.SV+HYP_EXT*2-1:
-                                    G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-                          (G6LCCfg.PtLevels)'(0)
-                        };
-                        dec_d.lvl_nh    = ptw_lvl_q[0] + 1;
-                      end else begin
-                        dec_d.pptr_out  = pte_gpptr;
-                      end
-                    end
-                    G_INTERMED_STAGE:
-                      dec_d.pptr_out = {pte.ppn, vaddr_lvl[HYP_EXT][ptw_lvl_q[0]],
-                                        (G6LCCfg.PtLevels)'(0)};
-                    G_FINAL_STAGE:
-                      dec_d.pptr_out = {pte.ppn, vaddr_lvl[HYP_EXT*2][ptw_lvl_q[0]],
-                                        (G6LCCfg.PtLevels)'(0)};
-                    default: ;
-                  endcase
-                end else begin
-                  dec_d.pptr_out = pte_gpptr;
-                end
+          (!G6LCCfg.SvnapotEn && pte.n) ||
+          (G6LCCfg.SvnapotEn && !(pte.r || pte.x) && pte.n);
+      dec_d.napot_n      = pte.n;
+      dec_d.napot64k     = pte_napot64k;
+      dec_d.napot_fault  = G6LCCfg.SvnapotEn && pte.n && pte_is_leaf && !pte_napot64k;
+      dec_d.perm_i_fault = pte_perm_i_fault;
+      dec_d.itlb_upd_ok  = !pte_perm_i_fault &&
+          ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
+                            !enable_g_translation_i)) || !G6LCCfg.RVH);
+      dec_d.perm_d_ok    = pte_perm_d_ok;
+      dec_d.dtlb_upd_ok  = pte_perm_d_ok &&
+          ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
+                            !en_ld_st_g_translation_i)) || !G6LCCfg.RVH);
+      dec_d.misaligned   = |misaligned_page;
+      dec_d.ptr_last     = pte_ptr_last;
+      dec_d.lvl_n0       = ptw_lvl_q[0] + 1'b1;
+      if (!pte_is_leaf && !pte_ptr_last) begin
+        if (G6LCCfg.RVH) begin
+          case (ptw_stage_q)
+            S_STAGE: begin
+              if (pte_g_tr) begin
+                dec_d.g_ptr_s   = 1'b1;
+                dec_d.gpptr_out = pte_gpptr;
+                dec_d.pptr_out  = {
+                  hgatp_ppn_i[G6LCCfg.PPNW-1:2],
+                  pte_gpptr[G6LCCfg.SV+HYP_EXT*2-1:
+                            G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+                  (G6LCCfg.PtLevels)'(0)
+                };
+                dec_d.lvl_nh    = ptw_lvl_q[0] + 1;
+              end else begin
+                dec_d.pptr_out  = pte_gpptr;
               end
-              if (G6LCCfg.RVH) begin
-                // Leaf g-translation arms and the shared RVH checks --
-                // vaddr_lvl[HYP_EXT*]/gptw_pptr_q/gpaddr[z] are only driven
-                // under RVH, so their reads stay inside this guard.
-                if (pte_is_leaf && ptw_stage_q == S_STAGE && pte_g_tr) begin
-                  dec_d.g_leaf_s = 1'b1;
-                  dec_d.gp_out   = gpaddr[ptw_lvl_q[0]];
-                  dec_d.pptr_out = {
-                    hgatp_ppn_i[G6LCCfg.PPNW-1:2],
-                    gpaddr[ptw_lvl_q[0]][G6LCCfg.GPLEN-1:
-                                         G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-                    (G6LCCfg.PtLevels)'(0)
-                  };
-                end
-                if (pte_is_leaf && ptw_stage_q == G_INTERMED_STAGE) begin
-                  dec_d.g_leaf_i  = 1'b1;
-                  dec_d.pptr_out  = {pte.ppn[G6LCCfg.GPPNW-1:0], gptw_pptr_q[11:0]};
-                  if (ptw_lvl_q[0] == 1) dec_d.pptr_out[20:0] = gptw_pptr_q[20:0];
-                  if (ptw_lvl_q[0] == 0) dec_d.pptr_out[29:0] = gptw_pptr_q[29:0];
-                end
-                dec_d.rvh_adu_err = !pte_is_leaf && (pte.a || pte.d || pte.u);
-                dec_d.rvh_ppn_err =
-                    ((v_i && is_instr_ptw_q) || (ld_st_v_i && !is_instr_ptw_q)) &&
-                    ptw_stage_q == S_STAGE &&
-                    (|pte.ppn[G6LCCfg.PPNW-1:G6LCCfg.GPPNW] != 1'b0);
-              end
-              // svt-stage: end PTW-DEC
+            end
+            G_INTERMED_STAGE:
+              dec_d.pptr_out = {pte.ppn, vaddr_lvl[HYP_EXT][ptw_lvl_q[0]],
+                                (G6LCCfg.PtLevels)'(0)};
+            G_FINAL_STAGE:
+              dec_d.pptr_out = {pte.ppn, vaddr_lvl[HYP_EXT*2][ptw_lvl_q[0]],
+                                (G6LCCfg.PtLevels)'(0)};
+            default: ;
+          endcase
+        end else begin
+          dec_d.pptr_out = pte_gpptr;
+        end
       end
+      if (G6LCCfg.RVH) begin
+        if (pte_is_leaf && ptw_stage_q == S_STAGE && pte_g_tr) begin
+          dec_d.g_leaf_s = 1'b1;
+          dec_d.gp_out   = gpaddr[ptw_lvl_q[0]];
+          dec_d.pptr_out = {
+            hgatp_ppn_i[G6LCCfg.PPNW-1:2],
+            gpaddr[ptw_lvl_q[0]][G6LCCfg.GPLEN-1:
+                                 G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+            (G6LCCfg.PtLevels)'(0)
+          };
+        end
+        if (pte_is_leaf && ptw_stage_q == G_INTERMED_STAGE) begin
+          dec_d.g_leaf_i  = 1'b1;
+          dec_d.pptr_out  = {pte.ppn[G6LCCfg.GPPNW-1:0], gptw_pptr_q[11:0]};
+          if (ptw_lvl_q[0] == 1) dec_d.pptr_out[20:0] = gptw_pptr_q[20:0];
+          if (ptw_lvl_q[0] == 0) dec_d.pptr_out[29:0] = gptw_pptr_q[29:0];
+        end
+        dec_d.rvh_adu_err = !pte_is_leaf && (pte.a || pte.d || pte.u);
+        dec_d.rvh_ppn_err =
+            ((v_i && is_instr_ptw_q) || (ld_st_v_i && !is_instr_ptw_q)) &&
+            ptw_stage_q == S_STAGE &&
+            (|pte.ppn[G6LCCfg.PPNW-1:G6LCCfg.GPPNW] != 1'b0);
+      end
+      // svt-stage: end PTW-DEC
     end
   end else begin : gen_pdec_tie
     assign dec_d = dec_q;
@@ -1182,7 +1175,7 @@ module g6lc_ptw
       if (PDEC) begin
         if (req_port_i.data_rvalid && (state_q == PTE_LOOKUP)) pte_q <= endian_data;
         if (flush_i) dec_q <= '0;
-        else         dec_q <= dec_d;
+        else if ((state_q == PTE_LOOKUP) && data_rvalid_q) dec_q <= dec_d;
       end
 
       if (G6LCCfg.RVH) begin

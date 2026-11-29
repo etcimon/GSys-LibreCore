@@ -258,21 +258,37 @@ module instr_queue
   // Slots past the first predicted-taken CF are dropped here, not in L1: the
   // realigner still emitted them, and L2/L3 may drop but never modify (SPEC §0).
   assign valid = valid_i & branch_mask & {NrSlot{win_live}};
-  // input slot i is served by FIFO (i + idx_is_q)
-  always_comb begin : gen_compact_slots
-    fifo_idx_t rank;
-    rank = '0;
-    fifo_pos = '0;
-    slot_fifo = '0;
-    for (int unsigned s = 0; s < NrSlot; s++) begin
-      slot_fifo[s] = (idx_is_q + rank) & IdxMask;
-      if (valid[s]) begin
-        fifo_pos[slot_fifo[s]] = 1'b1;
-        rank = rank + 1'b1;
+  // A118/A140: pre-rotate instr_queue_full from flops and compute per-slot
+  // popcount rank independently (no loop-carried rank accumulator) so
+  // instr_overflow evaluates directly off valid + flop-rotated full flags.
+  logic [NrFifo-1:0] full_rot;
+  for (genvar r = 0; r < NrFifo; r++) begin : gen_full_rot
+    assign full_rot[r] = instr_queue_full[(idx_is_q + fifo_idx_t'(r)) & IdxMask];
+  end
+
+  logic [NrSlot-1:0] slot_ovf;
+  for (genvar s = 0; s < NrSlot; s++) begin : gen_slot_fifo
+    if (s == 0) begin : gen_sf0
+      assign slot_fifo[0] = idx_is_q & IdxMask;
+      assign slot_ovf[0]  = valid[0] && full_rot[0];
+    end else begin : gen_sfn
+      fifo_idx_t rank_s;
+      always_comb begin
+        rank_s = '0;
+        for (int unsigned k = 0; k < s; k++) rank_s = rank_s + fifo_idx_t'(valid[k]);
       end
+      assign slot_fifo[s] = (idx_is_q + rank_s) & IdxMask;
+      assign slot_ovf[s]  = valid[s] && full_rot[rank_s];
     end
   end
-  assign instr_overflow = |(instr_queue_full & fifo_pos);
+  for (genvar f = 0; f < NrFifo; f++) begin : gen_fifo_pos
+    logic [NrSlot-1:0] fhit;
+    for (genvar s = 0; s < NrSlot; s++) begin : gen_fs
+      assign fhit[s] = valid[s] && (slot_fifo[s] == fifo_idx_t'(f));
+    end
+    assign fifo_pos[f] = |fhit;
+  end
+  assign instr_overflow = |slot_ovf;
   // I7: if any needed slot cannot enqueue, push none (then replay).
   // Leftover-complete slot0 is the previous window's carry: if it fits
   // and later slots overflow, push slot0 and replay the rest
@@ -285,10 +301,25 @@ module instr_queue
       : (fifo_pos & {NrFifo{g6lc_fetch_pkg::packet_accept(instr_overflow)}});
   assign push_instr_fifo = push_instr
       & {NrFifo{g6lc_fetch_pkg::packet_accept(address_overflow)}};
-  // Rotated BACK into realigner slot order: the frontend's cf_consumed / ras_push
-  // index by input slot, so returning FIFO order here would credit the wrong slot.
+  // A118 exact boolean identities for consumed_o[s]:
+  //   - under !instr_overflow, lo_partial==0 and push_address == |(valid & taken),
+  //     so !address_overflow === !(full_address && |(valid & taken));
+  //   - under lo_partial, push_address == taken[0],
+  //     so !address_overflow === !(full_address && taken[0]).
+  // Eliminates push_address (5.5) + address_overflow (3.8) off consumed_o.
+  logic any_taken_valid, pkt_addr_ok, lo_addr_ok;
+  assign any_taken_valid = |(valid & taken);
+  assign pkt_addr_ok     = !(full_address && any_taken_valid);
+  assign lo_addr_ok      = !(full_address && taken[0]);
   for (genvar s = 0; s < NrSlot; s++) begin : gen_consumed_slots
-    assign consumed_o[s] = valid[s] && push_instr_fifo[slot_fifo[s]];
+    if (s == 0) begin : gen_cs0
+      assign consumed_o[0] = valid[0] &&
+          ((g6lc_fetch_pkg::packet_accept(instr_overflow) && pkt_addr_ok) ||
+           (lo_partial && lo_addr_ok));
+    end else begin : gen_csn
+      assign consumed_o[s] = valid[s] &&
+          g6lc_fetch_pkg::packet_accept(instr_overflow) && pkt_addr_ok;
+    end
   end
 
   // First unpushed slot after a leftover-complete slot0 push. Replay must resume
@@ -313,10 +344,7 @@ module instr_queue
   // (18 → 10 structural FO4 into push_seq_d / idx_is_d). Exhaustively proved
   // equal with Yosys SAT for NrFifo = 2, 4, 8:
   // sv-timing/fixtures/auto_correct/instr_queue_shamt_equiv.sv.
-  // Count of post-mask valids, before admission. The trace sequence
-  // advances by this count. Rejected packets leave a gap; push_seq is
-  // not an architectural handshake. The fill pointer still uses shamt,
-  // which is zero when the packet is not pushed.
+  // Count of post-mask valids, before admission.
   logic [ShamtW-1:0] valid_count;
   always_comb begin : gen_valid_count
     valid_count = '0;
@@ -445,7 +473,11 @@ module instr_queue
   // hyp8: a dead-epoch window never replays — the epoch bump already owns the
   // restart, and re-presenting it would resurrect wrong-path work.
   assign address_overflow = full_address & push_address;
-  assign replay_o = win_live & (instr_overflow | address_overflow);
+  // A118 exact boolean identity: (instr_overflow | address_overflow) ===
+  // (instr_overflow | (full_address & any_taken_valid)), because when
+  // instr_overflow==0 we have lo_partial==0 and push_address==any_taken_valid.
+  // Eliminates lo_partial (5.1) + push_address (5.5) + address_overflow (3.1) off replay_o.
+  assign replay_o = win_live & (instr_overflow | (full_address & any_taken_valid));
   // Replay the I$ window (exception_addr_i = response window base), not slot0.
   // Leftover-complete slot0 is the carry PC in the previous window
   // (s4-v-norepl-npc: overflow replay'd 12956 then npc 12960/12968).
@@ -453,7 +485,10 @@ module instr_queue
   // was always 0 on overflow. Not leftover_pending hold / I$ take drop.
   // Leftover-complete slot0 push: replay the first unpushed rest PC
   // (ld ra@1295a), not the completing window (would leftover_drop).
-  assign replay_addr_o = (lo_partial && rest_found && |push_instr_fifo)
+  // A118 exact identity: when lo_partial holds, push_address == taken[0], so
+  // (lo_partial && !address_overflow) === (lo_partial && !(full_address && taken[0])).
+  // Eliminates push_address (5.5) + address_overflow (4.2) off replay_addr_o.
+  assign replay_addr_o = (lo_partial && rest_found && !(full_address && taken[0]))
       ? rest_addr : exception_addr_i;
 
   // ----------------------
@@ -756,16 +791,13 @@ module instr_queue
     );
   end
 
-  // Address admission consumes the selected CF directly. The checkpoint
-  // payload in instr_data_in is allocated from consumed_o, so it must not
-  // feed this admission path. NoCF is the zero encoding, so the gathered
-  // `taken` equals `instr_data_in[f].cf != NoCF`.
-  always_comb begin : gen_push_address
-    push_address = 1'b0;
-    for (int unsigned f = 0; f < NrFifo; f++) begin
-      push_address |= push_instr[f] & (fsel_none[f] ? taken[0] : |(taken & fsel_oh[f]));
-    end
-  end
+  // A118 exact identity: push_instr is slot0_pos under lo_partial (valid[0]==1
+  // guaranteed by leftover_slot0_push), '0 under instr_overflow, and fifo_pos
+  // otherwise (mapping each valid slot s to its unique FIFO). Thus push_address
+  // depends only on taken, valid, lo_partial, and instr_overflow — zero
+  // dependency on push_instr[f], fsel_oh[f], or slot_fifo[s].
+  assign push_address = lo_partial ? taken[0]
+      : (g6lc_fetch_pkg::packet_accept(instr_overflow) && (|(valid & taken)));
 
   g6lc_fifo_v3 #(
       .FPGA_ALTERA(G6LCCfg.FpgaAlteraEn),

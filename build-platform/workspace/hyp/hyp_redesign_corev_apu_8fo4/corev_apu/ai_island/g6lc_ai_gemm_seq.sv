@@ -1585,12 +1585,11 @@ module g6lc_ai_gemm_seq #(
   // (FP8 E4M3/E5M2, FP16, BF16, FP32).  SP24 and reserved codes stay on the
   // integer path where the sequencer's numfmt check / descriptor grant will
   // reject them before the MAC.
-  // Static per job (numfmt_q is latched at start), so this is a configuration
-  // select rather than a per-cycle mux in the MAC's critical path.
-  assign pe_float_en = (numfmt_q inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
-  // Pipelined datapath live for this job's format.
-  assign dot_pipe_en = (DotPipeFloat && pe_float_en) ||
-                       (DotPipeInt && !pe_float_en);
+  // A134 cached job-static predicates (registered alongside numfmt_q at start_i):
+  // removes 11.0 FO4 (pe_float_en 4.0 + dot_pipe_en 7.0) off seed_capture / c_r0_bank.
+  logic pe_float_en_q, dot_pipe_en_q;
+  assign pe_float_en = pe_float_en_q;
+  assign dot_pipe_en = dot_pipe_en_q;
   always_comb for (int unsigned g = 0; g < OutCols; g++)
     pe_sum[g] = pe_float_en ? pe_sum_float[g] : pe_sum_int[g];
 
@@ -2550,16 +2549,15 @@ module g6lc_ai_gemm_seq #(
       end
     end
 `else
-    // A118: c_r0_bank/c_r0_addr select solely on rd_sel_seed (accumulate seed)
-    // vs store_pair (pair vs single), removing w_fetch_needed -> rd_sel_store
-    // -> rd_sel_pair (~19 FO4) from the C-bank port-0 read index. Exact because
-    // rd_sel_seed and rd_sel_store are mutually exclusive and c_r0_req carries
-    // the exact enable.
+    // A118: in ST_MAC && acc_mode_q, planned store fetches never run (rd_sel_store
+    // requires !acc_mode_q in ST_MAC), so selecting seed_bank_c/seed_addr_c on
+    // pure flops (state_q == ST_MAC && acc_mode_q) is 100% exact whenever
+    // c_r0_req holds — eliminating dot_valid -> seed_capture -> rd_sel_seed (~16 FO4).
     c_r0_req = rd_sel_seed || rd_sel_single || rd_sel_pair;
-    c_r0_bank = rd_sel_seed ? seed_bank_c :
+    c_r0_bank = (state_q == ST_MAC && acc_mode_q) ? seed_bank_c :
                 store_pair  ? (DualCRead ? rd_bank_c[0] : rd_hold_bank_c) :
                               rd_single_bank_c;
-    c_r0_addr = rd_sel_seed ? seed_addr_c :
+    c_r0_addr = (state_q == ST_MAC && acc_mode_q) ? seed_addr_c :
                 store_pair  ? (DualCRead ? rd_addr_c[0] : rd_hold_addr_c) :
                               rd_single_addr_c;
     c_r1_req = DualCRead && rd_sel_pair;
@@ -2928,6 +2926,20 @@ module g6lc_ai_gemm_seq #(
   logic [1:0] lc_plan_phase_q;
   logic [AddrWidth-1:0] lc_next_addr_q;
   logic [31:0] lc_plan_left_q, lc_plan_limit_q, lc_plan_stripe_q;
+  // A10/A119: narrow beat-level stripe remainder off beat-aligned lc_plan_addr
+  // (exact equivalent of dram_beats_in_stripe without 37-FO4 function billing).
+  logic [31:0] lc_plan_stripe_c;
+  if (NrChannels <= 1) begin : gen_lc_stripe_1ch
+    assign lc_plan_stripe_c = 32'd255;
+  end else if (ChanShift <= BeatAlignW) begin : gen_lc_stripe_tiny
+    assign lc_plan_stripe_c = 32'd1;
+  end else begin : gen_lc_stripe_nch
+    localparam int unsigned LC_SBW = ChanShift - BeatAlignW;
+    logic [LC_SBW:0] lc_rem_beats;
+    assign lc_rem_beats = {1'b1, {LC_SBW{1'b0}}} - {1'b0, lc_plan_addr[ChanShift-1:BeatAlignW]};
+    assign lc_plan_stripe_c = (lc_rem_beats == '0) ? 32'd1 :
+                              (32'(lc_rem_beats) > 32'd255) ? 32'd255 : 32'(lc_rem_beats);
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) lc_next_addr_q <= '0;
     else if (state_q != ST_LC) lc_next_addr_q <= beat_align(pc_q);
@@ -2948,8 +2960,7 @@ module g6lc_ai_gemm_seq #(
         end
         1: begin
           lc_plan_limit_q <= lc_plan_left_q > MaxBurstBeats ? 32'(MaxBurstBeats) : lc_plan_left_q;
-          lc_plan_stripe_q <= g6lc_ai_island_cfg_pkg::dram_beats_in_stripe(
-              NrChannels, ChanShift, BytesPerBeat, 64'(lc_plan_addr));
+          lc_plan_stripe_q <= lc_plan_stripe_c;
           lc_plan_phase_q <= 2;
         end
         2: begin
@@ -3083,28 +3094,27 @@ module g6lc_ai_gemm_seq #(
   end
   // pragma translate_on
 
-  always_comb begin : account_load_transactions
-    ar_inflight_d = ar_inflight_q;
-    burst_first_d = burst_first_q;
-    if (state_q == ST_IDLE || (state_q == ST_CHK && !bad_job)) begin
-      ar_inflight_d = '0;
-      burst_first_d = 1'b0;
-    end else if (load_active) begin
-      unique case ({load_ar_fire, load_r_fire && axi_resp_s.r.last})
-        2'b10: begin
-          ar_inflight_d = ar_inflight_q + AROutW'(1);
-          if (ar_inflight_q == '0) burst_first_d = 1'b1;
-        end
-        2'b01: begin
-          ar_inflight_d = ar_inflight_q - AROutW'(1);
-          burst_first_d = ar_inflight_q > AROutW'(1);
-        end
-        2'b11: burst_first_d = 1'b1;
-        default: ;
-      endcase
-      if (load_r_fire && !axi_resp_s.r.last) burst_first_d = 1'b0;
-    end
-  end
+  // A38/A118: ar_inflight_q and burst_first_q are already zero in ST_IDLE and
+  // ST_CHK (whether bad_job holds or not), so removing !bad_job severs the
+  // 40.4-FO4 bad_job -> ar_inflight_d/burst_first_d cone; local acct_r_fire
+  // avoids load_r_fire's bank-write fanout broadcast.
+  logic acct_clr, acct_r_fire, acct_r_last, acct_ar_inc, acct_r_dec;
+  assign acct_clr    = (state_q == ST_IDLE) || (state_q == ST_CHK);
+  assign acct_r_fire = load_r_ready && axi_resp_s.r_valid;
+  assign acct_r_last = acct_r_fire && axi_resp_s.r.last;
+  assign acct_ar_inc = load_active && load_ar_fire && !acct_r_last;
+  assign acct_r_dec  = load_active && !load_ar_fire && acct_r_last;
+  assign ar_inflight_d = acct_clr    ? '0 :
+                         acct_ar_inc ? (ar_inflight_q + AROutW'(1)) :
+                         acct_r_dec  ? (ar_inflight_q - AROutW'(1)) :
+                                       ar_inflight_q;
+  assign burst_first_d = acct_clr                             ? 1'b0 :
+                         !load_active                         ? burst_first_q :
+                         (acct_r_fire && !axi_resp_s.r.last)  ? 1'b0 :
+                         (load_ar_fire && acct_r_last)        ? 1'b1 :
+                         (load_ar_fire && ar_inflight_q == '0)? 1'b1 :
+                         (acct_r_last && !load_ar_fire)       ? (ar_inflight_q > AROutW'(1)) :
+                                                                burst_first_q;
   logic load_complete_q, load_done_event;
   // Completion belongs to accepted descriptors, for ordered and split IDs.
   // Keep the terminal event through the seed-product join, even after the
@@ -3446,8 +3456,10 @@ module g6lc_ai_gemm_seq #(
       end
       // r21: the FSM consumes the recorded completion one edge after the
       // terminal handshake; no acceptance logic sits on the state path.
-      ST_LA: if (load_complete_q) state_d = skip_b ? ST_MAC : ST_LB;
-      ST_LB: if (load_complete_q) state_d = ST_MAC;
+      ST_LA: if (load_complete_q)
+        state_d = skip_b ? (acc_mode_q ? (lc_mul_ready_q ? ST_LC : ST_LA) : ST_MAC) : ST_LB;
+      ST_LB: if (load_complete_q)
+        state_d = acc_mode_q ? (lc_mul_ready_q ? ST_LC : ST_LB) : ST_MAC;
       ST_LC: begin
         if (err_q) begin
           if (!lc_ar_busy_q) state_d = ST_DONE;
@@ -3455,14 +3467,12 @@ module g6lc_ai_gemm_seq #(
       end
       ST_MAC: begin
         if (mac_quiet && stc_i_q >= m_q && !aw_sent_q) state_d = ST_DONE;
-        else if (store_reset) state_d = ST_STC;
+        else if ((!DualCRead || acc_mode_q) && mac_quiet) state_d = ST_STC;
       end
       ST_STC: if (store_b_fire && store_rows_done) state_d = ST_DONE;
       ST_DONE: state_d = ST_IDLE;
       default: state_d = ST_IDLE;
     endcase
-    if (acc_mode_q && state_d == ST_MAC && state_q != ST_MAC && state_q != ST_LC)
-      state_d = lc_mul_ready_q ? ST_LC : state_q;
   end
   always_comb begin : job_error
     err_d = err_q;
@@ -4486,6 +4496,8 @@ module g6lc_ai_gemm_seq #(
       m_q <= '0; n_q <= '0; k_q <= '0;
       lda_q <= '0; ldb_q <= '0; ldc_q <= '0;
       numfmt_q <= '0;
+      pe_float_en_q <= 1'b0;
+      dot_pipe_en_q <= DotPipeInt;
       acc_mode_q <= 1'b0;
       pa_q <= '0; pb_q <= '0; pc_q <= '0;
       i_q <= '0; j_q <= '0; t_q <= '0;
@@ -4703,6 +4715,9 @@ module g6lc_ai_gemm_seq #(
         ldb_q <= ldb_i;
         ldc_q <= ldc_i;
         numfmt_q <= numfmt_i;
+        pe_float_en_q <= (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
+        dot_pipe_en_q <= (DotPipeFloat && (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7})) ||
+                         (DotPipeInt && !(numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7}));
         acc_mode_q <= accumulate_i;
         pa_q  <= ptr_a_i;
         pb_q  <= ptr_b_i;

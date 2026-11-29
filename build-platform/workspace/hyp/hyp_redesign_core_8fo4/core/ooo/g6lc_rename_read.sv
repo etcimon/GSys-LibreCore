@@ -211,16 +211,29 @@ module g6lc_rename_read
                           !(FP_EN && is_fpr_rd_i[gp]);
     assign need_fp[gp]  = FP_EN && valid_i[gp] && need_rd_i[gp] &&
                           is_fpr_rd_i[gp];
-    // Earlier takes by lanes sharing this lane's bank (static unroll).
-    always_comb begin : p_prior
-      taken_lt[gp]  = '0;
-      ftaken_lt[gp] = '0;
-      for (int unsigned ge = 0; ge < NR_PORTS; ge++) begin
-        if ((ge < gp) && ((ge % FL_BANKS) == (gp % FL_BANKS))) begin
-          if (alloc_do[ge])  taken_lt[gp]  |= lone_p[ge];
-          if (falloc_do[ge]) ftaken_lt[gp] |= flone_p[ge];
+    // A140: flat per-bit OR for earlier takes by lanes sharing this lane's bank
+    // (replaces procedural loop-carried |= on taken_lt/ftaken_lt).
+    for (genvar b = 0; b < PRF_ENTRIES; b++) begin : gen_tk_int
+      logic [NR_PORTS-1:0] tk_b;
+      for (genvar ge = 0; ge < NR_PORTS; ge++) begin : gen_ge
+        if ((ge < gp) && ((ge % FL_BANKS) == (gp % FL_BANKS))) begin : gen_same_bank
+          assign tk_b[ge] = alloc_do[ge] & lone_p[ge][b];
+        end else begin : gen_other_bank
+          assign tk_b[ge] = 1'b0;
         end
       end
+      assign taken_lt[gp][b] = |tk_b;
+    end
+    for (genvar b = 0; b < FPN; b++) begin : gen_tk_fp
+      logic [NR_PORTS-1:0] ftk_b;
+      for (genvar ge = 0; ge < NR_PORTS; ge++) begin : gen_ge
+        if ((ge < gp) && ((ge % FL_BANKS) == (gp % FL_BANKS))) begin : gen_same_bank
+          assign ftk_b[ge] = falloc_do[ge] & flone_p[ge][b];
+        end else begin : gen_other_bank
+          assign ftk_b[ge] = 1'b0;
+        end
+      end
+      assign ftaken_lt[gp][b] = |ftk_b;
     end
     // r127: one-hot pick as a two-level group hierarchy (groups of PICK_GS
     // entries): per-group isolate and group-any in parallel, one isolate
@@ -243,10 +256,15 @@ module g6lc_rename_read
       logic [PGW-1:0]              gidx;
       logic [PICK_LW-1:0]          lix;
       if (pool == 0) begin : gen_src_int
-        assign cand = (PNG*PICK_GS)'(free_q_i & bank_mask(gp) & ~taken_lt[gp] &
-                                     ~PRF_ENTRIES'(1));
+        localparam logic [PRF_ENTRIES-1:0] BMASK_INT = bank_mask(gp) & ~PRF_ENTRIES'(1);
+        logic [PRF_ENTRIES-1:0] base_free;
+        assign base_free = free_q_i & BMASK_INT;
+        assign cand = (PNG*PICK_GS)'(base_free & ~taken_lt[gp]);
       end else begin : gen_src_fp
-        assign cand = (PNG*PICK_GS)'(ffree_q_i & fbank_mask(gp) & ~ftaken_lt[gp]);
+        localparam logic [FPN-1:0] BMASK_FP = fbank_mask(gp);
+        logic [FPN-1:0] base_ffree;
+        assign base_ffree = ffree_q_i & BMASK_FP;
+        assign cand = (PNG*PICK_GS)'(base_ffree & ~ftaken_lt[gp]);
       end
       for (genvar g = 0; g < PNG; g++) begin : gen_g
         logic [PICK_GS-1:0] x;

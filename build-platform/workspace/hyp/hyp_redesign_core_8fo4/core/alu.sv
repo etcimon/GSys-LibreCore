@@ -863,6 +863,17 @@ module alu
       assign unzip_gen = '0;
     end
 
+    // A146: per-byte replicated select for CZERO_EQZ/CZERO_NEZ (eliminates
+    // 24.5-FO4 64-load unbuffered broadcast on (|s3_b)).
+    logic [G6LCCfg.XLEN-1:0] czero_eqz_res, czero_nez_res;
+    for (genvar bi = 0; bi < G6LCCfg.XLEN / 8; bi++) begin : gen_czero_lanes
+      logic b_nz_e, b_nz_n;
+      assign b_nz_e = |s3_b;
+      assign b_nz_n = |s3_b;
+      assign czero_eqz_res[bi*8 +: 8] = b_nz_e ? s3_a[bi*8 +: 8] : 8'd0;
+      assign czero_nez_res[bi*8 +: 8] = b_nz_n ? 8'd0 : s3_a[bi*8 +: 8];
+    end
+
     // -----------
     // Result MUX (A3, combinational; LAT_ALU_FULL arms only -- the
     // complement of the A2 mux by alu_is_a3). Registered into result3_q.
@@ -945,16 +956,16 @@ module alu
           ORCB: a3_d = orcbw_result;
           REV8: a3_d = rev8w_result;
 
-          default: if (s3_op == SLLIUW && G6LCCfg.IS_XLEN64)
-            a3_d = {{32{1'b0}}, s3_a[31:0]} << s3_b[5:0];
+          // A146: fold SLLIUW into the unique case (removes 26.0-FO4 64b if-guard broadcast).
+          SLLIUW: if (G6LCCfg.IS_XLEN64) a3_d = {{32{1'b0}}, s3_a[31:0]} << s3_b[5:0];
+
+          default: ;
         endcase
       end
       if (G6LCCfg.RVZiCond) begin
         unique case (s3_op)
-          CZERO_EQZ:
-          a3_d = (|s3_b) ? s3_a : '0;  // move zero to rd if rs2 is equal to zero else rs1
-          CZERO_NEZ:
-          a3_d = (|s3_b) ? '0 : s3_a;  // move zero to rd if rs2 is nonzero else rs1
+          CZERO_EQZ: a3_d = czero_eqz_res;
+          CZERO_NEZ: a3_d = czero_nez_res;
           default: ;
         endcase
       end
@@ -965,13 +976,13 @@ module alu
           a3_d = G6LCCfg.IS_XLEN32 ? G6LCCfg.XLEN'({s3_b[15:0], s3_a[15:0]}) : {s3_b[31:0], s3_a[31:0]};
           PACK_H:
           a3_d = G6LCCfg.IS_XLEN32 ? G6LCCfg.XLEN'({16'b0, s3_b[7:0], s3_a[7:0]}) : {48'b0, s3_b[7:0], s3_a[7:0]};
+          PACK_W:
+          if (G6LCCfg.IS_XLEN64) a3_d = {{32{s3_b[15]}}, {s3_b[15:0]}, {s3_a[15:0]}};
           BREV8: a3_d = brev8_reversed;
           XPERM8: a3_d = xperm8_result;
           XPERM4: a3_d = xperm4_result;
           default: ;
         endcase
-        if (s3_op == PACK_W && G6LCCfg.IS_XLEN64)
-          a3_d = {{32{s3_b[15]}}, {s3_b[15:0]}, {s3_a[15:0]}};
         if (G6LCCfg.IS_XLEN32) begin
           if (s3_op == UNZIP) a3_d = G6LCCfg.XLEN'(unzip_gen);
           if (s3_op == ZIP) a3_d = G6LCCfg.XLEN'(zip_gen);

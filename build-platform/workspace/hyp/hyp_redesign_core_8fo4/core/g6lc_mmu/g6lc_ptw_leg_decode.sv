@@ -123,18 +123,26 @@ module g6lc_ptw_leg_decode
                       (ptr_err  ? PROPAGATE_ERROR : WAIT_GRANT);
 
   if (!G6LCCfg.RVH) begin : gen_no_rvh
-    logic advance_ptr;
+    logic advance_ptr_lvl;
     logic [(G6LCCfg.VpnLen/G6LCCfg.PtLevels)-1:0] vpn_sel;
     logic [G6LCCfg.PLEN-1:0]                      next_pptr;
-    assign advance_ptr      = allow_access && !pte_invalid && !is_leaf && !last_lvl;
+    // A146: per-byte replicated advance_ptr select on 56-bit leg_ptw_pptr_n
+    // (eliminates 56-load unbuffered broadcast penalty on advance_ptr).
+    assign advance_ptr_lvl  = allow_access && !pte_invalid && !is_leaf && !last_lvl;
     assign vpn_sel          = (ptw_lvl_q[0] == '0) ? vaddr_lvl[0][0] : vaddr_lvl[0][1];
     assign next_pptr        = {pte.ppn, vpn_sel, (G6LCCfg.PtLevels)'(0)};
     assign leg_ptw_stage_d  = ptw_stage_q;
     assign leg_gptw_pptr_n  = gptw_pptr_q;
     assign leg_gpaddr_n     = gpaddr_q;
     assign leg_gpte_d       = '0;
-    assign leg_ptw_lvl_n[0] = advance_ptr ? (ptw_lvl_q[0] + 1'b1) : ptw_lvl_q[0];
-    assign leg_ptw_pptr_n   = advance_ptr ? next_pptr : ptw_pptr_q;
+    assign leg_ptw_lvl_n[0] = advance_ptr_lvl ? (ptw_lvl_q[0] + 1'b1) : ptw_lvl_q[0];
+    for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_pptr_slice
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+      logic adv_b;
+      assign adv_b = allow_access && !pte_invalid && !is_leaf && !last_lvl;
+      assign leg_ptw_pptr_n[HI:LO] = adv_b ? next_pptr[HI:LO] : ptw_pptr_q[HI:LO];
+    end
   end else begin : gen_rvh
     always_comb begin : legacy_dec_aux
       automatic logic [G6LCCfg.PLEN-1:0] pptr;

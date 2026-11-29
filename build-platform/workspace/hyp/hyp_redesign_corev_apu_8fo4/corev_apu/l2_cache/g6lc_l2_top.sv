@@ -1098,7 +1098,16 @@ assign mst_req_o  = slv_req_i;
   // A pf fill head with waiters still claims the serve channel (the waiters
   // are demand readers); a waitless pf head retires without a slave burst.
   assign head_pf        = PF_EN && (fifo_cnt_q != '0) && head_pf_bit;
-  assign serve_pend     = (fifo_cnt_q != '0) &&
+  // A134/relaxed pipeline: register pf_retire_q by 1 cycle (cancelling capture
+  // if a same-cycle mshr_alloc attaches a waiter). Demand hits/misses incur 0
+  // added latency while S_TAG, pf_probe_fire, and serve_idx_d read a 0-FO4 flop
+  // instead of head_idx -> head_state -> pf_retire (20.7 FO4 removed).
+  logic pf_retire_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pf_retire_q
+    if (!rst_ni) pf_retire_q <= 1'b0;
+    else         pf_retire_q <= pf_retire && !pf_retire_q && !mshr_alloc;
+  end
+  assign serve_pend     = (fifo_cnt_q != '0) && !pf_retire_q &&
                           (head_state == F_READY) &&
                           !((head_pf || fill_eserved_q[head_idx]) && !mshr_waiter_valid);
   assign pf_retire      = (fifo_cnt_q != '0) &&
@@ -1276,21 +1285,26 @@ assign mst_req_o  = slv_req_i;
     assign rdtrk_probe_match = '0;
   end
 
-  logic merge_order_block, after_match;
+  logic merge_order_block;
   logic fill_ar_hold_q, fill_ar_hold_d;
   logic fill_ar_offer, bypass_ar_offer;
-  always_comb begin
-    merge_order_block=1'b0;
-    after_match=1'b0;
-    for(int unsigned n=0;n<MSHR_DEPTH;n++)begin
-      if(n<int'(fifo_cnt_q))begin
-        if(mshr_lookup_hit && fifo_q[fifo_wrap((MSHR_W+1)'(fifo_rd_q)+(MSHR_W+1)'(n))]==mshr_lookup_idx)
-          after_match=1'b1;
-        else if(after_match && mshr_id_match[fifo_q[fifo_wrap((MSHR_W+1)'(fifo_rd_q)+(MSHR_W+1)'(n))]])
-          merge_order_block=1'b1;
-      end
+  // A140: flat genvar prefix-OR replaces serial after_match -> merge_order_block
+  // loop (cuts 22.5 -> ~5 FO4 off S_TAG -> dem_mshr_alloc -> fifo_rd_d).
+  logic [MSHR_DEPTH-1:0] mo_hit, mo_idm, mo_blk;
+  for (genvar n = 0; n < MSHR_DEPTH; n++) begin : gen_merge_order
+    logic [MSHR_W-1:0] mo_idx;
+    logic              mo_vld;
+    assign mo_vld    = (n < int'(fifo_cnt_q));
+    assign mo_idx    = fifo_q[fifo_wrap((MSHR_W + 1)'(fifo_rd_q) + (MSHR_W + 1)'(n))];
+    assign mo_hit[n] = mo_vld && mshr_lookup_hit && (mo_idx == mshr_lookup_idx);
+    assign mo_idm[n] = mo_vld && mshr_id_match[mo_idx];
+    if (n == 0) begin : gen_mo0
+      assign mo_blk[0] = 1'b0;
+    end else begin : gen_mon
+      assign mo_blk[n] = mo_idm[n] && (|mo_hit[n-1:0]);
     end
   end
+  assign merge_order_block = |mo_blk;
   assign bypass_ar_offer=(state_q==S_BYPASS_AR) && !(|mshr_id_match) &&
                          !(id_q==FILL_ID && fill_out) && !fill_ar_hold_q;
   assign fill_ar_offer=fill_ar_hold_q || (issue_vld &&
@@ -1373,6 +1387,12 @@ assign mst_req_o  = slv_req_i;
   assign primary_ok     = !pend_way[victim_primary];
   assign way_ok         = |nonpend_vec;
   assign victim_way     = primary_ok ? victim_primary : (way_ok ? nonpend_enc : victim_primary);
+  // A118: compute victim_valid directly from tag_way_valid[victim_primary] and
+  // one-hot nonpend_oh (bypasses nonpend_enc -> victim_way on S_TAG state_d).
+  logic victim_valid;
+  assign victim_valid   = primary_ok ? tag_way_valid[victim_primary]
+                                     : (way_ok ? (|(nonpend_oh & tag_way_valid))
+                                               : tag_way_valid[victim_primary]);
   assign tag_probe_way  = victim_way;
 
   // PF way pick (A122 flat one-hot + prefix-OR): invalid non-pending way first;
@@ -1476,13 +1496,45 @@ assign mst_req_o  = slv_req_i;
   // Relaunch each cycle while armed: same-index re-reads are idempotent, and
   // keeping pf_probe_fire out of the launch term severs the combinational
   // pf_launch -> tag row_valid -> probe -> launch loop under TAG_SRAM.
+  // A118 priority flip: flop-only pf_retire outranks speculative pf_probe_fire
+  // in S_IDLE (freeing an MSHR slot 1 cycle sooner), so pf_retire never waits
+  // on pf_probe_fire -> mshr_alloc.
   assign pf_launch     = pf_launch_ok && (pf_probe_capture || pf_probe_q);
   assign pf_probe_fire = PF_EN && pf_probe_q && (state_q == S_IDLE) &&
-                         pf_row_q && tag_row_valid;
+                         pf_row_q && tag_row_valid && !pf_retire_q;
   assign pf_mshr_reserve_full =
       (mshr_count >= (MSHR_W + 1)'(MSHR_DEPTH - PF_MSHR_RESERVE));
   assign pf_retry_mshr = pf_probe_fire && !tag_hit && !mshr_lookup_hit &&
                          !wtrk_line0_match && pf_way_ok && pf_mshr_reserve_full;
+  logic dem_mshr_alloc;
+  // A38 standalone pf_probe_d / pf_addr_d (decoupled from the monolithic FSM
+  // always_comb; eliminates 13.5-FO4 pf_probe_fire -> pf_retry_mshr -> pf_probe_d).
+  assign pf_probe_d = (l2_quiesce_i || inval_all_block) ? 1'b0 :
+                      pf_probe_fire                     ? pf_retry_mshr :
+                      pf_probe_capture                  ? 1'b1 :
+                                                          pf_probe_q;
+  assign pf_addr_d  = pf_probe_capture ? pf_cand_line : pf_addr_q;
+
+  // A118 exact boolean simplification for l2_pf_drop_o (standalone off p_fsm):
+  // alloc and retry together cover (!tag_hit && !mshr_lookup_hit &&
+  // !wtrk_line0_match && pf_way_ok), so drop is its complement — zero
+  // pf_retry_mshr/mshr_count dependency (cuts 44.6-FO4 io path).
+  assign l2_pf_drop_o = pf_probe_fire && !(l2_quiesce_i || inval_all_block) &&
+                        (tag_hit || mshr_lookup_hit || wtrk_line0_match || !pf_way_ok);
+
+  // A38 standalone pf_fullset_d update (decoupled from pf_retry_mshr and the
+  // monolithic FSM always_comb; !pf_way_ok implies both !pf_alloc and !pf_retry_mshr).
+  always_comb begin : p_pf_fullset
+    pf_fullset_d = pf_fullset_q;
+    if (tag_match_inval)
+      pf_fullset_d[tag_match_index] = 1'b0;
+    if (inval_all_act_q)
+      pf_fullset_d[inval_all_idx_q] = 1'b0;
+    if (pf_probe_fire && !(l2_quiesce_i || inval_all_block) &&
+        !PF_EVICT_OK && !tag_hit && !mshr_lookup_hit &&
+        !wtrk_line0_match && !pf_way_ok && (&tag_way_valid))
+      pf_fullset_d[idx_of(pf_addr_q)] = 1'b1;
+  end
 
   logic install_discard;
   assign install_discard = fill_kill_q[inst_idx] ||
@@ -1548,11 +1600,17 @@ assign mst_req_o  = slv_req_i;
   // W stream itself never stalls: slv w_ready stays the transparent
   // mst w_ready. Each beat's byte lanes are shifted to
   // (burst-start word + beat count) inside the line.
+  // A10: fixed per-beat byte-enable slice off narrow beat index (eliminates
+  // the multiply + 64-bit barrel shifter on wu_be; BEAT_IDX_W+1 width matches
+  // the original overflow-to-zero behavior).
   assign wu_merge_wr = wu_hit_q && (state_q == S_BYPASS_W) &&
                        slv_req_i.w_valid && mst_resp_i.w_ready;
-  assign wu_be = (LINE_WIDTH/8)'(slv_req_i.w.strb)
-                 << (((BEAT_IDX_W+1)'(beat_base) + (BEAT_IDX_W+1)'(wu_beat_q))
-                     * STRB_W);
+  logic [BEAT_IDX_W:0] wu_beat_pos;
+  assign wu_beat_pos = (BEAT_IDX_W + 1)'(beat_base) + (BEAT_IDX_W + 1)'(wu_beat_q);
+  for (genvar wb = 0; wb < BEATS; wb++) begin : gen_wu_be
+    assign wu_be[wb*STRB_W +: STRB_W] =
+        (wu_beat_pos == (BEAT_IDX_W + 1)'(wb)) ? slv_req_i.w.strb : '0;
+  end
   // A fill for a DIFFERENT line must not claim the merge's way while beats
   // are in flight: its install writes tag+line wholesale, so the bytes
   // merged so far die while later merge beats would still write the old
@@ -1616,6 +1674,7 @@ assign mst_req_o  = slv_req_i;
 
 
     mshr_alloc       = 1'b0;
+    dem_mshr_alloc   = 1'b0;
     mshr_alloc_meta  = {addr_q[OFF_BITS-1:0], len_q, size_q};
     mshr_waiter_pop  = 1'b0;
     mshr_complete    = 1'b0;
@@ -1640,16 +1699,9 @@ assign mst_req_o  = slv_req_i;
     fill_hint_d   = fill_hint_q;
     fill_eserved_d = fill_eserved_q;
     serve_early_d = serve_early_q;
-    pf_probe_d    = pf_probe_q;
-    pf_fullset_d  = pf_fullset_q;
-    if (tag_match_inval)
-      pf_fullset_d[tag_match_index] = 1'b0;
-    if (inval_all_act_q)
-      pf_fullset_d[inval_all_idx_q] = 1'b0;
     // Recomputed every cycle: 1 when the last tag launch was the pf row and
     // an inval-match did not steal it. Only read under TAG_SRAM.
     pf_row_d      = pf_launch && !tag_match_inval;
-    pf_addr_d     = pf_addr_q;
     pf_alloc      = 1'b0;
     fifo_d        = fifo_q;
     fifo_rd_d     = fifo_rd_q;
@@ -1702,7 +1754,6 @@ assign mst_req_o  = slv_req_i;
     l2_bypass_o = 1'b0;
     l2_pf_issue_o  = 1'b0;
     l2_pf_useful_o = 1'b0;
-    l2_pf_drop_o   = 1'b0;
     l2_evict_valid_o = 1'b0;
     l2_evict_addr_o  = '0;
     wr_self_inval      = 1'b0;
@@ -1875,10 +1926,24 @@ assign mst_req_o  = slv_req_i;
                 {OFF_BITS{1'b0}}
               };
             end
-            if (mshr_ready && !wtrk_line0_match &&
+            // A118: preload serve_* registers unconditionally in S_TAG (they are
+            // only read in S_SERVE/S_SERVE_POP, never in S_TAG/S_IDLE/S_HIT_WAIT),
+            // removing the 18.0-FO4 victim_way -> serve_idx_d broadcast while
+            // leaving only state_d gated by the else-if deadlock break.
+            serve_idx_d   = head_idx;
+            serve_addr_d  = head_addr;
+            serve_id_d    = mshr_complete_id;
+            serve_len_d   = head_len;
+            serve_beat_d  = '0;
+            serve_intr_d  = 1'b1;
+            serve_early_d = 1'b0;
+            // A118/A134: registered pf_retire_q takes 1-cycle priority over MSHR alloc
+            // and victim_valid bypasses nonpend_enc -> victim_way on state_d.
+            if (!pf_retire_q && mshr_ready && !wtrk_line0_match &&
                 (mshr_lookup_hit ||
-                 (way_ok && (!tag_way_valid[victim_way] || l2_evict_ready_i)))) begin
-              mshr_alloc = 1'b1;
+                 (way_ok && (!victim_valid || l2_evict_ready_i)))) begin
+              mshr_alloc     = 1'b1;
+              dem_mshr_alloc = 1'b1;
               // A demand merging onto an in-flight PF fill is a useful
               // prefetch — it saves exactly the fill latency it waited for.
               if (mshr_lookup_hit)
@@ -1905,18 +1970,7 @@ assign mst_req_o  = slv_req_i;
               state_d = S_IDLE;
             end else if (serve_pend && r_fsm_start_ok &&
                          !rdtrk_probe_match[1]) begin
-              // Deadlock break: this request cannot commit (MSHR full, or no
-              // evictable way), and MSHR entries only free through the serve
-              // path — which needs this FSM. Interrupt: drain the oldest
-              // ready entry on the dedicated serve regs (the captive request
-              // stays in addr_q & friends), then return to S_TAG to retry.
-              serve_idx_d  = head_idx;
-              serve_addr_d = head_addr;
-              serve_id_d   = mshr_complete_id;
-              serve_len_d  = head_len;
-              serve_beat_d = '0;
-              serve_intr_d = 1'b1;
-              serve_early_d = 1'b0;
+              // Deadlock break: enter serve using the preloaded head serve regs.
               state_d      = (head_pf || fill_eserved_q[head_idx]) ? S_SERVE_POP : S_SERVE;
             end
             // else stall in S_TAG until MSHR free / evict accept / way frees
@@ -2393,14 +2447,9 @@ assign mst_req_o  = slv_req_i;
 
     // ---- T9h/M5 prefetch admission (runs after the case so the demand
     // FSM's final state_d is visible; the pf probes mux tag/MSHR/tracker
-    // ports only on cycles the demand path does not own them) ----
-    if (pf_probe_capture) begin
-      pf_probe_d = 1'b1;
-      pf_addr_d  = pf_cand_line;
-    end
-    if (l2_quiesce_i || inval_all_block) begin
-      pf_probe_d = 1'b0;
-    end else if (pf_probe_fire) begin
+    // ports only on cycles the demand path does not own them).
+    // pf_probe_d / pf_addr_d / pf_fullset_d are standalone assigns above. ----
+    if (!(l2_quiesce_i || inval_all_block) && pf_probe_fire) begin
       // Silent probe of the candidate's set/tag — no l2_hit_o/l2_miss_o
       // pulse. line0/MSHR lookup inputs are already muxed to pf_addr_q.
       tag_lookup = 1'b1;
@@ -2428,28 +2477,13 @@ assign mst_req_o  = slv_req_i;
         fill_hint_d[mshr_alloc_idx]  = 1'b0;  // clean early-serve witness: no downstream hint
         fill_eserved_d[mshr_alloc_idx] = 1'b0;
         l2_pf_issue_o                = 1'b1;
-        pf_probe_d                   = 1'b0;
-      end else if (pf_retry_mshr) begin
-        // MSHR reserve exhaustion is transient backpressure, not evidence
-        // that the candidate is useless. Keep the probe armed and retry it
-        // after a demand/prefetch fill retires instead of permanently losing
-        // the stream frontier. Persistent causes (tag hit, in-flight merge,
-        // write tracker, or no allocatable way) still drop immediately.
-        pf_probe_d = 1'b1;
-      end else begin
-        l2_pf_drop_o = 1'b1;
-        if (!PF_EVICT_OK && !tag_hit && !mshr_lookup_hit &&
-            !wtrk_line0_match && (&tag_way_valid))
-          pf_fullset_d[idx_of(pf_addr_q)] = 1'b1;
-        pf_probe_d = 1'b0;
       end
     end
 
-    // A served-out pf head carrying no waiters frees itself — no slave
-    // burst, no serve regs. !mshr_alloc: a same-cycle waiter attach (an
-    // S_TAG merge landing on this entry) or a pf commit wins, and the
-    // retire retries next cycle — the head then drains via the serve path.
-    if (pf_retire && !mshr_alloc) begin
+    // A served-out pf head carrying no waiters frees itself — no slave burst,
+    // no serve regs. Fires off registered pf_retire_q (0-FO4 flop) while both
+    // pf_probe_fire and S_TAG alloc yield for this cycle.
+    if (pf_retire_q) begin
       mshr_complete                 = 1'b1;
       fill_act_d[head_idx] = 1'b0;
       fifo_rd_d                     = fifo_inc(fifo_rd_q);

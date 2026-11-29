@@ -62,46 +62,36 @@ module g6lc_inval_bus
   end else begin : gen_multi
 
     coh_inval_t fifo_q[NC][DP];
-    logic [PTR_W-1:0] head_q[NC], tail_q[NC];
+    logic [PTR_W-1:0] head_q[NC], tail_q[NC], tail_m1_q[NC];
     logic [PTR_W:0]   count_q[NC];  // 0..DP
-    logic [COH_INV_SEQ_W-1:0] enq_seq_q[NC], deq_seq_q[NC];
+    logic [COH_INV_SEQ_W-1:0] enq_seq_q[NC], enq_seq_p1_q[NC], deq_seq_q[NC];
 
     logic [NC-1:0] full, empty;
     logic          can_accept;
     logic          coalesce;
     logic [NC-1:0] merge_tail;
 
-    // Index of the most recently pushed entry, shared by the coalesce match
-    // and the coalesce write so the wrap decrement exists once per core.
-    logic [PTR_W-1:0] tail_m1[NC];
+    // A136: tail_m1_q and enq_seq_p1_q are registered derived state (updated on
+    // push), eliminating the wrap-decrement and post-accept sequence adders.
     for (genvar c = 0; c < NC; c++) begin : gen_status
       assign full[c]  = (count_q[c] == DP[PTR_W:0]);
       assign empty[c] = (count_q[c] == '0);
-      assign tail_m1[c] = (tail_q[c] == '0) ? PTR_W'(DP - 1) : tail_q[c] - 1'b1;
     end
 
     // Accept only if every target has room or a retainable matching tail
-    always_comb begin
-      can_accept = 1'b1;
-      coalesce   = 1'b0;
-      merge_tail = '0;
-      if (inv_req_i.valid) begin
-        for (int unsigned c = 0; c < NC; c++) begin
-          if (inv_target_i[c]) begin
-            // A departing sole entry cannot retain a new obligation
-            if (!empty[c] &&
-                fifo_q[c][tail_m1[c]].line_addr == inv_req_i.line_addr &&
-                fifo_q[c][tail_m1[c]].valid &&
-                !(count_q[c] == 1 && inv_core_ready_i[c])) begin
-              merge_tail[c] = 1'b1;
-              coalesce = 1'b1;
-            end else if (full[c]) begin
-              can_accept = 1'b0;
-            end
-          end
-        end
-      end
+    // (A140 flat per-core parallel reduction, zero loop-carried dependency).
+    logic [NC-1:0] block_c;
+    for (genvar c = 0; c < NC; c++) begin : gen_accept
+      logic tail_match_c;
+      assign tail_match_c = !empty[c] &&
+          (fifo_q[c][tail_m1_q[c]].line_addr == inv_req_i.line_addr) &&
+          fifo_q[c][tail_m1_q[c]].valid &&
+          !((count_q[c] == (PTR_W+1)'(1)) && inv_core_ready_i[c]);
+      assign merge_tail[c] = inv_req_i.valid && inv_target_i[c] && tail_match_c;
+      assign block_c[c]    = inv_req_i.valid && inv_target_i[c] && !tail_match_c && full[c];
     end
+    assign can_accept = !(|block_c);
+    assign coalesce   = |merge_tail;
 
     assign inv_ready_o    = can_accept;
     assign inv_stall_o    = inv_req_i.valid & ~inv_ready_o;
@@ -115,7 +105,7 @@ module g6lc_inval_bus
     for (genvar c = 0; c < NC; c++) begin : gen_seq
       assign push_now[c]      = inv_req_i.valid && inv_ready_o &&
                                 inv_target_i[c] && !merge_tail[c];
-      assign inv_enq_seq_o[c] = enq_seq_q[c] + COH_INV_SEQ_W'(push_now[c]);
+      assign inv_enq_seq_o[c] = push_now[c] ? enq_seq_p1_q[c] : enq_seq_q[c];
       assign inv_deq_seq_o[c] = deq_seq_q[c];
     end
 
@@ -138,18 +128,22 @@ module g6lc_inval_bus
         end else begin
           if (ev_merge[c]) begin
             // Coalesce: OR flags into tail entry
-            fifo_q[c][tail_m1[c]].dcache  <= fifo_q[c][tail_m1[c]].dcache | inv_req_i.dcache;
-            fifo_q[c][tail_m1[c]].icache  <= fifo_q[c][tail_m1[c]].icache | inv_req_i.icache;
-            fifo_q[c][tail_m1[c]].all_ways<= fifo_q[c][tail_m1[c]].all_ways | inv_req_i.all_ways;
+            fifo_q[c][tail_m1_q[c]].dcache  <= fifo_q[c][tail_m1_q[c]].dcache | inv_req_i.dcache;
+            fifo_q[c][tail_m1_q[c]].icache  <= fifo_q[c][tail_m1_q[c]].icache | inv_req_i.icache;
+            fifo_q[c][tail_m1_q[c]].all_ways<= fifo_q[c][tail_m1_q[c]].all_ways | inv_req_i.all_ways;
           end
           if (ev_push[c]) fifo_q[c][tail_q[c]] <= inv_req_i;
           if (ev_pop[c])  fifo_q[c][head_q[c]].valid <= 1'b0;
         end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_tail
-        if (!rst_ni) tail_q[c] <= '0;
-        else if (ev_push[c])
-          tail_q[c] <= (tail_q[c] == PTR_W'(DP - 1)) ? '0 : tail_q[c] + 1'b1;
+        if (!rst_ni) begin
+          tail_q[c]    <= '0;
+          tail_m1_q[c] <= PTR_W'(DP - 1);
+        end else if (ev_push[c]) begin
+          tail_q[c]    <= (tail_q[c] == PTR_W'(DP - 1)) ? '0 : tail_q[c] + 1'b1;
+          tail_m1_q[c] <= tail_q[c];
+        end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_head
         if (!rst_ni) head_q[c] <= '0;
@@ -157,8 +151,13 @@ module g6lc_inval_bus
           head_q[c] <= (head_q[c] == PTR_W'(DP - 1)) ? '0 : head_q[c] + 1'b1;
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_enq_seq
-        if (!rst_ni) enq_seq_q[c] <= '0;
-        else enq_seq_q[c] <= enq_seq_q[c] + COH_INV_SEQ_W'(ev_push[c]);
+        if (!rst_ni) begin
+          enq_seq_q[c]    <= '0;
+          enq_seq_p1_q[c] <= COH_INV_SEQ_W'(1);
+        end else if (ev_push[c]) begin
+          enq_seq_q[c]    <= enq_seq_p1_q[c];
+          enq_seq_p1_q[c] <= enq_seq_p1_q[c] + 1'b1;
+        end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_deq_seq
         if (!rst_ni) deq_seq_q[c] <= '0;

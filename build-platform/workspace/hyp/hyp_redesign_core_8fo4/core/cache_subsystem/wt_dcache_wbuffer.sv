@@ -768,15 +768,23 @@ module wt_dcache_wbuffer
       // exactly what the serial `!coalesced && k < cnt` walk selected. The
       // head-relative read muxes and the Depth-deep priority chain were the
       // module's worst register-to-register path (2.83 ns on the board).
-      logic [FixupDepth-1:0] fixup_slot_valid, fixup_slot_ge_head;
-      always_comb begin
-        for (int unsigned k = 0; k < FixupDepth; k++) begin
-          automatic int unsigned ring_dist;
-          ring_dist = (k >= unsigned'(fixup_head)) ? k - unsigned'(fixup_head)
-                                                    : k + FixupDepth - unsigned'(fixup_head);
-          fixup_slot_valid[k]   = ring_dist < unsigned'(fixup_cnt);
-          fixup_slot_ge_head[k] = k >= unsigned'(fixup_head);
+      // A134: register fixup_slot_valid_q per slot (set on fixup_alloc at tail,
+      // clear on fixup_pop at head) so snap_push_match starts directly from
+      // flops instead of ring_dist -> (ring_dist < fixup_cnt).
+      logic [FixupDepth-1:0] fixup_slot_valid_q, fixup_slot_valid, fixup_slot_ge_head;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_slot_valid
+        if (!rst_ni) begin
+          fixup_slot_valid_q <= '0;
+        end else begin
+          for (int unsigned k = 0; k < FixupDepth; k++) begin
+            if (fixup_alloc && (fixup_tail == k))      fixup_slot_valid_q[k] <= 1'b1;
+            else if (fixup_pop && (fixup_head == k))   fixup_slot_valid_q[k] <= 1'b0;
+          end
         end
+      end
+      assign fixup_slot_valid = fixup_slot_valid_q;
+      for (genvar k = 0; k < FixupDepth; k++) begin : gen_fixup_ge
+        assign fixup_slot_ge_head[k] = (k >= unsigned'(fixup_head));
       end
       function automatic logic [FixupDepth-1:0] fixup_lowest_set(input logic [FixupDepth-1:0] x);
         logic [FixupDepth-1:0] below;

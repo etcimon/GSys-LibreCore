@@ -608,16 +608,22 @@ module g6lc_iq_arb
   end
   for (genvar p = 0; p < NPORTS; p++) begin : gen_gate
     logic blk_in, blk_flu, blk_fpu, blk_div, blk_dliv;
+    logic flu_self_busy, fpu_self_busy;
     logic [NPORTS-1:0] ein, eflu, efpu, ediv;
+    // A118: evaluate flop-only window matches in parallel with earlier-port take_grant.
+    assign flu_self_busy = |(flu_wb_q & dec_off[p]);
+    assign fpu_self_busy = |(fpu_wb_q & dec_off[p]);
     for (genvar q = 0; q < NPORTS; q++) begin : gen_earl
       if (q < p) begin : gen_q
+        logic same_off_qp, q_flu_hit, q_fpu_hit;
+        assign same_off_qp = (win_s[q].wb_off == win_s[p].wb_off);
+        assign q_flu_hit   = eff_flu[q] && same_off_qp;
+        assign q_fpu_hit   = eff_fpu[q] && same_off_qp;
         // r47: only a granted take reserves -- a killed winner must not
         // consume an earlier-port slot on the way out.
         assign ein[q]  = take_grant[q] && eff_in[q];
-        assign eflu[q] = take_grant[q] && eff_flu[q] &&
-                         (win_s[q].wb_off == win_s[p].wb_off);
-        assign efpu[q] = take_grant[q] && eff_fpu[q] &&
-                         (win_s[q].wb_off == win_s[p].wb_off);
+        assign eflu[q] = take_grant[q] && q_flu_hit;
+        assign efpu[q] = take_grant[q] && q_fpu_hit;
         assign ediv[q] = take_grant[q] && eff_flu[q];
       end else begin : gen_nq
         assign ein[q]  = 1'b0;
@@ -626,16 +632,11 @@ module g6lc_iq_arb
         assign ediv[q] = 1'b0;
       end
     end
-    assign blk_in   = eff_in[p] &&
-                      (flu_in_q[KIN] || (|ein));
-    assign blk_flu  = eff_flu[p] &&
-                      ((|(flu_wb_q & dec_off[p])) || (|eflu));
-    assign blk_fpu  = eff_fpu[p] &&
-                      ((|(fpu_wb_q & dec_off[p])) || (|efpu));
-    assign blk_div  = win_s[p].div &&
-                      ((|flu_wb_q) || (|ediv) || div_live_q);
-    assign blk_dliv = div_live_q &&
-                      (eff_in[p] || eff_flu[p]);
+    assign blk_in   = eff_in[p] && (flu_in_q[KIN] || (|ein));
+    assign blk_flu  = eff_flu[p] && (flu_self_busy || (|eflu));
+    assign blk_fpu  = eff_fpu[p] && (fpu_self_busy || (|efpu));
+    assign blk_div  = win_s[p].div && ((|flu_wb_q) || (|ediv) || div_live_q);
+    assign blk_dliv = div_live_q && (eff_in[p] || eff_flu[p]);
     assign res_block[p] = blk_in | blk_flu | blk_fpu | blk_div | blk_dliv;
     assign gate_ok[p]   = !(win_s[p].gate[0] && !lsu_ready_i) &&
                           !(win_s[p].gate[1] && !fpu_ready_i) &&

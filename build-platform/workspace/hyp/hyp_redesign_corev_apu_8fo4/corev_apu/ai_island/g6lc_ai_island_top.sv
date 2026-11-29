@@ -1601,18 +1601,24 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
                    && !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q
                         && !l_sb_stk_or_imm);
 
+  // A38/A39: split cmd_quiescent into flop-only and live halves and separate
+  // reg_write_error arms so fetch_ready -> fetch_busy does not ride the full 15-term tree.
+  logic cmd_quiet_flops, cmd_quiet_live, reg_wr_err_cmd, reg_wr_err_mode;
   assign cmd_region_decode = ai_queue_decode(addr_i, NumQueues);
-  assign cmd_quiescent = cmd_count == 0 && cpl_empty && !busy_engine && !fetch_busy &&
-      fetch_ready && !fetch_start_q && !fetch_submit_pending_q && !fetch_err_complete_q &&
-      !fetch_refuse_q && !db_pending_q && !submit_pulse_q && !sb_enq_sticky_q &&
-      !sb_fetch_pending_q && !sb_enq_valid_i && !done_valid;
-  assign reg_write_error = IslandCfg.CommandDepth != 0 && req_i && we_i &&
-      ((cmd_mode_q && (addr_i == REG_OFF_CTL || addr_i == REG_OFF_DOORBELL ||
-                       cmd_region_decode[11] || addr_i == REG_OFF_REUSE_EPOCH ||
-                       addr_i == REG_OFF_VA_TURBO_LEVEL || addr_i == REG_OFF_VA_TURBO_RECIPE ||
-                       addr_i == REG_OFF_VA_TURBO_WINDOW)) ||
-       (addr_i == REG_OFF_CMD_MODE && wdata_i[0] != cmd_mode_q &&
-        (!cmd_quiescent || (wdata_i[0] && !enable_q))));
+  assign cmd_quiet_flops = (cmd_count == 0) && cpl_empty && !fetch_start_q &&
+      !fetch_submit_pending_q && !fetch_err_complete_q && !fetch_refuse_q &&
+      !db_pending_q && !submit_pulse_q && !sb_enq_sticky_q && !sb_fetch_pending_q;
+  assign cmd_quiet_live  = !busy_engine && !fetch_busy && fetch_ready &&
+      !sb_enq_valid_i && !done_valid;
+  assign cmd_quiescent   = cmd_quiet_flops && cmd_quiet_live;
+  assign reg_wr_err_cmd  = cmd_mode_q && (addr_i == REG_OFF_CTL || addr_i == REG_OFF_DOORBELL ||
+      cmd_region_decode[11] || addr_i == REG_OFF_REUSE_EPOCH ||
+      addr_i == REG_OFF_VA_TURBO_LEVEL || addr_i == REG_OFF_VA_TURBO_RECIPE ||
+      addr_i == REG_OFF_VA_TURBO_WINDOW);
+  assign reg_wr_err_mode = (addr_i == REG_OFF_CMD_MODE) && (wdata_i[0] != cmd_mode_q) &&
+      (!cmd_quiescent || (wdata_i[0] && !enable_q));
+  assign reg_write_error = (IslandCfg.CommandDepth != 0) && req_i && we_i &&
+      (reg_wr_err_cmd || reg_wr_err_mode);
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) reg_error_q <= 1'b0;
     else reg_error_q <= reg_write_error;
@@ -2140,14 +2146,18 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
   assign cpl_push_status = done_valid       ? done_status :
                            fetch_error_fire ? ST_ERR :
                            fetch_refuse_fire ? fetch_refuse_status_q : '0;
+  // A118: done_valid, fetch_error_fire, and fetch_refuse_fire are mutually
+  // exclusive by construction (fetch_error_fire includes !done_valid;
+  // fetch_refuse_fire includes !done_valid && !(EnableDmaFetch && fetch_err_complete_q)),
+  // so per-byte masked OR eliminates the serial c_d -> c_e -> c_r select chain.
   for (genvar b = 0; b < 4; b++) begin : gen_cpl_tkt_lane
     logic c_d, c_e, c_r;
     assign c_d = done_valid;
-    assign c_e = !c_d && fetch_error_fire;
-    assign c_r = !c_d && !c_e && fetch_refuse_fire;
-    assign cpl_push_ticket[b*8 +: 8] = c_d ? done_ticket[b*8 +: 8] :
-                                       c_e ? fetch_err_ticket_q[b*8 +: 8] :
-                                       c_r ? fetch_refuse_ticket_q[b*8 +: 8] : 8'h00;
+    assign c_e = fetch_error_fire;
+    assign c_r = fetch_refuse_fire;
+    assign cpl_push_ticket[b*8 +: 8] = ({8{c_d}} & done_ticket[b*8 +: 8]) |
+                                       ({8{c_e}} & fetch_err_ticket_q[b*8 +: 8]) |
+                                       ({8{c_r}} & fetch_refuse_ticket_q[b*8 +: 8]);
   end
 
   // ------------------------------------------------------------------ reads
@@ -2232,15 +2242,18 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
       end
     end
   end
-  always_comb begin
-    rdata_n  = '0;
-    rvalid_n = 1'b0;
-    if (req_i && !cap_sel) begin
-      rvalid_n = 1'b1;
-      for (int unsigned rc = 0; rc < RDCLS; rc++)
-        if (rcls[rc]) rdata_n |= rval[rc];
-      if (rcls == '0) rdata_n |= rd_que;
+  // A39/A140: flat bit-column OR-reduction across RDCLS + rd_que (eliminates
+  // the linear procedural rdata_n |= rval[rc] loop carry).
+  logic rd_en_c, rcls_none;
+  assign rd_en_c   = req_i && !cap_sel;
+  assign rcls_none = !(|rcls);
+  assign rvalid_n  = rd_en_c;
+  for (genvar b = 0; b < 32; b++) begin : gen_rdata_or
+    logic [RDCLS-1:0] rcol;
+    for (genvar rc = 0; rc < RDCLS; rc++) begin : gen_rc
+      assign rcol[rc] = rcls[rc] & rval[rc][b];
     end
+    assign rdata_n[b] = rd_en_c && ((|rcol) || (rcls_none && rd_que[b]));
   end
 
   // pragma translate_off
