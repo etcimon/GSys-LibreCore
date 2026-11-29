@@ -16048,3 +16048,23 @@ FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
 - Deadlock analysis: capture stall requires slots scarce; in-flight groups allocate
   independent of the capture gate, execute, commit and free slots in order — progress
   guaranteed.
+
+## Fix#2 step 3/4 COMPLETE (pending witness validation) — commits 00add78df, 32f5731a0 + LF/CRLF fixups
+
+- Steps 3+3b implement the full credit-based capture overlap behind -DG6LC_HYP8_DISPPIPE;
+  kill/flush drain coverage (step 4) is inherent: cfifo pointers, pq_ready, cf_cnt and
+  inflight_lanes all reset on mispredict/flush/flush_unissued; pub_tail/head_reload are
+  kill-guarded; the verdict side-write cap_z1 clears on kill. Frontier restart refetches
+  killed pre-dispatch state, so capture-pop needs no rewind (verified in g6lc_core
+  partial_kill commentary).
+- Witness chain launched: closure-mc-disppipe (clone of closure-mc-final + 4 pushed RTL
+  files + `define injected above module), build hyp8-witness-disppipe running remote,
+  auto_disppipe_watch.py armed in WSL to fire the 4-test directed suite
+  (mc_nopstream4/2, mc_aluflat, mc_aluunroll) at binary-ready and extract
+  .devin-tmp/disppipe_verdict.txt. EXPECTED: disp capture period drops from ~6.0cy/group
+  toward ~2-4cy (alloc-rate-limited), compressed-stream IPC rises above the 1.333 ceiling
+  toward the 2cy icache floor; uncompressed streams unchanged (already fetch-bound).
+  WATCH FOR: deadlocks (slot-credit interaction), incorrect trans_id reuse (would show as
+  data corruption / wrong results), group-ordering violations.
+- Remaining before promotion: witness validation, sv-timing on the new cones
+  (cfifo read muxes, credit popcounts), full functional regressions, Linux boot.
