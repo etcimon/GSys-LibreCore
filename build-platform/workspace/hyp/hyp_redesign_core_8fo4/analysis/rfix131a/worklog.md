@@ -15325,3 +15325,29 @@ CONSEQUENCES:
    completes a 4-byte (2-halfword) instruction every other cycle in a
    serialized scan — cadence shape now explainable once the exact realign
    state machine is read.
+
+## Refined supply-cap model — fetch window handshake serialization
+
+The byte-rate invariance (~2.5B/cy across compressed/uncompressed) has a
+cleaner explanation than byte-serial realign (which was already parallelized
+in A110): **the fetch window loop is not overlapped**. Model: one 8-byte
+window per ~3.1cy round trip through fetch->realign->consume->frontier-
+advance->next-fetch. Predictions vs measurement:
+  uncompressed: 2 instr/window / 3.1cy = 0.645  (measured 0.647) EXACT
+  compressed:   4 instr/window / 3.1cy = 1.29   (measured 1.247) close
+The compressed cadence (pairs 1-2cy apart) vs uncompressed (strict 2/4)
+shapes differ because window contents unpack differently, but the window
+cadence binds both. Mechanism suspect: the hyp8 FO4 re-pipelining inserted
+registered stages into the icache response/realign path AND the frontier
+advance waits on consumption ("unconsumed slots cannot move the frontier"
+— g6lc_fe_frontier.sv) — if the next window fetch cannot overlap the
+current window's consumption, throughput = window_width/loop_latency.
+Note the existing mutation seam `G6LC_MUT_FE_FRONTIER_FALLTHROUGH` in
+g6lc_fe_frontier.sv — possibly a fall-through advance experiment already
+scoped. THIS IS THE FIX TARGET: overlap the fetch windows (fetch-ahead /
+pipelined window handoff) and the machine-wide streaming ceiling lifts
+from 0.65 toward the backend limits (~2/cy issue width).
+Verification: mc_nopstream4 rate is the cleanest witness — 0.647 -> target
+>1.2 uncompressed if windows overlap. mc_aluflat/mc_aluunroll secondary.
+Scan/Linux impact: this is THE dominant repair for all throughput-bound
+code — bigger than everything else in the campaign combined.
