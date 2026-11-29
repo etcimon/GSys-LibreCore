@@ -14787,3 +14787,36 @@ constraint. New prime suspects in dispatch order:
    tiny hot loop, but unverified
 This also explains scan's fixed cadence (dispatch-bound regardless of memory)
 and the 2/4 alternating pair cadence (dispatch dribbling in pairs).
+
+## THE SERIALIZER — dispatch group full-handshake serialization
+Quantitative match: iteration = 34 instrs = 17 dispatch groups; measured
+63cy/iter => 3.7cy/group; ceiling = 2/3.7 = 0.54 instr/cy EXACTLY the
+measured mc_aluunroll throughput. The dispatch group discipline serializes:
+  can_go = ... && !grp_pend_q && !(|grp_v_q)
+i.e. the next group cannot START capture until the previous group has been
+fully consumed by the IQ (grp_v_q cleared via grp_done, which needs every
+lane acked). Group period = capture -> rename pipe (R1/R2/R3 ~2-3cy) ->
+publish (grp_v_q) -> grp_go -> iqdisp_ack round trip -> drain/clear ->
+can_go -> next capture. This is the same disease as the IQ chain: a
+round-trip handshake re-pipelined for FO4 timing with no overlap.
+CONSISTENCY WITH ALL EVIDENCE:
+- flat under chain repair (arb1), ROB fast path, every memory config —
+  dispatch is upstream of all of them
+- window depth 3-8/32 (iqdump): the window can never fill because supply
+  dribbles in pairs; execution machinery starves, res_block=0, gates open
+- 2/4 alternating retirement pair cadence: groups of 2 arriving ~4cy apart
+- scan's fixed cadence across all memory configs: dispatch-bound
+- depchain DID improve with arb1: dependent chains are chain-latency-bound
+  when the window holds few instructions — the two bottlenecks coexist;
+  chain latency binds dependent code, dispatch throughput binds all code
+EXPERIMENT DESIGN (next build, fault-reducing):
+1. DOUBLE-BUFFER grp_v_q: two group slots; publish into the free slot;
+   capture whenever a slot is free. Kill/LSQ/checkpoint ordering must be
+   replicated per slot — the invasive but structurally correct fix.
+2. Cheaper probe alternative: shave the capture->publish latency or the
+   drain-to-capture segment and measure throughput scaling — a
+   proportionate improvement validates the theory before committing to
+   the double-buffer redesign.
+3. IMPORTANT correctness note: publish must never overwrite a live
+   grp_v_q — any overlap relaxation needs pipe backpressure or the second
+   slot; simply dropping !(|grp_v_q) from can_go corrupts allocation.
