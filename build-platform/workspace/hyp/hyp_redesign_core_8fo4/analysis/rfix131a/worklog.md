@@ -14884,3 +14884,18 @@ Structural facts gathered for the fix design:
    next limiter surfaces (likely IQ/fu throughput or chain latency again).
    Measure with the same microbench set; aluunroll should move toward the
    width limit, scan stays chain-latency-bound until ex2/lsu work.
+
+## GRPSLOW NEGATIVE CONTROL LAUNCHED
+Target g6lc64_hyp8_mc_grpslow = mc + arb1 + one dead cycle per group consume
+(grp_wait_q inserted in can_go). Build live, lint clean (probe lines warning-
+free; ALWCOMBORDER warnings are pre-existing baseline). Watcher armed:
+mc_boot_sanity + mc_aluunroll + mc_depchain fire on binary completion.
+PREDICTIONS if dispatch-serialization binds:
+- mc_aluunroll degrades 1.86 -> ~2.3cy/instr (period 3.7->4.7, rate 2/period)
+- mc_depchain UNCHANGED at 64cy/iter (latency-bound, not throughput-bound —
+  chain iterations exercise far below the dispatch ceiling). If depchain
+  also degrades, the probe is contaminating something else — recheck.
+If aluunroll does NOT degrade: dispatch serialization refuted as the binder,
+theory wrong — revisit (the starvation could then be supply-side: frontend).
+Extraction: marginal-rate compare on cycprog series vs the arb1/robfast
+numbers already in this log.
