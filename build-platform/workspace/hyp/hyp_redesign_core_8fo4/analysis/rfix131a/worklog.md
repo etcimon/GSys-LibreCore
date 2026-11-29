@@ -15678,3 +15678,16 @@ scenario:
   - noq: queue accounting — separate fix.
 Reason X (why demand ever misses the response-cycle slot) remains the
 probe's core measurement — noftq/noq/holds directly attribute it.
+
+## Parallel decisive experiment launched — hyp8-witness-nofdip
+
+FdipEn=0 one-line config change in a closure copy (closure-mc-nofdip),
+built in parallel with the probe build (box has 12 cores, each build caps
+at 4 threads). DECISIVE regardless of probe verdict:
+  - nofdip streams ~1.0 uncompressed => FDIP was the amplifier; fix is
+    FDIP-side (cheap). Then the probe data explains the residual.
+  - nofdip flat at 0.647 => FDIP exonerated; fix is structural.
+The nofdip closure ALSO carries both probes (copied) — its probe output
+characterizes the post-FDIP machine. Watcher: auto_nofdip_watch.py fires
+mc_nopstream4+mc_aluflat at binary-ready. NOTE: mc_nopstream4/2 rates to
+beat: 0.647/1.247 instr/cy; uncompressed window floor at 2cy cadence = 1.0.
