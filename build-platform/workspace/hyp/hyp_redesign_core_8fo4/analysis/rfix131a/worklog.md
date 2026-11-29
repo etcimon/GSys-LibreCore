@@ -16405,3 +16405,19 @@ Witness log facts (hyp8-bootwitness-w20c/output/run-hyp8.log:168):
 Reproduction path: any boot-payload sim reaches it in <30k cycles — minutes, not
 hours. A fast focused repro (single-core boot payload or even the mc boot smoke)
 suffices; no full OpenWrt image needed for the bisect/fix loop.
+
+### Serial-dispatch bisect launched (hyp8-integ-mutserial + hyp8-bootwitness-mutserial)
+
+Single-variable experiment: the SAME closure-w20 tree with `+define+G6LC_MUT_OOO_DISP_SERIAL`
+injected into Flist.hyp8_sim (line 14, manifest re-hashed) — legacy serial dispatch,
+everything else identical. Chain armed: integration build → auto_boot_mutserial.py watcher →
+boot witness → tracedb ingest. Verdict interpretation:
+- mutant boot passes cycle 26778 → dispatch pipelining implicated in the ROB desync;
+  inspect alloc/retire positional ordering under overlap and the flush-drain timing
+- mutant boot fails identically → the fault is in robfast speculative head-increment
+  (b159786a7, newest ROB change) or wave 3-20 contract repairs, NOT the promotion
+Static analysis notes for the fix session: retire matching is non-positional
+(`ret_fire_w[r]=|free_hit[r]`, tid-match anywhere) while head advancement is positional
+(`head_d = head_q + ret_cnt_w`) — sound only if acks are positionally contiguous from head;
+flush resets head/tail/count/qstop to 0; tid recycling across flush plus non-positional
+matching is the prime desync suspect; telemetry showed count/valid inconsistency (n=3 nv=6).
