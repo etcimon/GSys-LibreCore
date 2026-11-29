@@ -16446,3 +16446,20 @@ the trans_id override `ld_sbe[p].trans_id = rvfi_issue_pointer_i[p]` writes the
 FIELD after the struct cast; verify the byte-sliced path composes correctly with
 the override (field-write-after-cast is legal but check the wave-22 mux covers
 the trans_id bits positionally).
+
+### trans_id mechanism analysis — pointer-sampling race hypothesis (prime suspect)
+
+Established facts (sb_lifecycle.sv): `issue_pointer[i] = issue_pointer_q + i` (line 264);
+`issue_pointer_n = issue_pointer[num_issue]` advancing per allocated lane, flush resets
+to 0 (line 728-730). Legacy assigns trans_id at issue time (line 290); the pipelined
+path instead freezes `ld_sbe[p].trans_id = rvfi_issue_pointer_i[p]` combinationally at
+head-load. RACE CANDIDATE: the frozen value is the pre-edge pointer; if any lane of the
+older group allocates at the same edge the younger group head-loads, the younger lanes
+freeze tids that overlap the older group's last lanes — duplicate tids in the ROB,
+matching the vt={...63,63,63,...} corruption and non-positional free_hit chaos.
+Additionally flush resetting issue_pointer to 0 makes ANY post-flush survival of
+pre-flush captured state fatal (tid space collision); cfifo drain correctness on all
+flush variants (mispredict/flush/flush_unissued) must be re-audited against the
+z1/z2 pipeline timing — a drain that lands one cycle late publishes a pre-flush group
+with recycled tids. Both failure modes are pipelining-specific, consistent with the
+bisect prediction: hyp8-bootwitness-mutserial should pass cycle 26778.
