@@ -16553,3 +16553,27 @@ NEXT EXPERIMENT (prepared, not launched — box contended by posfree):
   the symptom but the upstream zombie-lane corruption must still be fixed for correct
   execution (writeback/commit of zombie lanes is architecturally wrong even when the
   ROB invariant survives).
+
+### Session closeout state (2026-11-29 night)
+
+Evidence refinements: zero ooo_rob_hit_onehot fires in the w20c witness — retire acks
+never multi-matched, so duplicate live-tid retirement is NOT the trigger shape; the
+vt-shown duplicate tid 63 slots are zombies that never re-ack. Desync onset mechanism
+still open between H1/H2/H3 (see above) — the count-sync assertion will fingerprint it.
+
+COMMITTED (ed6cc3b, minimal 19+/2- diff): (1) head_load kill-suppression in
+g6lc_ooo_dispatch — strictly conservative one-bubble-per-kill hardening closing H2;
+(2) ooo_rob_count_sync forensic assertion in g6lc_rob — fires within one cycle of any
+count/valid desync instead of thousands downstream. BOTH UNTESTED — next closure build
+must carry them. CAUTION lesson recorded: python text-mode file writes on Windows
+produce CRLF whole-file churn — always edit binary-mode with LF preserved.
+
+IN FLIGHT: hyp8-integ-posfree PGO-phase-2 compile; auto_boot_posfree watcher armed →
+hyp8-bootwitness-posfree → tracedb ingest. Verdict meaning: pass = positional retire
+contains the symptom (but upstream zombie-lane alloc corruption must still be fixed);
+fail = alloc-path corruption confirmed as primary.
+
+NEXT SESSION immediate actions: (1) read posfree verdict; (2) build closure with the
+hardening commit — re-witness: count-sync assertion fingerprint identifies the exact
+desync onset cycle, compare against rob trace; (3) implement H1 zombie-mask repair or
+positional-retire promotion per evidence; (4) rerun full boot witness toward OpenWrt.
