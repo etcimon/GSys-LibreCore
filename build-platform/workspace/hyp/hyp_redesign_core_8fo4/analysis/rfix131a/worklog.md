@@ -15401,3 +15401,28 @@ the full 2-bit/4-token capacity, or a small window FIFO after the realign)
 so window N+1's icache latency overlaps window N's consumption. This is
 the layered FO4 disease in the frontend: each stage registered for timing,
 the overlap lost. Analysis+implementation next session per the roadmap.
+
+## Fix design analysis — the request-issue serialization point
+
+frontend.sv structure confirmed: `inflight_q` + `inflight_addr_q` are
+SINGULAR — one I$ request in flight. The window period decomposes as:
+  period = icache_req->response latency + accept->consume->next-req latency
+Measured ~3.1cy for an 8B window. Two fix directions, in increasing depth:
+1. SHALLOW: issue the next sequential request as soon as the current
+   response is ACCEPTED into realign stage A (not waiting for full
+   consumption) — a one-deep prefetch-ahead. If the icache response path is
+   2-3cy (FO4 staged) and consumption of an 8B window takes 1-2cy (2-4
+   instr), this roughly doubles throughput: response latency overlaps the
+   prior window's drain. Requires: a second inflight tracking slot (the
+   2-bit token support already exists in the icache interface — verify),
+   and careful redirect/kill semantics for the extra in-flight window.
+2. DEEP: full multi-window fetch-ahead with an instruction-window FIFO
+   after the realign — the classic pipelined frontend. Larger redesign of
+   the epoch/kill machinery.
+The redirect correctness constraints are the hard part: every in-flight
+window must be killable by epoch on branch redirect — the machinery exists
+for one window and must be duplicated/vectorized. The kill strobes
+(kill_s1/kill_s2) and the token-accept path are the touch points.
+INSTR_PER_FETCH=4 with FetchWidth=64b: uncompressed windows carry exactly
+2 instructions, so even perfect window overlap caps uncompressed streaming
+at 2/cy — matching the backend width. Target: nopstream4 0.647 -> ~1.3-2.0.
