@@ -16068,3 +16068,18 @@ FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
   data corruption / wrong results), group-ordering violations.
 - Remaining before promotion: witness validation, sv-timing on the new cones
   (cfifo read muxes, credit popcounts), full functional regressions, Linux boot.
+
+## Pre-witness review catch — fpr publish-source bug FIXED (step 3c), witness restarted
+
+- Review found is_fpr_rd/rs1/rs2/rs3_c derive from the live presentation but were sampled
+  at the publish edge — wrong group under overlap (FP register-class corruption). Fixed with
+  publish-time variants derived from pub_sbe_src; legacy bit-identical. Both lint variants clean.
+- grp_done/grp_consume semantics verified consistent: consume edge = grp_go && all-lanes-acked,
+  same edge that clears grp_v_q — cf_alloc/cf_cnt/inflight decrements align.
+- Witness build killed ~15min in and relaunched with the corrected netlist (closure re-pushed);
+  cheaper than validating a corrupting netlist for 13h. auto_disppipe_watch.py still armed.
+- Remaining review-clean areas: pipe outputs (prs/prd/ckpt/int_busy) are registered per-group
+  and align with publish order; memdep training-order staleness under overlap affects only
+  prediction accuracy (LSQ replay preserves correctness); ring no-holes argument makes the
+  slot count credit exactly sufficient; cf ring overwrite impossible (CAP 6 < depth 8);
+  pq write/read pointer collision impossible (cf_pub>cf_alloc whenever pq_ready set).
