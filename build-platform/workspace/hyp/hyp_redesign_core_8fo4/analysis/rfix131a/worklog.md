@@ -14661,3 +14661,19 @@ EXPERIMENT MATRIX (fault-reducing order, each one build-measure cycle):
   arb1's exact-attribution methodology.
 PROMOTION GATES unchanged: boot_sanity closed; sv-timing cost measurement
 owed on any netlist before promotion; correctness = full directed suite.
+
+## EX-GRANT1 PRE-IMPLEMENTATION FIND — coupling may be stale documentation
+g6lc_iq_arb.sv:653: `take_grant[p] = !pres_q[p].v && take_ok[p] && !take_kill[p]`
+— the take is already PER-PORT, gated only by the port's own hold register.
+Line 317 comment: "both issue ports still grant every cycle" — the design
+intent is per-port granting. The header's "both presentation slots free"
+claim appears STALE relative to the r47-era RTL. Therefore ex-grant1 as
+originally conceived (relaxing a cross-port admit) is likely a non-experiment.
+The serialization must be validated empirically before ANY further blind
+experiment: the iqdump runtime probe (mc-directed-iqdump1, launched on the
+robfast binary — no rebuild) captures SB-head state + IQ contents windowed
+in steady state. Decisive questions it answers: (1) is the SB head complete-
+but-uncommitted (commit-bound) or incomplete (issue-bound) at random cycles;
+(2) IQ occupancy distribution; (3) what the head is actually waiting on.
+NEXT SESSION: read the iqdump probe, then choose the experiment that the
+evidence implicates. Do not build blind — each build is 2h.
