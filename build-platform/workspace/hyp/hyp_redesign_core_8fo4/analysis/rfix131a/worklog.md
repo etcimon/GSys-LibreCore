@@ -16151,3 +16151,16 @@ the binary) firing mc_nopstream4/2 + mc_aluflat/aluunroll at binary-ready.
   capacity binds; iq/rob dominant => dispatch fixed, bottleneck moved downstream
   (also success, different ceiling). grp/pend/grpv misattribute under overlap
   (scalar grp_pend caveat) — ignore under DISPPIPE.
+
+### memdep verdict off-by-one (fixed post-witness-build, 4376be+)
+Static review caught that the cfifo verdict side-write sampled md_predict_v
+one cycle after capture, but the registered verdict is valid only TWO cycles
+after the query (ld_query_q register + predict_q register). Every frozen
+bypass bit was the previous group's verdict or zero. Additionally the correct
+z2 write timing would be fundamentally racy: a minimum-latency (2-cycle pipe)
+publish reads the entry at the same edge the write lands. Fix: expose the
+combinational verdict as predict_early_o from g6lc_memdep; the z1 side-write
+now lands a full cycle before the earliest possible publish. Performance-only
+corruption (speculation is replay-verified); irrelevant to the nop/alu
+witness tests, so the in-flight witness binary remains valid for the overlap
+measurement. Required before store-heavy validation and promotion.
