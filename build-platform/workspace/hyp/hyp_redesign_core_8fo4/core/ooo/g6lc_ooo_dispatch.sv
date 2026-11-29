@@ -228,6 +228,7 @@ module g6lc_ooo_dispatch
   logic [NP-1:0] iqi_valid, iqi_take, iq_issue_ack;
   logic [NP-1:0][4:0] rs1_a, rs2_a, rd_a, rs3_a;
   logic [NP-1:0] is_fpr_rd_c, is_fpr_rs1_c, is_fpr_rs2_c, is_fpr_rs3_c;
+  logic [NP-1:0] is_fpr_rd_p, is_fpr_rs1_p, is_fpr_rs2_p, is_fpr_rs3_p;
   logic [NP-1:0][FPRF_W-1:0] fprs1, fprs2, fprs3, fprd, fprd_old;
   logic ren_stall, can_go, lsq_disp_block, lsq_grp_block;
   logic [NP-1:0][PRF_W-1:0] prs1, prs2, prd, prd_old;
@@ -259,6 +260,13 @@ module g6lc_ooo_dispatch
     // only for LOAD/STORE, and FP loads are is_rd_fpr without being is_imm_fpr.
     assign rs3_a[p] = dispatch_sbe_i[p].result[4:0];
     assign is_fpr_rd_c[p]  = G6LCCfg.FpPresent && is_rd_fpr(dispatch_sbe_i[p].op);
+    // Publish-time variants read the group record source (frozen cfifo under
+    // DISPPIPE, live presentation in legacy) â€” the capture-time _c wires above
+    // describe the ADVANCING input and must not be sampled at the publish edge.
+    assign is_fpr_rd_p[p]  = G6LCCfg.FpPresent && is_rd_fpr(pub_sbe_src[p].op);
+    assign is_fpr_rs1_p[p] = G6LCCfg.FpPresent && is_rs1_fpr(pub_sbe_src[p].op);
+    assign is_fpr_rs2_p[p] = G6LCCfg.FpPresent && is_rs2_fpr(pub_sbe_src[p].op);
+    assign is_fpr_rs3_p[p] = G6LCCfg.FpPresent && is_imm_fpr(pub_sbe_src[p].op);
     assign is_fpr_rs1_c[p] = G6LCCfg.FpPresent && is_rs1_fpr(dispatch_sbe_i[p].op);
     assign is_fpr_rs2_c[p] = G6LCCfg.FpPresent && is_rs2_fpr(dispatch_sbe_i[p].op);
     assign is_fpr_rs3_c[p] = G6LCCfg.FpPresent && is_imm_fpr(dispatch_sbe_i[p].op);
@@ -774,7 +782,7 @@ module g6lc_ooo_dispatch
   logic [CSR_W-1:0]           pq_csr_need_q [CF_DEPTH];
 
   // Lane-exact slot credit: slots older in-flight groups will consume are
-  // accounted exactly, so capture never overbooks the ring — at the group's
+  // accounted exactly, so capture never overbooks the ring ï¿½ at the group's
   // own alloc edge enough slots are guaranteed open. inc by the captured
   // lane count, dec by the consumed (acked) lane count, cleared on kill.
   logic [7:0] inflight_lanes_q;
@@ -845,13 +853,13 @@ module g6lc_ooo_dispatch
           pq_fprs3_q[cf_pub_q]   <= fprs3;
           pq_fprd_q[cf_pub_q]    <= fprd;
           pq_fprd_old_q[cf_pub_q] <= fprd_old;
-          pq_is_fpr_rs1_q[cf_pub_q] <= is_fpr_rs1_c;
-          pq_is_fpr_rs2_q[cf_pub_q] <= is_fpr_rs2_c;
-          pq_is_fpr_rs3_q[cf_pub_q] <= is_fpr_rs3_c;
+          pq_is_fpr_rs1_q[cf_pub_q] <= is_fpr_rs1_p;
+          pq_is_fpr_rs2_q[cf_pub_q] <= is_fpr_rs2_p;
+          pq_is_fpr_rs3_q[cf_pub_q] <= is_fpr_rs3_p;
           pq_is_st_q[cf_pub_q]   <= is_st_p;
           pq_is_ld_q[cf_pub_q]   <= is_ld_p;
           pq_is_br_q[cf_pub_q]   <= is_br_p;
-          pq_is_fpr_rd_q[cf_pub_q] <= is_fpr_rd_c;
+          pq_is_fpr_rd_q[cf_pub_q] <= is_fpr_rd_p;
           pq_ckpt_q[cf_pub_q]    <= ren_ckpt_id;
           pq_steer_q[cf_pub_q]   <= steer_q + BW'(NP);
           pq_need_ld_q[cf_pub_q] <= LDW'($countones(is_ld_p));
@@ -900,13 +908,13 @@ module g6lc_ooo_dispatch
       ld_fprs3[p]     = head_reload ? pq_fprs3_q[cf_alloc_q][p] : fprs3[p];
       ld_fprd[p]      = head_reload ? pq_fprd_q[cf_alloc_q][p]  : fprd[p];
       ld_fprd_old[p]  = head_reload ? pq_fprd_old_q[cf_alloc_q][p] : fprd_old[p];
-      ld_is_fpr_rs1[p] = head_reload ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_c[p];
-      ld_is_fpr_rs2[p] = head_reload ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_c[p];
-      ld_is_fpr_rs3[p] = head_reload ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_c[p];
+      ld_is_fpr_rs1[p] = head_reload ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_p[p];
+      ld_is_fpr_rs2[p] = head_reload ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_p[p];
+      ld_is_fpr_rs3[p] = head_reload ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_p[p];
       ld_is_st[p]     = head_reload ? pq_is_st_q[cf_alloc_q][p] : is_st_p[p];
       ld_is_ld[p]     = head_reload ? pq_is_ld_q[cf_alloc_q][p] : is_ld_p[p];
       ld_is_br[p]     = head_reload ? pq_is_br_q[cf_alloc_q][p] : is_br_p[p];
-      ld_is_fpr_rd[p] = head_reload ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_c[p];
+      ld_is_fpr_rd[p] = head_reload ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_p[p];
       ld_ckpt[p]      = head_reload ? pq_ckpt_q[cf_alloc_q][p] : ren_ckpt_id[p];
     end
   end
@@ -961,13 +969,13 @@ module g6lc_ooo_dispatch
       ld_fprs3[p]     = fprs3[p];
       ld_fprd[p]      = fprd[p];
       ld_fprd_old[p]  = fprd_old[p];
-      ld_is_fpr_rs1[p] = is_fpr_rs1_c[p];
-      ld_is_fpr_rs2[p] = is_fpr_rs2_c[p];
-      ld_is_fpr_rs3[p] = is_fpr_rs3_c[p];
+      ld_is_fpr_rs1[p] = is_fpr_rs1_p[p];
+      ld_is_fpr_rs2[p] = is_fpr_rs2_p[p];
+      ld_is_fpr_rs3[p] = is_fpr_rs3_p[p];
       ld_is_st[p]     = is_st_p[p];
       ld_is_ld[p]     = is_ld_p[p];
       ld_is_br[p]     = is_br_p[p];
-      ld_is_fpr_rd[p] = is_fpr_rd_c[p];
+      ld_is_fpr_rd[p] = is_fpr_rd_p[p];
       ld_ckpt[p]      = ren_ckpt_id[p];
     end
   end
