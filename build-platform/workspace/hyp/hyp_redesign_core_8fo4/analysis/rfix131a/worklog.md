@@ -16577,3 +16577,34 @@ NEXT SESSION immediate actions: (1) read posfree verdict; (2) build closure with
 hardening commit — re-witness: count-sync assertion fingerprint identifies the exact
 desync onset cycle, compare against rob trace; (3) implement H1 zombie-mask repair or
 positional-retire promotion per evidence; (4) rerun full boot witness toward OpenWrt.
+
+### Experiment matrix expanded + repo-architecture correction (2026-11-29 night II)
+
+REPO ARCHITECTURE correction: core/ooo/*.sv in the workspace working tree are the LONG
+sv-timing-emitted versions (rob 397+ lines); `git show HEAD:core/ooo/...` resolves
+against the E:/cva6 repo ROOT (the 297-line source version) — git paths are root-relative,
+not cwd-relative. The committed workspace files ARE the long versions (commit diffs
+reference line 383+); no version mismatch exists. All prior static analysis read the
+correct working-tree files. closure-hardened carries the correct hardened emitted files.
+
+POSFREE VERDICT: wedged at 2M cap — abort contained (zero head-stop) but no forward
+progress. Probe shows h=1 tl=1 n=31 nv=7 with duplicate tid-0 slots as early as t=1559 —
+BUT the tb probe bit-decode (reverse-engineered 519-bit slot layout) is now distrusted
+for count comparisons; the RTL ooo_rob_count_sync assertion in the hardened build is the
+ground-truth instrument. Wedge mechanism candidate: positional mutant's complete-bit
+requirement — drop-acks of never-completed squashed instructions never fire ret_fire,
+slots leak, ROB fills spuriously, dispatch starves — matches wedged-not-progressing.
+
+EXPERIMENTS IN FLIGHT:
+  1. hyp8-integ-hardened compile + auto_boot_hardened watcher: pipelined dispatch +
+     head_load kill-suppression + count-sync assertion, free_hit retire unchanged.
+     Outcomes: clean = hardening is the fix; count-sync fires at cycle X = onset
+     fingerprint within 1 cycle of the originating desync.
+  2. mutserial LONG BOOT 20M cycles (pid launched, launch_openwrt_existing.py) — direct
+     evidence how far the healthy serial reference boots toward full OpenWrt; ~30min+.
+     fw_payload.elf from localmc-stage, cyc_progress every 1M.
+
+CORRECTED POSITIONAL RETIRE (for the follow-up build once hardened verdicts):
+  ret_fire_w[r] = retire_ack_i[r] && rob_q[rhid].valid  -- drop the complete-bit
+  requirement; normal commits always have complete set, drops must free regardless.
+  The mutant as-written leaks slots by construction.
