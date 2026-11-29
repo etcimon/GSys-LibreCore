@@ -15426,3 +15426,27 @@ for one window and must be duplicated/vectorized. The kill strobes
 INSTR_PER_FETCH=4 with FetchWidth=64b: uncompressed windows carry exactly
 2 instructions, so even perfect window overlap caps uncompressed streaming
 at 2/cy — matching the backend width. Target: nopstream4 0.647 -> ~1.3-2.0.
+
+## COMPLETE serialization loop mapped — the fix is constraint-clear
+
+The window cadence loop (all stages registered FO4):
+  icache response -> realign A -> realign B -> instr_scan -> override L ->
+  stage S -> queue accept -> instr_queue_ready releases -> demand_req ->
+  request -> icache latency -> next response
+Loop latency ~3.1cy. TWO overlapping-prevention gates:
+  1. want_valid_q singular — one tracked response at a time (tokens are
+     2-bit wide — the interface supports 4)
+  2. demand_req = ftq_head_valid & instr_queue_ready & ... — the next
+     request cannot fire until the queue signals ready, closing the loop
+     through the downstream drain path
+Byte-proportionality explained: window cadence is content-independent;
+instructions-per-window scales with compression (2 uncompressed, 4
+compressed per 8B) — throughput = instrs/window / loop-latency. Queue
+starvation evidence consistent: the queue never fills because supply is
+the limiter, so drain rate never binds.
+FIX CONSTRAINTS: (a) vectorize want tracking or (b) release the
+instr_queue_ready gate early via lookahead credit accounting. Redirect
+kill semantics must vectorize with whatever overlaps — kill_s1/kill_s2
+and the epoch machinery already exist per-window. Implement behind
+-DG6LC_HYP8_FETCHAHEAD, witness mc_nopstream4. This is intricate
+multi-file work — do it in a fresh session with full context budget.
