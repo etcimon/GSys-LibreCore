@@ -618,7 +618,10 @@ assign issue_instr_o    = issue_instr_iro[0];
     assign ooo_lsq_stall_o    = 1'b0;
     assign ooo_stl_forward_o  = 1'b0;
     assign ooo_drained_o      = 1'b1;
-    assign sb_capture_pop = '0;
+    // DISPPIPE compile with a non-OoO config: the lifecycle pops only on
+    // capture_pop, so route the legacy ack strobe through it -- bit-identical
+    // pop timing to the legacy contract (same loop topology).
+    assign sb_capture_pop = issue_ack_sb;
     assign sb_alloc_valid = '0;
     assign sb_alloc_sbe   = '0;
     g6lc_slice_dispatch #(
@@ -642,7 +645,7 @@ assign issue_instr_o    = issue_instr_iro[0];
     );
   end else begin : gen_inorder_issue
     // Netlist-identity path: SB dispatch is FU issue
-    assign sb_capture_pop = '0;
+    assign sb_capture_pop = issue_ack_sb;
     assign sb_alloc_valid = '0;
     assign sb_alloc_sbe   = '0;
     assign hyp_wb_reserve_stall_ooo = 1'b0;
