@@ -14499,3 +14499,21 @@ worth its own investigation for harness hygiene but NOT a promotion gate).
 Promotion gate status: correctness evidence rests on the directed suite
 passing with correct instruction counts (depchain/aluind/aluunroll/scan/
 write_read all SUCCESS with expected semantics on arb1).
+
+## RESPATH ISOLATION VERDICT — resolution machinery, not chain+wakeup
+mc_respath (counter decrement moved to TOP of the 4x-unrolled body, giving the
+branch's data dependence ~20cy of slack to resolve before the branch executes):
+**1.86 cy/instr — identical to mc_aluunroll's 1.86**. Marginal rates uniform
+across the full run (80,494@150k / 107,479@200k / 134,461@250k — same cadence).
+Interpretation: the ~27cy/iter loop overhead does NOT shrink when the branch's
+data input resolves early. The cost is therefore in the branch resolution/
+verification/redirect machinery itself (fixed per-iteration cost regardless of
+operand timing) — or in retirement serialization downstream of it — NOT in the
+producer→consumer wakeup chain. Combined with the inflight-alu=55% census
+(instructions complete but wait at the retirement head) the serializer is on
+the resolution+retirement axis. This is exactly what robfast (ROB head
+increment fast path) tests on the retirement side; the branch verification/
+redirect path is the complementary target if robfast's gain is partial.
+Chain repair (arb1) and resolution/retirement repair are INDEPENDENT bottlenecks:
+depchain improved 1cy/link on arb1 while all throughput tests stayed flat;
+respath confirms throughput never keys off the wakeup chain.
