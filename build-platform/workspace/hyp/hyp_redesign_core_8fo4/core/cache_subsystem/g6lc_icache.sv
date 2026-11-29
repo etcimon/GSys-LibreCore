@@ -287,12 +287,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // inval return, and READ_V when the stream is not killed. Named here so
   // the address mux does not wait on the FSM procedure. The port ready
   // is still that procedure, and it matches this expression.
-  logic fetch_accept;
+  logic fetch_accept, read_v_accept;
   logic acc0, acc1, acc2, acc3;
   logic [63:0] vaddr_bits;
+  assign read_v_accept = (state_q == READ_V) && ~dreq_i.kill_s1 && ~dreq_i.kill_s2;
   assign fetch_accept =
       ((state_q == IDLE) && !((flush_q | flush_i) || (en_i && !cache_en_q)) && !mem_rtrn_vld_i) ||
-      ((state_q == READ_V) && ~dreq_i.kill_s1 && ~dreq_i.kill_s2);
+      read_v_accept;
   assign acc0 = fetch_accept & dreq_i.req;
   assign acc1 = fetch_accept & dreq_i.req;
   assign acc2 = fetch_accept & dreq_i.req;
@@ -318,7 +319,20 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // active-region convergence loop:
   //   vaddr_d -> cl_index -> cl_hit -> dreq_o.ready -> vaddr_d -> ...
   // This makes the I$ a two-cycle hit (request in IDLE, hit in READ).
+  // With I4xj having cut cl_hit -> dreq_o.ready and pmp_data_if registering
+  // the fetch translation alongside if_fetch_vaddr_q (1-cycle verdict),
+  // presenting vaddr_d here launches the next request's MMU/PMP lookup in
+  // READ_V alongside the SRAM index read (cl_index) so the verdict lands on
+  // cycle 1 of READ (2-cycle streaming cadence instead of 3).
+`ifdef G6LC_MUT_ICACHE_LATE_ATRANS
   assign areq_o.fetch_vaddr = (vaddr_q >> G6LCCfg.FETCH_ALIGN_BITS) << G6LCCfg.FETCH_ALIGN_BITS;
+`else
+  logic atrans_use_next;
+  assign atrans_use_next = read_v_accept & dreq_i.req;
+  assign areq_o.fetch_vaddr = atrans_use_next
+      ? {dreq_i.vaddr[G6LCCfg.VLEN-1:G6LCCfg.FETCH_ALIGN_BITS], {G6LCCfg.FETCH_ALIGN_BITS{1'b0}}}
+      : {vaddr_q[G6LCCfg.VLEN-1:G6LCCfg.FETCH_ALIGN_BITS], {G6LCCfg.FETCH_ALIGN_BITS{1'b0}}};
+`endif
 
   // split virtual address into index and offset to address cache arrays
   //

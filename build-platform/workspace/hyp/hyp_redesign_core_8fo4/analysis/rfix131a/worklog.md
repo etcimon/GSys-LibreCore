@@ -15691,3 +15691,71 @@ The nofdip closure ALSO carries both probes (copied) � its probe output
 characterizes the post-FDIP machine. Watcher: auto_nofdip_watch.py fires
 mc_nopstream4+mc_aluflat at binary-ready. NOTE: mc_nopstream4/2 rates to
 beat: 0.647/1.247 instr/cy; uncompressed window floor at 2cy cadence = 1.0.
+
+## 2026-11-29 — FE-SUPPLY PROBE VERDICT: DBLK STRUCTURAL, FDIP REFUTED
+
+**mc_nopstream4 probe data** (hyp8-witness-fesup, +stall_census):
+`cyc=313538 acc=103088 rsp=102049 dblk=205241 noftq=2024 noq=0 holds=59`
+(holds split: lbuf=0 rsd=0 fl=3 rpl=0 mis=0 halt=57 — negligible)
+
+- **dblk dominant: 99%** of blocked cycles — demand_req up but icache not ready.
+- acc-period **3.04cy** = the measured streaming cadence. rsp≈acc (pipelined consumption fine).
+- **FDIP vicious-cycle theory REFUTED**: acc counts ALL accepts (demand+pf, shared port).
+  Demand requirement for measured throughput ≈ 101.4k windows; acc total = 103.1k →
+  prefetches <2% of accepts. The icache is serialized STRUCTURALLY, not by pf theft.
+  (Killing the nofdip build lost nothing; probe answered it.)
+- noftq/noq/holds ≈ 0 — FTQ depth fine, queue acceptance fine, holds negligible.
+  **The fix target is purely the icache accept cadence / demand-offer timing.**
+
+**Structural analysis so far**:
+- icache ready = IDLE(no flush/inv/mem_rtrn) or READ_V(~kill_s1,~kill_s2).
+- READ_V transition: if req present → state_d=READ directly. 2cy loop structurally
+  supported: READ_V(accept)→READ→READ_V. Hit latency accept→READ→READ_V = 3cy but
+  throughput should be 2cy/window.
+- demand_req = ftq_head_valid & instr_queue_ready & ~holds — NOT want-gated.
+  icache_dreq_o.req = demand_req | pf_req — no want gating either.
+- Singular-want re-arm IS safe for same-cycle response+accept (kill_drop is
+  combinational on the pre-edge want) — confirmed 2cy needs no vectorization.
+- **Unresolved paradox**: probe counts (demand down && icache busy) in NO counter —
+  the invisible category. Since noftq/noq/holds≈0 yet cadence is 3cy not 2cy, either
+  (a) demand_req drops precisely in READ_V cycles in a way invisible to the probe
+  partition (demand down+icache busy cycles are uncounted), or (b) the FSM spends
+  an extra not-ready cycle per window (READ multi-cycle? cache_en staging?).
+- NEXT: trace exact cycle-by-cycle interaction — instrument per-state counting or
+  add probe counters for (state_q==READ_V) && !icache_accept decomposition:
+  in READ_V, is demand_req up? If yes but no accept → icache-side. If no → demand-side.
+  Key file: core/cache_subsystem/g6lc_icache.sv READ_V at ~line 565;
+  ready equation at ~line 294; demand_req at frontend.sv:605.
+
+## 2026-11-29 — ROOT CAUSE PINNED & FIX #1 VERIFIED ON LEAF: `pmp_data_if` +1cy stall behind `g6lc_icache.areq_o.fetch_vaddr`
+
+**Root cause (exact wire-level mechanism):**
+1. In `core/pmp/src/pmp_data_if.sv:110`, fetch translation + PMP verdict are registered 1 cycle (`if_req_q`, `if_fetch_vaddr_q`, `i_pmp_if` with `REG_VERDICT=1`), gated by `if_rsp_current = (if_fetch_vaddr_q == icache_fetch_vaddr_i)`.
+2. In `core/cache_subsystem/g6lc_icache.sv:321`, `areq_o.fetch_vaddr` drove `vaddr_q` (not the arriving `dreq_i.vaddr`), while `cl_index` already launched SRAM read in `READ_V` using `vaddr_d` and `areq_o.fetch_req = (state_q == READ) || (state_q == READ_V)` was already asserted in `READ_V`.
+3. Result on EVERY streaming fetch:
+   - T0 (`READ_V`): accepts B (`vaddr_d=B`), launches SRAM read for B, but `areq_o.fetch_vaddr` stays on A (`vaddr_q`) -> `pmp_data_if` re-registers A.
+   - T1 (`READ` cy1): SRAM for B ready, `areq_o.fetch_vaddr` finally switches to B -> `if_rsp_current == 0` -> `areq_i.fetch_valid == 0` -> DEAD STALL CYCLE in `READ`!
+   - T2 (`READ` cy2): `if_rsp_current == 1` -> tag compare hits -> `READ_V`.
+   - T3 (`READ_V`): returns B, accepts C. Exact period = 3.0 cy/window (0.667 uncompressed / 1.333 compressed; matches measured 0.647 / 1.247 and probe acc-period 3.04cy, dblk 66% to ~1%).
+4. Meanwhile `[disp-supply]` on `mc_nopstream4` ALSO revealed the SECOND ceiling underneath:
+   `capture=52072 pend=208286 (4.000 cy) grpv=52070 (1.000 cy) -> 6.00 cy/group` for up to `NP=8` = **1.333 instr/cy** dispatch ceiling (explaining why `grpslow` was bit-flat at 0.647 < 8/7 = 1.143!).
+
+**Fix #1 implemented (`core/cache_subsystem/g6lc_icache.sv`):**
+- Factored `read_v_accept = (state_q == READ_V) && ~dreq_i.kill_s1 && ~dreq_i.kill_s2` (shared with `fetch_accept`).
+- `atrans_use_next = read_v_accept & dreq_i.req;`
+- `areq_o.fetch_vaddr = atrans_use_next ? {dreq_i.vaddr[VLEN-1:FETCH_ALIGN_BITS], 3'b0} : {vaddr_q[VLEN-1:FETCH_ALIGN_BITS], 3'b0};`
+- Guarded revert mutant: `-DG6LC_MUT_ICACHE_LATE_ATRANS`.
+- `areq_o.fetch_req` unchanged (`(state_q == READ) || (state_q == READ_V)`): `rfix131a-04` invariant preserved unconditionally by construction.
+- Safe for `TlbStages=3` (Linux S/U-mode): `itlb_ans_cur` compares VPN `[VLEN-1:12]`, so same-page streaming hits on T0 (`READ_V`) and crosses 4KB pages cleanly with `itlb_ans_cur=0` on T0 (no stale-tag leakage, 1 cycle faster too).
+
+**Local `sv-timing` verification (`delay-v50`, 5000 MHz / 20 ps / margin 0.2, `params-hyp8-default.json`):**
+- `g6lc_icache` max_by_kind: BEFORE `26.75 / 26.75 / 21.90 / 7.85` -> AFTER `26.75 / 26.75 / 21.90 / 7.85` (**0.00 FO4 max regression**).
+- `areq_o.fetch_vaddr`: `9.45 FO4 regtoout`, `5.45 FO4 intoout` (5.75 FO4 cleaner than routing through `vaddr_d`).
+
+**Local standalone Verilator leaf verification (`verif/tb/core/tb_g6lc_icache_atrans_hyp8.sv`, `verif/regress/remote/hyp8/run_icache_atrans_leaf.sh`):**
+- Positive (real `g6lc_icache` + real `pmp_data_if` + `pmp` + `pmp_entry`): `PASS tb_g6lc_icache_atrans_hyp8 checked=369 span=17` (**2.12 cy/win** across 8 streaming hits including 4KB page remap `0x8000_0ff8->0x8000_1000->PA 0x8000_5000`; exact miss paddr `0x8000_5020`; exact PMP execute-deny `INSTR_ACCESS_FAULT` + `tval=0x8000_0020` on 8B boundary in `READ_V`; `kill_s1` `rfix131a-04` clean).
+- `+oracle_negative`: caught (`ICACHE_ATRANS_CADENCE`).
+- `-DG6LC_MUT_ICACHE_LATE_ATRANS`: `span=25 cyc (3.12 cy/win)` -> caught (`ICACHE_ATRANS_CADENCE`).
+- Bonus finding from leaf: `span=17` (not 16) because on `0x8000_1000` (way-pred alias with `0x8000_0000`), `g6lc_icache:508` triggered a redundant way-pred re-read even though `way_pred_use` was already 0 on the accept cycle (all 4 ways already read!). Noted as clean follow-up.
+
+**Full-chip witness in flight:** `hyp8-witness-atrans` (closure `/opt/testharness/src/closure-mc-atrans`, md5 verified MATCH, compiling at `-j8`), watcher `auto_atrans_watch.py` armed for `mc_nopstream4 mc_nopstream2 mc_aluflat mc_aluunroll`.
