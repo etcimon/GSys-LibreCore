@@ -350,26 +350,9 @@ module g6lc_ooo_dispatch
   assign lsq_disp_block = (need_ld > ld_free) || (need_st > st_free);
   assign lsq_grp_block  = (grp_need_ld > ld_free) || (grp_need_st > st_free);
 
-`ifdef G6LC_HYP8_GRPSLOW
-  // grpslow negative-control probe: insert one dead cycle after each group
-  // consume before the next capture may fire. If the dispatch group
-  // handshake is the throughput serializer, per-instruction throughput
-  // degrades in proportion to the lengthened period (4cy -> 5cy per group
-  // predicts 0.5 -> 0.4 instr/cy). Pure additive wait state, no existing
-  // logic altered.
-  logic grp_wait_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) grp_wait_q <= 1'b0;
-    else         grp_wait_q <= grp_go && grp_done;
-  end
-`endif
-
   // can_go: registered counts only, plus "no group already in flight".
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
                   !flush_unissued_i && !lsq_disp_block &&
-`ifdef G6LC_HYP8_GRPSLOW
-                  !grp_wait_q &&
-`endif
                   !grp_pend_q && !(|grp_v_q);
   assign rename_stall_o = (|dispatch_valid_i) && !can_go;
   assign freelist_empty_o = ren_stall;
@@ -1990,14 +1973,14 @@ module g6lc_ooo_dispatch
 //pragma translate_on
 
 //pragma translate_off
-  // SUPPLY PROBE (+stall_census): dispatch-input attribution — decides whether
+  // SUPPLY PROBE (+stall_census): dispatch-input attribution -- decides whether
   // the streaming throughput cap is supply-side (frontend/decode starvation)
   // or downstream (acceptance backpressure). Partition of all cycles:
-  //   sup_capture: can_go && valid — a group capture fires
-  //   sup_starve:  can_go && !valid — dispatch COULD capture but no input
-  //   sup_backp:   !can_go && valid — input present but dispatch blocked
+  //   sup_capture: can_go && valid -- a group capture fires
+  //   sup_starve:  can_go && !valid -- dispatch COULD capture but no input
+  //   sup_backp:   !can_go && valid -- input present but dispatch blocked
   // Full attribution: when input is valid but can_go is false, count WHICH
-  // gate blocks (overlapping counters — several may be false at once):
+  // gate blocks (overlapping counters -- several may be false at once):
   //   bp_grp: handshake busy (grp_pend/grp_v)   bp_iq: iq_full
   //   bp_rob: rob_full                          bp_ren: ren_stall
   // cap2 counts captures taking both lanes; cap1 single-lane captures.

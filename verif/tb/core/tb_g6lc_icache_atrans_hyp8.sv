@@ -343,11 +343,10 @@ module tb_g6lc_icache_atrans_hyp8;
     dreq_i = '0;
     tick();
 
-    // Between response 1 and response 9 there are 8 streaming windows:
-    //   Fixed (2 cy/win) -> span == 16 cycles.
-    //   Late-atrans mutant (3 cy/win) -> span == 24 cycles.
+    // Eight streaming windows include a page crossing that aliases the way
+    // predictor. The all-way read must not be replayed on a mismatched hint.
     span = t_end - t_start;
-    max_allowed = oracle_neg ? 12 : 17;
+    max_allowed = oracle_neg ? 12 : 16;
     $display("STREAM_CADENCE 8_wins span=%0d cyc (%.2f cy/win)", span, real'(span) / 8.0);
     check(span <= max_allowed, "ICACHE_ATRANS_CADENCE");
 

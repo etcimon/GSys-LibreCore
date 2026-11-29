@@ -142,7 +142,7 @@ module g6lc_icache
 
   // U3 way prediction (declared early: FSM + cl_req both use these)
   logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] way_pred_oh;
-  logic                                way_pred_match;
+  logic                                hit_data_read;
   logic                                force_all_ways_d, force_all_ways_q;
   logic [G6LCCfg.ICACHE_SET_ASSOC_WIDTH-1:0] way_pred_bin;
   logic [G6LCCfg.ICACHE_SET_ASSOC_WIDTH-1:0] hit_idx;
@@ -520,7 +520,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
             // U3 way-pred: if the hit is not in the predicted way and we only
             // fetched that way, re-read all ways for one cycle (energy trade).
             if (G6LCCfg.WayPredEn && G6LCCfg.ICACHE_SET_ASSOC > 1 && |cl_hit &&
-                !way_pred_match && !force_all_ways_q && !areq_i.fetch_exception.valid) begin
+                !hit_data_read && !areq_i.fetch_exception.valid) begin
               force_all_ways_d = 1'b1;
               cache_rden       = 1'b1;
               cmp_en_d         = 1'b1;
@@ -730,6 +730,19 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   if (G6LCCfg.WayPredEn && G6LCCfg.ICACHE_SET_ASSOC > 1) begin : gen_way_pred
     localparam int unsigned WP_ENTRIES =
         (G6LCCfg.WayPredEntries != 0) ? G6LCCfg.WayPredEntries : 128;
+    logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] read_ways_q;
+
+    // The SRAM outputs belong to the preceding read, not the current hint.
+    // In particular the overlap accept reads all ways, even on a hint alias.
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        read_ways_q <= '0;
+      end else if (cache_rden) begin
+        read_ways_q <= cl_req;
+      end
+    end
+    assign hit_data_read = |(cl_hit & read_ways_q);
+
     g6lc_way_predictor #(
         .G6LCCfg    (G6LCCfg),
         .NR_WAYS    (G6LCCfg.ICACHE_SET_ASSOC),
@@ -750,9 +763,9 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   end else begin : gen_no_way_pred
     assign way_pred_oh  = '1;
     assign way_pred_bin = '0;
+    assign hit_data_read = 1'b1;
   end
 
-  assign way_pred_match = |(cl_hit & way_pred_oh);
   assign cl_req = (cache_rden) ?
       (way_pred_use ? way_pred_oh : '1) :
       (cache_wren) ? repl_way_oh_q : '0;

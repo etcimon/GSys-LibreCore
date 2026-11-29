@@ -445,8 +445,9 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
 `endif
   // rfix131a serialization campaign: -DG6LC_HYP8_ARB1 selects the
   // single-stage IQ arbiter (IqArbStages=1), one cycle less in every
-  // dependent chain's take path. Experiment witness only -- not the
-  // default until depchain/scan measurement + sv-timing clearance.
+  // dependent chain's take path. Kept opt-in (not promoted to default):
+  // sv-timing (delay-v50, 5GHz/20ps) measured g6lc_iq_arb regtoreg
+  // 32.21 -> 54.31 FO4 (+22.10 FO4).
 `ifdef G6LC_HYP8_ARB1
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_hyp_pkg::hyp_arb1(HypCfgAes);
 `else

@@ -15759,3 +15759,19 @@ beat: 0.647/1.247 instr/cy; uncompressed window floor at 2cy cadence = 1.0.
 - Bonus finding from leaf: `span=17` (not 16) because on `0x8000_1000` (way-pred alias with `0x8000_0000`), `g6lc_icache:508` triggered a redundant way-pred re-read even though `way_pred_use` was already 0 on the accept cycle (all 4 ways already read!). Noted as clean follow-up.
 
 **Full-chip witness in flight:** `hyp8-witness-atrans` (closure `/opt/testharness/src/closure-mc-atrans`, md5 verified MATCH, compiling at `-j8`), watcher `auto_atrans_watch.py` armed for `mc_nopstream4 mc_nopstream2 mc_aluflat mc_aluunroll`.
+
+## 2026-11-29 — Promotion to Default hyp8 Audit & Verification
+
+Validated repairs promoted into default hyp8 (`build-platform/workspace/hyp/hyp_redesign_core_8fo4/`):
+1. **`core/cache_subsystem/g6lc_icache.sv`** (applies to both single-core `g6lc64_hyp8_config_pkg` and multicore `g6lc64_hyp8_mc_config_pkg`):
+   - Early `READ_V` translation launch (`read_v_accept & dreq_i.req`, revert mutant `-DG6LC_MUT_ICACHE_LATE_ATRANS`).
+   - Exact read-way tracking (`read_ways_q <= cl_req` on `cache_rden`, `hit_data_read = |(cl_hit & read_ways_q)`) eliminating redundant way-predictor re-reads on overlap all-way accepts.
+   - Local `sv-timing` (`delay-v50`, 5000 MHz / 20 ps): `g6lc_icache` max `26.75 / 26.75 / 21.9 / 7.85` FO4 (**0.00 FO4 regression** across all 4 path kinds).
+   - Local Verilator leaf (`verif/regress/remote/hyp8/run_icache_atrans_leaf.sh`, `tb_g6lc_icache_atrans_hyp8.sv`): `STREAM_CADENCE 8_wins span=16 cyc (2.00 cy/win)`, `PASS checked=368 span=16`; `+oracle_negative` caught; `-DG6LC_MUT_ICACHE_LATE_ATRANS` (`span=26 cyc`, `3.25 cy/win`) caught.
+2. **`core/ooo/g6lc_rob.sv`** (`robfast`): speculative head-increment fast path kept in default hyp8 (`sv-timing`: `25.69 -> 26.39 FO4`, +0.70 FO4; removes 1-cycle retire re-anchor bubble).
+3. **`core/include/g6lc64_hyp8_mc_config_pkg.sv`**:
+   - L1/L2/L3 stride prefetch (`HwPrefetchEn: 1`, `L2PrefetchEn: 1`, `L3PrefetchEn: 1`) remains default.
+   - `-DG6LC_HYP8_ARB1` (`IqArbStages=1`) intentionally kept opt-in (NOT promoted to default): `sv-timing` measured `g6lc_iq_arb` `regtoreg` `32.21 -> 54.31 FO4` (+22.10 FO4).
+4. **`core/ooo/g6lc_ooo_dispatch.sv`**:
+   - Removed refuted negative-control `G6LC_HYP8_GRPSLOW` probe and cleaned non-UTF-8 comment bytes.
+   - `RenameResolveStages=2` kept (`sv-timing`: `g6lc_rename_resolve` `RRS2=14.0` vs `RRS1=28.6 FO4`).
