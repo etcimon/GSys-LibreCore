@@ -16029,3 +16029,22 @@ FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
   Shadow-counting in dispatch was rejected: commit frees are visible but kill-time frees
   of unissued slots are not reconstructable. After plumbing, also verify no deadlock:
   slots free in commit order so a stalled capture always progresses.
+
+## Fix#2 step 3 BLOCKER FIXED — lane-exact slot credit implemented, lint-clean both variants
+
+- Plumbed sb_free_cnt: sb_lifecycle.sb_free_cnt_o (line 51/211) -> scoreboard port ->
+  issue_stage wire -> dispatch .sb_free_cnt_i.
+- dispatch: inflight_lanes_q (inc popcount(dispatch_valid_i) at capture, dec
+  popcount(dispatch_ack_o) at consume, zeroed on kill); can_go now requires
+  inflight_lanes + captured-lanes <= sb_free_cnt_i. Exactness argument: slots allocate
+  in ring order, free_cnt decrements exactly per allocation; in-flight lanes are committed
+  allocations, so free_cnt at the group's own alloc edge >= free_cnt_now - inflight_lanes
+  >= group lanes. Count sufficiency == per-lane sufficiency because allocation is
+  contiguous from issue_pointer.
+- Leak analysis: captured lanes are already a contiguous prefix (input is prefix-masked);
+  pipe lanes die only via kill_all (kill_hart tied off), which zeroes the counter — so
+  acked lane count == captured lane count for every group and the counter cannot leak.
+  Zombie prefix retraction is impossible by construction under capture-pop.
+- Deadlock analysis: capture stall requires slots scarce; in-flight groups allocate
+  independent of the capture gate, execute, commit and free slots in order — progress
+  guaranteed.

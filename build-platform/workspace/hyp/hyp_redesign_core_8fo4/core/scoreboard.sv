@@ -40,6 +40,7 @@ module scoreboard
     // Is scoreboard full - PERF_COUNTERS
     output logic                                          sb_full_o,
     output logic                                          sb_empty_o,
+    output logic [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0]      sb_free_cnt_o,
     // FSE: younger-than-branch cancel fired this cycle (SpeculativeSb path) - PERF
     output logic                                          spec_cancel_o,
     // U5 production: per-SB-slot cancel mask (sticky cancelled | same-cycle bmiss window)
@@ -169,6 +170,7 @@ module scoreboard
       .rst_ni,
       .sb_full_o,
       .sb_empty_o,
+      .sb_free_cnt_o,
       .sb_live_o,
       .mem_violation_i,
       .mem_violation_id_i,

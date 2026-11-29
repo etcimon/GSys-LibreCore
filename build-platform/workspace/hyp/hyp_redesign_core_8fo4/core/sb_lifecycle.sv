@@ -46,6 +46,9 @@ module sb_lifecycle
     // Scoreboard occupancy - PERF_COUNTERS
     output logic                                          sb_full_o,
     output logic                                          sb_empty_o,
+    // G6LC_HYP8_DISPPIPE: live free-slot count for the dispatch lane-exact
+    // slot credit (capture-time capacity accounting under overlap).
+    output logic [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0]      sb_free_cnt_o,
     // Per-slot issued mask (OoO IQ/LSQ liveness assertions)
     output logic [G6LCCfg.NR_SB_ENTRIES-1:0]              sb_live_o,
     // LSQ alias validation: youngest load that read bytes an older store
@@ -205,6 +208,7 @@ module sb_lifecycle
   assign issue_open = ~issue_full;
 
   assign sb_full_o  = issue_full[0];
+  assign sb_free_cnt_o = sb_free_cnt;
   assign sb_empty_o = sb_issued_cnt == '0;
 
   assign sb_issued_cnt_d = flush_i ? '0

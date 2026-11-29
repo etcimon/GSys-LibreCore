@@ -92,6 +92,8 @@ module g6lc_ooo_dispatch
     // (publish direct-load or tail reload) all older groups have already
     // allocated and these lanes are exactly its final trans_ids.
     input  logic              [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_i,
+    // Live scoreboard free-slot count for the lane-exact slot credit.
+    input  logic              [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0] sb_free_cnt_i,
     output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       issue_sbe_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0][31:0] issue_orig_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       issue_valid_o,
@@ -385,7 +387,7 @@ module g6lc_ooo_dispatch
   // gone from the presentation the cycle after they enter the pipe.
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
                   !flush_unissued_i && !lsq_disp_block &&
-                  (cf_cnt_q < 4'(CF_CAP));
+                  (cf_cnt_q < 4'(CF_CAP)) && slot_credit_ok;
 `else
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
                   !flush_unissued_i && !lsq_disp_block &&
@@ -771,6 +773,18 @@ module g6lc_ooo_dispatch
   logic [STW-1:0]             pq_need_st_q [CF_DEPTH];
   logic [CSR_W-1:0]           pq_csr_need_q [CF_DEPTH];
 
+  // Lane-exact slot credit: slots older in-flight groups will consume are
+  // accounted exactly, so capture never overbooks the ring — at the group's
+  // own alloc edge enough slots are guaranteed open. inc by the captured
+  // lane count, dec by the consumed (acked) lane count, cleared on kill.
+  logic [7:0] inflight_lanes_q;
+  logic [3:0] cap_lanes, cons_lanes;
+  assign cap_lanes  = 4'($countones(dispatch_valid_i));
+  assign cons_lanes = 4'($countones(dispatch_ack_o));
+  logic slot_credit_ok;
+  assign slot_credit_ok =
+      ({4'b0, inflight_lanes_q} + {4'b0, cap_lanes}) <= {1'b0, sb_free_cnt_i};
+
   logic head_reload, head_free_pub, grp_consume, pub_tail;
   assign grp_consume   = grp_go && grp_done;
   assign head_reload   = (grp_v_q == '0) && pq_ready_q[cf_alloc_q] &&
@@ -780,6 +794,21 @@ module g6lc_ooo_dispatch
   assign head_free_pub = (grp_v_q == '0) && !head_reload;
   assign pub_tail      = ren_pub && !head_free_pub &&
                          !(mispredict_i || flush_i || flush_unissued_i);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      inflight_lanes_q <= '0;
+    end else if (mispredict_i || flush_i || flush_unissued_i) begin
+      inflight_lanes_q <= '0;
+    end else begin
+      case ({ren_capture, grp_consume})
+        2'b10:   inflight_lanes_q <= inflight_lanes_q + {4'b0, cap_lanes};
+        2'b01:   inflight_lanes_q <= inflight_lanes_q - {4'b0, cons_lanes};
+        2'b11:   inflight_lanes_q <= inflight_lanes_q + {4'b0, cap_lanes} - {4'b0, cons_lanes};
+        default: inflight_lanes_q <= inflight_lanes_q;
+      endcase
+    end
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

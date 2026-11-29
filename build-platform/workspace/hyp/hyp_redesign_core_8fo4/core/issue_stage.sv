@@ -310,6 +310,7 @@ module issue_stage
   // pipelined dispatch implementation; tied off until it lands so the legacy
   // fall-through contract is bit-identical.
   logic              [G6LCCfg.NrIssuePorts-1:0]       sb_capture_pop;
+  logic              [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0] sb_free_cnt;
   logic              [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_valid;
   scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_sbe;
   // rfix131a: prefix-masked dispatch valid. The scoreboard slot allocator,
@@ -434,6 +435,7 @@ assign issue_instr_o    = issue_instr_iro[0];
       .x_we_i,
       .x_rd_i,
       .rvfi_issue_pointer_o,
+      .sb_free_cnt_o           (sb_free_cnt),
       .rvfi_commit_pointer_o,
       .reclaim_ptr_o,
       .g1mf_v_o,
@@ -534,6 +536,7 @@ assign issue_instr_o    = issue_instr_iro[0];
         .alloc_valid_o    (sb_alloc_valid),
         .alloc_sbe_o      (sb_alloc_sbe),
         .rvfi_issue_pointer_i (rvfi_issue_pointer_o),
+        .sb_free_cnt_i    (sb_free_cnt),
         .issue_sbe_o      (issue_instr_iro),
         .issue_orig_o     (orig_instr_iro),
         .issue_valid_o    (issue_instr_valid_iro),
