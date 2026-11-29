@@ -15077,3 +15077,15 @@ binary discriminates quantitatively:
 Also noted: iqdump heads sat at fu=3 in 10/11 dumps — if fu=3 is CTRL_FLOW
 in the raw encoding, the commit head is disproportionately often a branch,
 consistent with branches being the slow-to-clear entries.
+
+## CORRECTION — iteration-cost fit arithmetic
+Earlier fit had wrong arithmetic. Corrected from the measured points:
+mc_aluind (4-instr iter) 2.7cy/instr -> T=10.8cy; mc_aluunroll (34-instr)
+1.86 -> T=63.2cy. Linear fit T = a + b*N: b = (63.2-10.8)/30 = 1.75cy/instr
+marginal; a = 10.8 - 1.75*4 = 3.8cy fixed per iteration.
+aluflat prediction under the linear model: T = 3.8 + 1.75*202 = 357cy for
+202 instrs -> 1.77cy/instr -> 0.566 instr/cy — barely above aluunroll.
+KEY consequence: if aluflat lands ~0.55-0.57, the linear model holds and
+the DOMINANT cost is the per-instruction marginal 1.75cy — a streaming
+throughput limit NOT explained by the branch. If aluflat jumps >>0.6, the
+linear model fails and per-branch serialization dominates everything.
