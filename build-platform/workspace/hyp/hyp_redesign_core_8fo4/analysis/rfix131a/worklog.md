@@ -14441,3 +14441,33 @@ ROADMAP (fault-reducing order, each = 1 build cycle ~2-3h):
   loops
 All measurement infrastructure is in place (run_directed_model.py on the
 arb1 binary, no rebuild needed for test-only changes).
+
+## ROB RE-ANCHOR BUBBLE — the structural retire cap (primary suspect)
+Reading g6lc_rob.sv head advancement: head_d ALWAYS comes from the 2-step
+registered re-anchor merge (sel_ge/sel_lo over per-quarter candidates
+captured one cycle earlier). There is NO head+ret_cnt increment fast path.
+Consequences for sustained retirement:
+- cycle T: retire fires at head H; rob_d post-frees; candidates captured
+  at the T-edge reflect the post-free vector
+- cycle T+1: head_q is STILL H (the merge input lagged one cycle) — the
+  freed slot reads valid=0 -> retire bubble
+- cycle T+2: head correct at H+2, retirement resumes
+=> every retirement event costs a following bubble: sustained retire rate
+caps at ~2 instr per 2 cycles = 1/cy (half the NR_RETIRE=2 width), and if
+serialization forces single-width retires, 1 per 2 cycles = 0.5/cy —
+EXACTLY the aluunroll measured ipc=0.538 ceiling region. This mechanism:
+- explains flat aluind independent of chain repair (retire is downstream
+  of execution entirely)
+- explains flat scan/write_read (same cap)
+- is consistent with everything being chain-AND-retire bound: chains
+  serialize execution, the re-anchor serializes retirement, whichever is
+  slower binds each instruction mix
+FIX DIRECTION (fault-reducing): speculative increment fast path — during
+cycle T retire_ack is known combinationally; head_d = head + ret_cnt when
+the advance is contiguous (the common case), falling back to the re-anchor
+only when the target slot reads invalid/cancelled. The re-anchor machinery
+remains for flush/cancel recovery. Same class as arb1: no new logic
+conceptually, restoring the standard design the timing work displaced.
+VERIFY FIRST: read how commit uses retire_valid/retire_ack — if ack lags
+valid, the bubble cadence may differ; the depchain/aluind ipc numbers
+constrain the exact model.
