@@ -14569,3 +14569,29 @@ commit acceptance path — is it pipelined (can ack every cycle) or serial
 throughput-serializer suspect. fault-reducing note: the fast path is correct
 and harmless (all verdicts SUCCESS, semantics verified) — it can stay or be
 reverted; it is not a promotion candidate on merit since it does nothing.
+
+## COMMIT HANDSHAKE CONFIRMED AS THE THROUGHPUT SERIALIZER — cadence decomposition
+Retirement cadence measured directly from trace_hart_0.dasm (mc_aluunroll,
+robfast binary): 14,829 retirement events over 52,081 steady-state cycles.
+- burst sizes: 89% PAIRS (13,172) vs singles (1,657) — both commit ports pair consistently
+- inter-pair gaps: 2cy (5,762), 4cy (6,584), tails at 6/8cy (~826 each)
+- rate 0.538 instr/cy — exactly the 1.86cy/instr aluunroll verdict
+DECOMPOSITION:
+1. per-instruction cost: the commit request-ack round trip. commit_pointer_q
+   only advances on the REGISTERED ack (CommitStages minimum 1, no ==0 arm);
+   the presented pair is held until acked. Best case pair every 2cy = hard
+   ceiling 1.0 instr/cy; observed mean ~3.5cy/pair (0.54 instr/cy). NO upstream
+   repair (chain, ROB head, memory) can move this — it is purely the commit
+   acceptance discipline. This is why every throughput test was flat under
+   arb1 and robfast.
+2. per-iteration cost: the 6/8cy gap tails align with iteration boundaries —
+   branch resolution/commit merge adds +2-4cy per loop branch. Explains the
+   unroll discriminator (fewer boundaries per instruction) and its incompleteness.
+FIX DIRECTION (fault-reducing order): pipeline the commit presentation —
+advance the pointer speculatively instead of holding for the ack, tracking
+in-flight commits; the registered ack itself stays (timing closure preserved,
+no combinational path lengthened — same fault-reducing class as arb1/robfast:
+reorganize pipelining, don't touch wire delays). Branch-commit cost is the
+secondary target once the base handshake is repaired. CommitStages{1,2}
+constraint documented: the ack registration is architecturally mandated,
+the HOLD is not — the hold is the fault.
