@@ -14899,3 +14899,18 @@ If aluunroll does NOT degrade: dispatch serialization refuted as the binder,
 theory wrong — revisit (the starvation could then be supply-side: frontend).
 Extraction: marginal-rate compare on cycprog series vs the arb1/robfast
 numbers already in this log.
+
+## REDESIGN DE-RISKED — rename pipe is ALREADY pipelined internally
+g6lc_rename.sv:334: can_capture = !(r1_v_q && (RRS==1 || res_vld) && s2_v_q)
+&& ... — capture fires into headroom, not emptiness: the pipe already
+holds multiple groups (r1 + resolve kernel + s2). The single-group
+serialization lives ENTIRELY in the ooo_dispatch wrapper (grp_pend/grp_v_q
+in can_go). The fix scope shrinks to:
+1. fire dispatch_ack at capture instead of consume
+2. drop grp_pend/!(|grp_v_q) from can_go; capture whenever pipe headroom +
+   resources permit (export/replicate can_capture from the rename pipe)
+3. add publish backpressure: s2 -> grp_v_q transfer must hold when grp_v_q
+   is occupied-and-not-draining, stalling the pipe behind it (the pipe
+   already has r1_stall plumbing to extend)
+4. memdep verdicts ride the pipe per-group rather than the shared
+   registered output
