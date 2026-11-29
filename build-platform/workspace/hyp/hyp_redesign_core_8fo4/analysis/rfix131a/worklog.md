@@ -15450,3 +15450,21 @@ kill semantics must vectorize with whatever overlaps — kill_s1/kill_s2
 and the epoch machinery already exist per-window. Implement behind
 -DG6LC_HYP8_FETCHAHEAD, witness mc_nopstream4. This is intricate
 multi-file work — do it in a fresh session with full context budget.
+
+## ROOT CAUSE PINNED — icache FSM serialization (not just frontend tracking)
+
+g6lc_icache.sv FSM: IDLE asserts dreq_o.ready and accepts -> READ (tag
+compare/way select against SRAM outputs) -> READ_V (registered response
+presentation, the hyp8 FO4-added stage) -> IDLE. No accept outside IDLE:
+**the icache processes one window per 3 cycles minimum, non-overlapped**.
+Window arithmetic exact: uncompressed 2 instr/3.09cy = 0.647 measured;
+compressed 4/3.1 = 1.29 vs 1.247 measured (small align/carry overhead).
+The frontend want-tracking singularity is CONGRUENT with this — even a
+vectorized frontend could not overlap because the icache itself refuses.
+Fix target confirmed: pipeline the hit path — accept in READ/READ_V when
+the current access is a hit; misses drain. The data path is already
+pipelined (SRAM read in READ, registered select in READ_V) — the FSM is
+the only serial constraint. Kill/miss/flush/invalidation semantics are
+the careful part. Implement behind a mutation define, witness nopstream4.
+Complementary cheap lever: enlarge LoopBufEntries if mc_nopshort shows
+the loop buffer supplying full speed (measurement in flight).
