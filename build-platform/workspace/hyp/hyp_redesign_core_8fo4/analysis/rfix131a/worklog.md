@@ -15850,3 +15850,53 @@ can_go T6. Exactly matches the 6.0cy/group probe measurement.
 target: capture-limited 1 group per ~2cy (pipe throughput) = up to 4 instr/cy compressed,
 or input-limited by fetch (2cy/window) for uncompressed streams. This is THE binding
 constraint for everything above 1.333 instr/cy after the fetch repair.
+
+## 2026-11-29 — hyp8-witness-atrans directed verdicts (3/4 tests, early-atrans netlist)
+
+**`mc_nopstream4` (UNCOMPRESSED 4-byte nop stream, `.option norvc`):**
+```
+[fe-supply]  FINAL cyc=214590 acc=104101 rsp=103060 dblk=105277 noftq=2026 noq=0 holds=65
+[disp-supply] FINAL cyc=214590 capture=35593 pend=142368 grpv=35591
+```
+- acc-period **3.04 -> 2.061 cy** (theory: exactly 2.0 for the repaired READ_V overlap accept;
+  the small excess is startup/drain + occasional way-pred alias re-reads the final netlist's
+  read_ways_q refinement eliminates). dblk share 0.99 -> 0.49.
+- Streaming marginal IPC (cycprog deltas, steady across 50k-200k): **0.948 instr/cy** vs baseline
+  uncompressed cap ~0.647 = **+46.5%**. Matches the 2 instr/window / 2cy-window theoretical 1.0.
+- cyc=214590 for the same test the baseline ran in 313538 cy = 1.46x wallclock-cycle speedup.
+
+**`mc_aluflat`:** acc-period 2.061 cy, marginal IPC 0.949, overall retired/cyc 188215/200000.
+**`mc_aluunroll`:** acc-period 2.245 cy (tighter loop, more page-cross/alias interference —
+  read_ways_q refinement target), dispatch period unchanged 6.02 cy/group.
+- All three: dispatch group period invariant at **6.0 cy/group** (Fix #2 territory, untouched
+  by the fetch repair, exactly as the decomposition predicted).
+
+**Interpretation:** the atrans repair achieves its design target on uncompressed streams
+(fetch floor 2cy/window reached within measurement noise). `mc_nopstream2` (COMPRESSED) is the
+decisive dispatch-ceiling test: fetch could now deliver 4 instr/window/2cy = 2.0 instr/cy, but
+the 8-instr/6cy-group dispatch ceiling caps at 1.333 — a measured rise from baseline 1.247
+toward ~1.33 confirms BOTH the repair AND the ceiling decomposition.
+
+**final-netlist witness (`hyp8-witness-final`)**: build COMPLETE (ccache-fast: most objects
+shared with the atrans build since only 3 RTL files differ); directed suite launched
+automatically by auto_final_watch.py — validates exact shipping netlist `9a5ce6e87` with
+read_ways_q refinement, default `g6lc64_hyp8_mc` target (no ARB1).
+
+## 2026-11-29 — mc_nopstream2 (compressed): dispatch ceiling CONFIRMED binding
+
+**Marginal streaming rate (cyc 50k->100k): (128067-63321)/50000 = 1.295 instr/cy** vs baseline
+compressed cap 1.247 (+4% only). The compressed stream does NOT scale with the fetch repair
+(would reach ~1.84 if fetch-bound) — it plateaus just under the predicted **8 instr / 6 cy-group
+= 1.333 dispatch ceiling**. This simultaneously confirms:
+1. the fetch repair delivers windows fast enough that fetch no longer binds compressed streams, and
+2. the dispatch-group serialization decomposition is correct — Fix #2 is now THE binding
+   constraint for compressed/wide streams (worth up to 1.333/1.295 = ceiling-limited now,
+   and up to 2.0+ instr/cy once dispatch pipelines).
+
+**Witness summary (early-atrans netlist, arb1-equipped series):**
+| test           | baseline      | atrans        | binder now        |
+|----------------|---------------|---------------|-------------------|
+| mc_nopstream4  | 0.647 instr/cy| 0.948 (+46%)  | fetch floor ~1.0  |
+| mc_aluflat     | ~0.647        | 0.949 (+47%)  | fetch floor ~1.0  |
+| mc_nopstream2  | 1.247         | 1.295 (+4%)   | dispatch 1.333    |
+| acc-period     | 3.04 cy       | 2.06-2.24 cy  | near 2.0 target   |
