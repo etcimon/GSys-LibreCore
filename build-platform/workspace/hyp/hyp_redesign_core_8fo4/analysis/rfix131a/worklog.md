@@ -14949,3 +14949,11 @@ marker when aluunroll data lands. NEXT SESSION: read that file first.
 Probe soundness re-verified: grp_wait_q pulses exactly one cycle after each
 group consume, blocking exactly the capture that would otherwise fire —
 one cycle added per group period, no contamination paths.
+
+## EXTRACTION CAVEAT — cycprog is per-scope, regex needs scope filtering
+First grpslow extraction poll: depchain apparent rate 0.3103 = 2x baseline —
+impossible under a slowdown probe, so the regex is mis-capturing (cycprog
+lines are emitted per-scope/per-hart; the series mixes scopes or picks a
+non-retire count). Proper extraction must filter a single hart-0 scope and
+identify the true retired field before any verdict. Do NOT read the raw
+extractor numbers as verdicts. aluunroll data not yet present at that poll.
