@@ -16225,3 +16225,11 @@ Includes the memdep early-verdict fix. Outstanding before tape-out-class
 qualification: (1) 32.45 FO4 grp_go cone — architectural closure session;
 (2) full functional regressions (trap/MMU/PMP, Linux boot); (3) store-heavy
 directed validation of the memdep fix (the witness binary predates it).
+
+## Post-promotion rebuild launched (hyp8-witness-promo)
+closure-mc-disppipe re-pushed with the 5 promoted RTL files (no define
+injection — pipelining is default; inversion count 6 verified, stale-injection
+count 0). Build running; `.devin-tmp/auto_promo_watch.py` (WSL) armed for the
+directed revalidation -> `.devin-tmp/promo_verdict.txt`. This binary includes
+the memdep early-verdict fix — valid for store-heavy validation and the
+regression campaign (run_hyp8_integration.py) that follows.
