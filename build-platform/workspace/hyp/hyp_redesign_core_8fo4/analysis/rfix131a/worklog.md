@@ -14939,3 +14939,13 @@ persist to commit; issued bit is the only ack effect).
 The implementation is a full careful session: do not rush it; write the
 directed tests first (they exist — scan/aluunroll verify correctness
 bit-exactly); keep everything behind -DG6LC_HYP8_DISPPIPE.
+
+## HANDOFF UPDATE — verdict extraction autonomous
+Measurement fired via backup watcher (mc-directed-grpslow-b) — primary
+watcher wedged on transport but irrelevant now. Tests running serially.
+Autonomous extractor armed: .devin-tmp/auto_verdict_grpslow.py polls and
+writes marginal rates to .devin-tmp/grpslow_verdict.txt with VERDICT_READY
+marker when aluunroll data lands. NEXT SESSION: read that file first.
+Probe soundness re-verified: grp_wait_q pulses exactly one cycle after each
+group consume, blocking exactly the capture that would otherwise fire —
+one cycle added per group period, no contamination paths.
