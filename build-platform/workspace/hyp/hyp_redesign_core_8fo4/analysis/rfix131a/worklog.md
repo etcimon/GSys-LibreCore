@@ -16139,3 +16139,15 @@ accesses rewritten per-lane; packed-vector element writes unaffected and
 correct). Compile in progress remotely; watcher re-armed with 800-iteration
 loop (13h coverage — the original 240×60s=4h loop would have timed out before
 the binary) firing mc_nopstream4/2 + mc_aluflat/aluunroll at binary-ready.
+
+### Verdict interpretation key (disppipe probe fields)
+- `capture` period `cyc/capture`: the headline — 6.0cy/group baseline, target ~2cy
+- `cfifo=` bp_cfifo: cycles cf_cnt_q >= CF_CAP(6) — cfifo-credit gate binding
+- `slots=` bp_slots: cycles !slot_credit_ok — scoreboard-slot credit binding
+- `iq/rob/ren=`: downstream-resource backpressure (issue q / rob / rename stall)
+- `cap8/cap<8`: full-width vs partial captures (group composition)
+- Reading: capture~2cy + compressed IPC ~2.0 = fetch floor reached (success);
+  cfifo dominant => raise CF_CAP or restructure; slots dominant => scoreboard
+  capacity binds; iq/rob dominant => dispatch fixed, bottleneck moved downstream
+  (also success, different ceiling). grp/pend/grpv misattribute under overlap
+  (scalar grp_pend caveat) — ignore under DISPPIPE.
