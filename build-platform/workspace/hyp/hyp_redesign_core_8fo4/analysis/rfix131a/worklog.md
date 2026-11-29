@@ -14517,3 +14517,19 @@ redirect path is the complementary target if robfast's gain is partial.
 Chain repair (arb1) and resolution/retirement repair are INDEPENDENT bottlenecks:
 depchain improved 1cy/link on arb1 while all throughput tests stayed flat;
 respath confirms throughput never keys off the wakeup chain.
+
+## RESPATH CORRECTION — experiment logic flaw + the rigorous reading
+The respath manipulation is weaker than originally argued: in a true OoO core
+the decrement executes when its loop-carried input is ready, INDEPENDENT of
+program position — so aluunroll==respath (1.86==1.86) is partly expected under
+OoO semantics and cannot by itself isolate chain vs resolution. (The exact
+equality does weakly confirm position-independent, genuinely-OoO scheduling.)
+The SOLID discriminator is already in the numbers: the 4x-unrolled iteration
+takes 1.86*34 = 63cy, while the loop-carried counter chain is ONE dependent
+link per iteration — 7cy post-arb1, i.e. the chain minimum is 7cy/iter vs 63cy
+actual. Even if the chain were still the pre-arb1 8cy, the iteration time
+exceeds the chain minimum by ~8x. CONCLUSION (unchanged, now rigorous): the
+per-iteration cost is NOT chain-bound; it lives in resolution/retirement
+machinery. The chain-repair axis (arb1+) is validated for dependent-code
+latency but is orthogonal to the throughput serializer; robfast tests the
+retirement side directly.
