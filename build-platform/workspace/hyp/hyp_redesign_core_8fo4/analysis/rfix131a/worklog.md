@@ -14761,3 +14761,29 @@ register cannot sustain back-to-back grants. The iqdump validation (probe3)
 shows the actual gate states in steady state: which of blk_in/blk_flu/
 blk_fpu/gate/pres_q is binding. hyp_wb_reserve_stall_o exists as an explicit
 output (|stall_p) — the design already exposes the reservation-stall wire.
+
+## IQDUMP VALIDATION — DISPATCH STARVATION, not execution/commit serialization
+probe3 (fixed plusargs chain) steady-state dumps of mc_aluunroll at cyc151k:
+- **window occupancy ~3/32** (commit_ptr=24, issue_ptr=27 in the sample) —
+  the scoreboard is nearly EMPTY, not full
+- IQ nearly empty: ONE live entry (the branch slot); IQ issue_valid=0 in
+  7/11 dumps — long stretches with NOTHING issuing at all
+- res_block=0 everywhere, gate_ok=11111111 — the WbReserve/gate machinery
+  NEVER blocks in this test; the resource-gate suspect family is REFUTED
+- SB head issued=1 valid=0 — the head waits for completion, but with only
+  ~3 instructions in flight that's latency exposure, not throughput backlog
+INVERTED CONCLUSION: the execution/completion machinery is STARVED, not
+serialized. The zero-slack stage is UPSTREAM — instructions are not entering
+the window fast enough. The balanced-slow-equilibrium reading was wrong:
+there is no equilibrium backlog; there is a supply drought. Every downstream
+intervention (chain, ROB, memory) was flat because downstream was never the
+constraint. New prime suspects in dispatch order:
+1. the dispatch GROUP discipline (grp_v_q/grp_go/grp_done in ooo_dispatch —
+   group formation may serialize or gang multi-cycle)
+2. branch speculation barrier — dispatch pausing at unresolved branches each
+   loop iteration despite CKPT_DEPTH=8
+3. rename/freelist pipeline throughput (RenameReadStages/FreelistPickStages)
+4. frontend supply (loop buffer / fetch / decode) — least likely given the
+   tiny hot loop, but unverified
+This also explains scan's fixed cadence (dispatch-bound regardless of memory)
+and the 2/4 alternating pair cadence (dispatch dribbling in pairs).
