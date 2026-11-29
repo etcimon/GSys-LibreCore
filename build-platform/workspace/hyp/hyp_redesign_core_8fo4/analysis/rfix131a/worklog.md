@@ -15900,3 +15900,67 @@ compressed cap 1.247 (+4% only). The compressed stream does NOT scale with the f
 | mc_aluflat     | ~0.647        | 0.949 (+47%)  | fetch floor ~1.0  |
 | mc_nopstream2  | 1.247         | 1.295 (+4%)   | dispatch 1.333    |
 | acc-period     | 3.04 cy       | 2.06-2.24 cy  | near 2.0 target   |
+
+## 2026-11-29 — Fix #2 implementation design: the sb_lifecycle fall-through contract
+
+**Crucial structure (`core/sb_lifecycle.sv:247-260`):** the dispatch presentation is NOT
+registered scoreboard entries — it is a COMBINATIONAL FALL-THROUGH of the decode input:
+```
+issue_instr_valid_o[i]  = decoded_instr_valid_i[i] & issue_open[i];
+decoded_instr_ack_o[i]  = issue_ack_i[i] & issue_open[i];   // decode pops ONLY at alloc-ack
+issue_instr_o[i].trans_id = issue_pointer[i];               // ids preassigned from base+i
+```
+The decode FIFO holds the group until `dispatch_ack_o` (alloc edge); only then do mem_q slot
+writes occur AND the decode side pops. This is why capture cannot overlap: the same input
+group would be re-captured (double allocation) since nothing advances before ack.
+
+**Refuted shortcut:** allowing can_go during the grp_done drain cycle is UNSOUND — during that
+cycle the presentation still shows the OLD group (popped at the same edge), so capture would
+double-capture it. There is no cheap partial fix; the presentation must advance at capture.
+
+**Fix #2 implementation plan (capture-advance pipelined dispatch):**
+1. **New capture-ack seam**: at `ren_capture` (not alloc-ack), assert a new capture-pop
+   handshake toward the decode side so the presentation advances to the next group as the
+   pipe absorbs the current one. sb_lifecycle: `decoded_instr_ack_o` split into
+   capture-pop (new) vs the slot-write/alloc event (still at alloc time, in pipe order).
+2. **sbe record FIFO**: at capture, push `dispatch_sbe_i/orig/valid-prefix` into a small
+   FIFO (depth = pipe 4 + alloc-wait slack, ~6-8 entries x NP lanes of sbe — area cost
+   significant but the sbe record is what grp capture already registers). Publish-stage
+   group capture reads FIFO[pub_ptr] in pipe order instead of the live input.
+   trans_id assignment: ids are preassigned combinationally `issue_pointer[i]` — under
+   pipelining the base must advance per capture, and the slot writes at alloc use the
+   CAPTURED ids (FIFO-carried), preserving in-order slot allocation.
+3. **grp_v_q -> allocation FIFO**: allocation consumes FIFO head in order; grp_go/ack
+   unchanged semantically but operating on FIFO head. In-order IQ/ROB/LSQ preserved
+   (pipe order == program order).
+4. **Kill/flush/mispredict**: must drain pipe + FIFO + allocation queue IN ORDER and
+   restore the decode-side presentation — the decode FIFO itself never popped the killed
+   groups?? — NO: capture-pop already advanced it. Kill must therefore also rewind or the
+   killed groups are lost — CRITICAL DESIGN PROBLEM: flush_unissued/mispredict requires
+   re-dispatch of not-yet-allocated instructions? Answer: NO — killed groups are dead
+   because the frontend re-fetches; flush discards everything unissued. The decode FIFO
+   itself is flushed too. Must verify: does the decode fifo flush on the same events?
+   (check ides/dq flush behavior before implementing).
+5. **Zombie-lane prefix masking**: move from publish-time live-view to capture-time snapshot
+   (FIFO-carried) — the rfix131a-46 quiesce semantics must be revalidated.
+6. **memdep/ckpt ordering**: memdep lane-0-load query currently fires at capture edge —
+   naturally preserved; ckpt allocation in rename is pipe-ordered already (prev0/prev1).
+7. **Verification plan**: leaf test on the dispatch wrapper capturing group cadence
+   (target: back-to-back independent groups at ~2cy/group vs 6cy baseline), then the
+   mc directed suite + full trap/MMU regressions. Mutant guard: keep the serialized
+   behavior under `-DG6LC_MUT_DISP_SERIAL` for A/B.
+
+**Expected payoff:** compressed streams 1.295 -> up to 2.0 instr/cy (fetch floor);
+uncompressed stays ~1.0 (fetch-bound); real mixed code in between. This is the last
+structural ceiling before the 2cy icache floor itself (the multi-day full-pipelining project).
+
+## 2026-11-29 — hyp8-witness-final (exact 9a5ce6e87 netlist, default mc target) partial verdict
+
+- `mc_aluunroll`: acc-period **2.245 cy** — identical to early-atrans+arb1 series.
+- `mc_aluflat`: acc-period **2.061 cy** — identical.
+- Conclusions: (a) the `read_ways_q`/`hit_data_read` refinement is NON-REGRESSING on the
+  directed suite (its aliasing cases are rare in these workloads — it targets the 4KB-alias
+  edge the leaf test constructs); (b) ARB1 contributes nothing to fetch-bound streams —
+  the default netlist matches the arb1-series numbers, confirming the promotion decision;
+  (c) the aluunroll vs aluflat gap (2.245 vs 2.061) is NOT way-pred aliasing — it is
+  backward-branch window restarts inherent to the tighter unroll loop.
