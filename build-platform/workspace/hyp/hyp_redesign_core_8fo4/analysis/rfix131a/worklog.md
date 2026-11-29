@@ -16627,3 +16627,29 @@ structurally plausible as a hazard but is unproven as the actual trigger.
 
 INSTRUMENT going forward: the RTL ooo_rob_count_sync assertion (hardened build) — reads
 the REAL rob_q inside the module, no probe decode. Plus boot-progress census/pc evidence.
+
+### BOOT-FAULT LANDSCAPE REFRAME — mutserial long-boot analysis (2026-11-29 night IV)
+
+mutserial 20M-cycle long boot (serial dispatch, healthy vs the ROB abort): 5,657,067
+instructions retired, NO wedge (retirement sustained to cap), but ZERO uart output.
+Hot pcs disassembled: 0x80012884-898 = fdt_offset_ptr endianness prologue; 0x80004bc0 =
+sbi_memcmp — the ENTIRE boot is spent in OpenSBI FDT byte-parsing/memory-compare code,
+never reaching console init or the kernel.
+
+CALIBRATION from tracedb run 642 (witness-fast-openwrt, old RTL): banner printed at
+~4M retired instructions; wedge at 5,022,808 flat in printc+0x40 (documented memory
+write-channel deadlock: aw_fire/hub_aw_hold_other/rr_loss evidence). mutserial passes
+5.65M retired with NO banner — divergent from the healthy boot path: since retirement
+streams are architecturally determined, the current RTL corrupts the boot even in
+serial mode. KEY REALIZATION: full OpenWrt boot has NEVER been achieved — the best
+historical run wedged in OpenSBI banner print. Fault ladder:
+  F1. w20c pipelined ROB head-stop abort @26778 — pipelining-specific, hardening
+      experiment in flight (count-sync assertion instrumented)
+  F2. serial-mode boot loops in OpenSBI FDT/memcmp past the historical banner point —
+      memory-read corruption or arithmetic misbehavior suspect; mutserial 20M log is
+      the forensic source (/opt/testharness/runs/hyp8-integ-mutserial/output/run-hyp8.log)
+  F3. historical printc+0x40 memory write-channel wedge — documented primary-candidate,
+      precedes F2 in the boot order; F2 may be F3's earlier manifestation or a
+      regression on top of it
+PAYLOAD/witness-config exonerated: same elf sha 04f3b24b in both runs, uart capture
+built into the TB, 642 banner proves capture works.
