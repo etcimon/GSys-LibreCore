@@ -16360,3 +16360,30 @@ OpenSBI boot witness → sqlite ingest — no intervention needed. Bootwitness o
 remaining regression campaign (trap/MMU/PMP directed suites against the same binary via
 run_hyp8_integration-derived witness invocations) + grp_go closure session are the
 fresh-context continuation items; all mechanisms and faults documented in this worklog.
+
+### BOOT WITNESS RESULT — real functional fault caught (hyp8-bootwitness-w20c)
+
+The autonomous chain completed: w20c integration binary built clean, boot witness
+fired, ingested (rc=0). **The OpenSBI boot ABORTED on a ROB invariant assertion:**
+
+```
+core[0]...i_ooo_dispatch.i_rob.ooo_rob_head_stop: g6lc_rob: head 10 rests on no live stop
+%Error: g6lc_rob.sv:393: Verilog $stop — Aborting...
+```
+
+No OpenSBI/Linux output (0 matches) — the abort happens early in the boot stream.
+This is exactly the class of fault the nopstream/aluflat directed suite cannot see
+(no real branch/flush/exception traffic) and the boot witness exists to catch.
+Priority investigation for the next session:
+1. pull run-hyp8.log + hang/census telemetry from the witness output; identify the
+   retiring/allocating stream around the abort cycle
+2. determine whether the ROB head-stop invariant broke through (a) dispatch-group
+   pipelining promotion (capture/alloc overlap interacting with rob stop marking),
+   (b) the memdep early-verdict change, or (c) a Wave 11-20 contract repair —
+   the `hyp8-wave20-926af806e-lint-v2` lint pass means elaboration is clean; this
+   is a RUNTIME invariant violation
+3. bisect: rerun the witness with -DG6LC_MUT_OOO_DISP_SERIAL (legacy serial
+   dispatch) on the same closure — if the abort vanishes, the pipelining promotion
+   is implicated; if it persists, look at the wave changes
+Note: the wave-21/22 work (fpnew_fma 13.50, dispatch 28.60 <30 FO4) postdates this
+closure; the ROB fault analysis applies to the promoted-dispatch baseline either way.
