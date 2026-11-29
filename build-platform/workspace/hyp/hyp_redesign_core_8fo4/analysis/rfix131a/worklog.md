@@ -14728,3 +14728,16 @@ fixing it is the first task next session. Fallback if unfixable: a targeted
 experiment matrix entry whose outcome differs under each candidate limiter
 (e.g. an experiment that enlarges iss_q staging depth: helps iff the iss_q
 handoff is the zero-slack stage; cheap single-variable build).
+
+## IQDUMP BLOCKER ROOT-CAUSED — infrastructure bug, not RTL
+probe1 cycprog printed at the DEFAULT 50k interval despite the custom
++smt_cyc_progress=200000 in the probe runner: the custom plusargs never
+reached the sim. Cause: run_directed_model.py's Windows→WSL re-exec
+hardcodes the script name `.devin-tmp/run_directed_model.py` — every variant
+runner silently re-executed the ORIGINAL with default plusargs. hang_dump
+firing was a red herring (it is in the default string too). Fixed the probe
+runner to re-exec `os.path.basename(sys.argv[0])`; probe3 (mc-directed-iqdump3)
+launched with the corrected chain. All earlier "iqdump doesn't fire" evidence
+is vacuous — the instrumentation was never actually exercised. Lesson logged:
+verify custom plusargs took effect via a cheap sentinel (e.g. a distinctive
+cycprog interval) before trusting any null result from a probe runner.
