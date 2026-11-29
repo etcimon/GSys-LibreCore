@@ -15186,3 +15186,23 @@ symptom: every instruction reaches the head before completing because the
 window is barely deeper than the completion latency.
 
 This makes the disp-supply probe verdict decisive for BOTH limiters.
+
+## disp-supply probe v3 — counter semantics (supersedes v1 reference above)
+
+Final instrumentation (commit in tree). Line format:
+  `[disp-supply] cyc=.. capture=.. starve=.. backp=.. grp=.. pend=.. grpv=.. iq=.. rob=.. ren=.. cap2=.. cap1=..`
+Primary partition of all cycles (when input valid / not):
+  capture: can_go && valid — a group capture fires (cap2/cap1 = 2-lane/1-lane)
+  starve:  can_go && !valid — dispatch COULD capture, no input => SUPPLY-SIDE
+  backp:   !can_go && valid — input present but blocked => attribution below
+Backp attribution (overlapping counters):
+  pend: rename pipe in flight — INTERNAL dispatch latency
+  grpv: published group awaiting IQ consume — DOWNSTREAM IQ acceptance
+  iq/rob/ren: structural fullness gates
+Verdict table:
+  starve dominant       => frontend/decode supply is the cap
+  backp+grpv dominant   => IQ acceptance is the cap (downstream)
+  backp+pend dominant   => rename-pipe latency exposed — capture pipelining fix
+  iq/rob/ren significant=> structural capacity, not handshake cadence
+Throughput cross-check: capture*(1+ cap2/(cap1+cap2))/cyc should equal the
+measured instr/cy if dispatch is the sole supply path.
