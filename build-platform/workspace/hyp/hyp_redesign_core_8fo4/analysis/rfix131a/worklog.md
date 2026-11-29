@@ -16463,3 +16463,14 @@ flush variants (mispredict/flush/flush_unissued) must be re-audited against the
 z1/z2 pipeline timing — a drain that lands one cycle late publishes a pre-flush group
 with recycled tids. Both failure modes are pipelining-specific, consistent with the
 bisect prediction: hyp8-bootwitness-mutserial should pass cycle 26778.
+
+### Two-factor bisect matrix armed (2026-11-29 evening)
+
+- `hyp8-integ-mutserial` + bootwitness: serial dispatch × baseline free_hit retire
+- `hyp8-integ-posfree` + bootwitness: pipelined dispatch × G6LC_MUT_ROB_POSITIONAL_FREE
+  (pre-existing mutant define in g6lc_rob.sv — positional head matching instead of
+  tid-anywhere free_hit; robfast speculative increment never deep-boot validated and
+  performance-FLAT per ROBFAST VERDICT, so positional-free is strictly conservative)
+Verdict matrix at cycle 26778: mutserial-pass+posfree-pass = pipelining×retire interaction;
+mutserial-pass+posfree-fail = pipelining alloc path; mutserial-fail+posfree-pass = robfast
+retire matching alone (predates promotion); both-fail = look at wave 3-22 contract repairs.
