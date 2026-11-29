@@ -15577,3 +15577,29 @@ Analytical pinpoint awaiting probe confirmation: for the 2cy cadence the
 icache already supports, demand must fire every READ_V cycle. Measured
 3.1cy means demand starves ~1.1cy/window — the probe's noftq/noq/holds
 counters identify which term drops.
+
+## Key implementation-de-risking analysis (pre-verdict)
+
+1. **The 2cy cadence needs NO want vectorization.** Trace: accept N at t,
+   response N at t+2 (READ_V, valid+ready same cycle), accept N+1 AT t+2 —
+   response N is consumed combinationally while the accept branch re-captures
+   want for N+1. Singular want suffices. Only deeper-than-2cy pipelining
+   (accept before prior response) requires the want FIFO. => The first fix
+   is purely demand-starvation repair, guided by the probe — much smaller
+   scope than feared.
+
+2. **The whole response path is back-to-back clean**: instr_realign is a
+   2-stage pipe (A/B, cross-window carry is pipelined state not a throughput
+   limit), instr_scan is a registered predecode stage, override/queue follow.
+   All structurally accept 1 window/cy — nothing downstream blocks the 2cy
+   cadence. The serialization is purely in the window-level handshake loop.
+
+3. FTQ depth 8, cf_hold only engages on redirects (not in streaming) — so
+   neither obviously explains demand starvation; the probe arbitrates.
+
+4. mc-directed-fesup will carry BOTH probes (fe-supply in frontend.sv and
+   the existing disp-supply in g6lc_ooo_dispatch.sv — same closure), so the
+   supprobe measurement chain is now redundant. Extraction:
+   `.devin-tmp/extract_fe_verdict.py` writes `.devin-tmp/fe_verdict.txt`
+   (VERDICT_READY marker); auto-extractor armed in
+   `.devin-tmp/auto_fesup_extract.py`.
