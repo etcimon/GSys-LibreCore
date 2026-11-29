@@ -2347,7 +2347,7 @@ module g6lc_ooo_dispatch
   logic sup_en;
   int unsigned sup_capture, sup_starve, sup_backp, sup_cyc;
   int unsigned bp_grp, bp_iq, bp_rob, bp_ren, cap2, cap1;
-  int unsigned bp_pend, bp_grpv;
+  int unsigned bp_pend, bp_grpv, bp_cfifo, bp_slots;
   initial sup_en = $test$plusargs("stall_census");
   always @(posedge clk_i) begin
     if (rst_ni && sup_en) begin
@@ -2365,18 +2365,22 @@ module g6lc_ooo_dispatch
         if (iq_full)  bp_iq  = bp_iq  + 1;
         if (rob_full) bp_rob = bp_rob + 1;
         if (ren_stall) bp_ren = bp_ren + 1;
+`ifdef G6LC_HYP8_DISPPIPE
+        if (cf_cnt_q >= 4'(CF_CAP)) bp_cfifo = bp_cfifo + 1;
+        if (!slot_credit_ok)       bp_slots = bp_slots + 1;
+`endif
       end
       if ((sup_cyc % 500000) == 499999)
-        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d at=%m",
+        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d at=%m",
                  sup_cyc + 1, sup_capture, sup_starve, sup_backp,
-                 bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1);
+                 bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots);
     end
   end
   final begin
     if (sup_en)
-      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d at=%m",
+      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d at=%m",
                sup_cyc, sup_capture, sup_starve, sup_backp,
-               bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1);
+               bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots);
   end
 //pragma translate_on
 
