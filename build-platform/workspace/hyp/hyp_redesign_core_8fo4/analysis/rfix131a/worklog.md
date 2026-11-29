@@ -15630,3 +15630,14 @@ State: fesup build RELAUNCHED with probe-verified sources (frontend.sv has
 fe-supply x2 in closure, dispatch probe md5 matches local). Watchers armed
 locally: auto_fesup_watch.py (fires mc_nopstream4+mc_nopstream2+mc_aluflat
 at binary-ready) and auto_fesup_extract.py (writes fe_verdict.txt).
+
+## fe-supply probe v2 (in the relaunched fesup build)
+
+holds counter now decomposes: hlbuf (lbuf_active|lbuf_hold), hrsd
+(reseed_now), hfl (flush_i), hrpl (replay_q|replay), hmis (is_mispredict),
+hhalt (halt_frontend_i). A holds-dominant verdict is now unambiguous.
+Final line format:
+  `[fe-supply] FINAL cyc=.. acc=.. rsp=.. dblk=.. noftq=.. noq=.. holds=.. hlbuf=.. hrsd=.. hfl=.. hrpl=.. hmis=.. hhalt=..`
+NOTE: extract_fe_verdict.py parses the v1 format — the regex must be
+extended for the v2 fields when extracting (fields are additive at the
+tail; update the regex to include the six new groups).
