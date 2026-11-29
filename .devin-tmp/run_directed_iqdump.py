@@ -16,7 +16,7 @@ if os.name == 'nt' and os.environ.get('RUN_DIRECTED_MODEL_WSL') != '1':
         args = ' '.join(shlex.quote(a) for a in sys.argv[1:])
         shell_cmd = (
             'cd ' + shlex.quote(wsl_cwd) +
-            ' && RUN_DIRECTED_MODEL_WSL=1 python3 .devin-tmp/run_directed_model.py ' + args
+            ' && RUN_DIRECTED_MODEL_WSL=1 python3 .devin-tmp/' + os.path.basename(sys.argv[0]) + ' ' + args
         )
         raise SystemExit(subprocess.run(['wsl', '-e', 'bash', '-lc', shell_cmd], cwd=cwd).returncode)
 
