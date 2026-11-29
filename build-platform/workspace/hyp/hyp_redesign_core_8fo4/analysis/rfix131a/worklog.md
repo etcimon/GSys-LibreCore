@@ -14914,3 +14914,28 @@ in can_go). The fix scope shrinks to:
    already has r1_stall plumbing to extend)
 4. memdep verdicts ride the pipe per-group rather than the shared
    registered output
+
+## SESSION HANDOFF — grpslow measurement chain autonomous
+STATE at handoff:
+- grpslow build live on testharness (target verified correct, lint clean,
+  verilation done, C++ compile stage). ETA ~1-1.5h to binary.
+- Watcher armed (auto_directed_when_ready.py hyp8-witness-grpslow
+  mc-directed-grpslow "mc_boot_sanity mc_aluunroll mc_depchain") — fires
+  automatically when the binary links; measurement ~1h after that.
+- Extraction: python .devin-tmp/extract_grpslow.py — but FIRST verify the
+  cycprog line format against the actual log and fix the regex if needed
+  (transport was flaky when the format check was attempted).
+VERDICT INTERPRETATION (pre-registered):
+- aluunroll ~2.3cy/instr + depchain unchanged -> dispatch-serialization
+  CONFIRMED -> implement pipelined dispatch per the blueprint above
+- aluunroll unchanged -> theory REFUTED -> starvation is supply-side
+  (frontend/rename input), not the group handshake; re-examine
+- BOTH degraded -> probe contamination, recheck before concluding
+IF CONFIRMED, the implementation session starts from the REDESIGN BLUEPRINT
+and DE-RISKED entries above. Key files: core/ooo/g6lc_ooo_dispatch.sv
+(the wrapper to change), core/ooo/g6lc_rename.sv (already pipelined —
+export can_capture headroom), core/scoreboard.sv (ack consumer; entries
+persist to commit; issued bit is the only ack effect).
+The implementation is a full careful session: do not rush it; write the
+directed tests first (they exist — scan/aluunroll verify correctness
+bit-exactly); keep everything behind -DG6LC_HYP8_DISPPIPE.
