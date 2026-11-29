@@ -305,11 +305,29 @@ module g6lc_rob #(
       if (lo_oh[q]) sel_lo = qidx[q];
     end
   end
+  // rfix131a robfast: speculative increment fast path. During a cycle
+  // where retirement fires, ret_cnt_w is combinationally known and the head
+  // must advance past exactly the retired slots -- correct by construction
+  // of in-order retire, no re-anchor latency. The registered 2-step
+  // re-anchor remains for the no-retire cycles (cancel/flush recovery and
+  // dead-slot correction). Without this path every retirement event cost a
+  // following bubble cycle: the registered candidates lag one cycle, the
+  // head stayed on the freed slot for a cycle, and sustained retire rate
+  // capped far below the NR_RETIRE width (measured: aluunroll ipc 0.538
+  // ceiling region with execution-side costs already minimized).
+  logic [ROB_W-1:0] head_incr;
+  assign head_incr = head_q + ret_cnt_w[ROB_W-1:0];
   always_comb begin
-    unique case (have_ge)
-      1'b1:    head_d = flush_i ? '0 : sel_ge;
-      default: head_d = flush_i ? '0 : sel_lo;
-    endcase
+    if (flush_i) begin
+      head_d = '0;
+    end else if (|ret_fire_w) begin
+      head_d = head_incr;
+    end else begin
+      unique case (have_ge)
+        1'b1:    head_d = sel_ge;
+        default: head_d = sel_lo;
+      endcase
+    end
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
