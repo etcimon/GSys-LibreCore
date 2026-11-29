@@ -14471,3 +14471,21 @@ conceptually, restoring the standard design the timing work displaced.
 VERIFY FIRST: read how commit uses retire_valid/retire_ack — if ack lags
 valid, the bubble cadence may differ; the depchain/aluind ipc numbers
 constrain the exact model.
+
+## ROBFAST EXPERIMENT LAUNCHED (the primary repair candidate)
+- Implementation: speculative head-increment fast path in g6lc_rob.sv —
+  during a retirement cycle head advances combinationally past exactly the
+  retired slots (correct by construction of in-order retire); the 2-step
+  re-anchor remains for no-retire cycles (cancel/flush/dead-slot recovery).
+  Zero changes to the timing-critical re-anchor logic itself — pure
+  addition of the standard fast path the pipelining displaced.
+- Closure closure-mc-robfast = arb1 tree + rob patch (single delta for
+  attribution). Build target g6lc64_hyp8_mc_arb1 (arb1 config retained —
+  the experiment measures robfast ON TOP of the validated chain repair:
+  the full-repair combination).
+- Measurement suite armed: mc_aluunroll (the retire-cap discriminator —
+  ipc ceiling should jump well past 0.538 if the bubble is gone),
+  mc_depchain/mc_aluind/mc_l3_stride_scan for the full picture.
+- Prediction: if the re-anchor bubble capped retirement, aluunroll ipc
+  rises toward 1.0+; scan finally moves off the 418,945 pin if retire
+  friction was part of its cadence.
