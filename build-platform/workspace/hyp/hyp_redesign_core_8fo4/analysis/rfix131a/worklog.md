@@ -15964,3 +15964,13 @@ structural ceiling before the 2cy icache floor itself (the multi-day full-pipeli
   the default netlist matches the arb1-series numbers, confirming the promotion decision;
   (c) the aluunroll vs aluflat gap (2.245 vs 2.061) is NOT way-pred aliasing — it is
   backward-branch window restarts inherent to the tighter unroll loop.
+
+**Open question resolved (item 4):** flush handling in sb_lifecycle is pervasive
+(`sb_issued_cnt` clears on flush_i, per-slot kill on mispredict+flush_unissued) and the
+frontend/decode side flushes on the same events — killed in-flight groups never need
+re-dispatch (the frontend re-fetches from the redirect). Capture-pop therefore needs NO
+rewind mechanism: on kill events the pipe stages (rename kill_all — already exists), the
+sbe FIFO, and the allocation queue all simply clear. The one new correctness burden vs the
+serial design: up to ~4 groups can be in flight simultaneously, so every kill event must
+drain ALL of them (not just the singleton grp_pend/grp_v) — the clear logic must cover
+pipe + FIFO + alloc-queue atomically.
