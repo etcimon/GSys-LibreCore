@@ -14549,3 +14549,23 @@ arb1):
   — the fast path integrates without breaking retirement semantics.
 Awaiting mc_aluunroll — the compute-only loop where the retirement-bubble
 theory was derived; the decisive test for the fast path's throughput effect.
+
+## ROBFAST VERDICT — FLAT. Head re-anchor was NOT the binding serializer
+mc-directed-robfast-tput aluunroll: marginal 0.5397 instr/cy = 1.85cy/instr;
+retired counts at matched cycles BIT-IDENTICAL to arb1 (80,494@150k,
+107,479@200k — same numbers as respath/aluunroll on arb1). The ROB head
+increment fast path changes nothing. Combined verdicts on the retirement axis:
+- scan flat (bit-identical 418,854), depchain control clean (64cy/iter == arb1)
+- aluunroll flat: the head-advance bubble removal has zero throughput effect
+Interpretation: either (a) retire acceptance downstream (the commit handshake:
+scoreboard observes positional retire_valid, processes, acks — CommitStages:1)
+is itself the rate limiter, so head advancement was never the cap; or (b) the
+bottleneck is upstream — the window never accumulates enough completed
+instructions for retirement presentation to matter. The inflight-alu=55% census
+(complete-but-waiting) implicates retirement-side backup, but the backup cause
+is now localized to retire ACCEPTANCE, not head advancement. NEXT TARGET: the
+commit acceptance path — is it pipelined (can ack every cycle) or serial
+(one retirement event at a time, multi-cycle each)? That is now the prime
+throughput-serializer suspect. fault-reducing note: the fast path is correct
+and harmless (all verdicts SUCCESS, semantics verified) — it can stay or be
+reverted; it is not a promotion candidate on merit since it does nothing.
