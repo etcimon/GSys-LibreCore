@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.arithmetic.compute.subgroupadd_float
+dEQP-VK.subgroups.arithmetic.compute.subgroupmul_float
+dEQP-VK.subgroups.arithmetic.compute.subgroupmin_float
+dEQP-VK.subgroups.arithmetic.compute.subgroupmax_float
+dEQP-VK.subgroups.arithmetic.compute.subgroupadd_vec4
+dEQP-VK.subgroups.arithmetic.compute.subgroupadd_uint
