@@ -16281,3 +16281,70 @@ and ingests partial data instead of dropping the run silently.
    trap/MMU/PMP coverage of dispatch pipelining + memdep fix.
 4. 32.45→32.40 FO4 grp_go architectural timing closure (Wave 11-20 reduced SMT2
    44.85→32.40 but the cone remains the dispatch ceiling).
+
+### mc_l3_stride_scan killed(wall) — root cause: wall-clock × box contention, NOT a design hang
+
+tracedb evidence (run 1174, mc-directed-hitmaxm8-t1):
+- core0/hart0 retires continuously and linearly: 13123@50k → 68129@400k cycles
+  (~0.16 IPC — memory-latency-bound stride scan, never stalls flat)
+- other harts parked at 0x800000a8 with 12-13 retired instructions — normal
+  boot-hart parking for the single-threaded workload, not a deadlock
+- **every prior closure passes the identical test in 418854–438360 cycles**
+  (rtab16, hwpfcensus, pfchain, pfhyst, pftrace, pfpace, pfpace2, arb1-scan,
+  robfast — 9 consecutive passes). The hitmax run was killed at exactly 400000
+  cycles because killed(wall) is a WALL-CLOCK budget: the compile-contended box
+  (two Verilator builds running) slowed simulation progress, so only 400k of the
+  required ~420k cycles completed in budget.
+- conclusion: hitmaxm8 RTL is not implicated; the failure is wall-budget
+  sensitivity to box load. Confirmation path: rerun stride scan on a quiet box
+  or with an increased wall budget — expect pass at ~420k cycles like all
+  predecessors. Methodology note: killed(wall) verdicts on memory-bound tests
+  are load-contaminated; trace ingest must record box load alongside verdicts
+  for correct attribution.
+
+### Wave 11-20 integration validation launched (hyp8-integ-w20c, 2026-11-29 afternoon)
+
+- closure built from clean HEAD workspace (`build_closure.py --mc`, 1028 files,
+  verified: 6 mutant-guard dispatch sites, exp_ena in fpnew_fma, initial_rem_q in serdiv)
+- launcher faults found+fixed: (1) `--allow-overlap` is not a py-subcommand flag —
+  overlap opt-in is the script's own `HYP8_ALLOW_OVERLAP=1` env; (2) the script's
+  default runtime `review-private-runtime-20260915` is stale/absent — correct pinned
+  runtime is `/opt/testharness/toolchains/verilator-v5.008-g6lc-350e57f2-wtd36acfe7-pgo/runtime`
+  with digest 1248bcd5fbae... (matches the witness builds); (3) WSL heredoc var-expansion
+  ate `$TC` — use literal paths in generated launchers.
+- **RESULT SO FAR: lint-scalar 0 %Error, lint-smt2 0 %Error** — the wave 11-20 +
+  promoted-dispatch closure is pinned-Verilator clean in both integration profiles.
+- model build in flight in hyp8-integ-w20c/output/model (produces the binary for
+  the boot witnesses and the trap/MMU/PMP regression campaign — priorities 1+3 merge
+  on this artifact).
+
+### Boot-witness launch pattern (for the w20c campaign, from .devin-tmp/bootprobe.sh)
+
+```
+python3 verif/regress/remote/testharness_proxy.py --timeout 0 py --tag <WITNESS_TAG> --threads 1 \
+  --env HYP8_ALLOW_OVERLAP=1 \
+  --env HYP8_INT_TAG=hyp8-integ-w20c \          # integration run providing the binary
+  --env HYP8_FW_SHA256=<firmware sha> \          # firmware-specific; see build_boot_firmware.py
+  --env HYP8_TOHOST=<firmware tohost> \
+  --env HYP8_MAX_CYCLES=<budget> \
+  --env "HYP8_PLUSARGS=+time_out=<budget> +rvfi_notrace +core_notrace +smt_progress \
+         +smt_cyc_progress=5000 +stall_census +hang_dump=2000 +smt_stats" \
+  verif/regress/remote/run_hyp8_witness.py
+```
+Precondition: /opt/testharness/runs/$HYP8_INT_TAG/output/results.json exists (integration
+complete). Firmware SHA/tohost are per-firmware — the xbar probe used
+sha 04f3b24b.../tohost 0x80041730; OpenSBI+Linux witness firmware is built by
+verif/regress/remote/hyp8/build_boot_firmware.py with g6lc-hyp8-mc-linux.dts.
+Prior boot witness naming: <build>-mc-boot2. Witnesses pull nothing locally;
+results land in the tracedb via ingest.
+
+### grp_go cone extraction (priority-4 prep, disp3-dp board)
+
+Worst path 32.45 FO4 is a compressed 2-segment representation: `reg0/CP -> reg1/D`
+through a logic_bit node (id96) feeding a mux node (id142) — the IR's region
+compression means the real gate-level cone lives between these two registers;
+the cost is structural (fanout+width through the credit arithmetic), consistent
+with the earlier finding that 25/30 worst paths share one startpoint in region 87.
+Extraction written to analysis/timing/disp3-dp-cone.txt. Closure approach remains
+architectural cone-weakening of grp_go's cross-module LSQ credit compares —
+needs a dedicated fresh session with synthesis-loop access.

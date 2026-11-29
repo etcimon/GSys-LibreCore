@@ -1,0 +1,3 @@
+worst: 32.45 FO4 start=g6lc_ooo_dispatch.reg0/CP end=g6lc_ooo_dispatch.reg1/D
+  id96 logic_bit w1 ['id', 'op_class', 'width', 'fo4_cost']
+  id142 mux w1 ['id', 'op_class', 'width', 'fo4_cost']
