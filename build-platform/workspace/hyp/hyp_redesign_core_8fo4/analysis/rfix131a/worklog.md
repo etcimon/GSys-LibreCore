@@ -15206,3 +15206,35 @@ Verdict table:
   iq/rob/ren significant=> structural capacity, not handshake cadence
 Throughput cross-check: capture*(1+ cap2/(cap1+cap2))/cyc should equal the
 measured instr/cy if dispatch is the sole supply path.
+
+## Session handoff — supply-probe verdict chain fully autonomous
+
+State at end of session:
+1. hyp8-witness-supprobe build RUNNING with probe v3 (full attribution:
+   capture/starve/backp + pend/grpv/iq/rob/ren split + cap width histogram).
+   Uploaded to the REAL closure /opt/testharness/src/closure-mc-supprobe
+   (md5 MATCH) and relaunched. ~2h to binary.
+   NOTE: the launch.sh target field reads g6lc64_hyp8_mc_arb1 — cosmetic
+   mislabel, functionally correct (probe is unconditional translate_off,
+   runtime-gated by +stall_census which is already in standard plusargs).
+   The runs/hyp8-witness-supprobe/closure path is a DEAD staging copy —
+   the live closure is /opt/testharness/src/closure-mc-supprobe (launch.sh
+   cd's there).
+2. Two watchers armed (auto_supprobe.log, auto_supprobe2.log): fire
+   mc_aluflat + mc_aluunroll + mc_depchain when the binary appears.
+3. Extraction: python .devin-tmp/extract_supply_verdict.py — parses the
+   FINAL disp-supply lines, writes .devin-tmp/supply_verdict.txt with the
+   verdict classification per the v3 verdict table (see above).
+4. Fast upload path for future closure edits: rsync via WSL —
+   .devin-tmp/fast_upload2.py pattern (push via testharness_proxy Remote).
+   The chunked base64 uploader is obsolete and its verification parsing
+   was broken by transport noise.
+
+Key open theoretical point recorded for the verdict interpretation: the
+minimum group period (capture t0, publish/consume t0+2, clear t0+3, next
+capture t0+3) is 3cy per 2-instr group = 1.5cy/instr — EXACTLY the measured
+streaming cap. Yet grpslow (+1 dead cycle) was bit-flat. Resolution: either
+(a) downstream acceptance is the real limiter at the same rate and the
+handshake has slack — probe shows grpv/iq dominant; or (b) the cadence is
+real but the dead cycle absorbs into existing slack in a way the period
+model misses. The pend/grpv split in probe v3 discriminates directly.
