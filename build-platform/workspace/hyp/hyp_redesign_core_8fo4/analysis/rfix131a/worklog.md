@@ -14957,3 +14957,13 @@ lines are emitted per-scope/per-hart; the series mixes scopes or picks a
 non-retire count). Proper extraction must filter a single hart-0 scope and
 identify the true retired field before any verdict. Do NOT read the raw
 extractor numbers as verdicts. aluunroll data not yet present at that poll.
+
+## GRPSLOW CONTROL VERDICT — depchain UNCHANGED, probe clean
+cycprog format: one line per hart per 50k cycles:
+  [cycprog] scope=... cyc=N hart=H retired=R last_pc=...
+Correct extraction: filter hart=0 only. depchain hart0: 7716@50k,
+15528@100k -> marginal 0.1562 instr/cy == baseline/arb1 EXACTLY.
+The probe does not touch chain-latency-bound code (as predicted —
+depchain iterations exercise far below the dispatch ceiling). Half the
+validation in. Decisive half: mc_aluunroll rate — prediction 0.54 -> ~0.43.
+Extraction: same hart=0 filter on mc_aluunroll.log when it appears.
