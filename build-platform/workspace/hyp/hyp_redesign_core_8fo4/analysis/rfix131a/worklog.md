@@ -15053,3 +15053,27 @@ resolution-to-refetch path cost directly. Options:
    per-instruction marginal 1.3cy is itself high — two effects superimpose).
 2. examine whether backward branches even predict: bp statistics exist in
    the PMU/census infrastructure? check the frontend census fields.
+
+## SPECULATION-SERIALIZATION HYPOTHESIS — the frame after grpslow refutation
+Equilibrium logic: supply (dispatch) proven slack; demand infinite; no stage
+backpressured (window empty, IQ empty, gates open). Therefore the machine
+must be latency/dependency-bound across the ONE remaining serialization:
+the loop branch. If speculation does not overlap iterations, dispatch
+stalls at each backward branch until resolution (+verification+resteer),
+the window drains to a few instructions, and throughput = WIP/latency with
+WIP < one iteration — exactly what iqdump shows (occupancy 3-8 < 34).
+CONSISTENT: unroll improvement (fewer branches/instr), respath flat (cost
+is branch machinery not wakeup), scan flat everywhere, all downstream
+refutations, retirement pair cadence (window drains in bursts then waits).
+mc_aluflat (200-instr body, branch amortized 6x) launched on the robfast
+binary discriminates quantitatively:
+- rate >> 0.75 instr/cy: branch serialization dominant even beyond the
+  a+bN fit — speculation is the whole game; fix is speculation depth /
+  branch resolution+resteer path
+- rate ~0.75: the a+bN decomposition holds — BOTH a per-branch fixed cost
+  AND a separate 1.3cy/instr marginal streaming limit exist; the marginal
+  limit then needs its own investigation (issue/completion after all?)
+- rate ~0.54 flat: deeply strange — re-examine test construction
+Also noted: iqdump heads sat at fu=3 in 10/11 dumps — if fu=3 is CTRL_FLOW
+in the raw encoding, the commit head is disproportionately often a branch,
+consistent with branches being the slow-to-clear entries.
