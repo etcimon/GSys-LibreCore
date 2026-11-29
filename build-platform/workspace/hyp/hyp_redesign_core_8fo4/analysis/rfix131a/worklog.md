@@ -14360,3 +14360,40 @@ THE primary campaign target — bigger than chain staging, bigger than the
 memory system. A ~27cy/branch cost with typical loop bodies of 5-15
 instructions caps IPC at 0.2-0.5 regardless of everything else — exactly
 the observed machine-wide behavior.
+
+## CAMPAIGN CONSOLIDATION — the complete measured picture (arb1 phase)
+| measurement | baseline | arb1 | verdict |
+|---|---|---|---|
+| depchain marginal | 72.0 cy/iter (0.1389 ipc) | 64.0 cy/iter (0.1563) | exactly -1cy/link, chain staging cost PROVEN |
+| aluind | 540,866 | 540,847 | FLAT — independent throughput not chain-bound |
+| aluunroll | — | 315,958 (1.86cy/instr vs rolled 2.7) | per-iteration overhead ~27cy dominates |
+| scan final | 418,945 | 418,854 | FLAT — scan not chain-bound |
+| write_read final | ~296,502 | 296,296 | FLAT |
+| loadhit | 390,415 ret @1.2M | 397,877 ret | marginal +1.9% — small chain benefit visible |
+
+THE PRIMARY SERIALIZER: per-iteration loop overhead ~27cy independent of
+body size — the branch-resolution/speculation circular dependency.
+Mechanism: the branch compare executes in the ALU pipe (dependent on the
+loop-counter chain ~6-7cy), then resolution verification + the speculation
+window discipline. The evidence constrains the window-opening rule:
+iteration N+1 cannot proceed past some resource boundary until iteration
+N's branch RESOLVES — resolution-rate caps iteration rate. With typical
+loop bodies of 5-15 instructions, IPC caps at 0.2-0.55 machine-wide:
+exactly the observed scan (0.27), branchy (0.13), Linux boot (0.25).
+
+THE CAMPAIGN PIVOT (final): the branch-resolution/speculation machinery
+is THE target. Everything else — memory system, prefetcher, chain staging
+— is secondary until the ~27cy/branch cost is explained and reduced.
+Entry points: frontend.sv epoch machinery (1797 lines), the resolution
+verification path ex_stage->issue_stage->frontend, the checkpoint/epoch
+resource discipline that throttles window opening.
+
+CHAIN REPAIR VALUE: real but secondary — worth completing the cheap
+validated removals (payload-read collapse) since chain latency feeds the
+branch resolution latency itself (the compare depends on the chain).
+A 27cy branch cost with a 6cy chain component means chain repair is
+upstream of the branch cost too.
+
+OPEN: boot_sanity tohost=125 in scan witness (likely HTIF artifact per the
+test's own comments — machine boots/runs everything else correctly; triage
+before any promotion). sv-timing cost of arb1 unmeasured.
