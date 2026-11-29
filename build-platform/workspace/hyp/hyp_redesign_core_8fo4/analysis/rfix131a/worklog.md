@@ -14332,3 +14332,31 @@ NEXT EXPERIMENTS in cheapness order:
 - chain repair continuation (payload-read collapse) remains validated but
   is now SECONDARY — it helps chain-bound code only, and scan/real loops
   are throughput-bound
+
+## UNROLL DISCRIMINATOR + SCAN FINAL — the loop-overhead model emerges
+- mc_aluunroll (32 independent adds + 1 branch per 34 instr): 315,958cy for
+  5k iters = 63.2cy/iter = 1.86cy/instr vs rolled aluind 2.7cy/instr.
+- Decomposition: per-iteration overhead ~27cy regardless of body size
+  (rolled: 27cy/10instr; unrolled: 27cy overhead + ~36cy body-throughput
+  /34instr), i.e. the loop branch costs ~27cy amortized over the body.
+  (The residual ~1.1cy/instr body throughput may reflect the test's WAW
+  chains through repeated destinations — test limitation, noted.)
+- mc_l3_stride_scan FINAL on arb1: 418,854 vs baseline 418,945 — FLAT
+  CONFIRMED at the final level. Chain repair does not move scan.
+
+THE LOOP-OVERHEAD MODEL: a ~27cy cost per loop-closing branch, independent
+of body size. Fits both aluind variants. Prime mechanism candidate: limited
+branch-in-flight capacity — if iteration N+1's speculative window cannot
+open until iteration N's branch RESOLVES (not just predicts), iterations
+serialize at branch-resolution latency ~27cy. This is consistent with all
+evidence: scan's fixed cadence (its 5-instr loop is overhead-dominated),
+branchy's catastrophic rate, Linux IPC 0.25 (real code is branchy).
+
+NEXT INVESTIGATION: branch-in-flight anatomy — how the machine tracks
+unresolved branches, when the next fetch block can open, what the
+resolution-to-window-opening path costs. FeEpochBits=3 (8 epochs) exists
+but the epoch allocation/freeing discipline may serialize. This is now
+THE primary campaign target — bigger than chain staging, bigger than the
+memory system. A ~27cy/branch cost with typical loop bodies of 5-15
+instructions caps IPC at 0.2-0.5 regardless of everything else — exactly
+the observed machine-wide behavior.
