@@ -1996,24 +1996,41 @@ module g6lc_ooo_dispatch
   //   sup_capture: can_go && valid — a group capture fires
   //   sup_starve:  can_go && !valid — dispatch COULD capture but no input
   //   sup_backp:   !can_go && valid — input present but dispatch blocked
+  // Full attribution: when input is valid but can_go is false, count WHICH
+  // gate blocks (overlapping counters — several may be false at once):
+  //   bp_grp: handshake busy (grp_pend/grp_v)   bp_iq: iq_full
+  //   bp_rob: rob_full                          bp_ren: ren_stall
+  // cap2 counts captures taking both lanes; cap1 single-lane captures.
   logic sup_en;
   int unsigned sup_capture, sup_starve, sup_backp, sup_cyc;
+  int unsigned bp_grp, bp_iq, bp_rob, bp_ren, cap2, cap1;
   initial sup_en = $test$plusargs("stall_census");
   always @(posedge clk_i) begin
     if (rst_ni && sup_en) begin
       sup_cyc = sup_cyc + 1;
-      if (can_go && (|dispatch_valid_i)) sup_capture = sup_capture + 1;
-      else if (can_go && !(|dispatch_valid_i)) sup_starve = sup_starve + 1;
-      else if (|dispatch_valid_i) sup_backp = sup_backp + 1;
+      if (can_go && (|dispatch_valid_i)) begin
+        sup_capture = sup_capture + 1;
+        if (&dispatch_valid_i) cap2 = cap2 + 1; else cap1 = cap1 + 1;
+      end else if (can_go && !(|dispatch_valid_i)) begin
+        sup_starve = sup_starve + 1;
+      end else if (|dispatch_valid_i) begin
+        sup_backp = sup_backp + 1;
+        if (grp_pend_q || (|grp_v_q)) bp_grp = bp_grp + 1;
+        if (iq_full)  bp_iq  = bp_iq  + 1;
+        if (rob_full) bp_rob = bp_rob + 1;
+        if (ren_stall) bp_ren = bp_ren + 1;
+      end
       if ((sup_cyc % 500000) == 499999)
-        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d at=%m",
-                 sup_cyc + 1, sup_capture, sup_starve, sup_backp);
+        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d at=%m",
+                 sup_cyc + 1, sup_capture, sup_starve, sup_backp,
+                 bp_grp, bp_iq, bp_rob, bp_ren, cap2, cap1);
     end
   end
   final begin
     if (sup_en)
-      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d at=%m",
-               sup_cyc, sup_capture, sup_starve, sup_backp);
+      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d at=%m",
+               sup_cyc, sup_capture, sup_starve, sup_backp,
+               bp_grp, bp_iq, bp_rob, bp_ren, cap2, cap1);
   end
 //pragma translate_on
 
