@@ -15387,3 +15387,17 @@ FIX ANALYSIS ROADMAP (next session, fresh context — this is intricate):
 
 Context note: the realign serial walk was ALREADY parallelized (A110) —
 do not re-litigate that; the cap is the window handshake, not the scan.
+
+## Mechanism pinned — single-window-in-flight serialization
+
+frontend.sv evidence: `inflight_q`/`inflight_addr_q` are SINGULAR registered
+state — one window tracked in the response path at a time (the 2-bit I$
+token ownership exists but the tracking is one-deep). The round trip:
+request -> icache (multi-stage, re-pipelined for FO4) -> realign stage A ->
+stage B -> consumption -> frontier advance -> next request. With one window
+in flight, window period = full loop latency ~3.1cy — exactly the measured
+cap. Fix direction: multi-window fetch-ahead (deepen the token tracking to
+the full 2-bit/4-token capacity, or a small window FIFO after the realign)
+so window N+1's icache latency overlaps window N's consumption. This is
+the layered FO4 disease in the frontend: each stage registered for timing,
+the overlap lost. Analysis+implementation next session per the roadmap.
