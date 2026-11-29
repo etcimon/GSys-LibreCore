@@ -14626,3 +14626,38 @@ cause candidate — the same grant-pipeline serialization that adds +1cy/link
 to dependent chains may cap independent-op issue rate. arb1 removed one stage
 of it: chain improved 1cy/link but throughput didn't move — consistent if the
 remaining stages still serialize grant throughput.
+
+## ISSUE-PATH ANATOMY — the hold-and-block chain (completion-rate serializer)
+Full structural picture of the independent-op completion path, each link
+verified in RTL:
+1. arb presentation slots (win_q/pres_q): new selection admitted ONLY when
+   BOTH slots are free — cross-port coupling: a stall on either port freezes
+   grants on both (g6lc_iq_arb.sv header, "the conservative direction").
+2. iqi_take requires the iss_q staging slot empty or popping this cycle
+   (g6lc_ooo_dispatch.sv gen_take).
+3. iss_q pops only on issue_ack_i from the FU consumer.
+4. FU ack is same-cycle combinational WHEN capacity exists, but capacity is
+   reservation-based: "a transaction already pending stalls until done
+   (issue_ack_o[0]=0)" (issue_read_operands.sv:715) — multi-cycle/pending FU
+   states block their port, and via (1) freeze both ports.
+Pipeline-wave analysis: even with perfect same-cycle FU acks the wave period
+ceilings at ~1 instr/cy (2cy per 2-port wave); measured 0.52-0.54 means
+additional hold time — either capacity stalls or the both-slots-free coupling
+admitting late. svt-plan notes in issue_read_operands.sv already name the
+fix: "bounded credit logic can shorten the acknowledgement path".
+BRANCH CONFIRMATION: per-branch head-wait ≈ 7cy (notissued 4.1 + inflight 2.9
+per retired branch) — branches are the worst class; their resolution-path
+serialization plus the port coupling explains the per-iteration overhead
+tails (the 6/8cy retirement gaps) in the cadence data.
+EXPERIMENT MATRIX (fault-reducing order, each one build-measure cycle):
+- ex-grant1: relax the both-slots-free admit to per-port admits — pure
+  pipeline-discipline reorganization, no timing-path change; expected: if
+  cross-port coupling binds, independent throughput jumps.
+- ex-credit: bounded credit-based ack (the svt-plan's own prescription) —
+  decouples grant rate from FU pending states.
+- ex-steer: probe bank occupancy distribution (iqdump plusarg, runtime —
+  NO rebuild needed) to test the steering-concentration theory first.
+- ex2 (chain axis, independent): payload-read/iqi collapse, validated by
+  arb1's exact-attribution methodology.
+PROMOTION GATES unchanged: boot_sanity closed; sv-timing cost measurement
+owed on any netlist before promotion; correctness = full directed suite.
