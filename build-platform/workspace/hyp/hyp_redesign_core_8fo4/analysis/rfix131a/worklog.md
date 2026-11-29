@@ -16233,3 +16233,51 @@ count 0). Build running; `.devin-tmp/auto_promo_watch.py` (WSL) armed for the
 directed revalidation -> `.devin-tmp/promo_verdict.txt`. This binary includes
 the memdep early-verdict fix — valid for store-heavy validation and the
 regression campaign (run_hyp8_integration.py) that follows.
+
+## Post-promotion revalidation VERDICT_READY + sqlite-ingest methodology repair (2026-11-29 late)
+
+### Promo witness verdict — exact reproduction, promotion confirmed
+
+`hyp8-witness-promo` (promoted default + memdep early-verdict fix, BUILD OK 0 errors
+on pinned Verilator 5.008) directed-suite extraction `.devin-tmp/promo_verdict.txt`:
+
+| test | disppipe witness | promo revalidation | match |
+|---|---|---|---|
+| mc_nopstream2 | 1.7878 instr/cy | **1.7878** | exact |
+| mc_nopstream4 | 0.9484 | **0.9484** | exact |
+| mc_aluflat | 0.9484 | **0.9484** | exact |
+| mc_aluunroll | 0.7235 | **0.7235** | exact |
+
+Capture periods identical (2.12/2.24/2.12/2.62 cy). Bit-exact reproduction is the
+expected signature: the promotion flipped only the default polarity, so the netlist
+is identical for these tests; the memdep fix is inert on load/store-free streams.
+The default build is now the validated configuration — no injection required.
+
+### sqlite ingest methodology fault — diagnosed, repaired, patched
+
+Fault: `auto_ingest_directed.py` watchers carry a 180-min deadline but hitmax-class
+mc suites run >155 min on the contended box plus queue time; the watcher for
+`mc-directed-hitmaxm8-t1` expired while the runner was still legitimately alive
+(`AUTO_INGEST_TIMEOUT` after 325 RUNNING polls), so the finished run was never
+ingested — a silent data-loss gap in the tracedb pipeline.
+
+Repair: manual `ingest_mc_tag.py --force mc-directed-hitmaxm8-t1` (WSL) — ingested:
+- `mc_boot_sanity` pass (525cy), `mc_l2_write_read` pass (358368cy),
+- **`mc_l3_stride_scan` killed(wall) at 400000cy — validation-relevant hang in the
+  hitmaxm8-l2pfevict-l3d8q0 closure** (stride scan never completes; needs a
+  hang-cause pass against the l2pfevict/l3d8q0 prefetcher interaction).
+The runner exited rc=1, so remaining suite tests never executed — treat the suite
+as partial: boot + L2 validated, L3 stride scan hung, rest absent.
+
+Methodology patch (committed): `auto_ingest_directed.py` deadline 180→360 min and
+an ingest-on-timeout fallback — on expiry it now checks results.json + dead runner
+and ingests partial data instead of dropping the run silently.
+
+### Outstanding (next sessions, priority order)
+1. Wave 11–20 closure (`926af806e`): remote pinned scalar/SMT2/MC integration lint
+   + matched OpenSBI+Linux boot witnesses — the AGENTS-todo gate.
+2. `mc_l3_stride_scan` hang in hitmaxm8 closure — hang-cause analysis.
+3. Regression campaign (`run_hyp8_integration.py`) against the promo binary for
+   trap/MMU/PMP coverage of dispatch pipelining + memdep fix.
+4. 32.45→32.40 FO4 grp_go architectural timing closure (Wave 11-20 reduced SMT2
+   44.85→32.40 but the cone remains the dispatch ceiling).
