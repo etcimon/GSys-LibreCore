@@ -15271,3 +15271,24 @@ same rate as real independent adds. Consequences:
 4. mc_nopstream2 (compressed 2-byte nops) discriminates byte-bandwidth vs
    per-instruction caps: rate ~1.3 => byte-limited; rate ~0.65 =>
    instruction-count-limited.
+
+## nopstream cadence — strict 2/4 alternation is execution-independent
+
+mc_nopstream4 RVFI retirement cadence: bursts {1:372, 2:18564}, gaps
+{2:9096, 4:9096} strict alternation + iteration-boundary artifacts —
+IDENTICAL to mc_aluflat. The 4-instructions-per-6-cycle rhythm is imposed
+by pure supply/dispatch/retire machinery. Additional constraint logged:
+the shallow-window equilibrium (iqdump) means commit keeps up with dispatch,
+so COMMIT CANNOT be the cap (a downstream cap would saturate the window).
+Combined with the two-hart shared-resource verdict and the nopstream
+execution exoneration, the cap is pinned to: the SHARED per-instruction
+machinery at or before dispatch-input presentation — fetch/realign, decode
+pipeline throughput, or the dispatch-input presentation/advance machinery
+itself. The disp-supply probe (in build) directly measures the last of
+these; if starve-dominant, the cap is upstream in fetch/decode.
+
+Open mechanistic puzzle: pairs alternate 2cy/4cy gaps rather than uniform
+3cy. A uniform 3cy group period would produce uniform spacing. The
+alternation implies two interleaved sub-paths of differing latency, or an
+interaction between the capture cadence and the 2-instr group structure.
+The pend/grpv/cap2/cap1 counters in probe v3 constrain this.
