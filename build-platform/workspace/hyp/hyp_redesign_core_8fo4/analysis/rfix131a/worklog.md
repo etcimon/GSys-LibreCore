@@ -15251,3 +15251,23 @@ per-hart ROB partitioning, or independent per-hart pipelines are all refuted
 as the cap mechanism. The probe's supply-vs-backend arbitration now decides
 between the only two remaining families: shared supply (fetch/decode/
 dispatch cadence) vs shared downstream acceptance (IQ/issue/commit).
+
+## nopstream4 breakthrough — execution involvement exonerated entirely
+
+mc_nopstream4 (200× `addi x0,x0,0` per iteration — zero dependencies, zero
+operands, zero execution resources): marginal rate **0.647 instr/cy —
+bit-identical to mc_aluflat's streaming rate**. Pure nops cap at exactly the
+same rate as real independent adds. Consequences:
+1. The streaming cap lives entirely in the per-instruction supply/dispatch/
+   retire machinery — execution width, operand forwarding, writeback
+   arbitration, and completion latency contribute NOTHING to the cap.
+2. The inflight-alu census dominance (55-62%) is confirmed as a shallow-
+   window SYMPTOM, not a cause: even instructions with nothing to execute
+   flow no faster.
+3. Suspects narrow to: fetch/realign per-instruction throughput, decode
+   pipeline throughput, dispatch group cadence, commit acceptance rhythm
+   (the strict 2/4 alternating pair cadence — mean 3cy/pair = exactly the
+   1.5cy/instr cap — makes COMMIT the leading structural suspect).
+4. mc_nopstream2 (compressed 2-byte nops) discriminates byte-bandwidth vs
+   per-instruction caps: rate ~1.3 => byte-limited; rate ~0.65 =>
+   instruction-count-limited.
