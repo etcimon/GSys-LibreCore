@@ -957,9 +957,14 @@ module g6lc_ooo_dispatch
   assign ld_need_ld  = select_tail ? pq_need_ld_q[cf_alloc_q] : LDW'($countones(is_ld_p));
   assign ld_need_st  = select_tail ? pq_need_st_q[cf_alloc_q] : STW'($countones(is_st_p));
   assign ld_csr_need = select_tail ? pq_csr_need_q[cf_alloc_q] : CSR_W'($countones(ren_csr_pub));
-  // head-load strobe shared by all group-record writers
+  // head-load strobe shared by all group-record writers. Kill suppression:
+  // at a mispredict/flush edge the load sources (live presentation, cfifo/pq
+  // tail) are mid-drain and carry pre-kill trans_ids frozen from a pointer
+  // the flush is about to reset -- a group loaded here is dead-on-arrival at
+  // best and tid-corrupting at worst. The kill edge costs one load bubble.
   logic head_load;
-  assign head_load = head_empty && (select_tail || ren_pub);
+  assign head_load = head_empty && (select_tail || ren_pub) &&
+                     !(mispredict_i || flush_i || flush_unissued_i);
 `else
   assign capture_pop_o = '0;
   assign alloc_valid_o = '0;

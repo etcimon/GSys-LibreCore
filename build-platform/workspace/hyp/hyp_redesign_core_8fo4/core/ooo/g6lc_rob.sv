@@ -383,6 +383,12 @@ module g6lc_rob #(
     if (!rst_ni || flush_i) chk_stop_q <= '0;
     else                  chk_stop_q <= chk_stop;
   end
+  logic [ROB_W:0] nv_popcount;
+  always_comb begin
+    nv_popcount = '0;
+    for (int unsigned j = 0; j < ROB_ENTRIES; j++)
+      nv_popcount = nv_popcount + (ROB_W+1)'(rob_q[j].valid);
+  end
   always_ff @(posedge clk_i) begin
     if (rst_ni) begin
       for (int unsigned r = 0; r < NR_RETIRE; r++)
@@ -391,6 +397,12 @@ module g6lc_rob #(
       if (!flush_i)
         ooo_rob_head_stop: assert (chk_stop[head_q] || chk_stop_q[head_q] || count_q == '0)
           else $error("g6lc_rob: head %0d rests on no live stop", head_q);
+      // rfix131a forensic: count_q must exactly track the live valid
+      // population. The head-stop invariant fires thousands of cycles after
+      // the originating desync; this one fires within one cycle of it.
+      if (!flush_i)
+        ooo_rob_count_sync: assert (nv_popcount == count_q)
+          else $error("g6lc_rob: count %0d desyncs from %0d live valids", count_q, nv_popcount);
     end
   end
   //pragma translate_on
