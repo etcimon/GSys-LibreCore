@@ -16474,3 +16474,40 @@ bisect prediction: hyp8-bootwitness-mutserial should pass cycle 26778.
 Verdict matrix at cycle 26778: mutserial-pass+posfree-pass = pipelining×retire interaction;
 mutserial-pass+posfree-fail = pipelining alloc path; mutserial-fail+posfree-pass = robfast
 retire matching alone (predates promotion); both-fail = look at wave 3-22 contract repairs.
+
+### ROB desync root-cause mechanism — decoded from full tb probe semantics (2026-11-29 late)
+
+hyp8_tb.cpp:1216 rob probe semantics decoded: vt={slot:tid} is the VALID ROB slot map,
+nv = live valid-bit count, n = count_q. Witness trace at t=1450 shows h=3 tl=6 n=3 nv=6
+with vt={19:63,22:63,25:63,46:24,47:4,48:24} — slots 19/22/25/46/47/48 valid but OUTSIDE
+the live ring (h,tl)=(3,6): six zombies, and n(3) < nv(6): count_q under-reads live valids.
+
+Register structure rules out partial-update faults: rob_q <= rob_d unconditionally every
+cycle; flush_i clears ALL valid bits combinationally (vld_nx, line 213). Therefore zombies
+cannot survive a flush and cannot be born stale — they are LIVE-RING entries the head
+skipped past: once head jumps over a valid slot, that slot can never retire (free_hit
+still tid-matches it, but commit ordering never names it again) — permanent zombie until
+the next flush. Zombie formation is the CONSEQUENCE of the first bad head increment.
+
+The first bad increment: head_d = head_q + ret_cnt_w (robfast speculative path) counts
+FIRING RETIRE PORTS, not positionally-contiguous freed slots. Sound only if every counted
+ack hits exactly the positional head sequence. free_hit however tid-matches ANY slot in
+the ring (including zombies behind the head!). Failure loop once any zombie exists:
+  (1) a later allocate reuses the zombie's recycled tid T (tids recycle mod 64);
+  (2) when the new instruction with tid T retires at the head, free_hit[r] matches BOTH
+      the live head entry AND the zombie — ret_fire counts once (correct) but slot_free
+      clears BOTH slots — nv drops 2 for count 1, OR worse the zombie match satisfies
+      the ack while the live entry stays valid;
+  (3) alternatively a drop-cancel ack of an allocated-but-squashed tid matches mid-ring,
+      counts 1, and the positional increment skips the live head entries between;
+  either way head skips live slots → more zombies → monotonic corruption until the
+  head-stop invariant (head on no live stop) fires. Matches the observed progression:
+  commit tid sequence t3→t5→t38→t40→t9 with slots 41-63 never committing (flush squash),
+  transient 74:56 single-cycle appearances, n vs nv divergence growing.
+
+Correct-by-construction fix direction (post-bisect): qualify each retire port's
+contribution to ret_cnt_w by POSITIONAL match — port r counts only when free_hit[r]
+hits slot (head_q + number of lower qualified ports). Cheap equality check per port,
+identical in correct operation, fails safe (stall, not skip) under corruption. The
+positional-free mutant (G6LC_MUT_ROB_POSITIONAL_FREE) already in flight tests exactly
+this contract; robfast is performance-FLAT so even full reversion costs nothing.
