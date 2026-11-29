@@ -14397,3 +14397,47 @@ upstream of the branch cost too.
 OPEN: boot_sanity tohost=125 in scan witness (likely HTIF artifact per the
 test's own comments — machine boots/runs everything else correctly; triage
 before any promotion). sv-timing cost of arb1 unmeasured.
+
+## FINAL SYNTHESIS + EXPERIMENT ROADMAP (session endpoint)
+
+loadhit arb1 census confirms uniformity: notissued ld=439,872 (37%) inflight
+ld=276,558 — near-identical to baseline. Every measurement agrees: the
+machine-wide serialization is NOT memory, NOT purely chain latency — it is
+the throughput/retire/loop-overhead complex.
+
+MECHANISM LAYERS IDENTIFIED (in dependency order):
+1. Chain staging (PROVEN, partially fixed): each registered wakeup-loop
+   stage costs exactly 1cy/link. arb1 validated -1cy/link. Remaining
+   removable stages: payload read, iqi presentation, iss_q staging.
+2. Loop-overhead ~27cy/branch (CHARACTERIZED, mechanism open): iterations
+   serialize at branch-resolution rate regardless of body size. The
+   resolution path: chain-dependent compare -> ALU pipe -> resolve
+   broadcast -> verification. Checkpoint depth 8 rules out the naive
+   one-branch-in-flight theory; the binding is likely the resolution
+   VERIFICATION path latency + speculative resource freeing discipline.
+3. Retire-path friction (SUSPECTED, unproven): census shows completed
+   instructions waiting at the retirement head (inflight-alu 55% in
+   aluunroll). The ROB head re-anchor is a 2-step registered process —
+   contiguous retire advance may carry bubbles. NR_RETIRE=2 with possible
+   advance penalties caps retirement below the 2/cycle width.
+
+REFUTED along the way: memory bandwidth/latency (bit-identical scan across
+ALL memory configs), frontend starvation (empty<500 cycles everywhere),
+window capacity (aluunroll iter=34instr exceeds the 32-entry window yet
+IMPROVES per-instr rate — window binding would worsen it), branch
+mispredicts (flush counts ~1), checkpoint depth-1 theory (depth is 8).
+
+ROADMAP (fault-reducing order, each = 1 build cycle ~2-3h):
+- ex-chain2: payload-read/iqi collapse — validated class, helps chain-
+  dependent resolution latency upstream of the branch cost
+- ex-retire1: ROB re-anchor fast path for contiguous advance — read
+  analysis/t1_rest.md rank 4 first; if contiguous advance already has a
+  fast path, the suspect shifts to the commit-bundle staging
+- ex-branch1: microbench isolating resolution path — branch on
+  precomputed invariant input (no chain dependency) vs chain-dependent:
+  decomposes the 27cy into chain component vs resolution machinery
+- ex-dispatch1: dispatch-group discipline audit (g6lc_ooo_dispatch) —
+  whether per-cycle dispatch group formation costs dominate for short
+  loops
+All measurement infrastructure is in place (run_directed_model.py on the
+arb1 binary, no rebuild needed for test-only changes).
