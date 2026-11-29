@@ -272,7 +272,7 @@ module sb_lifecycle
   // because the alloc vector is always a prefix starting at lane 0.
   logic              [G6LCCfg.NrIssuePorts-1:0] alloc_src_valid;
   scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0] alloc_src_sbe;
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
   assign alloc_src_valid = alloc_valid_i;
   assign alloc_src_sbe   = alloc_sbe_i;
 `else
@@ -290,7 +290,7 @@ module sb_lifecycle
       issue_instr_o[i].trans_id = issue_pointer[i];
 
       issue_instr_valid_o[i]    = decoded_instr_valid_i[i] & issue_open[i];
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
       // Pipelined dispatch: the decode side pops at group capture only. The
       // allocating group was already popped at its own capture edge, so
       // issue_ack_i never pops anything under this contract.

@@ -302,7 +302,7 @@ module scoreboard
   end
   // assert that we never give an issue ack signal if the instruction is not valid
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
     // Pipelined dispatch: the allocating group is not the live presentation,
     // so the ack must line up with the dispatch-supplied alloc lanes instead.
     assert property (

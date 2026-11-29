@@ -385,7 +385,7 @@ module g6lc_ooo_dispatch
   assign lsq_grp_block  = (grp_need_ld > ld_free) || (grp_need_st > st_free);
 
   // can_go: registered counts only, plus "no group already in flight".
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
   // Credit-based capture overlap: a new group may enter the rename pipe
   // whenever the cfifo ring has room for it — the pipe's own backpressure
   // arrives through ren_stall (g6lc_rename stall_o includes !can_capture),
@@ -405,7 +405,7 @@ module g6lc_ooo_dispatch
   assign freelist_empty_o = ren_stall;
   assign rob_full_o = rob_full;
   assign iq_full_o  = iq_full;
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
   // cfifo occupancy spans pipe + tail + head exactly (birth at capture,
   // death at the alloc-consume edge), so it is the precise pre-dispatch
   // residency test under overlap; the single-bit pend cannot count.
@@ -677,7 +677,7 @@ module g6lc_ooo_dispatch
   // group captured before SMT quiesce/halt still publishes (dispatch_ack ->
   // scoreboard alloc -> phys regs owned). Zombie lanes are still dropped:
   // dispatch_valid_pub_i reflects the scoreboard's live view minus only the
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
   // ---------------------------------------------------------------------
   // rfix131a Fix#2 (step 2): capture FIFO. The group record the publish
   // path today re-reads from the live presentation is frozen at the capture
@@ -954,7 +954,7 @@ module g6lc_ooo_dispatch
   // Load-source views shared by both contracts. Under the legacy contract
   // head_reload is impossible, so these constant-fold onto the publish
   // merge; under DISPPIPE they mux the tail arrays in at head reload.
-`ifndef G6LC_HYP8_DISPPIPE
+`ifdef G6LC_MUT_OOO_DISP_SERIAL
   scoreboard_entry_t [NP-1:0] ld_sbe;
   logic [NP-1:0][31:0]        ld_orig;
   logic [NP-1:0]              ld_vmask, ld_bypass;
@@ -999,7 +999,7 @@ module g6lc_ooo_dispatch
 `endif
 
   // quiesce term, so genuinely consumed/squashed lanes still read 0.
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
   // Frozen capture-time valid: zombie lanes cannot exist — the lanes were
   // popped at capture and left the presentation, so nothing can retract
   // them afterwards. ren_group_valid tracks the pipe's own lane survival.
@@ -2379,7 +2379,7 @@ module g6lc_ooo_dispatch
         if (iq_full)  bp_iq  = bp_iq  + 1;
         if (rob_full) bp_rob = bp_rob + 1;
         if (ren_stall) bp_ren = bp_ren + 1;
-`ifdef G6LC_HYP8_DISPPIPE
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
         if (cf_cnt_q >= 4'(CF_CAP)) bp_cfifo = bp_cfifo + 1;
         if (!slot_credit_ok)       bp_slots = bp_slots + 1;
 `endif

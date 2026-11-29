@@ -16199,3 +16199,29 @@ the 32.45 FO4 grp_go cone (architectural, not register insertion — paths
 are handshake-locked), then promotion review; (b) if deadlock/corruption —
 debug with the periodic [disp-supply] lines in the test logs (they print
 every 500k cycles even in a hung sim).
+
+## Fix #2 WITNESS VALIDATION — hyp8-witness-disppipe (2026-11-29)
+
+Directed suite on the DISPPIPE witness binary (8-hart mc):
+| test | baseline | disppipe | verdict |
+|---|---|---|---|
+| mc_nopstream2 (compressed) | 1.295 | **1.788 instr/cy marginal** | dispatch ceiling shattered — 1.788 >> 1.333 impossible under the old ceiling; +38%, climbing toward the 2.0 fetch floor |
+| mc_nopstream4 (uncompressed) | 0.948 | **0.949 marginal** | unchanged, fetch-bound — exactly as predicted |
+| mc_aluflat | 0.949 | **0.948 marginal** | unchanged — prediction confirmed |
+| mc_aluunroll | — | 0.723 | window-restart bound, unchanged mechanism |
+
+Mechanism evidence (mc_nopstream4/mc_aluflat FINAL probes):
+- capture period **2.12cy/group** (baseline 6.0) — capture overlap fully engaged
+- backp=0-1, cfifo=0, slots=0 — credit gates never bind; dispatch is
+  starve-limited (53% starve) — the bottleneck moved back to fetch as designed
+- both tests pass (kind=pass); no deadlock, no corruption in the maximal
+  overlap stress
+
+## Promotion: guard inversion committed
+`G6LC_HYP8_DISPPIPE` inverted to default-on with revert mutant
+`-DG6LC_MUT_OOO_DISP_SERIAL` (9 sites across dispatch/sb_lifecycle/scoreboard;
+issue_stage seams were already unconditional). Both polarities lint-clean.
+Includes the memdep early-verdict fix. Outstanding before tape-out-class
+qualification: (1) 32.45 FO4 grp_go cone — architectural closure session;
+(2) full functional regressions (trap/MMU/PMP, Linux boot); (3) store-heavy
+directed validation of the memdep fix (the witness binary predates it).
