@@ -15775,3 +15775,78 @@ Validated repairs promoted into default hyp8 (`build-platform/workspace/hyp/hyp_
 4. **`core/ooo/g6lc_ooo_dispatch.sv`**:
    - Removed refuted negative-control `G6LC_HYP8_GRPSLOW` probe and cleaned non-UTF-8 comment bytes.
    - `RenameResolveStages=2` kept (`sv-timing`: `g6lc_rename_resolve` `RRS2=14.0` vs `RRS1=28.6 FO4`).
+
+## 2026-11-29 — hyp8-witness-atrans partial verdict + final-netlist witness staged
+
+**Witness classification caveat:** `hyp8-witness-atrans` closure contains only the `4636766a5`
+atrans repair (NOT the `read_ways_q`/`hit_data_read` refinement of `9a5ce6e87`), and both it and
+the `hyp8-witness-fesup` baseline were built with target `g6lc64_hyp8_mc_arb1` (mc + ARB1) — so the
+atrans-vs-fesup comparison is an apples-to-apples DIFFERENTIAL measurement of the atrans repair on
+the arb1-equipped series, not the absolute default-netlist number.
+
+**Partial directed verdict (`mc_aluunroll`, hart 0, early-atrans-only netlist):**
+```
+[fe-supply]  FINAL cyc=235957 acc=105101 rsp=100060 dblk=105658 noftq=10022 noq=0 holds=54
+[disp-supply] FINAL cyc=235957 capture=39204 starve=724 backp=196016 grp=196016 pend=156814 grpv=39202 cap1=39204 cap2=0
+```
+- `acc-period` = 235957/105101 = **2.245 cy/accept** (baseline fesup `mc_nopstream4` was 3.04; cross-test
+  comparison is indicative only — nopstream numbers pending). `dblk` share 0.99 -> 0.448.
+- Dispatch group period unchanged at **6.02 cy/group** (pend 4.0 + grpv 1.0 + capture 1.0) — the
+  secondary 1.333 instr/cy ceiling confirmed present under the repaired fetch path, as predicted.
+  Fix #2 (dispatch-group overlap) is now the binding constraint once fetch approaches 2.0 cy/window.
+
+**Final-netlist witness staged:** `hyp8-witness-final` — closure `/opt/testharness/src/closure-mc-final`
+cloned from `closure-mc-atrans` + the exact `9a5ce6e87` delta pushed with md5 verification
+(`g6lc_icache.sv` read_ways_q x4 confirmed, `g6lc_ooo_dispatch.sv` grpslow=0 confirmed,
+`g6lc64_hyp8_mc_config_pkg.sv` both copies MATCH). Target `g6lc64_hyp8_mc` (DEFAULT netlist, no ARB1)
+— this is the shipping-configuration validation. Watcher `auto_final_watch.py` armed with
+process-based liveness watchdog (death = no workers AND log stalled; max 3 relaunches) and directed
+suite extraction to `.devin-tmp/final_verdict.txt`.
+
+## 2026-11-29 — Fix #2 (dispatch-group serialization) design analysis
+
+**Measured structure (atrans witness, all tests):** group period = 6.0 cy =
+capture 1 + pend 4 + grpv 1. The pend 4cy is structural for RRS=2 + registered publish:
+capture end-of-T0 -> r1 T1 -> rra T2 -> s2 T3 -> group_valid_o flopped visible T4
+(pend set T1, cleared at ren_pub edge end-of-T4 = 4 cycles). grp_go+ack consume T5,
+can_go T6. Exactly matches the 6.0cy/group probe measurement.
+
+**KEY DISCOVERY — the rename pipe already pipelines internally (`g6lc_rename.sv`):**
+- `can_capture = !(r1_v_q && (RRS == 1 || res_vld) && s2_v_q) && !recovering && !kill_all` —
+  capture blocks only when ALL pipe stages (r1/rra/s2) are occupied. The pipe is a true
+  pipeline that can hold up to 3 groups in flight.
+- R2 resolve already handles INTER-GROUP dependencies: `prev0_i = s2_eff` (the group
+  sitting in s2, not yet published) and `prev1_i = prev1_q` (the group published at the
+  last edge) — dependent chains across group boundaries resolve correctly even with
+  back-to-back groups in the pipe.
+- `stall_o = r1_stall || !can_capture` is ALREADY wired into dispatch's `can_go` as
+  `ren_stall` — pipe-fullness backpressure needs no new plumbing.
+
+**The serialization is the dispatch wrapper's bookkeeping — but it is load-bearing:**
+1. `can_go` includes `!grp_pend_q && !(|grp_v_q)` — artificial singleton gates on top of
+   the pipe's own backpressure.
+2. BUT the deeper binding constraint: the scoreboard presents a group on
+   `dispatch_sbe_i/dispatch_valid_i` until `dispatch_ack_o` (scoreboard alloc seam).
+   The group-record capture at ren_pub reads the INPUT fields (comment line ~596:
+   "the input fields below still describe this group at the strobe edge"). If capture
+   of group N+1 were allowed before group N's ack, the input would still present
+   group N -> DOUBLE-CAPTURE of group N, and the publish of N would capture correct
+   data only because presentation never advances pre-ack.
+3. Therefore pipelining requires a presentation-advance restructure:
+   - scoreboard presentation must advance at CAPTURE (ren_capture), not at ack; AND
+   - the sbe/orig record must be captured at the capture edge into a pipe-ordered FIFO
+     (depth = pipe stages + allocation wait), since publish can no longer read inputs; AND
+   - grp_v_q single latch becomes a FIFO (allocation order = pipe order = FIFO order,
+     so in-order IQ/ROB/LSQ allocation is preserved naturally); AND
+   - the scoreboard-alloc-at-ack seam and zombie-lane prefix masking (rfix131a) must
+     be revalidated under the new timing — kill/mispredict interactions with multiple
+     in-flight groups are the high-risk area (kill must drain pipe + FIFO in order).
+
+**Cheaper partial fixes (if full pipelining proves too risky):**
+- Overlap drain: allow can_go when `grp_done` drains grp_v_q this cycle (6->5cy/group, ~+20%).
+- RRS=1 is NOT an option (sv-timing: intoout 28.6 vs 14.0 FO4 — worse).
+
+**Ceiling math:** at 6cy/group, up to 8 instr/group = 1.333 instr/cy ceiling. Post-fix
+target: capture-limited 1 group per ~2cy (pipe throughput) = up to 4 instr/cy compressed,
+or input-limited by fetch (2cy/window) for uncompressed streams. This is THE binding
+constraint for everything above 1.333 instr/cy after the fetch repair.
