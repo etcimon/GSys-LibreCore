@@ -15521,3 +15521,59 @@ Key analytical facts established this session (pre-probe):
   consumption, gated by ftq_full & instr_queue_ready & cf_hold.
 - demand_req masked entirely when lbuf_active: the loop buffer fully bypasses
   the icache loop — nopshort arbiters whether the bypass path is fast.
+
+## mc_nopshort VERDICT — loop buffer does NOT accelerate hot loops
+
+mc_nopshort (12-instr uncompressed loop = 48B = 6 fetch windows, fits the
+8-entry loop buffer; LoopBufEntries=8 confirmed in hyp8 config): completed
+with 21904 retired at 50k cycles. Even maximally decontaminating boot
+(~8k cy), marginal rate <= 21904/42000 = 0.52 instr/cy — exactly the
+capped-model prediction 12/(1.5*12+7) = 0.48 for a NON-accelerated loop.
+If the loop buffer were a working bypass it would stream at backend speed
+(>=1 instr/cy, retired ~42k+). VERDICT: the loop buffer does not deliver
+fetch-loop bypass acceleration in practice — either it never locks on or
+its engagement doesn't bypass the serialized path. The cheap
+LoopBufEntries-enlargement fix is dead; the full fetch-loop repair is the
+only path. (Caveat: single cycprog point, run ended at ~50k cy; lock-on
+dynamics could not be separated — but 42k post-boot cycles are far beyond
+any plausible lock-on latency.)
+
+## Session handoff — fe-supply probe build in flight, nopshort verdict negative
+
+State:
+1. **fe-supply probe committed** (frontend.sv tail, translate_off,
+   +stall_census): partitions cycles into acc/dblk/noftq/noq/holds — pins
+   WHERE the ~3.1cy window cadence serializes vs the icache's 2cy floor.
+   Verdict table in the probe header comment + earlier worklog entry.
+2. **hyp8-witness-fesup build LAUNCHED** (~2h): frontend.sv uploaded to the
+   live closure /opt/testharness/src/closure-mc-supprobe via the NEW robust
+   chunked uploader `.devin-tmp/upload_file_robust.py` (per-chunk md5 +
+   retries + assembly verification — replaces all prior uploaders).
+   Run dir /opt/testharness/runs/hyp8-witness-fesup (sed-copied launch.sh).
+3. **Watcher armed**: `.devin-tmp/auto_fesup_watch.py` (local, pid in
+   .devin-tmp/auto_fesup_watch.log) fires mc-directed-fesup with
+   mc_nopstream4 + mc_nopstream2 + mc_aluflat at binary-ready.
+   Extraction: `grep fe-supply <log> | grep FINAL` — compare counter
+   magnitudes per the verdict table.
+4. **mc_nopshort VERDICT: NEGATIVE** — loop buffer provides no acceleration
+   (0.52 instr/cy max decontaminated = capped-model 0.48). The
+   LoopBufEntries-enlargement cheap fix is dead; full fetch-loop repair is
+   the only path.
+5. supprobe directed measurement still running mc_depchain (slow — probe
+   FINAL lines print at sim end, intermediate prints only every 500k cy
+   which short tests never reach).
+
+Post-verdict fix menu (pre-decided):
+- dblk dominant  => pipeline icache accept into READ state (SRAM pipelining,
+                    miss-handling complexity — the big one)
+- noftq dominant => FTQ depth / nextline runahead fix
+- noq dominant   => queue capacity/ready-accounting fix (reserve-based)
+- holds dominant => investigate lbuf_hold/cf_hold engagement in pure streams
+In ALL overlap scenarios: want vectorization is a correctness prerequisite
+(icache FSM currently serializes accepts; removing that exposes the
+singular want tracking to clobbering).
+
+Analytical pinpoint awaiting probe confirmation: for the 2cy cadence the
+icache already supports, demand must fire every READ_V cycle. Measured
+3.1cy means demand starves ~1.1cy/window — the probe's noftq/noq/holds
+counters identify which term drops.
