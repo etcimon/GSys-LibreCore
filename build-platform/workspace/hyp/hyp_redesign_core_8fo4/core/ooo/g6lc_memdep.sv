@@ -48,7 +48,10 @@ module g6lc_memdep #(
     input  logic [G6LCCfg.VLEN-1:0]  train_pc_i,
     input  logic                     store_pending_i,
     output logic [NR_QUERY-1:0]               stall_o,
-    output logic [NR_QUERY-1:0]               predict_o
+    output logic [NR_QUERY-1:0]               predict_o,
+    // DISPPIPE: combinational verdict one cycle ahead of predict_o, for the
+    // capture-FIFO side-write that must land before the earliest publish.
+    output logic [NR_QUERY-1:0]               predict_early_o
 );
 
   localparam int unsigned SW = (NR_SETS <= 1) ? 1 : $clog2(NR_SETS);
@@ -167,5 +170,6 @@ module g6lc_memdep #(
 
   assign predict_o = predict_q;
   assign stall_o   = stall_q;
+  assign predict_early_o = predict_d;
 
 endmodule

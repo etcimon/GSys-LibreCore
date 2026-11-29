@@ -304,7 +304,7 @@ module g6lc_ooo_dispatch
   logic [$clog2(G6LCCfg.LsqLoadEntries+1)-1:0] ld_free;
   logic [$clog2(G6LCCfg.LsqStoreEntries+1)-1:0] st_free;
   logic store_pend, stl_fwd, stl_stall, lsq_busy, mem_stall;
-  logic [NP-1:0] md_stall_v, md_predict_v;
+  logic [NP-1:0] md_stall_v, md_predict_v, md_predict_early;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] st_live_mask, st_unresolved_mask;
   logic [NH-1:0][G6LCCfg.NR_SB_ENTRIES-1:0] st_hart_mask;
   logic [G6LCCfg.VLEN-1:0] mem_violation_pc;
@@ -725,10 +725,14 @@ module g6lc_ooo_dispatch
           cf_valid_q[cf_wr_q] <= dispatch_valid_i;
           cf_wr_q             <= cf_wr_q + CFW'(1);
         end
-        // Verdict side-write one cycle after its capture. Kill edges clear
-        // cap_z1 so a verdict never lands in an entry the kill recycled.
+        // Verdict side-write one cycle after its capture. The registered
+        // predict_o is valid only two cycles after the query, so the write
+        // taps the combinational early verdict -- the same value one cycle
+        // ahead -- landing before even a minimum-latency publish can read
+        // the entry. Kill edges clear cap_z1 so a verdict never lands in an
+        // entry the kill recycled.
         if (cap_z1_q)
-          cf_bypass_q[cf_wr_z1_q] <= md_predict_v;
+          cf_bypass_q[cf_wr_z1_q] <= md_predict_early;
         cap_z1_q   <= ren_capture;
         cf_wr_z1_q <= cf_wr_q;
         if (ren_pub)
@@ -2125,7 +2129,8 @@ module g6lc_ooo_dispatch
       .train_pc_i  (mem_violation_pc),
       .store_pending_i(store_pend),
       .stall_o   (md_stall_v),
-      .predict_o (md_predict_v)
+      .predict_o (md_predict_v),
+      .predict_early_o (md_predict_early)
   );
 
   assign lsq_stall_o = mem_stall || lsq_disp_block ||
