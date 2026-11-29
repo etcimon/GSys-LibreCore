@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.ballot.compute.compute
+dEQP-VK.subgroups.ballot_other.compute.subgroupinverseballot
+dEQP-VK.subgroups.ballot_other.compute.subgroupballotbitextract
+dEQP-VK.subgroups.ballot_other.compute.subgroupballotbitcount
+dEQP-VK.subgroups.ballot_other.compute.subgroupballotfindlsb
+dEQP-VK.subgroups.ballot_other.compute.subgroupballotfindmsb
