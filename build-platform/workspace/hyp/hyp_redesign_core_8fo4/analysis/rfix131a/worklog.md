@@ -16421,3 +16421,28 @@ Static analysis notes for the fix session: retire matching is non-positional
 (`head_d = head_q + ret_cnt_w`) — sound only if acks are positionally contiguous from head;
 flush resets head/tail/count/qstop to 0; tid recycling across flush plus non-positional
 matching is the prime desync suspect; telemetry showed count/valid inconsistency (n=3 nv=6).
+
+### ROB trace forensics — tid duplication/corruption is the visible corruption
+
+rob telemetry before the abort (w20c witness): `vt={17:63,20:63,23:63,25:63,46:38,48:8,}`
+recurs across many cycles with FOUR entries sharing value 63, plus odd transient
+entries (`74:56` appears for one cycle at t=1541 then vanishes as head jumps 21->23
+and nv drops 7->5). Either reading (slot:tid or tid:slot) implies corruption:
+four ROB-live entries claiming the same tid 63 (or 63 = all-ones reset pattern —
+trans_id never written). Consequences either way: `free_hit` tid-matching becomes
+non-positional/multi-match, head over-advances past live entries, lands dead ->
+exactly the ooo_rob_head_stop abort. **Prime suspect: the pipelined trans_id
+finalization at head-load** — in-flight groups reading the live issue pointer can
+capture stale/shared ids, or the cfifo-frozen record never receives its finalized
+id before allocation writes the ROB entry. Fix-session starting points:
+(1) verify ld_sbe trans_id finalization actually lands in the ROB write path
+    (the muxed ld_sbe record's trans_id override happens AFTER the byte-sliced
+    mux in wave-22 rework — CHECK the user's wave-22 edit interaction!);
+(2) audit rvfi_issue_pointer sampling per group vs per lane under overlap;
+(3) check tid 63 = reset-value hypothesis by inspecting whether retire_tid
+    streams ever contain 63 in passing tests.
+IMPORTANT: wave-22 reworked the ld_sbe byte-slicing in g6lc_ooo_dispatch.sv —
+the trans_id override `ld_sbe[p].trans_id = rvfi_issue_pointer_i[p]` writes the
+FIELD after the struct cast; verify the byte-sliced path composes correctly with
+the override (field-write-after-cast is legal but check the wave-22 mux covers
+the trans_id bits positionally).
