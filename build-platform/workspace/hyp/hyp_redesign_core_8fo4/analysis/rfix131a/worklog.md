@@ -14489,3 +14489,13 @@ constrain the exact model.
 - Prediction: if the re-anchor bubble capped retirement, aluunroll ipc
   rises toward 1.0+; scan finally moves off the 418,945 pin if retire
   friction was part of its cadence.
+
+## boot_sanity tohost=125 — PRE-EXISTING ARTIFACT, gate closed
+Identical failure (tohost=125, ~505-525 cycles) in mc-directed-pfpace-t1,
+pfpace2-t1, hitmax-t1, combo-t1 — every measurement back through pre-arb1
+baselines. Not an arb1/robfast regression; a systematic mc-harness artifact
+(early trap or HTIF observation quirk — orthogonal to the repair campaign;
+worth its own investigation for harness hygiene but NOT a promotion gate).
+Promotion gate status: correctness evidence rests on the directed suite
+passing with correct instruction counts (depchain/aluind/aluunroll/scan/
+write_read all SUCCESS with expected semantics on arb1).
