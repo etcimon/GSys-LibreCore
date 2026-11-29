@@ -14595,3 +14595,34 @@ reorganize pipelining, don't touch wire delays). Branch-commit cost is the
 secondary target once the base handshake is repaired. CommitStages{1,2}
 constraint documented: the ack registration is architecturally mandated,
 the HOLD is not — the hold is the fault.
+
+## CENSUS REINTERPRETATION — completion-rate-bound, NOT commit-acceptance-bound
+The stall-census categories describe the state of the commit HEAD instruction,
+not retirement-queue backup. mc_aluunroll final census (core0/hart0, robfast —
+identical structure on arb1):
+cyc=315,944 ret=170,020 ipc=0.538; ack_cyc=90,017 (28.5%) ack_full=80,003 (25%);
+inflight alu=174,593 (55% of all cycles — head is an ALU instr STILL EXECUTING);
+notissued alu=15,582, notissued br=20,474; inflight br=14,539; empty=505 (0.2%);
+held ~0. NrWbPorts=4 — writeback bandwidth refuted as the cap.
+Per-op head-wait: alu 174593/165013 = 1.06cy; branch (20474+14539)/5003 ≈ 7cy.
+CRITICAL LOGICAL POINT: if the commit handshake were the binding cap with
+execution ahead of it, the head would almost never be in-flight — completed
+instructions would queue at the head and retire as fast as acks allow. The
+head being in-flight 55% of cycles means completions arrive barely in time:
+**the completion rate of independent ALU ops is the binding constraint**.
+This refutes the commit-handshake-primary theory (the round-trip exists and
+caps at 1 instr/cy, but it is not the active limiter at 0.54) and the earlier
+inflight=retirement-backup reading. The alternating pair-retirement cadence is
+completion-driven: pairs retire as pairs complete.
+NEW PRIME SUSPECT: the IQ grant/issue pipeline does not sustain independent-op
+throughput. Candidates: (1) per-bank grant serialization — non-pipelined
+grant handshake making per-bank rate 1/depth instead of 1/cy; (2) dispatch
+steering concentrating ALU ops in few banks; (3) the grant→payload-read→iqi
+→iss_q sequence being per-instruction handshook rather than pipelined. This
+also explains the branch per-op head-wait of 7cy: the branch resolves through
+the same serialized grant path, made worse by its operand dependency.
+NOTE: chain latency (depchain 64cy/iter) and throughput now share a common
+cause candidate — the same grant-pipeline serialization that adds +1cy/link
+to dependent chains may cap independent-op issue rate. arb1 removed one stage
+of it: chain improved 1cy/link but throughput didn't move — consistent if the
+remaining stages still serialize grant throughput.
