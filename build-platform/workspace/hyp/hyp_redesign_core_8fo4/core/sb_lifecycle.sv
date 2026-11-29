@@ -81,6 +81,19 @@ module sb_lifecycle
     output logic              [G6LCCfg.NrIssuePorts-1:0][31:0] orig_instr_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       issue_instr_valid_o,
     input  logic              [G6LCCfg.NrIssuePorts-1:0]       issue_ack_i,
+    // G6LC_HYP8_DISPPIPE (rfix131a Fix#2): pipelined-dispatch seams. Under the
+    // pipelined dispatch the decode presentation pops at group CAPTURE, not at
+    // the alloc-ack edge, so a capture can overlap the rename pipe of the
+    // previous group. capture_pop_i is the per-lane pop strobe (a prefix mask
+    // aligned to the live presentation lanes). The allocating group is no
+    // longer the live presentation, so issue_ack_i is then aligned to the
+    // ALLOC GROUP's own (compacted-prefix) lane numbering and the slot-write
+    // data comes from alloc_sbe_i/alloc_valid_i instead of the decode
+    // fall-through. With the define off both are tied '0/'0 and the legacy
+    // fall-through contract is bit-identical.
+    input  logic              [G6LCCfg.NrIssuePorts-1:0]       capture_pop_i,
+    input  logic              [G6LCCfg.NrIssuePorts-1:0]       alloc_valid_i,
+    input  scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       alloc_sbe_i,
     // Forwarding - ISSUE_READ_OPERANDS (non-bypass under OoO; the PRF
     // stage-2 forward owns bypass -- produced from registered records)
     output forwarding_t                                        fwd_o,
@@ -247,6 +260,22 @@ module sb_lifecycle
     assign issue_pointer[i] = issue_pointer_q + G6LCCfg.TRANS_ID_BITS'(i);
   end
 
+  // G6LC_HYP8_DISPPIPE: alloc source select. Under the pipelined dispatch the
+  // allocating group travels in the dispatch wrapper's own FIFOs, so the slot
+  // write data/valid come from alloc_sbe_i/alloc_valid_i (the allocating
+  // group's compacted-prefix lanes). Otherwise the legacy fall-through reads
+  // the live decode presentation. Positions align trivially in both worlds
+  // because the alloc vector is always a prefix starting at lane 0.
+  logic              [G6LCCfg.NrIssuePorts-1:0] alloc_src_valid;
+  scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0] alloc_src_sbe;
+`ifdef G6LC_HYP8_DISPPIPE
+  assign alloc_src_valid = alloc_valid_i;
+  assign alloc_src_sbe   = alloc_sbe_i;
+`else
+  assign alloc_src_valid = decoded_instr_valid_i;
+  assign alloc_src_sbe   = decoded_instr_i;
+`endif
+
   // an instruction is ready for issue if we have place in the issue FIFO
   // and the decoder says it is valid
   always_comb begin
@@ -257,7 +286,14 @@ module sb_lifecycle
       issue_instr_o[i].trans_id = issue_pointer[i];
 
       issue_instr_valid_o[i]    = decoded_instr_valid_i[i] & issue_open[i];
+`ifdef G6LC_HYP8_DISPPIPE
+      // Pipelined dispatch: the decode side pops at group capture only. The
+      // allocating group was already popped at its own capture edge, so
+      // issue_ack_i never pops anything under this contract.
+      decoded_instr_ack_o[i]    = capture_pop_i[i] & issue_open[i];
+`else
       decoded_instr_ack_o[i]    = issue_ack_i[i] & issue_open[i];
+`endif
     end
   end
 
@@ -317,22 +353,27 @@ module sb_lifecycle
   // commit-free -> flush), so each slot bills as an independent LHS.
   logic [G6LCCfg.NrIssuePorts-1:0] alloc_fire, alloc_link;
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_af
-    assign alloc_fire[i] = decoded_instr_valid_i[i] && decoded_instr_ack_o[i] &&
+    // alloc fires at the alloc-ack edge only — never at a capture pop (the
+    // capture-pop lane was or will be allocated when its own group reaches
+    // the head of the dispatch alloc order). Under the legacy contract
+    // (capture_pop_i == '0) issue_ack_i & issue_open[i] is exactly
+    // decoded_instr_ack_o[i], so this is bit-identical.
+    assign alloc_fire[i] = alloc_src_valid[i] && issue_ack_i[i] && issue_open[i] &&
 `ifdef G6LC_FETCH_B
         !flush_unissued_instr_i;
 `else
         g6lc_sb_keep::alloc(
             G6LCCfg,
             flush_unissued_instr_i,
-            decoded_instr_i[i].fu,
-            decoded_instr_i[i].rd[4:0]);
+            alloc_src_sbe[i].fu,
+            alloc_src_sbe[i].rd[4:0]);
 `endif
 `ifndef G6LC_FETCH_B
     assign alloc_link[i] = G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
         g6lc_sb_keep::link_jal(
             G6LCCfg.SuperscalarEn,
-            decoded_instr_i[i].fu,
-            decoded_instr_i[i].rd[4:0]);
+            alloc_src_sbe[i].fu,
+            alloc_src_sbe[i].rd[4:0]);
 `else
     assign alloc_link[i] = 1'b0;
 `endif
@@ -444,7 +485,7 @@ module sb_lifecycle
       a_link_s = 1'b0;
       for (int unsigned i = 0; i < G6LCCfg.NrIssuePorts; i++)
         if (a_sel[i]) begin
-          a_sbe    = decoded_instr_i[i];
+          a_sbe    = alloc_src_sbe[i];
           a_link_s = alloc_link[i];
         end
     end

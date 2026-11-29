@@ -98,6 +98,11 @@ module scoreboard
     output logic              [G6LCCfg.NrIssuePorts-1:0][31:0] orig_instr_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       issue_instr_valid_o,
     input  logic              [G6LCCfg.NrIssuePorts-1:0]       issue_ack_i,
+    // G6LC_HYP8_DISPPIPE: pipelined-dispatch seams (see sb_lifecycle). With
+    // the define off tie to '0/'0 — legacy contract bit-identical.
+    input  logic              [G6LCCfg.NrIssuePorts-1:0]       capture_pop_i,
+    input  logic              [G6LCCfg.NrIssuePorts-1:0]       alloc_valid_i,
+    input  scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       alloc_sbe_i,
     // Forwarding - ISSUE_READ_OPERANDS
     output forwarding_t                                        fwd_o,
 
@@ -185,6 +190,9 @@ module scoreboard
       .orig_instr_o,
       .issue_instr_valid_o,
       .issue_ack_i,
+      .capture_pop_i,
+      .alloc_valid_i,
+      .alloc_sbe_i,
       .fwd_o,
       .resolved_branch_i,
       .bmiss_i      (bmiss),
@@ -292,9 +300,17 @@ module scoreboard
   end
   // assert that we never give an issue ack signal if the instruction is not valid
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
+`ifdef G6LC_HYP8_DISPPIPE
+    // Pipelined dispatch: the allocating group is not the live presentation,
+    // so the ack must line up with the dispatch-supplied alloc lanes instead.
+    assert property (
+      @(posedge clk_i) disable iff (!rst_ni) issue_ack_i[i] |-> alloc_valid_i[i])
+    else $fatal(1, "Issue acknowledged but alloc lane is not valid");
+`else
     assert property (
       @(posedge clk_i) disable iff (!rst_ni) issue_ack_i[i] |-> issue_instr_valid_o[i])
     else $fatal(1, "Issue acknowledged but instruction is not valid");
+`endif
   end
 
   // there should never be more than one instruction writing the same

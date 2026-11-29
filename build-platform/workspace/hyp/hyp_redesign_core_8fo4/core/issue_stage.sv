@@ -306,6 +306,15 @@ module issue_stage
   logic              [G6LCCfg.NrIssuePorts-1:0][31:0] orig_instr_sb;
   logic              [G6LCCfg.NrIssuePorts-1:0]       issue_instr_valid_sb;
   logic              [G6LCCfg.NrIssuePorts-1:0]       issue_ack_sb;
+  // G6LC_HYP8_DISPPIPE seams into the scoreboard lifecycle. Driven by the
+  // pipelined dispatch implementation; tied off until it lands so the legacy
+  // fall-through contract is bit-identical.
+  logic              [G6LCCfg.NrIssuePorts-1:0]       sb_capture_pop;
+  logic              [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_valid;
+  scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_sbe;
+  assign sb_capture_pop = '0;
+  assign sb_alloc_valid = '0;
+  assign sb_alloc_sbe   = '0;
   // rfix131a: prefix-masked dispatch valid. The scoreboard slot allocator,
   // in-order ROB fill and commit contract all require the OoO dispatch
   // group to be a leading contiguous run; issue_instr_valid_sb can go
@@ -416,6 +425,9 @@ assign issue_instr_o    = issue_instr_iro[0];
       .orig_instr_o            (orig_instr_sb),
       .issue_instr_valid_o     (issue_instr_valid_sb),
       .issue_ack_i             (issue_ack_sb),
+      .capture_pop_i           (sb_capture_pop),
+      .alloc_valid_i           (sb_alloc_valid),
+      .alloc_sbe_i             (sb_alloc_sbe),
       .fwd_o                   (fwd),
       .resolved_branch_i       (resolved_branch_i),
       .trans_id_i              (trans_id_i),
