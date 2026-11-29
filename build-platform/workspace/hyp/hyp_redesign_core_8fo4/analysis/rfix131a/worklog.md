@@ -15603,3 +15603,30 @@ counters identify which term drops.
    `.devin-tmp/extract_fe_verdict.py` writes `.devin-tmp/fe_verdict.txt`
    (VERDICT_READY marker); auto-extractor armed in
    `.devin-tmp/auto_fesup_extract.py`.
+
+## CRITICAL INFRASTRUCTURE LESSON — silent upload failures + the reliable path
+
+The chunked-base64 uploader (.devin-tmp/upload_file_robust.py even after
+three fix iterations) SILENTLY FAILED to install files: chunk writes and
+assembly verified correct, but the final install step (`cp`/`cat>` in a
+later ssh session) consistently failed or its verification output was lost
+to transport flakiness. ~2h was burned debugging; root cause never fully
+isolated (cross-session visibility fine in isolation tests, yet the real
+install reliably failed — transport output-eating is the prime suspect).
+WORSE: the first fesup build compiled a PROBELESS frontend.sv because the
+original upload never landed (file reverted assumption was wrong — it had
+never been written). The build was killed and relaunched after verified
+upload. During debugging the closure frontend.sv was clobbered to 12 bytes
+by a manual cp test — since restored+verified.
+
+**THE RELIABLE PATH** (verified working): `.devin-tmp/upload_wsl.py` —
+run INSIDE WSL: `wsl -e bash -lc "cd /mnt/e/cva6 && python3
+.devin-tmp/upload_wsl.py <local-repo-relative> <remote-abs>"`. Uses the
+proxy's native rsync push (the proxy auto-copies ssh keys into WSL home).
+ALWAYS verify post-install md5 of the actual target file — never trust an
+upload script's self-report. Prints `WSL-UPLOAD MATCH` on verified success.
+
+State: fesup build RELAUNCHED with probe-verified sources (frontend.sv has
+fe-supply x2 in closure, dispatch probe md5 matches local). Watchers armed
+locally: auto_fesup_watch.py (fires mc_nopstream4+mc_nopstream2+mc_aluflat
+at binary-ready) and auto_fesup_extract.py (writes fe_verdict.txt).

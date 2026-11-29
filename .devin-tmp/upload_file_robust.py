@@ -18,12 +18,12 @@ def main(local, remote):
     r = th.Remote(th.HOST)
     r.start_master()
     try:
-        r.run("rm -rf /tmp/feup && mkdir -p /tmp/feup", check=False, capture=True, timeout=30)
+        r.run("rm -rf $HOME/.feup && mkdir -p $HOME/.feup", check=False, capture=True, timeout=30)
         for i, ch in enumerate(chunks):
             want = md5hex(ch.encode())
             ok = False
             for attempt in range(6):
-                p = r.run(f"printf '%s' '{ch}' > /tmp/feup/c{i:04d} && md5sum /tmp/feup/c{i:04d} | cut -c1-32",
+                p = r.run(f"printf '%s' '{ch}' > $HOME/.feup/c{i:04d} && md5sum $HOME/.feup/c{i:04d} | cut -c1-32",
                           check=False, capture=True, timeout=60)
                 lines = [l.strip() for l in (p.stdout or '').splitlines()
                          if len(l.strip()) == 32 and all(c in '0123456789abcdef' for c in l.strip())]
@@ -35,16 +35,22 @@ def main(local, remote):
                 print(f"chunk {i} FAILED after retries", flush=True)
                 sys.exit(1)
             print(f"chunk {i+1}/{len(chunks)} ok", flush=True)
-        p = r.run(f"cat /tmp/feup/c* | base64 -d > /tmp/feup/out.bin && md5sum /tmp/feup/out.bin | cut -c1-32",
-                  check=False, capture=True, timeout=60)
-        lines = [l.strip() for l in (p.stdout or '').splitlines()
-                 if len(l.strip()) == 32 and all(c in '0123456789abcdef' for c in l.strip())]
-        if not lines or lines[-1] != want_total:
-            print(f"assembly MISMATCH got={lines[-1] if lines else 'none'} want={want_total}", flush=True)
+        ok = False
+        for attempt in range(5):
+            pc = r.run(f"cat $HOME/.feup/c* | base64 -d | cat > {remote} && md5sum {remote} | cut -c1-32",
+                       check=False, capture=True, timeout=90)
+            lines = [l.strip() for l in (pc.stdout or '').splitlines()
+                     if len(l.strip()) == 32 and all(c in '0123456789abcdef' for c in l.strip())]
+            if lines and lines[-1] == want_total:
+                ok = True
+                break
+            print(f"install attempt {attempt} failed: {(pc.stdout or '').strip()[:100]}", flush=True)
+            time.sleep(1 + attempt)
+        r.run("rm -rf $HOME/.feup", check=False, capture=True, timeout=20)
+        if not ok:
+            print("INSTALL FAILED after retries", flush=True)
             sys.exit(1)
-        r.run(f"mkdir -p $(dirname {remote}) && cp /tmp/feup/out.bin {remote} && rm -rf /tmp/feup && echo INSTALLED",
-              check=False, capture=True, timeout=30)
-        print("UPLOAD MATCH + INSTALLED", flush=True)
+        print("UPLOAD MATCH + INSTALLED-VERIFIED", flush=True)
     finally:
         r.close()
 
