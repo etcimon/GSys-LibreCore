@@ -127,6 +127,7 @@ TESTS = [
     ('mc_aluind',             'mc_aluind.S',               ['-DITER=20000'], 'pass'),
     ('mc_aluunroll',          'mc_aluunroll.S',            ['-DITER=5000'],  'pass'),
     ('mc_respath',            'mc_respath.S',              ['-DITER=5000'],  'pass'),
+    ('mc_aluflat',            'mc_aluflat.S',             ['-DITER=1000'],  'pass'),
     ('mc_loadhit',            'mc_loadhit.S',              ['-DITER=10000'], 'pass'),
     # --- LR/SC / AMO / atomics --------------------------------------------
     ('mc_lrsc_set_zombie',    'mc_lrsc_set_zombie.S',     [], 'pass'),
