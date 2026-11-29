@@ -15351,3 +15351,39 @@ Verification: mc_nopstream4 rate is the cleanest witness — 0.647 -> target
 >1.2 uncompressed if windows overlap. mc_aluflat/mc_aluunroll secondary.
 Scan/Linux impact: this is THE dominant repair for all throughput-bound
 code — bigger than everything else in the campaign combined.
+
+## Session handoff 2 — fix target locked, analysis roadmap for next session
+
+MEASUREMENT STATE:
+- mc_nopstream2 FINAL marginal rate: 1.247 instr/cy steady-state compressed
+  vs 0.647 uncompressed — the byte/window-proportional supply cap is solid.
+- hyp8-witness-supprobe build ~50% at handoff; two watchers fire
+  mc_aluflat/mc_aluunroll/mc_depchain; auto-extractor writes
+  .devin-tmp/supply_verdict.txt. Expect starve-dominant confirmation of the
+  supply-side cap — mostly redundant now, but the pend/grpv split remains
+  useful for the post-fix backend landscape.
+- nopstream final census data in mc-directed-nopstream/output/ logs.
+
+FIX ANALYSIS ROADMAP (next session, fresh context — this is intricate):
+1. Read the fetch window loop end-to-end: frontend fetch request issue ->
+   icache response (how many registered stages?) -> instr_realign accept
+   ("accept a window once") -> slot consumption -> frontier advance ->
+   next request. Identify where the next window fetch FAILS to overlap
+   the current window's consumption. Key files: core/fetch_B/frontend.sv,
+   instr_realign.sv, instr_queue.sv, g6lc_fe_frontier.sv, g6lc_fdip.sv.
+2. The quantitative target: window loop latency ~3.1cy/8B window. Perfect
+   overlap would approach 2 instr/cy uncompressed (backend width). Even
+   one window of lookahead (double-buffering) roughly doubles throughput.
+3. Witness: mc_nopstream4 0.647 -> target >1.2 for a correct overlap fix;
+   mc_aluflat should exceed 0.647 correspondingly; mc_aluunroll improves
+   toward its chain/branch-exposure floor; scan and Linux finally move.
+4. Preserve: bit-exactness checks on scan/aluunroll retired counts are NOT
+   expected here (the supply change alters timing freely — correctness
+   witness is mc_boot_sanity + tohost pass + scan completion correctness).
+5. After the supply fix lands, the backend landscape re-measures: the
+   disp-supply probe counters, iqdump occupancy, and the census inflight
+   distribution all become meaningful again for the NEXT limiter (branch
+   exposure, chain latency) — the campaign continues layer by layer.
+
+Context note: the realign serial walk was ALREADY parallelized (A110) —
+do not re-litigate that; the cap is the window handshake, not the scan.
