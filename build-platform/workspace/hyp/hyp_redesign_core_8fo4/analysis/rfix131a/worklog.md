@@ -14713,3 +14713,18 @@ fired at all, likely launch defect). Next session: either fix iqdump (check
 Verilator $value$plusargs longint parsing, or gate logic) or validate via a
 directed microbench that discriminates latency-exposure vs handshake-blocking
 (e.g. aluunroll with interleaved independent chains of varying depth).
+
+## SYNTHESIS REFINEMENT — the balanced-slow-equilibrium reading
+Per-op numbers: head ALU in-flight wait 1.06cy/instr + handshake overhead ≈ the
+measured 1.86cy/instr. The machine sits in a BALANCED but slow equilibrium:
+issue rate ≈ completion rate ≈ commit rate, so no slack accumulates anywhere
+and every stage shows waiting. In such systems the rate limiter is the stage
+with the least slack — which is exactly what the iqdump probe was meant to
+identify and why static analysis cannot close the question: every stage's
+waiting is a symptom of the equilibrium, not necessarily the cause. The
+discriminating measurement must observe WHERE slack is zero (IQ full? iss_q
+occupied? FU pending? window full?). iqdump remains the right instrument —
+fixing it is the first task next session. Fallback if unfixable: a targeted
+experiment matrix entry whose outcome differs under each candidate limiter
+(e.g. an experiment that enlarges iss_q staging depth: helps iff the iss_q
+handoff is the zero-slack stage; cheap single-variable build).
