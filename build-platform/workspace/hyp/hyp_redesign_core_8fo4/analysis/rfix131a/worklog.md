@@ -14741,3 +14741,23 @@ launched with the corrected chain. All earlier "iqdump doesn't fire" evidence
 is vacuous — the instrumentation was never actually exercised. Lesson logged:
 verify custom plusargs took effect via a cheap sentinel (e.g. a distinctive
 cycprog interval) before trusting any null result from a probe runner.
+
+## WBRESERVE RESOURCE-GATE ANATOMY (g6lc_iq_arb.sv:563-660) — prime suspect detail
+The take-time resource gate reserves sliding-window slots for shared resources:
+- FLU_IN: the shared ALU0 operand input register, needed at take+KIN (KIN=5);
+  a take blocks if that future slot is reserved (blk_in).
+- FLU_WB: fixed-latency completions on the FLU writeback port, reserved at
+  win_s wb_off; colliding completions block (blk_flu). ALU0/completions share.
+- ALU2 (port 1's ALU lane) does NOT use the shared input register but
+  completes on the FPU_WB port two edges after fu_data — sharing the FP
+  writeback port; only one such completion per cycle.
+- Divider takes block the whole FLU lane while live.
+The design intent is sound (a taken producer never stalls mid-flight, the
+precondition for take-relative wakeup countdowns) but the cost is throughput:
+takes are admission-controlled by future resource collisions. For a pure
+independent ALU stream the lanes SHOULD pipeline — unless the offset/window
+structure creates systematic collisions or the one-cycle shared input
+register cannot sustain back-to-back grants. The iqdump validation (probe3)
+shows the actual gate states in steady state: which of blk_in/blk_flu/
+blk_fpu/gate/pres_q is binding. hyp_wb_reserve_stall_o exists as an explicit
+output (|stall_p) — the design already exposes the reservation-stall wire.
