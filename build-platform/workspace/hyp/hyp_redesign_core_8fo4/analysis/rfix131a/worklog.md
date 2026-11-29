@@ -15486,3 +15486,38 @@ buffer is a proven fast path (LoopBufEntries enlargement becomes a cheap
 partial fix). If nopshort is ALSO slow (~0.6): the cap is downstream of the
 loop buffer too — mechanism B or deeper — redirect investigation to the
 realign/queue/decode window acceptance.
+
+## fe-supply probe implemented (frontend.sv tail, translate_off, +stall_census)
+
+Pins the ~3.1cy window cadence serialization point (icache floor is 2cy via
+READ_V accept — measured is worse, so something downstream/upstream adds the
+extra latency). Line format:
+  `[fe-supply] cyc=.. acc=.. rsp=.. dblk=.. noftq=.. noq=.. holds=..`
+  acc:   window requests accepted into the icache
+  rsp:   response windows consumed (valid && !kill_drop)
+  dblk:  demand_req up but icache not ready => ICACHE-side serialization
+         (fix: pipeline icache accept beyond READ_V)
+  noftq: icache ready but FTQ empty => speculation-depth serialization
+         (fix: FTQ depth / frontier runahead)
+  noq:   icache+ftq ready but instr_queue not ready => downstream backpressure
+         (fix: queue capacity / ready threshold)
+  holds: all ready but masked by lbuf/holds/flush/replay/mispredict
+
+Key analytical facts established this session (pre-probe):
+- icache READ_V already asserts dreq_o.ready and can accept-then-READ
+  (skipping IDLE) => icache hit floor is 2cy/window, NOT 3cy.
+- want singularity does NOT prevent same-cycle response+accept: the accept
+  branch of the always_ff re-captures want while the old response is consumed
+  combinationally. The icache FSM (not the want logic) is what prevents
+  deeper overlap: it only accepts in IDLE/READ_V.
+- demand_req has NO want/inflight gating — correctness relies on the icache
+  FSM serializing accepts; any icache pipelining MUST be paired with want
+  vectorization or in-order-response guarantees.
+- Compressed windows have LONGER period (3.21cy) than uncompressed (3.09cy)
+  => a content-dependent term exists in the loop (more instrs/window = more
+  time): consumption/drain participates in the serialization, not just the
+  request loop.
+- nextline advances on ftq_push (if_ready): speculation CAN run ahead of
+  consumption, gated by ftq_full & instr_queue_ready & cf_hold.
+- demand_req masked entirely when lbuf_active: the loop buffer fully bypasses
+  the icache loop — nopshort arbiters whether the bypass path is fast.

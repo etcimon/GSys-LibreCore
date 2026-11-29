@@ -1794,4 +1794,46 @@ module frontend
     else         speculative_q <= speculative_d;
   end
 
+
+//pragma translate_off
+  // FE-SUPPLY PROBE (+stall_census): fetch-loop serialization attribution.
+  // Partitions cycles by icache readiness vs demand state to pin WHERE the
+  // ~3.1cy window cadence serializes (icache floor is 2cy via READ_V accept):
+  //   fe_acc:   window request accepted into the icache
+  //   fe_rsp:   response window consumed (valid && !kill_drop)
+  //   fe_dblk:  demand_req up but icache not ready => ICACHE-side serialization
+  //   fe_noftq: icache ready but no FTQ head => speculation-depth serialization
+  //   fe_noq:   icache ready + ftq valid but queue not ready => downstream bp
+  //   fe_holds: everything ready but demand masked by lbuf/holds/flush/replay
+  // Verdict: dominant counter in steady streaming identifies the fix target.
+  logic fesp_en;
+  int unsigned fesp_cyc, fesp_acc, fesp_rsp, fesp_dblk;
+  int unsigned fesp_noftq, fesp_noq, fesp_holds;
+  initial fesp_en = $test$plusargs("stall_census");
+  always @(posedge clk_i) begin
+    if (rst_ni && fesp_en) begin
+      fesp_cyc = fesp_cyc + 1;
+      if (icache_accept) fesp_acc = fesp_acc + 1;
+      if (icache_dreq_i.valid && !kill_drop) fesp_rsp = fesp_rsp + 1;
+      if (demand_req && !icache_dreq_i.ready) begin
+        fesp_dblk = fesp_dblk + 1;
+      end else if (!demand_req && icache_dreq_i.ready) begin
+        if (!ftq_head_valid)               fesp_noftq = fesp_noftq + 1;
+        else if (!instr_queue_ready)       fesp_noq   = fesp_noq   + 1;
+        else                               fesp_holds = fesp_holds + 1;
+      end
+      if ((fesp_cyc % 500000) == 499999)
+        $display("[fe-supply] cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d at=%m",
+                 fesp_cyc + 1, fesp_acc, fesp_rsp, fesp_dblk,
+                 fesp_noftq, fesp_noq, fesp_holds);
+    end
+  end
+  final begin
+    if (fesp_en)
+      $display("[fe-supply] FINAL cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d at=%m",
+               fesp_cyc, fesp_acc, fesp_rsp, fesp_dblk,
+               fesp_noftq, fesp_noq, fesp_holds);
+  end
+//pragma translate_on
+
 endmodule
