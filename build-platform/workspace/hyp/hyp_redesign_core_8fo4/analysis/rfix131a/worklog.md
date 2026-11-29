@@ -14677,3 +14677,39 @@ but-uncommitted (commit-bound) or incomplete (issue-bound) at random cycles;
 (2) IQ occupancy distribution; (3) what the head is actually waiting on.
 NEXT SESSION: read the iqdump probe, then choose the experiment that the
 evidence implicates. Do not build blind — each build is 2h.
+
+## SESSION CONSOLIDATION — state of the repair campaign
+Verdicts landed this session:
+1. ROBFAST FLAT everywhere (scan bit-identical 418,854; aluunroll bit-identical
+   marginal rates; depchain control 64cy/iter == arb1). ROB head re-anchor
+   refuted as the serializer. The fast path is correct-but-useless; keep or
+   revert — not a promotion candidate on merit.
+2. Census semantics corrected: inflight = head STILL EXECUTING. aluunroll head
+   is in-flight-ALU 55% of cycles → completion-rate-bound, NOT commit-acceptance.
+3. Retirement cadence decomposed from RVFI traces: 89% pairs, gaps quantized
+   to 2/4cy (mean ~3.5cy/pair) + 6/8cy iteration-boundary tails.
+4. Structural refutations: NrWbPorts=4 (writeback bandwidth fine), steering
+   round-robin (no bank concentration), AluStages=3 but pipelined.
+5. boot_sanity closed — pre-existing artifact in all measurements.
+OPEN MECHANISM QUESTION (the crux for next session): the completion rate of
+independent ALU ops caps at ~0.52/cy. Candidate family: the hold-and-block
+handshake chain IQ-grant → iqi presentation → iss_q staging → FU capacity ack.
+The wave-analysis ceiling is ~1/cy even with perfect acks; measured 0.52 means
+additional hold time. ALTERNATIVE theory to discriminate: effective completion
+latency exposure — Little's law with window 32 at throughput 0.54 implies ~59cy
+effective per-instruction latency; if completion latency is intrinsically high
+(3-stage ALU + registered writeback + wakeup staging), the window never gets
+deep enough ahead — in which case the fix is LATENCY reduction (the same chain
+repair as arb1, extended!) not throughput restructuring. NOTE these two theories
+have OPPOSITE fix implications: (a) handshake pipelining vs (b) latency cutting.
+The depchain link cost (8cy/link even post-arb1) supports (b): if each
+independent instruction effectively waits behind serialized completion
+latencies, chain latency and throughput share the same root — and continued
+chain-stage collapse (ex2) helps BOTH. This would explain why the campaign's
+only measured throughput-adjacent win so far came from chain repair territory.
+VALIDATION BLOCKER: iqdump windowed dumps do not fire (machinery broken —
+probe1: plusargs reached, hang_dump fired, iqdump never did; probe2: nothing
+fired at all, likely launch defect). Next session: either fix iqdump (check
+Verilator $value$plusargs longint parsing, or gate logic) or validate via a
+directed microbench that discriminates latency-exposure vs handshake-blocking
+(e.g. aluunroll with interleaved independent chains of varying depth).
