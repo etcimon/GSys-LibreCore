@@ -14843,3 +14843,44 @@ C. shave segments of the existing period (rename pipe depth,
 EXPERIMENT PLAN: implement C (fall-through capture on drain edge) as the
 single-variable validation probe. If throughput scales as predicted, the
 dispatch theory is confirmed and option A becomes the promotion design.
+
+## REDESIGN BLUEPRINT — pipelined dispatch (post-grpslow-validation)
+Structural facts gathered for the fix design:
+1. trans_id == scoreboard slot index; SB entries persist from insertion to
+   commit regardless of dispatch state. dispatch_ack_o does NOT free or
+   allocate SB state — it only advances the dispatch presentation stream
+   (marks entries consumed-for-dispatch). Therefore consuming at capture
+   is SAFE for SB state: captured-but-in-flight lanes remain valid SB
+   entries trackable by slot.
+2. Kill paths already cancel younger TIDs via cancelled_mask; a captured
+   group killed in the rename pipe dies in the SB regardless of whether it
+   reached the IQ — no ownership leak.
+3. The forward-progress invariant required: every captured group must
+   eventually reach publish+consume. The rename pipe is a simple forward
+   pipe (r1/s2 stages); once captured a group always publishes. grp_go
+   re-checks live resources at consume, so capture-time legality need only
+   be approximate — worst case the group waits in grp_v_q.
+4. THE CHANGE: dispatch_ack stream fires at ren_capture (prefix-masked)
+   instead of at grp_done. Captures can then happen every cycle the pipe
+   accepts — the single-group serialization disappears.
+5. REQUIRED SUBPROBLEMS:
+   a. backpressure: publish must stall when grp_v_q is still occupied —
+      needs pipe-output hold (g6lc_rename has r1_stall machinery to extend)
+      OR grp_v_q becomes a 2-deep fifo draining in order. Pipe stall is
+      preferable (no reordering questions; SB ack already fired so a
+      stalled publish is still guaranteed-forward because grp_v_q drains).
+   b. memdep/store-set: the grp_pend serialization originally protected the
+      single-query memdep path — loads querying the store-set predictor.
+      Pipelined captures need per-capture queries or a bypass; check whether
+      the memdep query is combinational per lane (then no serialization is
+      needed at all — the comment may be stale).
+   c. prefix masking and ctx_keep qualifiers move to the capture-time ack.
+   d. checkpoint ordering: branch checkpoints allocate at rename — already
+      in the pipe, unaffected.
+   e. timing: the ack path does not lengthen any combinational cone (it
+      gets SHORTER — ack no longer depends on the IQ round trip). The pipe
+      acceptance logic is new but shallow.
+6. EXPECTED EFFECT: dispatch ceiling 2/cy — dispatch stops binding; the
+   next limiter surfaces (likely IQ/fu throughput or chain latency again).
+   Measure with the same microbench set; aluunroll should move toward the
+   width limit, scan stays chain-latency-bound until ex2/lsu work.
