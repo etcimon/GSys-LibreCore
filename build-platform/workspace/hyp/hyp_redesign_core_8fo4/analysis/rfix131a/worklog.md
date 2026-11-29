@@ -14533,3 +14533,19 @@ per-iteration cost is NOT chain-bound; it lives in resolution/retirement
 machinery. The chain-repair axis (arb1+) is validated for dependent-code
 latency but is orthogonal to the throughput serializer; robfast tests the
 retirement side directly.
+
+## ROBFAST INTERIM — scan flat (bit-identical), depchain control clean
+mc-directed-robfast (single-variable: ROB head increment fast path on top of
+arb1):
+- scan final: **418,854 — bit-identical to arb1's scan**, flat vs baseline
+  418,945. Scan is now PROVEN bound by neither the dependency chain (arb1
+  flat) nor retirement head advancement (robfast flat). The scan serializer
+  lives elsewhere: resolution machinery or LSU pipe cadence.
+- depchain marginal rate 0.1562 instr/cy == arb1 exactly (64cy/iter): chain
+  latency unchanged, as predicted for a retirement-side-only change. The
+  experiment is a clean single-variable control — any throughput movement in
+  aluunroll/aluind is attributable purely to the head increment fast path.
+- machine functionally correct throughout (SUCCESS verdicts, correct tohost)
+  — the fast path integrates without breaking retirement semantics.
+Awaiting mc_aluunroll — the compute-only loop where the retirement-bubble
+theory was derived; the decisive test for the fast path's throughput effect.
