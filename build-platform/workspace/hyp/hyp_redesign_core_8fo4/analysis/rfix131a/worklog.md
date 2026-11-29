@@ -15641,3 +15641,16 @@ Final line format:
 NOTE: extract_fe_verdict.py parses the v1 format — the regex must be
 extended for the v2 fields when extracting (fields are additive at the
 tail; update the regex to include the six new groups).
+
+## Pre-verdict hypothesis register (for interpretation speed)
+
+If dblk dominates, decompose further using acc vs rsp: acc counts ALL accepts
+(demand+prefetch), rsp counts consumed demand responses. acc >> rsp implies
+FDIP prefetch accepts are stealing icache slots — the fix is then
+demand-over-prefetch prioritization or hit-dropping prefetches, NOT icache
+pipelining. Also noted: prefetch accepts capture the want with want_pf=1;
+their responses are always kill_dropped by design. A prefetch accepted
+between a demand accept and its response would clobber the demand's want —
+no such corruption occurs in practice, implying the serialization itself
+currently prevents the collision (any overlap fix must preserve this:
+either strict demand priority or want vectorization).
