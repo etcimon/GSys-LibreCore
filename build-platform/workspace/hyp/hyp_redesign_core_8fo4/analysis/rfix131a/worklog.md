@@ -16511,3 +16511,45 @@ hits slot (head_q + number of lower qualified ports). Cheap equality check per p
 identical in correct operation, fails safe (stall, not skip) under corruption. The
 positional-free mutant (G6LC_MUT_ROB_POSITIONAL_FREE) already in flight tests exactly
 this contract; robfast is performance-FLAT so even full reversion costs nothing.
+
+### Deep static analysis of pipelining-specific corruption paths (2026-11-29 final)
+
+BISECT RESULT 1: hyp8-bootwitness-mutserial (serial dispatch) — ZERO rob aborts in the
+full 2M-cycle cap vs baseline w20c dying at cycle 26778 (75x past failure point).
+PIPELINING IS IMPLICATED decisively. Ingested: 42 events, last_cycle=2000000.
+
+Baseline timing VERIFIED SOUND: head_empty = (grp_v_q=='0) is registered — head_load of
+group G+1 fires at T+1 earliest, one full cycle after G's final allocation edge T, so
+ld_sbe's trans_id freeze (line 933, live rvfi_issue_pointer_i) reads the post-advance
+pointer. No same-edge overlap in baseline operation — consistent with directed tests
+passing at 1.788 IPC. grp_v_q write has kill priority over head_load (line 1066) and
+sibling grp_sbe_q state is inert while grp_v_q==0. The baseline overlap is NOT the bug.
+
+REMAINING HOLE CANDIDATES (flush-interaction, matching witness fh marker):
+  H1. ZOMBIE-MASK GAP (prime): serial path masks published lanes by the scoreboard's
+      LIVE dispatch_valid_i at head-load; DISPPIPE uses the FROZEN capture-time prefix
+      (ld_vmask = pq_vmask_q/grp_v_pre, lines 1074-1078). A group captured pre-kill
+      whose lanes die before head-load (flush_unissued between capture and publish —
+      the exact case the serial-path comment guards) enters grp_vq with dead lanes:
+      they allocate ROB/IQ/scoreboard entries as architecturally-dead zombies.
+      flush_unissued does NOT reset issue_pointer, so zombie tids are self-consistent —
+      but the zombie instructions interleave the live tid stream and their
+      squash/drain produces exactly the non-positional ack + tid-recycle pattern the
+      ROB zombie-formation mechanism needs.
+  H2. head_load not kill-suppressed (line 962): loads grp_sbe_q at a flush-coincident
+      edge with pre-flush frozen pointer values. grp_vq kill-priority makes it inert
+      in the same edge, but a head_load at the edge BEFORE a flush asserts (flush not
+      yet visible) captures lanes the flush kills — the H1 replay window.
+  H3. cfifo/pq capture-drain: entries captured pre-flush drain correctly (audited) but
+      pq_ready_q clearance timing vs a same-cycle head_reload select_tail read is
+      unverified — a reload reading a just-killed tail entry would revive dead lanes.
+
+NEXT EXPERIMENT (prepared, not launched — box contended by posfree):
+  hardening bundle behind one build: (a) head_load suppressed under
+  mispredict/flush/flush_unissued; (b) ld_vmask re-masked by live dispatch_valid_i at
+  head-load for the direct-publish path (position-correspondence holds there; NOT for
+  tail reloads where positions are frozen — those need the capture-validity re-audit).
+  NOTE: posfree verdict still due; if posfree ALSO passes, positional retire contains
+  the symptom but the upstream zombie-lane corruption must still be fixed for correct
+  execution (writeback/commit of zombie lanes is architecturally wrong even when the
+  ROB invariant survives).
