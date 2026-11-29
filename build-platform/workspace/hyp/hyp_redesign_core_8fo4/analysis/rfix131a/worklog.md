@@ -16098,3 +16098,44 @@ FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
 - Board infra note: hpdcache_ctrl.sv fails sv-timing parse (tool limitation, Verilator
   lint clean); use filtered flists analysis/timing/hyp8-disp{,-dp}.f in the timing dir
   (relative paths resolve from there).
+
+## Fix #2 — pre-witness static verification pass (d699b3923+)
+
+Independent correctness review completed while the witness compiles — the
+implementation survives detailed mental simulation of the overlap scenario:
+
+1. **FIFO index alignment sound**: capture order == publish order == alloc
+   order (pipe is in-order, no reordering), so cfifo entry indices double as
+   the pq tail indices. Occupancy bounded by CF_CAP=6 credit gate < CF_DEPTH=8
+   ring — no overwrite possible.
+2. **Slot credit exactly correct (not conservative)**: sb_issued_cnt_d
+   increments on num_issue = countones(alloc_fire) — i.e., at ALLOCATION, not
+   at capture-pop — so sb_free_cnt_i never reflects in-flight
+   captured-unallocated lanes, and the inflight_lanes_q credit accounts them
+   exactly once.
+3. **grp_pend_q scalar-ness is not a bug under DISPPIPE**: both
+   correctness-critical consumers (can_go line 402, ooo_drained_o line 414)
+   are ifdef'd to use cf_cnt_q under overlap. grp_pend_q only feeds probe
+   attribution (bp_grp at line 2353) — telemetry-only caveat: the grp
+   backpressure counter misattributes credit-gated stalls under DISPPIPE;
+   read the new cfifo=/slots= fields instead.
+4. **Publish atomicity**: capture is per-cycle atomic (full compacted group),
+   pipe stages advance in lockstep, so ren_pub pulses exactly once per group
+   — no partial-publish corruption of cf_pub/head-load.
+5. **Consume-rate ceiling**: consume→reload→consume steady state is
+   ~2cy/group worst-case (consume edge T, reload edge T+1, next consume T+2)
+   — 4instr/cy theoretical ceiling, comfortably above the 2-cycle icache
+   floor. The bottleneck moves back to fetch as designed.
+6. **pq_ready set/clear races impossible**: an entry publishes before it can
+   reload (ordering), so pub_tail-write and reload-clear never target the
+   same index in the same cycle; head_free_pub correctly yields to
+   head_reload (older group first).
+7. **Verdict side-write**: kill edges clear cap_z1_q so a memdep verdict
+   never lands in an entry the kill recycled (verified in the code).
+
+Witness state: verilation clean post per-lane unpacked-array fix (d699b3923 —
+the pinned Verilator rejects variable-select unpacked-slice writes; all such
+accesses rewritten per-lane; packed-vector element writes unaffected and
+correct). Compile in progress remotely; watcher re-armed with 800-iteration
+loop (13h coverage — the original 240×60s=4h loop would have timed out before
+the binary) firing mc_nopstream4/2 + mc_aluflat/aluunroll at binary-ready.
