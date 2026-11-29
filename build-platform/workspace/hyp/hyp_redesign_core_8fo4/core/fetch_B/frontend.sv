@@ -1809,6 +1809,7 @@ module frontend
   logic fesp_en;
   int unsigned fesp_cyc, fesp_acc, fesp_rsp, fesp_dblk;
   int unsigned fesp_noftq, fesp_noq, fesp_holds;
+  int unsigned fesp_h_lbuf, fesp_h_rsd, fesp_h_fl, fesp_h_rpl, fesp_h_mis, fesp_h_halt;
   initial fesp_en = $test$plusargs("stall_census");
   always @(posedge clk_i) begin
     if (rst_ni && fesp_en) begin
@@ -1820,19 +1821,29 @@ module frontend
       end else if (!demand_req && icache_dreq_i.ready) begin
         if (!ftq_head_valid)               fesp_noftq = fesp_noftq + 1;
         else if (!instr_queue_ready)       fesp_noq   = fesp_noq   + 1;
-        else                               fesp_holds = fesp_holds + 1;
+        else begin
+          fesp_holds = fesp_holds + 1;
+          if (lbuf_active || lbuf_hold) fesp_h_lbuf = fesp_h_lbuf + 1;
+          if (reseed_now)               fesp_h_rsd  = fesp_h_rsd  + 1;
+          if (flush_i)                  fesp_h_fl   = fesp_h_fl   + 1;
+          if (replay_q || replay)       fesp_h_rpl  = fesp_h_rpl  + 1;
+          if (is_mispredict)            fesp_h_mis  = fesp_h_mis  + 1;
+          if (halt_frontend_i)          fesp_h_halt = fesp_h_halt + 1;
+        end
       end
       if ((fesp_cyc % 500000) == 499999)
-        $display("[fe-supply] cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d at=%m",
+        $display("[fe-supply] cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d hlbuf=%0d hrsd=%0d hfl=%0d hrpl=%0d hmis=%0d hhalt=%0d at=%m",
                  fesp_cyc + 1, fesp_acc, fesp_rsp, fesp_dblk,
-                 fesp_noftq, fesp_noq, fesp_holds);
+                 fesp_noftq, fesp_noq, fesp_holds,
+                 fesp_h_lbuf, fesp_h_rsd, fesp_h_fl, fesp_h_rpl, fesp_h_mis, fesp_h_halt);
     end
   end
   final begin
     if (fesp_en)
-      $display("[fe-supply] FINAL cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d at=%m",
+      $display("[fe-supply] FINAL cyc=%0d acc=%0d rsp=%0d dblk=%0d noftq=%0d noq=%0d holds=%0d hlbuf=%0d hrsd=%0d hfl=%0d hrpl=%0d hmis=%0d hhalt=%0d at=%m",
                fesp_cyc, fesp_acc, fesp_rsp, fesp_dblk,
-               fesp_noftq, fesp_noq, fesp_holds);
+               fesp_noftq, fesp_noq, fesp_holds,
+               fesp_h_lbuf, fesp_h_rsd, fesp_h_fl, fesp_h_rpl, fesp_h_mis, fesp_h_halt);
   end
 //pragma translate_on
 
