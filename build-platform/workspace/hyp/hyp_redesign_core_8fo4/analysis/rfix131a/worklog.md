@@ -15292,3 +15292,36 @@ Open mechanistic puzzle: pairs alternate 2cy/4cy gaps rather than uniform
 alternation implies two interleaved sub-paths of differing latency, or an
 interaction between the capture cadence and the 2-instr group structure.
 The pend/grpv/cap2/cap1 counters in probe v3 constrain this.
+
+## NOPSTREAM2 VERDICT — THE CAP IS BYTE-PROPORTIONAL: realign path identified
+
+mc_nopstream2 (compressed 2-byte nops) first sample: retired=60961 @50kcy =
+**1.219 instr/cy** vs mc_nopstream4 (4-byte nops) 0.647 instr/cy — near
+exact doubling with halved instruction size. Byte-rate arithmetic:
+  uncompressed: 0.647 instr/cy x 4B = 2.59 B/cy
+  compressed:   1.219 instr/cy x 2B = 2.44 B/cy
+Nearly constant **~2.5 bytes/cycle** regardless of instruction size — the
+signature of a byte/halfword-serial supply component, NOT an instruction-
+count cap. Mixed-model fit cost/instr = a + b*bytes: b=0.363 cy/byte
+dominant, a=0.095 cy/instr small. Fetch width is 64b=8B/cy, so the cap is
+NOT raw fetch bandwidth — it sits in the realign/queue decode-input path.
+Structural suspect already in tree: instr_realign.sv "steps by 1 or 2
+halfwords depending on what it finds" — a halfword-granular serial advance.
+1.25 halfwords/cy matches the observed byte rate within measurement error.
+
+CONSEQUENCES:
+1. The streaming cap is a FETCH-SUPPLY byte-rate limit — supply-side,
+   consistent with the iqdump starvation evidence and the grpslow dispatch
+   refutation. The probe verdict (when it lands) should show starve-dominant.
+2. All uncompressed streaming code (the whole mc suite uses .option norvc)
+   caps at ~2.5/4 = 0.62-0.65 instr/cy REGARDLESS of anything downstream.
+3. This explains EVERY flat throughput result in the campaign: no backend
+   change can matter when the frontend delivers 2.5 bytes/cy.
+4. RVC-heavy real code gets partial relief (mixed 2/4-byte averaging), but
+   the fix target is clear: the realign serial stepping must become
+   parallel/multi-halfword — a supply-side fix, the first change in the
+   campaign that attacks the actual machine-wide throughput ceiling.
+5. The strict 2/4 retirement cadence: consistent with a realign that
+   completes a 4-byte (2-halfword) instruction every other cycle in a
+   serialized scan — cadence shape now explainable once the exact realign
+   state machine is read.
