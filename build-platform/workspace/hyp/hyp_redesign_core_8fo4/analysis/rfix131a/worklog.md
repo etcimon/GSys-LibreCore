@@ -15012,3 +15012,44 @@ IMPLEMENTATION ORDER (each compile-checked):
  2. dispatch: ack-at-capture + can_go resimplification + pub_accept drive
  3. directed suite on the DISPIPE build: scan/depchain/aluunroll correctness
     bit-exactness is the regression gate
+
+## GRPSLOW VERDICT — DISPATCH THEORY REFUTED, the crucial negative result
+mc_aluunroll on grpslow (one dead cycle inserted per dispatch-group consume):
+hart=0 marginal rates 0.5396/0.5397/0.5397/0.5396 == baseline 0.538 EXACTLY.
+Control depchain also unchanged (0.1562 uniform — probe verified clean).
+CONCLUSION: the dispatch group handshake is NOT the throughput binder — it
+has enough slack to absorb +1cy/group with zero effect. The quantitative
+match (2/3.7=0.54) was COINCIDENTAL. The pipelined-dispatch redesign is
+therefore the WRONG fix — do not implement it as a performance measure.
+REINTERPRETATION — the paradox that remains: every measured stage has slack
+(dispatch proven slack; IQ gates never block; commit not backed up — window
+nearly empty; writeback 4 ports) yet throughput is capped at exactly 0.54.
+A throughput-bound system ALWAYS has one zero-slack stage. Ergo: the system
+is LATENCY/DEPENDENCY-BOUND, not throughput-bound. Little's law: throughput
+= WIP/latency => 0.54 = ~4/7.4 — consistent with measured window occupancy
+3-8 and per-instruction end-to-end latency ~7-15cy. THE CENTRAL NEW FACT:
+window occupancy 3-8 is LESS THAN ONE LOOP ITERATION (34 instrs) — the
+machine never holds even one full iteration in flight. If branch
+speculation carried across iterations, WIP would span multiple iterations.
+Prime new suspect: speculation across the loop branch does NOT overlap
+iterations — dispatch/fetch effectively serializes at each backward branch
+until resolution (or resolution+verification is slow enough that the
+speculative window never deepens). Supporting: unroll improved rate 2.7->
+1.86 (fewer branches per instruction => less per-iteration serialization);
+respath flat (position of the decrement doesn't matter — the cost is in
+the branch machinery itself, not its input wakeup); scan flat across ALL
+memory configs (the same branch-per-iteration serialization dominates);
+arb1 chain repair flat on throughput (chain latency is not the iteration
+serializer either).
+NEXT EXPERIMENT — cheap and decisive before any build: measure the branch
+resolution-to-refetch path cost directly. Options:
+1. a test-only microbench: a loop of PURE independent work with the branch
+   incrementally further from the loop top (unroll count as the parameter —
+   already have: rate scales with unroll factor — FIT the per-branch cost
+   from the existing two points: rolled 2.7cy/instr@4-instr iter,
+   unrolled 1.86@10-instr iter => per-iteration overhead model:
+   T_iter = a + b*N. rolled: 10.8 = a+4b; unroll: 18.6 = a+10b => b=1.3,
+   a=5.6cy per iteration FIXED cost, 1.3cy per instruction marginal. The
+   per-instruction marginal 1.3cy is itself high — two effects superimpose).
+2. examine whether backward branches even predict: bp statistics exist in
+   the PMU/census infrastructure? check the frontend census fields.
