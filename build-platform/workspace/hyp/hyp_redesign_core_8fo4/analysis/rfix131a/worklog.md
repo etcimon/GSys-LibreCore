@@ -15995,3 +15995,37 @@ pipe + FIFO + alloc-queue atomically.
   publish-complete flag per entry, head-reload path, credit gate in can_go,
   and trans_id re-derivation at alloc from the live issue pointer (overlap
   breaks the capture-time id identity).
+
+## Fix#2 step 3 IMPLEMENTED (lint-clean both variants) — credit overlap, ONE KNOWN BLOCKER
+
+Implemented behind `-DG6LC_HYP8_DISPPIPE` (default netlist unaffected, legacy path bit-identical):
+- cfifo-resident tail: pq arrays keyed by publish pointer; publish tail-writes when the
+  alloc head is occupied or reloading; head reloads oldest publish-complete entry when empty.
+- Credit gate: cf_cnt_q (inc at capture, dec at alloc-consume) replaces the serial
+  `!grp_pend_q && !(|grp_v_q)` terms in can_go; CF_CAP=6 against depth-8 ring.
+- trans_id correctness: head group's trans_id overridden with live rvfi_issue_pointer_i
+  lanes at head-load (both direct and reload paths) — sound because the head is always the
+  oldest unallocated group, so all older groups have allocated at load time. Plumbed
+  rvfi_issue_pointer through issue_stage into dispatch.
+- ooo_drained uses cf_cnt_q==0 under overlap (pend is single-bit, can't count).
+- Pipe backpressure was already correct: g6lc_rename stall_o includes !can_capture and is
+  inside ren_stall inside can_go, so pipe capture exactly aligns with wrapper ren_capture.
+- Coincident drain+publish edge: head_free_pub is false whenever grp_v_q nonzero during the
+  cycle, so the publish tail-writes and reloads next cycle with the post-alloc pointer — the
+  id-timing edge case is structurally excluded.
+
+### BLOCKER — scoreboard slot capacity hazard under overlap (must fix before witness)
+Capture-time issue_open does NOT account for slots that older in-flight (captured but
+unallocated) groups will consume. Example: ring has 4 free slots; group N-1 (4 lanes, in
+pipe) + group N captures 4 lanes on open presentation; N-1 allocates → ring full; N's alloc
+arrives with issue_open==0 → alloc_fire=0 but the ack consumes the group → slots never
+written, instructions lost. Legacy is immune because at most one group is in flight
+(issue_open can only improve between capture and ack).
+FIX (designed, not yet implemented): lane-exact slot credit in dispatch —
+  inflight_lane_cnt (inc popcount(dispatch_valid_i) at capture, dec popcount(acked lanes)
+  at consume; reset on kill) and require inflight_lane_cnt + popcount(dispatch_valid_i)
+  <= sb_free_cnt in can_go. sb_free_cnt exists in sb_lifecycle (line ~178) but must be
+  plumbed: sb_lifecycle output → scoreboard port → issue_stage → dispatch input.
+  Shadow-counting in dispatch was rejected: commit frees are visible but kill-time frees
+  of unissued slots are not reconstructable. After plumbing, also verify no deadlock:
+  slots free in commit order so a stalled capture always progresses.

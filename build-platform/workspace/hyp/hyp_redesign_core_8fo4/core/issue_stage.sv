@@ -533,6 +533,7 @@ assign issue_instr_o    = issue_instr_iro[0];
         .capture_pop_o    (sb_capture_pop),
         .alloc_valid_o    (sb_alloc_valid),
         .alloc_sbe_o      (sb_alloc_sbe),
+        .rvfi_issue_pointer_i (rvfi_issue_pointer_o),
         .issue_sbe_o      (issue_instr_iro),
         .issue_orig_o     (orig_instr_iro),
         .issue_valid_o    (issue_instr_valid_iro),

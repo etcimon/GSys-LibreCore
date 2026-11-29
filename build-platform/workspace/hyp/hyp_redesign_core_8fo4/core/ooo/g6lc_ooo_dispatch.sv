@@ -87,6 +87,11 @@ module g6lc_ooo_dispatch
     output logic              [G6LCCfg.NrIssuePorts-1:0]       capture_pop_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       alloc_valid_o,
     output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       alloc_sbe_o,
+    // Live alloc-time issue ids (scoreboard issue_pointer per lane). The
+    // head group is always the oldest unallocated group, so when it loads
+    // (publish direct-load or tail reload) all older groups have already
+    // allocated and these lanes are exactly its final trans_ids.
+    input  logic              [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_i,
     output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       issue_sbe_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0][31:0] issue_orig_o,
     output logic              [G6LCCfg.NrIssuePorts-1:0]       issue_valid_o,
@@ -370,15 +375,35 @@ module g6lc_ooo_dispatch
   assign lsq_grp_block  = (grp_need_ld > ld_free) || (grp_need_st > st_free);
 
   // can_go: registered counts only, plus "no group already in flight".
+`ifdef G6LC_HYP8_DISPPIPE
+  // Credit-based capture overlap: a new group may enter the rename pipe
+  // whenever the cfifo ring has room for it — the pipe's own backpressure
+  // arrives through ren_stall (g6lc_rename stall_o includes !can_capture),
+  // and the alloc head/tail drain in capture order. CF_CAP=6 leaves two
+  // entries of margin against the depth-8 ring. Decode pops at the capture
+  // edge (capture_pop_o), so overlap cannot double-capture: the lanes are
+  // gone from the presentation the cycle after they enter the pipe.
+  assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
+                  !flush_unissued_i && !lsq_disp_block &&
+                  (cf_cnt_q < 4'(CF_CAP));
+`else
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
                   !flush_unissued_i && !lsq_disp_block &&
                   !grp_pend_q && !(|grp_v_q);
+`endif
   assign rename_stall_o = (|dispatch_valid_i) && !can_go;
   assign freelist_empty_o = ren_stall;
   assign rob_full_o = rob_full;
   assign iq_full_o  = iq_full;
+`ifdef G6LC_HYP8_DISPPIPE
+  // cfifo occupancy spans pipe + tail + head exactly (birth at capture,
+  // death at the alloc-consume edge), so it is the precise pre-dispatch
+  // residency test under overlap; the single-bit pend cannot count.
+  assign ooo_drained_o = rob_empty && iq_empty && !lsq_busy && (cf_cnt_q == '0);
+`else
   assign ooo_drained_o = rob_empty && iq_empty && !lsq_busy && !grp_pend_q &&
                         !(|grp_v_q);
+`endif
   assign stl_forward_o = stl_fwd;
 
   logic grp_go;
@@ -711,6 +736,158 @@ module g6lc_ooo_dispatch
   assign pub_orig_src   = cf_orig_q[cf_pub_q];
   assign pub_valid_src  = cf_valid_q[cf_pub_q];
   assign pub_bypass_src = cf_bypass_q[cf_pub_q];
+
+  // -------------------------------------------------------------------
+  // Step 3: credit-based capture overlap. The publish-group tail lives in
+  // the cfifo ring itself: entries are born at capture and die at the
+  // alloc-consume edge, so cf_cnt_q (inc at capture, dec at consume) is
+  // exactly the in-flight group count and the credit gate. When a publish
+  // arrives while the alloc head is occupied (or while an older tail entry
+  // is reloading into it this edge), the merged record tail-writes into the
+  // pq arrays keyed by the publish pointer; when the head is empty and the
+  // oldest entry is publish-complete it reloads. The head group's trans_ids
+  // are overridden with the live issue pointer lanes at head-load time:
+  // the head is always the oldest unallocated group, so allocation order
+  // makes those lanes exactly its final ids in both load paths.
+  // -------------------------------------------------------------------
+  localparam int unsigned CF_CAP = 6;
+  logic [CFW-1:0]  cf_alloc_q;
+  logic [3:0]      cf_cnt_q;
+  logic [CF_DEPTH-1:0] pq_ready_q;
+  scoreboard_entry_t [NP-1:0] pq_sbe_q  [CF_DEPTH];
+  logic [NP-1:0][31:0]        pq_orig_q [CF_DEPTH];
+  logic [NP-1:0]              pq_vmask_q [CF_DEPTH];
+  logic [NP-1:0]              pq_bypass_q [CF_DEPTH];
+  logic [NP-1:0][PRF_W-1:0]   pq_prs1_q [CF_DEPTH], pq_prs2_q [CF_DEPTH], pq_prd_q [CF_DEPTH];
+  logic [NP-1:0][PRF_W-1:0]   pq_prd_old_q [CF_DEPTH];
+  logic [NP-1:0][FPRF_W-1:0]  pq_fprs1_q [CF_DEPTH], pq_fprs2_q [CF_DEPTH], pq_fprs3_q [CF_DEPTH];
+  logic [NP-1:0][FPRF_W-1:0]  pq_fprd_q [CF_DEPTH], pq_fprd_old_q [CF_DEPTH];
+  logic [NP-1:0]              pq_is_fpr_rs1_q [CF_DEPTH], pq_is_fpr_rs2_q [CF_DEPTH], pq_is_fpr_rs3_q [CF_DEPTH];
+  logic [NP-1:0]              pq_is_st_q [CF_DEPTH], pq_is_ld_q [CF_DEPTH], pq_is_br_q [CF_DEPTH];
+  logic [NP-1:0]              pq_is_fpr_rd_q [CF_DEPTH];
+  logic [NP-1:0][CKPT_W-1:0]  pq_ckpt_q [CF_DEPTH];
+  logic [BW-1:0]              pq_steer_q [CF_DEPTH];
+  logic [LDW-1:0]             pq_need_ld_q [CF_DEPTH];
+  logic [STW-1:0]             pq_need_st_q [CF_DEPTH];
+  logic [CSR_W-1:0]           pq_csr_need_q [CF_DEPTH];
+
+  logic head_reload, head_free_pub, grp_consume, pub_tail;
+  assign grp_consume   = grp_go && grp_done;
+  assign head_reload   = (grp_v_q == '0) && pq_ready_q[cf_alloc_q] &&
+                         !(mispredict_i || flush_i || flush_unissued_i);
+  // Direct publish-load only when no tail entry is reloading into the head
+  // at this edge: the reload is the older group and must go first.
+  assign head_free_pub = (grp_v_q == '0) && !head_reload;
+  assign pub_tail      = ren_pub && !head_free_pub &&
+                         !(mispredict_i || flush_i || flush_unissued_i);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      cf_alloc_q <= '0;
+      cf_cnt_q   <= '0;
+      pq_ready_q <= '0;
+    end else begin
+      if (mispredict_i || flush_i || flush_unissued_i) begin
+        cf_alloc_q <= '0;
+        cf_cnt_q   <= '0;
+        pq_ready_q <= '0;
+      end else begin
+        // occupancy: +1 per capture, -1 per alloc-consume
+        case ({ren_capture, grp_consume})
+          2'b10:   cf_cnt_q <= cf_cnt_q + 4'(1);
+          2'b01:   cf_cnt_q <= cf_cnt_q - 4'(1);
+          default: cf_cnt_q <= cf_cnt_q;
+        endcase
+        // alloc-order pointer: the head group is always cf_alloc_q
+        if (grp_consume)
+          cf_alloc_q <= cf_alloc_q + CFW'(1);
+        // tail write at publish when the head cannot take the group
+        if (pub_tail) begin
+          pq_ready_q[cf_pub_q]   <= 1'b1;
+          pq_sbe_q[cf_pub_q]     <= sbe_pub;
+          pq_orig_q[cf_pub_q]    <= pub_orig_src;
+          pq_vmask_q[cf_pub_q]   <= grp_v_pre;
+          pq_prs1_q[cf_pub_q]    <= prs1;
+          pq_prs2_q[cf_pub_q]    <= prs2;
+          pq_prd_q[cf_pub_q]     <= prd;
+          pq_prd_old_q[cf_pub_q] <= prd_old;
+          pq_fprs1_q[cf_pub_q]   <= fprs1;
+          pq_fprs2_q[cf_pub_q]   <= fprs2;
+          pq_fprs3_q[cf_pub_q]   <= fprs3;
+          pq_fprd_q[cf_pub_q]    <= fprd;
+          pq_fprd_old_q[cf_pub_q] <= fprd_old;
+          pq_is_fpr_rs1_q[cf_pub_q] <= is_fpr_rs1_c;
+          pq_is_fpr_rs2_q[cf_pub_q] <= is_fpr_rs2_c;
+          pq_is_fpr_rs3_q[cf_pub_q] <= is_fpr_rs3_c;
+          pq_is_st_q[cf_pub_q]   <= is_st_p;
+          pq_is_ld_q[cf_pub_q]   <= is_ld_p;
+          pq_is_br_q[cf_pub_q]   <= is_br_p;
+          pq_is_fpr_rd_q[cf_pub_q] <= is_fpr_rd_c;
+          pq_ckpt_q[cf_pub_q]    <= ren_ckpt_id;
+          pq_steer_q[cf_pub_q]   <= steer_q + BW'(NP);
+          pq_need_ld_q[cf_pub_q] <= LDW'($countones(is_ld_p));
+          pq_need_st_q[cf_pub_q] <= STW'($countones(is_st_p));
+          pq_csr_need_q[cf_pub_q] <= CSR_W'($countones(ren_csr_pub));
+          for (int unsigned p = 0; p < NP; p++)
+            pq_bypass_q[cf_pub_q][p] <= G6LCCfg.MemDepPredEn && is_ld_p[p] &&
+                                        !pub_bypass_src[p];
+        end
+        // head reload consumes the tail entry
+        if (head_reload)
+          pq_ready_q[cf_alloc_q] <= 1'b0;
+      end
+    end
+  end
+
+  // Load-source muxes: head reload reads the tail arrays, direct publish
+  // reads the live merge. The trans_id override applies at head-load in
+  // both paths — see the comment block above.
+  scoreboard_entry_t [NP-1:0] ld_sbe;
+  logic [NP-1:0][31:0]        ld_orig;
+  logic [NP-1:0]              ld_vmask, ld_bypass;
+  logic [NP-1:0][PRF_W-1:0]   ld_prs1, ld_prs2, ld_prd, ld_prd_old;
+  logic [NP-1:0][FPRF_W-1:0]  ld_fprs1, ld_fprs2, ld_fprs3, ld_fprd, ld_fprd_old;
+  logic [NP-1:0]              ld_is_fpr_rs1, ld_is_fpr_rs2, ld_is_fpr_rs3;
+  logic [NP-1:0]              ld_is_st, ld_is_ld, ld_is_br, ld_is_fpr_rd;
+  logic [NP-1:0][CKPT_W-1:0]  ld_ckpt;
+  logic [BW-1:0]              ld_steer;
+  logic [LDW-1:0]             ld_need_ld;
+  logic [STW-1:0]             ld_need_st;
+  logic [CSR_W-1:0]           ld_csr_need;
+  for (genvar p = 0; p < NP; p++) begin : gen_ldsrc
+    always_comb begin
+      ld_sbe[p]       = head_reload ? pq_sbe_q[cf_alloc_q][p]  : sbe_pub[p];
+      ld_sbe[p].trans_id = rvfi_issue_pointer_i[p];
+      ld_orig[p]      = head_reload ? pq_orig_q[cf_alloc_q][p] : pub_orig_src[p];
+      ld_vmask[p]     = head_reload ? pq_vmask_q[cf_alloc_q][p] : grp_v_pre[p];
+      ld_bypass[p]    = head_reload ? pq_bypass_q[cf_alloc_q][p]
+                                    : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
+      ld_prs1[p]      = head_reload ? pq_prs1_q[cf_alloc_q][p] : prs1[p];
+      ld_prs2[p]      = head_reload ? pq_prs2_q[cf_alloc_q][p] : prs2[p];
+      ld_prd[p]       = head_reload ? pq_prd_q[cf_alloc_q][p]  : prd[p];
+      ld_prd_old[p]   = head_reload ? pq_prd_old_q[cf_alloc_q][p] : prd_old[p];
+      ld_fprs1[p]     = head_reload ? pq_fprs1_q[cf_alloc_q][p] : fprs1[p];
+      ld_fprs2[p]     = head_reload ? pq_fprs2_q[cf_alloc_q][p] : fprs2[p];
+      ld_fprs3[p]     = head_reload ? pq_fprs3_q[cf_alloc_q][p] : fprs3[p];
+      ld_fprd[p]      = head_reload ? pq_fprd_q[cf_alloc_q][p]  : fprd[p];
+      ld_fprd_old[p]  = head_reload ? pq_fprd_old_q[cf_alloc_q][p] : fprd_old[p];
+      ld_is_fpr_rs1[p] = head_reload ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_c[p];
+      ld_is_fpr_rs2[p] = head_reload ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_c[p];
+      ld_is_fpr_rs3[p] = head_reload ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_c[p];
+      ld_is_st[p]     = head_reload ? pq_is_st_q[cf_alloc_q][p] : is_st_p[p];
+      ld_is_ld[p]     = head_reload ? pq_is_ld_q[cf_alloc_q][p] : is_ld_p[p];
+      ld_is_br[p]     = head_reload ? pq_is_br_q[cf_alloc_q][p] : is_br_p[p];
+      ld_is_fpr_rd[p] = head_reload ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_c[p];
+      ld_ckpt[p]      = head_reload ? pq_ckpt_q[cf_alloc_q][p] : ren_ckpt_id[p];
+    end
+  end
+  assign ld_steer    = head_reload ? pq_steer_q[cf_alloc_q] : (steer_q + BW'(NP));
+  assign ld_need_ld  = head_reload ? pq_need_ld_q[cf_alloc_q] : LDW'($countones(is_ld_p));
+  assign ld_need_st  = head_reload ? pq_need_st_q[cf_alloc_q] : STW'($countones(is_st_p));
+  assign ld_csr_need = head_reload ? pq_csr_need_q[cf_alloc_q] : CSR_W'($countones(ren_csr_pub));
+  // head-load strobe shared by all group-record writers
+  logic head_load;
+  assign head_load = head_reload || (ren_pub && head_free_pub);
 `else
   assign capture_pop_o = '0;
   assign alloc_valid_o = '0;
@@ -719,6 +896,56 @@ module g6lc_ooo_dispatch
   assign pub_orig_src   = dispatch_orig_i;
   assign pub_valid_src  = dispatch_valid_pub_i;
   assign pub_bypass_src = md_predict_v;
+  // Legacy contract: the publish path always loads the head directly and
+  // there is no tail — the load-source muxes collapse onto the live merge.
+  logic head_load;
+  assign head_load = ren_pub;
+`endif
+  // Load-source views shared by both contracts. Under the legacy contract
+  // head_reload is impossible, so these constant-fold onto the publish
+  // merge; under DISPPIPE they mux the tail arrays in at head reload.
+`ifndef G6LC_HYP8_DISPPIPE
+  scoreboard_entry_t [NP-1:0] ld_sbe;
+  logic [NP-1:0][31:0]        ld_orig;
+  logic [NP-1:0]              ld_vmask, ld_bypass;
+  logic [NP-1:0][PRF_W-1:0]   ld_prs1, ld_prs2, ld_prd, ld_prd_old;
+  logic [NP-1:0][FPRF_W-1:0]  ld_fprs1, ld_fprs2, ld_fprs3, ld_fprd, ld_fprd_old;
+  logic [NP-1:0]              ld_is_fpr_rs1, ld_is_fpr_rs2, ld_is_fpr_rs3;
+  logic [NP-1:0]              ld_is_st, ld_is_ld, ld_is_br, ld_is_fpr_rd;
+  logic [NP-1:0][CKPT_W-1:0]  ld_ckpt;
+  logic [BW-1:0]              ld_steer;
+  logic [LDW-1:0]             ld_need_ld;
+  logic [STW-1:0]             ld_need_st;
+  logic [CSR_W-1:0]           ld_csr_need;
+  for (genvar p = 0; p < NP; p++) begin : gen_ldsrc
+    always_comb begin
+      ld_sbe[p]       = sbe_pub[p];
+      ld_orig[p]      = pub_orig_src[p];
+      ld_vmask[p]     = grp_v_pre[p];
+      ld_bypass[p]    = G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p];
+      ld_prs1[p]      = prs1[p];
+      ld_prs2[p]      = prs2[p];
+      ld_prd[p]       = prd[p];
+      ld_prd_old[p]   = prd_old[p];
+      ld_fprs1[p]     = fprs1[p];
+      ld_fprs2[p]     = fprs2[p];
+      ld_fprs3[p]     = fprs3[p];
+      ld_fprd[p]      = fprd[p];
+      ld_fprd_old[p]  = fprd_old[p];
+      ld_is_fpr_rs1[p] = is_fpr_rs1_c[p];
+      ld_is_fpr_rs2[p] = is_fpr_rs2_c[p];
+      ld_is_fpr_rs3[p] = is_fpr_rs3_c[p];
+      ld_is_st[p]     = is_st_p[p];
+      ld_is_ld[p]     = is_ld_p[p];
+      ld_is_br[p]     = is_br_p[p];
+      ld_is_fpr_rd[p] = is_fpr_rd_c[p];
+      ld_ckpt[p]      = ren_ckpt_id[p];
+    end
+  end
+  assign ld_steer    = steer_q + BW'(NP);
+  assign ld_need_ld  = LDW'($countones(is_ld_p));
+  assign ld_need_st  = STW'($countones(is_st_p));
+  assign ld_csr_need = CSR_W'($countones(ren_csr_pub));
 `endif
 
   // quiesce term, so genuinely consumed/squashed lanes still read 0.
@@ -764,7 +991,7 @@ module g6lc_ooo_dispatch
       // a performance hint, and grp_pend_q already has kill priority.
       if (mispredict_i || flush_i || flush_unissued_i) begin
         grp_v_q <= '0;
-      end else if (ren_pub) begin
+      end else if (head_load) begin
         // Mask the published lanes by the scoreboard's live view. A group
         // captured before a kill the rename pipe does not observe
         // (flush_unissued between the capture and publish edges, a
@@ -773,7 +1000,9 @@ module g6lc_ooo_dispatch
         // zombie lane would allocate an IQ/ROB entry and issue.
         // rfix131a: publish only the leading contiguous run (grp_v_pre)
         // so dispatch_ack_o/alloc_fire stay a prefix mask.
-        grp_v_q <= grp_v_pre;
+        // DISPPIPE: the mask is the frozen capture-time valid prefix,
+        // reloaded from the tail arrays when the head reloads.
+        grp_v_q <= ld_vmask;
 //pragma translate_off
         if (grp_v_pre != grp_v_raw)
           $display("[grpnp] t=%0t raw=%b pre=%b rgv=%b dv=%b",
@@ -782,8 +1011,7 @@ module g6lc_ooo_dispatch
         // Each lane keeps its own store-set verdict. A hit on one load
         // does not clear bypass on the other lanes or the other hart.
         for (int unsigned p = 0; p < NP; p++)
-          grp_may_bypass_q[p] <= G6LCCfg.MemDepPredEn && is_ld_p[p] &&
-                                 !pub_bypass_src[p];
+          grp_may_bypass_q[p] <= ld_bypass[p];
         // hyp8: bank steering -- lanes spread across consecutive banks
         // starting at a rotating base, so consecutive groups rotate and a
         // group's siblings wake each other through the short local path
@@ -813,10 +1041,10 @@ module g6lc_ooo_dispatch
       grp_need_ld_q  <= '0;
       grp_need_st_q  <= '0;
       grp_csr_need_q <= '0;
-    end else if (ren_pub) begin
-      grp_need_ld_q  <= LDW'($countones(is_ld_p));
-      grp_need_st_q  <= STW'($countones(is_st_p));
-      grp_csr_need_q <= CSR_W'($countones(ren_csr_pub));
+    end else if (head_load) begin
+      grp_need_ld_q  <= ld_need_ld;
+      grp_need_st_q  <= ld_need_st;
+      grp_csr_need_q <= ld_csr_need;
     end
   end
 `endif
@@ -851,24 +1079,24 @@ module g6lc_ooo_dispatch
         grp_ckpt_q[p] <= '0;
         grp_is_st_q[p] <= '0; grp_is_ld_q[p] <= '0; grp_is_br_q[p] <= '0;
         grp_is_fpr_rd_q[p] <= '0;
-      end else if (ren_pub) begin
-        grp_sbe_q[p]   <= sbe_pub[p];
-        grp_orig_q[p]  <= pub_orig_src[p];
-        grp_prs1_q[p]  <= prs1[p];
-        grp_prs2_q[p]  <= prs2[p];
-        grp_prd_q[p]   <= prd[p];
-        grp_fprs1_q[p] <= fprs1[p];
-        grp_fprs2_q[p] <= fprs2[p];
-        grp_fprs3_q[p] <= fprs3[p];
-        grp_fprd_q[p]  <= fprd[p];
-        grp_is_fpr_rs1_q[p] <= is_fpr_rs1_c[p];
-        grp_is_fpr_rs2_q[p] <= is_fpr_rs2_c[p];
-        grp_is_fpr_rs3_q[p] <= is_fpr_rs3_c[p];
-        grp_ckpt_q[p]  <= ren_ckpt_id[p];
-        grp_is_st_q[p] <= is_st_p[p];
-        grp_is_ld_q[p] <= is_ld_p[p];
-        grp_is_br_q[p] <= is_br_p[p];
-        grp_is_fpr_rd_q[p] <= is_fpr_rd_c[p];
+      end else if (head_load) begin
+        grp_sbe_q[p]   <= ld_sbe[p];
+        grp_orig_q[p]  <= ld_orig[p];
+        grp_prs1_q[p]  <= ld_prs1[p];
+        grp_prs2_q[p]  <= ld_prs2[p];
+        grp_prd_q[p]   <= ld_prd[p];
+        grp_fprs1_q[p] <= ld_fprs1[p];
+        grp_fprs2_q[p] <= ld_fprs2[p];
+        grp_fprs3_q[p] <= ld_fprs3[p];
+        grp_fprd_q[p]  <= ld_fprd[p];
+        grp_is_fpr_rs1_q[p] <= ld_is_fpr_rs1[p];
+        grp_is_fpr_rs2_q[p] <= ld_is_fpr_rs2[p];
+        grp_is_fpr_rs3_q[p] <= ld_is_fpr_rs3[p];
+        grp_ckpt_q[p]  <= ld_ckpt[p];
+        grp_is_st_q[p] <= ld_is_st[p];
+        grp_is_ld_q[p] <= ld_is_ld[p];
+        grp_is_br_q[p] <= ld_is_br[p];
+        grp_is_fpr_rd_q[p] <= ld_is_fpr_rd[p];
       end
     end
   end
@@ -950,9 +1178,9 @@ module g6lc_ooo_dispatch
     if (!rst_ni) begin
       grp_prd_old_q <= '0;
       grp_fprd_old_q <= '0;
-    end else if (ren_pub) begin
-      grp_prd_old_q <= prd_old;
-      grp_fprd_old_q <= fprd_old;
+    end else if (head_load) begin
+      grp_prd_old_q <= ld_prd_old;
+      grp_fprd_old_q <= ld_fprd_old;
     end
   end
 
