@@ -15119,3 +15119,33 @@ capture after all and the starvation readings were equilibrium artifacts;
 then instrument issue/completion similarly.
 This instrumentation rides the next experiment build â€” cost is trivial,
 the direction it decides is worth the whole campaign.
+
+## Two-hart streaming discriminator — shared-resource cap confirmed
+
+Test `mc_aluflat2h` (committed): identical 200-add loop on hart 0 AND hart 1
+simultaneously (same core, SMT — shares the entire core pipeline). Run
+`mc-directed-2h` on the robfast binary.
+
+First sample (cyc=50000): hart0 retired=16211, hart1 retired=14940 ->
+combined 0.623 instr/cy, essentially identical to the single-hart mc_aluflat
+rate of 0.647. **The combined two-hart rate does NOT double.** Verdict: the
+streaming throughput cap lives in machinery SHARED by both harts — per-hart
+serialization (independent per-hart pipelines) is REFUTED. Note the residual
+ambiguity: SMT harts share frontend/decode AND backend, so this test cannot
+by itself separate shared-supply from shared-backend. That arbitration is
+exactly what the disp-supply probe (capture/starve/backp counters) provides.
+
+## disp-supply probe reference (for extraction)
+
+Instrumentation in `g6lc_ooo_dispatch.sv` tail, `pragma translate_off`, gated
+by `+stall_census` plusarg (already in standard plusargs — no runner change
+needed). Prints every 500k cycles:
+  `[disp-supply] cyc=.. capture=.. starve=.. backp=..`
+  - capture: can_go && valid  — group capture fires
+  - starve:  can_go && !valid — dispatch COULD capture, no input => supply-side
+  - backp:   !can_go && valid — input present but blocked => downstream
+Verdict: starve/(starve+backp) high => frontend/decode supply investigation;
+backp high => downstream acceptance despite grpslow. Build:
+hyp8-witness-supprobe (target field mislabeled arb1, cosmetically wrong but
+functionally correct — the probe needs no define; grpslow is ifdef-guarded
+and correctly excluded).
