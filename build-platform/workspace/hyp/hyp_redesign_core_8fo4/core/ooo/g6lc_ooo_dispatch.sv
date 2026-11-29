@@ -1989,4 +1989,32 @@ module g6lc_ooo_dispatch
   end
 //pragma translate_on
 
+//pragma translate_off
+  // SUPPLY PROBE (+stall_census): dispatch-input attribution — decides whether
+  // the streaming throughput cap is supply-side (frontend/decode starvation)
+  // or downstream (acceptance backpressure). Partition of all cycles:
+  //   sup_capture: can_go && valid — a group capture fires
+  //   sup_starve:  can_go && !valid — dispatch COULD capture but no input
+  //   sup_backp:   !can_go && valid — input present but dispatch blocked
+  logic sup_en;
+  int unsigned sup_capture, sup_starve, sup_backp, sup_cyc;
+  initial sup_en = $test$plusargs("stall_census");
+  always @(posedge clk_i) begin
+    if (rst_ni && sup_en) begin
+      sup_cyc = sup_cyc + 1;
+      if (can_go && (|dispatch_valid_i)) sup_capture = sup_capture + 1;
+      else if (can_go && !(|dispatch_valid_i)) sup_starve = sup_starve + 1;
+      else if (|dispatch_valid_i) sup_backp = sup_backp + 1;
+      if ((sup_cyc % 500000) == 499999)
+        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d at=%m",
+                 sup_cyc + 1, sup_capture, sup_starve, sup_backp);
+    end
+  end
+  final begin
+    if (sup_en)
+      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d at=%m",
+               sup_cyc, sup_capture, sup_starve, sup_backp);
+  end
+//pragma translate_on
+
 endmodule
