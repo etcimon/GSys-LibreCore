@@ -15089,3 +15089,33 @@ KEY consequence: if aluflat lands ~0.55-0.57, the linear model holds and
 the DOMINANT cost is the per-instruction marginal 1.75cy — a streaming
 throughput limit NOT explained by the branch. If aluflat jumps >>0.6, the
 linear model fails and per-branch serialization dominates everything.
+
+## ALUFLAT VERDICT — TWO INDEPENDENT LIMITERS CONFIRMED
+mc_aluflat (202-instr body, branch amortized to negligible): uniform marginal
+0.6474 instr/cy. Compare: mc_aluind 0.37 (4-instr iter), mc_aluunroll 0.54
+(34-instr), mc_aluflat 0.647 (202-instr). Same-run control mc_aluunroll
+reproduced 0.5397 exactly — comparability clean.
+READOUT:
+1. Per-branch cost is REAL: rate rises monotonically as branches amortize.
+   Iteration cost model: ind->unroll marginal 1.75cy/instr, unroll->flat
+   marginal 1.48 — marginals DECLINE with scale (concave): branch effects
+   bleed into the body through pipeline overlap/fill-drain, not a clean
+   fixed+linear split.
+2. The streaming cap is REAL and branch-independent: even with branch cost
+   amortized to ~0.02cy/instr, independent-add streaming caps at 0.647 —
+   far below the 2-wide theoretical 2.0/cy. Something in the supply->issue
+   ->completion path caps streaming throughput. NOT the dispatch group
+   handshake (grpslow proof). Next suspect split: frontend/decode supply
+   vs IQ/issue/completion acceptance — UNRESOLVED.
+NEXT EXPERIMENT — decisive and cheap RTL: extend the stall census with
+dispatch-input counters in ooo_dispatch (behind the existing stall_census
+plusarg, no new infrastructure):
+  sup_starve  += can_go-capture-conditions-ok && !(|dispatch_valid_i)
+  sup_backp   += (|dispatch_valid_i) && !can_go (optionally per-gate)
+If sup_starve dominates -> frontend/decode supply is the streaming cap.
+If sup_backp dominates -> downstream acceptance is the cap.
+If neither dominates (captures fire freely) -> the cap is downstream of
+capture after all and the starvation readings were equilibrium artifacts;
+then instrument issue/completion similarly.
+This instrumentation rides the next experiment build — cost is trivial,
+the direction it decides is worth the whole campaign.
