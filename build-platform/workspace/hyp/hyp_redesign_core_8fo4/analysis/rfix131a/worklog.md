@@ -15974,3 +15974,24 @@ sbe FIFO, and the allocation queue all simply clear. The one new correctness bur
 serial design: up to ~4 groups can be in flight simultaneously, so every kill event must
 drain ALL of them (not just the singleton grp_pend/grp_v) — the clear logic must cover
 pipe + FIFO + alloc-queue atomically.
+
+## Fix#2 step 2 COMPLETE (commit 9780e2654) — capture FIFO data path, serial gate kept
+
+- cfifo (depth 8) in `g6lc_ooo_dispatch`: sbe/orig/valid frozen at capture, memdep
+  verdict side-written at capture+1 (1-cycle delayed write pointer), publish reads
+  the FIFO head instead of the live presentation. `capture_pop_o` strobes the
+  captured lanes at the capture edge; `alloc_valid_o/alloc_sbe_o` re-present the
+  held group's frozen record at the ack edge. Wired through issue_stage
+  (tied off in slice/inorder branches). Both lint variants clean (0 warnings).
+- Serial invariant makes frozen capture-time trans_ids exactly correct — no id
+  rewrite needed until step 3. Slot inner trans_id field consumers are
+  translate_off observability only.
+- Step 3 design refinement (decided after step 2): the publish-group tail lives
+  INSIDE the cfifo rather than as a duplicate snapshot FIFO. Entries are born at
+  capture and die at alloc, so cfifo occupancy IS the in-flight count for the
+  credit system. Publish writes the merged pipe-output record (phys tags, ckpt,
+  steer, is_*) back into the cfifo entry when the alloc head is occupied;
+  grp_*_q reloads from the head entry when it drains. Needs: cf_alloc_q pointer,
+  publish-complete flag per entry, head-reload path, credit gate in can_go,
+  and trans_id re-derivation at alloc from the live issue pointer (overlap
+  breaks the capture-time id identity).
