@@ -18630,3 +18630,15 @@ the standard trap-encoded tohost path. Registered the probe in
 `run_hyp8_mc_directed.py` and confirmed it assembles cleanly with the remote
 riscv-none-elf toolchain. The sfencefix validation watcher includes this probe
 in its directed batch.
+
+## rfix131a-60 -- semantic nonzero-vaddr SFENCE shootdown probe
+
+Added `mc_sfence_addr_shootdown`, derived from the SV39 shootdown test but
+using `sfence.vma s4,x0` at the post-remap invalidation points. With NPART=1 it
+runs on the single-hart machine and proves that a nonzero-vaddr SFENCE both
+decodes and actually invalidates the stale translation: the first read fills
+the old buf_a translation, the PTE is remapped to buf_b/buf_a alternately, and
+the post-SFENCE read must observe the new seed. It assembles cleanly with the
+remote toolchain. A supplemental directed run `mc-sfencefix-addr-t1` was
+launched on the sfencefix model. The sfencefix boot witness and status watcher
+are also live.

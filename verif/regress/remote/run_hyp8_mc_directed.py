@@ -109,6 +109,9 @@ TESTS = [
     # mc_sfence_nonzero_probe: sfence.vma rs1 is an architectural vaddr
     # operand; nonzero rs1 must not trip the generic SYSTEM encoding check.
     ('mc_sfence_nonzero_probe','mc_sfence_nonzero_probe.S', [], 'pass'),
+    # mc_sfence_addr_shootdown: remap an SV39 leaf and prove nonzero-vaddr
+    # sfence.vma rs1,x0 invalidates the stale translation (single-hart NPART).
+    ('mc_sfence_addr_shootdown','mc_sfence_addr_shootdown.S', ['-DNPART=1'], 'pass'),
     # mc_printc_dep: OpenSBI printc-shaped prologue/epilogue, same-line
     # store->load forwarding, and alternating emit_empty wrong-path squash
     # churn -- the phys-reg lifetime wedge shape seen in the boot witness.
