@@ -18063,3 +18063,13 @@ was launched on the same squashfix3 model: ghost-commit, speculative bus/walk
 cleanliness, context-switch cleanliness, SV39 load, branch-cancel, CSR-flush,
 and trap-entry coverage. This is parallel validation while the lean-DT boot
 approaches the former kernel wild-pointer window.
+
+### focused smokes pass on squashfix3
+`smokes-squashfix3-t1` completed rc=0 on model sha256
+`55f27e96b376114632a5173db823dd0cdc68f8ba07494c935b1b8bdbb4bc2014`. All eight
+focused speculation/translation smokes pass with zero model errors, bus errors,
+and unexpected walk errors: branch_cancel 489cy, csr_flush_skip 2,396cy,
+ctx_switch_clean 34,891cy, ghost_commit 50,781cy, spec_bus_clean 13,703cy,
+spec_walk_clean 13,948cy, sv39_load 3,812cy, trap_entry_clean 23,377cy.
+This is clean supporting evidence for the squashfix model; tracedb ingestion of
+this smoke batch is still pending because only the multicore ingester exists.
