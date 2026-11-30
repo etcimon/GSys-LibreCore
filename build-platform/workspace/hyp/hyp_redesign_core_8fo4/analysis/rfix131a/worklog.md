@@ -16949,3 +16949,17 @@ Runtime estimate: many hours (100M cycles at box speeds). Check run-hyp8.log for
   WSL-background launchers; run the proxy launch foreground (it's short) and let the
   remote side own the sim
 - Windows-side direct launch fails: rsync missing — must go through WSL python3
+
+## Status checkpoint — deep100m running, forensics paused pending verdict
+
+- deep100m CONFIRMED running on remote: at 500k cycles within 20 min of launch,
+  census streaming (disp-supply/fe-supply/cycprog lines flowing, run-hyp8.log growing)
+- correct-boot scan-phase endpoint refined: last scan-region sample 10.5M cyc (3.37M retired),
+  first out-of-scan sample 15.5M (5.04M wedged) — escape window 3.37M-5.04M retired
+- mutserial at 19.5M cycles still scanning at 5.3M+ retired — overdue but within
+  performance-deficit margin — deep100m is required for the definitive verdict
+- trace-local-pull attempted; direct ssh hangs outside the proxy agent — deferring;
+  remote extraction methodology suffices if more forensics are needed after the verdict
+- NEXT: check deep100m cycprog progression at continuation — key markers: does last_pc
+  leave 0x80012xxx-0x80014xxx scan region, does uart_bytes become nonzero, does retirement
+  rate change. Verdict window: several hours.
