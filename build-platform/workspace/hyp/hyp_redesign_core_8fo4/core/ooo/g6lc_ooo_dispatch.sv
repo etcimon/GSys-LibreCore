@@ -250,6 +250,7 @@ module g6lc_ooo_dispatch
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][CKPT_W-1:0] tid_ckpt_q, tid_ckpt_d;
   logic [PRF_N-1:0] squash_prd_mask;
   logic [FPRF_N-1:0] squash_fprd_mask;
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] cancelled_mask_q;
 
   for (genvar p = 0; p < NP; p++) begin : gen_ports
     assign dispatch_hart[p] = NH > 1 ? HID_W'(dispatch_sbe_i[p].hart_id) : '0;
@@ -575,15 +576,23 @@ module g6lc_ooo_dispatch
     assign fdata_wb_prd[G6LCCfg.NrWbPorts+c]   = '0;
   end
 
-  // Physical destinations of every scoreboard entry cancelled by the current
-  // recovery event. cancelled_mask_i is combinational with mispredict_i, so
-  // rename samples this authoritative mask at the select edge; checkpoint
-  // alloc-mask accumulation alone has a published-but-unmarked coverage hole.
+  // Physical destinations of the scoreboard entries newly cancelled by the
+  // current recovery event. cancelled_mask_i also carries sticky bits of
+  // earlier cancels; their destinations may already have been freed and
+  // reallocated, so they must not participate in a later repair. Edge-filter
+  // the mask: the same-cycle bmiss window is new exactly at the select edge.
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) cancelled_mask_q <= '0;
+    else         cancelled_mask_q <= cancelled_mask_i;
+  end
+
   always_comb begin
+    logic [G6LCCfg.NR_SB_ENTRIES-1:0] newly_cancelled;
+    newly_cancelled = cancelled_mask_i & ~cancelled_mask_q;
     squash_prd_mask = '0;
     squash_fprd_mask = '0;
     for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin
-      if (cancelled_mask_i[t]) begin
+      if (newly_cancelled[t]) begin
         if (!tid_is_fpr_q[t] && tid_prd_q[t] != '0)
           squash_prd_mask[int'(tid_prd_q[t])] = 1'b1;
         if (G6LCCfg.FpPresent && tid_is_fpr_q[t])

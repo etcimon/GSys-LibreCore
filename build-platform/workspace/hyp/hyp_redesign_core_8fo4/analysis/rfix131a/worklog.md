@@ -17990,3 +17990,14 @@ Integration build `hyp8-integ-poshead-squashfix` launched against the closure. N
 lint/build, run the directed zicclsm regression and a printc/speculation witness if
 available, then rerun the lean-DT kernel boot. If the build fails, first suspect is a
 width/type issue in the new masks or dynamic bit indexing, not the architecture of the fix.
+
+### squash-mask correction before validation
+A review of `sb_cancel.sv` caught a correctness flaw in the first squash-mask
+implementation: `cancelled_mask_i` is sticky-cancel bits ORed with the current
+mispredict window. Using the whole mask in a later repair could free a physical
+register that was correctly freed after an earlier cancel and already reallocated
+to correct-path work. The dispatch mask is therefore edge-filtered with a
+registered previous `cancelled_mask_i`; only newly cancelled entries contribute
+scoreboard-authoritative destinations. Sticky entries remain the responsibility
+of the recovery event that first cancelled them. The first squashfix build was
+killed before completion and superseded; use a fresh `squashfix2` tag.
