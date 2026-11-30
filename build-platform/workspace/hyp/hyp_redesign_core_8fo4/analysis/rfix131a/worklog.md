@@ -18676,3 +18676,10 @@ walk errors appeared in either probe.
 
 The lean-DT sfencefix boot witness is running and the remote status watcher is
 active.
+
+A second long-horizon sfencefix boot witness was launched in parallel:
+`hyp8-bootwitness-sfencefix-long1`, same model/firmware/plusargs but with a
+1,000,000,000-cycle budget. This avoids losing wall-clock if the first witness
+proves healthy but reaches its 200M cap before OpenWrt userspace. The main
+200M witness remains the first fault detector and is watched by the corrected
+`sfencefix-status` watcher.
