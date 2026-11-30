@@ -18054,3 +18054,12 @@ canonical `core/` tree does not yet contain the redesign recovery structure
 (`g6lc_rename_recover.sv` exists only in the hyp redesign/closure lineage), so
 canonical promotion remains a separate integration task rather than a simple
 file copy.
+
+### smoke validation launched in parallel
+The integration `results.json` input table had been overwritten by the directed
+model helper, so the 24 assembled smoke ELF entries were reconstructed locally on
+the remote (name/tohost/sha only) and a focused smoke run `smokes-squashfix3-t1`
+was launched on the same squashfix3 model: ghost-commit, speculative bus/walk
+cleanliness, context-switch cleanliness, SV39 load, branch-cancel, CSR-flush,
+and trap-entry coverage. This is parallel validation while the lean-DT boot
+approaches the former kernel wild-pointer window.
