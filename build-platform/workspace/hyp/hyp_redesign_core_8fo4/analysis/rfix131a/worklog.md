@@ -17850,3 +17850,20 @@ a pointer -> wild dereference at 0x6088a801f3c080e7 -> oops -> freeze.
    check the extraction/rdata alignment path in load_unit for the non-split case.
 3. The kernel-fault origin: the wild VA is kernel-endianness garbage — possibly a
    misaligned-composed pointer (correct bytes split across wrong positions).
+
+## MESSAGE 651-655 — F4b RESOLVED: freeze is the assertion abort
+- hyp8-bootwitness-1cpu (non-rvfi) hit the SAME load_unit.sv:2003 assertion at the
+  SAME cycle 30,479,441 as the rvfi run — deterministic across runs. xl10b at 146,130,953.
+- The "printc freeze" is NOT a machine hang: the simulator ABORTS at the assertion —
+  uart/cycles stop because the sim dies. F4b closed as artifact.
+- REMAINING OPEN QUESTION: is the assertion a true positive (real misaligned data
+  corruption) or over-strict contract? With Zicclsm, non-wrapping misaligned loads
+  (LH off 1/3/5, LW off 1/2/3) pass through unsplit and SHOULD architecturally retire
+  correct data — but the assertion contract demands exception-completion for every
+  misaligned ldbuf entry. If the contract is wrong, the assertion false-fires — but
+  the kernel corruption (wild VA) still needs explanation. If the contract is right
+  (unsplit misaligned entries must fault because extraction is broken/unsupported),
+  the data corruption explains the kernel crash. THE REPRODUCER SETTLES THIS.
+- F4a (original kernel wild-pointer corruption) may be distinct from the assertion —
+  the assertion fired ~0.5M cycles INTO the oops printing (crash path), so the
+  original corruption cause is still open.
