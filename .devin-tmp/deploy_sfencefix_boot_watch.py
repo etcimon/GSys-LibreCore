@@ -4,13 +4,13 @@ import testharness_proxy as th
 r=th.Remote(th.HOST); r.start_master()
 try:
  script=r'''#!/usr/bin/env python3
-import time,re,subprocess,os
+import time,re,subprocess
 log='/opt/testharness/runs/hyp8-bootwitness-sfencefix-1cpu/output/run-hyp8.log'
 uart='/opt/testharness/runs/hyp8-bootwitness-sfencefix-1cpu/output/uart.txt'
 snap='/opt/testharness/runs/hyp8-bootwitness-sfencefix-1cpu/output/sfencefix-status.txt'
 cycpat=re.compile(r'cyc=(\d+)')
 failpat=re.compile(r'Oops|Kernel panic|bad/missing|invalid opcode|Store/AMO access fault|Load access fault|Load page fault|Store/AMO page fault|UNEXPECTED|ASSERT|%Error')
-successpat=re.compile(r'Welcome to|Please press Enter|reboot: Restarting|Run /sbin/init|init:')
+successpat=re.compile(r'Welcome to|Please press Enter|reboot: Restarting|Run /sbin/init|\ninit:')
 start=time.time(); last=''
 while time.time()-start<8*3600:
     txt=''
@@ -25,8 +25,7 @@ while time.time()-start<8*3600:
     succ=successpat.search(ut)
     proc=subprocess.run(['sh','-c',"ps -eo cmd | grep 'hyp8-integ-poshead-sfencefix/output/model/Variane_testharness' | grep fw_payload | grep -v grep | head -1"],capture_output=True,text=True)
     alive=bool(proc.stdout.strip())
-    status='BOOTING'
-    sig=''
+    status='BOOTING'; sig=''
     if succ: status='SUCCESS_SIG'; sig=succ.group(0)
     if fail: status='FAULT_SIG'; sig=fail.group(0)
     if not alive: status='EXIT'

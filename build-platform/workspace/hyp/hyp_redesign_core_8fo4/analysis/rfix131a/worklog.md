@@ -18698,3 +18698,28 @@ At ~36.75M cycles Linux continued into `Initmem setup node 0` and beyond:
 with no oops/illegal-instruction signature. This is new boot territory for the
 hyp8 machine. Both the 200M primary witness and the 1B long-horizon witness
 remain active.
+
+## rfix131a-63 -- next blocker: hard retirement freeze in kernel locking/memory-init phase
+
+After passing the sfence fault, Linux advanced through memory enumeration and
+reported `Memory: 235848K/262144K available`. Retirement then froze hard at
+cycle ~55.85M:
+
+- retired count fixed at 13,480,881 for millions of cycles
+- final repeated pc: `ffffffff8065f62c`
+- uart output stops immediately after the memory-availability line
+- no `%Error`, assertion, oops, panic, or access/page-fault record
+- dispatch capture and frontend acceptance counts freeze; starvation counters
+  increase, consistent with an empty machine waiting for a redirect/fetch or a
+  pipeline-control drain that never completes
+
+The pc disassembles to the entry of a small kernel locking/percpu accounting
+function. This is a machine-control freeze, not a software spin loop: a spin
+loop would continue retiring instructions.
+
+Evidence capture launched: `hyp8-bootwitness-sfencefix-freezetrace`, budget
+56.5M cycles, with `disp_trace`, `smt_flow_trace`, and `ld_state` enabled for
+57.0M? no — corrected window 55.7M-56.1M would have been preferable, but the
+launched plusargs are `trace_from=55700000 trace_to=56100000`, covering the
+freeze onset at ~55.85M. The long nontraced witness is also approaching the
+same epoch and should confirm determinism.
