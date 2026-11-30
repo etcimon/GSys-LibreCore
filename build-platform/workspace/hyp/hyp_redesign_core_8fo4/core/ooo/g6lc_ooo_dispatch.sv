@@ -243,6 +243,7 @@ module g6lc_ooo_dispatch
   logic [DATA_WB_NR-1:0][PRF_W-1:0] data_wb_prd;
   logic [DATA_WB_NR-1:0][FPRF_W-1:0] fdata_wb_prd;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] tid_is_fpr_q, tid_is_fpr_d;
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] tid_dst_alloc_q, tid_dst_alloc_d;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][FPRF_W-1:0] tid_fprd_q, tid_fprd_d;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][FPRF_W-1:0] tid_fold_q, tid_fold_d;
   logic [G6LCCfg.NrWbPorts-1:0][FPRF_W-1:0] fwb_prd;
@@ -593,9 +594,9 @@ module g6lc_ooo_dispatch
     squash_fprd_mask = '0;
     for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin
       if (newly_cancelled[t]) begin
-        if (!tid_is_fpr_q[t] && tid_prd_q[t] != '0)
+        if (!tid_is_fpr_q[t] && tid_dst_alloc_q[t] && tid_prd_q[t] != '0)
           squash_prd_mask[int'(tid_prd_q[t])] = 1'b1;
-        if (G6LCCfg.FpPresent && tid_is_fpr_q[t])
+        if (G6LCCfg.FpPresent && tid_is_fpr_q[t] && tid_dst_alloc_q[t])
           squash_fprd_mask[int'(tid_fprd_q[t])] = 1'b1;
       end
     end
@@ -1259,6 +1260,18 @@ module g6lc_ooo_dispatch
       if (dispatch_ack_o[p]) tid_is_fpr_d[grp_tid[p]] = grp_is_fpr_rd_q[p];
     if (flush_i) tid_is_fpr_d = '0;
   end
+  // Whether rename allocated a fresh destination physical register for this
+  // transaction. prd_o deliberately reports the old mapping for non-writing
+  // lanes, so the recovery squash mask must not use tid_prd_q without this
+  // allocation bit.
+  always_comb begin
+    tid_dst_alloc_d = tid_dst_alloc_q;
+    for (int unsigned p = 0; p < NP; p++)
+      if (dispatch_ack_o[p])
+        tid_dst_alloc_d[grp_tid[p]] = grp_is_fpr_rd_q[p] ||
+            ((grp_sbe_q[p].fu != ACCEL) && (grp_sbe_q[p].rd != 5'd0));
+    if (flush_i) tid_dst_alloc_d = '0;
+  end
   always_comb begin
     tid_fprd_d = tid_fprd_q;
     for (int unsigned p = 0; p < NP; p++)
@@ -1298,6 +1311,7 @@ module g6lc_ooo_dispatch
       tid_is_st_q <= '0;
       tid_late_result_q <= '0;
       tid_is_fpr_q <= '0;
+      tid_dst_alloc_q <= '0;
       tid_fprd_q <= '0;
       tid_fold_q <= '0;
       tid_ckpt_q <= '1;
@@ -1310,6 +1324,7 @@ module g6lc_ooo_dispatch
       tid_is_st_q <= tid_is_st_d;
       tid_late_result_q <= tid_late_result_d;
       tid_is_fpr_q <= tid_is_fpr_d;
+      tid_dst_alloc_q <= tid_dst_alloc_d;
       tid_fprd_q <= tid_fprd_d;
       tid_fold_q <= tid_fold_d;
       tid_ckpt_q <= tid_ckpt_d;

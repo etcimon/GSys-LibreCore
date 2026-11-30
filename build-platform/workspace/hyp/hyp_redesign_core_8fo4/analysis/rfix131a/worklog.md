@@ -18001,3 +18001,12 @@ registered previous `cancelled_mask_i`; only newly cancelled entries contribute
 scoreboard-authoritative destinations. Sticky entries remain the responsibility
 of the recovery event that first cancelled them. The first squashfix build was
 killed before completion and superseded; use a fresh `squashfix2` tag.
+
+### squash-mask second correction: destination-allocation bit required
+`prd_o` intentionally reports the old mapping for lanes that do not write a
+destination, so `tid_prd_q` alone is not an allocation record. Added
+`tid_dst_alloc_q` at dispatch-ack time and qualified both integer and FP
+squash masks with it. Without this filter, stores/branches and other
+non-writing cancelled entries could free the live physical register of an
+unrelated correct-path producer. This was caught by static review before the
+validation build completed; use a fresh `squashfix3` tag.
