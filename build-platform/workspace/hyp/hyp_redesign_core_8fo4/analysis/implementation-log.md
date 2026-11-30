@@ -7405,3 +7405,17 @@ After the r68 and former-freeze checkpoints passed, the primary iqkill boot cont
 The payload DTB contains `timebase-frequency = <0xbebc20>` (12,500,000 Hz). The Verilator harness toggles RTC every two core clock cycles, so CLINT `mtime` increments approximately once every four core cycles. Therefore one Linux guest second at the advertised timebase costs about 50 million core cycles. The disassembled `MAX_SAMPLES_PER_BIT` comparison uses 6, consistent with `HZ=100`; crediting 256 entropy bits then requires at least 256 timer callbacks / jiffies even in the best `samples_per_bit=1` case, or roughly 128 million additional core cycles after entropy generation begins. Thus neither the 80M-cycle primary witness nor the 160M-cycle long witness can prove CRNG completion if entropy generation starts around cycle 55-56M. This is currently a simulation-time scaling/test-budget constraint, not evidence of a new machine retirement fault. The core remains live and retires ~150k instructions per 500k cycles inside BLAKE2s.
 
 Next validation options: (a) run a substantially longer witness, accepting multi-hundred-million-cycle cost; (b) adjust the simulation DT/RTC timebase relationship so guest timer time advances faster in core cycles; or (c) use a boot-time diagnostic entropy/trust override only as a classification experiment, not as proof of the production boot path. No RTL fix is justified from this evidence yet.
+
+### 2026-07-08 — fast-time entropy-classification boot witness launched
+
+The primary canonical-time iqkill witness completed its 80M-cycle budget without a machine assertion, oops, panic, or retirement freeze. It retired 20,769,109 instructions and ended still inside the Linux entropy-generation phase. This confirms boot liveness but cannot complete OpenWrt because the advertised 12.5 MHz timebase makes early CRNG initialization cost at least roughly 128M additional core cycles after the memory line.
+
+The independent 160M canonical-time long witness was stopped after the timing analysis showed that even the best-case CRNG-ready epoch is beyond its cap. Its artifacts remain under `/opt/testharness/runs/hyp8-bootwitness-iqkill-long1/`; it was not a fault reproduction.
+
+For functional boot validation I created a reproducible accelerated-timer firmware variant. `verif/regress/remote/hyp8/patch_fw_fasttime.py` parses the embedded FDT and patches only `/cpus/timebase-frequency` from 12,500,000 to 32,768 Hz, the timebase used by the older simulation device trees. The script was run remotely and its output is byte-identical to the initially hand-verified patch:
+
+- input firmware sha256 `46f7fbe3e10e0f1a55c62ddb58fd114b8e207cb1d65a83a8f69c5bddf7e43efc`
+- fast-time firmware sha256 `6079ada8a4bf465dbc010fdee19433f5b2c4fec9b4c6769fd25121295a6bba82`
+- patched cell offset `0x1f19c`
+
+The accelerated-timer witness `hyp8-bootwitness-iqkill-fasttime` is now running on the validated iqkill model (`7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021`) with a 120M-cycle budget. This is a functional boot experiment: it does not replace canonical-time validation, but it removes a known simulation-time scaling artifact so remaining pipeline/microarchitecture faults can be isolated and fixed. A remote watcher records cycle/retirement/UART milestones in `/tmp/watch_iqkill_fasttime.out`.
