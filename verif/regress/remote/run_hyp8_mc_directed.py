@@ -114,6 +114,11 @@ TESTS = [
     ('mc_sfence_addr_shootdown','mc_sfence_addr_shootdown.S', ['-DNPART=1'], 'pass'),
     # mc_mtimer_wake: CLINT mtimecmp/MTIE must wake WFI and deliver cause 7.
     ('mc_mtimer_wake',        'mc_mtimer_wake.S',        [], 'pass'),
+    # mc_stip_inject: M timer handler injects mip.STIP; S-mode must take cause 5.
+    ('mc_stip_inject',       'mc_stip_inject.S',       [], 'pass'),
+    ('mc_stip_active',        'mc_stip_active.S',        [], 'pass'),
+    ('mc_sstc_timer',         'mc_sstc_timer.S',         [], 'pass'),
+    ('mc_sstc_poll',          'mc_sstc_poll.S',          [], 'pass'),
     # mc_rdtime_trial: Linux random.c trial-loop rdtime discrimination
     # probe; info-only, encodes num_different+1 in tohost bits [20:8].
     ('mc_rdtime_trial',       'mc_rdtime_trial.S',       [], 'info'),
