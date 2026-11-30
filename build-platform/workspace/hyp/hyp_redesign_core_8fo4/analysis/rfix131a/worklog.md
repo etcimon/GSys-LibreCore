@@ -17907,3 +17907,55 @@ strict exception/drain assertions, including the control covered by `mc_zicclsm_
   relaunch the lean-DT Linux boot witness and observe whether it advances beyond the former
   assertion point. If non-wrapping data mismatches appear, the assertion was masking a real
   result-path bug and the next target is `g6lc_lu_result`/byte-lane extraction.
+
+## MESSAGE 661-670 — assertion fix built; probe data correct; original kernel fault reclassified
+
+### Poshead-miswrap build + directed evidence
+- `hyp8-integ-poshead-miswrap` linted clean and built successfully; model sha
+  `06bf8dbdaa703c4b74b9d70c586e96e3f0693a622c519cda3efa98e9a0ce174e`.
+- First fixed-model run `mc-nonwrap-poshead-fix-t1`: **zero assertions**. The former
+  490-cycle `misaligned_entry_excepts` abort is gone. `mc_zicclsm_ooo_overlap` passes
+  in 40,035 cycles as the wrapping regression control.
+- RVFI evidence from the nonwrap probe: every non-wrapping misaligned load returns exact
+  data (LH@1/3/5, LW@1/2/3), the wrapping LWU@+5 control also returns exact data, and the
+  misaligned store/readback returns the stored bits. The probe initially wedged only
+  because the test compared an unsigned zero-extended `li` constant against a sign-extended
+  `lw`; step 8 is corrected to `lwu`. Fail code 0x108 is even, so the harness correctly did
+  not treat it as an end-of-test verdict. This was a test-oracle bug, not an RTL failure.
+
+### F4a corrected: wild pointer is downstream of an aligned-load/rename corruption, not zicclsm
+The 892MB rvfi trace was mined around the first occurrence of the wild pointer:
+- At scan line 15280364 the aligned table load `ld a1,0(s1)` at pc
+  `0xffffffff8080010a`, address `0xffffffff80a0c5e0`, appears to return
+  `0xffffffff80800116` instead of the table's correct static value
+  `0xffffffff80a09881` (`"debug_boot_weak_hash"`). Earlier reads of the same address
+  at lines 14625046/15256094/15268386 all return the correct value; there are no stores
+  anywhere in the table window, so this is not software memory corruption.
+- The scan function is the kernel boot-parameter table walker at `0xffffffff808000ba`
+  (24-byte entries: name pointer, handler pointer, flags). Correct disassembly verified
+  against the payload bytes.
+- The callee at `0xffffffff8002e8f4` preserves s1/s2/ra on the stack. In the failing
+  iteration the architectural sequence degenerates exactly as if s1/operand state becomes
+  the ra value: final `addi s1,s1,24` writes `0xffffffff8080012e` rather than the next
+  table entry `0xffffffff80a0c5f8`. The next iteration then reads kernel text as a table;
+  the resulting misaligned text bytes compose the so-called wild pointer
+  `0x6088a801f3c080e7`. In other words, the wild pointer is a downstream symptom, not the
+  root fault.
+- Important caveat: the rvfi writeback view has internal contradictions in this window
+  (the callee's `mv s2,a1` records the correct string pointer even when the table-load
+  record shows the ra-like wrong value), so do not over-conclude whether the first bad
+  stage is load data, physical-register operand read, or RVFI writeback association. The
+  hard architectural fact is the final s1 corruption and subsequent text-as-table scan.
+- New primary suspect family: OoO rename/physical-register operand capture or publish
+  aliasing under back-to-back epilogue reloads/calls, not the zicclsm extraction path.
+  This is consistent with the independent evidence that all directed zicclsm data values
+  are correct once the over-strict assertion is fixed.
+
+### Immediate continuation
+1. Finish fixed-oracle probe run `mc-nonwrap-poshead-fix-t2`; expected pass if the
+   corrected `lwu` readback is handled properly. Ingest both directed batches.
+2. Launch the lean-DT kernel boot on the miswrap fixed model. It should pass the former
+   assertion point, but F4a may still reproduce as the parse/table corruption.
+3. If F4a reproduces, build a directed kernel-shaped epilogue/table-walk probe and inspect
+   rename/PRF capture-publish state; focus on operand aliasing involving x1/x9/x18 around
+   call/epilogue sequences.

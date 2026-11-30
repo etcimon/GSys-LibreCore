@@ -62,10 +62,10 @@ _start:
   lwu  a1, 5(s0)
   li   a2, 0x08070605
   bne  a1, a2, fail7
-  // step 8: misaligned STORE then readback — SW @+2 = 0xAABBCCDD, verify with LW @+2
+  // step 8: misaligned STORE then readback — SW @+2 = 0xAABBCCDD, verify with LWU @+2
   li   a3, 0xAABBCCDD
   sw   a3, 2(s0)
-  lw   a1, 2(s0)
+  lwu  a1, 2(s0)
   bne  a1, a3, fail8
 
   li   a0, 1
