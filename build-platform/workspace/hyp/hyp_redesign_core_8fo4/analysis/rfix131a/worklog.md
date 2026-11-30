@@ -17516,3 +17516,28 @@ post-sanitize_domain phase.
 ### Scan-cost inflation quantified
 ~5000 node-validations per 2M cycles => ~100 full-tree scans per 2M cycles. Boot needs ~10.
 Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) not just cost.
+
+## MESSAGE 531-540 — scan-driver disassembly: fw_platform_init + fdt_check_imsic_mlevel
+
+### fw_platform_init hart loop (0x80007258+)
+- Iterates /cpus subnodes via fdt_next_subnode (jal 0x80012c1a at 0x8000738a; hot pc 0x8000738e
+  is the mv after the call). Loop ends when next_subnode returns negative; then computes
+  hart-count-derived sizes and calls fdt_check_imsic_mlevel (0x800073be).
+- CONFIRMS the subtree-limit hypothesis: hart enumeration scans correctly terminate at the
+  cpus-close END_NODE — the 2M-window "penetration failure" was correct behavior for these
+  scans, NOT a traversal bug. Whether probe scans penetrate deeper must be tested post-banner
+  in the rvfideep data.
+
+### fdt_check_imsic_mlevel (0x80018660+)
+- Iterates nodes carrying a property (name at rodata 0x80021250) via 0x80014188
+  (fdt_node_offset_by_prop_value-like), reads the prop (0x80013936), byte-swaps cells and
+  compares against 0xb (11). Returns 1 on match. Exits when node iteration goes negative.
+- Structurally terminating: if the prop is absent or unmatched, iteration ends after one
+  pass. Repetition must come from the CALLER (probe loop) or from repeated phase re-entry —
+  rvfideep rvfi will show the actual call cadence.
+
+### State
+- xl10b: ~58M+ cycles, bit-identical to deep100m; passes the 100M novelty boundary in ~1h.
+- rvfideep: launched pid 2699746, 45M budget + rvfi; reaches domain-finalize depth in ~1.5h.
+- No further speculation until the rvfi data lands: it directly shows scan penetration depth
+  per phase, scan cadence, and the exact repetition driver.
