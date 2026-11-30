@@ -18393,3 +18393,51 @@ may legitimately reuse a phys formerly used by ra after ownership transfer. The
 decisive test is writer ordering: whether the most recent writer of the scan
 source phys is the previous scan increment (correct) or a scan-call `jalr`/`ra`
 writer (corrupt). The flowtrace3 analyzer is prepared to answer exactly that.
+
+## rfix131a-52 -- corruption mechanism captured: duplicate load writeback overwrites correct epilogue data
+
+The completed flowtrace3 witness finally captures the exact corruption. The scan
+increment itself is arithmetically correct:
+
+- at 29,823,841 `pc=ffffffff80800142` (`addi s1,s1,24`) writes
+  `0xffffffff8080012e`;
+- its operand record is `a=0xffffffff80800116`, `imm=24`;
+- therefore the scan addi is not bypassing the wrong physical register and is
+  not miscomputing. Its architectural input `s1` really has already been
+  overwritten with the parameq return address.
+
+The overwrite is now isolated to the epilogue restore `ld s1,8(sp)` at
+`pc=ffffffff8002e950`, transid 20 / generation 250068:
+
+- 29,823,684: correct writeback, `data=0xffffffff80a0c5e0` (the scan cursor),
+  `issued=1`;
+- 29,823,685: a second writeback for the same transid/generation/pc,
+  `data=0xffffffff80800116` (the return address), `issued=0`.
+
+The second writeback is the first architecturally destructive event. It explains
+the exact `ra+24` scan cursor without any scan-add arithmetic fault.
+
+A sweep of flowtrace3 finds ten close duplicate load-port writebacks for the
+same transid. Many contain `0xffffffff80800116` in one half of the pair and the
+plausible load data in the other. Examples include scan-table loads at
+`0xffffffff8080010a` where the return address and correct pointer appear in
+opposite orders. This is therefore a systemic duplicate/misattributed load
+completion bug, not a one-off rename alias.
+
+The load-unit cycle view shows live load-buffer slots remaining nonzero after
+the epilogue burst and a response stream in which rid ownership is difficult to
+infer from the coarse trace. The exact failure is therefore in load completion
+lifetime/ownership rather than rename arithmetic. Candidate mechanisms now
+narrowed to:
+
+1. stale or replayed load-buffer entries surviving cancellation/trans_id reuse;
+2. duplicate or late D$ responses overwriting a re-used load-buffer slot;
+3. zicclsm held split completions surviving wrong-path cancellation and later
+   colliding with a new occupant of the same trans_id;
+4. a load-unit publish/pop race that presents a slot after its valid bit or
+   response ownership has changed.
+
+A focused witness `hyp8-bootwitness-squashfix3-ldtrace` has been launched with
+`+ld_trace +ld_lo=29822000 +ld_hi=29824050`. That trace prints load-buffer slot
+trans_ids, request ids, response ids/data, and load-unit writebacks in the exact
+fault window and should distinguish these mechanisms directly.
