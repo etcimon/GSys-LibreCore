@@ -17597,3 +17597,12 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
 
 ### Box state
 3 sims running: xl10b (10B), rvfideep (45M+rvfi), 1cpu (1B) — 6 of 12 cores.
+
+## MESSAGE 571-575 — experiment state checkpoint
+- 1cpu sim confirmed running healthy (pid 2712969): 1M cycles / 275k retired — early-boot
+  retirement rate similar to control (expected: pre-scan setup dominates the first ~1M).
+  The decisive measurement is banner arrival: 29-30M cycles in the 8cpu control.
+- xl10b at 87M — novelty boundary in ~30min at current rates (3-way box contention).
+- rvfideep at 24M — approaching banner window with full rvfi capture.
+- Kernel-phase watchpoints prepared: pcs>=0x80200000 = payload entry; uart growth with
+  Linux boot messages = kernel phase confirmation.
