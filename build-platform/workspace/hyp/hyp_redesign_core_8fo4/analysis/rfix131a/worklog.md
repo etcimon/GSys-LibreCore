@@ -16738,3 +16738,35 @@ pinpoints the miscomputation. Trace lives at
 - c9223c50a hardening: zero violations in 20M cycles. Bit-identical to mutserial retirement.
 - Awaiting promotion decision after F2 resolution (they may share a root cause if the
   control-flow fault traces to dispatch/branch microarchitecture).
+
+## F2 additional evidence — stall census, hart topology, ABI sign-extension lead
+
+### Stall census at 2M cycles (mutserial, hart0)
+- ipc=0.277 (vs 1.788 on directed alu streams) — machine is heavily stalled
+- disp-supply: backp=1594102 of 2M cycles (80% backpressured), grp=1586413 pend=1270263
+- fe-supply: acc=536479 rsp=393581 noftq=148427 noq=676116 dblk=405203
+- retired mix: ld=126281 st=30301 alu=316138 br=80978 mul=1 csr=4 — branchy byte-scan stream
+- held st_sb=54555 — store scoreboard holds ~1.8x retired store count
+- only 8 flushes in 2M cycles
+
+### Hart topology
+- zero gen_core[1] and zero hart=1 lines in entire log — only hart0 active
+- either single-hart witness config or companion hart never starts/parks instantly
+- multicore-interaction loop hypothesis: unconfirmed, needs config check next session
+
+### Scan-loop caller identified
+- fdt_ro_probe_ is called from inside `fdt_get_string` (caller at 0x80012e5e region)
+- scans are property-name string validations — normal boot activity IF progressing
+- fdt_get_string returns pointer-or-negative-error; RV64 ABI sign-extension of int return
+  values is a classic microarch fault location: if return-value sign-extension is wrong in
+  some path, error checks break deterministically and callers retry forever
+- this matches ALL evidence: correct data in, correct arithmetic, wrong control decision
+
+### Next-session sharp experiments (ordered)
+1. Extract the exact value flow at one fdt_get_string return: what a0 (return) is and how
+   the caller tests it — decisive for the sign-extension hypothesis. Bounded: ~100 trace lines
+   around one scan exit.
+2. Check witness config for hart count (single vs dual) — rules multicore in/out.
+3. Investigate backp=80% stall storm as separate performance anomaly (grp/pend counters
+   suggest dispatch-level backpressure pathology, possibly related to the F1 hardened logic).
+4. Spike golden reference if 1-3 stall.
