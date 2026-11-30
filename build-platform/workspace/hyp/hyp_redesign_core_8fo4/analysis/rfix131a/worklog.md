@@ -17488,3 +17488,31 @@ Validated surfaces on poshead (single-hart machine):
 Not yet validated (will be exercised when kernel starts): ecall SBI service path from
 S-mode Linux, timer interrupt delivery, kernel-space demand paging under load.
 xl10b is the validation vehicle; watchpoints: pcs>=0x80200000 = kernel entry.
+
+## MESSAGE 516-530 — deep-rvfi witness launched + scan-semantics reinterpretation hypothesis
+
+### rvfideep experiment (decisive root-cause vehicle)
+- xl10b/deep100m run with +rvfi_notrace: NO rvfi at depth — penetration question unanswerable
+  from existing data. Launched `hyp8-bootwitness-rvfideep`: poshead model, same frozen elf,
+  45M-cycle budget, rvfi capture ENABLED (core trace off), cycprog 500k. Reaches the
+  domain-finalize phase (37M+) with full memory-level visibility in ~1.5-2h wall-clock.
+- Both sims confirmed running: xl10b pid 2659090 (10B), rvfideep pid 2699746 (45M+rvfi).
+
+### Critical scan-semantics reinterpretation hypothesis (to test against rvfi data)
+The "penetration failure" at cpus-close (struct 0x1298) may be CORRECT subtree-limited
+scanning: fw_platform_init hart enumeration iterates ONLY the /cpus subtree, so scans
+correctly terminate at the cpus-close END_NODE. The 2M window was all fw_platform_init,
+hence no penetration — possibly no bug at all in that window. The decisive test in the
+rvfi data: post-banner probe scans (irqchip/ipi/timer at 30-37M) MUST penetrate into the
+soc node (0x1330+) to find devices. If they do: no scan bug, boot is merely glacial.
+If they don't: genuine depth/traversal fault confirmed at the exact phase where it matters.
+
+### xl10b determinism note
+xl10b is bit-identical to deep100m through 100M cycles (verified: same pc at same cycle at
+53M). xl10b produces NO new information until it passes 100M — est. ~1h from now at
+~40Mcyc/hr. deep100m's capped end-state: 100M cycles / 28.55M retired, still scan-heavy in
+post-sanitize_domain phase.
+
+### Scan-cost inflation quantified
+~5000 node-validations per 2M cycles => ~100 full-tree scans per 2M cycles. Boot needs ~10.
+Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) not just cost.
