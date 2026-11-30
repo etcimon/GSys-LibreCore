@@ -17215,3 +17215,23 @@ even have a xlnx-uartlite node (if not, why is its parse function hot — misdir
 - deep100m control: 44.5M cycles / 12.6M retired, scan-confined as expected
 - poshead mc-l3scan ingested to tracedb
 - PROMOTION CANDIDATES: c9223c50a (hardening) + 09a9275b6 (poshead) — pending boot-scale validation
+
+
+### Session close (continuation 3) — chain state and probe-diversity evidence
+- poshead boot witness relaunched successfully (first launch died silently — WSL-detach lesson
+  re-applies: witnesses must be launched via foreground proxy invocation ~90s; the sim
+  self-detaches remote-side). run-hyp8.log established, 2 sims running (witness + deep100m).
+- Probe-diversity evidence: stringtable distinct addresses accessed early=52 vs late=122 in the
+  2M-cycle trace — the probing covers MORE distinct positions over time. Consistent with either
+  slow progression through a long probe sequence OR a multi-probe cyclic loop. deep100m's
+  47M-cycle scan confinement favors cyclic-loop or extremely-slow progression. NOT a simple
+  identical-scan hard loop — scan microbehavior is correct; the loop (if any) is at the
+  driver-probe cadence level.
+- NEXT SESSION priorities in order:
+  1. poshead boot witness verdict (zero assertions + retirement progress vs mutserial baseline)
+  2. if poshead witness clean: launch poshead 20M boot — compare scan behavior vs deep100m
+     (prediction recorded: identical scanning — ROB functionally benign — but the 20M poshead
+     boot survives assertions that would kill unfixed machines, enabling deeper boot validation)
+  3. F2 next extraction: sbi_strcmp argument histogram + probe-key advance-rate measurement
+  4. consider a correct-machine reference: fix the spike invocation or extract OpenSBI probe
+     sequence from source to calculate the EXPECTED scan-instruction count analytically
