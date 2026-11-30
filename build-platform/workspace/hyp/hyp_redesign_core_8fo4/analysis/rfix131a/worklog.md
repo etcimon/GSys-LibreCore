@@ -16814,3 +16814,38 @@ depth never decrements.
 ### Parallel validated state (unchanged)
 - F1 (ROB head-stop): c9223c50a hardening zero-violation through 20M cycles — fixed/contained.
 - Hardened ≡ mutserial bit-identical retirement — hardening is behavior-preserving.
+
+## F2 PRECISION LOCALIZATION — scan dies at the len-0x14 prop-skip at e060→e080
+
+### Ground-truth blob layout (from fw_payload.elf)
+Header: totalsize 0x197d, off_dt_struct 0x38, size_dt_struct 0x1740, version 17.
+Structure: e038 BEGIN_NODE(root), e040 PROP len=4, e050 PROP len=4,
+e060 **PROP len=0x14** (the root `compatible` = "eth,ariane-bare-dev"), e080 PROP len=0x33
+("GSys LibreCore hyp8-..." = model/compatible-ish)...
+
+### Exact failure point
+- Correct traversal: PROP at e060 has len 0x14 → skip 12+0x14=0x20 bytes → next tag at **e080**.
+- Observed: scan reads tag at e040, e050, e060 — the len-4 skips advance correctly (0x10 each) —
+  but the scan NEVER reads e080. It dies/restarts exactly at the len-0x14 skip.
+- len-4 skip works; len-0x14 skip fails. Byte-swap arithmetic verified correct on paper for both
+  values (0x04000000 → 4; 0x14000000 → 0x14) — so either the machine's computation diverges from
+  paper analysis for this input sequence, or the failure is in the surrounding control flow:
+  the prop at e060 is the FIRST prop whose VALUE is a string the search actually memcmps
+  (the compatible), so the failure may be in the memcmp/match-decision path rather than the skip.
+- fdt_next_tag tag dispatch is a COMPUTED JUMP TABLE (lw + add + jr a5 at 0x800129d4-d8) —
+  indirect multi-target control flow, exactly what branch-predictor/directed-test coverage
+  handles poorly. Suspect: wrong case arm or wrong return-path prediction corrupting state
+  in the PROP arm specifically when the match-check path intervenes.
+
+### THE decisive next experiment (fully specified)
+Extract the full register-value trace of ONE scan iteration covering e060: the lw of len at
+e064, the byte-swap chain values (slliw/srliw/or writebacks), the skip arithmetic
+(addiw s1,s1,3 / and / add), and the exact pc where the iteration leaves the forward path.
+Compare each writeback against the correct values computed by hand from the blob bytes.
+The FIRST writeback that deviates from correct is the faulty instruction — root cause found.
+Window is bounded (~100 lines around the e060 tag read, e.g. trace lines near the e060 reads
+at lines 16406+). Then: minimal directed repro (minutes-scale test) → fix → verify.
+
+### Why this session ends here
+Context budget. All evidence and the exact next steps are committed in this worklog.
+The investigation is one extraction away from instruction-level root cause.
