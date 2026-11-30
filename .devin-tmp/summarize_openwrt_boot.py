@@ -5,7 +5,7 @@ import testharness_proxy as th
 
 def main(tags):
     r=th.Remote(th.HOST);r.start_master()
-    remote='''import re,json,sys
+    remote=r'''import re,json,sys
 tags=sys.argv[1:]
 out={}
 for d in tags:
@@ -30,7 +30,9 @@ for d in tags:
  out[d]=rec
 print(json.dumps(out,sort_keys=True))
 '''
-    cmd='python3 -c '+repr(remote)+' '+' '.join(tags)
+    import base64
+    enc=base64.b64encode(remote.encode()).decode()
+    cmd="echo "+enc+" | base64 -d | python3 - "+" ".join(tags)
     p=r.run(cmd,check=False,capture=True,timeout=30)
     r.close()
     if p.returncode or not p.stdout.strip():
