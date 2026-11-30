@@ -17570,3 +17570,30 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
 - xl10b: 73M cycles / 20.9M retired — novelty boundary (100M) in ~30-40min.
 - rvfideep: 10M cycles / 2.8M retired / 334MB trace — captures to 45M.
 - Next decisive data: xl10b post-100M behavior; rvfideep scan-driver cadence when complete.
+
+## MESSAGE 556-570 — 1-cpu DT experiment launched (controlled DT-lever measurement)
+
+### Motivation (decisive measurements this session)
+- 98.8% of ALL retired instructions are fdt-scan+string work — the boot is scan-dominated
+- Scan work is legitimate (valid relocated FDT, full penetration, no restarts) — VOLUME is
+  the anomaly. Boot dtb extracted and decompiled: 8 cpu nodes + maxcpus=8 on a single-hart
+  machine — 7 phantom harts drive per-hart scan/fixup operations AND inflate every traversal
+  (cpu subtree = ~70% of the struct section).
+
+### Experiment construction
+- Repo already carries the single-hart source: g6lc-hyp8-linux.dts → g6lc-hyp8.dts →
+  g6lc-hyp8-platform.dtsi (same platform/memory/initrd; bootargs maxcpus=1). Compiled with
+  dtc: 2115 bytes vs 6269 (66% smaller), 1 cpu node, clint/plic reference cpu0 intc only.
+- Patched into a copy of the frozen fw_payload.elf at the embedded-dtb file offset 0x1f000
+  (vaddr 0x8001e000), zero-padding the remainder of the original totalsize region. Staged as
+  /opt/testharness/runs/fw1cpu-stage/output/fw_payload.elf sha256 46f7fbe3e10e0f1a...
+- Launched `hyp8-bootwitness-1cpu` (poshead model, 1B budget) — controlled comparison vs
+  xl10b: same machine, same firmware, only the DT differs (size + phantom harts + maxcpus).
+
+### Measurement plan
+- First direct signal: banner arrival cycle in 1cpu vs 29-30M in the 8cpu boots.
+- Then: payload handoff (pcs>=0x80200000), scan fraction of retirement.
+- xl10b continues as the 8cpu control — passes the 100M novelty boundary imminently.
+
+### Box state
+3 sims running: xl10b (10B), rvfideep (45M+rvfi), 1cpu (1B) — 6 of 12 cores.
