@@ -17867,3 +17867,43 @@ a pointer -> wild dereference at 0x6088a801f3c080e7 -> oops -> freeze.
 - F4a (original kernel wild-pointer corruption) may be distinct from the assertion —
   the assertion fired ~0.5M cycles INTO the oops printing (crash path), so the
   original corruption cause is still open.
+
+## MESSAGE 656-660 — F4 contract fixed: non-wrapping zicclsm loads are data-retiring by design
+
+### Directed reproducer
+- New `verif/tests/custom/multicore/mc_zicclsm_nonwrap_probe.S` covers the exact untested shape:
+  non-wrapping misaligned LH at offsets 1/3/5 and LW at offsets 1/2/3, plus wrapping LWU@+5
+  and misaligned-store readback controls. Registered in `run_hyp8_mc_directed.py`.
+- Run `mc-nonwrap-poshead-t2` reproduced the boot assertion in **490 cycles**:
+  `load_unit.sv:2003 misaligned load buffer slot 0 popped without its exception` before any
+  data mismatch could architecturally complete the test. This is the same deterministic
+  contract violation as the Linux boot, but in a minutes-independent directed witness.
+
+### Root-cause contract conclusion
+The assertion/tracker was over-broad for RVZicclsm. `g6lc_zicclsm` deliberately splits only
+accesses that wrap the natural XLEN window; intra-word/non-wrapping misaligned loads pass
+through unsplit and are architecturally supposed to retire correct data through the normal
+byte-shift/result path (`g6lc_lu_result` uses the recorded low address offset). Therefore
+they must not be tracked as exception-owed entries and `misaligned_entry_no_data` must not
+forbid their correct data completion. The old contract predated/ignored this zicclsm shape.
+
+### RTL repair (under validation)
+`core/load_unit.sv` in the hyp8 redesign workspace now distinguishes:
+- `offset_misaligned()` — architectural misalignment (legacy contract when RVZicclsm=0)
+- `offset_misaligned_wraps()` — window-crossing shape that zicclsm splits or that can owe
+  fault/abort completion as a wrapped misaligned access
+
+With `RVZicclsm=1`, `mis_trk_q` and `misaligned_entry_no_data` use only the wrapping-aware
+predicate; with `RVZicclsm=0`, the legacy predicate is unchanged. Wrapping cases retain the
+strict exception/drain assertions, including the control covered by `mc_zicclsm_ooo_overlap`.
+
+### Validation chain launched
+- Poshead closure `closure-poshead` patched with the same load-unit change while preserving
+  the validated poshead baseline (no unrelated A140 timing edit pulled into the closure).
+- Manifest sha for closure `load_unit.sv`: `5ddd8033dcfae9040f4889c2aa8c7496d7c8a57358fe8d6dbea224ef1c5e4baa`.
+- Remote integration build launched as `hyp8-integ-poshead-miswrap`.
+- Next evidence gates, in order: integration lint/build clean; `mc_zicclsm_nonwrap_probe`
+  passes with exact data; `mc_zicclsm_ooo_overlap` remains a passing wrapping control;
+  relaunch the lean-DT Linux boot witness and observe whether it advances beyond the former
+  assertion point. If non-wrapping data mismatches appear, the assertion was masking a real
+  result-path bug and the next target is `g6lc_lu_result`/byte-lane extraction.

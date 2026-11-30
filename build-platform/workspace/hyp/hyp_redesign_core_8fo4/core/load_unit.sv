@@ -1937,6 +1937,30 @@ assign ldbuf_full = &ldbuf_valid_q;
         return 1'b0;
     endcase
   endfunction
+  // True when a misaligned load WRAPS the natural 8-byte window -- the only
+  // shape zicclsm splits or the MMU can fault as a unit. Non-wrapping
+  // misaligned loads (LH off 1/3/5, LW off 1/2/3) pass through unsplit BY
+  // DESIGN under RVZicclsm and retire correct data through the normal
+  // extraction path (g6lc_lu_result shifts by the recorded offset), so they
+  // must NOT be tracked as exception-owed entries. rfix131a/F4: the kernel
+  // boot died at this assertion on exactly such a correct completion (the
+  // LH/LW-at-small-offset print/memcpy shape), reproducible in M-mode in
+  // 490 cycles by mc_zicclsm_nonwrap_probe.
+  function automatic logic offset_misaligned_wraps(input g6lc_core_pkg::fu_op op,
+                                                   input logic [G6LCCfg.XLEN_ALIGN_BYTES-1:0] off);
+    unique case (op)
+      g6lc_core_pkg::LW, g6lc_core_pkg::LWU, g6lc_core_pkg::FLW,
+      g6lc_core_pkg::HLV_W, g6lc_core_pkg::HLV_WU, g6lc_core_pkg::HLVX_WU:
+        return unsigned'(off) > 4;   // 4-byte access crossing the window
+      g6lc_core_pkg::LH, g6lc_core_pkg::LHU, g6lc_core_pkg::FLH,
+      g6lc_core_pkg::HLV_H, g6lc_core_pkg::HLV_HU, g6lc_core_pkg::HLVX_HU:
+        return off == 7;             // 2-byte access crossing the window
+      g6lc_core_pkg::LD, g6lc_core_pkg::FLD, g6lc_core_pkg::HLV_D:
+        return G6LCCfg.IS_XLEN64 && |off;
+      default:
+        return 1'b0;
+    endcase
+  endfunction
   // A misaligned load is granted before its exception is known, so a
   // misaligned offset in the load buffer is legal. The contract is precise
   // delivery: the entry completes once, with the misaligned exception, and its
@@ -1961,7 +1985,9 @@ assign ldbuf_full = &ldbuf_valid_q;
     end else begin
       for (int i = 0; i < NLD; i++) begin
         if (ldbuf_w && ldbuf_windex == ldbuf_id_t'(i) &&
-            offset_misaligned(ldbuf_wdata.operation, ldbuf_wdata.address_offset))
+            (G6LCCfg.RVZicclsm
+             ? offset_misaligned_wraps(ldbuf_wdata.operation, ldbuf_wdata.address_offset)
+             : offset_misaligned(ldbuf_wdata.operation, ldbuf_wdata.address_offset)))
           mis_trk_q[i] <= 1'b1;
         else if (ldbuf_pop_oh[i])
           mis_trk_q[i] <= 1'b0;
@@ -2019,7 +2045,10 @@ assign ldbuf_full = &ldbuf_valid_q;
   end
   misaligned_entry_no_data :
   assert property (@(posedge clk_i) disable iff (~rst_ni)
-      ldbuf_r && valid_o && !ex_o.valid |-> !offset_misaligned(ldbuf_rdata.operation, ldbuf_rdata.address_offset))
+      ldbuf_r && valid_o && !ex_o.valid |->
+        !(G6LCCfg.RVZicclsm
+          ? offset_misaligned_wraps(ldbuf_rdata.operation, ldbuf_rdata.address_offset)
+          : offset_misaligned(ldbuf_rdata.operation, ldbuf_rdata.address_offset)))
   else $error("misaligned load buffer entry retired with data");
   misaligned_tval :
   assert property (@(posedge clk_i) disable iff (~rst_ni)
