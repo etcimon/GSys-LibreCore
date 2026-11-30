@@ -315,12 +315,37 @@ module g6lc_rob #(
   // head stayed on the freed slot for a cycle, and sustained retire rate
   // capped far below the NR_RETIRE width (measured: aluunroll ipc 0.538
   // ceiling region with execution-side costs already minimized).
+  // rfix131a poshead: the fast path may only engage for acks that are
+  // verifiably positional -- channel r freeing exactly the entry at head+r.
+  // Non-positional matches (cancel-drop holes, flush-boundary aliases) make
+  // ret_cnt_w over-count the positional advance: head walked off the live
+  // ring while count_q stayed correct (mc_l3_stride_scan abort at cyc 287235,
+  // zero count_sync fires). Positional-prefix counting keeps the fast path
+  // exact; anything uncertain falls back to the sound hole-aware re-anchor,
+  // which corrects drift inside the head-stop tolerance window.
+  logic [NR_RETIRE-1:0] posfire_w;
+  for (genvar r = 0; r < NR_RETIRE; r++) begin : gen_posfire
+    assign posfire_w[r] = ret_fire_w[r] && free_hit[r][head_q + ROB_W'(r)];
+  end
+  logic [ROB_W:0] pos_cnt_w;
+  if (NR_RETIRE == 2) begin : gen_pc2
+    assign pos_cnt_w = posfire_w[0] ? (posfire_w[1] ? (ROB_W+1)'(2) : (ROB_W+1)'(1))
+                                    : (ROB_W+1)'(0);
+  end else begin : gen_pcn
+    always_comb begin
+      pos_cnt_w = '0;
+      for (int unsigned r = 0; r < NR_RETIRE; r++) begin
+        if ((r == 0) || (&posfire_w[r-1:0]))
+          pos_cnt_w += (ROB_W+1)'(posfire_w[r] && ((r == 0) || (&posfire_w[r-1:0])));
+      end
+    end
+  end
   logic [ROB_W-1:0] head_incr;
-  assign head_incr = head_q + ret_cnt_w[ROB_W-1:0];
+  assign head_incr = head_q + pos_cnt_w[ROB_W-1:0];
   always_comb begin
     if (flush_i) begin
       head_d = '0;
-    end else if (|ret_fire_w) begin
+    end else if (|posfire_w) begin
       head_d = head_incr;
     end else begin
       unique case (have_ge)
