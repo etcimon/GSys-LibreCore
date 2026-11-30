@@ -72,6 +72,14 @@ in `lsu_bypass` afterwards. `lsu_bypass` therefore treats `!sb_live_i[tid]` as d
 sticky-marks the queued/output entry so split and response-awairing consumers can release it; correct
 LSU issue is downstream of scoreboard allocation, so absence of liveness is not a new-allocation alias.
 
+The flat canonical IQ deliberately does **not** use `!sb_live_i` as a second kill input. Its per-slot
+cancel verdict is recomputed every cycle while the scoreboard cancellation mask is level-held through
+the commit-drop edge, so the verdict is already latched before liveness can fall; unlike the hyp8
+banked IQ it has no held bank/arbitration record that can survive afterwards. `sb_live_i` therefore
+remains assertion-only in `core/ooo/g6lc_iq.sv`. If a pipelined arbiter, faster reclaim, or trans_id
+epoch reuse is added to the canonical flat queue, this exclusion must be revisited with a realistic
+cancellation/commit-drop leaf.
+
 A cancelled instruction's late result must never complete, wake or supply data for the slot's next
 owner. FPU and divider hold this; the dispatch leaf (scenario 18) still accepts an id-only late
 result, so the remaining producers (pending stores, CSR/AMO commit path, CVXIF/accelerator) are open.
