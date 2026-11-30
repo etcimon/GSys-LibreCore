@@ -18642,3 +18642,13 @@ the post-SFENCE read must observe the new seed. It assembles cleanly with the
 remote toolchain. A supplemental directed run `mc-sfencefix-addr-t1` was
 launched on the sfencefix model. The sfencefix boot witness and status watcher
 are also live.
+
+### SFENCE decode root-cause cross-check
+
+The top-level legacy `core/decoder.sv` confirms the intended ordering: it
+initially marks nonzero rs1/rd SYSTEM encodings illegal, but the SFENCE.VMA
+decode arm then *overwrites* that illegality when privilege and rd==0 are
+valid. The hyp8 three-stage legality rewrite lost that override by ORing the
+generic rs1/rd term after the SFENCE legality term. Exempting
+`c_sf/c_hvv/c_hgv` from the rs1-nonzero term is therefore a faithful repair of
+the rewrite, not a behavioral extension.
