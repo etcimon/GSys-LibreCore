@@ -18620,3 +18620,13 @@ Thus any nonzero-vaddr SFENCE was marked illegal. Patched `g6lc_decode_s3.sv`
 to exempt `c_sf/c_hvv/c_hgv` from the rs1-nonzero legality term while retaining
 the rd==0 requirement. Launched `hyp8-integ-poshead-sfencefix` (tidguard plus
 sfence decode fix) for build and validation.
+
+## rfix131a-59 -- nonzero-rs1 SFENCE probe added
+
+Added `mc_sfence_nonzero_probe`, a minimal M-mode legality oracle that executes
+`sfence.vma a5,x0` with `a5=0x1000`. It passes only if the nonzero-vaddr form
+retires without trapping; an illegal-instruction trap reports mcause through
+the standard trap-encoded tohost path. Registered the probe in
+`run_hyp8_mc_directed.py` and confirmed it assembles cleanly with the remote
+riscv-none-elf toolchain. The sfencefix validation watcher includes this probe
+in its directed batch.

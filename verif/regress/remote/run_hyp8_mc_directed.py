@@ -106,6 +106,9 @@ TESTS = [
     # mc_zicclsm_nonwrap_probe: rfix131a/F4 non-wrapping misaligned load data
     # correctness (the load_unit misaligned_entry_excepts contract probe).
     ('mc_zicclsm_nonwrap_probe','mc_zicclsm_nonwrap_probe.S', [], 'pass'),
+    # mc_sfence_nonzero_probe: sfence.vma rs1 is an architectural vaddr
+    # operand; nonzero rs1 must not trip the generic SYSTEM encoding check.
+    ('mc_sfence_nonzero_probe','mc_sfence_nonzero_probe.S', [], 'pass'),
     # mc_printc_dep: OpenSBI printc-shaped prologue/epilogue, same-line
     # store->load forwarding, and alternating emit_empty wrong-path squash
     # churn -- the phys-reg lifetime wedge shape seen in the boot witness.
