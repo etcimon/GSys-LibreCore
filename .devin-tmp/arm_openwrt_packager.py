@@ -9,7 +9,12 @@ cat > /opt/testharness/package-openwrt-norand-when-ready.sh <<'EOS'
 set -euxo pipefail
 SRC=/opt/testharness/cache/openwrt-norand
 BPID=$(cat /opt/testharness/build-logs/openwrt-norand.pid)
-while kill -0 "$BPID" 2>/dev/null; do sleep 60; done
+IMG=""
+while kill -0 "$BPID" 2>/dev/null; do
+  IMG=$(find "$SRC/build_dir" -path '*linux-sifiveu_generic/Image-initramfs' -type f 2>/dev/null | head -1 || true)
+  if [ -n "$IMG" ]; then S1=$(stat -c%s "$IMG" 2>/dev/null || echo 0); sleep 10; S2=$(stat -c%s "$IMG" 2>/dev/null || echo 1); [ "$S1" = "$S2" ] && [ "$S1" -gt 1000000 ] && break; fi
+  sleep 50
+done
 IMG=$(find "$SRC/build_dir" -path '*linux-sifiveu_generic/Image-initramfs' -type f 2>/dev/null | head -1 || true)
 if [ -z "$IMG" ]; then IMG=$(find "$SRC/build_dir" -path '*linux-sifiveu_generic/Image' -type f 2>/dev/null | head -1 || true); fi
 if [ -z "$IMG" ]; then echo NO_IMAGE; exit 1; fi
