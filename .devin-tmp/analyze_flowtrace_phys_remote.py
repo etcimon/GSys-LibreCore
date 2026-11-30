@@ -4,7 +4,7 @@ import testharness_proxy as th
 r=th.Remote(th.HOST); r.start_master()
 try:
  remote_py=r'''import re,os
-path='/opt/testharness/runs/hyp8-bootwitness-squashfix3-flowtrace/output/run-hyp8.log'
+path='/opt/testharness/runs/hyp8-bootwitness-squashfix3-flowtrace2/output/run-hyp8.log'
 print('size',os.path.getsize(path) if os.path.exists(path) else -1)
 alloc_re=re.compile(r'\[smt-flow\] alloc cycle=(\d+) port=(\d+) id=(\d+) gen=(\d+) hart=(\d+) pc=([0-9a-f]+) insn=([0-9a-f]+) fu=(\d+) op=(\d+) rd=(\d+) rs1=(\d+) rs2=(\d+)')
 wb_re=re.compile(r'\[smt-flow\] wb cycle=(\d+) port=(\d+) id=(\d+) gen=(\d+) hart=(\d+) pc=([0-9a-f]+) issued=([01]) cancelled=([01]) data=([0-9a-f]+) ex=([01])')
@@ -62,6 +62,19 @@ with open(path,errors='replace') as f:
      wbclrs.append({'c':int(m.group(1)),'port':int(m.group(2)),'tid':int(m.group(3)),'prd':int(m.group(4)),'cmt':int(m.group(5))})
     continue
 print('counts alloc wb retire ctl ops dalloc kill wbclr',len(allocs),len(wbs),len(rets),len(ctls),len(ops),len(dallocs),len(kills),len(wbclrs),'maxc',maxc)
+# operands records use $time, not smt_flow_cycle. Calibrate the constant
+# offset using same-id same-pc alloc/operand nearest-forward pairs.
+from collections import Counter
+_delta_hist=Counter()
+_by_ip={}
+for _a in allocs:
+ _by_ip.setdefault((_a['id'],_a['pc']),[]).append(_a['c'])
+for _o in ops:
+ for _ac in _by_ip.get((_o['id'],_o['pc']),[]):
+  _d=_o['c']-_ac
+  if 0<=_d<=80: _delta_hist[_d]+=1
+op_time_delta=_delta_hist.most_common(1)[0][0] if _delta_hist else 0
+print('op_time_delta',op_time_delta,'hist',_delta_hist.most_common(6))
 # Join the architectural scoreboard generation with the rename-time physical mapping.
 dmap={(x['c'],x['tid']):x for x in dallocs}
 byig={}
@@ -104,12 +117,16 @@ if bad:
  center=bad['c']; lo=max(0,center-900); hi=center+160
  # Operand issue record for the bad increment.
  ac=byig.get((bad['id'],bad['gen']))
- op_candidates=[o for o in ops if o['id']==bad['id'] and o['pc']==SCAN_ADDI and (not ac or o['c']>=ac['c']) and o['c']<=bad['c']+20]
+ op_candidates=[]
+ for o in ops:
+  oc=o['c']-op_time_delta
+  if o['id']==bad['id'] and o['pc']==SCAN_ADDI and (not ac or oc>=ac['c']) and oc<=bad['c']+30:
+   oo=dict(o); oo['cycle_est']=oc; op_candidates.append(oo)
  op=op_candidates[0] if op_candidates else None
  print('bad_join alloc',ac)
  print('bad_operand',op)
  if op:
-  print('bad_operand_calc a',hex(op['a']),'b',hex(op['b']),'a+24',hex((op['a']+24)&((1<<64)-1)),'ret',hex(bad['result']))
+  print('bad_operand_calc cyc_est',op.get('cycle_est'),'a',hex(op['a']),'b',hex(op['b']),'a+24',hex((op['a']+24)&((1<<64)-1)),'ret',hex(bad['result']))
  # Previous scan iteration retirements.
  prev=[x for x in scanrets if x['c']<center]
  if prev:

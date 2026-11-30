@@ -18244,3 +18244,40 @@ The first correlated flowtrace witness (`hyp8-bootwitness-squashfix3-flowtrace`)
 Static audit exposed a concrete recovery-lifetime hazard in the squashfix implementation: memory-order/LSU replay uses the same sticky scoreboard `cancelled_mask` as branch wrong-path cancellation, but replayed instructions re-execute through the SAME trans_id and physical destination. The squashfix recovery mask edge-detected the combined cancelled mask, so a replay cancellation coincident with a branch mispredict could cause the replayed instruction's live physical destination to be freed and reallocated. Directed scan-alias probes v5-v8 did not generate any memory-order violations (`mem_viol=0`), explaining why they did not reproduce the boot corruption.
 
 Implemented experiment `squashfix4`: exported sb_cancel's exact branch-only `kill_req` window through scoreboard/issue_stage and used it, rather than edge-detected combined cancellation, to build the recovery squash mask. This distinguishes terminal wrong-path kills from replay cancellations. Integration build `hyp8-integ-poshead-squashfix4` launched. This is a targeted experiment; the corrected flowtrace witness remains the evidence gate before promotion.
+
+## rfix131a-47 -- squashfix4 built; validation launched; readiness hazard is the leading alternative
+
+The squashfix4 integration build completed successfully:
+
+- integration tag: `hyp8-integ-poshead-squashfix4`
+- model sha256: `dfa8d9f96eb26f1f5216111dc58fd92da6ffe4767439e113669367fb20448fc6`
+- build warnings: `%Error: 0`; `compilerPgo=false` as expected for this path
+
+Validation was launched automatically as soon as the model appeared:
+
+- boot witness: `hyp8-bootwitness-squashfix4-1cpu`, budget 200M cycles
+- directed batch: `mc-squashfix4-directed-t1`
+  - includes the original directed set plus `mc_scan_epilogue_alias5` and
+    `mc_scan_epilogue_alias8`
+  - ingestion is automatic after the directed batch completes
+
+The corrected correlated witness `hyp8-bootwitness-squashfix3-flowtrace2` is
+still before its 26.8M-cycle trace window (about 19.6M cycles at build
+completion). `.devin-tmp/analyze_flowtrace_phys_remote.py` has been repointed
+to that witness and now calibrates the `$time`-versus-`smt_flow_cycle` offset
+for operand records instead of comparing those fields directly.
+
+Important interpretive correction for the squashfix4 experiment: the branch-only
+kill window is still the semantically correct recovery mask, but the earlier
+"memory replay re-executes through the same trans_id/physical destination"
+premise is not yet proven. Commit-replay ultimately refetches the load, so the
+corruption may instead be a dependent read-before-write/speculative-wakeup
+hazard: the epilogue load's newly allocated physical register can legitimately
+be a reused old `ra` register, and if `addi s1,s1,24` issues before the `ld s1`
+writeback/replay resolves, it reads the stale `ra+24` value exactly as observed.
+The flowtrace2 analyzer therefore treats writeback ordering, allocation-time
+`rs1_rdy/busy` state, operand forwarding, and physical-register reuse as
+co-equal hypotheses rather than assuming lifetime overlap alone.
+
+Directed alias evidence debt is now closed for ingestion: alias6/7/8 passes for
+miswrap and squashfix3 were ingested into `/opt/testharness/tracedb/hyp8-trace.sqlite`.
