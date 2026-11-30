@@ -190,6 +190,38 @@ module tb_g6lc_lsq_bypass;
     end else begin
       $display("[byp-cancel] sb_live-low head sticky-marked tid=%0d", lsu_ctrl_o.trans_id);
     end
+    // Restoring liveness models TID reuse. The dead-owner mark must persist
+    // rather than being reinterpreted as the slot's next owner.
+    sb_live_i[40] = 1'b1;
+    @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.is_speculative_load_miss) begin
+      $display("FAIL tb_g6lc_lsq_bypass sb_live cancel was not persistent across TID reuse");
+      saw_desync = 1;
+    end else begin
+      $display("[byp-cancel] dead-owner mark persists after tid=%0d liveness reuse", lsu_ctrl_o.trans_id);
+    end
+    pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;
+
+    // The observed boot failure inserted the bypass entry only after commit
+    // had already dropped the owner. Liveness is therefore low before push.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    sb_live_i[41] = 1'b0;
+    push(STORE, 6'd41);
+    @(posedge clk_i); #1; idle();
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.trans_id !== 6'd41 || !lsu_ctrl_o.is_speculative_load_miss) begin
+      $display("FAIL tb_g6lc_lsq_bypass post-commit insert was not cancelled v=%b tid=%0d slm=%b",
+               lsu_ctrl_o.valid, lsu_ctrl_o.trans_id, lsu_ctrl_o.is_speculative_load_miss);
+      saw_desync = 1;
+    end else begin
+      $display("[byp-cancel] post-commit insert immediately marked tid=%0d", lsu_ctrl_o.trans_id);
+    end
+    sb_live_i[41] = 1'b1;
+    @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.is_speculative_load_miss) begin
+      $display("FAIL tb_g6lc_lsq_bypass post-commit insert cancel was not persistent");
+      saw_desync = 1;
+    end
     pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;
     sb_live_i = '1;
     flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
