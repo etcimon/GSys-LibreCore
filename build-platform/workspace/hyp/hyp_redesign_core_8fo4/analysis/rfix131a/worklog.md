@@ -17325,3 +17325,40 @@ init and driver output.
   continuity past 100M since no checkpoint mechanism exists. Bit-identical
   retirement stream expected (same poshead binary as poshead-deep, which matched
   deep100m bit-exactly at 12M).
+
+## MESSAGE 419-435 — post-banner boot flow mapped analytically; init deep in probe phase
+
+### OpenSBI v1.5 boot sequence in sbi_init (fw_payload.elf disassembly, coldboot path)
+1. hsm/pmp/pmu early init, then banner printf at sbi_init+0x308 (pc 0x800009e4) — DONE (~29-30M cycles)
+2. sbi_irqchip_init (+0x344) — scan-heavy probe
+3. sbi_ipi_init (+0x36a) — scan-heavy probe
+4. sbi_tlb_init, sbi_timer_init (+0x3b6), sbi_fwft_init — scan-heavy probes
+5. sbi_domain_finalize (+0x402, calls sanitize_domain 0x8000adac) — scan-heavy
+6. platform final-init callback (jalr a5), sbi_ecall_init — lighter
+7. platform-info printf block (+0x48e onward): features str, ipi/timer/console/hsm/pmu/sysreset device prints — THE "Platform Name:" output
+The printfs after each probe are error paths (followed by sbi_hart_hang) — silence means probes succeed.
+
+### Machine state at 81.5M cycles (deep100m)
+- pc evidence: sanitize_domain+0x162 active since 35-45M window through 81.5M; scan functions
+  dominate; sbi_strlen/sbi_memcpy/sbi_memchr active; one transient uart8250_putc+0x70 sample
+- uart: banner COMPLETE at 315 write events (incl. 11 newline bytes invisible to the original
+  extraction — extraction regex needs DOTALL); ZERO axi uart activity after log-midpoint;
+  no platform-info output yet. The machine is in the scan-heavy probe/domain phase between
+  banner and platform print — steps 2-5 above, each inflated by the scan-cost pathology.
+- retirement advancing steadily (~283k/Mcycles) — no freeze.
+
+### Interpretation
+The boot is a slow progression through scan-heavy init phases, not a hard loop:
+distinct non-scan pcs shift across time windows (af0e sanitize_domain persists because
+domain finalization scans FDT memory regions per-domain). No evidence of tx-poll wedge:
+uart8250 LSR reads return 0x60 (THRE+TEMT both set = tx ready) — the correct boot's printc
+freeze signature is ABSENT here (poshead fixed the ROB family that plausibly caused it).
+Every scan-completion step advances the machine toward the platform-info block and payload
+handoff; each just costs millions of cycles.
+
+### Campaign capacity state
+- deep100m (mutserial): 81.5M/100M — caps in ~1h; post-banner probe phase
+- poshead-deep: ~24M/100M — pre-banner
+- xlong (poshead, 1e9 budget): ~4M/1B — the full-boot continuity vehicle (no checkpointing
+  exists; xlong is the only path past 100M)
+- All retirement streams bit-identical where overlapping (verified at 12M)
