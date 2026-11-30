@@ -17476,3 +17476,15 @@ scan validation continues to rest on the boot itself. No action needed.
 - Conclusion: the paging surface for Linux boot is CLEAR. Combined with earlier
   positive evidence (boot reaching OpenSBI deep init), no known functional faults
   remain on the boot path.
+
+## MESSAGE 511-515 — boot-path validation coverage summary (as of xl10b 47M)
+
+Validated surfaces on poshead (single-hart machine):
+- ROB retire/head machinery: F1 fix, directed repro passes, 2M boot zero-assertion
+- FDT scan path: boot traverses scan correctly through banner (memory-verified at scale)
+- SV39 paging: PTW multi-level navigation + exact PTE readback + correct fault (ptprobe probe)
+- Trap entry machinery: mcause/mtvec/handler chain correct (same path ecall uses)
+- Directed core tests: boot_sanity/l2_write_read/l3_stride_scan/aluunroll pass; branchy budget artifact
+Not yet validated (will be exercised when kernel starts): ecall SBI service path from
+S-mode Linux, timer interrupt delivery, kernel-space demand paging under load.
+xl10b is the validation vehicle; watchpoints: pcs>=0x80200000 = kernel entry.
