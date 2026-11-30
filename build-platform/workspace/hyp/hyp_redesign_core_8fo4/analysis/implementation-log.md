@@ -7519,3 +7519,9 @@ Important source-level detail: before CRNG readiness, `_get_random_bytes()` uses
 ### Reduced-memory downstream diagnostic
 
 Because the first diagnostic witness still had to pay the large page-frame initialization cost, a second diagnostic kernel was generated as `fw1cpu-norand64`: same `__get_random_u32_below` return-zero patch, fast 32768 Hz timebase, but memory reduced to 64 MiB (`0x04000000`) instead of 144 MiB. Its firmware sha256 is `49f0cfab8d7c84df703bf085b7a932e1574f261d91467528c2db236ae0b8cc19`. Witness `hyp8-bootwitness-iqkill-norand64` launched as pid 3297015 with a 160M-cycle budget. The older 144 MiB norand diagnostic pid 3290060 was stopped. This is strictly diagnostic firmware; canonical acceptance remains the unmodified canonical400/fastsmall witnesses.
+
+### OpenSBI packaging path recovered
+
+The missing firmware packaging flow is `software/smt2-linux/scripts/build-opensbi-smt2.sh`. It builds OpenSBI `PLATFORM=generic` with `FW_TEXT_START=0x80000000`, embeds a raw Linux `Image` through `FW_PAYLOAD_PATH`, embeds the DTB through `FW_FDT_PATH`, and copies the resulting `fw_payload.elf`/`fw_payload.bin` into `build-platform/workspace/smt2-linux`. Thus once the no-freelist-random OpenWrt build produces its initramfs kernel `Image`, the existing packaging path can generate a proper replacement boot firmware rather than relying on binary-patched diagnostic ELF images.
+
+The remote no-random OpenWrt build is running in `/opt/testharness/cache/openwrt-norand` using the repository's official OpenWrt v24.10.2 overlay scripts, with `# CONFIG_SLAB_FREELIST_RANDOM is not set` appended to the sifiveu kernel config. This is a software-configuration boot candidate intended to expose downstream RTL faults quickly; canonical400 remains the unmodified acceptance witness.
