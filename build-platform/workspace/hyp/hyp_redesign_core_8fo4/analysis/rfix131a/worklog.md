@@ -18607,3 +18607,16 @@ after bootconsole with scan cursor corruption and the wild address
 `0x6088a801f3c080e7`; tidguard passes that region and the kernel continues
 printing memory reservations. The witness remains running with a 200M-cycle
 budget toward full OpenWrt boot.
+
+## rfix131a-58 -- next fault: nonzero-rs1 SFENCE.VMA decode illegality
+
+After passing the stale-load corruption window, the tidguard boot reached the
+next deterministic kernel fault: Linux reports `Oops - illegal instruction` at
+`__set_fixmap+0x5e`, badaddr instruction bits `0x12078073`. These bits decode
+to `sfence.vma a5,x0`. The legality rewrite incorrectly included all nonzero
+`rs1` SYSTEM/funct3=000 encodings in `ill_rs1rd` without exempting
+SFENCE/HFENCE, whose rs1 field is the architectural virtual-address operand.
+Thus any nonzero-vaddr SFENCE was marked illegal. Patched `g6lc_decode_s3.sv`
+to exempt `c_sf/c_hvv/c_hgv` from the rs1-nonzero legality term while retaining
+the rd==0 requirement. Launched `hyp8-integ-poshead-sfencefix` (tidguard plus
+sfence decode fix) for build and validation.

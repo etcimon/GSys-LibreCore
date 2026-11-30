@@ -181,10 +181,10 @@ module g6lc_decode_s3
 
     // rs1/rd-nonzero encoding under System/funct3=000 (can co-fire with the
     // SFENCE/HFENCE arms, hence it is in the pre-set group)
-    ill_rs1rd = sys_f000 && (instr.itype.rs1 != '0 || instr.itype.rd != '0) &&
-                !(G6LCCfg.RVH && v_i);
-    v_rs1rd   = sys_f000 && (instr.itype.rs1 != '0 || instr.itype.rd != '0) &&
-                G6LCCfg.RVH && v_i;
+    ill_rs1rd = sys_f000 && (((instr.itype.rs1 != '0) && !(c_sf || c_hvv || c_hgv)) ||
+                (instr.itype.rd != '0)) && !(G6LCCfg.RVH && v_i);
+    v_rs1rd   = sys_f000 && (((instr.itype.rs1 != '0) && !(c_sf || c_hvv || c_hgv)) ||
+                (instr.itype.rd != '0)) && G6LCCfg.RVH && v_i;
     // SRET
     ill_sret_u   = c_sret && G6LCCfg.RVU && (priv_lvl_i == riscv::PRIV_LVL_U) &&
                    !(G6LCCfg.RVH && v_i);
