@@ -17235,3 +17235,37 @@ even have a xlnx-uartlite node (if not, why is its parse function hot — misdir
   3. F2 next extraction: sbi_strcmp argument histogram + probe-key advance-rate measurement
   4. consider a correct-machine reference: fix the spike invocation or extract OpenSBI probe
      sequence from source to calculate the EXPECTED scan-instruction count analytically
+
+
+## F1 boot-scale validation COMPLETE + F2 evidence recalibration (session cont.)
+
+### F1 poshead validated at boot scale
+hyp8-bootwitness-poshead (2M cycles): ZERO head-stop/count-sync assertions, retirement healthy
+(~529k/1.9M cycles — IPC ~0.28 matching baseline). pc profile scan-confident — identical region
+to mutserial as predicted (ROB functionally benign). F1 fix chain complete: c9223c50a hardening
++ 09a9275b6 poshead both validated. PROMOTION-READY pending full directed suite (running:
+mc-directed-poshead-t1).
+
+### F2 evidence recalibration — several "anomalies" were noise
+- CRITICAL CORRECTION: the "scan reads past blob end" evidence was jump-table access noise —
+  the fdt_next_tag jump table sits at 0x800231a0 in rodata adjacent to the blob; scan-pc accesses
+  to blob+0x51a4ish are table lookups not garbage traversal. Real overrun: negligible (2-3 hits).
+- Device tree structure fully decoded: 8 cpu nodes with intc children span 0x178-0x1290 (huge
+  subtree); devices nested in soc: clint 0x1330, plic 0x1418, uart 0x1560. Scan struct accesses
+  never exceed 0x1298 — no scan reaches memory/soc/devices IN THE 2M TRACE WINDOW.
+- Scan quantification: 4,996 fdt_offset_ptr validations but only ONE cpus-subtree completion in
+  2M cycles. Scans are numerous and mostly short (per-node property probes) — may be normal.
+- deep100m census pc distribution SHIFTS over time (early<25M: 35 distinct, late>25M: 46,
+  only 20 shared) — progression-like evidence, or very long cycle.
+- HONEST STATE: everything sampled microscopically correct; the only hard anomaly is the
+  3x retirement inflation vs correct-boot comparison of uncertain quality. The probe diversity
+  and pc drift evidence suggest slow progression may be possible. THE DEEP BOOTS ARE THE
+  VERDICT: hyp8-bootwitness-poshead-deep (100M) + deep100m control (at 51M+) — if either
+  escapes the scan region or produces uart_bytes, the boot completes given enough cycles
+  (F2 becomes performance); if both remain scan-confined at 100M, hard loop confirmed and
+  the bisect/regression-window hunt is the remaining path.
+
+### Chains in flight
+- hyp8-bootwitness-poshead-deep: 100M budget, assertion-free binary — primary verdict vehicle
+- hyp8-bootwitness-deep100m: 51M+/100M control
+- mc-directed-poshead-t1: 5-test suite running — promotion regression gate
