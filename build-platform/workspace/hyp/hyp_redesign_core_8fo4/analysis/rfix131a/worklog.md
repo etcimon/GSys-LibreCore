@@ -18586,3 +18586,24 @@ ordinary cacheable loads that can publish data in hyp8 pass through the same
 request memory remain a theoretical residual same-trans_id publication hole;
 if the boot exposes that class, the correct follow-up is an explicit scoreboard
 allocation-generation/tombstone interface rather than widening the heuristic.
+
+## rfix131a-57 -- tidguard passes the former kernel-corruption window
+
+The lean-DT boot witness on the tidguard model has passed the exact former
+failure point. At 31.35M cycles it was already executing in kernel high-half
+space (`pc=0xffffffff8063b37a`); by 31.9M it continued through normal kernel
+boot pcs. No load-unit assertion or wild-pointer oops occurred.
+
+The witness uart now continues beyond `bootconsole [sbi0] enabled` into normal
+Linux initialization:
+
+- `efi: UEFI not found.`
+- `OF: reserved mem: ... mmode_resv1@80000000`
+- `OF: reserved mem: ... mmode_resv0@80040000`
+
+This is decisive experimental confirmation of the stale same-trans_id
+load-buffer lifetime root cause. Prior squashfix models faulted immediately
+after bootconsole with scan cursor corruption and the wild address
+`0x6088a801f3c080e7`; tidguard passes that region and the kernel continues
+printing memory reservations. The witness remains running with a 200M-cycle
+budget toward full OpenWrt boot.
