@@ -18154,3 +18154,27 @@ Analysis helper added locally: `.devin-tmp/analyze_disptrace_remote.py` scans th
 remote witness log for epilogue allocation clusters (`rd` 1/8/9/18), duplicate PRDs,
 and close cross-rd reuse of the same physical register. At launch+5min the boot is
 still before the 29.4M trace window, so no allocation records are expected yet.
+
+### F4a directed probe checkpoint — scanloop repro passes, mechanism narrowed
+New directed test `mc_scan_epilogue_alias` replicates the kernel scan-loop shape:
+loop-carried `s1` cursor, nested `parameq` prologue/epilogue restoring
+`ra/s0/s1/s2`, leaf strlen/strcmp byte loops, alternating match/mismatch paths,
+and immediate range validation after every `addi s1,s1,24`. It passes on the
+squashfix3 model in 603,027 cycles with zero model errors. It is therefore a
+useful regression oracle but not a standalone reproducer: the boot corruption
+needs kernel-scale timing/frequency or an additional ingredient beyond the
+macroscopic instruction shape.
+
+Static review suggests a sharper hypothesis class than generic freelist corruption:
+the epilogue loads can write/forward correct data at their own retirement while a
+later wrong write or bypass outcome overwrites/uses the `s1` physical register as
+`ra`. Candidate mechanisms now prioritized for dispatch-trace discrimination:
+1. physical-register lifetime/reuse overlap;
+2. writeback trans_id/data misassociation in a completion collision;
+3. stale writeback after wrong-path TID drop/reuse (less likely for loads/divs
+   because those units carry cancellation/owner suppression, but not impossible);
+4. operand bypass selecting the wrong writeback port/value.
+`disp_trace` alone cannot see write data, but it can distinguish allocation overlap,
+TID reuse ordering, cancellation timing, and writeback-port ordering. If those are
+inconclusive, the next witness needs `+smt_flow_trace` and load-unit state tracing
+in the same 29.4-30.2M window.
