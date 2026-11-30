@@ -18041,3 +18041,16 @@ phys-reg squash fix) reproduced the boot fault exactly: Linux reached
 at `0x6088a801f3c080e7`, with `epc` in `parameq`. This is the deterministic
 control failure the squashfix boot must now pass. The control sim was stopped
 after capturing that signature to free host resources.
+
+### parity note while squashfix boot runs
+The squashfix RTL edits are identical between the live redesign workspace and the
+nested closure copy used for integration builds for `g6lc_ooo_dispatch.sv`,
+`g6lc_rename.sv`, and `g6lc_rename_recover.sv`. `load_unit.sv` has the same
+wrapping-aware assertion fix in both, but the closure copy is otherwise behind
+the redesign workspace: it still uses `pub_ptree[1].meta.trans_id` while the
+redesign has the A140 direct per-bit publish-transid OR-gather. This is a known
+closure/redesign parity delta, not a missing assertion fix. The top-level
+canonical `core/` tree does not yet contain the redesign recovery structure
+(`g6lc_rename_recover.sv` exists only in the hyp redesign/closure lineage), so
+canonical promotion remains a separate integration task rather than a simple
+file copy.
