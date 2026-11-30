@@ -18073,3 +18073,13 @@ ctx_switch_clean 34,891cy, ghost_commit 50,781cy, spec_bus_clean 13,703cy,
 spec_walk_clean 13,948cy, sv39_load 3,812cy, trap_entry_clean 23,377cy.
 This is clean supporting evidence for the squashfix model; tracedb ingestion of
 this smoke batch is still pending because only the multicore ingester exists.
+
+### smoke ingestion completed; ingester race fixed
+`smokes-squashfix3-t1` is now ingested into `/opt/testharness/tracedb/hyp8-trace.sqlite`:
+all eight focused smokes are present with verdict=pass. The first ingest exposed a
+post-pass taxonomy race (`UNIQUE constraint failed: etype.etype`) when concurrent
+ingest/analysis activity inserts the same derived type. The tracked ingester and
+deployed remote copy are patched to use `INSERT OR IGNORE` for derived etype rows;
+re-ingestion then completed cleanly and grew the database to 473,931,776 bytes.
+This closes the smoke-ingestion debt. The boot watcher was also corrected after
+UART byte records crowded `cycprog` out of its short tail window.
