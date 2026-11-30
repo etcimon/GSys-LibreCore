@@ -188,6 +188,17 @@ module g6lc_iq
     end
   end
 
+  // Kill identity at the IQ boundary: the scoreboard cancellation mask names
+  // a wrong-path slot only until that slot is commit-dropped, while a pipelined
+  // dispatch/entry or a held arbitration record can still be in flight when the
+  // drop lands. Treat loss of scoreboard liveness as the same kill evidence.
+  // Correct entries are downstream of allocation, so live entries are unchanged;
+  // unused slots being low is harmless because every consumer indexes a valid
+  // record's tid. Folding the OR once here keeps one dynamic-indexed kill mask
+  // inside the banks/arbiter instead of adding a second index per consumer.
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] iq_kill_mask;
+  assign iq_kill_mask = cancelled_mask_i | ~sb_live_i;
+
   // ----------------------------------------------------------------------
   // Bank steering: first fit starting at the lane's hint; lane 0 (oldest)
   // claims first. A group is admitted only if every lane fits (dispatch is
@@ -491,7 +502,7 @@ module g6lc_iq
         .WAKE_W   (WAKE_W)
     ) i_bank (
         .clk_i, .rst_ni, .flush_i,
-        .cancelled_mask_i,
+        .cancelled_mask_i(iq_kill_mask),
         .alloc_i          (balloc[b]),
         .alloc_cls_i      (alloc_cls),
         .alloc_lat_i      (alloc_lat),
@@ -634,6 +645,7 @@ module g6lc_iq
       .st_unresolved_mask_i(st_unresolved_mask_i),
       .st_hart_mask_i     (st_hart_mask_i),
       .mem_stall_i        (mem_stall_i),
+      .sb_live_i          (sb_live_i),
       .legal_o            (legal),
       .dbg_st_front_v_o   (dbg_st_front_v),
       .dbg_st_front_tid_o (dbg_st_front_tid)
@@ -705,7 +717,7 @@ module g6lc_iq
       .scoreboard_entry_t(scoreboard_entry_t)
   ) i_arb (
       .clk_i, .rst_ni, .flush_i,
-      .cancelled_mask_i,
+      .cancelled_mask_i(iq_kill_mask),
       .commit_ptr_i,
       .cand_v_i   (cand_v),
       .cand_i_i   (cand_i),
@@ -754,9 +766,9 @@ module g6lc_iq
     dbg_occ = int'(BANKS) * int'(ENTRIES) - tot;
   end
 
-  // st_live_mask_i / sb_live_i are observability-only inputs carried over
-  // from the unbanked queue (its liveness assertions lived at its tail);
-  // they are intentionally unreferenced here pending the assertion port.
+  // st_live_mask_i remains an observability-only input carried over from the
+  // unbanked queue. sb_live_i is part of the IQ kill identity through
+  // iq_kill_mask above.
 
   //pragma translate_off
   // The countdown can represent every producer latency class (the width is

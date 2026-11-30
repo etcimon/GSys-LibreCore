@@ -78,7 +78,7 @@ module tb_g6lc_hyp8_iqleg;
       .csr_oldest_v_i(csr_oldest_v), .csr_oldest_tid_i(csr_oldest_tid),
       .st_oldest_v_i(st_oldest_v), .st_oldest_tid_i(st_oldest_tid),
       .commit_ptr_i(commit_ptr), .st_unresolved_mask_i(st_unres),
-      .st_hart_mask_i(st_hart_mask), .mem_stall_i(mem_stall),
+      .st_hart_mask_i(st_hart_mask), .mem_stall_i(mem_stall), .sb_live_i('1),
       .legal_o(legal)
   );
 

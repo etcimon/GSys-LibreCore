@@ -87,6 +87,10 @@ module g6lc_iq_legal
     input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]        st_unresolved_mask_i,
     input  logic [NH-1:0][G6LCCfg.NR_SB_ENTRIES-1:0] st_hart_mask_i,
     input  logic                                    mem_stall_i,
+    // Scoreboard liveness, used only by the simulation contract below: an IQ
+    // entry whose owner was commit-dropped is already dead even if the bank
+    // needs one more edge to clear it. It is not a live ordering violation.
+    input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]        sb_live_i,
     // Registered legality, per bank per entry.
     output logic [BANKS-1:0][ENTRIES-1:0]           legal_o,
     // Debug: registered per-hart store frontier (oldest unresolved store tid).
@@ -491,7 +495,7 @@ module g6lc_iq_legal
               else $error("g6lc_iq_legal: live entry b=%0d e=%0d carries hart %0d with NH=%0d",
                           b, e, info_hart_i[b][e], NH);
           end
-          if (info_v_i[b][e] && legal_o[b][e] &&
+          if (info_v_i[b][e] && legal_o[b][e] && sb_live_i[info_tid_i[b][e]] &&
               !$isunknown({info_tid_i[b][e], info_cls_i[b][e]})) begin
             r68_iqleg_n <= r68_iqleg_n + 1;
             g6lc_r68_iqleg_head_only: assert (
