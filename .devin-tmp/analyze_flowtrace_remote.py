@@ -43,20 +43,33 @@ for kind,arr in [('A',allocs),('W',wbs),('R',rets)]:
    focus.append((x['c'],kind,x))
 focus.sort()
 print('focus_entries',len(focus))
-for c,k,x in focus[-900:]:
- if k=='A':
-  print(f"{c} A id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} rs1={x['rs1']} rs2={x['rs2']} fu={x['fu']} op={x['op']} insn={x['insn']:x}")
- elif k=='W':
-  print(f"{c} W id={x['id']} g={x['gen']} pc={x['pc']:x} data={x['data']:x} iss={x['issued']} can={x['cancelled']} ex={x['ex']} port={x['port']}")
- else:
-  print(f"{c} R id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} res={x['result']:x} drop={x['drop']} ex={x['ex']} rep={x['replay']}")
-# Mismatch summary: writeback/retire values for scanloop addi s1 and epilogue lds.
+# Find the first scan-loop s1 increment whose result is code-like rather than
+# table-like. This is the architectural corruption epoch; print a tight ledger
+# around it instead of an unbounded rd=1/8/9/18 dump.
+addi_pcs=(0xffffffff80800142,0xffffffff80800140,0xffffffff8080013e,0xffffffff80800144)
+addis=[x for x in rets if x['pc'] in addi_pcs]
+bad=None
+for x in addis:
+ if 0xffffffff80800000 <= x['result'] <= 0xffffffff80805000:
+  bad=x; break
+center=(bad or (addis[-1] if addis else {'c':0,'pc':0,'result':0,'id':-1,'gen':-1,'rd':-1,'drop':0,'ex':0,'replay':0}))
+print('scan_addi_count',len(addis),'bad',bad)
+lo=max(0,center['c']-500); hi=center['c']+180
+print('ledger_window',lo,hi)
+for c,k,x in focus:
+ if lo <= c <= hi:
+  if k=='A':
+   print(f"{c} A id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} rs1={x['rs1']} rs2={x['rs2']} fu={x['fu']} op={x['op']} insn={x['insn']:x}")
+  elif k=='W':
+   print(f"{c} W id={x['id']} g={x['gen']} pc={x['pc']:x} data={x['data']:x} iss={x['issued']} can={x['cancelled']} ex={x['ex']} port={x['port']}")
+  else:
+   print(f"{c} R id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} res={x['result']:x} drop={x['drop']} ex={x['ex']} rep={x['replay']}")
 print('scan_addi_retirements')
-for x in rets:
- if x['pc'] in (0xffffffff80800142,0xffffffff80800140,0xffffffff8080013e,0xffffffff80800144):
-  print(x)
+for x in addis[-80:]:
+ print(x)
 print('controls_near_fault')
-for x in ctls[-80:]: print(x)
+for x in ctls:
+ if lo <= x['c'] <= hi: print(x)
 '''
  enc=base64.b64encode(remote_py.encode()).decode()
  p=r.run('echo '+enc+' | base64 -d | python3',check=False,capture=True,timeout=90)

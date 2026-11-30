@@ -18206,3 +18206,13 @@ the directed scan/epilogue shape can distinguish the unfixed control from squash
 A pass on both models means the probe is only regression coverage; a control-only
 failure would make it a fast directed reproducer even though it did not fail on
 squashfix3.
+
+### Scan-alias control result: probe is non-discriminating; ingested
+`mc-scanalias-miswrap-t1` completed on the assertion-fixed miswrap control model:
+`mc_scan_epilogue_alias` passes in 603,027 cycles with zero bus/model/walk errors,
+bit-identical in cycle count to the squashfix3 run. Thus the probe passes on both
+models and does not reproduce the corruption. It is still useful regression
+coverage and has been ingested into tracedb (`mc_scan_epilogue_alias`, verdict pass,
+599 rvfi events, last_cycle 603027). The missing ingredient is not the macroscopic
+scan/epilogue shape alone; stronger timing entropy (mispredict diversity, cache/TLB
+pressure, or completion collisions) is required.
