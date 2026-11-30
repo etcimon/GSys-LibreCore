@@ -16849,3 +16849,16 @@ at lines 16406+). Then: minimal directed repro (minutes-scale test) → fix → 
 ### Why this session ends here
 Context budget. All evidence and the exact next steps are committed in this worklog.
 The investigation is one extraction away from instruction-level root cause.
+
+## F2 extraction progress — values verified correct deep into the scan
+
+Traced one full iteration at instruction level (lines 16406-16650 of rvfi trace):
+- FDT_PROP tag byte-swap: correct (raw 0x03000000 → 3)
+- jump-table dispatch: correct (table base 0x800231a0, entry -0x10784 → prop arm 0x80012a1c)
+- fdt_offset_ptr validation reads: totalsize 0x197d correct, version 17 correct,
+  size_dt_struct 0x1740 correct — all byte-assembled values match ground truth
+- scan proceeds past validation into the prop-arm continuation 0x80012a24-12a7a+
+The deviation is further along in the iteration. Methodology is proven: continue extracting
+forward from 0x80012a24 (the len-skip + memcmp/match region) — bounded work, same recipe.
+Every extracted value so far is correct: the fault is a narrow single-instruction or
+single-branch deviation in the match-decision path, not a systematic arithmetic failure.
