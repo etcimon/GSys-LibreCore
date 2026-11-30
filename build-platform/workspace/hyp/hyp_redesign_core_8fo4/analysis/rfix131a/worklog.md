@@ -17669,3 +17669,15 @@ boot-cost driver but not the only one — remaining cost is driver-probe-inheren
   1cpu machine pulls further ahead in the probe/domain-finalize phases (control reached
   sanitize_domain at 37M; if 1cpu reaches equivalent phases 3-5x earlier, the kernel
   handoff could arrive within hours rather than days).
+
+## MESSAGE 596-600 — *** LINUX KERNEL BOOTING *** (campaign milestone)
+
+At 26-27.5M cycles the 1cpu boot handed off to the payload and ENTERED THE LINUX KERNEL:
+- pcs at 0x80201102 (payload entry) then 0xffffffff8063b110/0xffffffff80657dca —
+  the kernel's high-half virtual addresses: SV39 paging active, kernel executing
+- uart 2649 bytes and growing — the full OpenSBI platform-info block captured:
+  Platform HART Count: 1 (lean DT correct), IPI aclint-mswi, Timer aclint-mtimer,
+  Console uart8250, Runtime SBI 2.0, Domain0 root — OpenSBI init FULLY COMPLETE
+- xl10b control at 112M (still scanning) — the DT lever delivered the kernel boot
+- rvfideep completed 45M (316 uart bytes)
+- Next milestone: kernel boot messages, initrd unpack, /init → OpenWrt userspace
