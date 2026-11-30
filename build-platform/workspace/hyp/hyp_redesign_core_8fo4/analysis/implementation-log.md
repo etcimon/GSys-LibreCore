@@ -7525,3 +7525,13 @@ Because the first diagnostic witness still had to pay the large page-frame initi
 The missing firmware packaging flow is `software/smt2-linux/scripts/build-opensbi-smt2.sh`. It builds OpenSBI `PLATFORM=generic` with `FW_TEXT_START=0x80000000`, embeds a raw Linux `Image` through `FW_PAYLOAD_PATH`, embeds the DTB through `FW_FDT_PATH`, and copies the resulting `fw_payload.elf`/`fw_payload.bin` into `build-platform/workspace/smt2-linux`. Thus once the no-freelist-random OpenWrt build produces its initramfs kernel `Image`, the existing packaging path can generate a proper replacement boot firmware rather than relying on binary-patched diagnostic ELF images.
 
 The remote no-random OpenWrt build is running in `/opt/testharness/cache/openwrt-norand` using the repository's official OpenWrt v24.10.2 overlay scripts, with `# CONFIG_SLAB_FREELIST_RANDOM is not set` appended to the sifiveu kernel config. This is a software-configuration boot candidate intended to expose downstream RTL faults quickly; canonical400 remains the unmodified acceptance witness.
+
+### OpenWrt packaging automation corrected
+
+The remote packaging flow was validated end-to-end using the extracted existing Linux payload: OpenSBI v1.5 builds successfully and emits a `fw_payload.elf` with the same `tohost` address (`0x80041730`) as the canonical firmware. The post-build packager is armed as remote pid 3538788 and will package the no-freelist-random kernel automatically when the OpenWrt build exits.
+
+A packaging selection error was caught before use: OpenWrt's raw `Image` is the non-initramfs kernel, while the required self-contained witness kernel is `Image-initramfs` (`Kernel/CopyImage,-initramfs`). The packager now prefers `build_dir/.../linux-sifiveu_generic/Image-initramfs` and falls back to `Image` only as a diagnostic. It copies the resulting ELF into `/opt/testharness/runs/fw1cpu-openwrt-norand/output/` so the normal witness launcher can discover it by sha256.
+
+The target kernel fragment does contain `# CONFIG_SLAB_FREELIST_RANDOM is not set`. Because OpenWrt merges `target/linux/generic/config-6.6` first and then the target fragment, that negative target setting overrides the generic `CONFIG_SLAB_FREELIST_RANDOM=y` before `olddefconfig`.
+
+An expanded watcher (pid 3753699, log `bootwatch4-openwrt.log`) now monitors norand64, canonical400, and the future openwrt-norand witness for `SLUB:`, CRNG completion, initramfs handoff, procd init, shell prompt, panic/oops, and assertions.
