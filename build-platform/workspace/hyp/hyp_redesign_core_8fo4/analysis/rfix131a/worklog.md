@@ -18518,3 +18518,30 @@ a hard architectural invariant point: an elder load-buffer response for the
 same trans_id can never belong to the new lifetime. The guard is therefore a
 correctness boundary fix, not a payload-dependent workaround. It also bounds
 any residual slot leak to the next trans_id reuse.
+
+## rfix131a-55 -- origin window explains why cancellation never reaches the stale slot
+
+Correlating the original slot allocation with flowtrace3 explains the missing
+flush bit. The older tid20 request is itself a wrong-path speculative load:
+
+- 29,823,006: allocate tid20, pc `0xffffffff8002e94c` (`ld ra,24(sp)`),
+  generation 250064.
+- 29,823,013-014: the instruction is taken/issued.
+- 29,823,015: a branch mispredict resolves with `flush_unissued=1`.
+- 29,823,016-017: the already-issued wrong-path load still enters the LSQ and
+  grants its D$ request; the load-unit status has `cnc=0`.
+
+Thus the scoreboard cancellation/drop lifetime has already ended by the time
+the load unit allocates the load-buffer slot. `cancelled_mask_i` is no longer
+visible at the grant, so `lu_cancel_new` does not mark the slot flushed. The
+load is architecturally dead, but its buffer entry is born unflushed. Its
+correct response arrives and then cannot publish because the dead entry has no
+final LSQ verdict; it waits until trans_id reuse makes the check mask live
+again. This is the precise birth mechanism of the stale same-trans_id slot.
+
+The tidguard therefore addresses the correct invariant boundary. A fuller
+cancellation-hygiene fix could additionally latch cancel-of-head state inside
+the load unit so post-cancel grants are never born live, but that is a larger
+semantic change. The reuse-boundary invalidation is independent of that race
+and is still required as a hard invariant because a same-trans_id elder slot
+can never legally publish into a newer scoreboard lifetime.
