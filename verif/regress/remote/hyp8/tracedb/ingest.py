@@ -947,7 +947,7 @@ def main():
         k = etype_of(e)
         if k and not db.execute('SELECT 1 FROM etype WHERE etype=?', (e,)).fetchone():
             v = ETYPES[k]
-            db.execute('INSERT INTO etype VALUES(?,?,?,?,?)', (e, e.split('.')[0], v[0], v[1], v[2]))
+            db.execute('INSERT OR IGNORE INTO etype VALUES(?,?,?,?,?)', (e, e.split('.')[0], v[0], v[1], v[2]))
     # Existing unchanged runs do not need their large logs reparsed just to gain
     # the derived taxonomy; backfill it once from the already ingested rows.
     analyze_events(db, only_missing=True)
