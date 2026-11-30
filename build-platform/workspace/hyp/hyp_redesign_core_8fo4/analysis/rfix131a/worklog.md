@@ -17005,3 +17005,55 @@ the common case.
 ### deep100m status
 10.5M+ cycles, still scanning — leaning hard-loop but runtime remains; the ROB fault
 unification hypothesis (slot reuse corruption) may explain F2 as a downstream effect.
+
+
+## rfix131a ROB ROOT CAUSE FIXED — poshead commit 09a9275b6 (session continuation)
+
+### Decisive evidence chain (complete)
+1. `mc_l3_stride_scan` reproduces the ROB head-stop abort at cycle **287235** bit-identically on
+   BOTH mutserial and hardened binaries — dispatch pipelining fully exonerated; fault is in the
+   shared ROB base logic. Minutes-scale repro (vs hours of boot witnessing) — the fix-verify
+   loop is now fast.
+2. The positional-retire mutant (`G6LC_MUT_ROB_POSITIONAL_FREE`, posfree binary) PASSES
+   `mc_l3_stride_scan` with `*** SUCCESS ***` and zero assertions — validating the localization.
+3. Zero `ooo_rob_count_sync` fires in the failing witness — count bookkeeping stays correct while
+   head walks off the live ring: the corruption is purely in the head-advance path.
+
+### Root cause mechanism (final)
+The robfast speculative head increment (`head_d = head_q + ret_cnt_w`) advanced head by the
+COUNT of non-positionally tid-matched frees anywhere in the ROB, while true positional retirement
+must be contiguous from head. Non-positional acks (cancel-drop holes, flush-boundary aliases —
+drop-acks arrive non-positionally by design since squash invalidates entries before ack) make
+`ret_cnt_w` over-count the positional advance: head jumps ahead of the oldest live entry,
+skipping live entries (zombies), eventually resting on a slot with no live stop → abort at
+`ooo_rob_head_stop`. Count stays correct because slot freeing/decrement is independent.
+
+### Production fix (commit 09a9275b6, +27/-2 in core/ooo/g6lc_rob.sv)
+- `posfire_w[r]` = ret_fire_w[r] AND the free hit lands exactly on `head_q + r` (positional verification)
+- `pos_cnt_w` = contiguous positional prefix count (NR_RETIRE==2 fast case, general case for wider)
+- Fast path engages only on `|posfire_w` and advances by `pos_cnt_w` — exact by construction
+- Everything else falls back to the sound hole-aware re-anchor (corrects drift inside head-stop tolerance)
+- Slot freeing/count decrement logic UNCHANGED — no entries can leak (unlike the posfree mutant,
+  whose complete-bit requirement leaked drop-acks of never-completed instructions → wedge)
+
+### Validation chain in flight
+- `hyp8-integ-poshead` integration build running remote (verilation past SPLITVAR, zero errors)
+- `closure-poshead` = closure-hardened + patched rob.sv with rehashed manifest
+- Watcher armed: results.json → `mc_l3_stride_scan` fast regression (tag mc-l3scan-poshead-t1)
+  → boot witness `hyp8-bootwitness-poshead` (2M cycles)
+- Pass criteria: l3scan SUCCESS + zero assertions (matching posfree behavior); then 20M boot
+  witness; then full OpenWrt depth attempt with UART monitoring
+
+### deep100m control status (unfixed mutserial)
+- 20M cycles reached, retired=5,657,069, last_pc=0x8001289e — STILL scanning
+- Still advancing at ~0.3 IPC — scan continues, hard-loop evidence strengthening. Verdict at 100M.
+- IMPORTANT interpretation note: with the ROB root cause now fixed-under-test, the F2 scan
+  inflation may itself be the same non-positional-retire bug family — head-skip corrupts program
+  order retirement subtly even before assertion. If poshead passes l3scan AND boots further than
+  0x800128xx scan region, F1 and F2 collapse into one fault.
+
+### Next steps
+1. Monitor hyp8-integ-poshead build → watcher fires l3scan + witness
+2. If l3scan passes: 20M boot witness, check pcs leave scan region / uart_bytes > 0
+3. If l3scan fails: extract count_sync/head-stop fingerprints from the new assertion-rich build
+4. Consider promotion of c9223c50a + 09a9275b6 together once validated
