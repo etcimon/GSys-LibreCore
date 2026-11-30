@@ -114,6 +114,7 @@ TESTS = [
     # rfix131a/F4a kernel corruption (s1 operand becomes ra-like after the
     # parameq epilogue). Range-checks the loop cursor after every increment.
     ('mc_scan_epilogue_alias','mc_scan_epilogue_alias.S', ['-DITERS=256'], 'pass'),
+    ('mc_scan_epilogue_alias2','mc_scan_epilogue_alias2.S', ['-DITERS=64'], 'pass'),
     # mc_wrongpath_window: T19 two-hart wrong-path I$ install window (the
     # ooocoh-t18 boot failure shape) on the dual-hart SMT cores.
     ('mc_wrongpath_window',   'mc_wrongpath_window.S',     [], 'pass'),

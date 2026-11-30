@@ -18216,3 +18216,14 @@ coverage and has been ingested into tracedb (`mc_scan_epilogue_alias`, verdict p
 599 rvfi events, last_cycle 603027). The missing ingredient is not the macroscopic
 scan/epilogue shape alone; stronger timing entropy (mispredict diversity, cache/TLB
 pressure, or completion collisions) is required.
+
+### Cache/timing-entropy probe also non-discriminating; ingested
+Added `mc_scan_epilogue_alias2`, a strengthened scan/epilogue probe with an LFSR-driven
+irregular cache-pressure burst before selected nested calls. It passes identically on
+both the assertion-fixed miswrap control and squashfix3: 211,113 cycles, zero model,
+bus, and walk errors. Both runs (`mc-scanalias2-miswrap-t1` and
+`mc-scanalias2-squashfix3-t1`) are ingested into tracedb. Therefore even irregular
+L1-oriented memory timing plus the exact scan/call shape is insufficient; the boot
+fault likely needs a rarer completion-collision/history-dependent state or a mechanism
+outside this macroscopic shape. The correlated flowtrace witness remains the decisive
+evidence path.
