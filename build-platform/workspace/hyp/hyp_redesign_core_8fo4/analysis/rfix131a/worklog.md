@@ -18729,3 +18729,9 @@ the primary run. It remained frozen at the same retired count and pc through at
 least cycle 73.35M. The long witness was still approaching the epoch (~46.85M),
 and the windowed freeze trace witness is running. The main open question is now
 the pipeline-control root cause of the freeze, not whether the freeze is real.
+
+The 1B long witness reproduced the freeze exactly: the same retired count
+13,480,881 and the same final pc `ffffffff8065f62c`, with no drift. The freeze
+is fully deterministic and input-stable, not a rare timing artifact. The frozen
+primary and long witnesses were stopped to free simulation capacity; the
+windowed freezetrace witness remains running.
