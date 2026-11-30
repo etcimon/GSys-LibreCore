@@ -18133,3 +18133,24 @@ capture rename allocation tuples (`rd/prs1/prs2/prd`) through the exact epilogue
 first bad `addi s1` window, then test for duplicate physical allocation, premature
 free/reuse, or an overlapping `ra`/`s1` physical register. No RTL rebuild was needed;
 `disp_trace` already exists in the model.
+
+### F4a mechanistic hypotheses to test with disptrace
+The banked freelist makes same-group duplicate picks impossible across even/odd banks,
+so the observed `ra`/`s1` overlap most likely requires a premature free of the live
+`s1` destination physical register, followed by reallocation to `ra` (or an equivalent
+stale physical-map resurrection). Prime mechanisms to test:
+
+1. recovery squash includes a correct-path destination because TID generation/window
+   membership or checkpoint level is wrong;
+2. `tid_dst_alloc_q` / `tid_prd_q` side information names an old mapping for a lane
+   that did not allocate, causing recovery to free a still-live predecessor physical;
+3. checkpoint restore resurrects a stale architectural map whose phys was already
+   freed/reused;
+4. correct-path re-dispatched epilogue instructions are killed as stale wrong-path
+   TIDs (`wrongpath-window` class). The disp trace prints both allocation tuples and
+   `[disp] kill` records, so the new witness can discriminate these cases.
+
+Analysis helper added locally: `.devin-tmp/analyze_disptrace_remote.py` scans the
+remote witness log for epilogue allocation clusters (`rd` 1/8/9/18), duplicate PRDs,
+and close cross-rd reuse of the same physical register. At launch+5min the boot is
+still before the 29.4M trace window, so no allocation records are expected yet.
