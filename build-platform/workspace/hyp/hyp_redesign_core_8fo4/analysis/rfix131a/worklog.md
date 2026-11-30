@@ -18545,3 +18545,33 @@ the load unit so post-cancel grants are never born live, but that is a larger
 semantic change. The reuse-boundary invalidation is independent of that race
 and is still required as a hard invariant because a same-trans_id elder slot
 can never legally publish into a newer scoreboard lifetime.
+
+## rfix131a-56 -- tidguard model built; directed regression passed and ingested
+
+`hyp8-integ-poshead-tidguard` completed successfully. Model sha256:
+`4c4c0c0d0af7e484a4240e3a605b9bb342d80d67575d374e368bf468d72386e7`.
+
+The automated validation launched:
+
+- boot witness: `hyp8-bootwitness-tidguard-1cpu`
+- directed batch: `mc-tidguard-directed-t1`
+
+Directed validation completed and was ingested into tracedb. Results:
+
+- pass: `mc_printc_dep`
+- pass: `mc_zicclsm_nonwrap_probe` (683 cycles)
+- pass: `mc_zicclsm_ooo_overlap`
+- pass: `mc_scan_epilogue_alias5`
+- pass: `mc_scan_epilogue_alias8`
+- pass: `mini_fetch_redirect_chain`
+- cap-hit incomplete: `mc_branchy`, `mc_wrongpath_window`
+- expected single-hart infrastructure artifact: `mc_inval_bp_stress`
+
+This is the same regression pattern as squashfix3/4 and shows the same-trans_id
+invalidation did not break zicclsm beat ordering, redirected fetch recovery,
+scan-epilogue probes, or printc dependency handling. No new model-error,
+bus-error, or unexpected-page-walk signature appeared.
+
+A remote watcher (`tidguard-verdict.txt`) is armed on the lean-DT boot. It will
+snapshot when the witness reaches the former failure window at 35.5M cycles,
+emits a fault/assertion signature, or exits.
