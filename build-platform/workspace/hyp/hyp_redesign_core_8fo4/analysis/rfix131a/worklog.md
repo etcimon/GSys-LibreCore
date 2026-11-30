@@ -18575,3 +18575,14 @@ bus-error, or unexpected-page-walk signature appeared.
 A remote watcher (`tidguard-verdict.txt`) is armed on the lean-DT boot. It will
 snapshot when the witness reaches the former failure window at 35.5M cycles,
 emits a fault/assertion signature, or exits.
+
+### Coverage note for the grant-based guard
+
+Hyp8 uses `StoreFwdCycles=3`. In this profile store forwarding is the staged
+F1-F3 loop driven from a granted D$/load-buffer request (`fwd_req_o` fires on
+`ldbuf_w`), not the StoreFwdCycles==1 live no-request forwarding path. Therefore
+ordinary cacheable loads that can publish data in hyp8 pass through the same
+`ldbuf_w` allocation boundary covered by the guard. Faulting loads that never
+request memory remain a theoretical residual same-trans_id publication hole;
+if the boot exposes that class, the correct follow-up is an explicit scoreboard
+allocation-generation/tombstone interface rather than widening the heuristic.
