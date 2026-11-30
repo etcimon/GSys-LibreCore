@@ -7427,3 +7427,9 @@ Added `mc_rdtime_trial`, an info-only directed probe reproducing the Linux `try_
 This sharpens the canonical-time boot forecast. With `HZ=100`, CRNG readiness requires 256 timer callbacks = 256 jiffies = 2.56 guest seconds. At the advertised 12.5 MHz timebase and one mtime tick per four core cycles, that is about 128M core cycles after entropy generation begins. Since the entropy phase starts around cycle 55-56M, CRNG readiness is expected around cycle 183-184M in the best case, not merely near the 160M cap. The new `hyp8-bootwitness-iqkill-canonical400` witness (pid recorded remotely, 400M-cycle budget) covers this epoch with margin.
 
 `mc-iqkill-rdtime-t1` was ingested into the hyp8 tracedb. The probe is informational and reports `state=fail` only because its encoded measurement is intentionally nonzero; the run itself had zero bus errors, UART reads, walk errors, and model errors.
+
+### 2026-07-08 — CLINT timer liveness proven on iqkill
+
+Added `mc_mtimer_wake`, a directed M-mode CLINT test that programs `mtimecmp`, enables MTIE/MIE, sleeps in WFI, and requires the machine-timer interrupt cause. It passes on the validated iqkill model in 613 cycles with `progExit=0`, zero bus/walk/model errors. The run was ingested as `mc-iqkill-mtimer-t1`.
+
+This removes timer-interrupt delivery as the explanation for the canonical-time entropy wait: the remaining cost is the intended Linux entropy accounting over guest time, amplified into core cycles by the 12.5 MHz simulated timebase. Combined with `mc_rdtime_trial` (`samples_per_bit=1`), canonical CRNG readiness is expected near cycle 183-184M; `hyp8-bootwitness-iqkill-canonical400` covers that epoch.
