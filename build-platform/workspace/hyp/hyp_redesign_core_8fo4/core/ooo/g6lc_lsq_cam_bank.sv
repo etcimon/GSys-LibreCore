@@ -225,7 +225,11 @@ module g6lc_lsq_cam_bank #(
                    ((&ent_i[i].addr[5:3]) && (ev_addr_i[5:3] == 3'd0));
       radj_w_ba  = (rsame_line && ((ev_addr_i[5:3] + 3'd1) == ent_i[i].addr[5:3])) ||
                    ((&ev_addr_i[5:3]) && (ent_i[i].addr[5:3] == 3'd0));
+`ifdef G6LC_MUT_LSQ_NO_ZICCLSM_CROSSWORD
+      rcross_hit = 1'b0;
+`else
       rcross_hit = G6LCCfg.RVZicclsm && ((rent_cross && radj_w_ab) || (rev_cross && radj_w_ba));
+`endif
       ref_match_d[i]  = ref_ev_qual && ent_i[i].valid &&
                         (ent_i[i].hart == ev_hart_i) && ent_i[i].addr_v &&
                         ((same_word(ent_i[i].addr, ev_addr_i) &&

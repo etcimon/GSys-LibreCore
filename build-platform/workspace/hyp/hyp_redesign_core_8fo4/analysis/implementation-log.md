@@ -7607,3 +7607,11 @@ The fast-memcpy OpenWrt witness was stopped shortly after launch because the alr
 ### LSQ CAM assertion classified as a reference-model mismatch
 
 The strong downstream diagnostic progressed beyond SLUB into RCU, riscv-intc, and PLIC initialization, then stopped at cycle 51,332,611 on `g6lc_lsq_cam_bank: equiv cambe`. Inspection showed the simulation-only reference model had not been updated when the production compare gained the compact Zicclsm adjacent-word/cross-word hazard term: the implementation ORs `cross_hit` into `word_hit`, while the reference still required same-word byte-lane overlap. Thus the first aliasing cross-word access can trip the equivalence assertion even when the production behavior is the intended conservative hazard detection. The translate_off reference model was updated to mirror the production cross-word equation. This is an assertion-oracle repair, not an architectural RTL behavior change; validation requires rebuilding and passing the same downstream boot point.
+
+### LSQ CAM cross-word reference regression
+
+Added `verif/tb/core/tb_g6lc_lsq_cam_xwref_hyp8.sv`, a direct bank-level regression in which an older doubleword at offset 5 overlaps a younger aligned doubleword only through the Zicclsm adjacent-word term. The remote leaf `hyp8-lsq-cam-xwref-leaf` passes in 1.4 s with `PASS tb_g6lc_lsq_cam_xwref_hyp8` and `LSQ_CAM_XWREF_REMOTE_LEAF_PASS`, confirming both the production hazard report and the repaired simulation reference. The reference also mirrors `G6LC_MUT_LSQ_NO_ZICCLSM_CROSSWORD` so mutation review does not create a deliberate false mismatch.
+
+The pre-existing `tb_g6lc_lsq_zicclsm_hyp8` leaf is not currently a valid positive control for this configuration: hyp8-mc now uses `HPDCACHE_WT`/`COH_FILTERED`, so `PHYS_VALIDATE` is false and `phys_replay_o` is structurally zero. Its `S1` failure is therefore a configuration/test mismatch, not evidence of a production cross-word regression.
+
+Process correction: the first `camref` integration build was killed after discovering that `closure-poshead` was a stale source snapshot. `camref2` was launched only after syncing the closure; the remote copy hash is `f0cdd0036d6be08d9d540c2b83e1ec6be4ff6dad2ef31b11f2d1bd91c6b435be`, matching the repaired source.
