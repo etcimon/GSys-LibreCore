@@ -18477,3 +18477,44 @@ necessarily stale or superseded. Integration build
 focused per-slot window (`fault_window.ld`) once the ldtrace boot passes
 cycle 29,824,120; that evidence should still identify why the stale slot
 leaked (missed cancellation versus killed-request/no-response drain).
+
+## rfix131a-54 -- focused per-slot trace confirms same-trans_id residue; exact corruption timeline
+
+The focused `hyp8-bootwitness-squashfix3-ldtrace` witness completed and its
+per-slot window was extracted to `.devin-tmp/fault_window.ld`. It confirms the
+stale-load-buffer mechanism directly.
+
+The older slot's origin is visible at 29,823,017:
+
+- `LU-REQ id=1 ... tid=20`, address index `ce8`, operation LD offset 0.
+- its response at 29,823,020 is `0xffffffff80800116`, exactly the scan-call
+  return address. This is correct data for that older `ld ra` lifetime.
+- no `LU-WB tid=20` follows. The slot remains valid, unflushed, and untouched
+  for roughly 660 cycles.
+
+Immediately before the epilogue, the same slot is still present:
+
+- cycles 29,823,660-672: `LDBUF[1] tid=20 off=0 op=LD flushed=0`.
+- 29,823,679: the new epilogue `ld s1` allocates slot0 with the same trans_id
+  20. Cycles 29,823,680-683 therefore have two valid load-buffer slots whose
+  metadata both say tid20: stale slot1 and current slot0.
+- 29,823,682: slot0 receives the correct `ld s1` response
+  `0xffffffff80a0c5e0`.
+- 29,823,683: slot0 publishes/pops; this is the correct writeback.
+- 29,823,684: stale slot1 publishes/pops with no new response in the window;
+  this is the destructive second writeback carrying the older `ld ra` payload.
+
+Thus the wrong result is not a cache-response mismatch, not zicclsm, and not a
+scan-add/rename arithmetic failure. It is a lifetime leak: an older
+same-trans_id load-buffer slot remains valid and unflushed after its
+architectural lifetime ends, then becomes publishable when the trans_id is
+reused and the new load's LSQ check becomes final.
+
+This evidence validates the bounded tidguard experiment now building as
+`hyp8-integ-poshead-tidguard`: when a new load grants a trans_id, invalidate
+any elder slot carrying that same trans_id. Even if the earlier nonpublication
+root is in cancellation/replay/LSQ bookkeeping, the trans_id-reuse boundary is
+a hard architectural invariant point: an elder load-buffer response for the
+same trans_id can never belong to the new lifetime. The guard is therefore a
+correctness boundary fix, not a payload-dependent workaround. It also bounds
+any residual slot leak to the next trans_id reuse.
