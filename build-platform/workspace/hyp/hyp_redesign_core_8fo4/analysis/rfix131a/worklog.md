@@ -18198,3 +18198,11 @@ and a 31M-cycle budget. `smt_flow_trace` adds pc/generation/retire/writeback
 correlation and also enables the load-unit diagnostic stream, covering the actual
 failure epoch. This should discriminate stale wrong-path writeback, trans_id/data
 misassociation, and true physical-register lifetime overlap.
+
+### Parallel discriminator probe started
+While the correlated boot witness runs, `mc_scan_epilogue_alias` was launched on the
+assertion-fixed miswrap control model as `mc-scanalias-miswrap-t1`. This tests whether
+the directed scan/epilogue shape can distinguish the unfixed control from squashfix3.
+A pass on both models means the probe is only regression coverage; a control-only
+failure would make it a fast directed reproducer even though it did not fail on
+squashfix3.
