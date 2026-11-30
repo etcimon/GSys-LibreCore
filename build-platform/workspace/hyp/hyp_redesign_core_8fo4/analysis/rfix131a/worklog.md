@@ -17606,3 +17606,24 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
 - rvfideep at 24M — approaching banner window with full rvfi capture.
 - Kernel-phase watchpoints prepared: pcs>=0x80200000 = payload entry; uart growth with
   Linux boot messages = kernel phase confirmation.
+
+## MESSAGE 576-580 — scan cadence definitively measured (rvfideep full pre-banner capture)
+
+### Cadence measurement across 14.8M lines / 7M instructions / ~25M cycles
+- Scan fraction constant 85-96% of retired instructions in every window — no phase variation
+- Scan restarts: 6-12 per 500k-instruction window → one full scan per ~50k instructions
+- ~140 full scans in the first 25M cycles
+- Per-scan cost (~50k instructions for the 6KB tree) is INHERENT to libfdt's byte-wise
+  big-endian decode — every tag/property read byte-at-a-time with validation branching.
+  This is not a machine pathology: it is what libfdt costs on any in-order machine.
+- The scan VOLUME (140 scans) is the anomaly — consistent with per-hart operations × 8
+  phantom harts (enumeration, fixups, per-hart probe iterations) plus multi-driver probes.
+  The 1cpu experiment tests exactly this lever: volume should drop ~8x and per-scan cost
+  ~2-3x (cpu nodes are ~70% of the struct).
+
+### Verdict framework for the experiment (already running)
+- Banner arrival 1cpu vs 29-30M control: proportional to total pre-banner scan cost
+- If banner at <10M: DT lever confirmed as the dominant boot-cost driver — pivot the main
+  boot vehicle to the lean DT; xl10b control continues for comparison
+- If banner at ~29M: volume is driver-count-inherent, DT lever marginal — boot cost is
+  irreducible without firmware changes; settle in for the long wall-clock boot
