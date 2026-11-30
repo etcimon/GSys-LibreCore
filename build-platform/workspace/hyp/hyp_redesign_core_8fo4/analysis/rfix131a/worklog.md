@@ -18281,3 +18281,35 @@ co-equal hypotheses rather than assuming lifetime overlap alone.
 
 Directed alias evidence debt is now closed for ingestion: alias6/7/8 passes for
 miswrap and squashfix3 were ingested into `/opt/testharness/tracedb/hyp8-trace.sqlite`.
+
+## rfix131a-48 -- flowtrace2 invalidates the simple scan-add corruption model
+
+The corrected correlated witness completed its trace window. Focused extraction
+(`flowtrace2_focus*.out`) shows that every non-cancelled scan-loop compressed
+increment at `0xffffffff80800142` wrote the **correct** table-cursor sequence
+through at least cycle 27,461,086:
+
+`...80a0c430 -> ...80a0c448` at cycles 27,461,008 and 27,461,086.
+
+The earlier parser report of `result=0x18` was a trace-semantics artifact: these
+ALU ops write back and commit in the same cycle, so the posedge scoreboard
+sample still shows the pre-writeback result/valid state. The `[smt-flow] wb`
+record is the authoritative value here.
+
+No further scan-add writeback appears after 27,461,086 in the window. Control
+flow proceeds through the scan-loop/`parameq` region and then leaves the scan
+loop, so the corruption is probably **not** the `addi s1,s1,24` result itself.
+The leading hypothesis is now corruption or misuse of a scan-table load result
+(`lw 16(s1)`, `ld 0(s1)`, or `ld 8(s1)`) / control-flow recovery around the
+same region, rather than a bad scan cursor increment.
+
+squashfix4 directed validation completed and was ingested:
+
+- passing: zicclsm probes, printc dependency, mini redirect chain,
+  scan alias5/8
+- `mc_branchy` and `mc_wrongpath_window`: cap-hit incomplete stress runs
+- `mc_inval_bp_stress`: known single-hart infrastructure artifact
+- no new model/bus/unexpected-walk regression signature
+
+The squashfix4 lean-DT boot witness is still running and had not reached the
+former fault window at last check.
