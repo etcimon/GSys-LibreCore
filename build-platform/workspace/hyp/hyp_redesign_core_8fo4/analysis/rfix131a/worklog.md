@@ -17627,3 +17627,29 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
   boot vehicle to the lean DT; xl10b control continues for comparison
 - If banner at ~29M: volume is driver-count-inherent, DT lever marginal — boot cost is
   irreducible without firmware changes; settle in for the long wall-clock boot
+
+## MESSAGE 581-590 — checkpoint: experiments mid-flight (session continuity state)
+
+### Live experiment state (for continuation)
+- xl10b (8cpu control, 10B budget, pid 2659090): 91.5M cycles — post-100M novelty is the
+  campaign's most important pending data. Watch for: pcs leaving 0x80012xxx scan region,
+  uart growth beyond 315, platform-info prints, pcs>=0x80200000 (payload handoff).
+- rvfideep (45M budget + rvfi, pid 2699746): 29.5M — banner started at 29M exactly,
+  replicating control timing. Its post-banner probe-phase memory capture is the unique
+  evidence of whether device nodes get configured. Trace will be ~1.6GB; analyze with the
+  pent*/cad*.py scripts in .devin-tmp.
+- 1cpu (DT experiment, 1B budget, pid 2712969): 6M cycles — banner verdict window is
+  ~8-15M cycles. Banner << 29M = DT lever confirmed. The 1cpu run IS the successor vehicle
+  if confirmed — no relaunch needed. Patched elf: fw1cpu-stage/output/fw_payload.elf
+  sha256 46f7fbe3e10e0f1a55c62ddb58fd114b8e207cb1d65a83a8f69c5bddf7e43efc.
+
+### Key facts established this session
+- No machine faults anywhere: SV39/paging validated, ROB fix validated, scan work all
+  legitimate, memory verified at scale, trap machinery correct.
+- Boot cost structure: 98.8% scan+string, ~50k instructions per full libfdt scan
+  (byte-wise decode — inherent), ~140 scans in 25M cycles = volume anomaly.
+- Scan volume hypothesis: per-hart operations x 8 phantom harts on the 1-hart machine.
+- 1cpu dtb: verif/regress/remote/hyp8/g6lc-hyp8-linux.dts compiles to 2115 bytes (vs 6269).
+- xl10b = deep100m bit-identical through 100M cycles (deterministic machine).
+
+### Ingestion status: all current (hart-t1 artifacts labeled incomplete correctly)
