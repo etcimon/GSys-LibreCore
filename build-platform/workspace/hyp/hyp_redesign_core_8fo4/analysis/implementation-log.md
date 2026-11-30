@@ -7535,3 +7535,14 @@ A packaging selection error was caught before use: OpenWrt's raw `Image` is the 
 The target kernel fragment does contain `# CONFIG_SLAB_FREELIST_RANDOM is not set`. Because OpenWrt merges `target/linux/generic/config-6.6` first and then the target fragment, that negative target setting overrides the generic `CONFIG_SLAB_FREELIST_RANDOM=y` before `olddefconfig`.
 
 An expanded watcher (pid 3753699, log `bootwatch4-openwrt.log`) now monitors norand64, canonical400, and the future openwrt-norand witness for `SLUB:`, CRNG completion, initramfs handoff, procd init, shell prompt, panic/oops, and assertions.
+
+### Effective no-random kernel configuration confirmed
+
+The remote OpenWrt build has entered `target/linux/compile`. The effective kernel configuration in `build_dir/target-riscv64_riscv64_musl/linux-sifiveu_generic/linux-6.6.93/.config` now contains:
+
+```text
+# CONFIG_SLAB_FREELIST_RANDOM is not set
+CONFIG_SLAB_FREELIST_HARDENED=y
+```
+
+Thus the target negative fragment survived generic-config merging and `olddefconfig`. The resulting kernel is a legitimate software-configuration variant that should skip the pathological pre-timer SLUB freelist-randomization crypto path without relying on the diagnostic `__get_random_u32_below=0` binary patch.
