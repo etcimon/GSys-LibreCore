@@ -119,7 +119,7 @@ module tb_g6lc_stq_cancel_ptw;
   int checked = 0;
 
   lsu_bypass #(.CVA6Cfg(C), .lsu_ctrl_t(lsu_ctrl_t), .bp_resolve_t(bp_resolve_t)) byp (
-    .clk_i(clk), .rst_ni(rst_n), .flush_i(flush), .cancelled_mask_i(cancel),
+    .clk_i(clk), .rst_ni(rst_n), .flush_i(flush), .cancelled_mask_i(cancel), .sb_live_i(sb_live),
     .lsu_req_i(lsu_req), .lsu_req_valid_i(lsu_req_valid), .pop_ld_i(1'b0), .pop_st_i(pop_st),
     .resolved_branch_i(rb), .lsu_ctrl_o(lsu_ctrl), .ready_o(byp_ready));
   assign st_valid_i = lsu_ctrl.valid && lsu_ctrl.fu == STORE;

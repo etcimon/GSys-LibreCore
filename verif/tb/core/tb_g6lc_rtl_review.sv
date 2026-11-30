@@ -273,7 +273,7 @@ module tb_g6lc_review_load_cancel;
   bit negative,killed=0,seen_ex=0;
   logic [1:0] old_id,new_id;
   lsu_bypass #(.CVA6Cfg(C),.lsu_ctrl_t(ctrl_t),.bp_resolve_t(branch_t)) queue (
-    .clk_i(clk),.rst_ni(rst_n),.flush_i(flush),.lsu_req_i(incoming),
+    .clk_i(clk),.rst_ni(rst_n),.flush_i(flush),.sb_live_i('1),.lsu_req_i(incoming),
     .lsu_req_valid_i(in_valid),.pop_ld_i(pop),.pop_st_i(1'b0),
     .resolved_branch_i(branch),.lsu_ctrl_o(head),.ready_o(ready)
 `ifdef G6LC_REVIEW_CANCEL_PORT
@@ -666,7 +666,7 @@ module tb_g6lc_review_load_cancel_props (
   assign incoming='{valid:request,fu:LOAD,trans_id:tid,payload:payload,
                     is_speculative_load:speculative,is_speculative_load_miss:1'b0};
   lsu_bypass #(.CVA6Cfg(configuration()),.lsu_ctrl_t(ctrl_t),.bp_resolve_t(branch_t)) dut (
-    .clk_i,.rst_ni,.flush_i(flush),.cancelled_mask_i(cancel),.lsu_req_i(incoming),
+    .clk_i,.rst_ni,.flush_i(flush),.cancelled_mask_i(cancel),.sb_live_i('1),.lsu_req_i(incoming),
     .lsu_req_valid_i(request),.pop_ld_i(pop),.pop_st_i(1'b0),
     .resolved_branch_i({branch_valid,branch_mispredict}),.lsu_ctrl_o(head),.ready_o(ready));
   always_comb begin

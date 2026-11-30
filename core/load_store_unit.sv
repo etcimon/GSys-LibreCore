@@ -1091,6 +1091,7 @@ module load_store_unit
       .clk_i,
       .rst_ni,
       .cancelled_mask_i,
+      .sb_live_i,
       .flush_i,
       .lsu_req_i      (lsu_req_i),
       .lsu_req_valid_i(lsu_valid_i),

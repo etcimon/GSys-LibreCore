@@ -38,6 +38,11 @@ module lsu_bypass
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic flush_i,
     input logic [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_mask_i,
+    // Scoreboard issued mask. cancelled_mask_i is transient across the
+    // commit-drop boundary; an entry already posted into this queue can
+    // outlive that window. Treat loss of scoreboard liveness as the same
+    // dead-owner evidence and make the bypass sticky mark cover it.
+    input logic [CVA6Cfg.NR_SB_ENTRIES-1:0] sb_live_i,
 
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input lsu_ctrl_t lsu_req_i,
@@ -142,7 +147,7 @@ module lsu_bypass
     if (CVA6Cfg.OoOEn) begin
       for (int unsigned i = 0; i < 2; i++) begin
         if (mem_n[i].valid && (mem_n[i].fu == LOAD || mem_n[i].fu == STORE) &&
-            cancelled_mask_i[mem_n[i].trans_id])
+            (cancelled_mask_i[mem_n[i].trans_id] || !sb_live_i[mem_n[i].trans_id]))
           mem_n[i].is_speculative_load_miss = 1'b1;
       end
     end
@@ -167,7 +172,7 @@ module lsu_bypass
       lsu_ctrl_o = mem_q[read_pointer_q];
     end
     if (CVA6Cfg.OoOEn && lsu_ctrl_o.valid && (lsu_ctrl_o.fu == LOAD || lsu_ctrl_o.fu == STORE) &&
-        cancelled_mask_i[lsu_ctrl_o.trans_id])
+        (cancelled_mask_i[lsu_ctrl_o.trans_id] || !sb_live_i[lsu_ctrl_o.trans_id]))
       lsu_ctrl_o.is_speculative_load_miss = 1'b1;
   end
 

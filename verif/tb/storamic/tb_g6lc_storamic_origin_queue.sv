@@ -81,7 +81,7 @@ module tb_g6lc_storamic_origin_queue;
         effective_privilege, virtualized, debug_mode);
   end
   lsu_bypass #(.CVA6Cfg(C), .lsu_ctrl_t(lsu_ctrl_t), .bp_resolve_t(bp_resolve_t)) bypass (
-    .clk_i(clk), .rst_ni(rst_n), .flush_i(flush), .cancelled_mask_i('0),
+    .clk_i(clk), .rst_ni(rst_n), .flush_i(flush), .cancelled_mask_i('0), .sb_live_i('1),
     .lsu_req_i(source_packet), .lsu_req_valid_i(offer), .pop_ld_i(1'b0), .pop_st_i(pop),
     .resolved_branch_i(branch_result), .lsu_ctrl_o(held_packet), .ready_o(ready)
   );
