@@ -17193,3 +17193,25 @@ reads (0x25b1) come from a different scan pattern (uartlite node parse scans str
 past end?). NEXT: extract the fw_platform_init loop bound comparison — what s3 is compared
 against and whether the bound value is architecturally wrong. Also: does this platform's DT
 even have a xlnx-uartlite node (if not, why is its parse function hot — misdirected probe?).
+
+
+### F2 correction + refined target list (late session)
+- fw_platform_init hart-enumeration loop is NOT the inflation: only 9 back-edges in 2M cycles,
+  and execution reaches post-loop pcs — init progresses past enumeration.
+- fdt_next_tag/fdt_offset_ptr/END_NODE processing all microscopically correct.
+- The scan inflation is therefore in the driver-probe iteration cadence: scans repeat correctly
+  but the probe sequence driving them never concludes. Discriminating experiment needed:
+  do the compared key strings ADVANCE (different probes over time = slow progress) or REPEAT
+  identically (hard loop). The memcmp-pc-filtered extraction was too sparse (7 addresses) —
+  next session must extract sbi_strcmp (0x80004948) arguments instead, which is the hot
+  comparison path. Alternatively diff probe-key histograms between first/last 500k instructions.
+- HONEST UNCERTAINTY: the correct-boot reference itself froze in printc at 5.04M retired —
+  it is not a complete-boot golden reference. The divergence evidence (correct boot reached
+  post-scan pcs that mutserial never does) is solid for "mutserial is stuck in scan phase"
+  but the exact expected scan duration is uncalibrated.
+
+### Session-end chain state
+- hyp8-bootwitness-poshead: running (2M cap) — watch for zero assertions + progress quality
+- deep100m control: 44.5M cycles / 12.6M retired, scan-confined as expected
+- poshead mc-l3scan ingested to tracedb
+- PROMOTION CANDIDATES: c9223c50a (hardening) + 09a9275b6 (poshead) — pending boot-scale validation
