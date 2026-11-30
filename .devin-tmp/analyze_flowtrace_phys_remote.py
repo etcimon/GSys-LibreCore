@@ -4,7 +4,7 @@ import testharness_proxy as th
 r=th.Remote(th.HOST); r.start_master()
 try:
  remote_py=r'''import re,os
-path='/opt/testharness/runs/hyp8-bootwitness-squashfix3-flowtrace2/output/run-hyp8.log'
+path='/opt/testharness/runs/hyp8-bootwitness-squashfix3-flowtrace3/output/run-hyp8.log'
 print('size',os.path.getsize(path) if os.path.exists(path) else -1)
 alloc_re=re.compile(r'\[smt-flow\] alloc cycle=(\d+) port=(\d+) id=(\d+) gen=(\d+) hart=(\d+) pc=([0-9a-f]+) insn=([0-9a-f]+) fu=(\d+) op=(\d+) rd=(\d+) rs1=(\d+) rs2=(\d+)')
 wb_re=re.compile(r'\[smt-flow\] wb cycle=(\d+) port=(\d+) id=(\d+) gen=(\d+) hart=(\d+) pc=([0-9a-f]+) issued=([01]) cancelled=([01]) data=([0-9a-f]+) ex=([01])')
@@ -95,23 +95,26 @@ for arr in (wbs,rets):
   if a:
    for k in ('rd','rs1','rs2','prd','prs1p','prs2p','insn','fu','op'):
     if k in a and k not in x: x[k]=a[k]
-# Exact scan-loop increment.
+# Exact scan-loop increment. Use writeback data, not the retirement sample:
+# fast ALU ops can write back and retire in the same cycle, so the retire
+# record's `result` field is still the pre-writeback scoreboard value.
 SCAN_ADDI=0xffffffff80800142
+scanwbs=sorted([x for x in wbs if x['pc']==SCAN_ADDI],key=lambda x:x['c'])
 scanrets=sorted([x for x in rets if x['pc']==SCAN_ADDI],key=lambda x:x['c'])
-print('scan_addi_retire_count',len(scanrets))
-for x in scanrets[-30:]:
- print('scanret',x['c'],'id',x['id'],'g',x['gen'],'res',hex(x['result']),'align',x['result']&7,'rd',x.get('rd'),'prd',x.get('prd'),'prs1p',x.get('prs1p'),'drop',x['drop'],'ex',x['ex'],'rep',x['replay'])
+print('scan_addi_wb_count',len(scanwbs),'retire_count',len(scanrets))
+for x in scanwbs[-30:]:
+ print('scanwb',x['c'],'id',x['id'],'g',x['gen'],'data',hex(x['data']),'align',x['data']&7,'rd',x.get('rd'),'prd',x.get('prd'),'prs1p',x.get('prs1p'),'can',x['cancelled'],'ex',x['ex'])
 # Bad signature: the scan cursor becomes a code address and/or loses table alignment.
 bad=None
-for x in scanrets:
- code=(0xffffffff80800000 <= x['result'] <= 0xffffffff80810000)
- misalign=(x['result']&7)!=0
+for x in scanwbs:
+ code=(0xffffffff80800000 <= x['data'] <= 0xffffffff80810000)
+ misalign=(x['data']&7)!=0
  if code or misalign:
   bad=x; break
-if bad is None and scanrets:
+if bad is None and scanwbs:
  print('no_bad_scan_addi_yet')
  # Still analyze the final scan increment if the corruption is later than the window.
- bad=scanrets[-1]
+ bad=scanwbs[-1]
 print('chosen_center',bad)
 if bad:
  center=bad['c']; lo=max(0,center-900); hi=center+160
@@ -126,12 +129,12 @@ if bad:
  print('bad_join alloc',ac)
  print('bad_operand',op)
  if op:
-  print('bad_operand_calc cyc_est',op.get('cycle_est'),'a',hex(op['a']),'b',hex(op['b']),'a+24',hex((op['a']+24)&((1<<64)-1)),'ret',hex(bad['result']))
+  print('bad_operand_calc cyc_est',op.get('cycle_est'),'a',hex(op['a']),'b',hex(op['b']),'a+24',hex((op['a']+24)&((1<<64)-1)),'wbdata',hex(bad['data']))
  # Previous scan iteration retirements.
- prev=[x for x in scanrets if x['c']<center]
+ prev=[x for x in scanwbs if x['c']<center]
  if prev:
   p=prev[-1]
-  print('prev_scanret',p['c'],hex(p['result']),'id',p['id'],'g',p['gen'],'prd',p.get('prd'),'prs1p',p.get('prs1p'))
+  print('prev_scanwb',p['c'],hex(p['data']),'id',p['id'],'g',p['gen'],'prd',p.get('prd'),'prs1p',p.get('prs1p'))
  # Focus architectural/physical event ledger.
  focus_prs=set()
  if ac:
@@ -151,7 +154,7 @@ if bad:
  for x in rets:
   if lo<=x['c']<=hi and (x.get('rd') in (1,8,9,18) or x.get('prd') in focus_prs or x.get('prs1p') in focus_prs or x['pc'] in (SCAN_ADDI,0xffffffff80800146,0xffffffff8080014a)):
    ev.append((x['c'],'R',x))
- for c,k,x in sorted(ev):
+ for c,k,x in sorted(ev,key=lambda z:(z[0],z[1],z[2].get("id",z[2].get("tid",0)))):
   if k=='A': print(f"{c} A id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} rs1={x['rs1']} rs2={x['rs2']} prd={x.get('prd')} prs1p={x.get('prs1p')} prs2p={x.get('prs2p')} busy1={x.get('busy1')} rdy1={x.get('rs1rdy')} insn={x['insn']:x}")
   elif k=='W': print(f"{c} W id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x.get('rd')} prd={x.get('prd')} data={x['data']:x} can={x['cancelled']} ex={x['ex']} port={x['port']}")
   else: print(f"{c} R id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x.get('rd')} prd={x.get('prd')} res={x['result']:x} drop={x['drop']} ex={x['ex']} rep={x['replay']}")
@@ -165,7 +168,7 @@ if bad:
    if x.get('prd')==p and lo-500<=x['c']<=hi: pe.append((x['c'],'wb',x))
   for x in wbclrs:
    if x['prd']==p and lo-500<=x['c']<=hi: pe.append((x['c'],'wbclr',x))
-  for c,k,x in sorted(pe):
+  for c,k,x in sorted(pe,key=lambda z:(z[0],z[1],z[2].get("id",z[2].get("tid",0)))):
    if k=='alloc': print(f" {c} ALLOC id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x['rd']} rs1={x['rs1']} prs1p={x.get('prs1p')} insn={x['insn']:x}")
    elif k=='wb': print(f" {c} WB    id={x['id']} g={x['gen']} pc={x['pc']:x} rd={x.get('rd')} data={x['data']:x} can={x['cancelled']} ex={x['ex']}")
    else: print(f" {c} WBCLR tid={x['tid']} port={x['port']} cmt={x['cmt']}")

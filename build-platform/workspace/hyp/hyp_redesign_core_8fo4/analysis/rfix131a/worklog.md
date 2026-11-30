@@ -18331,3 +18331,36 @@ than the corrected window or in a different recovery path. Future witness work
 must first recalibrate the fault epoch from the boot log/RVFI rather than reuse
 the earlier 27.34M estimate, which was based on the misleading scoreboard
 `result=0x18` artifact.
+
+## rfix131a-50 -- true fault epoch calibrated; wild pointer decoded as scan-loop code bytes
+
+UART byte-stream calibration (`calibrate_fault_epoch.py`) gives the real failure
+timeline on both miswrap and squashfix3:
+
+- bootconsole-enabled message starts near the 29.6M-cycle marker
+- the wild paging-request message starts near the 29.9M-cycle marker
+- the `epc : parameq` dump starts near the 31.1M-cycle marker
+
+Therefore the 26.8M-27.48M flowtrace2 window was indeed far too early. A new
+correlated squashfix3 witness, `hyp8-bootwitness-squashfix3-flowtrace3`, was
+launched with trace window 29.2M-29.95M and budget 30.2M.
+
+The wild pointer is now decoded exactly. As a little-endian memory read,
+`0x6088a801f3c080e7` is the eight bytes beginning at scan-loop pc
+`0xffffffff8080012e`:
+
+- `e7 80 c0 f3` = instruction word `f3c080e7`, the `jalr` at `0xffffffff8080012e`
+- `01 a8` = compressed `j` at `0xffffffff80800132`
+- `88 60` = compressed `ld a0,0(s1)` at `0xffffffff80800134`
+
+So the scan cursor really did become the code address `0xffffffff8080012e`;
+the scan then loaded instruction bytes as a table pointer. Moreover
+`0xffffffff8080012e` is exactly the parameq call return address
+`0xffffffff80800116 + 24`. The target corruption remains an operand/rename
+aliasing event in which the scan increment uses the return-address value instead
+of the scan cursor, but the decisive event occurs near 29.8M, not in the old
+trace window.
+
+`.devin-tmp/analyze_flowtrace_phys_remote.py` now detects corruption from
+writeback data rather than same-cycle retirement samples and is repointed to
+flowtrace3.
