@@ -7629,3 +7629,7 @@ The replacement firmware's embedded FDT was re-extracted and decoded with `dtc`:
 ### Camref directed regression ingested
 
 `mc-camref-directed-t1` completed and was ingested into `/opt/testharness/tracedb/hyp8-trace.sqlite` (490,074,112 bytes). Results match the established hyp8 regression baseline on the exact camref model: passes for `mc_printc_dep`, both Zicclsm probes, both sfence probes, scan alias5/8, and `mini_fetch_redirect_chain`; unchanged cap-hit incompletes for `mc_branchy` and `mc_wrongpath_window`; unchanged infrastructure/oracle failure `mc_inval_bp_stress` (`tohost=4`). No new architectural regression is indicated by the directed suite.
+
+### Canonical unmodified boot completes SLUB randomization
+
+At approximately 252M core cycles, `hyp8-bootwitness-iqkill-canonical400` advanced beyond the long finite early-boot randomization workload and printed `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1` on the unmodified canonical firmware. This confirms the prior classification: the post-`Memory:` crypto loop was finite SLUB freelist randomization work, not a pipeline freeze or timer fault. The canonical witness remains active downstream of SLUB; because the camref change is simulation-reference-only, its production behavior is identical and this remains meaningful architectural evidence while camref witnesses provide exact-final-model boot coverage.
