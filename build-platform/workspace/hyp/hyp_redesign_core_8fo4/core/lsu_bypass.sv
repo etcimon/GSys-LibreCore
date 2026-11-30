@@ -40,6 +40,11 @@ module lsu_bypass
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic flush_i,
     input logic [G6LCCfg.NR_SB_ENTRIES-1:0] cancelled_mask_i,
+    // Scoreboard issued mask. cancelled_mask_i is transient across the
+    // commit-drop boundary; an entry already posted into this queue can
+    // outlive that window. Treat loss of scoreboard liveness as the same
+    // dead-owner evidence and make the bypass sticky mark cover it.
+    input logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_live_i,
 
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input lsu_ctrl_t lsu_req_i,
@@ -201,14 +206,14 @@ module lsu_bypass
         mem_n[s].valid = 1'b0;
       if (G6LCCfg.OoOEn && mem_n[s].valid &&
           (mem_n[s].fu == LOAD || mem_n[s].fu == STORE) &&
-          cancelled_mask_i[mem_n[s].trans_id])
+          (cancelled_mask_i[mem_n[s].trans_id] || !sb_live_i[mem_n[s].trans_id]))
         mem_n[s].is_speculative_load_miss = 1'b1;
 `else
       mx_cncl = G6LCCfg.OoOEn &&
           (wr_s ? (req_wr.fu == LOAD || req_wr.fu == STORE) &&
-                  cancelled_mask_i[req_wr.trans_id]
+                  (cancelled_mask_i[req_wr.trans_id] || !sb_live_i[req_wr.trans_id])
                 : (mem_q[s].fu == LOAD || mem_q[s].fu == STORE) &&
-                  cancelled_mask_i[mem_q[s].trans_id]);
+                  (cancelled_mask_i[mem_q[s].trans_id] || !sb_live_i[mem_q[s].trans_id]));
       mem_n[s] = do_flush ? '0 : (wr_s ? req_wr : mem_q[s]);
       if (pop_s)
         mem_n[s].valid = 1'b0;
@@ -245,7 +250,7 @@ module lsu_bypass
   always_comb begin : output_assignments
     lsu_ctrl_o = head_q;
     if (G6LCCfg.OoOEn && lsu_ctrl_o.valid && (lsu_ctrl_o.fu == LOAD || lsu_ctrl_o.fu == STORE) &&
-        cancelled_mask_i[lsu_ctrl_o.trans_id])
+        (cancelled_mask_i[lsu_ctrl_o.trans_id] || !sb_live_i[lsu_ctrl_o.trans_id]))
       lsu_ctrl_o.is_speculative_load_miss = 1'b1;
   end
 
@@ -320,7 +325,7 @@ module lsu_bypass
           for (int unsigned i = 0; i < 4; i++) begin
             if (mem_q[i].valid && !mem_q[i].is_speculative_load_miss &&
                 (mem_q[i].fu == LOAD || mem_q[i].fu == STORE) &&
-                cancelled_mask_i[mem_q[i].trans_id])
+                (cancelled_mask_i[mem_q[i].trans_id] || !sb_live_i[mem_q[i].trans_id]))
               $display("[lsqb-evt] c=%0d cancel-mark idx=%0d tid=%0d fu=%0d",
                        lsqb_cyc, i, mem_q[i].trans_id, mem_q[i].fu);
           end
@@ -348,7 +353,7 @@ module lsu_bypass
         if (ref_pop) ref_n.valid = 1'b0;
         if (G6LCCfg.OoOEn && ref_n.valid &&
             (ref_n.fu == LOAD || ref_n.fu == STORE) &&
-            cancelled_mask_i[ref_n.trans_id])
+            (cancelled_mask_i[ref_n.trans_id] || !sb_live_i[ref_n.trans_id]))
           ref_n.is_speculative_load_miss = 1'b1;
         g6lc_t2_lbyp_eq: assert (mem_n[s] === ref_n)
           else $error("lsu_bypass: equiv mem_n slot=%0d", s);
