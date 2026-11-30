@@ -18083,3 +18083,16 @@ deployed remote copy are patched to use `INSERT OR IGNORE` for derived etype row
 re-ingestion then completed cleanly and grew the database to 473,931,776 bytes.
 This closes the smoke-ingestion debt. The boot watcher was also corrected after
 UART byte records crowded `cycprog` out of its short tail window.
+
+### decisive negative: squashfix does not remove the kernel wild-pointer fault
+`hyp8-bootwitness-squashfix3-1cpu` reached the same kernel point as the control and
+reproduced the identical failure after `bootconsole [sbi0] enabled`: paging request
+at `0x6088a801f3c080e7`, `epc` in `parameq`. This is a controlled negative result:
+the cancelled-phys recovery coverage fix is validated as non-regressing by directed
+and smoke tests, but it is not the root cause (or at least not the sole root cause)
+of the deterministic kernel scan/table corruption. The fault remains deterministic
+and model-independent across the miswrap and squashfix models. Next analysis must
+focus on the exact `parameq` dataflow and the misaligned byte composition that forms
+the wild pointer; the previous phys78 printc wedge and this kernel corruption may be
+separate members of the broader speculation/memory-ordering fault family rather than
+one defect.
