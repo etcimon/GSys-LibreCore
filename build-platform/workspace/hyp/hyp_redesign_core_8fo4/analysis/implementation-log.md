@@ -7419,3 +7419,11 @@ For functional boot validation I created a reproducible accelerated-timer firmwa
 - patched cell offset `0x1f19c`
 
 The accelerated-timer witness `hyp8-bootwitness-iqkill-fasttime` is now running on the validated iqkill model (`7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021`) with a 120M-cycle budget. This is a functional boot experiment: it does not replace canonical-time validation, but it removes a known simulation-time scaling artifact so remaining pipeline/microarchitecture faults can be isolated and fixed. A remote watcher records cycle/retirement/UART milestones in `/tmp/watch_iqkill_fasttime.out`.
+
+### 2026-07-08 — rdtime trial probe quantifies canonical CRNG delay
+
+Added `mc_rdtime_trial`, an info-only directed probe reproducing the Linux `try_to_generate_entropy` 8191-sample `rdtime` discrimination loop. On the validated iqkill model it completed in 328,191 cycles with encoded tohost `0x00200001`: `num_different + 1 = 8192`, so every sample differed and Linux computes `samples_per_bit = 1`.
+
+This sharpens the canonical-time boot forecast. With `HZ=100`, CRNG readiness requires 256 timer callbacks = 256 jiffies = 2.56 guest seconds. At the advertised 12.5 MHz timebase and one mtime tick per four core cycles, that is about 128M core cycles after entropy generation begins. Since the entropy phase starts around cycle 55-56M, CRNG readiness is expected around cycle 183-184M in the best case, not merely near the 160M cap. The new `hyp8-bootwitness-iqkill-canonical400` witness (pid recorded remotely, 400M-cycle budget) covers this epoch with margin.
+
+`mc-iqkill-rdtime-t1` was ingested into the hyp8 tracedb. The probe is informational and reports `state=fail` only because its encoded measurement is intentionally nonzero; the run itself had zero bus errors, UART reads, walk errors, and model errors.

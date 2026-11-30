@@ -112,6 +112,9 @@ TESTS = [
     # mc_sfence_addr_shootdown: remap an SV39 leaf and prove nonzero-vaddr
     # sfence.vma rs1,x0 invalidates the stale translation (single-hart NPART).
     ('mc_sfence_addr_shootdown','mc_sfence_addr_shootdown.S', ['-DNPART=1'], 'pass'),
+    # mc_rdtime_trial: Linux random.c trial-loop rdtime discrimination
+    # probe; info-only, encodes num_different+1 in tohost bits [20:8].
+    ('mc_rdtime_trial',       'mc_rdtime_trial.S',       [], 'info'),
     # mc_printc_dep: OpenSBI printc-shaped prologue/epilogue, same-line
     # store->load forwarding, and alternating emit_empty wrong-path squash
     # churn -- the phys-reg lifetime wedge shape seen in the boot witness.
