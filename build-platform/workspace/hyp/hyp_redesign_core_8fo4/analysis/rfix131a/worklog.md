@@ -17057,3 +17057,47 @@ skipping live entries (zombies), eventually resting on a slot with no live stop 
 2. If l3scan passes: 20M boot witness, check pcs leave scan region / uart_bytes > 0
 3. If l3scan fails: extract count_sync/head-stop fingerprints from the new assertion-rich build
 4. Consider promotion of c9223c50a + 09a9275b6 together once validated
+
+
+## F2 scan-inflation: divergence PROVEN + first functional smoking-gun lead (session cont.)
+
+### Divergence proven independent of deep100m verdict
+Correct-boot pcs include post-scan regions 0x8000ae5a / 0x8000f726 / 0x80010e5a / 0x8000a012
+(printc). deep100m across 26M+ cycles / 520+ periodic samples NEVER lands outside the scan+memcmp
+region (0x800125xx-0x80013fxx confined). Retirement inflation now 2.3M+ instructions past the
+correct boot's total 5.04M. Hard divergence — F2 is a real functional fault, not slow progression.
+(deep100m continues as control but is no longer the crux.)
+
+### ROB-independence established structurally
+i_rob instantiation audit: retire_valid_o / retire_entry_o / retire_id_o / alloc_id_o all
+UNCONNECTED. ROB state affects only rob_full (backpressure) and rob_empty (-> ooo_drained_o ->
+drain detection for fence/CSR ordering). Therefore the poshead fix (09a9275b6) addresses the
+assertion/deadlock family but CANNOT explain F2 scan inflation through retirement-order corruption.
+Only possible ROB->correctness path: rob_empty false-positive premature drain — open but unlikely
+(scan contains no drain-dependent ops). F2 lives in execution/commit/speculation correctness.
+
+### SMOKING-GUN LEAD: non-monotonic string-byte access distribution
+memcmp/scan-region accesses to the blob stringtable entry "compatible" at 0x8001f790:
+  byte +0 (c): 20 reads    byte +3 (p): 83 reads
+  byte +1 (o): 20 reads    byte +4..+12: 83 reads EACH
+  byte +2 (m): 20 reads    byte +13: 50 reads
+NO correct forward byte-wise string comparison can read middle bytes more often than leading
+bytes — reads must be monotonically non-increasing with position. Observed distribution is
+impossible for correct memcmp/strcmp execution. Candidate explanations:
+  (a) comparisons genuinely START at offset +3/+7 — argument pointer/length corruption in the
+      scan's stringlist comparison (register-level corruption of a0/a1/a2 at memcmp entry)
+  (b) scan restarts access the string with different alignments — benign aggregation artifact
+      (needs exclusion)
+  (c) NUL-scan of fdt_next_tag + memcmp mix — but NUL scan reads ALL bytes equally including +0
+NEXT FORENSIC STEP (cheap, decisive): extract a0/a1/a2 register values at memcmp function entry
+(pcs 0x80004b10-0x80004c00) from the rvfi trace — histogram the argument tuples — determine
+whether comparison pointers/lengths are architecturally corrupt or correctly aligned. If a1/a2
+point mid-string or lengths are wrong, trace back to the computation producing them.
+
+### In-flight validation chains
+- hyp8-integ-poshead: compiling remote (verilation clean past SPLITVAR, 25 active cc1obj processes)
+- watcher armed in persistent shell: results.json -> mc-l3scan-poshead-t1 (fast regression)
+  -> hyp8-bootwitness-poshead (2M)
+- deep100m control: 26M cycles, 7.37M retired, scan-confined
+- tracedb ingestion VERIFIED: mc-directed-hardened-t1 (5 rows) + mc-l3scan-posfree-t1 +
+  mc-l3scan-mutserial-t1 all present in run table
