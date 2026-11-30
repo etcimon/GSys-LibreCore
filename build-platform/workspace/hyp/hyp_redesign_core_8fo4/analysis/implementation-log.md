@@ -7485,3 +7485,21 @@ The repeat result validates comparator hit, `stimecmp` rearm/clear behavior, rep
 `mc_sstc_stress` also passes on `hyp8-integ-poshead-iqkill` in 3,978 cycles. It requires eight independent rearmed Sstc supervisor-timer interrupts while the interrupted instruction stream is a branchy load/store loop; the eight `commit-dbg` causes are evenly spaced supervisor-timer exceptions. This makes a basic comparator, rearm, delegation, or active-stream interrupt-delivery failure highly unlikely.
 
 The Linux post-`Memory:` execution remains dominated by BLAKE2s/random-care crypto code. The working hypothesis is therefore not “Sstc never fires”; it is either (a) legitimate entropy-wait scaling under the simulated timebase, (b) a Linux/OpenSBI clock-event integration issue specific to the complex boot environment, or (c) a later entropy/userspace interaction. New fast-time `random.trust_cpu=on` diagnostic witnesses have been launched to classify downstream boot health; they are diagnostic only and are not acceptance evidence for the canonical boot.
+
+## Kernel symbols recovered — post-`Memory:` loop is SLUB random-sequence initialization, not entropy wait
+
+The stripped payload kernel's uncompressed kallsyms table was recovered from `payload_kernel.bin` (Linux 6.6.93). The table uses signed 32-bit offsets relative to base `0xffffffff80002000`; names begin at file offset `0xc00370`, offsets at `0xc9b080`, and the relative base is stored at `0xcb8a58`. This yields 30,326 symbols and resolves the important PCs exactly:
+
+- dominant `ffffffff802cxxxx` / `ffffffff802bdxxx` samples: `blake2s_compress`, `chacha_permute`, `chacha_block_generic`, `memcpy`
+- `ffffffff803611xx-803612xx`: `__blake2s_init`, `blake2s`, `extract_entropy`
+- `ffffffff80361314`: `crng_make_state`
+- `ffffffff80361492`: `_get_random_bytes`
+- `ffffffff8036172c`: `get_random_u32`
+- `ffffffff803617e0`: `__get_random_u32_below`
+- occasional samples: `cache_random_seq_create` (`ffffffff801201f6`) and `init_cache_random_seq` (`ffffffff80150aba`)
+
+This changes the boot diagnosis decisively. `Memory:` is printed inside `mm_core_init()` before `time_init()`. In Linux 6.6.93 SLUB, `create_kmalloc_caches()` is followed immediately by `init_freelist_randomization()`, which iterates slab caches and calls `init_cache_random_seq()`/`cache_random_seq_create()`. While the CRNG is not yet ready, every `get_random_u32_below()` call takes the unbatched `_get_random_bytes()` path, repeatedly executing BLAKE2s/ChaCha crypto. Thus the long post-`Memory:` crypto interval is legitimate finite SLUB freelist-randomization work that occurs **before timer initialization**. Absence of `riscv_clock_next_event`/timer-interrupt PCs in this interval is expected and is not evidence of an Sstc integration failure.
+
+Sparse outer-function PC samples confirm progress rather than a hard loop: `cache_random_seq_create` and `init_cache_random_seq` appear at later times in independent witnesses (for example canonical samples around 78M/87M and fasttime samples around 62M/87M/116M). These are rare samples because the crypto inner operations dominate retirement, but they are inconsistent with a single permanently stuck instruction or pipeline freeze.
+
+No timer or entropy RTL fault is currently indicated. The practical consequence is simulation cost: the unmodified canonical boot may require a very large number of core cycles merely to finish early SLUB randomization, before even reaching `time_init()`/`random_init()`. The 400M-cycle canonical witness remains the correct unmodified-timebase acceptance witness. A separate diagnostic firmware (`fw1cpu-smallnorand`) was constructed by patching only the first instructions of `__get_random_u32_below` to return zero; it is explicitly non-acceptance evidence and is intended to classify downstream boot health without waiting for the expensive early randomization pass.
