@@ -18022,3 +18022,22 @@ witness `hyp8-bootwitness-squashfix3-1cpu`, then runs and ingests directed tag
 fetch-redirect-chain, inval-bp-stress, and wrongpath-window. The older
 miswrap-only boot control is still running and has reached the OpenSBI banner;
 it remains useful as a same-firmware control through the former kernel-fault window.
+
+### squashfix3 validation checkpoint — control fault reproduced exactly
+Model `hyp8-integ-poshead-squashfix3` built successfully; model sha256
+`55f27e96b376114632a5173db823dd0cdc68f8ba07494c935b1b8bdbb4bc2014`.
+Directed tag `mc-squashfix3-directed-t1` ingested. Passing: `mc_printc_dep`
+(99,941 cycles), both zicclsm probes, and `mini_fetch_redirect_chain`, all with
+modelErrors=0. `mc_wrongpath_window` and `mc_branchy` hit the 1.2M-cycle cap
+(incomplete stress evidence, not pass/fail oracle verdicts). `mc_inval_bp_stress`
+reports fail(tohost=4); this is the raw test fail0 code 9 reinterpreted by the
+HTIF-style exit path, and is the expected single-active-hart infrastructure
+artifact because the test requires a second hart to perform the invalidating
+writes. No new directed regression signal is attributable to the squash fix.
+
+Control witness `hyp8-bootwitness-miswrap-1cpu` (assertion-fixed but without the
+phys-reg squash fix) reproduced the boot fault exactly: Linux reached
+`bootconsole [sbi0] enabled`, then reported the same wild kernel paging request
+at `0x6088a801f3c080e7`, with `epc` in `parameq`. This is the deterministic
+control failure the squashfix boot must now pass. The control sim was stopped
+after capturing that signature to free host resources.
