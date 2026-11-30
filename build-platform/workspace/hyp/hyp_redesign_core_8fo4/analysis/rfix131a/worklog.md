@@ -18364,3 +18364,32 @@ trace window.
 `.devin-tmp/analyze_flowtrace_phys_remote.py` now detects corruption from
 writeback data rather than same-cycle retirement samples and is repointed to
 flowtrace3.
+
+## rfix131a-51 -- squashfix4 fails identically; branch-only kill exclusion is not sufficient
+
+`hyp8-bootwitness-squashfix4-1cpu` reproduced the same deterministic kernel
+failure:
+
+- bootconsole enabled near 29.6M
+- wild paging request at the same address `0x6088a801f3c080e7` near 29.9M
+- same `epc : parameq+0x2a`, same register corruption (`a1=s2=6088a801f3c080e7`)
+- same call trace through `do_early_param+0x5c`, `parse_args`, and `setup_arch`
+
+Therefore the squashfix4 experiment (excluding memory-order/LSU replay
+cancellations from the recovery squash window) does not fix the scan-cursor
+corruption. The bug is either not the replay/branch-cancel collision or the
+remaining recovery/renaming path still contains the lifetime failure.
+
+The squashfix4 machine continued printing the oops much later than earlier
+witnesses and then hit a secondary IQ legality assertion at cycle 37,046,542:
+`head-only entry b=2 e=0 tid=12 legal while commit_ptr=13` in
+`g6lc_iq_legal.sv:501`. This is downstream evidence of scheduler/order
+corruption and may or may not share the root cause; it is not the primary
+scan-cursor fault.
+
+A normal-interaction scan of the existing traces shows why physical-number
+overlap alone is not proof: physical registers rotate rapidly, and an s1 source
+may legitimately reuse a phys formerly used by ra after ownership transfer. The
+decisive test is writer ordering: whether the most recent writer of the scan
+source phys is the previous scan increment (correct) or a scan-call `jalr`/`ra`
+writer (corrupt). The flowtrace3 analyzer is prepared to answer exactly that.
