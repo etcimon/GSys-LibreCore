@@ -7503,3 +7503,15 @@ This changes the boot diagnosis decisively. `Memory:` is printed inside `mm_core
 Sparse outer-function PC samples confirm progress rather than a hard loop: `cache_random_seq_create` and `init_cache_random_seq` appear at later times in independent witnesses (for example canonical samples around 78M/87M and fasttime samples around 62M/87M/116M). These are rare samples because the crypto inner operations dominate retirement, but they are inconsistent with a single permanently stuck instruction or pipeline freeze.
 
 No timer or entropy RTL fault is currently indicated. The practical consequence is simulation cost: the unmodified canonical boot may require a very large number of core cycles merely to finish early SLUB randomization, before even reaching `time_init()`/`random_init()`. The 400M-cycle canonical witness remains the correct unmodified-timebase acceptance witness. A separate diagnostic firmware (`fw1cpu-smallnorand`) was constructed by patching only the first instructions of `__get_random_u32_below` to return zero; it is explicitly non-acceptance evidence and is intended to classify downstream boot health without waiting for the expensive early randomization pass.
+
+### Witness management after SLUB-randomization identification
+
+The detailed `smalltrace` witness and the two `random.trust_cpu=on` witnesses were stopped as obsolete: the decoded kallsyms evidence shows the post-`Memory:` crypto interval occurs before `time_init()` and is dominated by early SLUB freelist randomization, so those witnesses could not answer a timer-integration question. This also frees remote simulation capacity. The fasttime witness reached its 120M-cycle cap while still inside the same finite crypto/randomization phase; it is not a fault witness.
+
+Still active and useful:
+
+- `hyp8-bootwitness-iqkill-canonical400` pid 3190330 — authoritative unmodified canonical-time witness, currently in SLUB randomization.
+- `hyp8-bootwitness-iqkill-fastsmall` pid 3225388 — reduced-memory unmodified-randomness witness, also in SLUB randomization.
+- `hyp8-bootwitness-iqkill-smallnorand` pid 3290060 — diagnostic-only patched kernel that makes `__get_random_u32_below` return zero, intended to expose downstream faults without the expensive early randomization pass.
+
+Important source-level detail: before CRNG readiness, `_get_random_bytes()` uses `crng_make_state()` with the base CRNG. Because `crng_init` remains `CRNG_EMPTY`, each call performs a fresh `extract_entropy()` plus ChaCha fast-key-erasure work. `extract_entropy()` reseeds the Blake2s input-pool hash state using changing `random_get_entropy()`/time inputs, so this is finite varying work, not a stuck repeated cache line or a hard pipeline loop. The dominant cost is expected Linux/software behavior amplified by simulating every crypto instruction; it is not currently evidence of an RTL defect.
