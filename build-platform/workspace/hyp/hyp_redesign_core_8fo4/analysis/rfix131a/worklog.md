@@ -17114,3 +17114,53 @@ memcmp argument extraction still the specified next step but must target pcs 0x8
 STRATEGIC REBALANCE: poshead boot verdict is now the cheapest decisive F2 experiment — if poshead
 boots past the scan region, F2 was drain/ROB-mediated after all; if it scans identically, invest
 in reference-diff forensics. Avoid further blind rvfi archaeology before that data lands.
+
+
+## F2 SMOKING GUN: scan never reads FDT_END — traversal divergence precisely localized
+
+### Evidence chain (this session, all hard extractions from hyp8-bootwitness-rvfi trace)
+1. **87,084 scan-window byte-loads bulk-verified against payload ground truth: ZERO mismatches**
+   (bulk_verify_loads.py, tag bulkverify-t1). Memory/load-data corruption definitively eliminated
+   at scale — not sampling, full coverage of the window.
+2. Boot-restart hypothesis dead: `_relocate_done` pcs execute exactly ONCE; `_bss_zero` loop
+   1534 iterations = single normal bss pass. No traps, no resets, single continuous boot.
+3. Scan-pc blob accesses reach struct offset **0x25b1** — the blob totalsize is only **0x197d**:
+   the scan reads 3000+ bytes PAST the end of the device tree into unrelated memory.
+4. **The FDT_END tag at struct 0x1774 (addr 0x8001f774) is NEVER read — zero accesses in the
+   entire 68MB trace.** Nor is the root END_NODE at 0x1770. Correct scans must terminate there.
+5. Scan struct penetration MAXES at offset 0x1298 — inside the `interrupt-controller` node
+   (0x121c, compatible `riscv,cpu-intc`). The struct tail at 0x1290/0x1294/0x1298 is three
+   consecutive END_NODE tags closing intc/cpu@0/cpus. The scan READS the END_NODE at 0x1298
+   but correct traversal (trivial +4) would land on the `memory@80000000` node at 0x129c —
+   which is NEVER read either.
+
+### Mechanism interpretation
+After END_NODE at 0x1298 the scan never arrives at 0x129c. Since all load data is correct and
+the advance is trivial arithmetic, the corruption is in the scan's control flow around node-close
+handling: either the search concludes/returns incorrectly at depth-pop (false completion), or the
+offset update is misrouted. The traversal then wanders garbage memory past the blob decoding
+random tags (the 0x25b1 overruns), errors out or loops, and the caller re-invokes — producing
+the observed inflated, never-concluding scan behavior. This is exactly the kind of control-flow
+decision corruption the directed mc tests are blind to (branch-following-pointer chains in
+fdt_next_node/fdt_next_tag depth logic).
+
+### KEY ARCHITECTURAL INSIGHT (changes campaign framing)
+rob_full/rob_empty are purely count-derived (`count_q` correct even in broken machine — zero
+count_sync fires). retire_valid/entry/id outputs UNCONNECTED. Therefore the ROB head corruption
+is functionally BENIGN in silicon — an assertion-only witness. F1 (poshead fix, building) is
+still required for clean simulation witnesses, but **F2 is the sole real functional bug** and
+is completely independent of the retire machinery. Prediction recorded: poshead boot will scan
+IDENTICALLY — its value is unblocking long witnesses past assertions, not fixing F2.
+
+### NEXT FORENSIC STEP (precisely specified)
+Extract the instruction-level execution at the END_NODE processing in one scan iteration:
+the window where the scan reads tag at 0x8001f298 (END_NODE) — follow the branch decisions in
+fdt_next_node depth logic through the next ~100 instructions. Compare against the source-level
+correct path (fdt_next_node should continue scan at 0x129c for the memory node). The first
+wrong branch/data-dependent decision is the fault. THEN: check whether the depth counter or
+offset variable memory (stack) round-trips correctly — store-to-load on the scan state across
+the END_NODE boundary specifically.
+
+### Chains in flight
+- hyp8-integ-poshead: compiling (263+ objects); watcher armed for mc-l3scan-poshead-t1 + witness
+- deep100m control: 34M+ cycles, 9.63M retired, scan-confined (now explained — it CANNOT escape)
