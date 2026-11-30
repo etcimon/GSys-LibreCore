@@ -17164,3 +17164,32 @@ the END_NODE boundary specifically.
 ### Chains in flight
 - hyp8-integ-poshead: compiling (263+ objects); watcher armed for mc-l3scan-poshead-t1 + witness
 - deep100m control: 34M+ cycles, 9.63M retired, scan-confined (now explained — it CANNOT escape)
+
+
+## POSHEAD VALIDATED — mc_l3_stride_scan passes clean (milestone)
+
+hyp8-integ-poshead (model sha bce06117...) build_complete; mc-l3scan-poshead-t1 result:
+**state=pass, rc=0, progExit=0, 451192 cycles, SUCCESS, zero bus/walk/model errors** — the exact
+test that bit-identically aborted at cycle 287235 on BOTH mutserial and hardened now passes,
+matching posfree's behavior but WITHOUT posfree's wedge-inducing complete-bit leak (poshead
+preserves non-positional freeing/counting; only the head-advance is positional-verified).
+F1 production fix validated at fast-regression scale. Remaining F1 gate: boot-scale witness
+(hyp8-bootwitness-poshead running, 2M cap) then 20M, then promotion review of
+c9223c50a+09a9275b6 together. Ingested to tracedb.
+
+### F2 scan-loop driver localized (correcting scan-microbehavior interpretation)
+Instruction-level trace through fdt_next_tag/fdt_offset_ptr at the deepest penetration point:
+- fdt_offset_ptr validation passes ALL boundary checks correctly (branch-by-branch verified
+  in the execution trace: bltz/bnez/bltu all correctly not-taken)
+- fdt_next_tag computes the correct next offset align4(0x1298+4)=0x129c and returns END_NODE
+  correctly — scan microbehavior is CORRECT
+- the driver processes the cpus-close END_NODE and EXITS the scan — legitimate completion
+  for a cpus-scope scan — then control flows to **fw_platform_init+0x128 (0x8000738e)** and
+  **fdt_parse_xlnx_uartlite_node (0x80018660)** and re-enters the scan at 0x80014188.
+THE INFLATION IS AT THE DRIVER LEVEL: fw_platform_init iterates with a counter
+(`addiw s3,s3,1` at 0x80007382) — the scan-microbehavior is correct; the platform-init loop
+either iterates a corrupt bound or probes a device set that never concludes. The blob-overrun
+reads (0x25b1) come from a different scan pattern (uartlite node parse scans stringlists
+past end?). NEXT: extract the fw_platform_init loop bound comparison — what s3 is compared
+against and whether the bound value is architecturally wrong. Also: does this platform's DT
+even have a xlnx-uartlite node (if not, why is its parse function hot — misdirected probe?).
