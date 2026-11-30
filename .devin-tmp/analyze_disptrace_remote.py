@@ -54,6 +54,28 @@ for i,a in enumerate(allocs):
    count+=1
    if count>=40: raise SystemExit
 print('pairs',count)
+# TID-generation analysis: a writeback clear after the same TID has been
+# reallocated is a stale-completion or trans_id-misassociation candidate.
+wb_re=re.compile(r'\[disp\] wbclr c=(\d+) port=(\d+) tid=(\d+) prd=(\d+) cmt=(\d+)')
+wbs=[]
+with open(path,errors='replace') as f:
+ for line in f:
+  m=wb_re.search(line)
+  if m: wbs.append(tuple(map(int,m.groups())))
+print('wbs',len(wbs))
+alloc_events={}
+for a in allocs:
+ alloc_events.setdefault(a[2],[]).append(a)
+susp=0
+for c,port,tid,prd,cmt in wbs:
+ evs=alloc_events.get(tid,[])
+ earlier=[x for x in evs if x[0] < c]
+ if len(earlier)>=2:
+  print('WB_AFTER_REUSE c',c,'port',port,'tid',tid,'prd',prd,'cmt',cmt,
+        'allocs',[(x[0],x[4],x[7]) for x in earlier[-4:]])
+  susp+=1
+  if susp>=60: break
+print('wb_after_reuse_candidates',susp)
 '''
  enc=base64.b64encode(remote_py.encode()).decode()
  p=r.run('echo '+enc+' | base64 -d | python3',check=False,capture=True,timeout=45)
