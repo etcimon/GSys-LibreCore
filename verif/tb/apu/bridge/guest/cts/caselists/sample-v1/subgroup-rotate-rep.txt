@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uint_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uvec4_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uint_constant
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uvec4_constant
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_float_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_vec4_dynamically_uniform
