@@ -17101,3 +17101,16 @@ point mid-string or lengths are wrong, trace back to the computation producing t
 - deep100m control: 26M cycles, 7.37M retired, scan-confined
 - tracedb ingestion VERIFIED: mc-directed-hardened-t1 (5 rows) + mc-l3scan-posfree-t1 +
   mc-l3scan-mutserial-t1 all present in run table
+
+
+### CORRECTION: string-access "anomaly" dead — memset/memcpy misattribution
+objdump shows pcs 0x80004b10-0x80004b46 are sbi_memset/sbi_memcpy, NOT memcmp (actual sbi_memcmp
+at 0x80004b9c, sbi_strcmp at 0x80004948). memcpy/memmove read every byte position exhaustively,
+so the non-monotonic byte-access distribution at 0x8001f790 has a legitimate explanation —
+the smoking-gun lead is DEAD, do not pursue. hex-range filtering in awk was also broken
+(awk doesn't parse 0x-prefixed hex numerically) — extractions using `$1+0` comparisons on hex
+strings are unreliable. F2 forensic state resets to: scan inflated, all sampled data paths correct,
+memcmp argument extraction still the specified next step but must target pcs 0x80004b9c+ exactly.
+STRATEGIC REBALANCE: poshead boot verdict is now the cheapest decisive F2 experiment — if poshead
+boots past the scan region, F2 was drain/ROB-mediated after all; if it scans identically, invest
+in reference-diff forensics. Avoid further blind rvfi archaeology before that data lands.
