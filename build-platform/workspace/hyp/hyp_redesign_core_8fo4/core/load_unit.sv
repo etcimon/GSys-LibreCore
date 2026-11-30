@@ -486,6 +486,18 @@ assign ldbuf_full = &ldbuf_valid_q;
     //  of an indexed write behind the pop-index mux; same next state.
     ldbuf_valid_d = ldbuf_valid_q &
         ~(ldbuf_pop_oh & {G6LCCfg.NrLoadBufEntries{!LDBUF_FALLTHROUGH || !ldbuf_w}});
+    //  A scoreboard trans_id has only one architectural lifetime. If a new
+    //  load is granted while an older slot still carries the same trans_id,
+    //  the older slot is necessarily a stale duplicate/replay leftover; its
+    //  response must not be able to publish into the new lifetime. Drop the
+    //  stale slot immediately rather than waiting for a response that a
+    //  killed cache request may never return. The just-granted slot is
+    //  excluded so same-cycle replacement still allocates normally.
+    for (int unsigned li = 0; li < G6LCCfg.NrLoadBufEntries; li++) begin
+      if (ldbuf_w && (ldbuf_id_t'(li) != ldbuf_windex) && ldbuf_valid_q[li] &&
+          (ldbuf_q[li].trans_id == ldbuf_wdata.trans_id))
+        ldbuf_valid_d[li] = 1'b0;
+    end
     //  Track a new outstanding operation in the load buffer
     if (ldbuf_w) begin
       ldbuf_valid_d[ldbuf_windex] = 1'b1;

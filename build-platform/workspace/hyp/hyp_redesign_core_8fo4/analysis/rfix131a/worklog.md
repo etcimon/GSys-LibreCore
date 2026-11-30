@@ -18441,3 +18441,39 @@ A focused witness `hyp8-bootwitness-squashfix3-ldtrace` has been launched with
 `+ld_trace +ld_lo=29822000 +ld_hi=29824050`. That trace prints load-buffer slot
 trans_ids, request ids, response ids/data, and load-unit writebacks in the exact
 fault window and should distinguish these mechanisms directly.
+
+## rfix131a-53 -- zicclsm ruled out; stale same-trans_id load-buffer lifetimes implicated
+
+A combined audit of flowtrace3 rules out zicclsm as the initial corruption
+source. Only four wrapping eligible loads appear in the whole 29.2M-30.2M
+trace, and the first three are already downstream of the corrupted scan cursor
+(`ea=0xffffffff8080013e/2e` at or after 29,823,869). Thus there was no
+pre-corruption wrapping load close enough to leave a split-completion residue.
+
+The live `ld_trace` witness adds a sharper structural clue. Even in early boot,
+duplicate load writebacks occur without duplicate cache responses. Example:
+request id1/tid12 at 8,084,836, one response rid1 at 8,084,839, then LU-WB
+tid12 at both 8,084,840 and 8,084,841. At the request, slot0 was already
+occupied and slot1 was granted; by the next response both low slots had
+cleared. This strongly suggests a stale load-buffer entry can survive until
+its trans_id is reused, then publish into the new architectural lifetime.
+That mechanism exactly explains the epilogue corruption: the correct new
+`ld s1` writeback is followed by an older same-trans_id slot whose payload is
+the older `ld ra` result.
+
+The output-pairing path itself is probably not the primary fault: the existing
+F15 assertion requires every data-pop publication to present the popped slot's
+trans_id, and request/response ownership in the live trace is exact (no rid
+mismatches or duplicate responses). The leading defect is therefore lifetime
+hygiene: stale same-trans_id load-buffer slots are not reliably eliminated
+before scoreboard trans_id reuse.
+
+As a bounded experiment, `load_unit.sv` now invalidates any other valid load
+buffer slot carrying the newly granted `ldbuf_wdata.trans_id`. This is a hard
+architectural invariant restoration, not a data workaround: one scoreboard
+trans_id has one architectural lifetime, so a same-trans_id elder slot is
+necessarily stale or superseded. Integration build
+`hyp8-integ-poshead-tidguard` is running. A remote watcher will extract the
+focused per-slot window (`fault_window.ld`) once the ldtrace boot passes
+cycle 29,824,120; that evidence should still identify why the stale slot
+leaked (missed cancellation versus killed-request/no-response drain).
