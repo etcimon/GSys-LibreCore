@@ -7561,3 +7561,15 @@ sha256 b278426e8fbc891406651d8d42156cf2be94af34562c6af810c1e3e0c6922971
 ```
 
 Witness `hyp8-bootwitness-iqkill-openwrt-norand` was launched on model `hyp8-integ-poshead-iqkill` with a 200M-cycle budget. Unlike norand64, this uses the canonical memory map and a legitimate kernel configuration (`CONFIG_SLAB_FREELIST_RANDOM` disabled), so it is the intended fast downstream OpenWrt boot witness. The unmodified canonical400 witness remains the acceptance witness.
+
+### Packaged no-random witness DTB classification
+
+Inspection of the packaged `fw1cpu-openwrt-norand` ELF shows that the recovered SMT2 packaging flow embeds `corev_apu/bootrom/ariane-smt2.dts` with:
+
+```text
+memory: 256 MiB at 0x80000000
+timebase-frequency = 32768 Hz
+bootargs = console=ttyS0,115200 earlycon=uart8250,mmio,0x10000000,115200n8 maxcpus=2 root=/dev/ram rw
+```
+
+Thus the no-random witness is a fast downstream diagnostic/validation boot, not a bit-identical replacement for canonical400: it uses the fast diagnostic timebase and the SMT2 bootargs. This is intentional and useful for reaching downstream Linux/OpenWrt execution quickly, while canonical400 remains the unmodified acceptance witness.
