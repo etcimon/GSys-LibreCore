@@ -7439,3 +7439,9 @@ This removes timer-interrupt delivery as the explanation for the canonical-time 
 Real firmware symbols resolve the repeated early `0x800127xx-0x80012xxx` PCs to OpenSBI/libfdt code, especially `fdt_check_header` and `fdt_offset_ptr`. Thus the long pre-kernel low-PC phase is not currently evidence of a stall or a machine fault; it is instruction-retiring firmware device-tree parsing/scanning. This also explains why the fast-time DTB experiment does not accelerate the initial portion of boot: the patch accelerates the guest timer interpretation, not the instruction cost of OpenSBI/libfdt and kernel setup.
 
 The active witnesses remain useful for different questions: fast-time classifies the post-`Memory:` entropy wait quickly, while `hyp8-bootwitness-iqkill-canonical400` is the authoritative unmodified-timebase boot witness and covers the expected canonical CRNG readiness epoch near cycle 183-184M.
+
+### 2026-07-08 — fast-time witness reaches virtualized Linux boot
+
+The fast-time witness passed OpenSBI, entered the payload, completed the initial kernel BSS-zeroing loop, and began printing the Linux 6.6.93 boot banner. By roughly cycle 25.55M it was executing kernel virtual addresses (`ffffffff80006xxx`) with no assertion, `%Error`, oops, or panic. This confirms that the early payload path is alive on the iqkill model and that the remaining fast-time experiment is now specifically testing the post-memory timer/entropy phase.
+
+A remote watcher (`watch_openwrt_boots.py`, pid recorded remotely) is now active for both the fast-time and canonical400 witnesses. It records kernel UART milestones (`Memory:`, CRNG completion, init, login), assertion/error counts, and the major cycle checkpoints including the expected canonical CRNG window.
