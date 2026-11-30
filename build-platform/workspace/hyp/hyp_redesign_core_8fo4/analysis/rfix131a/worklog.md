@@ -17653,3 +17653,19 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
 - xl10b = deep100m bit-identical through 100M cycles (deterministic machine).
 
 ### Ingestion status: all current (hart-t1 artifacts labeled incomplete correctly)
+
+## MESSAGE 591-595 — DT-LEVER VERDICT: 2.6x acceleration confirmed
+
+**1cpu banner at 11,500,000 cycles vs 29-30M in the 8cpu control — 2.6x faster.**
+Full 315-byte banner already complete in 1cpu at 11.5M. The phantom-hart DT was a major
+boot-cost driver but not the only one — remaining cost is driver-probe-inherent scanning.
+
+### Implications + continuation plan
+- `hyp8-bootwitness-1cpu` IS the new main boot vehicle (1B budget already running) —
+  the fastest path to full OpenWrt boot. Watch for pcs>=0x80200000 (payload handoff).
+- xl10b (8cpu control) at 97M — still valuable for post-100M novelty comparison.
+- rvfideep at 35.5M — capturing post-banner probe phase with memory detail.
+- Post-banner per-hart operations may diverge even more strongly — watch whether the
+  1cpu machine pulls further ahead in the probe/domain-finalize phases (control reached
+  sanitize_domain at 37M; if 1cpu reaches equivalent phases 3-5x earlier, the kernel
+  handoff could arrive within hours rather than days).
