@@ -7515,3 +7515,7 @@ Still active and useful:
 - `hyp8-bootwitness-iqkill-smallnorand` pid 3290060 — diagnostic-only patched kernel that makes `__get_random_u32_below` return zero, intended to expose downstream faults without the expensive early randomization pass.
 
 Important source-level detail: before CRNG readiness, `_get_random_bytes()` uses `crng_make_state()` with the base CRNG. Because `crng_init` remains `CRNG_EMPTY`, each call performs a fresh `extract_entropy()` plus ChaCha fast-key-erasure work. `extract_entropy()` reseeds the Blake2s input-pool hash state using changing `random_get_entropy()`/time inputs, so this is finite varying work, not a stuck repeated cache line or a hard pipeline loop. The dominant cost is expected Linux/software behavior amplified by simulating every crypto instruction; it is not currently evidence of an RTL defect.
+
+### Reduced-memory downstream diagnostic
+
+Because the first diagnostic witness still had to pay the large page-frame initialization cost, a second diagnostic kernel was generated as `fw1cpu-norand64`: same `__get_random_u32_below` return-zero patch, fast 32768 Hz timebase, but memory reduced to 64 MiB (`0x04000000`) instead of 144 MiB. Its firmware sha256 is `49f0cfab8d7c84df703bf085b7a932e1574f261d91467528c2db236ae0b8cc19`. Witness `hyp8-bootwitness-iqkill-norand64` launched as pid 3297015 with a 160M-cycle budget. The older 144 MiB norand diagnostic pid 3290060 was stopped. This is strictly diagnostic firmware; canonical acceptance remains the unmodified canonical400/fastsmall witnesses.
