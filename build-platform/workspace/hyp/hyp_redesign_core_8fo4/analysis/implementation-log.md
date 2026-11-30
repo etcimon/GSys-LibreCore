@@ -7479,3 +7479,9 @@ The earlier negative Sstc result was a probe-oracle defect, not an RTL failure. 
 - `mc_sstc_repeat`: pass in 3275 cycles after four independent rearmed comparator interrupts
 
 The repeat result validates comparator hit, `stimecmp` rearm/clear behavior, repeated STIP assertion, delegated interrupt delivery, and `sret` re-entry. Therefore loss of the Sstc comparator path is no longer a supported explanation for the post-`Memory:` Linux silence. The remaining boot question is whether Linux timer callbacks/jiffies are actually advancing in the complex boot environment or whether the witness is executing legitimate long-running entropy/crypto work.
+
+## Sstc stress validation and revised boot hypothesis
+
+`mc_sstc_stress` also passes on `hyp8-integ-poshead-iqkill` in 3,978 cycles. It requires eight independent rearmed Sstc supervisor-timer interrupts while the interrupted instruction stream is a branchy load/store loop; the eight `commit-dbg` causes are evenly spaced supervisor-timer exceptions. This makes a basic comparator, rearm, delegation, or active-stream interrupt-delivery failure highly unlikely.
+
+The Linux post-`Memory:` execution remains dominated by BLAKE2s/random-care crypto code. The working hypothesis is therefore not “Sstc never fires”; it is either (a) legitimate entropy-wait scaling under the simulated timebase, (b) a Linux/OpenSBI clock-event integration issue specific to the complex boot environment, or (c) a later entropy/userspace interaction. New fast-time `random.trust_cpu=on` diagnostic witnesses have been launched to classify downstream boot health; they are diagnostic only and are not acceptance evidence for the canonical boot.

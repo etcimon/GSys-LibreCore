@@ -121,6 +121,7 @@ TESTS = [
     ('mc_sstc_timer',         'mc_sstc_timer.S',         [], 'pass'),
     ('mc_sstc_poll',          'mc_sstc_poll.S',          [], 'pass'),
     ('mc_sstc_repeat',        'mc_sstc_repeat.S',        [], 'pass'),
+    ('mc_sstc_stress',        'mc_sstc_stress.S',        [], 'pass'),
     ('mc_sstc_reset_hit',     'mc_sstc_reset_hit.S',     [], 'pass'),
     ('mc_sstc_rw',            'mc_sstc_rw.S',            [], 'pass'),
     ('mc_sstc_state',         'mc_sstc_state.S',         [], 'pass'),
