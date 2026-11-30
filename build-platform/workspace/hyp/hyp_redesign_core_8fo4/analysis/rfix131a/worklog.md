@@ -16862,3 +16862,29 @@ The deviation is further along in the iteration. Methodology is proven: continue
 forward from 0x80012a24 (the len-skip + memcmp/match region) — bounded work, same recipe.
 Every extracted value so far is correct: the fault is a narrow single-instruction or
 single-branch deviation in the match-decision path, not a systematic arithmetic failure.
+
+## F2 correction — prop-skip computation is CORRECT; scan advance is not the fault
+
+Deep extraction of the len-0x14 prop processing (structure-relative offset 0x28 = fdt 0x60):
+- len word raw 0x14000000 byte-swaps correctly to 0x14 (x15)
+- the byte-assembly path reading base+20..23 is the FDT VERSION field (=17) — NOT a misread:
+  it feeds the libfdt version-dependent alignment logic `bltu 15,version` — correct program behavior,
+  version 17 correctly skips the legacy alignment hack
+- skip computation: s1 = (0x28+12) + 0x14 = 0x48 structure-relative = fdt offset 0x80 — CORRECT
+- advance delta subw = 0x20 — CORRECT — the scan DOES advance past e080
+CONCLUSION: the len-skip/e060 boundary hypothesis is dead. Every single instruction-level value
+extracted so far is correct. The scan restart mechanism must be reassessed: either (a) the scan
+advances further than the initial 30-sample tag-address window suggested (sample bias — the
+window only covered early consecutive reads), or (b) the restart happens at a later tree position
+with correct arithmetic throughout — pushing the fault toward the match-decision/iteration-control
+logic at a deeper tree position or the search-completion path.
+
+### Revised next-step (supersedes prior extraction plan)
+1. Re-extract the tag-read address sequence with a LARGER sample (200+) and find the TRUE maximum
+   forward offset and the true restart point — the periodic window is bigger than e038-e060.
+2. The correct methodology stands: extract values at the point where forward progress reverts;
+   all byte-swap/version/skip arithmetic in fdt_next_tag is now verified correct — focus on
+   fdt_node_offset_by_compatible/fdt_next_node depth logic and stringlist_contains loop control.
+3. Budget note: each extraction round is expensive; consider pulling the full 1.1M-line trace
+   locally once (gzip+base64 in chunks or scp) for fast offline analysis — remote one-liner
+   archaeology is bandwidth-limited.
