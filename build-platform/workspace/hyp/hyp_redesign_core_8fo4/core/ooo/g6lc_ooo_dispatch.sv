@@ -67,6 +67,9 @@ module g6lc_ooo_dispatch
     input  logic flush_i,
     input  logic flush_unissued_i,
     input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]                   cancelled_mask_i,
+    // Exact same-cycle branch-mispredict kill window. Unlike cancelled_mask_i,
+    // this never includes memory-order/LSU replay cancellations.
+    input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]                   cancel_kill_mask_i,
     input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]                   sb_live_i,
     input  scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       dispatch_sbe_i,
     input  logic              [G6LCCfg.NrIssuePorts-1:0][31:0] dispatch_orig_i,
@@ -251,7 +254,6 @@ module g6lc_ooo_dispatch
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][CKPT_W-1:0] tid_ckpt_q, tid_ckpt_d;
   logic [PRF_N-1:0] squash_prd_mask;
   logic [FPRF_N-1:0] squash_fprd_mask;
-  logic [G6LCCfg.NR_SB_ENTRIES-1:0] cancelled_mask_q;
 
   for (genvar p = 0; p < NP; p++) begin : gen_ports
     assign dispatch_hart[p] = NH > 1 ? HID_W'(dispatch_sbe_i[p].hart_id) : '0;
@@ -577,23 +579,16 @@ module g6lc_ooo_dispatch
     assign fdata_wb_prd[G6LCCfg.NrWbPorts+c]   = '0;
   end
 
-  // Physical destinations of the scoreboard entries newly cancelled by the
-  // current recovery event. cancelled_mask_i also carries sticky bits of
-  // earlier cancels; their destinations may already have been freed and
-  // reallocated, so they must not participate in a later repair. Edge-filter
-  // the mask: the same-cycle bmiss window is new exactly at the select edge.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) cancelled_mask_q <= '0;
-    else         cancelled_mask_q <= cancelled_mask_i;
-  end
-
+  // Physical destinations of the scoreboard entries killed by the current
+  // branch-mispredict recovery event. Use sb_cancel's exact kill window rather
+  // than edge-detecting cancelled_mask_i: memory-order/LSU replay also raises
+  // cancelled_mask, but those entries re-execute through the SAME physical
+  // destination and must not have that destination freed underneath them.
   always_comb begin
-    logic [G6LCCfg.NR_SB_ENTRIES-1:0] newly_cancelled;
-    newly_cancelled = cancelled_mask_i & ~cancelled_mask_q;
     squash_prd_mask = '0;
     squash_fprd_mask = '0;
     for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin
-      if (newly_cancelled[t]) begin
+      if (cancel_kill_mask_i[t]) begin
         if (!tid_is_fpr_q[t] && tid_dst_alloc_q[t] && tid_prd_q[t] != '0)
           squash_prd_mask[int'(tid_prd_q[t])] = 1'b1;
         if (G6LCCfg.FpPresent && tid_is_fpr_q[t] && tid_dst_alloc_q[t])

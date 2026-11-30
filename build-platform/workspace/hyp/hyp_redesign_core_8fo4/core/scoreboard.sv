@@ -46,6 +46,8 @@ module scoreboard
     // U5 production: per-SB-slot cancel mask (sticky cancelled | same-cycle bmiss window)
     // OoO IQ/ROB/LSQ squash younger wrong-path ops without full-pipe flush.
     output logic [G6LCCfg.NR_SB_ENTRIES-1:0]              cancelled_mask_o,
+    // Same-cycle branch-mispredict kill window (without replay cancellations)
+    output logic [G6LCCfg.NR_SB_ENTRIES-1:0]              kill_req_o,
     // Per-slot issued mask (OoO IQ/LSQ liveness assertions)
     output logic [G6LCCfg.NR_SB_ENTRIES-1:0]              sb_live_o,
     // T6b: per-hart head of the live ring -- PC of the oldest issued entry
@@ -156,6 +158,7 @@ module scoreboard
   logic [SB_NH-1:0] head_valid_c;
   logic bmiss;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] kill_req;
+  assign kill_req_o = kill_req;
 
   sb_lifecycle #(
       .G6LCCfg (G6LCCfg),

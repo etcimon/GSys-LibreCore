@@ -361,6 +361,7 @@ assign issue_instr_o    = issue_instr_iro[0];
   logic x_transaction_accepted_iro_sb, x_issue_writeback_iro_sb;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] x_id_iro_sb;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_live;
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_kill_req;
   assign sb_live_o = sb_live;
   logic mem_violation;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] phys_pending, phys_replay;
@@ -396,6 +397,7 @@ assign issue_instr_o    = issue_instr_iro[0];
       .sb_empty_o              (sb_empty_o),
       .spec_cancel_o           (spec_cancel_o),
       .cancelled_mask_o        (cancelled_mask_o),
+      .kill_req_o              (sb_kill_req),
       .sb_live_o               (sb_live),
       .sb_head_pc_o            (sb_head_pc_o),
       .sb_head_valid_o         (sb_head_valid_o),
@@ -534,6 +536,7 @@ assign issue_instr_o    = issue_instr_iro[0];
         .flush_i          (flush_i),
         .flush_unissued_i (flush_unissued_instr_i),
         .cancelled_mask_i (cancelled_mask_o),
+        .cancel_kill_mask_i (sb_kill_req),
         .sb_live_i        (sb_live),
         .dispatch_sbe_i   (issue_instr_sb),
         .dispatch_orig_i  (orig_instr_sb),

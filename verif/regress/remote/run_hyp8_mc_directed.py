@@ -116,6 +116,11 @@ TESTS = [
     ('mc_scan_epilogue_alias','mc_scan_epilogue_alias.S', ['-DITERS=256'], 'pass'),
     ('mc_scan_epilogue_alias2','mc_scan_epilogue_alias2.S', ['-DITERS=64'], 'pass'),
     ('mc_scan_epilogue_alias3','mc_scan_epilogue_alias3.S', ['-DITERS=64'], 'pass'),
+    ('mc_scan_epilogue_alias4','mc_scan_epilogue_alias4.S', ['-DITERS=64'], 'pass'),
+    ('mc_scan_epilogue_alias5','mc_scan_epilogue_alias5.S', ['-DITERS=64'], 'pass'),
+    ('mc_scan_epilogue_alias6','mc_scan_epilogue_alias6.S', ['-DITERS=64'], 'pass'),
+    ('mc_scan_epilogue_alias7','mc_scan_epilogue_alias7.S', ['-DITERS=64'], 'pass'),
+    ('mc_scan_epilogue_alias8','mc_scan_epilogue_alias8.S', ['-DITERS=64'], 'pass'),
     # mc_wrongpath_window: T19 two-hart wrong-path I$ install window (the
     # ooocoh-t18 boot failure shape) on the dual-hart SMT cores.
     ('mc_wrongpath_window',   'mc_wrongpath_window.S',     [], 'pass'),

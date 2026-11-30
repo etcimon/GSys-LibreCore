@@ -18236,3 +18236,11 @@ passes identically on miswrap and squashfix3: 276,247 cycles, zero model/bus/wal
 errors. Both runs are ingested. Directed guessing now has diminishing returns;
 the correlated flowtrace should first establish whether the bad `s1` value enters
 at load writeback, operand capture, or physical-map allocation.
+
+## Replay-aware recovery squash audit (in progress)
+
+The first correlated flowtrace witness (`hyp8-bootwitness-squashfix3-flowtrace`) completed its 31M-cycle budget but missed the scan-loop corruption window: `smt-probe` shows the scan-loop pc `0xffffffff80800142` at ~27.34M cycles, while the trace window had been incorrectly placed at 30.0-30.55M. A corrected witness (`hyp8-bootwitness-squashfix3-flowtrace2`) was launched with `+trace_from=26800000 +trace_to=27480000` and a 28M-cycle budget.
+
+Static audit exposed a concrete recovery-lifetime hazard in the squashfix implementation: memory-order/LSU replay uses the same sticky scoreboard `cancelled_mask` as branch wrong-path cancellation, but replayed instructions re-execute through the SAME trans_id and physical destination. The squashfix recovery mask edge-detected the combined cancelled mask, so a replay cancellation coincident with a branch mispredict could cause the replayed instruction's live physical destination to be freed and reallocated. Directed scan-alias probes v5-v8 did not generate any memory-order violations (`mem_viol=0`), explaining why they did not reproduce the boot corruption.
+
+Implemented experiment `squashfix4`: exported sb_cancel's exact branch-only `kill_req` window through scoreboard/issue_stage and used it, rather than edge-detected combined cancellation, to build the recovery squash mask. This distinguishes terminal wrong-path kills from replay cancellations. Integration build `hyp8-integ-poshead-squashfix4` launched. This is a targeted experiment; the corrected flowtrace witness remains the evidence gate before promotion.
