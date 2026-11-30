@@ -17721,3 +17721,16 @@ Linux boots correctly through: SBI spec v2.0 detection, implementation ID=0x1 v0
    (mis-translated uart access) or the known historical freeze.
 - xl10b control: 131M cycles STILL scanning in OpenSBI — confirms the DT lever is the
   only reason the kernel phase is observable at all.
+
+## MESSAGE 616-620 — kernel fault confirmed machine-inherent + deterministic
+
+- **xl10b (8cpu control) ALSO reached the Linux kernel at ~145M cycles** — identical boot
+  sequence through "bootconsole [sbi0] enabled". Same phase, same behavior as 1cpu at 26M.
+  The DT lever is 5.5x end-to-end for reaching the kernel (145M vs 26M cycles).
+- The kernel boot/fault is fully machine-inherent and deterministic — reproduces across
+  both DTs. The 1cpu machine additionally printed the oops line before freezing.
+- 1cpu-rvfi capture at 11M cycles, targeting the fault window ~26-28M — decisive data
+  (exact faulting instruction + memory access + translation state) in ~1-2h wall-clock.
+- Kernel image extraction proven: payload disassembly at phys 0x80200000+ works — the
+  kernel pcs around the fault era decode to the console-output ecall loop (byte-wise
+  printing with a7/a6 ecall setup) — the kernel was mid-print when the fault hit.
