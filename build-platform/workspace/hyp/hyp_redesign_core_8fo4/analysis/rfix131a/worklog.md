@@ -17803,3 +17803,50 @@ a pointer -> wild dereference at 0x6088a801f3c080e7 -> oops -> freeze.
 - 1cpu-rvfi: ASSERTION-CAPTURED at cycle 30,479,441, 892MB rvfi trace — the exact fault
   record; analyze with .devin-tmp/faulttail.py / misalfind.py patterns
 - No sims need to keep running except optionally xl10b for the control record
+
+## MESSAGE 641-650 — F4 deep RTL analysis: zicclsm/paging interaction
+
+### Config facts
+- hyp8 config: RVZicclsm=1, TvalEn=1, MmuPresent=1
+- zicclsm_eligible() = true for ALL plain loads/stores (only AMO/CBO excluded)
+- zicclsm splits only when split_now = valid && eligible && !is_speculative_load_miss
+  && wraps(off,sz). wraps() = the access crosses the natural 8B window boundary.
+- g6lc_zicclsm busy states (B0_ACTIVE/B0_WAIT/B1_*) substitute their own beats into
+  ctrl_o — the upstream bypass entry is held by pop=0 backpressure. No unsplit
+  passthrough while busy. But in IDLE, when split_now is false, ctrl passes through
+  UNMODIFIED — misaligned op enters load_unit as-is, mis_trk sets in ldbuf.
+- LSU exception logic: data_misaligned && zicclsm_eligible -> NO misaligned exception.
+  Since all loads are eligible, LD_ADDR_MISALIGNED never generates for plain loads —
+  the only exception path for misaligned loads is the page-overflow translation fault.
+- Non-wrapping misaligned loads (e.g. LH at off=1, LW at off=1-3): do NOT split
+  (wraps=0), pass through unsplit, no exception — load unit normal path must extract
+  them correctly from aligned data. These are the contract-critical entries.
+
+### Assertion evidence refined
+- xl10b hit the SAME load_unit.sv:2003 assertion at cycle 146,130,953 — BOTH boots
+  deterministically fire it at the same architectural point. NOT a rare race — a
+  deterministic code path. Reproduction in a directed test should be straightforward
+  once the right scenario is present.
+- Assertion state: valid_o=1 ex_o=0 tid_o=4 slot_tid=4 — the misaligned entry retired
+  WITH DATA in IDLE state. The load went down the normal completion path.
+- rvfi scan of last 60MB (41k mem ops): ZERO misaligned mem addresses — every access
+  aligned to its size. The faulting access is architecturally invisible: consistent
+  with the load unit aligning internally and completing through the normal path.
+- Byte-loop at pc 0xffffffff80650502 (LBU insn 0x17c703) reading consecutive addresses
+  — memcpy-like crash-path activity. The assertion fired ~0.5M cycles AFTER the oops
+  began, so the faulting misaligned access may be IN THE CRASH/HANDLER PATH, not the
+  original fault cause. TWO distinct questions remain: (1) what originally corrupted
+  the kernel state (wild VA 0x6088a801f3c080e7), (2) the misaligned exception loss —
+  the assertion proves (2) is real regardless of its role in (1).
+
+### Next steps for continuation (priority order)
+1. Build the reproducer: paging-enabled test doing non-wrapping misaligned loads
+   (LW at off 1/2/3 — no split, no exception per zicclsm — correct data expected)
+   AND wrapping page-crossing misaligned loads under SV39. Verify data correctness
+   for the non-wrapping cases — if data is wrong (unshifted), that IS the kernel
+   corruption source. Base on mc_smode_ptprobe paging setup.
+2. Alternatively inspect: does the load unit's normal data path shift bytes correctly
+   for nonzero address_offset with valid data? The ldbuf stores address_offset —
+   check the extraction/rdata alignment path in load_unit for the non-split case.
+3. The kernel-fault origin: the wild VA is kernel-endianness garbage — possibly a
+   misaligned-composed pointer (correct bytes split across wrong positions).
