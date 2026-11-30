@@ -17697,3 +17697,27 @@ Linux boots correctly through: SBI spec v2.0 detection, implementation ID=0x1 v0
   Key questions: legit kernel access corrupted by machine (TLB/PTW/load bug) vs software.
 - Chains: 1cpu continues past the oops (kernel may die or continue degraded — watch uart);
   xl10b control grinding at 122.5M; rvfideep done (captured through banner+probes).
+
+## MESSAGE 606-615 — F4 deepened: kernel oops + printc-freeze in the console path
+
+### pc-trajectory decode (cycprog heartbeats, 1cpu boot)
+- 26M: payload entry (0x80201102); 26.5-27.5M: kernel high-half execution (SV39 active)
+- 28M+: pcs drop to firmware: uart8250_putc (+16/+1a), set_reg, sbi_ecall_handler,
+  sbi_trap_handler, printc — the kernel is making CONTINUOUS console ecalls (the oops
+  printer) but uart output is frozen at 3398 bytes since the "Modules linked in:" line
+- **The machine is executing the complete console-output path but no bytes arrive —
+  the printc-freeze signature** (the same freeze the historical correct boot exhibited).
+  Leading hypothesis: uart8250_putc spinning on LSR tx-ready that never comes, or the
+  oops path re-faulting — needs rvfi to confirm (1cpu runs rvfi_notrace).
+
+### Fault chain for continuation
+1. F4a — kernel paging oops at wild address 0x6088a801f3c080e7 right after bootconsole
+   enable. The kernel's first paging-era memory operations produce a corrupted pointer —
+   prime suspect: TLB mis-translation under kernel-style SV39 (4K pages, permissions,
+   ASID) — ptprobe validated only simple mappings. The epc/register dump never printed
+   (freeze hit first) — consider a witness variant with rvfi enabled on the 1cpu boot
+   to capture the exact faulting instruction.
+2. F4b — printc freeze in the oops-printing path — possibly the same root cause
+   (mis-translated uart access) or the known historical freeze.
+- xl10b control: 131M cycles STILL scanning in OpenSBI — confirms the DT lever is the
+  only reason the kernel phase is observable at all.
