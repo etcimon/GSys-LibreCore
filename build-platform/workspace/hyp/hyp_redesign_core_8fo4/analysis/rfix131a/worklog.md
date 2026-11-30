@@ -16653,3 +16653,17 @@ historical run wedged in OpenSBI banner print. Fault ladder:
       regression on top of it
 PAYLOAD/witness-config exonerated: same elf sha 04f3b24b in both runs, uart capture
 built into the TB, 642 banner proves capture works.
+
+### F2 loop-structure analysis (2026-11-29 night V)
+
+All hot pcs resolve inside fdt_offset_ptr (the endianness/offset leaf utility) plus
+sbi_memcmp — no early-boot/memcpy/reset-entry pcs in the late snapshots, so the loop is
+INTRA-FDT-traversal, not a reset loop. FDT traversal is fully data-driven offset
+arithmetic: corrupted load data (bogus offsets/names) creates cycles in the traversal
+graph — infinite re-scan. PRIME SUSPECT: load-data corruption in the byte-load path
+(the loop is lbu-saturated — byte-lane select/zero-extend is the exercised logic);
+consistent with the memory-system implication in F3 (printc write-channel wedge).
+Alternative: arithmetic miscompare (sltu/bgeu chains in offset validation).
+Decisive forensic queued: dump the FDT memory region post-boot vs the payload's
+embedded copy — store-path vs load-path discrimination. hardened 20M boot in flight —
+its loop-vs-progress outcome reshapes priorities.
