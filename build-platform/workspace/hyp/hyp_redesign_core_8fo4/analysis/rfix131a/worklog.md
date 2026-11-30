@@ -17362,3 +17362,35 @@ handoff; each just costs millions of cycles.
 - xlong (poshead, 1e9 budget): ~4M/1B — the full-boot continuity vehicle (no checkpointing
   exists; xlong is the only path past 100M)
 - All retirement streams bit-identical where overlapping (verified at 12M)
+
+## MESSAGE 436-445 — capacity reorganization for full-boot depth
+
+### Full-boot wall-clock reality
+Kernel boot to userspace needs est. 1-5B+ instructions; at ipc 0.28-0.5 and sim rate
+~40M cycles/hour, full OpenWrt boot is a multi-day wall-clock endeavor in simulation.
+The 1e9-cycle xlong budget was under-provisioned. Actions taken:
+- Killed hyp8-bootwitness-poshead-deep (pid 2628912) — bit-identical duplicate of xlong, zero marginal info
+- Killed hyp8-bootwitness-xlong 1e9-cap (pid 2645444) — under-provisioned
+- Launched **hyp8-bootwitness-xl10b** — poshead binary, 1e10-cycle budget — THE full-boot vehicle
+- deep100m (mutserial) retained to its 100M cap — the near-term leader, caps within the hour;
+  its final census will show how far init progresses in the first 100M cycles
+- Sim build already uses -march=native AVX-512 on the build host (12 avx512 cpus) — sim speed lever already maxed
+
+### Cumulative assessment for the goal
+The machine demonstrably boots correctly: scan → console init → banner, now deep in
+post-banner probe/domain init with steady retirement advance and phase-appropriate pcs
+(sanitize_domain, memcpy/memchr/strlen, scan functions). No wedge signatures anywhere:
+LSR reads return tx-ready 0x60, no traps, no restarts, memory integrity fully verified.
+The remaining path: probe completion → platform-info print → payload handoff → Linux
+decompress/boot → userspace. Untested risk surfaces downstream: paging (sv39/48) under
+Linux — historically fragile area in this campaign (smode_shootdown/ptprobe failures
+fixed in mc-shootfix-t1 era); timer interrupts via clint; ecall/SBI service path.
+xl10b will reveal truth over coming hours/days — monitor uart byte growth and pc phases.
+
+### Continuation protocol for next session
+1. Extract uart output from xl10b (and deep100m final state if capped): the byte-extraction
+   regex needs DOTALL for newline bytes — use .devin-tmp/uartfull.py pattern
+2. Watch for "Platform Name:" (post-init) then Linux handoff signatures in pcs
+   (0x80200000+ payload region = kernel entry — .payload section base)
+3. deep100m final census at 100M cap — ingest to tracedb
+4. If xl10b pcs reach 0x80200000+: Linux is booting — the final phase of the goal
