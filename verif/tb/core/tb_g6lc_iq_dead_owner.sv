@@ -95,6 +95,21 @@ module tb_g6lc_iq_dead_owner;
     offer_op(10, ACCEL, ACCEL_OP);
     commit_ptr = 4'd10;
     expect_issue(10, "IQ_DEAD_OWNER_LIVE_CONTROL");
+    ia[0] = 1'b1; tick(); ia = '0; #2;
+
+    // Pipeline/presentation kill: a head-live op is allowed all the way to
+    // the registered issue presentation, then its owner dies before ack.
+    // The persistent dead-owner term must retract the presentation even
+    // though the transient cancelled mask never pulses.
+    commit_ptr = 4'd11;
+    offer_op(11, ACCEL, ACCEL_OP);
+    expect_issue(11, "IQ_DEAD_OWNER_PRESENT");
+    sb_live[11] = 1'b0;
+    #1;
+    if (iv !== '0) $fatal(1, "IQ_DEAD_OWNER_RETRACT iv=%b", iv);
+    ia[0] = 1'b1; tick(); ia = '0; #1;
+    if (iv !== '0) $fatal(1, "IQ_DEAD_OWNER_ACK iv=%b", iv);
+    checked++;
 
     $display("PASS tb_g6lc_iq_dead_owner checked=%0d", checked);
     $finish;
