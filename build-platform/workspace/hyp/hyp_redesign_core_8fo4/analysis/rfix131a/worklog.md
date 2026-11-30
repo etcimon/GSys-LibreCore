@@ -17764,3 +17764,42 @@ a pointer -> wild dereference at 0x6088a801f3c080e7 -> oops -> freeze.
 3. Fix in core/load_unit.sv; re-verify with directed misaligned tests (find/write) +
    the 1cpu kernel boot reaching further than the oops point
 4. This bug is silicon-significant: any real workload with misaligned traffic corrupts
+
+## MESSAGE 631-640 — F4 RTL analysis state (for continuation)
+
+### Established facts
+- mc_zicclsm_ooo_overlap PASSES on poshead (40k cycles) — the existing misaligned test
+  covers zicclsm/ooo-overlap in M-mode WITHOUT paging. The kernel-boot failure needs
+  misaligned + paging active — no directed coverage exists. REPRODUCER NEEDED:
+  paging-enabled misaligned load (ideally crossing a page boundary) in a directed test.
+- Assertion failure state decode: state_q=0000000001 = LU_S_IDLE (bit0). The misaligned
+  slot popped while the FSM was IDLE — pop path is idle_pop = idle_p_fwd | idle_p_tag
+  (line 1183): a NEW completing load popped the misaligned slot without the misaligned
+  exception ever publishing. tid_o=4 slot_tid=4 — the exception was owed for tid 4.
+- The escape clauses in the assertion document every legitimate drain: same-cycle kill,
+  rkill_q marker, mis_done_q (WAIT_TRANSLATION head-arm publish), flush/cancel/tombstone.
+  None held — so the exception was never published by ANY path before the slot drained.
+- Design contract (line ~1940): misaligned load is granted BEFORE its exception is known;
+  the entry must complete exactly once WITH the misaligned exception and its data return
+  killed. r51 made completion deferred (killed tag's dummy response may land cycles later).
+- Kernel fault-era disassembly: console-output ecall loop (byte-wise printing) then
+  list/memory manipulation — ld/lbu sequences. No obvious misaligned macro-op visible —
+  the misaligned access may be inside a library function or the byte-loop itself hits
+  the race in its multi-byte form.
+
+### Hypotheses to test (ordered)
+1. The misaligned load's exception publish (WAIT_TRANSLATION head arm) lost a race with
+   an unrelated completing load that drained the buffer slot first — the publish logic
+   keys on FSM head ownership but the slot drain keys on pop ordering.
+2. Under paging, the misaligned load's two halves translate separately; one half faults
+   (or misses DTLB) while the other completes — the FSM abort path drops the misaligned
+   exception while the spec-priority dance (r124) applies — but neither exception lands.
+3. idle_p_tag draining: a new tagged load completion pops the oldest slot (the misaligned
+   one) as a side effect of buffer pressure, before the misaligned exception publishes.
+
+### Chains state
+- xl10b control: kernel-faulted at same address, frozen at oops — can kill whenever
+- 1cpu: frozen at oops — can kill whenever
+- 1cpu-rvfi: ASSERTION-CAPTURED at cycle 30,479,441, 892MB rvfi trace — the exact fault
+  record; analyze with .devin-tmp/faulttail.py / misalfind.py patterns
+- No sims need to keep running except optionally xl10b for the control record
