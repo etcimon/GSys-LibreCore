@@ -17959,3 +17959,34 @@ The 892MB rvfi trace was mined around the first occurrence of the wild pointer:
 3. If F4a reproduces, build a directed kernel-shaped epilogue/table-walk probe and inspect
    rename/PRF capture-publish state; focus on operand aliasing involving x1/x9/x18 around
    call/epilogue sequences.
+
+## MESSAGE 671+ — authoritative cancelled-phys squash fix implemented; validation build launched
+
+The fixed-oracle zicclsm probe now passes in 683 cycles on `hyp8-integ-poshead-miswrap`;
+the wrapping control still passes. Both directed batches are ingested. A new lean-DT boot
+witness `hyp8-bootwitness-miswrap-1cpu` is running on that model (200M budget).
+
+The prior phys78 investigation already established a precise physical-register lifetime
+hole: a wrong-path instruction can publish and enter the scoreboard, yet its destination
+mark can miss the checkpoint alloc-mask snapshot used by the t+1 mispredict repair. The
+instruction is then cancelled without freeing its physical destination, leaving the phys
+busy/orphaned or allowing later lifetime corruption. The kernel table-walk failure is in
+the same epilogue/call speculation family and is treated as a witness of this bug class.
+
+Implemented a robust closure of that hole in the hyp8 OoO rename path:
+- `g6lc_ooo_dispatch.sv` now constructs `squash_prd_mask` / `squash_fprd_mask` directly
+  from `cancelled_mask_i` plus the scoreboard-authoritative `tid_prd_q`/`tid_fprd_q`.
+- `g6lc_rename.sv` passes those masks into recovery.
+- `g6lc_rename_recover.sv` samples them at the mispredict-select edge and unions them
+  into the t+1 repair squash masks. `free_rep` still suppresses double-free. Rename-pipe
+  unpublished lanes remain covered by `kill_pick_mask`; scoreboard-published cancelled
+  instructions are now covered by the authoritative scoreboard destination records.
+- This is deliberately more robust than trying to reason about checkpoint alloc-mark
+  pipeline timing. The cancel mask already defines exactly which scoreboard instructions
+  die, so their destination phys must participate in the same recovery.
+
+Files patched in the live hyp workspace and copied into `.devin-tmp/closure-poshead`.
+Integration build `hyp8-integ-poshead-squashfix` launched against the closure. Next:
+lint/build, run the directed zicclsm regression and a printc/speculation witness if
+available, then rerun the lean-DT kernel boot. If the build fails, first suspect is a
+width/type issue in the new masks or dynamic bit indexing, not the architecture of the fix.

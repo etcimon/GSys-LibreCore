@@ -62,6 +62,11 @@ module g6lc_rename
     // a survivor would publish later and dispatch's grp_pend_q (already
     // cleared) could not keep a second group out of the pipe.
     input  logic flush_unissued_i,
+    // Authoritative destinations of scoreboard entries cancelled by this
+    // recovery event, sampled with mispredict_i. These close the hole between
+    // published allocations and checkpoint alloc-mark accumulation.
+    input  logic [PRF_ENTRIES-1:0] squash_prd_mask_i,
+    input  logic [(FPRF_ENTRIES<1?1:FPRF_ENTRIES)-1:0] squash_fprd_mask_i,
     input  logic [NR_PORTS-1:0][(NR_HARTS<=1?1:$clog2(NR_HARTS))-1:0] hart_i,
     input  logic [NR_PORTS-1:0]       valid_i,
     input  logic [NR_PORTS-1:0][4:0]  rs1_i,
@@ -398,6 +403,8 @@ module g6lc_rename
       .kill_v_i (kill_v),
       .kill_pick_mask_i (kill_pick_mask),
       .kill_fpick_mask_i (kill_fpick_mask),
+      .squash_prd_mask_i (squash_prd_mask_i),
+      .squash_fprd_mask_i (squash_fprd_mask_i),
       .wb_valid_i (wb_valid_i), .wb_prd_i (wb_prd_i),
       .fwb_valid_i (fwb_valid_i), .fwb_prd_i (fwb_prd_i),
       .free_i (free_i), .free_prd_i (free_prd_i),

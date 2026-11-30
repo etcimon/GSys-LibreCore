@@ -81,6 +81,11 @@ module g6lc_rename_recover #(
     input  logic kill_v_i,
     input  logic [PRF_ENTRIES-1:0]    kill_pick_mask_i,
     input  logic [(FPRF_ENTRIES<1?1:FPRF_ENTRIES)-1:0] kill_fpick_mask_i,
+    // Scoreboard-authoritative physical destinations cancelled by the current
+    // mispredict. Sampled with the select so the t+1 repair cannot miss a
+    // published allocation whose checkpoint alloc mark is still in flight.
+    input  logic [PRF_ENTRIES-1:0]    squash_prd_mask_i,
+    input  logic [(FPRF_ENTRIES<1?1:FPRF_ENTRIES)-1:0] squash_fprd_mask_i,
     // Writeback busy clears.
     input  logic [NR_WB-1:0]          wb_valid_i,
     input  logic [NR_WB-1:0][PRF_W-1:0] wb_prd_i,
@@ -169,6 +174,8 @@ module g6lc_rename_recover #(
   logic [HID_W-1:0] rec_hart_q;
   logic [CKPT_DEPTH-1:0] rec_oh_q;
   logic [NH-1:0]        rec_hoh_q;
+  logic [PRF_ENTRIES-1:0] rec_squash_prd_q;
+  logic [FPN-1:0]         rec_squash_fprd_q;
 
   assign map_q_o = map_q;
   assign fmap_q_o = fmap_q;
@@ -545,12 +552,12 @@ module g6lc_rename_recover #(
       // select and repair, so the surviving older count is 0 -- the
       // old g_cnt-1 clamp underflowed when g_cnt was already 0.
       rel2 = (int'(g_pos) < int'(g_cnt)) ? int'(g_pos) : 0;
-      squashed = g_alloc & ~free_rep;
+      squashed = (g_alloc | rec_squash_prd_q) & ~free_rep;
       map_d[g_hart] = g_map;
       free_d = free_d | squashed;
       busy_d = busy_d & ~squashed;
       if (FP_EN) begin
-        fsquashed = g_falloc & ~ffree_rep;
+        fsquashed = (g_falloc | rec_squash_fprd_q) & ~ffree_rep;
         fmap_d[g_hart] = g_fmap;
         ffree_d = ffree_d | fsquashed;
         fbusy_d = fbusy_d & ~fsquashed;
@@ -677,6 +684,8 @@ module g6lc_rename_recover #(
       ckpt_alloc_q <= '0;
       rec_v_q <= 1'b0;
       rec_level_q <= '0;
+      rec_squash_prd_q <= '0;
+      rec_squash_fprd_q <= '0;
       rec_hart_q <= '0;
       rec_oh_q <= '0;
       rec_hoh_q <= '0;
@@ -711,6 +720,8 @@ module g6lc_rename_recover #(
       end else if (mispredict_i) begin
         rec_v_q     <= sel_take;
         rec_level_q <= sel_level;
+        rec_squash_prd_q  <= squash_prd_mask_i;
+        rec_squash_fprd_q <= squash_fprd_mask_i;
         rec_hart_q  <= sel_hart;
         rec_oh_q    <= tgt_oh;
         for (int unsigned h = 0; h < NH; h++)

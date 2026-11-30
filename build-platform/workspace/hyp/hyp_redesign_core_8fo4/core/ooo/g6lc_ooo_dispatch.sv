@@ -248,6 +248,8 @@ module g6lc_ooo_dispatch
   logic [G6LCCfg.NrWbPorts-1:0][FPRF_W-1:0] fwb_prd;
   logic [G6LCCfg.NrWbPorts-1:0] fwb_value_valid;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][CKPT_W-1:0] tid_ckpt_q, tid_ckpt_d;
+  logic [PRF_N-1:0] squash_prd_mask;
+  logic [FPRF_N-1:0] squash_fprd_mask;
 
   for (genvar p = 0; p < NP; p++) begin : gen_ports
     assign dispatch_hart[p] = NH > 1 ? HID_W'(dispatch_sbe_i[p].hart_id) : '0;
@@ -573,6 +575,23 @@ module g6lc_ooo_dispatch
     assign fdata_wb_prd[G6LCCfg.NrWbPorts+c]   = '0;
   end
 
+  // Physical destinations of every scoreboard entry cancelled by the current
+  // recovery event. cancelled_mask_i is combinational with mispredict_i, so
+  // rename samples this authoritative mask at the select edge; checkpoint
+  // alloc-mask accumulation alone has a published-but-unmarked coverage hole.
+  always_comb begin
+    squash_prd_mask = '0;
+    squash_fprd_mask = '0;
+    for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin
+      if (cancelled_mask_i[t]) begin
+        if (!tid_is_fpr_q[t] && tid_prd_q[t] != '0)
+          squash_prd_mask[int'(tid_prd_q[t])] = 1'b1;
+        if (G6LCCfg.FpPresent && tid_is_fpr_q[t])
+          squash_fprd_mask[int'(tid_fprd_q[t])] = 1'b1;
+      end
+    end
+  end
+
   // ----------------------------------------------------------------------
   // Staged rename (hyp8 R1/R2/R3). Inputs identical to the unbanked
   // instantiation; enable_i is still can_go -- the capture edge inside
@@ -600,6 +619,8 @@ module g6lc_ooo_dispatch
       // resolve, the resolving branch's id selects its own level, so an OLDER
       // branch unwinds to its own checkpoint instead of the youngest.
       .mispredict_level_i(tid_ckpt_q[mispredict_id_i]),
+      .squash_prd_mask_i(squash_prd_mask),
+      .squash_fprd_mask_i(squash_fprd_mask),
       .hart_i    (dispatch_hart),
       // Per-hart flush is not driven at this level: with flush_hart_i tied
       // off, an in-flight group can only die via kill_all events
