@@ -18227,3 +18227,12 @@ L1-oriented memory timing plus the exact scan/call shape is insufficient; the bo
 fault likely needs a rarer completion-collision/history-dependent state or a mechanism
 outside this macroscopic shape. The correlated flowtrace witness remains the decisive
 evidence path.
+
+### Epilogue-pressure probe still non-discriminating; ingested
+`mc_scan_epilogue_alias3` moves the LFSR cache-pressure burst into `parameq`
+immediately before the epilogue reloads, correcting the v2 placement problem (v2
+evicted before the call but the prologue then re-warmed the stack frame). It still
+passes identically on miswrap and squashfix3: 276,247 cycles, zero model/bus/walk
+errors. Both runs are ingested. Directed guessing now has diminishing returns;
+the correlated flowtrace should first establish whether the bad `s1` value enters
+at load writeback, operand capture, or physical-map allocation.
