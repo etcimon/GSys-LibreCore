@@ -17428,3 +17428,32 @@ xl10b will reveal truth over coming hours/days — monitor uart byte growth and 
   mc-model references with single-hart measurements (noise source in inflation data)
 
 ### xl10b continues — the single valid full-boot vehicle (poshead, 1e10 budget)
+
+## MESSAGE 471-490 — boot progression confirmed; xl10b replicating bit-identically
+
+### Phase-progression analysis of deep100m's complete 100M-cycle record
+Pc-phase first-appearance timeline (sparse 500k-cycle census samples):
+- scan_tags/prop_extract: continuous background throughout (scanning never stops — the
+  inherent workload)
+- memcpy/memchr active 17M-53M; **strlen first appears 74.5M and recurs at 88.5M** —
+  NEW work late in the boot = genuine progression through distinct phases, not a loop
+- sanitize_domain only a single sample at 37M — transient, NOT stuck (earlier concern wrong)
+- uart_putc single sample at 30.5M (the banner)
+The probe/domain phase is a slow correct progression through distinct sub-phases.
+
+### xl10b replication confirmed
+- Banner output begun at 29M cycles, complete at 30.5M — bit-identical timing and
+  content to deep100m (315 write events, ESC+\r\n+OpenSBI v1.5...)
+- Machine now in the post-banner probe phase; wall-clock pace improved to ~50M cyc/hr
+  with deep100m retired (box mostly dedicated to xl10b)
+
+### mini_fdt microtests unavailable in directed runner
+The mini_fdt_nt_osbi family is aggregate-runner-only ("unknown tests" in directed runner) —
+scan validation continues to rest on the boot itself. No action needed.
+
+### Campaign verdict state
+- F1: ROB fix validated, promotion gate passed, committed 09a9275b6 — DONE
+- F2: resolved as slow-correct-progression, not a functional fault — DONE (performance
+  character documented)
+- F3: multi-hart wedges resolved as single-hart-machine infra artifacts — DONE
+- No functional faults currently open; the goal reduces to boot completion time on xl10b
