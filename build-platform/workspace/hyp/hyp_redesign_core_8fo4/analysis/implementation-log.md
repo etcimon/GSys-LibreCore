@@ -7573,3 +7573,9 @@ bootargs = console=ttyS0,115200 earlycon=uart8250,mmio,0x10000000,115200n8 maxcp
 ```
 
 Thus the no-random witness is a fast downstream diagnostic/validation boot, not a bit-identical replacement for canonical400: it uses the fast diagnostic timebase and the SMT2 bootargs. This is intentional and useful for reaching downstream Linux/OpenWrt execution quickly, while canonical400 remains the unmodified acceptance witness.
+
+### Stronger downstream diagnostic replaces weak random patch
+
+The `__get_random_u32_below=0` binary patch did not eliminate the post-`Memory:` crypto phase: `norand64` still spent millions of cycles in BLAKE2s/ChaCha while `new_kmalloc_cache` and `__kmem_cache_create` continued creating randomized slab sequences. Source inspection shows the expensive operation is `cache_random_seq_create()` allocating and randomizing a sequence for every cache; the earlier patch was therefore an inadequate diagnostic.
+
+A stronger diagnostic firmware, `fw1cpu-norand96skip`, now patches `cache_random_seq_create` itself to return zero before allocation. This is memory-safe for classification because all users handle a missing `random_seq`: `init_cache_random_seq()` checks it before scaling and `shuffle_freelist()` returns false when it is null. The diagnostic also uses 96 MiB rather than 64 MiB so the external initrd lies inside the memory map. The redundant `norand64` and weak `norand96` witnesses were stopped, and `hyp8-bootwitness-iqkill-norand96skip` was launched with firmware sha256 `675042c230ab9b0ad42fd24c02aebbbdb9150f002e2bbcff464866306510108f`.
