@@ -17681,3 +17681,19 @@ At 26-27.5M cycles the 1cpu boot handed off to the payload and ENTERED THE LINUX
 - xl10b control at 112M (still scanning) — the DT lever delivered the kernel boot
 - rvfideep completed 45M (316 uart bytes)
 - Next milestone: kernel boot messages, initrd unpack, /init → OpenWrt userspace
+
+## MESSAGE 601-605 — kernel-boot fault identified (F4): early paging oops
+
+Linux boots correctly through: SBI spec v2.0 detection, implementation ID=0x1 v0x10005
+(OpenSBI 1.5), TIME/IPI/RFENCE extensions, earlycon sbi0, bootconsole enabled — THEN:
+**"Unable to handle kernel paging request at virtual address 6088a801f3c080e7" / Oops #1**
+- The fault address is a wild non-canonical pointer — corrupted register/memory candidate
+- This is the first genuine kernel-phase machine-bug candidate (the untested surface:
+  kernel-style SV39 demand paging). xl10b control at 122.5M still scanning in OpenSBI —
+  the 1cpu lean DT is what exposed this kernel-phase behavior.
+- NEXT: extract the exact faulting pc/context from the kernel oops register dump (the oops
+  prints epc/ra/status — capture full uart tail), then correlate with the kernel disassembly
+  (payload region in fw_payload elf or the kernel image) to identify the faulting access.
+  Key questions: legit kernel access corrupted by machine (TLB/PTW/load bug) vs software.
+- Chains: 1cpu continues past the oops (kernel may die or continue degraded — watch uart);
+  xl10b control grinding at 122.5M; rvfideep done (captured through banner+probes).
