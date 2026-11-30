@@ -7550,3 +7550,14 @@ Thus the target negative fragment survived generic-config merging and `olddefcon
 ### norand64 diagnostic boundary found
 
 `norand64` entered Linux cleanly and is executing normally, but the 64 MiB memory reduction moves the memory end to `0x84000000`. The payload's declared external initrd begins at exactly `0x84000000`, so Linux reports `INITRD: 0x84000000+0x000e4000 is not a memory region - disabling initrd`. Therefore norand64 is valid evidence only through kernel initialization and cannot prove OpenWrt userspace. This is a diagnostic firmware memory-map limitation, not an RTL fault. The proper OpenWrt initramfs kernel keeps the canonical memory map and remains the intended downstream witness.
+
+### Proper no-random OpenWrt witness launched
+
+The remote OpenWrt build completed far enough to produce `openwrt-sifiveu-generic-sifive_unleashed-initramfs-kernel.bin` after the nonessential EGL probe was disabled. The product was decompressed to the raw EFI-stub kernel image and packaged through the recovered OpenSBI flow. Result:
+
+```text
+fw1cpu-openwrt-norand fw_payload.elf
+sha256 b278426e8fbc891406651d8d42156cf2be94af34562c6af810c1e3e0c6922971
+```
+
+Witness `hyp8-bootwitness-iqkill-openwrt-norand` was launched on model `hyp8-integ-poshead-iqkill` with a 200M-cycle budget. Unlike norand64, this uses the canonical memory map and a legitimate kernel configuration (`CONFIG_SLAB_FREELIST_RANDOM` disabled), so it is the intended fast downstream OpenWrt boot witness. The unmodified canonical400 witness remains the acceptance witness.
