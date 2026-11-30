@@ -17541,3 +17541,32 @@ Repetition factor ~300x. Root-cause must explain scan REPETITION (driver loop) n
 - rvfideep: launched pid 2699746, 45M budget + rvfi; reaches domain-finalize depth in ~1.5h.
 - No further speculation until the rvfi data lands: it directly shows scan penetration depth
   per phase, scan cadence, and the exact repetition driver.
+
+## MESSAGE 541-555 — rvfideep early-window analysis: FDT-relocation reinterpretation (major)
+
+### The 0x88000000 discovery — scan work is legitimate
+- In the zero-blob-scan window the machine still executes scan pcs heavily but reads memory
+  at 0x88000000 — initially suspected pointer corruption. DECODED: the machine first WRITES
+  0x88000000 from pc 0x800002c8 in an 816-iteration loop (~8B/iter = the full 6269-byte blob)
+  — the firmware RELOCATES the FDT to 0x88000000 early in the boot. Byte content verified:
+  magic d00dfeed, totalsize 0x197d, struct/string offsets all correct — a valid copy.
+- ALL post-copy scan work traverses this legitimate relocated copy. No corruption. The scan
+  pcs reading 0x880000xx are byte-wise (lbu) big-endian tag/property decodes — genuine libfdt.
+- Penetration analysis corrected: scans DO penetrate the full tree (deep tail 0x1700-0x17ff
+  accessed 3208 times in the first 3.5M cycles, device nodes 0x1300-0x16ff all reached). The
+  earlier "never penetrates past 0x1298" was an artifact: the 2M witness window captured only
+  fw_platform_init hart enumeration, which is correctly /cpus-subtree-limited.
+
+### Remaining anomaly: scan VOLUME, not correctness
+- Root-region reads ~10.6k vs deep completions ~3.2k in 3.5M cycles — scans complete but the
+  root is touched ~3x more often than scans finish (partial scans/restarts or path lookups).
+- The "correct-boot ≤4.86M retired scan-end" calibration is now suspect: scan volume may be
+  inherent to this firmware+8cpu-DT combination. Reassess: boot slowness may be workload-real.
+- Machine-fault ledger: everything observed is legitimate work. No evidence of corruption in
+  any scan path. Boot progression evidence stands (sanitize_domain 37M, strlen 74.5M,
+  FDT copy at ~2-3M cycles, full penetration).
+
+### State
+- xl10b: 73M cycles / 20.9M retired — novelty boundary (100M) in ~30-40min.
+- rvfideep: 10M cycles / 2.8M retired / 334MB trace — captures to 45M.
+- Next decisive data: xl10b post-100M behavior; rvfideep scan-driver cadence when complete.
