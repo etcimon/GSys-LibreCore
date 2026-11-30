@@ -18652,3 +18652,27 @@ valid. The hyp8 three-stage legality rewrite lost that override by ORing the
 generic rs1/rd term after the SFENCE legality term. Exempting
 `c_sf/c_hvv/c_hgv` from the rs1-nonzero term is therefore a faithful repair of
 the rewrite, not a behavioral extension.
+
+## rfix131a-61 -- sfencefix directed validation passed and ingested
+
+`hyp8-integ-poshead-sfencefix` built successfully. Model sha256:
+`ad8688d6d763d1f516d3b462a97c5860ab3ff92f5f83c82ae484a30b86ff5d17`.
+
+Directed regression `mc-sfencefix-directed-t1` completed and was ingested:
+
+- pass: `mc_sfence_nonzero_probe` (531 cycles) — the exact nonzero-rs1 decode
+  oracle
+- pass: `mc_zicclsm_nonwrap_probe`, `mc_zicclsm_ooo_overlap`
+- pass: `mc_printc_dep`, `mc_scan_epilogue_alias5`, `mc_scan_epilogue_alias8`
+- pass: `mini_fetch_redirect_chain`
+- cap-hit incomplete: `mc_branchy`, `mc_wrongpath_window`
+- expected single-hart infrastructure artifact: `mc_inval_bp_stress`
+
+Supplemental semantic validation `mc-sfencefix-addr-t1` also passed and was
+ingested: `mc_sfence_addr_shootdown` completed in 3,781 cycles, proving the
+nonzero-vaddr `sfence.vma s4,x0` form both decodes and invalidates the stale
+SV39 translation after a PTE remap. No model errors, bus errors, or unexpected
+walk errors appeared in either probe.
+
+The lean-DT sfencefix boot witness is running and the remote status watcher is
+active.
