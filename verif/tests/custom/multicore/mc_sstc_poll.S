@@ -54,6 +54,7 @@ smode_main:
   sw a0, 0(t0)
 2: j 2b
 
+.balign 4
 strap_entry:
   csrr s2, scause
   li   s3, 5

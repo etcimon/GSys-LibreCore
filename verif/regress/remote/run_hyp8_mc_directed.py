@@ -117,8 +117,13 @@ TESTS = [
     # mc_stip_inject: M timer handler injects mip.STIP; S-mode must take cause 5.
     ('mc_stip_inject',       'mc_stip_inject.S',       [], 'pass'),
     ('mc_stip_active',        'mc_stip_active.S',        [], 'pass'),
+    ('mc_stip_direct',        'mc_stip_direct.S',        [], 'pass'),
     ('mc_sstc_timer',         'mc_sstc_timer.S',         [], 'pass'),
     ('mc_sstc_poll',          'mc_sstc_poll.S',          [], 'pass'),
+    ('mc_sstc_repeat',        'mc_sstc_repeat.S',        [], 'pass'),
+    ('mc_sstc_reset_hit',     'mc_sstc_reset_hit.S',     [], 'pass'),
+    ('mc_sstc_rw',            'mc_sstc_rw.S',            [], 'pass'),
+    ('mc_sstc_state',         'mc_sstc_state.S',         [], 'pass'),
     # mc_rdtime_trial: Linux random.c trial-loop rdtime discrimination
     # probe; info-only, encodes num_different+1 in tohost bits [20:8].
     ('mc_rdtime_trial',       'mc_rdtime_trial.S',       [], 'info'),

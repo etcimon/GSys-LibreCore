@@ -7467,3 +7467,15 @@ The first `mc_stip_inject` failures were test-oracle defects, not RTL: the probe
 The Linux boot uses the advertised Sstc mechanism instead, so the new `mc_sstc_timer` probe programs `menvcfg.STCE`, delegates STI, reads the live `time` CSR, writes `stimecmp=time+128` in S-mode, enables `sie.STIE`/`sstatus.SIE`, and spins. It does not trap. RVFI shows the setup is architecturally correct: `time` reads `0xbd`, the compare write uses `0x13d`, and the loop then retires indefinitely. The companion `mc_sstc_poll` probe polls `sip.STIP` and would exit with diagnostic code 9 if the pending bit became visible without a trap; it also runs to cap with no pending-bit visibility. Thus the reproduction is specifically that comparator-generated STIP never becomes pending, while software-injected STIP through the same delegation/interrupt path works. This is now the leading explanation for the post-`Memory:` CRNG stall: Linux/OpenWrt relies on Sstc timer interrupts, not the legacy M-to-S `mip.STIP` injection path.
 
 Immediate next step: isolate whether `stimecmp` is written incorrectly, `stimecmp_hit_q` never asserts despite live `rtc_time_i`, or the Sstc override into `mip_d[IRQ_S_TIMER]` is lost in the staged CSR update. Do not treat the legacy `mc_stip_inject` pass as coverage of Sstc.
+
+## Sstc probe correction — timer hardware validated
+
+The earlier negative Sstc result was a probe-oracle defect, not an RTL failure. RVFI for `mc_sstc_poll` showed `sip.STIP=0x20` followed by an architectural trap redirect. The redirect landed at `0x...8c` instead of the handler at `0x...8e` because compressed code left `strap_entry` only 2-byte aligned and `stvec` discards the low two bits. Adding explicit 4-byte handler alignment makes all Sstc probes pass on `hyp8-integ-poshead-iqkill`:
+
+- `mc_sstc_reset_hit`: pass in 913 cycles
+- `mc_sstc_rw`: pass in 1385 cycles
+- `mc_sstc_timer`: pass in 1390 cycles
+- `mc_sstc_poll`: pass in 1399 cycles
+- `mc_sstc_repeat`: pass in 3275 cycles after four independent rearmed comparator interrupts
+
+The repeat result validates comparator hit, `stimecmp` rearm/clear behavior, repeated STIP assertion, delegated interrupt delivery, and `sret` re-entry. Therefore loss of the Sstc comparator path is no longer a supported explanation for the post-`Memory:` Linux silence. The remaining boot question is whether Linux timer callbacks/jiffies are actually advancing in the complex boot environment or whether the witness is executing legitimate long-running entropy/crypto work.

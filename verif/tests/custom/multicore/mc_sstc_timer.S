@@ -50,6 +50,7 @@ smode_main:
   nop
   j 1b
 
+.balign 4
 strap_entry:
   csrr s2, scause
   li   s3, 5
