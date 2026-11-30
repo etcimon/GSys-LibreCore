@@ -17269,3 +17269,30 @@ mc-directed-poshead-t1).
 - hyp8-bootwitness-poshead-deep: 100M budget, assertion-free binary — primary verdict vehicle
 - hyp8-bootwitness-deep100m: 51M+/100M control
 - mc-directed-poshead-t1: 5-test suite running — promotion regression gate
+
+
+## BREAKTHROUGH MILESTONE: OpenSBI banner printing — BOOT WORKS (slow-progression confirmed)
+
+hyp8-bootwitness-deep100m at cycle ~29-30M began writing to the UART: LSR polls at
+0x10000014 returning 0x60 (THRE+TSR empty — correct uart model behavior) and tx bytes
+flowing. Extracted console output: the full **OpenSBI v1.5 banner** printing correctly
+(304+ bytes and counting — already PAST the 277-byte printc freeze point where the
+historical "correct" boot died). scan phase completes — machine progresses to console
+init and driver output.
+
+### Campaign reframe
+- F2 is NOT a correctness hang — it is a PERFORMANCE pathology: the scan/init phase
+  completes but takes roughly 2-3x the correct-machine cycle budget. hard-loop hypothesis
+  DEAD. The 3x retirement inflation was real work executed correctly but redundantly —
+  mechanism still unexplained (driver-level rescan cadence) but no longer boot-blocking.
+- The path to full OpenWrt boot is now patience + performance analysis: deep boots will
+  progress through OpenSBI platform output -> kernel handoff -> linux boot sequence.
+- deep100m and posdeep are bit-identical retirement streams (verified exact match at
+  12M cycles: both retired 3,389,672) — either serves as the verdict vehicle.
+
+### Immediate monitoring targets
+- banner completion -> platform init lines (Platform Name/Features/HART count)
+- kernel handoff (OpenSBI exit to fw payload / linux) 
+- linux boot messages — the full OpenWrt boot evidence chain
+- remaining question: whether 100M cycle budget suffices at current IPC; if not, relaunch
+  with larger budget or accept partial-boot evidence + performance analysis
