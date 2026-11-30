@@ -10,7 +10,7 @@ uart='/opt/testharness/runs/hyp8-bootwitness-sfencefix-1cpu/output/uart.txt'
 snap='/opt/testharness/runs/hyp8-bootwitness-sfencefix-1cpu/output/sfencefix-status.txt'
 cycpat=re.compile(r'cyc=(\d+)')
 failpat=re.compile(r'Oops|Kernel panic|bad/missing|invalid opcode|Store/AMO access fault|Load access fault|Load page fault|Store/AMO page fault|UNEXPECTED|ASSERT|%Error')
-successpat=re.compile(r'Welcome to|Please press Enter|OpenWrt|reboot: Restarting|Run /sbin/init|init:')
+successpat=re.compile(r'Welcome to|Please press Enter|reboot: Restarting|Run /sbin/init|init:')
 start=time.time(); last=''
 while time.time()-start<8*3600:
     txt=''
