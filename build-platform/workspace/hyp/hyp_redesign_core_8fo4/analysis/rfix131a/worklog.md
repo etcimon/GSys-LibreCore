@@ -17734,3 +17734,33 @@ Linux boots correctly through: SBI spec v2.0 detection, implementation ID=0x1 v0
 - Kernel image extraction proven: payload disassembly at phys 0x80200000+ works — the
   kernel pcs around the fault era decode to the console-output ecall loop (byte-wise
   printing with a7/a6 ecall setup) — the kernel was mid-print when the fault hit.
+
+## MESSAGE 621-630 — *** F4 ROOT CAUSE CAPTURED: misaligned-load exception loss ***
+
+### The smoking gun (1cpu-rvfi witness, cycle 30,479,441)
+`load_unit.sv:2003 assertion fired: misaligned load buffer slot 0 popped without its
+exception` — state: state_q=0000000001 kill=0 valid_o=1 ex_o=0 ex_o.cause=0 tid_o=4
+slot_tid=4 rkill=0 done=0 flushed=0 canc=0 flush=0 pend=0 rvalid=0 rid=0 last=0.
+NONE of the legitimate escape conditions (r124/r129/r100 paths, flush/cancel) hold.
+
+### The complete fault mechanism (explains every observation)
+The kernel boot does misaligned multi-byte loads (byte-wise struct/string/FDT parsing).
+On RISC-V the correct machine behavior is LD_ADDR_MISALIGNED -> M-mode OpenSBI emulates
+the access -> correct data returned. THE MACHINE LOSES THE EXCEPTION in a specific race:
+the load completes with GARBAGE data instead of trapping. The kernel consumes garbage as
+a pointer -> wild dereference at 0x6088a801f3c080e7 -> oops -> freeze.
+- Why deterministic: same kernel path, same misaligned access, every boot
+- Why DT-independent: pure machine bug
+- Why ptprobe missed it: used aligned accesses
+- Why OpenSBI scan phases survived: byte loads (aligned) not misaligned multi-byte loads
+- Assertion has prior-hardened escapes r124/r129/r100 — this is a NEW failure mode
+- The 892MB rvfi trace captures the exact faulting sequence for tid 4 around cycle 30.48M
+
+### Fix campaign plan (F4 = the promotion-blocking functional bug)
+1. Decode state_q bit0 in the load-unit FSM; extract the exact misaligned-load sequence
+   from the rvfi trace (the load instr, address, page-crossing, translation state)
+2. Root-cause why the exception never publishes: the WAIT_TRANSLATION head arm vs the
+   misaligned second-half fault race
+3. Fix in core/load_unit.sv; re-verify with directed misaligned tests (find/write) +
+   the 1cpu kernel boot reaching further than the oops point
+4. This bug is silicon-significant: any real workload with misaligned traffic corrupts
