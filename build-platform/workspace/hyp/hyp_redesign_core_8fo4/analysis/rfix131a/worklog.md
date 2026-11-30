@@ -16696,3 +16696,45 @@ NEXT FORENSIC (defined): extract the inter-scan slice (between consecutive heade
 re-reads, ~1500 instructions) from the rvfi trace — the exact scan-exit/restart mechanism
 pinpoints the miscomputation. Trace lives at
 /opt/testharness/runs/hyp8-bootwitness-rvfi/output/trace_rvfi_hart_00.dasm
+
+## F2 forensic consolidation — corruption hypothesis DEAD, control-flow loop confirmed
+
+### Evidence chain (hyp8-bootwitness-rvfi trace, 2M cycles, 1.107M lines)
+
+1. **FDT header reads CORRECT**: bytes at 0x8001e000-3 read as d0/0d/ed/fe and assemble
+   via slliw/or chain to exactly 0xd00dfeed (sign-extended per correct RV64 semantics).
+   Comparison constants match. Magic validation passes with correct data and correct arithmetic.
+2. **String data reads correct** (prior): `interrupt-controller\0` bytes verified against payload.
+3. **uart_reads=0**: the machine NEVER probes the UART MMIO region — genuinely stuck pre-console.
+   The uart-capture-broken hypothesis is dead.
+4. **End-of-trace state**: at 2M cycles the machine is STILL re-reading the FDT header version
+   field (0x8001e014-017: bytes 0/0/0/0x11 = version 17, correct). 2M cycles inside validation
+   logic that should complete in thousands of instructions.
+5. Scan entry pcs: 0x80012506 (inside `fdt_ro_probe_`) and 0x80012e90 — per-node probe rescans.
+   368+ header re-reads.
+6. Scratch memory at 0x80046e60-68 also accessed — not pure FDT confinement.
+7. No traps/exceptions, no bootrom re-execution, no reset loop.
+
+### Conclusions
+- Data corruption: eliminated (header magic, version, strings all read correct).
+- Basic arithmetic/byte-assembly: eliminated (slliw/or chains produce correct values).
+- The fault is a deterministic control-flow loop: some comparison/branch decision in the
+  FDT validation path takes the wrong branch with correctly-computed inputs, OR higher-level
+  OpenSBI logic re-enters scanning because a return value/status is wrong.
+- Since directed mc tests pass (alu/branch/load), the faulty operation is something the
+  directed tests do not cover: candidates include specific branch/compare idioms, mul/div
+  corner cases, misaligned or byte-lane corner cases in specific sequences, or atomic/CSR ops.
+
+### Sharp next experiments (priority order)
+1. **Scan-exit forensic**: extract the exact instruction sequence where a scan iteration
+   terminates and re-enters — the comparison that decides re-scan vs progress is THE fault
+   site. Method: find consecutive fdt_ro_probe_ entries in the trace, extract the full
+   instruction window between them (few hundred lines), identify the decision chain.
+   This is bounded (one extraction + local analysis) and decisive.
+2. Spike golden reference remains valuable but is deprioritized vs the direct forensic.
+3. After root cause: re-ingest hardened witness data, run full regression, promote F1 fix.
+
+### F1 status (unchanged, validated)
+- c9223c50a hardening: zero violations in 20M cycles. Bit-identical to mutserial retirement.
+- Awaiting promotion decision after F2 resolution (they may share a root cause if the
+  control-flow fault traces to dispatch/branch microarchitecture).
