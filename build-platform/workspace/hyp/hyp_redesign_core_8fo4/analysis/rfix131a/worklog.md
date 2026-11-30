@@ -16888,3 +16888,25 @@ logic at a deeper tree position or the search-completion path.
 3. Budget note: each extraction round is expensive; consider pulling the full 1.1M-line trace
    locally once (gzip+base64 in chunks or scp) for fast offline analysis — remote one-liner
    archaeology is bandwidth-limited.
+
+## F2 session-final state — scan DOES traverse the full tree; loop is at search granularity
+
+Large-sample extraction (all tag reads at pc 0x80012988 across the full 1.1M-line trace):
+- 216 distinct tag positions scanned, reaching 0x8001effc (deep mid-tree)
+- end-of-trace sequence advances monotonically (eee8→effc) — forward progress within a scan
+- the e038-e060 window was small-sample bias — the scan traverses most of the 0x1740-byte tree
+
+REVISED fault shape: full-tree scans COMPLETE but the search is re-invoked forever.
+The fault is therefore in one of:
+(a) the MATCH decision — memcmp/stringlist_contains result mis-evaluated or mis-sign-extended
+    at the function-return boundary, so the correct node never matches (the RV64 ABI
+    sign-extension lead remains the prime candidate — int return values);
+(b) the compatible string data path for the specific search key — never compared correctly;
+(c) caller logic re-entering the search (OpenSBI init retry) — caller pcs were absent from the
+    sampled window but presence across other phases is not excluded.
+
+Next session: (1) extract memcmp arguments+return at the moment the scan reaches the
+interrupt-controller node (the riscv,cpu-intc compatible at 0x8001f080) — does the machine
+ever compare the right strings and what does it conclude; (2) consider pulling the trace
+locally for fast iteration; (3) the sign-extension hypothesis is testable in a directed
+micro-test once the exact comparison is identified.
