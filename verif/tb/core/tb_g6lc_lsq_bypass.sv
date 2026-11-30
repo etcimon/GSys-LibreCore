@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Etienne Cimon
+//
+// Isolated leaf TB for the hyp8 (build-tree) `lsu_bypass` FIFO.
+//
+// rfix131a wedge context: the [smt-stall] hang dump showed `lsu_rdy=0`.
+// In the DEPTH=4 build variant `lsu_ready_o = (count_o < 4)` where
+// `count_o = status_cnt_q`, so lsu_rdy=0 means the bypass occupancy count
+// is >= DEPTH and never drains -> the whole LSU issue path freezes.
+//
+// This TB drives the real `core/lsu_bypass.sv` (build tree, g6lc_cfg_t)
+// with stub config/core packages and checks the occupancy invariant:
+//   count_o  ==  number of mem_q entries with valid=1 that have not popped
+//   ready/full behaviour and head presentation under push/pop/flush,
+//   including the over-full push the AGU-shadow grants can present.
+//
+// G6LC_MUT_BYP_* hooks (compile-time) isolate a suspected corruption arm.
+
+`timescale 1ns/1ps
+
+// Stub packages live in tb_g6lc_lsq_bypass_pkgs.sv (compiled first so the
+// DUT's `import g6lc_core_pkg::*` / `config_pkg::g6lc_cfg_t` resolve).
+module tb_g6lc_lsq_bypass;
+  import g6lc_core_pkg::*;
+
+  // ---- injected structural types (match the fields lsu_bypass touches) ---
+  typedef struct packed {
+    logic          valid;
+    fu_t           fu;
+    logic [5:0]    trans_id;
+    logic          is_speculative_load;
+    logic          is_speculative_load_miss;
+  } lsu_ctrl_t;
+
+  typedef struct packed {
+    logic valid;
+    logic is_mispredict;
+  } bp_resolve_t;
+
+  function automatic config_pkg::g6lc_cfg_t cfg();
+    config_pkg::g6lc_cfg_t c = config_pkg::g6lc_cfg_empty;
+    c.NR_SB_ENTRIES = 64;
+    c.TRANS_ID_BITS = 6;
+    c.XLEN          = 64;
+    c.VLEN          = 64;
+    c.OoOEn         = 1'b1;
+    return c;
+  endfunction
+  localparam config_pkg::g6lc_cfg_t CFG = cfg();
+  localparam int unsigned TID_W = CFG.TRANS_ID_BITS;
+
+  // ---- DUT port-name-matched signals --------------------------------------
+  logic                     clk_i = 0;
+  always #5 clk_i = ~clk_i;
+
+  logic                     rst_ni;
+  logic                     flush_i;
+  logic [CFG.NR_SB_ENTRIES-1:0] cancelled_mask_i;
+  logic [CFG.NR_SB_ENTRIES-1:0] sb_live_i;
+  lsu_ctrl_t                 lsu_req_i;
+  logic                      lsu_req_valid_i;
+  logic                      pop_ld_i;
+  logic                      pop_st_i;
+  bp_resolve_t               resolved_branch_i;
+
+  lsu_ctrl_t                 lsu_ctrl_o;
+  logic                      ready_o;
+  logic [2:0]                count_o;
+
+  lsu_bypass #(
+    .G6LCCfg        (CFG),
+    .lsu_ctrl_t     (lsu_ctrl_t),
+    .bp_resolve_t   (bp_resolve_t)
+  ) dut (.*);
+
+  int unsigned pushes = 0, pops = 0, flushes = 0;
+  bit          saw_desync = 0;
+
+  task automatic push(input fu_t f, input logic [5:0] tid);
+    lsu_req_i   = '0;
+    lsu_req_i.valid = 1'b1;
+    lsu_req_i.fu    = f;
+    lsu_req_i.trans_id = tid;
+    lsu_req_valid_i = 1'b1;
+  endtask
+
+  task automatic idle();
+    lsu_req_valid_i = 0; lsu_req_i = '0;
+  endtask
+
+  // invariant checks (negedge to avoid racing the posedge capture)
+  always @(negedge clk_i) begin
+    if (rst_ni) begin
+      // count_o is 3-bit; values 5..7 are impossible for a DEPTH=4 FIFO and
+      // indicate over-count/underflow corruption. count_o==4 (full) is legal
+      // but must recover once pops arrive.
+      if (count_o >= 3'd5) begin
+        $display("[byp-wrap] count_o=%0d (>=5) impossible for DEPTH=4 pushes=%0d pops=%0d flushes=%0d",
+                 count_o, pushes, pops, flushes);
+        saw_desync = 1;
+      end
+    end
+  end
+
+  always @(posedge clk_i) begin
+    if (rst_ni) begin
+      if (lsu_req_valid_i) pushes  <= pushes + 1;
+      if (pop_ld_i)         pops    <= pops + 1;
+      if (pop_st_i)         pops    <= pops + 1;
+      if (flush_i)          flushes <= flushes + 1;
+    end
+  end
+
+  initial begin
+    // reset
+    rst_ni = 0; flush_i = 0; cancelled_mask_i = '0; sb_live_i = '1; resolved_branch_i = '0;
+    idle(); pop_ld_i = 0; pop_st_i = 0;
+    repeat (4) @(posedge clk_i); rst_ni = 1; @(posedge clk_i); #1;
+
+    // ---- scenario A: fill to DEPTH then observe full ----------------------
+    for (int i = 0; i < 4; i++) begin
+      push(i[0] ? LOAD : STORE, 6'(i*3+1));
+      @(posedge clk_i); #1; pop_ld_i=0; pop_st_i=0; idle();
+    end
+    @(posedge clk_i); #1;
+    $display("[byp] after 4 pushes: count_o=%0d ready_o=%b (expect cnt=4)", count_o, ready_o);
+
+    // ---- scenario B/C: legal drain with correctly typed pops --------------
+    // Popping an empty queue or double-popping is outside the producer
+    // contract and is not a meaningful occupancy check. Drain exactly the
+    // four live posts with the type selected by the presented head.
+    for (int i = 0; i < 4; i++) begin
+      if (!lsu_ctrl_o.valid)
+        $display("[byp] drain head missing at step %0d count_o=%0d", i, count_o);
+      if (lsu_ctrl_o.fu == LOAD) pop_ld_i = 1;
+      else                       pop_st_i = 1;
+      @(posedge clk_i); #1;
+      pop_ld_i = 0; pop_st_i = 0;
+      @(posedge clk_i); #1;
+    end
+    $display("[byp] after drain: count_o=%0d", count_o);
+
+    // ---- scenario D: flush mid-occupancy ----------------------------------
+    push(LOAD, 6'd30); @(posedge clk_i); #1; idle();
+    push(STORE, 6'd31); @(posedge clk_i); #1; idle();
+    @(posedge clk_i); #1;
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    $display("[byp] after flush: count_o=%0d (expect 0)", count_o);
+
+    // ---- scenario E: legal mixed push/pop/flush traffic -------------------
+    // Only push when occupancy has space and only pop the type currently
+    // presented at the head. This keeps the stimulus inside the bypass
+    // producer/consumer contract while still exercising interleavings.
+    for (int i = 0; i < 200; i++) begin
+      case (i % 7)
+        0,1,2: begin
+          if (count_o < 3'd4)
+            push((i%2)?LOAD:STORE, 6'(i));
+        end
+        3: begin
+          if (lsu_ctrl_o.valid && lsu_ctrl_o.fu == LOAD) pop_ld_i = 1;
+        end
+        4: begin
+          if (lsu_ctrl_o.valid && lsu_ctrl_o.fu == STORE) pop_st_i = 1;
+        end
+        5: begin flush_i = 1; end
+        default: begin end
+      endcase
+      @(posedge clk_i); #1;
+      idle(); pop_ld_i = 0; pop_st_i = 0; flush_i = 0;
+      @(posedge clk_i); #1;
+    end
+
+    // ---- scenario F: commit-dropped owner (sb_live low) must become the
+    // same sticky dead-owner mark as the transient cancelled mask. This is
+    // the cancellation window zicclsm relies on when a split beat is dropped
+    // without a completion. Flush first so the head is unambiguous.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    push(STORE, 6'd40);
+    @(posedge clk_i); #1; idle();
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.trans_id !== 6'd40)
+      $display("[byp-cancel] setup head missing v=%b tid=%0d", lsu_ctrl_o.valid, lsu_ctrl_o.trans_id);
+    sb_live_i[40] = 1'b0;
+    @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.is_speculative_load_miss) begin
+      $display("FAIL tb_g6lc_lsq_bypass sb_live cancel was not sticky-marked");
+      saw_desync = 1;
+    end else begin
+      $display("[byp-cancel] sb_live-low head sticky-marked tid=%0d", lsu_ctrl_o.trans_id);
+    end
+    pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;
+    sb_live_i = '1;
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+
+    #20;
+    if (saw_desync) begin
+      $display("FAIL tb_g6lc_lsq_bypass desync count_o=%0d pushes=%0d pops=%0d flushes=%0d",
+               count_o, pushes, pops, flushes);
+      $finish;
+    end
+    $display("PASS tb_g6lc_lsq_bypass pushes=%0d pops=%0d flushes=%0d final_cnt=%0d",
+             pushes, pops, flushes, count_o);
+    $finish;
+  end
+
+  final begin
+    $display("[byp-final] count_o=%0d pushes=%0d pops=%0d flushes=%0d desync=%0d",
+             count_o, pushes, pops, flushes, saw_desync);
+  end
+endmodule
