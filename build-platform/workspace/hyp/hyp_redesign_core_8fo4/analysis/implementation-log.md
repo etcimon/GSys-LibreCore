@@ -7546,3 +7546,7 @@ CONFIG_SLAB_FREELIST_HARDENED=y
 ```
 
 Thus the target negative fragment survived generic-config merging and `olddefconfig`. The resulting kernel is a legitimate software-configuration variant that should skip the pathological pre-timer SLUB freelist-randomization crypto path without relying on the diagnostic `__get_random_u32_below=0` binary patch.
+
+### norand64 diagnostic boundary found
+
+`norand64` entered Linux cleanly and is executing normally, but the 64 MiB memory reduction moves the memory end to `0x84000000`. The payload's declared external initrd begins at exactly `0x84000000`, so Linux reports `INITRD: 0x84000000+0x000e4000 is not a memory region - disabling initrd`. Therefore norand64 is valid evidence only through kernel initialization and cannot prove OpenWrt userspace. This is a diagnostic firmware memory-map limitation, not an RTL fault. The proper OpenWrt initramfs kernel keeps the canonical memory map and remains the intended downstream witness.
