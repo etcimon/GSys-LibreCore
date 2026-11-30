@@ -17296,3 +17296,32 @@ init and driver output.
 - linux boot messages — the full OpenWrt boot evidence chain
 - remaining question: whether 100M cycle budget suffices at current IPC; if not, relaunch
   with larger budget or accept partial-boot evidence + performance analysis
+
+## MESSAGE 410-418 — F1 promotion gate PASSED; branchy wedge resolved as budget artifact
+
+### Directed suite verdict on poshead (mc-directed-poshead-t2, model bce06117)
+- boot_sanity=pass, mc_l2_write_read=pass (310k), mc_l3_stride_scan=pass (451k), mc_aluunroll=pass (510k)
+- mc_branchy=wedged at 1.2M cap — RESOLVED AS BUDGET ARTIFACT, not a bug:
+  the test is a fixed 4096-iteration LFSR branch loop (~158k retired instructions);
+  historical pass on mc-pipefix-brfix-t1 took 1,247,134 cycles — ABOVE the 1.2M
+  budget. Data-dependent LFSR branches give inherent ~50% mispredicts (ipc 0.13
+  by design). The program was mid-loop at cap; "tohost=0" was never written
+  (initial memory value). Same artifact explains all historical branchy wedges
+  incl. hardened. NOT a poshead regression — branchy wedged identically on hardened.
+
+### Poshead strictly dominates hardened on the directed suite
+- hardened (mc-directed-hardened-t1): l2_write_read=WEDGED, l3_stride_scan=WEDGED
+  (assertion abort at 287235), branchy=wedged
+- poshead: all three pass at same/lower budgets. The l2_write_read wedge fix is
+  additional evidence the ROB head corruption was not fully benign in directed
+  traffic even though count-derived empty/full masked it in the boot flow.
+- F1 (positional-verified robfast head advance, commit 09a9275b6) is
+  PROMOTION-READY per campaign gates: repro test passes, no directed regressions,
+  boot-scale witness zero-assertion.
+
+### xlong boot launched (hyp8-bootwitness-xlong)
+- 1e9-cycle budget poshead boot — the full-OpenWrt-boot vehicle. deep100m caps at
+  100M (~28M cycles left) with post-banner init in progress; xlong provides
+  continuity past 100M since no checkpoint mechanism exists. Bit-identical
+  retirement stream expected (same poshead binary as poshead-deep, which matched
+  deep100m bit-exactly at 12M).
