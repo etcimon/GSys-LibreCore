@@ -7433,3 +7433,9 @@ This sharpens the canonical-time boot forecast. With `HZ=100`, CRNG readiness re
 Added `mc_mtimer_wake`, a directed M-mode CLINT test that programs `mtimecmp`, enables MTIE/MIE, sleeps in WFI, and requires the machine-timer interrupt cause. It passes on the validated iqkill model in 613 cycles with `progExit=0`, zero bus/walk/model errors. The run was ingested as `mc-iqkill-mtimer-t1`.
 
 This removes timer-interrupt delivery as the explanation for the canonical-time entropy wait: the remaining cost is the intended Linux entropy accounting over guest time, amplified into core cycles by the 12.5 MHz simulated timebase. Combined with `mc_rdtime_trial` (`samples_per_bit=1`), canonical CRNG readiness is expected near cycle 183-184M; `hyp8-bootwitness-iqkill-canonical400` covers that epoch.
+
+### 2026-07-08 — early low-PC boot phase is OpenSBI libfdt parsing
+
+Real firmware symbols resolve the repeated early `0x800127xx-0x80012xxx` PCs to OpenSBI/libfdt code, especially `fdt_check_header` and `fdt_offset_ptr`. Thus the long pre-kernel low-PC phase is not currently evidence of a stall or a machine fault; it is instruction-retiring firmware device-tree parsing/scanning. This also explains why the fast-time DTB experiment does not accelerate the initial portion of boot: the patch accelerates the guest timer interpretation, not the instruction cost of OpenSBI/libfdt and kernel setup.
+
+The active witnesses remain useful for different questions: fast-time classifies the post-`Memory:` entropy wait quickly, while `hyp8-bootwitness-iqkill-canonical400` is the authoritative unmodified-timebase boot witness and covers the expected canonical CRNG readiness epoch near cycle 183-184M.
