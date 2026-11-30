@@ -18096,3 +18096,40 @@ focus on the exact `parameq` dataflow and the misaligned byte composition that f
 the wild pointer; the previous phys78 printc wedge and this kernel corruption may be
 separate members of the broader speculation/memory-ordering fault family rather than
 one defect.
+
+### F4a decisive trace decode — architectural operand aliasing, not bad memory data
+Remote rvfi line-window reanalysis (`hyp8-bootwitness-1cpu-rvfi`, first failure around
+line 15280363) resolves the earlier contradiction:
+
+- Correct table iteration at `s1=0xffffffff80a0c5e0`:
+  - `ld a1,0(s1)` at `0xffffffff8080010a` retires with rvfi data
+    `0xffffffff80800116` (the callsite return address), apparently wrong;
+  - but the immediately following callee move `mv s2,a1` retires with the correct
+    table string pointer `0xffffffff80a09881`.
+  - Therefore that load-data rvfi record is a writeback/trace attribution anomaly;
+    the value actually consumed by `parameq` was correct.
+- The first architecturally real corruption is after the callee epilogue:
+  - `ld s1,8(sp)` in the epilogue retires/restores correct `s1=0xffffffff80a0c5e0`;
+  - after return and the intervening strcmp path, scan-loop `addi s1,s1,24` at
+    `0xffffffff80800142` writes `0xffffffff8080012e` instead of correct
+    `0xffffffff80a0c5f8`.
+  - `0xffffffff8080012e == 0xffffffff80800116 + 24`; the `s1` operand physically
+    behaved as if it were the return-address value.
+- The next iteration then treats kernel text as a table:
+  - `lw 16(s1)` reads text at `0xffffffff80800140` as `0xffffffffdd61d680`;
+  - `ld a1,0(s1)` reads text at `0xffffffff80800130` as the fatal wild pointer
+    `0x6088a801f3c080e7`.
+- Interpretation: this is consistent with physical-register aliasing/reuse: the
+  epilogue `s1` restore initially carries correct data, but its physical register is
+  later overwritten or shares storage with `ra`; consumers of `s1` then see `ra`.
+  This explains why squashfix3 (a recovery completeness fix) did not remove the boot
+  fault if the base corruption is premature freeing/double allocation or stale
+  physical-register lifetime outside the checkpoint mask path.
+
+### New evidence vehicle launched
+Launched `hyp8-bootwitness-squashfix3-disptrace` on the squashfix3 model with
+`+disp_trace +trace_from=29400000 +trace_to=30200000` and a 32M-cycle budget. Purpose:
+capture rename allocation tuples (`rd/prs1/prs2/prd`) through the exact epilogue and
+first bad `addi s1` window, then test for duplicate physical allocation, premature
+free/reuse, or an overlapping `ra`/`s1` physical register. No RTL rebuild was needed;
+`disp_trace` already exists in the model.
