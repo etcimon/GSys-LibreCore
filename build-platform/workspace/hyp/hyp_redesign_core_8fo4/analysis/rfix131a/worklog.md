@@ -16963,3 +16963,45 @@ Runtime estimate: many hours (100M cycles at box speeds). Check run-hyp8.log for
 - NEXT: check deep100m cycprog progression at continuation — key markers: does last_pc
   leave 0x80012xxx-0x80014xxx scan region, does uart_bytes become nonzero, does retirement
   rate change. Verdict window: several hours.
+
+## BREAKTHROUGH — minutes-scale deterministic ROB repro + root cause validated
+
+### The repro (critical campaign asset)
+mc_l3_stride_scan aborts with `ooo_rob_head_stop` at EXACTLY cycle 287235 on BOTH
+mutserial (line 393) and hardened (line 399) binaries — fully deterministic, minutes-scale.
+The test exercises CSR/PMU traffic (csrr/csrw to hpm counters) + stride memory patterns +
+trap handler — the trigger class missing from nopstream/alu streams.
+
+### Bisect verdicts (all ingested to tracedb)
+- mutserial: SAME abort, SAME cycle as hardened — dispatch pipelining FULLY EXONERATED
+  for F1 (and F2 already) — the fault lives in the shared base design
+- hardened: count_sync NEVER fires before the head-stop — count accounting is CORRECT;
+  the fault is purely positional head mis-advance, not count corruption
+- **posfree (positional-retire mutant): mc_l3_stride_scan SUCCESS, zero assertions** —
+  non-positional free-matching is CONFIRMED as the root cause. (results.json says
+  "wedged" but the log shows tohost SUCCESS — classification noise on the loaded box)
+- mc_branchy/mc_boot_sanity/mc_aluunroll pass on hardened (branchy "wedge" was
+  wall-clock contamination: cpu/wall ratio 2x on the oversubscribed box)
+
+### Mechanism synthesis
+- robfast speculative head-increment `head_d = head_q + ret_cnt_w` counts acks
+  positionally, but frees are matched non-positionally (`|free_hit`) — when an ack
+  matches a non-head-position entry, head over-advances onto dead slots
+- count_q stays correct because count only tracks the NUMBER of frees
+- in continuous-retire streams the fast path is active every cycle, so the re-anchor
+  (sound, hole-aware) never gets a cycle to correct the drift — head walks off
+- open mechanistic question: why non-positional matches occur — candidates: (a) genuine
+  non-positional ack ordering, (b) tid-alias wrong-slot matches, (c) cancel-drop holes
+  breaking the positional ack mapping. The CSR/trap traffic in the repro points at (c):
+  exceptions flush+replay, cancel-drops free entries out-of-order, holes offset positions.
+
+### Fix design (implementing now)
+Hybrid: keep the speculative fast path ONLY when acks are verifiably positional
+(channel r matches exactly the entry at head+r), fall back to the sound hole-aware
+re-anchor otherwise. Re-anchor corrects drift within the assertion's tolerance window.
+Cost: re-anchor latency only in rare non-positional cycles; fast path preserved for
+the common case.
+
+### deep100m status
+10.5M+ cycles, still scanning — leaning hard-loop but runtime remains; the ROB fault
+unification hypothesis (slot reuse corruption) may explain F2 as a downstream effect.
