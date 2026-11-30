@@ -106,6 +106,10 @@ TESTS = [
     # mc_zicclsm_nonwrap_probe: rfix131a/F4 non-wrapping misaligned load data
     # correctness (the load_unit misaligned_entry_excepts contract probe).
     ('mc_zicclsm_nonwrap_probe','mc_zicclsm_nonwrap_probe.S', [], 'pass'),
+    # mc_printc_dep: OpenSBI printc-shaped prologue/epilogue, same-line
+    # store->load forwarding, and alternating emit_empty wrong-path squash
+    # churn -- the phys-reg lifetime wedge shape seen in the boot witness.
+    ('mc_printc_dep',         'mc_printc_dep.S',         ['-DITERS=512','-DH1_ITERS=512'], 'pass'),
     # mc_wrongpath_window: T19 two-hart wrong-path I$ install window (the
     # ooocoh-t18 boot failure shape) on the dual-hart SMT cores.
     ('mc_wrongpath_window',   'mc_wrongpath_window.S',     [], 'pass'),
