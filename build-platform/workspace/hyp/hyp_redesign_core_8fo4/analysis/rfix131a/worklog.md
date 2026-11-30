@@ -18010,3 +18010,15 @@ squash masks with it. Without this filter, stores/branches and other
 non-writing cancelled entries could free the live physical register of an
 unrelated correct-path producer. This was caught by static review before the
 validation build completed; use a fresh `squashfix3` tag.
+
+### validation pipeline armed for squashfix3
+`mc_printc_dep` is now registered as directed coverage (`ITERS=512`) and passes on
+the pre-squashfix miswrap model in 99,941 cycles; ingested as `mc-printc-baseline-t1`.
+It is therefore a regression oracle, not yet a discriminator. The corrected
+`squashfix3` integration build is in the PGO rebuild phase. Automation
+`.devin-tmp/auto_validate_squashfix3.py` waits for the model, launches lean-DT boot
+witness `hyp8-bootwitness-squashfix3-1cpu`, then runs and ingests directed tag
+`mc-squashfix3-directed-t1` with: printc_dep, both zicclsm probes, branchy,
+fetch-redirect-chain, inval-bp-stress, and wrongpath-window. The older
+miswrap-only boot control is still running and has reached the OpenSBI banner;
+it remains useful as a same-firmware control through the former kernel-fault window.
