@@ -16770,3 +16770,47 @@ pinpoints the miscomputation. Trace lives at
 3. Investigate backp=80% stall storm as separate performance anomaly (grp/pend counters
    suggest dispatch-level backpressure pathology, possibly related to the F1 hardened logic).
 4. Spike golden reference if 1-3 stall.
+
+## F2 ROOT-CAUSE LOCALIZATION — node-iteration non-advance fault
+
+### Decisive evidence chain (all from hyp8-bootwitness-rvfi trace)
+
+1. **Loop is internal to one search**: the complete loop pc set spans ONLY libfdt library
+   functions (fdt_ro_probe_, fdt_next_tag, fdt_offset_ptr, fdt_get_property_namelen_,
+   fdt_getprop_namelen, fdt_node_check_compatible, fdt_stringlist_contains,
+   fdt_node_offset_by_compatible, sbi_memcmp/strlen) — NO OpenSBI caller pcs (0x8000fxxx
+   init region) appear. The search never returns: the iteration is stuck INSIDE
+   fdt_node_offset_by_compatible/fdt_next_node.
+2. **Iteration never advances**: tag-read address sequence at fdt_next_tag's lw (pc 0x80012988)
+   is exactly e038 → e040×3 → e050×3 → e060×2 → **reset to e038** — periodic. The scan
+   covers only the first node region (0x38 bytes of structure) forever. Correct traversal
+   must advance monotonically through the ~0x1700-byte structure block.
+3. **Tag data correct**: lw at e038 reads raw 0x01000000, byte-swap correctly yields
+   FDT_BEGIN_NODE=1. Arithmetic verified correct at multiple points.
+4. **Region content**: the scanned region contains cpu nodes and `riscv,cpu-intc` —
+   the interrupt-controller compatible search phase of OpenSBI cold boot.
+5. **Historical calibration**: correct boot's dominant pc was 0x8000f726 (fdt_timer_init
+   region) — correct boots LEAVE the compatible-search phase quickly. Divergence confirmed.
+
+### Fault shape hypothesis (testable, precise)
+fdt_next_node's iteration does not advance the offset — the same first node is rescanned.
+fdt_next_node termination depends on DEPTH tracking: depth++ per BEGIN_NODE, depth-- per
+END_NODE, terminate when depth goes negative — a SIGNED comparison. Prime suspect class:
+signed comparison/corner-case arithmetic in the depth or offset computation (slt/bgez/bltz
+family or sign-extended offset arithmetic) — exactly the kind of operation directed mc
+tests cover poorly. Alternative: FDT_END_NODE/FDT_NOP tag comparison mis-evaluating so
+depth never decrements.
+
+### Next-session decisive experiments (ordered, bounded)
+1. Extract x-register values at the depth-test branches inside fdt_next_node
+   (pcs 0x800129c0-129ec region) across one iteration: if depth values or the signed
+   branch decisions are wrong for correct inputs, fault is confirmed and localized to
+   the exact instruction.
+2. Check FDT_END_NODE tag handling: does the scan ever read tag=2 and decrement?
+3. Then write a minimal directed test reproducing the misbehaving instruction sequence
+   (small — runs in minutes, not the 2M-cycle boot) — the fix-verify loop becomes fast.
+4. After fix: full regression + hardened witness ingestion + promotion decision.
+
+### Parallel validated state (unchanged)
+- F1 (ROB head-stop): c9223c50a hardening zero-violation through 20M cycles — fixed/contained.
+- Hardened ≡ mutserial bit-identical retirement — hardening is behavior-preserving.
