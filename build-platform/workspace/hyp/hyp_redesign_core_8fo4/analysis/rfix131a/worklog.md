@@ -18313,3 +18313,21 @@ squashfix4 directed validation completed and was ingested:
 
 The squashfix4 lean-DT boot witness is still running and had not reached the
 former fault window at last check.
+
+## rfix131a-49 -- scan-table loads look structured; fault epoch needs recalibration
+
+Focused extraction of scan-loop memory/control pcs adds two important facts:
+
+- `ld 0(s1)` returns `0xffffffff80a092c5`; this is byte-aligned but plausibly a
+  string pointer for `parameq`, not corruption.
+- `ld 8(s1)` returns `0xffffffff8081bf00`, and control flow subsequently targets
+  exactly that address. This looks like a legitimate callback/function-pointer
+  scan-table entry rather than an obviously wild pointer.
+
+Thus the trace does **not** yet show the wild `0x6088a801f3c080e7` formation.
+The scan-loop addis, string pointers, and callback pointers observed through
+27.48M cycles are all plausible. The actual corruption epoch is likely later
+than the corrected window or in a different recovery path. Future witness work
+must first recalibrate the fault epoch from the boot log/RVFI rather than reuse
+the earlier 27.34M estimate, which was based on the misleading scoreboard
+`result=0x18` artifact.
