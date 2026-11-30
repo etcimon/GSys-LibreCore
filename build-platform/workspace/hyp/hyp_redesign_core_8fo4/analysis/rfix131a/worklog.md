@@ -16667,3 +16667,32 @@ Alternative: arithmetic miscompare (sltu/bgeu chains in offset validation).
 Decisive forensic queued: dump the FDT memory region post-boot vs the payload's
 embedded copy — store-path vs load-path discrimination. hardened 20M boot in flight —
 its loop-vs-progress outcome reshapes priorities.
+
+### F1 FIXED — hardening validated at 20M scale; F2 forensics deepened (2026-11-29 night VI)
+
+F1 RESOLUTION: hyp8-integ-hardened (pipelined dispatch + head_load kill-suppression +
+count-sync assertion) completed 20M cycles with ZERO ooo_rob_count_sync desyncs and ZERO
+head-stop aborts. Retirement stream BIT-IDENTICAL to mutserial at every 1M milestone
+(274493/557925/843134/1107051/1393034...) — the hardening is behavior-preserving AND the
+ROB corruption is eliminated while pipelined dispatch performance is retained. The
+head_load kill-edge suppression is the validated fix for the w20c boot abort.
+
+F2 FORENSIC EVIDENCE (hyp8-bootwitness-rvfi trace, 68MB+ cycle-stamped rvfi):
+- bootrom pc executes exactly once — NOT a reset loop
+- loads return CORRECT data (byte 0x6c at 0x8001f230 verified against payload rodata)
+- the stuck loop: fdt_next_tag string-scan (800129da-9ec) scanning byte-wise for NUL;
+  fdt_offset_ptr called ~5000 times per trace window; FDT header bytes re-read exactly
+  368 times uniformly = 368 scan RESTARTS — unbounded re-scanning, not a stalled scan
+- 1470 distinct pcs but execution dominated by fdt/memcmp family
+- CORRUPTION CONFIRMED architecturally: correct execution prints the OpenSBI banner at
+  ~4M retired instructions (tracedb 642 calibration, same payload elf sha); both current
+  builds pass 5.65M retired with zero uart — the deterministic retirement stream diverges
+  from correct. FDT is payload-embedded (scans at 0x8001e000 = .rodata), so config drift
+  cannot explain it.
+- suspect class: traversal arithmetic/control miscompute (offset/alignment/compare) OR a
+  rarely-wrong load byte the sampling missed; NOT dispatch, NOT rob, NOT reset.
+
+NEXT FORENSIC (defined): extract the inter-scan slice (between consecutive header
+re-reads, ~1500 instructions) from the rvfi trace — the exact scan-exit/restart mechanism
+pinpoints the miscomputation. Trace lives at
+/opt/testharness/runs/hyp8-bootwitness-rvfi/output/trace_rvfi_hart_00.dasm
