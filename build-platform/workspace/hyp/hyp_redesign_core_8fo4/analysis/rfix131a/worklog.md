@@ -18683,3 +18683,18 @@ A second long-horizon sfencefix boot witness was launched in parallel:
 proves healthy but reaches its 200M cap before OpenWrt userspace. The main
 200M witness remains the first fault detector and is watched by the corrected
 `sfencefix-status` watcher.
+
+## rfix131a-62 -- sfencefix boot passes both former kernel blockers
+
+The main sfencefix boot witness passed the two deterministic failure epochs:
+
+1. the stale load-buffer corruption/assertion epoch around 29.8-30.5M cycles,
+   confirming the tidguard fix in the integrated boot context;
+2. the nonzero-address `sfence.vma` illegal-instruction fault, previously hit
+   after the reserved-memory messages.
+
+At ~36.75M cycles Linux continued into `Initmem setup node 0` and beyond:
+`Zone ranges`, early memory node ranges, and node initmem setup are all printed
+with no oops/illegal-instruction signature. This is new boot territory for the
+hyp8 machine. Both the 200M primary witness and the 1B long-horizon witness
+remain active.
