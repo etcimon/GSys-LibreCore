@@ -208,12 +208,29 @@ module g6lc_lsq_cam_bank #(
   assign ref_ev_qual = ev_valid_i && !cancelled_mask_i[ev_id_i];
   always_comb begin : p_t1_cam_ref
     automatic logic [LANES-1:0] rbe;
+    automatic logic rev_cross;
     rbe = ref_ev_qual ? lane_be(ev_addr_i, ev_size_i) : '0;
+    rev_cross = G6LCCfg.RVZicclsm && (
+        (ev_size_i == 2'd3 && (|ev_addr_i[2:0])) ||
+        (ev_size_i == 2'd2 && ev_addr_i[2] && (|ev_addr_i[1:0])) ||
+        (ev_size_i == 2'd1 && (&ev_addr_i[2:0])));
     for (int unsigned i = 0; i < ENTRIES; i++) begin
+      automatic logic rent_cross, rsame_line, radj_w_ab, radj_w_ba, rcross_hit;
+      rent_cross = G6LCCfg.RVZicclsm && (
+          (ent_i[i].size == 2'd3 && (|ent_i[i].addr[2:0])) ||
+          (ent_i[i].size == 2'd2 && ent_i[i].addr[2] && (|ent_i[i].addr[1:0])) ||
+          (ent_i[i].size == 2'd1 && (&ent_i[i].addr[2:0])));
+      rsame_line = (ent_i[i].addr[G6LCCfg.PLEN-1:6] == ev_addr_i[G6LCCfg.PLEN-1:6]);
+      radj_w_ab  = (rsame_line && ((ent_i[i].addr[5:3] + 3'd1) == ev_addr_i[5:3])) ||
+                   ((&ent_i[i].addr[5:3]) && (ev_addr_i[5:3] == 3'd0));
+      radj_w_ba  = (rsame_line && ((ev_addr_i[5:3] + 3'd1) == ent_i[i].addr[5:3])) ||
+                   ((&ev_addr_i[5:3]) && (ent_i[i].addr[5:3] == 3'd0));
+      rcross_hit = G6LCCfg.RVZicclsm && ((rent_cross && radj_w_ab) || (rev_cross && radj_w_ba));
       ref_match_d[i]  = ref_ev_qual && ent_i[i].valid &&
                         (ent_i[i].hart == ev_hart_i) && ent_i[i].addr_v &&
-                        same_word(ent_i[i].addr, ev_addr_i) &&
-                        ((lane_be(ent_i[i].addr, ent_i[i].size) & rbe) != '0);
+                        ((same_word(ent_i[i].addr, ev_addr_i) &&
+                          ((lane_be(ent_i[i].addr, ent_i[i].size) & rbe) != '0)) ||
+                         rcross_hit);
       ref_unres_d[i]  = ref_ev_qual && ent_i[i].valid &&
                         (ent_i[i].hart == ev_hart_i) && !ent_i[i].addr_v;
       ref_nodata_d[i] = ref_match_d[i] && !ent_i[i].data_v;
