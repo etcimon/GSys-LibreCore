@@ -17394,3 +17394,37 @@ xl10b will reveal truth over coming hours/days — monitor uart byte growth and 
    (0x80200000+ payload region = kernel entry — .payload section base)
 3. deep100m final census at 100M cap — ingest to tracedb
 4. If xl10b pcs reach 0x80200000+: Linux is booting — the final phase of the goal
+
+## MESSAGE 446-470 — F3 resolved as infra artifact; machine config decoded
+
+### deep100m final state (capped at 100M)
+- 28.54M retired instructions; final pcs in scan+property-extraction functions
+  (fdt_get_property region 0x12dxx-0x12fxx active — deeper FDT work than pure tag-walk);
+  still in post-banner probe/domain phase at cap. dc stats: dmiss=1.68M/15.3M req (11%).
+- Never escaped probe phase in 100M cycles — xl10b is the continuation vehicle.
+
+### smode/hart test wedges — RESOLVED: infrastructure artifacts, NOT machine bugs
+- mc_smode_parallel/ptprobe/shootdown, mc_all_harts_present, mc_hart1_alive,
+  mc_smt2_boot_release all hit 1.2M cap on poshead; historical passes at 4k-91k cycles
+- mc_hart1_store_visible completed with progExit=4 (harness-visibility ambiguous)
+- ROOT CAUSE: **the poshead integration build target is g6lc64_hyp8 — harts=1 — a
+  single-core single-hart machine** (build-harness.log: "target=g6lc64_hyp8 harts=1").
+  Multi-hart tests physically cannot complete; cores 1-3 don't exist (gen_core[0] only
+  in all logs). The mc-directed infrastructure is designed for the g6lc64_hyp8_mc model
+  (TARGET_HARTS=8 TARGET_NCORES=4); only single-hart-safe tests (boot_sanity, l3scan,
+  l2wr, branchy, aluunroll) are meaningful on the single-hart integration builds.
+- Historical multi-hart passes (mc-shootfix-t1 etc.) ran on the mc machine.
+- Known harness issue documented in mc_hart1_store_visible.S header: stores sit in
+  write-back L2 never reaching DRAM-visible tohost poll — harness limitation (a) vs
+  real defect (b) unresolved even on proper machines.
+
+### Boot machine/DT relationship — deliberate config
+- fw_payload embeds an 8-cpu DT (decoded earlier) but the machine is single-hart
+- linux dts bootargs include **maxcpus=1** — single-cpu Linux boot is the INTENDED
+  configuration; SMP mismatch does not affect the Linux boot path
+- Scan inflation potentially amplified by the 8-cpu DT (per-hart probe enumeration
+  scans) — inherent to the intended config
+- Open question for campaign: whether regression-window boot comparisons mixed
+  mc-model references with single-hart measurements (noise source in inflation data)
+
+### xl10b continues — the single valid full-boot vehicle (poshead, 1e10 budget)
