@@ -18178,3 +18178,23 @@ later wrong write or bypass outcome overwrites/uses the `s1` physical register a
 TID reuse ordering, cancellation timing, and writeback-port ordering. If those are
 inconclusive, the next witness needs `+smt_flow_trace` and load-unit state tracing
 in the same 29.4-30.2M window.
+
+### Dispatch-trace witness outcome — useful negative, better witness launched
+The `hyp8-bootwitness-squashfix3-disptrace` run completed its 32M-cycle budget and
+captured a large allocation/writeback sample, but it is not decisive for F4a:
+1. the configured window ended at 30.2M cycles, while the failure/assertion epoch
+   is closer to 30.48M;
+2. `disp_trace` has architectural rd/prd/tid ordering but no pc or write data;
+3. naive same-prd and writeback-after-reuse scans are not proof, because physical
+   registers are legitimately reused after retirement and every new generation's
+   own writeback necessarily occurs after its allocation.
+
+The run nevertheless established the required evidence shape: epilogue allocation
+clusters for `ra/s0/s1/s2` are visible, wrong-path `vanish`/`staged_cancel` events
+are frequent, and writeback-port ordering can be extracted. A decisive witness was
+therefore launched as `hyp8-bootwitness-squashfix3-flowtrace` with:
+`+disp_trace +smt_flow_trace +ld_state +trace_from=30000000 +trace_to=30550000`
+and a 31M-cycle budget. `smt_flow_trace` adds pc/generation/retire/writeback
+correlation and also enables the load-unit diagnostic stream, covering the actual
+failure epoch. This should discriminate stale wrong-path writeback, trans_id/data
+misassociation, and true physical-register lifetime overlap.

@@ -19,6 +19,7 @@ with open(path,errors='replace') as f:
   m=kill_re.search(line)
   if m: kills.append(tuple(map(int,m.groups()[:2]))+(m.groups()[2],))
 print('allocs',len(allocs),'kills',len(kills),'cyc',allocs[-1][0] if allocs else 0)
+print('kill sample',kills[:12])
 # Epilogue clusters: allocations writing ra/s0/s1/s2 close together.
 targets={1,8,9,18}
 clusters=[]
@@ -45,15 +46,21 @@ for cl in clusters:
    shown+=1
 # Same phys allocated to different architectural rd in a short window.
 print('close cross-rd same-prd pairs:')
-count=0
+count=0; suspicious_pairs=0
+kill_by_tid={}
+for kc,ktid,why in kills:
+ kill_by_tid.setdefault(ktid,[]).append((kc,why))
 for i,a in enumerate(allocs):
  for b in allocs[i+1:i+25]:
   if b[0]-a[0]>100: break
   if a[7]==b[7] and a[7]!=0 and a[4]!=b[4]:
-   print(' prd',a[7],'c',a[0],b[0],'rd',a[4],b[4],'tid',a[2],b[2])
+   inter=[x for x in kill_by_tid.get(a[2],[]) if a[0] <= x[0] <= b[0]]
+   cls='kill-between' if inter else 'NO-KILL-BETWEEN'
+   if not inter: suspicious_pairs+=1
+   if count<80 or not inter:
+    print(' prd',a[7],'c',a[0],b[0],'rd',a[4],b[4],'tid',a[2],b[2],cls,inter[:2])
    count+=1
-   if count>=40: raise SystemExit
-print('pairs',count)
+print('pairs',count,'suspicious_no_kill_between',suspicious_pairs)
 # TID-generation analysis: a writeback clear after the same TID has been
 # reallocated is a stale-completion or trans_id-misassociation candidate.
 wb_re=re.compile(r'\[disp\] wbclr c=(\d+) port=(\d+) tid=(\d+) prd=(\d+) cmt=(\d+)')
