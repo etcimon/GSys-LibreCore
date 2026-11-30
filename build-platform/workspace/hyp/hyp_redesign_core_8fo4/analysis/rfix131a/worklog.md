@@ -16910,3 +16910,42 @@ interrupt-controller node (the riscv,cpu-intc compatible at 0x8001f080) — does
 ever compare the right strings and what does it conclude; (2) consider pulling the trace
 locally for fast iteration; (3) the sign-extension hypothesis is testable in a directed
 micro-test once the exact comparison is identified.
+
+## deep100m decisive experiment launched + calibration reinterpretation
+
+### Correct-boot calibration (hyp8-witness-fast-openwrt trajectory)
+- correct boot spent 10.5M+ CYCLES in the same FDT scan region (retired 3.37M @10.5M,
+  still scanning) — long scanning is NORMAL boot behavior, not a fault signature
+- correct boot IPC in scan phase: ~0.32 — mutserial's 0.277 is comparable, not anomalous
+- correct boot left scan region between 3.37M-5.04M retired, banner ~13M cycles, then WEDGED
+  hard at 5.04M retired (retirement frozen, pc 0x8000a012)
+- mutserial passed 5.65M retired still scanning — divergent, but margin thinner than assumed
+
+### Scan-shape evidence (rvfi trace, hardened binary — note: hardened≡mutserial bit-identical,
+### so F2 is dispatch-independent — NOT a pipelining bug)
+- traversal is forward-progressing deep into the tree (e038→e93c+, 216 distinct positions)
+- each node region scanned exactly ~3x before advancing — repetitive but advancing
+- intc node (riscv,cpu-intc at struct ~0x1080) never reached in 2M cycles — max depth ~0xffc
+- loop pc set fully confined to libfdt/sbi-lib — zero OpenSBI driver pcs — but this may
+  reflect a single very long search rather than cyclic state
+- memcmp compares constant search keys (riscv,aplic, riscv,imsics, compatible,
+  interrupts-extended) against copied node data — normal OpenSBI irqchip probing behavior;
+  aplic/imsics searches SHOULD fail on this DTB (it's a plic/clint platform)
+
+### The decisive experiment (launched 19:56, autonomous on remote)
+hyp8-bootwitness-deep100m: mutserial binary, 100M cycles, census every 500k.
+Discriminates definitively:
+- if uart_bytes>0 or pcs leave scan region by ~30M cycles: slow-progression confirmed,
+  boot completes given enough cycles — F2 recharacterized as performance issue
+- if scan pcs persist to 100M: hard loop confirmed — bisect regression window
+  (robfast/memdep/wave-contract candidates, dispatch-independent)
+Runtime estimate: many hours (100M cycles at box speeds). Check run-hyp8.log for
+[cycprog] markers and uart line.
+
+### Launch methodology note (durable)
+- witnesses SELF-DETACH remote-side: the launch only needs the proxy invocation to complete
+  (~60s foreground), then the local client can die safely
+- WSL kills setsid/nohup-detached processes when the session exits — do NOT rely on
+  WSL-background launchers; run the proxy launch foreground (it's short) and let the
+  remote side own the sim
+- Windows-side direct launch fails: rsync missing — must go through WSL python3
