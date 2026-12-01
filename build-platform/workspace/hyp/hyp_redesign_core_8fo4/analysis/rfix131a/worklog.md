@@ -19314,3 +19314,9 @@ Important diagnostic consequence: the existing blacklist does not skip `sha3_gen
 Refined post-94M evidence: the blacklisted witness is overwhelmingly inside jitterentropy/SHA3 work, not general kernel deadlock. In the 94M-100.3M window, `keccakf_round` alone accounts for 79/127 PC samples, with `jent_memaccess` 24/127 and `crypto_sha3_final` 9/127. Linux jitterentropy intentionally performs hundreds to thousands of timed memory/SHA3 measurements per generated entropy block and repeats stuck measurements. On a deterministic RTL simulation this is especially expensive. This is a platform/software scaling artifact and a strong future blacklist candidate (`jent_mod_init`, with `sha3_generic_mod_init` if unused), not evidence of an architectural fault.
 
 Canonical reached `NET: Registered PF_INET` and IP idents initialization by about 445.6M cycles, remaining on the expected downstream boot path. The seeded-CRNG witness entered early Linux/reserved-memory setup by about 20M cycles.
+
+## 2026-12-01 seeded CRNG hypothesis confirmed at early Linux boot
+
+The seeded-CRNG witness printed `random: crng init done` at cycle 18.65M, before memory initialization completed. This confirms that the 32-byte `/chosen/rng-seed` is being consumed and credited as intended. In contrast, the unmodified canonical witness has shown no `crng init done` message through at least 454M cycles and remains heavily represented in Blake2s/ChaCha random-work PCs. This is now direct evidence that late or absent CRNG readiness in the deterministic/minimal boot environment is a major canonical boot-scaling artifact.
+
+The seeded witness reached percpu setup by about 29.1M cycles. The blacklisted witness remains finite but is still dominated by jitterentropy memory/SHA3 work around 108.9M cycles, with no new UART output since filesystem initialization. Canonical reached about 454.4M cycles post-PF_INET without a fault signature. All active witnesses continue under automation.
