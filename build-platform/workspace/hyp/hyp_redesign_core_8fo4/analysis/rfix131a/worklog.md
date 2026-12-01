@@ -19011,3 +19011,16 @@ This validates the diagnostic rejection-safe scalar-random correction: the prior
 PC-sample histograms after the corrected diagnostics passed SLUB showed that early downstream execution was dominated by printk format/symbol resolution (`format_decode`, `symbol_string`, `get_symbol_offset`, `number`) rather than a hard stall. This is diagnostic overhead from `initcall_debug`: every initcall line requires kernel symbol formatting before it can reach the direct UART. It is useful for cost attribution but delays userspace evidence.
 
 Launched `hyp8-bootwitness-camref-openwrtblshzfast500`, firmware sha256 `dd0e6fa27b14cfa6a5098443597f6788ffd4b5abdd9e1f908402f97b40b9cdaf`. It is identical to the rejection-safe direct-shell diagnostic except that `initcall_debug` is removed. The two initcall-debug witnesses continue for cost-distribution evidence; the new control is intended to reach `/bin/sh` sooner. Watcher, ingestion, and completion handoff automation now include it.
+
+## 2026-12-01 fast full-init control added; redundant direct-debug witness retired
+
+The direct-shell zrone witness was ingested through cycle 52.5M and deliberately retired because it was redundant: the full-init zrone witness already carries `initcall_debug` cost evidence, while the new no-debug direct-shell control is the better fast `/bin/sh` vehicle. This frees two host CPUs without losing unique evidence.
+
+Because post-SLUB samples showed substantial printk symbol-formatting overhead, launched a second no-debug control preserving the normal OpenWrt `/init` path:
+
+- witness `hyp8-bootwitness-camref-openwrtinitzfast800`
+- firmware sha256 `15509a6e4158657667dec8671b56e1a7a41371038d7f099d93d706ff139c7a80`
+- same rejection-safe random patch, direct mmio32 UART, true-UP 64 MiB DT, 1 MHz diagnostic timebase, no initcall blacklist
+- `initcall_debug` removed
+
+Active diagnostic roles are now distinct: `initzrone800` measures debug/initcall cost, `blshzfast500` seeks direct-shell evidence quickly, and `initzfast800` seeks normal OpenWrt userspace evidence quickly.
