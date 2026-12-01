@@ -18735,3 +18735,39 @@ The 1B long witness reproduced the freeze exactly: the same retired count
 is fully deterministic and input-stable, not a rare timing artifact. The frozen
 primary and long witnesses were stopped to free simulation capacity; the
 windowed freezetrace witness remains running.
+
+## rfix131a-64 -- direct-UART diagnostics and correct initramfs shell control
+
+The direct 8250 diagnostic bootargs are now validated against the actual
+OpenWrt kernel source and configuration. `earlycon=uart8250,mmio32,...` selects
+`UPIO_MEM32` and `regshift=2`; the kernel has `CONFIG_SERIAL_EARLYCON=y`,
+`CONFIG_SERIAL_8250=y`, `CONFIG_SERIAL_8250_CONSOLE=y`, and
+`CONFIG_SERIAL_OF_PLATFORM=y`. The mock UART always reports THRE/TEMT, so the
+mmio32 form is the correct harness console path. Omitting `root=/dev/ram` is
+also valid for the embedded initramfs: `kernel_init` probes `/init` before
+`prepare_namespace()` and runs it through the default ramdisk init command.
+
+A second boot-command issue was corrected: for an embedded initramfs,
+`init=/bin/sh` does not replace the default `/init`; `rdinit=/bin/sh` is the
+correct override. New non-acceptance diagnostic witnesses were therefore
+launched on the unchanged camref2 model:
+
+- `hyp8-bootwitness-camref-openwrtfastuartsh400`, firmware sha256
+  `2af821f3878c57f5eba5fe90f50318a2c16a02bddb3a187faa0400c8909ec028`,
+  direct mmio32 UART plus `rdinit=/bin/sh`;
+- `hyp8-bootwitness-camref-openwrtfastuartsh12m300`, firmware sha256
+  `ca2e929c7e940dc0e265c0d19de1e21d07f2b7addefef4ebe5a5f427b46f0b10`,
+  the same shell control restored to the canonical 12.5 MHz timebase.
+
+These are diagnostic firmware images only. The unmodified canonical witness
+`hyp8-bootwitness-camref-canonical2500r` remains the acceptance path. Active
+remote ingestion and milestone watching now cover the direct-UART, shell, and
+canonical witnesses.
+
+The topology-limited directed-test infrastructure was also corrected:
+topology skips now emit per-test evidence logs and ingest as
+`skipped_model_topology` instead of leaving only the older misleading failure
+record. `mc-camref-topology-t2` validates both `mc_wrongpath_window` and
+`mc_inval_bp_stress` as skips on the one-hart/one-core model. Separately,
+`mc-camref-branchy10m` passed at 1,214,815 cycles with the curated
+`ITER=4096` scaling and was ingested as a pass.
