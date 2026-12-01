@@ -8,7 +8,7 @@ from pathlib import Path
 p=Path('/opt/testharness/runs/watch_openwrt9.py')
 p.write_text(r"""
 import time,re,os
-Ds=['hyp8-bootwitness-camref-canonical800','hyp8-bootwitness-camref-openwrt64sbi1m']
+Ds=['hyp8-bootwitness-camref-canonical800','hyp8-bootwitness-camref-openwrt64sbi1m','hyp8-bootwitness-camref-openwrt64sbi1m1cpu']
 out='/opt/testharness/runs/bootwatch9-openwrt.log'
 seen=set()
 def log(x):
