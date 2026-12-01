@@ -19274,3 +19274,20 @@ Linux 6.6 source inspection resolves the ordering ambiguity:
 - The diagnostic kernel embedded initramfs size variable is `0x3035ae` bytes, about 3.01 MiB compressed.
 
 Therefore the observed `inflate_fast`/`zlib_inflate_table` domination after roughly 115M cycles is best interpreted as embedded initramfs decompression running asynchronously alongside later initcalls. This also means initcall-debug rows cannot measure the dominant unpack cost: `populate_rootfs` itself only schedules the work. The blacklisted/no-debug witness remains important because initcall-debug serial output competes with that asynchronous decompression and distorts downstream timing.
+
+## 2026-12-01 seeded-CRNG replacement diagnostic launched; initcall-debug witness retired
+
+The corrected full-init initcall witness was force-ingested at 135.0M cycles and deliberately retired. It had already established the key measurement facts: ordinary driver initcalls cost only millions of cycles in the accelerated configuration, rootfs unpack is asynchronous and invisible to initcall timing, and the debug/UART output itself materially competes with downstream execution.
+
+A more representative replacement diagnostic was launched:
+
+- witness `hyp8-bootwitness-camref-openwrtinitrngsstc12-800`
+- firmware sha256 `85da6ba28f824d882c76a5175bb3d926e19b82974233a7fc0d4b900a1629698d`
+- unmodified scalar-random diagnostic kernel `Image-openwrt-nohvc-patched` rather than the zero-random instruction patch
+- corrected SSTC ISA advertisement and 12.5MHz timebase
+- direct mmio32 UART, 64MiB memory, `pty.legacy_count=0`, `loglevel=7`
+- `/chosen/rng-seed` with 32 bytes (256 bits), matching `POOL_READY_BITS`; the seed bytes were verified in the compiled DTB
+
+Linux credits bootloader entropy when `random.trust_bootloader` is enabled, and this kernel defaults that option to true. The purpose is to test whether deterministic-simulation entropy starvation/late CRNG readiness is the dominant reason canonical remains in Blake2s/ChaCha random work for hundreds of millions of cycles. This is diagnostic-only; canonical firmware and the camref2 acceptance model remain unchanged.
+
+Witness automation was restarted with ingestion, milestone watching, and completion handoff for the new tag. Active large witnesses are again limited to canonical, the corrected blacklisted zero-random shell scan, and the seeded-CRNG full-init scan.
