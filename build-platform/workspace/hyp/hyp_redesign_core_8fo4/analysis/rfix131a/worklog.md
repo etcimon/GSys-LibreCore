@@ -19670,3 +19670,7 @@ Both corrected diagnostics are now in Linux:
 Canonical advanced from ~699.2M to ~702.6M in the same window and remains in the historically expected jitterentropy interval. No panic/oops/BUG/assertion/`%Error` or durable retirement freeze is present.
 
 Canonical completion detection now treats `Run /init` as positive userspace evidence as well, consistently with the established acceptance-evidence rules. Stronger evidence (`procd`, console activation, or shell job-control output) remains in the same watcher; no canonical behavior is modified.
+
+### Current diagnostic slow region attributed to memory initialization
+
+Using the Linux `System.map`, current exact-mini PCs resolve to `memblock_find_in_range_node`, `__next_mem_range_rev`, and `memmap_init_range`; the corrected full-init witness is likewise in `memmap_init_range`. Thus their present slow region is ordinary bootmem/page initialization, not an OpenSBI scan repeat, entropy loop, console fault, or machine-control freeze. Current force-ingested points are: exact-mini **34.75M**, corrected full-init **26.2M**, canonical **714.1M** cycles. All active automation is running.
