@@ -19263,3 +19263,14 @@ Milestone comparison for the corrected witness:
 The legacy misconfigured zfast control remained static at 129.85M because it was deliberately retired; it is not evidence of a stall. Canonical reached the clocksource switch at about 406.1M, close to the historical scalar baseline of 413.4M, and remains healthy. No architectural fault is indicated.
 
 Correction to the prior zlib note: the gzip-inflation phase was finite and ended by roughly 120M cycles. It should not yet be attributed definitively to initramfs unpacking because the UART stream was simultaneously catching up through filesystem initcalls (`init_nls_iso8859_1`, `init_jffs2_fs`) and no `Unpacking initramfs...` line had appeared. Console output can lag actual execution, so the attribution remains open until the UART milestone or a `populate_rootfs` initcall row appears. The important firm conclusion is narrower: post-PCI execution is finite decompression/printk/filesystem-init work, not a hard stall.
+
+## 2026-12-01 initramfs decompression is asynchronous and silent for embedded rootfs
+
+Linux 6.6 source inspection resolves the ordering ambiguity:
+
+- `populate_rootfs()` does **not** synchronously unpack the rootfs. It calls `async_schedule_domain(do_populate_rootfs, ...)`, returns immediately, and later boot work overlaps with unpacking.
+- The embedded initramfs path first calls `unpack_to_rootfs(__initramfs_start, __initramfs_size)` without printing `Unpacking initramfs...`.
+- The visible `Unpacking initramfs...` print applies only to an external initrd image after the embedded image has been processed.
+- The diagnostic kernel embedded initramfs size variable is `0x3035ae` bytes, about 3.01 MiB compressed.
+
+Therefore the observed `inflate_fast`/`zlib_inflate_table` domination after roughly 115M cycles is best interpreted as embedded initramfs decompression running asynchronously alongside later initcalls. This also means initcall-debug rows cannot measure the dominant unpack cost: `populate_rootfs` itself only schedules the work. The blacklisted/no-debug witness remains important because initcall-debug serial output competes with that asynchronous decompression and distorts downstream timing.
