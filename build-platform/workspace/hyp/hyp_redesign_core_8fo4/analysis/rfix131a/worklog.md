@@ -19782,3 +19782,15 @@ Meanwhile the corrected full-init witness is healthy at ~85M cycles: after PPS/P
 A broader initcall-level audit showed several blacklisted entries were subsystem cores rather than leaf drivers: `phy_init`, `usb_init`, `input_init`, `fbmem_init`, `leds_init`, `ata_init`, and `init_scsi`. Independent unblacklisted consumers remained in the kernel (`ehci_hcd_init`, fixed/MDIO PHYs, LED triggers, SCSI/ATA drivers), creating the same class of dependency-panic risk seen with netlink. These core initcalls are relatively inexpensive, so the mini64 control was rebuilt with them enabled while retaining leaf/device/filesystem/late-debug blacklist reductions. Corrected bootargs length 817 bytes; firmware sha256 `9c1cabdc1ed83daa0a74c469b5494ac11a071154f7151dc7ec14038e32307fbe`; launched as pid **1178074**, CPUs 2-3. Earlier partial outputs are preserved. This change is a diagnostic robustness correction, not acceptance evidence or an RTL modification.
 
 Active witness evidence was force-ingested: corrected mini64 through **3.9M cycles** (post-relaunch OpenSBI), full-init through **91.25M cycles** (`workingset`/squashfs/jffs2 reached; verdict `no-shell`), and canonical through **789.75M cycles** (finite entropy/crypto work; verdict `no-shell`). No active witness shows panic, oops, BUG, assertion, `%Error`, or durable retirement freeze.
+
+### TraceDB PC attribution gap fixed for notrace kernel witnesses
+
+A harness telemetry fault was found and corrected: long boot witnesses run with `+rvfi_notrace`, so the trace database previously produced **zero `pc_sample` rows** even though every `[cycprog]` heartbeat carried a precise `last_pc`. Canonical ingestion explicitly reported `0 pc samples`, losing the main entropy/phase-attribution evidence. `verif/regress/remote/hyp8/tracedb/ingest.py` now falls back to retaining `[cycprog]` `last_pc` heartbeats in `pc_sample` when no RVFI-derived samples exist; privilege is region-inferred because heartbeat records do not encode it. The script was syntax-checked locally and remotely, deployed to `/opt/testharness/tracedb/ingest.py` with sha256 `bac5bea5b6201ee584fbf71c9e8d946f32e4f683b88fb7b43a5320a3f409f058`, and canonical was force-reingested through **801.7M cycles** in 0.48s with **16,034 PC samples** instead of zero.
+
+The resulting canonical histograms confirm continued finite entropy/scheduler work rather than a wedge:
+
+- 740-760M: `jent_entropy_collector_free`, `keccakf_round`, `crypto_sha3_update`, `jent_entropy_init`, scheduler vruntime work
+- 760-780M: `jent_entropy_init`, collector free, Keccak/SHA3 update
+- 780-802M: scheduler vruntime plus jitterentropy collector/init and SHA3 final paths
+
+No new RTL fault is indicated. This correction is harness telemetry only; it does not change the acceptance model or firmware.

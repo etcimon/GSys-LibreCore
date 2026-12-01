@@ -877,6 +877,16 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                                (rid, r[0], r[1], r[2], r[3], r[4], pc_region(int(r[4], 16))))
                     n_pc += 1
                 c += args.profile_step
+    if n_pc == 0:
+        for seq, cyc, exact, core, hart, cls, etype, addr, pc, aux, detail, raw in run.rows:
+            if etype != 'progress.cycprog' or not pc:
+                continue
+            region = pc_region(int(pc, 16))
+            priv = 3 if region in ('rom', 'low', 'firmware', 'payload-phys') else (
+                1 if region in ('kernel', 'kernel-vm') else 0 if region == 'user' else None)
+            db.execute('INSERT INTO pc_sample VALUES(?,?,?,?,?,?,?)',
+                       (rid, cyc, core, hart, priv, pc, region))
+            n_pc += 1
     db.commit()
     print(f'  + {tag}/{test}: {len(run.rows)} events, {len(run.census)} census, {len(run.uart)} uart, '
           f'{n_rv} rvfi, {n_pc} pc samples, last_cycle={run.max_cycle}, verdict={run.verdict} '

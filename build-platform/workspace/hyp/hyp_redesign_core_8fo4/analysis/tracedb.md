@@ -104,7 +104,9 @@ replay/mem_viol/ldbuf_full.
 never a full scan).
 
 `pc_sample` — sampled PC profile `(cycle,core,hart,priv,pc,region)` for
-`profile`.
+`profile`. RVFI trace windows are preferred when present; for long `+rvfi_notrace`
+kernel witnesses, `[cycprog]` `last_pc` heartbeats are retained instead so PC
+attribution is not lost. Heartbeat privilege is inferred from the PC region.
 
 `kv`, `thread`, `symbol` — run metadata, per-thread retirement summary, and
 firmware symbol table (kernel-image symbols for `sym()`/`around`).
