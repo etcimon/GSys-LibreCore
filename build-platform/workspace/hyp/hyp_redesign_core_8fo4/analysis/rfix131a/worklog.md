@@ -19028,3 +19028,9 @@ Active diagnostic roles are now distinct: `initzrone800` measures debug/initcall
 ## 2026-12-01 corrected full-init diagnostic reaches post-SMP clocksource phase
 
 `hyp8-bootwitness-camref-openwrtinitzrone800` progressed beyond the SMP boundary and printed `clocksource: jiffies` followed by futex hash-table initialization. The SMP-to-jiffies spacing is broadly consistent with the historical successful boot once diagnostic timebase/printk overhead is considered. This further confirms forward progress; the witness has not yet entered the main initcall sequence. Canonical2500r remains healthy in finite random/crypto work.
+
+## 2026-12-01 initcall-debug loglevel defect corrected
+
+The absence of `calling`/`initcall ... returned` lines was root-caused as a diagnostic command-line defect rather than a boot stall. Linux suppresses a message when `level >= console_loglevel`; initcall-debug messages use `KERN_DEBUG` (level 7), so `loglevel=7` still suppresses them. The witness nevertheless paid the expensive `%pS` formatting cost, explaining the symbol-heavy PC histogram with no visible initcall lines.
+
+`hyp8-bootwitness-camref-openwrtinitzrone800` was force-ingested through cycle 71M and deliberately stopped. Replacement witness `hyp8-bootwitness-camref-openwrtinitzlog8-800` uses identical rejection-safe/full-init firmware except `loglevel=8`, firmware sha256 `4b6b2c9884d21551cb97635777b742dd3dcbba91f0260a750cba5fada07797bf`. This is the corrected initcall cost-distribution witness. The no-debug fast shell and full-init controls continue unchanged.
