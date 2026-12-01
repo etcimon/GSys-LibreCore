@@ -513,6 +513,40 @@ def parse_log(run):
         flush_pending_census(None)
         if ubuf:
             uart_line(bytes(ubuf), ucyc)
+
+    data = run.log.read_bytes()
+    cyc_marks = [(m.start(), int(m.group(1)))
+                 for m in re.finditer(rb'\[cycprog\][^\n]*cyc=(\d+)', data)]
+    scanned = []
+    ci = 0
+    ccyc = 0
+    u2 = bytearray()
+    u2cyc = 0
+
+    def scanned_line(raw, cyc):
+        t = raw.decode('utf-8', 'replace').strip()
+        if t:
+            m = RE_KTIME.match(t)
+            scanned.append((len(scanned) + 1, cyc, float(m.group(1)) if m else None, t))
+
+    for um in re.finditer(rb'\[uart\] (.)', data, re.S):
+        while ci < len(cyc_marks) and cyc_marks[ci][0] <= um.start():
+            ccyc = cyc_marks[ci][1]
+            ci += 1
+        ch = um.group(1)
+        if ch in (bytes([10]), bytes([13])):
+            if u2:
+                scanned_line(bytes(u2), u2cyc)
+                u2 = bytearray()
+        else:
+            if not u2:
+                u2cyc = ccyc
+            u2 += ch
+    if u2:
+        scanned_line(bytes(u2), u2cyc)
+    if len(scanned) > len(run.uart):
+        run.uart = scanned
+
     run.counts = {'wbuffer_dropped': n_wb, 'boot_lines': n_boot, 'unclassified_lines': n_other}
 
 
