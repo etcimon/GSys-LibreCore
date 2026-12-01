@@ -19051,3 +19051,12 @@ This confirms that the canonical phase is dominated by backend execution/depende
 The corrected no-`initcall_debug` controls are progressing normally. `hyp8-bootwitness-camref-openwrtblshzfast500` passed `Memory:`, `SLUB:`, `riscv_clocksource`, RCU, interrupt-controller, sched-clock, delay calibration, `pid_max`, and mount-cache initialization by roughly cycle 42M. `hyp8-bootwitness-camref-openwrtinitzfast800` entered Linux and reached the memory-initialization path shortly afterward. This validates the direct mmio32 UART boot path independently of the initcall-debug formatting defect.
 
 `hyp8-bootwitness-camref-canonical2500r` remained healthy in the finite Blake2s/CRNG phase at roughly cycle 237M, with no panic/oops/BUG/assertion/`%Error`. Its PC histogram remains dominated by `blake2s_compress_generic`, `chacha_permute`, `memcpy`, and `memset`.
+
+## 2026-12-01 canonical passes SLUB; fast shell reaches jiffies/futex
+
+Two decisive downstream milestones were reached and force-ingested:
+
+1. The unmodified canonical acceptance witness `hyp8-bootwitness-camref-canonical2500r` completed the finite early-boot CRNG/Blake2s phase and printed `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=2, Nodes=1` by cycle 249.15M. It remains free of panic/oops/BUG/assertion/`%Error`. This confirms the long 50M-249M phase was finite computation rather than a deadlock.
+2. The no-`initcall_debug` direct-shell control `hyp8-bootwitness-camref-openwrtblshzfast500` passed `Memory:`, `SLUB:`, SMP bring-up, `clocksource: jiffies`, and futex initialization by cycle 65.6M. The normal-init fast control passed memory/SLUB and is following behind. Occasional low physical PCs are transient firmware/exception activity; retirement remains continuous and no fault signature has appeared.
+
+`hyp8-bootwitness-camref-openwrtinitzlog8-800`, the corrected loglevel-8 cost-distribution witness, entered Linux and is in memory initialization. Its initcall lines should become visible once execution reaches `do_initcalls`.
