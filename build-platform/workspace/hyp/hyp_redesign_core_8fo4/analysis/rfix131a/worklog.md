@@ -19088,3 +19088,16 @@ Added `.devin-tmp/analyze_initcall_cycles.py`, which joins `calling` and `return
 The symbol-heavy loglevel-8 witness was force-ingested through cycle 53.5M and deliberately stopped. Replacement `hyp8-bootwitness-camref-openwrtinitxlog8-800` uses firmware sha256 `6b133aa08aaac728ce078597ccf020434ae83d7dd9af4daeec061e9315ea55e9`, identical except the two initcall-debug format strings use `%px` instead of `%pS`. This preserves exact function addresses for offline symbolization while avoiding repeated kallsyms lookups in the simulated kernel. The patch was byte-count verified (`calling` count 2, `initcall` count 1). Added `.devin-tmp/analyze_initcall_cycles_hex.py` for offline address-to-symbol cost extraction.
 
 Meanwhile the direct-shell fast witness passed `vgaarb` and `clocksource: Switched to clocksource riscv_clocksource` by approximately cycle 100.75M. It continues retiring normally; no fault signature is present.
+
+## 2026-12-01 SSTC ISA-discovery defect isolated and diagnostic correction launched
+
+A harness/device-tree performance fault was isolated. The diagnostic DTs advertised neither `sstc` nor the broader implemented ISA extension set even though OpenSBI reports `sstc` and older corrected witnesses have printed `riscv-timer: Timer interrupt in S-mode is available via sstc extension`. Consequently Linux uses the legacy SBI/M-mode timer path; PC sampling in the post-clocksource direct-shell witness shows a substantial fraction of time at low physical firmware PCs, interleaved with timer/clockevent work. This is a boot-accelerating harness issue, not an RTL correctness fault.
+
+Embedded-DTB extraction also shows that the fixed canonical acceptance firmware advertises the same reduced ISA list without `sstc`. Because the canonical firmware is acceptance-fixed, it must remain unchanged; this explains part of its finite boot cost. Diagnostic witnesses may validly correct the DT.
+
+Launched two corrected diagnostic witnesses:
+
+- `hyp8-bootwitness-camref-openwrtblshzsstc500`, firmware sha256 `b837dc3a003d69c2a6cdd0016a27eb0e00f0a1d9bb6f15404034d29049582860`
+- `hyp8-bootwitness-camref-openwrtinitxsstc800`, firmware sha256 `b5ee2bf94672a989c7a69527f6b29cda7042eda0b9c86189fc2a73ac1fa987bf`
+
+Both advertise the canonical implemented extension list including `sstc`, `zicntr`, `zihpm`, and `zicclsm`. The first is a direct-shell fast witness; the second is the hex-address initcall cost witness. The wrong-ISA xlog scan was ingested and stopped before replacement. The prior zfast/initzfast controls continue as non-SSTC comparison evidence.
