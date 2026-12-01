@@ -19624,3 +19624,9 @@ Because the 32 MiB exact-mini direct-shell witness is intentionally aggressive o
 ### Scalar comparison bounds the canonical entropy interval
 
 A cycle-binned PC histogram of scalar witness `hyp8-osbi-scalar-r127m` shows the `jent_entropy_init` region quiet before 600M cycles, dominant from roughly **600M through 1.245G**, and absent after 1.25G. That scalar witness then reached `Run /init` at ~1.431G and `/bin/sh` job-control evidence at ~1.537G. Canonical is currently in the same entropy-initialization interval at only ~692M cycles. Therefore the absence of new UART lines is still expected finite software work; the historical comparison implies that canonical may remain entropy-dominated until roughly the 1.2G-cycle region before entering the later driver/init tail. This is a boot-time scaling cost, not evidence of a machine-control freeze.
+
+### Corrected exact-mini witness entered Linux; canonical completion watcher armed
+
+The corrected 32 MiB exact-mini direct-shell witness completed OpenSBI handoff and entered Linux by ~19.2-20.4M cycles. It detects SBI v2.0 plus TIME/IPI/RFENCE and uses the direct `uart8250,mmio32` boot console. Force ingestion reached **20.4M cycles** (verdict `no-shell`, as expected this early). This validates that the rebuilt exact-mini firmware and corrected blacklist are structurally bootable on the unchanged camref2 model.
+
+A separate canonical watcher is now armed. It will force-ingest and stop canonical only on positive userspace evidence (`Please press Enter`, shell job-control evidence, or `procd`) or decisive failure output (`Kernel panic`, `Oops`, `BUG:`, `%Error`). It does not alter the canonical run or firmware.
