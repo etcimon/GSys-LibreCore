@@ -19034,3 +19034,14 @@ Active diagnostic roles are now distinct: `initzrone800` measures debug/initcall
 The absence of `calling`/`initcall ... returned` lines was root-caused as a diagnostic command-line defect rather than a boot stall. Linux suppresses a message when `level >= console_loglevel`; initcall-debug messages use `KERN_DEBUG` (level 7), so `loglevel=7` still suppresses them. The witness nevertheless paid the expensive `%pS` formatting cost, explaining the symbol-heavy PC histogram with no visible initcall lines.
 
 `hyp8-bootwitness-camref-openwrtinitzrone800` was force-ingested through cycle 71M and deliberately stopped. Replacement witness `hyp8-bootwitness-camref-openwrtinitzlog8-800` uses identical rejection-safe/full-init firmware except `loglevel=8`, firmware sha256 `4b6b2c9884d21551cb97635777b742dd3dcbba91f0260a750cba5fada07797bf`. This is the corrected initcall cost-distribution witness. The no-debug fast shell and full-init controls continue unchanged.
+
+## 2026-12-01 canonical CRNG stall-census interval composition
+
+Added `.devin-tmp/analyze_stall_census_intervals.py` and applied it to `hyp8-bootwitness-camref-canonical2500r`. During the finite CRNG/Blake2s phase, the last five consecutive 2M-cycle windows were stable at IPC 0.302. The dominant non-retirement classifications were approximately:
+
+- scoreboard empty/frontend starvation: 2.5%
+- not-issued ALU: 11.9%, stores: 2.0%, loads/branches below 1%
+- in-flight ALU: 40.3%, loads: 8.7%, stores: 7.0%, branches: 1.1%
+- store-buffer-held: 3.3%
+
+This confirms that the canonical phase is dominated by backend execution/dependency latency rather than frontend starvation or a hard memory-system failure. It remains finite dense scalar work on the diagnostic execution engine; no correctness fault is implied by these counters. The exact `inflight ALU` classification should be interpreted cautiously because it is an observability label, not a proof of a specific microarchitectural defect.
