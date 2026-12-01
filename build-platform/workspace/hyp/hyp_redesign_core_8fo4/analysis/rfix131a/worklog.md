@@ -19572,3 +19572,14 @@ The corrected direct-shell and relaunched full-init witnesses are closely aligne
 - unaligned-access measurement completion: direct ~64.4M, full-init ~63.75M
 
 The full-init witness therefore remains a valid trailing control, roughly 0.65M cycles behind direct at that point. Direct reached the serial 8250 driver at ~105.35M; full-init is expected to reach the same region later and is not currently interpreted as stalled merely because it remains silent after the unaligned measurement line.
+
+### Canonical entropy interval is DRBG/jitter crypto self-test work, not a control wedge
+
+Finer PC attribution through ~644M cycles shows the canonical post-initramfs interval is not a single unbounded loop in `jent_entropy_init`. The evolving mix includes:
+
+- `jent_entropy_init`, `jent_read_entropy`, `jent_entropy_collector_alloc/free`, and `jent_memaccess`;
+- SHA3/Keccak conditioning (`crypto_sha3_init/update/final`, `keccakf_round`);
+- DRBG/crypto self-test paths such as `crypto_rfc3686_init_tfm`, `crypto_rfc3686_crypt`, `crypto_ctr_crypt`, and `crypto_clone_shash`;
+- ordinary scheduler slicing (`update_curr`, `update_min_vruntime`, `resched_curr`).
+
+This is consistent with the finite kernel crypto/DRBG self-test and jitter-entropy initialization path. The source confirms that non-FIPS DRBG continues after a transient jitter failure rather than looping forever, and the crypto test manager invokes a finite algorithm cohort. The repetitive structure is expensive because each jitter measurement performs 128 memory-access loops over 64 blocks plus SHA3 conditioning, amplified by slow simulation IPC. It remains software boot-scaling cost, not a retirement freeze or architectural RTL fault.
