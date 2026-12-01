@@ -19714,3 +19714,5 @@ The corrected exact-mini witness is now well past memory initialization. By **43
 - mount-cache initialization lines
 
 This is another positive machine-integration checkpoint: the corrected direct UART, SBI IPI discovery, clocksource, and SSTC timer paths are all operating on the unchanged camref2 model. The corrected full-init witness is slightly behind at **35.9M cycles**, currently completing memory initialization with `Total pages: 16128`. No fault signature is present.
+
+Canonical watcher policy was tightened after reconsidering the objective wording. `Run /init` remains useful userspace-handoff evidence in the database, but it is **not** sufficient to stop the acceptance witness because the goal is completion of the full OpenWrt boot. The watcher now stops only on stronger userspace-completion evidence (`procd`, console activation, shell job-control output, or an explicit shell marker) or decisive failure output. This avoids prematurely truncating the canonical evidence at the init handoff.
