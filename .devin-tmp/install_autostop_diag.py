@@ -6,7 +6,7 @@ import json,os,re,signal,subprocess,time,traceback
 from pathlib import Path
 SPECS={
  'hyp8-bootwitness-camref-openwrtblshzrone500': re.compile(r"can't access tty|/bin/sh:.*job control|^# ",re.I),
- 'hyp8-bootwitness-camref-openwrtinitzrone800': re.compile(r'Please press Enter to activate this console|Console is alive',re.I),
+ 'hyp8-bootwitness-camref-openwrtinitzrone800': re.compile(r'Please press Enter to activate this console',re.I),
 }
 out=open('/opt/testharness/runs/autostop-diag.log','a',buffering=1)
 print(time.strftime('%F %T'),'AUTOSTOP_START',file=out)
