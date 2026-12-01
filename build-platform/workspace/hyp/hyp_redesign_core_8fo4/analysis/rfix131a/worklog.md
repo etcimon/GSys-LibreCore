@@ -19393,3 +19393,20 @@ original instance. `bootwatch_active.py` and `auto-ingest-active.sh` are also ac
 ### Fault state
 No `%Error`, assertion, panic, oops, or BUG appears in the canonical, direct-shell, or
 seeded-CRNG witness logs. No new architectural RTL fault is currently confirmed.
+
+## MESSAGE 297 — jitterless direct-shell diagnostic reaches Linux
+
+The corrected jitterless direct-shell witness `hyp8-bootwitness-camref-openwrtblshj12-500`
+completed the fixed OpenSBI scan/probe phase and entered Linux by approximately 18.7M cycles.
+Evidence at force-ingested cycle 17.35M already showed OpenSBI domain handoff state; subsequent
+UART output contains the full domain information, `Domain0 Next Address 0x80200000`, and then
+the Linux 6.6.93 banner, machine model, SBI version, and detected SBI TIME/IPI/RFENCE
+extensions. Early kernel PCs resolve to `serial8250_early_out`, confirming that the corrected
+`earlycon=uart8250,mmio32,0x10000000` diagnostic path is active and printing through the direct
+mock-UART MMIO rather than the SBI console path.
+
+This is important positive harness/firmware validation: the tiny one-CPU corrected DTB plus the
+minimized `hyp8min` OpenSBI configuration crosses the scan phase in roughly 17-18M cycles, not
+the older 30M+ multi-hart/less-minimized scan cost. It is diagnostic-only evidence because the
+kernel still carries the scalar-random and initcall-blacklist patches and uses 64MiB memory, but
+it now provides a fast downstream boot-progress witness. No new architectural fault is indicated.
