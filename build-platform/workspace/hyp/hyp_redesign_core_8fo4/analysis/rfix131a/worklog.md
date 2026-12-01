@@ -19045,3 +19045,9 @@ Added `.devin-tmp/analyze_stall_census_intervals.py` and applied it to `hyp8-boo
 - store-buffer-held: 3.3%
 
 This confirms that the canonical phase is dominated by backend execution/dependency latency rather than frontend starvation or a hard memory-system failure. It remains finite dense scalar work on the diagnostic execution engine; no correctness fault is implied by these counters. The exact `inflight ALU` classification should be interpreted cautiously because it is an observability label, not a proof of a specific microarchitectural defect.
+
+## 2026-12-01 fast no-debug controls pass memory initialization
+
+The corrected no-`initcall_debug` controls are progressing normally. `hyp8-bootwitness-camref-openwrtblshzfast500` passed `Memory:`, `SLUB:`, `riscv_clocksource`, RCU, interrupt-controller, sched-clock, delay calibration, `pid_max`, and mount-cache initialization by roughly cycle 42M. `hyp8-bootwitness-camref-openwrtinitzfast800` entered Linux and reached the memory-initialization path shortly afterward. This validates the direct mmio32 UART boot path independently of the initcall-debug formatting defect.
+
+`hyp8-bootwitness-camref-canonical2500r` remained healthy in the finite Blake2s/CRNG phase at roughly cycle 237M, with no panic/oops/BUG/assertion/`%Error`. Its PC histogram remains dominated by `blake2s_compress_generic`, `chacha_permute`, `memcpy`, and `memset`.
