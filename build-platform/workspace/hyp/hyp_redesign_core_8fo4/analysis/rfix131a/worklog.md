@@ -19410,3 +19410,24 @@ minimized `hyp8min` OpenSBI configuration crosses the scan phase in roughly 17-1
 the older 30M+ multi-hart/less-minimized scan cost. It is diagnostic-only evidence because the
 kernel still carries the scalar-random and initcall-blacklist patches and uses 64MiB memory, but
 it now provides a fast downstream boot-progress witness. No new architectural fault is indicated.
+
+## 2026-12-01 true seeded-CRNG diagnostic validated
+
+The corrected true scalar-random seeded witness `hyp8-bootwitness-camref-openwrtinitrngj12-800`
+completed the OpenSBI scan and entered Linux. Its DTB was directly verified to contain the
+corrected 12.5MHz timebase, the 32-byte `/chosen/rng-seed`, the direct mmio32 UART bootargs, and
+only the `jent_mod_init` diagnostic blacklist. Linux printed `random: crng init done`; trace-db
+ingestion attributes that line to approximately cycle 18.75M. This validates the real batched
+CRNG input path on the unchanged camref2 model and confirms that the earlier rejection hot loop
+was the self-inflicted constant-zero diagnostic construction fault, not an RTL defect.
+
+At ingestion the seeded witness had reached early reserved-memory initialization around 20.35M
+cycles. The jitterless direct-shell control `hyp8-bootwitness-camref-openwrtblshj12-500` is
+farther downstream: it passed memory-zone/initmem/percpu setup and printed its kernel command
+line by approximately 31.35M cycles. Its PC stream continues to change and retirement remains
+positive, so the former memory-init freeze territory is not currently reproducing on camref2.
+Canonical2500r was force-ingested through 515M cycles and remains healthy after initramfs
+unpacking/workingset, still without panic/oops/BUG/assertion/`%Error`.
+
+Active witness evidence was force-ingested into the trace database at 30.95M (blshj12), 20.35M
+(initrngj12), and 515.0M (canonical2500r) cycles.
