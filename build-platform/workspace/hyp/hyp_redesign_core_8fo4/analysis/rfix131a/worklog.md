@@ -19541,3 +19541,18 @@ Comparing the scalar historical witness with the corrected direct-shell control 
 - `Run /init` at ~1.4306G.
 
 The corrected `blshj12` bootargs explicitly blacklist `inet6_init`, `packet_init`, `br_init`, and `vlan_proto_init` (along with the broader networking/driver set). It reached the same SDHCI boundary at only **119.6M cycles** versus ~1.3421G historically. Thus the remaining silent post-SDHCI kernfs/slab work is finite driver-core/sysfs registration and cleanup, not the large historical IPv6/8021q interval and not evidence of a machine stall. PC sampling after 118M confirms a shifting mix: early kernfs/name/hash and symbol lookup work, then kernfs node removal/radix-tree cleanup, then slab/string/rb-tree cleanup by 139M. Retirement and PCs continue changing every progress sample.
+
+### Post-SDHCI silent interval identified as late level-7 initcalls
+
+The vmlinux initcall table shows that SDHCI registration is followed by the already-blacklisted level-6 network initcalls (`inet6_init`, `packet_init`, `br_init`, `vlan_proto_init`) and then a substantial level-7 tail before `clk_disable_unused` and console-init completion. The expensive silent candidates are ordinary kernel infrastructure rather than hardware probing:
+
+- `param_sysfs_builtin_init`
+- scheduler/printk/debugfs late setup
+- several BPF iterator/kfunc registrations
+- `init_lru_gen` and `slab_sysfs_init`
+- `crypto_algapi_init`
+- PCI resource/sysfs setup
+- `clk_debug_init`
+- deferred-probe completion
+
+This exactly matches the corrected witness's post-118M PC mix: kernfs node creation/removal, radix-tree/IDA work, slab allocation/freeing, string handling, and rb-tree cleanup. The first direct witness samples inside `param_sysfs_builtin_init` appear at **136.85M** and **140.35M cycles**, placing it inside the level-7 tail rather than a repeated or stuck driver probe. No historical pathological `sysfs_warn_dup`, `sysfs_kf_bin_write`, `__clear_user`, or user-copy samples have appeared in the corrected direct-shell witness. The remaining cost is therefore expected finite late-init sysfs/debug infrastructure. A future minimized diagnostic can blacklist selected level-7 debug/sysfs initcalls, but the running witness should be allowed to complete because it is already in that tail.
