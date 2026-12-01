@@ -19291,3 +19291,9 @@ A more representative replacement diagnostic was launched:
 Linux credits bootloader entropy when `random.trust_bootloader` is enabled, and this kernel defaults that option to true. The purpose is to test whether deterministic-simulation entropy starvation/late CRNG readiness is the dominant reason canonical remains in Blake2s/ChaCha random work for hundreds of millions of cycles. This is diagnostic-only; canonical firmware and the camref2 acceptance model remain unchanged.
 
 Witness automation was restarted with ingestion, milestone watching, and completion handoff for the new tag. Active large witnesses are again limited to canonical, the corrected blacklisted zero-random shell scan, and the seeded-CRNG full-init scan.
+
+## 2026-12-01 blacklisted direct-shell witness reaches asynchronous inflate early
+
+After retiring the debug-heavy full-init witness, the corrected blacklisted direct-shell witness reached PF_UNIX/PCI by about 86.5M cycles and its current PC was already inside `inflate_fast`. This is earlier than the debug witness entered the corresponding asynchronous decompression phase and supports the conclusion that initcall-debug serial output materially inflated the previous boot timeline. The blacklisted witness remains healthy and is now in the finite embedded-initramfs decompression/initialization phase.
+
+The new seeded-CRNG witness is healthy in early OpenSBI execution. Canonical remains healthy post-clocksource around 431.5M cycles. No panic/oops/BUG/assertion/%Error or hard-stall evidence exists in any active witness.
