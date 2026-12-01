@@ -19529,3 +19529,15 @@ The stall census in this interval shows much lower throughput than the crypto ph
 ### Direct-shell leaves the inflation-dominated phase
 
 Post-118M PC samples in `blshj12` no longer show `inflate_fast` as a significant component. They are instead distributed across kernfs/sysfs, slab, string, printk, and driver-registration work (`strlen_zbb`, `kernfs_name_hash`, `__kernfs_create_file`, `namecmp`, `vsnprintf`, kmem-cache operations), with only isolated Blake2s. This indicates that the asynchronous gzip/initramfs decompression is complete or no longer performance-significant. The witness was force-ingested through **125.75M cycles** with the latest UART at SDHCI/platform-driver initialization and no shell/panic/fault signature. Full-init `initblj12` was ingested through **50.0M cycles** in normal post-clocksource initialization; canonical through **611.7M cycles** in the entropy phase.
+
+### Historical post-SDHCI cost is mostly removable network init
+
+Comparing the scalar historical witness with the corrected direct-shell control shows why their post-console paths diverge. In `hyp8-osbi-scalar-r127m`, the visible sequence after SDHCI registration was:
+
+- `sdhci` at ~1.3421G cycles;
+- `NET: Registered PF_INET6` at ~1.3490G;
+- IPv6 segment-routing/OAM, PF_PACKET, and 8021q registration through ~1.3565G;
+- then a mostly silent interval until `clk: Disabling unused clocks` at ~1.4254G;
+- `Run /init` at ~1.4306G.
+
+The corrected `blshj12` bootargs explicitly blacklist `inet6_init`, `packet_init`, `br_init`, and `vlan_proto_init` (along with the broader networking/driver set). It reached the same SDHCI boundary at only **119.6M cycles** versus ~1.3421G historically. Thus the remaining silent post-SDHCI kernfs/slab work is finite driver-core/sysfs registration and cleanup, not the large historical IPv6/8021q interval and not evidence of a machine stall. PC sampling after 118M confirms a shifting mix: early kernfs/name/hash and symbol lookup work, then kernfs node removal/radix-tree cleanup, then slab/string/rb-tree cleanup by 139M. Retirement and PCs continue changing every progress sample.
