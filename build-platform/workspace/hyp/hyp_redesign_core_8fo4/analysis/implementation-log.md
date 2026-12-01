@@ -7647,3 +7647,5 @@ At approximately 260.15M core cycles the unmodified canonical witness printed `c
 ### Canonical reaches real hvc0 console handoff
 
 At approximately 261.5M core cycles, canonical400 printed `Console: colour dummy device 80x25` followed by `printk: console [hvc0] enabled`, with guest timestamps advancing (`0.015105`, `0.020690`, `0.028256`). This means the unmodified canonical boot has progressed through clocksource initialization into console handoff and continuing kernel init. It is direct downstream evidence on the production-equivalent model while the exact camref witnesses continue their long OpenSBI prologue.
+
+Partial boot witnesses were ingested into the hyp8 trace database so the current evidence is queryable rather than existing only as ad hoc logs: canonical400 at 264.3M cycles (5,314 events, 132 census records, verdict `no-shell` because boot is still in progress), camref norand96skip at 22.95M cycles, and camref openwrt64sbi at 25.45M cycles. These are explicitly partial boot records; later forced ingestion will update them as the runs progress.

@@ -33,7 +33,7 @@ for line in p.stdout.splitlines():
 print('rows',len(rows),'last',rows[-1] if rows else None)
 syms=load_syms()
 print('symbols',len(syms))
-for start in [0,100_000_000,200_000_000,250_000_000,252_000_000]:
+for start in [0,100_000_000,200_000_000,250_000_000,252_000_000,260_000_000]:
     sel=[(c,pc) for c,pc in rows if c>=start]
     hc=collections.Counter(pc for c,pc in sel)
     hs=collections.Counter()
