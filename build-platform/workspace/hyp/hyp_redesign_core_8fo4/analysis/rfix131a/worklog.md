@@ -19101,3 +19101,7 @@ Launched two corrected diagnostic witnesses:
 - `hyp8-bootwitness-camref-openwrtinitxsstc800`, firmware sha256 `b5ee2bf94672a989c7a69527f6b29cda7042eda0b9c86189fc2a73ac1fa987bf`
 
 Both advertise the canonical implemented extension list including `sstc`, `zicntr`, `zihpm`, and `zicclsm`. The first is a direct-shell fast witness; the second is the hex-address initcall cost witness. The wrong-ISA xlog scan was ingested and stopped before replacement. The prior zfast/initzfast controls continue as non-SSTC comparison evidence.
+
+## 2026-12-01 legacy-timer M-mode overhead directly symbolized
+
+Added PC-fraction and OpenSBI-symbol histograms. In the non-SSTC direct-shell witness after cycle 100M, about 20% of sampled PCs are in low physical firmware text rather than Linux virtual text. Exact OpenSBI symbols are dominated by `spin_lock`, `sbi_sse_process_pending_events`, `sbi_ecall_handler`, `sbi_trap_handler`, `sbi_ecall_time_handler`, and `sbi_timer_event_start`. This directly confirms that the missing diagnostic/embedded-DT `sstc` advertisement causes repeated legacy SBI timer trap processing. The corrected SSTC witnesses are the right controlled experiment; the fixed canonical firmware still cannot be altered.
