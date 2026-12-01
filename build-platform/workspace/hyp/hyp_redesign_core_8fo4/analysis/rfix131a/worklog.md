@@ -19116,3 +19116,11 @@ The first-pass SSTC witnesses were stopped during their early scan and replaced 
 - `hyp8-bootwitness-camref-openwrtinitxsstc12-800`, firmware sha256 `6df348f223a3a51c5785d745aad3a4044acc7f06085e754c54f91a0262b928e7`
 
 Both advertise `sstc` and use `timebase-frequency = <12500000>`. They are diagnostic-only; the canonical acceptance firmware remains byte-identical.
+
+## 2026-12-01 downstream progress and measurement caution
+
+The original non-SSTC direct-shell witness continued forward after the clocksource switch: `PF_UNIX/PF_LOCAL` appeared at about 110.95M cycles and `PCI: CLS 0 bytes` at about 111.5M cycles. Thus the post-clocksource silence was finite initialization work, not a hard stall. PC histograms in this phase are dominated by timer/jiffies, low physical OpenSBI trap/ecall/time-handler code, scheduler tick, and early-console write paths, confirming that the 1 MHz legacy-timer diagnostic configuration imposes substantial artificial overhead.
+
+The 1 MHz diagnostic timebase should be treated as a scaling configuration rather than a simple universal slowdown: it increases periodic timer frequency by 12.5x relative to canonical, but it can also shorten time-based waits in core cycles. The canonical-rate 12.5 MHz SSTC witnesses measure the canonical timing ratio; comparison must therefore use core cycles, not virtual printk timestamps.
+
+The redundant non-SSTC full-init control was force-ingested at 91.45M cycles and stopped. Active boot witnesses are canonical2500r, the original direct-shell zfast control, and the two corrected SSTC/canonical-rate diagnostics.
