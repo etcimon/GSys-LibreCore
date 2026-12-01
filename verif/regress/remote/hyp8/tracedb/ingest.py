@@ -826,6 +826,11 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     if meta.get('oracle') in ('oracle_ok', 'oracle_bad') and run.verdict and (
             run.verdict == 'pass' or run.verdict.startswith('fail(')):
         run.verdict = meta['oracle']
+    if meta.get('ckpt_pass') is False:
+        why = re.sub(r'[^A-Za-z0-9_.=-]+', '-', str(meta.get('ckpt_why') or 'failed')).strip('-')[:80]
+        run.verdict = f'fail(storamic-{why or "failed"})'
+    elif meta.get('ckpt_pass') is True and run.verdict in (None, 'pass'):
+        run.verdict = 'pass'
     if run.verdict is None and kind != 'witness':
         # no harness end-of-test line: a runner wall-clock kill ('timeout') or
         # a log still being written. Never a pass.
@@ -977,6 +982,32 @@ def discover(root, tag):
                 elif e.get('state') == 'build_fail' and gcc_log.is_file() and test not in seen:
                     seen.add(test)
                     found.append((test, 'build_fail', gcc_log, meta))
+    # Native Storamic checkpoint directed runs use `cases` rather than the
+    # smoke/probe `tests` schema. Preserve their runner verdict (`why`) as
+    # metadata; the model log parser independently extracts checkpoint state
+    # transitions, preload evidence, assertions and retirement progress.
+    sto_res = out / 'storamic-ckpt-results.json'
+    if sto_res.is_file():
+        res = json.loads(sto_res.read_text())
+        for test, e in res.get('cases', {}).items():
+            if test.startswith('_') or not isinstance(e, dict):
+                continue
+            log = out / e.get('log', f'{test}.log')
+            meta = {'intTag': res.get('intTag'), 'modelSha256': res.get('modelSha256'),
+                    'elf': str(out / 'elf' / f'{test}.elf'), 'state': 'timeout' if e.get('timed_out') else 'done',
+                    'ckpt_pass': e.get('pass'), 'ckpt_why': e.get('why'),
+                    'ckpt_state': e.get('state'), 'prog_exit': e.get('prog_exit')}
+            if log.is_file() and test not in seen:
+                seen.add(test)
+                found.append((test, 'smoke', log, meta))
+        for item in res.get('incomplete', []):
+            test = str(item).split(':', 1)[0]
+            gcc_log = out / f'{test}.gcc.log'
+            meta = {'intTag': res.get('intTag'), 'modelSha256': res.get('modelSha256'),
+                    'state': 'build_fail', 'ckpt_pass': False, 'ckpt_why': str(item)}
+            if gcc_log.is_file() and test not in seen:
+                seen.add(test)
+                found.append((test, 'build_fail', gcc_log, meta))
     # A test in flight when its runner died has a model log and no entry.
     if (out / 'elf').is_dir():
         for elf in sorted((out / 'elf').glob('*.elf')):
