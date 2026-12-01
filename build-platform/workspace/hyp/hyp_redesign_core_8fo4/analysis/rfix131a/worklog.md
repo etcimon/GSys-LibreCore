@@ -18947,3 +18947,5 @@ The blacklist/direct-shell diagnostic was corrected and strengthened:
 - witness `hyp8-bootwitness-camref-openwrtblsh1ms500`, 500M-cycle budget.
 
 The completed minscan scan-control and redundant first blsh1m witnesses were ingested and deliberately stopped. Active witness capacity is now concentrated on the unmodified canonical acceptance boot, the original blacklist shell control, and the minimized-scan/1MHz replacement shell control.
+
+Correction to the timebase wording above: the 12.5 MHz DT timebase is the realistic harness timebase, not a timer-overhead artifact. With the harness incrementing `time` every four core cycles, a 10 ms jiffy at 12.5 MHz costs about 500k core cycles. The earlier pathological interrupt density came from the 32768 Hz experiment, where a jiffy cost only about 1.3k core cycles. The 1 MHz value used in the new shell witness is a deliberate diagnostic time acceleration (about 40k core cycles per jiffy, and faster kernel-time progression relative to execution), not a correction of a broken 12.5 MHz configuration.
