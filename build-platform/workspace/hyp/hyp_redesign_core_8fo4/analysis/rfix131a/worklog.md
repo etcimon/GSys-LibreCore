@@ -19657,3 +19657,14 @@ The three priority witnesses are again pinned to disjoint physical cores:
 - corrected full-init pid 1033944 -> CPUs `4,5`
 
 This restores the previously measured high-throughput layout. It is harness scheduling policy only.
+
+### Corrected full-init witness entered Linux; throughput placement measured
+
+After restoring disjoint physical-core placement, measured throughput over a five-minute window was approximately 11.3-11.9k cycles/s for the three priority witnesses. This is lower than the best lightly loaded single-witness rate but consistent with three dual-threaded Verilator processes filling all six physical cores.
+
+Both corrected diagnostics are now in Linux:
+
+- 32 MiB exact-mini direct shell: ~28.5M cycles, through memory-node topology and percpu setup; no memory fault so far.
+- corrected full-init witness: entered Linux by ~20.05M cycles with direct `uart8250,mmio32` boot console; now in early memory initialization.
+
+Canonical advanced from ~699.2M to ~702.6M in the same window and remains in the historically expected jitterentropy interval. No panic/oops/BUG/assertion/`%Error` or durable retirement freeze is present.
