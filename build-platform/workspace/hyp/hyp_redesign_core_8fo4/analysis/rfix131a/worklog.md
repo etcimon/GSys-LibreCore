@@ -19593,3 +19593,18 @@ The earlier inference that `blshj12` had left the inflation-dominated phase was 
 - slab/kfree and RCU activity consistent with asynchronous extraction and cache/object cleanup
 
 This is now consistent with the initramfs implementation: embedded initramfs unpacking is scheduled asynchronously by `populate_rootfs`, so gzip inflation can overlap the level-6/level-7 initcall tail and re-dominate whenever the scheduler gives the extraction worker the single hart. `blshj12` therefore cannot be considered close to shell merely because it is in late initcalls; `kernel_init` still must synchronize with initramfs population before executing `/bin/sh`. The exact-size uncompressed mini-initramfs contingency is more important than the 118-166M samples suggested. This remains finite software boot-scaling work, not a durable retirement freeze or evidence of a new RTL fault.
+
+### Direct-shell panic root-caused as diagnostic blacklist incompatibility; optimized mini witness launched
+
+`blshj12` did **not** expose an RTL fault. At ~190M cycles it panicked in the late level-7 initcall `inet_blackhole_dev_init`:
+
+- NULL dereference at virtual address 8 in `__memcpy`
+- `ra: inetdev_init+0x4c`
+- call path `inet_blackhole_dev_init -> do_one_initcall -> kernel_init_freeable`
+- reboot at ~192.78M cycles; force-ingested verdict `kernel-error`
+
+The cause is the deliberately incomplete networking blacklist. `inet_init` was blacklisted to reduce diagnostic cost, but the independent late initcall `inet_blackhole_dev_init` still ran and dereferenced IPv4/network-namespace state that the skipped initialization had not created. This is a witness-configuration/software incompatibility, not a machine correctness failure.
+
+The failed direct-shell process was stopped after ingestion to free host capacity. The contingency mini DTB was corrected before use: `inet_blackhole_dev_init` is now blacklisted, while lower-value `fixed_mdio_bus_init` and `edac_init` entries were removed to stay within the 1024-byte command-line limit (bootargs 915 bytes, estimated effective length 1011). The exact-size uncompressed mini-initramfs kernel `Image-openwrt-nohvc-zumini-e` sha256 `63f082ad29d091578a094ae2e044146b6891a5e07f7195fc51f67d6e3ad7c735` was packaged into a new diagnostic firmware sha256 `8261e0909da6200051f6dcef03b72d7eb00e9652a53ceecf40d35adf32fd6fb1`.
+
+Replacement witness `hyp8-bootwitness-camref-openwrtblshzminiopt-500` launched as pid **1028118** on the unchanged camref2 model sha256 `c8c3f0d7782a8480c3855f2c2e36d9bc14f6b0fab97d1db6cae4dfd669a6d1a3`, pinned to CPUs 2-3. It is diagnostic-only, not acceptance evidence. Ingestion, bootwatch, and autostop automation were updated and restarted for this tag.
