@@ -304,6 +304,19 @@ def main():
 
     # --- 3. full-top lint, scalar then SMT2 -------------------------------
     lint_profiles = [('scalar', []), ('smt2', ['-DG6LC_HYP8_SMT2'])]
+    if os.environ.get('HYP8_STORAMIC_CKPT') == '1':
+        # A Storamic build changes the generated memory/IO topology through
+        # build_config_pkg; linting only the default scalar topology would not
+        # cover the composition being built. Use the same words parameter as
+        # the build so large boot-memory windows elaborate exactly once here.
+        sto_defs = ['-DG6LC_STORAMIC_CKPT']
+        if os.environ.get('HYP8_STORAMIC_MODEL', '1') != '0':
+            sto_defs.append('-DG6LC_STORAMIC_MODEL')
+        if os.environ.get('HYP8_STORAMIC_CKPT_WORDS'):
+            sto_defs.append(
+                '-DG6LC_STORAMIC_CKPT_WORDS='
+                + os.environ['HYP8_STORAMIC_CKPT_WORDS'])
+        lint_profiles.append(('storamic-scalar', sto_defs))
     if os.environ.get('HYP8_LINT_MC'):
         lint_profiles.append(('mc', []))
     for name, defs in lint_profiles:
@@ -409,7 +422,8 @@ def main():
                  'SOFT_LADDER_VERILATOR_THREADS', 'VERILATOR_FLAVOUR',
                  'VERILATOR_INSTALL_DIR', 'VERILATOR_ROOT', 'VLT_HOME',
                  'SPIKE_INSTALL_DIR', 'RISCV')} | {
-                 k: v for k, v in build_env.items() if k.startswith('HYP8_BUILD_')}},
+                 k: v for k, v in build_env.items()
+                 if k.startswith('HYP8_BUILD_') or k.startswith('HYP8_STORAMIC')}},
             indent=2))
         # HYP8_BUILD_TIMEOUT: the 8-hart mc2 model needs >7200 s at -j2 (r69:
         # the runner timed out while the orphaned make kept compiling).

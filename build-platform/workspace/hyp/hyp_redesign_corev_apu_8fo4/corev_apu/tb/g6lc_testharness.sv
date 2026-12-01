@@ -1298,6 +1298,13 @@ module g6lc_testharness #(
   localparam int unsigned STORAMIC_CKPT_BYTES = STORAMIC_CKPT_WORDS * 8;
   localparam int unsigned STORAMIC_CKPT_FLASH =
       ((2 * STORAMIC_CKPT_BYTES + 128 + 511) / 512) * 512 + 4096;
+  // int unsigned cannot represent words*256 for a full 256 MiB boot-memory
+  // window. Saturate rather than wrap: the largest representable timeout is
+  // still far above the legal 32-cycle/word minimum.
+  localparam int unsigned STORAMIC_CKPT_TIMEOUT =
+      (64'(STORAMIC_CKPT_WORDS) * 64'd256 > 64'hffff_ffff)
+          ? 32'hffff_ffff
+          : int'(64'(STORAMIC_CKPT_WORDS) * 64'd256);
 
   g6lc_storamic_soc_cfg_pkg::ckpt_plat_in_t  ckpt_in;
   g6lc_storamic_soc_cfg_pkg::ckpt_plat_out_t ckpt_out;
@@ -1445,7 +1452,7 @@ module g6lc_testharness #(
     .DataWidth(AXI_DATA_WIDTH), .UserWidth(AXI_USER_WIDTH),
     .ModelBase(g6lc_soc::DRAMBase), .ModelWords(STORAMIC_CKPT_WORDS),
     .CkptRawFlashBytes(STORAMIC_CKPT_FLASH), .CkptRspCycles(STORAMIC_CKPT_RSP),
-    .CkptTimeoutCycles(STORAMIC_CKPT_WORDS * 256)
+    .CkptTimeoutCycles(STORAMIC_CKPT_TIMEOUT)
   ) i_ckpt_attach (
     .clk_i, .rst_ni(ndmreset_n), .testmode_i(test_en),
     .slave(dram_lat),

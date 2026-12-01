@@ -55,8 +55,15 @@ module g6lc_storamic_attach #(
           CheckpointRequested && NativeBound, ModelBase,
           64'(ModelWords) * 64'(DataWidth / 8));
   // 0 selects the legal minimum save/restore timeout for the model window.
+  // Evaluate that minimum in 64 bits and saturate the int unsigned parameter:
+  // large boot-memory windows otherwise wrap before the legality check can
+  // compare them against the media copy length.
+  localparam int unsigned CkptTimeoutMin =
+      (64'(ModelWords) * 64'd32 + 64'd64 > 64'hffff_ffff)
+          ? 32'hffff_ffff
+          : int'(64'(ModelWords) * 64'd32 + 64'd64);
   localparam int unsigned CkptTimeoutEff =
-      CkptTimeoutCycles != 0 ? CkptTimeoutCycles : (ModelWords * 32 + 64);
+      CkptTimeoutCycles != 0 ? CkptTimeoutCycles : CkptTimeoutMin;
 
   // pragma translate_off
   if (CheckpointRequested && !NativeBound) begin : gen_checkpoint_binding_required
