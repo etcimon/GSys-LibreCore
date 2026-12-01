@@ -18933,3 +18933,17 @@ The first pass over the canonical2500r stall census raised a memory-latency hypo
 PC attribution for the same canonical window places execution predominantly in `blake2s_compress_generic`, `sha1_transform`, AES key/mixing code, `_get_random_bytes`, and `strlen_zbb`. The kernel's generic ChaCha implementation is compiled without rotate instructions: the sampled loop contains paired `slliw`/`srliw` plus `or` for every rotation and many `sext.w` operations. Thus the immediate cost is scalar generic crypto/bit-manipulation dependency chains in early random/SLUB initialization, not a hard CPU fault and not yet a proven memory-system fault. This also explains why the zero-random diagnostic kernels are the correct downstream-boot controls. Any OoO scheduler or memory-latency performance improvement requires a separate controlled probe; the canonical boot evidence alone does not localize such a fault.
 
 A positive correctness data point is that canonical execution spends substantial time in `strlen_zbb` without an illegal-instruction trap, so the Zbb implementation is being exercised on the acceptance path even though the generic crypto code was not compiled to use rotate instructions.
+
+## 2026-12-01 OpenSBI scan control and accelerated shell witness
+
+The minimized-OpenSBI scan control reached virtual-kernel execution at approximately cycle 17.2M, versus approximately 21.7M for the same lean small-DT boot using the ordinary fastmemcpy OpenSBI build and 32.8M for the larger proper-OpenWrt DT baseline. Thus the scan cost is real but only partly driver-table related: the minimal driver configuration saves about 4.5M cycles, while DT size and the remaining domain/FDT traversal dominate the rest. This is diagnostic boot overhead, not evidence of an RTL fault.
+
+The blacklist/direct-shell diagnostic was corrected and strengthened:
+
+- the first `openwrtblsh300` witness validates the no-hvc patch dynamically: its kernel command line is the intended single direct-UART command line, without the formerly concatenated `console=hvc0 earlycon=sbi maxcpus=2` fragment;
+- however that witness still used the canonical 12.5 MHz simulated timebase, which makes timer interrupts disproportionately expensive in the four-core-cycles-per-time-tick harness;
+- a replacement diagnostic was packaged with the same blacklist/direct-shell kernel but a 1 MHz diagnostic timebase and the minimized OpenSBI scan configuration;
+- firmware `fw1cpu-openwrt-blsh1mscan` sha256 `ebf92f6ec4c666cee1acf2f3bf9d61be200ca8d9a1f0683fccfef64501e294db`;
+- witness `hyp8-bootwitness-camref-openwrtblsh1ms500`, 500M-cycle budget.
+
+The completed minscan scan-control and redundant first blsh1m witnesses were ingested and deliberately stopped. Active witness capacity is now concentrated on the unmodified canonical acceptance boot, the original blacklist shell control, and the minimized-scan/1MHz replacement shell control.
