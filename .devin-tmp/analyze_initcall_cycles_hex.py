@@ -1,7 +1,7 @@
 import sys,base64
 sys.path.insert(0,'verif/regress/remote')
 import testharness_proxy as th
-TAG=sys.argv[1] if len(sys.argv)>1 else 'hyp8-bootwitness-camref-openwrtinitxlog8-800'
+TAG=sys.argv[1] if len(sys.argv)>1 else 'hyp8-bootwitness-camref-openwrtinitxsstc12-800'
 remote=r'''
 import sqlite3,re,bisect,subprocess
 TAG=TAGREP
