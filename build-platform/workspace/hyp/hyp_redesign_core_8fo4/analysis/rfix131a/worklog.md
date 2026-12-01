@@ -19810,3 +19810,16 @@ A byte-preserved camref2 closure copy was made at `.devin-tmp/closure-poshead-st
 The canonical firmware remains unchanged: sha256 `46f7fbe3e10e0f1a55c62ddb58fd114b8e207cb1d65a83a8f69c5bddf7e43efc`, `tohost=0x80041730`, budget 2.5 billion cycles. Thus the first Storamic acceptance witness measures unchanged canonical software with main memory composed through the native checkpoint endpoint. It is not a virtio-rootfs boot and does not rewrite the DTS. The IO/virtio window is present in hardware; checkpoint evidence is collected with `+storamic_ckpt_trace` and `+storamic_ckpt_report`.
 
 Remote watcher `hyp8-bootwitness-camref-storamic2500/output/watch_launch.py` waits for final integration `results.json`, verifies model sha, locates the canonical firmware by sha, and launches the detached witness on CPUs 6-7 with `G6LC_SIM_THREADS=2`. Active ingestion, milestone watching, and positive/error autostop automation now include `hyp8-bootwitness-camref-storamic2500`; bootwatch also records `STORAMIC_CKPT_STATE` lines. Inactive completed diagnostic tags were removed from the active ingestion loop to reduce host load. The original canonical boot, diagnostics, acceptance model, and acceptance closure remain untouched.
+
+## 2026-12-01 — existing Storamic checkpoint evidence ingested
+
+The trace DB ingester now understands `storamic-ckpt-results.json` case metadata, checkpoint build failures, `STORAMIC_CKPT_STATE` transitions, final checkpoint state, and `[preload] ckpt` records. It also classifies the SoC window `0x50000000..0x50003fff` as `storamic` rather than a hole. The updated ingester was deployed to `/opt/testharness/tracedb/ingest.py` after `py_compile` validation.
+
+All ten existing Storamic checkpoint/csrfix run directories were force-ingested. The resulting database evidence is crisp:
+
+- Every non-csrfix single-case boot/cold/flow/negative run that reached execution stopped at cycle 234401 on `assert.csr_regfile.sv:5950`, message `csr_regfile hyp8 two-phase split mismatch: mstatus_d`, in `gen_core[1]` of the old MC aggregate model sha256 `ed15ee70a9c5fa34eae7531e6b3dffc2e09c8da4d54b24e786055b4933060296`.
+- `mh-oracle-peer-b` completed its firmware with `prog_exit=0` but failed the checkpoint oracle because final state had `valid=0` rather than `valid=1`; database cycle 767669, with `llc_invals=1` and `l2_hits=9` in the final state.
+- `mh-dual-active` produced no final checkpoint line.
+- Every csrfix case is a harness/build-packaging failure (`firmware build failed`), not execution evidence.
+
+This assertion is not yet attributed to the single-hart camref2 acceptance configuration: it was observed only in the older multicore aggregate and specifically in `gen_core[1]`. It is therefore a multicore/csr-bank fault lead, not a blocker for the first single-hart Storamic acceptance witness. The full-memory scalar witness will provide the correct attribution experiment.
