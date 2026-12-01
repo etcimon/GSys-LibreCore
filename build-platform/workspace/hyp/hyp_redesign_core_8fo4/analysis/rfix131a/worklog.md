@@ -19168,3 +19168,11 @@ The corrected full-init hex-cost witness entered Linux and printed `riscv-timer:
 For comparison, the uncorrected direct-shell zfast control reached `SLUB:` at 35.75M cycles. The corrected witness is therefore already slightly faster despite carrying initcall-debug instrumentation. This confirms both that the corrected ISA discovery is effective and that supervisor timer operation works in real Linux boot, consistent with the directed camref SSTC regression.
 
 Early low-physical PC fraction is about 10.5% in the 20M-40M window, but this window still includes early boot and initialization; the meaningful comparison is the post-clocksource/downstream window once the witness reaches it.
+
+## 2026-12-01 blacklisted corrected full-init witness launched
+
+Launched `hyp8-bootwitness-camref-openwrtinitblsstc12-800`, firmware sha256 `a863a6c75e036161c73146ee36d75a4747573d6d27717284325194e94158250a`. This is a diagnostic-only full-OpenWrt `/init` witness combining the corrected SSTC/12.5 MHz/direct-UART/zero-random configuration with the established blacklist of irrelevant harness-invisible device, network, PCI, USB, storage, display, and VT/PTY initcalls. Its purpose is fastest end-to-end OpenWrt userspace evidence while the unblacklisted xlog witness measures true downstream initcall costs.
+
+Initial xlog hex-cost data validate the `%px` format correction: symbolic trivial initcalls that cost about 150k-200k cycles in the first witness now cost about 50k-100k cycles, and early thread/spawn rows are roughly halved. Examples through 49.1M cycles: `cpu_stop_init` 450k versus 800k, `spawn_ksoftirqd` 350k versus 650k, `rcu_spawn_gp_kthread` 300k versus 550k. Cycle attribution is still quantized by the 50k-cycle progress sampling grid, but the reduction is clear.
+
+The redundant unblacklisted fast scan was force-ingested at 25.75M cycles and parked; xlog is ahead and carries the cost data. Post-40M low-physical PC fraction in xlog is about 2.1%, versus about 20% in the legacy-timer direct-shell control after 100M, confirming the expected M-mode timer overhead reduction.

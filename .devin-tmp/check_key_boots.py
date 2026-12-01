@@ -4,7 +4,7 @@ import testharness_proxy as th
 remote=r'''
 import re
 from pathlib import Path
-tags=['hyp8-bootwitness-camref-openwrtblshzfast500','hyp8-bootwitness-camref-openwrtinitzfast800','hyp8-bootwitness-camref-openwrtblshzsstc12-500','hyp8-bootwitness-camref-openwrtinitxsstc12-800','hyp8-bootwitness-camref-openwrtinitfastsstc12-800','hyp8-bootwitness-camref-canonical2500r']
+tags=['hyp8-bootwitness-camref-openwrtblshzfast500','hyp8-bootwitness-camref-openwrtinitzfast800','hyp8-bootwitness-camref-openwrtblshzsstc12-500','hyp8-bootwitness-camref-openwrtinitxsstc12-800','hyp8-bootwitness-camref-openwrtinitfastsstc12-800','hyp8-bootwitness-camref-openwrtinitblsstc12-800','hyp8-bootwitness-camref-canonical2500r']
 for tag in tags:
  base=Path('/opt/testharness/runs')/tag/'output'
  try:run=(base/'run-hyp8.log').read_text(errors='replace');uart=(base/'uart.txt').read_text(errors='replace')
