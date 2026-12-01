@@ -7727,3 +7727,8 @@ Post-`futex` PC profiling showed that the remaining diagnostic boot cost was no 
 
 
 The original two-CPU normal-init witness was deliberately stopped after final ingestion once it had served its topology purpose. It had demonstrated the expected one-hart CPU1-hotplug failure and subsequently reached the same post-SMP `clocksource: jiffies` path, but it remained behind the topology-correct UP witness because of the hotplug timeout. Stopping it is a simulation-resource decision, not a failure classification; the UP, zero-random UP acceleration control, direct-shell, and canonical witnesses remain active. This frees two host CPUs for the higher-value downstream evidence paths.
+
+
+### Unaligned-access benchmark completed in full Linux boot
+
+The topology-correct UP witness completed the RISC-V unaligned-access measurement and printed: `cpu0: Ratio of byte access time to unaligned word access is 0.95, unaligned accesses are slow`. This is a significant downstream boot milestone: the kernel executed the warmup and repeated unaligned word/byte copy measurement loops without trapping, hanging, corrupting state, or losing timer interrupts. The classification as `slow` is a performance measurement, not a correctness failure; it means the measured word-copy path was not faster than the byte-copy path under this harness. No RTL change is justified by that result alone. The witness was force-ingested at cycle 109.6M (2,256 events, 127 UART lines). The canonical witness is progressing through early kernel capability/command-line initialization, and the direct `/bin/sh` witness reached mount-cache initialization. No `%Error`, assertion, panic, oops, or BUG is present.
