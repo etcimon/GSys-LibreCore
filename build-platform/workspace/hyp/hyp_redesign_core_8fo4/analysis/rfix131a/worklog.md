@@ -19443,3 +19443,13 @@ The true seeded-CRNG witness `initrngj12` was force-ingested through 24.1M cycle
 ## 2026-12-01 direct-shell clocksource timing
 
 Trace-db attribution for `blshj12`: `Memory:` 37.05M, `SLUB:` 37.8M, `riscv_clocksource` 41.05M cycles. The corrected one-CPU/12.5MHz/SSTC diagnostic is therefore crossing early memory initialization much faster than canonical while preserving normal timer architecture. It was force-ingested through 41.55M cycles and continues retiring normally.
+
+## 2026-12-01 full-init relaunch and aggressive direct-shell control
+
+Active witness ingestion advanced with no fault signature: `blshj12` was force-ingested through 68.6M cycles and canonical2500r through 553.5M cycles, both still `no-shell` but retiring normally. The corrected full-init witness `hyp8-bootwitness-camref-openwrtinitblj12-800` was relaunched after its paused prefix had been ingested; the prior log/UART evidence was preserved under `.pre-relaunch-*`, and remote ingestion/watch/autostop automation now includes the tag.
+
+Post-50M PC attribution for `blshj12` remains ordinary finite kernel work: unaligned-access measurement/copy loops, string/memory routines, slab allocation, kernfs/device initialization, and printk-related work. There is no dominant OpenSBI timer-trap loop, durable retirement freeze, panic, oops, BUG, assertion, or `%Error`.
+
+The loglevel-8 initcall witness was used to symbolize the largest measured downstream initcall costs. The leading entries were `init_jffs2_fs` (~114.6 kernel-us), `inet_init` (~88.9), `kswapd_init` (~78.3), `check_unaligned_access_boot_cpu` (60), and `chr_dev_init` (~56.1). These are software/boot-scaling costs, not evidence of an RTL correctness fault.
+
+A new diagnostic-only aggressive direct-shell control was built and launched to reduce harness scaling while preserving the unchanged camref2 acceptance model: `hyp8-bootwitness-camref-openwrtblshx32-500`, firmware sha256 `ff1f85ab0c143cbcde69f053ff5552b0a738e06010f07335078cf4c05730d56c`. It uses a 32MiB DT memory node and extends the prior irrelevant-device blacklist with filesystem/network/device-init initcalls that are unnecessary for `/bin/sh` evidence. This is not acceptance evidence; it is a fast control intended to separate residual software boot cost from any real machine-control fault.
