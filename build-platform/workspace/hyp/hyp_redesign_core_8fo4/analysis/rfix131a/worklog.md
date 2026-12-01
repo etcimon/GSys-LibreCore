@@ -19754,3 +19754,5 @@ The corrected exact-mini witness reached **54.55M cycles** and completed the sin
 - `smp: Brought up 1 node, 1 CPU`
 
 It then continued into device-tree/core-device registration (`Duplicate name in cluster0, renamed to core0#N`), which is expected with the reduced diagnostic DTB. The corrected full-init witness is close behind and has also entered SMP bring-up. This is further positive evidence that SBI IPI/timer machinery and Linux scheduler initialization are functioning on the unchanged model.
+
+Blacklist exactness was audited against the Linux `System.map`: all 52 exact-mini entries and all 42 corrected full-init entries resolve to real kernel symbols, with no duplicates or missing names. Therefore any remaining slow boot behavior is not caused by silently ineffective blacklist strings.
