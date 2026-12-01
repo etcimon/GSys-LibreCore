@@ -19560,3 +19560,15 @@ This exactly matches the corrected witness's post-118M PC mix: kernfs node creat
 ### Contingency direct-shell DTB prepared, not launched
 
 Prepared `/opt/testharness/smt2pkg/lean/g6lc-hyp8-blshzminiopt.dts`/`.dtb` as a diagnostic-only contingency for use with the exact-size uncompressed mini-initramfs kernel. It keeps the 32MiB/timebase-corrected direct-UART shape, removes the redundant `pty.legacy_count=0` bootarg (the `pty_init` initcall is already blacklisted), drops lower-value `br_init`/`ehci_pci_init` entries for command-line space, and adds the late-init cost reductions `param_sysfs_builtin_init`, `slab_sysfs_init`, and `clk_debug_init`. Bootargs length is 921 bytes; estimated effective command line including the built-in tail is 1017 bytes, below the 1024-byte RISC-V command-line capacity. This asset is only a backup control and is not running; the current `blshj12` witness remains the primary direct-shell evidence because it is already in the finite level-7 tail.
+
+### Direct-shell and full-init diagnostic timing alignment
+
+The corrected direct-shell and relaunched full-init witnesses are closely aligned through the common early-boot milestones, confirming that the direct-shell path is not taking an anomalous execution detour:
+
+- SMP completion: direct ~50.0M, full-init ~49.9M cycles
+- jiffies clocksource: direct ~54.9M, full-init ~54.7M
+- PF_NETLINK: direct ~57.2M, full-init ~57.0M
+- first DMA pool: direct ~58.95M, full-init ~58.7M
+- unaligned-access measurement completion: direct ~64.4M, full-init ~63.75M
+
+The full-init witness therefore remains a valid trailing control, roughly 0.65M cycles behind direct at that point. Direct reached the serial 8250 driver at ~105.35M; full-init is expected to reach the same region later and is not currently interpreted as stalled merely because it remains silent after the unaligned measurement line.
