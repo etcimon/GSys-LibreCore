@@ -18970,3 +18970,12 @@ Canonical acceptance firmware remains unmodified and unaffected.
 ## 2026-12-01 full-init zero-random diagnostic added
 
 In addition to the direct-shell control, launched `hyp8-bootwitness-camref-openwrtinitzrb800` with firmware sha256 `f3cf7b8eac90cc12f2a85608beb833e1affc6e6c5195710768617a48ffc52d6b`. This variant keeps the normal OpenWrt `/init` path and has no initcall blacklist, while retaining the diagnostic-only zero-random/rejection fix, direct mmio32 UART, no duplicated hvc/SBI command line, minimized OpenSBI scan, 64 MiB memory, true-UP DT, and 1 MHz diagnostic timebase. It is the closer downstream proxy for canonical OpenWrt userspace; the direct-shell witness remains the faster fault-isolation control. Neither is acceptance evidence.
+
+## 2026-12-01 corrected diagnostics enter Linux on direct UART
+
+`hyp8-bootwitness-camref-openwrtblshzrb500` completed the minimized OpenSBI scan and entered Linux by roughly cycle 19M. Its UART confirms the intended direct console path:
+
+- `earlycon: uart8250 at MMIO32 0x0000000010000000`
+- `printk: bootconsole [uart8250] enabled`
+
+`hyp8-bootwitness-camref-openwrtinitzrb800` reached the end of the OpenSBI handoff banner slightly later and is entering the same kernel payload. Canonical2500r continued healthy retirement through the finite post-memory randomization phase, passing approximately cycle 146M with no panic/oops/assertion/`%Error`.
