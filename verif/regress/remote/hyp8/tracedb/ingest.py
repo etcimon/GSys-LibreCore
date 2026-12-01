@@ -101,7 +101,8 @@ SOC_MAP = [
     ('clint', 0x2000000, 0xC0000), ('plic', 0xC000000, 0x4000000),
     ('uart', 0x10000000, 0x1000), ('timer', 0x18000000, 0x1000),
     ('spi', 0x20000000, 0x800000), ('eth', 0x30000000, 0x10000),
-    ('gpio', 0x40000000, 0x1000), ('dram', 0x80000000, 0x40000000),
+    ('gpio', 0x40000000, 0x1000), ('storamic', 0x50000000, 0x4000),
+    ('dram', 0x80000000, 0x40000000),
 ]
 
 # error type -> (origin, rfix entry, description); matched by longest prefix
@@ -141,6 +142,9 @@ ETYPES = {
     'stall.xbar': ('liveness', '', 'xbar demux AR/AW offered and refused (id counter full / foreign select / slave)'),
     'stall.dcache': ('liveness', '', 'L1 D-cache read requests pending with no grant'),
     'progress.cycprog': ('progress', '', '+smt_cyc_progress per-hart retire/last-pc heartbeat'),
+    'storamic.ckpt.state': ('checkpoint', '', 'native Storamic checkpoint controller state transition/final census'),
+    'storamic.ckpt.error': ('checkpoint', '', 'native Storamic checkpoint error/locked recovery evidence'),
+    'storamic.preload': ('checkpoint', '', 'testbench preload into checkpoint boot memory after boot_ready'),
     'warn': ('unknown', '', 'unclassified stamped warning'),
 }
 
@@ -341,7 +345,30 @@ def parse_log(run):
                 else:
                     run.ev('warn', 'warn.other', raw=s)
                 continue
-            if s.startswith('[ptw-err]'):
+            if s.startswith('STORAMIC_CKPT_STATE'):
+                # Native checkpoint observability from g6lc_testharness.sv.
+                # `t` is the model cycle/time value printed by the RTL; keep
+                # every state transition and additionally expose direct error
+                # evidence as a separate queryable fault class.
+                kv = dict(RE_KV.findall(s))
+                cyc = int(kv.get('t', run.cycle))
+                run.set_cyc(cyc)
+                parts = s.split()
+                tag = parts[1] if len(parts) > 1 else '?'
+                err = (kv.get('error') == '1' or kv.get('rec_failed') == '1' or
+                       bool(kv.get('errors', '000').strip('0')))
+                aux = (f"tag={tag} initialized={kv.get('initialized')} valid={kv.get('valid')} "
+                       f"generation={kv.get('generation')} locked={kv.get('locked')} "
+                       f"busy={kv.get('busy')} phase={kv.get('phase')}")
+                run.ev('storamic', 'storamic.ckpt.error' if err else 'storamic.ckpt.state',
+                       aux=aux, detail=kv, raw=s)
+            elif s.startswith('[preload] ckpt'):
+                kv = dict(RE_KV.findall(s))
+                cyc = int(kv.get('t', run.cycle))
+                run.set_cyc(cyc)
+                run.ev('storamic', 'storamic.preload', aux=f"bytes={kv.get('bytes')}",
+                       detail=kv, raw=s)
+            elif s.startswith('[ptw-err]'):
                 kv = dict(RE_KV.findall(s))
                 run.set_cyc(int(kv.get('t', run.cycle)))
                 a = int(kv['vaddr'], 16)
