@@ -19745,3 +19745,12 @@ Cycle-binned canonical `cycprog` PCs from 640M through the partial 740M bin are 
 - occasional scheduler/allocator/copy samples
 
 This is a stable compute-intensive distribution rather than a repeating control-flow fault, UART loop, exception loop, or retirement freeze. Together with the scalar retirement-rate match, it confirms that canonical is simply paying the historical jitterentropy cost.
+
+### Exact-mini passed SMP bring-up boundary
+
+The corrected exact-mini witness reached **54.55M cycles** and completed the single-CPU SMP boundary:
+
+- `smp: Bringing up secondary CPUs ...`
+- `smp: Brought up 1 node, 1 CPU`
+
+It then continued into device-tree/core-device registration (`Duplicate name in cluster0, renamed to core0#N`), which is expected with the reduced diagnostic DTB. The corrected full-init witness is close behind and has also entered SMP bring-up. This is further positive evidence that SBI IPI/timer machinery and Linux scheduler initialization are functioning on the unchanged model.
