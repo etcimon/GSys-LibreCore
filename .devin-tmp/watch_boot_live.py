@@ -1,7 +1,7 @@
 import sys,time,re
 sys.path.insert(0,'verif/regress/remote')
 import testharness_proxy as th
-TAGS=['hyp8-bootwitness-camref-openwrt64sbi1mup','hyp8-bootwitness-camref-openwrt64sbi4mupzrnlvc1','hyp8-bootwitness-camref-canonical800r']
+TAGS=['hyp8-bootwitness-camref-openwrt64sbi1mup','hyp8-bootwitness-camref-openwrtfastdbg','hyp8-bootwitness-camref-canonical800r']
 PATS=['unaligned accesses are','SCSI','usb','pps','PTP','EDAC','vgaarb','clocksource: Switched','PF_INET','Run /init','init: Console is alive','procd:','Please press Enter',"can't access tty",'Kernel panic','Oops','BUG:']
 minutes=float(sys.argv[1]) if len(sys.argv)>1 else 10
 r=th.Remote(th.HOST);r.start_master()

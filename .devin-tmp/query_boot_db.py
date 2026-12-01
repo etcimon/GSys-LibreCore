@@ -4,7 +4,7 @@ import testharness_proxy as th
 script=r'''
 import sqlite3
 db=sqlite3.connect('/opt/testharness/tracedb/hyp8-trace.sqlite')
-tags=['hyp8-bootwitness-camref-openwrt64sbi1m','hyp8-bootwitness-camref-openwrt64sbi1mup','hyp8-bootwitness-camref-openwrt64sbi1msh','hyp8-bootwitness-camref-canonical800r']
+tags=['hyp8-bootwitness-camref-openwrt64sbi1m','hyp8-bootwitness-camref-openwrt64sbi1mup','hyp8-bootwitness-camref-openwrt64sbi1msh','hyp8-bootwitness-camref-canonical800r','hyp8-bootwitness-camref-openwrtfastdbg']
 for tag in tags:
     row=db.execute('select id,last_cycle,verdict,ingested_utc from run where tag=? order by id desc limit 1',(tag,)).fetchone()
     print('===',tag,row)
