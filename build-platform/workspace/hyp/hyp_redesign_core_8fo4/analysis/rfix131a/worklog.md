@@ -19124,3 +19124,15 @@ The original non-SSTC direct-shell witness continued forward after the clocksour
 The 1 MHz diagnostic timebase should be treated as a scaling configuration rather than a simple universal slowdown: it increases periodic timer frequency by 12.5x relative to canonical, but it can also shorten time-based waits in core cycles. The canonical-rate 12.5 MHz SSTC witnesses measure the canonical timing ratio; comparison must therefore use core cycles, not virtual printk timestamps.
 
 The redundant non-SSTC full-init control was force-ingested at 91.45M cycles and stopped. Active boot witnesses are canonical2500r, the original direct-shell zfast control, and the two corrected SSTC/canonical-rate diagnostics.
+
+## 2026-12-01 capacity balancing and current positions
+
+The corrected direct-shell SSTC/12.5 MHz scan was force-ingested at 9.05M cycles and parked temporarily. It is redundant while the already-advanced non-SSTC direct-shell control is near downstream userspace and the corrected full-init xlog witness is the more important cost-distribution experiment. This reduces active simulations to canonical2500r, zfast, and initxsstc12, improving throughput for the decisive witnesses.
+
+Current healthy positions at the last check:
+
+- canonical2500r: about 301.25M cycles, post-mount-cache initialization, still finite and retiring
+- zfast direct-shell control: about 127.65M cycles, post-PCI initialization, still finite and retiring
+- initxsstc12: about 12.5M cycles, still in the fixed OpenSBI/FDT scan
+
+No panic/oops/BUG/assertion/`%Error` has appeared. No new RTL fault is indicated.
