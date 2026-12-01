@@ -19072,3 +19072,9 @@ The boot watch/ingest/auto-stop helper processes had exited and were restarted a
 ## 2026-12-01 direct-shell witness confirmed inside do_initcalls
 
 PC sampling after the unaligned-access milestone shows `initcall_blacklisted` plus scheduler/timer/interrupt and symbol-lookup activity. This positively confirms that the direct-shell fast witness has entered `do_initcalls`; the UART silence is expected because it has no `initcall_debug`. The blacklist itself still incurs kallsyms/string lookup cost, so the unblacklisted loglevel-8 full-init witness remains necessary for clean cost distribution. No stall or architectural fault is indicated.
+
+## 2026-12-01 LSQ leaf promoted; initcall visibility validated
+
+Promoted the isolated LSQ CAM cross-word regression into `verif/regress/remote/hyp8/run_lsq_cam_xwref_leaf.sh` and the remote closure. Local WSL validation passed the positive test and caught the no-crossword mutation: `PASS run_lsq_cam_xwref_leaf`. Commit `c4c1eb62a`.
+
+The corrected loglevel-8 witness now emits real initcall-debug lines, validating the logging fix. First parsed costs include `spawn_ksoftirqd` 70us, `rcu_spawn_gp_kthread` 60us, `srcu_bootup_announce` 30us, and `asids_init` 20us (virtual kernel time); `cpu_stop_init` was pending at ingestion cycle 49.45M. This is the first clean initcall cost-distribution evidence.
