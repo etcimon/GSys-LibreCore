@@ -18771,3 +18771,26 @@ record. `mc-camref-topology-t2` validates both `mc_wrongpath_window` and
 `mc_inval_bp_stress` as skips on the one-hart/one-core model. Separately,
 `mc-camref-branchy10m` passed at 1,214,815 cycles with the curated
 `ITER=4096` scaling and was ingested as a pass.
+
+## rfix131a-65 -- direct mmio32 kernel console validated; lean firmware packaging added
+
+`hyp8-bootwitness-camref-openwrtfastuartdbg600` reached Linux on the unchanged
+camref2 model and printed the decisive console lines:
+
+- `earlycon: uart8250 at MMIO32 0x0000000010000000 (options '')`
+- `printk: bootconsole [uart8250] enabled`
+
+This validates the direct-UART hypothesis and rules out the earlier plain-`mmio`
+failure as a register-spacing/configuration artifact. The witness was ingested
+at cycle 34.85M with 67 UART lines and no error signature.
+
+A cleaner diagnostic firmware package was also built:
+`fw1cpu-openwrt-leansh`, sha256
+`111e24a0aaeaa74fd69f39b2167178537bdd77c979142c864d26f42a38f1581c`.
+It uses the canonical-shaped lean hyp8 device tree, 64 MiB memory, canonical
+12.5 MHz timebase, direct mmio32 UART, `rdinit=/bin/sh`, and the already
+patched zero-random/VC1 OpenWrt kernel payload extracted byte-for-byte from the
+prior diagnostic firmware. It also uses the diagnostic fast-`memcpy` OpenSBI
+build. The corresponding witness is `hyp8-bootwitness-camref-openwrtleansh300`.
+This remains non-acceptance firmware; canonical2500r is unchanged and is now in
+Linux memory initialization.
