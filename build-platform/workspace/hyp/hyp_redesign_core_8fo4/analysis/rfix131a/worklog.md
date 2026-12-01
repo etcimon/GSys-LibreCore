@@ -19678,3 +19678,14 @@ Using the Linux `System.map`, current exact-mini PCs resolve to `memblock_find_i
 ### Superseded x32 mini control final state closed
 
 `hyp8-bootwitness-camref-openwrtblshu32e-500` is not an active or ambiguous witness. Its process pid 945509 is gone and the trace database records final ingestion at only **4,930,882 cycles**, verdict `stopped`, with UART still in the OpenSBI banner. It therefore provides no late-boot evidence and does not need further cleanup. The corrected `blshzminiopt` witness supersedes it because that witness uses the exact-size mini initramfs together with the fixed `inet_blackhole_dev_init` blacklist.
+
+### Canonical/scalar entropy-phase retirement remains matched at 714M
+
+A fresh census comparison at matching cycles confirms that canonical is not suffering a throughput collapse in the current entropy interval:
+
+| cycle | scalar retired / IPC | canonical retired / IPC |
+|---:|---:|---:|
+| 700M | 186,730,291 / 0.267 | 185,770,341 / 0.265 |
+| 714M | 190,225,398 / 0.266 | 189,222,110 / 0.265 |
+
+Canonical is within about 0.5% of the scalar witness's retired instruction count at 714M. Canonical has more memory-order violations and load-use replays, but both machines are executing the same finite jitterentropy workload at essentially the same rate. This further weakens any hypothesis of an OoO-specific freeze or control-plane failure in canonical boot.
