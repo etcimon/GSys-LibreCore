@@ -19239,3 +19239,25 @@ The corrected full-init witness reached TCP hash-table initialization by about 1
 No pending initcall remained at the ingestion point. The blacklist removes several of these rows, but the measured saving is only on the order of millions to tens of millions of cycles, not hundreds of millions. Therefore the historical full-boot cost is unlikely to be explained by these driver initcalls alone. The remaining major candidates are initramfs unpacking/rootfs population, canonical random/slab crypto scaling with 256MiB memory, userspace procd/service initialization, and harness console/timer overhead.
 
 Canonical progressed normally to PTP/EDAC by about 398.5M cycles. The corrected blacklisted direct-shell diagnostic reached SMP by about 53.15M. No panic/oops/BUG/assertion/%Error or hard-stall evidence exists.
+
+## 2026-12-01 accelerated witness enters finite zlib decompression phase
+
+PC histogram analysis of the corrected full-init witness shows a sharp transition after 115M cycles:
+
+- post-115M samples are dominated by `inflate_fast` (34/72) plus `zlib_inflate_table` (6/72);
+- direct-UART printk and radix-tree/device-model work are present but no longer dominant;
+- execution is finite and progressing.
+
+This is almost certainly compressed initramfs/rootfs decompression or a closely related gzip inflation phase, even though the `Unpacking initramfs...` UART line has not yet appeared. It explains the post-PCI silence in the older misconfigured witness: that region was finite decompression/init work worsened by the legacy SBI timer artifact, not a hard stall.
+
+Milestone comparison for the corrected witness:
+
+- `SLUB:` 32.3M
+- `NETLINK` 58.25M
+- unaligned measurement 68.1M
+- clocksource switch 96.45M
+- PF_UNIX 110.55M
+- PCI CLS 111.15M
+- zlib-dominated execution by 115M-118.55M
+
+The legacy misconfigured zfast control remained static at 129.85M because it was deliberately retired; it is not evidence of a stall. Canonical reached the clocksource switch at about 406.1M, close to the historical scalar baseline of 413.4M, and remains healthy. No architectural fault is indicated.
