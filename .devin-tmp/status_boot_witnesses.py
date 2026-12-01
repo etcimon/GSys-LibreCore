@@ -19,7 +19,7 @@ for t in tags:
   print(cyc)
  up=Path('/opt/testharness/runs')/t/'output/uart.txt'
  if up.is_file():
-  lines=up.read_text(errors='replace').splitlines();print('uart_lines',len(lines));print('\n'.join(lines[-25:]))
+  lines=up.read_text(errors='replace').splitlines();print('uart_lines',len(lines));print(chr(10).join(lines[-25:]))
  else: print('no uart')
 '''
 r=th.Remote(th.HOST);r.start_master();enc=base64.b64encode(remote.encode()).decode();p=r.run('echo '+enc+'|base64 -d|python3 2>&1',capture=True,check=False,timeout=20);print(p.stdout);r.close()
