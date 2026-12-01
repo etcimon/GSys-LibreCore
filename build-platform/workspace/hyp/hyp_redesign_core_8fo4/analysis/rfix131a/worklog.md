@@ -19082,3 +19082,9 @@ The corrected loglevel-8 witness now emits real initcall-debug lines, validating
 ## 2026-12-01 initcall costs measured in core cycles
 
 Added `.devin-tmp/analyze_initcall_cycles.py`, which joins `calling` and `returned` initcall-debug UART rows by name and uses the trace database's per-UART-line cycle numbers. First loglevel-8 results: `spawn_ksoftirqd` 650k cycles, `rcu_spawn_gp_kthread` 550k, `srcu_bootup_announce` 350k, `asids_init` 300k. Even initcalls reporting `0 usecs` cost about 150k-200k core cycles each because the two `%pS` initcall messages must be symbolized and emitted. This quantifies why initcall-debug boots are much slower than the no-debug fast controls and validates the decision to use those controls for userspace evidence.
+
+## 2026-12-01 hex-address initcall witness launched; fast shell switches clocksource
+
+The symbol-heavy loglevel-8 witness was force-ingested through cycle 53.5M and deliberately stopped. Replacement `hyp8-bootwitness-camref-openwrtinitxlog8-800` uses firmware sha256 `6b133aa08aaac728ce078597ccf020434ae83d7dd9af4daeec061e9315ea55e9`, identical except the two initcall-debug format strings use `%px` instead of `%pS`. This preserves exact function addresses for offline symbolization while avoiding repeated kallsyms lookups in the simulated kernel. The patch was byte-count verified (`calling` count 2, `initcall` count 1). Added `.devin-tmp/analyze_initcall_cycles_hex.py` for offline address-to-symbol cost extraction.
+
+Meanwhile the direct-shell fast witness passed `vgaarb` and `clocksource: Switched to clocksource riscv_clocksource` by approximately cycle 100.75M. It continues retiring normally; no fault signature is present.
