@@ -18882,3 +18882,41 @@ The witness is `hyp8-bootwitness-camref-openwrtblsh300`, firmware sha256
 witness, both no-hvc controls, and canonical2500r. This is explicitly a
 non-acceptance diagnostic; the unmodified canonical firmware and camref2 model
 remain unchanged.
+
+## rfix131a-68 -- historical boot timeline explains the remaining scaling cost
+
+The trace database contains a prior scalar boot witness,
+`hyp8-osbi-scalar-r127m`, which reached BusyBox userspace at about
+1.536G cycles. Its cycle-attributed UART milestones provide the first precise
+baseline for the unmodified OpenWrt boot shape:
+
+```text
+48.0M     Memory: 235848K/262144K available
+244.0M    SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+257.1M    riscv_clocksource registered
+347.1M    NET: Registered PF_NETLINK/PF_ROUTE protocol family
+413.4M    Switched to clocksource riscv_clocksource
+476.7M    Unpacking initramfs...
+573.4M    Freeing initrd memory
+1348.9M   NET: Registered PF_INET6 protocol family
+1356.3M   NET: Registered PF_PACKET protocol family
+1430.6M   Freeing unused kernel image / Run /init as init process
+1536.6M   /bin/sh: can't access tty; job control turned off
+1537.1M   ~ #
+```
+
+Two dominant cost regions are therefore software-scaling artifacts rather than
+unexplained stalls:
+
+1. roughly 196M cycles between the memory-availability line and the first
+   SLUB line, dominated by early unseeded-random/ChaCha work;
+2. roughly 775M cycles after initramfs unpacking before the late IPv6/packet
+   lines, containing the large synchronous device-model/tty/PTY/driver
+   registration workload.
+
+This baseline validates the diagnostic acceleration strategy: zero-random
+attacks the first region; no-legacy-PTY/VC1, direct-UART/no-hvc, and the
+initcall blacklist attack the second. It also confirms that the 2.5G-cycle
+canonical budget has the right order of magnitude. Canonical acceptance remains
+unchanged; this historical witness is evidence for cost distribution, not a
+substitute for the camref2 acceptance boot.
