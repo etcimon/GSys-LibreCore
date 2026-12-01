@@ -19583,3 +19583,13 @@ Finer PC attribution through ~644M cycles shows the canonical post-initramfs int
 - ordinary scheduler slicing (`update_curr`, `update_min_vruntime`, `resched_curr`).
 
 This is consistent with the finite kernel crypto/DRBG self-test and jitter-entropy initialization path. The source confirms that non-FIPS DRBG continues after a transient jitter failure rather than looping forever, and the crypto test manager invokes a finite algorithm cohort. The repetitive structure is expensive because each jitter measurement performs 128 memory-access loops over 64 blocks plus SHA3 conditioning, amplified by slow simulation IPC. It remains software boot-scaling cost, not a retirement freeze or architectural RTL fault.
+
+### Correction: embedded initramfs inflation has resumed, not completed
+
+The earlier inference that `blshj12` had left the inflation-dominated phase was too strong. Samples in the 118-166M interval were indeed kernfs/sysfs-dominated, but the most recent ~180.45-185.45M window is again dominated by gzip inflation:
+
+- `inflate_fast`: 61/100 heartbeat PC samples
+- additional `zlib_inflate`/`zlib_inflate_table`
+- slab/kfree and RCU activity consistent with asynchronous extraction and cache/object cleanup
+
+This is now consistent with the initramfs implementation: embedded initramfs unpacking is scheduled asynchronously by `populate_rootfs`, so gzip inflation can overlap the level-6/level-7 initcall tail and re-dominate whenever the scheduler gives the extraction worker the single hart. `blshj12` therefore cannot be considered close to shell merely because it is in late initcalls; `kernel_init` still must synchronize with initramfs population before executing `/bin/sh`. The exact-size uncompressed mini-initramfs contingency is more important than the 118-166M samples suggested. This remains finite software boot-scaling work, not a durable retirement freeze or evidence of a new RTL fault.
