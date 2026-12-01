@@ -7748,3 +7748,20 @@ The UP witness continued through the expected post-SCSI subsystem sequence: usbf
 Post-clocksource profiling showed a second diagnostic scaling cost: timer interrupt/timekeeping samples interleaved heavily with otherwise healthy device-model and tty-registration work. The 1MHz timebase avoids the original 32768Hz interrupt saturation but still makes a HZ=100 jiffy only about 40,000 core cycles, so periodic timer handling consumes a substantial fraction of boot bandwidth. At the same time, BLAKE2s/ChaCha continued to appear in network/random initialization. The direct `/bin/sh` witness was therefore deliberately stopped after final ingestion: it was far behind the leading UP witness, used the same unpatched 1MHz diagnostic configuration, and was increasingly unlikely to reach userspace before its 200M cap. This is a resource/evidence-value decision, not a fault classification.
 
 A stronger non-acceptance fallback was launched in its place: `hyp8-bootwitness-camref-openwrt64sbi4mupzr`, firmware sha256 `ff70feaf3d7415bfe8169528d383a537b35cb74c1d79e08a3417ec879325f2c5`, 300M-cycle budget. It combines the true-UP device tree, SBI console, scalar zero-random patches, and a 4MHz diagnostic timebase. The 4MHz setting gives about 160,000 core cycles per jiffy, reducing timer-interrupt overhead while still advancing guest time about 3.1x faster than canonical. The original 1MHz UP witness remains the less-modified leading diagnostic, and canonical800r remains the unmodified acceptance witness. No RTL or canonical firmware identity was changed.
+
+
+### Legacy-PTY boot scaling artifact isolated
+
+The post-clocksource device-model loop was traced through the exact OpenWrt vmlinux symbols and initcall ordering. `chr_dev_init` is an fs-level initcall immediately before `inet_init`; it calls `tty_init`, which enters `vty_init`. `vty_init` allocates a non-dynamic console tty driver for 63 virtual consoles, so `tty_register_driver` creates 63 device nodes synchronously. This already explains much of the repetitive kernfs/device creation and confirms forward progress rather than a pipeline fault.
+
+A larger downstream artifact was then identified: the OpenWrt kernel has `CONFIG_LEGACY_PTYS=y` and `CONFIG_LEGACY_PTY_COUNT=256`. The legacy BSD pty drivers do **not** use `TTY_DRIVER_DYNAMIC_DEV`; therefore `pty_init` at device initcall level synchronously registers 256 master plus 256 slave device nodes. On this simulator each device creation passes through expensive sysfs/kernfs/device-model allocation while timer interrupts consume a large fraction of execution bandwidth. Hundreds of registrations can dominate the remaining 200M-cycle diagnostic budget without testing any additional CPU architecture behavior.
+
+The exact built-in kernel parameter string was recovered from vmlinux as `pty.legacy_count`. A replacement accelerated diagnostic firmware was therefore created with bootargs changed only to remove the stale redundant `maxcpus=2` token and add `pty.legacy_count=0`:
+
+- tag `fw1cpu-openwrt-zerorand64sbi4mupnl`
+- firmware sha256 `51c533ef4ef8896fc3062c7f9efaa89fb8754040fac736ba40178ac5250f625e`
+- bootargs `console=ttyS0,115200 console=hvc0 earlycon=sbi pty.legacy_count=0 root=/dev/ram rw`
+
+The bootargs property had 17 spare bytes after its existing NUL, so the replacement was patched in-place without changing the DTB layout. The prior 4MHz zero-random control was stopped at only a few million cycles and relaunched as `hyp8-bootwitness-camref-openwrt64sbi4mupzrnl` with the same 300M-cycle budget. This remains a non-acceptance diagnostic acceleration; the unmodified canonical firmware and camref2 RTL identity are unchanged.
+
+The scalar zero-random binary patch was also directly verified in the final firmware. At the expected payload file offsets, both `get_random_u32` and `get_random_u64` begin with bytes `1305000067800000` (`li a0,0; ret`) rather than their original prologues. The DTB CPU nodes still include a disabled secondary CPU node, which is why the stale `maxcpus=2` bootarg had no practical effect; removing it was cleanup, not a topology change.
