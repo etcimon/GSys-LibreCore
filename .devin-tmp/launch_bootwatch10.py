@@ -5,7 +5,7 @@ script=r'''
 import time,re,os
 from pathlib import Path
 D=['hyp8-bootwitness-camref-openwrt64sbi1m','hyp8-bootwitness-camref-openwrt64sbi1mup','hyp8-bootwitness-camref-openwrt64sbi1msh','hyp8-bootwitness-camref-canonical800r']
-PATS=[('MEMORY','Memory:'),('SLUB','SLUB:'),('SMPBOOT','smpboot'),('CLKSRC','clocksource'),('TIMEKEEP','timekeeping'),('CRNG','crng init done'),('RUNINIT','Run /init'),('INITALIVE','init: Console is alive'),('PROCD','procd:'),('SHELL',"can't access tty"),('LOGIN','login'),('ENTER','press Enter'),('PANIC','panic'),('OOPS','Oops'),('BUG','BUG:')]
+PATS=[('MEMORY','Memory:'),('SLUB','SLUB:'),('SMP','smp:'),('CLKSRC','clocksource'),('TIMEKEEP','timekeeping'),('CRNG','crng init done'),('RUNINIT','Run /init'),('INITALIVE','init: Console is alive'),('PROCD','procd:'),('SHELL',"can't access tty"),('LOGIN','login'),('ENTER','press Enter'),('PANIC','panic'),('OOPS','Oops'),('BUG','BUG:')]
 out=open('/opt/testharness/runs/bootwatch10-openwrt.log','a',buffering=1)
 seen=set();last={}
 out.write(time.strftime('%F %T')+' WATCH10_START\n')
