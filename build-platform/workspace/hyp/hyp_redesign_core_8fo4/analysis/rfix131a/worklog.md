@@ -18966,3 +18966,7 @@ The two affected witnesses were ingested and deliberately stopped. A corrected d
 - same direct-mmio32-UART, blacklist, direct-shell, minimized-OpenSBI-scan, 1MHz diagnostic-timebase configuration
 
 Canonical acceptance firmware remains unmodified and unaffected.
+
+## 2026-12-01 full-init zero-random diagnostic added
+
+In addition to the direct-shell control, launched `hyp8-bootwitness-camref-openwrtinitzrb800` with firmware sha256 `f3cf7b8eac90cc12f2a85608beb833e1affc6e6c5195710768617a48ffc52d6b`. This variant keeps the normal OpenWrt `/init` path and has no initcall blacklist, while retaining the diagnostic-only zero-random/rejection fix, direct mmio32 UART, no duplicated hvc/SBI command line, minimized OpenSBI scan, 64 MiB memory, true-UP DT, and 1 MHz diagnostic timebase. It is the closer downstream proxy for canonical OpenWrt userspace; the direct-shell witness remains the faster fault-isolation control. Neither is acceptance evidence.
