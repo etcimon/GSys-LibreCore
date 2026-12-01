@@ -19435,3 +19435,7 @@ Active witness evidence was force-ingested into the trace database at 30.95M (bl
 ## 2026-12-01 seeded-CRNG witness retired after hypothesis confirmation
 
 The true seeded-CRNG witness `initrngj12` was force-ingested through 24.1M cycles and deliberately stopped after its decisive evidence was captured: the real scalar-random kernel consumed the DT seed and printed `random: crng init done` at about 18.75M cycles without the former rejection loop. Retiring it is a host-capacity decision, not a fault verdict; capacity now concentrates on the canonical acceptance boot and the faster jitterless direct-shell userspace control.
+
+## 2026-12-01 jitterless direct-shell witness passes memory/SLUB
+
+`hyp8-bootwitness-camref-openwrtblshj12-500` printed `Memory: 41584K/65536K available` and `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1`, then was force-ingested through 38.5M cycles. PC attribution for the preceding slow region is ordinary memory/page initialization (`memmap_init_range`, memblock iteration, bootmem reservation, page-freeing and direct-UART printk paths), not a machine-control freeze. The witness continues retiring normally toward post-SLUB clocksource/scheduler initialization.
