@@ -19794,3 +19794,5 @@ The resulting canonical histograms confirm continued finite entropy/scheduler wo
 - 780-802M: scheduler vruntime plus jitterentropy collector/init and SHA3 final paths
 
 No new RTL fault is indicated. This correction is harness telemetry only; it does not change the acceptance model or firmware.
+
+Corrected mini64 entered Linux by **18.6M cycles**, validating the safer subsystem-core blacklist configuration through OpenSBI handoff. It was force-ingested with 372 heartbeat PC samples. Full-init reached device-init output through io-scheduler registration, PCI hotplug, and switchtec at **104.35M cycles** with 2,087 PC samples and no panic despite asynchronous initramfs inflation continuing in the background. Canonical was reingested through **810.65M cycles** with 16,213 PC samples and remains in finite SHA3/jitterentropy work.
