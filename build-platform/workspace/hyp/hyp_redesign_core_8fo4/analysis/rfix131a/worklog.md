@@ -19136,3 +19136,13 @@ Current healthy positions at the last check:
 - initxsstc12: about 12.5M cycles, still in the fixed OpenSBI/FDT scan
 
 No panic/oops/BUG/assertion/`%Error` has appeared. No new RTL fault is indicated.
+
+## 2026-12-01 camref SSTC directed validation ingested
+
+Ran the isolated supervisor-timer suite on the unchanged acceptance model `hyp8-integ-poshead-camref2` and ingested it as `mc-camref-sstc-t1`. All functional SSTC cases passed: `mc_sstc_timer`, `poll`, `repeat`, `stress`, `sv39`, `nonnest`, `linuxorder`, `reset_hit`, `rw`, and `state`, plus `mc_stip_direct` and `mc_mtimer_wake`. There were zero bus errors, UART reads, walk errors, and model errors. In particular `mc_sstc_linuxorder` passed in 3564 cycles; it reproduces the Linux ordering where STIE is enabled before `stimecmp` is programmed and validates recovery from reset-hit/non-nested comparator behavior.
+
+`mc_time_rate` is an info-only probe and is not a failing functional testcase. Its raw RVFI store was `0x401`, encoding four core cycles per `time` tick. This confirms the 4:1 cycle/time ratio used for the canonical-rate 12.5 MHz diagnostic timebase calculation. The shell/parser-level `tohost=512` string is an encoding artifact, not evidence of failure.
+
+This validates that using SSTC in corrected diagnostic DTs is architecturally sound on the camref2 acceptance model. It does not alter the fixed canonical firmware, which still underadvertises `sstc`.
+
+Also launched `hyp8-bootwitness-camref-openwrtinitfastsstc12-800`, a full-init corrected diagnostic without `initcall_debug`, firmware sha256 `11b4f4d73c8293e0cd0fccbf699862687ae1b0a8d7131d76f17a6b90053a7ca0`. It is the fast full-OpenWrt path while `initxsstc12` measures initcall costs.
