@@ -19297,3 +19297,16 @@ Witness automation was restarted with ingestion, milestone watching, and complet
 After retiring the debug-heavy full-init witness, the corrected blacklisted direct-shell witness reached PF_UNIX/PCI by about 86.5M cycles and its current PC was already inside `inflate_fast`. This is earlier than the debug witness entered the corresponding asynchronous decompression phase and supports the conclusion that initcall-debug serial output materially inflated the previous boot timeline. The blacklisted witness remains healthy and is now in the finite embedded-initramfs decompression/initialization phase.
 
 The new seeded-CRNG witness is healthy in early OpenSBI execution. Canonical remains healthy post-clocksource around 431.5M cycles. No panic/oops/BUG/assertion/%Error or hard-stall evidence exists in any active witness.
+
+## 2026-12-01 post-PCI cost split: initramfs inflate plus crypto/jitterentropy initialization
+
+A PC histogram of the corrected blacklisted witness after 86M cycles shows the post-PCI phase is not a single operation:
+
+- `keccakf_round` 40/163 samples
+- `inflate_fast` 22/163, plus additional `zlib_inflate*` samples
+- `jent_memaccess` 15/163
+- smaller `LzmaEnc`/LZMA setup, memcpy, allocator, and symbolization activity
+
+Symbol resolution shows the relevant initcalls are `sha3_generic_mod_init` and `jent_mod_init`; the retired initcall-debug witness ended its final ingested output immediately after calling `jent_mod_init` (`0xffffffff80818086`). The Keccak samples are therefore best explained by SHA3/jitterentropy initialization or use, while the inflate samples are the asynchronous embedded initramfs unpack. This is finite software initialization work, not a hard stall or architectural fault.
+
+Important diagnostic consequence: the existing blacklist does not skip `sha3_generic_mod_init`, `jent_mod_init`, or filesystem compressor initialization such as `jffs2_lzma_init`. A future direct-shell blacklist can skip these if they prove expensive, but the current witness is already deep in this phase and is being allowed to continue rather than discarding its progress.
