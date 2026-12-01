@@ -18995,3 +18995,13 @@ Replacement diagnostic firmware/witnesses:
 - `fw1cpu-openwrt-initzrone` sha256 `35bea5a35290b1c1080dedabb327018999802456342be89cf3dfac59b49adab3`, witness `hyp8-bootwitness-camref-openwrtinitzrone800`
 
 These remain non-acceptance diagnostics; canonical2500r is unchanged.
+
+## 2026-12-01 rejection-safe diagnostic passes SLUB and reaches timer/RCU init
+
+The corrected full-init diagnostic `hyp8-bootwitness-camref-openwrtinitzrone800` passed the former randomization boundary:
+
+- Memory/SLUB by approximately cycle 31.35M
+- riscv clocksource registration by approximately cycle 34.15M
+- subsequent sched-clock, VT dummy console, delay calibration, pid_max, and RCU continuation output
+
+This validates the diagnostic rejection-safe scalar-random correction: the prior `__get_random_u32_below` trap is gone. The direct-shell zrone witness is slightly behind in memblock/free-memory initialization. Canonical2500r remains healthy in the finite Blake2s/CRNG phase around cycle 185M with no fault indication.
