@@ -19668,3 +19668,5 @@ Both corrected diagnostics are now in Linux:
 - corrected full-init witness: entered Linux by ~20.05M cycles with direct `uart8250,mmio32` boot console; now in early memory initialization.
 
 Canonical advanced from ~699.2M to ~702.6M in the same window and remains in the historically expected jitterentropy interval. No panic/oops/BUG/assertion/`%Error` or durable retirement freeze is present.
+
+Canonical completion detection now treats `Run /init` as positive userspace evidence as well, consistently with the established acceptance-evidence rules. Stronger evidence (`procd`, console activation, or shell job-control output) remains in the same watcher; no canonical behavior is modified.
