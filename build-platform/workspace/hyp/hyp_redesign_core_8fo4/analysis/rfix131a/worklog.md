@@ -18849,3 +18849,36 @@ witnesses are:
 Remote watcher/ingestion automation was restarted for these two diagnostics
 plus the unchanged canonical acceptance witness `canonical2500r`. Canonical
 firmware, camref2 model identity, and the acceptance criteria are unchanged.
+
+## rfix131a-67 -- aggressive nonessential-initcall shell control launched
+
+A second direct-shell diagnostic was prepared to attack the remaining Linux
+initcall scaling cost while the unaccelerated no-hvc controls continue. The
+firmware `fw1cpu-openwrt-blsh` uses the lean one-CPU device tree, 64 MiB
+memory, canonical 12.5 MHz timebase, direct mmio32 UART, fast-`memcpy`
+OpenSBI, the zero-random/VC1/no-hvc kernel payload, and `rdinit=/bin/sh`.
+
+It additionally passes a 762-byte `initcall_blacklist` list covering
+nonessential compiled-in subsystems and leaf drivers that do not exist on the
+hyp8 integration device tree: IPv4/IPv6/network protocol init, packet,
+bridge/VLAN, PHY/phylink, USB/xHCI/EHCI/storage, virtio devices, PCI host/port
+drivers, SPI NOR/SiFive SPI, MMC/SPI MMC, OCRies I2C, input, DRM/fb, LEDs,
+ATA/SCSI, MTD, SiFive GPIO, PTYs, and virtual consoles. The intent is not to
+change acceptance evidence; it is to determine whether downstream userspace
+execution is healthy when the largest synchronous driver-registration workload
+is removed. Essential ttyS0/8250, memory, interrupt, timer, scheduler, VFS,
+initramfs, and core kernel initialization remain enabled.
+
+Static validation of the final firmware shows:
+
+- one `initcall_blacklist=inet_init,...` bootargs occurrence;
+- zero `console=hvc0` occurrences;
+- zero `earlycon=sbi` occurrences;
+- zero `maxcpus=2` occurrences.
+
+The witness is `hyp8-bootwitness-camref-openwrtblsh300`, firmware sha256
+`16b341bf0e07c72d7982bde0e7bb5da66d038cd274b06aeee895785628278799`, pid
+306721, budget 300M cycles. Watcher and ingestion automation now cover this
+witness, both no-hvc controls, and canonical2500r. This is explicitly a
+non-acceptance diagnostic; the unmodified canonical firmware and camref2 model
+remain unchanged.
