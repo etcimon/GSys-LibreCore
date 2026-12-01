@@ -19689,3 +19689,13 @@ A fresh census comparison at matching cycles confirms that canonical is not suff
 | 714M | 190,225,398 / 0.266 | 189,222,110 / 0.265 |
 
 Canonical is within about 0.5% of the scalar witness's retired instruction count at 714M. Canonical has more memory-order violations and load-use replays, but both machines are executing the same finite jitterentropy workload at essentially the same rate. This further weakens any hypothesis of an OoO-specific freeze or control-plane failure in canonical boot.
+
+### Exact-mini direct shell passed memory and SLUB initialization
+
+The corrected 32 MiB exact-mini direct-shell witness passed the first major memory-initialization boundary:
+
+- `Built 1 zonelists ... Total pages: 8064`
+- `Memory: 9380K/32768K available`
+- `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1`
+
+Force ingestion reached **39.35M cycles**. The 9.38 MiB available-memory figure confirms that the 32 MiB configuration is tight but not immediately unbootable. The prior slow region was finite page/memblock initialization; the witness is now past it. This also reduces the value of the stopped 64 MiB fallback, though it remains available if a later memory-artifact failure appears.
