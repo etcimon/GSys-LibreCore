@@ -19716,3 +19716,16 @@ The corrected exact-mini witness is now well past memory initialization. By **43
 This is another positive machine-integration checkpoint: the corrected direct UART, SBI IPI discovery, clocksource, and SSTC timer paths are all operating on the unchanged camref2 model. The corrected full-init witness is slightly behind at **35.9M cycles**, currently completing memory initialization with `Total pages: 16128`. No fault signature is present.
 
 Canonical watcher policy was tightened after reconsidering the objective wording. `Run /init` remains useful userspace-handoff evidence in the database, but it is **not** sufficient to stop the acceptance witness because the goal is completion of the full OpenWrt boot. The watcher now stops only on stronger userspace-completion evidence (`procd`, console activation, shell job-control output, or an explicit shell marker) or decisive failure output. This avoids prematurely truncating the canonical evidence at the init handoff.
+
+### Silent-region PC phase attribution for corrected diagnostics
+
+A cycle-binned `cycprog` PC histogram, symbolized against the Linux `System.map`, confirms that both corrected diagnostics are traversing the expected finite phases:
+
+- ~20-23M: fixmap creation, early FDT parsing, direct-UART printk
+- ~24M: `memmap_init_range`
+- ~30-35M: memblock free-range scanning (`__next_mem_range_rev`, `memblock_find_in_range_node`)
+- ~36-39M: bootmem reservation, page freeing, slab allocation, printk
+- exact-mini ~40-46M: slab/percpu/page migration/scheduler entity setup
+- full-init ~40-42M: printk, maple-tree/slab/memory setup
+
+There is no repeated illegal-control-flow signature and no durable retirement stall. The silence is expensive kernel initialization work amplified by slow simulation IPC, not machine lockup.
