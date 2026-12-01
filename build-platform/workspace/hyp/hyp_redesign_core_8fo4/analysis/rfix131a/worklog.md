@@ -18979,3 +18979,19 @@ In addition to the direct-shell control, launched `hyp8-bootwitness-camref-openw
 - `printk: bootconsole [uart8250] enabled`
 
 `hyp8-bootwitness-camref-openwrtinitzrb800` reached the end of the OpenSBI handoff banner slightly later and is entering the same kernel payload. Canonical2500r continued healthy retirement through the finite post-memory randomization phase, passing approximately cycle 146M with no panic/oops/assertion/`%Error`.
+
+## 2026-12-01 scalar random patch made rejection-safe
+
+Further review of `include/linux/random.h` exposed a residual diagnostic hazard in the zero-scalar witnesses: constant-ceiling calls to `get_random_u32_below()` are inlined and use `get_random_u8/u16/u32` directly. Returning zero from any patched scalar producer can still make a constant non-power-of-two ceiling reject forever. The short-lived zrbelow witnesses were therefore ingested and deliberately replaced before they could waste hours on that diagnostic-only trap.
+
+The corrected image is `Image-openwrt-nohvc-zrone`, sha256 `ae0ecc955bda2a2918307719e2a53ea8a2fb81dc2b15e681588adfe10ef26a6f`:
+
+- `get_random_u8/u16/u32/u64` return constant one. For any positive ceiling `c`, the low product of `c*1` is `c`, which is always above the strict rejection bound, so even an inline rejection loop terminates immediately.
+- out-of-line `__get_random_u32_below` still returns zero immediately, making variable-ceiling slab/shuffle calls deterministic and finite.
+
+Replacement diagnostic firmware/witnesses:
+
+- `fw1cpu-openwrt-blshzrone` sha256 `f2cfa0c295b9c8df2628de0f798407b64c8d467dc9645f4da796d612350d7044`, witness `hyp8-bootwitness-camref-openwrtblshzrone500`
+- `fw1cpu-openwrt-initzrone` sha256 `35bea5a35290b1c1080dedabb327018999802456342be89cf3dfac59b49adab3`, witness `hyp8-bootwitness-camref-openwrtinitzrone800`
+
+These remain non-acceptance diagnostics; canonical2500r is unchanged.
