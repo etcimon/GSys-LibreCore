@@ -19699,3 +19699,5 @@ The corrected 32 MiB exact-mini direct-shell witness passed the first major memo
 - `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1`
 
 Force ingestion reached **39.35M cycles**. The 9.38 MiB available-memory figure confirms that the 32 MiB configuration is tight but not immediately unbootable. The prior slow region was finite page/memblock initialization; the witness is now past it. This also reduces the value of the stopped 64 MiB fallback, though it remains available if a later memory-artifact failure appears.
+
+The exact mini initramfs contents were audited. It includes `/bin/busybox`, `/bin/sh` and `/bin/ash` symlinks, musl `libc.so`, the `ld-musl-riscv64.so.1` dynamic-loader symlink, `libgcc_s.so.1`, `/dev/console`, `/dev/null`, and the basic directory skeleton. Therefore a later failure to execute `rdinit=/bin/sh` would be meaningful evidence, not an obvious missing-loader packaging artifact.
