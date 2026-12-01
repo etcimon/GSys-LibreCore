@@ -19200,3 +19200,20 @@ Largest corrected initcall rows so far, cycle deltas quantized to the 50k progre
 - `rcu_spawn_gp_kthread` 300k
 
 These are significant but still small compared with the hundreds of millions of cycles historically consumed after initrd freeing. The decisive cost rows are expected in downstream device/filesystem/initramfs initcalls. Canonical remains dominated by finite Blake2s/ChaCha/random/slab work even post-futex; no hard stall or new RTL fault is indicated.
+
+## 2026-12-01 unaligned probe cost isolated; device-tree population under measurement
+
+The corrected witness completed `check_unaligned_access_boot_cpu` from 65.0M to 68.2M cycles, a measured cost of about 3.2M core cycles. This is the first initcall with multi-million-cycle cost. It is finite and completed normally; no misaligned-access architectural fault is indicated.
+
+After `serial_base_init` completed in about 300k cycles, the oldest pending initcall was `of_platform_default_populate_init`, entered around 69.65M cycles. This is now the key downstream cost candidate because it synchronously creates/probe-binds devices from the DT. The corrected witness is being kept specifically to measure whether this or a subsequent initcall dominates boot.
+
+Canonical milestone comparison so far:
+
+- `SLUB:` 246.65M
+- `smp` 317.25M
+- `jiffies` 325.9M
+- `futex` 326.4M
+- `NET: Registered PF_NETLINK/PF_ROUTE` 350.7M
+- DMA atomic pools about 353.8M
+
+Canonical therefore tracks the expected downstream sequence. Its post-futex PC distribution remains dominated by finite Blake2s/ChaCha/random/slab work. No hard stall or architectural fault evidence exists.
