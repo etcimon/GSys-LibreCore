@@ -19483,3 +19483,9 @@ Artifacts:
 - same lean 32MiB/direct-UART/jitterless aggressive blacklist DTB shape as `blshx32n`, with `rdinit=/bin/sh`.
 
 The redundant `blshx32n` witness was ingested through 11.05M cycles and retired. A brief gzip-compressed mini iteration (`blshm32`) was also ingested through 0.8M cycles and retired before significant cost was sunk. The uncompressed-mini witness `hyp8-bootwitness-camref-openwrtblshu32-500` launched as pid 934258 on the unchanged camref2 model sha256 `c8c3f0d7782a8480c3855f2c2e36d9bc14f6b0fab97d1db6cae4dfd669a6d1a3`. Ingestion, milestone watching, and autostop automation were updated from `blshm32` to `blshu32` and restarted.
+
+### Exact-size mini-initramfs refinement
+
+Review of `init/initramfs.c` showed that zero padding after the embedded archive is still consumed byte-by-byte by the cpio reset path, so the first uncompressed mini image would have paid a multi-megabyte padding scan despite avoiding gzip. The kernel records the embedded extent as the `.init.ramfs.info` qword `__initramfs_size` at virtual address `ffffffff80d10840` / raw-image offset `0xd10840`. That qword was therefore patched from the original compressed extent 3,159,470 to the exact mini-cpio length 929,792, leaving only the cpio archive's own 380 trailing pad bytes. The exact-size mini kernel image is sha256 `63f082ad29d091578a094ae2e044146b6891a5e07f7195fc51f67d6e3ad7c735`; the packaged firmware is sha256 `2b367968e6911df3c61f75001cc26ba624f425de3ad6702746288dc42ed4c9d0`.
+
+The intermediate unpadded-size mini witness `blshu32` was ingested through 2.95M cycles and retired before significant cost was sunk. Replacement `hyp8-bootwitness-camref-openwrtblshu32e-500` launched as pid 945509 on the unchanged camref2 model. Ingestion, milestone watching, and autostop automation were updated and restarted again. This remains a diagnostic-only firmware transformation and is not acceptance evidence.
