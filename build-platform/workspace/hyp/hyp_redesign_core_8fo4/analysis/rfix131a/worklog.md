@@ -19505,3 +19505,11 @@ This is ordinary finite software work at essentially the historical rate, not a 
 ### Direct-shell diagnostic reaches serial-driver phase
 
 `blshj12` reached the post-block/PCI phase and printed `Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled` at roughly 107.25M cycles. The switchtec-to-serial interval was only about 6M cycles in this jitterless diagnostic, versus roughly 85M cycles in the historical canonical-like boot where jitterentropy/crypto work dominates. This is direct timing confirmation that the diagnostic jitter blacklist removes the expected hidden entropy phase rather than masking a control-flow failure. PC samples after 105M are now kernfs/slab/printk/driver-registration work rather than a freeze. The huge gzip initramfs inflation phase also appears to have finished or stopped dominating by that point. Full-init `initblj12` is healthy in memory initialization around 30.3M cycles; canonical2500r remains healthy around 590.45M cycles in the entropy phase.
+
+### Console handoff reached; host capacity reprioritized
+
+`blshj12` completed the 8250 console handoff by roughly 110.55M cycles: the bootconsole was disabled, `10000000.uart` was registered as `ttyS0`, and `printk: console [ttyS0] enabled` appeared. This is the correct historical console-transition sequence and is strong positive platform evidence, though userspace shell evidence is still pending.
+
+The exact-size minimal-initramfs backup `blshu32e` was ingested through 4.9M cycles and deliberately retired. With `blshj12` already past console handoff, the backup was no longer worth two hardware threads; retiring it is a host-capacity decision, not a negative verdict. Its firmware/artifacts remain available for relaunch if the lead direct-shell witness exposes a later blocker.
+
+The three remaining active witnesses were pinned to disjoint physical-core pairs on the 6-core/12-thread host after observing sibling co-scheduling alongside idle physical capacity: canonical on logical CPUs 0-1, direct-shell on 2-3, and full-init on 4-5. This is harness scheduling only and does not alter the model, firmware, or evidence semantics. Initial canonical cycle rate after pinning was approximately 14.5k cycles/s versus roughly 12.1k/s in the preceding interval, but phase-dependent boot work makes that comparison provisional.
