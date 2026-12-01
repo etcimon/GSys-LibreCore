@@ -19643,3 +19643,17 @@ Affinity was corrected without restarting any witness:
 - 64 MiB exact-mini fallback pid 1046229 -> CPUs `3,9`
 
 CPUs `4,10` and `5,11` remain spare. This is harness resource management only; it does not change RTL, firmware, or evidence interpretation.
+
+### Restored high-throughput witness placement and retired redundant fallback
+
+The sibling-pair affinity experiment was technically correct about hyperthread topology but wrong for throughput. Each Verilator witness consumes approximately two full hardware threads; measured throughput is higher when those threads occupy **distinct physical cores**. Confining each witness to one hyperthread pair underused the machine. The original adjacent CPU assignments were therefore the better layout for the three priority witnesses.
+
+The 64 MiB fallback was force-ingested through **7.3M cycles** and stopped. It had only entered OpenSBI and was redundant while the 32 MiB exact-mini witness is progressing normally. If the 32 MiB witness proves memory-tight, the fallback can be rebuilt/relaunched from its preserved firmware without ambiguity.
+
+The three priority witnesses are again pinned to disjoint physical cores:
+
+- canonical pid 216539 -> CPUs `0,1`
+- 32 MiB exact-mini pid 1028118 -> CPUs `2,3`
+- corrected full-init pid 1033944 -> CPUs `4,5`
+
+This restores the previously measured high-throughput layout. It is harness scheduling policy only.
