@@ -19471,3 +19471,15 @@ This explains the roughly 650M-cycle hidden canonical boot interval as finite ji
 ## 2026-12-01 jitterless full-init diagnostic re-enters Linux
 
 The relaunched corrected full-init witness `hyp8-bootwitness-camref-openwrtinitblj12-800` completed OpenSBI handoff and re-entered Linux by roughly 17.5-18.0M cycles, consistent with prior corrected witnesses. The direct-shell witness `blshj12` is farther downstream at ~93.25M cycles: after zlib/inflate activity it is now executing tmpfs/shmem paths (`shmem_inode_acct_block`), indicating finite initramfs/rootfs population rather than a control-flow wedge. Trace DB ingestion records `blshj12` through 93.25M cycles, `initblj12` through 18.0M cycles, and canonical2500r through 573.7M cycles; all remain `no-shell` with no panic/oops/BUG/assertion or durable retirement freeze.
+
+## 2026-12-01 minimal-initramfs direct-shell diagnostic prepared and launched
+
+Post-94M-cycle PC samples in `blshj12` remain dominated by `inflate_fast` (54/107 samples), with tmpfs/shmem activity interleaved. This is finite gzip/initramfs unpacking work rather than a machine-control wedge. To reduce that diagnostic cost without touching the canonical firmware or acceptance model, a minimal diagnostic initramfs was constructed containing only BusyBox, `sh/ash` symlinks, musl/libgcc, basic directories, and `dev/console`/`dev/null`: 929,792 bytes uncompressed versus the original 7,303,680-byte cpio / 3,159,470-byte compressed embedded payload. Because the kernel image reserves the original initramfs extent regardless, the uncompressed mini-cpio was binary-patched over the embedded payload at file offset 10,539,664 and zero-padded; this avoids gzip inflation entirely while remaining strictly a diagnostic witness transformation.
+
+Artifacts:
+
+- mini kernel image `/opt/testharness/smt2pkg/Image-openwrt-nohvc-zumini`, sha256 `a6d152f1aa866e7a4e017b0999b8f67a349e29928567dc367980795659ae3eae`;
+- packaged OpenSBI payload `fw1cpu-openwrt-blshu32`, sha256 `4e8d63b6e002d79d4712051b5334628e7ce3727aa650af895d38a5ff30740e5b`;
+- same lean 32MiB/direct-UART/jitterless aggressive blacklist DTB shape as `blshx32n`, with `rdinit=/bin/sh`.
+
+The redundant `blshx32n` witness was ingested through 11.05M cycles and retired. A brief gzip-compressed mini iteration (`blshm32`) was also ingested through 0.8M cycles and retired before significant cost was sunk. The uncompressed-mini witness `hyp8-bootwitness-camref-openwrtblshu32-500` launched as pid 934258 on the unchanged camref2 model sha256 `c8c3f0d7782a8480c3855f2c2e36d9bc14f6b0fab97d1db6cae4dfd669a6d1a3`. Ingestion, milestone watching, and autostop automation were updated from `blshm32` to `blshu32` and restarted.
