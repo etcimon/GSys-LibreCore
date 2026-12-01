@@ -19489,3 +19489,15 @@ The redundant `blshx32n` witness was ingested through 11.05M cycles and retired.
 Review of `init/initramfs.c` showed that zero padding after the embedded archive is still consumed byte-by-byte by the cpio reset path, so the first uncompressed mini image would have paid a multi-megabyte padding scan despite avoiding gzip. The kernel records the embedded extent as the `.init.ramfs.info` qword `__initramfs_size` at virtual address `ffffffff80d10840` / raw-image offset `0xd10840`. That qword was therefore patched from the original compressed extent 3,159,470 to the exact mini-cpio length 929,792, leaving only the cpio archive's own 380 trailing pad bytes. The exact-size mini kernel image is sha256 `63f082ad29d091578a094ae2e044146b6891a5e07f7195fc51f67d6e3ad7c735`; the packaged firmware is sha256 `2b367968e6911df3c61f75001cc26ba624f425de3ad6702746288dc42ed4c9d0`.
 
 The intermediate unpadded-size mini witness `blshu32` was ingested through 2.95M cycles and retired before significant cost was sunk. Replacement `hyp8-bootwitness-camref-openwrtblshu32e-500` launched as pid 945509 on the unchanged camref2 model. Ingestion, milestone watching, and autostop automation were updated and restarted again. This remains a diagnostic-only firmware transformation and is not acceptance evidence.
+
+### Canonical versus historical scalar retirement cross-check
+
+At matching cycles in the post-initrd entropy phase, the current camref2 canonical witness closely tracks the historical completed scalar witness `hyp8-osbi-scalar-r127m` despite different model revisions:
+
+| cycle | canonical retired / IPC | historical retired / IPC |
+|---:|---:|---:|
+| 570M | 152,939,402 / 0.268 | 153,795,824 / 0.270 |
+| 584M | 156,958,271 / 0.269 | 157,403,909 / 0.270 |
+| 586M | 157,530,141 / 0.269 | 157,967,440 / 0.270 |
+
+This is ordinary finite software work at essentially the historical rate, not a new durable stall or throughput collapse. In the 584-586M interval canonical retired 571,870 instructions versus 563,531 historically, so the small absolute retirement offset is not monotonic evidence of a camref2 regression. The remaining large canonical silence remains consistent with the previously attributed jitterentropy/crypto interval.
