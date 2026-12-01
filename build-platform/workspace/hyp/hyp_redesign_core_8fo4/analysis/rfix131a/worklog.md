@@ -19068,3 +19068,7 @@ By approximately cycle 71M, `hyp8-bootwitness-camref-openwrtblshzfast500` printe
 ## 2026-12-01 automation restarted; unaligned-access milestone reached
 
 The boot watch/ingest/auto-stop helper processes had exited and were restarted as remote pids 521575-521577. Current witnesses were force-ingested through cycles: zfast 77.6M, initzfast 54.7M, initzlog8 32.05M, canonical2500r 255.85M. The direct-shell fast witness reached `cpu0: Ratio of byte access time to unaligned word access is 0.95, unaligned accesses are slow`, confirming continued downstream initcall-era progress. Canonical2500r is now printing post-SLUB RCU initialization lines.
+
+## 2026-12-01 direct-shell witness confirmed inside do_initcalls
+
+PC sampling after the unaligned-access milestone shows `initcall_blacklisted` plus scheduler/timer/interrupt and symbol-lookup activity. This positively confirms that the direct-shell fast witness has entered `do_initcalls`; the UART silence is expected because it has no `initcall_debug`. The blacklist itself still incurs kallsyms/string lookup cost, so the unblacklisted loglevel-8 full-init witness remains necessary for clean cost distribution. No stall or architectural fault is indicated.
