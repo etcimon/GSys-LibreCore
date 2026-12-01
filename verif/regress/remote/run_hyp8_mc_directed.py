@@ -322,6 +322,14 @@ def main():
                      'modelTopology': topology,
                      'reason': 'test purpose requires harts/cores absent from this model'}
             summary['tests'][name] = entry
+            # Preserve a per-test evidence log even though no model execution
+            # is meaningful on this topology. The tracedb discovers per-test
+            # logs, so without this file a correct topology skip was invisible
+            # to ingestion and the older failing run remained the only record.
+            (out / f'{name}.log').write_text(
+                f' skipped_model_topology: {name} requires '
+                f"{required['harts']} harts/{required['cores']} cores; "
+                f"model has {topology['harts']} harts/{topology['cores']} cores\n")
             blob = json.dumps(summary, indent=2)
             (out / 'mc-directed-results.json').write_text(blob)
             (out / 'smokes-results.json').write_text(blob)

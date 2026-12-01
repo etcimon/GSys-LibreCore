@@ -802,7 +802,8 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     if run.verdict is None and kind != 'witness':
         # no harness end-of-test line: a runner wall-clock kill ('timeout') or
         # a log still being written. Never a pass.
-        run.verdict = {'timeout': 'killed(wall)', 'build_fail': 'build_fail'}.get(
+        run.verdict = {'timeout': 'killed(wall)', 'build_fail': 'build_fail',
+                       'skipped_model_topology': 'skipped_model_topology'}.get(
             meta.get('state'), 'no-verdict')
     rev = re.search(r'(rfix\d+[a-z]*|r\d+[a-z0-9]*)', tag)
     cur = db.execute(
