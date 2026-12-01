@@ -19024,3 +19024,7 @@ Because post-SLUB samples showed substantial printk symbol-formatting overhead, 
 - `initcall_debug` removed
 
 Active diagnostic roles are now distinct: `initzrone800` measures debug/initcall cost, `blshzfast500` seeks direct-shell evidence quickly, and `initzfast800` seeks normal OpenWrt userspace evidence quickly.
+
+## 2026-12-01 corrected full-init diagnostic reaches post-SMP clocksource phase
+
+`hyp8-bootwitness-camref-openwrtinitzrone800` progressed beyond the SMP boundary and printed `clocksource: jiffies` followed by futex hash-table initialization. The SMP-to-jiffies spacing is broadly consistent with the historical successful boot once diagnostic timebase/printk overhead is considered. This further confirms forward progress; the witness has not yet entered the main initcall sequence. Canonical2500r remains healthy in finite random/crypto work.
