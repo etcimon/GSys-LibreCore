@@ -19674,3 +19674,7 @@ Canonical completion detection now treats `Run /init` as positive userspace evid
 ### Current diagnostic slow region attributed to memory initialization
 
 Using the Linux `System.map`, current exact-mini PCs resolve to `memblock_find_in_range_node`, `__next_mem_range_rev`, and `memmap_init_range`; the corrected full-init witness is likewise in `memmap_init_range`. Thus their present slow region is ordinary bootmem/page initialization, not an OpenSBI scan repeat, entropy loop, console fault, or machine-control freeze. Current force-ingested points are: exact-mini **34.75M**, corrected full-init **26.2M**, canonical **714.1M** cycles. All active automation is running.
+
+### Superseded x32 mini control final state closed
+
+`hyp8-bootwitness-camref-openwrtblshu32e-500` is not an active or ambiguous witness. Its process pid 945509 is gone and the trace database records final ingestion at only **4,930,882 cycles**, verdict `stopped`, with UART still in the OpenSBI banner. It therefore provides no late-boot evidence and does not need further cleanup. The corrected `blshzminiopt` witness supersedes it because that witness uses the exact-size mini initramfs together with the fixed `inet_blackhole_dev_init` blacklist.
