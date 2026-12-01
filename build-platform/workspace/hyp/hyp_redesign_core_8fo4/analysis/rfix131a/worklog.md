@@ -19157,3 +19157,14 @@ Exact canonical milestones in the current database:
 - `smp: Brought up 1 node, 1 CPU` 317.25M cycles
 
 The next expected canonical milestones are `clocksource: jiffies`, futex initialization, PF_NETLINK, clocksource switch, PF_INET/PF_UNIX, initramfs unpack, `Run /init`, and console activation.
+
+## 2026-12-01 corrected SSTC Linux boot validated
+
+The corrected full-init hex-cost witness entered Linux and printed `riscv-timer: Timer interrupt in S-mode is available via sstc extension`. It was force-ingested at 36.9M cycles. Exact early milestones:
+
+- `SLUB:` 32.3M cycles
+- SSTC timer line present before 36.9M cycles
+
+For comparison, the uncorrected direct-shell zfast control reached `SLUB:` at 35.75M cycles. The corrected witness is therefore already slightly faster despite carrying initcall-debug instrumentation. This confirms both that the corrected ISA discovery is effective and that supervisor timer operation works in real Linux boot, consistent with the directed camref SSTC regression.
+
+Early low-physical PC fraction is about 10.5% in the 20M-40M window, but this window still includes early boot and initialization; the meaningful comparison is the post-clocksource/downstream window once the witness reaches it.
