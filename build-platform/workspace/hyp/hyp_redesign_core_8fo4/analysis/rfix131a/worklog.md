@@ -19729,3 +19729,7 @@ A cycle-binned `cycprog` PC histogram, symbolized against the Linux `System.map`
 - full-init ~40-42M: printk, maple-tree/slab/memory setup
 
 There is no repeated illegal-control-flow signature and no durable retirement stall. The silence is expensive kernel initialization work amplified by slow simulation IPC, not machine lockup.
+
+### Corrected diagnostics through clocksource/RCU/ASID setup
+
+The exact-mini direct-shell witness reached **50.1M cycles** and printed RCU Tasks Trace setup, 16-bit ASID allocator initialization, and hierarchical SRCU initialization. The corrected full-init witness reached **47.6M cycles** and is through the same clocksource/SSTC/mount-cache region. Canonical ingestion reached **740.95M cycles**; it remains healthy in finite kernel work. No witness shows a panic, oops, BUG, assertion, `%Error`, or durable retirement freeze.
