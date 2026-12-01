@@ -19005,3 +19005,9 @@ The corrected full-init diagnostic `hyp8-bootwitness-camref-openwrtinitzrone800`
 - subsequent sched-clock, VT dummy console, delay calibration, pid_max, and RCU continuation output
 
 This validates the diagnostic rejection-safe scalar-random correction: the prior `__get_random_u32_below` trap is gone. The direct-shell zrone witness is slightly behind in memblock/free-memory initialization. Canonical2500r remains healthy in the finite Blake2s/CRNG phase around cycle 185M with no fault indication.
+
+## 2026-12-01 initcall-debug cost isolated; fast direct-shell control added
+
+PC-sample histograms after the corrected diagnostics passed SLUB showed that early downstream execution was dominated by printk format/symbol resolution (`format_decode`, `symbol_string`, `get_symbol_offset`, `number`) rather than a hard stall. This is diagnostic overhead from `initcall_debug`: every initcall line requires kernel symbol formatting before it can reach the direct UART. It is useful for cost attribution but delays userspace evidence.
+
+Launched `hyp8-bootwitness-camref-openwrtblshzfast500`, firmware sha256 `dd0e6fa27b14cfa6a5098443597f6788ffd4b5abdd9e1f908402f97b40b9cdaf`. It is identical to the rejection-safe direct-shell diagnostic except that `initcall_debug` is removed. The two initcall-debug witnesses continue for cost-distribution evidence; the new control is intended to reach `/bin/sh` sooner. Watcher, ingestion, and completion handoff automation now include it.
