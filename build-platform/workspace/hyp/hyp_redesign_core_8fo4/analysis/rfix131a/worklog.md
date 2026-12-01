@@ -19176,3 +19176,27 @@ Launched `hyp8-bootwitness-camref-openwrtinitblsstc12-800`, firmware sha256 `a86
 Initial xlog hex-cost data validate the `%px` format correction: symbolic trivial initcalls that cost about 150k-200k cycles in the first witness now cost about 50k-100k cycles, and early thread/spawn rows are roughly halved. Examples through 49.1M cycles: `cpu_stop_init` 450k versus 800k, `spawn_ksoftirqd` 350k versus 650k, `rcu_spawn_gp_kthread` 300k versus 550k. Cycle attribution is still quantized by the 50k-cycle progress sampling grid, but the reduction is clear.
 
 The redundant unblacklisted fast scan was force-ingested at 25.75M cycles and parked; xlog is ahead and carries the cost data. Post-40M low-physical PC fraction in xlog is about 2.1%, versus about 20% in the legacy-timer direct-shell control after 100M, confirming the expected M-mode timer overhead reduction.
+
+## 2026-12-01 downstream initcall cost distribution emerging
+
+The corrected hex initcall witness reached downstream initcalls and was ingested at 61.1M cycles. Exact early corrected milestones:
+
+- `SLUB:` 32.3M
+- `smp: Brought up 1 node, 1 CPU` 47.35M
+- `clocksource: jiffies` 53.1M
+- `futex` 53.4M
+
+The uncorrected zfast control reached SMP at 53.45M and jiffies at 61.85M, so the corrected SSTC/canonical-rate configuration is already several million cycles faster despite initcall-debug output.
+
+Largest corrected initcall rows so far, cycle deltas quantized to the 50k progress grid:
+
+- `irq_sysfs_init` 1.05M cycles
+- `sock_init` 850k
+- `dma_atomic_pool_init` 500k
+- `netlink_proto_init` 450k
+- `cpu_stop_init` 450k
+- `spawn_ksoftirqd` 350k
+- `inet_frag_wq_init` 350k
+- `rcu_spawn_gp_kthread` 300k
+
+These are significant but still small compared with the hundreds of millions of cycles historically consumed after initrd freeing. The decisive cost rows are expected in downstream device/filesystem/initramfs initcalls. Canonical remains dominated by finite Blake2s/ChaCha/random/slab work even post-futex; no hard stall or new RTL fault is indicated.
