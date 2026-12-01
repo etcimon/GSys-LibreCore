@@ -2,7 +2,7 @@ import base64,sys
 sys.path.insert(0,'verif/regress/remote')
 import testharness_proxy as th
 script='''#!/bin/bash
-for i in $(seq 1 36); do
+for i in $(seq 1 120); do
   python3 /opt/testharness/tracedb/ingest.py --db /opt/testharness/tracedb/hyp8-trace.sqlite --force hyp8-bootwitness-camref-openwrt64sbi1m >/dev/null 2>&1
   python3 /opt/testharness/tracedb/ingest.py --db /opt/testharness/tracedb/hyp8-trace.sqlite --force hyp8-bootwitness-camref-openwrt64sbi1mup >/dev/null 2>&1
   python3 /opt/testharness/tracedb/ingest.py --db /opt/testharness/tracedb/hyp8-trace.sqlite --force hyp8-bootwitness-camref-openwrt64sbi1msh >/dev/null 2>&1

@@ -9,7 +9,7 @@ PATS=[('MEMORY','Memory:'),('SLUB','SLUB:'),('SMP','smp:'),('CLKSRC','clocksourc
 out=open('/opt/testharness/runs/bootwatch10-openwrt.log','a',buffering=1)
 seen=set();last={}
 out.write(time.strftime('%F %T')+' WATCH10_START\n')
-for i in range(360):
+for i in range(1200):
     for d in D:
         root=Path('/opt/testharness/runs')/d/'output'
         cyc='?'
