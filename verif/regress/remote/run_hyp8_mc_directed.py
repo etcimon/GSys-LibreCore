@@ -125,6 +125,7 @@ TESTS = [
     ('mc_sstc_sv39',          'mc_sstc_sv39.S',          [], 'pass'),
     ('mc_sstc_nonnest',       'mc_sstc_nonnest.S',       [], 'pass'),
     ('mc_sstc_linuxorder',    'mc_sstc_linuxorder.S',    [], 'pass'),
+    ('mc_time_rate',         'mc_time_rate.S',          [], 'info'),
     ('mc_sstc_reset_hit',     'mc_sstc_reset_hit.S',     [], 'pass'),
     ('mc_sstc_rw',            'mc_sstc_rw.S',            [], 'pass'),
     ('mc_sstc_state',         'mc_sstc_state.S',         [], 'pass'),
@@ -223,6 +224,33 @@ TESTS = [
     ('mc_smode_ptprobe',      'mc_smode_ptprobe.S',       [], 'oracle_neg'),
 ]
 
+# Target topology of the integration build, keyed by SOFT_LADDER_BUILD_TARGET.
+# Keep this in lockstep with hyp8-build-harness.sh; it is evidence metadata,
+# not a software-configurable property of the test ELF.
+TARGET_TOPOLOGY = {
+    'g6lc64_hyp8': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_smt2': {'harts': 2, 'cores': 1},
+    'g6lc64_hyp8_l3': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_deep': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_mmu_staged': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_iqsteer2': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_arb1': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_aes3': {'harts': 1, 'cores': 1},
+    'g6lc64_hyp8_mc': {'harts': 8, 'cores': 4},
+    'g6lc64_hyp8_mc_arb1': {'harts': 8, 'cores': 4},
+    'g6lc64_hyp8_mc_grpslow': {'harts': 8, 'cores': 4},
+    'g6lc64_hyp8_mc_sleep': {'harts': 8, 'cores': 4},
+}
+
+# Tests whose stated purpose is impossible on smaller topologies. In
+# particular, NHARTS is only a software compile-time shape control: it cannot
+# create harts that the model does not contain. mc_inval_bp_stress requires a
+# second physical core because sibling threads share the same local cache.
+MIN_TOPOLOGY = {
+    'mc_wrongpath_window': {'harts': 2, 'cores': 1},
+    'mc_inval_bp_stress': {'harts': 2, 'cores': 2},
+}
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -259,8 +287,21 @@ def main():
     missing = [n for n in subset if n not in names]
     assert not missing, f'unknown tests: {missing}'
 
+    build_target = None
+    try:
+        build_cmd = json.loads((intdir / 'command-build.json').read_text())
+        build_target = build_cmd.get('env', {}).get('SOFT_LADDER_BUILD_TARGET')
+    except (OSError, json.JSONDecodeError):
+        pass
+    topology = TARGET_TOPOLOGY.get(build_target)
+    topology_record = {'buildTarget': build_target,
+                       'harts': topology.get('harts') if topology else None,
+                       'cores': topology.get('cores') if topology else None,
+                       'known': topology is not None}
+
     summary = {'intTag': tag, 'modelSha256': model_sha,
                'nativeTuning': results['build'].get('nativeTuning'),
+               'topology': topology_record,
                'srcDir': str(src_dir), 'tests': {}}
     rc_all = 0
     for entry0 in selected:
@@ -271,6 +312,22 @@ def main():
             summary['tests'][name] = {'state': 'no_source', 'src': src_name}
             print(f'{name}: NO_SOURCE {src}')
             rc_all = 1
+            continue
+        required = MIN_TOPOLOGY.get(name)
+        if required and topology and (
+                topology['harts'] < required['harts'] or
+                topology['cores'] < required['cores']):
+            entry = {'state': 'skipped_model_topology', 'src': src_name,
+                     'kind': kind, 'required': required,
+                     'modelTopology': topology,
+                     'reason': 'test purpose requires harts/cores absent from this model'}
+            summary['tests'][name] = entry
+            blob = json.dumps(summary, indent=2)
+            (out / 'mc-directed-results.json').write_text(blob)
+            (out / 'smokes-results.json').write_text(blob)
+            print(f"{name}: skipped_model_topology "
+                  f"need={required['harts']}h/{required['cores']}c "
+                  f"model={topology['harts']}h/{topology['cores']}c", flush=True)
             continue
         elf = elf_dir / f'{name}.elf'
         bld = out / f'{name}.gcc.log'
@@ -405,8 +462,10 @@ def main():
     # is the recognised 'smoke' kind, so mirror the summary there too.
     (out / 'smokes-results.json').write_text(blob)
     npass = sum(1 for t in summary['tests'].values() if t.get('state') == 'pass')
+    nskip = sum(1 for t in summary['tests'].values()
+                if t.get('state') == 'skipped_model_topology')
     ntot = len(summary['tests'])
-    print(f'mc-directed: {npass}/{ntot} pass on {tag}')
+    print(f'mc-directed: {npass}/{ntot} pass on {tag} ({nskip} topology skips)')
     return rc_all
 
 
