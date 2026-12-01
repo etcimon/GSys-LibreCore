@@ -19105,3 +19105,14 @@ Both advertise the canonical implemented extension list including `sstc`, `zicnt
 ## 2026-12-01 legacy-timer M-mode overhead directly symbolized
 
 Added PC-fraction and OpenSBI-symbol histograms. In the non-SSTC direct-shell witness after cycle 100M, about 20% of sampled PCs are in low physical firmware text rather than Linux virtual text. Exact OpenSBI symbols are dominated by `spin_lock`, `sbi_sse_process_pending_events`, `sbi_ecall_handler`, `sbi_trap_handler`, `sbi_ecall_time_handler`, and `sbi_timer_event_start`. This directly confirms that the missing diagnostic/embedded-DT `sstc` advertisement causes repeated legacy SBI timer trap processing. The corrected SSTC witnesses are the right controlled experiment; the fixed canonical firmware still cannot be altered.
+
+## 2026-12-01 canonical-rate timebase correction launched
+
+A second diagnostic device-tree scaling fault was identified. The accelerated DTs used `timebase-frequency = <1000000>` while the canonical integration advertises 12.5 MHz, matching the harness/core relationship of one `time` tick per four core cycles. Linux is built with `CONFIG_HZ=100`; therefore the 1 MHz diagnostic timebase causes a timer tick every 10,000 time ticks, or about 40,000 core cycles, while the canonical-rate timebase gives one tick every 125,000 time ticks, or about 500,000 core cycles. The diagnostic configuration therefore imposes about 12.5x artificial periodic timer-interrupt overhead in addition to the legacy M-mode timer path when `sstc` is absent. This is diagnostic harness misconfiguration, not an RTL fault.
+
+The first-pass SSTC witnesses were stopped during their early scan and replaced with canonical-rate corrected witnesses:
+
+- `hyp8-bootwitness-camref-openwrtblshzsstc12-500`, firmware sha256 `bc7254041f3b0ba9ba291a67e8a2a0b33d2065336df192889af4c74a24d702cc`
+- `hyp8-bootwitness-camref-openwrtinitxsstc12-800`, firmware sha256 `6df348f223a3a51c5785d745aad3a4044acc7f06085e754c54f91a0262b928e7`
+
+Both advertise `sstc` and use `timebase-frequency = <12500000>`. They are diagnostic-only; the canonical acceptance firmware remains byte-identical.

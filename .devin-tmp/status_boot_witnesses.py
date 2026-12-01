@@ -4,7 +4,7 @@ import testharness_proxy as th
 remote='''
 from pathlib import Path
 import re,subprocess
-tags=['hyp8-bootwitness-camref-openwrtblshzfast500','hyp8-bootwitness-camref-openwrtinitzfast800','hyp8-bootwitness-camref-openwrtinitxsstc800','hyp8-bootwitness-camref-openwrtblshzsstc500','hyp8-bootwitness-camref-canonical2500r']
+tags=['hyp8-bootwitness-camref-openwrtblshzfast500','hyp8-bootwitness-camref-openwrtinitzfast800','hyp8-bootwitness-camref-openwrtinitxsstc12-800','hyp8-bootwitness-camref-openwrtblshzsstc12-500','hyp8-bootwitness-camref-canonical2500r']
 print('automation:')
 p=subprocess.run(['ps','-eo','pid,args'],capture_output=True,text=True)
 for line in p.stdout.splitlines():
