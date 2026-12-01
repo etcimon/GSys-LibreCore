@@ -19,7 +19,7 @@ for line in p.stdout.splitlines():
  m=re.search(r'cyc=(\d+) hart=0 retired=\d+ last_pc=([0-9a-f]+)',line)
  if m:rows.append((int(m.group(1)),int(m.group(2),16)))
 print('rows',len(rows),'last',rows[-1] if rows else None)
-for start in [33_000_000,60_000_000,66_000_000]:
+for start in [40_000_000,42_000_000,44_000_000]:
  sel=[(c,pc) for c,pc in rows if c>=start];hc=collections.Counter(pc for c,pc in sel);hs=collections.Counter()
  for pc,n in hc.items():s,o=lookup(pc);hs[(s,pc&~0xfff)]+=n
  print('WINDOW',start,'samples',len(sel))
