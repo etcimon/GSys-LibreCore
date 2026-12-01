@@ -19701,3 +19701,16 @@ The corrected 32 MiB exact-mini direct-shell witness passed the first major memo
 Force ingestion reached **39.35M cycles**. The 9.38 MiB available-memory figure confirms that the 32 MiB configuration is tight but not immediately unbootable. The prior slow region was finite page/memblock initialization; the witness is now past it. This also reduces the value of the stopped 64 MiB fallback, though it remains available if a later memory-artifact failure appears.
 
 The exact mini initramfs contents were audited. It includes `/bin/busybox`, `/bin/sh` and `/bin/ash` symlinks, musl `libc.so`, the `ld-musl-riscv64.so.1` dynamic-loader symlink, `libgcc_s.so.1`, `/dev/console`, `/dev/null`, and the basic directory skeleton. Therefore a later failure to execute `rdinit=/bin/sh` would be meaningful evidence, not an obvious missing-loader packaging artifact.
+
+### Exact-mini reached SSTC clocksource and early scheduler setup
+
+The corrected exact-mini witness is now well past memory initialization. By **43.6M cycles** it had printed:
+
+- `riscv: providing IPIs using SBI IPI extension`
+- `clocksource: riscv_clocksource`
+- `sched_clock: 64 bits at 13MHz`
+- `riscv-timer: Timer interrupt in S-mode is available via sstc extension`
+- `Calibrating delay loop (skipped)`
+- mount-cache initialization lines
+
+This is another positive machine-integration checkpoint: the corrected direct UART, SBI IPI discovery, clocksource, and SSTC timer paths are all operating on the unchanged camref2 model. The corrected full-init witness is slightly behind at **35.9M cycles**, currently completing memory initialization with `Total pages: 16128`. No fault signature is present.
