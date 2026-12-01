@@ -19364,3 +19364,32 @@ Replacement `hyp8-bootwitness-camref-openwrtinitrngj12-800` preserves the true u
 ## 2026-12-01 full-init diagnostic temporarily paused for host efficiency
 
 The jitterless full-init witness (`initblj12`) and jitterless direct-shell control (`blshj12`) duplicate nearly all kernel-init work until the end of `do_initcalls`. Running both concurrently with canonical and the corrected seeded-CRNG witness saturated much of the host and slowed every witness. After force-ingesting `initblj12` through 6.65M cycles, it was deliberately paused. Current active diagnostics are canonical2500r, `initrngj12` (true seeded CRNG), and `blshj12` (fastest userspace control). Once the direct-shell control reaches userspace evidence and retires, the full-init jitterless witness can be relaunched with more host capacity. Automation was cleaned and validated for the active set.
+
+## MESSAGE 293-296 — OpenSBI scan attribution and automation health confirmation
+
+### OpenSBI scan attribution for the corrected jitterless diagnostics
+The direct-shell witness `hyp8-bootwitness-camref-openwrtblshj12-500` remains in the expected
+pre-Linux OpenSBI scan. Symbolized `last_pc` samples through 10M cycles show 105/200 samples in
+`fdt_offset_ptr`, 26 in `fdt_next_tag`, and smaller counts in `fdt_get_property*`,
+`sbi_memset`, `sbi_memcpy`, `sbi_memcmp`, and `sanitize_domain`. This is serial libfdt/OpenSBI
+initialization work, not a control-flow fault. The diagnostic DTB is already small (about 3KB,
+74 DTS lines, one `cpu@` node), and the firmware is already using the minimized `hyp8min`
+OpenSBI configuration, so this is a fixed scan/probe boot cost rather than an accidentally huge
+multi-hart tree. The current active witnesses should therefore be allowed to cross this phase;
+restarting them for speculative scan optimization would discard useful progress.
+
+### Canonical crypto retirement class
+Canonical post-492M-cycle census delta shows approximately 1.736M retired instructions over
+6.0M cycles (IPC 0.289), dominated by 1.431M ALU instructions plus 139k loads and 101k stores.
+This matches real Blake2s/ChaCha/entropy computation rather than the degenerate scalar-random
+diagnostic loop, which had a flat multiply/branch-only arithmetic signature. It further supports
+the established software/platform boot-scaling attribution.
+
+### Automation health
+`autostop-diag.py` pid 833353 is running and syntax-valid. An accidental duplicate autostop
+instance started during health verification was immediately terminated, leaving only the
+original instance. `bootwatch_active.py` and `auto-ingest-active.sh` are also active.
+
+### Fault state
+No `%Error`, assertion, panic, oops, or BUG appears in the canonical, direct-shell, or
+seeded-CRNG witness logs. No new architectural RTL fault is currently confirmed.
