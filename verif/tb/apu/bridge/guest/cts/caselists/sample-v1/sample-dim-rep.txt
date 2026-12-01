@@ -1,0 +1,6 @@
+dEQP-VK.glsl.texture_functions.texture.sampler1d_fixed_compute
+dEQP-VK.glsl.texture_functions.texture.sampler1darray_fixed_compute
+dEQP-VK.texture.filtering.3d.formats.r8g8b8a8_unorm.r8g8b8a8_unorm_nearest_compute
+dEQP-VK.texture.filtering.3d.sizes.3x7x5.linear_compute
+dEQP-VK.texture.filtering.cube.sizes.8x8.nearest.non_seamless_compute
+dEQP-VK.texture.filtering.cube.sizes.8x8.nearest.seamless_compute
