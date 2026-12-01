@@ -19733,3 +19733,15 @@ There is no repeated illegal-control-flow signature and no durable retirement st
 ### Corrected diagnostics through clocksource/RCU/ASID setup
 
 The exact-mini direct-shell witness reached **50.1M cycles** and printed RCU Tasks Trace setup, 16-bit ASID allocator initialization, and hierarchical SRCU initialization. The corrected full-init witness reached **47.6M cycles** and is through the same clocksource/SSTC/mount-cache region. Canonical ingestion reached **740.95M cycles**; it remains healthy in finite kernel work. No witness shows a panic, oops, BUG, assertion, `%Error`, or durable retirement freeze.
+
+### Canonical 640-740M PC histogram remains dominated by finite SHA3/jitterentropy work
+
+Cycle-binned canonical `cycprog` PCs from 640M through the partial 740M bin are consistently dominated by:
+
+- `keccakf_round`
+- `crypto_sha3_update`
+- `crypto_sha3_final`
+- `jent_entropy_init`
+- occasional scheduler/allocator/copy samples
+
+This is a stable compute-intensive distribution rather than a repeating control-flow fault, UART loop, exception loop, or retirement freeze. Together with the scalar retirement-rate match, it confirms that canonical is simply paying the historical jitterentropy cost.
