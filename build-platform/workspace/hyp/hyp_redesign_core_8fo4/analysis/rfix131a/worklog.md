@@ -19217,3 +19217,25 @@ Canonical milestone comparison so far:
 - DMA atomic pools about 353.8M
 
 Canonical therefore tracks the expected downstream sequence. Its post-futex PC distribution remains dominated by finite Blake2s/ChaCha/random/slab work. No hard stall or architectural fault evidence exists.
+
+## 2026-12-01 driver/network initcall costs measured; no hundred-million-cycle kernel initcall yet
+
+The corrected full-init witness reached TCP hash-table initialization by about 108.75M cycles. Exact cycle-delta initcall evidence now includes:
+
+- `inet_init` 4.5M cycles
+- `check_unaligned_access_boot_cpu` 3.2M
+- `chr_dev_init` 2.9M
+- `of_platform_default_populate_init` 1.95M
+- `net_dev_init` 1.25M
+- `ethnl_init` 1.05M
+- `irq_sysfs_init` 1.05M
+- `pcrypt_init` 1.0M
+- `usb_init` 900k
+- `init_scsi` 900k
+- `sock_init` 850k
+- `edac_init` 650k
+- `ata_init` 600k
+
+No pending initcall remained at the ingestion point. The blacklist removes several of these rows, but the measured saving is only on the order of millions to tens of millions of cycles, not hundreds of millions. Therefore the historical full-boot cost is unlikely to be explained by these driver initcalls alone. The remaining major candidates are initramfs unpacking/rootfs population, canonical random/slab crypto scaling with 256MiB memory, userspace procd/service initialization, and harness console/timer overhead.
+
+Canonical progressed normally to PTP/EDAC by about 398.5M cycles. The corrected blacklisted direct-shell diagnostic reached SMP by about 53.15M. No panic/oops/BUG/assertion/%Error or hard-stall evidence exists.
