@@ -19756,3 +19756,11 @@ The corrected exact-mini witness reached **54.55M cycles** and completed the sin
 It then continued into device-tree/core-device registration (`Duplicate name in cluster0, renamed to core0#N`), which is expected with the reduced diagnostic DTB. The corrected full-init witness is close behind and has also entered SMP bring-up. This is further positive evidence that SBI IPI/timer machinery and Linux scheduler initialization are functioning on the unchanged model.
 
 Blacklist exactness was audited against the Linux `System.map`: all 52 exact-mini entries and all 42 corrected full-init entries resolve to real kernel symbols, with no duplicates or missing names. Therefore any remaining slow boot behavior is not caused by silently ineffective blacklist strings.
+
+### Corrected full-init witness completed unaligned-access measurement
+
+The corrected full-init witness printed at **63.95M cycles**:
+
+`cpu0: Ratio of byte access time to unaligned word access is 0.95, unaligned accesses are slow`
+
+This is positive functional evidence for the misaligned-access path and confirms that the expensive measurement is finite. The witness was force-ingested through **64.817M cycles** with no error signature. The exact-mini witness is slightly behind in the same general post-DMA/early-driver region.
