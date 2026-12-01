@@ -4,7 +4,7 @@ import testharness_proxy as th
 script=r'''
 import time,re
 from pathlib import Path
-D='hyp8-bootwitness-camref-openwrtfastdbg600'
+D='hyp8-bootwitness-camref-openwrtfastuartdbg600'
 out=open('/opt/testharness/runs/initcallwatch-fastdbg.log','a',buffering=1)
 out.write(time.strftime('%F %T')+' INITCALLWATCH_START\n')
 best={}
