@@ -19060,3 +19060,7 @@ Two decisive downstream milestones were reached and force-ingested:
 2. The no-`initcall_debug` direct-shell control `hyp8-bootwitness-camref-openwrtblshzfast500` passed `Memory:`, `SLUB:`, SMP bring-up, `clocksource: jiffies`, and futex initialization by cycle 65.6M. The normal-init fast control passed memory/SLUB and is following behind. Occasional low physical PCs are transient firmware/exception activity; retirement remains continuous and no fault signature has appeared.
 
 `hyp8-bootwitness-camref-openwrtinitzlog8-800`, the corrected loglevel-8 cost-distribution witness, entered Linux and is in memory initialization. Its initcall lines should become visible once execution reaches `do_initcalls`.
+
+## 2026-12-01 fast shell enters initcall-era device/network setup
+
+By approximately cycle 71M, `hyp8-bootwitness-camref-openwrtblshzfast500` printed `NET: Registered PF_NETLINK/PF_ROUTE protocol family` followed by both DMA atomic-pool lines. This is post-futex initcall-era progress on the direct-mmio32-UART direct-shell diagnostic. By cycle 76.4M it continued retiring normally, with no panic/oops/BUG/assertion/`%Error`. The corrected loglevel-8 full-init witness passed SLUB by approximately cycle 31.4M and will expose exact initcall costs after reaching `do_initcalls`. Canonical2500r passed SLUB and continued into downstream initialization at cycle 255.2M.
