@@ -828,10 +828,16 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                 if t:
                     m = RE_KTIME.match(t)
                     run.uart.append((len(run.uart) + 1, None, float(m.group(1)) if m else None, t))
-        if any('G6LC_LINUX_SHELL' in u[3] for u in run.uart):
-            run.verdict = 'shell'
-        elif any('Kernel panic' in u[3] or 'Oops' in u[3] for u in run.uart):
+        if any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
             run.verdict = 'kernel-error'
+        elif any('G6LC_LINUX_SHELL' in u[3] or
+                 'Please press Enter to activate this console' in u[3] or
+                 "can't access tty" in u[3] for u in run.uart):
+            run.verdict = 'shell'
+        elif any(' as init process' in u[3] or
+                 'init: Console is alive' in u[3] or
+                 'procd:' in u[3] for u in run.uart):
+            run.verdict = 'userspace'
         elif run.verdict is None:
             run.verdict = 'no-shell'
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
