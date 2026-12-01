@@ -18794,3 +18794,58 @@ prior diagnostic firmware. It also uses the diagnostic fast-`memcpy` OpenSBI
 build. The corresponding witness is `hyp8-bootwitness-camref-openwrtleansh300`.
 This remains non-acceptance firmware; canonical2500r is unchanged and is now in
 Linux memory initialization.
+
+## rfix131a-66 -- duplicated built-in console command line isolated; no-hvc diagnostics relaunched
+
+The accelerated diagnostic boots were still carrying the OpenWrt kernel's
+compiled-in command line because the kernel configuration has
+`CONFIG_CMDLINE_EXTEND=y` and:
+
+```text
+CONFIG_CMDLINE="console=ttyS0,115200n8 console=hvc0 earlycon=sbi maxcpus=2 uio_pdrv_genirq.of_id=g6lc,ai-matrix"
+```
+
+Thus the diagnostic device-tree bootargs were only a prefix. The effective
+command line still enabled the hvc/SBI console in addition to direct ttyS0 and
+still allowed the two-CPU hotplug path. For example the direct-UART diagnostic
+printed:
+
+```text
+console=ttyS0 earlycon=uart8250,mmio32,0x10000000 pty.legacy_count=0 initcall_debug console=ttyS0,115200n8 console=hvc0 earlycon=sbi maxcpus=2 uio_pdrv_genirq.of_id=g6lc,ai-matrix
+```
+
+This explained a substantial remaining diagnostic cost: after earlycon every
+printk still used the direct UART *and* the expensive SBI console path, and the
+kernel still attempted the unnecessary second-CPU bring-up. It is a diagnostic
+firmware configuration artifact, not a CPU fault.
+
+The exact uncompressed command-line fragment occurs three times in the OpenWrt
+kernel image. A non-acceptance binary patch replaces only:
+
+```text
+console=hvc0 earlycon=sbi maxcpus=2
+```
+
+with same-length spaces in all three plain-text copies. It does not alter the
+canonical acceptance firmware. Two corrected diagnostic images were produced:
+
+- `fw1cpu-openwrt-fastuartdbgnohvc`, sha256
+  `9e59a8e381eaaec2cdeb8a264c68d504bb2adc101c10af89f3529a78e8b283b9`,
+  direct mmio32 UART plus `initcall_debug`;
+- `fw1cpu-openwrt-leanshnohvc`, sha256
+  `c2bf53c5f6c7f951e34e8ef75fc3873afb466d4a659759d0a415a12b04b470d5`,
+  lean DT, direct shell, fast-`memcpy` OpenSBI, and direct mmio32 UART.
+
+Before replacement, the superseded witnesses were force-ingested and stopped:
+`openwrtfastuartdbg600` at 50,593,336 cycles,
+`openwrtfastuartsh12m300` at 38,195,845 cycles, and `openwrtleansh300` at
+19,599,852 cycles. Their evidence remains in the trace database. The corrected
+witnesses are:
+
+- `hyp8-bootwitness-camref-openwrtfastuartdbgnh600`, pid 280291, 600M-cycle
+  budget;
+- `hyp8-bootwitness-camref-openwrtleanshnh300`, pid 280436, 300M-cycle budget.
+
+Remote watcher/ingestion automation was restarted for these two diagnostics
+plus the unchanged canonical acceptance witness `canonical2500r`. Canonical
+firmware, camref2 model identity, and the acceptance criteria are unchanged.
