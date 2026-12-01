@@ -18953,3 +18953,16 @@ Correction to the timebase wording above: the 12.5 MHz DT timebase is the realis
 ## 2026-12-01 accelerated blacklist witness reaches SLUB
 
 `hyp8-bootwitness-camref-openwrtblsh300` completed early memory initialization and printed `Memory: 41456K/65536K available` followed by `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1` at approximately 40M cycles. This validates the zero-random/no-freelist-random diagnostic path on the unchanged camref2 model: it bypasses the long canonical early-random crypto phase and reaches downstream kernel initialization without an assertion, panic, oops, or `%Error`. It has not yet entered the visible initcall-debug stream.
+
+## 2026-12-01 diagnostic zero-random rejection-loop fault corrected
+
+The post-SLUB silence in `openwrtblsh300` was root-caused as a diagnostic firmware defect, not an RTL or harness fault. The scalar acceleration patched `get_random_u32` and `get_random_u64` to return zero, but did not patch `__get_random_u32_below`. Linux implements the latter with reciprocal multiplication and rejection sampling; with a constant zero random source, a non-power-of-two/divisor ceiling can leave `(u32)mult == 0` below the rejection bound forever. PC sampling confirmed execution almost entirely inside `__get_random_u32_below` after the SLUB line. This is a self-inflicted non-acceptance firmware bug.
+
+The two affected witnesses were ingested and deliberately stopped. A corrected diagnostic image now patches all three scalar entry points (`get_random_u32`, `get_random_u64`, and `__get_random_u32_below`) to return zero immediately:
+
+- image sha256 `44a35855046e42ce5d1dfeb96aa4de2bd377d5971a9b53c2ac5b4250694e996c`
+- firmware `fw1cpu-openwrt-blshzrb` sha256 `ac72a6851897e3dd66c44006707309d9ba17fd2db775445ea8ed7384b0a984d4`
+- witness `hyp8-bootwitness-camref-openwrtblshzrb500`, 500M-cycle budget
+- same direct-mmio32-UART, blacklist, direct-shell, minimized-OpenSBI-scan, 1MHz diagnostic-timebase configuration
+
+Canonical acceptance firmware remains unmodified and unaffected.
