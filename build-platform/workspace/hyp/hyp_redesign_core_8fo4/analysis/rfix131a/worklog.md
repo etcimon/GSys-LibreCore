@@ -19501,3 +19501,7 @@ At matching cycles in the post-initrd entropy phase, the current camref2 canonic
 | 586M | 157,530,141 / 0.269 | 157,967,440 / 0.270 |
 
 This is ordinary finite software work at essentially the historical rate, not a new durable stall or throughput collapse. In the 584-586M interval canonical retired 571,870 instructions versus 563,531 historically, so the small absolute retirement offset is not monotonic evidence of a camref2 regression. The remaining large canonical silence remains consistent with the previously attributed jitterentropy/crypto interval.
+
+### Direct-shell diagnostic reaches serial-driver phase
+
+`blshj12` reached the post-block/PCI phase and printed `Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled` at roughly 107.25M cycles. The switchtec-to-serial interval was only about 6M cycles in this jitterless diagnostic, versus roughly 85M cycles in the historical canonical-like boot where jitterentropy/crypto work dominates. This is direct timing confirmation that the diagnostic jitter blacklist removes the expected hidden entropy phase rather than masking a control-flow failure. PC samples after 105M are now kernfs/slab/printk/driver-registration work rather than a freeze. The huge gzip initramfs inflation phase also appears to have finished or stopped dominating by that point. Full-init `initblj12` is healthy in memory initialization around 30.3M cycles; canonical2500r remains healthy around 590.45M cycles in the entropy phase.
