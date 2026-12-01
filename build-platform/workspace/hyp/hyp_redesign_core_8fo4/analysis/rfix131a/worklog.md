@@ -19630,3 +19630,16 @@ A cycle-binned PC histogram of scalar witness `hyp8-osbi-scalar-r127m` shows the
 The corrected 32 MiB exact-mini direct-shell witness completed OpenSBI handoff and entered Linux by ~19.2-20.4M cycles. It detects SBI v2.0 plus TIME/IPI/RFENCE and uses the direct `uart8250,mmio32` boot console. Force ingestion reached **20.4M cycles** (verdict `no-shell`, as expected this early). This validates that the rebuilt exact-mini firmware and corrected blacklist are structurally bootable on the unchanged camref2 model.
 
 A separate canonical watcher is now armed. It will force-ingest and stop canonical only on positive userspace evidence (`Please press Enter`, shell job-control evidence, or `procd`) or decisive failure output (`Kernel panic`, `Oops`, `BUG:`, `%Error`). It does not alter the canonical run or firmware.
+
+### Corrected harness CPU affinity topology
+
+The earlier “physical-core pair” pinning was wrong on this host. Linux numbers hyperthread siblings as `(0,6)`, `(1,7)`, `(2,8)`, `(3,9)`, `(4,10)`, and `(5,11)`, not adjacent pairs. Consequently the 64 MiB fallback had been pinned to CPUs 6-7, overlapping the hyperthread siblings of canonical/mini physical cores, while the other witnesses were spread across separate physical cores rather than owning a core pair.
+
+Affinity was corrected without restarting any witness:
+
+- canonical pid 216539 -> CPUs `0,6`
+- 32 MiB exact-mini pid 1028118 -> CPUs `1,7`
+- corrected full-init pid 1033944 -> CPUs `2,8`
+- 64 MiB exact-mini fallback pid 1046229 -> CPUs `3,9`
+
+CPUs `4,10` and `5,11` remain spare. This is harness resource management only; it does not change RTL, firmware, or evidence interpretation.
