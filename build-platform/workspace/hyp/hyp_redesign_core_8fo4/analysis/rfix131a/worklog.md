@@ -19078,3 +19078,7 @@ PC sampling after the unaligned-access milestone shows `initcall_blacklisted` pl
 Promoted the isolated LSQ CAM cross-word regression into `verif/regress/remote/hyp8/run_lsq_cam_xwref_leaf.sh` and the remote closure. Local WSL validation passed the positive test and caught the no-crossword mutation: `PASS run_lsq_cam_xwref_leaf`. Commit `c4c1eb62a`.
 
 The corrected loglevel-8 witness now emits real initcall-debug lines, validating the logging fix. First parsed costs include `spawn_ksoftirqd` 70us, `rcu_spawn_gp_kthread` 60us, `srcu_bootup_announce` 30us, and `asids_init` 20us (virtual kernel time); `cpu_stop_init` was pending at ingestion cycle 49.45M. This is the first clean initcall cost-distribution evidence.
+
+## 2026-12-01 initcall costs measured in core cycles
+
+Added `.devin-tmp/analyze_initcall_cycles.py`, which joins `calling` and `returned` initcall-debug UART rows by name and uses the trace database's per-UART-line cycle numbers. First loglevel-8 results: `spawn_ksoftirqd` 650k cycles, `rcu_spawn_gp_kthread` 550k, `srcu_bootup_announce` 350k, `asids_init` 300k. Even initcalls reporting `0 usecs` cost about 150k-200k core cycles each because the two `%pS` initcall messages must be symbolized and emitted. This quantifies why initcall-debug boots are much slower than the no-debug fast controls and validates the decision to use those controls for userspace evidence.
