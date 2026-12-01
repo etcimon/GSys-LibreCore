@@ -19439,3 +19439,7 @@ The true seeded-CRNG witness `initrngj12` was force-ingested through 24.1M cycle
 ## 2026-12-01 jitterless direct-shell witness passes memory/SLUB
 
 `hyp8-bootwitness-camref-openwrtblshj12-500` printed `Memory: 41584K/65536K available` and `SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1`, then was force-ingested through 38.5M cycles. PC attribution for the preceding slow region is ordinary memory/page initialization (`memmap_init_range`, memblock iteration, bootmem reservation, page-freeing and direct-UART printk paths), not a machine-control freeze. The witness continues retiring normally toward post-SLUB clocksource/scheduler initialization.
+
+## 2026-12-01 direct-shell clocksource timing
+
+Trace-db attribution for `blshj12`: `Memory:` 37.05M, `SLUB:` 37.8M, `riscv_clocksource` 41.05M cycles. The corrected one-CPU/12.5MHz/SSTC diagnostic is therefore crossing early memory initialization much faster than canonical while preserving normal timer architecture. It was force-ingested through 41.55M cycles and continues retiring normally.
