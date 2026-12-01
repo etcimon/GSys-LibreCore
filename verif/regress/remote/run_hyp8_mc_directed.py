@@ -132,6 +132,9 @@ TESTS = [
     # mc_rdtime_trial: Linux random.c trial-loop rdtime discrimination
     # probe; info-only, encodes num_different+1 in tohost bits [20:8].
     ('mc_rdtime_trial',       'mc_rdtime_trial.S',       [], 'info'),
+    # mc_random_below_mul: exact Linux __get_random_u32_below reciprocal-
+    # multiply/rejection arithmetic shape isolated from the CRNG boot witness.
+    ('mc_random_below_mul',   'mc_random_below_mul.S',   [], 'pass'),
     # mc_printc_dep: OpenSBI printc-shaped prologue/epilogue, same-line
     # store->load forwarding, and alternating emit_empty wrong-path squash
     # churn -- the phys-reg lifetime wedge shape seen in the boot witness.
