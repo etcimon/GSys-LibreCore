@@ -18920,3 +18920,16 @@ initcall blacklist attack the second. It also confirms that the 2.5G-cycle
 canonical budget has the right order of magnitude. Canonical acceptance remains
 unchanged; this historical witness is evidence for cost distribution, not a
 substitute for the camref2 acceptance boot.
+
+## 2026-12-01 canonical post-memory cost attribution correction
+
+The first pass over the canonical2500r stall census raised a memory-latency hypothesis because the steady post-`Memory:` window retires only IPC 0.302 while issuing about 34k data-cache misses per 2M cycles. The corrected per-window head-state split does **not** prove that memory latency is the primary binder. In the steady window:
+
+- retired mix: approximately 83.5% ALU, 7.5% loads, 5.6% stores, 3.3% branches;
+- during cycles with no commit acknowledgement, the in-order head is most often an already-issued ALU operation (`inflight alu` about 51% of those cycles), with loads about 11% and stores about 9%;
+- `notissued alu` is only about 15% of those no-commit cycles;
+- MSHR-full cycles are only about 1.1%, so the memory system is not saturating its miss-tracking capacity.
+
+PC attribution for the same canonical window places execution predominantly in `blake2s_compress_generic`, `sha1_transform`, AES key/mixing code, `_get_random_bytes`, and `strlen_zbb`. The kernel's generic ChaCha implementation is compiled without rotate instructions: the sampled loop contains paired `slliw`/`srliw` plus `or` for every rotation and many `sext.w` operations. Thus the immediate cost is scalar generic crypto/bit-manipulation dependency chains in early random/SLUB initialization, not a hard CPU fault and not yet a proven memory-system fault. This also explains why the zero-random diagnostic kernels are the correct downstream-boot controls. Any OoO scheduler or memory-latency performance improvement requires a separate controlled probe; the canonical boot evidence alone does not localize such a fault.
+
+A positive correctness data point is that canonical execution spends substantial time in `strlen_zbb` without an illegal-instruction trap, so the Zbb implementation is being exercised on the acceptance path even though the generic crypto code was not compiled to use rotate instructions.
