@@ -7643,3 +7643,7 @@ Canonical400 has since advanced beyond allocator initialization: UART now includ
 ### Canonical reaches clocksource initialization
 
 At approximately 260.15M core cycles the unmodified canonical witness printed `clocksource: riscv_clocksource` and `sched_clock: 64 bit`, after RCU, riscv-intc, PLIC, and SRCU initialization. Thus the canonical boot has reached the timer/clocksource phase and the prior random crypto-dominated phase was finite initialization work. This is a major unmodified-firmware milestone and further weakens any hypothesis of a timer-delivery or pipeline freeze fault. The following execution sample is in low M-mode firmware, consistent with SBI/firmware interaction during clockevent setup rather than architectural evidence of failure.
+
+### Canonical reaches real hvc0 console handoff
+
+At approximately 261.5M core cycles, canonical400 printed `Console: colour dummy device 80x25` followed by `printk: console [hvc0] enabled`, with guest timestamps advancing (`0.015105`, `0.020690`, `0.028256`). This means the unmodified canonical boot has progressed through clocksource initialization into console handoff and continuing kernel init. It is direct downstream evidence on the production-equivalent model while the exact camref witnesses continue their long OpenSBI prologue.
