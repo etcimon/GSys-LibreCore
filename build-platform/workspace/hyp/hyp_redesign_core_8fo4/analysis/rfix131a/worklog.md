@@ -19431,3 +19431,7 @@ unpacking/workingset, still without panic/oops/BUG/assertion/`%Error`.
 
 Active witness evidence was force-ingested into the trace database at 30.95M (blshj12), 20.35M
 (initrngj12), and 515.0M (canonical2500r) cycles.
+
+## 2026-12-01 seeded-CRNG witness retired after hypothesis confirmation
+
+The true seeded-CRNG witness `initrngj12` was force-ingested through 24.1M cycles and deliberately stopped after its decisive evidence was captured: the real scalar-random kernel consumed the DT seed and printed `random: crng init done` at about 18.75M cycles without the former rejection loop. Retiring it is a host-capacity decision, not a fault verdict; capacity now concentrates on the canonical acceptance boot and the faster jitterless direct-shell userspace control.
