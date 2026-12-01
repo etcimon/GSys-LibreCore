@@ -19064,3 +19064,7 @@ Two decisive downstream milestones were reached and force-ingested:
 ## 2026-12-01 fast shell enters initcall-era device/network setup
 
 By approximately cycle 71M, `hyp8-bootwitness-camref-openwrtblshzfast500` printed `NET: Registered PF_NETLINK/PF_ROUTE protocol family` followed by both DMA atomic-pool lines. This is post-futex initcall-era progress on the direct-mmio32-UART direct-shell diagnostic. By cycle 76.4M it continued retiring normally, with no panic/oops/BUG/assertion/`%Error`. The corrected loglevel-8 full-init witness passed SLUB by approximately cycle 31.4M and will expose exact initcall costs after reaching `do_initcalls`. Canonical2500r passed SLUB and continued into downstream initialization at cycle 255.2M.
+
+## 2026-12-01 automation restarted; unaligned-access milestone reached
+
+The boot watch/ingest/auto-stop helper processes had exited and were restarted as remote pids 521575-521577. Current witnesses were force-ingested through cycles: zfast 77.6M, initzfast 54.7M, initzlog8 32.05M, canonical2500r 255.85M. The direct-shell fast witness reached `cpu0: Ratio of byte access time to unaligned word access is 0.95, unaligned accesses are slow`, confirming continued downstream initcall-era progress. Canonical2500r is now printing post-SLUB RCU initialization lines.
