@@ -19146,3 +19146,14 @@ Ran the isolated supervisor-timer suite on the unchanged acceptance model `hyp8-
 This validates that using SSTC in corrected diagnostic DTs is architecturally sound on the camref2 acceptance model. It does not alter the fixed canonical firmware, which still underadvertises `sstc`.
 
 Also launched `hyp8-bootwitness-camref-openwrtinitfastsstc12-800`, a full-init corrected diagnostic without `initcall_debug`, firmware sha256 `11b4f4d73c8293e0cd0fccbf699862687ae1b0a8d7131d76f17a6b90053a7ca0`. It is the fast full-OpenWrt path while `initxsstc12` measures initcall costs.
+
+## 2026-12-01 canonical SMP milestone reached and ingested
+
+The unmodified canonical camref acceptance witness reached `smp: Brought up 1 node, 1 CPU` at 317.25M cycles and was force-ingested at 320.35M cycles. Historical calibration for the same milestone was 314.28M cycles, so canonical is within roughly 1% of the prior finite-boot timing after the long random/SLUB phase. This is strong evidence against a hard downstream stall or new RTL correctness fault.
+
+Exact canonical milestones in the current database:
+
+- `SLUB:` 246.65M cycles
+- `smp: Brought up 1 node, 1 CPU` 317.25M cycles
+
+The next expected canonical milestones are `clocksource: jiffies`, futex initialization, PF_NETLINK, clocksource switch, PF_INET/PF_UNIX, initramfs unpack, `Run /init`, and console activation.
