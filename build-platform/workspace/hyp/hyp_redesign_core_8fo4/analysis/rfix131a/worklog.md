@@ -19764,3 +19764,5 @@ The corrected full-init witness printed at **63.95M cycles**:
 `cpu0: Ratio of byte access time to unaligned word access is 0.95, unaligned accesses are slow`
 
 This is positive functional evidence for the misaligned-access path and confirms that the expensive measurement is finite. The witness was force-ingested through **64.817M cycles** with no error signature. The exact-mini witness is slightly behind in the same general post-DMA/early-driver region.
+
+Canonical watcher policy was tightened further. `procd` output is valuable userspace evidence and the trace database will classify it as `userspace`, but it is not enough to terminate the acceptance run because the goal is completion of the full OpenWrt boot. The canonical watcher now stops only for console activation, shell/job-control evidence, or decisive failure output. This preserves the stronger evidence needed for final acceptance instead of stopping at the first init-process message.
