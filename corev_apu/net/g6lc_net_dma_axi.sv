@@ -102,7 +102,7 @@ module g6lc_net_dma_axi #(
   logic [63:0] wrq_head0;
   logic wrq_contig1, wrq_contig2, wrq_contig3;
 
-  logic write_active, write_busy, write_full, write_fire, read_fire;
+  logic write_active, write_busy, read_full, write_full, write_fire, read_fire;
   logic ar_hs, r_hs, aw_hs, w_hs;
 
   assign write_active = wphase_q != WIdle;
