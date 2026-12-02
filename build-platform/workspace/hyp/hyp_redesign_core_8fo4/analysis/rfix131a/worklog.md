@@ -20299,3 +20299,14 @@ Exact cycle-attributed milestones now show:
 - xrdl7 is now in visible VFS extraction/path-attribute work (`setattr_prepare`), while xrd is in slab/VFS cleanup after late-init completion.
 
 This is the decisive interval for the selective xrdl7 experiment: if the blacklisted late leaf/sysfs/BPF-iterator initcalls dominate the post-SDHCI cost, xrdl7 should reach `clk` well before the roughly 203.7M-cycle position implied by applying xrd's 73.1M `unpack -> clk` interval unmodified. `clk` is not yet userspace evidence: full external-initrd extraction can continue after it, and `Freeing initrd`/`Run /init` remain the decisive downstream milestones.
+
+### 2026-12-02 — xrdl7 blacklist removes most of the late-init cost
+
+The selective late-init blacklist is now quantitatively validated:
+
+- xrd: `Unpacking initramfs` **125.70M** -> `clk: Disabling unused clocks` **198.80M**, a **73.10M-cycle** interval.
+- xrdl7: `Unpacking initramfs` **130.55M** -> `clk: Disabling unused clocks` **144.00M**, a **13.45M-cycle** interval.
+
+Thus the xrdl7 late leaf/sysfs/BPF-iterator blacklist removed about **59.65M cycles (~82%)** of the post-initramfs-start late-init interval while preserving core networking and reaching the same kernel milestones without panic/Oops/BUG. This confirms the earlier PC-attribution diagnosis: the compressed boot's large silent interval was dominated by kernfs/sysfs/slab/deferred late-init work, not gzip inflation.
+
+The remaining bottleneck is now explicit: neither xrd nor xrdl7 has reached `Freeing initrd`, `Run /init`, procd, or shell evidence. Both are in path/dentry/VFS work (`path_lookupat`, `__d_lookup_unhash`) after `clk`, meaning full external-rootfs extraction is the current blocker before `wait_for_initramfs()` can release userspace. On a single hart, asynchronous extraction does not eliminate the work; it only interleaves it with late initcalls. This is finite software extraction cost, not a freeze.
