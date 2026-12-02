@@ -19823,3 +19823,9 @@ All ten existing Storamic checkpoint/csrfix run directories were force-ingested.
 - Every csrfix case is a harness/build-packaging failure (`firmware build failed`), not execution evidence.
 
 This assertion is not yet attributed to the single-hart camref2 acceptance configuration: it was observed only in the older multicore aggregate and specifically in `gen_core[1]`. It is therefore a multicore/csr-bank fault lead, not a blocker for the first single-hart Storamic acceptance witness. The full-memory scalar witness will provide the correct attribution experiment.
+
+## 2026-12-01 — first full-memory Storamic acceptance build fault found and fixed
+
+The first full-memory Storamic PGO training run exposed the intended scaling fault before Linux boot: after the artificial initial power-cut pulse, the simulation RAM performs a one-word-per-cycle volatile clear. At the canonical 256 MiB window that is 33,554,432 cycles before `boot_ready`, so a 2M-cycle PGO run never initialized the endpoint and the hart remained paused. The run ended with `[preload] ckpt boot_ready` absent and no useful retirement evidence. Small checkpoint tests initialized at about 32k cycles only because their memory window was about 32k words; this is an artifact of initial boot-memory modeling, not a Linux or core failure.
+
+Fixed as a simulation-model boot optimization without weakening runtime power-cut semantics: `BootPowerCut` is now a parameter through checkpoint model → endpoint → native composition → attach → testharness. Runtime `power_cut_i` still clears volatile RAM. `G6LC_STORAMIC_CKPT_NO_BOOT_CLEAR`, selected by `HYP8_STORAMIC_CKPT_NO_BOOT_CLEAR=1`, skips only the artificial initial preload wipe so the boot image remains in memory at power-up, matching ordinary acceptance-memory behavior. This is a simulation-binding optimization, not a silicon architectural claim.

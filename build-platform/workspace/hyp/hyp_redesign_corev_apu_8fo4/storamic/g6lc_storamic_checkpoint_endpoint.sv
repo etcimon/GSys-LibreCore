@@ -9,6 +9,9 @@ module g6lc_storamic_checkpoint_endpoint #(
   parameter int unsigned RawFlashBytes = 1024,
   parameter int unsigned RspCycles = 0,
   parameter int unsigned TimeoutCycles = 4096,
+  // Simulation-model boot optimization. 1 preserves the legacy initial
+  // power-cut volatile-RAM clear; 0 leaves the preloaded boot image intact.
+  parameter bit BootPowerCut = 1'b1,
   parameter type req_t = g6lc_storamic_pkg::axi_req_t,
   parameter type resp_t = g6lc_storamic_pkg::axi_resp_t,
   parameter type ctrl_req_t = g6lc_storamic_pkg::axil_req_t,
@@ -116,7 +119,7 @@ module g6lc_storamic_checkpoint_endpoint #(
     g6lc_storamic_checkpoint_model #(
       .NumProducers(NumProducers), .ModelBytes(int'(Cfg.ModelBytes)),
       .RawFlashBytes(RawFlashBytes), .RamRspCycles(RspCycles), .FlashRspCycles(RspCycles),
-      .TimeoutCycles(TimeoutCycles)
+      .TimeoutCycles(TimeoutCycles), .BootPowerCut(BootPowerCut)
     ) media (
       .clk_i, .rst_ni, .present_i, .identity_valid_i(identity_valid_i && providers_ready),
       .protection_ok_i(protection_ok_i && providers_ready), .power_cut_i, .module_id_i,

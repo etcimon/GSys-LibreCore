@@ -194,6 +194,8 @@ esac
 TARGET_CFLAGS="$TARGET_CFLAGS -DG6LC_TB_NCORES=$TARGET_NCORES"
 if [[ "${HYP8_STORAMIC_CKPT:-0}" == "1" ]]; then
   TARGET_VLT_DEFS="$TARGET_VLT_DEFS -DG6LC_STORAMIC_CKPT"
+  [[ "${HYP8_STORAMIC_CKPT_NO_BOOT_CLEAR:-0}" == "1" ]] &&
+    TARGET_VLT_DEFS="$TARGET_VLT_DEFS -DG6LC_STORAMIC_CKPT_NO_BOOT_CLEAR"
   # The native endpoint needs the simulation model backing: without
   # G6LC_STORAMIC_MODEL, g6lc_storamic_soc_cfg_pkg::make_cfg yields
   # ProfileOff, the endpoint's ConfigLegal fails and it elaborates gen_refuse

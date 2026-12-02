@@ -1305,6 +1305,11 @@ module g6lc_testharness #(
       (64'(STORAMIC_CKPT_WORDS) * 64'd256 > 64'hffff_ffff)
           ? 32'hffff_ffff
           : int'(64'(STORAMIC_CKPT_WORDS) * 64'd256);
+`ifdef G6LC_STORAMIC_CKPT_NO_BOOT_CLEAR
+  localparam bit STORAMIC_CKPT_BOOT_POWER_CUT = 1'b0;
+`else
+  localparam bit STORAMIC_CKPT_BOOT_POWER_CUT = 1'b1;
+`endif
 
   g6lc_storamic_soc_cfg_pkg::ckpt_plat_in_t  ckpt_in;
   g6lc_storamic_soc_cfg_pkg::ckpt_plat_out_t ckpt_out;
@@ -1452,7 +1457,8 @@ module g6lc_testharness #(
     .DataWidth(AXI_DATA_WIDTH), .UserWidth(AXI_USER_WIDTH),
     .ModelBase(g6lc_soc::DRAMBase), .ModelWords(STORAMIC_CKPT_WORDS),
     .CkptRawFlashBytes(STORAMIC_CKPT_FLASH), .CkptRspCycles(STORAMIC_CKPT_RSP),
-    .CkptTimeoutCycles(STORAMIC_CKPT_TIMEOUT)
+    .CkptTimeoutCycles(STORAMIC_CKPT_TIMEOUT),
+    .CkptBootPowerCut(STORAMIC_CKPT_BOOT_POWER_CUT)
   ) i_ckpt_attach (
     .clk_i, .rst_ni(ndmreset_n), .testmode_i(test_en),
     .slave(dram_lat),

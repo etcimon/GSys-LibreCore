@@ -11,7 +11,11 @@ module g6lc_storamic_checkpoint_model #(
   parameter int unsigned FlashRspCycles = 0,
   parameter int unsigned StageEntries = 4,
   parameter int unsigned CommitCycles = 4,
-  parameter int unsigned TimeoutCycles = 4096
+  parameter int unsigned TimeoutCycles = 4096,
+  // The initial boot-cut models volatile RAM losing the testbench preload.
+  // Runtime power cuts always retain that semantic; BootPowerCut=0 only
+  // optimizes the artificial initial preload wipe for boot acceptance runs.
+  parameter bit BootPowerCut = 1'b1
 ) (
   input logic clk_i, rst_ni,
   input logic present_i, identity_valid_i, protection_ok_i, power_cut_i,
@@ -151,7 +155,7 @@ module g6lc_storamic_checkpoint_model #(
     .clk_i, .rst_ni, .mem_ready_o, .mem_req_i(rr), .mem_gnt_o(rg), .mem_we_i(rw),
     .mem_addr_i(ra), .mem_wdata_i(rd), .mem_be_i(rb), .mem_tag_i(rt),
     .mem_rvalid_o(rrv), .mem_rdata_o(rdata), .mem_error_o(re), .mem_tag_o(returned_tag),
-    .power_cut_i(power_cut_i || boot_cut_q), .save_i(prepare_ram), .restore_i(1'b0),
+    .power_cut_i(power_cut_i || (BootPowerCut && boot_cut_q)), .save_i(prepare_ram), .restore_i(1'b0),
     .checkpoint_valid_i(checkpoint_valid_o), .checkpoint_bank_i(cp_bank),
     .checkpoint_commit_i(commit_ram), .checkpoint_abort_i(abort_ram), .maintenance_i(maintenance),
     .checkpoint_prepared_o(prepared), .checkpoint_prepared_bank_o(prepared_bank),

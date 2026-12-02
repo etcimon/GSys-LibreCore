@@ -19,6 +19,7 @@ module g6lc_storamic_native_ckpt #(
   // Restore a valid checkpoint automatically after reset (C6b). Off leaves a
   // booted-locked endpoint locked: nothing else can issue that RESTORE.
   parameter bit BootRecovery = 1'b1,
+  parameter bit BootPowerCut = 1'b1,
   parameter type policy_t = logic [31:0],
   parameter type req_t = g6lc_storamic_pkg::axi_req_t,
   parameter type resp_t = g6lc_storamic_pkg::axi_resp_t,
@@ -133,7 +134,7 @@ module g6lc_storamic_native_ckpt #(
 
   g6lc_storamic_checkpoint_endpoint #(
     .Cfg(Cfg), .NumProducers(NumProducers), .RawFlashBytes(RawFlashBytes),
-    .RspCycles(RspCycles), .TimeoutCycles(TimeoutCycles),
+    .RspCycles(RspCycles), .TimeoutCycles(TimeoutCycles), .BootPowerCut(BootPowerCut),
     .req_t(req_t), .resp_t(resp_t), .ctrl_req_t(ctrl_req_t), .ctrl_resp_t(ctrl_resp_t)
   ) endpoint (
     .clk_i, .rst_ni, .testmode_i,

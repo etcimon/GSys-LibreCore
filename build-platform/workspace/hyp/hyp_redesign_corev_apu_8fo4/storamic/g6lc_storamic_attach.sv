@@ -12,6 +12,7 @@ module g6lc_storamic_attach #(
   parameter int unsigned CkptRspCycles = 0,
   parameter int unsigned CkptTimeoutCycles = 0,
   parameter bit CkptBootRecovery = 1'b1,
+  parameter bit CkptBootPowerCut = 1'b1,
   parameter int unsigned DramClass = 0,
   parameter int unsigned NrChannels = 1,
   parameter int unsigned IdWidth = 4,
@@ -245,6 +246,7 @@ module g6lc_storamic_attach #(
       .Cfg(CkptCfg), .NumIngress(3), .NumProviders(5), .NumProducers(3),
       .RawFlashBytes(CkptRawFlashBytes), .RspCycles(CkptRspCycles),
       .TimeoutCycles(CkptTimeoutEff), .BootRecovery(CkptBootRecovery),
+      .BootPowerCut(CkptBootPowerCut),
       .policy_t(logic [31:0]), .req_t(req_t), .resp_t(resp_t),
       .ctrl_req_t(g6lc_storamic_pkg::axil_req_t),
       .ctrl_resp_t(g6lc_storamic_pkg::axil_resp_t)
