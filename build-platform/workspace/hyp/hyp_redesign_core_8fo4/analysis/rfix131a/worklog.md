@@ -20335,3 +20335,27 @@ Prepared but did not launch `fw1cpu-openwrt-initblj12xrdzfast0i`, sha256 `7def24
 - initrd memory range and reserved-memory guard correct.
 
 This is a diagnostic control only. It should be launched only when a physical-core pair is free; starting it now on hyperthread siblings would slow the two high-value extraction witnesses that are already deep into the same interval.
+
+### 2026-12-02 — Live memory introspection makes full-rootfs extraction directly measurable
+
+A new non-invasive diagnostic technique is now validated for the fixed-model witnesses. The Verilator process's DRAM backing store was located through `/proc/<pid>/maps` and read with `sudo /proc/<pid>/mem`; no simulation state was modified. The external initrd bytes and kernel image layout were used to derive the backing offset and the RISC-V kernel virtual/physical mapping. This permits direct reads of the kernel's static initramfs FSM variables (`state`, `victim`, `this_header`, `byte_count`, `body_len`, `name_len`, `collected`, and friends) while the boot continues.
+
+For xrdl7 at about **185M cycles**, the FSM was healthy and actively extracting:
+
+- external initrd span: `0x6f7200` bytes (**7,303,680** bytes);
+- extraction position: about `0xe4fb8` (**937,912** bytes, **12.84%** of the archive);
+- state transitions observed in `CopyFile`/`SkipIt`, with a valid open `wfile`;
+- current filename read directly from memory: `etc/uci-defaults/50-dnsmasq-migrate-ipset.sh`;
+- cpio-order lookup places that file at entry **235 of 837** entries including the trailer.
+
+This is strong positive evidence that the post-`clk` interval is genuine per-entry CPIO/VFS extraction work, not an RTL freeze or a harness wedge. It also explains why uncompressed extraction remains expensive despite removing gzip: the witness still has hundreds of small-file pathname, dentry, inode, mode/ownership, symlink, and page-cache operations to perform. The large `bin/busybox` file is early in the archive (entry 3), while large shared-library/copy costs remain later (for example `lib/libc.so`, entry 260, body about 472 KiB, and `sbin/procd`, entry 398).
+
+Witness scheduling was adjusted using that evidence:
+
+- xrd was force-ingested and then **SIGSTOPped** as a preserved redundant high-fidelity extraction control; it can be resumed if a direct comparison is needed.
+- The compressed full-init r2 control was briefly resumed, force-ingested, and then parked again because it was still only in early memory initialization.
+- The much further-advanced `hyp8-bootwitness-camref-openwrtblshzmini64-500` direct-shell control was resumed on physical cores `2,5`. It was already at about **87.5M cycles**, uses `rdinit=/bin/sh`, and is the fastest diagnostic path to genuine userspace evidence. Its command line still has the historical `+tohost_addr=0x80041730` memory-overwrite hazard, so any terminal `tohost` result must be interpreted with the already-established memory-layout caveat.
+- xrdl7 continues uninterrupted on physical cores `3,4` as the full-rootfs extraction witness.
+- The reduced-rate ingestion loop now tracks mini64 and xrdl7 rather than parked witnesses.
+
+No canonical acceptance parameter, firmware image, model binary, or acceptance criterion was changed.
