@@ -20623,3 +20623,28 @@ Remote UTC 12:44 evidence:
   pre-abort interval is ordinary exec/init work rather than a hard freeze:
   `proc_setup_self`, printk, slab, `path_openat`, `vma_to_resize`, rwsem,
   allocation, and scheduler activity (`resched_curr` at the final heartbeat).
+
+## 2026-12-02 — Canonical late-init comparison and post-pass handoff preflight
+
+Remote UTC 12:54 ingestion evidence:
+
+* Canonical force-ingested through 1.36305B cycles: 27,637 events, 278 UART
+  events, 27,261 PC samples, verdict `no-shell`. UART has advanced beyond
+  PF_INET6 into PF_PACKET and 8021q initialization. Correct-symbol PC
+  attribution in the 1.348-1.362B window is dominated by ordinary software
+  work: `blake2s_compress_generic`, memcpy/memset/strlen, kernfs/sysfs,
+  scheduler, spinlock, and network initialization. In the prior shell-reaching
+  witness, the PF_INET6-to-`clk` interval was also dominated by kernfs and
+  BLAKE2s work. Thus canonical continues to match the known finite late-init
+  trajectory rather than exhibiting a new machine-control fault.
+* Store-only mini force-ingested through 55.75M cycles, verdict `no-shell`;
+  live log reached 54.8M before ingestion and remains exact through at least
+  50.0M. Combined-repair mini force-ingested through 50.85M cycles and remains
+  exact through at least 45.1M. No `%Error` or convergence abort in either.
+* The paused fast full-rootfs diagnostic remains ingested through 31.80M and
+  stopped. Its `witness.json` and stopped pid 1904683 are intact. The
+  post-pass capacity watcher is running and has correct inputs: it will only
+  retire the store-only mini after the exactness watcher reports
+  `PASS beyond-old-abort`, force-ingest first, then repin/resume imcr8sf on
+  physical cores 2,5. No capacity handoff occurs if convergence validation
+  fails.
