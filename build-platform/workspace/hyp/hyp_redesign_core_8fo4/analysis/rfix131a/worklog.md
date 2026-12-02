@@ -19895,3 +19895,23 @@ A new watcher validated the final model hash and launched `hyp8-bootwitness-camr
 Early cross-model evidence is exact: at 50k, 100k, 200k, 400k, and 600k cycles the original bopt witness and clean bopt2 witness report identical retired counts and identical `last_pc` values (for example 161,627 retired and PC `0x800128ac` at 600k). Thus the no-trace PGO rebuild is functionally consistent at boot-start granularity, while any wall-clock performance benefit remains to be measured over a longer interval.
 
 Live witness affinity was corrected again after discovering that the actual host topology numbers hyperthread siblings as `(0,6)...(5,11)`. Canonical is now on `0,6`, mini64 on `1,7`, full-init on `2,8`, original Storamic on `3,9`, and bopt2 Storamic on `4,10`, leaving core `5,11` mostly available for infrastructure. This is harness scheduling only and does not alter evidence semantics. Lightweight ingestion, boot milestone, checkpoint-state, and autostop automation now includes both Storamic witness tags.
+
+### 2026-12-02 — host-thread topology corrected; scalar Lua/clock-skip build experiment launched
+
+A live placement experiment showed that the prior “hyperthread pair” pinning was the wrong performance topology for dual-threaded Verilator witnesses. On this host siblings are `(0,6)...(5,11)`; assigning both simulation threads to one sibling pair makes them share a physical core. Repinning canonical to two different physical cores (`0,1`) and clean Storamic bopt2 to two different physical cores (`3,4`) produced a large immediate throughput improvement in the same boot phase: canonical has sustained roughly **13-15k cycles/s** in several post-repin intervals versus roughly **6.5k cycles/s** before, and bopt2 briefly sustained ~15k cycles/s immediately after repinning. Exact rates remain workload-phase dependent, but separate physical cores are now clearly the preferred harness placement.
+
+To fund that placement without losing evidence, two redundant diagnostics were **paused with SIGSTOP, not terminated**: mini64 pid 1178074 at ~87.5M cycles and original Storamic bopt pid 1299106 at ~23.4M cycles. Their output and process state remain resumable. Current priority placement is canonical on physical cores 0/1, full-init on core 2, clean bopt2 on cores 3/4, and build work on core 5.
+
+A first optimized scalar Storamic build (`bopt3`) using the existing MC-oriented `hyp8_mc_perf.lua` policy failed before compilation because the explicit policy required transforms with zero scalar matches (`packed-rows`, `tiled-columns`, `scatter-eq-mask`). Diagnosis against the generated scalar TUs showed which checked transforms do exist: `packed-mux-rows` 249, `strided-bit-columns` 1024, `circular-age-compare` 4917, `wide-mux-guard` 115, plus 5593 assertion-guard hoist opportunities. A new scalar-specific policy `hyp8_scalar_perf.lua` was therefore added. It keeps assertions enabled, uses sink clock-skip opportunistically and the bitwise-mux DFG peephole, and applies only transforms validated as present in the scalar generated model. A trial run against the actual failed bopt3 model output succeeded with:
+
+- 122 translated units
+- `packedMuxRows=249`
+- `stridedBitColumns=1024`
+- `circularAgeCompares=4917`
+- `wideMuxGuards=115`
+- `assertGuardHoists=5593`
+- sink clock-skip active: 3 groups, 12 deferred calls, 17 triggers dropped
+
+`PYTHONPATH=verif/regress/remote python3 -m unittest verif/regress/remote/test_g6lc_hyp8_tuning.py` passes locally: 15 tests, 10 run and 5 skipped, OK.
+
+The corrected integration `hyp8-integ-poshead-camref2-storamic-bopt4` was launched with the clkskip-capable Verilator toolchain, `hyp8_scalar_perf.lua`, sink clock-skip, scalar Hyp8/Storamic full-memory configuration, assertions enabled, and the same no-trace 2M-cycle canonical-firmware PGO training. It is pinned to core 5 hyperthreads while building. A watcher for `hyp8-bootwitness-camref-storamicbopt4-2500` is armed, and lightweight ingestion/milestone/autostop automation includes the new tag. This is a simulator-throughput experiment only; it is not acceptance evidence until boot-retirement parity with the existing Storamic witness is established.
