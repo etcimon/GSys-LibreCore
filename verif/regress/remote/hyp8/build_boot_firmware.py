@@ -152,7 +152,7 @@ def main():
     for port in range(NET_PORTS):
         nodes.append(f"""        virtio_mmio@{0x30008000 + port * 0x200:x} {{
             compatible = "virtio,mmio";
-            reg = <0x0 {0x30008000 + port * 0x200:x} 0x0 0x200>;
+            reg = <0x0 0x{0x30008000 + port * 0x200:x} 0x0 0x200>;
             interrupt-parent = <&PLIC0>;
             interrupts = <{12 + port}>;
         }};
