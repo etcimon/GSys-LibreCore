@@ -12,6 +12,8 @@ run() {
   grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
 }
 run tb_g6lc_net_crc "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc.sv"
+run tb_g6lc_net_crc32x8 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc32x8.sv"
+run tb_g6lc_net_mac_tx64 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_tx64.sv"
 run tb_g6lc_net_mac_tx "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_tx.sv"
 run tb_g6lc_net_mac_rx "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_rx.sv"
 run tb_g6lc_net_virtio_mmio "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv" "$ROOT/verif/tb/net/tb_g6lc_net_virtio_mmio.sv"
@@ -28,4 +30,4 @@ run tb_g6lc_net_inval_join "$ROOT/corev_apu/net/g6lc_net_inval_join.sv" "$ROOT/v
 run tb_g6lc_net_inval_cdc "$ROOT/corev_apu/net/g6lc_net_inval_cdc.sv" "$ROOT/verif/tb/net/tb_g6lc_net_inval_cdc.sv"
 run tb_g6lc_net_async_fifo "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/verif/tb/net/tb_g6lc_net_async_fifo.sv"
 run tb_g6lc_net_gmii "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_gmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_gmii_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_gmii.sv"
-echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii)"
+echo "PASS run-net-ci (crc,crc32x8,mac-tx64,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii)"
