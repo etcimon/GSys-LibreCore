@@ -20203,3 +20203,17 @@ Canonical PC histograms after the 565.90M-cycle `Freeing initrd memory` mileston
 This evidence further validates the diagnostic decision to blacklist `jent_mod_init` in xrd/xrdl7: jitterentropy is a canonical software bottleneck that would otherwise dominate the diagnostic boot and obscure the initramfs/late-init comparison. Canonical remains unchanged and continues as the fixed acceptance witness.
 
 Meanwhile xrd's 109-113.5M slice shows `memcpy` in 20/90 samples plus `shmem_add_to_page_cache`, `shmem_recalc_inode`, `copy_page_from_iter_atomic`, xarray, LRU, and memcg accounting. This is direct uncompressed rootfs extraction/page-cache population evidence. There are still no gzip decompressor samples.
+
+### 2026-12-02 — xrdl7 command-line truncation identified; z0 fast asset corrected
+
+The running xrdl7 witness's effective kernel command line is exactly 1000 visible bytes and ends with `uio_pdrv_genirq.of_id=g6lc,ai-mat`; the final `rix` of `ai-matrix` is truncated by the RISC-V command-line limit after OpenSBI appends the console and UIO properties. This does **not** invalidate the current late-init diagnostic: all blacklist entries occur before the truncation point and are intact, and the boot is not dependent on the matrix UIO binding. It does mean the running xrdl7 control should not be used for matrix-device validation.
+
+The prepared empty-embedded z0 asset was corrected before launch. Its DTS removes the redundant initial `console=ttyS0` token while preserving `earlycon`; OpenSBI still appends the real `console=ttyS0,115200n8` parameter. The corrected asset is:
+
+- firmware directory/tag `fw1cpu-openwrt-initblj12xrdl7z0`
+- corrected firmware sha256 `ddf144a4545d93c5ec4d3d2c7416c03487e4adca1ae1eb3a23d52e61537f1ac0`
+- DT bootargs length 893 bytes, effective post-append length 989 bytes
+- effective tail verified as the complete `uio_pdrv_genirq.of_id=g6lc,ai-matrix`
+- exact uncompressed full CPIO segment and trailer-only embedded archive still present
+
+This supersedes the previously recorded z0 firmware sha256 `4f0713e6d290a516327316613a10aa6764735bbd1603fc8e700aa8629881234b`. The z0 asset remains prepared but not launched.
