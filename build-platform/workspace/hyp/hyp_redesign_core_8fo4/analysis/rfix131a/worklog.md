@@ -20477,3 +20477,11 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - Launched integration `hyp8-integ-poshead-camref2-stqloopfix2` with the same pinned Verilator/PGO configuration as the store-only control. The original store-only integration `hyp8-integ-poshead-camref2-stqloopfix` is intentionally retained as an A/B control.
 - Verified the first mini watcher configuration before relying on it: firmware sha256 `9c1cabdc1ed83daa0a74c469b5494ac11a071154f7151dc7ec14038e32307fbe`, budget 200M cycles, `+tohost_addr=0x80041730`, `G6LC_SIM_THREADS=2`, and taskset `2,5` (distinct physical cores 2 and 5 on this host). It uses the canonical-shaped diagnostic plusargs (`rvfi_notrace`, `core_notrace`, progress, stall census, hang dump, stats).
 - Host topology confirmed: logical sibling pairs are `(0,6)`, `(1,7)`, `(2,8)`, `(3,9)`, `(4,10)`, `(5,11)`. Thus witness pairs `0,1`, `3,4`, and `2,5` occupy distinct physical cores.
+
+### Zicclsm leaf validation
+
+- Added S0 to `verif/tb/core/tb_g6lc_zicclsm_hyp8.sv`: with `flush_i` asserted, unrelated load/store completion facts must remain visible while `ctrl_o.valid`, pop strobes, and replay are suppressed.
+- Local Verilator 5.020 leaf result: `PASS tb_g6lc_zicclsm_hyp8 pass_ld=9 pass_st=3`.
+- The existing `G6LC_MUT_ZICCLSM_TID_SWALLOW` negative mutation remains fatal in S1 (`ZICCLSM_OOO_TID_SWALLOW`), so the leaf still kills the original mutation.
+- Committed `8421d63bb` (`Test LSU completion visibility during flush`).
+- Seeded the corrected second watcher `hyp8-bootwitness-camref-stqloopfix2mini64-200` (pid 1935307). It waits for `hyp8-integ-poshead-camref2-stqloopfix2` and uses the same verified firmware, tohost, budget, plusargs, and `2,5` CPU pair as the store-only control. An incorrectly named duplicate watcher was killed before it could launch anything.
