@@ -3,7 +3,7 @@
 // the upstream testbench harness + peripherals — all simulation-only logic
 // (DPI, SimJTAG/SimDTM, TB memories, trace hooks) removed)
 //
-// g6lc_soc: LibreCore SoC top (single physical hart, g6lc64_ooo config).
+// g6lc_soc_top: LibreCore SoC top (single physical hart, g6lc64_ooo config).
 //
 //   clk_core_i   g6lc_hart + L1/L2 pipeline clock
 //   clk_uncore_i SoC fabric clock (xbar, CLINT/PLIC, debug, APB peripherals)
@@ -30,7 +30,7 @@
 `include "register_interface/assign.svh"
 `include "register_interface/typedef.svh"
 
-module g6lc_soc #(
+module g6lc_soc_top #(
   parameter config_pkg::g6lc_cfg_t G6LCCfg =
       build_config_pkg::build_config(g6lc_config_pkg::g6lc_cfg),
   parameter g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_config_pkg::HypCfg,
@@ -247,9 +247,12 @@ module g6lc_soc #(
   logic         plic_pslverr;
 
   // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = legacy Ethernet (unused),
-  // 6:3 = APB timer, 11 = G6LC virtio-net, other 7.. pins external
+  // 6:3 = APB timer, 11..11+NetNumPorts-1 = G6LC virtio-net ports,
+  // other 7.. pins external
   for (genvar irq_i = 7; irq_i < g6lc_soc::NumSources; irq_i++) begin : gen_ext_irq_sources
-    if (irq_i != 11) assign irq_sources[irq_i] = ext_irq_i[irq_i];
+    if (!(G6LC_NET_EN && irq_i >= 11 && irq_i < 11 + G6LCCfg.NetNumPorts)) begin : gen_ext_irq
+      assign irq_sources[irq_i] = ext_irq_i[irq_i];
+    end
   end
   assign irq_sources[2:1] = 2'b0;
 
@@ -420,19 +423,51 @@ module g6lc_soc #(
   // ---------------------------------------------------------------------
   // G6LC virtio-net controller at the legacy Ethernet aperture
   // ---------------------------------------------------------------------
+  logic [G6LCCfg.NetNumPorts-1:0] net_irqs;
+  logic net_inval_valid_unc, net_inval_ready_unc, net_inval_done_unc;
+  logic [63:0] net_inval_addr_unc;
+  logic net_l1_inval_valid, net_l1_inval_ready;
+  logic [63:0] net_l1_inval_addr;
+
   if (G6LC_NET_EN) begin : gen_g6lc_net
     g6lc_net_soc_ep #(
-      .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
+      .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
+      .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500)
     ) i_g6lc_net (
       .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
       .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
       .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
       .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
-      .irq_o(irq_sources[11])
+      .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
+      .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
+      .irqs_o(net_irqs)
     );
+
+    // The endpoint and DMA engine run in the uncore fabric domain, while the
+    // hart invalidation input is in the core domain.  Use a toggle handshake;
+    // destination acceptance is completion for the WT L1 invalidation input.
+    // Configurations with an external inclusive cache hierarchy must instead
+    // route this request through the cluster CMO engine, as g6lc_testharness
+    // does for hyp8.
+    g6lc_net_inval_cdc i_net_inval_cdc (
+      .src_clk_i(clk_uncore_i), .src_rst_ni(ndmreset_n),
+      .src_valid_i(net_inval_valid_unc), .src_addr_i(net_inval_addr_unc),
+      .src_ready_o(net_inval_ready_unc), .src_done_o(net_inval_done_unc),
+      .dst_clk_i(clk_core_i), .dst_rst_ni(core_rst_n),
+      .dst_valid_o(net_l1_inval_valid), .dst_addr_o(net_l1_inval_addr),
+      .dst_ready_i(net_l1_inval_ready)
+    );
+
+    for (genvar net_irq = 0; net_irq < G6LCCfg.NetNumPorts; net_irq++) begin : gen_net_irqs
+      assign irq_sources[11+net_irq] = net_irqs[net_irq];
+    end
   end else begin : gen_no_g6lc_net_dma
     assign net_axi_req = '0;
-    assign irq_sources[11] = 1'b0;
+    assign net_inval_valid_unc = 1'b0;
+    assign net_inval_addr_unc = '0;
+    assign net_l1_inval_valid = 1'b0;
+    assign net_l1_inval_addr = '0;
+    assign net_irqs = '0;
   end
 
   // ---------------------------------------------------------------------
@@ -664,9 +699,9 @@ module g6lc_soc #(
     .rvfi_probes_o       (               ),
     .noc_req_o           ( slv_req[0]    ),
     .noc_resp_i          ( slv_resp[0]   ),
-    .l1_inval_addr_i     ( '0            ),
-    .l1_inval_valid_i    ( 1'b0          ),
-    .l1_inval_ready_o    (               ),
+    .l1_inval_addr_i     ( net_l1_inval_addr  ),
+    .l1_inval_valid_i    ( net_l1_inval_valid ),
+    .l1_inval_ready_o    ( net_l1_inval_ready ),
     .cmo_valid_o         (               ),
     .cmo_op_o            (               ),
     .cmo_addr_o          (               ),
@@ -681,6 +716,8 @@ module g6lc_soc #(
     .l3_pwhold_i         ( 1'b0          ),
     .l2_pf_issue_i       ( 1'b0          ),
     .l2_pf_useful_i      ( 1'b0          ), .coh_sf_filtered_i      ( 1'b0          ), .coh_sf_broadcast_i      ( 1'b0          ),
+    .storamic_pause_i     ( 1'b0          ),
+    .storamic_drained_o   (               ),
     .ai_sb_enq_valid_o   (               ),
     .ai_sb_enq_ready_i   ( 1'b0          ),
     .ai_sb_enq_ticket_i  ( '0            ),

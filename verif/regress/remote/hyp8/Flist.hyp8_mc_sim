@@ -3,7 +3,7 @@
 # ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4 = root of hyp_redesign_corev_apu_8fo4/ in this workspace
 # self-contained: no upstream tree references
 # ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_core_8fo4 = root of hyp_redesign_core_8fo4/ in this workspace
-# TOP: g6lc_soc (synthesizable APU/SoC top — clk_core/clk_uncore domains,
+# TOP: g6lc_soc_top when linted separately (synthesizable APU/SoC top — clk_core/clk_uncore domains,
 #      g6lc_hart + axi_xbar + CLINT/PLIC/DM/bootrom/UART/timer + DRAM port)
 +incdir+${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/
 +incdir+${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/common_cells/include/
@@ -584,9 +584,11 @@ ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_
 # hyp8 SoC integration: registered simple-mem / APB bridges + SoC top
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_axi2mem_reg.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_axi2apb_reg.sv
-# hyp8: g6lc_soc.sv dropped from the SIM flist -- `module g6lc_soc` collides with
-# `package g6lc_soc` (tb/g6lc_soc_pkg.sv) under Verilator V3LinkDot. The TB
-# drives i_cluster directly; the SoC top is a synthesis wrapper only.
+# The synthesis wrapper is named g6lc_soc_top because `package g6lc_soc`
+# (tb/g6lc_soc_pkg.sv) occupies the memory-map namespace. It is compiled here
+# for parse/link coverage and is elaborated separately with --top-module
+# g6lc_soc_top; the simulation top remains g6lc_testharness.
+${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv
 
 # ---- hyp8 sim flavour: TB layer on top of the synthesizable APU flist ----
 # top: g6lc_testharness (clk/rtc/rst/exit_o boundary = stock ariane_testharness)
@@ -605,6 +607,7 @@ ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_dma64.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_axi_slave32.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_inval_join.sv
+${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_inval_cdc.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_port_mem_arb.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_loopback.sv
 ${CVA6_REPO_DIR}/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv
