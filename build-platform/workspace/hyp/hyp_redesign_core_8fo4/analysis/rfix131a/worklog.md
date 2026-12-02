@@ -20421,3 +20421,11 @@ The running rdinit control was replaced once more while still in early boot with
 - ingestion/autostop/bootwatch automation updated and restarted for this final tag.
 
 This is now the intended fast full-userspace experiment: uncompressed archive, naturally co-aligned file payloads, direct `/sbin/init`, and no redundant embedded mini-rootfs. Canonical acceptance remains untouched.
+
+#### Mini direct-shell control reaches late-init boundary
+
+The resumed mini direct-shell control silently extracted its embedded uncompressed mini rootfs (there is no `Unpacking initramfs` print because there is no external initrd in that witness). Guest-memory introspection at **122.6M cycles** showed the cpio parser at archive offset **0xe2e0c**, within about 500 bytes of the 929,792-byte trailer end. By **123.9M cycles** UART printed:
+
+- `clk: Disabling unused clocks`
+
+This is the decisive late-init boundary immediately preceding unused-init-memory release and `rdinit=/bin/sh`. The same control had shown the exact four-byte `memcpy` fallback PC while copying the mod-4-aligned musl libc payload, independently confirming the memcpy-alignment bottleneck in a second boot shape. The mini witness remains active under positive-evidence autostop; the canonical witness is past **1.271B cycles** and remains consistent with the prior finite boot trajectory.
