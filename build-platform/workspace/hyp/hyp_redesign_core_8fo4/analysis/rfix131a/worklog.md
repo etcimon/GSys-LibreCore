@@ -20289,3 +20289,13 @@ At about **193.55M cycles** xrd passed the compressed control's `clk: Disabling 
 xrdl7 has entered the same late interval: serial/ttyS0/EDAC/SDHCI are present and it is at about **128.15M cycles**. Its constant +4-6M offset grew slightly before the target interval, so the decisive comparison is now the post-SDHCI silent length, not the small early offset.
 
 A real harness bottleneck was also corrected operationally: the active trace-DB ingestion loop was continuously force-reingesting eleven witnesses, including stopped/paused witnesses and the multi-hundred-million-cycle canonical log. Because the current ingester is delete/reinsert rather than incremental, this kept a Python ingestion process near 100% CPU almost continuously. The loop now force-ingests only the two active xrd diagnostics every ten minutes and the canonical witness every third iteration. Paused/stopped witnesses remain in the database from their last ingestion and terminal witnesses are force-ingested by autostop/manual evidence capture. The in-flight ingestion child was not interrupted; the replacement loop is armed to start after it exits, avoiding overlapping SQLite writers.
+
+### 2026-12-02 — xrd reaches late-init completion; xrdl7 enters extraction interval
+
+Exact cycle-attributed milestones now show:
+
+- xrd `clk: Disabling unused clocks` at **198.80M cycles** versus **190.45M** in the compressed control, only +8.35M despite preserving networking/core subsystems and carrying the full uncompressed external rootfs.
+- xrdl7 `NET: Registered PF_INET6` at **129.65M** and `Unpacking initramfs...` at **130.55M**, versus xrd at 123.70M/125.70M. The pre-extraction offset is about +4.85M.
+- xrdl7 is now in visible VFS extraction/path-attribute work (`setattr_prepare`), while xrd is in slab/VFS cleanup after late-init completion.
+
+This is the decisive interval for the selective xrdl7 experiment: if the blacklisted late leaf/sysfs/BPF-iterator initcalls dominate the post-SDHCI cost, xrdl7 should reach `clk` well before the roughly 203.7M-cycle position implied by applying xrd's 73.1M `unpack -> clk` interval unmodified. `clk` is not yet userspace evidence: full external-initrd extraction can continue after it, and `Freeing initrd`/`Run /init` remain the decisive downstream milestones.
