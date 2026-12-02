@@ -22,4 +22,5 @@ run tb_g6lc_net_virtio_port   "$ROOT/corev_apu/net/g6lc_net_crc32.sv"   "$ROOT/c
 run tb_g6lc_net_virtio_switch   "$ROOT/corev_apu/net/g6lc_net_crc32.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv"   "$ROOT/corev_apu/net/g6lc_net_txq.sv"   "$ROOT/corev_apu/net/g6lc_net_rxq.sv"   "$ROOT/corev_apu/net/g6lc_net_mem_arb.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_port.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_switch.sv"   "$ROOT/verif/tb/net/tb_g6lc_net_virtio_switch.sv"
 run tb_g6lc_net_dma64 "$ROOT/corev_apu/net/g6lc_net_dma64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_dma64.sv"
 run tb_g6lc_net_axi_slave32 "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_axi_slave32.sv"
-echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32)"
+run tb_g6lc_net_loopback "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/verif/tb/net/tb_g6lc_net_loopback.sv"
+echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32,loopback)"

@@ -82,11 +82,14 @@ module g6lc_net_soc_ep #(
     .eth_rx_last_i(net_rxl)
   );
 
-  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy_stub
-    assign net_txr[p] = 1'b1;
-    assign net_rxv[p] = 1'b0;
-    assign net_rxd[p*8 +: 8] = 8'h0;
-    assign net_rxl[p] = 1'b0;
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy_loopback
+    g6lc_net_loopback #(.Depth(2048)) i_loopback (
+      .clk_i(clk_i), .rst_ni(rst_ni),
+      .tx_valid_i(net_txv[p]), .tx_ready_o(net_txr[p]),
+      .tx_data_i(net_txd[p*8 +: 8]), .tx_eof_i(net_txe[p]),
+      .rx_valid_o(net_rxv[p]), .rx_ready_i(net_rxr[p]),
+      .rx_data_o(net_rxd[p*8 +: 8]), .rx_last_o(net_rxl[p])
+    );
   end
 
   g6lc_net_dma64 i_net_dma64 (
