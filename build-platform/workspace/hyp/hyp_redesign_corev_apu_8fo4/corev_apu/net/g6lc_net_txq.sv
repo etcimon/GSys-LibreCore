@@ -5,8 +5,9 @@
 // It walks one descriptor chain at a time, copies the Ethernet payload into
 // a bounded store-and-forward buffer using pipelined exact-length read chunks,
 // and emits that payload as a contiguous frame
-// stream, then publishes the used-ring element. The packet memory is
-// a leaf-level implementation point for a later SRAM-backed wide FIFO.
+// stream, then publishes the used-ring element. Packet data is stored in a
+// two-port SRAM-backed packet RAM; a four-entry readahead pipeline hides the
+// synchronous macro read latency during emission.
 
 module g6lc_net_txq #(
     parameter integer MaxPacketBytes = 2048,
@@ -66,8 +67,22 @@ module g6lc_net_txq #(
   logic avail_first_captured_q, avail_has_new_q;
   logic [3:0] chain_count_q;
   logic [15:0] pkt_len_q, emit_pos_q;
-  logic [7:0] pkt_mem [0:MaxPacketBytes-1];
   logic fault_q, drop_q;
+
+  // Four-entry emission readahead for the synchronous packet SRAM. Entries are
+  // whole aligned 64-bit packet words. Byte mode consumes one word over up to
+  // eight output beats; wide mode normally consumes one word per beat. Four
+  // entries give the one-cycle macro read latency enough slack to sustain one
+  // wide beat per cycle even when a response, a pop, and a new prefetch occur
+  // in the same cycle.
+  logic [63:0] emit_buf_q [0:3];
+  logic [2:0] emit_buf_count_q;
+  logic [1:0] emit_buf_rptr_q, emit_buf_wptr_q;
+  logic emit_read_outstanding_q;
+  logic [8:0] emit_read_ptr_q;
+  logic pram_write_valid, pram_read_req, pram_read_valid;
+  logic [63:0] pram_write_data, pram_read_data;
+  logic [3:0] pram_write_len;
 
   localparam integer PlPtrW = (PayloadReadDepth > 1) ? $clog2(PayloadReadDepth) : 1;
   localparam logic [PlPtrW:0] PayloadDepthCount = (PlPtrW+1)'(PayloadReadDepth);
@@ -91,15 +106,21 @@ module g6lc_net_txq #(
   assign busy_o = state_q != S_IDLE;
   assign fault_o = fault_q;
   assign last_avail_o = last_avail_q;
+  wire [63:0] emit_word = emit_buf_q[emit_buf_rptr_q];
+  wire frame_fire = frame_valid_o && frame_ready_i;
+  wire emit_word_done = WideOutput ||
+                        (emit_pos_q[2:0] == 3'd7) || frame_last_o;
+  wire emit_word_pop = frame_fire && emit_word_done;
+
   integer ol;
   always_comb begin
     frame8_data_o = 64'h0;
     for (ol = 0; ol < 8; ol++) begin
-      if (emit_pos_q + 16'(ol) < pkt_len_q) frame8_data_o[ol*8 +: 8] = pkt_mem[emit_pos_q + 16'(ol)];
+      if (ol < frame8_len_o) frame8_data_o[ol*8 +: 8] = emit_word[ol*8 +: 8];
     end
   end
-  assign frame_valid_o = state_q == S_EMIT;
-  assign frame_data_o = pkt_mem[emit_pos_q];
+  assign frame_valid_o = (state_q == S_EMIT) && (emit_buf_count_q != 0);
+  assign frame_data_o = emit_word[emit_pos_q[2:0]*8 +: 8];
   assign frame8_len_o = ({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) >= 18'd8 ? 4'd8 :
       4'(pkt_len_q - emit_pos_q);
   assign frame_last_o = WideOutput ?
@@ -130,6 +151,30 @@ module g6lc_net_txq #(
       return remaining[2:0];
     end
   endfunction
+
+  wire [3:0] payload_rsp_len = eff_len(pl_len_q[pl_rptr_q]);
+  wire [16:0] payload_rsp_end = {1'b0, pkt_len_q} + {13'h0, payload_rsp_len};
+  assign pram_write_valid = payload_read_rsp &&
+                            (payload_rsp_end <= 17'(MaxPacketBytes));
+  assign pram_write_data = mem_rdata_i;
+  assign pram_write_len = payload_rsp_len;
+
+  wire [8:0] pkt_last_word = 9'((pkt_len_q - 16'd1) >> 3);
+  wire [3:0] emit_pipe_used = {1'b0, emit_buf_count_q} +
+                              {3'b000, emit_read_outstanding_q};
+  assign pram_read_req = (state_q == S_EMIT) &&
+                         (emit_read_ptr_q <= pkt_last_word) &&
+                         (emit_pipe_used < 4'd4);
+
+  g6lc_net_packet_ram #(
+    .ByteDepth(MaxPacketBytes)
+  ) i_packet_ram (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .write_valid_i(pram_write_valid), .write_byte_addr_i(pkt_len_q),
+    .write_data_i(pram_write_data), .write_len_i(pram_write_len),
+    .read_valid_i(pram_read_req), .read_word_addr_i(emit_read_ptr_q[7:0]),
+    .read_ready_o(), .read_valid_o(pram_read_valid), .read_data_o(pram_read_data)
+  );
 
   // Memory request mux. Reads are exact-length little-endian accesses in this
   // leaf abstraction; writes are naturally aligned strobed 32/16-bit fields.
@@ -197,7 +242,41 @@ module g6lc_net_txq #(
     return len == 0 ? 4'd8 : {1'b0, len};
   endfunction
 
-  integer si;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      emit_buf_count_q <= 3'd0;
+      emit_buf_rptr_q <= 2'd0;
+      emit_buf_wptr_q <= 2'd0;
+      emit_read_outstanding_q <= 1'b0;
+      emit_read_ptr_q <= 9'd0;
+    end else if (!enable_i || state_q != S_EMIT) begin
+      emit_buf_count_q <= 3'd0;
+      emit_buf_rptr_q <= 2'd0;
+      emit_buf_wptr_q <= 2'd0;
+      emit_read_outstanding_q <= 1'b0;
+      emit_read_ptr_q <= 9'd0;
+    end else begin
+      if (pram_read_valid) begin
+        emit_buf_q[emit_buf_wptr_q] <= pram_read_data;
+        emit_buf_wptr_q <= emit_buf_wptr_q + 2'd1;
+      end
+      if (emit_word_pop) emit_buf_rptr_q <= emit_buf_rptr_q + 2'd1;
+
+      unique case ({pram_read_valid, emit_word_pop})
+        2'b10: emit_buf_count_q <= emit_buf_count_q + 3'd1;
+        2'b01: emit_buf_count_q <= emit_buf_count_q - 3'd1;
+        default: emit_buf_count_q <= emit_buf_count_q;
+      endcase
+
+      unique case ({pram_read_req, pram_read_valid})
+        2'b10: emit_read_outstanding_q <= 1'b1;
+        2'b01: emit_read_outstanding_q <= 1'b0;
+        default: emit_read_outstanding_q <= emit_read_outstanding_q;
+      endcase
+      if (pram_read_req) emit_read_ptr_q <= emit_read_ptr_q + 9'd1;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= S_IDLE;
@@ -374,15 +453,11 @@ module g6lc_net_txq #(
             payload_left_q <= payload_left_q - 32'(eff_len(mem_len_o));
           end
           if (payload_read_rsp) begin
-            for (si = 0; si < 8; si++) begin
-              if (si < eff_len(pl_len_q[pl_rptr_q]) && pkt_len_q + si < MaxPacketBytes)
-                pkt_mem[pkt_len_q + si] <= mem_rdata_i[si*8 +: 8];
-            end
-            if (pkt_len_q + eff_len(pl_len_q[pl_rptr_q]) > MaxPacketBytes) begin
+            if (payload_rsp_end > 17'(MaxPacketBytes)) begin
               fault_q <= 1'b1;
               drop_q <= 1'b1;
             end else begin
-              pkt_len_q <= pkt_len_q + 16'(eff_len(pl_len_q[pl_rptr_q]));
+              pkt_len_q <= pkt_len_q + 16'(payload_rsp_len);
             end
           end
           if (drop_q || ((payload_left_q == 0) && (pl_count_q == 0))) begin
