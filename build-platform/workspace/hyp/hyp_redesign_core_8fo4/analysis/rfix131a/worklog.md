@@ -20185,3 +20185,21 @@ Exact trace-DB cycle attribution now gives a much clearer canonical timeline:
 The `Unpacking initramfs` print is significant because Linux emits it only after the built-in archive has been unpacked and the asynchronous worker transitions to the external archive. Thus the canonical embedded compressed-rootfs unpack completed at about 468.45M cycles; the small 908K external archive then finished and was freed by 565.90M. Canonical is therefore no longer in the gzip-extraction phase. The current post-565M cost is late kernel initialization dominated at present by jitterentropy/SHA3; canonical still has not reached the io-scheduler or ttyS0 milestones by 1.086B cycles.
 
 Comparing the uncompressed/xrd diagnostic timeline makes the software cost reduction explicit: xrd reached `Memory:` at 35.45M, `SLUB` at 36.20M, PF_INET before 90M, serial driver at 103.80M, and ttyS0 at roughly 109M. Canonical required 246.65M merely to reach `SLUB` and 440.65M to reach PF_INET. This large gap is diagnostic evidence, not an acceptance mutation: the canonical firmware/model remain untouched, while xrd removes compressed embedded-rootfs work and unrelated hardware-leaf init work.
+
+### 2026-12-02 — canonical post-extraction interval is repeated jitterentropy/SHA3 work, not gzip or a freeze
+
+Canonical PC histograms after the 565.90M-cycle `Freeing initrd memory` milestone show a consistent software cost center across every subsequent interval examined through 1.086B cycles:
+
+| slice | dominant PCs |
+|---|---|
+| 565-650M | `keccakf_round` 317/1700, `blake2s_compress_generic` 227, `crypto_sha3_update` 205, `jent_entropy_init` 172, `crypto_sha3_final` 152 |
+| 650-750M | `keccakf_round` 514/2000, `crypto_sha3_update` 336, `jent_entropy_init` 276, `crypto_sha3_final` 254 |
+| 750-900M | `keccakf_round` 755/3000, `crypto_sha3_update` 507, `jent_entropy_init` 397, `crypto_sha3_final` 390 |
+| 900-1000M | same SHA3/Keccak/jitterentropy distribution |
+| 1000-1086M | same SHA3/Keccak/jitterentropy distribution |
+
+`jent_entropy_collector_free`, `jent_entropy_collector_alloc`, and `jent_read_entropy` recur in these windows. That pattern is consistent with repeated jitterentropy initialization/reinitialization and runtime entropy generation rather than one single bounded startup test. It may reflect health-test retries in the deterministic simulated timing environment; regardless, it is ordinary cryptographic/entropy software execution and not an RTL freeze, memory corruption, or machine-control error. Retirement remains high and monotonic in every slice.
+
+This evidence further validates the diagnostic decision to blacklist `jent_mod_init` in xrd/xrdl7: jitterentropy is a canonical software bottleneck that would otherwise dominate the diagnostic boot and obscure the initramfs/late-init comparison. Canonical remains unchanged and continues as the fixed acceptance witness.
+
+Meanwhile xrd's 109-113.5M slice shows `memcpy` in 20/90 samples plus `shmem_add_to_page_cache`, `shmem_recalc_inode`, `copy_page_from_iter_atomic`, xarray, LRU, and memcg accounting. This is direct uncompressed rootfs extraction/page-cache population evidence. There are still no gzip decompressor samples.
