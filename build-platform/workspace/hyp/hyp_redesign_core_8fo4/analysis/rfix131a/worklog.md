@@ -20081,3 +20081,7 @@ The uncompressed external-initrd diagnostic reached the normal early kernel memo
 ### 2026-12-02 — external-initrd control reaches memory/SLUB without memory-layout failure
 
 The uncompressed external-initrd full-boot control reached `Memory: 33624K/65536K available` and `SLUB` at about 37.35M cycles. The lower available memory versus the prior compressed diagnostic is expected because the external 7.3 MiB full initrd is explicitly reserved during boot; it should be released after extraction. No memory overlap panic, initrd placement fault, or machine-control error occurred. The sampled PC at that point was serial8250 output, not decompression or a stall. This is the transition point at which the diagnostic can now test whether uncompressed external initrd extraction avoids the prior gzip-dominated boot interval.
+
+### 2026-12-02 — active witness evidence force-ingested
+
+Trace DB ingestion was advanced through: xrd uncompressed full-boot 45.4M cycles (`no-shell`), Storamic bopt5 49.05M cycles (`no-shell`), and canonical 1.02515B cycles (`no-shell`). No panic, checkpoint-error, or machine-control verdict appeared.
