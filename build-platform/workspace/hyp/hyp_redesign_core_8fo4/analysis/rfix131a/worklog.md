@@ -20718,3 +20718,18 @@ syntax-checked and restarted remotely as pid 2050726; no witness process was
 interrupted. Current positions before the update were canonical 1.41525B,
 store-only mini 86.45M, and combined-repair mini 97.60M cycles, all without
 active error evidence.
+
+## 2026-12-02 — Canonical reaches `clk: Disabling unused clocks`
+
+Canonical force-ingested through 1.42650B cycles now includes the decisive
+late-init milestone `clk: Disabling unused clocks` at 1.42535B cycles. The
+prior shell-reaching witness reached the same milestone at 1.425423B cycles,
+so canonical is only about 73k cycles ahead — essentially exact trajectory
+after more than 1.4B cycles of execution. This is strong evidence that the
+canonical boot remains on the known finite path toward initmem release and
+`Run /init`; in the prior witness those occurred about 4.65M and 5.29M cycles
+after `clk`, respectively. Canonical verdict remains `no-shell` only because
+userspace has not yet been reached, not because of any error. The mini repair
+witnesses were also ingested cleanly: store-only 94.90M cycles and
+combined-repair 107.15M cycles, both still short of but approaching the
+former 134.25M convergence abort.
