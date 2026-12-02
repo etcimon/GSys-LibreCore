@@ -432,6 +432,7 @@ static const char *verilog_plusargs[] = {
     "storamic_ckpt_trace",
     "storamic_ckpt_report",
     "ckpt_preload_max",
+    "g6lc_storamic_mem_trace",
     nullptr};
 
 // +mem_poke entries, applied inside the sim loop once main_time reaches cycle.
