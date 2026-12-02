@@ -34,6 +34,10 @@ module g6lc_net_soc_ep #(
   logic [NumPorts-1:0] net_txv, net_txr, net_txs, net_txe, net_rxv, net_rxr, net_rxl;
   logic [NumPorts*8-1:0] net_txd, net_rxd;
 
+  logic arb_mrv, arb_mrr, arb_mrw, arb_msrv;
+  logic [63:0] arb_ma, arb_mwd, arb_mrd;
+  logic [2:0] arb_ml;
+  logic [7:0] arb_mws;
   logic nd_req, nd_gnt, nd_we, nd_rvalid, nd_err;
   logic [63:0] nd_addr, nd_wdata, nd_rdata;
   logic [7:0] nd_be;
@@ -92,12 +96,24 @@ module g6lc_net_soc_ep #(
     );
   end
 
+  g6lc_net_port_mem_arb #(
+    .NumPorts(NumPorts)
+  ) i_port_mem_arb (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .req_valid_i(net_mrv), .req_ready_o(net_mrr), .req_write_i(net_mrw),
+    .addr_i(net_ma), .len_i(net_ml), .wdata_i(net_mwd), .wstrb_i(net_mws),
+    .rsp_valid_o(net_msrv), .rsp_data_o(net_mrd),
+    .mem_req_valid_o(arb_mrv), .mem_req_ready_i(arb_mrr), .mem_req_write_o(arb_mrw),
+    .mem_addr_o(arb_ma), .mem_len_o(arb_ml), .mem_wdata_o(arb_mwd), .mem_wstrb_o(arb_mws),
+    .mem_rsp_valid_i(arb_msrv), .mem_rdata_i(arb_mrd)
+  );
+
   g6lc_net_dma64 i_net_dma64 (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .mem_req_valid_i(net_mrv[0]), .mem_req_ready_o(net_mrr[0]),
-    .mem_req_write_i(net_mrw[0]), .mem_addr_i(net_ma[0]), .mem_len_i(net_ml[0]),
-    .mem_wdata_i(net_mwd[0]), .mem_wstrb_i(net_mws[0]),
-    .mem_rsp_valid_o(net_msrv[0]), .mem_rdata_o(net_mrd[0]),
+    .mem_req_valid_i(arb_mrv), .mem_req_ready_o(arb_mrr),
+    .mem_req_write_i(arb_mrw), .mem_addr_i(arb_ma), .mem_len_i(arb_ml),
+    .mem_wdata_i(arb_mwd), .mem_wstrb_i(arb_mws),
+    .mem_rsp_valid_o(arb_msrv), .mem_rdata_o(arb_mrd),
     .dma_req_o(nd_req), .dma_gnt_i(nd_gnt), .dma_we_o(nd_we),
     .dma_addr_o(nd_addr), .dma_wdata_o(nd_wdata), .dma_be_o(nd_be),
     .dma_rvalid_i(nd_rvalid), .dma_rdata_i(nd_rdata), .dma_err_i(nd_err)
