@@ -465,8 +465,12 @@ module g6lc_zicclsm
         state_d      = IDLE;
         hold_v_d     = 1'b0;
         ctrl_o.valid = 1'b0;
-        ld_valid_o   = 1'b0;
-        st_valid_o   = 1'b0;
+        // Do not mask ld_valid_o/st_valid_o here. They are completion facts
+        // for entries already presented to the scoreboard; the exception or
+        // commit event they expose can itself be the same-cycle flush cause.
+        // Masking them closes a zero-delay controller/writeback loop. Dead
+        // speculative state is still killed through ctrl_o.valid, the pop
+        // strobes, replay, hold_v_d and the pipeline/queue flush edges.
         pop_ld_byp_o = 1'b0;
         pop_st_byp_o = 1'b0;
         ld_replay_o  = 1'b0;
