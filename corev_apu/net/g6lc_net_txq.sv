@@ -431,7 +431,17 @@ module g6lc_net_txq #(
           state_q <= S_DONE;
         end
 
-        S_DONE: state_q <= enable_i ? S_AVIDX_REQ : S_IDLE;
+        S_DONE: begin
+          // Completion of one batch entry is also the start of the next
+          // packet context when the avail ring is re-checked. The emit/read
+          // cursors must therefore reset here as well as in IDLE; otherwise a
+          // batch of descriptors published behind one doorbell appends the
+          // next payload to the packet that has just completed.
+          drop_q <= 1'b0;
+          pkt_len_q <= 16'h0;
+          emit_pos_q <= 16'h0;
+          state_q <= enable_i ? S_AVIDX_REQ : S_IDLE;
+        end
         default: state_q <= S_IDLE;
       endcase
     end
