@@ -20001,3 +20001,9 @@ The queued bopt5 `+g6lc_storamic_mem_trace` diagnostic completed with zero error
 - later native write requests/responses complete with `err=0`
 
 This is direct transaction-level proof that normal DRAM-window AXI traffic is forwarded through the native checkpoint endpoint into the Storamic RAM model and returns successful data/responses.
+
+### 2026-12-02 — trace DB now classifies Linux `tohost` overwrite false positives separately
+
+`verif/regress/remote/hyp8/tracedb/ingest.py` now reclassifies large nonzero Linux-witness `fail(tohost=N)` verdicts as `fail(tohost-memory-overwrite)` when there is no panic/oops/BUG and no reboot/poweroff evidence. Linux boot witnesses do not intentionally complete through the bare-metal HTIF handshake, so a large odd value at the legacy low-memory `tohost` address is copied data or memory reuse, not an architectural test verdict. Kernel panic evidence and positive userspace/shell evidence retain precedence.
+
+The corrected classifier was deployed to `/opt/testharness/tracedb/ingest.py` and validated by force-ingesting the completed diagnostic. Its verdict changed from `fail(tohost=859084595)` to `fail(tohost-memory-overwrite)` while retaining all 4,420 events, 155 UART lines, and 4,182 PC samples. This makes the trace database structurally distinguish harness memory-layout faults from RTL/machine-control failures.

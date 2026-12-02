@@ -879,6 +879,18 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                  'init: Console is alive' in u[3] or
                  'procd:' in u[3] for u in run.uart):
             run.verdict = 'userspace'
+        elif (run.verdict and run.verdict.startswith('fail(tohost=') and
+              any('Linux version' in u[3] for u in run.uart) and
+              not any('reboot:' in u[3] or 'poweroff' in u[3].lower() for u in run.uart)):
+            try:
+                exit_code = int(run.verdict[len('fail(tohost='):-1], 0)
+            except ValueError:
+                exit_code = 0
+            # Linux never intentionally completes through the bare-metal HTIF
+            # handshake in these witnesses. Large odd values at the legacy
+            # tohost page are copied data/memory reuse, not test verdicts.
+            if exit_code > 255:
+                run.verdict = 'fail(tohost-memory-overwrite)'
         elif (storamic_witness and not storamic_preload and
               run.max_cycle is not None and run.max_cycle >= 100000):
             run.verdict = 'fail(storamic-boot-not-ready)'
