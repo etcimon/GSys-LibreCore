@@ -20528,3 +20528,15 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - The positive leaf requires `commit_ready=0` in that edge case. A new review-only reconstruction `G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL` restores the pre-repair use of flush-masked `valid_i` and is killed by `STQ_FLUSH_HIDES_ARRIVAL`.
 - Updated runner result: `PASS run-stq-zicclsm-hyp8 (positive, oracle negative, five targeted mutants killed)`.
 - Generated-model inspection of `hyp8-integ-poshead-camref2-stqloopfix2` confirms the repaired zicclsm `st_valid` combinational block has no direct `flush_ctrl_ex` term; flush remains on speculative control/pop/replay state rather than completion visibility.
+
+
+### Canonical is in the expected post-entropy kernfs/serial interval; validation remains exact
+
+Corrected-canonical kallsyms attribution over 1.23-1.35B cycles shows the active canonical witness is no longer dominated by `keccakf_round`/jitterentropy. The current mix is led by `blake2s_compress_generic`, `memset`, `memcpy`, `format_decode`, slab allocation, `kernfs_link_sibling`, `kernfs_add_one`, `device_add`, and serial-port memory-mapped I/O. This matches the previously calibrated post-entropy late-init interval in the prior shell-reaching scalar witness. A preliminary lookup against the diagnostic `openwrt-norand` vmlinux produced misleading names (including apparent exception-handler symbols) because that vmlinux does not match the canonical payload; the validated canonical `payload_kernel.bin` kallsyms extraction remains authoritative. No unknown-trap anomaly is indicated.
+
+At the same time both repaired mini witnesses remain exactly trajectory-matched to the original nonconvergent mini witness at overlapping heartbeat samples:
+
+- store-only repair: zero mismatches through **40.05M** compared cycles / 801 overlaps; live at about **43.15M** cycles;
+- combined store+zicclsm repair: zero mismatches through **30.10M** compared cycles / 602 overlaps; live at about **32.05M** cycles.
+
+Neither has reached the decisive 134.25M-cycle prior abort point. Canonical is healthy at about **1.3419B** cycles.
