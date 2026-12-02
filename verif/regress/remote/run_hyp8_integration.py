@@ -437,9 +437,17 @@ def main():
                          SPIKE_INSTALL_DIR=SPIKE,
                          RISCV=RISCV)
         build_env.setdefault('BUILD_VLT_ARGS', '')
+        build_env.setdefault('SOFT_LADDER_BUILD_VLT_ARGS', '')
         if net_top_args:
-            prior_vlt_args = os.environ.get('BUILD_VLT_ARGS', '')
-            build_env['BUILD_VLT_ARGS'] = (prior_vlt_args + ' ' + ' '.join(net_top_args)).strip()
+            prior_vlt_args = os.environ.get('SOFT_LADDER_BUILD_VLT_ARGS',
+                                            os.environ.get('BUILD_VLT_ARGS', ''))
+            joined_vlt_args = (prior_vlt_args + ' ' + ' '.join(net_top_args)).strip()
+            # hyp8-build-harness.sh consumes the SOFT_LADDER_* spelling. Keep
+            # the generic spelling in step as well so the recorded command and
+            # any older harness variant cannot silently drop top-parameter
+            # overrides while lint still reports them.
+            build_env['SOFT_LADDER_BUILD_VLT_ARGS'] = joined_vlt_args
+            build_env['BUILD_VLT_ARGS'] = joined_vlt_args
         # A same-tag rerun reuses out/model: a stale hyp8-packed-tiled manifest
         # or partial objects make g6lc_hyp8_tuning.py refuse the Mdir
         # ("generated source, tuning tool or overlay changed; use a fresh
@@ -457,7 +465,8 @@ def main():
                  'SOFT_LADDER_VERLIB', 'SOFT_LADDER_BUILD_JOBS',
                  'SOFT_LADDER_VERILATOR_THREADS', 'VERILATOR_FLAVOUR',
                  'VERILATOR_INSTALL_DIR', 'VERILATOR_ROOT', 'VLT_HOME',
-                 'SPIKE_INSTALL_DIR', 'RISCV', 'BUILD_VLT_ARGS')} | {
+                 'SPIKE_INSTALL_DIR', 'RISCV', 'BUILD_VLT_ARGS',
+                 'SOFT_LADDER_BUILD_VLT_ARGS')} | {
                  k: v for k, v in build_env.items()
                  if k.startswith('HYP8_BUILD_') or k.startswith('HYP8_STORAMIC')}},
             indent=2))
