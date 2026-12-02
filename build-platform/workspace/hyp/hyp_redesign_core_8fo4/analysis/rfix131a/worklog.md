@@ -19964,3 +19964,12 @@ Audit of the just-launched reserved-memory diagnostic showed that it still inher
 A replacement diagnostic `g6lc-hyp8-initblj12r2` was built with the same first-1-MiB reserved-memory protection but a conservative hardware-leaf-only blacklist plus `jent_mod_init`; networking and subsystem core initialization remain enabled. Firmware sha256 `bf2028beeac54669d7b703217ff7526839054720002356c5a8767fc3dd257a4b`. The new witness is `hyp8-bootwitness-camref-openwrtinitblj12r2-800`, launched with `+tohost_addr=0` and pinned to CPUs `2,8`. This sacrifices some diagnostic boot speed in exchange for much higher software fidelity and fewer artificial dependency faults.
 
 In parallel, the layout-only Storamic bopt5 build completed PGO training (264 profiles) and entered phase-2 compilation. Since the instrumented build compiled, the new `[sto-ckpt-mem]` endpoint trace instrumentation is at least syntactically/elaborationally valid. A short bopt5 memory-seam diagnostic is queued behind the controlled bopt5 A/B measurement and will count `[sto-axi]`, outer `[sto-mem]`, and native `[sto-ckpt-mem]` lines.
+
+### 2026-12-02 — early Storamic DRAM-window boot throughput is close to canonical
+
+Cycle-attributed UART evidence now gives a direct early-boot comparison:
+
+- canonical Linux banner at 23,500,000 cycles; Storamic bopt2 at 23,450,000 cycles (50k cycles earlier);
+- canonical `Memory: 235848K/262144K available` at 50,750,000 cycles; Storamic bopt2 at 51,150,000 cycles.
+
+Thus the Storamic native-checkpoint DRAM composition reached the same memory-initialization milestone only **400k cycles later** over a 27.25M-cycle Linux early-memory interval (~1.5% slower). This does not prove full-boot performance equivalence, but it rules out a coarse order-of-magnitude AXI/RAM forwarding bottleneck and is consistent with the transaction-level successful-read/write evidence. The one-command-in-flight AXI memory frontend remains a possible optimization target, but early boot is not dominated by a catastrophic Storamic memory-stall fault.
