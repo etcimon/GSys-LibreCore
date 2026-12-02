@@ -89,6 +89,18 @@ module g6lc_net_txq #(
   logic [63:0] used_elem_a;
   assign used_elem_a = used_elem_q;
 
+
+  function automatic logic [2:0] payload_chunk_len(input logic [31:0] remaining,
+                                                   input logic [63:0] addr);
+    logic [3:0] boundary_space;
+    begin
+      boundary_space = 4'd8 - {1'b0, addr[2:0]};
+      if (remaining >= 32'(boundary_space))
+        return boundary_space == 4'd8 ? 3'd0 : boundary_space[2:0];
+      return remaining[2:0];
+    end
+  endfunction
+
   // Memory request mux. Reads are exact-length little-endian accesses in this
   // leaf abstraction; writes are naturally aligned strobed 32/16-bit fields.
   always_comb begin
@@ -122,7 +134,7 @@ module g6lc_net_txq #(
       S_PAYLOAD_REQ: begin
         mem_req_valid_o = 1'b1;
         mem_addr_o = payload_addr_q;
-        mem_len_o = (payload_left_q >= 32'd8) ? 3'd0 : payload_left_q[2:0];
+        mem_len_o = payload_chunk_len(payload_left_q, payload_addr_q);
       end
       S_PUB_ID: begin
         mem_req_valid_o = 1'b1;
