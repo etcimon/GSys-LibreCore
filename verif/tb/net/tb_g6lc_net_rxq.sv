@@ -21,17 +21,24 @@ module tb_g6lc_net_rxq;
     .rx_valid_i(rxv),.rx_ready_o(rxr),.rx_data_i(rxd),.rx_len_i(rxlen),.rx_last_i(rxl),.rx_error_i(rxe),
     .used_event_o(ue),.last_avail_o(la),.busy_o(busy),.fault_o(fault),.packet_dropped_o(drop));
 
+  // Pipelined exact-length byte memory model. Reads may be accepted on
+  // consecutive cycles and return in order four cycles later, matching the
+  // DMA infrastructure contract used by the integrated endpoint.
+  logic [3:0] rd_pipe_v=0;
+  logic [63:0] rd_pipe_d [0:3];
+  wire read_fire = mrv && mrr && !mrw;
   always_ff @(posedge clk) begin
-    if (mrv && mrr) begin
-      if (mrw) begin
-        for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
-        if (ma >= 16'h4000 && ma < 16'h6000) payload_writes++;
-        msrv <= 1'b0;
-      end else begin
-        for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
-        msrv <= 1'b1;
-      end
-    end else msrv <= 1'b0;
+    if (mrv && mrr && mrw) begin
+      for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
+      if (ma >= 16'h4000 && ma < 16'h6000) payload_writes++;
+    end
+    msrv <= rd_pipe_v[3];
+    mrd <= rd_pipe_d[3];
+    rd_pipe_v <= {rd_pipe_v[2:0], read_fire};
+    rd_pipe_d[3] <= rd_pipe_d[2];
+    rd_pipe_d[2] <= rd_pipe_d[1];
+    rd_pipe_d[1] <= rd_pipe_d[0];
+    for (int b=0;b<8;b++) rd_pipe_d[0][b*8 +: 8] <= mem[ma+b];
   end
 
   task automatic put16(input logic [15:0] a,input logic [15:0] d); begin mem[a]=d[7:0]; mem[a+1]=d[15:8]; end endtask

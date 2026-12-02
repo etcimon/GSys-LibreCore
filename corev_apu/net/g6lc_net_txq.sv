@@ -62,6 +62,7 @@ module g6lc_net_txq #(
   logic [63:0] desc_addr_q, payload_addr_q;
   logic [31:0] desc_len_q, payload_left_q;
   logic [15:0] desc_flags_q, desc_next_q;
+  logic desc_first_captured_q;
   logic [3:0] chain_count_q;
   logic [15:0] pkt_len_q, emit_pos_q;
   logic [7:0] pkt_mem [0:MaxPacketBytes-1];
@@ -215,6 +216,7 @@ module g6lc_net_txq #(
       desc_flags_q <= 16'h0;
       desc_next_q <= 16'h0;
       chain_count_q <= 4'h0;
+      desc_first_captured_q <= 1'b0;
       pkt_len_q <= 16'h0;
       emit_pos_q <= 16'h0;
       pl_wptr_q <= '0;
@@ -243,6 +245,7 @@ module g6lc_net_txq #(
         used_pos_q <= 16'h0;
         used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
+        desc_first_captured_q <= 1'b0;
         pkt_len_q <= 16'h0;
         emit_pos_q <= 16'h0;
         pl_wptr_q <= '0;
@@ -284,13 +287,27 @@ module g6lc_net_txq #(
           end
         end
 
-        S_DADDR_REQ: if (desc_fire) state_q <= S_DADDR_WAIT;
-        S_DADDR_WAIT: if (mem_rsp_valid_i) begin
-          desc_addr_q <= mem_rdata_i;
+        S_DADDR_REQ: if (desc_fire) begin
+          desc_first_captured_q <= 1'b0;
           state_q <= S_DMETA_REQ;
         end
+        S_DADDR_WAIT: if (mem_rsp_valid_i) begin
+          desc_addr_q <= mem_rdata_i;
+          state_q <= S_DMETA_WAIT;
+        end
 
-        S_DMETA_REQ: if (desc_fire) state_q <= S_DMETA_WAIT;
+        S_DMETA_REQ: begin
+          // The first descriptor-half response may return while the second
+          // half is still being requested. Capture it rather than assuming a
+          // minimum read latency in the leaf memory protocol.
+          if (mem_rsp_valid_i) begin
+            desc_addr_q <= mem_rdata_i;
+            desc_first_captured_q <= 1'b1;
+          end
+          if (desc_fire) begin
+            state_q <= (desc_first_captured_q || mem_rsp_valid_i) ? S_DMETA_WAIT : S_DADDR_WAIT;
+          end
+        end
         S_DMETA_WAIT: if (mem_rsp_valid_i) begin
           desc_len_q <= mem_rdata_i[31:0];
           desc_flags_q <= mem_rdata_i[47:32];
