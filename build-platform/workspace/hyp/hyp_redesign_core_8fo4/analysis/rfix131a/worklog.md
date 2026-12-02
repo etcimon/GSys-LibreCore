@@ -20085,3 +20085,11 @@ The uncompressed external-initrd full-boot control reached `Memory: 33624K/65536
 ### 2026-12-02 — active witness evidence force-ingested
 
 Trace DB ingestion was advanced through: xrd uncompressed full-boot 45.4M cycles (`no-shell`), Storamic bopt5 49.05M cycles (`no-shell`), and canonical 1.02515B cycles (`no-shell`). No panic, checkpoint-error, or machine-control verdict appeared.
+
+### 2026-12-02 — late-init cost center corrected; reduced xrdl7 diagnostic asset prepared
+
+Cycle-attributed UART evidence from the completed compressed-initramfs diagnostic corrects an earlier interpretation: the gzip/initramfs interval is not the dominant silent cost. `populate_rootfs` should occur after filesystem initcalls around 90M cycles, while the largest silent interval is instead after `sdhci` at 119.15M and before `clk: Disabling unused clocks` at 190.45M — about 71M cycles of late level-7 sysfs/debug/BPF/deferred-init work. PC evidence already placed the prior witness in `param_sysfs_builtin_init` and kernfs/slab cleanup in that interval.
+
+The external-uncompressed xrd diagnostic remains valuable but is not by itself sufficient. A second diagnostic firmware asset has therefore been prepared, not yet launched: `fw1cpu-openwrt-initblj12xrdl7`, sha256 `d0cc215a87c6d7e08b663050da2d4f2b46d2e15b6a61bd240c10132638c155cd`. It preserves the same uncompressed full-initrd memory layout and conservative hardware core behavior, while blacklisting selected late leaf/debug/sysfs/BPF iterator initcalls (`param_sysfs_builtin_init`, scheduler debug, debugfs entries, BPF iterator registration, slab/PCI sysfs, `clk_debug_init`, XDP/sockmap iterator metadata). Core networking, netlink, inet, TCP/UDP, crypto API, deferred probing, and platform synchronization remain enabled. DT bootargs length is 907 bytes, leaving the effective kernel command line below the 1024-byte RISC-V limit.
+
+The plan is to launch this control only when host capacity is available, expected after bopt5 reaches its 65M-cycle exactness threshold; the current xrd witness remains the high-fidelity control.
