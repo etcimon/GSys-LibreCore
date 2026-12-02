@@ -1,10 +1,13 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Two-client arbiter for the leaf-level exact-length network memory port.
-// Read responses are untagged, so only one read may be outstanding. Writes
-// complete at acceptance. Round-robin turns prevent permanent starvation.
+// Read data returns in request order on the fixed-ID downstream DMA port.
+// A small owner FIFO therefore permits multiple pipelined reads while writes
+// still complete at acceptance. Round-robin turns prevent permanent starvation.
 
-module g6lc_net_mem_arb (
+module g6lc_net_mem_arb #(
+  parameter integer ReadDepth = 8
+) (
     input  logic        clk_i,
     input  logic        rst_ni,
 
@@ -39,13 +42,20 @@ module g6lc_net_mem_arb (
     input  logic [63:0] mem_rdata_i
 );
 
-  logic turn_q, read_busy_q, read_owner_q;
-  logic select_a, req_is_read, req_fire;
+  localparam integer PtrW = (ReadDepth > 1) ? $clog2(ReadDepth) : 1;
+  localparam logic [PtrW:0] ReadDepthCount = (PtrW+1)'(ReadDepth);
 
+  logic turn_q;
+  logic owner_q [ReadDepth];
+  logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
+  logic [PtrW:0] rd_count_q;
+  logic read_full, select_a, req_is_read, req_fire, read_fire, read_rsp;
+
+  assign read_full = rd_count_q == ReadDepthCount;
   assign select_a = a_req_valid_i && (!b_req_valid_i || turn_q);
   assign req_is_read = select_a ? !a_req_write_i : !b_req_write_i;
   assign mem_req_valid_o = (select_a ? a_req_valid_i : b_req_valid_i) &&
-                           (!req_is_read || !read_busy_q);
+                           (!req_is_read || !read_full);
   assign mem_req_write_o = select_a ? a_req_write_i : b_req_write_i;
   assign mem_addr_o = select_a ? a_addr_i : b_addr_i;
   assign mem_len_o = select_a ? a_len_i : b_len_i;
@@ -55,26 +65,37 @@ module g6lc_net_mem_arb (
   assign a_req_ready_o = mem_req_ready_i && select_a && mem_req_valid_o;
   assign b_req_ready_o = mem_req_ready_i && !select_a && mem_req_valid_o;
   assign req_fire = mem_req_valid_o && mem_req_ready_i;
+  assign read_fire = req_fire && !mem_req_write_o;
+  assign read_rsp = mem_rsp_valid_i && (rd_count_q != 0);
 
-  assign a_rsp_valid_o = mem_rsp_valid_i && read_busy_q && !read_owner_q;
-  assign b_rsp_valid_o = mem_rsp_valid_i && read_busy_q && read_owner_q;
+  assign a_rsp_valid_o = read_rsp && !owner_q[rd_rptr_q];
+  assign b_rsp_valid_o = read_rsp && owner_q[rd_rptr_q];
   assign a_rsp_data_o = mem_rdata_i;
   assign b_rsp_data_o = mem_rdata_i;
+
+  function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
+    if (ptr == PtrW'(ReadDepth-1)) return '0;
+    return ptr + 1'b1;
+  endfunction
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       turn_q <= 1'b1;
-      read_busy_q <= 1'b0;
-      read_owner_q <= 1'b0;
+      rd_wptr_q <= '0;
+      rd_rptr_q <= '0;
+      rd_count_q <= '0;
     end else begin
-      if (req_fire) begin
-        turn_q <= !select_a;
-        if (!mem_req_write_o) begin
-          read_busy_q <= 1'b1;
-          read_owner_q <= !select_a;
-        end
+      if (req_fire) turn_q <= !select_a;
+      if (read_fire) begin
+        owner_q[rd_wptr_q] <= !select_a;
+        rd_wptr_q <= ptr_next(rd_wptr_q);
       end
-      if (mem_rsp_valid_i) read_busy_q <= 1'b0;
+      if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
+      unique case ({read_fire, read_rsp})
+        2'b10: rd_count_q <= rd_count_q + 1'b1;
+        2'b01: rd_count_q <= rd_count_q - 1'b1;
+        default: rd_count_q <= rd_count_q;
+      endcase
     end
   end
 

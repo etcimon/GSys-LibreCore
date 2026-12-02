@@ -63,9 +63,6 @@ module g6lc_net_soc_ep64 #(
   logic nd_req, nd_gnt, nd_we, nd_rvalid, nd_err;
   logic [63:0] nd_addr, nd_wdata, nd_rdata;
   logic [7:0] nd_be;
-  g6lc_axi::req_t net_up_req;
-  g6lc_axi::resp_t net_up_resp;
-  assign net_up_req = '0;
 
   g6lc_net_axi_slave32 #(
     .AxiIdWidth(g6lc_axi_soc::IdWidthSlave), .AxiUserWidth(g6lc_axi_soc::UserWidth)
@@ -165,7 +162,7 @@ module g6lc_net_soc_ep64 #(
 
   // Device-write invalidations are exported to the shared cluster CMO
   // sideband so cached CPU copies cannot survive device writes.
-  g6lc_storamic_dma_axi #(
+  g6lc_net_dma_axi #(
     .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(1'b1),
     .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
   ) i_net_dma_axi (
@@ -173,7 +170,6 @@ module g6lc_net_soc_ep64 #(
     .dma_req_i(nd_req), .dma_gnt_o(nd_gnt), .dma_we_i(nd_we),
     .dma_addr_i(nd_addr), .dma_wdata_i(nd_wdata), .dma_be_i(nd_be),
     .dma_rvalid_o(nd_rvalid), .dma_rdata_o(nd_rdata), .dma_err_o(nd_err),
-    .up_req_i(net_up_req), .up_resp_o(net_up_resp),
     .mst_req_o(dma_req_o), .mst_resp_i(dma_resp_i),
     .inval_valid_o(inval_valid_o), .inval_addr_o(inval_addr_o), .inval_ready_i(inval_ready_i), .inval_done_i(inval_done_i)
   );

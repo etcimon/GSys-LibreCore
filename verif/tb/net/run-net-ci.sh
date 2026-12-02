@@ -11,6 +11,14 @@ run() {
   vvp "$OUT/$name.vvp" | tee "$OUT/$name.log"
   grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
 }
+run_vlt() {
+  local name="$1"; shift
+  local obj="$OUT/obj-$name"
+  rm -rf "$obj"
+  verilator --binary --timing -Wno-fatal --Mdir "$obj" "$@" --top-module "$name" >"$OUT/$name.buildlog" 2>&1 || { echo "FAIL $name verilator compile"; return 1; }
+  "$obj/V$name" | tee "$OUT/$name.log"
+  grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
+}
 run tb_g6lc_net_crc "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc.sv"
 run tb_g6lc_net_crc32x8 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc32x8.sv"
 run tb_g6lc_net_mac_tx64 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_tx64.sv"
@@ -27,6 +35,12 @@ run tb_g6lc_net_virtio_port64 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/c
 run tb_g6lc_net_virtio_switch   "$ROOT/corev_apu/net/g6lc_net_crc32.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv"   "$ROOT/corev_apu/net/g6lc_net_txq.sv"   "$ROOT/corev_apu/net/g6lc_net_rxq.sv"   "$ROOT/corev_apu/net/g6lc_net_mem_arb.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_port.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_switch.sv"   "$ROOT/verif/tb/net/tb_g6lc_net_virtio_switch.sv"
 run tb_g6lc_net_virtio_switch64 "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_txq.sv" "$ROOT/corev_apu/net/g6lc_net_rxq.sv" "$ROOT/corev_apu/net/g6lc_net_mem_arb.sv" "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv" "$ROOT/corev_apu/net/g6lc_net_virtio_port64.sv" "$ROOT/corev_apu/net/g6lc_net_virtio_switch64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_virtio_switch64.sv"
 run tb_g6lc_net_dma64 "$ROOT/corev_apu/net/g6lc_net_dma64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_dma64.sv"
+run tb_g6lc_net_dma_pipe "$ROOT/corev_apu/net/g6lc_net_dma64.sv" "$ROOT/verif/tb/net/tb_g6lc_net_dma_pipe.sv"
+if command -v verilator >/dev/null 2>&1; then
+  run_vlt tb_g6lc_net_dma_axi "$ROOT/corev_apu/net/g6lc_net_dma_axi.sv" "$ROOT/verif/tb/net/tb_g6lc_net_dma_axi.sv"
+else
+  echo "SKIP tb_g6lc_net_dma_axi (verilator not installed)"
+fi
 run tb_g6lc_net_axi_slave32 "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_axi_slave32.sv"
 run tb_g6lc_net_loopback "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/verif/tb/net/tb_g6lc_net_loopback.sv"
 run tb_g6lc_net_port_mem_arb "$ROOT/corev_apu/net/g6lc_net_port_mem_arb.sv" "$ROOT/verif/tb/net/tb_g6lc_net_port_mem_arb.sv"
@@ -35,4 +49,4 @@ run tb_g6lc_net_inval_cdc "$ROOT/corev_apu/net/g6lc_net_inval_cdc.sv" "$ROOT/ver
 run tb_g6lc_net_async_fifo "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/verif/tb/net/tb_g6lc_net_async_fifo.sv"
 run tb_g6lc_net_gmii "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_gmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_gmii_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_gmii.sv"
 run tb_g6lc_net_xgmii_loopback "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_xgmii_loopback.sv"
-echo "PASS run-net-ci (crc,crc32x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,rxq,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,axi-slave32,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-loopback)"
+echo "PASS run-net-ci (crc,crc32x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,rxq,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-loopback)"

@@ -1,12 +1,13 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Round-robin N-port arbiter for the exact-length network memory protocol.
-// Read responses are untagged, so at most one read is outstanding. Writes
-// complete at acceptance and may be interleaved while a read response is
-// pending. The turn pointer prevents permanent starvation.
+// Read data returns in request order on the fixed-ID downstream DMA port.
+// A small owner FIFO permits multiple pipelined reads while writes complete
+// at acceptance. The turn pointer prevents permanent starvation.
 
 module g6lc_net_port_mem_arb #(
-  parameter integer NumPorts = 1
+  parameter integer NumPorts = 1,
+  parameter integer ReadDepth = 8
 ) (
   input  logic clk_i,
   input  logic rst_ni,
@@ -33,10 +34,15 @@ module g6lc_net_port_mem_arb #(
 );
 
   localparam integer Sw = (NumPorts > 1) ? $clog2(NumPorts) : 1;
-  logic [Sw-1:0] turn_q, read_owner_q;
-  logic read_busy_q;
+  localparam integer PtrW = (ReadDepth > 1) ? $clog2(ReadDepth) : 1;
+  localparam logic [PtrW:0] ReadDepthCount = (PtrW+1)'(ReadDepth);
+
+  logic [Sw-1:0] turn_q;
+  logic [Sw-1:0] owner_q [ReadDepth];
+  logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
+  logic [PtrW:0] rd_count_q;
   logic [Sw-1:0] sel;
-  logic sel_valid, sel_write, fire;
+  logic sel_valid, sel_write, fire, read_fire, read_rsp, read_full;
 
   always_comb begin
     sel = '0;
@@ -46,7 +52,7 @@ module g6lc_net_port_mem_arb #(
       int idx;
       idx = (int'(turn_q) + off) % NumPorts;
       if (!sel_valid && req_valid_i[idx] &&
-          (req_write_i[idx] || !read_busy_q)) begin
+          (req_write_i[idx] || !read_full)) begin
         sel = Sw'(idx);
         sel_valid = 1'b1;
         sel_write = req_write_i[idx];
@@ -54,6 +60,7 @@ module g6lc_net_port_mem_arb #(
     end
   end
 
+  assign read_full = rd_count_q == ReadDepthCount;
   assign mem_req_valid_o = sel_valid;
   assign mem_req_write_o = sel_write;
   assign mem_addr_o = addr_i[sel*64 +: 64];
@@ -61,32 +68,45 @@ module g6lc_net_port_mem_arb #(
   assign mem_wdata_o = wdata_i[sel*64 +: 64];
   assign mem_wstrb_o = wstrb_i[sel*8 +: 8];
   assign fire = mem_req_valid_o && mem_req_ready_i;
+  assign read_fire = fire && !sel_write;
+  assign read_rsp = mem_rsp_valid_i && (rd_count_q != 0);
 
   always_comb begin
     req_ready_o = '0;
     rsp_valid_o = '0;
     rsp_data_o = '0;
     if (sel_valid) req_ready_o[sel] = mem_req_ready_i;
-    if (mem_rsp_valid_i && read_busy_q) begin
-      rsp_valid_o[read_owner_q] = 1'b1;
-      rsp_data_o[read_owner_q*64 +: 64] = mem_rdata_i;
+    if (read_rsp) begin
+      rsp_valid_o[owner_q[rd_rptr_q]] = 1'b1;
+      rsp_data_o[owner_q[rd_rptr_q]*64 +: 64] = mem_rdata_i;
     end
   end
+
+  function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
+    if (ptr == PtrW'(ReadDepth-1)) return '0;
+    return ptr + 1'b1;
+  endfunction
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       turn_q <= '0;
-      read_busy_q <= 1'b0;
-      read_owner_q <= '0;
+      rd_wptr_q <= '0;
+      rd_rptr_q <= '0;
+      rd_count_q <= '0;
     end else begin
       if (fire) begin
         turn_q <= (sel == NumPorts-1) ? '0 : sel + 1'b1;
-        if (!sel_write) begin
-          read_busy_q <= 1'b1;
-          read_owner_q <= sel;
-        end
       end
-      if (mem_rsp_valid_i) read_busy_q <= 1'b0;
+      if (read_fire) begin
+        owner_q[rd_wptr_q] <= sel;
+        rd_wptr_q <= ptr_next(rd_wptr_q);
+      end
+      if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
+      unique case ({read_fire, read_rsp})
+        2'b10: rd_count_q <= rd_count_q + 1'b1;
+        2'b01: rd_count_q <= rd_count_q - 1'b1;
+        default: rd_count_q <= rd_count_q;
+      endcase
     end
   end
 
