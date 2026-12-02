@@ -5,9 +5,11 @@
 //
 // Unlike the time-shared Storamic adapter, this block owns its crossbar slave
 // port exclusively. Consecutive reads are pipelined through a small address
-// FIFO and issued as single-beat fixed-ID INCR transactions. AXI returns same-ID
-// read data in order, so no response tags are required. Writes remain serialized
-// through AW/W/B and the device-write cache-invalidation sideband. A write is
+// FIFO and issued as fixed-ID INCR transactions. Contiguous queued reads are
+// coalesced into bursts of up to four beats after a short accumulation window;
+// non-contiguous or tail requests still issue as smaller bursts. AXI returns
+// same-ID read data in order, so no response tags are required. Writes remain
+// serialized through AW/W/B and the device-write cache-invalidation sideband. A write is
 // accepted only after all previously accepted reads have returned, and no read
 // is accepted while a write is active; this preserves the stronger ordering
 // contract of the original serialized network DMA path without sacrificing read
@@ -23,6 +25,8 @@ module g6lc_net_dma_axi #(
   parameter logic [IdWidth-1:0] DmaId = '0,
   parameter bit InvalEn = 1'b0,
   parameter integer ReadDepth = 8,
+  parameter integer BurstBeats = 4,
+  parameter integer BurstWait = 3,
   parameter type axi_req_t = logic,
   parameter type axi_resp_t = logic
 ) (
@@ -52,6 +56,8 @@ module g6lc_net_dma_axi #(
   localparam integer PtrW = (ReadDepth > 1) ? $clog2(ReadDepth) : 1;
   localparam logic [PtrW:0] ReadDepthCount = (PtrW+1)'(ReadDepth);
   localparam logic [PtrW+1:0] ReadDepthTotal = (PtrW+2)'(ReadDepth);
+  localparam logic [3:0] BurstBeatsCount = 4'(BurstBeats);
+  localparam logic [1:0] BurstWaitCount = 2'(BurstWait);
 
   typedef enum logic [2:0] {WIdle, WAddr, WWait, WInv, WInvWait, WDone} wphase_t;
 
@@ -62,10 +68,19 @@ module g6lc_net_dma_axi #(
   logic werr_q;
 
   logic [63:0] rd_addr_q [ReadDepth];
+  logic rd_contig_q [ReadDepth];
+  logic [63:0] rd_last_addr_q;
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
   logic [PtrW:0] rd_out_q;
   logic [PtrW+1:0] rd_total;
+  logic [1:0] issue_delay_q;
+  logic [3:0] burst_len;
+  logic [3:0] contiguous_len;
+  logic [9:0] boundary_len;
+  logic issue_window_done;
+  logic [63:0] rd_head0;
+  logic rd_contig1, rd_contig2, rd_contig3;
 
   logic write_active, read_full, write_fire, read_fire;
   logic ar_hs, r_hs;
@@ -91,16 +106,56 @@ module g6lc_net_dma_axi #(
     return ptr + 1'b1;
   endfunction
 
+  function automatic logic [PtrW-1:0] ptr_add(input logic [PtrW-1:0] ptr,
+                                              input integer inc);
+    logic [PtrW-1:0] result;
+    begin
+      result = ptr;
+      for (int i = 0; i < BurstBeats; i++) begin
+        if (i < inc) result = ptr_next(result);
+      end
+      return result;
+    end
+  endfunction
+
+  assign rd_head0 = rd_addr_q[rd_rptr_q];
+  assign rd_contig1 = rd_contig_q[ptr_add(rd_rptr_q, 1)];
+  assign rd_contig2 = rd_contig_q[ptr_add(rd_rptr_q, 2)];
+  assign rd_contig3 = rd_contig_q[ptr_add(rd_rptr_q, 3)];
+
+  // Count the contiguous run at the head of the request FIFO. Contiguity is
+  // registered once when each request enters, so the issue path only combines
+  // a few FIFO bits rather than a chain of 64-bit address comparators. A request run
+  // may never cross the AXI 4 KiB boundary; because requests are aligned
+  // eight-byte beats, the beat index within the page gives that cap directly.
+  always_comb begin
+    contiguous_len = 4'd1;
+    if ((BurstBeats >= 2) && (rd_count_q >= 2) &&
+        rd_contig1) contiguous_len = 4'd2;
+    if ((BurstBeats >= 3) && (rd_count_q >= 3) && (contiguous_len == 4'd2) &&
+        (rd_contig1 && rd_contig2)) contiguous_len = 4'd3;
+    if ((BurstBeats >= 4) && (rd_count_q >= 4) && (contiguous_len == 4'd3) &&
+        (rd_contig1 && rd_contig2 && rd_contig3)) contiguous_len = 4'd4;
+    if (contiguous_len > BurstBeatsCount) contiguous_len = BurstBeatsCount;
+
+    boundary_len = 10'd512 - {1'b0, rd_head0[11:3]};
+    burst_len = contiguous_len;
+    if ({22'h0, boundary_len} < {28'h0, burst_len}) burst_len = boundary_len[3:0];
+  end
+
+  assign issue_window_done = (rd_count_q >= (PtrW+1)'(BurstBeats)) ||
+                             (issue_delay_q >= BurstWaitCount);
+
   always_comb begin
     mst_req_o = '0;
 
     mst_req_o.ar.id = DmaId;
     mst_req_o.ar.addr = rd_addr_q[rd_rptr_q];
-    mst_req_o.ar.len = 8'd0;
+    mst_req_o.ar.len = {4'h0, burst_len} - 8'd1;
     mst_req_o.ar.size = 3'd3;
     mst_req_o.ar.burst = 2'b01;
     mst_req_o.ar.cache = 4'b0010;
-    mst_req_o.ar_valid = rd_count_q != 0;
+    mst_req_o.ar_valid = (rd_count_q != 0) && issue_window_done;
     mst_req_o.r_ready = 1'b1;
 
     mst_req_o.aw.id = DmaId;
@@ -137,22 +192,24 @@ module g6lc_net_dma_axi #(
       rd_rptr_q <= '0;
       rd_count_q <= '0;
       rd_out_q <= '0;
+      issue_delay_q <= '0;
+      rd_last_addr_q <= '0;
     end else begin
       if (read_fire) begin
         rd_addr_q[rd_wptr_q] <= dma_addr_i;
+        rd_contig_q[rd_wptr_q] <= (rd_count_q != 0) &&
+                                  (dma_addr_i == (rd_last_addr_q + 64'd8));
+        rd_last_addr_q <= dma_addr_i;
         rd_wptr_q <= ptr_next(rd_wptr_q);
       end
-      if (ar_hs) rd_rptr_q <= ptr_next(rd_rptr_q);
-      unique case ({read_fire, ar_hs})
-        2'b10: rd_count_q <= rd_count_q + 1'b1;
-        2'b01: rd_count_q <= rd_count_q - 1'b1;
-        default: rd_count_q <= rd_count_q;
-      endcase
-      unique case ({ar_hs, r_hs})
-        2'b10: rd_out_q <= rd_out_q + 1'b1;
-        2'b01: rd_out_q <= rd_out_q - 1'b1;
-        default: rd_out_q <= rd_out_q;
-      endcase
+      if (ar_hs) rd_rptr_q <= ptr_add(rd_rptr_q, integer'(burst_len));
+      rd_count_q <= rd_count_q + (read_fire ? (PtrW+1)'(1) : '0) -
+                    (ar_hs ? (PtrW+1)'(burst_len) : '0);
+      rd_out_q <= rd_out_q +
+                  (ar_hs ? (PtrW+1)'(burst_len) : '0) -
+                  (r_hs ? (PtrW+1)'(1) : '0);
+      if (ar_hs || (rd_count_q == 0)) issue_delay_q <= '0;
+      else if (issue_delay_q < BurstWaitCount) issue_delay_q <= issue_delay_q + 1'b1;
 
       unique case (wphase_q)
         WIdle: begin

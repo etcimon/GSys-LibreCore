@@ -58,7 +58,6 @@ module tb_g6lc_net_dma_axi;
   int read_accepts=0, write_accepts=0, ar_count=0, rsp_count=0;
   logic write_before_read_done=0;
   logic inval_seen=0;
-  int ar_at_first_rsp=0;
 
   always #5 clk=~clk;
 
@@ -74,14 +73,40 @@ module tb_g6lc_net_dma_axi;
     .inval_valid_o(iv), .inval_addr_o(ia), .inval_ready_i(ir), .inval_done_i(id)
   );
 
-  // Fixed-latency in-order read memory. AR is always ready; data returns four
-  // cycles later as address plus a constant so ordering is directly checkable.
-  logic [2:0] rdv=0;
-  logic [63:0] rda [0:2];
+  // Fixed-latency in-order read memory. AR is always ready. Burst beats are
+  // scheduled in request order, allowing multiple bursts to be outstanding
+  // exactly as they are on the same-ID AXI read channel.
+  logic [63:0] ev_data [0:127];
+  int unsigned ev_avail [0:127];
+  int ev_head=0, ev_tail=0;
+  int unsigned next_avail=0;
+  int unsigned cycle_count=0;
+  logic overflow_error=0;
+  logic [63:0] exp_addr [0:127];
+  int exp_head=0, exp_tail=0;
+  logic write_rsp_seen=0;
   logic aw_seen=0, w_seen=0, b_pending=0;
   logic [1:0] inv_delay=0;
   logic r_valid_q=0, b_valid_q=0;
   logic [63:0] r_data_q=0;
+  logic [7:0] ar_len_q [0:7];
+
+  task automatic model_push_burst(input logic [63:0] base, input logic [7:0] len);
+    int start_cycle;
+    int idx;
+    begin
+      start_cycle = cycle_count + 4;
+      if (next_avail > start_cycle) start_cycle = next_avail;
+      for (int i = 0; i <= len; i++) begin
+        idx = (ev_tail + 1) % 128;
+        if (idx == ev_head) overflow_error = 1'b1;
+        ev_data[ev_tail] = base + 64'(i) * 64'd8 + 64'h1000;
+        ev_avail[ev_tail] = start_cycle + i;
+        ev_tail = idx;
+      end
+      next_avail = start_cycle + 32'(len) + 1;
+    end
+  endtask
 
   always_comb begin
     aresp = '0;
@@ -98,20 +123,26 @@ module tb_g6lc_net_dma_axi;
     aresp.b_valid = b_valid_q;
   end
 
-  always_ff @(posedge clk or negedge rst_n) begin
+  always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      rdv <= '0;
-      rda[0] <= 0; rda[1] <= 0; rda[2] <= 0;
+      ev_head = 0;
+      ev_tail = 0;
+      next_avail = 0;
+      cycle_count <= 0;
       r_valid_q <= 1'b0;
       r_data_q <= 64'h0;
       aw_seen <= 1'b0; w_seen <= 1'b0; b_pending <= 1'b0;
       b_valid_q <= 1'b0;
       inv_delay <= 0; ir <= 0; id <= 0;
     end else begin
-      r_valid_q <= rdv[2];
-      r_data_q <= rda[2] + 64'h1000;
-      rdv <= {rdv[1:0], areq.ar_valid};
-      rda[2] <= rda[1]; rda[1] <= rda[0]; rda[0] <= areq.ar.addr;
+      cycle_count <= cycle_count + 1;
+      r_valid_q <= 1'b0;
+      if ((ev_head != ev_tail) && (ev_avail[ev_head] <= cycle_count)) begin
+        r_valid_q <= 1'b1;
+        r_data_q <= ev_data[ev_head];
+        ev_head = (ev_head + 1) % 128;
+      end
+      if (areq.ar_valid && aresp.ar_ready) model_push_burst(areq.ar.addr, areq.ar.len);
 
       if (areq.aw_valid) aw_seen <= 1'b1;
       if (areq.w_valid) w_seen <= 1'b1;
@@ -135,11 +166,18 @@ module tb_g6lc_net_dma_axi;
 
   always @(posedge clk) begin
     if (rst_n) begin
-      if (areq.ar_valid && aresp.ar_ready) ar_count++;
-      if (req && gnt && !we) read_accepts++;
+      if (areq.ar_valid && aresp.ar_ready) begin
+        if (ar_count < 8) ar_len_q[ar_count] <= areq.ar.len;
+        ar_count++;
+      end
+      if (req && gnt && !we) begin
+        read_accepts++;
+        exp_addr[exp_tail] = addr;
+        exp_tail++;
+      end
       if (req && gnt && we) begin
         write_accepts++;
-        if (rsp_count < 5) write_before_read_done <= 1;
+        if (rsp_count < 17) write_before_read_done <= 1;
       end
       if (iv) begin
         inval_seen <= 1;
@@ -147,15 +185,27 @@ module tb_g6lc_net_dma_axi;
           $display("FAIL invalidation address %x", ia); errors++;
         end
       end
-      if (rvalid) begin
-        if (rsp_count == 0) ar_at_first_rsp = ar_count;
-        if (rsp_count < 4 && rdata !== (64'h2000 + 64'(rsp_count) * 64'h10 + 64'h1000)) begin
-          $display("FAIL read response %0d data %x", rsp_count, rdata); errors++;
+      if (rvalid && (exp_head != exp_tail)) begin
+        if (rdata !== (exp_addr[exp_head] + 64'h1000)) begin
+          $display("FAIL read response %0d data %x expected %x", rsp_count, rdata,
+                   exp_addr[exp_head] + 64'h1000); errors++;
         end
+        exp_head++;
         rsp_count++;
+      end else if (rvalid) begin
+        write_rsp_seen <= 1'b1;
       end
     end
   end
+
+  task automatic send_read(input logic [63:0] a);
+    begin
+      @(negedge clk);
+      req = 1'b1;
+      we = 1'b0;
+      addr = a;
+    end
+  endtask
 
   task automatic drop_req;
     begin @(negedge clk); req=0; we=0; end
@@ -164,11 +214,12 @@ module tb_g6lc_net_dma_axi;
   initial begin
     repeat(3) @(negedge clk); rst_n=1;
 
-    // Four reads enter on consecutive cycles and issue four pipelined ARs.
-    @(negedge clk); req=1; we=0; addr=64'h2000;
-    @(negedge clk); addr=64'h2010;
-    @(negedge clk); addr=64'h2020;
-    @(negedge clk); addr=64'h2030;
+    // Four contiguous reads enter on consecutive cycles and coalesce into one
+    // four-beat burst after the short accumulation window.
+    send_read(64'h2000);
+    send_read(64'h2008);
+    send_read(64'h2010);
+    send_read(64'h2018);
     @(negedge clk); req=0;
     if (read_accepts != 4) begin
       $display("FAIL expected four consecutive read accepts got %0d", read_accepts); errors++;
@@ -176,22 +227,47 @@ module tb_g6lc_net_dma_axi;
 
     wait (rsp_count == 4);
     @(negedge clk);
-    if (ar_at_first_rsp < 4) begin
-      $display("FAIL reads were not pipelined to AXI ar_at_first_rsp=%0d", ar_at_first_rsp); errors++;
+    if ((ar_count != 1) || (ar_len_q[0] != 8'd3)) begin
+      $display("FAIL first contiguous run ar_count=%0d len=%0d", ar_count, ar_len_q[0]); errors++;
+    end
+
+    // Eight contiguous reads must become two back-to-back four-beat bursts.
+    // This exercises accumulation-window restart while earlier burst data is
+    // still outstanding.
+    for (int i = 0; i < 8; i++) send_read(64'h2100 + 64'(i) * 64'd8);
+    @(negedge clk); req=0;
+    if (read_accepts != 12) begin
+      $display("FAIL expected twelve read accepts got %0d", read_accepts); errors++;
+    end
+    wait (rsp_count == 12);
+    @(negedge clk);
+    if ((ar_count != 3) || (ar_len_q[1] != 8'd3) || (ar_len_q[2] != 8'd3)) begin
+      $display("FAIL burst pipelining ar_count=%0d lens=%0d,%0d,%0d",
+               ar_count, ar_len_q[0], ar_len_q[1], ar_len_q[2]); errors++;
+    end
+
+    // A contiguous run crossing the AXI 4 KiB boundary must split at the
+    // boundary: two two-beat bursts rather than one illegal four-beat burst.
+    for (int i = 0; i < 4; i++) send_read(64'h2ff0 + 64'(i) * 64'd8);
+    @(negedge clk); req=0;
+    wait (rsp_count == 16);
+    @(negedge clk);
+    if ((ar_count != 5) || (ar_len_q[3] != 8'd1) || (ar_len_q[4] != 8'd1)) begin
+      $display("FAIL 4KiB split ar_count=%0d lens=%0d,%0d", ar_count, ar_len_q[3], ar_len_q[4]); errors++;
     end
 
     // A write presented behind an outstanding read is an ordering barrier.
-    @(negedge clk); req=1; we=0; addr=64'h2040;
+    send_read(64'h2200);
     @(negedge clk); req=0;
     @(negedge clk); req=1; we=1; addr=64'h3000; wdata=64'hdeadbeef; be=8'hff;
     @(negedge clk);
     if (write_accepts != 0) begin
       $display("FAIL write accepted before read response drain"); errors++;
     end
-    wait (rsp_count == 5);
+    wait (rsp_count == 17);
     wait (write_accepts == 1);
     @(negedge clk); req=0;
-    wait (rsp_count == 6);
+    wait (write_rsp_seen);
 
     repeat(4) @(negedge clk);
     if (!inval_seen) begin
@@ -200,6 +276,10 @@ module tb_g6lc_net_dma_axi;
     end
     if (write_before_read_done) begin
       $display("FAIL write accepted before final read response");
+      errors++;
+    end
+    if (overflow_error) begin
+      $display("FAIL mock read-response event queue overflowed");
       errors++;
     end
     if (errors == 0) $display("PASS tb_g6lc_net_dma_axi");
