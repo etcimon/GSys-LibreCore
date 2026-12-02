@@ -50,3 +50,8 @@ A throughput claim requires all of the following:
 - drop, backpressure and error counters.
 
 Peak theoretical bandwidth alone is not evidence.
+
+## 6. Measured implementation checkpoints
+
+- **RX DMA write batching, 2026-12-02:** the first virtio RX implementation emitted one memory write request per byte. It now batches header/payload bytes up to the next aligned 64-bit strobed write without changing the single-outstanding DMA ordering contract. The directed unaligned 60-byte-frame leaf test requires exactly **10 payload/header write requests** instead of **72** (7.2x fewer payload-write requests; used-ring publication writes are excluded). This is a necessary but not sufficient throughput improvement: descriptor reads and payload writes remain serialized, so burst/pipelined DMA and wide queue/MAC integration are still required before wire-rate claims.
+

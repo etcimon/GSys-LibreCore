@@ -9,7 +9,7 @@ module tb_g6lc_net_rxq;
   logic rxv=0,rxr,rxl=0,rxe=0; logic [7:0] rxd=0;
   logic ue,busy,fault,drop; logic [15:0] la;
   logic [7:0] mem [0:65535];
-  int errors=0; int i;
+  int errors=0; int i; int payload_writes=0;
   logic [63:0] desc_base=64'h1000, avail_base=64'h2000, used_base=64'h3000;
 
   always #5 clk=~clk;
@@ -25,6 +25,7 @@ module tb_g6lc_net_rxq;
     if (mrv && mrr) begin
       if (mrw) begin
         for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
+        if (ma >= 16'h4000 && ma < 16'h6000) payload_writes++;
         msrv <= 1'b0;
       end else begin
         for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
@@ -46,7 +47,7 @@ module tb_g6lc_net_rxq;
     for(i=0;i<65536;i++) mem[i]=8'hff;
     // desc0: writable 12-byte virtio header; desc1: writable 128-byte packet buffer.
     put64(16'h1000,64'h4000); put32(16'h1008,32'd12); put16(16'h100c,16'h0003); put16(16'h100e,16'd1);
-    put64(16'h1010,64'h5000); put32(16'h1018,32'd128); put16(16'h101c,16'h0002); put16(16'h101e,16'h0);
+    put64(16'h1010,64'h5003); put32(16'h1018,32'd128); put16(16'h101c,16'h0002); put16(16'h101e,16'h0);
     put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
 
     repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
@@ -62,7 +63,7 @@ module tb_g6lc_net_rxq;
     repeat(1200) @(negedge clk);
 
     for(i=0;i<12;i++) if(mem[16'h4000+i]!==8'h0) begin $display("FAIL rx hdr byte %0d %02x",i,mem[16'h4000+i]); errors++; end
-    if(mem[16'h5000]!==8'hd0 || mem[16'h5005]!==8'hd5 || mem[16'h5006]!==8'ha0 || mem[16'h500c]!==8'h08 || mem[16'h500d]!==8'h00) begin
+    if(mem[16'h5003]!==8'hd0 || mem[16'h5008]!==8'hd5 || mem[16'h5009]!==8'ha0 || mem[16'h500f]!==8'h08 || mem[16'h5010]!==8'h00) begin
       $display("FAIL rx payload content"); errors++;
     end
     if(rd32(16'h3004)!==32'd0) begin $display("FAIL used id %08x",rd32(16'h3004)); errors++; end
@@ -70,6 +71,8 @@ module tb_g6lc_net_rxq;
     if(rd16(16'h3002)!==16'd1) begin $display("FAIL used idx %04x",rd16(16'h3002)); errors++; end
     if(la!==16'd1) begin $display("FAIL last avail %04x",la); errors++; end
     if(fault) begin $display("FAIL rxq fault"); errors++; end
+    if(payload_writes!=10) begin $display("FAIL rxq payload write batches %0d exp 10",payload_writes); errors++; end
+    else $display("INFO rxq payload write batches %0d",payload_writes);
 
     if(errors==0) $display("PASS tb_g6lc_net_rxq");
     else $fatal(1,"FAIL tb_g6lc_net_rxq errors=%0d",errors);

@@ -61,12 +61,14 @@ module g6lc_net_rxq #(
   logic [15:0] desc_flags_q, desc_next_q;
   logic [3:0] chain_count_q;
   logic [7:0] pkt_mem [0:MaxPacketBytes-1];
-  logic [15:0] pkt_len_q, capture_len_q, payload_pos_q;
-  logic [4:0] header_pos_q;
+  logic [15:0] pkt_len_q, capture_len_q, write_seq_q;
+  logic [3:0] write_len_q;
   logic capture_active_q, packet_pending_q, packet_drop_q;
   logic fault_q, fault_chain_q;
-  logic [7:0] write_byte_q;
   logic [63:0] write_raw_addr_q;
+  logic [63:0] write_batch_data;
+  logic [7:0] write_batch_strb;
+  integer wsl;
 
   wire req_fire = mem_req_valid_o && mem_req_ready_i;
   assign busy_o = state_q != S_IDLE || capture_active_q || packet_pending_q;
@@ -87,6 +89,20 @@ module g6lc_net_rxq #(
 
   logic [63:0] used_elem_a;
   assign used_elem_a = used_elem_q;
+
+  function automatic logic [3:0] write_batch_len(input logic [63:0] addr,
+                                                 input logic [31:0] desc_left,
+                                                 input logic [31:0] total_left);
+    logic [3:0] align_space;
+    logic [31:0] limit;
+    begin
+      align_space = 4'd8 - {1'b0, addr[2:0]};
+      limit = {28'h0, align_space};
+      if (desc_left < limit) limit = desc_left;
+      if (total_left < limit) limit = total_left;
+      return limit[3:0];
+    end
+  endfunction
 
   // Single-frame capture. A production multi-packet FIFO replaces this leaf
   // memory without changing the queue-walker contract.
@@ -125,8 +141,9 @@ module g6lc_net_rxq #(
   end
 
   // Memory request mux. Reads use exact-length leaf accesses. Payload writes
-  // are one byte per request, encoded as a naturally aligned strobed 64-bit
-  // write so the same memory port can later map to AXI without byte enables.
+  // are batched up to the next eight-byte boundary and encoded as naturally
+  // aligned strobed 64-bit writes. This preserves the single-beat DMA seam
+  // while removing the byte-per-request bottleneck from the RX data path.
   always_comb begin
     mem_req_valid_o = 1'b0;
     mem_req_write_o = 1'b0;
@@ -134,6 +151,15 @@ module g6lc_net_rxq #(
     mem_len_o = 3'd0;
     mem_wdata_o = 64'h0;
     mem_wstrb_o = 8'h0;
+    write_batch_data = 64'h0;
+    write_batch_strb = 8'h0;
+    for (wsl = 0; wsl < 8; wsl++) begin
+      if (wsl < write_len_q) begin
+        write_batch_strb[wsl] = 1'b1;
+        write_batch_data[wsl*8 +: 8] = (write_seq_q + 16'(wsl) < 16'd12) ? 8'h00 :
+            pkt_mem[write_seq_q + 16'(wsl) - 16'd12];
+      end
+    end
     unique case (state_q)
       S_AVIDX_REQ: begin
         mem_req_valid_o = 1'b1;
@@ -159,8 +185,9 @@ module g6lc_net_rxq #(
         mem_req_valid_o = 1'b1;
         mem_req_write_o = 1'b1;
         mem_addr_o = write_raw_addr_q & ~64'h7;
-        mem_wstrb_o = 8'h1 << write_raw_addr_q[2:0];
-        mem_wdata_o = 64'(write_byte_q) << (write_raw_addr_q[2:0] * 8);
+        mem_len_o = write_len_q == 4'd8 ? 3'd0 : write_len_q[2:0];
+        mem_wstrb_o = write_batch_strb << write_raw_addr_q[2:0];
+        mem_wdata_o = write_batch_data << ({29'h0, write_raw_addr_q[2:0], 3'b000});
       end
       S_PUB_ID: begin
         mem_req_valid_o = 1'b1;
@@ -208,11 +235,10 @@ module g6lc_net_rxq #(
       desc_flags_q <= 16'h0;
       desc_next_q <= 16'h0;
       chain_count_q <= 4'h0;
-      payload_pos_q <= 16'h0;
-      header_pos_q <= 5'h0;
+      write_seq_q <= 16'h0;
+      write_len_q <= 4'h0;
       fault_q <= 1'b0;
       fault_chain_q <= 1'b0;
-      write_byte_q <= 8'h0;
       write_raw_addr_q <= 64'h0;
       notify_clear_o <= 1'b0;
     end else begin
@@ -225,15 +251,15 @@ module g6lc_net_rxq #(
         used_pos_q <= 16'h0;
         used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
-        payload_pos_q <= 16'h0;
-        header_pos_q <= 5'h0;
+        write_seq_q <= 16'h0;
+        write_len_q <= 4'h0;
         fault_q <= 1'b0;
         fault_chain_q <= 1'b0;
       end else unique case (state_q)
         S_IDLE: begin
           fault_chain_q <= 1'b0;
-          payload_pos_q <= 16'h0;
-          header_pos_q <= 5'h0;
+          write_seq_q <= 16'h0;
+          write_len_q <= 4'h0;
           if (notify_i) notify_clear_o <= 1'b1;
           if (packet_pending_q && queue_num_i != 0) state_q <= S_AVIDX_REQ;
         end
@@ -288,7 +314,7 @@ module g6lc_net_rxq #(
         end
 
         S_CHAIN: begin
-          if (!fault_chain_q && header_pos_q >= 5'd12 && payload_pos_q >= pkt_len_q) begin
+          if (!fault_chain_q && write_seq_q >= pkt_len_q + 16'd12) begin
             state_q <= S_PUB_ID;
           end else if (!fault_chain_q && write_left_q == 0) begin
             if (desc_flags_q[0] && chain_count_q < MaxChainDesc &&
@@ -301,7 +327,8 @@ module g6lc_net_rxq #(
               state_q <= S_PUB_ID;
             end
           end else if (!fault_chain_q) begin
-            write_byte_q <= header_pos_q < 5'd12 ? 8'h0 : pkt_mem[payload_pos_q];
+            write_len_q <= write_batch_len(write_addr_q, write_left_q,
+                                           32'(pkt_len_q + 16'd12 - write_seq_q));
             write_raw_addr_q <= write_addr_q;
             state_q <= S_WRITE_REQ;
           end else begin
@@ -310,10 +337,9 @@ module g6lc_net_rxq #(
         end
 
         S_WRITE_REQ: if (req_fire && mem_req_write_o) begin
-          write_addr_q <= write_addr_q + 64'd1;
-          write_left_q <= write_left_q - 32'd1;
-          if (header_pos_q < 5'd12) header_pos_q <= header_pos_q + 5'd1;
-          else payload_pos_q <= payload_pos_q + 16'd1;
+          write_addr_q <= write_addr_q + 64'(write_len_q);
+          write_left_q <= write_left_q - 32'(write_len_q);
+          write_seq_q <= write_seq_q + write_len_q;
           state_q <= S_CHAIN;
         end
 
