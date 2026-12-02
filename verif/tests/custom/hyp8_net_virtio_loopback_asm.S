@@ -50,6 +50,25 @@ _start:
   andi  t2, t2, 8
   beqz  t2, fail5
 
+  # Linux reads virtio-net config with byte and halfword accesses rather than
+  # aligned 32-bit words. Validate the AXI narrowing path end to end: MAC
+  # 02:00:00:00:00:01 is stored little-endian as bytes 01 00 00 00 00 02,
+  # followed by link status 1, one queue pair and MTU 1500.
+  lbu   t1, 0x100(s0)
+  li    t2, 1
+  bne   t1, t2, fail11
+  lbu   t1, 0x105(s0)
+  li    t2, 2
+  bne   t1, t2, fail12
+  lhu   t1, 0x106(s0)
+  li    t2, 1
+  bne   t1, t2, fail13
+  lhu   t1, 0x108(s0)
+  bne   t1, t2, fail14
+  lhu   t1, 0x10a(s0)
+  li    t2, 1500
+  bne   t1, t2, fail15
+
   # Program RX queue 0 and TX queue 1, eight entries each.
   sw    zero, 0x30(s0)
   li    t1, 8
@@ -208,6 +227,11 @@ fail7:  li t0, 7;  j fail
 fail8:  li t0, 8;  j fail
 fail9:  li t0, 9;  j fail
 fail10: li t0, 10; j fail
+fail11: li t0, 11; j fail
+fail12: li t0, 12; j fail
+fail13: li t0, 13; j fail
+fail14: li t0, 14; j fail
+fail15: li t0, 15; j fail
 fail:
   la    t1, tohost
   sw    t0, 0(t1)
