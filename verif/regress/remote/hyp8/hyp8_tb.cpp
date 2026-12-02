@@ -210,6 +210,7 @@ static inline auto g6lc_tb_core_pi(Vg6lc_testharness* t, int c) {
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 #include <fesvr/dtm.h>
 #include <fesvr/htif_hexwriter.h>
@@ -934,16 +935,33 @@ done_processing:
     auto *bytes = reinterpret_cast<const uint8_t *>(MEM);
     return (uint16_t)bytes[off] | ((uint16_t)bytes[off + 1] << 8);
   };
-  // Always report FDT magic after preload (hang-6: fw_fdt_bin @ 0x8001e000).
+  // Always report FDT magic after preload. The canonical image historically
+  // places it at DRAM+0x1e000, but OpenSBI layout is size-dependent; scan the
+  // low firmware window instead of misreporting a valid FDT as zero.
   if (mem_size >= 0x1e004) {
     auto *bytes = reinterpret_cast<const uint8_t *>(MEM);
-    const size_t fdt_off = 0x1e000;
-    uint32_t b0 = bytes[fdt_off], b1 = bytes[fdt_off + 1], b2 = bytes[fdt_off + 2],
-             b3 = bytes[fdt_off + 3];
-    uint32_t mag_be = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
-    std::cerr << std::hex << "[preload] FDT@0x1e000 magic_be=0x" << mag_be
-              << " bytes=" << b0 << " " << b1 << " " << b2 << " " << b3
-              << std::dec << "\n";
+    const size_t scan_len = std::min<size_t>(mem_size, 0x100000);
+    size_t fdt_off = scan_len;
+    for (size_t off = 0; off + 4 <= scan_len; off += 4) {
+      if (bytes[off] == 0xd0 && bytes[off + 1] == 0x0d &&
+          bytes[off + 2] == 0xfe && bytes[off + 3] == 0xed) {
+        fdt_off = off;
+        break;
+      }
+    }
+    if (fdt_off != scan_len) {
+      std::cerr << std::hex << "[preload] FDT@0x" << fdt_off
+                << " magic_be=0xd00dfeed bytes=d0 d fe ed"
+                << std::dec << "\n";
+    } else {
+      const size_t legacy_off = 0x1e000;
+      uint32_t b0 = bytes[legacy_off], b1 = bytes[legacy_off + 1],
+               b2 = bytes[legacy_off + 2], b3 = bytes[legacy_off + 3];
+      uint32_t mag_be = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+      std::cerr << std::hex << "[preload] FDT scan miss; legacy@0x1e000 magic_be=0x" << mag_be
+                << " bytes=" << b0 << " " << b1 << " " << b2 << " " << b3
+                << std::dec << "\n";
+    }
   }
   if (probe) {
     // Handy CRT offsets in mc_spo_* images (DRAM-relative)
