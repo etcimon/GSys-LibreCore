@@ -156,6 +156,15 @@ module g6lc_net_rxq #(
     end
   end
 
+  function automatic logic [7:0] write_source_byte(input logic [15:0] seq);
+    logic [15:0] idx;
+    begin
+      idx = seq >= 16'd12 ? seq - 16'd12 : 16'h0;
+      if (idx >= MaxPacketBytes[15:0]) idx = MaxPacketBytes[15:0] - 16'd1;
+      return seq < 16'd12 ? 8'h00 : pkt_mem[idx];
+    end
+  endfunction
+
   // Memory request mux. Reads use exact-length leaf accesses. Payload writes
   // are batched up to the next eight-byte boundary and encoded as naturally
   // aligned strobed 64-bit writes. This preserves the single-beat DMA seam
@@ -172,8 +181,7 @@ module g6lc_net_rxq #(
     for (wsl = 0; wsl < 8; wsl++) begin
       if (wsl < write_len_q) begin
         write_batch_strb[wsl] = 1'b1;
-        write_batch_data[wsl*8 +: 8] = (write_seq_q + 16'(wsl) < 16'd12) ? 8'h00 :
-            pkt_mem[write_seq_q + 16'(wsl) - 16'd12];
+        write_batch_data[wsl*8 +: 8] = write_source_byte(write_seq_q + 16'(wsl));
       end
     end
     unique case (state_q)
