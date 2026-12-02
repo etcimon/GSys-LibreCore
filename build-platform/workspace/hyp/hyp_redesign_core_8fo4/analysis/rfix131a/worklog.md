@@ -20105,3 +20105,24 @@ That freed physical cores 3-4 for the reduced late-init full-boot control. `hyp8
 All 19 added xrdl7 blacklist names were checked against the kernel kallsyms table and are present exactly, including `param_sysfs_builtin_init`, `slab_sysfs_init`, `clk_debug_init`, the BPF iterator registrations, `xdp_metadata_init`, and the sockmap/storage iterator registrations. All 19 pre-existing conservative hardware-leaf blacklist names are also present exactly. Thus the xrdl7 control is not carrying dead/misspelled blacklist entries.
 
 Linux source inspection confirms the diagnostic rootfs ordering: `do_populate_rootfs` first unpacks the built-in archive, then unpacks the external initrd over it, and finally frees the external initrd memory. `populate_rootfs` is a rootfs initcall and is scheduled asynchronously. Therefore the xrd/xrdl7 external full OpenWrt archive is a valid full-userspace diagnostic even though the embedded archive is only the exact-size mini seed. This also reinforces that the uncompressed external archive removes gzip CPU work but the dominant visible silent cost remains the late level-7 initcall tail.
+
+### 2026-12-02 — xrd filesystem milestones isolate preserved-networking cost; canonical entropy cost confirmed
+
+The uncompressed external-initrd xrd control has progressed through the filesystem initialization sequence without memory-layout or machine-control faults. Cycle-attributed milestones are now directly comparable with the completed compressed control:
+
+| milestone | compressed control | xrd uncompressed control | delta |
+|---|---:|---:|---:|
+| Linux banner | 18.50M | 19.55M | +1.05M |
+| `Memory:` | 37.15M | 35.45M | -1.70M |
+| `SLUB` | 37.90M | 36.20M | -1.70M |
+| `workingset` | 88.10M | 90.35M | +2.25M |
+| squashfs | 89.45M | 91.70M | +2.25M |
+| jffs2 | 89.65M | 91.90M | +2.25M |
+
+The consistent +2.25M-cycle offset after `workingset` is the expected cost of deliberately preserving core networking (`inet`, TCP/UDP, netlink, and related infrastructure) in xrd/xrdl7. It is not a new RTL fault. xrd remains healthy; sampled PCs are ordinary allocator, slab, memory-accounting, timekeeping, and serializer work rather than panic or freeze evidence.
+
+The xrdl7 reduced late-init control has also entered Linux successfully, with its banner at about 19.70M cycles. This is close enough to xrd's 19.55M entry point for meaningful same-kernel comparison once both reach the late level-7 interval.
+
+Canonical remains active beyond 1.07B cycles. A 200-sample PC histogram over the latest 50M-cycle window is dominated by `jent_entropy_init`, jitterentropy collector allocation/freeing, SHA3 update/final, Keccak rounds, scheduler accounting, and limited `crypto_rfc3686` work. This confirms the canonical post-network bottleneck is finite but extremely expensive jitterentropy/SHA3 initialization rather than a durable halt. Kernel configuration shows `CONFIG_CRYPTO_JITTERENTROPY=y`, OSR 1, 64 memory blocks of 32 bytes, and 128 memory-access loops per measurement; `jent_entropy_init` performs 1024 test loops plus 100 cache-clearing loops, with each measurement feeding the SHA3 conditioner. That cost is amplified by simulation while remaining bounded. Unlike xrd/xrdl7, canonical cannot blacklist `jent_mod_init` because the acceptance firmware and boot environment are fixed.
+
+No panic, oops, BUG, checkpoint error, or durable retirement freeze is active in any witness.
