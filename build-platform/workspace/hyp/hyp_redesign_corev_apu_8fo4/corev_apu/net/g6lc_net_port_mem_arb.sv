@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Round-robin N-port arbiter for the exact-length network memory protocol.
 // Read data returns in request order on the fixed-ID downstream DMA port.
-// A small owner FIFO permits multiple pipelined reads. Writes are serialized
-// downstream and their completion responses are routed back to the
-// requesting port. The turn pointer prevents permanent starvation.
+// Small owner FIFOs permit multiple pipelined reads and writes. Completion
+// responses return in request order on the serialized downstream DMA path and
+// are routed back to the requesting port. The turn pointer prevents
+// permanent starvation.
 
 module g6lc_net_port_mem_arb #(
   parameter integer NumPorts = 1,
@@ -43,9 +44,10 @@ module g6lc_net_port_mem_arb #(
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
   logic [Sw-1:0] sel;
-  logic sel_valid, sel_write, fire, read_fire, write_fire, read_rsp, write_rsp, read_full;
-  logic [Sw-1:0] wr_owner_q;
-  logic wr_pending_q;
+  logic sel_valid, sel_write, fire, read_fire, write_fire, read_rsp, write_rsp, read_full, write_full;
+  logic [Sw-1:0] wr_owner_q [ReadDepth];
+  logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
+  logic [PtrW:0] wr_count_q;
 
   always_comb begin
     sel = '0;
@@ -55,7 +57,8 @@ module g6lc_net_port_mem_arb #(
       int idx;
       idx = (int'(turn_q) + off) % NumPorts;
       if (!sel_valid && req_valid_i[idx] &&
-          (req_write_i[idx] || !read_full)) begin
+          ((req_write_i[idx] && !write_full) ||
+           (!req_write_i[idx] && !read_full))) begin
         sel = Sw'(idx);
         sel_valid = 1'b1;
         sel_write = req_write_i[idx];
@@ -64,6 +67,7 @@ module g6lc_net_port_mem_arb #(
   end
 
   assign read_full = rd_count_q == ReadDepthCount;
+  assign write_full = wr_count_q == ReadDepthCount;
   assign mem_req_valid_o = sel_valid;
   assign mem_req_write_o = sel_write;
   assign mem_addr_o = addr_i[sel*64 +: 64];
@@ -73,8 +77,8 @@ module g6lc_net_port_mem_arb #(
   assign fire = mem_req_valid_o && mem_req_ready_i;
   assign read_fire = fire && !sel_write;
   assign write_fire = fire && sel_write;
-  assign write_rsp = mem_rsp_valid_i && wr_pending_q;
-  assign read_rsp = mem_rsp_valid_i && !wr_pending_q && (rd_count_q != 0);
+  assign write_rsp = mem_rsp_valid_i && (wr_count_q != 0);
+  assign read_rsp = mem_rsp_valid_i && (wr_count_q == 0) && (rd_count_q != 0);
 
   always_comb begin
     req_ready_o = '0;
@@ -86,8 +90,8 @@ module g6lc_net_port_mem_arb #(
       rsp_data_o[owner_q[rd_rptr_q]*64 +: 64] = mem_rdata_i;
     end
     if (write_rsp) begin
-      rsp_valid_o[wr_owner_q] = 1'b1;
-      rsp_data_o[wr_owner_q*64 +: 64] = 64'h0;
+      rsp_valid_o[wr_owner_q[wr_rptr_q]] = 1'b1;
+      rsp_data_o[wr_owner_q[wr_rptr_q]*64 +: 64] = 64'h0;
     end
   end
 
@@ -102,8 +106,9 @@ module g6lc_net_port_mem_arb #(
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
-      wr_owner_q <= '0;
-      wr_pending_q <= 1'b0;
+      wr_wptr_q <= '0;
+      wr_rptr_q <= '0;
+      wr_count_q <= '0;
     end else begin
       if (fire) begin
         turn_q <= (sel == NumPorts-1) ? '0 : sel + 1'b1;
@@ -113,16 +118,20 @@ module g6lc_net_port_mem_arb #(
         rd_wptr_q <= ptr_next(rd_wptr_q);
       end
       if (write_fire) begin
-        wr_owner_q <= sel;
-        wr_pending_q <= 1'b1;
-      end else if (write_rsp) begin
-        wr_pending_q <= 1'b0;
+        wr_owner_q[wr_wptr_q] <= sel;
+        wr_wptr_q <= ptr_next(wr_wptr_q);
       end
+      if (write_rsp) wr_rptr_q <= ptr_next(wr_rptr_q);
       if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
       unique case ({read_fire, read_rsp})
         2'b10: rd_count_q <= rd_count_q + 1'b1;
         2'b01: rd_count_q <= rd_count_q - 1'b1;
         default: rd_count_q <= rd_count_q;
+      endcase
+      unique case ({write_fire, write_rsp})
+        2'b10: wr_count_q <= wr_count_q + 1'b1;
+        2'b01: wr_count_q <= wr_count_q - 1'b1;
+        default: wr_count_q <= wr_count_q;
       endcase
     end
   end

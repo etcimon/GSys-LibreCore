@@ -39,6 +39,22 @@ module tb_g6lc_net_port_mem_arb;
     @(negedge clk); rv=2'b00; rw=2'b00; msrv=1; mrd=64'h0; #1;
     if(!rsv[1]) $fatal(1,"port1 write completion not routed rsv=%b",rsv);
     @(posedge clk); #1; msrv=0;
+
+    // Back-to-back writes from both ports can be outstanding. Their in-order
+    // completion responses must follow the owner FIFO rather than overwriting
+    // a single pending owner.
+    @(negedge clk); rv=2'b11; rw=2'b11; addr[63:0]=64'h5000; addr[127:64]=64'h6000; #1;
+    if(!mrv || !mrw || ma!=64'h5000 || rr!=2'b01) $fatal(1,"port0 pipelined write not offered rr=%b ma=%h",rr,ma);
+    @(posedge clk);
+    @(negedge clk); #1;
+    if(!mrv || !mrw || ma!=64'h6000 || rr!=2'b10) $fatal(1,"port1 pipelined write not offered rr=%b ma=%h",rr,ma);
+    @(posedge clk);
+    @(negedge clk); rv=2'b00; rw=2'b00; msrv=1; #1;
+    if(!rsv[0] || rsv[1]) $fatal(1,"first pipelined write completion routed wrong rsv=%b",rsv);
+    @(posedge clk);
+    @(negedge clk); #1;
+    if(!rsv[1] || rsv[0]) $fatal(1,"second pipelined write completion routed wrong rsv=%b",rsv);
+    @(posedge clk); #1; msrv=0;
     $display("PASS tb_g6lc_net_port_mem_arb"); $finish;
   end
 endmodule

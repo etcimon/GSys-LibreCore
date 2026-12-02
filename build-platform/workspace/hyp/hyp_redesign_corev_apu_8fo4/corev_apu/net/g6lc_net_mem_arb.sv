@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Two-client arbiter for the leaf-level exact-length network memory port.
 // Read data returns in request order on the fixed-ID downstream DMA port.
-// A small owner FIFO therefore permits multiple pipelined reads. Writes are
-// serialized downstream and their completion responses are routed back to
-// the requesting client. Round-robin turns prevent permanent starvation.
+// Small owner FIFOs therefore permit multiple pipelined reads and writes.
+// Completion responses return in request order on the serialized downstream
+// DMA path and are routed back to the requesting client. Round-robin turns
+// prevent permanent starvation.
 
 module g6lc_net_mem_arb #(
   parameter integer ReadDepth = 8
@@ -50,14 +51,18 @@ module g6lc_net_mem_arb #(
   logic owner_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
-  logic read_full, select_a, req_is_read, req_fire, read_fire, write_fire, read_rsp, write_rsp;
-  logic wr_owner_q, wr_pending_q;
+  logic read_full, write_full, select_a, req_is_read, req_fire, read_fire, write_fire, read_rsp, write_rsp;
+  logic wr_owner_q [ReadDepth];
+  logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
+  logic [PtrW:0] wr_count_q;
 
   assign read_full = rd_count_q == ReadDepthCount;
+  assign write_full = wr_count_q == ReadDepthCount;
   assign select_a = a_req_valid_i && (!b_req_valid_i || turn_q);
   assign req_is_read = select_a ? !a_req_write_i : !b_req_write_i;
   assign mem_req_valid_o = (select_a ? a_req_valid_i : b_req_valid_i) &&
-                           (!req_is_read || !read_full);
+                           (!req_is_read || !read_full) &&
+                           (req_is_read || !write_full);
   assign mem_req_write_o = select_a ? a_req_write_i : b_req_write_i;
   assign mem_addr_o = select_a ? a_addr_i : b_addr_i;
   assign mem_len_o = select_a ? a_len_i : b_len_i;
@@ -69,11 +74,11 @@ module g6lc_net_mem_arb #(
   assign req_fire = mem_req_valid_o && mem_req_ready_i;
   assign read_fire = req_fire && !mem_req_write_o;
   assign write_fire = req_fire && mem_req_write_o;
-  assign write_rsp = mem_rsp_valid_i && wr_pending_q;
-  assign read_rsp = mem_rsp_valid_i && !wr_pending_q && (rd_count_q != 0);
+  assign write_rsp = mem_rsp_valid_i && (wr_count_q != 0);
+  assign read_rsp = mem_rsp_valid_i && (wr_count_q == 0) && (rd_count_q != 0);
 
-  assign a_rsp_valid_o = (read_rsp && !owner_q[rd_rptr_q]) || (write_rsp && !wr_owner_q);
-  assign b_rsp_valid_o = (read_rsp && owner_q[rd_rptr_q]) || (write_rsp && wr_owner_q);
+  assign a_rsp_valid_o = (read_rsp && !owner_q[rd_rptr_q]) || (write_rsp && !wr_owner_q[wr_rptr_q]);
+  assign b_rsp_valid_o = (read_rsp && owner_q[rd_rptr_q]) || (write_rsp && wr_owner_q[wr_rptr_q]);
   assign a_rsp_data_o = mem_rdata_i;
   assign b_rsp_data_o = mem_rdata_i;
 
@@ -88,8 +93,9 @@ module g6lc_net_mem_arb #(
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
-      wr_owner_q <= 1'b0;
-      wr_pending_q <= 1'b0;
+      wr_wptr_q <= '0;
+      wr_rptr_q <= '0;
+      wr_count_q <= '0;
     end else begin
       if (req_fire) turn_q <= !select_a;
       if (read_fire) begin
@@ -97,16 +103,20 @@ module g6lc_net_mem_arb #(
         rd_wptr_q <= ptr_next(rd_wptr_q);
       end
       if (write_fire) begin
-        wr_owner_q <= !select_a;
-        wr_pending_q <= 1'b1;
-      end else if (write_rsp) begin
-        wr_pending_q <= 1'b0;
+        wr_owner_q[wr_wptr_q] <= !select_a;
+        wr_wptr_q <= ptr_next(wr_wptr_q);
       end
+      if (write_rsp) wr_rptr_q <= ptr_next(wr_rptr_q);
       if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
       unique case ({read_fire, read_rsp})
         2'b10: rd_count_q <= rd_count_q + 1'b1;
         2'b01: rd_count_q <= rd_count_q - 1'b1;
         default: rd_count_q <= rd_count_q;
+      endcase
+      unique case ({write_fire, write_rsp})
+        2'b10: wr_count_q <= wr_count_q + 1'b1;
+        2'b01: wr_count_q <= wr_count_q - 1'b1;
+        default: wr_count_q <= wr_count_q;
       endcase
     end
   end

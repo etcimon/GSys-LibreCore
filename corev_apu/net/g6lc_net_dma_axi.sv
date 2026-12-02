@@ -9,11 +9,14 @@
 // coalesced into bursts of up to four beats after a short accumulation window;
 // non-contiguous or tail requests still issue as smaller bursts. AXI returns
 // same-ID read data in order, so no response tags are required. Writes remain
-// serialized through AW/W/B and the device-write cache-invalidation sideband. A write is
-// accepted only after all previously accepted reads have returned, and no read
-// is accepted while a write is active; this preserves the stronger ordering
-// contract of the original serialized network DMA path without sacrificing read
-// throughput within a read run.
+// queued contiguous writes are coalesced into fixed-ID INCR bursts of up to
+// four naturally aligned beats. Write bursts are still serialized through
+// AW/W/B and the device-write cache-invalidation sideband; coalescing never
+// crosses a cache line, so one invalidation covers each burst. A write is
+// accepted only after previously accepted reads have returned, and no read is
+// accepted while queued writes or a write burst are active. This preserves the
+// read/write ordering contract while allowing write acceptance and response
+// completion to pipeline.
 //
 // Timing impact: the address FIFO pointers and outstanding counters are small
 // registered state. AXI request generation is one pipeline stage removed from
@@ -63,9 +66,18 @@ module g6lc_net_dma_axi #(
 
   wphase_t wphase_q;
   logic aw_done_q, w_done_q;
-  logic [63:0] waddr_q, wdata_q;
-  logic [7:0] wbe_q;
+  logic [63:0] waddr_q;
   logic werr_q;
+
+  logic [63:0] wrq_addr_q [ReadDepth];
+  logic [63:0] wrq_data_q [ReadDepth];
+  logic [7:0] wrq_be_q [ReadDepth];
+  logic wrq_contig_q [ReadDepth];
+  logic [63:0] wrq_last_addr_q;
+  logic [PtrW-1:0] wrq_wptr_q, wrq_rptr_q;
+  logic [PtrW:0] wrq_count_q;
+  logic [1:0] wr_issue_delay_q;
+  logic [3:0] wburst_len_q, wbeat_idx_q, wrsp_left_q;
 
   logic [63:0] rd_addr_q [ReadDepth];
   logic rd_contig_q [ReadDepth];
@@ -82,10 +94,20 @@ module g6lc_net_dma_axi #(
   logic [63:0] rd_head0;
   logic rd_contig1, rd_contig2, rd_contig3;
 
-  logic write_active, read_full, write_fire, read_fire;
-  logic ar_hs, r_hs;
+  logic [3:0] wburst_len;
+  logic [3:0] wcontiguous_len;
+  logic [3:0] wline_len;
+  logic [9:0] wboundary_len;
+  logic write_window_done;
+  logic [63:0] wrq_head0;
+  logic wrq_contig1, wrq_contig2, wrq_contig3;
+
+  logic write_active, write_busy, write_full, write_fire, read_fire;
+  logic ar_hs, r_hs, aw_hs, w_hs;
 
   assign write_active = wphase_q != WIdle;
+  assign write_busy = write_active || (wrq_count_q != 0);
+  assign write_full = wrq_count_q == ReadDepthCount;
   assign rd_total = {1'b0, rd_count_q} + {1'b0, rd_out_q};
   assign read_full = rd_total >= ReadDepthTotal;
 
@@ -93,13 +115,15 @@ module g6lc_net_dma_axi #(
   // space. Writes are a read/write ordering barrier: they wait for all queued
   // and issued reads to drain before acceptance.
   assign dma_gnt_o = dma_we_i ?
-                     (!write_active && (rd_count_q == 0) && (rd_out_q == 0)) :
-                     (!write_active && !read_full);
+                     ((rd_count_q == 0) && (rd_out_q == 0) && !write_full) :
+                     (!write_busy && !read_full);
   assign write_fire = dma_req_i && dma_gnt_o && dma_we_i;
   assign read_fire = dma_req_i && dma_gnt_o && !dma_we_i;
 
   assign ar_hs = mst_req_o.ar_valid && mst_resp_i.ar_ready;
   assign r_hs = mst_resp_i.r_valid;
+  assign aw_hs = mst_req_o.aw_valid && mst_resp_i.aw_ready;
+  assign w_hs = mst_req_o.w_valid && mst_resp_i.w_ready;
 
   function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
     if (ptr == PtrW'(ReadDepth-1)) return '0;
@@ -146,6 +170,36 @@ module g6lc_net_dma_axi #(
   assign issue_window_done = (rd_count_q >= (PtrW+1)'(BurstBeats)) ||
                              (issue_delay_q >= BurstWaitCount);
 
+  assign wrq_head0 = wrq_addr_q[wrq_rptr_q];
+  assign wrq_contig1 = wrq_contig_q[ptr_add(wrq_rptr_q, 1)];
+  assign wrq_contig2 = wrq_contig_q[ptr_add(wrq_rptr_q, 2)];
+  assign wrq_contig3 = wrq_contig_q[ptr_add(wrq_rptr_q, 3)];
+
+  // Queued writes use the same contiguous-run accumulation policy as reads.
+  // They are additionally capped within one 64-byte cache line so the existing
+  // single invalidation sideband covers every byte in the burst. Requests are
+  // aligned eight-byte beats, so the line and 4 KiB limits are small constants
+  // derived from the head address rather than long address arithmetic.
+  always_comb begin
+    wcontiguous_len = 4'd1;
+    if ((BurstBeats >= 2) && (wrq_count_q >= 2) &&
+        wrq_contig1) wcontiguous_len = 4'd2;
+    if ((BurstBeats >= 3) && (wrq_count_q >= 3) && (wcontiguous_len == 4'd2) &&
+        (wrq_contig1 && wrq_contig2)) wcontiguous_len = 4'd3;
+    if ((BurstBeats >= 4) && (wrq_count_q >= 4) && (wcontiguous_len == 4'd3) &&
+        (wrq_contig1 && wrq_contig2 && wrq_contig3)) wcontiguous_len = 4'd4;
+    if (wcontiguous_len > BurstBeatsCount) wcontiguous_len = BurstBeatsCount;
+
+    wline_len = 4'd8 - {1'b0, wrq_head0[5:3]};
+    wboundary_len = 10'd512 - {1'b0, wrq_head0[11:3]};
+    wburst_len = wcontiguous_len;
+    if (wline_len < wburst_len) wburst_len = wline_len;
+    if ({22'h0, wboundary_len} < {28'h0, wburst_len}) wburst_len = wboundary_len[3:0];
+  end
+
+  assign write_window_done = (wrq_count_q >= (PtrW+1)'(BurstBeats)) ||
+                             (wr_issue_delay_q >= BurstWaitCount);
+
   always_comb begin
     mst_req_o = '0;
 
@@ -160,14 +214,14 @@ module g6lc_net_dma_axi #(
 
     mst_req_o.aw.id = DmaId;
     mst_req_o.aw.addr = waddr_q;
-    mst_req_o.aw.len = 8'd0;
+    mst_req_o.aw.len = {4'h0, wburst_len_q} - 8'd1;
     mst_req_o.aw.size = 3'd3;
     mst_req_o.aw.burst = 2'b01;
     mst_req_o.aw.cache = 4'b0010;
     mst_req_o.aw_valid = (wphase_q == WAddr) && !aw_done_q;
-    mst_req_o.w.data = wdata_q;
-    mst_req_o.w.strb = wbe_q;
-    mst_req_o.w.last = 1'b1;
+    mst_req_o.w.data = wrq_data_q[wrq_rptr_q];
+    mst_req_o.w.strb = wrq_be_q[wrq_rptr_q];
+    mst_req_o.w.last = (wbeat_idx_q == (wburst_len_q - 4'd1));
     mst_req_o.w_valid = (wphase_q == WAddr) && !w_done_q;
     mst_req_o.b_ready = (wphase_q == WWait);
   end
@@ -177,7 +231,7 @@ module g6lc_net_dma_axi #(
   assign dma_err_o = (wphase_q == WDone) ? werr_q : mst_resp_i.r.resp[1];
   assign inval_valid_o = InvalEn && (wphase_q == WInv);
   assign inval_addr_o = waddr_q & ~64'h3F;
-  assign inflight_o = rst_ni && (write_active || (rd_count_q != 0) || (rd_out_q != 0));
+  assign inflight_o = rst_ni && (write_busy || (rd_count_q != 0) || (rd_out_q != 0));
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -185,9 +239,15 @@ module g6lc_net_dma_axi #(
       aw_done_q <= 1'b0;
       w_done_q <= 1'b0;
       waddr_q <= '0;
-      wdata_q <= '0;
-      wbe_q <= '0;
       werr_q <= 1'b0;
+      wrq_wptr_q <= '0;
+      wrq_rptr_q <= '0;
+      wrq_count_q <= '0;
+      wrq_last_addr_q <= '0;
+      wr_issue_delay_q <= '0;
+      wburst_len_q <= '0;
+      wbeat_idx_q <= '0;
+      wrsp_left_q <= '0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
@@ -211,37 +271,74 @@ module g6lc_net_dma_axi #(
       if (ar_hs || (rd_count_q == 0)) issue_delay_q <= '0;
       else if (issue_delay_q < BurstWaitCount) issue_delay_q <= issue_delay_q + 1'b1;
 
+      if (write_fire) begin
+        wrq_addr_q[wrq_wptr_q] <= dma_addr_i;
+        wrq_data_q[wrq_wptr_q] <= dma_wdata_i;
+        wrq_be_q[wrq_wptr_q] <= dma_be_i;
+        wrq_contig_q[wrq_wptr_q] <= (wrq_count_q != 0) &&
+                                    (dma_addr_i == (wrq_last_addr_q + 64'd8));
+        wrq_last_addr_q <= dma_addr_i;
+        wrq_wptr_q <= ptr_next(wrq_wptr_q);
+      end
+      if (w_hs) wrq_rptr_q <= ptr_next(wrq_rptr_q);
+      unique case ({write_fire, w_hs})
+        2'b10: wrq_count_q <= wrq_count_q + 1'b1;
+        2'b01: wrq_count_q <= wrq_count_q - 1'b1;
+        default: wrq_count_q <= wrq_count_q;
+      endcase
+      if ((wphase_q != WIdle) || (wrq_count_q == 0) ||
+          ((wrq_count_q != 0) && write_window_done)) wr_issue_delay_q <= '0;
+      else if (wr_issue_delay_q < BurstWaitCount) wr_issue_delay_q <= wr_issue_delay_q + 1'b1;
+
       unique case (wphase_q)
         WIdle: begin
           aw_done_q <= 1'b0;
           w_done_q <= 1'b0;
-          if (write_fire) begin
-            waddr_q <= dma_addr_i;
-            wdata_q <= dma_wdata_i;
-            wbe_q <= dma_be_i;
+          wbeat_idx_q <= '0;
+          if ((wrq_count_q != 0) && write_window_done) begin
+            waddr_q <= wrq_head0;
+            wburst_len_q <= wburst_len;
             werr_q <= 1'b0;
             wphase_q <= WAddr;
           end
         end
         WAddr: begin
-          if (mst_req_o.aw_valid && mst_resp_i.aw_ready) aw_done_q <= 1'b1;
-          if (mst_req_o.w_valid && mst_resp_i.w_ready) w_done_q <= 1'b1;
-          if ((aw_done_q || mst_resp_i.aw_ready) && (w_done_q || mst_resp_i.w_ready))
+          if (aw_hs) aw_done_q <= 1'b1;
+          if (w_hs) begin
+            wbeat_idx_q <= wbeat_idx_q + 1'b1;
+            if (wbeat_idx_q == (wburst_len_q - 4'd1)) w_done_q <= 1'b1;
+          end
+          if ((aw_done_q || aw_hs) &&
+              (w_done_q || (w_hs && (wbeat_idx_q == (wburst_len_q - 4'd1)))))
             wphase_q <= WWait;
         end
         WWait: begin
           if (mst_resp_i.b_valid) begin
             werr_q <= mst_resp_i.b.resp[1];
             wphase_q <= InvalEn ? WInv : WDone;
+            wrsp_left_q <= wburst_len_q;
           end
         end
         WInv: begin
-          if (inval_ready_i) wphase_q <= inval_done_i ? WDone : WInvWait;
+          if (inval_ready_i) begin
+            if (inval_done_i) begin
+              wphase_q <= WDone;
+              wrsp_left_q <= wburst_len_q;
+            end else begin
+              wphase_q <= WInvWait;
+            end
+          end
         end
         WInvWait: begin
-          if (inval_done_i) wphase_q <= WDone;
+          if (inval_done_i) begin
+            wphase_q <= WDone;
+            wrsp_left_q <= wburst_len_q;
+          end
         end
-        WDone: wphase_q <= WIdle;
+        WDone: begin
+          if (wrsp_left_q <= 4'd1) wphase_q <= WIdle;
+          else wrsp_left_q <= wrsp_left_q - 1'b1;
+        end
         default: wphase_q <= WIdle;
       endcase
     end

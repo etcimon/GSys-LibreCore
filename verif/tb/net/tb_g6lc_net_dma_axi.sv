@@ -84,8 +84,11 @@ module tb_g6lc_net_dma_axi;
   logic overflow_error=0;
   logic [63:0] exp_addr [0:127];
   int exp_head=0, exp_tail=0;
-  logic write_rsp_seen=0;
-  logic aw_seen=0, w_seen=0, b_pending=0;
+  int write_rsp_count=0;
+  int write_aw_count=0, write_beat_count=0;
+  int cur_aw_beats=0, cur_w_beats=0, inval_count=0;
+  logic [7:0] aw_len_hist [0:7];
+  logic aw_seen=0, wlast_seen=0, b_pending=0, iv_q=0;
   logic [1:0] inv_delay=0;
   logic r_valid_q=0, b_valid_q=0;
   logic [63:0] r_data_q=0;
@@ -131,7 +134,8 @@ module tb_g6lc_net_dma_axi;
       cycle_count <= 0;
       r_valid_q <= 1'b0;
       r_data_q <= 64'h0;
-      aw_seen <= 1'b0; w_seen <= 1'b0; b_pending <= 1'b0;
+      aw_seen <= 1'b0; wlast_seen <= 1'b0; b_pending <= 1'b0;
+      cur_aw_beats <= 0; cur_w_beats <= 0;
       b_valid_q <= 1'b0;
       inv_delay <= 0; ir <= 0; id <= 0;
     end else begin
@@ -144,13 +148,21 @@ module tb_g6lc_net_dma_axi;
       end
       if (areq.ar_valid && aresp.ar_ready) model_push_burst(areq.ar.addr, areq.ar.len);
 
-      if (areq.aw_valid) aw_seen <= 1'b1;
-      if (areq.w_valid) w_seen <= 1'b1;
-      if (aw_seen && w_seen && !b_pending) b_pending <= 1'b1;
+      if (areq.aw_valid && aresp.aw_ready) begin
+        aw_seen <= 1'b1;
+        cur_aw_beats <= 32'(areq.aw.len) + 1;
+        cur_w_beats <= (areq.w_valid && aresp.w_ready) ? 1 : 0;
+      end else if (areq.w_valid && aresp.w_ready) begin
+        cur_w_beats <= cur_w_beats + 1;
+      end
+      if (areq.w_valid && aresp.w_ready && areq.w.last) wlast_seen <= 1'b1;
+      if ((aw_seen || (areq.aw_valid && aresp.aw_ready)) &&
+          (wlast_seen || (areq.w_valid && aresp.w_ready && areq.w.last)) &&
+          !b_pending) b_pending <= 1'b1;
       b_valid_q <= b_pending;
       if (b_pending) begin
         aw_seen <= 1'b0;
-        w_seen <= 1'b0;
+        wlast_seen <= 1'b0;
         b_pending <= 1'b0;
       end
 
@@ -179,10 +191,26 @@ module tb_g6lc_net_dma_axi;
         write_accepts++;
         if (rsp_count < 17) write_before_read_done <= 1;
       end
-      if (iv) begin
+      if (areq.aw_valid && aresp.aw_ready) begin
+        if (write_aw_count < 8) aw_len_hist[write_aw_count] <= areq.aw.len;
+        write_aw_count++;
+      end
+      if (areq.w_valid && aresp.w_ready) write_beat_count++;
+      iv_q <= iv;
+      if (iv && !iv_q) begin
         inval_seen <= 1;
-        if (ia !== 64'h3000) begin
-          $display("FAIL invalidation address %x", ia); errors++;
+        if ((inval_count == 0 && ia !== 64'h3000) ||
+            (inval_count == 1 && ia !== 64'h3040) ||
+            (inval_count == 2 && ia !== 64'h3040) ||
+            (inval_count == 3 && ia !== 64'h3080) ||
+            inval_count > 3) begin
+          $display("FAIL invalidation %0d address %x", inval_count, ia); errors++;
+        end
+        inval_count++;
+      end
+      if (aresp.b_valid && areq.b_ready) begin
+        if (cur_w_beats != cur_aw_beats) begin
+          $display("FAIL write burst beat count w=%0d aw=%0d", cur_w_beats, cur_aw_beats); errors++;
         end
       end
       if (rvalid && (exp_head != exp_tail)) begin
@@ -193,7 +221,7 @@ module tb_g6lc_net_dma_axi;
         exp_head++;
         rsp_count++;
       end else if (rvalid) begin
-        write_rsp_seen <= 1'b1;
+        write_rsp_count++;
       end
     end
   end
@@ -267,13 +295,46 @@ module tb_g6lc_net_dma_axi;
     wait (rsp_count == 17);
     wait (write_accepts == 1);
     @(negedge clk); req=0;
-    wait (write_rsp_seen);
+    wait (write_rsp_count == 1);
 
     repeat(4) @(negedge clk);
     if (!inval_seen) begin
       $display("FAIL write completed without invalidation request");
       errors++;
     end
+
+    // Four contiguous aligned writes are accepted back to back, coalesced
+    // into one four-beat AXI write burst, and produce four ordered leaf-level
+    // write-completion responses after the single burst invalidation.
+    for (int i = 0; i < 4; i++) begin
+      @(negedge clk); req=1; we=1; addr=64'h3040 + 64'(i) * 64'd8;
+      wdata=64'h1000 + 64'(i); be=8'hff;
+    end
+    @(negedge clk); req=0; we=0;
+    wait (write_rsp_count == 5);
+    repeat(2) @(negedge clk);
+    if ((write_accepts != 5) || (write_aw_count != 2) ||
+        (aw_len_hist[0] != 8'd0) || (aw_len_hist[1] != 8'd3)) begin
+      $display("FAIL contiguous write burst accepts=%0d aw=%0d lens=%0d,%0d",
+               write_accepts, write_aw_count, aw_len_hist[0], aw_len_hist[1]); errors++;
+    end
+
+    // A four-write contiguous run crossing a 64-byte cache line splits so one
+    // invalidation sideband exactly covers each burst: one beat then three.
+    for (int i = 0; i < 4; i++) begin
+      @(negedge clk); req=1; we=1; addr=64'h3078 + 64'(i) * 64'd8;
+      wdata=64'h2000 + 64'(i); be=8'hff;
+    end
+    @(negedge clk); req=0; we=0;
+    wait (write_rsp_count == 9);
+    repeat(2) @(negedge clk);
+    if ((write_accepts != 9) || (write_aw_count != 4) ||
+        (aw_len_hist[2] != 8'd0) || (aw_len_hist[3] != 8'd2) ||
+        (write_beat_count != 9)) begin
+      $display("FAIL cacheline write split accepts=%0d aw=%0d lens=%0d,%0d beats=%0d",
+               write_accepts, write_aw_count, aw_len_hist[2], aw_len_hist[3], write_beat_count); errors++;
+    end
+
     if (write_before_read_done) begin
       $display("FAIL write accepted before final read response");
       errors++;

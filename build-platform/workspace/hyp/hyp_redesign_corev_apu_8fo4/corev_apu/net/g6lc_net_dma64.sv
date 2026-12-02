@@ -5,8 +5,9 @@
 // first-party single-beat 64-bit DMA seam used by the SoC integration.
 // Reads may be pipelined: their low-address-bit shifts are retained in a
 // small in-order FIFO because the fixed-ID AXI adapter returns read data in
-// request order. Writes remain serialized until completion, preserving the
-// virtio used-ring publication and cache-invalidation ordering contract.
+// request order. Write acceptance may pipeline while completion responses are
+// counted in order; the downstream AXI adapter remains the read/write ordering
+// barrier that preserves virtio publication and cache-invalidation ordering.
 // Unaligned reads are aligned down and right-shifted; queue engines never
 // request a read crossing an eight-byte boundary.
 
@@ -43,24 +44,26 @@ module g6lc_net_dma64 #(
   logic [2:0] rd_shift_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
-  logic wr_active_q;
-  logic read_full, req_fire, read_fire, write_fire, read_rsp;
+  logic [PtrW:0] wr_count_q;
+  logic read_full, write_full, req_fire, read_fire, write_fire, read_rsp, write_rsp;
 
   assign read_full = rd_count_q == ReadDepthCount;
+  assign write_full = wr_count_q == ReadDepthCount;
   assign dma_req_o = mem_req_valid_i &&
-                     (!mem_req_write_i || (!wr_active_q && (rd_count_q == 0))) &&
+                     (!mem_req_write_i || ((rd_count_q == 0) && !write_full)) &&
                      (mem_req_write_i || !read_full);
   assign dma_we_o = mem_req_write_i;
   assign dma_addr_o = mem_req_write_i ? mem_addr_i : (mem_addr_i & ~64'h7);
   assign dma_wdata_o = mem_wdata_i;
   assign dma_be_o = mem_wstrb_i;
   assign mem_req_ready_o = dma_gnt_i &&
-                           (!mem_req_write_i || (!wr_active_q && (rd_count_q == 0))) &&
+                           (!mem_req_write_i || ((rd_count_q == 0) && !write_full)) &&
                            (mem_req_write_i || !read_full);
   assign req_fire = mem_req_valid_i && mem_req_ready_o;
   assign read_fire = req_fire && !mem_req_write_i;
   assign write_fire = req_fire && mem_req_write_i;
-  assign read_rsp = dma_rvalid_i && !wr_active_q;
+  assign write_rsp = dma_rvalid_i && (wr_count_q != 0);
+  assign read_rsp = dma_rvalid_i && (wr_count_q == 0);
 
   function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
     if (ptr == PtrW'(ReadDepth-1)) return '0;
@@ -72,15 +75,13 @@ module g6lc_net_dma64 #(
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
-      wr_active_q <= 1'b0;
+      wr_count_q <= '0;
       mem_rsp_valid_o <= 1'b0;
       mem_rdata_o <= 64'h0;
     end else begin
       mem_rsp_valid_o <= 1'b0;
 
-      if (write_fire) wr_active_q <= 1'b1;
-      if (dma_rvalid_i && wr_active_q) begin
-        wr_active_q <= 1'b0;
+      if (write_rsp) begin
         mem_rsp_valid_o <= 1'b1;
         mem_rdata_o <= 64'h0;
       end
@@ -99,6 +100,11 @@ module g6lc_net_dma64 #(
         2'b10: rd_count_q <= rd_count_q + 1'b1;
         2'b01: rd_count_q <= rd_count_q - 1'b1;
         default: rd_count_q <= rd_count_q;
+      endcase
+      unique case ({write_fire, write_rsp})
+        2'b10: wr_count_q <= wr_count_q + 1'b1;
+        2'b01: wr_count_q <= wr_count_q - 1'b1;
+        default: wr_count_q <= wr_count_q;
       endcase
     end
   end
