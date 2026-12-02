@@ -3,13 +3,15 @@
 //
 // Correctness-first virtio-net TX queue engine for one split virtqueue.
 // It walks one descriptor chain at a time, copies the Ethernet payload into
-// a bounded store-and-forward buffer, emits that payload as a contiguous
-// frame stream, then publishes the used-ring element. The packet memory is
+// a bounded store-and-forward buffer using pipelined exact-length read chunks,
+// and emits that payload as a contiguous frame
+// stream, then publishes the used-ring element. The packet memory is
 // a leaf-level implementation point for a later SRAM-backed wide FIFO.
 
 module g6lc_net_txq #(
     parameter integer MaxPacketBytes = 2048,
     parameter integer MaxChainDesc = 8,
+    parameter integer PayloadReadDepth = 8,
     parameter bit WideOutput = 1'b0
 ) (
     input  logic        clk_i,
@@ -49,7 +51,7 @@ module g6lc_net_txq #(
   typedef enum logic [4:0] {
     S_IDLE, S_AVIDX_REQ, S_AVIDX_WAIT, S_AVAIL_REQ, S_AVAIL_WAIT,
     S_DADDR_REQ, S_DADDR_WAIT, S_DMETA_REQ, S_DMETA_WAIT,
-    S_PAYLOAD_REQ, S_PAYLOAD_WAIT, S_PAYLOAD_STORE, S_CHAIN,
+    S_PAYLOAD_RUN, S_CHAIN,
     S_EMIT, S_PUB_ID, S_PUB_LEN, S_PUB_IDX, S_DONE
   } state_e;
 
@@ -63,14 +65,26 @@ module g6lc_net_txq #(
   logic [3:0] chain_count_q;
   logic [15:0] pkt_len_q, emit_pos_q;
   logic [7:0] pkt_mem [0:MaxPacketBytes-1];
-  logic [63:0] rsp_q;
-  logic [2:0] rsp_len_q;
-  logic [2:0] req_len_q;
-  logic [2:0] store_pos_q;
   logic fault_q, drop_q;
+
+  localparam integer PlPtrW = (PayloadReadDepth > 1) ? $clog2(PayloadReadDepth) : 1;
+  localparam logic [PlPtrW:0] PayloadDepthCount = (PlPtrW+1)'(PayloadReadDepth);
+  logic [2:0] pl_len_q [PayloadReadDepth];
+  logic [PlPtrW-1:0] pl_wptr_q, pl_rptr_q;
+  logic [PlPtrW:0] pl_count_q;
+  logic pl_full, payload_read_fire, payload_read_rsp;
 
   wire desc_fire = mem_req_valid_o && mem_req_ready_i && !mem_req_write_o;
   wire wr_fire   = mem_req_valid_o && mem_req_ready_i && mem_req_write_o;
+
+  assign pl_full = pl_count_q == PayloadDepthCount;
+  assign payload_read_fire = desc_fire && (state_q == S_PAYLOAD_RUN);
+  assign payload_read_rsp = mem_rsp_valid_i && (state_q == S_PAYLOAD_RUN);
+
+  function automatic logic [PlPtrW-1:0] pl_ptr_next(input logic [PlPtrW-1:0] ptr);
+    if (ptr == PlPtrW'(PayloadReadDepth-1)) return '0;
+    return ptr + 1'b1;
+  endfunction
 
   assign busy_o = state_q != S_IDLE;
   assign fault_o = fault_q;
@@ -145,8 +159,8 @@ module g6lc_net_txq #(
         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
         mem_len_o = 3'd0;
       end
-      S_PAYLOAD_REQ: begin
-        mem_req_valid_o = 1'b1;
+      S_PAYLOAD_RUN: begin
+        mem_req_valid_o = !drop_q && !pl_full && (payload_left_q != 0);
         mem_addr_o = payload_addr_q;
         mem_len_o = payload_chunk_len(payload_left_q, payload_addr_q);
       end
@@ -203,15 +217,24 @@ module g6lc_net_txq #(
       chain_count_q <= 4'h0;
       pkt_len_q <= 16'h0;
       emit_pos_q <= 16'h0;
-      rsp_q <= 64'h0;
-      rsp_len_q <= 3'h0;
-      req_len_q <= 3'h0;
-      store_pos_q <= 3'h0;
+      pl_wptr_q <= '0;
+      pl_rptr_q <= '0;
+      pl_count_q <= '0;
       fault_q <= 1'b0;
       drop_q <= 1'b0;
       notify_clear_o <= 1'b0;
     end else begin
       notify_clear_o <= 1'b0;
+      if (payload_read_fire) begin
+        pl_len_q[pl_wptr_q] <= mem_len_o;
+        pl_wptr_q <= pl_ptr_next(pl_wptr_q);
+      end
+      if (payload_read_rsp) pl_rptr_q <= pl_ptr_next(pl_rptr_q);
+      unique case ({payload_read_fire, payload_read_rsp})
+        2'b10: pl_count_q <= pl_count_q + 1'b1;
+        2'b01: pl_count_q <= pl_count_q - 1'b1;
+        default: pl_count_q <= pl_count_q;
+      endcase
       if (!enable_i) begin
         state_q <= S_IDLE;
         last_avail_q <= 16'h0;
@@ -222,6 +245,9 @@ module g6lc_net_txq #(
         chain_count_q <= 4'h0;
         pkt_len_q <= 16'h0;
         emit_pos_q <= 16'h0;
+        pl_wptr_q <= '0;
+        pl_rptr_q <= '0;
+        pl_count_q <= '0;
         fault_q <= 1'b0;
         drop_q <= 1'b0;
       end else unique case (state_q)
@@ -296,35 +322,34 @@ module g6lc_net_txq #(
           state_q <= S_CHAIN;
         end
 
-        S_PAYLOAD_REQ: if (desc_fire) begin
-            req_len_q <= mem_len_o;
-            state_q <= S_PAYLOAD_WAIT;
+        S_PAYLOAD_RUN: begin
+          // Issue independent payload chunks back to back. Response lengths
+          // are tracked in request order, so returned bytes are written
+          // contiguously without waiting for each preceding response first.
+          if (payload_read_fire) begin
+            payload_addr_q <= payload_addr_q + 64'(eff_len(mem_len_o));
+            payload_left_q <= payload_left_q - 32'(eff_len(mem_len_o));
           end
-        S_PAYLOAD_WAIT: if (mem_rsp_valid_i) begin
-          rsp_q <= mem_rdata_i;
-          rsp_len_q <= req_len_q;
-          state_q <= S_PAYLOAD_STORE;
-        end
-
-        S_PAYLOAD_STORE: begin
-          for (si = 0; si < 8; si++) begin
-            if (si < eff_len(rsp_len_q) && pkt_len_q + si < MaxPacketBytes)
-              pkt_mem[pkt_len_q + si] <= rsp_q[si*8 +: 8];
+          if (payload_read_rsp) begin
+            for (si = 0; si < 8; si++) begin
+              if (si < eff_len(pl_len_q[pl_rptr_q]) && pkt_len_q + si < MaxPacketBytes)
+                pkt_mem[pkt_len_q + si] <= mem_rdata_i[si*8 +: 8];
+            end
+            if (pkt_len_q + eff_len(pl_len_q[pl_rptr_q]) > MaxPacketBytes) begin
+              fault_q <= 1'b1;
+              drop_q <= 1'b1;
+            end else begin
+              pkt_len_q <= pkt_len_q + 16'(eff_len(pl_len_q[pl_rptr_q]));
+            end
           end
-          if (pkt_len_q + eff_len(rsp_len_q) > MaxPacketBytes) begin
-            fault_q <= 1'b1;
-            drop_q <= 1'b1;
-          end else begin
-            pkt_len_q <= pkt_len_q + 16'(eff_len(rsp_len_q));
+          if (drop_q || ((payload_left_q == 0) && (pl_count_q == 0))) begin
+            state_q <= S_CHAIN;
           end
-          payload_addr_q <= payload_addr_q + 64'(eff_len(rsp_len_q));
-          payload_left_q <= payload_left_q - 32'(eff_len(rsp_len_q));
-          state_q <= S_CHAIN;
         end
 
         S_CHAIN: begin
           if (!drop_q && payload_left_q != 0) begin
-            state_q <= S_PAYLOAD_REQ;
+            state_q <= S_PAYLOAD_RUN;
           end else if (!drop_q && desc_flags_q[0] && chain_count_q < MaxChainDesc) begin
             if (desc_next_q == desc_idx_q || desc_next_q >= queue_num_i) begin
               fault_q <= 1'b1;
@@ -368,8 +393,5 @@ module g6lc_net_txq #(
       endcase
     end
   end
-
-  logic unused_store_pos;
-  assign unused_store_pos = ^store_pos_q;
 
 endmodule

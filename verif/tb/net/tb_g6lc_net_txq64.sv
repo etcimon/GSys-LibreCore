@@ -21,17 +21,33 @@ module tb_g6lc_net_txq6464;
     .frame_valid_o(fv),.frame_ready_i(fr),.frame_data_o(fd),.frame8_data_o(f8d),.frame8_len_o(f8l),.frame_last_o(fl),
     .used_event_o(ue),.last_avail_o(la),.busy_o(busy),.fault_o(fault));
 
-  // One-outstanding exact-length byte memory model. Read data are right-packed.
+  // Pipelined exact-length byte memory model. Read data are right-packed
+  // and return four cycles after acceptance, so the TXQ cannot pass by
+  // serializing every payload chunk behind the preceding response.
+  logic [3:0] rd_pipe_v=0;
+  logic [63:0] rd_pipe_d [0:3];
+  int inflight=0, max_inflight=0;
+  int cycle_count=0, done_cycle=-1;
+  wire read_fire = mrv && mrr && !mrw;
   always_ff @(posedge clk) begin
-    if (mrv && mrr) begin
-      if (mrw) begin
-        for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
-        msrv <= 1'b0;
-      end else begin
-        for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
-        msrv <= 1'b1;
-      end
-    end else msrv <= 1'b0;
+    if (rst_n) cycle_count <= cycle_count + 1;
+    if (ue && done_cycle < 0) done_cycle <= cycle_count;
+    if (mrv && mrr && mrw) begin
+      for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
+    end
+    msrv <= rd_pipe_v[3];
+    mrd <= rd_pipe_d[3];
+    rd_pipe_v <= {rd_pipe_v[2:0], read_fire};
+    rd_pipe_d[3] <= rd_pipe_d[2];
+    rd_pipe_d[2] <= rd_pipe_d[1];
+    rd_pipe_d[1] <= rd_pipe_d[0];
+    for (int b=0;b<8;b++) rd_pipe_d[0][b*8 +: 8] <= mem[ma+b];
+    unique case ({read_fire, msrv})
+      2'b10: inflight <= inflight + 1;
+      2'b01: inflight <= inflight - 1;
+      default: inflight <= inflight;
+    endcase
+    if (inflight > max_inflight) max_inflight <= inflight;
   end
 
   always @(posedge clk) if (fv&&fr) begin
@@ -55,14 +71,14 @@ module tb_g6lc_net_txq6464;
     // Descriptor 0: 12-byte virtio header, NEXT to descriptor 1.
     put64(16'h1000,64'h4000); put32(16'h1008,32'd12); put16(16'h100c,16'h0001); put16(16'h100e,16'd1);
     // Descriptor 1: 60-byte Ethernet frame payload.
-    put64(16'h1010,64'h5000); put32(16'h1018,32'd60); put16(16'h101c,16'h0000); put16(16'h101e,16'h0);
+    put64(16'h1010,64'h5003); put32(16'h1018,32'd60); put16(16'h101c,16'h0000); put16(16'h101e,16'h0);
     // Avail ring: idx 1, first head descriptor zero.
     put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
     // Test frame bytes d0..d5 a0..a5 ethertype then zero padding.
-    mem[16'h5000]=8'hd0; mem[16'h5001]=8'hd1; mem[16'h5002]=8'hd2; mem[16'h5003]=8'hd3;
-    mem[16'h5004]=8'hd4; mem[16'h5005]=8'hd5; mem[16'h5006]=8'ha0; mem[16'h5007]=8'ha1;
-    mem[16'h5008]=8'ha2; mem[16'h5009]=8'ha3; mem[16'h500a]=8'ha4; mem[16'h500b]=8'ha5;
-    mem[16'h500c]=8'h08; mem[16'h500d]=8'h00;
+    mem[16'h5003]=8'hd0; mem[16'h5004]=8'hd1; mem[16'h5005]=8'hd2; mem[16'h5006]=8'hd3;
+    mem[16'h5007]=8'hd4; mem[16'h5008]=8'hd5; mem[16'h5009]=8'ha0; mem[16'h500a]=8'ha1;
+    mem[16'h500b]=8'ha2; mem[16'h500c]=8'ha3; mem[16'h500d]=8'ha4; mem[16'h500e]=8'ha5;
+    mem[16'h500f]=8'h08; mem[16'h5010]=8'h00;
 
     repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
     @(negedge clk); notify=1; @(negedge clk); notify=0;
@@ -79,6 +95,8 @@ module tb_g6lc_net_txq6464;
     if(rd16(16'h3002)!==16'd1) begin $display("FAIL used idx %04x",rd16(16'h3002)); errors++; end
     if(la!==16'd1) begin $display("FAIL last avail %04x",la); errors++; end
     if(fault) begin $display("FAIL txq fault"); errors++; end
+    $display("INFO txq64 done_cycle %0d max_inflight %0d",done_cycle,max_inflight);
+    if(max_inflight<3) begin $display("FAIL txq64 payload reads not pipelined max_inflight=%0d",max_inflight); errors++; end
 
     if(errors==0) $display("PASS tb_g6lc_net_txq64");
     else $fatal(1,"FAIL tb_g6lc_net_txq64 errors=%0d",errors);
