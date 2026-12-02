@@ -20030,3 +20030,9 @@ The ingested bopt2 witness (through 69.5M cycles, verdict `no-shell`, no fault e
 - pinned to physical cores `3,4`
 
 This migration is justified by the controlled measurement: bopt5 is exact through 1.95M cycles and ~4.6% faster than bopt2, while avoiding the false-HTIF failure mode. The stale bopt4 exactness watcher was also stopped because bopt4 is already known exact but slower and is not a promotion candidate.
+
+### 2026-12-02 — diagnostic FDT preload warning explained; bopt5 exactness watcher active
+
+The corrected full-init diagnostic initially printed `FDT@0x1e000 magic_be=0x0`. This is an observability artifact, not missing firmware FDT data. In the canonical ELF the FDT happens to begin at the hard-coded checked address `0x8001e000`; in the diagnostic ELF `.rodata`/FDT begins at `0x80019000` because the OpenSBI layout is smaller. The FDT magic is present in the ELF at the correct linked location, and OpenSBI proceeds through domain initialization normally. A future harness improvement should scan for the FDT magic or derive the linked address instead of checking only `0x1e000`; no current RTL/boot fault is implied.
+
+The replacement Storamic bopt5 witness is alive and correctly preloaded (`ckpt boot_ready`, valid canonical FDT), with `+tohost_addr=0` and physical-core pinning. An exactness watcher is now running against the preserved bopt2 log. It compares overlapping `(cycle,retired,last_pc)` samples, stops the witness on mismatch or checkpoint/runtime error, and targets exactness through 65M cycles. This turns the migration into continuously checked evidence rather than relying only on the 1.95M controlled comparison.
