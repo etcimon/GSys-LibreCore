@@ -20433,3 +20433,17 @@ This is the decisive late-init boundary immediately preceding unused-init-memory
 #### Post-`clk` page-free interval identified
 
 After `clk: Disabling unused clocks`, the mini control did not immediately reach `Run /init`; it entered a finite page-by-page unused-init-memory release interval. PCs at 124.55-128.3M cycles resolved through `free_unref_page_prepare` / `__free_pages`, with retirement continuing and no fault evidence. This is another software-scaling cost, distinct from cpio extraction. It suggests two future diagnostic-only optimizations: `retain_initrd` for external-initrd witnesses and a bounded patch/skip of diagnostic `free_initmem` work. Neither has been applied to the running witnesses; the mini control is being allowed to finish naturally to preserve clean shell evidence.
+
+#### Diagnostic page-release elimination applied to full-userspace control
+
+The post-`clk` interval in mini provided direct evidence that unused-init-memory release is another major simulation-cost center: millions of cycles are spent in `free_unref_page_prepare` / `__free_pages` before `/init` can start. For the full external-initrd witness this cost would be even larger because the 7.3 MiB archive itself is released page by page after extraction.
+
+A diagnostic-only skip-free variant was therefore built:
+
+- firmware asset `fw1cpu-openwrt-initblj12xrdzfast0imcr8sf`;
+- firmware sha256 `92d3018d67b7a6c6463f93fe9266e5572365acd1da28db119849a13e1ac96670`;
+- exact first-instruction patches replace `free_initmem` and `free_initrd_mem` with compressed `ret` in the diagnostic kernel image;
+- the aligned-cpio, patched-memcpy, direct-`rdinit`, blacklist, reserved-memory, and `+tohost_addr=0` properties are unchanged;
+- payload verification confirmed both `c.ret` patches, the memcpy branch patch, and the aligned external CPIO at the expected payload location.
+
+The earlier imcr8 witness was stopped while still in early boot and replaced by `hyp8-bootwitness-camref-openwrtinitxrdzfast0imcr8sf-800`, pid **1904683**, pinned to cores `3,4`. Automation membership was updated and the watchers restarted. This is strictly diagnostic: it leaks a few MiB of init/initrd memory in the witness in exchange for removing a large, well-identified software scaling cost; the canonical acceptance firmware/model remain untouched.
