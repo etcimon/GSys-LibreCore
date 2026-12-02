@@ -20574,3 +20574,16 @@ Fresh force-ingestion at **1.34525B** cycles captured the next canonical late-in
 The active canonical witness is therefore not merely in the same phase; it is currently about **1.4M cycles ahead** of the prior shell-reaching witness at the SDHCI milestone. The repeated lines are expected console-handoff replay artifacts, not duplicate driver execution. If the prior trajectory remains representative, the next decisive canonical milestone is `clk: Disabling unused clocks` roughly 80M cycles after the current point, followed by `Run /init` and then userspace/shell evidence. No acceptance parameter or canonical asset was changed.
 
 Autostop verification: the live positive-evidence watcher includes the canonical tag and matches `Please press Enter to activate this console`, `can't access tty`, and `/bin/sh:.*job control`; it force-ingests before terminating the witness. It also treats `%Error` as an error signature, so a Verilator convergence abort in either mini validation witness is captured.
+
+
+### Capacity handoff armed for the store-only convergence validation
+
+A remote post-pass watcher (`python3 /tmp/postpass_capacity_watch.py`, pid observed after launch) is now active. It does not alter any running witness while validation is pending. If the store-only exactness watcher reports `PASS beyond-old-abort`, the handoff will:
+
+1. give the mini witness a bounded window through at most 150M cycles to emit genuine shell/job-control evidence;
+2. force-ingest the mini witness;
+3. retire the mini witness because the convergence question is then answered;
+4. pin every thread of the paused imcr8sf fast full-rootfs diagnostic to physical cores `2,5` and resume it;
+5. write `postpass-resume.json` metadata in the imcr8sf output directory.
+
+If the exactness watcher instead reports convergence failure, no capacity handoff occurs. This preserves host capacity for the decisive validation while ensuring the fast full-rootfs diagnostic resumes automatically once the repaired store-only model has passed the former abort point.
