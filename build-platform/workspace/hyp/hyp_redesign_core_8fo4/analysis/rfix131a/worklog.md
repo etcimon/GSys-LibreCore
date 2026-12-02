@@ -20359,3 +20359,25 @@ Witness scheduling was adjusted using that evidence:
 - The reduced-rate ingestion loop now tracks mini64 and xrdl7 rather than parked witnesses.
 
 No canonical acceptance parameter, firmware image, model binary, or acceptance criterion was changed.
+
+### 2026-12-02 — Large-file extraction bottleneck isolated to RISC-V `memcpy` alignment behavior; patched control launched
+
+The large-file phase of xrdl7 provided a sharper attribution than the earlier small-file/path phase. While xrdl7 copied `lib/libc.so` (472,194 bytes), PC samples in the 197-201M-cycle window were dominated by `memcpy` (**41 of 80** samples), with the top exact locations at `__memcpy+0xd6` and `__memcpy+0xde`. Those locations are not the 128-byte block-copy loop; they are the fallback four-byte loop.
+
+Inspection of `arch/riscv/lib/memcpy.S` explains the behavior. The fast 128-byte loop is used only when source and destination have the same alignment modulo eight. CPIO member bodies are aligned only to four bytes. In the full OpenWrt archive, regular-file payload bytes split almost evenly between body-start offsets congruent to 0 and 4 modulo 8 (about **3.78 MB** versus **3.41 MB**). Page-cache destinations are naturally aligned. Therefore roughly half of the large-file payload cannot enter the fast kernel memcpy loop and instead copies four bytes per branch iteration. `lib/libc.so` is one of the expensive mod-4 cases. This is a software/boot-image alignment interaction amplified by the simple memcpy implementation, not evidence of an RTL freeze.
+
+The same kernel already contains an optimized misaligned-copy implementation in `arch/riscv/lib/memmove.S`: it realigns the destination, uses aligned wide loads, shifts/combines adjacent words, and performs wide stores. Since `memmove` is a semantic superset of `memcpy` for non-overlapping copies (and overlap is undefined for `memcpy`), delegating large misaligned `memcpy` calls to `memmove` is a valid diagnostic optimization.
+
+Prepared and launched a patched diagnostic control:
+
+- copied `Image-openwrt-nohvc-zempty-xrd64` to `Image-openwrt-nohvc-zempty-xrd64-mvmemcpy`;
+- patched exactly one instruction at the `__memcpy` alignment-mismatch branch so copies of at least 128 bytes with mismatched source/destination alignment branch to `__memmove` instead of the four-byte fallback loop;
+- small copies and co-aligned copies retain the original upstream `memcpy` path;
+- firmware tag/asset: `fw1cpu-openwrt-initblj12xrdzfast0imc`;
+- firmware sha256 `fc9298a15e2fe4a6b715c59ef7c06b4f15f00b52c8d407e2b98815ff6855086b`;
+- validation confirmed the patched branch bytes in the packaged payload, full external CPIO presence, first-1-MiB reserved-memory guard, full uncorrupted `g6lc,ai-matrix` tail, and `init=/sbin/init` direct-procd override;
+- witness `hyp8-bootwitness-camref-openwrtinitxrdzfast0imc-800` launched with `+tohost_addr=0`, 800M-cycle budget, pid **1858710**, pinned to physical cores `3,4`.
+
+Before launching it, xrdl7 was force-ingested and SIGSTOPped in a preserved state at **209.05M cycles**, entry **276/837**, archive position **24.91%**, actively copying `lib/modules/6.6.93/nf_conntrack.ko`. xrdl7 is not destroyed and can be resumed for direct comparison if needed. Active ingestion/autostop/boot watchers now include the patched mc witness. The canonical acceptance witness and fixed acceptance model remain unchanged.
+
+This experiment directly tests whether removing the memcpy alignment bottleneck materially reduces full-rootfs extraction time and, because the zfast0i flow also bypasses OpenWrt's second `/init` copy, whether full procd userspace can be reached substantially sooner without changing the fixed acceptance boundary.
