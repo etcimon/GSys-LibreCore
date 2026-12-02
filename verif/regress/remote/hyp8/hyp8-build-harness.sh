@@ -736,6 +736,13 @@ if [[ "$PGO" == "1" ]]; then
     fi
   fi
   TRAIN_CYC="${HYP8_BUILD_PGO_CYCLES:-2000000}"
+  # Training must profile the model workload, not host-side trace formatting.
+  # Runtime trace generation is therefore disabled by default; set
+  # HYP8_BUILD_PGO_TRACE=1 only when debugging the training workload itself.
+  TRAIN_TRACE_ARGS=()
+  if [[ "${HYP8_BUILD_PGO_TRACE:-0}" != "1" ]]; then
+    TRAIN_TRACE_ARGS=(+rvfi_notrace +core_notrace)
+  fi
   n=0
   for entry in $TRAIN_LIST; do
     elf="${entry%@*}"; tohost=""
@@ -745,7 +752,7 @@ if [[ "$PGO" == "1" ]]; then
     n=$((n + 1))
     log "PGO training $n: $elf (tohost ${tohost:-none}, cap $TRAIN_CYC cycles)"
     ( cd "$TRAIN_DIR" && "$VERLIB_DIR/Variane_testharness" +debug_disable +max-cycles=$TRAIN_CYC \
-        +time_out=$TRAIN_CYC ${tohost:++tohost_addr=$tohost} "$elf" > "train$n.log" 2>&1 ) || true
+        +time_out=$TRAIN_CYC "${TRAIN_TRACE_ARGS[@]}" ${tohost:++tohost_addr=$tohost} "$elf" > "train$n.log" 2>&1 ) || true
   done
   nprof=$(find "$PGO_DIR" -name '*.gcda' 2>/dev/null | wc -l)
   log "PGO profiles: $nprof .gcda from $n training run(s)"
