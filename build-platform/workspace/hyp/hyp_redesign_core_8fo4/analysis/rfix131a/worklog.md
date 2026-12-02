@@ -20485,3 +20485,10 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - The existing `G6LC_MUT_ZICCLSM_TID_SWALLOW` negative mutation remains fatal in S1 (`ZICCLSM_OOO_TID_SWALLOW`), so the leaf still kills the original mutation.
 - Committed `8421d63bb` (`Test LSU completion visibility during flush`).
 - Seeded the corrected second watcher `hyp8-bootwitness-camref-stqloopfix2mini64-200` (pid 1935307). It waits for `hyp8-integ-poshead-camref2-stqloopfix2` and uses the same verified firmware, tohost, budget, plusargs, and `2,5` CPU pair as the store-only control. An incorrectly named duplicate watcher was killed before it could launch anything.
+
+### Store-only control model completed; first validation witness launched
+
+- `hyp8-integ-poshead-camref2-stqloopfix` completed with rc 0. Model sha256 `2f057216edc4ff3685d8018d5919efc325a5bf8351e4c85ea92009c0df075ab6`.
+- Watcher launched `hyp8-bootwitness-camref-stqloopfixmini64-200`, pid 1940854, with the verified mini firmware `9c1cabdc1ed83daa0a74c469b5494ac11a071154f7151dc7ec14038e32307fbe`, 200M-cycle budget, `+tohost_addr=0x80041730`, and CPUs `2,5`.
+- The witness is alive and retiring instructions past the initial bootrom/OpenSBI entry interval. It has not yet reached the prior 134.25M-cycle convergence failure point.
+- `hyp8-integ-poshead-camref2-stqloopfix2` completed phase-1 model generation and entered PGO training; final results are still pending.
