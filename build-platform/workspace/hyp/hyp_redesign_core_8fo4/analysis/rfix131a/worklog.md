@@ -20381,3 +20381,18 @@ Prepared and launched a patched diagnostic control:
 Before launching it, xrdl7 was force-ingested and SIGSTOPped in a preserved state at **209.05M cycles**, entry **276/837**, archive position **24.91%**, actively copying `lib/modules/6.6.93/nf_conntrack.ko`. xrdl7 is not destroyed and can be resumed for direct comparison if needed. Active ingestion/autostop/boot watchers now include the patched mc witness. The canonical acceptance witness and fixed acceptance model remain unchanged.
 
 This experiment directly tests whether removing the memcpy alignment bottleneck materially reduces full-rootfs extraction time and, because the zfast0i flow also bypasses OpenWrt's second `/init` copy, whether full procd userspace can be reached substantially sooner without changing the fixed acceptance boundary.
+
+#### `rdinit` correction for direct-procd control
+
+Before the patched memcpy control could waste significant time, the kernel init-dispatch logic in `init/main.c` was rechecked. It confirmed that `init=/sbin/init` alone does **not** bypass an existing initramfs `/init`: `ramdisk_execute_command` defaults to `/init`, and the kernel tries that before the `init=` fallback. The correct override is `rdinit=/sbin/init`.
+
+The first mc witness was therefore stopped after only about 250k cycles and replaced by a corrected control:
+
+- firmware tag/asset: `fw1cpu-openwrt-initblj12xrdzfast0imcr`;
+- firmware sha256 `d54a53674455476759a8c12b3e941e5ea92a0688c7555468b906597bbd69a9f6`;
+- effective bootargs length **997/1024**, with full `g6lc,ai-matrix` tail intact;
+- validation confirmed `rdinit=/sbin/init`, no stale plain `init=` override, the same patched memcpy branch, full external CPIO, initrd placement, and first-1-MiB memory reservation;
+- replacement witness `hyp8-bootwitness-camref-openwrtinitxrdzfast0imcr-800`, pid **1869037**, pinned to physical cores `3,4`;
+- active ingestion/autostop/bootwatch scripts were updated and the Python watchers restarted so the corrected tag is actually covered.
+
+This correction is important: the running experiment now tests both intended reductions simultaneously — fast misaligned large-file copying and direct `/sbin/init` startup without OpenWrt's second `/init` tmpfs copy — while still preserving full OpenWrt userspace content.
