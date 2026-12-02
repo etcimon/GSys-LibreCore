@@ -10,6 +10,7 @@ module g6lc_net_soc_ep64 #(
   parameter int unsigned SpeedMbps = 1000,
   parameter [63:0]    DeviceFeatures = 64'h8000_0101_0001_0028,
   parameter bit          CacheInvalEn = 1'b1,
+  parameter [47:0]       MacBase = 48'h02_00_00_00_00_01,
   parameter int unsigned Mtu = 1500,
   parameter bit          LoopbackEn = 1'b0
 ) (
@@ -93,7 +94,7 @@ module g6lc_net_soc_ep64 #(
 
   g6lc_net_virtio_switch64 #(
     .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps), .Mtu(Mtu),
-    .DeviceFeatures(DeviceFeatures)
+    .DeviceFeatures(DeviceFeatures), .MacBase(MacBase)
   ) i_g6lc_net (
     .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
     .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),

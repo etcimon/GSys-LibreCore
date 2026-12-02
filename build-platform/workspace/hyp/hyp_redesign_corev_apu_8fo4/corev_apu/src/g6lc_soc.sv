@@ -43,7 +43,8 @@ module g6lc_soc_top #(
   parameter int unsigned NetPhyMode        = G6LCCfg.NetPhyMode,
   parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth,
   parameter [63:0]       NetDeviceFeatures = 64'h8000_0101_0001_0028,
-  parameter bit            NetCacheInvalEn   = 1'b1
+  parameter bit            NetCacheInvalEn   = 1'b1,
+  parameter [47:0]       NetMacBase        = 48'h02_00_00_00_00_01
 ) (
   input  logic                        clk_core_i,
   input  logic                        clk_uncore_i,
@@ -490,7 +491,7 @@ module g6lc_soc_top #(
       g6lc_net_soc_ep64 #(
         .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
         .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500),
-        .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn)
+        .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase)
       ) i_g6lc_net (
         .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
@@ -510,7 +511,7 @@ module g6lc_soc_top #(
       g6lc_net_soc_ep #(
         .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
         .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500),
-        .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn)
+        .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase)
       ) i_g6lc_net (
         .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),

@@ -48,7 +48,8 @@ module g6lc_testharness #(
   parameter [63:0]       NetDeviceFeatures = 64'h8000_0101_0001_0028,
   // Validation compositions may disable the device-write invalidation sideband
   // as a negative control; production default remains enabled.
-  parameter bit            NetCacheInvalEn   = 1'b1
+  parameter bit            NetCacheInvalEn   = 1'b1,
+  parameter [47:0]       NetMacBase        = 48'h02_00_00_00_00_01
 ) (
   input  logic                           clk_i,
   input  logic                           rtc_i,
@@ -1897,6 +1898,7 @@ module g6lc_testharness #(
     .NetDataWidth ( NetDataWidth               ),
     .NetDeviceFeatures ( NetDeviceFeatures     ),
     .NetCacheInvalEn  ( NetCacheInvalEn      ),
+    .NetMacBase      ( NetMacBase          ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),

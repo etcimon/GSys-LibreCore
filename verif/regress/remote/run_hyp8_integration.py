@@ -326,6 +326,12 @@ def main():
         assert net_cache_inval_en in ('0', '1'), 'HYP8_NET_CACHE_INVAL_EN must be 0 or 1'
         net_top_args.append(f'-GNetCacheInvalEn={net_cache_inval_en}')
         results['netCacheInvalEn'] = int(net_cache_inval_en)
+    net_mac_base = os.environ.get('HYP8_NET_MAC_BASE', '').strip()
+    if net_mac_base:
+        mac_value = int(net_mac_base, 0)
+        assert 0 <= mac_value < (1 << 48), 'HYP8_NET_MAC_BASE must fit in 48 bits'
+        net_top_args.append(f'-GNetMacBase={mac_value}')
+        results['netMacBase'] = hex(mac_value)
 
     # --- 3. full-top lint, scalar then SMT2 -------------------------------
     lint_profiles = [('scalar', []), ('smt2', ['-DG6LC_HYP8_SMT2'])]
