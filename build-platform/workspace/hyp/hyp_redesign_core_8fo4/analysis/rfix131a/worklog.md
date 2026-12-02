@@ -20310,3 +20310,28 @@ The selective late-init blacklist is now quantitatively validated:
 Thus the xrdl7 late leaf/sysfs/BPF-iterator blacklist removed about **59.65M cycles (~82%)** of the post-initramfs-start late-init interval while preserving core networking and reaching the same kernel milestones without panic/Oops/BUG. This confirms the earlier PC-attribution diagnosis: the compressed boot's large silent interval was dominated by kernfs/sysfs/slab/deferred late-init work, not gzip inflation.
 
 The remaining bottleneck is now explicit: neither xrd nor xrdl7 has reached `Freeing initrd`, `Run /init`, procd, or shell evidence. Both are in path/dentry/VFS work (`path_lookupat`, `__d_lookup_unhash`) after `clk`, meaning full external-rootfs extraction is the current blocker before `wait_for_initramfs()` can release userspace. On a single hart, asynchronous extraction does not eliminate the work; it only interleaves it with late initcalls. This is finite software extraction cost, not a freeze.
+
+### 2026-12-02 — OpenWrt initramfs performs a second full rootfs copy; direct-init fast asset prepared
+
+Inspection of the full external OpenWrt archive found the real `/init` script:
+
+```sh
+export INITRAMFS=1
+DIRS=$(echo *)
+NEW_ROOT=/new_root
+mkdir -p $NEW_ROOT
+mount -t tmpfs tmpfs $NEW_ROOT
+cp -pr $DIRS $NEW_ROOT
+exec switch_root $NEW_ROOT /sbin/init
+```
+
+Thus the full-userspace diagnostic pays for the complete rootfs twice: once when the kernel unpacks the external CPIO into rootfs, and again when OpenWrt copies all top-level entries into `/new_root` before `switch_root`. This is a software flow cost, not an RTL fault. It also means `Freeing initrd` will not immediately imply procd evidence; a second full VFS/copy interval is expected after userspace begins.
+
+Prepared but did not launch `fw1cpu-openwrt-initblj12xrdzfast0i`, sha256 `7def241dc2ea9922e50e010c312457e49dd88de8be53bcce1007c72ffdea0066`. It is the zfast0 fast control plus `init=/sbin/init`, so it preserves the complete external rootfs and procd userspace but bypasses the OpenWrt `/init` script's second copy. Validation:
+
+- effective command-line estimate 995 bytes, full `g6lc,ai-matrix` tail present;
+- all evidence-driven blacklist entries present;
+- external full CPIO present;
+- initrd memory range and reserved-memory guard correct.
+
+This is a diagnostic control only. It should be launched only when a physical-core pair is free; starting it now on hyperthread siblings would slow the two high-value extraction witnesses that are already deep into the same interval.
