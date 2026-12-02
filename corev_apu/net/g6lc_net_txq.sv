@@ -63,6 +63,7 @@ module g6lc_net_txq #(
   logic [31:0] desc_len_q, payload_left_q;
   logic [15:0] desc_flags_q, desc_next_q;
   logic desc_first_captured_q;
+  logic avail_first_captured_q, avail_has_new_q;
   logic [3:0] chain_count_q;
   logic [15:0] pkt_len_q, emit_pos_q;
   logic [7:0] pkt_mem [0:MaxPacketBytes-1];
@@ -217,6 +218,8 @@ module g6lc_net_txq #(
       desc_next_q <= 16'h0;
       chain_count_q <= 4'h0;
       desc_first_captured_q <= 1'b0;
+      avail_first_captured_q <= 1'b0;
+      avail_has_new_q <= 1'b0;
       pkt_len_q <= 16'h0;
       emit_pos_q <= 16'h0;
       pl_wptr_q <= '0;
@@ -246,6 +249,8 @@ module g6lc_net_txq #(
         used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
         desc_first_captured_q <= 1'b0;
+        avail_first_captured_q <= 1'b0;
+        avail_has_new_q <= 1'b0;
         pkt_len_q <= 16'h0;
         emit_pos_q <= 16'h0;
         pl_wptr_q <= '0;
@@ -264,26 +269,47 @@ module g6lc_net_txq #(
           end
         end
 
-        S_AVIDX_REQ: if (desc_fire) state_q <= S_AVIDX_WAIT;
+        S_AVIDX_REQ: if (desc_fire) begin
+          avail_first_captured_q <= 1'b0;
+          avail_has_new_q <= 1'b0;
+          state_q <= S_AVAIL_REQ;
+        end
         S_AVIDX_WAIT: if (mem_rsp_valid_i) begin
           avail_idx_q <= mem_rdata_i[15:0];
-          if (mem_rdata_i[15:0] == last_avail_q) state_q <= S_IDLE;
-          else state_q <= S_AVAIL_REQ;
+          avail_has_new_q <= mem_rdata_i[15:0] != last_avail_q;
+          state_q <= S_AVAIL_WAIT;
         end
 
-        S_AVAIL_REQ: if (desc_fire) state_q <= S_AVAIL_WAIT;
+        S_AVAIL_REQ: begin
+          // The avail-index response may return while the speculative avail
+          // entry read is still being issued. Capture it rather than assuming
+          // a minimum memory latency; the entry read is harmless if no new
+          // descriptor is actually available.
+          if (mem_rsp_valid_i) begin
+            avail_idx_q <= mem_rdata_i[15:0];
+            avail_has_new_q <= mem_rdata_i[15:0] != last_avail_q;
+            avail_first_captured_q <= 1'b1;
+          end
+          if (desc_fire) begin
+            state_q <= (avail_first_captured_q || mem_rsp_valid_i) ? S_AVAIL_WAIT : S_AVIDX_WAIT;
+          end
+        end
         S_AVAIL_WAIT: if (mem_rsp_valid_i) begin
-          head_q <= mem_rdata_i[15:0];
-          first_head_q <= mem_rdata_i[15:0];
-          used_elem_q <= used_elem_addr(used_pos_q);
-          desc_idx_q <= mem_rdata_i[15:0];
-          chain_count_q <= 4'h0;
-          if (mem_rdata_i[15:0] >= queue_num_i) begin
-            fault_q <= 1'b1;
-            drop_q <= 1'b1;
-            state_q <= S_PUB_ID;
+          if (!avail_has_new_q) begin
+            state_q <= S_IDLE;
           end else begin
-            state_q <= S_DADDR_REQ;
+            head_q <= mem_rdata_i[15:0];
+            first_head_q <= mem_rdata_i[15:0];
+            used_elem_q <= used_elem_addr(used_pos_q);
+            desc_idx_q <= mem_rdata_i[15:0];
+            chain_count_q <= 4'h0;
+            if (mem_rdata_i[15:0] >= queue_num_i) begin
+              fault_q <= 1'b1;
+              drop_q <= 1'b1;
+              state_q <= S_PUB_ID;
+            end else begin
+              state_q <= S_DADDR_REQ;
+            end
           end
         end
 

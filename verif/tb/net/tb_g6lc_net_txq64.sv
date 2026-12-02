@@ -82,7 +82,12 @@ module tb_g6lc_net_txq6464;
 
     repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
     @(negedge clk); notify=1; @(negedge clk); notify=0;
-    repeat(500) @(negedge clk);
+    // After the first packet completes, notify again without advancing the
+    // avail index. This exercises the speculative no-new-descriptor path; a
+    // false positive would re-emit the frame or corrupt the used ring.
+    repeat(150) @(negedge clk);
+    notify=1; @(negedge clk); notify=0;
+    repeat(348) @(negedge clk);
 
     if(capn!=60) begin $display("FAIL txq frame bytes %0d exp 60",capn); errors++; end
     if(capn>=14) begin
