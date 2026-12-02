@@ -393,7 +393,7 @@ def main():
                          SOFT_LADDER_BUILD_JOBS=os.environ.get('HYP8_BUILD_JOBS', '2'),
                          # --threads is partition granularity (V3Partition cpLimit),
                          # not runtime workers; threads=2 is the measured optimum for
-                         # these ~2x-parallelism cores (perf guide §30), threads=1 is
+                         # these ~2x-parallelism cores (perf guide section 30), threads=1 is
                          # serial/slowest. Functionally identical either way.
                          SOFT_LADDER_VERILATOR_THREADS=os.environ.get('HYP8_VERILATOR_THREADS', '2'),
                          # g6lc fork is the required default for hyp8 remote
@@ -508,7 +508,7 @@ def main():
             entry['tohost'] = tohost[0].split()[0] if tohost else None
             # Hard gate: these inputs are tohost-bearing. A missing symbol or
             # an address that drifted from the declared one means a launch
-            # without +tohost_addr would silently liveness-grade the run —
+            # without +tohost_addr would silently liveness-grade the run Â—
             # refuse the input rather than let that happen (fail-loud).
             if entry['tohost'] is None:
                 tohost_bad.append(f'{name}: no tohost symbol in ELF')
