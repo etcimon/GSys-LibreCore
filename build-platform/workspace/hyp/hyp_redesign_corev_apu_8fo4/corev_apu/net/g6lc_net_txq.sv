@@ -9,7 +9,8 @@
 
 module g6lc_net_txq #(
     parameter integer MaxPacketBytes = 2048,
-    parameter integer MaxChainDesc = 8
+    parameter integer MaxChainDesc = 8,
+    parameter bit WideOutput = 1'b0
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -35,6 +36,8 @@ module g6lc_net_txq #(
     output logic        frame_valid_o,
     input  logic        frame_ready_i,
     output logic [7:0]  frame_data_o,
+    output logic [63:0] frame8_data_o,
+    output logic [3:0]  frame8_len_o,
     output logic        frame_last_o,
 
     output logic        used_event_o,
@@ -72,9 +75,20 @@ module g6lc_net_txq #(
   assign busy_o = state_q != S_IDLE;
   assign fault_o = fault_q;
   assign last_avail_o = last_avail_q;
+  integer ol;
+  always_comb begin
+    frame8_data_o = 64'h0;
+    for (ol = 0; ol < 8; ol++) begin
+      if (emit_pos_q + 16'(ol) < pkt_len_q) frame8_data_o[ol*8 +: 8] = pkt_mem[emit_pos_q + 16'(ol)];
+    end
+  end
   assign frame_valid_o = state_q == S_EMIT;
   assign frame_data_o = pkt_mem[emit_pos_q];
-  assign frame_last_o = (emit_pos_q == pkt_len_q - 16'd1);
+  assign frame8_len_o = ({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) >= 18'd8 ? 4'd8 :
+      4'(pkt_len_q - emit_pos_q);
+  assign frame_last_o = WideOutput ?
+      (({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) <= 18'd8) :
+      (emit_pos_q == pkt_len_q - 16'd1);
   assign used_event_o = state_q == S_DONE;
 
   function automatic logic [15:0] wrap_inc(input logic [15:0] value,
@@ -335,7 +349,7 @@ module g6lc_net_txq #(
         S_EMIT: begin
           if (frame_valid_o && frame_ready_i) begin
             if (frame_last_o) state_q <= S_PUB_ID;
-            else emit_pos_q <= emit_pos_q + 16'd1;
+            else emit_pos_q <= emit_pos_q + (WideOutput ? 16'(frame8_len_o) : 16'd1);
           end
         end
 
