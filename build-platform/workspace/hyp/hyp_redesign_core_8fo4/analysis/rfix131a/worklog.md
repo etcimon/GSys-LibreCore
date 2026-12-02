@@ -20040,3 +20040,9 @@ The replacement Storamic bopt5 witness is alive and correctly preloaded (`ckpt b
 ### 2026-12-02 — future harness FDT preload reporting fixed
 
 `hyp8_tb.cpp` now scans the low firmware window for the FDT magic instead of assuming the canonical `DRAM+0x1e000` location. This fixes the diagnostic false negative seen when a smaller OpenSBI layout places a valid FDT at `0x80019000`. If no magic is found, the legacy location is still printed explicitly as a scan miss. The change affects only future model builds; active witness binaries are unchanged. The Storamic source closure and manifest were refreshed so future Storamic builds inherit the correction.
+
+### 2026-12-02 — corrected full-init diagnostic enters Linux; bopt5 exactness continues clean
+
+`hyp8-bootwitness-camref-openwrtinitblj12r2-800` entered Linux successfully at about 19.5M cycles. UART now contains the Linux 6.6.93 banner, machine model, SBI v2.0 detection, and early SBI extension lines. This validates that the reserved-memory DT and conservative blacklist did not break kernel handoff. The run is using `+tohost_addr=0`, so it cannot terminate on the previously diagnosed memory-overwrite false positive.
+
+The replacement Storamic bopt5 witness reached about 6.55M cycles. Its exactness watcher reports zero `(cycle,retired,last_pc)` mismatches against preserved bopt2 evidence through 6.1M cycles (122 overlapping sample points). Canonical remains healthy at about 987.5M cycles.
