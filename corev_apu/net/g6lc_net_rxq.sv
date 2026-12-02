@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
 // Correctness-first virtio-net RX queue engine for one split virtqueue.
-// Incoming frames are captured into a bounded store-and-forward memory and
-// written into driver-supplied WRITE descriptor chains after the modern
-// 12-byte virtio-net header. Byte-granular memory writes are intentionally
-// simple; the wide SRAM/DMA adaptation is a documented performance step.
+// Incoming frames are captured into a bounded SRAM-backed store-and-forward
+// memory and written into driver-supplied WRITE descriptor chains after the
+// modern 12-byte virtio-net header. A small readahead ring hides synchronous
+// packet-RAM latency while preserving exact byte ordering.
 
 module g6lc_net_rxq #(
     parameter integer MaxPacketBytes = 2048,
@@ -63,8 +63,14 @@ module g6lc_net_rxq #(
   logic desc_first_captured_q;
   logic avail_first_captured_q, avail_has_new_q;
   logic [3:0] chain_count_q;
-  logic [7:0] pkt_mem [0:MaxPacketBytes-1];
   logic [15:0] pkt_len_q, capture_len_q, write_seq_q;
+  logic [63:0] rx_buf_q [0:3];
+  logic [2:0] rx_buf_count_q;
+  logic [1:0] rx_buf_rptr_q, rx_buf_wptr_q;
+  logic rx_read_outstanding_q;
+  logic [8:0] rx_read_ptr_q;
+  logic pram_write_valid, pram_read_req, pram_read_valid;
+  logic [63:0] pram_read_data;
   logic [3:0] write_len_q;
   logic capture_active_q, packet_pending_q, packet_drop_q, frame_drop_q;
   wire [16:0] rx_len_ext = {13'h0, rx_len_i};
@@ -111,12 +117,10 @@ module g6lc_net_rxq #(
     end
   endfunction
 
-  // Single-frame capture. Input beats carry one to eight valid low lanes.
-  // The capture memory is still a leaf behavioral array; production SRAM
-  // adaptation must preserve this wide write port rather than serializing the
-  // RX stream again. packet_drop_q is a sticky status bit, while frame_drop_q
-  // is per-frame so one corrupted frame cannot poison all following frames.
-  integer ci;
+  // Single-frame capture. Input beats carry one to eight valid low lanes and
+  // are written contiguously through the byte-enabled packet-RAM port.
+  // packet_drop_q is a sticky status bit, while frame_drop_q is per-frame so
+  // one corrupted frame cannot poison all following frames.
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       capture_active_q <= 1'b0;
@@ -128,10 +132,6 @@ module g6lc_net_rxq #(
     end else if (enable_i) begin
       if (rx_valid_i && rx_ready_o) begin
         capture_active_q <= !rx_last_i;
-        for (ci = 0; ci < 8; ci++) begin
-          if (ci < rx_len_i && capture_len_q + 16'(ci) < MaxPacketBytes)
-            pkt_mem[capture_len_q + 16'(ci)] <= rx_data_i[ci*8 +: 8];
-        end
         if (!capture_active_q) frame_drop_q <= rx_frame_drop_now;
         else frame_drop_q <= frame_drop_q || rx_frame_drop_now;
         if (rx_frame_drop_now) packet_drop_q <= 1'b1;
@@ -158,12 +158,93 @@ module g6lc_net_rxq #(
     end
   end
 
+  assign pram_write_valid = rx_valid_i && rx_ready_o && (rx_len_i != 4'd0) &&
+                            (rx_capture_next <= 17'(MaxPacketBytes));
+
+  g6lc_net_packet_ram #(
+    .ByteDepth(MaxPacketBytes)
+  ) i_packet_ram (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .write_valid_i(pram_write_valid), .write_byte_addr_i(capture_len_q),
+    .write_data_i(rx_data_i), .write_len_i(rx_len_i),
+    .read_valid_i(pram_read_req), .read_word_addr_i(rx_read_ptr_q[7:0]),
+    .read_ready_o(), .read_valid_o(pram_read_valid), .read_data_o(pram_read_data)
+  );
+
+  // Payload-stream readahead. The host-visible byte stream starts with twelve
+  // zero virtio-net header bytes, then consumes packet bytes in order. Ring
+  // entry zero/one/etc. always corresponds to increasing aligned packet words;
+  // rx_buf_rptr_q points at the lowest word not yet fully consumed.
+  wire [8:0] rx_pkt_last_word = 9'((pkt_len_q - 16'd1) >> 3);
+  wire [3:0] rx_pipe_used = {1'b0, rx_buf_count_q} +
+                            {3'b000, rx_read_outstanding_q};
+  assign pram_read_req = enable_i && packet_pending_q &&
+                         (rx_read_ptr_q <= rx_pkt_last_word) &&
+                         (rx_pipe_used < 4'd4);
+
+  wire [3:0] chain_write_len = write_batch_len(write_addr_q, write_left_q,
+                                               32'(pkt_len_q + 16'd12 - write_seq_q));
+  wire [3:0] batch_len_now = (state_q == S_CHAIN) ? chain_write_len : write_len_q;
+  wire [15:0] batch_end_seq = write_seq_q + {12'h0, batch_len_now} - 16'd1;
+  wire batch_has_payload = (batch_len_now != 0) && (batch_end_seq >= 16'd12);
+  wire [15:0] batch_first_pidx = write_seq_q < 16'd12 ? 16'h0 : write_seq_q - 16'd12;
+  wire [15:0] batch_end_pidx = batch_end_seq - 16'd12;
+  wire [15:0] batch_first_word = batch_first_pidx >> 3;
+  wire [15:0] batch_end_word = batch_end_pidx >> 3;
+  wire [1:0] batch_required_words = !batch_has_payload ? 2'd0 :
+      (batch_end_word == batch_first_word ? 2'd1 : 2'd2);
+  wire rx_batch_ready = (batch_required_words == 0) ||
+                        ({1'b0, batch_required_words} <= rx_buf_count_q);
+  wire rx_write_fire = (state_q == S_WRITE_REQ) && req_fire && mem_req_write_o;
+  wire rx_write_pop = rx_write_fire && batch_has_payload &&
+                      ((batch_end_word != batch_first_word) ||
+                       (batch_end_pidx[2:0] == 3'd7));
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      rx_buf_count_q <= 3'd0;
+      rx_buf_rptr_q <= 2'd0;
+      rx_buf_wptr_q <= 2'd0;
+      rx_read_outstanding_q <= 1'b0;
+      rx_read_ptr_q <= 9'd0;
+    end else if (!enable_i || !packet_pending_q) begin
+      rx_buf_count_q <= 3'd0;
+      rx_buf_rptr_q <= 2'd0;
+      rx_buf_wptr_q <= 2'd0;
+      rx_read_outstanding_q <= 1'b0;
+      rx_read_ptr_q <= 9'd0;
+    end else begin
+      if (pram_read_valid) begin
+        rx_buf_q[rx_buf_wptr_q] <= pram_read_data;
+        rx_buf_wptr_q <= rx_buf_wptr_q + 2'd1;
+      end
+      if (rx_write_pop) rx_buf_rptr_q <= rx_buf_rptr_q + 2'd1;
+
+      unique case ({pram_read_valid, rx_write_pop})
+        2'b10: rx_buf_count_q <= rx_buf_count_q + 3'd1;
+        2'b01: rx_buf_count_q <= rx_buf_count_q - 3'd1;
+        default: rx_buf_count_q <= rx_buf_count_q;
+      endcase
+
+      unique case ({pram_read_req, pram_read_valid})
+        2'b10: rx_read_outstanding_q <= 1'b1;
+        2'b01: rx_read_outstanding_q <= 1'b0;
+        default: rx_read_outstanding_q <= rx_read_outstanding_q;
+      endcase
+      if (pram_read_req) rx_read_ptr_q <= rx_read_ptr_q + 9'd1;
+    end
+  end
+
   function automatic logic [7:0] write_source_byte(input logic [15:0] seq);
     logic [15:0] idx;
+    logic [1:0] next_ptr;
     begin
-      idx = seq >= 16'd12 ? seq - 16'd12 : 16'h0;
-      if (idx >= MaxPacketBytes[15:0]) idx = MaxPacketBytes[15:0] - 16'd1;
-      return seq < 16'd12 ? 8'h00 : pkt_mem[idx];
+      if (seq < 16'd12) return 8'h00;
+      idx = seq - 16'd12;
+      next_ptr = rx_buf_rptr_q + 2'd1;
+      if ((idx >> 3) == batch_first_word)
+        return rx_buf_q[rx_buf_rptr_q][idx[2:0]*8 +: 8];
+      return rx_buf_q[next_ptr][idx[2:0]*8 +: 8];
     end
   endfunction
 
@@ -393,10 +474,11 @@ module g6lc_net_rxq #(
               state_q <= S_PUB_ID;
             end
           end else if (!fault_chain_q) begin
-            write_len_q <= write_batch_len(write_addr_q, write_left_q,
-                                           32'(pkt_len_q + 16'd12 - write_seq_q));
-            write_raw_addr_q <= write_addr_q;
-            state_q <= S_WRITE_REQ;
+            if (rx_batch_ready) begin
+              write_len_q <= chain_write_len;
+              write_raw_addr_q <= write_addr_q;
+              state_q <= S_WRITE_REQ;
+            end
           end else begin
             state_q <= S_PUB_ID;
           end
