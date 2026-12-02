@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Etienne Cimon
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+OUT="${TMPDIR:-/tmp}/g6lc-net-ci"
+mkdir -p "$OUT"
+run() {
+  local name="$1"; shift
+  iverilog -g2012 -o "$OUT/$name.vvp" "$@" || { echo "FAIL $name compile"; return 1; }
+  vvp "$OUT/$name.vvp" | tee "$OUT/$name.log"
+  grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
+}
+run tb_g6lc_net_crc "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc.sv"
+run tb_g6lc_net_mac_tx "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_tx.sv"
+echo "PASS run-net-ci (crc,mac-tx)"

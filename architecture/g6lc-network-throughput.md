@@ -1,0 +1,52 @@
+# G6LC network throughput-first reasoning style
+
+This document defines the required reasoning discipline for the first-party G6LC embedded network controller. It is a design contract, not a collection of optional optimizations.
+
+## 1. Governing inequality
+
+Every generated configuration must satisfy:
+
+```text
+sustained internal bandwidth >= aggregate wire bandwidth x safety margin
+```
+
+The comparison must use measured or structurally justified sustained bandwidth, never nominal bus width alone. A 64-bit AXI port does not provide 64 bits of useful payload bandwidth every cycle once burst setup, latency, arbitration, descriptor traffic and memory-system contention are considered.
+
+## 2. Separate rates that must all close
+
+1. **Wire bandwidth:** sum of enabled port rates.
+2. **Small-packet rate:** a 10G port can require 14.88 million minimum-size frames per second.
+3. **Descriptor rate:** TX and RX descriptor operations plus completion writebacks per packet.
+4. **Memory traffic:** payload reads and writes, descriptor reads, used-ring/completion writes, and any control-table accesses.
+5. **Host cost:** interrupts, cache maintenance, CPU copying, and driver work. These are part of delivered throughput.
+6. **Port concurrency:** independent reset and backpressure must not create cross-port head-of-line blocking.
+
+## 3. RTL rules
+
+- Optimize sustained bytes/cycle rather than peak width.
+- Never use overflow or packet drop as normal flow control. Credits and watermarks must apply backpressure before loss.
+- Batch descriptors and completions; the performance path must not require per-packet MMIO round trips.
+- Avoid payload copies. The legacy lowRISC compatibility path is the only intentional CPU-copy compatibility shim.
+- Replicate per-port queues and provide explicit fair arbitration where they share DMA or memory resources.
+- Pipeline parser, checksum, CRC and PCS decisions. Do not close a multi-step protocol decision in one long combinational cone.
+- Do not create combinational valid/ready loops across AXI, DMA, queue, MAC or CDC boundaries.
+- Expose counters for utilization, stalls, drops, malformed frames, FCS errors, PCS errors, descriptor errors and arbitration starvation.
+- Measure minimum-size frames and maximum-size frames separately; they stress different parts of the design.
+
+## 4. Clocking and timing discipline
+
+Network ports have independent PHY-side clocks. Every crossing into the SoC clock domain uses explicit CDC FIFOs or synchronizers. Logic in the hyp8 core/uncore clock domain is designed under the same 8-FO4 discipline as the rest of hyp8. The 10G PCS is pipelined as a design input, not repaired after timing failure.
+
+## 5. Performance evidence
+
+A throughput claim requires all of the following:
+
+- payload bits/cycle sustained over a long randomized run;
+- minimum-size packets per second per port;
+- aggregate multi-port bandwidth;
+- descriptor operations per second;
+- AXI burst efficiency;
+- interrupt rate before and after moderation;
+- drop, backpressure and error counters.
+
+Peak theoretical bandwidth alone is not evidence.

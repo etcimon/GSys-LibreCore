@@ -1,0 +1,60 @@
+# G6LC embedded network controller architecture
+
+`g6lc_net` is the first-party LibreCore embedded Ethernet/network subsystem. It occupies the existing SoC Ethernet aperture at `0x3000_0000..0x3000_ffff`; the base address and 64 KiB length do not change.
+
+## 1. Licensing and dependency boundary
+
+All reusable RTL in `corev_apu/net/` is original tier-R LibreCore RTL. The legacy lowRISC implementation, verilog-ethernet, LiteEth, Corundum and Linux driver code are architectural references only and are not copied or vendored. Board-specific SerDes, DDR I/O cells, external PHYs, magnetics and connectors remain outside the reusable digital controller.
+
+## 2. Software personalities
+
+The controller has three cooperating personalities:
+
+1. **Legacy lowRISC compatibility:** preserves the historical CSR/frame-buffer layout at the legacy offsets. This is a compatibility and bring-up shim, not the high-performance path.
+2. **Stock virtio-mmio/virtio-net:** one virtio-mmio net device per configured Ethernet port, located in otherwise unused space inside the same aperture. This is the OpenWrt/Linux discovery and DMA path because the pinned kernel contains the stock virtio-net and virtio-mmio drivers.
+3. **Native G6LC control/status:** hardware-specific capabilities, counters, diagnostics and future TCP/offload controls. Correct stock virtio operation must not depend on these registers.
+
+## 3. Aperture map
+
+```text
++0x0000..+0x07ff   reserved / legacy-unused
++0x0800..+0x087f   legacy CSR compatibility window
++0x0880..+0x0fff   reserved
++0x1000..+0x1fff   legacy TX frame buffer
++0x2000..+0x3fff   virtio-mmio slots, 0x200 bytes per port
++0x4000..+0x5fff   legacy RX frame buffers
++0x6000..+0xffff   native G6LC capability/control/status windows
+```
+
+Port `p` uses virtio-mmio base `0x3000_2000 + p*0x200`. An eight-port router configuration occupies `0x2000..0x2fff`.
+
+## 4. Interrupt map
+
+- `irq_sources[2]` / PLIC source 3: legacy compatibility interrupt.
+- `irq_sources[11+n]` / PLIC source `12+n`: virtio port `n`.
+
+Indices 3-6 are timer interrupts and 7-10 are already assigned to AI/APU/Storamic. The generated devicetree must match this mapping exactly.
+
+## 5. Data-plane architecture
+
+Each port has independent MAC/PCS, CDC, RX and TX queues. Virtio split rings are the initial DMA ABI. TX gathers packet fragments from memory, removes the virtio-net header and emits an Ethernet frame. RX accepts an Ethernet frame, emits the negotiated virtio-net header and payload into guest buffers, writes a used-ring completion and raises the port interrupt subject to virtio event suppression rules.
+
+The legacy personality shares the port-0 MAC layer but preserves the legacy CPU-visible frame-buffer semantics exactly. It does not expose DMA, multi-port or offload capabilities.
+
+## 6. Physical interfaces
+
+- 1G ports use a portable logical GMII/RGMII-facing layer. DDR I/O cells are target wrappers.
+- 10G ports use an XGMII-style MAC interface and a clean-room 10GBASE-R-style 64b/66b PCS. Hard SerDes or an external PHY/optical module is still required.
+- No version of the digital controller connects directly to RJ45 magnetics.
+
+## 7. Configuration
+
+A nested G6LC network configuration controls elaboration-time geometry: enable bits, port count, per-port 1G/10G masks, PCS presence, DMA presence, queue counts/depths, FIFO sizes, maximum frame length, datapath width and hardware offload capabilities. Runtime controls select port enable, filters, queue use, MTU within the generated maximum, interrupt moderation, checksum/TSO/LRO features, RSS/flow steering and TCP/UDP offload modes. Runtime controls never alter hardware geometry.
+
+## 8. Hardware TCP/IP boundary
+
+Checksum, segmentation/reassembly, parsing and connection-aware TCP machinery are implemented in hardware in later phases. Stock virtio-net can expose standards-based checksum/TSO/GRO-style features. It has no standard ABI for complete TCP connection termination; such termination is therefore a native extension and must never be required for correct stock OpenWrt operation.
+
+## 9. Validation gates
+
+The subsystem is integrated into hyp8 only after leaf tests pass for CRC/MAC, legacy compatibility, virtio-mmio state transitions, virtqueue walking, DMA and loopback packet exchange. Full-system acceptance requires probe and netdev evidence from the stock virtio-net driver in a networking-specific OpenWrt boot, not mutation of canonical boot assets.
