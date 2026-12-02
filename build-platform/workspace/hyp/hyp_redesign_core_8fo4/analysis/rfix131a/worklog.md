@@ -20057,3 +20057,9 @@ Analysis of the canonical firmware showed that its external initrd is uncompress
 - composite payload verified structurally: full CPIO bytes are present exactly at `.payload + (0x82000000-0x80200000)` in fw payload ELF sha256 `90b3696ec96698dbf09e7ade0f9cd0c53e825f27d79d0979ddd79eedc0653140`.
 
 The compressed-initramfs r2 witness was force-ingested through Linux entry and then paused in a resumable state. The replacement witness `hyp8-bootwitness-camref-openwrtinitxrd64-800` is now running with `+tohost_addr=0` on physical cores `2,5`. This is a diagnostic boot-speed control only; the canonical acceptance firmware/model remain unchanged. If the external uncompressed image boots incorrectly, the paused r2 witness can be resumed.
+
+### 2026-12-02 — preload FDT-scan host change compile-validated
+
+The updated `hyp8_tb.cpp` was copied to the remote host and compile-checked with `-fsyntax-only` using the bopt5 model's generated headers and the exact native SIMD profile flags (`-march=native -DVL_SIMD_PREFER_512`). The compile check returned zero. This closes the small observability fix that scans preloaded memory for FDT magic instead of assuming the canonical `0x8001e000` FDT offset; future Storamic/hyp8 builds can use it without a host-driver compile regression.
+
+The live bopt5 exactness watcher was also inspected directly. Its pass condition is intentionally `exact-through-65m`, not the older bopt4 20M threshold, and it is still running with zero mismatches.
