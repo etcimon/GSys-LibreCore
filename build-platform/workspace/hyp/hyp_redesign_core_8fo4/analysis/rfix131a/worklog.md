@@ -19915,3 +19915,9 @@ A first optimized scalar Storamic build (`bopt3`) using the existing MC-oriented
 `PYTHONPATH=verif/regress/remote python3 -m unittest verif/regress/remote/test_g6lc_hyp8_tuning.py` passes locally: 15 tests, 10 run and 5 skipped, OK.
 
 The corrected integration `hyp8-integ-poshead-camref2-storamic-bopt4` was launched with the clkskip-capable Verilator toolchain, `hyp8_scalar_perf.lua`, sink clock-skip, scalar Hyp8/Storamic full-memory configuration, assertions enabled, and the same no-trace 2M-cycle canonical-firmware PGO training. It is pinned to core 5 hyperthreads while building. A watcher for `hyp8-bootwitness-camref-storamicbopt4-2500` is armed, and lightweight ingestion/milestone/autostop automation includes the new tag. This is a simulator-throughput experiment only; it is not acceptance evidence until boot-retirement parity with the existing Storamic witness is established.
+
+### 2026-12-02 — clean-PGO exactness extended; full-init slow phase attributed to gzip inflation
+
+The original Storamic bopt witness and clean no-trace bopt2 witness now have **247 overlapping `[cycprog]` sample points through 12.35M cycles with zero retired-count or PC mismatches**. This is stronger deterministic evidence that the clean PGO rebuild preserves boot execution exactly, at least through the compared OpenSBI interval.
+
+The corrected full-init diagnostic reached `clk: Disabling unused clocks` at kernel time 2.984s / ~192M cycles, but its post-192M PCs resolve in the kernel image to `inflate_fast+0x84/+0xac/+0x114`. Retirement continues to advance at the expected low-IPC compression workload rate. Therefore the missing `Run /init` line is still explained by finite asynchronous initramfs gzip inflation, not by a machine-control freeze or a new RTL fault. The `mdio_bus`/SCSI registration errors remain expected consequences of the deliberate diagnostic blacklist shape, not fatal platform evidence.
