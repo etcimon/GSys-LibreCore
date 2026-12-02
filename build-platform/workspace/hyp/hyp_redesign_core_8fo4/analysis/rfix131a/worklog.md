@@ -20494,3 +20494,5 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - `hyp8-integ-poshead-camref2-stqloopfix2` completed phase-1 model generation and entered PGO training; final results are still pending.
 
 - Early A/B validation: the store-only repaired mini witness was force-ingested through 750k cycles. Every overlapping `(cycle,hart,priv,pc,region)` sample from 50k through 750k exactly matches the original nonconvergent mini witness (15/15 sample points). Thus the repair does not perturb early boot/control flow; the decisive test remains the former 134.25M-cycle convergence point.
+
+- Remote automation now includes both repair-validation mini witnesses. Restarted ingestion pid 1945385, bootwatch pid 1945386, and autostop pid 1945387; all three are active and contain `hyp8-bootwitness-camref-stqloopfix2mini64-200` in addition to the store-only control.
