@@ -20046,3 +20046,14 @@ The replacement Storamic bopt5 witness is alive and correctly preloaded (`ckpt b
 `hyp8-bootwitness-camref-openwrtinitblj12r2-800` entered Linux successfully at about 19.5M cycles. UART now contains the Linux 6.6.93 banner, machine model, SBI v2.0 detection, and early SBI extension lines. This validates that the reserved-memory DT and conservative blacklist did not break kernel handoff. The run is using `+tohost_addr=0`, so it cannot terminate on the previously diagnosed memory-overwrite false positive.
 
 The replacement Storamic bopt5 witness reached about 6.55M cycles. Its exactness watcher reports zero `(cycle,retired,last_pc)` mismatches against preserved bopt2 evidence through 6.1M cycles (122 overlapping sample points). Canonical remains healthy at about 987.5M cycles.
+
+### 2026-12-02 — uncompressed external-initrd full-boot diagnostic built and substituted
+
+Analysis of the canonical firmware showed that its external initrd is uncompressed CPIO, while the reduced diagnostic had been relying on the kernel's embedded gzip-compressed full initramfs and paying the large `inflate_fast` cost. A new diagnostic asset was therefore built to remove that software-inflated boot-scaling cost without changing the RTL/model:
+
+- kernel `Image-openwrt-nohvc-zumini-e`, whose embedded initramfs is an exact-size uncompressed mini archive (`__initramfs_size` patched to `0xe3000`);
+- full uncompressed OpenWrt rootfs `initramfs_data.cpio` (7,303,680 bytes) appended as an external initrd at physical `0x82000000..0x826f71ff`;
+- the same first-1-MiB reserved-memory protection and conservative hardware-leaf blacklist;
+- composite payload verified structurally: full CPIO bytes are present exactly at `.payload + (0x82000000-0x80200000)` in fw payload ELF sha256 `90b3696ec96698dbf09e7ade0f9cd0c53e825f27d79d0979ddd79eedc0653140`.
+
+The compressed-initramfs r2 witness was force-ingested through Linux entry and then paused in a resumable state. The replacement witness `hyp8-bootwitness-camref-openwrtinitxrd64-800` is now running with `+tohost_addr=0` on physical cores `2,5`. This is a diagnostic boot-speed control only; the canonical acceptance firmware/model remain unchanged. If the external uncompressed image boots incorrectly, the paused r2 witness can be resumed.
