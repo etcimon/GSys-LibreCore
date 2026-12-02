@@ -20429,3 +20429,7 @@ The resumed mini direct-shell control silently extracted its embedded uncompress
 - `clk: Disabling unused clocks`
 
 This is the decisive late-init boundary immediately preceding unused-init-memory release and `rdinit=/bin/sh`. The same control had shown the exact four-byte `memcpy` fallback PC while copying the mod-4-aligned musl libc payload, independently confirming the memcpy-alignment bottleneck in a second boot shape. The mini witness remains active under positive-evidence autostop; the canonical witness is past **1.271B cycles** and remains consistent with the prior finite boot trajectory.
+
+#### Post-`clk` page-free interval identified
+
+After `clk: Disabling unused clocks`, the mini control did not immediately reach `Run /init`; it entered a finite page-by-page unused-init-memory release interval. PCs at 124.55-128.3M cycles resolved through `free_unref_page_prepare` / `__free_pages`, with retirement continuing and no fault evidence. This is another software-scaling cost, distinct from cpio extraction. It suggests two future diagnostic-only optimizations: `retain_initrd` for external-initrd witnesses and a bounded patch/skip of diagnostic `free_initmem` work. Neither has been applied to the running witnesses; the mini control is being allowed to finish naturally to preserve clean shell evidence.
