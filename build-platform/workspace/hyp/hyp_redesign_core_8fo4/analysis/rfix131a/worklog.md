@@ -20007,3 +20007,11 @@ This is direct transaction-level proof that normal DRAM-window AXI traffic is fo
 `verif/regress/remote/hyp8/tracedb/ingest.py` now reclassifies large nonzero Linux-witness `fail(tohost=N)` verdicts as `fail(tohost-memory-overwrite)` when there is no panic/oops/BUG and no reboot/poweroff evidence. Linux boot witnesses do not intentionally complete through the bare-metal HTIF handshake, so a large odd value at the legacy low-memory `tohost` address is copied data or memory reuse, not an architectural test verdict. Kernel panic evidence and positive userspace/shell evidence retain precedence.
 
 The corrected classifier was deployed to `/opt/testharness/tracedb/ingest.py` and validated by force-ingesting the completed diagnostic. Its verdict changed from `fail(tohost=859084595)` to `fail(tohost-memory-overwrite)` while retaining all 4,420 events, 155 UART lines, and 4,182 PC samples. This makes the trace database structurally distinguish harness memory-layout faults from RTL/machine-control failures.
+
+### 2026-12-02 — full-init diagnostic throughput doubled by correcting CPU placement
+
+Force ingestion now covers canonical through 977.3M cycles, Storamic bopt2 through 69.5M, and the corrected full-init diagnostic through 9.45M. No active witness has a panic/oops/BUG/assertion/checkpoint-error verdict.
+
+After moving the full-init diagnostic from hyperthread siblings `2,8` to distinct physical cores `2,5`, its progression improved from roughly 3.0M cycles in seven minutes (~7.1k cycles/s) to roughly 2.55M cycles in three minutes (~14k cycles/s). It now shows approximately 198% CPU utilization, matching the properly placed canonical and Storamic witnesses. This was a host-placement fault, not an RTL or firmware fault.
+
+Current PC attribution remains finite software work: canonical is in `crypto_rfc3686_crypt`, `keccakf_round`, `jent_entropy_init`, and clear/copy routines; Storamic is in Blake2s/SHA1 crypto work during early kernel initialization. No stall or control-flow fault signature is present.
