@@ -19973,3 +19973,9 @@ Cycle-attributed UART evidence now gives a direct early-boot comparison:
 - canonical `Memory: 235848K/262144K available` at 50,750,000 cycles; Storamic bopt2 at 51,150,000 cycles.
 
 Thus the Storamic native-checkpoint DRAM composition reached the same memory-initialization milestone only **400k cycles later** over a 27.25M-cycle Linux early-memory interval (~1.5% slower). This does not prove full-boot performance equivalence, but it rules out a coarse order-of-magnitude AXI/RAM forwarding bottleneck and is consistent with the transaction-level successful-read/write evidence. The one-command-in-flight AXI memory frontend remains a possible optimization target, but early boot is not dominated by a catastrophic Storamic memory-stall fault.
+
+### 2026-12-02 — layout-only Storamic bopt5 build completed
+
+`hyp8-integ-poshead-camref2-storamic-bopt5` completed rc0 with model sha256 `09c11d278049c75c56af349bc0e133312edd5c1eb66a0a36ee2c0ed539d685fb`. It uses the scalar layout policy only (`hyp8_scalar_layout.lua`, sha256 `2a61966a2fb57e897f36ec208765ae24f666210b60c9a222766d351b19e12582`) with clock-skip explicitly off. Applied transforms: 249 packed-mux rows, 1024 strided-bit columns, 4918 circular-age compares, 115 wide-mux guards, and 5594 assertion-guard hoists across 125 translation units. Final MTask shape: 29 tasks, 64 edges, parallelism factor 2, critical-path cost 1,802,369 versus bopt4's 2,231,425. PGO training completed 2M cycles and produced 264 profiles; the compile also confirms the new native-checkpoint memory-seam trace instrumentation elaborates.
+
+A controlled 2M-cycle bopt5 run is now measuring exactness and wall time against the bopt2 reference on the same core pair; the queued memory-seam diagnostic will run afterward.
