@@ -20492,3 +20492,5 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - Watcher launched `hyp8-bootwitness-camref-stqloopfixmini64-200`, pid 1940854, with the verified mini firmware `9c1cabdc1ed83daa0a74c469b5494ac11a071154f7151dc7ec14038e32307fbe`, 200M-cycle budget, `+tohost_addr=0x80041730`, and CPUs `2,5`.
 - The witness is alive and retiring instructions past the initial bootrom/OpenSBI entry interval. It has not yet reached the prior 134.25M-cycle convergence failure point.
 - `hyp8-integ-poshead-camref2-stqloopfix2` completed phase-1 model generation and entered PGO training; final results are still pending.
+
+- Early A/B validation: the store-only repaired mini witness was force-ingested through 750k cycles. Every overlapping `(cycle,hart,priv,pc,region)` sample from 50k through 750k exactly matches the original nonconvergent mini witness (15/15 sample points). Thus the repair does not perturb early boot/control flow; the decisive test remains the former 134.25M-cycle convergence point.
