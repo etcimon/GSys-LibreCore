@@ -20496,3 +20496,6 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - Early A/B validation: the store-only repaired mini witness was force-ingested through 750k cycles. Every overlapping `(cycle,hart,priv,pc,region)` sample from 50k through 750k exactly matches the original nonconvergent mini witness (15/15 sample points). Thus the repair does not perturb early boot/control flow; the decisive test remains the former 134.25M-cycle convergence point.
 
 - Remote automation now includes both repair-validation mini witnesses. Restarted ingestion pid 1945385, bootwatch pid 1945386, and autostop pid 1945387; all three are active and contain `hyp8-bootwitness-camref-stqloopfix2mini64-200` in addition to the store-only control.
+
+- Added an in-flight exactness watcher for the store-only mini witness (pid 1945830). It compares `(cycle,retired,last_pc)` against the original mini witness and will explicitly report whether the repaired model passes 140M cycles or hits another convergence error.
+- Adjusted the not-yet-launched `stqloopfix2` mini watcher to use physical cores `3,4` instead of contending with the store-only witness on `2,5`. When it launches, it will reversibly SIGSTOP the much earlier imcr8sf full-rootfs diagnostic and record the paused pid in its witness metadata; the diagnostic can be resumed after convergence validation.
