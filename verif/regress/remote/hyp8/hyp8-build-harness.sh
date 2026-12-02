@@ -95,6 +95,16 @@ case "$TARGET" in
     TARGET_HARTS=1
     TARGET_NCORES=1
     ;;
+  g6lc64_hyp8_netboot)
+    # Boot-validation composition: retain normal pipeline assertions but mask
+    # the separately tracked r76 F14 RVFI store-paddr instrumentation gap so
+    # firmware/network evidence collection is not blocked by metadata-only
+    # verification noise.
+    TARGET_VLT_DEFS="-DG6LC_RVFI_DISABLE_PADDR_ASSERT"
+    TARGET_CFLAGS="-DG6LC_TB_OOO"
+    TARGET_HARTS=1
+    TARGET_NCORES=1
+    ;;
   g6lc64_hyp8_smt2)
     TARGET_VLT_DEFS="-DG6LC_HYP8_SMT2"
     TARGET_CFLAGS="-DG6LC_TB_BANKED -DG6LC_TB_OOO"

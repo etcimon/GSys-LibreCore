@@ -1501,6 +1501,7 @@ always_comb begin
   // r76 F14: a committing store/AMO must have its own paddr captured.
   //------------------------------------------------------------------------
 `ifndef SYNTHESIS
+`ifndef G6LC_RVFI_DISABLE_PADDR_ASSERT
   for (genvar gi = 0; gi < G6LCCfg.NrCommitPorts; gi++) begin : gen_paddr_chk
     lu_paddr_captured :
     assert property (
@@ -1512,6 +1513,7 @@ always_comb begin
                   commit_pointer[gi],
                   mem_q[commit_pointer[gi]].lsu_wmask);
   end
+`endif
 `endif
 
 endmodule

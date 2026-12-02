@@ -41,7 +41,10 @@ DTBS = {
 STRICT_ELF = "7e4142ac43378329957c1a7f270a1c426d85f08caa32adcc3ea7a9fa62647b78"
 STRICT_BINARY = "2b7cdc0495bd00e5a814d5316ae4708229967065131d3e4f3fdffdde95584016"
 LINUX_SOURCE = Path("/opt/testharness/runs/linux-payload-l1s2/payload.bin")
-LINUX_BINARY = "da38306f4cff20c50ea61c7bf29f0657c0fc3d981b655847f129acff9570d481"
+LINUX_BINARY = "09984642c71d7f2d8cfc503cad6dc482fbcecf7cbaec3a513864f39a1387ee58"
+NET_PORTS = int(os.environ.get("HYP8_NET_PORTS", "1"))
+if NET_PORTS < 1 or NET_PORTS > 8:
+    raise ValueError("HYP8_NET_PORTS must match the hardware NetNumPorts range 1..8")
 CROSS = "/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-"
 
 
@@ -125,12 +128,49 @@ def main():
     if not dtc:
         raise RuntimeError("dtc is required to compile the pinned hyp8 DTS inputs")
     report["dtcSha256"] = sha(Path(dtc))
+    report["netPorts"] = NET_PORTS
+
+    # The hardware aperture contains one independent virtio-mmio slot every
+    # 0x200 bytes beginning at 0x3000_8000. Generate the matching node count
+    # rather than hard-coding a one-port router/switch composition. PLIC
+    # sources 12..19 correspond to per-port irq_sources[11..18] in RTL.
+    any_dts = pick("g6lc-hyp8-linux.dts")
+    dts_src = inputs / "dts-src"
+    dts_src.mkdir(exist_ok=True)
+    for candidate in any_dts.parent.glob("g6lc-hyp8*.dts*"):
+        shutil.copy2(candidate, dts_src / candidate.name)
+    platform = dts_src / "g6lc-hyp8-platform.dtsi"
+    text = platform.read_text()
+    old_node = """        virtio_mmio@30008000 {
+            compatible = "virtio,mmio";
+            reg = <0x0 0x30008000 0x0 0x200>;
+            interrupt-parent = <&PLIC0>;
+            interrupts = <12>;
+        };
+"""
+    nodes = []
+    for port in range(NET_PORTS):
+        nodes.append(f"""        virtio_mmio@{0x30008000 + port * 0x200:x} {{
+            compatible = "virtio,mmio";
+            reg = <0x0 {0x30008000 + port * 0x200:x} 0x0 0x200>;
+            interrupt-parent = <&PLIC0>;
+            interrupts = <{12 + port}>;
+        }};
+""")
+    if old_node not in text:
+        raise RuntimeError("platform virtio-mmio template block not found")
+    platform.write_text(text.replace(old_node, "".join(nodes), 1))
+
+    actual_dtbs = {}
     for name, expected in DTBS.items():
-        dts = pick(name.replace(".dtb", ".dts"))
+        dts = dts_src / name.replace(".dtb", ".dts")
         dtb = inputs / name
-        command([dtc, "-i", str(dts.parent), "-I", "dts", "-O", "dtb",
+        command([dtc, "-i", str(dts_src), "-I", "dts", "-O", "dtb",
                  "-o", str(dtb), str(dts)], name + ".dtc.log", 60)
-        require_hash(dtb, expected)
+        actual_dtbs[name] = sha(dtb)
+        if NET_PORTS == 1:
+            require_hash(dtb, expected)
+    report["dtbSha256"] = actual_dtbs
 
     profiles = (
         ("strict-smt2", 2, "g6lc-hyp8-smt2.dtb", "strict-payload.bin"),
@@ -155,7 +195,7 @@ def main():
             "PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei", "-j2",
         ]
         record = {
-            "harts": harts, "cores": 1, "dtbSha256": DTBS[dtb],
+            "harts": harts, "cores": 1, "dtbSha256": actual_dtbs[dtb],
             "payloadSha256": sha(inputs / payload), "command": argv,
             "status": "building",
         }
@@ -163,7 +203,8 @@ def main():
         (out / "firmware-build.json").write_text(json.dumps(report, indent=2) + "\n")
         command(argv, f"build-{name}.log")
         elf = build / "platform/generic/firmware/fw_payload.elf"
-        require_hash(inputs / dtb, DTBS[dtb])
+        if NET_PORTS == 1:
+            require_hash(inputs / dtb, DTBS[dtb])
         for protected, expected in PROTECTED.items():
             require_hash(source / protected, expected)
         record.update(status="built", firmware=str(elf), firmwareSha256=sha(elf))

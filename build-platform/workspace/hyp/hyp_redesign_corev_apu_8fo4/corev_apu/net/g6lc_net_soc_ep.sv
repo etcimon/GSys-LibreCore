@@ -22,7 +22,7 @@ module g6lc_net_soc_ep #(
   output logic [63:0]             inval_addr_o,
   input  logic                    inval_ready_i,
   input  logic                    inval_done_i,
-  output logic                    irq_o
+  output logic [NumPorts-1:0]     irqs_o
 );
 
   logic net_reg_req, net_reg_we, net_reg_error;
@@ -148,6 +148,6 @@ module g6lc_net_soc_ep #(
     .inval_valid_o(inval_valid_o), .inval_addr_o(inval_addr_o), .inval_ready_i(inval_ready_i), .inval_done_i(inval_done_i)
   );
 
-  assign irq_o = |net_irq;
+  assign irqs_o = net_irq;
 
 endmodule

@@ -1884,7 +1884,9 @@ module g6lc_testharness #(
 `endif
     .InclSPI      ( 1'b0                     ),
     .InclEthernet ( 1'b0                     ),
-    .InclG6lcNet  ( G6LC_NET_EN                 )
+    .InclG6lcNet  ( G6LC_NET_EN                 ),
+    .NetNumPorts  ( G6LCCfg.NetNumPorts       ),
+    .NetSpeedMbps ( G6LCCfg.NetSpeedMbps      ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),

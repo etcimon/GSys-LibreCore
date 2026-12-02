@@ -392,7 +392,9 @@ package g6lc_config_pkg;
       DcacheIdWidth: int'(G6LCConfigDcacheIdWidth),
       StoramicEn: bit'(0),
       StoramicCheckpointEn: bit'(0),
-      StoramicIoEn: bit'(0)
+      StoramicIoEn: bit'(0),
+      NetNumPorts: int'(1),
+      NetSpeedMbps: int'(1000)
   };
 
   // The hyp8 redesign seam — every `// hyp8:` knob bound at compile time.

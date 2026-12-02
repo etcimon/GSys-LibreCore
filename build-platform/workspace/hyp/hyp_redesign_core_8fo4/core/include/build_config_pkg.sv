@@ -606,6 +606,8 @@ package build_config_pkg;
     cfg.StoramicEn = G6LCCfg.StoramicEn;
     cfg.StoramicCheckpointEn = G6LCCfg.StoramicCheckpointEn;
     cfg.StoramicIoEn = G6LCCfg.StoramicIoEn || G6LCCfg.StoramicEn;
+    cfg.NetNumPorts = (G6LCCfg.NetNumPorts == 0) ? unsigned'(1) : G6LCCfg.NetNumPorts;
+    cfg.NetSpeedMbps = (G6LCCfg.NetSpeedMbps == 0) ? unsigned'(1000) : G6LCCfg.NetSpeedMbps;
 `ifdef G6LC_STORAMIC
     cfg.StoramicEn = 1'b1;
     cfg.StoramicIoEn = 1'b1;

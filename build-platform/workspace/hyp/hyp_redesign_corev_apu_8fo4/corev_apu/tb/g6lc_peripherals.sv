@@ -21,6 +21,8 @@ module g6lc_peripherals #(
     parameter bit InclSPI      = 0,
     parameter bit InclEthernet = 0,
     parameter bit InclG6lcNet  = 0,
+    parameter int unsigned NetNumPorts = 1,
+    parameter int unsigned NetSpeedMbps = 1000,
     parameter bit InclGPIO     = 0,
     parameter bit InclTimer    = 1
 ) (
@@ -579,6 +581,7 @@ module g6lc_peripherals #(
     if (InclG6lcNet) begin : gen_g6lc_net
       g6lc_axi_soc::req_slv_t  net_slv_req;
       g6lc_axi_soc::resp_slv_t net_slv_resp;
+      logic [NetNumPorts-1:0] net_irqs;
 
       `AXI_ASSIGN_TO_REQ(net_slv_req, ethernet)
       `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
@@ -586,15 +589,20 @@ module g6lc_peripherals #(
       g6lc_net_soc_ep #(
         // The simulation harness enables the byte-stream reactor explicitly;
         // the endpoint default remains no-loopback for silicon compositions.
-        .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500), .LoopbackEn(1'b1)
+        .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1)
       ) i_g6lc_net (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
         .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
         .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
         .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
         .inval_ready_i(net_inval_ready_i), .inval_done_i(net_inval_done_i),
-        .irq_o(irq_sources[11])
+        .irqs_o(net_irqs)
       );
+
+      for (genvar net_irq_port = 0; net_irq_port < NetNumPorts; net_irq_port++) begin : gen_net_irqs
+        // PLIC sources 12..19 correspond to irq_sources[11..18].
+        assign irq_sources[11+net_irq_port] = net_irqs[net_irq_port];
+      end
 
       assign irq_sources[2] = 1'b0;
       assign eth_rst_n = 1'b0;

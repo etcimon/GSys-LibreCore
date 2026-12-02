@@ -822,6 +822,9 @@ package config_pkg;
                                       // L3Pf* geometry when nonzero/enabled
     // Xg6lcai AI matrix plane (off in every package but g6lc64_ai)
     ai_cfg_t     AiCfg;
+    // First-party embedded network controller composition (default one 1G port)
+    int unsigned NetNumPorts;
+    int unsigned NetSpeedMbps;
     // Storamic reduced-ball RAM/flash subsystem (default off)
     bit          StoramicEn;
     bit          StoramicCheckpointEn;
@@ -1118,6 +1121,8 @@ package config_pkg;
     // ST-037C: IO role (control window + VirtIO-blk peripheral), usable with
     // any primary DRAM backend. StoramicEn implies this role.
     bit StoramicIoEn;
+    int unsigned NetNumPorts;
+    int unsigned NetSpeedMbps;
 
   } g6lc_cfg_t;
 
@@ -1170,6 +1175,10 @@ package config_pkg;
     else $fatal(1, "STORAMIC_ROLE_NORMALIZE");
     assert (!Cfg.StoramicCheckpointEn || (Cfg.StoramicEn && Cfg.StoramicIoEn))
     else $fatal(1, "STORAMIC_CHECKPOINT_PRIMARY_REQUIRED");
+    assert (Cfg.NetNumPorts inside {[1:8]})
+      else $fatal(1, "NET_NUM_PORTS_RANGE");
+    assert (Cfg.NetSpeedMbps inside {100, 1000, 2500, 10000})
+      else $fatal(1, "NET_SPEED_UNSUPPORTED");
     assert (Cfg.RASDepth > 0);
     assert (Cfg.BTBEntries == 0 || (2 ** $clog2(Cfg.BTBEntries) == Cfg.BTBEntries));
     assert (Cfg.BHTEntries == 0 || (2 ** $clog2(Cfg.BHTEntries) == Cfg.BHTEntries));
