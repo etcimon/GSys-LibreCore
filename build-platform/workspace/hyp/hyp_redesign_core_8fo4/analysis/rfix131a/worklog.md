@@ -20063,3 +20063,11 @@ The compressed-initramfs r2 witness was force-ingested through Linux entry and t
 The updated `hyp8_tb.cpp` was copied to the remote host and compile-checked with `-fsyntax-only` using the bopt5 model's generated headers and the exact native SIMD profile flags (`-march=native -DVL_SIMD_PREFER_512`). The compile check returned zero. This closes the small observability fix that scans preloaded memory for FDT magic instead of assuming the canonical `0x8001e000` FDT offset; future Storamic/hyp8 builds can use it without a host-driver compile regression.
 
 The live bopt5 exactness watcher was also inspected directly. Its pass condition is intentionally `exact-through-65m`, not the older bopt4 20M threshold, and it is still running with zero mismatches.
+
+### 2026-12-02 — uncompressed external-initrd diagnostic enters Linux
+
+`hyp8-bootwitness-camref-openwrtinitxrd64-800` entered Linux successfully at about 21.0M cycles. UART contains the Linux 6.6.93 banner, machine model, SBI extension detection, earlycon registration, bootconsole enablement, and initial reserved-memory processing. The run is ingested through 21.75M cycles in the trace DB (`no-shell`, no error). At that point the hot PC resolves to ordinary `memcpy`, consistent with early memory/page initialization rather than a stall or checkpoint fault.
+
+This confirms that the composite payload layout is structurally valid: OpenSBI can boot the padded kernel image, the kernel can read the external-initrd DT properties, and the reserved-memory/blacklist diagnostic configuration remains bootable. Whether it actually removes the prior gzip-dominated interval will be determined by the upcoming initramfs extraction/`Freeing initrd memory` milestones.
+
+Meanwhile Storamic bopt5 exactness remains clean: 569 overlapping samples through 28.45M cycles, zero mismatches.
