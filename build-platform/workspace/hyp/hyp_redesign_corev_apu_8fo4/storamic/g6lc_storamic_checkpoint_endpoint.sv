@@ -140,6 +140,25 @@ module g6lc_storamic_checkpoint_endpoint #(
       .st_rvalid_o, .st_error_o, .st_rdata_o,
       .st_flush_req_i, .st_flush_ack_o, .st_flush_error_o
     );
+
+    // Simulation-only native checkpoint memory-seam trace. The outer attach
+    // trace covers the legacy model-profile seam; this instance is the native
+    // composition used for full-memory checkpoint boots.
+    // pragma translate_off
+`ifndef SYNTHESIS
+    bit ckpt_trace_en;
+    initial ckpt_trace_en = $test$plusargs("g6lc_storamic_mem_trace");
+    always @(posedge clk_i) begin
+      if (ckpt_trace_en && rst_ni) begin
+        if (mr && mg)
+          $display("[sto-ckpt-mem] t=%0t %s a=%h d=%h be=%h", $time,
+                   mw ? "W" : "R", ma, md, mb);
+        if (mrv)
+          $display("[sto-ckpt-mem] t=%0t rsp d=%h err=%0d", $time, mdata, me);
+      end
+    end
+`endif
+    // pragma translate_on
   end else begin : gen_refuse
     g6lc_storamic_axi_refuse #(.req_t(req_t), .resp_t(resp_t)) ingress (
       .clk_i, .rst_ni, .req_i, .resp_o

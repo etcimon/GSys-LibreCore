@@ -19929,3 +19929,16 @@ The corrected full-init diagnostic reached `clk: Disabling unused clocks` at ker
 The automatic full witness launch was deliberately held so a controlled same-core ABBA correctness/throughput comparison can run first. The comparison uses the unchanged canonical firmware, 2M cycles per arm, `G6LC_SIM_THREADS=2`, and CPUs 5/11. A short `+g6lc_storamic_mem_trace` diagnostic launcher was also prepared for post-AB validation of AXI-to-checkpoint-memory forwarding; it is not part of the acceptance witness.
 
 Controlled AB first arm: untuned clean-PGO bopt2 completed the 2M-cycle cap in **325.87s wall** (about 6.14k cycles/s) on CPUs 5/11. The nonzero rc 120 is the expected max-cycle termination path, not a boot fault. The bopt4 arm is currently running; early CPU utilization is lower (~139-180%), so wall time — not CPU time — will be the decisive comparison.
+
+### 2026-12-02 — clock-skip exact but slower; native memory-seam observability corrected
+
+The controlled first-arm comparison completed. bopt4 was architecturally exact against clean-PGO bopt2 at **38 overlapping `[cycprog]` points through 1.95M cycles** with zero retired/PC mismatches. However it was slower in wall time on the same CPUs 5/11:
+
+- bopt2 control: **325.87s** for 2M cycles (~6.14k cycles/s)
+- bopt4 scalar-layout + sink clock-skip: **344.81s** (~5.80k cycles/s), ratio **1.058× slower**
+
+The ABBA repetition was stopped after the first complete pair because the sign and magnitude were already clear and core 5 is needed for further isolation. No full bopt4 acceptance witness will be launched; bopt2 remains the Storamic boot witness. This result is consistent with the performance guide's warning that clock-skip is an opt-in prototype whose benefit requires sparse activity; early boot is dense.
+
+The short bopt4 memory trace showed **8,978 native `[sto-axi]` transactions** in 100k cycles, including DRAM-window instruction fetch reads and data writes with successful responses, plus `[preload] ckpt boot_ready`. It had zero `[sto-mem]` lines because the existing outer attach trace is wired to the legacy model-profile memory seam, which is inactive in the native checkpoint composition. That absence is therefore an observability-gap artifact, not a memory-forwarding failure. A simulation-only `[sto-ckpt-mem]` trace has been added inside the native checkpoint endpoint at the actual AXI-memory→checkpoint-model seam.
+
+A layout-only scalar policy `hyp8_scalar_layout.lua` was prepared to isolate the useful generated-code transforms from clock-skip. The corrected `hyp8-integ-poshead-camref2-storamic-bopt5` build has been launched with the same scalar full-memory Storamic configuration and PGO but `HYP8_BUILD_CLOCK_SKIP=off`.
