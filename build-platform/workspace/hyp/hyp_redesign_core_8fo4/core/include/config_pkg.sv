@@ -1186,14 +1186,16 @@ package config_pkg;
       else $fatal(1, "NET_NUM_PORTS_RANGE");
     assert (Cfg.NetSpeedMbps inside {100, 1000, 2500, 10000})
       else $fatal(1, "NET_SPEED_UNSUPPORTED");
-    assert (Cfg.NetPhyMode inside {0, 1})
+    assert (Cfg.NetPhyMode inside {0, 1, 2})
       else $fatal(1, "NET_PHY_MODE_UNSUPPORTED");
     assert (Cfg.NetDataWidth inside {8, 64})
       else $fatal(1, "NET_DATA_WIDTH_UNSUPPORTED");
-    assert (!(Cfg.NetDataWidth == 64) || (Cfg.NetPhyMode == 0))
+    assert (!(Cfg.NetDataWidth == 64) || (Cfg.NetPhyMode inside {0, 2}))
       else $fatal(1, "NET_WIDE_REQUIRES_WIDE_PHY_SEAM");
     assert (!(Cfg.NetPhyMode == 1) || (Cfg.NetSpeedMbps != 10000))
       else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
+    assert (!(Cfg.NetPhyMode == 2) || (Cfg.NetDataWidth == 64))
+      else $fatal(1, "NET_XGMII_REQUIRES_WIDE_STREAM");
     assert (Cfg.RASDepth > 0);
     assert (Cfg.BTBEntries == 0 || (2 ** $clog2(Cfg.BTBEntries) == Cfg.BTBEntries));
     assert (Cfg.BHTEntries == 0 || (2 ** $clog2(Cfg.BHTEntries) == Cfg.BHTEntries));
