@@ -69,6 +69,10 @@ module g6lc_net_axi_slave32 #(
   logic write_start;
   logic [31:0] axi_wdata32;
   logic [3:0] axi_wstrb32;
+  logic [31:0] axi_rdshift32;
+  logic [31:0] axi_rdsel32;
+  logic [63:0] axi_rdata64;
+  logic ar_bad;
 
   assign aw_ready_o = !aw_hold_q && !bvalid_q;
   assign w_ready_o = !w_hold_q && !bvalid_q;
@@ -86,9 +90,26 @@ module g6lc_net_axi_slave32 #(
 
   // The internal register transport is single-cycle. Reads are issued in the
   // AR acceptance cycle; writes are issued when both AW and W are held.
+  // virtio-mmio device configuration is byte/halfword accessible. Convert a
+  // narrow AXI read into the containing aligned 32-bit register read, then
+  // extract and lane-place the requested byte or halfword. Naturally aligned
+  // subword accesses cannot cross a register boundary; malformed crossings
+  // complete with SLVERR below.
+  assign axi_rdshift32 = reg_rdata_i >> (ar_addr_i[1:0] * 8);
+  always_comb begin
+    unique case (ar_size_i)
+      3'd0: axi_rdsel32 = {24'h0, axi_rdshift32[7:0]};
+      3'd1: axi_rdsel32 = {16'h0, axi_rdshift32[15:0]};
+      default: axi_rdsel32 = reg_rdata_i;
+    endcase
+  end
+  assign axi_rdata64 = {32'h0, axi_rdsel32} << (ar_addr_i[2:0] * 8);
+  assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd2 ||
+                  (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
+                  (ar_size_i == 3'd2 && ar_addr_i[1:0] != 2'b00);
   assign reg_req_o = (ar_valid_i && ar_ready_o) || write_start;
   assign reg_we_o = write_start;
-  assign reg_addr_o = write_start ? awaddr_q : ar_addr_i[15:0];
+  assign reg_addr_o = write_start ? {awaddr_q[15:2], 2'b00} : {ar_addr_i[15:2], 2'b00};
   assign reg_wdata_o = axi_wdata32;
   assign reg_wstrb_o = axi_wstrb32;
 
@@ -138,8 +159,8 @@ module g6lc_net_axi_slave32 #(
     end else begin
       if (ar_valid_i && ar_ready_o) begin
         r_id_o <= ar_id_i;
-        r_data_o <= ar_addr_i[2] ? {reg_rdata_i, 32'h0} : {32'h0, reg_rdata_i};
-        r_resp_o <= (reg_error_i || ar_len_i != 0 || ar_size_i != 3'd2) ? 2'b10 : 2'b00;
+        r_data_o <= axi_rdata64;
+        r_resp_o <= (reg_error_i || ar_bad) ? 2'b10 : 2'b00;
         r_valid_o <= 1'b1;
       end else if (r_valid_o && r_ready_i) begin
         r_valid_o <= 1'b0;

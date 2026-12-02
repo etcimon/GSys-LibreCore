@@ -31,7 +31,10 @@ module tb_g6lc_net_axi_slave32;
     end
   endtask
   task automatic aread(input logic[15:0] a,output logic[63:0] d);
-    begin @(negedge clk); araddr=a; arv=1; @(negedge clk); arv=0; repeat(4) @(negedge clk); d=rdata; end
+    begin @(negedge clk); araddr=a; arsize=3'd2; arv=1; @(negedge clk); arv=0; repeat(4) @(negedge clk); d=rdata; end
+  endtask
+  task automatic aread_sz(input logic[15:0] a,input logic[2:0] sz,output logic[63:0] d,output logic[1:0] resp);
+    begin @(negedge clk); araddr=a; arsize=sz; arv=1; @(negedge clk); arv=0; repeat(4) @(negedge clk); d=rdata; resp=rresp; end
   endtask
   initial begin
     logic[63:0] got;
@@ -43,6 +46,19 @@ module tb_g6lc_net_axi_slave32;
     if(rf[5]!==32'hcafebabe) begin $display("FAIL high write-first %x",rf[5]); errors++; end
     aread(16'h10,got); if(got[31:0]!==32'hdeadbeef) begin $display("FAIL low read %x",got); errors++; end
     aread(16'h14,got); if(got[63:32]!==32'hcafebabe) begin $display("FAIL high read %x",got); errors++; end
+    begin
+      logic [63:0] ngot; logic [1:0] nresp;
+      aread_sz(16'h11,3'd0,ngot,nresp);
+      if(nresp!==2'b00 || ngot[15:8]!==8'hbe) begin $display("FAIL byte read data=%x resp=%0d",ngot,nresp); errors++; end
+      aread_sz(16'h12,3'd1,ngot,nresp);
+      if(nresp!==2'b00 || ngot[31:16]!==16'hdead) begin $display("FAIL half read data=%x resp=%0d",ngot,nresp); errors++; end
+      aread_sz(16'h16,3'd1,ngot,nresp);
+      if(nresp!==2'b00 || ngot[63:48]!==16'hcafe) begin $display("FAIL high half read data=%x resp=%0d",ngot,nresp); errors++; end
+      aread_sz(16'h13,3'd1,ngot,nresp);
+      if(nresp!==2'b10) begin $display("FAIL crossing half accepted resp=%0d",nresp); errors++; end
+      aread_sz(16'h10,3'd3,ngot,nresp);
+      if(nresp!==2'b10) begin $display("FAIL wide read accepted resp=%0d",nresp); errors++; end
+    end
     if(errors==0) $display("PASS tb_g6lc_net_axi_slave32"); else $fatal(1,"FAIL tb_g6lc_net_axi_slave32");
     $finish;
   end
