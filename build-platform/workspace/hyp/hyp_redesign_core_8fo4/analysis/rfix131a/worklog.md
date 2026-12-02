@@ -20501,3 +20501,22 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 - Adjusted the not-yet-launched `stqloopfix2` mini watcher to use physical cores `3,4` instead of contending with the store-only witness on `2,5`. When it launches, it will reversibly SIGSTOP the much earlier imcr8sf full-rootfs diagnostic and record the paused pid in its witness metadata; the diagnostic can be resumed after convergence validation.
 
 - Added `verif/tb/core/run-zicclsm-hyp8.sh` and ran it successfully: positive leaf passes, the original TID-swallow mutant is killed, and a deterministic reconstruction of the old flush-completion masking behavior is killed by the new S0 check. This is now the repeatable focused regression for the zicclsm repair.
+
+
+### Two-repair integration completed; both mini witnesses under exactness surveillance
+
+- `hyp8-integ-poshead-camref2-stqloopfix2` completed with rc 0. Model sha256 `098152ae332e8cf5393cbae6a2867bf87d85d8c723369236878106ef43a2869e`.
+- The corrected watcher launched `hyp8-bootwitness-camref-stqloopfix2mini64-200`, pid 1956262, using the verified mini firmware sha256 `9c1cabdc1ed83daa0a74c469b5494ac11a071154f7151dc7ec14038e32307fbe`, budget 200M cycles, `+tohost_addr=0x80041730`, and the same diagnostic plusargs as the original nonconvergent mini witness.
+- The already-running watcher script had been loaded before the CPU-placement correction, so its initial argv still named `2,5`. The live simulation threads were immediately repinned to physical cores `3,4`; witness metadata records `repinnedToCpus=3,4` and the already paused imcr8sf diagnostic pid 1904683.
+- Seeded an in-flight exactness watcher for the two-repair witness (pid 1957313), comparing `(cycle,retired,last_pc)` against the original nonconvergent mini witness and explicitly reporting convergence errors or passage beyond 140M cycles.
+- Store-only exactness strengthened to zero mismatches through 10.0M cycles (200 overlapping sample points). The repaired store-only witness is therefore still architecturally trajectory-exact in the common early prefix.
+
+### Repeatable store-buffer/Zicclsm regression
+
+- Added `verif/tb/core/run-stq-zicclsm-hyp8.sh` for `tb_g6lc_stq_zicclsm_hyp8`, including all required `stb_insert/commit/drain/fwd` units.
+- Verilator 5.020 result: positive integration scenario passes (`PASS tb_g6lc_stq_zicclsm_hyp8 wr_n=16`), the oracle-negative run is fatal as expected, and four targeted review mutants are killed:
+  - `G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT` violates the speculative age-order anchor assertion;
+  - `G6LC_MUT_STQ_NO_B2B_COMMIT` fails `STQ_B2B_COMMIT_STALL`;
+  - `G6LC_MUT_STQ_NO_PEND2_FWD` fails `STQ_PEND2_FWD_STALE` with stale data `1111111111111111` instead of merged `1111118877665544`;
+  - `G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE` fails `STQ_RVFI_BEAT1_SUPPRESS` by overwriting the beat-0 RVFI paddr.
+- Final runner output: `PASS run-stq-zicclsm-hyp8 (positive, oracle negative, four targeted mutants killed)`.
