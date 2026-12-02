@@ -20662,3 +20662,18 @@ test the repaired witness's current maximum cycle while still comparing
 They were restarted as pids 2013045 and 2013053; the witnesses themselves were
 not interrupted. This correction is essential for the post-pass capacity
 handoff, which keys on `PASS beyond-old-abort`.
+
+## 2026-12-02 — Post-pass handoff positive-evidence race corrected
+
+A second automation race was corrected before it could strand host capacity:
+the independent positive-evidence autostop watcher may retire the mini witness
+when shell output appears near the userspace transition, potentially before
+the exactness watcher reaches its 140M pass threshold. The post-pass capacity
+watcher now also treats pre-existing positive mini-shell evidence as a valid
+handoff trigger and has a cycle>=140M no-error backstop. Evidence is still
+force-ingested before any witness retirement or imcr8sf resume. The corrected
+watcher is live as pid 2013650; the exactness watchers are live as pids
+2013045 and 2013053. At UTC 12:59 the witnesses remained healthy: store-only
+57.60M cycles with zero mismatches through 57.40M, combined-repair 54.50M
+with zero mismatches through 54.10M, canonical 1.36715B in late network/init
+work, and imcr8sf still safely stopped at 31.80M.
