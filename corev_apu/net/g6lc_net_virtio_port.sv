@@ -68,6 +68,8 @@ module g6lc_net_virtio_port #(
 
   logic txq_valid, txq_ready, txq_last;
   logic [7:0] txq_data;
+  logic [63:0] txq_data64_unused;
+  logic [3:0] txq_len_unused;
   logic crc_start, crc_valid, rx_frame_valid, rx_frame_ready, rx_frame_last, rx_frame_error;
   logic [7:0] crc_data, rx_frame_data;
   logic [31:0] crc_value, crc_fcs;
@@ -112,7 +114,8 @@ module g6lc_net_virtio_port #(
     .mem_req_valid_o(tx_mrv), .mem_req_ready_i(tx_mrr), .mem_req_write_o(tx_mrw),
     .mem_addr_o(tx_ma), .mem_len_o(tx_ml), .mem_wdata_o(tx_mwd), .mem_wstrb_o(tx_mws),
     .mem_rsp_valid_i(tx_msrv), .mem_rdata_i(tx_mrd),
-    .frame_valid_o(txq_valid), .frame_ready_i(txq_ready), .frame_data_o(txq_data), .frame_last_o(txq_last),
+    .frame_valid_o(txq_valid), .frame_ready_i(txq_ready), .frame_data_o(txq_data),
+    .frame8_data_o(txq_data64_unused), .frame8_len_o(txq_len_unused), .frame_last_o(txq_last),
     .used_event_o(tx_ue), .last_avail_o(), .busy_o(tx_busy), .fault_o(tx_fault)
   );
 
@@ -152,6 +155,7 @@ module g6lc_net_virtio_port #(
 
   logic unused;
   assign unused = reset_pulse | (|debug_status) | (|vq_ready) | rx_busy | tx_busy |
-                  rx_fault | tx_fault | rx_drop | (|rx_frame_len) | (|crc_value);
+                  rx_fault | tx_fault | rx_drop | (|rx_frame_len) | (|crc_value) |
+                  (|txq_data64_unused) | (|txq_len_unused);
 
 endmodule

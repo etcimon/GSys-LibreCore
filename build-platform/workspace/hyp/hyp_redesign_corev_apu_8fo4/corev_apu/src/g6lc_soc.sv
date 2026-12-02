@@ -40,7 +40,8 @@ module g6lc_soc_top #(
   // Defaults to the G6LC configuration; kept as a top parameter so FPGA and
   // lint compositions can force the PHY integration without editing the core
   // configuration package.
-  parameter int unsigned NetPhyMode        = G6LCCfg.NetPhyMode
+  parameter int unsigned NetPhyMode        = G6LCCfg.NetPhyMode,
+  parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth
 ) (
   input  logic                        clk_core_i,
   input  logic                        clk_uncore_i,
@@ -65,18 +66,22 @@ module g6lc_soc_top #(
   // UART pins
   input  logic                        uart_rx_i,
   output logic                        uart_tx_o,
-  // external network PHY/packet-reactor byte-stream seam. TX carries
-  // Ethernet wire octets including preamble/FCS; RX is consumed only when
-  // the endpoint is built without simulation loopback.
+  // External network PHY/packet-reactor seam. NetDataWidth=8 carries one
+  // Ethernet wire octet per beat; NetDataWidth=64 carries one to eight octets
+  // in the low len lanes of each aligned beat. TX includes preamble/FCS; RX is
+  // consumed only when the endpoint is built without simulation loopback.
   output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_valid_o,
   input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_ready_i,
-  output logic [G6LCCfg.NetNumPorts*8-1:0] net_phy_tx_data_o,
-  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_sof_o,
-  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_eof_o,
-  input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_valid_i,
-  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_ready_o,
-  input  logic [G6LCCfg.NetNumPorts*8-1:0] net_phy_rx_data_i,
-  input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_last_i,
+  output logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_phy_tx_data_o,
+  output logic [G6LCCfg.NetNumPorts*4-1:0]   net_phy_tx_len_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]     net_phy_tx_sof_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]     net_phy_tx_eof_o,
+  input  logic [G6LCCfg.NetNumPorts-1:0]     net_phy_rx_valid_i,
+  output logic [G6LCCfg.NetNumPorts-1:0]     net_phy_rx_ready_o,
+  input  logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_phy_rx_data_i,
+  input  logic [G6LCCfg.NetNumPorts*4-1:0]   net_phy_rx_len_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]     net_phy_rx_sof_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]     net_phy_rx_last_i,
   // Per-port GMII physical interface, enabled when NetPhyMode=1.
   // TX/RX clock inputs are independent so board/PHY clocking remains
   // explicit; TX byte flow is CDC-crossed from the uncore clock domain.
@@ -454,9 +459,10 @@ module g6lc_soc_top #(
   // ---------------------------------------------------------------------
   logic [G6LCCfg.NetNumPorts-1:0] net_irqs;
   logic [G6LCCfg.NetNumPorts-1:0] net_ep_tx_valid, net_ep_tx_ready, net_ep_tx_sof, net_ep_tx_eof;
-  logic [G6LCCfg.NetNumPorts*8-1:0] net_ep_tx_data;
-  logic [G6LCCfg.NetNumPorts-1:0] net_ep_rx_valid, net_ep_rx_ready, net_ep_rx_last;
-  logic [G6LCCfg.NetNumPorts*8-1:0] net_ep_rx_data;
+  logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_ep_tx_data;
+  logic [G6LCCfg.NetNumPorts*4-1:0] net_ep_tx_len, net_ep_rx_len;
+  logic [G6LCCfg.NetNumPorts-1:0] net_ep_rx_valid, net_ep_rx_ready, net_ep_rx_last, net_ep_rx_sof;
+  logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_ep_rx_data;
   logic [G6LCCfg.NetNumPorts-1:0] net_gmii_tx_rst_n, net_gmii_rx_rst_n;
   logic net_inval_valid_unc, net_inval_ready_unc, net_inval_done_unc;
   logic [63:0] net_inval_addr_unc;
@@ -464,30 +470,55 @@ module g6lc_soc_top #(
   logic [63:0] net_l1_inval_addr;
 
   if (G6LC_NET_EN) begin : gen_g6lc_net
-    g6lc_net_soc_ep #(
-      .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
-      .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500)
-    ) i_g6lc_net (
-      .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
-      .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
-      .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
-      .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
-      .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
-      .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
-      .eth_tx_valid_o(net_ep_tx_valid), .eth_tx_ready_i(net_ep_tx_ready),
-      .eth_tx_data_o(net_ep_tx_data), .eth_tx_sof_o(net_ep_tx_sof),
-      .eth_tx_eof_o(net_ep_tx_eof),
-      .eth_rx_valid_i(net_ep_rx_valid), .eth_rx_ready_o(net_ep_rx_ready),
-      .eth_rx_data_i(net_ep_rx_data), .eth_rx_last_i(net_ep_rx_last),
-      .irqs_o(net_irqs)
-    );
+    if (NetDataWidth == 64) begin : gen_net_wide_ep
+      g6lc_net_soc_ep64 #(
+        .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
+        .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500)
+      ) i_g6lc_net (
+        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
+        .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
+        .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
+        .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
+        .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
+        .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
+        .eth_tx_valid_o(net_ep_tx_valid), .eth_tx_ready_i(net_ep_tx_ready),
+        .eth_tx_data_o(net_ep_tx_data), .eth_tx_len_o(net_ep_tx_len),
+        .eth_tx_sof_o(net_ep_tx_sof), .eth_tx_eof_o(net_ep_tx_eof),
+        .eth_rx_valid_i(net_ep_rx_valid), .eth_rx_ready_o(net_ep_rx_ready),
+        .eth_rx_data_i(net_ep_rx_data), .eth_rx_len_i(net_ep_rx_len),
+        .eth_rx_sof_i(net_ep_rx_sof), .eth_rx_eof_i(net_ep_rx_last),
+        .irqs_o(net_irqs)
+      );
+    end else begin : gen_net_byte_ep
+      g6lc_net_soc_ep #(
+        .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
+        .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500)
+      ) i_g6lc_net (
+        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
+        .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
+        .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
+        .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
+        .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
+        .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
+        .eth_tx_valid_o(net_ep_tx_valid), .eth_tx_ready_i(net_ep_tx_ready),
+        .eth_tx_data_o(net_ep_tx_data), .eth_tx_sof_o(net_ep_tx_sof),
+        .eth_tx_eof_o(net_ep_tx_eof),
+        .eth_rx_valid_i(net_ep_rx_valid), .eth_rx_ready_o(net_ep_rx_ready),
+        .eth_rx_data_i(net_ep_rx_data), .eth_rx_last_i(net_ep_rx_last),
+        .irqs_o(net_irqs)
+      );
+      for (genvar byte_port = 0; byte_port < G6LCCfg.NetNumPorts; byte_port++) begin : gen_byte_tx_len
+        assign net_ep_tx_len[byte_port*4 +: 4] = 4'd1;
+      end
+    end
 
-    // The system-clock byte stream remains observable in every mode. GMII
-    // mode consumes that stream internally through the clock-crossed first
-    // party PHY adapters; byte-stream mode exports both directions for a
-    // packet reactor, PCS shim, or board-level PHY adapter.
+    // The system-clock network stream remains observable in every mode. GMII
+    // mode consumes the byte stream internally through the clock-crossed first
+    // party PHY adapters; stream mode exports both directions for a packet
+    // reactor, PCS shim, or board-level PHY adapter.
     assign net_phy_tx_valid_o = net_ep_tx_valid;
     assign net_phy_tx_data_o  = net_ep_tx_data;
+    assign net_phy_tx_len_o   = net_ep_tx_len;
     assign net_phy_tx_sof_o   = net_ep_tx_sof;
     assign net_phy_tx_eof_o   = net_ep_tx_eof;
 
@@ -530,11 +561,15 @@ module g6lc_soc_top #(
           .overflow_o(net_gmii_rx_overflow_o[gmii_port]), .level_o()
         );
       end
+      assign net_ep_rx_len = '0;
+      assign net_ep_rx_sof = '0;
       assign net_phy_rx_ready_o = '0;
-    end else begin : gen_net_byte_phy
+    end else begin : gen_net_stream_phy
       assign net_ep_tx_ready = net_phy_tx_ready_i;
       assign net_ep_rx_valid = net_phy_rx_valid_i;
       assign net_ep_rx_data  = net_phy_rx_data_i;
+      assign net_ep_rx_len   = net_phy_rx_len_i;
+      assign net_ep_rx_sof   = net_phy_rx_sof_i;
       assign net_ep_rx_last  = net_phy_rx_last_i;
       assign net_phy_rx_ready_o = net_ep_rx_ready;
       assign net_gmii_txd_o = '0;
@@ -570,6 +605,7 @@ module g6lc_soc_top #(
     assign net_l1_inval_addr = '0;
     assign net_phy_tx_valid_o = '0;
     assign net_phy_tx_data_o = '0;
+    assign net_phy_tx_len_o = '0;
     assign net_phy_tx_sof_o = '0;
     assign net_phy_tx_eof_o = '0;
     assign net_phy_rx_ready_o = '0;
@@ -849,6 +885,12 @@ module g6lc_soc_top #(
   int unsigned soc_lo, soc_hi;
   int unsigned soc_cyc = 0;
   initial begin
+    if ((NetDataWidth != 8) && (NetDataWidth != 64)) begin
+      $fatal(1, "G6LC_NET_DATA_WIDTH_UNSUPPORTED");
+    end
+    if ((NetDataWidth == 64) && (NetPhyMode == 1)) begin
+      $fatal(1, "G6LC_NET_WIDE_GMII_UNSUPPORTED");
+    end
     soc_trace = $test$plusargs("soc_trace");
     soc_lo = 0;
     soc_hi = 3000;
