@@ -10,6 +10,7 @@ module g6lc_net_virtio_switch64 #(
     parameter integer NumPorts = 1,
     parameter integer QueueDepth = 256,
     parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
+    parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_0028,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500
 ) (
@@ -81,6 +82,7 @@ module g6lc_net_virtio_switch64 #(
     g6lc_net_virtio_port64 #(
       .QueueDepth(QueueDepth),
       .MacAddress(MacBase + 48'(p)),
+      .DeviceFeatures(DeviceFeatures),
       .SpeedMbps(SpeedMbps),
       .Mtu(Mtu)
     ) u_port (

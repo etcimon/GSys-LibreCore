@@ -24,6 +24,7 @@ module g6lc_peripherals #(
     parameter int unsigned NetNumPorts = 1,
     parameter int unsigned NetSpeedMbps = 1000,
     parameter int unsigned NetDataWidth = 8,
+    parameter [63:0] NetDeviceFeatures = 64'h8000_0101_0001_0028,
     parameter bit InclGPIO     = 0,
     parameter bit InclTimer    = 1
 ) (
@@ -591,7 +592,8 @@ module g6lc_peripherals #(
         g6lc_net_soc_ep64 #(
           // The simulation harness enables the wide-stream reactor explicitly;
           // the endpoint default remains no-loopback for silicon compositions.
-          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1)
+          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1),
+          .DeviceFeatures(NetDeviceFeatures)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
@@ -608,7 +610,8 @@ module g6lc_peripherals #(
         g6lc_net_soc_ep #(
           // The simulation harness enables the byte-stream reactor explicitly;
           // the endpoint default remains no-loopback for silicon compositions.
-          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1)
+          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1),
+          .DeviceFeatures(NetDeviceFeatures)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),

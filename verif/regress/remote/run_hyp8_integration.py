@@ -314,6 +314,12 @@ def main():
         assert net_data_width in ('8', '64'), 'HYP8_NET_DATA_WIDTH must be 8 or 64'
         net_top_args = [f'-GNetDataWidth={net_data_width}']
         results['netDataWidth'] = int(net_data_width)
+    net_device_features = os.environ.get('HYP8_NET_DEVICE_FEATURES', '').strip()
+    if net_device_features:
+        feature_value = int(net_device_features, 0)
+        assert 0 <= feature_value < (1 << 64), 'HYP8_NET_DEVICE_FEATURES must fit in 64 bits'
+        net_top_args.append(f'-GNetDeviceFeatures={feature_value}')
+        results['netDeviceFeatures'] = hex(feature_value)
 
     # --- 3. full-top lint, scalar then SMT2 -------------------------------
     lint_profiles = [('scalar', []), ('smt2', ['-DG6LC_HYP8_SMT2'])]

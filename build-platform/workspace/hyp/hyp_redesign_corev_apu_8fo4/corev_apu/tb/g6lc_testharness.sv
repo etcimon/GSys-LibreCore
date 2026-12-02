@@ -44,7 +44,8 @@ module g6lc_testharness #(
   parameter logic [17:0] BootHoldCyc       = 18'd200000,
   // Defaults to the configuration; a lint/validation composition may force
   // the wide network endpoint without creating a separate core package.
-  parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth
+  parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth,
+  parameter [63:0]       NetDeviceFeatures = 64'h8000_0101_0001_0028
 ) (
   input  logic                           clk_i,
   input  logic                           rtc_i,
@@ -1891,6 +1892,7 @@ module g6lc_testharness #(
     .NetNumPorts  ( G6LCCfg.NetNumPorts       ),
     .NetSpeedMbps ( G6LCCfg.NetSpeedMbps      ),
     .NetDataWidth ( NetDataWidth               ),
+    .NetDeviceFeatures ( NetDeviceFeatures     ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),

@@ -9,6 +9,7 @@
 module g6lc_net_virtio_port64 #(
     parameter integer QueueDepth = 256,
     parameter [47:0] MacAddress = 48'h02_00_00_00_00_01,
+    parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_0028,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500
 ) (
@@ -79,6 +80,7 @@ module g6lc_net_virtio_port64 #(
 
   g6lc_net_virtio_mmio #(
     .NumQueues(2), .QueueDepth(QueueDepth), .MacAddress(MacAddress),
+    .DeviceFeatures(DeviceFeatures),
     .SpeedMbps(SpeedMbps), .Mtu(Mtu)
   ) u_mmio (
     .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
