@@ -9,6 +9,7 @@ module g6lc_net_soc_ep64 #(
   parameter int unsigned QueueDepth = 256,
   parameter int unsigned SpeedMbps = 1000,
   parameter [63:0]    DeviceFeatures = 64'h8000_0101_0001_0028,
+  parameter bit          CacheInvalEn = 1'b1,
   parameter int unsigned Mtu = 1500,
   parameter bit          LoopbackEn = 1'b0
 ) (
@@ -165,7 +166,7 @@ module g6lc_net_soc_ep64 #(
   // Device-write invalidations are exported to the shared cluster CMO
   // sideband so cached CPU copies cannot survive device writes.
   g6lc_net_dma_axi #(
-    .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(1'b1),
+    .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(CacheInvalEn),
     .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
   ) i_net_dma_axi (
     .clk_i(clk_i), .rst_ni(rst_ni), .inflight_o(),
