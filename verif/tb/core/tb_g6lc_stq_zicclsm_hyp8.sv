@@ -70,6 +70,11 @@ module tb_g6lc_stq_zicclsm_hyp8
   always #5 clk = ~clk;
 
   logic rst_n = 1'b0, flush = 1'b0, commit = 1'b0, valid = 1'b0;
+  // valid is the non-mutating completion visibility fact. valid_sb models
+  // store_unit's flush-masked insertion strobe; mask_valid_sb is normally 0.
+  logic mask_valid_sb = 1'b0;
+  logic valid_sb;
+  assign valid_sb = valid && !mask_valid_sb;
   logic [CFG.NR_SB_ENTRIES-1:0] cancel = '0, sb_live = '1;
   logic [TID_W-1:0] tid = '0, oldest = '0, commit_tid = '0;
   logic [CFG.PLEN-1:0] paddr = '0;
@@ -121,7 +126,7 @@ module tb_g6lc_stq_zicclsm_hyp8
       .commit_i               (commit),
       .commit_ready_o         (commit_ready),
       .ready_o                (ready),
-      .valid_i                (valid),
+      .valid_i                (valid_sb),
       .valid_without_flush_i  (valid),
       .paddr_i                (paddr),
       .trans_id_i             (tid),
@@ -387,6 +392,41 @@ module tb_g6lc_stq_zicclsm_hyp8
     repeat (10) tick();
     if (wr_n !== 16 || !empty)
       $fatal(1, "STQ_RVFI_DRAIN S6 wr_n=%0d empty=%b", wr_n, empty);
+
+    // =========================================================================
+    // S7 (flush/store commit visibility loop repair): beat0 of committing
+    //    tid=20 is installed while beat1 is completing this cycle. Model the
+    //    store_unit flush edge exactly: the insertion strobe valid_i is
+    //    masked, but valid_without_flush_i still reports the completion fact.
+    //    commit_ready MUST stay low; treating the masked insertion strobe as
+    //    the visibility fact would expose a ready pulse during the flush.
+    //    Review mutation -DG6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL fails
+    //    STQ_FLUSH_HIDES_ARRIVAL.
+    // =========================================================================
+    oldest = TID_W'(20);
+    push_st(CFG.PLEN'(64'h8000_7005), 64'h7766_5500_0000_0000, 8'he0, TID_W'(20));
+    repeat (2) tick();
+    commit_tid = TID_W'(20);
+    flush = 1'b1;
+    valid = 1'b1;
+    mask_valid_sb = 1'b1;
+    paddr = CFG.PLEN'(64'h8000_7008);
+    data = 64'h0000_0000_0000_0088;
+    be = 8'h01;
+    tid = TID_W'(20);
+    dsize = 2'b11;
+    #1;
+    if (commit_ready)
+      $fatal(1, "STQ_FLUSH_HIDES_ARRIVAL commit_ready=1 while flush masks beat1 arrival");
+    tick();
+    flush = 1'b0;
+    valid = 1'b0;
+    mask_valid_sb = 1'b0;
+    commit_tid = TID_W'(21);
+    oldest = TID_W'(21);
+    repeat (4) tick();
+    if (!empty)
+      $fatal(1, "STQ_FLUSH_VIS_LEAK S7 store_buffer not empty after flush");
 
     if (oracle_neg && (wr_n < 99))
       $fatal(1, "STQ_ZICCLSM_COMMIT_DEADLOCK oracle_negative wr_n=%0d", wr_n);

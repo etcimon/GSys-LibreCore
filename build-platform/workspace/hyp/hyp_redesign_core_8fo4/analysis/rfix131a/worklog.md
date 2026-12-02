@@ -20520,3 +20520,11 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
   - `G6LC_MUT_STQ_NO_PEND2_FWD` fails `STQ_PEND2_FWD_STALE` with stale data `1111111111111111` instead of merged `1111118877665544`;
   - `G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE` fails `STQ_RVFI_BEAT1_SUPPRESS` by overwriting the beat-0 RVFI paddr.
 - Final runner output: `PASS run-stq-zicclsm-hyp8 (positive, oracle negative, four targeted mutants killed)`.
+
+
+### Store-buffer flush visibility now mutation-checked
+
+- Extended `tb_g6lc_stq_zicclsm_hyp8` with S7: beat0 of a committing Zicclsm store is installed while beat1 completes on the same cycle as a flush. The bench now distinguishes the flush-masked insertion strobe from `valid_without_flush_i` completion visibility.
+- The positive leaf requires `commit_ready=0` in that edge case. A new review-only reconstruction `G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL` restores the pre-repair use of flush-masked `valid_i` and is killed by `STQ_FLUSH_HIDES_ARRIVAL`.
+- Updated runner result: `PASS run-stq-zicclsm-hyp8 (positive, oracle negative, five targeted mutants killed)`.
+- Generated-model inspection of `hyp8-integ-poshead-camref2-stqloopfix2` confirms the repaired zicclsm `st_valid` combinational block has no direct `flush_ctrl_ex` term; flush remains on speculative control/pop/replay state rather than completion visibility.

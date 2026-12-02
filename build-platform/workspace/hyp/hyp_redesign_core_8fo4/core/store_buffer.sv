@@ -594,9 +594,17 @@ module store_buffer
   // the flush, closing a combinational loop through commit_lsu_ready and
   // the controller. valid_without_flush_i is the established non-mutating
   // visibility seam for exactly this arrival fact.
+`ifdef G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL
+  // Review-only reconstruction of the pre-repair loop: flush-masked valid_i
+  // is used as the same-cycle arrival visibility fact.
+  assign commit_tid_in_s1 = G6LCCfg.RVZicclsm &&
+      ((s1_v && (s1_tid == commit_trans_id_i)) ||
+       (valid_i && (trans_id_i == commit_trans_id_i)));
+`else
   assign commit_tid_in_s1 = G6LCCfg.RVZicclsm &&
       ((s1_v && (s1_tid == commit_trans_id_i)) ||
        (valid_without_flush_i && (trans_id_i == commit_trans_id_i)));
+`endif
   // Single-beat stores pipeline back-to-back through stb_commit's pend_q
   // (stb_drain reserves 1 slot when commit_push_valid is pushing this cycle),
   // eliminating the 1-cycle held st_sb bubble between consecutive commits

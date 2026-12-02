@@ -61,5 +61,7 @@ build mutpend2 "+define+G6LC_MUT_STQ_NO_PEND2_FWD"
 run_fail mutpend2 "STQ_PEND2_FWD"
 build mutrvfi "+define+G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE"
 run_fail mutrvfi "STQ_RVFI_BEAT1_SUPPRESS"
+build mutflushvis "+define+G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL"
+run_fail mutflushvis "STQ_FLUSH_HIDES_ARRIVAL"
 
-echo "PASS run-stq-zicclsm-hyp8 (positive, oracle negative, four targeted mutants killed)"
+echo "PASS run-stq-zicclsm-hyp8 (positive, oracle negative, five targeted mutants killed)"
