@@ -21,12 +21,12 @@ The controller has three cooperating personalities:
 +0x0800..+0x087f   legacy CSR compatibility window
 +0x0880..+0x0fff   reserved
 +0x1000..+0x1fff   legacy TX frame buffer
-+0x2000..+0x3fff   virtio-mmio slots, 0x200 bytes per port
++0x8000..+0x8fff   virtio-mmio slots, 0x200 bytes per port
 +0x4000..+0x5fff   legacy RX frame buffers
 +0x6000..+0xffff   native G6LC capability/control/status windows
 ```
 
-Port `p` uses virtio-mmio base `0x3000_2000 + p*0x200`. An eight-port router configuration occupies `0x2000..0x2fff`.
+Port `p` uses virtio-mmio base `0x3000_8000 + p*0x200`. An eight-port router configuration occupies `0x8000..0x8fff`. This placement is deliberately above the legacy RX window (`0x4000..0x7fff`) so the two software-visible personalities do not overlap.
 
 ## 4. Interrupt map
 
