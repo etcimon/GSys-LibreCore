@@ -20688,3 +20688,20 @@ only 36.85M cycles past its 8021q milestone, so absence of `clk: Disabling
 unused clocks` remains expected rather than a stall. The prior witness then
 reached `clk` at 1.42542B, initmem free at 1.43000B, `Run /init` at 1.43064B,
 and shell job-control evidence at 1.53660B.
+
+## 2026-12-02 — Store writeback topology confirms repair target
+
+Source review adds structural support for the convergence-loop diagnosis:
+the hyp8 configuration uses `NrLoadPipeRegs=1` but `NrStorePipeRegs=0`.
+Consequently the store completion from zicclsm reaches the scoreboard
+writeback fabric combinationally in the same cycle, while the load completion
+is registered. This explains why the zero-delay flush feedback manifested
+through `st_valid` and store-commit visibility rather than as a symmetric
+load-side failure. The scoreboard writeback update is additionally qualified
+by the target entry still being issued, and flush clears scoreboard state at
+the same edge; therefore allowing an already-presented store completion fact
+to remain visible during flush does not create an architectural wrong-path
+commit. It only preserves the completion/exception fact needed for the
+same-cycle control decision. This is consistent with the intended repair:
+dead speculative state is still flushed, but the completion visibility edge
+no longer oscillates with `flush_ctrl_ex`.
