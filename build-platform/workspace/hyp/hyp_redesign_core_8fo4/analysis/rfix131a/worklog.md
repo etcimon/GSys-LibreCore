@@ -20145,3 +20145,25 @@ Thus the correct decomposition is: (1) gzip decompression begins early and consu
 Direct comparison over the matched 90-96.5M window confirms the intended effect of the uncompressed control so far: the compressed control has `inflate_fast` in 72/130 PC samples, while xrd has **zero** `inflate_fast`/`zlib_inflate` samples in 130 samples. xrd samples instead show ordinary timekeeping, allocator, memcpy, slab, and filesystem-support initialization. This is positive evidence that xrd is not paying gzip cost in that interval; it is not yet proof that external extraction has completed, because uncompressed copying is much cheaper and may not yet have been scheduled.
 
 Committing this distinction is important for fault attribution: neither the gzip cost nor the kernfs/sysfs cost currently indicates an RTL/machine-control fault.
+
+### 2026-12-02 — uncompressed extraction is active without gzip; empty-embedded fast asset prepared
+
+The xrd control reached the serial-driver milestone at **103.80M cycles**, slightly earlier than the compressed control's 104.70M despite preserving the full networking path. More importantly, PC evidence now positively identifies rootfs extraction rather than merely inferring it from absence of `inflate_fast`:
+
+- 96.5-101M: `memcpy`, `generic_perform_write`, `shmem_alloc_folio`, `shmem_add_to_page_cache`, page-cache allocation, and memory accounting;
+- 101-103M: `memcpy` dominates with `copy_page_from_iter_atomic`, `filemap_get_entry`, `xas_store`, `folio_mapping`, and LRU/memcg accounting;
+- no `inflate_fast`, `zlib_inflate`, or gzip decompressor samples appear in these windows.
+
+This confirms that the uncompressed external-initrd strategy is exercising the intended copy/page-cache path rather than gzip inflation. The absence of `Trying to unpack rootfs image as initramfs` so far is not a fault: the asynchronous worker first unpacks the embedded mini archive, can be descheduled under `CONFIG_PREEMPT_NONE`, and prints that message only when it transitions to the external archive.
+
+Inspection of the mini archive shows that it contains 16 entries and 927,478 file bytes, mostly busybox, musl, and libgcc. The full external OpenWrt archive already contains all required equivalents plus `/init`, `sbin/init`, `bin/sh`, `/dev/console`, `/dev/null`, and the complete init script hierarchy. Therefore the embedded mini archive is redundant for the final userspace diagnostic and exists only as a fallback seed. It still costs meaningful rootfs copying/page-cache time before external extraction can begin.
+
+A next-generation fast diagnostic asset has therefore been prepared but **not launched**:
+
+- firmware directory/tag `fw1cpu-openwrt-initblj12xrdl7z0`
+- firmware sha256 `4f0713e6d290a516327316613a10aa6764735bbd1603fc8e700aa8629881234b`
+- embedded initramfs replaced by a structurally valid 512-byte trailer-only CPIO archive;
+- same uncompressed full external initrd at `0x82000000..0x826f71ff`;
+- same xrdl7 late-init blacklist, first-1-MiB reserved-memory guard, and 64 MiB memory layout.
+
+Validation confirmed that the exact full CPIO segment is present in the ELF, the patched embedded initramfs size is 512 bytes, the kernel bytes are present in the payload, and the DTB retains the intended initrd range and blacklist. This asset is reserved for a future restart or final fast witness; the already-running xrdl7 witness is too far along to restart merely for the expected mini-archive saving.
