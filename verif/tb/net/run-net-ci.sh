@@ -13,4 +13,7 @@ run() {
 }
 run tb_g6lc_net_crc "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc.sv"
 run tb_g6lc_net_mac_tx "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_tx.sv"
-echo "PASS run-net-ci (crc,mac-tx)"
+run tb_g6lc_net_mac_rx "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_rx.sv"
+run tb_g6lc_net_virtio_mmio "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv" "$ROOT/verif/tb/net/tb_g6lc_net_virtio_mmio.sv"
+run tb_g6lc_net_legacy "$ROOT/corev_apu/net/g6lc_net_legacy.sv" "$ROOT/verif/tb/net/tb_g6lc_net_legacy.sv"
+echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy)"

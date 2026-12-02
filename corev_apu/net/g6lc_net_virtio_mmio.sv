@@ -1,0 +1,349 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// virtio-mmio version-2 transport for one G6LC virtio-net port. This module
+// owns the guest-visible register file, modern feature negotiation, queue
+// programming state, reset semantics, notifications and interrupt status.
+// Virtqueue walking and packet DMA are intentionally separate modules.
+
+module g6lc_net_virtio_mmio #(
+    parameter integer NumQueues = 2,
+    parameter integer QueueDepth = 256,
+    parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_0028,
+    parameter [47:0] MacAddress = 48'h02_00_00_00_00_01,
+    parameter [31:0] SpeedMbps = 1000,
+    parameter [15:0] Mtu = 1500
+) (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    input  logic        testmode_i,
+
+    input  logic        req_i,
+    input  logic        we_i,
+    input  logic [15:0] addr_i,
+    input  logic [31:0] wdata_i,
+    input  logic [3:0]  wstrb_i,
+    output logic [31:0] rdata_o,
+    output logic        rvalid_o,
+    output logic        error_o,
+
+    output logic        irq_o,
+
+    output logic [NumQueues*64-1:0] vq_desc_o,
+    output logic [NumQueues*64-1:0] vq_avail_o,
+    output logic [NumQueues*64-1:0] vq_used_o,
+    output logic [NumQueues*16-1:0] vq_num_o,
+    output logic [NumQueues-1:0]    vq_ready_o,
+    output logic [NumQueues-1:0]    queue_enable_o,
+    output logic [NumQueues-1:0]    notify_pending_o,
+    input  logic [NumQueues-1:0]    notify_clear_i,
+    output logic                    reset_pulse_o,
+
+    input  logic [NumQueues-1:0]    used_event_i,
+    input  logic                    config_event_i,
+    output logic [31:0]             debug_status_o
+);
+
+  localparam logic [31:0] VIRTIO_MMIO_MAGIC    = 32'h7472_6976;
+  localparam logic [31:0] VIRTIO_MMIO_VERSION2 = 32'd2;
+  localparam logic [31:0] VIRTIO_DEVICE_NET    = 32'd1;
+  localparam logic [31:0] G6LC_VIRTIO_VENDOR   = 32'h4753_4c43;
+
+  localparam logic [15:0] VREG_MAGIC             = 16'h000;
+  localparam logic [15:0] VREG_VERSION           = 16'h004;
+  localparam logic [15:0] VREG_DEVICE_ID         = 16'h008;
+  localparam logic [15:0] VREG_VENDOR_ID         = 16'h00c;
+  localparam logic [15:0] VREG_DEVICE_FEATURES   = 16'h010;
+  localparam logic [15:0] VREG_DEVICE_FEAT_SEL   = 16'h014;
+  localparam logic [15:0] VREG_DRIVER_FEATURES   = 16'h020;
+  localparam logic [15:0] VREG_DRIVER_FEAT_SEL   = 16'h024;
+  localparam logic [15:0] VREG_QUEUE_SEL         = 16'h030;
+  localparam logic [15:0] VREG_QUEUE_NUM_MAX     = 16'h034;
+  localparam logic [15:0] VREG_QUEUE_NUM         = 16'h038;
+  localparam logic [15:0] VREG_QUEUE_READY       = 16'h044;
+  localparam logic [15:0] VREG_QUEUE_NOTIFY      = 16'h050;
+  localparam logic [15:0] VREG_INTERRUPT_STATUS  = 16'h060;
+  localparam logic [15:0] VREG_INTERRUPT_ACK     = 16'h064;
+  localparam logic [15:0] VREG_STATUS            = 16'h070;
+  localparam logic [15:0] VREG_QUEUE_DESC_LO     = 16'h080;
+  localparam logic [15:0] VREG_QUEUE_DESC_HI     = 16'h084;
+  localparam logic [15:0] VREG_QUEUE_AVAIL_LO    = 16'h090;
+  localparam logic [15:0] VREG_QUEUE_AVAIL_HI    = 16'h094;
+  localparam logic [15:0] VREG_QUEUE_USED_LO     = 16'h0a0;
+  localparam logic [15:0] VREG_QUEUE_USED_HI     = 16'h0a4;
+  localparam logic [15:0] VREG_QUEUE_RESET       = 16'h0c0;
+  localparam logic [15:0] VREG_CONFIG_GENERATION = 16'h0fc;
+  localparam logic [15:0] VREG_NET_CONFIG        = 16'h100;
+
+  localparam logic [7:0] VSTATUS_ACKNOWLEDGE        = 8'h01;
+  localparam logic [7:0] VSTATUS_DRIVER             = 8'h02;
+  localparam logic [7:0] VSTATUS_DRIVER_OK          = 8'h04;
+  localparam logic [7:0] VSTATUS_FEATURES_OK        = 8'h08;
+  localparam logic [7:0] VSTATUS_DEVICE_NEEDS_RESET = 8'h40;
+  localparam logic [7:0] VSTATUS_FAILED             = 8'h80;
+  localparam logic [7:0] VSTATUS_DRIVER_MASK        = 8'h8f;
+
+  logic [63:0] vq_desc_q  [0:NumQueues-1];
+  logic [63:0] vq_avail_q [0:NumQueues-1];
+  logic [63:0] vq_used_q  [0:NumQueues-1];
+  logic [15:0] vq_num_q   [0:NumQueues-1];
+  logic [NumQueues-1:0] vq_ready_q;
+  logic [NumQueues-1:0] notify_pending_q;
+  logic [NumQueues-1:0] queue_reset_pending_q;
+  logic [7:0]  status_q;
+  logic        needs_reset_q;
+  logic [63:0] driver_features_q;
+  logic [31:0] device_features_sel_q, driver_features_sel_q, queue_sel_q;
+  logic [1:0]  irq_status_q;
+  logic [31:0] cfg_generation_q;
+
+  logic req_write, req_read, dev_reset, invalid_access, invalid_status;
+  logic device_live, config_writable, queue_writable, ring_reset_enabled;
+  logic queue_reset_sel, queue_stop_sel, qsel_valid;
+  logic [7:0] status_next;
+  logic [NumQueues-1:0] notify_set;
+  logic [1:0] irq_ack, irq_set;
+  logic [31:0] read_data;
+
+  function automatic bit pow2(input logic [31:0] value);
+    return value != 0 && (value & (value - 1)) == 0;
+  endfunction
+
+  function automatic bit features_accepted(input logic [63:0] features);
+    return ((features & ~DeviceFeatures) == 64'h0) && features[32];
+  endfunction
+
+  function automatic bit queue_cfg_ok(input integer q);
+    return pow2({16'h0, vq_num_q[q]}) &&
+           vq_num_q[q] <= QueueDepth[15:0] &&
+           vq_desc_q[q] != 0 && vq_avail_q[q] != 0 && vq_used_q[q] != 0 &&
+           vq_desc_q[q][3:0] == 0 && vq_avail_q[q][1:0] == 0 && vq_used_q[q][1:0] == 0;
+  endfunction
+
+  function automatic logic [31:0] cfg_word(input logic [3:0] word_index);
+    logic [7:0] mac0, mac1, mac2, mac3, mac4, mac5;
+    begin
+      mac0 = MacAddress[7:0];   mac1 = MacAddress[15:8];
+      mac2 = MacAddress[23:16]; mac3 = MacAddress[31:24];
+      mac4 = MacAddress[39:32]; mac5 = MacAddress[47:40];
+      unique case (word_index)
+        4'd0: cfg_word = {mac3, mac2, mac1, mac0};
+        4'd1: cfg_word = {8'h00, 8'h01, mac5, mac4}; // link-up status at bytes 6..7
+        4'd2: cfg_word = {Mtu, 16'(NumQueues/2)};
+        4'd3: cfg_word = SpeedMbps;
+        4'd4: cfg_word = {24'h0, 8'h01};             // full duplex
+        default: cfg_word = 32'h0;
+      endcase
+    end
+  endfunction
+
+  assign req_write = req_i && we_i && (wstrb_i == 4'hf) && (addr_i[1:0] == 2'b00);
+  assign req_read  = req_i && !we_i && (addr_i[1:0] == 2'b00);
+  assign rvalid_o  = req_i;
+  assign error_o   = req_i && ((addr_i[1:0] != 2'b00) || (we_i && wstrb_i != 4'hf));
+  assign rdata_o   = rvalid_o ? read_data : 32'h0;
+  assign qsel_valid = queue_sel_q < NumQueues;
+  assign ring_reset_enabled = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[40];
+  assign dev_reset = req_write && addr_i == VREG_STATUS && wdata_i == 0;
+  assign config_writable = (status_q & VSTATUS_FEATURES_OK) != 0 &&
+                           (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q;
+  assign queue_writable = qsel_valid && config_writable && !vq_ready_q[queue_sel_q];
+  assign queue_reset_sel = req_write && addr_i == VREG_QUEUE_RESET &&
+                           wdata_i == 1 && ring_reset_enabled && qsel_valid;
+  assign queue_stop_sel = queue_reset_sel ||
+                          (req_write && addr_i == VREG_QUEUE_READY &&
+                           wdata_i == 0 && qsel_valid);
+  assign device_live = rst_ni && (status_q & VSTATUS_DRIVER_OK) != 0 &&
+                       (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q && !dev_reset;
+  assign irq_o = |irq_status_q;
+  assign debug_status_o = {24'h0, status_q | (needs_reset_q ? VSTATUS_DEVICE_NEEDS_RESET : 8'h0)};
+  assign irq_ack = (req_write && addr_i == VREG_INTERRUPT_ACK) ? wdata_i[1:0] : 2'b00;
+  assign irq_set[0] = |(used_event_i & queue_enable_o);
+  assign irq_set[1] = config_event_i || (invalid_access && !needs_reset_q);
+  assign notify_pending_o = notify_pending_q & queue_enable_o;
+  assign reset_pulse_o = dev_reset;
+
+  genvar gi;
+  for (gi = 0; gi < NumQueues; gi++) begin : gen_vq_out
+    assign vq_desc_o[gi*64 +: 64]  = vq_desc_q[gi];
+    assign vq_avail_o[gi*64 +: 64] = vq_avail_q[gi];
+    assign vq_used_o[gi*64 +: 64]  = vq_used_q[gi];
+    assign vq_num_o[gi*16 +: 16]   = vq_num_q[gi];
+    assign vq_ready_o[gi]          = vq_ready_q[gi];
+    assign queue_enable_o[gi]      = device_live && vq_ready_q[gi];
+  end
+
+  always_comb begin
+    read_data = 32'h0;
+    if (req_read) begin
+      case (addr_i)
+        VREG_MAGIC: read_data = VIRTIO_MMIO_MAGIC;
+        VREG_VERSION: read_data = VIRTIO_MMIO_VERSION2;
+        VREG_DEVICE_ID: read_data = VIRTIO_DEVICE_NET;
+        VREG_VENDOR_ID: read_data = G6LC_VIRTIO_VENDOR;
+        VREG_DEVICE_FEATURES: begin
+          if (device_features_sel_q == 0) read_data = DeviceFeatures[31:0];
+          else if (device_features_sel_q == 1) read_data = DeviceFeatures[63:32];
+        end
+        VREG_DEVICE_FEAT_SEL: read_data = device_features_sel_q;
+        VREG_DRIVER_FEATURES: begin
+          if (driver_features_sel_q == 0) read_data = driver_features_q[31:0];
+          else if (driver_features_sel_q == 1) read_data = driver_features_q[63:32];
+        end
+        VREG_DRIVER_FEAT_SEL: read_data = driver_features_sel_q;
+        VREG_QUEUE_SEL: read_data = queue_sel_q;
+        VREG_QUEUE_NUM_MAX: if (qsel_valid) read_data = QueueDepth;
+        VREG_QUEUE_NUM: if (qsel_valid) read_data = {16'h0, vq_num_q[queue_sel_q]};
+        VREG_QUEUE_READY: if (qsel_valid) read_data = {31'h0, vq_ready_q[queue_sel_q]};
+        VREG_INTERRUPT_STATUS: read_data = {30'h0, irq_status_q};
+        VREG_STATUS: read_data = debug_status_o;
+        VREG_QUEUE_DESC_LO: if (qsel_valid) read_data = vq_desc_q[queue_sel_q][31:0];
+        VREG_QUEUE_DESC_HI: if (qsel_valid) read_data = vq_desc_q[queue_sel_q][63:32];
+        VREG_QUEUE_AVAIL_LO: if (qsel_valid) read_data = vq_avail_q[queue_sel_q][31:0];
+        VREG_QUEUE_AVAIL_HI: if (qsel_valid) read_data = vq_avail_q[queue_sel_q][63:32];
+        VREG_QUEUE_USED_LO: if (qsel_valid) read_data = vq_used_q[queue_sel_q][31:0];
+        VREG_QUEUE_USED_HI: if (qsel_valid) read_data = vq_used_q[queue_sel_q][63:32];
+        VREG_QUEUE_RESET:
+          if (qsel_valid && ring_reset_enabled) read_data = {31'h0, queue_reset_pending_q[queue_sel_q]};
+        VREG_CONFIG_GENERATION: read_data = cfg_generation_q;
+        default: begin
+          if (addr_i >= VREG_NET_CONFIG && addr_i < 16'h120)
+            read_data = cfg_word(addr_i[5:2]);
+        end
+      endcase
+    end
+  end
+
+  always_comb begin
+    status_next = status_q;
+    invalid_status = 1'b0;
+    if (req_write && !dev_reset && addr_i == VREG_STATUS) begin
+      status_next = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
+      if ((status_q & ~status_next) != 0 ||
+          ((status_next & VSTATUS_DRIVER) != 0 &&
+           (status_next & VSTATUS_ACKNOWLEDGE) == 0) ||
+          ((status_next & VSTATUS_FEATURES_OK) != 0 &&
+           (status_next & (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) !=
+           (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) ||
+          ((status_next & VSTATUS_DRIVER_OK) != 0 &&
+           (status_q & VSTATUS_FEATURES_OK) == 0)) begin
+        invalid_status = 1'b1;
+        status_next = status_q;
+      end else if ((status_next & VSTATUS_FEATURES_OK) != 0 &&
+                   !features_accepted(driver_features_q)) begin
+        status_next &= ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK);
+      end
+    end
+  end
+
+  always_comb begin
+    notify_set = '0;
+    invalid_access = invalid_status;
+    if (req_write && !dev_reset) begin
+      case (addr_i)
+        VREG_DRIVER_FEATURES:
+          invalid_access = (status_q & (VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK |
+                                       VSTATUS_FAILED)) != 0 || needs_reset_q ||
+                           (status_q & VSTATUS_DRIVER) == 0 ||
+                           (driver_features_sel_q > 1 && wdata_i != 0);
+        VREG_QUEUE_NUM:
+          invalid_access = !queue_writable || !pow2(wdata_i) || wdata_i > QueueDepth;
+        VREG_QUEUE_DESC_LO, VREG_QUEUE_DESC_HI,
+        VREG_QUEUE_AVAIL_LO, VREG_QUEUE_AVAIL_HI,
+        VREG_QUEUE_USED_LO, VREG_QUEUE_USED_HI:
+          invalid_access = !queue_writable;
+        VREG_QUEUE_READY:
+          invalid_access = !qsel_valid || wdata_i > 1 ||
+                           (wdata_i == 1 && (!queue_writable || !queue_cfg_ok(queue_sel_q)));
+        VREG_QUEUE_NOTIFY: begin
+          if (device_live && wdata_i < NumQueues && vq_ready_q[wdata_i])
+            notify_set[wdata_i] = 1'b1;
+          else invalid_access = 1'b1;
+        end
+        VREG_QUEUE_RESET:
+          invalid_access = !qsel_valid || wdata_i > 1 || (wdata_i == 1 && !ring_reset_enabled);
+        default: ;
+      endcase
+    end
+  end
+
+  integer qi;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      for (qi = 0; qi < NumQueues; qi++) begin
+        vq_desc_q[qi] <= 64'h0;
+        vq_avail_q[qi] <= 64'h0;
+        vq_used_q[qi] <= 64'h0;
+        vq_num_q[qi] <= 16'h0;
+      end
+      vq_ready_q <= '0;
+      notify_pending_q <= '0;
+      queue_reset_pending_q <= '0;
+      status_q <= '0;
+      needs_reset_q <= 1'b0;
+      driver_features_q <= '0;
+      device_features_sel_q <= '0;
+      driver_features_sel_q <= '0;
+      queue_sel_q <= '0;
+      irq_status_q <= '0;
+      cfg_generation_q <= '0;
+    end else if (dev_reset) begin
+      for (qi = 0; qi < NumQueues; qi++) begin
+        vq_desc_q[qi] <= 64'h0;
+        vq_avail_q[qi] <= 64'h0;
+        vq_used_q[qi] <= 64'h0;
+        vq_num_q[qi] <= 16'h0;
+      end
+      vq_ready_q <= '0;
+      notify_pending_q <= '0;
+      queue_reset_pending_q <= '0;
+      status_q <= '0;
+      needs_reset_q <= 1'b0;
+      driver_features_q <= '0;
+      device_features_sel_q <= '0;
+      driver_features_sel_q <= '0;
+      queue_sel_q <= '0;
+      irq_status_q <= '0;
+    end else begin
+      if (req_write && !invalid_access) begin
+        case (addr_i)
+          VREG_DEVICE_FEAT_SEL: device_features_sel_q <= wdata_i;
+          VREG_DRIVER_FEAT_SEL: driver_features_sel_q <= wdata_i;
+          VREG_DRIVER_FEATURES: begin
+            if (driver_features_sel_q == 0) driver_features_q[31:0] <= wdata_i;
+            else if (driver_features_sel_q == 1) driver_features_q[63:32] <= wdata_i;
+          end
+          VREG_QUEUE_SEL: queue_sel_q <= wdata_i;
+          VREG_QUEUE_NUM: vq_num_q[queue_sel_q] <= wdata_i[15:0];
+          VREG_QUEUE_READY: vq_ready_q[queue_sel_q] <= wdata_i[0];
+          VREG_QUEUE_DESC_LO: vq_desc_q[queue_sel_q][31:0] <= wdata_i;
+          VREG_QUEUE_DESC_HI: vq_desc_q[queue_sel_q][63:32] <= wdata_i;
+          VREG_QUEUE_AVAIL_LO: vq_avail_q[queue_sel_q][31:0] <= wdata_i;
+          VREG_QUEUE_AVAIL_HI: vq_avail_q[queue_sel_q][63:32] <= wdata_i;
+          VREG_QUEUE_USED_LO: vq_used_q[queue_sel_q][31:0] <= wdata_i;
+          VREG_QUEUE_USED_HI: vq_used_q[queue_sel_q][63:32] <= wdata_i;
+          VREG_STATUS: status_q <= status_next;
+          default: ;
+        endcase
+      end
+      if (invalid_access) needs_reset_q <= 1'b1;
+      if (queue_stop_sel) begin
+        vq_ready_q[queue_sel_q] <= 1'b0;
+        notify_pending_q[queue_sel_q] <= 1'b0;
+        if (queue_reset_sel) begin
+          vq_desc_q[queue_sel_q] <= 64'h0;
+          vq_avail_q[queue_sel_q] <= 64'h0;
+          vq_used_q[queue_sel_q] <= 64'h0;
+          vq_num_q[queue_sel_q] <= 16'h0;
+        end
+      end
+      notify_pending_q <= (notify_pending_q & ~notify_clear_i) | notify_set;
+      irq_status_q <= (irq_status_q & ~irq_ack) | irq_set;
+      if (config_event_i) cfg_generation_q <= cfg_generation_q + 32'd1;
+    end
+  end
+
+  logic unused_testmode;
+  assign unused_testmode = testmode_i;
+
+endmodule

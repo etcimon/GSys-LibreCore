@@ -6,8 +6,8 @@
 package g6lc_net_pkg;
 
   localparam logic [63:0] G6LC_NET_BASE = 64'h0000_0000_3000_0000;
-  localparam int unsigned G6LC_NET_APERTURE_BYTES = 64 * 1024;
-  localparam int unsigned G6LC_NET_MAX_PORTS = 8;
+  localparam integer G6LC_NET_APERTURE_BYTES = 64 * 1024;
+  localparam integer G6LC_NET_MAX_PORTS = 8;
 
   // Legacy lowRISC-compatible aperture offsets.
   localparam logic [15:0] G6LC_NET_LEGACY_MACLO   = 16'h0800;
@@ -24,7 +24,7 @@ package g6lc_net_pkg;
 
   // virtio-mmio slots inside the same aperture; each slot is 0x200 bytes.
   localparam logic [15:0] G6LC_NET_VIRTIO_BASE = 16'h2000;
-  localparam int unsigned G6LC_NET_VIRTIO_STRIDE = 16'h200;
+  localparam integer G6LC_NET_VIRTIO_STRIDE = 16'h200;
 
   // Native control/status region. Stock virtio operation must not depend on it.
   localparam logic [15:0] G6LC_NET_NATIVE_BASE = 16'h6000;
@@ -48,10 +48,10 @@ package g6lc_net_pkg;
     logic [3:0]               NumTxQueues;
     logic [3:0]               NumRxQueues;
     logic [4:0]               DescEntriesLog2;
-    int unsigned              RxFifoKib;
-    int unsigned              TxFifoKib;
-    int unsigned              NetDataWidth;
-    int unsigned              MaxFrameBytes;
+    integer              RxFifoKib;
+    integer              TxFifoKib;
+    integer              NetDataWidth;
+    integer              MaxFrameBytes;
     bit                       HwChecksumEn;
     bit                       HwTsoEn;
     bit                       HwLroEn;
