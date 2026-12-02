@@ -20499,3 +20499,5 @@ Live ingestion, milestone watching, and positive/error autostop automation were 
 
 - Added an in-flight exactness watcher for the store-only mini witness (pid 1945830). It compares `(cycle,retired,last_pc)` against the original mini witness and will explicitly report whether the repaired model passes 140M cycles or hits another convergence error.
 - Adjusted the not-yet-launched `stqloopfix2` mini watcher to use physical cores `3,4` instead of contending with the store-only witness on `2,5`. When it launches, it will reversibly SIGSTOP the much earlier imcr8sf full-rootfs diagnostic and record the paused pid in its witness metadata; the diagnostic can be resumed after convergence validation.
+
+- Added `verif/tb/core/run-zicclsm-hyp8.sh` and ran it successfully: positive leaf passes, the original TID-swallow mutant is killed, and a deterministic reconstruction of the old flush-completion masking behavior is killed by the new S0 check. This is now the repeatable focused regression for the zicclsm repair.
