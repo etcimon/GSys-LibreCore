@@ -20396,3 +20396,28 @@ The first mc witness was therefore stopped after only about 250k cycles and repl
 - active ingestion/autostop/bootwatch scripts were updated and the Python watchers restarted so the corrected tag is actually covered.
 
 This correction is important: the running experiment now tests both intended reductions simultaneously — fast misaligned large-file copying and direct `/sbin/init` startup without OpenWrt's second `/init` tmpfs copy — while still preserving full OpenWrt userspace content.
+
+#### Alignment-optimized final fast control
+
+A further archive-layout optimization was validated before significant witness time was spent. The full OpenWrt newc archive was rewritten so every regular-file payload begins at an offset congruent to zero modulo eight. This uses only additional NUL bytes inside the cpio name field (`c_namesize` is increased by four where needed); the logical names, metadata, file bodies, entry count, and ordering are unchanged. Validation results:
+
+- aligned archive `/opt/testharness/smt2pkg/initramfs_data.align8.cpio`;
+- 837 entries preserved, 836 listing entries visible to the system `cpio -it` tool with rc 0;
+- 290 entries adjusted, including 72 large files;
+- all **7,185,451 regular-file payload bytes** now start at mod-8 zero;
+- archive length 7,304,704 bytes (+1,024 versus original);
+- sha256 `ca083df6a01afb017b2a15e020d884f69cd06890812dd677bfea7c5548d14749`.
+
+The running rdinit control was replaced once more while still in early boot with the final combined fast diagnostic:
+
+- firmware asset `fw1cpu-openwrt-initblj12xrdzfast0imcr8`;
+- firmware sha256 `e928a3278edd4368c2a320932536970f41a6505cf63dbaa867b129ca77bcb2d9`;
+- full uncompressed align8 external initrd at `0x82000000..0x826f75ff`;
+- first-1-MiB memory reservation and `+tohost_addr=0` retained;
+- `rdinit=/sbin/init` direct-procd override retained;
+- conservative hardware-leaf blacklist retained;
+- patched memcpy retained as a safety net even though aligned large payloads should now use the upstream 128-byte co-aligned loop;
+- witness `hyp8-bootwitness-camref-openwrtinitxrdzfast0imcr8-800`, pid **1882621**, pinned to cores `3,4`;
+- ingestion/autostop/bootwatch automation updated and restarted for this final tag.
+
+This is now the intended fast full-userspace experiment: uncompressed archive, naturally co-aligned file payloads, direct `/sbin/init`, and no redundant embedded mini-rootfs. Canonical acceptance remains untouched.
