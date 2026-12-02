@@ -20225,3 +20225,16 @@ The uncompressed xrd control reached the SDHCI milestone at about **121-122M cyc
 The first 119-122.3M PC slice now shows the expected late-init cost center: kernfs/sysfs/radix-tree/slab activity, device/driver registration, string/property matching, and serializer output. This is the interval that consumed roughly 50M cycles in the compressed control before gzip again became dominant after about 170M. It is exactly the interval xrdl7 is designed to reduce through selective leaf/debug/sysfs/BPF-iterator blacklisting.
 
 Current ingested positions are xrd 121.95M (`no-shell`) and xrdl7 80.10M (`no-shell`). xrdl7 is progressing through the pre-filesystem driver-init phase without panic. The decisive comparison is now queued naturally: xrd will measure uncompressed-copy plus full late-init cost, while xrdl7 will measure uncompressed-copy plus reduced late-init cost.
+
+### 2026-12-02 — xrd reaches external-initrd unpacking and continues full networking init
+
+The uncompressed xrd control reached two important exact milestones:
+
+- `NET: Registered PF_INET6` at **123.70M cycles**
+- `Unpacking initramfs...` at **125.70M cycles**
+
+The `Unpacking initramfs` line is positive evidence that the asynchronous rootfs worker completed the embedded mini seed and transitioned to the external full OpenWrt archive. It removes the earlier uncertainty caused by the missing print. There is no memory-placement or initrd-recognition fault.
+
+PC evidence after the transition is directly consistent with uncompressed CPIO extraction: `memcpy` dominates, with `shmem_add_to_page_cache`, `shmem_write_end`, `copy_page_from_iter_atomic`, xarray/page-cache manipulation, and the initramfs parser helper `eat`. There are still no gzip decompressor samples. Some `shmem_undo_range`/page-removal work is expected as the full external archive overlays or replaces files seeded by the mini archive; this is one reason the empty-embedded z0 asset was prepared.
+
+The xrd boot remains healthy and has continued normal networking initialization through Segment Routing, IOAM, PF_PACKET, and 8021q. At 140.65M cycles it is still `no-shell` with no panic/oops/BUG. xrdl7 is healthy at about 90.8M cycles and is in the same PF_INET networking phase that xrd entered around the high-80M/low-90M region.
