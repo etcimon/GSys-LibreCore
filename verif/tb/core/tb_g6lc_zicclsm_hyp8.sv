@@ -161,6 +161,40 @@ module tb_g6lc_zicclsm_hyp8
     @(posedge clk); #1;
 
     // =========================================================================
+    // S0: Flush must kill speculative control without hiding completion facts.
+    //     A same-cycle load/store completion can expose the exception or commit
+    //     state that caused the flush; masking it creates a zero-delay
+    //     controller/writeback feedback loop in the generated model.
+    // =========================================================================
+    drive_ctrl(LOAD, LD, 64'h0000_0000_0000_2000, TID_W'(60));
+    flush          = 1'b1;
+    pop_ld_fu      = 1'b1;
+    pop_st_fu      = 1'b1;
+    ld_valid_fu    = 1'b1;
+    ld_tid_fu      = TID_W'(62);
+    ld_result_fu   = 64'h1122_3344_5566_7788;
+    st_valid_fu    = 1'b1;
+    st_tid_fu      = TID_W'(63);
+    st_result_fu   = 64'h99aa_bbcc_ddee_ff00;
+    #1;
+    if (!ld_valid_o || ld_tid_o !== TID_W'(62) || ld_result_o !== 64'h1122_3344_5566_7788)
+      $fatal(1, "ZICCLSM_FLUSH_COMPLETION_MASKED load v=%b tid=%0d res=%h",
+             ld_valid_o, ld_tid_o, ld_result_o);
+    if (!st_valid_o || st_tid_o !== TID_W'(63) || st_result_o !== 64'h99aa_bbcc_ddee_ff00)
+      $fatal(1, "ZICCLSM_FLUSH_COMPLETION_MASKED store v=%b tid=%0d res=%h",
+             st_valid_o, st_tid_o, st_result_o);
+    if (ctrl_o.valid || pop_ld_byp || pop_st_byp || ld_replay_o)
+      $fatal(1, "ZICCLSM_FLUSH_CONTROL_LEAK ctrl_v=%b pop_ld=%b pop_st=%b replay=%b",
+             ctrl_o.valid, pop_ld_byp, pop_st_byp, ld_replay_o);
+    pass_ld_cnt++;
+    pass_st_cnt++;
+    @(posedge clk); #1;
+    flush = 1'b0;
+    ctrl_i = '0;
+    clear_fu();
+    @(posedge clk); #1;
+
+    // =========================================================================
     // S1: Exact OpenWrt c=14505435 wedge reproduction.
     //   tid=51 (misaligned LD @0x00ff) enters B0_ACTIVE and stalls (pop_ld_fu=0).
     //   Older in-flight load tid=48 completes on ld_valid_fu_i.
