@@ -44,9 +44,9 @@ module g6lc_net_mac_tx64 #(
   typedef enum logic [1:0] {ST_IDLE, ST_PREAMBLE, ST_DATA, ST_IFG} state_e;
   state_e state_q;
 
-  logic [63:0] data_mem [0:DataDepthBeats-1];
-  logic [DataPtrW-1:0] data_wptr_q, data_rptr_q;
-  logic [DataPtrW:0] data_count_q;
+  logic fifo_push_ready, fifo_pop_valid;
+  logic [63:0] fifo_pop_data;
+  logic [DataPtrW:0] fifo_level;
 
   logic [31:0] meta_fcs_mem [0:MetaDepth-1];
   logic [15:0] meta_len_mem [0:MetaDepth-1];
@@ -75,7 +75,7 @@ module g6lc_net_mac_tx64 #(
   wire [15:0] in_len_next = in_len_q + {12'h0, s_len_i};
 
   assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
-  assign s_ready_o = (data_count_q < DataDepthBeats) && meta_credit_ok &&
+  assign s_ready_o = fifo_push_ready && meta_credit_ok &&
                      (!pad_active_q || in_frame_q);
   wire [3:0] pad_chunk = (pad_left_q >= 16'd8) ? 4'd8 : pad_left_q[3:0];
   assign crc_start = first_fire;
@@ -96,6 +96,18 @@ module g6lc_net_mac_tx64 #(
     .crc_o(crc_value), .crc_next_o(crc_next), .fcs_o()
   );
 
+  // Frame payload storage goes through the two-port SRAM macro boundary.
+  // Input and output are frame-store-and-forward FIFO ordered; one-beat
+  // readahead hides the synchronous macro read latency during streaming.
+  g6lc_net_sram_fifo #(
+    .Depth(DataDepthBeats), .DataWidth(64), .PtrW(DataPtrW)
+  ) i_data_fifo (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .push_valid_i(in_fire), .push_ready_o(fifo_push_ready), .push_data_i(s_data_i),
+    .pop_valid_o(fifo_pop_valid), .pop_ready_i(data_pop), .pop_data_o(fifo_pop_data),
+    .level_o(fifo_level)
+  );
+
   wire [15:0] cur_frame_len = meta_len_mem[meta_rptr_q];
   wire [31:0] cur_fcs = meta_fcs_mem[meta_rptr_q];
   wire [15:0] cur_pad_len = (cur_frame_len < 16'd60) ? 16'd60 : cur_frame_len;
@@ -110,7 +122,7 @@ module g6lc_net_mac_tx64 #(
     begin
       pos = out_pos_q + lane;
       if (pos < cur_frame_len) begin
-        lane_mux = data_mem[data_rptr_q][lane*8 +: 8];
+        lane_mux = fifo_pop_data[lane*8 +: 8];
       end else if (pos < cur_pad_len) begin
         lane_mux = 8'h00;
       end else begin
@@ -140,7 +152,7 @@ module g6lc_net_mac_tx64 #(
         m_sof_o = 1'b1;
       end
       ST_DATA: begin
-        m_valid_o = 1'b1;
+        m_valid_o = (out_pos_q < cur_frame_len) ? fifo_pop_valid : 1'b1;
         for (ol = 0; ol < 8; ol++) m_data_o[ol*8 +: 8] = lane_mux(ol);
         if (({1'b0, cur_total_len} - {2'h0, out_pos_q}) >= 18'd8) m_len_o = 4'd8;
         else m_len_o = 4'(cur_total_len - {1'b0, out_pos_q});
@@ -150,13 +162,9 @@ module g6lc_net_mac_tx64 #(
     endcase
   end
 
-  integer il;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= ST_IDLE;
-      data_wptr_q <= '0;
-      data_rptr_q <= '0;
-      data_count_q <= '0;
       meta_wptr_q <= '0;
       meta_rptr_q <= '0;
       meta_count_q <= '0;
@@ -171,11 +179,6 @@ module g6lc_net_mac_tx64 #(
       protocol_error_q <= 1'b0;
     end else begin
       if (in_fire) begin
-        for (il = 0; il < 8; il++) begin
-          if (il < s_len_i) data_mem[data_wptr_q][il*8 +: 8] <= s_data_i[il*8 +: 8];
-          else data_mem[data_wptr_q][il*8 +: 8] <= 8'h00;
-        end
-        data_wptr_q <= data_wptr_q + {{(DataPtrW-1){1'b0}}, 1'b1};
         if (!in_frame_q) in_len_q <= {12'h0, s_len_i};
         else in_len_q <= in_len_next;
         in_frame_q <= !s_last_i;
@@ -199,14 +202,8 @@ module g6lc_net_mac_tx64 #(
         meta_len_mem[meta_wptr_q] <= meta_push_len;
         meta_wptr_q <= meta_wptr_q + {{(MetaPtrW-1){1'b0}}, 1'b1};
       end
-      if (data_pop) data_rptr_q <= data_rptr_q + {{(DataPtrW-1){1'b0}}, 1'b1};
       if (meta_pop) meta_rptr_q <= meta_rptr_q + {{(MetaPtrW-1){1'b0}}, 1'b1};
 
-      unique case ({in_fire, data_pop})
-        2'b10: data_count_q <= data_count_q + {{DataPtrW{1'b0}}, 1'b1};
-        2'b01: data_count_q <= data_count_q - {{DataPtrW{1'b0}}, 1'b1};
-        default: ;
-      endcase
       unique case ({meta_push, meta_pop})
         2'b10: meta_count_q <= meta_count_q + {{MetaPtrW{1'b0}}, 1'b1};
         2'b01: meta_count_q <= meta_count_q - {{MetaPtrW{1'b0}}, 1'b1};
