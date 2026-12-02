@@ -34,7 +34,8 @@ module g6lc_net_rxq #(
 
     input  logic        rx_valid_i,
     output logic        rx_ready_o,
-    input  logic [7:0]  rx_data_i,
+    input  logic [63:0] rx_data_i,
+    input  logic [3:0]  rx_len_i,
     input  logic        rx_last_i,
     input  logic        rx_error_i,
 
@@ -63,7 +64,11 @@ module g6lc_net_rxq #(
   logic [7:0] pkt_mem [0:MaxPacketBytes-1];
   logic [15:0] pkt_len_q, capture_len_q, write_seq_q;
   logic [3:0] write_len_q;
-  logic capture_active_q, packet_pending_q, packet_drop_q;
+  logic capture_active_q, packet_pending_q, packet_drop_q, frame_drop_q;
+  wire [16:0] rx_len_ext = {13'h0, rx_len_i};
+  wire [16:0] rx_capture_next = {1'b0, capture_len_q} + rx_len_ext;
+  wire rx_beat_overflow = rx_capture_next > MaxPacketBytes[16:0];
+  wire rx_frame_drop_now = (rx_error_i && rx_last_i) || rx_beat_overflow;
   logic fault_q, fault_chain_q;
   logic [63:0] write_raw_addr_q;
   logic [63:0] write_batch_data;
@@ -104,38 +109,49 @@ module g6lc_net_rxq #(
     end
   endfunction
 
-  // Single-frame capture. A production multi-packet FIFO replaces this leaf
-  // memory without changing the queue-walker contract.
+  // Single-frame capture. Input beats carry one to eight valid low lanes.
+  // The capture memory is still a leaf behavioral array; production SRAM
+  // adaptation must preserve this wide write port rather than serializing the
+  // RX stream again. packet_drop_q is a sticky status bit, while frame_drop_q
+  // is per-frame so one corrupted frame cannot poison all following frames.
+  integer ci;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       capture_active_q <= 1'b0;
       packet_pending_q <= 1'b0;
       packet_drop_q <= 1'b0;
+      frame_drop_q <= 1'b0;
       capture_len_q <= 16'h0;
       pkt_len_q <= 16'h0;
     end else if (enable_i) begin
       if (rx_valid_i && rx_ready_o) begin
-        capture_active_q <= 1'b1;
-        if (capture_len_q < MaxPacketBytes) begin
-          pkt_mem[capture_len_q] <= rx_data_i;
-          capture_len_q <= capture_len_q + 16'd1;
-        end else begin
+        capture_active_q <= !rx_last_i;
+        for (ci = 0; ci < 8; ci++) begin
+          if (ci < rx_len_i && capture_len_q + 16'(ci) < MaxPacketBytes)
+            pkt_mem[capture_len_q + 16'(ci)] <= rx_data_i[ci*8 +: 8];
+        end
+        if (!capture_active_q) frame_drop_q <= rx_frame_drop_now;
+        else frame_drop_q <= frame_drop_q || rx_frame_drop_now;
+        if (rx_frame_drop_now) packet_drop_q <= 1'b1;
+        if (rx_len_i == 4'd0) begin
+          frame_drop_q <= 1'b1;
           packet_drop_q <= 1'b1;
         end
-        if (rx_error_i) packet_drop_q <= 1'b1;
+        capture_len_q <= rx_last_i ? 16'h0 :
+            (rx_capture_next > 17'(MaxPacketBytes) ? 16'(MaxPacketBytes) : rx_capture_next[15:0]);
         if (rx_last_i) begin
-          capture_active_q <= 1'b0;
-          if (!rx_error_i && capture_len_q < MaxPacketBytes) begin
-            pkt_len_q <= capture_len_q + 16'd1;
+          if (!rx_frame_drop_now && !(capture_active_q && frame_drop_q) &&
+              rx_len_i != 4'd0 && rx_capture_next <= 17'(MaxPacketBytes)) begin
+            pkt_len_q <= rx_capture_next[15:0];
             packet_pending_q <= 1'b1;
           end
-          capture_len_q <= 16'h0;
         end
       end
       if (state_q == S_DONE) packet_pending_q <= 1'b0;
     end else begin
       capture_active_q <= 1'b0;
       packet_pending_q <= 1'b0;
+      frame_drop_q <= 1'b0;
       capture_len_q <= 16'h0;
     end
   end

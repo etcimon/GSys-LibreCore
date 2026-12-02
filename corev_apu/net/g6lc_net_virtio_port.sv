@@ -98,8 +98,8 @@ module g6lc_net_virtio_port #(
     .mem_req_valid_o(rx_mrv), .mem_req_ready_i(rx_mrr), .mem_req_write_o(rx_mrw),
     .mem_addr_o(rx_ma), .mem_len_o(rx_ml), .mem_wdata_o(rx_mwd), .mem_wstrb_o(rx_mws),
     .mem_rsp_valid_i(rx_msrv), .mem_rdata_i(rx_mrd),
-    .rx_valid_i(rx_frame_valid), .rx_ready_o(rx_frame_ready), .rx_data_i(rx_frame_data),
-    .rx_last_i(rx_frame_last), .rx_error_i(rx_frame_error),
+    .rx_valid_i(rx_frame_valid), .rx_ready_o(rx_frame_ready), .rx_data_i({56'h0, rx_frame_data}),
+    .rx_len_i(rx_frame_valid ? 4'd1 : 4'd0), .rx_last_i(rx_frame_last), .rx_error_i(rx_frame_error),
     .used_event_o(rx_ue), .last_avail_o(), .busy_o(rx_busy), .fault_o(rx_fault),
     .packet_dropped_o(rx_drop)
   );

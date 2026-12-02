@@ -6,7 +6,7 @@ module tb_g6lc_net_rxq;
   logic enable=0,notify=0,nc;
   logic mrv,mrr,mrw; logic [63:0] ma,mwd; logic [2:0] ml; logic [7:0] mws;
   logic msrv=0; logic [63:0] mrd;
-  logic rxv=0,rxr,rxl=0,rxe=0; logic [7:0] rxd=0;
+  logic rxv=0,rxr,rxl=0,rxe=0; logic [63:0] rxd=0; logic [3:0] rxlen=0;
   logic ue,busy,fault,drop; logic [15:0] la;
   logic [7:0] mem [0:65535];
   int errors=0; int i; int payload_writes=0;
@@ -18,7 +18,7 @@ module tb_g6lc_net_rxq;
     .desc_base_i(desc_base),.avail_base_i(avail_base),.used_base_i(used_base),.queue_num_i(16'd8),
     .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
     .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),
-    .rx_valid_i(rxv),.rx_ready_o(rxr),.rx_data_i(rxd),.rx_last_i(rxl),.rx_error_i(rxe),
+    .rx_valid_i(rxv),.rx_ready_o(rxr),.rx_data_i(rxd),.rx_len_i(rxlen),.rx_last_i(rxl),.rx_error_i(rxe),
     .used_event_o(ue),.last_avail_o(la),.busy_o(busy),.fault_o(fault),.packet_dropped_o(drop));
 
   always_ff @(posedge clk) begin
@@ -39,8 +39,23 @@ module tb_g6lc_net_rxq;
   task automatic put64(input logic [15:0] a,input logic [63:0] d); begin for(int b=0;b<8;b++) mem[a+b]=d[b*8 +: 8]; end endtask
   function automatic logic [31:0] rd32(input logic [15:0] a); return {mem[a+3],mem[a+2],mem[a+1],mem[a]}; endfunction
   function automatic logic [15:0] rd16(input logic [15:0] a); return {mem[a+1],mem[a]}; endfunction
-  task automatic rxbyte(input logic [7:0] d,input logic last);
-    begin @(negedge clk); rxd=d; rxl=last; rxv=1; @(negedge clk); rxv=0; rxl=0; end
+  function automatic logic [7:0] framebyte(input integer pos);
+    begin
+      if (pos < 6) framebyte = 8'hd0 + pos;
+      else if (pos < 12) framebyte = 8'ha0 + (pos - 6);
+      else if (pos == 12) framebyte = 8'h08;
+      else if (pos == 13) framebyte = 8'h00;
+      else framebyte = 8'h00;
+    end
+  endfunction
+  task automatic rxbeat(input integer start, input integer n, input logic last);
+    integer b;
+    begin
+      rxd = 64'h0;
+      for (b = 0; b < n; b++) rxd[b*8 +: 8] = framebyte(start + b);
+      @(negedge clk); rxlen = 4'(n); rxl = last; rxv = 1;
+      @(negedge clk); rxv = 0; rxl = 0; rxlen = 0;
+    end
   endtask
 
   initial begin
@@ -51,14 +66,13 @@ module tb_g6lc_net_rxq;
     put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
 
     repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
-    // Feed a 60-byte frame without FCS, as emitted by g6lc_net_mac_rx.
-    for(i=0;i<60;i++) begin
-      if(i==0) rxbyte(8'hd0,0);
-      else if(i<6) rxbyte(8'hd0+i,0);
-      else if(i<12) rxbyte(8'ha0+(i-6),0);
-      else if(i==12) rxbyte(8'h08,0);
-      else if(i==13) rxbyte(8'h00,0);
-      else rxbyte(8'h0,i==59);
+    // Feed a 60-byte frame without FCS in aligned beats, as emitted by the
+    // wide RX MAC after preamble/FCS stripping.
+    i=0;
+    while(i<60) begin
+      if(60-i>=8) rxbeat(i,8,i+8==60);
+      else rxbeat(i,60-i,1);
+      if(60-i>=8) i=i+8; else i=60;
     end
     repeat(1200) @(negedge clk);
 
