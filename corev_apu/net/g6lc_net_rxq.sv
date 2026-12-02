@@ -54,6 +54,7 @@ module g6lc_net_rxq #(
 
   state_e state_q;
   logic [15:0] last_avail_q, ring_pos_q, used_idx_q, used_pos_q;
+  logic [63:0] used_elem_q;
   logic [15:0] head_q, first_head_q, desc_idx_q;
   logic [63:0] desc_addr_q, write_addr_q;
   logic [31:0] desc_len_q, write_left_q;
@@ -85,7 +86,7 @@ module g6lc_net_rxq #(
   endfunction
 
   logic [63:0] used_elem_a;
-  assign used_elem_a = used_elem_addr(used_pos_q);
+  assign used_elem_a = used_elem_q;
 
   // Single-frame capture. A production multi-packet FIFO replaces this leaf
   // memory without changing the queue-walker contract.
@@ -166,16 +167,16 @@ module g6lc_net_rxq #(
         mem_req_write_o = 1'b1;
         mem_addr_o = used_elem_a & ~64'h7;
         mem_wstrb_o = used_elem_a[2] ? 8'hf0 : 8'h0f;
-        mem_wdata_o = used_elem_a[2] ? {32'(first_head_q),32'h0}
-                                     : {32'h0,32'(first_head_q)};
+        mem_wdata_o = used_elem_a[2] ? {{16'h0, first_head_q},32'h0}
+                                     : {32'h0,{16'h0, first_head_q}};
       end
       S_PUB_LEN: begin
         mem_req_valid_o = 1'b1;
         mem_req_write_o = 1'b1;
         mem_addr_o = (used_elem_a + 64'd4) & ~64'h7;
         mem_wstrb_o = used_elem_a[2] ? 8'h0f : 8'hf0;
-        mem_wdata_o = used_elem_a[2] ? {32'h0,fault_chain_q ? 32'h0 : 32'(pkt_len_q + 16'd12)}
-                                     : {fault_chain_q ? 32'h0 : 32'(pkt_len_q + 16'd12),32'h0};
+        mem_wdata_o = used_elem_a[2] ? {32'h0,fault_chain_q ? 32'h0 : {16'h0, (pkt_len_q + 16'd12)}}
+                                     : {fault_chain_q ? 32'h0 : {16'h0, (pkt_len_q + 16'd12)},32'h0};
       end
       S_PUB_IDX: begin
         mem_req_valid_o = 1'b1;
@@ -196,6 +197,7 @@ module g6lc_net_rxq #(
       ring_pos_q <= 16'h0;
       used_idx_q <= 16'h0;
       used_pos_q <= 16'h0;
+      used_elem_q <= 64'h0;
       head_q <= 16'h0;
       first_head_q <= 16'h0;
       desc_idx_q <= 16'h0;
@@ -221,6 +223,7 @@ module g6lc_net_rxq #(
         ring_pos_q <= 16'h0;
         used_idx_q <= 16'h0;
         used_pos_q <= 16'h0;
+        used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
         payload_pos_q <= 16'h0;
         header_pos_q <= 5'h0;
@@ -252,6 +255,7 @@ module g6lc_net_rxq #(
         S_AVAIL_WAIT: if (mem_rsp_valid_i) begin
           head_q <= mem_rdata_i[15:0];
           first_head_q <= mem_rdata_i[15:0];
+          used_elem_q <= used_elem_addr(used_pos_q);
           desc_idx_q <= mem_rdata_i[15:0];
           chain_count_q <= 4'h0;
           if (mem_rdata_i[15:0] >= queue_num_i) begin

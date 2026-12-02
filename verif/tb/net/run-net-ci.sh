@@ -18,4 +18,5 @@ run tb_g6lc_net_virtio_mmio "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv" "$ROOT
 run tb_g6lc_net_legacy "$ROOT/corev_apu/net/g6lc_net_legacy.sv" "$ROOT/verif/tb/net/tb_g6lc_net_legacy.sv"
 run tb_g6lc_net_txq "$ROOT/corev_apu/net/g6lc_net_txq.sv" "$ROOT/verif/tb/net/tb_g6lc_net_txq.sv"
 run tb_g6lc_net_rxq "$ROOT/corev_apu/net/g6lc_net_rxq.sv" "$ROOT/verif/tb/net/tb_g6lc_net_rxq.sv"
-echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq)"
+run tb_g6lc_net_virtio_port   "$ROOT/corev_apu/net/g6lc_net_crc32.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv"   "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv"   "$ROOT/corev_apu/net/g6lc_net_txq.sv"   "$ROOT/corev_apu/net/g6lc_net_rxq.sv"   "$ROOT/corev_apu/net/g6lc_net_mem_arb.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv"   "$ROOT/corev_apu/net/g6lc_net_virtio_port.sv"   "$ROOT/verif/tb/net/tb_g6lc_net_virtio_port.sv"
+echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port)"

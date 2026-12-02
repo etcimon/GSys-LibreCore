@@ -52,6 +52,7 @@ module g6lc_net_txq #(
 
   state_e state_q;
   logic [15:0] last_avail_q, ring_pos_q, used_idx_q, used_pos_q;
+  logic [63:0] used_elem_q;
   logic [15:0] avail_idx_q, head_q, desc_idx_q, first_head_q;
   logic [63:0] desc_addr_q, payload_addr_q;
   logic [31:0] desc_len_q, payload_left_q;
@@ -86,7 +87,7 @@ module g6lc_net_txq #(
   endfunction
 
   logic [63:0] used_elem_a;
-  assign used_elem_a = used_elem_addr(used_pos_q);
+  assign used_elem_a = used_elem_q;
 
   // Memory request mux. Reads are exact-length little-endian accesses in this
   // leaf abstraction; writes are naturally aligned strobed 32/16-bit fields.
@@ -128,8 +129,8 @@ module g6lc_net_txq #(
         mem_req_write_o = 1'b1;
         mem_addr_o = used_elem_a & ~64'h7;
         mem_wstrb_o = used_elem_a[2] ? 8'hf0 : 8'h0f;
-        mem_wdata_o = used_elem_a[2] ? {32'(first_head_q),32'h0}
-                                                    : {32'h0,32'(first_head_q)};
+        mem_wdata_o = used_elem_a[2] ? {{16'h0, first_head_q},32'h0}
+                                                    : {32'h0,{16'h0, first_head_q}};
       end
       S_PUB_LEN: begin
         mem_req_valid_o = 1'b1;
@@ -162,6 +163,7 @@ module g6lc_net_txq #(
       ring_pos_q <= 16'h0;
       used_idx_q <= 16'h0;
       used_pos_q <= 16'h0;
+      used_elem_q <= 64'h0;
       avail_idx_q <= 16'h0;
       head_q <= 16'h0;
       first_head_q <= 16'h0;
@@ -190,6 +192,7 @@ module g6lc_net_txq #(
         ring_pos_q <= 16'h0;
         used_idx_q <= 16'h0;
         used_pos_q <= 16'h0;
+        used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
         pkt_len_q <= 16'h0;
         emit_pos_q <= 16'h0;
@@ -217,6 +220,7 @@ module g6lc_net_txq #(
         S_AVAIL_WAIT: if (mem_rsp_valid_i) begin
           head_q <= mem_rdata_i[15:0];
           first_head_q <= mem_rdata_i[15:0];
+          used_elem_q <= used_elem_addr(used_pos_q);
           desc_idx_q <= mem_rdata_i[15:0];
           chain_count_q <= 4'h0;
           if (mem_rdata_i[15:0] >= queue_num_i) begin
