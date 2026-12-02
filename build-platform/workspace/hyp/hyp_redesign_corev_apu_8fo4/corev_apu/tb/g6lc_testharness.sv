@@ -41,7 +41,10 @@ module g6lc_testharness #(
   // Secondary-core boot-hold length forwarded to g6lc_cluster.BootHoldCyc.
   // Default 200000 preserves release timing; directed benches may override
   // via -G...BootHoldCyc to shorten the held-secondary wait.
-  parameter logic [17:0] BootHoldCyc       = 18'd200000
+  parameter logic [17:0] BootHoldCyc       = 18'd200000,
+  // Defaults to the configuration; a lint/validation composition may force
+  // the wide network endpoint without creating a separate core package.
+  parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth
 ) (
   input  logic                           clk_i,
   input  logic                           rtc_i,
@@ -1887,6 +1890,7 @@ module g6lc_testharness #(
     .InclG6lcNet  ( G6LC_NET_EN                 ),
     .NetNumPorts  ( G6LCCfg.NetNumPorts       ),
     .NetSpeedMbps ( G6LCCfg.NetSpeedMbps      ),
+    .NetDataWidth ( NetDataWidth               ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),

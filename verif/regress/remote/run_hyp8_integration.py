@@ -304,6 +304,16 @@ def main():
                VPATH=f'{RUNTIME}/include:{src}',
                SPIKE_INSTALL_DIR=SPIKE, RISCV=RISCV)
 
+    # Optional validation composition override for the network datapath. The
+    # configuration value remains the default; this is the same explicit lint/
+    # FPGA composition seam exposed by g6lc_testharness and g6lc_soc_top.
+    net_data_width = os.environ.get('HYP8_NET_DATA_WIDTH', '').strip()
+    net_top_args = []
+    if net_data_width:
+        assert net_data_width in ('8', '64'), 'HYP8_NET_DATA_WIDTH must be 8 or 64'
+        net_top_args = [f'-GNetDataWidth={net_data_width}']
+        results['netDataWidth'] = int(net_data_width)
+
     # --- 3. full-top lint, scalar then SMT2 -------------------------------
     lint_profiles = [('scalar', []), ('smt2', ['-DG6LC_HYP8_SMT2'])]
     if os.environ.get('HYP8_STORAMIC_CKPT') == '1':
@@ -331,7 +341,7 @@ def main():
                                      'rcSource': 'resumed run log census'}
             continue
         cmd = [VERILATOR, '--lint-only', '--no-timing', '--assert',
-               *defs, '-Wall', *WARN_POLICY,
+               *defs, *net_top_args, '-Wall', *WARN_POLICY,
                '--top-module', 'g6lc_testharness',
                '-f', ('verif/regress/remote/hyp8/Flist.hyp8_mc_sim'
                       if name == 'mc' else FLIST), 'verilator_config.vlt']
@@ -406,6 +416,10 @@ def main():
                          VERILATOR_ROOT=str(RUNTIME),
                          SPIKE_INSTALL_DIR=SPIKE,
                          RISCV=RISCV)
+        build_env.setdefault('BUILD_VLT_ARGS', '')
+        if net_top_args:
+            prior_vlt_args = os.environ.get('BUILD_VLT_ARGS', '')
+            build_env['BUILD_VLT_ARGS'] = (prior_vlt_args + ' ' + ' '.join(net_top_args)).strip()
         # A same-tag rerun reuses out/model: a stale hyp8-packed-tiled manifest
         # or partial objects make g6lc_hyp8_tuning.py refuse the Mdir
         # ("generated source, tuning tool or overlay changed; use a fresh
@@ -423,7 +437,7 @@ def main():
                  'SOFT_LADDER_VERLIB', 'SOFT_LADDER_BUILD_JOBS',
                  'SOFT_LADDER_VERILATOR_THREADS', 'VERILATOR_FLAVOUR',
                  'VERILATOR_INSTALL_DIR', 'VERILATOR_ROOT', 'VLT_HOME',
-                 'SPIKE_INSTALL_DIR', 'RISCV')} | {
+                 'SPIKE_INSTALL_DIR', 'RISCV', 'BUILD_VLT_ARGS')} | {
                  k: v for k, v in build_env.items()
                  if k.startswith('HYP8_BUILD_') or k.startswith('HYP8_STORAMIC')}},
             indent=2))
