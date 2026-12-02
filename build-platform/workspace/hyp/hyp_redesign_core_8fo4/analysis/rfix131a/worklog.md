@@ -19979,3 +19979,25 @@ Thus the Storamic native-checkpoint DRAM composition reached the same memory-ini
 `hyp8-integ-poshead-camref2-storamic-bopt5` completed rc0 with model sha256 `09c11d278049c75c56af349bc0e133312edd5c1eb66a0a36ee2c0ed539d685fb`. It uses the scalar layout policy only (`hyp8_scalar_layout.lua`, sha256 `2a61966a2fb57e897f36ec208765ae24f666210b60c9a222766d351b19e12582`) with clock-skip explicitly off. Applied transforms: 249 packed-mux rows, 1024 strided-bit columns, 4918 circular-age compares, 115 wide-mux guards, and 5594 assertion-guard hoists across 125 translation units. Final MTask shape: 29 tasks, 64 edges, parallelism factor 2, critical-path cost 1,802,369 versus bopt4's 2,231,425. PGO training completed 2M cycles and produced 264 profiles; the compile also confirms the new native-checkpoint memory-seam trace instrumentation elaborates.
 
 A controlled 2M-cycle bopt5 run is now measuring exactness and wall time against the bopt2 reference on the same core pair; the queued memory-seam diagnostic will run afterward.
+
+### 2026-12-02 — bopt5 is exact and modestly faster; native checkpoint memory seam is now directly validated
+
+Controlled 2M-cycle comparison on CPUs `5,11`, same canonical firmware and `G6LC_SIM_THREADS=2`:
+
+- bopt5 exact versus the bopt2 reference at all 38 overlapping `(cycle,retired,last_pc)` sample points through 1.95M cycles;
+- bopt5 wall **310.98s**, user 567.59s, maxrss 8,629,396 KiB;
+- bopt2 reference wall **325.87s**;
+- ratio **0.9543**, so layout-only bopt5 was about **4.6% faster** in this bootrom/OpenSBI interval.
+
+By contrast bopt4 (layout + sink clock-skip) was exact but about 5.8% slower than bopt2. The isolation experiment therefore supports the scalar layout transforms as a small win and the sink clock-skip transform as the harmful component. Because the in-flight bopt2 witness has already invested tens of millions of cycles and the measured win is modest, it is **not** worth restarting that witness solely for bopt5. bopt5 is the preferred configuration for any fresh Storamic witness/restart unless later evidence contradicts this result.
+
+The queued bopt5 `+g6lc_storamic_mem_trace` diagnostic completed with zero errors and closed the observability gap:
+
+- `[sto-axi]` lines: 8978
+- outer `[sto-mem]` lines: 0 (expected; the native checkpoint endpoint owns the seam internally)
+- native `[sto-ckpt-mem]` lines: 6544
+- preload evidence: FDT magic valid and `ckpt boot_ready load #1 ... bytes=0x10000000`
+- first AXI read data exactly matches the corresponding native checkpoint memory responses (for example `000584b300050433` and `66c000ef00060933`)
+- later native write requests/responses complete with `err=0`
+
+This is direct transaction-level proof that normal DRAM-window AXI traffic is forwarded through the native checkpoint endpoint into the Storamic RAM model and returns successful data/responses.
