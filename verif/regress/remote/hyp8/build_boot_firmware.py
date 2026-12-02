@@ -32,11 +32,11 @@ PATCHES = {
     "patch_opensbi_g6lc_clint.py": "911838df48f730b9f00ed9606460b7452059f755bbb61c905eec6855d41c960f",
 }
 DTBS = {
-    "g6lc-hyp8-smt2.dtb": "42d27db8642c8731864b96772aa368dd05643a1b76bb48d69fd0d249a01a8a48",
-    "g6lc-hyp8-linux.dtb": "f64c1f6fca7ce9be95c9f5f80f78b2eaacff4f4730ca8cde691ad6762a4ebdb7",
-    "g6lc-hyp8-smt2-linux.dtb": "fc0fd28f4a95ca5989279a53df0a390ffaecc29696365cc6fc2daa5279e7f39d",
-    "g6lc-hyp8-mc-linux.dtb": "24bdd6a7dfd042f40b322fb0e3a0170767c44dd7d3f55dbfbea2b79fd3b8036b",
-    "g6lc-hyp8-mc.dtb": "7813ffd528dc25e1d6213421a7019ba00ad66406ae7a1683a10087027056ca86",
+    "g6lc-hyp8-smt2.dtb": "c4519b15ac81fc124ff6a6b7ab78e543b611493100cf5ae02706683d3adacb5e",
+    "g6lc-hyp8-linux.dtb": "a0fb8177dd3746c53d0ef593ead00e5e59b1bbc17cc76b7f9beb2a1a176e6c17",
+    "g6lc-hyp8-smt2-linux.dtb": "daae804ba8017ed2becf6166b32bae061a84bbc14028b4a3beae4c28dbd43891",
+    "g6lc-hyp8-mc-linux.dtb": "79e8eceabef220ca8ea6b2258a9d254b22a5e44ea7cd6a1ff2b9f71176a606b3",
+    "g6lc-hyp8-mc.dtb": "c15098dbd7c0eed2ab36394807c9b47d53b3027a8ba3245fefc7843b69c19916",
 }
 STRICT_ELF = "7e4142ac43378329957c1a7f270a1c426d85f08caa32adcc3ea7a9fa62647b78"
 STRICT_BINARY = "2b7cdc0495bd00e5a814d5316ae4708229967065131d3e4f3fdffdde95584016"
@@ -121,10 +121,16 @@ def main():
     require_hash(LINUX_SOURCE, LINUX_BINARY)
     shutil.copy2(LINUX_SOURCE, inputs / "linux-payload.bin")
     require_hash(inputs / "linux-payload.bin", LINUX_BINARY)
+    dtc = shutil.which("dtc")
+    if not dtc:
+        raise RuntimeError("dtc is required to compile the pinned hyp8 DTS inputs")
+    report["dtcSha256"] = sha(Path(dtc))
     for name, expected in DTBS.items():
-        dtb = pick(name)
+        dts = pick(name.replace(".dtb", ".dts"))
+        dtb = inputs / name
+        command([dtc, "-i", str(dts.parent), "-I", "dts", "-O", "dtb",
+                 "-o", str(dtb), str(dts)], name + ".dtc.log", 60)
         require_hash(dtb, expected)
-        shutil.copy2(dtb, inputs / name)
 
     profiles = (
         ("strict-smt2", 2, "g6lc-hyp8-smt2.dtb", "strict-payload.bin"),
