@@ -20648,3 +20648,17 @@ Remote UTC 12:54 ingestion evidence:
   `PASS beyond-old-abort`, force-ingest first, then repin/resume imcr8sf on
   physical cores 2,5. No capacity handoff occurs if convergence validation
   fails.
+
+## 2026-12-02 — Exactness pass-threshold watcher defect corrected
+
+Inspection of the live exactness watchers found a validation-harness defect,
+not an RTL failure: the pass condition tested the maximum *overlapping* sample
+cycle. Because the original witness ends at the 134.25M abort, that overlap can
+never reach the intended 140M threshold, so `PASS beyond-old-abort` would never
+be emitted even if a repaired witness ran cleanly past the old abort. The
+remote watchers for both store-only and combined-repair minis were patched to
+test the repaired witness's current maximum cycle while still comparing
+`(cycle,retired,last_pc)` only over the overlapping original sample domain.
+They were restarted as pids 2013045 and 2013053; the witnesses themselves were
+not interrupted. This correction is essential for the post-pass capacity
+handoff, which keys on `PASS beyond-old-abort`.
