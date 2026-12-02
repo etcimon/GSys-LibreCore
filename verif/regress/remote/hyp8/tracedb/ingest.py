@@ -861,7 +861,15 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                 if t:
                     m = RE_KTIME.match(t)
                     run.uart.append((len(run.uart) + 1, None, float(m.group(1)) if m else None, t))
-        if any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
+        storamic_witness = ('storamic' in tag.lower() or
+                            any('storamic' in str(a).lower() for a in (meta.get('argv') or [])))
+        storamic_error = any(r[5] == 'storamic' and r[6] == 'storamic.ckpt.error'
+                             for r in run.rows)
+        storamic_preload = any(r[5] == 'storamic' and r[6] == 'storamic.preload'
+                               for r in run.rows)
+        if storamic_witness and storamic_error:
+            run.verdict = 'fail(storamic-checkpoint-error)'
+        elif any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
             run.verdict = 'kernel-error'
         elif any('G6LC_LINUX_SHELL' in u[3] or
                  'Please press Enter to activate this console' in u[3] or
@@ -871,6 +879,9 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                  'init: Console is alive' in u[3] or
                  'procd:' in u[3] for u in run.uart):
             run.verdict = 'userspace'
+        elif (storamic_witness and not storamic_preload and
+              run.max_cycle is not None and run.max_cycle >= 100000):
+            run.verdict = 'fail(storamic-boot-not-ready)'
         elif run.verdict is None:
             run.verdict = 'no-shell'
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
