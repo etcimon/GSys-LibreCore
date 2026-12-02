@@ -20217,3 +20217,11 @@ The prepared empty-embedded z0 asset was corrected before launch. Its DTS remove
 - exact uncompressed full CPIO segment and trailer-only embedded archive still present
 
 This supersedes the previously recorded z0 firmware sha256 `4f0713e6d290a516327316613a10aa6764735bbd1603fc8e700aa8629881234b`. The z0 asset remains prepared but not launched.
+
+### 2026-12-02 — xrd enters the decisive late-init interval
+
+The uncompressed xrd control reached the SDHCI milestone at about **121-122M cycles**, versus 119.0M in the compressed control. This small +2-3M offset is consistent with the deliberately preserved networking cost and the remaining uncompressed rootfs copy work; it is much smaller than the canonical compressed-boot cost. There is no panic, memory-layout failure, checkpoint fault, or durable stall.
+
+The first 119-122.3M PC slice now shows the expected late-init cost center: kernfs/sysfs/radix-tree/slab activity, device/driver registration, string/property matching, and serializer output. This is the interval that consumed roughly 50M cycles in the compressed control before gzip again became dominant after about 170M. It is exactly the interval xrdl7 is designed to reduce through selective leaf/debug/sysfs/BPF-iterator blacklisting.
+
+Current ingested positions are xrd 121.95M (`no-shell`) and xrdl7 80.10M (`no-shell`). xrdl7 is progressing through the pre-filesystem driver-init phase without panic. The decisive comparison is now queued naturally: xrd will measure uncompressed-copy plus full late-init cost, while xrdl7 will measure uncompressed-copy plus reduced late-init cost.
