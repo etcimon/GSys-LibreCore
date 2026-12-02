@@ -20,8 +20,9 @@ package ariane_soc;
   localparam int unsigned MaxPriority = 7;
 
   // Crossbar initiator ports (Pulp "slave ports"): core/cluster, debug master,
-  // and Xg6lcai island desc-fetch DMA (idle when MatrixEn=0).
-  localparam NrSlaves = 3; // actually masters, but slaves on the crossbar
+  // and Xg6lcai island desc-fetch DMA (idle when MatrixEn=0), plus a dedicated
+  // G6LC network DMA master port.
+  localparam NrSlaves = 4; // actually masters, but slaves on the crossbar
 
   typedef enum int unsigned {
     DRAM     = 0,

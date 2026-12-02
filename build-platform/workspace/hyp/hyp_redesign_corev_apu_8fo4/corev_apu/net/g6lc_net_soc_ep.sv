@@ -1,0 +1,120 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+// hyp8 SoC endpoint wrapper for the first-party G6LC virtio-net controller.
+// This wrapper is package-typed for the hyp8 fabric: one AXI slave window at
+// the legacy Ethernet aperture and one dedicated AXI DMA master port.
+
+module g6lc_net_soc_ep #(
+  parameter int unsigned NumPorts = 1,
+  parameter int unsigned QueueDepth = 256,
+  parameter int unsigned SpeedMbps = 1000,
+  parameter int unsigned Mtu = 1500
+) (
+  input  logic clk_i,
+  input  logic rst_ni,
+  input  logic testmode_i,
+  input  g6lc_axi_soc::req_slv_t  net_slv_req_i,
+  output g6lc_axi_soc::resp_slv_t net_slv_resp_o,
+  output g6lc_axi::req_t          dma_req_o,
+  input  g6lc_axi::resp_t         dma_resp_i,
+  output logic                    irq_o
+);
+
+  logic net_reg_req, net_reg_we, net_reg_error;
+  logic [15:0] net_reg_addr;
+  logic [31:0] net_reg_wdata, net_reg_rdata;
+  logic [3:0] net_reg_wstrb;
+  logic [NumPorts-1:0] net_irq;
+  logic [NumPorts-1:0] net_mrv, net_mrr, net_mrw, net_msrv;
+  logic [NumPorts*64-1:0] net_ma;
+  logic [NumPorts*3-1:0] net_ml;
+  logic [NumPorts*64-1:0] net_mwd;
+  logic [NumPorts*8-1:0] net_mws;
+  logic [NumPorts*64-1:0] net_mrd;
+  logic [NumPorts-1:0] net_txv, net_txr, net_txs, net_txe, net_rxv, net_rxr, net_rxl;
+  logic [NumPorts*8-1:0] net_txd, net_rxd;
+
+  logic nd_req, nd_gnt, nd_we, nd_rvalid, nd_err;
+  logic [63:0] nd_addr, nd_wdata, nd_rdata;
+  logic [7:0] nd_be;
+  g6lc_axi::req_t net_up_req;
+  g6lc_axi::resp_t net_up_resp;
+  assign net_up_req = '0;
+
+  g6lc_net_axi_slave32 #(
+    .AxiIdWidth(g6lc_axi_soc::IdWidthSlave), .AxiUserWidth(g6lc_axi_soc::UserWidth)
+  ) i_net_axi_slave (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .aw_id_i(net_slv_req_i.aw.id), .aw_addr_i(net_slv_req_i.aw.addr),
+    .aw_len_i(net_slv_req_i.aw.len), .aw_size_i(net_slv_req_i.aw.size),
+    .aw_valid_i(net_slv_req_i.aw_valid), .aw_ready_o(net_slv_resp_o.aw_ready),
+    .w_data_i(net_slv_req_i.w.data), .w_strb_i(net_slv_req_i.w.strb),
+    .w_last_i(net_slv_req_i.w.last), .w_valid_i(net_slv_req_i.w_valid),
+    .w_ready_o(net_slv_resp_o.w_ready),
+    .b_id_o(net_slv_resp_o.b.id), .b_resp_o(net_slv_resp_o.b.resp),
+    .b_user_o(net_slv_resp_o.b.user), .b_valid_o(net_slv_resp_o.b_valid),
+    .b_ready_i(net_slv_req_i.b_ready),
+    .ar_id_i(net_slv_req_i.ar.id), .ar_addr_i(net_slv_req_i.ar.addr),
+    .ar_len_i(net_slv_req_i.ar.len), .ar_size_i(net_slv_req_i.ar.size),
+    .ar_valid_i(net_slv_req_i.ar_valid), .ar_ready_o(net_slv_resp_o.ar_ready),
+    .r_id_o(net_slv_resp_o.r.id), .r_data_o(net_slv_resp_o.r.data),
+    .r_resp_o(net_slv_resp_o.r.resp), .r_last_o(net_slv_resp_o.r.last),
+    .r_user_o(net_slv_resp_o.r.user), .r_valid_o(net_slv_resp_o.r_valid),
+    .r_ready_i(net_slv_req_i.r_ready),
+    .reg_req_o(net_reg_req), .reg_we_o(net_reg_we), .reg_addr_o(net_reg_addr),
+    .reg_wdata_o(net_reg_wdata), .reg_wstrb_o(net_reg_wstrb),
+    .reg_rdata_i(net_reg_rdata), .reg_error_i(net_reg_error)
+  );
+
+  g6lc_net_virtio_switch #(
+    .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps), .Mtu(Mtu)
+  ) i_g6lc_net (
+    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+    .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),
+    .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(net_reg_rdata),
+    .rvalid_o(), .error_o(net_reg_error), .irq_o(net_irq),
+    .mem_req_valid_o(net_mrv), .mem_req_ready_i(net_mrr), .mem_req_write_o(net_mrw),
+    .mem_addr_o(net_ma), .mem_len_o(net_ml), .mem_wdata_o(net_mwd), .mem_wstrb_o(net_mws),
+    .mem_rsp_valid_i(net_msrv), .mem_rdata_i(net_mrd),
+    .eth_tx_valid_o(net_txv), .eth_tx_ready_i(net_txr), .eth_tx_data_o(net_txd),
+    .eth_tx_sof_o(net_txs), .eth_tx_eof_o(net_txe),
+    .eth_rx_valid_i(net_rxv), .eth_rx_ready_o(net_rxr), .eth_rx_data_i(net_rxd),
+    .eth_rx_last_i(net_rxl)
+  );
+
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy_stub
+    assign net_txr[p] = 1'b1;
+    assign net_rxv[p] = 1'b0;
+    assign net_rxd[p*8 +: 8] = 8'h0;
+    assign net_rxl[p] = 1'b0;
+  end
+
+  g6lc_net_dma64 i_net_dma64 (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .mem_req_valid_i(net_mrv[0]), .mem_req_ready_o(net_mrr[0]),
+    .mem_req_write_i(net_mrw[0]), .mem_addr_i(net_ma[0]), .mem_len_i(net_ml[0]),
+    .mem_wdata_i(net_mwd[0]), .mem_wstrb_i(net_mws[0]),
+    .mem_rsp_valid_o(net_msrv[0]), .mem_rdata_o(net_mrd[0]),
+    .dma_req_o(nd_req), .dma_gnt_i(nd_gnt), .dma_we_o(nd_we),
+    .dma_addr_o(nd_addr), .dma_wdata_o(nd_wdata), .dma_be_o(nd_be),
+    .dma_rvalid_i(nd_rvalid), .dma_rdata_i(nd_rdata), .dma_err_i(nd_err)
+  );
+
+  // The explicit hart-invalidation sideband is not yet exposed by g6lc_hart.
+  // Keep the DMA master otherwise fully wired while that coherence seam is added.
+  g6lc_storamic_dma_axi #(
+    .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(1'b0),
+    .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
+  ) i_net_dma_axi (
+    .clk_i(clk_i), .rst_ni(rst_ni), .inflight_o(),
+    .dma_req_i(nd_req), .dma_gnt_o(nd_gnt), .dma_we_i(nd_we),
+    .dma_addr_i(nd_addr), .dma_wdata_i(nd_wdata), .dma_be_i(nd_be),
+    .dma_rvalid_o(nd_rvalid), .dma_rdata_o(nd_rdata), .dma_err_o(nd_err),
+    .up_req_i(net_up_req), .up_resp_o(net_up_resp),
+    .mst_req_o(dma_req_o), .mst_resp_i(dma_resp_i),
+    .inval_valid_o(), .inval_addr_o(), .inval_ready_i(1'b0), .inval_done_i(1'b0)
+  );
+
+  assign irq_o = |net_irq;
+
+endmodule

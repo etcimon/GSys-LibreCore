@@ -58,3 +58,11 @@ Checksum, segmentation/reassembly, parsing and connection-aware TCP machinery ar
 ## 9. Validation gates
 
 The subsystem is integrated into hyp8 only after leaf tests pass for CRC/MAC, legacy compatibility, virtio-mmio state transitions, virtqueue walking, DMA and loopback packet exchange. Full-system acceptance requires probe and netdev evidence from the stock virtio-net driver in a networking-specific OpenWrt boot, not mutation of canonical boot assets.
+
+## 10. Initial hyp8 integration seam
+
+The first hyp8 integration uses one virtio-net port at `0x3000_8000` and PLIC source 12. The register window is attached to the existing `Ethernet` crossbar target, while DMA uses a new dedicated crossbar initiator port rather than sharing the already time-shared AI/Storamic/APU initiator. The byte-stream PHY seam is initially looped/sunk in simulation: transmitted bytes are accepted and no receive bytes are injected, so the stock driver, virtqueue DMA and interrupt path can be validated independently before attaching a packet reactor or external PHY model.
+
+The explicit cluster cache-invalidation sideband is not yet exposed by the single-hart `g6lc_soc` integration. Consequently the device tree must not claim `dma-coherent` until that seam is implemented and verified; software-visible correctness initially relies on the stock virtio DMA-API synchronization path. Adding and validating the hart-side invalidation port remains a required production-coherence gate.
+
+This integration seam is an implementation checkpoint, not final network acceptance. Final acceptance still requires successful full-top elaboration, a matching regenerated DTB, Linux/OpenWrt `virtio_net` probe evidence, interface enumeration, RX/TX packet evidence through a packet reactor or PHY model, and performance/offload validation.

@@ -20,6 +20,7 @@ module g6lc_peripherals #(
     parameter bit InclUART     = 1,
     parameter bit InclSPI      = 0,
     parameter bit InclEthernet = 0,
+    parameter bit InclG6lcNet  = 0,
     parameter bit InclGPIO     = 0,
     parameter bit InclTimer    = 1
 ) (
@@ -40,6 +41,9 @@ module g6lc_peripherals #(
     // Storamic control IRQ -> PLIC source 10 / irq_sources[9], VirtIO-blk -> source 11 / [10]
     input  logic       storamic_irq_i  ,
     input  logic       storamic_vio_irq_i,
+    // Dedicated network DMA master port
+    output g6lc_axi::req_t  net_dma_req_o,
+    input  g6lc_axi::resp_t net_dma_resp_i,
     // UART
     input  logic       rx_i            ,
     output logic       tx_o            ,
@@ -73,8 +77,8 @@ module g6lc_peripherals #(
     assign irq_sources[8] = apu_irq_i;
     assign irq_sources[9] = storamic_irq_i;
     assign irq_sources[10] = storamic_vio_irq_i;
-    if (g6lc_soc::NumSources > 11)
-      assign irq_sources[g6lc_soc::NumSources-1:11] = '0;
+    if (g6lc_soc::NumSources > 12)
+      assign irq_sources[g6lc_soc::NumSources-1:12] = '0;
 
     REG_BUS #(
         .ADDR_WIDTH ( 32 ),
@@ -566,27 +570,51 @@ module g6lc_peripherals #(
 
 
     // ---------------
-    // 4. Ethernet
+    // 4. Ethernet / G6LC virtio-net
     // ---------------
-    if (0)
-      begin
-      end
-    else
-      begin
-        assign irq_sources [2] = 1'b0;
-        assign ethernet.aw_ready = 1'b1;
-        assign ethernet.ar_ready = 1'b1;
-        assign ethernet.w_ready = 1'b1;
+    if (InclG6lcNet) begin : gen_g6lc_net
+      g6lc_axi_soc::req_slv_t  net_slv_req;
+      g6lc_axi_soc::resp_slv_t net_slv_resp;
 
-        assign ethernet.b_valid = ethernet.aw_valid;
-        assign ethernet.b_id = ethernet.aw_id;
-        assign ethernet.b_resp = axi_pkg::RESP_SLVERR;
-        assign ethernet.b_user = '0;
+      `AXI_ASSIGN_TO_REQ(net_slv_req, ethernet)
+      `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
 
-        assign ethernet.r_valid = ethernet.ar_valid;
-        assign ethernet.r_resp = axi_pkg::RESP_SLVERR;
-        assign ethernet.r_data = 'hdeadbeef;
-        assign ethernet.r_last = 1'b1;
+      g6lc_net_soc_ep #(
+        .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
+      ) i_g6lc_net (
+        .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
+        .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
+        .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
+        .irq_o(irq_sources[11])
+      );
+
+      assign irq_sources[2] = 1'b0;
+      assign eth_rst_n = 1'b0;
+      assign eth_tx_en = 1'b0;
+      assign eth_txd = 4'h0;
+      assign eth_mdc = 1'b0;
+    end else begin : gen_no_g6lc_net
+      assign irq_sources[2] = 1'b0;
+      assign irq_sources[11] = 1'b0;
+      assign net_dma_req_o = '0;
+      assign ethernet.aw_ready = 1'b1;
+      assign ethernet.ar_ready = 1'b1;
+      assign ethernet.w_ready = 1'b1;
+
+      assign ethernet.b_valid = ethernet.aw_valid;
+      assign ethernet.b_id = ethernet.aw_id;
+      assign ethernet.b_resp = axi_pkg::RESP_SLVERR;
+      assign ethernet.b_user = '0;
+
+      assign ethernet.r_valid = ethernet.ar_valid;
+      assign ethernet.r_resp = axi_pkg::RESP_SLVERR;
+      assign ethernet.r_data = 'hdeadbeef;
+      assign ethernet.r_last = 1'b1;
+
+      assign eth_rst_n = 1'b0;
+      assign eth_tx_en = 1'b0;
+      assign eth_txd = 4'h0;
+      assign eth_mdc = 1'b0;
     end
 
     // ---------------

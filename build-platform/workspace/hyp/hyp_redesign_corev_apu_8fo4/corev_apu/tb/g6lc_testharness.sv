@@ -124,6 +124,11 @@ module g6lc_testharness #(
   dm::dmi_resp_t debug_resp;
 
   assign test_en = 1'b0;
+`ifdef G6LC_NET
+  localparam bit G6LC_NET_EN = 1'b1;
+`else
+  localparam bit G6LC_NET_EN = 1'b0;
+`endif
 
   AXI_BUS #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH       ),
@@ -274,6 +279,12 @@ module g6lc_testharness #(
   `AXI_ASSIGN_TO_RESP(ai_dma_sh_resp, slave[2])
 `endif
 `endif
+
+  // Dedicated crossbar initiator port 3 for the G6LC network DMA master.
+  g6lc_axi::req_t  net_xbar_req;
+  g6lc_axi::resp_t net_xbar_resp;
+  `AXI_ASSIGN_FROM_REQ(slave[3], net_xbar_req)
+  `AXI_ASSIGN_TO_RESP(net_xbar_resp, slave[3])
 
 `ifdef G6LC_APU
   localparam int unsigned APU_NB_EXTRA = 3;
@@ -1848,7 +1859,8 @@ module g6lc_testharness #(
     .InclUART     ( 1'b0                     ),
 `endif
     .InclSPI      ( 1'b0                     ),
-    .InclEthernet ( 1'b0                     )
+    .InclEthernet ( 1'b0                     ),
+    .InclG6lcNet  ( G6LC_NET_EN                 )
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),
@@ -1862,6 +1874,8 @@ module g6lc_testharness #(
     .apu_irq_i          ( apu_irq              ),
     .storamic_irq_i     ( storamic_irq         ),
     .storamic_vio_irq_i ( storamic_virtio_irq  ),
+    .net_dma_req_o ( net_xbar_req ),
+    .net_dma_resp_i ( net_xbar_resp ),
     .rx_i      ( rx                           ),
     .tx_o      ( tx                           ),
     .eth_txck  ( ),

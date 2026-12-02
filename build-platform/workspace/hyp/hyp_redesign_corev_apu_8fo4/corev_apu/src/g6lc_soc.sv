@@ -67,6 +67,11 @@ module g6lc_soc #(
 );
 
   localparam int unsigned NH = (G6LCCfg.NrHarts < 1) ? 1 : G6LCCfg.NrHarts;
+`ifdef G6LC_NET
+  localparam bit G6LC_NET_EN = 1'b1;
+`else
+  localparam bit G6LC_NET_EN = 1'b0;
+`endif
   localparam int unsigned NB_MST = g6lc_soc::NB_PERIPHERALS;
 
   logic ndmreset;
@@ -181,8 +186,12 @@ module g6lc_soc #(
   );
 
   // xbar slave port 2 is reserved (upstream uses it for a second DMA
-  // master); tie it idle.
+  // master); tie it idle. Port 3 is the dedicated network DMA master.
   assign slv_req[2] = '0;
+  g6lc_axi::req_t  net_axi_req;
+  g6lc_axi::resp_t net_axi_resp;
+  assign slv_req[3]  = net_axi_req;
+  assign net_axi_resp = slv_resp[3];
 
   // ---------------------------------------------------------------------
   // DRAM — exported master port
@@ -237,9 +246,11 @@ module g6lc_soc #(
   logic         plic_pready;
   logic         plic_pslverr;
 
-  // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = Ethernet (unused),
-  // 6:3 = APB timer, 7.. = external pins
-  assign irq_sources[g6lc_soc::NumSources-1:7] = ext_irq_i;
+  // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = legacy Ethernet (unused),
+  // 6:3 = APB timer, 11 = G6LC virtio-net, other 7.. pins external
+  for (genvar irq_i = 7; irq_i < g6lc_soc::NumSources; irq_i++) begin : gen_ext_irq_sources
+    if (irq_i != 11) assign irq_sources[irq_i] = ext_irq_i[irq_i];
+  end
   assign irq_sources[2:1] = 2'b0;
 
   g6lc_axi2apb_reg #(
@@ -407,11 +418,29 @@ module g6lc_soc #(
   );
 
   // ---------------------------------------------------------------------
+  // G6LC virtio-net controller at the legacy Ethernet aperture
+  // ---------------------------------------------------------------------
+  if (G6LC_NET_EN) begin : gen_g6lc_net
+    g6lc_net_soc_ep #(
+      .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
+    ) i_g6lc_net (
+      .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
+      .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
+      .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
+      .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
+      .irq_o(irq_sources[11])
+    );
+  end else begin : gen_no_g6lc_net_dma
+    assign net_axi_req = '0;
+    assign irq_sources[11] = 1'b0;
+  end
+
+  // ---------------------------------------------------------------------
   // Unused peripheral windows — combinational SLVERR responder on the
   // (already spill-registered) xbar master ports, as upstream.
   // ---------------------------------------------------------------------
   for (genvar i = 0; i < NB_MST; i++) begin : gen_err_slave
-    if (i == g6lc_soc::GPIO || i == g6lc_soc::Ethernet
+    if (i == g6lc_soc::GPIO || (i == g6lc_soc::Ethernet && !G6LC_NET_EN)
         || i == g6lc_soc::SPI) begin : gen_slverr
       always_comb begin
         mst_resp[i]          = '0;

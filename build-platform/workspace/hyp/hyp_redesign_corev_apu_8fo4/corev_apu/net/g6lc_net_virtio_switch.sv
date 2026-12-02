@@ -1,0 +1,105 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// Configurable array of stock-ABI virtio-net ports. Each port owns one
+// 0x200-byte virtio-mmio slot above the legacy RX window. The leaf exposes
+// one DMA byte-port per network port so the SoC integration can choose
+// independent DRAM channels or an external width-aware arbitrator.
+
+module g6lc_net_virtio_switch #(
+    parameter integer NumPorts = 1,
+    parameter integer QueueDepth = 256,
+    parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
+    parameter [31:0] SpeedMbps = 1000,
+    parameter [15:0] Mtu = 1500
+) (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    input  logic        testmode_i,
+
+    input  logic        req_i,
+    input  logic        we_i,
+    input  logic [15:0] addr_i,
+    input  logic [31:0] wdata_i,
+    input  logic [3:0]  wstrb_i,
+    output logic [31:0] rdata_o,
+    output logic        rvalid_o,
+    output logic        error_o,
+    output logic [NumPorts-1:0] irq_o,
+
+    output logic [NumPorts-1:0]    mem_req_valid_o,
+    input  logic [NumPorts-1:0]    mem_req_ready_i,
+    output logic [NumPorts-1:0]    mem_req_write_o,
+    output logic [NumPorts*64-1:0] mem_addr_o,
+    output logic [NumPorts*3-1:0]  mem_len_o,
+    output logic [NumPorts*64-1:0] mem_wdata_o,
+    output logic [NumPorts*8-1:0]  mem_wstrb_o,
+    input  logic [NumPorts-1:0]    mem_rsp_valid_i,
+    input  logic [NumPorts*64-1:0] mem_rdata_i,
+
+    output logic [NumPorts-1:0]    eth_tx_valid_o,
+    input  logic [NumPorts-1:0]    eth_tx_ready_i,
+    output logic [NumPorts*8-1:0]  eth_tx_data_o,
+    output logic [NumPorts-1:0]    eth_tx_sof_o,
+    output logic [NumPorts-1:0]    eth_tx_eof_o,
+
+    input  logic [NumPorts-1:0]    eth_rx_valid_i,
+    output logic [NumPorts-1:0]    eth_rx_ready_o,
+    input  logic [NumPorts*8-1:0]  eth_rx_data_i,
+    input  logic [NumPorts-1:0]    eth_rx_last_i
+);
+
+  localparam logic [15:0] VirtioBase = 16'h8000;
+  localparam integer StrideBytes = 16'h200;
+
+  logic [15:0] rel_addr;
+  logic [2:0]  slot;
+  logic        slot_valid;
+  logic [NumPorts-1:0] port_req, port_rvalid, port_error;
+  logic [NumPorts*32-1:0] port_rdata;
+
+  assign rel_addr = addr_i - VirtioBase;
+  assign slot = rel_addr[11:9];
+  assign slot_valid = addr_i >= VirtioBase && slot < NumPorts[2:0] &&
+                      rel_addr < 16'(NumPorts * StrideBytes);
+  assign rvalid_o = req_i;
+  assign error_o = req_i && !slot_valid;
+
+  always_comb begin
+    rdata_o = 32'h0;
+    for (int p = 0; p < NumPorts; p++) begin
+      if (slot_valid && slot == p[2:0]) rdata_o = port_rdata[p*32 +: 32];
+    end
+  end
+
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_port
+    assign port_req[p] = req_i && slot_valid && slot == p[2:0];
+
+    g6lc_net_virtio_port #(
+      .QueueDepth(QueueDepth),
+      .MacAddress(MacBase + 48'(p)),
+      .SpeedMbps(SpeedMbps),
+      .Mtu(Mtu)
+    ) u_port (
+      .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+      .req_i(port_req[p]), .we_i(we_i), .addr_i({7'h0, addr_i[8:0]}),
+      .wdata_i(wdata_i), .wstrb_i(wstrb_i),
+      .rdata_o(port_rdata[p*32 +: 32]), .rvalid_o(port_rvalid[p]),
+      .error_o(port_error[p]), .irq_o(irq_o[p]),
+      .mem_req_valid_o(mem_req_valid_o[p]), .mem_req_ready_i(mem_req_ready_i[p]),
+      .mem_req_write_o(mem_req_write_o[p]), .mem_addr_o(mem_addr_o[p*64 +: 64]),
+      .mem_len_o(mem_len_o[p*3 +: 3]), .mem_wdata_o(mem_wdata_o[p*64 +: 64]),
+      .mem_wstrb_o(mem_wstrb_o[p*8 +: 8]), .mem_rsp_valid_i(mem_rsp_valid_i[p]),
+      .mem_rdata_i(mem_rdata_i[p*64 +: 64]),
+      .eth_tx_valid_o(eth_tx_valid_o[p]), .eth_tx_ready_i(eth_tx_ready_i[p]),
+      .eth_tx_data_o(eth_tx_data_o[p*8 +: 8]), .eth_tx_sof_o(eth_tx_sof_o[p]),
+      .eth_tx_eof_o(eth_tx_eof_o[p]),
+      .eth_rx_valid_i(eth_rx_valid_i[p]), .eth_rx_ready_o(eth_rx_ready_o[p]),
+      .eth_rx_data_i(eth_rx_data_i[p*8 +: 8]), .eth_rx_last_i(eth_rx_last_i[p])
+    );
+  end
+
+  logic unused;
+  assign unused = (|port_rvalid) | (|port_error) | rel_addr[15:12];
+
+endmodule

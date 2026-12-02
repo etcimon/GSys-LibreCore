@@ -55,6 +55,11 @@ module ariane_testharness #(
       (CVA6Cfg.NrHarts < 1) ? 1 : CVA6Cfg.NrHarts;
   // CLINT/PLIC software contexts scale with total harts (Linux DTS cpu@N count)
   localparam int unsigned NR_HARTS = NR_CORES * NR_HARTS_PER_CORE;
+`ifdef G6LC_NET
+  localparam bit G6LC_NET_EN = 1'b1;
+`else
+  localparam bit G6LC_NET_EN = 1'b0;
+`endif
   localparam [7:0] hart_id = '0;
 
   // RVFI
@@ -243,6 +248,12 @@ module ariane_testharness #(
   `AXI_ASSIGN_TO_RESP(ai_dma_sh_resp, slave[2])
 `endif
 `endif
+
+  // Dedicated crossbar initiator port 3 for the G6LC network DMA master.
+  ariane_axi::req_t  net_axi_req;
+  ariane_axi::resp_t net_axi_resp;
+  `AXI_ASSIGN_FROM_REQ(slave[3], net_axi_req)
+  `AXI_ASSIGN_TO_RESP(net_axi_resp, slave[3])
 
 `ifdef G6LC_APU
   localparam int unsigned APU_NB_EXTRA = 3;
@@ -2061,6 +2072,76 @@ module ariane_testharness #(
   `AXI_ASSIGN_FROM_RESP(master[ariane_soc::CLINT], axi_clint_resp)
 
   // ---------------
+  // G6LC network DMA adaptation
+  // ---------------
+  logic        net_mem_req_valid, net_mem_req_ready, net_mem_req_write;
+  logic [63:0] net_mem_addr, net_mem_wdata, net_mem_rdata;
+  logic [2:0]  net_mem_len;
+  logic [7:0]  net_mem_wstrb;
+  logic        net_mem_rsp_valid;
+  logic        net_eth_tx_valid, net_eth_tx_ready, net_eth_tx_sof, net_eth_tx_eof;
+  logic [7:0]  net_eth_tx_data;
+  logic        net_eth_rx_valid, net_eth_rx_ready, net_eth_rx_last;
+  logic [7:0]  net_eth_rx_data;
+
+  logic        nd_req, nd_gnt, nd_we, nd_rvalid, nd_err;
+  logic [63:0] nd_addr, nd_wdata, nd_rdata;
+  logic [7:0]  nd_be;
+  ariane_axi::req_t  net_up_req;
+  ariane_axi::resp_t net_up_resp;
+  logic        net_dma_inflight;
+  logic        net_inval_valid, net_inval_ready, net_inval_done;
+  logic [63:0] net_inval_addr;
+  logic        dma_inval_valid, dma_inval_ready, dma_inval_done;
+  logic [63:0] dma_inval_addr;
+
+  assign net_up_req = '0;
+  // Until a packet-reactor/PHY model is attached, transmitted bytes are
+  // sunk and no receive bytes are injected. This still exercises the DMA,
+  // virtio, driver and interrupt path end to end.
+  assign net_eth_tx_ready = 1'b1;
+  assign net_eth_rx_valid = 1'b0;
+  assign net_eth_rx_data = 8'h0;
+  assign net_eth_rx_last = 1'b0;
+
+  g6lc_net_dma64 i_net_dma64 (
+    .clk_i(clk_i), .rst_ni(ndmreset_n),
+    .mem_req_valid_i(net_mem_req_valid), .mem_req_ready_o(net_mem_req_ready),
+    .mem_req_write_i(net_mem_req_write), .mem_addr_i(net_mem_addr), .mem_len_i(net_mem_len),
+    .mem_wdata_i(net_mem_wdata), .mem_wstrb_i(net_mem_wstrb),
+    .mem_rsp_valid_o(net_mem_rsp_valid), .mem_rdata_o(net_mem_rdata),
+    .dma_req_o(nd_req), .dma_gnt_i(nd_gnt), .dma_we_o(nd_we),
+    .dma_addr_o(nd_addr), .dma_wdata_o(nd_wdata), .dma_be_o(nd_be),
+    .dma_rvalid_i(nd_rvalid), .dma_rdata_i(nd_rdata), .dma_err_i(nd_err)
+  );
+
+  g6lc_storamic_dma_axi #(
+    .IdWidth(ariane_axi::IdWidth), .DmaId('0), .InvalEn(1'b1),
+    .axi_req_t(ariane_axi::req_t), .axi_resp_t(ariane_axi::resp_t)
+  ) i_net_dma_axi (
+    .clk_i(clk_i), .rst_ni(ndmreset_n), .inflight_o(net_dma_inflight),
+    .dma_req_i(nd_req), .dma_gnt_o(nd_gnt), .dma_we_i(nd_we),
+    .dma_addr_i(nd_addr), .dma_wdata_i(nd_wdata), .dma_be_i(nd_be),
+    .dma_rvalid_o(nd_rvalid), .dma_rdata_o(nd_rdata), .dma_err_o(nd_err),
+    .up_req_i(net_up_req), .up_resp_o(net_up_resp),
+    .mst_req_o(net_axi_req), .mst_resp_i(net_axi_resp),
+    .inval_valid_o(net_inval_valid), .inval_addr_o(net_inval_addr),
+    .inval_ready_i(net_inval_ready), .inval_done_i(net_inval_done)
+  );
+
+  // The cluster exposes one Storamic DMA-invalidation sideband. Join the
+  // network writer onto it without changing the cluster/core contract.
+  g6lc_net_inval_join i_dma_inval_join (
+    .clk_i(clk_i), .rst_ni(ndmreset_n),
+    .a_valid_i(storamic_inval_valid), .a_addr_i(storamic_inval_addr),
+    .a_ready_o(storamic_inval_ready), .a_done_o(storamic_inval_done),
+    .b_valid_i(net_inval_valid), .b_addr_i(net_inval_addr),
+    .b_ready_o(net_inval_ready), .b_done_o(net_inval_done),
+    .c_valid_o(dma_inval_valid), .c_addr_o(dma_inval_addr),
+    .c_ready_i(dma_inval_ready), .c_done_i(dma_inval_done)
+  );
+
+  // ---------------
   // Peripherals
   // ---------------
   logic tx, rx;
@@ -2078,7 +2159,8 @@ module ariane_testharness #(
     .InclUART     ( 1'b0                     ),
 `endif
     .InclSPI      ( 1'b0                     ),
-    .InclEthernet ( 1'b0                     )
+    .InclEthernet ( 1'b0                     ),
+    .InclG6lcNet  ( G6LC_NET_EN                 )
   ) i_ariane_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),
@@ -2092,6 +2174,24 @@ module ariane_testharness #(
     .apu_irq_i ( apu_irq                      ),
     .storamic_irq_i ( storamic_irq            ),
     .storamic_virtio_irq_i ( storamic_virtio_irq ),
+    .net_mem_req_valid_o ( net_mem_req_valid ),
+    .net_mem_req_ready_i ( net_mem_req_ready ),
+    .net_mem_req_write_o ( net_mem_req_write ),
+    .net_mem_addr_o ( net_mem_addr ),
+    .net_mem_len_o ( net_mem_len ),
+    .net_mem_wdata_o ( net_mem_wdata ),
+    .net_mem_wstrb_o ( net_mem_wstrb ),
+    .net_mem_rsp_valid_i ( net_mem_rsp_valid ),
+    .net_mem_rdata_i ( net_mem_rdata ),
+    .net_eth_tx_valid_o ( net_eth_tx_valid ),
+    .net_eth_tx_ready_i ( net_eth_tx_ready ),
+    .net_eth_tx_data_o ( net_eth_tx_data ),
+    .net_eth_tx_sof_o ( net_eth_tx_sof ),
+    .net_eth_tx_eof_o ( net_eth_tx_eof ),
+    .net_eth_rx_valid_i ( net_eth_rx_valid ),
+    .net_eth_rx_ready_o ( net_eth_rx_ready ),
+    .net_eth_rx_data_i ( net_eth_rx_data ),
+    .net_eth_rx_last_i ( net_eth_rx_last ),
     .rx_i      ( rx                           ),
     .tx_o      ( tx                           ),
     .eth_txck  ( ),
@@ -2255,10 +2355,10 @@ module ariane_testharness #(
     .ai_dma_inval_addr_i    ( ai_dma_inval_addr     ),
     .ai_dma_inval_ready_o   ( ai_dma_inval_ready    ),
     .ai_dma_inval_done_o    ( ai_dma_inval_done     ),
-    .storamic_dma_inval_valid_i ( storamic_inval_valid ),
-    .storamic_dma_inval_addr_i  ( storamic_inval_addr  ),
-    .storamic_dma_inval_ready_o ( storamic_inval_ready ),
-    .storamic_dma_inval_done_o  ( storamic_inval_done  ),
+    .storamic_dma_inval_valid_i ( dma_inval_valid ),
+    .storamic_dma_inval_addr_i  ( dma_inval_addr  ),
+    .storamic_dma_inval_ready_o ( dma_inval_ready ),
+    .storamic_dma_inval_done_o  ( dma_inval_done  ),
     .ai_isl_retired_ticket_i( ai_isl_retired_ticket ),
     .ai_isl_last_ticket_i   ( ai_isl_last_ticket    ),
     .ai_isl_last_status_i   ( ai_isl_last_status    ),

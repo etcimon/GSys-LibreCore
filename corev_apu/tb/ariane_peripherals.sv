@@ -20,6 +20,7 @@ module ariane_peripherals #(
     parameter bit InclUART     = 1,
     parameter bit InclSPI      = 0,
     parameter bit InclEthernet = 0,
+    parameter bit InclG6lcNet  = 0,
     parameter bit InclGPIO     = 0,
     parameter bit InclTimer    = 1
 ) (
@@ -41,6 +42,25 @@ module ariane_peripherals #(
     input  logic       storamic_irq_i  ,
     // Storamic virtio-blk transport 0 IRQ → PLIC source 11 / irq_sources[10]
     input  logic       storamic_virtio_irq_i,
+    // G6LC virtio-net DMA byte-port and byte-wide PHY seam
+    output logic       net_mem_req_valid_o,
+    input  logic       net_mem_req_ready_i,
+    output logic       net_mem_req_write_o,
+    output logic [63:0] net_mem_addr_o,
+    output logic [2:0]  net_mem_len_o,
+    output logic [63:0] net_mem_wdata_o,
+    output logic [7:0]  net_mem_wstrb_o,
+    input  logic       net_mem_rsp_valid_i,
+    input  logic [63:0] net_mem_rdata_i,
+    output logic       net_eth_tx_valid_o,
+    input  logic       net_eth_tx_ready_i,
+    output logic [7:0]  net_eth_tx_data_o,
+    output logic       net_eth_tx_sof_o,
+    output logic       net_eth_tx_eof_o,
+    input  logic       net_eth_rx_valid_i,
+    output logic       net_eth_rx_ready_o,
+    input  logic [7:0]  net_eth_rx_data_i,
+    input  logic       net_eth_rx_last_i,
     // UART
     input  logic       rx_i            ,
     output logic       tx_o            ,
@@ -517,25 +537,113 @@ module ariane_peripherals #(
     // ---------------
     // 4. Ethernet
     // ---------------
-    if (0)
-      begin
-      end
-    else
-      begin
-        assign irq_sources [2] = 1'b0;
-        assign ethernet.aw_ready = 1'b1;
-        assign ethernet.ar_ready = 1'b1;
-        assign ethernet.w_ready = 1'b1;
+    if (InclG6lcNet) begin : gen_g6lc_net
+      logic net_reg_req, net_reg_we, net_reg_error;
+      logic [15:0] net_reg_addr;
+      logic [31:0] net_reg_wdata, net_reg_rdata;
+      logic [3:0] net_reg_wstrb;
+      logic [0:0] net_irq;
+      logic [0:0] net_mrv, net_mrr, net_mrw, net_msrv;
+      logic [63:0] net_ma, net_mwd, net_mrd;
+      logic [2:0] net_ml;
+      logic [7:0] net_mws;
+      logic [0:0] net_txv, net_txr, net_txs, net_txe, net_rxv, net_rxr, net_rxl;
+      logic [7:0] net_txd, net_rxd;
 
-        assign ethernet.b_valid = ethernet.aw_valid;
-        assign ethernet.b_id = ethernet.aw_id;
-        assign ethernet.b_resp = axi_pkg::RESP_SLVERR;
-        assign ethernet.b_user = '0;
+      g6lc_net_axi_slave32 #(
+        .AxiIdWidth(AxiIdWidth), .AxiUserWidth(AxiUserWidth)
+      ) i_net_axi_slave (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .aw_id_i(ethernet.aw_id), .aw_addr_i(ethernet.aw_addr), .aw_len_i(ethernet.aw_len),
+        .aw_size_i(ethernet.aw_size), .aw_valid_i(ethernet.aw_valid), .aw_ready_o(ethernet.aw_ready),
+        .w_data_i(ethernet.w_data), .w_strb_i(ethernet.w_strb), .w_last_i(ethernet.w_last),
+        .w_valid_i(ethernet.w_valid), .w_ready_o(ethernet.w_ready),
+        .b_id_o(ethernet.b_id), .b_resp_o(ethernet.b_resp), .b_user_o(ethernet.b_user),
+        .b_valid_o(ethernet.b_valid), .b_ready_i(ethernet.b_ready),
+        .ar_id_i(ethernet.ar_id), .ar_addr_i(ethernet.ar_addr), .ar_len_i(ethernet.ar_len),
+        .ar_size_i(ethernet.ar_size), .ar_valid_i(ethernet.ar_valid), .ar_ready_o(ethernet.ar_ready),
+        .r_id_o(ethernet.r_id), .r_data_o(ethernet.r_data), .r_resp_o(ethernet.r_resp),
+        .r_last_o(ethernet.r_last), .r_user_o(ethernet.r_user), .r_valid_o(ethernet.r_valid),
+        .r_ready_i(ethernet.r_ready),
+        .reg_req_o(net_reg_req), .reg_we_o(net_reg_we), .reg_addr_o(net_reg_addr),
+        .reg_wdata_o(net_reg_wdata), .reg_wstrb_o(net_reg_wstrb),
+        .reg_rdata_i(net_reg_rdata), .reg_error_i(net_reg_error)
+      );
 
-        assign ethernet.r_valid = ethernet.ar_valid;
-        assign ethernet.r_resp = axi_pkg::RESP_SLVERR;
-        assign ethernet.r_data = 'hdeadbeef;
-        assign ethernet.r_last = 1'b1;
+      g6lc_net_virtio_switch #(
+        .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
+      ) i_g6lc_net (
+        .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
+        .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),
+        .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(net_reg_rdata),
+        .rvalid_o(), .error_o(net_reg_error), .irq_o(net_irq),
+        .mem_req_valid_o(net_mrv), .mem_req_ready_i(net_mrr), .mem_req_write_o(net_mrw),
+        .mem_addr_o(net_ma), .mem_len_o(net_ml), .mem_wdata_o(net_mwd), .mem_wstrb_o(net_mws),
+        .mem_rsp_valid_i(net_msrv), .mem_rdata_i(net_mrd),
+        .eth_tx_valid_o(net_txv), .eth_tx_ready_i(net_txr), .eth_tx_data_o(net_txd),
+        .eth_tx_sof_o(net_txs), .eth_tx_eof_o(net_txe),
+        .eth_rx_valid_i(net_rxv), .eth_rx_ready_o(net_rxr), .eth_rx_data_i(net_rxd),
+        .eth_rx_last_i(net_rxl)
+      );
+
+      assign irq_sources[2] = 1'b0;
+      assign irq_sources[11] = net_irq[0];
+      assign net_mem_req_valid_o = net_mrv[0];
+      assign net_mrr[0] = net_mem_req_ready_i;
+      assign net_mem_req_write_o = net_mrw[0];
+      assign net_mem_addr_o = net_ma;
+      assign net_mem_len_o = net_ml;
+      assign net_mem_wdata_o = net_mwd;
+      assign net_mem_wstrb_o = net_mws;
+      assign net_msrv[0] = net_mem_rsp_valid_i;
+      assign net_mrd = net_mem_rdata_i;
+      assign net_eth_tx_valid_o = net_txv[0];
+      assign net_txr[0] = net_eth_tx_ready_i;
+      assign net_eth_tx_data_o = net_txd;
+      assign net_eth_tx_sof_o = net_txs[0];
+      assign net_eth_tx_eof_o = net_txe[0];
+      assign net_rxv[0] = net_eth_rx_valid_i;
+      assign net_eth_rx_ready_o = net_rxr[0];
+      assign net_rxd = net_eth_rx_data_i;
+      assign net_rxl[0] = net_eth_rx_last_i;
+
+      // Legacy RGMII pins are unused by the byte-stream integration seam.
+      assign eth_rst_n = 1'b0;
+      assign eth_tx_en = 1'b0;
+      assign eth_txd = 4'h0;
+      assign eth_mdc = 1'b0;
+    end else begin : gen_no_g6lc_net
+      assign irq_sources [2] = 1'b0;
+      assign irq_sources [11] = 1'b0;
+      assign ethernet.aw_ready = 1'b1;
+      assign ethernet.ar_ready = 1'b1;
+      assign ethernet.w_ready = 1'b1;
+
+      assign ethernet.b_valid = ethernet.aw_valid;
+      assign ethernet.b_id = ethernet.aw_id;
+      assign ethernet.b_resp = axi_pkg::RESP_SLVERR;
+      assign ethernet.b_user = '0;
+
+      assign ethernet.r_valid = ethernet.ar_valid;
+      assign ethernet.r_resp = axi_pkg::RESP_SLVERR;
+      assign ethernet.r_data = 'hdeadbeef;
+      assign ethernet.r_last = 1'b1;
+
+      assign net_mem_req_valid_o = 1'b0;
+      assign net_mem_req_write_o = 1'b0;
+      assign net_mem_addr_o = 64'h0;
+      assign net_mem_len_o = 3'h0;
+      assign net_mem_wdata_o = 64'h0;
+      assign net_mem_wstrb_o = 8'h0;
+      assign net_eth_tx_valid_o = 1'b0;
+      assign net_eth_tx_data_o = 8'h0;
+      assign net_eth_tx_sof_o = 1'b0;
+      assign net_eth_tx_eof_o = 1'b0;
+      assign net_eth_rx_ready_o = 1'b0;
+      assign eth_rst_n = 1'b0;
+      assign eth_tx_en = 1'b0;
+      assign eth_txd = 4'h0;
+      assign eth_mdc = 1'b0;
     end
 
     // ---------------

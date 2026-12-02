@@ -21,7 +21,7 @@ package g6lc_soc;
 
   // Crossbar initiator ports (Pulp "slave ports"): core/cluster, debug master,
   // and Xg6lcai island desc-fetch DMA (idle when MatrixEn=0).
-  localparam NrSlaves = 3; // actually masters, but slaves on the crossbar
+  localparam NrSlaves = 4; // actually masters, but slaves on the crossbar
 
   typedef enum int unsigned {
     DRAM     = 0,

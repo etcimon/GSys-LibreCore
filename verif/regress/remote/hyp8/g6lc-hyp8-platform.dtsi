@@ -85,6 +85,16 @@
             riscv,ndev = <30>;
         };
 
+        // G6LC first-party virtio-net transport. The device occupies the
+        // first virtio-mmio slot inside the legacy 64 KiB Ethernet aperture
+        // (0x3000_0000 + 0x8000); PLIC source 12 is irq_sources[11] in RTL.
+        virtio_mmio@30008000 {
+            compatible = "virtio,mmio";
+            reg = <0x0 0x30008000 0x0 0x200>;
+            interrupt-parent = <&PLIC0>;
+            interrupts = <12>;
+        };
+
         uart@10000000 {
             compatible = "ns16550a";
             reg = <0x0 0x10000000 0x0 0x1000>;
