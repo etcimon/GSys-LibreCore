@@ -20705,3 +20705,16 @@ commit. It only preserves the completion/exception fact needed for the
 same-cycle control decision. This is consistent with the intended repair:
 dead speculative state is still flushed, but the completion visibility edge
 no longer oscillates with `flush_ctrl_ex`.
+
+## 2026-12-02 — Positive/error autostop coverage hardened
+
+The live positive-evidence watcher was missing two important evidence classes:
+it did not treat `procd:` userspace output as positive, and it scanned only
+`uart.txt` for `%Error` even though Verilator errors appear in `run-hyp8.log`.
+The watcher now recognizes procd output as positive userspace evidence and
+scans both UART and run logs for `%Error` / `Active region did not converge`.
+It still force-ingests before stopping any witness. The corrected watcher was
+syntax-checked and restarted remotely as pid 2050726; no witness process was
+interrupted. Current positions before the update were canonical 1.41525B,
+store-only mini 86.45M, and combined-repair mini 97.60M cycles, all without
+active error evidence.
