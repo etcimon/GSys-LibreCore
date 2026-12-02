@@ -20540,3 +20540,15 @@ At the same time both repaired mini witnesses remain exactly trajectory-matched 
 - combined store+zicclsm repair: zero mismatches through **30.10M** compared cycles / 602 overlaps; live at about **32.05M** cycles.
 
 Neither has reached the decisive 134.25M-cycle prior abort point. Canonical is healthy at about **1.3419B** cycles.
+
+
+### Active evidence force-ingested during validation
+
+Force ingestion now preserves current evidence for the canonical and both repair-validation witnesses:
+
+- canonical: 27,248 events, 672 census rows, 268 UART events, 26,880 PC samples, last_cycle **1,344,000,000**, verdict `no-shell`;
+- store-only mini: 918 events, 109 UART events, 902 PC samples, last_cycle **45.10M**, verdict `no-shell`;
+- combined-repair mini: 683 events, 84 UART events, 676 PC samples, last_cycle **33.80M**, verdict `no-shell`;
+- paused imcr8sf fast full-rootfs diagnostic: 643 events, 89 UART events, 636 PC samples, last_cycle **31.80M**, verdict `no-shell`.
+
+No witness has panic, oops, BUG, shell-prompt, procd, or userspace-completion evidence yet. The canonical witness remains finite late-init work; both mini witnesses remain pre-134.25M convergence validation points.
