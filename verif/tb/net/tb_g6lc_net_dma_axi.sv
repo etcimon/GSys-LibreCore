@@ -197,13 +197,15 @@ module tb_g6lc_net_dma_axi;
       end
       if (areq.w_valid && aresp.w_ready) write_beat_count++;
       iv_q <= iv;
-      if (iv && !iv_q) begin
+      if (iv && ir) begin
         inval_seen <= 1;
         if ((inval_count == 0 && ia !== 64'h3000) ||
             (inval_count == 1 && ia !== 64'h3040) ||
-            (inval_count == 2 && ia !== 64'h3040) ||
-            (inval_count == 3 && ia !== 64'h3080) ||
-            inval_count > 3) begin
+            (inval_count == 2 && ia !== 64'h3050) ||
+            (inval_count == 3 && ia !== 64'h3070) ||
+            (inval_count == 4 && ia !== 64'h3080) ||
+            (inval_count == 5 && ia !== 64'h3090) ||
+            inval_count > 5) begin
           $display("FAIL invalidation %0d address %x", inval_count, ia); errors++;
         end
         inval_count++;
@@ -305,7 +307,7 @@ module tb_g6lc_net_dma_axi;
 
     // Four contiguous aligned writes are accepted back to back, coalesced
     // into one four-beat AXI write burst, and produce four ordered leaf-level
-    // write-completion responses after the single burst invalidation.
+    // write-completion responses after the burst invalidations.
     for (int i = 0; i < 4; i++) begin
       @(negedge clk); req=1; we=1; addr=64'h3040 + 64'(i) * 64'd8;
       wdata=64'h1000 + 64'(i); be=8'hff;
@@ -320,7 +322,7 @@ module tb_g6lc_net_dma_axi;
     end
 
     // A four-write contiguous run crossing a 64-byte cache line splits so one
-    // invalidation sideband exactly covers each burst: one beat then three.
+    // invalidation sideband iterates over every 16-byte L1 line in each burst: one beat then three.
     for (int i = 0; i < 4; i++) begin
       @(negedge clk); req=1; we=1; addr=64'h3078 + 64'(i) * 64'd8;
       wdata=64'h2000 + 64'(i); be=8'hff;

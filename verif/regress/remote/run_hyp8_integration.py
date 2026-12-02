@@ -121,6 +121,7 @@ TESTS = [
     ('hyp8_net_virtio_mmio', 'verif/tests/custom/hyp8_net_virtio_mmio.S', '80001000'),
     ('hyp8_net_virtio_loopback_asm', 'verif/tests/custom/hyp8_net_virtio_loopback_asm.S', '80001000'),
     ('hyp8_net_virtio_cache_coherence', 'verif/tests/custom/hyp8_net_virtio_cache_coherence.S', '80001000'),
+    ('hyp8_net_virtio_l1line_coherence', 'verif/tests/custom/hyp8_net_virtio_l1line_coherence.S', '80001000'),
     ('hyp8_net_virtio_dirty_coherence', 'verif/tests/custom/hyp8_net_virtio_dirty_coherence.S', '80001000'),
     # rfix131a-03: wrong-path loads with a null / garbage base under Sv39
     # request no page-table walk (log grade: no [ptw-err], no [mmu-ife]).

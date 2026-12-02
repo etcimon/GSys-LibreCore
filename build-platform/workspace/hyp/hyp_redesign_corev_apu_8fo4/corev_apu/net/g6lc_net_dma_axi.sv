@@ -11,8 +11,9 @@
 // same-ID read data in order, so no response tags are required. Writes remain
 // queued contiguous writes are coalesced into fixed-ID INCR bursts of up to
 // four naturally aligned beats. Write bursts are still serialized through
-// AW/W/B and the device-write cache-invalidation sideband; coalescing never
-// crosses a cache line, so one invalidation covers each burst. A write is
+// AW/W/B and the device-write cache-invalidation sideband. Coalescing never
+// crosses a 64-byte memory-system line, while the sideband iterates over every
+// smaller L1 cache line intersected by the burst. A write is
 // accepted only after previously accepted reads have returned, and no read is
 // accepted while queued writes or a write burst are active. This preserves the
 // read/write ordering contract while allowing write acceptance and response
@@ -27,6 +28,7 @@ module g6lc_net_dma_axi #(
   parameter integer IdWidth = 4,
   parameter logic [IdWidth-1:0] DmaId = '0,
   parameter bit InvalEn = 1'b0,
+  parameter integer InvalLineBytes = 16,
   parameter integer ReadDepth = 8,
   parameter integer BurstBeats = 4,
   parameter integer BurstWait = 3,
@@ -61,6 +63,7 @@ module g6lc_net_dma_axi #(
   localparam logic [PtrW+1:0] ReadDepthTotal = (PtrW+2)'(ReadDepth);
   localparam logic [3:0] BurstBeatsCount = 4'(BurstBeats);
   localparam logic [1:0] BurstWaitCount = 2'(BurstWait);
+  localparam integer InvalLineShift = $clog2(InvalLineBytes);
 
   typedef enum logic [2:0] {WIdle, WAddr, WWait, WInv, WInvWait, WDone} wphase_t;
 
@@ -78,6 +81,7 @@ module g6lc_net_dma_axi #(
   logic [PtrW:0] wrq_count_q;
   logic [1:0] wr_issue_delay_q;
   logic [3:0] wburst_len_q, wbeat_idx_q, wrsp_left_q;
+  logic [63:0] inval_addr_q, inval_last_q;
 
   logic [63:0] rd_addr_q [ReadDepth];
   logic rd_contig_q [ReadDepth];
@@ -128,6 +132,10 @@ module g6lc_net_dma_axi #(
   function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
     if (ptr == PtrW'(ReadDepth-1)) return '0;
     return ptr + 1'b1;
+  endfunction
+
+  function automatic logic [63:0] inval_line_align(input logic [63:0] addr);
+    return (addr >> InvalLineShift) << InvalLineShift;
   endfunction
 
   function automatic logic [PtrW-1:0] ptr_add(input logic [PtrW-1:0] ptr,
@@ -230,7 +238,7 @@ module g6lc_net_dma_axi #(
   assign dma_rdata_o = (wphase_q == WDone) ? 64'h0 : mst_resp_i.r.data;
   assign dma_err_o = (wphase_q == WDone) ? werr_q : mst_resp_i.r.resp[1];
   assign inval_valid_o = InvalEn && (wphase_q == WInv);
-  assign inval_addr_o = waddr_q & ~64'h3F;
+  assign inval_addr_o = inval_addr_q;
   assign inflight_o = rst_ni && (write_busy || (rd_count_q != 0) || (rd_out_q != 0));
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -248,6 +256,8 @@ module g6lc_net_dma_axi #(
       wburst_len_q <= '0;
       wbeat_idx_q <= '0;
       wrsp_left_q <= '0;
+      inval_addr_q <= '0;
+      inval_last_q <= '0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
@@ -298,6 +308,8 @@ module g6lc_net_dma_axi #(
           if ((wrq_count_q != 0) && write_window_done) begin
             waddr_q <= wrq_head0;
             wburst_len_q <= wburst_len;
+            inval_addr_q <= inval_line_align(wrq_head0);
+            inval_last_q <= inval_line_align(wrq_head0 + ((64'(wburst_len) << 3) - 64'd1));
             werr_q <= 1'b0;
             wphase_q <= WAddr;
           end
@@ -322,8 +334,12 @@ module g6lc_net_dma_axi #(
         WInv: begin
           if (inval_ready_i) begin
             if (inval_done_i) begin
-              wphase_q <= WDone;
               wrsp_left_q <= wburst_len_q;
+              if (inval_addr_q == inval_last_q) begin
+                wphase_q <= WDone;
+              end else begin
+                inval_addr_q <= inval_addr_q + 64'(InvalLineBytes);
+              end
             end else begin
               wphase_q <= WInvWait;
             end
@@ -331,8 +347,13 @@ module g6lc_net_dma_axi #(
         end
         WInvWait: begin
           if (inval_done_i) begin
-            wphase_q <= WDone;
             wrsp_left_q <= wburst_len_q;
+            if (inval_addr_q == inval_last_q) begin
+              wphase_q <= WDone;
+            end else begin
+              inval_addr_q <= inval_addr_q + 64'(InvalLineBytes);
+              wphase_q <= WInv;
+            end
           end
         end
         WDone: begin
