@@ -83,6 +83,18 @@ module tb_g6lc_net_virtio_mmio;
     rr(16'h060,tmp); chk(tmp,32'h2,"config interrupt status");
     rr(16'h0fc,tmp); chk(tmp,32'h1,"config generation");
 
+    // VIRTIO_F_RING_RESET is offered and negotiated in the feature bitmap.
+    // Resetting queue 0 must clear only that queue; the implementation is
+    // synchronous, so a following read already observes reset completion (0).
+    wr(16'h030,0);
+    wr(16'h0c0,1);
+    rr(16'h0c0,tmp); chk(tmp,32'h0,"queue0 reset complete");
+    rr(16'h070,tmp); chk(tmp,32'h0f,"ring reset preserves status");
+    #1 if(qe!==2'b10) begin $display("FAIL ring reset queue enables got %b",qe); errors++; end
+    rr(16'h038,tmp); chk(tmp,0,"queue0 size cleared");
+    wr(16'h030,1);
+    rr(16'h038,tmp); chk(tmp,8,"queue1 size preserved");
+
     rr(16'h100,tmp); chk(tmp,32'h00000001,"mac bytes 0..3");
     rr(16'h104,tmp); chk(tmp,32'h00010200,"mac bytes 4..5 + link status");
     rr(16'h108,tmp); chk(tmp,{16'd1500,16'd1},"mtu/max pairs");
