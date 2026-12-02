@@ -20552,3 +20552,25 @@ Force ingestion now preserves current evidence for the canonical and both repair
 - paused imcr8sf fast full-rootfs diagnostic: 643 events, 89 UART events, 636 PC samples, last_cycle **31.80M**, verdict `no-shell`.
 
 No witness has panic, oops, BUG, shell-prompt, procd, or userspace-completion evidence yet. The canonical witness remains finite late-init work; both mini witnesses remain pre-134.25M convergence validation points.
+
+
+### Canonical is tracking the prior shell-reaching witness almost exactly
+
+Fresh force-ingestion at **1.34525B** cycles captured the next canonical late-init UART milestones. First-pass cycle attribution now shows:
+
+| milestone | canonical2500r | prior shell-reaching scalar |
+|---|---:|---:|
+| io scheduler registered | 1.22370B | 1.22772B |
+| switchtec loaded | 1.22655B | 1.23048B |
+| Serial 8250 driver | 1.31400B | 1.31570B |
+| console ttyS0 enabled | 1.32090B | 1.32252B |
+| usb-storage registered | 1.33805B | 1.33947B |
+| EDAC device registration | 1.33970B | 1.34115B |
+| SDHCI driver registration | 1.34075B | 1.34214B |
+| `clk: Disabling unused clocks` | not yet | 1.42542B |
+| `Run /init` | not yet | 1.43064B |
+| shell job-control evidence | not yet | 1.53660B |
+
+The active canonical witness is therefore not merely in the same phase; it is currently about **1.4M cycles ahead** of the prior shell-reaching witness at the SDHCI milestone. The repeated lines are expected console-handoff replay artifacts, not duplicate driver execution. If the prior trajectory remains representative, the next decisive canonical milestone is `clk: Disabling unused clocks` roughly 80M cycles after the current point, followed by `Run /init` and then userspace/shell evidence. No acceptance parameter or canonical asset was changed.
+
+Autostop verification: the live positive-evidence watcher includes the canonical tag and matches `Please press Enter to activate this console`, `can't access tty`, and `/bin/sh:.*job control`; it force-ingests before terminating the witness. It also treats `%Error` as an error signature, so a Verilator convergence abort in either mini validation witness is captured.
