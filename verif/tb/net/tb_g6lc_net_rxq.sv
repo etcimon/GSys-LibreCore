@@ -1,0 +1,78 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+
+module tb_g6lc_net_rxq;
+  logic clk=0,rst_n=0;
+  logic enable=0,notify=0,nc;
+  logic mrv,mrr,mrw; logic [63:0] ma,mwd; logic [2:0] ml; logic [7:0] mws;
+  logic msrv=0; logic [63:0] mrd;
+  logic rxv=0,rxr,rxl=0,rxe=0; logic [7:0] rxd=0;
+  logic ue,busy,fault,drop; logic [15:0] la;
+  logic [7:0] mem [0:65535];
+  int errors=0; int i;
+  logic [63:0] desc_base=64'h1000, avail_base=64'h2000, used_base=64'h3000;
+
+  always #5 clk=~clk;
+  assign mrr=1'b1;
+  g6lc_net_rxq dut(.clk_i(clk),.rst_ni(rst_n),.enable_i(enable),.notify_i(notify),.notify_clear_o(nc),
+    .desc_base_i(desc_base),.avail_base_i(avail_base),.used_base_i(used_base),.queue_num_i(16'd8),
+    .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
+    .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),
+    .rx_valid_i(rxv),.rx_ready_o(rxr),.rx_data_i(rxd),.rx_last_i(rxl),.rx_error_i(rxe),
+    .used_event_o(ue),.last_avail_o(la),.busy_o(busy),.fault_o(fault),.packet_dropped_o(drop));
+
+  always_ff @(posedge clk) begin
+    if (mrv && mrr) begin
+      if (mrw) begin
+        for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
+        msrv <= 1'b0;
+      end else begin
+        for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
+        msrv <= 1'b1;
+      end
+    end else msrv <= 1'b0;
+  end
+
+  task automatic put16(input logic [15:0] a,input logic [15:0] d); begin mem[a]=d[7:0]; mem[a+1]=d[15:8]; end endtask
+  task automatic put32(input logic [15:0] a,input logic [31:0] d); begin for(int b=0;b<4;b++) mem[a+b]=d[b*8 +: 8]; end endtask
+  task automatic put64(input logic [15:0] a,input logic [63:0] d); begin for(int b=0;b<8;b++) mem[a+b]=d[b*8 +: 8]; end endtask
+  function automatic logic [31:0] rd32(input logic [15:0] a); return {mem[a+3],mem[a+2],mem[a+1],mem[a]}; endfunction
+  function automatic logic [15:0] rd16(input logic [15:0] a); return {mem[a+1],mem[a]}; endfunction
+  task automatic rxbyte(input logic [7:0] d,input logic last);
+    begin @(negedge clk); rxd=d; rxl=last; rxv=1; @(negedge clk); rxv=0; rxl=0; end
+  endtask
+
+  initial begin
+    for(i=0;i<65536;i++) mem[i]=8'hff;
+    // desc0: writable 12-byte virtio header; desc1: writable 128-byte packet buffer.
+    put64(16'h1000,64'h4000); put32(16'h1008,32'd12); put16(16'h100c,16'h0003); put16(16'h100e,16'd1);
+    put64(16'h1010,64'h5000); put32(16'h1018,32'd128); put16(16'h101c,16'h0002); put16(16'h101e,16'h0);
+    put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
+
+    repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
+    // Feed a 60-byte frame without FCS, as emitted by g6lc_net_mac_rx.
+    for(i=0;i<60;i++) begin
+      if(i==0) rxbyte(8'hd0,0);
+      else if(i<6) rxbyte(8'hd0+i,0);
+      else if(i<12) rxbyte(8'ha0+(i-6),0);
+      else if(i==12) rxbyte(8'h08,0);
+      else if(i==13) rxbyte(8'h00,0);
+      else rxbyte(8'h0,i==59);
+    end
+    repeat(1200) @(negedge clk);
+
+    for(i=0;i<12;i++) if(mem[16'h4000+i]!==8'h0) begin $display("FAIL rx hdr byte %0d %02x",i,mem[16'h4000+i]); errors++; end
+    if(mem[16'h5000]!==8'hd0 || mem[16'h5005]!==8'hd5 || mem[16'h5006]!==8'ha0 || mem[16'h500c]!==8'h08 || mem[16'h500d]!==8'h00) begin
+      $display("FAIL rx payload content"); errors++;
+    end
+    if(rd32(16'h3004)!==32'd0) begin $display("FAIL used id %08x",rd32(16'h3004)); errors++; end
+    if(rd32(16'h3008)!==32'd72) begin $display("FAIL used len %08x exp 72",rd32(16'h3008)); errors++; end
+    if(rd16(16'h3002)!==16'd1) begin $display("FAIL used idx %04x",rd16(16'h3002)); errors++; end
+    if(la!==16'd1) begin $display("FAIL last avail %04x",la); errors++; end
+    if(fault) begin $display("FAIL rxq fault"); errors++; end
+
+    if(errors==0) $display("PASS tb_g6lc_net_rxq");
+    else $fatal(1,"FAIL tb_g6lc_net_rxq errors=%0d",errors);
+    $finish;
+  end
+endmodule

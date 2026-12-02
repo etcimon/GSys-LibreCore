@@ -1,0 +1,345 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// Correctness-first virtio-net TX queue engine for one split virtqueue.
+// It walks one descriptor chain at a time, copies the Ethernet payload into
+// a bounded store-and-forward buffer, emits that payload as a contiguous
+// frame stream, then publishes the used-ring element. The packet memory is
+// a leaf-level implementation point for a later SRAM-backed wide FIFO.
+
+module g6lc_net_txq #(
+    parameter integer MaxPacketBytes = 2048,
+    parameter integer MaxChainDesc = 8
+) (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+
+    input  logic        enable_i,
+    input  logic        notify_i,
+    output logic        notify_clear_o,
+    input  logic [63:0] desc_base_i,
+    input  logic [63:0] avail_base_i,
+    input  logic [63:0] used_base_i,
+    input  logic [15:0] queue_num_i,
+
+    output logic        mem_req_valid_o,
+    input  logic        mem_req_ready_i,
+    output logic        mem_req_write_o,
+    output logic [63:0] mem_addr_o,
+    output logic [2:0]  mem_len_o,
+    output logic [63:0] mem_wdata_o,
+    output logic [7:0]  mem_wstrb_o,
+    input  logic        mem_rsp_valid_i,
+    input  logic [63:0] mem_rdata_i,
+
+    output logic        frame_valid_o,
+    input  logic        frame_ready_i,
+    output logic [7:0]  frame_data_o,
+    output logic        frame_last_o,
+
+    output logic        used_event_o,
+    output logic [15:0] last_avail_o,
+    output logic        busy_o,
+    output logic        fault_o
+);
+
+  typedef enum logic [4:0] {
+    S_IDLE, S_AVIDX_REQ, S_AVIDX_WAIT, S_AVAIL_REQ, S_AVAIL_WAIT,
+    S_DADDR_REQ, S_DADDR_WAIT, S_DMETA_REQ, S_DMETA_WAIT,
+    S_PAYLOAD_REQ, S_PAYLOAD_WAIT, S_PAYLOAD_STORE, S_CHAIN,
+    S_EMIT, S_PUB_ID, S_PUB_LEN, S_PUB_IDX, S_DONE
+  } state_e;
+
+  state_e state_q;
+  logic [15:0] last_avail_q, ring_pos_q, used_idx_q, used_pos_q;
+  logic [15:0] avail_idx_q, head_q, desc_idx_q, first_head_q;
+  logic [63:0] desc_addr_q, payload_addr_q;
+  logic [31:0] desc_len_q, payload_left_q;
+  logic [15:0] desc_flags_q, desc_next_q;
+  logic [3:0] chain_count_q;
+  logic [15:0] pkt_len_q, emit_pos_q;
+  logic [7:0] pkt_mem [0:MaxPacketBytes-1];
+  logic [63:0] rsp_q;
+  logic [2:0] rsp_len_q;
+  logic [2:0] req_len_q;
+  logic [2:0] store_pos_q;
+  logic fault_q, drop_q;
+
+  wire desc_fire = mem_req_valid_o && mem_req_ready_i && !mem_req_write_o;
+  wire wr_fire   = mem_req_valid_o && mem_req_ready_i && mem_req_write_o;
+
+  assign busy_o = state_q != S_IDLE;
+  assign fault_o = fault_q;
+  assign last_avail_o = last_avail_q;
+  assign frame_valid_o = state_q == S_EMIT;
+  assign frame_data_o = pkt_mem[emit_pos_q];
+  assign frame_last_o = (emit_pos_q == pkt_len_q - 16'd1);
+  assign used_event_o = state_q == S_DONE;
+
+  function automatic logic [15:0] wrap_inc(input logic [15:0] value,
+                                           input logic [15:0] num);
+    return (value + 16'd1 == num) ? 16'd0 : value + 16'd1;
+  endfunction
+
+  function automatic logic [63:0] used_elem_addr(input logic [15:0] pos);
+    return used_base_i + 64'd4 + {45'h0, pos, 3'b000};
+  endfunction
+
+  logic [63:0] used_elem_a;
+  assign used_elem_a = used_elem_addr(used_pos_q);
+
+  // Memory request mux. Reads are exact-length little-endian accesses in this
+  // leaf abstraction; writes are naturally aligned strobed 32/16-bit fields.
+  always_comb begin
+    mem_req_valid_o = 1'b0;
+    mem_req_write_o = 1'b0;
+    mem_addr_o = 64'h0;
+    mem_len_o = 3'd0;
+    mem_wdata_o = 64'h0;
+    mem_wstrb_o = 8'h0;
+    unique case (state_q)
+      S_AVIDX_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = avail_base_i + 64'd2;
+        mem_len_o = 3'd2;
+      end
+      S_AVAIL_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = avail_base_i + 64'd4 + {48'h0, ring_pos_q, 1'b0};
+        mem_len_o = 3'd2;
+      end
+      S_DADDR_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+        mem_len_o = 3'd0; // zero encodes eight bytes in this leaf interface
+      end
+      S_DMETA_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+        mem_len_o = 3'd0;
+      end
+      S_PAYLOAD_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = payload_addr_q;
+        mem_len_o = (payload_left_q >= 32'd8) ? 3'd0 : payload_left_q[2:0];
+      end
+      S_PUB_ID: begin
+        mem_req_valid_o = 1'b1;
+        mem_req_write_o = 1'b1;
+        mem_addr_o = used_elem_a & ~64'h7;
+        mem_wstrb_o = used_elem_a[2] ? 8'hf0 : 8'h0f;
+        mem_wdata_o = used_elem_a[2] ? {32'(first_head_q),32'h0}
+                                                    : {32'h0,32'(first_head_q)};
+      end
+      S_PUB_LEN: begin
+        mem_req_valid_o = 1'b1;
+        mem_req_write_o = 1'b1;
+        mem_addr_o = (used_elem_a + 64'd4) & ~64'h7;
+        mem_wstrb_o = used_elem_a[2] ? 8'h0f : 8'hf0;
+        mem_wdata_o = 64'h0; // TX completion length is zero by convention
+      end
+      S_PUB_IDX: begin
+        mem_req_valid_o = 1'b1;
+        mem_req_write_o = 1'b1;
+        mem_addr_o = used_base_i & ~64'h7;
+        mem_wstrb_o = used_base_i[2] ? 8'hc0 : 8'h0c;
+        mem_wdata_o = used_base_i[2] ? {used_idx_q + 16'd1,48'h0}
+                                     : 64'(used_idx_q + 16'd1) << 16;
+      end
+      default: ;
+    endcase
+  end
+
+  function automatic logic [3:0] eff_len(input logic [2:0] len);
+    return len == 0 ? 4'd8 : {1'b0, len};
+  endfunction
+
+  integer si;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      state_q <= S_IDLE;
+      last_avail_q <= 16'h0;
+      ring_pos_q <= 16'h0;
+      used_idx_q <= 16'h0;
+      used_pos_q <= 16'h0;
+      avail_idx_q <= 16'h0;
+      head_q <= 16'h0;
+      first_head_q <= 16'h0;
+      desc_idx_q <= 16'h0;
+      desc_addr_q <= 64'h0;
+      payload_addr_q <= 64'h0;
+      desc_len_q <= 32'h0;
+      payload_left_q <= 32'h0;
+      desc_flags_q <= 16'h0;
+      desc_next_q <= 16'h0;
+      chain_count_q <= 4'h0;
+      pkt_len_q <= 16'h0;
+      emit_pos_q <= 16'h0;
+      rsp_q <= 64'h0;
+      rsp_len_q <= 3'h0;
+      req_len_q <= 3'h0;
+      store_pos_q <= 3'h0;
+      fault_q <= 1'b0;
+      drop_q <= 1'b0;
+      notify_clear_o <= 1'b0;
+    end else begin
+      notify_clear_o <= 1'b0;
+      if (!enable_i) begin
+        state_q <= S_IDLE;
+        last_avail_q <= 16'h0;
+        ring_pos_q <= 16'h0;
+        used_idx_q <= 16'h0;
+        used_pos_q <= 16'h0;
+        chain_count_q <= 4'h0;
+        pkt_len_q <= 16'h0;
+        emit_pos_q <= 16'h0;
+        fault_q <= 1'b0;
+        drop_q <= 1'b0;
+      end else unique case (state_q)
+        S_IDLE: begin
+          drop_q <= 1'b0;
+          pkt_len_q <= 16'h0;
+          emit_pos_q <= 16'h0;
+          if (notify_i && queue_num_i != 0) begin
+            notify_clear_o <= 1'b1;
+            state_q <= S_AVIDX_REQ;
+          end
+        end
+
+        S_AVIDX_REQ: if (desc_fire) state_q <= S_AVIDX_WAIT;
+        S_AVIDX_WAIT: if (mem_rsp_valid_i) begin
+          avail_idx_q <= mem_rdata_i[15:0];
+          if (mem_rdata_i[15:0] == last_avail_q) state_q <= S_IDLE;
+          else state_q <= S_AVAIL_REQ;
+        end
+
+        S_AVAIL_REQ: if (desc_fire) state_q <= S_AVAIL_WAIT;
+        S_AVAIL_WAIT: if (mem_rsp_valid_i) begin
+          head_q <= mem_rdata_i[15:0];
+          first_head_q <= mem_rdata_i[15:0];
+          desc_idx_q <= mem_rdata_i[15:0];
+          chain_count_q <= 4'h0;
+          if (mem_rdata_i[15:0] >= queue_num_i) begin
+            fault_q <= 1'b1;
+            drop_q <= 1'b1;
+            state_q <= S_PUB_ID;
+          end else begin
+            state_q <= S_DADDR_REQ;
+          end
+        end
+
+        S_DADDR_REQ: if (desc_fire) state_q <= S_DADDR_WAIT;
+        S_DADDR_WAIT: if (mem_rsp_valid_i) begin
+          desc_addr_q <= mem_rdata_i;
+          state_q <= S_DMETA_REQ;
+        end
+
+        S_DMETA_REQ: if (desc_fire) state_q <= S_DMETA_WAIT;
+        S_DMETA_WAIT: if (mem_rsp_valid_i) begin
+          desc_len_q <= mem_rdata_i[31:0];
+          desc_flags_q <= mem_rdata_i[47:32];
+          desc_next_q <= mem_rdata_i[63:48];
+          chain_count_q <= chain_count_q + 4'd1;
+          if (mem_rdata_i[47:35] != 0) begin
+            fault_q <= 1'b1;
+            drop_q <= 1'b1;
+          end
+          if (mem_rdata_i[34]) begin
+            // INDIRECT is deliberately not used by this network datapath.
+            fault_q <= 1'b1;
+            drop_q <= 1'b1;
+          end
+
+          if (chain_count_q == 0) begin
+            if (mem_rdata_i[31:0] < 32'd12) begin
+              fault_q <= 1'b1;
+              drop_q <= 1'b1;
+              payload_left_q <= 32'h0;
+            end else begin
+              payload_addr_q <= desc_addr_q + 64'd12;
+              payload_left_q <= mem_rdata_i[31:0] - 32'd12;
+            end
+          end else begin
+            payload_addr_q <= desc_addr_q;
+            payload_left_q <= mem_rdata_i[31:0];
+          end
+          state_q <= S_CHAIN;
+        end
+
+        S_PAYLOAD_REQ: if (desc_fire) begin
+            req_len_q <= mem_len_o;
+            state_q <= S_PAYLOAD_WAIT;
+          end
+        S_PAYLOAD_WAIT: if (mem_rsp_valid_i) begin
+          rsp_q <= mem_rdata_i;
+          rsp_len_q <= req_len_q;
+          state_q <= S_PAYLOAD_STORE;
+        end
+
+        S_PAYLOAD_STORE: begin
+          for (si = 0; si < 8; si++) begin
+            if (si < eff_len(rsp_len_q) && pkt_len_q + si < MaxPacketBytes)
+              pkt_mem[pkt_len_q + si] <= rsp_q[si*8 +: 8];
+          end
+          if (pkt_len_q + eff_len(rsp_len_q) > MaxPacketBytes) begin
+            fault_q <= 1'b1;
+            drop_q <= 1'b1;
+          end else begin
+            pkt_len_q <= pkt_len_q + 16'(eff_len(rsp_len_q));
+          end
+          payload_addr_q <= payload_addr_q + 64'(eff_len(rsp_len_q));
+          payload_left_q <= payload_left_q - 32'(eff_len(rsp_len_q));
+          state_q <= S_CHAIN;
+        end
+
+        S_CHAIN: begin
+          if (!drop_q && payload_left_q != 0) begin
+            state_q <= S_PAYLOAD_REQ;
+          end else if (!drop_q && desc_flags_q[0] && chain_count_q < MaxChainDesc) begin
+            if (desc_next_q == desc_idx_q || desc_next_q >= queue_num_i) begin
+              fault_q <= 1'b1;
+              drop_q <= 1'b1;
+              state_q <= S_CHAIN;
+            end else begin
+              desc_idx_q <= desc_next_q;
+              state_q <= S_DADDR_REQ;
+            end
+          end else if (!drop_q && desc_flags_q[0]) begin
+            fault_q <= 1'b1;
+            drop_q <= 1'b1;
+            state_q <= S_PUB_ID;
+          end else if (!drop_q && pkt_len_q != 0) begin
+            emit_pos_q <= 16'h0;
+            state_q <= S_EMIT;
+          end else begin
+            state_q <= S_PUB_ID;
+          end
+        end
+
+        S_EMIT: begin
+          if (frame_valid_o && frame_ready_i) begin
+            if (frame_last_o) state_q <= S_PUB_ID;
+            else emit_pos_q <= emit_pos_q + 16'd1;
+          end
+        end
+
+        S_PUB_ID: if (wr_fire) state_q <= S_PUB_LEN;
+        S_PUB_LEN: if (wr_fire) state_q <= S_PUB_IDX;
+        S_PUB_IDX: if (wr_fire) begin
+          used_idx_q <= used_idx_q + 16'd1;
+          used_pos_q <= wrap_inc(used_pos_q, queue_num_i);
+          last_avail_q <= last_avail_q + 16'd1;
+          ring_pos_q <= wrap_inc(ring_pos_q, queue_num_i);
+          state_q <= S_DONE;
+        end
+
+        S_DONE: state_q <= enable_i ? S_AVIDX_REQ : S_IDLE;
+        default: state_q <= S_IDLE;
+      endcase
+    end
+  end
+
+  logic unused_store_pos;
+  assign unused_store_pos = ^store_pos_q;
+
+endmodule

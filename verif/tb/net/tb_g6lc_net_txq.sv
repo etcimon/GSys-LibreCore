@@ -1,0 +1,86 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+
+module tb_g6lc_net_txq;
+  logic clk=0,rst_n=0;
+  logic enable=0,notify=0,nc;
+  logic mrv,mrr,mrw; logic [63:0] ma,mwd; logic [2:0] ml; logic [7:0] mws;
+  logic msrv=0; logic [63:0] mrd;
+  logic fv,fr=1,fl,ue,busy,fault; logic [7:0] fd; logic [15:0] la;
+  logic [7:0] mem [0:65535];
+  logic [7:0] cap [0:2047]; int capn=0; int errors=0; int i;
+  logic [63:0] desc_base=64'h1000, avail_base=64'h2000, used_base=64'h3000;
+
+  always #5 clk=~clk;
+  assign mrr=1'b1;
+
+  g6lc_net_txq dut(.clk_i(clk),.rst_ni(rst_n),.enable_i(enable),.notify_i(notify),.notify_clear_o(nc),
+    .desc_base_i(desc_base),.avail_base_i(avail_base),.used_base_i(used_base),.queue_num_i(16'd8),
+    .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
+    .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),
+    .frame_valid_o(fv),.frame_ready_i(fr),.frame_data_o(fd),.frame_last_o(fl),
+    .used_event_o(ue),.last_avail_o(la),.busy_o(busy),.fault_o(fault));
+
+  // One-outstanding exact-length byte memory model. Read data are right-packed.
+  always_ff @(posedge clk) begin
+    if (mrv && mrr) begin
+      if (mrw) begin
+        for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
+        msrv <= 1'b0;
+      end else begin
+        for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
+        msrv <= 1'b1;
+      end
+    end else msrv <= 1'b0;
+  end
+
+  always @(posedge clk) if (fv&&fr) begin
+    cap[capn]=fd; capn++;
+  end
+
+  task automatic put8(input logic [15:0] a,input logic [7:0] d); mem[a]=d; endtask
+  task automatic put16(input logic [15:0] a,input logic [15:0] d); begin mem[a]=d[7:0]; mem[a+1]=d[15:8]; end endtask
+  task automatic put32(input logic [15:0] a,input logic [31:0] d); begin for(int b=0;b<4;b++) mem[a+b]=d[b*8 +: 8]; end endtask
+  task automatic put64(input logic [15:0] a,input logic [63:0] d); begin for(int b=0;b<8;b++) mem[a+b]=d[b*8 +: 8]; end endtask
+  function automatic logic [31:0] rd32(input logic [15:0] a);
+    return {mem[a+3],mem[a+2],mem[a+1],mem[a]};
+  endfunction
+  function automatic logic [15:0] rd16(input logic [15:0] a);
+    return {mem[a+1],mem[a]};
+  endfunction
+
+  initial begin
+    for(i=0;i<65536;i++) mem[i]=0;
+    // Descriptor 0: 12-byte virtio header, NEXT to descriptor 1.
+    put64(16'h1000,64'h4000); put32(16'h1008,32'd12); put16(16'h100c,16'h0001); put16(16'h100e,16'd1);
+    // Descriptor 1: 60-byte Ethernet frame payload.
+    put64(16'h1010,64'h5000); put32(16'h1018,32'd60); put16(16'h101c,16'h0000); put16(16'h101e,16'h0);
+    // Avail ring: idx 1, first head descriptor zero.
+    put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
+    // Test frame bytes d0..d5 a0..a5 ethertype then zero padding.
+    mem[16'h5000]=8'hd0; mem[16'h5001]=8'hd1; mem[16'h5002]=8'hd2; mem[16'h5003]=8'hd3;
+    mem[16'h5004]=8'hd4; mem[16'h5005]=8'hd5; mem[16'h5006]=8'ha0; mem[16'h5007]=8'ha1;
+    mem[16'h5008]=8'ha2; mem[16'h5009]=8'ha3; mem[16'h500a]=8'ha4; mem[16'h500b]=8'ha5;
+    mem[16'h500c]=8'h08; mem[16'h500d]=8'h00;
+
+    repeat(4) @(negedge clk); rst_n=1; repeat(2) @(negedge clk); enable=1;
+    @(negedge clk); notify=1; @(negedge clk); notify=0;
+    repeat(500) @(negedge clk);
+
+    if(capn!=60) begin $display("FAIL txq frame bytes %0d exp 60",capn); errors++; end
+    if(capn>=14) begin
+      if(cap[0]!==8'hd0 || cap[5]!==8'hd5 || cap[6]!==8'ha0 || cap[12]!==8'h08 || cap[13]!==8'h00) begin
+        $display("FAIL txq payload content"); errors++;
+      end
+    end
+    if(rd32(16'h3004)!==32'd0) begin $display("FAIL used id %08x",rd32(16'h3004)); errors++; end
+    if(rd32(16'h3008)!==32'd0) begin $display("FAIL used len %08x",rd32(16'h3008)); errors++; end
+    if(rd16(16'h3002)!==16'd1) begin $display("FAIL used idx %04x",rd16(16'h3002)); errors++; end
+    if(la!==16'd1) begin $display("FAIL last avail %04x",la); errors++; end
+    if(fault) begin $display("FAIL txq fault"); errors++; end
+
+    if(errors==0) $display("PASS tb_g6lc_net_txq");
+    else $fatal(1,"FAIL tb_g6lc_net_txq errors=%0d",errors);
+    $finish;
+  end
+endmodule
