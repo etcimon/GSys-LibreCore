@@ -827,6 +827,9 @@ package config_pkg;
     int unsigned NetSpeedMbps;
     // 0 = system-clock byte-stream PHY/reactor seam; 1 = per-port GMII adapters
     int unsigned NetPhyMode;
+    // Internal/externally exposed network datapath width in bits: 8 for the
+    // original byte seam, 64 for the aligned wide TX64/RX64 stream seam.
+    int unsigned NetDataWidth;
     // Storamic reduced-ball RAM/flash subsystem (default off)
     bit          StoramicEn;
     bit          StoramicCheckpointEn;
@@ -1126,6 +1129,7 @@ package config_pkg;
     int unsigned NetNumPorts;
     int unsigned NetSpeedMbps;
     int unsigned NetPhyMode;
+    int unsigned NetDataWidth;
 
   } g6lc_cfg_t;
 
@@ -1184,6 +1188,10 @@ package config_pkg;
       else $fatal(1, "NET_SPEED_UNSUPPORTED");
     assert (Cfg.NetPhyMode inside {0, 1})
       else $fatal(1, "NET_PHY_MODE_UNSUPPORTED");
+    assert (Cfg.NetDataWidth inside {8, 64})
+      else $fatal(1, "NET_DATA_WIDTH_UNSUPPORTED");
+    assert (!(Cfg.NetDataWidth == 64) || (Cfg.NetPhyMode == 0))
+      else $fatal(1, "NET_WIDE_REQUIRES_WIDE_PHY_SEAM");
     assert (!(Cfg.NetPhyMode == 1) || (Cfg.NetSpeedMbps != 10000))
       else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
     assert (Cfg.RASDepth > 0);

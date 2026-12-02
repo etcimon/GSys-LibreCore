@@ -395,7 +395,8 @@ package g6lc_config_pkg;
       StoramicIoEn: bit'(0),
       NetNumPorts: int'(1),
       NetSpeedMbps: int'(1000),
-      NetPhyMode: int'(0)
+      NetPhyMode: int'(0),
+      NetDataWidth: int'(8)
   };
 
   // The hyp8 redesign seam — every `// hyp8:` knob bound at compile time.

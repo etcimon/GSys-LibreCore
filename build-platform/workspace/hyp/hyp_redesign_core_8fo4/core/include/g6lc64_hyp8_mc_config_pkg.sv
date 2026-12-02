@@ -410,7 +410,8 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       StoramicIoEn: bit'(0),
       NetNumPorts: int'(1),
       NetSpeedMbps: int'(1000),
-      NetPhyMode: int'(0)
+      NetPhyMode: int'(0),
+      NetDataWidth: int'(8)
   };
 
   // The hyp8 redesign seam — every `// hyp8:` knob bound at compile time.
