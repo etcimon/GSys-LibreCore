@@ -36,7 +36,11 @@ module g6lc_soc_top #(
   parameter g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_config_pkg::HypCfg,
   parameter int unsigned AXI_ADDRESS_WIDTH = 64,
   parameter int unsigned AXI_DATA_WIDTH    = 64,
-  parameter int unsigned AXI_USER_WIDTH    = G6LCCfg.AxiUserWidth
+  parameter int unsigned AXI_USER_WIDTH    = G6LCCfg.AxiUserWidth,
+  // Defaults to the G6LC configuration; kept as a top parameter so FPGA and
+  // lint compositions can force the PHY integration without editing the core
+  // configuration package.
+  parameter int unsigned NetPhyMode        = G6LCCfg.NetPhyMode
 ) (
   input  logic                        clk_core_i,
   input  logic                        clk_uncore_i,
@@ -73,6 +77,19 @@ module g6lc_soc_top #(
   output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_ready_o,
   input  logic [G6LCCfg.NetNumPorts*8-1:0] net_phy_rx_data_i,
   input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_last_i,
+  // Per-port GMII physical interface, enabled when NetPhyMode=1.
+  // TX/RX clock inputs are independent so board/PHY clocking remains
+  // explicit; TX byte flow is CDC-crossed from the uncore clock domain.
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_tx_clk_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_rx_clk_i,
+  output logic [G6LCCfg.NetNumPorts*8-1:0] net_gmii_txd_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_tx_en_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_tx_er_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_tx_underflow_o,
+  input  logic [G6LCCfg.NetNumPorts*8-1:0] net_gmii_rxd_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_rx_dv_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_rx_er_i,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_gmii_rx_overflow_o,
   // exported DRAM AXI slave port (off-chip memory controller attaches)
   output g6lc_axi_soc::req_slv_t      dram_axi_req_o,
   input  g6lc_axi_soc::resp_slv_t     dram_axi_resp_i
@@ -436,6 +453,11 @@ module g6lc_soc_top #(
   // G6LC virtio-net controller at the legacy Ethernet aperture
   // ---------------------------------------------------------------------
   logic [G6LCCfg.NetNumPorts-1:0] net_irqs;
+  logic [G6LCCfg.NetNumPorts-1:0] net_ep_tx_valid, net_ep_tx_ready, net_ep_tx_sof, net_ep_tx_eof;
+  logic [G6LCCfg.NetNumPorts*8-1:0] net_ep_tx_data;
+  logic [G6LCCfg.NetNumPorts-1:0] net_ep_rx_valid, net_ep_rx_ready, net_ep_rx_last;
+  logic [G6LCCfg.NetNumPorts*8-1:0] net_ep_rx_data;
+  logic [G6LCCfg.NetNumPorts-1:0] net_gmii_tx_rst_n, net_gmii_rx_rst_n;
   logic net_inval_valid_unc, net_inval_ready_unc, net_inval_done_unc;
   logic [63:0] net_inval_addr_unc;
   logic net_l1_inval_valid, net_l1_inval_ready;
@@ -452,13 +474,75 @@ module g6lc_soc_top #(
       .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
       .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
       .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
-      .eth_tx_valid_o(net_phy_tx_valid_o), .eth_tx_ready_i(net_phy_tx_ready_i),
-      .eth_tx_data_o(net_phy_tx_data_o), .eth_tx_sof_o(net_phy_tx_sof_o),
-      .eth_tx_eof_o(net_phy_tx_eof_o),
-      .eth_rx_valid_i(net_phy_rx_valid_i), .eth_rx_ready_o(net_phy_rx_ready_o),
-      .eth_rx_data_i(net_phy_rx_data_i), .eth_rx_last_i(net_phy_rx_last_i),
+      .eth_tx_valid_o(net_ep_tx_valid), .eth_tx_ready_i(net_ep_tx_ready),
+      .eth_tx_data_o(net_ep_tx_data), .eth_tx_sof_o(net_ep_tx_sof),
+      .eth_tx_eof_o(net_ep_tx_eof),
+      .eth_rx_valid_i(net_ep_rx_valid), .eth_rx_ready_o(net_ep_rx_ready),
+      .eth_rx_data_i(net_ep_rx_data), .eth_rx_last_i(net_ep_rx_last),
       .irqs_o(net_irqs)
     );
+
+    // The system-clock byte stream remains observable in every mode. GMII
+    // mode consumes that stream internally through the clock-crossed first
+    // party PHY adapters; byte-stream mode exports both directions for a
+    // packet reactor, PCS shim, or board-level PHY adapter.
+    assign net_phy_tx_valid_o = net_ep_tx_valid;
+    assign net_phy_tx_data_o  = net_ep_tx_data;
+    assign net_phy_tx_sof_o   = net_ep_tx_sof;
+    assign net_phy_tx_eof_o   = net_ep_tx_eof;
+
+    if (NetPhyMode == 1) begin : gen_net_gmii_phy
+      for (genvar gmii_port = 0; gmii_port < G6LCCfg.NetNumPorts; gmii_port++) begin : gen_gmii_port
+        rstgen i_net_gmii_tx_rstgen (
+          .clk_i(net_gmii_tx_clk_i[gmii_port]), .rst_ni(rst_ni & (~ndmreset)),
+          .test_mode_i(test_mode_i), .rst_no(net_gmii_tx_rst_n[gmii_port]), .init_no()
+        );
+        rstgen i_net_gmii_rx_rstgen (
+          .clk_i(net_gmii_rx_clk_i[gmii_port]), .rst_ni(rst_ni & (~ndmreset)),
+          .test_mode_i(test_mode_i), .rst_no(net_gmii_rx_rst_n[gmii_port]), .init_no()
+        );
+
+        g6lc_net_gmii_tx #(
+          .LogDepth(7), .Watermark(16), .IfgBytes(12)
+        ) i_net_gmii_tx (
+          .sys_clk_i(clk_uncore_i), .sys_rst_ni(ndmreset_n),
+          .s_valid_i(net_ep_tx_valid[gmii_port]), .s_ready_o(net_ep_tx_ready[gmii_port]),
+          .s_data_i(net_ep_tx_data[gmii_port*8 +: 8]), .s_eof_i(net_ep_tx_eof[gmii_port]),
+          .gmii_clk_i(net_gmii_tx_clk_i[gmii_port]), .gmii_rst_ni(net_gmii_tx_rst_n[gmii_port]),
+          .gmii_txd_o(net_gmii_txd_o[gmii_port*8 +: 8]),
+          .gmii_tx_en_o(net_gmii_tx_en_o[gmii_port]),
+          .gmii_tx_er_o(net_gmii_tx_er_o[gmii_port]),
+          .underflow_o(net_gmii_tx_underflow_o[gmii_port]), .level_o()
+        );
+
+        g6lc_net_gmii_rx #(
+          // Hold at least one maximum MTU-class wire frame across CDC/backpressure.
+          .LogDepth(11)
+        ) i_net_gmii_rx (
+          .gmii_clk_i(net_gmii_rx_clk_i[gmii_port]), .gmii_rst_ni(net_gmii_rx_rst_n[gmii_port]),
+          .gmii_rxd_i(net_gmii_rxd_i[gmii_port*8 +: 8]),
+          .gmii_rx_dv_i(net_gmii_rx_dv_i[gmii_port]),
+          .gmii_rx_er_i(net_gmii_rx_er_i[gmii_port]),
+          .sys_clk_i(clk_uncore_i), .sys_rst_ni(ndmreset_n),
+          .m_valid_o(net_ep_rx_valid[gmii_port]), .m_ready_i(net_ep_rx_ready[gmii_port]),
+          .m_data_o(net_ep_rx_data[gmii_port*8 +: 8]),
+          .m_last_o(net_ep_rx_last[gmii_port]),
+          .overflow_o(net_gmii_rx_overflow_o[gmii_port]), .level_o()
+        );
+      end
+      assign net_phy_rx_ready_o = '0;
+    end else begin : gen_net_byte_phy
+      assign net_ep_tx_ready = net_phy_tx_ready_i;
+      assign net_ep_rx_valid = net_phy_rx_valid_i;
+      assign net_ep_rx_data  = net_phy_rx_data_i;
+      assign net_ep_rx_last  = net_phy_rx_last_i;
+      assign net_phy_rx_ready_o = net_ep_rx_ready;
+      assign net_gmii_txd_o = '0;
+      assign net_gmii_tx_en_o = '0;
+      assign net_gmii_tx_er_o = '0;
+      assign net_gmii_tx_underflow_o = '0;
+      assign net_gmii_rx_overflow_o = '0;
+    end
 
     // The endpoint and DMA engine run in the uncore fabric domain, while the
     // hart invalidation input is in the core domain.  Use a toggle handshake;
@@ -489,6 +573,11 @@ module g6lc_soc_top #(
     assign net_phy_tx_sof_o = '0;
     assign net_phy_tx_eof_o = '0;
     assign net_phy_rx_ready_o = '0;
+    assign net_gmii_txd_o = '0;
+    assign net_gmii_tx_en_o = '0;
+    assign net_gmii_tx_er_o = '0;
+    assign net_gmii_tx_underflow_o = '0;
+    assign net_gmii_rx_overflow_o = '0;
     assign net_irqs = '0;
   end
 

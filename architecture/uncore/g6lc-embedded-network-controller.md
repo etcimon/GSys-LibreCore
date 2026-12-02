@@ -21,9 +21,10 @@ The controller has three cooperating personalities:
 +0x0800..+0x087f   legacy CSR compatibility window
 +0x0880..+0x0fff   reserved
 +0x1000..+0x1fff   legacy TX frame buffer
++0x4000..+0x7fff   legacy RX frame buffers
 +0x8000..+0x8fff   virtio-mmio slots, 0x200 bytes per port
-+0x4000..+0x5fff   legacy RX frame buffers
-+0x6000..+0xffff   native G6LC capability/control/status windows
++0x9000..+0xefff   reserved for wide datapath, RSS and offload extensions
++0xf000..+0xffff   native G6LC capability/control/status windows
 ```
 
 Port `p` uses virtio-mmio base `0x3000_8000 + p*0x200`. An eight-port router configuration occupies `0x8000..0x8fff`. This placement is deliberately above the legacy RX window (`0x4000..0x7fff`) so the two software-visible personalities do not overlap.
@@ -43,13 +44,14 @@ The legacy personality shares the port-0 MAC layer but preserves the legacy CPU-
 
 ## 6. Physical interfaces
 
-- 1G ports use a portable logical GMII/RGMII-facing layer. DDR I/O cells are target wrappers.
-- 10G ports use an XGMII-style MAC interface and a clean-room 10GBASE-R-style 64b/66b PCS. Hard SerDes or an external PHY/optical module is still required.
+- `NetPhyMode=0` is the system-clock wire-byte seam. It is intended for simulation packet reactors, verification harnesses and board-specific PHY/PCS adapters.
+- `NetPhyMode=1` instantiates first-party per-port GMII adapters in `g6lc_soc_top`. TX crosses from the uncore clock into the independent per-port GMII TX clock with a gray-pointer CDC FIFO, starts only after a synchronization-covering watermark, and enforces inter-frame gap in the GMII domain. RX captures independent per-port GMII RX data, reconstructs end-of-frame when RX_DV falls, crosses through a maximum-frame-sized CDC FIFO, and reports overflow as a persistent error rather than using overflow as flow control. RX_ER corrupts the affected byte so the MAC FCS check rejects the frame. RGMII DDR I/O cells remain target wrappers.
+- 10G ports require an XGMII-style wide MAC interface and a clean-room 10GBASE-R-style 64b/66b PCS; byte-wide GMII is explicitly illegal for 10G in `check_cfg`. Hard SerDes or an external PHY/optical module is still required.
 - No version of the digital controller connects directly to RJ45 magnetics.
 
 ## 7. Configuration
 
-A nested G6LC network configuration controls elaboration-time geometry: enable bits, port count, per-port 1G/10G masks, PCS presence, DMA presence, queue counts/depths, FIFO sizes, maximum frame length, datapath width and hardware offload capabilities. Runtime controls select port enable, filters, queue use, MTU within the generated maximum, interrupt moderation, checksum/TSO/LRO features, RSS/flow steering and TCP/UDP offload modes. Runtime controls never alter hardware geometry.
+A nested G6LC network configuration controls elaboration-time geometry: enable bits, port count, per-port 1G/10G masks, PCS presence, DMA presence, queue counts/depths, FIFO sizes, maximum frame length, datapath width, physical-interface mode and hardware offload capabilities. hyp8 currently exposes `NetNumPorts`, `NetSpeedMbps` and `NetPhyMode`; `g6lc_soc_top` also has a `NetPhyMode` parameter defaulting to the configuration value so FPGA/lint compositions can force the adapter without editing the core package. Runtime controls select port enable, filters, queue use, MTU within the generated maximum, interrupt moderation, checksum/TSO/LRO features, RSS/flow steering and TCP/UDP offload modes. Runtime controls never alter hardware geometry.
 
 ## 8. Hardware TCP/IP boundary
 
@@ -65,4 +67,8 @@ The hyp8 integration exposes `NetNumPorts` virtio-net ports beginning at `0x3000
 
 The hyp8 testharness now joins network DMA-write invalidations onto the shared cluster CMO sideband used by Storamic, so cached CPU copies are invalidated before device-write completion. The synthesizable single-hart SoC wrapper is named `g6lc_soc_top` because `g6lc_soc` is already the memory-map package namespace. That wrapper uses `G6LCCfg.NetNumPorts`/`NetSpeedMbps`, maps port interrupts into PLIC sources 12 and upward, and crosses DMA-write invalidation requests into the core clock domain with `g6lc_net_inval_cdc`, a toggle-handshake CDC. Destination acceptance is completion for the WT L1 invalidation input; configurations with an external inclusive cache hierarchy still require the cluster CMO-engine path. The device tree must not claim `dma-coherent` until both read and write coherence behavior are verified end to end; software-visible correctness initially relies on the stock virtio DMA-API synchronization path. The byte-stream loopback reactor is an explicit simulation-only endpoint parameter (`LoopbackEn`), never an implicit silicon data path.
 
-This integration seam is an implementation checkpoint, not final network acceptance. Final acceptance still requires successful full-top elaboration, a matching regenerated DTB, Linux/OpenWrt `virtio_net` probe evidence, interface enumeration, RX/TX packet evidence through a packet reactor or PHY model, and performance/offload validation.
+### 10.1 GMII implementation checkpoint
+
+The first-party GMII leaf path is implemented and leaf-validated: `g6lc_net_async_fifo` passes randomized asynchronous valid/ready ordering tests, and the looped `g6lc_net_gmii_tx`/`g6lc_net_gmii_rx` pair passes a two-frame asynchronous-clock byte-exact test. The synthesizable SoC wrapper integrates these adapters per configured port when `NetPhyMode=1`, with independent per-port TX/RX clock/reset synchronization. The GMII RX CDC depth in the SoC wrapper holds at least one MTU-class wire frame. This remains a correctness implementation: deep production RX buffering must be replaced or backed by timing-qualified SRAM/flop macros, and the throughput inequality in `architecture/g6lc-network-throughput.md` remains a configuration legality requirement.
+
+This integration seam is an implementation checkpoint, not final network acceptance. Final acceptance still requires successful full-top elaboration in both byte-stream and GMII modes, a matching regenerated DTB, Linux/OpenWrt `virtio_net` probe evidence, interface enumeration, RX/TX packet evidence through a packet reactor or PHY model, and performance/offload validation.

@@ -825,6 +825,8 @@ package config_pkg;
     // First-party embedded network controller composition (default one 1G port)
     int unsigned NetNumPorts;
     int unsigned NetSpeedMbps;
+    // 0 = system-clock byte-stream PHY/reactor seam; 1 = per-port GMII adapters
+    int unsigned NetPhyMode;
     // Storamic reduced-ball RAM/flash subsystem (default off)
     bit          StoramicEn;
     bit          StoramicCheckpointEn;
@@ -1123,6 +1125,7 @@ package config_pkg;
     bit StoramicIoEn;
     int unsigned NetNumPorts;
     int unsigned NetSpeedMbps;
+    int unsigned NetPhyMode;
 
   } g6lc_cfg_t;
 
@@ -1179,6 +1182,10 @@ package config_pkg;
       else $fatal(1, "NET_NUM_PORTS_RANGE");
     assert (Cfg.NetSpeedMbps inside {100, 1000, 2500, 10000})
       else $fatal(1, "NET_SPEED_UNSUPPORTED");
+    assert (Cfg.NetPhyMode inside {0, 1})
+      else $fatal(1, "NET_PHY_MODE_UNSUPPORTED");
+    assert (!(Cfg.NetPhyMode == 1) || (Cfg.NetSpeedMbps != 10000))
+      else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
     assert (Cfg.RASDepth > 0);
     assert (Cfg.BTBEntries == 0 || (2 ** $clog2(Cfg.BTBEntries) == Cfg.BTBEntries));
     assert (Cfg.BHTEntries == 0 || (2 ** $clog2(Cfg.BHTEntries) == Cfg.BHTEntries));
