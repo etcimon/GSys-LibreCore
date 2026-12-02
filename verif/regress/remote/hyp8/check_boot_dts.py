@@ -123,6 +123,12 @@ def main():
             require_equal(cells("/cpus", "timebase-frequency"), [12500000], "RTC")
             require_equal(cells("/soc/uart@10000000", "reg-shift"), [2], "UART shift")
             require_equal(cells("/soc/uart@10000000", "reg-io-width"), [4], "UART width")
+            require_equal(query("/soc/virtio_mmio@30008000", "compatible", "s"),
+                          "virtio,mmio", "virtio-net compatible")
+            require_equal(cells("/soc/virtio_mmio@30008000", "reg"),
+                          [0, 0x30008000, 0, 0x200], "virtio-net MMIO window")
+            require_equal(cells("/soc/virtio_mmio@30008000", "interrupts"),
+                          [12], "virtio-net PLIC source")
             if linux:
                 require_equal(cells("/chosen", "linux,initrd-start"),
                               [0, 0x84000000], "initrd start")
