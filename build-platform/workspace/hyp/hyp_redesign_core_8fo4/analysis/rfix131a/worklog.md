@@ -20126,3 +20126,22 @@ The xrdl7 reduced late-init control has also entered Linux successfully, with it
 Canonical remains active beyond 1.07B cycles. A 200-sample PC histogram over the latest 50M-cycle window is dominated by `jent_entropy_init`, jitterentropy collector allocation/freeing, SHA3 update/final, Keccak rounds, scheduler accounting, and limited `crypto_rfc3686` work. This confirms the canonical post-network bottleneck is finite but extremely expensive jitterentropy/SHA3 initialization rather than a durable halt. Kernel configuration shows `CONFIG_CRYPTO_JITTERENTROPY=y`, OSR 1, 64 memory blocks of 32 bytes, and 128 memory-access loops per measurement; `jent_entropy_init` performs 1024 test loops plus 100 cache-clearing loops, with each measurement feeding the SHA3 conditioner. That cost is amplified by simulation while remaining bounded. Unlike xrd/xrdl7, canonical cannot blacklist `jent_mod_init` because the acceptance firmware and boot environment are fixed.
 
 No panic, oops, BUG, checkpoint error, or durable retirement freeze is active in any witness.
+
+### 2026-12-02 — compressed-boot PC slices apportion gzip and late-init costs precisely
+
+A finer PC-histogram analysis of the completed compressed-initramfs control corrects the either/or framing of the boot bottleneck. The silent interval contains both independent software cost centers, in sequence:
+
+| cycle slice | dominant evidence |
+|---|---|
+| 90-105M | `inflate_fast` in 145/300 samples; gzip extraction already consuming roughly half the samples |
+| 105-119M | `inflate_fast` still largest at 72/280, mixed with UART/sysfs initialization |
+| 119-150M | kernfs/radix-tree/slab/sysfs work dominates; little gzip evidence |
+| 150-170M | kernfs/sysfs creation dominates further (`kernfs_name_hash`, `kernfs_link_sibling`, `idr_get_free`, `__kernfs_create_file`) |
+| 170-190M | `inflate_fast` returns as the dominant cost, 216/400 samples |
+| 190-209M | after `clk: Disabling unused clocks`, `inflate_fast` dominates 295/380 samples while the kernel waits for initramfs completion |
+
+Thus the correct decomposition is: (1) gzip decompression begins early and consumes substantial interleaved CPU, (2) late level-7 kernfs/sysfs/BPF/debug initialization dominates the middle silent interval, and (3) gzip decompression again dominates the end while `wait_for_initramfs()` blocks userspace. The xrd uncompressed-initrd control attacks the first and third components; xrdl7 additionally attacks the second.
+
+Direct comparison over the matched 90-96.5M window confirms the intended effect of the uncompressed control so far: the compressed control has `inflate_fast` in 72/130 PC samples, while xrd has **zero** `inflate_fast`/`zlib_inflate` samples in 130 samples. xrd samples instead show ordinary timekeeping, allocator, memcpy, slab, and filesystem-support initialization. This is positive evidence that xrd is not paying gzip cost in that interval; it is not yet proof that external extraction has completed, because uncompressed copying is much cheaper and may not yet have been scheduled.
+
+Committing this distinction is important for fault attribution: neither the gzip cost nor the kernfs/sysfs cost currently indicates an RTL/machine-control fault.
