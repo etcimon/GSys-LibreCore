@@ -22,6 +22,18 @@ module g6lc_net_soc_ep #(
   output logic [63:0]             inval_addr_o,
   input  logic                    inval_ready_i,
   input  logic                    inval_done_i,
+  // External wire-byte PHY/packet-reactor seam. TX is always observable;
+  // RX inputs are used when LoopbackEn=0. The stream carries Ethernet wire
+  // octets including preamble/FCS, one byte per valid/ready beat.
+  output logic [NumPorts-1:0]     eth_tx_valid_o,
+  input  logic [NumPorts-1:0]     eth_tx_ready_i,
+  output logic [NumPorts*8-1:0]   eth_tx_data_o,
+  output logic [NumPorts-1:0]     eth_tx_sof_o,
+  output logic [NumPorts-1:0]     eth_tx_eof_o,
+  input  logic [NumPorts-1:0]     eth_rx_valid_i,
+  output logic [NumPorts-1:0]     eth_rx_ready_o,
+  input  logic [NumPorts*8-1:0]   eth_rx_data_i,
+  input  logic [NumPorts-1:0]     eth_rx_last_i,
   output logic [NumPorts-1:0]     irqs_o
 );
 
@@ -91,6 +103,11 @@ module g6lc_net_soc_ep #(
     .eth_rx_last_i(net_rxl)
   );
 
+  assign eth_tx_valid_o = net_txv;
+  assign eth_tx_data_o  = net_txd;
+  assign eth_tx_sof_o   = net_txs;
+  assign eth_tx_eof_o   = net_txe;
+
   if (LoopbackEn) begin : gen_phy_loopback
     for (genvar p = 0; p < NumPorts; p++) begin : gen_port_loopback
       g6lc_net_loopback #(.Depth(2048)) i_loopback (
@@ -101,13 +118,16 @@ module g6lc_net_soc_ep #(
         .rx_data_o(net_rxd[p*8 +: 8]), .rx_last_o(net_rxl[p])
       );
     end
-  end else begin : gen_no_phy
-    // Silicon default: no implicit wire loopback. TX is harmlessly sunk and
-    // RX is idle until a board PHY/packet reactor is integrated at this seam.
-    assign net_txr = {NumPorts{1'b1}};
-    assign net_rxv = '0;
-    assign net_rxd = '0;
-    assign net_rxl = '0;
+    // External RX is intentionally inactive in simulation loopback mode.
+    assign eth_rx_ready_o = '0;
+  end else begin : gen_external_phy
+    // Production seam: no implicit wire loopback or TX sink. A board PHY,
+    // PCS adapter, or packet reactor must consume TX and supply RX.
+    assign net_txr = eth_tx_ready_i;
+    assign net_rxv = eth_rx_valid_i;
+    assign net_rxd = eth_rx_data_i;
+    assign net_rxl = eth_rx_last_i;
+    assign eth_rx_ready_o = net_rxr;
   end
 
   g6lc_net_port_mem_arb #(

@@ -61,6 +61,18 @@ module g6lc_soc_top #(
   // UART pins
   input  logic                        uart_rx_i,
   output logic                        uart_tx_o,
+  // external network PHY/packet-reactor byte-stream seam. TX carries
+  // Ethernet wire octets including preamble/FCS; RX is consumed only when
+  // the endpoint is built without simulation loopback.
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_valid_o,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_ready_i,
+  output logic [G6LCCfg.NetNumPorts*8-1:0] net_phy_tx_data_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_sof_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_tx_eof_o,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_valid_i,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_ready_o,
+  input  logic [G6LCCfg.NetNumPorts*8-1:0] net_phy_rx_data_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_phy_rx_last_i,
   // exported DRAM AXI slave port (off-chip memory controller attaches)
   output g6lc_axi_soc::req_slv_t      dram_axi_req_o,
   input  g6lc_axi_soc::resp_slv_t     dram_axi_resp_i
@@ -440,6 +452,11 @@ module g6lc_soc_top #(
       .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
       .inval_valid_o(net_inval_valid_unc), .inval_addr_o(net_inval_addr_unc),
       .inval_ready_i(net_inval_ready_unc), .inval_done_i(net_inval_done_unc),
+      .eth_tx_valid_o(net_phy_tx_valid_o), .eth_tx_ready_i(net_phy_tx_ready_i),
+      .eth_tx_data_o(net_phy_tx_data_o), .eth_tx_sof_o(net_phy_tx_sof_o),
+      .eth_tx_eof_o(net_phy_tx_eof_o),
+      .eth_rx_valid_i(net_phy_rx_valid_i), .eth_rx_ready_o(net_phy_rx_ready_o),
+      .eth_rx_data_i(net_phy_rx_data_i), .eth_rx_last_i(net_phy_rx_last_i),
       .irqs_o(net_irqs)
     );
 
@@ -467,6 +484,11 @@ module g6lc_soc_top #(
     assign net_inval_addr_unc = '0;
     assign net_l1_inval_valid = 1'b0;
     assign net_l1_inval_addr = '0;
+    assign net_phy_tx_valid_o = '0;
+    assign net_phy_tx_data_o = '0;
+    assign net_phy_tx_sof_o = '0;
+    assign net_phy_tx_eof_o = '0;
+    assign net_phy_rx_ready_o = '0;
     assign net_irqs = '0;
   end
 

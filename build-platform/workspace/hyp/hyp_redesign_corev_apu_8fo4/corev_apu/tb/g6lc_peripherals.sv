@@ -596,6 +596,9 @@ module g6lc_peripherals #(
         .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
         .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
         .inval_ready_i(net_inval_ready_i), .inval_done_i(net_inval_done_i),
+        .eth_tx_valid_o(), .eth_tx_ready_i('0), .eth_tx_data_o(),
+        .eth_tx_sof_o(), .eth_tx_eof_o(),
+        .eth_rx_valid_i('0), .eth_rx_ready_o(), .eth_rx_data_i('0), .eth_rx_last_i('0),
         .irqs_o(net_irqs)
       );
 
