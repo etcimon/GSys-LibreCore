@@ -20256,3 +20256,28 @@ Relevant prior milestones:
 The current canonical witness has nearly the same extraction milestones (`Unpacking` at 468.45M, `Freeing initrd` at 565.90M), so the long silent interval after initrd extraction is not anomalous. PC-window comparison confirms that both the old shell-reaching run and the current canonical witness occupy the same SHA3/Keccak/jitterentropy region in the 0.6-1.2B-cycle interval. At 1.13065B cycles the current canonical PC is still inside `crypto_sha3_final`/`keccakf_round`; in the prior shell-reaching run, the same SHA3 region is present around 1.12-1.14B, followed by `jent_entropy_init` through about 1.2B, string/kernfs work around 1.2-1.36B, and userspace shortly after 1.43B.
 
 This substantially strengthens the finite-software-cost interpretation: canonical is expected to remain in expensive entropy/late-init work for roughly another 200-300M cycles before `clk`/`Run /init`, not because of a durable RTL freeze. The 2.5B-cycle canonical budget remains sufficient if the prior software trajectory is representative. Acceptance evidence still must come from the active canonical witness itself.
+
+### 2026-12-02 — Prepared evidence-driven fast full-userspace control `xrdzfast0`
+
+Prepared but did not launch a new diagnostic asset:
+
+- firmware directory/tag: `fw1cpu-openwrt-initblj12xrdzfast0`
+- firmware sha256 `adfa519e67e24cdfeea024b2b21f384be034217e439ddcf162cc202ad9768479`
+- empty 512-byte trailer-only embedded initramfs;
+- same full uncompressed external OpenWrt initrd at `0x82000000..0x826f71ff`;
+- same first-1-MiB reserved-memory guard;
+- broad compressed-control hardware/subsystem blacklist;
+- additional evidence-driven exclusions for `init_jffs2_fs`, `init_squashfs_fs`, `ext4_init_fs`, `pcrypt_init`, `param_sysfs_builtin_init`, `slab_sysfs_init`, `pci_sysfs_init`, and `clk_debug_init`.
+
+The filesystem choices are supported by the recovered `initcall_debug` evidence: `init_jffs2_fs` was the largest measured early initcall at about 114.6ms kernel time, while squashfs/ext4 are unnecessary for a pure initramfs userspace diagnostic. `pcrypt_init` cost about 20ms. The late leaf/sysfs entries target the dominant kernfs/slab cost interval now visible in xrd. Validation confirms:
+
+- DT bootargs length 883 bytes;
+- estimated effective command line length 979 bytes;
+- full `uio_pdrv_genirq.of_id=g6lc,ai-matrix` tail fits;
+- initrd start/end and reserved-memory nodes are present;
+- full external CPIO bytes are present in the payload;
+- all intended blacklist entries are present.
+
+This is a fast diagnostic control only, not acceptance firmware. It remains unlaunched because all physical cores are occupied by canonical, xrd, and xrdl7; launching it prematurely on hyperthread siblings would contaminate throughput measurements and slow the higher-value in-flight witnesses.
+
+Additional comparison evidence: xrdl7 tracks xrd with a roughly constant +4-5M-cycle offset through `workingset`, squashfs, jffs2, and io-scheduler registration. That is expected because the selective xrdl7 blacklist mostly affects later level-7 work and has not yet reached its target interval. xrd itself remains in dense kernfs creation/removal work at about 167M cycles, validating the late-init cost-center diagnosis.
