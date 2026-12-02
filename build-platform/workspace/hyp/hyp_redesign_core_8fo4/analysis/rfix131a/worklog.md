@@ -20167,3 +20167,21 @@ A next-generation fast diagnostic asset has therefore been prepared but **not la
 - same xrdl7 late-init blacklist, first-1-MiB reserved-memory guard, and 64 MiB memory layout.
 
 Validation confirmed that the exact full CPIO segment is present in the ELF, the patched embedded initramfs size is 512 bytes, the kernel bytes are present in the payload, and the DTB retains the intended initrd range and blacklist. This asset is reserved for a future restart or final fast witness; the already-running xrdl7 witness is too far along to restart merely for the expected mini-archive saving.
+
+### 2026-12-02 — canonical cycle-attributed milestones quantify compressed-initramfs cost
+
+Exact trace-DB cycle attribution now gives a much clearer canonical timeline:
+
+| canonical milestone | cycle |
+|---|---:|
+| `Memory:` | 50.75M |
+| `SLUB` | 246.65M |
+| `NET: Registered PF_INET` | 440.65M |
+| `Unpacking initramfs...` | 468.45M |
+| `workingset` | 469.70M |
+| squashfs | 540.55M |
+| `Freeing initrd memory: 908K` | 565.90M |
+
+The `Unpacking initramfs` print is significant because Linux emits it only after the built-in archive has been unpacked and the asynchronous worker transitions to the external archive. Thus the canonical embedded compressed-rootfs unpack completed at about 468.45M cycles; the small 908K external archive then finished and was freed by 565.90M. Canonical is therefore no longer in the gzip-extraction phase. The current post-565M cost is late kernel initialization dominated at present by jitterentropy/SHA3; canonical still has not reached the io-scheduler or ttyS0 milestones by 1.086B cycles.
+
+Comparing the uncompressed/xrd diagnostic timeline makes the software cost reduction explicit: xrd reached `Memory:` at 35.45M, `SLUB` at 36.20M, PF_INET before 90M, serial driver at 103.80M, and ttyS0 at roughly 109M. Canonical required 246.65M merely to reach `SLUB` and 440.65M to reach PF_INET. This large gap is diagnostic evidence, not an acceptance mutation: the canonical firmware/model remain untouched, while xrd removes compressed embedded-rootfs work and unrelated hardware-leaf init work.
