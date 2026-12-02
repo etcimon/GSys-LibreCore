@@ -143,6 +143,10 @@ module g6lc_testharness #(
   g6lc_axi::resp_t ai_dma_resp, ai_dma_sh_resp;
   logic            storamic_inval_valid, storamic_inval_ready, storamic_inval_done;
   logic [AXI_ADDRESS_WIDTH-1:0] storamic_inval_addr;
+  logic            net_inval_valid, net_inval_ready, net_inval_done;
+  logic [AXI_ADDRESS_WIDTH-1:0] net_inval_addr;
+  logic            dma_inval_valid, dma_inval_ready, dma_inval_done;
+  logic [AXI_ADDRESS_WIDTH-1:0] dma_inval_addr;
   g6lc_storamic_pkg::axil_req_t  storamic_ctrl_req, storamic_vctrl_req;
   g6lc_storamic_pkg::axil_resp_t storamic_ctrl_resp, storamic_vctrl_resp;
   logic            storamic_irq, storamic_virtio_irq, dram_service_ready;
@@ -285,6 +289,26 @@ module g6lc_testharness #(
   g6lc_axi::resp_t net_xbar_resp;
   `AXI_ASSIGN_FROM_REQ(slave[3], net_xbar_req)
   `AXI_ASSIGN_TO_RESP(net_xbar_resp, slave[3])
+
+  // Share the cluster's Storamic DMA-invalidation sideband between Storamic
+  // and the network DMA writer. Ownership is held until completion because
+  // clients may drop valid while waiting for done.
+`ifdef G6LC_NET
+  g6lc_net_inval_join i_dma_inval_join (
+    .clk_i(clk_i), .rst_ni(ndmreset_n),
+    .a_valid_i(storamic_inval_valid), .a_addr_i(storamic_inval_addr),
+    .a_ready_o(storamic_inval_ready), .a_done_o(storamic_inval_done),
+    .b_valid_i(net_inval_valid), .b_addr_i(net_inval_addr),
+    .b_ready_o(net_inval_ready), .b_done_o(net_inval_done),
+    .c_valid_o(dma_inval_valid), .c_addr_o(dma_inval_addr),
+    .c_ready_i(dma_inval_ready), .c_done_i(dma_inval_done)
+  );
+`else
+  assign dma_inval_valid = storamic_inval_valid;
+  assign dma_inval_addr = storamic_inval_addr;
+  assign storamic_inval_ready = dma_inval_ready;
+  assign storamic_inval_done = dma_inval_done;
+`endif
 
 `ifdef G6LC_APU
   localparam int unsigned APU_NB_EXTRA = 3;
@@ -1876,6 +1900,10 @@ module g6lc_testharness #(
     .storamic_vio_irq_i ( storamic_virtio_irq  ),
     .net_dma_req_o ( net_xbar_req ),
     .net_dma_resp_i ( net_xbar_resp ),
+    .net_inval_valid_o ( net_inval_valid ),
+    .net_inval_addr_o ( net_inval_addr ),
+    .net_inval_ready_i ( net_inval_ready ),
+    .net_inval_done_i ( net_inval_done ),
     .rx_i      ( rx                           ),
     .tx_o      ( tx                           ),
     .eth_txck  ( ),
@@ -2003,10 +2031,10 @@ module g6lc_testharness #(
     .ai_isl_retired_ticket_i( ai_isl_retired_ticket ),
     .ai_isl_last_ticket_i   ( ai_isl_last_ticket    ),
     .ai_isl_last_status_i   ( ai_isl_last_status    ),
-    .storamic_dma_inval_valid_i ( storamic_inval_valid ),
-    .storamic_dma_inval_addr_i  ( storamic_inval_addr  ),
-    .storamic_dma_inval_ready_o ( storamic_inval_ready ),
-    .storamic_dma_inval_done_o  ( storamic_inval_done  ),
+    .storamic_dma_inval_valid_i ( dma_inval_valid ),
+    .storamic_dma_inval_addr_i  ( dma_inval_addr  ),
+    .storamic_dma_inval_ready_o ( dma_inval_ready ),
+    .storamic_dma_inval_done_o  ( dma_inval_done  ),
     .storamic_pause_i       ( ckpt_core_pause       ),
     .storamic_drained_o     ( ckpt_core_drained     )
   );

@@ -907,7 +907,13 @@ module g6lc_cluster
   // inv_to_core at lowest priority (hub > inclusive victim > cmo).
   // The engine exists for the cores' CBOs (L2CmoEn) or for the island's DMA
   // invalidations (AiCfg.DmaInvalEn); both share it.
+`ifdef G6LC_NET
+  // In a network-enabled composition this sideband is shared by Storamic and
+  // the network DMA writer through g6lc_net_inval_join.
+  localparam bit STO_INVAL = 1'b1;
+`else
   localparam bit STO_INVAL = G6LCCfg.StoramicIoEn;
+`endif
   localparam bit CMO_EN = G6LCCfg.L2CmoEn || G6LCCfg.AiCfg.DmaInvalEn || STO_INVAL;
   localparam int unsigned AI_CMO_IDX  = NC;
   localparam int unsigned STO_CMO_IDX = NC + (G6LCCfg.AiCfg.DmaInvalEn ? 1 : 0);

@@ -24,4 +24,5 @@ run tb_g6lc_net_dma64 "$ROOT/corev_apu/net/g6lc_net_dma64.sv" "$ROOT/verif/tb/ne
 run tb_g6lc_net_axi_slave32 "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_axi_slave32.sv"
 run tb_g6lc_net_loopback "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/verif/tb/net/tb_g6lc_net_loopback.sv"
 run tb_g6lc_net_port_mem_arb "$ROOT/corev_apu/net/g6lc_net_port_mem_arb.sv" "$ROOT/verif/tb/net/tb_g6lc_net_port_mem_arb.sv"
-echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32,loopback,port-mem-arb)"
+run tb_g6lc_net_inval_join "$ROOT/corev_apu/net/g6lc_net_inval_join.sv" "$ROOT/verif/tb/net/tb_g6lc_net_inval_join.sv"
+echo "PASS run-net-ci (crc,mac-tx,mac-rx,virtio-mmio,legacy,txq,rxq,virtio-port,virtio-switch,dma64,axi-slave32,loopback,port-mem-arb,inval-join)"

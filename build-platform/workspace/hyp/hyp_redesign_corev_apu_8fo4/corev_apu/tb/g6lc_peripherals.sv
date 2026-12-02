@@ -44,6 +44,10 @@ module g6lc_peripherals #(
     // Dedicated network DMA master port
     output g6lc_axi::req_t  net_dma_req_o,
     input  g6lc_axi::resp_t net_dma_resp_i,
+    output logic            net_inval_valid_o,
+    output logic [63:0]     net_inval_addr_o,
+    input  logic            net_inval_ready_i,
+    input  logic            net_inval_done_i,
     // UART
     input  logic       rx_i            ,
     output logic       tx_o            ,
@@ -580,11 +584,15 @@ module g6lc_peripherals #(
       `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
 
       g6lc_net_soc_ep #(
-        .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
+        // The simulation harness enables the byte-stream reactor explicitly;
+        // the endpoint default remains no-loopback for silicon compositions.
+        .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500), .LoopbackEn(1'b1)
       ) i_g6lc_net (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
         .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
         .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
+        .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
+        .inval_ready_i(net_inval_ready_i), .inval_done_i(net_inval_done_i),
         .irq_o(irq_sources[11])
       );
 

@@ -8,7 +8,8 @@ module g6lc_net_soc_ep #(
   parameter int unsigned NumPorts = 1,
   parameter int unsigned QueueDepth = 256,
   parameter int unsigned SpeedMbps = 1000,
-  parameter int unsigned Mtu = 1500
+  parameter int unsigned Mtu = 1500,
+  parameter bit          LoopbackEn = 1'b0
 ) (
   input  logic clk_i,
   input  logic rst_ni,
@@ -17,6 +18,10 @@ module g6lc_net_soc_ep #(
   output g6lc_axi_soc::resp_slv_t net_slv_resp_o,
   output g6lc_axi::req_t          dma_req_o,
   input  g6lc_axi::resp_t         dma_resp_i,
+  output logic                    inval_valid_o,
+  output logic [63:0]             inval_addr_o,
+  input  logic                    inval_ready_i,
+  input  logic                    inval_done_i,
   output logic                    irq_o
 );
 
@@ -86,14 +91,23 @@ module g6lc_net_soc_ep #(
     .eth_rx_last_i(net_rxl)
   );
 
-  for (genvar p = 0; p < NumPorts; p++) begin : gen_phy_loopback
-    g6lc_net_loopback #(.Depth(2048)) i_loopback (
-      .clk_i(clk_i), .rst_ni(rst_ni),
-      .tx_valid_i(net_txv[p]), .tx_ready_o(net_txr[p]),
-      .tx_data_i(net_txd[p*8 +: 8]), .tx_eof_i(net_txe[p]),
-      .rx_valid_o(net_rxv[p]), .rx_ready_i(net_rxr[p]),
-      .rx_data_o(net_rxd[p*8 +: 8]), .rx_last_o(net_rxl[p])
-    );
+  if (LoopbackEn) begin : gen_phy_loopback
+    for (genvar p = 0; p < NumPorts; p++) begin : gen_port_loopback
+      g6lc_net_loopback #(.Depth(2048)) i_loopback (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .tx_valid_i(net_txv[p]), .tx_ready_o(net_txr[p]),
+        .tx_data_i(net_txd[p*8 +: 8]), .tx_eof_i(net_txe[p]),
+        .rx_valid_o(net_rxv[p]), .rx_ready_i(net_rxr[p]),
+        .rx_data_o(net_rxd[p*8 +: 8]), .rx_last_o(net_rxl[p])
+      );
+    end
+  end else begin : gen_no_phy
+    // Silicon default: no implicit wire loopback. TX is harmlessly sunk and
+    // RX is idle until a board PHY/packet reactor is integrated at this seam.
+    assign net_txr = {NumPorts{1'b1}};
+    assign net_rxv = '0;
+    assign net_rxd = '0;
+    assign net_rxl = '0;
   end
 
   g6lc_net_port_mem_arb #(
@@ -119,10 +133,10 @@ module g6lc_net_soc_ep #(
     .dma_rvalid_i(nd_rvalid), .dma_rdata_i(nd_rdata), .dma_err_i(nd_err)
   );
 
-  // The explicit hart-invalidation sideband is not yet exposed by g6lc_hart.
-  // Keep the DMA master otherwise fully wired while that coherence seam is added.
+  // Device-write invalidations are exported to the shared cluster CMO
+  // sideband so cached CPU copies cannot survive device writes.
   g6lc_storamic_dma_axi #(
-    .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(1'b0),
+    .IdWidth(g6lc_axi::IdWidth), .DmaId('0), .InvalEn(1'b1),
     .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
   ) i_net_dma_axi (
     .clk_i(clk_i), .rst_ni(rst_ni), .inflight_o(),
@@ -131,7 +145,7 @@ module g6lc_net_soc_ep #(
     .dma_rvalid_o(nd_rvalid), .dma_rdata_o(nd_rdata), .dma_err_o(nd_err),
     .up_req_i(net_up_req), .up_resp_o(net_up_resp),
     .mst_req_o(dma_req_o), .mst_resp_i(dma_resp_i),
-    .inval_valid_o(), .inval_addr_o(), .inval_ready_i(1'b0), .inval_done_i(1'b0)
+    .inval_valid_o(inval_valid_o), .inval_addr_o(inval_addr_o), .inval_ready_i(inval_ready_i), .inval_done_i(inval_done_i)
   );
 
   assign irq_o = |net_irq;
