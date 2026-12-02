@@ -20677,3 +20677,14 @@ watcher is live as pid 2013650; the exactness watchers are live as pids
 57.60M cycles with zero mismatches through 57.40M, combined-repair 54.50M
 with zero mismatches through 54.10M, canonical 1.36715B in late network/init
 work, and imcr8sf still safely stopped at 31.80M.
+
+## 2026-12-02 — Canonical 8021q-to-clk interval remains nominal
+
+Trace DB comparison at UTC 13:27: canonical emitted the first 8021q UART line
+at 1.35560B cycles versus 1.35654B in the prior shell-reaching witness, about
+0.94M cycles ahead. In that prior witness the silent 8021q-to-`clk` interval
+lasted about 68.89M cycles. Canonical is currently ingested through 1.39245B,
+only 36.85M cycles past its 8021q milestone, so absence of `clk: Disabling
+unused clocks` remains expected rather than a stall. The prior witness then
+reached `clk` at 1.42542B, initmem free at 1.43000B, `Run /init` at 1.43064B,
+and shell job-control evidence at 1.53660B.
