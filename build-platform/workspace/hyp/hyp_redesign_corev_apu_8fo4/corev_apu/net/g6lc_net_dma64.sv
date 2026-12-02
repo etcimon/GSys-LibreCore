@@ -79,7 +79,11 @@ module g6lc_net_dma64 #(
       mem_rsp_valid_o <= 1'b0;
 
       if (write_fire) wr_active_q <= 1'b1;
-      if (dma_rvalid_i && wr_active_q) wr_active_q <= 1'b0;
+      if (dma_rvalid_i && wr_active_q) begin
+        wr_active_q <= 1'b0;
+        mem_rsp_valid_o <= 1'b1;
+        mem_rdata_o <= 64'h0;
+      end
 
       if (read_fire) begin
         rd_shift_q[rd_wptr_q] <= mem_addr_i[2:0];

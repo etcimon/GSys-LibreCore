@@ -50,7 +50,7 @@ module g6lc_net_rxq #(
     S_IDLE, S_AVIDX_REQ, S_AVIDX_WAIT, S_AVAIL_REQ, S_AVAIL_WAIT,
     S_DADDR_REQ, S_DADDR_WAIT, S_DMETA_REQ, S_DMETA_WAIT,
     S_WRITE_REQ, S_WRITE_DONE, S_CHAIN, S_PUB_ID, S_PUB_LEN, S_PUB_IDX,
-    S_DONE, S_WAIT_BUFFER
+    S_PUB_WAIT, S_DONE, S_WAIT_BUFFER
   } state_e;
 
   state_e state_q;
@@ -416,8 +416,14 @@ module g6lc_net_rxq #(
           used_pos_q <= wrap_inc(used_pos_q, queue_num_i);
           last_avail_q <= last_avail_q + 16'd1;
           ring_pos_q <= wrap_inc(ring_pos_q, queue_num_i);
-          state_q <= S_DONE;
+          state_q <= S_PUB_WAIT;
         end
+
+        // The interrupt-visible used-ring update is not complete at request
+        // acceptance. Wait for the serialized write completion before raising
+        // the used event so payload, element, index, interrupt and cache
+        // invalidation ordering are all enforced by the DMA path.
+        S_PUB_WAIT: if (mem_rsp_valid_i) state_q <= S_DONE;
 
         S_DONE: state_q <= S_IDLE;
         default: state_q <= S_IDLE;

@@ -29,14 +29,15 @@ module tb_g6lc_net_txq6464;
   int inflight=0, max_inflight=0;
   int cycle_count=0, done_cycle=-1;
   wire read_fire = mrv && mrr && !mrw;
+  wire write_fire = mrv && mrr && mrw;
   always_ff @(posedge clk) begin
     if (rst_n) cycle_count <= cycle_count + 1;
     if (ue && done_cycle < 0) done_cycle <= cycle_count;
     if (mrv && mrr && mrw) begin
       for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
     end
-    msrv <= rd_pipe_v[3];
-    mrd <= rd_pipe_d[3];
+    msrv <= rd_pipe_v[3] || write_fire;
+    mrd <= write_fire ? 64'h0 : rd_pipe_d[3];
     rd_pipe_v <= {rd_pipe_v[2:0], read_fire};
     rd_pipe_d[3] <= rd_pipe_d[2];
     rd_pipe_d[2] <= rd_pipe_d[1];

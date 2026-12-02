@@ -27,13 +27,14 @@ module tb_g6lc_net_rxq;
   logic [3:0] rd_pipe_v=0;
   logic [63:0] rd_pipe_d [0:3];
   wire read_fire = mrv && mrr && !mrw;
+  wire write_fire = mrv && mrr && mrw;
   always_ff @(posedge clk) begin
     if (mrv && mrr && mrw) begin
       for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
       if (ma >= 16'h4000 && ma < 16'h6000) payload_writes++;
     end
-    msrv <= rd_pipe_v[3];
-    mrd <= rd_pipe_d[3];
+    msrv <= rd_pipe_v[3] || write_fire;
+    mrd <= write_fire ? 64'h0 : rd_pipe_d[3];
     rd_pipe_v <= {rd_pipe_v[2:0], read_fire};
     rd_pipe_d[3] <= rd_pipe_d[2];
     rd_pipe_d[2] <= rd_pipe_d[1];

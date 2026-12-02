@@ -87,7 +87,8 @@ module tb_g6lc_net_dma_pipe;
     if (rsps != 4) begin
       $display("FAIL expected four responses, got %0d", rsps); errors++;
     end
-    // rsps=5 after the write-ordering read below; no sixth response may occur.
+    // rsps=5 after the write-ordering read below; the serialized write
+    // completion adds one explicit zero-length write response.
 
     // A write presented while reads are outstanding must wait for the drain.
     send_read(64'h1040);
@@ -102,8 +103,8 @@ module tb_g6lc_net_dma_pipe;
     respond(64'h0);
 
     repeat(3) @(negedge clk);
-    if (rsps != 5) begin
-      $display("FAIL expected write completion without read response, rsps=%0d", rsps); errors++;
+    if (rsps != 6) begin
+      $display("FAIL expected explicit write completion response, rsps=%0d", rsps); errors++;
     end
     if (errors == 0) $display("PASS tb_g6lc_net_dma_pipe");
     else $fatal(1, "FAIL tb_g6lc_net_dma_pipe");

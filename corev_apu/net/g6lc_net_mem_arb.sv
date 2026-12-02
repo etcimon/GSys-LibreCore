@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Two-client arbiter for the leaf-level exact-length network memory port.
 // Read data returns in request order on the fixed-ID downstream DMA port.
-// A small owner FIFO therefore permits multiple pipelined reads while writes
-// still complete at acceptance. Round-robin turns prevent permanent starvation.
+// A small owner FIFO therefore permits multiple pipelined reads. Writes are
+// serialized downstream and their completion responses are routed back to
+// the requesting client. Round-robin turns prevent permanent starvation.
 
 module g6lc_net_mem_arb #(
   parameter integer ReadDepth = 8
@@ -49,7 +50,8 @@ module g6lc_net_mem_arb #(
   logic owner_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
-  logic read_full, select_a, req_is_read, req_fire, read_fire, read_rsp;
+  logic read_full, select_a, req_is_read, req_fire, read_fire, write_fire, read_rsp, write_rsp;
+  logic wr_owner_q, wr_pending_q;
 
   assign read_full = rd_count_q == ReadDepthCount;
   assign select_a = a_req_valid_i && (!b_req_valid_i || turn_q);
@@ -66,10 +68,12 @@ module g6lc_net_mem_arb #(
   assign b_req_ready_o = mem_req_ready_i && !select_a && mem_req_valid_o;
   assign req_fire = mem_req_valid_o && mem_req_ready_i;
   assign read_fire = req_fire && !mem_req_write_o;
-  assign read_rsp = mem_rsp_valid_i && (rd_count_q != 0);
+  assign write_fire = req_fire && mem_req_write_o;
+  assign write_rsp = mem_rsp_valid_i && wr_pending_q;
+  assign read_rsp = mem_rsp_valid_i && !wr_pending_q && (rd_count_q != 0);
 
-  assign a_rsp_valid_o = read_rsp && !owner_q[rd_rptr_q];
-  assign b_rsp_valid_o = read_rsp && owner_q[rd_rptr_q];
+  assign a_rsp_valid_o = (read_rsp && !owner_q[rd_rptr_q]) || (write_rsp && !wr_owner_q);
+  assign b_rsp_valid_o = (read_rsp && owner_q[rd_rptr_q]) || (write_rsp && wr_owner_q);
   assign a_rsp_data_o = mem_rdata_i;
   assign b_rsp_data_o = mem_rdata_i;
 
@@ -84,11 +88,19 @@ module g6lc_net_mem_arb #(
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
+      wr_owner_q <= 1'b0;
+      wr_pending_q <= 1'b0;
     end else begin
       if (req_fire) turn_q <= !select_a;
       if (read_fire) begin
         owner_q[rd_wptr_q] <= !select_a;
         rd_wptr_q <= ptr_next(rd_wptr_q);
+      end
+      if (write_fire) begin
+        wr_owner_q <= !select_a;
+        wr_pending_q <= 1'b1;
+      end else if (write_rsp) begin
+        wr_pending_q <= 1'b0;
       end
       if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
       unique case ({read_fire, read_rsp})

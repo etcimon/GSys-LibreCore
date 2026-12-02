@@ -27,7 +27,8 @@ module tb_g6lc_net_virtio_port;
     if (mrv && mrr) begin
       if (mrw) begin
         for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
-        msrv <= 1'b0;
+        mrd <= 64'h0;
+        msrv <= 1'b1;
       end else begin
         for (int b=0;b<8;b++) mrd[b*8 +: 8] <= mem[ma+b];
         msrv <= 1'b1;
