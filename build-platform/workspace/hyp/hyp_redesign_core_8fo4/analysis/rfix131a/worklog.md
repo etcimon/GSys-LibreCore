@@ -20238,3 +20238,21 @@ The `Unpacking initramfs` line is positive evidence that the asynchronous rootfs
 PC evidence after the transition is directly consistent with uncompressed CPIO extraction: `memcpy` dominates, with `shmem_add_to_page_cache`, `shmem_write_end`, `copy_page_from_iter_atomic`, xarray/page-cache manipulation, and the initramfs parser helper `eat`. There are still no gzip decompressor samples. Some `shmem_undo_range`/page-removal work is expected as the full external archive overlays or replaces files seeded by the mini archive; this is one reason the empty-embedded z0 asset was prepared.
 
 The xrd boot remains healthy and has continued normal networking initialization through Segment Routing, IOAM, PF_PACKET, and 8021q. At 140.65M cycles it is still `no-shell` with no panic/oops/BUG. xrdl7 is healthy at about 90.8M cycles and is in the same PF_INET networking phase that xrd entered around the high-80M/low-90M region.
+
+### 2026-12-02 — Prior shell witness calibrates the canonical entropy interval
+
+Trace DB mining recovered an important calibration point that was not part of the active acceptance evidence set: the older scalar witness `hyp8-osbi-scalar-r127m` reached a BusyBox shell at about **1.536B cycles** after a 3.0B-cycle boot run. This is not canonical acceptance evidence: it used an older integration/model and its original firmware ELF is no longer present for hash comparison. It is nevertheless a valuable software-cost calibration because its early kernel/initramfs milestones closely match the current canonical witness.
+
+Relevant prior milestones:
+
+- `Unpacking initramfs...` at about **476.75M cycles**
+- `Freeing initrd memory: 908K` at about **573.42M cycles**
+- `clk: Disabling unused clocks` at about **1.425B cycles**
+- `Run /init as init process` at about **1.431B cycles**
+- `G6LC_LINUX_SHELL` at about **1.529B cycles**
+- `BusyBox ... shell (ash)` at about **1.536B cycles**
+- `/bin/sh: can't access tty; job control turned off` and shell prompt shortly afterward
+
+The current canonical witness has nearly the same extraction milestones (`Unpacking` at 468.45M, `Freeing initrd` at 565.90M), so the long silent interval after initrd extraction is not anomalous. PC-window comparison confirms that both the old shell-reaching run and the current canonical witness occupy the same SHA3/Keccak/jitterentropy region in the 0.6-1.2B-cycle interval. At 1.13065B cycles the current canonical PC is still inside `crypto_sha3_final`/`keccakf_round`; in the prior shell-reaching run, the same SHA3 region is present around 1.12-1.14B, followed by `jent_entropy_init` through about 1.2B, string/kernfs work around 1.2-1.36B, and userspace shortly after 1.43B.
+
+This substantially strengthens the finite-software-cost interpretation: canonical is expected to remain in expensive entropy/late-init work for roughly another 200-300M cycles before `clk`/`Run /init`, not because of a durable RTL freeze. The 2.5B-cycle canonical budget remains sufficient if the prior software trajectory is representative. Acceptance evidence still must come from the active canonical witness itself.
