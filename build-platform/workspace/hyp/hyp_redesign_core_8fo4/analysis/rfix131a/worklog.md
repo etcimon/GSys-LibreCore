@@ -20015,3 +20015,18 @@ Force ingestion now covers canonical through 977.3M cycles, Storamic bopt2 throu
 After moving the full-init diagnostic from hyperthread siblings `2,8` to distinct physical cores `2,5`, its progression improved from roughly 3.0M cycles in seven minutes (~7.1k cycles/s) to roughly 2.55M cycles in three minutes (~14k cycles/s). It now shows approximately 198% CPU utilization, matching the properly placed canonical and Storamic witnesses. This was a host-placement fault, not an RTL or firmware fault.
 
 Current PC attribution remains finite software work: canonical is in `crypto_rfc3686_crypt`, `keccakf_round`, `jent_entropy_init`, and clear/copy routines; Storamic is in Blake2s/SHA1 crypto work during early kernel initialization. No stall or control-flow fault signature is present.
+
+### 2026-12-02 — Storamic witness migrated to HTIF-safe layout-only bopt5
+
+Inspection of the canonical firmware's embedded FDT showed **no** reserved-memory node: the `/reserved-memory` strings visible in the ELF come from OpenSBI/libfdt code, not the actual device tree. Thus the historical `tohost` overwrite hazard also exists in principle for canonical-shaped 256 MiB boots, although larger memory makes it much less likely than in the 64 MiB diagnostic. The canonical witness already has ~977M cycles invested and is not being restarted. The Storamic witness had only ~69.5M cycles invested, so migration was still cheap.
+
+The ingested bopt2 witness (through 69.5M cycles, verdict `no-shell`, no fault evidence) was therefore stopped deliberately and replaced by a fresh witness using the validated layout-only bopt5 model:
+
+- witness `hyp8-bootwitness-camref-storamicbopt5-2500`
+- model sha256 `09c11d278049c75c56af349bc0e133312edd5c1eb66a0a36ee2c0ed539d685fb`
+- unchanged canonical firmware sha256 `46f7fbe3e10e0f1a55c62ddb58fd114b8e207cb1d65a83a8f69c5bddf7e43efc`
+- `+tohost_addr=0`, so the HTIF memory-overwrite failure class is disabled for this Linux boot witness
+- checkpoint trace/report enabled
+- pinned to physical cores `3,4`
+
+This migration is justified by the controlled measurement: bopt5 is exact through 1.95M cycles and ~4.6% faster than bopt2, while avoiding the false-HTIF failure mode. The stale bopt4 exactness watcher was also stopped because bopt4 is already known exact but slower and is not a promotion candidate.
