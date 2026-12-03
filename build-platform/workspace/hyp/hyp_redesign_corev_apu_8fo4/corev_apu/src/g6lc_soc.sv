@@ -119,6 +119,23 @@ module g6lc_soc_top #(
   input  logic [G6LCCfg.NetNumPorts*64-1:0] net_pcs_rx_data_i,
   input  logic [G6LCCfg.NetNumPorts*2-1:0]  net_pcs_rx_hdr_i,
   output logic [G6LCCfg.NetNumPorts-1:0]   net_pcs_rx_bad_block_o,
+  // NetPhyMode=4 SerDes-facing 16-bit PMA interface. The digital PCS owns the
+  // Clause-49 gearbox; a hardened SerDes replacement owns serialization, CDR,
+  // equalization and the high-speed electrical interface. PMA bit 0 is first
+  // in serial time. Status outputs are in the corresponding receive block/XGMII
+  // clock domain and must be synchronized by a system-management observer.
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_pma_tx_clk_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_pma_rx_clk_i,
+  output logic [G6LCCfg.NetNumPorts*16-1:0] net_pma_tx_data_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pma_tx_valid_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pma_tx_overflow_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pma_tx_underflow_o,
+  input  logic [G6LCCfg.NetNumPorts*16-1:0] net_pma_rx_data_i,
+  input  logic [G6LCCfg.NetNumPorts-1:0]   net_pma_rx_valid_i,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pma_rx_bit_overflow_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pma_rx_block_overflow_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pcs_rx_block_lock_o,
+  output logic [G6LCCfg.NetNumPorts-1:0]   net_pcs_rx_hi_ber_o,
   // exported DRAM AXI slave port (off-chip memory controller attaches)
   output g6lc_axi_soc::req_slv_t      dram_axi_req_o,
   input  g6lc_axi_soc::resp_slv_t     dram_axi_resp_i
@@ -601,7 +618,15 @@ module g6lc_soc_top #(
       assign net_pcs_tx_hdr_o = '0;
       assign net_pcs_tx_bad_block_o = '0;
       assign net_pcs_rx_bad_block_o = '0;
-    end else if ((NetPhyMode == 2) || (NetPhyMode == 3)) begin : gen_net_xgmii_phy
+      assign net_pma_tx_data_o = '0;
+      assign net_pma_tx_valid_o = '0;
+      assign net_pma_tx_overflow_o = '0;
+      assign net_pma_tx_underflow_o = '0;
+      assign net_pma_rx_bit_overflow_o = '0;
+      assign net_pma_rx_block_overflow_o = '0;
+      assign net_pcs_rx_block_lock_o = '0;
+      assign net_pcs_rx_hi_ber_o = '0;
+    end else if ((NetPhyMode == 2) || (NetPhyMode == 3) || (NetPhyMode == 4)) begin : gen_net_xgmii_phy
       if (NetDataWidth == 64) begin : gen_xgmii_wide
         logic [G6LCCfg.NetNumPorts*64-1:0] xgmii_txd_int, xgmii_rxd_int;
         logic [G6LCCfg.NetNumPorts*8-1:0]  xgmii_txc_int, xgmii_rxc_int;
@@ -656,12 +681,28 @@ module g6lc_soc_top #(
             assign net_pcs_tx_hdr_o[xgmii_port*2 +: 2] = '0;
             assign net_pcs_tx_bad_block_o[xgmii_port] = 1'b0;
             assign net_pcs_rx_bad_block_o[xgmii_port] = 1'b0;
-          end else begin : gen_pcs_pins
+            assign net_pma_tx_data_o[xgmii_port*16 +: 16] = '0;
+            assign net_pma_tx_valid_o[xgmii_port] = 1'b0;
+            assign net_pma_tx_overflow_o[xgmii_port] = 1'b0;
+            assign net_pma_tx_underflow_o[xgmii_port] = 1'b0;
+            assign net_pma_rx_bit_overflow_o[xgmii_port] = 1'b0;
+            assign net_pma_rx_block_overflow_o[xgmii_port] = 1'b0;
+            assign net_pcs_rx_block_lock_o[xgmii_port] = 1'b0;
+            assign net_pcs_rx_hi_ber_o[xgmii_port] = 1'b0;
+          end else if (NetPhyMode == 3) begin : gen_pcs_pins
             logic [63:0] pcs_rx_xgmii_data;
             logic [7:0]  pcs_rx_xgmii_ctrl;
 
             assign net_xgmii_txd_o[xgmii_port*64 +: 64] = '0;
             assign net_xgmii_txc_o[xgmii_port*8 +: 8] = '0;
+            assign net_pma_tx_data_o[xgmii_port*16 +: 16] = '0;
+            assign net_pma_tx_valid_o[xgmii_port] = 1'b0;
+            assign net_pma_tx_overflow_o[xgmii_port] = 1'b0;
+            assign net_pma_tx_underflow_o[xgmii_port] = 1'b0;
+            assign net_pma_rx_bit_overflow_o[xgmii_port] = 1'b0;
+            assign net_pma_rx_block_overflow_o[xgmii_port] = 1'b0;
+            assign net_pcs_rx_block_lock_o[xgmii_port] = 1'b0;
+            assign net_pcs_rx_hi_ber_o[xgmii_port] = 1'b0;
 
             g6lc_net_pcs64_tx_channel i_net_pcs_tx_channel (
               .clk_i(net_xgmii_tx_clk_i[xgmii_port]), .rst_ni(net_xgmii_tx_rst_n[xgmii_port]),
@@ -679,6 +720,66 @@ module g6lc_soc_top #(
               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
               .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port]),
               .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+            );
+
+            assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;
+            assign xgmii_rxc_int[xgmii_port*8 +: 8] = pcs_rx_xgmii_ctrl;
+          end else begin : gen_pma16_pins
+            logic [63:0] pcs_tx_data, pcs_rx_data, pcs_rx_xgmii_data;
+            logic [1:0]  pcs_tx_hdr, pcs_rx_hdr;
+            logic [7:0]  pcs_rx_xgmii_ctrl;
+            logic        pcs_rx_valid;
+            logic        pma_tx_rst_n, pma_rx_rst_n;
+
+            assign net_xgmii_txd_o[xgmii_port*64 +: 64] = '0;
+            assign net_xgmii_txc_o[xgmii_port*8 +: 8] = '0;
+            assign net_pcs_tx_data_o[xgmii_port*64 +: 64] = '0;
+            assign net_pcs_tx_hdr_o[xgmii_port*2 +: 2] = '0;
+
+            rstgen i_net_pma_tx_rstgen (
+              .clk_i(net_pma_tx_clk_i[xgmii_port]), .rst_ni(rst_ni & (~ndmreset)),
+              .test_mode_i(test_mode_i), .rst_no(pma_tx_rst_n), .init_no()
+            );
+            rstgen i_net_pma_rx_rstgen (
+              .clk_i(net_pma_rx_clk_i[xgmii_port]), .rst_ni(rst_ni & (~ndmreset)),
+              .test_mode_i(test_mode_i), .rst_no(pma_rx_rst_n), .init_no()
+            );
+
+            g6lc_net_pcs64_tx_channel i_net_pcs_tx_channel (
+              .clk_i(net_xgmii_tx_clk_i[xgmii_port]), .rst_ni(net_xgmii_tx_rst_n[xgmii_port]),
+              .xgmii_txd_i(xgmii_txd_int[xgmii_port*64 +: 64]),
+              .xgmii_txc_i(xgmii_txc_int[xgmii_port*8 +: 8]),
+              .tx_data_o(pcs_tx_data), .tx_hdr_o(pcs_tx_hdr),
+              .bad_block_o(net_pcs_tx_bad_block_o[xgmii_port])
+            );
+
+            g6lc_net_pcs64_gearbox_tx i_net_pcs_gbx_tx (
+              .blk_clk_i(net_xgmii_tx_clk_i[xgmii_port]), .blk_rst_ni(net_xgmii_tx_rst_n[xgmii_port]),
+              .payload_i(pcs_tx_data), .hdr_i(pcs_tx_hdr), .valid_i(1'b1), .ready_o(),
+              .overflow_o(net_pma_tx_overflow_o[xgmii_port]),
+              .pma_clk_i(net_pma_tx_clk_i[xgmii_port]), .pma_rst_ni(pma_tx_rst_n),
+              .pma_data_o(net_pma_tx_data_o[xgmii_port*16 +: 16]),
+              .pma_valid_o(net_pma_tx_valid_o[xgmii_port]),
+              .underflow_o(net_pma_tx_underflow_o[xgmii_port])
+            );
+
+            g6lc_net_pcs64_gearbox_rx i_net_pcs_gbx_rx (
+              .pma_clk_i(net_pma_rx_clk_i[xgmii_port]), .pma_rst_ni(pma_rx_rst_n),
+              .pma_data_i(net_pma_rx_data_i[xgmii_port*16 +: 16]),
+              .pma_valid_i(net_pma_rx_valid_i[xgmii_port]),
+              .bit_overflow_o(net_pma_rx_bit_overflow_o[xgmii_port]),
+              .blk_clk_i(net_xgmii_rx_clk_i[xgmii_port]), .blk_rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
+              .block_lock_o(), .payload_o(pcs_rx_data), .hdr_o(pcs_rx_hdr), .valid_o(pcs_rx_valid),
+              .ready_i(1'b1), .block_overflow_o(net_pma_rx_block_overflow_o[xgmii_port])
+            );
+
+            g6lc_net_pcs64_rx_channel i_net_pcs_rx_channel (
+              .clk_i(net_xgmii_rx_clk_i[xgmii_port]), .rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
+              .rx_data_i(pcs_rx_data), .rx_hdr_i(pcs_rx_hdr), .rx_valid_i(pcs_rx_valid),
+              .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
+              .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port]),
+              .block_lock_o(net_pcs_rx_block_lock_o[xgmii_port]), .slip_o(),
+              .hi_ber_o(net_pcs_rx_hi_ber_o[xgmii_port]), .invalid_window_count_o()
             );
 
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;
@@ -702,6 +803,14 @@ module g6lc_soc_top #(
         assign net_pcs_tx_hdr_o = '0;
         assign net_pcs_tx_bad_block_o = '0;
         assign net_pcs_rx_bad_block_o = '0;
+        assign net_pma_tx_data_o = '0;
+        assign net_pma_tx_valid_o = '0;
+        assign net_pma_tx_overflow_o = '0;
+        assign net_pma_tx_underflow_o = '0;
+        assign net_pma_rx_bit_overflow_o = '0;
+        assign net_pma_rx_block_overflow_o = '0;
+        assign net_pcs_rx_block_lock_o = '0;
+        assign net_pcs_rx_hi_ber_o = '0;
       end
       assign net_phy_rx_ready_o = '0;
       assign net_gmii_txd_o = '0;
@@ -732,6 +841,14 @@ module g6lc_soc_top #(
       assign net_pcs_tx_hdr_o = '0;
       assign net_pcs_tx_bad_block_o = '0;
       assign net_pcs_rx_bad_block_o = '0;
+      assign net_pma_tx_data_o = '0;
+      assign net_pma_tx_valid_o = '0;
+      assign net_pma_tx_overflow_o = '0;
+      assign net_pma_tx_underflow_o = '0;
+      assign net_pma_rx_bit_overflow_o = '0;
+      assign net_pma_rx_block_overflow_o = '0;
+      assign net_pcs_rx_block_lock_o = '0;
+      assign net_pcs_rx_hi_ber_o = '0;
     end
 
     // The endpoint and DMA engine run in the uncore fabric domain, while the
@@ -779,6 +896,14 @@ module g6lc_soc_top #(
     assign net_pcs_tx_hdr_o = '0;
     assign net_pcs_tx_bad_block_o = '0;
     assign net_pcs_rx_bad_block_o = '0;
+    assign net_pma_tx_data_o = '0;
+    assign net_pma_tx_valid_o = '0;
+    assign net_pma_tx_overflow_o = '0;
+    assign net_pma_tx_underflow_o = '0;
+    assign net_pma_rx_bit_overflow_o = '0;
+    assign net_pma_rx_block_overflow_o = '0;
+    assign net_pcs_rx_block_lock_o = '0;
+    assign net_pcs_rx_hi_ber_o = '0;
     assign net_irqs = '0;
   end
 
@@ -1053,13 +1178,13 @@ module g6lc_soc_top #(
     if ((NetDataWidth != 8) && (NetDataWidth != 64)) begin
       $fatal(1, "G6LC_NET_DATA_WIDTH_UNSUPPORTED");
     end
-    if ((NetPhyMode != 0) && (NetPhyMode != 1) && (NetPhyMode != 2) && (NetPhyMode != 3)) begin
+    if ((NetPhyMode != 0) && (NetPhyMode != 1) && (NetPhyMode != 2) && (NetPhyMode != 3) && (NetPhyMode != 4)) begin
       $fatal(1, "G6LC_NET_PHY_MODE_UNSUPPORTED");
     end
     if ((NetDataWidth == 64) && (NetPhyMode == 1)) begin
       $fatal(1, "G6LC_NET_WIDE_GMII_UNSUPPORTED");
     end
-    if ((NetDataWidth == 8) && ((NetPhyMode == 2) || (NetPhyMode == 3))) begin
+    if ((NetDataWidth == 8) && ((NetPhyMode == 2) || (NetPhyMode == 3) || (NetPhyMode == 4))) begin
       $fatal(1, "G6LC_NET_BYTE_XGMII_UNSUPPORTED");
     end
     soc_trace = $test$plusargs("soc_trace");
