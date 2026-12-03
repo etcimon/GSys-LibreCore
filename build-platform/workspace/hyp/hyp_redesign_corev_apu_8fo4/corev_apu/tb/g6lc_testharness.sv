@@ -2578,7 +2578,8 @@ module g6lc_testharness #(
                    mc_cnt_l2_posted, mc_cnt_l2_rdtrk,
                    mc_cnt_l2_hold_r1, mc_cnt_l2_hold_r1_wu,
                    mc_cnt_l2_hold_r2, mc_cnt_hub_aw_sc, mc_cnt_hub_ar_hold,
-                   mc_cnt_hub_aw_hold_slot, mc_cnt_hub_aw_hold_other;
+                   mc_cnt_hub_aw_hold_slot, mc_cnt_hub_aw_hold_other,
+                   mc_cnt_net_inval_req, mc_cnt_net_inval_done;
   // T9h/M5: L2/L3 prefetcher pulses.
   int unsigned mc_cnt_l2_pf_issue, mc_cnt_l2_pf_useful, mc_cnt_l2_pf_drop;
   int unsigned mc_cnt_l2_pf_dtag, mc_cnt_l2_pf_dinflt, mc_cnt_l2_pf_dwtrk,
@@ -2860,6 +2861,8 @@ module g6lc_testharness #(
     if (rst_ni) begin
       mc_cnt_l1_acc    <= mc_cnt_l1_acc    + mc_l1_acc_inc;
       mc_cnt_l1_miss   <= mc_cnt_l1_miss   + mc_l1_miss_inc;
+      mc_cnt_net_inval_req  <= mc_cnt_net_inval_req  + ((net_inval_valid && net_inval_ready) ? 1 : 0);
+      mc_cnt_net_inval_done <= mc_cnt_net_inval_done + (net_inval_done ? 1 : 0);
       mc_cnt_l2_hit    <= mc_cnt_l2_hit    + mc_l2_hit_obs;
       mc_cnt_l2_miss   <= mc_cnt_l2_miss   + mc_l2_miss;
       mc_cnt_l2_bypass <= mc_cnt_l2_bypass + mc_l2_bypass_obs;
@@ -2921,6 +2924,8 @@ module g6lc_testharness #(
     end else begin
       mc_cnt_l1_acc    <= '0;
       mc_cnt_l1_miss   <= '0;
+      mc_cnt_net_inval_req  <= '0;
+      mc_cnt_net_inval_done <= '0;
       mc_cnt_l2_hit    <= '0;
       mc_cnt_l2_miss   <= '0;
       mc_cnt_l2_bypass <= '0;
@@ -3146,7 +3151,7 @@ module g6lc_testharness #(
                c, mc_gap_max[c], MC_GAP_LIMIT, mc_last_wfi[c]);
     if (mc_any_hung)
       $display("*** [mc_verdict] FAIL: a core ran and then stopped retiring (exit code 126)");
-    $display("*** [mc_cache] l2_hit=%0d l2_miss=%0d l2_bypass=%0d l3_hit=%0d l3_miss=%0d l2_selfinv=%0d l3_selfinv=%0d l2_wupd=%0d l3_wupd=%0d l2_wtrk_full=%0d l2_line_hold=%0d l2_posted=%0d l2_rdtrk=%0d l2_hold_r1=%0d l2_hold_r1_wu=%0d l2_hold_r2=%0d hub_aw_sc_collide=%0d hub_ar_hold=%0d hub_aw_hold_slot=%0d hub_aw_hold_other=%0d dram_latency=%0d l2_pf_issue=%0d l2_pf_useful=%0d l2_pf_drop=%0d l3_pf_issue=%0d l3_pf_useful=%0d l3_pf_drop=%0d l3_pf_cand=%0d l3_pf_wait=%0d l3_pf_noport=%0d l3_pf_probebusy=%0d l3_pf_dtag=%0d l3_pf_dinflt=%0d l3_pf_dwtrk=%0d l3_pf_dway=%0d l3_pf_dmshr=%0d l3_pf_usehit=%0d l3_pf_usemerge=%0d l2_mshr_full=%0d l3_pf_quietblk=%0d l2_pf_dtag=%0d l2_pf_dinflt=%0d l2_pf_dwtrk=%0d l2_pf_dway=%0d l2_pf_dmshr=%0d l1_acc=%0d l1_miss=%0d",
+    $display("*** [mc_cache] l2_hit=%0d l2_miss=%0d l2_bypass=%0d l3_hit=%0d l3_miss=%0d l2_selfinv=%0d l3_selfinv=%0d l2_wupd=%0d l3_wupd=%0d l2_wtrk_full=%0d l2_line_hold=%0d l2_posted=%0d l2_rdtrk=%0d l2_hold_r1=%0d l2_hold_r1_wu=%0d l2_hold_r2=%0d hub_aw_sc_collide=%0d hub_ar_hold=%0d hub_aw_hold_slot=%0d hub_aw_hold_other=%0d dram_latency=%0d l2_pf_issue=%0d l2_pf_useful=%0d l2_pf_drop=%0d l3_pf_issue=%0d l3_pf_useful=%0d l3_pf_drop=%0d l3_pf_cand=%0d l3_pf_wait=%0d l3_pf_noport=%0d l3_pf_probebusy=%0d l3_pf_dtag=%0d l3_pf_dinflt=%0d l3_pf_dwtrk=%0d l3_pf_dway=%0d l3_pf_dmshr=%0d l3_pf_usehit=%0d l3_pf_usemerge=%0d l2_mshr_full=%0d l3_pf_quietblk=%0d l2_pf_dtag=%0d l2_pf_dinflt=%0d l2_pf_dwtrk=%0d l2_pf_dway=%0d l2_pf_dmshr=%0d l1_acc=%0d l1_miss=%0d net_inv_req=%0d net_inv_done=%0d",
              mc_cnt_l2_hit, mc_cnt_l2_miss, mc_cnt_l2_bypass, mc_cnt_l3_hit, mc_cnt_l3_miss,
              mc_cnt_l2_selfinv, mc_cnt_l3_selfinv, mc_cnt_l2_wupd, mc_cnt_l3_wupd,
              mc_cnt_l2_wtrk_full, mc_cnt_l2_line_hold, mc_cnt_l2_posted,
@@ -3160,7 +3165,8 @@ module g6lc_testharness #(
              mc_cnt_l3_pf_dway, mc_cnt_l3_pf_dmshr,
              mc_cnt_l3_pf_usehit, mc_cnt_l3_pf_usemerge, mc_cnt_l2_mshr_full, mc_cnt_l3_pf_quietblk,
              mc_cnt_l2_pf_dtag, mc_cnt_l2_pf_dinflt, mc_cnt_l2_pf_dwtrk,
-             mc_cnt_l2_pf_dway, mc_cnt_l2_pf_dmshr, mc_cnt_l1_acc, mc_cnt_l1_miss);
+             mc_cnt_l2_pf_dway, mc_cnt_l2_pf_dmshr, mc_cnt_l1_acc, mc_cnt_l1_miss,
+             mc_cnt_net_inval_req, mc_cnt_net_inval_done);
     $display("*** [mc_l2mshr] occ0=%0d occ1=%0d occ2=%0d occ3p=%0d full=%0d",
              mc_cnt_l2_mshr_occ0, mc_cnt_l2_mshr_occ1, mc_cnt_l2_mshr_occ2,
              mc_cnt_l2_mshr_occ3p, mc_cnt_l2_mshr_full);
