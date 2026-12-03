@@ -70,6 +70,7 @@ module g6lc_net_soc_ep64 #(
   logic [NumPorts*64-1:0] net_txd, net_rxd;
   logic [NumPorts*4-1:0] net_txlen, net_rxlen;
   logic [NumPorts-1:0] net_rxs, net_rxe;
+  logic [NumPorts-1:0] net_rx_used_event, net_tx_used_event;
 
   logic arb_mrv, arb_mrr, arb_mrw, arb_msrv;
   logic [63:0] arb_ma, arb_mwd, arb_mrd;
@@ -112,6 +113,7 @@ module g6lc_net_soc_ep64 #(
     .req_i(net_reg_req && !native_sel), .we_i(net_reg_we), .addr_i(net_reg_addr),
     .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(switch_rdata),
     .rvalid_o(), .error_o(switch_error), .irq_o(net_irq),
+    .rx_used_event_o(net_rx_used_event), .tx_used_event_o(net_tx_used_event),
     .mem_req_valid_o(net_mrv), .mem_req_ready_i(net_mrr), .mem_req_write_o(net_mrw),
     .mem_addr_o(net_ma), .mem_len_o(net_ml), .mem_wdata_o(net_mwd), .mem_wstrb_o(net_mws),
     .mem_rsp_valid_i(net_msrv), .mem_rdata_i(net_mrd),
@@ -143,7 +145,8 @@ module g6lc_net_soc_ep64 #(
     .tx_beat_valid_i(net_txv & net_txr), .tx_beat_bytes_i(net_txlen),
     .tx_frame_valid_i((net_txv & net_txr) & net_txe),
     .rx_beat_valid_i(net_rxv & net_rxr), .rx_beat_bytes_i(net_rxlen),
-    .rx_frame_valid_i((net_rxv & net_rxr) & net_rxe)
+    .rx_frame_valid_i((net_rxv & net_rxr) & net_rxe),
+    .tx_used_event_i(net_tx_used_event), .rx_used_event_i(net_rx_used_event)
   );
 
   assign eth_tx_valid_o = net_txv;

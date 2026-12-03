@@ -8,6 +8,8 @@ module tb_g6lc_net_virtio_port6464;
   logic msrv=0; logic [63:0] mrd;
   logic txv,txr,txs,txe; logic [63:0] txd; logic [3:0] txln;
   logic rxv,rxr,rxl; logic [63:0] rxd; logic [3:0] rxln;
+  logic rx_ue_pulse, tx_ue_pulse;
+  int rx_ue_count=0, tx_ue_count=0;
   logic [7:0] mem [0:65535];
   logic [7:0] cap [0:127]; int capn=0; int errors=0; int i;
 
@@ -17,13 +19,15 @@ module tb_g6lc_net_virtio_port6464;
 
   g6lc_net_virtio_port64 #(.QueueDepth(8)) dut(
     .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(1'b1),
-    .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),
+    .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),.rx_used_event_o(rx_ue_pulse),.tx_used_event_o(tx_ue_pulse),
     .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
     .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),
     .eth_tx_valid_o(txv),.eth_tx_ready_i(txr),.eth_tx_data_o(txd),.eth_tx_len_o(txln),.eth_tx_sof_o(txs),.eth_tx_eof_o(txe),
     .eth_rx_valid_i(rxv),.eth_rx_ready_o(rxr),.eth_rx_data_i(rxd),.eth_rx_len_i(rxln),.eth_rx_sof_i(txs),.eth_rx_eof_i(rxl));
 
   always_ff @(posedge clk) begin
+    if (rx_ue_pulse) rx_ue_count <= rx_ue_count + 1;
+    if (tx_ue_pulse) tx_ue_count <= tx_ue_count + 1;
     if (mrv && mrr) begin
       if (mrw) begin
         for (int b=0;b<8;b++) if (mws[b]) mem[ma+b] <= mwd[b*8 +: 8];
@@ -108,6 +112,8 @@ module tb_g6lc_net_virtio_port6464;
     chk({16'h0,rd16(16'h3002)},32'd1,"rx used index");
     chk({16'h0,rd16(16'h6002)},32'd1,"tx used index");
     rr(16'h060,st); chk(st & 32'h1,32'h1,"used interrupt status");
+    chk(rx_ue_count,1,"rx used event count");
+    chk(tx_ue_count,1,"tx used event count");
 
     if(errors==0) $display("PASS tb_g6lc_net_virtio_port64");
     else $fatal(1,"FAIL tb_g6lc_net_virtio_port64 errors=%0d",errors);

@@ -7,7 +7,7 @@ module tb_g6lc_net_virtio_switch64;
   int errors=0; logic [31:0] tmp;
   always #5 clk=~clk;
   g6lc_net_virtio_switch64 #(.NumPorts(2),.QueueDepth(8),.MacBase(48'h02_00_00_00_00_20)) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(2'b11),
-    .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),
+    .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),.rx_used_event_o(),.tx_used_event_o(),
     .mem_req_valid_o(mv),.mem_req_ready_i(mr),.mem_req_write_o(mw),.mem_addr_o(ma),.mem_len_o(ml),.mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(ms),.mem_rdata_i(mri),
     .eth_tx_valid_o(txv),.eth_tx_ready_i(txr),.eth_tx_data_o(txd),.eth_tx_len_o(txln),.eth_tx_sof_o(txs),.eth_tx_eof_o(txe),
     .eth_rx_valid_i(rxv),.eth_rx_ready_o(rxr),.eth_rx_data_i(rxd),.eth_rx_len_i(rxln),.eth_rx_sof_i(2'b0),.eth_rx_eof_i(rxl));

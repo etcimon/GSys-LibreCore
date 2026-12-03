@@ -27,6 +27,8 @@ module g6lc_net_virtio_port64 #(
     output logic        rvalid_o,
     output logic        error_o,
     output logic        irq_o,
+    output logic        rx_used_event_o,
+    output logic        tx_used_event_o,
 
     output logic        mem_req_valid_o,
     input  logic        mem_req_ready_i,
@@ -98,6 +100,8 @@ module g6lc_net_virtio_port64 #(
 
   assign notify_clear = {tx_nc, rx_nc};
   assign used_event = {tx_ue, rx_ue};
+  assign rx_used_event_o = rx_ue;
+  assign tx_used_event_o = tx_ue;
 
   g6lc_net_rxq #(.ChecksumEn(DeviceFeatures[1])) u_rxq (
     .clk_i(clk_i), .rst_ni(rst_ni),

@@ -28,6 +28,8 @@ module g6lc_net_virtio_switch64 #(
     output logic        rvalid_o,
     output logic        error_o,
     output logic [NumPorts-1:0] irq_o,
+    output logic [NumPorts-1:0] rx_used_event_o,
+    output logic [NumPorts-1:0] tx_used_event_o,
 
     output logic [NumPorts-1:0]    mem_req_valid_o,
     input  logic [NumPorts-1:0]    mem_req_ready_i,
@@ -92,6 +94,7 @@ module g6lc_net_virtio_switch64 #(
       .wdata_i(wdata_i), .wstrb_i(wstrb_i),
       .rdata_o(port_rdata[p*32 +: 32]), .rvalid_o(port_rvalid[p]),
       .error_o(port_error[p]), .irq_o(irq_o[p]),
+      .rx_used_event_o(rx_used_event_o[p]), .tx_used_event_o(tx_used_event_o[p]),
       .mem_req_valid_o(mem_req_valid_o[p]), .mem_req_ready_i(mem_req_ready_i[p]),
       .mem_req_write_o(mem_req_write_o[p]), .mem_addr_o(mem_addr_o[p*64 +: 64]),
       .mem_len_o(mem_len_o[p*3 +: 3]), .mem_wdata_o(mem_wdata_o[p*64 +: 64]),

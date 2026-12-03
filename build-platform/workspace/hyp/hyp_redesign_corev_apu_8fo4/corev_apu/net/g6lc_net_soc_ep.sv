@@ -142,7 +142,8 @@ module g6lc_net_soc_ep #(
     .tx_beat_valid_i(net_txv & net_txr), .tx_beat_bytes_i(net_byte_len),
     .tx_frame_valid_i((net_txv & net_txr) & net_txe),
     .rx_beat_valid_i(net_rxv & net_rxr), .rx_beat_bytes_i(net_byte_len),
-    .rx_frame_valid_i((net_rxv & net_rxr) & net_rxl)
+    .rx_frame_valid_i((net_rxv & net_rxr) & net_rxl),
+    .tx_used_event_i('0), .rx_used_event_i('0)
   );
 
   assign eth_tx_valid_o = net_txv;

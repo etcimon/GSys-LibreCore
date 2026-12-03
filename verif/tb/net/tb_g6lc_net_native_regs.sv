@@ -27,6 +27,8 @@ module tb_g6lc_net_native_regs;
   logic [1:0] rx_beat = 2'b00;
   logic [7:0] rx_bytes = 8'h00;
   logic [1:0] rx_frame = 2'b00;
+  logic [1:0] tx_used_event = 2'b00;
+  logic [1:0] rx_used_event = 2'b00;
   integer errors = 0;
 
   g6lc_net_native_regs #(
@@ -43,7 +45,8 @@ module tb_g6lc_net_native_regs;
     .pma_rx_block_overflow_i(pma_rx_block_overflow),
     .pma_rx_cc_underflow_i(pma_rx_cc_underflow),
     .tx_beat_valid_i(tx_beat), .tx_beat_bytes_i(tx_bytes), .tx_frame_valid_i(tx_frame),
-    .rx_beat_valid_i(rx_beat), .rx_beat_bytes_i(rx_bytes), .rx_frame_valid_i(rx_frame)
+    .rx_beat_valid_i(rx_beat), .rx_beat_bytes_i(rx_bytes), .rx_frame_valid_i(rx_frame),
+    .tx_used_event_i(tx_used_event), .rx_used_event_i(rx_used_event)
   );
 
   task automatic check_read(input logic [15:0] a, input logic [31:0] exp, input string name);
@@ -59,6 +62,18 @@ module tb_g6lc_net_native_regs;
         errors = errors + 1;
       end
       req = 1'b0;
+    end
+  endtask
+
+  task automatic used_pulse(input integer port, input logic rx);
+    begin
+      @(negedge clk);
+      if (rx) rx_used_event[port] = 1'b1;
+      else tx_used_event[port] = 1'b1;
+      @(posedge clk); #1;
+      @(negedge clk);
+      tx_used_event = 2'b00;
+      rx_used_event = 2'b00;
     end
   endtask
 
@@ -92,7 +107,7 @@ module tb_g6lc_net_native_regs;
 
     check_read(16'hf000, 32'h4736_4e54, "magic");
     check_read(16'hf004, 32'h0440_0201, "geometry");
-    check_read(16'hf008, 32'h0000_007f, "capabilities");
+    check_read(16'hf008, 32'h0000_00ff, "capabilities");
     check_read(16'hf00c, 32'h0000_0001, "link state");
     check_read(16'hf010, 32'd10000, "speed");
     check_read(16'hf014, {16'd1500, 16'd256}, "mtu/queue depth");
@@ -109,7 +124,16 @@ module tb_g6lc_net_native_regs;
     wire_beat(0, 1'b1, 4'd2, 1'b1);
     wire_beat(1, 1'b0, 4'd8, 1'b1);
     wire_beat(1, 1'b1, 4'd1, 1'b1);
+    used_pulse(0, 1'b0);
+    used_pulse(0, 1'b1);
+    used_pulse(1, 1'b0);
+    used_pulse(1, 1'b1);
+    used_pulse(1, 1'b1);
 
+    check_read(16'hf030, 32'd1, "port0 tx used completions");
+    check_read(16'hf034, 32'd1, "port0 rx used completions");
+    check_read(16'hf038, 32'd1, "port1 tx used completions");
+    check_read(16'hf03c, 32'd2, "port1 rx used completions");
     check_read(16'hf100, 32'd1, "port0 tx frames");
     check_read(16'hf104, 32'd1, "port0 rx frames");
     check_read(16'hf108, 32'd19, "port0 tx bytes low");
@@ -140,6 +164,8 @@ module tb_g6lc_net_native_regs;
     @(negedge clk);
     req = 1'b0;
     we = 1'b0;
+    check_read(16'hf030, 32'd0, "port0 tx used completions after reset");
+    check_read(16'hf03c, 32'd0, "port1 rx used completions after reset");
     check_read(16'hf100, 32'd0, "port0 tx frames after reset");
     check_read(16'hf108, 32'd0, "port0 tx bytes after reset");
     check_read(16'hf120, 32'd0, "port1 tx frames after reset");

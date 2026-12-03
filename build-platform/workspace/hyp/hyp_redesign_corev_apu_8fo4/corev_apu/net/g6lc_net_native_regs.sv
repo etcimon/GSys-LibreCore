@@ -45,7 +45,10 @@ module g6lc_net_native_regs #(
   input  logic [NumPorts-1:0]   tx_frame_valid_i,
   input  logic [NumPorts-1:0]   rx_beat_valid_i,
   input  logic [NumPorts*4-1:0] rx_beat_bytes_i,
-  input  logic [NumPorts-1:0]   rx_frame_valid_i
+  input  logic [NumPorts-1:0]   rx_frame_valid_i,
+
+  input  logic [NumPorts-1:0]   tx_used_event_i,
+  input  logic [NumPorts-1:0]   rx_used_event_i
 );
 
   localparam logic [15:0] NativeBase = 16'hf000;
@@ -57,6 +60,8 @@ module g6lc_net_native_regs #(
   logic [31:0] rx_frames_q [0:NumPorts-1];
   logic [63:0] tx_bytes_q [0:NumPorts-1];
   logic [63:0] rx_bytes_q [0:NumPorts-1];
+  logic [31:0] tx_used_events_q [0:NumPorts-1];
+  logic [31:0] rx_used_events_q [0:NumPorts-1];
 
   logic        in_window;
   logic [11:0] offset;
@@ -64,6 +69,8 @@ module g6lc_net_native_regs #(
   logic [6:0]  counter_port;
   logic [4:0]  counter_reg;
   logic        counter_range;
+  logic        completion_range;
+  logic [3:0]  completion_port;
   logic        ctrl_write;
   logic        counter_clear;
 
@@ -74,6 +81,9 @@ module g6lc_net_native_regs #(
                          counter_port < 7'(NumPorts);
   assign counter_port = 7'(port_offset >> 5);
   assign counter_reg = 5'(port_offset[4:0]);
+  assign completion_port = 4'((offset - 12'h030) >> 3);
+  assign completion_range = offset >= 12'h030 && offset < 12'h070 &&
+                            completion_port < 4'(NumPorts) && offset[1:0] == 2'b00;
   assign ctrl_write = req_i && we_i && in_window && offset == 12'h028;
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
 
@@ -87,6 +97,7 @@ module g6lc_net_native_regs #(
       capabilities[4] = (PhyMode == 3 || PhyMode == 4); // scrambled 64B/66B PCS
       capabilities[5] = (PhyMode == 4);       // SerDes-facing PMA16 gearbox
       capabilities[6] = 1'b1;                 // native wire statistics/control
+      capabilities[7] = (DataWidth == 64);    // DMA-visible used-completion counters
     end
   endfunction
 
@@ -109,7 +120,14 @@ module g6lc_net_native_regs #(
           8'h1c: rdata_o = DeviceFeatures[63:32];
           8'h20: rdata_o = MacBase[31:0];
           8'h24: rdata_o = {16'h0200, 16'(MacBase[47:32])};
-          default: rdata_o = 32'h0;
+          default: begin
+            if (completion_range) begin
+              rdata_o = offset[2] ? rx_used_events_q[completion_port] :
+                                    tx_used_events_q[completion_port];
+            end else begin
+              rdata_o = 32'h0;
+            end
+          end
         endcase
       end else if (counter_range) begin
         unique case (counter_reg)
@@ -138,6 +156,8 @@ module g6lc_net_native_regs #(
         rx_frames_q[p] <= '0;
         tx_bytes_q[p] <= '0;
         rx_bytes_q[p] <= '0;
+        tx_used_events_q[p] <= '0;
+        rx_used_events_q[p] <= '0;
       end
     end else if (counter_clear) begin
       for (int p = 0; p < NumPorts; p++) begin
@@ -145,6 +165,8 @@ module g6lc_net_native_regs #(
         rx_frames_q[p] <= '0;
         tx_bytes_q[p] <= '0;
         rx_bytes_q[p] <= '0;
+        tx_used_events_q[p] <= '0;
+        rx_used_events_q[p] <= '0;
       end
     end else begin
       for (int p = 0; p < NumPorts; p++) begin
@@ -156,6 +178,8 @@ module g6lc_net_native_regs #(
           rx_bytes_q[p] <= rx_bytes_q[p] + 64'(rx_beat_bytes_i[p*4 +: 4]);
         end
         if (rx_frame_valid_i[p]) rx_frames_q[p] <= rx_frames_q[p] + 32'd1;
+        if (tx_used_event_i[p]) tx_used_events_q[p] <= tx_used_events_q[p] + 32'd1;
+        if (rx_used_event_i[p]) rx_used_events_q[p] <= rx_used_events_q[p] + 32'd1;
       end
     end
   end
