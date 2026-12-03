@@ -124,7 +124,7 @@ _start:
   # TX frame: a modern virtio header requesting checksum offload, then a
   # 46-byte UDP/IPv4 frame in a chained payload descriptor. csum_start=34
   # and csum_offset=6 select the UDP checksum field at frame bytes 40/41;
-  # the field initially contains the partial pseudo-header value 0x1234.
+  # the field initially contains the uncomplemented IPv4 pseudo-header sum 0x8171.
   la    t0, txframe
   sd    zero, 0(t0)
   sd    zero, 8(t0)
@@ -135,9 +135,9 @@ _start:
   li    t1, 6
   sh    t1, 8(t0)          # UDP checksum field offset
 
-  li    t1, 0xddccbbaa
+  li    t1, 0xffffffff
   sw    t1, 12(t0)
-  li    t1, 0x0002ffee
+  li    t1, 0x0002ffff
   sw    t1, 16(t0)
   li    t1, 0x01000000
   sw    t1, 20(t0)
@@ -155,7 +155,7 @@ _start:
   sw    t1, 44(t0)
   li    t1, 0x0c003500
   sw    t1, 48(t0)
-  li    t1, 0x42413412
+  li    t1, 0x42417181
   sw    t1, 52(t0)
   li    t1, 0x4443
   sh    t1, 56(t0)
@@ -216,7 +216,7 @@ rx_done:
   bne   t1, t2, fail8
 
   # Compare payload bytes outside the checksum field. The looped-back frame
-  # must contain hardware-inserted checksum bytes 38 cb at positions 40/41.
+  # must contain hardware-inserted checksum bytes c9 8d at positions 40/41.
   li    t3, 0
 cmp_before:
   la    t0, txframe
@@ -232,10 +232,10 @@ cmp_before:
 
   la    t0, rxbuf
   lbu   t1, 12+40(t0)
-  li    t2, 0x38
+  li    t2, 0xc9
   bne   t1, t2, fail9
   lbu   t1, 12+41(t0)
-  li    t2, 0xcb
+  li    t2, 0x8d
   bne   t1, t2, fail9
 
   li    t3, 42

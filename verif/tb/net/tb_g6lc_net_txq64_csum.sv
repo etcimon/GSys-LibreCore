@@ -59,7 +59,7 @@ module tb_g6lc_net_txq64_csum;
     mem[16'h5008]=8'd6; mem[16'h5009]=8'h0;
     // A header-only first descriptor is chained to the 46-byte UDP/IPv4
     // payload descriptor, matching the production-relevant split layout. The UDP checksum field initially contains the
-    // partial pseudo-header value 0x1234; hardware must emit 0x38cb.
+    // uncomplemented IPv4 pseudo-header sum 0x8171; hardware must emit 0xc98d.
     put64(16'h1000,64'h5000); put32(16'h1008,32'd12); put16(16'h100c,16'h0001); put16(16'h100e,16'd1);
     put64(16'h1010,64'h500c); put32(16'h1018,32'd46); put16(16'h101c,16'h0000); put16(16'h101e,16'h0);
     put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
@@ -103,8 +103,8 @@ module tb_g6lc_net_txq64_csum;
     mem[16'h5031]=8'h35;
     mem[16'h5032]=8'h00;
     mem[16'h5033]=8'h0c;
-    mem[16'h5034]=8'h12;
-    mem[16'h5035]=8'h34;
+    mem[16'h5034]=8'h81;
+    mem[16'h5035]=8'h71;
     mem[16'h5036]=8'h41;
     mem[16'h5037]=8'h42;
     mem[16'h5038]=8'h43;
@@ -149,8 +149,8 @@ module tb_g6lc_net_txq64_csum;
     exp[37]=8'h35;
     exp[38]=8'h00;
     exp[39]=8'h0c;
-    exp[40]=8'h38;
-    exp[41]=8'hcb;
+    exp[40]=8'hc9;
+    exp[41]=8'h8d;
     exp[42]=8'h41;
     exp[43]=8'h42;
     exp[44]=8'h43;
@@ -168,8 +168,8 @@ module tb_g6lc_net_txq64_csum;
         errors++;
       end
     end
-    if(cap[40]!==8'h38 || cap[41]!==8'hcb) begin
-      $display("FAIL inserted checksum %02x%02x exp 38cb",cap[40],cap[41]);
+    if(cap[40]!==8'hc9 || cap[41]!==8'h8d) begin
+      $display("FAIL inserted checksum %02x%02x exp c98d",cap[40],cap[41]);
       errors++;
     end
     if(fault) begin $display("FAIL txq csum fault"); errors++; end
