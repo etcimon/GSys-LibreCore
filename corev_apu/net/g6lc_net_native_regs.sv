@@ -16,7 +16,7 @@ module g6lc_net_native_regs #(
   parameter integer Mtu = 1500,
   parameter bit CacheInvalEn = 1'b1,
   parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
-  parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_0029
+  parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,

@@ -32,7 +32,7 @@ module tb_g6lc_net_native_regs;
     .NumPorts(2), .DataWidth(64), .PhyMode(4), .QueueDepth(256),
     .SpeedMbps(10000), .Mtu(1500), .CacheInvalEn(1'b1),
     .MacBase(48'h02_00_00_00_00_01),
-    .DeviceFeatures(64'h0000_0101_0001_0029)
+    .DeviceFeatures(64'h0000_0101_0001_002b)
   ) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b1),
     .req_i(req), .we_i(we), .addr_i(addr), .wdata_i(wdata), .wstrb_i(wstrb),
@@ -94,7 +94,7 @@ module tb_g6lc_net_native_regs;
     check_read(16'hf00c, 32'h0000_0001, "link state");
     check_read(16'hf010, 32'd10000, "speed");
     check_read(16'hf014, {16'd1500, 16'd256}, "mtu/queue depth");
-    check_read(16'hf018, 32'h0001_0029, "features low");
+    check_read(16'hf018, 32'h0001_002b, "features low");
     check_read(16'hf01c, 32'h0000_0101, "features high");
     check_read(16'hf020, 32'h0000_0001, "MAC low");
     check_read(16'hf024, 32'h0200_0200, "MAC high/virtio stride");

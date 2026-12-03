@@ -45,7 +45,7 @@ module g6lc_testharness #(
   // Defaults to the configuration; a lint/validation composition may force
   // the wide network endpoint without creating a separate core package.
   parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth,
-  parameter [63:0]       NetDeviceFeatures = 64'h8000_0101_0001_0028,
+  parameter [63:0]       NetDeviceFeatures = 64'h0000_0101_0001_002b,
   // Validation compositions may disable the device-write invalidation sideband
   // as a negative control; production default remains enabled.
   parameter bit            NetCacheInvalEn   = 1'b1,

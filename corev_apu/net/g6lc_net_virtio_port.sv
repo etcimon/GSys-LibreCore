@@ -9,7 +9,7 @@
 module g6lc_net_virtio_port #(
     parameter integer QueueDepth = 256,
     parameter [47:0] MacAddress = 48'h02_00_00_00_00_01,
-    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_0029,
+    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500
 ) (
@@ -95,7 +95,7 @@ module g6lc_net_virtio_port #(
   assign notify_clear = {tx_nc, rx_nc};
   assign used_event = {tx_ue, rx_ue};
 
-  g6lc_net_rxq u_rxq (
+  g6lc_net_rxq #(.ChecksumEn(DeviceFeatures[1])) u_rxq (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .enable_i(queue_enable[0]), .notify_i(notify_pending[0]), .notify_clear_o(rx_nc),
     .desc_base_i(vq_desc[63:0]), .avail_base_i(vq_avail[63:0]), .used_base_i(vq_used[63:0]),

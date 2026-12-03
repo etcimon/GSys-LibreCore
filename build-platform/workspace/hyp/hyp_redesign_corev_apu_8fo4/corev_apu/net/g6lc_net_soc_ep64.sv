@@ -8,7 +8,7 @@ module g6lc_net_soc_ep64 #(
   parameter int unsigned NumPorts = 1,
   parameter int unsigned QueueDepth = 256,
   parameter int unsigned SpeedMbps = 1000,
-  parameter [63:0]    DeviceFeatures = 64'h0000_0101_0001_0029,
+  parameter [63:0]    DeviceFeatures = 64'h0000_0101_0001_002b,
   parameter bit          CacheInvalEn = 1'b1,
   parameter int unsigned PhyMode = 0,
   parameter int unsigned InvalLineBytes = 16,

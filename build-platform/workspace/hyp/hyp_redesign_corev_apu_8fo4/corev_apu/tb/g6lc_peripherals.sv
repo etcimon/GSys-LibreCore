@@ -27,7 +27,7 @@ module g6lc_peripherals #(
     parameter bit NetXgmiiLoopback = 1'b0,
     parameter bit NetPcsLoopback = 1'b0,
     parameter bit NetGearboxLoopback = 1'b0,
-    parameter [63:0] NetDeviceFeatures = 64'h8000_0101_0001_0028,
+    parameter [63:0] NetDeviceFeatures = 64'h0000_0101_0001_002b,
     parameter bit NetCacheInvalEn = 1'b1,
     parameter [47:0] NetMacBase = 48'h02_00_00_00_00_01,
     parameter bit InclGPIO     = 0,

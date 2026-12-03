@@ -9,7 +9,8 @@
 
 module g6lc_net_rxq #(
     parameter integer MaxPacketBytes = 2048,
-    parameter integer MaxChainDesc = 8
+    parameter integer MaxChainDesc = 8,
+    parameter bit ChecksumEn = 1'b1
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -235,10 +236,32 @@ module g6lc_net_rxq #(
     end
   end
 
+  // Validate simple IPv4 TCP/UDP transport checksums while the frame is
+  // captured. DATA_VALID is only metadata: malformed/unsupported packets are
+  // still delivered with flags clear so the driver performs its normal
+  // validation. Packets must never be dropped solely for a bad checksum.
+  logic rx_csum_done, rx_csum_supported, rx_csum_valid;
+  generate
+    if (ChecksumEn) begin : gen_rx_csum
+      g6lc_net_rx_csum16x8 i_rx_csum (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .valid_i(rx_valid_i && rx_ready_o), .data_i(rx_data_i),
+        .len_i(rx_len_i), .last_i(rx_last_i),
+        .done_o(rx_csum_done), .supported_o(rx_csum_supported),
+        .csum_valid_o(rx_csum_valid)
+      );
+    end else begin : gen_no_rx_csum
+      assign rx_csum_done = 1'b1;
+      assign rx_csum_supported = 1'b0;
+      assign rx_csum_valid = 1'b0;
+    end
+  endgenerate
+
   function automatic logic [7:0] write_source_byte(input logic [15:0] seq);
     logic [15:0] idx;
     logic [1:0] next_ptr;
     begin
+      if (seq == 16'd0) return (ChecksumEn && rx_csum_valid) ? 8'h02 : 8'h00;
       if (seq < 16'd12) return 8'h00;
       idx = seq - 16'd12;
       next_ptr = rx_buf_rptr_q + 2'd1;
@@ -289,7 +312,7 @@ module g6lc_net_rxq #(
         mem_len_o = 3'd0;
       end
       S_WRITE_REQ: begin
-        mem_req_valid_o = 1'b1;
+        mem_req_valid_o = rx_csum_done;
         mem_req_write_o = 1'b1;
         mem_addr_o = write_raw_addr_q & ~64'h7;
         mem_len_o = write_len_q == 4'd8 ? 3'd0 : write_len_q[2:0];

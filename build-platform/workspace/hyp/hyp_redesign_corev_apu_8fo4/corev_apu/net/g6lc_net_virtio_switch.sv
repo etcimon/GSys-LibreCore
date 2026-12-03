@@ -10,7 +10,7 @@ module g6lc_net_virtio_switch #(
     parameter integer NumPorts = 1,
     parameter integer QueueDepth = 256,
     parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
-    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_0029,
+    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500
 ) (
