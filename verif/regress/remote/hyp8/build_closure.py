@@ -145,6 +145,8 @@ def main() -> int:
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+        if rel.endswith('.sh'):
+            dst.write_bytes(dst.read_bytes().replace(b'\r\n', b'\n'))
         files[rel] = digest(dst)
     (out / 'manifest.json').write_text(json.dumps(
         {'root': str(ROOT), 'flists': flists, 'files': files}, indent=2))

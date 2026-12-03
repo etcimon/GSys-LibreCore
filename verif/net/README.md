@@ -97,6 +97,7 @@ The default positive witness list is:
 
 | Witness | Coverage |
 | --- | --- |
+| `hyp8_f14_store_offset` | directed core store/AMO RVFI physical-address capture discriminator; keeps the unmasked F14 assertion coverage in every network regression. |
 | `hyp8_net_virtio_mmio` | virtio-mmio magic/version/device ID and driver status aperture smoke test. |
 | `hyp8_net_virtio_payload_coherence` | DMA-visible completion counters followed by a fence and payload/zero-padding comparison without software cache maintenance. |
 | `hyp8_net_virtio_txcsum_loopback` | negotiated TX checksum insertion and RX `DATA_VALID` marking through the loopback path. |
@@ -219,9 +220,10 @@ inspect `progress_last`, the serial tail, and panic/oops/BUG hits.
 ## RVFI and core-integration witnesses
 
 Network regressions run with RVFI checking enabled. The directed
-`hyp8_f14_store_offset` witness is not part of the default network list because
-it is a core store-buffer/RVFI discriminator, but it can be added to `TESTS`
-when validating store/AMO physical-address capture changes:
+`hyp8_f14_store_offset` witness is part of the default network list even though
+it is a core store-buffer/RVFI discriminator, because it is fast and preserves
+the store/AMO physical-address capture coverage that previously forced network
+builds to mask the F14 assertion. It can also be run explicitly:
 
 ```sh
 TAG=<existing-tag> MODE=witnesses \

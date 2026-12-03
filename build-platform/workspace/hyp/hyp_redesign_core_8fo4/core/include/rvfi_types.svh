@@ -135,6 +135,7 @@
   /* tid with valid=0; the masks must be qualified or a stale STORE head is  */\
   /* re-captured onto whatever instruction next reuses that tid.            */\
   logic lsu_ctrl_valid; \
+  logic lsu_ctrl_speculative_load_miss; \
   logic [Cfg.NrWbPorts-1:0][Cfg.XLEN-1:0] wbdata; \
   logic [Cfg.NrCommitPorts-1:0] commit_ack; \
   logic [Cfg.PLEN-1:0] mem_paddr; \

@@ -3,8 +3,8 @@
 # Copyright (c) 2026 Etienne Cimon
 # hyp8 store_buffer/Zicclsm leaf: multi-beat equal-TID commit drain,
 # commit+flush preservation, back-to-back commit pipelining, pend2 forwarding,
-# and RVFI beat-0 paddr retention. Mutation builds must fail their targeted
-# checks.
+# and RVFI visibility of every speculative-queue accept. Mutation builds must
+# fail their targeted checks.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$ROOT"
@@ -60,7 +60,7 @@ run_fail mutb2b "STQ_B2B_COMMIT_STALL"
 build mutpend2 "+define+G6LC_MUT_STQ_NO_PEND2_FWD"
 run_fail mutpend2 "STQ_PEND2_FWD"
 build mutrvfi "+define+G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE"
-run_fail mutrvfi "STQ_RVFI_BEAT1_SUPPRESS"
+run_fail mutrvfi "STQ_RVFI_BEAT1_EMIT"
 build mutflushvis "+define+G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL"
 run_fail mutflushvis "STQ_FLUSH_HIDES_ARRIVAL"
 

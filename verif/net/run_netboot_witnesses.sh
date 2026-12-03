@@ -19,7 +19,7 @@ set -u
 TAG=${TAG:?set TAG to the remote build tag}
 BASE=${BASE:-/opt/testharness/runs/$TAG/output}
 LOG=${LOG:-/opt/testharness/runs/${TAG}-witnesses.log}
-TESTS=${TESTS:-hyp8_net_virtio_mmio hyp8_net_virtio_payload_coherence hyp8_net_virtio_txcsum_loopback hyp8_net_virtio_loopback_asm hyp8_net_virtio_cache_coherence hyp8_net_virtio_dirty_coherence hyp8_net_virtio_l1line_coherence hyp8_net_virtio_perf8_loopback hyp8_net_virtio_perf32_loopback}
+TESTS=${TESTS:-hyp8_f14_store_offset hyp8_net_virtio_mmio hyp8_net_virtio_payload_coherence hyp8_net_virtio_txcsum_loopback hyp8_net_virtio_loopback_asm hyp8_net_virtio_cache_coherence hyp8_net_virtio_dirty_coherence hyp8_net_virtio_l1line_coherence hyp8_net_virtio_perf8_loopback hyp8_net_virtio_perf32_loopback}
 EXPECT_FAIL_TESTS=${EXPECT_FAIL_TESTS:-}
 WAIT_SECONDS=${WAIT_SECONDS:-7200}
 TIMEOUT_SECONDS=${TIMEOUT_SECONDS:-240}

@@ -620,9 +620,13 @@ module store_buffer
 
   assign rvfi_mem_paddr_o = spec_head.address;
 
-  // r76 F14 / N2: per-instruction paddr record — fire only on Beat 0 so a
-  // Zicclsm two-beat store's Beat 1 (same trans_id) never overwrites the
-  // instruction's base physical address in RVFI.
+  // r76 F14 / N2: emit every speculative-queue accept. A Zicclsm two-beat
+  // store reuses one transaction id for both beats, and a flushed wrong-path
+  // entry can still be resident while its reallocated tid is republished, so
+  // the producer cannot distinguish beat 1 by tid presence without dropping
+  // the first beat of the correct-path instruction. RVFI captures the first
+  // post-allocation accept and ignores later same-tid beats.
+`ifdef G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE
   logic [DEPTH_SPEC-1:0] rvfi_tid_in_spec;
   for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_rvfi_b1
     assign rvfi_tid_in_spec[i] = spec_valid_q[i] &&
@@ -631,10 +635,9 @@ module store_buffer
   logic rvfi_st_is_beat1;
   assign rvfi_st_is_beat1 = G6LCCfg.RVZicclsm &&
       ((s1_v && (s1_tid == trans_id_i)) || (|rvfi_tid_in_spec));
-`ifdef G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE
-  assign rvfi_st_push_valid_o = valid_i;
-`else
   assign rvfi_st_push_valid_o = valid_i && !rvfi_st_is_beat1;
+`else
+  assign rvfi_st_push_valid_o = valid_i;
 `endif
   assign rvfi_st_push_tid_o   = trans_id_i;
   assign rvfi_st_push_paddr_o = paddr_i;

@@ -3,7 +3,8 @@
 # Copyright (c) 2026 Etienne Cimon
 #
 # hyp8 store_buffer multi-beat Zicclsm store commit leaf (`RC5`):
-#   1. positive: PASS tb_g6lc_stq_zicclsm_hyp8 (with --assert)
+#   1. positive: PASS tb_g6lc_stq_zicclsm_hyp8 (with --assert), including RVFI
+#      visibility of every speculative-queue accept
 #   2. +oracle_negative: fails STQ_ZICCLSM_COMMIT_DEADLOCK
 #   3. -DG6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT (both --assert and +verilator+noassert):
 #      fails age-order assert / STQ_ZICCLSM_COMMIT_LOST

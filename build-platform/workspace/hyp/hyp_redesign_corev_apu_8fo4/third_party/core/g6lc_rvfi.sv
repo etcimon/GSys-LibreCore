@@ -1175,10 +1175,11 @@ always_comb begin
   // (hyp8-osbi-scalar-r99: lu_paddr_captured on commit port 1 at cycle
   // 24288, the first ALU op to reuse the last _bss_zero store's tid).
 `ifdef G6LC_MUT_RVFI_NO_LR_RMASK
-  assign lsu_rmask = (instr.lsu_ctrl_valid && instr.lsu_ctrl_fu == LOAD)
+  assign lsu_rmask = (instr.lsu_ctrl_valid && !instr.lsu_ctrl_speculative_load_miss &&
+                      instr.lsu_ctrl_fu == LOAD)
       ? instr.lsu_ctrl_be : '0;
 `else
-  assign lsu_rmask = (instr.lsu_ctrl_valid &&
+  assign lsu_rmask = (instr.lsu_ctrl_valid && !instr.lsu_ctrl_speculative_load_miss &&
                       (instr.lsu_ctrl_fu == LOAD ||
                        (G6LCCfg.RVA && instr.lsu_ctrl_fu == STORE &&
                         instr.lsu_ctrl_op inside {AMO_LRW, AMO_LRD})))
@@ -1188,7 +1189,8 @@ always_comb begin
   // it only reads memory. Reporting a write mask for it makes the tracer emit a
   // memory write the architecture never performs, which diverges from any
   // reference model on the first LR.
-  assign lsu_wmask = (instr.lsu_ctrl_valid && instr.lsu_ctrl_fu == STORE &&
+  assign lsu_wmask = (instr.lsu_ctrl_valid && !instr.lsu_ctrl_speculative_load_miss &&
+                      instr.lsu_ctrl_fu == STORE &&
                       !(G6LCCfg.RVA && instr.lsu_ctrl_op inside {AMO_LRW, AMO_LRD}))
       ? instr.lsu_ctrl_be : '0;
   assign lsu_addr_trans_id = instr.lsu_ctrl_trans_id;
@@ -1276,12 +1278,14 @@ always_comb begin
     end
     // r76 F14: per-instruction paddr capture — a store enters the
     // speculative STQ (and an AMO the amo_buffer) strictly before its
-    // own commit, so the record is complete when the entry retires.
-    if (instr.st_push_valid) begin
+    // own commit, so the record is complete when the entry retires. The
+    // first accept after allocation is the instruction base; a split-store
+    // second beat shares the tid and must not overwrite it.
+    if (instr.st_push_valid && !mem_n[instr.st_push_tid].paddr_valid) begin
       mem_n[instr.st_push_tid].lsu_paddr   = instr.st_push_paddr;
       mem_n[instr.st_push_tid].paddr_valid = 1'b1;
     end
-    if (instr.amo_push_valid) begin
+    if (instr.amo_push_valid && !mem_n[instr.amo_push_tid].paddr_valid) begin
       mem_n[instr.amo_push_tid].lsu_paddr   = instr.amo_push_paddr;
       mem_n[instr.amo_push_tid].paddr_valid = 1'b1;
     end

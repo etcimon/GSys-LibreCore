@@ -367,10 +367,11 @@ module tb_g6lc_stq_zicclsm_hyp8
       $fatal(1, "STQ_PEND2_DRAIN S5 wr_n=%0d empty=%b", wr_n, empty);
 
     // =========================================================================
-    // S6 (N2: RVFI rvfi_st_push_valid_o suppresses Zicclsm Beat-1 paddr overwrite):
+    // S6 (N2: RVFI rvfi_st_push_valid_o emits every speculative-queue accept):
     //    Push Beat 0 (0x8000_6005, tid=17) -> rvfi_st_v MUST pulse with 0x8000_6005.
-    //    Push Beat 1 (0x8000_6008, tid=17) -> rvfi_st_v MUST be 0 (base paddr preserved).
-    //    Review mutation -DG6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE fails STQ_RVFI_BEAT1_SUPPRESS.
+    //    Push Beat 1 (0x8000_6008, tid=17) -> rvfi_st_v MUST pulse with 0x8000_6008;
+    //    the RVFI consumer keeps the first post-allocation accept as the base paddr.
+    //    Review mutation -DG6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE fails STQ_RVFI_BEAT1_EMIT.
     // =========================================================================
     valid = 1'b1; paddr = CFG.PLEN'(64'h8000_6005); data = 64'h1122_3300_0000_0000;
     be = 8'he0; tid = TID_W'(17); sb_live[17] = 1'b1;
@@ -381,8 +382,8 @@ module tb_g6lc_stq_zicclsm_hyp8
     valid = 1'b1; paddr = CFG.PLEN'(64'h8000_6008); data = 64'h0000_0000_0000_0044;
     be = 8'h01; tid = TID_W'(17);
     #1;
-    if (rvfi_st_v)
-      $fatal(1, "STQ_RVFI_BEAT1_SUPPRESS beat1 overwrote rvfi paddr=%h", rvfi_st_paddr);
+    if (!rvfi_st_v || rvfi_st_paddr !== CFG.PLEN'(64'h8000_6008))
+      $fatal(1, "STQ_RVFI_BEAT1_EMIT v=%b paddr=%h", rvfi_st_v, rvfi_st_paddr);
     tick();
     valid = 1'b0;
     repeat (2) tick();
