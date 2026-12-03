@@ -19,6 +19,7 @@
 #   SRC            repository/closure root for DTS inputs when executed outside the repo
 #   MEMORY_SIZE    probe DRAM bytes in hex (default 0x10000000)
 #   FDT_ADDR       OpenSBI payload FDT address (default 0x88000000)
+#   NO_OPENSBI_PRINTS patch a private OpenSBI copy to suppress boot-banner printing (default 0)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,6 +42,7 @@ QUIET_BOOT=${QUIET_BOOT:-0}
 JOBS=${JOBS:-2}
 MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
 FDT_ADDR=${FDT_ADDR:-0x88000000}
+NO_OPENSBI_PRINTS=${NO_OPENSBI_PRINTS:-0}
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
@@ -121,6 +123,24 @@ dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
 test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
+if [[ $NO_OPENSBI_PRINTS != 0 ]]; then
+  OPENSBI_WORK=$OUT/opensbi-src
+  if [[ ! -d $OPENSBI_WORK ]]; then cp -a "$OPENSBI_DIR" "$OPENSBI_WORK"; fi
+  python3 - "$OPENSBI_WORK/lib/sbi/sbi_init.c" <<'PYOSBI'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "static void __noreturn init_coldboot(struct sbi_scratch *scratch, u32 hartid)\n{\n\tint rc;"
+if "scratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS" not in text:
+    if needle not in text:
+        raise SystemExit("init_coldboot needle missing")
+    text = text.replace(needle, needle + "\n\tscratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS;", 1)
+    path.write_text(text)
+print("OpenSBI boot prints disabled in private copy")
+PYOSBI
+  OPENSBI_DIR=$OPENSBI_WORK
+fi
 
 make -C "$OPENSBI_DIR" O="$OUT/build" PLATFORM=generic FW_TEXT_START=0x80000000 \
   FW_PAYLOAD_OFFSET=0x200000 FW_PAYLOAD_FDT_ADDR="$FDT_ADDR" \

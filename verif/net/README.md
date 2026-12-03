@@ -222,7 +222,10 @@ retains the IPv4 initcall needed by packet witnesses. `MEMORY_SIZE` and
 `FDT_ADDR` can reduce the probe DRAM window and relocate the OpenSBI payload
 DTB accordingly; for example `MEMORY_SIZE=0x06000000 FDT_ADDR=0x85000000` keeps
 the 21 MiB kernel payload, embedded initramfs window, and DTB inside a 96 MiB
-probe memory map. The patcher locates
+probe memory map. `NO_OPENSBI_PRINTS=1` patches a private copied OpenSBI tree to
+set `SBI_SCRATCH_NO_BOOT_PRINTS`; this removes banner formatting/serial work
+from the simulation-critical boot path without editing the upstream checkout.
+The patcher locates
 the gzip-compressed newc initramfs embedded in the Linux payload, replaces only
 its `init` entry in memory, recompresses with deterministic `gzip -n -9`, and
 writes the stream back inside the original byte capacity. `build_netprobe_fw.sh`
