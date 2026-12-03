@@ -23,7 +23,7 @@ module tb_g6lc_net_xgmii_clockcomp;
   logic [3:0] s_len = '0;
   logic s_sof = 1'b0;
   logic s_eof = 1'b0;
-  logic [2:0] tx_beat_q = '0;
+  logic [4:0] tx_beat_q = '0;
   logic [7:0] tx_frame_q = '0;
 
   logic [63:0] xgmii_d;
@@ -44,8 +44,9 @@ module tb_g6lc_net_xgmii_clockcomp;
   integer frames_done = 0;
   integer final_bytes = -1;
   integer max_rx_level = 0;
-  localparam integer FramesToCheck = 200;
-  localparam integer FrameBytes = 64;
+  localparam integer FramesToCheck = 100;
+  localparam integer FrameBytes = 256;
+  localparam integer BeatsPerFrame = FrameBytes/8;
 
   function automatic logic [7:0] frame_byte(input integer frame, input integer pos);
     begin
@@ -80,13 +81,13 @@ module tb_g6lc_net_xgmii_clockcomp;
       s_valid <= 1'b1;
       s_data <= beat_bytes(tx_frame_q, tx_beat_q);
       s_len <= 4'd8;
-      s_sof <= (tx_beat_q == 3'd0);
-      s_eof <= (tx_beat_q == 3'd7);
-      if (tx_beat_q == 3'd7) begin
-        tx_beat_q <= 3'd0;
+      s_sof <= (tx_beat_q == 5'd0);
+      s_eof <= (tx_beat_q == 5'(BeatsPerFrame-1));
+      if (tx_beat_q == 5'(BeatsPerFrame-1)) begin
+        tx_beat_q <= 5'd0;
         tx_frame_q <= tx_frame_q + 8'd1;
       end else begin
-        tx_beat_q <= tx_beat_q + 3'd1;
+        tx_beat_q <= tx_beat_q + 5'd1;
       end
     end
   end
@@ -167,7 +168,7 @@ module tb_g6lc_net_xgmii_clockcomp;
   end
 
   initial begin
-    #100000;
+    #200000;
     $display("FAIL tb_g6lc_net_xgmii_clockcomp timeout frames=%0d bytes=%0d errors=%0d flags=%b%b%b%b", frames_done, byte_index, errors, tx_underflow, tx_proto, rx_overflow, rx_proto);
     $finish(1);
   end
