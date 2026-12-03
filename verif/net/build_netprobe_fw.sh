@@ -21,6 +21,7 @@
 #   FDT_ADDR       OpenSBI payload FDT address (default 0x88000000)
 #   NO_OPENSBI_PRINTS patch a private OpenSBI copy to suppress boot-banner printing (default 0)
 #   DROP_EXTERNAL_INITRD remove stale linux,initrd-start/end properties (default: PATCH_INITRAMFS)
+#   FAST_OPENSBI_MEM patch the private OpenSBI copy with word-wise memset/memcpy (default: NO_OPENSBI_PRINTS)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -45,6 +46,7 @@ MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
 FDT_ADDR=${FDT_ADDR:-0x88000000}
 NO_OPENSBI_PRINTS=${NO_OPENSBI_PRINTS:-0}
 DROP_EXTERNAL_INITRD=${DROP_EXTERNAL_INITRD:-$PATCH_INITRAMFS}
+FAST_OPENSBI_MEM=${FAST_OPENSBI_MEM:-$NO_OPENSBI_PRINTS}
 export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD
 
 mkdir -p "$OUT"
@@ -130,22 +132,14 @@ dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
 test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
-if [[ $NO_OPENSBI_PRINTS != 0 ]]; then
+if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 ]]; then
   OPENSBI_WORK=$OUT/opensbi-src
   if [[ ! -d $OPENSBI_WORK ]]; then cp -a "$OPENSBI_DIR" "$OPENSBI_WORK"; fi
-  python3 - "$OPENSBI_WORK/lib/sbi/sbi_init.c" <<'PYOSBI'
-import sys
-from pathlib import Path
-path = Path(sys.argv[1])
-text = path.read_text()
-needle = "static void __noreturn init_coldboot(struct sbi_scratch *scratch, u32 hartid)\n{\n\tint rc;"
-if "scratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS" not in text:
-    if needle not in text:
-        raise SystemExit("init_coldboot needle missing")
-    text = text.replace(needle, needle + "\n\tscratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS;", 1)
-    path.write_text(text)
-print("OpenSBI boot prints disabled in private copy")
-PYOSBI
+  patch_flags=()
+  if [[ $NO_OPENSBI_PRINTS != 0 ]]; then patch_flags+=(--no-boot-prints); fi
+  if [[ $FAST_OPENSBI_MEM != 0 ]]; then patch_flags+=(--fast-mem); fi
+  python3 "$NET_DIR/patch_opensbi_probe.py" "$OPENSBI_WORK" "${patch_flags[@]}"
+  echo "OpenSBI probe patches applied in private copy: ${patch_flags[*]}"
   OPENSBI_DIR=$OPENSBI_WORK
 fi
 

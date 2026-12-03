@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Etienne Cimon
+# SPDX-License-Identifier: MIT
+"""Apply validation-only OpenSBI probe patches to a private source copy."""
+
+import argparse
+import re
+from pathlib import Path
+
+
+def patch_boot_prints(init_path: Path) -> None:
+    text = init_path.read_text()
+    marker = "scratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS"
+    if marker in text:
+        return
+    needle = "static void __noreturn init_coldboot(struct sbi_scratch *scratch, u32 hartid)\n{\n\tint rc;"
+    if needle not in text:
+        raise SystemExit("init_coldboot needle missing")
+    text = text.replace(needle, needle + "\n\t" + marker + ";", 1)
+    init_path.write_text(text)
+
+
+def replace_function(text: str, name: str, replacement: str) -> str:
+    pattern = re.compile(
+        r"void \*sbi_" + name + r"\([^)]*\)\n\{(?:[^{}]|\{[^{}]*\})*\n\}",
+        re.MULTILINE,
+    )
+    match = pattern.search(text)
+    if not match:
+        raise SystemExit(f"sbi_{name} body missing")
+    return text[: match.start()] + replacement + text[match.end() :]
+
+
+def patch_fast_mem(string_path: Path) -> None:
+    text = string_path.read_text()
+    if "probe word-wise memset" in text:
+        return
+    memset = r'''void *sbi_memset(void *s, int c, size_t count)
+{
+	/* probe word-wise memset: functionally identical, fewer retired instructions */
+	unsigned char *d = s;
+	unsigned long word = (unsigned char)c;
+
+	word |= word << 8;
+	word |= word << 16;
+#if __riscv_xlen == 64
+	word |= word << 32;
+#endif
+	while (count && ((unsigned long)d & (sizeof(word) - 1))) {
+		*d++ = (unsigned char)c;
+		count--;
+	}
+	while (count >= sizeof(word)) {
+		*(unsigned long *)d = word;
+		d += sizeof(word);
+		count -= sizeof(word);
+	}
+	while (count) {
+		*d++ = (unsigned char)c;
+		count--;
+	}
+	return s;
+}'''
+    memcpy = r'''void *sbi_memcpy(void *dest, const void *src, size_t count)
+{
+	unsigned char *d = dest;
+	const unsigned char *s = src;
+
+	if ((((unsigned long)d) ^ ((unsigned long)s)) & (sizeof(unsigned long) - 1))
+		goto byte_copy;
+	while (count && ((unsigned long)d & (sizeof(unsigned long) - 1))) {
+		*d++ = *s++;
+		count--;
+	}
+	while (count >= sizeof(unsigned long)) {
+		*(unsigned long *)d = *(const unsigned long *)s;
+		d += sizeof(unsigned long);
+		s += sizeof(unsigned long);
+		count -= sizeof(unsigned long);
+	}
+byte_copy:
+	while (count) {
+		*d++ = *s++;
+		count--;
+	}
+	return dest;
+}'''
+    text = replace_function(text, "memset", memset)
+    text = replace_function(text, "memcpy", memcpy)
+    string_path.write_text(text)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("opensbi", type=Path)
+    parser.add_argument("--no-boot-prints", action="store_true")
+    parser.add_argument("--fast-mem", action="store_true")
+    args = parser.parse_args()
+    if args.no_boot_prints:
+        patch_boot_prints(args.opensbi / "lib/sbi/sbi_init.c")
+    if args.fast_mem:
+        patch_fast_mem(args.opensbi / "lib/sbi/sbi_string.c")
+
+
+if __name__ == "__main__":
+    main()

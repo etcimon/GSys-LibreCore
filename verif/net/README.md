@@ -227,7 +227,10 @@ set `SBI_SCRATCH_NO_BOOT_PRINTS`; this removes banner formatting/serial work
 from the simulation-critical boot path without editing the upstream checkout.
 When patching the embedded initramfs, `DROP_EXTERNAL_INITRD` defaults on and
 removes the stale `linux,initrd-start/end` properties that otherwise describe
-an external image OpenSBI never loads. The patcher locates
+an external image OpenSBI never loads. `FAST_OPENSBI_MEM` defaults on with
+`NO_OPENSBI_PRINTS` and patches only the private copy with word-wise
+`memset`/`memcpy`; this is a simulation-time acceleration of firmware library
+code, not a DUT behavior change. The patcher locates
 the gzip-compressed newc initramfs embedded in the Linux payload, replaces only
 its `init` entry in memory, recompresses with deterministic `gzip -n -9`, and
 writes the stream back inside the original byte capacity. `build_netprobe_fw.sh`
