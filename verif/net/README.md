@@ -32,6 +32,7 @@ layers:
 | `exec_net_script_remote.py` | local | Upload and execute a validation script through the authenticated `testharness_proxy` transport. |
 | `run_soc_net_lint.sh` | testharness/Linux | Run pinned Verilator lint for one production network/SoC mode. |
 | `run_net_lint_matrix.sh` | testharness/Linux | Run the valid width/PHY-mode lint matrix: 8-bit modes 0/1 and 64-bit modes 0/2/3/4. |
+| `build_minlinux_netprobe.sh` | testharness/Linux | Build the tinyconfig-derived raw Linux `Image` and embedded packet-probe initramfs used for fast simulation evidence. |
 | `build_netprobe_fw.sh` | testharness/Linux | Build the reduced-initcall Linux/OpenSBI probe firmware. |
 | `netprobe_packet_init.sh` | initramfs | Optional probe `/init` that brings up `eth0`, transmits ping-triggered traffic, and requires TX/RX packet-counter growth. |
 | `launch_netprobe.sh` | testharness | Start one long-running Linux probe simulation. |
@@ -244,6 +245,56 @@ linked BusyBox, its runtime libraries, console device nodes, and the small
 simulating decompression and unpacking of the full OpenWrt rootfs. The build
 also removes `populate_rootfs` from the initcall blacklist in this mode because
 the probe evidence collector must actually unpack and run as `/init`.
+
+#### Minimal Linux probe kernel
+
+The fastest probe path is the tinyconfig-derived kernel built by
+`build_minlinux_netprobe.sh`. It avoids the full OpenWrt zboot/EFI payload and
+builds a raw RISC-V `Image` containing only the machinery needed by the packet
+witness: RISC-V SBI/timer/PLIC support, 16550 console, initramfs unpacking,
+procfs/sysfs, IPv4, virtio-mmio, and virtio-net. The embedded initramfs contains
+the packet probe `/init`, dynamically linked BusyBox, its musl/libgcc runtime,
+and the small symlink set needed for `sh`, `ip`, `ifconfig`, and `ping`. This
+is validation firmware, not a product kernel configuration.
+
+Build the kernel on the testharness host:
+
+```sh
+OUT=/opt/testharness/runs/hyp8-net-minlinux \
+bash verif/net/build_minlinux_netprobe.sh
+```
+
+Then package it with OpenSBI using the already-built raw image. Disable the
+OpenWrt-derived broad initcall blacklist because the minimal kernel does not
+contain those drivers; keep `populate_rootfs` enabled because the embedded
+probe initramfs is required:
+
+```sh
+SRC=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-pgo-build/output/source \
+OUT=/opt/testharness/runs/hyp8-net-netprobe-packetfw16min \
+PAYLOAD=/opt/testharness/runs/hyp8-net-minlinux/build/arch/riscv/boot/Image \
+MEMORY_SIZE=0x01000000 FDT_ADDR=0x80f00000 \
+PATCH_INITRAMFS=0 UNPACK_INITRAMFS=1 DROP_EXTERNAL_INITRD=1 \
+DEFAULT_BLACKLIST=0 NET_STACK=1 QUIET_BOOT=1 INITCALL_DEBUG=0 \
+NO_OPENSBI_PRINTS=1 FAST_OPENSBI_MEM=1 FAST_OPENSBI_COMPILE=1 \
+bash verif/net/build_netprobe_fw.sh
+```
+
+`FDT_ADDR` must be inside the advertised DRAM window and clear of the kernel
+payload. For a 16 MiB probe (`0x80000000` through `0x81000000`), `0x80f00000`
+is the validated choice. For a 64 MiB probe, use `0x83f00000` rather than the
+256 MiB-era default `0x88000000`. The reduced memory window is deliberate: it
+shrinks Linux page-frame initialization, which System.map correlation showed
+to be a dominant kernel-boot cost in simulation.
+
+The script was validated end to end on the testharness: the exact checked-in
+build produced a 3.7 MiB `arch/riscv/boot/Image`, a copied `.config`, and an
+`image.sha256` manifest under the requested output directory. The kernel build
+uses the cached upstream `linux-6.6.93.tar.xz`; OpenWrt is used only as the
+source of the already-built BusyBox and musl runtime. Its cross compiler,
+tarball, rootfs, version, init script, and job count can be overridden through
+the environment variables documented at the top of
+`build_minlinux_netprobe.sh`.
 
 The default replacement shell mounts `/proc` and `/sys`, prints virtio/eth0
 evidence filtered from `dmesg`, prints virtio device and network-interface sysfs

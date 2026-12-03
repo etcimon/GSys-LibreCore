@@ -102,7 +102,24 @@ def patch_fast_build(makefile_path: Path) -> None:
     text = makefile_path.read_text()
     needle = "CFLAGS		+=	-fno-omit-frame-pointer -fno-optimize-sibling-calls"
     if needle in text:
-        makefile_path.write_text(text.replace(needle, "CFLAGS		+=	-fomit-frame-pointer", 1))
+        text = text.replace(needle, "CFLAGS		+=	-fomit-frame-pointer", 1)
+        makefile_path.write_text(text)
+
+
+def patch_fast_fdt(makefile_path: Path) -> None:
+    """Reduce validation-only libfdt checking for a known-good generated DTB."""
+    text = makefile_path.read_text()
+    marker = "CFLAGS		+=	-DFDT_ASSUME_MASK=0xff"
+    if marker not in text:
+        fast_needle = "CFLAGS		+=	-fomit-frame-pointer"
+        original = "CFLAGS		+=	-fno-omit-frame-pointer -fno-optimize-sibling-calls"
+        if fast_needle in text:
+            text = text.replace(fast_needle, fast_needle + "\n" + marker, 1)
+        elif original in text:
+            text = text.replace(original, original + "\n" + marker, 1)
+        else:
+            raise SystemExit("OpenSBI CFLAGS needle missing")
+        makefile_path.write_text(text)
 
 
 def main() -> None:
@@ -111,6 +128,7 @@ def main() -> None:
     parser.add_argument("--no-boot-prints", action="store_true")
     parser.add_argument("--fast-mem", action="store_true")
     parser.add_argument("--fast-build", action="store_true")
+    parser.add_argument("--fast-fdt", action="store_true")
     args = parser.parse_args()
     if args.no_boot_prints:
         patch_fw_options(args.opensbi / "firmware/fw_payload.S")
@@ -119,6 +137,8 @@ def main() -> None:
         patch_fast_mem(args.opensbi / "lib/sbi/sbi_string.c")
     if args.fast_build:
         patch_fast_build(args.opensbi / "Makefile")
+    if args.fast_fdt:
+        patch_fast_fdt(args.opensbi / "Makefile")
 
 
 if __name__ == "__main__":

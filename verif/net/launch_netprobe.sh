@@ -33,7 +33,15 @@ if [[ -f $PIDFILE ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 fi
 
 if [[ -f $LOG ]]; then mv "$LOG" "$OUT/run-hyp8-prev.log"; fi
-nohup "$MODEL" +tohost_addr=0 +debug_disable \
+# Keep periodic simulation progress visible in the log even when a quiet probe
+# emits little UART output. stdbuf affects the simulator process only; it is a
+# no-op for DUT behavior.
+if command -v stdbuf >/dev/null 2>&1; then
+  LAUNCH_CMD=(stdbuf -oL -eL "$MODEL")
+else
+  LAUNCH_CMD=("$MODEL")
+fi
+nohup "${LAUNCH_CMD[@]}" +tohost_addr=0 +debug_disable \
   +max-cycles="$MAX_CYCLES" +time_out="$MAX_CYCLES" \
   +rvfi_notrace +core_notrace +smt_progress +smt_cyc_progress=50000 \
   $EXTRA_ARGS "$FW" >"$LOG" 2>&1 &

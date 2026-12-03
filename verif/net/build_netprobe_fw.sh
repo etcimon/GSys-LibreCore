@@ -16,13 +16,17 @@
 #   INIT_SCRIPT    optional replacement init script for PATCH_INITRAMFS=1
 #   NET_STACK      retain the IPv4 initcall needed for packet evidence (default 0)
 #   QUIET_BOOT     suppress informational kernel console output (default 0)
+#   UNPACK_INITRAMFS do not blacklist populate_rootfs (default: PATCH_INITRAMFS)
+#   DEFAULT_BLACKLIST use the OpenWrt-derived broad initcall blacklist (default 1)
 #   SRC            repository/closure root for DTS inputs when executed outside the repo
 #   MEMORY_SIZE    probe DRAM bytes in hex (default 0x10000000)
-#   FDT_ADDR       OpenSBI payload FDT address (default 0x88000000)
+#   FDT_ADDR       OpenSBI payload FDT address, or "embedded" to use the FDT linked into OpenSBI (default 0x88000000)
 #   NO_OPENSBI_PRINTS patch a private OpenSBI copy to suppress boot-banner printing (default 0)
 #   DROP_EXTERNAL_INITRD remove stale linux,initrd-start/end properties (default: PATCH_INITRAMFS)
 #   FAST_OPENSBI_MEM patch the private OpenSBI copy with word-wise memset/memcpy (default: NO_OPENSBI_PRINTS)
 #   FAST_OPENSBI_COMPILE omit frame-pointer/sibling-call inhibition in the private copy (default: FAST_OPENSBI_MEM)
+#   FAST_OPENSBI_FDT assume the generated probe DTB is valid in private libfdt (default: FAST_OPENSBI_MEM)
+#   OPENSBI_RISCV_ISA OpenSBI ISA string (default rv64imafdc_zicsr_zifencei)
 #   EARLYCON      retain earlycon=sbi (default 1, or 0 with QUIET_BOOT=1)
 set -euo pipefail
 
@@ -43,6 +47,8 @@ if [[ -z $INIT_SCRIPT && $NET_STACK != 0 && -f $NET_DIR/netprobe_packet_init.sh 
   INIT_SCRIPT=$NET_DIR/netprobe_packet_init.sh
 fi
 QUIET_BOOT=${QUIET_BOOT:-0}
+UNPACK_INITRAMFS=${UNPACK_INITRAMFS:-$PATCH_INITRAMFS}
+DEFAULT_BLACKLIST=${DEFAULT_BLACKLIST:-1}
 JOBS=${JOBS:-2}
 MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
 FDT_ADDR=${FDT_ADDR:-0x88000000}
@@ -50,10 +56,12 @@ NO_OPENSBI_PRINTS=${NO_OPENSBI_PRINTS:-0}
 DROP_EXTERNAL_INITRD=${DROP_EXTERNAL_INITRD:-$PATCH_INITRAMFS}
 FAST_OPENSBI_MEM=${FAST_OPENSBI_MEM:-$NO_OPENSBI_PRINTS}
 FAST_OPENSBI_COMPILE=${FAST_OPENSBI_COMPILE:-$FAST_OPENSBI_MEM}
+FAST_OPENSBI_FDT=${FAST_OPENSBI_FDT:-$FAST_OPENSBI_MEM}
+OPENSBI_RISCV_ISA=${OPENSBI_RISCV_ISA:-rv64imafdc_zicsr_zifencei}
 if [[ -z ${EARLYCON+x} ]]; then
   if [[ $QUIET_BOOT != 0 ]]; then EARLYCON=0; else EARLYCON=1; fi
 fi
-export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD EARLYCON
+export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD EARLYCON UNPACK_INITRAMFS DEFAULT_BLACKLIST
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
@@ -90,7 +98,9 @@ initcall_debug = os.environ.get("INITCALL_DEBUG", "1") not in ("0", "false", "Fa
 quiet_boot = os.environ.get("QUIET_BOOT", "0") not in ("0", "false", "False")
 text = path.read_text()
 old = 'console=ttyS0,115200 earlycon=sbi maxcpus=1 nokaslr rdinit=/init loglevel=7'
-skip = (
+skip = ''
+if os.environ.get('DEFAULT_BLACKLIST', '1') not in ('0', 'false', 'False'):
+    skip = (
     'populate_rootfs,inet_init,inet6_init,packet_init,br_init,vlan_proto_init,'
     'phy_init,phylink_init,fixed_mdio_bus_init,usb_init,xhci_hcd_init,xhci_pci_init,'
     'ehci_pci_init,usb_storage_driver_init,virtio_pci_driver_init,virtio_blk_init,'
@@ -111,10 +121,11 @@ skip = (
     'netdev_led_trigger_init,esrt_sysfs_init,init_fat_fs,init_vfat_fs,init_nls_cp437,'
     'init_nls_iso8859_1,ovl_init,init_mqueue_fs,journal_init,deadline_init,kyber_init,'
     'throtl_init,blake2s_mod_init'
-)
+    )
 if extra:
-    skip += ',' + extra
-if os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False'):
+    skip = skip + ',' + extra if skip else extra
+if (os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False')
+        or os.environ.get('UNPACK_INITRAMFS', '0') not in ('0', 'false', 'False')):
     skip = skip.replace('populate_rootfs,', '', 1)
 if os.environ.get('DROP_EXTERNAL_INITRD', '0') not in ('0', 'false', 'False'):
     nl = chr(10)
@@ -129,7 +140,8 @@ if os.environ.get('EARLYCON', '1') in ('0', 'false', 'False'):
 new = base if quiet_boot else base + ' ignore_loglevel'
 if initcall_debug:
     new += ' initcall_debug'
-new += ' initcall_blacklist=' + skip
+if skip:
+    new += ' initcall_blacklist=' + skip
 if old not in text:
     raise SystemExit('bootargs needle missing')
 path.write_text(text.replace(old, new, 1))
@@ -140,23 +152,29 @@ dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
 test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
-if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE != 0 ]]; then
+if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE != 0 || $FAST_OPENSBI_FDT != 0 ]]; then
   OPENSBI_WORK=$OUT/opensbi-src
   if [[ ! -d $OPENSBI_WORK ]]; then cp -a "$OPENSBI_DIR" "$OPENSBI_WORK"; fi
   patch_flags=()
   if [[ $NO_OPENSBI_PRINTS != 0 ]]; then patch_flags+=(--no-boot-prints); fi
   if [[ $FAST_OPENSBI_MEM != 0 ]]; then patch_flags+=(--fast-mem); fi
   if [[ $FAST_OPENSBI_COMPILE != 0 ]]; then patch_flags+=(--fast-build); fi
+  if [[ $FAST_OPENSBI_FDT != 0 ]]; then patch_flags+=(--fast-fdt); fi
   python3 "$NET_DIR/patch_opensbi_probe.py" "$OPENSBI_WORK" "${patch_flags[@]}"
   echo "OpenSBI probe patches applied in private copy: ${patch_flags[*]}"
   OPENSBI_DIR=$OPENSBI_WORK
 fi
 
+fdt_make_arg=()
+if [[ -n $FDT_ADDR && $FDT_ADDR != embedded ]]; then
+  fdt_make_arg=(FW_PAYLOAD_FDT_ADDR="$FDT_ADDR")
+fi
+
 make -C "$OPENSBI_DIR" O="$OUT/build" PLATFORM=generic FW_TEXT_START=0x80000000 \
-  FW_PAYLOAD_OFFSET=0x200000 FW_PAYLOAD_FDT_ADDR="$FDT_ADDR" \
+  FW_PAYLOAD_OFFSET=0x200000 "${fdt_make_arg[@]}" \
   FW_PAYLOAD_PATH="$PAYLOAD" FW_FDT_PATH="$DTB" \
   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y \
-  PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j"$JOBS" >"$OUT/build.log" 2>&1
+  PLATFORM_RISCV_ISA="$OPENSBI_RISCV_ISA" -j"$JOBS" >"$OUT/build.log" 2>&1
 
 cp "$OUT/build/platform/generic/firmware/fw_payload.elf" "$OUT/fw_payload.elf"
 sha256sum "$OUT/fw_payload.elf" >"$OUT/firmware.sha256"
