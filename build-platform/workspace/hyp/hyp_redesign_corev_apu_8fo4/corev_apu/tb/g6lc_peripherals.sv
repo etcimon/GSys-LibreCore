@@ -626,14 +626,39 @@ module g6lc_peripherals #(
             logic [63:0] xgmii_rx_wire_d;
             logic [7:0]  xgmii_rx_wire_c;
             logic        phy_clk;
+            logic        xgmii_link_up_phy;
+            logic        xgmii_link_up;
+            logic [1:0]  xgmii_link_sync_q;
+            logic        xgmii_tx_ready_raw;
+            logic        ep_tx_valid_link;
 
             // Gearbox validation uses the remote-driven 33:8 XGMII/PMA clock
             // pair. Legacy direct compositions retain the original clk_i seam.
             assign phy_clk = (NetGearboxLoopback != 0) ? net_xgmii_clk_i : clk_i;
 
+            // Hold packet input while the validation PHY performs block-lock
+            // training. Idle PCS blocks still flow continuously, so the link
+            // can lock without depending on the first data frame as training
+            // traffic; unlike the ungated seam, the one-shot bare-metal
+            // witnesses cannot lose their only frame to pre-lock startup.
+            // Link training status originates in the receive block-clock
+            // domain. Synchronize the slow level before using it in the
+            // system-side XGMII adapter handshake.
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+              if (!rst_ni) begin
+                xgmii_link_sync_q <= '0;
+              end else begin
+                xgmii_link_sync_q <= {xgmii_link_sync_q[0], xgmii_link_up_phy};
+              end
+            end
+            assign xgmii_link_up = xgmii_link_sync_q[1];
+
+            assign ep_tx_valid_link = ep_tx_valid[net_xg_port] && xgmii_link_up;
+            assign ep_tx_ready[net_xg_port] = xgmii_tx_ready_raw && xgmii_link_up;
+
             g6lc_net_xgmii_tx i_xgmii_tx (
               .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
-              .s_valid_i(ep_tx_valid[net_xg_port]), .s_ready_o(ep_tx_ready[net_xg_port]),
+              .s_valid_i(ep_tx_valid_link), .s_ready_o(xgmii_tx_ready_raw),
               .s_data_i(ep_tx_data[net_xg_port*64 +: 64]), .s_len_i(ep_tx_len[net_xg_port*4 +: 4]),
               .s_sof_i(ep_tx_sof[net_xg_port]), .s_eof_i(ep_tx_eof[net_xg_port]),
               .xgmii_clk_i(phy_clk), .xgmii_rst_ni(rst_ni),
@@ -658,6 +683,14 @@ module g6lc_peripherals #(
                 logic [63:0] gbx_rx_data;
                 logic [1:0]  gbx_rx_hdr;
                 logic        gbx_rx_valid;
+                logic        gbx_block_lock;
+                logic        pcs_rx_block_lock;
+
+                // The packet gate follows the receive PCS channel lock, not
+                // merely gearbox extraction lock. The channel monitor needs
+                // its own consecutive-valid-block history before decode leaves
+                // the idle-gated state.
+                assign xgmii_link_up_phy = gbx_block_lock && pcs_rx_block_lock;
 
                 g6lc_net_pcs64_gearbox_tx i_pcs_gbx_tx (
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
@@ -672,7 +705,7 @@ module g6lc_peripherals #(
                   .pma_data_i(gbx_pma_data), .pma_valid_i(gbx_pma_valid),
                   .bit_overflow_o(),
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
-                  .block_lock_o(), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
+                  .block_lock_o(gbx_block_lock), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
                   .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o()
                 );
 
@@ -680,9 +713,11 @@ module g6lc_peripherals #(
                   .clk_i(phy_clk), .rst_ni(rst_ni),
                   .rx_data_i(gbx_rx_data), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
                   .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                  .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+                  .bad_block_o(), .block_lock_o(pcs_rx_block_lock), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
                 );
               end else begin : gen_pcs_direct_loop
+                assign xgmii_link_up_phy = 1'b1;
+
                 g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
                   .clk_i(phy_clk), .rst_ni(rst_ni),
                   .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
@@ -691,6 +726,7 @@ module g6lc_peripherals #(
                 );
               end
             end else begin : gen_xgmii_direct_loop
+              assign xgmii_link_up_phy = 1'b1;
               assign xgmii_rx_wire_d = xgmii_wire_d;
               assign xgmii_rx_wire_c = xgmii_wire_c;
             end
