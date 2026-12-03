@@ -30,6 +30,9 @@ module g6lc_net_pcs64_gearbox_tx (
   localparam int UnitBits = 16;
   localparam int PrimeBits = 132;
   localparam int PtrW = 10;
+  localparam logic [PtrW-1:0] UnitBitsW = PtrW'(UnitBits);
+  localparam logic [PtrW:0] AppendSpaceXW = (PtrW+1)'(BufBits-BlockBits);
+  localparam logic [PtrW:0] PrimeBitsXW = (PtrW+1)'(PrimeBits);
 
   logic [65:0] fifo_data;
   logic        fifo_valid;
@@ -60,25 +63,25 @@ module g6lc_net_pcs64_gearbox_tx (
   logic [PtrW:0] count_after_consume;
   logic [PtrW:0] count_after_append;
 
-  assign consume = primed_q && (count_q >= UnitBits);
+  assign consume = primed_q && (count_q >= UnitBitsW);
   assign count_after_consume = {1'b0, count_q} - (consume ? (PtrW+1)'(UnitBits) : (PtrW+1)'(0));
-  assign fifo_ready = fifo_valid && (count_after_consume <= (BufBits-BlockBits));
+  assign fifo_ready = fifo_valid && (count_after_consume <= AppendSpaceXW);
   assign append = fifo_ready;
   assign count_after_append = count_after_consume + (append ? (PtrW+1)'(BlockBits) : (PtrW+1)'(0));
 
   assign pma_valid_o = consume;
   assign pma_data_o = consume ? bits_q[rd_ptr_q +: UnitBits] : '0;
-  assign underflow_o = primed_q && (count_q < UnitBits);
+  assign underflow_o = primed_q && (count_q < UnitBitsW);
 
   function automatic logic [PtrW-1:0] inc_rd(input logic [PtrW-1:0] ptr);
     begin
-      inc_rd = (ptr == (BufBits-UnitBits)) ? '0 : ptr + PtrW'(UnitBits);
+      inc_rd = (ptr == PtrW'(BufBits-UnitBits)) ? '0 : ptr + PtrW'(UnitBits);
     end
   endfunction
 
   function automatic logic [PtrW-1:0] inc_wr(input logic [PtrW-1:0] ptr);
     begin
-      inc_wr = (ptr == (BufBits-BlockBits)) ? '0 : ptr + PtrW'(BlockBits);
+      inc_wr = (ptr == PtrW'(BufBits-BlockBits)) ? '0 : ptr + PtrW'(BlockBits);
     end
   endfunction
 
@@ -98,7 +101,7 @@ module g6lc_net_pcs64_gearbox_tx (
         wr_ptr_q <= inc_wr(wr_ptr_q);
       end
       count_q <= count_after_append[PtrW-1:0];
-      if (!primed_q && (count_after_append >= PrimeBits)) begin
+      if (!primed_q && (count_after_append >= PrimeBitsXW)) begin
         primed_q <= 1'b1;
       end
     end
