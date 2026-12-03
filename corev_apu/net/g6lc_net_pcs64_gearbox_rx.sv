@@ -137,6 +137,8 @@ module g6lc_net_pcs64_gearbox_rx #(
   logic [65:0] cc_out_block;
   logic [3:0]  fifo_src_level;
   logic [3:0]  fifo_dst_level;
+  logic        cc_prev_ends_idle_q;
+  logic        cc_ends_idle;
 
   g6lc_net_pcs64_scrambler #(
     .Descramble(1'b1)
@@ -166,16 +168,30 @@ module g6lc_net_pcs64_gearbox_rx #(
   end
 
   // A pure idle control block is sync 01, block type 1e and all-zero control
-  // codes. Deleting such blocks between packets is the standard clock-
-  // compensation mechanism. Deletion engages only once the source-side CDC
-  // occupancy reaches half full; data and ordered-set blocks are never
-  // deleted. If the local block clock is faster, downstream valid gaps are
-  // decoded as inserted idle characters by the PCS decoder.
+  // codes. Such blocks may be deleted only when the preceding stream block
+  // already ends with at least one idle character. This preserves the IEEE
+  // clock-compensation invariant that deletion never removes the final idle
+  // of the inter-packet gap. Data blocks are never deleted. If the local
+  // block clock is faster, downstream valid gaps are decoded as inserted idle
+  // characters by the PCS decoder.
   assign cc_out_block = DescrambleEn ? {cc_desc_data, cc_desc_hdr} : cc_block_q;
   assign cc_idle = DescrambleEn && (cc_desc_hdr == 2'b01) && (cc_desc_data == 64'h0000_0000_0000_001e);
-  assign cc_drop = ClockCompEn && cc_valid_q && cc_idle && (fifo_src_level >= 4'(ClockCompHigh));
+  assign cc_ends_idle = DescrambleEn && (cc_desc_hdr == 2'b01) &&
+    (cc_desc_data[63:57] == 7'h00) &&
+    ((cc_desc_data[7:0] == 8'h1e) || (cc_desc_data[7:0] == 8'h4b) ||
+     ((cc_desc_data[7:0] >= 8'h87) && (cc_desc_data[7:0] <= 8'he1)));
+  assign cc_drop = ClockCompEn && cc_valid_q && cc_idle && cc_prev_ends_idle_q &&
+    (fifo_src_level >= 4'(ClockCompHigh));
   assign cc_push = cc_valid_q && !cc_drop;
   assign clockcomp_drop_o = cc_drop;
+
+  always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin
+    if (!pma_rst_ni) begin
+      cc_prev_ends_idle_q <= 1'b0;
+    end else if (cc_valid_q) begin
+      cc_prev_ends_idle_q <= cc_ends_idle;
+    end
+  end
 
   logic [66:0] fifo_data;
   logic fifo_valid;
