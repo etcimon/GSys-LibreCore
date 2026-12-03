@@ -28,9 +28,17 @@ module tb_g6lc_net_pcs64_loopback;
   logic [7:0] xgmii_ctrl;
   logic [63:0] pcs_enc_data;
   logic [1:0] pcs_enc_hdr;
+  logic [63:0] pcs_scr_data;
+  logic [1:0] pcs_scr_hdr;
+  logic [63:0] pcs_descr_data;
+  logic [1:0] pcs_descr_hdr;
+  logic [63:0] pcs_dec_xgmii_data;
+  logic [7:0] pcs_dec_xgmii_ctrl;
   logic [63:0] pcs_xgmii_data;
   logic [7:0] pcs_xgmii_ctrl;
-  logic pcs_tx_bad, pcs_rx_bad;
+  logic pcs_block_lock, pcs_block_lock_d, pcs_slip;
+  logic [4:0] pcs_inv_window;
+  logic pcs_tx_bad, pcs_rx_bad, pcs_dec_bad;
   logic xgmii_tx_underflow, xgmii_tx_proto;
   logic xgmii_rx_overflow, xgmii_rx_proto;
   logic xs_valid, xs_ready;
@@ -77,12 +85,39 @@ module tb_g6lc_net_pcs64_loopback;
     .bad_block_o(pcs_tx_bad)
   );
 
+  g6lc_net_pcs64_scrambler #(.Descramble(1'b0)) pcs_scr_tx (
+    .clk_i(xclk), .rst_ni(rst_n),
+    .data_i(pcs_enc_data), .hdr_i(pcs_enc_hdr),
+    .data_o(pcs_scr_data), .hdr_o(pcs_scr_hdr)
+  );
+
+  g6lc_net_pcs64_blocklock pcs_lock (
+    .clk_i(xclk), .rst_ni(rst_n), .hdr_i(pcs_scr_hdr),
+    .block_lock_o(pcs_block_lock), .slip_o(pcs_slip),
+    .invalid_window_count_o(pcs_inv_window)
+  );
+
+  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) pcs_scr_rx (
+    .clk_i(xclk), .rst_ni(rst_n),
+    .data_i(pcs_scr_data), .hdr_i(pcs_scr_hdr),
+    .data_o(pcs_descr_data), .hdr_o(pcs_descr_hdr)
+  );
+
   g6lc_net_pcs64_rx pcs_rx (
     .clk_i(xclk), .rst_ni(rst_n),
-    .encoded_data_i(pcs_enc_data), .encoded_hdr_i(pcs_enc_hdr),
-    .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),
-    .bad_block_o(pcs_rx_bad)
+    .encoded_data_i(pcs_descr_data), .encoded_hdr_i(pcs_descr_hdr),
+    .xgmii_rxd_o(pcs_dec_xgmii_data), .xgmii_rxc_o(pcs_dec_xgmii_ctrl),
+    .bad_block_o(pcs_dec_bad)
   );
+
+  always_ff @(posedge xclk or negedge rst_n) begin
+    if (!rst_n) pcs_block_lock_d <= 1'b0;
+    else pcs_block_lock_d <= pcs_block_lock;
+  end
+
+  assign pcs_xgmii_data = pcs_block_lock_d ? pcs_dec_xgmii_data : {8{8'h07}};
+  assign pcs_xgmii_ctrl = pcs_block_lock_d ? pcs_dec_xgmii_ctrl : 8'hff;
+  assign pcs_rx_bad = pcs_dec_bad && pcs_block_lock_d;
 
   g6lc_net_xgmii_rx #(
     .LogDepth(7)
@@ -227,23 +262,25 @@ module tb_g6lc_net_pcs64_loopback;
   end
 
 
-  logic [63:0] xgmii_data_d1 = '0, xgmii_data_d2 = '0;
-  logic [7:0] xgmii_ctrl_d1 = '0, xgmii_ctrl_d2 = '0;
+  logic [63:0] xgmii_data_d1 = '0, xgmii_data_d2 = '0, xgmii_data_d3 = '0, xgmii_data_d4 = '0;
+  logic [7:0] xgmii_ctrl_d1 = '0, xgmii_ctrl_d2 = '0, xgmii_ctrl_d3 = '0, xgmii_ctrl_d4 = '0;
   integer pcs_pipe_valid = 0;
   integer pcs_mismatches = 0;
   always_ff @(posedge xclk) begin
     if (!rst_n) begin
-      xgmii_data_d1 <= '0; xgmii_data_d2 <= '0;
-      xgmii_ctrl_d1 <= '0; xgmii_ctrl_d2 <= '0;
+      xgmii_data_d1 <= '0; xgmii_data_d2 <= '0; xgmii_data_d3 <= '0; xgmii_data_d4 <= '0;
+      xgmii_ctrl_d1 <= '0; xgmii_ctrl_d2 <= '0; xgmii_ctrl_d3 <= '0; xgmii_ctrl_d4 <= '0;
       pcs_pipe_valid <= 0;
     end else begin
       xgmii_data_d1 <= xgmii_data; xgmii_data_d2 <= xgmii_data_d1;
+      xgmii_data_d3 <= xgmii_data_d2; xgmii_data_d4 <= xgmii_data_d3;
       xgmii_ctrl_d1 <= xgmii_ctrl; xgmii_ctrl_d2 <= xgmii_ctrl_d1;
+      xgmii_ctrl_d3 <= xgmii_ctrl_d2; xgmii_ctrl_d4 <= xgmii_ctrl_d3;
       pcs_pipe_valid <= pcs_pipe_valid + 1;
-      if (pcs_pipe_valid > 4 && (pcs_xgmii_data !== xgmii_data_d2 || pcs_xgmii_ctrl !== xgmii_ctrl_d2)) begin
+      if (pcs_pipe_valid > 4 && pcs_block_lock_d && (pcs_xgmii_data !== xgmii_data_d4 || pcs_xgmii_ctrl !== xgmii_ctrl_d4)) begin
         if (pcs_mismatches < 8) begin
           $display("INFO pcs mismatch t=%0t in=%h/%h expdel=%h/%h got=%h/%h", $time,
-                   xgmii_data, xgmii_ctrl, xgmii_data_d2, xgmii_ctrl_d2,
+                   xgmii_data, xgmii_ctrl, xgmii_data_d4, xgmii_ctrl_d4,
                    pcs_xgmii_data, pcs_xgmii_ctrl);
         end
         pcs_mismatches = pcs_mismatches + 1;
