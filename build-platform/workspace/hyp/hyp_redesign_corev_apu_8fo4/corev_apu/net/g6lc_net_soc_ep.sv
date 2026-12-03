@@ -10,6 +10,7 @@ module g6lc_net_soc_ep #(
   parameter int unsigned SpeedMbps = 1000,
   parameter [63:0]    DeviceFeatures = 64'h8000_0101_0001_0028,
   parameter bit          CacheInvalEn = 1'b1,
+  parameter int unsigned PhyMode = 0,
   parameter [47:0]       MacBase = 48'h02_00_00_00_00_01,
   parameter int unsigned Mtu = 1500,
   parameter bit          LoopbackEn = 1'b0
@@ -45,6 +46,10 @@ module g6lc_net_soc_ep #(
   logic [15:0] net_reg_addr;
   logic [31:0] net_reg_wdata, net_reg_rdata;
   logic [3:0] net_reg_wstrb;
+  logic native_sel;
+  logic [31:0] switch_rdata, native_rdata;
+  logic switch_error, native_error;
+  logic [NumPorts*4-1:0] net_byte_len;
   logic [NumPorts-1:0] net_irq;
   logic [NumPorts-1:0] net_mrv, net_mrr, net_mrw, net_msrv;
   logic [NumPorts*64-1:0] net_ma;
@@ -65,6 +70,7 @@ module g6lc_net_soc_ep #(
   g6lc_axi::req_t net_up_req;
   g6lc_axi::resp_t net_up_resp;
   assign net_up_req = '0;
+  assign net_byte_len = {NumPorts{4'd1}};
 
   g6lc_net_axi_slave32 #(
     .AxiIdWidth(g6lc_axi_soc::IdWidthSlave), .AxiUserWidth(g6lc_axi_soc::UserWidth)
@@ -96,9 +102,9 @@ module g6lc_net_soc_ep #(
     .DeviceFeatures(DeviceFeatures), .MacBase(MacBase)
   ) i_g6lc_net (
     .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i),
-    .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),
-    .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(net_reg_rdata),
-    .rvalid_o(), .error_o(net_reg_error), .irq_o(net_irq),
+    .req_i(net_reg_req && !native_sel), .we_i(net_reg_we), .addr_i(net_reg_addr),
+    .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(switch_rdata),
+    .rvalid_o(), .error_o(switch_error), .irq_o(net_irq),
     .mem_req_valid_o(net_mrv), .mem_req_ready_i(net_mrr), .mem_req_write_o(net_mrw),
     .mem_addr_o(net_ma), .mem_len_o(net_ml), .mem_wdata_o(net_mwd), .mem_wstrb_o(net_mws),
     .mem_rsp_valid_i(net_msrv), .mem_rdata_i(net_mrd),
@@ -106,6 +112,27 @@ module g6lc_net_soc_ep #(
     .eth_tx_sof_o(net_txs), .eth_tx_eof_o(net_txe),
     .eth_rx_valid_i(net_rxv), .eth_rx_ready_o(net_rxr), .eth_rx_data_i(net_rxd),
     .eth_rx_last_i(net_rxl)
+  );
+
+  assign native_sel = net_reg_addr[15:12] == 4'hf;
+  assign net_reg_rdata = native_sel ? native_rdata : switch_rdata;
+  assign net_reg_error = native_sel ? native_error : switch_error;
+
+  // Native G6LC personality: capability/status diagnostics plus non-invasive
+  // wire counters. It is deliberately independent of the stock virtio path.
+  g6lc_net_native_regs #(
+    .NumPorts(NumPorts), .DataWidth(8), .PhyMode(PhyMode), .QueueDepth(QueueDepth),
+    .SpeedMbps(SpeedMbps), .Mtu(Mtu), .CacheInvalEn(CacheInvalEn),
+    .MacBase(MacBase), .DeviceFeatures(DeviceFeatures)
+  ) i_native_regs (
+    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+    .req_i(net_reg_req && native_sel), .we_i(net_reg_we), .addr_i(net_reg_addr),
+    .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb),
+    .rdata_o(native_rdata), .error_o(native_error), .link_up_i(link_up_i),
+    .tx_beat_valid_i(net_txv & net_txr), .tx_beat_bytes_i(net_byte_len),
+    .tx_frame_valid_i((net_txv & net_txr) & net_txe),
+    .rx_beat_valid_i(net_rxv & net_rxr), .rx_beat_bytes_i(net_byte_len),
+    .rx_frame_valid_i((net_rxv & net_rxr) & net_rxl)
   );
 
   assign eth_tx_valid_o = net_txv;

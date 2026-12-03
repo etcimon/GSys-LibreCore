@@ -50,6 +50,7 @@ else
   echo "SKIP tb_g6lc_net_dma_axi (verilator not installed)"
 fi
 run tb_g6lc_net_axi_slave32 "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_axi_slave32.sv"
+run tb_g6lc_net_native_regs "$ROOT/corev_apu/net/g6lc_net_native_regs.sv" "$ROOT/verif/tb/net/tb_g6lc_net_native_regs.sv"
 run tb_g6lc_net_loopback "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/verif/tb/net/tb_g6lc_net_loopback.sv"
 run tb_g6lc_net_port_mem_arb "$ROOT/corev_apu/net/g6lc_net_port_mem_arb.sv" "$ROOT/verif/tb/net/tb_g6lc_net_port_mem_arb.sv"
 run tb_g6lc_net_inval_join "$ROOT/corev_apu/net/g6lc_net_inval_join.sv" "$ROOT/verif/tb/net/tb_g6lc_net_inval_join.sv"
@@ -69,4 +70,4 @@ run tb_g6lc_net_pcs64_bermon "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$RO
 run tb_g6lc_net_pma16_serdes "$ROOT/corev_apu/net/g6lc_net_pma16_serializer.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_deserializer.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pma16_serdes.sv"
 run tb_g6lc_net_pcs64_gearbox_tx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_tx.sv"
 run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
-echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,rxq,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"
+echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,rxq,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"

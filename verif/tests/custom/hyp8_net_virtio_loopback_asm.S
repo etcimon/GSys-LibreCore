@@ -213,6 +213,34 @@ pad_loop:
   li    t4, 60
   bne   t3, t4, pad_loop
 
+  # Native G6LC personality at the top of the controller aperture. Validate
+  # the AXI decode path, per-port wire counters and statistics-reset control.
+  # The wire frame is 72 octets: 8 preamble/SFD + 60 padded payload + 4 FCS.
+  li    s4, 0x3000f000
+  lw    t1, 0x000(s4)
+  li    t2, 0x47364e54     # "G6NT"
+  bne   t1, t2, fail16
+  lw    t1, 0x100(s4)      # port0 TX frame count
+  li    t2, 1
+  bne   t1, t2, fail17
+  lw    t1, 0x104(s4)      # port0 RX frame count
+  bne   t1, t2, fail18
+  lw    t1, 0x108(s4)      # port0 TX wire byte count low
+  li    t2, 72
+  bne   t1, t2, fail19
+  lw    t1, 0x110(s4)      # port0 RX wire byte count low
+  bne   t1, t2, fail20
+  lw    t1, 0x118(s4)      # port0 link status
+  li    t2, 1
+  bne   t1, t2, fail21
+  li    t1, 1
+  sw    t1, 0x028(s4)      # reset native statistics
+  fence
+  lw    t1, 0x100(s4)
+  bnez  t1, fail22
+  lw    t1, 0x108(s4)
+  bnez  t1, fail23
+
 pass:
   li    t0, 1
   la    t1, tohost
@@ -232,6 +260,14 @@ fail12: li t0, 12; j fail
 fail13: li t0, 13; j fail
 fail14: li t0, 14; j fail
 fail15: li t0, 15; j fail
+fail16: li t0, 16; j fail
+fail17: li t0, 17; j fail
+fail18: li t0, 18; j fail
+fail19: li t0, 19; j fail
+fail20: li t0, 20; j fail
+fail21: li t0, 21; j fail
+fail22: li t0, 22; j fail
+fail23: li t0, 23; j fail
 fail:
   la    t1, tohost
   sw    t0, 0(t1)
