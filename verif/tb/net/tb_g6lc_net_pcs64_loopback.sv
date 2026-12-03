@@ -31,7 +31,7 @@ module tb_g6lc_net_pcs64_loopback;
   logic [63:0] pcs_xgmii_data;
   logic [7:0] pcs_xgmii_ctrl;
   logic pcs_block_lock, pcs_block_lock_d, pcs_slip;
-  logic [4:0] pcs_inv_window;
+  logic [6:0] pcs_inv_window;
   logic pcs_tx_bad, pcs_rx_bad;
   logic xgmii_tx_underflow, xgmii_tx_proto;
   logic xgmii_rx_overflow, xgmii_rx_proto;

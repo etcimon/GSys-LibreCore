@@ -9,12 +9,12 @@ module tb_g6lc_net_pcs64_blocklock;
 
   logic [1:0] hdr = 2'b00;
   logic lock, slip;
-  logic [4:0] invcnt;
+  logic [6:0] invcnt;
   integer errors = 0;
   integer i;
 
   g6lc_net_pcs64_blocklock dut (
-    .clk_i(clk), .rst_ni(rst_n), .hdr_i(hdr),
+    .clk_i(clk), .rst_ni(rst_n), .hdr_i(hdr), .test_en_i(1'b1),
     .block_lock_o(lock), .slip_o(slip), .invalid_window_count_o(invcnt)
   );
 

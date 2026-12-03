@@ -18,7 +18,7 @@ module g6lc_net_pcs64_rx_channel (
   output logic        bad_block_o,
   output logic        block_lock_o,
   output logic        slip_o,
-  output logic [4:0]  invalid_window_count_o
+  output logic [6:0]  invalid_window_count_o
 );
 
   localparam logic [7:0] XGMII_IDLE = 8'h07;
@@ -31,7 +31,7 @@ module g6lc_net_pcs64_rx_channel (
   logic        block_lock_d;
 
   g6lc_net_pcs64_blocklock i_blocklock (
-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i),
+    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(1'b1),
     .block_lock_o(block_lock_o), .slip_o(slip_o),
     .invalid_window_count_o(invalid_window_count_o)
   );

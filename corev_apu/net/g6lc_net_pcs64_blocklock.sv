@@ -12,9 +12,10 @@ module g6lc_net_pcs64_blocklock (
   input  logic       clk_i,
   input  logic       rst_ni,
   input  logic [1:0] hdr_i,
+  input  logic       test_en_i,
   output logic       block_lock_o,
   output logic       slip_o,
-  output logic [4:0] invalid_window_count_o
+  output logic [6:0] invalid_window_count_o
 );
 
   localparam int WindowHeaders = 64;
@@ -25,10 +26,10 @@ module g6lc_net_pcs64_blocklock (
   logic [WindowHeaders-1:0] valid_window_q;
   logic [6:0] header_count_q;
   logic [6:0] valid_count_q;
-  logic [4:0] invalid_count_q;
+  logic [6:0] invalid_count_q;
   logic oldest_invalid;
   logic enter_invalid;
-  logic [4:0] invalid_count_v;
+  logic [6:0] invalid_count_v;
 
   assign hdr_valid = (hdr_i == 2'b01) || (hdr_i == 2'b10);
   assign enter_invalid = !hdr_valid;
@@ -37,9 +38,9 @@ module g6lc_net_pcs64_blocklock (
   always_comb begin
     invalid_count_v = invalid_count_q;
     if (enter_invalid && !oldest_invalid) begin
-      invalid_count_v = invalid_count_q + 5'd1;
+      invalid_count_v = invalid_count_q + 7'd1;
     end else if (!enter_invalid && oldest_invalid) begin
-      invalid_count_v = invalid_count_q - 5'd1;
+      invalid_count_v = invalid_count_q - 7'd1;
     end
   end
 
@@ -51,7 +52,7 @@ module g6lc_net_pcs64_blocklock (
       invalid_count_q <= '0;
       block_lock_o <= 1'b0;
       slip_o <= 1'b0;
-    end else begin
+    end else if (test_en_i) begin
       valid_window_q <= {valid_window_q[WindowHeaders-2:0], hdr_valid};
       if (header_count_q != WindowHeaders) begin
         header_count_q <= header_count_q + 7'd1;
@@ -71,6 +72,9 @@ module g6lc_net_pcs64_blocklock (
           valid_count_q <= '0;
           if (invalid_count_q == UnlockInvalidHeaders-1) begin
             slip_o <= 1'b1;
+            valid_window_q <= '0;
+            header_count_q <= '0;
+            invalid_count_q <= '0;
           end
         end
       end else begin
@@ -79,8 +83,13 @@ module g6lc_net_pcs64_blocklock (
           block_lock_o <= 1'b0;
           valid_count_q <= '0;
           slip_o <= 1'b1;
+          valid_window_q <= '0;
+          header_count_q <= '0;
+          invalid_count_q <= '0;
         end
       end
+    end else begin
+      slip_o <= 1'b0;
     end
   end
 
