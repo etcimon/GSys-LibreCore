@@ -81,8 +81,8 @@ module g6lc_net_pcs64_tx (
   function automatic logic ctrl_byte_legal(input logic [7:0] bytev);
     begin
       unique case (bytev)
-        XGMII_IDLE, XGMII_LPI, XGMII_ERROR, XGMII_RES_0, XGMII_RES_1,
-        XGMII_RES_2, XGMII_RES_3, XGMII_RES_4, XGMII_RES_5: ctrl_byte_legal = 1'b1;
+        XGMII_IDLE, XGMII_LPI, XGMII_ERROR, XGMII_START, XGMII_TERM, XGMII_SEQ_OS,
+        XGMII_RES_0, XGMII_RES_1, XGMII_RES_2, XGMII_RES_3, XGMII_RES_4, XGMII_RES_5: ctrl_byte_legal = 1'b1;
         default: ctrl_byte_legal = 1'b0;
       endcase
     end
