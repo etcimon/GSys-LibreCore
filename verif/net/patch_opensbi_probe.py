@@ -8,6 +8,14 @@ import re
 from pathlib import Path
 
 
+def patch_fw_options(fw_path: Path) -> None:
+    text = fw_path.read_text()
+    nl = chr(10)
+    needle = "fw_options:" + nl + "	add	a0, zero, zero"
+    if needle in text:
+        fw_path.write_text(text.replace(needle, "fw_options:" + nl + "	li	a0, 1", 1))
+
+
 def patch_boot_prints(init_path: Path) -> None:
     text = init_path.read_text()
     marker = "scratch->options |= SBI_SCRATCH_NO_BOOT_PRINTS"
@@ -97,6 +105,7 @@ def main() -> None:
     parser.add_argument("--fast-mem", action="store_true")
     args = parser.parse_args()
     if args.no_boot_prints:
+        patch_fw_options(args.opensbi / "firmware/fw_payload.S")
         patch_boot_prints(args.opensbi / "lib/sbi/sbi_init.c")
     if args.fast_mem:
         patch_fast_mem(args.opensbi / "lib/sbi/sbi_string.c")
