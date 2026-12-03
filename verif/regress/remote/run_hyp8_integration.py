@@ -327,6 +327,12 @@ def main():
         assert net_cache_inval_en in ('0', '1'), 'HYP8_NET_CACHE_INVAL_EN must be 0 or 1'
         net_top_args.append(f'-GNetCacheInvalEn={net_cache_inval_en}')
         results['netCacheInvalEn'] = int(net_cache_inval_en)
+    net_xgmii_loopback = os.environ.get('HYP8_NET_XGMII_LOOPBACK', '').strip()
+    if net_xgmii_loopback:
+        assert net_xgmii_loopback in ('0', '1'), 'HYP8_NET_XGMII_LOOPBACK must be 0 or 1'
+        assert net_data_width == '64' or net_xgmii_loopback == '0', 'HYP8_NET_XGMII_LOOPBACK requires HYP8_NET_DATA_WIDTH=64'
+        net_top_args.append(f'-GNetXgmiiLoopback={net_xgmii_loopback}')
+        results['netXgmiiLoopback'] = int(net_xgmii_loopback)
     net_mac_base = os.environ.get('HYP8_NET_MAC_BASE', '').strip()
     if net_mac_base:
         mac_value = int(net_mac_base, 0)

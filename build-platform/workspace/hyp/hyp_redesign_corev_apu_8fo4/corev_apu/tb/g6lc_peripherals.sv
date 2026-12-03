@@ -24,6 +24,7 @@ module g6lc_peripherals #(
     parameter int unsigned NetNumPorts = 1,
     parameter int unsigned NetSpeedMbps = 1000,
     parameter int unsigned NetDataWidth = 8,
+    parameter bit NetXgmiiLoopback = 1'b0,
     parameter [63:0] NetDeviceFeatures = 64'h8000_0101_0001_0028,
     parameter bit NetCacheInvalEn = 1'b1,
     parameter [47:0] NetMacBase = 48'h02_00_00_00_00_01,
@@ -591,10 +592,14 @@ module g6lc_peripherals #(
       `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
 
       if (NetDataWidth == 64) begin : gen_wide_net_endpoint
+        logic [NetNumPorts-1:0] ep_tx_valid, ep_tx_ready, ep_tx_sof, ep_tx_eof;
+        logic [NetNumPorts-1:0] ep_rx_valid, ep_rx_ready, ep_rx_sof, ep_rx_eof;
+        logic [NetNumPorts*64-1:0] ep_tx_data, ep_rx_data;
+        logic [NetNumPorts*4-1:0] ep_tx_len, ep_rx_len;
+
         g6lc_net_soc_ep64 #(
-          // The simulation harness enables the wide-stream reactor explicitly;
-          // the endpoint default remains no-loopback for silicon compositions.
-          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1),
+          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
+          .LoopbackEn(!NetXgmiiLoopback),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
@@ -602,12 +607,46 @@ module g6lc_peripherals #(
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
           .inval_ready_i(net_inval_ready_i), .inval_done_i(net_inval_done_i),
-          .eth_tx_valid_o(), .eth_tx_ready_i('0), .eth_tx_data_o(), .eth_tx_len_o(),
-          .eth_tx_sof_o(), .eth_tx_eof_o(),
-          .eth_rx_valid_i('0), .eth_rx_ready_o(), .eth_rx_data_i('0), .eth_rx_len_i('0),
-          .eth_rx_sof_i('0), .eth_rx_eof_i('0),
+          .eth_tx_valid_o(ep_tx_valid), .eth_tx_ready_i(ep_tx_ready), .eth_tx_data_o(ep_tx_data),
+          .eth_tx_len_o(ep_tx_len), .eth_tx_sof_o(ep_tx_sof), .eth_tx_eof_o(ep_tx_eof),
+          .eth_rx_valid_i(ep_rx_valid), .eth_rx_ready_o(ep_rx_ready), .eth_rx_data_i(ep_rx_data),
+          .eth_rx_len_i(ep_rx_len), .eth_rx_sof_i(ep_rx_sof), .eth_rx_eof_i(ep_rx_eof),
           .irqs_o(net_irqs)
         );
+
+        if (NetXgmiiLoopback) begin : gen_xgmii_loopback
+          for (genvar net_xg_port = 0; net_xg_port < NetNumPorts; net_xg_port++) begin : gen_port_xgmii
+            logic [63:0] xgmii_wire_d;
+            logic [7:0]  xgmii_wire_c;
+
+            g6lc_net_xgmii_tx i_xgmii_tx (
+              .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
+              .s_valid_i(ep_tx_valid[net_xg_port]), .s_ready_o(ep_tx_ready[net_xg_port]),
+              .s_data_i(ep_tx_data[net_xg_port*64 +: 64]), .s_len_i(ep_tx_len[net_xg_port*4 +: 4]),
+              .s_sof_i(ep_tx_sof[net_xg_port]), .s_eof_i(ep_tx_eof[net_xg_port]),
+              .xgmii_clk_i(clk_i), .xgmii_rst_ni(rst_ni),
+              .xgmii_txd_o(xgmii_wire_d), .xgmii_txc_o(xgmii_wire_c),
+              .underflow_o(), .protocol_error_o(), .level_o()
+            );
+
+            g6lc_net_xgmii_rx i_xgmii_rx (
+              .xgmii_clk_i(clk_i), .xgmii_rst_ni(rst_ni),
+              .xgmii_rxd_i(xgmii_wire_d), .xgmii_rxc_i(xgmii_wire_c),
+              .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
+              .m_valid_o(ep_rx_valid[net_xg_port]), .m_ready_i(ep_rx_ready[net_xg_port]),
+              .m_data_o(ep_rx_data[net_xg_port*64 +: 64]), .m_len_o(ep_rx_len[net_xg_port*4 +: 4]),
+              .m_sof_o(ep_rx_sof[net_xg_port]), .m_eof_o(ep_rx_eof[net_xg_port]),
+              .overflow_o(), .protocol_error_o(), .level_o()
+            );
+          end
+        end else begin : gen_stream_loopback_ties
+          assign ep_tx_ready = '0;
+          assign ep_rx_valid = '0;
+          assign ep_rx_data = '0;
+          assign ep_rx_len = '0;
+          assign ep_rx_sof = '0;
+          assign ep_rx_eof = '0;
+        end
       end else begin : gen_byte_net_endpoint
         g6lc_net_soc_ep #(
           // The simulation harness enables the byte-stream reactor explicitly;
