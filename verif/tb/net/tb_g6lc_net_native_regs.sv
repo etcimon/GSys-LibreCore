@@ -15,6 +15,11 @@ module tb_g6lc_net_native_regs;
   logic [31:0] rdata;
   logic error;
   logic [1:0] link_up = 2'b01;
+  logic [1:0] pcs_hi_ber = 2'b01;
+  logic [1:0] pma_tx_overflow = 2'b10;
+  logic [1:0] pma_tx_underflow = 2'b01;
+  logic [1:0] pma_rx_bit_overflow = 2'b10;
+  logic [1:0] pma_rx_block_overflow = 2'b01;
   logic [1:0] tx_beat = 2'b00;
   logic [7:0] tx_bytes = 8'h00;
   logic [1:0] tx_frame = 2'b00;
@@ -32,6 +37,9 @@ module tb_g6lc_net_native_regs;
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b1),
     .req_i(req), .we_i(we), .addr_i(addr), .wdata_i(wdata), .wstrb_i(wstrb),
     .rdata_o(rdata), .error_o(error), .link_up_i(link_up),
+    .pcs_hi_ber_i(pcs_hi_ber), .pma_tx_overflow_i(pma_tx_overflow),
+    .pma_tx_underflow_i(pma_tx_underflow), .pma_rx_bit_overflow_i(pma_rx_bit_overflow),
+    .pma_rx_block_overflow_i(pma_rx_block_overflow),
     .tx_beat_valid_i(tx_beat), .tx_beat_bytes_i(tx_bytes), .tx_frame_valid_i(tx_frame),
     .rx_beat_valid_i(rx_beat), .rx_beat_bytes_i(rx_bytes), .rx_frame_valid_i(rx_frame)
   );
@@ -106,7 +114,7 @@ module tb_g6lc_net_native_regs;
     check_read(16'hf10c, 32'd0, "port0 tx bytes high");
     check_read(16'hf110, 32'd10, "port0 rx bytes low");
     check_read(16'hf114, 32'd0, "port0 rx bytes high");
-    check_read(16'hf118, 32'd1, "port0 link");
+    check_read(16'hf118, 32'h0000_002b, "port0 physical status");
     check_read(16'hf120, 32'd1, "port1 tx frames");
     check_read(16'hf124, 32'd1, "port1 rx frames");
     check_read(16'hf128, 32'd8, "port1 tx bytes low");

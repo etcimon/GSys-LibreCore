@@ -31,6 +31,11 @@ module g6lc_net_native_regs #(
   output logic        error_o,
 
   input  logic [NumPorts-1:0] link_up_i,
+  input  logic [NumPorts-1:0] pcs_hi_ber_i,
+  input  logic [NumPorts-1:0] pma_tx_overflow_i,
+  input  logic [NumPorts-1:0] pma_tx_underflow_i,
+  input  logic [NumPorts-1:0] pma_rx_bit_overflow_i,
+  input  logic [NumPorts-1:0] pma_rx_block_overflow_i,
 
   // Wire-beat accounting in the controller clock domain. Beat byte counts
   // are valid on every beat event; frame events mark the corresponding EOF.
@@ -113,7 +118,10 @@ module g6lc_net_native_regs #(
           5'h0c: rdata_o = tx_bytes_q[counter_port][63:32];
           5'h10: rdata_o = rx_bytes_q[counter_port][31:0];
           5'h14: rdata_o = rx_bytes_q[counter_port][63:32];
-          5'h18: rdata_o = {31'h0, link_up_i[counter_port]};
+          5'h18: rdata_o = {26'h0, pma_rx_block_overflow_i[counter_port],
+                              pma_rx_bit_overflow_i[counter_port], pma_tx_underflow_i[counter_port],
+                              pma_tx_overflow_i[counter_port], pcs_hi_ber_i[counter_port],
+                              link_up_i[counter_port]};
           default: rdata_o = 32'h0;
         endcase
       end else begin

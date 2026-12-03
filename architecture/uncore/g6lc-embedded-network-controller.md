@@ -48,10 +48,10 @@ offset      meaning
 +0xf100+p*0x20+0x00/04  port p TX/RX wire-frame counters
 +0xf100+p*0x20+0x08/0c  port p TX wire-byte counter low/high
 +0xf100+p*0x20+0x10/14  port p RX wire-byte counter low/high
-+0xf100+p*0x20+0x18     port p status, currently link in bit 0
++0xf100+p*0x20+0x18     port p status: link, hi-BER and sticky PMA16 gearbox events
 ```
 
-Writes outside `+0xf028` complete with an error. The statistics are non-invasive wrapping counters in the controller clock domain. TX bytes/frames count acceptance at the controller wire-stream seam; RX bytes/frames count acceptance into the receive MAC. Because these are wire-stream counters, their byte counts include preamble/SFD and FCS octets. The initial control surface intentionally covers statistics reset only; port enables, filters, interrupt moderation and offload controls must be added only with the corresponding real data-plane behavior rather than as inert register placeholders.
+Writes outside `+0xf028` complete with an error. The statistics are non-invasive wrapping counters in the controller clock domain. TX bytes/frames count acceptance at the controller wire-stream seam; RX bytes/frames count acceptance into the receive MAC. Because these are wire-stream counters, their byte counts include preamble/SFD and FCS octets. Per-port status bit 0 is link-up; bit 1 is synchronized PCS hi-BER level; bits 2/3 are sticky-until-reset PMA16 TX block-FIFO overflow and PMA TX underflow; bits 4/5 are sticky-until-reset PMA RX bit-assembly overflow and RX block-FIFO overflow. The short gearbox event pulses are first captured as sticky levels in their native clock domains and then synchronized into the uncore register domain, so domain-crossing cannot miss a pulse. In stream/GMII/raw-XGMII modes the PCS/PMA-specific bits read zero. The initial control surface intentionally covers statistics reset only; port enables, filters, interrupt moderation, diagnostic-reset controls and offload controls must be added only with the corresponding real data-plane behavior rather than as inert register placeholders.
 
 ## 4. Interrupt map
 

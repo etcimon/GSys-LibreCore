@@ -608,6 +608,8 @@ module g6lc_peripherals #(
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),
+          .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
+          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
@@ -757,6 +759,8 @@ module g6lc_peripherals #(
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),
+          .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
+          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
