@@ -25,6 +25,7 @@ module g6lc_peripherals #(
     parameter int unsigned NetSpeedMbps = 1000,
     parameter int unsigned NetDataWidth = 8,
     parameter bit NetXgmiiLoopback = 1'b0,
+    parameter bit NetPcsLoopback = 1'b0,
     parameter [63:0] NetDeviceFeatures = 64'h8000_0101_0001_0028,
     parameter bit NetCacheInvalEn = 1'b1,
     parameter [47:0] NetMacBase = 48'h02_00_00_00_00_01,
@@ -599,7 +600,7 @@ module g6lc_peripherals #(
 
         g6lc_net_soc_ep64 #(
           .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
-          .LoopbackEn(!NetXgmiiLoopback),
+          .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
@@ -614,10 +615,12 @@ module g6lc_peripherals #(
           .irqs_o(net_irqs)
         );
 
-        if (NetXgmiiLoopback) begin : gen_xgmii_loopback
+        if (NetXgmiiLoopback || NetPcsLoopback) begin : gen_xgmii_loopback
           for (genvar net_xg_port = 0; net_xg_port < NetNumPorts; net_xg_port++) begin : gen_port_xgmii
             logic [63:0] xgmii_wire_d;
             logic [7:0]  xgmii_wire_c;
+            logic [63:0] xgmii_rx_wire_d;
+            logic [7:0]  xgmii_rx_wire_c;
 
             g6lc_net_xgmii_tx i_xgmii_tx (
               .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
@@ -629,9 +632,31 @@ module g6lc_peripherals #(
               .underflow_o(), .protocol_error_o(), .level_o()
             );
 
+            if (NetPcsLoopback) begin : gen_pcs_loop
+              logic [63:0] pcs_enc_data;
+              logic [1:0]  pcs_enc_hdr;
+
+              g6lc_net_pcs64_tx i_pcs_tx (
+                .clk_i(clk_i), .rst_ni(rst_ni),
+                .xgmii_txd_i(xgmii_wire_d), .xgmii_txc_i(xgmii_wire_c),
+                .encoded_data_o(pcs_enc_data), .encoded_hdr_o(pcs_enc_hdr),
+                .bad_block_o()
+              );
+
+              g6lc_net_pcs64_rx i_pcs_rx (
+                .clk_i(clk_i), .rst_ni(rst_ni),
+                .encoded_data_i(pcs_enc_data), .encoded_hdr_i(pcs_enc_hdr),
+                .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
+                .bad_block_o()
+              );
+            end else begin : gen_xgmii_direct_loop
+              assign xgmii_rx_wire_d = xgmii_wire_d;
+              assign xgmii_rx_wire_c = xgmii_wire_c;
+            end
+
             g6lc_net_xgmii_rx i_xgmii_rx (
               .xgmii_clk_i(clk_i), .xgmii_rst_ni(rst_ni),
-              .xgmii_rxd_i(xgmii_wire_d), .xgmii_rxc_i(xgmii_wire_c),
+              .xgmii_rxd_i(xgmii_rx_wire_d), .xgmii_rxc_i(xgmii_rx_wire_c),
               .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
               .m_valid_o(ep_rx_valid[net_xg_port]), .m_ready_i(ep_rx_ready[net_xg_port]),
               .m_data_o(ep_rx_data[net_xg_port*64 +: 64]), .m_len_o(ep_rx_len[net_xg_port*4 +: 4]),

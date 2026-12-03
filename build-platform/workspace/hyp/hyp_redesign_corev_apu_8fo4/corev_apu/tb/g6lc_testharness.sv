@@ -50,6 +50,7 @@ module g6lc_testharness #(
   // as a negative control; production default remains enabled.
   parameter bit            NetCacheInvalEn   = 1'b1,
   parameter bit            NetXgmiiLoopback  = 1'b0,
+  parameter bit            NetPcsLoopback    = 1'b0,
   parameter [47:0]       NetMacBase        = 48'h02_00_00_00_00_01
 ) (
   input  logic                           clk_i,
@@ -1900,6 +1901,7 @@ module g6lc_testharness #(
     .NetDeviceFeatures ( NetDeviceFeatures     ),
     .NetCacheInvalEn  ( NetCacheInvalEn      ),
     .NetXgmiiLoopback ( NetXgmiiLoopback     ),
+    .NetPcsLoopback   ( NetPcsLoopback       ),
     .NetMacBase      ( NetMacBase          ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),

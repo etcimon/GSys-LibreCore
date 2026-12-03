@@ -333,6 +333,12 @@ def main():
         assert net_data_width == '64' or net_xgmii_loopback == '0', 'HYP8_NET_XGMII_LOOPBACK requires HYP8_NET_DATA_WIDTH=64'
         net_top_args.append(f'-GNetXgmiiLoopback={net_xgmii_loopback}')
         results['netXgmiiLoopback'] = int(net_xgmii_loopback)
+    net_pcs_loopback = os.environ.get('HYP8_NET_PCS_LOOPBACK', '').strip()
+    if net_pcs_loopback:
+        assert net_pcs_loopback in ('0', '1'), 'HYP8_NET_PCS_LOOPBACK must be 0 or 1'
+        assert net_data_width == '64' or net_pcs_loopback == '0', 'HYP8_NET_PCS_LOOPBACK requires HYP8_NET_DATA_WIDTH=64'
+        net_top_args.append(f'-GNetPcsLoopback={net_pcs_loopback}')
+        results['netPcsLoopback'] = int(net_pcs_loopback)
     net_mac_base = os.environ.get('HYP8_NET_MAC_BASE', '').strip()
     if net_mac_base:
         mac_value = int(net_mac_base, 0)
