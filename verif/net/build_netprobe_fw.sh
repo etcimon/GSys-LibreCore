@@ -17,6 +17,8 @@
 #   NET_STACK      retain the IPv4 initcall needed for packet evidence (default 0)
 #   QUIET_BOOT     suppress informational kernel console output (default 0)
 #   SRC            repository/closure root for DTS inputs when executed outside the repo
+#   MEMORY_SIZE    probe DRAM bytes in hex (default 0x10000000)
+#   FDT_ADDR       OpenSBI payload FDT address (default 0x88000000)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -37,6 +39,8 @@ if [[ -z $INIT_SCRIPT && $NET_STACK != 0 && -f $NET_DIR/netprobe_packet_init.sh 
 fi
 QUIET_BOOT=${QUIET_BOOT:-0}
 JOBS=${JOBS:-2}
+MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
+FDT_ADDR=${FDT_ADDR:-0x88000000}
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
@@ -49,6 +53,19 @@ fi
 DTS=$OUT/g6lc-hyp8-netprobe.dts
 DTB=$OUT/g6lc-hyp8-netprobe.dtb
 cp "$DTS_DIR/g6lc-hyp8-linux.dts" "$DTS"
+cp "$DTS_DIR/g6lc-hyp8.dts" "$OUT/g6lc-hyp8.dts"
+python3 - "$DTS" "$DTS_DIR/g6lc-hyp8-platform.dtsi" "$OUT/g6lc-hyp8-platform.dtsi" "$MEMORY_SIZE" <<'PYMEM'
+import sys
+from pathlib import Path
+out = Path(sys.argv[3])
+text = Path(sys.argv[2]).read_text()
+old = "reg = <0x0 0x80000000 0x0 0x10000000>;"
+new = "reg = <0x0 0x80000000 0x0 " + sys.argv[4][2:] + ">;"
+if old not in text:
+    raise SystemExit("memory reg needle missing")
+out.write_text(text.replace(old, new, 1))
+PYMEM
+DTS_DIR=$OUT
 
 ${PYTHON:-python3} - "$DTS" "$EXTRA_BLACKLIST" <<'PYDTS'
 import os
@@ -106,7 +123,7 @@ test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
 
 make -C "$OPENSBI_DIR" O="$OUT/build" PLATFORM=generic FW_TEXT_START=0x80000000 \
-  FW_PAYLOAD_OFFSET=0x200000 FW_PAYLOAD_FDT_ADDR=0x88000000 \
+  FW_PAYLOAD_OFFSET=0x200000 FW_PAYLOAD_FDT_ADDR="$FDT_ADDR" \
   FW_PAYLOAD_PATH="$PAYLOAD" FW_FDT_PATH="$DTB" \
   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y \
   PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j"$JOBS" >"$OUT/build.log" 2>&1
