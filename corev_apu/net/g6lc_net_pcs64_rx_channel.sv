@@ -1,0 +1,67 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// Receive half of the block-aligned 10GBASE-R PCS channel. The block-lock
+// monitor observes the unscrambled synchronization headers, the payload is
+// descrambled, and decoded XGMII output is held at idle until the lock delay
+// aligns with the decoder pipeline. slip_o is the realignment request for the
+// future serial gearbox/bit-alignment layer; in this block-aligned leaf the
+// block positions are already fixed.
+
+module g6lc_net_pcs64_rx_channel (
+  input  logic        clk_i,
+  input  logic        rst_ni,
+  input  logic [63:0] rx_data_i,
+  input  logic [1:0]  rx_hdr_i,
+  output logic [63:0] xgmii_rxd_o,
+  output logic [7:0]  xgmii_rxc_o,
+  output logic        bad_block_o,
+  output logic        block_lock_o,
+  output logic        slip_o,
+  output logic [4:0]  invalid_window_count_o
+);
+
+  localparam logic [7:0] XGMII_IDLE = 8'h07;
+
+  logic [63:0] descrambled_data;
+  logic [1:0]  descrambled_hdr;
+  logic [63:0] decoded_data;
+  logic [7:0]  decoded_ctrl;
+  logic        decoded_bad;
+  logic        block_lock_d;
+
+  g6lc_net_pcs64_blocklock i_blocklock (
+    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i),
+    .block_lock_o(block_lock_o), .slip_o(slip_o),
+    .invalid_window_count_o(invalid_window_count_o)
+  );
+
+  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .data_i(rx_data_i), .hdr_i(rx_hdr_i),
+    .data_o(descrambled_data), .hdr_o(descrambled_hdr)
+  );
+
+  g6lc_net_pcs64_rx i_decoder (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr),
+    .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
+    .bad_block_o(decoded_bad)
+  );
+
+  // The decoder adds one register stage after descrambling. Delay the lock
+  // decision by the same stage so the first forwarded block is the block
+  // whose header completed lock acquisition, not its predecessor.
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      block_lock_d <= 1'b0;
+    end else begin
+      block_lock_d <= block_lock_o;
+    end
+  end
+
+  assign xgmii_rxd_o = block_lock_d ? decoded_data : {8{XGMII_IDLE}};
+  assign xgmii_rxc_o = block_lock_d ? decoded_ctrl : 8'hff;
+  assign bad_block_o = decoded_bad && block_lock_d;
+
+endmodule

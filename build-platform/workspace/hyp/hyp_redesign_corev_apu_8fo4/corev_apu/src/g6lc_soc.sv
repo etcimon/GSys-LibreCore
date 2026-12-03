@@ -111,6 +111,8 @@ module g6lc_soc_top #(
   input  logic [G6LCCfg.NetNumPorts*8-1:0]  net_xgmii_rxc_i,
   output logic [G6LCCfg.NetNumPorts-1:0]   net_xgmii_rx_overflow_o,
   output logic [G6LCCfg.NetNumPorts-1:0]   net_xgmii_rx_protocol_error_o,
+  // NetPhyMode=3 scrambled block-aligned 64B/66B PCS interface. Payloads
+  // are scrambled; synchronization headers bypass the scrambler unchanged.
   output logic [G6LCCfg.NetNumPorts*64-1:0] net_pcs_tx_data_o,
   output logic [G6LCCfg.NetNumPorts*2-1:0]  net_pcs_tx_hdr_o,
   output logic [G6LCCfg.NetNumPorts-1:0]   net_pcs_tx_bad_block_o,
@@ -661,21 +663,22 @@ module g6lc_soc_top #(
             assign net_xgmii_txd_o[xgmii_port*64 +: 64] = '0;
             assign net_xgmii_txc_o[xgmii_port*8 +: 8] = '0;
 
-            g6lc_net_pcs64_tx i_net_pcs_tx (
+            g6lc_net_pcs64_tx_channel i_net_pcs_tx_channel (
               .clk_i(net_xgmii_tx_clk_i[xgmii_port]), .rst_ni(net_xgmii_tx_rst_n[xgmii_port]),
               .xgmii_txd_i(xgmii_txd_int[xgmii_port*64 +: 64]),
               .xgmii_txc_i(xgmii_txc_int[xgmii_port*8 +: 8]),
-              .encoded_data_o(net_pcs_tx_data_o[xgmii_port*64 +: 64]),
-              .encoded_hdr_o(net_pcs_tx_hdr_o[xgmii_port*2 +: 2]),
+              .tx_data_o(net_pcs_tx_data_o[xgmii_port*64 +: 64]),
+              .tx_hdr_o(net_pcs_tx_hdr_o[xgmii_port*2 +: 2]),
               .bad_block_o(net_pcs_tx_bad_block_o[xgmii_port])
             );
 
-            g6lc_net_pcs64_rx i_net_pcs_rx (
+            g6lc_net_pcs64_rx_channel i_net_pcs_rx_channel (
               .clk_i(net_xgmii_rx_clk_i[xgmii_port]), .rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
-              .encoded_data_i(net_pcs_rx_data_i[xgmii_port*64 +: 64]),
-              .encoded_hdr_i(net_pcs_rx_hdr_i[xgmii_port*2 +: 2]),
+              .rx_data_i(net_pcs_rx_data_i[xgmii_port*64 +: 64]),
+              .rx_hdr_i(net_pcs_rx_hdr_i[xgmii_port*2 +: 2]),
               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
-              .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port])
+              .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port]),
+              .block_lock_o(), .slip_o(), .invalid_window_count_o()
             );
 
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;

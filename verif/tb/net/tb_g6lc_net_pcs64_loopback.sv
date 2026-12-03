@@ -26,19 +26,13 @@ module tb_g6lc_net_pcs64_loopback;
 
   logic [63:0] xgmii_data;
   logic [7:0] xgmii_ctrl;
-  logic [63:0] pcs_enc_data;
-  logic [1:0] pcs_enc_hdr;
   logic [63:0] pcs_scr_data;
   logic [1:0] pcs_scr_hdr;
-  logic [63:0] pcs_descr_data;
-  logic [1:0] pcs_descr_hdr;
-  logic [63:0] pcs_dec_xgmii_data;
-  logic [7:0] pcs_dec_xgmii_ctrl;
   logic [63:0] pcs_xgmii_data;
   logic [7:0] pcs_xgmii_ctrl;
   logic pcs_block_lock, pcs_block_lock_d, pcs_slip;
   logic [4:0] pcs_inv_window;
-  logic pcs_tx_bad, pcs_rx_bad, pcs_dec_bad;
+  logic pcs_tx_bad, pcs_rx_bad;
   logic xgmii_tx_underflow, xgmii_tx_proto;
   logic xgmii_rx_overflow, xgmii_rx_proto;
   logic xs_valid, xs_ready;
@@ -78,46 +72,25 @@ module tb_g6lc_net_pcs64_loopback;
     .level_o(tx_level)
   );
 
-  g6lc_net_pcs64_tx pcs_tx (
+  g6lc_net_pcs64_tx_channel pcs_tx_channel (
     .clk_i(xclk), .rst_ni(rst_n),
     .xgmii_txd_i(xgmii_data), .xgmii_txc_i(xgmii_ctrl),
-    .encoded_data_o(pcs_enc_data), .encoded_hdr_o(pcs_enc_hdr),
+    .tx_data_o(pcs_scr_data), .tx_hdr_o(pcs_scr_hdr),
     .bad_block_o(pcs_tx_bad)
   );
 
-  g6lc_net_pcs64_scrambler #(.Descramble(1'b0)) pcs_scr_tx (
+  g6lc_net_pcs64_rx_channel pcs_rx_channel (
     .clk_i(xclk), .rst_ni(rst_n),
-    .data_i(pcs_enc_data), .hdr_i(pcs_enc_hdr),
-    .data_o(pcs_scr_data), .hdr_o(pcs_scr_hdr)
-  );
-
-  g6lc_net_pcs64_blocklock pcs_lock (
-    .clk_i(xclk), .rst_ni(rst_n), .hdr_i(pcs_scr_hdr),
-    .block_lock_o(pcs_block_lock), .slip_o(pcs_slip),
-    .invalid_window_count_o(pcs_inv_window)
-  );
-
-  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) pcs_scr_rx (
-    .clk_i(xclk), .rst_ni(rst_n),
-    .data_i(pcs_scr_data), .hdr_i(pcs_scr_hdr),
-    .data_o(pcs_descr_data), .hdr_o(pcs_descr_hdr)
-  );
-
-  g6lc_net_pcs64_rx pcs_rx (
-    .clk_i(xclk), .rst_ni(rst_n),
-    .encoded_data_i(pcs_descr_data), .encoded_hdr_i(pcs_descr_hdr),
-    .xgmii_rxd_o(pcs_dec_xgmii_data), .xgmii_rxc_o(pcs_dec_xgmii_ctrl),
-    .bad_block_o(pcs_dec_bad)
+    .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr),
+    .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),
+    .bad_block_o(pcs_rx_bad), .block_lock_o(pcs_block_lock),
+    .slip_o(pcs_slip), .invalid_window_count_o(pcs_inv_window)
   );
 
   always_ff @(posedge xclk or negedge rst_n) begin
     if (!rst_n) pcs_block_lock_d <= 1'b0;
     else pcs_block_lock_d <= pcs_block_lock;
   end
-
-  assign pcs_xgmii_data = pcs_block_lock_d ? pcs_dec_xgmii_data : {8{8'h07}};
-  assign pcs_xgmii_ctrl = pcs_block_lock_d ? pcs_dec_xgmii_ctrl : 8'hff;
-  assign pcs_rx_bad = pcs_dec_bad && pcs_block_lock_d;
 
   g6lc_net_xgmii_rx #(
     .LogDepth(7)

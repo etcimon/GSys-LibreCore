@@ -633,21 +633,21 @@ module g6lc_peripherals #(
             );
 
             if (NetPcsLoopback) begin : gen_pcs_loop
-              logic [63:0] pcs_enc_data;
-              logic [1:0]  pcs_enc_hdr;
+              logic [63:0] pcs_scr_data;
+              logic [1:0]  pcs_scr_hdr;
 
-              g6lc_net_pcs64_tx i_pcs_tx (
+              g6lc_net_pcs64_tx_channel i_pcs_tx_channel (
                 .clk_i(clk_i), .rst_ni(rst_ni),
                 .xgmii_txd_i(xgmii_wire_d), .xgmii_txc_i(xgmii_wire_c),
-                .encoded_data_o(pcs_enc_data), .encoded_hdr_o(pcs_enc_hdr),
+                .tx_data_o(pcs_scr_data), .tx_hdr_o(pcs_scr_hdr),
                 .bad_block_o()
               );
 
-              g6lc_net_pcs64_rx i_pcs_rx (
+              g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
                 .clk_i(clk_i), .rst_ni(rst_ni),
-                .encoded_data_i(pcs_enc_data), .encoded_hdr_i(pcs_enc_hdr),
+                .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr),
                 .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                .bad_block_o()
+                .bad_block_o(), .block_lock_o(), .slip_o(), .invalid_window_count_o()
               );
             end else begin : gen_xgmii_direct_loop
               assign xgmii_rx_wire_d = xgmii_wire_d;
