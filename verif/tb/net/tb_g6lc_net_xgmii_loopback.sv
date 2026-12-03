@@ -16,6 +16,9 @@ module tb_g6lc_net_xgmii_loopback;
   logic s_last = 1'b0;
 
   logic wire_valid, wire_ready;
+  logic wire_valid_gated;
+  logic wire_ready_raw;
+  logic xgmii_output_enable = 1'b0;
   logic [63:0] wire_data;
   logic [3:0] wire_len;
   logic wire_sof, wire_eof;
@@ -36,8 +39,11 @@ module tb_g6lc_net_xgmii_loopback;
   logic [3:0] out_len;
   logic out_last, out_error;
 
+  assign wire_ready = wire_ready_raw && xgmii_output_enable;
+  assign wire_valid_gated = wire_valid && xgmii_output_enable;
+
   g6lc_net_mac_tx64 #(
-    .DataDepthBeats(256), .MetaDepth(8), .IfgBeats(2), .MaxFrameBytes(2048)
+    .DataDepthBeats(256), .MetaDepth(8), .IfgBeats(0), .MaxFrameBytes(2048)
   ) txdut (
     .clk_i(clk), .rst_ni(rst_n),
     .s_valid_i(s_valid), .s_ready_o(s_ready_txin), .s_data_i(s_data),
@@ -48,10 +54,10 @@ module tb_g6lc_net_xgmii_loopback;
   );
 
   g6lc_net_xgmii_tx #(
-    .LogDepth(7), .WatermarkBeats(4), .IfgBeats(2)
+    .LogDepth(7), .WatermarkBeats(2)
   ) xtx (
     .sys_clk_i(clk), .sys_rst_ni(rst_n),
-    .s_valid_i(wire_valid), .s_ready_o(wire_ready), .s_data_i(wire_data),
+    .s_valid_i(wire_valid_gated), .s_ready_o(wire_ready_raw), .s_data_i(wire_data),
     .s_len_i(wire_len), .s_sof_i(wire_sof), .s_eof_i(wire_eof),
     .xgmii_clk_i(xclk), .xgmii_rst_ni(rst_n),
     .xgmii_txd_o(xgmii_data), .xgmii_txc_o(xgmii_ctrl),
@@ -160,6 +166,7 @@ module tb_g6lc_net_xgmii_loopback;
     end
   endtask
 
+
   always @(posedge xclk) if (rst_n) begin
     for (int mlane = 0; mlane < 8; mlane++) begin
       if (xmon_in_frame) begin
@@ -200,6 +207,7 @@ module tb_g6lc_net_xgmii_loopback;
     end
   end
 
+
   always_ff @(posedge clk) begin
     if (out_valid && out_ready) begin
       for (lane = 0; lane < 8; lane++) begin
@@ -231,24 +239,33 @@ module tb_g6lc_net_xgmii_loopback;
   initial begin
     exp_total = 0;
     add_expected(14, 3);
-    add_expected(60, 4);
-    add_expected(61, 5);
-    add_expected(64, 6);
-    add_expected(65, 7);
-    add_expected(128, 8);
-    add_expected(256, 9);
+    add_expected(61, 4);
+    add_expected(62, 5);
+    add_expected(65, 6);
+    add_expected(63, 7);
+    add_expected(66, 8);
+    add_expected(67, 9);
+    add_expected(60, 10);
 
     repeat (4) @(posedge clk);
     rst_n = 1'b1;
     repeat (2) @(negedge clk);
 
     send_frame(14, 3);
-    send_frame(60, 4);
-    send_frame(61, 5);
-    send_frame(64, 6);
-    send_frame(65, 7);
-    send_frame(128, 8);
-    send_frame(256, 9);
+    send_frame(61, 4);
+    send_frame(62, 5);
+    send_frame(65, 6);
+    send_frame(63, 7);
+    send_frame(66, 8);
+    send_frame(67, 9);
+    send_frame(60, 10);
+
+    // Prime the store-and-forward MAC with the complete small frame cohort,
+    // then release the XGMII adapter so frames are genuinely back-to-back.
+    // Otherwise store-and-forward input serialization creates long idle
+    // periods and never exercises the lane-four/DIC fast path.
+    repeat (4) @(negedge clk);
+    xgmii_output_enable = 1'b1;
 
     wait (mon_idx == exp_total);
     repeat (8) @(posedge clk);
@@ -256,10 +273,11 @@ module tb_g6lc_net_xgmii_loopback;
              xmon_starts, xmon_lane4_starts, xmon_gap_count_total,
              xmon_gap_count_total == 0 ? 0 : xmon_gap_min, xmon_gap_max,
              xmon_gap_sum, xmon_errors);
-    if (errors != 0 || xmon_errors != 0 || xmon_starts != 7 ||
+    if (errors != 0 || xmon_errors != 0 || xmon_starts != 8 || xmon_lane4_starts != 4 ||
+        xmon_gap_count_total != 7 || xmon_gap_min != 9 || xmon_gap_max != 15 || xmon_gap_sum != 84 ||
         tx_proto || rx_proto || xgmii_tx_underflow || xgmii_tx_proto || xgmii_rx_overflow || xgmii_rx_proto) begin
-      $display("FAIL tb_g6lc_net_xgmii_loopback errors=%0d xmon=%0d starts=%0d txproto=%b rxproto=%b xtu=%b xtp=%b xro=%b xrp=%b mon=%0d exp=%0d",
-               errors, xmon_errors, xmon_starts, tx_proto, rx_proto, xgmii_tx_underflow, xgmii_tx_proto,
+      $display("FAIL tb_g6lc_net_xgmii_loopback errors=%0d xmon=%0d starts=%0d lane4=%0d txproto=%b rxproto=%b xtu=%b xtp=%b xro=%b xrp=%b mon=%0d exp=%0d",
+               errors, xmon_errors, xmon_starts, xmon_lane4_starts, tx_proto, rx_proto, xgmii_tx_underflow, xgmii_tx_proto,
                xgmii_rx_overflow, xgmii_rx_proto, mon_idx, exp_total);
       $finish(1);
     end

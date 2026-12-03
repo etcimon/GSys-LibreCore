@@ -602,7 +602,7 @@ module g6lc_soc_top #(
           );
 
           g6lc_net_xgmii_tx #(
-            .LogDepth(7), .WatermarkBeats(4), .IfgBeats(2)
+            .LogDepth(7), .WatermarkBeats(2)
           ) i_net_xgmii_tx (
             .sys_clk_i(clk_uncore_i), .sys_rst_ni(ndmreset_n),
             .s_valid_i(net_ep_tx_valid[xgmii_port]), .s_ready_o(net_ep_tx_ready[xgmii_port]),

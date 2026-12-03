@@ -8,10 +8,10 @@
 // 64-bit beats including preamble/SFD/FCS. Frames are store-and-forward
 // complete before transmission so a legal input stream can be backpressured
 // at any beat without corrupting the wire. Input of following frames remains
-// pipelined through the data/metadata fifos. The 64-bit-only correctness
-// interface inserts two idle beats (16 wire-octet times), which exceeds the
-// 12-octet minimum IFG; lane-sharing IFG/preamble packing is a performance
-// refinement for the production XGMII adaptation.
+// pipelined through the data/metadata fifos. The aligned stream carries explicit
+// frame boundaries rather than idle symbols. IfgBeats may insert optional
+// stream idle time for legacy adaptation, but the production XGMII adapter
+// owns wire IFG/deficit-idle generation and therefore uses IfgBeats=0.
 
 module g6lc_net_mac_tx64 #(
     parameter integer DataDepthBeats = 256,
@@ -228,7 +228,7 @@ module g6lc_net_mac_tx64 #(
         ST_DATA: begin
           if (out_fire) begin
             if (m_eof_o) begin
-              state_q <= ST_IFG;
+              state_q <= (IfgBeats == 0) ? ST_IDLE : ST_IFG;
               ifg_cnt_q <= 8'h0;
               out_pos_q <= 16'h0;
             end else begin

@@ -1,21 +1,20 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
-// Lane-zero-aligned XGMII transmit adapter for the first-party wide wire
-// stream. The system-side stream carries Ethernet wire bytes including
-// preamble/SFD/FCS in aligned 64-bit beats. This adapter crosses the stream
-// into the XGMII clock domain, replaces the first preamble octet with the
-// XGMII START control character, inserts TERMINATE after the final data
-// octet, emits IDLE otherwise, and enforces a local inter-frame gap.
-//
-// This is intentionally the lane-zero-aligned XGMII seam. Lane-four starts
-// and lane-aware IFG deficit accounting belong to a follow-up PHY adapter;
-// the current internal wide stream itself is lane-zero aligned.
+// Lane-aware XGMII transmit adapter for the first-party wide wire stream.
+// The system-side stream carries Ethernet wire bytes including preamble/SFD/FCS
+// in per-frame aligned 64-bit beats. This adapter crosses the stream into the
+// XGMII clock domain, repacks the byte stream so frames may start in lane 0 or
+// lane 4 of the 64-bit two-column representation, replaces the first preamble
+// octet with XGMII START, inserts TERMINATE after the final data octet, and
+// uses deficit idle counting to maintain the nominal twelve-character average
+// inter-frame gap. The byte repacker is a shallow flop buffer: XGMII has no TX
+// backpressure once a frame starts, so source watermarking is retained to avoid
+// CDC-induced mid-frame underflow.
 
 module g6lc_net_xgmii_tx #(
   parameter integer LogDepth = 7,
-  parameter integer WatermarkBeats = 4,
-  parameter integer IfgBeats = 2
+  parameter integer WatermarkBeats = 2
 ) (
   input  logic        sys_clk_i,
   input  logic        sys_rst_ni,
@@ -54,97 +53,161 @@ module g6lc_net_xgmii_tx #(
     .dst_ready_i(fifo_dst_ready), .dst_level_o(level_o)
   );
 
-  typedef enum logic [1:0] {ST_IDLE, ST_SEND, ST_TERM, ST_IFG} state_e;
-  state_e state_q;
-  logic [7:0] ifg_cnt_q;
-  logic underflow_q, protocol_error_q, in_frame_q;
-
   wire [63:0] beat_data = fifo_dst_data[63:0];
   wire [3:0]  beat_len  = fifo_dst_data[67:64];
   wire        beat_sof  = fifo_dst_data[68];
   wire        beat_eof  = fifo_dst_data[69];
-  wire        send_valid = (state_q == ST_SEND) && fifo_dst_valid;
-  wire        send_fire  = send_valid;
+  wire        fifo_pop  = fifo_dst_valid && fifo_dst_ready;
 
-  assign fifo_dst_ready = send_valid;
+  localparam integer PackDepth = 32;
+  localparam integer StartWatermarkBytes = WatermarkBeats * 8;
+  logic [7:0] pack_data_mem [0:PackDepth-1];
+  logic pack_eof_mem [0:PackDepth-1];
+  logic [4:0] pack_wr_ptr_q, pack_rd_ptr_q;
+  logic [5:0] pack_count_q;
+
+  function automatic logic [4:0] ptr_add(input logic [4:0] ptr, input integer value);
+    return ptr + 5'(value);
+  endfunction
+
+  function automatic logic [3:0] dic_ifg(input logic [1:0] len_mod, input logic [1:0] dic);
+    begin
+      unique case (len_mod)
+        2'd0: dic_ifg = 4'd12;
+        2'd1: dic_ifg = (dic == 2'd3) ? 4'd15 : 4'd11;
+        2'd2: dic_ifg = (dic >= 2'd2) ? 4'd14 : 4'd10;
+        default: dic_ifg = (dic == 2'd0) ? 4'd9 : 4'd13;
+      endcase
+    end
+  endfunction
+
+  function automatic logic [1:0] dic_next_value(input logic [1:0] len_mod, input logic [1:0] dic);
+    begin
+      unique case (len_mod)
+        2'd0: dic_next_value = dic;
+        2'd1: dic_next_value = (dic == 2'd3) ? 2'd0 : dic + 2'd1;
+        2'd2: dic_next_value = (dic >= 2'd2) ? dic - 2'd2 : dic + 2'd2;
+        default: dic_next_value = (dic == 2'd0) ? 2'd3 : dic - 2'd1;
+      endcase
+    end
+  endfunction
+
+  logic tx_active_q, term_pending_q;
+  logic [1:0] frame_mod_q, dic_q;
+  logic [3:0] gap_left_q;
+  logic underflow_q, protocol_error_q, in_frame_q;
+
+  logic tx_active_v, term_pending_v, underflow_set_v;
+  logic [1:0] frame_mod_v, dic_v;
+  logic [3:0] gap_left_v;
+  logic [4:0] pack_rd_ptr_v;
+  logic [5:0] pack_count_v, consume_count_v;
+
+  assign fifo_dst_ready = (pack_count_q <= 6'(PackDepth-8));
+  assign underflow_o = underflow_q;
+  assign protocol_error_o = protocol_error_q;
 
   always_comb begin
     xgmii_txd_o = {8{XGMII_IDLE}};
     xgmii_txc_o = 8'hff;
 
-    if (state_q == ST_SEND) begin
-      if (!fifo_dst_valid) begin
-        xgmii_txd_o = {8{XGMII_IDLE}};
-        xgmii_txc_o = 8'hff;
-        xgmii_txd_o[7:0] = XGMII_ERROR;
-      end else begin
-        for (int lane = 0; lane < 8; lane++) begin
-          if (lane < beat_len) begin
-            xgmii_txc_o[lane] = 1'b0;
-            xgmii_txd_o[lane*8 +: 8] = beat_data[lane*8 +: 8];
+    tx_active_v = tx_active_q;
+    term_pending_v = term_pending_q;
+    frame_mod_v = frame_mod_q;
+    dic_v = dic_q;
+    gap_left_v = gap_left_q;
+    pack_rd_ptr_v = pack_rd_ptr_q;
+    pack_count_v = pack_count_q;
+    consume_count_v = 6'd0;
+    underflow_set_v = 1'b0;
+
+    for (int lane = 0; lane < 8; lane++) begin
+      xgmii_txd_o[lane*8 +: 8] = XGMII_IDLE;
+      xgmii_txc_o[lane] = 1'b1;
+
+      if (tx_active_v) begin
+        if (pack_count_v != 6'd0) begin
+          xgmii_txc_o[lane] = 1'b0;
+          xgmii_txd_o[lane*8 +: 8] = pack_data_mem[pack_rd_ptr_v];
+          if (pack_eof_mem[pack_rd_ptr_v]) begin
+            gap_left_v = dic_ifg(frame_mod_v + 2'd1, dic_v);
+            dic_v = dic_next_value(frame_mod_v + 2'd1, dic_v);
+            term_pending_v = 1'b1;
+            tx_active_v = 1'b0;
           end
+          frame_mod_v = frame_mod_v + 2'd1;
+          pack_rd_ptr_v = ptr_add(pack_rd_ptr_v, 1);
+          pack_count_v = pack_count_v - 6'd1;
+          consume_count_v = consume_count_v + 6'd1;
+        end else begin
+          xgmii_txd_o[lane*8 +: 8] = XGMII_ERROR;
+          underflow_set_v = 1'b1;
+          gap_left_v = 4'd12;
+          term_pending_v = 1'b1;
+          tx_active_v = 1'b0;
         end
-        if (beat_sof) begin
-          xgmii_txc_o[0] = 1'b1;
-          xgmii_txd_o[7:0] = XGMII_START;
+      end else if (gap_left_v != 4'd0) begin
+        if (term_pending_v) begin
+          xgmii_txd_o[lane*8 +: 8] = XGMII_TERM;
+          term_pending_v = 1'b0;
         end
-        if (beat_eof && beat_len != 4'd8) begin
-          xgmii_txc_o[beat_len[2:0]] = 1'b1;
-          xgmii_txd_o[beat_len[2:0]*8 +: 8] = XGMII_TERM;
+        gap_left_v = gap_left_v - 4'd1;
+      end else if ((lane == 0 || lane == 4) &&
+                   (pack_count_v >= 6'(StartWatermarkBytes))) begin
+        xgmii_txd_o[lane*8 +: 8] = XGMII_START;
+        frame_mod_v = 2'd1;
+        tx_active_v = 1'b1;
+        if (pack_eof_mem[pack_rd_ptr_v]) begin
+          gap_left_v = dic_ifg(2'd1, dic_v);
+          dic_v = dic_next_value(2'd1, dic_v);
+          term_pending_v = 1'b1;
+          tx_active_v = 1'b0;
         end
+        pack_rd_ptr_v = ptr_add(pack_rd_ptr_v, 1);
+        pack_count_v = pack_count_v - 6'd1;
+        consume_count_v = consume_count_v + 6'd1;
       end
-    end else if (state_q == ST_TERM) begin
-      xgmii_txd_o = {8{XGMII_IDLE}};
-      xgmii_txc_o = 8'hff;
-      xgmii_txd_o[7:0] = XGMII_TERM;
     end
   end
 
-  assign underflow_o = underflow_q;
-  assign protocol_error_o = protocol_error_q;
-
   always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin
     if (!xgmii_rst_ni) begin
-      state_q <= ST_IDLE;
-      ifg_cnt_q <= '0;
+      pack_wr_ptr_q <= '0;
+      pack_rd_ptr_q <= '0;
+      pack_count_q <= '0;
+      tx_active_q <= 1'b0;
+      term_pending_q <= 1'b0;
+      frame_mod_q <= '0;
+      dic_q <= '0;
+      gap_left_q <= '0;
       underflow_q <= 1'b0;
       protocol_error_q <= 1'b0;
       in_frame_q <= 1'b0;
     end else begin
-      unique case (state_q)
-        ST_IDLE: begin
-          if (level_o >= (LogDepth+1)'(WatermarkBeats) && fifo_dst_valid) begin
-            state_q <= ST_SEND;
+      if (fifo_pop) begin
+        for (int lane = 0; lane < 8; lane++) begin
+          if (lane < beat_len) begin
+            pack_data_mem[ptr_add(pack_wr_ptr_q, lane)] <= beat_data[lane*8 +: 8];
+            pack_eof_mem[ptr_add(pack_wr_ptr_q, lane)] <= beat_eof && (32'(lane) == (32'(beat_len) - 32'd1));
           end
         end
-        ST_SEND: begin
-          if (!fifo_dst_valid) begin
-            underflow_q <= 1'b1;
-            in_frame_q <= 1'b0;
-            state_q <= ST_IFG;
-            ifg_cnt_q <= '0;
-          end else begin
-            if (beat_len == 0 || (!beat_eof && beat_len != 4'd8)) protocol_error_q <= 1'b1;
-            if (beat_sof == in_frame_q) protocol_error_q <= 1'b1;
-            if (beat_sof) in_frame_q <= 1'b1;
-            if (send_fire && beat_eof) begin
-              in_frame_q <= 1'b0;
-              ifg_cnt_q <= '0;
-              state_q <= (beat_len == 4'd8) ? ST_TERM : ST_IFG;
-            end
-          end
-        end
-        ST_TERM: begin
-          state_q <= ST_IFG;
-          ifg_cnt_q <= '0;
-        end
-        ST_IFG: begin
-          if (ifg_cnt_q == 8'(IfgBeats-1)) state_q <= ST_IDLE;
-          else ifg_cnt_q <= ifg_cnt_q + 8'd1;
-        end
-        default: state_q <= ST_IDLE;
-      endcase
+        pack_wr_ptr_q <= ptr_add(pack_wr_ptr_q, integer'(beat_len));
+        if (beat_len == 0 || (!beat_eof && beat_len != 4'd8)) protocol_error_q <= 1'b1;
+        if (beat_sof == in_frame_q) protocol_error_q <= 1'b1;
+        if (beat_sof) in_frame_q <= 1'b1;
+        if (beat_eof) in_frame_q <= 1'b0;
+      end
+
+      pack_rd_ptr_q <= pack_rd_ptr_v;
+      pack_count_q <= pack_count_q + (fifo_pop ? {2'h0, beat_len} : 6'd0) - consume_count_v;
+      tx_active_q <= tx_active_v;
+      term_pending_q <= term_pending_v;
+      frame_mod_q <= frame_mod_v;
+      dic_q <= dic_v;
+      gap_left_q <= gap_left_v;
+      if (underflow_set_v) underflow_q <= 1'b1;
     end
   end
+
 
 endmodule

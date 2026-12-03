@@ -1,13 +1,16 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
-// Lane-zero-aligned XGMII receive adapter for the first-party wide wire
-// stream. XGMII START is converted back to the first preamble octet,
-// TERMINATE becomes end-of-frame, and the resulting frame bytes cross into
-// the system clock domain as aligned 64-bit stream beats. XGMII has no
-// receive backpressure, so FIFO overflow is sticky protocol-visible loss.
-// Lane-four starts and lane-aware IFG semantics are intentionally outside
-// this lane-zero adapter.
+// Lane-aware XGMII receive adapter for the first-party wide wire stream.
+// START is accepted in lane 0 or lane 4 of the 64-bit two-column XGMII
+// representation, converted back to the first preamble octet, and TERMINATE
+// becomes end-of-frame. The lane-sequential wire byte stream is realigned into
+// per-frame 64-bit beats before crossing into the system clock domain. A full
+// assembled beat is withheld until either another data octet proves that it is
+// not final or TERMINATE marks it as the final beat. A shallow xgmii-clock
+// beat ring absorbs the transient two-beat alignment case at a frame boundary;
+// XGMII has no receive backpressure, so persistent downstream overflow remains
+// sticky protocol-visible loss.
 
 module g6lc_net_xgmii_rx #(
   parameter integer LogDepth = 7
@@ -35,82 +38,20 @@ module g6lc_net_xgmii_rx #(
   localparam logic [7:0] XGMII_TERM  = 8'hfd;
   localparam logic [7:0] XGMII_ERROR = 8'hfe;
 
-  function automatic logic [5:0] analyze_beat(
-    input logic [63:0] data,
-    input logic [7:0]  ctrl,
-    input logic        start_frame
-  );
-    logic [3:0] len;
-    logic eof, bad, seen_end;
-    logic [7:0] bytev;
-    begin
-      len = 4'd0;
-      eof = 1'b0;
-      bad = 1'b0;
-      seen_end = 1'b0;
-      for (int lane = 0; lane < 8; lane++) begin
-        bytev = data[lane*8 +: 8];
-        if (!seen_end) begin
-          if (ctrl[lane]) begin
-            if (start_frame && lane == 0 && bytev == XGMII_START) begin
-              len = len + 4'd1;
-            end else if (bytev == XGMII_TERM) begin
-              eof = 1'b1;
-              seen_end = 1'b1;
-            end else if (bytev == XGMII_ERROR) begin
-              len = len + 4'd1;
-              bad = 1'b1;
-            end else begin
-              eof = 1'b1;
-              bad = 1'b1;
-              seen_end = 1'b1;
-            end
-          end else begin
-            len = len + 4'd1;
-          end
-        end
-      end
-      return {bad, eof, len};
-    end
-  endfunction
+  localparam integer RingLogDepth = 4;
+  localparam integer RingDepth = 1 << RingLogDepth;
 
-  logic start0, term0, start_misaligned;
-  logic [63:0] converted_data;
-  logic [5:0] start_info, cont_info;
+  logic [69:0] ring_mem [0:RingDepth-1];
+  logic [RingLogDepth-1:0] ring_wptr_q, ring_rptr_q;
+  logic [RingLogDepth:0] ring_count_q;
 
-  always_comb begin
-    start0 = xgmii_rxc_i[0] && xgmii_rxd_i[7:0] == XGMII_START;
-    term0  = xgmii_rxc_i[0] && xgmii_rxd_i[7:0] == XGMII_TERM;
-    start_misaligned = 1'b0;
-    converted_data = xgmii_rxd_i;
-    for (int lane = 0; lane < 8; lane++) begin
-      if (xgmii_rxc_i[lane]) begin
-        if (lane == 0 && xgmii_rxd_i[7:0] == XGMII_START) begin
-          converted_data[7:0] = 8'h55;
-        end else if (xgmii_rxd_i[lane*8 +: 8] != XGMII_TERM &&
-                     xgmii_rxd_i[lane*8 +: 8] != XGMII_IDLE) begin
-          converted_data[lane*8 +: 8] = 8'h00;
-        end
-        if (lane != 0 && xgmii_rxd_i[lane*8 +: 8] == XGMII_START) start_misaligned = 1'b1;
-      end
-    end
-  end
-
-  assign start_info = analyze_beat(xgmii_rxd_i, xgmii_rxc_i, 1'b1);
-  assign cont_info  = analyze_beat(xgmii_rxd_i, xgmii_rxc_i, 1'b0);
-
-  logic in_frame_q;
-  logic pend_valid_q, pend_sof_q, pend_eof_q;
-  logic [3:0] pend_len_q;
-  logic [63:0] pend_data_q;
-  logic overflow_q, protocol_error_q;
-
-  wire term0_continuation = in_frame_q && term0;
-  wire fifo_src_valid = pend_valid_q;
-  wire fifo_src_eof = pend_eof_q || term0_continuation;
-  wire [69:0] fifo_src_data = {fifo_src_eof, pend_sof_q, pend_len_q, pend_data_q};
-  logic fifo_src_ready;
+  logic [69:0] fifo_src_data;
+  logic fifo_src_valid, fifo_src_ready;
   logic [69:0] fifo_dst_data;
+
+  assign fifo_src_valid = (ring_count_q != '0);
+  assign fifo_src_data = ring_mem[ring_rptr_q];
+  wire ring_pop = fifo_src_valid && fifo_src_ready;
 
   g6lc_net_async_fifo #(
     .Width(70), .LogDepth(LogDepth), .SyncStages(2)
@@ -126,83 +67,176 @@ module g6lc_net_xgmii_rx #(
   assign m_len_o  = fifo_dst_data[67:64];
   assign m_sof_o  = fifo_dst_data[68];
   assign m_eof_o  = fifo_dst_data[69];
-  assign overflow_o = overflow_q;
-  assign protocol_error_o = protocol_error_q;
 
-  logic cand_valid, cand_sof, cand_eof, cand_bad;
-  logic [3:0] cand_len;
-  logic [63:0] cand_data;
+  task automatic append_frame_byte(
+    input  logic [7:0]  bytev,
+    inout  logic [63:0] asm_data,
+    inout  logic [3:0]  asm_count,
+    inout  logic        asm_sof,
+    inout  logic [1:0]  prod_count,
+    inout  logic [69:0] prod0,
+    inout  logic [69:0] prod1
+  );
+    begin
+      if (asm_count == 4'd8) begin
+        if (prod_count == 2'd0) prod0 = {1'b0, asm_sof, 4'd8, asm_data};
+        else                    prod1 = {1'b0, asm_sof, 4'd8, asm_data};
+        prod_count = prod_count + 2'd1;
+        asm_count = 4'd0;
+        asm_sof = 1'b0;
+        asm_data = 64'h0;
+      end
+      asm_data[asm_count*8 +: 8] = bytev;
+      asm_count = asm_count + 4'd1;
+    end
+  endtask
+
+  task automatic flush_frame_eof(
+    inout  logic [63:0] asm_data,
+    inout  logic [3:0]  asm_count,
+    inout  logic        asm_sof,
+    inout  logic [1:0]  prod_count,
+    inout  logic [69:0] prod0,
+    inout  logic [69:0] prod1
+  );
+    begin
+      if (asm_count != 4'd0) begin
+        if (prod_count == 2'd0) prod0 = {1'b1, asm_sof, asm_count, asm_data};
+        else                    prod1 = {1'b1, asm_sof, asm_count, asm_data};
+        prod_count = prod_count + 2'd1;
+      end
+      asm_count = 4'd0;
+      asm_sof = 1'b0;
+      asm_data = 64'h0;
+    end
+  endtask
+
+  logic in_frame_q;
+  logic [63:0] asm_data_q;
+  logic [3:0] asm_count_q;
+  logic asm_sof_q;
+  logic overflow_q, protocol_error_q;
+
+  logic in_frame_v;
+  logic [63:0] asm_data_v;
+  logic [3:0] asm_count_v;
+  logic asm_sof_v;
+  logic [1:0] prod_count_v;
+  logic [69:0] prod0_v, prod1_v;
+  logic proto_set_v;
 
   always_comb begin
-    cand_valid = 1'b0;
-    cand_sof = 1'b0;
-    cand_eof = 1'b0;
-    cand_bad = 1'b0;
-    cand_len = 4'd0;
-    cand_data = converted_data;
+    in_frame_v = in_frame_q;
+    asm_data_v = asm_data_q;
+    asm_count_v = asm_count_q;
+    asm_sof_v = asm_sof_q;
+    prod_count_v = 2'd0;
+    prod0_v = '0;
+    prod1_v = '0;
+    proto_set_v = 1'b0;
 
-    if (in_frame_q) begin
-      if (!term0) begin
-        cand_len = cont_info[3:0];
-        cand_eof = cont_info[4];
-        cand_bad = cont_info[5];
-        cand_valid = cand_len != 0;
+    for (int lane = 0; lane < 8; lane++) begin
+      logic [7:0] bytev;
+      bytev = xgmii_rxd_i[lane*8 +: 8];
+      if (xgmii_rxc_i[lane]) begin
+        if (bytev == XGMII_START) begin
+          if (lane != 0 && lane != 4) proto_set_v = 1'b1;
+          if (in_frame_v) begin
+            proto_set_v = 1'b1;
+          end else begin
+            in_frame_v = 1'b1;
+            asm_data_v = 64'h0;
+            asm_count_v = 4'd0;
+            asm_sof_v = 1'b1;
+            append_frame_byte(8'h55, asm_data_v, asm_count_v, asm_sof_v,
+                              prod_count_v, prod0_v, prod1_v);
+          end
+        end else if (bytev == XGMII_TERM) begin
+          if (!in_frame_v) begin
+            proto_set_v = 1'b1;
+          end else begin
+            flush_frame_eof(asm_data_v, asm_count_v, asm_sof_v,
+                            prod_count_v, prod0_v, prod1_v);
+            in_frame_v = 1'b0;
+          end
+        end else if (bytev == XGMII_ERROR) begin
+          if (!in_frame_v) begin
+            proto_set_v = 1'b1;
+          end else begin
+            append_frame_byte(8'h00, asm_data_v, asm_count_v, asm_sof_v,
+                              prod_count_v, prod0_v, prod1_v);
+            proto_set_v = 1'b1;
+          end
+        end else if (bytev == XGMII_IDLE) begin
+          if (in_frame_v) proto_set_v = 1'b1;
+        end else begin
+          if (in_frame_v) begin
+            append_frame_byte(8'h00, asm_data_v, asm_count_v, asm_sof_v,
+                              prod_count_v, prod0_v, prod1_v);
+          end
+          proto_set_v = 1'b1;
+        end
+      end else begin
+        if (!in_frame_v) begin
+          proto_set_v = 1'b1;
+        end else begin
+          append_frame_byte(bytev, asm_data_v, asm_count_v, asm_sof_v,
+                            prod_count_v, prod0_v, prod1_v);
+        end
       end
-    end else if (start0) begin
-      cand_len = start_info[3:0];
-      cand_eof = start_info[4];
-      cand_bad = start_info[5];
-      cand_sof = 1'b1;
-      cand_valid = cand_len != 0;
     end
   end
 
+  logic [RingLogDepth:0] ring_space_v;
+  logic [1:0] ring_write_count_v;
+  logic overflow_set_v;
+
+  always_comb begin
+    ring_space_v = (RingLogDepth+1)'(RingDepth) - ring_count_q + {{RingLogDepth{1'b0}}, ring_pop};
+    if (ring_space_v == '0) begin
+      ring_write_count_v = 2'd0;
+    end else if (ring_space_v == {{RingLogDepth{1'b0}}, 1'b1}) begin
+      ring_write_count_v = (prod_count_v == 2'd0) ? 2'd0 : 2'd1;
+    end else begin
+      ring_write_count_v = prod_count_v;
+    end
+    overflow_set_v = (32'(prod_count_v) > 32'(ring_space_v));
+  end
+
+  assign overflow_o = overflow_q;
+  assign protocol_error_o = protocol_error_q;
+
+  function automatic logic [RingLogDepth-1:0] ring_ptr_add(input logic [RingLogDepth-1:0] ptr, input integer value);
+    return ptr + RingLogDepth'(value);
+  endfunction
+
   always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin
     if (!xgmii_rst_ni) begin
+      ring_wptr_q <= '0;
+      ring_rptr_q <= '0;
+      ring_count_q <= '0;
       in_frame_q <= 1'b0;
-      pend_valid_q <= 1'b0;
-      pend_sof_q <= 1'b0;
-      pend_eof_q <= 1'b0;
-      pend_len_q <= '0;
-      pend_data_q <= '0;
+      asm_data_q <= '0;
+      asm_count_q <= '0;
+      asm_sof_q <= 1'b0;
       overflow_q <= 1'b0;
       protocol_error_q <= 1'b0;
     end else begin
-      if (fifo_src_valid && !fifo_src_ready) overflow_q <= 1'b1;
-      if (start_misaligned) protocol_error_q <= 1'b1;
-      if (cand_bad) protocol_error_q <= 1'b1;
-      if (in_frame_q && start0) protocol_error_q <= 1'b1;
-
-      if (in_frame_q) begin
-        if (term0) begin
-          in_frame_q <= 1'b0;
-        end else if (cand_valid) begin
-          if (cand_eof) in_frame_q <= 1'b0;
-        end else begin
-          in_frame_q <= 1'b0;
-          protocol_error_q <= 1'b1;
+      for (int wi = 0; wi < 2; wi++) begin
+        if (wi < ring_write_count_v) begin
+          ring_mem[ring_ptr_add(ring_wptr_q, wi)] <= (wi == 0) ? prod0_v : prod1_v;
         end
-      end else if (start0) begin
-        in_frame_q <= !cand_eof;
       end
+      ring_wptr_q <= ring_ptr_add(ring_wptr_q, integer'(ring_write_count_v));
+      if (ring_pop) ring_rptr_q <= ring_ptr_add(ring_rptr_q, 1);
+      ring_count_q <= ring_count_q + (RingLogDepth+1)'(ring_write_count_v) - {{RingLogDepth{1'b0}}, ring_pop};
 
-      if (pend_valid_q) begin
-        if (cand_valid && !term0_continuation) begin
-          pend_valid_q <= 1'b1;
-          pend_data_q <= cand_data;
-          pend_len_q <= cand_len;
-          pend_sof_q <= cand_sof;
-          pend_eof_q <= cand_eof;
-        end else begin
-          pend_valid_q <= 1'b0;
-        end
-      end else if (cand_valid && !term0_continuation) begin
-        pend_valid_q <= 1'b1;
-        pend_data_q <= cand_data;
-        pend_len_q <= cand_len;
-        pend_sof_q <= cand_sof;
-        pend_eof_q <= cand_eof;
-      end
+      in_frame_q <= in_frame_v;
+      asm_data_q <= asm_data_v;
+      asm_count_q <= asm_count_v;
+      asm_sof_q <= asm_sof_v;
+      if (overflow_set_v) overflow_q <= 1'b1;
+      if (proto_set_v) protocol_error_q <= 1'b1;
     end
   end
 

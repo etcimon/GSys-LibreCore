@@ -136,7 +136,7 @@ module g6lc_net_virtio_port64 #(
     .mem_rsp_valid_i(mem_rsp_valid_i), .mem_rdata_i(mem_rdata_i)
   );
 
-  g6lc_net_mac_tx64 u_mac_tx (
+  g6lc_net_mac_tx64 #(.IfgBeats(0)) u_mac_tx (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .s_valid_i(txq_valid), .s_ready_o(txq_ready), .s_data_i(txq_data64),
     .s_len_i(txq_len), .s_last_i(txq_last),
