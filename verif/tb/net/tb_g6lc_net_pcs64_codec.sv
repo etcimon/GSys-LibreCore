@@ -32,13 +32,13 @@ module tb_g6lc_net_pcs64_codec;
 
   g6lc_net_pcs64_rx pcs_rx_loop (
     .clk_i(clk), .rst_ni(rst_n),
-    .encoded_data_i(enc_data), .encoded_hdr_i(enc_hdr),
+    .encoded_data_i(enc_data), .encoded_hdr_i(enc_hdr), .valid_i(1'b1),
     .xgmii_rxd_o(loop_rxd), .xgmii_rxc_o(loop_rxc), .bad_block_o(loop_rx_bad)
   );
 
   g6lc_net_pcs64_rx pcs_rx_neg (
     .clk_i(clk), .rst_ni(rst_n),
-    .encoded_data_i(neg_enc_data), .encoded_hdr_i(neg_enc_hdr),
+    .encoded_data_i(neg_enc_data), .encoded_hdr_i(neg_enc_hdr), .valid_i(1'b1),
     .xgmii_rxd_o(neg_rxd), .xgmii_rxc_o(neg_rxc), .bad_block_o(neg_rx_bad)
   );
 

@@ -17,19 +17,19 @@ module tb_g6lc_net_pcs64_scrambler;
   integer errors = 0;
 
   g6lc_net_pcs64_scrambler #(.Descramble(1'b0)) tx_scr (
-    .clk_i(clk), .rst_ni(rst_n), .data_i(tx_in), .hdr_i(hdr_in),
+    .clk_i(clk), .rst_ni(rst_n), .data_i(tx_in), .hdr_i(hdr_in), .en_i(1'b1),
     .data_o(scr_data), .hdr_o(scr_hdr)
   );
 
   g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) rx_scr (
-    .clk_i(clk), .rst_ni(rst_n), .data_i(scr_data), .hdr_i(scr_hdr),
+    .clk_i(clk), .rst_ni(rst_n), .data_i(scr_data), .hdr_i(scr_hdr), .en_i(1'b1),
     .data_o(rx_out), .hdr_o(rx_hdr)
   );
 
   g6lc_net_pcs64_scrambler #(
     .Descramble(1'b1), .ResetState(58'h155555555555555)
   ) rx_scr_misaligned (
-    .clk_i(clk), .rst_ni(rst_n), .data_i(scr_data), .hdr_i(scr_hdr),
+    .clk_i(clk), .rst_ni(rst_n), .data_i(scr_data), .hdr_i(scr_hdr), .en_i(1'b1),
     .data_o(rx_misaligned_out), .hdr_o()
   );
 

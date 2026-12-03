@@ -13,11 +13,13 @@ module g6lc_net_pcs64_rx_channel (
   input  logic        rst_ni,
   input  logic [63:0] rx_data_i,
   input  logic [1:0]  rx_hdr_i,
+  input  logic        rx_valid_i,
   output logic [63:0] xgmii_rxd_o,
   output logic [7:0]  xgmii_rxc_o,
   output logic        bad_block_o,
   output logic        block_lock_o,
   output logic        slip_o,
+  output logic        hi_ber_o,
   output logic [6:0]  invalid_window_count_o
 );
 
@@ -29,22 +31,29 @@ module g6lc_net_pcs64_rx_channel (
   logic [7:0]  decoded_ctrl;
   logic        decoded_bad;
   logic        block_lock_d;
+  logic        descrambled_valid_q;
 
   g6lc_net_pcs64_blocklock i_blocklock (
-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(1'b1),
+    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
     .block_lock_o(block_lock_o), .slip_o(slip_o),
     .invalid_window_count_o(invalid_window_count_o)
   );
 
+  g6lc_net_pcs64_bermon i_bermon (
+    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
+    .block_lock_i(block_lock_o), .hi_ber_o(hi_ber_o),
+    .invalid_count_o(), .window_count_o()
+  );
+
   g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .data_i(rx_data_i), .hdr_i(rx_hdr_i),
+    .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
     .data_o(descrambled_data), .hdr_o(descrambled_hdr)
   );
 
   g6lc_net_pcs64_rx i_decoder (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr),
+    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr), .valid_i(descrambled_valid_q),
     .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
     .bad_block_o(decoded_bad)
   );
@@ -55,13 +64,17 @@ module g6lc_net_pcs64_rx_channel (
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       block_lock_d <= 1'b0;
+      descrambled_valid_q <= 1'b0;
     end else begin
       block_lock_d <= block_lock_o;
+      descrambled_valid_q <= rx_valid_i;
     end
   end
 
-  assign xgmii_rxd_o = block_lock_d ? decoded_data : {8{XGMII_IDLE}};
-  assign xgmii_rxc_o = block_lock_d ? decoded_ctrl : 8'hff;
-  assign bad_block_o = decoded_bad && block_lock_d;
+  logic rx_accept;
+  assign rx_accept = block_lock_d && !hi_ber_o;
+  assign xgmii_rxd_o = rx_accept ? decoded_data : {8{XGMII_IDLE}};
+  assign xgmii_rxc_o = rx_accept ? decoded_ctrl : 8'hff;
+  assign bad_block_o = decoded_bad && rx_accept;
 
 endmodule

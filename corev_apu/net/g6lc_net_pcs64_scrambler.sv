@@ -16,6 +16,7 @@ module g6lc_net_pcs64_scrambler #(
   input  logic        rst_ni,
   input  logic [63:0] data_i,
   input  logic [1:0]  hdr_i,
+  input  logic        en_i,
   output logic [63:0] data_o,
   output logic [1:0]  hdr_o
 );
@@ -281,7 +282,7 @@ module g6lc_net_pcs64_scrambler #(
       state_q <= ResetState;
       data_o <= '0;
       hdr_o <= '0;
-    end else begin
+    end else if (en_i) begin
       state_q <= state_v;
       data_o <= data_v;
       hdr_o <= hdr_i;

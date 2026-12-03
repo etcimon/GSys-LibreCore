@@ -645,9 +645,9 @@ module g6lc_peripherals #(
 
               g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
                 .clk_i(clk_i), .rst_ni(rst_ni),
-                .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr),
+                .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
                 .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                .bad_block_o(), .block_lock_o(), .slip_o(), .invalid_window_count_o()
+                .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
               );
             end else begin : gen_xgmii_direct_loop
               assign xgmii_rx_wire_d = xgmii_wire_d;

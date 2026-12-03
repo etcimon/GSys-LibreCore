@@ -28,7 +28,7 @@ module g6lc_net_pcs64_tx_channel (
 
   g6lc_net_pcs64_scrambler #(.Descramble(1'b0)) i_scrambler (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .data_i(encoded_data), .hdr_i(encoded_hdr),
+    .data_i(encoded_data), .hdr_i(encoded_hdr), .en_i(1'b1),
     .data_o(tx_data_o), .hdr_o(tx_hdr_o)
   );
 

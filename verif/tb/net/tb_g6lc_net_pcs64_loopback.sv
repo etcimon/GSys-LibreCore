@@ -81,10 +81,10 @@ module tb_g6lc_net_pcs64_loopback;
 
   g6lc_net_pcs64_rx_channel pcs_rx_channel (
     .clk_i(xclk), .rst_ni(rst_n),
-    .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr),
+    .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
     .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),
     .bad_block_o(pcs_rx_bad), .block_lock_o(pcs_block_lock),
-    .slip_o(pcs_slip), .invalid_window_count_o(pcs_inv_window)
+    .slip_o(pcs_slip), .hi_ber_o(), .invalid_window_count_o(pcs_inv_window)
   );
 
   always_ff @(posedge xclk or negedge rst_n) begin

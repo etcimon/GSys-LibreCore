@@ -675,10 +675,10 @@ module g6lc_soc_top #(
             g6lc_net_pcs64_rx_channel i_net_pcs_rx_channel (
               .clk_i(net_xgmii_rx_clk_i[xgmii_port]), .rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
               .rx_data_i(net_pcs_rx_data_i[xgmii_port*64 +: 64]),
-              .rx_hdr_i(net_pcs_rx_hdr_i[xgmii_port*2 +: 2]),
+              .rx_hdr_i(net_pcs_rx_hdr_i[xgmii_port*2 +: 2]), .rx_valid_i(1'b1),
               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
               .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port]),
-              .block_lock_o(), .slip_o(), .invalid_window_count_o()
+              .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
             );
 
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;

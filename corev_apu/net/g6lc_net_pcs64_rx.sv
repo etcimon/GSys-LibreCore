@@ -11,6 +11,7 @@ module g6lc_net_pcs64_rx (
   input  logic        rst_ni,
   input  logic [63:0] encoded_data_i,
   input  logic [1:0]  encoded_hdr_i,
+  input  logic        valid_i,
   output logic [63:0] xgmii_rxd_o,
   output logic [7:0]  xgmii_rxc_o,
   output logic        bad_block_o
@@ -90,7 +91,10 @@ module g6lc_net_pcs64_rx (
     xgmii_rxc_v = 8'hff;
     bad_block_v = 1'b0;
 
-    if (encoded_hdr_i == SYNC_DATA) begin
+    if (!valid_i) begin
+      xgmii_rxd_v = {8{XGMII_IDLE}};
+      xgmii_rxc_v = 8'hff;
+    end else if (encoded_hdr_i == SYNC_DATA) begin
       xgmii_rxd_v = encoded_data_i;
       xgmii_rxc_v = 8'h00;
     end else if (encoded_hdr_i == SYNC_CTRL) begin
