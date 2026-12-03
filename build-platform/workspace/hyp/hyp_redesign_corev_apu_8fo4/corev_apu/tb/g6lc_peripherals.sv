@@ -634,13 +634,14 @@ module g6lc_peripherals #(
         logic [NetNumPorts-1:0] ep_rx_valid, ep_rx_ready, ep_rx_sof, ep_rx_eof;
         logic [NetNumPorts*64-1:0] ep_tx_data, ep_rx_data;
         logic [NetNumPorts*4-1:0] ep_tx_len, ep_rx_len;
+        logic [NetNumPorts-1:0] ep_link_up;
 
         g6lc_net_soc_ep64 #(
           .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
           .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
-          .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),
+          .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i(ep_link_up),
           .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
           .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
@@ -688,6 +689,7 @@ module g6lc_peripherals #(
               end
             end
             assign xgmii_link_up = xgmii_link_sync_q[1];
+            assign ep_link_up[net_xg_port] = xgmii_link_up;
 
             assign ep_tx_valid_link = ep_tx_valid[net_xg_port] && xgmii_link_up;
             assign ep_tx_ready[net_xg_port] = xgmii_tx_ready_raw && xgmii_link_up;
@@ -793,6 +795,7 @@ module g6lc_peripherals #(
             );
           end
         end else begin : gen_stream_loopback_ties
+          assign ep_link_up = '1;
           assign ep_tx_ready = '0;
           assign ep_rx_valid = '0;
           assign ep_rx_data = '0;
