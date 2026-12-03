@@ -26,6 +26,7 @@
 #   FAST_OPENSBI_MEM patch the private OpenSBI copy with word-wise memset/memcpy (default: NO_OPENSBI_PRINTS)
 #   FAST_OPENSBI_COMPILE omit frame-pointer/sibling-call inhibition in the private copy (default: FAST_OPENSBI_MEM)
 #   FAST_OPENSBI_FDT assume the generated probe DTB is valid in private libfdt (default: FAST_OPENSBI_MEM)
+#   MINIMAL_OPENSBI_DRIVERS probe only PLIC, MTIMER, and 8250 UART FDT drivers (default: FAST_OPENSBI_MEM)
 #   OPENSBI_RISCV_ISA OpenSBI ISA string (default rv64imafdc_zicsr_zifencei)
 #   EARLYCON      retain earlycon=sbi (default 1, or 0 with QUIET_BOOT=1)
 set -euo pipefail
@@ -57,6 +58,9 @@ DROP_EXTERNAL_INITRD=${DROP_EXTERNAL_INITRD:-$PATCH_INITRAMFS}
 FAST_OPENSBI_MEM=${FAST_OPENSBI_MEM:-$NO_OPENSBI_PRINTS}
 FAST_OPENSBI_COMPILE=${FAST_OPENSBI_COMPILE:-$FAST_OPENSBI_MEM}
 FAST_OPENSBI_FDT=${FAST_OPENSBI_FDT:-$FAST_OPENSBI_MEM}
+MINIMAL_OPENSBI_DRIVERS=${MINIMAL_OPENSBI_DRIVERS:-$FAST_OPENSBI_MEM}
+OPENSBI_PLATFORM=${OPENSBI_PLATFORM:-generic}
+SKIP_OPENSBI_FDT_FIXUPS=${SKIP_OPENSBI_FDT_FIXUPS:-$NO_OPENSBI_PRINTS}
 OPENSBI_RISCV_ISA=${OPENSBI_RISCV_ISA:-rv64imafdc_zicsr_zifencei}
 if [[ -z ${EARLYCON+x} ]]; then
   if [[ $QUIET_BOOT != 0 ]]; then EARLYCON=0; else EARLYCON=1; fi
@@ -152,7 +156,7 @@ dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
 test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
-if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE != 0 || $FAST_OPENSBI_FDT != 0 ]]; then
+if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE != 0 || $FAST_OPENSBI_FDT != 0 || $OPENSBI_PLATFORM == fpga/ariane ]]; then
   OPENSBI_WORK=$OUT/opensbi-src
   if [[ ! -d $OPENSBI_WORK ]]; then cp -a "$OPENSBI_DIR" "$OPENSBI_WORK"; fi
   patch_flags=()
@@ -160,9 +164,30 @@ if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE
   if [[ $FAST_OPENSBI_MEM != 0 ]]; then patch_flags+=(--fast-mem); fi
   if [[ $FAST_OPENSBI_COMPILE != 0 ]]; then patch_flags+=(--fast-build); fi
   if [[ $FAST_OPENSBI_FDT != 0 ]]; then patch_flags+=(--fast-fdt); fi
-  python3 "$NET_DIR/patch_opensbi_probe.py" "$OPENSBI_WORK" "${patch_flags[@]}"
-  echo "OpenSBI probe patches applied in private copy: ${patch_flags[*]}"
+  if [[ ${#patch_flags[@]} != 0 ]]; then
+    python3 "$NET_DIR/patch_opensbi_probe.py" "$OPENSBI_WORK" "${patch_flags[@]}"
+    echo "OpenSBI probe patches applied in private copy: ${patch_flags[*]}"
+  fi
+  if [[ $OPENSBI_PLATFORM == fpga/ariane ]]; then
+    sed -i 's/#define ARIANE_PLIC_NUM_SOURCES[[:space:]]*3/#define ARIANE_PLIC_NUM_SOURCES 30/' "$OPENSBI_WORK/platform/fpga/ariane/platform.c"
+    if [[ $SKIP_OPENSBI_FDT_FIXUPS != 0 ]]; then
+      sed -i 's/^\tfdt_fixups(fdt);/\t(void)fdt;/' "$OPENSBI_WORK/platform/fpga/ariane/platform.c"
+    fi
+  fi
   OPENSBI_DIR=$OPENSBI_WORK
+fi
+
+platform_defconfig=defconfig
+if [[ $OPENSBI_PLATFORM == generic && $MINIMAL_OPENSBI_DRIVERS != 0 ]]; then
+  cat >"$OPENSBI_DIR/platform/generic/configs/g6lc_netprobe" <<'EOF'
+CONFIG_FDT_IRQCHIP=y
+CONFIG_FDT_IRQCHIP_PLIC=y
+CONFIG_FDT_SERIAL=y
+CONFIG_FDT_SERIAL_UART8250=y
+CONFIG_FDT_TIMER=y
+CONFIG_FDT_TIMER_MTIMER=y
+EOF
+  platform_defconfig=g6lc_netprobe
 fi
 
 fdt_make_arg=()
@@ -170,12 +195,12 @@ if [[ -n $FDT_ADDR && $FDT_ADDR != embedded ]]; then
   fdt_make_arg=(FW_PAYLOAD_FDT_ADDR="$FDT_ADDR")
 fi
 
-make -C "$OPENSBI_DIR" O="$OUT/build" PLATFORM=generic FW_TEXT_START=0x80000000 \
+make -C "$OPENSBI_DIR" O="$OUT/build" PLATFORM="$OPENSBI_PLATFORM" PLATFORM_DEFCONFIG="$platform_defconfig" FW_TEXT_START=0x80000000 \
   FW_PAYLOAD_OFFSET=0x200000 "${fdt_make_arg[@]}" \
   FW_PAYLOAD_PATH="$PAYLOAD" FW_FDT_PATH="$DTB" \
   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y \
   PLATFORM_RISCV_ISA="$OPENSBI_RISCV_ISA" -j"$JOBS" >"$OUT/build.log" 2>&1
 
-cp "$OUT/build/platform/generic/firmware/fw_payload.elf" "$OUT/fw_payload.elf"
+cp "$OUT/build/platform/$OPENSBI_PLATFORM/firmware/fw_payload.elf" "$OUT/fw_payload.elf"
 sha256sum "$OUT/fw_payload.elf" >"$OUT/firmware.sha256"
 echo "built $OUT/fw_payload.elf"

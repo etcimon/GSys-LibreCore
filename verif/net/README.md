@@ -296,6 +296,30 @@ tarball, rootfs, version, init script, and job count can be overridden through
 the environment variables documented at the top of
 `build_minlinux_netprobe.sh`.
 
+Two tinyconfig invariants are deliberately explicit because they are not
+optional for this probe. `CONFIG_BINFMT_ELF=y` must be selected even though it
+is normally a default-y symbol: the tinyconfig seed used here can leave ELF
+execution disabled, in which case the kernel cannot execute either BusyBox or
+a static ELF `/init`. `CONFIG_SERIAL_8250_RUNTIME_UARTS` must also be nonzero;
+`serial8250_init()` and the 8250 console initializer return `-ENODEV` when it
+is zero, so `ttyS0` never becomes a usable normal console even if the OF 8250
+driver itself is present. The regression configuration uses one NR/runtime
+UART and disables deprecated legacy port enumeration.
+
+`FAST_LINUX_RANDOM=1` is the default for this validation-only kernel. It
+rewrites `_get_random_bytes()` in the private copied kernel source to a
+deterministic xorshift generator. That is deliberately not production randomness;
+it exists because generic ChaCha/BLAKE2s entropy work otherwise dominates RTL
+simulation boot time. It does not change the DUT, virtio protocol, packet data,
+or pass criteria, and must never be carried into a product kernel.
+
+`STATIC_PROBE_INIT=1` replaces the shell probe with the standalone static ELF
+diagnostic in `netprobe_static_init.S`. It writes one marker through the
+inherited `/dev/console` stdout and independently opens `/dev/ttyS0`, allowing
+a failed boot to be classified as kernel/user-mode execution, console-device
+registration, or BusyBox/libc startup without depending on the shell. It is a
+diagnostic witness, not a substitute for `NETPROBE_PACKET_PASS` evidence.
+
 The default replacement shell mounts `/proc` and `/sys`, prints virtio/eth0
 evidence filtered from `dmesg`, prints virtio device and network-interface sysfs
 state, emits `NETPROBE_DONE`, and powers off if possible. Because evidence is

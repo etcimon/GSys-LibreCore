@@ -56,7 +56,7 @@ def main() -> int:
         remote.run(f"mkdir -p {shlex.quote(remote_dir)}", check=True, capture=True, timeout=10)
         helpers = sorted(
             path for path in script.parent.iterdir()
-            if path.is_file() and path.suffix in {".sh", ".py"}
+            if path.is_file() and path.suffix in {".sh", ".py", ".S"}
         )
         for helper in helpers:
             helper_remote = f"{remote_dir}/{helper.name}"

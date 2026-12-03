@@ -3,6 +3,11 @@
 # SPDX-License-Identifier: MIT
 # Linux initramfs packet witness for the virtio-net loopback harness.
 BB=/bin/busybox
+$BB mknod /dev/ttyS0 c 4 64 2>/dev/null
+echo NETPROBE_CONSOLE_INIT
+if $BB echo NETPROBE_TTY_READY >/dev/ttyS0 2>/dev/null; then
+  exec >/dev/ttyS0 2>&1
+fi
 echo NETPROBE_INIT
 $BB mount -t proc proc /proc
 $BB mount -t sysfs sysfs /sys
