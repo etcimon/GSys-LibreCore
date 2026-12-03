@@ -215,6 +215,22 @@ rx_done:
   li    t2, 72             # 12-byte virtio header + 60-byte padded frame
   bne   t1, t2, fail8
 
+  # RX checksum validation must mark the looped-back valid UDP/IPv4 frame
+  # DATA_VALID in the modern virtio header without altering the other header bytes.
+  la    t0, rxbuf
+  lbu   t1, 0(t0)
+  li    t2, 2              # VIRTIO_NET_HDR_F_DATA_VALID
+  bne   t1, t2, fail24
+  li    t3, 1
+rxhdr_zero_loop:
+  la    t0, rxbuf
+  add   t0, t0, t3
+  lbu   t1, 0(t0)
+  bnez  t1, fail24
+  addi  t3, t3, 1
+  li    t4, 12
+  bne   t3, t4, rxhdr_zero_loop
+
   # Compare payload bytes outside the checksum field. The looped-back frame
   # must contain hardware-inserted checksum bytes c9 8d at positions 40/41.
   li    t3, 0
@@ -316,6 +332,7 @@ fail20: li t0, 20; j fail
 fail21: li t0, 21; j fail
 fail22: li t0, 22; j fail
 fail23: li t0, 23; j fail
+fail24: li t0, 24; j fail
 fail:
   la    t1, tohost
   sw    t0, 0(t1)
