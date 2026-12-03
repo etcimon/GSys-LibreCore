@@ -120,6 +120,7 @@ TESTS = [
     ('hyp8_dev_load', 'verif/tests/custom/hyp8_dev_load.S', '80001000'),
     ('hyp8_net_virtio_mmio', 'verif/tests/custom/hyp8_net_virtio_mmio.S', '80001000'),
     ('hyp8_net_virtio_loopback_asm', 'verif/tests/custom/hyp8_net_virtio_loopback_asm.S', '80001000'),
+    ('hyp8_net_virtio_txcsum_loopback', 'verif/tests/custom/hyp8_net_virtio_txcsum_loopback.S', '80001000'),
     ('hyp8_net_virtio_cache_coherence', 'verif/tests/custom/hyp8_net_virtio_cache_coherence.S', '80001000'),
     ('hyp8_net_virtio_l1line_coherence', 'verif/tests/custom/hyp8_net_virtio_l1line_coherence.S', '80001000'),
     ('hyp8_net_virtio_dirty_coherence', 'verif/tests/custom/hyp8_net_virtio_dirty_coherence.S', '80001000'),
