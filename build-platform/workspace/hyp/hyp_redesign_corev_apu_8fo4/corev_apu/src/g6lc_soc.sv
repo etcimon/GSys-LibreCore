@@ -499,6 +499,7 @@ module g6lc_soc_top #(
   // G6LC virtio-net controller at the legacy Ethernet aperture
   // ---------------------------------------------------------------------
   logic [G6LCCfg.NetNumPorts-1:0] net_irqs;
+  logic [G6LCCfg.NetNumPorts-1:0] net_link_up;
   logic [G6LCCfg.NetNumPorts-1:0] net_ep_tx_valid, net_ep_tx_ready, net_ep_tx_sof, net_ep_tx_eof;
   logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_ep_tx_data;
   logic [G6LCCfg.NetNumPorts*4-1:0] net_ep_tx_len, net_ep_rx_len;
@@ -518,7 +519,7 @@ module g6lc_soc_top #(
         .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500),
         .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(G6LCCfg.DCACHE_LINE_WIDTH/8)
       ) i_g6lc_net (
-        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
+        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i), .link_up_i(net_link_up),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
         .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
         .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
@@ -538,7 +539,7 @@ module g6lc_soc_top #(
         .SpeedMbps(G6LCCfg.NetSpeedMbps), .Mtu(1500),
         .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase)
       ) i_g6lc_net (
-        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i),
+        .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .testmode_i(test_mode_i), .link_up_i(net_link_up),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
         .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
         .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
@@ -607,6 +608,7 @@ module g6lc_soc_top #(
       end
       assign net_ep_rx_len = '0;
       assign net_ep_rx_sof = '0;
+      assign net_link_up = '1;
       assign net_phy_rx_ready_o = '0;
       assign net_xgmii_txd_o = '0;
       assign net_xgmii_txc_o = '0;
@@ -689,6 +691,7 @@ module g6lc_soc_top #(
             assign net_pma_rx_block_overflow_o[xgmii_port] = 1'b0;
             assign net_pcs_rx_block_lock_o[xgmii_port] = 1'b0;
             assign net_pcs_rx_hi_ber_o[xgmii_port] = 1'b0;
+            assign net_link_up[xgmii_port] = 1'b1;
           end else if (NetPhyMode == 3) begin : gen_pcs_pins
             logic [63:0] pcs_rx_xgmii_data;
             logic [7:0]  pcs_rx_xgmii_ctrl;
@@ -701,8 +704,6 @@ module g6lc_soc_top #(
             assign net_pma_tx_underflow_o[xgmii_port] = 1'b0;
             assign net_pma_rx_bit_overflow_o[xgmii_port] = 1'b0;
             assign net_pma_rx_block_overflow_o[xgmii_port] = 1'b0;
-            assign net_pcs_rx_block_lock_o[xgmii_port] = 1'b0;
-            assign net_pcs_rx_hi_ber_o[xgmii_port] = 1'b0;
 
             g6lc_net_pcs64_tx_channel i_net_pcs_tx_channel (
               .clk_i(net_xgmii_tx_clk_i[xgmii_port]), .rst_ni(net_xgmii_tx_rst_n[xgmii_port]),
@@ -719,7 +720,8 @@ module g6lc_soc_top #(
               .rx_hdr_i(net_pcs_rx_hdr_i[xgmii_port*2 +: 2]), .rx_valid_i(1'b1),
               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
               .bad_block_o(net_pcs_rx_bad_block_o[xgmii_port]),
-              .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+              .block_lock_o(net_pcs_rx_block_lock_o[xgmii_port]), .slip_o(),
+              .hi_ber_o(net_pcs_rx_hi_ber_o[xgmii_port]), .invalid_window_count_o()
             );
 
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;
@@ -785,9 +787,22 @@ module g6lc_soc_top #(
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;
             assign xgmii_rxc_int[xgmii_port*8 +: 8] = pcs_rx_xgmii_ctrl;
           end
+
+          if (NetPhyMode != 2) begin : gen_pcs_link_sync
+            logic [1:0] link_sync_q;
+            always_ff @(posedge clk_uncore_i or negedge ndmreset_n) begin
+              if (!ndmreset_n) begin
+                link_sync_q <= '0;
+              end else begin
+                link_sync_q <= {link_sync_q[0], net_pcs_rx_block_lock_o[xgmii_port]};
+              end
+            end
+            assign net_link_up[xgmii_port] = link_sync_q[1];
+          end
         end
       end else begin : gen_xgmii_width_invalid
         assign net_ep_tx_ready = '0;
+        assign net_link_up = '0;
         assign net_ep_rx_valid = '0;
         assign net_ep_rx_data = '0;
         assign net_ep_rx_len = '0;
@@ -820,6 +835,7 @@ module g6lc_soc_top #(
       assign net_gmii_rx_overflow_o = '0;
     end else begin : gen_net_stream_phy
       assign net_ep_tx_ready = net_phy_tx_ready_i;
+      assign net_link_up = '1;
       assign net_ep_rx_valid = net_phy_rx_valid_i;
       assign net_ep_rx_data  = net_phy_rx_data_i;
       assign net_ep_rx_len   = net_phy_rx_len_i;
@@ -905,6 +921,7 @@ module g6lc_soc_top #(
     assign net_pcs_rx_block_lock_o = '0;
     assign net_pcs_rx_hi_ber_o = '0;
     assign net_irqs = '0;
+    assign net_link_up = '0;
   end
 
   // ---------------------------------------------------------------------

@@ -16,7 +16,7 @@ module tb_g6lc_net_virtio_port6464;
   assign mrr=1'b1;
 
   g6lc_net_virtio_port64 #(.QueueDepth(8)) dut(
-    .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),
+    .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(1'b1),
     .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),
     .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
     .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),

@@ -17,6 +17,7 @@ module g6lc_net_virtio_switch64 #(
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        testmode_i,
+    input  logic [NumPorts-1:0] link_up_i,
 
     input  logic        req_i,
     input  logic        we_i,
@@ -86,7 +87,7 @@ module g6lc_net_virtio_switch64 #(
       .SpeedMbps(SpeedMbps),
       .Mtu(Mtu)
     ) u_port (
-      .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+      .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i[p]),
       .req_i(port_req[p]), .we_i(we_i), .addr_i({7'h0, addr_i[8:0]}),
       .wdata_i(wdata_i), .wstrb_i(wstrb_i),
       .rdata_o(port_rdata[p*32 +: 32]), .rvalid_o(port_rvalid[p]),

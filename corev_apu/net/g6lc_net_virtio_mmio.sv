@@ -17,6 +17,7 @@ module g6lc_net_virtio_mmio #(
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        testmode_i,
+    input  logic        link_up_i,
 
     input  logic        req_i,
     input  logic        we_i,
@@ -95,6 +96,7 @@ module g6lc_net_virtio_mmio #(
   logic [63:0] driver_features_q;
   logic [31:0] device_features_sel_q, driver_features_sel_q, queue_sel_q;
   logic [1:0]  irq_status_q;
+  logic         link_up_q;
   logic [31:0] cfg_generation_q;
 
   logic req_write, req_read, dev_reset, invalid_access, invalid_status;
@@ -128,7 +130,7 @@ module g6lc_net_virtio_mmio #(
       mac4 = MacAddress[39:32]; mac5 = MacAddress[47:40];
       unique case (word_index)
         4'd0: cfg_word = {mac3, mac2, mac1, mac0};
-        4'd1: cfg_word = {8'h00, 8'h01, mac5, mac4}; // link-up status at bytes 6..7
+        4'd1: cfg_word = {8'h00, 7'h0, link_up_i, mac5, mac4}; // link-up status at bytes 6..7
         4'd2: cfg_word = {Mtu, 16'(NumQueues/2)};
         4'd3: cfg_word = SpeedMbps;
         4'd4: cfg_word = {24'h0, 8'h01};             // full duplex
@@ -159,7 +161,8 @@ module g6lc_net_virtio_mmio #(
   assign debug_status_o = {24'h0, status_q | (needs_reset_q ? VSTATUS_DEVICE_NEEDS_RESET : 8'h0)};
   assign irq_ack = (req_write && addr_i == VREG_INTERRUPT_ACK) ? wdata_i[1:0] : 2'b00;
   assign irq_set[0] = |(used_event_i & queue_enable_o);
-  assign irq_set[1] = config_event_i || (invalid_access && !needs_reset_q);
+  assign irq_set[1] = config_event_i || (link_up_i != link_up_q) ||
+                      (invalid_access && !needs_reset_q);
   assign notify_pending_o = notify_pending_q & queue_enable_o;
   assign reset_pulse_o = dev_reset;
 
@@ -286,6 +289,7 @@ module g6lc_net_virtio_mmio #(
       driver_features_sel_q <= '0;
       queue_sel_q <= '0;
       irq_status_q <= '0;
+      link_up_q <= link_up_i;
       cfg_generation_q <= '0;
     end else if (dev_reset) begin
       for (qi = 0; qi < NumQueues; qi++) begin
@@ -304,6 +308,7 @@ module g6lc_net_virtio_mmio #(
       driver_features_sel_q <= '0;
       queue_sel_q <= '0;
       irq_status_q <= '0;
+      link_up_q <= link_up_i;
     end else begin
       if (req_write && !invalid_access) begin
         case (addr_i)
@@ -339,7 +344,10 @@ module g6lc_net_virtio_mmio #(
       end
       notify_pending_q <= (notify_pending_q & ~notify_clear_i) | notify_set;
       irq_status_q <= (irq_status_q & ~irq_ack) | irq_set;
-      if (config_event_i) cfg_generation_q <= cfg_generation_q + 32'd1;
+      link_up_q <= link_up_i;
+      if (config_event_i || (link_up_i != link_up_q)) begin
+        cfg_generation_q <= cfg_generation_q + 32'd1;
+      end
     end
   end
 

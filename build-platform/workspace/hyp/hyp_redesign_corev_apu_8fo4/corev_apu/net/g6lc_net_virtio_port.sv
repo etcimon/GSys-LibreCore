@@ -16,6 +16,7 @@ module g6lc_net_virtio_port #(
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        testmode_i,
+    input  logic        link_up_i,
 
     input  logic        req_i,
     input  logic        we_i,
@@ -81,7 +82,7 @@ module g6lc_net_virtio_port #(
     .DeviceFeatures(DeviceFeatures),
     .SpeedMbps(SpeedMbps), .Mtu(Mtu)
   ) u_mmio (
-    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i),
     .req_i(req_i), .we_i(we_i), .addr_i(addr_i), .wdata_i(wdata_i), .wstrb_i(wstrb_i),
     .rdata_o(rdata_o), .rvalid_o(rvalid_o), .error_o(error_o), .irq_o(irq_o),
     .vq_desc_o(vq_desc), .vq_avail_o(vq_avail), .vq_used_o(vq_used),

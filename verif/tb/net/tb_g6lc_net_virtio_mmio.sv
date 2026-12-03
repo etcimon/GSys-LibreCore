@@ -4,6 +4,7 @@
 module tb_g6lc_net_virtio_mmio;
   localparam int NQ=2;
   logic clk=0,rst_n=0;
+  logic link_up=1;
   logic req=0,we=0; logic [15:0] addr=0; logic [31:0] wd=0; logic [3:0] ws=4'hf;
   logic [31:0] rd; logic rv,er,irq;
   logic [NQ*64-1:0] vqd,vqa,vqu; logic [NQ*16-1:0] vqn; logic [NQ-1:0] vqr,qe,np,nc,ue;
@@ -12,7 +13,7 @@ module tb_g6lc_net_virtio_mmio;
 
   always #5 clk=~clk;
   g6lc_net_virtio_mmio #(.NumQueues(NQ),.QueueDepth(256)) dut(
-    .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(ws),
+    .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(link_up),.req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(ws),
     .rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),.vq_desc_o(vqd),.vq_avail_o(vqa),.vq_used_o(vqu),.vq_num_o(vqn),
     .vq_ready_o(vqr),.queue_enable_o(qe),.notify_pending_o(np),.notify_clear_i(nc),.reset_pulse_o(rstp),
     .used_event_i(ue),.config_event_i(cfgv),.debug_status_o(dbg));
@@ -82,6 +83,7 @@ module tb_g6lc_net_virtio_mmio;
     cfgv=1; @(negedge clk); cfgv=0;
     rr(16'h060,tmp); chk(tmp,32'h2,"config interrupt status");
     rr(16'h0fc,tmp); chk(tmp,32'h1,"config generation");
+    wr(16'h064,2);
 
     // VIRTIO_F_RING_RESET is offered and negotiated in the feature bitmap.
     // Resetting queue 0 must clear only that queue; the implementation is
@@ -96,7 +98,13 @@ module tb_g6lc_net_virtio_mmio;
     rr(16'h038,tmp); chk(tmp,8,"queue1 size preserved");
 
     rr(16'h100,tmp); chk(tmp,32'h00000001,"mac bytes 0..3");
-    rr(16'h104,tmp); chk(tmp,32'h00010200,"mac bytes 4..5 + link status");
+    rr(16'h104,tmp); chk(tmp,32'h00010200,"mac bytes 4..5 + link status up");
+    link_up=0;
+    rr(16'h104,tmp); chk(tmp,32'h00000200,"mac bytes 4..5 + link status down");
+    rr(16'h060,tmp); chk(tmp,32'h2,"link-down config interrupt");
+    rr(16'h0fc,tmp); chk(tmp,32'h2,"link-down config generation");
+    wr(16'h064,2);
+    link_up=1;
     rr(16'h108,tmp); chk(tmp,{16'd1500,16'd1},"mtu/max pairs");
     rr(16'h10c,tmp); chk(tmp,32'd1000,"speed");
     rr(16'h110,tmp); chk(tmp,32'h1,"full duplex");

@@ -17,6 +17,7 @@ module g6lc_net_soc_ep #(
   input  logic clk_i,
   input  logic rst_ni,
   input  logic testmode_i,
+  input  logic [NumPorts-1:0] link_up_i,
   input  g6lc_axi_soc::req_slv_t  net_slv_req_i,
   output g6lc_axi_soc::resp_slv_t net_slv_resp_o,
   output g6lc_axi::req_t          dma_req_o,
@@ -94,7 +95,7 @@ module g6lc_net_soc_ep #(
     .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps), .Mtu(Mtu),
     .DeviceFeatures(DeviceFeatures), .MacBase(MacBase)
   ) i_g6lc_net (
-    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
+    .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i),
     .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),
     .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(net_reg_rdata),
     .rvalid_o(), .error_o(net_reg_error), .irq_o(net_irq),

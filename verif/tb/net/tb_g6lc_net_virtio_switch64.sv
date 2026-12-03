@@ -6,7 +6,7 @@ module tb_g6lc_net_virtio_switch64;
   logic [1:0] txv; logic [1:0] txr=2'b11; logic [1:0] txs,txe; logic [1:0] rxv=0,rxr,rxl=0; logic [127:0] txd,rxd=0; logic [7:0] txln,rxln=0;
   int errors=0; logic [31:0] tmp;
   always #5 clk=~clk;
-  g6lc_net_virtio_switch64 #(.NumPorts(2),.QueueDepth(8),.MacBase(48'h02_00_00_00_00_20)) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),
+  g6lc_net_virtio_switch64 #(.NumPorts(2),.QueueDepth(8),.MacBase(48'h02_00_00_00_00_20)) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(2'b11),
     .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),
     .mem_req_valid_o(mv),.mem_req_ready_i(mr),.mem_req_write_o(mw),.mem_addr_o(ma),.mem_len_o(ml),.mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(ms),.mem_rdata_i(mri),
     .eth_tx_valid_o(txv),.eth_tx_ready_i(txr),.eth_tx_data_o(txd),.eth_tx_len_o(txln),.eth_tx_sof_o(txs),.eth_tx_eof_o(txe),
