@@ -30,7 +30,6 @@ module g6lc_net_async_fifo #(
 
   localparam integer Depth = 1 << LogDepth;
 
-  logic [Width-1:0] mem [0:Depth-1];
   logic [LogDepth:0] wbin_q, wgray_q;
   logic [LogDepth:0] rbin_q, rgray_q;
   logic [LogDepth:0] rgray_sync_q [0:SyncStages-1];
@@ -60,14 +59,19 @@ module g6lc_net_async_fifo #(
   assign src_ready_o = (src_level != (LogDepth+1)'(Depth));
   assign dst_valid_o = (dst_level_o != '0);
   assign dst_level_o = wbin_in_dst - rbin_q;
-  assign dst_data_o  = mem[rbin_q[LogDepth-1:0]];
+  g6lc_net_async_fifo_mem #(
+    .Width(Width), .LogDepth(LogDepth)
+  ) i_mem (
+    .clk_i(src_clk_i), .we_i(src_fire),
+    .waddr_i(wbin_q[LogDepth-1:0]), .wdata_i(src_data_i),
+    .raddr_i(rbin_q[LogDepth-1:0]), .rdata_o(dst_data_o)
+  );
 
   always_ff @(posedge src_clk_i or negedge src_rst_ni) begin
     if (!src_rst_ni) begin
       wbin_q  <= '0;
       wgray_q <= '0;
     end else if (src_fire) begin
-      mem[wbin_q[LogDepth-1:0]] <= src_data_i;
       wbin_q  <= wbin_q + {{LogDepth{1'b0}}, 1'b1};
       wgray_q <= bin2gray(wbin_q + {{LogDepth{1'b0}}, 1'b1});
     end
