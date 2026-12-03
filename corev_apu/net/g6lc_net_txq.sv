@@ -20,6 +20,7 @@ module g6lc_net_txq #(
     input  logic        rst_ni,
 
     input  logic        enable_i,
+    input  logic        checksum_en_i,
     input  logic        notify_i,
     output logic        notify_clear_o,
     input  logic [63:0] desc_base_i,
@@ -180,7 +181,7 @@ module g6lc_net_txq #(
   logic        csum_done_unused;
   logic [6:0]  csum_shift_bits;
   logic [16:0] csum_before_start;
-  wire        tx_csum_active = ChecksumEn && virtio_flags_q[0];
+  wire        tx_csum_active = ChecksumEn && checksum_en_i && virtio_flags_q[0];
   wire [31:0] csum_insert_pos32 = {16'h0, csum_start_q} + {16'h0, csum_offset_q};
 
   always_comb begin

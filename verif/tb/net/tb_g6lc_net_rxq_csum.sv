@@ -15,7 +15,7 @@ module tb_g6lc_net_rxq_csum;
 
   always #5 clk=~clk;
   assign mrr=1'b1;
-  g6lc_net_rxq dut(.clk_i(clk),.rst_ni(rst_n),.enable_i(enable),.notify_i(notify),.notify_clear_o(nc),
+  g6lc_net_rxq dut(.clk_i(clk),.rst_ni(rst_n),.enable_i(enable),.checksum_en_i(1'b1),.notify_i(notify),.notify_clear_o(nc),
     .desc_base_i(desc_base),.avail_base_i(avail_base),.used_base_i(used_base),.queue_num_i(16'd8),
     .mem_req_valid_o(mrv),.mem_req_ready_i(mrr),.mem_req_write_o(mrw),.mem_addr_o(ma),.mem_len_o(ml),
     .mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(msrv),.mem_rdata_i(mrd),

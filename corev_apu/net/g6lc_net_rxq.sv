@@ -16,6 +16,7 @@ module g6lc_net_rxq #(
     input  logic        rst_ni,
 
     input  logic        enable_i,
+    input  logic        checksum_en_i,
     input  logic        notify_i,
     output logic        notify_clear_o,
     input  logic [63:0] desc_base_i,
@@ -240,20 +241,23 @@ module g6lc_net_rxq #(
   // captured. DATA_VALID is only metadata: malformed/unsupported packets are
   // still delivered with flags clear so the driver performs its normal
   // validation. Packets must never be dropped solely for a bad checksum.
-  logic rx_csum_done, rx_csum_supported, rx_csum_valid;
+  logic rx_csum_done_impl, rx_csum_supported_impl, rx_csum_valid_impl;
+  wire rx_csum_active = ChecksumEn && checksum_en_i;
+  wire rx_csum_done = rx_csum_active ? rx_csum_done_impl : 1'b1;
+  wire rx_csum_valid = rx_csum_active && rx_csum_valid_impl;
   generate
     if (ChecksumEn) begin : gen_rx_csum
       g6lc_net_rx_csum16x8 i_rx_csum (
         .clk_i(clk_i), .rst_ni(rst_ni),
-        .valid_i(rx_valid_i && rx_ready_o), .data_i(rx_data_i),
+        .valid_i(rx_csum_active && rx_valid_i && rx_ready_o), .data_i(rx_data_i),
         .len_i(rx_len_i), .last_i(rx_last_i),
-        .done_o(rx_csum_done), .supported_o(rx_csum_supported),
-        .csum_valid_o(rx_csum_valid)
+        .done_o(rx_csum_done_impl), .supported_o(rx_csum_supported_impl),
+        .csum_valid_o(rx_csum_valid_impl)
       );
     end else begin : gen_no_rx_csum
-      assign rx_csum_done = 1'b1;
-      assign rx_csum_supported = 1'b0;
-      assign rx_csum_valid = 1'b0;
+      assign rx_csum_done_impl = 1'b1;
+      assign rx_csum_supported_impl = 1'b0;
+      assign rx_csum_valid_impl = 1'b0;
     end
   endgenerate
 
@@ -261,7 +265,7 @@ module g6lc_net_rxq #(
     logic [15:0] idx;
     logic [1:0] next_ptr;
     begin
-      if (seq == 16'd0) return (ChecksumEn && rx_csum_valid) ? 8'h02 : 8'h00;
+      if (seq == 16'd0) return rx_csum_valid ? 8'h02 : 8'h00;
       if (seq < 16'd12) return 8'h00;
       idx = seq - 16'd12;
       next_ptr = rx_buf_rptr_q + 2'd1;

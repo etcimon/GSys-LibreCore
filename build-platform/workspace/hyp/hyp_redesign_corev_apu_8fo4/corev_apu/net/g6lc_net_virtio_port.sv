@@ -54,6 +54,7 @@ module g6lc_net_virtio_port #(
   logic [31:0]  vq_num;
   logic [1:0]   vq_ready, queue_enable, notify_pending, notify_clear, used_event;
   logic         reset_pulse;
+  logic         tx_csum_en, rx_csum_en;
   logic [31:0]  debug_status;
 
   logic rx_mrv, rx_mrr, rx_mrw, rx_msrv;
@@ -88,7 +89,8 @@ module g6lc_net_virtio_port #(
     .vq_desc_o(vq_desc), .vq_avail_o(vq_avail), .vq_used_o(vq_used),
     .vq_num_o(vq_num), .vq_ready_o(vq_ready), .queue_enable_o(queue_enable),
     .notify_pending_o(notify_pending), .notify_clear_i(notify_clear),
-    .reset_pulse_o(reset_pulse), .used_event_i(used_event), .config_event_i(1'b0),
+    .reset_pulse_o(reset_pulse), .tx_csum_en_o(tx_csum_en), .rx_csum_en_o(rx_csum_en),
+    .used_event_i(used_event), .config_event_i(1'b0),
     .debug_status_o(debug_status)
   );
 
@@ -97,7 +99,7 @@ module g6lc_net_virtio_port #(
 
   g6lc_net_rxq #(.ChecksumEn(DeviceFeatures[1])) u_rxq (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .enable_i(queue_enable[0]), .notify_i(notify_pending[0]), .notify_clear_o(rx_nc),
+    .enable_i(queue_enable[0]), .checksum_en_i(rx_csum_en), .notify_i(notify_pending[0]), .notify_clear_o(rx_nc),
     .desc_base_i(vq_desc[63:0]), .avail_base_i(vq_avail[63:0]), .used_base_i(vq_used[63:0]),
     .queue_num_i(vq_num[15:0]),
     .mem_req_valid_o(rx_mrv), .mem_req_ready_i(rx_mrr), .mem_req_write_o(rx_mrw),
@@ -111,7 +113,7 @@ module g6lc_net_virtio_port #(
 
   g6lc_net_txq #(.ChecksumEn(DeviceFeatures[0])) u_txq (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .enable_i(queue_enable[1]), .notify_i(notify_pending[1]), .notify_clear_o(tx_nc),
+    .enable_i(queue_enable[1]), .checksum_en_i(tx_csum_en), .notify_i(notify_pending[1]), .notify_clear_o(tx_nc),
     .desc_base_i(vq_desc[127:64]), .avail_base_i(vq_avail[127:64]), .used_base_i(vq_used[127:64]),
     .queue_num_i(vq_num[31:16]),
     .mem_req_valid_o(tx_mrv), .mem_req_ready_i(tx_mrr), .mem_req_write_o(tx_mrw),

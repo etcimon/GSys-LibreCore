@@ -39,6 +39,8 @@ module g6lc_net_virtio_mmio #(
     output logic [NumQueues-1:0]    notify_pending_o,
     input  logic [NumQueues-1:0]    notify_clear_i,
     output logic                    reset_pulse_o,
+    output logic                    tx_csum_en_o,
+    output logic                    rx_csum_en_o,
 
     input  logic [NumQueues-1:0]    used_event_i,
     input  logic                    config_event_i,
@@ -146,6 +148,8 @@ module g6lc_net_virtio_mmio #(
   assign rdata_o   = rvalid_o ? read_data : 32'h0;
   assign qsel_valid = queue_sel_q < NumQueues;
   assign ring_reset_enabled = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[40];
+  assign tx_csum_en_o = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[0];
+  assign rx_csum_en_o = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[1];
   assign dev_reset = req_write && addr_i == VREG_STATUS && wdata_i == 0;
   assign config_writable = (status_q & VSTATUS_FEATURES_OK) != 0 &&
                            (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q;

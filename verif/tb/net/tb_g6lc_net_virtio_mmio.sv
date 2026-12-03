@@ -8,14 +8,14 @@ module tb_g6lc_net_virtio_mmio;
   logic req=0,we=0; logic [15:0] addr=0; logic [31:0] wd=0; logic [3:0] ws=4'hf;
   logic [31:0] rd; logic rv,er,irq;
   logic [NQ*64-1:0] vqd,vqa,vqu; logic [NQ*16-1:0] vqn; logic [NQ-1:0] vqr,qe,np,nc,ue;
-  logic rstp,cfgv; logic [31:0] dbg;
+  logic rstp,cfgv,txen,rxen; logic [31:0] dbg;
   int errors=0; logic [31:0] tmp;
 
   always #5 clk=~clk;
   g6lc_net_virtio_mmio #(.NumQueues(NQ),.QueueDepth(256)) dut(
     .clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(link_up),.req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(ws),
     .rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),.vq_desc_o(vqd),.vq_avail_o(vqa),.vq_used_o(vqu),.vq_num_o(vqn),
-    .vq_ready_o(vqr),.queue_enable_o(qe),.notify_pending_o(np),.notify_clear_i(nc),.reset_pulse_o(rstp),
+    .vq_ready_o(vqr),.queue_enable_o(qe),.notify_pending_o(np),.notify_clear_i(nc),.reset_pulse_o(rstp),.tx_csum_en_o(txen),.rx_csum_en_o(rxen),
     .used_event_i(ue),.config_event_i(cfgv),.debug_status_o(dbg));
 
   task automatic wr(input logic [15:0] a,input logic [31:0] d);
@@ -54,6 +54,7 @@ module tb_g6lc_net_virtio_mmio;
     rr(16'h008,tmp); chk(tmp,32'd1,"net device id");
     rr(16'h00c,tmp); chk(tmp,32'h47534c43,"vendor");
     rr(16'h070,tmp); chk(tmp,0,"reset status");
+    #1 if(txen!==1'b0 || rxen!==1'b0) begin $display("FAIL checksum enables after reset tx=%b rx=%b",txen,rxen); errors++; end
 
     wr(16'h070,32'h1);
     wr(16'h070,32'h3);
@@ -63,6 +64,7 @@ module tb_g6lc_net_virtio_mmio;
     wr(16'h024,1); wr(16'h020,32'h00000101);
     wr(16'h070,32'h0b);
     rr(16'h070,tmp); chk(tmp,32'h0b,"features ok status");
+    #1 if(txen!==1'b1 || rxen!==1'b1) begin $display("FAIL checksum enables after negotiation tx=%b rx=%b",txen,rxen); errors++; end
 
     program_queue(0,32'h1000,32'h2000,32'h3000);
     program_queue(1,32'h4000,32'h5000,32'h6000);
@@ -112,6 +114,18 @@ module tb_g6lc_net_virtio_mmio;
     wr(16'h070,0);
     rr(16'h070,tmp); chk(tmp,0,"device reset status");
     #1 if(vqr!==0 || qe!==0) begin $display("FAIL queues cleared"); errors++; end
+    #1 if(txen!==1'b0 || rxen!==1'b0) begin $display("FAIL checksum enables cleared tx=%b rx=%b",txen,rxen); errors++; end
+
+    // Re-negotiate without checksum bits 0/1. The device may offer them,
+    // but checksum behavior must remain disabled unless the driver accepts
+    // those specific features before FEATURES_OK.
+    wr(16'h070,32'h1);
+    wr(16'h070,32'h3);
+    wr(16'h024,0); wr(16'h020,32'h00010028);
+    wr(16'h024,1); wr(16'h020,32'h00000101);
+    wr(16'h070,32'h0b);
+    rr(16'h070,tmp); chk(tmp,32'h0b,"partial features ok status");
+    #1 if(txen!==1'b0 || rxen!==1'b0) begin $display("FAIL unnegotiated checksum enables tx=%b rx=%b",txen,rxen); errors++; end
 
     if(errors==0) $display("PASS tb_g6lc_net_virtio_mmio");
     else $fatal(1,"FAIL tb_g6lc_net_virtio_mmio errors=%0d",errors);
