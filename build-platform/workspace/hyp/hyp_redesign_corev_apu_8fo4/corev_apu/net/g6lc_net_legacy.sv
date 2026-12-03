@@ -84,16 +84,16 @@ module g6lc_net_legacy (
   assign irq_o = irq_en_q && (nextbuf_q != firstbuf_q);
 
   assign tx_valid_o = tx_active_q;
-  assign tx_data_o  = tx_mem[{4'h0, tx_pos_q}];
+  assign tx_data_o  = tx_mem[tx_pos_q];
   assign tx_last_o  = tx_active_q && (tx_pos_q == tx_len_q - 12'd1);
 
-  assign rx_ready_o = !rx_drop_q && (rx_count_q < 16'd2044);
+  assign rx_ready_o = rx_drop_q || (rx_count_q < 16'd2044);
 
   function automatic logic [63:0] mem_read64_tx(input logic [15:0] byte_addr);
     logic [63:0] value;
     integer b;
     begin
-      for (b = 0; b < 8; b++) value[b*8 +: 8] = tx_mem[byte_addr + b];
+      for (b = 0; b < 8; b++) value[b*8 +: 8] = tx_mem[12'(byte_addr + 16'(b))];
       return value;
     end
   endfunction
@@ -102,7 +102,7 @@ module g6lc_net_legacy (
     logic [63:0] value;
     integer b;
     begin
-      for (b = 0; b < 8; b++) value[b*8 +: 8] = rx_mem[byte_addr + b];
+      for (b = 0; b < 8; b++) value[b*8 +: 8] = rx_mem[14'(byte_addr + 16'(b))];
       return value;
     end
   endfunction
@@ -114,13 +114,13 @@ module g6lc_net_legacy (
       else if (addr_i == REG_MACHI)
         read_data = {32'h0, 8'h0, irq_en_q, promiscuous_q, 4'h0, loopback_q, cooked_q, mac_q[47:32]};
       else if (addr_i == REG_TPLR)
-        read_data = {32'h0, tx_active_q, 4'h0, tx_pos_q, 5'h0, tx_len_q};
+        read_data = {32'h0, tx_active_q, 3'h0, tx_pos_q, 4'h0, tx_len_q};
       else if (addr_i == REG_MDIO)
         read_data = {60'h0, phy_mdio_i, mdio_oe_q, mdio_o_q, mdio_clk_q};
       else if (addr_i == REG_RSR)
         read_data = {50'h0, irq_o, (nextbuf_q != firstbuf_q), lastbuf_q, nextbuf_q, firstbuf_q};
       else if (addr_i >= REG_RPLR && addr_i < REG_RPLR + 16'h40)
-        read_data = {48'h0, rx_len_q[(addr_i - REG_RPLR) >> 3]};
+        read_data = {48'h0, rx_len_q[3'((addr_i - REG_RPLR) >> 3)]};
       else if (addr_i >= TX_BASE && addr_i < TX_BASE + 16'h1000)
         read_data = mem_read64_tx(addr_i - TX_BASE);
       else if (addr_i >= RX_BASE && addr_i < RX_BASE + 16'h4000)
@@ -177,11 +177,11 @@ module g6lc_net_legacy (
 
         if (addr_i >= TX_BASE && addr_i < TX_BASE + 16'h1000) begin
           for (bi = 0; bi < 8; bi++) begin
-            if (wstrb_i[bi]) tx_mem[addr_i - TX_BASE + bi] <= wdata_i[bi*8 +: 8];
+            if (wstrb_i[bi]) tx_mem[12'((addr_i - TX_BASE) + 16'(bi))] <= wdata_i[bi*8 +: 8];
           end
         end else if (addr_i >= RX_BASE && addr_i < RX_BASE + 16'h4000) begin
           for (bi = 0; bi < 8; bi++) begin
-            if (wstrb_i[bi]) rx_mem[addr_i - RX_BASE + bi] <= wdata_i[bi*8 +: 8];
+            if (wstrb_i[bi]) rx_mem[14'((addr_i - RX_BASE) + 16'(bi))] <= wdata_i[bi*8 +: 8];
           end
         end
       end
@@ -199,13 +199,17 @@ module g6lc_net_legacy (
 
   // Streaming RX capture into the currently selected legacy ring slot.
   logic rx_da_match, rx_broadcast, rx_multicast, rx_accept;
-  logic [2:0] first_slot, next_slot;
+  logic rx_first_drop, rx_drop_now;
+  logic [2:0] first_slot, next_slot, rx_write_slot;
   assign first_slot = firstbuf_q[2:0];
   assign next_slot  = nextbuf_q[2:0];
+  assign rx_write_slot = (rx_count_q == 16'd0) ? nextbuf_q[2:0] : rx_slot_q;
   assign rx_da_match = {rx_da_q[0],rx_da_q[1],rx_da_q[2],rx_da_q[3],rx_da_q[4],rx_da_q[5]} == mac_q;
   assign rx_broadcast = &{rx_da_q[0],rx_da_q[1],rx_da_q[2],rx_da_q[3],rx_da_q[4],rx_da_q[5]};
   assign rx_multicast = rx_da_q[0][0];
   assign rx_accept = promiscuous_q || rx_da_match || rx_broadcast || rx_multicast;
+  assign rx_first_drop = ((nextbuf_q + 4'd1) & 4'h7) == {1'b0, firstbuf_q[2:0]};
+  assign rx_drop_now = (rx_count_q == 16'd0) ? rx_first_drop : rx_drop_q;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -216,11 +220,11 @@ module g6lc_net_legacy (
     end else if (rx_valid_i && rx_ready_o) begin
       if (rx_count_q == 0) begin
         rx_slot_q <= nextbuf_q[2:0];
-        rx_drop_q <= ((nextbuf_q + 4'd1) & 4'h7) == {1'b0, firstbuf_q[2:0]} || rx_error_i;
+        rx_drop_q <= ((nextbuf_q + 4'd1) & 4'h7) == {1'b0, firstbuf_q[2:0]};
       end
 
-      if (!rx_drop_q && rx_count_q < 16'd2044)
-        rx_mem[{rx_slot_q, 11'h0} + rx_count_q] <= rx_data_i;
+      if (!rx_drop_now && rx_count_q < 16'd2044)
+        rx_mem[14'({rx_write_slot, 11'h0}) + 14'(rx_count_q)] <= rx_data_i;
       else if (rx_count_q >= 16'd2044)
         rx_drop_q <= 1'b1;
 
@@ -238,7 +242,7 @@ module g6lc_net_legacy (
       if (rx_last_i) begin
         if (!rx_drop_q && !rx_error_i && rx_accept) begin
           rx_len_q[rx_slot_q] <= rx_count_q + 16'd5; // data bytes plus trailing FCS length
-          nextbuf_q <= (nextbuf_q + 4'd1) & 4'hf;
+          nextbuf_q <= (nextbuf_q + 4'd1) & 4'h7;
         end
         rx_count_q <= 16'h0;
         rx_drop_q <= 1'b0;

@@ -521,4 +521,5 @@ R   corev_apu/include/g6lc_storamic_soc_cfg_pkg.sv
 T   verif/tb/storamic/**
 # First-party embedded network controller and isolated verification.
 R   corev_apu/net/**
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/**
 T   verif/tb/net/**

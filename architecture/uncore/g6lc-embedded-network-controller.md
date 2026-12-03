@@ -67,7 +67,7 @@ Indices 3-6 are timer interrupts and 7-10 are already assigned to AI/APU/Storami
 
 Each port has independent MAC/PCS, CDC, RX and TX queues. Virtio split rings are the initial DMA ABI. TX gathers packet fragments from memory, removes the virtio-net header and emits an Ethernet frame. RX accepts an Ethernet frame, emits the negotiated virtio-net header and payload into guest buffers, writes a used-ring completion and raises the port interrupt subject to virtio event suppression rules.
 
-The legacy personality shares the port-0 MAC layer but preserves the legacy CPU-visible frame-buffer semantics exactly. It does not expose DMA, multi-port or offload capabilities.
+The legacy personality shares the port-0 MAC layer but preserves the legacy CPU-visible frame-buffer semantics exactly. It does not expose DMA, multi-port or offload capabilities. In the byte-wide endpoint, frame-level arbitration prevents legacy and virtio transmit frames from interleaving; the shared receive wire stream is duplicated through independent backpressure queues so neither consumer can run ahead or create a combinational valid/ready loop. The legacy receive ring contains eight packet slots, and the first byte of every packet must be written using the slot selected for that packet rather than the previous packet's registered slot. Legacy IRQ is PLIC source 3 independently of the per-port virtio IRQs. This compatibility shim is implemented in the byte-wide endpoint; the wide 64-bit endpoint is the production virtio/PCS configuration and does not claim legacy frame-buffer compatibility.
 
 ## 6. Physical interfaces
 

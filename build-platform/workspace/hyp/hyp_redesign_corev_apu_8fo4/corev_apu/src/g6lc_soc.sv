@@ -321,7 +321,7 @@ module g6lc_soc_top #(
   logic         plic_pready;
   logic         plic_pslverr;
 
-  // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = legacy Ethernet (unused),
+  // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = legacy Ethernet,
   // 6:3 = APB timer, 11..11+NetNumPorts-1 = G6LC virtio-net ports,
   // other 7.. pins external
   for (genvar irq_i = 7; irq_i < g6lc_soc::NumSources; irq_i++) begin : gen_ext_irq_sources
@@ -329,7 +329,8 @@ module g6lc_soc_top #(
       assign irq_sources[irq_i] = ext_irq_i[irq_i];
     end
   end
-  assign irq_sources[2:1] = 2'b0;
+  assign irq_sources[1] = 1'b0;
+  assign irq_sources[2] = net_legacy_irq;
 
   g6lc_axi2apb_reg #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH ),
@@ -499,6 +500,7 @@ module g6lc_soc_top #(
   // G6LC virtio-net controller at the legacy Ethernet aperture
   // ---------------------------------------------------------------------
   logic [G6LCCfg.NetNumPorts-1:0] net_irqs;
+  logic net_legacy_irq;
   logic [G6LCCfg.NetNumPorts-1:0] net_link_up;
   logic [G6LCCfg.NetNumPorts-1:0] net_pcs_hi_ber_unc;
   logic [G6LCCfg.NetNumPorts-1:0] net_pma_tx_overflow_unc;
@@ -543,6 +545,7 @@ module g6lc_soc_top #(
         .eth_rx_sof_i(net_ep_rx_sof), .eth_rx_eof_i(net_ep_rx_last),
         .irqs_o(net_irqs)
       );
+      assign net_legacy_irq = 1'b0;
     end else begin : gen_net_byte_ep
       g6lc_net_soc_ep #(
         .NumPorts(G6LCCfg.NetNumPorts), .QueueDepth(256),
@@ -564,7 +567,7 @@ module g6lc_soc_top #(
         .eth_tx_eof_o(net_ep_tx_eof),
         .eth_rx_valid_i(net_ep_rx_valid), .eth_rx_ready_o(net_ep_rx_ready),
         .eth_rx_data_i(net_ep_rx_data), .eth_rx_last_i(net_ep_rx_last),
-        .irqs_o(net_irqs)
+        .irqs_o(net_irqs), .legacy_irq_o(net_legacy_irq)
       );
       for (genvar byte_port = 0; byte_port < G6LCCfg.NetNumPorts; byte_port++) begin : gen_byte_tx_len
         assign net_ep_tx_len[byte_port*4 +: 4] = 4'd1;
@@ -1020,6 +1023,7 @@ module g6lc_soc_top #(
     assign net_pcs_rx_block_lock_o = '0;
     assign net_pcs_rx_hi_ber_o = '0;
     assign net_irqs = '0;
+    assign net_legacy_irq = 1'b0;
     assign net_link_up = '0;
   end
 

@@ -63,6 +63,12 @@ TAG=hyp8-net-mychanges-pgo-build MODE=witnesses \
 verif/net/run_netboot_regression.sh
 ```
 
+Run the byte-wide legacy-personality regression explicitly:
+
+```sh
+TAG=hyp8-net-mylegacy-pgo-build HYP8_NET_DATA_WIDTH=8 HYP8_NET_CACHE_INVAL_EN=1 TESTS='hyp8_net_legacy_loopback hyp8_net_virtio_mmio hyp8_net_virtio_loopback_asm' verif/net/run_netboot_regression.sh
+```
+
 `run_netboot_regression.sh` writes the closure to
 `.devin-tmp/hyp8-net-closure-$TAG` unless `CLOSURE` is set. The closure remains
 an output artifact; the durable interface is the closure builder and the
@@ -99,6 +105,7 @@ The default positive witness list is:
 | --- | --- |
 | `hyp8_f14_store_offset` | directed core store/AMO RVFI physical-address capture discriminator; keeps the unmasked F14 assertion coverage in every network regression. |
 | `hyp8_net_virtio_mmio` | virtio-mmio magic/version/device ID and driver status aperture smoke test. |
+| `hyp8_net_legacy_loopback` | byte-wide lowRISC-compatible legacy CSR/frame-buffer loopback; includes natural 64-bit packet-buffer accesses to cover the AXI64-to-register32 expansion path and a two-packet ring ownership check. This witness is architecture-specific to `HYP8_NET_DATA_WIDTH=8` and is therefore not in the default wide production witness list. |
 | `hyp8_net_virtio_payload_coherence` | DMA-visible completion counters followed by a fence and payload/zero-padding comparison without software cache maintenance. |
 | `hyp8_net_virtio_txcsum_loopback` | negotiated TX checksum insertion and RX `DATA_VALID` marking through the loopback path. |
 | `hyp8_net_virtio_loopback_asm` | baseline single-frame virtio TX/RX loopback. |
@@ -117,7 +124,10 @@ batched tests.
 A witness is not merely present in the repository: it is regression coverage
 only when it is included in `TESTS` or another documented runner. When adding a
 new stable `hyp8_net_*.S` witness, add it to the default list in
-`run_netboot_witnesses.sh` and document its purpose here.
+`run_netboot_witnesses.sh` and document its purpose here. Width-specific
+witnesses must instead document the required `HYP8_NET_DATA_WIDTH`; the legacy
+lowRISC-compatible personality is implemented by the byte-wide endpoint, while
+the wide endpoint is the production virtio/PCS configuration.
 
 ## Coherence negative control
 
@@ -262,8 +272,6 @@ network evidence.
 The following are validation gaps rather than silently accepted behavior:
 
 - Linux virtio-net probe/packet evidence is not yet closed.
-- The legacy narrow/32-bit network aperture has leaf coverage but not a final
-  full-system integration witness.
 - Hardened SerDes integration, board-level timing constraints, BER soak, and
   ppm-accurate clock compensation remain physical-layer/backend work.
 - Remote evidence must name the exact model tag, closure, loopback mode, and

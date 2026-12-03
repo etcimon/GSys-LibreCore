@@ -38,47 +38,58 @@ module g6lc_net_mac_tx (
   assign crc_start_o = (state_q == ST_IDLE) && s_valid_i;
 
   always_comb begin
-    m_valid_o   = 1'b0;
-    m_data_o    = 8'h00;
-    m_sof_o     = 1'b0;
-    m_eof_o     = 1'b0;
-    s_ready_o   = 1'b0;
-    crc_valid_o = 1'b0;
-    crc_data_o  = 8'h00;
+    logic m_valid, m_sof, m_eof, s_ready, crc_valid;
+    logic [7:0] m_data, crc_data;
+
+    m_valid   = 1'b0;
+    m_data    = 8'h00;
+    m_sof     = 1'b0;
+    m_eof     = 1'b0;
+    s_ready   = 1'b0;
+    crc_valid = 1'b0;
+    crc_data  = 8'h00;
 
     unique case (state_q)
       ST_PREAMBLE: begin
-        m_valid_o = 1'b1;
-        m_sof_o   = (pre_cnt_q == 3'd0);
-        m_data_o  = (pre_cnt_q == 3'd7) ? 8'hD5 : 8'h55;
+        m_valid = 1'b1;
+        m_sof   = (pre_cnt_q == 3'd0);
+        m_data  = (pre_cnt_q == 3'd7) ? 8'hD5 : 8'h55;
       end
       ST_DATA: begin
         if (s_valid_i) begin
-          m_valid_o   = 1'b1;
-          m_data_o    = s_data_i;
-          crc_valid_o = m_ready_i;
-          crc_data_o  = s_data_i;
+          m_valid   = 1'b1;
+          m_data    = s_data_i;
+          crc_valid = m_ready_i;
+          crc_data  = s_data_i;
         end
-        s_ready_o = m_ready_i;
+        s_ready = m_ready_i;
       end
       ST_PAD: begin
-        m_valid_o   = 1'b1;
-        m_data_o    = 8'h00;
-        crc_valid_o = m_ready_i;
-        crc_data_o  = 8'h00;
+        m_valid   = 1'b1;
+        m_data    = 8'h00;
+        crc_valid = m_ready_i;
+        crc_data  = 8'h00;
       end
       ST_FCS: begin
-        m_valid_o = 1'b1;
-        m_eof_o   = (fcs_cnt_q == 2'd3);
+        m_valid = 1'b1;
+        m_eof   = (fcs_cnt_q == 2'd3);
         unique case (fcs_cnt_q)
-          2'd0: m_data_o = crc_fcs_i[7:0];
-          2'd1: m_data_o = crc_fcs_i[15:8];
-          2'd2: m_data_o = crc_fcs_i[23:16];
-          default: m_data_o = crc_fcs_i[31:24];
+          2'd0: m_data = crc_fcs_i[7:0];
+          2'd1: m_data = crc_fcs_i[15:8];
+          2'd2: m_data = crc_fcs_i[23:16];
+          default: m_data = crc_fcs_i[31:24];
         endcase
       end
       default: ;
     endcase
+
+    m_valid_o   = m_valid;
+    m_data_o    = m_data;
+    m_sof_o     = m_sof;
+    m_eof_o     = m_eof;
+    s_ready_o   = s_ready;
+    crc_valid_o = crc_valid;
+    crc_data_o  = crc_data;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

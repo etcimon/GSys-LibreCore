@@ -63,6 +63,7 @@ run tb_g6lc_net_mac_tx "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/corev_apu/
 run tb_g6lc_net_mac_rx "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_mac_rx.sv"
 run tb_g6lc_net_virtio_mmio "$ROOT/corev_apu/net/g6lc_net_virtio_mmio.sv" "$ROOT/verif/tb/net/tb_g6lc_net_virtio_mmio.sv"
 run tb_g6lc_net_legacy "$ROOT/corev_apu/net/g6lc_net_legacy.sv" "$ROOT/verif/tb/net/tb_g6lc_net_legacy.sv"
+run tb_g6lc_net_legacy32 "$ROOT/corev_apu/net/g6lc_net_legacy.sv" "$ROOT/corev_apu/net/g6lc_net_legacy32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_legacy32.sv"
 run tb_g6lc_net_txq "$ROOT/corev_apu/net/g6lc_net_packet_ram.sv" "$ROOT/corev_apu/net/g6lc_net_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_rx_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_txq.sv" "$ROOT/verif/tb/net/tb_g6lc_net_txq.sv"
 run tb_g6lc_net_txq64 "$ROOT/corev_apu/net/g6lc_net_packet_ram.sv" "$ROOT/corev_apu/net/g6lc_net_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_rx_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_txq.sv" "$ROOT/verif/tb/net/tb_g6lc_net_txq64.sv"
 run tb_g6lc_net_txq64_stream "$ROOT/corev_apu/net/g6lc_net_packet_ram.sv" "$ROOT/corev_apu/net/g6lc_net_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_rx_csum16x8.sv" "$ROOT/corev_apu/net/g6lc_net_txq.sv" "$ROOT/verif/tb/net/tb_g6lc_net_txq64_stream.sv"
@@ -86,6 +87,9 @@ else
   echo "SKIP tb_g6lc_net_dma_axi (verilator not installed)"
 fi
 run tb_g6lc_net_axi_slave32 "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_axi_slave32.sv"
+run tb_g6lc_net_frame_mux "$ROOT/corev_apu/net/g6lc_net_frame_mux.sv" "$ROOT/verif/tb/net/tb_g6lc_net_frame_mux.sv"
+run tb_g6lc_net_rx_fork "$ROOT/corev_apu/net/g6lc_net_rx_fork.sv" "$ROOT/verif/tb/net/tb_g6lc_net_rx_fork.sv"
+run tb_g6lc_net_legacy_system_loopback "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/corev_apu/net/g6lc_net_frame_mux.sv" "$ROOT/corev_apu/net/g6lc_net_rx_fork.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx.sv" "$ROOT/corev_apu/net/g6lc_net_legacy.sv" "$ROOT/verif/tb/net/tb_g6lc_net_legacy_system_loopback.sv"
 run tb_g6lc_net_native_regs "$ROOT/corev_apu/net/g6lc_net_native_regs.sv" "$ROOT/verif/tb/net/tb_g6lc_net_native_regs.sv"
 run tb_g6lc_net_loopback "$ROOT/corev_apu/net/g6lc_net_loopback.sv" "$ROOT/verif/tb/net/tb_g6lc_net_loopback.sv"
 run tb_g6lc_net_port_mem_arb "$ROOT/corev_apu/net/g6lc_net_port_mem_arb.sv" "$ROOT/verif/tb/net/tb_g6lc_net_port_mem_arb.sv"
@@ -108,4 +112,4 @@ run tb_g6lc_net_pcs64_bermon "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$RO
 run tb_g6lc_net_pma16_serdes "$ROOT/corev_apu/net/g6lc_net_pma16_serializer.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_deserializer.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pma16_serdes.sv"
 run tb_g6lc_net_pcs64_gearbox_tx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_tx.sv"
 run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
-echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,csum16x8,rx-csum16x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,txq64-csum,rxq,rxq-csum,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-clockcomp-fast,pcs64-clockcomp-slow,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"
+echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,csum16x8,rx-csum16x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,legacy32,txq,txq64,txq64-stream,txq64-csum,rxq,rxq-csum,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,frame-mux,rx-fork,legacy-system-loopback,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-clockcomp-fast,pcs64-clockcomp-slow,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"

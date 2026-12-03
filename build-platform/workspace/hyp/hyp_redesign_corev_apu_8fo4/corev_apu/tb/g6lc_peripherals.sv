@@ -625,6 +625,7 @@ module g6lc_peripherals #(
       g6lc_axi_soc::req_slv_t  net_slv_req;
       g6lc_axi_soc::resp_slv_t net_slv_resp;
       logic [NetNumPorts-1:0] net_irqs;
+      logic net_legacy_irq;
 
       `AXI_ASSIGN_TO_REQ(net_slv_req, ethernet)
       `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
@@ -654,6 +655,8 @@ module g6lc_peripherals #(
           .eth_rx_len_i(ep_rx_len), .eth_rx_sof_i(ep_rx_sof), .eth_rx_eof_i(ep_rx_eof),
           .irqs_o(net_irqs)
         );
+
+        assign net_legacy_irq = 1'b0;
 
         if (NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback) begin : gen_xgmii_loopback
           for (genvar net_xg_port = 0; net_xg_port < NetNumPorts; net_xg_port++) begin : gen_port_xgmii
@@ -820,7 +823,7 @@ module g6lc_peripherals #(
           .eth_tx_valid_o(), .eth_tx_ready_i('0), .eth_tx_data_o(),
           .eth_tx_sof_o(), .eth_tx_eof_o(),
           .eth_rx_valid_i('0), .eth_rx_ready_o(), .eth_rx_data_i('0), .eth_rx_last_i('0),
-          .irqs_o(net_irqs)
+          .irqs_o(net_irqs), .legacy_irq_o(net_legacy_irq)
         );
       end
 
@@ -829,7 +832,7 @@ module g6lc_peripherals #(
         assign irq_sources[11+net_irq_port] = net_irqs[net_irq_port];
       end
 
-      assign irq_sources[2] = 1'b0;
+      assign irq_sources[2] = net_legacy_irq;
       assign eth_rst_n = 1'b0;
       assign eth_tx_en = 1'b0;
       assign eth_txd = 4'h0;

@@ -32,7 +32,22 @@ The regression is organized by abstraction layer:
   compensation, 64B/66B codec, scrambler, block lock, BER monitor, gearbox,
   PMA16 serializer/deserializer, serial medium;
 - **legacy integration**: `tb_g6lc_net_legacy` covers the legacy MAC aperture,
-  buffer/frame emission, RX capture, IRQs, and packet memory contents.
+  buffer/frame emission, RX capture, IRQs, and packet memory contents;
+  `tb_g6lc_net_legacy32` covers the architectural 32-bit register-transport
+  adapter, including lane translation and suppression of meaningless upper
+  control-half writes; `tb_g6lc_net_frame_mux` covers frame-level arbitration
+  between the legacy and virtio byte-stream transmitters;
+  `tb_g6lc_net_rx_fork` covers independent-backpressure duplication of the
+  shared receive wire stream without combinational valid/ready loops;
+  `tb_g6lc_net_legacy_system_loopback` composes the legacy registers, legacy
+  MAC TX/RX, frame mux, byte loopback, and RX fork in the same shape used by
+  the byte-wide endpoint. That integration leaf catches cross-component
+  valid/ready deadlocks and transient RX-error drop bugs that the isolated
+  leaves cannot see.
+- **MMIO transport adaptation**: `tb_g6lc_net_axi_slave32` covers narrow AXI
+  register accesses plus aligned 64-bit accesses expanded as two adjacent
+  32-bit register accesses. Malformed width/length crossings still complete
+  with `SLVERR` rather than hanging the interconnect.
 
 ## Adding a bench
 

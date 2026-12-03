@@ -60,6 +60,20 @@ module tb_g6lc_net_legacy;
     repeat(2) @(negedge clk);
     if(irq!==1'b0) begin $display("FAIL legacy irq consume clear"); errors++; end
 
+    // A second packet must use slot 1. This covers the eight-entry ring-wrap
+    // discipline rather than only the reset-state first slot.
+    for(i=0;i<60;i++) rxbyte(frame[i],i==59);
+    repeat(8) @(negedge clk);
+    if(irq!==1'b1) begin $display("FAIL legacy second rx irq"); errors++; end
+    rr(16'h0830,tmp); chk(tmp,64'h3021,"rsr second packet");
+    rr(16'h0848,tmp); chk(tmp,64'd64,"second rx packet length");
+    rr(16'h4800,tmp);
+    expv=0; for(i=0;i<8;i++) expv[i*8 +: 8]=frame[i];
+    chk(tmp,expv,"second rx memory first bytes");
+    wr(16'h0830,64'h2,8'hff);
+    repeat(2) @(negedge clk);
+    if(irq!==1'b0) begin $display("FAIL legacy second irq consume clear"); errors++; end
+
     if(errors==0) $display("PASS tb_g6lc_net_legacy");
     else $fatal(1,"FAIL tb_g6lc_net_legacy errors=%0d",errors);
     $finish;

@@ -30,6 +30,18 @@ module tb_g6lc_net_axi_slave32;
       repeat(6) @(negedge clk);
     end
   endtask
+  task automatic awrite64(input logic[15:0] a,input logic[63:0] d,input bit wfirst);
+    begin
+      if(wfirst) begin
+        @(negedge clk); wdata=d; wstrb=8'hff; wv=1;
+        @(negedge clk); wv=0; awaddr=a; awsize=3'd3; awv=1; @(negedge clk); awv=0; awsize=3'd2;
+      end else begin
+        @(negedge clk); awaddr=a; awsize=3'd3; awv=1; @(negedge clk); awv=0; awsize=3'd2;
+        wdata=d; wstrb=8'hff; wv=1; @(negedge clk); wv=0;
+      end
+      repeat(7) @(negedge clk);
+    end
+  endtask
   task automatic aread(input logic[15:0] a,output logic[63:0] d);
     begin @(negedge clk); araddr=a; arsize=3'd2; arv=1; @(negedge clk); arv=0; repeat(4) @(negedge clk); d=rdata; end
   endtask
@@ -37,7 +49,7 @@ module tb_g6lc_net_axi_slave32;
     begin @(negedge clk); araddr=a; arsize=sz; arv=1; @(negedge clk); arv=0; repeat(4) @(negedge clk); d=rdata; resp=rresp; end
   endtask
   initial begin
-    logic[63:0] got;
+    logic[63:0] got; logic [1:0] nresp;
     for(int i=0;i<256;i++) rf[i]=0;
     repeat(3) @(negedge clk); rst_n=1;
     awrite(0,16'h10,32'hdeadbeef,0);
@@ -47,7 +59,7 @@ module tb_g6lc_net_axi_slave32;
     aread(16'h10,got); if(got[31:0]!==32'hdeadbeef) begin $display("FAIL low read %x",got); errors++; end
     aread(16'h14,got); if(got[63:32]!==32'hcafebabe) begin $display("FAIL high read %x",got); errors++; end
     begin
-      logic [63:0] ngot; logic [1:0] nresp;
+      logic [63:0] ngot;
       aread_sz(16'h11,3'd0,ngot,nresp);
       if(nresp!==2'b00 || ngot[15:8]!==8'hbe) begin $display("FAIL byte read data=%x resp=%0d",ngot,nresp); errors++; end
       aread_sz(16'h12,3'd1,ngot,nresp);
@@ -57,7 +69,21 @@ module tb_g6lc_net_axi_slave32;
       aread_sz(16'h13,3'd1,ngot,nresp);
       if(nresp!==2'b10) begin $display("FAIL crossing half accepted resp=%0d",nresp); errors++; end
       aread_sz(16'h10,3'd3,ngot,nresp);
-      if(nresp!==2'b10) begin $display("FAIL wide read accepted resp=%0d",nresp); errors++; end
+      if(nresp!==2'b00 || ngot!==64'hcafebabedeadbeef) begin
+        $display("FAIL wide read data=%x resp=%0d",ngot,nresp); errors++;
+      end
+    end
+    awrite64(16'h20,64'h1122334455667788,0);
+    if(rf[8]!==32'h55667788 || rf[9]!==32'h11223344) begin
+      $display("FAIL wide write low=%x high=%x",rf[8],rf[9]); errors++;
+    end
+    awrite64(16'h28,64'haabbccddEEFF0011,1);
+    if(rf[10]!==32'heeff0011 || rf[11]!==32'haabbccdd) begin
+      $display("FAIL wide write-first low=%x high=%x",rf[10],rf[11]); errors++;
+    end
+    aread_sz(16'h20,3'd3,got,nresp);
+    if(nresp!==2'b00 || got!==64'h1122334455667788) begin
+      $display("FAIL wide readback data=%x resp=%0d",got,nresp); errors++;
     end
     if(errors==0) $display("PASS tb_g6lc_net_axi_slave32"); else $fatal(1,"FAIL tb_g6lc_net_axi_slave32");
     $finish;

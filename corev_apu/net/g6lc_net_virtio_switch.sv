@@ -52,7 +52,7 @@ module g6lc_net_virtio_switch #(
 );
 
   localparam logic [15:0] VirtioBase = 16'h8000;
-  localparam integer StrideBytes = 16'h200;
+  localparam integer StrideBytes = 32'(16'h200);
 
   logic [15:0] rel_addr;
   logic [2:0]  slot;
@@ -103,6 +103,6 @@ module g6lc_net_virtio_switch #(
   end
 
   logic unused;
-  assign unused = (|port_rvalid) | (|port_error) | rel_addr[15:12];
+  assign unused = (|port_rvalid) | (|port_error) | (|rel_addr[15:12]);
 
 endmodule

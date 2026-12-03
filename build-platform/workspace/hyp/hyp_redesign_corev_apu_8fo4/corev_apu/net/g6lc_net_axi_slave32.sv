@@ -60,27 +60,42 @@ module g6lc_net_axi_slave32 #(
   logic aw_hold_q, w_hold_q;
   logic [AxiIdWidth-1:0] awid_q;
   logic [15:0] awaddr_q;
-  logic aw_lane_q, aw_bad_q;
+  logic aw_lane_q, aw_bad_q, aw_wide_q;
   logic [63:0] wdata64_q;
   logic [7:0] wstrb8_q;
   logic w_bad_q;
   logic bvalid_q, berr_q;
+  logic wr_active_q, wr_err_q;
 
-  logic write_start;
+  logic rd_active_q, rd_bad_q, rd_err_q;
+  logic [AxiIdWidth-1:0] rd_id_q;
+  logic [15:0] rd_addr_q;
+  logic [31:0] rd_low_q;
+
+  logic write_first, write_second, read_first, read_second;
+  logic [15:0] read_addr;
   logic [31:0] axi_wdata32;
   logic [3:0] axi_wstrb32;
   logic [31:0] axi_rdshift32;
   logic [31:0] axi_rdsel32;
   logic [63:0] axi_rdata64;
-  logic ar_bad;
+  logic ar_bad, ar_wide;
 
   assign aw_ready_o = !aw_hold_q && !bvalid_q;
   assign w_ready_o = !w_hold_q && !bvalid_q;
-  assign axi_wdata32 = aw_lane_q ? wdata64_q[63:32] : wdata64_q[31:0];
-  assign axi_wstrb32 = aw_lane_q ? wstrb8_q[7:4] : wstrb8_q[3:0];
-  assign write_start = aw_hold_q && w_hold_q && !bvalid_q;
+  assign write_first = aw_hold_q && w_hold_q && !bvalid_q && !wr_active_q;
+  assign write_second = wr_active_q;
+  assign axi_wdata32 = aw_wide_q
+                       ? (write_second ? wdata64_q[63:32] : wdata64_q[31:0])
+                       : (aw_lane_q ? wdata64_q[63:32] : wdata64_q[31:0]);
+  assign axi_wstrb32 = aw_wide_q
+                       ? (write_second ? wstrb8_q[7:4] : wstrb8_q[3:0])
+                       : (aw_lane_q ? wstrb8_q[7:4] : wstrb8_q[3:0]);
 
-  assign ar_ready_o = !r_valid_o;
+  assign read_first = ar_valid_i && ar_ready_o;
+  assign read_second = rd_active_q;
+  assign read_addr = read_second ? rd_addr_q : ar_addr_i[15:0];
+  assign ar_ready_o = !r_valid_o && !rd_active_q;
   assign r_last_o = 1'b1;
   assign r_user_o = '0;
   assign b_user_o = '0;
@@ -95,7 +110,7 @@ module g6lc_net_axi_slave32 #(
   // extract and lane-place the requested byte or halfword. Naturally aligned
   // subword accesses cannot cross a register boundary; malformed crossings
   // complete with SLVERR below.
-  assign axi_rdshift32 = reg_rdata_i >> (ar_addr_i[1:0] * 8);
+  assign axi_rdshift32 = reg_rdata_i >> (read_addr[1:0] * 8);
   always_comb begin
     unique case (ar_size_i)
       3'd0: axi_rdsel32 = {24'h0, axi_rdshift32[7:0]};
@@ -103,13 +118,17 @@ module g6lc_net_axi_slave32 #(
       default: axi_rdsel32 = reg_rdata_i;
     endcase
   end
-  assign axi_rdata64 = {32'h0, axi_rdsel32} << (ar_addr_i[2:0] * 8);
-  assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd2 ||
+  assign axi_rdata64 = {32'h0, axi_rdsel32} << (read_addr[2:0] * 8);
+  assign ar_wide = ar_size_i == 3'd3;
+  assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd3 ||
                   (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
-                  (ar_size_i == 3'd2 && ar_addr_i[1:0] != 2'b00);
-  assign reg_req_o = (ar_valid_i && ar_ready_o) || write_start;
-  assign reg_we_o = write_start;
-  assign reg_addr_o = write_start ? {awaddr_q[15:2], 2'b00} : {ar_addr_i[15:2], 2'b00};
+                  (ar_size_i == 3'd2 && ar_addr_i[1:0] != 2'b00) ||
+                  (ar_size_i == 3'd3 && ar_addr_i[2:0] != 3'b000);
+  assign reg_req_o = read_first || read_second || write_first || write_second;
+  assign reg_we_o = write_first || write_second;
+  assign reg_addr_o = (write_first || write_second)
+                      ? {awaddr_q[15:2], 2'b00} + (write_second ? 16'd4 : 16'd0)
+                      : {read_addr[15:2], 2'b00} + (read_second ? 16'd4 : 16'd0);
   assign reg_wdata_o = axi_wdata32;
   assign reg_wstrb_o = axi_wstrb32;
 
@@ -120,19 +139,24 @@ module g6lc_net_axi_slave32 #(
       awid_q <= '0;
       awaddr_q <= 16'h0;
       aw_lane_q <= 1'b0;
+      aw_wide_q <= 1'b0;
       aw_bad_q <= 1'b0;
       wdata64_q <= 64'h0;
       wstrb8_q <= 8'h0;
       w_bad_q <= 1'b0;
       bvalid_q <= 1'b0;
       berr_q <= 1'b0;
+      wr_active_q <= 1'b0;
+      wr_err_q <= 1'b0;
     end else begin
       if (aw_valid_i && aw_ready_o) begin
         aw_hold_q <= 1'b1;
         awid_q <= aw_id_i;
         awaddr_q <= aw_addr_i[15:0];
         aw_lane_q <= aw_addr_i[2];
-        aw_bad_q <= aw_len_i != 0 || aw_size_i != 3'd2;
+        aw_wide_q <= aw_size_i == 3'd3;
+        aw_bad_q <= aw_len_i != 0 ||
+                    !(aw_size_i == 3'd2 || (aw_size_i == 3'd3 && aw_addr_i[2:0] == 3'b000));
       end
       if (w_valid_i && w_ready_o) begin
         w_hold_q <= 1'b1;
@@ -140,11 +164,23 @@ module g6lc_net_axi_slave32 #(
         wstrb8_q <= w_strb_i;
         w_bad_q <= !w_last_i;
       end
-      if (write_start) begin
+      if (write_first) begin
+        if (aw_wide_q && !aw_bad_q) begin
+          wr_active_q <= 1'b1;
+          wr_err_q <= reg_error_i;
+        end else begin
+          aw_hold_q <= 1'b0;
+          w_hold_q <= 1'b0;
+          bvalid_q <= 1'b1;
+          berr_q <= reg_error_i || aw_bad_q || w_bad_q;
+        end
+      end
+      if (write_second) begin
+        wr_active_q <= 1'b0;
         aw_hold_q <= 1'b0;
         w_hold_q <= 1'b0;
         bvalid_q <= 1'b1;
-        berr_q <= reg_error_i || aw_bad_q || w_bad_q;
+        berr_q <= reg_error_i || wr_err_q || aw_bad_q || w_bad_q;
       end
       if (bvalid_q && b_ready_i) bvalid_q <= 1'b0;
     end
@@ -156,11 +192,33 @@ module g6lc_net_axi_slave32 #(
       r_data_o <= 64'h0;
       r_resp_o <= 2'b00;
       r_valid_o <= 1'b0;
+      rd_active_q <= 1'b0;
+      rd_bad_q <= 1'b0;
+      rd_err_q <= 1'b0;
+      rd_id_q <= '0;
+      rd_addr_q <= 16'h0;
+      rd_low_q <= 32'h0;
     end else begin
-      if (ar_valid_i && ar_ready_o) begin
-        r_id_o <= ar_id_i;
-        r_data_o <= axi_rdata64;
-        r_resp_o <= (reg_error_i || ar_bad) ? 2'b10 : 2'b00;
+      if (read_first) begin
+        rd_id_q <= ar_id_i;
+        rd_addr_q <= ar_addr_i[15:0];
+        rd_bad_q <= ar_bad;
+        rd_err_q <= reg_error_i;
+        rd_low_q <= reg_rdata_i;
+        if (ar_wide && !ar_bad) begin
+          rd_active_q <= 1'b1;
+        end else begin
+          r_id_o <= ar_id_i;
+          r_data_o <= axi_rdata64;
+          r_resp_o <= (reg_error_i || ar_bad) ? 2'b10 : 2'b00;
+          r_valid_o <= 1'b1;
+        end
+      end
+      if (read_second) begin
+        rd_active_q <= 1'b0;
+        r_id_o <= rd_id_q;
+        r_data_o <= {reg_rdata_i, rd_low_q};
+        r_resp_o <= (reg_error_i || rd_err_q || rd_bad_q) ? 2'b10 : 2'b00;
         r_valid_o <= 1'b1;
       end else if (r_valid_o && r_ready_i) begin
         r_valid_o <= 1'b0;

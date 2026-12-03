@@ -119,6 +119,7 @@ TESTS = [
     # hand-back and refetch) that the PMA declaration makes live.
     ('hyp8_dev_load', 'verif/tests/custom/hyp8_dev_load.S', '80001000'),
     ('hyp8_net_virtio_mmio', 'verif/tests/custom/hyp8_net_virtio_mmio.S', '80001000'),
+    ('hyp8_net_legacy_loopback', 'verif/tests/custom/hyp8_net_legacy_loopback.S', '80001000'),
     ('hyp8_net_virtio_loopback_asm', 'verif/tests/custom/hyp8_net_virtio_loopback_asm.S', '80001000'),
     ('hyp8_net_virtio_txcsum_loopback', 'verif/tests/custom/hyp8_net_virtio_txcsum_loopback.S', '80001000'),
     ('hyp8_net_virtio_cache_coherence', 'verif/tests/custom/hyp8_net_virtio_cache_coherence.S', '80001000'),
