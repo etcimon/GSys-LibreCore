@@ -128,7 +128,78 @@ module tb_g6lc_net_xgmii_loopback;
     end
   endtask
 
+  // XGMII protocol monitor. The 64-bit representation carries two
+  // 32-bit XGMII columns per cycle, so START is legal in lane 0 or lane 4.
+  // The inter-frame gap counts TERMINATE and the following IDLE characters,
+  // but not the next START. Deficit idle counting may reduce an individual
+  // gap to nine characters; the monitor records the distribution rather than
+  // requiring every gap to be the nominal twelve.
   integer lane;
+  integer xmon_errors = 0;
+  integer xmon_in_frame = 0;
+  integer xmon_gap_count = 0;
+  integer xmon_gap_min = 1000000;
+  integer xmon_gap_max = 0;
+  integer xmon_gap_sum = 0;
+  integer xmon_gap_count_total = 0;
+  integer xmon_starts = 0;
+  integer xmon_lane4_starts = 0;
+
+  task automatic xmon_close_gap(input integer start_lane);
+    begin
+      if (xmon_gap_count_total != 0 || xmon_gap_count != 0) begin
+        if (xmon_gap_count < 9) begin
+          $display("FAIL xgmii short ifg %0d before start lane %0d", xmon_gap_count, start_lane);
+          xmon_errors = xmon_errors + 1;
+        end
+        if (xmon_gap_count < xmon_gap_min) xmon_gap_min = xmon_gap_count;
+        if (xmon_gap_count > xmon_gap_max) xmon_gap_max = xmon_gap_count;
+        xmon_gap_sum = xmon_gap_sum + xmon_gap_count;
+        xmon_gap_count_total = xmon_gap_count_total + 1;
+      end
+    end
+  endtask
+
+  always @(posedge xclk) if (rst_n) begin
+    for (int mlane = 0; mlane < 8; mlane++) begin
+      if (xmon_in_frame) begin
+        if (xgmii_ctrl[mlane]) begin
+          if (xgmii_data[mlane*8 +: 8] == 8'hfd) begin
+            xmon_in_frame = 0;
+            xmon_gap_count = 1;
+          end else if (xgmii_data[mlane*8 +: 8] != 8'hfe) begin
+            $display("FAIL xgmii in-frame control lane %0d char %02x", mlane,
+                     xgmii_data[mlane*8 +: 8]);
+            xmon_errors = xmon_errors + 1;
+          end
+        end
+      end else begin
+        if (xgmii_ctrl[mlane]) begin
+          if (xgmii_data[mlane*8 +: 8] == 8'hfb) begin
+            if (mlane != 0 && mlane != 4) begin
+              $display("FAIL xgmii misaligned start lane %0d", mlane);
+              xmon_errors = xmon_errors + 1;
+            end
+            xmon_close_gap(mlane);
+            xmon_starts = xmon_starts + 1;
+            if (mlane == 4) xmon_lane4_starts = xmon_lane4_starts + 1;
+            xmon_in_frame = 1;
+            xmon_gap_count = 0;
+          end else if (xgmii_data[mlane*8 +: 8] == 8'h07) begin
+            if (xmon_starts != 0) xmon_gap_count = xmon_gap_count + 1;
+          end else if (xgmii_data[mlane*8 +: 8] == 8'hfd) begin
+            $display("FAIL xgmii terminate outside frame lane %0d", mlane);
+            xmon_errors = xmon_errors + 1;
+          end
+        end else begin
+          $display("FAIL xgmii data outside frame lane %0d data %02x", mlane,
+                   xgmii_data[mlane*8 +: 8]);
+          xmon_errors = xmon_errors + 1;
+        end
+      end
+    end
+  end
+
   always_ff @(posedge clk) begin
     if (out_valid && out_ready) begin
       for (lane = 0; lane < 8; lane++) begin
@@ -181,9 +252,14 @@ module tb_g6lc_net_xgmii_loopback;
 
     wait (mon_idx == exp_total);
     repeat (8) @(posedge clk);
-    if (errors != 0 || tx_proto || rx_proto || xgmii_tx_underflow || xgmii_tx_proto || xgmii_rx_overflow || xgmii_rx_proto) begin
-      $display("FAIL tb_g6lc_net_xgmii_loopback errors=%0d txproto=%b rxproto=%b xtu=%b xtp=%b xro=%b xrp=%b mon=%0d exp=%0d",
-               errors, tx_proto, rx_proto, xgmii_tx_underflow, xgmii_tx_proto,
+    $display("INFO xgmii monitor starts=%0d lane4=%0d gaps=%0d min=%0d max=%0d sum=%0d errors=%0d",
+             xmon_starts, xmon_lane4_starts, xmon_gap_count_total,
+             xmon_gap_count_total == 0 ? 0 : xmon_gap_min, xmon_gap_max,
+             xmon_gap_sum, xmon_errors);
+    if (errors != 0 || xmon_errors != 0 || xmon_starts != 7 ||
+        tx_proto || rx_proto || xgmii_tx_underflow || xgmii_tx_proto || xgmii_rx_overflow || xgmii_rx_proto) begin
+      $display("FAIL tb_g6lc_net_xgmii_loopback errors=%0d xmon=%0d starts=%0d txproto=%b rxproto=%b xtu=%b xtp=%b xro=%b xrp=%b mon=%0d exp=%0d",
+               errors, xmon_errors, xmon_starts, tx_proto, rx_proto, xgmii_tx_underflow, xgmii_tx_proto,
                xgmii_rx_overflow, xgmii_rx_proto, mon_idx, exp_total);
       $finish(1);
     end
