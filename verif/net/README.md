@@ -39,6 +39,9 @@ layers:
 Scripts use `python3` by default; set `PYTHON` where the interpreter has a
 different name. Remote execution uses the same host and pinned toolchain
 conventions as `verif/regress/remote/testharness_proxy.py`.
+`exec_net_script_remote.py` uploads the small companion-script directory, not
+just the entrypoint, so compositions such as the lint matrix invoking
+`run_soc_net_lint.sh` behave the same remotely as they do locally.
 
 ## Bare-metal full-system regression
 

@@ -44,23 +44,35 @@ def main() -> int:
             raise SystemExit(f"invalid environment name {name!r}")
         env_parts.append(f"{name}={shlex.quote(value)}")
 
-    remote_path = f"/tmp/g6lc-net-{script.stem}-{os.getpid()}.sh"
+    # Upload the small verif/net helper directory, not only the entrypoint:
+    # regression scripts intentionally compose companions such as
+    # run_soc_net_lint.sh. Keeping their relative layout makes that contract
+    # work the same way locally and on the testharness.
+    remote_dir = f"/tmp/g6lc-net-scripts-{os.getpid()}"
+    remote_path = f"{remote_dir}/{script.name}"
     remote = th.Remote(args.host)
     try:
         remote.start_master()
-        if shutil.which("rsync"):
-            remote.push(script, remote_path)
-        else:
-            # Windows development shells often have ssh but not rsync. These
-            # validation scripts are small, so use a base64 shell transfer as
-            # a dependency-free fallback.
-            payload = base64.b64encode(script.read_bytes()).decode("ascii")
-            remote.run(
-                f"printf %s {shlex.quote(payload)} | base64 -d > {shlex.quote(remote_path)}",
-                check=True,
-                capture=True,
-                timeout=20,
-            )
+        remote.run(f"mkdir -p {shlex.quote(remote_dir)}", check=True, capture=True, timeout=10)
+        helpers = sorted(
+            path for path in script.parent.iterdir()
+            if path.is_file() and path.suffix in {".sh", ".py"}
+        )
+        for helper in helpers:
+            helper_remote = f"{remote_dir}/{helper.name}"
+            if shutil.which("rsync"):
+                remote.push(helper, helper_remote)
+            else:
+                # Windows development shells often have ssh but not rsync. These
+                # validation scripts are small, so use a base64 shell transfer as
+                # a dependency-free fallback.
+                payload = base64.b64encode(helper.read_bytes()).decode("ascii")
+                remote.run(
+                    f"printf %s {shlex.quote(payload)} | base64 -d > {shlex.quote(helper_remote)}",
+                    check=True,
+                    capture=True,
+                    timeout=20,
+                )
         prefix = " ".join(env_parts)
         if prefix:
             prefix += " "
@@ -72,7 +84,7 @@ def main() -> int:
         return proc.returncode
     finally:
         try:
-            remote.run(f"rm -f {shlex.quote(remote_path)}", check=False, capture=True, timeout=10)
+            remote.run(f"rm -rf {shlex.quote(remote_dir)}", check=False, capture=True, timeout=10)
         except Exception:
             pass
         remote.close()
