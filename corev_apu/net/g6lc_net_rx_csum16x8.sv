@@ -43,7 +43,7 @@ module g6lc_net_rx_csum16x8 (
     logic [16:0] once;
     logic [16:0] twice;
     begin
-      once = {1'b0, value[15:0]} + {13'h0, value[31:16]};
+      once = {1'b0, value[15:0]} + {1'b0, value[31:16]};
       twice = {1'b0, once[15:0]} + {16'h0, once[16]};
       return twice[15:0];
     end
@@ -62,8 +62,8 @@ module g6lc_net_rx_csum16x8 (
   wire [3:0] ip_ihl = ip_vihl[3:0];
   wire [15:0] ip_total_len = ipword(hdr_q[16*8 +: 8], hdr_q[17*8 +: 8]);
   wire [7:0] ip_proto = hdr_q[23*8 +: 8];
-  wire [15:0] transport_len_w = ip_total_len - {12'h0, ip_ihl, 2'b00};
-  wire [15:0] transport_start_w = 16'd14 + {12'h0, ip_ihl, 2'b00};
+  wire [15:0] transport_len_w = ip_total_len - {8'h0, ip_ihl, 2'b00};
+  wire [15:0] transport_start_w = 16'd14 + {8'h0, ip_ihl, 2'b00};
   wire [15:0] transport_end_w = 16'd14 + ip_total_len;
   wire header_present = hdr_len_q >= 7'd34;
   wire is_ipv4 = header_present && hdr_q[12*8 +: 8] == 8'h08 && hdr_q[13*8 +: 8] == 8'h00 &&
@@ -78,7 +78,7 @@ module g6lc_net_rx_csum16x8 (
   wire proto_ok = proto_tcp || proto_udp;
   wire frag_offset_ok = (hdr_q[20*8 +: 8] & 8'h3f) == 8'h0;
   wire frag_low_ok = hdr_q[21*8 +: 8] == 8'h0;
-  wire total_len_ok = {2'h0, ip_total_len} >= {14'h0, ip_ihl, 2'b00};
+  wire total_len_ok = {2'h0, ip_total_len} >= {12'h0, ip_ihl, 2'b00};
   wire parse_supported = is_ipv4 && ihl_ok && proto_ok &&
                          frag_offset_ok && frag_low_ok &&
                          total_len_ok && min_transport_ok;
@@ -125,7 +125,8 @@ module g6lc_net_rx_csum16x8 (
 
   wire udp_zero_csum = proto_udp && thdr_q[6*8 +: 8] == 8'h0 && thdr_q[7*8 +: 8] == 8'h0;
 
-  integer hb, tb, pl;
+  integer hb, tb;
+  logic [15:0] pl;
   logic [15:0] in_pos;
   logic [3:0] in_len;
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -181,9 +182,9 @@ module g6lc_net_rx_csum16x8 (
       if (pipe_valid_q && parse_supported) begin
         for (tb = 0; tb < 8; tb++) begin
           if (tb < pipe_eff_len) begin
-            pl = pipe_pos_q + tb;  // integer lane position for range compare
-            if (pl >= transport_start_w && pl < (transport_start_w + 20) &&
-                (pl - transport_start_w) < 20)
+            pl = pipe_pos_q + 16'(tb);  // lane position for range compare
+            if (pl >= transport_start_w && pl < (transport_start_w + 16'd20) &&
+                (pl - transport_start_w) < 16'd20)
               thdr_q[(pl - transport_start_w)*8 +: 8] <= pipe_data_q[tb*8 +: 8];
           end
         end
