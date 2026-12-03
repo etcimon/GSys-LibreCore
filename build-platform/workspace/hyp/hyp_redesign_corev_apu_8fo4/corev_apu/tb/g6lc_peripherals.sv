@@ -27,6 +27,7 @@ module g6lc_peripherals #(
     parameter bit NetXgmiiLoopback = 1'b0,
     parameter bit NetPcsLoopback = 1'b0,
     parameter bit NetGearboxLoopback = 1'b0,
+    parameter bit NetSerialLoopback = 1'b0,
     parameter [63:0] NetDeviceFeatures = 64'h0000_0101_0001_002b,
     parameter bit NetCacheInvalEn = 1'b1,
     parameter [47:0] NetMacBase = 48'h02_00_00_00_00_01,
@@ -38,6 +39,7 @@ module g6lc_peripherals #(
     // Validation-only network XGMII/block and PMA clocks for gearbox loopback.
     input  logic       net_xgmii_clk_i ,
     input  logic       net_pma_clk_i   ,
+    input  logic       net_serial_clk_i,
     AXI_BUS.Slave      plic            ,
     AXI_BUS.Slave      uart            ,
     AXI_BUS.Slave      spi             ,
@@ -585,6 +587,37 @@ module g6lc_peripherals #(
     end
 
 
+    // Validation serial-reference clock derivation. net_serial_clk_i is the
+    // serial bit clock. The PMA16 unit clock is sixteen bit periods and the
+    // XGMII/block clock is sixty-six bit periods, preserving the required
+    // 33:8 XGMII/PMA period ratio while allowing the harness time step to
+    // represent the serial bit clock exactly.
+    logic       serial_pma_clk;
+    logic       serial_xgmii_clk;
+    logic [2:0] serial_pma_div_q;
+    logic [5:0] serial_xgmii_div_q;
+    always_ff @(posedge net_serial_clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        serial_pma_div_q <= '0;
+        serial_xgmii_div_q <= '0;
+        serial_pma_clk <= 1'b0;
+        serial_xgmii_clk <= 1'b0;
+      end else begin
+        if (serial_pma_div_q == 3'd7) begin
+          serial_pma_div_q <= '0;
+          serial_pma_clk <= !serial_pma_clk;
+        end else begin
+          serial_pma_div_q <= serial_pma_div_q + 3'd1;
+        end
+        if (serial_xgmii_div_q == 6'd32) begin
+          serial_xgmii_div_q <= '0;
+          serial_xgmii_clk <= !serial_xgmii_clk;
+        end else begin
+          serial_xgmii_div_q <= serial_xgmii_div_q + 6'd1;
+        end
+      end
+    end
+
     // ---------------
     // 4. Ethernet / G6LC virtio-net
     // ---------------
@@ -604,7 +637,7 @@ module g6lc_peripherals #(
 
         g6lc_net_soc_ep64 #(
           .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
-          .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback)),
+          .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),
@@ -621,7 +654,7 @@ module g6lc_peripherals #(
           .irqs_o(net_irqs)
         );
 
-        if (NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback) begin : gen_xgmii_loopback
+        if (NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback) begin : gen_xgmii_loopback
           for (genvar net_xg_port = 0; net_xg_port < NetNumPorts; net_xg_port++) begin : gen_port_xgmii
             logic [63:0] xgmii_wire_d;
             logic [7:0]  xgmii_wire_c;
@@ -636,7 +669,8 @@ module g6lc_peripherals #(
 
             // Gearbox validation uses the remote-driven 33:8 XGMII/PMA clock
             // pair. Legacy direct compositions retain the original clk_i seam.
-            assign phy_clk = (NetGearboxLoopback != 0) ? net_xgmii_clk_i : clk_i;
+            assign phy_clk = (NetSerialLoopback != 0) ? serial_xgmii_clk :
+                             ((NetGearboxLoopback != 0) ? net_xgmii_clk_i : clk_i);
 
             // Hold packet input while the validation PHY performs block-lock
             // training. Idle PCS blocks still flow continuously, so the link
@@ -668,7 +702,7 @@ module g6lc_peripherals #(
               .underflow_o(), .protocol_error_o(), .level_o()
             );
 
-            if (NetPcsLoopback || NetGearboxLoopback) begin : gen_pcs_loop
+            if (NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback) begin : gen_pcs_loop
               logic [63:0] pcs_scr_data;
               logic [1:0]  pcs_scr_hdr;
 
@@ -679,14 +713,17 @@ module g6lc_peripherals #(
                 .bad_block_o()
               );
 
-              if (NetGearboxLoopback) begin : gen_gearbox_loop
-                logic [15:0] gbx_pma_data;
-                logic        gbx_pma_valid;
+              if (NetGearboxLoopback || NetSerialLoopback) begin : gen_gearbox_loop
+                logic [15:0] gbx_tx_pma_data;
+                logic        gbx_tx_pma_valid;
+                logic [15:0] gbx_rx_pma_data;
+                logic        gbx_rx_pma_valid;
                 logic [63:0] gbx_rx_data;
                 logic [1:0]  gbx_rx_hdr;
                 logic        gbx_rx_valid;
                 logic        gbx_block_lock;
                 logic        pcs_rx_block_lock;
+                wire         gbx_pma_clk = NetSerialLoopback ? serial_pma_clk : net_pma_clk_i;
 
                 // The packet gate follows the receive PCS channel lock, not
                 // merely gearbox extraction lock. The channel monitor needs
@@ -698,13 +735,25 @@ module g6lc_peripherals #(
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
                   .payload_i(pcs_scr_data), .hdr_i(pcs_scr_hdr),
                   .valid_i(1'b1), .ready_o(), .overflow_o(),
-                  .pma_clk_i(net_pma_clk_i), .pma_rst_ni(rst_ni),
-                  .pma_data_o(gbx_pma_data), .pma_valid_o(gbx_pma_valid), .underflow_o()
+                  .pma_clk_i(gbx_pma_clk), .pma_rst_ni(rst_ni),
+                  .pma_data_o(gbx_tx_pma_data), .pma_valid_o(gbx_tx_pma_valid), .underflow_o()
                 );
 
+                if (NetSerialLoopback) begin : gen_serial_medium
+                  g6lc_net_pma16_serial_medium i_serial_medium (
+                    .pma_clk_i(gbx_pma_clk), .bit_clk_i(net_serial_clk_i), .rst_ni(rst_ni),
+                    .tx_data_i(gbx_tx_pma_data), .tx_valid_i(gbx_tx_pma_valid),
+                    .rx_data_o(gbx_rx_pma_data), .rx_valid_o(gbx_rx_pma_valid),
+                    .tx_fifo_overrun_o(), .serializer_overrun_o(), .rx_fifo_overrun_o()
+                  );
+                end else begin : gen_parallel_pma_loop
+                  assign gbx_rx_pma_data = gbx_tx_pma_data;
+                  assign gbx_rx_pma_valid = gbx_tx_pma_valid;
+                end
+
                 g6lc_net_pcs64_gearbox_rx i_pcs_gbx_rx (
-                  .pma_clk_i(net_pma_clk_i), .pma_rst_ni(rst_ni),
-                  .pma_data_i(gbx_pma_data), .pma_valid_i(gbx_pma_valid),
+                  .pma_clk_i(gbx_pma_clk), .pma_rst_ni(rst_ni),
+                  .pma_data_i(gbx_rx_pma_data), .pma_valid_i(gbx_rx_pma_valid),
                   .bit_overflow_o(),
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
                   .block_lock_o(gbx_block_lock), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
@@ -906,6 +955,9 @@ module g6lc_peripherals #(
   initial begin
     if (NetGearboxLoopback && NetDataWidth != 64) begin
       $fatal(1, "NetGearboxLoopback requires NetDataWidth=64");
+    end
+    if (NetSerialLoopback && NetDataWidth != 64) begin
+      $fatal(1, "NetSerialLoopback requires NetDataWidth=64");
     end
   end
   //pragma translate_on

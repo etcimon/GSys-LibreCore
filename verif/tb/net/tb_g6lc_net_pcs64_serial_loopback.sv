@@ -102,99 +102,31 @@ module tb_g6lc_net_pcs64_serial_loopback;
 
   // Reference serial medium: gearbox PMA16 units cross into the bit-clock
   // domain, serialize bit 0 first, deserialize contiguously, and cross back
-  // to PMA16 units. Small elastic FIFOs are preloaded before consumption so
-  // the exact 16:1 integer-rate medium does not insert throughput bubbles.
-  logic [15:0] ser_unit_data;
-  logic        ser_unit_valid, ser_unit_ready;
-  logic [4:0]  ser_unit_level;
-  logic        ser_consume_enable = 1'b0;
-  logic        ser_valid, ser_ready, serial_bit, ser_overrun;
-  logic [15:0] deser_unit_data;
-  logic        deser_unit_valid;
-  logic        rx_align;
-  integer      align_count = -1;
-  logic [15:0] rx_unit_data;
-  logic        rx_unit_valid, rx_unit_ready;
-  logic [4:0]  rx_unit_level;
-  logic        rx_consume_enable = 1'b0;
-  logic        ser_in_ready, ser_out_ready;
-  integer      serial_medium_errors = 0;
+  // to PMA16 units. The implementation under test is the reusable validation
+  // medium also instantiated by the full-system serial-loopback harness.
+  logic ser_tx_fifo_overrun, ser_rx_fifo_overrun, ser_overrun;
+  integer serial_medium_errors = 0;
 
-  g6lc_net_async_fifo #(
-    .Width(16), .LogDepth(4)
-  ) ser_unit_fifo (
-    .src_clk_i(pma_clk), .src_rst_ni(rst_n),
-    .src_data_i(gbx_tx_pma_data), .src_valid_i(gbx_tx_pma_valid), .src_ready_o(ser_in_ready),
-    .dst_clk_i(bit_clk), .dst_rst_ni(rst_n),
-    .dst_data_o(ser_unit_data), .dst_valid_o(ser_unit_valid), .dst_ready_i(ser_unit_ready),
-    .dst_level_o(ser_unit_level)
+  g6lc_net_pma16_serial_medium serial_medium (
+    .pma_clk_i(pma_clk), .bit_clk_i(bit_clk), .rst_ni(rst_n),
+    .tx_data_i(gbx_tx_pma_data), .tx_valid_i(gbx_tx_pma_valid),
+    .rx_data_o(gbx_rx_pma_data), .rx_valid_o(gbx_rx_pma_valid),
+    .tx_fifo_overrun_o(ser_tx_fifo_overrun),
+    .serializer_overrun_o(ser_overrun),
+    .rx_fifo_overrun_o(ser_rx_fifo_overrun)
   );
-
-  // Wait for a small elastic backlog, then consume continuously. Since the
-  // source and sink rates are exactly one unit per sixteen bit clocks, that
-  // backlog absorbs gray-pointer synchronization phase without dropping bits.
-  always_ff @(posedge bit_clk or negedge rst_n) begin
-    if (!rst_n) ser_consume_enable <= 1'b0;
-    else if (ser_unit_level >= 5'd6) ser_consume_enable <= 1'b1;
-  end
-
-  assign ser_valid = ser_consume_enable && ser_unit_valid && ser_ready;
-  assign ser_unit_ready = ser_valid;
-
-  g6lc_net_pma16_serializer serial_tx (
-    .bit_clk_i(bit_clk), .rst_ni(rst_n), .data_i(ser_unit_data), .valid_i(ser_valid),
-    .ready_o(ser_ready), .serial_o(serial_bit), .overrun_o(ser_overrun)
-  );
-
-  // Begin deserialization five bit periods after the first serialized unit is
-  // accepted. This deliberately starts the parallel-unit boundary inside the
-  // continuous idle bitstream, forcing the downstream 64B/66B gearbox to use
-  // block-lock/slip rather than receiving a conveniently aligned boundary.
-  always_ff @(posedge bit_clk or negedge rst_n) begin
-    if (!rst_n) begin
-      align_count <= -1;
-    end else begin
-      if (align_count < 0 && ser_valid && ser_ready) align_count <= 0;
-      else if (align_count >= 0 && align_count < 6) align_count <= align_count + 1;
-    end
-  end
-  assign rx_align = (align_count == 5);
-
-  g6lc_net_pma16_deserializer serial_rx (
-    .bit_clk_i(bit_clk), .rst_ni(rst_n), .serial_i(serial_bit), .align_i(rx_align),
-    .data_o(deser_unit_data), .valid_o(deser_unit_valid)
-  );
-
-  g6lc_net_async_fifo #(
-    .Width(16), .LogDepth(4)
-  ) deser_unit_fifo (
-    .src_clk_i(bit_clk), .src_rst_ni(rst_n),
-    .src_data_i(deser_unit_data), .src_valid_i(deser_unit_valid), .src_ready_o(ser_out_ready),
-    .dst_clk_i(pma_clk), .dst_rst_ni(rst_n),
-    .dst_data_o(rx_unit_data), .dst_valid_o(rx_unit_valid), .dst_ready_i(rx_unit_ready),
-    .dst_level_o(rx_unit_level)
-  );
-
-  always_ff @(posedge pma_clk or negedge rst_n) begin
-    if (!rst_n) rx_consume_enable <= 1'b0;
-    else if (rx_unit_level >= 5'd6) rx_consume_enable <= 1'b1;
-  end
-
-  assign rx_unit_ready = rx_consume_enable;
-  assign gbx_rx_pma_valid = rx_consume_enable && rx_unit_valid;
-  assign gbx_rx_pma_data = rx_unit_data;
 
   // The serial medium must never lose a unit. Valid/ready backpressure is
   // internal to the reference composition because the gearbox abstraction
   // itself does not expose a reverse-pressure PMA interface.
   always_ff @(posedge pma_clk) begin
-    if (rst_n && gbx_tx_pma_valid && !ser_in_ready) begin
+    if (rst_n && ser_tx_fifo_overrun) begin
       $display("FAIL serial input fifo overrun at %0t", $time);
       serial_medium_errors = serial_medium_errors + 1;
     end
   end
   always_ff @(posedge bit_clk) begin
-    if (rst_n && deser_unit_valid && !ser_out_ready) begin
+    if (rst_n && ser_rx_fifo_overrun) begin
       $display("FAIL serial output fifo overrun at %0t", $time);
       serial_medium_errors = serial_medium_errors + 1;
     end

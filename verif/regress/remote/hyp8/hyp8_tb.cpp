@@ -760,6 +760,7 @@ done_processing:
     top->rtc_i = 0;
     top->net_xgmii_clk_i = ((main_time * 2) / 33) & 1;
     top->net_pma_clk_i = ((main_time * 2) / 8) & 1;
+    top->net_serial_clk_i = (main_time * 2) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
@@ -768,6 +769,7 @@ done_processing:
     top->clk_i = 1;
     top->net_xgmii_clk_i = ((main_time * 2 + 1) / 33) & 1;
     top->net_pma_clk_i = ((main_time * 2 + 1) / 8) & 1;
+    top->net_serial_clk_i = (main_time * 2 + 1) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
@@ -984,6 +986,7 @@ done_processing:
     // and PMA period 8 core cycles, the required 33:8 (4.125) ratio.
     top->net_xgmii_clk_i = ((main_time * 2) / 33) & 1;
     top->net_pma_clk_i = ((main_time * 2) / 8) & 1;
+    top->net_serial_clk_i = (main_time * 2) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
@@ -993,6 +996,7 @@ done_processing:
     top->clk_i = 1;
     top->net_xgmii_clk_i = ((main_time * 2 + 1) / 33) & 1;
     top->net_pma_clk_i = ((main_time * 2 + 1) / 8) & 1;
+    top->net_serial_clk_i = (main_time * 2 + 1) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
