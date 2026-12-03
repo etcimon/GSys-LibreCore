@@ -6,11 +6,6 @@ BB=/bin/busybox
 echo NETPROBE_INIT
 $BB mount -t proc proc /proc
 $BB mount -t sysfs sysfs /sys
-n=0
-while [ ! -d /sys/class/net/eth0 ] && [ "$n" -lt 60 ]; do
-  n=$((n+1))
-  $BB sleep 1
-done
 echo NETPROBE_DMESG_BEGIN
 $BB dmesg|$BB grep -i -E 'virtio|eth0|random.mac'
 echo NETPROBE_DMESG_END
