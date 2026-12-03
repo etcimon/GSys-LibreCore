@@ -23,6 +23,8 @@ UART = re.compile(rb"\[uart\] (.)", re.DOTALL)
 
 CHECKS = [
     ("linux_banner", re.compile(r"Linux version", re.I)),
+    ("netprobe_init", re.compile(r"NETPROBE_INIT")),
+    ("netprobe_done", re.compile(r"NETPROBE_DONE")),
     ("virtio_mmio", re.compile(r"virtio_mmio", re.I)),
     ("virtio_net", re.compile(r"virtio_net", re.I)),
     ("random_mac", re.compile(r"random mac", re.I)),

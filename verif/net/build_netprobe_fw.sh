@@ -12,6 +12,8 @@
 #   PAYLOAD         Linux kernel payload binary
 #   CROSS_COMPILE   bare-metal RISC-V compiler prefix
 #   EXTRA_BLACKLIST extra comma-separated initcall blacklist entries
+#   PATCH_INITRAMFS patch payload /init to print virtio-net evidence (default 0)
+#   QUIET_BOOT     suppress informational kernel console output (default 0)
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -22,9 +24,16 @@ PAYLOAD=${PAYLOAD:-/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inpu
 CROSS_COMPILE=${CROSS_COMPILE:-/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-}
 EXTRA_BLACKLIST=${EXTRA_BLACKLIST:-}
 INITCALL_DEBUG=${INITCALL_DEBUG:-1}
+PATCH_INITRAMFS=${PATCH_INITRAMFS:-0}
+QUIET_BOOT=${QUIET_BOOT:-0}
 JOBS=${JOBS:-2}
 
 mkdir -p "$OUT"
+if [[ $PATCH_INITRAMFS != 0 ]]; then
+  PATCHED_PAYLOAD=$OUT/linux-payload-netprobe.bin
+  ${PYTHON:-python3} "$ROOT/verif/net/patch_netprobe_initramfs.py" --minimal "$PAYLOAD" "$PATCHED_PAYLOAD"
+  PAYLOAD=$PATCHED_PAYLOAD
+fi
 DTS=$OUT/g6lc-hyp8-netprobe.dts
 DTB=$OUT/g6lc-hyp8-netprobe.dtb
 cp "$DTS_DIR/g6lc-hyp8-linux.dts" "$DTS"
@@ -36,6 +45,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 extra = sys.argv[2]
 initcall_debug = os.environ.get("INITCALL_DEBUG", "1") not in ("0", "false", "False")
+quiet_boot = os.environ.get("QUIET_BOOT", "0") not in ("0", "false", "False")
 text = path.read_text()
 old = 'console=ttyS0,115200 earlycon=sbi maxcpus=1 nokaslr rdinit=/init loglevel=7'
 skip = (
@@ -62,7 +72,10 @@ skip = (
 )
 if extra:
     skip += ',' + extra
-new = old + ' ignore_loglevel'
+if os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False'):
+    skip = skip.replace('populate_rootfs,', '', 1)
+base = old.replace('loglevel=7', 'loglevel=3') if quiet_boot else old
+new = base if quiet_boot else base + ' ignore_loglevel'
 if initcall_debug:
     new += ' initcall_debug'
 new += ' initcall_blacklist=' + skip
