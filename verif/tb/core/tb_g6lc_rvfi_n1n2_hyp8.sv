@@ -10,10 +10,13 @@
 //            pollute a reallocated ALU instruction's mem_wmask/mem_rmask.
 //   S4: a store posted to the speculative queue in its commit cycle is
 //       visible to the commit-side paddr check/output in that same frame.
+//   S5: a late valid LSU write capture for a reused transaction ID does not
+//       make a committing non-store report or assert a write mask.
 //
 // Review mutations (each must fail):
 //   -DG6LC_MUT_RVFI_DROP_ITI    -> fails S1_DROP_SUPPRESSES_ITI
 //   -DG6LC_MUT_RVFI_NO_LR_RMASK -> fails S2_LR_RMASK_SET
+//   -DG6LC_MUT_RVFI_NO_STORE_OP_MASK -> fails S5_REUSED_NONSTORE_WMASK_ZERO
 //
 // PASS token: PASS tb_g6lc_rvfi_n1n2_hyp8
 `include "rvfi_types.svh"
@@ -170,6 +173,30 @@ module tb_g6lc_rvfi_n1n2_hyp8;
     check(rvfi_instr[0].mem_wmask === 8'hff,                        "S4_ZERO_LAT_STORE_WMASK");
     check(rvfi_instr[0].mem_paddr === C.PLEN'(64'h0000_0000_8004_6100),
           "S4_ZERO_LAT_STORE_PADDR");
+
+    probes = '0;
+    probes.instr.decoded_instr_valid[0] = 1'b1;
+    probes.instr.decoded_instr_ack[0]   = 1'b1;
+    probes.instr.issue_pointer[0]       = 5'd11;
+    probes.instr.instruction[0]         = 32'h00c7_c917;
+    tick();
+    probes = '0;
+    probes.instr.lsu_ctrl_valid    = 1'b1;
+    probes.instr.lsu_ctrl_fu       = STORE;
+    probes.instr.lsu_ctrl_op       = SW;
+    probes.instr.lsu_ctrl_be       = 8'hf0;
+    probes.instr.lsu_ctrl_vaddr    = 64'h0000_0000_0000_004c;
+    probes.instr.lsu_ctrl_trans_id = 5'd11;
+    tick();
+    probes = '0;
+    probes.instr.commit_ack[0]         = 1'b1;
+    probes.instr.commit_instr_valid[0] = 1'b1;
+    probes.instr.commit_instr_op[0]    = ADD;
+    probes.instr.commit_pointer[0]     = 5'd11;
+    tick();
+    probes = '0;
+    check(rvfi_instr[0].valid     === 1'b1,  "S5_REUSED_NONSTORE_VALID");
+    check(rvfi_instr[0].mem_wmask === 8'h00, "S5_REUSED_NONSTORE_WMASK_ZERO");
 
     $display("PASS tb_g6lc_rvfi_n1n2_hyp8 checked=%0d", checked);
     $finish;

@@ -394,6 +394,9 @@ static const char *verilog_plusargs[] = {
     // windowed diagnostic probe (ld_state, stq_trace, disp_trace, lsq_trace,
     // commit_trace and the smt_flow_trace LSU/cancel probes).
     "trace_from", "trace_to",
+    // +rvfi_f14_trace (g6lc_rvfi.sv/store_unit.sv): allocation, LSU-mask,
+    // store-completion and commit lifecycle lines inside the common window.
+    "rvfi_f14_trace",
     // T35: store-buffer speculative-queue event trace (core/store_buffer.sv)
     "stq_trace", "stq_lo", "stq_hi",
     // M3 bring-up: I$ state/handshake dump (core/cache_subsystem/g6lc_icache.sv).

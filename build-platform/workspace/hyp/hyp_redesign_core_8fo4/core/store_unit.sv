@@ -582,6 +582,9 @@ assign result_o = lsu_ctrl_i.data;
       pop_st_o = (state_q == WAIT_TRANSLATION) || (state_q == WAIT_STORE_READY);
 `endif
       st_valid = 1'b0;
+      // A translation exception is not a store completion and must not seed
+      // RVFI's non-mutating paddr-capture seam either.
+      st_valid_without_flush = 1'b0;
       state_d  = IDLE;
       valid_o  = 1'b1;
     end
@@ -915,5 +918,34 @@ assign result_o = lsu_ctrl_i.data;
       end
     end
   end
+
+//pragma translate_off
+  // +rvfi_f14_trace companion to g6lc_rvfi: report every non-idle store-unit
+  // transition/completion in the same cycle window. This distinguishes a
+  // completion suppressed by flush, translation exception or cancellation
+  // from a completion that never reached VALID_STORE.
+  bit su_f14_tr;
+  int unsigned su_f14_lo = 0, su_f14_hi = 3000;
+  longint unsigned su_f14_cyc = 0;
+  initial begin
+    su_f14_tr = $test$plusargs("rvfi_f14_trace");
+    void'($value$plusargs("trace_from=%d", su_f14_lo));
+    void'($value$plusargs("trace_to=%d", su_f14_hi));
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) su_f14_cyc <= 0;
+    else         su_f14_cyc <= su_f14_cyc + 1;
+  end
+  always_ff @(posedge clk_i) begin
+    if (su_f14_tr && (su_f14_cyc >= su_f14_lo) && (su_f14_cyc <= su_f14_hi) &&
+        ((state_q != IDLE) || valid_i || flush_i || ex_i.valid)) begin
+      $display("[f14su] c=%0d state=%0d next=%0d tidq=%0d intid=%0d vi=%0d flush=%0d ex=%0d dt Hit=%0d ready=%0d stv=%0d svwf=%0d cancel=%0d live=%0d vaddr=%h paddr=%h",
+               su_f14_cyc, state_q, state_d, trans_id_q, lsu_ctrl_i.trans_id,
+               valid_i, flush_i, ex_i.valid, dtlb_hit_i, st_ready, st_valid,
+               st_valid_without_flush, cancelled_mask_i[trans_id_q], sb_live_i[trans_id_q],
+               lsu_ctrl_i.vaddr, paddr_i);
+    end
+  end
+//pragma translate_on
 
 endmodule

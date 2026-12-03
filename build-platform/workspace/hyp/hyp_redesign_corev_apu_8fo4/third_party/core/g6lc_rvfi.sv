@@ -1303,10 +1303,25 @@ always_comb begin
   // posts it to the speculative queue. The push updates mem_q on this edge,
   // so the commit-side observer must also consider the same-frame push strobe;
   // otherwise a correct zero-latency store looks like a missing capture.
+  function automatic logic rvfi_store_side_effect(fu_op op);
+`ifdef G6LC_MUT_RVFI_NO_STORE_OP_MASK
+    return 1'b1;
+`else
+    return is_amo(op) ||
+           (op inside {SD, SW, SH, SB, HSV_B, HSV_H, HSV_W, HSV_D,
+                       FSD, FSW, FSH, FSB, ACCEL_OP_STORE});
+`endif
+  endfunction
+
   logic [G6LCCfg.NrCommitPorts-1:0] commit_paddr_visible;
   logic [G6LCCfg.NrCommitPorts-1:0][G6LCCfg.PLEN-1:0] commit_paddr_value;
+  logic [G6LCCfg.NrCommitPorts-1:0][(G6LCCfg.XLEN/8)-1:0] commit_mem_wmask;
   always_comb begin
     for (int unsigned i = 0; i < G6LCCfg.NrCommitPorts; i++) begin
+      commit_mem_wmask[i] = rvfi_store_side_effect(commit_instr_op[i])
+                             ? mem_q[commit_pointer[i]].lsu_wmask : '0;
+      if (G6LCCfg.RVA && is_amo_sc(commit_instr_op[i]) && |wdata[i])
+        commit_mem_wmask[i] = '0;
       commit_paddr_visible[i] = mem_q[commit_pointer[i]].paddr_valid;
       commit_paddr_value[i]   = mem_q[commit_pointer[i]].lsu_paddr;
       if (instr.st_push_valid && (instr.st_push_tid == commit_pointer[i])) begin
@@ -1371,9 +1386,7 @@ always_comb begin
       // A store-conditional that fails performs no memory write. The mask is
       // captured at LSU time, before the outcome is known, so it has to be
       // suppressed here where the result is available: rd == 0 is success.
-      rvfi_instr_o[i].mem_wmask <= (G6LCCfg.RVA &&
-                                    is_amo_sc(commit_instr_op[i]) && |wdata[i])
-          ? '0 : mem_q[commit_pointer[i]].lsu_wmask;
+      rvfi_instr_o[i].mem_wmask <= commit_mem_wmask[i];
 
       // For AMO operations, compute the actual write value
       // Note: AMO operations write a computed value to memory, not the original register value
@@ -1531,13 +1544,66 @@ always_comb begin
     assert property (
         @(posedge clk_i) disable iff (!rst_ni)
         (commit_ack[gi] && !ex_commit_valid && !commit_drop[gi] &&
-         mem_q[commit_pointer[gi]].lsu_wmask != '0)
+         commit_mem_wmask[gi] != '0)
         |-> commit_paddr_visible[gi])
-      else $error("rvfi F14: committing store/AMO tid=%0d with no captured paddr (wmask=%b)",
-                  commit_pointer[gi],
+      else $error("rvfi F14: committing store/AMO tid=%0d pc=%h op=%0d with no captured paddr (wmask=%b)",
+                  commit_pointer[gi], commit_instr_pc[gi], commit_instr_op[gi],
                   mem_q[commit_pointer[gi]].lsu_wmask);
   end
 `endif
 `endif
+
+//pragma translate_off
+  // +rvfi_f14_trace: focused per-instruction paddr-capture lifecycle probe. It is
+  // deliberately event based rather than a per-cycle dump: allocation, LSU
+  // mask capture, store/AMO completion visibility, and commit identity are the
+  // four facts needed to distinguish a missing completion from a stale or
+  // reallocated scoreboard slot. +trace_from/+trace_to bound the cycle window.
+  bit f14_tr;
+  int unsigned f14_lo = 0, f14_hi = 3000;
+  longint unsigned f14_cyc = 0;
+  initial begin
+    f14_tr = $test$plusargs("rvfi_f14_trace");
+    void'($value$plusargs("trace_from=%d", f14_lo));
+    void'($value$plusargs("trace_to=%d", f14_hi));
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) f14_cyc <= 0;
+    else         f14_cyc <= f14_cyc + 1;
+  end
+  always_ff @(posedge clk_i) begin
+    if (f14_tr && (f14_cyc >= f14_lo) && (f14_cyc <= f14_hi)) begin
+      for (int unsigned i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
+        if (decoded_instr_valid[i] && decoded_instr_ack[i]) begin
+          $display("[f14rvfi] c=%0d alloc tid=%0d insn=%h flush_unissued=%0d",
+                   f14_cyc, issue_pointer[i], instruction[i], flush_unissued_instr);
+        end
+      end
+      if (lsu_wmask != '0) begin
+        $display("[f14rvfi] c=%0d wcap tid=%0d addr=%h be=%b valid=%0d specmiss=%0d",
+                 f14_cyc, lsu_addr_trans_id, lsu_addr, lsu_wmask,
+                 instr.lsu_ctrl_valid, instr.lsu_ctrl_speculative_load_miss);
+      end
+      if (instr.st_push_valid) begin
+        $display("[f14rvfi] c=%0d stpush tid=%0d paddr=%h prior_valid=%0d",
+                 f14_cyc, instr.st_push_tid, instr.st_push_paddr,
+                 mem_q[instr.st_push_tid].paddr_valid);
+      end
+      if (instr.amo_push_valid) begin
+        $display("[f14rvfi] c=%0d amopush tid=%0d paddr=%h prior_valid=%0d",
+                 f14_cyc, instr.amo_push_tid, instr.amo_push_paddr,
+                 mem_q[instr.amo_push_tid].paddr_valid);
+      end
+      for (int unsigned i = 0; i < G6LCCfg.NrCommitPorts; i++) begin
+        if (commit_ack[i]) begin
+          $display("[f14rvfi] c=%0d commit tid=%0d pc=%h op=%0d wmask=%b pv=%0d ex=%0d drop=%0d cause=%h",
+                   f14_cyc, commit_pointer[i], commit_instr_pc[i], commit_instr_op[i],
+                   mem_q[commit_pointer[i]].lsu_wmask, mem_q[commit_pointer[i]].paddr_valid,
+                   ex_commit_valid, commit_drop[i], ex_commit_cause);
+        end
+      end
+    end
+  end
+//pragma translate_on
 
 endmodule

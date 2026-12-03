@@ -14,10 +14,13 @@ $ make help
 
 `run-rvfi-n1n2-hyp8.sh` builds the isolated `tb_g6lc_rvfi_n1n2_hyp8` leaf with
 Verilator. It checks wrong-path commit-drop suppression, LR read-mask reporting,
-idle-LSU non-pollution, and zero-latency same-cycle store physical-address
-visibility. It also builds the two targeted review mutants and requires each to
-fail its dedicated check. The script skips cleanly when Verilator or the hyp8
-timing workspace is unavailable.
+idle-LSU non-pollution, zero-latency same-cycle store physical-address
+visibility, and suppression of stale write masks when a transaction ID is
+reused by a non-store. It also builds the three targeted review mutants and
+requires each to fail with its dedicated checker or assertion evidence. The
+script skips cleanly when Verilator or the hyp8 timing workspace is unavailable.
+Set `VERILATOR_MAKE_ROOT` only when generation and C++ runtime headers come
+from separate pinned Verilator installations; normally it must remain unset.
 
 `run-stq-zicclsm-hyp8.sh` builds the isolated `tb_g6lc_stq_zicclsm_hyp8`
 leaf. It covers multi-beat equal-transaction commit drain, commit/flush
