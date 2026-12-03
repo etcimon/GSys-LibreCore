@@ -60,9 +60,15 @@ _start:
   lbu   t1, 0x105(s0)
   li    t2, 2
   bne   t1, t2, fail12
+  li    s3, 2000000
+wait_link:
   lhu   t1, 0x106(s0)
   li    t2, 1
-  bne   t1, t2, fail13
+  beq   t1, t2, link_up
+  addi  s3, s3, -1
+  bnez  s3, wait_link
+  j     fail13
+link_up:
   lhu   t1, 0x108(s0)
   bne   t1, t2, fail14
   lhu   t1, 0x10a(s0)
