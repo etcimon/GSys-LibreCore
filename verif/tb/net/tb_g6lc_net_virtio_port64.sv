@@ -70,6 +70,7 @@ module tb_g6lc_net_virtio_port6464;
     put16(16'h2000,16'h0); put16(16'h2002,16'h1); put16(16'h2004,16'h0);
     // TX queue 1 descriptors: header then 60-byte frame payload.
     put64(16'h4000,64'h9000); put32(16'h4008,32'd12); put16(16'h400c,16'h0001); put16(16'h400e,16'd1);
+    for(i=0;i<12;i++) mem[16'h9000+i]=8'h0; // no GSO/checksum offload in this baseline witness
     put64(16'h4010,64'ha000); put32(16'h4018,32'd60); put16(16'h401c,16'h0000); put16(16'h401e,16'h0);
     put16(16'h5000,16'h0); put16(16'h5002,16'h1); put16(16'h5004,16'h0);
     mem[16'ha000]=8'hd0; mem[16'ha001]=8'hd1; mem[16'ha002]=8'hd2; mem[16'ha003]=8'hd3;

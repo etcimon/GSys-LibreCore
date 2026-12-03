@@ -57,9 +57,9 @@ module tb_g6lc_net_virtio_mmio;
 
     wr(16'h070,32'h1);
     wr(16'h070,32'h3);
-    rr(16'h010,tmp); chk(tmp,32'h00010028,"device feature low");
+    rr(16'h010,tmp); chk(tmp,32'h00010029,"device feature low");
     wr(16'h014,1); rr(16'h010,tmp); chk(tmp,32'h00000101,"device feature high");
-    wr(16'h024,0); wr(16'h020,32'h00010028);
+    wr(16'h024,0); wr(16'h020,32'h00010029);
     wr(16'h024,1); wr(16'h020,32'h00000101);
     wr(16'h070,32'h0b);
     rr(16'h070,tmp); chk(tmp,32'h0b,"features ok status");

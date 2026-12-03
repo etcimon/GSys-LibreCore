@@ -13,7 +13,8 @@ module g6lc_net_txq #(
     parameter integer MaxPacketBytes = 2048,
     parameter integer MaxChainDesc = 8,
     parameter integer PayloadReadDepth = 8,
-    parameter bit WideOutput = 1'b0
+    parameter bit WideOutput = 1'b0,
+    parameter bit ChecksumEn = 1'b1
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -52,6 +53,7 @@ module g6lc_net_txq #(
   typedef enum logic [4:0] {
     S_IDLE, S_AVIDX_REQ, S_AVIDX_WAIT, S_AVAIL_REQ, S_AVAIL_WAIT,
     S_DADDR_REQ, S_DADDR_WAIT, S_DMETA_REQ, S_DMETA_WAIT,
+    S_HDR0_REQ, S_HDR0_WAIT, S_HDR1_REQ, S_HDR1_WAIT,
     S_PAYLOAD_RUN, S_CHAIN,
     S_EMIT, S_PUB_ID, S_PUB_LEN, S_PUB_IDX, S_PUB_WAIT, S_DONE
   } state_e;
@@ -68,6 +70,9 @@ module g6lc_net_txq #(
   logic [3:0] chain_count_q;
   logic [15:0] pkt_len_q, emit_pos_q;
   logic fault_q, drop_q;
+  logic [7:0]  virtio_flags_q, virtio_gso_q;
+  logic [15:0] csum_start_q, csum_offset_q;
+  logic        csum_started_q;
 
   // Four-entry emission readahead for the synchronous packet SRAM. Entries are
   // whole aligned 64-bit packet words. Byte mode consumes one word over up to
@@ -116,11 +121,14 @@ module g6lc_net_txq #(
   always_comb begin
     frame8_data_o = 64'h0;
     for (ol = 0; ol < 8; ol++) begin
-      if (ol < frame8_len_o) frame8_data_o[ol*8 +: 8] = emit_word[ol*8 +: 8];
+      if (ol < frame8_len_o) begin
+        frame8_data_o[ol*8 +: 8] = csum_emit_byte(emit_pos_q + 16'(ol),
+                                                  emit_word[ol*8 +: 8]);
+      end
     end
   end
   assign frame_valid_o = (state_q == S_EMIT) && (emit_buf_count_q != 0);
-  assign frame_data_o = emit_word[emit_pos_q[2:0]*8 +: 8];
+  assign frame_data_o = csum_emit_byte(emit_pos_q, emit_word[emit_pos_q[2:0]*8 +: 8]);
   assign frame8_len_o = ({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) >= 18'd8 ? 4'd8 :
       4'(pkt_len_q - emit_pos_q);
   assign frame_last_o = WideOutput ?
@@ -158,6 +166,54 @@ module g6lc_net_txq #(
                             (payload_rsp_end <= 17'(MaxPacketBytes));
   assign pram_write_data = mem_rdata_i;
   assign pram_write_len = payload_rsp_len;
+
+  // Accumulate the transmitted transport checksum while payload bytes are
+  // captured into store-and-forward packet RAM. Responses are contiguous and
+  // in order. If a response starts before csum_start, strip that prefix by
+  // shifting the right-packed memory data down into lane zero.
+  logic [4:0]  csum_skip;
+  logic [4:0]  csum_len5;
+  logic [3:0]  csum_rsp_len;
+  logic [63:0] csum_rsp_data;
+  logic        csum_rsp_valid;
+  logic [15:0] csum_sum, csum_checksum;
+  logic        csum_done_unused;
+  logic [6:0]  csum_shift_bits;
+  logic [16:0] csum_before_start;
+  wire        tx_csum_active = ChecksumEn && virtio_flags_q[0];
+  wire [31:0] csum_insert_pos32 = {16'h0, csum_start_q} + {16'h0, csum_offset_q};
+
+  always_comb begin
+    csum_before_start = {1'b0, csum_start_q} - {1'b0, pkt_len_q};
+    csum_skip = 5'd0;
+    if (pkt_len_q < csum_start_q) begin
+      if (csum_before_start < 17'(payload_rsp_len)) csum_skip = 5'(csum_before_start);
+      else csum_skip = 5'(payload_rsp_len);
+    end
+  end
+  assign csum_len5 = (5'(payload_rsp_len) > csum_skip) ?
+                     (5'(payload_rsp_len) - csum_skip) : 5'd0;
+  assign csum_rsp_len = csum_len5[3:0];
+  assign csum_shift_bits = 7'(csum_skip) << 3;
+  assign csum_rsp_data = mem_rdata_i >> csum_shift_bits;
+  assign csum_rsp_valid = payload_read_rsp && tx_csum_active &&
+                          (csum_rsp_len != 0);
+
+  g6lc_net_csum16x8 i_tx_csum (
+    .clk_i(clk_i), .rst_ni(rst_ni),
+    .valid_i(csum_rsp_valid), .first_i(!csum_started_q), .last_i(1'b0),
+    .data_i(csum_rsp_data), .len_i(csum_rsp_len),
+    .sum_o(csum_sum), .checksum_o(csum_checksum), .done_o(csum_done_unused)
+  );
+
+  function automatic logic [7:0] csum_emit_byte(input logic [15:0] pos,
+                                                input logic [7:0] original);
+    if (tx_csum_active && ({16'h0, pos} == csum_insert_pos32))
+      return csum_checksum[15:8];
+    if (tx_csum_active && ({16'h0, pos} == (csum_insert_pos32 + 32'd1)))
+      return csum_checksum[7:0];
+    return original;
+  endfunction
 
   wire [8:0] pkt_last_word = 9'((pkt_len_q - 16'd1) >> 3);
   wire [3:0] emit_pipe_used = {1'b0, emit_buf_count_q} +
@@ -205,6 +261,16 @@ module g6lc_net_txq #(
         mem_req_valid_o = 1'b1;
         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
         mem_len_o = 3'd0;
+      end
+      S_HDR0_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = desc_addr_q;
+        mem_len_o = 3'd0; // virtio header bytes 0..7
+      end
+      S_HDR1_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_addr_o = desc_addr_q + 64'd8;
+        mem_len_o = 3'd2; // csum_offset bytes 8..9
       end
       S_PAYLOAD_RUN: begin
         mem_req_valid_o = !drop_q && !pl_full && (payload_left_q != 0);
@@ -306,6 +372,11 @@ module g6lc_net_txq #(
       pl_count_q <= '0;
       fault_q <= 1'b0;
       drop_q <= 1'b0;
+      virtio_flags_q <= 8'h0;
+      virtio_gso_q <= 8'h0;
+      csum_start_q <= 16'h0;
+      csum_offset_q <= 16'h0;
+      csum_started_q <= 1'b0;
       notify_clear_o <= 1'b0;
     end else begin
       notify_clear_o <= 1'b0;
@@ -314,6 +385,8 @@ module g6lc_net_txq #(
         pl_wptr_q <= pl_ptr_next(pl_wptr_q);
       end
       if (payload_read_rsp) pl_rptr_q <= pl_ptr_next(pl_rptr_q);
+      if (state_q == S_IDLE) csum_started_q <= 1'b0;
+      else if (csum_rsp_valid) csum_started_q <= 1'b1;
       unique case ({payload_read_fire, payload_read_rsp})
         2'b10: pl_count_q <= pl_count_q + 1'b1;
         2'b01: pl_count_q <= pl_count_q - 1'b1;
@@ -337,11 +410,17 @@ module g6lc_net_txq #(
         pl_count_q <= '0;
         fault_q <= 1'b0;
         drop_q <= 1'b0;
+        virtio_flags_q <= 8'h0;
+        virtio_gso_q <= 8'h0;
+        csum_start_q <= 16'h0;
+        csum_offset_q <= 16'h0;
+        csum_started_q <= 1'b0;
       end else unique case (state_q)
         S_IDLE: begin
           drop_q <= 1'b0;
           pkt_len_q <= 16'h0;
           emit_pos_q <= 16'h0;
+          csum_started_q <= 1'b0;
           if (notify_i && queue_num_i != 0) begin
             notify_clear_o <= 1'b1;
             state_q <= S_AVIDX_REQ;
@@ -433,14 +512,29 @@ module g6lc_net_txq #(
               fault_q <= 1'b1;
               drop_q <= 1'b1;
               payload_left_q <= 32'h0;
+              state_q <= S_CHAIN;
             end else begin
               payload_addr_q <= desc_addr_q + 64'd12;
               payload_left_q <= mem_rdata_i[31:0] - 32'd12;
+              state_q <= S_HDR0_REQ;
             end
           end else begin
             payload_addr_q <= desc_addr_q;
             payload_left_q <= mem_rdata_i[31:0];
+            state_q <= S_CHAIN;
           end
+        end
+
+        S_HDR0_REQ: if (desc_fire) state_q <= S_HDR0_WAIT;
+        S_HDR0_WAIT: if (mem_rsp_valid_i) begin
+          virtio_flags_q <= mem_rdata_i[7:0];
+          virtio_gso_q <= mem_rdata_i[15:8];
+          csum_start_q <= mem_rdata_i[63:48];
+          state_q <= S_HDR1_REQ;
+        end
+        S_HDR1_REQ: if (desc_fire) state_q <= S_HDR1_WAIT;
+        S_HDR1_WAIT: if (mem_rsp_valid_i) begin
+          csum_offset_q <= mem_rdata_i[15:0];
           state_q <= S_CHAIN;
         end
 
@@ -482,8 +576,21 @@ module g6lc_net_txq #(
             drop_q <= 1'b1;
             state_q <= S_PUB_ID;
           end else if (!drop_q && pkt_len_q != 0) begin
-            emit_pos_q <= 16'h0;
-            state_q <= S_EMIT;
+            // GSO is not offered by this controller. Validate the checksum
+            // range before emission; malformed offload metadata is a driver
+            // protocol fault and the packet is consumed/dropped rather than
+            // emitted with a silently wrong checksum.
+            if (virtio_gso_q != 8'h0 ||
+                (tx_csum_active &&
+                 (({16'h0, csum_start_q} >= {16'h0, pkt_len_q}) ||
+                  (csum_insert_pos32 + 32'd2 > {16'h0, pkt_len_q})))) begin
+              fault_q <= 1'b1;
+              drop_q <= 1'b1;
+              state_q <= S_PUB_ID;
+            end else begin
+              emit_pos_q <= 16'h0;
+              state_q <= S_EMIT;
+            end
           end else begin
             state_q <= S_PUB_ID;
           end
@@ -521,6 +628,7 @@ module g6lc_net_txq #(
           drop_q <= 1'b0;
           pkt_len_q <= 16'h0;
           emit_pos_q <= 16'h0;
+          csum_started_q <= 1'b0;
           state_q <= enable_i ? S_AVIDX_REQ : S_IDLE;
         end
         default: state_q <= S_IDLE;

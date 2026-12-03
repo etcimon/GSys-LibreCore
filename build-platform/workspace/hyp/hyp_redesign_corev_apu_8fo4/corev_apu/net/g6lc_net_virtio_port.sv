@@ -9,7 +9,7 @@
 module g6lc_net_virtio_port #(
     parameter integer QueueDepth = 256,
     parameter [47:0] MacAddress = 48'h02_00_00_00_00_01,
-    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_0028,
+    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_0029,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500
 ) (
@@ -109,7 +109,7 @@ module g6lc_net_virtio_port #(
     .packet_dropped_o(rx_drop)
   );
 
-  g6lc_net_txq u_txq (
+  g6lc_net_txq #(.ChecksumEn(DeviceFeatures[0])) u_txq (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .enable_i(queue_enable[1]), .notify_i(notify_pending[1]), .notify_clear_o(tx_nc),
     .desc_base_i(vq_desc[127:64]), .avail_base_i(vq_avail[127:64]), .used_base_i(vq_used[127:64]),
