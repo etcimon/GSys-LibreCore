@@ -81,6 +81,7 @@ EXTRA_GLOBS = [
     'verif/tests/custom/storamic/*',
     'verif/tb/core/tb_g6lc_hyp8_*.sv',
     'verif/tb/core/tb_g6lc_lsq_cam_xwref_hyp8.sv',
+    'verif/net/*',
     'corev_apu/tb/dpi/*',
     'build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/neg/*.sv',
 ]

@@ -1,0 +1,249 @@
+# LibreCore network validation
+
+This directory is the durable system-level network validation entry point. It
+promotes the reusable parts of the one-off `.devin-tmp/netboot*` automation
+into parameterized regressions. The network validation architecture has four
+layers:
+
+1. **Leaf RTL regression** in `verif/tb/net/` — fast local unit and composition
+   tests for CRC/checksum, MAC, packet memory, virtio queues, DMA, invalidation
+   CDC, XGMII, PCS64, gearbox, PMA16 serialization, and clock compensation.
+2. **Full-system bare-metal regression** here — a manifest-pinned hyp8 model is
+   built remotely and runs the `verif/tests/custom/hyp8_net_*.S` witnesses
+   against the real uncore integration.
+3. **Coherence controls** here — the same model and witness are run with the
+   device-write invalidation sideband enabled and disabled. The enabled run
+   must pass and the disabled run must fail in the expected witness-specific
+   way; this prevents false positives caused by coherent polling or software
+   cache maintenance.
+4. **Linux probe evidence** here — a reduced-initcall OpenWrt/OpenSBI payload
+   boots on the full-system model while preserving `virtio_mmio` and
+   `virtio_net`; serial output is analyzed for probe, random-MAC, interface,
+   panic, oops, and BUG evidence.
+
+## Scripts
+
+| Script | Host | Purpose |
+| --- | --- | --- |
+| `build_netboot_closure.sh` | local | Build a manifest-pinned hyp8 closure using `verif/regress/remote/hyp8/build_closure.py`. |
+| `launch_netboot_model.sh` | local | Launch a pinned-toolchain remote model build through `testharness_proxy.py`. |
+| `run_netboot_witnesses.sh` | testharness | Compile and run the bare-metal network witnesses after a model build finishes. |
+| `run_netboot_regression.sh` | local | Orchestrate closure creation, remote build, and witness execution. |
+| `exec_net_script_remote.py` | local | Upload and execute a validation script through the authenticated `testharness_proxy` transport. |
+| `run_soc_net_lint.sh` | testharness/Linux | Run pinned Verilator lint for one production network/SoC mode. |
+| `run_net_lint_matrix.sh` | testharness/Linux | Run the valid width/PHY-mode lint matrix: 8-bit modes 0/1 and 64-bit modes 0/2/3/4. |
+| `build_netprobe_fw.sh` | testharness/Linux | Build the reduced-initcall Linux/OpenSBI probe firmware. |
+| `launch_netprobe.sh` | testharness | Start one long-running Linux probe simulation. |
+| `analyze_netprobe_log.py` | any | Reconstruct serial output, correlate evidence with cycles, and enforce probe gates. |
+
+Scripts use `python3` by default; set `PYTHON` where the interpreter has a
+different name. Remote execution uses the same host and pinned toolchain
+conventions as `verif/regress/remote/testharness_proxy.py`.
+
+## Bare-metal full-system regression
+
+Run the default positive regression with the serial-reference PCS/PMA
+composition:
+
+```sh
+TAG=hyp8-net-mychanges-pgo-build \
+HYP8_NET_SERIAL_LOOPBACK=1 \
+verif/net/run_netboot_regression.sh
+```
+
+Useful modes:
+
+```sh
+# Build only, for example before starting a manual experiment.
+TAG=hyp8-net-mychanges-pgo-build HYP8_NET_SERIAL_LOOPBACK=1 \
+MODE=build verif/net/run_netboot_regression.sh
+
+# Witness-only rerun for an already built model.
+TAG=hyp8-net-mychanges-pgo-build MODE=witnesses \
+verif/net/run_netboot_regression.sh
+```
+
+`run_netboot_regression.sh` writes the closure to
+`.devin-tmp/hyp8-net-closure-$TAG` unless `CLOSURE` is set. The closure remains
+an output artifact; the durable interface is the closure builder and the
+scripts in this directory, not the generated directory.
+
+### Loopback composition controls
+
+Exactly one full-system loopback seam is normally selected for a run:
+
+- `HYP8_NET_XGMII_LOOPBACK=1` — lane-aware XGMII adapters;
+- `HYP8_NET_PCS_LOOPBACK=1` — scrambled block-level PCS channel;
+- `HYP8_NET_GEARBOX_LOOPBACK=1` — gearbox and PCS training composition;
+- `HYP8_NET_SERIAL_LOOPBACK=1` — serial-reference PCS/PMA composition.
+
+The serializer/PMA composition is the strongest current full-system network
+evidence because packets traverse block encode, scrambling, gearboxing,
+parallel-to-serial ordering, deserialization, bit-slip/block-lock,
+descrambling, decode, MAC receive, DMA, cache invalidation, and virtio used-ring
+publication.
+
+Other important controls are:
+
+- `HYP8_NET_DATA_WIDTH=64` — required for the wide PCS/PMA path;
+- `HYP8_NET_CACHE_INVAL_EN=1` — enable device-write invalidations;
+- `HYP8_NET_DEVICE_FEATURES=<hex-or-decimal>` — override the offered virtio
+  feature bitmap for a controlled experiment;
+- `HYP8_NET_MAC_BASE=<48-bit-value>` — override the port MAC base.
+
+## Witness set and coverage contract
+
+The default positive witness list is:
+
+| Witness | Coverage |
+| --- | --- |
+| `hyp8_net_virtio_mmio` | virtio-mmio magic/version/device ID and driver status aperture smoke test. |
+| `hyp8_net_virtio_payload_coherence` | DMA-visible completion counters followed by a fence and payload/zero-padding comparison without software cache maintenance. |
+| `hyp8_net_virtio_txcsum_loopback` | negotiated TX checksum insertion and RX `DATA_VALID` marking through the loopback path. |
+| `hyp8_net_virtio_loopback_asm` | baseline single-frame virtio TX/RX loopback. |
+| `hyp8_net_virtio_cache_coherence` | clean-line cache-coherence witness. |
+| `hyp8_net_virtio_dirty_coherence` | dirty-line cache-coherence witness. |
+| `hyp8_net_virtio_l1line_coherence` | strengthened L1-line coherence witness. |
+| `hyp8_net_virtio_perf8_loopback` | eight-frame batch scaling and native wire counters. |
+| `hyp8_net_virtio_perf32_loopback` | 32-frame batch scaling and native wire counters. |
+
+The payload-coherence witness is deliberately ordered first: it is the most
+direct coherence closure because it waits for DMA-visible completion counters
+rather than polling coherent used-ring memory. Single-frame witnesses should
+report `net_inv_req=9 net_inv_done=9`; the exact count is witness-dependent for
+batched tests.
+
+A witness is not merely present in the repository: it is regression coverage
+only when it is included in `TESTS` or another documented runner. When adding a
+new stable `hyp8_net_*.S` witness, add it to the default list in
+`run_netboot_witnesses.sh` and document its purpose here.
+
+## Coherence negative control
+
+The payload-coherence control pair is mandatory for changes that touch DMA,
+cache invalidation, memory ordering, or the network clock/reset structure.
+
+Positive control:
+
+```sh
+TAG=hyp8-net-example-inval-pgo-build \
+HYP8_NET_SERIAL_LOOPBACK=1 HYP8_NET_CACHE_INVAL_EN=1 \
+TESTS='hyp8_net_virtio_payload_coherence' \
+verif/net/run_netboot_regression.sh
+```
+
+Negative control:
+
+```sh
+TAG=hyp8-net-example-noinval-pgo-build \
+HYP8_NET_SERIAL_LOOPBACK=1 HYP8_NET_CACHE_INVAL_EN=0 \
+TESTS='hyp8_net_virtio_payload_coherence' \
+EXPECT_FAIL_TESTS='hyp8_net_virtio_payload_coherence' \
+verif/net/run_netboot_regression.sh
+```
+
+The positive run must pass. The negative run must reach the witness failure
+rather than merely time out: in the validated control it reported the unique
+payload-mismatch failure (`tohost=4` in the harness encoding, witness fail code
+9) after device completion had already become visible. A timeout is weaker
+evidence because it can mean that no DMA completion occurred at all.
+
+## Lint hygiene
+
+Run production-mode lint on a machine with the pinned toolchain:
+
+```sh
+SRC=/path/to/closure-or-repo \
+TOP=g6lc_soc_top NET_DATA_WIDTH=64 NET_PHY_MODE=4 \
+LOG=/tmp/g6lc-net-mode4-lint.log \
+verif/net/run_soc_net_lint.sh
+```
+
+Useful variants are `NET_PHY_MODE=3` (block PCS seam), `NET_PHY_MODE=4`
+(PMA16/gearbox production seam), and an empty `NET_PHY_MODE` for the harness
+default. For the complete valid-mode sweep, run:
+
+```sh
+SRC=/path/to/closure-or-repo OUT_DIR=/tmp/g6lc-net-lint-matrix \
+verif/net/run_net_lint_matrix.sh
+```
+
+The regression expectation is zero `%Error` entries. Width and conversion
+warnings are triage items, not silent noise, when a change touches the
+corresponding module.
+
+## Linux virtio-net probe
+
+The probe flow is split into firmware construction, simulation launch, and log
+analysis so each artifact can be reused.
+
+On the testharness host, build firmware:
+
+```sh
+OUT=/opt/testharness/runs/hyp8-netprobe-fw/output \
+DTS_DIR=/path/to/closure/verif/regress/remote/hyp8 \
+OPENSBI_DIR=/opt/testharness/runs/hyp8-net-coherent-firmware2/output/opensbi \
+PAYLOAD=/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inputs/linux-payload.bin \
+bash verif/net/build_netprobe_fw.sh
+```
+
+Start the probe against a completed network model:
+
+```sh
+TAG=hyp8-net-myprobe \
+MODEL=/opt/testharness/runs/hyp8-net-mychanges-pgo-build/output/model/Variane_testharness \
+FW=/opt/testharness/runs/hyp8-netprobe-fw/output/fw_payload.elf \
+MAX_CYCLES=300000000 \
+bash verif/net/launch_netprobe.sh
+```
+
+Analyze the result locally or remotely:
+
+```sh
+python3 verif/net/analyze_netprobe_log.py \
+  /opt/testharness/runs/hyp8-net-myprobe/output/run-hyp8.log \
+  --require probe
+```
+
+The probe gate requires `virtio_net` or random-MAC evidence. The packet gate
+additionally requires an `eth0` interface name. Absence of evidence before the
+cycle cap is boot-progress uncertainty, not proof of a device failure; always
+inspect `progress_last`, the serial tail, and panic/oops/BUG hits.
+
+## RVFI and core-integration witnesses
+
+Network regressions run with RVFI checking enabled. The directed
+`hyp8_f14_store_offset` witness is not part of the default network list because
+it is a core store-buffer/RVFI discriminator, but it can be added to `TESTS`
+when validating store/AMO physical-address capture changes:
+
+```sh
+TAG=<existing-tag> MODE=witnesses \
+TESTS='hyp8_f14_store_offset hyp8_net_virtio_mmio hyp8_net_virtio_loopback_asm' \
+verif/net/run_netboot_regression.sh
+```
+
+Do not use a build that defines `G6LC_RVFI_DISABLE_PADDR_ASSERT` as final
+network evidence.
+
+## What remains outside this regression
+
+The following are validation gaps rather than silently accepted behavior:
+
+- Linux virtio-net probe/packet evidence is not yet closed.
+- The legacy narrow/32-bit network aperture has leaf coverage but not a final
+  full-system integration witness.
+- Hardened SerDes integration, board-level timing constraints, BER soak, and
+  ppm-accurate clock compensation remain physical-layer/backend work.
+- Remote evidence must name the exact model tag, closure, loopback mode, and
+  feature bitmap; do not treat an unrecorded passing run as reproducible
+  regression evidence.
+
+## Relationship to `.devin-tmp`
+
+`.devin-tmp` remains appropriate for generated closures, remote logs, and
+experiment-specific watchers. Durable logic belongs here when it is reused:
+closure construction, launch parameterization, witness compilation/execution,
+negative-control expectations, lint invocation, netprobe firmware construction,
+and probe-log analysis. Historical `.devin-tmp/netbootN-*` scripts are evidence
+artifacts, not the regression interface.

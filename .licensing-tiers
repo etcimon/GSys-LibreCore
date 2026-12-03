@@ -175,6 +175,7 @@ T   ai-tensor/**
 T   AGENTS.md
 T   AGENTS-*.md
 T   verif/regress/**
+T   verif/net/**
 T   verif/tb/**
 T   verif/tests/**
 T   verif/sv-timing-tests/**
