@@ -8,6 +8,8 @@
 //            mem_wmask=8'h00 (zero phantom store, complete LR read visibility).
 //   S3 (N2): Idle lsu_ctrl_valid=0 carrying stale STORE fu/be/tid does NOT
 //            pollute a reallocated ALU instruction's mem_wmask/mem_rmask.
+//   S4: a store posted to the speculative queue in its commit cycle is
+//       visible to the commit-side paddr check/output in that same frame.
 //
 // Review mutations (each must fail):
 //   -DG6LC_MUT_RVFI_DROP_ITI    -> fails S1_DROP_SUPPRESSES_ITI
@@ -138,6 +140,36 @@ module tb_g6lc_rvfi_n1n2_hyp8;
     check(rvfi_instr[0].valid     === 1'b1,  "S3_ALU_VALID");
     check(rvfi_instr[0].mem_wmask === 8'h00, "S3_IDLE_LSU_NO_WMASK");
     check(rvfi_instr[0].mem_rmask === 8'h00, "S3_IDLE_LSU_NO_RMASK");
+
+    // ---- S4: a same-cycle store push is visible to the committing store ----
+    probes = '0;
+    probes.instr.decoded_instr_valid[0] = 1'b1;
+    probes.instr.decoded_instr_ack[0]   = 1'b1;
+    probes.instr.issue_pointer[0]       = 5'd9;
+    probes.instr.instruction[0]         = 32'h0290_3023; // sd x9,0(x16)-class store
+    tick();
+    probes = '0;
+    probes.instr.lsu_ctrl_valid    = 1'b1;
+    probes.instr.lsu_ctrl_fu       = STORE;
+    probes.instr.lsu_ctrl_op       = SD;
+    probes.instr.lsu_ctrl_be       = 8'hff;
+    probes.instr.lsu_ctrl_vaddr    = 64'h8004_6100;
+    probes.instr.lsu_ctrl_trans_id = 5'd9;
+    tick();
+    probes = '0;
+    probes.instr.commit_ack[0]         = 1'b1;
+    probes.instr.commit_instr_valid[0] = 1'b1;
+    probes.instr.commit_instr_op[0]    = SD;
+    probes.instr.commit_pointer[0]     = 5'd9;
+    probes.instr.st_push_valid         = 1'b1;
+    probes.instr.st_push_tid           = 5'd9;
+    probes.instr.st_push_paddr         = C.PLEN'(64'h0000_0000_8004_6100);
+    tick();
+    probes = '0;
+    check(rvfi_instr[0].valid     === 1'b1,                         "S4_ZERO_LAT_STORE_VALID");
+    check(rvfi_instr[0].mem_wmask === 8'hff,                        "S4_ZERO_LAT_STORE_WMASK");
+    check(rvfi_instr[0].mem_paddr === C.PLEN'(64'h0000_0000_8004_6100),
+          "S4_ZERO_LAT_STORE_PADDR");
 
     $display("PASS tb_g6lc_rvfi_n1n2_hyp8 checked=%0d", checked);
     $finish;

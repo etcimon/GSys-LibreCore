@@ -1276,11 +1276,11 @@ always_comb begin
       mem_n[lsu_addr_trans_id].lsu_wmask = lsu_wmask;
       mem_n[lsu_addr_trans_id].lsu_wdata = wbdata[STORE_WB];
     end
-    // r76 F14: per-instruction paddr capture — a store enters the
-    // speculative STQ (and an AMO the amo_buffer) strictly before its
-    // own commit, so the record is complete when the entry retires. The
-    // first accept after allocation is the instruction base; a split-store
-    // second beat shares the tid and must not overwrite it.
+    // r76 F14: per-instruction paddr capture. The store/AMO completion
+    // visibility strobe precedes or coincides with its own commit, so the
+    // record is complete when the entry retires. The first completion after
+    // allocation is the instruction base; a split-store second beat shares
+    // the tid and must not overwrite it.
     if (instr.st_push_valid && !mem_n[instr.st_push_tid].paddr_valid) begin
       mem_n[instr.st_push_tid].lsu_paddr   = instr.st_push_paddr;
       mem_n[instr.st_push_tid].paddr_valid = 1'b1;
@@ -1296,6 +1296,27 @@ always_comb begin
       mem_q <= '{default: sb_mem_t'(0)};
     end else begin
       mem_q <= mem_n;
+    end
+  end
+
+  // A store can write back and commit in the same cycle that the store unit
+  // posts it to the speculative queue. The push updates mem_q on this edge,
+  // so the commit-side observer must also consider the same-frame push strobe;
+  // otherwise a correct zero-latency store looks like a missing capture.
+  logic [G6LCCfg.NrCommitPorts-1:0] commit_paddr_visible;
+  logic [G6LCCfg.NrCommitPorts-1:0][G6LCCfg.PLEN-1:0] commit_paddr_value;
+  always_comb begin
+    for (int unsigned i = 0; i < G6LCCfg.NrCommitPorts; i++) begin
+      commit_paddr_visible[i] = mem_q[commit_pointer[i]].paddr_valid;
+      commit_paddr_value[i]   = mem_q[commit_pointer[i]].lsu_paddr;
+      if (instr.st_push_valid && (instr.st_push_tid == commit_pointer[i])) begin
+        if (!commit_paddr_visible[i]) commit_paddr_value[i] = instr.st_push_paddr;
+        commit_paddr_visible[i] = 1'b1;
+      end
+      if (instr.amo_push_valid && (instr.amo_push_tid == commit_pointer[i])) begin
+        if (!commit_paddr_visible[i]) commit_paddr_value[i] = instr.amo_push_paddr;
+        commit_paddr_visible[i] = 1'b1;
+      end
     end
   end
 
@@ -1346,8 +1367,7 @@ always_comb begin
       // commit time, which under OoO issue is not the committing
       // store (hyp8_f14_store_offset reported tohost=0xAD this way).
       rvfi_instr_o[i].mem_paddr <=
-          mem_q[commit_pointer[i]].paddr_valid
-              ? mem_q[commit_pointer[i]].lsu_paddr : mem_paddr;
+          commit_paddr_visible[i] ? commit_paddr_value[i] : mem_paddr;
       // A store-conditional that fails performs no memory write. The mask is
       // captured at LSU time, before the outcome is known, so it has to be
       // suppressed here where the result is available: rd == 0 is success.
@@ -1512,7 +1532,7 @@ always_comb begin
         @(posedge clk_i) disable iff (!rst_ni)
         (commit_ack[gi] && !ex_commit_valid && !commit_drop[gi] &&
          mem_q[commit_pointer[gi]].lsu_wmask != '0)
-        |-> mem_q[commit_pointer[gi]].paddr_valid)
+        |-> commit_paddr_visible[gi])
       else $error("rvfi F14: committing store/AMO tid=%0d with no captured paddr (wmask=%b)",
                   commit_pointer[gi],
                   mem_q[commit_pointer[gi]].lsu_wmask);

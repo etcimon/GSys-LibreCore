@@ -63,5 +63,7 @@ build mutrvfi "+define+G6LC_MUT_STQ_RVFI_BEAT1_OVERWRITE"
 run_fail mutrvfi "STQ_RVFI_BEAT1_EMIT"
 build mutflushvis "+define+G6LC_MUT_STQ_FLUSH_HIDES_ARRIVAL"
 run_fail mutflushvis "STQ_FLUSH_HIDES_ARRIVAL"
+build mutrvfiins "+define+G6LC_MUT_STQ_RVFI_INSERTION_ONLY"
+run_fail mutrvfiins "STQ_FLUSH_COMPLETION_RVFI"
 
-echo "PASS run-stq-zicclsm-hyp8 (positive, oracle negative, five targeted mutants killed)"
+echo "PASS run-stq-zicclsm-hyp8 (positive, oracle negative, six targeted mutants killed)"

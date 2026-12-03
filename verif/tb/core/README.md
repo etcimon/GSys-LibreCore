@@ -9,3 +9,19 @@ Compiles and runs without errors for a few thousand clock cycles under either Ve
 ```
 $ make help
 ```
+
+## hyp8 focused leaf regressions
+
+`run-rvfi-n1n2-hyp8.sh` builds the isolated `tb_g6lc_rvfi_n1n2_hyp8` leaf with
+Verilator. It checks wrong-path commit-drop suppression, LR read-mask reporting,
+idle-LSU non-pollution, and zero-latency same-cycle store physical-address
+visibility. It also builds the two targeted review mutants and requires each to
+fail its dedicated check. The script skips cleanly when Verilator or the hyp8
+timing workspace is unavailable.
+
+`run-stq-zicclsm-hyp8.sh` builds the isolated `tb_g6lc_stq_zicclsm_hyp8`
+leaf. It covers multi-beat equal-transaction commit drain, commit/flush
+interaction, back-to-back commits, pending-store forwarding, and the RVFI
+completion-visibility seam. Its targeted mutants include the historical
+beat-1 overwrite, hidden flush arrival, and insertion-only RVFI capture
+hazards.

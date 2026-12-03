@@ -419,6 +419,8 @@ module tb_g6lc_stq_zicclsm_hyp8
     #1;
     if (commit_ready)
       $fatal(1, "STQ_FLUSH_HIDES_ARRIVAL commit_ready=1 while flush masks beat1 arrival");
+    if (!rvfi_st_v || rvfi_st_paddr !== CFG.PLEN'(64'h8000_7008))
+      $fatal(1, "STQ_FLUSH_COMPLETION_RVFI v=%b paddr=%h", rvfi_st_v, rvfi_st_paddr);
     tick();
     flush = 1'b0;
     valid = 1'b0;
