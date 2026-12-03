@@ -21,6 +21,7 @@ OPENSBI_DIR=${OPENSBI_DIR:-/opt/testharness/runs/hyp8-net-coherent-firmware2/out
 PAYLOAD=${PAYLOAD:-/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inputs/linux-payload.bin}
 CROSS_COMPILE=${CROSS_COMPILE:-/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-}
 EXTRA_BLACKLIST=${EXTRA_BLACKLIST:-}
+INITCALL_DEBUG=${INITCALL_DEBUG:-1}
 JOBS=${JOBS:-2}
 
 mkdir -p "$OUT"
@@ -29,10 +30,12 @@ DTB=$OUT/g6lc-hyp8-netprobe.dtb
 cp "$DTS_DIR/g6lc-hyp8-linux.dts" "$DTS"
 
 ${PYTHON:-python3} - "$DTS" "$EXTRA_BLACKLIST" <<'PYDTS'
+import os
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
 extra = sys.argv[2]
+initcall_debug = os.environ.get("INITCALL_DEBUG", "1") not in ("0", "false", "False")
 text = path.read_text()
 old = 'console=ttyS0,115200 earlycon=sbi maxcpus=1 nokaslr rdinit=/init loglevel=7'
 skip = (
@@ -59,7 +62,10 @@ skip = (
 )
 if extra:
     skip += ',' + extra
-new = old + ' ignore_loglevel initcall_debug initcall_blacklist=' + skip
+new = old + ' ignore_loglevel'
+if initcall_debug:
+    new += ' initcall_debug'
+new += ' initcall_blacklist=' + skip
 if old not in text:
     raise SystemExit('bootargs needle missing')
 path.write_text(text.replace(old, new, 1))

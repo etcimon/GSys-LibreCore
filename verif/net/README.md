@@ -187,6 +187,12 @@ PAYLOAD=/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inputs/linux-pa
 bash verif/net/build_netprobe_fw.sh
 ```
 
+`INITCALL_DEBUG=1` is the default because it provides detailed boot-progress
+evidence. For long-running probe campaigns, `INITCALL_DEBUG=0` keeps the same
+reduced initcall blacklist but omits per-initcall serial tracing, substantially
+reducing console volume while retaining normal kernel information messages such
+as the virtio-net random-MAC report.
+
 Start the probe against a completed network model:
 
 ```sh
