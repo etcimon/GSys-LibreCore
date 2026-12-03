@@ -53,8 +53,9 @@ module g6lc_net_native_regs #(
 
   localparam logic [15:0] NativeBase = 16'hf000;
   localparam logic [31:0] NativeMagic = 32'h4736_4e54; // "G6NT"
-  localparam integer PortStatusBase = 16'h100;
-  localparam integer PortStatusStride = 16'h20;
+  localparam logic [11:0] PortStatusBase = 12'h100;
+  localparam logic [11:0] PortStatusStride = 12'h20;
+  localparam integer PortIdxBits = (NumPorts > 1) ? $clog2(NumPorts) : 1;
 
   logic [31:0] tx_frames_q [0:NumPorts-1];
   logic [31:0] rx_frames_q [0:NumPorts-1];
@@ -66,24 +67,24 @@ module g6lc_net_native_regs #(
   logic        in_window;
   logic [11:0] offset;
   logic [11:0] port_offset;
-  logic [6:0]  counter_port;
-  logic [4:0]  counter_reg;
-  logic        counter_range;
-  logic        completion_range;
-  logic [3:0]  completion_port;
+  logic [PortIdxBits-1:0] counter_port;
+  logic [4:0]             counter_reg;
+  logic                   counter_range;
+  logic                   completion_range;
+  logic [PortIdxBits-1:0] completion_port;
   logic        ctrl_write;
   logic        counter_clear;
 
   assign in_window = addr_i >= NativeBase;
-  assign offset = addr_i - NativeBase;
+  assign offset = 12'(addr_i - NativeBase);
   assign port_offset = offset - 12'(PortStatusBase);
-  assign counter_range = offset >= 12'(PortStatusBase) &&
-                         counter_port < 7'(NumPorts);
-  assign counter_port = 7'(port_offset >> 5);
+  assign counter_range = offset >= PortStatusBase &&
+                         32'(counter_port) < 32'(NumPorts);
+  assign counter_port = PortIdxBits'(port_offset >> 5);
   assign counter_reg = 5'(port_offset[4:0]);
-  assign completion_port = 4'((offset - 12'h030) >> 3);
+  assign completion_port = PortIdxBits'((offset - 12'h030) >> 3);
   assign completion_range = offset >= 12'h030 && offset < 12'h070 &&
-                            completion_port < 4'(NumPorts) && offset[1:0] == 2'b00;
+                            32'(completion_port) < 32'(NumPorts) && offset[1:0] == 2'b00;
   assign ctrl_write = req_i && we_i && in_window && offset == 12'h028;
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
 
@@ -185,7 +186,7 @@ module g6lc_net_native_regs #(
   end
 
   logic unused;
-  assign unused = testmode_i | (|wdata_i) | (|wstrb_i) | offset[11:8];
+  assign unused = |{testmode_i, wdata_i, wstrb_i, offset[11:8]};
 
   initial begin
     if (NumPorts < 1 || NumPorts > 8 || (DataWidth != 8 && DataWidth != 64)) begin

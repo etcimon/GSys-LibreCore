@@ -50,6 +50,10 @@ module g6lc_net_csum16x8 (
     base_sum = first_i ? 16'h0 : sum_q;
     effective_len = eff_len(len_i);
     total = {4'h0, base_sum};
+    word = 16'h0;
+    byte_odd = 1'b0;
+    next_sum = 16'h0;
+    next_odd = 1'b0;
     for (lane = 0; lane < 8; lane++) begin
       if (lane < effective_len) begin
         byte_odd = first_i ? lane[0] : (odd_next_q ^ lane[0]);
