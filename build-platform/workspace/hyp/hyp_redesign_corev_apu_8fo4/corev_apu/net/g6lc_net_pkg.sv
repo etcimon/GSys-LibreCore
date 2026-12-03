@@ -26,7 +26,7 @@ package g6lc_net_pkg;
   // They start above the legacy RX window (0x4000..0x7fff), so the legacy
   // and virtio personalities can coexist without address aliasing.
   localparam logic [15:0] G6LC_NET_VIRTIO_BASE = 16'h8000;
-  localparam integer G6LC_NET_VIRTIO_STRIDE = 16'h200;
+  localparam integer G6LC_NET_VIRTIO_STRIDE = 32'h200;
 
   // Native control/status region. Stock virtio operation must not depend on it.
   localparam logic [15:0] G6LC_NET_NATIVE_BASE = 16'hf000;

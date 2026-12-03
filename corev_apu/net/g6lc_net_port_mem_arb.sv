@@ -111,7 +111,7 @@ module g6lc_net_port_mem_arb #(
       wr_count_q <= '0;
     end else begin
       if (fire) begin
-        turn_q <= (sel == NumPorts-1) ? '0 : sel + 1'b1;
+        turn_q <= (sel == Sw'(NumPorts-1)) ? '0 : sel + 1'b1;
       end
       if (read_fire) begin
         owner_q[rd_wptr_q] <= sel;

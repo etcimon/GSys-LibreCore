@@ -41,7 +41,7 @@ module g6lc_net_packet_ram #(
 
   assign write_len = (write_len_i == 4'd0) ? 4'd8 : write_len_i;
   assign write_lane = write_byte_addr_i[2:0];
-  assign word_addr = write_byte_addr_i[15:3];
+  assign word_addr = 8'(write_byte_addr_i[15:3]);
   assign write_fire = write_valid_i && (write_len != 0) &&
                       (32'(write_byte_addr_i) < ByteDepth);
 
@@ -60,12 +60,12 @@ module g6lc_net_packet_ram #(
     port0_be = 8'h0;
     port1_be = 8'h0;
     for (wb = 0; wb < 8; wb++) begin
-      if (wb < first_len) begin
+      if (wb < 32'(first_len)) begin
         port0_wdata[(write_lane + 3'(wb))*8 +: 8] = write_data_i[wb*8 +: 8];
         port0_be[write_lane + 3'(wb)] = 1'b1;
-      end else if (wb < write_len) begin
-        port1_wdata[(wb - first_len)*8 +: 8] = write_data_i[wb*8 +: 8];
-        port1_be[wb - first_len] = 1'b1;
+      end else if (wb < 32'(write_len)) begin
+        port1_wdata[(wb - 32'(first_len))*8 +: 8] = write_data_i[wb*8 +: 8];
+        port1_be[wb - 32'(first_len)] = 1'b1;
       end
     end
   end

@@ -86,6 +86,8 @@ module g6lc_net_rxq #(
   integer wsl;
 
   wire req_fire = mem_req_valid_o && mem_req_ready_i;
+  wire [15:0] used_idx_next = used_idx_q + 16'd1;
+  wire [15:0] pkt_used_len = pkt_len_q + 16'd12;
   assign busy_o = state_q != S_IDLE || capture_active_q || packet_pending_q;
   assign fault_o = fault_q;
   assign packet_dropped_o = packet_drop_q;
@@ -185,7 +187,7 @@ module g6lc_net_rxq #(
                          (rx_pipe_used < 4'd4);
 
   wire [3:0] chain_write_len = write_batch_len(write_addr_q, write_left_q,
-                                               32'(pkt_len_q + 16'd12 - write_seq_q));
+                                               32'(pkt_len_q) + 32'd12 - 32'(write_seq_q));
   wire [3:0] batch_len_now = (state_q == S_CHAIN) ? chain_write_len : write_len_q;
   wire [15:0] batch_end_seq = write_seq_q + {12'h0, batch_len_now} - 16'd1;
   wire batch_has_payload = (batch_len_now != 0) && (batch_end_seq >= 16'd12);
@@ -302,17 +304,17 @@ module g6lc_net_rxq #(
       end
       S_AVAIL_REQ: begin
         mem_req_valid_o = 1'b1;
-        mem_addr_o = avail_base_i + 64'd4 + {48'h0, ring_pos_q, 1'b0};
+        mem_addr_o = avail_base_i + 64'd4 + (64'(ring_pos_q) << 1);
         mem_len_o = 3'd2;
       end
       S_DADDR_REQ: begin
         mem_req_valid_o = 1'b1;
-        mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+        mem_addr_o = desc_base_i + (64'(desc_idx_q) << 4);
         mem_len_o = 3'd0;
       end
       S_DMETA_REQ: begin
         mem_req_valid_o = 1'b1;
-        mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+        mem_addr_o = desc_base_i + (64'(desc_idx_q) << 4) + 64'd8;
         mem_len_o = 3'd0;
       end
       S_WRITE_REQ: begin
@@ -336,7 +338,7 @@ module g6lc_net_rxq #(
         mem_req_write_o = 1'b1;
         mem_addr_o = (used_elem_a + 64'd4) & ~64'h7;
         mem_wstrb_o = used_elem_a[2] ? 8'h0f : 8'hf0;
-        mem_wdata_o = used_elem_a[2] ? {32'h0,fault_chain_q ? 32'h0 : {16'h0, (pkt_len_q + 16'd12)}}
+        mem_wdata_o = used_elem_a[2] ? {32'h0,fault_chain_q ? 32'h0 : {16'h0, pkt_used_len}}
                                      : {fault_chain_q ? 32'h0 : {16'h0, (pkt_len_q + 16'd12)},32'h0};
       end
       S_PUB_IDX: begin
@@ -344,8 +346,8 @@ module g6lc_net_rxq #(
         mem_req_write_o = 1'b1;
         mem_addr_o = used_base_i & ~64'h7;
         mem_wstrb_o = used_base_i[2] ? 8'hc0 : 8'h0c;
-        mem_wdata_o = used_base_i[2] ? {used_idx_q + 16'd1,48'h0}
-                                     : 64'(used_idx_q + 16'd1) << 16;
+        mem_wdata_o = used_base_i[2] ? {used_idx_next,48'h0}
+                                     : 64'(used_idx_next) << 16;
       end
       default: ;
     endcase
@@ -488,10 +490,10 @@ module g6lc_net_rxq #(
         end
 
         S_CHAIN: begin
-          if (!fault_chain_q && write_seq_q >= pkt_len_q + 16'd12) begin
+          if (!fault_chain_q && write_seq_q >= pkt_used_len) begin
             state_q <= S_PUB_ID;
           end else if (!fault_chain_q && write_left_q == 0) begin
-            if (desc_flags_q[0] && chain_count_q < MaxChainDesc &&
+            if (desc_flags_q[0] && 32'(chain_count_q) < MaxChainDesc &&
                 desc_next_q != desc_idx_q && desc_next_q < queue_num_i) begin
               desc_idx_q <= desc_next_q;
               state_q <= S_DADDR_REQ;
@@ -514,7 +516,7 @@ module g6lc_net_rxq #(
         S_WRITE_REQ: if (req_fire && mem_req_write_o) begin
           write_addr_q <= write_addr_q + 64'(write_len_q);
           write_left_q <= write_left_q - 32'(write_len_q);
-          write_seq_q <= write_seq_q + write_len_q;
+          write_seq_q <= write_seq_q + 16'(write_len_q);
           state_q <= S_CHAIN;
         end
 

@@ -74,7 +74,7 @@ module g6lc_net_mac_tx64 #(
   wire final_fire = in_fire && s_last_i;
   wire [15:0] in_len_next = in_len_q + {12'h0, s_len_i};
 
-  assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+  assign meta_credit_ok = in_frame_q || (32'(frames_in_use_q) < MetaDepth);
   assign s_ready_o = fifo_push_ready && meta_credit_ok &&
                      (!pad_active_q || in_frame_q);
   wire [3:0] pad_chunk = (pad_left_q >= 16'd8) ? 4'd8 : pad_left_q[3:0];
@@ -120,13 +120,13 @@ module g6lc_net_mac_tx64 #(
     integer pos;
     integer fcs_pos;
     begin
-      pos = out_pos_q + lane;
+      pos = 32'(out_pos_q) + lane;
       if (pos < cur_frame_len) begin
         lane_mux = fifo_pop_data[lane*8 +: 8];
       end else if (pos < cur_pad_len) begin
         lane_mux = 8'h00;
       end else begin
-        fcs_pos = pos - cur_pad_len;
+        fcs_pos = pos - 32'(cur_pad_len);
         unique case (fcs_pos)
           0: lane_mux = cur_fcs[7:0];
           1: lane_mux = cur_fcs[15:8];

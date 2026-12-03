@@ -74,7 +74,7 @@ module g6lc_net_mac_rx64 #(
   wire first_capture_fire = capture_fire && !in_frame_q;
   wire final_capture_fire = capture_fire && s_eof_i;
 
-  assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+  assign meta_credit_ok = in_frame_q || (32'(frames_in_use_q) < MetaDepth);
   assign s_ready_o = (rx_state_q == RX_SEARCH) ? 1'b1 :
                      (fifo_push_ready && meta_credit_ok);
   assign protocol_error_o = protocol_error_q;

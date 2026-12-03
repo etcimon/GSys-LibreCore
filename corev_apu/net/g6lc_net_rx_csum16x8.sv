@@ -62,8 +62,8 @@ module g6lc_net_rx_csum16x8 (
   wire [3:0] ip_ihl = ip_vihl[3:0];
   wire [15:0] ip_total_len = ipword(hdr_q[16*8 +: 8], hdr_q[17*8 +: 8]);
   wire [7:0] ip_proto = hdr_q[23*8 +: 8];
-  wire [15:0] transport_len_w = ip_total_len - {8'h0, ip_ihl, 2'b00};
-  wire [15:0] transport_start_w = 16'd14 + {8'h0, ip_ihl, 2'b00};
+  wire [15:0] transport_len_w = ip_total_len - (16'(ip_ihl) << 2);
+  wire [15:0] transport_start_w = 16'd14 + (16'(ip_ihl) << 2);
   wire [15:0] transport_end_w = 16'd14 + ip_total_len;
   wire header_present = hdr_len_q >= 7'd34;
   wire is_ipv4 = header_present && hdr_q[12*8 +: 8] == 8'h08 && hdr_q[13*8 +: 8] == 8'h00 &&

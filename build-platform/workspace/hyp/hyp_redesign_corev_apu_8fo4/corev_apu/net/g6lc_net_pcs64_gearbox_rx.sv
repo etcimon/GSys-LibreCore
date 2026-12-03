@@ -86,7 +86,7 @@ module g6lc_net_pcs64_gearbox_rx #(
     bit_overflow_v = 1'b0;
 
     if (pma_valid_i) begin
-      if (count_v > (BitBufWidth-UnitBits)) begin
+      if (32'(count_v) > (BitBufWidth-UnitBits)) begin
         bit_overflow_v = 1'b1;
       end else begin
         // Bits beyond count_q are invariantly zero, so OR-appending the
@@ -100,7 +100,7 @@ module g6lc_net_pcs64_gearbox_rx #(
     if (slip_pma && (count_v != 0)) begin
       bits_v = bits_v >> 1;
       count_v = count_v - 8'd1;
-    end else if (count_v >= BlockBits) begin
+    end else if (32'(count_v) >= BlockBits) begin
       extracted_block = bits_v[BlockBits-1:0];
       bits_v = bits_v >> BlockBits;
       count_v = count_v - 8'(BlockBits);

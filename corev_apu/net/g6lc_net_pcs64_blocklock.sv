@@ -33,7 +33,7 @@ module g6lc_net_pcs64_blocklock (
 
   assign hdr_valid = (hdr_i == 2'b01) || (hdr_i == 2'b10);
   assign enter_invalid = !hdr_valid;
-  assign oldest_invalid = (header_count_q == WindowHeaders) && !valid_window_q[WindowHeaders-1];
+  assign oldest_invalid = (header_count_q == 7'(WindowHeaders)) && !valid_window_q[WindowHeaders-1];
 
   always_comb begin
     invalid_count_v = invalid_count_q;
@@ -54,7 +54,7 @@ module g6lc_net_pcs64_blocklock (
       slip_o <= 1'b0;
     end else if (test_en_i) begin
       valid_window_q <= {valid_window_q[WindowHeaders-2:0], hdr_valid};
-      if (header_count_q != WindowHeaders) begin
+      if (header_count_q != 7'(WindowHeaders)) begin
         header_count_q <= header_count_q + 7'd1;
       end
       invalid_count_q <= invalid_count_v;
@@ -62,15 +62,15 @@ module g6lc_net_pcs64_blocklock (
 
       if (!block_lock_o) begin
         if (hdr_valid) begin
-          if (valid_count_q == LockValidHeaders-1) begin
+          if (valid_count_q == 7'(LockValidHeaders-1)) begin
             block_lock_o <= 1'b1;
-            valid_count_q <= LockValidHeaders;
+            valid_count_q <= 7'(LockValidHeaders);
           end else begin
             valid_count_q <= valid_count_q + 7'd1;
           end
         end else begin
           valid_count_q <= '0;
-          if (invalid_count_q == UnlockInvalidHeaders-1) begin
+          if (invalid_count_q == 7'(UnlockInvalidHeaders-1)) begin
             slip_o <= 1'b1;
             valid_window_q <= '0;
             header_count_q <= '0;
@@ -78,8 +78,8 @@ module g6lc_net_pcs64_blocklock (
           end
         end
       end else begin
-        valid_count_q <= LockValidHeaders;
-        if (invalid_count_v >= UnlockInvalidHeaders) begin
+        valid_count_q <= 7'(LockValidHeaders);
+        if (invalid_count_v >= 7'(UnlockInvalidHeaders)) begin
           block_lock_o <= 1'b0;
           valid_count_q <= '0;
           slip_o <= 1'b1;
