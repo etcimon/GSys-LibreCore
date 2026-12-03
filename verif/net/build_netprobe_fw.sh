@@ -20,6 +20,7 @@
 #   MEMORY_SIZE    probe DRAM bytes in hex (default 0x10000000)
 #   FDT_ADDR       OpenSBI payload FDT address (default 0x88000000)
 #   NO_OPENSBI_PRINTS patch a private OpenSBI copy to suppress boot-banner printing (default 0)
+#   DROP_EXTERNAL_INITRD remove stale linux,initrd-start/end properties (default: PATCH_INITRAMFS)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,6 +44,8 @@ JOBS=${JOBS:-2}
 MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
 FDT_ADDR=${FDT_ADDR:-0x88000000}
 NO_OPENSBI_PRINTS=${NO_OPENSBI_PRINTS:-0}
+DROP_EXTERNAL_INITRD=${DROP_EXTERNAL_INITRD:-$PATCH_INITRAMFS}
+export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
@@ -62,7 +65,7 @@ from pathlib import Path
 out = Path(sys.argv[3])
 text = Path(sys.argv[2]).read_text()
 old = "reg = <0x0 0x80000000 0x0 0x10000000>;"
-new = "reg = <0x0 0x80000000 0x0 " + sys.argv[4][2:] + ">;"
+new = "reg = <0x0 0x80000000 0x0 " + sys.argv[4] + ">;"
 if old not in text:
     raise SystemExit("memory reg needle missing")
 out.write_text(text.replace(old, new, 1))
@@ -105,6 +108,10 @@ if extra:
     skip += ',' + extra
 if os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False'):
     skip = skip.replace('populate_rootfs,', '', 1)
+if os.environ.get('DROP_EXTERNAL_INITRD', '0') not in ('0', 'false', 'False'):
+    nl = chr(10)
+    text = nl.join(line for line in text.splitlines()
+                    if 'linux,initrd-start' not in line and 'linux,initrd-end' not in line) + nl
 if os.environ.get('NET_STACK', '0') not in ('0', 'false', 'False'):
     keep = {'inet_init'}
     skip = ','.join(x for x in skip.split(',') if x not in keep)
