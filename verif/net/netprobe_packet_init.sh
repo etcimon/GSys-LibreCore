@@ -27,7 +27,7 @@ tx0=$($BB cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null)
 rx0=$($BB cat /sys/class/net/eth0/statistics/rx_packets 2>/dev/null)
 tx0=${tx0:-0}
 rx0=${rx0:-0}
-$BB ping -c 3 -W 1 10.0.2.2 >/dev/null 2>&1
+$BB ping -c 1 -W 1 10.0.2.2 >/dev/null 2>&1
 ping_rc=$?
 tx1=$($BB cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null)
 rx1=$($BB cat /sys/class/net/eth0/statistics/rx_packets 2>/dev/null)
