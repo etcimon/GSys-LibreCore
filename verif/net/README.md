@@ -230,7 +230,11 @@ removes the stale `linux,initrd-start/end` properties that otherwise describe
 an external image OpenSBI never loads. `FAST_OPENSBI_MEM` defaults on with
 `NO_OPENSBI_PRINTS` and patches only the private copy with word-wise
 `memset`/`memcpy`; this is a simulation-time acceleration of firmware library
-code, not a DUT behavior change. The patcher locates
+code, not a DUT behavior change. `FAST_OPENSBI_COMPILE` similarly removes the
+private copy's frame-pointer/sibling-call inhibition. Quiet boots omit
+`earlycon=sbi` by default because early bootconsole output costs millions of
+cycles through the SBI console path; set `EARLYCON=1` to retain it. The patcher
+locates
 the gzip-compressed newc initramfs embedded in the Linux payload, replaces only
 its `init` entry in memory, recompresses with deterministic `gzip -n -9`, and
 writes the stream back inside the original byte capacity. `build_netprobe_fw.sh`

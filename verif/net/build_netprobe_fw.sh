@@ -22,6 +22,8 @@
 #   NO_OPENSBI_PRINTS patch a private OpenSBI copy to suppress boot-banner printing (default 0)
 #   DROP_EXTERNAL_INITRD remove stale linux,initrd-start/end properties (default: PATCH_INITRAMFS)
 #   FAST_OPENSBI_MEM patch the private OpenSBI copy with word-wise memset/memcpy (default: NO_OPENSBI_PRINTS)
+#   FAST_OPENSBI_COMPILE omit frame-pointer/sibling-call inhibition in the private copy (default: FAST_OPENSBI_MEM)
+#   EARLYCON      retain earlycon=sbi (default 1, or 0 with QUIET_BOOT=1)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -47,7 +49,11 @@ FDT_ADDR=${FDT_ADDR:-0x88000000}
 NO_OPENSBI_PRINTS=${NO_OPENSBI_PRINTS:-0}
 DROP_EXTERNAL_INITRD=${DROP_EXTERNAL_INITRD:-$PATCH_INITRAMFS}
 FAST_OPENSBI_MEM=${FAST_OPENSBI_MEM:-$NO_OPENSBI_PRINTS}
-export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD
+FAST_OPENSBI_COMPILE=${FAST_OPENSBI_COMPILE:-$FAST_OPENSBI_MEM}
+if [[ -z ${EARLYCON+x} ]]; then
+  if [[ $QUIET_BOOT != 0 ]]; then EARLYCON=0; else EARLYCON=1; fi
+fi
+export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD EARLYCON
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
@@ -118,6 +124,8 @@ if os.environ.get('NET_STACK', '0') not in ('0', 'false', 'False'):
     keep = {'inet_init'}
     skip = ','.join(x for x in skip.split(',') if x not in keep)
 base = old.replace('loglevel=7', 'loglevel=3') if quiet_boot else old
+if os.environ.get('EARLYCON', '1') in ('0', 'false', 'False'):
+    base = base.replace('earlycon=sbi ', '', 1)
 new = base if quiet_boot else base + ' ignore_loglevel'
 if initcall_debug:
     new += ' initcall_debug'
@@ -132,12 +140,13 @@ dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
 test -s "$PAYLOAD"
 test -d "$OPENSBI_DIR"
-if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 ]]; then
+if [[ $NO_OPENSBI_PRINTS != 0 || $FAST_OPENSBI_MEM != 0 || $FAST_OPENSBI_COMPILE != 0 ]]; then
   OPENSBI_WORK=$OUT/opensbi-src
   if [[ ! -d $OPENSBI_WORK ]]; then cp -a "$OPENSBI_DIR" "$OPENSBI_WORK"; fi
   patch_flags=()
   if [[ $NO_OPENSBI_PRINTS != 0 ]]; then patch_flags+=(--no-boot-prints); fi
   if [[ $FAST_OPENSBI_MEM != 0 ]]; then patch_flags+=(--fast-mem); fi
+  if [[ $FAST_OPENSBI_COMPILE != 0 ]]; then patch_flags+=(--fast-build); fi
   python3 "$NET_DIR/patch_opensbi_probe.py" "$OPENSBI_WORK" "${patch_flags[@]}"
   echo "OpenSBI probe patches applied in private copy: ${patch_flags[*]}"
   OPENSBI_DIR=$OPENSBI_WORK

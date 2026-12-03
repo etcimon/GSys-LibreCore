@@ -98,17 +98,27 @@ byte_copy:
     string_path.write_text(text)
 
 
+def patch_fast_build(makefile_path: Path) -> None:
+    text = makefile_path.read_text()
+    needle = "CFLAGS		+=	-fno-omit-frame-pointer -fno-optimize-sibling-calls"
+    if needle in text:
+        makefile_path.write_text(text.replace(needle, "CFLAGS		+=	-fomit-frame-pointer", 1))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("opensbi", type=Path)
     parser.add_argument("--no-boot-prints", action="store_true")
     parser.add_argument("--fast-mem", action="store_true")
+    parser.add_argument("--fast-build", action="store_true")
     args = parser.parse_args()
     if args.no_boot_prints:
         patch_fw_options(args.opensbi / "firmware/fw_payload.S")
         patch_boot_prints(args.opensbi / "lib/sbi/sbi_init.c")
     if args.fast_mem:
         patch_fast_mem(args.opensbi / "lib/sbi/sbi_string.c")
+    if args.fast_build:
+        patch_fast_build(args.opensbi / "Makefile")
 
 
 if __name__ == "__main__":
