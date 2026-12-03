@@ -14,7 +14,7 @@
 #   EXTRA_BLACKLIST extra comma-separated initcall blacklist entries
 #   PATCH_INITRAMFS patch payload /init to print virtio-net evidence (default 0)
 #   INIT_SCRIPT    optional replacement init script for PATCH_INITRAMFS=1
-#   NET_STACK      retain IPv4/packet initcalls needed for packet evidence (default 0)
+#   NET_STACK      retain the IPv4 initcall needed for packet evidence (default 0)
 #   QUIET_BOOT     suppress informational kernel console output (default 0)
 #   SRC            repository/closure root for DTS inputs when executed outside the repo
 set -euo pipefail
@@ -87,7 +87,7 @@ if extra:
 if os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False'):
     skip = skip.replace('populate_rootfs,', '', 1)
 if os.environ.get('NET_STACK', '0') not in ('0', 'false', 'False'):
-    keep = {'inet_init', 'inet6_init', 'packet_init'}
+    keep = {'inet_init'}
     skip = ','.join(x for x in skip.split(',') if x not in keep)
 base = old.replace('loglevel=7', 'loglevel=3') if quiet_boot else old
 new = base if quiet_boot else base + ' ignore_loglevel'

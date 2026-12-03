@@ -218,7 +218,7 @@ INITCALL_DEBUG=0 QUIET_BOOT=1 PATCH_INITRAMFS=1 OUT=/opt/testharness/runs/hyp8-n
 `PATCH_INITRAMFS=1` invokes `patch_netprobe_initramfs.py`. `SRC` may be set to
 an extracted closure/repository root when the script is executed from an uploaded
 helper directory; `INIT_SCRIPT` selects a replacement `/init`, and `NET_STACK=1`
-retains the IPv4/packet initcalls needed by packet witnesses. The patcher locates
+retains the IPv4 initcall needed by packet witnesses. The patcher locates
 the gzip-compressed newc initramfs embedded in the Linux payload, replaces only
 its `init` entry in memory, recompresses with deterministic `gzip -n -9`, and
 writes the stream back inside the original byte capacity. `build_netprobe_fw.sh`
@@ -235,8 +235,7 @@ state, emits `NETPROBE_DONE`, and powers off if possible. Because evidence is
 recovered from the kernel ring buffer, `QUIET_BOOT=1` can suppress informational
 serial output without losing the virtio probe evidence.
 
-For packet evidence, use the packet witness init and retain the IPv4/packet
-networking initcalls:
+For packet evidence, use the packet witness init and retain the IPv4 networking initcall:
 
 ```sh
 INITCALL_DEBUG=0 QUIET_BOOT=1 PATCH_INITRAMFS=1 NET_STACK=1 \
