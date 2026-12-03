@@ -25,6 +25,9 @@ CHECKS = [
     ("linux_banner", re.compile(r"Linux version", re.I)),
     ("netprobe_init", re.compile(r"NETPROBE_INIT")),
     ("netprobe_done", re.compile(r"NETPROBE_DONE")),
+    ("packet_pass", re.compile(r"NETPROBE_PACKET_PASS")),
+    ("packet_fail", re.compile(r"NETPROBE_PACKET_FAIL")),
+    ("packet_count", re.compile(r"NETPROBE_PACKET_COUNT")),
     ("virtio_mmio", re.compile(r"virtio_mmio", re.I)),
     ("virtio_net", re.compile(r"virtio_net", re.I)),
     ("random_mac", re.compile(r"random mac", re.I)),
@@ -101,9 +104,9 @@ def main() -> int:
     if args.require == "probe":
         probe = re.search(r"virtio_net", text, re.I) or re.search(r"random mac", text, re.I)
         return 0 if probe else 1
-    probe = re.search(r"virtio_net|random mac", text, re.I)
-    iface = re.search(r"\beth0\b", text, re.I)
-    return 0 if probe and iface else 1
+    # Packet closure is stricter than interface visibility: the initramfs
+    # witness must have observed both TX and RX packet counters increasing.
+    return 0 if re.search(r"NETPROBE_PACKET_PASS", text) else 1
 
 
 if __name__ == "__main__":

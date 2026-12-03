@@ -13,25 +13,37 @@
 #   CROSS_COMPILE   bare-metal RISC-V compiler prefix
 #   EXTRA_BLACKLIST extra comma-separated initcall blacklist entries
 #   PATCH_INITRAMFS patch payload /init to print virtio-net evidence (default 0)
+#   INIT_SCRIPT    optional replacement init script for PATCH_INITRAMFS=1
+#   NET_STACK      retain IPv4/packet initcalls needed for packet evidence (default 0)
 #   QUIET_BOOT     suppress informational kernel console output (default 0)
+#   SRC            repository/closure root for DTS inputs when executed outside the repo
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$NET_DIR/../.." && pwd)
+SRC=${SRC:-$ROOT}
 OUT=${OUT:?set OUT to the firmware output directory}
-DTS_DIR=${DTS_DIR:-$ROOT/verif/regress/remote/hyp8}
+DTS_DIR=${DTS_DIR:-$SRC/verif/regress/remote/hyp8}
 OPENSBI_DIR=${OPENSBI_DIR:-/opt/testharness/runs/hyp8-net-coherent-firmware2/output/opensbi}
 PAYLOAD=${PAYLOAD:-/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inputs/linux-payload.bin}
 CROSS_COMPILE=${CROSS_COMPILE:-/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-}
 EXTRA_BLACKLIST=${EXTRA_BLACKLIST:-}
 INITCALL_DEBUG=${INITCALL_DEBUG:-1}
 PATCH_INITRAMFS=${PATCH_INITRAMFS:-0}
+NET_STACK=${NET_STACK:-0}
+INIT_SCRIPT=${INIT_SCRIPT:-}
+if [[ -z $INIT_SCRIPT && $NET_STACK != 0 && -f $NET_DIR/netprobe_packet_init.sh ]]; then
+  INIT_SCRIPT=$NET_DIR/netprobe_packet_init.sh
+fi
 QUIET_BOOT=${QUIET_BOOT:-0}
 JOBS=${JOBS:-2}
 
 mkdir -p "$OUT"
 if [[ $PATCH_INITRAMFS != 0 ]]; then
   PATCHED_PAYLOAD=$OUT/linux-payload-netprobe.bin
-  ${PYTHON:-python3} "$ROOT/verif/net/patch_netprobe_initramfs.py" --minimal "$PAYLOAD" "$PATCHED_PAYLOAD"
+  patch_args=(--minimal "$PAYLOAD" "$PATCHED_PAYLOAD")
+  if [[ -n $INIT_SCRIPT ]]; then patch_args+=(--init-script "$INIT_SCRIPT"); fi
+  ${PYTHON:-python3} "$NET_DIR/patch_netprobe_initramfs.py" "${patch_args[@]}"
   PAYLOAD=$PATCHED_PAYLOAD
 fi
 DTS=$OUT/g6lc-hyp8-netprobe.dts
@@ -74,6 +86,9 @@ if extra:
     skip += ',' + extra
 if os.environ.get('PATCH_INITRAMFS', '0') not in ('0', 'false', 'False'):
     skip = skip.replace('populate_rootfs,', '', 1)
+if os.environ.get('NET_STACK', '0') not in ('0', 'false', 'False'):
+    keep = {'inet_init', 'inet6_init', 'packet_init'}
+    skip = ','.join(x for x in skip.split(',') if x not in keep)
 base = old.replace('loglevel=7', 'loglevel=3') if quiet_boot else old
 new = base if quiet_boot else base + ' ignore_loglevel'
 if initcall_debug:

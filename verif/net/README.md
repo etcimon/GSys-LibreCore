@@ -33,6 +33,7 @@ layers:
 | `run_soc_net_lint.sh` | testharness/Linux | Run pinned Verilator lint for one production network/SoC mode. |
 | `run_net_lint_matrix.sh` | testharness/Linux | Run the valid width/PHY-mode lint matrix: 8-bit modes 0/1 and 64-bit modes 0/2/3/4. |
 | `build_netprobe_fw.sh` | testharness/Linux | Build the reduced-initcall Linux/OpenSBI probe firmware. |
+| `netprobe_packet_init.sh` | initramfs | Optional probe `/init` that brings up `eth0`, transmits ping-triggered traffic, and requires TX/RX packet-counter growth. |
 | `launch_netprobe.sh` | testharness | Start one long-running Linux probe simulation. |
 | `analyze_netprobe_log.py` | any | Reconstruct serial output, correlate evidence with cycles, and enforce probe gates. |
 
@@ -214,21 +215,42 @@ and the patched initramfs shell:
 INITCALL_DEBUG=0 QUIET_BOOT=1 PATCH_INITRAMFS=1 OUT=/opt/testharness/runs/hyp8-netprobe-fastfw bash verif/net/build_netprobe_fw.sh
 ```
 
-`PATCH_INITRAMFS=1` invokes `patch_netprobe_initramfs.py`. The patcher locates
+`PATCH_INITRAMFS=1` invokes `patch_netprobe_initramfs.py`. `SRC` may be set to
+an extracted closure/repository root when the script is executed from an uploaded
+helper directory; `INIT_SCRIPT` selects a replacement `/init`, and `NET_STACK=1`
+retains the IPv4/packet initcalls needed by packet witnesses. The patcher locates
 the gzip-compressed newc initramfs embedded in the Linux payload, replaces only
 its `init` entry in memory, recompresses with deterministic `gzip -n -9`, and
 writes the stream back inside the original byte capacity. `build_netprobe_fw.sh`
 passes `--minimal`, reducing the initramfs to the probe shell, dynamically
-linked BusyBox, its runtime libraries, and the console device nodes; this avoids
+linked BusyBox, its runtime libraries, console device nodes, and the small
+`ifconfig`/`ip`/`ping` BusyBox symlinks; this avoids
 simulating decompression and unpacking of the full OpenWrt rootfs. The build
 also removes `populate_rootfs` from the initcall blacklist in this mode because
 the probe evidence collector must actually unpack and run as `/init`.
 
-The replacement shell mounts `/proc` and `/sys`, prints virtio/eth0 evidence
-filtered from `dmesg`, prints virtio device and network-interface sysfs state,
-emits `NETPROBE_DONE`, and powers off if possible. Because evidence is recovered
-from the kernel ring buffer, `QUIET_BOOT=1` can suppress informational serial
-output without losing the virtio probe evidence.
+The default replacement shell mounts `/proc` and `/sys`, prints virtio/eth0
+evidence filtered from `dmesg`, prints virtio device and network-interface sysfs
+state, emits `NETPROBE_DONE`, and powers off if possible. Because evidence is
+recovered from the kernel ring buffer, `QUIET_BOOT=1` can suppress informational
+serial output without losing the virtio probe evidence.
+
+For packet evidence, use the packet witness init and retain the IPv4/packet
+networking initcalls:
+
+```sh
+INITCALL_DEBUG=0 QUIET_BOOT=1 PATCH_INITRAMFS=1 NET_STACK=1 \
+INIT_SCRIPT=/opt/testharness/runs/closure/verif/net/netprobe_packet_init.sh \
+OUT=/opt/testharness/runs/hyp8-netprobe-packetfw \
+bash verif/net/build_netprobe_fw.sh
+```
+
+The packet witness assigns `10.0.2.15/24` to `eth0`, issues ping-triggered ARP
+traffic toward `10.0.2.2`, reads the Linux TX/RX packet counters before and
+after, prints `NETPROBE_PACKET_COUNT`, and emits `NETPROBE_PACKET_PASS` only if
+both counters increase. The ping itself is not required to complete; the
+witness target is virtio-net DMA transmission plus looped-back reception, not
+the presence of an external ARP responder.
 
 Start the probe against a completed network model:
 
@@ -249,9 +271,11 @@ python3 verif/net/analyze_netprobe_log.py \
 ```
 
 The probe gate requires `virtio_net` or random-MAC evidence. The packet gate
-additionally requires an `eth0` interface name. Absence of evidence before the
-cycle cap is boot-progress uncertainty, not proof of a device failure; always
-inspect `progress_last`, the serial tail, and panic/oops/BUG hits.
+is stricter and requires `NETPROBE_PACKET_PASS`, which the packet init emits
+only after both Linux TX and RX packet counters increase. Absence of evidence
+before the cycle cap is boot-progress uncertainty, not proof of a device
+failure; always inspect `progress_last`, the serial tail, and panic/oops/BUG
+hits.
 
 ## RVFI and core-integration witnesses
 
