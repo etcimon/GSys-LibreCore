@@ -505,6 +505,7 @@ module g6lc_soc_top #(
   logic [G6LCCfg.NetNumPorts-1:0] net_pma_tx_underflow_unc;
   logic [G6LCCfg.NetNumPorts-1:0] net_pma_rx_bit_overflow_unc;
   logic [G6LCCfg.NetNumPorts-1:0] net_pma_rx_block_overflow_unc;
+  logic [G6LCCfg.NetNumPorts-1:0] net_pma_rx_cc_underflow_unc;
   logic [G6LCCfg.NetNumPorts-1:0] net_ep_tx_valid, net_ep_tx_ready, net_ep_tx_sof, net_ep_tx_eof;
   logic [G6LCCfg.NetNumPorts*NetDataWidth-1:0] net_ep_tx_data;
   logic [G6LCCfg.NetNumPorts*4-1:0] net_ep_tx_len, net_ep_rx_len;
@@ -528,6 +529,7 @@ module g6lc_soc_top #(
         .pcs_hi_ber_i(net_pcs_hi_ber_unc), .pma_tx_overflow_i(net_pma_tx_overflow_unc),
         .pma_tx_underflow_i(net_pma_tx_underflow_unc), .pma_rx_bit_overflow_i(net_pma_rx_bit_overflow_unc),
         .pma_rx_block_overflow_i(net_pma_rx_block_overflow_unc),
+        .pma_rx_cc_underflow_i(net_pma_rx_cc_underflow_unc),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
         .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
         .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
@@ -551,6 +553,7 @@ module g6lc_soc_top #(
         .pcs_hi_ber_i(net_pcs_hi_ber_unc), .pma_tx_overflow_i(net_pma_tx_overflow_unc),
         .pma_tx_underflow_i(net_pma_tx_underflow_unc), .pma_rx_bit_overflow_i(net_pma_rx_bit_overflow_unc),
         .pma_rx_block_overflow_i(net_pma_rx_block_overflow_unc),
+        .pma_rx_cc_underflow_i(net_pma_rx_cc_underflow_unc),
         .net_slv_req_i(mst_req[g6lc_soc::Ethernet]),
         .net_slv_resp_o(mst_resp[g6lc_soc::Ethernet]),
         .dma_req_o(net_axi_req), .dma_resp_i(net_axi_resp),
@@ -644,6 +647,7 @@ module g6lc_soc_top #(
       assign net_pma_tx_underflow_unc = '0;
       assign net_pma_rx_bit_overflow_unc = '0;
       assign net_pma_rx_block_overflow_unc = '0;
+      assign net_pma_rx_cc_underflow_unc = '0;
     end else if ((NetPhyMode == 2) || (NetPhyMode == 3) || (NetPhyMode == 4)) begin : gen_net_xgmii_phy
       if (NetDataWidth == 64) begin : gen_xgmii_wide
         logic [G6LCCfg.NetNumPorts*64-1:0] xgmii_txd_int, xgmii_rxd_int;
@@ -661,8 +665,9 @@ module g6lc_soc_top #(
 
           logic pma_tx_overflow_sticky, pma_tx_underflow_sticky;
           logic pma_rx_bit_overflow_sticky, pma_rx_block_overflow_sticky;
+          logic pma_rx_cc_underflow, pma_rx_cc_underflow_sticky;
           logic [1:0] pcs_hi_ber_sync_q, pma_tx_overflow_sync_q, pma_tx_underflow_sync_q;
-          logic [1:0] pma_rx_bit_overflow_sync_q, pma_rx_block_overflow_sync_q;
+          logic [1:0] pma_rx_bit_overflow_sync_q, pma_rx_block_overflow_sync_q, pma_rx_cc_underflow_sync_q;
 
           g6lc_net_xgmii_tx #(
             .LogDepth(7), .WatermarkBeats(2)
@@ -716,6 +721,8 @@ module g6lc_soc_top #(
             assign pma_tx_underflow_sticky = 1'b0;
             assign pma_rx_bit_overflow_sticky = 1'b0;
             assign pma_rx_block_overflow_sticky = 1'b0;
+            assign pma_rx_cc_underflow = 1'b0;
+            assign pma_rx_cc_underflow_sticky = 1'b0;
             assign net_link_up[xgmii_port] = 1'b1;
           end else if (NetPhyMode == 3) begin : gen_pcs_pins
             logic [63:0] pcs_rx_xgmii_data;
@@ -755,6 +762,8 @@ module g6lc_soc_top #(
             assign pma_tx_underflow_sticky = 1'b0;
             assign pma_rx_bit_overflow_sticky = 1'b0;
             assign pma_rx_block_overflow_sticky = 1'b0;
+            assign pma_rx_cc_underflow = 1'b0;
+            assign pma_rx_cc_underflow_sticky = 1'b0;
           end else begin : gen_pma16_pins
             logic [63:0] pcs_tx_data, pcs_rx_data, pcs_rx_xgmii_data;
             logic [1:0]  pcs_tx_hdr, pcs_rx_hdr;
@@ -801,10 +810,10 @@ module g6lc_soc_top #(
               .bit_overflow_o(net_pma_rx_bit_overflow_o[xgmii_port]),
               .blk_clk_i(net_xgmii_rx_clk_i[xgmii_port]), .blk_rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
               .block_lock_o(), .payload_o(pcs_rx_data), .hdr_o(pcs_rx_hdr), .valid_o(pcs_rx_valid),
-              .ready_i(1'b1), .block_overflow_o(net_pma_rx_block_overflow_o[xgmii_port])
+              .ready_i(1'b1), .block_overflow_o(net_pma_rx_block_overflow_o[xgmii_port]), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o(pma_rx_cc_underflow)
             );
 
-            g6lc_net_pcs64_rx_channel i_net_pcs_rx_channel (
+            g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) i_net_pcs_rx_channel (
               .clk_i(net_xgmii_rx_clk_i[xgmii_port]), .rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
               .rx_data_i(pcs_rx_data), .rx_hdr_i(pcs_rx_hdr), .rx_valid_i(pcs_rx_valid),
               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
@@ -826,8 +835,13 @@ module g6lc_soc_top #(
               else if (net_pma_rx_bit_overflow_o[xgmii_port]) pma_rx_bit_overflow_sticky <= 1'b1;
             end
             always_ff @(posedge net_xgmii_rx_clk_i[xgmii_port] or negedge net_xgmii_rx_rst_n[xgmii_port]) begin
-              if (!net_xgmii_rx_rst_n[xgmii_port]) pma_rx_block_overflow_sticky <= 1'b0;
-              else if (net_pma_rx_block_overflow_o[xgmii_port]) pma_rx_block_overflow_sticky <= 1'b1;
+              if (!net_xgmii_rx_rst_n[xgmii_port]) begin
+                pma_rx_block_overflow_sticky <= 1'b0;
+                pma_rx_cc_underflow_sticky <= 1'b0;
+              end else begin
+                if (net_pma_rx_block_overflow_o[xgmii_port]) pma_rx_block_overflow_sticky <= 1'b1;
+                if (pma_rx_cc_underflow) pma_rx_cc_underflow_sticky <= 1'b1;
+              end
             end
 
             assign xgmii_rxd_int[xgmii_port*64 +: 64] = pcs_rx_xgmii_data;
@@ -844,12 +858,14 @@ module g6lc_soc_top #(
               pma_tx_underflow_sync_q <= '0;
               pma_rx_bit_overflow_sync_q <= '0;
               pma_rx_block_overflow_sync_q <= '0;
+              pma_rx_cc_underflow_sync_q <= '0;
             end else begin
               pcs_hi_ber_sync_q <= {pcs_hi_ber_sync_q[0], net_pcs_rx_hi_ber_o[xgmii_port]};
               pma_tx_overflow_sync_q <= {pma_tx_overflow_sync_q[0], pma_tx_overflow_sticky};
               pma_tx_underflow_sync_q <= {pma_tx_underflow_sync_q[0], pma_tx_underflow_sticky};
               pma_rx_bit_overflow_sync_q <= {pma_rx_bit_overflow_sync_q[0], pma_rx_bit_overflow_sticky};
               pma_rx_block_overflow_sync_q <= {pma_rx_block_overflow_sync_q[0], pma_rx_block_overflow_sticky};
+              pma_rx_cc_underflow_sync_q <= {pma_rx_cc_underflow_sync_q[0], pma_rx_cc_underflow_sticky};
             end
           end
           assign net_pcs_hi_ber_unc[xgmii_port] = pcs_hi_ber_sync_q[1];
@@ -857,6 +873,7 @@ module g6lc_soc_top #(
           assign net_pma_tx_underflow_unc[xgmii_port] = pma_tx_underflow_sync_q[1];
           assign net_pma_rx_bit_overflow_unc[xgmii_port] = pma_rx_bit_overflow_sync_q[1];
           assign net_pma_rx_block_overflow_unc[xgmii_port] = pma_rx_block_overflow_sync_q[1];
+          assign net_pma_rx_cc_underflow_unc[xgmii_port] = pma_rx_cc_underflow_sync_q[1];
 
           if (NetPhyMode != 2) begin : gen_pcs_link_sync
             logic [1:0] link_sync_q;
@@ -901,6 +918,7 @@ module g6lc_soc_top #(
         assign net_pma_tx_underflow_unc = '0;
         assign net_pma_rx_bit_overflow_unc = '0;
         assign net_pma_rx_block_overflow_unc = '0;
+      assign net_pma_rx_cc_underflow_unc = '0;
       end
       assign net_phy_rx_ready_o = '0;
       assign net_gmii_txd_o = '0;
@@ -945,6 +963,7 @@ module g6lc_soc_top #(
       assign net_pma_tx_underflow_unc = '0;
       assign net_pma_rx_bit_overflow_unc = '0;
       assign net_pma_rx_block_overflow_unc = '0;
+      assign net_pma_rx_cc_underflow_unc = '0;
     end
 
     // The endpoint and DMA engine run in the uncore fabric domain, while the

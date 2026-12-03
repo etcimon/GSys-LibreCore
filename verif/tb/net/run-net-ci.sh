@@ -19,6 +19,38 @@ run_vlt() {
   "$obj/V$name" | tee "$OUT/$name.log"
   grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
 }
+run_clockcomp() {
+  local tag="$1" rxhalf="$2" expins="$3" expdrop="$4"
+  local name="tb_g6lc_net_pcs64_clockcomp_loopback_$tag"
+  local srcs=(
+    "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv"
+    "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv"
+    "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv"
+    "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv"
+    "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv"
+    "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv"
+    "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv"
+    "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_tx.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_rx.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_tx_channel.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_rx_channel.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv"
+    "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv"
+    "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_clockcomp_loopback.sv"
+  )
+  iverilog -g2012 -DG6LC_NET_SRAM_BEHAVIORAL \
+    -Ptb_g6lc_net_pcs64_clockcomp_loopback.RX_HALF="$rxhalf" \
+    -Ptb_g6lc_net_pcs64_clockcomp_loopback.EXPECT_INSERTS="$expins" \
+    -Ptb_g6lc_net_pcs64_clockcomp_loopback.EXPECT_DROPS="$expdrop" \
+    -o "$OUT/$name.vvp" "${srcs[@]}" || { echo "FAIL $name compile"; return 1; }
+  vvp "$OUT/$name.vvp" | tee "$OUT/$name.log"
+  grep -q "PASS tb_g6lc_net_pcs64_clockcomp_loopback" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
+}
+
 run tb_g6lc_net_crc "$ROOT/corev_apu/net/g6lc_net_crc32.sv" "$ROOT/verif/tb/net/tb_g6lc_net_crc.sv"
 run tb_g6lc_net_packet_ram "$ROOT/corev_apu/net/g6lc_net_packet_ram.sv" "$ROOT/verif/tb/net/tb_g6lc_net_packet_ram.sv"
 run tb_g6lc_net_sram_fifo "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv" "$ROOT/verif/tb/net/tb_g6lc_net_sram_fifo.sv"
@@ -66,6 +98,8 @@ run tb_g6lc_net_xgmii_clockcomp "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv"
 run tb_g6lc_net_xgmii_loopback "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_xgmii_loopback.sv"
 run tb_g6lc_net_pcs64_loopback "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx_channel.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx_channel.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_loopback.sv"
 run tb_g6lc_net_pcs64_gearbox_loopback "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx_channel.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx_channel.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_loopback.sv"
+run_clockcomp fast 32.835 1 0
+run_clockcomp slow 33.990 0 1
 run tb_g6lc_net_pcs64_serial_loopback "$ROOT/corev_apu/net/g6lc_net_sram_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_crc32x8.sv" "$ROOT/corev_apu/net/g6lc_net_mac_tx64.sv" "$ROOT/corev_apu/net/g6lc_net_mac_rx64.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_tx.sv" "$ROOT/corev_apu/net/g6lc_net_xgmii_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_tx_channel.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx_channel.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_serial_medium.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_serializer.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_deserializer.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_serial_loopback.sv"
 run tb_g6lc_net_pcs64_codec "$ROOT/corev_apu/net/g6lc_net_pcs64_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_codec.sv"
 run tb_g6lc_net_pcs64_scrambler "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_scrambler.sv"
@@ -73,5 +107,5 @@ run tb_g6lc_net_pcs64_blocklock "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv
 run tb_g6lc_net_pcs64_bermon "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_bermon.sv"
 run tb_g6lc_net_pma16_serdes "$ROOT/corev_apu/net/g6lc_net_pma16_serializer.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_deserializer.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pma16_serdes.sv"
 run tb_g6lc_net_pcs64_gearbox_tx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_tx.sv"
-run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
-echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,csum16x8,rx-csum16x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,txq64-csum,rxq,rxq-csum,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"
+run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
+echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,csum16x8,rx-csum16x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,txq64-csum,rxq,rxq-csum,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-clockcomp-fast,pcs64-clockcomp-slow,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"

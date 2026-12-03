@@ -60,7 +60,7 @@ module g6lc_net_xgmii_rx #(
     .src_data_i(fifo_src_data), .src_valid_i(fifo_src_valid), .src_ready_o(fifo_src_ready),
     .dst_clk_i(sys_clk_i), .dst_rst_ni(sys_rst_ni),
     .dst_data_o(fifo_dst_data), .dst_valid_o(m_valid_o),
-    .dst_ready_i(m_ready_i), .dst_level_o(level_o)
+    .dst_ready_i(m_ready_i), .dst_level_o(level_o), .src_level_o()
   );
 
   assign m_data_o = fifo_dst_data[63:0];

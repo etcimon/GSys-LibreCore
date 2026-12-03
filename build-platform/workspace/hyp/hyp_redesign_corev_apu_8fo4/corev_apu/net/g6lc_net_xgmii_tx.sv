@@ -50,7 +50,7 @@ module g6lc_net_xgmii_tx #(
     .src_valid_i(s_valid_i), .src_ready_o(s_ready_o),
     .dst_clk_i(xgmii_clk_i), .dst_rst_ni(xgmii_rst_ni),
     .dst_data_o(fifo_dst_data), .dst_valid_o(fifo_dst_valid),
-    .dst_ready_i(fifo_dst_ready), .dst_level_o(level_o)
+    .dst_ready_i(fifo_dst_ready), .dst_level_o(level_o), .src_level_o()
   );
 
   wire [63:0] beat_data = fifo_dst_data[63:0];

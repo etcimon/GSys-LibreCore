@@ -46,7 +46,7 @@ module g6lc_net_pma16_serial_medium (
     .src_data_i(tx_data_i), .src_valid_i(tx_valid_i), .src_ready_o(tx_fifo_ready),
     .dst_clk_i(bit_clk_i), .dst_rst_ni(rst_ni),
     .dst_data_o(ser_unit_data), .dst_valid_o(ser_unit_valid), .dst_ready_i(ser_unit_ready),
-    .dst_level_o(ser_unit_level)
+    .dst_level_o(ser_unit_level), .src_level_o()
   );
 
   // Wait for a small elastic backlog, then consume continuously. The exact
@@ -90,7 +90,7 @@ module g6lc_net_pma16_serial_medium (
     .src_data_i(deser_unit_data), .src_valid_i(deser_unit_valid), .src_ready_o(rx_fifo_ready),
     .dst_clk_i(pma_clk_i), .dst_rst_ni(rst_ni),
     .dst_data_o(rx_unit_data), .dst_valid_o(rx_unit_valid), .dst_ready_i(rx_unit_ready),
-    .dst_level_o(rx_unit_level)
+    .dst_level_o(rx_unit_level), .src_level_o()
   );
 
   always_ff @(posedge pma_clk_i or negedge rst_ni) begin

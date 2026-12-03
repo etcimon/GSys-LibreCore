@@ -50,7 +50,7 @@ module g6lc_net_gmii_rx #(
     .src_valid_i(write_valid), .src_ready_o(fifo_src_ready),
     .dst_clk_i(sys_clk_i), .dst_rst_ni(sys_rst_ni),
     .dst_data_o(fifo_dst_data), .dst_valid_o(fifo_dst_valid),
-    .dst_ready_i(m_ready_i), .dst_level_o(level_o)
+    .dst_ready_i(m_ready_i), .dst_level_o(level_o), .src_level_o()
   );
 
   assign m_valid_o = fifo_dst_valid;

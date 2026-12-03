@@ -8,7 +8,9 @@
 // future serial gearbox/bit-alignment layer; in this block-aligned leaf the
 // block positions are already fixed.
 
-module g6lc_net_pcs64_rx_channel (
+module g6lc_net_pcs64_rx_channel #(
+  parameter bit InputDescrambled = 1'b0
+) (
   input  logic        clk_i,
   input  logic        rst_ni,
   input  logic [63:0] rx_data_i,
@@ -45,11 +47,25 @@ module g6lc_net_pcs64_rx_channel (
     .invalid_count_o(), .window_count_o()
   );
 
-  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
-    .clk_i(clk_i), .rst_ni(rst_ni),
-    .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
-    .data_o(descrambled_data), .hdr_o(descrambled_hdr)
-  );
+  if (InputDescrambled) begin : gen_plaintext_input
+    // Register plaintext input for one stage so this mode has the same
+    // decoder alignment as the self-synchronizing descrambler below.
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        descrambled_data <= '0;
+        descrambled_hdr <= '0;
+      end else if (rx_valid_i) begin
+        descrambled_data <= rx_data_i;
+        descrambled_hdr <= rx_hdr_i;
+      end
+    end
+  end else begin : gen_descrambler_input
+    g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
+      .clk_i(clk_i), .rst_ni(rst_ni),
+      .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
+      .data_o(descrambled_data), .hdr_o(descrambled_hdr)
+    );
+  end
 
   g6lc_net_pcs64_rx i_decoder (
     .clk_i(clk_i), .rst_ni(rst_ni),

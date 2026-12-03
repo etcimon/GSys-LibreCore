@@ -73,12 +73,12 @@ module tb_g6lc_net_pcs64_gearbox_rx;
     end
   end
 
-  g6lc_net_pcs64_gearbox_rx rxgb (
+  g6lc_net_pcs64_gearbox_rx #(.ClockCompEn(1'b0), .DescrambleEn(1'b0)) rxgb (
     .pma_clk_i(pma_clk), .pma_rst_ni(rst_n),
     .pma_data_i(rx_pma_data), .pma_valid_i(rx_pma_valid), .bit_overflow_o(bit_overflow),
     .blk_clk_i(blk_clk), .blk_rst_ni(rst_n), .block_lock_o(lock),
     .payload_o(rx_payload), .hdr_o(rx_hdr), .valid_o(rx_valid), .ready_i(rx_ready),
-    .block_overflow_o(block_overflow)
+    .block_overflow_o(block_overflow), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o()
   );
 
   function automatic logic [63:0] block_data(input integer idx);

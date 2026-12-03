@@ -134,10 +134,10 @@ module tb_g6lc_net_pcs64_gearbox_loopback;
     .bit_overflow_o(gbx_rx_bit_overflow),
     .blk_clk_i(xclk), .blk_rst_ni(rst_n), .block_lock_o(gbx_rx_lock),
     .payload_o(gbx_rx_payload), .hdr_o(gbx_rx_hdr), .valid_o(gbx_rx_valid),
-    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow)
+    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o()
   );
 
-  g6lc_net_pcs64_rx_channel pcs_rx_channel (
+  g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) pcs_rx_channel (
     .clk_i(xclk), .rst_ni(rst_n),
     .rx_data_i(gbx_rx_payload), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
     .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),

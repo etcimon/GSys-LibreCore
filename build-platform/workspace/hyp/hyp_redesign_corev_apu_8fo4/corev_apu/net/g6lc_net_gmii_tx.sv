@@ -42,7 +42,7 @@ module g6lc_net_gmii_tx #(
     .src_data_i({s_eof_i, s_data_i}), .src_valid_i(s_valid_i), .src_ready_o(s_ready_o),
     .dst_clk_i(gmii_clk_i), .dst_rst_ni(gmii_rst_ni),
     .dst_data_o(fifo_dst_data), .dst_valid_o(fifo_dst_valid),
-    .dst_ready_i(fifo_dst_ready), .dst_level_o(level_o)
+    .dst_ready_i(fifo_dst_ready), .dst_level_o(level_o), .src_level_o()
   );
 
   typedef enum logic [1:0] {ST_IDLE, ST_SEND, ST_IFG} state_e;

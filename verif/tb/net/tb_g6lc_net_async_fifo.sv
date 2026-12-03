@@ -23,7 +23,7 @@ module tb_g6lc_net_async_fifo;
     .src_data_i(src_data), .src_valid_i(src_valid), .src_ready_o(src_ready),
     .dst_clk_i(dst_clk), .dst_rst_ni(dst_rst_n),
     .dst_data_o(dst_data), .dst_valid_o(dst_valid),
-    .dst_ready_i(dst_ready), .dst_level_o(level)
+    .dst_ready_i(dst_ready), .dst_level_o(level), .src_level_o()
   );
 
   localparam integer N = 220;

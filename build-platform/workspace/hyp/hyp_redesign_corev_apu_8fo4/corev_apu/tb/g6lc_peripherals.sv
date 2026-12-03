@@ -643,7 +643,7 @@ module g6lc_peripherals #(
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i(ep_link_up),
           .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
-          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0),
+          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0), .pma_rx_cc_underflow_i('0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
@@ -759,10 +759,10 @@ module g6lc_peripherals #(
                   .bit_overflow_o(),
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
                   .block_lock_o(gbx_block_lock), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
-                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o()
+                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o(), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o()
                 );
 
-                g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
+                g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) i_pcs_rx_channel (
                   .clk_i(phy_clk), .rst_ni(rst_ni),
                   .rx_data_i(gbx_rx_data), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
                   .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
@@ -812,7 +812,7 @@ module g6lc_peripherals #(
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),
           .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
-          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0),
+          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0), .pma_rx_cc_underflow_i('0),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),

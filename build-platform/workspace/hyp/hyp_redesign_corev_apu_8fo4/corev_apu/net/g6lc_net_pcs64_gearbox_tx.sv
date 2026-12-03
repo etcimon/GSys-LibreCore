@@ -46,7 +46,7 @@ module g6lc_net_pcs64_gearbox_tx (
     .src_data_i({payload_i, hdr_i}), .src_valid_i(valid_i), .src_ready_o(fifo_src_ready),
     .dst_clk_i(pma_clk_i), .dst_rst_ni(pma_rst_ni),
     .dst_data_o(fifo_data), .dst_valid_o(fifo_valid), .dst_ready_i(fifo_ready),
-    .dst_level_o()
+    .dst_level_o(), .src_level_o()
   );
 
   logic [BufBits-1:0] bits_q;

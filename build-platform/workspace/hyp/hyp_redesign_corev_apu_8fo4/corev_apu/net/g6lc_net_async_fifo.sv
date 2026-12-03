@@ -25,7 +25,8 @@ module g6lc_net_async_fifo #(
   output logic [Width-1:0] dst_data_o,
   output logic             dst_valid_o,
   input  logic             dst_ready_i,
-  output logic [LogDepth:0] dst_level_o
+  output logic [LogDepth:0] dst_level_o,
+  output logic [LogDepth:0] src_level_o
 );
 
   localparam integer Depth = 1 << LogDepth;
@@ -59,6 +60,7 @@ module g6lc_net_async_fifo #(
   assign src_ready_o = (src_level != (LogDepth+1)'(Depth));
   assign dst_valid_o = (dst_level_o != '0);
   assign dst_level_o = wbin_in_dst - rbin_q;
+  assign src_level_o = src_level;
   g6lc_net_async_fifo_mem #(
     .Width(Width), .LogDepth(LogDepth)
   ) i_mem (
