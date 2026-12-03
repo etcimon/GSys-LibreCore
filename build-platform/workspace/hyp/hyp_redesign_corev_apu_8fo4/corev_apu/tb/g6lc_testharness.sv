@@ -51,10 +51,15 @@ module g6lc_testharness #(
   parameter bit            NetCacheInvalEn   = 1'b1,
   parameter bit            NetXgmiiLoopback  = 1'b0,
   parameter bit            NetPcsLoopback    = 1'b0,
+  parameter bit            NetGearboxLoopback = 1'b0,
   parameter [47:0]       NetMacBase        = 48'h02_00_00_00_00_01
 ) (
   input  logic                           clk_i,
   input  logic                           rtc_i,
+  // Validation-only network physical-layer clocks. The remote C++ harness
+  // drives these in a 33:8 block/PMA period ratio for gearbox compositions.
+  input  logic                           net_xgmii_clk_i,
+  input  logic                           net_pma_clk_i,
   input  logic                           rst_ni,
   output logic [31:0]                    exit_o
 );
@@ -1902,10 +1907,13 @@ module g6lc_testharness #(
     .NetCacheInvalEn  ( NetCacheInvalEn      ),
     .NetXgmiiLoopback ( NetXgmiiLoopback     ),
     .NetPcsLoopback   ( NetPcsLoopback       ),
+    .NetGearboxLoopback ( NetGearboxLoopback   ),
     .NetMacBase      ( NetMacBase          ),
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),
+    .net_xgmii_clk_i ( net_xgmii_clk_i         ),
+    .net_pma_clk_i   ( net_pma_clk_i           ),
     .plic      ( master[g6lc_soc::PLIC]     ),
     .uart      ( master[g6lc_soc::UART]     ),
     .spi       ( master[g6lc_soc::SPI]      ),

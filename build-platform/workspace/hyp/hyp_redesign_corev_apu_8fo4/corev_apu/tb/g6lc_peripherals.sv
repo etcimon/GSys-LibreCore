@@ -26,6 +26,7 @@ module g6lc_peripherals #(
     parameter int unsigned NetDataWidth = 8,
     parameter bit NetXgmiiLoopback = 1'b0,
     parameter bit NetPcsLoopback = 1'b0,
+    parameter bit NetGearboxLoopback = 1'b0,
     parameter [63:0] NetDeviceFeatures = 64'h8000_0101_0001_0028,
     parameter bit NetCacheInvalEn = 1'b1,
     parameter [47:0] NetMacBase = 48'h02_00_00_00_00_01,
@@ -34,6 +35,9 @@ module g6lc_peripherals #(
 ) (
     input  logic       clk_i           , // Clock
     input  logic       rst_ni          , // Asynchronous reset active low
+    // Validation-only network XGMII/block and PMA clocks for gearbox loopback.
+    input  logic       net_xgmii_clk_i ,
+    input  logic       net_pma_clk_i   ,
     AXI_BUS.Slave      plic            ,
     AXI_BUS.Slave      uart            ,
     AXI_BUS.Slave      spi             ,
@@ -600,7 +604,7 @@ module g6lc_peripherals #(
 
         g6lc_net_soc_ep64 #(
           .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
-          .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback)),
+          .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
@@ -615,47 +619,84 @@ module g6lc_peripherals #(
           .irqs_o(net_irqs)
         );
 
-        if (NetXgmiiLoopback || NetPcsLoopback) begin : gen_xgmii_loopback
+        if (NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback) begin : gen_xgmii_loopback
           for (genvar net_xg_port = 0; net_xg_port < NetNumPorts; net_xg_port++) begin : gen_port_xgmii
             logic [63:0] xgmii_wire_d;
             logic [7:0]  xgmii_wire_c;
             logic [63:0] xgmii_rx_wire_d;
             logic [7:0]  xgmii_rx_wire_c;
+            logic        phy_clk;
+
+            // Gearbox validation uses the remote-driven 33:8 XGMII/PMA clock
+            // pair. Legacy direct compositions retain the original clk_i seam.
+            assign phy_clk = (NetGearboxLoopback != 0) ? net_xgmii_clk_i : clk_i;
 
             g6lc_net_xgmii_tx i_xgmii_tx (
               .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
               .s_valid_i(ep_tx_valid[net_xg_port]), .s_ready_o(ep_tx_ready[net_xg_port]),
               .s_data_i(ep_tx_data[net_xg_port*64 +: 64]), .s_len_i(ep_tx_len[net_xg_port*4 +: 4]),
               .s_sof_i(ep_tx_sof[net_xg_port]), .s_eof_i(ep_tx_eof[net_xg_port]),
-              .xgmii_clk_i(clk_i), .xgmii_rst_ni(rst_ni),
+              .xgmii_clk_i(phy_clk), .xgmii_rst_ni(rst_ni),
               .xgmii_txd_o(xgmii_wire_d), .xgmii_txc_o(xgmii_wire_c),
               .underflow_o(), .protocol_error_o(), .level_o()
             );
 
-            if (NetPcsLoopback) begin : gen_pcs_loop
+            if (NetPcsLoopback || NetGearboxLoopback) begin : gen_pcs_loop
               logic [63:0] pcs_scr_data;
               logic [1:0]  pcs_scr_hdr;
 
               g6lc_net_pcs64_tx_channel i_pcs_tx_channel (
-                .clk_i(clk_i), .rst_ni(rst_ni),
+                .clk_i(phy_clk), .rst_ni(rst_ni),
                 .xgmii_txd_i(xgmii_wire_d), .xgmii_txc_i(xgmii_wire_c),
                 .tx_data_o(pcs_scr_data), .tx_hdr_o(pcs_scr_hdr),
                 .bad_block_o()
               );
 
-              g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
-                .clk_i(clk_i), .rst_ni(rst_ni),
-                .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
-                .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
-              );
+              if (NetGearboxLoopback) begin : gen_gearbox_loop
+                logic [15:0] gbx_pma_data;
+                logic        gbx_pma_valid;
+                logic [63:0] gbx_rx_data;
+                logic [1:0]  gbx_rx_hdr;
+                logic        gbx_rx_valid;
+
+                g6lc_net_pcs64_gearbox_tx i_pcs_gbx_tx (
+                  .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
+                  .payload_i(pcs_scr_data), .hdr_i(pcs_scr_hdr),
+                  .valid_i(1'b1), .ready_o(), .overflow_o(),
+                  .pma_clk_i(net_pma_clk_i), .pma_rst_ni(rst_ni),
+                  .pma_data_o(gbx_pma_data), .pma_valid_o(gbx_pma_valid), .underflow_o()
+                );
+
+                g6lc_net_pcs64_gearbox_rx i_pcs_gbx_rx (
+                  .pma_clk_i(net_pma_clk_i), .pma_rst_ni(rst_ni),
+                  .pma_data_i(gbx_pma_data), .pma_valid_i(gbx_pma_valid),
+                  .bit_overflow_o(),
+                  .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
+                  .block_lock_o(), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
+                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o()
+                );
+
+                g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
+                  .clk_i(phy_clk), .rst_ni(rst_ni),
+                  .rx_data_i(gbx_rx_data), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
+                  .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
+                  .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+                );
+              end else begin : gen_pcs_direct_loop
+                g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
+                  .clk_i(phy_clk), .rst_ni(rst_ni),
+                  .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
+                  .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
+                  .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+                );
+              end
             end else begin : gen_xgmii_direct_loop
               assign xgmii_rx_wire_d = xgmii_wire_d;
               assign xgmii_rx_wire_c = xgmii_wire_c;
             end
 
             g6lc_net_xgmii_rx i_xgmii_rx (
-              .xgmii_clk_i(clk_i), .xgmii_rst_ni(rst_ni),
+              .xgmii_clk_i(phy_clk), .xgmii_rst_ni(rst_ni),
               .xgmii_rxd_i(xgmii_rx_wire_d), .xgmii_rxc_i(xgmii_rx_wire_c),
               .sys_clk_i(clk_i), .sys_rst_ni(rst_ni),
               .m_valid_o(ep_rx_valid[net_xg_port]), .m_ready_i(ep_rx_ready[net_xg_port]),
@@ -821,4 +862,12 @@ module g6lc_peripherals #(
             .irq_o   ( irq_sources[6:3] )
         );
     end
+  //pragma translate_off
+  initial begin
+    if (NetGearboxLoopback && NetDataWidth != 64) begin
+      $fatal(1, "NetGearboxLoopback requires NetDataWidth=64");
+    end
+  end
+  //pragma translate_on
+
 endmodule

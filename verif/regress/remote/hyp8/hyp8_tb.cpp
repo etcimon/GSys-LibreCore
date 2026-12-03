@@ -758,12 +758,16 @@ done_processing:
     top->rst_ni = 0;
     top->clk_i = 0;
     top->rtc_i = 0;
+    top->net_xgmii_clk_i = ((main_time * 2) / 33) & 1;
+    top->net_pma_clk_i = ((main_time * 2) / 8) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
       tfp->dump(static_cast<vluint64_t>(main_time * 2));
 #endif
     top->clk_i = 1;
+    top->net_xgmii_clk_i = ((main_time * 2 + 1) / 33) & 1;
+    top->net_pma_clk_i = ((main_time * 2 + 1) / 8) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
@@ -976,6 +980,10 @@ done_processing:
 
   while (!dtm->done() && !jtag->done() && !(top->exit_o & 0x1)) {
     top->clk_i = 0;
+    // Half-cycle-indexed validation PHY clocks: XGMII period 33 core cycles
+    // and PMA period 8 core cycles, the required 33:8 (4.125) ratio.
+    top->net_xgmii_clk_i = ((main_time * 2) / 33) & 1;
+    top->net_pma_clk_i = ((main_time * 2) / 8) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)
@@ -983,6 +991,8 @@ done_processing:
 #endif
 
     top->clk_i = 1;
+    top->net_xgmii_clk_i = ((main_time * 2 + 1) / 33) & 1;
+    top->net_pma_clk_i = ((main_time * 2 + 1) / 8) & 1;
     top->eval();
 #if VM_TRACE
     if ((vcdfile || fst_fname) && main_time >= start)

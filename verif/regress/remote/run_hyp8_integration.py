@@ -339,6 +339,12 @@ def main():
         assert net_data_width == '64' or net_pcs_loopback == '0', 'HYP8_NET_PCS_LOOPBACK requires HYP8_NET_DATA_WIDTH=64'
         net_top_args.append(f'-GNetPcsLoopback={net_pcs_loopback}')
         results['netPcsLoopback'] = int(net_pcs_loopback)
+    net_gearbox_loopback = os.environ.get('HYP8_NET_GEARBOX_LOOPBACK', '').strip()
+    if net_gearbox_loopback:
+        assert net_gearbox_loopback in ('0', '1'), 'HYP8_NET_GEARBOX_LOOPBACK must be 0 or 1'
+        assert net_data_width == '64' or net_gearbox_loopback == '0', 'HYP8_NET_GEARBOX_LOOPBACK requires HYP8_NET_DATA_WIDTH=64'
+        net_top_args.append(f'-GNetGearboxLoopback={net_gearbox_loopback}')
+        results['netGearboxLoopback'] = int(net_gearbox_loopback)
     net_mac_base = os.environ.get('HYP8_NET_MAC_BASE', '').strip()
     if net_mac_base:
         mac_value = int(net_mac_base, 0)
