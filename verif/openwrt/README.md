@@ -407,3 +407,29 @@ Sequence of events this session:
    the virtio irq is exonerated and the next suspects are the uart/timer
    paths — the trap-error loop semantics (`ld a4,320(a4)` pointer chase in
    the print path) then becomes the priority analysis.
+
+
+## netbootw10 cure-test — interim status (in flight)
+
+The irqgate model build (`hyp8-net-netboot48-irqgate-pgo-build`) completed
+with `BUILD OK` (PGO phase 2, 270 profiles) and lint clean; the closure
+carries `driver_present` gating verified in the build tree. The witness
+launcher needed `TH_OUT_DIR` (proxy-provided) — chain scripts must set it;
+the witness was launched via the committed `launch_netbootw10.py` instead.
+
+**Breakthrough**: netbootw10 is the deepest netboot boot ever recorded —
+the hart crossed into kernel space, transitioned to high-half virtual
+memory (`last_pc=ffffffff80xxxxxx`), and is progressing through late-boot
+kernel code (BTF parse + bridge/netlink init territory identified by
+rodata strings). At cyc~28M retired~7.3M (~0.26 IPC — slow but moving;
+pcs move through distinct kernel regions, no wedge). The pre-driver
+virtio irq gate is strongly implicated as the cure: on netboot47 the same
+firmware died in `sbi_irqchip_process` M-mode error before any of this.
+
+Console caveat: w9g/w10 uart.txt holds a single ESC byte — the
+generic/hyp8min firmware stubs OpenSBI putc to the DRAM console ring
+(visible in hang dumps), so OpenSBI output is expectedly absent. Kernel
+8250 console output visibility in the netboot composition is still
+unverified — if NETWIT markers never appear despite userspace progress,
+evidence must come from the virtio-net device model counters/harness
+network sideband instead. hang_dump=2000 remains active.
