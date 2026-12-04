@@ -477,9 +477,19 @@ The following are validation gaps rather than silently accepted behavior:
   values never appear in the serial log even though the probe completes.
   The tohost handshake is the designed PASS signal and is self-validating:
   it fires only when both counters increase.
-- The virtio-net config-space MAC byte order is reversed relative to the
-  conventional parameter notation (see the probe section above); the RTL
-  fix and its netboot re-validation are still pending.
+- The virtio-net config-space MAC byte order defect is fixed in RTL
+  (canonical octet order, `f91977b2e`, mirrored into both net trees) and the
+  leaf regression is green; end-to-end netboot revalidation evidence remains
+  limited by the orthogonal nondeterministic witness-phase stall documented
+  above.
+- Integration-composition coverage gap: `corev_apu/tb/ariane_peripherals.sv`
+  (the legacy 32-bit byte-stream integration) is not elaborated by any
+  committed lint or regression flow — only the hyp8 `g6lc_soc_top`
+  composition is. The `-Werror-PINMISSING` net lint matrix therefore did not
+  catch the unconnected `link_up_i` drift left behind when the PCS
+  link-status feature landed (`860d2da1c`); the tie-off fix is in the same
+  commit series. Any future port-level change to net modules must re-audit
+  the ariane composition by hand or add a lint target for it.
 - Hardened SerDes integration, board-level timing constraints, BER soak, and
   ppm-accurate clock compensation remain physical-layer/backend work.
 - Remote evidence must name the exact model tag, closure, loopback mode, and

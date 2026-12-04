@@ -574,6 +574,11 @@ module ariane_peripherals #(
         .NumPorts(1), .QueueDepth(256), .SpeedMbps(1000), .Mtu(1500)
       ) i_g6lc_net (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0),
+        // The legacy byte-stream integration has no PHY composition, so the
+        // link is always up (same convention as the leaf testbenches). The
+        // virtio STATUS feature is offered in DeviceFeatures, so an
+        // unconnected link_up_i would report link-down to the guest driver.
+        .link_up_i(1'b1),
         .req_i(net_reg_req), .we_i(net_reg_we), .addr_i(net_reg_addr),
         .wdata_i(net_reg_wdata), .wstrb_i(net_reg_wstrb), .rdata_o(net_reg_rdata),
         .rvalid_o(), .error_o(net_reg_error), .irq_o(net_irq),
