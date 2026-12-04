@@ -348,3 +348,27 @@ The nested spinlock acquisition is now fully resolved at instruction level:
   removal) as the first unblock attempt. Both build pipelines are ready:
   `build_netboot_asset.py` for the asset, `launch_netboot_witness.py` for
   the run, bootwatch glob spec already covers any `netbootw*` tag.
+
+
+## BREAKTHROUGH — nolock-console firmware reaches the kernel (netbootw9g)
+
+The re-entrant printf deadlock was **the** boot blocker. netbootw9g —
+identical to w8/w6 except the console spinlock is elided — crossed the
+kernel handoff within 450k cycles (pc `0x80201102`, retired 93k), the
+first time any xrd OpenWrt payload entered kernel space on the netboot47
+integration. Prior firmware never showed a single kernel-space PC in
+8.8M+ cycles.
+
+Causal chain now established end-to-end: OpenSBI boot prints suppressed →
+the only printfs are trap/error paths → a trap very early in boot →
+`sbi_trap_error`'s register dump acquires `console_out_lock` → a nested
+fault/print inside the dump re-acquires it → single-hart deadlock with
+zero outward evidence. Eliding the lock lets the nested output complete
+(interleaved but harmless), the trap path finishes, and the boot
+proceeds. The residual question — what the initial trap is — is now
+*visible in the UART output* for the first time, since trap dumps print
+instead of deadlocking.
+
+The builder defects that hid the patch (idempotence gate, argv transfer)
+are fixed in `build_netboot_asset.py`; the patcher lives in
+`verif/net/patch_opensbi_probe.py` as `--nolock-console`.
