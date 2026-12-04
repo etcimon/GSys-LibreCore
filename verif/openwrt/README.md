@@ -372,3 +372,38 @@ instead of deadlocking.
 The builder defects that hid the patch (idempotence gate, argv transfer)
 are fixed in `build_netboot_asset.py`; the patcher lives in
 `verif/net/patch_opensbi_probe.py` as `--nolock-console`.
+
+
+## Cure-test in flight — netboot48-irqgate model (2026-12-04)
+
+Sequence of events this session:
+
+1. **netbootw9g breakthrough**: the nolock-console firmware crossed the
+   kernel handoff within 450k cycles (pc `0x80201102`) — first xrd-payload
+   kernel entry on netboot47 — then wedged deeper, in `sbi_trap_handler`
+   after `sbi_irqchip_process` returned error: external interrupts reach
+   M-mode post-kernel-entry and the error path never completes. The
+   interrupt-interference theory was confirmed in the same run that proved
+   the console deadlock.
+2. **RTL root-cause fix committed** (`3a5a0fd3c` lineage): virtio-net
+   config-change interrupt sources are now gated on DRIVER_OK in both RTL
+   copies, with the pre-driver silence contract encoded in the leaf bench
+   (all virtio leaf benches pass on iverilog). Rationale: level-triggered
+   assertion before driver init is unackable and carries no information —
+   the probing driver reads initial config at probe regardless.
+3. **netboot48-irqgate model building** from the fixed closure (verifying
+   `driver_present` present in the closure tree). Build launched through
+   WSL (native rsync; the Windows path has MSYS toolchain-path mangling in
+   `run_hyp8_integration.py` — `C:/Program Files/Git/opt/...` — and the
+   proxy `rsync()` now has a tar-stream fallback committed for the upload
+   side, but the integration runner itself remains Windows-incompatible:
+   use WSL for model builds).
+4. **On completion**: launch `python verif/openwrt/launch_netbootw10.py`
+   (committed; uses the w9g firmware sha
+   `86e2b821…` against `hyp8-net-netboot48-irqgate-pgo-build`). Watch for
+   kernel boot progression past the former irqchip wedge and then the
+   NETWIT marker sequence; bootwatch glob spec already covers the tag.
+5. If the boot still wedges in the irqchip error path on the fixed model,
+   the virtio irq is exonerated and the next suspects are the uart/timer
+   paths — the trap-error loop semantics (`ld a4,320(a4)` pointer chase in
+   the print path) then becomes the priority analysis.
