@@ -311,3 +311,40 @@ The nested spinlock acquisition is now fully resolved at instruction level:
    uninitialized system is spec-permitted but hostile to firmware that
    pre-scans the PLIC. Gating `irq_set` on `device_live` (or at least
    on DRIVER_OK status) would make the device inert until claimed.
+
+
+## Trace-analysis addendum (2026-12-04, late session)
+
+- MMIO access scan of the full w8rvfi trace: **zero** loads/stoys logged to
+  the virtio-net region (`0x3000xxxx`), PLIC (`0x0c000000`), CLINT
+  (`0x0200xxxx`) and UART (`0x10000000`) in rvfi mem-operand lines. Caveat:
+  this tracer may only log mem operands for a subset of instructions
+  (stores/AMOs may be omitted — the observed hits were on `lw`), so absence
+  is weak evidence; but if the UART load side (tx-empty polling) truly
+  never appears, the deadlock forms on the *first* `sbi_printf` entry,
+  before any character is emitted — meaning the re-entry happens almost
+  immediately at boot, not deep into a print. Consistent with the boot
+  dying extremely early: before PLIC/CLINT initialization, which in turn
+  constrains the trap-source theories — a PLIC-delivered virtio irq cannot
+  be the initial trigger if the PLIC is never configured. The residual
+  candidates narrow to: (a) boot-time exceptions (misaligned/illegal/page)
+  inside the console path itself; (b) the harness UART model interacting
+  with the very first tx-empty poll; (c) mtimer expiry during the earliest
+  printf once the timer is armed (CLINT absence argues against); or
+  (d) the redirect writes being a *normal* part of this OpenSBI version's
+  printf/scratch flow rather than evidence of real traps at all — the
+  alternating `0xd`/`0xfffffffffffffffd` mcause pairs must be disassembled
+  in their exact function context before further hardware theorizing.
+- **Methodological lesson now on record**: before attributing trap storms,
+  verify whether the mcause/mstatus writes are actually inside
+  `sbi_trap_redirect` or inside ordinary boot-flow CSR manipulation. The
+  `mret=0` result means no trap ever returned — but it equally means the
+  handoff `mret` never executed, so some of those writes may be the
+  handoff preparation itself.
+- Next session entry point: disassemble the exact function(s) containing
+  the mcause-write sites (`0x80006cc0-0x80006cd6` pattern in w6; identify
+  the w8 equivalents), then decide between the firmware-mitigation
+  experiment (non-printing trap path) and the DTB bisect (virtio node
+  removal) as the first unblock attempt. Both build pipelines are ready:
+  `build_netboot_asset.py` for the asset, `launch_netboot_witness.py` for
+  the run, bootwatch glob spec already covers any `netbootw*` tag.
