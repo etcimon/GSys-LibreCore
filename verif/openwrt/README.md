@@ -433,3 +433,30 @@ generic/hyp8min firmware stubs OpenSBI putc to the DRAM console ring
 unverified — if NETWIT markers never appear despite userspace progress,
 evidence must come from the virtio-net device model counters/harness
 network sideband instead. hang_dump=2000 remains active.
+
+
+## w10 deep-boot forensics (cyc 28M+)
+
+- Retirement pacing matches the successful camref2 bootwitness almost
+  exactly (w10: 7.3M retired @ cyc 28M; bootwitness-1cpu: 7.7M @ cyc 30M)
+  — xrd payloads simply boot slowly in simulation; the speed is NOT
+  evidence of a fault storm.
+- pc diversity is high (408 unique last_pcs in cycprog) but the plurality
+  of samples sit in one polling loop (`ffffffff8080ec52-7e`) that polls
+  bit1 of a device struct at +848, calls into `%u`-printing machinery near
+  BTF/rodata strings, and retries. Interpretation unresolved: could be
+  slow legitimate boot work or a device wait that never satisfies.
+- UART activity in 28M cycles: exactly 3 events (one TX byte 0x1b, LSR
+  read 0x60 = TX-ready, one RBR read). The UART model responds correctly
+  to reads, but the kernel has NEVER written console output despite
+  `console=ttyS0 loglevel=7`. The healthy bootwitness-1cpu shows
+  `Linux version` in uart.txt — either w10 is still pre-console-init
+  (possible: memory init + BTF-less early boot of a 38MB payload is heavy)
+  or console output is broken in this composition. 91 `ptw-err` lines
+  (vmemmap-range walks with valid-looking PTEs — likely demand-fault
+  instrumentation, not fatal).
+- Witness continues autonomously; bootwatch covers termination cases.
+  If userspace is reached without console output, network evidence must
+  come from /proc/net/dev-scraping alternatives (none currently exist in
+  the harness — a future harness readout of the initramfs counters file
+  in DRAM would be the robust fix).
