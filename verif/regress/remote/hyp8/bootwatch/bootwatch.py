@@ -46,7 +46,7 @@ DEFAULT_MILESTONE = (
     r'(Memory:|SLUB:|clocksource|Switched to clocksource|initcall|initramfs'
     r'|Freeing unused|Run /init|as init process|/bin/sh|Console is alive'
     r'|procd|press Enter|can.t access tty|random: crng|Kernel panic|Oops'
-    r'|BUG:|%Error|assert|virtio|eth0|NETPROBE)'
+    r'|BUG:|%Error|assert|virtio|eth0|NETPROBE|NETWIT)'
 )
 PANIC_RE = re.compile(r'Kernel panic|Oops|BUG:', re.I)
 
