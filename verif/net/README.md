@@ -367,6 +367,60 @@ before the cycle cap is boot-progress uncertainty, not proof of a device
 failure; always inspect `progress_last`, the serial tail, and panic/oops/BUG
 hits.
 
+#### Syscall-only static netprobe (`netprobe_static_netinit.c`)
+
+The fastest and most reliable packet witness is the freestanding syscall-only
+`/init` in `netprobe_static_netinit.c` (enabled with `STATIC_NET_PROBE=1` in
+`build_minlinux_netprobe.sh`). It eliminates BusyBox, musl, and the shell, and
+directly: mounts procfs, assigns `10.0.2.15` to `eth0` with ioctls, overrides
+the interface MAC (see below), brings the interface up, sends bounded UDP
+traffic toward `10.0.2.2`, reads `/proc/net/dev` counters before and after,
+and emits `NETPROBE_PACKET_PASS` only if both RX and TX packet counters
+increase. On PASS it writes `1` to the tohost page through `/dev/mem`, ending
+the simulation with the harness `*** SUCCESS ***` handshake; each stage prints
+a signed `NETPROBE_*_RC` marker so a failure localizes the exact failing
+syscall.
+
+Hard-won output-channel facts, established by direct experiment on this
+testbench:
+
+- User-space writes to `/dev/console` or `/dev/ttyS0` do **not** reliably
+  reach the harness UART. The 8250 tty TX drain depends on serial interrupts,
+  and the mock UART's interrupt line is never raised in this integration, so
+  tty writes eventually stall the writer. Kernel printk does reach the UART
+  because the 8250 console write path is polling, not interrupt-driven.
+- Therefore all probe markers are written to `/dev/kmsg` (which the initramfs
+  must contain, `c 1 11`) as single atomic records, and are emitted through
+  the proven printk console path. Writing the 16550 THR through `/dev/mem`
+  was tried and abandoned: the ioremapped device-memory fault path crashes on
+  this kernel, although `/dev/mem` writes to ordinary RAM (the tohost page)
+  do work (`CONFIG_DEVMEM=y`, no `STRICT_DEVMEM`).
+- Printk console output is deferred to the printk kthread, so records written
+  immediately before a tohost simulation termination never drain. The probe
+  sleeps after its final markers, re-emits the verdict lines, sleeps again,
+  and only then writes tohost.
+
+#### Virtio-net config MAC byte order (RTL integration defect, workaround in probe)
+
+Linux reads the virtio-net config-space MAC as `01:00:00:00:00:02`, i.e. the
+bytewise reverse of the parameter value `48'h02_00_00_00_00_01` conventionally
+written in `g6lc_net_virtio_mmio.sv`. Because `mac0 = MacAddress[7:0]` places
+the least significant byte first, the first wire octet becomes `0x01`, which
+has the multicast bit set. `eth_validate_addr` therefore fails `dev_open` with
+`-EADDRNOTAVAIL` (visible as `NETPROBE_SET_FLAGS_RC -99`) and Linux refuses to
+bring the interface up. The probe works around this with `SIOCSIFHWADDR`
+(`02:00:00:00:00:01`) before `SIOCSIFFLAGS`; the RTL byte order itself still
+needs a proper fix plus netboot regression re-validation, since the same
+parameter also feeds per-port switch allocation (`MacBase + p`).
+
+#### Probe memory-size constraint
+
+The 8 MiB memory variant is not usable with the current kernel shape: the
+kernel dies in early boot inside `allocate_slab` with a load/store access
+fault against non-existent low physical memory. The same kernel boots cleanly
+to userspace at 16 MiB (correct zone ranges, `SLUB` init, userspace execution,
+and orderly poweroff all observed). Use `MEMORY_SIZE=0x01000000` or larger.
+
 ## RVFI and core-integration witnesses
 
 Network regressions run with RVFI checking enabled. The directed
@@ -388,7 +442,21 @@ network evidence.
 
 The following are validation gaps rather than silently accepted behavior:
 
-- Linux virtio-net probe/packet evidence is not yet closed.
+- Linux virtio-net packet evidence is **closed at the witness level** by
+  `hyp8-net-netprobe55-macfix` on the unmasked netboot45 model: the
+  syscall-only probe brought `eth0` up, exchanged traffic, observed both RX
+  and TX packet counters increasing, entered its PASS branch, and wrote
+  `tohost = 1`, terminating the simulation at 29,600,014 cycles with the
+  bare `*** SUCCESS ***` handshake (no `[cycle budget reached]` suffix —
+  the harness prints that banner only for a genuine guest exit handshake,
+  and SBI poweroff provably does not terminate this testbench). Follow-up
+  probes capture richer serial counter evidence; one observed a
+  nondeterministic stall after `SIOCSIFFLAGS` that is under investigation
+  as a possible virtio DMA/interrupt integration race, since the identical
+  sequence completed deterministically in the passing run.
+- The virtio-net config-space MAC byte order is reversed relative to the
+  conventional parameter notation (see the probe section above); the RTL
+  fix and its netboot re-validation are still pending.
 - Hardened SerDes integration, board-level timing constraints, BER soak, and
   ppm-accurate clock compensation remain physical-layer/backend work.
 - Remote evidence must name the exact model tag, closure, loopback mode, and
