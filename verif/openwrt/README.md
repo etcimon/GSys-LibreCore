@@ -36,13 +36,38 @@ update` and `curl` when present, snapshot counters again, and emit
 `exec /bin/sh` so the boot remains a live interactive-grade session rather
 than powering off — one boot, many commands.
 
-Injection reuses the initramfs cpio surgery techniques established in the
-`.devin-tmp` boot campaign (`analyze_full_cpio.py`, `build_align8_cpio.py`):
-the OpenWrt initramfs cpio (837 entries, uncompressed newc format inside the
-kernel image) is rewritten so `/init` is this script, and the image is
-repacked. **Promotion status: the cpio surgery tooling itself is still in
-`.devin-tmp` and is the next promotion candidate** — see the todo list in
-the campaign tracking.
+## Asset construction (validated)
+
+The witness asset is built by `build_netboot_asset.py` (promoted, replacing
+the ad-hoc `.devin-tmp/build_*xrd*_asset.py` family), which exploits the
+proven xrd-class boot geometry:
+
+- The skipfree/mvmemcpy xrd kernel Image carries the align8 initramfs cpio
+  verbatim at file offset `0x1e00000`; since OpenSBI loads the payload at
+  `0x80200000`, the cpio lands exactly at the DTB `linux,initrd-start`
+  `0x82000000`. The image blob is therefore `head[0:0x1e00000] + cpio`.
+- `inject_initramfs_init.py` rewrites the cpio with `netboot_init.sh` as
+  `/init`, preserving the align8 body-placement property (8-byte-aligned
+  file bodies via inflated name fields), self-verifying the roundtrip. All
+  837 rootfs entries are preserved so wget/opkg/network services ship.
+- The validated imcr8-class DTB is text-patched: (a) the virtio and network
+  stack initcall blacklist entries (`virtio_mmio_init`, `virtio_net_driver_init`,
+  `inet_init`, `inet6_init`, `packet_init`, ...) are removed — the speed-oriented
+  bootwitness blacklist would otherwise prevent all networking; (b)
+  `rdinit=/sbin/init` is dropped because it would bypass the injected `/init`;
+  (c) the virtio-mmio node is added (first slot of the legacy Ethernet
+  aperture `0x30008000`, PLIC source 12, matching the committed platform
+  dtsi); (d) `linux,initrd-end` tracks the rebuilt cpio size.
+- OpenSBI firmware replicates the validated imcr8sf recipe (generic platform,
+  hyp8min defconfig, fastmemcpy source) — the recipe with demonstrated
+  userspace-reaching boots.
+- `launch_netboot_witness.py` runs the frozen ELF on the netboot47-class
+  model via `run_hyp8_witness.py`. Launching requires WSL on Windows
+  development hosts (the proxy upload path needs rsync).
+
+First witness `hyp8-netwitness-netbootw1` launched against
+`hyp8-net-netboot47-macfix2-pgo-build`; verdict markers pending at commit
+time.
 
 ## Relationship to other infrastructure
 
