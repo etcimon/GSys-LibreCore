@@ -171,6 +171,7 @@ def main() -> int:
     # Upload the injection tool and init script (small files: base64 over ssh).
     for local, name in [
         (ROOT / "verif/openwrt/inject_initramfs_init.py", "inject_initramfs_init.py"),
+        (ROOT / "verif/net/patch_opensbi_probe.py", "patch_opensbi_probe.py"),
         (args.init, "netboot_init.sh"),
     ]:
         blob = base64.b64encode(Path(local).read_bytes()).decode()
@@ -188,21 +189,32 @@ def main() -> int:
         r.close()
         raise SystemExit("remote asset build failed")
 
-    # OpenSBI firmware build, replicating the validated imcr8sf recipe.
+    # OpenSBI firmware build. The imcr8sf bootwitness recipe (generic/hyp8min)
+    # wedges on the netboot-class integration before kernel entry - the same
+    # signature the netprobe campaign isolated, where PLATFORM=fpga/ariane is
+    # required. Use the netprobe-proven OpenSBI tree and replicate its
+    # fpga/ariane adaptations: extend the PLIC source count to the hyp8
+    # complement and skip the ariane FDT fixups, which assume the legacy
+    # peripheral map.
     opensbi = r"""#!/bin/bash
 set -euo pipefail
 WORK=%s
 TAG=%s
 BASE=/opt/testharness/smt2pkg
-SRC=$BASE/out/opensbi-fastmemcpy
+SRCMASTER=/opt/testharness/runs/hyp8-net-coherent-firmware2/output/opensbi
+SRC=$WORK/opensbi-src
 OUT=$BASE/out-$TAG
 BUILD=$OUT/opensbi-build
 RUN=/opt/testharness/runs/fw1cpu-$TAG/output
 mkdir -p "$OUT" "$BUILD" "$RUN"
 export CROSS_COMPILE=/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-
-test -f "$SRC/Makefile" || { echo "OPENSBI_SOURCE_MISSING $SRC"; exit 1; }
-make -C "$SRC" O="$BUILD" PLATFORM=generic PLATFORM_DEFCONFIG=hyp8min   FW_TEXT_START=0x80000000   FW_PAYLOAD_PATH="$WORK/Image-netboot-$TAG"   FW_FDT_PATH="$WORK/g6lc-hyp8-netboot-$TAG.dtb"   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y   PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j2 >"$OUT/build.log" 2>&1
-cp "$BUILD/platform/generic/firmware/fw_payload.elf" "$RUN/fw_payload.elf"
+test -f "$SRCMASTER/Makefile" || { echo "OPENSBI_SOURCE_MISSING $SRCMASTER"; exit 1; }
+test -d "$SRC" || cp -a "$SRCMASTER" "$SRC"
+sed -i 's/#define ARIANE_PLIC_NUM_SOURCES[[:space:]]*3/#define ARIANE_PLIC_NUM_SOURCES 30/' "$SRC/platform/fpga/ariane/platform.c"
+sed -i 's/^	fdt_fixups(fdt);/	(void)fdt;/' "$SRC/platform/fpga/ariane/platform.c"
+python3 "$WORK/patch_opensbi_probe.py" "$SRC" --fast-mem --fast-build --fast-fdt >>"$OUT/build.log" 2>&1 || { echo "OPENSBI_PROBE_PATCH_FAILED"; exit 1; }
+make -C "$SRC" O="$BUILD" PLATFORM=fpga/ariane   FW_TEXT_START=0x80000000   FW_PAYLOAD_PATH="$WORK/Image-netboot-$TAG"   FW_FDT_PATH="$WORK/g6lc-hyp8-netboot-$TAG.dtb"   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y   PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j2 >"$OUT/build.log" 2>&1
+cp "$BUILD/platform/fpga/ariane/firmware/fw_payload.elf" "$RUN/fw_payload.elf"
 sha256sum "$RUN/fw_payload.elf" | awk '{print $1}' | tee "$RUN/firmware.sha256"
 echo "FW_PAYLOAD_BUILT $RUN/fw_payload.elf"
 """ % (work, args.tag)
