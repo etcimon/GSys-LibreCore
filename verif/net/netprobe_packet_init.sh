@@ -17,7 +17,7 @@ echo NETPROBE_DMESG_END
 $BB ls /sys/bus/virtio/devices /sys/bus/virtio/drivers /sys/class/net 2>&1
 for i in /sys/class/net/*;do echo NETPROBE_NETDEV $i $($BB cat $i/address 2>/dev/null) $($BB cat $i/operstate 2>/dev/null);done
 for i in /sys/bus/virtio/devices/*;do echo NETPROBE_VIRTIO $i device=$($BB cat $i/device 2>/dev/null) status=$($BB cat $i/status 2>/dev/null);done
-if [ ! -d /sys/class/net/eth0 ]; then
+if ! $BB grep -q "^ *eth0:" /proc/net/dev 2>/dev/null; then
   echo NETPROBE_PACKET_FAIL no_eth0
   echo NETPROBE_DONE
   $BB poweroff -f
@@ -28,10 +28,9 @@ echo NETPROBE_IFCONFIG_BEGIN
 /sbin/ifconfig eth0 2>&1
 /sbin/ip -s link show eth0 2>&1
 echo NETPROBE_IFCONFIG_END
-tx0=$($BB cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null)
-rx0=$($BB cat /sys/class/net/eth0/statistics/rx_packets 2>/dev/null)
-tx0=${tx0:-0}
-rx0=${rx0:-0}
+set -- $($BB awk '$1 == "eth0:" { print $3, $11 }' /proc/net/dev 2>/dev/null)
+rx0=${1:-0}
+tx0=${2:-0}
 $BB ping -c 1 -W 1 10.0.2.2 >/dev/null 2>&1 &
 ping_pid=$!
 if ! $BB usleep 10000 2>/dev/null; then
@@ -41,10 +40,9 @@ fi
 kill $ping_pid 2>/dev/null
 wait $ping_pid 2>/dev/null
 ping_rc=0
-tx1=$($BB cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null)
-rx1=$($BB cat /sys/class/net/eth0/statistics/rx_packets 2>/dev/null)
-tx1=${tx1:-0}
-rx1=${rx1:-0}
+set -- $($BB awk '$1 == "eth0:" { print $3, $11 }' /proc/net/dev 2>/dev/null)
+rx1=${1:-0}
+tx1=${2:-0}
 echo NETPROBE_PING_RC=$ping_rc
 echo NETPROBE_PACKET_COUNT tx0=$tx0 rx0=$rx0 tx1=$tx1 rx1=$rx1
 echo NETPROBE_LINK_END_BEGIN

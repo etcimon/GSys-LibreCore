@@ -18,6 +18,7 @@ TAG=${TAG:?set TAG to the netprobe run tag}
 MODEL=${MODEL:?set MODEL to the Variane_testharness executable}
 FW=${FW:?set FW to fw_payload.elf}
 MAX_CYCLES=${MAX_CYCLES:-300000000}
+TOHOST_ADDR=${TOHOST_ADDR:-0}
 EXTRA_ARGS=${EXTRA_ARGS:-}
 OUT=${OUT:-/opt/testharness/runs/$TAG/output}
 LOG=$OUT/run-hyp8.log
@@ -41,7 +42,7 @@ if command -v stdbuf >/dev/null 2>&1; then
 else
   LAUNCH_CMD=("$MODEL")
 fi
-nohup "${LAUNCH_CMD[@]}" +tohost_addr=0 +debug_disable \
+nohup "${LAUNCH_CMD[@]}" +tohost_addr="$TOHOST_ADDR" +debug_disable \
   +max-cycles="$MAX_CYCLES" +time_out="$MAX_CYCLES" \
   +rvfi_notrace +core_notrace +smt_progress +smt_cyc_progress=50000 \
   $EXTRA_ARGS "$FW" >"$LOG" 2>&1 &

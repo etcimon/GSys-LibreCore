@@ -40,6 +40,7 @@ OPENSBI_DIR=${OPENSBI_DIR:-/opt/testharness/runs/hyp8-net-coherent-firmware2/out
 PAYLOAD=${PAYLOAD:-/opt/testharness/runs/hyp8-net-coherent-firmware2/output/inputs/linux-payload.bin}
 CROSS_COMPILE=${CROSS_COMPILE:-/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-}
 EXTRA_BLACKLIST=${EXTRA_BLACKLIST:-}
+TOHOST_ADDR=${TOHOST_ADDR:-}
 INITCALL_DEBUG=${INITCALL_DEBUG:-1}
 PATCH_INITRAMFS=${PATCH_INITRAMFS:-0}
 NET_STACK=${NET_STACK:-0}
@@ -50,6 +51,7 @@ fi
 QUIET_BOOT=${QUIET_BOOT:-0}
 UNPACK_INITRAMFS=${UNPACK_INITRAMFS:-$PATCH_INITRAMFS}
 DEFAULT_BLACKLIST=${DEFAULT_BLACKLIST:-1}
+FAST_INITCALL_BLACKLIST=${FAST_INITCALL_BLACKLIST:-0}
 JOBS=${JOBS:-2}
 MEMORY_SIZE=${MEMORY_SIZE:-0x10000000}
 FDT_ADDR=${FDT_ADDR:-0x88000000}
@@ -65,6 +67,10 @@ OPENSBI_RISCV_ISA=${OPENSBI_RISCV_ISA:-rv64imafdc_zicsr_zifencei}
 if [[ -z ${EARLYCON+x} ]]; then
   if [[ $QUIET_BOOT != 0 ]]; then EARLYCON=0; else EARLYCON=1; fi
 fi
+if [[ $FAST_INITCALL_BLACKLIST != 0 ]]; then
+  fast_iblist='uid_cache_init,param_sysfs_init,user_namespace_sysctl_init,oom_init,register_cpu_capacity_sysctl,efisubsys_init,netdev_genl_init,ethnl_init,nexthop_init,vsprintf_init_hashval,proc_cmdline_init,proc_consoles_init,proc_cpuinfo_init,proc_devices_init,proc_interrupts_init,proc_loadavg_init,proc_meminfo_init,proc_stat_init,proc_uptime_init,proc_version_init,proc_softirqs_init,proc_page_init,sysctl_core_init,eth_offload_init,ipv4_offload_init,ipv6_offload_init,af_unix_init,register_kernel_offset_dumper,proc_execdomains_init,ioresources_init,timekeeping_init_ops,init_clocksource_sysfs,init_timer_list_procfs,alarmtimer_init,clockevents_init_sysfs,sched_clock_syscore_init,utsname_sysctl_init,proc_vmalloc_init,proc_filesystems_init,start_dirtytime_writeback,blake2s_mod_init,simple_pm_bus_driver_init,of_fixed_factor_clk_driver_init,of_fixed_clk_driver_init,gpio_clk_driver_init,pty_init,random_sysctls_init,topology_sysfs_init,cacheinfo_sysfs_init,blackhole_netdev_init,net_failover_init,syscon_reboot_driver_init,syscon_poweroff_register,esrt_sysfs_init,sock_diag_init,failover_init,gre_offload_init,sysctl_ipv4_init,cubictcp_register,packet_init,kernel_do_mounts_initrd_sysctls_init,kernel_panic_sysfs_init,kernel_panic_sysctls_init,kernel_exit_sysfs_init,kernel_exit_sysctls_init,param_sysfs_builtin_init,reboot_ksysfs_init,sched_core_sysctl_init,sched_fair_sysctl_init,sched_dl_sysctl_init,sched_rt_sysctl_init,printk_late_init,efi_shutdown_init,efi_earlycon_unmap_fb,of_fdt_raw_init,init_subsystem,bpf_kfunc_init,xdp_metadata_init,tcp_congestion_default,inet_blackhole_dev_init,of_platform_sync_state_init'
+  if [[ -n $EXTRA_BLACKLIST ]]; then EXTRA_BLACKLIST="$EXTRA_BLACKLIST,$fast_iblist"; else EXTRA_BLACKLIST=$fast_iblist; fi
+fi
 export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD EARLYCON UNPACK_INITRAMFS DEFAULT_BLACKLIST
 
 mkdir -p "$OUT"
@@ -79,6 +85,16 @@ DTS=$OUT/g6lc-hyp8-netprobe.dts
 DTB=$OUT/g6lc-hyp8-netprobe.dtb
 cp "$DTS_DIR/g6lc-hyp8-linux.dts" "$DTS"
 cp "$DTS_DIR/g6lc-hyp8.dts" "$OUT/g6lc-hyp8.dts"
+if [[ -n $TOHOST_ADDR ]]; then
+  python3 - "$OUT/g6lc-hyp8.dts" "$TOHOST_ADDR" <<'PYMEMRES'
+import sys
+from pathlib import Path
+p=Path(sys.argv[1]); text=p.read_text(); needle="/dts-v1/;\n"
+if "/memreserve/" not in text:
+    text=text.replace(needle, needle+"/memreserve/ "+sys.argv[2]+" 0x1000;\n", 1)
+    p.write_text(text)
+PYMEMRES
+fi
 python3 - "$DTS" "$DTS_DIR/g6lc-hyp8-platform.dtsi" "$OUT/g6lc-hyp8-platform.dtsi" "$MEMORY_SIZE" <<'PYMEM'
 import sys
 from pathlib import Path

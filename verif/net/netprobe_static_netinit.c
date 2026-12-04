@@ -1,0 +1,120 @@
+/* Copyright (c) 2026 Etienne Cimon
+ * SPDX-License-Identifier: MIT
+ * Syscall-only Linux virtio-net packet witness for RTL validation. */
+typedef unsigned long size_t;
+typedef long ssize_t;
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned long u64;
+
+enum {
+  SYS_ioctl = 29, SYS_mount = 40, SYS_openat = 56, SYS_close = 57, SYS_read = 63,
+  SYS_write = 64, SYS_pwrite64 = 68, SYS_exit = 93, SYS_nanosleep = 101,
+  SYS_reboot = 142, SYS_socket = 198, SYS_sendto = 206,
+  AT_FDCWD = -100, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_NONBLOCK = 2048,
+  AF_INET = 2, SOCK_DGRAM = 2, IPPROTO_UDP = 17,
+  SIOCSIFFLAGS = 0x8914, SIOCSIFADDR = 0x8916,
+  IFF_UP = 1
+};
+
+static long sc0(long n){register long a7 asm("a7")=n,a0 asm("a0");asm volatile("ecall":"=r"(a0):"r"(a7):"memory");return a0;}
+static long sc1(long n,long a){register long a7 asm("a7")=n,a0 asm("a0")=a;asm volatile("ecall":"=r"(a0):"r"(a0),"r"(a7):"memory");return a0;}
+static long sc3(long n,long a,long b,long c){register long a7 asm("a7")=n,a0 asm("a0")=a,a1 asm("a1")=b,a2 asm("a2")=c;asm volatile("ecall":"=r"(a0):"r"(a0),"r"(a1),"r"(a2),"r"(a7):"memory");return a0;}
+static long sc4(long n,long a,long b,long c,long d){register long a7 asm("a7")=n,a0 asm("a0")=a,a1 asm("a1")=b,a2 asm("a2")=c,a3 asm("a3")=d;asm volatile("ecall":"=r"(a0):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(a7):"memory");return a0;}
+static long sc6(long n,long a,long b,long c,long d,long e,long f){register long a7 asm("a7")=n,a0 asm("a0")=a,a1 asm("a1")=b,a2 asm("a2")=c,a3 asm("a3")=d,a4 asm("a4")=e,a5 asm("a5")=f;asm volatile("ecall":"=r"(a0):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(a4),"r"(a5),"r"(a7):"memory");return a0;}
+
+static size_t slen(const char*s){size_t n=0;while(s[n])n++;return n;}
+static void *memset(void*d,int c,size_t n){unsigned char*p=d;while(n--)*p++=(unsigned char)c;return d;}
+void *memcpy(void*d,const void*s,size_t n){unsigned char*p=d;const unsigned char*q=s;while(n--)*p++=*q++;return d;}
+
+struct sockaddr_in{u16 family,port;u32 addr;unsigned char zero[8];};
+struct ifreq{char name[16];union{struct sockaddr_in addr;short flags;unsigned char raw[24];}u;};
+struct timespec{long sec,nsec;};
+
+static int outfd=-1;
+static void out(const char*s){if(outfd>=0)sc3(SYS_write,outfd,(long)s,slen(s));}
+static void outnum(unsigned long v){char b[24];int i=24;if(!v){out("0");return;}while(v){b[--i]='0'+v%10;v/=10;}if(outfd>=0)sc3(SYS_write,outfd,(long)(b+i),24-i);}
+static void line(const char*s,unsigned long v){out(s);outnum(v);out("\n");}
+static void msleep(long ms){struct timespec ts={ms/1000,(ms%1000)*1000000L};sc3(SYS_nanosleep,(long)&ts,0,0);}
+
+static unsigned long field10(const char*p,int want){
+  unsigned long v[16];int n=0;
+  while(*p&&n<16){
+    while(*p==' '||*p=='\t')p++;
+    if(*p<'0'||*p>'9')break;
+    unsigned long x=0;
+    while(*p>='0'&&*p<='9')x=x*10+*p++-'0';
+    v[n++]=x;
+  }
+  return want<n?v[want]:0;
+}
+static int counters(unsigned long*rx,unsigned long*tx){
+  char b[4096];int fd=sc4(SYS_openat,AT_FDCWD,(long)"/proc/net/dev",O_RDONLY,0);
+  if(fd<0)return-1;
+  long n=sc3(SYS_read,fd,(long)b,sizeof(b)-1);sc1(SYS_close,fd);
+  if(n<=0)return-1;b[n]=0;
+  char*p=b;
+  while(*p){
+    while(*p==' '||*p=='\t')p++;
+    if(p[0]=='e'&&p[1]=='t'&&p[2]=='h'&&p[3]=='0'&&p[4]==':'){
+      *rx=field10(p+5,1);*tx=field10(p+5,9);return 0;
+    }
+    while(*p&&*p!='\n')p++;
+    if(*p)p++;
+  }
+  return-1;
+}
+static void set_name(struct ifreq*q){const char*n="eth0";int i;for(i=0;i<15&&n[i];i++)q->name[i]=n[i];q->name[i]=0;}
+static void signal_tohost_pass(void){
+  int fd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/mem",O_RDWR,0);
+  unsigned long one=1;
+  if(fd>=0){
+    long rc=sc4(SYS_pwrite64,fd,(long)&one,sizeof(one),0x807ff000);
+    line("NETPROBE_TOHOST_WRITE_RC ",rc);
+    sc1(SYS_close,fd);
+  } else line("NETPROBE_TOHOST_OPEN_RC ",(unsigned long)fd);
+}
+static void poweroff(void){sc4(SYS_reboot,0xfee1dead,672274793,0x4321fedc,0);for(;;)msleep(1000);}
+
+void _start(void){
+  /* /dev/console is the proven-reliable output path (kernel printks reach
+   * the harness UART through it). Prefer it; also probe ttyS0 in parallel
+   * but do not trust it as the primary channel. */
+  int cfd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/console",O_WRONLY|O_NONBLOCK,0);
+  outfd=cfd;
+  int tfd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/ttyS0",O_WRONLY|O_NONBLOCK,0);
+  out("NETPROBE_STATIC_NET_INIT\n");
+  line("NETPROBE_STATIC_CONSOLE_FD ",cfd);
+  line("NETPROBE_STATIC_TTY_FD ",tfd);
+  long mnt=sc6(SYS_mount,(long)"proc",(long)"/proc",(long)"proc",0,0,0);
+  line("NETPROBE_MOUNT_PROC_RC ",mnt);
+  int ctl=sc3(SYS_socket,AF_INET,SOCK_DGRAM,0);
+  line("NETPROBE_CONTROL_SOCKET ",ctl);
+  struct ifreq q;memset(&q,0,sizeof(q));set_name(&q);
+  q.u.addr.family=AF_INET;q.u.addr.port=0;q.u.addr.addr=0x0f02000a;
+  long rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFADDR,(long)&q):-1;
+  line("NETPROBE_SET_ADDR_RC ",rc);
+  memset(&q.u,0,sizeof(q.u));q.u.flags=IFF_UP;
+  rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFFLAGS,(long)&q):-1;
+  line("NETPROBE_SET_FLAGS_RC ",rc);
+  unsigned long rx0=0,tx0=0,rx1=0,tx1=0;
+  int ok=counters(&rx0,&tx0);
+  line("NETPROBE_COUNTERS0_RC ",ok);
+  struct sockaddr_in dst;memset(&dst,0,sizeof(dst));
+  dst.family=AF_INET;dst.port=0x0d05;dst.addr=0x0202000a;
+  int s=sc3(SYS_socket,AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+  line("NETPROBE_UDP_SOCKET ",s);
+  const char payload='x';
+  long sent=-1;
+  if(s>=0)sent=sc6(SYS_sendto,s,(long)&payload,1,0,(long)&dst,sizeof(dst));
+  line("NETPROBE_SENDTO_RC ",sent);
+  msleep(20);
+  ok=counters(&rx1,&tx1);
+  line("NETPROBE_COUNTERS1_RC ",ok);
+  line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
+  line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
+  if(ok==0&&rx1>rx0&&tx1>tx0){out("NETPROBE_PACKET_PASS\n");signal_tohost_pass();}else out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
+  out("NETPROBE_DONE\n");
+  if(ctl>=0)sc1(SYS_close,ctl);if(s>=0)sc1(SYS_close,s);
+  poweroff();
+}
