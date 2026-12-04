@@ -250,3 +250,64 @@ fully visible):
    handler itself prints (the `sbi_ngets` adjacency hints at console
    input being *polled*, which only happens in the netboot harness if
    the testbench feeds or probes the UART).
+
+
+## Mechanism confirmed — `sbi_printf` re-entry on `console_out_lock`
+
+The nested spinlock acquisition is now fully resolved at instruction level:
+
+```
+0000000080009534 <sbi_printf>:
+    8000953e: addi a0,a0,-1098 # 800210f0 <console_out_lock>
+```
+
+- `sbi_printf` acquires the **`console_out_lock` spinlock at `0x800210f0`**
+  — the exact address the wedged spin loop re-reads forever
+  (`mem 0x00000000800210f0` in the trace operand lines).
+- The deadlock sequence on the single hart: a boot-time `sbi_printf`
+  acquires the console lock and begins printing (through `uart8250_putc`,
+  whose tx-drain spin is long on this testbench); **while inside that
+  critical section, a nested `sbi_printf` executes** — from a trap/error
+  path (OpenSBI's unexpected-trap handler prints the register dump via
+  `sbi_printf`), or from a recursive fault — which attempts to acquire
+  the same lock, increments the ticket, and waits for an owner field
+  that can never advance because the outer frame is suspended inside
+  the inner wait. Perfectly deterministic once entered; perfectly
+  nondeterministic in *whether* it is entered — matching every observed
+  boot outcome in the campaign (w1 wedge in `uart8250_putc`, w4 wedge in
+  PLIC init with console output active, w6 trap churn, w8 spinlock
+  deadlock, probes 55/58 pass vs 57/61 stall).
+- mret count across the 566k-instruction trace: **zero** — no trap ever
+  returned and the kernel handoff never executed, consistent with the
+  hart dying inside nested trap/console machinery.
+- mcause writes `0xd`/`0xfffffffffffffffd` in alternating pairs (107-108
+  each) are the trap-redirect path being exercised repeatedly — M-mode
+  exceptions or interrupts ARE occurring during boot at a rate real
+  platforms do not exhibit.
+
+## Fixes implied by the mechanism (in order of leverage)
+
+1. **Firmware mitigation (fastest, witness-unblocking)**: make OpenSBI's
+   trap/error paths non-printing *and* non-nesting — the
+   `--no-boot-prints` patch only suppresses the banner, not
+   `sbi_trap_error`'s register dump. Patch the trap handler to halt
+   silently (or the printf lock to be recursive-safe) and the boot should
+   survive long enough to reach the kernel, converting all future wedges
+   into visible halts instead of silent deadlock.
+2. **Hardware-side root cause (the real fix)**: identify what raises
+   repeated M-mode traps/exceptions in the netboot47 integration during
+   the OpenSBI phase. Candidates in cost order: (a) PLIC init flow
+   momentarily unmasking the permanently-asserted level-triggered
+   virtio-net irq (asserts once `irq_set[1]` fires — link-up transition,
+   `invalid_access`, or `config_event_i` — and cannot deassert until a
+   driver acks); (b) spurious `invalid_access` assertion from the virtio
+   register decoder on boot-time reads; (c) mtimer/uart interactions.
+   The trap-rate difference vs camref2 should be measurable directly
+   from comparative RVFI traces.
+3. **RTL hardening regardless of the boot outcome**: consider whether
+   `irq_set[1]` should fire for the initial link-up at all before the
+   driver has initialized the device — real virtio devices raise the
+   config-change interrupt only after DRIVER_OK; asserting it into an
+   uninitialized system is spec-permitted but hostile to firmware that
+   pre-scans the PLIC. Gating `irq_set` on `device_live` (or at least
+   on DRIVER_OK status) would make the device inert until claimed.
