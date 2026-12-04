@@ -127,14 +127,37 @@ def main():
         print(time.strftime('%F %T'), *parts, file=out)
 
     log('BOOTWATCH_START', args.mode, f'{len(tags)} tags')
-    seen = {t: set() for t in tags}
-    last_bucket = {t: 0 for t in tags}
+    seen = {}
+    last_bucket = {}
     stopped = set()
     loops = 0
     while True:
         loops += 1
         try:
-            for tag in tags:
+            # Tag entries may be glob patterns (e.g. hyp8-netwitness-netbootw*):
+            # expand them against the runs directory each loop so witness
+            # iterations do not require a spec redeploy. stop_specs keys are
+            # matched with the same globbing, first hit wins.
+            import fnmatch
+            concrete = []
+            for t in tags:
+                if '*' in t or '?' in t:
+                    concrete.extend(sorted(
+                        p.name for p in RUNS.glob(t) if p.is_dir()))
+                else:
+                    concrete.append(t)
+
+            def spec_for(tag):
+                if tag in stop_specs:
+                    return stop_specs[tag]
+                for k, v in cfg['stop_specs'].items():
+                    if ('*' in k or '?' in k) and fnmatch.fnmatch(tag, k):
+                        return re.compile(v, re.I | re.M)
+                return None
+
+            for tag in concrete:
+                seen.setdefault(tag, set())
+                last_bucket.setdefault(tag, 0)
                 cyc, hits = scan(tag, key_re)
                 for ln in hits:
                     if ln not in seen[tag]:
@@ -143,7 +166,7 @@ def main():
                 if cyc // 10000000 > last_bucket[tag]:
                     last_bucket[tag] = cyc // 10000000
                     log(tag, 'CYC', cyc)
-                if args.mode in ('autostop', 'once') and tag in stop_specs \
+                if args.mode in ('autostop', 'once') and spec_for(tag) is not None \
                         and tag not in stopped:
                     up = RUNS / tag / 'output' / 'uart.txt'
                     if not up.is_file():
@@ -154,7 +177,7 @@ def main():
                         up = RUNS / tag / 'output' / 'run-hyp8.log'
                     if up.is_file():
                         text = up.read_text(errors='replace')[-200000:]
-                        m = stop_specs[tag].search(text)
+                        m = spec_for(tag).search(text)
                         panic = PANIC_RE.search(text)
                         if m or panic:
                             log(tag, 'MATCH',
@@ -167,13 +190,14 @@ def main():
                     args.mode in ('watch', 'autostop')
                     and loops % max(1, cfg['ingest_every_loops']) == 0):
                 if args.mode == 'ingest':
-                    for tag in tags:
+                    for tag in concrete:
                         ingest(cfg, tag)
         except Exception:
             traceback.print_exc(file=out)
         if args.mode == 'once':
             break
-        if stop_specs and stopped == set(stop_specs):
+        if stop_specs and concrete and all(
+                tag in stopped or spec_for(tag) is None for tag in concrete):
             log('BOOTWATCH_ALL_STOPPED')
             break
         if cfg['max_loops'] and loops >= cfg['max_loops']:
