@@ -79,6 +79,8 @@ def scan(tag, key_re):
                 break
     hits = []
     up = out / 'uart.txt'
+    if not up.is_file():
+        up = lp
     if up.is_file():
         for ln in up.read_text(errors='replace').splitlines():
             if key_re.search(ln):
@@ -144,6 +146,12 @@ def main():
                 if args.mode in ('autostop', 'once') and tag in stop_specs \
                         and tag not in stopped:
                     up = RUNS / tag / 'output' / 'uart.txt'
+                    if not up.is_file():
+                        # Some integration models never write uart.txt; the
+                        # UART byte stream is cycle-attributed inside the
+                        # model log instead. Fall back to it rather than
+                        # staying blind for the whole run.
+                        up = RUNS / tag / 'output' / 'run-hyp8.log'
                     if up.is_file():
                         text = up.read_text(errors='replace')[-200000:]
                         m = stop_specs[tag].search(text)
