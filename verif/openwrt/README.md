@@ -460,3 +460,30 @@ network sideband instead. hang_dump=2000 remains active.
   come from /proc/net/dev-scraping alternatives (none currently exist in
   the harness — a future harness readout of the initramfs counters file
   in DRAM would be the robust fix).
+
+
+## netboot48 control validation + w10 console isolation (2026-12-04 eve)
+
+- **Console path validated on netboot48**: the minlinux netprobe control
+  witness (`hyp8-netwitness-npctl48`, fw sha `ff628c3a…` from
+  `hyp8-net-netprobe-fw`) prints the OpenSBI banner to uart.txt from
+  cyc~8M — the mock_uart/AXI/capture path is sound on the fixed model.
+  This control also exercises the netprobe networking path on the irqgate
+  model — its pass/fail verdict is the regression check that the fix did
+  not break driver-time interrupt delivery.
+- **w10 silence is therefore xrd-specific**: same model, same harness,
+  same mock_uart — the xrd/OpenWrt boot retired 9.5M+ instructions in
+  high-half kernel text without a single THR write. Either the xrd boot
+  is in a multi-million-instruction pre-console-init phase (unlikely but
+  not impossible given payload size) or it hit a silent panic/fault loop
+  before console registration. The tight loop at kernel text +0x3134
+  (bit-flag manipulation on stack-loaded flags, branching at bit test)
+  is the current terminal state — unidentified.
+- w10 continues autonomously (cyc 51M+ at last check); bootwatch covers
+  termination. If npctl48 passes networking while w10 stays silent, the
+  campaign bifurcates: netboot48 hardware+model validated by control,
+  xrd boot integration becomes its own work item (candidates: kernel
+  config differences vs netprobe kernel — the netprobe kernel is a
+  tinyconfig-derived raw Image, the xrd kernel is the full OpenWrt build;
+  early-memory-layout interaction with the 7.3MB initramfs preload at
+  0x82000000; the fw payload DTB handoff).
