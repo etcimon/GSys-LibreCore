@@ -213,17 +213,31 @@ test -f "$SRCMASTER/Makefile" || { echo "OPENSBI_SOURCE_MISSING $SRCMASTER"; exi
 test -d "$SRC" || cp -a "$SRCMASTER" "$SRC"
 if ! grep -q "ARIANE_PLIC_NUM_SOURCES 30" "$SRC/platform/fpga/ariane/platform.c" 2>/dev/null; then
   sed -i 's/#define ARIANE_PLIC_NUM_SOURCES[[:space:]]*3/#define ARIANE_PLIC_NUM_SOURCES 30/' "$SRC/platform/fpga/ariane/platform.c"
-  sed -i 's/^	fdt_fixups(fdt);/	(void)fdt;/' "$SRC/platform/fpga/ariane/platform.c"
-  python3 "$WORK/patch_opensbi_probe.py" "$SRC" --no-boot-prints --fast-mem --fast-build --fast-fdt >>"$OUT/build.log" 2>&1 || { echo "OPENSBI_PROBE_PATCH_FAILED"; exit 1; }
 fi
+if grep -q "^	fdt_fixups(fdt);" "$SRC/platform/fpga/ariane/platform.c" 2>/dev/null; then
+  sed -i 's/^	fdt_fixups(fdt);/	(void)fdt;/' "$SRC/platform/fpga/ariane/platform.c"
+fi
+# The python patcher is idempotent by design and must run unconditionally:
+# the source master is already partially patched, so gating it on the PLIC
+# sed silently drops every newer patch (this bug hid --nolock-console in
+# the netbootw9 build).
+python3 "$WORK/patch_opensbi_probe.py" "$SRC" --no-boot-prints --fast-mem --fast-build --fast-fdt --nolock-console >>"$OUT/build.log" 2>&1 || { echo "OPENSBI_PROBE_PATCH_FAILED"; exit 1; }
 make -C "$SRC" O="$BUILD" PLATFORM=fpga/ariane   FW_TEXT_START=0x80000000   FW_PAYLOAD_PATH="$WORK/Image-netboot-$TAG"   FW_FDT_PATH="$WORK/g6lc-hyp8-netboot-$TAG.dtb"   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y   PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j2 >"$OUT/build.log" 2>&1
 cp "$BUILD/platform/fpga/ariane/firmware/fw_payload.elf" "$RUN/fw_payload.elf"
 sha256sum "$RUN/fw_payload.elf" | awk '{print $1}' | tee "$RUN/firmware.sha256"
 echo "FW_PAYLOAD_BUILT $RUN/fw_payload.elf"
 """ % (work, args.tag)
-    enc2 = base64.b64encode(opensbi.encode()).decode()
+    # The base64-in-argv transfer of this multi-KB script is mangled by the
+    # Windows ssh argument concatenation; push it through the proxy's
+    # stdin-streamed fallback instead.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, newline="\n") as tf:
+        tf.write(opensbi)
+        tmp_script = Path(tf.name)
+    r.push(tmp_script, f"{work}/build_fw.sh")
+    tmp_script.unlink()
     p2 = r.run(
-        f"echo {enc2} | base64 -d > {work}/build_fw.sh && bash {work}/build_fw.sh 2>&1 | tail -5",
+        f"bash {work}/build_fw.sh 2>&1 | tail -5",
         capture=True, check=False, timeout=300,
     )
     print(p2.stdout)

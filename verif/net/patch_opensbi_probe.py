@@ -122,6 +122,42 @@ def patch_fast_fdt(makefile_path: Path) -> None:
         makefile_path.write_text(text)
 
 
+
+def patch_nolock_console(console_path: Path) -> None:
+    """Drop the console_out_lock around OpenSBI print paths.
+
+    Validation-only: on a single-hart model the spinlock can never
+    contendedly block — unless a nested print re-enters while an outer
+    print holds the lock (trap dump inside a print), which deadlocks the
+    boot forever with zero outward evidence. Removing the lock converts
+    that silent deadlock into interleaved-but-completing output, exposing
+    the trap evidence the campaign needs. Worst case is garbled lines.
+    """
+    text = console_path.read_text()
+    marker = "nolock-console"
+    if marker in text:
+        return
+    needle = '\tspin_lock(&console_out_lock);\n'
+    replacement = '\t/* ' + marker + ': lock elided */\n'
+    needle_u = '\tspin_unlock(&console_out_lock);\n'
+    replacement_u = '\t/* ' + marker + ': unlock elided */\n'
+    if needle not in text and needle_u not in text:
+        raise SystemExit("console_out_lock needles missing")
+    text = text.replace(needle, replacement)
+    text = text.replace(needle_u, replacement_u)
+    # With every use elided the lock variable itself becomes an unused
+    # variable, which this tree compiles with -Werror; drop the definition.
+    import re as _re
+    text = _re.sub(
+        r"^static spinlock_t console_out_lock\s*= SPIN_LOCK_INITIALIZER;$",
+        "/* nolock-console: lock variable elided */",
+        text,
+        count=1,
+        flags=_re.MULTILINE,
+    )
+    console_path.write_text(text)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("opensbi", type=Path)
@@ -129,6 +165,7 @@ def main() -> None:
     parser.add_argument("--fast-mem", action="store_true")
     parser.add_argument("--fast-build", action="store_true")
     parser.add_argument("--fast-fdt", action="store_true")
+    parser.add_argument("--nolock-console", action="store_true")
     args = parser.parse_args()
     if args.no_boot_prints:
         patch_fw_options(args.opensbi / "firmware/fw_payload.S")
@@ -139,6 +176,8 @@ def main() -> None:
         patch_fast_build(args.opensbi / "Makefile")
     if args.fast_fdt:
         patch_fast_fdt(args.opensbi / "Makefile")
+    if args.nolock_console:
+        patch_nolock_console(args.opensbi / "lib/sbi/sbi_console.c")
 
 
 if __name__ == "__main__":
