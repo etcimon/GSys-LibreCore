@@ -326,6 +326,16 @@ state, emits `NETPROBE_DONE`, and powers off if possible. Because evidence is
 recovered from the kernel ring buffer, `QUIET_BOOT=1` can suppress informational
 serial output without losing the virtio probe evidence.
 
+Two firmware-packaging constraints were established by direct experiment on
+the testharness. `OPENSBI_PLATFORM=fpga/ariane` is required: the `generic`
+platform default produces an `fw_payload.elf` that wedges the hart inside
+OpenSBI within the first two million cycles (zero retired instructions,
+no kernel entry), while the same payload rebuilt for `fpga/ariane` boots
+cleanly on the same model. `UNPACK_INITRAMFS=1` is likewise required when the
+kernel carries its own embedded initramfs, because the default driver-oriented
+blacklist otherwise contains `populate_rootfs`, which would leave the kernel
+without any rootfs or `/init`.
+
 For packet evidence, use the packet witness init and retain the IPv4 networking initcall:
 
 ```sh
