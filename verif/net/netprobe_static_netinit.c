@@ -117,19 +117,30 @@ void _start(void){
   q.u.addr.family=AF_INET;q.u.addr.port=0;q.u.addr.addr=0x0f02000a;
   long rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFADDR,(long)&q):-1;
   line("NETPROBE_SET_ADDR_RC ",rc);
-  /* The RTL virtio-net device may expose a zero/invalid MAC in config space;
-   * eth_validate_addr then fails dev_open with -EADDRNOTAVAIL (-99). Read the
-   * MAC for diagnosis (sa_data starts at raw[2]), then force a valid
-   * locally-administered unicast MAC before bringing the interface up. */
+  /* Read the device MAC for diagnosis (sa_data starts at raw[2]). With the
+   * corrected config octet order the RTL exposes 02:00:00:00:00:01, which is
+   * a valid locally-administered unicast address, so no override is needed
+   * and a clean SIOCSIFFLAGS proves Linux accepts the device MAC. If the
+   * address is still invalid (multicast bit set or all zeros) the probe
+   * falls back to the override so the packet datapath can still be exercised,
+   * and NETPROBE_DEVMAC_VALID stays 0 as witness of the defect. */
   memset(&q.u,0,sizeof(q.u));
   rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCGIFHWADDR,(long)&q):-1;
   line("NETPROBE_GET_HWADDR_RC ",rc);
   line("NETPROBE_MAC012 ",((unsigned long)(unsigned char)q.u.raw[2]<<16)|((unsigned long)(unsigned char)q.u.raw[3]<<8)|(unsigned char)q.u.raw[4]);
   line("NETPROBE_MAC345 ",((unsigned long)(unsigned char)q.u.raw[5]<<16)|((unsigned long)(unsigned char)q.u.raw[6]<<8)|(unsigned char)q.u.raw[7]);
-  memset(&q.u,0,sizeof(q.u));
-  q.u.raw[0]=1;q.u.raw[2]=2;q.u.raw[7]=1;
-  rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFHWADDR,(long)&q):-1;
-  line("NETPROBE_SET_HWADDR_RC ",rc);
+  {
+    int mczero=1,i;
+    for(i=2;i<8;i++) if(q.u.raw[i]) mczero=0;
+    int macok=!mczero && !(q.u.raw[2]&1);
+    line("NETPROBE_DEVMAC_VALID ",macok);
+    if(!macok){
+      memset(&q.u,0,sizeof(q.u));
+      q.u.raw[0]=1;q.u.raw[2]=2;q.u.raw[7]=1;
+      rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFHWADDR,(long)&q):-1;
+      line("NETPROBE_SET_HWADDR_RC ",rc);
+    }
+  }
   memset(&q.u,0,sizeof(q.u));q.u.flags=IFF_UP;
   rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFFLAGS,(long)&q):-1;
   line("NETPROBE_SET_FLAGS_RC ",rc);

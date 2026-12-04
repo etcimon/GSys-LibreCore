@@ -400,18 +400,22 @@ testbench:
   sleeps after its final markers, re-emits the verdict lines, sleeps again,
   and only then writes tohost.
 
-#### Virtio-net config MAC byte order (RTL integration defect, workaround in probe)
+#### Virtio-net config MAC byte order (defect found and fixed)
 
-Linux reads the virtio-net config-space MAC as `01:00:00:00:00:02`, i.e. the
-bytewise reverse of the parameter value `48'h02_00_00_00_00_01` conventionally
-written in `g6lc_net_virtio_mmio.sv`. Because `mac0 = MacAddress[7:0]` places
-the least significant byte first, the first wire octet becomes `0x01`, which
-has the multicast bit set. `eth_validate_addr` therefore fails `dev_open` with
-`-EADDRNOTAVAIL` (visible as `NETPROBE_SET_FLAGS_RC -99`) and Linux refuses to
-bring the interface up. The probe works around this with `SIOCSIFHWADDR`
-(`02:00:00:00:00:01`) before `SIOCSIFFLAGS`; the RTL byte order itself still
-needs a proper fix plus netboot regression re-validation, since the same
-parameter also feeds per-port switch allocation (`MacBase + p`).
+Linux originally read the virtio-net config-space MAC as `01:00:00:00:00:02`,
+the bytewise reverse of the parameter value `48'h02_00_00_00_00_01`
+conventionally written in `g6lc_net_virtio_mmio.sv`: `mac0 = MacAddress[7:0]`
+placed the least significant byte first, so the first wire octet became `0x01`,
+which has the multicast bit set. `eth_validate_addr` therefore failed
+`dev_open` with `-EADDRNOTAVAIL` (visible as `NETPROBE_SET_FLAGS_RC -99`) and
+Linux refused to bring the interface up. The RTL is corrected so the config
+space exposes the most significant octet first, matching conventional MAC
+notation and driver expectations (commit `ceb1eb806`, full network leaf
+regression passing). The probe reads the device MAC and prints
+`NETPROBE_DEVMAC_VALID 1` when it is a usable unicast address; it only falls
+back to the `SIOCSIFHWADDR` override when the device address is still invalid,
+so a clean `NETPROBE_SET_FLAGS_RC 0` without `NETPROBE_SET_HWADDR_RC` on a
+fixed build is direct evidence that Linux accepts the device MAC.
 
 #### Probe memory-size constraint
 
