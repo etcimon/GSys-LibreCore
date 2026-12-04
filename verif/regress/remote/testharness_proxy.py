@@ -692,6 +692,16 @@ class Remote:
 
     def rsync(self, src: str, dst: str, extra: list[str] | None = None) -> None:
         ssh_cmd = "ssh " + " ".join(shlex.quote(o) for o in self.base_opts())
+        if shutil.which(RSYNC_BIN[0]) is None:
+            # rsync is absent on some Windows hosts. Directory trees stream
+            # fine as a tar archive through ssh stdin — same transport
+            # constraints as the push() base64 fallback: piped stdin cannot
+            # fd-pass through the control master, so strip the mux options
+            # for this one transfer. The archive is compressed once here and
+            # inflated once remotely; rsync's delta machinery is irrelevant
+            # for the small fresh closures this path serves.
+            self._rsync_tar_fallback(src, dst)
+            return
         cmd = [*RSYNC_BIN, "-az", "--delete-delay", "-e", ssh_cmd]
         cmd += extra or []
         cmd += [src, dst]
@@ -701,6 +711,47 @@ class Remote:
         self.dbg(f"rsync rc={proc.returncode} in {time.time()-t0:.3f}s")
         if proc.returncode != 0:
             die(f"rsync failed (rc={proc.returncode})")
+
+    def _muxless_opts(self) -> list[str]:
+        clean: list[str] = []
+        opts = self.base_opts()
+        i = 0
+        while i < len(opts):
+            tok = opts[i]
+            if tok == "-o" and i + 1 < len(opts):
+                val = opts[i + 1]
+                if val.startswith(("ControlPath", "ControlMaster", "ControlPersist")):
+                    i += 2
+                    continue
+                clean += [tok, val]
+                i += 2
+                continue
+            clean.append(tok)
+            i += 1
+        return clean
+
+    def _rsync_tar_fallback(self, src: str, dst: str) -> None:
+        t0 = time.time()
+        host, _, rpath = dst.partition(":")
+        if not rpath:
+            die(f"tar fallback cannot parse rsync destination {dst}")
+        srcdir = src.rstrip("/\\") or "."
+        tar_cmd = ["tar", "czf", "-", "-C", srcdir, "."]
+        self.vlog("tar fallback: " + " ".join(shlex.quote(c) for c in tar_cmd))
+        tar_proc = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE)
+        ssh_cmdline = [*SSH_BIN, *self._muxless_opts(), "-T", host,
+                       f"mkdir -p {shlex.quote(rpath)} && tar xzf - -C {shlex.quote(rpath)}"]
+        ssh_proc = subprocess.run(ssh_cmdline, stdin=tar_proc.stdout,
+                                  capture_output=True, timeout=900)
+        if tar_proc.stdout is not None:
+            tar_proc.stdout.close()
+        tar_rc = tar_proc.wait()
+        if tar_rc != 0:
+            die(f"tar fallback: local tar failed rc={tar_rc}")
+        if ssh_proc.returncode != 0:
+            die(f"tar fallback: ssh extract failed rc={ssh_proc.returncode}: "
+                f"{ssh_proc.stderr[-200:]}")
+        log(f"rsync tar fallback done in {time.time()-t0:.3f}s")
 
     def push(self, local: Path, remote_path: str, partial: bool = False) -> None:
         ssh_cmd = "ssh " + " ".join(shlex.quote(o) for o in self.base_opts())
