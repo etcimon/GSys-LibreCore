@@ -44,6 +44,7 @@ Speed notes
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import json
@@ -705,6 +706,42 @@ class Remote:
         ssh_cmd = "ssh " + " ".join(shlex.quote(o) for o in self.base_opts())
         log(f"push {local} ({local.stat().st_size} bytes) -> {self.host}:{remote_path}")
         t0 = time.time()
+        if shutil.which(RSYNC_BIN[0]) is None:
+            # rsync is absent on some Windows hosts. Small files do not need
+            # rsync's delta machinery: stream base64 through ssh stdin on a
+            # direct (non-multiplexed) connection instead. Two transport
+            # constraints shaped this: embedding the payload in the command
+            # line is mangled by the Windows ssh argument concatenation once
+            # the string is long, and the control master cannot fd-pass a
+            # piped stdin (mm_send_fd reset), so the mux options are stripped
+            # for this one transfer.
+            data = local.read_bytes()
+            if len(data) > 8 * 1024 * 1024:
+                die(f"rsync missing locally and {local} is too large for the "
+                    "base64 fallback; install rsync or set TH_RSYNC_BIN")
+            enc = base64.b64encode(data)
+            clean = []
+            i = 0
+            opts = self.base_opts()
+            while i < len(opts):
+                tok = opts[i]
+                if tok == "-o" and i + 1 < len(opts):
+                    val = opts[i + 1]
+                    if val.startswith(("ControlPath", "ControlMaster", "ControlPersist")):
+                        i += 2
+                        continue
+                    clean += [tok, val]
+                    i += 2
+                    continue
+                clean.append(tok)
+                i += 1
+            cmd = [*SSH_BIN, *clean, "-T", self.host,
+                   f"base64 -d > {shlex.quote(remote_path)}"]
+            proc = subprocess.run(cmd, input=enc, capture_output=True, timeout=120)
+            if proc.returncode != 0:
+                die(f"base64 push failed rc={proc.returncode}: {proc.stderr[-200:]}")
+            log(f"push done in {time.time()-t0:.3f}s (base64 fallback)")
+            return
         flags = ["-az", "--partial"] if partial else ["-az"]
         subprocess.run(
             [*RSYNC_BIN, *flags, "-e", ssh_cmd, str(local),

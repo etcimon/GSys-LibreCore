@@ -13,10 +13,13 @@ xrd-class boot witness inputs:
 * the align8 cpio itself, into which ``netboot_init.sh`` is injected as
   ``/init`` with ``inject_initramfs_init.py`` (full rootfs preserved, so
   wget/opkg/network services all ship);
-* the validated imcr8-class DTB, text-patched to (a) remove the virtio
-  initcall blacklist entries that would otherwise prevent virtio-mmio/net
-  probing, (b) add the virtio-mmio device node, and (c) match the initrd
-  range to the rebuilt cpio size.
+* a witness DTS generated from the committed ``g6lc-hyp8-platform.dtsi``
+  (the description proven on this model class by the netprobe campaign:
+  correct cpu/intc/plic structure, virtio-mmio node already present) with
+  a chosen node whose initcall blacklist keeps the networking stack —
+  virtio-mmio/virtio-net probe and inet/packet init — and whose initrd
+  range matches the rebuilt cpio size. The earlier camref2-derived DTB
+  patching approach wedged the firmware in the OpenSBI trap handler.
 
 The output is a complete fw_payload.elf plus its sha256 and the launch
 parameters for ``run_hyp8_witness.py``. This script never executes a CPU
@@ -50,8 +53,7 @@ tag = sys.argv[3]
 
 img_src = base / "Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree"
 cpio_src = base / "initramfs_data.align8.cpio"
-dtb_src = base / "lean/g6lc-hyp8-initblj12xrdzfast0imcr8.dtb"
-for p in (img_src, cpio_src, dtb_src):
+for p in (img_src, cpio_src):
     if not p.exists():
         raise SystemExit(f"missing input {p}")
 
@@ -85,70 +87,68 @@ vcheck = blob[:0x1e00000]
 for needle in (b"virtio_net", b"virtio_mmio"):
     print("KERNEL_HAS", needle.decode(), needle in vcheck)
 
-# --- 3. DTB surgery -------------------------------------------------------
-dts = subprocess.run(["dtc", "-I", "dtb", "-O", "dts", str(dtb_src)],
-                     capture_output=True, text=True).stdout
-m = re.search(r'bootargs = "([^"]*)"', dts)
-if not m:
-    raise SystemExit("no bootargs in DTB")
-bootargs = m.group(1)
-# rdinit=/sbin/init would bypass the injected /init (the kernel default
-# ramdisk command is /init only when rdinit does not override it).
-entries = [x for x in bootargs.split()
-           if not x.startswith("initcall_blacklist=") and not x.startswith("rdinit=")]
-bl = [x for x in bootargs.split() if x.startswith("initcall_blacklist=")]
-new_bl = []
-# The witness needs the virtio transport/drivers and the IPv4/packet stack
-# probed; everything else in the speed-oriented blacklist stays blacklisted.
-UNBLOCK = ("virtio", "inet_init", "inet6_init", "packet_init")
-if bl:
-    items = bl[0].split("=", 1)[1].split(",")
-    def blocked(x):
-        return any(x == u or (u.endswith("*") and x.startswith(u[:-1])) or
-                   (u == "virtio" and x.startswith("virtio")) for u in UNBLOCK)
-    kept = [x for x in items if not blocked(x)]
-    dropped = [x for x in items if blocked(x)]
-    print("BLACKLIST_DROPPED", ",".join(dropped))
-    if kept:
-        new_bl.append("initcall_blacklist=" + ",".join(kept))
-new_bootargs = " ".join(entries + new_bl)
-dts = dts[:m.start(1)] + new_bootargs + dts[m.end(1):]
-
-# initrd-end follows the rebuilt cpio size
+# --- 3. witness DTS from the committed netboot platform description --------
+# The earlier approach (patching the camref2 bootwitness DTB) is abandoned:
+# that DTB describes a different integration, and the firmware wedged in the
+# OpenSBI trap handler with it. The netprobe-proven firmware instead uses
+# the committed g6lc-hyp8-platform.dtsi, which describes this exact model:
+# correct cpu/intc/plic structure and the virtio-mmio node already present.
 initrd_end = 0x82000000 + len(cpio)
-dts, n = re.subn(r"linux,initrd-end = <0x00 0x[0-9a-fA-F]+>",
-                 f"linux,initrd-end = <0x00 0x{initrd_end:x}>", dts)
-if n != 1:
-    raise SystemExit("initrd-end substitution failed")
-
-# virtio-mmio node inside soc, before the uart node (same plumbing as the
-# committed platform dtsi: first slot of the legacy Ethernet aperture,
-# PLIC source 12).
-node = (
-    "\n\t\tvirtio_mmio@30008000 {\n"
-    "\t\t\tcompatible = \"virtio,mmio\";\n"
-    "\t\t\treg = <0x00 0x30008000 0x00 0x200>;\n"
-    "\t\t\tinterrupt-parent = <0x03>;\n"
-    "\t\t\tinterrupts = <0x0c>;\n"
-    "\t\t};\n"
+bootargs = (
+    "console=ttyS0,115200 maxcpus=1 nokaslr rdinit=/init loglevel=7 "
+    # Speed-oriented blacklist inherited from the boot campaign, minus the
+    # networking stack this witness exists to exercise: virtio-mmio and
+    # virtio-net probe, and inet_init/packet_init provide IPv4/AF_PACKET.
+    # (inet6 stays blacklisted for boot time; wget is happy on IPv4.)
+    "initcall_blacklist=inet6_init,br_init,vlan_proto_init,phy_init,"
+    "phylink_init,fixed_mdio_bus_init,usb_init,xhci_hcd_init,xhci_pci_init,"
+    "ehci_pci_init,usb_storage_driver_init,virtio_pci_driver_init,"
+    "virtio_blk_init,virtio_gpu_driver_init,virtio_console_init,"
+    "gen_pci_driver_init,fu740_pcie_driver_init,xilinx_pcie_driver_init,"
+    "pcie_portdrv_init,spi_nor_module_init,sifive_spi_driver_init,"
+    "mmc_spi_driver_init,mmc_blk_init,ocores_i2c_driver_init,input_init,"
+    "drm_core_init,fbmem_init,leds_init,ata_init,init_scsi,init_mtd,"
+    "mtdblock_tr_init,sifive_gpio_driver_init,jent_mod_init,init_jffs2_fs,"
+    "init_squashfs_fs,ext4_init_fs,pcrypt_init,pci_driver_init,pci_sysfs_init,"
+    "pci_proc_init,pci_hotplug_init,shpcd_init,switchtec_init,"
+    "serial_pci_driver_init,exar_pci_driver_init,"
+    "of_platform_serial_driver_init,sifive_serial_init,macb_driver_init,"
+    "cavium_ptp_driver_init,net_failover_init,failover_init,uio_init,"
+    "uio_pdrv_genirq_init,ehci_hcd_init,goldfish_rtc_init,"
+    "gpio_poweroff_driver_init,gpio_restart_driver_init,"
+    "restart_poweroff_driver_init,syscon_reboot_driver_init,"
+    "syscon_poweroff_driver_init,sifive_edac_init,"
+    "mmc_pwrseq_simple_driver_init,mmc_pwrseq_emmc_driver_init,sdhci_drv_init,"
+    "sdhci_pltfm_drv_init,sdhci_cdns_driver_init,led_pwm_driver_init,"
+    "timer_led_trigger_init,ledtrig_disk_init,heartbeat_trig_init,"
+    "defon_led_trigger_init,netdev_led_trigger_init,esrt_sysfs_init,"
+    "init_fat_fs,init_vfat_fs,init_nls_cp437,init_nls_iso8859_1,ovl_init,"
+    "init_mqueue_fs,journal_init,deadline_init,kyber_init,throtl_init,"
+    "blake2s_mod_init"
 )
-anchor = "\t\tuart@10000000 {"
-if anchor not in dts:
-    raise SystemExit("uart anchor not found in DTS")
-if "virtio_mmio" in dts:
-    raise SystemExit("virtio_mmio already present in DTS")
-dts = dts.replace(anchor, node + anchor, 1)
-
+dts_lines = [
+    "// Generated by build_netboot_asset.py - do not edit by hand.",
+    "/dts-v1/;",
+    '/include/ "g6lc-hyp8-platform.dtsi"',
+    "/ {",
+    "    chosen {",
+    '        bootargs = "' + bootargs + '";',
+    "        linux,initrd-start = <0x0 0x82000000>;",
+    "        linux,initrd-end = <0x0 0x" + format(initrd_end, "x") + ">;",
+    "    };",
+    "};",
+]
+dts_text = chr(10).join(dts_lines) + chr(10)
 out_dts = work / f"g6lc-hyp8-netboot-{tag}.dts"
 out_dtb = work / f"g6lc-hyp8-netboot-{tag}.dtb"
-out_dts.write_text(dts)
+out_dts.write_text(dts_text)
 rc = subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(out_dtb), str(out_dts)],
-                    capture_output=True, text=True)
+                    capture_output=True, text=True, cwd=work)
 if rc.returncode != 0:
     print(rc.stderr[-1500:])
     raise SystemExit("dtc compile failed")
 print("ASSET_DTB", out_dtb, out_dtb.stat().st_size)
-print("BOOTARGS", new_bootargs[:160])
+print("BOOTARGS", bootargs[:140])
 print("INITRD_END", hex(initrd_end))
 '''
 
@@ -172,6 +172,7 @@ def main() -> int:
     for local, name in [
         (ROOT / "verif/openwrt/inject_initramfs_init.py", "inject_initramfs_init.py"),
         (ROOT / "verif/net/patch_opensbi_probe.py", "patch_opensbi_probe.py"),
+        (ROOT / "verif/regress/remote/hyp8/g6lc-hyp8-platform.dtsi", "g6lc-hyp8-platform.dtsi"),
         (args.init, "netboot_init.sh"),
     ]:
         blob = base64.b64encode(Path(local).read_bytes()).decode()
@@ -201,7 +202,7 @@ set -euo pipefail
 WORK=%s
 TAG=%s
 BASE=/opt/testharness/smt2pkg
-SRCMASTER=/opt/testharness/runs/hyp8-net-coherent-firmware2/output/opensbi
+SRCMASTER=/opt/testharness/runs/hyp8-net-netprobe-packetfw16min37devmac/opensbi-src
 SRC=$WORK/opensbi-src
 OUT=$BASE/out-$TAG
 BUILD=$OUT/opensbi-build
@@ -210,9 +211,11 @@ mkdir -p "$OUT" "$BUILD" "$RUN"
 export CROSS_COMPILE=/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-
 test -f "$SRCMASTER/Makefile" || { echo "OPENSBI_SOURCE_MISSING $SRCMASTER"; exit 1; }
 test -d "$SRC" || cp -a "$SRCMASTER" "$SRC"
-sed -i 's/#define ARIANE_PLIC_NUM_SOURCES[[:space:]]*3/#define ARIANE_PLIC_NUM_SOURCES 30/' "$SRC/platform/fpga/ariane/platform.c"
-sed -i 's/^	fdt_fixups(fdt);/	(void)fdt;/' "$SRC/platform/fpga/ariane/platform.c"
-python3 "$WORK/patch_opensbi_probe.py" "$SRC" --no-boot-prints --fast-mem --fast-build --fast-fdt >>"$OUT/build.log" 2>&1 || { echo "OPENSBI_PROBE_PATCH_FAILED"; exit 1; }
+if ! grep -q "ARIANE_PLIC_NUM_SOURCES 30" "$SRC/platform/fpga/ariane/platform.c" 2>/dev/null; then
+  sed -i 's/#define ARIANE_PLIC_NUM_SOURCES[[:space:]]*3/#define ARIANE_PLIC_NUM_SOURCES 30/' "$SRC/platform/fpga/ariane/platform.c"
+  sed -i 's/^	fdt_fixups(fdt);/	(void)fdt;/' "$SRC/platform/fpga/ariane/platform.c"
+  python3 "$WORK/patch_opensbi_probe.py" "$SRC" --no-boot-prints --fast-mem --fast-build --fast-fdt >>"$OUT/build.log" 2>&1 || { echo "OPENSBI_PROBE_PATCH_FAILED"; exit 1; }
+fi
 make -C "$SRC" O="$BUILD" PLATFORM=fpga/ariane   FW_TEXT_START=0x80000000   FW_PAYLOAD_PATH="$WORK/Image-netboot-$TAG"   FW_FDT_PATH="$WORK/g6lc-hyp8-netboot-$TAG.dtb"   CROSS_COMPILE="$CROSS_COMPILE" OPENSBI_ALLOW_NO_PIE=y   PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei -j2 >"$OUT/build.log" 2>&1
 cp "$BUILD/platform/fpga/ariane/firmware/fw_payload.elf" "$RUN/fw_payload.elf"
 sha256sum "$RUN/fw_payload.elf" | awk '{print $1}' | tee "$RUN/firmware.sha256"
