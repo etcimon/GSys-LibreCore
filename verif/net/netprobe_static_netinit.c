@@ -13,7 +13,7 @@ enum {
   SYS_reboot = 142, SYS_socket = 198, SYS_sendto = 206,
   AT_FDCWD = -100, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_NONBLOCK = 2048,
   AF_INET = 2, SOCK_DGRAM = 2, IPPROTO_UDP = 17,
-  SIOCSIFFLAGS = 0x8914, SIOCSIFADDR = 0x8916,
+  SIOCSIFFLAGS = 0x8914, SIOCSIFADDR = 0x8916, SIOCGIFHWADDR = 0x8927, SIOCSIFHWADDR = 0x8924,
   IFF_UP = 1
 };
 
@@ -32,9 +32,31 @@ struct ifreq{char name[16];union{struct sockaddr_in addr;short flags;unsigned ch
 struct timespec{long sec,nsec;};
 
 static int outfd=-1;
-static void out(const char*s){if(outfd>=0)sc3(SYS_write,outfd,(long)s,slen(s));}
-static void outnum(unsigned long v){char b[24];int i=24;if(!v){out("0");return;}while(v){b[--i]='0'+v%10;v/=10;}if(outfd>=0)sc3(SYS_write,outfd,(long)(b+i),24-i);}
-static void line(const char*s,unsigned long v){out(s);outnum(v);out("\n");}
+static int memfd=-1;
+/* Validation output channel. Note: writing the 16550 THR at 0x10000000
+ * through /dev/mem was tried and abandoned: the ioremapped device-memory
+ * path faults on this kernel, and /dev/mem writes are only viable for the
+ * ordinary-RAM tohost page. */
+static void out(const char*s){
+  /* /dev/kmsg injects into the kernel log: emitted via the printk console
+   * path which is proven to reach the harness UART, unlike the tty layer. */
+  if(memfd>=0){char kb[160];int n=slen(s);if(n>150)n=150;memcpy(kb,"<2>",3);memcpy(kb+3,s,n);sc3(SYS_write,memfd,(long)kb,n+3);}
+  /* Deliberately no /dev/console write: the tty TX drain depends on serial
+   * interrupts the mock UART never raises, so tty writes eventually stall
+   * the probe. kmsg alone is sufficient and proven reliable. */
+}
+/* Compose each marker as one complete line so it is emitted as a single
+ * atomic kmsg record; values print signed so failing fds/RCs are visible. */
+static void line(const char*s,unsigned long v){
+  char b[180];int n=slen(s);if(n>140)n=140;memcpy(b,s,n);
+  long sv=(long)v;unsigned long a=sv<0?(unsigned long)(-sv):v;
+  if(sv<0)b[n++]='-';
+  char d[24];int i=24;
+  if(!a)d[--i]='0';else while(a){d[--i]='0'+a%10;a/=10;}
+  while(i<24)b[n++]=d[i++];
+  b[n++]='\n';b[n]=0;
+  out(b);
+}
 static void msleep(long ms){struct timespec ts={ms/1000,(ms%1000)*1000000L};sc3(SYS_nanosleep,(long)&ts,0,0);}
 
 static unsigned long field10(const char*p,int want){
@@ -80,6 +102,7 @@ void _start(void){
   /* /dev/console is the proven-reliable output path (kernel printks reach
    * the harness UART through it). Prefer it; also probe ttyS0 in parallel
    * but do not trust it as the primary channel. */
+  memfd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/kmsg",O_WRONLY,0);
   int cfd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/console",O_WRONLY|O_NONBLOCK,0);
   outfd=cfd;
   int tfd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/ttyS0",O_WRONLY|O_NONBLOCK,0);
@@ -94,6 +117,19 @@ void _start(void){
   q.u.addr.family=AF_INET;q.u.addr.port=0;q.u.addr.addr=0x0f02000a;
   long rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFADDR,(long)&q):-1;
   line("NETPROBE_SET_ADDR_RC ",rc);
+  /* The RTL virtio-net device may expose a zero/invalid MAC in config space;
+   * eth_validate_addr then fails dev_open with -EADDRNOTAVAIL (-99). Read the
+   * MAC for diagnosis (sa_data starts at raw[2]), then force a valid
+   * locally-administered unicast MAC before bringing the interface up. */
+  memset(&q.u,0,sizeof(q.u));
+  rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCGIFHWADDR,(long)&q):-1;
+  line("NETPROBE_GET_HWADDR_RC ",rc);
+  line("NETPROBE_MAC012 ",((unsigned long)(unsigned char)q.u.raw[2]<<16)|((unsigned long)(unsigned char)q.u.raw[3]<<8)|(unsigned char)q.u.raw[4]);
+  line("NETPROBE_MAC345 ",((unsigned long)(unsigned char)q.u.raw[5]<<16)|((unsigned long)(unsigned char)q.u.raw[6]<<8)|(unsigned char)q.u.raw[7]);
+  memset(&q.u,0,sizeof(q.u));
+  q.u.raw[0]=1;q.u.raw[2]=2;q.u.raw[7]=1;
+  rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFHWADDR,(long)&q):-1;
+  line("NETPROBE_SET_HWADDR_RC ",rc);
   memset(&q.u,0,sizeof(q.u));q.u.flags=IFF_UP;
   rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFFLAGS,(long)&q):-1;
   line("NETPROBE_SET_FLAGS_RC ",rc);
@@ -113,7 +149,28 @@ void _start(void){
   line("NETPROBE_COUNTERS1_RC ",ok);
   line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
   line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
-  if(ok==0&&rx1>rx0&&tx1>tx0){out("NETPROBE_PACKET_PASS\n");signal_tohost_pass();}else out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
+  /* The tohost write terminates the RTL simulation almost immediately, so
+   * the final markers must drain through the deferred printk path first:
+   * sleep to hand the CPU to the printk kthread, then re-emit the verdict
+   * lines, sleep again, and only then signal. Even if one copy is lost the
+   * other is captured. */
+  if(ok==0&&rx1>rx0&&tx1>tx0){
+    out("NETPROBE_PACKET_PASS\n");
+    msleep(800);
+    line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
+    line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
+    out("NETPROBE_PACKET_PASS\n");
+    msleep(800);
+    signal_tohost_pass();
+    msleep(800);
+  }else{
+    out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
+    msleep(800);
+    line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
+    line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
+    out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
+    msleep(800);
+  }
   out("NETPROBE_DONE\n");
   if(ctl>=0)sc1(SYS_close,ctl);if(s>=0)sc1(SYS_close,s);
   poweroff();
