@@ -1,0 +1,15 @@
+{
+  "tags": [
+    "hyp8-bootwitness-camref-stqloopfix2mini64-200",
+    "hyp8-bootwitness-camref-storamicbopt5-2500",
+    "hyp8-bootwitness-camref-openwrtinitxrdzfast0imcr8sf-800"
+  ],
+  "stop_specs": {
+    "hyp8-bootwitness-camref-stqloopfix2mini64-200": "can.t access tty|/bin/sh:.*job control|^# "
+  },
+  "ingest_db": "/opt/testharness/tracedb/hyp8-trace.sqlite",
+  "ingest_script": "/opt/testharness/tracedb/ingest.py",
+  "log": "/opt/testharness/runs/bootwatch-active.log",
+  "period_seconds": 180,
+  "max_loops": 0
+}
