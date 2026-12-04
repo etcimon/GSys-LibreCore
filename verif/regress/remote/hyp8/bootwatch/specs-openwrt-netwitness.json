@@ -1,9 +1,9 @@
 {
   "tags": [
-    "hyp8-netwitness-netbootw2"
+    "hyp8-netwitness-netbootw3"
   ],
   "stop_specs": {
-    "hyp8-netwitness-netbootw2": "NETWIT_PACKET_PASS|NETWIT_PACKET_INCOMPLETE|NETWIT_INIT_DONE|Kernel panic|No working init found"
+    "hyp8-netwitness-netbootw3": "NETWIT_PACKET_PASS|NETWIT_PACKET_INCOMPLETE|NETWIT_INIT_DONE|Kernel panic|No working init found"
   },
   "ingest_db": "/opt/testharness/tracedb/hyp8-trace.sqlite",
   "ingest_log": "/opt/testharness/runs/bootwatch-netwitness-ingest.log",
