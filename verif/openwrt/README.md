@@ -84,3 +84,64 @@ The init sequence is modeled on the proven netprobe ioctl/counter logic but
 the full OpenWrt userspace path (busybox ip, wget applet behaviour, kmsg
 visibility under the full kernel) has not yet run on the model; treat every
 assumption above as a hypothesis until the first `NETWIT_PACKET_PASS`.
+
+
+## Boot-integration findings matrix (2026-12-04 witness campaign)
+
+Seven witness iterations (netbootw1..w8) established the following, by
+direct experiment on the netboot47 model. Several contradict earlier
+campaign assumptions and are now load-bearing facts:
+
+1. **netboot47 is single-hart** (`[hyp8-build] target=g6lc64_hyp8_netboot
+   harts=1` in the model build log). The cycprog instrumentation prints all
+   `SMT_TRACE_HARTS` harts unconditionally, and only `hart=0` ever appears.
+   The long-standing campaign assumption of an SMT2 multi-hart race behind
+   the nondeterministic witness stalls is therefore wrong; explanations must
+   be sought elsewhere.
+2. **`generic` OpenSBI deadlocks on netboot47 regardless of payload or
+   print suppression**: netbootw1 (default drivers) wedged in
+   `uart8250_putc`; netbootw8 (hyp8min defconfig + no-boot-prints patch +
+   xrd-proven DTS) wedges in `spin_lock` (`fence r,rw` ticket-wait loop,
+   retired climbing, zero escape over 14M+ cycles). Since the model is
+   single-hart this cannot be inter-hart contention; the ticket-lock word
+   never reads back owner==ticket, pointing at memory-ordering/atomic or
+   corruption interaction unique to this integration. `fpga/ariane` is the
+   only viable platform on netboot models, consistent with the netprobe
+   campaign's original note.
+3. **`fpga/ariane` + minlinux payload boots to Linux userspace** (probe55/
+   58/61 evidence) but **`fpga/ariane` + the 38.7 MiB xrd OpenWrt payload
+   never reaches the kernel**: netbootw6 cycprog shows at most 6 distinct
+   PCs, all in M-mode, zero kernel-space PCs over 8.8M cycles (probe61 was
+   in the kernel by ~4-5M). RVFI tracing of the first 500k cycles shows the
+   hart oscillating between the `sbi_pmu_ctr_incr_fw` scan and the
+   `_trap_handler`/redirect path with ~300 mcause/mstatus CSR operations in
+   55k instructions — a pre-kernel M-mode trap storm. The `.text` of the w6
+   firmware is byte-identical to the proven fw37 except for 2 bytes (the
+   build reproduces exactly), eliminating build-flag divergence.
+4. **The payload is the sole remaining variable.** netbootw6 used the
+   netprobe DTB byte-for-byte, so DTB content is eliminated. The trap-storm
+   mechanism correlating with payload size/identity is the open question;
+   candidates are (a) FDT-in-payload placement — the embedded DTB sits at
+   the end of the `.payload` section, so with the xrd image it lands near
+   0x826Fxxxx, and whatever reads it pre-handoff behaves differently than
+   with the minlinux layout; (b) interrupt timing perturbed by preload
+   geometry; (c) the kernel's first instructions trapping before any
+   kernel-space PC can retire visibly (S-mode bursts too short to appear in
+   50k-cycle cycprog sampling, with continuous redirect back to M-mode).
+5. **Decisive next experiment**: RVFI-trace the *transition window* of a
+   boot that succeeds (probe61-lineage minlinux, first 4M cycles) and diff
+   the trap/redirect cadence against the failing xrd boot — the comparison
+   isolates whether the xrd boot ever attempts the kernel handoff at all.
+   The traced witness harness is `launch_netboot_witness.py` with
+   `+rvfi_notrace` removed from the plusargs (see netbootw6rvfi run).
+6. **The witness bootargs must not blacklist the networking stack**:
+   `virtio_mmio_init`, `virtio_net_driver_init` and `inet_init` are in the
+   stock bootwitness blacklist; `maxcpus=1`/`rdinit=/init` are compatible
+   with the witness init. The virtio-mmio node (`0x30008000`, PLIC irq 12)
+   must be present in the DTS — the xrd-campaign DTS lineage lacks it.
+7. **Windows-host transport**: rsync is absent; `testharness_proxy.py` now
+   falls back to base64-over-ssh on a direct connection for pushes (the
+   control master cannot fd-pass piped stdin, and long base64-in-argv is
+   mangled by Windows ssh). Detached witness launches occasionally die
+   silently when the mux resets — always verify the model process after
+   launch.
