@@ -487,3 +487,27 @@ network sideband instead. hang_dump=2000 remains active.
   tinyconfig-derived raw Image, the xrd kernel is the full OpenWrt build;
   early-memory-layout interaction with the 7.3MB initramfs preload at
   0x82000000; the fw payload DTB handoff).
+
+
+## Isolation matrix on netboot47/48 (2026-12-04 late)
+
+Four simultaneous witnesses isolate the xrd silence:
+
+| witness | firmware | model | state |
+|---|---|---|---|
+| npctl48 | minlinux netprobe | netboot48 (fixed) | **kernel printing, booting cleanly** — console+boot validated on the fixed model |
+| npctl47 | minlinux netprobe | netboot47 (unfixed) | cyc 16M, **uart empty — not even the OpenSBI banner** — the unfixed model kills even the tiny kernel boot, consistent with pre-driver virtio irq interference hitting OpenSBI before first output |
+| imcctl48 | proven xrd bootwitness imcr8sf | netboot48 (fixed) | cyc 1.95M, uart 1 byte — verdict pending |
+| w10 | netbootw9g xrd netwitness | netboot48 (fixed) | cyc 79M, 15M+ retired, zero console output — definitively abnormal |
+
+The npctl47/npctl48 contrast is direct evidence the irqgate fix repairs
+real boot damage: identical firmware, identical boot flow, only the
+model differs — the unfixed model cannot even print the banner while
+the fixed one boots the kernel.
+
+If imcctl48 prints kernel output: netbootw9g asset build is defective —
+bisect the asset pipeline (initramfs injection, DTB surgery, blacklist).
+If imcctl48 goes silent like w10: netboot composition kills full OpenWrt
+kernels specifically (netprobe kernel immune) — prime suspect becomes
+memory-layout/initramfs interaction or a driver-probe path that the full
+kernel exercises and the tiny kernel skips.
