@@ -197,3 +197,56 @@ netprobe DTB + xrd payload) established:
    - examine whether the net inval sideband can fire pre-driver-init
      (queues unset) — a spurious-invalidation audit of
      `g6lc_net_inval_join` against boot-time idle state.
+
+
+## Root-cause breakthrough — netbootw8rvfi trace analysis (2026-12-04)
+
+**The wedge is a confirmed re-entrant spinlock deadlock on the single hart.**
+
+Evidence chain from the RVFI trace of the w8 firmware (generic/hyp8min +
+fastmemcpy tree — memset no longer dominates, so the wedge sequence is
+fully visible):
+
+1. Execution collapses into the exact OpenSBI `spin_lock` ticket-wait loop
+   at `0x80007caa-0x80007cb8` (`lw` / `fence r,rw` / compare) at ~insn 150k
+   of the boot and never leaves. The lock word **never changes** across
+   thousands of iterations — no other acquirer exists, so the owner field
+   is stuck because the ticket holder never unlocks.
+2. Counting entries vs exits: `spin_lock` entered **4 times**, `spin_unlock`
+   entered **2 times**, and nesting depth reached **2** before the wedge —
+   on a single-hart system the hart entered `spin_lock` while already
+   inside a `spin_lock` critical section. If both acquisitions target the
+   same lock the deadlock is self-inflicted and deterministic (matches the
+   perfectly stable iteration counts); if different locks, the outer lock
+   was left held because a trap interrupted its critical section — either
+   way the failure requires **an execution environment that produces
+   mid-critical-section trapping or console-path recursion that upstream
+   platforms never exhibit**.
+3. The nested acquisition originates in console-I/O-adjacent code
+   (`sbi_ngets` region, `0x800094e6-0x80009534`, with retry loops at
+   `0x80009548-0x8000954e` whose branch-and-retry pattern mirrors the
+   uart8250 tx-drain spin from the netbootw1 wedge). OpenSBI console
+   paths take scratch/heap locks — a console write re-entered from within
+   a locked section (e.g. a print inside a trap handler or nested error
+   path) deadlocks exactly as observed.
+4. Corollary re-interpretation of the whole campaign: the boots that died
+   in `plic_context_init` (w4), in trap churn (w6) and in `spin_lock` (w8)
+   are plausibly **the same underlying phenomenon at different pipeline
+   stages** — heavy asynchronous trap activity during M-mode boot
+   interacting with non-reentrant firmware locking. The nondeterministic
+   witness stalls (probes 57/61) share the signature.
+5. **What produces heavy traps on netboot47 but not camref2 remains the
+   hardware-side open question.** The virtio-net irq line is level-
+   triggered and asserts permanently once `irq_set[1]` fires
+   (link-up transition via `link_sync_q`, or `invalid_access`, or
+   `config_event_i`) until the kernel driver acks it — but it still needs
+   a delivery path to M-mode to matter pre-kernel. Next analyses, in
+   order: (a) extract mcause/mepc distribution across the full w8 trace
+   window before the wedge to identify the trap sources; (b) check
+   whether the fpga/ariane PLIC init flow momentarily enables external
+   interrupt delivery in M-mode with the virtio irq already pending;
+   (c) audit `used_event_i`/`config_event_i` for boot-time assertion in
+   the netboot47 bench configuration; (d) determine whether the trap
+   handler itself prints (the `sbi_ngets` adjacency hints at console
+   input being *polled*, which only happens in the netboot harness if
+   the testbench feeds or probes the UART).
