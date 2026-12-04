@@ -156,20 +156,20 @@ void _start(void){
    * other is captured. */
   if(ok==0&&rx1>rx0&&tx1>tx0){
     out("NETPROBE_PACKET_PASS\n");
-    msleep(800);
+    msleep(100);
     line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
     line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
     out("NETPROBE_PACKET_PASS\n");
-    msleep(800);
+    msleep(100);
     signal_tohost_pass();
-    msleep(800);
+    msleep(100);
   }else{
     out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
-    msleep(800);
+    msleep(100);
     line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);
     line("NETPROBE_TX0 ",tx0);line("NETPROBE_TX1 ",tx1);
     out("NETPROBE_PACKET_FAIL counters_not_increasing\n");
-    msleep(800);
+    msleep(100);
   }
   out("NETPROBE_DONE\n");
   if(ctl>=0)sc1(SYS_close,ctl);if(s>=0)sc1(SYS_close,s);

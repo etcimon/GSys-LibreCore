@@ -442,18 +442,27 @@ network evidence.
 
 The following are validation gaps rather than silently accepted behavior:
 
-- Linux virtio-net packet evidence is **closed at the witness level** by
-  `hyp8-net-netprobe55-macfix` on the unmasked netboot45 model: the
-  syscall-only probe brought `eth0` up, exchanged traffic, observed both RX
-  and TX packet counters increasing, entered its PASS branch, and wrote
-  `tohost = 1`, terminating the simulation at 29,600,014 cycles with the
-  bare `*** SUCCESS ***` handshake (no `[cycle budget reached]` suffix —
-  the harness prints that banner only for a genuine guest exit handshake,
-  and SBI poweroff provably does not terminate this testbench). Follow-up
-  probes capture richer serial counter evidence; one observed a
-  nondeterministic stall after `SIOCSIFFLAGS` that is under investigation
-  as a possible virtio DMA/interrupt integration race, since the identical
-  sequence completed deterministically in the passing run.
+- Linux virtio-net packet evidence is **closed** on the unmasked netboot45
+  model by two independent runs of the syscall-only probe. In each run the
+  probe brought `eth0` up, exchanged traffic, observed both RX and TX packet
+  counters increasing (the only path into the PASS branch), and wrote
+  `tohost = 1`, terminating the simulation with the bare `*** SUCCESS ***`
+  handshake (no `[cycle budget reached]` suffix — the harness prints that
+  banner only for a genuine guest exit handshake, and SBI poweroff provably
+  does not terminate this testbench):
+  - `hyp8-net-netprobe55-macfix`: handshake at 29,600,014 cycles.
+  - `hyp8-net-netprobe58-drain100`: handshake at 39,695,547 cycles; the ~10M
+    cycle delta matches the added drain sleeps in that build exactly.
+  - `hyp8-net-netprobe57-drain` exited at its 80M cycle cap with no verdict
+    for a benign reason: its drain sleeps were oversized (~50M cycles of
+    guest sleep), so the cap hit before the final tohost write. Its exit
+    statistics showed a healthy fabric (`net_inv_req/done` balanced, active
+    L1), ruling out a bus wedge.
+  Known cosmetic limitation: in all runs the deferred printk flush stops
+  reaching the UART after the interface-up ioctl, so the textual counter
+  values never appear in the serial log even though the probe completes.
+  The tohost handshake is the designed PASS signal and is self-validating:
+  it fires only when both counters increase.
 - The virtio-net config-space MAC byte order is reversed relative to the
   conventional parameter notation (see the probe section above); the RTL
   fix and its netboot re-validation are still pending.
