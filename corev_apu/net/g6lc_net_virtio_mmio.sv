@@ -127,9 +127,14 @@ module g6lc_net_virtio_mmio #(
   function automatic logic [31:0] cfg_word(input logic [3:0] word_index);
     logic [7:0] mac0, mac1, mac2, mac3, mac4, mac5;
     begin
-      mac0 = MacAddress[7:0];   mac1 = MacAddress[15:8];
-      mac2 = MacAddress[23:16]; mac3 = MacAddress[31:24];
-      mac4 = MacAddress[39:32]; mac5 = MacAddress[47:40];
+      // Virtio config bytes are in wire order: mac0 is the first octet on
+      // the wire. The parameter is written in conventional MAC notation, so
+      // the first octet is the most significant byte. The reverse mapping
+      // exposed a multicast wire address (01:00:...) for the default
+      // parameter, which Linux rejects with -EADDRNOTAVAIL at dev_open.
+      mac0 = MacAddress[47:40]; mac1 = MacAddress[39:32];
+      mac2 = MacAddress[31:24]; mac3 = MacAddress[23:16];
+      mac4 = MacAddress[15:8];  mac5 = MacAddress[7:0];
       unique case (word_index)
         4'd0: cfg_word = {mac3, mac2, mac1, mac0};
         4'd1: cfg_word = {8'h00, 7'h0, link_up_i, mac5, mac4}; // link-up status at bytes 6..7

@@ -23,11 +23,13 @@ module tb_g6lc_net_virtio_switch64;
     rr(16'h8000,tmp); if(tmp!==32'h74726976) begin $display("FAIL slot0 magic %x",tmp); errors++; end
     rr(16'h8200,tmp); if(tmp!==32'h74726976) begin $display("FAIL slot1 magic %x",tmp); errors++; end
     // Device config starts 0x100 bytes into each virtio-mmio slot. The
-    // locally administered base 02:00:00:00:00:20 is exposed least-significant
-    // octet first; port 1 receives the next contiguous address.
-    rr(16'h8100,tmp); if(tmp!==32'h00000020) begin $display("FAIL slot0 mac lo %x",tmp); errors++; end
-    rr(16'h8104,tmp); if(tmp!==32'h00010200) begin $display("FAIL slot0 mac hi/status %x",tmp); errors++; end
-    rr(16'h8300,tmp); if(tmp!==32'h00000021) begin $display("FAIL slot1 mac lo %x",tmp); errors++; end
+    // locally administered base 02:00:00:00:00:20 is exposed in wire order,
+    // with the first conventional octet first; port 1 receives the next
+    // contiguous address, which differs in the last (byte 5) octet.
+    rr(16'h8100,tmp); if(tmp!==32'h00000002) begin $display("FAIL slot0 mac lo %x",tmp); errors++; end
+    rr(16'h8104,tmp); if(tmp!==32'h00012000) begin $display("FAIL slot0 mac hi/status %x",tmp); errors++; end
+    rr(16'h8300,tmp); if(tmp!==32'h00000002) begin $display("FAIL slot1 mac lo %x",tmp); errors++; end
+    rr(16'h8304,tmp); if(tmp!==32'h00012100) begin $display("FAIL slot1 mac hi/status %x",tmp); errors++; end
     rrerr(16'h8400,e); if(e!==1'b1) begin $display("FAIL out of range error behavior"); errors++; end
     if(errors==0) $display("PASS tb_g6lc_net_virtio_switch64"); else $fatal(1,"FAIL tb_g6lc_net_virtio_switch64");
     $finish;

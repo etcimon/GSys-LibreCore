@@ -99,10 +99,10 @@ module tb_g6lc_net_virtio_mmio;
     wr(16'h030,1);
     rr(16'h038,tmp); chk(tmp,8,"queue1 size preserved");
 
-    rr(16'h100,tmp); chk(tmp,32'h00000001,"mac bytes 0..3");
-    rr(16'h104,tmp); chk(tmp,32'h00010200,"mac bytes 4..5 + link status up");
+    rr(16'h100,tmp); chk(tmp,32'h00000002,"mac bytes 0..3");
+    rr(16'h104,tmp); chk(tmp,32'h00010100,"mac bytes 4..5 + link status up");
     link_up=0;
-    rr(16'h104,tmp); chk(tmp,32'h00000200,"mac bytes 4..5 + link status down");
+    rr(16'h104,tmp); chk(tmp,32'h00000100,"mac bytes 4..5 + link status down");
     rr(16'h060,tmp); chk(tmp,32'h2,"link-down config interrupt");
     rr(16'h0fc,tmp); chk(tmp,32'h2,"link-down config generation");
     wr(16'h064,2);
