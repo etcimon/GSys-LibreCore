@@ -145,3 +145,55 @@ campaign assumptions and are now load-bearing facts:
    mangled by Windows ssh). Detached witness launches occasionally die
    silently when the mux resets — always verify the model process after
    launch.
+
+
+## Deep-trace findings — netbootw6rvfi (decisive re-interpretation)
+
+RVFI tracing of the first ~250k cycles of the w6 boot (fpga/ariane +
+netprobe DTB + xrd payload) established:
+
+1. **The dominant "spin" pc `0x80004b00` is `sbi_memset`'s byte loop**,
+   called from `sbi_scratch_alloc_offset` zeroing freshly allocated scratch.
+   The scratch pool is one 4 KiB page (the `lui a3,0x1` bound check in the
+   allocator), so the memset is *finite* — worst case ~36k instructions —
+   not a deadlock. This loop appears in healthy probe61 boots for the same
+   reason. Its prominence in the trace is an artifact of the byte-wise
+   memset in the fw37-lineage tree (the fast-mem patch is NOT present in
+   that tree — the w6 build copied the tree as-is and the idempotence
+   check skipped the patcher entirely).
+2. **The memset consumed most of the trace window**: windows 8k-36k of the
+   55k-instruction trace are memset; post-memset boot flow only resumes in
+   the final windows. Conclusions about the post-memset trap/redirect churn
+   therefore rest on very thin evidence, and the trace experiment must be
+   redone with either (a) the fastmemcpy tree so memset is ~8x cheaper, or
+   (b) a longer/offset window — the methodologically correct comparison.
+3. **w8's `spin_lock` wedge re-interpreted**: the scratch allocator itself
+   spinlocks (`jal spin_unlock` visible in the same function), and the
+   model is single-hart — a ticket lock on one hart can never contendedly
+   spin unless the lock word reads back corrupted. This refocuses the
+   investigation on *memory/caching integrity in the netboot47 integration*
+   rather than firmware logic: wrong read-back of freshly written memory
+   (or a spurious invalidation through the net DMA inval sideband) is the
+   class of bug consistent with BOTH the spin_lock wedge AND the
+   campaign-wide nondeterministic witness stalls.
+4. **Zero kernel-space PCs** (`>= 0x80200000`) in the entire trace:
+   the kernel handoff genuinely never executes. Max pc ever was
+   `0x80020cfa` (fw .data/.bss region, 4 instructions — likely misaligned
+   execution fallout, itself suspicious of memory corruption).
+5. **Payload-size correlation is NOT explained by the memset** (scratch
+   sizes are payload-independent). Open hypotheses, in order of test cost:
+   (a) trap redirect loops start before the handoff and never resolve —
+   compare against a successful minlinux boot traced identically;
+   (b) memory corruption scaling with the preload footprint;
+   (c) FDT handling differences when the embedded DTB sits at
+   0x826Fxxxx vs low memory.
+6. **Immediate next experiments** (in order):
+   - rebuild w6-lineage firmware from the fastmemcpy tree and re-trace
+     with a 10-20M cycle budget: the post-memset behavior becomes fully
+     visible cheaply;
+   - trace the probe61-lineage minlinux boot identically as the control;
+   - add `+smt_mem_trace`-style observability or a scratch-page canary
+     check to distinguish read-back corruption from logic bugs;
+   - examine whether the net inval sideband can fire pre-driver-init
+     (queues unset) — a spurious-invalidation audit of
+     `g6lc_net_inval_join` against boot-time idle state.
