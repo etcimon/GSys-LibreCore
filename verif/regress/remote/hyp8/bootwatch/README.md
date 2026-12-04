@@ -40,10 +40,22 @@ tooling; they shape how new boot variants should be budgeted and triaged:
   The `-800`-family initramfs variants stopped at ~31.8M cycles never had the
   budget to reach userspace at all; `no-shell` verdicts at that cycle count
   are budget artifacts until proven otherwise.
-- **`fail(tohost-memory-overwrite)` (blj12) is the one hard corruption
-  signature** in the corpus and is qualitatively different from `no-shell` /
-  `stopped` — it implies a wild write reaching the tohost region and deserves
-  dedicated RVFI-window analysis when it reproduces.
+- **`fail(tohost-memory-overwrite)` (blj12) is root-caused as a harness
+  integration artifact, not hardware corruption** (analysis of run 5972):
+  the fw_payload ELF carries no `tohost` symbol and no `.htif` section, yet
+  the fesvr DTM layer terminated the sim at 209,112,209 cycles with
+  `tohost = 859084595` (`0x33349733` — a data/instruction-looking word, not
+  a test exit code). The kernel was healthy right up to termination (39.1M
+  instructions retired, PCs in high-half kernel text). What happens: Linux
+  freely allocates whatever memory the fesvr HTIF layer polls, because
+  nothing in the DTB reserves it; ordinary copied kernel data there is
+  misread as a test verdict. The witness launches deliberately pass
+  `+tohost_addr=0`, but that only disables the RTL tracer's detection —
+  the C++ fesvr DTM watches independently. Hardening directions (either
+  suffices): strip/narrow HTIF polling in the harness for Linux witnesses,
+  or reserve the watched page in the witness DTB once the poll address is
+  instrumented. Until then every long Linux witness carries the risk of
+  spurious early termination proportional to its memory churn.
 - The xrd/zfast boot variants stall right after the kernel banner with PCs
   sampling in the firmware/early-kernel region; that family needs a
   like-for-like comparison against the mini64 content (same memory size,
