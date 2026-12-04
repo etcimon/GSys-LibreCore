@@ -56,6 +56,19 @@ module tb_g6lc_net_virtio_mmio;
     rr(16'h070,tmp); chk(tmp,0,"reset status");
     #1 if(txen!==1'b0 || rxen!==1'b0) begin $display("FAIL checksum enables after reset tx=%b rx=%b",txen,rxen); errors++; end
 
+    // Pre-driver silence contract: config-change sources must not raise
+    // interrupt status before the driver has claimed the device with
+    // DRIVER_OK. The level line would otherwise assert permanently into
+    // the pre-kernel boot (the netboot witness campaign root cause).
+    link_up=0; @(negedge clk);
+    rr(16'h060,tmp); chk(tmp,32'h0,"pre-driver link-down silent");
+    #1 if(irq!==1'b0) begin $display("FAIL pre-driver irq pin asserted"); errors++; end
+    link_up=1; @(negedge clk);
+    rr(16'h060,tmp); chk(tmp,32'h0,"pre-driver link-up silent");
+    cfgv=1; @(negedge clk); cfgv=0;
+    rr(16'h060,tmp); chk(tmp,32'h0,"pre-driver config-event silent");
+    // The generation counter tracks changes regardless of driver state
+    // (spec behavior); the toggles above shift later expectations by +3.
     wr(16'h070,32'h1);
     wr(16'h070,32'h3);
     rr(16'h010,tmp); chk(tmp,32'h0001002b,"device feature low");
@@ -84,7 +97,7 @@ module tb_g6lc_net_virtio_mmio;
 
     cfgv=1; @(negedge clk); cfgv=0;
     rr(16'h060,tmp); chk(tmp,32'h2,"config interrupt status");
-    rr(16'h0fc,tmp); chk(tmp,32'h1,"config generation");
+    rr(16'h0fc,tmp); chk(tmp,32'h4,"config generation");
     wr(16'h064,2);
 
     // VIRTIO_F_RING_RESET is offered and negotiated in the feature bitmap.
@@ -104,7 +117,7 @@ module tb_g6lc_net_virtio_mmio;
     link_up=0;
     rr(16'h104,tmp); chk(tmp,32'h00000100,"mac bytes 4..5 + link status down");
     rr(16'h060,tmp); chk(tmp,32'h2,"link-down config interrupt");
-    rr(16'h0fc,tmp); chk(tmp,32'h2,"link-down config generation");
+    rr(16'h0fc,tmp); chk(tmp,32'h5,"link-down config generation");
     wr(16'h064,2);
     link_up=1;
     rr(16'h108,tmp); chk(tmp,{16'd1500,16'd1},"mtu/max pairs");

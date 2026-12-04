@@ -102,7 +102,7 @@ module g6lc_net_virtio_mmio #(
   logic [31:0] cfg_generation_q;
 
   logic req_write, req_read, dev_reset, invalid_access, invalid_status;
-  logic device_live, config_writable, queue_writable, ring_reset_enabled;
+  logic device_live, driver_present, config_writable, queue_writable, ring_reset_enabled;
   logic queue_reset_sel, queue_stop_sel, qsel_valid;
   logic [7:0] status_next;
   logic [NumQueues-1:0] notify_set;
@@ -170,8 +170,20 @@ module g6lc_net_virtio_mmio #(
   assign debug_status_o = {24'h0, status_q | (needs_reset_q ? VSTATUS_DEVICE_NEEDS_RESET : 8'h0)};
   assign irq_ack = (req_write && addr_i == VREG_INTERRUPT_ACK) ? wdata_i[1:0] : 2'b00;
   assign irq_set[0] = |(used_event_i & queue_enable_o);
-  assign irq_set[1] = config_event_i || (link_up_i != link_up_q) ||
-                      (invalid_access && !needs_reset_q);
+  // Config-change interrupts are meaningless before a driver has claimed
+  // the device: the probing driver reads the initial configuration (and
+  // the generation counter, which still tracks every change) at probe
+  // time, so nothing is lost by staying silent. Asserting them anyway is
+  // actively hostile on level-triggered interrupt plumbing — the line
+  // asserts permanently until the driver's first ACK, which on this
+  // integration means the entire pre-kernel boot: OpenSBI's irqchip
+  // processing errors on the unowned source and the M-mode boot dies in
+  // the trap path (the netboot witness campaign root cause). Gate the
+  // sources on DRIVER_OK so the device is inert until claimed.
+  assign driver_present = (status_q & VSTATUS_DRIVER_OK) != 0;
+  assign irq_set[1] = driver_present &&
+                      (config_event_i || (link_up_i != link_up_q) ||
+                       (invalid_access && !needs_reset_q));
   assign notify_pending_o = notify_pending_q & queue_enable_o;
   assign reset_pulse_o = dev_reset;
 
