@@ -1,8 +1,0 @@
-[04:27:00.639 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-tolf6bas
-[04:27:00.793 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-size 2507239036
-counts alloc wb retire ctl ops dalloc kill wbclr 96358 82706 95005 19067 84141 96358 12884 129951 maxc 30549999
-join smt-disp alloc 96358 miss 0
-scan_addi_retire_count 0
-chosen_center None
-

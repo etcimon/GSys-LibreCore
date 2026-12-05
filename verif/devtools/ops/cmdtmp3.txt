@@ -1,2 +1,0 @@
-ps -ef --forest | grep -A8 -B2 1720913 | head -80
-ls -lt /tmp/pip* 2>/dev/null | head || true

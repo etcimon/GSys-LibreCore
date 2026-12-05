@@ -1,1 +1,0 @@
-corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv:67: sorry: constant selects in always_* processes are not currently supported (all bits will be included).

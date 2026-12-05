@@ -1,4 +1,0 @@
-[22:04:02.388 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dkkdg3wm
-[22:04:02.820 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[22:04:03.597 th-proxy] push Makefile (63781 bytes) -> ovh_calltorch:/opt/testharness/sim-isolated/net-speedcfg1/Makefile
-[22:04:04.191 th-proxy] push done in 0.594s (base64 fallback)

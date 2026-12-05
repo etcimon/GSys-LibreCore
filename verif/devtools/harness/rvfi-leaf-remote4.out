@@ -1,5 +1,0 @@
-[12:39:55.139 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-2p8yezqy
-[12:39:55.427 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-rc 2
-
-

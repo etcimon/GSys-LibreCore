@@ -1,3 +1,0 @@
-[21:51:52.251 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-j46dw7fu
-[21:51:53.026 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[21:52:04.274 th-proxy] rsync tar fallback done in 10.353s

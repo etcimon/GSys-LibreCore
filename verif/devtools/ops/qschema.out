@@ -1,9 +1,0 @@
-[00:27:34.716 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-p0bu08zu
-[00:27:34.873 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[00:27:35.788 th-proxy] push /mnt/e/cva6/.devin-tmp/db_schema_remote.py (291 bytes) -> ovh_calltorch:/opt/testharness/runs/sql-schema-q/scripts/db_schema_remote.py
-[00:27:35.981 th-proxy] push done in 0.193s
-[00:27:35.990 th-proxy] push /mnt/e/cva6/th-py-runner-sql-schema-q-c082spvk.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/sql-schema-q/__th_py_runner__.py
-[00:27:36.219 th-proxy] push done in 0.228s
-[00:27:36.220 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/sql-schema-q
-[00:27:36.354 th-proxy] py finished rc=0 in 0.1s
-[00:27:36.355 th-proxy] command completed rc=0 in 1.5s

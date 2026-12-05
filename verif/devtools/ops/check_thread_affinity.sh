@@ -1,1 +1,0 @@
-for pair in 'canonical 216539' 'mini1 1940854' 'mini2 1956262' 'imcr8sf 1904683'; do set -- $pair; echo ===$1 pid$2; for t in /proc/$2/task/*; do tid=${t##*/}; printf '%s ' "$tid"; grep Cpus_allowed_list "$t/status" 2>/dev/null | awk '{print $2}'; done | head -20; done

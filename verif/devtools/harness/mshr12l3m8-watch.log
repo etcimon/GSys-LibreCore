@@ -1,5 +1,0 @@
-CHAIN WATCH hyp8-witness-hpdautopf-mshr12 -> build hyp8-witness-hpdautopf-mshr12l3m8
-[07:23:21.480 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-gl_r1qgd
-[07:23:21.898 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-mshr12 build done, launching l3m8 build
-BUILD_LAUNCHED

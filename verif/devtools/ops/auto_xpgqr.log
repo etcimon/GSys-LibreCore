@@ -1,8 +1,0 @@
-AUTO_WAIT hyp8-witness-l3pf4xpgqr -> mc-directed-l3pf4xpgqr-t1 tests=mc_boot_sanity mc_l3_stride_scan mc_l2_write_read
-[01:19:30.493 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-gu3oa5lc
-[01:19:30.656 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-AUTO_STATE hyp8-witness-l3pf4xpgqr WAIT
-[01:19:56.184 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-wg6k1ikr
-[01:19:56.200 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
-[01:19:56.607 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
-ubuntu@148.113.222.95: Permission denied (publickey).

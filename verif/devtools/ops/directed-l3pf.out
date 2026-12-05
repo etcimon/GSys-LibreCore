@@ -1,9 +1,0 @@
-[19:15:16.750 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-7byjnqye
-[19:15:16.975 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[19:15:18.051 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-tqus4ljl
-[19:15:18.074 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
-[19:15:18.492 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
-ubuntu@148.113.222.95: Permission denied (publickey).
-MODEL_READY sha=0e5ac2c190defc158a7c67d8ccca6823dc3a23bb2cba981557fe658c0774b13b
-LAUNCHING_DIRECTED mc-directed-l3pf-r704fix
-RC=0

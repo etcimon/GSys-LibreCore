@@ -1,2 +1,0 @@
-%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt
-%Error: Command Failed ulimit -s unlimited 2>/dev/null; exec /usr/bin/verilator_bin --lint-only --no-timing verilator_config.vlt -f verif/regress/remote/hyp8/Flist.hyp8_sim --top-module g6lc_testharness -GNetDataWidth=64 -GNetGearboxLoopback=1 -Wno-fatal -Wno-PINCONNECTEMPTY -Wno-ASSIGNDLY -Wno-DECLFILENAME -Wno-UNUSED -Wno-UNOPTFLAT -Wno-BLKANDNBLK -Wno-style

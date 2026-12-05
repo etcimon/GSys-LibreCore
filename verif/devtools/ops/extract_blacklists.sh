@@ -1,1 +1,0 @@
-for f in /opt/testharness/smt2pkg/lean/g6lc-hyp8-initblj12r.dts /opt/testharness/smt2pkg/lean/g6lc-hyp8-blshzmini64.dts /opt/testharness/smt2pkg/lean/g6lc-hyp8-blshzminiopt.dts; do echo ===$f; grep -o 'initcall_blacklist=[^ ]*' "$f" 2>/dev/null | head -1 | sed 's/,/\n  /g' | head -100; done

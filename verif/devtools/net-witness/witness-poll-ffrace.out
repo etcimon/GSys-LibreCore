@@ -1,7 +1,0 @@
-[06:35:25.867 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-bjgd9lkb
-[06:35:26.028 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[06:35:26.503 th-proxy] overlap guard: existing testharness/soft-ladder processes found:
-[06:35:26.503 th-proxy]   951101 /opt/testharness/runs/hyp8-zicclsmfix-t2/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=20000000 +time_out=20000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/localmc-stage/output/fw_payload.elf
-[06:35:26.503 th-proxy]   1054462 /opt/testharness/runs/hyp8-zicclsm-all-t3/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
-[06:35:26.503 th-proxy]   1107265 /opt/testharness/runs/hyp8-zicclsm-all-t4/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
-[06:35:26.503 th-proxy] ERROR: refusing to start 'shell (date -u +%FT%TZ; ps -eo pid,etimes,%cpu,args | grep -E "Vari...)' while another workload is running

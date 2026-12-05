@@ -1,1 +1,0 @@
-for d in hyp8-zicclsm-all-t4 hyp8-witness-zicclsm-all4 hyp8-witness-zicclsmfix hyp8-witness-zicclsm-all3; do echo "===$d"; du -ah /opt/testharness/runs/$d/output 2>/dev/null | sort -h | tail -20; done

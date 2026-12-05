@@ -1,14 +1,0 @@
-[build.sh] Bun not found; installing from https://bun.sh/install ...
-#=#=#                                                                          ##O#-#                                                                         ##O=#  #                                                                       #=#=-#  #                                                                                                                                                 0.1%                                                                           0.6%############                                                              17.1%######################                                                    31.7%#################################                                         45.9%#####################################                                     51.4%############################################                              61.6%############################################                              61.6%#####################################################                     75.0%####################################################################      94.9%######################################################################## 100.0%
-bun was installed successfully to ~/.bun/bin/bun 
-
-Manually add the directory to ~/.bashrc (or similar):
-  export BUN_INSTALL="$HOME/.bun" 
-  export PATH="$BUN_INSTALL/bin:$PATH" 
-
-To get started, run: 
-
-  bun --help 
-[31m✗[0m Verification gate unavailable: missing verilator.
-[36m•[0m Expected under /mnt/e/cva6/build-platform/workspace/tooling/linux-eda-suite
-[36m•[0m Install: g6lc-build tools install sim   or extract the OSS CAD Suite / set verify.suite.root.

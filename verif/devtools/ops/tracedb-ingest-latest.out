@@ -1,7 +1,0 @@
-[06:01:43.216 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-end855hb
-[06:01:44.028 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-mux_client_request_session: read from master failed: Connection reset by peer
-  = hyp8-witness-zicclsmfix/boot: unchanged
-  = hyp8-witness-zicclsm-all3/boot: unchanged
-  = hyp8-witness-zicclsm-all4/boot: unchanged
-db: /opt/testharness/tracedb/hyp8-trace.sqlite 285577216 bytes

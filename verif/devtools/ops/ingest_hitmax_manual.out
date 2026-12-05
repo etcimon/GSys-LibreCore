@@ -1,7 +1,0 @@
-[12:28:32.616 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-pka4oe_t
-[12:28:32.821 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-  + mc-directed-hitmax-t1/mc_boot_sanity: 8 events, 8 census, 0 uart, 148 rvfi, 0 pc samples, last_cycle=525, verdict=pass [0s]
-  + mc-directed-hitmax-t1/mc_l2_write_read: 49 events, 8 census, 0 uart, 3400 rvfi, 0 pc samples, last_cycle=355306, verdict=pass [0s]
-  + mc-directed-hitmax-t1/mc_l3_stride_scan: 2 events, 0 census, 0 uart, 200 rvfi, 0 pc samples, last_cycle=50000, verdict=no-verdict [0s]
-db: /opt/testharness/tracedb/hyp8-trace.sqlite 352497664 bytes
-

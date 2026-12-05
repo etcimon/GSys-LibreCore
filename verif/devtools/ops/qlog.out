@@ -1,4 +1,0 @@
-[18:59:39.870 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-afoov49l
-[18:59:40.532 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[19:00:01.836 th-proxy] remote command timed out after 20s; killing
-[19:00:01.842 th-proxy] command completed rc=-1 in 21.3s

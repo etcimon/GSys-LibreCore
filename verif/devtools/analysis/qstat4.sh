@@ -1,1 +1,0 @@
-ps -eo pid,stat,etime,args|grep stqloopfix2|grep -v grep|grep -E 'Variane|make|cc1'|head -3|cut -c1-130; tail -3 /opt/testharness/runs/hyp8-integ-poshead-camref2-stqloopfix2/output/build-harness.log 2>/dev/null; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/run-hyp8.log 2>/dev/null|tail -1

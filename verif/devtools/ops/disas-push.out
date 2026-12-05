@@ -1,3 +1,0 @@
-usage: testharness_proxy.py [-h] [--host HOST] [--timeout SECONDS] [-v] [-d]
-                            {doctor,setup,sync,build,run,soak,di,py,pull,l2-leaf,l2-equiv,apu-leaf,apu-leaf-collect,apu-leaf-progress,shell,clean} ...
-testharness_proxy.py: error: argument cmd: invalid choice: 'sh' (choose from doctor, setup, sync, build, run, soak, di, py, pull, l2-leaf, l2-equiv, apu-leaf, apu-leaf-collect, apu-leaf-progress, shell, clean)

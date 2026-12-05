@@ -1,7 +1,0 @@
-10:48:22 watcher start
-[10:48:22.209 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-g6o3ou6s
-[10:48:22.606 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[10:48:24.179 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-_2us1qm0
-[10:48:24.309 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
-[10:48:25.329 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
-ubuntu@148.113.222.95: Permission denied (publickey).

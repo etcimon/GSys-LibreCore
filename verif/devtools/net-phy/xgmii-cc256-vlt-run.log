@@ -1,3 +1,0 @@
-INFO clockcomp frames=100 bytes=25600 max_rx_level=2 sys_slow_ppm=1000
-PASS tb_g6lc_net_xgmii_clockcomp
-- verif/tb/net/tb_g6lc_net_xgmii_clockcomp.sv:167: Verilog $finish

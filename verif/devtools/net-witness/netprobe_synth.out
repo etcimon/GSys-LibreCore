@@ -1,19 +1,0 @@
-log=.devin-tmp\netprobe_synth.log bytes=1083 uart_chars=127 cycprog=1
-progress_last cycles=100 retired=20 last_pc=80000000
-linux_banner: hit cycle=? :: Linux version xvirtio_neteth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5N
-netprobe_init: hit cycle=? :: Linux version xvirtio_neteth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PASSNETPROBE_DON
-netprobe_done: hit cycle=? :: tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PASSNETPROBE_DONE
-packet_pass: hit cycle=? :: ETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PASSNETPROBE_DONE
-packet_fail: absent
-packet_count: hit cycle=? :: inux version xvirtio_neteth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PASSNETPROBE_DONE
-virtio_mmio: absent
-virtio_net: hit cycle=? :: Linux version xvirtio_neteth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKE
-random_mac: absent
-eth0: hit cycle=? :: Linux version xvirtio_neteth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PAS
-login: absent
-panic: absent
-oops: absent
-bug: absent
---- serial tail ---
-eth0NETPROBE_INITNETPROBE_PACKET_COUNT tx0=1 rx0=2 tx1=4 rx1=5NETPROBE_PACKET_PASSNETPROBE_DONE
---- end serial tail ---

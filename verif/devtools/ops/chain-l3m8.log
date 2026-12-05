@@ -1,8 +1,0 @@
-10:04:28 waiting for mshr16 measurement to finish
-[10:14:28.686 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-sf23wdho
-[10:14:29.303 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-10:14:30 mshr16 measurement still running
-[10:17:30.772 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-l3h1ybnr
-[10:17:30.863 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
-[10:17:31.177 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
-ubuntu@148.113.222.95: Permission denied (publickey).

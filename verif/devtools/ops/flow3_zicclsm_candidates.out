@@ -1,4 +1,0 @@
-[06:06:45.340 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-59wacclb
-[06:06:45.485 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[06:08:58.936 th-proxy] remote command timed out after 130s
-

@@ -1,8 +1,0 @@
-%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv:51:28: Operator VAR 'NetCacheInvalEn' expects 1 bits on the Initial value, but Initial value's CONST '32'h1' generates 32 bits.
-                                                                                                                                : ... note: In instance 'g6lc_testharness'
-   51 |   parameter bit            NetCacheInvalEn   = 1'b1,
-      |                            ^~~~~~~~~~~~~~~
-                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.020
-                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
-%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt
-%Error: Command Failed ulimit -s unlimited 2>/dev/null; exec /usr/bin/verilator_bin --lint-only --no-timing --assert -GNetDataWidth=64 -GNetCacheInvalEn=1 -GNetPcsLoopback=1\'b1 -Wall -Werror-PINMISSING -Werror-IMPLICIT -Wno-fatal -Wno-PINCONNECTEMPTY -Wno-ASSIGNDLY -Wno-DECLFILENAME -Wno-UNUSED -Wno-UNOPTFLAT -Wno-BLKANDNBLK -Wno-style --top-module g6lc_testharness -f verif/regress/remote/hyp8/Flist.hyp8_sim verilator_config.vlt

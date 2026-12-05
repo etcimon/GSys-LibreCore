@@ -1,14 +1,0 @@
-log=.devin-tmp\netprobe-analyzer-smoke.log bytes=1224 uart_chars=86 cycprog=5
-progress_last cycles=1800 retired=580 last_pc=ffffffff80001000
-linux_banner: hit cycle=1000 :: OpenSBILinux version 6.6.93virtio_net virtio0 eth0: using random mac addresslogin:
-virtio_mmio: absent
-virtio_net: hit cycle=1200 :: OpenSBILinux version 6.6.93virtio_net virtio0 eth0: using random mac addresslogin:
-random_mac: hit cycle=1600 :: ersion 6.6.93virtio_net virtio0 eth0: using random mac addresslogin:
-eth0: hit cycle=1400 :: nSBILinux version 6.6.93virtio_net virtio0 eth0: using random mac addresslogin:
-login: hit cycle=1600 :: o_net virtio0 eth0: using random mac addresslogin:
-panic: absent
-oops: absent
-bug: absent
---- serial tail ---
-0 eth0: using random mac addresslogin:
---- end serial tail ---

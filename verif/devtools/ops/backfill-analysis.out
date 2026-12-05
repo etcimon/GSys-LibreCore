@@ -1,9 +1,0 @@
-[06:30:45.090 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ge0rxjg4
-[06:30:45.256 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-db: hyp8-trace.sqlite 340959232 bytes
-RC=0
-analysis rows 669123
-buckets [('context-noise', 'tlb-trace', 542709), ('context-noise', 'boot-baseline', 66697), ('observer-artifact', 'harness-untagged', 54394), ('progress', 'progress', 2696), ('benign', 'idle.halted', 798), ('verdict', 'verdict', 673), ('observer-artifact', 'terminal-state', 585), ('context-noise', 'age-stall', 284), ('observer-artifact', 'hang-sample', 102), ('primary-candidate', 'hang-unresolved', 70), ('primary-candidate', 'hang-persistent', 55), ('benign', 'idle.wfi', 42), ('context-noise', 'hang-resolved', 6), ('context-noise', 'live-stall', 5), ('observer-artifact', 'diagnostic-truncated', 3), ('primary-candidate', 'model-assert', 3), ('context-noise', 'addressed-bus-error', 1)]
-rc4 [(15800000, 1294567, 'primary-candidate', 'hang-persistent', 1294567), (15775000, 1269567, 'primary-candidate', 'hang-persistent', 1294567), (15750000, 1244567, 'primary-candidate', 'hang-persistent', 1294567)]
-wbuf [(13, 'observer-artifact', 'diagnostic-truncated', '[l1 dcache wbuffer] L1 obligation dropped: entry 2 wt/opt/testharness/runs/hyp8-'), (17, 'observer-artifact', 'diagnostic-truncated', '[l1 dcache wbuffer] /opt/testharness/runs/hyp8-firmware-r116/output/build-linux-'), (18, 'observer-artifact', 'diagnostic-truncated', '[l1 dcache wbuffer] L1 obligation dropped: entry 0 wtag=00000010281d69 /opt/test')]
-

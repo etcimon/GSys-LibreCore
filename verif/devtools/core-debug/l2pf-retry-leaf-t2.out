@@ -1,9 +1,0 @@
-[00:19:21.169 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-0cusnyz5
-[00:19:21.325 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[00:19:22.153 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l2pf_retry_remote.py (2254 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2pf-retry-t2/scripts/run_l2pf_retry_remote.py
-[00:19:22.328 th-proxy] push done in 0.175s
-[00:19:22.647 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l2pf-retry-t2-trv3r49h.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2pf-retry-t2/__th_py_runner__.py
-[00:19:22.821 th-proxy] push done in 0.173s
-[00:19:22.824 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l2pf-retry-t2
-[00:19:30.240 th-proxy] py finished rc=1 in 7.4s
-[00:19:30.240 th-proxy] command completed rc=1 in 8.9s

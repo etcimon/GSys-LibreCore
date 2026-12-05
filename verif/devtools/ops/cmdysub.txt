@@ -1,3 +1,0 @@
-echo SRCSTATE
-ls -d $HOME/.cache/g6lc-formal/yosys/frontends/slang $HOME/.cache/g6lc-formal/yosys/libs/slang 2>&1
-git -C $HOME/.cache/g6lc-formal/yosys submodule status 2>&1 | head -20

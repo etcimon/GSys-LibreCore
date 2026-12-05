@@ -1,7 +1,0 @@
-START tasks=5
-RESULT core/fetch_B/formal/g6lc_fetch_geo.sby rc=1 status=UNKNOWN seconds=1.81 log=/tmp/g6lc-formal-missing/g6lc_fetch_geo.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_realign.sby rc=1 status=UNKNOWN seconds=1.84 log=/tmp/g6lc-formal-missing/g6lc_fetch_realign.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_iq.sby rc=1 status=UNKNOWN seconds=1.81 log=/tmp/g6lc-formal-missing/g6lc_fetch_iq.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_token.sby rc=2 status=FAIL seconds=45.06 log=/tmp/g6lc-formal-missing/g6lc_fetch_token.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_restore.sby rc=0 status=PASS seconds=34.05 log=/tmp/g6lc-formal-missing/g6lc_fetch_restore.top.log
-SUITE_WALL 46.88

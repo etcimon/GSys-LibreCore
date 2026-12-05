@@ -1,5 +1,0 @@
-echo W21
-cat /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/witness.json 2>&1 | grep -E '"pid"|modelSha256|elfSha256'
-pid=$(sed -n 's/.*"pid": \([0-9][0-9]*\).*//p' /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/witness.json 2>/dev/null | head -1)
-ps -o pid,etime,pcpu,stat,cmd -p "$pid" 2>&1 | head -3
-ls -lh /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/run-hyp8.log /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/uart.txt 2>&1

@@ -1,6 +1,0 @@
-[19:52:23.358 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-kh2aq_41
-[19:52:23.643 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
-[19:52:24.419 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_integration.py (31797 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot16-counters-pgo-build/scripts/run_hyp8_integration.py
-[19:52:24.786 th-proxy] push done in 0.366s
-rsync error: unexplained error (code 255) at rsync.c(895) [sender=3.2.8]
-[19:52:28.442 th-proxy] ERROR: rsync failed (rc=255)

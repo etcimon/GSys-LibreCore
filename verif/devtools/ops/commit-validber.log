@@ -1,7 +1,0 @@
-Auto packing the repository for optimum performance.
-See "git help gc" for manual housekeeping.
-[master 2e6db8f88] Make PCS block-valid and monitor BER
- 20 files changed, 313 insertions(+), 34 deletions(-)
- create mode 100644 build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_bermon.sv
- create mode 100644 corev_apu/net/g6lc_net_pcs64_bermon.sv
- create mode 100644 verif/tb/net/tb_g6lc_net_pcs64_bermon.sv

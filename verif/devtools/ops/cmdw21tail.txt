@@ -1,2 +1,0 @@
-echo W21TAIL
-tail -120 /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/uart.txt 2>/dev/null

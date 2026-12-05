@@ -1,1 +1,0 @@
-for t in hyp8-bootwitness-camref-storamicbopt2500 hyp8-bootwitness-camref-storamicbopt2-2500; do echo $t; grep '\[cycprog\]' /opt/testharness/runs/$t/output/run-hyp8.log 2>/dev/null | awk '$0~/cyc=(50000|100000|200000|400000|600000) /' | head -10; done

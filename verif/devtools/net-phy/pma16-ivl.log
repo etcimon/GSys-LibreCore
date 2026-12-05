@@ -1,1 +1,0 @@
-verif/tb/net/tb_g6lc_net_pma16_serdes.sv:73: warning: System task ($display) cannot be synthesized in an always_ff process.

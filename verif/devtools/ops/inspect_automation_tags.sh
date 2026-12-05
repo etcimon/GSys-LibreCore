@@ -1,1 +1,0 @@
-for f in /opt/testharness/tracedb/auto-ingest-active.sh /opt/testharness/tracedb/bootwatch_active.py /opt/testharness/tracedb/autostop-diag.py; do echo ===$f; grep -n 'stqloopfix\|TAGS\|tags' "$f" 2>/dev/null | head -20; done

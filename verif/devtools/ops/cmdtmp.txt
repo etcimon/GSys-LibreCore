@@ -1,3 +1,0 @@
-/opt/testharness/vmlinux-venv/bin/pip install vmlinux-to-elf 2>&1 | tail -35
-echo PIPDONE
-ls -l /opt/testharness/vmlinux-venv/bin/vmlinux-to-elf /opt/testharness/vmlinux-venv/bin/kallsyms-finder 2>&1 || true

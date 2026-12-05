@@ -1,1 +1,0 @@
-for f in /opt/testharness/runs/hyp8-net-netboot7-pgo-build/output/lint-scalar.log /opt/testharness/runs/hyp8-net-netboot7-pgo-build/output/lint-smt2.log; do echo ===$f; grep -a -A4 -B2 "%Error" $f | head -80; done

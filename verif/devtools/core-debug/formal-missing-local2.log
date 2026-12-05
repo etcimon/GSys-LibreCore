@@ -1,5 +1,0 @@
-START tasks=3
-RESULT core/fetch_B/formal/g6lc_fetch_geo.sby rc=1 status=PASS seconds=677.56 log=/tmp/g6lc-formal-missing/g6lc_fetch_geo.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_realign.sby rc=1 status=PASS seconds=677.56 log=/tmp/g6lc-formal-missing/g6lc_fetch_realign.top.log
-RESULT core/fetch_B/formal/g6lc_fetch_iq.sby rc=1 status=PASS seconds=677.58 log=/tmp/g6lc-formal-missing/g6lc_fetch_iq.top.log
-SUITE_WALL 677.74
