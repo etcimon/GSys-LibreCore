@@ -1,0 +1,17 @@
+[10:16:24.382 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-6sg5uwvh
+[10:16:24.540 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[10:16:25.089 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/store_buffer.sv (78742 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/store_buffer.sv
+[10:16:25.265 th-proxy] push done in 0.176s
+pushed build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/store_buffer.sv
+[10:16:25.311 th-proxy] push /mnt/e/cva6/verif/tb/core/run-stq-zicclsm-hyp8.sh (3021 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/tb/core/run-stq-zicclsm-hyp8.sh
+[10:16:25.490 th-proxy] push done in 0.179s
+pushed verif/tb/core/run-stq-zicclsm-hyp8.sh
+[10:16:25.563 th-proxy] push /mnt/e/cva6/verif/tb/core/tb_g6lc_stq_zicclsm_hyp8.sv (19565 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/tb/core/tb_g6lc_stq_zicclsm_hyp8.sv
+[10:16:25.798 th-proxy] push done in 0.235s
+pushed verif/tb/core/tb_g6lc_stq_zicclsm_hyp8.sv
+[10:16:25.852 th-proxy] push /mnt/e/cva6/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv (7036 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv
+[10:16:26.007 th-proxy] push done in 0.155s
+pushed verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv
+[10:16:26.048 th-proxy] push /mnt/e/cva6/verif/tb/core/run-rvfi-n1n2-hyp8.sh (2004 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/tb/core/run-rvfi-n1n2-hyp8.sh
+[10:16:26.201 th-proxy] push done in 0.153s
+pushed verif/tb/core/run-rvfi-n1n2-hyp8.sh

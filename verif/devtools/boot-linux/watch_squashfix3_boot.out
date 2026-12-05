@@ -1,0 +1,96 @@
+[02:57:51.019 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-az30hqal
+[02:57:51.180 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+WATCH_SQUASHFIX3_BOOT_START
+WATCH_STATE 25200000 []
+WATCH_STATE 26400000 []
+WATCH_STATE 27600000 []
+WATCH_STATE 28800000 []
+WATCH_STATE 30050000 ['Unable to handle kernel paging request']
+WATCH_FINAL_BEGIN
+CYC
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=30050000 hart=0 retired=7739709 last_pc=0000000080003dda
+UART
+
+OpenSBI v1.5
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+Platform Name             : GSys LibreCore hyp8 simulation
+Platform Features         : medeleg
+Platform HART Count       : 1
+Platform IPI Device       : aclint-mswi
+Platform Timer Device     : aclint-mtimer @ 12500000Hz
+Platform Console Device   : uart8250
+Platform HSM Device       : ---
+Platform PMU Device       : ---
+Platform Reboot Device    : ---
+Platform Shutdown Device  : ---
+Platform Suspend Device   : ---
+Platform CPPC Device      : ---
+Firmware Base             : 0x80000000
+Firmware Size             : 319 KB
+Firmware RW Offset        : 0x40000
+Firmware RW Size          : 63 KB
+Firmware Heap Offset      : 0x47000
+Firmware Heap Size        : 35 KB (total), 2 KB (reserved), 21 KB (used), 11 KB (free)
+Firmware Scratch Size     : 4096 B (total), 408 B (used), 3688 B (free)
+Runtime SBI Version       : 2.0
+
+Domain0 Name              : root
+Domain0 Boot HART         : 0
+Domain0 HARTs             : 0*
+Domain0 Region00          : 0x0000000002004000-0x0000000002004007 M: (I,R,W) S/U: ()
+Domain0 Region01          : 0x000000000200bff8-0x000000000200bfff M: (I,R,W) S/U: ()
+Domain0 Region02          : 0x0000000010000000-0x0000000010000fff M: (I,R,W) S/U: (R,W)
+Domain0 Region03          : 0x0000000002000000-0x0000000002003fff M: (I,R,W) S/U: ()
+Domain0 Region04          : 0x0000000080040000-0x000000008004ffff M: (R,W) S/U: ()
+Domain0 Region05          : 0x0000000080000000-0x000000008003ffff M: (R,X) S/U: ()
+Domain0 Region06          : 0x000000000c000000-0x000000000fffffff M: (I,R,W) S/U: (R,W)
+Domain0 Region07          : 0x0000000000000000-0xffffffffffffffff M: () S/U: (R,W,X)
+Domain0 Next Address      : 0x0000000080200000
+Domain0 Next Arg1         : 0x0000000088000000
+Domain0 Next Mode         : S-mode
+Domain0 SysReset          : yes
+Domain0 SysSuspend        : yes
+
+Boot HART ID              : 0
+Boot HART Domain          : root
+Boot HART Priv Version    : v1.12
+Boot HART Base ISA        : rv64imafdcb
+Boot HART ISA Extensions  : sscofpmf,sstc,zicntr,zihpm,zicboz
+Boot HART PMP Count       : 8
+Boot HART PMP Granularity : 3 bits
+Boot HART PMP Address Bits: 54
+Boot HART MHPM Info       : 6 (0x000001f8)
+Boot HART Debug Triggers  : 0 triggers
+Boot HART MIDELEG         : 0x0000000000002222
+Boot HART MEDELEG         : 0x000000000000b109
+[    0.000000] Linux version 6.6.93 (ubuntu@calltorch) (riscv64-openwrt-linux-musl-gcc (OpenWrt GCC 13.3.0 r28739-d9340319c6) 13.3.0, GNU ld (GNU Binutils) 2.42) #0 SMP Mon Jun 23 20:40:36 2025
+
+[    0.000000] Machine model: GSys LibreCore hyp8 simulation
+
+[    0.000000] SBI specification v2.0 detected
+
+[    0.000000] SBI implementation ID=0x1 Version=0x10005
+
+[    0.000000] SBI TIME extension detected
+
+[    0.000000] SBI IPI extension detected
+
+[    0.000000] SBI RFENCE extension detected
+
+[    0.000000] earlycon: sbi0 at I/O port 0x0 (options '')
+
+[    0.000000] printk: bootconsole [sbi0] enabled
+
+[    0.000000] Unable to handle kernel paging request at PROC
+2814201 /opt/testharness/runs/hyp8-integ-poshead-squashfix3/output/model/Variane_testharness +tohost_addr=0x80041730 +debug_disable +max-cycles=200000000 +time_out=200000000 +rvfi_notrace +core_notrace +smt_progress +smt_cyc_progress=50000 +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/fw1cpu-stage/output/fw_payload.elf
+2831878 bash -lc echo CYC; grep cycprog /opt/testharness/runs/hyp8-bootwitness-squashfix3-1cpu/output/run-hyp8.log 2>/dev/null | tail -1; echo UART; cat /opt/testharness/runs/hyp8-bootwitness-squashfix3-1cpu/output/uart.txt 2>/dev/null | tail -80; echo PROC; pgrep -af 'hyp8-integ-poshead-squashfix3.*fw_payload' | head -2
+
+WATCH_FINAL_END

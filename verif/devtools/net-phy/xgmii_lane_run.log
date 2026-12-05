@@ -1,0 +1,86 @@
+DBG wire beat=0 len=8 sof=1 eof=0 data=d555555555555555
+DBG wire beat=1 len=8 sof=0 eof=0 data=3712edc8a37e5934
+DBG wire beat=2 len=8 sof=0 eof=0 data=000015f0cba6815c
+DBG wire beat=3 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=4 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=5 len=8 sof=0 eof=0 data=0000000000000000
+DBG xstart cyc=146 lane=0 gap=0
+DBG wire beat=6 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=7 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=8 len=8 sof=0 eof=1 data=d4890dfc00000000
+DBG xs beat=0 len=8 sof=1 eof=0 data=d555555555555555
+DBG wire beat=9 len=8 sof=1 eof=0 data=d555555555555555
+DBG wire beat=10 len=8 sof=0 eof=0 data=421df8d3ae89643f
+DBG xs beat=1 len=8 sof=0 eof=0 data=3712edc8a37e5934
+DBG wire beat=11 len=8 sof=0 eof=0 data=6a4520fbd6b18c67
+DBG wire beat=12 len=8 sof=0 eof=0 data=926d4823fed9b48f
+DBG xs beat=2 len=8 sof=0 eof=0 data=000015f0cba6815c
+DBG xs beat=3 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=13 len=8 sof=0 eof=0 data=ba95704b2601dcb7
+DBG wire beat=14 len=8 sof=0 eof=0 data=e2bd98734e2904df
+DBG xs beat=4 len=8 sof=0 eof=0 data=0000000000000000
+DBG xwire cyc=154 ctrl=00 data=d4890dfc00000000 inf=1 ac=8 rc=1 pc=1 wp=7 rp=6
+DBG xs beat=5 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=15 len=8 sof=0 eof=0 data=0ae5c09b76512c07
+DBG xwire cyc=155 ctrl=ff data=07070707070707fd inf=1 ac=8 rc=1 pc=1 wp=8 rp=7
+DBG wire beat=16 len=8 sof=0 eof=0 data=320de8c39e79542f
+DBG xwire cyc=156 ctrl=1f data=555555fb07070707 inf=0 ac=0 rc=1 pc=0 wp=9 rp=8
+DBG xstart cyc=156 lane=4 gap=12
+DBG xs beat=6 len=8 sof=0 eof=0 data=0000000000000000
+DBG wire beat=17 len=8 sof=0 eof=1 data=2889abb3c6a17c57
+DBG xwire cyc=157 ctrl=00 data=ae89643fd5555555 inf=1 ac=4 rc=0 pc=1 wp=9 rp=9
+DBG xs beat=7 len=8 sof=0 eof=0 data=0000000000000000
+DBG xs beat=8 len=8 sof=0 eof=1 data=d4890dfc00000000
+DBG wire beat=18 len=8 sof=1 eof=0 data=d555555555555555
+DBG xwire cyc=158 ctrl=00 data=d6b18c67421df8d3 inf=1 ac=4 rc=1 pc=1 wp=10 rp=9
+DBG wire beat=19 len=8 sof=0 eof=0 data=4d2803deb9946f4a
+DBG xwire cyc=159 ctrl=00 data=fed9b48f6a4520fb inf=1 ac=4 rc=1 pc=1 wp=11 rp=10
+DBG wire beat=20 len=8 sof=0 eof=0 data=75502b06e1bc9772
+DBG xwire cyc=160 ctrl=00 data=2601dcb7926d4823 inf=1 ac=4 rc=1 pc=1 wp=12 rp=11
+DBG wire beat=21 len=8 sof=0 eof=0 data=9d78532e09e4bf9a
+DBG xs beat=9 len=8 sof=1 eof=0 data=d555555555555555
+DBG xwire cyc=161 ctrl=00 data=4e2904dfba95704b inf=1 ac=4 rc=1 pc=1 wp=13 rp=12
+DBG xs beat=10 len=8 sof=0 eof=0 data=421df8d3ae89643f
+DBG wire beat=22 len=8 sof=0 eof=0 data=c5a07b56310ce7c2
+DBG wire beat=23 len=8 sof=0 eof=0 data=edc8a37e59340fea
+DBG xs beat=11 len=8 sof=0 eof=0 data=6a4520fbd6b18c67
+DBG xwire cyc=162 ctrl=00 data=76512c07e2bd9873 inf=1 ac=4 rc=1 pc=1 wp=14 rp=13
+DBG xs beat=12 len=8 sof=0 eof=0 data=926d4823fed9b48f
+DBG wire beat=24 len=8 sof=0 eof=0 data=15f0cba6815c3712
+DBG xwire cyc=163 ctrl=00 data=9e79542f0ae5c09b inf=1 ac=4 rc=1 pc=1 wp=15 rp=14
+DBG wire beat=25 len=8 sof=0 eof=0 data=3d18f3cea9845f3a
+DBG xwire cyc=164 ctrl=00 data=c6a17c57320de8c3 inf=1 ac=4 rc=1 pc=1 wp=0 rp=15
+DBG xs beat=13 len=8 sof=0 eof=0 data=ba95704b2601dcb7
+DBG wire beat=26 len=8 sof=0 eof=0 data=476c0af6d1ac8762
+DBG xwire cyc=165 ctrl=f0 data=070707fd2889abb3 inf=1 ac=4 rc=1 pc=1 wp=1 rp=0
+DBG wire beat=27 len=1 sof=0 eof=1 data=a9a9a9a9a9a9a9a9
+DBG xs beat=14 len=8 sof=0 eof=0 data=e2bd98734e2904df
+DBG xs beat=15 len=8 sof=0 eof=0 data=0ae5c09b76512c07
+DBG xwire cyc=166 ctrl=ff data=0707070707070707 inf=0 ac=0 rc=1 pc=0 wp=2 rp=1
+DBG wire beat=28 len=8 sof=1 eof=0 data=d555555555555555
+DBG xs beat=16 len=8 sof=0 eof=0 data=320de8c39e79542f
+DBG xstart cyc=167 lane=0 gap=12
+DBG wire beat=29 len=8 sof=0 eof=0 data=58330ee9c49f7a55
+DBG wire beat=30 len=8 sof=0 eof=0 data=805b3611ecc7a27d
+DBG xs beat=17 len=8 sof=0 eof=1 data=2889abb3c6a17c57
+DBG wire beat=31 len=8 sof=0 eof=0 data=a8835e3914efcaa5
+DBG wire beat=32 len=8 sof=0 eof=0 data=d0ab86613c17f2cd
+DBG xs beat=18 len=8 sof=1 eof=0 data=d555555555555555
+DBG wire beat=33 len=8 sof=0 eof=0 data=f8d3ae89643f1af5
+DBG wire beat=34 len=8 sof=0 eof=0 data=20fbd6b18c67421d
+DBG xs beat=19 len=8 sof=0 eof=0 data=4d2803deb9946f4a
+DBG wire beat=35 len=8 sof=0 eof=0 data=4823fed9b48f6a45
+DBG wire beat=36 len=8 sof=0 eof=0 data=704b2601dcb7926d
+DBG xs beat=20 len=8 sof=0 eof=0 data=75502b06e1bc9772
+DBG xs beat=21 len=8 sof=0 eof=0 data=9d78532e09e4bf9a
+DBG wire beat=37 len=4 sof=0 eof=1 data=afafafafaf45c30d
+DBG xs beat=22 len=8 sof=0 eof=0 data=c5a07b56310ce7c2
+DBG wire beat=38 len=8 sof=1 eof=0 data=d555555555555555
+DBG wire beat=39 len=8 sof=0 eof=0 data=633e19f4cfaa8560
+DBG xs beat=23 len=8 sof=0 eof=0 data=edc8a37e59340fea
+DBG xstart cyc=177 lane=4 gap=11
+DBG xstart cyc=188 lane=4 gap=12
+DBG xstart cyc=199 lane=4 gap=11
+DBG xstart cyc=218 lane=4 gap=12
+INFO xgmii monitor starts=7 lane4=5 gaps=6 min=11 max=12 sum=70 errors=0
+PASS tb_g6lc_net_xgmii_loopback

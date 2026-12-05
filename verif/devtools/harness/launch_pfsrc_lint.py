@@ -1,0 +1,33 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, 'verif/regress/remote')
+import testharness_proxy as th
+
+TAG='hyp8-pfsrc-tblint'
+SRC='/opt/testharness/src/closure-mc-pfsrclint'
+BASE='/opt/testharness/src/closure-mc-hitmaxwm-l2pfevict-l3d8q0'
+RUN=f'/opt/testharness/runs/{TAG}'
+launcher=f'''#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p {RUN}/output
+export TH_DATA_DIR={SRC}
+export TH_OUT_DIR={RUN}/output
+export HYP8_VERILATOR_DIR=/opt/testharness/src/verilator-g6lc-clkskip
+python3 {RUN}/scripts/run_hyp8_mc_lint.py > {RUN}/output/driver.log 2>&1
+echo $? > {RUN}/output/rc
+'''
+r=th.Remote(th.HOST); r.start_master()
+try:
+    pre=r.run(f'rm -rf {SRC} && cp -a {BASE} {SRC} && mkdir -p {RUN}/output {RUN}/scripts && echo COPY_OK',check=False,capture=True,timeout=120)
+    print(pre.stdout)
+    if pre.returncode: raise SystemExit(pre.stderr)
+    rel='build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv'
+    r.push(Path('.devin-tmp/g6lc_testharness.pfsrc.sv'),f'{SRC}/{rel}')
+    r.push(Path('.devin-tmp/run_hyp8_mc_lint.py'),f'{RUN}/scripts/run_hyp8_mc_lint.py')
+    lp=Path('.devin-tmp/pfsrc_lint_remote.sh'); lp.write_text(launcher)
+    r.push(lp,f'{RUN}/launch.sh')
+    st=r.run(f'chmod +x {RUN}/launch.sh && cd {RUN} && nohup ./launch.sh >/dev/null 2>&1 & echo LINT_LAUNCHED',check=False,capture=True,timeout=30)
+    print(st.stdout,st.stderr)
+finally:
+    r.close()
+print('LAUNCHED',TAG)

@@ -52,13 +52,13 @@ _start:
 
   # Linux reads virtio-net config with byte and halfword accesses rather than
   # aligned 32-bit words. Validate the AXI narrowing path end to end: MAC
-  # 02:00:00:00:00:01 is stored little-endian as bytes 01 00 00 00 00 02,
-  # followed by link status 1, one queue pair and MTU 1500.
+  # 02:00:00:00:00:01 is exposed in virtio wire order as bytes
+  # 02 00 00 00 00 01, followed by link status 1, one queue pair and MTU 1500.
   lbu   t1, 0x100(s0)
-  li    t2, 1
+  li    t2, 2
   bne   t1, t2, fail11
   lbu   t1, 0x105(s0)
-  li    t2, 2
+  li    t2, 1
   bne   t1, t2, fail12
   li    s3, 2000000
 wait_link:

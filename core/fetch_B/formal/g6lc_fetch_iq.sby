@@ -24,7 +24,7 @@ bmc: aigsmt z3
 # abc-bmc3 first (far faster than z3 on this bit-level cone); both are raced.
 bmc: abc bmc3
 bmc: smtbmc z3
-cover: smtbmc z3
+cover: smtbmc yices
 
 [script]
 # read_slang: `fetch_entry_t` is a `parameter type`, and the queue is driven

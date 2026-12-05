@@ -1,0 +1,104 @@
+[02:33:22.926 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-_0tqeve5
+[02:33:23.077 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:33:24.022 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-yfb0n4o6
+[02:33:24.177 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:33:25.150 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (20626 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-l2pfm4-t1/scripts/run_hyp8_mc_directed.py
+[02:33:25.360 th-proxy] push done in 0.210s
+[02:33:26.100 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-l2pfm4-t1-rk6n9bk9.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-l2pfm4-t1/__th_py_runner__.py
+[02:33:26.272 th-proxy] push done in 0.170s
+[02:33:26.273 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-l2pfm4-t1
+[02:33:56.304 th-proxy] still running... 30s elapsed
+[02:34:26.806 th-proxy] still running... 61s elapsed
+[02:34:57.238 th-proxy] still running... 91s elapsed
+[02:35:27.311 th-proxy] still running... 121s elapsed
+[02:35:57.392 th-proxy] still running... 151s elapsed
+[02:36:27.846 th-proxy] still running... 182s elapsed
+[02:36:58.331 th-proxy] still running... 212s elapsed
+[02:37:28.366 th-proxy] still running... 242s elapsed
+[02:37:58.419 th-proxy] still running... 272s elapsed
+[02:38:28.501 th-proxy] still running... 302s elapsed
+[02:38:58.936 th-proxy] still running... 333s elapsed
+[02:39:29.470 th-proxy] still running... 363s elapsed
+[02:39:59.927 th-proxy] still running... 394s elapsed
+[02:40:30.447 th-proxy] still running... 424s elapsed
+[02:41:00.875 th-proxy] still running... 455s elapsed
+[02:41:31.347 th-proxy] still running... 485s elapsed
+[02:42:01.803 th-proxy] still running... 516s elapsed
+[02:42:32.271 th-proxy] still running... 546s elapsed
+[02:43:02.762 th-proxy] still running... 576s elapsed
+[02:43:33.301 th-proxy] still running... 607s elapsed
+[02:44:03.896 th-proxy] still running... 638s elapsed
+[02:44:33.920 th-proxy] still running... 668s elapsed
+[02:45:04.611 th-proxy] still running... 698s elapsed
+[02:45:35.193 th-proxy] still running... 729s elapsed
+[02:46:05.693 th-proxy] still running... 759s elapsed
+[02:46:36.326 th-proxy] still running... 790s elapsed
+[02:47:06.874 th-proxy] still running... 821s elapsed
+[02:47:37.473 th-proxy] still running... 851s elapsed
+[02:48:08.076 th-proxy] still running... 882s elapsed
+[02:48:38.685 th-proxy] still running... 912s elapsed
+[02:49:08.712 th-proxy] still running... 942s elapsed
+[02:49:39.323 th-proxy] still running... 973s elapsed
+[02:50:09.950 th-proxy] still running... 1004s elapsed
+[02:50:40.620 th-proxy] still running... 1034s elapsed
+[02:51:11.277 th-proxy] still running... 1065s elapsed
+[02:51:41.942 th-proxy] still running... 1096s elapsed
+[02:52:12.603 th-proxy] still running... 1126s elapsed
+[02:52:43.277 th-proxy] still running... 1157s elapsed
+[02:53:13.947 th-proxy] still running... 1188s elapsed
+[02:53:44.613 th-proxy] still running... 1218s elapsed
+[02:54:15.292 th-proxy] still running... 1249s elapsed
+[02:54:45.962 th-proxy] still running... 1280s elapsed
+[02:55:16.634 th-proxy] still running... 1310s elapsed
+[02:55:47.296 th-proxy] still running... 1341s elapsed
+[02:56:17.959 th-proxy] still running... 1372s elapsed
+[02:56:47.987 th-proxy] still running... 1402s elapsed
+[02:57:18.606 th-proxy] still running... 1432s elapsed
+[02:57:49.128 th-proxy] still running... 1463s elapsed
+[02:58:19.992 th-proxy] still running... 1494s elapsed
+[02:58:50.598 th-proxy] still running... 1524s elapsed
+[02:59:20.626 th-proxy] still running... 1554s elapsed
+[02:59:50.651 th-proxy] still running... 1584s elapsed
+[03:00:20.905 th-proxy] still running... 1615s elapsed
+[03:00:51.518 th-proxy] still running... 1645s elapsed
+[03:01:22.135 th-proxy] still running... 1676s elapsed
+[03:01:52.752 th-proxy] still running... 1706s elapsed
+[03:02:23.373 th-proxy] still running... 1737s elapsed
+[03:02:54.293 th-proxy] still running... 1768s elapsed
+[03:03:24.321 th-proxy] still running... 1798s elapsed
+[03:03:55.171 th-proxy] still running... 1829s elapsed
+[03:04:25.627 th-proxy] still running... 1859s elapsed
+[03:04:56.269 th-proxy] still running... 1890s elapsed
+[03:05:26.898 th-proxy] still running... 1921s elapsed
+[03:05:57.522 th-proxy] still running... 1951s elapsed
+[03:06:28.150 th-proxy] still running... 1982s elapsed
+[03:06:58.784 th-proxy] still running... 2013s elapsed
+[03:07:28.809 th-proxy] still running... 2043s elapsed
+[03:07:59.436 th-proxy] still running... 2073s elapsed
+[03:08:30.071 th-proxy] still running... 2104s elapsed
+[03:09:00.727 th-proxy] still running... 2134s elapsed
+[03:09:31.386 th-proxy] still running... 2165s elapsed
+[03:10:02.054 th-proxy] still running... 2196s elapsed
+[03:10:32.727 th-proxy] still running... 2226s elapsed
+[03:11:03.392 th-proxy] still running... 2257s elapsed
+[03:11:34.073 th-proxy] still running... 2288s elapsed
+[03:12:04.747 th-proxy] still running... 2318s elapsed
+[03:12:35.427 th-proxy] still running... 2349s elapsed
+[03:13:06.107 th-proxy] still running... 2380s elapsed
+[03:13:36.791 th-proxy] still running... 2411s elapsed
+[03:14:07.473 th-proxy] still running... 2441s elapsed
+[03:14:37.502 th-proxy] still running... 2471s elapsed
+[03:15:08.179 th-proxy] still running... 2502s elapsed
+[03:15:38.858 th-proxy] still running... 2533s elapsed
+[03:16:09.157 th-proxy] still running... 2563s elapsed
+[03:16:39.738 th-proxy] still running... 2593s elapsed
+[03:17:10.230 th-proxy] still running... 2624s elapsed
+[03:17:40.760 th-proxy] still running... 2654s elapsed
+[03:18:11.280 th-proxy] still running... 2685s elapsed
+[03:18:12.204 th-proxy] py finished rc=0 in 2685.9s
+[03:18:12.215 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-l2pfm4-t1/output/ -> /home/etcim/cva6-remote-runs/mc-directed-l2pfm4-t1
+[03:18:12.426 th-proxy] pull rc=0 in 0.210s
+[03:18:12.427 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-l2pfm4-t1
+[03:18:12.427 th-proxy] command completed rc=0 in 2688.2s
+MODEL_READY hyp8-witness-l3pf4xpgqr-l2pfm4 d2813bf1db0d22ea5f5aac9e58678ca432ed051498b8761234cdedbd1be14505
+LAUNCHING_DIRECTED mc-directed-l2pfm4-t1

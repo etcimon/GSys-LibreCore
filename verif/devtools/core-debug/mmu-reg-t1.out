@@ -1,0 +1,12 @@
+[07:27:04.434 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-3qf60nwj
+[07:27:04.662 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:27:05.484 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_memory.py (28255 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-mmu-reg-t1/scripts/run_hyp8_memory.py
+[07:27:05.662 th-proxy] push done in 0.178s
+[07:27:12.990 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-mmu-reg-t1-uhsl7bd3.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-mmu-reg-t1/__th_py_runner__.py
+[07:27:13.193 th-proxy] push done in 0.203s
+[07:27:13.194 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-mmu-reg-t1
+[07:27:29.365 th-proxy] py finished rc=0 in 16.2s
+[07:27:29.387 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-mmu-reg-t1/output/ -> /mnt/e/cva6/remote-runs/hyp8-mmu-reg-t1/output
+[07:27:29.754 th-proxy] pull rc=0 in 0.367s
+[07:27:29.754 th-proxy] pulled output -> /mnt/e/cva6/remote-runs/hyp8-mmu-reg-t1/output
+[07:27:29.754 th-proxy] command completed rc=0 in 25.1s

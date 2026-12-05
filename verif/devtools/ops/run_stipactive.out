@@ -1,0 +1,22 @@
+[14:26:55.262 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-v0h_hos2
+[14:26:55.405 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:26:56.315 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-lmd0njhx
+[14:26:56.456 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:26:56.946 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (24685 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-stipactive-t1/scripts/run_hyp8_mc_directed.py
+[14:26:57.110 th-proxy] push done in 0.164s
+[14:26:58.061 th-proxy] push /mnt/e/cva6/th-py-runner-mc-iqkill-stipactive-t1-id6ild0h.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-stipactive-t1/__th_py_runner__.py
+[14:26:58.249 th-proxy] push done in 0.188s
+[14:26:58.250 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-iqkill-stipactive-t1
+[14:27:28.373 th-proxy] still running... 30s elapsed
+[14:27:58.511 th-proxy] still running... 60s elapsed
+[14:28:28.736 th-proxy] still running... 90s elapsed
+[14:28:58.905 th-proxy] still running... 121s elapsed
+[14:29:29.103 th-proxy] still running... 151s elapsed
+[14:29:59.326 th-proxy] still running... 181s elapsed
+[14:30:02.423 th-proxy] py finished rc=1 in 184.2s
+[14:30:02.423 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-iqkill-stipactive-t1/output/ -> /home/etcim/cva6-remote-runs/mc-iqkill-stipactive-t1
+[14:30:02.676 th-proxy] pull rc=0 in 0.252s
+[14:30:02.676 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-iqkill-stipactive-t1
+[14:30:02.676 th-proxy] command completed rc=1 in 186.2s
+MODEL_READY hyp8-integ-poshead-iqkill 7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021
+LAUNCHING_DIRECTED mc-iqkill-stipactive-t1

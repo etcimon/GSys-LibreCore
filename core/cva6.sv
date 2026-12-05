@@ -939,6 +939,9 @@ module cva6
   logic resync_flush_i, resync_squash, resync_squash_nopc, resync_done;
   logic resync_dack, resync_held;
   logic storamic_pause_gated, storamic_halt_q;
+  logic [1:0] storamic_resync_state_q;
+  localparam logic [1:0] RESYNC_IDLE = 2'd0, RESYNC_FLUSH_D = 2'd1,
+                        RESYNC_WAIT_HEAD = 2'd2;
   logic halt_frontend;
   // C4 storamic pause/drain provider: gated pause into the controller halt and
   // the registered drain acknowledgement. Inert unless the bounded origin
@@ -3452,9 +3455,8 @@ module cva6
   // throughout; drained_o is forced low so the sequencer cannot report Paused
   // over an unfinished resync. Timing: resync_held/resync_flush_i/resync_squash
   // are ORs/registered pulses into existing flush outputs; no new comb cone.
-  logic [1:0] storamic_resync_state_q;
-  localparam logic [1:0] RESYNC_IDLE = 2'd0, RESYNC_FLUSH_D = 2'd1,
-                        RESYNC_WAIT_HEAD = 2'd2;
+  // The state and encodings are declared with the other resync signals before
+  // the issue-stage instance because strict slang rejects use-before-declare.
   assign storamic_pause_gated = config_pkg::g6lc_storamic_origin_supported(CVA6Cfg)
                                     ? storamic_pause_i : 1'b0;
   assign storamic_amo_head = CVA6Cfg.RVA && commit_instr_id_commit[0].valid &&

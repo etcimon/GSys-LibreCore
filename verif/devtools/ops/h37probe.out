@@ -1,0 +1,12 @@
+[04:40:44.804 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-iv59arse
+[04:40:44.966 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:40:45.609 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_smokes.py (5332 bytes) -> ovh_calltorch:/opt/testharness/runs/h37-violprobe-squashfix3/scripts/run_hyp8_smokes.py
+[04:40:45.782 th-proxy] push done in 0.173s
+[04:40:45.791 th-proxy] push /mnt/e/cva6/th-py-runner-h37-violprobe-squashfix3-x5371kfw.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/h37-violprobe-squashfix3/__th_py_runner__.py
+[04:40:45.962 th-proxy] push done in 0.171s
+[04:40:45.965 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/h37-violprobe-squashfix3
+[04:40:46.150 th-proxy] py finished rc=1 in 0.2s
+[04:40:46.153 th-proxy] pull ovh_calltorch:/opt/testharness/runs/h37-violprobe-squashfix3/output/ -> /home/etcim/cva6-remote-runs/h37-violprobe-squashfix3
+[04:40:46.298 th-proxy] pull rc=0 in 0.145s
+[04:40:46.298 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/h37-violprobe-squashfix3
+[04:40:46.298 th-proxy] command completed rc=1 in 1.3s

@@ -1,0 +1,24 @@
+[10:50:17.701 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ryky0aef
+[10:50:17.883 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[10:50:18.401 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l2arb_remote.py (1711 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2arbfix-directed-t9/scripts/run_l2arb_remote.py
+[10:50:18.574 th-proxy] push done in 0.172s
+[10:50:18.933 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l2arbfix-directed-t9-1hogxhpm.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2arbfix-directed-t9/__th_py_runner__.py
+[10:50:20.272 th-proxy] push done in 1.338s
+[10:50:20.273 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l2arbfix-directed-t9
+[10:50:50.302 th-proxy] still running... 30s elapsed
+[10:51:20.365 th-proxy] still running... 60s elapsed
+[10:51:50.470 th-proxy] still running... 90s elapsed
+[10:52:20.590 th-proxy] still running... 120s elapsed
+[10:52:50.722 th-proxy] still running... 150s elapsed
+[10:53:20.868 th-proxy] still running... 181s elapsed
+[10:53:50.976 th-proxy] still running... 211s elapsed
+[10:54:21.132 th-proxy] still running... 241s elapsed
+[10:54:51.237 th-proxy] still running... 271s elapsed
+[10:55:21.372 th-proxy] still running... 301s elapsed
+[10:55:51.395 th-proxy] still running... 331s elapsed
+[10:56:21.526 th-proxy] still running... 361s elapsed
+[10:56:23.986 th-proxy] py finished rc=1 in 363.7s
+[10:56:23.990 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-l2arbfix-directed-t9/output/ -> /mnt/e/cva6/.devin-tmp/hyp8-l2arbfix-directed-t9-out
+[10:56:25.073 th-proxy] pull rc=0 in 1.082s
+[10:56:25.073 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/hyp8-l2arbfix-directed-t9-out
+[10:56:25.073 th-proxy] command completed rc=1 in 367.2s

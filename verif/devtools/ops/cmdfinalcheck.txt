@@ -1,0 +1,5 @@
+echo STRAY
+ps -o pid,etime,stat,cmd -p 1720913,1720906 2>&1 | head -5
+echo W22
+cat /opt/testharness/runs/hyp8-netwitness-netbootw22nozero/output/witness.json 2>/dev/null | grep -E '"pid"|elfSha256|modelSha256'
+ls -lh /opt/testharness/runs/hyp8-netwitness-netbootw22nozero/output/run-hyp8.log /opt/testharness/runs/hyp8-netwitness-netbootw22nozero/output/uart.txt 2>&1

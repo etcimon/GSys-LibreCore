@@ -1,0 +1,2 @@
+for t in mc-cycq2-l3-t1:mc_l3_stride_scan mc-cycq2-l2hot-t1:mini_l2_hot_scan; do T=${t%%:*}; n=${t##*:}; f=/opt/testharness/runs/$T/output/$n.log; echo "== $n"; grep -E "^\[cycprog\].*gen_core\[0\]" $f | sed -E "s/.*(cyc=)/\1/" | awk '{print $1,$2,$3}' | paste - - | tail -3; grep -cE "^\[hang\] cyc=.*gen_core\[0\]" $f; grep -E "mc_cache|SUCCESS|FAILED" $f | head -2 | cut -c1-200; done
+for f in /opt/testharness/runs/mc-cycq2-smt-t1/output/*.log; do case $f in *gcc*) continue;; esac; echo "$(basename $f): $(grep -hE 'SUCCESS|FAILED' $f | head -1 | cut -c60-170)"; done

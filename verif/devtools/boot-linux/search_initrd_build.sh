@@ -1,0 +1,1 @@
+grep -R -n -E '84000000|initrd-start|initrd_end|initrd-end|payload.*initrd' /opt/testharness/smt2pkg/software /opt/testharness/smt2pkg/lean /opt/testharness/smt2pkg/*.sh /opt/testharness/smt2pkg/*.py 2>/dev/null | head -120

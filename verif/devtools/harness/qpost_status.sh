@@ -1,0 +1,3 @@
+echo watcher; pgrep -af '^python3 /tmp/postpass_capacity_watch.py' || true; tail -5 /opt/testharness/runs/postpass-capacity-watch.log 2>/dev/null
+echo exact; tail -2 /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/exact-watch.log; tail -2 /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/exact-watch.log
+echo cycles; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/run-hyp8.log|tail -1; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/run-hyp8.log|tail -1; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-canonical2500r/output/run-hyp8.log|tail -1

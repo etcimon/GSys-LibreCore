@@ -1,0 +1,225 @@
+[06:19:23.459 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-vc73iew7
+[06:19:23.857 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[06:19:24.660 th-proxy] push .devin-tmp/wide-sql.remote.sh (7672 bytes) -> ovh_calltorch:/tmp/hyp8-wide-sql.sh
+[06:19:24.877 th-proxy] push done in 0.217s
+672 /tmp/hyp8_wide_sql_research.txt
+
+## run inventory by kind/test/verdict
+-- SQL: select kind,test,coalesce(verdict,"<null>") verdict,count(*) n,min(id) minid,max(id) maxid, round(sum(log_bytes)/1048576.0,1) log_mib,max(last_cycle) maxcyc from run group by kind,test,verdict order by kind,test,n desc
+-- rows: 121
+{'kind': 'build_fail', 'test': 'mc_all_harts_present', 'verdict': 'build_fail', 'n': 2, 'minid': 524, 'maxid': 526, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'build_fail', 'test': 'mc_smode_parallel', 'verdict': 'build_fail', 'n': 2, 'minid': 562, 'maxid': 564, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'build_fail', 'test': 'mc_smode_shootdown', 'verdict': 'build_fail', 'n': 1, 'minid': 554, 'maxid': 554, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'probe', 'test': 'hyp8_spec_bus_clean', 'verdict': '<null>', 'n': 1, 'minid': 14, 'maxid': 14, 'log_mib': 0.0, 'maxcyc': 15986}
+{'kind': 'smoke', 'test': 'h33_st_fwd', 'verdict': 'pass', 'n': 1, 'minid': 55, 'maxid': 55, 'log_mib': 0.0, 'maxcyc': 1011}
+{'kind': 'smoke', 'test': 'h34_shift_dep', 'verdict': 'pass', 'n': 1, 'minid': 54, 'maxid': 54, 'log_mib': 0.0, 'maxcyc': 685}
+{'kind': 'smoke', 'test': 'hyp8_amo_ready_order', 'verdict': 'pass', 'n': 1, 'minid': 59, 'maxid': 59, 'log_mib': 0.0, 'maxcyc': 1207}
+{'kind': 'smoke', 'test': 'hyp8_amo_store_order', 'verdict': 'pass', 'n': 1, 'minid': 58, 'maxid': 58, 'log_mib': 0.0, 'maxcyc': 2163}
+{'kind': 'smoke', 'test': 'hyp8_branch_cancel', 'verdict': 'pass', 'n': 1, 'minid': 56, 'maxid': 56, 'log_mib': 0.0, 'maxcyc': 492}
+{'kind': 'smoke', 'test': 'hyp8_csr_flush_skip', 'verdict': 'pass', 'n': 1, 'minid': 57, 'maxid': 57, 'log_mib': 0.0, 'maxcyc': 2429}
+{'kind': 'smoke', 'test': 'hyp8_ctx_switch_clean', 'verdict': 'pass', 'n': 1, 'minid': 69, 'maxid': 69, 'log_mib': 0.0, 'maxcyc': 35597}
+{'kind': 'smoke', 'test': 'hyp8_dev_load', 'verdict': 'pass', 'n': 1, 'minid': 70, 'maxid': 70, 'log_mib': 0.0, 'maxcyc': 30061}
+{'kind': 'smoke', 'test': 'hyp8_f14_store_offset', 'verdict': 'pass', 'n': 1, 'minid': 60, 'maxid': 60, 'log_mib': 0.0, 'maxcyc': 666}
+{'kind': 'smoke', 'test': 'hyp8_h35_subword', 'verdict': 'pass', 'n': 1, 'minid': 61, 'maxid': 61, 'log_mib': 0.0, 'maxcyc': 3038}
+{'kind': 'smoke', 'test': 'hyp8_h36_strlen_replay', 'verdict': 'pass', 'n': 1, 'minid': 62, 'maxid': 62, 'log_mib': 0.0, 'maxcyc': 9095}
+{'kind': 'smoke', 'test': 'hyp8_h37_ldst_viol_strlen', 'verdict': 'pass', 'n': 1, 'minid': 63, 'maxid': 63, 'log_mib': 0.0, 'maxcyc': 5959}
+{'kind': 'smoke', 'test': 'hyp8_h38_zbb_zero', 'verdict': 'pass', 'n': 1, 'minid': 64, 'maxid': 64, 'log_mib': 0.0, 'maxcyc': 883}
+{'kind': 'smoke', 'test': 'hyp8_lrsc_store', 'verdict': 'pass', 'n': 1, 'minid': 65, 'maxid': 65, 'log_mib': 0.0, 'maxcyc': 988}
+{'kind': 'smoke', 'test': 'hyp8_smp_lrsc', 'verdict': 'pass', 'n': 1, 'minid': 72, 'maxid': 72, 'log_mib': 0.0, 'maxcyc': 11012}
+{'kind': 'smoke', 'test': 'hyp8_spec_bus_clean', 'verdict': 'pass', 'n': 1, 'minid': 68, 'maxid': 68, 'log_mib': 0.0, 'maxcyc': 13728}
+{'kind': 'smoke', 'test': 'hyp8_spec_walk_clean', 'verdict': 'pass', 'n': 1, 'minid': 71, 'maxid': 71, 'log_mib': 0.0, 'maxcyc': 13806}
+{'kind': 'smoke', 'test': 'hyp8_sv39_load', 'verdict': 'pass', 'n': 1, 'minid': 66, 'maxid': 66, 'log_mib': 0.0, 'maxcyc': 3933}
+{'kind': 'smoke', 'test': 'hyp8_zkn_kat', 'verdict': 'pass', 'n': 2, 'minid': 67, 'maxid': 142, 'log_mib': 0.0, 'maxcyc': 6975}
+{'kind': 'smoke', 'test': 'mc_all_harts_present', 'verdict': 'pass', 'n': 6, 'minid': 454, 'maxid': 638, 'log_mib': 0.3, 'maxcyc': 34361}
+{'kind': 'smoke', 'test': 'mc_all_harts_present', 'verdict': 'stopped', 'n': 3, 'minid': 525, 'maxid': 528, 'log_mib': 0.1, 'maxcyc': 21647}
+{'kind': 'smoke', 'test': 'mc_all_harts_present', 'verdict': 'incomplete', 'n': 3, 'minid': 529, 'maxid': 571, 'log_mib': 0.3, 'maxcyc': 120000}
+{'kind': 'smoke', 'test': 'mc_all_harts_present', 'verdict': 'no-verdict', 'n': 2, 'minid': 508, 'maxid': 586, 'log_mib': 0.1, 'maxcyc': 499986}
+{'kind': 'smoke', 'test': 'mc_all_harts_present', 'verdict': 'killed(wall)', 'n': 2, 'minid': 519, 'maxid': 584, 'log_mib': 0.1, 'maxcyc': 23129}
+{'kind': 'smoke', 'test': 'mc_amo_ld_order', 'verdict': 'pass', 'n': 3, 'minid': 434, 'maxid': 597, 'log_mib': 0.1, 'maxcyc': 22710}
+{'kind': 'smoke', 'test': 'mc_boot_sanity', 'verdict': 'pass', 'n': 5, 'minid': 449, 'maxid': 637, 'log_mib': 0.1, 'maxcyc': 525}
+{'kind': 'smoke', 'test': 'mc_branchy', 'verdict': 'pass', 'n': 1, 'minid': 628, 'maxid': 628, 'log_mib': 0.1, 'maxcyc': 1247134}
+{'kind': 'smoke', 'test': 'mc_branchy', 'verdict': 'killed(wall)', 'n': 1, 'minid': 475, 'maxid': 475, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_branchy', 'verdict': 'incomplete', 'n': 1, 'minid': 618, 'maxid': 618, 'log_mib': 0.1, 'maxcyc': 1500000}
+{'kind': 'smoke', 'test': 'mc_cas_lock_handoff', 'verdict': 'pass', 'n': 5, 'minid': 438, 'maxid': 598, 'log_mib': 0.1, 'maxcyc': 2263}
+{'kind': 'smoke', 'test': 'mc_cas_lock_handoff', 'verdict': 'wedged', 'n': 3, 'minid': 444, 'maxid': 591, 'log_mib': 3.1, 'maxcyc': 60000}
+{'kind': 'smoke', 'test': 'mc_cas_lock_handoff', 'verdict': 'stopped', 'n': 3, 'minid': 445, 'maxid': 448, 'log_mib': 2.2, 'maxcyc': 97672}
+{'kind': 'smoke', 'test': 'mc_cas_lock_handoff', 'verdict': 'killed(wall)', 'n': 1, 'minid': 483, 'maxid': 483, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_cas_lock_handoff', 'verdict': 'incomplete', 'n': 1, 'minid': 592, 'maxid': 592, 'log_mib': 0.1, 'maxcyc': 4000}
+{'kind': 'smoke', 'test': 'mc_chase', 'verdict': 'pass', 'n': 1, 'minid': 603, 'maxid': 603, 'log_mib': 0.1, 'maxcyc': 1410006}
+{'kind': 'smoke', 'test': 'mc_chase', 'verdict': 'killed(wall)', 'n': 1, 'minid': 474, 'maxid': 474, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_csr_prologue', 'verdict': 'pass', 'n': 1, 'minid': 621, 'maxid': 621, 'log_mib': 0.0, 'maxcyc': 830974}
+{'kind': 'smoke', 'test': 'mc_csr_prologue', 'verdict': 'killed(wall)', 'n': 1, 'minid': 485, 'maxid': 485, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_fp_alu2_stress', 'verdict': 'pass', 'n': 2, 'minid': 599, 'maxid': 636, 'log_mib': 0.1, 'maxcyc': 4616}
+{'kind': 'smoke', 'test': 'mc_hart1_alive', 'verdict': 'pass', 'n': 5, 'minid': 450, 'maxid': 587, 'log_mib': 0.1, 'maxcyc': 200518}
+{'kind': 'smoke', 'test': 'mc_hart1_store_visible', 'verdict': 'pass', 'n': 1, 'minid': 451, 'maxid': 451, 'log_mib': 0.0, 'maxcyc': 72909}
+{'kind': 'smoke', 'test': 'mc_hart1_trap', 'verdict': 'oracle_ok', 'n': 1, 'minid': 452, 'maxid': 452, 'log_mib': 0.0, 'maxcyc': 42148}
+{'kind': 'smoke', 'test': 'mc_l2_write_read', 'verdict': 'pass', 'n': 1, 'minid': 601, 'maxid': 601, 'log_mib': 0.1, 'maxcyc': 375932}
+{'kind': 'smoke', 'test': 'mc_l2_write_read', 'verdict': 'killed(wall)', 'n': 1, 'minid': 465, 'maxid': 465, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_l3_evict_inclusion', 'verdict': 'pass', 'n': 1, 'minid': 466, 'maxid': 466, 'log_mib': 0.0, 'maxcyc': 4646}
+{'kind': 'smoke', 'test': 'mc_l3_stride_scan', 'verdict': 'wedged', 'n': 1, 'minid': 442, 'maxid': 442, 'log_mib': 0.2, 'maxcyc': 150000}
+{'kind': 'smoke', 'test': 'mc_l3_stride_scan', 'verdict': 'stopped', 'n': 1, 'minid': 441, 'maxid': 441, 'log_mib': 0.2, 'maxcyc': 1526029}
+{'kind': 'smoke', 'test': 'mc_l3_stride_scan', 'verdict': 'pass', 'n': 1, 'minid': 499, 'maxid': 499, 'log_mib': 0.1, 'maxcyc': 781762}
+{'kind': 'smoke', 'test': 'mc_l3_stride_scan', 'verdict': 'killed(wall)', 'n': 1, 'minid': 467, 'maxid': 467, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_l3_stride_scan', 'verdict': 'incomplete', 'n': 1, 'minid': 443, 'maxid': 443, 'log_mib': 0.5, 'maxcyc': 149000}
+{'kind': 'smoke', 'test': 'mc_lrsc_set_zombie', 'verdict': 'pass', 'n': 4, 'minid': 430, 'maxid': 531, 'log_mib': 0.1, 'maxcyc': 2340}
+{'kind': 'smoke', 'test': 'mc_multi_writer_line', 'verdict': 'pass', 'n': 1, 'minid': 464, 'maxid': 464, 'log_mib': 0.0, 'maxcyc': 237602}
+{'kind': 'smoke', 'test': 'mc_shared_line_quiet', 'verdict': 'pass', 'n': 2, 'minid': 462, 'maxid': 523, 'log_mib': 0.1, 'maxcyc': 663369}
+{'kind': 'smoke', 'test': 'mc_shared_line_quiet', 'verdict': 'incomplete', 'n': 1, 'minid': 641, 'maxid': 641, 'log_mib': 0.1, 'maxcyc': 600000}
+{'kind': 'smoke', 'test': 'mc_shared_line_resident', 'verdict': 'stopped', 'n': 1, 'minid': 589, 'maxid': 589, 'log_mib': 0.0, 'maxcyc': 79198}
+{'kind': 'smoke', 'test': 'mc_shared_line_resident', 'verdict': 'pass', 'n': 1, 'minid': 600, 'maxid': 600, 'log_mib': 0.1, 'maxcyc': 606341}
+{'kind': 'smoke', 'test': 'mc_shared_line_resident', 'verdict': 'killed(wall)', 'n': 1, 'minid': 463, 'maxid': 463, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_shared_line_sibling', 'verdict': 'pass', 'n': 2, 'minid': 461, 'maxid': 522, 'log_mib': 0.1, 'maxcyc': 94508}
+{'kind': 'smoke', 'test': 'mc_shared_line_xcore', 'verdict': 'pass', 'n': 2, 'minid': 460, 'maxid': 521, 'log_mib': 0.1, 'maxcyc': 2182}
+{'kind': 'smoke', 'test': 'mc_sleep_gate_wake', 'verdict': 'incomplete', 'n': 1, 'minid': 635, 'maxid': 635, 'log_mib': 0.0, 'maxcyc': 600000}
+{'kind': 'smoke', 'test': 'mc_smode_parallel', 'verdict': 'stopped', 'n': 2, 'minid': 559, 'maxid': 563, 'log_mib': 0.0, 'maxcyc': 97383}
+{'kind': 'smoke', 'test': 'mc_smode_parallel', 'verdict': 'pass', 'n': 1, 'minid': 626, 'maxid': 626, 'log_mib': 0.0, 'maxcyc': 91109}
+{'kind': 'smoke', 'test': 'mc_smode_parallel', 'verdict': 'killed(wall)', 'n': 1, 'minid': 565, 'maxid': 565, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_smode_parallel', 'verdict': 'incomplete', 'n': 1, 'minid': 624, 'maxid': 624, 'log_mib': 0.0, 'maxcyc': 1500000}
+{'kind': 'smoke', 'test': 'mc_smode_ptprobe', 'verdict': 'oracle_ok', 'n': 2, 'minid': 543, 'maxid': 544, 'log_mib': 0.0, 'maxcyc': 2756}
+{'kind': 'smoke', 'test': 'mc_smode_shootdown', 'verdict': 'fail(progExit=29)', 'n': 4, 'minid': 542, 'maxid': 561, 'log_mib': 1.5, 'maxcyc': 3892}
+{'kind': 'smoke', 'test': 'mc_smode_shootdown', 'verdict': 'pass', 'n': 3, 'minid': 556, 'maxid': 623, 'log_mib': 0.1, 'maxcyc': 5237}
+{'kind': 'smoke', 'test': 'mc_smode_shootdown', 'verdict': 'fail(tohost=29)', 'n': 2, 'minid': 560, 'maxid': 566, 'log_mib': 0.0, 'maxcyc': 4659}
+{'kind': 'smoke', 'test': 'mc_smode_shootdown', 'verdict': 'stopped', 'n': 1, 'minid': 555, 'maxid': 555, 'log_mib': 0.0, 'maxcyc': 75206}
+{'kind': 'smoke', 'test': 'mc_smode_shootdown', 'verdict': 'no-verdict', 'n': 1, 'minid': 545, 'maxid': 545, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_smt2_boot_release', 'verdict': 'pass', 'n': 4, 'minid': 453, 'maxid': 631, 'log_mib': 0.1, 'maxcyc': 77687}
+{'kind': 'smoke', 'test': 'mc_smt2_boot_release', 'verdict': 'stopped', 'n': 2, 'minid': 585, 'maxid': 588, 'log_mib': 0.1, 'maxcyc': 104381}
+{'kind': 'smoke', 'test': 'mc_smt2_boot_release', 'verdict': 'incomplete', 'n': 1, 'minid': 570, 'maxid': 570, 'log_mib': 0.1, 'maxcyc': 110000}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_both_present', 'verdict': 'incomplete', 'n': 6, 'minid': 551, 'maxid': 583, 'log_mib': 1.4, 'maxcyc': 300000}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_both_present', 'verdict': 'no-verdict', 'n': 4, 'minid': 541, 'maxid': 593, 'log_mib': 0.3, 'maxcyc': 219986}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_both_present', 'verdict': 'pass', 'n': 3, 'minid': 456, 'maxid': 580, 'log_mib': 0.3, 'maxcyc': 401957}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_ilp', 'verdict': 'pass', 'n': 3, 'minid': 457, 'maxid': 581, 'log_mib': 0.4, 'maxcyc': 362005}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_ilp', 'verdict': 'incomplete', 'n': 3, 'minid': 568, 'maxid': 579, 'log_mib': 0.4, 'maxcyc': 200000}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_yield', 'verdict': 'pass', 'n': 11, 'minid': 455, 'maxid': 639, 'log_mib': 0.3, 'maxcyc': 2371}
+{'kind': 'smoke', 'test': 'mc_smt_sibling_yield', 'verdict': 'no-verdict', 'n': 1, 'minid': 548, 'maxid': 548, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_spo_cas_stream', 'verdict': 'pass', 'n': 3, 'minid': 439, 'maxid': 497, 'log_mib': 0.1, 'maxcyc': 3465}
+{'kind': 'smoke', 'test': 'mc_store_load_new_line', 'verdict': 'stopped', 'n': 2, 'minid': 469, 'maxid': 590, 'log_mib': 0.0, 'maxcyc': 99433}
+{'kind': 'smoke', 'test': 'mc_store_load_new_line', 'verdict': 'pass', 'n': 2, 'minid': 612, 'maxid': 647, 'log_mib': 0.2, 'maxcyc': 500494}
+{'kind': 'smoke', 'test': 'mc_two_inval_backpressure', 'verdict': 'pass', 'n': 1, 'minid': 607, 'maxid': 607, 'log_mib': 0.0, 'maxcyc': 596730}
+{'kind': 'smoke', 'test': 'mc_two_inval_backpressure', 'verdict': 'killed(wall)', 'n': 1, 'minid': 468, 'maxid': 468, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mc_wrongpath_window', 'verdict': 'pass', 'n': 2, 'minid': 470, 'maxid': 509, 'log_mib': 0.2, 'maxcyc': 124130}
+{'kind': 'smoke', 'test': 'mc_za64rs_independence', 'verdict': 'pass', 'n': 4, 'minid': 433, 'maxid': 595, 'log_mib': 0.1, 'maxcyc': 202192}
+{'kind': 'smoke', 'test': 'mc_za64rs_independence', 'verdict': 'stopped', 'n': 1, 'minid': 534, 'maxid': 534, 'log_mib': 0.0, 'maxcyc': 189736}
+{'kind': 'smoke', 'test': 'mini_amoadd_w_spin', 'verdict': 'pass', 'n': 4, 'minid': 432, 'maxid': 533, 'log_mib': 0.0, 'maxcyc': 912}
+{'kind': 'smoke', 'test': 'mini_amocas_d', 'verdict': 'pass', 'n': 4, 'minid': 435, 'maxid': 535, 'log_mib': 0.0, 'maxcyc': 1105}
+{'kind': 'smoke', 'test': 'mini_csr_expected_trap', 'verdict': 'pass', 'n': 1, 'minid': 486, 'maxid': 486, 'log_mib': 0.0, 'maxcyc': 904}
+{'kind': 'smoke', 'test': 'mini_csr_pmp_probe', 'verdict': 'stopped', 'n': 1, 'minid': 487, 'maxid': 487, 'log_mib': 0.0, 'maxcyc': 1351}
+{'kind': 'smoke', 'test': 'mini_csr_pmp_probe', 'verdict': 'pass', 'n': 1, 'minid': 622, 'maxid': 622, 'log_mib': 0.0, 'maxcyc': 1580}
+{'kind': 'smoke', 'test': 'mini_ipi_hart1_sp', 'verdict': 'pass', 'n': 1, 'minid': 458, 'maxid': 458, 'log_mib': 0.0, 'maxcyc': 30856}
+{'kind': 'smoke', 'test': 'mini_l2_hot_scan', 'verdict': 'stopped', 'n': 1, 'minid': 440, 'maxid': 440, 'log_mib': 0.2, 'maxcyc': 1520877}
+{'kind': 'smoke', 'test': 'mini_l2_hot_scan', 'verdict': 'pass', 'n': 1, 'minid': 498, 'maxid': 498, 'log_mib': 0.1, 'maxcyc': 1164882}
+{'kind': 'smoke', 'test': 'mini_l2_hot_scan', 'verdict': 'no-verdict', 'n': 1, 'minid': 510, 'maxid': 510, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mini_l2_hot_scan', 'verdict': 'killed(wall)', 'n': 1, 'minid': 530, 'maxid': 530, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'mini_l2_hot_scan', 'verdict': 'incomplete', 'n': 1, 'minid': 473, 'maxid': 473, 'log_mib': 0.0, 'maxcyc': 1000000}
+{'kind': 'smoke', 'test': 'mini_l2set_stride', 'verdict': 'pass', 'n': 2, 'minid': 472, 'maxid': 511, 'log_mib': 0.1, 'maxcyc': 5590}
+{'kind': 'smoke', 'test': 'mini_lrsc_d', 'verdict': 'pass', 'n': 4, 'minid': 431, 'maxid': 532, 'log_mib': 0.1, 'maxcyc': 1482}
+{'kind': 'smoke', 'test': 'mini_spo_st_fwd', 'verdict': 'pass', 'n': 2, 'minid': 512, 'maxid': 648, 'log_mib': 0.0, 'maxcyc': 723}
+{'kind': 'smoke', 'test': 'mini_stq_alias_jal', 'verdict': 'pass', 'n': 2, 'minid': 513, 'maxid': 649, 'log_mib': 0.3, 'maxcyc': 2743}
+{'kind': 'smoke', 'test': 'mini_stq_flush_fwd', 'verdict': 'pass', 'n': 2, 'minid': 514, 'maxid': 650, 'log_mib': 0.2, 'maxcyc': 12994}
+{'kind': 'smoke', 'test': 'mini_stq_press_smt', 'verdict': 'pass', 'n': 2, 'minid': 515, 'maxid': 651, 'log_mib': 0.2, 'maxcyc': 36433}
+{'kind': 'smoke', 'test': 'mini_wfi_noipi_hart1', 'verdict': 'pass', 'n': 3, 'minid': 459, 'maxid': 640, 'log_mib': 0.0, 'maxcyc': 694}
+{'kind': 'smoke', 'test': 'mini_wt_delay_ld', 'verdict': 'pass', 'n': 3, 'minid': 471, 'maxid': 652, 'log_mib': 0.2, 'maxcyc': 6750}
+{'kind': 'smoke', 'test': 'zacas_amocas_d', 'verdict': 'pass', 'n': 3, 'minid': 436, 'maxid': 596, 'log_mib': 0.0, 'maxcyc': 1120}
+{'kind': 'smoke', 'test': 'zacas_amocas_d', 'verdict': 'wedged', 'n': 1, 'minid': 536, 'maxid': 536, 'log_mib': 0.1, 'maxcyc': 300000}
+{'kind': 'smoke', 'test': 'zacas_amocas_d', 'verdict': 'killed(wall)', 'n': 1, 'minid': 481, 'maxid': 481, 'log_mib': 0.0, 'maxcyc': 0}
+{'kind': 'smoke', 'test': 'zacas_amocas_w', 'verdict': 'pass', 'n': 4, 'minid': 437, 'maxid': 537, 'log_mib': 0.0, 'maxcyc': 899}
+{'kind': 'witness', 'test': 'boot', 'verdict': '<null>', 'n': 12, 'minid': 73, 'maxid': 677, 'log_mib': 1.2, 'maxcyc': 12000000}
+{'kind': 'witness', 'test': 'boot', 'verdict': 'incomplete', 'n': 7, 'minid': 75, 'maxid': 653, 'log_mib': 810.8, 'maxcyc': 16000000}
+{'kind': 'witness', 'test': 'boot', 'verdict': 'no-shell', 'n': 6, 'minid': 13, 'maxid': 654, 'log_mib': 4971.1, 'maxcyc': 1070988204}
+{'kind': 'witness', 'test': 'boot', 'verdict': 'stopped', 'n': 4, 'minid': 147, 'maxid': 645, 'log_mib': 0.4, 'maxcyc': 3501503}
+{'kind': 'witness', 'test': 'boot', 'verdict': 'wedged', 'n': 1, 'minid': 655, 'maxid': 655, 'log_mib': 5552.7, 'maxcyc': 16000000}
+{'kind': 'witness', 'test': 'boot', 'verdict': 'shell', 'n': 1, 'minid': 18, 'maxid': 18, 'log_mib': 5213.6, 'maxcyc': 2671059188}
+
+## witness boot inventory
+-- SQL: select r.id,r.tag,r.int_tag,substr(r.model_sha,1,12) sha,r.last_cycle,r.verdict,r.budget, round(r.log_bytes/1048576.0,1) mib, (select count(*) from event e where e.run_id=r.id) evn, (select count(*) from uart u where u.run_id=r.id) uartn, (select count(*) from census c where c.run_id=r.id) censusn, (select count(*) from pc_sample p where p.run_id=r.id) pcn from run r where r.kind="witness" and r.test="boot" order by r.id
+-- rows: 31
+{'id': 13, 'tag': 'hyp8-osbi-scalar-r131', 'int_tag': 'hyp8-r131-aggregate-t4', 'sha': '3b31d8c7a91f', 'last_cycle': 18403899, 'verdict': 'no-shell', 'budget': 1750000000, 'mib': 34.9, 'evn': 4, 'uartn': 1, 'censusn': 10, 'pcn': 0}
+{'id': 15, 'tag': 'hyp8-osbi-scalar-r129b-mmustaged-diag2', 'int_tag': 'hyp8-r129b-mmustaged-aggregate-t4', 'sha': 'a222cecea1e8', 'last_cycle': 317424744, 'verdict': 'no-shell', 'budget': 330000000, 'mib': 551.7, 'evn': 16168, 'uartn': 1, 'censusn': 158, 'pcn': 3072}
+{'id': 16, 'tag': 'hyp8-osbi-scalar-r129-deep', 'int_tag': 'hyp8-r129-deep-aggregate-t4', 'sha': '48c0ea782fe3', 'last_cycle': 375989307, 'verdict': 'no-shell', 'budget': 1750000000, 'mib': 699.6, 'evn': 32075, 'uartn': 1, 'censusn': 187, 'pcn': 3648}
+{'id': 17, 'tag': 'hyp8-osbi-scalar-r128b', 'int_tag': 'hyp8-r128-aggregate-t4', 'sha': 'f697e3b9865d', 'last_cycle': 1070988204, 'verdict': 'no-shell', 'budget': 1750000000, 'mib': 3684.2, 'evn': 36640, 'uartn': 1, 'censusn': 536, 'pcn': 10320}
+{'id': 18, 'tag': 'hyp8-osbi-scalar-r127m', 'int_tag': 'hyp8-r127m-aggregate-t1', 'sha': 'f4ac24f79789', 'last_cycle': 2671059188, 'verdict': 'shell', 'budget': 3000000000, 'mib': 5213.6, 'evn': 48222, 'uartn': 302, 'censusn': 1088, 'pcn': 14784}
+{'id': 73, 'tag': 'hyp8-osbi-mc-rfix131a-p', 'int_tag': 'hyp8-rfix131a-p-aggregate-t4', 'sha': '9de445542022', 'last_cycle': 1260039, 'verdict': None, 'budget': 3000000000, 'mib': 0.2, 'evn': 15, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 74, 'tag': 'hyp8-osbi-mc-rfix131a-memfix', 'int_tag': 'hyp8-rfix131a-memfix-mc-aggregate-t4', 'sha': 'a845093662fd', 'last_cycle': 37490, 'verdict': None, 'budget': 800000, 'mib': 0.0, 'evn': 3, 'uartn': 0, 'censusn': 0, 'pcn': 0}
+{'id': 75, 'tag': 'hyp8-osbi-mc-rfix131a-stgfwd-wt1', 'int_tag': 'hyp8-rfix131a-stgfwd-mc-aggregate-t4', 'sha': 'ca6c8a96f5c8', 'last_cycle': 299986, 'verdict': 'incomplete', 'budget': 500000, 'mib': 0.1, 'evn': 3, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 77, 'tag': 'hyp8-osbi-mc-rfix131a-cycprog-lean', 'int_tag': 'hyp8-rfix131a-cycprog-mc-aggregate-t4', 'sha': '3c55496e6f5f', 'last_cycle': 0, 'verdict': None, 'budget': 3000000000, 'mib': 0.1, 'evn': 2, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 144, 'tag': 'hyp8-osbi-mc-rfix131a-cycprog-smoke', 'int_tag': 'hyp8-rfix131a-cycprog-mc-aggregate-t4', 'sha': '3c55496e6f5f', 'last_cycle': 285135, 'verdict': None, 'budget': 800000, 'mib': 0.2, 'evn': 26, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 145, 'tag': 'hyp8-osbi-mc-rfix131a-feprob-v3-wt', 'int_tag': 'hyp8-rfix131a-feprob-mc-aggregate-t4', 'sha': '98db74f4f00f', 'last_cycle': 199986, 'verdict': None, 'budget': 400000, 'mib': 0.2, 'evn': 15, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 146, 'tag': 'hyp8-osbi-mc-rfix131a-iqfix-wt', 'int_tag': 'hyp8-rfix131a-iqfix-mc-aggregate-t4', 'sha': '0ea8e4b93bf3', 'last_cycle': 170756, 'verdict': None, 'budget': 400000, 'mib': 0.0, 'evn': 1, 'uartn': 0, 'censusn': 0, 'pcn': 0}
+{'id': 147, 'tag': 'hyp8-osbi-mc-rfix131a-stgfwd-lean', 'int_tag': 'hyp8-rfix131a-stgfwd-mc-aggregate-t4', 'sha': 'ca6c8a96f5c8', 'last_cycle': 0, 'verdict': 'stopped', 'budget': 3000000000, 'mib': 0.1, 'evn': 3, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 148, 'tag': 'hyp8-witness-cycprog13', 'int_tag': 'hyp8-rfix131a-cycprog13-mc-aggregate-t4', 'sha': '53f6d8e2fcab', 'last_cycle': 3501503, 'verdict': 'stopped', 'budget': 3000000000, 'mib': 0.2, 'evn': 63, 'uartn': 0, 'censusn': 16, 'pcn': 0}
+{'id': 149, 'tag': 'hyp8-witness-simd-isa', 'int_tag': 'hyp8-mc-simd-isa', 'sha': '38f78c4b3e1e', 'last_cycle': 0, 'verdict': None, 'budget': 3000000000, 'mib': 0.0, 'evn': 0, 'uartn': 0, 'censusn': 0, 'pcn': 0}
+{'id': 423, 'tag': 'hyp8-bootprobe-casack2-t1', 'int_tag': 'hyp8-casack2-aggregate-t1', 'sha': 'c9b890ff6bee', 'last_cycle': 400000, 'verdict': 'incomplete', 'budget': 400000, 'mib': 0.1, 'evn': 208, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 424, 'tag': 'hyp8-bootprobe-cycq2-t1', 'int_tag': 'hyp8-cycq2-aggregate-t1', 'sha': '72f78cecd476', 'last_cycle': 400000, 'verdict': 'incomplete', 'budget': 400000, 'mib': 0.1, 'evn': 200, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 425, 'tag': 'hyp8-bootprobe-quant-t1', 'int_tag': 'hyp8-xbarprobe-aggregate-t1', 'sha': 'a2dedcdbed83', 'last_cycle': 300000, 'verdict': 'incomplete', 'budget': 300000, 'mib': 0.3, 'evn': 246, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 426, 'tag': 'hyp8-bootprobe-smtt0fix-t1', 'int_tag': 'hyp8-smtt0fix-aggregate-t1', 'sha': '44098570a513', 'last_cycle': 77521, 'verdict': 'stopped', 'budget': 320000, 'mib': 0.0, 'evn': 22, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 427, 'tag': 'hyp8-bootprobe-xbar-t1', 'int_tag': 'hyp8-xbarprobe-aggregate-t1', 'sha': 'a2dedcdbed83', 'last_cycle': 60000, 'verdict': 'incomplete', 'budget': 60000, 'mib': 0.2, 'evn': 30, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 428, 'tag': 'hyp8-witness-zicclsmfix-bounded1m', 'int_tag': 'hyp8-zicclsmfix-aggregate-t1', 'sha': 'a8761434f48b', 'last_cycle': 1952916, 'verdict': None, 'budget': 2000000, 'mib': 0.1, 'evn': 58, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 429, 'tag': 'hyp8-witness-zicclsmfix-cycprog13', 'int_tag': 'hyp8-zicclsmfix-aggregate-t1', 'sha': 'a8761434f48b', 'last_cycle': 2057624, 'verdict': None, 'budget': 3000000000, 'mib': 0.1, 'evn': 28, 'uartn': 0, 'censusn': 10, 'pcn': 0}
+{'id': 629, 'tag': 'hyp8-bootprobe-pipefix-2m', 'int_tag': 'hyp8-pipefix-aggregate-t1', 'sha': '59afea25b874', 'last_cycle': 2000000, 'verdict': 'incomplete', 'budget': 2000000, 'mib': 0.1, 'evn': 296, 'uartn': 0, 'censusn': 8, 'pcn': 0}
+{'id': 642, 'tag': 'hyp8-witness-fast-openwrt', 'int_tag': 'hyp8-fast-gcc13-t2', 'sha': '14296127f6f3', 'last_cycle': 49999986, 'verdict': 'no-shell', 'budget': 50000000, 'mib': 0.5, 'evn': 805, 'uartn': 8, 'censusn': 200, 'pcn': 0}
+{'id': 645, 'tag': 'hyp8-witness-fast-wedge', 'int_tag': 'hyp8-fast-gcc13-t2', 'sha': '14296127f6f3', 'last_cycle': 1395336, 'verdict': 'stopped', 'budget': 16000000, 'mib': 0.0, 'evn': 3, 'uartn': 0, 'censusn': 0, 'pcn': 0}
+{'id': 653, 'tag': 'hyp8-witness-fast-coh', 'int_tag': 'hyp8-fast-gcc13-t2', 'sha': '14296127f6f3', 'last_cycle': 16000000, 'verdict': 'incomplete', 'budget': 16000000, 'mib': 809.9, 'evn': 530752, 'uartn': 8, 'censusn': 0, 'pcn': 0}
+{'id': 654, 'tag': 'hyp8-witness-iqdump', 'int_tag': 'hyp8-fast-gcc13-t2', 'sha': '14296127f6f3', 'last_cycle': 15999986, 'verdict': 'no-shell', 'budget': 16000000, 'mib': 0.2, 'evn': 35, 'uartn': 8, 'censusn': 64, 'pcn': 0}
+{'id': 655, 'tag': 'hyp8-witness-physdbg', 'int_tag': 'hyp8-fast-gcc13-t2', 'sha': '14296127f6f3', 'last_cycle': 16000000, 'verdict': 'wedged', 'budget': 16000000, 'mib': 5552.7, 'evn': 646, 'uartn': 8, 'censusn': 64, 'pcn': 0}
+{'id': 675, 'tag': 'hyp8-witness-zicclsm-all4', 'int_tag': 'hyp8-zicclsm-all-t4', 'sha': 'bfe0c3f14dba', 'last_cycle': 6000000, 'verdict': None, 'budget': 50000000, 'mib': 0.1, 'evn': 57, 'uartn': 0, 'censusn': 21, 'pcn': 0}
+{'id': 676, 'tag': 'hyp8-witness-zicclsmfix', 'int_tag': 'hyp8-zicclsmfix-t2', 'sha': '2fa0825179f4', 'last_cycle': 12000000, 'verdict': None, 'budget': 20000000, 'mib': 0.1, 'evn': 9, 'uartn': 0, 'censusn': 46, 'pcn': 0}
+{'id': 677, 'tag': 'hyp8-witness-zicclsm-all3', 'int_tag': 'hyp8-zicclsm-all-t3', 'sha': '6a66cfe4c324', 'last_cycle': 9000000, 'verdict': None, 'budget': 50000000, 'mib': 0.1, 'evn': 80, 'uartn': 0, 'censusn': 32, 'pcn': 0}
+
+## global event distribution
+-- SQL: select e.class,e.etype,count(*) n,count(distinct e.run_id) runs,min(e.cycle) minc,max(e.cycle) maxc from event e group by e.class,e.etype order by n desc limit 80
+-- rows: 60
+{'class': 'tlb', 'etype': 'tlb.LU', 'n': 542538, 'runs': 2, 'minc': 0, 'maxc': 317033589}
+{'class': 'axi', 'etype': 'axi.r.untagged', 'n': 54394, 'runs': 4, 'minc': 5570552, 'maxc': 368121869}
+{'class': 'ptw', 'etype': 'ptw.fetch.phys-alias', 'n': 42138, 'runs': 4, 'minc': 22256143, 'maxc': 2670917815}
+{'class': 'ptw', 'etype': 'ptw.data.phys-alias', 'n': 13905, 'runs': 3, 'minc': 352554648, 'maxc': 368121932}
+{'class': 'ptw', 'etype': 'ptw.data.null', 'n': 6455, 'runs': 4, 'minc': 22264604, 'maxc': 2472981551}
+{'class': 'progress', 'etype': 'progress.cycprog', 'n': 2696, 'runs': 17, 'minc': 5000, 'maxc': 49500000}
+{'class': 'ptw', 'etype': 'ptw.data.user', 'n': 2248, 'runs': 10, 'minc': 1621, 'maxc': 2662415224}
+{'class': 'hang', 'etype': 'idle.halted', 'n': 798, 'runs': 38, 'minc': 8625, 'maxc': 15775000}
+{'class': 'ptw', 'etype': 'ptw.fetch.user', 'n': 552, 'runs': 1, 'minc': 1434827498, 'maxc': 1535798752}
+{'class': 'ife', 'etype': 'ife.priv1.cause12', 'n': 516, 'runs': 4, 'minc': 22256144, 'maxc': 1537065840}
+{'class': 'verdict', 'etype': 'verdict.mc', 'n': 463, 'runs': 222, 'minc': 0, 'maxc': 2670917815}
+{'class': 'stall', 'etype': 'stall.coh.inv', 'n': 440, 'runs': 109, 'minc': 511, 'maxc': 15999986}
+{'class': 'ptw', 'etype': 'ptw.data.kernel', 'n': 288, 'runs': 3, 'minc': 310307256, 'maxc': 2662017623}
+{'class': 'ife', 'etype': 'ife.priv0.cause12', 'n': 227, 'runs': 1, 'minc': 1434827499, 'maxc': 1537047226}
+{'class': 'seqgap', 'etype': 'seqgap', 'n': 225, 'runs': 3, 'minc': 52895456, 'maxc': 1461759636}
+{'class': 'verdict', 'etype': 'verdict.tohost', 'n': 183, 'runs': 183, 'minc': 492, 'maxc': 16000000}
+{'class': 'stall', 'etype': 'stall.l2.fsm', 'n': 145, 'runs': 31, 'minc': 3798, 'maxc': 15029725}
+{'class': 'stall', 'etype': 'stall.l3.fsm', 'n': 145, 'runs': 31, 'minc': 3798, 'maxc': 15029725}
+{'class': 'tlb', 'etype': 'tlb.FLUSH', 'n': 122, 'runs': 1, 'minc': 317033589, 'maxc': 317033589}
+{'class': 'stall', 'etype': 'stall.coh.hub', 'n': 110, 'runs': 109, 'minc': 511, 'maxc': 15999986}
+{'class': 'ptw', 'etype': 'ptw.fetch.kernel', 'n': 88, 'runs': 2, 'minc': 410679657, 'maxc': 1535441609}
+{'class': 'hang', 'etype': 'hang.fu1.op37', 'n': 66, 'runs': 4, 'minc': 8853, 'maxc': 15800000}
+{'class': 'ptw', 'etype': 'ptw.fetch.null', 'n': 53, 'runs': 1, 'minc': 1448743808, 'maxc': 1537047243}
+{'class': 'hang', 'etype': 'idle.wfi', 'n': 42, 'runs': 3, 'minc': 9630, 'maxc': 1540425202}
+{'class': 'tlb', 'etype': 'tlb.UPD', 'n': 32, 'runs': 1, 'minc': 317033589, 'maxc': 317033589}
+{'class': 'hang', 'etype': 'hang.fu3.op0', 'n': 26, 'runs': 5, 'minc': 3571, 'maxc': 14275000}
+{'class': 'hang', 'etype': 'hang.fu1.op39', 'n': 24, 'runs': 8, 'minc': 6347, 'maxc': 13850000}
+{'class': 'verdict', 'etype': 'verdict.sigterm', 'n': 22, 'runs': 22, 'minc': 1351, 'maxc': 3701517}
+{'class': 'hang', 'etype': 'hang.fu3.op5', 'n': 17, 'runs': 1, 'minc': 12100000, 'maxc': 14100000}
+{'class': 'tlb', 'etype': 'tlb.?', 'n': 16, 'runs': 1, 'minc': 317033589, 'maxc': 317033589}
+{'class': 'hang', 'etype': 'hang.fu1.op47', 'n': 13, 'runs': 3, 'minc': 35490, 'maxc': 13925000}
+{'class': 'hang', 'etype': 'hang.fu2.op38', 'n': 13, 'runs': 1, 'minc': 12075000, 'maxc': 14500000}
+{'class': 'hang', 'etype': 'hang.fu0.op0', 'n': 12, 'runs': 1, 'minc': 3183, 'maxc': 5279}
+{'class': 'hang', 'etype': 'hang.fu2.op62', 'n': 12, 'runs': 2, 'minc': 396954480, 'maxc': 429428897}
+{'class': 'stall', 'etype': 'stall.l2.mshr', 'n': 10, 'runs': 8, 'minc': 3798, 'maxc': 401943}
+{'class': 'stall', 'etype': 'stall.l3.mshr', 'n': 10, 'runs': 8, 'minc': 3798, 'maxc': 401943}
+{'class': 'hang', 'etype': 'hang.fu3.op2', 'n': 9, 'runs': 1, 'minc': 12050000, 'maxc': 14300000}
+{'class': 'stall', 'etype': 'stall.coh.ar', 'n': 9, 'runs': 8, 'minc': 3798, 'maxc': 401943}
+{'class': 'hang', 'etype': 'hang.fu4.op17', 'n': 7, 'runs': 2, 'minc': 12696, 'maxc': 13225000}
+{'class': 'hang', 'etype': 'hang.fu2.op46', 'n': 6, 'runs': 1, 'minc': 13475000, 'maxc': 13600000}
+{'class': 'hang', 'etype': 'hang.fu4.op14', 'n': 5, 'runs': 1, 'minc': 12350000, 'maxc': 13800000}
+{'class': 'stall', 'etype': 'stall.xbar.ar.slave', 'n': 5, 'runs': 2, 'minc': 0, 'maxc': 9347}
+{'class': 'verdict', 'etype': 'verdict.build_fail', 'n': 5, 'runs': 5, 'minc': 0, 'maxc': 0}
+{'class': 'hang', 'etype': 'hang.fu4.op16', 'n': 4, 'runs': 1, 'minc': 12625000, 'maxc': 14400000}
+{'class': 'hang', 'etype': 'hang.fu4.op19', 'n': 4, 'runs': 1, 'minc': 12375000, 'maxc': 14325000}
+{'class': 'hang', 'etype': 'hang.fu3.op11', 'n': 3, 'runs': 1, 'minc': 12475000, 'maxc': 14250000}
+{'class': 'hang', 'etype': 'hang.fu3.op22', 'n': 3, 'runs': 1, 'minc': 12025000, 'maxc': 12825000}
+{'class': 'hang', 'etype': 'hang.fu4.op0', 'n': 3, 'runs': 1, 'minc': 12000000, 'maxc': 14050000}
+{'class': 'wbuf', 'etype': 'wbuf.drop', 'n': 3, 'runs': 3, 'minc': 18000000, 'maxc': 2670917815}
+{'class': 'hang', 'etype': 'hang.fu4.op18', 'n': 2, 'runs': 1, 'minc': 12125000, 'maxc': 14225000}
+{'class': 'ptw', 'etype': 'ptw.fetch.noncanonical', 'n': 2, 'runs': 1, 'minc': 1505156325, 'maxc': 1505156333}
+{'class': 'assert', 'etype': 'assert.g6lc_tlb.sv:922', 'n': 1, 'runs': 1, 'minc': 317424744, 'maxc': 317424744}
+{'class': 'assert', 'etype': 'assert.load_unit.sv:2048', 'n': 1, 'runs': 1, 'minc': 375989307, 'maxc': 375989307}
+{'class': 'assert', 'etype': 'assert.store_buffer.sv:1270', 'n': 1, 'runs': 1, 'minc': 170756, 'maxc': 170756}
+{'class': 'axi', 'etype': 'axi.r.hole', 'n': 1, 'runs': 1, 'minc': 5570552, 'maxc': 5570552}
+{'class': 'hang', 'etype': 'hang.fu3.op3', 'n': 1, 'runs': 1, 'minc': 14025000, 'maxc': 14025000}

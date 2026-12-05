@@ -1,0 +1,1 @@
+python3 /opt/testharness/tracedb/ingest.py --db /opt/testharness/tracedb/hyp8-trace.sqlite --force hyp8-bootwitness-camref-canonical2500r hyp8-bootwitness-camref-openwrtinitxrdzfast0imcr8sf-800 2>&1 | tail -12

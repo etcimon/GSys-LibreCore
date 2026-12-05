@@ -1,0 +1,10 @@
+
+### mc-coverage-t1/t2 interim tally (all progExit authoritative)
+PASS (progExit=0): boot_sanity 525, hart1_alive 42059, hart1_store_visible 72909,
+smt2_boot_release 77687, all_harts_present 34361, smt_sibling_yield 2371,
+smt_sibling_both_present 201959, smt_sibling_ilp 362005, wrongpath_window 123968,
+wt_delay_ld 6750, l2set_stride 5590.
+ORACLE: hart1_trap progExit=18 (deliberate trap -> oracle_ok expected).
+RUNNING: t1 mini_ipi_hart1_sp; t2 mini_l2_hot_scan (~bounded ~100-200k cyc work,
+slow under 2-stream+boot load ~7.8/12 cores).
+ZERO failures/wedges so far -> SMT-fixed model passing multicore coverage clean.

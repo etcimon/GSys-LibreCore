@@ -1,0 +1,123 @@
+AUTO_UHINT_WAIT
+[05:15:29.393 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-vs6ponj1
+[05:15:29.579 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:16:00.766 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-4efcj5dv
+[05:16:00.925 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:16:31.931 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-p2splxst
+[05:16:32.080 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:17:03.117 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jboxy7po
+[05:17:03.267 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:17:34.325 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-gaa00w16
+[05:17:34.478 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:18:05.533 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-cwfj83de
+[05:18:05.697 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:18:36.803 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-q0c7op4f
+[05:18:36.955 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:19:08.189 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-w49y43ug
+[05:19:08.345 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:19:39.446 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-rp60s0kx
+[05:19:39.606 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:20:10.836 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-3wnxr8mn
+[05:20:10.992 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:20:42.053 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-lgbas4v7
+[05:20:42.234 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:21:13.255 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ho97c8l5
+[05:21:13.442 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:21:44.492 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-nlroeskm
+[05:21:44.641 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:22:15.887 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-irz1id9j
+[05:22:16.047 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:22:47.065 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-i79jt07r
+[05:22:47.225 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:23:18.432 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-iokhn0h6
+[05:23:18.588 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:23:49.612 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-r62n5ehf
+[05:23:49.778 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:24:21.047 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-6xzr4g1m
+[05:24:21.208 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:24:51.685 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-8lrt0byt
+[05:24:51.842 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:25:22.494 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-dyuih4eb
+[05:25:22.681 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:25:53.172 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-zv8xq22w
+[05:25:53.332 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:26:25.785 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ko8yv__q
+[05:26:26.039 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:26:56.583 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-htni1t9a
+[05:26:56.776 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:27:27.994 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-gv1svfxt
+[05:27:28.148 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:27:59.168 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-78uzoq7r
+[05:27:59.320 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:28:30.496 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-z2me8j_c
+[05:28:30.670 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:29:01.754 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-eyvtmdp9
+[05:29:01.919 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:29:33.120 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-v5nug7ag
+[05:29:33.278 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:30:04.334 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-uj2oadel
+[05:30:04.480 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE WAIT
+[05:30:35.713 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ioc83lq0
+[05:30:35.851 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_UHINT_STATE READY
+[05:30:36.396 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-8god2b0z
+[05:30:36.554 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+COPY_OK
+
+[05:30:37.134 th-proxy] push build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv (21509 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv
+[05:30:37.298 th-proxy] push done in 0.163s
+[05:30:37.340 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/coherence/g6lc_coherence_hub.sv (83397 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/coherence/g6lc_coherence_hub.sv
+[05:30:37.493 th-proxy] push done in 0.152s
+[05:30:37.540 th-proxy] push corev_apu/coherence/g6lc_coherence_hub.sv (63133 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/corev_apu/coherence/g6lc_coherence_hub.sv
+[05:30:37.693 th-proxy] push done in 0.153s
+[05:30:37.741 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv (154566 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv
+[05:30:37.929 th-proxy] push done in 0.187s
+[05:30:37.979 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_pf.sv (20764 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_pf.sv
+[05:30:38.161 th-proxy] push done in 0.181s
+[05:30:38.209 th-proxy] push corev_apu/l2_cache/g6lc_l2_pf.sv (13243 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/corev_apu/l2_cache/g6lc_l2_pf.sv
+[05:30:38.389 th-proxy] push done in 0.179s
+[05:30:38.440 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_top.sv (135244 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_top.sv
+[05:30:38.620 th-proxy] push done in 0.179s
+[05:30:38.667 th-proxy] push corev_apu/l2_cache/g6lc_l2_top.sv (110214 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/corev_apu/l2_cache/g6lc_l2_top.sv
+[05:30:38.844 th-proxy] push done in 0.176s
+[05:30:38.891 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/g6lc_server_prefetcher.sv (14889 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/g6lc_server_prefetcher.sv
+[05:30:39.071 th-proxy] push done in 0.179s
+[05:30:39.116 th-proxy] push corev_apu/l3_cache/g6lc_server_prefetcher.sv (9038 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/corev_apu/l3_cache/g6lc_server_prefetcher.sv
+[05:30:39.296 th-proxy] push done in 0.179s
+[05:30:39.308 th-proxy] push .devin-tmp/g6lc64_hyp8_mc_config_pkg.l2pfm4.sv (21509 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-l3pf4xpgqr-l2pfm4uhint/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv
+[05:30:39.489 th-proxy] push done in 0.181s
+[05:30:39.491 th-proxy] push .devin-tmp/launch_witness_l3pf4xpgqr.sh (1538 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-witness-l3pf4xpgqr-l2pfm4uhint/launch.sh
+[05:30:39.673 th-proxy] push done in 0.182s
+[05:31:10.335 th-proxy] remote command timed out after 30s
+b'LAUNCH_PID=2026287\n'
+launch failed rc=-1: 
+AUTO_UHINT_BUILD_LAUNCH_RC 1

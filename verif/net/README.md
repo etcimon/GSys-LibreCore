@@ -386,7 +386,12 @@ directly: mounts procfs, assigns `10.0.2.15` to `eth0` with ioctls, overrides
 the interface MAC (see below), brings the interface up, sends bounded UDP
 traffic toward `10.0.2.2`, reads `/proc/net/dev` counters before and after,
 and emits `NETPROBE_PACKET_PASS` only if both RX and TX packet counters
-increase. On PASS it writes `1` to the tohost page through `/dev/mem`, ending
+increase. The probe also issues the legacy `SIOCETHTOOL/ETHTOOL_GSET` ioctl
+and prints `NETPROBE_LINK_SPEED`, `NETPROBE_LINK_DUPLEX` and
+`NETPROBE_SPEED1000_PASS`; when built with `STATIC_NET_REQUIRE_SPEED1000=1`
+(`-DNETPROBE_REQUIRE_SPEED1000=1`), correct 1G/full-duplex link settings are
+additionally required before the tohost PASS handshake. On PASS it writes `1`
+to the tohost page through `/dev/mem`, ending
 the simulation with the harness `*** SUCCESS ***` handshake; each stage prints
 a signed `NETPROBE_*_RC` marker so a failure localizes the exact failing
 syscall.
@@ -452,6 +457,15 @@ verif/net/run_netboot_regression.sh
 Do not use a build that defines `G6LC_RVFI_DISABLE_PADDR_ASSERT` as final
 network evidence.
 
+The per-port-speed integration also ran the network-unrelated hyp8 smoke
+controls that were not overwritten by witness compilation
+(`hyp8-speedcfg1-smokes/output/smokes-results.json`). Twenty control
+programs passed cleanly with no bus errors, UART reads, walk errors or model
+errors. `hyp8_lrsc_store`, `hyp8_amocas` and `hyp8_wrs` did not pass on the
+post-change model, but each reproduces the same failure/wedge on the
+pre-change `hyp8-net-netboot48-irqgate-pgo-build` control; they are therefore
+pre-existing baseline limitations, not per-port-speed regressions.
+
 ## What remains outside this regression
 
 The following are validation gaps rather than silently accepted behavior:
@@ -478,10 +492,29 @@ The following are validation gaps rather than silently accepted behavior:
   The tohost handshake is the designed PASS signal and is self-validating:
   it fires only when both counters increase.
 - The virtio-net config-space MAC byte order defect is fixed in RTL
-  (canonical octet order, `f91977b2e`, mirrored into both net trees) and the
-  leaf regression is green; end-to-end netboot revalidation evidence remains
-  limited by the orthogonal nondeterministic witness-phase stall documented
-  above.
+  (canonical octet order, `f91977b2e`, mirrored into both net trees), the
+  leaf regression is green, and the full-system bare-metal witness matrix is
+  closed on both the pre-change control and the per-port-speed integration:
+  - `hyp8-net-netboot48-witnesses-fixedmac.log`: all ten default witnesses
+    pass on `hyp8-net-netboot48-irqgate-pgo-build`;
+  - `hyp8-net-speedcfg1-pgo-build-witnesses-fixedmac.log`: all ten default
+    witnesses pass on `hyp8-net-speedcfg1-pgo-build`;
+  - measured batched-loopback completion on the per-port-speed model is
+    8,209 cycles for eight frames and 21,078 cycles for 32 frames on both
+    models. These are conservative whole-witness cycle measurements (they
+    include queue setup and result checking, so the hardware-only sustained
+    rate is no worse): 8 frames is 576 native-counted wire octets, or
+    0.561 bits/cycle and 0.000975 frame/cycle; 32 frames is 2,304
+    native-counted wire octets, or 0.874 bits/cycle and 0.001518 frame/cycle.
+    The per-frame cost drops from 1,026 cycles in the eight-frame witness to
+    659 cycles in the 32-frame witness, directly measuring descriptor-batch
+    scaling rather than estimating it.
+  The earlier `tohost=5` alarm was a witness bug, not a feature-negotiation
+  failure: the tests still expected the pre-fix reversed config-space MAC
+  (`01:00:00:00:00:02`), so the raw fail code 11 (`0xb`) was reported by the
+  harness in encoded form as `tohost=5`. A directed status read confirmed
+  `FEATURES_OK` remained set (`status=0x0b`); after updating the expected
+  canonical wire-order bytes (`02 ... 01`), the whole matrix passes.
 - Integration-composition coverage gap: `corev_apu/tb/ariane_peripherals.sv`
   (the legacy 32-bit byte-stream integration) is not elaborated by any
   committed lint or regression flow — only the hyp8 `g6lc_soc_top`
@@ -496,6 +529,59 @@ The following are validation gaps rather than silently accepted behavior:
   feature bitmap; do not treat an unrecorded passing run as reproducible
   regression evidence.
 
+## Aggregate verification evidence snapshot (2026-12-05)
+
+The network-unrelated legacy cv64 smoke stage was run in the isolated remote
+copy `/opt/testharness/sim-isolated/net-speedcfg1`, because the stock smoke
+scripts invoke destructive repository cleanup and must not run in the shared
+worktree. After correcting the Verilator runtime mismatch (the generated model
+requires the patched G6LC runtime containing `VlTriggerVec::wordAny`; the
+successful wrapper selected `verilator-v5.008-g6lc-44063db8-pgo`, whose
+compiled-in `VERILATOR_ROOT` matches that runtime), the smoke completed with
+`rc=0` and **7 PASSED, 0 FAILED**:
+
+- `rv32i-I-ADD-01`
+- `rv64ui-v-add`
+- `rv64ui-p-add`
+- `rv64si-p-noncanonical`
+- `rv64i_m-add-01`
+- `custom_test_template`
+- `hello_world`
+
+The remote evidence log is `/opt/testharness/sim-isolated/net-speedcfg1/smoke-cv64.log`.
+The companion cv32a65x smoke also completed in the same isolated copy with
+`rc=0`: `hello_world` matched 719 committed instructions between Spike and the
+Verilator testharness (`[PASSED]: 719 matched`). Its runner summary says
+"8 PASSED" only because the shared output directory still contained the seven
+cv64 result logs; the cv32a65x suite itself is the single `hello_world` test.
+Evidence: `/opt/testharness/sim-isolated/net-speedcfg1/smoke-cv32.log` and
+`verif/sim/out_2026-12-05/veri-testharness_sim/hello_world.cv32a65x.log`.
+These runs cover the source identity present when the isolated copy was made,
+including the Makefile first-party net source-list integration. That Makefile
+change is functional integration rather than test scaffolding: the manual cv64
+source list now emits `corev_apu/net/g6lc_net_pkg.sv` first and then the
+remaining `corev_apu/net/*.sv` files with the package filtered out, so the
+legacy smoke model elaborates the same first-party networking RTL composition
+instead of silently omitting it. Later edits in
+the shared worktree are witness-asset tooling only; they are outside the RTL
+and simulation source closure but mean the smoke evidence must be scoped to
+that identity rather than silently treated as a post-final-tree rerun.
+
+The coherent remote formal gate in `/home/ubuntu/.cache/g6lc-formal-run` shows
+**17/17 configured `verify.formalTasks` PASS, rc=0**. The configured set is the
+five OoO tasks, the AI GEMM geometry task, the fetch align/order/redirect,
+branch-checkpoint, SMT, geometry-sweep, realign, non-interference, FIFO-order,
+token and restore tasks. Caveat: the manually run experimental
+`g6lc_fetch_iq_order` task is **not** part of `verify.formalTasks` and has a
+FAIL artifact; it must not be omitted from a broader repository-risk discussion,
+but it also must not be represented as a failure of the configured 17-task gate.
+The formal tree synchronization also predates later witness-only asset-builder
+edits. Full qualification therefore still requires either a final-tree rerun or
+an explicit evidence-identity statement of that scope.
+
+These are aggregate supporting gates only. OpenWrt qualification remains open
+until a witness reaches `Run /init` and emits the decisive `NETWIT_*` sequence.
+
 ## Relationship to `.devin-tmp`
 
 `.devin-tmp` remains appropriate for generated closures, remote logs, and
@@ -504,3 +590,189 @@ closure construction, launch parameterization, witness compilation/execution,
 negative-control expectations, lint invocation, netprobe firmware construction,
 and probe-log analysis. Historical `.devin-tmp/netbootN-*` scripts are evidence
 artifacts, not the regression interface.
+
+## SPEED_DUPLEX qualification campaign — witness-pathology finding (2026-12-05)
+
+While qualifying `hyp8-net-speedcfg2-speedduplex-pgo-build` (sha256
+`1a29123881c28d23c0e6ac2c68a89365c6b336b86409b83799cf838633a10011`, advertises
+`VIRTIO_NET_F_SPEED_DUPLEX` bit 63) the static netprobe witnesses showed a
+reproducible multi-million-cycle stall after `NETPROBE_DEVMAC_VALID 1`.
+Diagnosis via cycprog PC histogram + vmlinux disassembly:
+
+- 100% of samples post-stall land in `__get_random_u32_below`/`get_random_u32`;
+  sampled PCs `0xffffffff800d43ce..dc` are exactly the rejection-sampling loop.
+- Callers are networking paths (`inet_csk_get_port`, `__ip_select_ident`,
+  neighbour timers) — the probe is past `SIOCSIFFLAGS`; markers are queued in
+  the unflushed printk buffer, so the stall is in the socket/ARP send path.
+- Mechanism: SLUB_TINY per-allocation freelist randomisation plus CRNG that is
+  starved of entropy in the deterministic simulation; historical pass cycles
+  (29.6M, 39.65M, 79.95M) scatter because each pass is an entropy-lottery win.
+  This is a **witness-environment pathology, not an RTL defect** — identical on
+  speedcfg1 (no bit63) and speedcfg2 lineages; virtio-net probed, `eth0`
+  registered, MAC `02:00:00:00:00:01` accepted, `SIOCSIFFLAGS` completed.
+- Mitigation implemented: DTB `/chosen/rng-seed` + `random.trust_bootloader=on`
+  witness `hyp8-netprobe-entropyfix-speedduplex` (fw `26477fac19ef…`).
+
+Milestone: `hyp8-netwitness-netbootw43bootready` is the first witness to reach
+full OpenWrt userspace on the patched model — `[    1.645541] NETWIT_INIT_START`
+at ~101.5M cycles; verdict markers pending.
+
+A verdict DB lives at `/tmp/witness_db.sqlite` on the harness (193 runs
+ingested; success-cycle scatter confirms the lottery pattern).
+
+Campaign operations note: `hyp8-openwrtfs45mem16-speedduplex` ran with
+`+tohost_addr=0` (tohost disabled) — it could never have signalled success and
+was culled along with the fw44 hybrid once w43 proved OpenWrt userspace, to
+concentrate host cores on the four verdict-capable witnesses (w43, dbg probe,
+speedcfg1ctl, entropyfix). Verdict events are harvested autonomously by
+`/tmp/autowatch.sh` → `/tmp/autowatch.log` on the harness; witness DB at
+`/tmp/witness_db.sqlite`. Resume procedure: `cat /tmp/autowatch.log`, then
+inspect the per-run reconstructed UART streams for NETWIT/NETPROBE verdicts.
+
+Database pattern-analysis correction (supersedes the lottery framing):
+a full ingest of all 270 harness runs into `/tmp/witness_db.sqlite` with
+timeout-artifact discrimination shows **zero genuine tohost successes and
+zero `NETPROBE_PACKET_PASS`/`NETWIT_LINK_PASS` markers in the entire
+run history**. Every historical `*** SUCCESS ***` line carries
+`(tohost = 0) ... [cycle budget reached: no tohost verdict]` — including the
+scattered 29.6M/39.65M/59.7M/79.95M/99.95M/119.95M "passes", which all sit
+just below round budget boundaries. The only non-zero tohost ever recorded
+(`0x33333333`, an OpenWrt bootwitness exit code) terminated immediately and
+was a genuine verdict — proving the tohost channel itself works when
+written. Therefore the entropy pathology is NOT a sometimes-won lottery: in
+the entropy-starved deterministic simulation the CRNG output stream is
+degenerate, so the `__get_random_u32_below` rejection loop never escapes.
+It is a deterministic livelock, not a lottery — consistent with zero passes
+ever. `rng-seed` injection is exactly the correct class of fix, and the
+w43-unseeded vs w46-seeded A/B pair tests it end-to-end. Note the net leaf
+regressions (virtio-mmio/DMA/MAC/loopback integration) pass in directed
+simulation, so the hardware datapath is already proven below the Linux
+integration level.
+
+w43 terminal outcome (partial qualification evidence + new defect):
+`hyp8-netwitness-netbootw43bootready` emitted, at guest time 4.946750 /
+~264M cycles on the patched SPEED_DUPLEX model:
+`NETWIT_LINK_STATUS carrier=1 state=up speed=1000` — the first end-to-end
+evidence that Linux virtio-net negotiates `VIRTIO_NET_F_SPEED_DUPLEX` bit 63
+and that userspace reads 1000 Mbps/full link through the netdev sysfs path.
+Sequence proven before it: INIT_START, MOUNTS_DONE, eth0 present,
+`ip link` rc=0, ETH0_UP_OK, ADDR_RC=0, MAC `02:00:00:00:00:01`.
+Immediately afterwards (guest 4.969077) PID 1 `init` was killed by
+SIGSEGV (exitcode 0x0000000b) — `Kernel panic - not syncing: Attempted to
+kill init!` — before `say LINK_PASS` could execute, so LINK_PASS/
+PACKET_PASS markers never printed despite the link condition being met.
+The fault arrived via do_page_fault during userspace execution right after
+the LINK_STATUS print (the `[` test or awk on /proc/net/dev region). This
+userspace SIGSEGV is NOT explained by the entropy pathology and must not be
+dismissed: it is either a genuine correctness defect (memory corruption /
+speculation reaching userspace) or a witness-environment busybox/ash fault.
+Discriminator: the seeded w46entropy witness runs the identical script — if
+it crashes at the same point the fault is systematic; if it passes, the
+crash is environment-dependent. Run terminated at 266,239,151 cycles after
+the panic reboot (harness CPU-time limit, not a verdict).
+
+Two distinct crash mechanisms identified (do not conflate):
+
+1. **Probe tohost-write fault** — `hyp8-net-netprobe51-uartmmio` (pre-bit63
+   era) shows `Attempted to kill init! exitcode=0x0000000b` twice, with a
+   full kernel oops trace: cause 0xf (store/AMO page fault) inside
+   `__memset <- write_mem <- vfs_write <- __riscv_sys_pwrite64` — i.e. the
+   probe's final `signal_tohost_pass()` /dev/mem write at 0x807ff000 is
+   FATAL in this kernel config. Since that write is the probe's last step
+   after PACKET_PASS, netprobe51 reached the end of its test sequence; the
+   crash is confined to the verdict-signalling path. This is a
+   witness-harness interface defect, not an RTL or feature defect, and it
+   explains part of the zero-historical-verdict pattern. The probe binary
+   had no kmsg markers in that run (pre-kmsg output era), so pass/fail
+   evidence was lost with it. Resolution direction: the /memreserve/ +
+   xlate_dev_mem_ptr interaction makes the boundary-page write fault;
+   either drop the memreserve or move signalling off /dev/mem.
+2. **OpenWrt witness init SIGSEGV** — w43's busybox-ash PID 1 segfault
+   immediately after NETWIT_LINK_STATUS. The OpenWrt witness never writes
+   tohost (script ends `exec /bin/sh`), so mechanism 1 cannot apply. This
+   is userspace memory corruption inside busybox builtins — either a
+   witness-environment busybox fault or genuine RTL-visible corruption.
+   Discrimination in flight: `hyp8-netwitness-netbootw46entropy-w47ctl`
+   (same firmware, speedcfg1 no-bit63 model) and `-w48rep` (speedcfg2
+   replica) alongside the original w46entropy. If the crash reproduces on
+   both models it is environmental/systematic; if it never reproduces on
+   speedcfg1, it is feature-correlated.
+
+Active discrimination fleet (all firmware entropy-fixed):
+- `hyp8-netwitness-netbootw46entropy` — fast-witness asset fw
+  `cb2a3ed5d8be…` on speedcfg2, no initcall binary patching (slow boot).
+- `hyp8-netwitness-netbootw49fast-w47ctl` — 118-entry initcall-patched
+  asset fw `f50b9c02dfca…` on **speedcfg1 (no-bit63 control)** — the
+  init-SIGSEGV attribution control.
+- `hyp8-netwitness-netbootw49fast-w48rep` — same firmware on speedcfg2 —
+  replication. w46entropy's PC histograms show zero random-function
+  samples during boot (kernfs/kobject/device work instead): the rng-seed
+  fix is active. `netboot_init.sh` dmesg-evidence replay is now opt-in
+  (`/etc/netwit_dmesg_evidence`); it cost ~0.7 guest-seconds and never
+  yielded a matching line, so default-off shortens future witness runs.
+
+Entropy-fix construction lesson: two hand-built OpenSBI relink attempts
+(`fw_payload.elf`/`fw_payload2.elf` under `fw1cpu-netprobe-entropyfix`) both
+wedged inside the OpenSBI physical-address region (PCs clustered at
+`0x8000128xx`/`0x800004bxx` with no virtual kernel PCs after millions of
+cycles, OpenSBI banner only) — the kernel never started. Do not iterate
+further on the manual relink; use the proper asset-builder path instead.
+`build_netboot_asset.py` now embeds `/chosen/rng-seed` (32 random bytes) and
+`random.trust_bootloader=on` in every witness it builds, and drops the
+no-op `init_on_alloc=0 init_on_free=0 page_alloc.shuffle=0` parameters
+(none are configured in the OpenWrt witness kernel) to stay inside the
+1024-byte combined command-line budget. The first entropy-fixed OpenWrt
+witness built this way is `hyp8-netwitness-netbootw46entropy` (firmware
+sha256 `cb2a3ed5d8bedfc0e9c5d76486936c52369687249eead854d733a1f9207b767d`,
+pid `2581170`), launched against the patched SPEED_DUPLEX model with an
+800M-cycle budget; it is the deterministic-path A/B counterpart to the
+unseeded `netbootw43bootready` witness. If w46 reaches `NETWIT_LINK_PASS`/
+`NETWIT_PACKET_PASS` quickly while w43 continues grinding in the random
+paths, the entropy pathology is confirmed end-to-end and the terminal
+OpenWrt evidence is delivered by the same run.
+
+w43 crash forensics (ptw-err mining of run-hyp8.log): the final fault
+burst (t=262.4M-263.1M cycles, matching guest 4.94-4.97s at ~53M cycles
+per guest second) shows instruction-fetch at vaddr=0 (jump to NULL) and
+data faults at vaddr=0x8a / vaddr=0x2 (NULL+small-offset dereferences),
+preceded by one fault at vaddr=0xbf6864b8 (busybox-region address) whose
+level-0 leaf PTE was zero. The kernel panic trace itself carries no
+faulting sepc/badaddr because the fault was in userspace: do_page_fault
+returned through ret_from_exception and the fatal SIGSEGV was delivered
+on exit-to-user. Traffic-correlation timeline: static address assignment
+completed at guest 3.99s (ADDR_RC=0), after which Linux emits spontaneous
+traffic (gratuitous ARP, IPv6 DAD/MLD); in the loopback testbench those
+frames return as RX, so virtio-net RX DMA into guest memory was active
+for ~1 guest-second before the init crash at 4.97s. No prior witness in
+the campaign ever pushed real traffic, so an RX-path DMA addressing
+defect — if one exists — would be pre-existing in BOTH lineages and
+invisible until now; the w47ctl/w48rep A/B is designed to attribute it
+either way.
+
+Feature-patch causation ruled out by diff inspection: the bit-63 patch
+changes only `DeviceFeatures` 64'h0000_0101_0001_002b ->
+64'h8000_0101_0001_002b in the virtio mmio/port/switch parameter lists
+plus per-port speed parameterization (`PortSpeedMbps` packing in the
+switch, 23 insertions/8 deletions total across six files). It touches no
+queue, descriptor, DMA, or datapath logic — so if the replication shows
+corruption, the mechanism is a pre-existing RX/TX-path defect or a
+guest-software fault, not the SPEED_DUPLEX change itself.
+
+w43 wall-clock progression reference (13MHz guest clock, ~0.8M RTL
+cycles/minute host throughput): userspace at 101M cycles; IFACES/IP_LINK
+at 196M; ETH0_UP_OK at 205M; ADDR_RC at 215M; MAC_IS at 234M; LINK_STATUS
+at 263M; panic at 266.2M. Each witness-script step costs 10-36 wall
+minutes unseeded; the seeded w49fast pair is the direct measurement of
+how much of that cost the entropy pathology accounts for.
+
+Isolated tohost-write A/B pair status: `hyp8-tohtest-nomemres` /
+`hyp8-tohtest-memres` (pids 2827602/2827605, run dirs without the
+`netprobe-` infix) boot the minimal-init probe firmware differing only in
+whether the tohost page 0x807ff000 is /memreserve/d in the DTB, testing
+whether the netprobe51-class /dev/mem write fault is reservation-related.
+Both reached kernel execution (last_pc in kernel text) but slowly —
+unpatched memset — against a too-small 40M-cycle budget; if they expire
+before userspace, relaunch with >=120M cycles. Note MEMORY_SIZE=0x1000000
+(16 MiB) in these probes is only the DTB-advertised size; the sim model's
+physical DRAM is larger, so the embedded-FDT banner address 0x82200000 is
+not itself fatal.

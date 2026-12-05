@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+import os, subprocess
+from pathlib import Path
+
+data=Path(os.environ['TH_DATA_DIR']); out=Path(os.environ['TH_OUT_DIR'])
+vlt_dir=Path(os.environ.get('HYP8_VERILATOR_DIR','/opt/testharness/src/verilator-g6lc-clkskip'))
+vlt=str(vlt_dir/'bin/verilator')
+env=dict(os.environ,VERILATOR_ROOT=str(vlt_dir),VPATH=str(vlt_dir/'include'))
+hyp=data/'coh-l2-es'/'hyp_apu'; tp=data/'coh-l2-es'/'tp'; tb=data/'coh-l2-es'/'tb'
+srcs=[tp/'axi/src/axi_pkg.sv',tp/'tech_cells_generic/src/rtl/tc_sram.sv',
+ hyp/'l2_cache/g6lc_l2_pkg.sv',hyp/'l2_cache/g6lc_l2_tag.sv',hyp/'l2_cache/g6lc_l2_data.sv',
+ hyp/'l2_cache/g6lc_l2_mshr.sv',hyp/'l2_cache/g6lc_l2_wtrk.sv',hyp/'l2_cache/g6lc_l2_pf.sv',
+ hyp/'l2_cache/g6lc_l2_top.sv',tb/'tb_g6lc_l2.sv']
+cmd=[vlt,'--binary','--timing','--assert','-j','4','-Wno-fatal','-Wno-TIMESCALEMOD','-Wno-UNUSED',
+ '-Wno-WIDTHTRUNC','-Wno-WIDTHEXPAND','-Wno-PINCONNECTEMPTY','-Wno-CASEINCOMPLETE','-Wno-UNOPTFLAT',
+ '-Wno-DECLFILENAME','-Wno-BLKSEQ','-Wno-SYNCASYNCNET','-Wno-VARHIDDEN',
+ '-GPOSTED_WRITES=1','-I'+str(tp/'common_cells/include'),*[str(s) for s in srcs],'--top-module','tb_g6lc_l2',
+ '--Mdir',str(out/'obj'),'-o','tb_l2es']
+r=subprocess.run(cmd,env=env,capture_output=True,text=True,timeout=600)
+print((r.stdout+r.stderr)[-3000:])
+if r.returncode: raise SystemExit(f'build failed rc={r.returncode}')
+exe=out/'obj'/'tb_l2es'
+p=subprocess.run([str(exe),'+early-serve'],capture_output=True,text=True,timeout=60)
+text=p.stdout+p.stderr
+print('L2ARB_RC',p.returncode)
+for line in text.splitlines()[-40:]: print(line)
+assert p.returncode==0 and '[L2ES] RESULT pass' in text,'early serve leaf failed'
+print('L2ES_FIX_LEAF_PASS')

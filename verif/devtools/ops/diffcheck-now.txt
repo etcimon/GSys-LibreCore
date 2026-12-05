@@ -1,0 +1,201 @@
++"""Watchdog: detect silent build deaths via log-growth cessation, relaunch.
++Death signature: build_driver.log byte count unchanged across two polls 3min apart
++while no binary exists. Verilation/compile write output continuously when alive."""
++import sys, os, time, subprocess
++
++def sh(cmd):
++    p = subprocess.run(['python', 'verif/regress/remote/testharness_proxy.py', 'shell', cmd, '--allow-overlap'],
++                       capture_output=True, text=True, timeout=90)
++    return p.stdout or ''
++
++def state(tag):
++    txt = sh(f"ls /opt/testharness/runs/{tag}/output/model/Variane_testharness 2>/dev/null && echo RDY; "
++             f"stat -c %s /opt/testharness/runs/{tag}/output/model/build.log 2>/dev/null || stat -c %s /opt/testharness/runs/{tag}/output/build_driver.log 2>/dev/null || echo 0")
++    lines = txt.splitlines()
++    rdy = any('RDY' in l for l in lines)
++    nums = [int(l.strip()) for l in lines if l.strip().isdigit()]
++    return rdy, (nums[0] if nums else 0)
++
++print("build watchdog armed", flush=True)
++tags = ['hyp8-witness-fesup', ]
++relaunched = {t: 0 for t in tags}
++lastsize = {t: -1 for t in tags}
++stallcount = {t: 0 for t in tags}
++done = set()
++for i in range(70):  # ~3.5h at 3min/poll
++    for tag in tags:
++        if tag in done:
++            continue
++        try:
++            rdy, size = state(tag)
++        except Exception:
++            continue
++        if rdy:
++            print(f"{tag}: BINARY READY", flush=True)
++            done.add(tag)
++            continue
++        if size > 0 and size == lastsize[tag]:
++            stallcount[tag] += 1
++        else:
++            stallcount[tag] = 0
++        lastsize[tag] = size
++        if stallcount[tag] >= 3:
++            if relaunched[tag] >= 3:
++                print(f"{tag}: DEAD after 3 relaunches — giving up", flush=True)
++                done.add(tag)
++                continue
++            print(f"{tag}: log stalled {size}B x{stallcount[tag]} — relaunching #{relaunched[tag]+1}", flush=True)
++            sh(f"cd /opt/testharness/runs/{tag} && pgrep -f '{tag}' | xargs -r kill 2>/dev/null; (setsid nohup bash launch.sh >/dev/null 2>&1 </dev/null &) && echo relaunched")
++            relaunched[tag] += 1
++            stallcount[tag] = 0
++            lastsize[tag] = -1
++    if len(done) == 2:
++        print("both builds done", flush=True)
++        break
++    time.sleep(180)
++print("WATCHDOG DONE", flush=True)
++import sys
++sys.path.insert(0,'verif/regress/remote')
++import testharness_proxy as th
++r=th.Remote(th.HOST); r.start_master()
++try:
++ cmd="echo BOOT; tail -15 /opt/testharness/runs/hyp8-bootwitness-iqkill-1cpu/output/run-hyp8.log 2>/dev/null; echo DIRECTED; find /opt/testharness/runs/mc-iqkill-directed-t1/output -maxdepth 2 -type f 2>/dev/null | head -15; echo PROCS; ps auxww | grep -E 'hyp8-integ-poshead-iqkill|mc-iqkill' | grep -v grep | head -12"
++ p=r.run(cmd,check=False,capture=True,timeout=25)
++ print(p.stdout[-9000:])
++finally:r.close()
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:828: trailing whitespace.
++    // Optional packed per-port speed table in Mbit/s. Bits [port*32 +: 32]
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:829: trailing whitespace.
++    // hold port `port`; zero means "inherit NetSpeedMbps". The 8x32-bit shape
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:830: trailing whitespace.
++    // is future-proof for 1G/2.5G/10G and later xG rates without churning the
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:831: trailing whitespace.
++    // packed configuration ABI whenever a new speed class is added.
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:832: trailing whitespace.
++    logic [255:0] NetPortSpeedMbps;
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1136: trailing whitespace.
++    logic [255:0] NetPortSpeedMbps;
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1195: trailing whitespace.
++    for (int unsigned net_port = 0; net_port < 8; net_port++) begin
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1196: trailing whitespace.
++      assert ((net_port < Cfg.NetNumPorts) ==
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1197: trailing whitespace.
++              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] != 32'd0))
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1198: trailing whitespace.
++        else $fatal(1, "NET_PORT_SPEED_ACTIVE_MAP");
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1199: trailing whitespace.
++      assert ((net_port >= Cfg.NetNumPorts) ||
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1200: trailing whitespace.
++              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] inside {32'd100, 32'd1000, 32'd2500, 32'd10000}))
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1201: trailing whitespace.
++        else $fatal(1, "NET_PORT_SPEED_UNSUPPORTED");
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1202: trailing whitespace.
++      assert ((net_port >= Cfg.NetNumPorts) || (Cfg.NetPhyMode != 1) ||
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1203: trailing whitespace.
++              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] != 32'd10000))
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1204: trailing whitespace.
++        else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1205: trailing whitespace.
++      // Physical adapter modes share one global PHY-mode implementation.
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1206: trailing whitespace.
++      // Mixed-rate ports are meaningful in mode-0 validation/reactor
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1207: trailing whitespace.
++      // compositions, but a production GMII/XGMII/PCS/PMA composition must
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1208: trailing whitespace.
++      // remain uniform until per-port PHY-mode/rate adaptation exists.
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1209: trailing whitespace.
++      assert ((net_port >= Cfg.NetNumPorts) || (Cfg.NetPhyMode == 0) ||
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1210: trailing whitespace.
++              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] == Cfg.NetPortSpeedMbps[0 +: 32]))
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1211: trailing whitespace.
++        else $fatal(1, "NET_PHYSICAL_MIXED_SPEED_REQUIRES_PER_PORT_PHY");
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv:1212: trailing whitespace.
++    end
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv:16: trailing whitespace.
++  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv:17: trailing whitespace.
++  parameter [255:0] PortSpeedMbps = 256'h0,
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv:76: trailing whitespace.
++  logic [31:0]            counter_speed;
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv:89: trailing whitespace.
++  assign counter_speed = PortSpeedMbps[counter_port*32 +: 32];
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv:149: trailing whitespace.
++          5'h1c: rdata_o = (counter_speed == 32'd0) ? 32'(SpeedMbps) : counter_speed;
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:11: trailing whitespace.
++  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:12: trailing whitespace.
++  parameter [255:0]      PortSpeedMbps = 256'h0,
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:128: trailing whitespace.
++    .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:129: trailing whitespace.
++    .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:215: trailing whitespace.
++    .SpeedMbps(SpeedMbps), .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv:216: trailing whitespace.
++    .CacheInvalEn(CacheInvalEn), .MacBase(MacBase), .DeviceFeatures(DeviceFeatures)
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:11: trailing whitespace.
++  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:12: trailing whitespace.
++  parameter [255:0]      PortSpeedMbps = 256'h0,
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:111: trailing whitespace.
++    .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:112: trailing whitespace.
++    .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:137: trailing whitespace.
++    .SpeedMbps(SpeedMbps), .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv:138: trailing whitespace.
++    .CacheInvalEn(CacheInvalEn), .MacBase(MacBase), .DeviceFeatures(DeviceFeatures)
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:15: trailing whitespace.
++    // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:16: trailing whitespace.
++    parameter [255:0] PortSpeedMbps = 256'h0,
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:85: trailing whitespace.
++    localparam logic [31:0] PortSpeed =
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:86: trailing whitespace.
++        (PortSpeedMbps[p*32 +: 32] == 32'd0) ? 32'(SpeedMbps) : PortSpeedMbps[p*32 +: 32];
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:87: trailing whitespace.
++
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:94: trailing whitespace.
++      .SpeedMbps(PortSpeed),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv:527: trailing whitespace.
++        .SpeedMbps(G6LCCfg.NetSpeedMbps), .PortSpeedMbps(G6LCCfg.NetPortSpeedMbps), .Mtu(1500),
+build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv:552: trailing whitespace.
++        .SpeedMbps(G6LCCfg.NetSpeedMbps), .PortSpeedMbps(G6LCCfg.NetPortSpeedMbps), .Mtu(1500),
+corev_apu/net/g6lc_net_native_regs.sv:16: trailing whitespace.
++  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+corev_apu/net/g6lc_net_native_regs.sv:17: trailing whitespace.
++  parameter [255:0] PortSpeedMbps = 256'h0,
+corev_apu/net/g6lc_net_native_regs.sv:76: trailing whitespace.
++  logic [31:0]            counter_speed;
+corev_apu/net/g6lc_net_native_regs.sv:89: trailing whitespace.
++  assign counter_speed = PortSpeedMbps[counter_port*32 +: 32];
+corev_apu/net/g6lc_net_native_regs.sv:149: trailing whitespace.
++          5'h1c: rdata_o = (counter_speed == 32'd0) ? 32'(SpeedMbps) : counter_speed;
+corev_apu/net/g6lc_net_virtio_switch64.sv:15: trailing whitespace.
++    // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+corev_apu/net/g6lc_net_virtio_switch64.sv:16: trailing whitespace.
++    parameter [255:0] PortSpeedMbps = 256'h0,
+corev_apu/net/g6lc_net_virtio_switch64.sv:85: trailing whitespace.
++    localparam logic [31:0] PortSpeed =
+corev_apu/net/g6lc_net_virtio_switch64.sv:86: trailing whitespace.
++        (PortSpeedMbps[p*32 +: 32] == 32'd0) ? 32'(SpeedMbps) : PortSpeedMbps[p*32 +: 32];
+corev_apu/net/g6lc_net_virtio_switch64.sv:87: trailing whitespace.
++
+corev_apu/net/g6lc_net_virtio_switch64.sv:94: trailing whitespace.
++      .SpeedMbps(PortSpeed),
+verif/tb/net/tb_g6lc_net_native_regs.sv:36: trailing whitespace.
++    .SpeedMbps(10000), .PortSpeedMbps({224'h0, 32'd1000, 32'h0}),
+verif/tb/net/tb_g6lc_net_native_regs.sv:37: trailing whitespace.
++    .Mtu(1500), .CacheInvalEn(1'b1),
+verif/tb/net/tb_g6lc_net_native_regs.sv:145: trailing whitespace.
++    check_read(16'hf11c, 32'd10000, "port0 inherited speed");
+verif/tb/net/tb_g6lc_net_native_regs.sv:147: trailing whitespace.
++    check_read(16'hf13c, 32'd1000, "port1 override speed");
+verif/tb/net/tb_g6lc_net_virtio_switch.sv:9: trailing whitespace.
++  g6lc_net_virtio_switch #(.NumPorts(2),.QueueDepth(8),.SpeedMbps(1000),
+verif/tb/net/tb_g6lc_net_virtio_switch.sv:10: trailing whitespace.
++    .PortSpeedMbps({224'h0, 32'd10000, 32'd1000})) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(2'b11),
+verif/tb/net/tb_g6lc_net_virtio_switch.sv:26: trailing whitespace.
++    rr(16'h810c,tmp); if(tmp!==32'd1000) begin $display("FAIL slot0 per-port speed %x",tmp); errors++; end
+verif/tb/net/tb_g6lc_net_virtio_switch.sv:27: trailing whitespace.
++    rr(16'h830c,tmp); if(tmp!==32'd10000) begin $display("FAIL slot1 per-port speed %x",tmp); errors++; end

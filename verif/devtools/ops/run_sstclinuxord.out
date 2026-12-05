@@ -1,0 +1,16 @@
+[15:25:31.638 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-rxmllyj9
+[15:25:31.781 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[15:25:32.652 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-_wj7klcp
+[15:25:32.791 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[15:25:33.296 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (25466 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstclinuxord-t1/scripts/run_hyp8_mc_directed.py
+[15:25:33.465 th-proxy] push done in 0.168s
+[15:25:34.185 th-proxy] push /mnt/e/cva6/th-py-runner-mc-iqkill-sstclinuxord-t1-hkft_jhd.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstclinuxord-t1/__th_py_runner__.py
+[15:25:34.355 th-proxy] push done in 0.170s
+[15:25:34.357 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-iqkill-sstclinuxord-t1
+[15:25:35.332 th-proxy] py finished rc=0 in 1.0s
+[15:25:35.334 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstclinuxord-t1/output/ -> /home/etcim/cva6-remote-runs/mc-iqkill-sstclinuxord-t1
+[15:25:35.488 th-proxy] pull rc=0 in 0.154s
+[15:25:35.488 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-iqkill-sstclinuxord-t1
+[15:25:35.488 th-proxy] command completed rc=0 in 2.7s
+MODEL_READY hyp8-integ-poshead-iqkill 7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021
+LAUNCHING_DIRECTED mc-iqkill-sstclinuxord-t1

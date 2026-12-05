@@ -1,0 +1,15 @@
+AUTO_INGEST_WAIT mc-valid-hitmaxl2es-t2
+[19:45:13.034 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-xt8e3exx
+[19:45:13.560 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT
+AUTO_INGEST_STATE mc-valid-hitmaxl2es-t2 WAIT

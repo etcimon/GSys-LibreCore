@@ -1,0 +1,1 @@
+for tag in netboot5 netboot6; do echo TAG=$tag; cat /opt/testharness/runs/hyp8-net-$tag-linuxboot/output/witness.pid 2>/dev/null || echo nopid; p=$(cat /opt/testharness/runs/hyp8-net-$tag-linuxboot/output/witness.pid 2>/dev/null); test -n "$p" && ps -p $p -o pid,etime,pcpu,args --no-headers 2>/dev/null || echo not-running; done

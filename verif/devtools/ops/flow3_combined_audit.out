@@ -1,0 +1,178 @@
+[06:09:59.015 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-7onso_40
+[06:09:59.271 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+lush_cyc=100 dmiss=42145 dc_req=260011 dc_gnt=117272 mshr_occ{0,1,2-3,4-7,8-15,16+}={1954023,45976,0,0,0,0} mshr_full=45976 rtab_full=824 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=2 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=4000000 mem: flush_cyc=100 dmiss=73706 dc_req=561585 dc_gnt=251976 mshr_occ{0,1,2-3,4-7,8-15,16+}={3905930,94069,0,0,0,0} mshr_full=94069 rtab_full=1438 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=2 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=6000000 mem: flush_cyc=145 dmiss=105322 dc_req=858388 dc_gnt=385187 mshr_occ{0,1,2-3,4-7,8-15,16+}={5857978,142021,0,0,0,0} mshr_full=142021 rtab_full=2118 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=2 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=8000000 mem: flush_cyc=145 dmiss=136729 dc_req=1158749 dc_gnt=519771 mshr_occ{0,1,2-3,4-7,8-15,16+}={7810643,189356,0,0,0,0} mshr_full=189356 rtab_full=2674 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=2 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=10000000 mem: flush_cyc=265 dmiss=174801 dc_req=1431093 dc_gnt=644622 mshr_occ{0,1,2-3,4-7,8-15,16+}={9769266,230733,0,0,0,0} mshr_full=230733 rtab_full=3290 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=2 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=12000000 mem: flush_cyc=4990 dmiss=207707 dc_req=1709711 dc_gnt=773647 mshr_occ{0,1,2-3,4-7,8-15,16+}={11723045,276954,0,0,0,0} mshr_full=276954 rtab_full=3835 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=306 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=14000000 mem: flush_cyc=5140 dmiss=254604 dc_req=1901917 dc_gnt=886435 mshr_occ{0,1,2-3,4-7,8-15,16+}={13700334,299665,0,0,0,0} mshr_full=299665 rtab_full=4136 wbuf_full=0 ldbuf_full=5 lu_replay=0 mem_viol=306 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=16000000 mem: flush_cyc=5180 dmiss=287424 dc_req=2203750 dc_gnt=1020920 mshr_occ{0,1,2-3,4-7,8-15,16+}={15649697,350302,0,0,0,0} mshr_full=350302 rtab_full=4967 wbuf_full=0 ldbuf_full=10 lu_replay=0 mem_viol=306 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=18000000 mem: flush_cyc=5250 dmiss=320807 dc_req=2493766 dc_gnt=1153730 mshr_occ{0,1,2-3,4-7,8-15,16+}={17604143,395856,0,0,0,0} mshr_full=395856 rtab_full=5573 wbuf_full=0 ldbuf_full=10 lu_replay=0 mem_viol=306 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=20000000 mem: flush_cyc=5280 dmiss=354495 dc_req=2791158 dc_gnt=1286328 mshr_occ{0,1,2-3,4-7,8-15,16+}={19553820,446179,0,0,0,0} mshr_full=446179 rtab_full=6293 wbuf_full=0 ldbuf_full=15 lu_replay=0 mem_viol=306 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=22000000 mem: flush_cyc=5400 dmiss=392791 dc_req=3071902 dc_gnt=1419122 mshr_occ{0,1,2-3,4-7,8-15,16+}={21511904,488095,0,0,0,0} mshr_full=488095 rtab_full=6805 wbuf_full=0 ldbuf_full=24 lu_replay=0 mem_viol=326 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=24000000 mem: flush_cyc=8385 dmiss=431837 dc_req=3339466 dc_gnt=1549748 mshr_occ{0,1,2-3,4-7,8-15,16+}={23473525,526474,0,0,0,0} mshr_full=526474 rtab_full=7181 wbuf_full=0 ldbuf_full=42 lu_replay=0 mem_viol=583 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=26000000 mem: flush_cyc=41406 dmiss=493007 dc_req=3425787 dc_gnt=1611943 mshr_occ{0,1,2-3,4-7,8-15,16+}={25440439,559560,0,0,0,0} mshr_full=559560 rtab_full=7259 wbuf_full=0 ldbuf_full=42 lu_replay=0 mem_viol=2775 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=28000000 mem: flush_cyc=48331 dmiss=548137 dc_req=3607522 dc_gnt=1695359 mshr_occ{0,1,2-3,4-7,8-15,16+}={27377896,622103,0,0,0,0} mshr_full=622103 rtab_full=7858 wbuf_full=0 ldbuf_full=42 lu_replay=6 mem_viol=3134 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] periodic cyc=30000000 mem: flush_cyc=63410 dmiss=606232 dc_req=3758339 dc_gnt=1772009 mshr_occ{0,1,2-3,4-7,8-15,16+}={29327526,672473,0,0,0,0} mshr_full=672473 rtab_full=8171 wbuf_full=0 ldbuf_full=42 lu_replay=6 mem_viol=3664 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+MV [stall-census] final cyc=30199986 mem: flush_cyc=65068 dmiss=612166 dc_req=3773678 dc_gnt=1779700 mshr_occ{0,1,2-3,4-7,8-15,16+}={29522416,677570,0,0,0,0} mshr_full=677570 rtab_full=8228 wbuf_full=0 ldbuf_full=42 lu_replay=6 mem_viol=3718 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+replay_retire_count 9 topreplays [('ffffffff8064fef6', 8), ('ffffffff8080010a', 1)]
+focus_retire_tail
+R {'c': 29942442, 'id': 20, 'gen': 250731, 'pc': '00000000800097ce', 'rd': 1, 'res': '0000000000000fdc', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29942551, 'id': 8, 'gen': 258838, 'pc': '0000000080009f70', 'rd': 14, 'res': '0000000000000028', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29942565, 'id': 20, 'gen': 250732, 'pc': '0000000080009f7c', 'rd': 19, 'res': '0000000000000018', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29942698, 'id': 8, 'gen': 258839, 'pc': '0000000080010e54', 'rd': 2, 'res': 'fffffffffffffff0', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29942749, 'id': 20, 'gen': 250733, 'pc': '0000000080010e80', 'rd': 14, 'res': '0000000000000324', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29942921, 'id': 8, 'gen': 258840, 'pc': '0000000080010eb8', 'rd': 1, 'res': 'ffffffffffffff24', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29942992, 'id': 20, 'gen': 250734, 'pc': '0000000080010dfc', 'rd': 10, 'res': '0000000000000020', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943081, 'id': 8, 'gen': 258841, 'pc': '0000000080010ebc', 'rd': 1, 'res': '0000000080009fb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943158, 'id': 20, 'gen': 250735, 'pc': '0000000080009fc2', 'rd': 10, 'res': '0000000000000001', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943279, 'id': 8, 'gen': 258842, 'pc': '00000000800097be', 'rd': 9, 'res': '0000000000000078', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943338, 'id': 20, 'gen': 250736, 'pc': '0000000080008dea', 'rd': 1, 'res': '0000000000000038', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29943474, 'id': 8, 'gen': 258843, 'pc': '0000000080008df8', 'rd': 0, 'res': '0000000080008dfa', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943528, 'id': 20, 'gen': 250737, 'pc': '0000000080005dd4', 'rd': 15, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943656, 'id': 8, 'gen': 258844, 'pc': '0000000080003ca2', 'rd': 15, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943828, 'id': 8, 'gen': 258845, 'pc': '0000000080008c52', 'rd': 2, 'res': '0000000080045e38', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29943888, 'id': 20, 'gen': 250739, 'pc': '0000000080008c56', 'rd': 2, 'res': 'fffffffffffffff0', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944005, 'id': 8, 'gen': 258846, 'pc': '0000000080003de0', 'rd': 8, 'res': '0000000000000020', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944060, 'id': 20, 'gen': 250740, 'pc': '0000000080005de4', 'rd': 18, 'res': '0000000000000030', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944146, 'id': 8, 'gen': 258847, 'pc': '00000000800004a4', 'rd': 17, 'res': '0000000000000088', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944186, 'id': 20, 'gen': 250741, 'pc': '00000000800004d4', 'rd': 29, 'res': '00000000000000e8', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944368, 'id': 8, 'gen': 258848, 'pc': 'ffffffff803558c4', 'rd': 0, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944426, 'id': 20, 'gen': 250742, 'pc': 'ffffffff803502da', 'rd': 10, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29944556, 'id': 8, 'gen': 258849, 'pc': 'ffffffff80006cd2', 'rd': 11, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944680, 'id': 8, 'gen': 258850, 'pc': '00000000800003f6', 'rd': 5, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944786, 'id': 20, 'gen': 250743, 'pc': '0000000080000420', 'rd': 0, 'res': '7420656c62616e55', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29944926, 'id': 8, 'gen': 258851, 'pc': '0000000080000448', 'rd': 0, 'res': 'ffffffff803558ac', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945020, 'id': 20, 'gen': 250744, 'pc': '0000000080000462', 'rd': 0, 'res': 'ffffffff812ed837', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945146, 'id': 8, 'gen': 258852, 'pc': '0000000080005d7c', 'rd': 0, 'res': '0000000080005d80', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945194, 'id': 20, 'gen': 250745, 'pc': '0000000080005da6', 'rd': 15, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945276, 'id': 8, 'gen': 258853, 'pc': '0000000080008d9c', 'rd': 0, 'res': '0000000080045eb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945299, 'id': 20, 'gen': 250746, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000054494d45', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945411, 'id': 8, 'gen': 258854, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000000000010', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945492, 'id': 20, 'gen': 250747, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000000000010', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945641, 'id': 8, 'gen': 258855, 'pc': '0000000080008dd4', 'rd': 15, 'res': '0000000000000100', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945728, 'id': 20, 'gen': 250748, 'pc': '00000000800096e4', 'rd': 0, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945815, 'id': 8, 'gen': 258856, 'pc': '0000000080009722', 'rd': 0, 'res': '0000000080045eb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945865, 'id': 20, 'gen': 250749, 'pc': '00000000800097ce', 'rd': 1, 'res': '0000000000000fdc', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945974, 'id': 8, 'gen': 258857, 'pc': '0000000080009f70', 'rd': 14, 'res': '0000000000000028', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29945988, 'id': 20, 'gen': 250750, 'pc': '0000000080009f7c', 'rd': 19, 'res': '0000000000000018', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29946121, 'id': 8, 'gen': 258858, 'pc': '0000000080010e54', 'rd': 2, 'res': 'fffffffffffffff0', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946172, 'id': 20, 'gen': 250751, 'pc': '0000000080010e80', 'rd': 14, 'res': '0000000000000324', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946344, 'id': 8, 'gen': 258859, 'pc': '0000000080010eb8', 'rd': 1, 'res': 'ffffffffffffff24', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946415, 'id': 20, 'gen': 250752, 'pc': '0000000080010dfc', 'rd': 10, 'res': '0000000000000020', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946504, 'id': 8, 'gen': 258860, 'pc': '0000000080010ebc', 'rd': 1, 'res': '0000000080009fb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946581, 'id': 20, 'gen': 250753, 'pc': '0000000080009fc2', 'rd': 10, 'res': '0000000000000001', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946702, 'id': 8, 'gen': 258861, 'pc': '00000000800097be', 'rd': 9, 'res': '0000000000000078', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946761, 'id': 20, 'gen': 250754, 'pc': '0000000080008dea', 'rd': 1, 'res': '0000000000000038', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29946897, 'id': 8, 'gen': 258862, 'pc': '0000000080008df8', 'rd': 0, 'res': '0000000080008dfa', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29946951, 'id': 20, 'gen': 250755, 'pc': '0000000080005dd4', 'rd': 15, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947079, 'id': 8, 'gen': 258863, 'pc': '0000000080003ca2', 'rd': 15, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947251, 'id': 8, 'gen': 258864, 'pc': '0000000080008c52', 'rd': 2, 'res': '0000000080045e38', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947311, 'id': 20, 'gen': 250757, 'pc': '0000000080008c56', 'rd': 2, 'res': 'fffffffffffffff0', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947428, 'id': 8, 'gen': 258865, 'pc': '0000000080003de0', 'rd': 8, 'res': '0000000000000020', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947483, 'id': 20, 'gen': 250758, 'pc': '0000000080005de4', 'rd': 18, 'res': '0000000000000030', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947569, 'id': 8, 'gen': 258866, 'pc': '00000000800004a4', 'rd': 17, 'res': '0000000000000088', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947609, 'id': 20, 'gen': 250759, 'pc': '00000000800004d4', 'rd': 29, 'res': '00000000000000e8', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947791, 'id': 8, 'gen': 258867, 'pc': 'ffffffff803558c4', 'rd': 0, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29947849, 'id': 20, 'gen': 250760, 'pc': 'ffffffff803502da', 'rd': 10, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29947979, 'id': 8, 'gen': 258868, 'pc': 'ffffffff80006cd2', 'rd': 11, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948103, 'id': 8, 'gen': 258869, 'pc': '00000000800003f6', 'rd': 5, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948209, 'id': 20, 'gen': 250761, 'pc': '0000000080000420', 'rd': 0, 'res': '7420656c62616e55', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948349, 'id': 8, 'gen': 258870, 'pc': '0000000080000448', 'rd': 0, 'res': 'ffffffff803558ac', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948443, 'id': 20, 'gen': 250762, 'pc': '0000000080000462', 'rd': 0, 'res': 'ffffffff812ed837', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948569, 'id': 8, 'gen': 258871, 'pc': '0000000080005d7c', 'rd': 0, 'res': '0000000080005d80', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948617, 'id': 20, 'gen': 250763, 'pc': '0000000080005da6', 'rd': 15, 'res': '0000000000000000', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948699, 'id': 8, 'gen': 258872, 'pc': '0000000080008d9c', 'rd': 0, 'res': '0000000080045eb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948722, 'id': 20, 'gen': 250764, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000054494d45', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948834, 'id': 8, 'gen': 258873, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000000000010', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29948915, 'id': 20, 'gen': 250765, 'pc': '0000000080008dc2', 'rd': 13, 'res': '0000000000000010', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949064, 'id': 8, 'gen': 258874, 'pc': '0000000080008dd4', 'rd': 15, 'res': '0000000000000100', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949151, 'id': 20, 'gen': 250766, 'pc': '00000000800096e4', 'rd': 0, 'res': '0000000000000000', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949238, 'id': 8, 'gen': 258875, 'pc': '0000000080009722', 'rd': 0, 'res': '0000000080045eb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949288, 'id': 20, 'gen': 250767, 'pc': '00000000800097ce', 'rd': 1, 'res': '0000000000000fdc', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949397, 'id': 8, 'gen': 258876, 'pc': '0000000080009f70', 'rd': 14, 'res': '0000000000000028', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949411, 'id': 20, 'gen': 250768, 'pc': '0000000080009f7c', 'rd': 19, 'res': '0000000000000018', 'valid': 1, 'issued': 1, 'drop': 1, 'ex': 0, 'replay': 0}
+R {'c': 29949544, 'id': 8, 'gen': 258877, 'pc': '0000000080010e54', 'rd': 2, 'res': 'fffffffffffffff0', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949595, 'id': 20, 'gen': 250769, 'pc': '0000000080010e80', 'rd': 14, 'res': '0000000000000324', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949767, 'id': 8, 'gen': 258878, 'pc': '0000000080010eb8', 'rd': 1, 'res': 'ffffffffffffff24', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949838, 'id': 20, 'gen': 250770, 'pc': '0000000080010dfc', 'rd': 10, 'res': '0000000000000020', 'valid': 0, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+R {'c': 29949927, 'id': 8, 'gen': 258879, 'pc': '0000000080010ebc', 'rd': 1, 'res': '0000000080009fb8', 'valid': 1, 'issued': 1, 'drop': 0, 'ex': 0, 'replay': 0}
+focus_wb_tail
+W {'c': 29942698, 'port': 0, 'id': 8, 'gen': 258839, 'pc': '0000000080010e54', 'issued': 1, 'can': 0, 'data': '0000000080045d28', 'ex': 0}
+W {'c': 29942749, 'port': 2, 'id': 20, 'gen': 250733, 'pc': '0000000080010e80', 'issued': 1, 'can': 0, 'data': '0000000000000002', 'ex': 0}
+W {'c': 29942921, 'port': 0, 'id': 8, 'gen': 258840, 'pc': '0000000080010eb8', 'issued': 1, 'can': 0, 'data': '0000000080010ebc', 'ex': 0}
+W {'c': 29942992, 'port': 0, 'id': 20, 'gen': 250734, 'pc': '0000000080010dfc', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29943079, 'port': 2, 'id': 8, 'gen': 258841, 'pc': '0000000080010ebc', 'issued': 1, 'can': 0, 'data': '0000000080009fb8', 'ex': 0}
+W {'c': 29943152, 'port': 0, 'id': 20, 'gen': 250735, 'pc': '0000000080009fc2', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29943279, 'port': 2, 'id': 8, 'gen': 258842, 'pc': '00000000800097be', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29943458, 'port': 0, 'id': 8, 'gen': 258843, 'pc': '0000000080008df8', 'issued': 1, 'can': 0, 'data': '0000000080008dfa', 'ex': 0}
+W {'c': 29943523, 'port': 2, 'id': 20, 'gen': 250737, 'pc': '0000000080005dd4', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29943656, 'port': 0, 'id': 8, 'gen': 258844, 'pc': '0000000080003ca2', 'issued': 1, 'can': 0, 'data': '00000000800460f0', 'ex': 0}
+W {'c': 29943822, 'port': 0, 'id': 8, 'gen': 258845, 'pc': '0000000080008c52', 'issued': 1, 'can': 0, 'data': '0000000080045e38', 'ex': 0}
+W {'c': 29943888, 'port': 0, 'id': 20, 'gen': 250739, 'pc': '0000000080008c56', 'issued': 1, 'can': 0, 'data': '0000000080045e28', 'ex': 0}
+W {'c': 29944005, 'port': 2, 'id': 8, 'gen': 258846, 'pc': '0000000080003de0', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29944060, 'port': 2, 'id': 20, 'gen': 250740, 'pc': '0000000080005de4', 'issued': 1, 'can': 0, 'data': 'ffffffff803558ac', 'ex': 0}
+W {'c': 29944146, 'port': 2, 'id': 8, 'gen': 258847, 'pc': '00000000800004a4', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29944186, 'port': 2, 'id': 20, 'gen': 250741, 'pc': '00000000800004d4', 'issued': 1, 'can': 0, 'data': 'ffffffff812ed837', 'ex': 0}
+W {'c': 29944368, 'port': 0, 'id': 8, 'gen': 258848, 'pc': 'ffffffff803558c4', 'issued': 1, 'can': 0, 'data': 'ffffffff803558c6', 'ex': 0}
+W {'c': 29944549, 'port': 0, 'id': 8, 'gen': 258849, 'pc': 'ffffffff80006cd2', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29944680, 'port': 0, 'id': 8, 'gen': 258850, 'pc': '00000000800003f6', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29944784, 'port': 1, 'id': 20, 'gen': 250743, 'pc': '0000000080000420', 'issued': 1, 'can': 0, 'data': '7420656c62616e55', 'ex': 0}
+W {'c': 29944924, 'port': 1, 'id': 8, 'gen': 258851, 'pc': '0000000080000448', 'issued': 1, 'can': 0, 'data': 'ffffffff803558ac', 'ex': 0}
+W {'c': 29945018, 'port': 1, 'id': 20, 'gen': 250744, 'pc': '0000000080000462', 'issued': 1, 'can': 0, 'data': 'ffffffff812ed837', 'ex': 0}
+W {'c': 29945131, 'port': 0, 'id': 8, 'gen': 258852, 'pc': '0000000080005d7c', 'issued': 1, 'can': 0, 'data': '0000000080005d80', 'ex': 0}
+W {'c': 29945194, 'port': 0, 'id': 20, 'gen': 250745, 'pc': '0000000080005da6', 'issued': 1, 'can': 0, 'data': '0000000080005daa', 'ex': 0}
+W {'c': 29945274, 'port': 1, 'id': 8, 'gen': 258853, 'pc': '0000000080008d9c', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29945298, 'port': 2, 'id': 20, 'gen': 250746, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '0000000054494d45', 'ex': 0}
+W {'c': 29945411, 'port': 2, 'id': 8, 'gen': 258854, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '0000000000000010', 'ex': 0}
+W {'c': 29945492, 'port': 2, 'id': 20, 'gen': 250747, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '000000004442434e', 'ex': 0}
+W {'c': 29945726, 'port': 1, 'id': 20, 'gen': 250748, 'pc': '00000000800096e4', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29945813, 'port': 1, 'id': 8, 'gen': 258856, 'pc': '0000000080009722', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29945865, 'port': 0, 'id': 20, 'gen': 250749, 'pc': '00000000800097ce', 'issued': 1, 'can': 0, 'data': '00000000800097d2', 'ex': 0}
+W {'c': 29945974, 'port': 2, 'id': 8, 'gen': 258857, 'pc': '0000000080009f70', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29946121, 'port': 0, 'id': 8, 'gen': 258858, 'pc': '0000000080010e54', 'issued': 1, 'can': 0, 'data': '0000000080045d28', 'ex': 0}
+W {'c': 29946172, 'port': 2, 'id': 20, 'gen': 250751, 'pc': '0000000080010e80', 'issued': 1, 'can': 0, 'data': '0000000000000002', 'ex': 0}
+W {'c': 29946344, 'port': 0, 'id': 8, 'gen': 258859, 'pc': '0000000080010eb8', 'issued': 1, 'can': 0, 'data': '0000000080010ebc', 'ex': 0}
+W {'c': 29946415, 'port': 0, 'id': 20, 'gen': 250752, 'pc': '0000000080010dfc', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29946502, 'port': 2, 'id': 8, 'gen': 258860, 'pc': '0000000080010ebc', 'issued': 1, 'can': 0, 'data': '0000000080009fb8', 'ex': 0}
+W {'c': 29946575, 'port': 0, 'id': 20, 'gen': 250753, 'pc': '0000000080009fc2', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29946702, 'port': 2, 'id': 8, 'gen': 258861, 'pc': '00000000800097be', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29946881, 'port': 0, 'id': 8, 'gen': 258862, 'pc': '0000000080008df8', 'issued': 1, 'can': 0, 'data': '0000000080008dfa', 'ex': 0}
+W {'c': 29946946, 'port': 2, 'id': 20, 'gen': 250755, 'pc': '0000000080005dd4', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29947079, 'port': 0, 'id': 8, 'gen': 258863, 'pc': '0000000080003ca2', 'issued': 1, 'can': 0, 'data': '00000000800460f0', 'ex': 0}
+W {'c': 29947245, 'port': 0, 'id': 8, 'gen': 258864, 'pc': '0000000080008c52', 'issued': 1, 'can': 0, 'data': '0000000080045e38', 'ex': 0}
+W {'c': 29947311, 'port': 0, 'id': 20, 'gen': 250757, 'pc': '0000000080008c56', 'issued': 1, 'can': 0, 'data': '0000000080045e28', 'ex': 0}
+W {'c': 29947428, 'port': 2, 'id': 8, 'gen': 258865, 'pc': '0000000080003de0', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29947483, 'port': 2, 'id': 20, 'gen': 250758, 'pc': '0000000080005de4', 'issued': 1, 'can': 0, 'data': 'ffffffff803558ac', 'ex': 0}
+W {'c': 29947569, 'port': 2, 'id': 8, 'gen': 258866, 'pc': '00000000800004a4', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+W {'c': 29947609, 'port': 2, 'id': 20, 'gen': 250759, 'pc': '00000000800004d4', 'issued': 1, 'can': 0, 'data': 'ffffffff812ed837', 'ex': 0}
+W {'c': 29947791, 'port': 0, 'id': 8, 'gen': 258867, 'pc': 'ffffffff803558c4', 'issued': 1, 'can': 0, 'data': 'ffffffff803558c6', 'ex': 0}
+W {'c': 29947972, 'port': 0, 'id': 8, 'gen': 258868, 'pc': 'ffffffff80006cd2', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29948103, 'port': 0, 'id': 8, 'gen': 258869, 'pc': '00000000800003f6', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29948207, 'port': 1, 'id': 20, 'gen': 250761, 'pc': '0000000080000420', 'issued': 1, 'can': 0, 'data': '7420656c62616e55', 'ex': 0}
+W {'c': 29948347, 'port': 1, 'id': 8, 'gen': 258870, 'pc': '0000000080000448', 'issued': 1, 'can': 0, 'data': 'ffffffff803558ac', 'ex': 0}
+W {'c': 29948441, 'port': 1, 'id': 20, 'gen': 250762, 'pc': '0000000080000462', 'issued': 1, 'can': 0, 'data': 'ffffffff812ed837', 'ex': 0}
+W {'c': 29948554, 'port': 0, 'id': 8, 'gen': 258871, 'pc': '0000000080005d7c', 'issued': 1, 'can': 0, 'data': '0000000080005d80', 'ex': 0}
+W {'c': 29948617, 'port': 0, 'id': 20, 'gen': 250763, 'pc': '0000000080005da6', 'issued': 1, 'can': 0, 'data': '0000000080005daa', 'ex': 0}
+W {'c': 29948697, 'port': 1, 'id': 8, 'gen': 258872, 'pc': '0000000080008d9c', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29948721, 'port': 2, 'id': 20, 'gen': 250764, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '0000000054494d45', 'ex': 0}
+W {'c': 29948834, 'port': 2, 'id': 8, 'gen': 258873, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '0000000000000010', 'ex': 0}
+W {'c': 29948915, 'port': 2, 'id': 20, 'gen': 250765, 'pc': '0000000080008dc2', 'issued': 1, 'can': 0, 'data': '000000004442434e', 'ex': 0}
+W {'c': 29949149, 'port': 1, 'id': 20, 'gen': 250766, 'pc': '00000000800096e4', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29949236, 'port': 1, 'id': 8, 'gen': 258875, 'pc': '0000000080009722', 'issued': 1, 'can': 0, 'data': '0000000080045eb8', 'ex': 0}
+W {'c': 29949288, 'port': 0, 'id': 20, 'gen': 250767, 'pc': '00000000800097ce', 'issued': 1, 'can': 0, 'data': '00000000800097d2', 'ex': 0}
+W {'c': 29949397, 'port': 2, 'id': 8, 'gen': 258876, 'pc': '0000000080009f70', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29949544, 'port': 0, 'id': 8, 'gen': 258877, 'pc': '0000000080010e54', 'issued': 1, 'can': 0, 'data': '0000000080045d28', 'ex': 0}
+W {'c': 29949595, 'port': 2, 'id': 20, 'gen': 250769, 'pc': '0000000080010e80', 'issued': 1, 'can': 0, 'data': '0000000000000002', 'ex': 0}
+W {'c': 29949767, 'port': 0, 'id': 8, 'gen': 258878, 'pc': '0000000080010eb8', 'issued': 1, 'can': 0, 'data': '0000000080010ebc', 'ex': 0}
+W {'c': 29949838, 'port': 0, 'id': 20, 'gen': 250770, 'pc': '0000000080010dfc', 'issued': 1, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+W {'c': 29949925, 'port': 2, 'id': 8, 'gen': 258879, 'pc': '0000000080010ebc', 'issued': 1, 'can': 0, 'data': '0000000080009fb8', 'ex': 0}
+W {'c': 29949998, 'port': 0, 'id': 20, 'gen': 250771, 'pc': '0000000080009fc2', 'issued': 1, 'can': 0, 'data': '0000000000000001', 'ex': 0}
+zic_rows 28992 missing 2 wrap_count 4 counts [(('LD', 0, False), 23272), (('LW', 0, False), 1367), (('LW', 4, False), 965), (('LBU', 0, False), 754), (('LBU', 4, False), 437), (('LBU', 2, False), 410), (('LBU', 7, False), 382), (('LBU', 5, False), 265), (('LBU', 1, False), 230), (('LBU', 6, False), 215), (('LBU', 3, False), 214), (('LHU', 0, False), 206), (('LB', 0, False), 40), (('LB', 1, False), 34), (('LB', 2, False), 33), (('LB', 3, False), 32), (('LB', 5, False), 30), (('LB', 4, False), 28), (('LB', 6, False), 28), (('LB', 7, False), 27), (('LHU', 2, False), 8), (('LH', 6, False), 8), (('LWU', 0, False), 3), (('LW', 6, True), 2), (('LD', 6, True), 2)]
+wrap_tail
+Z (29823869, 18, 255847, 'ffffffff808000f6', 'LW', '0xffffffff8080013e', 6, '0xffffffff8080012e', '0x10')
+Z (29823879, 20, 250069, 'ffffffff8080010a', 'LD', '0xffffffff8080012e', 6, '0xffffffff8080012e', '0x0')
+Z (29823969, 0, 259845, 'ffffffff8080010a', 'LD', '0xffffffff8080012e', 6, '0xffffffff8080012e', '0x0')
+Z (29846583, 22, 249978, 'ffffffff80657bfc', 'LW', '0xffffffff80cd18fe', 6, '0xffffffff80cd18fe', '0x0')
+

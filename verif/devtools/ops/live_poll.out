@@ -1,0 +1,15 @@
+[15:53:17.916 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5mc12m9l
+[15:53:18.287 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+POLL wmwr 250:60527/300:-/350:- succ=- l2es 500:88347/550:-/600:-/650:- succ=- m8o 2174 m8b False lint run0 load 9.98
+POLL wmwr 250:60527/300:-/350:- succ=- l2es 500:88347/550:-/600:-/650:- succ=- m8o 2214 m8b False lint run0 load 10.08
+POLL wmwr 250:60527/300:-/350:- succ=- l2es 500:88347/550:-/600:-/650:- succ=- m8o 2259 m8b False lint run0 load 10.06
+POLL wmwr 250:60527/300:-/350:- succ=- l2es 500:88347/550:-/600:-/650:- succ=- m8o 2276 m8b False lint run0 load 9.97
+POLL wmwr 250:60527/300:-/350:- succ=- l2es 500:88347/550:-/600:-/650:- succ=- m8o 2294 m8b False lint run0 load 10.54
+POLL wmwr 250:60527/300:74367/350:- succ=- l2es 500:88347/550:97587/600:-/650:- succ=- m8o 2354 m8b False lint run0 load 10.71
+POLL wmwr 250:60527/300:74367/350:- succ=- l2es 500:88347/550:97587/600:-/650:- succ=- m8o 2396 m8b False lint run0 load 10.74
+POLL wmwr 250:60527/300:74367/350:- succ=- l2es 500:88347/550:97587/600:-/650:- succ=- m8o 2444 m8b False lint rc0 load 9.71
+POLL wmwr 250:60527/300:74367/350:- succ=- l2es 500:88347/550:97587/600:-/650:- succ=- m8o 2486 m8b False lint rc0 load 9.41
+POLL wmwr 250:60527/300:74367/350:- succ=- l2es 500:88347/550:97587/600:-/650:- succ=- m8o 2514 m8b False lint rc0 load 9.25
+
+STDERR mux_client_request_session: read from master failed: Connection reset by peer
+

@@ -1,0 +1,5 @@
+echo REMREPO
+ls /opt/testharness/repo 2>/dev/null | head -40
+ls -ld /opt/testharness/repo/verif/core-v-verif /opt/testharness/repo/verif/regress /opt/testharness/repo/core 2>&1
+ls /opt/testharness/repo/verif/regress/smoke-tests-cv64a6_imafdc_sv39.sh 2>&1
+ls -ld /opt/testharness/repo/verif/tests /opt/testharness/repo/verif/sim 2>&1

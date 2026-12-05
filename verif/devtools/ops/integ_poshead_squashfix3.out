@@ -1,0 +1,31 @@
+[02:20:29.191 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-edwuira8
+[02:20:29.341 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:20:29.998 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_integration.py (28008 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-integ-poshead-squashfix3/scripts/run_hyp8_integration.py
+[02:20:30.179 th-proxy] push done in 0.182s
+[02:20:35.186 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-integ-poshead-squashfix3-4nwv4k0c.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-integ-poshead-squashfix3/__th_py_runner__.py
+[02:20:35.361 th-proxy] push done in 0.175s
+[02:20:35.362 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-integ-poshead-squashfix3
+[02:21:05.397 th-proxy] still running... 30s elapsed
+[02:21:35.435 th-proxy] still running... 60s elapsed
+[02:22:05.476 th-proxy] still running... 90s elapsed
+[02:22:35.537 th-proxy] still running... 120s elapsed
+[02:23:05.595 th-proxy] still running... 150s elapsed
+[02:23:35.630 th-proxy] still running... 180s elapsed
+[02:24:05.670 th-proxy] still running... 210s elapsed
+[02:24:35.732 th-proxy] still running... 240s elapsed
+[02:25:05.769 th-proxy] still running... 270s elapsed
+[02:25:35.824 th-proxy] still running... 300s elapsed
+[02:26:05.903 th-proxy] still running... 331s elapsed
+[02:26:35.986 th-proxy] still running... 361s elapsed
+[02:27:06.032 th-proxy] still running... 391s elapsed
+[02:27:36.102 th-proxy] still running... 421s elapsed
+[02:28:06.214 th-proxy] still running... 451s elapsed
+[02:28:36.255 th-proxy] still running... 481s elapsed
+[02:29:06.313 th-proxy] still running... 511s elapsed
+[02:29:36.363 th-proxy] still running... 541s elapsed
+[02:30:06.402 th-proxy] still running... 571s elapsed
+[02:30:36.440 th-proxy] still running... 601s elapsed
+[02:31:06.480 th-proxy] still running... 631s elapsed
+[02:31:36.521 th-proxy] still running... 661s elapsed
+[02:31:50.497 th-proxy] py finished rc=0 in 675.1s
+[02:31:50.497 th-proxy] command completed rc=0 in 681.2s

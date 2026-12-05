@@ -1,0 +1,16 @@
+[14:58:56.402 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ow746mhs
+[14:58:56.564 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:58:57.562 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-nfi2xteo
+[14:58:57.731 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:58:58.243 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (25182 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstcrepeat-t1/scripts/run_hyp8_mc_directed.py
+[14:58:58.447 th-proxy] push done in 0.204s
+[14:58:59.307 th-proxy] push /mnt/e/cva6/th-py-runner-mc-iqkill-sstcrepeat-t1-7cxpups3.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstcrepeat-t1/__th_py_runner__.py
+[14:58:59.486 th-proxy] push done in 0.179s
+[14:58:59.488 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-iqkill-sstcrepeat-t1
+[14:59:00.429 th-proxy] py finished rc=0 in 0.9s
+[14:59:00.430 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstcrepeat-t1/output/ -> /home/etcim/cva6-remote-runs/mc-iqkill-sstcrepeat-t1
+[14:59:00.593 th-proxy] pull rc=0 in 0.163s
+[14:59:00.593 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-iqkill-sstcrepeat-t1
+[14:59:00.593 th-proxy] command completed rc=0 in 2.9s
+MODEL_READY hyp8-integ-poshead-iqkill 7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021
+LAUNCHING_DIRECTED mc-iqkill-sstcrepeat-t1

@@ -1,0 +1,26 @@
+[04:48:12.882 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-pjmvjxsg
+[04:48:13.032 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:48:13.525 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l3_pf_xpage_retry_remote.py (2572 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-userhint-leaf-t2/scripts/run_l3_pf_xpage_retry_remote.py
+[04:48:13.713 th-proxy] push done in 0.188s
+[04:48:14.046 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l3pf-userhint-leaf-t2-465rhvv9.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-userhint-leaf-t2/__th_py_runner__.py
+[04:48:14.383 th-proxy] push done in 0.336s
+[04:48:14.384 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l3pf-userhint-leaf-t2
+[04:48:26.858 th-proxy] py finished rc=0 in 12.5s
+[04:48:26.861 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-userhint-leaf-t2/output/ -> /mnt/e/cva6/.devin-tmp/userhint-leaf-out2
+rsync: [receiver] write failed on "/mnt/e/cva6/.devin-tmp/userhint-leaf-out2/mut_no_xpage/Vtb_g6lc_l3_pf_xpage_hyp8___024root__DepSet_h540f8a34__0__Slow.cpp": Input/output error (5)
+rsync error: error in file IO (code 11) at receiver.c(488) [receiver=3.2.7]
+[04:48:27.223 th-proxy] pull rc=11 in 0.362s
+Traceback (most recent call last):
+  File "/mnt/e/cva6/verif/regress/remote/testharness_proxy.py", line 3291, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/mnt/e/cva6/verif/regress/remote/testharness_proxy.py", line 3283, in main
+    rc = args.fn(rem, args)
+         ^^^^^^^^^^^^^^^^^^
+  File "/mnt/e/cva6/verif/regress/remote/testharness_proxy.py", line 2997, in cmd_py
+    rem.pull(f"{rundir}/output/", dest,
+  File "/mnt/e/cva6/verif/regress/remote/testharness_proxy.py", line 729, in pull
+    proc.check_returncode()
+  File "/usr/lib/python3.12/subprocess.py", line 502, in check_returncode
+    raise CalledProcessError(self.returncode, self.args, self.stdout,
+subprocess.CalledProcessError: Command '['rsync', '-az', '-e', 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ControlPath=/tmp/th-proxy-ssh-pjmvjxsg/cm-%r@%h:%p -F /home/etcim/.ssh/config -i /home/etcim/.ssh/id_ed25519 -o IdentitiesOnly=yes', 'ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-userhint-leaf-t2/output/', '/mnt/e/cva6/.devin-tmp/userhint-leaf-out2']' returned non-zero exit status 11.

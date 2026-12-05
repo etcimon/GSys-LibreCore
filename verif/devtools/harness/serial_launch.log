@@ -1,0 +1,16 @@
+[10:52:34.920 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-oropr6r9
+[10:52:35.226 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[10:52:38.106 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-9vq8csop
+[10:52:38.446 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[10:52:39.219 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (21193 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-serial-t1/scripts/run_hyp8_mc_directed.py
+[10:52:39.383 th-proxy] push done in 0.163s
+[10:52:41.651 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-serial-t1-jgnymcwo.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-serial-t1/__th_py_runner__.py
+[10:52:41.818 th-proxy] push done in 0.166s
+[10:52:41.822 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-serial-t1
+[10:52:42.049 th-proxy] py finished rc=1 in 0.2s
+[10:52:42.052 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-serial-t1/output/ -> /home/etcim/cva6-remote-runs/mc-directed-serial-t1
+[10:52:42.201 th-proxy] pull rc=0 in 0.149s
+[10:52:42.201 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-serial-t1
+[10:52:42.201 th-proxy] command completed rc=1 in 3.8s
+MODEL_READY hyp8-witness-hpdautopf-pfpace2 4268a6ab07cbbf37570e0d49a4bc1c662b18961f446e36e361317cbdf075c77c
+LAUNCHING_DIRECTED mc-directed-serial-t1

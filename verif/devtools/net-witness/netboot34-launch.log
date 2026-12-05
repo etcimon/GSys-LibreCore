@@ -1,0 +1,33 @@
+[07:26:28.047 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-sxh73m3a
+[07:26:28.265 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:26:29.029 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_integration.py (33741 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot34-f14fix-pgo-build/scripts/run_hyp8_integration.py
+[07:26:29.211 th-proxy] push done in 0.182s
+[07:26:32.157 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-net-netboot34-f14fix-pgo-build-y8ee13nd.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot34-f14fix-pgo-build/__th_py_runner__.py
+[07:26:32.338 th-proxy] push done in 0.181s
+[07:26:32.342 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-net-netboot34-f14fix-pgo-build
+[07:27:02.652 th-proxy] still running... 30s elapsed
+[07:27:32.687 th-proxy] still running... 60s elapsed
+[07:28:02.705 th-proxy] still running... 90s elapsed
+[07:28:32.720 th-proxy] still running... 120s elapsed
+[07:29:02.736 th-proxy] still running... 150s elapsed
+[07:29:32.755 th-proxy] still running... 180s elapsed
+[07:30:02.784 th-proxy] still running... 210s elapsed
+[07:30:32.799 th-proxy] still running... 240s elapsed
+[07:31:02.811 th-proxy] still running... 270s elapsed
+[07:31:32.831 th-proxy] still running... 300s elapsed
+[07:32:03.835 th-proxy] still running... 331s elapsed
+[07:32:33.847 th-proxy] still running... 362s elapsed
+[07:33:03.896 th-proxy] still running... 392s elapsed
+[07:33:33.907 th-proxy] still running... 422s elapsed
+[07:34:03.919 th-proxy] still running... 452s elapsed
+[07:34:33.941 th-proxy] still running... 482s elapsed
+[07:35:05.037 th-proxy] still running... 513s elapsed
+[07:35:35.065 th-proxy] still running... 543s elapsed
+[07:36:05.071 th-proxy] still running... 573s elapsed
+[07:36:35.103 th-proxy] still running... 603s elapsed
+[07:37:05.118 th-proxy] still running... 633s elapsed
+[07:37:35.181 th-proxy] still running... 663s elapsed
+[07:38:05.217 th-proxy] still running... 693s elapsed
+[07:38:35.249 th-proxy] still running... 723s elapsed
+[07:38:50.198 th-proxy] py finished rc=0 in 737.9s
+[07:38:50.199 th-proxy] command completed rc=0 in 741.9s

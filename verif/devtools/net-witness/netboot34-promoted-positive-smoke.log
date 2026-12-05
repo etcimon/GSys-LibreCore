@@ -1,0 +1,12 @@
+[07:53:28.705 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-h7c7v9rv
+[07:53:29.009 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+NET_WITNESS_WATCH_START 2026-12-03T12:53:30+00:00 tag=hyp8-net-netboot34-f14fix-pgo-build
+FINAL_MODEL_READY 2026-12-03T12:53:30+00:00 tag=hyp8-net-netboot34-f14fix-pgo-build
+BUILD_RC_hyp8_f14_store_offset=0 2026-12-03T12:53:30+00:00
+BUILD_RC_hyp8_net_virtio_mmio=0 2026-12-03T12:53:30+00:00
+BUILD_RC_hyp8_net_virtio_payload_coherence=0 2026-12-03T12:53:30+00:00
+RUN_RC_hyp8_f14_store_offset=0 verdict=PASS 2026-12-03T12:53:31+00:00
+RUN_RC_hyp8_net_virtio_mmio=0 verdict=PASS 2026-12-03T12:53:31+00:00
+RUN_RC_hyp8_net_virtio_payload_coherence=0 verdict=PASS 2026-12-03T12:53:39+00:00
+WITNESS_PASS 2026-12-03T12:53:39+00:00 tag=hyp8-net-netboot34-f14fix-pgo-build

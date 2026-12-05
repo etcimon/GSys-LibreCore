@@ -1,0 +1,117 @@
+====== q_witnesses ======
+[07:51:44.634 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-n1kc7gka
+[07:51:44.794 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:51:45.566 th-proxy] push /mnt/e/cva6/.devin-tmp/q_witnesses.sql (442 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:51:45.747 th-proxy] push done in 0.180s
+id   tag                                test  verdict     last_cycle  log_bytes   ingested_utc          n_uart  max_prog_cyc  n_hang
+---  ---------------------------------  ----  ----------  ----------  ----------  --------------------  ------  ------------  ------
+685  hyp8-witness-zicclsmfix            boot  no-shell    14000000    136366      2026-11-25T12:46:25Z  7                     9     
+684  hyp8-witness-zicclsm-all3          boot              11000000    115886      2026-11-25T12:46:25Z  0       11000000      9     
+682  hyp8-witness-zicclsm-all4          boot              8000000     99502       2026-11-25T12:26:11Z  0       8000000       9     
+655  hyp8-witness-physdbg               boot  wedged      16000000    5822454803  2026-11-24T22:40:17Z  8                     621   
+654  hyp8-witness-iqdump                boot  no-shell    15999986    205846      2026-11-24T18:56:44Z  8                     11    
+653  hyp8-witness-fast-coh              boot  incomplete  16000000    849237991   2026-11-24T15:44:00Z  8                     0     
+645  hyp8-witness-fast-wedge            boot  stopped     1395336     23625       2026-11-24T12:20:10Z  0                     0     
+642  hyp8-witness-fast-openwrt          boot  no-shell    49999986    536428      2026-11-24T11:19:43Z  8       49500000      11    
+429  hyp8-witness-zicclsmfix-cycprog13  boot              2057624     130259      2026-11-23T03:50:05Z  0       2000000       0     
+428  hyp8-witness-zicclsmfix-bounded1m  boot              1952916     135031      2026-11-23T03:50:05Z  0       1750000       0     
+149  hyp8-witness-simd-isa              boot              0           2542        2026-11-22T15:19:52Z  0                     0     
+148  hyp8-witness-cycprog13             boot  stopped     3501503     208142      2026-11-22T15:19:52Z  0       3500000       3     
+====== q_threads_recent ======
+[07:51:46.018 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-d5oflnr4
+[07:51:46.190 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:51:46.628 th-proxy] push /mnt/e/cva6/.devin-tmp/q_threads_recent.sql (231 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:51:46.831 th-proxy] push done in 0.202s
+tag                        test  core  hart  retired  ipc    last_cycle  max_gap  wfi
+-------------------------  ----  ----  ----  -------  -----  ----------  -------  ---
+hyp8-witness-zicclsmfix    boot  0     0     4843283  0.346  14000000                
+hyp8-witness-zicclsmfix    boot  0     1     377079   0.027  14000000                
+hyp8-witness-zicclsmfix    boot  1     0     357954   0.026  14000000                
+hyp8-witness-zicclsmfix    boot  1     1     355889   0.025  14000000                
+hyp8-witness-zicclsmfix    boot  2     0     358034   0.026  14000000                
+hyp8-witness-zicclsmfix    boot  2     1     355971   0.025  14000000                
+hyp8-witness-zicclsmfix    boot  3     0     358115   0.026  14000000                
+hyp8-witness-zicclsmfix    boot  3     1     356073   0.025  14000000                
+hyp8-witness-zicclsm-all3  boot  0     0     3576910  0.314  11000000                
+hyp8-witness-zicclsm-all3  boot  0     1     377093   0.038  11000000                
+hyp8-witness-zicclsm-all3  boot  1     0     357969   0.036  11000000                
+hyp8-witness-zicclsm-all3  boot  1     1     355906   0.036  11000000                
+hyp8-witness-zicclsm-all3  boot  2     0     358051   0.036  11000000                
+hyp8-witness-zicclsm-all3  boot  2     1     355988   0.036  11000000                
+hyp8-witness-zicclsm-all3  boot  3     0     358131   0.036  11000000                
+hyp8-witness-zicclsm-all3  boot  3     1     356091   0.036  11000000                
+hyp8-witness-zicclsm-all4  boot        1     355971   0.044  8000000                 
+hyp8-witness-zicclsm-all4  boot  0     0     2261802  0.283  8000000                 
+hyp8-witness-zicclsm-all4  boot  0     1     377079   0.047  8000000                 
+hyp8-witness-zicclsm-all4  boot  1     0     357954   0.045  8000000                 
+hyp8-witness-zicclsm-all4  boot  1     1     355889   0.044  8000000                 
+hyp8-witness-zicclsm-all4  boot  2     0     358034   0.045  8000000                 
+hyp8-witness-zicclsm-all4  boot  2     1     355988   0.059  8000000                 
+hyp8-witness-zicclsm-all4  boot  3     0     358131   0.06   8000000                 
+hyp8-witness-zicclsm-all4  boot  3     1     356091   0.059  8000000                 
+hyp8-witness-physdbg       boot  0     0     5022808  0.314  15999986                
+hyp8-witness-physdbg       boot  0     1     377079   0.024  15999986                
+hyp8-witness-physdbg       boot  1     0     357954   0.023  15799986                
+hyp8-witness-physdbg       boot  1     1     355889   0.023  15799986                
+hyp8-witness-physdbg       boot  2     0     358034   0.023  15799986                
+hyp8-witness-physdbg       boot  2     1     355971   0.023  15799986                
+hyp8-witness-physdbg       boot  3     0     358115   0.023  15799986                
+hyp8-witness-physdbg       boot  3     1     356073   0.023  15799986                
+hyp8-witness-iqdump        boot  0     0     5022808  0.314  15999986                
+hyp8-witness-iqdump        boot  0     1     377079   0.024  15999986                
+hyp8-witness-iqdump        boot  1     0     357954   0.023  15799986                
+hyp8-witness-iqdump        boot  1     1     355889   0.023  15799986                
+hyp8-witness-iqdump        boot  2     0     358034   0.023  15799986                
+hyp8-witness-iqdump        boot  2     1     355971   0.023  15799986                
+hyp8-witness-iqdump        boot  3     0     358115   0.023  15799986                
+====== q_l2_l3_ratios ======
+[07:51:47.091 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-is25l2zr
+[07:51:47.261 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:51:47.716 th-proxy] push /mnt/e/cva6/.devin-tmp/q_l2_l3_ratios.sql (1049 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:51:47.896 th-proxy] push done in 0.179s
+tag                                  test                    l2_hit  l2_miss  l2_byp  l2_wupd  l2_sinv  l2_lhold  l2_hr1  l2_hr2  l3_hit  l3_miss
+-----------------------------------  ----------------------  ------  -------  ------  -------  -------  --------  ------  ------  ------  -------
+hyp8-witness-fast-openwrt            boot                    48471   968      269834  247950   23       21        21      0       2       941    
+hyp8-witness-fast-coh                boot                    48471   968      269834  247950   23       21        21      0       2       941    
+hyp8-witness-iqdump                  boot                    48471   968      269834  247950   23       21        21      0       2       941    
+hyp8-witness-physdbg                 boot                    48471   968      269834  247950   23       21        21      0       2       941    
+mc-cycq2-l3-t1                       mc_l3_stride_scan       27      16389    8227    0        0        0         0       0       8193    8196   
+mc-cycq2-l2hot-t1                    mini_l2_hot_scan        5953    13324    8752    0        0        0         0       0       1025    12299  
+mc-pipefix-cov-t1                    mc_chase                32      8197     8227    0        0        0         0       0       1       8196   
+mc-casack2-l2hot-t1                  mini_l2_hot_scan        369     4105     8744    0        0        0         0       0       1       4104   
+mc-coverage-t2                       mini_l2_hot_scan        369     4105     8744    0        0        0         0       0       1       4104   
+mc-pipefix-coh-t1                    mc_store_load_new_line  27      4099     4132    0        0        0         0       0       0       4099   
+hyp8-mc-manual                       mc_store_load_new_line  27      4099     4132    0        0        0         0       0       0       4099   
+mc-pipefix-coh-t1                    mc_l2_write_read        6047    2051     8228    6144     0        0         0       0       0       2051   
+mc-coverage-t1                       mc_store_load_new_line  6       811      818     0        0        0         0       0       0       811    
+mc-smtt0fix-wall-t2                  mc_store_load_new_line  6       737      745     0        0        0         0       0       0       737    
+mc-casack2-l3-t1                     mc_l3_stride_scan       25      553      8228    0        0        0         0       0       0       553    
+mc-casack2-l3trace-t1                mc_l3_stride_scan       7       553      8201    0        0        0         0       0       0       553    
+mc-casack2-l3trace2-t1               mc_l3_stride_scan       7       548      8201    0        0        0         0       0       0       548    
+mc-coverage-t2                       mc_wrongpath_window     1331    476      362     1        0        0         0       0       0       476    
+mc-directed-oool3                    mc_wrongpath_window     1331    476      362     1        0        0         0       0       0       476    
+hyp8-bootprobe-pipefix-2m            boot                    3031    245      22279   20593    2        0         0       0       0       244    
+hyp8-witness-fast-wedge              boot                    1778    218      15796   14116    2        0         0       0       0       217    
+hyp8-osbi-mc-rfix131a-stgfwd-wt1     boot                    1236    194      11706   10052    0        0         0       0       0       188    
+hyp8-osbi-mc-rfix131a-cycprog-smoke  boot                    582     143      6614    4966     0        0         0       0       0       137    
+hyp8-witness-cycprog13               boot                    582     143      6614    4966     0        0         0       0       0       137    
+hyp8-bootprobe-cycq2-t1              boot                    782     115      5177    3553     2        0         0       0       0       114    
+====== q_replay_cmp ======
+[07:51:48.251 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-fwblji13
+[07:51:48.436 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:51:48.876 th-proxy] push /mnt/e/cva6/.devin-tmp/q_replay_cmp.sql (367 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:51:49.056 th-proxy] push done in 0.179s
+tag                                     cycle      hart  ret       flush_cyc  lu_replay  mem_viol  ldbuf_full
+--------------------------------------  ---------  ----  --------  ---------  ---------  --------  ----------
+hyp8-osbi-scalar-r127m                  100000000  0     27067651  172489     37         5551      313       
+hyp8-osbi-scalar-r129-deep              100000000  0     27067657  172489     37         5551      313       
+hyp8-osbi-scalar-r129b-mmustaged-diag2  100000000  0     26292056  202229     7112       12618     276       
+hyp8-osbi-scalar-r127m                  200000000  0     57387687  244379     37         5551      397       
+hyp8-osbi-scalar-r129-deep              200000000  0     57387693  244379     37         5551      397       
+hyp8-osbi-scalar-r129b-mmustaged-diag2  200000000  0     56202700  281979     10579      16085     292       
+hyp8-osbi-scalar-r127m                  300000000  0     85860795  409738     41         7697      996       
+hyp8-osbi-scalar-r129-deep              300000000  0     85860801  409738     41         7697      996       
+hyp8-osbi-scalar-r129b-mmustaged-diag2  300000000  0     84330151  448363     13574      21210     892       
+hyp8-osbi-scalar-r127m                  316000000  0     89498766  476092     77         8644      1452      
+hyp8-osbi-scalar-r129-deep              316000000  0     89498772  476092     77         8644      1452      
+hyp8-osbi-scalar-r129b-mmustaged-diag2  316000000  0     88298138  492945     14041      22004     1151      

@@ -1,0 +1,29 @@
+[01:00:40.933 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-9u13no96
+[01:00:41.448 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[01:00:42.755 th-proxy] push E:\cva6\verif\regress\remote\run_fetch_formal.py (15909 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/scripts/run_fetch_formal.py
+[01:00:43.369 th-proxy] push done in 0.614s (base64 fallback)
+[01:00:43.369 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\ariane_pkg.sv (30245 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/ariane_pkg.sv
+[01:00:44.000 th-proxy] push done in 0.631s (base64 fallback)
+[01:00:44.001 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\riscv_pkg.sv (38986 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/riscv_pkg.sv
+[01:00:44.581 th-proxy] push done in 0.581s (base64 fallback)
+[01:00:44.582 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\g6lc_fetch_pkg.sv (17064 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/g6lc_fetch_pkg.sv
+[01:00:45.186 th-proxy] push done in 0.605s (base64 fallback)
+[01:00:45.187 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\config_pkg.sv (81385 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/config_pkg.sv
+[01:00:45.837 th-proxy] push done in 0.650s (base64 fallback)
+[01:00:45.837 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\g6lc64_smt2_config_pkg.sv (13403 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/g6lc64_smt2_config_pkg.sv
+[01:00:46.522 th-proxy] push done in 0.685s (base64 fallback)
+[01:00:46.522 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\cva6_fifo_v3.sv (10617 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/cva6_fifo_v3.sv
+[01:00:47.115 th-proxy] push done in 0.593s (base64 fallback)
+[01:00:47.115 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\instr_queue.sv (34054 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/instr_queue.sv
+[01:00:47.706 th-proxy] push done in 0.590s (base64 fallback)
+[01:00:47.706 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\g6lc_fetch_iq_order_props.sv (15038 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/g6lc_fetch_iq_order_props.sv
+[01:00:48.290 th-proxy] push done in 0.584s (base64 fallback)
+[01:00:48.291 th-proxy] push E:\cva6\.devin-tmp\iqorder-sat-closure\g6lc_fetch_iq_order.sby (1486 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/data/g6lc_fetch_iq_order.sby
+[01:00:48.853 th-proxy] push done in 0.563s (base64 fallback)
+[01:00:48.855 th-proxy] push E:\cva6\th-py-runner-g6lc-iqorder-satprove-neg-r1-n4ktnrq4.py (2498 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-neg-r1/__th_py_runner__.py
+[01:00:49.400 th-proxy] push done in 0.546s (base64 fallback)
+[01:00:49.401 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/g6lc-iqorder-satprove-neg-r1
+mux_client_request_session: read from master failed: Connection reset by peer
+[01:00:57.865 th-proxy] py finished rc=0 in 8.5s
+[01:00:57.865 th-proxy] command completed rc=0 in 16.4s

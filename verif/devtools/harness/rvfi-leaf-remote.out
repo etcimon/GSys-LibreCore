@@ -1,0 +1,12 @@
+[12:35:38.980 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-isbk_30_
+[12:35:39.302 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:35:40.080 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/third_party/core/g6lc_rvfi.sv (84856 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/third_party/core/g6lc_rvfi.sv
+[12:35:40.274 th-proxy] push done in 0.194s
+[12:35:40.276 th-proxy] push /mnt/e/cva6/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv (7986 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv
+[12:35:40.469 th-proxy] push done in 0.192s
+[12:35:40.472 th-proxy] push /mnt/e/cva6/verif/tb/core/run-rvfi-n1n2-hyp8.sh (2142 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/verif/tb/core/run-rvfi-n1n2-hyp8.sh
+[12:35:40.656 th-proxy] push done in 0.184s
+rc 0
+SKIP no hyp8 RVFI
+
+

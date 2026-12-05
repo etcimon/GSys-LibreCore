@@ -1,0 +1,5 @@
+HPDCACHE prefetch witness preparation state:
+- config copy ready: .devin-tmp/g6lc64_hyp8_mc_config_pkg.hpdpf.sv
+- HPDCACHE_WT + HwPrefetchEn=1 + HwPrefetchStreams=4
+- do not launch until WT hit-rate baseline and exact telemetry capacity are known
+- intended base closure: closure-mc-hitmaxl2es-l2pfevict-l3d8q0, replacing only the hyp8_mc config copy in a witness closure

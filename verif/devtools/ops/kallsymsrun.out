@@ -1,0 +1,45 @@
+[19:14:14.458 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-i4zf4nck
+[19:14:14.935 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+RC:1
+[+] Found kallsyms_num_syms at file offset 0x00e00368
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/scripts/kallsyms_finder.py", line 111, in <module>
+    main()
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/scripts/kallsyms_finder.py", line 71, in main
+    kallsyms = KallsymsFinder(
+               ^^^^^^^^^^^^^^^
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/core/kallsyms.py", line 275, in __init__
+    self.find_kallsyms_addresses_or_symbols()
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/core/kallsyms.py", line 1464, in find_kallsyms_addresses_or_symbols
+    position += -position % align_size
+                ^^^^^^^^^
+TypeError: bad operand type for unary -: 'NoneType'
+Error in sys.excepthook:
+Traceback (most recent call last):
+  File "/usr/lib/python3/dist-packages/apport_python_hook.py", line 228, in partial_apport_excepthook
+    return apport_excepthook(binary, exc_type, exc_obj, exc_tb)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3/dist-packages/apport_python_hook.py", line 114, in apport_excepthook
+    report["ExecutableTimestamp"] = str(int(os.stat(binary).st_mtime))
+                                            ^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/opt/testharness/v2e-min/-m'
+
+Original exception was:
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/scripts/kallsyms_finder.py", line 111, in <module>
+    main()
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/scripts/kallsyms_finder.py", line 71, in main
+    kallsyms = KallsymsFinder(
+               ^^^^^^^^^^^^^^^
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/core/kallsyms.py", line 275, in __init__
+    self.find_kallsyms_addresses_or_symbols()
+  File "/opt/testharness/v2e-min/vmlinux_to_elf/core/kallsyms.py", line 1464, in find_kallsyms_addresses_or_symbols
+    position += -position % align_size
+                ^^^^^^^^^
+TypeError: bad operand type for unary -: 'NoneType'
+ls: cannot access '/opt/testharness/v2e-min/openwrt.kallsyms*': No such file or directory

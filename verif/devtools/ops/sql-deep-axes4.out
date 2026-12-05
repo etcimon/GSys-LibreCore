@@ -1,0 +1,105 @@
+====== q_witnesses ======
+[08:21:09.830 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-elh7vjk8
+[08:21:09.987 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[08:21:10.736 th-proxy] push /mnt/e/cva6/.devin-tmp/q_witnesses.sql (442 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[08:21:10.898 th-proxy] push done in 0.162s
+id   tag                                test  verdict     last_cycle  log_bytes   ingested_utc          n_uart  max_prog_cyc  n_hang
+---  ---------------------------------  ----  ----------  ----------  ----------  --------------------  ------  ------------  ------
+687  hyp8-witness-zicclsmfix            boot  no-shell    14000000    140462      2026-11-25T13:11:43Z  10                    9     
+686  hyp8-witness-zicclsm-all4          boot              9000000     103598      2026-11-25T13:11:43Z  0       9000000       9     
+684  hyp8-witness-zicclsm-all3          boot              11000000    115886      2026-11-25T12:46:25Z  0       11000000      9     
+655  hyp8-witness-physdbg               boot  wedged      16000000    5822454803  2026-11-24T22:40:17Z  8                     621   
+654  hyp8-witness-iqdump                boot  no-shell    15999986    205846      2026-11-24T18:56:44Z  8                     11    
+653  hyp8-witness-fast-coh              boot  incomplete  16000000    849237991   2026-11-24T15:44:00Z  8                     0     
+645  hyp8-witness-fast-wedge            boot  stopped     1395336     23625       2026-11-24T12:20:10Z  0                     0     
+642  hyp8-witness-fast-openwrt          boot  no-shell    49999986    536428      2026-11-24T11:19:43Z  8       49500000      11    
+429  hyp8-witness-zicclsmfix-cycprog13  boot              2057624     130259      2026-11-23T03:50:05Z  0       2000000       0     
+428  hyp8-witness-zicclsmfix-bounded1m  boot              1952916     135031      2026-11-23T03:50:05Z  0       1750000       0     
+149  hyp8-witness-simd-isa              boot              0           2542        2026-11-22T15:19:52Z  0                     0     
+148  hyp8-witness-cycprog13             boot  stopped     3501503     208142      2026-11-22T15:19:52Z  0       3500000       3     
+====== q_pcsample ======
+[08:21:11.155 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-0th3g5nx
+[08:21:11.316 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[08:21:11.791 th-proxy] push /mnt/e/cva6/.devin-tmp/q_pcsample.sql (256 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[08:21:12.015 th-proxy] push done in 0.224s
+tag                                     region    priv  samples  dist_pc  c0          c1        
+--------------------------------------  --------  ----  -------  -------  ----------  ----------
+hyp8-osbi-scalar-r127m                  kernel    1     13830    5378     30000000    1530000169
+hyp8-osbi-scalar-r128b                  kernel    1     9696     3626     30000000    1070000255
+hyp8-osbi-scalar-r129-deep              kernel    1     3024     1792     30000000    375000403 
+hyp8-osbi-scalar-r129b-mmustaged-diag2  kernel    1     2757     1790     25000022    315000325 
+hyp8-osbi-scalar-r127m                  firmware  3     709      515      391         1475000262
+hyp8-osbi-scalar-r128b                  firmware  3     619      482      391         365000323 
+hyp8-osbi-scalar-r129-deep              firmware  3     619      482      391         365000321 
+hyp8-osbi-scalar-r129b-mmustaged-diag2  firmware  3     310      286      391         260000385 
+hyp8-osbi-scalar-r127m                  user      0     240      179      1440000010  1535000315
+hyp8-osbi-scalar-r127m                  rom       3     5        5        313         341       
+hyp8-osbi-scalar-r128b                  rom       3     5        5        313         341       
+hyp8-osbi-scalar-r129-deep              rom       3     5        5        313         341       
+hyp8-osbi-scalar-r129b-mmustaged-diag2  rom       3     5        5        313         341       
+====== q_hotpcs ======
+[08:21:12.309 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-9d4iww5i
+[08:21:12.499 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[08:21:13.069 th-proxy] push /mnt/e/cva6/.devin-tmp/q_hotpcs.sql (231 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[08:21:13.279 th-proxy] push done in 0.210s
+pc                priv  region  n   c0         c1        
+----------------  ----  ------  --  ---------  ----------
+ffffffff80657c00  1     kernel  55  70000018   1235000173
+ffffffff80657c04  1     kernel  53  70000018   1235000155
+ffffffff80657c06  1     kernel  52  70000000   1235000156
+ffffffff80657bfc  1     kernel  51  70000005   1235000161
+ffffffff80657bfe  1     kernel  51  70000005   1235000161
+ffffffff80287f6e  1     kernel  33  620000260  1190000465
+ffffffff80287f90  1     kernel  32  620000344  1190000112
+ffffffff80287fb4  1     kernel  32  620000436  1190000204
+ffffffff80287f7e  1     kernel  31  620000303  1190000071
+ffffffff80287fda  1     kernel  31  620000082  1190000287
+ffffffff80287f5c  1     kernel  30  620000169  1190000374
+ffffffff80287f64  1     kernel  30  620000185  1190000390
+ffffffff80287f68  1     kernel  30  620000204  1190000409
+ffffffff80287f76  1     kernel  30  620000284  1190000052
+ffffffff80287f7a  1     kernel  30  620000294  1190000062
+ffffffff80287f80  1     kernel  30  620000313  1190000081
+ffffffff80287f88  1     kernel  30  620000332  1190000100
+ffffffff80287f98  1     kernel  30  620000356  1190000124
+ffffffff80287fa2  1     kernel  30  620000377  1190000145
+ffffffff80287fa6  1     kernel  30  620000395  1190000163
+ffffffff80287fb6  1     kernel  30  620000008  1190000213
+ffffffff80287fd0  1     kernel  30  620000057  1190000262
+ffffffff80287fd8  1     kernel  30  620000072  1190000277
+ffffffff80287fe4  1     kernel  30  620000101  1190000306
+ffffffff80287fe6  1     kernel  30  620000145  1190000350
+====== q_r127m_stalls ======
+[08:21:13.711 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-hzr4zjrq
+[08:21:13.948 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[08:21:14.450 th-proxy] push /mnt/e/cva6/.devin-tmp/q_r127m_stalls.sql (267 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[08:21:14.639 th-proxy] push done in 0.189s
+tag                     cycle       ret        ipc    detail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 
+----------------------  ----------  ---------  -----  -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+hyp8-osbi-scalar-r127m  100000000   27067651   0.271  [stall-census] periodic cyc=100000000 hart=0 ret=27067651 ack_cyc=18945455 ack_full=8122196 ipc=0.271 | retired ld=3662314 st=2455791 alu=18199743 br=2689205 mul=4088 csr=56466 fpu=44 oth=0 | empty=4176162 (flush 134348) | notissued ld=788624 st=2557091 alu=11954773 br=2821283 mul=14035 csr=132229 fpu=135 oth=0 | inflight ld=9371883 st=10960242 alu=28514152 br=4114679 mul=40100 csr=112658 fpu=185 oth=0 | held st_sb=4958460 ex=2038 csr=131499 halt=0 oth=269969                                        
+hyp8-osbi-scalar-r127m  300000000   85860795   0.286  [stall-census] periodic cyc=300000000 hart=0 ret=85860795 ack_cyc=61139608 ack_full=24721187 ipc=0.286 | retired ld=8372994 st=5931709 alu=66534146 br=4882158 mul=12406 csr=127338 fpu=44 oth=0 | empty=10486798 (flush 321256) | notissued ld=1970404 st=6740731 alu=35019454 br=4862270 mul=45456 csr=268903 fpu=135 oth=0 | inflight ld=27542621 st=25509374 alu=105761941 br=6991007 mul=124132 csr=226258 fpu=185 oth=0 | held st_sb=12181286 ex=6373 csr=286574 halt=0 oth=515234                               
+hyp8-osbi-scalar-r127m  600000000   161796857  0.27   [stall-census] periodic cyc=600000000 hart=0 ret=161796857 ack_cyc=115874884 ack_full=45921973 ipc=0.270 | retired ld=16713068 st=12252467 alu=122592447 br=9660806 mul=69207 csr=508818 fpu=44 oth=0 | empty=31652762 (flush 1339912) | notissued ld=5830310 st=13866833 alu=65499869 br=10387342 mul=154872 csr=1123652 fpu=135 oth=0 | inflight ld=62682878 st=51567902 alu=194800055 br=14979591 mul=455385 csr=998958 fpu=185 oth=0 | held st_sb=26077101 ex=24139 csr=1139687 halt=0 oth=1543548                 
+hyp8-osbi-scalar-r127m  1000000000  261487503  0.261  [stall-census] periodic cyc=1000000000 hart=0 ret=261487503 ack_cyc=187320250 ack_full=74167253 ipc=0.261 | retired ld=47021455 st=30790062 alu=170567241 br=12234960 mul=298170 csr=575571 fpu=44 oth=0 | empty=49619494 (flush 3032428) | notissued ld=12890773 st=26445166 alu=100265581 br=13516578 mul=1017476 csr=1333667 fpu=135 oth=0 | inflight ld=143685636 st=118856312 alu=257650097 br=19175268 mul=1741022 csr=1168979 fpu=185 oth=0 | held st_sb=58539709 ex=32831 csr=1407345 halt=0 oth=2301068       
+hyp8-osbi-scalar-r127m  1500000000  366494728  0.244  [stall-census] periodic cyc=1500000000 hart=0 ret=366494728 ack_cyc=263241068 ack_full=103253660 ipc=0.244 | retired ld=72623682 st=47591975 alu=224151241 br=20694464 mul=490341 csr=942981 fpu=44 oth=0 | empty=98129220 (flush 5970446) | notissued ld=23930632 st=40235153 alu=143601708 br=25724291 mul=1645644 csr=2605566 fpu=135 oth=1 | inflight ld=232672528 st=182583928 alu=336406252 br=36455996 mul=3066683 csr=2142991 fpu=185 oth=0 | held st_sb=93755564 ex=66724 csr=2970403 halt=0 oth=4794882      
+hyp8-osbi-scalar-r127m  2670000000  382156493  0.143  [stall-census] periodic cyc=2670000000 hart=0 ret=382156493 ack_cyc=274898319 ack_full=107258174 ipc=0.143 | retired ld=76407215 st=49817235 alu=231006854 br=23182657 mul=535558 csr=1206930 fpu=44 oth=0 | empty=116027612 (flush 6887383) | notissued ld=27709268 st=42908834 alu=151351295 br=29694576 mul=1773380 csr=3457740 fpu=135 oth=2 | inflight ld=252312257 st=191671616 alu=348197294 br=42004245 mul=3461276 csr=2817843 fpu=185 oth=0 | held st_sb=101005633 ex=87410 csr=1067844196 halt=0 oth=5889501
+====== LIVE ZICCLSMFIX UART ======
+<string>:1: SyntaxWarning: invalid escape sequence '\ '
+[08:21:14.910 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-bbw23_xl
+[08:21:15.115 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+140462 2026-11-25 13:08:37.926035347 +0000
+
+OpenSBI v1.5
+   ____                    _____ ____ _____
+  / __ \                  / ____|  _ \_   _|
+ | |  | |_ __   ___ _ __ | (___ | |_) || |
+ | |  | | '_ \ / _ \ '_ \ \___ \|  _ < | |
+ | |__| | |_) |  __/ | | |____) | |_) || |_
+  \____/| .__/ \___|_| |_|_____/|____/_____|
+        | |
+        |_|
+
+
+ 951101   44080  199 /opt/testharness/runs/hyp8-zicclsmfix-t2/output/model/Variane_testharness +tohost_addr=0x80041730 +
+1054462   37028  199 /opt/testharness/runs/hyp8-zicclsm-all-t3/output/model/Variane_testharness +tohost_addr=0x80041730 
+1107265   30007  199 /opt/testharness/runs/hyp8-zicclsm-all-t4/output/model/Variane_testharness +tohost_addr=0x80041730 
+

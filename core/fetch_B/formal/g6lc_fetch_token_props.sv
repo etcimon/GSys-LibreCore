@@ -181,6 +181,7 @@ module g6lc_fetch_token_props #(
       .clk_i,
       .rst_ni,
       .boot_addr_i,
+      .flush_bp_i      (1'b0),
       .flush_i,
       .halt_i,
       .halt_frontend_i (1'b0),
@@ -189,6 +190,7 @@ module g6lc_fetch_token_props #(
       .commit_hart_i   ('0),
       .pc_commit_i,
       .mem_replay_pc_i (1'b0),
+      .commit_step_i  (1'b0),
       .ex_valid_i,
       .resolved_branch_i,
       .eret_i,
@@ -203,6 +205,7 @@ module g6lc_fetch_token_props #(
       .peer_restart_pc_i    ('0),
       .icache_dreq_i,
       .icache_dreq_o,
+      .icache_ready_i (rsp_ready_i),
       .fetch_entry_o,
       .fetch_entry_valid_o,
       .fetch_entry_ready_i

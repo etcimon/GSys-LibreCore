@@ -1,0 +1,22 @@
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:64:45: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_peripherals'
+   64 |       if ((regions[i].base & 64'(word_bytes - 1)) != 0 ||
+      |                                             ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.020
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:65:46: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_peripherals'
+   65 |           (regions[i].bytes & 64'(word_bytes - 1)) != 0 ||
+      |                                              ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:66:47: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_peripherals'
+   66 |           (regions[i].offset & 64'(word_bytes - 1)) != 0) return MapRegionAlign;
+      |                                               ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:98:56: Operator SUB expects 68 bits on the LHS, but LHS's SEL generates 64 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_peripherals'
+   98 |         total = total + TotalWidth'(slots[i].ram_bytes - slots[i].reserved_bytes);
+      |                                                        ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:98:56: Operator SUB expects 68 bits on the RHS, but RHS's SEL generates 64 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_peripherals'
+   98 |         total = total + TotalWidth'(slots[i].ram_bytes - slots[i].reserved_bytes);
+      |                                                        ^

@@ -1,0 +1,10 @@
+AUTO_WAIT hyp8-witness-l3pf4xpgqr-l2pfonly -> mc-directed-l2pfonly-t1 tests=mc_boot_sanity mc_l3_stride_scan mc_l2_write_read
+[04:12:51.710 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ohpeyplo
+[04:12:51.869 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-l3pf4xpgqr-l2pfonly READY
+AUTO_LAUNCH python3 .devin-tmp/run_directed_model.py hyp8-witness-l3pf4xpgqr-l2pfonly mc-directed-l2pfonly-t1 mc_boot_sanity mc_l3_stride_scan mc_l2_write_read
+[04:12:52.484 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-l2ig73ck
+[04:12:52.498 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
+[04:12:53.227 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
+ubuntu@148.113.222.95: Permission denied (publickey).
+AUTO_DONE rc=1

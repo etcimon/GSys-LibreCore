@@ -14,6 +14,10 @@ import time
 import re
 
 
+def formal_tool(name):
+    fixed = Path('/opt/testharness/toolchains/formal/bin') / name
+    return str(fixed) if fixed.is_file() else name
+
 def sat_profile(formal, name):
     task = (formal / (name + '.sby')).read_text()
     script = task.split('[script]\n', 1)[1].split('[files]', 1)[0]
@@ -72,7 +76,7 @@ def sat_cover(formal, out, name, task_timeout):
         if remaining <= 0:
             return 124
         with logfile.open('w') as log:
-            proc = subprocess.Popen(['yosys', '-s', str(script)], cwd=work, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            proc = subprocess.Popen([formal_tool('yosys'), '-s', str(script)], cwd=work, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 return proc.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
@@ -124,7 +128,7 @@ def sat_prove(formal, out, name, task_timeout):
         script += 'sat -seq 1 -tempinduct -maxsteps 4 -set-assumes -prove-asserts -show-ports -dump_vcd induction.vcd -verify\n'
     (work / 'prove.ys').write_text(script)
     with (work / 'proof.log').open('w') as log:
-        proc = subprocess.Popen(['yosys', '-s', 'prove.ys'], cwd=work, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen([formal_tool('yosys'), '-s', 'prove.ys'], cwd=work, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             rc = proc.wait(timeout=task_timeout)
         except subprocess.TimeoutExpired:
@@ -156,7 +160,7 @@ def token_bmc(formal, out, task_timeout):
                               "originalSha256": hashlib.sha256(original.encode()).hexdigest()}
     log_path = out / "g6lc_fetch_token-bmc.log"
     with log_path.open("w") as log:
-        proc = subprocess.Popen(["sby", "-f", "g6lc_fetch_token.sby"], cwd=formal,
+        proc = subprocess.Popen([formal_tool("sby"), "-f", "g6lc_fetch_token.sby"], cwd=formal,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             rc = proc.wait(timeout=task_timeout)
@@ -241,7 +245,7 @@ def main():
         for mode in selected_modes:
             log_path = out / f"{name}-{mode}.log"
             with log_path.open("w") as log:
-                proc = subprocess.Popen(["sby", "-f", name + ".sby", mode], cwd=formal,
+                proc = subprocess.Popen([formal_tool("sby"), "-f", name + ".sby", mode], cwd=formal,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                 try:
                     rc = proc.wait(timeout=task_timeout)

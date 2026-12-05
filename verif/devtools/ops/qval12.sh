@@ -1,0 +1,3 @@
+echo mini1; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/run-hyp8.log 2>/dev/null|tail -1; tail -5 /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/exact-watch.log 2>/dev/null
+echo mini2; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/run-hyp8.log 2>/dev/null|tail -1; tail -5 /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/exact-watch.log 2>/dev/null; grep -a -E 'Active region|%Error' /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/run-hyp8.log 2>/dev/null|tail -2
+echo procs; ps -o pid,stat,psr,pcpu,etime,args -p 1940854,1956262,1904683 2>/dev/null | cut -c1-170

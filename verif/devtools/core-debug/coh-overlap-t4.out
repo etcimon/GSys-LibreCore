@@ -1,0 +1,12 @@
+[07:41:56.767 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-1nx_6h5_
+[07:41:56.927 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:41:57.753 th-proxy] push /mnt/e/cva6/.devin-tmp/run_coh_hub_remote.py (5405 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-coh-overlap-t4/scripts/run_coh_hub_remote.py
+[07:41:57.941 th-proxy] push done in 0.188s
+[07:41:58.591 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-coh-overlap-t4-z_y1yw27.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-coh-overlap-t4/__th_py_runner__.py
+[07:41:58.787 th-proxy] push done in 0.196s
+[07:41:58.788 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-coh-overlap-t4
+[07:42:15.024 th-proxy] py finished rc=1 in 16.2s
+[07:42:15.039 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-coh-overlap-t4/output/ -> /mnt/e/cva6/remote-runs/hyp8-coh-overlap-t4/output
+[07:42:15.315 th-proxy] pull rc=0 in 0.277s
+[07:42:15.315 th-proxy] pulled output -> /mnt/e/cva6/remote-runs/hyp8-coh-overlap-t4/output
+[07:42:15.315 th-proxy] command completed rc=1 in 18.4s

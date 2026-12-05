@@ -1,0 +1,60 @@
+AUTO_SQUASHFIX3_WAIT_BUILD
+[06:40:41.366 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-dfrtmhio
+[06:40:41.535 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE READY
+AUTO_SQUASHFIX3_LAUNCH_BOOT
+[06:45:18.712 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-g2pf8wq_
+[06:45:18.889 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[06:45:19.510 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_witness.py (3893 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-tidguard-1cpu/scripts/run_hyp8_witness.py
+[06:45:19.702 th-proxy] push done in 0.191s
+[06:45:19.714 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-bootwitness-tidguard-1cpu-b2l9520i.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-tidguard-1cpu/__th_py_runner__.py
+[06:45:19.877 th-proxy] push done in 0.163s
+[06:45:19.879 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-bootwitness-tidguard-1cpu
+[06:45:20.333 th-proxy] py finished rc=0 in 0.5s
+[06:45:20.334 th-proxy] command completed rc=0 in 1.4s
+AUTO_SQUASHFIX3_BOOT_LAUNCH_RC 0
+AUTO_SQUASHFIX3_LAUNCH_DIRECTED
+[06:45:20.494 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jidus1kb
+[06:45:20.678 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[06:45:21.361 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ig7zy7kt
+[06:45:21.537 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[06:45:22.046 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (23631 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-tidguard-directed-t1/scripts/run_hyp8_mc_directed.py
+[06:45:22.225 th-proxy] push done in 0.178s
+[06:45:23.293 th-proxy] push /mnt/e/cva6/th-py-runner-mc-tidguard-directed-t1-bo8zysqo.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-tidguard-directed-t1/__th_py_runner__.py
+[06:45:23.454 th-proxy] push done in 0.160s
+[06:45:23.456 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-tidguard-directed-t1
+[06:45:53.514 th-proxy] still running... 30s elapsed
+[06:46:23.769 th-proxy] still running... 60s elapsed
+[06:46:53.843 th-proxy] still running... 90s elapsed
+[06:47:23.908 th-proxy] still running... 120s elapsed
+[06:47:53.953 th-proxy] still running... 150s elapsed
+[06:48:23.988 th-proxy] still running... 181s elapsed
+[06:48:54.433 th-proxy] still running... 211s elapsed
+[06:48:54.646 th-proxy] py finished rc=1 in 211.2s
+[06:48:54.648 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-tidguard-directed-t1/output/ -> /home/etcim/cva6-remote-runs/mc-tidguard-directed-t1
+[06:48:54.813 th-proxy] pull rc=0 in 0.165s
+[06:48:54.814 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-tidguard-directed-t1
+[06:48:54.816 th-proxy] command completed rc=1 in 213.3s
+MODEL_READY hyp8-integ-poshead-tidguard 4c4c0c0d0af7e484a4240e3a605b9bb342d80d67575d374e368bf468d72386e7
+LAUNCHING_DIRECTED mc-tidguard-directed-t1
+AUTO_SQUASHFIX3_DIRECTED_RC 0
+[06:48:55.026 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-fhtmy9rv
+[06:48:55.193 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+  + mc-tidguard-directed-t1/mc_zicclsm_ooo_overlap: 3 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=40035, verdict=pass [0s]
+  + mc-tidguard-directed-t1/mc_zicclsm_nonwrap_probe: 3 events, 1 census, 0 uart, 45 rvfi, 0 pc samples, last_cycle=683, verdict=pass [0s]
+  + mc-tidguard-directed-t1/mc_printc_dep: 4 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=99941, verdict=pass [0s]
+  + mc-tidguard-directed-t1/mc_scan_epilogue_alias5: 9 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=338051, verdict=pass [0s]
+  + mc-tidguard-directed-t1/mc_scan_epilogue_alias8: 10 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=396675, verdict=pass [0s]
+  + mc-tidguard-directed-t1/mc_wrongpath_window: 26 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=1200000, verdict=incomplete [0s]
+  + mc-tidguard-directed-t1/mc_branchy: 26 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=1200000, verdict=incomplete [0s]
+  + mc-tidguard-directed-t1/mc_inval_bp_stress: 4 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=82820, verdict=fail(tohost=4) [0s]
+  + mc-tidguard-directed-t1/mini_fetch_redirect_chain: 3 events, 1 census, 0 uart, 34 rvfi, 0 pc samples, last_cycle=770, verdict=pass [0s]
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 477007872 bytes
+
+AUTO_SQUASHFIX3_INGEST_RC 0

@@ -1,0 +1,12 @@
+[07:30:54.046 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-x2oeijqi
+[07:30:54.213 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:30:54.678 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l2pf_retry_remote.py (2254 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2earlyserve2-leaf-t2/scripts/run_l2pf_retry_remote.py
+[07:30:54.831 th-proxy] push done in 0.152s
+[07:30:55.196 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l2earlyserve2-leaf-t2-h4ry8uz8.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l2earlyserve2-leaf-t2/__th_py_runner__.py
+[07:30:55.359 th-proxy] push done in 0.163s
+[07:30:55.361 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l2earlyserve2-leaf-t2
+[07:31:02.805 th-proxy] py finished rc=1 in 7.4s
+[07:31:02.807 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-l2earlyserve2-leaf-t2/output/ -> /mnt/e/cva6/.devin-tmp/hyp8-l2earlyserve2-leaf-t2-out
+[07:31:03.660 th-proxy] pull rc=0 in 0.853s
+[07:31:03.661 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/hyp8-l2earlyserve2-leaf-t2-out
+[07:31:03.662 th-proxy] command completed rc=1 in 9.4s

@@ -1,0 +1,12 @@
+[19:31:04.041 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ye4du6h8
+[19:31:04.237 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[19:31:04.819 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_storamic_ckpt.py (14543 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-storamic-scalar-bopt-boot/scripts/run_hyp8_storamic_ckpt.py
+[19:31:05.051 th-proxy] push done in 0.232s
+[19:31:07.778 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-storamic-scalar-bopt-boot-5sds2agv.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-storamic-scalar-bopt-boot/__th_py_runner__.py
+[19:31:07.968 th-proxy] push done in 0.190s
+[19:31:07.973 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-storamic-scalar-bopt-boot
+[19:31:09.209 th-proxy] py finished rc=0 in 1.2s
+[19:31:09.439 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-storamic-scalar-bopt-boot/output/ -> /mnt/c/Users/etcim/AppData/Local/Temp/cva6-artifacts/hyp8-storamic-scalar-bopt-boot
+[19:31:09.775 th-proxy] pull rc=0 in 0.335s
+[19:31:09.775 th-proxy] pulled output -> /mnt/c/Users/etcim/AppData/Local/Temp/cva6-artifacts/hyp8-storamic-scalar-bopt-boot
+[19:31:09.775 th-proxy] command completed rc=0 in 5.5s

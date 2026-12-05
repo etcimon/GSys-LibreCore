@@ -1,0 +1,52 @@
+AUTO_SQUASHFIX3_WAIT_BUILD
+[02:30:23.180 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-fw4el2si
+[02:30:23.368 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE WAIT
+AUTO_SQUASHFIX3_BUILD_STATE READY
+AUTO_SQUASHFIX3_LAUNCH_BOOT
+[02:31:54.321 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-i8b8cle_
+[02:31:54.495 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:31:55.145 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_witness.py (3893 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-squashfix3-1cpu/scripts/run_hyp8_witness.py
+[02:31:55.328 th-proxy] push done in 0.182s
+[02:31:55.339 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-bootwitness-squashfix3-1cpu-hsft9ptr.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-squashfix3-1cpu/__th_py_runner__.py
+[02:31:55.533 th-proxy] push done in 0.194s
+[02:31:55.535 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-bootwitness-squashfix3-1cpu
+[02:31:55.992 th-proxy] py finished rc=0 in 0.5s
+[02:31:55.992 th-proxy] command completed rc=0 in 1.5s
+AUTO_SQUASHFIX3_BOOT_LAUNCH_RC 0
+AUTO_SQUASHFIX3_LAUNCH_DIRECTED
+[02:31:56.165 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-0wj8d0a6
+[02:31:56.362 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:31:57.107 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-8wxsjh90
+[02:31:57.312 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:31:57.820 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (22718 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-squashfix3-directed-t1/scripts/run_hyp8_mc_directed.py
+[02:31:58.002 th-proxy] push done in 0.182s
+[02:31:58.785 th-proxy] push /mnt/e/cva6/th-py-runner-mc-squashfix3-directed-t1-_cbgsa_m.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-squashfix3-directed-t1/__th_py_runner__.py
+[02:31:58.963 th-proxy] push done in 0.178s
+[02:31:58.965 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-squashfix3-directed-t1
+[02:32:29.021 th-proxy] still running... 30s elapsed
+[02:32:59.051 th-proxy] still running... 60s elapsed
+[02:33:29.319 th-proxy] still running... 90s elapsed
+[02:33:59.418 th-proxy] still running... 120s elapsed
+[02:34:29.486 th-proxy] still running... 151s elapsed
+[02:34:43.307 th-proxy] py finished rc=1 in 164.3s
+[02:34:43.309 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-squashfix3-directed-t1/output/ -> /home/etcim/cva6-remote-runs/mc-squashfix3-directed-t1
+[02:34:43.471 th-proxy] pull rc=0 in 0.162s
+[02:34:43.471 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-squashfix3-directed-t1
+[02:34:43.471 th-proxy] command completed rc=1 in 166.2s
+MODEL_READY hyp8-integ-poshead-squashfix3 55f27e96b376114632a5173db823dd0cdc68f8ba07494c935b1b8bdbb4bc2014
+LAUNCHING_DIRECTED mc-squashfix3-directed-t1
+AUTO_SQUASHFIX3_DIRECTED_RC 0
+[02:34:43.657 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-n_5rbepw
+[02:34:43.839 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+  + mc-squashfix3-directed-t1/mc_zicclsm_ooo_overlap: 3 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=40035, verdict=pass [0s]
+  + mc-squashfix3-directed-t1/mc_zicclsm_nonwrap_probe: 3 events, 1 census, 0 uart, 45 rvfi, 0 pc samples, last_cycle=683, verdict=pass [0s]
+  + mc-squashfix3-directed-t1/mc_printc_dep: 4 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=99941, verdict=pass [0s]
+  + mc-squashfix3-directed-t1/mc_wrongpath_window: 26 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=1200000, verdict=incomplete [0s]
+  + mc-squashfix3-directed-t1/mc_branchy: 26 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=1200000, verdict=incomplete [0s]
+  + mc-squashfix3-directed-t1/mc_inval_bp_stress: 4 events, 1 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=82820, verdict=fail(tohost=4) [0s]
+  + mc-squashfix3-directed-t1/mini_fetch_redirect_chain: 3 events, 1 census, 0 uart, 34 rvfi, 0 pc samples, last_cycle=770, verdict=pass [0s]
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 473620480 bytes
+
+AUTO_SQUASHFIX3_INGEST_RC 0

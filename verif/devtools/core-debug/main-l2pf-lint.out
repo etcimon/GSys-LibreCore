@@ -1,0 +1,9 @@
+[00:43:39.230 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-88whd2i5
+[00:43:39.388 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[00:43:40.120 th-proxy] push /mnt/e/cva6/.devin-tmp/lint_main_l2pf_remote.py (854 bytes) -> ovh_calltorch:/opt/testharness/runs/main-l2pf-lint/scripts/lint_main_l2pf_remote.py
+[00:43:40.303 th-proxy] push done in 0.182s
+[00:43:40.608 th-proxy] push /mnt/e/cva6/th-py-runner-main-l2pf-lint-fi3oscr4.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/main-l2pf-lint/__th_py_runner__.py
+[00:43:40.794 th-proxy] push done in 0.186s
+[00:43:40.796 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/main-l2pf-lint
+[00:43:40.969 th-proxy] py finished rc=0 in 0.2s
+[00:43:40.970 th-proxy] command completed rc=0 in 1.6s

@@ -511,3 +511,391 @@ If imcctl48 goes silent like w10: netboot composition kills full OpenWrt
 kernels specifically (netprobe kernel immune) — prime suspect becomes
 memory-layout/initramfs interaction or a driver-probe path that the full
 kernel exercises and the tiny kernel skips.
+
+
+## netbootw11 asset repair -- in flight (2026-12-04 late)
+
+The imcctl48 branch of the isolation matrix subsequently printed xrd
+kernel output on the fixed netboot48 model, so the campaign moved to the
+asset-pipeline branch as predicted. Two concrete defects in the netboot
+witness asset were repaired in `build_netboot_asset.py`:
+
+* the generated bootargs now include
+  `earlycon=uart8250,mmio32,0x10000000` (the proven xrd witnesses emit
+  their earliest kernel evidence through earlycon, before the normal
+  8250 console registration);
+* the generated DTB overrides the platform memory node to the proven
+  xrd-class 64 MiB geometry. The injected image/initrd ends below
+  `0x82700000`; the earlier 256 MiB map needlessly multiplied memory-init
+  cost in an RTL simulation witness.
+
+The netbootw11 asset built cleanly with virtio driver strings present,
+`linux,initrd-end=0x826f7e00`, and firmware sha256
+`75ebea22ae2d94fc21eb6b0b7621c982836dbb61146fa278461418d8c7588877`.
+It is running as `hyp8-netwitness-netbootw11` on
+`hyp8-net-netboot48-irqgate-pgo-build`. Unlike w9g/w10, it reaches
+visible kernel output: the UART now contains the Linux banner, machine
+model, SBI extensions, earlycon registration, and the correct 64 MiB
+memory map (`DMA32 [mem 0x0000000080000000-0x0000000083ffffff]`). At the
+current sample it is progressing through `memmap_init_range`/`free_area`
+init; it is not yet a terminal boot or networking verdict. This witness
+remains an asset-pipeline/irqgate validation on the pre-existing
+netboot48 model. A separate `hyp8-net-speedcfg1-pgo-build` model build
+was launched from the post-per-port-speed configuration closure and is
+required before the edited RTL itself can claim Linux/OpenWrt evidence.
+
+
+**w11 init disqualifier and w12 correction:** inspection of the injection
+pipeline then exposed a second asset defect: Windows checkouts materialize
+`netboot_init.sh` with CRLF, and the injector originally copied those bytes
+verbatim. A CR in the shebang makes `/init` non-executable as a shell script,
+so w11 can boot to a fallback shell but cannot execute the networking witness
+commands. `inject_initramfs_init.py` now normalizes the injected script to LF.
+`netboot_init.sh` was also made simulation-cost aware: it checks packet
+counters after each wget, stops retrying once RX+TX have both advanced, and
+uses bounded local opkg/curl inventory probes instead of uncapped network
+timeouts against a loopback-only reactor. The corrected netbootw12 asset
+built cleanly (firmware sha256
+`9fe27099699cc489aa75c292cc798a11448aed87725315a1de6f39ce9f9f4ded`,
+initrd end `0x826f8000`) and was launched as
+`hyp8-netwitness-netbootw12` on netboot48. Stale w9g/w11, unfixed npctl47,
+and unrelated camref2/storamic long-run processes were stopped at user
+direction to give the corrected witness and the speedcfg model build the
+machine; npctl48/imcctl48 remain as live control evidence.
+
+
+## netbootw12 blacklist panic and corrected leaf-only blacklist
+
+netbootw12 reached a terminal kernel fault before driver probe or userspace:
+a NULL/invalid parent dereference in `kobject_get`, called from
+`kobject_add_internal` -> `kset_register` -> `kset_create_and_add` ->
+`pci_slot_init`, followed by `Kernel panic - not syncing: Fatal exception`.
+The bad parent value was the small nonzero pointer `0x18`, exactly the
+expected result of taking `&pci_bus_kset->kobj` when
+`bus_get_kset(&pci_bus_type)` returns NULL. This was an asset-configuration
+bug, not RTL evidence: the inherited boot-time blacklist contained
+`pci_driver_init`, so the PCI bus core never registered, while the
+non-blacklisted `pci_slot_init` still ran and depended on that bus kset.
+
+`build_netboot_asset.py` therefore no longer blacklists subsystem-core
+initcalls (`pci_driver_init`, `phy_init`, `usb_init`, `init_scsi`, `ata_init`,
+`mmc_init`, `input_init`, `leds_init`, `init_mtd`, and similar level-4 bus or
+class initializers). Its blacklist is restricted to leaf drivers, filesystem
+registrations, and unrelated network protocols. In particular it preserves
+`virtio_mmio_init`, `virtio_net_driver_init`, `inet_init`, `packet_init`, and
+the IPv4/sysctl path. The w12 runs were stopped after this terminal asset
+verdict; they do not indicate a per-port-speed or networking regression.
+
+A reduced-rootfs fast witness path is now explicit in the asset builder
+(`--fast-witness`): it prunes unused kernel modules, firewall/nftables
+payloads, remote-access/service daemons, and CA-certificate/MII material,
+and uses a 40 MiB memory map while retaining busybox, libc, `ip`, `wget`,
+`opkg`, `curl` inventory, and the injected `/init`. `--initcall-debug` is
+available for attribution of any further boot initcall failure, and
+`--loglevel <0..8>` now controls the kernel console loglevel explicitly; the
+default is 8 with `--initcall-debug` (otherwise initcall-debug messages would
+be filtered out) and 4 for a quiet final witness. The builder also reads the
+RISC-V kernel header image size (`_end - _start`, therefore including bss),
+keeps a conservative 1 MiB guard, and places the replacement initramfs
+immediately after that span instead of retaining historical zero padding out
+to 30 MiB. OpenSBI jumps directly to `payload_bin` rather than
+copying it, so the padding was not a runtime memcpy cost; the win is that
+the initrd moves much lower and the memory map can shrink. For the reduced
+witness this lowers the firmware payload from 34,725,888 to 27,385,856 bytes
+and moves the initrd range from `0x82000000..0x8231d800` to
+`0x81900000..0x81c1d800`.
+
+The first reduced experiments (`netbootw13`/`netbootw14diag`) still used the
+over-broad core blacklist and are observational only. `netbootw15diag` used
+the corrected leaf-only blacklist but still used the padded layout; it was
+superseded before terminal evidence. `netbootw16diag` (firmware sha256
+`4e3299dd51fc8fc9c9e4bda2a7e01feb275a89e440156d0d06a46071d1eee67a`) then
+exposed a second asset/firmware defect: it died in `kmem_cache_init` inside
+`new_slab` while SLUB was building the boot cache freelist. The slab object
+address was exactly at the start of the direct-mapped RAM window
+(`PAGE_OFFSET_L3 = 0xffffffd800000000`), meaning Linux had allocated memory
+at physical `0x80000000`, inside the M-mode firmware footprint. This was not
+a virtio/network event. Inspection of the OpenSBI platform adaptation showed
+that the netboot asset builder had disabled `fdt_fixups()` wholesale, which
+also removed `fdt_reserved_memory_fixup()`; that fixup is what publishes the
+PMP-protected OpenSBI memory as `/reserved-memory` for the Linux memblock
+allocator. The builder now restores/keeps `fdt_fixups()` and only retains
+the needed hyp8 PLIC-source-count adaptation.
+
+`netbootw17diag` (firmware sha256
+`91903fa6379ac9f7789ecf0f4523a4e56a3389407ea2cad4e31760127e50542b`) is the
+reduced, leaf-only-blacklist, compact-layout initcall-debug witness on
+`hyp8-net-speedcfg1-pgo-build` with reserved-memory fixups enabled. It has
+passed both former fault regions: the w16 `kmem_cache_init`/`new_slab` slab
+fault did not recur after the reserved-memory fix, and the w12 PCI blacklist
+panic point was also crossed. It subsequently reached `Unpacking initramfs`.
+`netbootw18full` (firmware sha256
+`1d9724dd7c95f355f340e317b4fb7717e1ebb6ca86e258add069bd270912c775`) is the
+full-unpruned-rootfs companion and likewise passed the former fault regions
+into initramfs/device-init execution. Neither produced terminal
+virtio/userspace/network markers; both witnesses demonstrate that the long
+residual cost is broad kernel device/initcall work rather than the earlier
+memory-corruption failures. They were consciously retired after that
+classification so the testharness could concentrate on quieter successors.
+
+The first strict fast witness, `netbootw19faststrict`, was superseded almost
+immediately (1.6M cycles) by the quieter corrected witness below; it is not
+evidence. `netbootw20quietstrict` (firmware sha256
+`41c6ac6478e6dffe60bd6fd5f2010f0e94dbe71e7777928aa5460a14e878c204`) was the
+first quiet optimized witness and is now a retired baseline. In addition to the compact layout and corrected
+blacklist it:
+
+* blacklists the expensive `check_unaligned_access_boot_cpu` diagnostic and
+  additional leaf-only irrelevant initcalls (PPS/PTP/EDAC/vgaarb, UIO,
+  PCI hotplug/portdrv, squashfs/fat/vfat/overlay filesystem registrations),
+  while preserving virtio-mmio/virtio-net, IPv4, packet, sysctl, serial and
+  rootfs init;
+* uses `loglevel=4` so informational kernel-driver output does not dominate
+  RTL simulation time, and the injected `/init` replays only selected
+  virtio/initramfs/reserved-memory evidence from `dmesg` after userspace is
+  reached;
+* records explicit carrier/operstate/speed evidence (`speed=1000` expected
+  for the current one-port hyp8 configuration) and explicit `/proc/net/dev`
+  packet counters as well as byte counters around wget traffic.
+
+Its firmware uses the fast pruned OpenWrt userspace (real busybox/libc/ip/
+wget/opkg inventory retained; unused modules/services removed). It therefore
+complements rather than replaces the full-rootfs w18 witness; both have since
+been retired as non-terminal baselines.
+
+Two successor witnesses refine observability and boot cost without changing
+the networking contract. `netbootw21diag8` (firmware sha256
+`8bb3d90f3a6885fd57c473b55d189d0861df480c7440f327b5be4716f0ebeb17`) keeps the
+w20-style asset but selects `--initcall-debug`/`loglevel=8`; unlike w17/w18,
+its initcall-debug messages are not filtered by the console loglevel. It is
+intended to attribute the long post-`shpchp` device-init region exactly.
+`netbootw22nozero` (firmware sha256
+`2198f4c78428dab8c188aad89240cddb6c1987676d58457d6f3e0a3da14d5bef`) is the
+quiet fast witness candidate. It removes a redundant DT `console=ttyS0` entry
+(the fixed kernel's built-in `CONFIG_CMDLINE_EXTEND` suffix already supplies
+one) and uses the resulting command-line budget for `init_on_alloc=0
+init_on_free=0`. Those parameters are appropriate here because the OpenWrt
+kernel's heap/page scrubbing hardening is a major cost on an RTL model and the
+witness does not need that security property; they do not alter the virtio or
+TCP/IP behavior under test.
+
+`netbootw23nog_nl` (firmware sha256
+`f105d7cbb7e6a90ebe3795419837758c630b877c50c21deef314e4e587c748bc`) is the
+current fast candidate. Hot-PC attribution on w20 showed a long generic-netlink
+family construction region (`genl_cmd_full_to_split`, `genl_op_from_full`,
+`rtnl_register_internal` and related allocation/string work). The witness uses
+rtnetlink through `ip` plus plain sysfs/proc counters, not ethtool/generic
+netlink, so the asset now blacklists the coherent unused set `genl_init`,
+`netdev_genl_init`, `ethnl_init` and `bpf_prog_test_run_init`. To remain below
+the 1024-byte combined command-line limit it drops redundant `maxcpus=1` and
+`nokaslr` DT arguments (the testharness has one hart) and stops spending budget
+on the tiny fat/vfat/squashfs registration blacklist entries. w23 retains both
+`init_on_alloc=0` and `init_on_free=0`.
+
+w20, w21 and w22 have not produced terminal network evidence. w20/w21 were
+retired as resource-expensive baselines after PC attribution; w22 remains a
+comparison boot but is not the preferred candidate. Do not treat any witness as
+a replacement verdict until `Run /init` and the `NETWIT_*` sequence are
+observed.
+
+`netbootw24aggr` is not valid aggressive-prune evidence: because an empty
+optional positional argument disappeared in the invoking shell command, the
+aggressive flag was consumed as the loglevel positional and aggressive pruning
+was never enabled. `netbootw25aggr` (firmware sha256
+`316300a6c5201afbeddce6a0fecbec332ee44d5a1cfca5a22fb3ca2cddd03232`) did enable
+the intended blacklist extension, but it remained pre-userspace and was retired
+once the more precise w26 mechanism below was available. It is diagnostic
+boot-cost evidence only.
+
+`netbootw26patch` (firmware sha256
+`e80c33fda5409252b684c82a262b540d9dc0cac5a867cb479034a73267edef8a`) is an
+experimental fast witness built with `--patch-initcalls`. Hot-PC attribution
+on w22/w23 showed that the blacklist mechanism itself is costly on the RTL
+model: with any blacklist entries present, every initcall performs kallsyms
+symbol resolution and string comparisons (`get_symbol_offset`,
+`get_symbol_pos`, `strcmp`/`strlen` dominated many samples). The w26 builder
+therefore patches the pinned xrd kernel's built-in initcall table directly:
+118 unused entries are rewritten to one tiny `li a0,0; ret` no-op and the
+`initcall_blacklist` bootarg is omitted entirely. The patch is hash-pinned to
+the exact xrd input kernel. A byte-level audit of the resulting kernel head
+showed no pre-init or post-table differences, exactly the 8-byte no-op patch in
+init text, and table-only differences in the initcall pointer region; essential
+entries for virtio-mmio, virtio-net, net core, IPv4, packet, rootfs, sysctl,
+serial8250 and console registration remain present exactly once. Skipped work
+is limited to unrelated devices, filesystems, crypto algorithms,
+storage/input/LED subsystems, IPv6/bridge/VLAN and other non-contract boot
+services. This is a boot-time witness optimization, not a claim that a full
+production OpenWrt kernel needs none of those subsystems. Until w26 reaches
+`Run /init` and the `NETWIT_*` sequence it is not a verdict.
+
+`netbootw27ultra` (firmware sha256
+`7e0cdeec64105984b0f29b3600ef4fba8ced5a0233fbb83002c73be3e16701de`) extends
+that experiment with `--patch-initcalls-ultra`: a hash-pinned set of
+additional leaf-only initcalls for BPF/test infrastructure, block-layer
+optional features, proc/sysctl/debug registration, console variants,
+workqueue debugging, and other non-contract work is also rewritten to the
+same no-op (226 entries total). A byte-level audit found exactly one surviving
+copy each of the required virtio-mmio/virtio-net/netdev/IPv4/packet/rootfs/
+sysctl/serial8250/univ8250-console/qdisc/TCP-congestion entries. This is even
+less representative of a production boot than w26 and is explicitly a
+bounded boot-cost diagnostic until terminal userspace evidence is observed.
+
+`netbootw28ultrarf` (firmware sha256
+`31629d7fb9941e0c671e28c9db8ae2715cf229eacc88b97a79e31f1327041e4f`) combines
+the w27 initcall experiment with `--ultra-rootfs`. Ultra rootfs pruning is
+an extension of `--fast-witness`: it additionally removes unused OpenWrt
+service scripts, netifd/ubus/uci/firewall/procd infrastructure, module
+metadata, package-info metadata, TLS-only libraries, and orphaned ucode/
+ppp/dnsmasq payloads while retaining the direct witness contract (`/init`,
+busybox, musl/ld, libgcc, libubox, libuclient/wget, `ip`, awk/dmesg/grep,
+opkg plus its status inventory, and required device files). The rebuilt
+initramfs falls to 305 entries and 1,332,736 bytes (versus 785 entries and
+3,268,096 bytes in the w26/w27 fast rootfs), reducing synchronous initramfs
+unpack cost. This is diagnostic boot-time evidence, not the stock OpenWrt
+rootfs contract; it must be reported beside, not instead of, the full-rootfs
+w18 progress evidence.
+
+`netbootw29maxsafe` (firmware sha256
+`0dd204b183713df6f2cd69816e8fd173525da7cad4f769425f28f592ca2cbfd3`) is the
+next boot-cost experiment after w28. It keeps the same ultra-pruned rootfs
+contract and extends the hash-pinned initcall patch set from 226 to 268 leaf
+entries. The additional entries are primarily unused sysfs/parameter/PCI/
+scheduler/debug registration work (`topology_init`, `param_sysfs_init`,
+`cgroup_sysfs_init`, PCI core registration, mm/workqueue/IRQ sysfs and
+scheduler sysctl registration). Memory-management cores, networking,
+virtio-mmio/virtio-net, rootfs population, serial/console registration,
+binfmt, event plumbing and the sysctl/IPv4/packet/qdisc/TCP entries needed
+by the witness are deliberately retained. w26 was retired after reaching the
+device/kernfs boot-cost region without terminal network evidence; w28 and
+w29 remain diagnostic witnesses until `Run /init` and the `NETWIT_*`
+sequence are observed. This is even further from a production OpenWrt boot
+than w26 and must never be reported as stock-rootfs/stock-kernel
+qualification.
+
+w28 terminal failure note: `netbootw28ultrarf` did **not** reach userspace.
+At guest time about 0.46 s it reported a NULL-pointer oops in
+`kmem_cache_alloc+0x1c`, called from `mempool_alloc_slab+0x12`, on PID 1.
+This is a kernel-asset construction failure, not RTL/network evidence: the
+ultra initcall experiment had treated core block/bio/mempool initialization
+as optional. The builder was therefore corrected to keep the block/bio and
+crypto-core initialization entries live while still pruning independent leaf
+registration work. w28 is diagnostic evidence for that asset bug only and
+must not be counted as a boot or networking verdict. `netbootw29maxsafe`
+used the same flawed ultra base and was retired before reaching the same
+region.
+
+`netbootw30corefix` (firmware sha256
+`b8b863d08cf80118373a23876d01e3a137b5233282df421a5c328105023c589a`) is the
+corrected successor to w28/w29. It patches 254 pinned initcall entries but
+keeps the core block/bio/mempool and crypto-api initialization live, keeps
+`bdi_class_init`, `cgroup_writeback_init` and `pid_namespaces_init` live as
+conservative dependency avoidance, and otherwise retains the w29 leaf-only
+sysfs/parameter/PCI/scheduler/debug pruning. It is diagnostic boot-cost
+evidence only until terminal `Run /init` plus `NETWIT_*` output is observed;
+even a pass would describe this explicitly pruned witness, not a stock
+OpenWrt kernel/rootfs boot.
+
+`netbootw35mmfast` (firmware sha256
+`940d52d2a7206d494c03ab0a68f6ed41c6a2b503ae6fed28ff1b35f39a30a33e`) extends the
+w30 initcall patch set to 259 entries after historical initcall-debug evidence
+identified `init_lru_gen`, `kswapd_init`, `kcompactd_init`, `proc_genhd_init`
+and `sg_pool_init` as expensive non-contract leaf/daemon initialization. It
+also passes `page_alloc.shuffle=0`; direct reclaim and the MM core remain
+live. `netbootw36minunpack` (firmware sha256
+`da1b01c8ea1cef9d17077995f690f3fbe89957aedf1d2fc17159b4edc3cc80d5`) keeps that
+kernel/bootarg contract and additionally prunes unused busybox applet links and
+now-empty directories: the initramfs falls from 305 entries/1,332,736 bytes to
+124 entries/1,275,904 bytes while preserving `/init`, busybox, musl/libgcc,
+`sh`, `ip`, `awk`, `wget`/`uclient-fetch`, `opkg`, and the small shell utility
+set used by the witness. These are boot-cost witnesses only. Neither is a
+networking verdict unless its own patched-model run reaches `Run /init` and
+emits the required `NETWIT_*` sequence; even then the result must be reported
+as this explicitly pruned OpenWrt witness, never as stock-kernel/stock-rootfs
+qualification.
+
+Output-channel correction discovered after w36: the witness kernel has
+`CONFIG_DEVTMPFS` unset and the inherited initramfs did not contain a static
+`dev/kmsg` node. The shell witness therefore depended on user-space tty output
+to `/dev/console`. On this testbench that path is unreliable because the mock
+UART does not raise the TX interrupts used by the serial tty layer; kernel
+printk is the proven path because the 8250 console writer polls. In addition,
+the old `say` implementation echoed to the console before attempting kmsg, so
+even a manually supplied kmsg node might not have been reached if the tty write
+blocked. `inject_initramfs_init.py` now supports `--ensure-kmsg`, the asset
+builder uses it, and `netboot_init.sh` writes markers only to `/dev/kmsg` and
+suppresses nonessential console payload output. w36 was retired after this
+defect was identified; w30/w31/w37 predate the fix and are progression/asset
+predictors only, not reliable terminal marker witnesses.
+
+`netbootw38kmsgfix` (firmware sha256
+`6ca507084eb98b8b4ce8304da4d8e96ef35f2f1124ba0da4f8a1391870e67913`) is the
+corrected successor to w36. It keeps the same 259-entry initcall patch set,
+`page_alloc.shuffle=0`, ultra-pruned rootfs contract and kernel geometry, adds
+static `dev/kmsg` (char 1:11), and uses the kmsg-only marker channel. The
+archive is 125 entries / 1,276,416 bytes (one more entry than w36). It is
+running on `hyp8-net-speedcfg2-speedduplex-pgo-build` as
+`hyp8-netwitness-netbootw38kmsgfix`. This remains a deliberately pruned boot
+witness: even a complete `NETWIT_PACKET_PASS` is evidence for this explicit
+asset/model pair, not stock OpenWrt kernel/rootfs qualification.
+
+`netbootw37blockless` (firmware sha256
+`26edc0be83a84f09ae499af88def15e8594a0cc2df3b465aa9247afce32c26c7`) is a
+separate more-aggressive experiment that additionally patches the coherent
+unused AF_UNIX/swap/block/writeback initcall set (273 entries total). It also
+predates the kmsg fix, so it can identify kernel-asset panics and relative
+boot cost but cannot serve as the terminal marker witness. If it panics in
+block/mempool/cgroup infrastructure, that is asset-construction evidence for
+the experiment, not RTL/network evidence.
+
+Priority correction after w38: unprefixed `/dev/kmsg` writes receive the
+kernel default message priority. Because the accelerated witnesses boot with
+`loglevel=3`, those records are suppressed by the console. The static
+netprobe had already established the correct form: prefix witness records
+with `<2>` so they are emitted through the polling printk console. w38 was
+therefore retired early and replaced by `netbootw39kmsgprio` (firmware sha256
+`c95ad361775b206ee5def89506f8ba2a7e83576a04e38328211acdd09a5965ea`), which is
+otherwise the same 259-initcall/ultra-rootfs asset and is running as
+`hyp8-netwitness-netbootw39kmsgprio` on
+`hyp8-net-speedcfg2-speedduplex-pgo-build`. Until it reaches `Run /init` and
+emits `NETWIT_LINK_PASS` plus `NETWIT_PACKET_PASS`, there is still no OpenWrt
+networking verdict.
+
+### Current accelerated witness contract correction (w43/hybrid)
+
+`Run /init as init process` is a `pr_info` record in Linux 6.6. The
+accelerated witnesses intentionally use `loglevel=3` to avoid spending RTL
+simulation time on informational kernel output, so that exact kernel line is
+suppressed even when userspace starts correctly. It is therefore not a hard
+witness requirement at `loglevel=3`. The decisive userspace-entered evidence
+is `NETWIT_INIT_START`: only the injected `/init` can emit it, and it is
+written to `/dev/kmsg` with an explicit `<2>` priority so the polling printk
+console emits it. When a diagnostic asset uses `loglevel>=6`, `Run /init` is
+useful corroboration, but absence of that line in a loglevel-3 witness is not
+a failure. The required terminal networking evidence remains
+`NETWIT_LINK_PASS` with carrier `1` and speed `1000`, followed by
+`NETWIT_PACKET_PASS` with both RX and TX packet counters increasing.
+
+`netbootw43bootready` (firmware sha256
+`cb2a48b440532aa0ebbb65c511ccbd125a797665869046c0d8875aee9374d8f7`, initramfs
+sha256 `41d4f6e0935fa947b8fe35f8ce183f42de5ff9754c9a86683ae247e194723f22`)
+is the current full-OpenWrt-kernel accelerated witness. Relative to w39 it
+bounds each wget attempt in the background (about 0.2 guest seconds), keeps
+wget's result diagnostic-only, replays evidence-bearing dmesg lines through
+kmsg without requiring a missing `grep` applet, and avoids the missing `tr`
+applet in the interface enumeration. w40/w41/w42 were intermediate builds of
+these corrections and are not independent verdicts. The long-running w31
+witness was stopped after serving as boot-cost evidence because it predates
+the reliable kmsg marker channel and cannot be a terminal witness.
+
+A complementary hybrid witness, `hyp8-openwrtfs43hybrid-speedduplex`, uses
+the same w43 OpenWrt userspace/initramfs embedded in the much smaller
+netprobe-derived kernel rather than the stock OpenWrt kernel. Its firmware
+sha256 is `0bfc8d7eb54f448a7b1e671271880670eda7ebe7474c5e4190a62e6a354d0513`;
+its kernel Image sha256 is
+`7c7f59c9817f964c74e7c554b643426d2f4ef6c7eaab15cf9196565cb4b24786`. The
+hybrid is an acceleration and driver/datapath witness only: even a complete
+`NETWIT_PACKET_PASS` does not qualify the stock OpenWrt kernel. Conversely,
+failure in the hybrid is asset/config evidence that must be separated from
+the full-kernel w43 result. Neither witness has yet established OpenWrt
+networking qualification unless its own terminal `NETWIT_*` sequence is
+observed.

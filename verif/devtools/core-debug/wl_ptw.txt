@@ -1,0 +1,19 @@
+
+=== mc_smode_shootdown NARROWED to single-core multi-level PTW bug ===
+
+NPART=1 run (mc-smode-npart1-t1): ONLY core0 thread0 participates (cores1-3
+park, SMT siblings park) -> STILL faults identically:
+  [ptw-err] t=3733 vaddr=0x40000000 lvl=2 pptr=0x80004000 pte=0x1 cause=13
+  M-mode read-back diagnostic did NOT fire (stores confirmed correct:
+  post-fence/pre-satp physical ld of pt1[0] returned 0x200018cf).
+=> NOT multicore/coherence. FUNDAMENTAL multi-level (3-level Sv39) PTW bug:
+   lvl0 (root_pt) + lvl1 (pd1) reads navigate correctly; lvl2 (pt1 leaf)
+   read returns pte=0x1 instead of 0x200018cf.
+Port map (load_store_unit.sv): PTW/MMU uses dcache port[0]; load_unit port[1],
+store_unit port[2]. data_size = PtLevels(=3) == extract_transfer_size(8B)=2b11
+=> request is a well-formed 8B read; bug is in port[0] response path or the
+PTW capture of lvl>=1 reads.
+BLAST RADIUS question: scalar r127m booted to shell @2.67G — either scalar PTW
+differs, Linux page-table shape avoided it, or bug is hyp8_mc-config-specific.
++ptw_rd_trace added to g6lc_ptw.sv (prints pptr+pte per level read); model
+hyp8-ptwtrace-aggregate-t1 building to capture lvl0/1/2 returned data.

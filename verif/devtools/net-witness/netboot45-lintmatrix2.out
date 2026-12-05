@@ -1,0 +1,32 @@
+[12:57:32.449 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-pg6p7m1p
+[12:57:32.761 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:57:33.494 th-proxy] push /mnt/e/cva6/verif/net/analyze_netprobe_log.py (3946 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/analyze_netprobe_log.py
+[12:57:33.666 th-proxy] push done in 0.172s
+[12:57:33.668 th-proxy] push /mnt/e/cva6/verif/net/build_netboot_closure.sh (395 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/build_netboot_closure.sh
+[12:57:33.863 th-proxy] push done in 0.194s
+[12:57:33.866 th-proxy] push /mnt/e/cva6/verif/net/build_netprobe_fw.sh (5082 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/build_netprobe_fw.sh
+[12:57:34.082 th-proxy] push done in 0.215s
+[12:57:34.083 th-proxy] push /mnt/e/cva6/verif/net/exec_net_script_remote.py (3504 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/exec_net_script_remote.py
+[12:57:34.315 th-proxy] push done in 0.232s
+[12:57:34.317 th-proxy] push /mnt/e/cva6/verif/net/launch_netboot_model.sh (2507 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/launch_netboot_model.sh
+[12:57:34.493 th-proxy] push done in 0.176s
+[12:57:34.496 th-proxy] push /mnt/e/cva6/verif/net/launch_netprobe.sh (1485 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/launch_netprobe.sh
+[12:57:34.699 th-proxy] push done in 0.204s
+[12:57:34.702 th-proxy] push /mnt/e/cva6/verif/net/patch_netprobe_initramfs.py (6417 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/patch_netprobe_initramfs.py
+[12:57:34.922 th-proxy] push done in 0.220s
+[12:57:34.925 th-proxy] push /mnt/e/cva6/verif/net/run_net_lint_matrix.sh (1388 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/run_net_lint_matrix.sh
+[12:57:35.194 th-proxy] push done in 0.268s
+[12:57:35.197 th-proxy] push /mnt/e/cva6/verif/net/run_netboot_regression.sh (1936 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/run_netboot_regression.sh
+[12:57:35.452 th-proxy] push done in 0.254s
+[12:57:35.455 th-proxy] push /mnt/e/cva6/verif/net/run_netboot_witnesses.sh (3820 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/run_netboot_witnesses.sh
+[12:57:35.699 th-proxy] push done in 0.244s
+[12:57:35.701 th-proxy] push /mnt/e/cva6/verif/net/run_soc_net_lint.sh (2014 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-603231/run_soc_net_lint.sh
+[12:57:35.924 th-proxy] push done in 0.222s
+NET_LINT_MATRIX_START 2026-12-03T17:57:37+00:00 src=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-pgo-build/output/source
+NET_LINT width=8 phy_mode=0 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w8-phy0-lint.log
+NET_LINT width=8 phy_mode=1 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w8-phy1-lint.log
+NET_LINT width=64 phy_mode=0 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w64-phy0-lint.log
+NET_LINT width=64 phy_mode=2 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w64-phy2-lint.log
+NET_LINT width=64 phy_mode=3 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w64-phy3-lint.log
+NET_LINT width=64 phy_mode=4 rc=0 errors=0 warnings=453 log=/opt/testharness/runs/hyp8-net-netboot45-f14storeop-lint2/g6lc-net-w64-phy4-lint.log
+NET_LINT_MATRIX_PASS 2026-12-03T17:59:55+00:00

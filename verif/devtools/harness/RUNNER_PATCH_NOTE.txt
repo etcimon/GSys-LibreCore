@@ -1,0 +1,1 @@
+NOTE: run_directed_model.py patched with +soc_trace window 4900-5150 for the slnl deviation trace — REVERT after mc-trace-slnl-t2 harvests (low impact: bounded window, but other measurements inherit it via watchers)

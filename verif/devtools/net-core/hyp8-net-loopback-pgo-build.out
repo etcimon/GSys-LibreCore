@@ -1,0 +1,23 @@
+[12:16:28.044 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ry0qixkm
+[12:16:28.227 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:16:28.767 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_integration.py (28827 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-loopback-pgo-build/scripts/run_hyp8_integration.py
+[12:16:29.038 th-proxy] push done in 0.270s
+[12:16:42.194 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-net-loopback-pgo-build-h8pubwfe.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-loopback-pgo-build/__th_py_runner__.py
+[12:16:42.388 th-proxy] push done in 0.194s
+[12:16:42.389 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-net-loopback-pgo-build
+[12:17:12.782 th-proxy] still running... 30s elapsed
+[12:17:46.122 th-proxy] still running... 64s elapsed
+[12:18:16.145 th-proxy] still running... 94s elapsed
+[12:18:46.611 th-proxy] still running... 124s elapsed
+[12:19:17.037 th-proxy] still running... 155s elapsed
+[12:19:47.430 th-proxy] still running... 185s elapsed
+[12:20:17.875 th-proxy] still running... 215s elapsed
+[12:20:48.332 th-proxy] still running... 246s elapsed
+[12:21:20.776 th-proxy] still running... 278s elapsed
+[12:21:50.799 th-proxy] still running... 308s elapsed
+[12:22:20.935 th-proxy] still running... 339s elapsed
+[12:22:51.386 th-proxy] still running... 369s elapsed
+[12:23:21.427 th-proxy] still running... 399s elapsed
+[12:23:52.031 th-proxy] still running... 430s elapsed
+[12:24:04.801 th-proxy] py finished rc=255 in 442.4s
+[12:24:04.801 th-proxy] command completed rc=255 in 456.6s

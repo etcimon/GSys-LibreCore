@@ -1,0 +1,22 @@
+clkmon 1 t=5000 legv=x legready=0 mtxv=0 mtxr=0 wirev=0 wirer=x lbv=x lbr=x
+clkmon 2 t=15000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 3 t=25000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 4 t=35000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 5 t=45000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+stage ctrl t=50000
+clkmon 6 t=55000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 7 t=65000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+stage pkt t=70000
+clkmon 8 t=75000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 9 t=85000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 10 t=95000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+alive100 t=100000
+clkmon 11 t=105000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 12 t=115000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 13 t=125000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 14 t=135000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 15 t=145000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+stage trigger t=150000
+clkmon 16 t=155000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 17 t=165000 legv=0 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1
+clkmon 18 t=175000 legv=1 legready=0 mtxv=0 mtxr=0 wirev=0 wirer=1 lbv=0 lbr=1

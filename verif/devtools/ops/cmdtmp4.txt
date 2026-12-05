@@ -1,0 +1,5 @@
+cd /opt/testharness/v2e-min
+PYTHONPATH=. python3 -m vmlinux_to_elf.scripts.kallsyms_finder --bit-size 64 --base-address ffffffff80000000 --output /opt/testharness/v2e-min/openwrt.kallsyms /opt/testharness/smt2pkg/Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree > /opt/testharness/v2e-min/run.log 2>&1
+echo RC:$?
+tail -40 /opt/testharness/v2e-min/run.log
+ls -lh /opt/testharness/v2e-min/openwrt.kallsyms* 2>&1

@@ -1,0 +1,34 @@
+[17:12:05.891 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-so21z2f1
+[17:12:06.299 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+TEST mc_l2_write_read
+mc-directed-l3pf4xpgqr-t1 pass cyc=369099 l2%=74.7 l3%=30.5 comb%=82.4 dramiss=1425(17.6%) l2pf=0/0/d0 l3pf=627/627/d0 cand/iss=2103/627(3.4x) wait=1476 probebusy=1476 row=766
+mc-directed-l2pfm4-t1 pass cyc=363498 l2%=79.1 l3%=28.9 comb%=86.4 dramiss=1104(13.6%) l2pf=397/439/d4 l3pf=596/596/d298 cand/iss=6943/596(11.6x) wait=6049 probebusy=4885 row=771
+mc-directed-l2pfonly-t1 pass cyc=363867 l2%=77.2 l3%=40.3 comb%=87.4 dramiss=1022(12.6%) l2pf=453/704/d314 l3pf=827/827/d0 cand/iss=2276/827(2.8x) wait=1449 probebusy=1347 row=806
+mc-directed-mshr4only-t1 pass cyc=369099 l2%=74.7 l3%=30.5 comb%=82.4 dramiss=1425(17.6%) l2pf=0/0/d0 l3pf=627/627/d0 cand/iss=2103/627(3.4x) wait=1476 probebusy=1476 row=813
+mc-directed-l2pfm4uhint-t1 pass cyc=368907 l2%=78.6 l3%=7.4 comb%=80.5 dramiss=1579(19.5%) l2pf=324/328/d0 l3pf=154/154/d170 cand/iss=1636/154(10.6x) wait=1312 probebusy=1221 row=821
+mc-directed-l2pfm4fullset-t1 pass cyc=363459 l2%=78.8 l3%=28.0 comb%=85.9 dramiss=1138(14.1%) l2pf=398/457/d0 l3pf=584/584/d218 cand/iss=6211/584(10.6x) wait=5409 probebusy=4318 row=830
+mc-directed-l2pfm4fsarb-t1 pass cyc=363459 l2%=78.8 l3%=28.0 comb%=85.9 dramiss=1138(14.1%) l2pf=398/457/d0 l3pf=584/584/d218 cand/iss=6211/584(10.6x) wait=5409 probebusy=4318 row=838
+mc-directed-l2es-t1 pass cyc=354490 l2%=74.7 l3%=37.1 comb%=84.1 dramiss=1291(15.9%) l2pf=0/0/d0 l3pf=760/760/d2 cand/iss=2412/760(3.2x) wait=1650 probebusy=1650 row=902
+mc-directed-hitmax-t1 pass cyc=355306 l2%=82.0 l3%=48.4 comb%=94.3 dramiss=465(5.7%) l2pf=695/797/d14 l3pf=1113/1113/d389 cand/iss=11931/1113(10.7x) wait=10429 probebusy=8374 row=848
+mc-directed-hitmaxm8-t1 pass cyc=358368 l2%=79.9 l3%=45.5 comb%=91.5 dramiss=689(8.5%) l2pf=600/772/d55 l3pf=1032/1032/d360 cand/iss=8844/1032(8.6x) wait=7452 probebusy=5891 row=921
+mc-directed-hitmaxnr-t1 pass cyc=358933 l2%=81.4 l3%=33.5 comb%=90.0 dramiss=807(10.0%) l2pf=617/693/d1 l3pf=829/829/d27 cand/iss=9652/829(11.6x) wait=8796 probebusy=6010 row=858
+mc-directed-hitmaxnrd8-t1 pass cyc=356025 l2%=83.7 l3%=33.1 comb%=92.4 dramiss=612(7.6%) l2pf=798/867/d25 l3pf=866/866/d40 cand/iss=10676/866(12.3x) wait=9770 probebusy=6495 row=874
+mc-directed-hitmaxwm-t1 pass cyc=357341 l2%=81.4 l3%=50.9 comb%=94.3 dramiss=466(5.7%) l2pf=661/781/d15 l3pf=1185/1185/d29 cand/iss=12738/1185(10.7x) wait=11524 probebusy=7595 row=898
+TEST mc_l3_stride_scan
+mc-directed-l3pf4xpgqr-t1 pass cyc=693516 l2%=0.2 l3%=94.5 comb%=94.5 dramiss=904(5.5%) l2pf=0/0/d0 l3pf=7292/7292/d0 cand/iss=7566/7292(1.0x) wait=274 probebusy=274 row=767
+mc-directed-l2pfm4-t1 stopped cyc=342958 l2%=11.5 l3%=32.5 comb%=43.8 dramiss=3060(56.2%) l2pf=691/691/d725 l3pf=1779/1775/d497 cand/iss=13041/1779(7.3x) wait=10765 probebusy=8727 row=772
+mc-directed-l2pfonly-t1 stopped cyc=425862 l2%=4.3 l3%=56.7 comb%=60.9 dramiss=3056(39.1%) l2pf=657/657/d3631 l3pf=4423/4420/d1 cand/iss=7181/4423(1.6x) wait=2756 probebusy=2566 row=807
+mc-directed-mshr4only-t1 pass cyc=693516 l2%=0.2 l3%=94.5 comb%=94.5 dramiss=904(5.5%) l2pf=0/0/d0 l3pf=7292/7292/d0 cand/iss=7566/7292(1.0x) wait=274 probebusy=274 row=814
+mc-directed-l2pfm4uhint-t1 stopped cyc=339871 l2%=13.3 l3%=24.4 comb%=37.6 dramiss=3311(62.4%) l2pf=693/693/d972 l3pf=1294/1291/d370 cand/iss=4664/1294(3.6x) wait=2999 probebusy=2791 row=822
+mc-directed-l2pfm4fullset-t1 stopped cyc=316744 l2%=15.4 l3%=22.4 comb%=37.7 dramiss=1168(62.3%) l2pf=297/297/d8 l3pf=426/426/d182 cand/iss=5041/426(11.8x) wait=4433 probebusy=3575 row=831
+mc-directed-l2pfm4fsarb-t1 pass cyc=750687 l2%=4.0 l3%=61.0 comb%=64.9 dramiss=5754(35.1%) l2pf=690/690/d488 l3pf=1830/1850/d397 cand/iss=14402/1830(7.9x) wait=12175 probebusy=10161 row=840
+mc-directed-l2es-t1 pass cyc=642932 l2%=0.2 l3%=63.6 comb%=63.7 dramiss=5963(36.3%) l2pf=0/0/d0 l3pf=2235/2237/d10 cand/iss=7524/2235(3.4x) wait=5279 probebusy=5279 row=903
+mc-directed-hitmax-t1 pass cyc=682915 l2%=28.5 l3%=67.6 comb%=92.6 dramiss=1213(7.4%) l2pf=4125/4148/d221 l3pf=3549/3899/d1353 cand/iss=39509/3549(11.1x) wait=34607 probebusy=27989 row=849
+mc-directed-hitmaxm8-t1 no-verdict cyc=100000 l2%=0.0 l3%=0.0 comb%=0.0 dramiss=0(0.0%) l2pf=0/0/d0 l3pf=0/0/d0 cand/iss=0/0(0.0x) wait=0 probebusy=0 row=924
+mc-directed-hitmaxnr-t1 no-verdict cyc=400000 l2%=0.0 l3%=0.0 comb%=0.0 dramiss=0(0.0%) l2pf=0/0/d0 l3pf=0/0/d0 cand/iss=0/0(0.0x) wait=0 probebusy=0 row=884
+mc-directed-hitmaxnrd8-t1 stopped cyc=89965 l2%=57.1 l3%=0.0 comb%=57.1 dramiss=3(42.9%) l2pf=0/0/d0 l3pf=0/0/d0 cand/iss=0/0(0.0x) wait=0 probebusy=0 row=875
+mc-directed-hitmaxnrd8scan-t1 killed(wall) cyc=200000 l2%=0.0 l3%=0.0 comb%=0.0 dramiss=0(0.0%) l2pf=0/0/d0 l3pf=0/0/d0 cand/iss=0/0(0.0x) wait=0 probebusy=0 row=919
+mc-directed-hitmaxwm-t1 pass cyc=690066 l2%=26.2 l3%=69.1 comb%=92.3 dramiss=1259(7.7%) l2pf=3957/3985/d213 l3pf=3868/4350/d118 cand/iss=39860/3868(10.3x) wait=35874 probebusy=25072 row=925
+
+STDERR mux_client_request_session: read from master failed: Connection reset by peer
+

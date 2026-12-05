@@ -1,0 +1,20 @@
+argv: /e/cva6/sv-timing/target/release/sv-timing.exe analyze --files-from build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/hyp8-disp.f --modules g6lc_ooo_dispatch --target-mhz 5000 --fo4-ps 20 --budget-margin 0.2 --param-map /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/../r88-param-map.json --stages --json-out /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3-base.json --ir-out /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3-base.ir.json
+58e3a789b79ff6e03183dfc6a92e1b0ca640cb2f8e82045dfb1c7595dbd05e47 */e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/../r88-param-map.json
+2b7ce65ebab4fde5211732404a02a45b5c79c1bc2dcdddab457917aae8489494 *build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/hyp8-disp.f
+sv-timing-core 0.1.0 ir=ir-v6 measurement=delay-v50 correction=correction-v5 parser_pin=v0.13.5
+opt=-O2 (max_passes=4 worklist_width=1 cut=cost-balanced stages=1 min_gain=2 slack_target=0 area_weight=0 max_cells_per_fo4=16 reassoc=false effort=balanced cache=unit)
+target_mhz=5000
+from_cache=false
+modules=1
+paths=193
+opportunities=27
+ir_out=E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3-base.ir.json
+  module g6lc_ooo_dispatch nodes=385 regions=241
+json_out=E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3-base.json
+  module g6lc_ooo_dispatch
+    stage      cyc win   nodes  worst-in FO4 (budget)      worst-into FO4 (from)        decl                findings
+    ISS          1   0     159   24.4 /   8.0 !          22.4 /   8.0 (-) !         g6lc_ooo_dispatch.sv:1458-2020  
+      bubble-up: drag — 1 reader(s), worst wait 1 cycle(s); drag readers: g6lc_ooo_dispatch _unused (line 2127, comb)
+
+  stage users
+    g6lc_ooo_dispatch    stages=[ISS] used_by=-

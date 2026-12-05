@@ -1,0 +1,732 @@
+diff --git a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_async_fifo.sv b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_async_fifo.sv
+index f64f65d99..4e63dbdc5 100644
+--- a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_async_fifo.sv
++++ b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_async_fifo.sv
+@@ -25,7 +25,8 @@ module g6lc_net_async_fifo #(
+   output logic [Width-1:0] dst_data_o,
+   output logic             dst_valid_o,
+   input  logic             dst_ready_i,
+-  output logic [LogDepth:0] dst_level_o
++  output logic [LogDepth:0] dst_level_o,
++  output logic [LogDepth:0] src_level_o
+ );
+ 
+   localparam integer Depth = 1 << LogDepth;
+@@ -59,6 +60,7 @@ module g6lc_net_async_fifo #(
+   assign src_ready_o = (src_level != (LogDepth+1)'(Depth));
+   assign dst_valid_o = (dst_level_o != '0);
+   assign dst_level_o = wbin_in_dst - rbin_q;
++  assign src_level_o = src_level;
+   g6lc_net_async_fifo_mem #(
+     .Width(Width), .LogDepth(LogDepth)
+   ) i_mem (
+diff --git a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
+index bd0ee2050..e327b2f9a 100644
+--- a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
++++ b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
+@@ -8,9 +8,15 @@
+ // network gray-pointer CDC FIFO. Block lock is evaluated at the extraction
+ // point, and its slip output discards one serial bit in the same domain.
+ // Entries carry a lock tag across the CDC so stale pre-alignment blocks are
+-// consumed internally rather than presented to the PCS.
+-
+-module g6lc_net_pcs64_gearbox_rx (
++// consumed internally rather than presented to the PCS. In the production
++// descrambling configuration the CDC carries plaintext blocks: clock
++// compensation may delete idle blocks only after descrambling, because a
++// downstream self-synchronizing descrambler cannot skip scrambled wire blocks.
++
++module g6lc_net_pcs64_gearbox_rx #(
++  parameter bit ClockCompEn = 1'b1,
++  parameter bit DescrambleEn = 1'b1
++) (
+   input  logic        pma_clk_i,
+   input  logic        pma_rst_ni,
+   input  logic [15:0] pma_data_i,
+@@ -24,7 +30,8 @@ module g6lc_net_pcs64_gearbox_rx (
+   output logic [1:0]  hdr_o,
+   output logic        valid_o,
+   input  logic        ready_i,
+-  output logic        block_overflow_o
++  output logic        block_overflow_o,
++  output logic        clockcomp_drop_o
+ );
+ 
+   localparam int BitBufWidth = 128;
+@@ -109,21 +116,77 @@ module g6lc_net_pcs64_gearbox_rx (
+ 
+   assign bit_overflow_o = bit_overflow_v;
+ 
++  // Clock compensation must occur before the extracted-block CDC FIFO but
++  // after descrambling. Deleting scrambled blocks would remove feedback state
++  // needed by a downstream self-synchronizing descrambler; deleting recovered
++  // plaintext idle blocks does not have that problem. DescrambleEn may be
++  // disabled in block-aligned aligner tests that intentionally inject raw
++  // plaintext blocks rather than a scrambled wire stream.
++  logic [63:0] cc_desc_data;
++  logic [1:0]  cc_desc_hdr;
++  logic        cc_valid_q;
++  logic [65:0] cc_block_q;
++  logic        cc_lock_q;
++  logic        cc_idle;
++  logic        cc_drop;
++  logic        cc_push;
++  logic [65:0] cc_out_block;
++  logic [3:0]  fifo_src_level;
++
++  g6lc_net_pcs64_scrambler #(
++    .Descramble(1'b1)
++  ) i_clockcomp_descrambler (
++    .clk_i(pma_clk_i), .rst_ni(pma_rst_ni),
++    .data_i(extracted_block[65:2]), .hdr_i(extracted_block[1:0]), .en_i(extract_v),
++    .data_o(cc_desc_data), .hdr_o(cc_desc_hdr)
++  );
++
++  // Continuous PMA input extracts a block no more often than once every four
++  // PMA16 cycles. One pipeline stage is therefore sufficient to align the
++  // original block with the monitor descrambler's one-cycle output latency.
++  always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin
++    if (!pma_rst_ni) begin
++      cc_valid_q <= 1'b0;
++      cc_block_q <= '0;
++      cc_lock_q <= 1'b0;
++    end else begin
++      if (extract_v) begin
++        cc_valid_q <= 1'b1;
++        cc_block_q <= extracted_block;
++        cc_lock_q <= lock_pma;
++      end else begin
++        cc_valid_q <= 1'b0;
++      end
++    end
++  end
++
++  // A pure idle control block is sync 01, block type 1e and all-zero control
++  // codes. Deleting such blocks between packets is the standard clock-
++  // compensation mechanism. Deletion engages only once the source-side CDC
++  // occupancy reaches half full; data and ordered-set blocks are never
++  // deleted. If the local block clock is faster, downstream valid gaps are
++  // decoded as inserted idle characters by the PCS decoder.
++  assign cc_out_block = DescrambleEn ? {cc_desc_data, cc_desc_hdr} : cc_block_q;
++  assign cc_idle = DescrambleEn && (cc_desc_hdr == 2'b01) && (cc_desc_data == 64'h0000_0000_0000_001e);
++  assign cc_drop = ClockCompEn && cc_valid_q && cc_idle && (fifo_src_level >= 4'd4);
++  assign cc_push = cc_valid_q && !cc_drop;
++  assign clockcomp_drop_o = cc_drop;
++
+   logic [66:0] fifo_data;
+   logic fifo_valid;
+   logic fifo_src_ready;
+   logic fifo_dst_ready;
+ 
+-  assign block_overflow_o = extract_v && !fifo_src_ready;
++  assign block_overflow_o = cc_push && !fifo_src_ready;
+ 
+   g6lc_net_async_fifo #(
+     .Width(67), .LogDepth(3), .SyncStages(2)
+   ) i_block_cdc (
+     .src_clk_i(pma_clk_i), .src_rst_ni(pma_rst_ni),
+-    .src_data_i({lock_pma, extracted_block}), .src_valid_i(extract_v), .src_ready_o(fifo_src_ready),
++    .src_data_i({cc_lock_q, cc_out_block}), .src_valid_i(cc_push), .src_ready_o(fifo_src_ready),
+     .dst_clk_i(blk_clk_i), .dst_rst_ni(blk_rst_ni),
+     .dst_data_o(fifo_data), .dst_valid_o(fifo_valid), .dst_ready_i(fifo_dst_ready),
+-    .dst_level_o()
++    .dst_level_o(), .src_level_o(fifo_src_level)
+   );
+ 
+   // Entries extracted before lock are consumed internally. Only entries that
+diff --git a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_rx_channel.sv b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
+index ca589658b..7e9afdd2b 100644
+--- a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
++++ b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
+@@ -1,80 +1,96 @@
+-// Copyright 2026 Etienne Cimon
+-// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+-//
+-// Receive half of the block-aligned 10GBASE-R PCS channel. The block-lock
+-// monitor observes the unscrambled synchronization headers, the payload is
+-// descrambled, and decoded XGMII output is held at idle until the lock delay
+-// aligns with the decoder pipeline. slip_o is the realignment request for the
+-// future serial gearbox/bit-alignment layer; in this block-aligned leaf the
+-// block positions are already fixed.
+-
+-module g6lc_net_pcs64_rx_channel (
+-  input  logic        clk_i,
+-  input  logic        rst_ni,
+-  input  logic [63:0] rx_data_i,
+-  input  logic [1:0]  rx_hdr_i,
+-  input  logic        rx_valid_i,
+-  output logic [63:0] xgmii_rxd_o,
+-  output logic [7:0]  xgmii_rxc_o,
+-  output logic        bad_block_o,
+-  output logic        block_lock_o,
+-  output logic        slip_o,
+-  output logic        hi_ber_o,
+-  output logic [6:0]  invalid_window_count_o
+-);
+-
+-  localparam logic [7:0] XGMII_IDLE = 8'h07;
+-
+-  logic [63:0] descrambled_data;
+-  logic [1:0]  descrambled_hdr;
+-  logic [63:0] decoded_data;
+-  logic [7:0]  decoded_ctrl;
+-  logic        decoded_bad;
+-  logic        block_lock_d;
+-  logic        descrambled_valid_q;
+-
+-  g6lc_net_pcs64_blocklock i_blocklock (
+-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
+-    .block_lock_o(block_lock_o), .slip_o(slip_o),
+-    .invalid_window_count_o(invalid_window_count_o)
+-  );
+-
+-  g6lc_net_pcs64_bermon i_bermon (
+-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
+-    .block_lock_i(block_lock_o), .hi_ber_o(hi_ber_o),
+-    .invalid_count_o(), .window_count_o()
+-  );
+-
+-  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
+-    .clk_i(clk_i), .rst_ni(rst_ni),
+-    .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
+-    .data_o(descrambled_data), .hdr_o(descrambled_hdr)
+-  );
+-
+-  g6lc_net_pcs64_rx i_decoder (
+-    .clk_i(clk_i), .rst_ni(rst_ni),
+-    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr), .valid_i(descrambled_valid_q),
+-    .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
+-    .bad_block_o(decoded_bad)
+-  );
+-
+-  // The decoder adds one register stage after descrambling. Delay the lock
+-  // decision by the same stage so the first forwarded block is the block
+-  // whose header completed lock acquisition, not its predecessor.
+-  always_ff @(posedge clk_i or negedge rst_ni) begin
+-    if (!rst_ni) begin
+-      block_lock_d <= 1'b0;
+-      descrambled_valid_q <= 1'b0;
+-    end else begin
+-      block_lock_d <= block_lock_o;
+-      descrambled_valid_q <= rx_valid_i;
+-    end
+-  end
+-
+-  logic rx_accept;
+-  assign rx_accept = block_lock_d && !hi_ber_o;
+-  assign xgmii_rxd_o = rx_accept ? decoded_data : {8{XGMII_IDLE}};
+-  assign xgmii_rxc_o = rx_accept ? decoded_ctrl : 8'hff;
+-  assign bad_block_o = decoded_bad && rx_accept;
+-
+-endmodule
++// Copyright 2026 Etienne Cimon
++// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
++//
++// Receive half of the block-aligned 10GBASE-R PCS channel. The block-lock
++// monitor observes the unscrambled synchronization headers, the payload is
++// descrambled, and decoded XGMII output is held at idle until the lock delay
++// aligns with the decoder pipeline. slip_o is the realignment request for the
++// future serial gearbox/bit-alignment layer; in this block-aligned leaf the
++// block positions are already fixed.
++
++module g6lc_net_pcs64_rx_channel #(
++  parameter bit InputDescrambled = 1'b0
++) (
++  input  logic        clk_i,
++  input  logic        rst_ni,
++  input  logic [63:0] rx_data_i,
++  input  logic [1:0]  rx_hdr_i,
++  input  logic        rx_valid_i,
++  output logic [63:0] xgmii_rxd_o,
++  output logic [7:0]  xgmii_rxc_o,
++  output logic        bad_block_o,
++  output logic        block_lock_o,
++  output logic        slip_o,
++  output logic        hi_ber_o,
++  output logic [6:0]  invalid_window_count_o
++);
++
++  localparam logic [7:0] XGMII_IDLE = 8'h07;
++
++  logic [63:0] descrambled_data;
++  logic [1:0]  descrambled_hdr;
++  logic [63:0] decoded_data;
++  logic [7:0]  decoded_ctrl;
++  logic        decoded_bad;
++  logic        block_lock_d;
++  logic        descrambled_valid_q;
++
++  g6lc_net_pcs64_blocklock i_blocklock (
++    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
++    .block_lock_o(block_lock_o), .slip_o(slip_o),
++    .invalid_window_count_o(invalid_window_count_o)
++  );
++
++  g6lc_net_pcs64_bermon i_bermon (
++    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
++    .block_lock_i(block_lock_o), .hi_ber_o(hi_ber_o),
++    .invalid_count_o(), .window_count_o()
++  );
++
++  if (InputDescrambled) begin : gen_plaintext_input
++    // Register plaintext input for one stage so this mode has the same
++    // decoder alignment as the self-synchronizing descrambler below.
++    always_ff @(posedge clk_i or negedge rst_ni) begin
++      if (!rst_ni) begin
++        descrambled_data <= '0;
++        descrambled_hdr <= '0;
++      end else if (rx_valid_i) begin
++        descrambled_data <= rx_data_i;
++        descrambled_hdr <= rx_hdr_i;
++      end
++    end
++  end else begin : gen_descrambler_input
++    g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
++      .clk_i(clk_i), .rst_ni(rst_ni),
++      .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
++      .data_o(descrambled_data), .hdr_o(descrambled_hdr)
++    );
++  end
++
++  g6lc_net_pcs64_rx i_decoder (
++    .clk_i(clk_i), .rst_ni(rst_ni),
++    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr), .valid_i(descrambled_valid_q),
++    .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
++    .bad_block_o(decoded_bad)
++  );
++
++  // The decoder adds one register stage after descrambling. Delay the lock
++  // decision by the same stage so the first forwarded block is the block
++  // whose header completed lock acquisition, not its predecessor.
++  always_ff @(posedge clk_i or negedge rst_ni) begin
++    if (!rst_ni) begin
++      block_lock_d <= 1'b0;
++      descrambled_valid_q <= 1'b0;
++    end else begin
++      block_lock_d <= block_lock_o;
++      descrambled_valid_q <= rx_valid_i;
++    end
++  end
++
++  logic rx_accept;
++  assign rx_accept = block_lock_d && !hi_ber_o;
++  assign xgmii_rxd_o = rx_accept ? decoded_data : {8{XGMII_IDLE}};
++  assign xgmii_rxc_o = rx_accept ? decoded_ctrl : 8'hff;
++  assign bad_block_o = decoded_bad && rx_accept;
++
++endmodule
+diff --git a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv
+index 479420398..052e3bc56 100644
+--- a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv
++++ b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv
+@@ -801,10 +801,10 @@ module g6lc_soc_top #(
+               .bit_overflow_o(net_pma_rx_bit_overflow_o[xgmii_port]),
+               .blk_clk_i(net_xgmii_rx_clk_i[xgmii_port]), .blk_rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
+               .block_lock_o(), .payload_o(pcs_rx_data), .hdr_o(pcs_rx_hdr), .valid_o(pcs_rx_valid),
+-              .ready_i(1'b1), .block_overflow_o(net_pma_rx_block_overflow_o[xgmii_port])
++              .ready_i(1'b1), .block_overflow_o(net_pma_rx_block_overflow_o[xgmii_port]), .clockcomp_drop_o()
+             );
+ 
+-            g6lc_net_pcs64_rx_channel i_net_pcs_rx_channel (
++            g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) i_net_pcs_rx_channel (
+               .clk_i(net_xgmii_rx_clk_i[xgmii_port]), .rst_ni(net_xgmii_rx_rst_n[xgmii_port]),
+               .rx_data_i(pcs_rx_data), .rx_hdr_i(pcs_rx_hdr), .rx_valid_i(pcs_rx_valid),
+               .xgmii_rxd_o(pcs_rx_xgmii_data), .xgmii_rxc_o(pcs_rx_xgmii_ctrl),
+diff --git a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv
+index 5f72d7f8b..ddfb711fa 100644
+--- a/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv
++++ b/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv
+@@ -759,10 +759,10 @@ module g6lc_peripherals #(
+                   .bit_overflow_o(),
+                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
+                   .block_lock_o(gbx_block_lock), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
+-                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o()
++                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o(), .clockcomp_drop_o()
+                 );
+ 
+-                g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
++                g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) i_pcs_rx_channel (
+                   .clk_i(phy_clk), .rst_ni(rst_ni),
+                   .rx_data_i(gbx_rx_data), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
+                   .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
+diff --git a/corev_apu/net/g6lc_net_async_fifo.sv b/corev_apu/net/g6lc_net_async_fifo.sv
+index f64f65d99..4e63dbdc5 100644
+--- a/corev_apu/net/g6lc_net_async_fifo.sv
++++ b/corev_apu/net/g6lc_net_async_fifo.sv
+@@ -25,7 +25,8 @@ module g6lc_net_async_fifo #(
+   output logic [Width-1:0] dst_data_o,
+   output logic             dst_valid_o,
+   input  logic             dst_ready_i,
+-  output logic [LogDepth:0] dst_level_o
++  output logic [LogDepth:0] dst_level_o,
++  output logic [LogDepth:0] src_level_o
+ );
+ 
+   localparam integer Depth = 1 << LogDepth;
+@@ -59,6 +60,7 @@ module g6lc_net_async_fifo #(
+   assign src_ready_o = (src_level != (LogDepth+1)'(Depth));
+   assign dst_valid_o = (dst_level_o != '0);
+   assign dst_level_o = wbin_in_dst - rbin_q;
++  assign src_level_o = src_level;
+   g6lc_net_async_fifo_mem #(
+     .Width(Width), .LogDepth(LogDepth)
+   ) i_mem (
+diff --git a/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv b/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
+index bd0ee2050..e327b2f9a 100644
+--- a/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
++++ b/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv
+@@ -8,9 +8,15 @@
+ // network gray-pointer CDC FIFO. Block lock is evaluated at the extraction
+ // point, and its slip output discards one serial bit in the same domain.
+ // Entries carry a lock tag across the CDC so stale pre-alignment blocks are
+-// consumed internally rather than presented to the PCS.
+-
+-module g6lc_net_pcs64_gearbox_rx (
++// consumed internally rather than presented to the PCS. In the production
++// descrambling configuration the CDC carries plaintext blocks: clock
++// compensation may delete idle blocks only after descrambling, because a
++// downstream self-synchronizing descrambler cannot skip scrambled wire blocks.
++
++module g6lc_net_pcs64_gearbox_rx #(
++  parameter bit ClockCompEn = 1'b1,
++  parameter bit DescrambleEn = 1'b1
++) (
+   input  logic        pma_clk_i,
+   input  logic        pma_rst_ni,
+   input  logic [15:0] pma_data_i,
+@@ -24,7 +30,8 @@ module g6lc_net_pcs64_gearbox_rx (
+   output logic [1:0]  hdr_o,
+   output logic        valid_o,
+   input  logic        ready_i,
+-  output logic        block_overflow_o
++  output logic        block_overflow_o,
++  output logic        clockcomp_drop_o
+ );
+ 
+   localparam int BitBufWidth = 128;
+@@ -109,21 +116,77 @@ module g6lc_net_pcs64_gearbox_rx (
+ 
+   assign bit_overflow_o = bit_overflow_v;
+ 
++  // Clock compensation must occur before the extracted-block CDC FIFO but
++  // after descrambling. Deleting scrambled blocks would remove feedback state
++  // needed by a downstream self-synchronizing descrambler; deleting recovered
++  // plaintext idle blocks does not have that problem. DescrambleEn may be
++  // disabled in block-aligned aligner tests that intentionally inject raw
++  // plaintext blocks rather than a scrambled wire stream.
++  logic [63:0] cc_desc_data;
++  logic [1:0]  cc_desc_hdr;
++  logic        cc_valid_q;
++  logic [65:0] cc_block_q;
++  logic        cc_lock_q;
++  logic        cc_idle;
++  logic        cc_drop;
++  logic        cc_push;
++  logic [65:0] cc_out_block;
++  logic [3:0]  fifo_src_level;
++
++  g6lc_net_pcs64_scrambler #(
++    .Descramble(1'b1)
++  ) i_clockcomp_descrambler (
++    .clk_i(pma_clk_i), .rst_ni(pma_rst_ni),
++    .data_i(extracted_block[65:2]), .hdr_i(extracted_block[1:0]), .en_i(extract_v),
++    .data_o(cc_desc_data), .hdr_o(cc_desc_hdr)
++  );
++
++  // Continuous PMA input extracts a block no more often than once every four
++  // PMA16 cycles. One pipeline stage is therefore sufficient to align the
++  // original block with the monitor descrambler's one-cycle output latency.
++  always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin
++    if (!pma_rst_ni) begin
++      cc_valid_q <= 1'b0;
++      cc_block_q <= '0;
++      cc_lock_q <= 1'b0;
++    end else begin
++      if (extract_v) begin
++        cc_valid_q <= 1'b1;
++        cc_block_q <= extracted_block;
++        cc_lock_q <= lock_pma;
++      end else begin
++        cc_valid_q <= 1'b0;
++      end
++    end
++  end
++
++  // A pure idle control block is sync 01, block type 1e and all-zero control
++  // codes. Deleting such blocks between packets is the standard clock-
++  // compensation mechanism. Deletion engages only once the source-side CDC
++  // occupancy reaches half full; data and ordered-set blocks are never
++  // deleted. If the local block clock is faster, downstream valid gaps are
++  // decoded as inserted idle characters by the PCS decoder.
++  assign cc_out_block = DescrambleEn ? {cc_desc_data, cc_desc_hdr} : cc_block_q;
++  assign cc_idle = DescrambleEn && (cc_desc_hdr == 2'b01) && (cc_desc_data == 64'h0000_0000_0000_001e);
++  assign cc_drop = ClockCompEn && cc_valid_q && cc_idle && (fifo_src_level >= 4'd4);
++  assign cc_push = cc_valid_q && !cc_drop;
++  assign clockcomp_drop_o = cc_drop;
++
+   logic [66:0] fifo_data;
+   logic fifo_valid;
+   logic fifo_src_ready;
+   logic fifo_dst_ready;
+ 
+-  assign block_overflow_o = extract_v && !fifo_src_ready;
++  assign block_overflow_o = cc_push && !fifo_src_ready;
+ 
+   g6lc_net_async_fifo #(
+     .Width(67), .LogDepth(3), .SyncStages(2)
+   ) i_block_cdc (
+     .src_clk_i(pma_clk_i), .src_rst_ni(pma_rst_ni),
+-    .src_data_i({lock_pma, extracted_block}), .src_valid_i(extract_v), .src_ready_o(fifo_src_ready),
++    .src_data_i({cc_lock_q, cc_out_block}), .src_valid_i(cc_push), .src_ready_o(fifo_src_ready),
+     .dst_clk_i(blk_clk_i), .dst_rst_ni(blk_rst_ni),
+     .dst_data_o(fifo_data), .dst_valid_o(fifo_valid), .dst_ready_i(fifo_dst_ready),
+-    .dst_level_o()
++    .dst_level_o(), .src_level_o(fifo_src_level)
+   );
+ 
+   // Entries extracted before lock are consumed internally. Only entries that
+diff --git a/corev_apu/net/g6lc_net_pcs64_rx_channel.sv b/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
+index ca589658b..7e9afdd2b 100644
+--- a/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
++++ b/corev_apu/net/g6lc_net_pcs64_rx_channel.sv
+@@ -1,80 +1,96 @@
+-// Copyright 2026 Etienne Cimon
+-// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+-//
+-// Receive half of the block-aligned 10GBASE-R PCS channel. The block-lock
+-// monitor observes the unscrambled synchronization headers, the payload is
+-// descrambled, and decoded XGMII output is held at idle until the lock delay
+-// aligns with the decoder pipeline. slip_o is the realignment request for the
+-// future serial gearbox/bit-alignment layer; in this block-aligned leaf the
+-// block positions are already fixed.
+-
+-module g6lc_net_pcs64_rx_channel (
+-  input  logic        clk_i,
+-  input  logic        rst_ni,
+-  input  logic [63:0] rx_data_i,
+-  input  logic [1:0]  rx_hdr_i,
+-  input  logic        rx_valid_i,
+-  output logic [63:0] xgmii_rxd_o,
+-  output logic [7:0]  xgmii_rxc_o,
+-  output logic        bad_block_o,
+-  output logic        block_lock_o,
+-  output logic        slip_o,
+-  output logic        hi_ber_o,
+-  output logic [6:0]  invalid_window_count_o
+-);
+-
+-  localparam logic [7:0] XGMII_IDLE = 8'h07;
+-
+-  logic [63:0] descrambled_data;
+-  logic [1:0]  descrambled_hdr;
+-  logic [63:0] decoded_data;
+-  logic [7:0]  decoded_ctrl;
+-  logic        decoded_bad;
+-  logic        block_lock_d;
+-  logic        descrambled_valid_q;
+-
+-  g6lc_net_pcs64_blocklock i_blocklock (
+-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
+-    .block_lock_o(block_lock_o), .slip_o(slip_o),
+-    .invalid_window_count_o(invalid_window_count_o)
+-  );
+-
+-  g6lc_net_pcs64_bermon i_bermon (
+-    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
+-    .block_lock_i(block_lock_o), .hi_ber_o(hi_ber_o),
+-    .invalid_count_o(), .window_count_o()
+-  );
+-
+-  g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
+-    .clk_i(clk_i), .rst_ni(rst_ni),
+-    .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
+-    .data_o(descrambled_data), .hdr_o(descrambled_hdr)
+-  );
+-
+-  g6lc_net_pcs64_rx i_decoder (
+-    .clk_i(clk_i), .rst_ni(rst_ni),
+-    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr), .valid_i(descrambled_valid_q),
+-    .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
+-    .bad_block_o(decoded_bad)
+-  );
+-
+-  // The decoder adds one register stage after descrambling. Delay the lock
+-  // decision by the same stage so the first forwarded block is the block
+-  // whose header completed lock acquisition, not its predecessor.
+-  always_ff @(posedge clk_i or negedge rst_ni) begin
+-    if (!rst_ni) begin
+-      block_lock_d <= 1'b0;
+-      descrambled_valid_q <= 1'b0;
+-    end else begin
+-      block_lock_d <= block_lock_o;
+-      descrambled_valid_q <= rx_valid_i;
+-    end
+-  end
+-
+-  logic rx_accept;
+-  assign rx_accept = block_lock_d && !hi_ber_o;
+-  assign xgmii_rxd_o = rx_accept ? decoded_data : {8{XGMII_IDLE}};
+-  assign xgmii_rxc_o = rx_accept ? decoded_ctrl : 8'hff;
+-  assign bad_block_o = decoded_bad && rx_accept;
+-
+-endmodule
++// Copyright 2026 Etienne Cimon
++// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
++//
++// Receive half of the block-aligned 10GBASE-R PCS channel. The block-lock
++// monitor observes the unscrambled synchronization headers, the payload is
++// descrambled, and decoded XGMII output is held at idle until the lock delay
++// aligns with the decoder pipeline. slip_o is the realignment request for the
++// future serial gearbox/bit-alignment layer; in this block-aligned leaf the
++// block positions are already fixed.
++
++module g6lc_net_pcs64_rx_channel #(
++  parameter bit InputDescrambled = 1'b0
++) (
++  input  logic        clk_i,
++  input  logic        rst_ni,
++  input  logic [63:0] rx_data_i,
++  input  logic [1:0]  rx_hdr_i,
++  input  logic        rx_valid_i,
++  output logic [63:0] xgmii_rxd_o,
++  output logic [7:0]  xgmii_rxc_o,
++  output logic        bad_block_o,
++  output logic        block_lock_o,
++  output logic        slip_o,
++  output logic        hi_ber_o,
++  output logic [6:0]  invalid_window_count_o
++);
++
++  localparam logic [7:0] XGMII_IDLE = 8'h07;
++
++  logic [63:0] descrambled_data;
++  logic [1:0]  descrambled_hdr;
++  logic [63:0] decoded_data;
++  logic [7:0]  decoded_ctrl;
++  logic        decoded_bad;
++  logic        block_lock_d;
++  logic        descrambled_valid_q;
++
++  g6lc_net_pcs64_blocklock i_blocklock (
++    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
++    .block_lock_o(block_lock_o), .slip_o(slip_o),
++    .invalid_window_count_o(invalid_window_count_o)
++  );
++
++  g6lc_net_pcs64_bermon i_bermon (
++    .clk_i(clk_i), .rst_ni(rst_ni), .hdr_i(rx_hdr_i), .test_en_i(rx_valid_i),
++    .block_lock_i(block_lock_o), .hi_ber_o(hi_ber_o),
++    .invalid_count_o(), .window_count_o()
++  );
++
++  if (InputDescrambled) begin : gen_plaintext_input
++    // Register plaintext input for one stage so this mode has the same
++    // decoder alignment as the self-synchronizing descrambler below.
++    always_ff @(posedge clk_i or negedge rst_ni) begin
++      if (!rst_ni) begin
++        descrambled_data <= '0;
++        descrambled_hdr <= '0;
++      end else if (rx_valid_i) begin
++        descrambled_data <= rx_data_i;
++        descrambled_hdr <= rx_hdr_i;
++      end
++    end
++  end else begin : gen_descrambler_input
++    g6lc_net_pcs64_scrambler #(.Descramble(1'b1)) i_descrambler (
++      .clk_i(clk_i), .rst_ni(rst_ni),
++      .data_i(rx_data_i), .hdr_i(rx_hdr_i), .en_i(rx_valid_i),
++      .data_o(descrambled_data), .hdr_o(descrambled_hdr)
++    );
++  end
++
++  g6lc_net_pcs64_rx i_decoder (
++    .clk_i(clk_i), .rst_ni(rst_ni),
++    .encoded_data_i(descrambled_data), .encoded_hdr_i(descrambled_hdr), .valid_i(descrambled_valid_q),
++    .xgmii_rxd_o(decoded_data), .xgmii_rxc_o(decoded_ctrl),
++    .bad_block_o(decoded_bad)
++  );
++
++  // The decoder adds one register stage after descrambling. Delay the lock
++  // decision by the same stage so the first forwarded block is the block
++  // whose header completed lock acquisition, not its predecessor.
++  always_ff @(posedge clk_i or negedge rst_ni) begin
++    if (!rst_ni) begin
++      block_lock_d <= 1'b0;
++      descrambled_valid_q <= 1'b0;
++    end else begin
++      block_lock_d <= block_lock_o;
++      descrambled_valid_q <= rx_valid_i;
++    end
++  end
++
++  logic rx_accept;
++  assign rx_accept = block_lock_d && !hi_ber_o;
++  assign xgmii_rxd_o = rx_accept ? decoded_data : {8{XGMII_IDLE}};
++  assign xgmii_rxc_o = rx_accept ? decoded_ctrl : 8'hff;
++  assign bad_block_o = decoded_bad && rx_accept;
++
++endmodule
+diff --git a/verif/tb/net/run-net-ci.sh b/verif/tb/net/run-net-ci.sh
+index ad1a30aa0..632e8e534 100644
+--- a/verif/tb/net/run-net-ci.sh
++++ b/verif/tb/net/run-net-ci.sh
+@@ -73,5 +73,5 @@ run tb_g6lc_net_pcs64_blocklock "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv
+ run tb_g6lc_net_pcs64_bermon "$ROOT/corev_apu/net/g6lc_net_pcs64_bermon.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_bermon.sv"
+ run tb_g6lc_net_pma16_serdes "$ROOT/corev_apu/net/g6lc_net_pma16_serializer.sv" "$ROOT/corev_apu/net/g6lc_net_pma16_deserializer.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pma16_serdes.sv"
+ run tb_g6lc_net_pcs64_gearbox_tx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_tx.sv"
+-run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
++run tb_g6lc_net_pcs64_gearbox_rx "$ROOT/corev_apu/net/g6lc_net_async_fifo_mem.sv" "$ROOT/corev_apu/net/g6lc_net_async_fifo.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_scrambler.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_blocklock.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_tx.sv" "$ROOT/corev_apu/net/g6lc_net_pcs64_gearbox_rx.sv" "$ROOT/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv"
+ echo "PASS run-net-ci (crc,packet-ram,sram-fifo,crc32x8,csum16x8,rx-csum16x8,mac-tx64,mac64-loopback,mac-tx,mac-rx,virtio-mmio,legacy,txq,txq64,txq64-stream,txq64-csum,rxq,rxq-csum,rxq-stream,virtio-port,virtio-port64,virtio-switch,virtio-switch64,dma64,dma-pipe,dma-axi,axi-slave32,native-regs,loopback,port-mem-arb,inval-join,inval-cdc,async-fifo,gmii,xgmii-rx-lane4,xgmii-loopback,xgmii-clockcomp,pcs64-loopback,pcs64-gearbox-loopback,pcs64-serial-loopback,pcs64-codec,pcs64-scrambler,pcs64-blocklock,pcs64-bermon,pma16-serdes,pcs64-gearbox-tx,pcs64-gearbox-rx)"
+diff --git a/verif/tb/net/tb_g6lc_net_pcs64_gearbox_loopback.sv b/verif/tb/net/tb_g6lc_net_pcs64_gearbox_loopback.sv
+index 64bad8adb..d0b81a5d2 100644
+--- a/verif/tb/net/tb_g6lc_net_pcs64_gearbox_loopback.sv
++++ b/verif/tb/net/tb_g6lc_net_pcs64_gearbox_loopback.sv
+@@ -134,10 +134,10 @@ module tb_g6lc_net_pcs64_gearbox_loopback;
+     .bit_overflow_o(gbx_rx_bit_overflow),
+     .blk_clk_i(xclk), .blk_rst_ni(rst_n), .block_lock_o(gbx_rx_lock),
+     .payload_o(gbx_rx_payload), .hdr_o(gbx_rx_hdr), .valid_o(gbx_rx_valid),
+-    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow)
++    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow), .clockcomp_drop_o()
+   );
+ 
+-  g6lc_net_pcs64_rx_channel pcs_rx_channel (
++  g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) pcs_rx_channel (
+     .clk_i(xclk), .rst_ni(rst_n),
+     .rx_data_i(gbx_rx_payload), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
+     .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),
+diff --git a/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv b/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv
+index 9778f54d9..beb424e58 100644
+--- a/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv
++++ b/verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv
+@@ -73,12 +73,12 @@ module tb_g6lc_net_pcs64_gearbox_rx;
+     end
+   end
+ 
+-  g6lc_net_pcs64_gearbox_rx rxgb (
++  g6lc_net_pcs64_gearbox_rx #(.DescrambleEn(1'b0)) rxgb (
+     .pma_clk_i(pma_clk), .pma_rst_ni(rst_n),
+     .pma_data_i(rx_pma_data), .pma_valid_i(rx_pma_valid), .bit_overflow_o(bit_overflow),
+     .blk_clk_i(blk_clk), .blk_rst_ni(rst_n), .block_lock_o(lock),
+     .payload_o(rx_payload), .hdr_o(rx_hdr), .valid_o(rx_valid), .ready_i(rx_ready),
+-    .block_overflow_o(block_overflow)
++    .block_overflow_o(block_overflow), .clockcomp_drop_o()
+   );
+ 
+   function automatic logic [63:0] block_data(input integer idx);
+diff --git a/verif/tb/net/tb_g6lc_net_pcs64_serial_loopback.sv b/verif/tb/net/tb_g6lc_net_pcs64_serial_loopback.sv
+index a223e846d..95a817abe 100644
+--- a/verif/tb/net/tb_g6lc_net_pcs64_serial_loopback.sv
++++ b/verif/tb/net/tb_g6lc_net_pcs64_serial_loopback.sv
+@@ -142,10 +142,10 @@ module tb_g6lc_net_pcs64_serial_loopback;
+     .bit_overflow_o(gbx_rx_bit_overflow),
+     .blk_clk_i(xclk), .blk_rst_ni(rst_n), .block_lock_o(gbx_rx_lock),
+     .payload_o(gbx_rx_payload), .hdr_o(gbx_rx_hdr), .valid_o(gbx_rx_valid),
+-    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow)
++    .ready_i(1'b1), .block_overflow_o(gbx_rx_block_overflow), .clockcomp_drop_o()
+   );
+ 
+-  g6lc_net_pcs64_rx_channel pcs_rx_channel (
++  g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) pcs_rx_channel (
+     .clk_i(xclk), .rst_ni(rst_n),
+     .rx_data_i(gbx_rx_payload), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
+     .xgmii_rxd_o(pcs_xgmii_data), .xgmii_rxc_o(pcs_xgmii_ctrl),

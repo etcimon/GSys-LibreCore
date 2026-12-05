@@ -1,0 +1,29 @@
+[01:50:27.956 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-9awrjqo2
+[01:50:28.441 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[01:50:29.696 th-proxy] push E:\cva6\verif\openwrt\inject_initramfs_init.py (7242 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/inject_initramfs_init.py
+[01:50:30.217 th-proxy] push done in 0.521s (base64 fallback)
+[01:50:30.217 th-proxy] push E:\cva6\verif\net\patch_opensbi_probe.py (6282 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/patch_opensbi_probe.py
+[01:50:30.712 th-proxy] push done in 0.495s (base64 fallback)
+[01:50:30.713 th-proxy] push E:\cva6\verif\regress\remote\hyp8\g6lc-hyp8-platform.dtsi (3566 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/g6lc-hyp8-platform.dtsi
+[01:50:31.241 th-proxy] push done in 0.528s (base64 fallback)
+[01:50:31.241 th-proxy] push E:\cva6\verif\openwrt\netboot_init.sh (4921 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/netboot_init.sh
+[01:50:31.780 th-proxy] push done in 0.539s (base64 fallback)
+[01:50:31.790 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmpk52px5gr.py (24606 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/builder.py
+[01:50:32.323 th-proxy] push done in 0.532s (base64 fallback)
+INJECT_INIT_OK entries=838 in=7304704 out=7309312 delta=4608
+FAST_PRUNE_OK entries=125 dropped=713 saved=5932542 out=1276416
+INITCALL_PATCH_OK entries=259 absent=0 noop=init_scsi@ffffffff8081db86
+ASSET_IMAGE len=25395200 cpio=1276416
+KERNEL_HAS virtio_net True
+KERNEL_HAS virtio_mmio True
+ASSET_DTB /opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/g6lc-hyp8-netboot-netbootw38kmsgfix.dtb 2275
+BOOTARGS earlycon=uart8250,mmio32,0x10000000 rdinit=/init init_on_alloc=0 init_on_free=0 page_alloc.shuffle=0 loglevel=3 nokaslr len 215
+INITRD_START 0x81900000 HEAD 0x1700000 KERNEL_IMAGE_SIZE 0x152f000
+INITRD_END 0x81a37a00
+
+[01:50:37.258 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmpr6qj3qna.sh (2093 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw38kmsgfix/build_fw.sh
+[01:50:37.791 th-proxy] push done in 0.523s (base64 fallback)
+6ca507084eb98b8b4ce8304da4d8e96ef35f2f1124ba0da4f8a1391870e67913
+FW_PAYLOAD_BUILT /opt/testharness/runs/fw1cpu-netbootw38kmsgfix/output/fw_payload.elf
+
+ASSET_BUILD_COMPLETE tag=netbootw38kmsgfix

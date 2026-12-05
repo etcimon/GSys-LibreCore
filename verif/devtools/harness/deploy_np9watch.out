@@ -1,0 +1,6 @@
+[12:54:27.585 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-maan8eww
+[12:54:27.917 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:54:28.413 th-proxy] push /mnt/e/cva6/.devin-tmp/netboot45-netprobe9-afterwatch.sh (1044 bytes) -> ovh_calltorch:/opt/testharness/runs/netboot45-netprobe9-afterwatch.sh
+[12:54:28.616 th-proxy] push done in 0.203s
+pid=3707244
+

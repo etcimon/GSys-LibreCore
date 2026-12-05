@@ -1,0 +1,18 @@
+[09:29:26.885 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-071vccn1
+[09:29:27.047 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+reconstructed 24 inputs
+
+LAUNCH_SMOKES smokes-sfencefix-amo-t1
+[09:29:27.862 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-amvnygih
+[09:29:28.009 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[09:29:29.129 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_smokes.py (5332 bytes) -> ovh_calltorch:/opt/testharness/runs/smokes-sfencefix-amo-t1/scripts/run_hyp8_smokes.py
+[09:29:29.308 th-proxy] push done in 0.179s
+[09:29:29.317 th-proxy] push /mnt/e/cva6/th-py-runner-smokes-sfencefix-amo-t1-4x8cuqy7.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/smokes-sfencefix-amo-t1/__th_py_runner__.py
+[09:29:29.472 th-proxy] push done in 0.155s
+[09:29:29.473 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/smokes-sfencefix-amo-t1
+[09:29:31.054 th-proxy] py finished rc=1 in 1.6s
+[09:29:31.065 th-proxy] pull ovh_calltorch:/opt/testharness/runs/smokes-sfencefix-amo-t1/output/ -> /home/etcim/cva6-remote-runs/smokes-sfencefix-amo-t1
+[09:29:31.240 th-proxy] pull rc=0 in 0.175s
+[09:29:31.240 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/smokes-sfencefix-amo-t1
+[09:29:31.240 th-proxy] command completed rc=1 in 3.2s
+SMOKES_RC 1

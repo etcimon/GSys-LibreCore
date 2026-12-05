@@ -1,0 +1,1756 @@
+diff --git a/configure.ac b/configure.ac
+index 74d1beb5b..d83efd153 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -541,9 +541,14 @@ if test "$_my_result" = "no" ; then
+    _MY_CXX_CHECK_CXX_VER()
+    AC_MSG_RESULT($_my_result)
+ else
+-   # CFG_CXXFLAGS_STD is also propagated to include/verilated.mk.in
+-   # make sure we use the same std flag while compiling verilator and verilated design
+-   CFG_CXXFLAGS_STD=""
++   # AC_PROG_CXX's C++11 feature probe can pin an older -std (e.g. -std=gnu++11)
++   # into $CXX when the compiler default rejects C++11-test constructs that
++   # were removed in later standards.  The sources require the newest detected
++   # standard (C++14 type traits), so append it to CXXFLAGS: the later -std
++   # wins over the pinned one.  Keep CFG_CXXFLAGS_STD propagated to
++   # include/verilated.mk.in so the verilated model uses the same std.
++   CXXFLAGS="$CXXFLAGS $CFG_CXXFLAGS_STD"
++   CFG_CXX_FLAGS_CMAKE="$CFG_CXX_FLAGS_CMAKE $CFG_CXXFLAGS_STD"
+ fi
+ if test "$_my_result" = "no" ; then
+    AC_MSG_NOTICE([[]])
+diff --git a/docs/guide/exe_verilator.rst b/docs/guide/exe_verilator.rst
+index 0a4b90249..df65ebed3 100644
+--- a/docs/guide/exe_verilator.rst
++++ b/docs/guide/exe_verilator.rst
+@@ -405,6 +405,78 @@ Summary:
+    Rarely needed - for developer use.  Set internal V3Graph dumping level
+    globally to the specified value.
+ 
++.. option:: --dumpi-sentinel <level>
++
++   A nonzero level writes diagnostic JSON in the model output directory.
++   Each enabled DFG optimization phase records a per-module input snapshot
++   (operand order, slices, variable drivers, references and source locations).
++   This works with a single simulation thread. Thread partitioning additionally
++   records task order, profile keys, graph predecessors and retained waits.
++   These are separate ID spaces; neither a DFG vertex count nor a task's
++   estimated cost measures elapsed time. No optimization or runtime tracing is
++   enabled by this option. Dumps can be large and contain design names.
++
++.. option:: -fdfg-peephole-pack-byte-plane
++
++   Opt in to packing the same bit from each byte of a 64-bit packed value
++   into one byte (in ascending byte order). Uses unsigned masking and a
++   constant multiplication; no host instruction-set extension is required.
++   The default is off. Requires the DFG optimizer and peepholes. Use
++   ``--stats`` to count applications; ``--dumpi-sentinel`` is independent.
++
++.. option:: -fdfg-peephole-pack-predicates
++
++   Opt in to combining 8 to 64 adjacent one-bit predicates of the form
++   ``valid & ~(veto & gate)`` into a packed expression when the gate is
++   shared and the veto bits form an ascending packed slice. The order of
++   the validity bits is preserved. Applies only in acyclic DFG components
++   after X handling; requires DFG and peephole optimization. Off by default.
++   ``--stats`` reports the number of packed groups, not the number of bits.
++
++.. option:: -fdfg-peephole-pack-bitwise-mux
++
++   Opt in to combining 8 to 64 adjacent one-bit 2-way mux lanes of the form
++   ``(sel & a[i]) | (~sel & b[i])`` or ``sel ? a[i] : b[i]`` into a single
++   packed conditional when ``sel`` is shared and both data slices are
++   ascending contiguous slices of packed variables. Applies only in acyclic
++   DFG components after X handling; off by default. ``--stats`` reports
++   ``packed bitwise muxes``.
++
++.. option:: -fclock-skip-sink
++
++   Opt in to sink-domain deferral of pure multi-domain NBA combinational
++   functions whose transitive consumers only depend on a strict subset of
++   their driving triggers (for example, a clock-gated core's next-state
++   combinational logic tainted by an always-on global clock). Works in both
++   single-threaded and multi-threaded (``--threads N``) builds: narrows the
++   NBA trigger guard to the sink triggers, marks a per-group dirty flag when
++   dropped triggers fire without the sink triggers, and runs a cold pre-NBA
++   refresh once on the wake edge before sequential flops sample. Off by
++   default. ``--stats`` reports ``Clock skip sink groups`` and
++   ``Clock skip sink deferred calls``.
++
++.. option:: -fdfg-peephole-guard-empty-mask
++
++   Opt in to a zero-mask fast path for groups of masked OR reductions.
++   The packed result must consist of 8 to 64 single-bit lanes; each lane
++   must require its corresponding bit of the same packed mask to be set.
++   When that mask is zero, the entire result is zero. Otherwise the
++   original reductions are evaluated. This does not remove or reschedule
++   the producers of the data being reduced. Requires DFG peepholes after
++   X handling; off by default. Check the ``empty mask guards`` statistic
++   and measure the actual mask distribution before enabling it.
++
++.. option:: -fdfg-peephole-fuse-transpose-reductions
++
++   Opt in to fusing reductions of all columns of a private square packed
++   transpose (side 8 through 64). Each column must be ANDed with the same
++   packed mask and OR-reduced. Verilator can instead mask contiguous input
++   rows and OR the rows together; an empty mask gives zero. The matrix
++   source must be an undriven input port of the component, and the
++   intermediate must have no other readers, writers or visibility requirements.
++   This applies before scheduling, only in an acyclic DFG after X handling.
++   Off by default. Use ``--stats`` to count ``fused transposes``.
++
+ .. option:: --dumpi-tree <level>
+ 
+    Rarely needed - for developer use.  Set internal Ast dumping level
+diff --git a/include/verilated.cpp b/include/verilated.cpp
+index 91da73d77..ed9cc70f6 100644
+--- a/include/verilated.cpp
++++ b/include/verilated.cpp
+@@ -3183,11 +3183,13 @@ void VerilatedAssertOneThread::fatal_different() VL_MT_SAFE {
+ // VlDeleter:: Methods
+ 
+ void VlDeleter::deleteAll() {
++    if (!m_pending.load(std::memory_order_acquire)) return;
+     while (true) {
+         VerilatedLockGuard lock{m_mutex};
+         if (m_newGarbage.empty()) break;
+         VerilatedLockGuard deleteLock{m_deleteMutex};
+         std::swap(m_newGarbage, m_toDelete);
++        m_pending.store(false, std::memory_order_relaxed);  // Serialized with put() by m_mutex
+         lock.unlock();  // So destructors can enqueue new objects
+         for (VlDeletable* const objp : m_toDelete) delete objp;
+         m_toDelete.clear();
+diff --git a/include/verilated_funcs.h b/include/verilated_funcs.h
+index d80ba0d2c..2e1b49db1 100644
+--- a/include/verilated_funcs.h
++++ b/include/verilated_funcs.h
+@@ -1748,7 +1748,7 @@ static inline void _vl_shiftl_inplace_w(int obits, WDataOutP iowp,
+ // EMIT_RULE: VL_SHIFTL:  oclean=lclean; rclean==clean;
+ // Important: Unlike most other funcs, the shift might well be a computed
+ // expression.  Thus consider this when optimizing.  (And perhaps have 2 funcs?)
+-static inline WDataOutP VL_SHIFTL_WWI(int obits, int, int, WDataOutP owp, WDataInP const lwp,
++static inline WDataOutP VL_SHIFTL_WWI(int obits, int lbits, int, WDataOutP owp, WDataInP const lwp,
+                                       IData rd) VL_MT_SAFE {
+     const int word_shift = VL_BITWORD_E(rd);
+     const int bit_shift = VL_BITBIT_E(rd);
+@@ -1758,8 +1758,20 @@ static inline WDataOutP VL_SHIFTL_WWI(int obits, int, int, WDataOutP owp, WDataI
+         _vl_words_zero(owp, word_shift);
+         _vl_words_copy(owp + word_shift, lwp, VL_WORDS_I(obits) - word_shift);
+     } else {
+-        _vl_words_zero(owp, VL_WORDS_I(obits));
+-        _vl_insert_WW(owp, lwp, obits - 1, rd);
++        const int words = VL_WORDS_I(obits);
++        const int copyWords = words - word_shift;
++        // The output width is normally constant; clearing only the variable prefix
++        // can turn a few vector stores into a variable-length memset.
++        _vl_words_zero(owp, words);
++        if (copyWords > 2 && lbits >= obits && _vl_words_disjoint(owp, words, lwp, copyWords)) {
++            // Unlike a part-select assignment, a shift replaces both boundary words.
++            owp[word_shift] = lwp[0] << bit_shift;
++            _vl_words_funnel(owp + word_shift + 1, lwp, copyWords - 1, VL_EDATASIZE - bit_shift,
++                             bit_shift);
++            owp[words - 1] &= VL_MASK_E(obits);
++        } else {
++            _vl_insert_WW(owp, lwp, obits - 1, rd);
++        }
+     }
+     return owp;
+ }
+diff --git a/include/verilated_types.h b/include/verilated_types.h
+index b2849fe8b..a655485c7 100644
+--- a/include/verilated_types.h
++++ b/include/verilated_types.h
+@@ -492,25 +492,22 @@ public:
+     // load and one test (V3Clock emits it under -ftrigger-words).
+     bool wordAny(size_t word, Word mask) const { return (m_words[word] & mask) != 0; }
+ 
+-    // Return true iff at least one element is set
+-    bool any() const { return _vl_words_orall(ewords(), T_ewords) != 0; }
++    // Use the declared word type: BitRef writes Word, not two aliased EData halves.
++    bool any() const {
++        Word bits = 0;
++        for (const Word word : m_words) bits |= word;
++        return bits != 0;
++    }
+ 
+     // Set all elements true in 'this' that are set in 'other'
+     void set(const VlTriggerVec<T_size>& other) {
+-        _vl_words_or(ewords(), ewords(), other.ewords(), T_ewords);
++        for (size_t i = 0; i < T_words; ++i) m_words[i] |= other.m_words[i];
+     }
+ 
+     // Set elements of 'this' to 'a & !b' element-wise
+     void andNot(const VlTriggerVec<T_size>& a, const VlTriggerVec<T_size>& b) {
+-        _vl_words_andnot(ewords(), a.ewords(), b.ewords(), T_ewords);
++        for (size_t i = 0; i < T_words; ++i) m_words[i] = a.m_words[i] & ~b.m_words[i];
+     }
+-
+-private:
+-    // The 64-bit words viewed as 32-bit words for the word-vector kernels; every
+-    // operation above is bitwise, so the split is invisible.
+-    static constexpr int T_ewords = static_cast<int>(T_words * (WORD_BITS / 32));
+-    EData* ewords() { return reinterpret_cast<EData*>(m_words.data()); }
+-    const EData* ewords() const { return reinterpret_cast<const EData*>(m_words.data()); }
+ };
+ 
+ //===================================================================
+@@ -1491,6 +1488,7 @@ class VlDeleter final {
+     // MEMBERS
+     // Queue of new objects that should be deleted
+     std::vector<VlDeletable*> m_newGarbage VL_GUARDED_BY(m_mutex);
++    std::atomic<bool> m_pending{false};  // Inspect without touching the protected queue
+     // Queue of objects currently being deleted (only for deleteAll())
+     std::vector<VlDeletable*> m_toDelete VL_GUARDED_BY(m_deleteMutex);
+     mutable VerilatedMutex m_mutex;  // Mutex protecting the 'new garbage' queue
+@@ -1510,6 +1508,7 @@ public:
+     void put(VlDeletable* const objp) VL_MT_SAFE {
+         const VerilatedLockGuard lock{m_mutex};
+         m_newGarbage.push_back(objp);
++        m_pending.store(true, std::memory_order_release);
+     }
+ 
+     // Deletes all queued garbage objects.
+diff --git a/src/V3ClkSkip.cpp b/src/V3ClkSkip.cpp
+index 884430b78..f47963c07 100644
+--- a/src/V3ClkSkip.cpp
++++ b/src/V3ClkSkip.cpp
+@@ -36,9 +36,13 @@
+ 
+ #include "V3Ast.h"
+ #include "V3Global.h"
++#include "V3PartitionGraph.h"
+ #include "V3Stats.h"
+ 
+ #include <algorithm>
++#include <map>
++#include <queue>
++#include <set>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
+@@ -598,3 +602,620 @@ void V3ClkSkip::clkSkipAll(AstNetlist* netlistp) {
+     V3Stats::addStat("Optimizations, Clock skip scopes", counted.size());
+     V3Global::dumpCheckGlobalTree("clkskip", 0, dumpTree() >= 3);
+ }
++
++namespace {
++
++bool impureForSink(const AstNode* nodep) {
++    if (!nodep->isPure() || nodep->isTimingControl()) return true;
++    if (VN_IS(nodep, NodeStmt) && !VN_IS(nodep, Assign) && !VN_IS(nodep, AssignW)
++        && !VN_IS(nodep, If) && !VN_IS(nodep, Comment) && !VN_IS(nodep, CReset)
++        && !VN_IS(nodep, JumpBlock) && !VN_IS(nodep, JumpLabel) && !VN_IS(nodep, JumpGo)) {
++        return true;
++    }
++    return VN_IS(nodep, CExpr) || VN_IS(nodep, CCall) || VN_IS(nodep, CMethodHard)
++           || VN_IS(nodep, CMethodCall) || VN_IS(nodep, CNew) || VN_IS(nodep, UCFunc)
++           || VN_IS(nodep, FuncRef) || VN_IS(nodep, TaskRef) || VN_IS(nodep, VarXRef)
++           || VN_IS(nodep, Display) || VN_IS(nodep, Finish) || VN_IS(nodep, Stop)
++           || VN_IS(nodep, MonitorOff) || VN_IS(nodep, FOpen) || VN_IS(nodep, FClose)
++           || VN_IS(nodep, ReadMem) || VN_IS(nodep, WriteMem) || VN_IS(nodep, Rand)
++           || VN_IS(nodep, CStmt) || VN_IS(nodep, AssignDly) || VN_IS(nodep, SysFuncAsTask)
++           || VN_IS(nodep, Time) || VN_IS(nodep, Assert) || VN_IS(nodep, CoverInc)
++           || VN_IS(nodep, CoverToggle) || VN_IS(nodep, FireEvent) || VN_IS(nodep, Sampled);
++}
++
++bool parseTriggerCond(AstNodeExpr* condp, AstVarScope*& trigVscp, std::set<uint32_t>& bits) {
++    if (AstOr* const orp = VN_CAST(condp, Or)) {
++        return parseTriggerCond(orp->lhsp(), trigVscp, bits)
++               && parseTriggerCond(orp->rhsp(), trigVscp, bits);
++    }
++    AstCMethodHard* const callp = VN_CAST(condp, CMethodHard);
++    if (!callp) return false;
++    AstVarRef* const refp = VN_CAST(callp->fromp(), VarRef);
++    if (!refp || !refp->varScopep()) return false;
++    const AstBasicDType* const basicp = refp->varScopep()->dtypep()->basicp();
++    if (!basicp || !basicp->isTriggerVec()) return false;
++    if (!trigVscp) {
++        trigVscp = refp->varScopep();
++    } else if (trigVscp != refp->varScopep()) {
++        return false;
++    }
++    if (callp->name() == "at") {
++        AstConst* const idxp = VN_CAST(callp->pinsp(), Const);
++        if (!idxp || idxp->nextp() || idxp->num().isFourState()) return false;
++        bits.insert(idxp->toUInt());
++        return true;
++    }
++    if (callp->name() == "wordAny") {
++        AstConst* const wordp = VN_CAST(callp->pinsp(), Const);
++        AstConst* const maskp = wordp ? VN_CAST(wordp->nextp(), Const) : nullptr;
++        if (!wordp || !maskp || maskp->nextp() || wordp->num().isFourState()
++            || maskp->num().isFourState()) {
++            return false;
++        }
++        const uint32_t base = wordp->toUInt() * 64U;
++        uint64_t mask = maskp->toUQuad();
++        if (!mask) return false;
++        while (mask) {
++            const uint32_t bit = static_cast<uint32_t>(__builtin_ctzll(mask));
++            bits.insert(base + bit);
++            mask &= (mask - 1ULL);
++        }
++        return true;
++    }
++    return false;
++}
++
++AstNodeExpr* buildTriggerCond(FileLine* flp, AstVarScope* trigVscp,
++                              const std::set<uint32_t>& bits) {
++    std::map<uint32_t, uint64_t> words;
++    for (const uint32_t idx : bits) words[idx / 64U] |= (uint64_t{1} << (idx % 64U));
++    AstNodeExpr* eqnp = nullptr;
++    for (const auto& entry : words) {
++        const uint32_t word = entry.first;
++        uint64_t mask = entry.second;
++        if (v3Global.opt.fTriggerWords() && __builtin_popcountll(mask) > 1) {
++            AstConst* const wp = new AstConst{flp, word};
++            wp->addNext(new AstConst{flp, AstConst::Unsized64{}, mask});
++            AstCMethodHard* const testp = new AstCMethodHard{
++                flp, new AstVarRef{flp, trigVscp, VAccess::READ}, "wordAny", wp};
++            testp->dtypeSetBit();
++            testp->pure(true);
++            eqnp = eqnp ? static_cast<AstNodeExpr*>(new AstOr{flp, eqnp, testp}) : testp;
++        } else {
++            while (mask) {
++                const uint32_t bit = static_cast<uint32_t>(__builtin_ctzll(mask));
++                const uint32_t idx = word * 64U + bit;
++                AstCMethodHard* const testp = new AstCMethodHard{
++                    flp, new AstVarRef{flp, trigVscp, VAccess::READ}, "at",
++                    new AstConst{flp, idx}};
++                testp->dtypeSetBit();
++                testp->pure(true);
++                eqnp = eqnp ? static_cast<AstNodeExpr*>(new AstOr{flp, eqnp, testp}) : testp;
++                mask &= (mask - 1ULL);
++            }
++        }
++    }
++    return eqnp;
++}
++
++struct NbaEntry final {
++    AstIf* m_ifp = nullptr;
++    AstStmtExpr* m_stmtp = nullptr;
++    AstCCall* m_callp = nullptr;
++    AstCFunc* m_calleep = nullptr;
++    std::set<uint32_t> m_triggers;
++    size_t m_order = 0;
++    bool m_candidate = false;
++    bool m_pinned = true;
++    std::vector<AstVarScope*> m_reads;
++    std::vector<AstVarScope*> m_writes;
++    std::set<uint32_t> m_sinks;
++};
++
++void collectNbaEntries(AstNode* stmtsp, std::vector<NbaEntry>& entries,
++                       std::unordered_set<const AstCFunc*>& dispatchFuncs,
++                       std::unordered_set<const AstCFunc*>& leafFuncs,
++                       std::unordered_set<AstVarScope*>& pinnedVars,
++                       AstVarScope*& nbaTrigVscp) {
++    for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
++        if (AstExecGraph* const graphp = VN_CAST(nodep, ExecGraph)) {
++            // Walk MTasks in deterministic topological order (Kahn's algorithm,
++            // tie-broken by ExecMTask::id()).
++            std::unordered_map<const ExecMTask*, uint32_t> indeg;
++            std::unordered_map<uint32_t, const ExecMTask*> byId;
++            for (const V3GraphVertex* vxp = graphp->depGraphp()->verticesBeginp(); vxp;
++                 vxp = vxp->verticesNextp()) {
++                const auto* const mtp = dynamic_cast<const ExecMTask*>(vxp);
++                if (!mtp) continue;
++                uint32_t d = 0;
++                for (const V3GraphEdge* ep = mtp->inBeginp(); ep; ep = ep->inNextp()) ++d;
++                indeg[mtp] = d;
++                byId[mtp->id()] = mtp;
++            }
++            std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<uint32_t>> ready;
++            for (const auto& kv : indeg) {
++                if (kv.second == 0) ready.push(kv.first->id());
++            }
++            while (!ready.empty()) {
++                const ExecMTask* const mtp = byId.at(ready.top());
++                ready.pop();
++                if (mtp->bodyp()) {
++                    collectNbaEntries(mtp->bodyp()->stmtsp(), entries, dispatchFuncs, leafFuncs,
++                                      pinnedVars, nbaTrigVscp);
++                }
++                for (const V3GraphEdge* ep = mtp->outBeginp(); ep; ep = ep->outNextp()) {
++                    const auto* const nxtp = dynamic_cast<const ExecMTask*>(ep->top());
++                    if (!nxtp) continue;
++                    if (--indeg[nxtp] == 0) ready.push(nxtp->id());
++                }
++            }
++            continue;
++        }
++        if (AstStmtExpr* const stmtp = VN_CAST(nodep, StmtExpr)) {
++            AstCCall* const callp = VN_CAST(stmtp->exprp(), CCall);
++            if (callp && callp->funcp() && callp->funcp()->name().rfind("_eval_nba__", 0) == 0) {
++                dispatchFuncs.insert(callp->funcp());
++                collectNbaEntries(callp->funcp()->stmtsp(), entries, dispatchFuncs, leafFuncs,
++                                  pinnedVars, nbaTrigVscp);
++                continue;
++            }
++        }
++        if (AstIf* const ifp = VN_CAST(nodep, If)) {
++            std::set<uint32_t> trigs;
++            if (!ifp->elsesp() && parseTriggerCond(ifp->condp(), nbaTrigVscp, trigs)
++                && !trigs.empty()) {
++                for (AstNode* sp = ifp->thensp(); sp; sp = sp->nextp()) {
++                    AstStmtExpr* const sep = VN_CAST(sp, StmtExpr);
++                    AstCCall* const callp = sep ? VN_CAST(sep->exprp(), CCall) : nullptr;
++                    if (callp && callp->funcp()) {
++                        NbaEntry e;
++                        e.m_ifp = ifp;
++                        e.m_stmtp = sep;
++                        e.m_callp = callp;
++                        e.m_calleep = callp->funcp();
++                        e.m_triggers = trigs;
++                        e.m_order = entries.size();
++                        leafFuncs.insert(e.m_calleep);
++                        entries.push_back(std::move(e));
++                    } else {
++                        // Inline statement inside triggered NBA block: record as non-candidate
++                        // reader/writer at trigger set `trigs` (writes pinned, reads sinked).
++                        NbaEntry e;
++                        e.m_ifp = ifp;
++                        e.m_triggers = trigs;
++                        e.m_order = entries.size();
++                        sp->foreach([&](AstVarRef* refp) {
++                            AstVarScope* const vscp = refp->varScopep();
++                            if (!vscp || vscp->varp()->isFuncLocal()) return;
++                            if (refp->access().isWriteOrRW()) pinnedVars.insert(vscp);
++                            if (refp->access().isReadOrRW()) e.m_reads.push_back(vscp);
++                        });
++                        entries.push_back(std::move(e));
++                    }
++                }
++                continue;
++            }
++        }
++        // Any other unguarded statement inside _eval_nba pins all referenced variables.
++        nodep->foreach([&](AstNodeVarRef* refp) {
++            if (refp->varScopep()) pinnedVars.insert(refp->varScopep());
++        });
++    }
++}
++
++bool setIntersects(const std::set<uint32_t>& a, const std::set<uint32_t>& b) {
++    auto ia = a.begin();
++    auto ib = b.begin();
++    while (ia != a.end() && ib != b.end()) {
++        if (*ia == *ib) return true;
++        if (*ia < *ib) ++ia;
++        else ++ib;
++    }
++    return false;
++}
++
++std::set<uint32_t> setIntersection(const std::set<uint32_t>& a, const std::set<uint32_t>& b) {
++    std::set<uint32_t> out;
++    auto ia = a.begin();
++    auto ib = b.begin();
++    while (ia != a.end() && ib != b.end()) {
++        if (*ia == *ib) {
++            out.insert(*ia);
++            ++ia;
++            ++ib;
++        } else if (*ia < *ib) {
++            ++ia;
++        } else {
++            ++ib;
++        }
++    }
++    return out;
++}
++
++}  // namespace
++
++void V3ClkSkip::clkSkipSinkAll(AstNetlist* netlistp) {
++    UINFO(4, __FUNCTION__ << ": " << endl);
++
++    if (v3Global.usesTiming()) {
++        V3Stats::addStat("Optimizations, Clock skip sink unsupported model (timing)", 1);
++        return;
++    }
++
++    AstCFunc* const evalp = netlistp->evalp();
++    AstCFunc* const evalNbap = netlistp->evalNbap();
++    if (!evalp || !evalNbap) return;
++
++    AstCFunc* staticInitp = nullptr;
++    std::vector<AstCFunc*> allFuncs;
++    std::unordered_map<const AstCFunc*, size_t> callCount;
++    netlistp->foreach([&](AstCFunc* funcp) {
++        allFuncs.push_back(funcp);
++        if (funcp->name() == "_eval_static") staticInitp = funcp;
++    });
++    netlistp->foreach([&](AstCCall* callp) {
++        if (callp->funcp()) ++callCount[callp->funcp()];
++    });
++    if (!staticInitp) return;
++
++    // Locate the unique call to _eval_nba inside _eval.
++    std::vector<AstStmtExpr*> nbaCallsInEval;
++    evalp->foreach([&](AstCCall* callp) {
++        if (callp->funcp() != evalNbap) return;
++        if (AstStmtExpr* const sep = VN_CAST(callp->backp(), StmtExpr)) {
++            if (sep->exprp() == callp) nbaCallsInEval.push_back(sep);
++        }
++    });
++    if (nbaCallsInEval.size() != 1) return;
++    AstStmtExpr* const nbaCallStmtp = nbaCallsInEval.front();
++
++    // 1. Collect all NBA entries in deterministic topological order.
++    std::vector<NbaEntry> entries;
++    std::unordered_set<const AstCFunc*> nbaDispatchFuncs{evalNbap};
++    std::unordered_set<const AstCFunc*> nbaLeafFuncs;
++    std::unordered_set<AstVarScope*> pinnedVars;
++    AstVarScope* nbaTrigVscp = nullptr;
++    collectNbaEntries(evalNbap->stmtsp(), entries, nbaDispatchFuncs, nbaLeafFuncs, pinnedVars,
++                      nbaTrigVscp);
++    if (!nbaTrigVscp || entries.empty()) return;
++
++    // 2. Pin variables observed outside _eval_nba during simulation.
++    //    Ignore time-0 only / debug-dump roots (_eval_static, _eval_initial,
++    //    _eval_settle, _eval_stl, _eval_triggers__stl, _ctor_var_reset, _dump_triggers__).
++    const auto isInitOrSettleRoot = [](const AstCFunc* funcp) {
++        const string& n = funcp->name();
++        return n == "_eval_static" || n == "_eval_initial" || n == "_eval_settle"
++               || n == "_eval_stl" || n == "_eval_triggers__stl" || n == "_ctor_var_reset"
++               || n.rfind("_dump_triggers__", 0) == 0 || n.rfind("_stl_", 0) == 0
++               || n.rfind("_eval_initial__", 0) == 0 || n.rfind("_eval_static__", 0) == 0
++               || n.rfind("_ctor_var_reset", 0) == 0;
++    };
++    std::unordered_set<const AstCFunc*> nonNbaLiveFuncs;
++    std::vector<const AstCFunc*> work;
++    const auto enqueueLive = [&](const AstCFunc* fp) {
++        if (!fp || nbaDispatchFuncs.count(fp) || nbaLeafFuncs.count(fp)) return;
++        if (nonNbaLiveFuncs.insert(fp).second) work.push_back(fp);
++    };
++    enqueueLive(evalp);
++    for (const AstCFunc* const fp : allFuncs) {
++        if (fp == evalNbap || isInitOrSettleRoot(fp)) continue;
++        if (fp->entryPoint() || fp->dpiExportImpl() || fp->dpiExportDispatcher()
++            || fp->name() == "_eval_final") {
++            enqueueLive(fp);
++        }
++    }
++    while (!work.empty()) {
++        const AstCFunc* const fp = work.back();
++        work.pop_back();
++        const_cast<AstCFunc*>(fp)->foreach([&](AstNode* nodep) {
++            if (AstCCall* const callp = VN_CAST(nodep, CCall)) {
++                if (callp->funcp() && callp->funcp() != evalNbap) enqueueLive(callp->funcp());
++            } else if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
++                if (refp->varScopep() && !refp->varScopep()->varp()->isFuncLocal()) {
++                    pinnedVars.insert(refp->varScopep());
++                }
++            }
++        });
++    }
++    // Pin any variable touched by opaque C text, external mutability, latches, or tracing.
++    const auto pinOpaque = [&](AstNode* nodep) {
++        nodep->foreach([&](AstNodeVarRef* refp) {
++            if (refp->varScopep()) pinnedVars.insert(refp->varScopep());
++        });
++    };
++    netlistp->foreach([&](AstCStmt* nodep) { pinOpaque(nodep); });
++    netlistp->foreach([&](AstCExpr* nodep) { pinOpaque(nodep); });
++    netlistp->foreach([&](AstUCFunc* nodep) { pinOpaque(nodep); });
++    netlistp->foreach([&](AstVarScope* vscp) {
++        const AstVar* const varp = vscp->varp();
++        if (externallyMutable(vscp) || varp->isLatched()
++            || (v3Global.opt.trace() && (vscp->isTrace() || varp->isTrace()))) {
++            pinnedVars.insert(vscp);
++        }
++    });
++
++    // 3. Classify each NBA entry and collect read/write sets.
++    std::unordered_map<AstVarScope*, std::vector<size_t>> candWriters;
++    for (size_t idx = 0; idx < entries.size(); ++idx) {
++        NbaEntry& e = entries[idx];
++        if (!e.m_calleep) continue;
++        AstCFunc* const fp = e.m_calleep;
++        bool pure = fp->name().find("_nba_comb__") != string::npos
++                    && callCount[fp] == 1 && !fp->argsp() && fp->argTypes().empty()
++                    && e.m_triggers.size() >= 2;
++        if (pure) {
++            fp->foreach([&](const AstNode* nodep) {
++                if (nodep != fp && impureForSink(nodep)) pure = false;
++            });
++        }
++        std::unordered_set<AstVarScope*> rset, wset;
++        fp->foreach([&](AstVarRef* refp) {
++            AstVarScope* const vscp = refp->varScopep();
++            if (!vscp) {
++                pure = false;
++                return;
++            }
++            if (vscp->varp()->isFuncLocal()) return;
++            if (refp->access().isWriteOrRW()) wset.insert(vscp);
++            if (refp->access().isReadOrRW()) rset.insert(vscp);
++        });
++        e.m_reads.assign(rset.begin(), rset.end());
++        e.m_writes.assign(wset.begin(), wset.end());
++        if (pure && !e.m_writes.empty()) {
++            e.m_candidate = true;
++            e.m_pinned = false;
++            for (AstVarScope* const vscp : e.m_writes) candWriters[vscp].push_back(idx);
++        } else {
++            e.m_candidate = false;
++            e.m_pinned = true;
++            for (AstVarScope* const vscp : e.m_writes) pinnedVars.insert(vscp);
++        }
++    }
++
++    // 4. Backward fixed-point over sink trigger sets.
++    std::unordered_map<AstVarScope*, std::set<uint32_t>> varSinks;
++    for (const NbaEntry& e : entries) {
++        if (!e.m_pinned) continue;
++        for (AstVarScope* const vscp : e.m_reads) {
++            varSinks[vscp].insert(e.m_triggers.begin(), e.m_triggers.end());
++        }
++    }
++
++    const auto pinEntry = [&](NbaEntry& e) {
++        if (e.m_pinned) return false;
++        e.m_pinned = true;
++        e.m_sinks.clear();
++        for (AstVarScope* const vscp : e.m_writes) pinnedVars.insert(vscp);
++        for (AstVarScope* const vscp : e.m_reads) {
++            varSinks[vscp].insert(e.m_triggers.begin(), e.m_triggers.end());
++        }
++        return true;
++    };
++
++    bool changed = true;
++    while (changed) {
++        changed = false;
++        for (size_t idx = 0; idx < entries.size(); ++idx) {
++            NbaEntry& e = entries[idx];
++            if (e.m_pinned) continue;
++
++            // Check whether any written variable is pinned, and union sinks of all outputs.
++            bool anyPinned = false;
++            std::set<uint32_t> outSinks;
++            for (AstVarScope* const vscp : e.m_writes) {
++                if (pinnedVars.count(vscp)) {
++                    anyPinned = true;
++                    break;
++                }
++                const auto it = varSinks.find(vscp);
++                if (it != varSinks.end()) outSinks.insert(it->second.begin(), it->second.end());
++            }
++            if (anyPinned) {
++                if (pinEntry(e)) changed = true;
++                continue;
++            }
++            if (outSinks.empty()) continue;
++
++            // Effective triggers = intersection of driving triggers and sink triggers.
++            // Ensure every deferred producer we read belongs to the exact same group:
++            // if a read var is written by another candidate whose sinks contain triggers
++            // outside `eff`, absorb them (or pin if no strict subset remains).
++            std::set<uint32_t> eff = setIntersection(e.m_triggers, outSinks);
++            // Also unify with any co-writers of our outputs or deferred producers of our inputs.
++            for (AstVarScope* const r : e.m_reads) {
++                if (pinnedVars.count(r)) continue;
++                const auto wit = candWriters.find(r);
++                if (wit == candWriters.end()) continue;
++                for (const size_t widx : wit->second) {
++                    if (widx == idx || entries[widx].m_pinned) continue;
++                    const auto& ws = entries[widx].m_sinks;
++                    if (!ws.empty()) eff.insert(ws.begin(), ws.end());
++                }
++            }
++            eff = setIntersection(e.m_triggers, eff);
++
++            if (eff.empty() || eff.size() >= e.m_triggers.size()) {
++                if (pinEntry(e)) changed = true;
++                continue;
++            }
++            if (eff != e.m_sinks) {
++                e.m_sinks = std::move(eff);
++                for (AstVarScope* const vscp : e.m_reads) {
++                    varSinks[vscp].insert(e.m_sinks.begin(), e.m_sinks.end());
++                }
++                for (AstVarScope* const vscp : e.m_writes) {
++                    varSinks[vscp].insert(e.m_sinks.begin(), e.m_sinks.end());
++                }
++                changed = true;
++            }
++        }
++        // Final consistency: any remaining unpinned entry with empty sinks (dead write)
++        // or reading a deferred producer from a mismatched group gets pinned.
++        if (!changed) {
++            for (size_t idx = 0; idx < entries.size(); ++idx) {
++                NbaEntry& e = entries[idx];
++                if (e.m_pinned) continue;
++                bool bad = e.m_sinks.empty();
++                for (AstVarScope* const vscp : e.m_writes) {
++                    if (pinnedVars.count(vscp)) bad = true;
++                    const auto wit = candWriters.find(vscp);
++                    if (wit != candWriters.end()) {
++                        for (const size_t widx : wit->second) {
++                            if (entries[widx].m_pinned || entries[widx].m_sinks != e.m_sinks) {
++                                bad = true;
++                            }
++                        }
++                    }
++                }
++                for (AstVarScope* const r : e.m_reads) {
++                    if (pinnedVars.count(r)) continue;
++                    const auto wit = candWriters.find(r);
++                    if (wit == candWriters.end()) continue;
++                    for (const size_t widx : wit->second) {
++                        if (widx == idx) continue;
++                        if (!entries[widx].m_pinned && entries[widx].m_sinks != e.m_sinks) {
++                            bad = true;
++                        }
++                    }
++                }
++                if (bad && pinEntry(e)) changed = true;
++            }
++        }
++    }
++
++    // 5. Group deferred entries by their narrowed sink trigger set K.
++    struct SinkGroup final {
++        std::set<uint32_t> m_keep;
++        std::set<uint32_t> m_dropped;
++        std::vector<size_t> m_members;
++    };
++    std::map<std::set<uint32_t>, size_t> groupIdx;
++    std::vector<SinkGroup> groups;
++    std::unordered_map<AstStmtExpr*, const std::set<uint32_t>*> narrowedStmt;
++    std::unordered_set<AstIf*> modifiedIfs;
++    size_t totalDeferred = 0;
++    size_t totalDroppedTrigs = 0;
++
++    for (size_t idx = 0; idx < entries.size(); ++idx) {
++        const NbaEntry& e = entries[idx];
++        if (e.m_pinned || e.m_sinks.empty()) continue;
++        auto it = groupIdx.find(e.m_sinks);
++        if (it == groupIdx.end()) {
++            const size_t gid = groups.size();
++            groupIdx.emplace(e.m_sinks, gid);
++            SinkGroup g;
++            g.m_keep = e.m_sinks;
++            groups.push_back(std::move(g));
++            it = groupIdx.find(e.m_sinks);
++        }
++        SinkGroup& g = groups[it->second];
++        g.m_members.push_back(idx);
++        for (const uint32_t t : e.m_triggers) {
++            if (!g.m_keep.count(t)) {
++                g.m_dropped.insert(t);
++                ++totalDroppedTrigs;
++            }
++        }
++        narrowedStmt[e.m_stmtp] = &e.m_sinks;
++        modifiedIfs.insert(e.m_ifp);
++        ++totalDeferred;
++    }
++
++    if (groups.empty()) return;
++
++    // 6. Rewrite modified AstIf blocks in _eval_nba, preserving exact order.
++    for (AstIf* const ifp : modifiedIfs) {
++        std::vector<AstNode*> body;
++        for (AstNode* sp = ifp->thensp(); sp; sp = sp->nextp()) body.push_back(sp);
++        std::vector<std::pair<const std::set<uint32_t>*, std::vector<AstNode*>>> runs;
++        for (AstNode* const sp : body) {
++            const std::set<uint32_t>* key = nullptr;
++            if (AstStmtExpr* const sep = VN_CAST(sp, StmtExpr)) {
++                const auto it = narrowedStmt.find(sep);
++                if (it != narrowedStmt.end()) key = it->second;
++            }
++            if (runs.empty() || runs.back().first != key) {
++                runs.emplace_back(key, std::vector<AstNode*>{sp});
++            } else {
++                runs.back().second.push_back(sp);
++            }
++        }
++        if (runs.size() == 1 && runs[0].first != nullptr) {
++            AstNodeExpr* const newCondp
++                = buildTriggerCond(ifp->fileline(), nbaTrigVscp, *runs[0].first);
++            ifp->condp()->replaceWith(newCondp);
++            continue;
++        }
++        AstNode* replacementp = nullptr;
++        for (auto& run : runs) {
++            AstNodeExpr* const condp
++                = run.first ? buildTriggerCond(ifp->fileline(), nbaTrigVscp, *run.first)
++                            : ifp->condp()->cloneTree(false);
++            AstIf* const newIfp = new AstIf{ifp->fileline(), condp};
++            for (AstNode* const sp : run.second) {
++                sp->unlinkFrBack();
++                newIfp->addThensp(sp);
++            }
++            addList(replacementp, newIfp);
++        }
++        ifp->replaceWith(replacementp);
++        VL_DO_DANGLING(ifp->deleteTree(), ifp);
++    }
++
++    // 7. Emit per-group dirty flag, cold pre-NBA refresh function, and _eval hooks.
++    AstScope* const scopeTopp = netlistp->topScopep()->scopep();
++    FileLine* const topFlp = netlistp->fileline();
++
++    for (size_t gid = 0; gid < groups.size(); ++gid) {
++        const SinkGroup& g = groups[gid];
++        AstVarScope* const dirtyp
++            = scopeTopp->createTemp("__Vclkskip_sink_d" + cvtToStr(gid), 1);
++        dirtyp->trace(false);
++        dirtyp->varp()->trace(false);
++        dirtyp->varp()->noSubst(true);
++        staticInitp->addInitsp(new AstAssign{topFlp, new AstVarRef{topFlp, dirtyp, VAccess::WRITE},
++                                             new AstConst{topFlp, AstConst::BitFalse{}}});
++
++        AstCFunc* const refreshp
++            = new AstCFunc{topFlp, "_clkskip_sink_refresh__" + cvtToStr(gid), scopeTopp, ""};
++        refreshp->dontCombine(true);
++        refreshp->isStatic(false);
++        refreshp->isLoose(true);
++        refreshp->slow(true);  // Cold path: only runs on wake edges after sleep
++        refreshp->isConst(false);
++        refreshp->declPrivate(true);
++        scopeTopp->addBlocksp(refreshp);
++        for (const size_t idx : g.m_members) {
++            AstCCall* const cp = new AstCCall{topFlp, entries[idx].m_calleep};
++            cp->dtypeSetVoid();
++            refreshp->addStmtsp(cp->makeStmt());
++        }
++        refreshp->addStmtsp(new AstAssign{topFlp, new AstVarRef{topFlp, dirtyp, VAccess::WRITE},
++                                          new AstConst{topFlp, AstConst::BitFalse{}}});
++
++        // Pre-NBA refresh: if (VL_UNLIKELY(dirtyp && triggered(K))) refresh();
++        AstNodeExpr* const wakeCondp = new AstLogAnd{
++            topFlp, new AstVarRef{topFlp, dirtyp, VAccess::READ},
++            buildTriggerCond(topFlp, nbaTrigVscp, g.m_keep)};
++        AstCCall* const refCallp = new AstCCall{topFlp, refreshp};
++        refCallp->dtypeSetVoid();
++        AstIf* const preIfp = new AstIf{topFlp, wakeCondp, refCallp->makeStmt()};
++        preIfp->branchPred(VBranchPred::BP_UNLIKELY);
++        nbaCallStmtp->addHereThisAsNext(preIfp);
++
++        // Post-NBA dirty mark: if (!triggered(K) && triggered(D)) dirtyp = 1;
++        AstNodeExpr* const sleepCondp = new AstLogAnd{
++            topFlp, new AstLogNot{topFlp, buildTriggerCond(topFlp, nbaTrigVscp, g.m_keep)},
++            buildTriggerCond(topFlp, nbaTrigVscp, g.m_dropped)};
++        AstIf* const postIfp = new AstIf{
++            topFlp, sleepCondp,
++            new AstAssign{topFlp, new AstVarRef{topFlp, dirtyp, VAccess::WRITE},
++                          new AstConst{topFlp, AstConst::BitTrue{}}}};
++        nbaCallStmtp->addNextHere(postIfp);
++    }
++
++    V3Stats::addStat("Optimizations, Clock skip sink groups", groups.size());
++    V3Stats::addStat("Optimizations, Clock skip sink deferred calls", totalDeferred);
++    V3Stats::addStat("Optimizations, Clock skip sink triggers dropped", totalDroppedTrigs);
++    V3Global::dumpCheckGlobalTree("clkskipsink", 0, dumpTree() >= 3);
++}
+diff --git a/src/V3ClkSkip.h b/src/V3ClkSkip.h
+index ea0ef5eb5..9f515a24f 100644
+--- a/src/V3ClkSkip.h
++++ b/src/V3ClkSkip.h
+@@ -29,6 +29,9 @@ public:
+     // After scheduling, guard combo that still runs when an instance's own
+     // inputs did not change. Clocked regions stay on their edge trigger.
+     static void clkSkipAll(AstNetlist* nodep);
++    // Defer pure multi-domain NBA combo whose transitive sinks are strictly
++    // narrower than its driving trigger set (e.g. gated-clock next-state).
++    static void clkSkipSinkAll(AstNetlist* nodep);
+ };
+ 
+ #endif
+diff --git a/src/V3DfgDecomposition.cpp b/src/V3DfgDecomposition.cpp
+index 9dc61a07d..317e3ff5d 100644
+--- a/src/V3DfgDecomposition.cpp
++++ b/src/V3DfgDecomposition.cpp
+@@ -25,6 +25,7 @@
+ #include "V3File.h"
+ 
+ #include <deque>
++#include <type_traits>
+ #include <unordered_map>
+ #include <vector>
+ 
+diff --git a/src/V3DfgOptimizer.cpp b/src/V3DfgOptimizer.cpp
+index d3b361bf6..ce30af6dd 100644
+--- a/src/V3DfgOptimizer.cpp
++++ b/src/V3DfgOptimizer.cpp
+@@ -28,14 +28,532 @@
+ #include "V3Dfg.h"
+ #include "V3DfgPasses.h"
+ #include "V3Error.h"
++#include "V3File.h"
+ #include "V3Global.h"
+ #include "V3Graph.h"
++#include "V3Stats.h"
+ #include "V3UniqueNames.h"
+ 
++#include <algorithm>
+ #include <vector>
+ 
+ VL_DEFINE_DEBUG_FUNCTIONS;
+ 
++// Match LSB first. Stop at the storage boundary; never traverse a variable's
++// drivers or bypass a shared intermediate to make a projection look regular.
++static bool matchPlane(const DfgVertex* vp, DfgVertex*& rowp, unsigned& first, unsigned& count) {
++    if (const auto* const concatp = vp->cast<DfgConcat>()) {
++        if (concatp->width() < 8 && concatp->hasMultipleSinks()) return false;
++        return matchPlane(concatp->rhsp(), rowp, first, count)
++               && matchPlane(concatp->lhsp(), rowp, first, count);
++    }
++    const auto* const selp = vp->cast<DfgSel>();
++    if (!selp || selp->width() != 1 || selp->hasMultipleSinks()) return false;
++    DfgVertex* const fromp = selp->fromp();
++    if (!fromp->is<DfgVarPacked>() || fromp->width() != 64) return false;
++    if (!count) {
++        rowp = fromp;
++        first = selp->lsb();
++    }
++    if (rowp != fromp || first >= 8 || selp->lsb() != first + 8 * count) return false;
++    ++count;
++    return true;
++}
++
++static unsigned packBytePlanes(DfgGraph& graph) {
++    unsigned applied = 0;
++    for (DfgVertex *vp = graph.opVerticesBeginp(), *nextp; vp; vp = nextp) {
++        nextp = vp->verticesNext();
++        if (!vp->is<DfgConcat>() || vp->width() != 8 || !vp->hasSinks()) continue;
++        DfgVertex* rowp = nullptr;
++        unsigned first = 0, count = 0;
++        if (!matchPlane(vp, rowp, first, count) || count != 8) continue;
++        FileLine* const flp = vp->fileline();
++        AstNodeDType* const dtp = rowp->dtypep();
++        const auto constant = [&](uint64_t value) {
++            auto* const cp = new DfgConst{graph, flp, 64};
++            cp->num().setQuad(value);
++            return cp;
++        };
++        if (first) {
++            auto* const shiftp = new DfgShiftR{graph, flp, dtp};
++            shiftp->lhsp(rowp);
++            shiftp->rhsp(new DfgConst{graph, flp, 32, first});
++            rowp = shiftp;
++        }
++        auto* const maskp = new DfgAnd{graph, flp, dtp};
++        maskp->lhsp(rowp);
++        maskp->rhsp(constant(0x0101010101010101ULL));
++        // Each selected bit 8*i contributes to 56+i via multiplier bit
++        // 56-7*i. The 8-by-8 partial products occupy distinct positions.
++        auto* const mulp = new DfgMul{graph, flp, dtp};
++        mulp->lhsp(maskp);
++        mulp->rhsp(constant(0x0102040810204080ULL));
++        auto* const resultp = new DfgSel{graph, flp, vp->dtypep()};
++        resultp->fromp(mulp);
++        resultp->lsb(56);
++        vp->replaceWith(resultp);
++        vp->unlinkDelete(graph);
++        ++applied;
++    }
++    return applied;
++}
++
++namespace {
++// One bit of valid & ~(veto & broadcast). Never follow a variable's drivers;
++// a shared one-bit gate (including a select) is safe to read at the same site.
++struct PredicateLane final {
++    DfgVertex* validp;
++    DfgSel* vetop;
++    DfgVertex* gatep;
++};
++
++// Accept identical scalar reads even when CSE has not yet coalesced them.
++static bool sameGate(DfgVertex* ap, DfgVertex* bp) {
++    if (ap == bp) return true;
++    if (const auto* const an = ap->cast<DfgNot>()) {
++        const auto* const bn = bp->cast<DfgNot>();
++        if (!bn) return false;
++        ap = an->srcp();
++        bp = bn->srcp();
++        if (ap == bp) return true;
++    }
++    const auto* const a = ap->cast<DfgSel>();
++    const auto* const b = bp->cast<DfgSel>();
++    return a && b && a->fromp() == b->fromp() && a->lsb() == b->lsb()
++           && a->width() == b->width();
++}
++
++static bool matchPredicateLane(DfgVertex* vp, std::vector<PredicateLane>& lanes) {
++    if (auto* const cp = vp->cast<DfgConcat>()) {
++        return !cp->hasMultipleSinks() && matchPredicateLane(cp->rhsp(), lanes)
++               && matchPredicateLane(cp->lhsp(), lanes);
++    }
++    auto* const outerp = vp->cast<DfgAnd>();
++    if (!outerp || outerp->width() != 1 || outerp->hasMultipleSinks()) return false;
++    const bool reverse = outerp->lhsp()->is<DfgNot>();
++    auto* const validp = reverse ? outerp->rhsp() : outerp->lhsp();
++    auto* const notp = (reverse ? outerp->lhsp() : outerp->rhsp())->cast<DfgNot>();
++    if ((!validp->is<DfgSel>() && !validp->is<DfgVarPacked>()) || !notp
++        || notp->hasMultipleSinks()) return false;
++    auto* const innerp = notp->srcp()->cast<DfgAnd>();
++    if (!innerp || innerp->hasMultipleSinks()) return false;
++    for (unsigned swap = 0; swap < 2; ++swap) {
++        auto* const vetop = (swap ? innerp->rhsp() : innerp->lhsp())->cast<DfgSel>();
++        auto* const gatep = swap ? innerp->lhsp() : innerp->rhsp();
++        if (!vetop || gatep->width() != 1 || validp->width() != 1 || vetop->width() != 1
++            || !vetop->fromp()->is<DfgVarPacked>()) {
++            continue;
++        }
++        if (!lanes.empty()) {
++            const PredicateLane& base = lanes.front();
++            if (base.vetop->fromp() != vetop->fromp()
++                || vetop->lsb() != base.vetop->lsb() + lanes.size()
++                || !sameGate(gatep, base.gatep)) {
++                continue;
++            }
++        }
++        lanes.push_back({validp, vetop, gatep});
++        return true;
++    }
++    return false;
++}
++
++static unsigned packPredicates(DfgGraph& graph) {
++    unsigned count = 0;
++    for (DfgVertex *vp = graph.opVerticesBeginp(), *nextp; vp; vp = nextp) {
++        nextp = vp->verticesNext();
++        if (!vp->is<DfgConcat>() || vp->width() < 8 || vp->width() > 64 || !vp->hasSinks()
++            || vp->findSink<DfgConcat>([](const DfgConcat& p) { return p.width() <= 64; })) {
++            continue;
++        }
++        std::vector<PredicateLane> lanes;
++        if (!matchPredicateLane(vp, lanes) || lanes.size() != vp->width()) continue;
++        const auto& base = lanes.front();
++        if (uint64_t{base.vetop->lsb()} + lanes.size() > base.vetop->fromp()->width()) continue;
++        FileLine* const flp = vp->fileline();
++        AstNodeDType* const dtp = vp->dtypep();
++        const auto slice = [&](DfgSel* firstp) {
++            auto* const selp = new DfgSel{graph, flp, dtp};
++            selp->fromp(firstp->fromp());
++            selp->lsb(firstp->lsb());
++            return selp;
++        };
++        // Sign-extending exactly one bit broadcasts it to every output bit.
++        auto* const broadp = new DfgExtendS{graph, flp, dtp};
++        broadp->srcp(base.gatep);
++        auto* const maskp = new DfgAnd{graph, flp, dtp};
++        maskp->lhsp(slice(base.vetop));
++        maskp->rhsp(broadp);
++        auto* const notp = new DfgNot{graph, flp, dtp};
++        notp->srcp(maskp);
++        auto* const resultp = new DfgAnd{graph, flp, dtp};
++        // Do not look through scalar valid wires. Reuse their values in order;
++        // normal DFG inlining and adjacent-select folding can simplify the concat.
++        DfgVertex* validp = base.validp;
++        for (unsigned i = 1; i < lanes.size(); ++i) {
++            auto* const cp = new DfgConcat{graph, flp, DfgVertex::dtypeForWidth(i + 1)};
++            cp->lhsp(lanes[i].validp);
++            cp->rhsp(validp);
++            validp = cp;
++        }
++        resultp->lhsp(validp);
++        resultp->rhsp(notp);
++        vp->replaceWith(resultp);
++        vp->unlinkDelete(graph);
++        ++count;
++    }
++    return count;
++}
++
++// Match one bit of a 2-way bitwise mux:
++//   (sel & a[i]) | (~sel & b[i])   or   sel ? a[i] : b[i]
++// with a shared 1-bit `sel` and ascending contiguous packed slices of `a` and `b`.
++struct BitwiseMuxInfo final {
++    DfgVertex* selp = nullptr;
++    DfgVarPacked* thenVarp = nullptr;
++    DfgVarPacked* elseVarp = nullptr;
++    unsigned thenLsb = 0;
++    unsigned elseLsb = 0;
++    unsigned count = 0;
++};
++
++static bool matchMuxArm(DfgVertex* arm, DfgVertex*& selp, bool& inverted, DfgSel*& dataSelp) {
++    auto* const andp = arm->cast<DfgAnd>();
++    if (!andp || andp->width() != 1 || andp->hasMultipleSinks()) return false;
++    for (unsigned swap = 0; swap < 2; ++swap) {
++        DfgVertex* const sp = swap ? andp->rhsp() : andp->lhsp();
++        auto* const dp = (swap ? andp->lhsp() : andp->rhsp())->cast<DfgSel>();
++        if (!dp || dp->width() != 1 || !dp->fromp()->is<DfgVarPacked>()) continue;
++        if (auto* const notp = sp->cast<DfgNot>()) {
++            if (notp->srcp()->width() == 1) {
++                selp = notp->srcp();
++                inverted = true;
++                dataSelp = dp;
++                return true;
++            }
++        } else if (sp->width() == 1) {
++            selp = sp;
++            inverted = false;
++            dataSelp = dp;
++            return true;
++        }
++    }
++    return false;
++}
++
++static bool matchBitwiseMuxLane(DfgVertex* vp, BitwiseMuxInfo& info) {
++    if (auto* const cp = vp->cast<DfgConcat>()) {
++        return !cp->hasMultipleSinks() && matchBitwiseMuxLane(cp->rhsp(), info)
++               && matchBitwiseMuxLane(cp->lhsp(), info);
++    }
++    DfgVertex* selp = nullptr;
++    DfgSel* thenSelp = nullptr;
++    DfgSel* elseSelp = nullptr;
++    if (auto* const condp = vp->cast<DfgCond>()) {
++        if (condp->width() != 1 || condp->hasMultipleSinks() || condp->condp()->width() != 1) {
++            return false;
++        }
++        selp = condp->condp();
++        thenSelp = condp->thenp()->cast<DfgSel>();
++        elseSelp = condp->elsep()->cast<DfgSel>();
++        if (!thenSelp || !elseSelp || thenSelp->width() != 1 || elseSelp->width() != 1) {
++            return false;
++        }
++    } else if (auto* const orp = vp->cast<DfgOr>()) {
++        if (orp->width() != 1 || orp->hasMultipleSinks()) return false;
++        DfgVertex *s0 = nullptr, *s1 = nullptr;
++        bool inv0 = false, inv1 = false;
++        DfgSel *d0 = nullptr, *d1 = nullptr;
++        if (!matchMuxArm(orp->lhsp(), s0, inv0, d0) || !matchMuxArm(orp->rhsp(), s1, inv1, d1)) {
++            return false;
++        }
++        if (inv0 == inv1 || !sameGate(s0, s1)) return false;
++        selp = inv0 ? s1 : s0;
++        thenSelp = inv0 ? d1 : d0;
++        elseSelp = inv0 ? d0 : d1;
++    } else {
++        return false;
++    }
++    auto* const tvarp = thenSelp->fromp()->cast<DfgVarPacked>();
++    auto* const evarp = elseSelp->fromp()->cast<DfgVarPacked>();
++    if (!tvarp || !evarp) return false;
++    if (info.count == 0) {
++        info.selp = selp;
++        info.thenVarp = tvarp;
++        info.elseVarp = evarp;
++        info.thenLsb = thenSelp->lsb();
++        info.elseLsb = elseSelp->lsb();
++    } else {
++        if (!sameGate(selp, info.selp) || tvarp != info.thenVarp || evarp != info.elseVarp
++            || thenSelp->lsb() != info.thenLsb + info.count
++            || elseSelp->lsb() != info.elseLsb + info.count) {
++            return false;
++        }
++    }
++    ++info.count;
++    return true;
++}
++
++static unsigned packBitwiseMux(DfgGraph& graph) {
++    unsigned applied = 0;
++    for (DfgVertex *vp = graph.opVerticesBeginp(), *nextp; vp; vp = nextp) {
++        nextp = vp->verticesNext();
++        if (!vp->is<DfgConcat>() || vp->width() < 8 || vp->width() > 64 || !vp->hasSinks()
++            || vp->findSink<DfgConcat>([](const DfgConcat& p) { return p.width() <= 64; })) {
++            continue;
++        }
++        BitwiseMuxInfo info;
++        if (!matchBitwiseMuxLane(vp, info) || info.count != vp->width()) continue;
++        if (uint64_t{info.thenLsb} + info.count > info.thenVarp->width()
++            || uint64_t{info.elseLsb} + info.count > info.elseVarp->width()) {
++            continue;
++        }
++        FileLine* const flp = vp->fileline();
++        AstNodeDType* const dtp = vp->dtypep();
++        auto* const tSlicep = new DfgSel{graph, flp, dtp};
++        tSlicep->fromp(info.thenVarp);
++        tSlicep->lsb(info.thenLsb);
++        auto* const eSlicep = new DfgSel{graph, flp, dtp};
++        eSlicep->fromp(info.elseVarp);
++        eSlicep->lsb(info.elseLsb);
++        auto* const condp = new DfgCond{graph, flp, dtp};
++        condp->condp(info.selp);
++        condp->thenp(tSlicep);
++        condp->elsep(eSlicep);
++        vp->replaceWith(condp);
++        vp->unlinkDelete(graph);
++        ++applied;
++    }
++    return applied;
++}
++
++// Each lane tests one mask bit and reduces a whole word against the same
++// mask. An empty mask makes every result zero regardless of the word data.
++static bool matchGuardedReductions(DfgVertex* vp, DfgVertex*& maskp, unsigned& bit) {
++    if (vp->hasMultipleSinks()) return false;
++    if (auto* const cp = vp->cast<DfgConcat>()) {
++        return matchGuardedReductions(cp->rhsp(), maskp, bit)
++               && matchGuardedReductions(cp->lhsp(), maskp, bit);
++    }
++    auto* const lane = vp->cast<DfgAnd>();
++    if (!lane || lane->width() != 1) return false;
++    const bool swap = lane->rhsp()->is<DfgSel>();
++    auto* const sel = (swap ? lane->rhsp() : lane->lhsp())->cast<DfgSel>();
++    if (!sel || sel->width() != 1 || sel->lsb() != bit || !sel->fromp()->is<DfgVarPacked>()) {
++        return false;
++    }
++    if (!maskp) maskp = sel->fromp();
++    if (maskp != sel->fromp()) return false;
++    auto* rhsp = swap ? lane->lhsp() : lane->rhsp();
++    if (auto* const neg = rhsp->cast<DfgNot>()) {
++        if (neg->hasMultipleSinks()) return false;
++        rhsp = neg->srcp();
++    }
++    auto* const red = rhsp->cast<DfgRedOr>();
++    if (!red || red->hasMultipleSinks()) return false;
++    auto* const ap = red->srcp()->cast<DfgAnd>();
++    if (!ap || ap->hasMultipleSinks() || (ap->lhsp() != maskp && ap->rhsp() != maskp)) {
++        return false;
++    }
++    ++bit;
++    return true;
++}
++
++static unsigned guardEmptyMasks(DfgGraph& graph) {
++    unsigned count = 0;
++    for (DfgVertex* vp = graph.opVerticesBeginp(); vp; vp = vp->verticesNext()) {
++        if (!vp->is<DfgConcat>() || vp->width() < 8 || vp->width() > 64
++            || !vp->findSink<DfgVarPacked>()) continue;
++        DfgVertex* maskp = nullptr;
++        unsigned bits = 0;
++        if (!matchGuardedReductions(vp, maskp, bits) || bits != maskp->width()) continue;
++        FileLine* const flp = vp->fileline();
++        auto* const activep = new DfgRedOr{graph, flp, DfgVertex::dtypeForWidth(1)};
++        activep->srcp(maskp);
++        auto* const cp = new DfgCond{graph, flp, vp->dtypep()};
++        cp->condp(activep);
++        cp->elsep(new DfgConst{graph, flp, bits, 0});
++        vp->replaceWith(cp);
++        cp->thenp(vp);
++        ++count;
++    }
++    return count;
++}
++
++// Match one driver at its actual destination offset (which need not be
++// aligned to a column). The only source accepted is an undriven input port.
++static bool matchTranspose(DfgVertex* vp, unsigned side, unsigned pos, DfgVarPacked*& inputp) {
++    if (vp->hasMultipleSinks()) return false;
++    if (auto* const cp = vp->cast<DfgConcat>()) {
++        return matchTranspose(cp->rhsp(), side, pos, inputp)
++               && matchTranspose(cp->lhsp(), side, pos + cp->rhsp()->width(), inputp);
++    }
++    auto* const sp = vp->cast<DfgSel>();
++    if (!sp || sp->width() != 1 || sp->lsb() != (pos % side) * side + pos / side) return false;
++    auto* const srcp = sp->fromp()->cast<DfgVarPacked>();
++    if (!srcp || srcp->width() != side * side || srcp->isDrivenByDfg()
++        || srcp->varp()->direction() != VDirection::INPUT || srcp->varp()->isSc()
++        || srcp->varp()->user3()) {
++        return false;
++    }
++    if (!inputp) inputp = srcp;
++    return inputp == srcp;
++}
++
++static unsigned fuseTransposeReductions(DfgGraph& graph) {
++    unsigned count = 0;
++    for (auto* vv = graph.varVerticesBeginp(); vv; vv = vv->verticesNext()) {
++        auto* const tmp = vv->cast<DfgVarPacked>();
++        if (!tmp || !tmp->isDrivenByDfg() || tmp->keep() || tmp->hasRefs()
++            || tmp->varp()->isSc() || tmp->width() < 64 || tmp->width() > 4096) continue;
++        auto* const first = tmp->findSink<DfgSel>();
++        if (!first) continue;
++        const unsigned n = first->width();
++        if (n < 8 || n > 64 || n*n != tmp->width() || tmp->fanout() != n) continue;
++
++        DfgVarPacked* maskp = nullptr;
++        std::vector<DfgRedOr*> reductions(n, nullptr);
++        tmp->forEachSink([&](DfgVertex& sink) {
++            auto* const s = sink.cast<DfgSel>();
++            if (!s || s->width() != n || s->lsb() % n || s->lsb()/n >= n
++                || s->hasMultipleSinks()) return;
++            auto* const a = s->findSink<DfgAnd>();
++            if (!a || a->hasMultipleSinks()) return;
++            auto* const m = (a->lhsp() == s ? a->rhsp() : a->lhsp())->cast<DfgVarPacked>();
++            auto* const r = a->findSink<DfgRedOr>();
++            if (!r || !m || m->width() != n || m->varp()->isSc() || (maskp && m != maskp)) return;
++            maskp = m;
++            reductions[s->lsb()/n] = r;
++        });
++        if (std::find(reductions.begin(), reductions.end(), nullptr) != reductions.end()) continue;
++        std::vector<bool> covered(n*n);
++        DfgVarPacked* inputp = nullptr;
++        bool ok = true;
++        for (size_t i = 0; ok && i < tmp->arity(); ++i) {
++            auto* const driver = tmp->source(i);
++            const unsigned start = tmp->driverLsb(i);
++            if (!driver || start >= covered.size() || driver->width() > covered.size()-start
++                || !matchTranspose(driver, n, start, inputp)) {
++                ok = false;
++                break;
++            }
++            for (unsigned b = start; b < start + driver->width(); ++b) {
++                if (covered[b]) ok = false;
++                covered[b] = true;
++            }
++        }
++        if (!ok || std::find(covered.begin(), covered.end(), false) != covered.end()) continue;
++
++        FileLine* const fl = tmp->fileline();
++        auto* const bit = DfgVertex::dtypeForWidth(1);
++        auto* const word = maskp->dtypep();
++        const auto sel = [&](DfgVertex* from, unsigned lsb, AstNodeDType* dt) {
++            auto* const sp = new DfgSel{graph, fl, dt};
++            sp->fromp(from);
++            sp->lsb(lsb);
++            return sp;
++        };
++        // OR whole rows selected by mask[r]. Sharing this one vector across
++        // all columns avoids building the original transposed storage at all.
++        std::vector<DfgVertex*> terms;
++        for (unsigned r = 0; r < n; ++r) {
++            auto* const broadcast = new DfgExtendS{graph, fl, word};
++            broadcast->srcp(sel(maskp, r, bit));
++            auto* const term = new DfgAnd{graph, fl, word};
++            term->lhsp(broadcast);
++            term->rhsp(sel(inputp, r*n, word));
++            terms.push_back(term);
++        }
++        while (terms.size() > 1) {
++            size_t dst = 0;
++            for (size_t i = 0; i < terms.size(); i += 2) {
++                DfgVertex* p = terms[i];
++                if (i+1 < terms.size()) {
++                    auto* const both = new DfgOr{graph, fl, word};
++                    both->lhsp(p);
++                    both->rhsp(terms[i+1]);
++                    p = both;
++                }
++                terms[dst++] = p;
++            }
++            terms.resize(dst);
++        }
++        auto* const active = new DfgRedOr{graph, fl, bit};
++        active->srcp(maskp);
++        auto* const result = new DfgCond{graph, fl, word};
++        result->condp(active);
++        result->thenp(terms.front());
++        result->elsep(new DfgConst{graph, fl, n, 0});
++        for (unsigned c = 0; c < n; ++c) {
++            reductions[c]->replaceWith(sel(result, c, bit));
++            reductions[c]->unlinkDelete(graph);
++        }
++        ++count;
++    }
++    return count;
++}
++}  // namespace
++
++// Independent of thread partitioning. IDs are local to this snapshot, not
++// addresses or promises that an expression survives subsequent DFG passes.
++static void dumpSentinelDfg(const DfgGraph& graph, const string& phase) {
++    const string filename = v3Global.debugFilename("sentinel_dfg") + ".json";
++    const std::unique_ptr<std::ofstream> osp{V3File::new_ofstream(filename)};
++    if (osp->fail()) v3fatal("Can't write " << filename);
++    const auto quote = [](const string& s) {
++        string result = "\"";
++        static constexpr char hex[] = "0123456789abcdef";
++        for (const unsigned char c : s) {
++            if (c < 32) {
++                result += "\\u00";
++                result += hex[c >> 4];
++                result += hex[c & 15];
++            } else {
++                if (c == '"' || c == '\\') result += '\\';
++                result += c;
++            }
++        }
++        return result + '"';
++    };
++    std::unordered_map<const DfgVertex*, size_t> ids;
++    graph.forEachVertex([&](const DfgVertex& v) { ids.emplace(&v, ids.size()); });
++    *osp << "{\"schema\":\"v3-sentinel-dfg-1\",\"module\":" << quote(graph.modulep()->name())
++         << ",\"phase\":" << quote(phase) << ",\"vertices\":[";
++    bool first = true;
++    graph.forEachVertex([&](const DfgVertex& v) {
++        *osp << (first ? "\n" : ",\n") << "{\"id\":" << ids.at(&v)
++             << ",\"op\":" << quote(v.typeName()) << ",\"file\":" << quote(v.fileline()->filename())
++             << ",\"line\":" << v.fileline()->lineno();
++        first = false;
++        if (VN_IS(v.dtypep(), BasicDType)) *osp << ",\"bits\":" << v.width();
++        if (const auto* const selp = v.cast<DfgSel>()) *osp << ",\"lsb\":" << selp->lsb();
++        if (const auto* const varp = v.cast<DfgVertexVar>()) {
++            *osp << ",\"name\":" << quote(varp->varp()->name())
++                 << ",\"keep\":" << (varp->keep() ? "true" : "false")
++                 << ",\"module_refs\":" << (varp->hasModRefs() ? "true" : "false")
++                 << ",\"external_refs\":" << (varp->hasExtRefs() ? "true" : "false");
++        }
++        *osp << ",\"inputs\":[";
++        bool firstInput = true;
++        v.forEachSourceEdge([&](const DfgEdge& e, size_t slot) {
++            if (!e.sourcep()) return;
++            *osp << (firstInput ? "" : ",") << "[" << slot << "," << ids.at(e.sourcep());
++            if (const auto* const varp = v.cast<DfgVarPacked>()) {
++                *osp << "," << varp->driverLsb(slot);
++            } else if (const auto* const arrayp = v.cast<DfgVarArray>()) {
++                *osp << "," << arrayp->driverIndex(slot);
++            }
++            *osp << "]";
++            firstInput = false;
++        });
++        *osp << "]}";
++    });
++    *osp << "\n]}\n";
++    osp->close();
++    if (osp->fail()) v3fatal("Can't finish writing " << filename);
++}
++
+ // Extract more combinational logic equations from procedures for better optimization opportunities
+ class DataflowExtractVisitor final : public VNVisitor {
+     // NODE STATE
+@@ -255,6 +773,21 @@ void V3DfgOptimizer::optimize(AstNetlist* netlistp, const string& label) {
+     netlistp->foreach([](const AstVarXRef* xrefp) { xrefp->varp()->user2(true); });
+ 
+     V3DfgOptimizationContext ctx{label};
++    const bool packPlanes = v3Global.constRemoveXs() && v3Global.opt.fDfgPeephole()
++                            && v3Global.opt.fDfgPeepholeEnabled("pack-byte-plane");
++    uint64_t planes = 0;
++    const bool packPreds = v3Global.constRemoveXs() && v3Global.opt.fDfgPeephole()
++                           && v3Global.opt.fDfgPeepholeEnabled("pack-predicates");
++    uint64_t predicates = 0;
++    const bool packMux = v3Global.constRemoveXs() && v3Global.opt.fDfgPeephole()
++                         && v3Global.opt.fDfgPeepholeEnabled("pack-bitwise-mux");
++    uint64_t muxes = 0;
++    const bool guardMasks = v3Global.constRemoveXs() && v3Global.opt.fDfgPeephole()
++                            && v3Global.opt.fDfgPeepholeEnabled("guard-empty-mask");
++    uint64_t guarded = 0;
++    const bool fuseRows = v3Global.constRemoveXs() && v3Global.opt.fDfgPeephole()
++                          && v3Global.opt.fDfgPeepholeEnabled("fuse-transpose-reductions");
++    uint64_t fused = 0;
+ 
+     // Run the optimization phase
+     for (AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
+@@ -267,6 +800,7 @@ void V3DfgOptimizer::optimize(AstNetlist* netlistp, const string& label) {
+ 
+         // Build the DFG of this module
+         const std::unique_ptr<DfgGraph> dfg{V3DfgPasses::astToDfg(*modp, ctx)};
++        if (v3Global.opt.dumpLevel("sentinel")) dumpSentinelDfg(*dfg, label);
+         if (dumpDfg() >= 8) dfg->dumpDotFilePrefixed(ctx.prefix() + "whole-input");
+ 
+         // Extract the cyclic sub-graphs. We do this because a lot of the optimizations assume a
+@@ -294,6 +828,11 @@ void V3DfgOptimizer::optimize(AstNetlist* netlistp, const string& label) {
+         for (auto& component : acyclicComponents) {
+             if (dumpDfg() >= 7) component->dumpDotFilePrefixed(ctx.prefix() + "source");
+             // Optimize the component
++            if (fuseRows) fused += fuseTransposeReductions(*component);
++            if (packPlanes) planes += packBytePlanes(*component);
++            if (packPreds) predicates += packPredicates(*component);
++            if (packMux) muxes += packBitwiseMux(*component);
++            if (guardMasks) guarded += guardEmptyMasks(*component);
+             V3DfgPasses::optimize(*component, ctx);
+             // Add back under the main DFG (we will convert everything back in one go)
+             dfg->addGraph(*component);
+@@ -304,5 +843,14 @@ void V3DfgOptimizer::optimize(AstNetlist* netlistp, const string& label) {
+         AstModule* const resultModp = V3DfgPasses::dfgToAst(*dfg, ctx);
+         UASSERT_OBJ(resultModp == modp, modp, "Should be the same module");
+     }
++    if (packPlanes) V3Stats::addStat("Optimizations, DFG " + label + " packed byte planes", planes);
++    if (packPreds) {
++        V3Stats::addStat("Optimizations, DFG " + label + " packed predicates", predicates);
++    }
++    if (packMux) {
++        V3Stats::addStat("Optimizations, DFG " + label + " packed bitwise muxes", muxes);
++    }
++    if (guardMasks) V3Stats::addStat("Optimizations, DFG " + label + " empty mask guards", guarded);
++    if (fuseRows) V3Stats::addStat("Optimizations, DFG " + label + " fused transposes", fused);
+     V3Global::dumpCheckGlobalTree("dfg-optimize", 0, dumpTree() >= 3);
+ }
+diff --git a/src/V3DfgPeephole.cpp b/src/V3DfgPeephole.cpp
+index 72d1f19b0..dba6bb920 100644
+--- a/src/V3DfgPeephole.cpp
++++ b/src/V3DfgPeephole.cpp
+@@ -32,6 +32,15 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <type_traits>
++
++// std::is_final is a C++14 trait; the compiler probe may select C++11.
++// These asserts are compile-time documentation only, so fall back to true.
++#if __cplusplus >= 201402L
++#  define VL_DFG_IS_FINAL(T) std::is_final<T>::value
++#else
++#  define VL_DFG_IS_FINAL(T) true
++#endif
+ 
+ VL_DEFINE_DEBUG_FUNCTIONS;
+ 
+@@ -215,7 +224,7 @@ class V3DfgPeephole final : public DfgVisitor {
+     // Create a new vertex of the given type
+     template <typename Vertex, typename... Args>
+     Vertex* make(FileLine* flp, Args&&... args) {
+-        static_assert(std::is_final<Vertex>::value, "Must invoke on final class");
++        static_assert(VL_DFG_IS_FINAL(Vertex), "Must invoke on final class");
+         static_assert(!std::is_same<DfgConst, Vertex>::value, "Use 'makeZero' instead");
+         static_assert(!std::is_base_of<DfgVertexVar, Vertex>::value, "Can't create variables");
+         // Create the new vertex
+@@ -231,7 +240,7 @@ class V3DfgPeephole final : public DfgVisitor {
+     template <typename Vertex>
+     bool foldUnary(Vertex* vtxp) {
+         static_assert(std::is_base_of<DfgVertexUnary, Vertex>::value, "Must invoke on unary");
+-        static_assert(std::is_final<Vertex>::value, "Must invoke on final class");
++        static_assert(VL_DFG_IS_FINAL(Vertex), "Must invoke on final class");
+         if (DfgConst* const srcp = vtxp->srcp()->template cast<DfgConst>()) {
+             APPLYING(FOLD_UNARY) {
+                 DfgConst* const resultp = makeZero(vtxp->fileline(), vtxp->width());
+@@ -247,7 +256,7 @@ class V3DfgPeephole final : public DfgVisitor {
+     template <typename Vertex>
+     bool foldBinary(Vertex* vtxp) {
+         static_assert(std::is_base_of<DfgVertexBinary, Vertex>::value, "Must invoke on binary");
+-        static_assert(std::is_final<Vertex>::value, "Must invoke on final class");
++        static_assert(VL_DFG_IS_FINAL(Vertex), "Must invoke on final class");
+         if (DfgConst* const lhsp = vtxp->lhsp()->template cast<DfgConst>()) {
+             if (DfgConst* const rhsp = vtxp->rhsp()->template cast<DfgConst>()) {
+                 APPLYING(FOLD_BINARY) {
+@@ -266,7 +275,7 @@ class V3DfgPeephole final : public DfgVisitor {
+     template <typename Vertex>
+     void rotateRight(Vertex* vtxp) {
+         static_assert(std::is_base_of<DfgVertexBinary, Vertex>::value, "Must invoke on binary");
+-        static_assert(std::is_final<Vertex>::value, "Must invoke on final class");
++        static_assert(VL_DFG_IS_FINAL(Vertex), "Must invoke on final class");
+         DfgVertexBinary* const ap = vtxp;
+         DfgVertexBinary* const bp = vtxp->lhsp()->template as<Vertex>();
+         UASSERT_OBJ(!bp->hasMultipleSinks(), vtxp, "Can't rotate a non-tree");
+@@ -285,7 +294,7 @@ class V3DfgPeephole final : public DfgVisitor {
+     template <typename Vertex>
+     bool associativeBinary(Vertex* vtxp) {
+         static_assert(std::is_base_of<DfgVertexBinary, Vertex>::value, "Must invoke on binary");
+-        static_assert(std::is_final<Vertex>::value, "Must invoke on final class");
++        static_assert(VL_DFG_IS_FINAL(Vertex), "Must invoke on final class");
+ 
+         DfgVertex* const lhsp = vtxp->lhsp();
+         DfgVertex* const rhsp = vtxp->rhsp();
+diff --git a/src/V3Options.cpp b/src/V3Options.cpp
+index 77dc68df3..6ca09dda2 100644
+--- a/src/V3Options.cpp
++++ b/src/V3Options.cpp
+@@ -967,6 +967,7 @@ void V3Options::parseOpts(FileLine* fl, int argc, char** argv) {
+             else if (item == "prio-oracc") m_fPrioOrAcc = false;
+             else if (item == "wake") m_fWake = false;
+             else if (item == "clock-skip") m_fClockSkip = false;
++            else if (item == "clock-skip-sink") m_fClockSkipSink = false;
+             else if (item == "split-plan") m_fSplitPlan = false;
+             else if (item == "dirty") m_fDirty = false;
+             else if (item == "table") m_fTable = false;
+@@ -1241,6 +1242,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc, char
+     DECL_OPTION("-fsoa", FOnOff, &m_fSoa);
+     DECL_OPTION("-fwake", FOnOff, &m_fWake);
+     DECL_OPTION("-fclock-skip", FOnOff, &m_fClockSkip);
++    DECL_OPTION("-fclock-skip-sink", FOnOff, &m_fClockSkipSink);
+     DECL_OPTION("-fsplit-plan", FOnOff, &m_fSplitPlan);
+     DECL_OPTION("-ftable-slice", FOnOff, &m_fTableSlice);
+     DECL_OPTION("-fdirty", FOnOff, &m_fDirty);
+@@ -1940,6 +1942,11 @@ void V3Options::showVersion(bool verbose) {
+ 
+ V3Options::V3Options() {
+     m_impp = new V3OptionsImp;
++    m_fDfgPeepholeDisabled.emplace("pack-byte-plane");  // Opt in after profiling
++    m_fDfgPeepholeDisabled.emplace("pack-predicates");
++    m_fDfgPeepholeDisabled.emplace("pack-bitwise-mux");
++    m_fDfgPeepholeDisabled.emplace("guard-empty-mask");
++    m_fDfgPeepholeDisabled.emplace("fuse-transpose-reductions");
+ 
+     m_traceFormat = TraceFormat::VCD;
+ 
+diff --git a/src/V3Options.h b/src/V3Options.h
+index ccc2d6ff8..1eabebf67 100644
+--- a/src/V3Options.h
++++ b/src/V3Options.h
+@@ -391,6 +391,7 @@ private:
+     // (+33 % instructions per cycle). -ftable-slice tables a wide decoder per output
+     // support mask; measured +2 % instructions per cycle on CVA6.
+     bool m_fClockSkip = false;  // -fclock-skip: skip stable instance combo (opt-in)
++    bool m_fClockSkipSink = false;  // -fclock-skip-sink: defer sink-closed NBA combo across gated clocks (opt-in)
+     bool m_fSplitPlan = false;  // -fsplit-plan: auto split_var on combo cycles (opt-in)
+     bool m_fTableSlice = false;  // -ftable-slice: slice wide tables by output support (opt-in)
+     bool m_fDirty = false;  // -fdirty: dirty-bit hybrid triggers (opt-in, see above)
+@@ -669,6 +670,7 @@ public:
+     bool fSoa() const { return m_fSoa; }
+     bool fWake() const { return m_fWake; }
+     bool fClockSkip() const { return m_fClockSkip; }
++    bool fClockSkipSink() const { return m_fClockSkipSink; }
+     bool fSplitPlan() const { return m_fSplitPlan; }
+     bool fDirty() const { return m_fDirty; }
+     bool fFieldSplit() const { return m_fFieldSplit; }
+diff --git a/src/V3Partition.cpp b/src/V3Partition.cpp
+index e1ce5c56b..6d69885f5 100644
+--- a/src/V3Partition.cpp
++++ b/src/V3Partition.cpp
+@@ -3049,6 +3049,42 @@ static void setMaskBit(std::vector<uint64_t>& words, uint32_t bit) {
+     words.at(bit >> 6) |= (static_cast<uint64_t>(1) << (bit & 63));
+ }
+ 
++// Compiler-side evidence only. Keep graph predecessors distinct from the
++// retained waits: a lane-order guarantee is not permission to reorder a task.
++static void dumpSentinel(const ThreadSchedule& schedule, const string& tag,
++                         const std::vector<std::vector<uint64_t>>& preds) {
++    const string filename = v3Global.debugFilename("sentinel_" + tag) + ".json";
++    const std::unique_ptr<std::ofstream> osp{V3File::new_ofstream(filename)};
++    if (osp->fail()) v3fatal("Can't write " << filename);
++    *osp << "{\"schema\":\"v3-sentinel-1\",\"region\":\"" << tag << "\",\"tasks\":[";
++    bool first = true;
++    for (const auto& lane : schedule.threads) {
++        for (const ExecMTask* const taskp : lane) {
++            *osp << (first ? "\n" : ",\n") << "{\"id\":" << taskp->id()
++                 << ",\"lane\":" << schedule.threadId(taskp) << ",\"cost\":" << taskp->cost()
++                 << ",\"profile_key\":\"" << taskp->hashName() << "\",\"deps\":[";
++            first = false;
++            std::set<uint32_t> ids;
++            for (V3GraphEdge* ep = taskp->inBeginp(); ep; ep = ep->inNextp()) {
++                ids.insert(static_cast<const ExecMTask*>(ep->fromp())->id());
++            }
++            const auto& mask = preds[taskp->id()];
++            for (const uint32_t id : ids) *osp << (id == *ids.begin() ? "" : ",") << id;
++            *osp << "],\"waits\":[";
++            bool firstWait = true;
++            for (const uint32_t id : ids) {
++                if (id / 64 >= mask.size() || !((mask[id / 64] >> (id % 64)) & 1)) continue;
++                *osp << (firstWait ? "" : ",") << id;
++                firstWait = false;
++            }
++            *osp << "]}";
++        }
++    }
++    *osp << "\n]}\n";
++    osp->close();
++    if (osp->fail()) v3fatal("Can't finish writing " << filename);
++}
++
+ static string hexU64(uint64_t value) {
+     std::ostringstream os;
+     os << "0x" << std::hex << value << "ULL";
+@@ -3082,19 +3118,8 @@ static string emitWaitStmt(const string& doneName, const string& evenExpr,
+     return stmt;
+ }
+ 
+-static std::vector<uint64_t> crossThreadPredMask(const ThreadSchedule& schedule,
+-                                                 const ExecMTask* mtaskp, uint32_t nWords) {
+-    std::vector<uint64_t> pred(nWords, 0);
+-    const uint32_t thisThreadId = schedule.threadId(mtaskp);
+-    for (V3GraphEdge* edgep = mtaskp->inBeginp(); edgep; edgep = edgep->inNextp()) {
+-        const ExecMTask* const prevp = dynamic_cast<ExecMTask*>(edgep->fromp());
+-        if (schedule.threadId(prevp) != thisThreadId) setMaskBit(pred, prevp->id());
+-    }
+-    return pred;
+-}
+-
+-static void addMTaskToFunction(const ThreadSchedule& schedule, AstCFunc* funcp,
+-                               const ExecMTask* mtaskp, const string& doneName, uint32_t nWords) {
++static void addMTaskToFunction(AstCFunc* funcp, const ExecMTask* mtaskp, const string& doneName,
++                               const std::vector<uint64_t>& pred, bool publish) {
+     AstNodeModule* const modp = v3Global.rootp()->topModulep();
+     FileLine* const fl = modp->fileline();
+ 
+@@ -3105,9 +3130,7 @@ static void addMTaskToFunction(const ThreadSchedule& schedule, AstCFunc* funcp,
+ 
+     // Same-thread predecessors already ran earlier in this function. The mask
+     // lists only the other threads, so the wait is one load of the done word.
+-    const string wait = emitWaitStmt(doneName, "even_cycle",
+-                                    crossThreadPredMask(schedule, mtaskp, nWords),
+-                                    "mt" + cvtToStr(mtaskp->id()));
++    const string wait = emitWaitStmt(doneName, "even_cycle", pred, "mt" + cvtToStr(mtaskp->id()));
+     if (!wait.empty()) addStrStmt(wait);
+ 
+     if (v3Global.opt.profExec()) {
+@@ -3145,7 +3168,9 @@ static void addMTaskToFunction(const ThreadSchedule& schedule, AstCFunc* funcp,
+ 
+     // Publish this task's bit. Cross-thread successors observe it through
+     // their predecessor mask; same-thread successors do not look at it.
+-    addStrStmt("vlSelf->" + doneName + ".signal(" + cvtToStr(mtaskp->id()) + ", even_cycle);\n");
++    if (publish) {
++        addStrStmt("vlSelf->" + doneName + ".signal(" + cvtToStr(mtaskp->id()) + ", even_cycle);\n");
++    }
+ }
+ 
+ struct ThreadFuncs final {
+@@ -3187,6 +3212,39 @@ static ThreadFuncs createThreadFunctions(const ThreadSchedule& schedule, const s
+     ThreadFuncs result;
+     std::vector<uint64_t> threadPred(nWords, 0);
+ 
++    // An acquire of producer step k also covers steps 1..k-1 on that lane.
++    // Within a consumer lane an earlier acquire remains valid for the rest of this invocation.
++    std::vector<uint32_t> step(maxMTaskId + 1);
++    for (const auto& thread : schedule.threads) {
++        uint32_t pos = 0;
++        for (const ExecMTask* const taskp : thread) step[taskp->id()] = ++pos;
++    }
++    std::vector<std::vector<uint64_t>> preds(maxMTaskId + 1);
++    std::vector<bool> publish(maxMTaskId + 1);
++    for (const auto& thread : schedule.threads) {
++        std::vector<uint32_t> acquired(maxThreadId + 1);
++        for (const ExecMTask* const taskp : thread) {
++            std::unordered_map<uint32_t, uint32_t> latest;
++            for (V3GraphEdge* edgep = taskp->inBeginp(); edgep; edgep = edgep->inNextp()) {
++                const auto* const prevp = dynamic_cast<const ExecMTask*>(edgep->fromp());
++                const uint32_t lane = schedule.threadId(prevp);
++                const uint32_t id = prevp->id();
++                if (lane == schedule.threadId(taskp) || step[id] <= acquired[lane]) continue;
++                acquired[lane] = step[id];
++                latest[lane] = id;
++            }
++            if (latest.empty()) continue;
++            auto& mask = preds[taskp->id()];
++            mask.resize(nWords);
++            for (const auto& entry : latest) {
++                setMaskBit(mask, entry.second);
++                publish[entry.second] = true;
++            }
++        }
++    }
++
++    if (v3Global.opt.dumpLevel("sentinel")) dumpSentinel(schedule, tag, preds);
++
+     // For each thread, create a function representing its entry point
+     for (const std::vector<const ExecMTask*>& thread : schedule.threads) {
+         if (thread.empty()) continue;
+@@ -3206,7 +3264,7 @@ static ThreadFuncs createThreadFunctions(const ThreadSchedule& schedule, const s
+ 
+         // Invoke each mtask scheduled to this thread from the thread function
+         for (const ExecMTask* const mtaskp : thread) {
+-            addMTaskToFunction(schedule, funcp, mtaskp, doneName, nWords);
++            addMTaskToFunction(funcp, mtaskp, doneName, preds[mtaskp->id()], publish[mtaskp->id()]);
+         }
+ 
+         // This thread has finished its tasks. The eval joins on these bits.
+diff --git a/src/V3StdFuture.h b/src/V3StdFuture.h
+index 09f21dbd4..893d5d2e7 100644
+--- a/src/V3StdFuture.h
++++ b/src/V3StdFuture.h
+@@ -18,6 +18,7 @@
+ #define VERILATOR_V3STDFUTURE_H_
+ 
+ #include <functional>
++#include <type_traits>
+ 
+ namespace vlstd {
+ 
+diff --git a/src/Verilator.cpp b/src/Verilator.cpp
+index a753b730e..58696100e 100644
+--- a/src/Verilator.cpp
++++ b/src/Verilator.cpp
+@@ -467,6 +467,10 @@ static void process() {
+         // clock gate has stopped that instance's edge trigger. Skip it when
+         // the nets it reads are unchanged.
+         if (v3Global.opt.fClockSkip()) V3ClkSkip::clkSkipAll(v3Global.rootp());
++        // Multi-domain NBA combo whose outputs only feed a strictly narrower
++        // sink trigger set (e.g. a clock-gated subsystem) can defer until one
++        // of its sink triggers fires, refreshing lazily before NBA. MT-safe.
++        if (v3Global.opt.fClockSkipSink()) V3ClkSkip::clkSkipSinkAll(v3Global.rootp());
+ 
+         // Wide hybrid cuts that could not be split still change-detect by a
+         // full vector compare. Arm the dirty bits now that every store exists

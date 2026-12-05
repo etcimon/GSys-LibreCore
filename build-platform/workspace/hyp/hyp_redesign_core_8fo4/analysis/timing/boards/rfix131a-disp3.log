@@ -1,0 +1,6 @@
+argv: /e/cva6/sv-timing/target/release/sv-timing.exe analyze --files-from /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/hyp8-core.f --modules --modules --target-mhz 5000 --fo4-ps 20 --budget-margin 0.2 --param-map g6lc_ooo_dispatch --stages --json-out /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3.json --ir-out /e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/boards/rfix131a-disp3.ir.json
+sha256sum: g6lc_ooo_dispatch: No such file or directory
+f7919a93fff647f7f520b3a421bc7e28a6f38979d1a0438c028ce7bff4e8b68a */e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/timing/hyp8-core.f
+error: a value is required for '--modules <MODULES>' but none was supplied
+
+For more information, try '--help'.

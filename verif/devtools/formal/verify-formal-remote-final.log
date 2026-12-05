@@ -1,0 +1,25 @@
+
+[1mFormal (SymbiYosys)[0m
+[36m•[0m toolchain: oss-cad  sby=E:\cva6\build-platform\workspace\tooling\linux-eda-suite\bin\sby.exe
+[36m•[0m formal: remote via verif/regress/remote-testharness.sh (17 task(s), sby -j = remote nproc)
+
+[1mGate summary[0m
+[32m✓[0m PASS  formal  core/ooo/formal/g6lc_ooo_freelist.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/ooo/formal/g6lc_ooo_rob.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/ooo/formal/g6lc_ooo_cancel.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/ooo/formal/g6lc_ooo_rename.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/ooo/formal/g6lc_ooo_age.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  corev_apu/ai_island/formal/g6lc_ai_gemm_flat.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_align.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_order.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_redirect.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/frontend/formal/g6lc_bp_ckpt.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_smt.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_geo.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_realign.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_iq.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/cva6_fifo_v3_order.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_token.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m PASS  formal  core/fetch_B/formal/g6lc_fetch_restore.sby remote PASS (rc=0) (682532 ms)
+[32m✓[0m Gate passed: 17 step(s).
+RC=0

@@ -1,0 +1,17 @@
+[12:50:40.055 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ecr6t211
+[12:50:40.623 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:50:41.364 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/third_party/core/g6lc_rvfi.sv (83247 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/third_party/core/g6lc_rvfi.sv
+[12:50:41.516 th-proxy] push done in 0.152s
+[12:50:41.520 th-proxy] push /mnt/e/cva6/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv (8211 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv
+[12:50:41.681 th-proxy] push done in 0.161s
+[12:50:41.684 th-proxy] push /mnt/e/cva6/verif/tb/core/run-rvfi-n1n2-hyp8.sh (2678 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/verif/tb/core/run-rvfi-n1n2-hyp8.sh
+[12:50:41.865 th-proxy] push done in 0.181s
+rc 0
+PASS tb_g6lc_rvfi_n1n2_hyp8 checked=14
+- /opt/testharness/runs/hyp8-net-netboot44-rxdrain-pgo-build/output/source/verif/tb/core/tb_g6lc_rvfi_n1n2_hyp8.sv:202: Verilog $finish
+PASS run-rvfi-n1n2-hyp8 (positive plus three targeted mutants killed)
+
+verif/tb/core/run-rvfi-n1n2-hyp8.sh: line 40: 3703139 Aborted                 (core dumped) "$OUT/$1/tb" > "$OUT/$1.log" 2>&1
+verif/tb/core/run-rvfi-n1n2-hyp8.sh: line 40: 3703181 Aborted                 (core dumped) "$OUT/$1/tb" > "$OUT/$1.log" 2>&1
+verif/tb/core/run-rvfi-n1n2-hyp8.sh: line 47: 3703223 Aborted                 (core dumped) "$OUT/$1/tb" > "$OUT/$1.log" 2>&1
+

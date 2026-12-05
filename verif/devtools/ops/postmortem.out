@@ -1,0 +1,116 @@
+[05:57:59.064 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-h25t9p86
+[05:57:59.678 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+
+=== hyp8-witness-zicclsmfix ===
+FILE output 4096 01:07:03
+FILE output/encaps.traces 0 01:07:03
+FILE output/iti.traces 0 01:07:03
+FILE output/run-hyp8.log 103598 10:54:12
+FILE output/trace_hart_0.dasm 0 01:07:03
+FILE output/trace_hart_2.dasm 0 01:07:03
+FILE output/trace_hart_4.dasm 0 01:07:03
+FILE output/trace_hart_6.dasm 0 01:07:03
+FILE output/trace_rvfi_hart_00.dasm 0 01:07:03
+FILE output/trace_rvfi_hart_02.dasm 0 01:07:03
+FILE output/trace_rvfi_hart_04.dasm 0 01:07:03
+FILE output/trace_rvfi_hart_06.dasm 0 01:07:03
+FILE output/witness.json 299 01:06:35
+--- text tails ---
+### output/run-hyp8.log len 103598
+1916 br=3798 mul=1664879 csr=5012 fpu=0 oth=0 | inflight ld=7913 st=248 alu=1230 br=3044 mul=289501 csr=1443 fpu=0 oth=0 | held st_sb=182 ex=0 csr=771 halt=0 oth=47 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=12000000 hart=1 ret=355889 ack_cyc=223711 ack_full=132178 ipc=0.030 | retired ld=44874 st=53 alu=132459 br=44907 mul=132858 csr=738 fpu=0 oth=0 | empty=221807 (flush 3065) | notissued ld=3507 st=134 alu=1291 br=3935 mul=1612572 csr=5131 fpu=0 oth=0 | inflight ld=8470 st=269 alu=1039 br=3126 mul=328968 csr=1476 fpu=0 oth=0 | held st_sb=273 ex=0 csr=784 halt=0 oth=66 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=12000000 mem: flush_cyc=7215 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[stall-census] periodic cyc=12000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.030 | retired ld=45137 st=53 alu=133288 br=45179 mul=133654 csr=723 fpu=0 oth=0 | empty=216858 (flush 3005) | notissued ld=3173 st=121 alu=1938 br=3887 mul=1690101 csr=5026 fpu=0 oth=0 | inflight ld=7990 st=259 alu=1247 br=3110 mul=264261 csr=1447 fpu=0 oth=0 | held st_sb=195 ex=0 csr=763 halt=0 oth=46 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=12000000 hart=1 ret=355971 ack_cyc=223768 ack_full=132203 ipc=0.030 | retired ld=44891 st=53 alu=132488 br=44942 mul=132855 csr=742 fpu=0 oth=0 | empty=7373389 (flush 3082) | notissued ld=3207 st=115 alu=1304 br=4011 mul=1688861 csr=5166 fpu=0 oth=0 | inflight ld=9059 st=227 alu=1037 br=3198 mul=252645 csr=1486 fpu=0 oth=0 | held st_sb=254 ex=0 csr=799 halt=0 oth=69 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=12000000 mem: flush_cyc=7245 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6
+### output/witness.json len 299
+{
+  "intTag": "hyp8-zicclsmfix-t2",
+  "modelSha256": "2fa0825179f494d012667ccf7ae7eb80fcd66de3ecc5d5d07320b5b30fd52e30",
+  "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",
+  "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",
+  "budget": "20000000"
+}
+
+
+=== hyp8-witness-zicclsm-all3 ===
+FILE output 4096 03:04:34
+FILE output/encaps.traces 0 03:04:34
+FILE output/iti.traces 0 03:04:34
+FILE output/run-hyp8.log 99502 10:24:34
+FILE output/trace_hart_0.dasm 0 03:04:34
+FILE output/trace_hart_2.dasm 0 03:04:34
+FILE output/trace_hart_4.dasm 0 03:04:34
+FILE output/trace_hart_6.dasm 0 03:04:34
+FILE output/trace_rvfi_hart_00.dasm 0 03:04:34
+FILE output/trace_rvfi_hart_02.dasm 0 03:04:34
+FILE output/trace_rvfi_hart_04.dasm 0 03:04:34
+FILE output/trace_rvfi_hart_06.dasm 0 03:04:34
+FILE output/witness.json 300 03:04:06
+--- text tails ---
+### output/run-hyp8.log len 99502
+ic cyc=8000000 hart=1 ret=355889 ack_cyc=223711 ack_full=132178 ipc=0.044 | retired ld=44874 st=53 alu=132459 br=44907 mul=132858 csr=738 fpu=0 oth=0 | empty=221807 (flush 3065) | notissued ld=3507 st=134 alu=1291 br=3935 mul=1612572 csr=5131 fpu=0 oth=0 | inflight ld=8470 st=269 alu=1039 br=3126 mul=328968 csr=1476 fpu=0 oth=0 | held st_sb=273 ex=0 csr=784 halt=0 oth=66 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=8000000 mem: flush_cyc=7215 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[stall-census] periodic cyc=8000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.045 | retired ld=45137 st=53 alu=133288 br=45179 mul=133654 csr=723 fpu=0 oth=0 | empty=216858 (flush 3005) | notissued ld=3173 st=121 alu=1938 br=3887 mul=1690101 csr=5026 fpu=0 oth=0 | inflight ld=7990 st=259 alu=1247 br=3110 mul=264261 csr=1447 fpu=0 oth=0 | held st_sb=195 ex=0 csr=763 halt=0 oth=46 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=8000000 hart=1 ret=355971 ack_cyc=223768 ack_full=132203 ipc=0.044 | retired ld=44891 st=53 alu=132488 br=44942 mul=132855 csr=742 fpu=0 oth=0 | empty=3373389 (flush 3082) | notissued ld=3207 st=115 alu=1304 br=4011 mul=1688861 csr=5166 fpu=0 oth=0 | inflight ld=9059 st=227 alu=1037 br=3198 mul=252645 csr=1486 fpu=0 oth=0 | held st_sb=254 ex=0 csr=799 halt=0 oth=69 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=8000000 mem: flush_cyc=7245 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[stall-census] periodic cyc=8000000 hart=0 ret=358115 ack_cyc=225081 ack_full=133034 ipc=0.045 | retired ld=45153 st=53 alu=133319 br=45212 mul=133653 csr=725 fpu=0 oth=0 | empty=218083 (flush 3017) | notissued ld
+### output/witness.json len 300
+{
+  "intTag": "hyp8-zicclsm-all-t3",
+  "modelSha256": "6a66cfe4c3247a7ba29858ff6946a96a363c29f512489b18084c4965ec7268c7",
+  "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",
+  "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",
+  "budget": "50000000"
+}
+
+
+=== hyp8-witness-zicclsm-all4 ===
+FILE output 4096 05:01:35
+FILE output/encaps.traces 0 05:01:35
+FILE output/iti.traces 0 05:01:35
+FILE output/run-hyp8.log 87214 10:46:02
+FILE output/trace_hart_0.dasm 0 05:01:35
+FILE output/trace_hart_2.dasm 0 05:01:35
+FILE output/trace_hart_4.dasm 0 05:01:35
+FILE output/trace_hart_6.dasm 0 05:01:35
+FILE output/trace_rvfi_hart_00.dasm 0 05:01:35
+FILE output/trace_rvfi_hart_02.dasm 0 05:01:35
+FILE output/trace_rvfi_hart_04.dasm 0 05:01:35
+FILE output/trace_rvfi_hart_06.dasm 0 05:01:35
+FILE output/witness.json 300 05:01:07
+--- text tails ---
+### output/run-hyp8.log len 87214
+0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=356091 last_pc=000000008000f726
+[smt-drain] cyc=6000000 req=291 switches=291 aborts=0 drain_cyc=91699 max=361 wait_sb=91128 wait_st=0 wait_flushid=280 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={27,0,3,2,0,0,259,0} ret={358115,356073,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt=0
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=357969 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=355906 last_pc=000000008000f726
+[stall-census] periodic cyc=6000000 hart=0 ret=357954 ack_cyc=224839 ack_full=133115 ipc=0.060 | retired ld=45121 st=53 alu=133258 br=45147 mul=133654 csr=721 fpu=0 oth=0 | empty=1369203 (flush 2997) | notissued ld=3247 st=106 alu=1916 br=3798 mul=1664879 csr=5012 fpu=0 oth=0 | inflight ld=7913 st=248 alu=1230 br=3044 mul=289501 csr=1443 fpu=0 oth=0 | held st_sb=182 ex=0 csr=771 halt=0 oth=47 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=6000000 hart=1 ret=355889 ack_cyc=223711 ack_full=132178 ipc=0.059 | retired ld=44874 st=53 alu=132459 br=44907 mul=132858 csr=738 fpu=0 oth=0 | empty=221807 (flush 3065) | notissued ld=3507 st=134 alu=1291 br=3935 mul=1612572 csr=5131 fpu=0 oth=0 | inflight ld=8470 st=269 alu=1039 br=3126 mul=328968 csr=1476 fpu=0 oth=0 | held st_sb=273 ex=0 csr=784 halt=0 oth=66 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] periodic cyc=6000000 mem: flush_cyc=7215 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[stall-census] periodic cyc=6000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.060 | retired ld=
+### output/witness.json len 300
+{
+  "intTag": "hyp8-zicclsm-all-t4",
+  "modelSha256": "bfe0c3f14dba4f24243e1e72aac0a4baa4ebef804ded9e856dbd85a85da5532e",
+  "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",
+  "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",
+  "budget": "50000000"
+}
+
+
+=== dmesg oom clues permitted ===
+
+
+
+=== leftover pid/procs/mem ===
+ 951101       1    09:51:34  199  5.9 7889488 /opt/testharness/runs/hyp8-zicclsmfix-t2/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=20000000 +time_out=20000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+1054462       1    07:54:02  199  5.9 7887572 /opt/testharness/runs/hyp8-zicclsm-all-t3/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+1107265       1    05:57:01  199  5.9 7888072 /opt/testharness/runs/hyp8-zicclsm-all-t4/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+               total        used        free      shared  buff/cache   available
+Mem:          128421       34650       11121         129       84006       93770
+Swap:           1023         426         597
+ 10:58:09 up 73 days,  4:51, 11 users,  load average: 6.19, 6.06, 6.01
+

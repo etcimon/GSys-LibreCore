@@ -1,0 +1,10 @@
+[06:03:14.253 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-cb1rhb2o
+[06:03:14.884 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+utc 11:03:15
+hyp8-witness-zicclsmfix size 103598 mtime 10:54:12 maxcyc 12000000 cross14.5 False uart 0 linux False tohost False
+ bootstall [(4000000, 819670, '0.205'), (6000000, 1392336, '0.232'), (8000000, 2261802, '0.283'), (10000000, 3137699, '0.314'), (12000000, 3972533, '0.331')]
+hyp8-witness-zicclsm-all3 size 99502 mtime 10:24:34 maxcyc 8000000 cross14.5 False uart 0 linux False tohost False
+ bootstall [(2000000, 393404, '0.197'), (4000000, 819670, '0.205'), (6000000, 1392336, '0.232'), (8000000, 2261802, '0.283')]
+hyp8-witness-zicclsm-all4 size 87214 mtime 10:46:02 maxcyc 6000000 cross14.5 False uart 0 linux False tohost False
+ bootstall [(2000000, 393404, '0.197'), (4000000, 819670, '0.205'), (6000000, 1392336, '0.232')]

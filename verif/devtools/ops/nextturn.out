@@ -1,0 +1,101 @@
+[05:57:39.245 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ythm5y9u
+[05:57:40.133 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+=== processes ===
+
+=== t4 directed evidence ===
+root /opt/testharness/runs/hyp8-zicclsm-all-t4
+ file output/build_driver.log 6322
+ file output/results.json 232
+ scan output/build_driver.log
+   [2026-11-25T04:39:47Z] running directed mc_zicclsm_ooo_overlap tohost=0x0000000080001000
+   [2026-11-25T04:40:55Z] directed mc_zicclsm_ooo_overlap rc=125
+   /tmp/mc_zicclsm_ooo_overlap_rc456.elf *** FAILED *** (tohost = 125) after 45770 cycles
+   *** [mc_verdict] HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+   *** [mc_verdict] program exit code 0
+   [2026-11-25T04:40:55Z] running directed hyp8_zicclsm tohost=0x0000000080001000
+   /tmp/hyp8_zicclsm_rc456.elf *** FAILED *** (tohost = 125) after 3052 cycles
+   *** [mc_verdict] HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+   *** [mc_verdict] program exit code 0
+   [2026-11-25T04:41:00Z] running directed mc_store_load_new_line tohost=0x0000000080001000
+ scan output/hyp8_zicclsm.log
+   /tmp/hyp8_zicclsm_rc456.elf *** FAILED *** (tohost = 125) after 3052 cycles
+   *** [mc_verdict] HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+   *** [mc_verdict] program exit code 0
+ scan output/mc_store_load_new_line.log
+   [hang] IQ arb po/tmp/mc_store_load_new_line_rc456.elf *** SUCCESS *** (tohost = 0) after 500494 cycles
+   *** [mc_verdict] all 4 core(s) retired instructions
+   *** [mc_verdict] program exit code 0
+ scan output/mc_zicclsm_ooo_overlap.log
+   /tmp/mc_zicclsm_ooo_overlap_rc456.elf *** FAILED *** (tohost = 125) after 45770 cycles
+   *** [mc_verdict] HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+   *** [mc_verdict] program exit code 0
+
+=== witness logs ===
+
+-- hyp8-witness-zicclsmfix exists True size 103598
+ cycprog rows 0 cycles []
+ latest cycle -1
+ boot trajectory []
+ crossed_14.5M False boot_retired_at_last None
+ boot flat intervals []
+  [uart] count 0 last 
+  uart count 0 last 
+  printc count 0 last 
+  OpenSBI count 0 last 
+  Linux version count 0 last 
+  tohost count 0 last 
+  SUCCESS count 0 last 
+  mc_verdict count 0 last 
+  [hang] count 180 last [hang] I$: st=1 flush_q=0 cache_en=1 inv_q=0 vaddr_q=000000008000f738 nc=0 | dreq req=0 kill_s1=0 kill_s2=0 spec=1 ready=1 valid=0 | areq fetch_req=0 fetch_valid=0 ex=0 | mem_req=0 mem_ack=0 rtrn_vld=0 | adp irtrn=0 | mmu ptw_st=0 ptw_active=0 walking_instr=0 itlb_acc=0 itlb_hit=0
+
+-- hyp8-witness-zicclsm-all3 exists True size 99502
+ cycprog rows 62 cycles [1000000, 2000000, 3000000, 4000000, 5000000, 6000000, 7000000, 8000000]
+ latest cycle 8000000
+  latest (8000000, 0, 0, 2270327, '00000000800129ce')
+  latest (8000000, 0, 1, 377093, '000000008000f726')
+  latest (8000000, 2, 0, 358051, '000000008000f726')
+  latest (8000000, 2, 1, 355988, '000000008000f726')
+  latest (8000000, 3, 0, 358131, '000000008000f726')
+  latest (8000000, 3, 1, 356091, '000000008000f726')
+ boot trajectory [(1000000, 186101, '0000000080012a6e'), (2000000, 395322, '0000000080012926'), (3000000, 608016, '00000000800129da'), (4000000, 823121, '0000000080012894'), (5000000, 977588, '000000008000ae5a'), (6000000, 1397786, '00000000800049da'), (7000000, 1835029, '000000008001289e'), (8000000, 2270327, '00000000800129ce')]
+ crossed_14.5M False boot_retired_at_last 2270327
+ boot flat intervals []
+  [uart] count 0 last 
+  uart count 0 last 
+  printc count 0 last 
+  OpenSBI count 0 last 
+  Linux version count 0 last 
+  tohost count 0 last 
+  SUCCESS count 0 last 
+  mc_verdict count 0 last 
+  [hang] count 180 last [hang] I$: st=1 flush_q=0 cache_en=1 inv_q=0 vaddr_q=000000008000f738 nc=0 | dreq req=0 kill_s1=0 kill_s2=0 spec=1 ready=1 valid=0 | areq fetch_req=0 fetch_valid=0 ex=0 | mem_req=0 mem_ack=0 rtrn_vld=0 | adp irtrn=0 | mmu ptw_st=0 ptw_active=0 walking_instr=0 itlb_acc=0 itlb_hit=0
+
+-- hyp8-witness-zicclsm-all4 exists True size 87214
+ cycprog rows 48 cycles [1000000, 2000000, 3000000, 4000000, 5000000, 6000000]
+ latest cycle 6000000
+  latest (6000000, 0, 0, 1397786, '00000000800049da')
+  latest (6000000, 0, 1, 377093, '000000008000f726')
+  latest (6000000, 1, 0, 357969, '000000008000f726')
+  latest (6000000, 1, 1, 355906, '000000008000f726')
+  latest (6000000, 2, 0, 358051, '000000008000f726')
+  latest (6000000, 2, 1, 355988, '000000008000f726')
+  latest (6000000, 3, 0, 358131, '000000008000f726')
+  latest (6000000, 3, 1, 356091, '000000008000f726')
+ boot trajectory [(1000000, 186101, '0000000080012a6e'), (2000000, 395322, '0000000080012926'), (3000000, 608016, '00000000800129da'), (4000000, 823121, '0000000080012894'), (5000000, 977588, '000000008000ae5a'), (6000000, 1397786, '00000000800049da')]
+ crossed_14.5M False boot_retired_at_last 1397786
+ boot flat intervals []
+  [uart] count 0 last 
+  uart count 0 last 
+  printc count 0 last 
+  OpenSBI count 0 last 
+  Linux version count 0 last 
+  tohost count 0 last 
+  SUCCESS count 0 last 
+  mc_verdict count 0 last 
+  [hang] count 180 last 000100 idx_is=6 empty=11000011 full=00000000 usage0..3=0/0/1/1 ready=0 replay=0 fe_valid=00000111 pos_present=00001111 block_any=11111000 consumed=00000000 | rl bank=0 serv_unal=0 carry_done=0 | red_pend=0 red_inflight=0 red_lost=0 red_tail=0 red_pc=000000008000f726 bp_pend=1 bp_tgt=000000008000f726
+
+=== witness json files ===
+hyp8-witness-zicclsmfix output/witness.json {   "intTag": "hyp8-zicclsmfix-t2",   "modelSha256": "2fa0825179f494d012667ccf7ae7eb80fcd66de3ecc5d5d07320b5b30fd52e30",   "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",   "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",   "budget": "20000000" } 
+hyp8-witness-zicclsm-all3 output/witness.json {   "intTag": "hyp8-zicclsm-all-t3",   "modelSha256": "6a66cfe4c3247a7ba29858ff6946a96a363c29f512489b18084c4965ec7268c7",   "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",   "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",   "budget": "50000000" } 
+hyp8-witness-zicclsm-all4 output/witness.json {   "intTag": "hyp8-zicclsm-all-t4",   "modelSha256": "bfe0c3f14dba4f24243e1e72aac0a4baa4ebef804ded9e856dbd85a85da5532e",   "elf": "/opt/testharness/runs/localmc-stage/output/fw_payload.elf",   "elfSha256": "04f3b24b2320987a783bafaad9cd276b121362a815b37fd633552c9fe081631b",   "budget": "50000000" } 

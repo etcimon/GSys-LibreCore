@@ -31,6 +31,7 @@ ENABLE_PRINTK=${ENABLE_PRINTK:-1}
 FAST_LINUX_FDT=${FAST_LINUX_FDT:-1}
 STATIC_PROBE_INIT=${STATIC_PROBE_INIT:-0}
 STATIC_NET_PROBE=${STATIC_NET_PROBE:-0}
+STATIC_NET_REQUIRE_SPEED1000=${STATIC_NET_REQUIRE_SPEED1000:-0}
 FAST_LINUX_RANDOM=${FAST_LINUX_RANDOM:-1}
 FAST_UNALIGNED_PROBE=${FAST_UNALIGNED_PROBE:-1}
 
@@ -144,8 +145,12 @@ if [[ $STATIC_NET_PROBE == 0 ]]; then
   ln -s libc.so "$INITRAMFS/lib/ld-musl-riscv64.so.1"
 fi
 if [[ $STATIC_NET_PROBE != 0 ]]; then
+  speed_flags=()
+  if [[ $STATIC_NET_REQUIRE_SPEED1000 != 0 ]]; then
+    speed_flags+=(-DNETPROBE_REQUIRE_SPEED1000=1)
+  fi
   "${KERNEL_CROSS_COMPILE}gcc" -nostdlib -static -ffreestanding -fno-pic -fno-stack-protector -O2 \
-    -Wl,-e,_start -Wl,--build-id=none -o "$INITRAMFS/init" "$NET_DIR/netprobe_static_netinit.c"
+    "${speed_flags[@]}" -Wl,-e,_start -Wl,--build-id=none -o "$INITRAMFS/init" "$NET_DIR/netprobe_static_netinit.c"
 elif [[ $STATIC_PROBE_INIT != 0 ]]; then
   "${KERNEL_CROSS_COMPILE}gcc" -nostdlib -static -Wl,-e,_start -Wl,--build-id=none \
     -o "$INITRAMFS/init" "$NET_DIR/netprobe_static_init.S"

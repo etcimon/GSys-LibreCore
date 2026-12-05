@@ -1,0 +1,32 @@
+corev_apu/net/g6lc_net_crc32x8.sv:52: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_crc32x8.sv:52: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_mac_tx64.sv:141: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_mac_tx64.sv:141: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_mac_tx64.sv:141: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_mac_tx64.sv:141: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:81: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:81: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_xgmii_rx.sv:136: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_crc32x8.sv:52: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+corev_apu/net/g6lc_net_crc32x8.sv:52: sorry: constant selects in always_* processes are not currently supported (all bits will be included).
+verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:208: warning: System task ($display) cannot be synthesized in an always_ff process.
+verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:212: warning: System task ($display) cannot be synthesized in an always_ff process.
+verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:217: warning: System task ($display) cannot be synthesized in an always_ff process.
+verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:221: warning: System task ($display) cannot be synthesized in an always_ff process.
+corev_apu/net/g6lc_net_mac_tx64.sv:130: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_xgmii_tx.sv:76: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_xgmii_tx.sv:87: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_sram_fifo.sv:118: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_tx64.sv:147: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_tx64.sv:207: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_tx64.sv:212: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_tx64.sv:218: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_sram_fifo.sv:118: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_rx64.sv:163: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_rx64.sv:168: vvp.tgt sorry: Case unique/unique0 qualities are ignored.
+corev_apu/net/g6lc_net_mac_rx64.sv:174: vvp.tgt sorry: Case unique/unique0 qualities are ignored.

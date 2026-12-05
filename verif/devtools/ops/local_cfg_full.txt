@@ -1,0 +1,250 @@
+XLEN: unsigned'(G6LCConfigXlen)
+VLEN: unsigned'(64)
+FpgaEn: bit'(0)
+FpgaAlteraEn: bit'(0)
+TechnoCut: bit'(0)
+SuperscalarEn: bit'(1)
+NrIssuePorts: unsigned'(8)
+FetchWidth: unsigned'(64)
+ALUBypass: bit'(0)
+NrCommitPorts: unsigned'(2)
+AxiAddrWidth: unsigned'(G6LCConfigAxiAddrWidth)
+AxiDataWidth: unsigned'(G6LCConfigAxiDataWidth)
+AxiIdWidth: unsigned'(G6LCConfigAxiIdWidth)
+AxiUserWidth: unsigned'(G6LCConfigDataUserWidth)
+MemTidWidth: unsigned'(G6LCConfigMemTidWidth)
+NrLoadBufEntries: unsigned'(G6LCConfigNrLoadBufEntries)
+RVF: bit'(G6LCConfigRVF)
+RVD: bit'(G6LCConfigRVD)
+XF16: bit'(G6LCConfigF16En)
+XF16ALT: bit'(G6LCConfigF16AltEn)
+XF8: bit'(G6LCConfigF8En)
+RVA: bit'(G6LCConfigAExtEn)
+RVZacas: bit'(1)
+RVB: bit'(G6LCConfigBExtEn)
+ZKN: bit'(1)
+RVV: bit'(G6LCConfigVExtEn)
+RVC: bit'(G6LCConfigCExtEn)
+RVH: bit'(G6LCConfigHExtEn)
+RVZCB: bit'(G6LCConfigZcbExtEn)
+RVZCMT: bit'(0)
+RVZCMP: bit'(G6LCConfigZcmpExtEn)
+XFVec: bit'(G6LCConfigFVecEn)
+CvxifEn: bit'(G6LCConfigCvxifEn)
+RVZiCond: bit'(G6LCConfigRVZiCond)
+RVZiCbom: bit'(1)
+RVZiCboz: bit'(1)
+RVZiCbop: bit'(1)
+RVZicntr: bit'(1)
+RVZihpm: bit'(1)
+RVZimop: bit'(1)
+RVZcmop: bit'(1)
+RVZihintntl: bit'(1)
+RVZfhmin: bit'(1)
+RVZfa: bit'(1)
+RVZicclsm: bit'(1)
+RVZa64rs: bit'(0)
+RVZiccif: bit'(1)
+RVZiccrse: bit'(1)
+RVZiccamoa: bit'(1)
+RVZabha: bit'(0)
+NrScoreboardEntries: unsigned'(G6LCConfigNrScoreboardEntries)
+PerfCounterEn: bit'(G6LCConfigPerfCounterEn)
+MmuPresent: bit'(G6LCConfigMmuPresent)
+RVS: bit'(1)
+RVU: bit'(1)
+SoftwareInterruptEn: bit'(1)
+RASDepth: unsigned'(G6LCConfigRASDepth)
+BTBEntries: unsigned'(G6LCConfigBTBEntries)
+BHTEntries: unsigned'(G6LCConfigBHTEntries)
+BHTHist: unsigned'(3)
+BPGhistLen: unsigned'(24)
+BPTageTables: unsigned'(3)
+BPTageTableEntries: unsigned'(64)
+BPTageTagBits: unsigned'(8)
+BPLoopEn: bit'(1)
+BPIndirectEn: bit'(1)
+BPIndirectEntries: unsigned'(32)
+BPStatCorEn: bit'(1)
+BPCkptDepth: unsigned'(128)
+BPBaseHash: bit'(0)
+TvalEn: bit'(G6LCConfigTvalEn)
+DirectVecOnly: bit'(0)
+NrPMPEntries: unsigned'(G6LCConfigNrPMPEntries)
+PMPNapotEn: bit'(1)
+NrNonIdempotentRules: unsigned'(3)
+NrExecuteRegionRules: unsigned'(3)
+NrCachedRegionRules: unsigned'(1)
+MaxOutstandingStores: unsigned'(8)
+DebugEn: bit'(1)
+SDTRIG: bit'(0)
+Mcontrol6: bit'(0)
+Icount: bit'(0)
+Etrigger: bit'(0)
+Itrigger: bit'(0)
+AxiBurstWriteEn: bit'(0)
+IcacheByteSize: unsigned'(G6LCConfigIcacheByteSize)
+IcacheSetAssoc: unsigned'(G6LCConfigIcacheSetAssoc)
+IcacheLineWidth: unsigned'(G6LCConfigIcacheLineWidth)
+DcacheByteSize: unsigned'(G6LCConfigDcacheByteSize)
+DcacheSetAssoc: unsigned'(G6LCConfigDcacheSetAssoc)
+DcacheLineWidth: unsigned'(G6LCConfigDcacheLineWidth)
+DcacheFlushOnFence: unsigned'(G6LCConfigDcacheFlushOnFence)
+DcacheFlushOnFenceI: unsigned'(G6LCConfigDcacheFlushOnFenceI)
+DcacheInvalidateOnFlush: unsigned'(G6LCConfigDcacheInvalidateOnFlush)
+DataUserEn: unsigned'(G6LCConfigDataUserEn)
+WtDcacheWbufDepth: int'(G6LCConfigWtDcacheWbufDepth)
+WtDcacheFixupDepth: int'(G6LCConfigWtDcacheFixupDepth)
+WtDcacheFixupVoidKeepEn: bit'(G6LCConfigWtDcacheFixupVoidKeepEn)
+FetchUserWidth: unsigned'(G6LCConfigFetchUserWidth)
+FetchUserEn: unsigned'(G6LCConfigFetchUserEn)
+InstrTlbEntries: int'(16)
+DataTlbEntries: int'(16)
+UseSharedTlb: bit'(0)
+SvnapotEn: bit'(1)
+SstcEn: bit'(1)
+SscofpmfEn: bit'(1)
+ZihintpauseEn: bit'(1)
+SvpbmtEn: bit'(1)
+ZawrsEn: bit'(1)
+L2En: bit'(1)
+L2ByteSize: unsigned'(262144)
+L2SetAssoc: unsigned'(8)
+L2LineWidth: unsigned'(512)
+L2MshrDepth: unsigned'(4)
+L2DataBanks: unsigned'(4)
+L2RoundRobinEn: bit'(1)
+NrHarts: unsigned'(G6LCConfigNrHarts)
+SmtFetchQuantum: unsigned'(4096)
+SmtStarveLimit: unsigned'(16)
+CoreSleepGate: bit'(G6LCConfigCoreSleepGate)
+NrCores: unsigned'(4)
+SnoopFilterEn: bit'(1)
+SnoopFilterEntries: unsigned'(0)
+CohInvalDepth: unsigned'(4)
+CohAxiStarveLimit: unsigned'(16)
+CohMaxOutstanding: unsigned'(0)
+WayPredEn: bit'(1)
+WayPredEntries: unsigned'(128)
+HwPrefetchEn: bit'(0)
+HwPrefetchStreams: unsigned'(0)
+DcacheMshrDepth: unsigned'(0)
+FtqDepth: unsigned'(8)
+FdipEn: bit'(1)
+FdipDistance: unsigned'(2)
+LoopBufEn: bit'(1)
+LoopBufEntries: unsigned'(8)
+SliceOoOEn: bit'(0)
+SliceIstEntries: unsigned'(0)
+SliceAiqDepth: unsigned'(0)
+SliceBiqDepth: unsigned'(0)
+SliceMaxRunahead: unsigned'(0)
+OoOEn: bit'(1)
+SmtDrainedHandoff: bit'(1)
+SmtDrainForceCycles: unsigned'(256)
+DeepSpecEn: bit'(1)
+RobEntries: unsigned'(0)
+PrfEntries: unsigned'(0)
+IqEntries: unsigned'(0)
+LsqLoadEntries: unsigned'(0)
+LsqStoreEntries: unsigned'(0)
+MemDepPredEn: bit'(1)
+OoORetireWidth: unsigned'(0)
+MultStages: unsigned'(8)
+L3En: bit'(1)
+L3ByteSize: unsigned'(1048576)
+L3SetAssoc: unsigned'(16)
+L3LineWidth: unsigned'(512)
+L3MshrDepth: unsigned'(4)
+L3DataBanks: unsigned'(4)
+ServerPrefetchEn: bit'(0)
+ServerPfStreams: unsigned'(0)
+ServerPfDistance: unsigned'(0)
+WtAxiAllocEn: bit'(1)
+L3InclusiveEn: bit'(0)
+L2TagSramEn: bit'(1)
+L2WriteUpdateEn: bit'(1)
+L2CmoEn: bit'(1)
+L2PostedWriteEn: bit'(1)
+L2WriteTrackDepth: unsigned'(4)
+L2ReadTrackDepth: unsigned'(4)
+L2PrefetchEn: bit'(1)
+L2PfStreams: unsigned'(4)
+L2PfDistance: unsigned'(4)
+L2PfStrideEn: bit'(1)
+L2PfMshrReserve: unsigned'(1)
+L2PfMaxOutstanding: unsigned'(4)
+L2PfQuiet: unsigned'(2)
+L2PfEvictEn: bit'(1)
+L3PfGeometryEn: bit'(1)
+L3PfDistance: unsigned'(8)
+L3PfMaxOutstanding: unsigned'(8)
+L3PfQuiet: unsigned'(0)
+L3PrefetchEn: bit'(1)
+SharedTlbDepth: int'(64)
+NrLoadPipeRegs: int'(G6LCConfigNrLoadPipeRegs)
+NrStorePipeRegs: int'(G6LCConfigNrStorePipeRegs)
+DcacheIdWidth: int'(G6LCConfigDcacheIdWidth)
+StoramicEn: bit'(0)
+StoramicCheckpointEn: bit'(0)
+StoramicIoEn: bit'(0)
+// bound into the design via the `HypCfg` localparam at the bottom.
+  localparam G6LCConfigXlen = 64;
+  localparam G6LCConfigRVF = 1;
+  localparam G6LCConfigRVD = 1;
+  localparam G6LCConfigF16En = 0;
+  localparam G6LCConfigF16AltEn = 0;
+  localparam G6LCConfigF8En = 0;
+  localparam G6LCConfigFVecEn = 0;
+  localparam G6LCConfigCvxifEn = 0;
+  localparam G6LCConfigCExtEn = 1;
+  localparam G6LCConfigZcbExtEn = 1;
+  localparam G6LCConfigZcmpExtEn = 0;
+  localparam G6LCConfigAExtEn = 1;
+  localparam G6LCConfigHExtEn = 0;  // always disabled
+  localparam G6LCConfigBExtEn = 1;
+  localparam G6LCConfigVExtEn = 0;
+  localparam G6LCConfigRVZiCond = 1;
+  localparam int unsigned G6LCConfigNrHarts = 2;  // hyp8-mc: dual-hart cores (4x2 = 8 harts)
+  localparam bit G6LCConfigCoreSleepGate = 1'b1;
+  localparam bit G6LCConfigCoreSleepGate = 1'b0;
+  localparam G6LCConfigAxiIdWidth = 4;
+  localparam G6LCConfigAxiAddrWidth = 64;
+  localparam G6LCConfigAxiDataWidth = 64;
+  localparam G6LCConfigFetchUserEn = 0;
+  localparam G6LCConfigFetchUserWidth = G6LCConfigXlen;
+  localparam G6LCConfigDataUserEn = 0;
+  localparam G6LCConfigDataUserWidth = G6LCConfigXlen;
+  localparam G6LCConfigIcacheByteSize = 16384;
+  localparam G6LCConfigIcacheSetAssoc = 4;
+  localparam G6LCConfigIcacheLineWidth = 128;
+  localparam G6LCConfigDcacheByteSize = 32768;
+  localparam G6LCConfigDcacheSetAssoc = 8;
+  localparam G6LCConfigDcacheLineWidth = 128;
+  localparam G6LCConfigDcacheFlushOnFence = 1'b0;
+  localparam G6LCConfigDcacheFlushOnFenceI = 1'b0;
+  localparam G6LCConfigDcacheInvalidateOnFlush = 1'b0;
+  localparam G6LCConfigDcacheIdWidth = 5;  // hyp8-mc: NrLoadBufEntries floors at NrIssuePorts*4 = 32 (r71: 3 fired the time-0 assert on model2)
+  localparam G6LCConfigMemTidWidth = 2;
+  localparam G6LCConfigWtDcacheWbufDepth = 8;
+  localparam G6LCConfigWtDcacheFixupDepth = 8;
+  localparam G6LCConfigWtDcacheFixupVoidKeepEn = 1'b0;
+  localparam G6LCConfigNrScoreboardEntries = 32;
+  localparam G6LCConfigNrLoadPipeRegs = 1;
+  localparam G6LCConfigNrStorePipeRegs = 0;
+  localparam G6LCConfigNrLoadBufEntries = 8;
+  localparam G6LCConfigRASDepth = 2;
+  localparam G6LCConfigBTBEntries = 32;
+  localparam G6LCConfigBHTEntries = 128;
+  localparam G6LCConfigTvalEn = 1;
+  localparam G6LCConfigNrPMPEntries = 8;
+  localparam G6LCConfigPerfCounterEn = 1;
+  localparam config_pkg::cache_type_t G6LCConfigDcacheType = config_pkg::WT;
+  localparam G6LCConfigMmuPresent = 1;
+  localparam G6LCConfigRvfiTrace = 1;
+  localparam config_pkg::g6lc_user_cfg_t g6lc_cfg = '{
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgSel = g6lc_hyp_pkg::Hyp8Deep;
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgSel = g6lc_hyp_pkg::Hyp8;
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgMmu = HypCfgSel;
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgMmu =
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfgPre = g6lc_hyp_pkg::hyp_iq_steer2(HypCfgMmu);

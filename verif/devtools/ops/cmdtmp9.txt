@@ -1,0 +1,5 @@
+for x in virtio_mmio_init virtio_net_driver_init inet_init packet_init pci_driver_init pci_slot_init shpcd_init serial8250_init pps_init ptp_init edac_init vga_arb_init uio_init virtio_input_init serio_init atkbd_init psmouse_init mmc_init led_init mtd_init; do grep -n " $x$" /opt/testharness/v2e-min/openwrt.kallsyms 2>/dev/null | head -1; done
+echo NEIGH_VIRTIO
+grep -n -B8 -A15 ' virtio_mmio_init$' /opt/testharness/v2e-min/openwrt.kallsyms 2>/dev/null | sed -n '1,35p'
+echo NEIGH_SERIAL
+grep -n -B8 -A15 ' serial8250_init$' /opt/testharness/v2e-min/openwrt.kallsyms 2>/dev/null | sed -n '1,35p'

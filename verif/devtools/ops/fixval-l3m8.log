@@ -1,0 +1,63 @@
+[13:15:45.098 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-zlaz2kq0
+[13:15:45.371 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:15:46.322 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-dgf2jbmo
+[13:15:46.570 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:15:47.307 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (20626 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-fixval-l3m8-t1/scripts/run_hyp8_mc_directed.py
+[13:15:47.529 th-proxy] push done in 0.222s
+[13:15:49.000 th-proxy] push /mnt/e/cva6/th-py-runner-mc-fixval-l3m8-t1-apr_se4l.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-fixval-l3m8-t1/__th_py_runner__.py
+[13:15:49.269 th-proxy] push done in 0.268s
+[13:15:49.272 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-fixval-l3m8-t1
+[13:16:19.315 th-proxy] still running... 30s elapsed
+[13:16:49.395 th-proxy] still running... 60s elapsed
+[13:17:19.459 th-proxy] still running... 90s elapsed
+[13:17:49.514 th-proxy] still running... 120s elapsed
+[13:18:19.561 th-proxy] still running... 150s elapsed
+[13:18:49.597 th-proxy] still running... 180s elapsed
+[13:19:19.667 th-proxy] still running... 210s elapsed
+[13:19:49.705 th-proxy] still running... 240s elapsed
+[13:20:19.740 th-proxy] still running... 270s elapsed
+[13:20:49.776 th-proxy] still running... 301s elapsed
+[13:21:19.845 th-proxy] still running... 331s elapsed
+[13:21:49.908 th-proxy] still running... 361s elapsed
+[13:22:19.956 th-proxy] still running... 391s elapsed
+[13:22:50.020 th-proxy] still running... 421s elapsed
+[13:23:20.078 th-proxy] still running... 451s elapsed
+[13:23:50.136 th-proxy] still running... 481s elapsed
+[13:24:20.180 th-proxy] still running... 511s elapsed
+[13:24:50.231 th-proxy] still running... 541s elapsed
+[13:25:20.297 th-proxy] still running... 571s elapsed
+[13:25:50.344 th-proxy] still running... 601s elapsed
+[13:26:20.383 th-proxy] still running... 631s elapsed
+[13:26:50.424 th-proxy] still running... 661s elapsed
+[13:27:20.457 th-proxy] still running... 691s elapsed
+[13:27:50.494 th-proxy] still running... 721s elapsed
+[13:28:20.537 th-proxy] still running... 751s elapsed
+[13:28:50.573 th-proxy] still running... 781s elapsed
+[13:29:20.625 th-proxy] still running... 811s elapsed
+[13:29:50.670 th-proxy] still running... 841s elapsed
+[13:30:20.724 th-proxy] still running... 871s elapsed
+[13:30:50.780 th-proxy] still running... 902s elapsed
+[13:31:20.841 th-proxy] still running... 932s elapsed
+[13:31:50.905 th-proxy] still running... 962s elapsed
+[13:32:20.957 th-proxy] still running... 992s elapsed
+[13:32:50.993 th-proxy] still running... 1022s elapsed
+[13:33:21.054 th-proxy] still running... 1052s elapsed
+[13:33:51.092 th-proxy] still running... 1082s elapsed
+[13:34:21.127 th-proxy] still running... 1112s elapsed
+[13:34:51.161 th-proxy] still running... 1142s elapsed
+[13:35:21.198 th-proxy] still running... 1172s elapsed
+[13:35:51.244 th-proxy] still running... 1202s elapsed
+[13:36:21.308 th-proxy] still running... 1232s elapsed
+[13:36:51.373 th-proxy] still running... 1262s elapsed
+[13:37:21.466 th-proxy] still running... 1292s elapsed
+[13:37:51.553 th-proxy] still running... 1322s elapsed
+[13:38:21.622 th-proxy] still running... 1352s elapsed
+[13:38:51.675 th-proxy] still running... 1382s elapsed
+[13:39:21.723 th-proxy] still running... 1412s elapsed
+[13:39:40.649 th-proxy] py finished rc=0 in 1431.4s
+[13:39:40.654 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-fixval-l3m8-t1/output/ -> /home/etcim/cva6-remote-runs/mc-fixval-l3m8-t1
+[13:39:41.136 th-proxy] pull rc=0 in 0.483s
+[13:39:41.137 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-fixval-l3m8-t1
+[13:39:41.141 th-proxy] command completed rc=0 in 1434.6s
+MODEL_READY hyp8-witness-hpdautopf-mshr12l3m8 32d3340945bbad0edb01ce0d01e71be53be636718df9dcacd036b5a7e5e058de
+LAUNCHING_DIRECTED mc-fixval-l3m8-t1

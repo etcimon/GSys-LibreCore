@@ -1,0 +1,9 @@
+[05:27:07.247 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-m81fy_cs
+[05:27:07.407 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[05:27:07.909 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l3_pf_xpage_retry_remote.py (2572 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-fullsetlint-t1/scripts/run_l3_pf_xpage_retry_remote.py
+[05:27:08.076 th-proxy] push done in 0.166s
+[05:27:08.402 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l3pf-fullsetlint-t1-46fcqdk2.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-fullsetlint-t1/__th_py_runner__.py
+[05:27:08.626 th-proxy] push done in 0.223s
+[05:27:08.627 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l3pf-fullsetlint-t1
+[05:27:16.258 th-proxy] py finished rc=0 in 7.6s
+[05:27:16.258 th-proxy] command completed rc=0 in 8.9s

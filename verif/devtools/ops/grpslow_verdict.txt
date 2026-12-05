@@ -1,0 +1,5 @@
+poll 01:31:33
+mc_aluunroll rate=1.0699 n=4
+mc_depchain rate=0.2007 n=120
+FMT: [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamed
+VERDICT_READY

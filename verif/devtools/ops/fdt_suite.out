@@ -1,0 +1,16 @@
+[21:49:59.439 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jpq82rll
+[21:49:59.713 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[21:50:00.887 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jsbx7y_h
+[21:50:01.104 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[21:50:01.722 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (22161 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-poshead-fdt-t1/scripts/run_hyp8_mc_directed.py
+[21:50:01.934 th-proxy] push done in 0.212s
+[21:50:03.641 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-poshead-fdt-t1-3dbh4kzn.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-poshead-fdt-t1/__th_py_runner__.py
+[21:50:03.894 th-proxy] push done in 0.253s
+[21:50:03.896 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-poshead-fdt-t1
+[21:50:04.124 th-proxy] py finished rc=1 in 0.2s
+[21:50:04.125 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-poshead-fdt-t1/output/ -> /home/etcim/cva6-remote-runs/mc-directed-poshead-fdt-t1
+[21:50:04.329 th-proxy] pull rc=0 in 0.205s
+[21:50:04.329 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-poshead-fdt-t1
+[21:50:04.329 th-proxy] command completed rc=1 in 3.2s
+MODEL_READY hyp8-integ-poshead bce061175ca98c5db37378cf36d803dbb232dd8dc052e64ee47f148ec6d1ac41
+LAUNCHING_DIRECTED mc-directed-poshead-fdt-t1

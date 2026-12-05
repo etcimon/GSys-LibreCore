@@ -1,0 +1,120 @@
+[06:24:30.547 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-l861_2ml
+[06:24:30.739 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+===WITNESS_OUTPUT_LOGS===
+---hyp8-witness-zicclsmfix---
+FILE /opt/testharness/runs/hyp8-witness-zicclsmfix/output/run-hyp8.log 103598 bytes mtime=2026-11-25 10:54:12.343791174 +0000
+FILE /opt/testharness/runs/hyp8-witness-zicclsmfix/output/run-hyp8.log 103598 bytes mtime=2026-11-25 10:54:12.343791174 +0000
+---hyp8-witness-zicclsm-all3---
+FILE /opt/testharness/runs/hyp8-witness-zicclsm-all3/output/run-hyp8.log 103598 bytes mtime=2026-11-25 11:10:56.945831238 +0000
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=355906 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=2712395 last_pc=0000000080012898
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=377093 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=358051 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=355988 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=356091 last_pc=000000008000f726
+[cycprog] s
+FILE /opt/testharness/runs/hyp8-witness-zicclsm-all3/output/run-hyp8.log 103598 bytes mtime=2026-11-25 11:10:56.945831238 +0000
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=355906 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=2712395 last_pc=0000000080012898
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=377093 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=358051 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=355988 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=9000000 hart=1 retired=356091 last_pc=000000008000f726
+[cycprog] s
+---hyp8-witness-zicclsm-all4---
+FILE /opt/testharness/runs/hyp8-witness-zicclsm-all4/output/run-hyp8.log 87214 bytes mtime=2026-11-25 10:46:02.996182127 +0000
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=1397786 last_pc=00000000800049da
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=377093 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=358051 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=355988 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=356091 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=357969 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=355906 last_pc=000000008000f726
+FILE /opt/testharness/runs/hyp8-witness-zicclsm-all4/output/run-hyp8.log 87214 bytes mtime=2026-11-25 10:46:02.996182127 +0000
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=1397786 last_pc=00000000800049da
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=377093 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=358051 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=355988 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=356091 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=0 retired=357969 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=6000000 hart=1 retired=355906 last_pc=000000008000f726
+===SMODE_OUTPUT_FILES===
+---mc-smode-tlb-t1---
+/opt/testharness/runs/mc-smode-tlb-t1/output/encaps.traces 405
+/opt/testharness/runs/mc-smode-tlb-t1/output/summary.txt 98
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_hart_4.dasm 19698
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_hart_6.dasm 19016
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_hart_0.dasm 25092
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_rvfi_hart_02.dasm 37488
+/opt/testharness/runs/mc-smode-tlb-t1/output/summary.json 376
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_hart_2.dasm 20256
+/opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_shootdown.gcc.log 0
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_rvfi_hart_06.dasm 35237
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_rvfi_hart_00.dasm 46758
+/opt/testharness/runs/mc-smode-tlb-t1/output/smokes-results.json 2363
+/opt/testharness/runs/mc-smode-tlb-t1/output/iti.traces 13433
+/opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_parallel.log 14313
+/opt/testharness/runs/mc-smode-tlb-t1/output/elf/mc_smode_shootdown.elf 39080
+/opt/testharness/runs/mc-smode-tlb-t1/output/elf/mc_smode_parallel.elf 22584
+/opt/testharness/runs/mc-smode-tlb-t1/output/trace_rvfi_hart_04.dasm 36617
+/opt/testharness/runs/mc-smode-tlb-t1/output/mc-directed-results.json 2363
+/opt/testharness/runs/mc-smode-tlb-t1/output/run_hyp8_mc_directed.log 278
+/opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_parallel.gcc.log 0
+FILE /opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_parallel.gcc.log
+FILE /opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_parallel.log
+FILE /opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_shootdown.gcc.log
+FILE /opt/testharness/runs/mc-smode-tlb-t1/output/mc_smode_shootdown.log
+FILE /opt/testharness/runs/mc-smode-tlb-t1/output/run_hyp8_mc_directed.log
+mc_smode_parallel: timeout cycles=None tohost=None progExit=None rc=124 bus_err=0 uart_rd=0 walk_err=0 model_err=0
+mc_smode_shootdown: fail cycles=4315 tohost=29) progExit=29 rc=29 bus_err=0 uart_rd=0 walk_err=3 model_err=0
+---mc-smode-diag-t1---
+/opt/testharness/runs/mc-smode-diag-t1/output/encaps.traces 405
+/opt/testharness/runs/mc-smode-diag-t1/output/summary.txt 95
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_hart_4.dasm 22178
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_hart_6.dasm 22178
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_hart_0.dasm 27386
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_rvfi_hart_02.dasm 40477
+/opt/testharness/runs/mc-smode-diag-t1/output/summary.json 376
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_hart_2.dasm 21868
+/opt/testharness/runs/mc-smode-diag-t1/output/mc_smode_shootdown.gcc.log 0
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_rvfi_hart_06.dasm 41051
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_rvfi_hart_00.dasm 50991
+/opt/testharness/runs/mc-smode-diag-t1/output/smokes-results.json 1382
+/opt/testharness/runs/mc-smode-diag-t1/output/iti.traces 14654
+/opt/testharness/runs/mc-smode-diag-t1/output/elf/mc_smode_shootdown.elf 39080
+/opt/testharness/runs/mc-smode-diag-t1/output/trace_rvfi_hart_04.dasm 41187
+/opt/testharness/runs/mc-smode-diag-t1/output/mc-directed-results.json 1382
+/opt/testharness/runs/mc-smode-diag-t1/output/run_hyp8_mc_directed.log 163
+/opt/testharness/runs/mc-smode-diag-t1/output/mc_smode_shootdown.log 22360
+FILE /opt/testharness/runs/mc-smode-diag-t1/output/mc_smode_shootdown.gcc.log
+FILE /opt/testharness/runs/mc-smode-diag-t1/output/mc_smode_shootdown.log
+FILE /opt/testharness/runs/mc-smode-diag-t1/output/run_hyp8_mc_directed.log
+mc_smode_shootdown: fail cycles=4659 tohost=29) progExit=29 rc=29 bus_err=0 uart_rd=0 walk_err=3 model_err=0
+---mc-smode-npart1-t1---
+/opt/testharness/runs/mc-smode-npart1-t1/output/encaps.traces 324
+/opt/testharness/runs/mc-smode-npart1-t1/output/summary.txt 97
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_hart_4.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_hart_6.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_hart_0.dasm 17466
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_rvfi_hart_02.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/summary.json 384
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_hart_2.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/mc_smode_shootdown.gcc.log 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_rvfi_hart_06.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_rvfi_hart_00.dasm 32664
+/opt/testharness/runs/mc-smode-npart1-t1/output/smokes-results.json 1380
+/opt/testharness/runs/mc-smode-npart1-t1/output/iti.traces 9374
+/opt/testharness/runs/mc-smode-npart1-t1/output/elf/mc_smode_shootdown.elf 39080
+/opt/testharness/runs/mc-smode-npart1-t1/output/trace_rvfi_hart_04.dasm 0
+/opt/testharness/runs/mc-smode-npart1-t1/output/mc-directed-results.json 1380
+/opt/testharness/runs/mc-smode-npart1-t1/output/run_hyp8_mc_directed.log 165
+/opt/testharness/runs/mc-smode-npart1-t1/output/mc_smode_shootdown.log 21281
+FILE /opt/testharness/runs/mc-smode-npart1-t1/output/mc_smode_shootdown.gcc.log
+FILE /opt/testharness/runs/mc-smode-npart1-t1/output/mc_smode_shootdown.log
+FILE /opt/testharness/runs/mc-smode-npart1-t1/output/run_hyp8_mc_directed.log
+mc_smode_shootdown: fail cycles=3892 tohost=125) progExit=29 rc=125 bus_err=0 uart_rd=0 walk_err=1 model_err=0
+

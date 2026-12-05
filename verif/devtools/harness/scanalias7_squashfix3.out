@@ -1,0 +1,16 @@
+[04:12:32.206 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-_88_2aul
+[04:12:32.399 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:12:33.260 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-c5q8vyzn
+[04:12:33.469 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:12:33.972 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (23545 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-scanalias7-squashfix3-t1/scripts/run_hyp8_mc_directed.py
+[04:12:34.148 th-proxy] push done in 0.176s
+[04:12:35.093 th-proxy] push /mnt/e/cva6/th-py-runner-mc-scanalias7-squashfix3-t1-b69s3581.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-scanalias7-squashfix3-t1/__th_py_runner__.py
+[04:12:35.265 th-proxy] push done in 0.172s
+[04:12:35.267 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-scanalias7-squashfix3-t1
+[04:12:56.570 th-proxy] py finished rc=0 in 21.3s
+[04:12:56.570 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-scanalias7-squashfix3-t1/output/ -> /home/etcim/cva6-remote-runs/mc-scanalias7-squashfix3-t1
+[04:12:56.791 th-proxy] pull rc=0 in 0.221s
+[04:12:56.791 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-scanalias7-squashfix3-t1
+[04:12:56.791 th-proxy] command completed rc=0 in 23.3s
+MODEL_READY hyp8-integ-poshead-squashfix3 55f27e96b376114632a5173db823dd0cdc68f8ba07494c935b1b8bdbb4bc2014
+LAUNCHING_DIRECTED mc-scanalias7-squashfix3-t1

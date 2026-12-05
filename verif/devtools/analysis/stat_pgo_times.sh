@@ -1,0 +1,1 @@
+for d in hyp8-integ-poshead-camref2-storamic-bopt hyp8-integ-poshead-camref2-storamic-bopt2 hyp8-integ-poshead-camref2-storamic-bopt4; do echo ===$d; stat -c '%y %n' /opt/testharness/runs/$d/output/model/pgo-train/train1.log /opt/testharness/runs/$d/output/model/pgo/Vg6lc_testharness*.gcda 2>/dev/null | head -3; done

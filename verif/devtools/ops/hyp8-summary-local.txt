@@ -1,0 +1,144 @@
+[05:35:42.667 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-80l6tz3o
+[05:35:43.132 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+DIRECTED
+[hyp8_zicclsm.log]
+pat \*\*\*[^\n]* count 11
+  *** [mc_gap] core 3 max retirement gap 0 cycles (limit 5000, wfi=0)
+  *** [mc_cache] l2_hit=38 l2_miss=13 l2_bypass=77 l3_hit=0 l3_miss=13 l2_selfinv=0 l3_selfinv=0 l2_wupd=16 l3_wupd=16 l2_wtrk_full=0 l2_line_hold=0 l2_posted=72 l2_rdtrk=5 l2_hold_r1=0 l2_hold_r1_wu=0 l2_hold_r2=0 hub_aw_sc_collide=8 hub_ar_
+  *** [mc_hub] aw_fire=72 ar_fire=56 aw_hold_other split: wbusy=8 inv_adm=0 mem_nready=8 rr_loss=0
+pat program exit code \d+ count 1
+  program exit code 0
+pat HELD:[^\n]* count 1
+  HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+lastlines:
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=0
+CPU time used: 9355.84 ms
+Wall clock time passed: 4783.49 ms
+[mc_store_load_new_line.log]
+pat \*\*\*[^\n]* count 11
+  *** [mc_gap] core 3 max retirement gap 61 cycles (limit 5000, wfi=1)
+  *** [mc_cache] l2_hit=27 l2_miss=4099 l2_bypass=4132 l3_hit=0 l3_miss=4099 l2_selfinv=0 l3_selfinv=0 l2_wupd=0 l3_wupd=0 l2_wtrk_full=0 l2_line_hold=0 l2_posted=4096 l2_rdtrk=36 l2_hold_r1=0 l2_hold_r1_wu=0 l2_hold_r2=0 hub_aw_sc_collide=0 
+  *** [mc_hub] aw_fire=4096 ar_fire=4162 aw_hold_other split: wbusy=0 inv_adm=0 mem_nready=0 rr_loss=0
+pat program exit code \d+ count 1
+  program exit code 0
+lastlines:
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=300480
+CPU time used: 2410437.96 ms
+Wall clock time passed: 1207447.78 ms
+[mc_zicclsm_ooo_overlap.log]
+pat \*\*\*[^\n]* count 11
+  *** [mc_gap] core 3 max retirement gap 0 cycles (limit 5000, wfi=0)
+  *** [mc_cache] l2_hit=18 l2_miss=265 l2_bypass=894 l3_hit=0 l3_miss=265 l2_selfinv=0 l3_selfinv=0 l2_wupd=365 l3_wupd=365 l2_wtrk_full=0 l2_line_hold=0 l2_posted=885 l2_rdtrk=9 l2_hold_r1=0 l2_hold_r1_wu=0 l2_hold_r2=0 hub_aw_sc_collide=220
+  *** [mc_hub] aw_fire=885 ar_fire=292 aw_hold_other split: wbusy=132 inv_adm=0 mem_nready=0 rr_loss=0
+pat program exit code \d+ count 1
+  program exit code 0
+pat HELD:[^\n]* count 1
+  HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+lastlines:
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=0
+CPU time used: 136824.45 ms
+Wall clock time passed: 68516.37 ms
+[build_driver.log]
+pat \*\*\*[^\n]* count 6
+  *** FAILED *** (tohost = 125) after 3052 cycles
+  *** [mc_verdict] HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+  *** [mc_verdict] program exit code 0
+pat program exit code \d+ count 2
+  program exit code 0
+  program exit code 0
+pat HELD:[^\n]* count 2
+  HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+  HELD: core(s) still clock-held at end of test, held_mask=1110 retired_mask=0001 (exit code 125)
+lastlines:
+[hang] cyc=3722 since_ack=3000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print
+[hang] cyc=4707 since_ack=4000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print
+[hang] cyc=4717 since_ack=4000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print
+[2026-11-25T05:01:07Z] launching OpenWrt witness hyp8-witness-zicclsm-all4 (50M cycles)
+[2026-11-25T05:01:07Z] witness launched pid=1107265
+WITNESSES
+[hyp8-witness-zicclsmfix]
+pid None model 2fa0825179f4 budget 20000000 wait None
+argv 
+bytes 95406 lines 444
+pat \[hang\] count 180
+  [hang] IQF: idx_ds=00000100 idx_is=6 empty=11000011 full=00000000 usage0..3=0/0/1/1 ready=0 replay=0 fe_valid=00000111 pos_present=00001111 block_any=11111000 consumed=00000000 | rl bank=0 serv_unal=0 carry_done=0 | red_pend=0 red_inflight=0 red_lost=0 red_tai
+  [hang] LU req: valid_i=0 tid=0 vaddr=0000000000000000 paddr=00000000000000 dtlb_hit=1 treq=0 ex=0 cancelled=0 | port data_req=0 gnt=0 tag_valid=0 kill=0 rvalid=0 | wbuf_not_ni=1 po_match=0 st_empty=1 no_st=1
+  [hang] D$ ld-port: rd_req=0 rd_ack=0 miss_req=0 miss_ack=0 miss_nc=0 miss_replay=0 miss_rtrn=0 wbuf_fwd_hit=0 wr_cl_vld=0 | ptw rd_req=0 miss_req=0 | missunit st=0 mshr_vld=0 mshr_paddr=00000080045f08 cnt=0 | wbuf valid=00 empty=1 not_ni=1 tx_vld=0 | adp rvld=
+  [hang] I$: st=1 flush_q=0 cache_en=1 inv_q=0 vaddr_q=000000008000f738 nc=0 | dreq req=0 kill_s1=0 kill_s2=0 spec=1 ready=1 valid=0 | areq fetch_req=0 fetch_valid=0 ex=0 | mem_req=0 mem_ack=0 rtrn_vld=0 | adp irtrn=0 | mmu ptw_st=0 ptw_active=0 walking_instr=0 
+lastlines:
+[stall-census] periodic cyc=10000000 hart=0 ret=3137699 ack_cyc=1852532 ack_full=1285167 ipc=0.314 | retired ld=716798 st=170081 alu=1790077 br=460700 mul=20 csr=23 fpu=0 oth=0 | empty=178190 (flush 441) | notissued ld=143951 st=284730 alu=1501346 br=796572 mul=42 csr=126 fpu=0 oth=0 | inflight ld=5
+[stall-census] periodic cyc=10000000 hart=1 ret=377079 ack_cyc=236881 ack_full=140198 ipc=0.038 | retired ld=47515 st=53 alu=140413 br=47542 mul=140821 csr=735 fpu=0 oth=0 | empty=219012 (flush 3061) | notissued ld=3283 st=113 alu=1764 br=3903 mul=1778196 csr=5110 fpu=0 oth=0 | inflight ld=7905 st=2
+[stall-census] periodic cyc=10000000 mem: flush_cyc=3995 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=10 mem_viol=3248 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.ge
+[smt-drain] cyc=10000000 req=290 switches=290 aborts=0 drain_cyc=91668 max=361 wait_sb=91104 wait_st=0 wait_flushid=274 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={26,2,2,1,0,0,259,0} ret={357954,355889,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt
+[smt-drain] cyc=10000000 req=291 switches=291 aborts=0 drain_cyc=91678 max=361 wait_sb=91108 wait_st=0 wait_flushid=279 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={27,3,2,0,0,0,259,0} ret={358034,355971,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt
+[smt-drain] cyc=10000000 req=291 switches=291 aborts=0 drain_cyc=91699 max=361 wait_sb=91128 wait_st=0 wait_flushid=280 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={27,0,3,2,0,0,259,0} ret={358115,356073,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt
+[stall-census] periodic cyc=10000000 hart=0 ret=357954 ack_cyc=224839 ack_full=133115 ipc=0.036 | retired ld=45121 st=53 alu=133258 br=45147 mul=133654 csr=721 fpu=0 oth=0 | empty=5369203 (flush 2997) | notissued ld=3247 st=106 alu=1916 br=3798 mul=1664879 csr=5012 fpu=0 oth=0 | inflight ld=7913 st=
+[stall-census] periodic cyc=10000000 hart=1 ret=355889 ack_cyc=223711 ack_full=132178 ipc=0.036 | retired ld=44874 st=53 alu=132459 br=44907 mul=132858 csr=738 fpu=0 oth=0 | empty=221807 (flush 3065) | notissued ld=3507 st=134 alu=1291 br=3935 mul=1612572 csr=5131 fpu=0 oth=0 | inflight ld=8470 st=2
+[stall-census] periodic cyc=10000000 mem: flush_cyc=7215 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_st
+[stall-census] periodic cyc=10000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.036 | retired ld=45137 st=53 alu=133288 br=45179 mul=133654 csr=723 fpu=0 oth=0 | empty=216858 (flush 3005) | notissued ld=3173 st=121 alu=1938 br=3887 mul=1690101 csr=5026 fpu=0 oth=0 | inflight ld=7990 st=2
+[stall-census] periodic cyc=10000000 hart=1 ret=355971 ack_cyc=223768 ack_full=132203 ipc=0.036 | retired ld=44891 st=53 alu=132488 br=44942 mul=132855 csr=742 fpu=0 oth=0 | empty=5373389 (flush 3082) | notissued ld=3207 st=115 alu=1304 br=4011 mul=1688861 csr=5166 fpu=0 oth=0 | inflight ld=9059 st=
+[stall-census] periodic cyc=10000000 mem: flush_cyc=7245 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP
+[hyp8-witness-zicclsm-all3]
+pid None model 6a66cfe4c324 budget 50000000 wait None
+argv 
+bytes 99502 lines 484
+pat \[cycprog\] count 62
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=0 retired=358051 last_pc=000000008000f726
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=355988 last_pc=000000008000f726
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=0 retired=358131 last_pc=000000008000f726
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=356091 last_pc=000000008000f726
+pat \[hang\] count 180
+  [hang] IQF: idx_ds=00000100 idx_is=6 empty=11000011 full=00000000 usage0..3=0/0/1/1 ready=0 replay=0 fe_valid=00000111 pos_present=00001111 block_any=11111000 consumed=00000000 | rl bank=0 serv_unal=0 carry_done=0 | red_pend=0 red_inflight=0 red_lost=0 red_tai
+  [hang] LU req: valid_i=0 tid=0 vaddr=0000000000000000 paddr=00000000000000 dtlb_hit=1 treq=0 ex=0 cancelled=0 | port data_req=0 gnt=0 tag_valid=0 kill=0 rvalid=0 | wbuf_not_ni=1 po_match=0 st_empty=1 no_st=1
+  [hang] D$ ld-port: rd_req=0 rd_ack=0 miss_req=0 miss_ack=0 miss_nc=0 miss_replay=0 miss_rtrn=0 wbuf_fwd_hit=0 wr_cl_vld=0 | ptw rd_req=0 miss_req=0 | missunit st=0 mshr_vld=0 mshr_paddr=00000080045f08 cnt=0 | wbuf valid=00 empty=1 not_ni=1 tx_vld=0 | adp rvld=
+  [hang] I$: st=1 flush_q=0 cache_en=1 inv_q=0 vaddr_q=000000008000f738 nc=0 | dreq req=0 kill_s1=0 kill_s2=0 spec=1 ready=1 valid=0 | areq fetch_req=0 fetch_valid=0 ex=0 | mem_req=0 mem_ack=0 rtrn_vld=0 | adp irtrn=0 | mmu ptw_st=0 ptw_active=0 walking_instr=0 
+lastlines:
+[smt-drain] cyc=8000000 req=306 switches=306 aborts=0 drain_cyc=57726 max=361 wait_sb=55766 wait_st=1460 wait_flushid=194 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={24,5,9,54,74,3,137,0} ret={2261802,377079,0,0} drop=0 kill=0 headv=1 hwfi=0 hplain=1 fcnt=0
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=0 retired=358051 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=355988 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=0 retired=358131 last_pc=000000008000f726
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=8000000 hart=1 retired=356091 last_pc=000000008000f726
+[stall-census] periodic cyc=8000000 hart=0 ret=357954 ack_cyc=224839 ack_full=133115 ipc=0.045 | retired ld=45121 st=53 alu=133258 br=45147 mul=133654 csr=721 fpu=0 oth=0 | empty=3369203 (flush 2997) | notissued ld=3247 st=106 alu=1916 br=3798 mul=1664879 csr=5012 fpu=0 oth=0 | inflight ld=7913 st=2
+[stall-census] periodic cyc=8000000 hart=1 ret=355889 ack_cyc=223711 ack_full=132178 ipc=0.044 | retired ld=44874 st=53 alu=132459 br=44907 mul=132858 csr=738 fpu=0 oth=0 | empty=221807 (flush 3065) | notissued ld=3507 st=134 alu=1291 br=3935 mul=1612572 csr=5131 fpu=0 oth=0 | inflight ld=8470 st=26
+[stall-census] periodic cyc=8000000 mem: flush_cyc=7215 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_sta
+[stall-census] periodic cyc=8000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.045 | retired ld=45137 st=53 alu=133288 br=45179 mul=133654 csr=723 fpu=0 oth=0 | empty=216858 (flush 3005) | notissued ld=3173 st=121 alu=1938 br=3887 mul=1690101 csr=5026 fpu=0 oth=0 | inflight ld=7990 st=25
+[stall-census] periodic cyc=8000000 hart=1 ret=355971 ack_cyc=223768 ack_full=132203 ipc=0.044 | retired ld=44891 st=53 alu=132488 br=44942 mul=132855 csr=742 fpu=0 oth=0 | empty=3373389 (flush 3082) | notissued ld=3207 st=115 alu=1304 br=4011 mul=1688861 csr=5166 fpu=0 oth=0 | inflight ld=9059 st=2
+[stall-census] periodic cyc=8000000 mem: flush_cyc=7245 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=6 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_sta
+[stall-census] periodic cyc=8000000 hart=0 ret=358115 ack_cyc=225081 ack_full=133034 ipc=0.045 | retired ld=45153 st=53 alu=133319 br=45212 mul=133653 csr=725 fpu=0 oth=0 | empty=218083 (flush 3017) | notissued ld
+[hyp8-witness-zicclsm-all4]
+pid None model bfe0c3f14dba budget 50000000 wait None
+argv 
+bytes 79022 lines 419
+pat \[cycprog\] count 34
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=4000000 hart=0 retired=327188 last_pc=00000000800002f2
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=4000000 hart=1 retired=324620 last_pc=00000000800002f6
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=5000000 hart=0 retired=977588 last_pc=000000008000ae5a
+  [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=5000000 hart=1 retired=376538 last_pc=0000000080000882
+pat \[hang\] count 177
+  [hang] IQ arb port5: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+  [hang] IQ arb port6: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+  [hang] IQ arb port7: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+  [hang] LSU bypass cnt=0 rp=0 | e0 v=0 fu=0 tid=0 specmiss=0 | e1 v=0 fu=0 tid=0 specmiss=0 | SU state=0 tid_q=0 treq=0 dtlb_hit=1 st_ready=1 | LU state=1 ldbuf_v=00000000000000000000000000000000 | STQ spe
+lastlines:
+[hang] IQ issue_valid=00000000 issue_ack=00000000 st_unresolved=0000000000000000 st_live=0000000000000000 md_stall=0 stl_stall=0
+[hang] ST_FRONT v=00 tid=000
+[hang] IQ arb: win_v=00000000 win_s_v=00000000 win_s_kill=00000000 take_ok=00000000 res_block=00000000 gate_ok=11111111 take_kill=00000000 take_grant=00000000 | flu_in=0000 flu_wb=0000 fpu_wb=0000 div_live=0 mult_rdy=1 fpu_rdy=1 csr_rdy=1 lsu_rdy=1 | cand_v_q=0000 | staged iss_v=00000000 iqi_take=00
+[hang] IQ arb port0: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=6 | pres_q v=0 tid=29
+[hang] IQ arb port1: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=40 | pres_q v=0 tid=28
+[hang] IQ arb port2: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=19 | pres_q v=0 tid=0
+[hang] IQ arb port3: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=10 | pres_q v=0 tid=0
+[hang] IQ arb port4: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0 951101    09:27:27  199 /opt/testharness/runs/hyp8-zicclsmfix-t2/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=20000000 +time_out=20000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+1054462    07:29:55  199 /opt/testharness/runs/hyp8-zicclsm-all-t3/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+1107265    05:32:54  199 /opt/testharness/runs/hyp8-zicclsm-all-t4/output/model/Variane_testharness +tohost_addr=0x80041730 +max-cycles=50000000 +time_out=50000000 +rvfi_notrace +core_notrace +debug_disable +stall_census +hang_dump=2000 +smt_stats +smt_cyc_progress=1000000 /opt/testharness/runs/localmc-stage/output/fw_payload.elf
+
+[hang] IQ arb port5: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+[hang] IQ arb port6: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+[hang] IQ arb port7: win tid=0 bank=0 ent=0 flu_in=0 wb_port=0 wb_off=0 gate=0000 div=0 port0=0 | win_s tid=0 bank=0 | win_q v=0 tid=0 | pres_q v=0 tid=0
+[hang] LSU bypass cnt=0 rp=0 | e0 v=0 fu=0 tid=0 specmiss=0 | e1 v=0 fu=0 tid=0 specmiss=0 | SU state=0 tid_q=0 treq=0 dtlb_hit=1 st_ready=1 | LU state=1 ldbuf_v=00000000000000000000000000000000 | STQ spe
+PROCS

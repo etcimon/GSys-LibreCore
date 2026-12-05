@@ -1,0 +1,5 @@
+[18:37:24.120 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-lvmcimsz
+[18:37:24.270 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+  ! hyp8-lsq-cam-xwref-leaf: no model log
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 489611264 bytes
+

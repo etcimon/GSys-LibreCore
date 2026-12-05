@@ -1,0 +1,13 @@
+[19:03:19.803 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-sm16oxia
+[19:03:19.974 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[19:03:20.653 th-proxy] push /mnt/e/cva6/.devin-tmp/run_coh_hub_remote.py (7259 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-wfifo-t1/scripts/run_coh_hub_remote.py
+[19:03:20.952 th-proxy] push done in 0.300s
+[19:03:21.601 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-wfifo-t1-lpjgn42a.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-wfifo-t1/__th_py_runner__.py
+[19:03:21.811 th-proxy] push done in 0.210s
+[19:03:21.813 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-wfifo-t1
+[19:03:50.539 th-proxy] py finished rc=1 in 28.7s
+[19:03:50.548 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-wfifo-t1/output/ -> /mnt/e/cva6/remote-runs/hyp8-wfifo-t1/output
+[19:03:51.049 th-proxy] pull rc=0 in 0.501s
+[19:03:51.161 th-proxy] pulled output -> /mnt/e/cva6/remote-runs/hyp8-wfifo-t1/output
+[19:03:51.163 th-proxy] command completed rc=1 in 31.2s
+RC=1

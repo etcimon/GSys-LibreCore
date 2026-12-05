@@ -1,0 +1,20 @@
+[05:57:17.565 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-d74jm3r7
+[05:57:17.710 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+total 111076 issued0 435
+sameid_repeats4 10 issued0second 9
+top_pc_delta [(('ffffffff80657ea4', 1), 2), (('ffffffff8080010a', 1), 2), (('ffffffff8002e91e', 1), 1), (('ffffffff80650434', 1), 1), (('ffffffff808000f6', 1), 1), (('ffffffff80657ea8', 1), 1), (('ffffffff80657f36', 1), 1), (('ffffffff8002e950', 1), 1)]
+focused_near_fault
+A {'c': 29823321, 'port': 2, 'id': 8, 'gen': 258129, 'pc': 'ffffffff8080010a', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29823322, 'port': 2, 'id': 8, 'gen': 258129, 'pc': 'ffffffff8080010a', 'issued': 0, 'can': 0, 'data': 'ffffffff80a09881', 'ex': 0}
+A {'c': 29823684, 'port': 2, 'id': 20, 'gen': 250068, 'pc': 'ffffffff8002e950', 'issued': 1, 'can': 0, 'data': 'ffffffff80a0c5e0', 'ex': 0} B {'c': 29823685, 'port': 2, 'id': 20, 'gen': 250068, 'pc': 'ffffffff8002e950', 'issued': 0, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0}
+last30
+A {'c': 29752033, 'port': 2, 'id': 18, 'gen': 255418, 'pc': 'ffffffff80657ea4', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29752034, 'port': 2, 'id': 18, 'gen': 255418, 'pc': 'ffffffff80657ea4', 'issued': 0, 'can': 0, 'data': '000000000000006d', 'ex': 0}
+A {'c': 29753906, 'port': 2, 'id': 31, 'gen': 246074, 'pc': 'ffffffff80657ea4', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29753907, 'port': 2, 'id': 31, 'gen': 246074, 'pc': 'ffffffff80657ea4', 'issued': 0, 'can': 0, 'data': '000000000000006d', 'ex': 0}
+A {'c': 29762607, 'port': 2, 'id': 29, 'gen': 246555, 'pc': 'ffffffff8002e91e', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29762608, 'port': 2, 'id': 29, 'gen': 246555, 'pc': 'ffffffff8002e91e', 'issued': 1, 'can': 0, 'data': '0000000000000075', 'ex': 0}
+A {'c': 29763632, 'port': 2, 'id': 17, 'gen': 255549, 'pc': 'ffffffff80650434', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29763633, 'port': 2, 'id': 17, 'gen': 255549, 'pc': 'ffffffff80650434', 'issued': 0, 'can': 0, 'data': 'ffffffff80a000b2', 'ex': 0}
+A {'c': 29771612, 'port': 2, 'id': 0, 'gen': 259529, 'pc': 'ffffffff808000f6', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29771613, 'port': 2, 'id': 0, 'gen': 259529, 'pc': 'ffffffff808000f6', 'issued': 0, 'can': 0, 'data': '0000000000000000', 'ex': 0}
+A {'c': 29805391, 'port': 2, 'id': 29, 'gen': 246809, 'pc': 'ffffffff80657ea8', 'issued': 1, 'can': 0, 'data': '0000000000000063', 'ex': 0} B {'c': 29805392, 'port': 2, 'id': 29, 'gen': 246809, 'pc': 'ffffffff80657ea8', 'issued': 0, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0}
+A {'c': 29810149, 'port': 2, 'id': 14, 'gen': 257478, 'pc': 'ffffffff8080010a', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29810150, 'port': 2, 'id': 14, 'gen': 257478, 'pc': 'ffffffff8080010a', 'issued': 0, 'can': 0, 'data': 'ffffffff80a0911a', 'ex': 0}
+A {'c': 29810993, 'port': 2, 'id': 24, 'gen': 249495, 'pc': 'ffffffff80657f36', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29810994, 'port': 2, 'id': 24, 'gen': 249495, 'pc': 'ffffffff80657f36', 'issued': 0, 'can': 0, 'data': '000000000000006c', 'ex': 0}
+A {'c': 29823321, 'port': 2, 'id': 8, 'gen': 258129, 'pc': 'ffffffff8080010a', 'issued': 1, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0} B {'c': 29823322, 'port': 2, 'id': 8, 'gen': 258129, 'pc': 'ffffffff8080010a', 'issued': 0, 'can': 0, 'data': 'ffffffff80a09881', 'ex': 0}
+A {'c': 29823684, 'port': 2, 'id': 20, 'gen': 250068, 'pc': 'ffffffff8002e950', 'issued': 1, 'can': 0, 'data': 'ffffffff80a0c5e0', 'ex': 0} B {'c': 29823685, 'port': 2, 'id': 20, 'gen': 250068, 'pc': 'ffffffff8002e950', 'issued': 0, 'can': 0, 'data': 'ffffffff80800116', 'ex': 0}
+

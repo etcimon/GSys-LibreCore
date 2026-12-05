@@ -1,0 +1,21 @@
+[00:28:23.988 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7g4_tdx3
+[00:28:24.693 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+preparing remote lint tree
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_native_regs.sv 6736
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep64.sv 10410
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv 10211
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv 62663
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv 40128
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_mmio.sv 16055
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_port.sv 7204
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_port64.sv 7053
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch.sv 4220
+pushed build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv 4615
+pushed verif/regress/remote/hyp8/Flist.hyp8_sim 72144
+native_mode4_rc=0 errors=0 0
+native_mode0_rc=0 errors=0 0
+native_lints_rc4=0 rc0=0
+
+mux_client_request_session: read from master failed: Connection reset by peer
+
+remote rc 0

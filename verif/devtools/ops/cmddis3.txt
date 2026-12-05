@@ -1,0 +1,7 @@
+IMG=/opt/testharness/smt2pkg/Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree
+OD=/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-objdump
+for off in 2000 618c76 457b44 ea08; do
+ echo OFF:$off
+ end=$(printf '%x' $((0x$off+64)))
+ $OD -D -b binary -m riscv:rv64 --start-address=0x$off --stop-address=0x$end $IMG 2>/dev/null | grep -E '^ *[0-9a-f]+:' | head -12
+done

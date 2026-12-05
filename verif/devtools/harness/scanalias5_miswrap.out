@@ -1,0 +1,16 @@
+[04:09:32.142 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-1nzb9ywg
+[04:09:32.306 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:09:33.190 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jfjat4xw
+[04:09:33.347 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:09:33.814 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (23373 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-scanalias5-miswrap-t1/scripts/run_hyp8_mc_directed.py
+[04:09:33.998 th-proxy] push done in 0.183s
+[04:09:34.765 th-proxy] push /mnt/e/cva6/th-py-runner-mc-scanalias5-miswrap-t1-dkes5hk0.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-scanalias5-miswrap-t1/__th_py_runner__.py
+[04:09:34.944 th-proxy] push done in 0.179s
+[04:09:34.949 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-scanalias5-miswrap-t1
+[04:09:55.917 th-proxy] py finished rc=0 in 21.0s
+[04:09:55.917 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-scanalias5-miswrap-t1/output/ -> /home/etcim/cva6-remote-runs/mc-scanalias5-miswrap-t1
+[04:09:56.149 th-proxy] pull rc=0 in 0.232s
+[04:09:56.150 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-scanalias5-miswrap-t1
+[04:09:56.150 th-proxy] command completed rc=0 in 22.8s
+MODEL_READY hyp8-integ-poshead-miswrap 06bf8dbdaa703c4b74b9d70c586e96e3f0693a622c519cda3efa98e9a0ce174e
+LAUNCHING_DIRECTED mc-scanalias5-miswrap-t1

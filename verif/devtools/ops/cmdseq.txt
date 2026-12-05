@@ -1,0 +1,7 @@
+python3 - <<'RP'
+from pathlib import Path
+b=Path('/opt/testharness/smt2pkg/Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree').read_bytes()
+for st in range(0xeb8a00,0xeb8a10):
+ vals=[int.from_bytes(b[st+i*4:st+i*4+4],'little') for i in range(20)]
+ print(hex(st),vals,'max',max(vals),'inrange',sum(x<30323 for x in vals))
+RP

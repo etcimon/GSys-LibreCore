@@ -1,0 +1,29 @@
+[02:23:18.479 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-_0om1e34
+[02:23:18.956 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:23:22.216 th-proxy] push E:\cva6\verif\openwrt\inject_initramfs_init.py (7242 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/inject_initramfs_init.py
+[02:23:22.822 th-proxy] push done in 0.606s (base64 fallback)
+[02:23:22.822 th-proxy] push E:\cva6\verif\net\patch_opensbi_probe.py (6282 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/patch_opensbi_probe.py
+[02:23:23.429 th-proxy] push done in 0.607s (base64 fallback)
+[02:23:23.429 th-proxy] push E:\cva6\verif\regress\remote\hyp8\g6lc-hyp8-platform.dtsi (3566 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/g6lc-hyp8-platform.dtsi
+[02:23:24.038 th-proxy] push done in 0.609s (base64 fallback)
+[02:23:24.038 th-proxy] push E:\cva6\verif\openwrt\netboot_init.sh (5700 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/netboot_init.sh
+[02:23:24.671 th-proxy] push done in 0.633s (base64 fallback)
+[02:23:24.673 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmpfqty8wj1.py (24606 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/builder.py
+[02:23:25.293 th-proxy] push done in 0.621s (base64 fallback)
+INJECT_INIT_OK entries=838 in=7304704 out=7309824 delta=5120
+FAST_PRUNE_OK entries=125 dropped=713 saved=5932542 out=1277440
+INITCALL_PATCH_OK entries=259 absent=0 noop=init_scsi@ffffffff8081db86
+ASSET_IMAGE len=25395200 cpio=1277440
+KERNEL_HAS virtio_net True
+KERNEL_HAS virtio_mmio True
+ASSET_DTB /opt/testharness/smt2pkg/netboot-netbootw43bootready/g6lc-hyp8-netboot-netbootw43bootready.dtb 2275
+BOOTARGS earlycon=uart8250,mmio32,0x10000000 rdinit=/init init_on_alloc=0 init_on_free=0 page_alloc.shuffle=0 loglevel=3 nokaslr len 215
+INITRD_START 0x81900000 HEAD 0x1700000 KERNEL_IMAGE_SIZE 0x152f000
+INITRD_END 0x81a37e00
+
+[02:23:30.308 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmp_eynt1zk.sh (2097 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw43bootready/build_fw.sh
+[02:23:30.938 th-proxy] push done in 0.629s (base64 fallback)
+cb2a48b440532aa0ebbb65c511ccbd125a797665869046c0d8875aee9374d8f7
+FW_PAYLOAD_BUILT /opt/testharness/runs/fw1cpu-netbootw43bootready/output/fw_payload.elf
+
+ASSET_BUILD_COMPLETE tag=netbootw43bootready

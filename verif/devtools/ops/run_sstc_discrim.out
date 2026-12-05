@@ -1,0 +1,16 @@
+[14:43:37.145 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-s9yefonh
+[14:43:37.334 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:43:38.018 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-sfpr2pv5
+[14:43:38.183 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:43:38.677 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (24969 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstc-discrim-t1/scripts/run_hyp8_mc_directed.py
+[14:43:38.897 th-proxy] push done in 0.220s
+[14:43:39.390 th-proxy] push /mnt/e/cva6/th-py-runner-mc-iqkill-sstc-discrim-t1-7pkvxirx.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstc-discrim-t1/__th_py_runner__.py
+[14:43:39.553 th-proxy] push done in 0.163s
+[14:43:39.554 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-iqkill-sstc-discrim-t1
+[14:43:39.794 th-proxy] py finished rc=1 in 0.2s
+[14:43:39.794 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-iqkill-sstc-discrim-t1/output/ -> /home/etcim/cva6-remote-runs/mc-iqkill-sstc-discrim-t1
+[14:43:39.965 th-proxy] pull rc=0 in 0.171s
+[14:43:39.965 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-iqkill-sstc-discrim-t1
+[14:43:39.965 th-proxy] command completed rc=1 in 1.8s
+MODEL_READY hyp8-integ-poshead-iqkill 7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021
+LAUNCHING_DIRECTED mc-iqkill-sstc-discrim-t1

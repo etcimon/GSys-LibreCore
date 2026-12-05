@@ -28,7 +28,7 @@
 #   NUM_JOBS            parallel build jobs (default: nproc)
 #   FORMAL_FORCE=1      rebuild even if $FORMAL_INSTALL_DIR/bin/yosys exists
 #   FORMAL_SKIP_DEPS=1  do not attempt to install OS prerequisites
-#   FORMAL_WITH_SOLVERS distro solver packages to add (default: "z3")
+#   FORMAL_WITH_SOLVERS distro solver packages to add (default: "z3 yices2")
 #   FORMAL_ADOPT_FROM   if it holds bin/yosys with read_slang, copy that tree
 #                       instead of building (same idea as SPIKE_ADOPT_FROM)
 #
@@ -51,7 +51,7 @@ FORMAL_FORCE="${FORMAL_FORCE:-0}"
 FORMAL_SKIP_DEPS="${FORMAL_SKIP_DEPS:-0}"
 FORMAL_YOSYS_REF="${FORMAL_YOSYS_REF:-main}"
 FORMAL_SBY_REF="${FORMAL_SBY_REF:-main}"
-FORMAL_WITH_SOLVERS="${FORMAL_WITH_SOLVERS:-z3}"
+FORMAL_WITH_SOLVERS="${FORMAL_WITH_SOLVERS:-z3 yices2}"
 
 [[ -n "${FORMAL_INSTALL_DIR:-}" ]] || die "FORMAL_INSTALL_DIR must be set"
 BUILD_ROOT="${FORMAL_BUILD_DIR:-$HOME/.cache/g6lc-formal}"
@@ -171,7 +171,11 @@ build_yosys() {
   local repo src pin
   repo="${CVA6_REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
   src="${FORMAL_YOSYS_SRC:-$repo/tools/yosys}"
-  pin="$(git -C "$repo" ls-tree HEAD tools/yosys 2>/dev/null | awk '{print $3}')"
+  # The remote-testharness repo is an rsynced source snapshot without .git.
+  # In that layout there is no submodule pin to inspect; the empty pin selects
+  # the already-populated/fallback source below. With `set -e`, an unguarded
+  # command substitution assignment would otherwise exit silently here.
+  pin="$(git -C "$repo" ls-tree HEAD tools/yosys 2>/dev/null | awk '{print $3}' || true)"
   mkdir -p "$BUILD_ROOT"
   if [[ ! -f "$src/CMakeLists.txt" ]]; then
     log "tools/yosys is not populated; cloning etcimon/yosys ($FORMAL_YOSYS_REF)"
@@ -210,8 +214,13 @@ build_sby() {
   local src="$BUILD_ROOT/sby"
   if [[ -d "$src/.git" ]]; then
     log "updating sby source"
-    git -C "$src" fetch --depth 1 origin "$FORMAL_SBY_REF"
-    git -C "$src" checkout --force FETCH_HEAD
+    # The remote builder is allowed to be offline once its cache is populated.
+    # A refresh failure must not discard an otherwise usable sby checkout.
+    if git -C "$src" fetch --depth 1 origin "$FORMAL_SBY_REF"; then
+      git -C "$src" checkout --force FETCH_HEAD
+    else
+      log "WARNING: sby fetch failed; using existing checkout"
+    fi
   else
     log "cloning SymbiYosys"
     rm -rf "$src"

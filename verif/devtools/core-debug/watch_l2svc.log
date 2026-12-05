@@ -1,0 +1,42 @@
+watcher start 02:40:12
+poll 1 02:40:15: WAIT
+poll 2 02:41:49: WAIT
+poll 3 02:43:22: WAIT
+poll 4 02:44:54: WAIT
+poll 5 02:46:27: WAIT
+poll 6 02:47:59: WAIT
+poll 7 02:49:32: WAIT
+poll 8 02:51:04: WAIT
+poll 9 02:52:37: WAIT
+poll 10 02:54:09: WAIT
+poll 11 02:55:42: WAIT
+poll 12 02:57:14: WAIT
+poll 13 02:58:47: WAIT
+poll 14 03:00:19: WAIT
+poll 15 03:01:51: 
+poll 16 03:03:24: WAIT
+poll 17 03:04:56: WAIT
+poll 18 03:06:29: WAIT
+poll 19 03:08:02: WAIT
+poll 20 03:09:34: WAIT
+poll 21 03:11:09: 
+poll 22 03:12:45: 
+poll 23 03:14:18: WAIT
+poll 24 03:15:50: WAIT
+poll 25 03:17:22: WAIT
+poll 26 03:18:54: WAIT
+poll 27 03:20:26: WAIT
+poll 28 03:21:58: WAIT
+poll 29 03:23:31: WAIT
+poll 30 03:25:03: WAIT
+poll 31 03:26:35: WAIT
+poll 32 03:28:08: WAIT
+poll 33 03:29:40: WAIT
+poll 34 03:31:12: WAIT
+poll 35 03:32:44: WAIT
+poll 36 03:34:15: WAIT
+poll 37 03:35:47: WAIT
+poll 38 03:37:20: WAIT
+poll 39 03:38:52: WAIT
+poll 40 03:40:24: WAIT
+TIMEOUT waiting for binary

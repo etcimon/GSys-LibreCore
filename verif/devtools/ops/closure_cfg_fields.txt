@@ -1,0 +1,29 @@
+10:// "// hyp8-mc:" note marks a departure (NrCores=4, NrIssuePorts=8, L2/L3 + snoop on).
+59:  localparam int unsigned G6LCConfigNrHarts = 2;  // hyp8-mc: dual-hart cores (4x2 = 8 harts)
+82:  localparam G6LCConfigDcacheByteSize = 32768;
+83:  localparam G6LCConfigDcacheSetAssoc = 8;
+273:      DcacheByteSize: unsigned'(G6LCConfigDcacheByteSize),
+274:      DcacheSetAssoc: unsigned'(G6LCConfigDcacheSetAssoc),
+299:L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
+300:      L2ByteSize: unsigned'(262144),
+301:      L2SetAssoc: unsigned'(8),
+303:      L2MshrDepth: unsigned'(16),
+304:      L2DataBanks: unsigned'(4),
+305:      L2RoundRobinEn: bit'(1),  // LLC (L2 + L3) round-robin victim: WT data traffic is cacheable here (WtAxiAllocEn)
+306:      NrHarts: unsigned'(G6LCConfigNrHarts),
+316:      NrCores: unsigned'(4),  // hyp8-mc
+317:      CohPolicy: config_pkg::COH_FILTERED,  // HPDCACHE_WT is outside the COH_OOO envelope; use filtered coherence
+318:      SnoopFilterEn: bit'(1),  // hyp8-mc: hub snoop filter on
+319:      SnoopFilterEntries: unsigned'(0),  // auto -> 64xNrCores
+320:      CohInvalDepth: unsigned'(4),
+322:      CohMaxOutstanding: unsigned'(0),  // auto
+326:      HwPrefetchEn: bit'(1),
+327:      HwPrefetchStreams: unsigned'(4),
+328:      DcacheMshrDepth: unsigned'(8),
+351:      L3En: bit'(1),  // hyp8-mc: always on
+355:      L3MshrDepth: unsigned'(4),
+360:      // WtAxiAllocEn emits BUFFERABLE|MODIFIABLE|RD_ALLOC|WR_ALLOC at the
+363:      WtAxiAllocEn: bit'(0),  // HPDCACHE mem_to_axi emits cacheable allocation attrs internally; WT-shim knob must stay off
+372:      L2PrefetchEn: bit'(1),
+390:      L3PfDistance: unsigned'(8),
+393:      L3PrefetchEn: bit'(1),

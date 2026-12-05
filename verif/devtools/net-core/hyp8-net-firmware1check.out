@@ -1,0 +1,9 @@
+[12:51:27.515 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-xzqa3jtu
+[12:51:27.751 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:51:28.374 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/build_boot_firmware.py (9806 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-firmware-1port-check/scripts/build_boot_firmware.py
+[12:51:28.609 th-proxy] push done in 0.235s
+[12:51:39.836 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-net-firmware-1port-check-cjlor4df.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-firmware-1port-check/__th_py_runner__.py
+[12:51:40.065 th-proxy] push done in 0.229s
+[12:51:40.066 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-net-firmware-1port-check
+[12:51:40.512 th-proxy] py finished rc=1 in 0.4s
+[12:51:40.512 th-proxy] command completed rc=1 in 12.8s

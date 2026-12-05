@@ -1,0 +1,16 @@
+[13:22:02.142 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jnfadlzz
+[13:22:02.335 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:22:03.032 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-r3f91l_s
+[13:22:03.260 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:22:03.740 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (24462 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-mtimer-t1/scripts/run_hyp8_mc_directed.py
+[13:22:03.914 th-proxy] push done in 0.174s
+[13:22:05.916 th-proxy] push /mnt/e/cva6/th-py-runner-mc-iqkill-mtimer-t1-t9jwlsrd.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-iqkill-mtimer-t1/__th_py_runner__.py
+[13:22:06.088 th-proxy] push done in 0.172s
+[13:22:06.090 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-iqkill-mtimer-t1
+[13:22:06.464 th-proxy] py finished rc=0 in 0.4s
+[13:22:06.465 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-iqkill-mtimer-t1/output/ -> /home/etcim/cva6-remote-runs/mc-iqkill-mtimer-t1
+[13:22:06.618 th-proxy] pull rc=0 in 0.153s
+[13:22:06.618 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-iqkill-mtimer-t1
+[13:22:06.618 th-proxy] command completed rc=0 in 3.4s
+MODEL_READY hyp8-integ-poshead-iqkill 7187404dbbd3464aa2ab41ab0170da8fe694bd70695452627071c8f439361021
+LAUNCHING_DIRECTED mc-iqkill-mtimer-t1

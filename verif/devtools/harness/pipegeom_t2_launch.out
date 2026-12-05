@@ -1,0 +1,13 @@
+[12:10:28.876 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-31jlargf
+[12:10:29.063 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:10:29.567 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l3pf_pipe_geometry_remote.py (2907 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-pipegeom-t2/scripts/run_l3pf_pipe_geometry_remote.py
+[12:10:29.749 th-proxy] push done in 0.181s
+[12:10:30.137 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l3pf-pipegeom-t2-fdeucsoe.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-pipegeom-t2/__th_py_runner__.py
+[12:10:30.308 th-proxy] push done in 0.170s
+[12:10:30.311 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l3pf-pipegeom-t2
+[12:11:00.570 th-proxy] still running... 30s elapsed
+[12:11:28.402 th-proxy] py finished rc=0 in 58.1s
+[12:11:28.409 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-pipegeom-t2/output/ -> /mnt/e/cva6/.devin-tmp/hyp8-l3pf-pipegeom-t2-out
+[12:11:29.648 th-proxy] pull rc=0 in 1.237s
+[12:11:29.650 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/hyp8-l3pf-pipegeom-t2-out
+[12:11:29.651 th-proxy] command completed rc=0 in 60.6s

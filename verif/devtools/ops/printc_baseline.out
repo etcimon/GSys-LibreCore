@@ -1,0 +1,16 @@
+[02:24:07.282 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-zixhlswt
+[02:24:07.437 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:24:08.299 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-2946nwov
+[02:24:08.456 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:24:08.974 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (22718 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-printc-baseline-t1/scripts/run_hyp8_mc_directed.py
+[02:24:09.140 th-proxy] push done in 0.166s
+[02:24:10.001 th-proxy] push /mnt/e/cva6/th-py-runner-mc-printc-baseline-t1-j5fpgbo9.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-printc-baseline-t1/__th_py_runner__.py
+[02:24:10.172 th-proxy] push done in 0.171s
+[02:24:10.173 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-printc-baseline-t1
+[02:24:16.810 th-proxy] py finished rc=0 in 6.6s
+[02:24:16.812 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-printc-baseline-t1/output/ -> /home/etcim/cva6-remote-runs/mc-printc-baseline-t1
+[02:24:16.986 th-proxy] pull rc=0 in 0.174s
+[02:24:16.986 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-printc-baseline-t1
+[02:24:16.986 th-proxy] command completed rc=0 in 8.5s
+MODEL_READY hyp8-integ-poshead-miswrap 06bf8dbdaa703c4b74b9d70c586e96e3f0693a622c519cda3efa98e9a0ce174e
+LAUNCHING_DIRECTED mc-printc-baseline-t1

@@ -1,0 +1,30 @@
+[11:05:48.752 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ic629twt
+[11:05:48.901 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[11:05:49.560 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_integration.py (28008 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-integ-poshead-iqkill/scripts/run_hyp8_integration.py
+[11:05:49.709 th-proxy] push done in 0.149s
+[11:05:55.519 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-integ-poshead-iqkill-xo734b2e.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-integ-poshead-iqkill/__th_py_runner__.py
+[11:05:55.720 th-proxy] push done in 0.200s
+[11:05:55.721 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-integ-poshead-iqkill
+[11:06:26.490 th-proxy] still running... 31s elapsed
+[11:06:57.269 th-proxy] still running... 62s elapsed
+[11:07:28.071 th-proxy] still running... 92s elapsed
+[11:07:58.102 th-proxy] still running... 122s elapsed
+[11:08:28.866 th-proxy] still running... 153s elapsed
+[11:08:59.675 th-proxy] still running... 184s elapsed
+[11:09:30.475 th-proxy] still running... 215s elapsed
+[11:10:01.274 th-proxy] still running... 246s elapsed
+[11:10:32.080 th-proxy] still running... 276s elapsed
+[11:11:02.889 th-proxy] still running... 307s elapsed
+[11:11:33.700 th-proxy] still running... 338s elapsed
+[11:12:04.431 th-proxy] still running... 369s elapsed
+[11:12:35.373 th-proxy] still running... 400s elapsed
+[11:13:06.174 th-proxy] still running... 430s elapsed
+[11:13:36.975 th-proxy] still running... 461s elapsed
+[11:14:07.788 th-proxy] still running... 492s elapsed
+[11:14:38.631 th-proxy] still running... 523s elapsed
+[11:15:08.658 th-proxy] still running... 553s elapsed
+[11:15:39.542 th-proxy] still running... 584s elapsed
+[11:16:10.387 th-proxy] still running... 615s elapsed
+[11:16:41.239 th-proxy] still running... 646s elapsed
+[11:17:04.532 th-proxy] py finished rc=0 in 668.8s
+[11:17:04.532 th-proxy] command completed rc=0 in 675.6s

@@ -1,0 +1,1 @@
+for d in /opt/testharness/runs/hyp8-bootwitness*init* /opt/testharness/runs/hyp8-bootwitness*zlog* /opt/testharness/runs/hyp8-bootwitness*zrb*; do [ -f "$d/output/uart.txt" ]||continue; n=$(grep -c 'initcall .* returned' "$d/output/uart.txt" 2>/dev/null||echo 0); [ "$n" -gt 5 ]&&echo "$n $d";done | head -30

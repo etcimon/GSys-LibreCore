@@ -1,0 +1,29 @@
+[22:20:41.158 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-olnud6tj
+[22:20:41.563 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[22:20:43.001 th-proxy] push E:\cva6\verif\openwrt\inject_initramfs_init.py (6273 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/inject_initramfs_init.py
+[22:20:43.522 th-proxy] push done in 0.521s (base64 fallback)
+[22:20:43.523 th-proxy] push E:\cva6\verif\net\patch_opensbi_probe.py (6282 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/patch_opensbi_probe.py
+[22:20:44.140 th-proxy] push done in 0.617s (base64 fallback)
+[22:20:44.140 th-proxy] push E:\cva6\verif\regress\remote\hyp8\g6lc-hyp8-platform.dtsi (3566 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/g6lc-hyp8-platform.dtsi
+[22:20:44.655 th-proxy] push done in 0.515s (base64 fallback)
+[22:20:44.655 th-proxy] push verif\openwrt\netboot_init.sh (4508 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/netboot_init.sh
+[22:20:45.188 th-proxy] push done in 0.532s (base64 fallback)
+[22:20:45.189 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmpq7zbfdgy.py (22115 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/builder.py
+[22:20:45.765 th-proxy] push done in 0.575s (base64 fallback)
+INJECT_INIT_OK entries=837 in=7304704 out=7308800 delta=4096
+FAST_PRUNE_OK entries=305 dropped=532 saved=5898665 out=1332736
+INITCALL_PATCH_OK entries=268 absent=0 noop=init_scsi@ffffffff8081db86
+ASSET_IMAGE len=25452544 cpio=1332736
+KERNEL_HAS virtio_net True
+KERNEL_HAS virtio_mmio True
+ASSET_DTB /opt/testharness/smt2pkg/netboot-netbootw29maxsafe/g6lc-hyp8-netboot-netbootw29maxsafe.dtb 2255
+BOOTARGS earlycon=uart8250,mmio32,0x10000000 rdinit=/init init_on_alloc=0 init_on_free=0 loglevel=4 nokaslr len 194
+INITRD_START 0x81900000 HEAD 0x1700000 KERNEL_IMAGE_SIZE 0x152f000
+INITRD_END 0x81a45600
+
+[22:20:50.733 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmp_ey1076i.sh (2093 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw29maxsafe/build_fw.sh
+[22:20:51.270 th-proxy] push done in 0.537s (base64 fallback)
+0dd204b183713df6f2cd69816e8fd173525da7cad4f769425f28f592ca2cbfd3
+FW_PAYLOAD_BUILT /opt/testharness/runs/fw1cpu-netbootw29maxsafe/output/fw_payload.elf
+
+ASSET_BUILD_COMPLETE tag=netbootw29maxsafe

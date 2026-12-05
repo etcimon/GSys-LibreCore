@@ -1,0 +1,1 @@
+for t in hyp8-bootwitness-camref-stqloopfixmini64-200 hyp8-bootwitness-camref-stqloopfix2mini64-200; do echo ===$t; ls /opt/testharness/runs/$t/output/*watch* 2>/dev/null; for f in /opt/testharness/runs/$t/output/*exact*sh /opt/testharness/runs/$t/output/exact-watch*.sh; do [ -f "$f" ] && sed -n '1,160p' "$f"; done; done

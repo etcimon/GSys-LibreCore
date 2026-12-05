@@ -1,0 +1,1 @@
+for tag in netboot5 netboot6; do echo TAG=$tag; f=/opt/testharness/runs/hyp8-net-$tag-linuxboot/output/run-hyp8.log; wc -c $f; head -30 $f; echo TAIL; tail -20 $f; echo PROC; p=$(cat /opt/testharness/runs/hyp8-net-$tag-linuxboot/output/witness.pid); ps -p $p -o pid,etime,pcpu,stat,args --no-headers; done

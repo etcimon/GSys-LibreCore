@@ -1,0 +1,72 @@
+[06:09:46.036 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5qw35gx3
+[06:09:46.660 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+cycprog boot-hart samples around freeze/milestones
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=0 retired=4455173 last_pc=0000000080012944
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=1 retired=377093 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=0 retired=357969 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=1 retired=355906 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=0 retired=358051 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=1 retired=355988 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=0 retired=358131 last_pc=000000008000f726
+13000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=13000000 hart=1 retired=356091 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=0 retired=4861176 last_pc=0000000080012878
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=1 retired=377093 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=0 retired=357969 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=1 retired=355906 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=0 retired=358051 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=1 retired=355988 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=0 retired=358131 last_pc=000000008000f726
+14000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14000000 hart=1 retired=356091 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=1 retired=377093 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=0 retired=357969 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=1 retired=355906 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=0 retired=358051 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=1 retired=355988 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=0 retired=358131 last_pc=000000008000f726
+14500000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=14500000 hart=1 retired=356091 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=0 retired=5041373 last_pc=000000008000a012
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=1 retired=377093 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=0 retired=357969 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=1 retired=355906 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=0 retired=358051 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=1 retired=355988 last_pc=000000008000f726
+15000000 [cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=15000000 hart=0 retired=358131 last_pc=000000008000f726
+hang exact
+{'cycle': 4849367, 'core': 1, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=2000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4849367 since_ack=2000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4850367, 'core': 1, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=3000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4850367 since_ack=3000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4851367, 'core': 1, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=4000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4851367 since_ack=4000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4851802, 'core': 2, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=2000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4851802 since_ack=2000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4852802, 'core': 2, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=3000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4852802 since_ack=3000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4853802, 'core': 2, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=4000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4853802 since_ack=4000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4855084, 'core': 3, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=2000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4855084 since_ack=2000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4856084, 'core': 3, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=3000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4856084 since_ack=3000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 4857084, 'core': 3, 'hart': None, 'pc': '00000000800085fe', 'aux': 'since_ack=4000 lsu_ready=1 halt=1 lsu_cnt=0', 'raw': 'cyc=4857084 since_ack=4000 sb_empty=1 flush_if=0 flush_ex=0 halt=1 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 14508433, 'core': 0, 'hart': None, 'pc': '000000008000a014', 'aux': 'since_ack=3000 lsu_ready=1 halt=0 lsu_cnt=0', 'raw': 'cyc=14508433 since_ack=3000 sb_empty=0 flush_if=0 flush_ex=0 halt=0 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+{'cycle': 14509433, 'core': 0, 'hart': None, 'pc': '000000008000a014', 'aux': 'since_ack=4000 lsu_ready=1 halt=0 lsu_cnt=0', 'raw': 'cyc=14509433 since_ack=4000 sb_empty=0 flush_if=0 flush_ex=0 halt=0 lsu_ready=1 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.hd_print.gen_stall_census.gen_stall_census.hd_print'}
+thread summary
+{'run_id': 642, 'core': None, 'hart': 0, 'retired': 0, 'ipc': None, 'last_cycle': 49500000, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 0, 'hart': None, 'retired': None, 'ipc': None, 'last_cycle': None, 'max_gap': 352, 'wfi': 0}
+{'run_id': 642, 'core': 0, 'hart': 0, 'retired': 5022808, 'ipc': 0.1, 'last_cycle': 49999986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 0, 'hart': 1, 'retired': 377079, 'ipc': 0.008, 'last_cycle': 49999986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 1, 'hart': None, 'retired': None, 'ipc': None, 'last_cycle': None, 'max_gap': 374, 'wfi': 1}
+{'run_id': 642, 'core': 1, 'hart': 0, 'retired': 357954, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 1, 'hart': 1, 'retired': 355889, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 2, 'hart': None, 'retired': None, 'ipc': None, 'last_cycle': None, 'max_gap': 354, 'wfi': 1}
+{'run_id': 642, 'core': 2, 'hart': 0, 'retired': 358034, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 2, 'hart': 1, 'retired': 355971, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 3, 'hart': None, 'retired': None, 'ipc': None, 'last_cycle': None, 'max_gap': 374, 'wfi': 1}
+{'run_id': 642, 'core': 3, 'hart': 0, 'retired': 358115, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+{'run_id': 642, 'core': 3, 'hart': 1, 'retired': 356073, 'ipc': 0.007, 'last_cycle': 49799986, 'max_gap': None, 'wfi': None}
+uart by cycle exact nearest rows
+{'line_no': 1, 'cycle': 13000000, 'text': '\x1b'}
+{'line_no': 2, 'cycle': 14000000, 'text': 'OpenSBI v1.5'}
+{'line_no': 3, 'cycle': 14000000, 'text': '____                    _____ ____ _____'}
+{'line_no': 4, 'cycle': 14000000, 'text': '/ __ \\                  / ____|  _ \\_   _|'}
+{'line_no': 5, 'cycle': 14000000, 'text': '| |  | |_ __   ___ _ __ | (___ | |_) || |'}
+{'line_no': 6, 'cycle': 14000000, 'text': "| |  | | '_ \\ / _ \\ '_ \\ \\___ \\|  _ < | |"}
+{'line_no': 7, 'cycle': 14000000, 'text': '| |__| | |_) |  __/ | | |____) | |_) || |_'}
+{'line_no': 8, 'cycle': 14000000, 'text': '\\____/| .__/ \\___|_| |_|_____/|___'}
+run kv interesting
+run row
+{'id': 642, 'tag': 'hyp8-witness-fast-openwrt', 'test': 'boot', 'kind': 'witness', 'rev': None, 'int_tag': 'hyp8-fast-gcc13-t2', 'model_sha': '14296127f6f3e43d6b2b9b5c8bdd2f92c1a169554d027af9c07ac18740193c51', 'elf': '/opt/testharness/runs/localmc-stage/output/fw_payload.elf', 'argv': '["/opt/testharness/runs/hyp8-fast-gcc13-t2/output/model/Variane_testharness", "+tohost_addr=0x80041730", "+debug_disable", "+max-cycles=50000000", "+time_out=50000000", "+rvfi_notrace", "+core_notrace", "+smt_progress", "+smt_cyc_progress=500000", "+stall_census", "+hang_dump=2000", "+equiv_report", "+seq_gap_trace", "+seq_gap_limit=200", "/opt/testharness/runs/localmc-stage/output/fw_payload.elf"]', 'budget': 50000000, 'log_path': '/opt/testharness/runs/hyp8-witness-fast-openwrt/output/run-hyp8.log', 'log_bytes': 536428, 'log_mtime': 1795519029.440789, 'last_cycle': 49999986, 'cores': 4, 'harts': 2, 'verdict': 'no-shell', 'ingested_utc': '2026-11-24T11:19:43Z'}

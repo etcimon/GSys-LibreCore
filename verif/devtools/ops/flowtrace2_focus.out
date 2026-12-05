@@ -1,0 +1,1349 @@
+[05:03:37.339 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-u1ybrwye
+[05:03:37.490 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+FOCUS_SCAN
+[smt-flow] retire cycle=27456002 port=0 id=10 gen=244621 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27456002 port=0 id=10 gen=244621 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c268 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27456004 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27456012 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27456014 p=0 tid=15 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456020 p=0 tid=17 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456020 p=1 tid=18 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456024 port=0 tid=15 prd=18 cmt=0
+[disp] wbclr c=27456030 port=0 tid=17 prd=24 cmt=0
+[smt-flow] control cycle=27456033 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27456033 port=5 tid=15 prd=18 cmt=1
+[disp] wbclr c=27456034 port=5 tid=17 prd=24 cmt=1
+[smt-flow] control cycle=27456036 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27456038 port=0 id=21 gen=237360 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27456039 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27456040 port=1 id=21 gen=237360 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27456064 p=0 tid=25 bank=2 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456070 p=0 tid=27 bank=4 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456080 port=0 tid=27 prd=20 cmt=0
+[disp] wbclr c=27456081 port=4 tid=27 prd=20 cmt=1
+[disp] alloc c=27456088 p=0 tid=31 bank=2 ent=0 fu=3 rd=7 prs1=39 prs2=20 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456089 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27456092 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27456121 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27456126 port=0 id=3 gen=244852 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27456126 p=0 tid=3 bank=0 ent=0 fu=3 rd=9 prs1=8 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456127 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27456146 port=0 id=3 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c268 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27456136 port=0 id=3 gen=244852 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27456136 port=0 id=3 gen=244852 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c280 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27456136 p=0 tid=5 bank=2 ent=0 fu=4 rd=0 prs1=2 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456136 port=0 tid=3 prd=2 cmt=0
+[disp] wbclr c=27456136 port=4 tid=3 prd=2 cmt=1
+[smt-flow] control cycle=27456138 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27456142 p=0 tid=6 bank=4 ent=0 fu=1 rd=15 prs1=2 prs2=0 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456146 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27456148 p=0 tid=8 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456154 p=0 tid=10 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456154 p=1 tid=11 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456158 port=0 tid=8 prd=18 cmt=0
+[disp] wbclr c=27456158 port=2 tid=6 prd=8 cmt=0
+[disp] wbclr c=27456158 port=4 tid=6 prd=8 cmt=1
+[disp] wbclr c=27456164 port=0 tid=10 prd=24 cmt=0
+[smt-flow] control cycle=27456167 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8080010a
+[disp] alloc c=27456186 p=0 tid=14 bank=6 ent=0 fu=1 rd=11 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456192 p=0 tid=16 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456192 p=1 tid=17 bank=1 ent=0 fu=4 rd=1 prs1=18 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456202 port=0 tid=16 prd=18 cmt=0
+[disp] alloc c=27456203 p=0 tid=18 bank=2 ent=0 fu=3 rd=2 prs1=59 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456203 p=1 tid=19 bank=3 ent=0 fu=2 rd=0 prs1=24 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456203 port=4 tid=16 prd=18 cmt=1
+[disp] alloc c=27456209 p=0 tid=20 bank=4 ent=0 fu=2 rd=0 prs1=24 prs2=2 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27456209 p=1 tid=21 bank=5 ent=0 fu=2 rd=0 prs1=24 prs2=63 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456211 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e8f4
+[disp] wbclr c=27456213 port=0 tid=18 prd=24 cmt=0
+[disp] wbclr c=27456213 port=4 tid=18 prd=24 cmt=1
+[disp] alloc c=27456215 p=0 tid=22 bank=6 ent=0 fu=2 rd=0 prs1=24 prs2=49 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456215 p=1 tid=23 bank=7 ent=0 fu=3 rd=8 prs1=24 prs2=0 prd=57 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456221 p=0 tid=24 bank=0 ent=0 fu=3 rd=9 prs1=0 prs2=71 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456227 p=0 tid=26 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456227 p=1 tid=27 bank=3 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=41 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456231 port=0 tid=24 prd=18 cmt=0
+[disp] alloc c=27456233 p=0 tid=28 bank=4 ent=0 fu=3 rd=14 prs1=18 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456237 port=0 tid=26 prd=20 cmt=0
+[disp] wbclr c=27456243 port=3 tid=28 prd=26 cmt=0
+[smt-flow] control cycle=27456246 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f30
+[disp] wbclr c=27456247 port=4 tid=24 prd=18 cmt=1
+[disp] wbclr c=27456248 port=4 tid=26 prd=20 cmt=1
+[disp] alloc c=27456279 p=0 tid=4 bank=4 ent=0 fu=1 rd=5 prs1=67 prs2=0 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27456279 p=1 tid=5 bank=5 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27456285 p=0 tid=6 bank=6 ent=0 fu=3 rd=6 prs1=67 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456295 port=0 tid=6 prd=20 cmt=0
+[disp] alloc c=27456297 p=0 tid=8 bank=2 ent=0 fu=1 rd=5 prs1=20 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456297 port=2 tid=4 prd=2 cmt=0
+[disp] wbclr c=27456297 port=4 tid=4 prd=2 cmt=1
+[smt-flow] control cycle=27456301 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456303 p=0 tid=10 bank=4 ent=0 fu=3 rd=6 prs1=20 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456306 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456306 port=5 tid=6 prd=20 cmt=1
+[disp] wbclr c=27456313 port=0 tid=10 prd=26 cmt=0
+[disp] alloc c=27456315 p=0 tid=12 bank=0 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456319 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456321 p=0 tid=14 bank=2 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456322 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456322 port=5 tid=10 prd=26 cmt=1
+[disp] wbclr c=27456331 port=0 tid=14 prd=2 cmt=0
+[disp] alloc c=27456333 p=0 tid=16 bank=6 ent=0 fu=1 rd=5 prs1=2 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456333 p=1 tid=17 bank=7 ent=0 fu=4 rd=0 prs1=20 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456337 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456339 p=0 tid=18 bank=0 ent=0 fu=3 rd=6 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456340 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456340 port=5 tid=14 prd=2 cmt=1
+[disp] wbclr c=27456349 port=2 tid=16 prd=20 cmt=0
+[disp] wbclr c=27456349 port=4 tid=16 prd=20 cmt=1
+[disp] alloc c=27456351 p=0 tid=20 bank=4 ent=0 fu=1 rd=5 prs1=16 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456351 p=1 tid=21 bank=5 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456355 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27456358 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456367 port=2 tid=20 prd=26 cmt=0
+[disp] wbclr c=27456367 port=4 tid=20 prd=26 cmt=1
+[disp] alloc c=27456369 p=0 tid=24 bank=2 ent=0 fu=1 rd=5 prs1=30 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456369 p=1 tid=25 bank=3 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456373 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456375 p=0 tid=26 bank=4 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456376 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456385 port=0 tid=26 prd=20 cmt=0
+[disp] wbclr c=27456385 port=2 tid=24 prd=2 cmt=0
+[disp] wbclr c=27456385 port=4 tid=24 prd=2 cmt=1
+[disp] alloc c=27456387 p=0 tid=28 bank=0 ent=0 fu=1 rd=5 prs1=20 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456391 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456393 p=0 tid=30 bank=2 ent=0 fu=3 rd=6 prs1=20 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456394 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456394 port=5 tid=26 prd=20 cmt=1
+[disp] wbclr c=27456403 port=0 tid=30 prd=26 cmt=0
+[disp] alloc c=27456405 p=0 tid=0 bank=6 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456409 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456411 p=0 tid=2 bank=0 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456412 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456412 port=5 tid=30 prd=26 cmt=1
+[disp] wbclr c=27456421 port=0 tid=2 prd=2 cmt=0
+[disp] alloc c=27456423 p=0 tid=4 bank=4 ent=0 fu=1 rd=5 prs1=2 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456423 p=1 tid=5 bank=5 ent=0 fu=4 rd=0 prs1=20 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456427 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27456429 p=0 tid=6 bank=6 ent=0 fu=3 rd=6 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456430 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27456430 port=5 tid=2 prd=2 cmt=1
+[disp] wbclr c=27456439 port=0 tid=6 prd=16 cmt=0
+[disp] wbclr c=27456439 port=2 tid=4 prd=20 cmt=0
+[disp] wbclr c=27456439 port=4 tid=4 prd=20 cmt=1
+[disp] alloc c=27456441 p=0 tid=8 bank=2 ent=0 fu=1 rd=5 prs1=16 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456441 p=1 tid=9 bank=3 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456445 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27456448 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] alloc c=27456466 p=0 tid=11 bank=6 ent=0 fu=3 rd=10 prs1=2 prs2=71 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456478 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e90c
+[disp] alloc c=27456497 p=0 tid=14 bank=2 ent=0 fu=3 rd=14 prs1=18 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456507 port=0 tid=14 prd=26 cmt=0
+[disp] wbclr c=27456507 port=4 tid=14 prd=26 cmt=1
+[disp] alloc c=27456539 p=0 tid=24 bank=0 ent=0 fu=1 rd=1 prs1=24 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456539 p=1 tid=25 bank=1 ent=0 fu=1 rd=8 prs1=24 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456540 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27456545 p=0 tid=26 bank=2 ent=0 fu=1 rd=9 prs1=24 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456545 p=1 tid=27 bank=3 ent=0 fu=1 rd=18 prs1=24 prs2=0 prd=63 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456546 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27456548 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e92e
+[smt-flow] control cycle=27456586 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27456591 p=0 tid=0 bank=2 ent=0 fu=1 rd=13 prs1=10 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456597 p=0 tid=2 bank=4 ent=0 fu=4 rd=0 prs1=26 prs2=40 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456607 port=2 tid=0 prd=26 cmt=0
+[disp] wbclr c=27456607 port=4 tid=0 prd=26 cmt=1
+[disp] alloc c=27456609 p=0 tid=4 bank=0 ent=0 fu=1 rd=1 prs1=24 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456609 p=1 tid=5 bank=1 ent=0 fu=1 rd=8 prs1=24 prs2=0 prd=71 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456610 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27456615 p=0 tid=6 bank=2 ent=0 fu=1 rd=9 prs1=24 prs2=0 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456615 p=1 tid=7 bank=3 ent=0 fu=1 rd=18 prs1=24 prs2=0 prd=69 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456616 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27456618 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e92e
+[disp] kill c=27456619 bank=2 ent=0 tid=6 why=vanish canc=1 flush=0
+[smt-flow] control cycle=27456656 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[smt-flow] control cycle=27456680 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27456686 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27456688 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[disp] alloc c=27456691 p=0 tid=19 bank=4 ent=0 fu=1 rd=14 prs1=16 prs2=0 prd=26 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27456697 p=1 tid=21 bank=7 ent=0 fu=4 rd=0 prs1=26 prs2=40 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456700 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] wbclr c=27456707 port=2 tid=19 prd=26 cmt=0
+[disp] wbclr c=27456707 port=4 tid=19 prd=26 cmt=1
+[disp] alloc c=27456709 p=0 tid=23 bank=2 ent=0 fu=4 rd=0 prs1=26 prs2=8 prd=0 rs1_rdy=1 rs2_rdy=0 rs3_rdy=1 busy_prs1=0 busy_prs2=1
+[smt-flow] control cycle=27456716 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27456722 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27456724 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[smt-flow] control cycle=27456736 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[smt-flow] control cycle=27456752 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27456755 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27456757 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[smt-flow] control cycle=27456769 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27456769 p=0 tid=6 bank=6 ent=0 fu=4 rd=0 prs1=63 prs2=40 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27456782 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[disp] wbclr c=27456782 port=0 tid=6 prd=0 cmt=0
+[smt-flow] control cycle=27456785 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27456787 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e94c
+[disp] alloc c=27456805 p=0 tid=11 bank=6 ent=0 fu=1 rd=1 prs1=24 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456805 p=1 tid=12 bank=7 ent=0 fu=1 rd=8 prs1=24 prs2=0 prd=69 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456811 p=0 tid=13 bank=0 ent=0 fu=1 rd=9 prs1=24 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456811 p=1 tid=14 bank=1 ent=0 fu=1 rd=18 prs1=24 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456817 p=0 tid=15 bank=2 ent=0 fu=3 rd=10 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456817 p=1 tid=16 bank=3 ent=0 fu=3 rd=2 prs1=24 prs2=0 prd=49 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456827 port=0 tid=15 prd=26 cmt=0
+[disp] alloc c=27456829 p=0 tid=18 bank=6 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456830 port=5 tid=15 prd=26 cmt=1
+[smt-flow] control cycle=27456833 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800116
+[disp] alloc c=27456835 p=0 tid=19 bank=0 ent=0 fu=1 rd=15 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456839 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff808000fa
+[disp] alloc c=27456858 p=0 tid=21 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456864 p=0 tid=23 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456864 p=1 tid=24 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456868 port=0 tid=21 prd=18 cmt=0
+[disp] wbclr c=27456868 port=4 tid=21 prd=18 cmt=1
+[disp] wbclr c=27456874 port=0 tid=23 prd=24 cmt=0
+[disp] wbclr c=27456874 port=4 tid=23 prd=24 cmt=1
+[smt-flow] control cycle=27456880 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27456882 port=0 id=27 gen=236779 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27456883 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27456884 port=1 id=27 gen=236779 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27456908 p=0 tid=31 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456914 p=0 tid=1 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27456924 port=0 tid=1 prd=24 cmt=0
+[disp] wbclr c=27456925 port=4 tid=1 prd=24 cmt=1
+[disp] alloc c=27456932 p=0 tid=5 bank=6 ent=0 fu=3 rd=7 prs1=41 prs2=24 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27456932 p=1 tid=6 bank=7 ent=0 fu=3 rd=29 prs1=0 prs2=0 prd=59 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456933 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27456936 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[disp] kill c=27456937 bank=7 ent=0 tid=6 why=vanish canc=1 flush=0
+[smt-flow] control cycle=27456965 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27456970 port=0 id=9 gen=244657 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27456970 p=0 tid=9 bank=4 ent=0 fu=3 rd=9 prs1=10 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456971 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27456990 port=0 id=9 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c280 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27456980 port=0 id=9 gen=244657 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27456980 port=0 id=9 gen=244657 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c298 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27456980 p=0 tid=11 bank=6 ent=0 fu=4 rd=0 prs1=2 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27456980 port=0 tid=9 prd=2 cmt=0
+[disp] wbclr c=27456980 port=4 tid=9 prd=2 cmt=1
+[smt-flow] control cycle=27456982 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27456986 p=0 tid=12 bank=0 ent=0 fu=1 rd=15 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27456990 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27456992 p=0 tid=14 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456998 p=0 tid=16 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27456998 p=1 tid=17 bank=5 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457002 port=0 tid=14 prd=18 cmt=0
+[disp] wbclr c=27457008 port=0 tid=16 prd=20 cmt=0
+[smt-flow] control cycle=27457011 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27457011 port=5 tid=14 prd=18 cmt=1
+[disp] wbclr c=27457012 port=5 tid=16 prd=20 cmt=1
+[smt-flow] control cycle=27457014 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457016 port=0 id=20 gen=237399 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457016 p=0 tid=20 bank=2 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457017 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27457018 port=1 id=20 gen=237399 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27457042 p=0 tid=24 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457048 p=0 tid=26 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457058 port=0 tid=26 prd=20 cmt=0
+[disp] wbclr c=27457059 port=4 tid=26 prd=20 cmt=1
+[smt-flow] control cycle=27457067 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27457070 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27457099 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457104 port=0 id=2 gen=244888 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457104 p=0 tid=2 bank=4 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457105 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27457124 port=0 id=2 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c298 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27457114 port=0 id=2 gen=244888 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27457114 port=0 id=2 gen=244888 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c2b0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27457116 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27457120 p=0 tid=5 bank=0 ent=0 fu=1 rd=15 prs1=6 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457120 p=1 tid=6 bank=1 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457124 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27457126 p=0 tid=7 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457132 p=0 tid=9 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457132 p=1 tid=10 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457136 port=0 tid=7 prd=18 cmt=0
+[disp] wbclr c=27457136 port=2 tid=5 prd=2 cmt=0
+[disp] wbclr c=27457136 port=4 tid=5 prd=2 cmt=1
+[disp] wbclr c=27457142 port=0 tid=9 prd=24 cmt=0
+[smt-flow] control cycle=27457145 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27457145 port=0 tid=6 prd=0 cmt=0
+[disp] wbclr c=27457145 port=5 tid=7 prd=18 cmt=1
+[disp] wbclr c=27457146 port=5 tid=9 prd=24 cmt=1
+[smt-flow] control cycle=27457148 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457150 port=0 id=13 gen=244402 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27457151 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27457152 port=1 id=13 gen=244402 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27457176 p=0 tid=17 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457182 p=0 tid=19 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457192 port=0 tid=19 prd=20 cmt=0
+[disp] wbclr c=27457193 port=4 tid=19 prd=20 cmt=1
+[smt-flow] control cycle=27457201 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27457204 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27457233 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457238 port=0 id=27 gen=236781 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27457239 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27457258 port=0 id=27 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c2b0 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27457248 port=0 id=27 gen=236781 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27457248 port=0 id=27 gen=236781 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c2c8 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27457250 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27457258 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27457260 p=0 tid=0 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457266 p=0 tid=2 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457266 p=1 tid=3 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457270 port=0 tid=0 prd=18 cmt=0
+[disp] wbclr c=27457276 port=0 tid=2 prd=24 cmt=0
+[smt-flow] control cycle=27457279 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27457279 port=5 tid=0 prd=18 cmt=1
+[disp] wbclr c=27457280 port=5 tid=2 prd=24 cmt=1
+[smt-flow] control cycle=27457282 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457284 port=0 id=6 gen=244718 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457284 p=0 tid=6 bank=2 ent=0 fu=3 rd=9 prs1=16 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457285 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27457286 port=1 id=6 gen=244718 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] kill c=27457287 bank=2 ent=0 tid=6 why=vanish canc=0 flush=0
+[disp] alloc c=27457310 p=0 tid=10 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457316 p=0 tid=12 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457326 port=0 tid=12 prd=20 cmt=0
+[disp] wbclr c=27457326 port=2 tid=10 prd=2 cmt=0
+[disp] wbclr c=27457326 port=4 tid=10 prd=2 cmt=1
+[disp] wbclr c=27457327 port=4 tid=12 prd=20 cmt=1
+[smt-flow] control cycle=27457335 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27457338 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27457367 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457372 port=0 id=20 gen=237401 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27457373 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27457392 port=0 id=20 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c2c8 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27457382 port=0 id=20 gen=237401 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27457382 port=0 id=20 gen=237401 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c2e0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27457384 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27457392 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27457394 p=0 tid=25 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457400 p=0 tid=27 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457400 p=1 tid=28 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457404 port=0 tid=25 prd=18 cmt=0
+[disp] wbclr c=27457410 port=0 tid=27 prd=24 cmt=0
+[smt-flow] control cycle=27457413 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27457413 port=5 tid=25 prd=18 cmt=1
+[disp] wbclr c=27457414 port=5 tid=27 prd=24 cmt=1
+[smt-flow] control cycle=27457416 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457418 port=0 id=31 gen=236331 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27457419 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27457420 port=1 id=31 gen=236331 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27457444 p=0 tid=3 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457450 p=0 tid=5 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457456 p=0 tid=6 bank=2 ent=0 fu=4 rd=0 prs1=57 prs2=6 prd=0 rs1_rdy=1 rs2_rdy=0 rs3_rdy=1 busy_prs1=0 busy_prs2=1
+[disp] wbclr c=27457460 port=0 tid=5 prd=20 cmt=0
+[disp] wbclr c=27457461 port=4 tid=5 prd=20 cmt=1
+[disp] alloc c=27457468 p=0 tid=9 bank=6 ent=0 fu=3 rd=7 prs1=39 prs2=20 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457469 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[disp] wbclr c=27457469 port=0 tid=6 prd=0 cmt=0
+[smt-flow] control cycle=27457472 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27457501 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457506 port=0 id=13 gen=244404 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457506 p=0 tid=13 bank=4 ent=0 fu=3 rd=9 prs1=10 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457507 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27457526 port=0 id=13 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c2e0 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27457516 port=0 id=13 gen=244404 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27457516 port=0 id=13 gen=244404 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c2f8 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27457516 p=0 tid=15 bank=6 ent=0 fu=4 rd=0 prs1=2 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457516 port=0 tid=13 prd=2 cmt=0
+[disp] wbclr c=27457516 port=4 tid=13 prd=2 cmt=1
+[smt-flow] control cycle=27457518 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27457522 p=0 tid=16 bank=0 ent=0 fu=1 rd=15 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457526 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27457528 p=0 tid=18 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457534 p=0 tid=20 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457534 p=1 tid=21 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457538 port=0 tid=18 prd=18 cmt=0
+[disp] wbclr c=27457544 port=0 tid=20 prd=24 cmt=0
+[smt-flow] control cycle=27457547 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27457547 port=5 tid=18 prd=18 cmt=1
+[disp] wbclr c=27457548 port=5 tid=20 prd=24 cmt=1
+[smt-flow] control cycle=27457550 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457552 port=0 id=24 gen=236925 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457552 p=0 tid=24 bank=2 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457553 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27457554 port=1 id=24 gen=236925 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27457578 p=0 tid=28 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457584 p=0 tid=30 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457594 port=0 tid=30 prd=20 cmt=0
+[disp] wbclr c=27457595 port=4 tid=30 prd=20 cmt=1
+[smt-flow] control cycle=27457603 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27457606 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27457635 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27457640 port=0 id=6 gen=244720 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27457640 p=0 tid=6 bank=4 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457641 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27457660 port=0 id=6 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c2f8 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27457650 port=0 id=6 gen=244720 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27457650 port=0 id=6 gen=244720 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c310 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] wbclr c=27457650 port=0 tid=6 prd=6 cmt=0
+[disp] wbclr c=27457650 port=4 tid=6 prd=6 cmt=1
+[smt-flow] control cycle=27457652 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27457656 p=0 tid=9 bank=0 ent=0 fu=1 rd=15 prs1=6 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457656 p=1 tid=10 bank=1 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457660 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27457662 p=0 tid=11 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457668 p=0 tid=13 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457668 p=1 tid=14 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457672 port=0 tid=11 prd=18 cmt=0
+[disp] wbclr c=27457672 port=2 tid=9 prd=2 cmt=0
+[disp] wbclr c=27457672 port=4 tid=9 prd=2 cmt=1
+[disp] wbclr c=27457678 port=0 tid=13 prd=24 cmt=0
+[smt-flow] control cycle=27457681 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8080010a
+[disp] alloc c=27457706 p=0 tid=19 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457706 p=1 tid=20 bank=5 ent=0 fu=4 rd=1 prs1=18 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457716 port=0 tid=19 prd=18 cmt=0
+[disp] alloc c=27457717 p=0 tid=21 bank=6 ent=0 fu=3 rd=2 prs1=49 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457717 p=1 tid=22 bank=7 ent=0 fu=2 rd=0 prs1=24 prs2=69 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457717 port=4 tid=19 prd=18 cmt=1
+[disp] alloc c=27457723 p=0 tid=23 bank=0 ent=0 fu=2 rd=0 prs1=24 prs2=6 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27457723 p=1 tid=24 bank=1 ent=0 fu=2 rd=0 prs1=24 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457725 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e8f4
+[disp] wbclr c=27457727 port=0 tid=21 prd=24 cmt=0
+[disp] wbclr c=27457727 port=4 tid=21 prd=24 cmt=1
+[disp] alloc c=27457729 p=0 tid=25 bank=2 ent=0 fu=2 rd=0 prs1=24 prs2=57 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457729 p=1 tid=26 bank=3 ent=0 fu=3 rd=8 prs1=24 prs2=0 prd=59 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457735 p=0 tid=27 bank=4 ent=0 fu=3 rd=9 prs1=0 prs2=71 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457741 p=0 tid=29 bank=6 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457741 p=1 tid=30 bank=7 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=41 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457745 port=0 tid=27 prd=18 cmt=0
+[disp] wbclr c=27457751 port=0 tid=29 prd=20 cmt=0
+[disp] alloc c=27457753 p=0 tid=1 bank=2 ent=1 fu=1 rd=5 prs1=39 prs2=0 prd=26 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27457753 p=1 tid=2 bank=3 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457760 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f30
+[disp] wbclr c=27457761 port=4 tid=27 prd=18 cmt=1
+[disp] wbclr c=27457762 port=4 tid=29 prd=20 cmt=1
+[disp] alloc c=27457765 p=1 tid=6 bank=7 ent=0 fu=4 rd=0 prs1=32 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457771 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27457783 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27457783 p=0 tid=11 bank=4 ent=0 fu=3 rd=6 prs1=6 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457788 port=2 tid=1 prd=26 cmt=0
+[disp] wbclr c=27457788 port=4 tid=1 prd=26 cmt=1
+[disp] wbclr c=27457793 port=0 tid=11 prd=20 cmt=0
+[disp] alloc c=27457795 p=0 tid=13 bank=0 ent=0 fu=1 rd=5 prs1=20 prs2=0 prd=34 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457797 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[smt-flow] control cycle=27457799 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27457801 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27457801 p=0 tid=15 bank=2 ent=0 fu=3 rd=6 prs1=20 prs2=0 prd=48 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27457801 port=0 tid=6 prd=0 cmt=0
+[smt-flow] control cycle=27457804 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27457804 port=5 tid=11 prd=20 cmt=1
+[smt-flow] control cycle=27457817 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27457820 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27457831 p=0 tid=21 bank=4 ent=0 fu=1 rd=5 prs1=16 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457831 p=1 tid=22 bank=5 ent=0 fu=4 rd=0 prs1=20 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457835 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27457837 p=0 tid=23 bank=6 ent=0 fu=3 rd=6 prs1=16 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457838 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27457847 port=0 tid=23 prd=26 cmt=0
+[disp] wbclr c=27457847 port=2 tid=21 prd=20 cmt=0
+[disp] wbclr c=27457847 port=4 tid=21 prd=20 cmt=1
+[disp] alloc c=27457849 p=0 tid=25 bank=2 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457853 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27457855 p=0 tid=27 bank=4 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457856 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27457856 port=5 tid=23 prd=26 cmt=1
+[smt-flow] control cycle=27457871 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27457873 p=0 tid=31 bank=2 ent=0 fu=3 rd=6 prs1=6 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457874 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27457883 port=0 tid=31 prd=20 cmt=0
+[disp] alloc c=27457885 p=0 tid=1 bank=6 ent=0 fu=1 rd=5 prs1=20 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457885 p=1 tid=2 bank=7 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457889 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27457891 p=0 tid=3 bank=0 ent=0 fu=3 rd=6 prs1=20 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457892 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27457892 port=5 tid=31 prd=20 cmt=1
+[disp] wbclr c=27457901 port=2 tid=1 prd=26 cmt=0
+[disp] wbclr c=27457901 port=4 tid=1 prd=26 cmt=1
+[disp] alloc c=27457903 p=1 tid=6 bank=5 ent=0 fu=4 rd=0 prs1=6 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27457907 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27457910 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] kill c=27457911 bank=5 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27457928 p=0 tid=8 bank=0 ent=0 fu=3 rd=10 prs1=20 prs2=71 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457938 p=0 tid=10 bank=2 ent=0 fu=3 rd=14 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27457940 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e90c
+[disp] alloc c=27457962 p=0 tid=16 bank=2 ent=0 fu=1 rd=13 prs1=71 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27457968 p=0 tid=18 bank=4 ent=0 fu=4 rd=0 prs1=2 prs2=8 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27457978 port=2 tid=16 prd=2 cmt=0
+[disp] wbclr c=27457978 port=4 tid=16 prd=2 cmt=1
+[smt-flow] control cycle=27457981 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27457987 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27457989 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e94c
+[disp] alloc c=27458007 p=0 tid=23 bank=4 ent=0 fu=1 rd=1 prs1=24 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458007 p=1 tid=24 bank=5 ent=0 fu=1 rd=8 prs1=24 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458013 p=0 tid=25 bank=6 ent=0 fu=1 rd=9 prs1=24 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458013 p=1 tid=26 bank=7 ent=0 fu=1 rd=18 prs1=24 prs2=0 prd=63 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458019 p=1 tid=28 bank=1 ent=0 fu=3 rd=2 prs1=24 prs2=0 prd=57 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458035 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800116
+[smt-flow] control cycle=27458041 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[smt-flow] alloc cycle=27458061 port=0 id=5 gen=244788 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27458061 p=0 tid=5 bank=6 ent=0 fu=3 rd=9 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458061 p=1 tid=6 bank=7 ent=0 fu=4 rd=0 prs1=0 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458062 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27458063 port=1 id=5 gen=244788 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] kill c=27458064 bank=7 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27458111 p=0 tid=15 bank=2 ent=0 fu=3 rd=7 prs1=41 prs2=16 prd=18 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458112 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27458115 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27458144 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27458149 port=0 id=19 gen=240826 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27458149 p=0 tid=19 bank=0 ent=0 fu=3 rd=9 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458150 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27458169 port=0 id=19 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c310 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27458159 port=0 id=19 gen=240826 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27458159 port=0 id=19 gen=240826 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c328 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27458159 p=0 tid=21 bank=2 ent=0 fu=4 rd=0 prs1=18 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458159 port=0 tid=19 prd=18 cmt=0
+[disp] wbclr c=27458159 port=4 tid=19 prd=18 cmt=1
+[smt-flow] control cycle=27458161 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27458165 p=0 tid=22 bank=4 ent=0 fu=1 rd=15 prs1=18 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458169 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27458171 p=0 tid=24 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458177 p=0 tid=26 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458177 p=1 tid=27 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458181 port=0 tid=24 prd=20 cmt=0
+[disp] wbclr c=27458187 port=0 tid=26 prd=24 cmt=0
+[smt-flow] control cycle=27458190 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8080010a
+[disp] alloc c=27458209 p=0 tid=30 bank=6 ent=0 fu=1 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458215 p=0 tid=0 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458215 p=1 tid=1 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458225 port=0 tid=0 prd=24 cmt=0
+[disp] wbclr c=27458225 port=2 tid=30 prd=20 cmt=0
+[disp] wbclr c=27458225 port=4 tid=30 prd=20 cmt=1
+[disp] wbclr c=27458226 port=4 tid=0 prd=24 cmt=1
+[disp] alloc c=27458227 p=0 tid=3 bank=4 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458231 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800118
+[smt-flow] control cycle=27458235 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e8f4
+[disp] alloc c=27458254 p=1 tid=6 bank=7 ent=0 fu=2 rd=0 prs1=16 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27458272 p=0 tid=11 bank=4 ent=0 fu=3 rd=9 prs1=0 prs2=59 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458274 port=1 tid=6 prd=0 cmt=0
+[disp] alloc c=27458278 p=0 tid=13 bank=6 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458278 p=1 tid=14 bank=7 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=41 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458282 port=0 tid=11 prd=24 cmt=0
+[disp] alloc c=27458284 p=0 tid=15 bank=0 ent=0 fu=3 rd=14 prs1=24 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458288 port=0 tid=13 prd=26 cmt=0
+[smt-flow] control cycle=27458297 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f30
+[disp] wbclr c=27458298 port=4 tid=11 prd=24 cmt=1
+[disp] wbclr c=27458299 port=4 tid=13 prd=26 cmt=1
+[disp] alloc c=27458330 p=0 tid=23 bank=0 ent=0 fu=1 rd=5 prs1=67 prs2=0 prd=18 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27458330 p=1 tid=24 bank=1 ent=0 fu=4 rd=0 prs1=18 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27458336 p=0 tid=25 bank=2 ent=0 fu=3 rd=6 prs1=67 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458346 port=0 tid=25 prd=26 cmt=0
+[disp] alloc c=27458348 p=0 tid=27 bank=6 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458348 port=2 tid=23 prd=18 cmt=0
+[disp] wbclr c=27458348 port=4 tid=23 prd=18 cmt=1
+[smt-flow] control cycle=27458352 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458354 p=0 tid=29 bank=0 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458357 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458357 port=5 tid=25 prd=26 cmt=1
+[smt-flow] control cycle=27458370 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458372 p=0 tid=1 bank=6 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458373 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458382 port=0 tid=1 prd=18 cmt=0
+[disp] alloc c=27458384 p=0 tid=3 bank=2 ent=0 fu=1 rd=5 prs1=18 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458384 p=1 tid=4 bank=3 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458388 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458390 p=0 tid=5 bank=4 ent=0 fu=3 rd=6 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458391 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458391 port=5 tid=1 prd=18 cmt=1
+[disp] alloc c=27458396 p=0 tid=6 bank=6 ent=0 fu=4 rd=0 prs1=0 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458400 port=2 tid=3 prd=26 cmt=0
+[disp] wbclr c=27458400 port=4 tid=3 prd=26 cmt=1
+[smt-flow] control cycle=27458406 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] wbclr c=27458406 port=0 tid=6 prd=0 cmt=0
+[smt-flow] control cycle=27458409 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27458420 p=0 tid=11 bank=6 ent=0 fu=1 rd=5 prs1=32 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458420 p=1 tid=12 bank=7 ent=0 fu=4 rd=0 prs1=18 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458424 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458426 p=0 tid=13 bank=0 ent=0 fu=3 rd=6 prs1=32 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458427 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458436 port=0 tid=13 prd=26 cmt=0
+[disp] wbclr c=27458436 port=2 tid=11 prd=18 cmt=0
+[disp] wbclr c=27458436 port=4 tid=11 prd=18 cmt=1
+[disp] alloc c=27458438 p=0 tid=15 bank=4 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458442 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458444 p=0 tid=17 bank=6 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458445 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458445 port=5 tid=13 prd=26 cmt=1
+[smt-flow] control cycle=27458460 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458462 p=0 tid=21 bank=4 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458463 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458472 port=0 tid=21 prd=18 cmt=0
+[disp] alloc c=27458474 p=0 tid=23 bank=0 ent=0 fu=1 rd=5 prs1=18 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458474 p=1 tid=24 bank=1 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458478 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458480 p=0 tid=25 bank=2 ent=0 fu=3 rd=6 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458481 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458481 port=5 tid=21 prd=18 cmt=1
+[disp] wbclr c=27458490 port=2 tid=23 prd=26 cmt=0
+[disp] wbclr c=27458490 port=4 tid=23 prd=26 cmt=1
+[smt-flow] control cycle=27458496 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458499 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] alloc c=27458517 p=0 tid=30 bank=2 ent=0 fu=3 rd=10 prs1=18 prs2=59 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458529 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e90c
+[disp] alloc c=27458548 p=0 tid=2 bank=0 ent=0 fu=3 rd=14 prs1=24 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458570 p=0 tid=6 bank=6 ent=0 fu=3 rd=12 prs1=0 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458580 port=0 tid=6 prd=10 cmt=0
+[disp] wbclr c=27458580 port=4 tid=6 prd=10 cmt=1
+[smt-flow] control cycle=27458595 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27458600 p=0 tid=14 bank=0 ent=0 fu=1 rd=9 prs1=16 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458601 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27458603 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e94c
+[disp] alloc c=27458606 p=0 tid=16 bank=2 ent=0 fu=3 rd=10 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458616 port=0 tid=16 prd=20 cmt=0
+[disp] wbclr c=27458616 port=2 tid=14 prd=2 cmt=0
+[disp] wbclr c=27458616 port=4 tid=14 prd=2 cmt=1
+[disp] wbclr c=27458619 port=5 tid=16 prd=20 cmt=1
+[smt-flow] control cycle=27458622 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800116
+[disp] alloc c=27458641 p=0 tid=20 bank=0 ent=0 fu=4 rd=0 prs1=20 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458651 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] alloc c=27458658 p=0 tid=23 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458658 p=1 tid=24 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458668 port=0 tid=23 prd=24 cmt=0
+[disp] wbclr c=27458668 port=4 tid=23 prd=24 cmt=1
+[smt-flow] control cycle=27458674 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27458676 port=0 id=27 gen=236790 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27458676 p=0 tid=27 bank=2 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458677 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27458678 port=1 id=27 gen=236790 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27458708 p=0 tid=1 bank=0 ent=0 fu=3 rd=11 prs1=16 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458718 port=0 tid=1 prd=20 cmt=0
+[disp] wbclr c=27458719 port=4 tid=1 prd=20 cmt=1
+[disp] alloc c=27458726 p=1 tid=6 bank=7 ent=0 fu=3 rd=29 prs1=0 prs2=0 prd=57 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458727 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27458730 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[disp] kill c=27458731 bank=7 ent=0 tid=6 why=vanish canc=1 flush=0
+[smt-flow] control cycle=27458759 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27458764 port=0 id=9 gen=244668 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27458764 p=0 tid=9 bank=4 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458765 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27458784 port=0 id=9 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c328 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27458774 port=0 id=9 gen=244668 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27458774 port=0 id=9 gen=244668 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c340 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27458776 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27458780 p=0 tid=12 bank=0 ent=0 fu=1 rd=15 prs1=16 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458780 p=1 tid=13 bank=1 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458784 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27458790 p=0 tid=14 bank=2 ent=0 fu=1 rd=11 prs1=16 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458796 p=0 tid=16 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458796 p=1 tid=17 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458796 port=2 tid=12 prd=2 cmt=0
+[disp] wbclr c=27458796 port=4 tid=12 prd=2 cmt=1
+[smt-flow] control cycle=27458805 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8080010a
+[disp] wbclr c=27458806 port=2 tid=14 prd=18 cmt=0
+[disp] wbclr c=27458806 port=4 tid=14 prd=18 cmt=1
+[disp] alloc c=27458808 p=0 tid=19 bank=0 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458808 port=0 tid=16 prd=24 cmt=0
+[disp] wbclr c=27458808 port=4 tid=16 prd=24 cmt=1
+[smt-flow] control cycle=27458812 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800118
+[smt-flow] control cycle=27458817 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e8f4
+[disp] alloc c=27458836 p=0 tid=21 bank=2 ent=0 fu=3 rd=2 prs1=59 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458836 p=1 tid=22 bank=3 ent=0 fu=2 rd=0 prs1=20 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27458842 p=0 tid=23 bank=4 ent=0 fu=2 rd=0 prs1=20 prs2=16 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27458842 p=1 tid=24 bank=5 ent=0 fu=2 rd=0 prs1=20 prs2=63 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458846 port=0 tid=21 prd=20 cmt=0
+[disp] wbclr c=27458846 port=4 tid=21 prd=20 cmt=1
+[disp] alloc c=27458848 p=0 tid=25 bank=6 ent=0 fu=2 rd=0 prs1=20 prs2=45 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458848 p=1 tid=26 bank=7 ent=0 fu=3 rd=8 prs1=20 prs2=0 prd=49 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458854 p=0 tid=27 bank=0 ent=0 fu=3 rd=9 prs1=0 prs2=57 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458860 p=0 tid=29 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458860 p=1 tid=30 bank=3 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=41 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27458864 port=0 tid=27 prd=24 cmt=0
+[disp] wbclr c=27458870 port=0 tid=29 prd=26 cmt=0
+[smt-flow] control cycle=27458879 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f30
+[disp] wbclr c=27458880 port=4 tid=27 prd=24 cmt=1
+[disp] wbclr c=27458881 port=4 tid=29 prd=26 cmt=1
+[disp] alloc c=27458884 p=1 tid=6 bank=3 ent=0 fu=4 rd=0 prs1=34 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458890 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458902 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458902 p=0 tid=11 bank=0 ent=0 fu=3 rd=6 prs1=8 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458912 port=0 tid=11 prd=26 cmt=0
+[disp] alloc c=27458914 p=0 tid=13 bank=4 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=40 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458916 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[smt-flow] control cycle=27458918 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458920 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27458920 p=0 tid=15 bank=6 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=48 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27458920 port=0 tid=6 prd=0 cmt=0
+[smt-flow] control cycle=27458923 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458923 port=5 tid=11 prd=26 cmt=1
+[smt-flow] control cycle=27458936 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458939 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27458950 p=0 tid=21 bank=0 ent=0 fu=1 rd=5 prs1=16 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27458950 p=1 tid=22 bank=1 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27458954 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458957 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27458966 port=2 tid=21 prd=26 cmt=0
+[disp] wbclr c=27458966 port=4 tid=21 prd=26 cmt=1
+[smt-flow] control cycle=27458972 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27458975 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[smt-flow] control cycle=27458990 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27458992 p=0 tid=31 bank=6 ent=0 fu=3 rd=6 prs1=8 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27458993 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459002 port=0 tid=31 prd=26 cmt=0
+[disp] alloc c=27459004 p=0 tid=1 bank=2 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459008 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459010 p=0 tid=3 bank=4 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=32 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459011 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459011 port=5 tid=31 prd=26 cmt=1
+[disp] alloc c=27459022 p=1 tid=6 bank=1 ent=0 fu=4 rd=0 prs1=8 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459026 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27459029 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] kill c=27459030 bank=1 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27459047 p=0 tid=8 bank=4 ent=0 fu=3 rd=10 prs1=26 prs2=57 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459057 p=0 tid=10 bank=6 ent=0 fu=3 rd=14 prs1=24 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459059 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e90c
+[disp] alloc c=27459081 p=0 tid=16 bank=6 ent=0 fu=1 rd=13 prs1=71 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459087 p=0 tid=18 bank=0 ent=0 fu=4 rd=0 prs1=2 prs2=40 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459097 port=2 tid=16 prd=2 cmt=0
+[disp] wbclr c=27459097 port=4 tid=16 prd=2 cmt=1
+[disp] alloc c=27459099 p=0 tid=20 bank=4 ent=0 fu=1 rd=1 prs1=20 prs2=0 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459099 p=1 tid=21 bank=5 ent=0 fu=1 rd=8 prs1=20 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459100 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27459105 p=0 tid=22 bank=6 ent=0 fu=1 rd=9 prs1=20 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459105 p=1 tid=23 bank=7 ent=0 fu=1 rd=18 prs1=20 prs2=0 prd=63 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459106 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27459108 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e94c
+[disp] alloc c=27459111 p=1 tid=25 bank=1 ent=0 fu=3 rd=2 prs1=20 prs2=0 prd=57 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459123 p=0 tid=27 bank=4 ent=0 fu=4 rd=0 prs1=2 prs2=40 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459127 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800116
+[smt-flow] control cycle=27459156 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] alloc c=27459163 p=0 tid=31 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459163 p=1 tid=0 bank=3 ent=0 fu=4 rd=1 prs1=18 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459173 port=0 tid=31 prd=18 cmt=0
+[disp] wbclr c=27459173 port=4 tid=31 prd=18 cmt=1
+[smt-flow] control cycle=27459179 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27459181 port=0 id=3 gen=244871 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459182 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27459183 port=1 id=3 gen=244871 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27459201 p=1 tid=6 bank=3 ent=0 fu=1 rd=5 prs1=59 prs2=0 prd=71 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459217 port=2 tid=6 prd=71 cmt=0
+[disp] wbclr c=27459217 port=4 tid=6 prd=71 cmt=1
+[smt-flow] control cycle=27459232 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27459235 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27459264 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27459269 port=0 id=17 gen=243216 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459270 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27459289 port=0 id=17 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c340 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27459279 port=0 id=17 gen=243216 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27459279 port=0 id=17 gen=243216 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c358 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27459281 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27459289 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27459295 p=0 tid=22 bank=0 ent=0 fu=1 rd=11 prs1=16 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459301 p=0 tid=24 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459301 p=1 tid=25 bank=3 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459310 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff808000fa
+[disp] wbclr c=27459311 port=2 tid=22 prd=18 cmt=0
+[disp] alloc c=27459329 p=0 tid=27 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459335 p=0 tid=29 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459335 p=1 tid=30 bank=1 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459339 port=0 tid=27 prd=18 cmt=0
+[disp] wbclr c=27459339 port=4 tid=27 prd=18 cmt=1
+[disp] wbclr c=27459345 port=0 tid=29 prd=20 cmt=0
+[disp] wbclr c=27459345 port=4 tid=29 prd=20 cmt=1
+[smt-flow] control cycle=27459351 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27459353 port=0 id=1 gen=245089 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459354 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27459355 port=1 id=1 gen=245089 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27459379 p=0 tid=5 bank=2 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459379 p=1 tid=6 bank=3 ent=0 fu=3 rd=10 prs1=59 prs2=0 prd=41 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459385 p=0 tid=7 bank=4 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459389 port=0 tid=6 prd=41 cmt=0
+[disp] wbclr c=27459395 port=0 tid=7 prd=20 cmt=0
+[disp] wbclr c=27459395 port=5 tid=6 prd=41 cmt=1
+[disp] wbclr c=27459396 port=4 tid=7 prd=20 cmt=1
+[smt-flow] control cycle=27459404 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27459407 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27459436 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27459441 port=0 id=15 gen=243413 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459442 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27459461 port=0 id=15 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c358 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27459451 port=0 id=15 gen=243413 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27459451 port=0 id=15 gen=243413 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c370 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27459453 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27459461 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27459463 p=0 tid=20 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459469 p=0 tid=22 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459469 p=1 tid=23 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459473 port=0 tid=20 prd=18 cmt=0
+[disp] wbclr c=27459479 port=0 tid=22 prd=24 cmt=0
+[smt-flow] control cycle=27459482 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27459482 port=5 tid=20 prd=18 cmt=1
+[disp] wbclr c=27459483 port=5 tid=22 prd=24 cmt=1
+[smt-flow] control cycle=27459485 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27459487 port=0 id=26 gen=236827 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459488 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27459489 port=1 id=26 gen=236827 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27459513 p=0 tid=30 bank=2 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459519 p=0 tid=0 bank=4 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459529 port=0 tid=0 prd=20 cmt=0
+[disp] wbclr c=27459530 port=4 tid=0 prd=20 cmt=1
+[smt-flow] control cycle=27459538 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27459541 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[disp] alloc c=27459560 p=0 tid=6 bank=4 ent=0 fu=4 rd=0 prs1=39 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459570 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[disp] wbclr c=27459570 port=0 tid=6 prd=0 cmt=0
+[smt-flow] alloc cycle=27459575 port=0 id=8 gen=244708 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27459576 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27459595 port=0 id=8 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c370 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27459585 port=0 id=8 gen=244708 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27459585 port=0 id=8 gen=244708 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c388 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27459587 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27459595 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27459597 p=0 tid=13 bank=6 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459603 p=0 tid=15 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459603 p=1 tid=16 bank=1 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459607 port=0 tid=13 prd=18 cmt=0
+[disp] wbclr c=27459613 port=0 tid=15 prd=24 cmt=0
+[smt-flow] control cycle=27459616 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8080010a
+[disp] alloc c=27459641 p=0 tid=21 bank=0 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459641 p=1 tid=22 bank=1 ent=0 fu=4 rd=1 prs1=18 prs2=0 prd=49 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459651 port=0 tid=21 prd=18 cmt=0
+[disp] wbclr c=27459652 port=4 tid=21 prd=18 cmt=1
+[disp] alloc c=27459653 p=0 tid=24 bank=4 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459657 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800118
+[smt-flow] control cycle=27459661 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e8f4
+[disp] alloc c=27459680 p=0 tid=26 bank=6 ent=0 fu=3 rd=2 prs1=57 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459680 p=1 tid=27 bank=7 ent=0 fu=2 rd=0 prs1=18 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27459686 p=0 tid=28 bank=0 ent=0 fu=2 rd=0 prs1=18 prs2=10 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27459686 p=1 tid=29 bank=1 ent=0 fu=2 rd=0 prs1=18 prs2=63 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459690 port=0 tid=26 prd=18 cmt=0
+[disp] wbclr c=27459690 port=4 tid=26 prd=18 cmt=1
+[disp] alloc c=27459692 p=0 tid=30 bank=2 ent=0 fu=2 rd=0 prs1=18 prs2=49 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459692 p=1 tid=31 bank=3 ent=0 fu=3 rd=8 prs1=18 prs2=0 prd=59 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459698 p=0 tid=0 bank=4 ent=0 fu=3 rd=9 prs1=0 prs2=71 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459704 p=0 tid=2 bank=6 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459704 p=1 tid=3 bank=7 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=41 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27459708 port=0 tid=0 prd=20 cmt=0
+[disp] alloc c=27459710 p=0 tid=4 bank=0 ent=0 fu=3 rd=14 prs1=20 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459714 port=0 tid=2 prd=24 cmt=0
+[disp] alloc c=27459716 p=0 tid=6 bank=2 ent=1 fu=3 rd=11 prs1=0 prs2=57 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459720 port=3 tid=4 prd=26 cmt=0
+[smt-flow] control cycle=27459723 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f30
+[disp] kill c=27459723 port=0 tid=6 why=staged_cancel
+[disp] wbclr c=27459724 port=4 tid=0 prd=20 cmt=1
+[disp] wbclr c=27459725 port=4 tid=2 prd=24 cmt=1
+[disp] alloc c=27459762 p=0 tid=14 bank=2 ent=0 fu=3 rd=6 prs1=67 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459772 port=0 tid=14 prd=24 cmt=0
+[disp] alloc c=27459774 p=0 tid=16 bank=6 ent=0 fu=1 rd=5 prs1=24 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459778 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459780 p=0 tid=18 bank=0 ent=0 fu=3 rd=6 prs1=24 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459783 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459783 port=5 tid=14 prd=24 cmt=1
+[disp] wbclr c=27459790 port=0 tid=18 prd=26 cmt=0
+[disp] alloc c=27459792 p=0 tid=20 bank=4 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459796 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459798 p=0 tid=22 bank=6 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459799 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459799 port=5 tid=18 prd=26 cmt=1
+[disp] alloc c=27459810 p=0 tid=24 bank=2 ent=0 fu=1 rd=5 prs1=10 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459810 p=1 tid=25 bank=3 ent=0 fu=4 rd=0 prs1=24 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459814 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27459817 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459826 port=2 tid=24 prd=24 cmt=0
+[disp] wbclr c=27459826 port=4 tid=24 prd=24 cmt=1
+[disp] alloc c=27459828 p=0 tid=28 bank=0 ent=0 fu=1 rd=5 prs1=6 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459828 p=1 tid=29 bank=1 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459832 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27459835 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459844 port=2 tid=28 prd=26 cmt=0
+[disp] wbclr c=27459844 port=4 tid=28 prd=26 cmt=1
+[smt-flow] control cycle=27459850 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459852 p=0 tid=2 bank=0 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459853 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459862 port=0 tid=2 prd=24 cmt=0
+[disp] alloc c=27459864 p=0 tid=4 bank=4 ent=0 fu=1 rd=5 prs1=24 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459868 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459870 p=0 tid=6 bank=6 ent=0 fu=3 rd=6 prs1=24 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459871 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459871 port=5 tid=2 prd=24 cmt=1
+[disp] wbclr c=27459880 port=0 tid=6 prd=26 cmt=0
+[disp] alloc c=27459882 p=0 tid=8 bank=2 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459886 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27459888 p=0 tid=10 bank=4 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27459889 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459889 port=5 tid=6 prd=26 cmt=1
+[disp] alloc c=27459900 p=0 tid=12 bank=0 ent=0 fu=1 rd=5 prs1=10 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459900 p=1 tid=13 bank=1 ent=0 fu=4 rd=0 prs1=24 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459904 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27459907 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27459916 port=2 tid=12 prd=24 cmt=0
+[disp] wbclr c=27459916 port=4 tid=12 prd=24 cmt=1
+[disp] alloc c=27459918 p=0 tid=16 bank=6 ent=0 fu=1 rd=5 prs1=6 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27459918 p=1 tid=17 bank=7 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459922 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27459925 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] alloc c=27459949 p=0 tid=21 bank=4 ent=0 fu=3 rd=7 prs1=6 prs2=0 prd=26 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27459955 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e90c
+[disp] alloc c=27459974 p=0 tid=23 bank=0 ent=0 fu=3 rd=14 prs1=20 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27459984 port=0 tid=23 prd=26 cmt=0
+[disp] wbclr c=27459984 port=4 tid=23 prd=26 cmt=1
+[disp] alloc c=27460020 p=0 tid=1 bank=6 ent=0 fu=1 rd=1 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460020 p=1 tid=2 bank=7 ent=0 fu=1 rd=8 prs1=18 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460021 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27460026 p=0 tid=3 bank=0 ent=0 fu=1 rd=9 prs1=18 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460026 p=1 tid=4 bank=1 ent=0 fu=1 rd=18 prs1=18 prs2=0 prd=63 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460027 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27460029 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e94c
+[disp] alloc c=27460032 p=0 tid=5 bank=2 ent=0 fu=3 rd=10 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460032 p=1 tid=6 bank=3 ent=0 fu=3 rd=2 prs1=18 prs2=0 prd=49 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460042 port=0 tid=5 prd=26 cmt=0
+[disp] wbclr c=27460042 port=2 tid=3 prd=2 cmt=0
+[disp] wbclr c=27460042 port=3 tid=6 prd=49 cmt=0
+[disp] wbclr c=27460042 port=4 tid=3 prd=2 cmt=1
+[disp] wbclr c=27460045 port=5 tid=5 prd=26 cmt=1
+[disp] wbclr c=27460046 port=4 tid=6 prd=49 cmt=1
+[smt-flow] control cycle=27460048 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800116
+[disp] alloc c=27460067 p=0 tid=9 bank=0 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460077 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] alloc c=27460078 p=0 tid=10 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460084 p=0 tid=12 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460084 p=1 tid=13 bank=5 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460088 port=0 tid=10 prd=18 cmt=0
+[disp] wbclr c=27460088 port=4 tid=10 prd=18 cmt=1
+[disp] wbclr c=27460094 port=0 tid=12 prd=20 cmt=0
+[disp] wbclr c=27460094 port=4 tid=12 prd=20 cmt=1
+[smt-flow] control cycle=27460100 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460102 port=0 id=16 gen=243336 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460102 p=0 tid=16 bank=2 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460103 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460104 port=1 id=16 gen=243336 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27460128 p=0 tid=20 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460134 p=0 tid=22 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460144 port=0 tid=22 prd=20 cmt=0
+[disp] wbclr c=27460145 port=4 tid=22 prd=20 cmt=1
+[smt-flow] control cycle=27460153 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460156 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27460185 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460190 port=0 id=30 gen=236397 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460190 p=0 tid=30 bank=4 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460191 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460210 port=0 id=30 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c388 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460200 port=0 id=30 gen=236397 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460200 port=0 id=30 gen=236397 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c3a0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27460202 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27460206 p=0 tid=1 bank=0 ent=0 fu=1 rd=15 prs1=10 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460206 p=1 tid=2 bank=1 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27460210 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460216 p=0 tid=3 bank=2 ent=0 fu=1 rd=11 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460222 p=0 tid=5 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460222 p=1 tid=6 bank=5 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460222 port=2 tid=1 prd=2 cmt=0
+[disp] wbclr c=27460222 port=4 tid=1 prd=2 cmt=1
+[smt-flow] control cycle=27460231 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff808000fa
+[disp] wbclr c=27460232 port=2 tid=3 prd=18 cmt=0
+[disp] kill c=27460232 bank=5 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27460250 p=0 tid=8 bank=0 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460256 p=0 tid=10 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460256 p=1 tid=11 bank=3 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460260 port=0 tid=8 prd=18 cmt=0
+[disp] wbclr c=27460260 port=4 tid=8 prd=18 cmt=1
+[disp] wbclr c=27460266 port=0 tid=10 prd=24 cmt=0
+[disp] wbclr c=27460266 port=4 tid=10 prd=24 cmt=1
+[disp] alloc c=27460273 p=0 tid=14 bank=6 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460275 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ea0
+[disp] alloc c=27460279 p=0 tid=16 bank=0 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460289 port=0 tid=16 prd=26 cmt=0
+[disp] wbclr c=27460289 port=2 tid=14 prd=20 cmt=0
+[disp] wbclr c=27460289 port=4 tid=14 prd=20 cmt=1
+[disp] wbclr c=27460290 port=4 tid=16 prd=26 cmt=1
+[smt-flow] control cycle=27460298 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460301 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800106
+[smt-flow] control cycle=27460312 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460317 port=0 id=22 gen=237184 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27460318 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460337 port=0 id=22 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c3a0 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460327 port=0 id=22 gen=237184 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460327 port=0 id=22 gen=237184 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c3b8 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27460329 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27460337 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460339 p=0 tid=27 bank=0 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460345 p=0 tid=29 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460345 p=1 tid=30 bank=3 ent=0 fu=4 rd=1 prs1=24 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460349 port=0 tid=27 prd=18 cmt=0
+[disp] wbclr c=27460355 port=0 tid=29 prd=24 cmt=0
+[smt-flow] control cycle=27460358 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27460358 port=5 tid=27 prd=18 cmt=1
+[disp] wbclr c=27460359 port=5 tid=29 prd=24 cmt=1
+[smt-flow] control cycle=27460361 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460363 port=0 id=1 gen=245095 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460363 p=0 tid=1 bank=0 ent=0 fu=3 rd=9 prs1=16 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460364 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460365 port=1 id=1 gen=245095 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27460394 p=0 tid=5 bank=4 ent=0 fu=1 rd=6 prs1=18 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460394 p=1 tid=6 bank=5 ent=0 fu=3 rd=10 prs1=71 prs2=0 prd=45 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460400 p=0 tid=7 bank=6 ent=0 fu=3 rd=11 prs1=18 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460404 port=0 tid=6 prd=45 cmt=0
+[disp] wbclr c=27460410 port=0 tid=7 prd=24 cmt=0
+[disp] wbclr c=27460410 port=2 tid=5 prd=2 cmt=0
+[disp] wbclr c=27460410 port=4 tid=5 prd=2 cmt=1
+[disp] wbclr c=27460410 port=5 tid=6 prd=45 cmt=1
+[disp] wbclr c=27460411 port=4 tid=7 prd=24 cmt=1
+[disp] alloc c=27460412 p=0 tid=9 bank=2 ent=0 fu=3 rd=10 prs1=57 prs2=2 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460419 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[disp] wbclr c=27460422 port=0 tid=9 prd=26 cmt=0
+[disp] wbclr c=27460422 port=4 tid=9 prd=26 cmt=1
+[disp] alloc c=27460424 p=0 tid=11 bank=6 ent=0 fu=3 rd=7 prs1=26 prs2=24 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460428 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[disp] alloc c=27460447 p=0 tid=13 bank=0 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460457 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460462 port=0 id=15 gen=243419 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460462 p=0 tid=15 bank=4 ent=0 fu=3 rd=9 prs1=16 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460463 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460482 port=0 id=15 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c3b8 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460472 port=0 id=15 gen=243419 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460472 port=0 id=15 gen=243419 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c3d0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27460472 p=0 tid=17 bank=6 ent=0 fu=4 rd=0 prs1=18 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460472 port=0 tid=15 prd=18 cmt=0
+[disp] wbclr c=27460472 port=4 tid=15 prd=18 cmt=1
+[smt-flow] control cycle=27460474 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27460478 p=0 tid=18 bank=0 ent=0 fu=1 rd=15 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460482 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460484 p=0 tid=20 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460494 port=0 tid=20 prd=20 cmt=0
+[smt-flow] control cycle=27460503 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27460503 port=5 tid=20 prd=20 cmt=1
+[smt-flow] control cycle=27460506 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460508 port=0 id=26 gen=236833 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460508 p=0 tid=26 bank=2 ent=0 fu=3 rd=9 prs1=18 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460509 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460510 port=1 id=26 gen=236833 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27460534 p=0 tid=30 bank=6 ent=0 fu=1 rd=6 prs1=20 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460540 p=0 tid=0 bank=0 ent=0 fu=3 rd=11 prs1=20 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460550 port=0 tid=0 prd=24 cmt=0
+[disp] wbclr c=27460551 port=4 tid=0 prd=24 cmt=1
+[disp] alloc c=27460558 p=0 tid=4 bank=6 ent=0 fu=3 rd=7 prs1=39 prs2=24 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27460559 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460562 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[disp] alloc c=27460581 p=0 tid=6 bank=0 ent=0 fu=4 rd=0 prs1=39 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460591 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[disp] wbclr c=27460591 port=0 tid=6 prd=0 cmt=0
+[smt-flow] alloc cycle=27460596 port=0 id=8 gen=244714 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460596 p=0 tid=8 bank=4 ent=0 fu=3 rd=9 prs1=18 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460597 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460616 port=0 id=8 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c3d0 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460606 port=0 id=8 gen=244714 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460606 port=0 id=8 gen=244714 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c3e8 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27460606 p=0 tid=10 bank=6 ent=0 fu=4 rd=0 prs1=2 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460606 port=0 tid=8 prd=2 cmt=0
+[disp] wbclr c=27460606 port=4 tid=8 prd=2 cmt=1
+[smt-flow] control cycle=27460608 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27460612 p=0 tid=11 bank=0 ent=0 fu=1 rd=15 prs1=2 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460612 p=1 tid=12 bank=1 ent=0 fu=4 rd=0 prs1=18 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27460616 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460618 p=0 tid=13 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460624 p=0 tid=15 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460624 p=1 tid=16 bank=5 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460628 port=0 tid=13 prd=20 cmt=0
+[disp] wbclr c=27460628 port=2 tid=11 prd=18 cmt=0
+[disp] wbclr c=27460628 port=4 tid=11 prd=18 cmt=1
+[disp] wbclr c=27460634 port=0 tid=15 prd=26 cmt=0
+[smt-flow] control cycle=27460637 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27460637 port=5 tid=13 prd=20 cmt=1
+[disp] wbclr c=27460638 port=5 tid=15 prd=26 cmt=1
+[smt-flow] control cycle=27460640 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460642 port=0 id=19 gen=240841 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460642 p=0 tid=19 bank=2 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460643 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460644 port=1 id=19 gen=240841 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27460668 p=0 tid=23 bank=6 ent=0 fu=1 rd=6 prs1=20 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460674 p=0 tid=25 bank=0 ent=0 fu=3 rd=11 prs1=20 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460684 port=0 tid=25 prd=24 cmt=0
+[disp] wbclr c=27460685 port=4 tid=25 prd=24 cmt=1
+[smt-flow] control cycle=27460693 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460696 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27460725 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460730 port=0 id=1 gen=245097 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460730 p=0 tid=1 bank=4 ent=0 fu=3 rd=9 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460731 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460750 port=0 id=1 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c3e8 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460740 port=0 id=1 gen=245097 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460740 port=0 id=1 gen=245097 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c400 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27460742 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27460746 p=0 tid=4 bank=0 ent=0 fu=1 rd=15 prs1=10 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460746 p=1 tid=5 bank=1 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27460750 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460752 p=0 tid=6 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460758 p=0 tid=8 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460758 p=1 tid=9 bank=5 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460762 port=0 tid=6 prd=20 cmt=0
+[disp] wbclr c=27460762 port=2 tid=4 prd=2 cmt=0
+[disp] wbclr c=27460762 port=4 tid=4 prd=2 cmt=1
+[disp] wbclr c=27460768 port=0 tid=8 prd=26 cmt=0
+[smt-flow] control cycle=27460771 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27460771 port=5 tid=6 prd=20 cmt=1
+[disp] wbclr c=27460772 port=5 tid=8 prd=26 cmt=1
+[smt-flow] control cycle=27460774 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460776 port=0 id=12 gen=244500 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460776 p=0 tid=12 bank=2 ent=0 fu=3 rd=9 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460777 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460778 port=1 id=12 gen=244500 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] alloc c=27460802 p=0 tid=16 bank=6 ent=0 fu=1 rd=6 prs1=20 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460808 p=0 tid=18 bank=0 ent=0 fu=3 rd=11 prs1=20 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460818 port=0 tid=18 prd=24 cmt=0
+[disp] wbclr c=27460818 port=2 tid=16 prd=18 cmt=0
+[disp] wbclr c=27460818 port=4 tid=16 prd=18 cmt=1
+[disp] wbclr c=27460819 port=4 tid=18 prd=24 cmt=1
+[smt-flow] control cycle=27460827 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460830 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27460859 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460864 port=0 id=26 gen=236835 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-flow] control cycle=27460865 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27460884 port=0 id=26 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c400 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27460874 port=0 id=26 gen=236835 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27460874 port=0 id=26 gen=236835 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c418 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=27460876 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[smt-flow] control cycle=27460884 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27460886 p=0 tid=31 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460892 p=0 tid=1 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460892 p=1 tid=2 bank=5 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27460896 port=0 tid=31 prd=20 cmt=0
+[disp] wbclr c=27460902 port=0 tid=1 prd=26 cmt=0
+[smt-flow] control cycle=27460905 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27460905 port=5 tid=31 prd=20 cmt=1
+[disp] wbclr c=27460906 port=5 tid=1 prd=26 cmt=1
+[smt-flow] control cycle=27460908 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460910 port=0 id=5 gen=244805 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460910 p=0 tid=5 bank=2 ent=0 fu=3 rd=9 prs1=16 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460910 p=1 tid=6 bank=3 ent=0 fu=4 rd=0 prs1=0 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460911 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657ea0
+[smt-flow] retire cycle=27460912 port=1 id=5 gen=244805 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=1 issued=1 drop=1 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[disp] kill c=27460913 bank=3 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27460936 p=0 tid=9 bank=6 ent=0 fu=1 rd=6 prs1=20 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27460942 p=0 tid=11 bank=0 ent=0 fu=3 rd=11 prs1=20 prs2=0 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27460952 port=0 tid=11 prd=24 cmt=0
+[disp] wbclr c=27460952 port=2 tid=9 prd=2 cmt=0
+[disp] wbclr c=27460952 port=4 tid=9 prd=2 cmt=1
+[disp] wbclr c=27460953 port=4 tid=11 prd=24 cmt=1
+[disp] alloc c=27460960 p=0 tid=15 bank=6 ent=0 fu=3 rd=7 prs1=39 prs2=24 prd=18 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27460961 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[smt-flow] control cycle=27460964 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800106
+[smt-flow] control cycle=27460993 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27460998 port=0 id=19 gen=240843 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27460998 p=0 tid=19 bank=4 ent=0 fu=3 rd=9 prs1=16 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27460999 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27461018 port=0 id=19 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c418 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27461008 port=0 id=19 gen=240843 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27461008 port=0 id=19 gen=240843 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c430 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27461008 p=0 tid=21 bank=6 ent=0 fu=4 rd=0 prs1=18 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461008 port=0 tid=19 prd=18 cmt=0
+[disp] wbclr c=27461008 port=4 tid=19 prd=18 cmt=1
+[smt-flow] control cycle=27461010 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27461014 p=0 tid=22 bank=0 ent=0 fu=1 rd=15 prs1=18 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461018 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27461020 p=0 tid=24 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461026 p=0 tid=26 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461026 p=1 tid=27 bank=5 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=57 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461030 port=0 tid=24 prd=20 cmt=0
+[disp] wbclr c=27461036 port=0 tid=26 prd=26 cmt=0
+[disp] alloc c=27461038 p=0 tid=30 bank=0 ent=0 fu=1 rd=6 prs1=20 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461039 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000fa
+[disp] wbclr c=27461039 port=5 tid=24 prd=20 cmt=1
+[disp] wbclr c=27461040 port=5 tid=26 prd=26 cmt=1
+[disp] alloc c=27461044 p=0 tid=0 bank=2 ent=0 fu=3 rd=11 prs1=20 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461045 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ea0
+[disp] alloc c=27461050 p=0 tid=2 bank=4 ent=0 fu=3 rd=10 prs1=41 prs2=10 prd=24 rs1_rdy=1 rs2_rdy=0 rs3_rdy=1 busy_prs1=0 busy_prs2=1
+[disp] alloc c=27461062 p=0 tid=4 bank=0 ent=0 fu=4 rd=0 prs1=24 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461063 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657ebc
+[disp] wbclr c=27461063 port=3 tid=2 prd=24 cmt=0
+[disp] wbclr c=27461063 port=5 tid=2 prd=24 cmt=1
+[smt-flow] control cycle=27461066 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800106
+[smt-flow] control cycle=27461072 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800108
+[smt-flow] alloc cycle=27461076 port=0 id=6 gen=244741 hart=0 pc=ffffffff80800142 insn=000004e1 fu=3 op=0 rd=9 rs1=9 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=27461076 p=0 tid=6 bank=4 ent=0 fu=3 rd=9 prs1=18 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461078 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800142
+[smt-flow] operands time=27461096 port=0 id=6 hart=0 pc=ffffffff80800142 fu=3 a=ffffffff80a0c430 b=0000000000000018 imm=0000000000000018 forward=00
+[smt-flow] retire cycle=27461086 port=0 id=6 gen=244741 hart=0 pc=ffffffff80800142 rd=9 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=27461086 port=0 id=6 gen=244741 hart=0 pc=ffffffff80800142 issued=1 cancelled=0 data=ffffffff80a0c448 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] alloc c=27461086 p=0 tid=8 bank=6 ent=0 fu=4 rd=0 prs1=2 prs2=42 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461086 port=0 tid=6 prd=2 cmt=0
+[disp] wbclr c=27461086 port=4 tid=6 prd=2 cmt=1
+[smt-flow] control cycle=27461088 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f2
+[disp] alloc c=27461092 p=0 tid=9 bank=0 ent=0 fu=1 rd=15 prs1=2 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461092 p=1 tid=10 bank=1 ent=0 fu=4 rd=0 prs1=18 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461096 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff808000f6
+[disp] alloc c=27461098 p=0 tid=11 bank=2 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461104 p=0 tid=13 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461104 p=1 tid=14 bank=5 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461108 port=0 tid=11 prd=20 cmt=0
+[disp] wbclr c=27461108 port=2 tid=9 prd=18 cmt=0
+[disp] wbclr c=27461108 port=4 tid=9 prd=18 cmt=1
+[disp] wbclr c=27461114 port=0 tid=13 prd=26 cmt=0
+[smt-flow] control cycle=27461117 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8080010a
+[disp] alloc c=27461136 p=0 tid=17 bank=2 ent=0 fu=1 rd=11 prs1=2 prs2=0 prd=16 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461142 p=0 tid=19 bank=4 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461142 p=1 tid=20 bank=5 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=59 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461152 port=0 tid=19 prd=20 cmt=0
+[disp] wbclr c=27461153 port=4 tid=19 prd=20 cmt=1
+[disp] alloc c=27461154 p=0 tid=22 bank=0 ent=0 fu=3 rd=11 prs1=0 prs2=44 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461158 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800118
+[smt-flow] control cycle=27461162 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e8f4
+[disp] alloc c=27461181 p=0 tid=24 bank=2 ent=0 fu=3 rd=2 prs1=49 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461181 p=1 tid=25 bank=3 ent=0 fu=2 rd=0 prs1=20 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27461187 p=0 tid=26 bank=4 ent=0 fu=2 rd=0 prs1=20 prs2=2 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27461187 p=1 tid=27 bank=5 ent=0 fu=2 rd=0 prs1=20 prs2=63 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461191 port=0 tid=24 prd=20 cmt=0
+[disp] wbclr c=27461191 port=4 tid=24 prd=20 cmt=1
+[disp] alloc c=27461193 p=0 tid=28 bank=6 ent=0 fu=2 rd=0 prs1=20 prs2=59 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461193 p=1 tid=29 bank=7 ent=0 fu=3 rd=8 prs1=20 prs2=0 prd=57 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461199 p=0 tid=30 bank=0 ent=0 fu=3 rd=9 prs1=0 prs2=71 prd=24 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461205 p=0 tid=0 bank=2 ent=0 fu=3 rd=1 prs1=0 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461205 p=1 tid=1 bank=3 ent=0 fu=4 rd=1 prs1=26 prs2=0 prd=45 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461209 port=0 tid=30 prd=24 cmt=0
+[disp] alloc c=27461211 p=0 tid=2 bank=4 ent=0 fu=3 rd=14 prs1=24 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27461215 port=0 tid=0 prd=26 cmt=0
+[disp] alloc c=27461223 p=0 tid=6 bank=0 ent=0 fu=3 rd=12 prs1=0 prs2=0 prd=34 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461224 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f30
+[disp] wbclr c=27461225 port=4 tid=30 prd=24 cmt=1
+[disp] wbclr c=27461226 port=4 tid=0 prd=26 cmt=1
+[disp] kill c=27461226 bank=0 ent=0 tid=6 why=vanish canc=1 flush=0
+[disp] alloc c=27461249 p=0 tid=10 bank=4 ent=0 fu=1 rd=5 prs1=67 prs2=0 prd=2 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27461249 p=1 tid=11 bank=5 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] alloc c=27461255 p=0 tid=12 bank=6 ent=0 fu=3 rd=6 prs1=67 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27461265 port=0 tid=12 prd=26 cmt=0
+[disp] alloc c=27461267 p=0 tid=14 bank=2 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] wbclr c=27461267 port=2 tid=10 prd=2 cmt=0
+[disp] wbclr c=27461267 port=4 tid=10 prd=2 cmt=1
+[smt-flow] control cycle=27461271 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461273 p=0 tid=16 bank=4 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461276 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461276 port=5 tid=12 prd=26 cmt=1
+[smt-flow] control cycle=27461289 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461291 p=0 tid=20 bank=2 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461292 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461301 port=0 tid=20 prd=2 cmt=0
+[disp] alloc c=27461303 p=0 tid=22 bank=6 ent=0 fu=1 rd=5 prs1=2 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461303 p=1 tid=23 bank=7 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461307 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461309 p=0 tid=24 bank=0 ent=0 fu=3 rd=6 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461310 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461310 port=5 tid=20 prd=2 cmt=1
+[disp] wbclr c=27461319 port=2 tid=22 prd=26 cmt=0
+[disp] wbclr c=27461319 port=4 tid=22 prd=26 cmt=1
+[smt-flow] control cycle=27461325 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27461328 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] alloc c=27461339 p=0 tid=30 bank=2 ent=0 fu=1 rd=5 prs1=32 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461339 p=1 tid=31 bank=3 ent=0 fu=4 rd=0 prs1=2 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461343 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461345 p=0 tid=0 bank=4 ent=0 fu=3 rd=6 prs1=32 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461346 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461355 port=0 tid=0 prd=26 cmt=0
+[disp] wbclr c=27461355 port=2 tid=30 prd=2 cmt=0
+[disp] wbclr c=27461355 port=4 tid=30 prd=2 cmt=1
+[disp] alloc c=27461357 p=0 tid=2 bank=0 ent=0 fu=1 rd=5 prs1=26 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461361 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461363 p=0 tid=4 bank=2 ent=0 fu=3 rd=6 prs1=26 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461364 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461364 port=5 tid=0 prd=26 cmt=1
+[disp] alloc c=27461375 p=0 tid=6 bank=6 ent=0 fu=1 rd=5 prs1=30 prs2=0 prd=32 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461379 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461381 p=0 tid=8 bank=0 ent=0 fu=3 rd=6 prs1=30 prs2=0 prd=2 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461382 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461391 port=0 tid=8 prd=2 cmt=0
+[disp] wbclr c=27461391 port=2 tid=6 prd=32 cmt=0
+[disp] wbclr c=27461391 port=4 tid=6 prd=32 cmt=1
+[disp] alloc c=27461393 p=0 tid=10 bank=4 ent=0 fu=1 rd=5 prs1=2 prs2=0 prd=26 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461393 p=1 tid=11 bank=5 ent=0 fu=4 rd=0 prs1=26 prs2=0 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461397 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[disp] alloc c=27461399 p=0 tid=12 bank=6 ent=0 fu=3 rd=6 prs1=2 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461400 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f3e
+[disp] wbclr c=27461400 port=5 tid=8 prd=2 cmt=1
+[disp] wbclr c=27461409 port=2 tid=10 prd=26 cmt=0
+[disp] wbclr c=27461409 port=4 tid=10 prd=26 cmt=1
+[smt-flow] control cycle=27461415 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80657f36
+[smt-flow] control cycle=27461418 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80657f42
+[disp] alloc c=27461436 p=0 tid=17 bank=6 ent=0 fu=3 rd=10 prs1=2 prs2=71 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461448 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e90c
+[disp] alloc c=27461467 p=0 tid=21 bank=4 ent=0 fu=3 rd=14 prs1=24 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461513 p=0 tid=31 bank=2 ent=0 fu=1 rd=1 prs1=20 prs2=0 prd=8 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461513 p=1 tid=0 bank=3 ent=0 fu=1 rd=8 prs1=20 prs2=0 prd=67 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461514 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27461519 p=0 tid=1 bank=4 ent=0 fu=1 rd=9 prs1=20 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461519 p=1 tid=2 bank=5 ent=0 fu=1 rd=18 prs1=20 prs2=0 prd=63 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461520 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461522 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e92e
+[disp] alloc c=27461558 p=0 tid=6 bank=2 ent=0 fu=1 rd=14 prs1=6 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461560 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461564 p=1 tid=8 bank=5 ent=0 fu=4 rd=0 prs1=18 prs2=16 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461574 port=2 tid=6 prd=18 cmt=0
+[disp] wbclr c=27461574 port=4 tid=6 prd=18 cmt=1
+[disp] alloc c=27461576 p=0 tid=10 bank=0 ent=0 fu=4 rd=0 prs1=18 prs2=30 prd=0 rs1_rdy=1 rs2_rdy=0 rs3_rdy=1 busy_prs1=0 busy_prs2=1
+[disp] alloc c=27461582 p=0 tid=11 bank=2 ent=0 fu=1 rd=1 prs1=20 prs2=0 prd=32 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461582 p=1 tid=12 bank=3 ent=0 fu=1 rd=8 prs1=20 prs2=0 prd=71 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461583 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27461588 p=0 tid=13 bank=4 ent=0 fu=1 rd=9 prs1=20 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461588 p=1 tid=14 bank=5 ent=0 fu=1 rd=18 prs1=20 prs2=0 prd=69 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461589 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461591 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e92e
+[smt-flow] control cycle=27461628 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461650 p=0 tid=23 bank=2 ent=0 fu=3 rd=15 prs1=10 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461651 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[disp] alloc c=27461656 p=0 tid=25 bank=4 ent=0 fu=4 rd=0 prs1=18 prs2=34 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461657 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461659 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[disp] alloc c=27461662 p=0 tid=26 bank=6 ent=0 fu=1 rd=14 prs1=18 prs2=0 prd=30 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461662 port=0 tid=23 prd=18 cmt=0
+[disp] wbclr c=27461662 port=4 tid=23 prd=18 cmt=1
+[smt-flow] control cycle=27461671 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461686 p=0 tid=31 bank=6 ent=0 fu=3 rd=15 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461687 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461693 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461695 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[smt-flow] control cycle=27461707 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461710 p=1 tid=6 bank=7 ent=0 fu=4 rd=0 prs1=8 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=0 rs3_rdy=1 busy_prs1=1 busy_prs2=1
+[disp] alloc c=27461716 p=0 tid=7 bank=0 ent=0 fu=3 rd=15 prs1=6 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461722 p=0 tid=9 bank=2 ent=0 fu=4 rd=0 prs1=18 prs2=34 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461723 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461726 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461728 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[disp] alloc c=27461728 p=0 tid=10 bank=4 ent=0 fu=1 rd=14 prs1=18 prs2=0 prd=10 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461728 port=0 tid=6 prd=0 cmt=0
+[disp] wbclr c=27461731 port=0 tid=7 prd=18 cmt=0
+[disp] wbclr c=27461731 port=4 tid=7 prd=18 cmt=1
+[smt-flow] control cycle=27461740 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461746 p=0 tid=15 bank=2 ent=0 fu=3 rd=15 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461753 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461756 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461758 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[smt-flow] control cycle=27461770 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461776 p=0 tid=23 bank=4 ent=0 fu=3 rd=15 prs1=6 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461782 p=0 tid=25 bank=6 ent=0 fu=4 rd=0 prs1=18 prs2=34 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461783 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461786 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461788 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[disp] alloc c=27461788 p=0 tid=26 bank=0 ent=0 fu=1 rd=14 prs1=18 prs2=0 prd=10 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461791 port=0 tid=23 prd=18 cmt=0
+[disp] wbclr c=27461791 port=4 tid=23 prd=18 cmt=1
+[smt-flow] control cycle=27461800 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461806 p=0 tid=31 bank=6 ent=0 fu=3 rd=15 prs1=18 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461813 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461816 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461818 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[smt-flow] control cycle=27461830 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e91a
+[disp] alloc c=27461830 p=1 tid=6 bank=7 ent=0 fu=4 rd=0 prs1=8 prs2=67 prd=0 rs1_rdy=0 rs2_rdy=0 rs3_rdy=1 busy_prs1=1 busy_prs2=1
+[disp] alloc c=27461836 p=0 tid=7 bank=0 ent=0 fu=3 rd=15 prs1=6 prs2=0 prd=18 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461842 p=0 tid=9 bank=2 ent=0 fu=4 rd=0 prs1=18 prs2=34 prd=0 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461843 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92a
+[smt-flow] control cycle=27461846 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e926
+[smt-flow] control cycle=27461848 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff8002e92e
+[disp] alloc c=27461848 p=0 tid=10 bank=4 ent=0 fu=1 rd=14 prs1=18 prs2=0 prd=10 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461848 port=0 tid=6 prd=0 cmt=0
+[disp] wbclr c=27461851 port=0 tid=7 prd=18 cmt=0
+[disp] wbclr c=27461851 port=4 tid=7 prd=18 cmt=1
+[smt-flow] control cycle=27461860 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8002e936
+[disp] alloc c=27461878 p=0 tid=13 bank=2 ent=0 fu=1 rd=1 prs1=20 prs2=0 prd=6 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461884 p=0 tid=14 bank=4 ent=0 fu=1 rd=8 prs1=20 prs2=0 prd=10 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461884 p=1 tid=15 bank=5 ent=0 fu=1 rd=9 prs1=20 prs2=0 prd=69 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461890 p=0 tid=16 bank=6 ent=0 fu=1 rd=18 prs1=20 prs2=0 prd=30 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461896 p=0 tid=18 bank=0 ent=0 fu=3 rd=2 prs1=20 prs2=0 prd=32 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[smt-flow] control cycle=27461908 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800116
+[smt-flow] control cycle=27461937 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800118
+[disp] alloc c=27461955 p=0 tid=23 bank=0 ent=0 fu=1 rd=15 prs1=69 prs2=0 prd=20 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] alloc c=27461961 p=0 tid=25 bank=2 ent=0 fu=4 rd=1 prs1=20 prs2=0 prd=24 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[disp] wbclr c=27461971 port=2 tid=23 prd=20 cmt=0
+[disp] wbclr c=27461971 port=4 tid=23 prd=20 cmt=1
+[smt-flow] control cycle=27461977 flush=0 flush_unissued=0 resolve=1 mispredict=0 target=ffffffff80800120
+[disp] alloc c=27461979 p=0 tid=29 bank=0 ent=0 fu=3 rd=10 prs1=57 prs2=0 prd=18 rs1_rdy=0 rs2_rdy=1 rs3_rdy=1 busy_prs1=1 busy_prs2=0
+[smt-flow] control cycle=27461980 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff8081bf00
+[disp] wbclr c=27461980 port=0 tid=25 prd=24 cmt=0
+[disp] wbclr c=27461980 port=4 tid=25 prd=24 cmt=1
+

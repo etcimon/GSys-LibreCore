@@ -1,0 +1,1 @@
+for tag in netboot5 netboot6; do echo TAG=$tag; f=/opt/testharness/runs/hyp8-net-$tag-linuxboot/output/run-hyp8.log; wc -c $f; grep -aE '\[smt|cycle|progress|uart' $f | tail -12; echo BOOT tail; tail -6 $f; done

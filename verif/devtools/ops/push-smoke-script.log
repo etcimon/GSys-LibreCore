@@ -1,0 +1,4 @@
+[21:57:38.177 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5ojerqmr
+[21:57:38.706 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[21:57:39.523 th-proxy] push .devin-tmp\run-smoke-cv64.sh (551 bytes) -> ovh_calltorch:/opt/testharness/sim-isolated/net-speedcfg1/run-smoke-cv64.sh
+[21:57:40.180 th-proxy] push done in 0.657s (base64 fallback)

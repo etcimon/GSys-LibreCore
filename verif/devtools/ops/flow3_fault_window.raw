@@ -1,0 +1,168 @@
+[05:51:13.430 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-xuijc288
+[05:51:13.586 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+l=0 can_cap=1 recovering=0 r1_v=0 s2_v=1 res_vld=0 | free=34 busy=6 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823678 cnt=0 rd=00 wp=00 m0[v=0 fu=1 tid=13 slm=0] m1[v=0 fu=1 tid=14 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=1 ins_tid=20 ins_fu=1 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=13 slm=0]
+[lsqb-evt] c=29823678 insert tid=20 fu=1 wp=00 cnt=0             ok
+[ldst] c=29823678 st=0000000001 v=0 acc=0 lbf=0 ldb=00000110 dreq=0 gnt=0 rvld=0 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=13 va=ffffffff80a000b4 pa=00000081403ce0
+[ldfsm] c=29823678 st=0000000100->0000000001 tid=13 slm=0 dreq=0 gnt=0 rvld=0 kill=0 tv=0 exv=0 exptw=0 cnc=0 cmask=0 pop=0 fls=0
+[ldport] c=29823678 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] retire cycle=29823678 port=0 id=18 gen=255846 hart=0 pc=ffffffff8002e94c rd=1 result=0000000000000018 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=29823678 port=2 id=18 gen=255846 hart=0 pc=ffffffff8002e94c issued=1 cancelled=0 data=ffffffff80800116 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] wbclr c=29823678 port=2 tid=18 prd=8 cmt=0
+[disp] wbclr c=29823678 port=4 tid=18 prd=8 cmt=1
+[dsp] t=29823692 dv=11 dack=00 | cap=0 pub=1 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=01 gt0=22 gt1=23 sbe0=22 sbe1=23 dsbe0=24 dsbe1=25 | lane0 pc=ffffffff8002e958 fu=4 | gf=1 asg=0,0 bf=3,3,4,4,4,4,4,4 bk=0,0
+[dsp-stall] t=29823692 dv=11 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=0 | free=35 busy=5 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823679 cnt=1 rd=00 wp=01 m0[v=1 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=14 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=1 ins_tid=21 ins_fu=1 pld=1 pst=0 fls=0 out[v=1 fu=1 tid=20 slm=0]
+[lsqb-evt] c=29823679 insert tid=21 fu=1 wp=01 cnt=1             ok
+[lsqb-evt] c=29823679 pop_ld head_tid=20 head_fu=1
+[ldst] c=29823679 st=0000000001 v=1 acc=1 lbf=0 ldb=00000110 dreq=1 gnt=1 rvld=1 kill=0 tv=0 pop=1 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=1 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=20 va=ffffffff81203cd8 pa=00000081403ce0
+[ldport] c=29823679 dreq=1 gnt=1 tv=0 kill=0 rvld=1 did=0 rid=2
+[smt-probe] resp t=29823692 va=ffffffff8002e94c tok=3 take=1 kd=0 wv=1 wt=3 wpf=0 infl=1 ia=ffffffff8002e94c npc=ffffffff8002e950 act=0
+[dsp] t=29823693 dv=11 dack=01 | cap=0 pub=0 cango=0 | grpv=01 go=1 iqdack=01 done=1 | rg=00 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=24 dsbe1=25 | lane0 pc=ffffffff8002e958 fu=4 | gf=1 asg=2,0 bf=3,3,4,4,4,4,4,4 bk=1,0
+[dsp-stall] t=29823693 dv=11 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=0 grpv=01 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=0 | free=35 busy=5 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823680 cnt=1 rd=01 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=1 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=1 fu=1 tid=21 slm=0]
+[ldst] c=29823680 st=0000000100 v=1 acc=1 lbf=0 ldb=00000111 dreq=1 gnt=0 rvld=0 kill=0 tv=1 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=1 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=21 va=ffffffff81203cd0 pa=00000081403cd8
+[ldfsm] c=29823680 st=0000000001->0000000100 tid=21 slm=0 dreq=1 gnt=0 rvld=0 kill=0 tv=1 exv=0 exptw=0 cnc=0 cmask=0 pop=0 fls=0
+[ldport] c=29823680 dreq=1 gnt=0 tv=1 kill=0 rvld=0 did=3 rid=0
+[smt-flow] alloc cycle=29823680 port=0 id=24 gen=249572 hart=0 pc=ffffffff8002e958 insn=00008082 fu=4 op=19 rd=0 rs1=1 rs2=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[disp] alloc c=29823680 p=0 tid=24 bank=2 ent=0 fu=4 rd=0 prs1=8 prs2=0 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] busyset c=29823680 prd=0 tid=24
+[disp] take c=29823680 port=0 tid=22
+[disp] take c=29823680 port=1 tid=23
+[smt-flow] wt_lookup cycle=29823680 port=1 pa=00000081403cd8 hit=00 raw=717269003d67736d forward=00000000 be=00 result=717269003d67736d refill=0
+[dsp] t=29823694 dv=01 dack=00 | cap=1 pub=0 cango=1 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=0,0 bf=4,4,3,4,4,4,4,4 bk=0,0
+[lsqb] c=29823681 cnt=1 rd=01 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=1 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=1 fu=1 tid=21 slm=0]
+[ldst] c=29823681 st=0000000010 v=1 acc=1 lbf=0 ldb=00000011 dreq=1 gnt=0 rvld=0 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=1 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=1 tid=21 va=ffffffff81203cd0 pa=00000081403cd0
+[ldfsm] c=29823681 st=0000000100->0000000010 tid=21 slm=0 dreq=1 gnt=0 rvld=0 kill=0 tv=0 exv=0 exptw=0 cnc=0 cmask=0 pop=0 fls=0
+[ldport] c=29823681 dreq=1 gnt=0 tv=0 kill=0 rvld=0 did=2 rid=0
+[smt-flow] retire cycle=29823681 port=0 id=19 gen=253498 hart=0 pc=ffffffff8002e94e rd=8 result=0000000000000010 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=29823681 port=2 id=19 gen=253498 hart=0 pc=ffffffff8002e94e issued=1 cancelled=0 data=ffffffff81203d30 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-probe] req t=29823694 va=ffffffff8002e950 tok=0 k1=0 k2=0 act=0
+[disp] wbclr c=29823681 port=2 tid=19 prd=63 cmt=0
+[disp] wbclr c=29823681 port=4 tid=19 prd=63 cmt=1
+[disp] pop c=29823681 port=0 tid=22
+[disp] iro c=29823681 port=0 tid=22 v=1 ack=1
+[disp] pop c=29823681 port=1 tid=23
+[disp] iro c=29823681 port=1 tid=23 v=1 ack=1
+[smt-flow] operands time=29823694 port=0 id=22 hart=0 pc=ffffffff8002e954 fu=3 a=0000000000000000 b=0000000000000000 imm=0000000000000000 forward=00
+[smt-flow] operands time=29823694 port=1 id=23 hart=0 pc=ffffffff8002e956 fu=3 a=ffffffff81203cd0 b=0000000000000020 imm=0000000000000020 forward=00
+[dsp] t=29823695 dv=01 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=0,0 bf=4,4,3,4,4,4,4,4 bk=0,0
+[dsp-stall] t=29823695 dv=01 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=1 s2_v=0 res_vld=0 | free=36 busy=4 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823682 cnt=1 rd=01 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=1 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=1 pst=0 fls=0 out[v=1 fu=1 tid=21 slm=0]
+[lsqb-evt] c=29823682 pop_ld head_tid=21 head_fu=1
+[ldst] c=29823682 st=0000000010 v=1 acc=1 lbf=0 ldb=00000011 dreq=1 gnt=1 rvld=1 kill=0 tv=0 pop=1 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=1 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=1 tid=21 va=ffffffff81203cd0 pa=00000081403cd0
+[ldport] c=29823682 dreq=1 gnt=1 tv=0 kill=0 rvld=1 did=2 rid=0
+[dsp] t=29823696 dv=01 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=0,0 bf=4,4,3,4,4,4,4,4 bk=0,0
+[dsp-stall] t=29823696 dv=01 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=1 | free=36 busy=4 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823683 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldst] c=29823683 st=0000000100 v=0 acc=0 lbf=0 ldb=00000111 dreq=0 gnt=0 rvld=0 kill=0 tv=1 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=18 va=ffffffff81203ce8 pa=00000081403cd0
+[ldfsm] c=29823683 st=0000000010->0000000100 tid=18 slm=0 dreq=0 gnt=0 rvld=0 kill=0 tv=1 exv=0 exptw=0 cnc=0 cmask=0 pop=0 fls=0
+[ldport] c=29823683 dreq=0 gnt=0 tv=1 kill=0 rvld=0 did=3 rid=2
+[smt-flow] wt_lookup cycle=29823683 port=1 pa=00000081403cd0 hit=00 raw=717269003d67736d forward=00000000 be=00 result=717269003d67736d refill=0
+[dsp] t=29823697 dv=01 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=0,0 bf=4,4,3,4,4,4,4,4 bk=0,0
+[dsp-stall] t=29823697 dv=01 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=1 res_vld=0 | free=36 busy=4 of 72, bank0 free=12 (banks=2)
+[lsqb] c=29823684 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldst] c=29823684 st=0000000001 v=0 acc=0 lbf=0 ldb=00000110 dreq=0 gnt=0 rvld=0 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=18 va=ffffffff81203ce8 pa=00000081403cd0
+[ldfsm] c=29823684 st=0000000100->0000000001 tid=18 slm=0 dreq=0 gnt=0 rvld=0 kill=0 tv=0 exv=0 exptw=0 cnc=0 cmask=0 pop=0 fls=0
+[ldport] c=29823684 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] retire cycle=29823684 port=0 id=20 gen=250068 hart=0 pc=ffffffff8002e950 rd=9 result=0000000000000008 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=29823684 port=0 id=22 gen=249830 hart=0 pc=ffffffff8002e954 issued=1 cancelled=0 data=0000000000000000 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] wb cycle=29823684 port=2 id=20 gen=250068 hart=0 pc=ffffffff8002e950 issued=1 cancelled=0 data=ffffffff80a0c5e0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] wb cycle=29823684 port=3 id=23 gen=249736 hart=0 pc=ffffffff8002e956 issued=1 cancelled=0 data=ffffffff81203cf0 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-probe] req t=29823697 va=ffffffff8002e958 tok=1 k1=0 k2=0 act=0
+[smt-probe] resp t=29823697 va=ffffffff8002e950 tok=0 take=1 kd=0 wv=1 wt=0 wpf=0 infl=1 ia=ffffffff8002e950 npc=ffffffff8002e970 act=0
+[disp] wbclr c=29823684 port=0 tid=22 prd=18 cmt=0
+[disp] wbclr c=29823684 port=2 tid=20 prd=4 cmt=0
+[disp] wbclr c=29823684 port=3 tid=23 prd=53 cmt=0
+[disp] wbclr c=29823684 port=4 tid=20 prd=4 cmt=1
+[dsp] t=29823698 dv=01 dack=00 | cap=0 pub=1 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=01 gt0=24 gt1=25 sbe0=24 sbe1=25 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=0,0 bf=4,4,3,4,4,4,4,4 bk=0,0
+[dsp-stall] t=29823698 dv=01 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=0 | free=37 busy=1 of 72, bank0 free=13 (banks=2)
+[lsqb] c=29823685 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldst] c=29823685 st=0000000001 v=0 acc=0 lbf=0 ldb=00000100 dreq=0 gnt=0 rvld=1 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=18 va=ffffffff81203ce8 pa=00000081403cd0
+[ldport] c=29823685 dreq=0 gnt=0 tv=0 kill=0 rvld=1 did=0 rid=2
+[smt-flow] wb cycle=29823685 port=2 id=20 gen=250068 hart=0 pc=ffffffff8002e950 issued=0 cancelled=0 data=ffffffff80800116 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] wbclr c=29823685 port=2 tid=20 prd=4 cmt=0
+[dsp] t=29823699 dv=01 dack=01 | cap=0 pub=0 cango=0 | grpv=01 go=1 iqdack=01 done=1 | rg=00 gt0=25 gt1=26 sbe0=25 sbe1=26 dsbe0=25 dsbe1=26 | lane0 pc=ffffffff8002e95a fu=4 | gf=1 asg=4,0 bf=4,4,3,4,4,4,4,4 bk=1,0
+[dsp-stall] t=29823699 dv=01 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=0 grpv=01 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=0 | free=37 busy=1 of 72, bank0 free=13 (banks=2)
+[lsqb] c=29823686 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldst] c=29823686 st=0000000001 v=0 acc=0 lbf=0 ldb=00000100 dreq=0 gnt=0 rvld=0 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=18 va=ffffffff81203ce8 pa=00000081403cd0
+[ldport] c=29823686 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] alloc cycle=29823686 port=0 id=25 gen=248294 hart=0 pc=ffffffff8002e95a insn=fcc68ae3 fu=4 op=17 rd=0 rs1=13 rs2=12 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk24
+[smt-probe] req t=29823699 va=ffffffff8002e960 tok=2 k1=0 k2=0 act=0
+[smt-probe] resp t=29823699 va=ffffffff8002e958 tok=1 take=1 kd=0 wv=1 wt=1 wpf=0 infl=1 ia=ffffffff8002e958 npc=ffffffff8002e980 act=0
+[smt-probe] pop t=29823699 port=0 h=0 pc=ffffffff8002e94c
+[smt-probe] pop t=29823699 port=1 h=0 pc=ffffffff8002e94e
+[disp] alloc c=29823686 p=0 tid=25 bank=4 ent=0 fu=4 rd=0 prs1=14 prs2=2 prd=0 rs1_rdy=1 rs2_rdy=1 rs3_rdy=1 busy_prs1=0 busy_prs2=0
+[disp] busyset c=29823686 prd=0 tid=25
+[disp] take c=29823686 port=0 tid=24
+[dsp] t=29823700 dv=11 dack=00 | cap=1 pub=0 cango=1 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=25 gt1=26 sbe0=25 sbe1=26 dsbe0=26 dsbe1=27 | lane0 pc=ffffffff8002e95e fu=3 | gf=1 asg=0,0 bf=4,4,4,4,3,4,4,4 bk=0,0
+[lsqb] c=29823687 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldst] c=29823687 st=0000000001 v=0 acc=0 lbf=0 ldb=00000000 dreq=0 gnt=0 rvld=0 kill=0 tv=0 pop=0 pom=0 poso=0 stb=0 fwd=0 sbe=1 wbe=1 spok=1 isn=1 cnc=0 treq=0 dtlb=1 exv=0 fls=0 rpl=0 wpo=0 pav=0 tid=18 va=ffffffff81203ce8 pa=00000081403cd0
+[ldport] c=29823687 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] retire cycle=29823687 port=0 id=21 gen=250033 hart=0 pc=ffffffff8002e952 rd=18 result=0000000000000000 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] retire cycle=29823687 port=1 id=22 gen=249830 hart=0 pc=ffffffff8002e954 rd=10 result=0000000000000000 valid=1 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=29823687 port=2 id=21 gen=250033 hart=0 pc=ffffffff8002e952 issued=1 cancelled=0 data=ffffffff80a000b4 ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[disp] wbclr c=29823687 port=2 tid=21 prd=55 cmt=0
+[disp] wbclr c=29823687 port=4 tid=21 prd=55 cmt=1
+[disp] wbclr c=29823687 port=5 tid=22 prd=18 cmt=1
+[disp] pop c=29823687 port=0 tid=24
+[disp] iro c=29823687 port=0 tid=24 v=1 ack=1
+[smt-flow] operands time=29823700 port=0 id=24 hart=0 pc=ffffffff8002e958 fu=4 a=ffffffff80800116 b=0000000000000000 imm=0000000000000000 forward=00
+[dsp] t=29823701 dv=11 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=25 gt1=26 sbe0=25 sbe1=26 dsbe0=26 dsbe1=27 | lane0 pc=ffffffff8002e95e fu=3 | gf=1 asg=0,0 bf=4,4,4,4,3,4,4,4 bk=0,0
+[dsp-stall] t=29823701 dv=11 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=1 s2_v=0 res_vld=0 | free=38 busy=0 of 72, bank0 free=13 (banks=2)
+[lsqb] c=29823688 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823688 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] retire cycle=29823688 port=0 id=23 gen=249736 hart=0 pc=ffffffff8002e956 rd=2 result=ffffffff81203cf0 valid=1 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-probe] req t=29823701 va=ffffffff8002e968 tok=3 k1=0 k2=0 act=0
+[smt-probe] resp t=29823701 va=ffffffff8002e960 tok=2 take=1 kd=0 wv=1 wt=2 wpf=0 infl=1 ia=ffffffff8002e960 npc=ffffffff8002e990 act=0
+[disp] wbclr c=29823688 port=4 tid=23 prd=53 cmt=1
+[dsp] t=29823702 dv=11 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=25 gt1=26 sbe0=25 sbe1=26 dsbe0=26 dsbe1=27 | lane0 pc=ffffffff8002e95e fu=3 | gf=1 asg=0,0 bf=4,4,4,4,3,4,4,4 bk=0,0
+[dsp-stall] t=29823702 dv=11 | rob_full=0 iq_full=0 ren_stall=0 flush=0 flush_un=0 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=1 recovering=0 r1_v=0 s2_v=0 res_vld=1 | free=39 busy=0 of 72, bank0 free=14 (banks=2)
+[lsqb] c=29823689 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823689 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[dsp] t=29823703 dv=11 dack=00 | cap=0 pub=0 cango=0 | grpv=00 go=0 iqdack=00 done=0 | rg=00 gt0=25 gt1=26 sbe0=25 sbe1=26 dsbe0=26 dsbe1=27 | lane0 pc=ffffffff8002e95e fu=3 | gf=1 asg=0,0 bf=4,4,4,4,3,4,4,4 bk=0,0
+[dsp-stall] t=29823703 dv=11 | rob_full=0 iq_full=0 ren_stall=1 flush=0 flush_un=1 lsq_blk=0 pend=1 grpv=00 | ren: r1_stall=0 can_cap=0 recovering=1 r1_v=0 s2_v=1 res_vld=0 | free=39 busy=0 of 72, bank0 free=14 (banks=2)
+[lsqb] c=29823690 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823690 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-flow] retire cycle=29823690 port=0 id=24 gen=249572 hart=0 pc=ffffffff8002e958 rd=0 result=0000000000000000 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] retire cycle=29823690 port=1 id=25 gen=248294 hart=0 pc=ffffffff8002e95a rd=0 result=ffffffffffffffd4 valid=0 issued=1 drop=0 ex=0 replay=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk22
+[smt-flow] wb cycle=29823690 port=0 id=24 gen=249572 hart=0 pc=ffffffff8002e958 issued=1 cancelled=0 data=ffffffff8002e95a ex=0 scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk23
+[smt-flow] control cycle=29823690 flush=0 flush_unissued=1 resolve=1 mispredict=1 target=ffffffff80800116
+[smt-probe] kill core=0 cyc=29823689 t=29823703 fif=1 uniss=1 fid=0 rb=1 misp=1 rb_h=0 ex=0 eret=0 spc=0 replay=0 sw=0 act=0
+[smt-probe] killfe t=29823703 npc=ffffffff8002e9a0 infl=1 ia=ffffffff8002e968 pend=0 ppc=ffffffff8002e90c sb0=1 sb0pc=ffffffff8002e958 sb1=1 sb1pc=ffffffff8002e958 pr=0 prh=0 prpc=0000000000000000
+[smt-probe] frontier t=29823703 port=0 decode_v=1 decode_h=0 decode_pc=ffffffff8002e95e queue_v=1 queue_h=0 queue_pc=ffffffff8002e950
+[smt-probe] frontier t=29823703 port=1 decode_v=1 decode_h=0 decode_pc=ffffffff8002e962 queue_v=1 queue_h=0 queue_pc=ffffffff8002e952
+[disp] wbclr c=29823690 port=0 tid=24 prd=0 cmt=0
+[lsqb] c=29823691 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823691 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[disp] kill c=29823691 bank=4 ent=0 tid=25 why=vanish canc=0 flush=0
+[lsqb] c=29823692 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823692 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[smt-probe] req t=29823705 va=ffffffff80800116 tok=0 k1=0 k2=0 act=0
+[lsqb] c=29823693 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823693 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823694 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823694 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823695 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823695 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823696 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823696 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823697 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823697 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823698 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823698 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823699 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823699 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823700 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823700 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823701 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823701 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823702 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823702 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823703 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823703 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823704 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823704 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+[lsqb] c=29823705 cnt=0 rd=10 wp=10 m0[v=0 fu=1 tid=20 slm=0] m1[v=0 fu=1 tid=21 slm=0] m2[v=0 tid=18] m3[v=0 tid=19] ins_v=0 ins_tid=0 ins_fu=0 pld=0 pst=0 fls=0 out[v=0 fu=1 tid=18 slm=0]
+[ldport] c=29823705 dreq=0 gnt=0 tv=0 kill=0 rvld=0 did=0 rid=2
+

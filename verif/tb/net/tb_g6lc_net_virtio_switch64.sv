@@ -6,7 +6,8 @@ module tb_g6lc_net_virtio_switch64;
   logic [1:0] txv; logic [1:0] txr=2'b11; logic [1:0] txs,txe; logic [1:0] rxv=0,rxr,rxl=0; logic [127:0] txd,rxd=0; logic [7:0] txln,rxln=0;
   int errors=0; logic [31:0] tmp;
   always #5 clk=~clk;
-  g6lc_net_virtio_switch64 #(.NumPorts(2),.QueueDepth(8),.MacBase(48'h02_00_00_00_00_20)) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(2'b11),
+  g6lc_net_virtio_switch64 #(.NumPorts(2),.QueueDepth(8),.MacBase(48'h02_00_00_00_00_20),
+    .SpeedMbps(1000),.PortSpeedMbps({224'h0, 32'd10000, 32'd1000})) dut(.clk_i(clk),.rst_ni(rst_n),.testmode_i(1'b0),.link_up_i(2'b11),
     .req_i(req),.we_i(we),.addr_i(addr),.wdata_i(wd),.wstrb_i(4'hf),.rdata_o(rd),.rvalid_o(rv),.error_o(er),.irq_o(irq),.rx_used_event_o(),.tx_used_event_o(),
     .mem_req_valid_o(mv),.mem_req_ready_i(mr),.mem_req_write_o(mw),.mem_addr_o(ma),.mem_len_o(ml),.mem_wdata_o(mwd),.mem_wstrb_o(mws),.mem_rsp_valid_i(ms),.mem_rdata_i(mri),
     .eth_tx_valid_o(txv),.eth_tx_ready_i(txr),.eth_tx_data_o(txd),.eth_tx_len_o(txln),.eth_tx_sof_o(txs),.eth_tx_eof_o(txe),
@@ -30,6 +31,8 @@ module tb_g6lc_net_virtio_switch64;
     rr(16'h8104,tmp); if(tmp!==32'h00012000) begin $display("FAIL slot0 mac hi/status %x",tmp); errors++; end
     rr(16'h8300,tmp); if(tmp!==32'h00000002) begin $display("FAIL slot1 mac lo %x",tmp); errors++; end
     rr(16'h8304,tmp); if(tmp!==32'h00012100) begin $display("FAIL slot1 mac hi/status %x",tmp); errors++; end
+    rr(16'h810c,tmp); if(tmp!==32'd1000) begin $display("FAIL slot0 per-port speed %x",tmp); errors++; end
+    rr(16'h830c,tmp); if(tmp!==32'd10000) begin $display("FAIL slot1 per-port speed %x",tmp); errors++; end
     rrerr(16'h8400,e); if(e!==1'b1) begin $display("FAIL out of range error behavior"); errors++; end
     if(errors==0) $display("PASS tb_g6lc_net_virtio_switch64"); else $fatal(1,"FAIL tb_g6lc_net_virtio_switch64");
     $finish;

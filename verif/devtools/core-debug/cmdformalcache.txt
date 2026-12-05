@@ -1,0 +1,10 @@
+echo YCACHE
+git -C $HOME/.cache/g6lc-formal/yosys remote -v 2>&1 | head -4
+git -C $HOME/.cache/g6lc-formal/yosys branch -a 2>&1 | head -12
+git -C $HOME/.cache/g6lc-formal/yosys rev-parse --short HEAD 2>&1
+ls $HOME/.cache/g6lc-formal/yosys/CMakeLists.txt 2>&1
+echo SBY
+git -C $HOME/.cache/g6lc-formal/sby remote -v 2>&1 | head -2
+git -C $HOME/.cache/g6lc-formal/sby rev-parse --short HEAD 2>&1
+echo BUILD
+ls -ld $HOME/.cache/g6lc-formal/yosys-build 2>&1

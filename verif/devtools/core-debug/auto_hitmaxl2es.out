@@ -1,0 +1,657 @@
+AUTO_WAIT hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 -> mc-directed-hitmaxl2es-t1 tests=mc_boot_sanity mc_l2_write_read mc_l3_stride_scan
+[16:13:27.324 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-em7k44_6
+[16:13:27.726 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:13:53.783 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-appx3vp8
+[16:13:54.199 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:14:20.304 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-or7buo8u
+[16:14:20.672 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:14:46.702 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-hp4zl3fd
+[16:14:47.070 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:15:13.098 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4ta8ofe1
+[16:15:13.446 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:15:39.478 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-so3g8vz0
+[16:15:39.802 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:16:05.863 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-rq3tqbme
+[16:16:06.355 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:16:32.565 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kum1z0fi
+[16:16:32.936 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:16:58.942 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4_li8ek2
+[16:16:59.437 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:17:25.749 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-6cto7x4i
+[16:17:26.075 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:17:52.234 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5kxz4qnw
+[16:17:52.520 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:18:18.554 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kzi89ibq
+[16:18:19.216 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:18:45.395 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-_zm2qksv
+[16:18:45.725 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:19:11.749 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-j_vp3bxk
+[16:19:12.241 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:19:38.398 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-scfzng79
+[16:19:38.888 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:20:05.005 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-f8f10zuv
+[16:20:05.466 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:20:31.669 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-lztlpl38
+[16:20:32.085 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:20:58.248 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dj_ob8bm
+[16:20:58.660 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:21:24.900 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-h4in8t3p
+[16:21:25.306 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:21:51.432 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-qoxynzhm
+[16:21:51.733 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:22:18.026 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-uo3ai7ik
+[16:22:18.337 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:22:44.571 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-wt1tibxy
+[16:22:44.988 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:23:11.738 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4ou1c_ge
+[16:23:12.053 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:23:38.309 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-8x550hl5
+[16:23:38.806 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:24:05.030 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-h9a365ar
+[16:24:05.531 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:24:31.601 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dpwj3n73
+[16:24:32.077 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:24:58.306 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-tnryaxc5
+[16:24:58.821 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:25:25.219 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ylnhcw6z
+[16:25:25.623 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:25:51.814 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-9_sww8td
+[16:25:52.139 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:26:18.773 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-65v_0mn6
+[16:26:19.181 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:26:45.332 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-pyhhppuo
+[16:26:45.759 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:27:12.981 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-bbrk7l9a
+[16:27:13.475 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:27:39.616 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1st7tkwl
+[16:27:40.149 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:28:06.352 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-wocgz5bq
+[16:28:06.884 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:28:33.248 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-lwh0ccg6
+[16:28:33.743 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:28:59.845 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7_ryj74e
+[16:29:00.329 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:29:26.479 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-u3r865zt
+[16:29:26.814 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:29:52.863 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-3613ecob
+[16:29:53.227 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:30:19.481 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-mma6ktrn
+[16:30:20.159 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:30:46.319 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-0hfglewx
+[16:30:46.850 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:31:13.021 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-c8eb0jl8
+[16:31:13.407 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:31:39.760 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-u319bz88
+[16:31:40.217 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:32:06.312 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-zhwue06v
+[16:32:06.663 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:32:32.719 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-fztzlqpy
+[16:32:33.228 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:32:59.303 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7k4uc4nm
+[16:32:59.685 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:33:25.823 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-n8zz9rb3
+[16:33:26.111 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:33:52.235 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-co_xu0e2
+[16:33:52.547 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:34:18.584 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-fnllvttp
+[16:34:18.869 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:34:45.267 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ynp8c_sa
+[16:34:45.555 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:35:11.554 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4fn3s6ha
+[16:35:11.859 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:35:38.053 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-2q4kis_e
+[16:35:38.358 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:36:04.493 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-e5nu1mp6
+[16:36:04.791 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:36:30.794 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-vi0jjqrd
+[16:36:31.092 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:36:57.212 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ezd3f_m5
+[16:36:57.529 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:37:23.579 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-sd3wr5um
+[16:37:23.878 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:37:50.425 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-p1ourx9t
+[16:37:50.760 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:38:16.955 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dmu73yt3
+[16:38:17.297 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:38:43.584 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-77m7ty4f
+[16:38:43.859 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:39:09.853 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-m1pbdk0j
+[16:39:10.132 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:39:36.142 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-zsqosy6i
+[16:39:36.446 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:40:02.438 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-v9xz05od
+[16:40:02.719 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:40:28.735 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-xgkf49k5
+[16:40:29.062 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:40:55.116 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-zop789dm
+[16:40:55.434 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:41:21.443 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-53cawv7x
+[16:41:21.735 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:41:47.719 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-rvstd0t2
+[16:41:48.034 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:42:14.465 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-at5xphgf
+[16:42:14.746 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:42:40.759 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-x9uviwnt
+[16:42:41.055 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:43:07.195 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4n182ern
+[16:43:07.491 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:43:33.527 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dbcoo6js
+[16:43:33.817 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:43:59.816 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-fi38tvww
+[16:44:00.104 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:44:26.115 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-vhj9mfhp
+[16:44:26.409 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:44:52.489 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-zvb301x8
+[16:44:52.779 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:45:18.857 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-6vm20jml
+[16:45:19.140 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:45:45.212 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-2mnlo8xq
+[16:45:45.589 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:46:11.572 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-oqcb_l4a
+[16:46:11.848 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:46:37.930 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-mj5kcibg
+[16:46:38.226 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:47:04.228 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-2hfvhy8k
+[16:47:04.533 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:47:30.827 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-0oegi3r2
+[16:47:31.111 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:47:56.686 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-b3hr6rwy
+[16:47:56.972 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:48:22.969 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-b3ql6yiw
+[16:48:23.271 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:48:49.392 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-naeij4hk
+[16:48:49.682 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:49:15.800 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-jxhkyw13
+[16:49:16.091 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:49:42.073 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-qiw6efd0
+[16:49:42.354 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:50:08.377 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7xpjupp4
+[16:50:08.663 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:50:34.660 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dwt_2vqk
+[16:50:34.934 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:51:00.899 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ven4112u
+[16:51:01.191 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:51:27.245 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ob_esmtl
+[16:51:27.536 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:51:53.510 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4ya30eu3
+[16:51:53.810 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:52:20.562 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-fajhugj7
+[16:52:20.858 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:52:46.868 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-nr19khp3
+[16:52:47.180 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:53:13.152 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-84_uekhl
+[16:53:13.577 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:53:39.591 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-gacow1n1
+[16:53:39.887 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:54:05.931 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-2r3mwybp
+[16:54:06.227 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:54:32.305 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-pq94pfj4
+[16:54:32.605 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:54:58.728 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1dy_p_7j
+[16:54:59.078 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:55:25.208 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kxhs3pe8
+[16:55:25.530 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:55:51.544 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-8r2h9qu6
+[16:55:51.832 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:56:17.911 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-_k1ovl90
+[16:56:18.227 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:56:44.290 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-2lo_kcst
+[16:56:44.613 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:57:10.619 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-jylm36_z
+[16:57:11.030 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:57:37.028 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-b24vk0yy
+[16:57:37.329 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:58:03.552 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-i_9u7jdj
+[16:58:03.945 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:58:29.996 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ys7wxdnn
+[16:58:30.368 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:58:56.565 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-q6wr2b6a
+[16:58:56.935 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:59:22.970 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-nswts2a2
+[16:59:23.388 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[16:59:49.502 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-hcnuhnc4
+[16:59:49.880 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:00:16.153 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-zo0pm1k_
+[17:00:16.582 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:00:42.600 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-hhotns63
+[17:00:43.277 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:01:09.353 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1ss0b4qd
+[17:01:09.700 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:01:35.755 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4t8hzgwd
+[17:01:38.320 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:02:05.451 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ml9t015o
+[17:02:06.048 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:02:32.596 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-bhzq6hxl
+[17:02:33.037 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:02:59.212 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-rrglftwu
+[17:02:59.859 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:03:26.041 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-8abms5sj
+[17:03:26.655 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:03:52.848 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-e9uqh9o3
+[17:03:53.156 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:04:19.236 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kdqot385
+[17:04:19.691 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:04:45.694 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-aj5eyq8k
+[17:04:46.067 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:05:12.060 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-y384jalg
+[17:05:12.418 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:05:38.411 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5w6j99jv
+[17:05:38.719 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:06:04.841 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-li6nnkn1
+[17:06:05.133 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:06:31.111 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-29n2udnr
+[17:06:31.464 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:06:57.636 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-aig5a2mw
+[17:06:57.931 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:07:24.139 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1qugcn7k
+[17:07:24.485 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:07:50.588 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-0iebdy70
+[17:07:50.943 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:08:17.082 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-tt03aiq9
+[17:08:17.421 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:08:43.510 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-862ei40f
+[17:08:43.821 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:09:09.976 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-vljxl5sv
+[17:09:10.300 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:09:36.391 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-z741h8gm
+[17:09:36.684 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:10:02.803 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-cejosorg
+[17:10:03.111 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:10:29.166 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ow4hhtji
+[17:10:29.451 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:10:55.548 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-avdy00ry
+[17:10:55.847 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:11:21.944 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-sghpkzkb
+[17:11:22.251 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:11:48.378 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kpa8lbyv
+[17:11:48.696 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:12:14.697 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1ma_069f
+[17:12:15.022 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:12:41.066 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-_eere20_
+[17:12:41.398 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:13:07.412 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-kl8jvfuh
+[17:13:07.704 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:13:33.992 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7fkw7ubg
+[17:13:34.296 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:14:00.456 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-wfnzo3uy
+[17:14:00.994 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:14:27.046 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-nnj6r8jt
+[17:14:27.388 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:14:53.442 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4avquatr
+[17:14:53.784 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:15:20.167 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-r0awyidq
+[17:15:20.664 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:15:46.739 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-5o9qo2jf
+[17:15:47.092 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:16:13.146 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-vi_tc3q2
+[17:16:13.471 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:16:39.419 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-q0hhedb8
+[17:16:39.788 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:17:05.895 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-4qr1at6v
+[17:17:06.229 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:17:32.464 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-9h34k8r9
+[17:17:32.851 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:17:58.919 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-lr40kyz7
+[17:17:59.263 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:18:25.273 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-wfbxk_9u
+[17:18:25.623 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:18:51.548 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-75tx7d53
+[17:18:52.004 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:19:18.426 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-11dl38hc
+[17:19:18.938 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:19:46.388 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-u_2jni71
+[17:19:46.956 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:20:13.270 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-d0uooqg4
+[17:20:13.695 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:20:39.788 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-nxl5uuri
+[17:20:40.390 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:21:06.476 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-47whbb_y
+[17:21:06.957 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:21:33.017 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-sx5k8ypy
+[17:21:33.694 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:21:59.894 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-6d6mg2jr
+[17:22:00.527 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:22:26.673 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-bxs2r4t7
+[17:22:27.208 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:22:53.328 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-sxkh6suy
+[17:22:54.013 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:23:20.220 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-hiwhafht
+[17:23:20.766 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:23:46.863 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-r2oi320s
+[17:23:47.191 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:24:13.217 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-gloldh3r
+[17:24:13.651 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:24:39.817 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-dku_092j
+[17:24:40.303 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:25:06.061 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-vafuoqv6
+[17:25:06.539 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 WAIT
+[17:25:33.180 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-lhy5v__x
+[17:25:33.979 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_STATE hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 READY
+AUTO_LAUNCH python .devin-tmp/run_directed_model.py hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 mc-directed-hitmaxl2es-t1 mc_boot_sanity mc_l2_write_read mc_l3_stride_scan
+[17:25:36.491 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-hq4s3s8s
+[17:25:36.738 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[17:25:37.742 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-g62v64o0
+[17:25:37.958 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[17:25:38.573 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (20626 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-hitmaxl2es-t1/scripts/run_hyp8_mc_directed.py
+[17:25:38.718 th-proxy] push done in 0.145s
+[17:25:39.832 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-hitmaxl2es-t1-dwc2yr51.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-hitmaxl2es-t1/__th_py_runner__.py
+[17:25:40.064 th-proxy] push done in 0.232s
+[17:25:40.065 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-hitmaxl2es-t1
+[17:26:10.557 th-proxy] still running... 30s elapsed
+[17:26:41.081 th-proxy] still running... 61s elapsed
+[17:27:12.548 th-proxy] still running... 92s elapsed
+[17:27:42.574 th-proxy] still running... 123s elapsed
+[17:28:13.057 th-proxy] still running... 153s elapsed
+[17:28:43.550 th-proxy] still running... 183s elapsed
+[17:29:14.043 th-proxy] still running... 214s elapsed
+[17:29:44.544 th-proxy] still running... 244s elapsed
+[17:30:15.020 th-proxy] still running... 275s elapsed
+[17:30:45.509 th-proxy] still running... 305s elapsed
+[17:31:16.014 th-proxy] still running... 336s elapsed
+[17:31:46.526 th-proxy] still running... 366s elapsed
+[17:32:16.954 th-proxy] still running... 397s elapsed
+[17:32:46.979 th-proxy] still running... 427s elapsed
+[17:33:17.459 th-proxy] still running... 457s elapsed
+[17:33:47.958 th-proxy] still running... 488s elapsed
+[17:34:18.476 th-proxy] still running... 518s elapsed
+[17:34:48.932 th-proxy] still running... 549s elapsed
+[17:35:19.476 th-proxy] still running... 579s elapsed
+[17:35:49.970 th-proxy] still running... 610s elapsed
+[17:36:20.481 th-proxy] still running... 640s elapsed
+[17:36:50.993 th-proxy] still running... 671s elapsed
+[17:37:21.524 th-proxy] still running... 701s elapsed
+[17:37:51.552 th-proxy] still running... 731s elapsed
+[17:38:22.060 th-proxy] still running... 762s elapsed
+[17:38:52.530 th-proxy] still running... 792s elapsed
+[17:39:23.023 th-proxy] still running... 823s elapsed
+[17:39:53.434 th-proxy] still running... 853s elapsed
+[17:40:23.865 th-proxy] still running... 884s elapsed
+[17:40:54.416 th-proxy] still running... 914s elapsed
+[17:41:24.916 th-proxy] still running... 945s elapsed
+[17:41:55.467 th-proxy] still running... 975s elapsed
+[17:42:26.040 th-proxy] still running... 1006s elapsed
+[17:42:57.704 th-proxy] still running... 1038s elapsed
+[17:43:27.745 th-proxy] still running... 1068s elapsed
+[17:43:58.311 th-proxy] still running... 1098s elapsed
+[17:44:28.862 th-proxy] still running... 1129s elapsed
+[17:44:59.398 th-proxy] still running... 1159s elapsed
+[17:45:29.875 th-proxy] still running... 1190s elapsed
+[17:46:00.363 th-proxy] still running... 1220s elapsed
+[17:46:30.801 th-proxy] still running... 1251s elapsed
+[17:47:01.318 th-proxy] still running... 1281s elapsed
+[17:47:31.642 th-proxy] still running... 1312s elapsed
+[17:48:01.988 th-proxy] still running... 1342s elapsed
+[17:48:32.014 th-proxy] still running... 1372s elapsed
+[17:49:02.358 th-proxy] still running... 1402s elapsed
+[17:49:32.703 th-proxy] still running... 1433s elapsed
+[17:50:03.047 th-proxy] still running... 1463s elapsed
+[17:50:33.388 th-proxy] still running... 1493s elapsed
+[17:51:03.740 th-proxy] still running... 1524s elapsed
+[17:51:34.070 th-proxy] still running... 1554s elapsed
+[17:52:04.414 th-proxy] still running... 1584s elapsed
+[17:52:34.760 th-proxy] still running... 1615s elapsed
+[17:53:05.106 th-proxy] still running... 1645s elapsed
+[17:53:36.625 th-proxy] still running... 1677s elapsed
+[17:54:06.649 th-proxy] still running... 1707s elapsed
+[17:54:37.026 th-proxy] still running... 1737s elapsed
+[17:55:07.425 th-proxy] still running... 1767s elapsed
+[17:55:37.800 th-proxy] still running... 1798s elapsed
+[17:56:08.160 th-proxy] still running... 1828s elapsed
+[17:56:38.559 th-proxy] still running... 1858s elapsed
+[17:57:08.968 th-proxy] still running... 1889s elapsed
+[17:57:39.366 th-proxy] still running... 1919s elapsed
+[17:58:09.781 th-proxy] still running... 1950s elapsed
+[17:58:40.244 th-proxy] still running... 1980s elapsed
+[17:59:10.269 th-proxy] still running... 2010s elapsed
+[17:59:40.714 th-proxy] still running... 2041s elapsed
+[18:00:11.121 th-proxy] still running... 2071s elapsed
+[18:00:41.598 th-proxy] still running... 2102s elapsed
+[18:01:12.062 th-proxy] still running... 2132s elapsed
+[18:01:42.595 th-proxy] still running... 2163s elapsed
+[18:02:13.163 th-proxy] still running... 2193s elapsed
+[18:02:43.716 th-proxy] still running... 2224s elapsed
+[18:03:14.329 th-proxy] still running... 2254s elapsed
+[18:03:44.862 th-proxy] still running... 2285s elapsed
+[18:04:16.426 th-proxy] still running... 2316s elapsed
+[18:04:46.453 th-proxy] still running... 2346s elapsed
+[18:05:16.921 th-proxy] still running... 2377s elapsed
+[18:05:47.616 th-proxy] still running... 2408s elapsed
+[18:06:17.786 th-proxy] still running... 2438s elapsed
+[18:06:47.918 th-proxy] still running... 2468s elapsed
+[18:07:18.095 th-proxy] still running... 2498s elapsed
+[18:07:48.359 th-proxy] still running... 2528s elapsed
+[18:08:18.484 th-proxy] still running... 2558s elapsed
+[18:08:48.593 th-proxy] still running... 2589s elapsed
+[18:09:18.680 th-proxy] still running... 2619s elapsed
+[18:09:48.772 th-proxy] still running... 2649s elapsed
+[18:10:18.863 th-proxy] still running... 2679s elapsed
+[18:10:48.870 th-proxy] still running... 2709s elapsed
+[18:11:18.894 th-proxy] still running... 2739s elapsed
+[18:11:49.785 th-proxy] still running... 2770s elapsed
+[18:12:20.758 th-proxy] still running... 2801s elapsed
+[18:12:50.790 th-proxy] still running... 2831s elapsed
+[18:13:20.813 th-proxy] still running... 2861s elapsed
+[18:13:51.789 th-proxy] still running... 2892s elapsed
+[18:14:22.789 th-proxy] still running... 2923s elapsed
+[18:14:52.789 th-proxy] still running... 2953s elapsed
+[18:15:22.797 th-proxy] still running... 2983s elapsed
+[18:15:52.809 th-proxy] still running... 3013s elapsed
+[18:16:22.830 th-proxy] still running... 3043s elapsed
+[18:16:53.828 th-proxy] still running... 3074s elapsed
+[18:17:23.844 th-proxy] still running... 3104s elapsed
+[18:17:53.858 th-proxy] still running... 3134s elapsed
+[18:18:24.541 th-proxy] still running... 3164s elapsed
+[18:18:54.570 th-proxy] still running... 3195s elapsed
+[18:19:25.160 th-proxy] still running... 3225s elapsed
+[18:19:55.239 th-proxy] still running... 3255s elapsed
+[18:20:25.311 th-proxy] still running... 3285s elapsed
+[18:20:55.683 th-proxy] still running... 3316s elapsed
+[18:21:25.877 th-proxy] still running... 3346s elapsed
+[18:21:56.183 th-proxy] still running... 3376s elapsed
+[18:22:26.519 th-proxy] still running... 3406s elapsed
+[18:22:56.743 th-proxy] still running... 3437s elapsed
+[18:23:27.050 th-proxy] still running... 3467s elapsed
+[18:23:57.078 th-proxy] still running... 3497s elapsed
+[18:24:27.406 th-proxy] still running... 3527s elapsed
+[18:24:57.716 th-proxy] still running... 3558s elapsed
+[18:25:28.037 th-proxy] still running... 3588s elapsed
+[18:25:58.384 th-proxy] still running... 3618s elapsed
+[18:26:28.736 th-proxy] still running... 3649s elapsed
+[18:26:59.169 th-proxy] still running... 3679s elapsed
+[18:27:29.573 th-proxy] still running... 3710s elapsed
+[18:27:59.965 th-proxy] still running... 3740s elapsed
+[18:28:30.377 th-proxy] still running... 3770s elapsed
+[18:29:01.783 th-proxy] still running... 3802s elapsed
+[18:29:31.813 th-proxy] still running... 3832s elapsed
+[18:30:02.233 th-proxy] still running... 3862s elapsed
+[18:30:32.664 th-proxy] still running... 3893s elapsed
+[18:31:03.088 th-proxy] still running... 3923s elapsed
+[18:31:33.504 th-proxy] still running... 3953s elapsed
+[18:32:03.946 th-proxy] still running... 3984s elapsed
+[18:32:34.140 th-proxy] still running... 4014s elapsed
+[18:33:04.437 th-proxy] still running... 4044s elapsed
+[18:33:34.759 th-proxy] still running... 4075s elapsed
+[18:34:05.086 th-proxy] still running... 4105s elapsed
+[18:34:35.112 th-proxy] still running... 4135s elapsed
+[18:35:05.436 th-proxy] still running... 4165s elapsed
+[18:35:35.766 th-proxy] still running... 4196s elapsed
+[18:36:06.098 th-proxy] still running... 4226s elapsed
+[18:36:36.434 th-proxy] still running... 4256s elapsed
+[18:37:06.761 th-proxy] still running... 4287s elapsed
+[18:37:37.064 th-proxy] still running... 4317s elapsed
+[18:38:07.316 th-proxy] still running... 4347s elapsed
+[18:38:37.866 th-proxy] still running... 4378s elapsed
+[18:39:08.335 th-proxy] still running... 4408s elapsed
+[18:39:38.363 th-proxy] still running... 4438s elapsed
+[18:39:53.037 th-proxy] py finished rc=0 in 4453.0s
+[18:39:53.057 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-hitmaxl2es-t1/output/ -> /home/etcim/cva6-remote-runs/mc-directed-hitmaxl2es-t1
+[18:39:53.393 th-proxy] pull rc=0 in 0.336s
+[18:39:53.394 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-hitmaxl2es-t1
+[18:39:53.395 th-proxy] command completed rc=0 in 4455.4s
+MODEL_READY hyp8-witness-hitmaxl2es-l2pfevict-l3d8q0 a51447a1555092951e7ebf57707ef42b3a34c85f34ec076e9f3f9de0e3489340
+LAUNCHING_DIRECTED mc-directed-hitmaxl2es-t1
+AUTO_DONE rc=0

@@ -10,8 +10,10 @@ module g6lc_net_virtio_switch64 #(
     parameter integer NumPorts = 1,
     parameter integer QueueDepth = 256,
     parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
-    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b,
+    parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_002b,
     parameter [31:0] SpeedMbps = 1000,
+    // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+    parameter [255:0] PortSpeedMbps = 256'h0,
     parameter [15:0] Mtu = 1500
 ) (
     input  logic        clk_i,
@@ -80,13 +82,16 @@ module g6lc_net_virtio_switch64 #(
   end
 
   for (genvar p = 0; p < NumPorts; p++) begin : gen_port
+    localparam logic [31:0] PortSpeed =
+        (PortSpeedMbps[p*32 +: 32] == 32'd0) ? 32'(SpeedMbps) : PortSpeedMbps[p*32 +: 32];
+
     assign port_req[p] = req_i && slot_valid && slot == p[2:0];
 
     g6lc_net_virtio_port64 #(
       .QueueDepth(QueueDepth),
       .MacAddress(MacBase + 48'(p)),
       .DeviceFeatures(DeviceFeatures),
-      .SpeedMbps(SpeedMbps),
+      .SpeedMbps(PortSpeed),
       .Mtu(Mtu)
     ) u_port (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i[p]),

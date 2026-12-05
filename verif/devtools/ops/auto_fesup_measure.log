@@ -1,0 +1,43 @@
+[05:51:17.558 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-zr6zy78r
+[05:51:17.701 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[05:51:18.413 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-r0bv3eqv
+[05:51:18.557 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[05:51:19.002 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (22161 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-fesup/scripts/run_hyp8_mc_directed.py
+[05:51:19.160 th-proxy] push done in 0.158s
+[05:51:19.893 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-fesup-idnnb4cm.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-fesup/__th_py_runner__.py
+[05:51:20.056 th-proxy] push done in 0.163s
+[05:51:20.057 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-fesup
+[05:51:50.648 th-proxy] still running... 31s elapsed
+[05:52:20.673 th-proxy] still running... 61s elapsed
+[05:52:51.474 th-proxy] still running... 91s elapsed
+[05:53:22.150 th-proxy] still running... 122s elapsed
+[05:53:52.166 th-proxy] still running... 152s elapsed
+[05:54:22.882 th-proxy] still running... 183s elapsed
+[05:54:53.566 th-proxy] still running... 214s elapsed
+[05:55:23.673 th-proxy] still running... 244s elapsed
+[05:55:53.934 th-proxy] still running... 274s elapsed
+[05:56:24.397 th-proxy] still running... 304s elapsed
+[05:56:54.425 th-proxy] still running... 334s elapsed
+[05:57:24.498 th-proxy] still running... 364s elapsed
+[05:57:54.900 th-proxy] still running... 395s elapsed
+[05:58:25.586 th-proxy] still running... 426s elapsed
+[05:58:56.131 th-proxy] still running... 456s elapsed
+[05:59:26.791 th-proxy] still running... 487s elapsed
+[05:59:57.544 th-proxy] still running... 517s elapsed
+[06:00:28.278 th-proxy] still running... 548s elapsed
+[06:00:59.232 th-proxy] still running... 579s elapsed
+[06:01:30.079 th-proxy] still running... 610s elapsed
+[06:02:00.104 th-proxy] still running... 640s elapsed
+[06:02:30.128 th-proxy] still running... 670s elapsed
+[06:03:00.178 th-proxy] still running... 700s elapsed
+[06:03:30.257 th-proxy] still running... 730s elapsed
+[06:04:01.130 th-proxy] still running... 761s elapsed
+[06:04:32.007 th-proxy] still running... 792s elapsed
+[06:05:02.884 th-proxy] still running... 823s elapsed
+[06:05:31.648 th-proxy] py finished rc=0 in 851.6s
+[06:05:31.649 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-fesup/output/ -> /home/etcim/cva6-remote-runs/mc-directed-fesup
+[06:05:31.868 th-proxy] pull rc=0 in 0.219s
+[06:05:31.868 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-fesup
+[06:05:31.868 th-proxy] command completed rc=0 in 853.3s
+MODEL_READY hyp8-witness-fesup 2772e4c790dbdd57929bff1e23a8b56f879c5d2f12f2de6886b462451eea05c0
+LAUNCHING_DIRECTED mc-directed-fesup

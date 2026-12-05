@@ -1,0 +1,1 @@
+for f in /opt/testharness/runs/hyp8-storamic-ckpt-boot-t1/output/storamic-ckpt-results.json /opt/testharness/runs/hyp8-storamic-ckpt-mh-t1/output/storamic-ckpt-results.json /opt/testharness/runs/hyp8-storamic-csrfix-ckpt-boot-t1/output/storamic-ckpt-results.json; do echo ==$f; cat $f 2>/dev/null | head -160; done

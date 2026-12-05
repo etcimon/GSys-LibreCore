@@ -1,0 +1,26 @@
+[13:26:16.867 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-vankhm4m
+[13:26:17.077 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+==== hyp8-bootwitness-iqkill-fasttime
+  "elfSha256": "6079ada8a4bf465dbc010fdee19433f5b2c4fec9b4c6769fd25121295a6bba82",
+  "pid": 3184422,
+  "budget": "120000000",
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=18500000 hart=0 retired=5142289 last_pc=0000000080012952
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=18550000 hart=0 retired=5156636 last_pc=00000000800128e2
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=18600000 hart=0 retired=5170574 last_pc=00000000800128dc
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=18650000 hart=0 retired=5184740 last_pc=0000000080012894
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=18700000 hart=0 retired=5198718 last_pc=0000000080012998
+315 /opt/testharness/runs/hyp8-bootwitness-iqkill-fasttime/output/uart.txt
+==== hyp8-bootwitness-iqkill-canonical400
+  "elfSha256": "46f7fbe3e10e0f1a55c62ddb58fd114b8e207cb1d65a83a8f69c5bddf7e43efc",
+  "pid": 3190330,
+  "budget": "400000000",
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=10550000 hart=0 retired=2887163 last_pc=0000000080012878
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=10600000 hart=0 retired=2901174 last_pc=00000000800129f4
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=10650000 hart=0 retired=2915419 last_pc=0000000080012e2a
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=10700000 hart=0 retired=2929559 last_pc=0000000080012942
+[cycprog] scope=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.issue_stage_i.i_scoreboard.i_sb_lifecycle.unnamedblk20.unnamedblk1 cyc=10750000 hart=0 retired=2943873 last_pc=0000000080012898
+315 /opt/testharness/runs/hyp8-bootwitness-iqkill-canonical400/output/uart.txt
+PS
+3184422 Rsl        21:52  196 /opt/testharness/runs/hyp8-integ-poshead-iqkill/output/model/Variane_testharness +tohost_addr=0x80041730 +debug_disable +max-cycles=120000000 +time_out=120000000 +rvfi_notrace +core_notrace +smt_progress +smt_cyc_progress=50000 +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/fw1cpu-fasttime/output/fw_payload.elf
+3190330 Rsl        12:47  194 /opt/testharness/runs/hyp8-integ-poshead-iqkill/output/model/Variane_testharness +tohost_addr=0x80041730 +debug_disable +max-cycles=400000000 +time_out=400000000 +rvfi_notrace +core_notrace +smt_progress +smt_cyc_progress=50000 +stall_census +hang_dump=2000 +smt_stats /opt/testharness/runs/fw1cpu-stage/output/fw_payload.elf
+

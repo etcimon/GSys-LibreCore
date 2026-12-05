@@ -1,0 +1,19 @@
+[11:57:26.483 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-rpypm0z4
+[11:57:26.768 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+build_rc=2
+Vtb_g6lc_net_legacy_system_loopback___024root__DepSet_h917a6fd0__0.cpp: In function ‘void Vtb_g6lc_net_legacy_system_loopback___024root___eval_act(Vtb_g6lc_net_legacy_system_loopback___024root*)’:
+Vtb_g6lc_net_legacy_system_loopback___024root__DepSet_h917a6fd0__0.cpp:266:33: error: ‘class VlTriggerVec<3>’ has no member named ‘wordAny’
+  266 |     if (vlSelf->__VactTriggered.wordAny(0U, 6ULL)) {
+      |                                 ^~~~~~~
+Vtb_g6lc_net_legacy_system_loopback___024root__DepSet_h917a6fd0__0.cpp: In function ‘void Vtb_g6lc_net_legacy_system_loopback___024root___eval_nba(Vtb_g6lc_net_legacy_system_loopback___024root*)’:
+Vtb_g6lc_net_legacy_system_loopback___024root__DepSet_h917a6fd0__0.cpp:1931:33: error: ‘class VlTriggerVec<3>’ has no member named ‘wordAny’
+ 1931 |     if (vlSelf->__VnbaTriggered.wordAny(0U, 6ULL)) {
+      |                                 ^~~~~~~
+Vtb_g6lc_net_legacy_system_loopback___024root__DepSet_h917a6fd0__0.cpp:1934:33: error: ‘class VlTriggerVec<3>’ has no member named ‘wordAny’
+ 1934 |     if (vlSelf->__VnbaTriggered.wordAny(0U, 7ULL)) {
+      |                                 ^~~~~~~
+make: *** [/opt/testharness/toolchains/verilator-v5.008/share/verilator/include/verilated.mk:239: Vtb_g6lc_net_legacy_system_loopback__ALL.o] Error 1
+make: Leaving directory '/tmp/legsyslint/obj_dir'
+%Error: make -C obj_dir -f Vtb_g6lc_net_legacy_system_loopback.mk -j 1 exited with 2
+%Error: Command Failed ulimit -s unlimited 2>/dev/null; exec /opt/testharness/toolchains/verilator-v5.008-g6lc-350e57f2-wtd36acfe7-pgo/bin/verilator_bin --binary --timing -Wno-fatal --top-module tb_g6lc_net_legacy_system_loopback g6lc_net_crc32.sv g6lc_net_loopback.sv g6lc_net_frame_mux.sv g6lc_net_rx_fork.sv g6lc_net_mac_tx.sv g6lc_net_mac_rx.sv g6lc_net_legacy.sv tb_legsys_debug.sv
+

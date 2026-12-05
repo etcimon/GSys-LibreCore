@@ -1,0 +1,3 @@
+echo integ2; grep -E '"status"|"rc"|modelSha256' /opt/testharness/runs/hyp8-integ-poshead-camref2-stqloopfix2/output/results.json 2>/dev/null|head -5; ps -eo pid,stat,etime,args|grep stqloopfix2|grep -v grep|grep -E 'Variane|make|cc1'|head -2|cut -c1-130
+echo mini1; grep cycprog /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/run-hyp8.log 2>/dev/null|tail -1; grep -a -E 'Active region|%Error|Run /bin/sh|job control|Please press' /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/run-hyp8.log 2>/dev/null|tail -3
+echo mini2; cat /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfix2mini64-200/output/watch.log 2>/dev/null

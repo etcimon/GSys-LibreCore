@@ -1,0 +1,27 @@
+atrans watcher armed
+ATRANS BINARY READY — launching directed suite
+DIRECTED SUITE DONE rc=0
+=== mc-directed-promo (hyp8-witness-promo) ===
+
+--- mc_nopstream4 (marginal_ipc=0.9484) ---
+  FE: cyc=214564 acc=104088 rsp=103057 dblk=105263 noftq=2024 noq=0 holds=57
+      acc-period=2.061cy win/cy=0.4851 dblk_share=0.491
+  DISP: cap=101037 (period=2.12cy) starve=113512 pend=0 grpv=1 iq=0 rob=0 ren=1 cap8=1 cap<8=101036
+
+--- mc_nopstream2 (marginal_ipc=1.7878) ---
+  FE: cyc=114199 acc=54091 rsp=53060 dblk=54892 noftq=2026 noq=0 holds=55
+      acc-period=2.111cy win/cy=0.4737 dblk_share=0.481
+  DISP: cap=51026 (period=2.24cy) starve=62767 pend=117 grpv=27 iq=169 rob=0 ren=2 cap8=14 cap<8=51012
+
+--- mc_aluflat (marginal_ipc=0.9484) ---
+  FE: cyc=214589 acc=104094 rsp=103063 dblk=105282 noftq=2024 noq=0 holds=55
+      acc-period=2.061cy win/cy=0.4851 dblk_share=0.491
+  DISP: cap=101038 (period=2.12cy) starve=113536 pend=0 grpv=0 iq=0 rob=0 ren=0 cap8=1 cap<8=101037
+
+--- mc_aluunroll (marginal_ipc=0.7235) ---
+  FE: cyc=235928 acc=105086 rsp=100056 dblk=105636 noftq=10021 noq=0 holds=46
+      acc-period=2.245cy win/cy=0.4454 dblk_share=0.448
+  DISP: cap=90037 (period=2.62cy) starve=145874 pend=0 grpv=0 iq=0 rob=0 ren=0 cap8=1 cap<8=90036
+
+VERDICT_READY
+ATRANS WATCHER DONE

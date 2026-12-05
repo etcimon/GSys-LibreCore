@@ -608,6 +608,16 @@ package build_config_pkg;
     cfg.StoramicIoEn = G6LCCfg.StoramicIoEn || G6LCCfg.StoramicEn;
     cfg.NetNumPorts = (G6LCCfg.NetNumPorts == 0) ? unsigned'(1) : G6LCCfg.NetNumPorts;
     cfg.NetSpeedMbps = (G6LCCfg.NetSpeedMbps == 0) ? unsigned'(1000) : G6LCCfg.NetSpeedMbps;
+    cfg.NetPortSpeedMbps = G6LCCfg.NetPortSpeedMbps;
+    for (int unsigned net_port = 0; net_port < 8; net_port++) begin
+      if (net_port < cfg.NetNumPorts) begin
+        if (cfg.NetPortSpeedMbps[net_port*32 +: 32] == 32'd0) begin
+          cfg.NetPortSpeedMbps[net_port*32 +: 32] = 32'(cfg.NetSpeedMbps);
+        end
+      end else begin
+        cfg.NetPortSpeedMbps[net_port*32 +: 32] = 32'd0;
+      end
+    end
     cfg.NetPhyMode = G6LCCfg.NetPhyMode;
     cfg.NetDataWidth = G6LCCfg.NetDataWidth;
 `ifdef G6LC_STORAMIC

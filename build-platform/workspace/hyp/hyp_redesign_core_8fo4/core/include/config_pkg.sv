@@ -825,6 +825,11 @@ package config_pkg;
     // First-party embedded network controller composition (default one 1G port)
     int unsigned NetNumPorts;
     int unsigned NetSpeedMbps;
+    // Optional packed per-port speed table in Mbit/s. Bits [port*32 +: 32]
+    // hold port `port`; zero means "inherit NetSpeedMbps". The 8x32-bit shape
+    // is future-proof for 1G/2.5G/10G and later xG rates without churning the
+    // packed configuration ABI whenever a new speed class is added.
+    logic [255:0] NetPortSpeedMbps;
     // 0 = system-clock byte-stream PHY/reactor seam; 1 = per-port GMII adapters
     int unsigned NetPhyMode;
     // Internal/externally exposed network datapath width in bits: 8 for the
@@ -1128,6 +1133,7 @@ package config_pkg;
     bit StoramicIoEn;
     int unsigned NetNumPorts;
     int unsigned NetSpeedMbps;
+    logic [255:0] NetPortSpeedMbps;
     int unsigned NetPhyMode;
     int unsigned NetDataWidth;
 
@@ -1186,14 +1192,30 @@ package config_pkg;
       else $fatal(1, "NET_NUM_PORTS_RANGE");
     assert (Cfg.NetSpeedMbps inside {100, 1000, 2500, 10000})
       else $fatal(1, "NET_SPEED_UNSUPPORTED");
+    for (int unsigned net_port = 0; net_port < 8; net_port++) begin
+      assert ((net_port < Cfg.NetNumPorts) ==
+              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] != 32'd0))
+        else $fatal(1, "NET_PORT_SPEED_ACTIVE_MAP");
+      assert ((net_port >= Cfg.NetNumPorts) ||
+              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] inside {32'd100, 32'd1000, 32'd2500, 32'd10000}))
+        else $fatal(1, "NET_PORT_SPEED_UNSUPPORTED");
+      assert ((net_port >= Cfg.NetNumPorts) || (Cfg.NetPhyMode != 1) ||
+              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] != 32'd10000))
+        else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
+      // Physical adapter modes share one global PHY-mode implementation.
+      // Mixed-rate ports are meaningful in mode-0 validation/reactor
+      // compositions, but a production GMII/XGMII/PCS/PMA composition must
+      // remain uniform until per-port PHY-mode/rate adaptation exists.
+      assert ((net_port >= Cfg.NetNumPorts) || (Cfg.NetPhyMode == 0) ||
+              (Cfg.NetPortSpeedMbps[net_port*32 +: 32] == Cfg.NetPortSpeedMbps[0 +: 32]))
+        else $fatal(1, "NET_PHYSICAL_MIXED_SPEED_REQUIRES_PER_PORT_PHY");
+    end
     assert (Cfg.NetPhyMode inside {0, 1, 2, 3, 4})
       else $fatal(1, "NET_PHY_MODE_UNSUPPORTED");
     assert (Cfg.NetDataWidth inside {8, 64})
       else $fatal(1, "NET_DATA_WIDTH_UNSUPPORTED");
     assert (!(Cfg.NetDataWidth == 64) || (Cfg.NetPhyMode inside {0, 2, 3, 4}))
       else $fatal(1, "NET_WIDE_REQUIRES_WIDE_PHY_SEAM");
-    assert (!(Cfg.NetPhyMode == 1) || (Cfg.NetSpeedMbps != 10000))
-      else $fatal(1, "NET_GMII_10G_REQUIRES_XGMII");
     assert (!((Cfg.NetPhyMode inside {2, 3, 4})) || (Cfg.NetDataWidth == 64))
       else $fatal(1, "NET_XGMII_REQUIRES_WIDE_STREAM");
     assert (Cfg.RASDepth > 0);

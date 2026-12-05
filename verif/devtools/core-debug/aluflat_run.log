@@ -1,0 +1,16 @@
+[01:17:07.926 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-rdcb9m85
+[01:17:08.126 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[01:17:08.831 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-vb5je_bi
+[01:17:08.976 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[01:17:09.430 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (21365 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-aluflat/scripts/run_hyp8_mc_directed.py
+[01:17:09.597 th-proxy] push done in 0.167s
+[01:17:10.237 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-aluflat-c4genzpd.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-aluflat/__th_py_runner__.py
+[01:17:10.399 th-proxy] push done in 0.162s
+[01:17:10.400 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-aluflat
+[01:17:10.689 th-proxy] py finished rc=1 in 0.3s
+[01:17:10.699 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-aluflat/output/ -> /home/etcim/cva6-remote-runs/mc-directed-aluflat
+[01:17:10.837 th-proxy] pull rc=0 in 0.138s
+[01:17:10.837 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-aluflat
+[01:17:10.837 th-proxy] command completed rc=1 in 1.9s
+MODEL_READY hyp8-witness-robfast 195417dbbf186be7d728d68009bfda871bbac07c30467bad6dd1d980492fe8b6
+LAUNCHING_DIRECTED mc-directed-aluflat

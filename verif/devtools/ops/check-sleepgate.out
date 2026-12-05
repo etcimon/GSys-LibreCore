@@ -1,0 +1,135 @@
+[06:59:14.954 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-awgwski5
+[06:59:15.315 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+total 116
+drwxrwxr-x 3 ubuntu ubuntu  4096 Nov 23 20:36 .
+drwxrwxr-x 5 ubuntu ubuntu  4096 Nov 23 19:39 ..
+drwxrwxr-x 2 ubuntu ubuntu  4096 Nov 23 19:39 elf
+-rw-rw-r-- 1 ubuntu ubuntu   162 Nov 23 20:36 encaps.traces
+-rw-rw-r-- 1 ubuntu ubuntu  1454 Nov 23 20:36 iti.traces
+-rw-rw-r-- 1 ubuntu ubuntu  1428 Nov 23 20:36 mc-directed-results.json
+-rw-rw-r-- 1 ubuntu ubuntu     0 Nov 23 19:39 mc_sleep_gate_wake.gcc.log
+-rw-rw-r-- 1 ubuntu ubuntu 27419 Nov 23 20:36 mc_sleep_gate_wake.log
+-rw-rw-r-- 1 ubuntu ubuntu   167 Nov 23 20:36 run_hyp8_mc_directed.log
+-rw-rw-r-- 1 ubuntu ubuntu  1428 Nov 23 20:36 smokes-results.json
+-rw-rw-r-- 1 ubuntu ubuntu   387 Nov 23 20:36 summary.json
+-rw-rw-r-- 1 ubuntu ubuntu   103 Nov 23 20:36 summary.txt
+-rw-rw-r-- 1 ubuntu ubuntu  2630 Nov 23 20:36 trace_hart_0.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  2506 Nov 23 20:36 trace_hart_2.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  2444 Nov 23 20:36 trace_hart_4.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  2444 Nov 23 20:36 trace_hart_6.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  4741 Nov 23 20:36 trace_rvfi_hart_00.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  4581 Nov 23 20:36 trace_rvfi_hart_02.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  4459 Nov 23 20:36 trace_rvfi_hart_04.dasm
+-rw-rw-r-- 1 ubuntu ubuntu  4459 Nov 23 20:36 trace_rvfi_hart_06.dasm
+=== LOG HEAD/TAIL ===
+This emulator compiled with JTAG Remote Bitbang client. To enable, use +jtag_rbb_enable=1.
+Listening on port 38581
+[preload] FDT@0x1e000 magic_be=0x0 bytes=0 0 0 0
+[boot] t=b npc=0x10000 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=c npc=0x10000 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=d npc=0x10000 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=e npc=0x10000 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=f npc=0x10008 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=10 npc=0x10010 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=11 npc=0x10018 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=12 npc=0x10020 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=13 npc=0x10028 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=14 npc=0x10030 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+
+[boot] t=15 npc=0x10038 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=16 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=17 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=18 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=19 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1a npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1b npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1c npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1d npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1e npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=1f npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=20 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=21 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=22 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=23 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=24 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=25 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=26 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=27 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=28 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=29 npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2a npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2b npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2c npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2d npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2e npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+[boot] t=2f npc=0x10040 mepc=0x0 mcause=0 s0=0x0 a5=0x0
+=== LOG TAIL ===
+*** [mc_gap] core 3 max retirement gap 51 cycles (limit 5000, wfi=0)
+*** [mc_verdict] FAIL: a core ran and then stopped retiring (exit code 126)
+*** [mc_cache] l2_hit=26 l2_miss=4 l2_bypass=38 l3_hit=0 l3_miss=4 l2_selfinv=0 l3_selfinv=0 l2_wupd=0 l3_wupd=0 l2_wtrk_full=0 l2_line_hold=0 l2_posted=1 l2_rdtrk=37 l2_hold_r1=0 l2_hold_r1_wu=0 l2_hold_r2=0 hub_aw_sc_collide=0 hub_ar_hold=0 hub_aw_hold_slot=0 hub_aw_hold_other=1 dram_latency=0 l2_pf_issue=0 l2_pf_useful=0 l2_pf_drop=0
+*** [mc_hub] aw_fire=1 ar_fire=67 aw_hold_other split: wbusy=0 inv_adm=0 mem_nready=0 rr_loss=0
+[uart] uart_bytes=0 uart_reads=0
+[sleep] core0 gated_cycles=598996 entries=1
+[sleep] core1 gated_cycles=399174 entries=1
+[sleep] core2 gated_cycles=399205 entries=1
+[sleep] core3 gated_cycles=399200 entries=1
+[coh-stall] final cyc=599986 inv[0] v=0 rdy=1 line=00000000000000 ways=0 pendv=1 pendline=00000000000000 enq=0 deq=0
+[coh-stall] final cyc=599986 inv[1] v=0 rdy=1 line=00000000000000 ways=0 pendv=1 pendline=00000000000000 enq=0 deq=0
+[coh-stall] final cyc=599986 inv[2] v=0 rdy=1 line=00000000000000 ways=0 pendv=1 pendline=00000000000000 enq=0 deq=0
+[coh-stall] final cyc=599986 inv[3] v=0 rdy=1 line=00000000000000 ways=0 pendv=1 pendline=00000000000000 enq=0 deq=0
+[coh-stall] final cyc=599986 arh=0 ahs=1 aho=2 awh=0 aws=0 awo=0 awll=0 ifh=0 sigp=0
+[smt-drain] tail lsq=3 rob=0 iq=0 any=3
+[smt-drain] FINAL cyc=990 req=1 switches=1 aborts=0 drain_cyc=1 max=1 wait_sb=0 wait_st=0 wait_flushid=0 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={1,0,0,0,0,0,0,0} ret={23,20,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt=0
+[stall-census] final cyc=990 hart=0 ret=23 ack_cyc=20 ack_full=3 ipc=0.023 | retired ld=1 st=1 alu=12 br=2 mul=0 csr=7 fpu=0 oth=0 | empty=466 (flush 13) | notissued ld=6 st=5 alu=57 br=0 mul=0 csr=45 fpu=0 oth=0 | inflight ld=29 st=4 alu=36 br=0 mul=0 csr=18 fpu=0 oth=0 | held st_sb=2 ex=0 csr=25 halt=0 oth=1 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=990 hart=1 ret=20 ack_cyc=17 ack_full=3 ipc=0.020 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=109 (flush 6) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=27 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=990 mem: flush_cyc=21 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=0 at=TOP.g6lc_testharness.i_cluster.gen_core[0].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[lsq-ev-miss] summary w=0 count=0
+[lsq-ev-miss] summary w=1 count=0
+[lsq-ev-miss] summary w=2 count=0
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=990
+[smt-drain] tail lsq=3 rob=0 iq=0 any=3
+[smt-drain] FINAL cyc=812 req=1 switches=1 aborts=0 drain_cyc=1 max=1 wait_sb=0 wait_st=0 wait_flushid=0 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={1,0,0,0,0,0,0,0} ret={21,20,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt=0
+[stall-census] final cyc=812 hart=0 ret=21 ack_cyc=18 ack_full=3 ipc=0.026 | retired ld=0 st=0 alu=12 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=393 (flush 9) | notissued ld=0 st=0 alu=52 br=1 mul=0 csr=38 fpu=0 oth=0 | inflight ld=0 st=0 alu=32 br=3 mul=0 csr=16 fpu=0 oth=0 | held st_sb=0 ex=0 csr=7 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=812 hart=1 ret=20 ack_cyc=17 ack_full=3 ipc=0.025 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=89 (flush 6) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=27 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=812 mem: flush_cyc=16 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=0 at=TOP.g6lc_testharness.i_cluster.gen_core[1].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[lsq-ev-miss] summary w=0 count=0
+[lsq-ev-miss] summary w=1 count=0
+[lsq-ev-miss] summary w=2 count=0
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=812
+[smt-drain] tail lsq=3 rob=0 iq=0 any=3
+[smt-drain] FINAL cyc=781 req=1 switches=1 aborts=0 drain_cyc=1 max=1 wait_sb=0 wait_st=0 wait_flushid=0 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={1,0,0,0,0,0,0,0} ret={20,20,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt=0
+[stall-census] final cyc=781 hart=0 ret=20 ack_cyc=17 ack_full=3 ipc=0.026 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=381 (flush 9) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=28 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=781 hart=1 ret=20 ack_cyc=17 ack_full=3 ipc=0.026 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=88 (flush 6) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=27 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=781 mem: flush_cyc=16 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=0 at=TOP.g6lc_testharness.i_cluster.gen_core[2].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[lsq-ev-miss] summary w=0 count=0
+[lsq-ev-miss] summary w=1 count=0
+[lsq-ev-miss] summary w=2 count=0
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=781
+[smt-drain] tail lsq=3 rob=0 iq=0 any=3
+[smt-drain] FINAL cyc=786 req=1 switches=1 aborts=0 drain_cyc=1 max=1 wait_sb=0 wait_st=0 wait_flushid=0 wait_peer=0 wait_hold=0 wait_trap=0 wait_flush=0 force=0 force_wfi=0 force_abs=0 hist={1,0,0,0,0,0,0,0} ret={20,20,0,0} drop=0 kill=0 headv=0 hwfi=0 hplain=0 fcnt=0 acnt=0
+[stall-census] final cyc=786 hart=0 ret=20 ack_cyc=17 ack_full=3 ipc=0.025 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=386 (flush 9) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=28 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=786 hart=1 ret=20 ack_cyc=17 ack_full=3 ipc=0.025 | retired ld=0 st=0 alu=11 br=3 mul=0 csr=6 fpu=0 oth=0 | empty=88 (flush 6) | notissued ld=0 st=0 alu=47 br=1 mul=0 csr=33 fpu=0 oth=0 | inflight ld=0 st=0 alu=27 br=3 mul=0 csr=14 fpu=0 oth=0 | held st_sb=0 ex=0 csr=6 halt=0 oth=0 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print.unnamedblk17
+[stall-census] final cyc=786 mem: flush_cyc=16 dmiss=0 dc_req=0 dc_gnt=0 mshr_occ{0,1,2-3,4-7,8-15,16+}={0,0,0,0,0,0} mshr_full=0 rtab_full=0 wbuf_full=0 ldbuf_full=0 lu_replay=0 mem_viol=0 at=TOP.g6lc_testharness.i_cluster.gen_core[3].i_g6lc.gen_std.i_g6lc.gen_stall_census.sc_print.gen_stall_census.gen_stall_census.sc_print
+[lsq-ev-miss] summary w=0 count=0
+[lsq-ev-miss] summary w=1 count=0
+[lsq-ev-miss] summary w=2 count=0
+[lsq-ev-miss] summary w=3 count=0
+[equiv] load_unit F15 head_pub&pub_any: n=0
+[equiv] load_unit L5 onehot: checked=786
+CPU time used: 6829286.83 ms
+Wall clock time passed: 3425089.04 ms
+=== TOHOST SYMBOL ===
+0000000080000000 T _start
+0000000080000000 T _start_text
+0000000080001040 d flag
+0000000080000074 t hart0
+000000008000003c t hart2
+0000000080001000 D tohost
+=== RVFI LAST LINES PER HART ===
+

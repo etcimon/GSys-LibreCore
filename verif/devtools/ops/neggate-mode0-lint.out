@@ -1,0 +1,5 @@
+[02:19:22.320 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ml9baxrd
+[02:19:22.684 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+rxcsum_mode0_lint_rc=0 errors=0 0 warnings=522
+
+rc 0

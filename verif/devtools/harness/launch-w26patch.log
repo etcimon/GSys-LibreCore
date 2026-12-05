@@ -1,0 +1,12 @@
+[21:12:34.316 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ywpal8ek
+[21:12:34.829 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[21:12:35.924 th-proxy] push E:\cva6\verif\regress\remote\run_hyp8_witness.py (3893 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-netwitness-netbootw26patch/scripts/run_hyp8_witness.py
+[21:12:36.741 th-proxy] push done in 0.817s (base64 fallback)
+[21:12:36.742 th-proxy] push E:\cva6\th-py-runner-hyp8-netwitness-netbootw26patch-ekg9vfrp.py (2498 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-netwitness-netbootw26patch/__th_py_runner__.py
+[21:12:37.504 th-proxy] push done in 0.762s (base64 fallback)
+[21:12:37.504 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-netwitness-netbootw26patch
+mux_client_request_session: read from master failed: Connection reset by peer
+[21:12:40.179 th-proxy] py finished rc=0 in 2.7s
+[21:12:40.180 th-proxy] command completed rc=0 in 5.3s
+launch hyp8-netwitness-netbootw26patch fw e80c33fda5409252 model hyp8-net-speedcfg1-pgo-build

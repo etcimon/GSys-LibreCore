@@ -1,0 +1,12 @@
+[04:52:02.798 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-sw7vf36b
+[04:52:02.937 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:52:03.469 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (19460 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-shootfix-t1/scripts/run_hyp8_mc_directed.py
+[04:52:03.627 th-proxy] push done in 0.158s
+[04:52:04.322 th-proxy] push /mnt/e/cva6/th-py-runner-mc-shootfix-t1-psaiddof.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-shootfix-t1/__th_py_runner__.py
+[04:52:04.468 th-proxy] push done in 0.146s
+[04:52:04.470 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-shootfix-t1
+[04:53:18.362 th-proxy] py finished rc=255 in 73.9s
+[04:53:18.365 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-shootfix-t1/output/ -> /home/etcim/cva6-remote-runs/mc-shootfix-t1
+[04:53:18.501 th-proxy] pull rc=0 in 0.136s
+[04:53:18.502 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-shootfix-t1
+[04:53:18.502 th-proxy] command completed rc=255 in 75.6s

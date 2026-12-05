@@ -1,0 +1,126 @@
+[06:09:27.468 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-8jf55lve
+[06:09:28.026 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+Traceback (most recent call last):
+  File "<stdin>", line 17, in <module>
+sqlite3.OperationalError: no such column: msg
+Error in sys.excepthook:
+Traceback (most recent call last):
+  File "/usr/lib/python3/dist-packages/apport_python_hook.py", line 228, in partial_apport_excepthook
+    return apport_excepthook(binary, exc_type, exc_obj, exc_tb)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3/dist-packages/apport_python_hook.py", line 114, in apport_excepthook
+    report["ExecutableTimestamp"] = str(int(os.stat(binary).st_mtime))
+                                            ^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/opt/testharness/-'
+
+Original exception was:
+Traceback (most recent call last):
+  File "<stdin>", line 17, in <module>
+sqlite3.OperationalError: no such column: msg
+SCHEMA run
+(0, 'id', 'INTEGER', 0, None, 1)
+(1, 'tag', 'TEXT', 0, None, 0)
+(2, 'test', 'TEXT', 0, None, 0)
+(3, 'kind', 'TEXT', 0, None, 0)
+(4, 'rev', 'TEXT', 0, None, 0)
+(5, 'int_tag', 'TEXT', 0, None, 0)
+(6, 'model_sha', 'TEXT', 0, None, 0)
+(7, 'elf', 'TEXT', 0, None, 0)
+(8, 'argv', 'TEXT', 0, None, 0)
+(9, 'budget', 'INTEGER', 0, None, 0)
+(10, 'log_path', 'TEXT', 0, None, 0)
+(11, 'log_bytes', 'INTEGER', 0, None, 0)
+(12, 'log_mtime', 'REAL', 0, None, 0)
+(13, 'last_cycle', 'INTEGER', 0, None, 0)
+(14, 'cores', 'INTEGER', 0, None, 0)
+(15, 'harts', 'INTEGER', 0, None, 0)
+(16, 'verdict', 'TEXT', 0, None, 0)
+(17, 'ingested_utc', 'TEXT', 0, None, 0)
+SCHEMA event
+(0, 'id', 'INTEGER', 0, None, 1)
+(1, 'run_id', 'INTEGER', 0, None, 0)
+(2, 'seq', 'INTEGER', 0, None, 0)
+(3, 'cycle', 'INTEGER', 0, None, 0)
+(4, 'cycle_exact', 'INTEGER', 0, None, 0)
+(5, 'core', 'INTEGER', 0, None, 0)
+(6, 'hart', 'INTEGER', 0, None, 0)
+(7, 'class', 'TEXT', 0, None, 0)
+(8, 'etype', 'TEXT', 0, None, 0)
+(9, 'addr', 'TEXT', 0, None, 0)
+(10, 'pc', 'TEXT', 0, None, 0)
+(11, 'aux', 'TEXT', 0, None, 0)
+(12, 'detail', 'TEXT', 0, None, 0)
+(13, 'raw', 'TEXT', 0, None, 0)
+SCHEMA census
+(0, 'run_id', 'INTEGER', 0, None, 0)
+(1, 'cycle', 'INTEGER', 0, None, 0)
+(2, 'hart', 'INTEGER', 0, None, 0)
+(3, 'kind', 'TEXT', 0, None, 0)
+(4, 'ret', 'INTEGER', 0, None, 0)
+(5, 'ipc', 'REAL', 0, None, 0)
+(6, 'flush_cyc', 'INTEGER', 0, None, 0)
+(7, 'lu_replay', 'INTEGER', 0, None, 0)
+(8, 'mem_viol', 'INTEGER', 0, None, 0)
+(9, 'ldbuf_full', 'INTEGER', 0, None, 0)
+(10, 'detail', 'TEXT', 0, None, 0)
+SCHEMA uart
+(0, 'run_id', 'INTEGER', 0, None, 0)
+(1, 'line_no', 'INTEGER', 0, None, 0)
+(2, 'cycle', 'INTEGER', 0, None, 0)
+(3, 'ktime', 'REAL', 0, None, 0)
+(4, 'text', 'TEXT', 0, None, 0)
+SCHEMA pc_sample
+(0, 'run_id', 'INTEGER', 0, None, 0)
+(1, 'cycle', 'INTEGER', 0, None, 0)
+(2, 'core', 'INTEGER', 0, None, 0)
+(3, 'hart', 'INTEGER', 0, None, 0)
+(4, 'priv', 'INTEGER', 0, None, 0)
+(5, 'pc', 'TEXT', 0, None, 0)
+(6, 'region', 'TEXT', 0, None, 0)
+SCHEMA thread
+(0, 'run_id', 'INTEGER', 0, None, 0)
+(1, 'core', 'INTEGER', 0, None, 0)
+(2, 'hart', 'INTEGER', 0, None, 0)
+(3, 'retired', 'INTEGER', 0, None, 0)
+(4, 'ipc', 'REAL', 0, None, 0)
+(5, 'last_cycle', 'INTEGER', 0, None, 0)
+(6, 'max_gap', 'INTEGER', 0, None, 0)
+(7, 'wfi', 'INTEGER', 0, None, 0)
+SCHEMA symbol
+(0, 'image', 'TEXT', 0, None, 0)
+(1, 'addr', 'INTEGER', 0, None, 0)
+(2, 'size', 'INTEGER', 0, None, 0)
+(3, 'name', 'TEXT', 0, None, 0)
+SCHEMA kv
+(0, 'run_id', 'INTEGER', 0, None, 0)
+(1, 'section', 'TEXT', 0, None, 0)
+(2, 'key', 'TEXT', 0, None, 0)
+(3, 'value', 'TEXT', 0, None, 0)
+COUNTS id642
+event 805
+census 200
+uart 8
+pc_sample 0
+thread 13
+symbol no such column: run_id
+kv 2029
+event breakdown id642
+{'class': 'progress', 'etype': 'progress.cycprog', 'n': 791, 'mn': 500000, 'mx': 49500000}
+{'class': 'hang', 'etype': 'idle.halted', 'n': 9, 'mn': 4849367, 'mx': 4857084}
+{'class': 'verdict', 'etype': 'verdict.mc', 'n': 3, 'mn': 49500000, 'mx': 49500000}
+{'class': 'hang', 'etype': 'hang.fu1.op37', 'n': 2, 'mn': 14508433, 'mx': 14509433}
+uart id642
+{'run_id': 642, 'line_no': 1, 'cycle': 13000000, 'ktime': None, 'text': '\x1b'}
+{'run_id': 642, 'line_no': 2, 'cycle': 14000000, 'ktime': None, 'text': 'OpenSBI v1.5'}
+{'run_id': 642, 'line_no': 3, 'cycle': 14000000, 'ktime': None, 'text': '____                    _____ ____ _____'}
+{'run_id': 642, 'line_no': 4, 'cycle': 14000000, 'ktime': None, 'text': '/ __ \\                  / ____|  _ \\_   _|'}
+{'run_id': 642, 'line_no': 5, 'cycle': 14000000, 'ktime': None, 'text': '| |  | |_ __   ___ _ __ | (___ | |_) || |'}
+{'run_id': 642, 'line_no': 6, 'cycle': 14000000, 'ktime': None, 'text': "| |  | | '_ \\ / _ \\ '_ \\ \\___ \\|  _ < | |"}
+{'run_id': 642, 'line_no': 7, 'cycle': 14000000, 'ktime': None, 'text': '| |__| | |_) |  __/ | | |____) | |_) || |_'}
+{'run_id': 642, 'line_no': 8, 'cycle': 14000000, 'ktime': None, 'text': '\\____/| .__/ \\___|_| |_|_____/|___'}
+verdict events id642
+{'id': 409754, 'run_id': 642, 'seq': 803, 'cycle': 49500000, 'cycle_exact': 0, 'core': None, 'hart': None, 'class': 'verdict', 'etype': 'verdict.mc', 'addr': None, 'pc': None, 'aux': 'all 4 core(s) retired instructions', 'detail': None, 'raw': '*** [mc_verdict] all 4 core(s) retired instructions'}
+{'id': 409755, 'run_id': 642, 'seq': 804, 'cycle': 49500000, 'cycle_exact': 0, 'core': None, 'hart': None, 'class': 'verdict', 'etype': 'verdict.mc', 'addr': None, 'pc': None, 'aux': 'program exit code 0', 'detail': None, 'raw': '*** [mc_verdict] program exit code 0'}
+{'id': 409756, 'run_id': 642, 'seq': 805, 'cycle': 49500000, 'cycle_exact': 0, 'core': None, 'hart': None, 'class': 'verdict', 'etype': 'verdict.mc', 'addr': None, 'pc': None, 'aux': 'FAIL: a core ran and then stopped retiring (exit code 126)', 'detail': None, 'raw': '*** [mc_verdict] FAIL: a core ran and then stopped retiring (exit code 126)'}
+hang/top events id642

@@ -1,0 +1,11 @@
+for tag in netbootw17diag netbootw18full netbootw20quietstrict netbootw21diag8; do
+ echo TAG:$tag
+ d=/opt/testharness/runs/hyp8-netwitness-$tag/output
+ ls -lh $d/run-hyp8.log $d/uart.txt 2>/dev/null | awk '{print $5,$9}'
+ grep -o 'Total Cycles: *[0-9][0-9]*' $d/run-hyp8.log 2>/dev/null | tail -1
+ grep -o 'Total Instructions: *[0-9][0-9]*' $d/run-hyp8.log 2>/dev/null | tail -1
+ echo markers:$(grep -aE 'virtio_mmio|virtio_net|Run /init|NETWIT_|Kernel panic|Oops|BUG:' $d/uart.txt 2>/dev/null | tail -3 | tr '
+' '|')
+ echo tail:$(tail -2 $d/uart.txt 2>/dev/null | tr '
+' '|' | cut -c1-180)
+done

@@ -23,7 +23,7 @@ depth 8
 [engines]
 bmc: abc bmc3
 bmc: smtbmc z3
-cover: smtbmc z3
+cover: smtbmc yices
 
 [script]
 # No --keep-hierarchy: slang refuses a hierarchical read across a PRESERVED

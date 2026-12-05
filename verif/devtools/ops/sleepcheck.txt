@@ -1,0 +1,12 @@
+sleep 540; cat /tmp/autowatch.log 2>/dev/null; echo ---; python3 - <<'PY'
+from pathlib import Path
+import re
+for tag in ['hyp8-netprobe-entropyfix-speedduplex','hyp8-netwitness-netbootw43bootready','hyp8-netprobe-speed1000dbg-speedduplex','hyp8-netprobe-speed1000-speedcfg1ctl']:
+    p=Path('/opt/testharness/runs/%s/output/run-hyp8.log'%tag)
+    if not p.exists(): continue
+    d=p.read_bytes()
+    t=b''.join(re.findall(rb'\[uart\] (.)',d,re.S)).decode('utf8','replace')
+    cycs=re.findall(rb'cyc=(\d+)',d)
+    nw=[l.strip()[:60] for l in t.splitlines() if ('NETWIT' in l or 'NETPROBE' in l)]
+    print(tag,'cyc',cycs[-1].decode() if cycs else '0','suc',d.count(b'*** SUCCESS'),'dead',not bool(cycs),nw[-2:])
+PY

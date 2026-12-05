@@ -1,0 +1,13 @@
+[06:11:32.687 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-76buqhqx
+[06:11:33.309 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+  + hyp8-witness-zicclsm-all3/boot: 80 events, 32 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=9000000, verdict=None [0s]
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 285577216 bytes
+RUN hyp8-witness-zicclsm-all3 {'id': 677, 'last_cycle': 9000000, 'log_bytes': 103598}
+ bootprog [(1000000, 186101, '0000000080012a6e'), (2000000, 395322, '0000000080012926'), (3000000, 608016, '00000000800129da'), (4000000, 823121, '0000000080012894'), (5000000, 977588, '000000008000ae5a'), (6000000, 1397786, '00000000800049da'), (7000000, 1835029, '000000008001289e'), (8000000, 2270327, '00000000800129ce'), (9000000, 2712395, '0000000080012898')]
+ uart []
+ hangs [(4849367, '00000000800085fe', 'idle.halted'), (4850367, '00000000800085fe', 'idle.halted'), (4851367, '00000000800085fe', 'idle.halted'), (4851802, '00000000800085fe', 'idle.halted'), (4852802, '00000000800085fe', 'idle.halted'), (4853802, '00000000800085fe', 'idle.halted'), (4855084, '00000000800085fe', 'idle.halted'), (4856084, '00000000800085fe', 'idle.halted'), (4857084, '00000000800085fe', 'idle.halted')]
+RUN hyp8-witness-fast-openwrt {'id': 642, 'last_cycle': 49999986, 'log_bytes': 536428}
+ bootprog [(45000000, 5041373, '000000008000a012'), (45500000, 5041373, '000000008000a012'), (46000000, 5041373, '000000008000a012'), (46500000, 5041373, '000000008000a012'), (47000000, 5041373, '000000008000a012'), (47500000, 5041373, '000000008000a012'), (48000000, 5041373, '000000008000a012'), (48500000, 5041373, '000000008000a012'), (49000000, 5041373, '000000008000a012'), (49500000, 5041373, '000000008000a012')]
+ uart [<sqlite3.Row object at 0x7ae1e5ee36d0>, <sqlite3.Row object at 0x7ae1e5ee3d00>, <sqlite3.Row object at 0x7ae1e5ee3d30>, <sqlite3.Row object at 0x7ae1e5ee3bb0>, <sqlite3.Row object at 0x7ae1e5ee3d90>, <sqlite3.Row object at 0x7ae1e5ee3d60>, <sqlite3.Row object at 0x7ae1e5ee3e20>, <sqlite3.Row object at 0x7ae1e5ee3dc0>]
+ hangs [(4849367, '00000000800085fe', 'idle.halted'), (4850367, '00000000800085fe', 'idle.halted'), (4851367, '00000000800085fe', 'idle.halted'), (4851802, '00000000800085fe', 'idle.halted'), (4852802, '00000000800085fe', 'idle.halted'), (4853802, '00000000800085fe', 'idle.halted'), (4855084, '00000000800085fe', 'idle.halted'), (4856084, '00000000800085fe', 'idle.halted'), (4857084, '00000000800085fe', 'idle.halted'), (14508433, '000000008000a014', 'hang.fu1.op37'), (14509433, '000000008000a014', 'hang.fu1.op37')]

@@ -1,0 +1,9 @@
+[18:20:41.536 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-yfxknmj_
+[18:20:41.744 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[18:20:42.194 th-proxy] push /mnt/e/cva6/.devin-tmp/run_lsq_ras_5bug_remote.py (3684 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-lsq-camref-leaf/scripts/run_lsq_ras_5bug_remote.py
+[18:20:42.317 th-proxy] push done in 0.123s
+[18:20:44.103 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-lsq-camref-leaf-kzsa6lyh.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-lsq-camref-leaf/__th_py_runner__.py
+[18:20:44.290 th-proxy] push done in 0.186s
+[18:20:44.291 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-lsq-camref-leaf
+[18:20:58.009 th-proxy] py finished rc=1 in 13.7s
+[18:20:58.010 th-proxy] command completed rc=1 in 16.3s

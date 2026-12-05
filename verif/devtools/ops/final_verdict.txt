@@ -1,0 +1,21 @@
+=== mc-directed-final (hyp8-witness-final) — FINAL NETLIST (9a5ce6e87, default mc target, no arb1) ===
+
+--- mc_nopstream4 (marginal_ipc=0.9484) ---
+  FE: cyc=214609 acc=104109 rsp=103063 dblk=105278 noftq=2026 noq=0 holds=72
+      acc-period=2.061cy win/cy=0.4851 dblk_share=0.491
+  DISP: cap=35592 (period=6.03cy) starve=1049 pend=142364 grpv=35588 iq=0 rob=0 ren=3 cap8=0 cap<8=35592
+
+--- mc_nopstream2 (marginal_ipc=1.2948) ---
+  FE: cyc=157196 acc=75076 rsp=53094 dblk=37966 noftq=2030 noq=21948 holds=80
+      acc-period=2.094cy win/cy=0.4776 dblk_share=0.242
+  DISP: cap=26050 (period=6.03cy) starve=884 pend=104196 grpv=26048 iq=0 rob=0 ren=3 cap8=24974 cap<8=1076
+
+--- mc_aluflat (marginal_ipc=0.9484) ---
+  NO PROBE DATA
+
+--- mc_aluunroll (marginal_ipc=0.7234) ---
+  FE: cyc=235975 acc=105108 rsp=100062 dblk=105658 noftq=10022 noq=0 holds=61
+      acc-period=2.245cy win/cy=0.4454 dblk_share=0.448
+  DISP: cap=39202 (period=6.02cy) starve=751 pend=156807 grpv=39201 iq=0 rob=0 ren=2 cap8=0 cap<8=39202
+
+VERDICT_READY

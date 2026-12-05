@@ -1,0 +1,32 @@
+[12:08:24.009 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-k85xownb
+[12:08:24.276 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[12:08:24.905 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_legacy.sv (9186 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_legacy.sv
+[12:08:25.087 th-proxy] push done in 0.182s
+[12:08:25.089 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_mac_tx.sv (4191 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_mac_tx.sv
+[12:08:25.244 th-proxy] push done in 0.155s
+[12:08:25.251 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_frame_mux.sv (2999 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_frame_mux.sv
+[12:08:25.425 th-proxy] push done in 0.174s
+[12:08:25.427 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_rx_fork.sv (2784 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rx_fork.sv
+[12:08:25.585 th-proxy] push done in 0.158s
+[12:08:25.590 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv (15469 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv
+[12:08:25.745 th-proxy] push done in 0.154s
+[12:08:25.752 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv (64017 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_soc.sv
+[12:08:25.924 th-proxy] push done in 0.172s
+[12:08:25.928 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv (43045 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_peripherals.sv
+[12:08:26.098 th-proxy] push done in 0.170s
+[12:08:26.116 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/Flist.hyp8_sim (72818 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/regress/remote/hyp8/Flist.hyp8_sim
+[12:08:26.274 th-proxy] push done in 0.157s
+byte
+SOC_NET_LINT_START 2026-12-03T17:08:27+00:00 src=/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source top=g6lc_soc_top width=8 phy_mode=0
+SOC_NET_LINT_RC=0 errors=0 warnings=455 2026-12-03T17:08:49+00:00
+WIDTHDIAG
+%Warning-WIDTHEXPAND: /opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch.sv:55:22: Operator VAR 'StrideBytes' expects 32 bits on the Initial value, but Initial value's CONST '16'h200' generates 16 bits.
+%Warning-WIDTHEXPAND: /opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch.sv:106:34: Operator OR expects 4 bits on the LHS, but LHS's REDOR generates 1 bits.
+%Warning-WIDTHEXPAND: /opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch.sv:106:34: Operator OR expects 4 bits on the RHS, but RHS's REDOR generates 1 bits.
+%Warning-WIDTHTRUNC: /opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch.sv:106:17: Operator ASSIGNW expects 1 bits on the Assign RHS, but Assign RHS's OR generates 4 bits.
+
+wide
+SOC_NET_LINT_START 2026-12-03T17:08:49+00:00 src=/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source top=g6lc_soc_top width=64 phy_mode=4
+SOC_NET_LINT_RC=0 errors=0 warnings=451 2026-12-03T17:09:12+00:00
+WIDTHDIAG
+

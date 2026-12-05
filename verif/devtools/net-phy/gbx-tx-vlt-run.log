@@ -1,0 +1,2 @@
+PASS tb_g6lc_net_pcs64_gearbox_tx
+- verif/tb/net/tb_g6lc_net_pcs64_gearbox_tx.sv:103: Verilog $finish

@@ -29,7 +29,7 @@ prove: aigsmt z3
 # abc-bmc3 first (far faster than z3 on this bit-level cone); both are raced.
 bmc: abc bmc3
 bmc: smtbmc --unroll z3
-cover: smtbmc --unroll z3
+cover: smtbmc --unroll yices
 prove: abc pdr
 prove: smtbmc --unroll z3
 

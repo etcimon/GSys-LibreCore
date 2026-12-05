@@ -1,0 +1,12 @@
+[02:27:08.257 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ngr8hhki
+[02:27:08.401 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:27:08.875 th-proxy] push /mnt/e/cva6/.devin-tmp/run_l3_pf_xpage_q0_remote.py (2617 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-q0leaf-t1/scripts/run_l3_pf_xpage_q0_remote.py
+[02:27:09.050 th-proxy] push done in 0.175s
+[02:27:09.365 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-l3pf-q0leaf-t1-6u49s6ur.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-q0leaf-t1/__th_py_runner__.py
+[02:27:09.544 th-proxy] push done in 0.179s
+[02:27:09.545 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-l3pf-q0leaf-t1
+[02:27:19.037 th-proxy] py finished rc=0 in 9.5s
+[02:27:19.039 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-l3pf-q0leaf-t1/output/ -> /home/etcim/cva6-remote-runs/hyp8-l3pf-q0leaf-t1
+[02:27:19.277 th-proxy] pull rc=0 in 0.238s
+[02:27:19.277 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/hyp8-l3pf-q0leaf-t1
+[02:27:19.277 th-proxy] command completed rc=0 in 10.9s

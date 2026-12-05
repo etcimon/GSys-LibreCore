@@ -1,0 +1,12 @@
+[04:52:24.280 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-o3z9ilyn
+[04:52:24.420 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:52:24.884 th-proxy] push /mnt/e/cva6/.devin-tmp/run_pf_hint_leaf_remote.py (1906 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pf-hint-leaf-t1/scripts/run_pf_hint_leaf_remote.py
+[04:52:25.058 th-proxy] push done in 0.173s
+[04:52:25.384 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-pf-hint-leaf-t1-55935402.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pf-hint-leaf-t1/__th_py_runner__.py
+[04:52:25.562 th-proxy] push done in 0.177s
+[04:52:25.563 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-pf-hint-leaf-t1
+[04:52:33.087 th-proxy] py finished rc=1 in 7.5s
+[04:52:33.089 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-pf-hint-leaf-t1/output/ -> /mnt/e/cva6/.devin-tmp/pf-hint-leaf-out
+[04:52:33.351 th-proxy] pull rc=0 in 0.263s
+[04:52:33.351 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/pf-hint-leaf-out
+[04:52:33.351 th-proxy] command completed rc=1 in 8.9s

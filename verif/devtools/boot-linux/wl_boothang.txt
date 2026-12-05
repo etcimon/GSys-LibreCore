@@ -1,0 +1,45 @@
+
+## BOOT BLOCKER #2 (beyond SMT): core0 OoO speculative-load livelock
+
+Source: `hyp8-witness-cycprog13` run-hyp8.log (OLD model hyp8-rfix131a-cycprog13,
+built 2026-11-21 01:58 — PRE-SMT-fix; wbuffer/LSU RTL identical to smtquantfix).
+fw_payload boot, valid FDT (magic 0xd00dfeed). Hang_dump fired @cyc=265492.
+
+### Symptom (hang_dump, core0 hart0)
+- `[hang] cyc=265492 since_ack=2000 sb_empty=0 flush_if=0 flush_ex=0 halt=0
+  lsu_ready=0` — scoreboard head pinned, LSU not ready, for 2000+ cycles.
+- SB head slot1: `pc=0x800133da fu=LOAD(1) op=LW(39) prd=4` — issued, valid=0,
+  never completes. ~93 SBX slots backed up behind it (firmware mem routine
+  PCs 0x800124d4..0x800133f4: SD/LBU/LW/ALU mix — copy/decompress-like).
+- cycprog @3.5M: core0 hart0 `retired=89188` FROZEN from cyc2M->3.5M,
+  last_pc=0x80012b86. cores1-3 hart0 advancing (~489k). ALL hart1=0 (SMT
+  starvation — the bug ALREADY FIXED in smtquantfix; this model predates it).
+
+### Load-unit / LSU state at hang
+- `LSU bypass cnt=4 rp=0 | e0 v=1 fu=LOAD tid=53 specmiss=1 | e1 v=1 fu=LOAD
+  tid=1 specmiss=0` — a YOUNGER speculative-miss load (tid53) ahead in bypass.
+- `LU state=1 ldbuf_v=0..0` ; `SU state=0 tid_q=53 treq=0 dtlb_hit=1`.
+- `LU req: valid_i=0 tid=53 vaddr=paddr=0x800205b5 dtlb_hit=1` — NOT requesting.
+- `D$ ld-port: rd_req=0 miss_req=0 .. wbuf empty=1 not_ni=1` — D$/wbuf/LSQ all
+  IDLE. DEADLOCK (not busy-stall): load unit holds tid53 but issues no request.
+
+### Mechanism hypothesis
+Classic OoO bypass-FIFO livelock family (same class as r71/r124/rfix131a-03/08
+already patched in load_unit.sv): a younger flagged/specmiss load sits ahead of
+the commit-head LW in lsu_bypass; commit-head load can't reach commit -> never
+becomes non-speculative -> never yields; specmiss load can't resolve -> lsu_ready
+held 0. The existing escapes (wsl_replay_fire@32, is_speculative_load_miss pop,
+lu_replay_fire) apparently do NOT fire for this interleaving — needs the exact
+stuck FSM state + why the yield path is bypassed.
+
+### Repro/iteration problem
+Hang needs ~265k cyc of real firmware (FDT parse + device init + this mem
+routine). 13h boot too slow to iterate. Options: (a) targeted bare-metal repro
+of specmiss-ahead-of-commit-head-load under store pressure; (b) re-run boot on
+smtquantfix with +lu_replay_trace +ld_state +smt_flow_trace windowed at the
+hang; (c) deep FSM analysis of load_unit WAIT_SPEC_LOAD / WAIT_PAGE_OFFSET /
+WAIT_WB_EMPTY yield arms vs the bypass-head ordering.
+
+### Status
+NOT yet fixed. Coverage suite (smtquantfix) still running clean — bare-metal
+tests do not reach this firmware path. This is now the top OpenWrt-boot blocker.

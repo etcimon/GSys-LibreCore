@@ -1,0 +1,282 @@
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:57:22: Operator VAR 'StrideBytes' expects 32 bits on the Initial value, but Initial value's CONST '16'h200' generates 16 bits.
+                                                                                                                                          : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net'
+   57 |   localparam integer StrideBytes = 16'h200;
+      |                      ^~~~~~~~~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.020
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:51:28: Ascending bit range vector: left < right of bit range: [0:4]
+   51 |   localparam fp_encoding_t [0:NUM_FP_FORMATS-1] FP_ENCODINGS  = '{
+      |                            ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:60:17: Ascending bit range vector: left < right of bit range: [0:4]
+   60 |   typedef logic [0:NUM_FP_FORMATS-1]       fmt_logic_t;     
+      |                 ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:106:17: Ascending bit range vector: left < right of bit range: [0:3]
+  106 |   typedef logic [0:NUM_INT_FORMATS-1] ifmt_logic_t;  
+      |                 ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:61:17: Ascending bit range vector: left < right of bit range: [0:4]
+   61 |   typedef logic [0:NUM_FP_FORMATS-1][31:0] fmt_unsigned_t;  
+      |                 ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:210:26: Ascending bit range vector: left < right of bit range: [0:3]
+  210 |   typedef fmt_unsigned_t [0:NUM_OPGROUPS-1] opgrp_fmt_unsigned_t;
+      |                          ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:205:23: Ascending bit range vector: left < right of bit range: [0:4]
+  205 |   typedef unit_type_t [0:NUM_FP_FORMATS-1] fmt_unit_types_t;
+      |                       ^
+%Warning-ASCRANGE: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:208:28: Ascending bit range vector: left < right of bit range: [0:3]
+  208 |   typedef fmt_unit_types_t [0:NUM_OPGROUPS-1] opgrp_fmt_unit_types_t;
+      |                            ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pkg.sv:29:22: Operator VAR 'G6LC_NET_VIRTIO_STRIDE' expects 32 bits on the Initial value, but Initial value's CONST '16'h200' generates 16 bits.
+   29 |   localparam integer G6LC_NET_VIRTIO_STRIDE = 16'h200;
+      |                      ^~~~~~~~~~~~~~~~~~~~~~
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/tech_cells_generic/src/rtl/tc_sram.sv:97:31: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 2048 bits.
+                                                                                                                                                                 : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram.i_packet_sram'
+   97 |         "random": init_val[i] = {DataWidth{$urandom()}};
+      |                               ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/tech_cells_generic/src/rtl/tc_sram.sv:94:7: Operator CASE expects 48 bits on the Case expression, but Case expression's VARREF 'SimInit' generates 32 bits.
+                                                                                                                                                                 : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram.i_packet_sram'
+   94 |       case (SimInit)
+      |       ^~~~
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_packet_ram.sv:44:20: Operator ASSIGNW expects 8 bits on the Assign RHS, but Assign RHS's SEL generates 13 bits.
+                                                                                                                                    : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram'
+   44 |   assign word_addr = write_byte_addr_i[15:3];
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_packet_ram.sv:67:25: Operator SUB expects 32 bits on the RHS, but RHS's VARREF 'first_len' generates 4 bits.
+                                                                                                                                     : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram'
+   67 |         port1_wdata[(wb - first_len)*8 +: 8] = write_data_i[wb*8 +: 8];
+      |                         ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_packet_ram.sv:68:21: Operator SUB expects 32 bits on the RHS, but RHS's VARREF 'first_len' generates 4 bits.
+                                                                                                                                     : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram'
+   68 |         port1_be[wb - first_len] = 1'b1;
+      |                     ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:196:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 65 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  196 |         mem_addr_o = avail_base_i + 64'd4 + {48'h0, ring_pos_q, 1'b0};
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:201:34: Operator ADD expects 68 bits on the LHS, but LHS's VARREF 'desc_base_i' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  201 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+      |                                  ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:201:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 68 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  201 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:206:34: Operator ADD expects 68 bits on the LHS, but LHS's VARREF 'desc_base_i' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  206 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                                  ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:206:65: Operator ADD expects 68 bits on the RHS, but RHS's CONST '64'h8' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  206 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                                                                 ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:206:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 68 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  206 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:235:55: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'used_idx_q' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  235 |                                      : 64'(used_idx_q + 16'd1) << 16;
+      |                                                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:235:55: Operator ADD expects 64 bits on the RHS, but RHS's CONST '16'h1' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  235 |                                      : 64'(used_idx_q + 16'd1) << 16;
+      |                                                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_txq.sv:471:68: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'chain_count_q' generates 4 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq'
+  471 |           end else if (!drop_q && desc_flags_q[0] && chain_count_q < MaxChainDesc) begin
+      |                                                                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:186:62: Operator ADD expects 32 bits on the LHS, but LHS's VARREF 'pkt_len_q' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  186 |                                                32'(pkt_len_q + 16'd12 - write_seq_q));
+      |                                                              ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:186:62: Operator ADD expects 32 bits on the RHS, but RHS's CONST '16'hc' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  186 |                                                32'(pkt_len_q + 16'd12 - write_seq_q));
+      |                                                              ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:186:71: Operator SUB expects 32 bits on the RHS, but RHS's VARREF 'write_seq_q' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  186 |                                                32'(pkt_len_q + 16'd12 - write_seq_q));
+      |                                                                       ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:278:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 65 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  278 |         mem_addr_o = avail_base_i + 64'd4 + {48'h0, ring_pos_q, 1'b0};
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:283:34: Operator ADD expects 68 bits on the LHS, but LHS's VARREF 'desc_base_i' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  283 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+      |                                  ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:283:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 68 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  283 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000};
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:288:34: Operator ADD expects 68 bits on the LHS, but LHS's VARREF 'desc_base_i' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  288 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                                  ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:288:65: Operator ADD expects 68 bits on the RHS, but RHS's CONST '64'h8' generates 64 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  288 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                                                                 ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:288:20: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's ADD generates 68 bits.
+                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  288 |         mem_addr_o = desc_base_i + {48'h0, desc_idx_q, 4'b0000} + 64'd8;
+      |                    ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:321:55: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'used_idx_q' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  321 |                                      : 64'(used_idx_q + 16'd1) << 16;
+      |                                                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:321:55: Operator ADD expects 64 bits on the RHS, but RHS's CONST '16'h1' generates 16 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  321 |                                      : 64'(used_idx_q + 16'd1) << 16;
+      |                                                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:467:50: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'chain_count_q' generates 4 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  467 |             if (desc_flags_q[0] && chain_count_q < MaxChainDesc &&
+      |                                                  ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rxq.sv:490:38: Operator ADD expects 16 bits on the RHS, but RHS's VARREF 'write_len_q' generates 4 bits.
+                                                                                                                               : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_rxq'
+  490 |           write_seq_q <= write_seq_q + write_len_q;
+      |                                      ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:131:12: Operator CASE expects 8 bits on the Case Item, but Case Item's CONST '4'h1' generates 4 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  131 |     unique case (len)
+      |            ^~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:131:12: Operator CASE expects 8 bits on the Case Item, but Case Item's CONST '4'h3' generates 4 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  131 |     unique case (len)
+      |            ^~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:131:12: Operator CASE expects 8 bits on the Case Item, but Case Item's CONST '4'h7' generates 4 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  131 |     unique case (len)
+      |            ^~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:131:12: Operator CASE expects 8 bits on the Case Item, but Case Item's CONST '4'hf' generates 4 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  131 |     unique case (len)
+      |            ^~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:168:55: Operator ADD expects 128 bits on the LHS, but LHS's VARREF 'len' generates 8 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  168 |         ret_addr = ret_addr - (num_bytes(size) * (len + 1));
+      |                                                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:167:81: Operator ADD expects 128 bits on the LHS, but LHS's VARREF 'len' generates 8 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  167 |       if (burst == BURST_WRAP && ret_addr >= wrp_bond + (num_bytes(size) * (len + 1))) begin
+      |                                                                                 ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:179:27: Operator DIV expects 128 bits on the RHS, but RHS's VARREF 'strobe_width' generates 16 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  179 |     return _addr - (_addr / strobe_width) * strobe_width;
+      |                           ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:179:5: Operator ASSIGN expects 16 bits on the Assign RHS, but Assign RHS's SUB generates 128 bits.
+                                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  179 |     return _addr - (_addr / strobe_width) * strobe_width;
+      |     ^~~~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:187:58: Operator SUB expects 128 bits on the LHS, but LHS's FUNCREF 'num_bytes' generates 16 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  187 |       return aligned_addr(addr, size) + (num_bytes(size) - 1) - (addr / strobe_width) * strobe_width;
+      |                                                          ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:187:71: Operator DIV expects 128 bits on the RHS, but RHS's VARREF 'strobe_width' generates 16 bits.
+                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  187 |       return aligned_addr(addr, size) + (num_bytes(size) - 1) - (addr / strobe_width) * strobe_width;
+      |                                                                       ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv:187:7: Operator ASSIGN expects 16 bits on the Assign RHS, but Assign RHS's SUB generates 128 bits.
+                                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  187 |       return aligned_addr(addr, size) + (num_bytes(size) - 1) - (addr / strobe_width) * strobe_width;
+      |       ^~~~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_ai_island_cfg_pkg.sv:98:26: Operator DIV expects 64 bits on the LHS, but LHS's VARREF 'noc_bits' generates 32 bits.
+                                                                                                                                            : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+   98 |     gbps = (64'(noc_bits / 8) * 64'(clock_khz)) / 64'd1_000_000;
+      |                          ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_ai_island_cfg_pkg.sv:242:31: Operator SUB expects 32 bits on the LHS, but LHS's CONST '6'h20' generates 6 bits.
+                                                                                                                                             : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  242 |             ? 31 : int'(6'd32 - ai_clz32(row_words - 1)));
+      |                               ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_ai_island_cfg_pkg.sv:242:31: Operator SUB expects 32 bits on the RHS, but RHS's FUNCREF 'ai_clz32' generates 6 bits.
+                                                                                                                                             : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  242 |             ? 31 : int'(6'd32 - ai_clz32(row_words - 1)));
+      |                               ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_ai_island_cfg_pkg.sv:255:43: Operator SHIFTR expects 64 bits on the LHS, but LHS's VARREF 't' generates 32 bits.
+                                                                                                                                             : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+  255 |     return (64'(row) << pitch_sh) + 64'(t >> lane_shift);
+      |                                           ^~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_ai_island_cfg_pkg.sv:1095:48: Operator SUB expects 64 bits on the LHS, but LHS's SEL generates 32 bits.
+                                                                                                                                              : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx.i_data_fifo'
+ 1095 |         64'(REG_OFF_QUEUE_TAIL) + 64'(c.Queues - 1) * 64'd32 > 64'(REG_OFF_REUSE_EPOCH))) ok = 1'b0;
+      |                                                ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_port_mem_arb.sv:114:24: Operator EQ expects 32 bits on the LHS, but LHS's VARREF 'sel' generates 1 bits.
+                                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64.i_port_mem_arb'
+  114 |         turn_q <= (sel == NumPorts-1) ? '0 : sel + 1'b1;
+      |                        ^~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_mac_rx64.sv:77:58: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'frames_in_use_q' generates 4 bits.
+                                                                                                                                   : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_rx'
+   77 |   assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+      |                                                          ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_mac_tx64.sv:77:58: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'frames_in_use_q' generates 4 bits.
+                                                                                                                                   : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx'
+   77 |   assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+      |                                                          ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_mac_tx64.sv:123:23: Operator ADD expects 32 bits on the LHS, but LHS's VARREF 'out_pos_q' generates 16 bits.
+                                                                                                                                    : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx'
+  123 |       pos = out_pos_q + lane;
+      |                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_mac_tx64.sv:129:23: Operator SUB expects 32 bits on the RHS, but RHS's VARREF 'cur_pad_len' generates 16 bits.
+                                                                                                                                    : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_mac_tx'
+  129 |         fcs_pos = pos - cur_pad_len;
+      |                       ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:64:45: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_net_soc_ep64.i_net_dma_axi'
+   64 |       if ((regions[i].base & 64'(word_bytes - 1)) != 0 ||
+      |                                             ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:65:46: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_net_soc_ep64.i_net_dma_axi'
+   65 |           (regions[i].bytes & 64'(word_bytes - 1)) != 0 ||
+      |                                              ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:66:47: Operator SUB expects 64 bits on the LHS, but LHS's VARREF 'word_bytes' generates 32 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_net_soc_ep64.i_net_dma_axi'
+   66 |           (regions[i].offset & 64'(word_bytes - 1)) != 0) return MapRegionAlign;
+      |                                               ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:98:56: Operator SUB expects 68 bits on the LHS, but LHS's SEL generates 64 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_net_soc_ep64.i_net_dma_axi'
+   98 |         total = total + TotalWidth'(slots[i].ram_bytes - slots[i].reserved_bytes);
+      |                                                        ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/rtl/fabric/g6lc_storamic_region_pkg.sv:98:56: Operator SUB expects 68 bits on the RHS, but RHS's SEL generates 64 bits.
+                                                                                                                                      : ... note: In instance 'g6lc_net_soc_ep64.i_net_dma_axi'
+   98 |         total = total + TotalWidth'(slots[i].ram_bytes - slots[i].reserved_bytes);
+      |                                                        ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:109:34: Operator OR expects 4 bits on the LHS, but LHS's REDOR generates 1 bits.
+                                                                                                                                           : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net'
+  109 |   assign unused = (|port_rvalid) | (|port_error) | rel_addr[15:12];
+      |                                  ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:109:34: Operator OR expects 4 bits on the RHS, but RHS's REDOR generates 1 bits.
+                                                                                                                                           : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net'
+  109 |   assign unused = (|port_rvalid) | (|port_error) | rel_addr[15:12];
+      |                                  ^
+%Warning-WIDTHTRUNC: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_virtio_switch64.sv:109:17: Operator ASSIGNW expects 1 bits on the Assign RHS, but Assign RHS's OR generates 4 bits.
+                                                                                                                                          : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net'
+  109 |   assign unused = (|port_rvalid) | (|port_error) | rel_addr[15:12];
+      |                 ^
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:101:9: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's ENUMITEMREF 'INT8' generates 2 bits.
+                                                                                                                       : ... note: In instance 'g6lc_net_soc_ep64'
+  101 |         return INT8;
+      |         ^~~~~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:316:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
+                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64'
+  316 |     return FP_ENCODINGS[fmt].exp_bits + FP_ENCODINGS[fmt].man_bits + 1;
+      |                         ^~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:316:54: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
+                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64'
+  316 |     return FP_ENCODINGS[fmt].exp_bits + FP_ENCODINGS[fmt].man_bits + 1;
+      |                                                      ^~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:339:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
+                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64'
+  339 |     return FP_ENCODINGS[fmt].exp_bits;
+      |                         ^~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:344:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
+                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64'
+  344 |     return FP_ENCODINGS[fmt].man_bits;
+      |                         ^~~
+%Warning-WIDTHEXPAND: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cvfpu/src/fpnew_pkg.sv:349:39: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
+                                                                                                                        : ... note: In instance 'g6lc_net_soc_ep64'
+  349 |     return unsigned'(2**(FP_ENCODINGS[fmt].exp_bits-1)-1);  
+      |                                       ^~~
+%Warning-UNSIGNED: /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/tech_cells_generic/src/rtl/tc_sram.sv:119:36: Comparison is constant due to unsigned arithmetic
+                                                                                                                                                                : ... note: In instance 'g6lc_net_soc_ep64.i_g6lc_net.gen_port[0].u_port.u_txq.i_packet_ram.i_packet_sram'
+  119 |         for (int unsigned j = 0; j < (Latency-1); j++) begin
+      |                                    ^

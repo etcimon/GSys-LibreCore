@@ -1,0 +1,7 @@
+[07:07:16.827 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-k16r_s9g
+[07:07:17.268 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+rxcsum_mode4_lint_rc=1 errors=2 warnings=0 0
+%Error: Cannot find file containing module: /opt/testharness/runs/rxcsum-soc-mode4-lint-src/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_pma16_serial_medium.sv
+%Error: Exiting due to 1 error(s)
+
+rc 1

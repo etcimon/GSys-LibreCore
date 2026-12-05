@@ -1,0 +1,13 @@
+[17:24:26.887 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-jzk8nlfs
+[17:24:27.205 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[17:24:27.877 th-proxy] push /mnt/e/cva6/.devin-tmp/run_pf_bitmask_t2_remote.py (2299 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-t2/scripts/run_pf_bitmask_t2_remote.py
+[17:24:28.057 th-proxy] push done in 0.180s
+[17:24:28.409 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-pfbitmask-t2-np5gnmic.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-t2/__th_py_runner__.py
+[17:24:28.611 th-proxy] push done in 0.202s
+[17:24:28.613 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-pfbitmask-t2
+[17:24:59.284 th-proxy] still running... 31s elapsed
+[17:25:24.602 th-proxy] py finished rc=0 in 56.0s
+[17:25:24.606 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-t2/output/ -> /mnt/e/cva6/.devin-tmp/hyp8-pfbitmask-t2-out
+[17:25:25.491 th-proxy] pull rc=0 in 0.885s
+[17:25:25.491 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/hyp8-pfbitmask-t2-out
+[17:25:25.491 th-proxy] command completed rc=0 in 58.3s

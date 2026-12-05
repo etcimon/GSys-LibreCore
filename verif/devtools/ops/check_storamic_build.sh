@@ -1,0 +1,3 @@
+#!/bin/bash
+cd /mnt/e/cva6 || exit 1
+python3 verif/regress/remote/testharness_proxy.py --timeout 30 shell --allow-overlap -- 'tag=hyp8-integ-poshead-camref2-storamic; echo rc; for f in /opt/testharness/runs/$tag/output/command-lint-*.json; do echo ==$(basename $f); grep -o "\"rc\":[^,]*" $f | head -1; done; echo build; ls -l /opt/testharness/runs/$tag/output/build.log /opt/testharness/runs/$tag/output/command-build.json /opt/testharness/runs/$tag/output/model/Variane_testharness 2>/dev/null; tail -8 /opt/testharness/runs/$tag/output/build.log 2>/dev/null; echo proc; ps auxww | grep -E "hyp8-build-harness|run_hyp8_integration|output/source.*verilator" | grep -v grep | tail -8'

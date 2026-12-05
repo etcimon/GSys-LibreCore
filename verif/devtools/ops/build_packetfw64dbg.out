@@ -1,0 +1,32 @@
+[15:44:33.550 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-d38dduv6
+[15:44:33.735 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[15:44:34.232 th-proxy] push /mnt/e/cva6/verif/net/analyze_netprobe_log.py (4190 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/analyze_netprobe_log.py
+[15:44:34.418 th-proxy] push done in 0.186s
+[15:44:34.421 th-proxy] push /mnt/e/cva6/verif/net/build_netboot_closure.sh (395 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/build_netboot_closure.sh
+[15:44:34.603 th-proxy] push done in 0.182s
+[15:44:34.612 th-proxy] push /mnt/e/cva6/verif/net/build_netprobe_fw.sh (8132 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/build_netprobe_fw.sh
+[15:44:34.798 th-proxy] push done in 0.186s
+[15:44:34.801 th-proxy] push /mnt/e/cva6/verif/net/exec_net_script_remote.py (3504 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/exec_net_script_remote.py
+[15:44:34.957 th-proxy] push done in 0.156s
+[15:44:34.961 th-proxy] push /mnt/e/cva6/verif/net/launch_netboot_model.sh (2507 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/launch_netboot_model.sh
+[15:44:35.164 th-proxy] push done in 0.203s
+[15:44:35.167 th-proxy] push /mnt/e/cva6/verif/net/launch_netprobe.sh (1485 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/launch_netprobe.sh
+[15:44:35.355 th-proxy] push done in 0.188s
+[15:44:35.362 th-proxy] push /mnt/e/cva6/verif/net/netprobe_packet_init.sh (1876 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/netprobe_packet_init.sh
+[15:44:35.550 th-proxy] push done in 0.188s
+[15:44:35.553 th-proxy] push /mnt/e/cva6/verif/net/patch_netprobe_initramfs.py (6528 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/patch_netprobe_initramfs.py
+[15:44:35.739 th-proxy] push done in 0.186s
+[15:44:35.744 th-proxy] push /mnt/e/cva6/verif/net/patch_opensbi_probe.py (3875 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/patch_opensbi_probe.py
+[15:44:35.927 th-proxy] push done in 0.183s
+[15:44:35.931 th-proxy] push /mnt/e/cva6/verif/net/run_net_lint_matrix.sh (1388 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/run_net_lint_matrix.sh
+[15:44:36.136 th-proxy] push done in 0.205s
+[15:44:36.139 th-proxy] push /mnt/e/cva6/verif/net/run_netboot_regression.sh (1936 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/run_netboot_regression.sh
+[15:44:36.312 th-proxy] push done in 0.173s
+[15:44:36.316 th-proxy] push /mnt/e/cva6/verif/net/run_netboot_witnesses.sh (3820 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/run_netboot_witnesses.sh
+[15:44:36.493 th-proxy] push done in 0.178s
+[15:44:36.498 th-proxy] push /mnt/e/cva6/verif/net/run_soc_net_lint.sh (2014 bytes) -> ovh_calltorch:/tmp/g6lc-net-scripts-633360/run_soc_net_lint.sh
+[15:44:36.688 th-proxy] push done in 0.190s
+patched initramfs offset=0xa0d290 capacity=3159470 compressed=583334 padding=2576136 entries=18
+initcall_blacklist=inet6_init,packet_init,br_init,vlan_proto_init,phy_init,phylink_init,fixed_mdio_bus_init,usb_init,xhci_hcd_init,xhci_pci_init,ehci_pci_init,usb_storage_driver_init,virtio_pci_driver_init,virtio_blk_init,virtio_gpu_driver_init,virtio_console_init,gen_pci_driver_init,fu740_pcie_driver_init,xilinx_pcie_driver_init,pcie_portdrv_init,spi_nor_module_init,sifive_spi_driver_init,mmc_spi_driver_init,mmc_blk_init,ocores_i2c_driver_init,input_init,drm_core_init,fbmem_init,leds_init,ata_init,init_scsi,init_mtd,mtdblock_tr_init,sifive_gpio_driver_init,jent_mod_init,init_jffs2_fs,init_squashfs_fs,ext4_init_fs,pcrypt_init,pci_driver_init,pci_sysfs_init,pci_proc_init,pci_hotplug_init,shpcd_init,switchtec_init,serial_pci_driver_init,exar_pci_driver_init,of_platform_serial_driver_init,sifive_serial_init,macb_driver_init,cavium_ptp_driver_init,net_failover_init,failover_init,uio_init,uio_pdrv_genirq_init,ehci_hcd_init,xhci_hcd_init,goldfish_rtc_init,gpio_poweroff_driver_init,gpio_restart_driver_init,restart_poweroff_driver_init,syscon_reboot_driver_init,syscon_poweroff_driver_init,sifive_edac_init,mmc_pwrseq_simple_driver_init,mmc_pwrseq_emmc_driver_init,sdhci_drv_init,sdhci_pltfm_drv_init,sdhci_cdns_driver_init,led_pwm_driver_init,timer_led_trigger_init,ledtrig_disk_init,heartbeat_trig_init,defon_led_trigger_init,netdev_led_trigger_init,esrt_sysfs_init,init_fat_fs,init_vfat_fs,init_nls_cp437,init_nls_iso8859_1,ovl_init,init_mqueue_fs,journal_init,deadline_init,kyber_init,throtl_init,blake2s_mod_init
+OpenSBI probe patches applied in private copy: --no-boot-prints --fast-mem --fast-build
+built /opt/testharness/runs/hyp8-net-netprobe-packetfw64dbg/fw_payload.elf

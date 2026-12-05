@@ -1,0 +1,2 @@
+PASS tb_g6lc_net_pcs64_scrambler
+- verif/tb/net/tb_g6lc_net_pcs64_scrambler.sv:100: Verilog $finish

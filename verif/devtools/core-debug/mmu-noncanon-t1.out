@@ -1,0 +1,12 @@
+[07:20:53.698 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-yn6_ieru
+[07:20:54.081 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:20:54.950 th-proxy] push /mnt/e/cva6/.devin-tmp/run_mmu_noncanon_remote.py (3281 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-mmu-noncanon-t1/scripts/run_mmu_noncanon_remote.py
+[07:20:55.166 th-proxy] push done in 0.216s
+[07:21:03.140 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-mmu-noncanon-t1-h9n9x22c.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-mmu-noncanon-t1/__th_py_runner__.py
+[07:21:03.327 th-proxy] push done in 0.186s
+[07:21:03.329 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-mmu-noncanon-t1
+[07:21:03.726 th-proxy] py finished rc=1 in 0.4s
+[07:21:03.760 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-mmu-noncanon-t1/output/ -> /mnt/e/cva6/remote-runs/hyp8-mmu-noncanon-t1/output
+[07:21:04.015 th-proxy] pull rc=0 in 0.255s
+[07:21:04.016 th-proxy] pulled output -> /mnt/e/cva6/remote-runs/hyp8-mmu-noncanon-t1/output
+[07:21:04.016 th-proxy] command completed rc=1 in 9.9s

@@ -14,6 +14,7 @@ enum {
   AT_FDCWD = -100, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_NONBLOCK = 2048,
   AF_INET = 2, SOCK_DGRAM = 2, IPPROTO_UDP = 17,
   SIOCSIFFLAGS = 0x8914, SIOCSIFADDR = 0x8916, SIOCGIFHWADDR = 0x8927, SIOCSIFHWADDR = 0x8924,
+  SIOCETHTOOL = 0x8946, ETHTOOL_GSET = 1, DUPLEX_FULL = 1,
   IFF_UP = 1
 };
 
@@ -29,6 +30,7 @@ void *memcpy(void*d,const void*s,size_t n){unsigned char*p=d;const unsigned char
 
 struct sockaddr_in{u16 family,port;u32 addr;unsigned char zero[8];};
 struct ifreq{char name[16];union{struct sockaddr_in addr;short flags;unsigned char raw[24];}u;};
+struct ethtool_cmd{u32 cmd,supported,advertising;u16 speed;unsigned char duplex,port,phy_address,transceiver,autoneg,mdio_support;u32 maxtxpkt,maxrxpkt;u16 speed_hi;unsigned char eth_tp_mdix,eth_tp_mdix_ctrl;u32 lp_advertising,reserved[2];};
 struct timespec{long sec,nsec;};
 
 static int outfd=-1;
@@ -87,6 +89,15 @@ static int counters(unsigned long*rx,unsigned long*tx){
   return-1;
 }
 static void set_name(struct ifreq*q){const char*n="eth0";int i;for(i=0;i<15&&n[i];i++)q->name[i]=n[i];q->name[i]=0;}
+static long get_link_settings(int ctl,unsigned long*speed,unsigned long*duplex){
+  struct ifreq q;struct ethtool_cmd ec;void*ep;
+  memset(&q,0,sizeof(q));memset(&ec,0,sizeof(ec));set_name(&q);
+  ec.cmd=ETHTOOL_GSET;ep=&ec;memcpy(q.u.raw,&ep,sizeof(ep));
+  long rc=sc3(SYS_ioctl,ctl,SIOCETHTOOL,(long)&q);
+  *speed=(unsigned long)ec.speed|((unsigned long)ec.speed_hi<<16);
+  *duplex=ec.duplex;
+  return rc;
+}
 static void signal_tohost_pass(void){
   int fd=sc4(SYS_openat,AT_FDCWD,(long)"/dev/mem",O_RDWR,0);
   unsigned long one=1;
@@ -144,6 +155,16 @@ void _start(void){
   memset(&q.u,0,sizeof(q.u));q.u.flags=IFF_UP;
   rc=ctl>=0?sc3(SYS_ioctl,ctl,SIOCSIFFLAGS,(long)&q):-1;
   line("NETPROBE_SET_FLAGS_RC ",rc);
+  unsigned long link_speed=0,link_duplex=0;
+  long lrc=ctl>=0?get_link_settings(ctl,&link_speed,&link_duplex):-1;
+  line("NETPROBE_GET_LINK_RC ",lrc);
+  line("NETPROBE_LINK_SPEED ",link_speed);
+  line("NETPROBE_LINK_DUPLEX ",link_duplex);
+  int speedok=(lrc==0&&link_speed==1000&&link_duplex==DUPLEX_FULL);
+  line("NETPROBE_SPEED1000_PASS ",speedok);
+#ifndef NETPROBE_REQUIRE_SPEED1000
+#define NETPROBE_REQUIRE_SPEED1000 0
+#endif
   unsigned long rx0=0,tx0=0,rx1=0,tx1=0;
   int ok=counters(&rx0,&tx0);
   line("NETPROBE_COUNTERS0_RC ",ok);
@@ -165,7 +186,7 @@ void _start(void){
    * sleep to hand the CPU to the printk kthread, then re-emit the verdict
    * lines, sleep again, and only then signal. Even if one copy is lost the
    * other is captured. */
-  if(ok==0&&rx1>rx0&&tx1>tx0){
+  if(ok==0&&rx1>rx0&&tx1>tx0&&(!NETPROBE_REQUIRE_SPEED1000||speedok)){
     out("NETPROBE_PACKET_PASS\n");
     msleep(100);
     line("NETPROBE_RX0 ",rx0);line("NETPROBE_RX1 ",rx1);

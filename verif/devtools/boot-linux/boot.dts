@@ -1,0 +1,350 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <0x02>;
+	#size-cells = <0x02>;
+	compatible = "eth,ariane-bare-dev";
+	model = "GSys LibreCore hyp8-mc 4-core dual-hart simulation";
+
+	chosen {
+		stdout-path = "/soc/uart@10000000:115200";
+		bootargs = "console=ttyS0,115200 earlycon=sbi maxcpus=8 nokaslr rdinit=/init loglevel=7";
+		linux,initrd-start = <0x00 0x84000000>;
+		linux,initrd-end = <0x00 0x840e3800>;
+	};
+
+	cpus {
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		timebase-frequency = <0xbebc20>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x00>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x02>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0a>;
+			};
+		};
+
+		cpu-map {
+
+			cluster0 {
+
+				core0 {
+
+					thread0 {
+						cpu = <0x02>;
+					};
+
+					thread1 {
+						cpu = <0x03>;
+					};
+				};
+
+				core1 {
+
+					thread2 {
+						cpu = <0x04>;
+					};
+
+					thread3 {
+						cpu = <0x05>;
+					};
+				};
+
+				core2 {
+
+					thread4 {
+						cpu = <0x06>;
+					};
+
+					thread5 {
+						cpu = <0x07>;
+					};
+				};
+
+				core3 {
+
+					thread6 {
+						cpu = <0x08>;
+					};
+
+					thread7 {
+						cpu = <0x09>;
+					};
+				};
+			};
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x01>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x03>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0b>;
+			};
+		};
+
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x02>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x04>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0c>;
+			};
+		};
+
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x03>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x05>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0d>;
+			};
+		};
+
+		cpu@4 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x04>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x06>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0e>;
+			};
+		};
+
+		cpu@5 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x05>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x07>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x0f>;
+			};
+		};
+
+		cpu@6 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x06>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x08>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x10>;
+			};
+		};
+
+		cpu@7 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0x07>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i\0m\0a\0f\0d\0c\0zba\0zbb\0zbs\0zicboz\0zicsr\0zifencei";
+			mmu-type = "riscv,sv39";
+			tlb-split;
+			riscv,cboz-block-size = <0x40>;
+			i-cache-block-size = <0x10>;
+			i-cache-size = <0x4000>;
+			d-cache-block-size = <0x10>;
+			d-cache-size = <0x8000>;
+			next-level-cache = <0x01>;
+			phandle = <0x09>;
+
+			interrupt-controller {
+				#address-cells = <0x00>;
+				#interrupt-cells = <0x01>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <0x11>;
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x00 0x80000000 0x00 0x10000000>;
+	};
+
+	soc {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		compatible = "simple-bus";
+		ranges;
+
+		clint@2000000 {
+			compatible = "sifive,clint0\0riscv,clint0";
+			interrupts-extended = <0x0a 0x03 0x0a 0x07 0x0b 0x03 0x0b 0x07 0x0c 0x03 0x0c 0x07 0x0d 0x03 0x0d 0x07 0x0e 0x03 0x0e 0x07 0x0f 0x03 0x0f 0x07 0x10 0x03 0x10 0x07 0x11 0x03 0x11 0x07>;
+			reg = <0x00 0x2000000 0x00 0xc0000>;
+		};
+
+		interrupt-controller@c000000 {
+			compatible = "sifive,plic-1.0.0\0riscv,plic0";
+			#address-cells = <0x00>;
+			#interrupt-cells = <0x01>;
+			interrupt-controller;
+			interrupts-extended = <0x0a 0x0b 0x0a 0x09 0x0b 0x0b 0x0b 0x09 0x0c 0x0b 0x0c 0x09 0x0d 0x0b 0x0d 0x09 0x0e 0x0b 0x0e 0x09 0x0f 0x0b 0x0f 0x09 0x10 0x0b 0x10 0x09 0x11 0x0b 0x11 0x09>;
+			reg = <0x00 0xc000000 0x00 0x4000000>;
+			riscv,ndev = <0x1e>;
+			phandle = <0x12>;
+		};
+
+		uart@10000000 {
+			compatible = "ns16550a";
+			reg = <0x00 0x10000000 0x00 0x1000>;
+			clock-frequency = <0x2faf080>;
+			current-speed = <0x1c200>;
+			interrupt-parent = <0x12>;
+			interrupts = <0x01>;
+			reg-shift = <0x02>;
+			reg-io-width = <0x04>;
+		};
+
+		l2-cache@1f000000 {
+			compatible = "cache";
+			reg = <0x00 0x1f000000 0x00 0x1000>;
+			cache-level = <0x02>;
+			cache-unified;
+			cache-size = <0x40000>;
+			cache-block-size = <0x40>;
+			cache-sets = <0x200>;
+			next-level-cache = <0x13>;
+			phandle = <0x01>;
+		};
+
+		l3-cache@1f001000 {
+			compatible = "cache";
+			reg = <0x00 0x1f001000 0x00 0x1000>;
+			cache-level = <0x03>;
+			cache-unified;
+			cache-size = <0x100000>;
+			cache-block-size = <0x40>;
+			cache-sets = <0x400>;
+			phandle = <0x13>;
+		};
+	};
+};

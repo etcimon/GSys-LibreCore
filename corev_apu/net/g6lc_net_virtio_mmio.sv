@@ -9,7 +9,7 @@
 module g6lc_net_virtio_mmio #(
     parameter integer NumQueues = 2,
     parameter integer QueueDepth = 256,
-    parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b,
+    parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_002b,
     parameter [47:0] MacAddress = 48'h02_00_00_00_00_01,
     parameter [31:0] SpeedMbps = 1000,
     parameter [15:0] Mtu = 1500

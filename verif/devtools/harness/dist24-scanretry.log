@@ -1,0 +1,52 @@
+[14:11:58.936 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-9xz5zq45
+[14:11:59.170 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:11:59.947 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-bmi2ef4j
+[14:12:00.154 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[14:12:00.692 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (20626 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-dist24-scanretry-t1/scripts/run_hyp8_mc_directed.py
+[14:12:00.890 th-proxy] push done in 0.198s
+[14:12:01.693 th-proxy] push /mnt/e/cva6/th-py-runner-mc-dist24-scanretry-t1-pp98dx0h.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-dist24-scanretry-t1/__th_py_runner__.py
+[14:12:01.879 th-proxy] push done in 0.186s
+[14:12:01.880 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-dist24-scanretry-t1
+[14:12:31.940 th-proxy] still running... 30s elapsed
+[14:13:01.991 th-proxy] still running... 60s elapsed
+[14:13:32.057 th-proxy] still running... 90s elapsed
+[14:14:02.114 th-proxy] still running... 120s elapsed
+[14:14:32.173 th-proxy] still running... 150s elapsed
+[14:15:02.229 th-proxy] still running... 180s elapsed
+[14:15:32.274 th-proxy] still running... 210s elapsed
+[14:16:02.318 th-proxy] still running... 240s elapsed
+[14:16:32.364 th-proxy] still running... 270s elapsed
+[14:17:02.416 th-proxy] still running... 301s elapsed
+[14:17:32.467 th-proxy] still running... 331s elapsed
+[14:18:02.514 th-proxy] still running... 361s elapsed
+[14:18:32.567 th-proxy] still running... 391s elapsed
+[14:19:02.621 th-proxy] still running... 421s elapsed
+[14:19:32.683 th-proxy] still running... 451s elapsed
+[14:20:02.739 th-proxy] still running... 481s elapsed
+[14:20:32.778 th-proxy] still running... 511s elapsed
+[14:21:02.834 th-proxy] still running... 541s elapsed
+[14:21:32.897 th-proxy] still running... 571s elapsed
+[14:22:02.960 th-proxy] still running... 601s elapsed
+[14:22:33.035 th-proxy] still running... 631s elapsed
+[14:23:03.116 th-proxy] still running... 661s elapsed
+[14:23:33.193 th-proxy] still running... 691s elapsed
+[14:24:03.255 th-proxy] still running... 721s elapsed
+[14:24:33.309 th-proxy] still running... 751s elapsed
+[14:25:03.350 th-proxy] still running... 781s elapsed
+[14:25:33.419 th-proxy] still running... 812s elapsed
+[14:26:03.465 th-proxy] still running... 842s elapsed
+[14:26:33.514 th-proxy] still running... 872s elapsed
+[14:27:03.563 th-proxy] still running... 902s elapsed
+[14:27:33.600 th-proxy] still running... 932s elapsed
+[14:28:03.639 th-proxy] still running... 962s elapsed
+[14:28:33.689 th-proxy] still running... 992s elapsed
+[14:29:03.730 th-proxy] still running... 1022s elapsed
+[14:29:33.805 th-proxy] still running... 1052s elapsed
+[14:30:03.865 th-proxy] still running... 1082s elapsed
+[14:30:22.568 th-proxy] py finished rc=0 in 1100.7s
+[14:30:22.569 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-dist24-scanretry-t1/output/ -> /home/etcim/cva6-remote-runs/mc-dist24-scanretry-t1
+[14:30:22.970 th-proxy] pull rc=0 in 0.401s
+[14:30:22.970 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-dist24-scanretry-t1
+[14:30:22.970 th-proxy] command completed rc=0 in 1102.8s
+MODEL_READY hyp8-witness-hpdautopf-mshr12l3m8d24 05a354c31a9fec117ae6bb1593acd52fc8fe1078c45914904e4700731136235b
+LAUNCHING_DIRECTED mc-dist24-scanretry-t1

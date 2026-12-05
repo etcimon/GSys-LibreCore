@@ -1,0 +1,5 @@
+[10:17:01.307 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-njuwlimx
+[10:17:01.451 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[10:17:02.041 th-proxy] push /mnt/e/cva6/.devin-tmp/netboot39-rvficpl-postfinal.sh (1964 bytes) -> ovh_calltorch:/opt/testharness/runs/netboot39-rvficpl-postfinal.sh
+[10:17:02.245 th-proxy] push done in 0.204s
+watcher deployed

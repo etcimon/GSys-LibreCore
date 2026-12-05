@@ -1,0 +1,1 @@
+for f in /tmp/auto-ingest-active.sh /tmp/bootwatch_active.py /tmp/autostop-canonical.py /tmp/autostop-diag.py; do echo ===$f; sed -n '1,120p' "$f" 2>/dev/null | grep -E 'TAG|tag|stqloopfix|openwrtinitxrdzfast|canonical|mini' | head -40; done

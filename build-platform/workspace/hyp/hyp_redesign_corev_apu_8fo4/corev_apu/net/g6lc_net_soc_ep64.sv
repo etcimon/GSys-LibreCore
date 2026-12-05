@@ -8,7 +8,9 @@ module g6lc_net_soc_ep64 #(
   parameter int unsigned NumPorts = 1,
   parameter int unsigned QueueDepth = 256,
   parameter int unsigned SpeedMbps = 1000,
-  parameter [63:0]    DeviceFeatures = 64'h0000_0101_0001_002b,
+  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+  parameter [255:0]      PortSpeedMbps = 256'h0,
+  parameter [63:0]    DeviceFeatures = 64'h8000_0101_0001_002b,
   parameter bit          CacheInvalEn = 1'b1,
   parameter int unsigned PhyMode = 0,
   parameter int unsigned InvalLineBytes = 16,
@@ -106,7 +108,8 @@ module g6lc_net_soc_ep64 #(
   );
 
   g6lc_net_virtio_switch64 #(
-    .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps), .Mtu(Mtu),
+    .NumPorts(NumPorts), .QueueDepth(QueueDepth), .SpeedMbps(SpeedMbps),
+    .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
     .DeviceFeatures(DeviceFeatures), .MacBase(MacBase)
   ) i_g6lc_net (
     .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i), .link_up_i(link_up_i),
@@ -131,8 +134,8 @@ module g6lc_net_soc_ep64 #(
   // wire counters. It is deliberately independent of the stock virtio path.
   g6lc_net_native_regs #(
     .NumPorts(NumPorts), .DataWidth(64), .PhyMode(PhyMode), .QueueDepth(QueueDepth),
-    .SpeedMbps(SpeedMbps), .Mtu(Mtu), .CacheInvalEn(CacheInvalEn),
-    .MacBase(MacBase), .DeviceFeatures(DeviceFeatures)
+    .SpeedMbps(SpeedMbps), .PortSpeedMbps(PortSpeedMbps), .Mtu(Mtu),
+    .CacheInvalEn(CacheInvalEn), .MacBase(MacBase), .DeviceFeatures(DeviceFeatures)
   ) i_native_regs (
     .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
     .req_i(net_reg_req && native_sel), .we_i(net_reg_we), .addr_i(net_reg_addr),

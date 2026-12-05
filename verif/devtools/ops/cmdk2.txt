@@ -1,0 +1,11 @@
+python3 - <<'RP'
+from pathlib import Path
+b=Path('/opt/testharness/smt2pkg/Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree').read_bytes()
+n=30323; start=0xe9b030; end=start+n*4
+print('table end',hex(end))
+for off in range(end-32,end+96,8): print(hex(off),hex(int.from_bytes(b[off:off+8],'little')),b[off:off+8].hex())
+print('first offsets')
+for i in range(20): print(i,hex(int.from_bytes(b[start+i*4:start+i*4+4],'little',signed=False)))
+print('last offsets')
+for i in range(n-10,n): print(i,hex(int.from_bytes(b[start+i*4:start+i*4+4],'little',signed=False)))
+RP

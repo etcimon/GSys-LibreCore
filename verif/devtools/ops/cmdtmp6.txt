@@ -1,0 +1,6 @@
+echo BUILDLOG
+ls -lh /opt/testharness/smt2pkg/out-netbootw21diag8/build.log 2>&1
+tail -80 /opt/testharness/smt2pkg/out-netbootw21diag8/build.log 2>&1
+echo SCRIPT_RC_CHECK
+bash /opt/testharness/smt2pkg/netboot-netbootw21diag8/build_fw.sh 2>&1 | tail -20
+echo RC:$?

@@ -1,0 +1,10 @@
+from pathlib import Path
+p=Path('build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv')
+b=p.read_bytes()
+b=b.replace(b'4/4 reaches 23-24/32 at spacing 0-2 and 27/32 in the', b'4/4 reaches 18/21 hits at spacing 0/2 and 27/32 in the')
+p.write_bytes(b)
+p=Path('verif/tb/l2/tb_g6lc_l3_pf_ewt_hyp8.sv')
+b=p.read_bytes()
+b=b.replace(b'4/4 reaches 23-24/32 even at spacing 0-2 and remains high at spacing 8.', b'4/4 reaches 18/21 hits even at spacing 0/2 and remains high at spacing 8.')
+p.write_bytes(b)
+print('comments corrected')

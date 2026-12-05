@@ -155,6 +155,16 @@ if os.environ.get('NET_STACK', '0') not in ('0', 'false', 'False'):
     keep = {'inet_init'}
     skip = ','.join(x for x in skip.split(',') if x not in keep)
 base = old.replace('loglevel=7', 'loglevel=3') if quiet_boot else old
+# Entropy-starvation mitigation: the deterministic RTL simulation never
+# feeds the kernel CRNG, so SLUB freelist randomisation livelocks in the
+# __get_random_u32_below rejection loop at interface-up. Seeding /chosen
+# rng-seed and trusting it is witness-environment mitigation, not an RTL
+# change. Opt out with ENTROPY_SEED=0 for bit-exact reproduction of the
+# pre-fix witness behaviour.
+if os.environ.get('ENTROPY_SEED', '1') not in ('0', 'false', 'False'):
+    base += ' random.trust_bootloader=on'
+    seed = ' '.join(format(b, '02x') for b in os.urandom(32))
+    text = text.replace('    chosen {\n', '    chosen {\n        rng-seed = [' + seed + '];\n', 1)
 if os.environ.get('EARLYCON', '1') in ('0', 'false', 'False'):
     base = base.replace('earlycon=sbi ', '', 1)
 new = base if quiet_boot else base + ' ignore_loglevel'

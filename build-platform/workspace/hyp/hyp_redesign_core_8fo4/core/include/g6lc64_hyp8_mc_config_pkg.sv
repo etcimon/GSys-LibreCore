@@ -410,6 +410,9 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       StoramicIoEn: bit'(0),
       NetNumPorts: int'(1),
       NetSpeedMbps: int'(1000),
+      // Per-port speed slots inherit the scalar 1G default unless a target
+      // binds an explicit packed 8x32-bit port table.
+      NetPortSpeedMbps: 256'h0,
       NetPhyMode: int'(0),
       NetDataWidth: int'(8)
   };

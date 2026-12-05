@@ -1,0 +1,9 @@
+10:53:49 waiting for l3m8 watcher to finish
+15:53:49 l3m8 chain done, launching dist24 build
+[15:53:49.687 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-7nc107ou
+[15:53:49.986 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+15:53:57 build launched, waiting for binary
+[15:53:57.162 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-tqk183o0
+[15:53:57.254 th-proxy] ssh-add failed: Error connecting to agent: No such file or directory
+[15:53:57.625 th-proxy] ERROR: cannot open ssh session to ovh_calltorch
+ubuntu@148.113.222.95: Permission denied (publickey).

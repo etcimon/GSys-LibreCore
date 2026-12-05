@@ -33,9 +33,10 @@ module tb_g6lc_net_native_regs;
 
   g6lc_net_native_regs #(
     .NumPorts(2), .DataWidth(64), .PhyMode(4), .QueueDepth(256),
-    .SpeedMbps(10000), .Mtu(1500), .CacheInvalEn(1'b1),
+    .SpeedMbps(10000), .PortSpeedMbps({224'h0, 32'd1000, 32'h0}),
+    .Mtu(1500), .CacheInvalEn(1'b1),
     .MacBase(48'h02_00_00_00_00_01),
-    .DeviceFeatures(64'h0000_0101_0001_002b)
+    .DeviceFeatures(64'h8000_0101_0001_002b)
   ) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b1),
     .req_i(req), .we_i(we), .addr_i(addr), .wdata_i(wdata), .wstrb_i(wstrb),
@@ -112,7 +113,7 @@ module tb_g6lc_net_native_regs;
     check_read(16'hf010, 32'd10000, "speed");
     check_read(16'hf014, {16'd1500, 16'd256}, "mtu/queue depth");
     check_read(16'hf018, 32'h0001_002b, "features low");
-    check_read(16'hf01c, 32'h0000_0101, "features high");
+    check_read(16'hf01c, 32'h8000_0101, "features high");
     check_read(16'hf020, 32'h0000_0001, "MAC low");
     check_read(16'hf024, 32'h0200_0200, "MAC high/virtio stride");
 
@@ -141,7 +142,9 @@ module tb_g6lc_net_native_regs;
     check_read(16'hf110, 32'd10, "port0 rx bytes low");
     check_read(16'hf114, 32'd0, "port0 rx bytes high");
     check_read(16'hf118, 32'h0000_002b, "port0 physical status");
+    check_read(16'hf11c, 32'd10000, "port0 inherited speed");
     check_read(16'hf138, 32'h0000_0054, "port1 physical status");
+    check_read(16'hf13c, 32'd1000, "port1 override speed");
     check_read(16'hf120, 32'd1, "port1 tx frames");
     check_read(16'hf124, 32'd1, "port1 rx frames");
     check_read(16'hf128, 32'd8, "port1 tx bytes low");

@@ -1,0 +1,9 @@
+echo W21
+pid=$(python3 -c 'import json;print(json.load(open("/opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/witness.json"))["pid"])' 2>/dev/null)
+echo PID:$pid
+ps -o pid,etime,pcpu,stat,cmd -p "$pid" 2>&1 | sed -n '1,3p'
+ls -lh /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/run-hyp8.log /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/uart.txt 2>&1
+echo CYC
+grep -o 'Total Cycles: *[0-9][0-9]*' /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/run-hyp8.log 2>/dev/null | tail -2
+echo UART_TAIL
+tail -35 /opt/testharness/runs/hyp8-netwitness-netbootw21diag8/output/uart.txt 2>&1

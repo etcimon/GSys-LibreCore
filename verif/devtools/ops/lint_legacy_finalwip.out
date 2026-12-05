@@ -1,0 +1,18 @@
+[11:31:39.860 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-_wkg4lhk
+[11:31:40.126 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[11:31:40.771 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_legacy.sv (9217 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/corev_apu/net/g6lc_net_legacy.sv
+[11:31:40.949 th-proxy] push done in 0.177s
+[11:31:40.955 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_legacy.sv (9217 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_legacy.sv
+[11:31:41.149 th-proxy] push done in 0.194s
+[11:31:41.152 th-proxy] push /mnt/e/cva6/corev_apu/net/g6lc_net_rx_fork.sv (2784 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/corev_apu/net/g6lc_net_rx_fork.sv
+[11:31:41.330 th-proxy] push done in 0.177s
+[11:31:41.333 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rx_fork.sv (2784 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_rx_fork.sv
+[11:31:41.515 th-proxy] push done in 0.182s
+[11:31:41.518 th-proxy] push /mnt/e/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv (15426 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/g6lc_net_soc_ep.sv
+[11:31:41.677 th-proxy] push done in 0.159s
+[11:31:41.680 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/Flist.hyp8_sim (72818 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source/verif/regress/remote/hyp8/Flist.hyp8_sim
+[11:31:41.852 th-proxy] push done in 0.173s
+SOC_NET_LINT_START 2026-12-03T16:31:41+00:00 src=/opt/testharness/runs/hyp8-net-netboot39-rvficpl-pgo-build/output/source top=g6lc_soc_top width=8 phy_mode=0
+SOC_NET_LINT_RC=0 errors=0 warnings=455 2026-12-03T16:32:04+00:00
+WIDTH
+

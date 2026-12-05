@@ -114,11 +114,16 @@ def main() -> int:
     ap.add_argument("--init", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--init-name", default="init")
+    ap.add_argument("--ensure-kmsg", action="store_true",
+                    help="add dev/kmsg when the source initramfs lacks it")
     args = ap.parse_args()
 
     raw = args.cpio.read_bytes()
     entries, trailing = parse_newc(raw)
-    script = args.init.read_bytes()
+    # Git checkouts on Windows may materialize this shell script with CRLF.
+    # The archive is consumed directly by the kernel/initramfs shell, where a
+    # CR byte corrupts both the shebang interpreter path and shell syntax.
+    script = args.init.read_bytes().replace(b"\r\n", b"\n")
     replaced = 0
     for entry in entries:
         if entry["name"] == args.init_name:
@@ -129,6 +134,18 @@ def main() -> int:
             replaced += 1
     if replaced != 1:
         raise SystemExit(f"expected exactly one {args.init_name!r} entry, found {replaced}")
+
+    if args.ensure_kmsg and not any(entry["name"] == "dev/kmsg" for entry in entries):
+        # CONFIG_DEVTMPFS is disabled in this OpenWrt kernel, so initramfs
+        # device nodes are the only userspace device population. The witness
+        # uses /dev/kmsg because printk reaches the polling 8250 console while
+        # interrupt-driven tty writes are unreliable on this testbench.
+        mtime = entries[0]["vals"][5] if entries else 0
+        ino = max((entry["vals"][0] for entry in entries), default=0) + 1
+        vals = [ino, stat.S_IFCHR | 0o666, 0, 0, 1, mtime, 0, 3, 1, 1, 11, 0, 0]
+        kmsg = {"vals": vals, "name": "dev/kmsg", "data": b"", "data_start_mod8": 0}
+        trailer = next((i for i, entry in enumerate(entries) if entry["name"] == "TRAILER!!!"), len(entries))
+        entries.insert(trailer, kmsg)
 
     out = build_newc(entries)
     # Self-verification: reparse and compare logically.

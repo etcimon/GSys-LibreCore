@@ -1,0 +1,78 @@
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_async_fifo_mem.sv:11:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   11 | module g6lc_net_async_fifo_mem #(
+      |        ^~~~~~~~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+                       ... For warning description see https://verilator.org/warn/TIMESCALEMOD?v=5.020
+                       ... Use "/* verilator lint_off TIMESCALEMOD */" and lint_on around source to disable this message.
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_async_fifo.sv:12:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   12 | module g6lc_net_async_fifo #(
+      |        ^~~~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_xgmii_tx.sv:15:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   15 | module g6lc_net_xgmii_tx #(
+      |        ^~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_xgmii_rx.sv:15:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   15 | module g6lc_net_xgmii_rx #(
+      |        ^~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_crc32x8.sv:10:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   10 | module g6lc_net_crc32x8 (
+      |        ^~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_sram_fifo.sv:11:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   11 | module g6lc_net_sram_fifo #(
+      |        ^~~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_mac_tx64.sv:16:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   16 | module g6lc_net_mac_tx64 #(
+      |        ^~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-TIMESCALEMOD: corev_apu/net/g6lc_net_mac_rx64.sv:13:8: Timescale missing on this module as other modules have it (IEEE 1800-2017 3.14.2.3)
+   13 | module g6lc_net_mac_rx64 #(
+      |        ^~~~~~~~~~~~~~~~~
+                       verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:5:8: ... Location of module with timescale
+    5 | module tb_g6lc_net_xgmii_loopback;
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Warning-WIDTHEXPAND: corev_apu/net/g6lc_net_mac_tx64.sv:77:58: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'frames_in_use_q' generates 4 bits.
+                                                              : ... note: In instance 'tb_g6lc_net_xgmii_loopback.txdut'
+   77 |   assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+      |                                                          ^
+%Warning-WIDTHEXPAND: corev_apu/net/g6lc_net_mac_tx64.sv:123:23: Operator ADD expects 32 bits on the LHS, but LHS's VARREF 'out_pos_q' generates 16 bits.
+                                                               : ... note: In instance 'tb_g6lc_net_xgmii_loopback.txdut'
+  123 |       pos = out_pos_q + lane;
+      |                       ^
+%Warning-WIDTHEXPAND: corev_apu/net/g6lc_net_mac_tx64.sv:129:23: Operator SUB expects 32 bits on the RHS, but RHS's VARREF 'cur_pad_len' generates 16 bits.
+                                                               : ... note: In instance 'tb_g6lc_net_xgmii_loopback.txdut'
+  129 |         fcs_pos = pos - cur_pad_len;
+      |                       ^
+%Warning-WIDTHEXPAND: corev_apu/net/g6lc_net_mac_rx64.sv:77:58: Operator LT expects 32 bits on the LHS, but LHS's VARREF 'frames_in_use_q' generates 4 bits.
+                                                              : ... note: In instance 'tb_g6lc_net_xgmii_loopback.rxdut'
+   77 |   assign meta_credit_ok = in_frame_q || (frames_in_use_q < MetaDepth);
+      |                                                          ^
+%Warning-WIDTHTRUNC: verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:172:7: Logical operator IF expects 1 bit on the If, but If's VARREF 'xmon_in_frame' generates 32 bits.
+                                                                     : ... note: In instance 'tb_g6lc_net_xgmii_loopback'
+  172 |       if (xmon_in_frame) begin
+      |       ^~
+%Warning-WIDTHEXPAND: verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:224:32: Operator SUB expects 32 bits on the LHS, but LHS's VARREF 'out_len' generates 4 bits.
+                                                                       : ... note: In instance 'tb_g6lc_net_xgmii_loopback'
+  224 |             if (lane == out_len-1 && out_last != expected_end[mon_idx]) begin
+      |                                ^
+%Warning-WIDTHEXPAND: verif/tb/net/tb_g6lc_net_xgmii_loopback.sv:228:32: Operator SUB expects 32 bits on the LHS, but LHS's VARREF 'out_len' generates 4 bits.
+                                                                       : ... note: In instance 'tb_g6lc_net_xgmii_loopback'
+  228 |             if (lane == out_len-1 && expected_end[mon_idx] && out_error) begin
+      |                                ^

@@ -1,0 +1,22 @@
+AUTO_BOOT_WAIT hyp8-integ-w20c
+[13:43:08.108 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-ubvbig31
+[13:43:08.272 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+AUTO_BOOT_STATE WAIT
+AUTO_BOOT_STATE WAIT
+AUTO_BOOT_STATE RDY
+[13:47:23.677 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-_kyah0e0
+[13:47:23.822 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:47:24.445 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_witness.py (3893 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-w20c/scripts/run_hyp8_witness.py
+[13:47:24.615 th-proxy] push done in 0.170s
+[13:47:24.623 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-bootwitness-w20c-d85mtkyr.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-bootwitness-w20c/__th_py_runner__.py
+[13:47:24.805 th-proxy] push done in 0.181s
+[13:47:24.807 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-bootwitness-w20c
+[13:47:25.346 th-proxy] py finished rc=0 in 0.5s
+[13:47:25.347 th-proxy] command completed rc=0 in 1.5s
+AUTO_BOOT_LAUNCH rc=0
+[13:47:25.480 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-4d37klip
+[13:47:25.629 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+  + hyp8-bootwitness-w20c/boot: 0 events, 0 census, 0 uart, 0 rvfi, 0 pc samples, last_cycle=0, verdict=None [0s]
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 471076864 bytes
+
+AUTO_BOOT_INGEST rc=0

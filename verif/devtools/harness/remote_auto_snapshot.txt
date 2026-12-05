@@ -1,0 +1,107 @@
+[18:45:40.414 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-iyf3ww0m
+[18:45:40.696 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+===auto-ingest
+#!/bin/bash
+for i in $(seq 1 240); do
+  for tag in hyp8-bootwitness-camref-openwrtfastuartdbgnh600 hyp8-bootwitness-camref-openwrtblsh300 hyp8-bootwitness-camref-openwrtblsh1m400 hyp8-bootwitness-camref-openwrtblsh1ms500 hyp8-bootwitness-camref-openwrtblshzrb500 hyp8-bootwitness-camref-openwrtinitzrb800 hyp8-bootwitness-camref-openwrtleaninit600 hyp8-bootwitness-camref-openwrtminscan600 hyp8-bootwitness-camref-openwrtblshzrone500 hyp8-bootwitness-camref-openwrtinitzrone800 hyp8-bootwitness-camref-openwrtblshzfast500 hyp8-bootwitness-camref-openwrtinitzfast800 hyp8-bootwitness-camref-openwrtinitzlog8-800 hyp8-bootwitness-camref-openwrtinitxlog8-800 hyp8-bootwitness-camref-openwrtblshzsstc500 hyp8-bootwitness-camref-openwrtinitxsstc800 hyp8-bootwitness-camref-openwrtblshzsstc12-500 hyp8-bootwitness-camref-openwrtinitxsstc12-800 hyp8-bootwitness-camref-openwrtinitfastsstc12-800 hyp8-bootwitness-camref-openwrtinitrngj12-800 hyp8-bootwitness-camref-openwrtblshj12-500 hyp8-bootwitness-camref-openwrtinitblj12-800 hyp8-bootwitness-camref-openwrtblshu32e-500 hyp8-bootwitness-camref-openwrtblshzminiopt-500 hyp8-bootwitness-camref-openwrtblshzmini64-500 hyp8-bootwitness-camref-canonical2500r; do
+    python3 /opt/testharness/tracedb/ingest.py --db /opt/testharness/tracedb/hyp8-trace.sqlite --force "$tag" >/dev/null 2>&1
+  done
+  sleep 600
+done
+===bootwatch
+#!/usr/bin/env python3
+import re,time,traceback
+from pathlib import Path
+TAGS=['hyp8-bootwitness-camref-openwrtfastuartdbgnh600','hyp8-bootwitness-camref-openwrtblsh300','hyp8-bootwitness-camref-openwrtblsh1m400','hyp8-bootwitness-camref-openwrtblsh1ms500','hyp8-bootwitness-camref-openwrtblshzrb500','hyp8-bootwitness-camref-openwrtinitzrb800','hyp8-bootwitness-camref-openwrtleaninit600','hyp8-bootwitness-camref-openwrtminscan600','hyp8-bootwitness-camref-openwrtblshzrone500','hyp8-bootwitness-camref-openwrtinitzrone800','hyp8-bootwitness-camref-openwrtblshzfast500','hyp8-bootwitness-camref-openwrtinitzfast800','hyp8-bootwitness-camref-openwrtinitzlog8-800','hyp8-bootwitness-camref-openwrtinitxlog8-800','hyp8-bootwitness-camref-openwrtblshzsstc500','hyp8-bootwitness-camref-openwrtinitxsstc800','hyp8-bootwitness-camref-openwrtblshzsstc12-500','hyp8-bootwitness-camref-openwrtinitxsstc12-800','hyp8-bootwitness-camref-openwrtinitfastsstc12-800','hyp8-bootwitness-camref-openwrtinitrngj12-800','hyp8-bootwitness-camref-openwrtblshj12-500','hyp8-bootwitness-camref-openwrtinitblj12-800','hyp8-bootwitness-camref-openwrtblshu32e-500','hyp8-bootwitness-camref-openwrtblshzminiopt-500','hyp8-bootwitness-camref-openwrtblshzmini64-500','hyp8-bootwitness-camref-canonical2500r']
+KEY=re.compile(r'(Memory:|SLUB:|clocksource|Switched to clocksource|initcall|initramfs|Freeing unused|Run /init|as init process|/bin/sh|Console is alive|procd|press Enter|can.t access tty|random: crng|Kernel panic|Oops|BUG:|%Error|assert)',re.I)
+last={t:0 for t in TAGS};seen={t:set() for t in TAGS}
+out=open('/opt/testharness/runs/bootwatch-active.log','a',buffering=1)
+print(time.strftime('%F %T'),'ACTIVE_WATCH_START_NOHVC',file=out)
+while True:
+    try:
+        for tag in TAGS:
+            od=Path('/opt/testharness/runs')/tag/'output'
+            cyc=0
+            lp=od/'run-hyp8.log'
+            if lp.is_file():
+                lines=lp.read_text(errors='replace').splitlines()[-500:]
+                for ln in reversed(lines):
+                    m=re.search(r'\bcyc=(\d+)',ln)
+                    if m: cyc=int(m.group(1));break
+            up=od/'uart.txt'
+            if up.is_file():
+                for ln in up.read_text(errors='replace').splitlines():
+                    if KEY.search(ln) and ln not in seen[tag]:
+                        seen[tag].add(ln);print(time.strftime('%F %T'),tag,'MILESTONE',f'cyc={cyc}',ln,file=out)
+            if cyc//10000000>last[tag]:
+                last[tag]=cyc//10000000
+                print(time.strftime('%F %T'),tag,'CYC',cyc,file=out)
+    except Exception:
+        traceback.print_exc(file=out)
+    time.sleep(180)
+===autostop-diag
+#!/usr/bin/env python3
+import json,os,re,signal,subprocess,time,traceback
+from pathlib import Path
+SPECS={
+ 'hyp8-bootwitness-camref-openwrtblshu32e-500': re.compile(r'can.t access tty|/bin/sh:.*job control|^# ',re.I|re.M),
+ 'hyp8-bootwitness-camref-openwrtinitblj12-800': re.compile(r"Please press Enter to activate this console",re.I),
+ 'hyp8-bootwitness-camref-openwrtblshj12-500': re.compile(r"can't access tty|/bin/sh:.*job control|^# ",re.I|re.M),
+ 'hyp8-bootwitness-camref-openwrtinitrngj12-800': re.compile(r'Please press Enter to activate this console',re.I),
+ 'hyp8-bootwitness-camref-openwrtblshzminiopt-500': re.compile(r"can.t access tty|/bin/sh:.*job control|^# ",re.I|re.M),
+ 'hyp8-bootwitness-camref-openwrtblshzmini64-500': re.compile(r"can.t access tty|/bin/sh:.*job control|^# ",re.I|re.M),
+}
+out=open('/opt/testharness/runs/autostop-diag.log','a',buffering=1)
+print(time.strftime('%F %T'),'AUTOSTOP_START_BLJ_PAUSED',file=out)
+done=set()
+while True:
+ try:
+  for tag,pat in SPECS.items():
+   if tag in done: continue
+   up=Path('/opt/testharness/runs')/tag/'output/uart.txt'
+   if not up.is_file(): continue
+   text=up.read_text(errors='replace')[-200000:]
+   m=pat.search(text)
+   panic=re.search(r"Kernel panic|Oops|BUG:",text,re.I)
+   if not m and panic: m=panic
+   if not m: continue
+   print(time.strftime('%F %T'),tag,'MATCH',repr(m.group(0)),file=out)
+   subprocess.run(['python3','/opt/testharness/tracedb/ingest.py','--db','/opt/testharness/tracedb/hyp8-trace.sqlite','--force',tag],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+   try:
+    w=json.load(open('/opt/testharness/runs/'+tag+'/output/witness.json'));pid=int(w.get('pid',0))
+    if pid: os.kill(pid,signal.SIGTERM);print(time.strftime('%F %T'),tag,'STOPPED',pid,file=out)
+   except Exception as e: print(time.strftime('%F %T'),tag,'STOP_ERROR',repr(e),file=out)
+   done.add(tag)
+ except Exception:
+  traceback.print_exc(file=out)
+ if len(done)==len(SPECS):
+  print(time.strftime('%F %T'),'AUTOSTOP_DONE',file=out);break
+ time.sleep(180)
+===autostop-canonical
+#!/usr/bin/env python3
+import json,os,re,signal,subprocess,time,traceback
+from pathlib import Path
+tag='hyp8-bootwitness-camref-canonical2500r'
+pos=re.compile(r'Please press Enter to activate this console|can.t access tty|/bin/sh:.*job control',re.I)
+bad=re.compile(r'Kernel panic|Oops|BUG:|%Error',re.I)
+out=open('/opt/testharness/runs/autostop-canonical.log','a',buffering=1)
+print(time.strftime('%F %T'),'CANONICAL_WATCH_START',file=out)
+while True:
+ try:
+  up=Path('/opt/testharness/runs')/tag/'output/uart.txt'
+  if up.is_file():
+   text=up.read_text(errors='replace')[-300000:]
+   m=pos.search(text);b=bad.search(text)
+   if m or b:
+    kind='POSITIVE' if m else 'ERROR';match=(m or b).group(0)
+    print(time.strftime('%F %T'),tag,kind,repr(match),file=out)
+    subprocess.run(['python3','/opt/testharness/tracedb/ingest.py','--db','/opt/testharness/tracedb/hyp8-trace.sqlite','--force',tag],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180)
+    try:
+     w=json.load(open('/opt/testharness/runs/'+tag+'/output/witness.json'));pid=int(w.get('pid',0))
+     if pid:os.kill(pid,signal.SIGTERM);print(time.strftime('%F %T'),tag,'STOPPED',pid,file=out)
+    except Exception as e:print(time.strftime('%F %T'),tag,'STOP_ERROR',repr(e),file=out)
+    break
+ except Exception:
+  traceback.print_exc(file=out)
+ time.sleep(180)
+[18:45:41.238 th-proxy] command completed rc=0 in 0.5s

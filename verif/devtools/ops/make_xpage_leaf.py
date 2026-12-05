@@ -1,0 +1,13 @@
+from pathlib import Path
+src=Path('.devin-tmp/coh-l2-test/tb/tb_g6lc_l3_pf_spacing_hyp8.sv')
+dst=Path('.devin-tmp/coh-l2-test/tb/tb_g6lc_l3_pf_xpage_hyp8.sv')
+s=src.read_text()
+s=s.replace('tb_g6lc_l3_pf_spacing_hyp8','tb_g6lc_l3_pf_xpage_hyp8')
+s=s.replace('// 2. Stream 32 consecutive lines on a brand-new 4 KiB page (0x8010_0000)\n    //    while ALL 16 ways of every L3 set are valid!','// 2. Stream 96 consecutive lines beginning halfway down a fresh 4 KiB page.\n    //    The stream crosses exactly one page boundary after 32 demand lines and\n    //    stops at the next boundary, isolating cross-page retraining cost while\n    //    ALL 16 ways of every L3 set are valid!')
+s=s.replace('for (int k = 0; k < 32; k++) begin\n      do_read(64\'h8010_0000 + (64\'(k) << 6), d, h);\n      if (d !== (64\'hC300_0000_8010_0000 + (64\'(k) << 6)))\n        $fatal(1, "FAIL L3_PF_DATA k=%0d d=%h", k, d);\n      if (h) stream_hits++;\n      repeat (spacing) tick();  // runtime compute spacing diagnostic\n    end','for (int k = 0; k < 96; k++) begin\n      automatic logic [63:0] aa = 64\'h8010_0800 + (64\'(k) << 6);\n      do_read(aa, d, h);\n      if (d !== (64\'hC300_0000_0000_0000 | aa))\n        $fatal(1, "FAIL L3_PF_DATA k=%0d d=%h aa=%h", k, d, aa);\n      if (h) stream_hits++;\n      repeat (spacing) tick();  // runtime compute spacing diagnostic\n    end')
+s=s.replace('hits=%0d/32 (%.1f%%)','hits=%0d/96 (%.1f%%)')
+s=s.replace('stream_hits, (100.0 * stream_hits) / 32.0,','stream_hits, (100.0 * stream_hits) / 96.0,')
+s=s.replace('hits=%0d/32 cyc=','hits=%0d/96 cyc=')
+s=s.replace('PASS tb_g6lc_l3_pf_xpage_hyp8 hits=%0d/32','PASS tb_g6lc_l3_pf_xpage_hyp8 hits=%0d/96')
+dst.write_text(s)
+print('wrote',dst,'len',len(s),'stream96', 'k < 96' in s)

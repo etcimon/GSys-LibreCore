@@ -1,0 +1,13 @@
+[00:01:39.338 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-fitesn2n
+[00:01:40.522 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[00:01:42.563 th-proxy] push E:\cva6\verif\regress\remote\run_fetch_formal.py (15716 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-r2/scripts/run_fetch_formal.py
+[00:01:43.332 th-proxy] push done in 0.770s (base64 fallback)
+[00:01:44.002 th-proxy] rsync tar fallback done in 0.643s
+[00:01:44.003 th-proxy] push E:\cva6\th-py-runner-g6lc-iqorder-satprove-r2-fc6brdl6.py (2498 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-r2/__th_py_runner__.py
+[00:01:44.635 th-proxy] push done in 0.632s (base64 fallback)
+[00:01:44.636 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/g6lc-iqorder-satprove-r2
+mux_client_request_session: read from master failed: Software caused connection abort
+bash: line 1: python3: command not found
+[00:01:45.375 th-proxy] py finished rc=127 in 0.7s
+[00:01:45.375 th-proxy] command completed rc=127 in 4.8s

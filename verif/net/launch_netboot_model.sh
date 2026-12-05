@@ -18,6 +18,13 @@
 #   HYP8_NET_MAC_BASE         first port MAC address override
 set -euo pipefail
 
+# MSYS2/Git-Bash rewrites environment values that look like POSIX paths when
+# starting the native Windows Python/ssh executables. Remote toolchain paths
+# such as /opt/testharness/... must survive unchanged; otherwise the remote
+# runner receives C:/Program Files/Git/opt/... and fails before lint. The
+# exclusion is ignored on Linux/macOS.
+export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:-*}"
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 TAG=${TAG:?set TAG to the remote build tag}
 CLOSURE=${CLOSURE:?set CLOSURE to the local closure directory}

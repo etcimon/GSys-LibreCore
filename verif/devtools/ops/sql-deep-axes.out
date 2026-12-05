@@ -1,0 +1,123 @@
+====== q_352m_uart ======
+[07:29:19.243 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-3d2f4jpl
+[07:29:19.532 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:20.256 th-proxy] push /mnt/e/cva6/.devin-tmp/q_352m_uart.sql (192 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:20.429 th-proxy] push done in 0.173s
+line_no  cycle      ktime     text                                                                                                        
+-------  ---------  --------  ------------------------------------------------------------------------------------------------------------
+121      347116071  1.792387  [    1.792387] NET: Registered PF_NETLINK/PF_ROUTE protocol family                                          
+122      349617929  1.837357  [    1.837357] DMA: preallocated 128 KiB GFP_KERNEL pool for atomic allocations                             
+123      350000000  1.845249  [    1.845249] DMA: preallocated 128 KiB GFP_KERNEL|GFP_DMA32 pool for atomic allocations                   
+124      369265424  2.22997   [    2.229970] cpu0: Ratio of byte access time to unaligned word access is 0.00, unaligned accesses are slow
+====== q_352m_events ======
+[07:29:20.764 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-uq17stte
+[07:29:21.016 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:21.478 th-proxy] push /mnt/e/cva6/.devin-tmp/q_352m_events.sql (248 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:21.660 th-proxy] push done in 0.182s
+cycle      class  etype                addr              aux                     raw_head                                                                                                                                    
+---------  -----  -------------------  ----------------  ----------------------  --------------------------------------------------------------------------------------------------------------------------------------------
+352554557  axi    axi.r.untagged                                                 [352554557] %Warning: g6lc_testharness.sv:1508: Assertion failed in TOP.g6lc_testharness.p_assert: R Response Errored                       
+352554649  ptw    ptw.data.phys-alias  0000000080045df0  lvl=0 satp=000000814e7  [ptw-err] t=352554649 vaddr=0000000080045df0 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352554657  ptw    ptw.data.phys-alias  0000000080045df0  lvl=0 satp=000000814e7  [ptw-err] t=352554657 vaddr=0000000080045df0 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352554665  ptw    ptw.data.phys-alias  0000000080045df0  lvl=0 satp=000000814e7  [ptw-err] t=352554665 vaddr=0000000080045df0 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352554673  ptw    ptw.data.phys-alias  0000000080045e08  lvl=0 satp=000000814e7  [ptw-err] t=352554673 vaddr=0000000080045e08 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352555341  axi    axi.r.untagged                                                 [352555341] %Warning: g6lc_testharness.sv:1508: Assertion failed in TOP.g6lc_testharness.p_assert: R Response Errored                       
+352555407  ptw    ptw.data.phys-alias  0000000080045d80  lvl=0 satp=000000814e7  [ptw-err] t=352555407 vaddr=0000000080045d80 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352555415  ptw    ptw.data.phys-alias  0000000080045d80  lvl=0 satp=000000814e7  [ptw-err] t=352555415 vaddr=0000000080045d80 lvl=0 pptr=000000814e7010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=0 hart=0
+352555558  axi    axi.r.untagged                                                 [352555558] %Warning: g6lc_testharness.sv:1508: Assertion failed in TOP.g6lc_testharness.p_assert: R Response Errored                       
+352555734  axi    axi.r.untagged                                                 [352555734] %Warning: g6lc_testharness.sv:1508: Assertion failed in TOP.g6lc_testharness.p_assert: R Response Errored                       
+352555910  axi    axi.r.untagged                                                 [352555910] %Warning: g6lc_testharness.sv:1508: Assertion failed in TOP.g6lc_testharness.p_assert: R Response Errored                       
+====== q_seqgap_detail ======
+[07:29:21.992 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-rhmlckby
+[07:29:22.279 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:22.772 th-proxy] push /mnt/e/cva6/.devin-tmp/q_seqgap_detail.sql (258 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:22.979 th-proxy] push done in 0.207s
+tag                         pc                addr              n    c0          c1          sample_raw                                                                                                                                                      
+--------------------------  ----------------  ----------------  ---  ----------  ----------  ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+hyp8-osbi-scalar-r127m      ffffffff8012a176  ffffffff8012a1ae  174  1453038828  1461759636  [seq-gap] t=1453038828 front=ffffffff8012a1ae v=0001 addr=ffffffff8012a37c,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=
+hyp8-osbi-scalar-r127m      ffffffff8003dfd8  ffffffff8003dff0  7    308833896   1331191230  [seq-gap] t=1227720505 front=ffffffff8003dff0 v=0011 addr=ffffffff80043a8c,ffffffff80043a8e,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=f
+hyp8-osbi-scalar-r127m      ffffffff8064177c  ffffffff8064179e  7    1434463852  1456795651  [seq-gap] t=1434463852 front=ffffffff8064179e v=0001 addr=ffffffff806417ac,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=
+hyp8-osbi-scalar-r128b      ffffffff8003dfd8  ffffffff8003dff0  5    308833896   397248677   [seq-gap] t=308833896 front=ffffffff8003dff0 v=0011 addr=ffffffff80043a8c,ffffffff80043a8e,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r129-deep  ffffffff8003dfd8  ffffffff8003dff0  5    308833896   374993778   [seq-gap] t=308833896 front=ffffffff8003dff0 v=0011 addr=ffffffff80043a8c,ffffffff80043a8e,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r127m      ffffffff8011ee88  ffffffff8011eea0  4    52895456    1452612215  [seq-gap] t=1452612215 front=ffffffff8011eea0 v=0001 addr=ffffffff8011ef04,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=f
+hyp8-osbi-scalar-r128b      ffffffff8011ee88  ffffffff8011eea0  3    52895456    344384723   [seq-gap] t=337356398 front=ffffffff8011eea0 v=0001 addr=ffffffff8011ef04,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r129-deep  ffffffff8011ee88  ffffffff8011eea0  3    52895456    344384723   [seq-gap] t=337356398 front=ffffffff8011eea0 v=0001 addr=ffffffff8011ef04,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r127m      ffffffff80033b86  ffffffff80033ba8  2    312549636   312550074   [seq-gap] t=312549636 front=ffffffff80033ba8 v=0001 addr=ffffffff80033b4c,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=f
+hyp8-osbi-scalar-r128b      ffffffff80033b86  ffffffff80033ba8  2    312549636   312550074   [seq-gap] t=312549636 front=ffffffff80033ba8 v=0001 addr=ffffffff80033b4c,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=f
+hyp8-osbi-scalar-r129-deep  ffffffff80033b86  ffffffff80033ba8  2    312549636   312550074   [seq-gap] t=312549636 front=ffffffff80033ba8 v=0001 addr=ffffffff80033b4c,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=f
+hyp8-osbi-scalar-r129-deep  ffffffff804abbe6  ffffffff804abbf8  2    370856165   371255011   [seq-gap] t=370856165 front=ffffffff804abbf8 v=0001 addr=ffffffff804afad6,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r127m      ffffffff80028d36  ffffffff80028d40  1    1338703423  1338703423  [seq-gap] t=1338703423 front=ffffffff80028d40 v=0001 addr=ffffffff80028cc6,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=
+hyp8-osbi-scalar-r127m      ffffffff80039918  ffffffff80039940  1    413380224   413380224   [seq-gap] t=413380224 front=ffffffff80039940 v=0011 addr=ffffffff80039918,ffffffff8003991c,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=f
+hyp8-osbi-scalar-r127m      ffffffff8006c580  ffffffff8006c598  1    375012098   375012098   [seq-gap] t=375012098 front=ffffffff8006c598 v=0011 addr=ffffffff8006ca52,ffffffff8006ca54,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r127m      ffffffff8017591c  ffffffff8017593e  1    1458129588  1458129588  [seq-gap] t=1458129588 front=ffffffff8017593e v=0001 addr=ffffffff8017591c,0000000000000000,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=
+hyp8-osbi-scalar-r127m      ffffffff801951ee  ffffffff80195200  1    1455765211  1455765211  [seq-gap] t=1455765211 front=ffffffff80195200 v=0111 addr=ffffffff80195218,ffffffff8019521a,ffffffff8019521c,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=f
+hyp8-osbi-scalar-r127m      ffffffff8063e7c4  ffffffff8063e7d0  1    1307068833  1307068833  [seq-gap] t=1307068833 front=ffffffff8063e7d0 v=0011 addr=ffffffff8063e7c4,ffffffff8063e7c6,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=
+hyp8-osbi-scalar-r128b      ffffffff80039918  ffffffff80039940  1    413380224   413380224   [seq-gap] t=413380224 front=ffffffff80039940 v=0011 addr=ffffffff80039918,ffffffff8003991c,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=10 redpc=f
+hyp8-osbi-scalar-r128b      ffffffff8006c580  ffffffff8006c598  1    375012098   375012098   [seq-gap] t=375012098 front=ffffffff8006c598 v=0011 addr=ffffffff8006ca52,ffffffff8006ca54,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+hyp8-osbi-scalar-r129-deep  ffffffff8006c580  ffffffff8006c598  1    375013573   375013573   [seq-gap] t=375013573 front=ffffffff8006c598 v=0011 addr=ffffffff8006ca52,ffffffff8006ca54,0000000000000000,0000000000000000 unal=0 carry=0 red=0 src=9 redpc=ff
+====== q_census_detail ======
+[07:29:23.424 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-1y0k8npc
+[07:29:23.674 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:24.147 th-proxy] push /mnt/e/cva6/.devin-tmp/q_census_detail.sql (454 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:24.329 th-proxy] push done in 0.182s
+tag                      test                  cycle       hart  ret        ipc    det                                                                                                                                                                                                                         
+-----------------------  --------------------  ----------  ----  ---------  -----  ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+hyp8-osbi-scalar-r127m   boot                  100000000   0     27067651   0.271  [stall-census] periodic cyc=100000000 hart=0 ret=27067651 ack_cyc=18945455 ack_full=8122196 ipc=0.271 | retired ld=3662314 st=2455791 alu=18199743 br=2689205 mul=4088 csr=56466 fpu=44 oth=0 | empty=4176162 (flush 134348)
+hyp8-osbi-scalar-r127m   boot                  350000000   0     98392352   0.281  [stall-census] periodic cyc=350000000 hart=0 ret=98392352 ack_cyc=70194635 ack_full=28197717 ipc=0.281 | retired ld=9697886 st=6900418 alu=75887086 br=5720619 mul=21132 csr=165167 fpu=44 oth=0 | empty=14132034 (flush 454
+hyp8-osbi-scalar-r127m   boot                  370000000   0     101957392  0.276  [stall-census] periodic cyc=370000000 hart=0 ret=101957392 ack_cyc=72868202 ack_full=29089190 ipc=0.276 | retired ld=10540010 st=7599300 alu=77236660 br=6173560 mul=33391 csr=374427 fpu=44 oth=0 | empty=17253477 (flush 8
+hyp8-osbi-scalar-r127m   boot                  1000000000  0     261487503  0.261  [stall-census] periodic cyc=1000000000 hart=0 ret=261487503 ack_cyc=187320250 ack_full=74167253 ipc=0.261 | retired ld=47021455 st=30790062 alu=170567241 br=12234960 mul=298170 csr=575571 fpu=44 oth=0 | empty=49619494 (f
+hyp8-osbi-scalar-r127m   boot                  2670000000  0     382156493  0.143  [stall-census] periodic cyc=2670000000 hart=0 ret=382156493 ack_cyc=274898319 ack_full=107258174 ipc=0.143 | retired ld=76407215 st=49817235 alu=231006854 br=23182657 mul=535558 csr=1206930 fpu=44 oth=0 | empty=116027612
+mc-coverage-t1           mc_multi_writer_line  236477      0     12239      0.052  [stall-census] final cyc=236477 hart=0 ret=12239 ack_cyc=10684 ack_full=1555 ipc=0.052 | retired ld=1545 st=3002 alu=4590 br=3094 mul=0 csr=8 fpu=0 oth=0 | empty=55397 (flush 12021) | notissued ld=47449 st=18018 alu=1967
+mc-coverage-t1           mc_multi_writer_line  236477      1     13         0.0    [stall-census] final cyc=236477 hart=1 ret=13 ack_cyc=12 ack_full=1 ipc=0.000 | retired ld=0 st=0 alu=7 br=2 mul=0 csr=4 fpu=0 oth=0 | empty=80 (flush 5) | notissued ld=0 st=0 alu=35 br=5 mul=0 csr=26 fpu=0 oth=0 | infli
+mc-coverage-t1           mc_multi_writer_line  236502      0     12219      0.052  [stall-census] final cyc=236502 hart=0 ret=12219 ack_cyc=10669 ack_full=1550 ipc=0.052 | retired ld=1540 st=3002 alu=4585 br=3084 mul=0 csr=8 fpu=0 oth=0 | empty=55313 (flush 12021) | notissued ld=47598 st=18018 alu=1967
+mc-coverage-t1           mc_multi_writer_line  236502      1     13         0.0    [stall-census] final cyc=236502 hart=1 ret=13 ack_cyc=12 ack_full=1 ipc=0.000 | retired ld=0 st=0 alu=7 br=2 mul=0 csr=4 fpu=0 oth=0 | empty=97 (flush 5) | notissued ld=0 st=0 alu=35 br=5 mul=0 csr=26 fpu=0 oth=0 | infli
+mc-coverage-t1           mc_multi_writer_line  236527      0     12187      0.052  [stall-census] final cyc=236527 hart=0 ret=12187 ack_cyc=10645 ack_full=1542 ipc=0.052 | retired ld=1532 st=3002 alu=4577 br=3068 mul=0 csr=8 fpu=0 oth=0 | empty=55373 (flush 12025) | notissued ld=47757 st=18010 alu=1968
+mc-coverage-t1           mc_multi_writer_line  236527      1     13         0.0    [stall-census] final cyc=236527 hart=1 ret=13 ack_cyc=12 ack_full=1 ipc=0.000 | retired ld=0 st=0 alu=7 br=2 mul=0 csr=4 fpu=0 oth=0 | empty=74 (flush 5) | notissued ld=0 st=0 alu=38 br=5 mul=0 csr=26 fpu=0 oth=0 | infli
+mc-coverage-t1           mc_multi_writer_line  237588      0     12294      0.052  [stall-census] final cyc=237588 hart=0 ret=12294 ack_cyc=10724 ack_full=1570 ipc=0.052 | retired ld=1519 st=3023 alu=4659 br=3071 mul=0 csr=22 fpu=0 oth=0 | empty=55140 (flush 12069) | notissued ld=48241 st=18088 alu=198
+mc-coverage-t1           mc_multi_writer_line  237588      1     13         0.0    [stall-census] final cyc=237588 hart=1 ret=13 ack_cyc=12 ack_full=1 ipc=0.000 | retired ld=0 st=0 alu=7 br=2 mul=0 csr=4 fpu=0 oth=0 | empty=93 (flush 5) | notissued ld=0 st=0 alu=35 br=5 mul=0 csr=26 fpu=0 oth=0 | infli
+hyp8-witness-zicclsmfix  boot                  12000000    0     3972533    0.331  [stall-census] periodic cyc=12000000 hart=0 ret=3972533 ack_cyc=2345693 ack_full=1626840 ipc=0.331 | retired ld=910187 st=213083 alu=2264544 br=584280 mul=20 csr=387 fpu=32 oth=0 | empty=232090 (flush 672) | notissued ld
+hyp8-witness-zicclsmfix  boot                  12000000    0     357954     0.03   [stall-census] periodic cyc=12000000 hart=0 ret=357954 ack_cyc=224839 ack_full=133115 ipc=0.030 | retired ld=45121 st=53 alu=133258 br=45147 mul=133654 csr=721 fpu=0 oth=0 | empty=7369203 (flush 2997) | notissued ld=3247
+hyp8-witness-zicclsmfix  boot                  12000000    0     358034     0.03   [stall-census] periodic cyc=12000000 hart=0 ret=358034 ack_cyc=224896 ack_full=133138 ipc=0.030 | retired ld=45137 st=53 alu=133288 br=45179 mul=133654 csr=723 fpu=0 oth=0 | empty=216858 (flush 3005) | notissued ld=3173 
+hyp8-witness-zicclsmfix  boot                  12000000    0     358115     0.03   [stall-census] periodic cyc=12000000 hart=0 ret=358115 ack_cyc=225081 ack_full=133034 ipc=0.030 | retired ld=45153 st=53 alu=133319 br=45212 mul=133653 csr=725 fpu=0 oth=0 | empty=218083 (flush 3017) | notissued ld=3241 
+hyp8-witness-zicclsmfix  boot                  14000000    0     4843283    0.346  [stall-census] periodic cyc=14000000 hart=0 ret=4843283 ack_cyc=2855695 ack_full=1987588 ipc=0.346 | retired ld=1106395 st=263590 alu=2759750 br=713084 mul=23 csr=409 fpu=32 oth=0 | empty=262190 (flush 780) | notissued l
+====== q_mret_walk ======
+[07:29:24.627 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-3v1bp6f9
+[07:29:24.879 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:25.387 th-proxy] push /mnt/e/cva6/.devin-tmp/q_mret_walk.sql (256 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:25.558 th-proxy] push done in 0.171s
+tag                     cycle     etype                 addr              raw_head                                                                                                                                                        
+----------------------  --------  --------------------  ----------------  ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+hyp8-osbi-scalar-r127m  22991719  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=22991719 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23013613  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23013613 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23015648  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23015648 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23038282  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23038282 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23053091  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23053091 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23067790  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23067790 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23082475  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23082475 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23278927  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23278927 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23282185  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23282185 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23285397  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23285397 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23288596  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23288596 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23291788  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23291788 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23294961  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23294961 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23298134  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23298134 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+hyp8-osbi-scalar-r127m  23301307  ptw.fetch.phys-alias  00000000800004f0  [ptw-err] t=23301307 vaddr=00000000800004f0 lvl=0 pptr=00000080c04010 pte=0000000000000000 (v=0 r=0 w=0 x=0 a=0 d=0 g=0 u=0) instr=1 hart=0 req_hart=0 satp_ppn=
+====== q_witnesses ======
+[07:29:25.868 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-agqd0nrz
+[07:29:26.130 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:29:26.655 th-proxy] push /mnt/e/cva6/.devin-tmp/q_witnesses.sql (442 bytes) -> ovh_calltorch:/tmp/hyp8_query.sql
+[07:29:26.843 th-proxy] push done in 0.189s
+id   tag                                test  verdict     last_cycle  log_bytes   ingested_utc          n_uart  max_prog_cyc  n_hang
+---  ---------------------------------  ----  ----------  ----------  ----------  --------------------  ------  ------------  ------
+682  hyp8-witness-zicclsm-all4          boot              8000000     99502       2026-11-25T12:26:11Z  0       8000000       9     
+681  hyp8-witness-zicclsmfix            boot  no-shell    14000000    107694      2026-11-25T12:21:07Z  1                     9     
+679  hyp8-witness-zicclsm-all3          boot              10000000    111790      2026-11-25T12:00:53Z  0       10000000      9     
+655  hyp8-witness-physdbg               boot  wedged      16000000    5822454803  2026-11-24T22:40:17Z  8                     621   
+654  hyp8-witness-iqdump                boot  no-shell    15999986    205846      2026-11-24T18:56:44Z  8                     11    
+653  hyp8-witness-fast-coh              boot  incomplete  16000000    849237991   2026-11-24T15:44:00Z  8                     0     
+645  hyp8-witness-fast-wedge            boot  stopped     1395336     23625       2026-11-24T12:20:10Z  0                     0     
+642  hyp8-witness-fast-openwrt          boot  no-shell    49999986    536428      2026-11-24T11:19:43Z  8       49500000      11    
+429  hyp8-witness-zicclsmfix-cycprog13  boot              2057624     130259      2026-11-23T03:50:05Z  0       2000000       0     
+428  hyp8-witness-zicclsmfix-bounded1m  boot              1952916     135031      2026-11-23T03:50:05Z  0       1750000       0     
+149  hyp8-witness-simd-isa              boot              0           2542        2026-11-22T15:19:52Z  0                     0     
+148  hyp8-witness-cycprog13             boot  stopped     3501503     208142      2026-11-22T15:19:52Z  0       3500000       3     

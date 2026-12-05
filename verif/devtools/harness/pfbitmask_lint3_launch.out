@@ -1,0 +1,12 @@
+[17:21:40.814 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-d_8kqbwi
+[17:21:41.069 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[17:21:41.844 th-proxy] push /mnt/e/cva6/.devin-tmp/run_bitmask_lint_remote.py (1480 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-lint3/scripts/run_bitmask_lint_remote.py
+[17:21:42.116 th-proxy] push done in 0.272s
+[17:21:42.495 th-proxy] push /mnt/e/cva6/th-py-runner-hyp8-pfbitmask-lint3-ksjo3luh.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-lint3/__th_py_runner__.py
+[17:21:42.705 th-proxy] push done in 0.210s
+[17:21:42.706 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-pfbitmask-lint3
+[17:21:43.481 th-proxy] py finished rc=0 in 0.8s
+[17:21:43.484 th-proxy] pull ovh_calltorch:/opt/testharness/runs/hyp8-pfbitmask-lint3/output/ -> /mnt/e/cva6/.devin-tmp/hyp8-pfbitmask-lint3-out
+[17:21:43.854 th-proxy] pull rc=0 in 0.371s
+[17:21:43.854 th-proxy] pulled output -> /mnt/e/cva6/.devin-tmp/hyp8-pfbitmask-lint3-out
+[17:21:43.854 th-proxy] command completed rc=0 in 2.8s

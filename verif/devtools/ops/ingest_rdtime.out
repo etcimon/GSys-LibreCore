@@ -1,0 +1,2 @@
+  + mc-iqkill-rdtime-t1/mc_rdtime_trial: 9 events, 1 census, 0 uart, 383 rvfi, 0 pc samples, last_cycle=328191, verdict=fail(tohost=1048576) [0s]
+db: /opt/testharness/tracedb/hyp8-trace.sqlite 482701312 bytes

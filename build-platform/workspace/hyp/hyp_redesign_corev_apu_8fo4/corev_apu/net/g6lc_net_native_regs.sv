@@ -13,10 +13,12 @@ module g6lc_net_native_regs #(
   parameter integer PhyMode = 0,
   parameter integer QueueDepth = 256,
   parameter integer SpeedMbps = 1000,
+  // Packed per-port Mbit/s table; entry zero inherits scalar SpeedMbps.
+  parameter [255:0] PortSpeedMbps = 256'h0,
   parameter integer Mtu = 1500,
   parameter bit CacheInvalEn = 1'b1,
   parameter [47:0] MacBase = 48'h02_00_00_00_00_01,
-  parameter [63:0] DeviceFeatures = 64'h0000_0101_0001_002b
+  parameter [63:0] DeviceFeatures = 64'h8000_0101_0001_002b
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -71,6 +73,7 @@ module g6lc_net_native_regs #(
   logic [4:0]             counter_reg;
   logic                   counter_range;
   logic                   completion_range;
+  logic [31:0]            counter_speed;
   logic [PortIdxBits-1:0] completion_port;
   logic        ctrl_write;
   logic        counter_clear;
@@ -83,6 +86,7 @@ module g6lc_net_native_regs #(
   assign counter_port = PortIdxBits'(port_offset >> 5);
   assign counter_reg = 5'(port_offset[4:0]);
   assign completion_port = PortIdxBits'((offset - 12'h030) >> 3);
+  assign counter_speed = PortSpeedMbps[counter_port*32 +: 32];
   assign completion_range = offset >= 12'h030 && offset < 12'h070 &&
                             32'(completion_port) < 32'(NumPorts) && offset[1:0] == 2'b00;
   assign ctrl_write = req_i && we_i && in_window && offset == 12'h028;
@@ -142,6 +146,7 @@ module g6lc_net_native_regs #(
                               pma_rx_block_overflow_i[counter_port], pma_rx_bit_overflow_i[counter_port], pma_tx_underflow_i[counter_port],
                               pma_tx_overflow_i[counter_port], pcs_hi_ber_i[counter_port],
                               link_up_i[counter_port]};
+          5'h1c: rdata_o = (counter_speed == 32'd0) ? 32'(SpeedMbps) : counter_speed;
           default: rdata_o = 32'h0;
         endcase
       end else begin

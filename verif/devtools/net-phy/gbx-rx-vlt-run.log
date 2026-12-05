@@ -1,0 +1,3 @@
+INFO gearbox rx aligned skew=5 locked_blocks=99 invcnt=0
+PASS tb_g6lc_net_pcs64_gearbox_rx
+- verif/tb/net/tb_g6lc_net_pcs64_gearbox_rx.sv:164: Verilog $finish

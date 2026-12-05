@@ -1,0 +1,12 @@
+[07:14:26.544 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-a8t8_o4j
+[07:14:26.797 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:14:29.436 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (29097 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-camref-sstc-t1/scripts/run_hyp8_mc_directed.py
+[07:14:30.456 th-proxy] push done in 1.019s
+[07:14:33.906 th-proxy] push /mnt/e/cva6/th-py-runner-mc-camref-sstc-t1-qr5vwhco.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-camref-sstc-t1/__th_py_runner__.py
+[07:14:34.081 th-proxy] push done in 0.175s
+[07:14:34.083 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-camref-sstc-t1
+[07:14:45.008 th-proxy] py finished rc=0 in 10.9s
+[07:14:45.009 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-camref-sstc-t1/output/ -> /home/etcim/cva6-remote-runs/mc-camref-sstc-t1
+[07:14:45.178 th-proxy] pull rc=0 in 0.169s
+[07:14:45.178 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-camref-sstc-t1
+[07:14:45.178 th-proxy] command completed rc=0 in 18.4s

@@ -1,0 +1,11 @@
+[01:40:19.782 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-xllhs450
+[01:40:20.290 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[01:40:29.793 th-proxy] push E:\cva6\.devin-tmp\launch_w37.py (136 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-netwitness-netbootw37blockless/scripts/launch_w37.py
+[01:40:35.926 th-proxy] push done in 6.133s (base64 fallback)
+[01:40:35.927 th-proxy] push E:\cva6\th-py-runner-hyp8-netwitness-netbootw37blockless-xq7alikx.py (2498 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-netwitness-netbootw37blockless/__th_py_runner__.py
+[01:40:41.196 th-proxy] push done in 5.270s (base64 fallback)
+[01:40:41.197 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/hyp8-netwitness-netbootw37blockless
+mux_client_request_session: read from master failed: Connection reset by peer
+[01:40:44.064 th-proxy] py finished rc=0 in 2.9s
+[01:40:44.064 th-proxy] command completed rc=0 in 23.8s

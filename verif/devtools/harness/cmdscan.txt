@@ -1,0 +1,17 @@
+python3 - <<'RP'
+from pathlib import Path
+b=Path('/opt/testharness/smt2pkg/Image-openwrt-nohvc-zempty-xrd64-mvmemcpy-a8cpio-skipfree').read_bytes()
+for pat,name in [
+ ((0xffffffff80000000).to_bytes(8,'little'),'qword ffffffff80000000'),
+ ((0xffffffff80200000).to_bytes(8,'little'),'qword ffffffff80200000'),
+ ((0x00000000).to_bytes(4,'little')+(0xffffffff).to_bytes(4,'little'),'hi-lo zero'),
+]:
+ offs=[]; st=0
+ while len(offs)<20:
+  i=b.find(pat,st)
+  if i<0: break
+  offs.append(hex(i)); st=i+1
+ print(name,offs)
+print('post markers hexdump')
+for off in range(0xe9ae50,0xe9b200,16): print(hex(off),b[off:off+16].hex())
+RP

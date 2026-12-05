@@ -1,0 +1,4 @@
+[21:16:34.888 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-ph1molmm
+[21:16:35.183 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[21:16:36.127 th-proxy] command completed rc=0 in 0.9s

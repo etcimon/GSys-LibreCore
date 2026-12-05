@@ -1,0 +1,29 @@
+[02:16:48.665 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-1v_kdo1n
+[02:16:49.363 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[02:16:50.439 th-proxy] push E:\cva6\verif\openwrt\inject_initramfs_init.py (7242 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/inject_initramfs_init.py
+[02:16:51.007 th-proxy] push done in 0.568s (base64 fallback)
+[02:16:51.007 th-proxy] push E:\cva6\verif\net\patch_opensbi_probe.py (6282 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/patch_opensbi_probe.py
+[02:16:51.595 th-proxy] push done in 0.588s (base64 fallback)
+[02:16:51.596 th-proxy] push E:\cva6\verif\regress\remote\hyp8\g6lc-hyp8-platform.dtsi (3566 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/g6lc-hyp8-platform.dtsi
+[02:16:52.135 th-proxy] push done in 0.540s (base64 fallback)
+[02:16:52.136 th-proxy] push E:\cva6\verif\openwrt\netboot_init.sh (5560 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/netboot_init.sh
+[02:16:52.681 th-proxy] push done in 0.546s (base64 fallback)
+[02:16:52.684 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmpmrrmm96o.py (24606 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/builder.py
+[02:16:53.395 th-proxy] push done in 0.710s (base64 fallback)
+INJECT_INIT_OK entries=838 in=7304704 out=7309824 delta=5120
+FAST_PRUNE_OK entries=125 dropped=713 saved=5932542 out=1276928
+INITCALL_PATCH_OK entries=259 absent=0 noop=init_scsi@ffffffff8081db86
+ASSET_IMAGE len=25395200 cpio=1276928
+KERNEL_HAS virtio_net True
+KERNEL_HAS virtio_mmio True
+ASSET_DTB /opt/testharness/smt2pkg/netboot-netbootw40fastwget/g6lc-hyp8-netboot-netbootw40fastwget.dtb 2275
+BOOTARGS earlycon=uart8250,mmio32,0x10000000 rdinit=/init init_on_alloc=0 init_on_free=0 page_alloc.shuffle=0 loglevel=3 nokaslr len 215
+INITRD_START 0x81900000 HEAD 0x1700000 KERNEL_IMAGE_SIZE 0x152f000
+INITRD_END 0x81a37c00
+
+[02:16:58.357 th-proxy] push C:\Users\etcim\AppData\Local\Temp\tmprzbk005a.sh (2095 bytes) -> ovh_calltorch:/opt/testharness/smt2pkg/netboot-netbootw40fastwget/build_fw.sh
+[02:16:58.895 th-proxy] push done in 0.537s (base64 fallback)
+bb43a087cfa0a511d754f0acc37015e6ee5d2226cb90fdc6b8f55d1468a72225
+FW_PAYLOAD_BUILT /opt/testharness/runs/fw1cpu-netbootw40fastwget/output/fw_payload.elf
+
+ASSET_BUILD_COMPLETE tag=netbootw40fastwget

@@ -1,0 +1,50 @@
+[00:01:10.303 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-uxqg493b
+[00:01:11.181 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[00:01:12.731 th-proxy] push E:\cva6\verif\regress\remote\run_fetch_formal.py (15716 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-r1/scripts/run_fetch_formal.py
+[00:01:13.597 th-proxy] push done in 0.866s (base64 fallback)
+[00:01:14.247 th-proxy] rsync tar fallback done in 0.631s
+[00:01:14.248 th-proxy] push E:\cva6\th-py-runner-g6lc-iqorder-satprove-r1-halj4ns8.py (2498 bytes) -> ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-r1/__th_py_runner__.py
+[00:01:14.871 th-proxy] push done in 0.622s (base64 fallback)
+[00:01:14.871 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/g6lc-iqorder-satprove-r1
+mux_client_request_session: read from master failed: Software caused connection abort
+bash: line 1: python3: command not found
+[00:01:15.483 th-proxy] py finished rc=127 in 0.6s
+[00:01:15.485 th-proxy] pull ovh_calltorch:/opt/testharness/runs/g6lc-iqorder-satprove-r1/output/ -> C:\Users\etcim\AppData\Local\Temp\cva6-artifacts\g6lc-iqorder-satprove-r1
+Traceback (most recent call last):
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 3379, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 3371, in main
+    rc = args.fn(rem, args)
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 3085, in cmd_py
+    rem.pull(f"{rundir}/output/", dest,
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+             excludes=PULL_BUILD_EXCLUDES if args.pull_exclude_build else None)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 814, in pull
+    proc = subprocess.run(cmd, check=False)
+  File "C:\Python314\Lib\subprocess.py", line 554, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\subprocess.py", line 1038, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\subprocess.py", line 1552, in _execute_child
+    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,
+                       ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+                             # no special security
+                             ^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+                             cwd,
+                             ^^^^
+                             startupinfo)
+                             ^^^^^^^^^^^^
+FileNotFoundError: [WinError 2] The system cannot find the file specified

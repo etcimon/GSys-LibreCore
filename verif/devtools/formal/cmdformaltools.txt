@@ -1,0 +1,6 @@
+echo TOOLS
+cmake --version 2>&1 | head -2; echo cmake_rc=$?
+ninja --version 2>&1 | head -2; echo ninja_rc=$?
+g++ --version 2>&1 | head -2; echo gxx_rc=$?
+ls -ld /opt/testharness/formal /opt/testharness/workspace/tooling/formal $HOME/.cache/g6lc-formal 2>&1
+ls -l /opt/testharness/formal/bin/sby /opt/testharness/workspace/tooling/formal/bin/sby 2>&1

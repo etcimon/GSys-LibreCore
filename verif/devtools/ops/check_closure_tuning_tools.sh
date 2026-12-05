@@ -1,0 +1,1 @@
+ls /opt/testharness/runs/hyp8-integ-poshead-camref2-storamic-bopt3/output/source/verif/regress/remote/g6lc_hyp8_tuning.py /opt/testharness/runs/hyp8-integ-poshead-camref2-storamic-bopt3/output/source/verif/regress/remote/hyp8/policies/hyp8_mc_perf.lua 2>/dev/null || true

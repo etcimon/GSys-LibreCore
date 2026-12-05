@@ -1,0 +1,1 @@
+ls -l /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/exact_watch.py 2>/dev/null && sed -n '1,220p' /opt/testharness/runs/hyp8-bootwitness-camref-stqloopfixmini64-200/output/exact_watch.py 2>/dev/null | head -220

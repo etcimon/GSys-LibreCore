@@ -1,0 +1,21 @@
+=== mc-directed-atrans (hyp8-witness-atrans) ===
+
+--- mc_nopstream4 (marginal_ipc=0.9484) ---
+  NO PROBE DATA
+
+--- mc_nopstream2 (marginal_ipc=1.2948) ---
+  FE: cyc=157178 acc=75076 rsp=53093 dblk=37982 noftq=2029 noq=21943 holds=70
+      acc-period=2.094cy win/cy=0.4776 dblk_share=0.242
+  DISP: cap=26052 (period=6.03cy) starve=857 pend=104203 grpv=26049 iq=0 rob=0 ren=3 cap8=24974 cap<8=1078
+
+--- mc_aluflat (marginal_ipc=0.9484) ---
+  FE: cyc=214613 acc=104108 rsp=103067 dblk=105297 noftq=2024 noq=0 holds=62
+      acc-period=2.061cy win/cy=0.4851 dblk_share=0.491
+  DISP: cap=35593 (period=6.03cy) starve=1045 pend=142366 grpv=35591 iq=0 rob=0 ren=3 cap8=0 cap<8=35593
+
+--- mc_aluunroll (marginal_ipc=0.7234) ---
+  FE: cyc=235957 acc=105101 rsp=100060 dblk=105658 noftq=10022 noq=0 holds=54
+      acc-period=2.245cy win/cy=0.4454 dblk_share=0.448
+  DISP: cap=39204 (period=6.02cy) starve=724 pend=156814 grpv=39202 iq=0 rob=0 ren=2 cap8=0 cap<8=39204
+
+VERDICT_READY

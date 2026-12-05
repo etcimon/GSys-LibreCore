@@ -1,0 +1,12 @@
+[05:06:49.942 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-5wypifde
+[05:06:50.077 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[05:06:50.594 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (19460 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-casdiag-t1/scripts/run_hyp8_mc_directed.py
+[05:06:50.778 th-proxy] push done in 0.184s
+[05:06:51.396 th-proxy] push /mnt/e/cva6/th-py-runner-mc-casdiag-t1-gxptgwel.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-casdiag-t1/__th_py_runner__.py
+[05:06:51.542 th-proxy] push done in 0.146s
+[05:06:51.544 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-casdiag-t1
+[05:30:08.333 th-proxy] py finished rc=255 in 1396.8s
+[05:30:08.335 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-casdiag-t1/output/ -> /home/etcim/cva6-remote-runs/mc-casdiag-t1
+[05:30:08.520 th-proxy] pull rc=0 in 0.184s
+[05:30:08.520 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-casdiag-t1
+[05:30:08.521 th-proxy] command completed rc=255 in 1398.4s

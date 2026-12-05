@@ -1,0 +1,42 @@
+
+## OpenWrt boot blocker #2 ROOT-CAUSED: g6lc_zicclsm split-unit cancel livelock
+
+Boot witness hyp8-witness-cycprog13 (fw_payload, +hang_dump=2000) wedged @cyc~265492 on
+core0: `[hang] since_ack=2000 sb_empty=0 lsu_ready=0`, commit head = load @0x800133da.
+
+FULL hang anatomy (decisive dump, gen_hd_wt block g6lc_core.sv:2925+):
+- LSU bypass cnt=4 rp=0 | e0 v=1 fu=1(LOAD) tid=53 specmiss=1 | e1 v=1 fu=1 tid=1 specmiss=0
+- SU state=0 tid_q=53 treq=0 dtlb_hit=1 st_ready=1 | LU state_q=1 (=bit0=IDLE, NOT WAIT_GNT)
+  ldbuf_v=0 | STQ spec=0 commit=0 | amo_rdy=1
+- LU req: valid_i=0 tid=53 vaddr=0x800205b5 paddr=0x800205b5 dtlb_hit=1 treq=0 ex=0
+  cancelled=0 | port data_req=0 gnt=0 tag_valid=0 kill=0 rvalid=0 | wbuf_not_ni=1 st_empty=1 no_st=1
+- D$ ld-port: rd_req=0 rd_ack=0 miss_req=0 miss_ack=0 ... ALL ZERO. wbuf empty, mshr_vld=0.
+
+MECHANISM (verified end-to-end):
+1. tid=53 is a LOAD at vaddr 0x800205b5 -> offset 5. W=8 (XLEN64). wraps(off=5,sz):
+   LW(sz=2b10): off>W-4=4 -> 5>4 SPLIT; LD(sz=2b11): off!=0 -> SPLIT. It is a SPLIT access.
+2. g6lc_zicclsm (load_store_unit.sv:729) splits word-boundary-wrapping loads into beat0+beat1.
+   It sits between lsu_bypass and the load/store FUs: bypass->lsu_ctrl_byp->lsu_ctrl_pre->
+   i_zicclsm.ctrl_i -> ctrl_o=lsu_ctrl -> which_op -> ld_valid_i/st_valid_i.
+3. While splitting, zicclsm holds the bypass head (pop_*_byp_o=0) and in B0_WAIT/B1_WAIT drives
+   ctrl_o.valid=0 waiting for the beat completion ld_valid_fu_i/st_valid_fu_i.
+4. tid=53 got CANCELLED wrong-path (OoO cancelled_mask -> is_speculative_load_miss=1). OoO
+   younger-only LSU recovery (load_store_unit.sv:62 FSE S4) does NOT assert flush_i.
+5. zicclsm WAIT arms check ONLY ld_valid_fu_i/st_valid_fu_i + flush_i. A cancelled beat never
+   produces a valid completion -> zicclsm waits forever -> ctrl_o.valid=0 -> ld_valid_i=0
+   (matches LU valid_i=0, state IDLE) -> bypass head never popped -> younger ops (commit-head
+   load tid=1) jam -> scoreboard head pinned -> lsu_ready=0 -> HANG.
+
+ROOT CAUSE: g6lc_zicclsm has NO cancellation/wrong-path recovery in its split states.
+flush_i resets it (line ~299) but OoO cancelled_mask recovery is not a flush.
+
+FIX (implemented this pass, uncommitted):
+- split_now (line ~118): add `&& !ctrl_i.is_speculative_load_miss` so a doomed op is not split.
+- always_comb: add cancel abort `state_q != IDLE && ctrl_i.is_speculative_load_miss` ->
+  state_d=IDLE, ctrl_o.valid=0, valids=0, pop the held bypass head (is_load?pop_ld:pop_st).
+  ctrl_i.is_speculative_load_miss tracks the held head's cancelled_mask (head==orig during
+  split since pop=0). FU-side beat dropped independently by same cancelled_mask.
+- Placed before hold_v_q/flush_i overrides so those keep precedence.
+
+STATUS: fix written; needs Verilator lint + remote model rebuild + boot re-validation.
+This is very likely THE remaining OpenWrt/Linux boot blocker after the SMT fixes.

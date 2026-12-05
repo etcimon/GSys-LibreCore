@@ -1,0 +1,47 @@
+[07:05:24.940 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-f_fk5yo0
+[07:05:25.122 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[07:05:25.551 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/tracedb/ingest.py (47046 bytes) -> ovh_calltorch:/opt/testharness/tracedb/ingest.py
+[07:05:25.747 th-proxy] push done in 0.196s
+[07:05:25.751 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/tracedb/query.py (19507 bytes) -> ovh_calltorch:/opt/testharness/tracedb/query.py
+[07:05:25.930 th-proxy] push done in 0.179s
+REANALYZE_OK
+bucket             evidence              count   runs  max_ack   max_series_ack
+-----------------  --------------------  ------  ----  --------  --------------
+context-noise      tlb-trace             542709  2                             
+context-noise      boot-baseline         66697   12                            
+observer-artifact  harness-untagged      54394   4                             
+progress           progress              2706    17                            
+benign             idle.halted           798     38    10927633                
+verdict            verdict               673     227                           
+observer-artifact  terminal-state        585     109                           
+context-noise      age-stall             284     26                            
+context-noise      hang-resolved         139     9     10000     10000         
+primary-candidate  hang-persistent       55      1     1294567   1294567       
+benign             idle.wfi              42      3     22000                   
+primary-candidate  hang-unresolved       38      10    10000     10000         
+context-noise      live-stall            5       2                             
+observer-artifact  diagnostic-truncated  3       3                             
+primary-candidate  model-assert          3       3                             
+context-noise      addressed-bus-error   1       1                             
+observer-artifact  hang-sample           1       1     1000      1000          
+--- PRIMARY ---
+run                                          evidence         class   etype                        core  hart  pc                symbol                           n   first_cyc  last_cyc   max_ack  smax_ack  span     note                                    
+-------------------------------------------  ---------------  ------  ---------------------------  ----  ----  ----------------  -------------------------------  --  ---------  ---------  -------  --------  -------  ----------------------------------------
+r129b-mmustaged-diag2                        model-assert     assert  assert.g6lc_tlb.sv:922       0                                                              1   317424744  317424744                                                                      
+r129-deep                                    model-assert     assert  assert.load_unit.sv:2048     0                                                              1   375989307  375989307                                                                      
+osbi-mc-rfix131a-iqfix-wt                    model-assert     assert  assert.store_buffer.sv:1270  0                                                              1   170756     170756                                                                         
+witness-physdbg                              hang-persistent  hang    hang.fu1.op37                0           000000008000a014  printc+0x40                      55  14507433   15800000   1294567  1294567   1292567  series n=55 max_ack=1294567 span=1292567
+mc-xbarprobe-t1/mc_cas_lock_handoff          hang-unresolved  hang    hang.fu1.op39                0           0000000080000062                                   3   9347       11347      10000    10000     2000     series n=3 max_ack=10000 span=2000      
+mc-casfast-t1/mc_cas_lock_handoff            hang-unresolved  hang    hang.fu1.op39                0           0000000080000062                                   3   7347       9347       8000     8000      2000     series n=3 max_ack=8000 span=2000       
+mc-casdiag-t1/mc_cas_lock_handoff            hang-unresolved  hang    hang.fu1.op39                0           0000000080000062                                   3   6347       8347       7000     7000      2000     series n=3 max_ack=7000 span=2000       
+mc-casdiag2-t1/mc_cas_lock_handoff           hang-unresolved  hang    hang.fu1.op39                0           0000000080000062                                   3   6347       8347       7000     7000      2000     series n=3 max_ack=7000 span=2000       
+mc-casstats-t1/mc_cas_lock_handoff           hang-unresolved  hang    hang.fu1.op39                0           0000000080000062                                   3   6347       8347       7000     7000      2000     series n=3 max_ack=7000 span=2000       
+rfix131a-probe-bus-fix2/hyp8_spec_bus_clean  hang-unresolved  hang    hang.fu4.op17                            0000000080000110                                   3   12696      14696      4000     4000      2000     series n=3 max_ack=4000 span=2000       
+osbi-mc-rfix131a-p                           hang-unresolved  hang    hang.fu0.op0                 0           0000000000000000                                   3   3279       5279       4000     4000      2000     series n=3 max_ack=4000 span=2000       
+osbi-mc-rfix131a-p                           hang-unresolved  hang    hang.fu0.op0                 1           0000000000000000                                   3   3183       5183       4000     4000      2000     series n=3 max_ack=4000 span=2000       
+osbi-mc-rfix131a-p                           hang-unresolved  hang    hang.fu0.op0                 2           0000000000000000                                   3   3188       5188       4000     4000      2000     series n=3 max_ack=4000 span=2000       
+osbi-mc-rfix131a-p                           hang-unresolved  hang    hang.fu0.op0                 3           0000000000000000                                   3   3193       5193       4000     4000      2000     series n=3 max_ack=4000 span=2000       
+osbi-mc-rfix131a-memfix                      hang-unresolved  hang    hang.fu1.op47                0           0000000080012880  fdt_offset_ptr+0x8               3   35490      37490      4000     4000      2000     series n=3 max_ack=4000 span=2000       
+witness-cycprog13                            hang-unresolved  hang    hang.fu1.op39                0           00000000800133da  fdt_subnode_offset_namelen+0x3a  3   265492     267492     4000     4000      2000     series n=3 max_ack=4000 span=2000       
+witness-fast-openwrt                         hang-unresolved  hang    hang.fu1.op37                0           000000008000a014  printc+0x40                      2   14508433   14509433   4000     4000      1000     series n=2 max_ack=4000 span=1000       
+

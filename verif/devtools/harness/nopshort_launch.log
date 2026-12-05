@@ -1,0 +1,23 @@
+[04:07:32.615 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-cfzj6ar3
+[04:07:32.763 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:07:33.713 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-9zweu8yd
+[04:07:33.860 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[04:07:34.341 th-proxy] push /mnt/e/cva6/verif/regress/remote/run_hyp8_mc_directed.py (22161 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-nopshort/scripts/run_hyp8_mc_directed.py
+[04:07:34.484 th-proxy] push done in 0.143s
+[04:07:35.455 th-proxy] push /mnt/e/cva6/th-py-runner-mc-directed-nopshort-l484zhex.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/mc-directed-nopshort/__th_py_runner__.py
+[04:07:35.601 th-proxy] push done in 0.146s
+[04:07:35.602 th-proxy] py: running 1 script(s) with 1 thread(s) -> /opt/testharness/runs/mc-directed-nopshort
+[04:08:05.878 th-proxy] still running... 30s elapsed
+[04:08:36.160 th-proxy] still running... 61s elapsed
+[04:09:06.439 th-proxy] still running... 91s elapsed
+[04:09:36.715 th-proxy] still running... 121s elapsed
+[04:10:06.740 th-proxy] still running... 151s elapsed
+[04:10:37.013 th-proxy] still running... 181s elapsed
+[04:11:07.286 th-proxy] still running... 212s elapsed
+[04:11:27.111 th-proxy] py finished rc=0 in 231.5s
+[04:11:27.113 th-proxy] pull ovh_calltorch:/opt/testharness/runs/mc-directed-nopshort/output/ -> /home/etcim/cva6-remote-runs/mc-directed-nopshort
+[04:11:27.308 th-proxy] pull rc=0 in 0.196s
+[04:11:27.308 th-proxy] pulled output -> /home/etcim/cva6-remote-runs/mc-directed-nopshort
+[04:11:27.309 th-proxy] command completed rc=0 in 233.4s
+MODEL_READY hyp8-witness-robfast 195417dbbf186be7d728d68009bfda871bbac07c30467bad6dd1d980492fe8b6
+LAUNCHING_DIRECTED mc-directed-nopshort

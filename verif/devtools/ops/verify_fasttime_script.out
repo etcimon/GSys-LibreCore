@@ -1,0 +1,11 @@
+[13:08:02.649 th-proxy] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-va6ie17z
+[13:08:02.994 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+[13:08:03.744 th-proxy] push /mnt/e/cva6/verif/regress/remote/hyp8/patch_fw_fasttime.py (4416 bytes) -> ovh_calltorch:/opt/testharness/runs/fw-fasttime-verify/scripts/patch_fw_fasttime.py
+[13:08:03.944 th-proxy] push done in 0.200s
+[13:08:03.945 th-proxy] push /mnt/e/cva6/th-py-runner-fasttime-verify.py (394 bytes) -> ovh_calltorch:/opt/testharness/runs/fw-fasttime-verify/scripts/th-py-runner-fasttime-verify.py
+[13:08:04.128 th-proxy] push done in 0.183s
+[13:08:04.150 th-proxy] push /mnt/e/cva6/th-py-runner-fw-fasttime-verify-1vkgloc5.py (2428 bytes) -> ovh_calltorch:/opt/testharness/runs/fw-fasttime-verify/__th_py_runner__.py
+[13:08:04.333 th-proxy] push done in 0.183s
+[13:08:04.336 th-proxy] py: running 2 script(s) with 1 thread(s) -> /opt/testharness/runs/fw-fasttime-verify
+[13:08:04.653 th-proxy] py finished rc=2 in 0.3s
+[13:08:04.653 th-proxy] command completed rc=2 in 1.7s

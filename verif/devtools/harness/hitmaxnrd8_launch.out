@@ -1,0 +1,39 @@
+launch failed rc=-1: 
+] transport init host=ovh_calltorch control_dir=/tmp/th-proxy-ssh-2dcdwq9q
+[12:34:14.753 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+COPY_OK
+
+[12:34:15.600 th-proxy] push build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv (21509 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv
+[12:34:15.942 th-proxy] push done in 0.342s
+[12:34:15.994 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/coherence/g6lc_coherence_hub.sv (83397 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/coherence/g6lc_coherence_hub.sv
+[12:34:16.169 th-proxy] push done in 0.175s
+[12:34:16.218 th-proxy] push corev_apu/coherence/g6lc_coherence_hub.sv (63133 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/coherence/g6lc_coherence_hub.sv
+[12:34:16.398 th-proxy] push done in 0.180s
+[12:34:16.451 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv (154566 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/tb/g6lc_testharness.sv
+[12:34:16.682 th-proxy] push done in 0.231s
+[12:34:16.861 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_pf.sv (20764 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_pf.sv
+[12:34:17.084 th-proxy] push done in 0.223s
+[12:34:17.130 th-proxy] push corev_apu/l2_cache/g6lc_l2_pf.sv (13243 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/l2_cache/g6lc_l2_pf.sv
+[12:34:17.338 th-proxy] push done in 0.208s
+[12:34:17.390 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_top.sv (133871 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_top.sv
+[12:34:17.598 th-proxy] push done in 0.208s
+[12:34:17.656 th-proxy] push corev_apu/l2_cache/g6lc_l2_top.sv (108865 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/l2_cache/g6lc_l2_top.sv
+[12:34:17.854 th-proxy] push done in 0.198s
+[12:34:17.910 th-proxy] push build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/g6lc_server_prefetcher.sv (14580 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/g6lc_server_prefetcher.sv
+[12:34:18.106 th-proxy] push done in 0.196s
+[12:34:18.155 th-proxy] push corev_apu/l3_cache/g6lc_server_prefetcher.sv (8767 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/l3_cache/g6lc_server_prefetcher.sv
+[12:34:18.370 th-proxy] push done in 0.214s
+[12:34:18.371 th-proxy] push .devin-tmp/g6lc_l2_pf.norearm.sv (21145 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/g6lc_l2_pf.sv
+[12:34:18.608 th-proxy] push done in 0.237s
+[12:34:18.609 th-proxy] push .devin-tmp/g6lc_l2_pf.norearm.sv (21145 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/l2_cache/g6lc_l2_pf.sv
+[12:34:18.806 th-proxy] push done in 0.197s
+[12:34:18.850 th-proxy] push .devin-tmp/g6lc_cluster.hyp_hitmax.sv (46364 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_cluster.sv
+[12:34:19.031 th-proxy] push done in 0.181s
+[12:34:19.146 th-proxy] push .devin-tmp/g6lc_cluster.main_hitmax.sv (46020 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/corev_apu/src/g6lc_cluster.sv
+[12:34:19.364 th-proxy] push done in 0.218s
+[12:34:19.374 th-proxy] push .devin-tmp/g6lc64_hyp8_mc_config_pkg.l2pfm4d8.sv (21509 bytes) -> ovh_calltorch:/opt/testharness/src/closure-mc-hitmaxnrd8-l2pfevict-l3d8q0/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/g6lc64_hyp8_mc_config_pkg.sv
+[12:34:19.575 th-proxy] push done in 0.201s
+[12:34:19.576 th-proxy] push .devin-tmp/launch_witness_l3pf4xpgqr.sh (1643 bytes) -> ovh_calltorch:/opt/testharness/runs/hyp8-witness-hitmaxnrd8-l2pfevict-l3d8q0/launch.sh
+[12:34:19.783 th-proxy] push done in 0.207s
+[12:34:50.965 th-proxy] remote command timed out after 30s
+b'LAUNCH_PID=2573936\n'

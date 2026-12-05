@@ -1,0 +1,48 @@
+[21:16:00.470 th-proxy] transport init host=ovh_calltorch control_dir=C:\Users\etcim\AppData\Local\Temp\th-proxy-ssh-po9wgkrt
+[21:16:00.784 th-proxy] ssh key unlocked into agent (subsequent commands are keyless)
+mux_client_request_session: read from master failed: Connection reset by peer
+[21:16:01.708 th-proxy] push E:\cva6\.devin-tmp\cmp_closure.py (49881 bytes) -> ovh_calltorch:/opt/testharness/runs/cmpclosure3/scripts/cmp_closure.py
+Traceback (most recent call last):
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 3291, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 3283, in main
+    rc = args.fn(rem, args)
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 2944, in cmd_py
+    rem.push(s, f"{rundir}/scripts/{s.name}")
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\cva6\verif\regress\remote\testharness_proxy.py", line 709, in push
+    subprocess.run(
+    ~~~~~~~~~~~~~~^
+        [*RSYNC_BIN, *flags, "-e", ssh_cmd, str(local),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+         f"{self.host}:{remote_path}"],
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        check=True,
+        ^^^^^^^^^^^
+    )
+    ^
+  File "C:\Python314\Lib\subprocess.py", line 554, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\subprocess.py", line 1038, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\subprocess.py", line 1552, in _execute_child
+    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,
+                       ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+                             # no special security
+                             ^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+                             cwd,
+                             ^^^^
+                             startupinfo)
+                             ^^^^^^^^^^^^
+FileNotFoundError: [WinError 2] The system cannot find the file specified

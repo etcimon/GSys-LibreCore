@@ -1,0 +1,7 @@
+echo REPO
+ls -ld /opt/testharness/repo /opt/testharness/repo/tools/yosys 2>&1
+ls /opt/testharness/repo/tools/yosys/CMakeLists.txt 2>&1
+git -C /opt/testharness/repo ls-tree HEAD tools/yosys 2>&1 | head -2
+echo CACHE
+ls -la $HOME/.cache/g6lc-formal 2>&1 | head -30
+find $HOME/.cache/g6lc-formal -maxdepth 2 -type f -name CMakeCache.txt -o -name '*.log' 2>/dev/null | head -20
