@@ -63,11 +63,24 @@ EXPECT_SPEED=1000
 link_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null)
 link_state=$(cat /sys/class/net/eth0/operstate 2>/dev/null)
 link_speed=$(cat /sys/class/net/eth0/speed 2>/dev/null)
+# duplex is the second half of the SPEED_DUPLEX contract: the virtio config
+# space exposes both fields when bit 63 is negotiated. MTU validates the
+# config-space mtu field exposure (VIRTIO_NET_F_MTU was already in the
+# feature word). Both are cheap sysfs reads that complete the link-attriute
+# coverage.
+link_duplex=$(cat /sys/class/net/eth0/duplex 2>/dev/null)
+link_mtu=$(cat /sys/class/net/eth0/mtu 2>/dev/null)
 say LINK_STATUS "carrier=$link_carrier" "state=$link_state" "speed=$link_speed"
+say LINK_ATTRS "duplex=$link_duplex" "mtu=$link_mtu"
 if [ "$link_carrier" = 1 ] && [ "$link_speed" = "$EXPECT_SPEED" ]; then
   say LINK_PASS
 else
   say LINK_INCOMPLETE
+fi
+if [ "$link_duplex" = full ] && [ "$link_mtu" = 1500 ]; then
+  say LINK_ATTRS_PASS
+else
+  say LINK_ATTRS_INCOMPLETE
 fi
 
 # --- proof points: /proc/net/dev packet/byte counters before traffic ---
@@ -86,6 +99,10 @@ while [ $i -le 3 ]; do
   # wget would spend its full guest timeout waiting for ARP/TCP even though
   # the looped-back traffic has already proven TX/RX. Run it briefly in the
   # background, then stop it; the RC is diagnostic only, never the verdict.
+  # one near-MTU ping per round broadens frame-size coverage through the
+  # TX/RX DMA path before the wget probe: 1400-byte payload plus headers
+  # stays inside the 1500 MTU while exercising multi-descriptor frames.
+  ping -c 1 -W 1 -s 1400 10.0.2.2 >/dev/null 2>&1
   wget -T 5 -q -O /dev/null "http://10.0.2.2/" 2>/dev/null &
   wget_pid=$!
   /bin/busybox sleep 0.2 2>/dev/null

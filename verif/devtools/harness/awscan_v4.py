@@ -1,6 +1,6 @@
 import re,time
 from pathlib import Path
-TAGS=["hyp8-netwitness-netbootw46entropy","hyp8-netwitness-netbootw49fast-w47ctl","hyp8-netwitness-netbootw49fast-w48rep","hyp8-netwitness-netbootw50diag","hyp8-tohtest-nomemres","hyp8-tohtest-memres"]
+TAGS=["hyp8-netwitness-netbootw46entropy","hyp8-netwitness-netbootw49fast-w47ctl","hyp8-netwitness-netbootw49fast-w48rep","hyp8-netwitness-netbootw50diag","hyp8-tohtest-nomemres","hyp8-tohtest-memres","hyp8-crashrepro-bit63"]
 for tag in TAGS:
     log=Path("/opt/testharness/runs/%s/output/run-hyp8.log"%tag)
     if not log.exists(): continue
@@ -11,12 +11,17 @@ for tag in TAGS:
     if "Attempted to kill init" in t: events.append("INIT_KILLED")
     if "reboot: Restarting" in t: events.append("REBOOT")
     for l in t.splitlines():
-        if ("NETWIT" in l or "TOHTEST" in l) and any(k in l for k in ["PASS","INCOMPLETE","FAIL","INIT_START","LINK_STATUS","UP_OK","UP_FAIL","WRITE","DONE","FAULT","SURVIVED"]):
+        if ("NETWIT" in l or "TOHTEST" in l or "CRASHTEST" in l) and any(k in l for k in ["PASS","INCOMPLETE","FAIL","INIT_START","LINK_STATUS","UP_OK","UP_FAIL","WRITE","DONE","FAULT","SURVIVED"]):
             events.append(l.strip()[:100])
     cycs=re.findall(rb"cyc=(\d+)",d)
     # real-success detection: *** SUCCESS *** line NOT preceded by (tohost = 0)
-    real_success = b"*** SUCCESS ***" in d and b"(tohost = 0) after" not in d.split(b"*** SUCCESS ***")[0][-200:]
-    if real_success: events.append("REAL_SUCCESS")
+    # genuine success = SUCCESS line with no budget-timeout artifact anywhere in the log;
+    # the artifact form is exactly '(tohost = 0) after N cycles' preceding the SUCCESS banner
+    has_timeout_artifact = b"(tohost = 0) after" in d
+    if b"*** SUCCESS ***" in d and not has_timeout_artifact:
+        events.append("REAL_SUCCESS")
+    if has_timeout_artifact:
+        events.append("TIMEOUT_ARTIFACT")
     cur=";".join(events)
     sf=Path("/tmp/aw_state_%s"%tag)
     prev=sf.read_text() if sf.exists() else None

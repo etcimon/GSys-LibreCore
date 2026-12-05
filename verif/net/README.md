@@ -776,3 +776,36 @@ before userspace, relaunch with >=120M cycles. Note MEMORY_SIZE=0x1000000
 (16 MiB) in these probes is only the DTB-advertised size; the sim model's
 physical DRAM is larger, so the embedded-FDT banner address 0x82200000 is
 not itself fatal.
+
+Corrected testdb ingest (146 runs, `/tmp/ingest_witness_db.py` on the
+harness - reconstructs UART text before marker extraction; the raw log
+never contains contiguous NETWIT/NETPROBE substrings because UART output
+is per-char records). Evidence structure: only 10 runs ever reached
+userspace - 9 probes plus w43bootready. Panic inventory is exactly five:
+netbootw16diag (18.3M, early-boot), netprobe47-diag8m (31M), netbootw12
+(54M, the pci_slot_init/kset_register blacklist-interaction defect,
+explained), netprobe51-uartmmio (init-kill at the /dev/mem tohost write,
+explained), w43bootready (init SIGSEGV post-LINK_STATUS, OPEN). The w43
+init-kill has no precedent in the corpus, which is why the w48rep/w47ctl
+replication pair is the attribution experiment. Zero genuine successes in
+history confirmed again by the corrected ingest.
+
+Isolated accelerated crash-reproduction test (goal-directed isolated-test
+evaluation): `netprobe_crashrepro_init.sh` + `drv_crashrepro.sh` replicate
+the exact busybox operation set of the w43 crash region (sysfs
+carrier/operstate/speed reads, `[` string tests, awk parsing of
+/proc/net/dev) in a 200-iteration loop on the fast-booting probe kernel,
+after ifconfig-up starts sustained loopback ping traffic. The probe boot
+is ~5-10x faster than a full OpenWrt witness boot, so a traffic-correlated
+or busybox-environmental fault should reproduce in a fraction of the
+cycles the w49 pair needs; 200 clean iterations ending in
+CRASHTEST_SURVIVED is evidence the fault needs the exact witness
+environment. Launched as `hyp8-crashrepro-bit63` against the patched
+model with a 120M-cycle budget; a speedcfg1 control follows if it
+reproduces.
+
+Witness coverage broadened in `netboot_init.sh`: LINK_ATTRS duplex/mtu
+validation with LINK_ATTRS_PASS (duplex is the second half of the bit-63
+SPEED_DUPLEX contract; MTU validates the config-space mtu field), plus a
+near-MTU 1400-byte ping per wget round for multi-descriptor frame-size
+coverage through the TX/RX DMA path.
