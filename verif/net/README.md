@@ -809,3 +809,31 @@ validation with LINK_ATTRS_PASS (duplex is the second half of the bit-63
 SPEED_DUPLEX contract; MTU validates the config-space mtu field), plus a
 near-MTU 1400-byte ping per wget round for multi-descriptor frame-size
 coverage through the TX/RX DMA path.
+
+## Live experiment matrix (2025-12-05 update)
+
+Five sims active on ovh_calltorch, all on the patched bit63 model unless noted:
+
+| run tag | purpose |
+|---|---|
+| `hyp8-crashrepro-bit63` | accelerated reproduction of the w43 init-SIGSEGV: netprobe kernel/initramfs + traffic generation + busybox crash-region ops; verdict window est. 60-120M cycles |
+| `hyp8-netwitness-netbootw49fast-w48rep` | replication of w43 on bit63 with entropy-fixed fast asset |
+| `hyp8-netwitness-netbootw49fast-w47ctl` | same firmware on the no-bit63 control model (attribution pair) |
+| `hyp8-netwitness-netbootw46entropy` | first entropy-fixed witness, unpatched initcalls (deep reference, quasi-stuck slab/RCU churn observed at ~228M) |
+| `hyp8-netwitness-netbootw50diag` | loglevel-7 boot-phase visibility run |
+
+Key facts established this segment:
+
+- The RX DMA write path in `corev_apu/net/g6lc_net_rxq.sv` survived focused static review:
+  write batches are capped by alignment space, descriptor-remaining and packet-remaining;
+  unaligned strobes are correct; chaining is bounds-checked; used-ring publication is ordered
+  ID->LEN->IDX with completion wait before interrupt. No static corruption candidate there.
+- w49 pair PC histograms during boot resolve to kernfs/device-model population
+  (`strlen_zbb`, `down_read` region, `timekeeping_advance`) — identical on bit63 and control
+  models; boot is slow but legitimate, not a feature-correlated divergence.
+- crashrepro boot reaches kernel virtual space ~40M cycles (slow under 5-sim host contention).
+- Harness DNS incident (loopback missing 127.0.0.1/8) fixed; see `verif/devtools/harness/README.md`.
+- Watch items: any `kill init` / panic in the w49 pair (attribution evidence); CRASHTEST markers
+  or panic in crashrepro (mechanism reproduction); NETWIT_LINK_STATUS speed/duplex/MTU markers
+  in any witness (qualification evidence). The autowatcher `/tmp/autowatch.sh` on the harness
+  harvests all of these into `/tmp/autowatch.log` autonomously.
