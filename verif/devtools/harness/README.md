@@ -46,3 +46,16 @@ per-char records, `[cycprog]` progress records (with `last_pc`), and
 - `pkill` self-match traps killed sessions — kill sims by explicit pid.
 - Windows ssh mangles long/env-bearing commands: use `th-proxy` Python API
   or chunked uploads, never long inline shell.
+
+## Harness operational notes (ovh_calltorch)
+
+- **DNS failure mode (fixed 2025-12-05):** if curl/git/npm fetches fail with total timeouts and `code=000`,
+  check `systemctl is-active systemd-resolved`. The observed root cause was the loopback interface
+  carrying a stray `10.0.2.15/8` while missing the standard `127.0.0.1/8`, so systemd-resolved could not
+  bind its `127.0.0.53:53` stub listener and crash-looped. Fix: `sudo ip addr add 127.0.0.1/8 dev lo`
+  then `sudo systemctl reset-failed systemd-resolved && sudo systemctl restart systemd-resolved`.
+  The stray address was a runtime accident, not persistent netplan config; do not remove `10.0.2.15/8`
+  blindly in case harness-side tooling depends on it.
+- Passwordless sudo is available on the harness user.
+- `mux_client_request_session: read from master failed` messages usually accompany otherwise successful
+  commands; treat them as transport noise unless the command output is actually missing.
