@@ -150,26 +150,43 @@ module g6lc_net_virtio_mmio #(
     end
   endfunction
 
+  wire wdata_hi_zero = (wdata_i[31:1] == 31'h0);
+  wire wdata_is_0    = wdata_hi_zero && !wdata_i[0];
+  wire wdata_is_1    = wdata_hi_zero &&  wdata_i[0];
+  wire wdata_gt_1    = !wdata_hi_zero;
+
+  // H-PT2: one-hot queue_sel decode & parallel per-queue cfg_ok (eliminates
+  // 32-bit dynamic indexing queue_sel_q and wdata_i across vq_* arrays).
+  logic [NumQueues-1:0] qsel_oh, vq_cfg_ok_v;
+  for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_qsel_dec
+    assign qsel_oh[gq] = (queue_sel_q == 32'(gq));
+    assign vq_cfg_ok_v[gq] = vq_num_ok_q[gq] &&
+        (|vq_desc_q[gq]) && (|vq_avail_q[gq]) && (|vq_used_q[gq]) &&
+        (vq_desc_q[gq][3:0] == 4'h0) && (vq_avail_q[gq][1:0] == 2'h0) &&
+        (vq_used_q[gq][1:0] == 2'h0);
+  end
+  wire qsel_ready  = |(qsel_oh & vq_ready_q);
+  wire qsel_cfg_ok = |(qsel_oh & vq_cfg_ok_v);
+  wire qsel_rst_p  = |(qsel_oh & queue_reset_pending_q);
+
   assign req_write = req_i && we_i && (wstrb_i == 4'hf) && (addr_i[1:0] == 2'b00);
   assign req_read  = req_i && !we_i && (addr_i[1:0] == 2'b00);
   assign rvalid_o  = req_i;
   assign error_o   = req_i && ((addr_i[1:0] != 2'b00) || (we_i && wstrb_i != 4'hf));
   assign rdata_o   = rvalid_o ? read_data : 32'h0;
-  assign qsel_valid = queue_sel_q < NumQueues;
-  assign ring_reset_enabled = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[40];
-  assign tx_csum_en_o = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[0];
-  assign rx_csum_en_o = (status_q & VSTATUS_FEATURES_OK) != 0 && driver_features_q[1];
-  assign dev_reset = req_write && addr_i == VREG_STATUS && wdata_i == 0;
-  assign config_writable = (status_q & VSTATUS_FEATURES_OK) != 0 &&
-                           (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q;
-  assign queue_writable = qsel_valid && config_writable && !vq_ready_q[queue_sel_q];
-  assign queue_reset_sel = req_write && addr_i == VREG_QUEUE_RESET &&
-                           wdata_i == 1 && ring_reset_enabled && qsel_valid;
+  assign qsel_valid = |qsel_oh;
+  assign ring_reset_enabled = status_q[3] && driver_features_q[40];
+  assign tx_csum_en_o = status_q[3] && driver_features_q[0];
+  assign rx_csum_en_o = status_q[3] && driver_features_q[1];
+  assign dev_reset = req_write && (addr_i == VREG_STATUS) && wdata_is_0;
+  assign config_writable = status_q[3] && !status_q[7] && !needs_reset_q;
+  assign queue_writable = qsel_valid && config_writable && !qsel_ready;
+  assign queue_reset_sel = req_write && (addr_i == VREG_QUEUE_RESET) &&
+                           wdata_is_1 && ring_reset_enabled && qsel_valid;
   assign queue_stop_sel = queue_reset_sel ||
-                          (req_write && addr_i == VREG_QUEUE_READY &&
-                           wdata_i == 0 && qsel_valid);
-  assign device_live = rst_ni && (status_q & VSTATUS_DRIVER_OK) != 0 &&
-                       (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q && !dev_reset;
+                          (req_write && (addr_i == VREG_QUEUE_READY) &&
+                           wdata_is_0 && qsel_valid);
+  assign device_live = rst_ni && status_q[2] && !status_q[7] && !needs_reset_q && !dev_reset;
   assign irq_o = |irq_status_q;
   assign debug_status_o = {24'h0, status_q | (needs_reset_q ? VSTATUS_DEVICE_NEEDS_RESET : 8'h0)};
   assign irq_ack = (req_write && addr_i == VREG_INTERRUPT_ACK) ? wdata_i[1:0] : 2'b00;
@@ -201,46 +218,46 @@ module g6lc_net_virtio_mmio #(
     assign queue_enable_o[gi]      = device_live && vq_ready_q[gi];
   end
 
+  // Parallel config-space read (0x100..0x11f) vs core MMIO read
+  wire in_cfg_win = (addr_i[15:5] == 11'h008);
+  wire [31:0] cfg_rdata = cfg_word(addr_i[5:2]);
+  logic [31:0] mmio_rdata;
   always_comb begin
-    read_data = 32'h0;
-    if (req_read) begin
-      case (addr_i)
-        VREG_MAGIC: read_data = VIRTIO_MMIO_MAGIC;
-        VREG_VERSION: read_data = VIRTIO_MMIO_VERSION2;
-        VREG_DEVICE_ID: read_data = VIRTIO_DEVICE_NET;
-        VREG_VENDOR_ID: read_data = G6LC_VIRTIO_VENDOR;
-        VREG_DEVICE_FEATURES: begin
-          if (device_features_sel_q == 0) read_data = DeviceFeatures[31:0];
-          else if (device_features_sel_q == 1) read_data = DeviceFeatures[63:32];
-        end
-        VREG_DEVICE_FEAT_SEL: read_data = device_features_sel_q;
-        VREG_DRIVER_FEATURES: begin
-          if (driver_features_sel_q == 0) read_data = driver_features_q[31:0];
-          else if (driver_features_sel_q == 1) read_data = driver_features_q[63:32];
-        end
-        VREG_DRIVER_FEAT_SEL: read_data = driver_features_sel_q;
-        VREG_QUEUE_SEL: read_data = queue_sel_q;
-        VREG_QUEUE_NUM_MAX: if (qsel_valid) read_data = QueueDepth;
-        VREG_QUEUE_NUM: if (qsel_valid) read_data = {16'h0, vq_num_q[queue_sel_q]};
-        VREG_QUEUE_READY: if (qsel_valid) read_data = {31'h0, vq_ready_q[queue_sel_q]};
-        VREG_INTERRUPT_STATUS: read_data = {30'h0, irq_status_q};
-        VREG_STATUS: read_data = debug_status_o;
-        VREG_QUEUE_DESC_LO: if (qsel_valid) read_data = vq_desc_q[queue_sel_q][31:0];
-        VREG_QUEUE_DESC_HI: if (qsel_valid) read_data = vq_desc_q[queue_sel_q][63:32];
-        VREG_QUEUE_AVAIL_LO: if (qsel_valid) read_data = vq_avail_q[queue_sel_q][31:0];
-        VREG_QUEUE_AVAIL_HI: if (qsel_valid) read_data = vq_avail_q[queue_sel_q][63:32];
-        VREG_QUEUE_USED_LO: if (qsel_valid) read_data = vq_used_q[queue_sel_q][31:0];
-        VREG_QUEUE_USED_HI: if (qsel_valid) read_data = vq_used_q[queue_sel_q][63:32];
-        VREG_QUEUE_RESET:
-          if (qsel_valid && ring_reset_enabled) read_data = {31'h0, queue_reset_pending_q[queue_sel_q]};
-        VREG_CONFIG_GENERATION: read_data = cfg_generation_q;
-        default: begin
-          if (addr_i >= VREG_NET_CONFIG && addr_i < 16'h120)
-            read_data = cfg_word(addr_i[5:2]);
-        end
-      endcase
-    end
+    mmio_rdata = 32'h0;
+    unique case (addr_i)
+      VREG_MAGIC: mmio_rdata = VIRTIO_MMIO_MAGIC;
+      VREG_VERSION: mmio_rdata = VIRTIO_MMIO_VERSION2;
+      VREG_DEVICE_ID: mmio_rdata = VIRTIO_DEVICE_NET;
+      VREG_VENDOR_ID: mmio_rdata = G6LC_VIRTIO_VENDOR;
+      VREG_DEVICE_FEATURES: begin
+        if (device_features_sel_q == 0) mmio_rdata = DeviceFeatures[31:0];
+        else if (device_features_sel_q == 1) mmio_rdata = DeviceFeatures[63:32];
+      end
+      VREG_DEVICE_FEAT_SEL: mmio_rdata = device_features_sel_q;
+      VREG_DRIVER_FEATURES: begin
+        if (driver_features_sel_q == 0) mmio_rdata = driver_features_q[31:0];
+        else if (driver_features_sel_q == 1) mmio_rdata = driver_features_q[63:32];
+      end
+      VREG_DRIVER_FEAT_SEL: mmio_rdata = driver_features_sel_q;
+      VREG_QUEUE_SEL: mmio_rdata = queue_sel_q;
+      VREG_QUEUE_NUM_MAX: if (qsel_valid) mmio_rdata = QueueDepth;
+      VREG_QUEUE_NUM: if (qsel_valid) mmio_rdata = {16'h0, vq_num_q[queue_sel_q]};
+      VREG_QUEUE_READY: if (qsel_valid) mmio_rdata = {31'h0, qsel_ready};
+      VREG_INTERRUPT_STATUS: mmio_rdata = {30'h0, irq_status_q};
+      VREG_STATUS: mmio_rdata = debug_status_o;
+      VREG_QUEUE_DESC_LO: if (qsel_valid) mmio_rdata = vq_desc_q[queue_sel_q][31:0];
+      VREG_QUEUE_DESC_HI: if (qsel_valid) mmio_rdata = vq_desc_q[queue_sel_q][63:32];
+      VREG_QUEUE_AVAIL_LO: if (qsel_valid) mmio_rdata = vq_avail_q[queue_sel_q][31:0];
+      VREG_QUEUE_AVAIL_HI: if (qsel_valid) mmio_rdata = vq_avail_q[queue_sel_q][63:32];
+      VREG_QUEUE_USED_LO: if (qsel_valid) mmio_rdata = vq_used_q[queue_sel_q][31:0];
+      VREG_QUEUE_USED_HI: if (qsel_valid) mmio_rdata = vq_used_q[queue_sel_q][63:32];
+      VREG_QUEUE_RESET:
+        if (qsel_valid && ring_reset_enabled) mmio_rdata = {31'h0, qsel_rst_p};
+      VREG_CONFIG_GENERATION: mmio_rdata = cfg_generation_q;
+      default: mmio_rdata = 32'h0;
+    endcase
   end
+  assign read_data = !req_read ? 32'h0 : (in_cfg_win ? cfg_rdata : mmio_rdata);
 
   // Explicit non-compound status validation (eliminates BlockingCompound A120).
   wire [7:0] status_cand = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
@@ -260,16 +277,21 @@ module g6lc_net_virtio_mmio #(
                        status_feat_reject ? (status_cand & ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK)) :
                        status_cand;
 
+  // H-PT2: constant-index genvar notify_set (eliminates 32-bit dynamic
+  // wdata_i indexing into vq_ready_q[wdata_i] and notify_set[wdata_i] at L284).
+  wire is_notify_wr = req_write && !dev_reset && (addr_i == VREG_QUEUE_NOTIFY);
+  for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_notify_set
+    assign notify_set[gq] = is_notify_wr && device_live && vq_ready_q[gq] &&
+                            (wdata_i == 32'(gq));
+  end
+
   always_comb begin
-    notify_set = '0;
     invalid_access = invalid_status;
     if (req_write && !dev_reset) begin
-      case (addr_i)
+      unique case (addr_i)
         VREG_DRIVER_FEATURES:
-          invalid_access = (status_q & (VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK |
-                                       VSTATUS_FAILED)) != 0 || needs_reset_q ||
-                           (status_q & VSTATUS_DRIVER) == 0 ||
-                           (driver_features_sel_q > 1 && wdata_i != 0);
+          invalid_access = status_q[3] || status_q[2] || status_q[7] || needs_reset_q ||
+                           !status_q[1] || ((|driver_features_sel_q[31:1]) && !wdata_is_0);
         VREG_QUEUE_NUM:
           invalid_access = !queue_writable || !pow2_qnum(wdata_i);
         VREG_QUEUE_DESC_LO, VREG_QUEUE_DESC_HI,
@@ -277,15 +299,12 @@ module g6lc_net_virtio_mmio #(
         VREG_QUEUE_USED_LO, VREG_QUEUE_USED_HI:
           invalid_access = !queue_writable;
         VREG_QUEUE_READY:
-          invalid_access = !qsel_valid || wdata_i > 1 ||
-                           (wdata_i == 1 && (!queue_writable || !queue_cfg_ok(queue_sel_q)));
-        VREG_QUEUE_NOTIFY: begin
-          if (device_live && wdata_i < NumQueues && vq_ready_q[wdata_i])
-            notify_set[wdata_i] = 1'b1;
-          else invalid_access = 1'b1;
-        end
+          invalid_access = !qsel_valid || wdata_gt_1 ||
+                           (wdata_is_1 && (!queue_writable || !qsel_cfg_ok));
+        VREG_QUEUE_NOTIFY:
+          invalid_access = !(|notify_set);
         VREG_QUEUE_RESET:
-          invalid_access = !qsel_valid || wdata_i > 1 || (wdata_i == 1 && !ring_reset_enabled);
+          invalid_access = !qsel_valid || wdata_gt_1 || (wdata_is_1 && !ring_reset_enabled);
         default: ;
       endcase
     end
