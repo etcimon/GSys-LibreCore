@@ -14,8 +14,8 @@ Reasoning & measurement lenses:
 
 | Priority | Hyp8 Subsystem | Worst Any (FO4) | Worst R2R (FO4) | Top Live Bottlenecks (`delay-v50`) | Minimal Regression Gate (`verif/tb/`) |
 |---|---|---:|---:|---|---|
-| **P1** | AI Island / AI Matrix (`hyp_redesign_corev_apu_8fo4`) | **271.5** | **71.5** | `g6lc_ai_fp_dot` (271.5 io), `g6lc_ai_cluster_set` (71.5 rr), `g6lc_ai_gemm_arplan` (59.0 rr), `g6lc_ai_gemm_seq` (52.0 rr), `g6lc_ai_gemm_fp32_norm` (44.1 io), `g6lc_ai_island_top` (43.9 rr), `g6lc_ai_pe_dot_float_pipe` (38.8) | `verif/tb/ai_island/` (`run-ai-island-dma.sh`, `pe_dot_float_pipe_main`, `fp_mac_main`) |
-| **P2** | Storamic (`hyp_redesign_storamic_8fo4`) | **80.3** | **80.3** | `g6lc_storamic_checkpoint_ctrl` (80.3 rr), `g6lc_storamic_checkpoint_media` (54.4 rr), `g6lc_storamic_regs` (40.9 rr), `g6lc_storamic_axi_memory` (34.8 rr), `g6lc_storamic_virtio_blk` (31.6 rr) | `verif/tb/storamic/run_ci.py --coverage standard` + `formal_g6lc_storamic_*.sv` |
+| **P1** | AI Island / AI Matrix (`hyp_redesign_corev_apu_8fo4`) | **71.5** *(live; `g6lc_ai_fp_dot` 271.5 is sim-only `FP_REAL_MODEL`)* | **71.5** | `g6lc_ai_cluster_set` (71.5 rr), `g6lc_ai_gemm_arplan` (59.0 rr), `g6lc_ai_gemm_seq` (52.0 rr), `g6lc_ai_gemm_fp32_norm` (44.1 io), `g6lc_ai_island_top` (43.9 rr), `g6lc_ai_pe_dot_float_pipe` (38.8) | `verif/tb/ai_island/` (`run-ai-island-dma.sh`, `pe_dot_float_pipe_main`, `fp_mac_main`) |
+| **P2** | Storamic (`hyp_redesign_storamic_8fo4`) | **54.4** *(down from 80.3)* | **54.4** | `g6lc_storamic_checkpoint_media` (54.4 rr), `g6lc_storamic_regs` (40.9 rr), `g6lc_storamic_axi_memory` (34.8 rr), `g6lc_storamic_checkpoint_ctrl` (**32.3 rr**, down from 80.3), `g6lc_storamic_virtio_blk` (31.6 rr) | `verif/tb/storamic/run_ci.py --coverage standard` + `tb_g6lc_storamic_checkpoint_ctrl` |
 | **P3** | Coherence Hub / Snoop / CMO (`hyp_redesign_corev_apu_8fo4`) | **75.4** | **75.4** | `g6lc_coherence_hub` (75.4 rr L772), `g6lc_inval_bus` (33.9 ro L99), `g6lc_cmo_engine` (29.5 io L217), `g6lc_snoop_filter` (27.2 rr L145), `g6lc_ooo_snoop_filter` (22.3 ro L69) | `verif/tb/l2/run-{coherence-hub,hub-pick-rr-eq}.sh`, `tb_g6lc_inval_bus.sv` |
 | **P4** | Networking 64b (`hyp_redesign_corev_apu_8fo4/corev_apu/net/`) | **62.2** *(down from 407.3)* | **60.0** | `g6lc_net_native_regs` (62.2 ro / 27.5 rr), `g6lc_net_xgmii_tx` (60.0 rr), `g6lc_net_dma_axi` (37.0 ro / 34.1 rr), `g6lc_net_virtio_mmio` (32.9 rr), `g6lc_net_txq` (32.6 ro), `g6lc_net_port_mem_arb` (32.0), `g6lc_net_mem_arb` (30.5), `g6lc_net_pcs64_tx` (29.0 / 4.5 rr) | `verif/tb/net/run-net-ci.sh` (53 benches) + Verilator `tb_g6lc_net_dma_axi` |
 | **P5** | L2 / L3 Cache & Prefetch (`hyp_redesign_corev_apu_8fo4`) | **55.5** | **55.5** | `g6lc_l2_top` (52.7 L2 / 55.5 L3 rr L1032/L1250), `g6lc_l2_tag` (36.0 L2 / 41.6 L3 rr L437), `g6lc_l2_mshr` (39.8 rr L147), `g6lc_l2_wtrk` (27.9 rr L278), `g6lc_l2_data` (27.0 ir L99) | `verif/tb/l2/run-{l2-leaf,l2l3-stack}.sh`, `tb_g6lc_l2_{hitprot_hyp8,tag_miter,pf}.sv` |
@@ -51,7 +51,18 @@ Worst non-legacy 64-bit FO4 reduced **6.55x** (`407.3 -> 62.2 FO4`). All 53 benc
 
 ---
 
-## 3. Planned Waves B–D (Strict `build-platform/workspace/hyp/` Scope)
+## 3. Completed Wave C1 — Storamic (`hyp_redesign_storamic_8fo4/`)
+
+| Module | Base FO4 | New FO4 | New R2R | Fail Paths | Mechanism & Verification |
+|---|---:|---:|---:|---:|---|
+| `g6lc_storamic_checkpoint_ctrl` | 80.3 | **32.3** (**2.49x**) | 32.3 | `117/121 -> 64/115` | Split 550-bit packed `control_t` into `p_fsm_regs` + `p_ctx_regs`, A134 precomputed `publish_generation_q`, parallel 16-bit chunk equality trees for 160b `module_id` & 64b `generation`, flat parallel abort terms; verified **`CHECKPOINT_CTRL_PASS checks=115`** in Verilator `tb_g6lc_storamic_checkpoint_ctrl` |
+
+### Rejected Trials (A120 Measure-Before-Retain)
+- `g6lc_coherence_hub` (`hyp_redesign_corev_apu_8fo4`): factoring `core_aw_may_inval[c]` before `aw_winner` regressed `47.9 -> 52.2 FO4` due to added hop without removing dynamic index; reverted cleanly.
+
+---
+
+## 4. Planned Waves B–D (Strict `build-platform/workspace/hyp/` Scope)
 
 - **Wave A-finish (`hyp_redesign_corev_apu_8fo4/corev_apu/net/`):** Enable `OutPipeEn=1` in `g6lc_net_soc_ep64.sv`, precompute 4-entry DIC LUT in `g6lc_net_xgmii_tx`, 2-cycle registered MMIO control plane (`axi_slave32` -> `native_regs`/`virtio_mmio`).
 - **Wave B (P3 Coherence Hub `75.4` & P5 L2/L3 `55.5` in `hyp_redesign_corev_apu_8fo4`):**

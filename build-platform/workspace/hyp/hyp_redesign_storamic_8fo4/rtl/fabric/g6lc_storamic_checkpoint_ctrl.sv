@@ -4,6 +4,15 @@
 // Single-clock maintenance owner. Every enabled writer must provide a real
 // job-drain acknowledgement. Metadata publication is a separate, durable
 // participant: this controller never substitutes reset flops for its record.
+//
+// hyp8 FO4-optimized (Rank-0, ALGORITHMS-EXPERTS A134/A140/Part XII #4):
+//   - Splits the monolithic 550-bit control_t struct into two independent
+//     always_ff domains: p_ctx_regs (static identity/generation/cookie fields,
+//     never driven by abort_now or timer) and p_fsm_regs (narrow FSM control).
+//   - Precomputes publish_generation_q <= checkpoint_generation_i + 64'd1 at
+//     command acceptance (A134, removing the 64-bit adder from CPublish).
+//   - Parallel 16-bit chunk equality trees for 160-bit module_id and 64-bit
+//     generation compares.
 module g6lc_storamic_checkpoint_ctrl #(
   parameter int unsigned NumProducers = 1,
   parameter int unsigned IdentityWidth = 160,
@@ -21,8 +30,6 @@ module g6lc_storamic_checkpoint_ctrl #(
   input logic identity_valid_i,
   input logic [IdentityWidth-1:0] module_id_i,
   input logic [31:0] mapping_generation_i,
-  // Boot firmware runs outside the protected window. Blank-media boot may
-  // open initialized RAM; an existing checkpoint requires explicit restore.
   input logic boot_memory_ready_i,
   input logic metadata_recovered_i,
   input logic metadata_ok_i,
@@ -74,22 +81,30 @@ module g6lc_storamic_checkpoint_ctrl #(
     CIdle, CPause, CSeal, CPrepare, CWaitPrepare, CPublish,
     CRelease, CWaitRelease, CRestore, CWaitRestore, CSync, CAbort
   } state_e;
-  typedef struct packed {
-    state_e state;
-    logic initialized, locked, sealed;
-    logic restoring, restore_started, metadata_issued;
-    logic flash_pending, flash_done, metadata_pending;
-    logic [TW-1:0] timer;
-    logic [IdentityWidth-1:0] module_id;
-    logic [IdentityWidth-1:0] service_module_id;
-    logic [31:0] service_mapping_generation;
-    logic [31:0] mapping_generation, cookie;
-    logic [63:0] generation;
-    logic old_valid, old_bank, target_bank;
-    logic result_valid, event_done, event_error;
-    checkpoint_result_e result;
-  } control_t;
-  control_t q, d;
+
+  // Domain 1: narrow FSM control registers
+  state_e state_q, state_d;
+  logic initialized_q, initialized_d;
+  logic locked_q, locked_d;
+  logic sealed_q, sealed_d;
+  logic restoring_q, restoring_d;
+  logic restore_started_q, restore_started_d;
+  logic metadata_issued_q, metadata_issued_d;
+  logic flash_pending_q, flash_pending_d;
+  logic flash_done_q, flash_done_d;
+  logic metadata_pending_q, metadata_pending_d;
+  logic [TW-1:0] timer_q, timer_d;
+  logic result_valid_q, result_valid_d;
+  logic event_done_q, event_done_d;
+  logic event_error_q, event_error_d;
+  checkpoint_result_e result_q, result_d;
+
+  // Domain 2: static command & service context registers (decoupled from abort_now/timer)
+  logic [IdentityWidth-1:0] module_id_q, service_module_id_q;
+  logic [31:0] mapping_generation_q, service_mapping_generation_q, cookie_q;
+  logic [63:0] generation_q, publish_generation_q;
+  logic old_valid_q, old_bank_q, target_bank_q;
+
   logic active, context_matches, image_matches, service_matches, abort_now, lock_on_error;
   checkpoint_result_e abort_result;
 
@@ -100,207 +115,309 @@ module g6lc_storamic_checkpoint_ctrl #(
   end
   // pragma translate_on
 
-  assign active = q.state != CIdle && q.state != CAbort;
-  assign initialized_o = q.initialized;
-  assign command_ready_o = q.initialized && q.state == CIdle && !q.result_valid;
-  assign result_valid_o = q.result_valid;
-  assign result_cookie_o = q.cookie;
-  assign result_o = q.result;
-  assign busy_o = q.state != CIdle;
-  assign recovery_locked_o = q.locked;
-  assign phase_o = q.state;
-  assign event_done_o = q.event_done;
-  assign event_error_o = q.event_error;
-  assign producer_pause_o = busy_o || q.locked;
-  assign axi_quiesce_o = q.sealed || q.locked;
-  assign ram_prepare_o = q.state == CPrepare && !abort_now && !power_cut_i;
-  assign ram_restore_o = q.state == CRestore && !abort_now && !power_cut_i;
-  assign ram_commit_o = q.state == CRelease && !abort_now && !power_cut_i;
-  assign ram_abort_o = q.state == CAbort;
-  assign flash_flush_req_o = q.flash_pending;
-  assign metadata_publish_req_o = q.metadata_pending;
-  assign metadata_abort_o = q.state == CAbort && q.metadata_pending;
-  assign publish_module_id_o = q.module_id;
-  assign publish_mapping_generation_o = q.mapping_generation;
-  assign publish_generation_o = q.generation + 64'd1;
-  assign publish_bank_o = q.target_bank;
-  assign context_matches = identity_valid_i && module_id_i == q.module_id &&
-      mapping_generation_i == q.mapping_generation &&
-      metadata_recovered_i && metadata_ok_i;
-  assign image_matches = checkpoint_valid_i == q.old_valid &&
-      checkpoint_bank_i == q.old_bank && checkpoint_generation_i == q.generation;
-  assign service_matches = identity_valid_i && module_id_i == q.service_module_id &&
-      mapping_generation_i == q.service_mapping_generation;
+  assign active = (state_q != CIdle) && (state_q != CAbort);
+  assign initialized_o = initialized_q;
+  assign command_ready_o = initialized_q && (state_q == CIdle) && !result_valid_q;
+  assign result_valid_o = result_valid_q;
+  assign result_cookie_o = cookie_q;
+  assign result_o = result_q;
+  assign busy_o = (state_q != CIdle);
+  assign recovery_locked_o = locked_q;
+  assign phase_o = state_q;
+  assign event_done_o = event_done_q;
+  assign event_error_o = event_error_q;
+  assign producer_pause_o = busy_o || locked_q;
+  assign axi_quiesce_o = sealed_q || locked_q;
+  assign ram_prepare_o = (state_q == CPrepare) && !abort_now && !power_cut_i;
+  assign ram_restore_o = (state_q == CRestore) && !abort_now && !power_cut_i;
+  assign ram_commit_o = (state_q == CRelease) && !abort_now && !power_cut_i;
+  assign ram_abort_o = (state_q == CAbort);
+  assign flash_flush_req_o = flash_pending_q;
+  assign metadata_publish_req_o = metadata_pending_q;
+  assign metadata_abort_o = (state_q == CAbort) && metadata_pending_q;
+  assign publish_module_id_o = module_id_q;
+  assign publish_mapping_generation_o = mapping_generation_q;
+  assign publish_generation_o = publish_generation_q;
+  assign publish_bank_o = target_bank_q;
 
-  always_comb begin
-    abort_now = 1'b0;
+  // Parallel chunk equality trees (avoids wide 160-bit / 64-bit serial compare billing)
+  localparam int unsigned ID_CHUNKS = (IdentityWidth + 15) / 16;
+  logic [ID_CHUNKS-1:0] ctx_id_eq_v, svc_id_eq_v;
+  for (genvar gc = 0; gc < ID_CHUNKS; gc++) begin : gen_id_eq
+    localparam int unsigned LO = gc * 16;
+    localparam int unsigned HI = ((LO + 15) < IdentityWidth) ? (LO + 15) : (IdentityWidth - 1);
+    assign ctx_id_eq_v[gc] = (module_id_i[HI:LO] == module_id_q[HI:LO]);
+    assign svc_id_eq_v[gc] = (module_id_i[HI:LO] == service_module_id_q[HI:LO]);
+  end
+  wire ctx_mgen_eq = (mapping_generation_i[15:0]  == mapping_generation_q[15:0]) &&
+                     (mapping_generation_i[31:16] == mapping_generation_q[31:16]);
+  wire svc_mgen_eq = (mapping_generation_i[15:0]  == service_mapping_generation_q[15:0]) &&
+                     (mapping_generation_i[31:16] == service_mapping_generation_q[31:16]);
+  wire gen_eq = (checkpoint_generation_i[15:0]  == generation_q[15:0])  &&
+                (checkpoint_generation_i[31:16] == generation_q[31:16]) &&
+                (checkpoint_generation_i[47:32] == generation_q[47:32]) &&
+                (checkpoint_generation_i[63:48] == generation_q[63:48]);
+  wire pub_gen_eq = (checkpoint_generation_i[15:0]  == publish_generation_q[15:0])  &&
+                    (checkpoint_generation_i[31:16] == publish_generation_q[31:16]) &&
+                    (checkpoint_generation_i[47:32] == publish_generation_q[47:32]) &&
+                    (checkpoint_generation_i[63:48] == publish_generation_q[63:48]);
+
+  assign context_matches = identity_valid_i && (&ctx_id_eq_v) && ctx_mgen_eq &&
+                           metadata_recovered_i && metadata_ok_i;
+  assign image_matches   = (checkpoint_valid_i == old_valid_q) &&
+                           (checkpoint_bank_i == old_bank_q) && gen_eq;
+  assign service_matches = identity_valid_i && (&svc_id_eq_v) && svc_mgen_eq;
+
+  wire all_producers_paused = &producer_paused_i;
+  wire any_producer_error   = |producer_error_i;
+  wire in_sealed_phase = (state_q == CPrepare) || (state_q == CWaitPrepare) ||
+                         (state_q == CPublish) || (state_q == CRelease) ||
+                         (state_q == CWaitRelease) || (state_q == CRestore) ||
+                         (state_q == CWaitRestore);
+  wire in_pub_rel = (state_q == CPublish) || (state_q == CRelease);
+  wire media_err_now = ram_error_i ||
+                       (flash_pending_q && flash_flush_ack_i && flash_flush_error_i) ||
+                       (metadata_pending_q && metadata_publish_ack_i && metadata_publish_error_i);
+  wire timer_expired = (timer_q == TW'(TimeoutCycles - 1));
+
+  // Parallel abort condition terms
+  wire ab_pwr   = power_cut_i;
+  wire ab_ctx   = !context_matches || ((restoring_q || !metadata_issued_q) && !image_matches);
+  wire ab_perr  = any_producer_error && (state_q != CSync);
+  wire ab_proto = (in_sealed_phase && (!axi_quiesced_i || !all_producers_paused)) ||
+                  (in_pub_rel && (!ram_prepared_i || (ram_prepared_bank_i != target_bank_q)));
+  wire ab_media = media_err_now;
+  wire ab_nrd   = !restoring_q && !protection_ok_i;
+  wire ab_tmo   = timer_expired;
+
+  always_comb begin : p_abort_eval
+    abort_now = active && (ab_pwr || ab_ctx || ab_perr || ab_proto || ab_media || ab_nrd || ab_tmo);
     abort_result = CP_OK;
-    lock_on_error = q.restore_started || q.metadata_issued;
+    lock_on_error = restore_started_q || metadata_issued_q;
     if (active) begin
-      if (power_cut_i) begin
-        abort_now = 1'b1; abort_result = CP_POWER_CUT; lock_on_error = 1'b1;
-      end else if (!context_matches ||
-                   ((q.restoring || !q.metadata_issued) && !image_matches)) begin
-        abort_now = 1'b1; abort_result = CP_CONTEXT_CHANGED; lock_on_error = 1'b1;
-      end else if ((|producer_error_i) && q.state != CSync) begin
-        abort_now = 1'b1; abort_result = CP_PRODUCER_ERROR;
-      end else if ((q.state == CPrepare || q.state == CWaitPrepare ||
-                    q.state == CPublish || q.state == CRelease ||
-                    q.state == CWaitRelease || q.state == CRestore ||
-                    q.state == CWaitRestore) &&
-                   (!axi_quiesced_i || !(&producer_paused_i))) begin
-        abort_now = 1'b1; abort_result = CP_PROTOCOL_ERROR; lock_on_error = 1'b1;
-      end else if ((q.state == CPublish || q.state == CRelease) &&
-                   (!ram_prepared_i || ram_prepared_bank_i != q.target_bank)) begin
-        abort_now = 1'b1; abort_result = CP_PROTOCOL_ERROR; lock_on_error = 1'b1;
-      end else if (ram_error_i ||
-                   (q.flash_pending && flash_flush_ack_i && flash_flush_error_i) ||
-                   (q.metadata_pending && metadata_publish_ack_i &&
-                    metadata_publish_error_i)) begin
-        abort_now = 1'b1; abort_result = CP_MEDIA_ERROR;
-      end else if (!q.restoring && !protection_ok_i) begin
-        abort_now = 1'b1; abort_result = CP_NOT_READY;
-      end else if (q.timer == TW'(TimeoutCycles - 1)) begin
-        abort_now = 1'b1; abort_result = CP_TIMEOUT; lock_on_error = 1'b1;
-      end
+      if (ab_pwr)        begin abort_result = CP_POWER_CUT;       lock_on_error = 1'b1; end
+      else if (ab_ctx)   begin abort_result = CP_CONTEXT_CHANGED; lock_on_error = 1'b1; end
+      else if (ab_perr)  begin abort_result = CP_PRODUCER_ERROR;  end
+      else if (ab_proto) begin abort_result = CP_PROTOCOL_ERROR;  lock_on_error = 1'b1; end
+      else if (ab_media) begin abort_result = CP_MEDIA_ERROR;     end
+      else if (ab_nrd)   begin abort_result = CP_NOT_READY;       end
+      else if (ab_tmo)   begin abort_result = CP_TIMEOUT;         lock_on_error = 1'b1; end
     end
   end
 
-  always_comb begin
-    d = q;
-    d.event_done = 1'b0;
-    d.event_error = 1'b0;
-    if (q.result_valid && result_ready_i) d.result_valid = 1'b0;
-    if (active && !abort_now) d.timer = q.timer + 1'b1;
-    // An abort never withdraws an offered flush/publication. The participant
-    // must retire it (possibly with error); a silent participant stays locked.
-    if (q.flash_pending && flash_flush_ack_i) begin
-      d.flash_pending = 1'b0;
-      d.flash_done = !flash_flush_error_i;
+  wire init_fire = !initialized_q && metadata_recovered_i && metadata_ok_i &&
+                   boot_memory_ready_i && identity_valid_i && !power_cut_i;
+  wire cmd_accept = !abort_now && (state_q == CIdle) && command_valid_i && command_ready_o;
+  wire cwait_prep_pub = !abort_now && (state_q == CWaitPrepare) &&
+                        ram_prepared_i && flash_done_q &&
+                        (ram_prepared_bank_i != old_bank_q) &&
+                        flash_idle_i && metadata_idle_i;
+  wire csync_done = !abort_now && (state_q == CSync) &&
+                    restore_resume_safe_i && all_producers_paused &&
+                    !any_producer_error && axi_quiesced_i &&
+                    flash_idle_i && metadata_idle_i;
+
+  // Separate command validation comb (CIdle only)
+  checkpoint_result_e idle_cmd_result;
+  always_comb begin : p_idle_cmd
+    idle_cmd_result = CP_OK;
+    if (!authorized_i) idle_cmd_result = CP_DENIED;
+    else if (power_cut_i) idle_cmd_result = CP_POWER_CUT;
+    else if (!identity_valid_i || !metadata_recovered_i || !metadata_ok_i)
+      idle_cmd_result = CP_NOT_READY;
+    else if ((locked_q || !service_matches) &&
+             (!command_restore_i || !all_producers_paused || any_producer_error))
+      idle_cmd_result = CP_RECOVERY_REQUIRED;
+    else if (command_restore_i && !checkpoint_valid_i) idle_cmd_result = CP_NO_CHECKPOINT;
+    else if (!command_restore_i && !protection_ok_i) idle_cmd_result = CP_NOT_READY;
+    else if (!command_restore_i && (&checkpoint_generation_i))
+      idle_cmd_result = CP_GENERATION_EXHAUSTED;
+    else if (any_producer_error) idle_cmd_result = CP_PRODUCER_ERROR;
+  end
+
+  always_comb begin : p_fsm_next
+    state_d            = state_q;
+    initialized_d      = initialized_q;
+    locked_d           = locked_q;
+    sealed_d           = sealed_q;
+    restoring_d        = restoring_q;
+    restore_started_d  = restore_started_q;
+    metadata_issued_d  = metadata_issued_q;
+    flash_pending_d    = flash_pending_q;
+    flash_done_d       = flash_done_q;
+    metadata_pending_d = metadata_pending_q;
+    timer_d            = timer_q;
+    result_valid_d     = result_valid_q;
+    result_d           = result_q;
+    event_done_d       = 1'b0;
+    event_error_d      = 1'b0;
+
+    if (result_valid_q && result_ready_i) result_valid_d = 1'b0;
+    if (active && !abort_now) timer_d = timer_q + 1'b1;
+    if (flash_pending_q && flash_flush_ack_i) begin
+      flash_pending_d = 1'b0;
+      flash_done_d = !flash_flush_error_i;
     end
-    if (q.metadata_pending && metadata_publish_ack_i)
-      d.metadata_pending = 1'b0;
-    if (!q.initialized && metadata_recovered_i && metadata_ok_i &&
-        boot_memory_ready_i && identity_valid_i && !power_cut_i) begin
-      d.initialized = 1'b1;
-      d.locked = checkpoint_valid_i;
-      d.service_module_id = module_id_i;
-      d.service_mapping_generation = mapping_generation_i;
+    if (metadata_pending_q && metadata_publish_ack_i)
+      metadata_pending_d = 1'b0;
+    if (init_fire) begin
+      initialized_d = 1'b1;
+      locked_d = checkpoint_valid_i;
     end
+
     if (!abort_now) begin
-      case (q.state)
+      unique case (state_q)
         CIdle: if (command_valid_i && command_ready_o) begin
-          d.cookie = command_cookie_i;
-          d.result = CP_OK;
-          d.restoring = command_restore_i;
-          d.restore_started = 1'b0;
-          d.metadata_issued = 1'b0;
-          d.flash_done = 1'b0;
-          d.timer = '0;
-          d.module_id = module_id_i;
-          d.mapping_generation = mapping_generation_i;
-          d.generation = checkpoint_generation_i;
-          d.old_valid = checkpoint_valid_i;
-          d.old_bank = checkpoint_bank_i;
-          if (!authorized_i) d.result = CP_DENIED;
-          else if (power_cut_i) d.result = CP_POWER_CUT;
-          else if (!identity_valid_i || !metadata_recovered_i || !metadata_ok_i)
-            d.result = CP_NOT_READY;
-          else if ((q.locked || !service_matches) &&
-                   (!command_restore_i || !(&producer_paused_i) ||
-                    (|producer_error_i))) d.result = CP_RECOVERY_REQUIRED;
-          else if (command_restore_i && !checkpoint_valid_i) d.result = CP_NO_CHECKPOINT;
-          else if (!command_restore_i && !protection_ok_i) d.result = CP_NOT_READY;
-          else if (!command_restore_i && &checkpoint_generation_i)
-            d.result = CP_GENERATION_EXHAUSTED;
-          else if (|producer_error_i) d.result = CP_PRODUCER_ERROR;
-          if (d.result == CP_OK) d.state = CPause;
+          result_d          = idle_cmd_result;
+          restoring_d       = command_restore_i;
+          restore_started_d = 1'b0;
+          metadata_issued_d = 1'b0;
+          flash_done_d      = 1'b0;
+          timer_d           = '0;
+          if (idle_cmd_result == CP_OK) state_d = CPause;
           else begin
-            d.result_valid = 1'b1;
-            d.event_error = 1'b1;
+            result_valid_d = 1'b1;
+            event_error_d  = 1'b1;
           end
         end
-        CPause: if (&producer_paused_i) begin
-          d.sealed = 1'b1;
-          d.state = CSeal;
+        CPause: if (all_producers_paused) begin
+          sealed_d = 1'b1;
+          state_d  = CSeal;
         end
         CSeal: if (axi_quiesced_i && !ram_busy_i && !ram_prepared_i &&
                    flash_idle_i && metadata_idle_i &&
                    !flash_flush_ack_i && !metadata_publish_ack_i && !ram_restore_done_i)
-          d.state = q.restoring ? CRestore : CPrepare;
+          state_d = restoring_q ? CRestore : CPrepare;
         CPrepare: begin
-          d.flash_pending = 1'b1;
-          d.state = CWaitPrepare;
+          flash_pending_d = 1'b1;
+          state_d         = CWaitPrepare;
         end
-        CWaitPrepare: if (ram_prepared_i && q.flash_done) begin
-          if (ram_prepared_bank_i == q.old_bank) begin
-            d.state = CAbort; d.locked = 1'b1;
-            d.result = CP_PROTOCOL_ERROR; d.result_valid = 1'b1; d.event_error = 1'b1;
+        CWaitPrepare: if (ram_prepared_i && flash_done_q) begin
+          if (ram_prepared_bank_i == old_bank_q) begin
+            state_d = CAbort; locked_d = 1'b1;
+            result_d = CP_PROTOCOL_ERROR; result_valid_d = 1'b1; event_error_d = 1'b1;
           end else if (flash_idle_i && metadata_idle_i) begin
-            d.target_bank = ram_prepared_bank_i;
-            d.metadata_issued = 1'b1;
-            d.metadata_pending = 1'b1;
-            d.state = CPublish;
+            metadata_issued_d  = 1'b1;
+            metadata_pending_d = 1'b1;
+            state_d            = CPublish;
           end
         end
-        CPublish: if (q.metadata_pending && metadata_publish_ack_i) begin
-          if (!checkpoint_valid_i || checkpoint_bank_i != q.target_bank ||
-              checkpoint_generation_i != publish_generation_o) begin
-            d.state = CAbort; d.locked = 1'b1;
-            d.result = CP_PROTOCOL_ERROR; d.result_valid = 1'b1; d.event_error = 1'b1;
-          end else d.state = CRelease;
+        CPublish: if (metadata_pending_q && metadata_publish_ack_i) begin
+          if (!checkpoint_valid_i || (checkpoint_bank_i != target_bank_q) || !pub_gen_eq) begin
+            state_d = CAbort; locked_d = 1'b1;
+            result_d = CP_PROTOCOL_ERROR; result_valid_d = 1'b1; event_error_d = 1'b1;
+          end else state_d = CRelease;
         end
-        CRelease: d.state = CWaitRelease;
-        CWaitRelease: if (!ram_prepared_i && !ram_busy_i &&
-                         flash_idle_i && metadata_idle_i) begin
-          d.state = CIdle; d.sealed = 1'b0;
-          d.result = CP_OK; d.result_valid = 1'b1; d.event_done = 1'b1;
+        CRelease: state_d = CWaitRelease;
+        CWaitRelease: if (!ram_prepared_i && !ram_busy_i && flash_idle_i && metadata_idle_i) begin
+          state_d = CIdle; sealed_d = 1'b0;
+          result_d = CP_OK; result_valid_d = 1'b1; event_done_d = 1'b1;
         end
         CRestore: begin
-          d.restore_started = 1'b1;
-          d.state = CWaitRestore;
+          restore_started_d = 1'b1;
+          state_d           = CWaitRestore;
         end
-        CWaitRestore: if (ram_restore_done_i && !ram_busy_i) d.state = CSync;
-        CSync: if (restore_resume_safe_i && (&producer_paused_i) &&
-                   !(|producer_error_i) && axi_quiesced_i &&
-                   flash_idle_i && metadata_idle_i) begin
-          d.state = CIdle; d.sealed = 1'b0; d.locked = 1'b0;
-          d.service_module_id = q.module_id;
-          d.service_mapping_generation = q.mapping_generation;
-          d.result = CP_OK; d.result_valid = 1'b1; d.event_done = 1'b1;
+        CWaitRestore: if (ram_restore_done_i && !ram_busy_i) state_d = CSync;
+        CSync: if (csync_done) begin
+          state_d = CIdle; sealed_d = 1'b0; locked_d = 1'b0;
+          result_d = CP_OK; result_valid_d = 1'b1; event_done_d = 1'b1;
         end
         CAbort: if (!power_cut_i && !ram_busy_i && !ram_prepared_i &&
-                   !q.flash_pending && !q.metadata_pending &&
-                   flash_idle_i && metadata_idle_i) begin
-          d.state = CIdle; d.sealed = 1'b0;
+                    !flash_pending_q && !metadata_pending_q &&
+                    flash_idle_i && metadata_idle_i) begin
+          state_d = CIdle; sealed_d = 1'b0;
         end
         default: begin
-          d.state = CAbort; d.locked = 1'b1;
-          d.result = CP_PROTOCOL_ERROR; d.result_valid = 1'b1; d.event_error = 1'b1;
+          state_d = CAbort; locked_d = 1'b1;
+          result_d = CP_PROTOCOL_ERROR; result_valid_d = 1'b1; event_error_d = 1'b1;
         end
       endcase
     end else begin
-      d.state = CAbort;
-      d.locked = q.locked || lock_on_error;
-      d.result = abort_result;
-      d.result_valid = 1'b1;
-      d.event_error = 1'b1;
+      state_d        = CAbort;
+      locked_d       = locked_q || lock_on_error;
+      result_d       = abort_result;
+      result_valid_d = 1'b1;
+      event_error_d  = 1'b1;
     end
-    // A changed/unknown idle context must not expose old live RAM just because
-    // no maintenance command was active. Recovery, not a new save, rebinds it.
-    if (q.initialized && q.state == CIdle &&
+
+    if (initialized_q && (state_q == CIdle) &&
         (!service_matches || !metadata_recovered_i || !metadata_ok_i)) begin
-      d.locked = 1'b1;
-      if (!q.locked) d.event_error = 1'b1;
+      locked_d = 1'b1;
+      if (!locked_q) event_error_d = 1'b1;
     end
-    if (power_cut_i) d.locked = 1'b1;
+    if (power_cut_i) locked_d = 1'b1;
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_regs
     if (!rst_ni) begin
-      q <= '0;
-      q.state <= CIdle;
-      q.locked <= 1'b1;
-    end else q <= d;
+      state_q            <= CIdle;
+      initialized_q      <= 1'b0;
+      locked_q           <= 1'b1;
+      sealed_q           <= 1'b0;
+      restoring_q        <= 1'b0;
+      restore_started_q  <= 1'b0;
+      metadata_issued_q  <= 1'b0;
+      flash_pending_q    <= 1'b0;
+      flash_done_q       <= 1'b0;
+      metadata_pending_q <= 1'b0;
+      timer_q            <= '0;
+      result_valid_q     <= 1'b0;
+      result_q           <= CP_OK;
+      event_done_q       <= 1'b0;
+      event_error_q      <= 1'b0;
+    end else begin
+      state_q            <= state_d;
+      initialized_q      <= initialized_d;
+      locked_q           <= locked_d;
+      sealed_q           <= sealed_d;
+      restoring_q        <= restoring_d;
+      restore_started_q  <= restore_started_d;
+      metadata_issued_q  <= metadata_issued_d;
+      flash_pending_q    <= flash_pending_d;
+      flash_done_q       <= flash_done_d;
+      metadata_pending_q <= metadata_pending_d;
+      timer_q            <= timer_d;
+      result_valid_q     <= result_valid_d;
+      result_q           <= result_d;
+      event_done_q       <= event_done_d;
+      event_error_q      <= event_error_d;
+    end
   end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctx_regs
+    if (!rst_ni) begin
+      module_id_q                  <= '0;
+      service_module_id_q          <= '0;
+      mapping_generation_q         <= 32'h0;
+      service_mapping_generation_q <= 32'h0;
+      cookie_q                     <= 32'h0;
+      generation_q                 <= 64'h0;
+      publish_generation_q         <= 64'd1;
+      old_valid_q                  <= 1'b0;
+      old_bank_q                   <= 1'b0;
+      target_bank_q                <= 1'b0;
+    end else begin
+      if (init_fire) begin
+        service_module_id_q          <= module_id_i;
+        service_mapping_generation_q <= mapping_generation_i;
+      end
+      if (cmd_accept) begin
+        cookie_q             <= command_cookie_i;
+        module_id_q          <= module_id_i;
+        mapping_generation_q <= mapping_generation_i;
+        generation_q         <= checkpoint_generation_i;
+        publish_generation_q <= checkpoint_generation_i + 64'd1;
+        old_valid_q          <= checkpoint_valid_i;
+        old_bank_q           <= checkpoint_bank_i;
+      end
+      if (cwait_prep_pub) begin
+        target_bank_q <= ram_prepared_bank_i;
+      end
+      if (csync_done) begin
+        service_module_id_q          <= module_id_q;
+        service_mapping_generation_q <= mapping_generation_q;
+      end
+    end
+  end
+
 endmodule
