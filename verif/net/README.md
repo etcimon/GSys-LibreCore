@@ -1095,3 +1095,25 @@ bootdiag2 clean-config initcall attribution (128MB, no OOM noise):
   in `verif/tb/net/run-net-ci.sh` (including new `tb_g6lc_net_multiport_throughput`:
   6.26 B/cyc aggregate DMA across 4 concurrent ports, 71% contiguous beats, 0
   early-IRQ ordering violations, 8-port switch decode & native_regs bounds verified).
+
+## 2025-12-06: 4-port multi-speed model verified (MMIO + full-SoC DMA/CMO) & 5.3x net/ FO4 reduction
+
+- Built `hyp8-net-4p-multispeed-build` (`-GNetDataWidth=64 -GNetCacheInvalEn=1 -GNetNumPorts=4`
+  with packed `NetPortSpeedMbps` = 1000/2500/5000/10000 Mbps, 279 PGO profiles, 0 errors):
+  - `net4p_mmio_smoke.c` (5s bare-metal): `NET4P_SMOKE_PASS` — verified all 4
+    virtio-mmio slots (`0x30008000..0x30008600`), MACs `02:00:00:00:00:01..04`,
+    and exact `1000/2500/5000/10000` Mbps in both virtio config and native regs.
+  - `net4p_dma_bench.c` (77s full-SoC): `NET4P_DMA_PASS` — 4 concurrent ports
+    moved 8,192 bytes TX+RX loopback in 12,294 cycles with `bad=0`, all 4 IRQs
+    set, all native wire/completion counters exact (`ntxf=2 nrxf=2 ntxu=2 nrxu=2`),
+    and `l1_acc=3775 l1_miss=2548 net_inv_req=476 net_inv_done=476` (proving
+    hardware CMO invalidation across all 4 concurrent ports).
+- Rank-0 `sv-timing` FO4 reduction on `corev_apu/net/` (and `hyp` workspace)
+  slashed worst non-legacy 64-bit module **5.34x** (`407.3 -> 76.3 FO4`, 0 added
+  cycles, 53/53 `verif/tb/net/run-net-ci.sh` PASS):
+  - `g6lc_net_rx_csum16x8`: 407.3 -> 21.9 FO4 (18.6x)
+  - `g6lc_net_xgmii_tx`: 227.1 -> 76.3 FO4 (3.0x, 2-column IEEE 802.3 parallel)
+  - `g6lc_net_port_mem_arb`: 82.8 -> 37.9 FO4 (2.2x)
+  - `g6lc_net_dma_axi`: 43.0 -> 34.1 R2R FO4; `virtio_switch64/switch`: 23.5 -> 17.7 FO4.
+- Fixed `EXT_INITRD` `.bss` overlap in `build_netprobe_fw.sh` (reads RISC-V
+  Linux `Image` header `image_size` at `+16`).
