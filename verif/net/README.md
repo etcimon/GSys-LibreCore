@@ -973,3 +973,15 @@ the hyp8 sims compile. Key facts:
   experiment queued: MEMORY_SIZE=0x1000000 rebuild (diagnostic only - bun needs
   >=128MB for the initrd). NOTE the initrd REQUIRES memory to 0x85308200+ so
   any memory-model fix must cover ~128MB minimum.
+- 2026-12-06 memory-model resolution: the hyp8 testbench DRAM backing is a
+  compile-time tc_sram array NUM_WORDS=2^25 words x 64bit = exactly 256MB, sized
+  into the model at build time; mem_cap=sizeof(MEM). The netvalidate 256MB DTS
+  therefore FITS the backing - memory-size mismatch hypothesis REFUTED.
+  netvalidate v2 crashed at kset_create_and_add (parent kobject = garbage 0x18,
+  not NULL; lbu of state_initialized at +0x3c gives badaddr 0x54, matching).
+  bootdiag v1 OOM-thrashed because MEMORY_SIZE=16MB is absurdly small for this
+  kernel (out_of_memory in copy_process/vmalloc during initcalls) - config bug,
+  not the target pathology; rebuilt at 128MB as bootdiag2.
+  DETERMINISM EXPERIMENT IN PROGRESS: netvalidate's kernel panicked and is
+  rebooting in-place; a bitwise-identical second crash proves environmental/
+  deterministic causation, any divergence proves RTL/model nondeterminism.
