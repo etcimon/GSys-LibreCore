@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS marker(
 """
 
 UART_RE = re.compile(rb".?\[uart\] (.)", re.S)
+UART_NL_RE = re.compile(rb".?\[uart\] $")
 CYCPROG_RE = re.compile(rb"\[cycprog\].*?cyc=(\d+)")
 BOOT_BANNER = "OpenSBI v1.5"
 
@@ -50,6 +51,8 @@ def load_run(path):
         m = UART_RE.match(line)
         if m:
             chars.append((pos, m.group(1)))
+        elif UART_NL_RE.match(line):
+            chars.append((pos, b"\n"))
         cm = CYCPROG_RE.search(line)
         if cm:
             cycprog.append((pos, int(cm.group(1))))
@@ -145,9 +148,9 @@ def ingest(db, tag, path):
     for m in re.finditer(r"Kernel panic[^\n]*", stream):
         db.execute("INSERT INTO boot_event VALUES(?,?,?,?,?,?)",
                    (tag, "panic", m.start(), cyc_of(m.start()), guest_us(m.start()), m.group(0)[:120]))
-    for m in re.finditer(r"(NETVAL_[A-Z_]+|BOOTDIAG_[A-Z_]+)\s+(\S+)", stream):
+    for m in re.finditer(r"(NETVAL_[A-Z0-9_]+|BOOTDIAG_[A-Z0-9_]+)\s+([^\r\n]+)", stream):
         db.execute("INSERT INTO marker VALUES(?,?,?,?,?)",
-                   (tag, m.group(1), m.group(2)[:200], m.start(), cyc_of(m.start())))
+                   (tag, m.group(1), m.group(2)[:240], m.start(), cyc_of(m.start())))
     db.commit()
     return len(stream)
 
