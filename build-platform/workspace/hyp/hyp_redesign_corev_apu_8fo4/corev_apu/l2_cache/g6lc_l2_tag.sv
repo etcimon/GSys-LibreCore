@@ -403,17 +403,33 @@ always_comb begin
       end
     end
 
-    // Parallel compare against the forwarded row (contention-critical path:
-    // now a registered SRAM row + valid flops instead of a NUM_SETS-deep
-    // flop mux — see tech-spec for the timing note).
+    // Parallel 16-bit chunk tag compare + shared valid_row read across all ways
+    // (ALGORITHMS-EXPERTS A140 / Part XII #6: removes 48-bit monolithic compare
+    // and repeated dynamic valid_q[index_i] array indexing).
+    localparam int unsigned TAG_CHUNKS = (TAG_WIDTH + 15) / 16;
+    logic [SET_ASSOC-1:0] valid_row;
+    assign valid_row = valid_q[index_i];
+
+    logic [TAG_CHUNKS-1:0] fwd_eq_c;
+    for (genvar tc = 0; tc < TAG_CHUNKS; tc++) begin : gen_fwd_eq
+      localparam int unsigned LO = tc * 16;
+      localparam int unsigned HI = ((LO + 15) < TAG_WIDTH) ? (LO + 15) : (TAG_WIDTH - 1);
+      assign fwd_eq_c[tc] = (fwd_tag_q[HI:LO] == tag_i[HI:LO]);
+    end
     logic                 fwd_tag_eq;
     logic [SET_ASSOC-1:0] hit_way;
-    assign fwd_tag_eq = (fwd_tag_q == tag_i);
+    assign fwd_tag_eq = &fwd_eq_c;
     for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_hit_way
+      logic [TAG_CHUNKS-1:0] raw_eq_c;
       logic raw_eq_w, tag_eq_w;
-      assign raw_eq_w   = (row_raw[w] == tag_i);
+      for (genvar tc = 0; tc < TAG_CHUNKS; tc++) begin : gen_raw_eq
+        localparam int unsigned LO = tc * 16;
+        localparam int unsigned HI = ((LO + 15) < TAG_WIDTH) ? (LO + 15) : (TAG_WIDTH - 1);
+        assign raw_eq_c[tc] = (row_raw[w][HI:LO] == tag_i[HI:LO]);
+      end
+      assign raw_eq_w   = &raw_eq_c;
       assign tag_eq_w   = (fwd_valid_q && (fwd_way_q == WAY_W'(w))) ? fwd_tag_eq : raw_eq_w;
-      assign hit_way[w] = lookup_i && row_valid_q && valid_q[index_i][w] && tag_eq_w;
+      assign hit_way[w] = lookup_i && row_valid_q && valid_row[w] && tag_eq_w;
     end
     assign hit_o = |hit_way;
 
@@ -426,11 +442,7 @@ always_comb begin
       assign way_o[b] = |wb;
     end
 
-    always_comb begin
-      for (int unsigned w = 0; w < SET_ASSOC; w++) begin
-        way_valid_o[w] = valid_q[index_i][w];
-      end
-    end
+    assign way_valid_o = valid_row;
 
     // T9h/M5 per-way prefetch-installed bit — flop metadata beside valid_q.
     // A134/pipeline: defer the pf_consume clear by 1 cycle with same-cycle
