@@ -601,13 +601,13 @@ assign mst_req_o  = slv_req_i;
   logic [SET_ASSOC-1:0]          pf_pend_way;
   logic [AXI_ADDR_WIDTH-1:0]     pf_launch_addr;
   logic                          tag_wpf, tag_hit_pf;
-  logic [MSHR_DEPTH-1:0]         fill_pf_q, fill_pf_d;
+  logic [MSHR_DEPTH-1:0]         fill_pf_q;
   // Hop-by-hop prefetch provenance for the fill outstanding at each MSHR
   // entry: set either for a locally generated prefetch fill or for a demand
   // fill whose upstream request already carried the hint. The bit is emitted
   // on the downstream fill AR so lower prefetchers do not train on traffic
   // that was itself prefetch-generated.
-  logic [MSHR_DEPTH-1:0]         fill_hint_q, fill_hint_d;
+  logic [MSHR_DEPTH-1:0]         fill_hint_q;
   // Experimental early-serve bookkeeping: set once a demand fill's primary
   // burst has been forwarded before whole-line retirement. Prototype only.
   logic [MSHR_DEPTH-1:0]         fill_eserved_q, fill_eserved_d;
@@ -1001,16 +1001,16 @@ assign mst_req_o  = slv_req_i;
   logic [MSHR_DEPTH-1:0]                   fill_act_q,   fill_act_d;
   fstate_e                                 fill_state_q  [MSHR_DEPTH];
   fstate_e                                 fill_state_d  [MSHR_DEPTH];
-  logic [MSHR_DEPTH-1:0][AXI_ADDR_WIDTH-1:0] fill_addr_q,  fill_addr_d;
-  logic [MSHR_DEPTH-1:0][WAY_W-1:0]        fill_way_q,   fill_way_d;
-  logic [MSHR_DEPTH-1:0][7:0]              fill_len_q,   fill_len_d;
+  logic [MSHR_DEPTH-1:0][AXI_ADDR_WIDTH-1:0] fill_addr_q;
+  logic [MSHR_DEPTH-1:0][WAY_W-1:0]        fill_way_q;
+  logic [MSHR_DEPTH-1:0][7:0]              fill_len_q;
   logic [MSHR_DEPTH-1:0][LINE_WIDTH-1:0]   fill_buf_q,   fill_buf_d;
   logic [MSHR_DEPTH-1:0][BEAT_IDX_W:0]     fill_bcnt_q,  fill_bcnt_d;
   logic [MSHR_DEPTH-1:0][1:0]              fill_ferr_q,  fill_ferr_d;
   // Issue-order FIFO of entry indices: pushed at MSHR alloc, ARs issue from
   // rd+issued_cnt, R beats collect into rd+collect_cnt, the rd head frees
   // when its serve completes.
-  logic [MSHR_DEPTH-1:0][MSHR_W-1:0]       fifo_q, fifo_d;
+  logic [MSHR_DEPTH-1:0][MSHR_W-1:0]       fifo_q;
   logic [MSHR_W-1:0]                       fifo_rd_q;
   logic [MSHR_W-1:0]                       fifo_wr_q;
   logic [MSHR_W:0]                         fifo_cnt_q;
@@ -1730,21 +1730,15 @@ assign mst_req_o  = slv_req_i;
     fill_act_d    = fill_act_q;
     fill_state_d  = fill_state_q;
     fill_kill_d   = fill_kill_q;
-    fill_addr_d   = fill_addr_q;
-    fill_way_d    = fill_way_q;
-    fill_len_d    = fill_len_q;
     fill_buf_d    = fill_buf_q;
     fill_bcnt_d   = fill_bcnt_q;
     fill_ferr_d   = fill_ferr_q;
-    fill_pf_d     = fill_pf_q;
-    fill_hint_d   = fill_hint_q;
     fill_eserved_d = fill_eserved_q;
     serve_early_d = serve_early_q;
     // Recomputed every cycle: 1 when the last tag launch was the pf row and
     // an inval-match did not steal it. Only read under TAG_SRAM.
     pf_row_d      = pf_launch && !tag_match_inval;
     pf_alloc      = 1'b0;
-    fifo_d        = fifo_q;
     ev_fifo_push  = 1'b0;
     ev_serve_pop  = 1'b0;
     collect_done  = 1'b0;
@@ -2005,20 +1999,13 @@ assign mst_req_o  = slv_req_i;
                 l2_pf_useful_o = fill_pf_q[mshr_lookup_idx];
               if (!mshr_lookup_hit) begin
                 // Fresh miss: park the entry, queue a background fill and
-                // return to S_IDLE — the pipeline takes the next request
-                // while the fill engine fetches the line (MLP).
-                fifo_d[fifo_wr_q]            = mshr_alloc_idx;
+                // return to S_IDLE (write-once metadata latched by p_fill_alloc_meta).
                 ev_fifo_push                 = 1'b1;
                 fill_act_d[mshr_alloc_idx]   = 1'b1;
                 fill_state_d[mshr_alloc_idx] = F_QUEUED;
                 fill_kill_d[mshr_alloc_idx]  = 1'b0;
-                fill_addr_d[mshr_alloc_idx]  = addr_q;
-                fill_way_d[mshr_alloc_idx]   = victim_way;
-                fill_len_d[mshr_alloc_idx]   = len_q;
                 fill_bcnt_d[mshr_alloc_idx]  = '0;
                 fill_ferr_d[mshr_alloc_idx]  = axi_pkg::RESP_OKAY;
-                fill_pf_d[mshr_alloc_idx]    = 1'b0;
-                fill_hint_d[mshr_alloc_idx]  = pf_hint_in;
                 fill_eserved_d[mshr_alloc_idx] = 1'b0;
               end
               state_d = S_IDLE;
@@ -2510,18 +2497,12 @@ assign mst_req_o  = slv_req_i;
         pf_alloc                     = 1'b1;
         mshr_alloc                   = 1'b1;
         mshr_alloc_meta              = '0;
-        fifo_d[fifo_wr_q]            = mshr_alloc_idx;
         ev_fifo_push                 = 1'b1;
         fill_act_d[mshr_alloc_idx]   = 1'b1;
         fill_state_d[mshr_alloc_idx] = F_QUEUED;
         fill_kill_d[mshr_alloc_idx]  = 1'b0;
-        fill_addr_d[mshr_alloc_idx]  = pf_addr_q;
-        fill_way_d[mshr_alloc_idx]   = pf_way;
-        fill_len_d[mshr_alloc_idx]   = '0;
         fill_bcnt_d[mshr_alloc_idx]  = '0;
         fill_ferr_d[mshr_alloc_idx]  = axi_pkg::RESP_OKAY;
-        fill_pf_d[mshr_alloc_idx]    = 1'b1;
-        fill_hint_d[mshr_alloc_idx]  = 1'b0;  // clean early-serve witness: no downstream hint
         fill_eserved_d[mshr_alloc_idx] = 1'b0;
         l2_pf_issue_o                = 1'b1;
       end
@@ -2592,8 +2573,6 @@ assign mst_req_o  = slv_req_i;
       serve_intr_q <= 1'b0;
       fill_act_q  <= '0;
       fill_kill_q <= '0;
-      fill_pf_q   <= '0;
-      fill_hint_q <= '0;
       fill_eserved_q <= '0;
       serve_early_q <= 1'b0;
       pf_probe_q  <= 1'b0;
@@ -2609,13 +2588,9 @@ assign mst_req_o  = slv_req_i;
       fill_ar_hold_q <= 1'b0;
       for (int unsigned e = 0; e < MSHR_DEPTH; e++) begin
         fill_state_q[e] <= F_QUEUED;
-        fill_addr_q[e]  <= '0;
-        fill_way_q[e]   <= '0;
-        fill_len_q[e]   <= '0;
         fill_buf_q[e]   <= '0;
         fill_bcnt_q[e]  <= '0;
         fill_ferr_q[e]  <= axi_pkg::RESP_OKAY;
-        fifo_q[e]       <= '0;
       end
     end else begin
       state_q     <= state_d;
@@ -2657,8 +2632,6 @@ assign mst_req_o  = slv_req_i;
       serve_intr_q <= serve_intr_d;
       fill_act_q  <= fill_act_d;
       fill_kill_q <= fill_kill_d;
-      fill_pf_q   <= fill_pf_d;
-      fill_hint_q <= fill_hint_d;
       fill_eserved_q <= fill_eserved_d;
       serve_early_q <= serve_early_d;
       pf_probe_q  <= pf_probe_d;
@@ -2674,13 +2647,37 @@ assign mst_req_o  = slv_req_i;
       fill_ar_hold_q <= fill_ar_hold_d;
       for (int unsigned e = 0; e < MSHR_DEPTH; e++) begin
         fill_state_q[e] <= fill_state_d[e];
-        fill_addr_q[e]  <= fill_addr_d[e];
-        fill_way_q[e]   <= fill_way_d[e];
-        fill_len_q[e]   <= fill_len_d[e];
         fill_buf_q[e]   <= fill_buf_d[e];
         fill_bcnt_q[e]  <= fill_bcnt_d[e];
         fill_ferr_q[e]  <= fill_ferr_d[e];
-        fifo_q[e]       <= fifo_d[e];
+      end
+    end
+  end
+
+  // H-PT1/H-PT2: standalone row-local write-once fill-allocation metadata
+  // (isolates fifo_q, fill_addr/way/len/pf/hint_q from the 111-LHS FSM comb).
+  for (genvar ge = 0; ge < MSHR_DEPTH; ge++) begin : gen_fill_alloc_meta
+    wire alloc_ent_hit = ev_fifo_push && (mshr_alloc_idx == MSHR_W'(ge));
+    wire fifo_wr_hit   = ev_fifo_push && (fifo_wr_q == MSHR_W'(ge));
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fill_alloc_meta
+      if (!rst_ni) begin
+        fill_addr_q[ge] <= '0;
+        fill_way_q[ge]  <= '0;
+        fill_len_q[ge]  <= '0;
+        fill_pf_q[ge]   <= 1'b0;
+        fill_hint_q[ge] <= 1'b0;
+        fifo_q[ge]      <= '0;
+      end else begin
+        if (alloc_ent_hit) begin
+          fill_addr_q[ge] <= pf_alloc ? pf_addr_q : addr_q;
+          fill_way_q[ge]  <= pf_alloc ? pf_way    : victim_way;
+          fill_len_q[ge]  <= pf_alloc ? 8'h0      : len_q;
+          fill_pf_q[ge]   <= pf_alloc;
+          fill_hint_q[ge] <= pf_alloc ? 1'b0      : pf_hint_in;
+        end
+        if (fifo_wr_hit) begin
+          fifo_q[ge] <= mshr_alloc_idx;
+        end
       end
     end
   end
