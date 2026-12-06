@@ -151,19 +151,62 @@ assign axi_req_o  = axi_req_d;
     axi_req_d.r_ready  = state_q == ST_R && grant_i;
   end
 
-    // G4: the R-lane word offset is a parallel value decoded once at the
-  // source (beat_q * BeatBytes is a shift; BeatBytes and BusBytes are
-  // constants), not a multiply inside the next-state arm.
-  int unsigned r_lane;
-  always_comb begin
-    r_lane = (BusBytes == BeatBytes) ? 0
-           : (unsigned'(addr_q) + unsigned'(beat_q) * BeatBytes) & (BusBytes - 1);
+  // H-PT1/H-PT2: constant-word R-lane mux + row-local genvar desc_q beat capture
+  // (eliminates 32-bit r_lane adder, barrel shifter, and dynamic 512b desc_d slice).
+  localparam int unsigned BeatOff  = $clog2(BeatBytes);
+  localparam int unsigned BusOff   = $clog2(BusBytes);
+  localparam int unsigned LaneCnt  = (BusBytes > BeatBytes) ? (BusBytes / BeatBytes) : 1;
+  localparam int unsigned LaneSelW = (LaneCnt > 1) ? $clog2(LaneCnt) : 1;
+
+  logic [BeatBits-1:0] r_beat_data;
+  if (BusBytes == BeatBytes) begin : gen_r_flat
+    assign r_beat_data = axi_resp_s.r.data[BeatBits-1:0];
+  end else begin : gen_r_wide
+    wire [LaneSelW-1:0] lane_word = addr_q[BusOff-1:BeatOff] + LaneSelW'(beat_q);
+    wire [BusBytes*8-1:0] r_bus_aligned = axi_resp_s.r.data;
+    logic [BeatBits-1:0] lane_words [LaneCnt];
+    for (genvar lw = 0; lw < LaneCnt; lw++) begin : gen_lw
+      assign lane_words[lw] = r_bus_aligned[lw*BeatBits +: BeatBits];
+    end
+    assign r_beat_data = lane_words[lane_word];
   end
 
-always_comb begin
+  wire ev_desc_clr = (state_q == ST_IDLE) && start_i;
+  wire ev_r_beat   = (state_q == ST_R) && grant_i && axi_resp_s.r_valid;
+
+  // H-PT1/H-PT2: independent per-beat flop banks (avoids single packed 512b LHS)
+  logic [BeatBits-1:0] desc_beat_q [Beats];
+  for (genvar gb = 0; gb < Beats; gb++) begin : gen_desc_beat
+    wire beat_wr = ev_r_beat && (beat_q == BeatW'(gb));
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_desc_beat
+      if (!rst_ni) begin
+        desc_beat_q[gb] <= '0;
+      end else if (ev_desc_clr) begin
+        desc_beat_q[gb] <= '0;
+      end else if (beat_wr) begin
+        desc_beat_q[gb] <= r_beat_data;
+      end
+    end
+    assign desc_q[gb*BeatBits +: BeatBits] = desc_beat_q[gb];
+  end
+
+  // H-RL3: narrow ChanShift-bit stripe-fit guard (eliminates 64-bit adder).
+  localparam int unsigned StripeMaskW = (ChanShift > 0) ? ChanShift : 1;
+  localparam logic [StripeMaskW-1:0] MaxStripeOff =
+      StripeMaskW'((64'd1 << ChanShift) - 64'(DescBytes));
+  wire stripe_ok = (NrChannels <= 1) || (addr_i[StripeMaskW-1:0] <= MaxStripeOff);
+  // pragma translate_off
+  always_ff @(posedge clk_i) begin
+    if (rst_ni && ev_desc_clr && !$isunknown(addr_i))
+      assert (stripe_ok === g6lc_ai_island_cfg_pkg::dram_burst_fits_stripe(
+                                NrChannels, ChanShift, 64'(addr_i), DescBytes))
+        else $error("g6lc_ai_desc_fetch: stripe_ok mismatch addr=%h", addr_i);
+  end
+  // pragma translate_on
+
+  always_comb begin
     state_d = state_q;
     beat_d  = beat_q;
-    desc_d  = desc_q;
     err_d   = err_q;
     done_d  = 1'b0;
 
@@ -171,11 +214,9 @@ always_comb begin
       ST_IDLE: begin
         if (start_i) begin
           beat_d = '0;
-          desc_d = '0;
           // One 64-byte INCR. N=1 always fits. N>1 refuses a stripe cross
           // instead of letting the demux pin the whole burst to one channel.
-          if (!g6lc_ai_island_cfg_pkg::dram_burst_fits_stripe(
-                  NrChannels, ChanShift, 64'(addr_i), DescBytes)) begin
+          if (!stripe_ok) begin
             err_d   = 1'b1;
             state_d = ST_DONE;
           end else begin
@@ -194,20 +235,16 @@ always_comb begin
       ST_R: begin
         if (grant_i) begin
           if (axi_resp_s.r_valid) begin
-          // Lane 0 on a bus that is already the beat width. A wider bus
-          // carries the same 8 bytes at (addr + beat*BeatBytes) % BusBytes.
-          desc_d[beat_q*BeatBits +: BeatBits] =
-              BeatBits'(axi_resp_s.r.data >> (8 * r_lane));
-          if (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR})
-            err_d = 1'b1;
-          // Two exit conditions, not one: r.last is the slave's word, the beat
-          // count is ours. A slave that under- or over-runs the burst cannot
-          // leave this FSM stuck or let it write past the descriptor.
-          if (axi_resp_s.r.last || (beat_q == BeatW'(Beats - 1))) begin
-            state_d = ST_DONE;
-          end else begin
-            beat_d = beat_q + BeatW'(1);
-          end
+            if (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR})
+              err_d = 1'b1;
+            // Two exit conditions, not one: r.last is the slave's word, the beat
+            // count is ours. A slave that under- or over-runs the burst cannot
+            // leave this FSM stuck or let it write past the descriptor.
+            if (axi_resp_s.r.last || (beat_q == BeatW'(Beats - 1))) begin
+              state_d = ST_DONE;
+            end else begin
+              beat_d = beat_q + BeatW'(1);
+            end
           end
         end
       end
@@ -219,19 +256,20 @@ always_comb begin
     endcase
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_addr
+    if (!rst_ni)          addr_q <= '0;
+    else if (ev_desc_clr) addr_q <= addr_i;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm
     if (!rst_ni) begin
       state_q <= ST_IDLE;
-      addr_q  <= '0;
       beat_q  <= '0;
-      desc_q  <= '0;
       err_q   <= 1'b0;
     end else begin
       state_q <= state_d;
       beat_q  <= beat_d;
-      desc_q  <= desc_d;
       err_q   <= err_d;
-      if (state_q == ST_IDLE && start_i) addr_q <= addr_i;
     end
   end
 
