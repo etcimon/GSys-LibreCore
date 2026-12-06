@@ -167,6 +167,15 @@ QUERIES = {
                           e.cycle/1000000.0
                    FROM boot_event e WHERE e.kind='userspace' ORDER BY e.tag""",
     "markers": "SELECT tag,name,count(*) FROM marker GROUP BY tag,name ORDER BY tag,name",
+    "perf": """SELECT tag,name,value,cycle/1000000.0 AS mcyc FROM marker
+               WHERE name LIKE 'NETVAL_PERF_%' OR name LIKE 'NETVAL_MP_%' OR name='NETVAL_END'
+               ORDER BY tag,char_idx""",
+    "netval": """SELECT tag,
+                        sum(CASE WHEN value LIKE 'PASS%' THEN 1 ELSE 0 END) AS pass_cnt,
+                        sum(CASE WHEN value LIKE 'FAIL%' THEN 1 ELSE 0 END) AS fail_cnt,
+                        max(cycle)/1000000.0 AS last_mcyc
+                 FROM marker WHERE name LIKE 'NETVAL_%' AND name NOT IN ('NETVAL_BEGIN','NETVAL_END')
+                 GROUP BY tag ORDER BY tag""",
 }
 
 
