@@ -56,13 +56,14 @@ module g6lc_net_port_mem_arb #(
   logic [Sw-1:0] wr_owner_q [ReadDepth];
   logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
   logic [PtrW:0] wr_count_q;
+  // A134 companion flags registered alongside rd_count_q/wr_count_q/burst_cnt_q
+  // so elig_all/elig_pref/hold_eligible start directly at 0-FO4 flops.
+  logic read_full_q, write_full_q, rd_nz_q, wr_nz_q, burst_hold_ok_q;
 
-  // Companion registered full/direction flags isolate counter fanout from
-  // request arbitration (ALGORITHMS-EXPERTS Part XII "Branch ordering #4").
-  assign read_full = (rd_count_q == ReadDepthCount);
-  assign write_full = (wr_count_q == ReadDepthCount);
-  assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
-  assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
+  assign read_full = read_full_q;
+  assign write_full = write_full_q;
+  assign prefer_write = wr_nz_q && !rd_nz_q;
+  assign prefer_read  = rd_nz_q && !wr_nz_q;
 
   // Split 64-bit address equality into 4 parallel 16-bit comparators
   wire [63:0] hold_addr = addr_i[last_port_q*64 +: 64];
@@ -71,15 +72,14 @@ module g6lc_net_port_mem_arb #(
                  (hold_addr[47:32] == last_addr_next_q[47:32]) &&
                  (hold_addr[63:48] == last_addr_next_q[63:48]);
 
-  assign hold_eligible = (BurstHold > 1) && (burst_cnt_q != 4'd0) &&
-                         (burst_cnt_q < BurstHoldCount) &&
+  assign hold_eligible = (BurstHold > 1) && burst_hold_ok_q &&
                          req_valid_i[last_port_q] &&
                          (req_write_i[last_port_q] == last_write_q) &&
-                         ((last_write_q && !write_full) || (!last_write_q && !read_full)) &&
+                         ((last_write_q && !write_full_q) || (!last_write_q && !read_full_q)) &&
                          hold_eq;
 
-  assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{!write_full}}) |
-                                    (~req_write_i & {NumPorts{!read_full}}));
+  assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{!write_full_q}}) |
+                                    (~req_write_i & {NumPorts{!read_full_q}}));
   assign elig_pref = prefer_write ? (elig_all & req_write_i) :
                      prefer_read  ? (elig_all & ~req_write_i) : elig_all;
   assign elig_use  = (|elig_pref) ? elig_pref : elig_all;
@@ -202,16 +202,27 @@ module g6lc_net_port_mem_arb #(
       wr_wptr_q <= '0;
       wr_rptr_q <= '0;
       wr_count_q <= '0;
+      read_full_q <= 1'b0;
+      write_full_q <= 1'b0;
+      rd_nz_q <= 1'b0;
+      wr_nz_q <= 1'b0;
+      burst_hold_ok_q <= 1'b0;
     end else begin
       if (fire) begin
         turn_q <= (sel == Sw'(NumPorts-1)) ? '0 : sel + 1'b1;
         last_port_q <= sel;
         last_write_q <= sel_write;
         last_addr_next_q <= sel_addr + 64'd8;
-        if (hold_eligible) burst_cnt_q <= burst_cnt_q + 4'd1;
-        else burst_cnt_q <= 4'd1;
+        if (hold_eligible) begin
+          burst_cnt_q <= burst_cnt_q + 4'd1;
+          burst_hold_ok_q <= ((burst_cnt_q + 4'd1) < BurstHoldCount);
+        end else begin
+          burst_cnt_q <= 4'd1;
+          burst_hold_ok_q <= (4'd1 < BurstHoldCount);
+        end
       end else if (!sel_valid) begin
         burst_cnt_q <= 4'd0;
+        burst_hold_ok_q <= 1'b0;
       end
       if (read_fire) begin
         owner_q[rd_wptr_q] <= sel;
@@ -224,13 +235,29 @@ module g6lc_net_port_mem_arb #(
       if (write_rsp) wr_rptr_q <= ptr_next(wr_rptr_q);
       if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
       unique case ({read_fire, read_rsp})
-        2'b10: rd_count_q <= rd_count_q + 1'b1;
-        2'b01: rd_count_q <= rd_count_q - 1'b1;
+        2'b10: begin
+          rd_count_q  <= rd_count_q + 1'b1;
+          read_full_q <= ((rd_count_q + 1'b1) == ReadDepthCount);
+          rd_nz_q     <= 1'b1;
+        end
+        2'b01: begin
+          rd_count_q  <= rd_count_q - 1'b1;
+          read_full_q <= 1'b0;
+          rd_nz_q     <= (rd_count_q != (PtrW+1)'(1));
+        end
         default: rd_count_q <= rd_count_q;
       endcase
       unique case ({write_fire, write_rsp})
-        2'b10: wr_count_q <= wr_count_q + 1'b1;
-        2'b01: wr_count_q <= wr_count_q - 1'b1;
+        2'b10: begin
+          wr_count_q   <= wr_count_q + 1'b1;
+          write_full_q <= ((wr_count_q + 1'b1) == ReadDepthCount);
+          wr_nz_q      <= 1'b1;
+        end
+        2'b01: begin
+          wr_count_q   <= wr_count_q - 1'b1;
+          write_full_q <= 1'b0;
+          wr_nz_q      <= (wr_count_q != (PtrW+1)'(1));
+        end
         default: wr_count_q <= wr_count_q;
       endcase
     end
