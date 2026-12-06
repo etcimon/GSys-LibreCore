@@ -85,12 +85,9 @@ module g6lc_net_axi_slave32 #(
   assign w_ready_o = !w_hold_q && !bvalid_q;
   assign write_first = aw_hold_q && w_hold_q && !bvalid_q && !wr_active_q;
   assign write_second = wr_active_q;
-  assign axi_wdata32 = aw_wide_q
-                       ? (write_second ? wdata64_q[63:32] : wdata64_q[31:0])
-                       : (aw_lane_q ? wdata64_q[63:32] : wdata64_q[31:0]);
-  assign axi_wstrb32 = aw_wide_q
-                       ? (write_second ? wstrb8_q[7:4] : wstrb8_q[3:0])
-                       : (aw_lane_q ? wstrb8_q[7:4] : wstrb8_q[3:0]);
+  wire aw_hi_sel = aw_wide_q ? write_second : aw_lane_q;
+  assign axi_wdata32 = aw_hi_sel ? wdata64_q[63:32] : wdata64_q[31:0];
+  assign axi_wstrb32 = aw_hi_sel ? wstrb8_q[7:4]    : wstrb8_q[3:0];
 
   assign read_first = ar_valid_i && ar_ready_o;
   assign read_second = rd_active_q;
@@ -112,29 +109,25 @@ module g6lc_net_axi_slave32 #(
   // complete with SLVERR below.
   // Constant byte-lane muxes replace dynamic shift-by-multiply (* 8),
   // and aligned 64-bit second-beat addressing replaces 16-bit +4 adders.
-  always_comb begin
-    unique case (read_addr[1:0])
-      2'd0: axi_rdshift32 = reg_rdata_i;
-      2'd1: axi_rdshift32 = {8'h0,  reg_rdata_i[31:8]};
-      2'd2: axi_rdshift32 = {16'h0, reg_rdata_i[31:16]};
-      default: axi_rdshift32 = {24'h0, reg_rdata_i[31:24]};
-    endcase
-    unique case (ar_size_i)
-      3'd0: axi_rdsel32 = {24'h0, axi_rdshift32[7:0]};
-      3'd1: axi_rdsel32 = {16'h0, axi_rdshift32[15:0]};
-      default: axi_rdsel32 = reg_rdata_i;
-    endcase
-    unique case (read_addr[2:0])
-      3'd0: axi_rdata64 = {32'h0, axi_rdsel32};
-      3'd1: axi_rdata64 = {24'h0, axi_rdsel32, 8'h0};
-      3'd2: axi_rdata64 = {16'h0, axi_rdsel32, 16'h0};
-      3'd3: axi_rdata64 = {8'h0,  axi_rdsel32, 24'h0};
-      3'd4: axi_rdata64 = {axi_rdsel32, 32'h0};
-      3'd5: axi_rdata64 = {axi_rdsel32[23:0], 40'h0};
-      3'd6: axi_rdata64 = {axi_rdsel32[15:0], 48'h0};
-      default: axi_rdata64 = {axi_rdsel32[7:0], 56'h0};
-    endcase
-  end
+  // H-RL3 algebraic cancellation: right-shift by read_addr[1:0], mask by
+  // ar_size_i, and left-shift by read_addr[2:0] reduces identically to a
+  // 4-bit byte-enable mask plus a single read_addr[2] 32-bit lane swap
+  // (exact for all naturally-aligned legal accesses; ar_bad returns SLVERR).
+  wire [3:0] rd_be_b = (read_addr[1:0] == 2'd0) ? 4'b0001 :
+                       (read_addr[1:0] == 2'd1) ? 4'b0010 :
+                       (read_addr[1:0] == 2'd2) ? 4'b0100 : 4'b1000;
+  wire [3:0] rd_be_h = read_addr[1] ? 4'b1100 : 4'b0011;
+  wire [3:0] rd_be   = (ar_size_i == 3'd0) ? rd_be_b :
+                       (ar_size_i == 3'd1) ? rd_be_h : 4'b1111;
+  wire [31:0] rd_masked32 = {
+      rd_be[3] ? reg_rdata_i[31:24] : 8'h0,
+      rd_be[2] ? reg_rdata_i[23:16] : 8'h0,
+      rd_be[1] ? reg_rdata_i[15:8]  : 8'h0,
+      rd_be[0] ? reg_rdata_i[7:0]   : 8'h0
+  };
+  assign axi_rdshift32 = rd_masked32;
+  assign axi_rdsel32   = rd_masked32;
+  assign axi_rdata64   = read_addr[2] ? {rd_masked32, 32'h0} : {32'h0, rd_masked32};
   assign ar_wide = ar_size_i == 3'd3;
   assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd3 ||
                   (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
