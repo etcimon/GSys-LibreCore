@@ -545,8 +545,8 @@ assign mem_req_o            = core_req_i[0];
       logic [1:0]                       inv_settle;
     } inv_ot_t;
 
-    ot_entry_t ar_ot_q[OT_MAX], ar_ot_d[OT_MAX];
-    ot_entry_t aw_ot_q[OT_MAX], aw_ot_d[OT_MAX];
+    ot_entry_t ar_ot_q[OT_MAX];
+    ot_entry_t aw_ot_q[OT_MAX];
     inv_ot_t   inv_ot_q[OT_MAX], inv_ot_d[OT_MAX];
     // r127: the outstanding-transaction counters have no functional reader
     // (slot occupancy comes from the slot valid bits; these feed only
@@ -580,31 +580,53 @@ assign mem_req_o            = core_req_i[0];
     coh_inval_t [NC-1:0] inv_bus_o;
     logic [NC-1:0]   inv_bus_ready;
 
-    // A38/A140: independent per-core flat genvar hazard reductions using direct
-    // line bit-slices (eliminates function-call billing on coh_line_tag).
+    // A38/A140/H-PT3: independent per-core flat genvar hazard reductions using
+    // direct line bit-slices and parallel 16-bit chunk equality trees.
     localparam int unsigned HUB_LINE_OFF = $clog2(LINE_BYTES);
+    localparam int unsigned HUB_LTAG_W   = 56 - HUB_LINE_OFF;
+    localparam int unsigned HUB_LCHUNKS  = (HUB_LTAG_W + 15) / 16;
     for (genvar c = 0; c < NC; c++) begin : gen_ar_hazards
       logic [55:0]       ar_line_c;
       logic [NC-1:0]     wr_in_hit;
       logic [OT_MAX-1:0] same_id_s, wr_ot_hit, inv_ot_hit;
+      logic [3:0]        hld_eq_c;
       assign ar_line_c = {core_req_i[c].ar.addr[55:HUB_LINE_OFF], {HUB_LINE_OFF{1'b0}}};
       for (genvar c2 = 0; c2 < NC; c2++) begin : gen_wr_in
-        assign wr_in_hit[c2] = core_req_i[c2].aw_valid &&
-            (core_req_i[c2].aw.addr[55:HUB_LINE_OFF] == core_req_i[c].ar.addr[55:HUB_LINE_OFF]);
+        logic [HUB_LCHUNKS-1:0] wi_eq;
+        for (genvar gc = 0; gc < HUB_LCHUNKS; gc++) begin : gen_wieq
+          localparam int unsigned LO = HUB_LINE_OFF + gc * 16;
+          localparam int unsigned HI = ((LO + 15) <= 55) ? (LO + 15) : 55;
+          assign wi_eq[gc] = (core_req_i[c2].aw.addr[HI:LO] == core_req_i[c].ar.addr[HI:LO]);
+        end
+        assign wr_in_hit[c2] = core_req_i[c2].aw_valid && (&wi_eq);
       end
       for (genvar s = 0; s < OT_MAX; s++) begin : gen_ot_cmp
+        logic [HUB_LCHUNKS-1:0] wo_eq;
+        logic [3:0]             io_eq;
+        for (genvar gc = 0; gc < HUB_LCHUNKS; gc++) begin : gen_woeq
+          localparam int unsigned LO = HUB_LINE_OFF + gc * 16;
+          localparam int unsigned HI = ((LO + 15) <= 55) ? (LO + 15) : 55;
+          assign wo_eq[gc] = (aw_ot_q[s].line_addr[HI:LO] == core_req_i[c].ar.addr[HI:LO]);
+        end
+        assign io_eq[0] = (ar_ot_q[s].line_addr[15:0]  == inv_bus_o[c].line_addr[15:0]);
+        assign io_eq[1] = (ar_ot_q[s].line_addr[31:16] == inv_bus_o[c].line_addr[31:16]);
+        assign io_eq[2] = (ar_ot_q[s].line_addr[47:32] == inv_bus_o[c].line_addr[47:32]);
+        assign io_eq[3] = (ar_ot_q[s].line_addr[55:48] == inv_bus_o[c].line_addr[55:48]);
         assign same_id_s[s] = ar_ot_q[s].valid && (ar_ot_q[s].core == CID_W'(c)) &&
             (ar_ot_q[s].orig_id == core_req_i[c].ar.id);
-        assign wr_ot_hit[s] = aw_ot_q[s].valid &&
-            (aw_ot_q[s].line_addr[55:HUB_LINE_OFF] == core_req_i[c].ar.addr[55:HUB_LINE_OFF]);
+        assign wr_ot_hit[s] = aw_ot_q[s].valid && (&wo_eq);
         assign inv_ot_hit[s] = ar_ot_q[s].valid && (ar_ot_q[s].core == CID_W'(c)) &&
-            inv_bus_o[c].valid && (ar_ot_q[s].line_addr == inv_bus_o[c].line_addr);
+            inv_bus_o[c].valid && (&io_eq);
       end
+      assign hld_eq_c[0] = (ar_line_c[15:0]  == inv_bus_o[c].line_addr[15:0]);
+      assign hld_eq_c[1] = (ar_line_c[31:16] == inv_bus_o[c].line_addr[31:16]);
+      assign hld_eq_c[2] = (ar_line_c[47:32] == inv_bus_o[c].line_addr[47:32]);
+      assign hld_eq_c[3] = (ar_line_c[55:48] == inv_bus_o[c].line_addr[55:48]);
       assign ar_same_id_live[c] = |same_id_s;
       assign ar_wr_line_live[c] = (|wr_in_hit) | (|wr_ot_hit);
       assign inv_fill_hold[c]   = (|inv_ot_hit) ||
           (ar_hold_q && (ar_hold_owner_q == CID_W'(c)) &&
-           inv_bus_o[c].valid && (ar_line_c == inv_bus_o[c].line_addr));
+           inv_bus_o[c].valid && (&hld_eq_c));
     end
 
     // M1c: an offered AW colliding on line with a live AW slot of the same
@@ -671,14 +693,31 @@ assign mem_req_o            = core_req_i[0];
     logic [OT_MAX-1:0] aw_free_oh_q;
     logic [OT_W-1:0]   ar_free_enc_q, aw_free_enc_q;
     logic              any_free_slot_q, two_free_slots_q;
-    // A118: ar_free_slot already equals ar_hold_q ? ar_hold_slot_q : ar_free_enc_q
-    // (pure flop), and ar_grant marks ar_free_slot occupied whether accepted
-    // (ar_ot_d[ar_free_slot].valid=1) or stalled (ar_hold_next=1).
+    // A118/H-PT1/H-PT2: standalone per-slot 1-bit event strobes & next-valid
+    // equations for AR and AW OT tables (shared by slot_used_next and gen_aw_ot_ff).
+    logic [OT_MAX-1:0] aw_b_held_fire_v, aw_r_held_fire_v, aw_r_held_last_v;
+    logic [OT_MAX-1:0] aw_b_done_next_v, aw_free_now_v;
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_used_next
-      logic ar_slot_is_s;
-      assign ar_slot_is_s = (ar_free_slot == OT_W'(s));
-      assign slot_used_next[s] = ar_ot_d[s].valid | aw_ot_d[s].valid |
-          (ar_grant && ar_slot_is_s);
+      logic ar_slot_is_s, ar_free_now, ar_v_next, aw_v_next;
+      logic [NC-1:0] bh_hit_c, rh_hit_c, rhl_hit_c;
+      for (genvar c = 0; c < NC; c++) begin : gen_hfree
+        assign bh_hit_c[c]  = held_found[c] && (held_slot[c] == OT_W'(s)) && core_req_i[c].b_ready;
+        assign rh_hit_c[c]  = r_held_found[c] && (r_held_slot[c] == OT_W'(s)) && core_req_i[c].r_ready;
+        assign rhl_hit_c[c] = rh_hit_c[c] && aw_ot_q[s].r_last;
+      end
+      assign ar_slot_is_s        = (ar_free_slot == OT_W'(s));
+      assign ar_free_now         = mem_resp_i.r_valid && r_ar_fire_p[s] && mem_resp_i.r.last;
+      assign ar_v_next           = (ar_ot_q[s].valid && !ar_free_now) || (ar_grant && ar_slot_is_s);
+      assign aw_b_held_fire_v[s] = |bh_hit_c;
+      assign aw_r_held_fire_v[s] = |rh_hit_c;
+      assign aw_r_held_last_v[s] = |rhl_hit_c;
+      assign aw_b_done_next_v[s] = aw_ot_q[s].b_done ||
+                                   ((aw_b_held_fire_v[s] || b_fire_p[s]) && aw_ot_q[s].expect_r);
+      assign aw_free_now_v[s]    = ((aw_b_held_fire_v[s] || b_fire_p[s]) && !aw_ot_q[s].expect_r) ||
+                                   ((aw_r_held_last_v[s] || (mem_resp_i.r_valid && r_aw_fire_p[s])) &&
+                                    aw_b_done_next_v[s]);
+      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant && aw_free_oh[s]);
+      assign slot_used_next[s]   = ar_v_next | aw_v_next;
     end
     assign free_vec_next = ~slot_used_next;
     assign any_free_next = |free_vec_next;
@@ -907,11 +946,17 @@ assign mem_req_o            = core_req_i[0];
     end
 
     // Combinational grant eligibility (A38 standalone continuous assigns)
+    // H-PT2: direct one-hot dot-product off aw_win_oh eliminates aw_winner
+    // binary encode and dynamic 250b core_req_i[aw_winner] indexing on L920.
     logic aw_grant, ar_grant;
     logic aw_fire, ar_fire, w_fire, b_fire, r_fire;
+    logic [NC-1:0] core_aw_may_inv;
+    for (genvar c = 0; c < NC; c++) begin : gen_aw_minv
+      assign core_aw_may_inv[c] = core_req_i[c].aw.cache[1] ||
+          (|core_req_i[c].aw.atop) || core_req_i[c].aw.lock;
+    end
     logic aw_may_invalidate;
-    assign aw_may_invalidate = core_req_i[aw_winner].aw.cache[1] ||
-        (|core_req_i[aw_winner].aw.atop) || core_req_i[aw_winner].aw.lock;
+    assign aw_may_invalidate = |(aw_win_oh & core_aw_may_inv);
 `ifdef G6LC_MUT_HUB_SINGLE_W_OWNER
     assign aw_grant = (aw_hold_q || (|aw_req && !aw_ot_full && aw_have_free && !w_busy_q &&
                                      !(aw_may_invalidate && inv_pend_valid_q))) &&
@@ -959,9 +1004,6 @@ assign mem_req_o            = core_req_i[0];
       aw_ot_cnt_d = aw_ot_cnt_q;
       //pragma translate_on
       wq_pop      = 1'b0;
-      for (int unsigned s = 0; s < OT_MAX; s++) begin
-        aw_ot_d[s] = aw_ot_q[s];
-      end
       for (int unsigned c = 0; c < NC; c++) begin
         b_offer_slot[c] = '0;
         core_resp_o[c] = '0;
@@ -988,16 +1030,6 @@ assign mem_req_o            = core_req_i[0];
         //pragma translate_off
         aw_ot_cnt_d = aw_ot_cnt_q + 1'b1;
         //pragma translate_on
-        aw_ot_d[aw_free_slot].valid    = 1'b1;
-        // AXI ATOP[5]=1 ⇒ R beat with AW id (load/swap/compare)
-        aw_ot_d[aw_free_slot].expect_r = core_req_i[aw_winner].aw.atop[5];
-        aw_ot_d[aw_free_slot].b_done   = 1'b0;
-        aw_ot_d[aw_free_slot].core     = aw_winner;
-        aw_ot_d[aw_free_slot].orig_id  = core_req_i[aw_winner].aw.id;
-        aw_ot_d[aw_free_slot].line_addr =
-            coh_line_tag(core_req_i[aw_winner].aw.addr, LINE_BYTES);
-        aw_ot_d[aw_free_slot].b_held     = 1'b0;
-        aw_ot_d[aw_free_slot].r_held     = 1'b0;
       end
 
       // ---- AR path (independent of AW) — same valid/ready split ----
@@ -1045,12 +1077,7 @@ assign mem_req_o            = core_req_i[0];
           if (core_req_i[c].b_ready) begin
             b_fire = 1'b1;
             b_completed[held_slot[c]] = 1'b1;
-            aw_ot_d[held_slot[c]].b_held = 1'b0;
-            if (aw_ot_q[held_slot[c]].expect_r) begin
-              // Keep slot until ATOP R is forwarded (amos injects R after B)
-              aw_ot_d[held_slot[c]].b_done = 1'b1;
-            end else begin
-              aw_ot_d[held_slot[c]].valid = 1'b0;
+            if (!aw_ot_q[held_slot[c]].expect_r) begin
               //pragma translate_off
               if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
               //pragma translate_on
@@ -1060,14 +1087,9 @@ assign mem_req_o            = core_req_i[0];
       end
 
       // ---- B response demux by OT slot id; restore original core id ----
-      // r127v: the (slot -> core) binding and fast/park/fire decisions were
-      // computed in the b_*_p always_comb above; here only constant-index
-      // per-core/per-slot writes remain.
       mem_req_o.b_ready = b_ready_p;
       for (int unsigned c = 0; c < NC; c++) begin
         if (!held_found[c] && b_fwd_c[c]) begin
-          // Fast path: obligation already delivered and settled (or the
-          // write carried none) -- forward B with no added latency.
           b_offer_slot[c]       = b_fwd_slot_c[c];
           core_resp_o[c].b_valid = 1'b1;
           core_resp_o[c].b.id    = b_fwd_orig_c[c];
@@ -1076,21 +1098,10 @@ assign mem_req_o            = core_req_i[0];
         end
       end
       for (int unsigned s = 0; s < OT_MAX; s++) begin
-        if (b_park_p[s]) begin
-          // Park the response: consume it from memory (resp/user captured)
-          // and replay it once the invalidation has been applied.
-          aw_ot_d[s].b_held = 1'b1;
-          aw_ot_d[s].b_resp = mem_resp_i.b.resp;
-          aw_ot_d[s].b_user = mem_resp_i.b.user;
-        end
         if (b_fire_p[s]) begin
           b_fire = 1'b1;
           b_completed[s] = 1'b1;
-          if (aw_ot_q[s].expect_r) begin
-            // Keep slot until ATOP R is forwarded (amos injects R after B)
-            aw_ot_d[s].b_done = 1'b1;
-          end else begin
-            aw_ot_d[s].valid = 1'b0;
+          if (!aw_ot_q[s].expect_r) begin
             //pragma translate_off
             if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
             //pragma translate_on
@@ -1099,14 +1110,6 @@ assign mem_req_o            = core_req_i[0];
       end
 
       // ---- Held-R presentation ----
-      // Same replay contract as held-B: the ATOP R beat consumed while its
-      // invalidation was still in flight is offered on the first cycle the
-      // slot reports applied(); the payload is replayed verbatim with the
-      // original core id restored. Placed after the B demux so a same-cycle
-      // B handshake's b_done update is visible when the slot is freed.
-      // A replayed beat takes the port over a fresh R to the same core —
-      // otherwise a second hart's fill stream could starve it indefinitely
-      // while the ATOP's hart waits for completion.
       for (int unsigned c = 0; c < NC; c++) begin
         if (r_held_found[c]) begin
           core_resp_o[c].r_valid = 1'b1;
@@ -1115,28 +1118,19 @@ assign mem_req_o            = core_req_i[0];
           core_resp_o[c].r.last  = aw_ot_q[r_held_slot[c]].r_last;
           core_resp_o[c].r.user  = aw_ot_q[r_held_slot[c]].r_user;
           core_resp_o[c].r.id    = aw_ot_q[r_held_slot[c]].orig_id;
-          if (core_req_i[c].r_ready) begin
-            aw_ot_d[r_held_slot[c]].r_held = 1'b0;
-            if (aw_ot_q[r_held_slot[c]].r_last) begin
-              r_fire = 1'b1;
-              aw_ot_d[r_held_slot[c]].expect_r = 1'b0;
-              if (aw_ot_d[r_held_slot[c]].b_done) begin
-                aw_ot_d[r_held_slot[c]].valid = 1'b0;
-                //pragma translate_off
-                if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
-                //pragma translate_on
-              end
+          if (core_req_i[c].r_ready && aw_ot_q[r_held_slot[c]].r_last) begin
+            r_fire = 1'b1;
+            if (aw_b_done_next_v[r_held_slot[c]]) begin
+              //pragma translate_off
+              if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
+              //pragma translate_on
             end
           end
         end
       end
 
       // ---- R response demux by OT slot id; restore original core id ----
-      // Normal reads: slot in ar_ot. AXI ATOP load/swap/compare returns old
-      // data on R with the *AW* id — demux via aw_ot and free the slot here
-      // (B may already have completed; see expect_r above).
       if (mem_resp_i.r_valid) begin
-        // r127v: binding/arm/fire decisions from the r_*_p always_comb above.
         mem_req_o.r_ready = r_ready_p;
         for (int unsigned c = 0; c < NC; c++) begin
           if (!r_held_found[c] && r_fwd_c[c]) begin
@@ -1159,26 +1153,14 @@ assign mem_req_o            = core_req_i[0];
           end
           if (r_aw_fire_p[s]) begin
             r_fire = 1'b1;
-            aw_ot_d[s].expect_r = 1'b0;
-            if (aw_ot_d[s].b_done) begin
-              aw_ot_d[s].valid = 1'b0;
+            if (aw_b_done_next_v[s]) begin
               //pragma translate_off
               if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
               //pragma translate_on
             end
           end
-          if (r_aw_park_p[s]) begin
-            // Park the beat like B: consume it now, replay once the
-            // invalidation has been applied.
-            aw_ot_d[s].r_held  = 1'b1;
-            aw_ot_d[s].r_data  = mem_resp_i.r.data;
-            aw_ot_d[s].r_resp  = mem_resp_i.r.resp;
-            aw_ot_d[s].r_user  = mem_resp_i.r.user;
-            aw_ot_d[s].r_last  = mem_resp_i.r.last;
-          end
         end
         if (!(|r_ar_hit_p) && !(|r_aw_hit_p)) begin
-          // Safety: free the mem response so a bad id cannot hang the interconnect
           mem_req_o.r_ready = 1'b1;
         end
       end
@@ -1261,7 +1243,6 @@ assign mem_req_o            = core_req_i[0];
         aw_ot_cnt_q <= '0;
         //pragma translate_on
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          aw_ot_q[s]  <= '0;
           inv_ot_q[s] <= '0;
           b_predecessors_q[s] <= '0;
         end
@@ -1297,7 +1278,6 @@ assign mem_req_o            = core_req_i[0];
         aw_ot_cnt_q <= aw_ot_cnt_d;
         //pragma translate_on
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          aw_ot_q[s]  <= aw_ot_d[s];
           inv_ot_q[s] <= inv_ot_d[s];
           b_predecessors_q[s] <= b_predecessors_d[s];
         end
@@ -1346,8 +1326,9 @@ assign mem_req_o            = core_req_i[0];
       end
     end
 
-    // H-PT1/H-PT2: standalone row-local genvar AR OT slots
+    // H-PT1/H-PT2: standalone row-local genvar AR & AW OT slots
     wire [55:0] ar_win_ltag = coh_line_tag(core_req_i[ar_winner].ar.addr, LINE_BYTES);
+    wire [55:0] aw_win_ltag = coh_line_tag(core_req_i[aw_winner].aw.addr, LINE_BYTES);
     for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_ar_ot_ff
       wire ar_alloc_s = ar_fire && (ar_free_slot == OT_W'(gs));
       wire ar_free_s  = mem_resp_i.r_valid && r_ar_fire_p[gs] && mem_resp_i.r.last;
@@ -1361,6 +1342,45 @@ assign mem_req_o            = core_req_i[0];
           ar_ot_q[gs].core      <= ar_win_core;
           ar_ot_q[gs].orig_id   <= core_req_i[ar_winner].ar.id;
           ar_ot_q[gs].line_addr <= ar_win_ltag;
+        end
+      end
+
+      wire aw_alloc_s  = aw_fire && aw_free_oh[gs];
+      wire aw_r_fast_s = mem_resp_i.r_valid && r_aw_fire_p[gs];
+      wire aw_r_park_s = mem_resp_i.r_valid && r_aw_park_p[gs];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_ot_row
+        if (!rst_ni) begin
+          aw_ot_q[gs] <= '0;
+        end else if (aw_alloc_s) begin
+          aw_ot_q[gs].valid     <= 1'b1;
+          aw_ot_q[gs].expect_r  <= core_req_i[aw_winner].aw.atop[5];
+          aw_ot_q[gs].b_done    <= 1'b0;
+          aw_ot_q[gs].core      <= aw_winner;
+          aw_ot_q[gs].orig_id   <= core_req_i[aw_winner].aw.id;
+          aw_ot_q[gs].line_addr <= aw_win_ltag;
+          aw_ot_q[gs].b_held    <= 1'b0;
+          aw_ot_q[gs].r_held    <= 1'b0;
+        end else begin
+          if (aw_b_held_fire_v[gs]) aw_ot_q[gs].b_held <= 1'b0;
+          if (b_park_p[gs]) begin
+            aw_ot_q[gs].b_held <= 1'b1;
+            aw_ot_q[gs].b_resp <= mem_resp_i.b.resp;
+            aw_ot_q[gs].b_user <= mem_resp_i.b.user;
+          end
+          if ((aw_b_held_fire_v[gs] || b_fire_p[gs]) && aw_ot_q[gs].expect_r)
+            aw_ot_q[gs].b_done <= 1'b1;
+          if (aw_r_held_fire_v[gs]) aw_ot_q[gs].r_held <= 1'b0;
+          if (aw_r_park_s) begin
+            aw_ot_q[gs].r_held <= 1'b1;
+            aw_ot_q[gs].r_data <= mem_resp_i.r.data;
+            aw_ot_q[gs].r_resp <= mem_resp_i.r.resp;
+            aw_ot_q[gs].r_user <= mem_resp_i.r.user;
+            aw_ot_q[gs].r_last <= mem_resp_i.r.last;
+          end
+          if (aw_r_held_last_v[gs] || aw_r_fast_s)
+            aw_ot_q[gs].expect_r <= 1'b0;
+          if (aw_free_now_v[gs])
+            aw_ot_q[gs].valid <= 1'b0;
         end
       end
     end
