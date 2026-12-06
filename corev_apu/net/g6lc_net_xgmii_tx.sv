@@ -1,11 +1,16 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
-// Lane-aware XGMII transmit adapter for the first-party wide wire stream.
-// FO4-optimized (Rank-0, A118/Tree 5): exploits the IEEE 802.3 10GbE XGMII
-// invariant that START may only begin in lane 0 or lane 4, collapsing the
-// 8-step serial lane loop into two parallel 4-lane column blocks (col0, col1)
-// with parallel 4-byte lookahead and priority-encoded EOF detection.
+// 2-stage Plan -> Emit lane-aware XGMII transmit adapter
+// (ALGORITHMS-EXPERTS Part XII / A118 / A120):
+//   Stage 0 (Plan, narrow control only): reads an 8-bit parallel EOF window
+//     at pack_rd_ptr_q, resolves IEEE 802.3 column 0 and column 1 macro-modes
+//     and byte consumption (c0_cons, c1_cons) without touching 64-bit data.
+//   Stage 1 (Emit, registered output formatter): reads pack_data_mem in
+//     parallel off registered s1_rd0_q / s1_rd1_q and formats xgmii_txd_o /
+//     xgmii_txc_o through constant 4-lane muxes.
+//   Pack buffer headroom (PackDepth - 16) guarantees Stage 1 reads are never
+//   overwritten by incoming fifo_pop writes while in flight.
 
 module g6lc_net_xgmii_tx #(
   parameter integer LogDepth = 7,
@@ -33,6 +38,22 @@ module g6lc_net_xgmii_tx #(
   localparam logic [7:0] XGMII_START = 8'hfb;
   localparam logic [7:0] XGMII_TERM  = 8'hfd;
   localparam logic [7:0] XGMII_ERROR = 8'hfe;
+
+  // 4-bit column emit macro-codes (shared between Plan and Emit stages):
+  localparam logic [3:0] M_IDLE     = 4'd0;  // I I I I
+  localparam logic [3:0] M_TERM0    = 4'd1;  // T I I I
+  localparam logic [3:0] M_DATA4    = 4'd2;  // D0 D1 D2 D3
+  localparam logic [3:0] M_EOF0     = 4'd3;  // D0 T  I  I
+  localparam logic [3:0] M_EOF1     = 4'd4;  // D0 D1 T  I
+  localparam logic [3:0] M_EOF2     = 4'd5;  // D0 D1 D2 T
+  localparam logic [3:0] M_ERR0     = 4'd6;  // E  T  I  I
+  localparam logic [3:0] M_ERR1     = 4'd7;  // D0 E  T  I
+  localparam logic [3:0] M_ERR2     = 4'd8;  // D0 D1 E  T
+  localparam logic [3:0] M_ERR3     = 4'd9;  // D0 D1 D2 E
+  localparam logic [3:0] M_START4   = 4'd10; // S  D1 D2 D3
+  localparam logic [3:0] M_ST_EOF0  = 4'd11; // S  T  I  I
+  localparam logic [3:0] M_ST_EOF1  = 4'd12; // S  D1 T  I
+  localparam logic [3:0] M_ST_EOF2  = 4'd13; // S  D1 D2 T
 
   logic [69:0] fifo_dst_data;
   logic fifo_dst_valid, fifo_dst_ready;
@@ -84,55 +105,36 @@ module g6lc_net_xgmii_tx #(
   logic [3:0] gap_left_q;
   logic underflow_q, protocol_error_q, in_frame_q;
 
-  assign fifo_dst_ready = (pack_count_q <= 6'(PackDepth-8));
+  // Keep 16B headroom (8B incoming beat + 8B in Stage-1 Emit read)
+  assign fifo_dst_ready = (pack_count_q <= 6'(PackDepth-16));
   assign underflow_o = underflow_q;
   assign protocol_error_o = protocol_error_q;
 
-  // Column-0 state -> intermediate state -> Column-1 state -> next registered state.
-  // Because START is only legal at lane 0 or lane 4, a 4-lane column never
-  // transitions Gap -> Active mid-column and never has >1 START; at most 1 EOF
-  // occurs per 4-lane column for any legal Ethernet frame (min 64B + 8B preamble).
-  logic [31:0] col0_txd, col1_txd;
-  logic [3:0]  col0_txc, col1_txc;
-  logic        c0_active, c0_term, c0_udf;
-  logic [1:0]  c0_mod, c0_dic;
-  logic [3:0]  c0_gap;
-  logic [2:0]  c0_cons;
+  // ---- Stage 0 (Plan): 8-bit parallel EOF window + narrow column control ----
+  wire [7:0] eof_win = {
+    pack_eof_mem[pack_rd_ptr_q + 5'd7], pack_eof_mem[pack_rd_ptr_q + 5'd6],
+    pack_eof_mem[pack_rd_ptr_q + 5'd5], pack_eof_mem[pack_rd_ptr_q + 5'd4],
+    pack_eof_mem[pack_rd_ptr_q + 5'd3], pack_eof_mem[pack_rd_ptr_q + 5'd2],
+    pack_eof_mem[pack_rd_ptr_q + 5'd1], pack_eof_mem[pack_rd_ptr_q]
+  };
+  wire [3:0] e0 = eof_win[3:0];
 
-  logic        c1_active, c1_term, c1_udf;
-  logic [1:0]  c1_mod, c1_dic;
-  logic [3:0]  c1_gap;
-  logic [2:0]  c1_cons;
+  logic [3:0] c0_mode, c1_mode;
+  logic       c0_active, c0_term, c0_udf;
+  logic [1:0] c0_mod, c0_dic;
+  logic [3:0] c0_gap;
+  logic [2:0] c0_cons;
 
-  // Parallel 4-byte lookahead for column 0 (at pack_rd_ptr_q) and column 1 (at pack_rd_ptr_q + c0_cons)
-  logic [7:0] d0_0, d0_1, d0_2, d0_3;
-  logic [3:0] e0;
-  logic [7:0] d1_0, d1_1, d1_2, d1_3;
-  logic [3:0] e1;
-  wire [4:0] rd1_ptr = pack_rd_ptr_q + {2'b00, c0_cons};
-  wire [5:0] c0_cnt_after = pack_count_q - {3'b000, c0_cons};
+  logic       c1_active, c1_term, c1_udf;
+  logic [1:0] c1_mod, c1_dic;
+  logic [3:0] c1_gap;
+  logic [2:0] c1_cons;
 
-  assign d0_0 = pack_data_mem[pack_rd_ptr_q];
-  assign d0_1 = pack_data_mem[pack_rd_ptr_q + 5'd1];
-  assign d0_2 = pack_data_mem[pack_rd_ptr_q + 5'd2];
-  assign d0_3 = pack_data_mem[pack_rd_ptr_q + 5'd3];
-  assign e0   = {pack_eof_mem[pack_rd_ptr_q + 5'd3], pack_eof_mem[pack_rd_ptr_q + 5'd2],
-                 pack_eof_mem[pack_rd_ptr_q + 5'd1], pack_eof_mem[pack_rd_ptr_q]};
-
-  assign d1_0 = pack_data_mem[rd1_ptr];
-  assign d1_1 = pack_data_mem[rd1_ptr + 5'd1];
-  assign d1_2 = pack_data_mem[rd1_ptr + 5'd2];
-  assign d1_3 = pack_data_mem[rd1_ptr + 5'd3];
-  assign e1   = {pack_eof_mem[rd1_ptr + 5'd3], pack_eof_mem[rd1_ptr + 5'd2],
-                 pack_eof_mem[rd1_ptr + 5'd1], pack_eof_mem[rd1_ptr]};
-
-  // Column 0 (lanes 0..3)
-  always_comb begin
+  always_comb begin : p_col0_plan
     logic [2:0] avail0;
     logic [3:0] ifg0;
     logic [1:0] end_mod0;
-    col0_txd = {4{XGMII_IDLE}};
-    col0_txc = 4'hf;
+    c0_mode   = M_IDLE;
     c0_active = tx_active_q;
     c0_term   = term_pending_q;
     c0_mod    = frame_mod_q;
@@ -146,99 +148,76 @@ module g6lc_net_xgmii_tx #(
 
     if (tx_active_q) begin
       if (avail0 == 3'd0) begin
-        col0_txd[7:0] = XGMII_ERROR;
-        c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0;
-        col0_txd[15:8] = XGMII_TERM;
-        c0_gap = 4'd9; // 12 - 3 remaining gap lanes in col0
+        c0_mode = M_ERR0; c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0; c0_gap = 4'd9;
       end else if (e0[0]) begin
-        col0_txd[7:0] = d0_0; col0_txc[0] = 1'b0;
-        end_mod0 = frame_mod_q + 2'd1;
-        ifg0 = dic_ifg(end_mod0, dic_q);
-        c0_dic = dic_next_value(end_mod0, dic_q);
-        col0_txd[15:8] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0;
-        c0_gap = ifg0 - 4'd3; c0_cons = 3'd1;
+        end_mod0 = frame_mod_q + 2'd1; ifg0 = dic_ifg(end_mod0, dic_q);
+        c0_mode = M_EOF0; c0_dic = dic_next_value(end_mod0, dic_q);
+        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0; c0_gap = ifg0 - 4'd3; c0_cons = 3'd1;
       end else if (avail0 == 3'd1) begin
-        col0_txd[7:0] = d0_0; col0_txc[0] = 1'b0;
-        col0_txd[15:8] = XGMII_ERROR; col0_txd[23:16] = XGMII_TERM;
-        c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0;
+        c0_mode = M_ERR1; c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0;
         c0_mod = frame_mod_q + 2'd1; c0_gap = 4'd10; c0_cons = 3'd1;
       end else if (e0[1]) begin
-        col0_txd[15:0] = {d0_1, d0_0}; col0_txc[1:0] = 2'b00;
-        end_mod0 = frame_mod_q + 2'd2;
-        ifg0 = dic_ifg(end_mod0, dic_q);
-        c0_dic = dic_next_value(end_mod0, dic_q);
-        col0_txd[23:16] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0;
-        c0_gap = ifg0 - 4'd2; c0_cons = 3'd2;
+        end_mod0 = frame_mod_q + 2'd2; ifg0 = dic_ifg(end_mod0, dic_q);
+        c0_mode = M_EOF1; c0_dic = dic_next_value(end_mod0, dic_q);
+        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0; c0_gap = ifg0 - 4'd2; c0_cons = 3'd2;
       end else if (avail0 == 3'd2) begin
-        col0_txd[15:0] = {d0_1, d0_0}; col0_txc[1:0] = 2'b00;
-        col0_txd[23:16] = XGMII_ERROR; col0_txd[31:24] = XGMII_TERM;
-        c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0;
+        c0_mode = M_ERR2; c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b0;
         c0_mod = frame_mod_q + 2'd2; c0_gap = 4'd11; c0_cons = 3'd2;
       end else if (e0[2]) begin
-        col0_txd[23:0] = {d0_2, d0_1, d0_0}; col0_txc[2:0] = 3'b000;
-        end_mod0 = frame_mod_q + 2'd3;
-        ifg0 = dic_ifg(end_mod0, dic_q);
-        c0_dic = dic_next_value(end_mod0, dic_q);
-        col0_txd[31:24] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0;
-        c0_gap = ifg0 - 4'd1; c0_cons = 3'd3;
+        end_mod0 = frame_mod_q + 2'd3; ifg0 = dic_ifg(end_mod0, dic_q);
+        c0_mode = M_EOF2; c0_dic = dic_next_value(end_mod0, dic_q);
+        c0_active = 1'b0; c0_term = 1'b0; c0_mod = end_mod0; c0_gap = ifg0 - 4'd1; c0_cons = 3'd3;
       end else if (avail0 == 3'd3) begin
-        col0_txd[23:0] = {d0_2, d0_1, d0_0}; col0_txc[2:0] = 3'b000;
-        col0_txd[31:24] = XGMII_ERROR;
-        c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b1;
+        c0_mode = M_ERR3; c0_udf = 1'b1; c0_active = 1'b0; c0_term = 1'b1;
         c0_mod = frame_mod_q + 2'd3; c0_gap = 4'd12; c0_cons = 3'd3;
       end else if (e0[3]) begin
-        col0_txd = {d0_3, d0_2, d0_1, d0_0}; col0_txc = 4'h0;
-        end_mod0 = frame_mod_q; // +4 mod 4 == 0
-        ifg0 = dic_ifg(end_mod0, dic_q);
-        c0_dic = dic_next_value(end_mod0, dic_q);
-        c0_active = 1'b0; c0_term = 1'b1; c0_mod = end_mod0;
-        c0_gap = ifg0; c0_cons = 3'd4;
+        ifg0 = dic_ifg(frame_mod_q, dic_q);
+        c0_mode = M_DATA4; c0_dic = dic_next_value(frame_mod_q, dic_q);
+        c0_active = 1'b0; c0_term = 1'b1; c0_gap = ifg0; c0_cons = 3'd4;
       end else begin
-        col0_txd = {d0_3, d0_2, d0_1, d0_0}; col0_txc = 4'h0;
-        c0_active = 1'b1; c0_cons = 3'd4;
+        c0_mode = M_DATA4; c0_active = 1'b1; c0_cons = 3'd4;
       end
     end else if (gap_left_q != 4'd0) begin
-      if (term_pending_q) col0_txd[7:0] = XGMII_TERM;
+      c0_mode = term_pending_q ? M_TERM0 : M_IDLE;
       c0_term = 1'b0;
       c0_gap  = (gap_left_q > 4'd4) ? (gap_left_q - 4'd4) : 4'd0;
     end else if (pack_count_q >= 6'(StartWatermarkBytes)) begin
-      // Lane 0 START; lanes 1..3 carry frame bytes 1..3 (watermark >= 16 guarantees avail >= 4)
-      col0_txd[7:0] = XGMII_START; col0_txc[0] = 1'b1;
       if (e0[0]) begin
         ifg0 = dic_ifg(2'd1, dic_q); c0_dic = dic_next_value(2'd1, dic_q);
-        col0_txd[15:8] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd1; c0_gap = ifg0 - 4'd3; c0_cons = 3'd1;
+        c0_mode = M_ST_EOF0; c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd1; c0_gap = ifg0 - 4'd3; c0_cons = 3'd1;
       end else if (e0[1]) begin
-        col0_txd[15:8] = d0_1; col0_txc[1] = 1'b0;
         ifg0 = dic_ifg(2'd2, dic_q); c0_dic = dic_next_value(2'd2, dic_q);
-        col0_txd[23:16] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd2; c0_gap = ifg0 - 4'd2; c0_cons = 3'd2;
+        c0_mode = M_ST_EOF1; c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd2; c0_gap = ifg0 - 4'd2; c0_cons = 3'd2;
       end else if (e0[2]) begin
-        col0_txd[23:8] = {d0_2, d0_1}; col0_txc[2:1] = 2'b00;
         ifg0 = dic_ifg(2'd3, dic_q); c0_dic = dic_next_value(2'd3, dic_q);
-        col0_txd[31:24] = XGMII_TERM;
-        c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd3; c0_gap = ifg0 - 4'd1; c0_cons = 3'd3;
+        c0_mode = M_ST_EOF2; c0_active = 1'b0; c0_term = 1'b0; c0_mod = 2'd3; c0_gap = ifg0 - 4'd1; c0_cons = 3'd3;
       end else if (e0[3]) begin
-        col0_txd[31:8] = {d0_3, d0_2, d0_1}; col0_txc[3:1] = 3'b000;
         ifg0 = dic_ifg(2'd0, dic_q); c0_dic = dic_next_value(2'd0, dic_q);
-        c0_active = 1'b0; c0_term = 1'b1; c0_mod = 2'd0; c0_gap = ifg0; c0_cons = 3'd4;
+        c0_mode = M_START4; c0_active = 1'b0; c0_term = 1'b1; c0_mod = 2'd0; c0_gap = ifg0; c0_cons = 3'd4;
       end else begin
-        col0_txd[31:8] = {d0_3, d0_2, d0_1}; col0_txc[3:1] = 3'b000;
-        c0_active = 1'b1; c0_mod = 2'd0; c0_cons = 3'd4;
+        c0_mode = M_START4; c0_active = 1'b1; c0_mod = 2'd0; c0_cons = 3'd4;
       end
     end
   end
 
-  // Column 1 (lanes 4..7)
+  // Constant-offset 5:1 mux selects column-1 4-bit EOF flags from eof_win
+  logic [3:0] e1;
   always_comb begin
+    unique case (c0_cons)
+      3'd0: e1 = eof_win[3:0];
+      3'd1: e1 = eof_win[4:1];
+      3'd2: e1 = eof_win[5:2];
+      3'd3: e1 = eof_win[6:3];
+      default: e1 = eof_win[7:4];
+    endcase
+  end
+  wire [5:0] c0_cnt_after = pack_count_q - {3'b000, c0_cons};
+
+  always_comb begin : p_col1_plan
     logic [2:0] avail1;
     logic [3:0] ifg1;
     logic [1:0] end_mod1;
-    col1_txd = {4{XGMII_IDLE}};
-    col1_txc = 4'hf;
+    c1_mode   = M_IDLE;
     c1_active = c0_active;
     c1_term   = c0_term;
     c1_mod    = c0_mod;
@@ -252,98 +231,123 @@ module g6lc_net_xgmii_tx #(
 
     if (c0_active) begin
       if (avail1 == 3'd0) begin
-        col1_txd[7:0] = XGMII_ERROR;
-        c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0;
-        col1_txd[15:8] = XGMII_TERM;
-        c1_gap = 4'd9;
+        c1_mode = M_ERR0; c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0; c1_gap = 4'd9;
       end else if (e1[0]) begin
-        col1_txd[7:0] = d1_0; col1_txc[0] = 1'b0;
-        end_mod1 = c0_mod + 2'd1;
-        ifg1 = dic_ifg(end_mod1, c0_dic);
-        c1_dic = dic_next_value(end_mod1, c0_dic);
-        col1_txd[15:8] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1;
-        c1_gap = ifg1 - 4'd3; c1_cons = 3'd1;
+        end_mod1 = c0_mod + 2'd1; ifg1 = dic_ifg(end_mod1, c0_dic);
+        c1_mode = M_EOF0; c1_dic = dic_next_value(end_mod1, c0_dic);
+        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1; c1_gap = ifg1 - 4'd3; c1_cons = 3'd1;
       end else if (avail1 == 3'd1) begin
-        col1_txd[7:0] = d1_0; col1_txc[0] = 1'b0;
-        col1_txd[15:8] = XGMII_ERROR; col1_txd[23:16] = XGMII_TERM;
-        c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0;
+        c1_mode = M_ERR1; c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0;
         c1_mod = c0_mod + 2'd1; c1_gap = 4'd10; c1_cons = 3'd1;
       end else if (e1[1]) begin
-        col1_txd[15:0] = {d1_1, d1_0}; col1_txc[1:0] = 2'b00;
-        end_mod1 = c0_mod + 2'd2;
-        ifg1 = dic_ifg(end_mod1, c0_dic);
-        c1_dic = dic_next_value(end_mod1, c0_dic);
-        col1_txd[23:16] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1;
-        c1_gap = ifg1 - 4'd2; c1_cons = 3'd2;
+        end_mod1 = c0_mod + 2'd2; ifg1 = dic_ifg(end_mod1, c0_dic);
+        c1_mode = M_EOF1; c1_dic = dic_next_value(end_mod1, c0_dic);
+        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1; c1_gap = ifg1 - 4'd2; c1_cons = 3'd2;
       end else if (avail1 == 3'd2) begin
-        col1_txd[15:0] = {d1_1, d1_0}; col1_txc[1:0] = 2'b00;
-        col1_txd[23:16] = XGMII_ERROR; col1_txd[31:24] = XGMII_TERM;
-        c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0;
+        c1_mode = M_ERR2; c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b0;
         c1_mod = c0_mod + 2'd2; c1_gap = 4'd11; c1_cons = 3'd2;
       end else if (e1[2]) begin
-        col1_txd[23:0] = {d1_2, d1_1, d1_0}; col1_txc[2:0] = 3'b000;
-        end_mod1 = c0_mod + 2'd3;
-        ifg1 = dic_ifg(end_mod1, c0_dic);
-        c1_dic = dic_next_value(end_mod1, c0_dic);
-        col1_txd[31:24] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1;
-        c1_gap = ifg1 - 4'd1; c1_cons = 3'd3;
+        end_mod1 = c0_mod + 2'd3; ifg1 = dic_ifg(end_mod1, c0_dic);
+        c1_mode = M_EOF2; c1_dic = dic_next_value(end_mod1, c0_dic);
+        c1_active = 1'b0; c1_term = 1'b0; c1_mod = end_mod1; c1_gap = ifg1 - 4'd1; c1_cons = 3'd3;
       end else if (avail1 == 3'd3) begin
-        col1_txd[23:0] = {d1_2, d1_1, d1_0}; col1_txc[2:0] = 3'b000;
-        col1_txd[31:24] = XGMII_ERROR;
-        c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b1;
+        c1_mode = M_ERR3; c1_udf = 1'b1; c1_active = 1'b0; c1_term = 1'b1;
         c1_mod = c0_mod + 2'd3; c1_gap = 4'd12; c1_cons = 3'd3;
       end else if (e1[3]) begin
-        col1_txd = {d1_3, d1_2, d1_1, d1_0}; col1_txc = 4'h0;
-        end_mod1 = c0_mod;
-        ifg1 = dic_ifg(end_mod1, c0_dic);
-        c1_dic = dic_next_value(end_mod1, c0_dic);
-        c1_active = 1'b0; c1_term = 1'b1; c1_mod = end_mod1;
-        c1_gap = ifg1; c1_cons = 3'd4;
+        ifg1 = dic_ifg(c0_mod, c0_dic);
+        c1_mode = M_DATA4; c1_dic = dic_next_value(c0_mod, c0_dic);
+        c1_active = 1'b0; c1_term = 1'b1; c1_gap = ifg1; c1_cons = 3'd4;
       end else begin
-        col1_txd = {d1_3, d1_2, d1_1, d1_0}; col1_txc = 4'h0;
-        c1_active = 1'b1; c1_cons = 3'd4;
+        c1_mode = M_DATA4; c1_active = 1'b1; c1_cons = 3'd4;
       end
     end else if (c0_gap != 4'd0) begin
-      if (c0_term) col1_txd[7:0] = XGMII_TERM;
+      c1_mode = c0_term ? M_TERM0 : M_IDLE;
       c1_term = 1'b0;
       c1_gap  = (c0_gap > 4'd4) ? (c0_gap - 4'd4) : 4'd0;
     end else if (c0_cnt_after >= 6'(StartWatermarkBytes)) begin
-      col1_txd[7:0] = XGMII_START; col1_txc[0] = 1'b1;
       if (e1[0]) begin
         ifg1 = dic_ifg(2'd1, c0_dic); c1_dic = dic_next_value(2'd1, c0_dic);
-        col1_txd[15:8] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd1; c1_gap = ifg1 - 4'd3; c1_cons = 3'd1;
+        c1_mode = M_ST_EOF0; c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd1; c1_gap = ifg1 - 4'd3; c1_cons = 3'd1;
       end else if (e1[1]) begin
-        col1_txd[15:8] = d1_1; col1_txc[1] = 1'b0;
         ifg1 = dic_ifg(2'd2, c0_dic); c1_dic = dic_next_value(2'd2, c0_dic);
-        col1_txd[23:16] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd2; c1_gap = ifg1 - 4'd2; c1_cons = 3'd2;
+        c1_mode = M_ST_EOF1; c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd2; c1_gap = ifg1 - 4'd2; c1_cons = 3'd2;
       end else if (e1[2]) begin
-        col1_txd[23:8] = {d1_2, d1_1}; col1_txc[2:1] = 2'b00;
         ifg1 = dic_ifg(2'd3, c0_dic); c1_dic = dic_next_value(2'd3, c0_dic);
-        col1_txd[31:24] = XGMII_TERM;
-        c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd3; c1_gap = ifg1 - 4'd1; c1_cons = 3'd3;
+        c1_mode = M_ST_EOF2; c1_active = 1'b0; c1_term = 1'b0; c1_mod = 2'd3; c1_gap = ifg1 - 4'd1; c1_cons = 3'd3;
       end else if (e1[3]) begin
-        col1_txd[31:8] = {d1_3, d1_2, d1_1}; col1_txc[3:1] = 3'b000;
         ifg1 = dic_ifg(2'd0, c0_dic); c1_dic = dic_next_value(2'd0, c0_dic);
-        c1_active = 1'b0; c1_term = 1'b1; c1_mod = 2'd0; c1_gap = ifg1; c1_cons = 3'd4;
+        c1_mode = M_START4; c1_active = 1'b0; c1_term = 1'b1; c1_mod = 2'd0; c1_gap = ifg1; c1_cons = 3'd4;
       end else begin
-        col1_txd[31:8] = {d1_3, d1_2, d1_1}; col1_txc[3:1] = 3'b000;
-        c1_active = 1'b1; c1_mod = 2'd0; c1_cons = 3'd4;
+        c1_mode = M_START4; c1_active = 1'b1; c1_mod = 2'd0; c1_cons = 3'd4;
       end
     end
   end
 
   wire [3:0] total_cons = {1'b0, c0_cons} + {1'b0, c1_cons};
-  assign xgmii_txd_o = {col1_txd, col0_txd};
-  assign xgmii_txc_o = {col1_txc, col0_txc};
 
-  always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin
+  // ---- Stage 1 (Emit): parallel data lookup + constant 4-lane muxes ----
+  logic [3:0] s1_mode0_q, s1_mode1_q;
+  logic [4:0] s1_rd0_q, s1_rd1_q;
+
+  function automatic logic [35:0] fmt_col(
+    input logic [3:0] mode,
+    input logic [7:0] d0, input logic [7:0] d1,
+    input logic [7:0] d2, input logic [7:0] d3
+  );
+    // returns {txc[3:0], txd[31:0]}
+    unique case (mode)
+      M_TERM0:   fmt_col = {4'b1111, XGMII_IDLE, XGMII_IDLE, XGMII_IDLE, XGMII_TERM};
+      M_DATA4:   fmt_col = {4'b0000, d3,         d2,         d1,         d0};
+      M_EOF0:    fmt_col = {4'b1110, XGMII_IDLE, XGMII_IDLE, XGMII_TERM, d0};
+      M_EOF1:    fmt_col = {4'b1100, XGMII_IDLE, XGMII_TERM, d1,         d0};
+      M_EOF2:    fmt_col = {4'b1000, XGMII_TERM, d2,         d1,         d0};
+      M_ERR0:    fmt_col = {4'b1111, XGMII_IDLE, XGMII_IDLE, XGMII_TERM, XGMII_ERROR};
+      M_ERR1:    fmt_col = {4'b1110, XGMII_IDLE, XGMII_TERM, XGMII_ERROR,d0};
+      M_ERR2:    fmt_col = {4'b1100, XGMII_TERM, XGMII_ERROR,d1,         d0};
+      M_ERR3:    fmt_col = {4'b1000, XGMII_ERROR,d2,         d1,         d0};
+      M_START4:  fmt_col = {4'b0001, d3,         d2,         d1,         XGMII_START};
+      M_ST_EOF0: fmt_col = {4'b1111, XGMII_IDLE, XGMII_IDLE, XGMII_TERM, XGMII_START};
+      M_ST_EOF1: fmt_col = {4'b1101, XGMII_IDLE, XGMII_TERM, d1,         XGMII_START};
+      M_ST_EOF2: fmt_col = {4'b1001, XGMII_TERM, d2,         d1,         XGMII_START};
+      default:   fmt_col = {4'b1111, XGMII_IDLE, XGMII_IDLE, XGMII_IDLE, XGMII_IDLE};
+    endcase
+  endfunction
+
+  wire [35:0] emit0 = fmt_col(s1_mode0_q,
+                              pack_data_mem[s1_rd0_q],        pack_data_mem[s1_rd0_q + 5'd1],
+                              pack_data_mem[s1_rd0_q + 5'd2], pack_data_mem[s1_rd0_q + 5'd3]);
+  wire [35:0] emit1 = fmt_col(s1_mode1_q,
+                              pack_data_mem[s1_rd1_q],        pack_data_mem[s1_rd1_q + 5'd1],
+                              pack_data_mem[s1_rd1_q + 5'd2], pack_data_mem[s1_rd1_q + 5'd3]);
+
+  logic [63:0] xgmii_txd_q;
+  logic [7:0]  xgmii_txc_q;
+  assign xgmii_txd_o = xgmii_txd_q;
+  assign xgmii_txc_o = xgmii_txc_q;
+
+  // Separate pack-write, plan-state, and emit-output always_ff domains
+  always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin : p_pack_wr
     if (!xgmii_rst_ni) begin
       pack_wr_ptr_q <= '0;
+      protocol_error_q <= 1'b0;
+      in_frame_q <= 1'b0;
+    end else if (fifo_pop) begin
+      for (int lane = 0; lane < 8; lane++) begin
+        if (lane < beat_len) begin
+          pack_data_mem[pack_wr_ptr_q + 5'(lane)] <= beat_data[lane*8 +: 8];
+          pack_eof_mem[pack_wr_ptr_q + 5'(lane)] <= beat_eof && (4'(lane) == (beat_len - 4'd1));
+        end
+      end
+      pack_wr_ptr_q <= pack_wr_ptr_q + {1'b0, beat_len};
+      if (beat_len == 0 || (!beat_eof && beat_len != 4'd8)) protocol_error_q <= 1'b1;
+      if (beat_sof == in_frame_q) protocol_error_q <= 1'b1;
+      if (beat_sof) in_frame_q <= 1'b1;
+      if (beat_eof) in_frame_q <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin : p_plan_state
+    if (!xgmii_rst_ni) begin
       pack_rd_ptr_q <= '0;
       pack_count_q <= '0;
       tx_active_q <= 1'b0;
@@ -352,23 +356,11 @@ module g6lc_net_xgmii_tx #(
       dic_q <= '0;
       gap_left_q <= '0;
       underflow_q <= 1'b0;
-      protocol_error_q <= 1'b0;
-      in_frame_q <= 1'b0;
+      s1_mode0_q <= M_IDLE;
+      s1_mode1_q <= M_IDLE;
+      s1_rd0_q <= '0;
+      s1_rd1_q <= '0;
     end else begin
-      if (fifo_pop) begin
-        for (int lane = 0; lane < 8; lane++) begin
-          if (lane < beat_len) begin
-            pack_data_mem[pack_wr_ptr_q + 5'(lane)] <= beat_data[lane*8 +: 8];
-            pack_eof_mem[pack_wr_ptr_q + 5'(lane)] <= beat_eof && (4'(lane) == (beat_len - 4'd1));
-          end
-        end
-        pack_wr_ptr_q <= pack_wr_ptr_q + {1'b0, beat_len};
-        if (beat_len == 0 || (!beat_eof && beat_len != 4'd8)) protocol_error_q <= 1'b1;
-        if (beat_sof == in_frame_q) protocol_error_q <= 1'b1;
-        if (beat_sof) in_frame_q <= 1'b1;
-        if (beat_eof) in_frame_q <= 1'b0;
-      end
-
       pack_rd_ptr_q <= pack_rd_ptr_q + {1'b0, total_cons};
       pack_count_q <= pack_count_q + (fifo_pop ? {2'h0, beat_len} : 6'd0) - {2'h0, total_cons};
       tx_active_q <= c1_active;
@@ -377,6 +369,20 @@ module g6lc_net_xgmii_tx #(
       dic_q <= c1_dic;
       gap_left_q <= c1_gap;
       if (c0_udf || c1_udf) underflow_q <= 1'b1;
+      s1_mode0_q <= c0_mode;
+      s1_mode1_q <= c1_mode;
+      s1_rd0_q <= pack_rd_ptr_q;
+      s1_rd1_q <= pack_rd_ptr_q + {2'b00, c0_cons};
+    end
+  end
+
+  always_ff @(posedge xgmii_clk_i or negedge xgmii_rst_ni) begin : p_emit_out
+    if (!xgmii_rst_ni) begin
+      xgmii_txd_q <= {8{XGMII_IDLE}};
+      xgmii_txc_q <= 8'hff;
+    end else begin
+      xgmii_txd_q <= {emit1[31:0], emit0[31:0]};
+      xgmii_txc_q <= {emit1[35:32], emit0[35:32]};
     end
   end
 
