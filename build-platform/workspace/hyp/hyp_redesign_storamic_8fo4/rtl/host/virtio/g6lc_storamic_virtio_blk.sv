@@ -168,6 +168,15 @@ module g6lc_storamic_virtio_blk #(
                  {1'b0, saddr_q[1]} >= {1'b0, dma_base_i} &&
                  {1'b0, saddr_q[1]} + 65'd24 <= win_end;
 
+  // A38/H-PT1 standalone next-beat wires (eliminates duplicated add->cmp and
+  // 3-operand 64b saddr_q[seg_q] + off_q + 8 inside SInWr/SOutWr).
+  wire [31:0]   off_p8_w       = off_q + 32'd8;
+  wire [SegW:0] seg_p1_w       = seg_q + 1'b1;
+  wire          seg_has_more_w = (off_p8_w < slen_q[seg_q]);
+  wire          more_beats_w   = seg_has_more_w || (seg_p1_w < last);
+  wire [63:0]   st_off_p8_w    = st_off_q + 64'd8;
+  wire [63:0]   daddr_p8_w     = daddr_q + 64'd8;
+
   // Next data segment index (skipping none: all data segments are non-empty).
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -253,7 +262,7 @@ module g6lc_storamic_virtio_blk #(
               end else if (data_total == 0) begin
                 status_q <= StOk;
               end else begin
-                total_q <= data_total[31:0];
+                total_q <= data_total[31:0] + 32'd1;
                 seg_q <= 1; off_q <= '0;
                 st_off_q <= {sector_q[54:0], 9'h0};
                 if (type_q == TIn) begin
@@ -290,14 +299,14 @@ module g6lc_storamic_virtio_blk #(
           end
           SInWr: if (drsp) begin
             if (dma_err_i) state_q <= SFault;
-            else if (off_q + 32'd8 < slen_q[seg_q] || seg_q + 1'b1 < last) begin
-              if (off_q + 32'd8 < slen_q[seg_q]) off_q <= off_q + 32'd8;
-              else begin off_q <= '0; seg_q <= seg_q + 1'b1; end
-              st_off_q <= st_off_q + 64'd8;
-              spend_q <= 1'b1; swe_q <= 1'b0; saddr_st_q <= st_off_q + 64'd8;
+            else if (more_beats_w) begin
+              if (seg_has_more_w) off_q <= off_p8_w;
+              else begin off_q <= '0; seg_q <= seg_p1_w; end
+              st_off_q <= st_off_p8_w;
+              spend_q <= 1'b1; swe_q <= 1'b0; saddr_st_q <= st_off_p8_w;
               state_q <= SInRd;
             end else begin
-              status_q <= StOk; wlen_q <= total_q + 32'd1; state_q <= SStatus;
+              status_q <= StOk; wlen_q <= total_q; state_q <= SStatus;
             end
           end
           SOutRd: if (drsp) begin
@@ -311,15 +320,15 @@ module g6lc_storamic_virtio_blk #(
           SOutWr: if (srsp) begin
             if (st_err_i) begin
               status_q <= StIoErr; state_q <= SStatus;
-            end else if (off_q + 32'd8 < slen_q[seg_q] || seg_q + 1'b1 < last) begin
-              if (off_q + 32'd8 < slen_q[seg_q]) begin
-                off_q <= off_q + 32'd8;
-                daddr_q <= saddr_q[seg_q] + {32'h0, off_q} + 64'd8;
+            end else if (more_beats_w) begin
+              if (seg_has_more_w) begin
+                off_q <= off_p8_w;
+                daddr_q <= daddr_p8_w;
               end else begin
-                off_q <= '0; seg_q <= seg_q + 1'b1;
-                daddr_q <= saddr_q[seg_q + 1'b1];
+                off_q <= '0; seg_q <= seg_p1_w;
+                daddr_q <= saddr_q[seg_p1_w];
               end
-              st_off_q <= st_off_q + 64'd8;
+              st_off_q <= st_off_p8_w;
               dpend_q <= 1'b1; dwe_q <= 1'b0; dbe_q <= '0;
               state_q <= SOutRd;
             end else begin
