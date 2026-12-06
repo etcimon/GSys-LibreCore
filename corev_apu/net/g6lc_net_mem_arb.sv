@@ -9,7 +9,8 @@
 
 module g6lc_net_mem_arb #(
   parameter integer ReadDepth = 8,
-  parameter integer BurstHold = 4
+  parameter integer BurstHold = 4,
+  parameter bit     OutPipeEn = 1'b0
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -69,13 +70,19 @@ module g6lc_net_mem_arb #(
   assign b_ok = b_req_valid_i && (b_req_write_i ? !write_full : !read_full);
   assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
   assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
-  // Precomputed last_addr_next_q removes the 64-bit +8 adder from the comb hold path (A134).
+  // Split 64-bit address equality into 4 parallel 16-bit comparators (A140).
+  wire a_addr_eq = (a_addr_i[15:0]  == last_addr_next_q[15:0])  &&
+                   (a_addr_i[31:16] == last_addr_next_q[31:16]) &&
+                   (a_addr_i[47:32] == last_addr_next_q[47:32]) &&
+                   (a_addr_i[63:48] == last_addr_next_q[63:48]);
+  wire b_addr_eq = (b_addr_i[15:0]  == last_addr_next_q[15:0])  &&
+                   (b_addr_i[31:16] == last_addr_next_q[31:16]) &&
+                   (b_addr_i[47:32] == last_addr_next_q[47:32]) &&
+                   (b_addr_i[63:48] == last_addr_next_q[63:48]);
   assign hold_a = (BurstHold > 1) && (burst_cnt_q != 4'd0) && (burst_cnt_q < BurstHoldCount) &&
-                  last_is_a_q && a_ok && (a_req_write_i == last_write_q) &&
-                  (a_addr_i == last_addr_next_q);
+                  last_is_a_q && a_ok && (a_req_write_i == last_write_q) && a_addr_eq;
   assign hold_b = (BurstHold > 1) && (burst_cnt_q != 4'd0) && (burst_cnt_q < BurstHoldCount) &&
-                  !last_is_a_q && b_ok && (b_req_write_i == last_write_q) &&
-                  (b_addr_i == last_addr_next_q);
+                  !last_is_a_q && b_ok && (b_req_write_i == last_write_q) && b_addr_eq;
 
   always_comb begin
     if (hold_a) select_a = 1'b1;
@@ -87,20 +94,57 @@ module g6lc_net_mem_arb #(
     else select_a = a_req_valid_i && (!b_req_valid_i || turn_q);
   end
   assign req_is_read = select_a ? !a_req_write_i : !b_req_write_i;
-  assign mem_req_valid_o = (select_a ? a_req_valid_i : b_req_valid_i) &&
-                           (!req_is_read || !read_full) &&
-                           (req_is_read || !write_full);
-  assign mem_req_write_o = select_a ? a_req_write_i : b_req_write_i;
-  assign mem_addr_o = select_a ? a_addr_i : b_addr_i;
-  assign mem_len_o = select_a ? a_len_i : b_len_i;
-  assign mem_wdata_o = select_a ? a_wdata_i : b_wdata_i;
-  assign mem_wstrb_o = select_a ? a_wstrb_i : b_wstrb_i;
+  wire sel_valid = (select_a ? a_req_valid_i : b_req_valid_i) &&
+                   (!req_is_read || !read_full) &&
+                   (req_is_read || !write_full);
+  wire        sel_write = select_a ? a_req_write_i : b_req_write_i;
+  wire [63:0] sel_addr  = select_a ? a_addr_i      : b_addr_i;
+  wire [2:0]  sel_len   = select_a ? a_len_i       : b_len_i;
+  wire [63:0] sel_wdata = select_a ? a_wdata_i     : b_wdata_i;
+  wire [7:0]  sel_wstrb = select_a ? a_wstrb_i     : b_wstrb_i;
 
-  assign a_req_ready_o = mem_req_ready_i && select_a && mem_req_valid_o;
-  assign b_req_ready_o = mem_req_ready_i && !select_a && mem_req_valid_o;
-  assign req_fire = mem_req_valid_o && mem_req_ready_i;
-  assign read_fire = req_fire && !mem_req_write_o;
-  assign write_fire = req_fire && mem_req_write_o;
+  logic pipe_ready;
+  generate
+    if (OutPipeEn) begin : gen_out_pipe
+      logic        op_v_q, op_w_q;
+      logic [63:0] op_addr_q, op_wdata_q;
+      logic [2:0]  op_len_q;
+      logic [7:0]  op_wstrb_q;
+      assign pipe_ready      = !op_v_q || mem_req_ready_i;
+      assign mem_req_valid_o = op_v_q;
+      assign mem_req_write_o = op_w_q;
+      assign mem_addr_o      = op_addr_q;
+      assign mem_len_o       = op_len_q;
+      assign mem_wdata_o     = op_wdata_q;
+      assign mem_wstrb_o     = op_wstrb_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_out_pipe
+        if (!rst_ni) begin
+          op_v_q <= 1'b0; op_w_q <= 1'b0; op_addr_q <= 64'h0;
+          op_len_q <= 3'd0; op_wdata_q <= 64'h0; op_wstrb_q <= 8'h0;
+        end else if (pipe_ready) begin
+          op_v_q <= sel_valid;
+          if (sel_valid) begin
+            op_w_q <= sel_write; op_addr_q <= sel_addr;
+            op_len_q <= sel_len; op_wdata_q <= sel_wdata; op_wstrb_q <= sel_wstrb;
+          end
+        end
+      end
+    end else begin : gen_comb_out
+      assign pipe_ready      = mem_req_ready_i;
+      assign mem_req_valid_o = sel_valid;
+      assign mem_req_write_o = sel_write;
+      assign mem_addr_o      = sel_addr;
+      assign mem_len_o       = sel_len;
+      assign mem_wdata_o     = sel_wdata;
+      assign mem_wstrb_o     = sel_wstrb;
+    end
+  endgenerate
+
+  assign a_req_ready_o = pipe_ready && select_a && sel_valid;
+  assign b_req_ready_o = pipe_ready && !select_a && sel_valid;
+  assign req_fire = sel_valid && pipe_ready;
+  assign read_fire = req_fire && !sel_write;
+  assign write_fire = req_fire && sel_write;
   assign write_rsp = mem_rsp_valid_i && (wr_count_q != 0);
   assign read_rsp = mem_rsp_valid_i && (wr_count_q == 0) && (rd_count_q != 0);
 
@@ -131,11 +175,11 @@ module g6lc_net_mem_arb #(
       if (req_fire) begin
         turn_q <= !select_a;
         last_is_a_q <= select_a;
-        last_write_q <= mem_req_write_o;
-        last_addr_next_q <= mem_addr_o + 64'd8;
+        last_write_q <= sel_write;
+        last_addr_next_q <= sel_addr + 64'd8;
         if ((select_a && hold_a) || (!select_a && hold_b)) burst_cnt_q <= burst_cnt_q + 4'd1;
         else burst_cnt_q <= 4'd1;
-      end else if (!mem_req_valid_o) begin
+      end else if (!sel_valid) begin
         burst_cnt_q <= 4'd0;
       end
       if (read_fire) begin

@@ -73,6 +73,7 @@ module g6lc_net_txq #(
   logic fault_q, drop_q;
   logic [7:0]  virtio_flags_q, virtio_gso_q;
   logic [15:0] csum_start_q, csum_offset_q;
+  logic [16:0] csum_ins_pos_q, csum_ins_pos1_q;
   logic        csum_started_q;
 
   // Four-entry emission readahead for the synchronous packet SRAM. Entries are
@@ -121,18 +122,29 @@ module g6lc_net_txq #(
                         (emit_pos_q[2:0] == 3'd7) || frame_last_o;
   wire emit_word_pop = frame_fire && emit_word_done;
 
+  // Precomputed per-packet checksum insertion word/lane match (A134):
+  // replaces 8x 16-bit adders + 16x 32-bit comparators on every wide TX beat
+  // with one shared 14-bit word match + 3-bit constant lane select.
+  wire csum_hi_word_hit = tx_csum_active && ({1'b0, emit_pos_q[15:3]} == csum_ins_pos_q[16:3]);
+  wire csum_lo_word_hit = tx_csum_active && ({1'b0, emit_pos_q[15:3]} == csum_ins_pos1_q[16:3]);
   integer ol;
   always_comb begin
     frame8_data_o = 64'h0;
     for (ol = 0; ol < 8; ol++) begin
       if (ol < frame8_len_o) begin
-        frame8_data_o[ol*8 +: 8] = csum_emit_byte(emit_pos_q + 16'(ol),
-                                                  emit_word[ol*8 +: 8]);
+        if (csum_hi_word_hit && (ol[2:0] == csum_ins_pos_q[2:0]))
+          frame8_data_o[ol*8 +: 8] = csum_checksum[15:8];
+        else if (csum_lo_word_hit && (ol[2:0] == csum_ins_pos1_q[2:0]))
+          frame8_data_o[ol*8 +: 8] = csum_checksum[7:0];
+        else
+          frame8_data_o[ol*8 +: 8] = emit_word[ol*8 +: 8];
       end
     end
   end
   assign frame_valid_o = (state_q == S_EMIT) && (emit_buf_count_q != 0);
-  assign frame_data_o = csum_emit_byte(emit_pos_q, emit_word[emit_pos_q[2:0]*8 +: 8]);
+  assign frame_data_o = (tx_csum_active && ({1'b0, emit_pos_q} == csum_ins_pos_q))  ? csum_checksum[15:8] :
+                        (tx_csum_active && ({1'b0, emit_pos_q} == csum_ins_pos1_q)) ? csum_checksum[7:0]  :
+                        emit_word[emit_pos_q[2:0]*8 +: 8];
   assign frame8_len_o = ({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) >= 18'd8 ? 4'd8 :
       4'(pkt_len_q - emit_pos_q);
   assign frame_last_o = WideOutput ?
@@ -182,10 +194,9 @@ module g6lc_net_txq #(
   logic        csum_rsp_valid;
   logic [15:0] csum_sum, csum_checksum;
   logic        csum_done_unused;
-  logic [6:0]  csum_shift_bits;
   logic [16:0] csum_before_start;
   wire        tx_csum_active = ChecksumEn && checksum_en_i && virtio_flags_q[0];
-  wire [31:0] csum_insert_pos32 = {16'h0, csum_start_q} + {16'h0, csum_offset_q};
+  wire [31:0] csum_insert_pos32 = {15'h0, csum_ins_pos_q};
 
   always_comb begin
     csum_before_start = {1'b0, csum_start_q} - {1'b0, pkt_len_q};
@@ -198,8 +209,18 @@ module g6lc_net_txq #(
   assign csum_len5 = (5'(payload_rsp_len) > csum_skip) ?
                      (5'(payload_rsp_len) - csum_skip) : 5'd0;
   assign csum_rsp_len = csum_len5[3:0];
-  assign csum_shift_bits = 7'(csum_skip) << 3;
-  assign csum_rsp_data = mem_rdata_i >> csum_shift_bits;
+  always_comb begin
+    unique case (csum_skip[2:0])
+      3'd0: csum_rsp_data = mem_rdata_i;
+      3'd1: csum_rsp_data = {8'h0,  mem_rdata_i[63:8]};
+      3'd2: csum_rsp_data = {16'h0, mem_rdata_i[63:16]};
+      3'd3: csum_rsp_data = {24'h0, mem_rdata_i[63:24]};
+      3'd4: csum_rsp_data = {32'h0, mem_rdata_i[63:32]};
+      3'd5: csum_rsp_data = {40'h0, mem_rdata_i[63:40]};
+      3'd6: csum_rsp_data = {48'h0, mem_rdata_i[63:48]};
+      default: csum_rsp_data = {56'h0, mem_rdata_i[63:56]};
+    endcase
+  end
   assign csum_rsp_valid = payload_read_rsp && tx_csum_active &&
                           (csum_rsp_len != 0);
 
@@ -209,15 +230,6 @@ module g6lc_net_txq #(
     .data_i(csum_rsp_data), .len_i(csum_rsp_len),
     .sum_o(csum_sum), .checksum_o(csum_checksum), .done_o(csum_done_unused)
   );
-
-  function automatic logic [7:0] csum_emit_byte(input logic [15:0] pos,
-                                                input logic [7:0] original);
-    if (tx_csum_active && ({16'h0, pos} == csum_insert_pos32))
-      return csum_checksum[15:8];
-    if (tx_csum_active && ({16'h0, pos} == (csum_insert_pos32 + 32'd1)))
-      return csum_checksum[7:0];
-    return original;
-  endfunction
 
   wire [8:0] pkt_last_word = 9'((pkt_len_q - 16'd1) >> 3);
   wire [3:0] emit_pipe_used = {1'b0, emit_buf_count_q} +
@@ -380,6 +392,8 @@ module g6lc_net_txq #(
       virtio_gso_q <= 8'h0;
       csum_start_q <= 16'h0;
       csum_offset_q <= 16'h0;
+      csum_ins_pos_q <= 17'h0;
+      csum_ins_pos1_q <= 17'h0;
       csum_started_q <= 1'b0;
       wr_outstanding_q <= 3'd0;
       notify_clear_o <= 1'b0;
@@ -546,6 +560,8 @@ module g6lc_net_txq #(
         S_HDR1_REQ: if (desc_fire) state_q <= S_HDR1_WAIT;
         S_HDR1_WAIT: if (mem_rsp_valid_i) begin
           csum_offset_q <= mem_rdata_i[15:0];
+          csum_ins_pos_q <= {1'b0, csum_start_q} + {1'b0, mem_rdata_i[15:0]};
+          csum_ins_pos1_q <= {1'b0, csum_start_q} + {1'b0, mem_rdata_i[15:0]} + 17'd1;
           state_q <= S_CHAIN;
         end
 
