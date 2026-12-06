@@ -180,7 +180,7 @@ if os.environ.get('DEFAULT_BLACKLIST', '1') not in ('0', 'false', 'False'):
     'mmc_spi_driver_init,mmc_blk_init,ocores_i2c_driver_init,input_init,drm_core_init,'
     'fbmem_init,leds_init,ata_init,init_scsi,init_mtd,mtdblock_tr_init,'
     'sifive_gpio_driver_init,jent_mod_init,init_jffs2_fs,init_squashfs_fs,ext4_init_fs,'
-    'pcrypt_init,pci_driver_init,pci_sysfs_init,pci_proc_init,pci_hotplug_init,shpcd_init,'
+    'pcrypt_init,pci_driver_init,pci_slot_init,pci_sysfs_init,pci_proc_init,pci_hotplug_init,shpcd_init,'
     'switchtec_init,serial_pci_driver_init,exar_pci_driver_init,of_platform_serial_driver_init,'
     'sifive_serial_init,macb_driver_init,cavium_ptp_driver_init,net_failover_init,'
     'failover_init,uio_init,uio_pdrv_genirq_init,ehci_hcd_init,xhci_hcd_init,'
