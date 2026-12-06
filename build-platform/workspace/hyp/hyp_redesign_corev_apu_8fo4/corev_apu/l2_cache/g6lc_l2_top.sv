@@ -1011,11 +1011,12 @@ assign mst_req_o  = slv_req_i;
   // rd+issued_cnt, R beats collect into rd+collect_cnt, the rd head frees
   // when its serve completes.
   logic [MSHR_DEPTH-1:0][MSHR_W-1:0]       fifo_q, fifo_d;
-  logic [MSHR_W-1:0]                       fifo_rd_q, fifo_rd_d;
-  logic [MSHR_W-1:0]                       fifo_wr_q, fifo_wr_d;
-  logic [MSHR_W:0]                         fifo_cnt_q, fifo_cnt_d;
-  logic [MSHR_W:0]                         issued_cnt_q, issued_cnt_d;
-  logic [MSHR_W:0]                         collect_cnt_q, collect_cnt_d;
+  logic [MSHR_W-1:0]                       fifo_rd_q;
+  logic [MSHR_W-1:0]                       fifo_wr_q;
+  logic [MSHR_W:0]                         fifo_cnt_q;
+  logic [MSHR_W:0]                         issued_cnt_q;
+  logic [MSHR_W:0]                         collect_cnt_q;
+  logic                                    ev_fifo_push, ev_serve_pop;
   // FILL_ID bypass trail: a FILL_ID bypass AR/AW holds fills off until its
   // response (incl. any injected AMO/ATOP R straggler) has drained.
   logic                                    bfid_rpend_q, bfid_rpend_d;
@@ -1744,11 +1745,8 @@ assign mst_req_o  = slv_req_i;
     pf_row_d      = pf_launch && !tag_match_inval;
     pf_alloc      = 1'b0;
     fifo_d        = fifo_q;
-    fifo_rd_d     = fifo_rd_q;
-    fifo_wr_d     = fifo_wr_q;
-    fifo_cnt_d    = fifo_cnt_q;
-    issued_cnt_d  = issued_cnt_q;
-    collect_cnt_d = collect_cnt_q;
+    ev_fifo_push  = 1'b0;
+    ev_serve_pop  = 1'b0;
     collect_done  = 1'b0;
     issue_done    = 1'b0;
     bfid_rpend_d  = bfid_rpend_q;
@@ -2010,8 +2008,7 @@ assign mst_req_o  = slv_req_i;
                 // return to S_IDLE — the pipeline takes the next request
                 // while the fill engine fetches the line (MLP).
                 fifo_d[fifo_wr_q]            = mshr_alloc_idx;
-                fifo_wr_d                    = fifo_inc(fifo_wr_q);
-                fifo_cnt_d                   = fifo_cnt_q + 1'b1;
+                ev_fifo_push                 = 1'b1;
                 fill_act_d[mshr_alloc_idx]   = 1'b1;
                 fill_state_d[mshr_alloc_idx] = F_QUEUED;
                 fill_kill_d[mshr_alloc_idx]  = 1'b0;
@@ -2097,12 +2094,8 @@ assign mst_req_o  = slv_req_i;
             end else begin
               mshr_complete = 1'b1;
               fill_act_d[serve_idx_q] = 1'b0;
-              // Retire the issue-order fifo head: every counter is a
-              // distance from rd, so all of them shift down by one.
-              fifo_rd_d     = fifo_inc(fifo_rd_q);
-              fifo_cnt_d    = fifo_cnt_q - 1'b1;
-              issued_cnt_d  = issued_cnt_q - 1'b1;
-              collect_cnt_d = collect_cnt_q - 1'b1;
+              // Retire the issue-order fifo head (H-PT1 standalone p_fill_fifo_cnts).
+              ev_serve_pop  = 1'b1;
               serve_turn_d  = 1'b1;
               serve_intr_d  = 1'b0;
               // An interrupted S_TAG request retries its lookup next.
@@ -2325,7 +2318,6 @@ assign mst_req_o  = slv_req_i;
         end
         if (mst_resp_i.r.last) begin
           fill_state_d[collect_idx] = F_DONE;
-          collect_cnt_d             = collect_cnt_d + 1'b1;
           collect_done              = 1'b1;
         end
       end
@@ -2346,7 +2338,6 @@ assign mst_req_o  = slv_req_i;
       mst_req_o.ar.user  = AXI_USER_WIDTH'(fill_hint_q[issue_idx]);
       if (mst_resp_i.ar_ready) begin
         fill_state_d[issue_idx] = F_FILLING;
-        issued_cnt_d            = issued_cnt_d + 1'b1;
         issue_done              = 1'b1;
       end
     end
@@ -2520,8 +2511,7 @@ assign mst_req_o  = slv_req_i;
         mshr_alloc                   = 1'b1;
         mshr_alloc_meta              = '0;
         fifo_d[fifo_wr_q]            = mshr_alloc_idx;
-        fifo_wr_d                    = fifo_inc(fifo_wr_q);
-        fifo_cnt_d                   = fifo_cnt_q + 1'b1;
+        ev_fifo_push                 = 1'b1;
         fill_act_d[mshr_alloc_idx]   = 1'b1;
         fill_state_d[mshr_alloc_idx] = F_QUEUED;
         fill_kill_d[mshr_alloc_idx]  = 1'b0;
@@ -2541,15 +2531,8 @@ assign mst_req_o  = slv_req_i;
     // no serve regs. Fires off registered pf_retire_q (0-FO4 flop) while both
     // pf_probe_fire and S_TAG alloc yield for this cycle.
     if (pf_retire_q) begin
-      mshr_complete                 = 1'b1;
+      mshr_complete        = 1'b1;
       fill_act_d[head_idx] = 1'b0;
-      fifo_rd_d                     = fifo_inc(fifo_rd_q);
-      // Accumulate on _d, not _q: this block runs after the collector and
-      // issue engine, whose same-cycle +1s (an AR issue or a last-beat
-      // collect landing under a pf head retire) must survive.
-      fifo_cnt_d                    = fifo_cnt_d - 1'b1;
-      issued_cnt_d                  = issued_cnt_d - 1'b1;
-      collect_cnt_d                 = collect_cnt_d - 1'b1;
     end
 
     // Launched tag-row read (TAG_SRAM): evaluated after every state_d/addr_d
@@ -2617,15 +2600,10 @@ assign mst_req_o  = slv_req_i;
       pf_fullset_q <= '0;
       pf_row_q    <= 1'b0;
       pf_addr_q   <= '0;
-      fifo_rd_q   <= '0;
-      fifo_wr_q   <= '0;
-      fifo_cnt_q  <= '0;
       head_idx_q  <= '0;
       head_ready_q <= 1'b0;
       head_pf_q   <= 1'b0;
       head_eserved_q <= 1'b0;
-      issued_cnt_q  <= '0;
-      collect_cnt_q <= '0;
       bfid_rpend_q  <= 1'b0;
       bfid_timer_q  <= '0;
       fill_ar_hold_q <= 1'b0;
@@ -2687,15 +2665,10 @@ assign mst_req_o  = slv_req_i;
       pf_fullset_q <= pf_fullset_d;
       pf_row_q    <= pf_row_d;
       pf_addr_q   <= pf_addr_d;
-      fifo_rd_q   <= fifo_rd_d;
-      fifo_wr_q   <= fifo_wr_d;
-      fifo_cnt_q  <= fifo_cnt_d;
       head_idx_q  <= head_idx_d;
       head_ready_q <= head_ready_d;
       head_pf_q   <= head_pf_d;
       head_eserved_q <= head_eserved_d;
-      issued_cnt_q  <= issued_cnt_d;
-      collect_cnt_q <= collect_cnt_d;
       bfid_rpend_q  <= bfid_rpend_d;
       bfid_timer_q  <= bfid_timer_d;
       fill_ar_hold_q <= fill_ar_hold_d;
@@ -2711,6 +2684,44 @@ assign mst_req_o  = slv_req_i;
       end
     end
   end
+
+  // H-PT1: standalone fill-FIFO pointer & occupancy counter process (eliminates
+  // 3-deep serial read-modify-write chains on fifo_cnt_d/issued_cnt_d/collect_cnt_d).
+  wire ev_fifo_pop = ev_serve_pop || pf_retire_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fill_fifo_cnts
+    if (!rst_ni) begin
+      fifo_rd_q     <= '0;
+      fifo_wr_q     <= '0;
+      fifo_cnt_q    <= '0;
+      issued_cnt_q  <= '0;
+      collect_cnt_q <= '0;
+    end else begin
+      if (ev_fifo_push) fifo_wr_q <= fifo_inc(fifo_wr_q);
+      if (ev_fifo_pop)  fifo_rd_q <= fifo_inc(fifo_rd_q);
+      unique case ({ev_fifo_push, ev_fifo_pop})
+        2'b10:   fifo_cnt_q <= fifo_cnt_q + 1'b1;
+        2'b01:   fifo_cnt_q <= fifo_cnt_q - 1'b1;
+        default: ;
+      endcase
+      unique case ({issue_done, ev_fifo_pop})
+        2'b10:   issued_cnt_q <= issued_cnt_q + 1'b1;
+        2'b01:   issued_cnt_q <= issued_cnt_q - 1'b1;
+        default: ;
+      endcase
+      unique case ({collect_done, ev_fifo_pop})
+        2'b10:   collect_cnt_q <= collect_cnt_q + 1'b1;
+        2'b01:   collect_cnt_q <= collect_cnt_q - 1'b1;
+        default: ;
+      endcase
+    end
+  end
+  // pragma translate_off
+  always_ff @(posedge clk_i) begin
+    if (rst_ni)
+      assert (!(ev_serve_pop && pf_retire_q))
+        else $error("g6lc_l2_top: simultaneous serve_pop and pf_retire_q");
+  end
+  // pragma translate_on
 
     // Next-cycle registered FIFO head mirrors (standalone so p_fsm stays flat).
     // When fifo_cnt_q == '0, head_ready_q and head_eserved_q are already 0
