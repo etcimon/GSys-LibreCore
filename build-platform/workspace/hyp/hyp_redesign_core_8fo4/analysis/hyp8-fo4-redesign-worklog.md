@@ -1,0 +1,65 @@
+# hyp8 FO4 Redesign & Multi-Port SoC Verification Worklog
+
+Scope: strictly `build-platform/workspace/hyp/` (`hyp_redesign_core_8fo4/`, `hyp_redesign_corev_apu_8fo4/`, `hyp_redesign_storamic_8fo4/`). Top-level `core/` and `corev_apu/` are excluded from redesign targets.
+
+Reasoning & measurement lenses:
+- `sv-timing` (`sv-timing-core 0.1.0`, `ir-v6`, `measurement=delay-v50`, `correction=correction-v5`), budget `8.0` structural FO4 (`--target-mhz 5000 --fo4-ps 20 --budget-margin 0.2`)
+- `sv-timing/ALGORITHMS-EXPERTS.md` (Part VII, Part XII Decision Trees / Tree 5 / Pipelined Arithmetic, A115–A148)
+- `architecture/RTL-PIPELINE-PLANS.md`, `architecture/g6lc-network-throughput.md`
+- `AGENTS-coding-philosophy.md` (§0, §2.9), `AGENTS-rt-learning-philosophy-AGI.md` (RT-P1..P6), `architecture/multi-threading/AGENTS-SMT2-opensbi-reasoning-pattern-workflow.md` (P1–P7), `architecture/AGENTS-g6lc-opensbi-dev-heuristics.md` (H1–H7)
+
+---
+
+## 1. Whole-Hyp8 `sv-timing` Priority Board (`delay-v50`, Budget = 8.0 FO4)
+
+| Priority | Hyp8 Subsystem | Worst Any (FO4) | Worst R2R (FO4) | Top Live Bottlenecks (`delay-v50`) | Minimal Regression Gate (`verif/tb/`) |
+|---|---|---:|---:|---|---|
+| **P1** | AI Island / AI Matrix (`hyp_redesign_corev_apu_8fo4`) | **271.5** | **71.5** | `g6lc_ai_fp_dot` (271.5 io), `g6lc_ai_cluster_set` (71.5 rr), `g6lc_ai_gemm_arplan` (59.0 rr), `g6lc_ai_gemm_seq` (52.0 rr), `g6lc_ai_gemm_fp32_norm` (44.1 io), `g6lc_ai_island_top` (43.9 rr), `g6lc_ai_pe_dot_float_pipe` (38.8) | `verif/tb/ai_island/` (`run-ai-island-dma.sh`, `pe_dot_float_pipe_main`, `fp_mac_main`) |
+| **P2** | Storamic (`hyp_redesign_storamic_8fo4`) | **80.3** | **80.3** | `g6lc_storamic_checkpoint_ctrl` (80.3 rr), `g6lc_storamic_checkpoint_media` (54.4 rr), `g6lc_storamic_regs` (40.9 rr), `g6lc_storamic_axi_memory` (34.8 rr), `g6lc_storamic_virtio_blk` (31.6 rr) | `verif/tb/storamic/run_ci.py --coverage standard` + `formal_g6lc_storamic_*.sv` |
+| **P3** | Coherence Hub / Snoop / CMO (`hyp_redesign_corev_apu_8fo4`) | **75.4** | **75.4** | `g6lc_coherence_hub` (75.4 rr L772), `g6lc_inval_bus` (33.9 ro L99), `g6lc_cmo_engine` (29.5 io L217), `g6lc_snoop_filter` (27.2 rr L145), `g6lc_ooo_snoop_filter` (22.3 ro L69) | `verif/tb/l2/run-{coherence-hub,hub-pick-rr-eq}.sh`, `tb_g6lc_inval_bus.sv` |
+| **P4** | Networking 64b (`hyp_redesign_corev_apu_8fo4/corev_apu/net/`) | **62.2** *(down from 407.3)* | **60.0** | `g6lc_net_native_regs` (62.2 ro / 27.5 rr), `g6lc_net_xgmii_tx` (60.0 rr), `g6lc_net_dma_axi` (37.0 ro / 34.1 rr), `g6lc_net_virtio_mmio` (32.9 rr), `g6lc_net_txq` (32.6 ro), `g6lc_net_port_mem_arb` (32.0), `g6lc_net_mem_arb` (30.5), `g6lc_net_pcs64_tx` (29.0 / 4.5 rr) | `verif/tb/net/run-net-ci.sh` (53 benches) + Verilator `tb_g6lc_net_dma_axi` |
+| **P5** | L2 / L3 Cache & Prefetch (`hyp_redesign_corev_apu_8fo4`) | **55.5** | **55.5** | `g6lc_l2_top` (52.7 L2 / 55.5 L3 rr L1032/L1250), `g6lc_l2_tag` (36.0 L2 / 41.6 L3 rr L437), `g6lc_l2_mshr` (39.8 rr L147), `g6lc_l2_wtrk` (27.9 rr L278), `g6lc_l2_data` (27.0 ir L99) | `verif/tb/l2/run-{l2-leaf,l2l3-stack}.sh`, `tb_g6lc_l2_{hitprot_hyp8,tag_miter,pf}.sv` |
+| **P6** | OoO Core + WT L1 (`hyp_redesign_core_8fo4/core/`) | **44.5** | **37.0** *(r127-final6)* | `g6lc_decode_s3` (44.5 io), `instr_queue` (43.2 ro), `load_unit` (43.2 ir / 37.0 rr), `g6lc_rename_read` (40.2 io), `wt_dcache_wbuffer` (37.7 ro / 31.4 rr), `g6lc_iq` (37.1 io), `g6lc_ptw` (36.0 rr), `csr_regfile` (35.3 rr), `instr_realign` (34.5 rr), `alu` (32.9 rr), `g6lc_iq_arb` (32.2 rr), `g6lc_iq_bank` (30.1 rr), `g6lc_lsq` (29.6 ir) | `verif/tb/core/run-{iq-store-age,lsq-bypass,stq-*,zicclsm-hyp8,rvfi-n1n2-hyp8}.sh`, `multiplier_sbs`, `instr_realign_sbs` |
+
+---
+
+## 2. Completed Wave A — Networking 64b (`hyp_redesign_corev_apu_8fo4/corev_apu/net/`)
+
+Worst non-legacy 64-bit FO4 reduced **6.55x** (`407.3 -> 62.2 FO4`). All 53 benches in `verif/tb/net/run-net-ci.sh` PASS, Verilator `--lint-only` rc=0 on every touched module, Verilator `tb_g6lc_net_dma_axi` PASS.
+
+| Module | Base FO4 | New FO4 | New R2R | Commit | Mechanism & Carry-Over Contract |
+|---|---:|---:|---:|---|---|
+| `g6lc_net_csum16x8` | 76.9 | **5.5 (CLOSED)** | 5.5 | `e47006dce` | 4-stage carry-save pipeline (4:2 CSA -> `{cs_sum_q, cs_cry_q}` -> 8b speculative split adds -> 0-adder end-around carry-select fold); 8 B/cyc sustained; `rx_csum16x8` eval_pipe synced |
+| `g6lc_net_rx_csum16x8` | 407.3 | **12.8** | 12.8 | `e47006dce` | 31.8x drop: 4 separated `always_ff` domains, 8B aligned `hdr_q`, 8:1 constant mux 2B UDP csum capture, pipelined CSA pseudo-header + 8b carry-select eval |
+| `g6lc_net_xgmii_tx` | 227.1 | **60.0** | 60.0 | `5d42e1df7` | 3.8x drop: 2-stage Plan->Emit split with IEEE 802.3 2-column control over 8-bit `eof_win` + registered `xgmii_txd_q/txc_q` (16B pack headroom) |
+| `g6lc_net_pcs64_tx` | 40.3 | **29.0** | 4.5 | `e63a4ddb0` | Parallel `genvar` per-lane 7-bit control encoders + flat `unique case(xgmii_txc_i)` preserving 1-cycle registered output |
+| `g6lc_net_port_mem_arb` | 82.8 | **32.0** | 30.4 | `e47006dce` | Burst-sticky (`BurstHold=4`) + direction-aware + A134 precomputed `+8` + A136 split-mask priority select + optional `OutPipeEn=1` 1-slot skid (1,962 cyc / 71% contig, 0 throughput loss) |
+| `g6lc_net_mem_arb` | 43.8 | **30.5** | 27.5 | `0a28462b4` | 4x16b parallel addr compare + optional `OutPipeEn=1` 1-slot output skid |
+| `g6lc_net_virtio_mmio` | 52.8 | **32.9** | 32.9 | `772e23696` | 9-bit `pow2_qnum` LUT, A134 cached `features_ok_q`/`vq_num_ok_q`, eliminated A120 `BlockingCompound` |
+| `g6lc_net_dma_axi` | 43.0 | **37.0** | 34.1 | `cfb330644` | Tree-5 intra-64B-line CMO offset (`-116` flops, 0 64b add/cmp in `WInv`), split read-FIFO/write-FIFO/write-FSM `always_ff` |
+| `g6lc_net_txq` | 36.5 | **32.6** | 31.5 | `0a28462b4` | `wr_outstanding_q` early-IRQ ordering fix (`fb64d7f94`) + A134 `csum_ins_pos_q`/`csum_ins_pos1_q` + constant 8:1 barrel shift |
+| `g6lc_net_rxq` | 27.5 | **27.5** | 27.5 | `fb64d7f94` | `wr_outstanding_q` early-IRQ ordering fix + 1-cycle aligned steady-state RX write streaming |
+| `g6lc_net_native_regs` | 68.4 | **62.2** | 27.5 | `e27f63de5` | Un-truncated bounds check (`fb64d7f94`) + `genvar` parallel 32b lo/hi byte counters + 8:1 `PortSpeedMbps` mux |
+| `g6lc_net_virtio_switch64` | 23.5 | **17.7** | 0.0 | `408e70208` | Fixed 8-port truncation bug + pure bit-slice decode (0 subtractors) |
+
+### Full-SoC 4-Port Multi-Speed RTL & Remote Evidence
+- Built `hyp8-net-4p-multispeed-build` (`-GNetDataWidth=64 -GNetCacheInvalEn=1 -GNetNumPorts=4`, `PortSpeedMbps = 1000/2500/5000/10000`, 279 PGO profiles, 0 errors):
+  - `net4p_mmio_smoke.c`: `NET4P_SMOKE_PASS` (all 4 slots/MACs/speeds verified in 5s)
+  - `net4p_dma_bench.c`: `NET4P_DMA_PASS` (4 concurrent ports, 8,192B in 12,294 cycles, `bad=0`, all 4 IRQs & native counters exact, `l1_acc=3775 l1_miss=2548 net_inv_req=476 net_inv_done=476`)
+- `memprobe.c`: closed bootgrind root cause (`g6lc64_hyp8_netboot` has `L2En=0`, 32 KiB 8-way WT L1D with 16B lines, `DcacheMshrDepth=0` -> 15.0 cyc/word seq load/store, exact 4:1 timebase).
+- Cross-run SQLite testdb (`verif/net/ingest_probe_runs.py` over 282 hyp8 runs) root-caused deterministic boot crash (`pci_slot_init` without `pci_driver_init`, fixed in `94dbab527`) and `.bss` initrd overlap on `minlinux` (fixed in `cfaedac87`).
+
+---
+
+## 3. Planned Waves B–D (Strict `build-platform/workspace/hyp/` Scope)
+
+- **Wave A-finish (`hyp_redesign_corev_apu_8fo4/corev_apu/net/`):** Enable `OutPipeEn=1` in `g6lc_net_soc_ep64.sv`, precompute 4-entry DIC LUT in `g6lc_net_xgmii_tx`, 2-cycle registered MMIO control plane (`axi_slave32` -> `native_regs`/`virtio_mmio`).
+- **Wave B (P3 Coherence Hub `75.4` & P5 L2/L3 `55.5` in `hyp_redesign_corev_apu_8fo4`):**
+  - `g6lc_coherence_hub`: split into H0 (tournament RR arb) -> H1 (stationary hazard CAM + snoop filter) -> H2 (slot alloc + inval/L2 launch) -> H3 (per-slot ACK gather).
+  - `g6lc_l2_top`/`tag`/`mshr`: separate demand/PF arb (`L0`), parallel way+forward tag compare (`L1`, Part XII #6), stationary MSHR/wtrk CAMs (`L2`), off-critical-path PF training (`s2_miss_event_q`).
+- **Wave C (P1 AI Island `271.5`/`71.5` & P2 Storamic `80.3` in `hyp_redesign_corev_apu_8fo4` / `hyp_redesign_storamic_8fo4`):**
+  - `g6lc_ai_fp_dot`/`pe_dot_float_pipe`: staged 3:2 CSA mantissa reduction + chunked carry-select CPA + De Morgan flat ready.
+  - `g6lc_ai_gemm_arplan`/`seq`/`cluster_set`: decouple tile coord / incremental stride addr gen / AXI issue via 1-slot elastic skids.
+  - `g6lc_storamic_checkpoint_ctrl`/`media`: split policy eval (A134 cached thresholds) / incremental line walker / DMA skid.
+- **Wave D (P6 OoO Core `44.5`/`37.0` in `hyp_redesign_core_8fo4/core/`):**
+  - `g6lc_decode_s3` split (`s3a`/`s3b`), `g6lc_rename_read`/`resolve` late-select tree, `g6lc_lsq_cam_bank` A134 cached `be[7:0]`, `wt_dcache_wbuffer` versioned stationary slots (Batch E), `load_unit` registered publish record.

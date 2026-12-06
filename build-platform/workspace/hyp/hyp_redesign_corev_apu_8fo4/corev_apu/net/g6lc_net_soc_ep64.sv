@@ -185,7 +185,7 @@ module g6lc_net_soc_ep64 #(
   end
 
   g6lc_net_port_mem_arb #(
-    .NumPorts(NumPorts)
+    .NumPorts(NumPorts), .OutPipeEn(1'b1)
   ) i_port_mem_arb (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .req_valid_i(net_mrv), .req_ready_o(net_mrr), .req_write_i(net_mrw),
