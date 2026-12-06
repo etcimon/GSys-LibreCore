@@ -122,34 +122,57 @@ module g6lc_net_txq #(
                         (emit_pos_q[2:0] == 3'd7) || frame_last_o;
   wire emit_word_pop = frame_fire && emit_word_done;
 
-  // Precomputed per-packet checksum insertion word/lane match (A134):
-  // replaces 8x 16-bit adders + 16x 32-bit comparators on every wide TX beat
-  // with one shared 14-bit word match + 3-bit constant lane select.
+  // Precomputed per-packet checksum insertion word/lane match (A134) +
+  // registered emit_rem_q down-counter (H-RL3) + parallel genvar lane muxes (H-PT2).
+  wire tx_csum_active = ChecksumEn && checksum_en_i && virtio_flags_q[0];
+  logic [16:0] emit_rem_q;
+  wire emit_rem_ge8  = |emit_rem_q[16:3];
+  wire emit_rem_le8  = !(|emit_rem_q[16:4]) && (!emit_rem_q[3] || !(|emit_rem_q[2:0]));
   wire csum_hi_word_hit = tx_csum_active && ({1'b0, emit_pos_q[15:3]} == csum_ins_pos_q[16:3]);
   wire csum_lo_word_hit = tx_csum_active && ({1'b0, emit_pos_q[15:3]} == csum_ins_pos1_q[16:3]);
-  integer ol;
-  always_comb begin
-    frame8_data_o = 64'h0;
-    for (ol = 0; ol < 8; ol++) begin
-      if (ol < frame8_len_o) begin
-        if (csum_hi_word_hit && (ol[2:0] == csum_ins_pos_q[2:0]))
-          frame8_data_o[ol*8 +: 8] = csum_checksum[15:8];
-        else if (csum_lo_word_hit && (ol[2:0] == csum_ins_pos1_q[2:0]))
-          frame8_data_o[ol*8 +: 8] = csum_checksum[7:0];
-        else
-          frame8_data_o[ol*8 +: 8] = emit_word[ol*8 +: 8];
-      end
+
+  // H-PT1/A38: standalone checksum-metadata guard (18-bit wrap-safe) and
+  // standalone p_emit_cnt always_ff so S_CHAIN never chains into emit counters.
+  wire csum_meta_bad = (virtio_gso_q != 8'h0) ||
+      (tx_csum_active &&
+       ((csum_start_q >= pkt_len_q) ||
+        (({1'b0, csum_ins_pos_q} + 18'd2) > {2'b00, pkt_len_q})));
+  wire ev_emit_start = (state_q == S_CHAIN) && !drop_q && (payload_left_q == 0) &&
+                       !desc_flags_q[0] && (pkt_len_q != 0) && !csum_meta_bad;
+  wire ev_emit_step  = (state_q == S_EMIT) && frame_valid_o && frame_ready_i && !frame_last_o;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_emit_cnt
+    if (!rst_ni) begin
+      emit_pos_q <= 16'h0;
+      emit_rem_q <= 17'h0;
+    end else if (!enable_i) begin
+      emit_pos_q <= 16'h0;
+      emit_rem_q <= 17'h0;
+    end else if (ev_emit_start) begin
+      emit_pos_q <= 16'h0;
+      emit_rem_q <= {1'b0, pkt_len_q};
+    end else if (ev_emit_step) begin
+      emit_pos_q <= emit_pos_q + (WideOutput ? 16'd8 : 16'd1);
+      emit_rem_q <= emit_rem_q - (WideOutput ? 17'd8 : 17'd1);
     end
+  end
+
+  assign frame8_len_o = emit_rem_ge8 ? 4'd8 : {1'b0, emit_rem_q[2:0]};
+  assign frame_last_o = WideOutput ? emit_rem_le8 : (emit_rem_q == 17'd1);
+
+  for (genvar gl = 0; gl < 8; gl++) begin : gen_tx_lane
+    wire lane_valid = emit_rem_ge8 || (gl < int'(emit_rem_q[2:0]));
+    wire hit_hi     = csum_hi_word_hit && (csum_ins_pos_q[2:0]  == 3'(gl));
+    wire hit_lo     = csum_lo_word_hit && (csum_ins_pos1_q[2:0] == 3'(gl));
+    assign frame8_data_o[gl*8 +: 8] = !lane_valid ? 8'h0 :
+                                      hit_hi      ? csum_checksum[15:8] :
+                                      hit_lo      ? csum_checksum[7:0]  :
+                                                    emit_word[gl*8 +: 8];
   end
   assign frame_valid_o = (state_q == S_EMIT) && (emit_buf_count_q != 0);
   assign frame_data_o = (tx_csum_active && ({1'b0, emit_pos_q} == csum_ins_pos_q))  ? csum_checksum[15:8] :
                         (tx_csum_active && ({1'b0, emit_pos_q} == csum_ins_pos1_q)) ? csum_checksum[7:0]  :
                         emit_word[emit_pos_q[2:0]*8 +: 8];
-  assign frame8_len_o = ({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) >= 18'd8 ? 4'd8 :
-      4'(pkt_len_q - emit_pos_q);
-  assign frame_last_o = WideOutput ?
-      (({1'b0, pkt_len_q} - {2'h0, emit_pos_q}) <= 18'd8) :
-      (emit_pos_q == pkt_len_q - 16'd1);
   assign used_event_o = state_q == S_DONE;
 
   function automatic logic [15:0] wrap_inc(input logic [15:0] value,
@@ -195,7 +218,6 @@ module g6lc_net_txq #(
   logic [15:0] csum_sum, csum_checksum;
   logic        csum_done_unused;
   logic [16:0] csum_before_start;
-  wire        tx_csum_active = ChecksumEn && checksum_en_i && virtio_flags_q[0];
   wire [31:0] csum_insert_pos32 = {15'h0, csum_ins_pos_q};
 
   always_comb begin
@@ -382,7 +404,6 @@ module g6lc_net_txq #(
       avail_first_captured_q <= 1'b0;
       avail_has_new_q <= 1'b0;
       pkt_len_q <= 16'h0;
-      emit_pos_q <= 16'h0;
       pl_wptr_q <= '0;
       pl_rptr_q <= '0;
       pl_count_q <= '0;
@@ -428,7 +449,6 @@ module g6lc_net_txq #(
         avail_first_captured_q <= 1'b0;
         avail_has_new_q <= 1'b0;
         pkt_len_q <= 16'h0;
-        emit_pos_q <= 16'h0;
         pl_wptr_q <= '0;
         pl_rptr_q <= '0;
         pl_count_q <= '0;
@@ -444,7 +464,6 @@ module g6lc_net_txq #(
         S_IDLE: begin
           drop_q <= 1'b0;
           pkt_len_q <= 16'h0;
-          emit_pos_q <= 16'h0;
           csum_started_q <= 1'b0;
           if (notify_i && queue_num_i != 0) begin
             notify_clear_o <= 1'b1;
@@ -607,15 +626,11 @@ module g6lc_net_txq #(
             // range before emission; malformed offload metadata is a driver
             // protocol fault and the packet is consumed/dropped rather than
             // emitted with a silently wrong checksum.
-            if (virtio_gso_q != 8'h0 ||
-                (tx_csum_active &&
-                 (({16'h0, csum_start_q} >= {16'h0, pkt_len_q}) ||
-                  (csum_insert_pos32 + 32'd2 > {16'h0, pkt_len_q})))) begin
+            if (csum_meta_bad) begin
               fault_q <= 1'b1;
               drop_q <= 1'b1;
               state_q <= S_PUB_ID;
             end else begin
-              emit_pos_q <= 16'h0;
               state_q <= S_EMIT;
             end
           end else begin
@@ -624,10 +639,8 @@ module g6lc_net_txq #(
         end
 
         S_EMIT: begin
-          if (frame_valid_o && frame_ready_i) begin
-            if (frame_last_o) state_q <= S_PUB_ID;
-            else emit_pos_q <= emit_pos_q + (WideOutput ? 16'(frame8_len_o) : 16'd1);
-          end
+          if (frame_valid_o && frame_ready_i && frame_last_o)
+            state_q <= S_PUB_ID;
         end
 
         S_PUB_ID: if (wr_fire) state_q <= S_PUB_LEN;
@@ -655,7 +668,6 @@ module g6lc_net_txq #(
           // next payload to the packet that has just completed.
           drop_q <= 1'b0;
           pkt_len_q <= 16'h0;
-          emit_pos_q <= 16'h0;
           csum_started_q <= 1'b0;
           state_q <= enable_i ? S_AVIDX_REQ : S_IDLE;
         end
