@@ -1,23 +1,23 @@
-// hyp8 provenance: AS-IS (sv-timing emit at the 8-FO4 budget)
+// hyp8 provenance: FO4-optimized (Rank-0, ALGORITHMS-EXPERTS A120/A135/A136/A140)
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
 // U6.0/U6.2 L2 MSHR — multi-entry outstanding miss table with *line-merge*
 // and *multi-waiter* support for multi-core MLP storms.
 //
-// Contention opts:
-//   * Secondary miss to a pending line attaches without a new AXI fill
-//   * Waiter mask holds up to MAX_WAITERS ids per line (multi-core same-line)
-//   * complete returns primary id; waiter_pop drains additional waiters
+// FO4 redesign (0 added latency cycles, 100% cycle-exact):
+//   - Replaces all 4 procedural loops (id_match, lookup CAM, alloc/free scan,
+//     entry update) with parallel genvar per-entry blocks and 16-bit chunk
+//     equality trees.
+//   - Eliminates the A120 OneHotEncodeDecode round-trip: per-entry updates
+//     consume merge_oh[i] and free_oh[i] directly instead of re-decoding
+//     binary merge_idx/free_idx.
 
 module g6lc_l2_mshr #(
     parameter int unsigned DEPTH       = 8,
     parameter int unsigned ADDR_WIDTH  = 64,
     parameter int unsigned ID_WIDTH    = 4,
     parameter int unsigned MAX_WAITERS = 4,  // multi-core same-line attach depth
-    // Opaque per-waiter payload carried alongside the waiter id (e.g. the
-    // requester's AXI addr/len/size). Purely additive: it never participates in
-    // admission, ordering, occupancy or completion.
     parameter int unsigned META_WIDTH  = 1
 ) (
     input  logic                         clk_i,
@@ -29,11 +29,6 @@ module g6lc_l2_mshr #(
     input  logic [ID_WIDTH-1:0]          alloc_id_i,
     input  logic [META_WIDTH-1:0]        alloc_meta_i,
     input  logic                         alloc_is_write_i,
-    // Per-entry merge mask: an entry that must not accept new waiters (e.g. a
-    // fill whose install was killed by a same-line invalidation). Blocked
-    // entries stay valid for drain but are invisible to merge/lookup, so a
-    // later same-line request allocates a fresh entry instead of attaching to
-    // a fill that will never install.
     input  logic [DEPTH-1:0]             merge_block_i,
     output logic                         alloc_ready_o,
     output logic                         alloc_merged_o,
@@ -62,92 +57,86 @@ module g6lc_l2_mshr #(
   localparam int unsigned IDX_W = (DEPTH <= 1) ? 1 : $clog2(DEPTH);
   localparam int unsigned NW    = (MAX_WAITERS < 1) ? 1 : MAX_WAITERS;
   localparam int unsigned NW_W  = (NW <= 1) ? 1 : $clog2(NW + 1);
+  localparam int unsigned ADDR_CHUNKS = (ADDR_WIDTH + 15) / 16;
 
   typedef struct packed {
     logic                          valid;
     logic [ADDR_WIDTH-1:0]         line_addr;
     logic [ID_WIDTH-1:0]           id;          // primary requester
     logic                          is_write;
-    // Packed multi-dim (not unpacked []) so the struct stays packed for Verilator.
     logic [NW-1:0][ID_WIDTH-1:0]   waiters;     // secondary multi-core waiters
     logic [NW-1:0][META_WIDTH-1:0] wmeta;       // payload paired 1:1 with waiters
     logic [NW_W-1:0]               nwait;       // 0..NW
   } entry_t;
 
-  entry_t [DEPTH-1:0] mem_q, mem_d;
-  logic [IDX_W:0] count_q, count_d;
+  entry_t [DEPTH-1:0] mem_q;
+  logic [IDX_W:0] count_q;
 
-  
+  // ---- Parallel genvar per-entry CAM & ID matching ----
+  logic [DEPTH-1:0] lookup_cand, alloc_cand, free_cand, can_attach_v;
+  logic [DEPTH-1:0] lookup_oh, merge_oh, free_oh;
+  logic [DEPTH-1:0] comp_oh;
 
-  // BEGIN sv-timing auto-correct (balance_mux rewrite)
-// ----------------------------------------------------------------
-// sv-timing: always_ff factorize  (clock-aware ParallelScratch)
-// timing-basis: S(s)=max producer C; C(s)=S(s)+L(s); M=max C;
-//   N=ceil(M/B) cycles of posedge clk_i  period_ns=0.200000  B=8.000 FO4
-// module=g6lc_l2_mshr  region=6229  makespan=3.500 FO4  cycle_count=1  deps=0  procedural_ok=true
-// OpenSTA (review-only seeds — not set_max_delay):
-//   create_clock -name clk_i -period 0.200000 [get_ports clk_i]
-// order expect: count_q  ready_cycle=1  ready_fo4=3.500  OpenSTA: report_timing -from clk_i -to count_q
-// order expect: mem_q  ready_cycle=1  ready_fo4=3.500  OpenSTA: report_timing -from clk_i -to mem_q
-// --- factor stage 1/1  capture on posedge clk_i ---
-// always_ff @(posedge clk_i or negedge rst_ni) begin
-//   if (!rst_ni) begin /* reset */ end else begin
-//     count_q <= …; // sv-timing: cycle 1/1 on clk_i
-//     mem_q <= …; // sv-timing: cycle 1/1 on clk_i
-//     /* node21982 c=3.50 slack=0.00 */
-//     /* node21983 c=3.50 slack=0.00 */
-//     /* node21984 c=3.50 slack=0.00 */
-//     /* node21985 c=3.50 slack=0.00 */
-//   end
-// end
-// ----------------------------------------------------------------
-  // END sv-timing auto-correct (balance_mux rewrite)
-always_comb begin
-    id_match_o='0;
-    for(int unsigned e=0;e<DEPTH;e++)begin
-      if(mem_q[e].valid)begin
-        id_match_o[e]=(mem_q[e].id==alloc_id_i);
-        for(int unsigned w=0;w<NW;w++)
-          if(w<int'(mem_q[e].nwait) && mem_q[e].waiters[w]==alloc_id_i)
-            id_match_o[e]=1'b1;
-      end
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_entry_cam
+    // Parallel 16-bit chunk equality for lookup and alloc line addresses
+    logic [ADDR_CHUNKS-1:0] lkp_eq_v, alc_eq_v;
+    for (genvar gc = 0; gc < ADDR_CHUNKS; gc++) begin : gen_aeq
+      localparam int unsigned LO = gc * 16;
+      localparam int unsigned HI = ((LO + 15) < ADDR_WIDTH) ? (LO + 15) : (ADDR_WIDTH - 1);
+      assign lkp_eq_v[gc] = (mem_q[gi].line_addr[HI:LO] == lookup_line_addr_i[HI:LO]);
+      assign alc_eq_v[gc] = (mem_q[gi].line_addr[HI:LO] == alloc_line_addr_i[HI:LO]);
     end
-  end
 
-  // CAM lookup
-  always_comb begin
-    lookup_hit_o = 1'b0;
-    lookup_idx_o = '0;
-    for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (mem_q[i].valid && !merge_block_i[i] &&
-          (mem_q[i].line_addr == lookup_line_addr_i)) begin
-        lookup_hit_o = 1'b1;
-        lookup_idx_o = IDX_W'(i);
-      end
+    assign comp_oh[gi]     = (IDX_W'(gi) == complete_idx_i);
+    assign lookup_cand[gi] = mem_q[gi].valid && !merge_block_i[gi] && (&lkp_eq_v);
+    assign alloc_cand[gi]  = mem_q[gi].valid && !merge_block_i[gi] && (&alc_eq_v);
+    assign free_cand[gi]   = !mem_q[gi].valid;
+    assign can_attach_v[gi] = (mem_q[gi].nwait < NW[NW_W-1:0]) ||
+                              (waiter_pop_i && comp_oh[gi] && (mem_q[gi].nwait != '0));
+
+    // Parallel per-waiter ID match
+    logic [NW-1:0] w_id_hit;
+    for (genvar gw = 0; gw < NW; gw++) begin : gen_wid
+      assign w_id_hit[gw] = (NW_W'(gw) < mem_q[gi].nwait) && (mem_q[gi].waiters[gw] == alloc_id_i);
+    end
+    assign id_match_o[gi] = mem_q[gi].valid && ((mem_q[gi].id == alloc_id_i) || (|w_id_hit));
+
+    // One-hot priority masks:
+    //   free_oh:   lowest-index free slot (matches `if (!free_found)`)
+    //   lookup_oh: highest-index match (matches last-iteration win)
+    //   merge_oh:  highest-index match (matches last-iteration win)
+    if (gi == 0) begin : gen_f0
+      assign free_oh[0] = free_cand[0];
+    end else begin : gen_fn
+      assign free_oh[gi] = free_cand[gi] & ~(|free_cand[gi-1:0]);
+    end
+    if (gi == DEPTH - 1) begin : gen_mh_top
+      assign lookup_oh[gi] = lookup_cand[gi];
+      assign merge_oh[gi]  = alloc_cand[gi];
+    end else begin : gen_mh_mid
+      assign lookup_oh[gi] = lookup_cand[gi] & ~(|lookup_cand[DEPTH-1:gi+1]);
+      assign merge_oh[gi]  = alloc_cand[gi]  & ~(|alloc_cand[DEPTH-1:gi+1]);
     end
   end
 
   logic free_found, merge_found, merge_can_attach;
   logic [IDX_W-1:0] free_idx, merge_idx;
-  always_comb begin
-    free_found       = 1'b0;
-    free_idx         = '0;
-    merge_found      = 1'b0;
-    merge_idx        = '0;
-    merge_can_attach = 1'b0;
-    for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (mem_q[i].valid && !merge_block_i[i] &&
-          (mem_q[i].line_addr == alloc_line_addr_i)) begin
-        merge_found = 1'b1;
-        merge_idx   = IDX_W'(i);
-        merge_can_attach = (mem_q[i].nwait < NW[NW_W-1:0]) ||
-            (waiter_pop_i && complete_idx_i == IDX_W'(i) && mem_q[i].nwait != '0);
-      end
-      if (!mem_q[i].valid && !free_found) begin
-        free_found = 1'b1;
-        free_idx   = IDX_W'(i);
-      end
+  assign lookup_hit_o     = |lookup_cand;
+  assign free_found       = |free_cand;
+  assign merge_found      = |alloc_cand;
+  assign merge_can_attach = |(merge_oh & can_attach_v);
+
+  // Constant-indexed OR encoders (log-depth, zero procedural loops)
+  for (genvar gb = 0; gb < IDX_W; gb++) begin : gen_idx_enc
+    logic [DEPTH-1:0] lm, mm, fm;
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_bit
+      assign lm[gi] = ((gi >> gb) & 1) ? lookup_oh[gi] : 1'b0;
+      assign mm[gi] = ((gi >> gb) & 1) ? merge_oh[gi]  : 1'b0;
+      assign fm[gi] = ((gi >> gb) & 1) ? free_oh[gi]   : 1'b0;
     end
+    assign lookup_idx_o[gb] = |lm;
+    assign merge_idx[gb]    = |mm;
+    assign free_idx[gb]     = |fm;
   end
 
   assign alloc_ready_o  = merge_found ? merge_can_attach : free_found;
@@ -159,83 +148,72 @@ always_comb begin
   assign count_o        = count_q;
   assign complete_id_o  = mem_q[complete_idx_i].id;
 
-  // Waiter pop port (drain after primary complete — controller may sequence)
   assign waiter_valid_o = mem_q[complete_idx_i].valid && (mem_q[complete_idx_i].nwait != '0);
   assign waiter_id_o    = mem_q[complete_idx_i].waiters[0];
   assign waiter_meta_o  = mem_q[complete_idx_i].wmeta[0];
 
-  // A105 count-as-delta + A135 row-local constant-index per-entry updates:
-  // breaks the free_found -> free_idx -> mem_d[free_idx] -> mem_d[complete_idx]
-  // -> count_d serial dynamic-index chain while staying 100% cycle-exact.
-  logic alloc_merge_fire, alloc_new_fire;
-  logic [NW_W-1:0] comp_nwait_after;
-  logic comp_will_free;
-  assign alloc_merge_fire = alloc_i && merge_found && merge_can_attach;
-  assign alloc_new_fire   = alloc_i && free_found && !merge_found;
-  assign comp_nwait_after = (waiter_pop_i && mem_q[complete_idx_i].valid &&
-                             (mem_q[complete_idx_i].nwait != '0))
+  wire alloc_merge_fire = alloc_i && merge_found && merge_can_attach;
+  wire alloc_new_fire   = alloc_i && free_found && !merge_found;
+  wire [NW_W-1:0] comp_nwait_after = (waiter_pop_i && mem_q[complete_idx_i].valid &&
+                                      (mem_q[complete_idx_i].nwait != '0))
       ? (mem_q[complete_idx_i].nwait - 1'b1)
       : mem_q[complete_idx_i].nwait;
-  assign comp_will_free = complete_i && mem_q[complete_idx_i].valid &&
-                          (comp_nwait_after == '0) &&
-                          !(alloc_merge_fire && (merge_idx == complete_idx_i));
-  assign count_d = flush_i ? '0 :
-      (count_q + (IDX_W+1)'(alloc_new_fire) - (IDX_W+1)'(comp_will_free));
+  wire comp_will_free = complete_i && mem_q[complete_idx_i].valid &&
+                        (comp_nwait_after == '0) &&
+                        !(alloc_merge_fire && (|(merge_oh & comp_oh)));
 
-  always_comb begin
-    logic is_comp, is_mrg, is_free, do_pop;
-    logic [NW_W-1:0] nw_after_pop;
-    is_comp      = 1'b0;
-    is_mrg       = 1'b0;
-    is_free      = 1'b0;
-    do_pop       = 1'b0;
-    nw_after_pop = '0;
-    mem_d = mem_q;
-    for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (flush_i) begin
-        mem_d[i].valid = 1'b0;
-        mem_d[i].nwait = '0;
+  // ---- Parallel row-local per-entry updates (A120/A135: direct one-hot masks) ----
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_entry_ff
+    wire is_comp = comp_oh[gi];
+    wire is_mrg  = alloc_merge_fire && merge_oh[gi];
+    wire is_free = alloc_new_fire   && free_oh[gi];
+    wire do_pop  = is_comp && waiter_pop_i && mem_q[gi].valid && (mem_q[gi].nwait != '0);
+    wire [NW_W-1:0] nw_after_pop = do_pop ? (mem_q[gi].nwait - 1'b1) : mem_q[gi].nwait;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_entry
+      if (!rst_ni) begin
+        mem_q[gi] <= '0;
+      end else if (flush_i) begin
+        mem_q[gi].valid <= 1'b0;
+        mem_q[gi].nwait <= '0;
       end else begin
-        is_comp = (IDX_W'(i) == complete_idx_i);
-        is_mrg  = alloc_merge_fire && (IDX_W'(i) == merge_idx);
-        is_free = alloc_new_fire   && (IDX_W'(i) == free_idx);
-        do_pop  = is_comp && waiter_pop_i && mem_q[i].valid && (mem_q[i].nwait != '0);
-        nw_after_pop = do_pop ? (mem_q[i].nwait - 1'b1) : mem_q[i].nwait;
-
         if (do_pop) begin
           for (int unsigned w = 0; w < NW - 1; w++) begin
-            mem_d[i].waiters[w] = mem_q[i].waiters[w+1];
-            mem_d[i].wmeta[w]   = mem_q[i].wmeta[w+1];
+            mem_q[gi].waiters[w] <= mem_q[gi].waiters[w+1];
+            mem_q[gi].wmeta[w]   <= mem_q[gi].wmeta[w+1];
           end
-          mem_d[i].nwait = nw_after_pop;
+          mem_q[gi].nwait <= nw_after_pop;
         end
         if (is_mrg) begin
-          mem_d[i].waiters[nw_after_pop] = alloc_id_i;
-          mem_d[i].wmeta[nw_after_pop]   = alloc_meta_i;
-          mem_d[i].nwait                 = nw_after_pop + 1'b1;
+          mem_q[gi].waiters[nw_after_pop] <= alloc_id_i;
+          mem_q[gi].wmeta[nw_after_pop]   <= alloc_meta_i;
+          mem_q[gi].nwait                 <= nw_after_pop + 1'b1;
         end else if (is_free) begin
-          mem_d[i].valid     = 1'b1;
-          mem_d[i].line_addr = alloc_line_addr_i;
-          mem_d[i].id        = alloc_id_i;
-          mem_d[i].is_write  = alloc_is_write_i;
-          mem_d[i].nwait     = '0;
+          mem_q[gi].valid     <= 1'b1;
+          mem_q[gi].line_addr <= alloc_line_addr_i;
+          mem_q[gi].id        <= alloc_id_i;
+          mem_q[gi].is_write  <= alloc_is_write_i;
+          mem_q[gi].nwait     <= '0;
         end
         if (is_comp && comp_will_free) begin
-          mem_d[i].valid = 1'b0;
+          mem_q[gi].valid <= 1'b0;
         end
       end
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_count
     if (!rst_ni) begin
-      for (int unsigned i = 0; i < DEPTH; i++) mem_q[i] <= '0;
+      count_q <= '0;
+    end else if (flush_i) begin
       count_q <= '0;
     end else begin
-      mem_q   <= mem_d;
-      count_q <= count_d;
+      unique case ({alloc_new_fire, comp_will_free})
+        2'b10:   count_q <= count_q + 1'b1;
+        2'b01:   count_q <= count_q - 1'b1;
+        default: count_q <= count_q;
+      endcase
     end
   end
 
 endmodule
-
