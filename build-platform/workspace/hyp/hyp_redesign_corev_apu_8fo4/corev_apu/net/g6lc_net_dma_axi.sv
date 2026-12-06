@@ -64,6 +64,7 @@ module g6lc_net_dma_axi #(
   localparam logic [3:0] BurstBeatsCount = 4'(BurstBeats);
   localparam logic [1:0] BurstWaitCount = 2'(BurstWait);
   localparam integer InvalLineShift = $clog2(InvalLineBytes);
+  localparam logic [5:0] InvalLineMask = (InvalLineBytes >= 64) ? 6'h00 : ~((6'd1 << InvalLineShift) - 6'd1);
 
   typedef enum logic [2:0] {WIdle, WAddr, WWait, WInv, WInvWait, WDone} wphase_t;
 
@@ -81,7 +82,10 @@ module g6lc_net_dma_axi #(
   logic [PtrW:0] wrq_count_q;
   logic [1:0] wr_issue_delay_q;
   logic [3:0] wburst_len_q, wbeat_idx_q, wrsp_left_q;
-  logic [63:0] inval_addr_q, inval_last_q;
+  // Write bursts are capped inside a single 64B cache line, so waddr_q[63:6]
+  // is invariant across WInv; 6-bit intra-line offsets replace 64-bit add/cmp
+  // (ALGORITHMS-EXPERTS Part XII Tree 5).
+  logic [5:0] inval_off_q, inval_end_q;
 
   logic [63:0] rd_addr_q [ReadDepth];
   logic rd_contig_q [ReadDepth];
@@ -231,26 +235,14 @@ module g6lc_net_dma_axi #(
   assign dma_rdata_o = (wphase_q == WDone) ? 64'h0 : mst_resp_i.r.data;
   assign dma_err_o = (wphase_q == WDone) ? werr_q : mst_resp_i.r.resp[1];
   assign inval_valid_o = InvalEn && (wphase_q == WInv);
-  assign inval_addr_o = inval_addr_q;
+  assign inval_addr_o = {waddr_q[63:6], inval_off_q};
   assign inflight_o = rst_ni && (write_busy || (rd_count_q != 0) || (rd_out_q != 0));
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire [5:0] wrq_end_byte = wrq_head0[5:0] + {wburst_len[2:0], 3'b000} - 6'd1;
+
+  // Separate read-FIFO, write-FIFO, and write-FSM domains (functional split).
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_fifo
     if (!rst_ni) begin
-      wphase_q <= WIdle;
-      aw_done_q <= 1'b0;
-      w_done_q <= 1'b0;
-      waddr_q <= '0;
-      werr_q <= 1'b0;
-      wrq_wptr_q <= '0;
-      wrq_rptr_q <= '0;
-      wrq_count_q <= '0;
-      wrq_last_next_q <= '0;
-      wr_issue_delay_q <= '0;
-      wburst_len_q <= '0;
-      wbeat_idx_q <= '0;
-      wrsp_left_q <= '0;
-      inval_addr_q <= '0;
-      inval_last_q <= '0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
@@ -273,7 +265,17 @@ module g6lc_net_dma_axi #(
                   (r_hs ? (PtrW+1)'(1) : '0);
       if (ar_hs || (rd_count_q == 0)) issue_delay_q <= '0;
       else if (issue_delay_q < BurstWaitCount) issue_delay_q <= issue_delay_q + 1'b1;
+    end
+  end
 
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_fifo
+    if (!rst_ni) begin
+      wrq_wptr_q <= '0;
+      wrq_rptr_q <= '0;
+      wrq_count_q <= '0;
+      wrq_last_next_q <= '0;
+      wr_issue_delay_q <= '0;
+    end else begin
       if (write_fire) begin
         wrq_addr_q[wrq_wptr_q] <= dma_addr_i;
         wrq_data_q[wrq_wptr_q] <= dma_wdata_i;
@@ -292,7 +294,22 @@ module g6lc_net_dma_axi #(
       if ((wphase_q != WIdle) || (wrq_count_q == 0) ||
           ((wrq_count_q != 0) && write_window_done)) wr_issue_delay_q <= '0;
       else if (wr_issue_delay_q < BurstWaitCount) wr_issue_delay_q <= wr_issue_delay_q + 1'b1;
+    end
+  end
 
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wphase
+    if (!rst_ni) begin
+      wphase_q <= WIdle;
+      aw_done_q <= 1'b0;
+      w_done_q <= 1'b0;
+      waddr_q <= '0;
+      werr_q <= 1'b0;
+      wburst_len_q <= '0;
+      wbeat_idx_q <= '0;
+      wrsp_left_q <= '0;
+      inval_off_q <= '0;
+      inval_end_q <= '0;
+    end else begin
       unique case (wphase_q)
         WIdle: begin
           aw_done_q <= 1'b0;
@@ -301,8 +318,8 @@ module g6lc_net_dma_axi #(
           if ((wrq_count_q != 0) && write_window_done) begin
             waddr_q <= wrq_head0;
             wburst_len_q <= wburst_len;
-            inval_addr_q <= inval_line_align(wrq_head0);
-            inval_last_q <= inval_line_align(wrq_head0 + ((64'(wburst_len) << 3) - 64'd1));
+            inval_off_q <= wrq_head0[5:0] & InvalLineMask;
+            inval_end_q <= wrq_end_byte & InvalLineMask;
             werr_q <= 1'b0;
             wphase_q <= WAddr;
           end
@@ -328,10 +345,10 @@ module g6lc_net_dma_axi #(
           if (inval_ready_i) begin
             if (inval_done_i) begin
               wrsp_left_q <= wburst_len_q;
-              if (inval_addr_q == inval_last_q) begin
+              if (inval_off_q == inval_end_q) begin
                 wphase_q <= WDone;
               end else begin
-                inval_addr_q <= inval_addr_q + 64'(InvalLineBytes);
+                inval_off_q <= inval_off_q + 6'(InvalLineBytes);
               end
             end else begin
               wphase_q <= WInvWait;
@@ -341,10 +358,10 @@ module g6lc_net_dma_axi #(
         WInvWait: begin
           if (inval_done_i) begin
             wrsp_left_q <= wburst_len_q;
-            if (inval_addr_q == inval_last_q) begin
+            if (inval_off_q == inval_end_q) begin
               wphase_q <= WDone;
             end else begin
-              inval_addr_q <= inval_addr_q + 64'(InvalLineBytes);
+              inval_off_q <= inval_off_q + 6'(InvalLineBytes);
               wphase_q <= WInv;
             end
           end
