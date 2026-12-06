@@ -547,7 +547,7 @@ assign mem_req_o            = core_req_i[0];
 
     ot_entry_t ar_ot_q[OT_MAX];
     ot_entry_t aw_ot_q[OT_MAX];
-    inv_ot_t   inv_ot_q[OT_MAX], inv_ot_d[OT_MAX];
+    inv_ot_t   inv_ot_q[OT_MAX];
     // r127: the outstanding-transaction counters have no functional reader
     // (slot occupancy comes from the slot valid bits; these feed only
     // themselves and a testbench probe). Every write to them is fenced as
@@ -958,15 +958,15 @@ assign mem_req_o            = core_req_i[0];
     logic aw_may_invalidate;
     assign aw_may_invalidate = |(aw_win_oh & core_aw_may_inv);
 `ifdef G6LC_MUT_HUB_SINGLE_W_OWNER
-    assign aw_grant = (aw_hold_q || (|aw_req && !aw_ot_full && aw_have_free && !w_busy_q &&
+    assign aw_grant = (aw_hold_q || (|aw_req && aw_have_free && !w_busy_q &&
                                      !(aw_may_invalidate && inv_pend_valid_q))) &&
                       (!OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid)));
 `else
-    assign aw_grant = (aw_hold_q || (|aw_req && !aw_ot_full && aw_have_free && !wq_full &&
+    assign aw_grant = (aw_hold_q || (|aw_req && aw_have_free && !wq_full &&
                                      !(aw_may_invalidate && inv_pend_valid_q))) &&
                       (!OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid)));
 `endif
-    assign ar_grant = ar_hold_q || (|ar_req && !ar_ot_full && ar_have_free &&
+    assign ar_grant = ar_hold_q || (|ar_req && ar_have_free &&
                                    (!OOO_SF || (sig_initialized && sig_alloc_ready && !coh_block_ar)));
     assign aw_fire  = aw_grant && mem_resp_i.aw_ready;
     assign ar_fire  = ar_grant && mem_resp_i.ar_ready;
@@ -1243,7 +1243,6 @@ assign mem_req_o            = core_req_i[0];
         aw_ot_cnt_q <= '0;
         //pragma translate_on
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          inv_ot_q[s] <= '0;
           b_predecessors_q[s] <= '0;
         end
         for (int unsigned c = 0; c < NC; c++) begin
@@ -1278,7 +1277,6 @@ assign mem_req_o            = core_req_i[0];
         aw_ot_cnt_q <= aw_ot_cnt_d;
         //pragma translate_on
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          inv_ot_q[s] <= inv_ot_d[s];
           b_predecessors_q[s] <= b_predecessors_d[s];
         end
         for (int unsigned c = 0; c < NC; c++) begin
@@ -1624,41 +1622,43 @@ assign mem_req_o            = core_req_i[0];
     // its cap. Because i_inval fires strictly from inv_pend_q (registered),
     // aw_fire only sets inv_owed without depending on inv_ready, and stamping
     // reads only inv_pend_slot_q / inv_pend_tgt_q (disjoint from aw_free_slot).
-    always_comb begin
-      for (int unsigned s = 0; s < OT_MAX; s++) begin
-        inv_ot_d[s] = inv_ot_q[s];
-        for (int unsigned c = 0; c < NC; c++) begin
-          if (inv_ot_q[s].inv_wait[c] &&
-              inv_deq_seq[c] == inv_ot_q[s].inv_need[c])
-            inv_ot_d[s].inv_wait[c] = 1'b0;
-        end
-        inv_ot_d[s].inv_settle = (inv_ot_q[s].inv_wait == '0) ?
-            ((inv_ot_q[s].inv_settle == 2'd3) ? 2'd3 :
-             inv_ot_q[s].inv_settle + 2'd1) : 2'd0;
+    // H-PT2: row-local genvar inv_ot_q per slot (replaces nested for(s)/for(c)
+    // and dynamic inv_ot_d[aw_free_slot] / inv_ot_d[inv_pend_slot_q] writes).
+    wire aw_inv_owed_new = aw_may_invalidate && (|inv_wr_cand);
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_inv_ot_ff
+      logic [NC-1:0] wait_clr_c;
+      for (genvar c = 0; c < NC; c++) begin : gen_wclr
+        assign wait_clr_c[c] = inv_ot_q[gs].inv_wait[c] &&
+                               (inv_deq_seq[c] == inv_ot_q[gs].inv_need[c]);
       end
-      // Freshly accepted write: clean bookkeeping; inv_owed marks a
-      // write-owned obligation captured into inv_pend_q for next-cycle fire.
-      if (aw_fire) begin
-        inv_ot_d[aw_free_slot].inv_wait   = '0;
-        inv_ot_d[aw_free_slot].inv_need   = '0;
-        inv_ot_d[aw_free_slot].inv_settle = '0;
-        // Fix A118 dangling inv_wr_target: use aw_may_invalidate && |inv_wr_cand
-        // (inv_wr_target was removed by A118, leaving inv_owed permanently 0 and
-        // disabling ACK_AFTER_INVAL across all hyp8 multicore writes!).
+      wire [1:0] settle_next = (inv_ot_q[gs].inv_wait == '0)
+          ? ((inv_ot_q[gs].inv_settle == 2'd3) ? 2'd3 : (inv_ot_q[gs].inv_settle + 2'd1))
+          : 2'd0;
+      wire is_inv_aw_alloc = aw_fire && aw_free_oh[gs];
+      wire is_inv_stamp    = coh_inv_fire_o && inv_ot_q[gs].inv_owed && (inv_pend_slot_q == OT_W'(gs));
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_inv_ot_row
+        if (!rst_ni) begin
+          inv_ot_q[gs] <= '0;
+        end else if (is_inv_stamp) begin
+          inv_ot_q[gs].inv_wait   <= inv_pend_tgt_q;
+          inv_ot_q[gs].inv_settle <= '0;
+          inv_ot_q[gs].inv_owed   <= 1'b0;
+          for (int unsigned c = 0; c < NC; c++)
+            inv_ot_q[gs].inv_need[c] <= inv_enq_seq[c];
+        end else if (is_inv_aw_alloc) begin
+          inv_ot_q[gs].inv_wait   <= '0;
+          inv_ot_q[gs].inv_need   <= '0;
+          inv_ot_q[gs].inv_settle <= '0;
 `ifdef G6LC_MUT_HUB_NO_INV_OWED
-        inv_ot_d[aw_free_slot].inv_owed   = 1'b0;
+          inv_ot_q[gs].inv_owed   <= 1'b0;
 `else
-        inv_ot_d[aw_free_slot].inv_owed   = aw_may_invalidate && (|inv_wr_cand);
+          inv_ot_q[gs].inv_owed   <= aw_inv_owed_new;
 `endif
-      end
-      // Retained obligation accepted by the invalidation bus: stamp delivery
-      // sequence into its AW slot (inv_owed guard ignores pure LR-kills).
-      if (coh_inv_fire_o && inv_ot_q[inv_pend_slot_q].inv_owed) begin
-        inv_ot_d[inv_pend_slot_q].inv_wait   = inv_pend_tgt_q;
-        inv_ot_d[inv_pend_slot_q].inv_settle = '0;
-        inv_ot_d[inv_pend_slot_q].inv_owed   = 1'b0;
-        for (int unsigned c = 0; c < NC; c++)
-          inv_ot_d[inv_pend_slot_q].inv_need[c] = inv_enq_seq[c];
+        end else begin
+          inv_ot_q[gs].inv_wait   <= inv_ot_q[gs].inv_wait & ~wait_clr_c;
+          inv_ot_q[gs].inv_settle <= settle_next;
+        end
       end
     end
 
