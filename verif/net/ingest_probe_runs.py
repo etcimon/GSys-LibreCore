@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS crash(
   guest_us INTEGER, char_idx INTEGER, cycle INTEGER, callchain TEXT);
 CREATE TABLE IF NOT EXISTS marker(
   tag TEXT, name TEXT, value TEXT, char_idx INTEGER, cycle INTEGER);
+CREATE INDEX IF NOT EXISTS idx_run_cycles ON run(cycles DESC);
+CREATE INDEX IF NOT EXISTS idx_boot_event_tag_kind ON boot_event(tag, kind, char_idx);
+CREATE INDEX IF NOT EXISTS idx_initcall_tag_usecs ON initcall(tag, usecs DESC);
+CREATE INDEX IF NOT EXISTS idx_initcall_name ON initcall(name);
+CREATE INDEX IF NOT EXISTS idx_crash_tag_cycle ON crash(tag, cycle DESC);
+CREATE INDEX IF NOT EXISTS idx_marker_tag_name ON marker(tag, name, char_idx);
 """
 
 UART_RE = re.compile(rb".?\[uart\] (.)", re.S)
