@@ -127,6 +127,10 @@ module g6lc_net_rxq #(
   // Single-frame capture. Input beats carry one to eight valid low lanes and
   // are written contiguously through the byte-enabled packet-RAM port.
   // packet_drop_q is a sticky status bit, while frame_drop_q is per-frame so
+  // A38 precomputed capture-length overflow/clamp
+  wire        rx_cap_ovf   = (rx_capture_next > 17'(MaxPacketBytes));
+  wire [15:0] rx_cap_clamp = rx_cap_ovf ? 16'(MaxPacketBytes) : rx_capture_next[15:0];
+
   // one corrupted frame cannot poison all following frames.
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -146,11 +150,10 @@ module g6lc_net_rxq #(
           frame_drop_q <= 1'b1;
           packet_drop_q <= 1'b1;
         end
-        capture_len_q <= rx_last_i ? 16'h0 :
-            (rx_capture_next > 17'(MaxPacketBytes) ? 16'(MaxPacketBytes) : rx_capture_next[15:0]);
+        capture_len_q <= rx_last_i ? 16'h0 : rx_cap_clamp;
         if (rx_last_i) begin
           if (!rx_frame_drop_now && !(capture_active_q && frame_drop_q) &&
-              rx_len_i != 4'd0 && rx_capture_next <= 17'(MaxPacketBytes)) begin
+              rx_len_i != 4'd0 && !rx_cap_ovf) begin
             pkt_len_q <= rx_capture_next[15:0];
             packet_pending_q <= 1'b1;
           end
@@ -370,6 +373,76 @@ module g6lc_net_rxq #(
                                  ({1'b0, next_write_seq} + 17'd8 <= {1'b0, pkt_used_len}) &&
                                  (rx_buf_count_next >= next_req_words);
 
+  // H-PT1: standalone write-once descriptor-fetch metadata domain
+  // (isolates head/used_elem/desc_addr/len/flags/next from the 26-LHS write FSM).
+  wire ev_avail_accept = enable_i && (state_q == S_AVAIL_WAIT) && mem_rsp_valid_i && avail_has_new_q;
+  wire ev_daddr_cap    = enable_i && mem_rsp_valid_i &&
+                         ((state_q == S_DADDR_WAIT) || (state_q == S_DMETA_REQ));
+  wire ev_dmeta_cap    = enable_i && (state_q == S_DMETA_WAIT) && mem_rsp_valid_i;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_desc_meta
+    if (!rst_ni) begin
+      used_elem_q  <= 64'h0;
+      head_q       <= 16'h0;
+      first_head_q <= 16'h0;
+      desc_addr_q  <= 64'h0;
+      desc_len_q   <= 32'h0;
+      desc_flags_q <= 16'h0;
+      desc_next_q  <= 16'h0;
+    end else if (!enable_i) begin
+      used_elem_q  <= 64'h0;
+    end else begin
+      if (ev_avail_accept) begin
+        head_q       <= mem_rdata_i[15:0];
+        first_head_q <= mem_rdata_i[15:0];
+        used_elem_q  <= used_elem_addr(used_pos_q);
+      end
+      if (ev_daddr_cap) begin
+        desc_addr_q <= mem_rdata_i;
+      end
+      if (ev_dmeta_cap) begin
+        desc_len_q   <= mem_rdata_i[31:0];
+        desc_flags_q <= mem_rdata_i[47:32];
+        desc_next_q  <= mem_rdata_i[63:48];
+      end
+    end
+  end
+
+  // H-PT1: standalone write-engine datapath domain (eliminates 64b write_addr_q
+  // + 32b write_left_q muxing from the FSM always_ff and dead len==0 clamp).
+  wire ev_wr_load  = enable_i && (state_q == S_DMETA_WAIT) && mem_rsp_valid_i;
+  wire ev_wr_kick  = enable_i && (state_q == S_CHAIN) && !fault_chain_q &&
+                     (write_seq_q < pkt_used_len) && (write_left_q != 0) && rx_batch_ready;
+  wire ev_wr_step  = enable_i && (state_q == S_WRITE_REQ) && req_fire && mem_req_write_o;
+  wire ev_wr_reset = !enable_i || (state_q == S_IDLE);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_write_dp
+    if (!rst_ni) begin
+      write_addr_q     <= 64'h0;
+      write_left_q     <= 32'h0;
+      write_raw_addr_q <= 64'h0;
+      write_seq_q      <= 16'h0;
+      write_len_q      <= 4'h0;
+    end else if (ev_wr_reset) begin
+      write_seq_q <= 16'h0;
+      write_len_q <= 4'h0;
+    end else if (ev_wr_load) begin
+      write_addr_q <= desc_addr_q;
+      write_left_q <= mem_rdata_i[31:0];
+    end else if (ev_wr_kick) begin
+      write_len_q      <= chain_write_len;
+      write_raw_addr_q <= write_addr_q;
+    end else if (ev_wr_step) begin
+      write_addr_q <= next_write_addr;
+      write_left_q <= next_write_left;
+      write_seq_q  <= next_write_seq;
+      if (can_stream_next8) begin
+        write_len_q      <= 4'd8;
+        write_raw_addr_q <= next_write_addr;
+      end
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= S_IDLE;
@@ -377,25 +450,13 @@ module g6lc_net_rxq #(
       ring_pos_q <= 16'h0;
       used_idx_q <= 16'h0;
       used_pos_q <= 16'h0;
-      used_elem_q <= 64'h0;
-      head_q <= 16'h0;
-      first_head_q <= 16'h0;
       desc_idx_q <= 16'h0;
-      desc_addr_q <= 64'h0;
-      write_addr_q <= 64'h0;
-      desc_len_q <= 32'h0;
-      write_left_q <= 32'h0;
-      desc_flags_q <= 16'h0;
-      desc_next_q <= 16'h0;
       chain_count_q <= 4'h0;
       desc_first_captured_q <= 1'b0;
       avail_first_captured_q <= 1'b0;
       avail_has_new_q <= 1'b0;
-      write_seq_q <= 16'h0;
-      write_len_q <= 4'h0;
       fault_q <= 1'b0;
       fault_chain_q <= 1'b0;
-      write_raw_addr_q <= 64'h0;
       wr_outstanding_q <= 6'd0;
       notify_clear_o <= 1'b0;
     end else begin
@@ -411,21 +472,16 @@ module g6lc_net_rxq #(
         ring_pos_q <= 16'h0;
         used_idx_q <= 16'h0;
         used_pos_q <= 16'h0;
-        used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
         desc_first_captured_q <= 1'b0;
         avail_first_captured_q <= 1'b0;
         avail_has_new_q <= 1'b0;
-        write_seq_q <= 16'h0;
-        write_len_q <= 4'h0;
         fault_q <= 1'b0;
         fault_chain_q <= 1'b0;
         wr_outstanding_q <= 6'd0;
       end else unique case (state_q)
         S_IDLE: begin
           fault_chain_q <= 1'b0;
-          write_seq_q <= 16'h0;
-          write_len_q <= 4'h0;
           if (notify_i) notify_clear_o <= 1'b1;
           if (packet_pending_q && queue_num_i != 0) state_q <= S_AVIDX_REQ;
         end
@@ -464,9 +520,6 @@ module g6lc_net_rxq #(
           if (!avail_has_new_q) begin
             state_q <= S_WAIT_BUFFER;
           end else begin
-            head_q <= mem_rdata_i[15:0];
-            first_head_q <= mem_rdata_i[15:0];
-            used_elem_q <= used_elem_addr(used_pos_q);
             desc_idx_q <= mem_rdata_i[15:0];
             chain_count_q <= 4'h0;
             if (mem_rdata_i[15:0] >= queue_num_i) begin
@@ -482,7 +535,6 @@ module g6lc_net_rxq #(
           state_q <= S_DMETA_REQ;
         end
         S_DADDR_WAIT: if (mem_rsp_valid_i) begin
-          desc_addr_q <= mem_rdata_i;
           state_q <= S_DMETA_WAIT;
         end
 
@@ -491,7 +543,6 @@ module g6lc_net_rxq #(
           // half is still being requested. Capture it rather than assuming a
           // minimum read latency in the leaf memory protocol.
           if (mem_rsp_valid_i) begin
-            desc_addr_q <= mem_rdata_i;
             desc_first_captured_q <= 1'b1;
           end
           if (req_fire && !mem_req_write_o) begin
@@ -499,12 +550,7 @@ module g6lc_net_rxq #(
           end
         end
         S_DMETA_WAIT: if (mem_rsp_valid_i) begin
-          desc_len_q <= mem_rdata_i[31:0];
-          desc_flags_q <= mem_rdata_i[47:32];
-          desc_next_q <= mem_rdata_i[63:48];
           chain_count_q <= chain_count_q + 4'd1;
-          write_addr_q <= mem_rdata_i[31:0] == 0 ? 64'h0 : desc_addr_q;
-          write_left_q <= mem_rdata_i[31:0];
           if (mem_rdata_i[47:35] != 0 || mem_rdata_i[34] || !mem_rdata_i[33]) begin
             // RX buffers must be device-writeable; INDIRECT/reserved flags are unsupported.
             fault_q <= 1'b1;
@@ -528,8 +574,6 @@ module g6lc_net_rxq #(
             end
           end else if (!fault_chain_q) begin
             if (rx_batch_ready) begin
-              write_len_q <= chain_write_len;
-              write_raw_addr_q <= write_addr_q;
               state_q <= S_WRITE_REQ;
             end
           end else begin
@@ -538,16 +582,8 @@ module g6lc_net_rxq #(
         end
 
         S_WRITE_REQ: if (req_fire && mem_req_write_o) begin
-          write_addr_q <= next_write_addr;
-          write_left_q <= next_write_left;
-          write_seq_q <= next_write_seq;
-          if (can_stream_next8) begin
-            write_len_q <= 4'd8;
-            write_raw_addr_q <= next_write_addr;
-            state_q <= S_WRITE_REQ;
-          end else begin
-            state_q <= S_CHAIN;
-          end
+          if (can_stream_next8) state_q <= S_WRITE_REQ;
+          else                  state_q <= S_CHAIN;
         end
 
         S_PUB_ID: if (req_fire && mem_req_write_o) state_q <= S_PUB_LEN;
