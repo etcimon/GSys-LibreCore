@@ -65,28 +65,33 @@ module g6lc_inval_bus
     logic [PTR_W-1:0] head_q[NC], tail_q[NC], tail_m1_q[NC];
     logic [PTR_W:0]   count_q[NC];  // 0..DP
     logic [COH_INV_SEQ_W-1:0] enq_seq_q[NC], enq_seq_p1_q[NC], deq_seq_q[NC];
+    // A136 registered tail mirror + companion flags: eliminates dynamic
+    // fifo_q[c][tail_m1_q[c]] struct read from the inv_ready_o acceptance cone.
+    logic [55:0]      tail_addr_q[NC];
+    logic [NC-1:0]    tail_valid_q, count_eq1_q;
 
     logic [NC-1:0] full, empty;
     logic          can_accept;
     logic          coalesce;
     logic [NC-1:0] merge_tail;
 
-    // A136: tail_m1_q and enq_seq_p1_q are registered derived state (updated on
-    // push), eliminating the wrap-decrement and post-accept sequence adders.
     for (genvar c = 0; c < NC; c++) begin : gen_status
       assign full[c]  = (count_q[c] == DP[PTR_W:0]);
       assign empty[c] = (count_q[c] == '0);
     end
 
     // Accept only if every target has room or a retainable matching tail
-    // (A140 flat per-core parallel reduction, zero loop-carried dependency).
+    // (A136 registered tail mirror + 4-chunk parallel 56b line_addr compare).
     logic [NC-1:0] block_c;
     for (genvar c = 0; c < NC; c++) begin : gen_accept
+      logic [3:0] addr_eq_c;
       logic tail_match_c;
-      assign tail_match_c = !empty[c] &&
-          (fifo_q[c][tail_m1_q[c]].line_addr == inv_req_i.line_addr) &&
-          fifo_q[c][tail_m1_q[c]].valid &&
-          !((count_q[c] == (PTR_W+1)'(1)) && inv_core_ready_i[c]);
+      assign addr_eq_c[0] = (tail_addr_q[c][15:0]  == inv_req_i.line_addr[15:0]);
+      assign addr_eq_c[1] = (tail_addr_q[c][31:16] == inv_req_i.line_addr[31:16]);
+      assign addr_eq_c[2] = (tail_addr_q[c][47:32] == inv_req_i.line_addr[47:32]);
+      assign addr_eq_c[3] = (tail_addr_q[c][55:48] == inv_req_i.line_addr[55:48]);
+      assign tail_match_c = !empty[c] && (&addr_eq_c) && tail_valid_q[c] &&
+          !(count_eq1_q[c] && inv_core_ready_i[c]);
       assign merge_tail[c] = inv_req_i.valid && inv_target_i[c] && tail_match_c;
       assign block_c[c]    = inv_req_i.valid && inv_target_i[c] && !tail_match_c && full[c];
     end
@@ -164,15 +169,44 @@ module g6lc_inval_bus
         else deq_seq_q[c] <= deq_seq_q[c] + COH_INV_SEQ_W'(ev_pop[c]);
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_count
-        if (!rst_ni) count_q[c] <= '0;
-        else begin
+        if (!rst_ni) begin
+          count_q[c]     <= '0;
+          count_eq1_q[c] <= 1'b0;
+        end else begin
           unique case ({ev_push[c], ev_pop[c]})
-            2'b10: count_q[c] <= count_q[c] + 1'b1;
-            2'b01: count_q[c] <= count_q[c] - 1'b1;
+            2'b10: begin
+              count_q[c]     <= count_q[c] + 1'b1;
+              count_eq1_q[c] <= (count_q[c] == '0);
+            end
+            2'b01: begin
+              count_q[c]     <= count_q[c] - 1'b1;
+              count_eq1_q[c] <= (count_q[c] == (PTR_W+1)'(2));
+            end
             default: ;
           endcase
         end
       end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_tail_mirror
+        if (!rst_ni) begin
+          tail_addr_q[c]  <= 56'h0;
+          tail_valid_q[c] <= 1'b0;
+        end else if (ev_push[c]) begin
+          tail_addr_q[c]  <= inv_req_i.line_addr;
+          tail_valid_q[c] <= inv_req_i.valid;
+        end else if (ev_pop[c] && count_eq1_q[c]) begin
+          tail_valid_q[c] <= 1'b0;
+        end
+      end
+      // pragma translate_off
+      always_ff @(posedge clk_i) begin
+        if (rst_ni && !empty[c]) begin
+          assert (tail_valid_q[c] === fifo_q[c][tail_m1_q[c]].valid &&
+                  tail_addr_q[c]  === fifo_q[c][tail_m1_q[c]].line_addr &&
+                  count_eq1_q[c]  === (count_q[c] == (PTR_W+1)'(1)))
+            else $error("g6lc_inval_bus: tail mirror mismatch core=%0d", c);
+        end
+      end
+      // pragma translate_on
     end
 
     // Present head to each core
