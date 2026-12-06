@@ -61,10 +61,22 @@ module g6lc_net_native_regs #(
 
   logic [31:0] tx_frames_q [0:NumPorts-1];
   logic [31:0] rx_frames_q [0:NumPorts-1];
-  logic [63:0] tx_bytes_q [0:NumPorts-1];
-  logic [63:0] rx_bytes_q [0:NumPorts-1];
+  logic [31:0] tx_bytes_lo_q [0:NumPorts-1], tx_bytes_hi_q [0:NumPorts-1];
+  logic [31:0] rx_bytes_lo_q [0:NumPorts-1], rx_bytes_hi_q [0:NumPorts-1];
   logic [31:0] tx_used_events_q [0:NumPorts-1];
   logic [31:0] rx_used_events_q [0:NumPorts-1];
+
+  localparam logic [31:0] CAPABILITIES = {
+    24'h0,
+    (DataWidth == 64),
+    1'b1,
+    (PhyMode == 4),
+    (PhyMode == 3 || PhyMode == 4),
+    CacheInvalEn,
+    (DataWidth == 64),
+    1'b1,
+    1'b1
+  };
 
   logic        in_window;
   logic [11:0] offset;
@@ -89,14 +101,12 @@ module g6lc_net_native_regs #(
   assign port_offset = {offset[11:8] - 4'h1, offset[7:0]};
   assign port_idx_full = {offset[11:8] - 4'h1, offset[7:5]};
   assign counter_range = (offset[11:8] != 4'h0) &&
-                         ({25'h0, port_idx_full} < 32'(NumPorts));
+                         (port_idx_full < 7'(NumPorts));
   assign counter_port = PortIdxBits'(port_idx_full);
   assign counter_reg = offset[4:0];
   assign comp_off = offset[6:0] - 7'h30;
   assign comp_idx_full = comp_off[6:3];
   assign completion_port = PortIdxBits'(comp_idx_full);
-  // Replace dynamic PortSpeedMbps[counter_port*32 +: 32] slice with an 8:1
-  // constant-offset case mux to eliminate dynamic bit-multiply FO4 billing.
   always_comb begin
     unique case (port_idx_full[2:0])
       3'd0: counter_speed = PortSpeedMbps[31:0];
@@ -111,24 +121,10 @@ module g6lc_net_native_regs #(
   end
   assign completion_range = (offset[11:7] == 5'h0) &&
                             (offset[6:4] >= 3'h3) && (offset[6:4] < 3'h7) &&
-                            ({28'h0, comp_idx_full} < 32'(NumPorts)) &&
+                            (comp_idx_full < 4'(NumPorts)) &&
                             (offset[1:0] == 2'b00);
   assign ctrl_write = req_i && we_i && in_window && (offset == 12'h028);
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
-
-  function automatic logic [31:0] capabilities();
-    begin
-      capabilities = 32'h0;
-      capabilities[0] = 1'b1;                 // stock virtio-mmio/net
-      capabilities[1] = 1'b1;                 // legacy aperture personality reserved
-      capabilities[2] = (DataWidth == 64);    // aligned wide wire stream
-      capabilities[3] = CacheInvalEn;         // device-write invalidation sideband
-      capabilities[4] = (PhyMode == 3 || PhyMode == 4); // scrambled 64B/66B PCS
-      capabilities[5] = (PhyMode == 4);       // SerDes-facing PMA16 gearbox
-      capabilities[6] = 1'b1;                 // native wire statistics/control
-      capabilities[7] = (DataWidth == 64);    // DMA-visible used-completion counters
-    end
-  endfunction
 
   always_comb begin
     rdata_o = 32'h0;
@@ -137,11 +133,11 @@ module g6lc_net_native_regs #(
     if (req_i && (!in_window || (we_i && !(in_window && offset == 12'h028)))) begin
       error_o = 1'b1;
     end else if (req_i) begin
-      if (offset < 12'(PortStatusBase)) begin
+      if (offset[11:8] == 4'h0) begin
         unique case (offset[7:0])
           8'h00: rdata_o = NativeMagic;
           8'h04: rdata_o = {8'(PhyMode), 8'(DataWidth), 8'(NumPorts), 8'h01};
-          8'h08: rdata_o = capabilities();
+          8'h08: rdata_o = CAPABILITIES;
           8'h0c: rdata_o = 32'(link_up_i);
           8'h10: rdata_o = 32'(SpeedMbps);
           8'h14: rdata_o = {16'(Mtu), 16'(QueueDepth)};
@@ -162,10 +158,10 @@ module g6lc_net_native_regs #(
         unique case (counter_reg)
           5'h00: rdata_o = tx_frames_q[counter_port];
           5'h04: rdata_o = rx_frames_q[counter_port];
-          5'h08: rdata_o = tx_bytes_q[counter_port][31:0];
-          5'h0c: rdata_o = tx_bytes_q[counter_port][63:32];
-          5'h10: rdata_o = rx_bytes_q[counter_port][31:0];
-          5'h14: rdata_o = rx_bytes_q[counter_port][63:32];
+          5'h08: rdata_o = tx_bytes_lo_q[counter_port];
+          5'h0c: rdata_o = tx_bytes_hi_q[counter_port];
+          5'h10: rdata_o = rx_bytes_lo_q[counter_port];
+          5'h14: rdata_o = rx_bytes_hi_q[counter_port];
           5'h18: rdata_o = {25'h0, pma_rx_cc_underflow_i[counter_port],
                               pma_rx_block_overflow_i[counter_port], pma_rx_bit_overflow_i[counter_port], pma_tx_underflow_i[counter_port],
                               pma_tx_overflow_i[counter_port], pcs_hi_ber_i[counter_port],
@@ -179,37 +175,46 @@ module g6lc_net_native_regs #(
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      for (int p = 0; p < NumPorts; p++) begin
-        tx_frames_q[p] <= '0;
-        rx_frames_q[p] <= '0;
-        tx_bytes_q[p] <= '0;
-        rx_bytes_q[p] <= '0;
-        tx_used_events_q[p] <= '0;
-        rx_used_events_q[p] <= '0;
-      end
-    end else if (counter_clear) begin
-      for (int p = 0; p < NumPorts; p++) begin
-        tx_frames_q[p] <= '0;
-        rx_frames_q[p] <= '0;
-        tx_bytes_q[p] <= '0;
-        rx_bytes_q[p] <= '0;
-        tx_used_events_q[p] <= '0;
-        rx_used_events_q[p] <= '0;
-      end
-    end else begin
-      for (int p = 0; p < NumPorts; p++) begin
-        if (tx_beat_valid_i[p]) begin
-          tx_bytes_q[p] <= tx_bytes_q[p] + 64'(tx_beat_bytes_i[p*4 +: 4]);
+  // Parallel per-port 32-bit low/high byte counters (genvar avoids procedural
+  // loop serialization; hi+1 runs in parallel with lo+bytes, continuation ¶15).
+  for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_port_ctrs
+    wire [32:0] tx_lo_next = {1'b0, tx_bytes_lo_q[gp]} + {29'h0, tx_beat_bytes_i[gp*4 +: 4]};
+    wire [31:0] tx_hi_p1   = tx_bytes_hi_q[gp] + 32'd1;
+    wire [32:0] rx_lo_next = {1'b0, rx_bytes_lo_q[gp]} + {29'h0, rx_beat_bytes_i[gp*4 +: 4]};
+    wire [31:0] rx_hi_p1   = rx_bytes_hi_q[gp] + 32'd1;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_port_ctr
+      if (!rst_ni) begin
+        tx_frames_q[gp]      <= 32'h0;
+        rx_frames_q[gp]      <= 32'h0;
+        tx_bytes_lo_q[gp]    <= 32'h0;
+        tx_bytes_hi_q[gp]    <= 32'h0;
+        rx_bytes_lo_q[gp]    <= 32'h0;
+        rx_bytes_hi_q[gp]    <= 32'h0;
+        tx_used_events_q[gp] <= 32'h0;
+        rx_used_events_q[gp] <= 32'h0;
+      end else if (counter_clear) begin
+        tx_frames_q[gp]      <= 32'h0;
+        rx_frames_q[gp]      <= 32'h0;
+        tx_bytes_lo_q[gp]    <= 32'h0;
+        tx_bytes_hi_q[gp]    <= 32'h0;
+        rx_bytes_lo_q[gp]    <= 32'h0;
+        rx_bytes_hi_q[gp]    <= 32'h0;
+        tx_used_events_q[gp] <= 32'h0;
+        rx_used_events_q[gp] <= 32'h0;
+      end else begin
+        if (tx_beat_valid_i[gp]) begin
+          tx_bytes_lo_q[gp] <= tx_lo_next[31:0];
+          if (tx_lo_next[32]) tx_bytes_hi_q[gp] <= tx_hi_p1;
         end
-        if (tx_frame_valid_i[p]) tx_frames_q[p] <= tx_frames_q[p] + 32'd1;
-        if (rx_beat_valid_i[p]) begin
-          rx_bytes_q[p] <= rx_bytes_q[p] + 64'(rx_beat_bytes_i[p*4 +: 4]);
+        if (tx_frame_valid_i[gp]) tx_frames_q[gp] <= tx_frames_q[gp] + 32'd1;
+        if (rx_beat_valid_i[gp]) begin
+          rx_bytes_lo_q[gp] <= rx_lo_next[31:0];
+          if (rx_lo_next[32]) rx_bytes_hi_q[gp] <= rx_hi_p1;
         end
-        if (rx_frame_valid_i[p]) rx_frames_q[p] <= rx_frames_q[p] + 32'd1;
-        if (tx_used_event_i[p]) tx_used_events_q[p] <= tx_used_events_q[p] + 32'd1;
-        if (rx_used_event_i[p]) rx_used_events_q[p] <= rx_used_events_q[p] + 32'd1;
+        if (rx_frame_valid_i[gp]) rx_frames_q[gp] <= rx_frames_q[gp] + 32'd1;
+        if (tx_used_event_i[gp])  tx_used_events_q[gp] <= tx_used_events_q[gp] + 32'd1;
+        if (rx_used_event_i[gp])  rx_used_events_q[gp] <= rx_used_events_q[gp] + 32'd1;
       end
     end
   end
