@@ -1117,3 +1117,29 @@ bootdiag2 clean-config initcall attribution (128MB, no OOM noise):
   - `g6lc_net_dma_axi`: 43.0 -> 34.1 R2R FO4; `virtio_switch64/switch`: 23.5 -> 17.7 FO4.
 - Fixed `EXT_INITRD` `.bss` overlap in `build_netprobe_fw.sh` (reads RISC-V
   Linux `Image` header `image_size` at `+16`).
+
+## 2025-12-06: Cumulative ALGORITHMS-EXPERTS FO4 redesign of corev_apu/net/ (6.55x reduction)
+
+Applying `sv-timing/ALGORITHMS-EXPERTS.md` Part XII (Tree 5 representation-first,
+registered CSA + chunked carry-select CPA, companion flops) & A118/A120/A132-A140,
+worst non-legacy 64-bit net FO4 dropped **407.3 -> 62.2 FO4 (6.55x)** with 53/53
+`verif/tb/net/run-net-ci.sh` PASS, Verilator `--lint-only` rc=0 on every touched
+module, and Verilator `tb_g6lc_net_dma_axi` PASS:
+- `g6lc_net_csum16x8`: 76.9 -> **5.5 FO4 (CLOSED <=8.0 FO4, 0/3 failing, 14.0x)** —
+  4-stage carry-save pipeline (4:2 CSA -> running `{cs_sum_q, cs_cry_q}` -> 8b
+  speculative split adds -> 0-adder end-around carry-select fold).
+- `g6lc_net_rx_csum16x8`: 407.3 -> **12.8 FO4 (31.8x)** — 4 separated `always_ff`
+  domains, 8B aligned `hdr_q`, 8:1 constant mux 2B UDP csum capture, CSA pseudo-header.
+- `g6lc_net_xgmii_tx`: 227.1 -> **60.0 FO4 (3.8x)** — 2-stage Plan->Emit split with
+  IEEE 802.3 2-column control recurrence + registered `xgmii_txd_q/txc_q`.
+- `g6lc_net_port_mem_arb`: 82.8 -> **32.0 FO4 (2.6x)** — A134 `+8` precompute, A136
+  split-mask priority select, optional `OutPipeEn=1` 1-slot skid (0-cycle loss:
+  1,962 cyc / 71% contiguous beats in `tb_g6lc_net_multiport_throughput`).
+- `g6lc_net_mem_arb`: 43.8 -> **30.5 FO4** (R2R 34.2 -> 27.5, `OutPipeEn` ready).
+- `g6lc_net_virtio_mmio`: 52.8 -> **32.9 FO4** (A134 `features_ok_q`/`vq_num_ok_q`,
+  9-bit `pow2_qnum` LUT, eliminated A120 `BlockingCompound`).
+- `g6lc_net_txq`: 36.5 -> **32.6 FO4** (A134 `csum_ins_pos_q`/`csum_ins_pos1_q`).
+- `g6lc_net_dma_axi`: Tree-5 intra-64B-line CMO offset (`-116 flops`, 0 64b add/cmp
+  in `WInv`, R2R 43.0 -> 34.1 FO4).
+- `g6lc_net_native_regs`: genvar parallel 32b lo/hi byte counters (R2R 38.0 -> 27.5 FO4).
+- `g6lc_net_virtio_switch64`/`switch`: 23.5 -> **17.7 FO4** (bit-slice decode).
