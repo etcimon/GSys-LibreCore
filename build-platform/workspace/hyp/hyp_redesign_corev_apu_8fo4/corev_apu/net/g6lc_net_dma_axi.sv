@@ -82,6 +82,7 @@ module g6lc_net_dma_axi #(
   logic [PtrW:0] wrq_count_q;
   logic [1:0] wr_issue_delay_q;
   logic [3:0] wburst_len_q, wbeat_idx_q, wrsp_left_q;
+  logic [1:0] wburst_m1_q;
   // Write bursts are capped inside a single 64B cache line, so waddr_q[63:6]
   // is invariant across WInv; 6-bit intra-line offsets replace 64-bit add/cmp
   // (ALGORITHMS-EXPERTS Part XII Tree 5).
@@ -142,40 +143,25 @@ module g6lc_net_dma_axi #(
     return (addr >> InvalLineShift) << InvalLineShift;
   endfunction
 
-  function automatic logic [PtrW-1:0] ptr_add(input logic [PtrW-1:0] ptr,
-                                              input integer inc);
-    logic [PtrW-1:0] result;
-    begin
-      result = ptr;
-      for (int i = 0; i < BurstBeats; i++) begin
-        if (i < inc) result = ptr_next(result);
-      end
-      return result;
-    end
-  endfunction
-
   // Direct power-of-2 pointer arithmetic removes the serial ptr_add loop (A140).
   assign rd_head0 = rd_addr_q[rd_rptr_q];
   assign rd_contig1 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(1))];
   assign rd_contig2 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(2))];
   assign rd_contig3 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(3))];
 
-  // Parallel priority decode for contiguous run length + 9-bit page-tail check.
-  always_comb begin
-    if ((BurstBeats >= 4) && (rd_count_q >= 4) && rd_contig1 && rd_contig2 && rd_contig3)
-      contiguous_len = 4'd4;
-    else if ((BurstBeats >= 3) && (rd_count_q >= 3) && rd_contig1 && rd_contig2)
-      contiguous_len = 4'd3;
-    else if ((BurstBeats >= 2) && (rd_count_q >= 2) && rd_contig1)
-      contiguous_len = 4'd2;
-    else
-      contiguous_len = 4'd1;
-    if (contiguous_len > BurstBeatsCount) contiguous_len = BurstBeatsCount;
-
-    // Only the last 3 beats of a 4 KiB page (rd_head0[11:5] == 7'h7f) can clip a <=4-beat burst.
-    boundary_len = {7'h0, ~rd_head0[4:3]} + 10'd1;
-    burst_len = (&rd_head0[11:5] && (boundary_len[3:0] < contiguous_len)) ? boundary_len[3:0] : contiguous_len;
-  end
+  // H-RL3: compute burst_len_m1 in 2-bit space (0..3) directly via ~rd_head0[4:3]
+  // — eliminates 10b boundary adder, BurstBeats clamp, and 8b ar.len - 1 subtractor.
+  wire rd_ok2 = (BurstBeats >= 2) && (rd_count_q >= (PtrW+1)'(2)) && rd_contig1;
+  wire rd_ok3 = (BurstBeats >= 3) && (rd_count_q >= (PtrW+1)'(3)) && rd_ok2 && rd_contig2;
+  wire rd_ok4 = (BurstBeats >= 4) && (rd_count_q >= (PtrW+1)'(4)) && rd_ok3 && rd_contig3;
+  wire [1:0] rd_contig_m1 = rd_ok4 ? 2'd3 : rd_ok3 ? 2'd2 : rd_ok2 ? 2'd1 : 2'd0;
+  wire [1:0] rd_bound_m1  = (&rd_head0[11:5]) ? (~rd_head0[4:3]) : 2'd3;
+  wire [1:0] burst_len_m1 = (rd_bound_m1 < rd_contig_m1) ? rd_bound_m1 : rd_contig_m1;
+  assign contiguous_len = {2'b00, rd_contig_m1} + 4'd1;
+  assign boundary_len   = {8'h0, rd_bound_m1} + 10'd1;
+  assign burst_len      = (burst_len_m1 == 2'd3) ? 4'd4 :
+                          (burst_len_m1 == 2'd2) ? 4'd3 :
+                          (burst_len_m1 == 2'd1) ? 4'd2 : 4'd1;
 
   assign issue_window_done = (rd_count_q >= (PtrW+1)'(BurstBeats)) ||
                              (issue_delay_q >= BurstWaitCount);
@@ -185,22 +171,19 @@ module g6lc_net_dma_axi #(
   assign wrq_contig2 = wrq_contig_q[PtrW'(wrq_rptr_q + PtrW'(2))];
   assign wrq_contig3 = wrq_contig_q[PtrW'(wrq_rptr_q + PtrW'(3))];
 
-  // Parallel priority decode + 3-bit cache-line tail (implies 4 KiB safety).
-  always_comb begin
-    if ((BurstBeats >= 4) && (wrq_count_q >= 4) && wrq_contig1 && wrq_contig2 && wrq_contig3)
-      wcontiguous_len = 4'd4;
-    else if ((BurstBeats >= 3) && (wrq_count_q >= 3) && wrq_contig1 && wrq_contig2)
-      wcontiguous_len = 4'd3;
-    else if ((BurstBeats >= 2) && (wrq_count_q >= 2) && wrq_contig1)
-      wcontiguous_len = 4'd2;
-    else
-      wcontiguous_len = 4'd1;
-    if (wcontiguous_len > BurstBeatsCount) wcontiguous_len = BurstBeatsCount;
-
-    wline_len = {1'b0, ~wrq_head0[5:3]} + 4'd1;
-    wboundary_len = 10'd0;
-    wburst_len = (wline_len < wcontiguous_len) ? wline_len : wcontiguous_len;
-  end
+  // H-RL3: compute wburst_len_m1 directly via 3-bit ~wrq_head0[5:3] (zero adder).
+  wire wr_ok2 = (BurstBeats >= 2) && (wrq_count_q >= (PtrW+1)'(2)) && wrq_contig1;
+  wire wr_ok3 = (BurstBeats >= 3) && (wrq_count_q >= (PtrW+1)'(3)) && wr_ok2 && wrq_contig2;
+  wire wr_ok4 = (BurstBeats >= 4) && (wrq_count_q >= (PtrW+1)'(4)) && wr_ok3 && wrq_contig3;
+  wire [1:0] wr_contig_m1  = wr_ok4 ? 2'd3 : wr_ok3 ? 2'd2 : wr_ok2 ? 2'd1 : 2'd0;
+  wire [2:0] wr_line_m1    = ~wrq_head0[5:3];
+  wire [1:0] wburst_len_m1 = ({1'b0, wr_contig_m1} > wr_line_m1) ? wr_line_m1[1:0] : wr_contig_m1;
+  assign wcontiguous_len = {2'b00, wr_contig_m1} + 4'd1;
+  assign wline_len       = {1'b0, wr_line_m1} + 4'd1;
+  assign wboundary_len   = 10'd0;
+  assign wburst_len      = (wburst_len_m1 == 2'd3) ? 4'd4 :
+                           (wburst_len_m1 == 2'd2) ? 4'd3 :
+                           (wburst_len_m1 == 2'd1) ? 4'd2 : 4'd1;
 
   assign write_window_done = (wrq_count_q >= (PtrW+1)'(BurstBeats)) ||
                              (wr_issue_delay_q >= BurstWaitCount);
@@ -210,7 +193,7 @@ module g6lc_net_dma_axi #(
 
     mst_req_o.ar.id = DmaId;
     mst_req_o.ar.addr = rd_addr_q[rd_rptr_q];
-    mst_req_o.ar.len = {4'h0, burst_len} - 8'd1;
+    mst_req_o.ar.len = {6'h0, burst_len_m1};
     mst_req_o.ar.size = 3'd3;
     mst_req_o.ar.burst = 2'b01;
     mst_req_o.ar.cache = 4'b0010;
@@ -219,14 +202,14 @@ module g6lc_net_dma_axi #(
 
     mst_req_o.aw.id = DmaId;
     mst_req_o.aw.addr = waddr_q;
-    mst_req_o.aw.len = {4'h0, wburst_len_q} - 8'd1;
+    mst_req_o.aw.len = {6'h0, wburst_m1_q};
     mst_req_o.aw.size = 3'd3;
     mst_req_o.aw.burst = 2'b01;
     mst_req_o.aw.cache = 4'b0010;
     mst_req_o.aw_valid = (wphase_q == WAddr) && !aw_done_q;
     mst_req_o.w.data = wrq_data_q[wrq_rptr_q];
     mst_req_o.w.strb = wrq_be_q[wrq_rptr_q];
-    mst_req_o.w.last = (wbeat_idx_q == (wburst_len_q - 4'd1));
+    mst_req_o.w.last = (wbeat_idx_q[1:0] == wburst_m1_q);
     mst_req_o.w_valid = (wphase_q == WAddr) && !w_done_q;
     mst_req_o.b_ready = (wphase_q == WWait);
   end
@@ -305,6 +288,7 @@ module g6lc_net_dma_axi #(
       waddr_q <= '0;
       werr_q <= 1'b0;
       wburst_len_q <= '0;
+      wburst_m1_q <= '0;
       wbeat_idx_q <= '0;
       wrsp_left_q <= '0;
       inval_off_q <= '0;
@@ -318,6 +302,7 @@ module g6lc_net_dma_axi #(
           if ((wrq_count_q != 0) && write_window_done) begin
             waddr_q <= wrq_head0;
             wburst_len_q <= wburst_len;
+            wburst_m1_q <= wburst_len_m1;
             inval_off_q <= wrq_head0[5:0] & InvalLineMask;
             inval_end_q <= wrq_end_byte & InvalLineMask;
             werr_q <= 1'b0;
@@ -328,10 +313,10 @@ module g6lc_net_dma_axi #(
           if (aw_hs) aw_done_q <= 1'b1;
           if (w_hs) begin
             wbeat_idx_q <= wbeat_idx_q + 1'b1;
-            if (wbeat_idx_q == (wburst_len_q - 4'd1)) w_done_q <= 1'b1;
+            if (wbeat_idx_q[1:0] == wburst_m1_q) w_done_q <= 1'b1;
           end
           if ((aw_done_q || aw_hs) &&
-              (w_done_q || (w_hs && (wbeat_idx_q == (wburst_len_q - 4'd1)))))
+              (w_done_q || (w_hs && (wbeat_idx_q[1:0] == wburst_m1_q))))
             wphase_q <= WWait;
         end
         WWait: begin
