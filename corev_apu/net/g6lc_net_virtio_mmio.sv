@@ -91,11 +91,13 @@ module g6lc_net_virtio_mmio #(
   logic [63:0] vq_used_q  [0:NumQueues-1];
   logic [15:0] vq_num_q   [0:NumQueues-1];
   logic [NumQueues-1:0] vq_ready_q;
+  logic [NumQueues-1:0] vq_num_ok_q;
   logic [NumQueues-1:0] notify_pending_q;
   logic [NumQueues-1:0] queue_reset_pending_q;
   logic [7:0]  status_q;
   logic        needs_reset_q;
   logic [63:0] driver_features_q;
+  logic        features_ok_q;
   logic [31:0] device_features_sel_q, driver_features_sel_q, queue_sel_q;
   logic [1:0]  irq_status_q;
   logic         link_up_q;
@@ -109,19 +111,21 @@ module g6lc_net_virtio_mmio #(
   logic [1:0] irq_ack, irq_set;
   logic [31:0] read_data;
 
-  function automatic bit pow2(input logic [31:0] value);
-    return value != 0 && (value & (value - 1)) == 0;
-  endfunction
-
-  function automatic bit features_accepted(input logic [63:0] features);
-    return ((features & ~DeviceFeatures) == 64'h0) && features[32];
+  // Constant LUT for legal power-of-2 queue sizes (eliminates 32-bit subtractor
+  // in (value & (value-1)) == 0, ALGORITHMS-EXPERTS A134/A140).
+  function automatic bit pow2_qnum(input logic [31:0] value);
+    if (value > 32'(QueueDepth)) return 1'b0;
+    unique case (value)
+      32'd1, 32'd2, 32'd4, 32'd8, 32'd16, 32'd32,
+      32'd64, 32'd128, 32'd256, 32'd512, 32'd1024: return 1'b1;
+      default: return 1'b0;
+    endcase
   endfunction
 
   function automatic bit queue_cfg_ok(input integer q);
-    return pow2({16'h0, vq_num_q[q]}) &&
-           vq_num_q[q] <= QueueDepth[15:0] &&
-           vq_desc_q[q] != 0 && vq_avail_q[q] != 0 && vq_used_q[q] != 0 &&
-           vq_desc_q[q][3:0] == 0 && vq_avail_q[q][1:0] == 0 && vq_used_q[q][1:0] == 0;
+    return vq_num_ok_q[q] &&
+           (|vq_desc_q[q]) && (|vq_avail_q[q]) && (|vq_used_q[q]) &&
+           (vq_desc_q[q][3:0] == 4'h0) && (vq_avail_q[q][1:0] == 2'h0) && (vq_used_q[q][1:0] == 2'h0);
   endfunction
 
   function automatic logic [31:0] cfg_word(input logic [3:0] word_index);
@@ -238,27 +242,23 @@ module g6lc_net_virtio_mmio #(
     end
   end
 
-  always_comb begin
-    status_next = status_q;
-    invalid_status = 1'b0;
-    if (req_write && !dev_reset && addr_i == VREG_STATUS) begin
-      status_next = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
-      if ((status_q & ~status_next) != 0 ||
-          ((status_next & VSTATUS_DRIVER) != 0 &&
-           (status_next & VSTATUS_ACKNOWLEDGE) == 0) ||
-          ((status_next & VSTATUS_FEATURES_OK) != 0 &&
-           (status_next & (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) !=
-           (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) ||
-          ((status_next & VSTATUS_DRIVER_OK) != 0 &&
-           (status_q & VSTATUS_FEATURES_OK) == 0)) begin
-        invalid_status = 1'b1;
-        status_next = status_q;
-      end else if ((status_next & VSTATUS_FEATURES_OK) != 0 &&
-                   !features_accepted(driver_features_q)) begin
-        status_next &= ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK);
-      end
-    end
-  end
+  // Explicit non-compound status validation (eliminates BlockingCompound A120).
+  wire [7:0] status_cand = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
+  wire status_bad_trans = ((status_q & ~status_cand) != 8'h0) ||
+                          ((status_cand & VSTATUS_DRIVER) != 8'h0 &&
+                           (status_cand & VSTATUS_ACKNOWLEDGE) == 8'h0) ||
+                          ((status_cand & VSTATUS_FEATURES_OK) != 8'h0 &&
+                           (status_cand & (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) !=
+                           (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) ||
+                          ((status_cand & VSTATUS_DRIVER_OK) != 8'h0 &&
+                           (status_q & VSTATUS_FEATURES_OK) == 8'h0);
+  wire status_feat_reject = ((status_cand & VSTATUS_FEATURES_OK) != 8'h0) && !features_ok_q;
+  wire is_status_wr = req_write && !dev_reset && (addr_i == VREG_STATUS);
+  assign invalid_status = is_status_wr && status_bad_trans;
+  assign status_next = !is_status_wr     ? status_q :
+                       status_bad_trans  ? status_q :
+                       status_feat_reject ? (status_cand & ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK)) :
+                       status_cand;
 
   always_comb begin
     notify_set = '0;
@@ -271,7 +271,7 @@ module g6lc_net_virtio_mmio #(
                            (status_q & VSTATUS_DRIVER) == 0 ||
                            (driver_features_sel_q > 1 && wdata_i != 0);
         VREG_QUEUE_NUM:
-          invalid_access = !queue_writable || !pow2(wdata_i) || wdata_i > QueueDepth;
+          invalid_access = !queue_writable || !pow2_qnum(wdata_i);
         VREG_QUEUE_DESC_LO, VREG_QUEUE_DESC_HI,
         VREG_QUEUE_AVAIL_LO, VREG_QUEUE_AVAIL_HI,
         VREG_QUEUE_USED_LO, VREG_QUEUE_USED_HI:
@@ -301,11 +301,13 @@ module g6lc_net_virtio_mmio #(
         vq_num_q[qi] <= 16'h0;
       end
       vq_ready_q <= '0;
+      vq_num_ok_q <= '0;
       notify_pending_q <= '0;
       queue_reset_pending_q <= '0;
       status_q <= '0;
       needs_reset_q <= 1'b0;
       driver_features_q <= '0;
+      features_ok_q <= 1'b0;
       device_features_sel_q <= '0;
       driver_features_sel_q <= '0;
       queue_sel_q <= '0;
@@ -320,11 +322,13 @@ module g6lc_net_virtio_mmio #(
         vq_num_q[qi] <= 16'h0;
       end
       vq_ready_q <= '0;
+      vq_num_ok_q <= '0;
       notify_pending_q <= '0;
       queue_reset_pending_q <= '0;
       status_q <= '0;
       needs_reset_q <= 1'b0;
       driver_features_q <= '0;
+      features_ok_q <= 1'b0;
       device_features_sel_q <= '0;
       driver_features_sel_q <= '0;
       queue_sel_q <= '0;
@@ -336,11 +340,23 @@ module g6lc_net_virtio_mmio #(
           VREG_DEVICE_FEAT_SEL: device_features_sel_q <= wdata_i;
           VREG_DRIVER_FEAT_SEL: driver_features_sel_q <= wdata_i;
           VREG_DRIVER_FEATURES: begin
-            if (driver_features_sel_q == 0) driver_features_q[31:0] <= wdata_i;
-            else if (driver_features_sel_q == 1) driver_features_q[63:32] <= wdata_i;
+            if (driver_features_sel_q == 0) begin
+              driver_features_q[31:0] <= wdata_i;
+              features_ok_q <= (((wdata_i & ~DeviceFeatures[31:0]) == 32'h0) &&
+                                ((driver_features_q[63:32] & ~DeviceFeatures[63:32]) == 32'h0) &&
+                                driver_features_q[32]);
+            end else if (driver_features_sel_q == 1) begin
+              driver_features_q[63:32] <= wdata_i;
+              features_ok_q <= (((driver_features_q[31:0] & ~DeviceFeatures[31:0]) == 32'h0) &&
+                                ((wdata_i & ~DeviceFeatures[63:32]) == 32'h0) &&
+                                wdata_i[0]);
+            end
           end
           VREG_QUEUE_SEL: queue_sel_q <= wdata_i;
-          VREG_QUEUE_NUM: vq_num_q[queue_sel_q] <= wdata_i[15:0];
+          VREG_QUEUE_NUM: begin
+            vq_num_q[queue_sel_q] <= wdata_i[15:0];
+            vq_num_ok_q[queue_sel_q] <= 1'b1;
+          end
           VREG_QUEUE_READY: vq_ready_q[queue_sel_q] <= wdata_i[0];
           VREG_QUEUE_DESC_LO: vq_desc_q[queue_sel_q][31:0] <= wdata_i;
           VREG_QUEUE_DESC_HI: vq_desc_q[queue_sel_q][63:32] <= wdata_i;
@@ -361,6 +377,7 @@ module g6lc_net_virtio_mmio #(
           vq_avail_q[queue_sel_q] <= 64'h0;
           vq_used_q[queue_sel_q] <= 64'h0;
           vq_num_q[queue_sel_q] <= 16'h0;
+          vq_num_ok_q[queue_sel_q] <= 1'b0;
         end
       end
       notify_pending_q <= (notify_pending_q & ~notify_clear_i) | notify_set;
