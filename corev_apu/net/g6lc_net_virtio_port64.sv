@@ -103,14 +103,48 @@ module g6lc_net_virtio_port64 #(
   assign rx_used_event_o = rx_ue;
   assign tx_used_event_o = tx_ue;
 
+  // Orphaned-response drain guard across queue/device reset: track outstanding
+  // DMA requests per queue; any requests still in flight when queue_enable drops
+  // are drained and swallowed before a re-enabled queue can issue or receive.
+  logic [3:0] rx_inflight_q, rx_drain_q, tx_inflight_q, tx_drain_q;
+  wire rx_draining  = (rx_drain_q != 4'd0);
+  wire tx_draining  = (tx_drain_q != 4'd0);
+  wire rx_mrv_arb   = rx_mrv && !rx_draining;
+  wire rx_mrr_q     = rx_mrr && !rx_draining;
+  wire rx_msrv_q    = rx_msrv && !rx_draining;
+  wire tx_mrv_arb   = tx_mrv && !tx_draining;
+  wire tx_mrr_q     = tx_mrr && !tx_draining;
+  wire tx_msrv_q    = tx_msrv && !tx_draining;
+  wire rx_req_acc   = rx_mrv_arb && rx_mrr;
+  wire tx_req_acc   = tx_mrv_arb && tx_mrr;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_reset_orphan_drain
+    if (!rst_ni) begin
+      rx_inflight_q <= 4'd0;
+      rx_drain_q    <= 4'd0;
+      tx_inflight_q <= 4'd0;
+      tx_drain_q    <= 4'd0;
+    end else begin
+      logic [3:0] rx_inf_n, tx_inf_n;
+      rx_inf_n = rx_inflight_q + (rx_req_acc ? 4'd1 : 4'd0) - (rx_msrv ? 4'd1 : 4'd0);
+      tx_inf_n = tx_inflight_q + (tx_req_acc ? 4'd1 : 4'd0) - (tx_msrv ? 4'd1 : 4'd0);
+      rx_inflight_q <= rx_inf_n;
+      tx_inflight_q <= tx_inf_n;
+      if (!queue_enable[0])      rx_drain_q <= rx_inf_n;
+      else if (rx_draining && rx_msrv) rx_drain_q <= rx_drain_q - 4'd1;
+      if (!queue_enable[1])      tx_drain_q <= tx_inf_n;
+      else if (tx_draining && tx_msrv) tx_drain_q <= tx_drain_q - 4'd1;
+    end
+  end
+
   g6lc_net_rxq #(.ChecksumEn(DeviceFeatures[1])) u_rxq (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .enable_i(queue_enable[0]), .checksum_en_i(rx_csum_en), .notify_i(notify_pending[0]), .notify_clear_o(rx_nc),
     .desc_base_i(vq_desc[63:0]), .avail_base_i(vq_avail[63:0]), .used_base_i(vq_used[63:0]),
     .queue_num_i(vq_num[15:0]),
-    .mem_req_valid_o(rx_mrv), .mem_req_ready_i(rx_mrr), .mem_req_write_o(rx_mrw),
+    .mem_req_valid_o(rx_mrv), .mem_req_ready_i(rx_mrr_q), .mem_req_write_o(rx_mrw),
     .mem_addr_o(rx_ma), .mem_len_o(rx_ml), .mem_wdata_o(rx_mwd), .mem_wstrb_o(rx_mws),
-    .mem_rsp_valid_i(rx_msrv), .mem_rdata_i(rx_mrd),
+    .mem_rsp_valid_i(rx_msrv_q), .mem_rdata_i(rx_mrd),
     .rx_valid_i(rx_frame_valid), .rx_ready_o(rx_frame_ready), .rx_data_i(rx_frame_data),
     .rx_len_i(rx_frame_len), .rx_last_i(rx_frame_last), .rx_error_i(rx_frame_error),
     .used_event_o(rx_ue), .last_avail_o(), .busy_o(rx_busy), .fault_o(rx_fault),
@@ -122,19 +156,19 @@ module g6lc_net_virtio_port64 #(
     .enable_i(queue_enable[1]), .checksum_en_i(tx_csum_en), .notify_i(notify_pending[1]), .notify_clear_o(tx_nc),
     .desc_base_i(vq_desc[127:64]), .avail_base_i(vq_avail[127:64]), .used_base_i(vq_used[127:64]),
     .queue_num_i(vq_num[31:16]),
-    .mem_req_valid_o(tx_mrv), .mem_req_ready_i(tx_mrr), .mem_req_write_o(tx_mrw),
+    .mem_req_valid_o(tx_mrv), .mem_req_ready_i(tx_mrr_q), .mem_req_write_o(tx_mrw),
     .mem_addr_o(tx_ma), .mem_len_o(tx_ml), .mem_wdata_o(tx_mwd), .mem_wstrb_o(tx_mws),
-    .mem_rsp_valid_i(tx_msrv), .mem_rdata_i(tx_mrd),
+    .mem_rsp_valid_i(tx_msrv_q), .mem_rdata_i(tx_mrd),
     .frame_valid_o(txq_valid), .frame_ready_i(txq_ready), .frame_data_o(txq_data), .frame8_data_o(txq_data64), .frame8_len_o(txq_len), .frame_last_o(txq_last),
     .used_event_o(tx_ue), .last_avail_o(), .busy_o(tx_busy), .fault_o(tx_fault)
   );
 
   g6lc_net_mem_arb u_mem_arb (
     .clk_i(clk_i), .rst_ni(rst_ni),
-    .a_req_valid_i(rx_mrv), .a_req_ready_o(rx_mrr), .a_req_write_i(rx_mrw),
+    .a_req_valid_i(rx_mrv_arb), .a_req_ready_o(rx_mrr), .a_req_write_i(rx_mrw),
     .a_addr_i(rx_ma), .a_len_i(rx_ml), .a_wdata_i(rx_mwd), .a_wstrb_i(rx_mws),
     .a_rsp_valid_o(rx_msrv), .a_rsp_data_o(rx_mrd),
-    .b_req_valid_i(tx_mrv), .b_req_ready_o(tx_mrr), .b_req_write_i(tx_mrw),
+    .b_req_valid_i(tx_mrv_arb), .b_req_ready_o(tx_mrr), .b_req_write_i(tx_mrw),
     .b_addr_i(tx_ma), .b_len_i(tx_ml), .b_wdata_i(tx_mwd), .b_wstrb_i(tx_mws),
     .b_rsp_valid_o(tx_msrv), .b_rsp_data_o(tx_mrd),
     .mem_req_valid_o(mem_req_valid_o), .mem_req_ready_i(mem_req_ready_i),
