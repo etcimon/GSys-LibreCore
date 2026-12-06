@@ -965,3 +965,11 @@ the hyp8 sims compile. Key facts:
   fraction of core-cycle time; console FIFO drain cost is a confound being
   disambiguated by the per-initcall usec readouts and the pending
   uptime/irq-count measurement at first userspace.
+- 2026-12-06 netvalidate-v2 kernel oops (guest 0.556s): NULL-ish parent kobject
+  (0x18) in kset_create_and_add<-kernel_init_freeable, load page fault at 0x54.
+  bootdiag (same kernel, 16MB memory) passes the phase cleanly. Suspects in
+  order: (1) testbench DRAM window smaller than the declared 256MB, (2) initrd
+  memory pressure/overlap, (3) nondeterministic corruption. Discriminating
+  experiment queued: MEMORY_SIZE=0x1000000 rebuild (diagnostic only - bun needs
+  >=128MB for the initrd). NOTE the initrd REQUIRES memory to 0x85308200+ so
+  any memory-model fix must cover ~128MB minimum.
