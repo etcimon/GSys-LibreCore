@@ -206,14 +206,25 @@ module g6lc_l2_wtrk #(
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++) free_v[e] = ~valid_q[e];
-    free_idx = '0;
-    for (int unsigned e = DEPTH; e > 0; e--)
-      if (free_v[e-1]) free_idx = IDX_W'(e-1);
+  // Parallel genvar lowest-index free slot (prefix-OR one-hot + OR encode)
+  logic [DEPTH-1:0] free_oh;
+  assign free_v  = ~valid_q;
+  assign full_o  = ~(|free_v);
+  assign empty_o = ~(|valid_q);
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_wfree_oh
+    if (gi == 0) begin : gen_wf0
+      assign free_oh[0] = free_v[0];
+    end else begin : gen_wfn
+      assign free_oh[gi] = free_v[gi] & ~(|free_v[gi-1:0]);
+    end
   end
-  assign full_o      = ~(|free_v);
-  assign empty_o     = ~(|valid_q);
+  for (genvar gb = 0; gb < IDX_W; gb++) begin : gen_wfree_enc
+    logic [DEPTH-1:0] fb;
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_fb
+      assign fb[gi] = ((gi >> gb) & 1) ? free_oh[gi] : 1'b0;
+    end
+    assign free_idx[gb] = |fb;
+  end
   assign alloc_idx_o = free_idx;
 
   // Oldest select: pick the set-bit with no set-bit older than it.
@@ -247,36 +258,26 @@ always_comb begin
   end
 
   // --------------------
-  // Memory B: oldest entry with matching downstream id that still waits
-  // for its B.
+  // Memory B & Slave B: parallel genvar age-column oldest select + OR encode
+  // (eliminates 6 procedural loops and 3 A120 OneHotEncodeDecode round-trips).
   // --------------------
   logic [DEPTH-1:0] m_match, m_sel;
-  logic [IDX_W-1:0] m_sel_idx;
-  always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++)
-      m_match[e] = valid_q[e] && !b_pend_q[e] && (ent_dsid_q[e] == m_b_id_i);
-    for (int unsigned e = 0; e < DEPTH; e++)
-      m_sel[e] = m_match[e] && !(|(m_match & age_column[e]));
-    m_sel_idx = '0;
-    for (int unsigned e = 0; e < DEPTH; e++)
-      if (m_sel[e]) m_sel_idx = IDX_W'(e);
-  end
-  assign m_b_match_o = |m_match;
-
-  // --------------------
-  // Slave B: oldest entry whose B has arrived.
-  // --------------------
   logic [DEPTH-1:0] p_match, p_sel;
   logic [IDX_W-1:0] p_sel_idx;
-  always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++)
-      p_match[e] = valid_q[e] && b_pend_q[e];
-    for (int unsigned e = 0; e < DEPTH; e++)
-      p_sel[e] = p_match[e] && !(|(p_match & age_column[e]));
-    p_sel_idx = '0;
-    for (int unsigned e = 0; e < DEPTH; e++)
-      if (p_sel[e]) p_sel_idx = IDX_W'(e);
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_mp_match
+    assign m_match[gi] = valid_q[gi] && !b_pend_q[gi] && (ent_dsid_q[gi] == m_b_id_i);
+    assign p_match[gi] = valid_q[gi] && b_pend_q[gi];
+    assign m_sel[gi]   = m_match[gi] && !(|(m_match & age_column[gi]));
+    assign p_sel[gi]   = p_match[gi] && !(|(p_match & age_column[gi]));
   end
+  for (genvar gb = 0; gb < IDX_W; gb++) begin : gen_psel_enc
+    logic [DEPTH-1:0] pb;
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_pb
+      assign pb[gi] = ((gi >> gb) & 1) ? p_sel[gi] : 1'b0;
+    end
+    assign p_sel_idx[gb] = |pb;
+  end
+  assign m_b_match_o = |m_match;
 // pragma translate_off
   always_ff @(posedge clk_i) begin
     if (rst_ni) begin
@@ -289,119 +290,109 @@ always_comb begin
     end
   end
 // pragma translate_on
+  // One-hot AND-OR gather for Slave B outputs (avoids binary decode after encode)
   assign s_b_valid_o = |p_match;
-  assign s_b_id_o    = ent_id_q[p_sel_idx];
-  assign s_b_resp_o  = b_resp_q[p_sel_idx];
-  assign s_b_user_o  = b_user_q[p_sel_idx];
-  assign s_b_blocking_o = ent_block_q[p_sel_idx];
-  assign pop_o       = s_b_valid_o && s_b_ready_i;
-  assign pop_idx_o   = p_sel_idx;
+  for (genvar gb = 0; gb < ID_WIDTH; gb++) begin : gen_sbid
+    logic [DEPTH-1:0] v;
+    for (genvar gi = 0; gi < DEPTH; gi++) assign v[gi] = p_sel[gi] & ent_id_q[gi][gb];
+    assign s_b_id_o[gb] = |v;
+  end
+  for (genvar gb = 0; gb < 2; gb++) begin : gen_sbresp
+    logic [DEPTH-1:0] v;
+    for (genvar gi = 0; gi < DEPTH; gi++) assign v[gi] = p_sel[gi] & b_resp_q[gi][gb];
+    assign s_b_resp_o[gb] = |v;
+  end
+  for (genvar gb = 0; gb < AXI_USER_WIDTH; gb++) begin : gen_sbuser
+    logic [DEPTH-1:0] v;
+    for (genvar gi = 0; gi < DEPTH; gi++) assign v[gi] = p_sel[gi] & b_user_q[gi][gb];
+    assign s_b_user_o[gb] = |v;
+  end
+  assign s_b_blocking_o = |(p_sel & ent_block_q);
+  assign pop_o          = s_b_valid_o && s_b_ready_i;
+  assign pop_idx_o      = p_sel_idx;
 
   // --------------------
-  // Hazard probes
+  // Hazard probes: parallel 16-bit chunk line compare + genvar ID match
   // --------------------
-  logic [DEPTH-1:0] l0_match, l1_match;
-  logic [IDX_W-1:0] l1_match_idx;
-  always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++) begin
-      l0_match[e] = valid_q[e] && (ent_line_q[e] == line0_i);
-      l1_match[e] = valid_q[e] && (ent_line_q[e] == line1_i);
+  localparam int unsigned LINE_CHUNKS = (ADDR_WIDTH + 15) / 16;
+  logic [DEPTH-1:0] l0_match, l1_match, l1_oh, need_r_match_v;
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_haz_probe
+    logic [LINE_CHUNKS-1:0] l0_eq_c, l1_eq_c;
+    for (genvar gc = 0; gc < LINE_CHUNKS; gc++) begin : gen_lc
+      localparam int unsigned LO = gc * 16;
+      localparam int unsigned HI = ((LO + 15) < ADDR_WIDTH) ? (LO + 15) : (ADDR_WIDTH - 1);
+      assign l0_eq_c[gc] = (ent_line_q[gi][HI:LO] == line0_i[HI:LO]);
+      assign l1_eq_c[gc] = (ent_line_q[gi][HI:LO] == line1_i[HI:LO]);
     end
-    l1_match_idx = '0;
-    for (int unsigned e = 0; e < DEPTH; e++)
-      if (l1_match[e]) l1_match_idx = IDX_W'(e);
+    assign l0_match[gi]       = valid_q[gi] && (&l0_eq_c);
+    assign l1_match[gi]       = valid_q[gi] && (&l1_eq_c);
+    assign need_r_match_v[gi] = valid_q[gi] && ent_needs_q[gi] && (ent_id_q[gi] == need_r_id_i);
+    if (gi == DEPTH - 1) begin : gen_l1top
+      assign l1_oh[gi] = l1_match[gi];
+    end else begin : gen_l1mid
+      assign l1_oh[gi] = l1_match[gi] & ~(|l1_match[DEPTH-1:gi+1]);
+    end
   end
-  function automatic logic [DEPTH-1:0] match_by_id(
-      input logic [ID_WIDTH-1:0] ids [DEPTH],
-      input logic [ID_WIDTH-1:0]     id
-  );
-    logic [DEPTH-1:0] m;
-    for (int unsigned e = 0; e < DEPTH; e++) m[e] = (ids[e] == id);
-    return m;
-  endfunction
 
   assign line0_match_o     = |l0_match;
   assign line0_wu_o        = |(l0_match & ent_wu_q);
   assign line1_match_o     = |l1_match;
-  assign line1_match_id_o  = ent_dsid_q[l1_match_idx];
-  assign need_r_id_match_o = |(valid_q & ent_needs_q &
-                               match_by_id(ent_id_q, need_r_id_i));
-
-  // --------------------
-  // State
-  // --------------------
-  always_comb begin
-    valid_d     = valid_q;
-    ent_block_d = ent_block_q;
-    ent_needs_d = ent_needs_q;
-    ent_wu_d    = ent_wu_q;
-    b_pend_d    = b_pend_q;
-    for (int unsigned e = 0; e < DEPTH; e++) begin
-      older_d[e] = older_q[e];
-    end
-
-    // Absorb a memory B into the oldest matching unserved entry.
-    if (m_b_valid_i && m_b_match_o) begin
-      b_pend_d[m_sel_idx] = 1'b1;
-    end
-
-    if (mark_i) begin
-      ent_wu_d[mark_idx_i] = 1'b1;
-    end
-
-    if (push_i) begin
-      valid_d[free_idx]     = 1'b1;
-      ent_block_d[free_idx] = push_blocking_i;
-      ent_needs_d[free_idx] = push_need_r_i;
-      ent_wu_d[free_idx]    = 1'b0;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_d[e][free_idx] = valid_q[e];   // every live entry is older
-        older_d[free_idx][e] = 1'b0;          // new entry is newest
-      end
-    end
-
-    if (pop_o) begin
-      valid_d[p_sel_idx]  = 1'b0;
-      b_pend_d[p_sel_idx] = 1'b0;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_d[p_sel_idx][e] = 1'b0;
-        older_d[e][p_sel_idx] = 1'b0;
-      end
-    end
+  for (genvar gb = 0; gb < ID_WIDTH; gb++) begin : gen_l1dsid
+    logic [DEPTH-1:0] v;
+    for (genvar gi = 0; gi < DEPTH; gi++) assign v[gi] = l1_oh[gi] & ent_dsid_q[gi][gb];
+    assign line1_match_id_o[gb] = |v;
   end
+  assign need_r_id_match_o = |need_r_match_v;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      valid_q     <= '0;
-      ent_block_q <= '0;
-      ent_needs_q <= '0;
-      ent_wu_q    <= '0;
-      b_pend_q    <= '0;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        ent_id_q[e]   <= '0;
-        ent_dsid_q[e] <= '0;
-        ent_line_q[e] <= '0;
-        b_resp_q[e]   <= '0;
-        b_user_q[e]   <= '0;
-        older_q[e]    <= '0;
-      end
-    end else begin
-      valid_q     <= valid_d;
-      ent_block_q <= ent_block_d;
-      ent_needs_q <= ent_needs_d;
-      ent_wu_q    <= ent_wu_d;
-      b_pend_q    <= b_pend_d;
-      if (push_i) begin
-        ent_id_q[free_idx]   <= push_id_i;
-        ent_dsid_q[free_idx] <= push_dsid_i;
-        ent_line_q[free_idx] <= push_line_i;
-      end
-      if (m_b_valid_i && m_b_match_o) begin
-        b_resp_q[m_sel_idx] <= m_b_resp_i;
-        b_user_q[m_sel_idx] <= m_b_user_i;
-      end
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_q[e] <= older_d[e];
+  // --------------------
+  // State: direct one-hot row-local per-entry updates (A120/A135)
+  // --------------------
+  wire mb_absorb = m_b_valid_i && m_b_match_o;
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_wtrk_ff
+    wire is_push = push_i && free_oh[gi];
+    wire is_pop  = pop_o  && p_sel[gi];
+    wire is_mb   = mb_absorb && m_sel[gi];
+    wire is_mark = mark_i && (IDX_W'(gi) == mark_idx_i);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wtrk_ent
+      if (!rst_ni) begin
+        valid_q[gi]     <= 1'b0;
+        ent_block_q[gi] <= 1'b0;
+        ent_needs_q[gi] <= 1'b0;
+        ent_wu_q[gi]    <= 1'b0;
+        b_pend_q[gi]    <= 1'b0;
+        ent_id_q[gi]    <= '0;
+        ent_dsid_q[gi]  <= '0;
+        ent_line_q[gi]  <= '0;
+        b_resp_q[gi]    <= '0;
+        b_user_q[gi]    <= '0;
+        older_q[gi]     <= '0;
+      end else begin
+        if (is_pop)       valid_q[gi] <= 1'b0;
+        else if (is_push) valid_q[gi] <= 1'b1;
+
+        if (is_pop)       b_pend_q[gi] <= 1'b0;
+        else if (is_mb)   b_pend_q[gi] <= 1'b1;
+
+        if (is_push) begin
+          ent_block_q[gi] <= push_blocking_i;
+          ent_needs_q[gi] <= push_need_r_i;
+          ent_wu_q[gi]    <= 1'b0;
+          ent_id_q[gi]    <= push_id_i;
+          ent_dsid_q[gi]  <= push_dsid_i;
+          ent_line_q[gi]  <= push_line_i;
+        end else if (is_mark) begin
+          ent_wu_q[gi] <= 1'b1;
+        end
+
+        if (is_mb) begin
+          b_resp_q[gi] <= m_b_resp_i;
+          b_user_q[gi] <= m_b_user_i;
+        end
+
+        older_q[gi] <= ((pop_o && p_sel[gi]) || is_push) ? '0 :
+            ((older_q[gi] | ((push_i && valid_q[gi]) ? free_oh : '0)) &
+             ~(pop_o ? p_sel : '0));
       end
     end
   end
@@ -500,80 +491,56 @@ module g6lc_l2_rdtrk #(
   logic [ID_WIDTH-1:0]   ent_id_q [DEPTH];
   logic [DEPTH-1:0]      older_q [DEPTH], older_d [DEPTH];
 
-  logic [DEPTH-1:0] free_v;
-  logic [IDX_W-1:0] free_idx;
-  always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++) free_v[e] = ~valid_q[e];
-    free_idx = '0;
-    for (int unsigned e = DEPTH; e > 0; e--)
-      if (free_v[e-1]) free_idx = IDX_W'(e-1);
-  end
+  logic [DEPTH-1:0] free_v, free_oh;
+  assign free_v  = ~valid_q;
   assign full_o  = ~(|free_v);
   assign empty_o = ~(|valid_q);
-
-  // Oldest matching entry wins the head beat (per-id order delivers the
-  // oldest burst's beats first; bursts never interleave on one channel).
-  logic [DEPTH-1:0] h_match, h_sel;
-  logic [IDX_W-1:0] h_idx;
-  always_comb begin
-    for (int unsigned e = 0; e < DEPTH; e++)
-      h_match[e] = valid_q[e] && (ent_id_q[e] == r_id_i);
-    for (int unsigned e = 0; e < DEPTH; e++) begin
-      logic any_older;
-      any_older = 1'b0;
-      for (int unsigned j = 0; j < DEPTH; j++)
-        any_older |= h_match[j] & older_q[j][e];
-      h_sel[e] = h_match[e] & ~any_older;
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_rfree_oh
+    if (gi == 0) begin : gen_rf0
+      assign free_oh[0] = free_v[0];
+    end else begin : gen_rfn
+      assign free_oh[gi] = free_v[gi] & ~(|free_v[gi-1:0]);
     end
-    h_idx = '0;
-    for (int unsigned e = 0; e < DEPTH; e++)
-      if (h_sel[e]) h_idx = IDX_W'(e);
+  end
+
+  // Parallel genvar age-column oldest select + R5 hold probes
+  logic [DEPTH-1:0] age_col [DEPTH];
+  logic [DEPTH-1:0] h_match, h_sel;
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_rd_age
+    for (genvar gj = 0; gj < DEPTH; gj++) begin : gen_rd_ab
+      assign age_col[gi][gj] = older_q[gj][gi];
+    end
+    assign h_match[gi] = valid_q[gi] && (ent_id_q[gi] == r_id_i);
+    assign h_sel[gi]   = h_match[gi] && !(|(h_match & age_col[gi]));
   end
   assign head_match_o = |h_match;
 
-  // R5 hold probes: each bit of probe_match_o reports a live entry
-  // carrying the corresponding probe id.
-  logic [NPROBE-1:0] p_match;
-  always_comb begin
-    for (int unsigned p = 0; p < NPROBE; p++) begin
-      p_match[p] = 1'b0;
-      for (int unsigned e = 0; e < DEPTH; e++)
-        p_match[p] |= valid_q[e] && (ent_id_q[e] == probe_id_i[p]);
+  for (genvar gp = 0; gp < NPROBE; gp++) begin : gen_rd_probe
+    logic [DEPTH-1:0] pm;
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_pe
+      assign pm[gi] = valid_q[gi] && (ent_id_q[gi] == probe_id_i[gp]);
     end
-  end
-  assign probe_match_o = p_match;
-
-  always_comb begin
-    valid_d = valid_q;
-    for (int unsigned e = 0; e < DEPTH; e++) older_d[e] = older_q[e];
-    if (push_i) begin
-      valid_d[free_idx] = 1'b1;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_d[e][free_idx] = valid_q[e];
-        older_d[free_idx][e] = 1'b0;
-      end
-    end
-    if (pop_i) begin
-      valid_d[h_idx] = 1'b0;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_d[h_idx][e] = 1'b0;
-        older_d[e][h_idx] = 1'b0;
-      end
-    end
+    assign probe_match_o[gp] = |pm;
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      valid_q <= '0;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        ent_id_q[e] <= '0;
-        older_q[e]  <= '0;
-      end
-    end else begin
-      valid_q <= valid_d;
-      if (push_i) ent_id_q[free_idx] <= push_id_i;
-      for (int unsigned e = 0; e < DEPTH; e++) begin
-        older_q[e] <= older_d[e];
+  // Direct one-hot row-local per-entry updates (A120/A135)
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_rdtrk_ff
+    wire is_push = push_i && free_oh[gi];
+    wire is_pop  = pop_i  && h_sel[gi];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rdtrk_ent
+      if (!rst_ni) begin
+        valid_q[gi]  <= 1'b0;
+        ent_id_q[gi] <= '0;
+        older_q[gi]  <= '0;
+      end else begin
+        if (is_pop)       valid_q[gi] <= 1'b0;
+        else if (is_push) valid_q[gi] <= 1'b1;
+
+        if (is_push) ent_id_q[gi] <= push_id_i;
+
+        older_q[gi] <= ((pop_i && h_sel[gi]) || is_push) ? '0 :
+            ((older_q[gi] | ((push_i && valid_q[gi]) ? free_oh : '0)) &
+             ~(pop_i ? h_sel : '0));
       end
     end
   end
