@@ -97,16 +97,25 @@ fi
 if [[ -n ${EXT_INITRD:-} ]]; then
   COMBO=$OUT/linux-payload-with-initrd.bin
   ${PYTHON:-python3} - "$PAYLOAD" "$EXT_INITRD" "$COMBO" <<'PYCOMBO'
-import sys
+import struct, sys
 from pathlib import Path
 payload = Path(sys.argv[1]).read_bytes()
 initrd = Path(sys.argv[2]).read_bytes()
-pad = (-len(payload)) % 4096
+# Raw RISC-V Linux Image header (offset +16: u64 image_size including .bss,
+# offset +48: "RISCV\0\0\0"). Place EXT_INITRD past max(file_len, image_size)
+# + 64 KiB guard so Linux never disables initrd for overlapping kernel .bss.
+min_off = len(payload)
+if len(payload) >= 64 and payload[48:53] == b'RISCV':
+    img_size = struct.unpack('<Q', payload[16:24])[0]
+    if img_size > min_off and img_size < 0x06000000:
+        min_off = img_size + 0x10000
+off = (min_off + 4095) & ~4095
+pad = off - len(payload)
 Path(sys.argv[3]).write_bytes(payload + b'\0' * pad + initrd)
-start = 0x80200000 + len(payload) + pad
+start = 0x80200000 + off
 end = start + len(initrd)
 Path(sys.argv[3] + '.initrd-addrs').write_text(hex(start) + ' ' + hex(end))
-print('initrd appended: start=%#x end=%#x size=%d' % (start, end, len(initrd)))
+print('initrd appended: start=%#x end=%#x size=%d (pad=%d)' % (start, end, len(initrd), pad))
 PYCOMBO
   PAYLOAD=$COMBO
 fi
