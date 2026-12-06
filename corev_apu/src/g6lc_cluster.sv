@@ -823,12 +823,14 @@ module g6lc_cluster
       .pf_train_o (pf_train_w)
   );
 
-  // Inclusive back-inval (parameter; default off; incl_inv_busy declared above)
+  // Inclusive back-inval (parameter; default off; incl_inv_busy declared above).
+  // Walk all L1 sub-lines of the evicted 64B L2/L3 victim line (T49 parity).
   g6lc_l3_inclusive_inv #(
-      .InclusiveEn   (INCL),
-      .NR_CORES      (NC),
-      .LINE_BYTES    (LINE_B),
-      .AXI_ADDR_WIDTH(AXI_ADDR_WIDTH)
+      .InclusiveEn      (INCL),
+      .NR_CORES         (NC),
+      .LINE_BYTES       (LINE_B),
+      .VICTIM_LINE_BYTES((CVA6Cfg.L2LineWidth != 0 ? CVA6Cfg.L2LineWidth : 512) / 8),
+      .AXI_ADDR_WIDTH   (AXI_ADDR_WIDTH)
   ) i_incl_inv (
       .clk_i,
       .rst_ni,
