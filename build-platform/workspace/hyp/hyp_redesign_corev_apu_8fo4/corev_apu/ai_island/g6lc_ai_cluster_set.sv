@@ -36,8 +36,8 @@ module g6lc_ai_cluster_set
   logic        wrote_lane [CLUSTERS];
 
   // Shared INT8/INT4 signed 8x8 dot2 (INT4 nibbles are sign-extended by caller).
-  wire signed [15:0] p0_s = signed'(a0_i[7:0]) * signed'(b0_i[7:0]);
-  wire signed [15:0] p1_s = signed'(a1_i[7:0]) * signed'(b1_i[7:0]);
+  wire signed [15:0] p0_s = $signed({{8{a0_i[7]}}, a0_i[7:0]}) * $signed({{8{b0_i[7]}}, b0_i[7:0]});
+  wire signed [15:0] p1_s = $signed({{8{a1_i[7]}}, a1_i[7:0]}) * $signed({{8{b1_i[7]}}, b1_i[7:0]});
   wire signed [16:0] sum_s = {p0_s[15], p0_s} + {p1_s[15], p1_s};
   wire [31:0]        int_dot2 = {{15{sum_s[16]}}, sum_s};
 
