@@ -136,15 +136,17 @@ module g6lc_net_pcs64_rx (
   logic [7:0]  xgmii_rxc_v;
   logic        bad_block_v;
 
-  assign xgmii_rxd_v = !valid_i                    ? {8{XGMII_IDLE}} :
-                       (encoded_hdr_i == SYNC_DATA) ? encoded_data_i  :
-                       (encoded_hdr_i == SYNC_CTRL) ? sync_ctrl_rxd   : {8{XGMII_ERROR}};
-  assign xgmii_rxc_v = !valid_i                    ? 8'hff :
-                       (encoded_hdr_i == SYNC_DATA) ? 8'h00 :
-                       (encoded_hdr_i == SYNC_CTRL) ? sync_ctrl_rxc : 8'hff;
-  assign bad_block_v = valid_i && (
-                       (encoded_hdr_i == SYNC_CTRL) ? sync_ctrl_bad :
-                       (encoded_hdr_i != SYNC_DATA));
+  wire [1:0] out_sel = !valid_i                     ? 2'd0 :
+                       (encoded_hdr_i == SYNC_DATA) ? 2'd1 :
+                       (encoded_hdr_i == SYNC_CTRL) ? 2'd2 : 2'd3;
+  always_comb begin : p_out_mux
+    unique case (out_sel)
+      2'd0: begin xgmii_rxd_v = {8{XGMII_IDLE}};  xgmii_rxc_v = 8'hff;          bad_block_v = 1'b0;          end
+      2'd1: begin xgmii_rxd_v = encoded_data_i;   xgmii_rxc_v = 8'h00;          bad_block_v = 1'b0;          end
+      2'd2: begin xgmii_rxd_v = sync_ctrl_rxd;    xgmii_rxc_v = sync_ctrl_rxc;  bad_block_v = sync_ctrl_bad; end
+      default: begin xgmii_rxd_v = {8{XGMII_ERROR}}; xgmii_rxc_v = 8'hff;       bad_block_v = 1'b1;          end
+    endcase
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
