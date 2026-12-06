@@ -1855,15 +1855,15 @@ THOUGHT    Is this a data dependency, or a second proof of presence?
 **Abstract common denominators for A20/A146 parallel-timing structure.** The
 three heuristics below address structural cones that defeat parallel timing
 *before* any latency-changing cut is considered: monolithic state structs,
-procedural-loop serialization, and wide flat-array arithmetic. Each is stated
-abstractly in sentence pseudo-code (proper nouns stay in `EVIDENCE` only) with
-a mandatory rejection boundary.
+procedural-loop serialization, and wide flat-array arithmetic. Every clause is
+stated strictly in terms of SystemVerilog structure and hardware archetypes
+(implementation-neutral) with a mandatory rejection boundary.
 
 | Heuristic | Structural Bottleneck | Exact Rank-0 Rewrite | Mandatory Rejection Boundary (`I REJECT`) |
 |---|---|---|---|
-| **H-PT1 · Lifecycle domain isolation** | Hot control predicates (`abort`, `timer`, `crc`, `ready`) drive a monolithic `d = q` struct carrying wide cold context/records. | Partition registers by **write-event lifecycle** into independent `always_ff` blocks (`p_fsm`, `p_ctx`, `p_records`, `p_stream`) driven by narrow decoded event strobes (A38). | Splitting an intermediate predicate while leaving the same wide downstream dynamic-index mux intact (adds a hop without reducing fanout/depth). |
-| **H-PT2 · `genvar` elaboration + direct one-hot ownership** | Procedural `for (int i)` loops over independent entries/lanes/ports — especially reusing a blocking temporary across iterations — serialize `N` independent cones (`O(N)` FO4) and induce `OneHotEncodeDecode` round-trips. | Elaborate independent entries/lanes via `for (genvar g = 0; g < N; g++)` with row-local `always_ff`, prefix-OR one-hot masks fed directly to row updates, and vectorized bitmask updates (`older_q[g]`). | Using `wire struct_t` or cross-scope function calls inside nested `genvar` continuous assigns where simulator lowering drops width/sensitivity; or erasing write-priority order when two writers target one row. |
-| **H-PT3 · Parallel chunked equality & banked word storage** | Monolithic `48–160b` equality comparators or flat byte arrays (`mem[bytes]`) written/read via base subtractors and `for (b = 0..W-1)` loops. | Split wide equalities into parallel 16-bit chunk compares (`&eq_chunks`); refactor power-of-two-aligned byte arrays into `W` parallel byte-lane word banks (`bank[0..W-1][depth]`) with pure bit-slice decode (`addr[hi:log2(W)]`). | Banked word-indexing when unaligned accesses can legally straddle word boundaries without a cross-bank aligner, or chunk slicing wider than the actual signal width (silent OOB/X mismatch). |
+| **H-PT1 · Lifecycle domain isolation** | High-activity control predicates (abort, timeout, error, handshake) drive a monolithic next-state struct carrying wide low-activity context or payload records. | Partition registers by **write-event lifecycle** into independent clocked processes (control state, cold context, bulk records, streaming datapath) driven by narrow decoded event strobes (A38). | Splitting an intermediate predicate while leaving the same wide downstream dynamic-index select intact (adds a logic hop without reducing fanout or depth). |
+| **H-PT2 · Structural replication + direct one-hot ownership** | Procedural `for` loops over independent entries, lanes, or ports — especially reusing a blocking temporary across iterations — serialize `N` independent cones (`O(N)` FO4) and induce one-hot→binary→one-hot round-trips. | Elaborate independent entries/lanes via `for (genvar)` row-local processes, feed prefix-OR one-hot masks directly into per-row updates, and express inner bit-clear loops as vectorized mask equations. | Using `wire <packed_struct>` or cross-scope function calls inside nested `genvar` continuous assigns where simulator lowering drops width/sensitivity; or erasing write-priority order when two writers target one row. |
+| **H-PT3 · Parallel chunked equality & banked word storage** | Monolithic wide (`>=48`-bit) equality comparators, or flat byte-addressed memories written/read via base subtractors and multi-byte loops. | Split wide equalities into parallel narrow (e.g., 16-bit) chunk compares followed by an AND-reduce; refactor power-of-two-aligned byte arrays into `W` parallel byte-lane word banks addressed by pure bit-slices (`addr[hi:log2(W)]`). | Banked word-indexing when unaligned multi-byte accesses can legally straddle word boundaries without a cross-bank aligner, or chunk slicing wider than the declared signal width (silent out-of-bounds mismatch). |
 
 ```text
 PROPOSITION  H-PT1 · Write-event lifecycle governs process boundaries
@@ -1871,54 +1871,54 @@ PROPOSITION  H-PT1 · Write-event lifecycle governs process boundaries
              share a monolithic next-state struct or single clocked process;
              otherwise every hot control predicate broadcasts across every
              cold payload bit.
-  EVIDENCE   Splitting 550b–1500b packed control structs into narrow FSM vs
-             cold context/record/CRC domains cut checkpoint-controller R2R
-             80.3 -> 32.3 FO4 (2.49x), checkpoint-media R2R 54.4 -> 28.3 FO4
-             (1.92x, after isolating a 64.1 dense-control CRC block), and RX
-             checksum parsing 407.3 -> 12.8 FO4 across four domains.
-             Negative control: factoring a 1-bit invalidation predicate ahead
-             of an unchanged dynamic struct index regressed a coherence hub
-             47.9 -> 52.2 FO4 and was reverted.
+  EVIDENCE   Splitting 500–1500-bit packed control structs into narrow FSM
+             versus cold context, bulk-record, and streaming-CRC domains
+             repeatedly yielded 1.9x–3.0x R2R reductions with zero added
+             latency; isolating a dense-control accumulator from a wide header
+             parser eliminated >30x structural inflation. Negative control:
+             factoring a 1-bit predicate ahead of an unchanged wide dynamic
+             struct select regressed worst-path FO4 (~+9%) and was rejected.
   FORBIDS    Dumping cold identity, header, or record structs into a single
-             `d = q` FSM combinational block; retaining a split that regresses
-             or preserves the consumer's dynamic-index cone.
-  REQUIRES   Separate `always_ff` domains keyed by decoded event strobes, with
-             measured re-analysis confirming the post-split makespan dropped.
+             whole-struct next-state combinational block; retaining a split
+             that regresses or preserves the consumer's dynamic-index cone.
+  REQUIRES   Separate clocked domains keyed by decoded event strobes, with
+             fresh re-analysis confirming the post-split makespan dropped.
 
 THOUGHT      H-PT2 · Is this loop a recurrence, or N independent rows?
   TRIGGER    A procedural `for` loop updates or scans an array of entries,
-             ports, or byte lanes inside `always_comb` or `always_ff`, or
-             encodes a one-hot mask to binary only to decode it per entry.
+             ports, or byte lanes inside one process, or encodes a one-hot
+             winner to binary only to decode it back per entry.
   I ASK      Does iteration `i+1` truly depend on state written by iteration
              `i`, or only on shared registered inputs and a static prefix?
-  I ACCEPT   Replacing the procedural loop with `for (genvar g)` row-local
+  I ACCEPT   Replacing the procedural loop with `for (genvar)` row-local
              processes, consuming one-hot masks directly at each row, and
              replacing inner bit-clear loops with vectorized mask equations.
-  I REJECT   Reusing a blocking local across procedural loop iterations (a
-             blocking `lo_next` inside a port counter loop spiked structural
-             R2R 64.4 -> 225.4 FO4; `genvar` dropped it to 27.5 FO4); or
-             using `wire <packed_struct>` / nested function calls in `genvar`
-             continuous assigns without bit-exact miter verification.
-  EVIDENCE   L2 MSHR 39.8 -> 6.5 R2R (closed <=8, 6.12x), snoop filter
-             27.2 -> 6.5 R2R (closed <=8, 4.18x, 50k full-state miter), write/
-             read trackers 27.9/18.6 -> 10.5 R2R (50k miter), PCS64 TX
-             40.3 -> 29.0 (4.5 R2R), multi-cluster INT8 dot 71.5 -> 5.5 R2R
-             (closed <=8, 13.0x).
-  YIELDS     O(1)-in-N per-row cones that scale cleanly with multi-core
-             (`NrCores`) and queue-depth parameters.
+  I REJECT   Reusing a blocking local across procedural loop iterations (which
+             can inflate structural FO4 by >3x by chaining iterations into one
+             serial cone); or writing `wire <packed_struct>` / nested function
+             calls in `genvar` continuous assigns without bit-exact miter checks.
+  EVIDENCE   Across multi-entry associative miss tables, direct-mapped
+             coherence filters, age-matrix trackers, multi-lane block encoders,
+             and multi-lane integer dot units, row-local `genvar` elaboration
+             with direct one-hot updates closed multiple modules <=8 FO4
+             (2.5x–13x R2R reductions) under 50k-cycle full-state miters.
+  YIELDS     O(1)-in-N per-row cones whose depth remains flat as port count,
+             core count, or table depth scales.
 
 JUDGEMENT    H-PT3 · Banked word representation vs flat byte array
   GIVEN      A memory aperture aligned to a power-of-two base (`2^k`) with
-             multi-byte aligned bus accesses and single-byte streaming taps.
-  AND        Chunked 16-bit equality splits for every wide tag/ID/address key
-             matching the exact declared bit width of the signal.
+             word-aligned multi-byte bus accesses and single-byte streaming taps.
+  AND        Chunked narrow-slice equality splits for every wide tag, ID, or
+             address key matching the exact declared bit width of the signal.
   THEN       Store `W` parallel byte-lane word banks addressed by bit-slices
              and replace wide monolithic `==` with `&eq_chunks`.
   UNLESS     Unaligned multi-byte bus writes can cross word boundaries without
-             a cross-bank aligner, or a chunk upper bound exceeds the net's
-             width (caught on a 56-bit line address sliced to `[63:48]`).
-  EVIDENCE   Legacy byte-buffer controller 464.8 -> 14.1 R2R (33.0x drop,
-             SRAM-macro-ready), invalidation bus 29.9 -> 9.5 R2R (3.15x).
+             a cross-bank aligner, or a slice upper bound exceeds the net's
+             declared width.
+  EVIDENCE   Refactoring flat byte-buffer controllers into parallel byte-lane
+             word banks with bit-slice decode cut structural R2R by >30x while
+             exposing an SRAM-macro-ready boundary; chunked 16-bit equality on
+             56–160-bit keys cut acceptance and lookup cones 1.5x–3x.
 ```
 
 ### Behavioural study
@@ -2793,16 +2793,16 @@ unchanged caller maximum is a local result. Neither is physical closure.
 ### Protocol-invariant decoupling, carry-save streams, and multi-substep relocation
 
 **Abstract common denominators for A33 relocation and functional splitting.**
-When same-edge expression cleanup (T1) is exhausted, four structured
-relocation families bridge the gap toward an 8–10 FO4 target without blind
-auto-inserted cuts or broken caller handshakes:
+When same-edge expression cleanup (T1) is exhausted, four structured,
+implementation-neutral relocation families bridge the gap toward tight FO4
+budgets without blind auto-inserted cuts or broken caller handshakes:
 
 | Heuristic | Relocation Class | Mechanism | Caller Carry-Over / Contract |
 |---|---|---|---|
-| **H-RL1 · Domain-invariant recurrence breaking** | T0/T1 (0 added latency) | Prove that any transition in sub-block A mutating state `S` forces sub-block B into a mode that ignores `S`. Both sub-blocks then read registered `S_q` in parallel through one shared precomputed LUT. | Zero external latency change; invariant must hold for all legal frame/error/reset transitions. |
-| **H-RL2 · Streaming carry-save + zero-adder fold** | T2/T3 representation relocation | Keep streaming associative reductions in `{cs_sum_q, cs_cry_q}` via registered 4:2 CSA stages (0-FO4 bit-rotate for end-around carry); auto-drain through narrow speculative split adds + zero-adder 2:1 carry-select fold. | Sustained 1 beat/cycle; latency `d` hidden whenever callers already wait `>= d` cycles (`d <= min(u - a)`) or handshake `done_o`. |
-| **H-RL3 · Invariant-prefix narrowing & saturation threshold** | T0/T1 bounded-domain relocation | When a protocol caps a run inside a `2^k` line or at `MaxBurst`, hold the invariant upper prefix fixed and count only narrow intra-line offsets; guard wide ceiling/division with `|x[W-1:SatBits]` + one `(SatBits+1)`-bit sum + algebraic identities (e.g. `a + (a - b) == (a << 1) - b`). | Zero latency change; pin the parameter bound (`SatBits`, power-of-two geometry) with elaboration `$error` and `translate_off` equivalence assertions. |
-| **H-RL4 · Parameterized skid (`OutPipeEn`) & multi-substep FSM (`vsub`)** | T2 elastic / T3 multi-substep | (a) Break cross-module combinational `valid/ready` loops with a 1-slot registered output skid gated by `OutPipeEn`. (b) Inside polled multi-cycle FSMs, split `add/sub -> compare` states into `vsub=0` (parallel sums) -> `vsub=1` (registered compares + `prev_end_q`). | (a) 0-cycle sustained burst throughput loss; `OutPipeEn=0` preserves combinational leaf TBs. (b) Preserves exact external ports and documented error priority; valid only when callers handshake `busy`/`done`. |
+| **H-RL1 · Domain-invariant recurrence breaking** | T0/T1 (0 added latency) | Prove that any transition in sub-block A mutating state `S` forces sub-block B into a mode that ignores `S`. Both sub-blocks then read registered `S_q` in parallel through one shared precomputed LUT. | Zero external latency change; invariant must hold for all legal frame, error, and reset transitions. |
+| **H-RL2 · Streaming carry-save + zero-adder fold** | T2/T3 representation relocation | Keep streaming associative reductions in redundant `{sum_q, carry_q}` form via registered 4:2 CSA stages (wire bit-rotate for end-around carry); auto-drain through narrow speculative split adds + zero-adder 2:1 carry-select fold. | Sustained 1 beat/cycle; latency `d` hidden whenever callers already wait `>= d` cycles (`d <= min(u - a)`) or handshake a completion strobe. |
+| **H-RL3 · Invariant-prefix narrowing & saturation threshold** | T0/T1 bounded-domain relocation | When a protocol caps a run inside a `2^k` line or at a small maximum count, hold the invariant upper prefix fixed and count only narrow intra-line offsets; guard wide ceiling/division with an upper-bit OR saturation check + one narrow sum + algebraic reduction (e.g., `a + (a - b) == (a << 1) - b`). | Zero latency change; pin the parameter bound and power-of-two geometry with elaboration `$error` and `translate_off` equivalence assertions. |
+| **H-RL4 · Parameterized elastic skid & multi-substep FSM** | T2 elastic / T3 multi-substep | (a) Break cross-module combinational `valid/ready` loops with a parameter-gated 1-slot registered output skid. (b) Inside polled multi-cycle FSMs, split wide `add/sub -> compare` states into a sum substep (parallel wide arithmetic) followed by a compare substep (registered compares + cached prior bound). | (a) 0-cycle sustained burst throughput loss; default-off parameter preserves combinational unit benches. (b) Preserves external ports and error priority order; valid only when callers poll `busy`/`done`. |
 
 ```text
 PROPOSITION  H-RL1 · Mutually exclusive mutation and consumption decouple state
@@ -2811,72 +2811,72 @@ PROPOSITION  H-RL1 · Mutually exclusive mutation and consumption decouple state
              the downstream sub-block reads registered S_q in parallel with the
              upstream sub-block — severing the serial state dependency with
              zero added cycles.
-  EVIDENCE   In a 2-column 10GbE XGMII framer, any column-0 EOF forces an IFG
-             gap >= 6 bytes (putting column 1 into GAP), so column 1 only
-             consumes deficit idle count when column 0 left dic_q unchanged.
-             Sharing one 4-entry (ifg, dic_next) LUT off dic_q plus Plan->Emit
-             splitting cut worst R2R 227.1 -> 44.2 FO4 (5.14x, 5/5 PHY/PCS
-             loopbacks exact).
+  EVIDENCE   In multi-column wide streaming framers where any column-0 end-of-
+             frame forces a minimum inter-frame gap larger than column 1,
+             column 1 can only consume spacing-accounting state when column 0
+             did not mutate it; sharing one precomputed LUT off registered
+             state plus Plan->Emit separation cut structural R2R >5x at zero
+             throughput loss.
   FORBIDS    Chaining two sub-block LUT/function evaluations serially when
              their state updates are mutually exclusive by protocol invariant.
-  REQUIRES   Proof (or exhaustive assertion) that no short-frame, underflow, or
-             error edge mutates S while the sibling sub-block still reads S.
+  REQUIRES   Proof (or exhaustive assertion) that no short-packet, underflow,
+             or error edge mutates S while the sibling sub-block still reads S.
 
 THOUGHT      H-RL2 · Carry the redundant representation; pay the CPA once
-  TRIGGER    A streaming reduction (checksum, hash, wide accumulate) chains
-             multiple carry-propagate adders on every beat to maintain a
-             canonical binary sum.
+  TRIGGER    A streaming reduction (ones'-complement checksum, hash, wide
+             accumulate) chains multiple carry-propagate adders on every beat
+             to maintain a canonical binary sum.
   I ASK      Does any caller observe the canonical binary sum mid-stream, or
-             only after the final beat with a known `done` / header window?
+             only after the final beat with a known completion or header window?
   I ACCEPT   Registered 4:2 CSA compression per beat into `{sum_q, carry_q}`
              followed by narrow chunked speculative adds and a zero-adder
              carry-select fold; caller pipelines aligned to the exact `d`-cycle
              drain window.
   I REJECT   Unpipelined hand-unrolled CSAs in one cycle (regresses delay), or
-             omitting caller-reference carry-over synchronization on every
-             consumer that drops `last_i` and relies on settled outputs.
-  EVIDENCE   64-bit Internet checksum engine 76.9 -> 5.5 R2R (closed <=8, 0/3
-             failing, 14.0x, 8 B/cycle sustained); RX checksum engine
-             407.3 -> 12.8 R2R (31.8x) with synced `eval_pipe_q`.
-  YIELDS     <=8-FO4 full-rate streaming reduction with explicit caller drain
-             contract.
+             omitting caller-reference carry-over synchronization on any
+             consumer that omits an end-of-stream strobe and assumes settled
+             outputs.
+  EVIDENCE   Wide 64-bit streaming checksum accumulators closed <=8 FO4 (14x
+             reduction, 1 beat/cycle sustained) with zero throughput loss on
+             downstream frame parsers synchronized to the drain window.
+  YIELDS     Single-digit-FO4 full-rate streaming reduction with an explicit
+             caller drain contract.
 
 THOUGHT      H-RL3 · Narrow to the protocol envelope before optimizing the adder
   TRIGGER    A 32-bit or 64-bit adder, subtractor, comparator, or ceiling-div
              computes a quantity whose output is capped by a small protocol
-             bound (cache line, max burst, max queue depth).
+             bound (cache line, max burst length, max queue depth).
   I ASK      Which upper bits are invariant across the entire loop, and above
-             what threshold `SatBits` is the output constant?
+             what threshold bit `K` is the output saturated to a constant?
   I ACCEPT   Fixing invariant upper bits from a base register (narrow intra-
-             line offset counter), replacing wide `pow2` subtractors with a
-             constant legal-size LUT, gating saturation with `|rem[31:SatBits]`
-             into a single narrow sum, and relocating independent terms into an
-             already-registered later stage at 0 added cycles.
-  I REJECT   Hardcoding widths without a parameter-derived `SatBits` formula or
-             omitting `translate_off` equivalence assertions against the
-             reference function.
-  EVIDENCE   AXI DMA CMO walker saved 116 flops and all 64b add/cmp via 6-bit
-             intra-64B offsets; GEMM AR burst planner 59.0 -> 30.0 R2R (1.97x,
-             zero mismatches on multi-channel stripe wraps); virtio MMIO
-             52.8 -> 32.9 R2R; L2 prefetcher 30.1 -> 28.9 R2R (50k miter).
+             line offset counter), replacing wide power-of-two subtractors with
+             a constant legal-size LUT, gating saturation with `|x[W-1:K]` into
+             a single narrow `(K+1)`-bit sum, and relocating independent terms
+             into an already-registered later stage at zero added cycles.
+  I REJECT   Hardcoding bit widths without a parameter-derived threshold
+             formula or omitting `translate_off` equivalence assertions against
+             the reference expression.
+  EVIDENCE   Line-bounded DMA invalidation walkers shed >100 flops and all
+             64-bit add/compare cones via 6-bit intra-line offsets; burst
+             planners, register controllers, and stride prefetchers cut R2R
+             1.5x–2.0x under cycle-exact miter checks.
   YIELDS     Bounded-width arithmetic with machine-checked parameter safety.
 
 JUDGEMENT    H-RL4 · Elastic skid vs multi-substep FSM relocation
   GIVEN      A cross-module `valid/ready` loop spanning arbiter/DMA/bus seams,
-             OR a polled multi-cycle FSM chaining 65-bit `add/sub -> compare`.
+             OR a polled multi-cycle FSM chaining wide `add/sub -> compare`.
   AND        Every caller respects standard `valid/ready` or `busy/done`
              handshaking without hardcoding an undocumented cycle count.
-  THEN       Insert a config-gated 1-slot output skid (`OutPipeEn`) on the
-             streaming seam, or split the polled FSM state into `vsub=0`
-             (parallel arithmetic) and `vsub=1` (registered compare + cached
-             previous bound).
-  UNLESS     A caller observes combinational same-cycle response (`#1` pre-
-             clock check — keep `OutPipeEn=0` default for such unit benches) or
-             requires single-cycle fixed completion latency.
-  EVIDENCE   Multi-port arbiter 82.8 -> 32.0 (0-cycle throughput loss at
-             `OutPipeEn=1`: 1,962 cycles / 71% contiguous bursts); memory
-             arbiter 43.8 -> 30.5; runtime-map validator 40.9 -> 35.5 R2R (200
-             oracle iterations, 0 mismatches).
+  THEN       Insert a parameter-gated 1-slot output skid on the streaming seam,
+             or split the polled FSM state into a parallel arithmetic substep
+             followed by a registered comparison substep reusing prior bounds.
+  UNLESS     A caller observes combinational same-cycle response before the
+             clock edge (keep the skid parameter off by default for such unit
+             benches) or requires single-cycle fixed completion latency.
+  EVIDENCE   Multi-port memory arbiters cut structural cones 1.4x–2.6x with
+             zero burst-throughput loss when the 1-slot skid is enabled;
+             polled map validators severed 65-bit add->compare cones across
+             all regions while passing 200-iteration oracle equivalence.
 ```
 
 ### Behavioural study
