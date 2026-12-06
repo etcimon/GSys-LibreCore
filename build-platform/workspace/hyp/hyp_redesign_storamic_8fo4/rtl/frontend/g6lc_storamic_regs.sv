@@ -230,16 +230,19 @@ module g6lc_storamic_regs #(
     end else rd_err = 1;
   end
 
-  // Write decode: executed combinationally into next-state below.
+  // Write decode (H-PT3 bit-slice slot/region decode, zero 12-bit subtractors).
   logic wr_err;
   int unsigned w_slot;
+  wire wr_in_global = (wr_addr[11:8] == 4'h0);
+  wire wr_in_slot   = (wr_addr[11:10] == 2'b00) && (wr_addr[9:8] != 2'b00);
+  wire wr_in_reg    = (wr_addr[11:10] != 2'b00);
   always_comb begin
     wr_err = 0;
-    w_slot = int'((wr_addr - 12'h100) >> 5);
-    w_region = int'((wr_addr - 12'h400) >> 5);
+    w_slot   = int'({(wr_addr[9:8] - 2'd1), wr_addr[7:5]});
+    w_region = int'({(wr_addr[11:10] - 2'd1), wr_addr[9:5]});
     if (wr_addr[1:0] != 0) wr_err = 1;
     else if (!Full) wr_err = 1; // no writable registers in off/refuse
-    else if (wr_addr < 12'h100) begin
+    else if (wr_in_global) begin
       case (wr_addr)
         12'h018, 12'h024: ; // IRQ_ENABLE / DRAIN_TOKEN writable
         12'h014, 12'h01C: ; // W1C writable
@@ -249,9 +252,9 @@ module g6lc_storamic_regs #(
         end
         default: wr_err = 1;
       endcase
-    end else if (wr_addr < 12'h400 && w_slot < MaxSticks &&
+    end else if (wr_in_slot && w_slot < MaxSticks &&
                  wr_addr[4:0] == 5'h18) ; // SLOT CTRL
-    else if (RuntimeMap && wr_addr >= 12'h400 &&
+    else if (RuntimeMap && wr_in_reg &&
              w_region < int'(Regions) && !committed_q && !busy_q) begin
       case (wr_addr[4:0])
         5'h00, 5'h04, 5'h08, 5'h0C, 5'h10, 5'h14, 5'h18: ;
@@ -261,7 +264,47 @@ module g6lc_storamic_regs #(
     end else wr_err = 1;
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire wr_valid_ev  = wr_go && !wr_err;
+  wire wr_commit_ev = wr_valid_ev && (wr_addr == 12'h020);
+  wire wr_staged_ev = wr_valid_ev && RuntimeMap && wr_in_reg && (w_region < int'(Regions));
+
+  // H-PT1 Domain 1: AXI-Lite handshake & response skid registers
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_axi_ctrl
+    if (!rst_ni) begin
+      aw_v <= 1'b0; w_v <= 1'b0; r_v <= 1'b0; b_v <= 1'b0;
+      aw_a <= '0; w_d <= '0; w_s <= '0;
+      b_resp <= '0; r_resp <= '0; r_data <= '0;
+      irq_o <= 1'b0;
+    end else begin
+      irq_o <= |(irq_pending_q & irq_enable_q);
+      if (b_fire) b_v <= 1'b0;
+      if (wr_go) begin
+        b_v <= 1'b1;
+        b_resp <= wr_err ? 2'b10 : 2'b00;
+        aw_v <= 1'b0;
+        w_v <= 1'b0;
+      end else begin
+        if (ctrl_req_i.aw_valid && !aw_v) begin
+          aw_v <= 1'b1;
+          aw_a <= ctrl_req_i.aw.addr[11:0];
+        end
+        if (ctrl_req_i.w_valid && !w_v) begin
+          w_v <= 1'b1;
+          w_d <= ctrl_req_i.w.data;
+          w_s <= ctrl_req_i.w.strb;
+        end
+      end
+      if (r_fire) r_v <= 1'b0;
+      else if (ar_fire) begin
+        r_v <= 1'b1;
+        r_resp <= (ctrl_req_i.ar.addr[1:0] != 0 || rd_err) ? 2'b10 : 2'b00;
+        r_data <= rd_err ? '0 : rd_data;
+      end
+    end
+  end
+
+  // H-PT1 Domain 2: counters, faults, IRQ pending/enable, drain & slot pulses
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_counters_irq
     if (!rst_ni) begin
       faults_q <= '0;
       irq_enable_q <= '0;
@@ -275,13 +318,76 @@ module g6lc_storamic_regs #(
       refuse_total <= '0;
       complete_total <= '0;
       error_total <= '0;
-      aw_v <= 1'b0; w_v <= 1'b0; r_v <= 1'b0; b_v <= 1'b0;
-      aw_a <= '0; w_d <= '0; w_s <= '0;
-      b_resp <= '0; r_resp <= '0; r_data <= '0;
       slot_quiesce_o <= '0;
       slot_fault_clear_o <= '0;
-      irq_o <= 1'b0;
-      staged_q <= '0; committed_map_q <= '0;
+    end else begin
+      accept_total <= accept_total + 33'(txn_accept_i);
+      retire_total <= retire_total + 33'(txn_retire_i);
+      refuse_total <= refuse_total + 32'(txn_refuse_i);
+      complete_total <= complete_total + 32'(txn_retire_i);
+      error_total <= error_total + 32'(txn_error_i);
+      faults_q <= (faults_q & ~(6'(wr_valid_ev &&
+                    wr_addr == 12'h014 ? wr_data[5:0] & s_mask[5:0] : 6'h0)))
+                  | fault_set;
+      irq_pending_q <= (irq_pending_q & ~(4'(wr_valid_ev &&
+                         wr_addr == 12'h01C ? wr_data[3:0] & s_mask[3:0]
+                                            : 4'h0))) | pend_set;
+      if (wr_valid_ev && wr_addr == 12'h018)
+        irq_enable_q <= 4'((irq_enable_q & ~s_mask[3:0]) |
+                           (wr_data[3:0] & s_mask[3:0]));
+      if (drain_done_ev) begin
+        drain_done_q <= drain_token_q;
+        drain_pending_q <= 1'b0;
+      end
+      if (wr_valid_ev && wr_addr == 12'h024) begin
+        drain_token_q <= (drain_token_q & ~s_mask) | (wr_data & s_mask);
+        drain_pending_q <= 1'b1;
+        snapshot_q <= accept_total + 33'(txn_accept_i);
+      end
+      slot_quiesce_o <= '0;
+      slot_fault_clear_o <= '0;
+      if (wr_valid_ev && wr_in_slot &&
+          wr_addr[4:0] == 5'h18 && w_slot < MaxSticks) begin
+        if (s_mask[0] && wr_data[0]) slot_quiesce_o[w_slot] <= 1'b1;
+        if (s_mask[0] && wr_data[1]) slot_fault_clear_o[w_slot] <= 1'b1;
+      end
+    end
+  end
+
+  // H-PT1 Domain 3: ~3700-flop staged region table (decoupled from validator FSM)
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_staged_map
+    if (!rst_ni) begin
+      staged_q <= '0;
+    end else if (wr_staged_ev) begin
+      case (wr_addr[4:0])
+        5'h00: staged_q[w_region].base[31:0] <=
+          (staged_q[w_region].base[31:0] & ~s_mask) | (wr_data & s_mask);
+        5'h04: staged_q[w_region].base[63:32] <=
+          (staged_q[w_region].base[63:32] & ~s_mask) | (wr_data & s_mask);
+        5'h08: staged_q[w_region].bytes[31:0] <=
+          (staged_q[w_region].bytes[31:0] & ~s_mask) | (wr_data & s_mask);
+        5'h0C: staged_q[w_region].bytes[63:32] <=
+          (staged_q[w_region].bytes[63:32] & ~s_mask) | (wr_data & s_mask);
+        5'h10: staged_q[w_region].offset[31:0] <=
+          (staged_q[w_region].offset[31:0] & ~s_mask) | (wr_data & s_mask);
+        5'h14: staged_q[w_region].offset[63:32] <=
+          (staged_q[w_region].offset[63:32] & ~s_mask) | (wr_data & s_mask);
+        5'h18: staged_q[w_region].slot <=
+          (staged_q[w_region].slot & ~s_mask[7:0]) | (wr_data[7:0] & s_mask[7:0]);
+        5'h1C: if (s_mask[0]) begin
+          staged_q[w_region].valid <= wr_data[0];
+          staged_q[w_region].read  <= wr_data[1];
+          staged_q[w_region].write <= wr_data[2];
+        end
+        default: ;
+      endcase
+    end
+  end
+
+  // H-PT1 Domain 4: sequential map validator & committed map
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_validator
+    if (!rst_ni) begin
+      committed_map_q <= '0;
       snap_q <= '0; committed_slots_q <= '0;
       committed_q <= 0; commit_evt_q <= 0; commit_err_q <= 0;
       status_q <= g6lc_storamic_region_pkg::MapOk;
@@ -290,75 +396,12 @@ module g6lc_storamic_regs #(
       v_slot_av_q <= '0; v_off_end_j_q <= '0;
       v_slot_ok_q <= 1'b0; v_slot_pres_q <= 1'b0;
     end else begin
-      // Counters (wrapping) and 33-bit totals.
-      accept_total <= accept_total + 33'(txn_accept_i);
-      retire_total <= retire_total + 33'(txn_retire_i);
-      refuse_total <= refuse_total + 32'(txn_refuse_i);
-      complete_total <= complete_total + 32'(txn_retire_i);
-      error_total <= error_total + 32'(txn_error_i);
-      // Sticky faults; W1C clear only through strobed bytes; events win.
-      faults_q <= (faults_q & ~(6'(wr_go && !wr_err &&
-                    wr_addr == 12'h014 ? wr_data[5:0] & s_mask[5:0] : 6'h0)))
-                  | fault_set;
-      // Events always set pending; W1C clears; event wins same cycle.
-      irq_pending_q <= (irq_pending_q & ~(4'(wr_go && !wr_err &&
-                         wr_addr == 12'h01C ? wr_data[3:0] & s_mask[3:0]
-                                            : 4'h0))) | pend_set;
-      if (wr_go && !wr_err && wr_addr == 12'h018)
-        irq_enable_q <= 4'((irq_enable_q & ~s_mask[3:0]) |
-                           (wr_data[3:0] & s_mask[3:0]));
-      if (drain_done_ev) begin
-        drain_done_q <= drain_token_q;
-        drain_pending_q <= 1'b0;
-      end
-      // A same-cycle token write replaces the drain (it wins over completion).
-      if (wr_go && !wr_err && wr_addr == 12'h024) begin
-        drain_token_q <= (drain_token_q & ~s_mask) | (wr_data & s_mask);
-        drain_pending_q <= 1'b1;
-        snapshot_q <= accept_total + 33'(txn_accept_i);
-      end
-      slot_quiesce_o <= '0;
-      slot_fault_clear_o <= '0;
-      if (wr_go && !wr_err && wr_addr >= 12'h100 && wr_addr < 12'h400 &&
-          wr_addr[4:0] == 5'h18 && w_slot < MaxSticks) begin
-        if (s_mask[0] && wr_data[0]) slot_quiesce_o[w_slot] <= 1'b1;
-        if (s_mask[0] && wr_data[1]) slot_fault_clear_o[w_slot] <= 1'b1;
-      end
       commit_evt_q <= 1'b0;
       commit_err_q <= 1'b0;
-      // MAP_CTRL commit request: snapshot the discovery view and start the
-      // sequential validator (write legality was checked by wr_err).
-      if (wr_go && !wr_err && wr_addr == 12'h020) begin
+      if (wr_commit_ev) begin
         snap_q <= slot_map_i;
         nreg_q <= nreg_c;
         vstate <= 3'd1; vi <= '0; vj <= '0; vsub <= '0;
-      end
-      // Staged REGION field writes (byte-strobe merged).
-      if (wr_go && !wr_err && RuntimeMap && wr_addr >= 12'h400 &&
-          w_region < int'(Regions)) begin
-        case (wr_addr[4:0])
-          5'h00: staged_q[w_region].base[31:0] <=
-            (staged_q[w_region].base[31:0] & ~s_mask) | (wr_data & s_mask);
-          5'h04: staged_q[w_region].base[63:32] <=
-            (staged_q[w_region].base[63:32] & ~s_mask) | (wr_data & s_mask);
-          5'h08: staged_q[w_region].bytes[31:0] <=
-            (staged_q[w_region].bytes[31:0] & ~s_mask) | (wr_data & s_mask);
-          5'h0C: staged_q[w_region].bytes[63:32] <=
-            (staged_q[w_region].bytes[63:32] & ~s_mask) | (wr_data & s_mask);
-          5'h10: staged_q[w_region].offset[31:0] <=
-            (staged_q[w_region].offset[31:0] & ~s_mask) | (wr_data & s_mask);
-          5'h14: staged_q[w_region].offset[63:32] <=
-            (staged_q[w_region].offset[63:32] & ~s_mask) | (wr_data & s_mask);
-          5'h18: staged_q[w_region].slot <=
-            (staged_q[w_region].slot & ~s_mask[7:0]) | (wr_data[7:0] &
-             s_mask[7:0]);
-          5'h1C: if (s_mask[0]) begin
-            staged_q[w_region].valid <= wr_data[0];
-            staged_q[w_region].read <= wr_data[1];
-            staged_q[w_region].write <= wr_data[2];
-          end
-          default: ;
-        endcase
       end
       // Sequential map validator: one slot, region or pair check per cycle,
       // in map_check's exact priority order. SlotCount/WordBytes are
@@ -495,33 +538,6 @@ module g6lc_storamic_regs #(
         end
         default: vstate <= '0;
       endcase
-      irq_o <= |(irq_pending_q & irq_enable_q);
-
-      // Write channel: latch each side until both present, then respond.
-      if (b_fire) b_v <= 1'b0;
-      if (wr_go) begin
-        b_v <= 1'b1;
-        b_resp <= wr_err ? 2'b10 : 2'b00;
-        aw_v <= 1'b0;
-        w_v <= 1'b0;
-      end else begin
-        if (ctrl_req_i.aw_valid && !aw_v) begin
-          aw_v <= 1'b1;
-          aw_a <= ctrl_req_i.aw.addr[11:0];
-        end
-        if (ctrl_req_i.w_valid && !w_v) begin
-          w_v <= 1'b1;
-          w_d <= ctrl_req_i.w.data;
-          w_s <= ctrl_req_i.w.strb;
-        end
-      end
-      // Read channel: decode at accept, hold until ready.
-      if (r_fire) r_v <= 1'b0;
-      else if (ar_fire) begin
-        r_v <= 1'b1;
-        r_resp <= (ctrl_req_i.ar.addr[1:0] != 0 || rd_err) ? 2'b10 : 2'b00;
-        r_data <= rd_err ? '0 : rd_data;
-      end
     end
   end
 
