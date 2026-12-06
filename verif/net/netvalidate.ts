@@ -12,6 +12,7 @@
 // socket traffic), MP (multi-port matrix, mc builds).
 
 import { readdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import dgram from "node:dgram";
 
 const VERSION = "1";
 let passCount = 0;
@@ -118,17 +119,18 @@ function txPackets(iface: string): number {
 
 async function validateUdp(iface: string, targetHost: string, targetPort: number) {
   const before = txPackets(iface);
-  const tag = `NETVAL_UDP_${iface.toUpperCase()}`;
+  const tag = `UDP_${iface.toUpperCase()}`;
   try {
-    const sock = await Bun.udpSocket({
-      port: 0,
-      connect: { port: targetPort, host: targetHost },
+    await new Promise<void>((resolve) => {
+      const sock = dgram.createSocket("udp4");
+      // near-MTU payload: 1400 bytes stays inside a single 1500-MTU frame
+      const payload = new Uint8Array(1400).fill(0x41);
+      let sent = 0;
+      for (let i = 0; i < 16; i++) {
+        sock.send(payload, targetPort, targetHost, () => { if (++sent === 16) resolve(); });
+      }
+      setTimeout(() => { try { sock.close(); } catch {} ; resolve(); }, 600);
     });
-    // near-MTU payload: 1400 bytes stays inside a single 1500-MTU frame
-    const payload = new Uint8Array(1400).fill(0x41);
-    for (let i = 0; i < 16; i++) sock.send(payload);
-    await sleep(300);
-    sock.close();
     const after = txPackets(iface);
     verdict("HL", tag, after > before, `tx_packets ${before}->${after}`);
   } catch (e) {
@@ -138,23 +140,24 @@ async function validateUdp(iface: string, targetHost: string, targetPort: number
 
 // near-MTU sizing sweep: exercises batched DMA writes across alignment cases
 async function validateMtuSweep(iface: string, targetHost: string, targetPort: number) {
-  const tag = `NETVAL_HL_MTUSWEEP_${iface.toUpperCase()}`;
+  const tag = `MTUSWEEP_${iface.toUpperCase()}`;
   const sizes = [64, 512, 1400, 1472]; // 1472+20+8 = 1500 exactly at MTU edge
   let failures: string[] = [];
   try {
-    const sock = await Bun.udpSocket({
-      port: 0,
-      connect: { port: targetPort, host: targetHost },
-    });
     for (const sz of sizes) {
       const before = txPackets(iface);
-      const payload = new Uint8Array(sz).fill(0x42);
-      for (let i = 0; i < 4; i++) sock.send(payload);
-      await sleep(120);
+      await new Promise<void>((resolve) => {
+        const sock = dgram.createSocket("udp4");
+        const payload = new Uint8Array(sz).fill(0x42);
+        let sent = 0;
+        for (let i = 0; i < 4; i++) {
+          sock.send(payload, targetPort, targetHost, () => { if (++sent === 4) resolve(); });
+        }
+        setTimeout(() => { try { sock.close(); } catch {} ; resolve(); }, 300);
+      });
       const after = txPackets(iface);
       if (after <= before) failures.push(`sz${sz}`);
     }
-    sock.close();
     verdict("HL", tag, failures.length === 0,
       failures.length === 0 ? `sizes=${sizes.join(",")} all tx` : `fails=${failures.join(",")}`);
   } catch (e) {

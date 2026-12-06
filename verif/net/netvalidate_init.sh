@@ -44,6 +44,17 @@ if [ ! -x /usr/bin/bun ]; then
   exec /bin/sh
 fi
 
+# static ARP for the validation traffic target: UDP test frames egress
+# immediately without waiting for a peer that may not exist. In loopback
+# topologies the frames return as RX regardless of destination MAC.
+for iface in $ifaces; do
+  ip neigh add 10.0.2.2 lladdr 02:00:00:00:00:02 dev $iface nud permanent 2>/dev/null ||     arp -i $iface -s 10.0.2.2 02:00:00:00:00:02 2>/dev/null
+done
+echo "<2>NETVAL_ARP_PRIMED" > /dev/kmsg
+
+# traffic target for the suite: gateway file overrides, default 10.0.2.2
+[ -f /etc/netvalidate/gateway ] || echo 10.0.2.2 > /etc/netvalidate/gateway
+
 # small settle for link negotiation, then run the suite
 sleep 2
 /usr/bin/bun /etc/netvalidate/netvalidate.ts

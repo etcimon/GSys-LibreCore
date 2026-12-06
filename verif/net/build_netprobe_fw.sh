@@ -71,6 +71,7 @@ if [[ $FAST_INITCALL_BLACKLIST != 0 ]]; then
   fast_iblist='uid_cache_init,param_sysfs_init,user_namespace_sysctl_init,oom_init,register_cpu_capacity_sysctl,efisubsys_init,netdev_genl_init,ethnl_init,nexthop_init,vsprintf_init_hashval,proc_cmdline_init,proc_consoles_init,proc_cpuinfo_init,proc_devices_init,proc_interrupts_init,proc_loadavg_init,proc_meminfo_init,proc_stat_init,proc_uptime_init,proc_version_init,proc_softirqs_init,proc_page_init,sysctl_core_init,eth_offload_init,ipv4_offload_init,ipv6_offload_init,af_unix_init,register_kernel_offset_dumper,proc_execdomains_init,ioresources_init,timekeeping_init_ops,init_clocksource_sysfs,init_timer_list_procfs,alarmtimer_init,clockevents_init_sysfs,sched_clock_syscore_init,utsname_sysctl_init,proc_vmalloc_init,proc_filesystems_init,start_dirtytime_writeback,blake2s_mod_init,simple_pm_bus_driver_init,of_fixed_factor_clk_driver_init,of_fixed_clk_driver_init,gpio_clk_driver_init,pty_init,random_sysctls_init,topology_sysfs_init,cacheinfo_sysfs_init,blackhole_netdev_init,net_failover_init,syscon_reboot_driver_init,syscon_poweroff_register,esrt_sysfs_init,sock_diag_init,failover_init,gre_offload_init,sysctl_ipv4_init,cubictcp_register,packet_init,kernel_do_mounts_initrd_sysctls_init,kernel_panic_sysfs_init,kernel_panic_sysctls_init,kernel_exit_sysfs_init,kernel_exit_sysctls_init,param_sysfs_builtin_init,reboot_ksysfs_init,sched_core_sysctl_init,sched_fair_sysctl_init,sched_dl_sysctl_init,sched_rt_sysctl_init,printk_late_init,efi_shutdown_init,efi_earlycon_unmap_fb,of_fdt_raw_init,init_subsystem,bpf_kfunc_init,xdp_metadata_init,tcp_congestion_default,inet_blackhole_dev_init,of_platform_sync_state_init'
   if [[ -n $EXTRA_BLACKLIST ]]; then EXTRA_BLACKLIST="$EXTRA_BLACKLIST,$fast_iblist"; else EXTRA_BLACKLIST=$fast_iblist; fi
 fi
+if [[ -n ${EXT_INITRD:-} ]]; then DROP_EXTERNAL_INITRD=0; fi
 export INITCALL_DEBUG QUIET_BOOT PATCH_INITRAMFS NET_STACK DROP_EXTERNAL_INITRD EARLYCON UNPACK_INITRAMFS DEFAULT_BLACKLIST
 
 mkdir -p "$OUT"
@@ -80,6 +81,33 @@ if [[ $PATCH_INITRAMFS != 0 ]]; then
   if [[ -n $INIT_SCRIPT ]]; then patch_args+=(--init-script "$INIT_SCRIPT"); fi
   ${PYTHON:-python3} "$NET_DIR/patch_netprobe_initramfs.py" "${patch_args[@]}"
   PAYLOAD=$PATCHED_PAYLOAD
+fi
+
+# EXT_INITRD: append an uncompressed cpio archive to the payload image itself.
+# OpenSBI loads the payload contiguously at 0x80200000, so the appended archive
+# lands in DRAM right after the page-aligned kernel - no separate loading
+# mechanism needed. The archive start/end are exposed to the kernel through
+# linux,initrd-start/end in /chosen (injected below after the bootargs edit,
+# which may strip stale properties). The kernel unpacks external initrds after
+# the built-in initramfs, auto-detecting compression per chunk - uncompressed
+# cpio is deliberate: decompression costs tens of cycles per byte on the
+# simulated core, while memcpy of the archive costs a fraction of a cycle per
+# byte.
+if [[ -n ${EXT_INITRD:-} ]]; then
+  COMBO=$OUT/linux-payload-with-initrd.bin
+  ${PYTHON:-python3} - "$PAYLOAD" "$EXT_INITRD" "$COMBO" <<'PYCOMBO'
+import sys
+from pathlib import Path
+payload = Path(sys.argv[1]).read_bytes()
+initrd = Path(sys.argv[2]).read_bytes()
+pad = (-len(payload)) % 4096
+Path(sys.argv[3]).write_bytes(payload + b'\0' * pad + initrd)
+start = 0x80200000 + len(payload) + pad
+end = start + len(initrd)
+Path(sys.argv[3] + '.initrd-addrs').write_text(hex(start) + ' ' + hex(end))
+print('initrd appended: start=%#x end=%#x size=%d' % (start, end, len(initrd)))
+PYCOMBO
+  PAYLOAD=$COMBO
 fi
 DTS=$OUT/g6lc-hyp8-netprobe.dts
 DTB=$OUT/g6lc-hyp8-netprobe.dtb
@@ -177,6 +205,23 @@ if old not in text:
 path.write_text(text.replace(old, new, 1))
 print('initcall_blacklist=' + skip)
 PYDTS
+
+if [[ -n ${EXT_INITRD:-} ]]; then
+  ${PYTHON:-python3} - "$DTS" "$OUT/linux-payload-with-initrd.bin.initrd-addrs" <<'PYINITRD'
+import sys
+from pathlib import Path
+dts = Path(sys.argv[1])
+start, end = Path(sys.argv[2]).read_text().split()
+text = dts.read_text()
+needle = '    chosen {\n'
+assert needle in text, 'chosen needle missing'
+inj = ('        linux,initrd-start = <0x0 ' + start + '>;\n'
+       '        linux,initrd-end = <0x0 ' + end + '>;\n')
+text = text.replace(needle, needle + inj, 1)
+dts.write_text(text)
+print('initrd addrs injected into dts: ' + start + '..' + end)
+PYINITRD
+fi
 
 dtc -i "$DTS_DIR" -I dts -O dtb -o "$DTB" "$DTS"
 test -s "$DTB"
