@@ -900,3 +900,36 @@ testdb ingest.
 2. Implement the mc RTL parameterization per the design above, with lint
    verification before any sim.
 3. testdb: extend ingest for NETVAL markers.
+
+## mc multi-port/multi-speed build — existing-infrastructure survey (2026-12-06)
+
+The hyp workspace integration already implements most of the mc surface; the
+legacy `corev_apu/tb/ariane_peripherals.sv` byte-stream integration is NOT what
+the hyp8 sims compile. Key facts:
+
+- `config_pkg::cva6_cfg_t.NetNumPorts` (asserted 1-8), `NetSpeedMbps`,
+  `NetPortSpeedMbps` (packed 8x32 per-port table, zero-entry inherits scalar)
+  exist in `hyp_redesign_core_8fo4/core/include/config_pkg.sv`;
+  `g6lc64_hyp8_config_pkg.sv` binds NetNumPorts=1 / 1000M today.
+- `g6lc_net_soc_ep64` (NumPorts/PortSpeedMbps/LoopbackEn/DeviceFeatures) is the
+  64-bit-wide SoC endpoint the hyp8 sims use; instantiated per
+  `g6lc_peripherals.sv` gen_wide_net_endpoint with per-port vector wires.
+- Loopback semantics: `LoopbackEn` defaults ON when no PHY-loopback mode is
+  selected — the wire traffic in current sims is the endpoint-internal loop.
+  Multi-port cross-connect semantics must be verified in ep64 before relying
+  on port-to-port traffic (per-port self-loop vs cross-connect).
+- Remaining mc work: (1) hyp8mc config variant (NetNumPorts=4,
+  NetPortSpeedMbps = packed 1G/2.5G/5G/10G), (2) DTS with one virtio-mmio node
+  per port (stride 0x200, interrupts 12+p), (3) build target/Flist flavour,
+  (4) ep64 multi-port elaboration check, (5) netvalidate speeds.json matrix.
+- Legacy byte-stream multi-port composition in corev_apu/tb/ariane_peripherals.sv
+  (DMA arbiter cascade + pair cross-connect) was implemented for the legacy
+  testbench axis; it is orthogonal to the hyp8 sim path.
+- NOTE: the legacy-axis multi-port composition drafted in ariane_peripherals.sv
+  (DMA arbiter cascade + pair cross-connect, 161 lines) was REVERTED unverified
+  on 2026-12-06 — the hyp ep64 tree is the correct integration path and per-port
+  self-loop already exists there. One pre-existing bug found during the draft
+  remains open on the legacy axis: irq_sources[11] is double-driven (blanket
+  tie-off at ariane_peripherals.sv:111 covers bits 11+ while the net block also
+  drives bit 11) whenever InclG6lcNet=1 — the hyp sims are unaffected (they do
+  not compile ariane_peripherals).
