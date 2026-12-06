@@ -895,7 +895,13 @@ module g6lc_cluster
   // The engine exists for the cores' CBOs (L2CmoEn) or for the island's DMA
   // invalidations (AiCfg.DmaInvalEn); both share it.
   localparam bit AiInval = CVA6Cfg.AiCfg.DmaInvalEn;
+`ifdef G6LC_NET
+  // In a network-enabled composition this sideband is shared by Storamic and
+  // the network DMA writer through g6lc_net_inval_join.
+  localparam bit StoInval = 1'b1;
+`else
   localparam bit StoInval = CVA6Cfg.StoramicIoEn;
+`endif
   localparam bit CMO_EN = CVA6Cfg.L2CmoEn || AiInval || StoInval;
   localparam int unsigned CMO_NW = NC + (AiInval ? 1 : 0) + (StoInval ? 1 : 0);
   // Writer index of the AI DMA port; 0 when absent so no select leaves range.
