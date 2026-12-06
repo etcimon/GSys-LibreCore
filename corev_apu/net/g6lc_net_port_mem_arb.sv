@@ -71,15 +71,20 @@ module g6lc_net_port_mem_arb #(
                  (hold_addr[47:32] == last_addr_next_q[47:32]) &&
                  (hold_addr[63:48] == last_addr_next_q[63:48]);
 
+  // Mutual exclusion of in-flight reads & writes prevents OutPipeEn=1 from
+  // overlapping rd_count_q and wr_count_q and misrouting read_rsp as write_rsp.
+  wire allow_write = !write_full && (!OutPipeEn || (rd_count_q == 0));
+  wire allow_read  = !read_full  && (!OutPipeEn || (wr_count_q == 0));
+
   assign hold_eligible = (BurstHold > 1) && (burst_cnt_q != 4'd0) &&
                          (burst_cnt_q < BurstHoldCount) &&
                          req_valid_i[last_port_q] &&
                          (req_write_i[last_port_q] == last_write_q) &&
-                         ((last_write_q && !write_full) || (!last_write_q && !read_full)) &&
+                         ((last_write_q && allow_write) || (!last_write_q && allow_read)) &&
                          hold_eq;
 
-  assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{!write_full}}) |
-                                    (~req_write_i & {NumPorts{!read_full}}));
+  assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{allow_write}}) |
+                                    (~req_write_i & {NumPorts{allow_read}}));
   assign elig_pref = prefer_write ? (elig_all & req_write_i) :
                      prefer_read  ? (elig_all & ~req_write_i) : elig_all;
   assign elig_use  = (|elig_pref) ? elig_pref : elig_all;

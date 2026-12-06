@@ -64,10 +64,14 @@ module g6lc_net_mem_arb #(
   logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
   logic [PtrW:0] wr_count_q;
 
+  // Mutual exclusion of in-flight reads & writes prevents OutPipeEn=1 from
+  // overlapping rd_count_q and wr_count_q and misrouting read_rsp as write_rsp.
+  wire allow_write = !write_full && (!OutPipeEn || (rd_count_q == 0));
+  wire allow_read  = !read_full  && (!OutPipeEn || (wr_count_q == 0));
   assign read_full = rd_count_q == ReadDepthCount;
   assign write_full = wr_count_q == ReadDepthCount;
-  assign a_ok = a_req_valid_i && (a_req_write_i ? !write_full : !read_full);
-  assign b_ok = b_req_valid_i && (b_req_write_i ? !write_full : !read_full);
+  assign a_ok = a_req_valid_i && (a_req_write_i ? allow_write : allow_read);
+  assign b_ok = b_req_valid_i && (b_req_write_i ? allow_write : allow_read);
   assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
   assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
   // Split 64-bit address equality into 4 parallel 16-bit comparators (A140).

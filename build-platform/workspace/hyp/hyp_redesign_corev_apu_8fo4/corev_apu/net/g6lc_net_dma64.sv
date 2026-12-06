@@ -51,14 +51,14 @@ module g6lc_net_dma64 #(
   assign write_full = wr_count_q == ReadDepthCount;
   assign dma_req_o = mem_req_valid_i &&
                      (!mem_req_write_i || ((rd_count_q == 0) && !write_full)) &&
-                     (mem_req_write_i || !read_full);
+                     (mem_req_write_i  || ((wr_count_q == 0) && !read_full));
   assign dma_we_o = mem_req_write_i;
   assign dma_addr_o = mem_req_write_i ? mem_addr_i : (mem_addr_i & ~64'h7);
   assign dma_wdata_o = mem_wdata_i;
   assign dma_be_o = mem_wstrb_i;
   assign mem_req_ready_o = dma_gnt_i &&
                            (!mem_req_write_i || ((rd_count_q == 0) && !write_full)) &&
-                           (mem_req_write_i || !read_full);
+                           (mem_req_write_i  || ((wr_count_q == 0) && !read_full));
   assign req_fire = mem_req_valid_i && mem_req_ready_o;
   assign read_fire = req_fire && !mem_req_write_i;
   assign write_fire = req_fire && mem_req_write_i;
