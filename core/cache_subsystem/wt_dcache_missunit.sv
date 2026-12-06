@@ -199,7 +199,19 @@ module wt_dcache_missunit
   logic [DCACHE_CL_IDX_WIDTH-1:0] cnt_d, cnt_q;
   logic [NumPorts-1:0] miss_req_masked_d, miss_req_masked_q;
 
-  localparam bit COH_VALIDATE = CVA6Cfg.NrCores > 1 || CVA6Cfg.CohPolicy == config_pkg::COH_OOO;
+  // External DMA/CMO/inclusive-LLC invalidations can race an in-flight L1 fill
+  // or FLUSH even on single-core (NrCores==1) systems, so COH_VALIDATE must be
+  // active whenever any external invalidation producer exists.
+  localparam bit COH_VALIDATE = CVA6Cfg.NrCores > 1
+      || CVA6Cfg.CohPolicy == config_pkg::COH_OOO
+      || CVA6Cfg.L2CmoEn
+      || CVA6Cfg.L3InclusiveEn
+      || CVA6Cfg.StoramicIoEn
+      || CVA6Cfg.AiCfg.DmaInvalEn
+`ifdef G6LC_NET
+      || 1'b1
+`endif
+      ;
   logic inv_vld, inv_vld_all, cl_write_en;
   logic fill_killed_q, load_ack, store_ack, amo_ack;
   if (COH_VALIDATE) begin : gen_fill_kill
