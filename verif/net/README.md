@@ -985,3 +985,60 @@ the hyp8 sims compile. Key facts:
   DETERMINISM EXPERIMENT IN PROGRESS: netvalidate's kernel panicked and is
   rebooting in-place; a bitwise-identical second crash proves environmental/
   deterministic causation, any divergence proves RTL/model nondeterminism.
+- 2026-12-06 bootgrind DIAGNOSIS COMPLETE (cycprog retired/pc + uart/cycle
+  correlation analysis, netvalidate + bootdiag logs):
+  1. TIMEBASE EXACTLY CONSISTENT - guest time advances at precisely
+     50.0 Mcyc/guestsec (windows across bootdiag boot: 49.92-50.06), matching
+     the 50MHz core / 12.5MHz timebase (rtc_i toggles every 2 core cycles =
+     rising edge every 4). NO clock/timer mismatch exists. The earlier
+     exactly-10000usec initcall measurements are REAL elapsed guest time,
+     not quantization artifacts (riscv_clocksource registered fine, 80ns
+     resolution).
+  2. CONSOLE IS THE DOMINANT FIXABLE COST - the apb_uart is a real 16550
+     with baud-accurate transmit: DT clock-frequency=50MHz + 115200 baud =
+     divisor 27 = 16x27x10 = 4320 core cycles PER CHARACTER, spent spinning
+     in THRE polls inside both OpenSBI (uart8250 console) and the kernel
+     8250 driver. Density proof: bootdiag2's first 3552 chars cost >=15.3M
+     of 22.3M total cycles at wire-speed floor. Verbose boots (initcall_debug
+     bootdiag, witness firmwares) print 20-60k chars = 90-260M cycles of pure
+     console spin - THIS is the bootgrind that starved the witness fleet
+     (263-350M cycles, zero markers, never reached userspace). Quiet-boot
+     netvalidate printed only 3.3k chars pre-crash and paid proportionally
+     less.
+  3. LOW IPC (~0.16-0.22) is the secondary inherent cost - diffuse PC
+     distribution (no spin-loop dominance outside console waits), uniform
+     across phases, consistent with cold-cache streaming boot code through
+     the serialized axi2mem SRAM backend plus deep-pipeline branch penalties.
+     Not a correctness bug; not fixed by anything short of microarchitecture
+     work. DramLatency=0 in the speedcfg1 model (verified in command-build.json),
+     memory backing is fast SRAM-class, DRAM region cacheable
+     (CachedRegionAddrBase 0x80000000 len 0x40000000 covers all of DRAM).
+  4. PREAMBLE: ~16M cycles before 'Linux version' (OpenSBI banner + firmware
+     init at console-limited speed), then kernel decompression/entry.
+  REVISION (same day, before any fast-uart build): the console-cost theory
+  is REFUTED for the verilated sims - under Verilator InclUART=0 selects
+  mock_uart, which hardwires LSR THRE+TEMT set (transmitter always ready).
+  The [uart] capture is an APB THR-write snoop, not wire decoding. Console
+  output costs only the uncached MMIO write (~tens of cycles/char) - NEGLIGIBLE.
+  No THRE spin can occur; bootdiag verbosity is nearly free. The UartBaudRate
+  and FAST_UART edits were reverted as premised on the wrong mechanism.
+  REVISED bootgrind decomposition:
+  1. constant ~20M-cycle preamble to 'Linux version' (IDENTICAL for the 66MB
+     netvalidate payload and kernel-only bootdiag2 - payload-copy theories
+     refuted). Preamble splits: 0-4.7M bootrom/early-OpenSBI at IPC 0.37,
+     4.7-15.6M OpenSBI init/banner ~4M retired instructions, then kernel
+     entry. What occupies the 4M OpenSBI instructions is unresolved.
+  2. kernel boot proper at IPC 0.16-0.22, diffuse PC distribution, uniform
+     across phases - no spin loops, no memory-latency injection, correct
+     cacheability. Candidate root causes in order: (a) the sv-timing pipeline
+     transformation deepening dependent-operation latency (inherent to the
+     timing-closed core, would NOT be a bug), (b) cold-cache streaming through
+     the single-transaction axi2mem path, (c) branch-prediction behavior on
+     boot code. Resolution requires core-level stall instrumentation beyond
+     the cycprog surface.
+  3. VALIDATION-LEVEL MITIGATION (the actionable part): boots cost what they
+     cost (~80-120M cycles to userspace even quiet); the witness fleet died
+     of cycle-BUDGET starvation, not a fixable hang. Correct budgets, minimal
+     blacklisted boot (done), and quiet output (still worth some instructions)
+     are the levers. bootdiag2's userspace measurement will quantify the
+     remaining per-subsystem costs.
