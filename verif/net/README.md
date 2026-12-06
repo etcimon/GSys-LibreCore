@@ -950,3 +950,18 @@ the hyp8 sims compile. Key facts:
   libgcc_s.so.1 (BFS sed extraction broke in transport escaping). Rebuilt with
   the system cpio tool: 63MB, verified with cpio -it, qemu smoke-tested.
   netvalidate v2 launched 03:39 pid 3399743 max-cycles=400M.
+- 2026-12-06 mc threading: NetPortSpeedMbps (packed per-port speed table, 8x32b)
+  threaded through the hyp integration - g6lc_testharness.sv passes
+  G6LCCfg.NetPortSpeedMbps into g6lc_peripherals.sv, which forwards it to both
+  g6lc_net_soc_ep64 instantiation sites. Additive default-inherit (256'h0 =
+  scalar NetSpeedMbps for all ports), zero behavioral change for existing
+  targets. The remaining mc-net work: a config variant (NetNumPorts>1 + packed
+  speeds), a DTS with per-slot virtio-mmio entries (0x200 stride), and a model
+  build. The ep64 endpoint already provides per-port DMA arbitration, per-port
+  loopback, and the XGMII/PCS/PMA loopback hierarchy for 1G-10G validation.
+- bootgrind evidence (bootdiag, in-progress): trivial initcalls (asids_init,
+  spawn_ksoftirqd, cpu_stop_init) each measuring exactly 10000usecs = one full
+  HZ=100 tick - the stall quantization signature. Guest time advances at a
+  fraction of core-cycle time; console FIFO drain cost is a confound being
+  disambiguated by the per-initcall usec readouts and the pending
+  uptime/irq-count measurement at first userspace.

@@ -23,6 +23,7 @@ module g6lc_peripherals #(
     parameter bit InclG6lcNet  = 0,
     parameter int unsigned NetNumPorts = 1,
     parameter int unsigned NetSpeedMbps = 1000,
+    parameter [255:0] NetPortSpeedMbps = 256'h0,
     parameter int unsigned NetDataWidth = 8,
     parameter bit NetXgmiiLoopback = 1'b0,
     parameter bit NetPcsLoopback = 1'b0,
@@ -638,7 +639,7 @@ module g6lc_peripherals #(
         logic [NetNumPorts-1:0] ep_link_up;
 
         g6lc_net_soc_ep64 #(
-          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500),
+          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .PortSpeedMbps(NetPortSpeedMbps), .Mtu(1500),
           .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
@@ -810,7 +811,7 @@ module g6lc_peripherals #(
         g6lc_net_soc_ep #(
           // The simulation harness enables the byte-stream reactor explicitly;
           // the endpoint default remains no-loopback for silicon compositions.
-          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1),
+          .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .PortSpeedMbps(NetPortSpeedMbps), .Mtu(1500), .LoopbackEn(1'b1),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i('1),

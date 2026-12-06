@@ -1904,6 +1904,7 @@ module g6lc_testharness #(
     .InclG6lcNet  ( G6LC_NET_EN                 ),
     .NetNumPorts  ( G6LCCfg.NetNumPorts       ),
     .NetSpeedMbps ( G6LCCfg.NetSpeedMbps      ),
+    .NetPortSpeedMbps ( G6LCCfg.NetPortSpeedMbps ),
     .NetDataWidth ( NetDataWidth               ),
     .NetDeviceFeatures ( NetDeviceFeatures     ),
     .NetCacheInvalEn  ( NetCacheInvalEn      ),
