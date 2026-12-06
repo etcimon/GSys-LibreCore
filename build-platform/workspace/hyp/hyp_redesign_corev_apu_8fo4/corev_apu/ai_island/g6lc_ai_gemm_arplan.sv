@@ -94,19 +94,64 @@ module g6lc_ai_gemm_arplan #(
   logic [4:0]           elem_shift_q;
   logic [31:0]          cur_row_q, cur_t_q;
 
-  // ---------------------------------------------------------------- cursor wire
-  logic [AddrWidth-1:0] cur_addr;
-  assign cur_addr = row_addr(base_q, cur_row_q, cur_t_q, ld_q);
-
   // ---------------------------------------------------------------- S1: cheap terms
   logic [AddrWidth-1:0] s1_addr_q;
   logic [BeatLaneW-1:0] s1_lane_q;
   logic [31:0]          s1_rem_q;
-  logic [7:0]           s1_room_q;
   logic [31:0]          s1_row_q, s1_t_q;
   logic                 s1_vld_q;
 
-  // ---------------------------------------------------------------- S2a: beats_for_rem
+  // ---------------------------------------------------------------- S2a: narrow beats_for_rem + stripe room
+  // ALGORITHMS-EXPERTS Part XII ("A threshold need not locate the winner") & A136:
+  // beats_for_rem saturates at MaxBurstBeats whenever rem >= BytesPerBeat + MaxBurstBeats*2^ElemsPerBeatShift.
+  // Checking |s1_rem_q[31:SatBits] replaces 4 serial 32-bit ops with one narrow (SatBits+1)-bit sum.
+  localparam int unsigned SatThresh = BytesPerBeat + MaxBurstBeats * (1 << ElemsPerBeatShift);
+  localparam int unsigned SatBits   = ($clog2(SatThresh + 1) < 16) ? $clog2(SatThresh + 1) : 16;
+  localparam int unsigned BeatStep  = 1 << ElemsPerBeatShift;
+  wire                    s2a_rem_sat   = |s1_rem_q[31:SatBits];
+  wire [SatBits:0]        s2a_rem_plus_l = {1'b0, s1_rem_q[SatBits-1:0]} + (SatBits+1)'(s1_lane_q);
+  wire                    s2a_one_beat  = !s2a_rem_sat && (s2a_rem_plus_l <= (SatBits+1)'(BytesPerBeat));
+  wire [SatBits:0]        s2a_after_adj = s2a_rem_plus_l - (SatBits+1)'(BytesPerBeat) + (SatBits+1)'(BeatStep - 1);
+  wire [SatBits:0]        s2a_raw_beats = (SatBits+1)'(1) + (s2a_after_adj >> ElemsPerBeatShift);
+  wire [7:0]              s2a_rem_beats_w = (s1_rem_q == 32'd0) ? 8'd1 :
+                                            s2a_rem_sat         ? 8'(MaxBurstBeats) :
+                                            s2a_one_beat        ? 8'd1 :
+                                            (s2a_raw_beats > (SatBits+1)'(MaxBurstBeats)) ? 8'(MaxBurstBeats) :
+                                            s2a_raw_beats[7:0];
+
+  // Stripe room moved from S1 (comb s1_addr_s) into S2a (registered s1_addr_q)
+  // at zero latency change; narrow bit-slice complement replaces 64-bit stripe math.
+  logic [7:0] s2a_room_w;
+  generate
+    if (NrChannels <= 1) begin : gen_room_1ch
+      assign s2a_room_w = 8'd255;
+    end else begin : gen_room_nch
+      localparam int unsigned StripeBeatsW = (ChanShift > BeatAlignW) ? (ChanShift - BeatAlignW) : 1;
+      if (StripeBeatsW <= 8) begin : gen_room_narrow
+        wire [StripeBeatsW:0] rem_stripe = (StripeBeatsW+1)'(1 << StripeBeatsW) -
+                                           {1'b0, s1_addr_q[BeatAlignW +: StripeBeatsW]};
+        assign s2a_room_w = (rem_stripe > (StripeBeatsW+1)'(255)) ? 8'd255 : 8'(rem_stripe);
+      end else begin : gen_room_wide
+        wire hi_all_ones = &s1_addr_q[ChanShift-1 : BeatAlignW+8];
+        wire [8:0] tail_beats = {1'b0, ~s1_addr_q[BeatAlignW +: 8]} + 9'd1;
+        assign s2a_room_w = (!hi_all_ones || (tail_beats > 9'd255)) ? 8'd255 : tail_beats[7:0];
+      end
+    end
+  endgenerate
+
+  // pragma translate_off
+  always_ff @(posedge clk_i) begin
+    if (rst_ni && s1_vld_q && !$isunknown({s1_rem_q, s1_lane_q, s1_addr_q})) begin
+      g6lc_hyp8_arplan_beats_eq: assert (s2a_rem_beats_w === beats_for_rem(s1_rem_q, s1_lane_q))
+        else $error("g6lc_ai_gemm_arplan: beats equiv rem=%0d lane=%0d got=%0d exp=%0d",
+                    s1_rem_q, s1_lane_q, s2a_rem_beats_w, beats_for_rem(s1_rem_q, s1_lane_q));
+      g6lc_hyp8_arplan_room_eq: assert (s2a_room_w === 8'(g6lc_ai_island_cfg_pkg::dram_beats_in_stripe(
+          NrChannels, ChanShift, BytesPerBeat, 64'(s1_addr_q))))
+        else $error("g6lc_ai_gemm_arplan: room equiv addr=%h got=%0d", s1_addr_q, s2a_room_w);
+    end
+  end
+  // pragma translate_on
+
   logic [AddrWidth-1:0] s2a_addr_q;
   logic [BeatLaneW-1:0] s2a_lane_q;
   logic [31:0]          s2a_rem_q;
@@ -229,7 +274,6 @@ module g6lc_ai_gemm_arplan #(
   // NOT row_addr(post_cursor), whose row*ld mul was the deep cone.
   logic [AddrWidth-1:0] s1_addr_s;
   logic [31:0]          s1_row_s, s1_t_s, s1_rem_s;
-  logic [7:0]           s1_room_s;
   assign s1_row_s  = fifo_push ? post_row : cur_row_q;
   assign s1_t_s    = fifo_push ? post_t   : cur_t_q;
   assign s1_addr_s = s3_row_last_q
@@ -238,17 +282,14 @@ module g6lc_ai_gemm_arplan #(
                    : (s3_addr_q + AddrWidth'(s3_lane_q)
                               + AddrWidth'(s3_elems_q << elem_shift_q));
   assign s1_rem_s  = k_bytes_q - s1_t_s;
-  assign s1_room_s = 8'(g6lc_ai_island_cfg_pkg::dram_beats_in_stripe(
-      NrChannels, ChanShift, BytesPerBeat, 64'(beat_align(s1_addr_s))));
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      s1_addr_q <= '0; s1_lane_q <= '0; s1_rem_q <= '0; s1_room_q <= '0;
+      s1_addr_q <= '0; s1_lane_q <= '0; s1_rem_q <= '0;
       s1_row_q <= '0; s1_t_q <= '0;
     end else if (!job_start_i && s1_launch) begin
       s1_addr_q <= beat_align(s1_addr_s);
       s1_lane_q <= s1_addr_s[BeatAlignW-1:0];
       s1_rem_q  <= s1_rem_s;
-      s1_room_q <= s1_room_s;
       s1_row_q  <= s1_row_s;
       s1_t_q    <= s1_t_s;
     end
@@ -267,7 +308,7 @@ module g6lc_ai_gemm_arplan #(
     end
   end
 
-  // S2a register group: beats_for_rem.
+  // S2a register group: narrow beats_for_rem + stripe room off registered s1_addr_q.
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       s2a_addr_q <= '0; s2a_lane_q <= '0; s2a_rem_q <= '0;
@@ -279,8 +320,8 @@ module g6lc_ai_gemm_arplan #(
       s2a_addr_q      <= s1_addr_q;
       s2a_lane_q      <= s1_lane_q;
       s2a_rem_q       <= s1_rem_q;
-      s2a_room_q      <= s1_room_q;
-      s2a_rem_beats_q <= beats_for_rem(s1_rem_q, s1_lane_q);
+      s2a_room_q      <= s2a_room_w;
+      s2a_rem_beats_q <= s2a_rem_beats_w;
       s2a_row_q       <= s1_row_q;
       s2a_t_q         <= s1_t_q;
       s2a_vld_q       <= s1_vld_q;
@@ -386,7 +427,7 @@ module g6lc_ai_gemm_arplan #(
                $time, rows_i, k_bytes_i, ld_i, base_i);
     if (s1_vld_q)
       $display("[arplan %m] %0t s1 row=%0d t=%0d rem=%0d lane=%0d room=%0d",
-               $time, s1_row_q, s1_t_q, s1_rem_q, s1_lane_q, s1_room_q);
+               $time, s1_row_q, s1_t_q, s1_rem_q, s1_lane_q, s2a_room_w);
     if (fifo_push)
       $display("[arplan %m] %0t push nb=%0d elems=%0d rl=%0d row=%0d t=%0d depth->%0d",
                $time, s3_nb_q, s3_elems_q, s3_row_last_q, s3_row_q, s3_t_q,
