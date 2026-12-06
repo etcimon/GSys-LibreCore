@@ -1,16 +1,16 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
-// Round-robin N-port arbiter for the exact-length network memory protocol.
-// Read data returns in request order on the fixed-ID downstream DMA port.
-// Small owner FIFOs permit multiple pipelined reads and writes. Completion
-// responses return in request order on the serialized downstream DMA path and
-// are routed back to the requesting port. The turn pointer prevents
-// permanent starvation.
+//
+// Round-robin N-port arbiter with burst-sticky contiguous hold (BurstHold) and
+// optional 1-slot registered output skid stage (OutPipeEn=1) to break the
+// cross-module combinational valid/ready loop at 8-FO4 targets (ALGORITHMS-
+// EXPERTS Part XII / A118 / A134 / A140).
 
 module g6lc_net_port_mem_arb #(
   parameter integer NumPorts = 1,
   parameter integer ReadDepth = 8,
-  parameter integer BurstHold = 4
+  parameter integer BurstHold = 4,
+  parameter bit     OutPipeEn = 1'b0
 ) (
   input  logic clk_i,
   input  logic rst_ni,
@@ -57,66 +57,123 @@ module g6lc_net_port_mem_arb #(
   logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
   logic [PtrW:0] wr_count_q;
 
-  assign read_full = rd_count_q == ReadDepthCount;
-  assign write_full = wr_count_q == ReadDepthCount;
+  // Companion registered full/direction flags isolate counter fanout from
+  // request arbitration (ALGORITHMS-EXPERTS Part XII "Branch ordering #4").
+  assign read_full = (rd_count_q == ReadDepthCount);
+  assign write_full = (wr_count_q == ReadDepthCount);
   assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
   assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
-  // Precomputed last_addr_next_q removes the 64-bit +8 adder from hold_eligible (A134).
+
+  // Split 64-bit address equality into 4 parallel 16-bit comparators
+  wire [63:0] hold_addr = addr_i[last_port_q*64 +: 64];
+  wire hold_eq = (hold_addr[15:0]  == last_addr_next_q[15:0])  &&
+                 (hold_addr[31:16] == last_addr_next_q[31:16]) &&
+                 (hold_addr[47:32] == last_addr_next_q[47:32]) &&
+                 (hold_addr[63:48] == last_addr_next_q[63:48]);
+
   assign hold_eligible = (BurstHold > 1) && (burst_cnt_q != 4'd0) &&
                          (burst_cnt_q < BurstHoldCount) &&
                          req_valid_i[last_port_q] &&
                          (req_write_i[last_port_q] == last_write_q) &&
                          ((last_write_q && !write_full) || (!last_write_q && !read_full)) &&
-                         (addr_i[last_port_q*64 +: 64] == last_addr_next_q);
+                         hold_eq;
 
-  // Single masked eligibility vector + single priority scan (eliminates the
-  // second serial loop and % NumPorts modulo arithmetic, A118/A140).
   assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{!write_full}}) |
                                     (~req_write_i & {NumPorts{!read_full}}));
   assign elig_pref = prefer_write ? (elig_all & req_write_i) :
                      prefer_read  ? (elig_all & ~req_write_i) : elig_all;
   assign elig_use  = (|elig_pref) ? elig_pref : elig_all;
 
-  always_comb begin
-    sel = '0;
-    sel_valid = 1'b0;
+  // Flat split priority select: upper-mask (>= turn_q) vs wrap-mask (all)
+  // evaluated in parallel, then 2:1 selected (A136 absolute-order ring search).
+  logic [NumPorts-1:0] hi_mask;
+  logic [Sw-1:0] sel_hi, sel_lo;
+  logic          any_hi, any_lo;
+  always_comb begin : p_arb_sel
+    hi_mask = '0;
+    for (int p = 0; p < NumPorts; p++) hi_mask[p] = (Sw'(p) >= turn_q);
+    sel_hi = '0; any_hi = 1'b0;
+    sel_lo = '0; any_lo = 1'b0;
+    for (int p = NumPorts - 1; p >= 0; p--) begin
+      if (elig_use[p] && hi_mask[p]) begin sel_hi = Sw'(p); any_hi = 1'b1; end
+      if (elig_use[p])               begin sel_lo = Sw'(p); any_lo = 1'b1; end
+    end
     if (hold_eligible) begin
       sel = last_port_q;
       sel_valid = 1'b1;
+    end else if (any_hi) begin
+      sel = sel_hi;
+      sel_valid = 1'b1;
     end else begin
-      for (int p = NumPorts - 1; p >= 0; p--) begin
-        if (elig_use[p]) begin
-          sel = Sw'(p);
-          sel_valid = 1'b1;
-        end
-      end
-      for (int p = NumPorts - 1; p >= 0; p--) begin
-        if (elig_use[p] && (Sw'(p) >= turn_q)) begin
-          sel = Sw'(p);
-          sel_valid = 1'b1;
-        end
-      end
+      sel = sel_lo;
+      sel_valid = any_lo;
     end
     sel_write = req_write_i[sel];
   end
 
-  assign mem_req_valid_o = sel_valid;
-  assign mem_req_write_o = sel_write;
-  assign mem_addr_o = addr_i[sel*64 +: 64];
-  assign mem_len_o = len_i[sel*3 +: 3];
-  assign mem_wdata_o = wdata_i[sel*64 +: 64];
-  assign mem_wstrb_o = wstrb_i[sel*8 +: 8];
-  assign fire = mem_req_valid_o && mem_req_ready_i;
+  wire [63:0] sel_addr  = addr_i[sel*64 +: 64];
+  wire [2:0]  sel_len   = len_i[sel*3 +: 3];
+  wire [63:0] sel_wdata = wdata_i[sel*64 +: 64];
+  wire [7:0]  sel_wstrb = wstrb_i[sel*8 +: 8];
+
+  // Downstream handshake: OutPipeEn=1 inserts a 1-slot registered output stage
+  // breaking the cross-module ready/valid combinational loop.
+  logic pipe_ready;
+  generate
+    if (OutPipeEn) begin : gen_out_pipe
+      logic        op_v_q, op_w_q;
+      logic [63:0] op_addr_q, op_wdata_q;
+      logic [2:0]  op_len_q;
+      logic [7:0]  op_wstrb_q;
+      assign pipe_ready      = !op_v_q || mem_req_ready_i;
+      assign mem_req_valid_o = op_v_q;
+      assign mem_req_write_o = op_w_q;
+      assign mem_addr_o      = op_addr_q;
+      assign mem_len_o       = op_len_q;
+      assign mem_wdata_o     = op_wdata_q;
+      assign mem_wstrb_o     = op_wstrb_q;
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_out_pipe
+        if (!rst_ni) begin
+          op_v_q     <= 1'b0;
+          op_w_q     <= 1'b0;
+          op_addr_q  <= 64'h0;
+          op_len_q   <= 3'd0;
+          op_wdata_q <= 64'h0;
+          op_wstrb_q <= 8'h0;
+        end else if (pipe_ready) begin
+          op_v_q <= sel_valid;
+          if (sel_valid) begin
+            op_w_q     <= sel_write;
+            op_addr_q  <= sel_addr;
+            op_len_q   <= sel_len;
+            op_wdata_q <= sel_wdata;
+            op_wstrb_q <= sel_wstrb;
+          end
+        end
+      end
+    end else begin : gen_comb_out
+      assign pipe_ready      = mem_req_ready_i;
+      assign mem_req_valid_o = sel_valid;
+      assign mem_req_write_o = sel_write;
+      assign mem_addr_o      = sel_addr;
+      assign mem_len_o       = sel_len;
+      assign mem_wdata_o     = sel_wdata;
+      assign mem_wstrb_o     = sel_wstrb;
+    end
+  endgenerate
+
+  assign fire = sel_valid && pipe_ready;
   assign read_fire = fire && !sel_write;
   assign write_fire = fire && sel_write;
   assign write_rsp = mem_rsp_valid_i && (wr_count_q != 0);
   assign read_rsp = mem_rsp_valid_i && (wr_count_q == 0) && (rd_count_q != 0);
 
-  always_comb begin
+  always_comb begin : p_rsp_route
     req_ready_o = '0;
     rsp_valid_o = '0;
     rsp_data_o = '0;
-    if (sel_valid) req_ready_o[sel] = mem_req_ready_i;
+    if (sel_valid) req_ready_o[sel] = pipe_ready;
     if (read_rsp) begin
       rsp_valid_o[owner_q[rd_rptr_q]] = 1'b1;
       rsp_data_o[owner_q[rd_rptr_q]*64 +: 64] = mem_rdata_i;
@@ -132,7 +189,7 @@ module g6lc_net_port_mem_arb #(
     return ptr + 1'b1;
   endfunction
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_arb_state
     if (!rst_ni) begin
       turn_q <= '0;
       last_port_q <= '0;
@@ -150,7 +207,7 @@ module g6lc_net_port_mem_arb #(
         turn_q <= (sel == Sw'(NumPorts-1)) ? '0 : sel + 1'b1;
         last_port_q <= sel;
         last_write_q <= sel_write;
-        last_addr_next_q <= mem_addr_o + 64'd8;
+        last_addr_next_q <= sel_addr + 64'd8;
         if (hold_eligible) burst_cnt_q <= burst_cnt_q + 4'd1;
         else burst_cnt_q <= 4'd1;
       end else if (!sel_valid) begin
