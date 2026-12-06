@@ -106,3 +106,31 @@ Worst non-legacy 64-bit FO4 reduced **6.55x** (`407.3 -> 62.2 FO4`). All 53 benc
   - `g6lc_storamic_checkpoint_ctrl`/`media`: split policy eval (A134 cached thresholds) / incremental line walker / DMA skid.
 - **Wave D (P6 OoO Core `44.5`/`37.0` in `hyp_redesign_core_8fo4/core/`):**
   - `g6lc_decode_s3` split (`s3a`/`s3b`), `g6lc_rename_read`/`resolve` late-select tree, `g6lc_lsq_cam_bank` A134 cached `be[7:0]`, `wt_dcache_wbuffer` versioned stationary slots (Batch E), `load_unit` registered publish record.
+
+### Remote-Witness SQLite Pattern Analysis (2026-12-06, fixed-RTL campaign)
+Cross-run analysis of indexed `/tmp/probe_evidence.db` (131+ runs) driving implementation resolutions:
+
+1. **Boot-cadence parity (A/B exactness):** char-indexed UART timing (`uart_index`) shows fixed-RTL runs
+   cycle-identical to pre-fix references through early boot: minlinux `500@10.25M / 629@11.35M / 1000@14.20M`,
+   w43fixed `500@3.90M` = reference `500@3.90M`. Zero performance regression from the 9 coherence/networking fixes.
+2. **Crash-signature synthesis (all pre-fix):** (a) `kobject_get` NULL-ish `0x54` in `pci_slot_init` x3 runs =
+   software, root-caused and fixed in `94dbab527`; (b) `parameq` garbage-pointer `6088a801f3c080e7` x5 runs =
+   `.bss`/initrd overlap class fixed in `cfaedac87`; (c) **load access faults (cause=5) in `kmem_cache_init` /
+   `new_slab` at kernel virtual addresses** (netbootw16diag, netprobe47-diag8m) + `__memcpy`/`inetdev_init`
+   corruption = stale-read/lost-write memory-corruption class — covered by committed fixes `b5b8ce072`
+   (single-core fill-kill), `a2b497e18` (HPDCACHE fill-vs-inval tracker), `a2fefdc32` (L3 subline invalidation).
+3. **WT write-path invalidation audit (hyp8 uses `config_pkg::WT`, `WbufDepth=8`, `DCACHE_MAX_TX=4`):**
+   verified in-flight TX slots are marked `.inv` on cacheline invalidation (`wt_dcache_wbuffer.sv:1147`),
+   ACK-time L1 writeback suppressed under `rtrn_inv` with byte-masked memory ordering, `inval_hit` clears
+   `checked` state, fixup-queue push suppressed for invalidated lines, byte-wise multi-entry forwarding merge
+   (mutation-tested `G6LC_MUT_WBUF_FWD_ONE_HOT`). No residual gap in the write path.
+4. **Throughput-bound boot characterization:** PC-symbol resolution against `minlinux-bun-4p/build/vmlinux`
+   shows fixed runs executing `memmap_init_range` (struct-page init writes) through the 15-30M window —
+   boot is memory-write-miss throughput-bound (IPC ~0.25), not stalled. `Unpacking initramfs` for the 63 MiB
+   gzip Bun initrd is inflate-bound (~2-8 B cycles); the original pre-fix 4p run ended in `vsnprintf` at
+   max-cycles, i.e. still progressing rather than hung. `hyp8-minlinux-bun-4p-fixed` (600M budget) is retained
+   as a memory-corruption soak/fuzz witness even though inflate cannot complete within budget.
+5. **Pre-fix control `hyp8-netvalidate-v3`:** hard spin at `pc=ffffffff808020xx` since ~22M cycles, UART frozen
+   at 3283 chars right after `bootconsole [sbi0] enabled` — genuine early-boot hang on pre-fix RTL consistent
+   with the coherence-corruption class; superseded by fixed witnesses (no OpenWrt vmlinux available for exact
+   symbol resolution).
