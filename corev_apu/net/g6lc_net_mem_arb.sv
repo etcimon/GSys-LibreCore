@@ -52,7 +52,7 @@ module g6lc_net_mem_arb #(
   logic turn_q;
   logic last_is_a_q;
   logic last_write_q;
-  logic [63:0] last_addr_q;
+  logic [63:0] last_addr_next_q;
   logic [3:0] burst_cnt_q;
   logic owner_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
@@ -69,12 +69,13 @@ module g6lc_net_mem_arb #(
   assign b_ok = b_req_valid_i && (b_req_write_i ? !write_full : !read_full);
   assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
   assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
+  // Precomputed last_addr_next_q removes the 64-bit +8 adder from the comb hold path (A134).
   assign hold_a = (BurstHold > 1) && (burst_cnt_q != 4'd0) && (burst_cnt_q < BurstHoldCount) &&
                   last_is_a_q && a_ok && (a_req_write_i == last_write_q) &&
-                  (a_addr_i == (last_addr_q + 64'd8));
+                  (a_addr_i == last_addr_next_q);
   assign hold_b = (BurstHold > 1) && (burst_cnt_q != 4'd0) && (burst_cnt_q < BurstHoldCount) &&
                   !last_is_a_q && b_ok && (b_req_write_i == last_write_q) &&
-                  (b_addr_i == (last_addr_q + 64'd8));
+                  (b_addr_i == last_addr_next_q);
 
   always_comb begin
     if (hold_a) select_a = 1'b1;
@@ -118,7 +119,7 @@ module g6lc_net_mem_arb #(
       turn_q <= 1'b1;
       last_is_a_q <= 1'b0;
       last_write_q <= 1'b0;
-      last_addr_q <= 64'h0;
+      last_addr_next_q <= 64'h0;
       burst_cnt_q <= 4'd0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
@@ -131,7 +132,7 @@ module g6lc_net_mem_arb #(
         turn_q <= !select_a;
         last_is_a_q <= select_a;
         last_write_q <= mem_req_write_o;
-        last_addr_q <= mem_addr_o;
+        last_addr_next_q <= mem_addr_o + 64'd8;
         if ((select_a && hold_a) || (!select_a && hold_b)) burst_cnt_q <= burst_cnt_q + 4'd1;
         else burst_cnt_q <= 4'd1;
       end else if (!mem_req_valid_o) begin

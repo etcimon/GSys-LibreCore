@@ -76,7 +76,7 @@ module g6lc_net_dma_axi #(
   logic [63:0] wrq_data_q [ReadDepth];
   logic [7:0] wrq_be_q [ReadDepth];
   logic wrq_contig_q [ReadDepth];
-  logic [63:0] wrq_last_addr_q;
+  logic [63:0] wrq_last_next_q;
   logic [PtrW-1:0] wrq_wptr_q, wrq_rptr_q;
   logic [PtrW:0] wrq_count_q;
   logic [1:0] wr_issue_delay_q;
@@ -85,7 +85,7 @@ module g6lc_net_dma_axi #(
 
   logic [63:0] rd_addr_q [ReadDepth];
   logic rd_contig_q [ReadDepth];
-  logic [63:0] rd_last_addr_q;
+  logic [63:0] rd_last_next_q;
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
   logic [PtrW:0] rd_out_q;
@@ -150,59 +150,52 @@ module g6lc_net_dma_axi #(
     end
   endfunction
 
+  // Direct power-of-2 pointer arithmetic removes the serial ptr_add loop (A140).
   assign rd_head0 = rd_addr_q[rd_rptr_q];
-  assign rd_contig1 = rd_contig_q[ptr_add(rd_rptr_q, 1)];
-  assign rd_contig2 = rd_contig_q[ptr_add(rd_rptr_q, 2)];
-  assign rd_contig3 = rd_contig_q[ptr_add(rd_rptr_q, 3)];
+  assign rd_contig1 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(1))];
+  assign rd_contig2 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(2))];
+  assign rd_contig3 = rd_contig_q[PtrW'(rd_rptr_q + PtrW'(3))];
 
-  // Count the contiguous run at the head of the request FIFO. Contiguity is
-  // registered once when each request enters, so the issue path only combines
-  // a few FIFO bits rather than a chain of 64-bit address comparators. A request run
-  // may never cross the AXI 4 KiB boundary; because requests are aligned
-  // eight-byte beats, the beat index within the page gives that cap directly.
+  // Parallel priority decode for contiguous run length + 9-bit page-tail check.
   always_comb begin
-    contiguous_len = 4'd1;
-    if ((BurstBeats >= 2) && (rd_count_q >= 2) &&
-        rd_contig1) contiguous_len = 4'd2;
-    if ((BurstBeats >= 3) && (rd_count_q >= 3) && (contiguous_len == 4'd2) &&
-        (rd_contig1 && rd_contig2)) contiguous_len = 4'd3;
-    if ((BurstBeats >= 4) && (rd_count_q >= 4) && (contiguous_len == 4'd3) &&
-        (rd_contig1 && rd_contig2 && rd_contig3)) contiguous_len = 4'd4;
+    if ((BurstBeats >= 4) && (rd_count_q >= 4) && rd_contig1 && rd_contig2 && rd_contig3)
+      contiguous_len = 4'd4;
+    else if ((BurstBeats >= 3) && (rd_count_q >= 3) && rd_contig1 && rd_contig2)
+      contiguous_len = 4'd3;
+    else if ((BurstBeats >= 2) && (rd_count_q >= 2) && rd_contig1)
+      contiguous_len = 4'd2;
+    else
+      contiguous_len = 4'd1;
     if (contiguous_len > BurstBeatsCount) contiguous_len = BurstBeatsCount;
 
-    boundary_len = 10'd512 - {1'b0, rd_head0[11:3]};
-    burst_len = contiguous_len;
-    if ({22'h0, boundary_len} < {28'h0, burst_len}) burst_len = boundary_len[3:0];
+    // Only the last 3 beats of a 4 KiB page (rd_head0[11:5] == 7'h7f) can clip a <=4-beat burst.
+    boundary_len = {7'h0, ~rd_head0[4:3]} + 10'd1;
+    burst_len = (&rd_head0[11:5] && (boundary_len[3:0] < contiguous_len)) ? boundary_len[3:0] : contiguous_len;
   end
 
   assign issue_window_done = (rd_count_q >= (PtrW+1)'(BurstBeats)) ||
                              (issue_delay_q >= BurstWaitCount);
 
   assign wrq_head0 = wrq_addr_q[wrq_rptr_q];
-  assign wrq_contig1 = wrq_contig_q[ptr_add(wrq_rptr_q, 1)];
-  assign wrq_contig2 = wrq_contig_q[ptr_add(wrq_rptr_q, 2)];
-  assign wrq_contig3 = wrq_contig_q[ptr_add(wrq_rptr_q, 3)];
+  assign wrq_contig1 = wrq_contig_q[PtrW'(wrq_rptr_q + PtrW'(1))];
+  assign wrq_contig2 = wrq_contig_q[PtrW'(wrq_rptr_q + PtrW'(2))];
+  assign wrq_contig3 = wrq_contig_q[PtrW'(wrq_rptr_q + PtrW'(3))];
 
-  // Queued writes use the same contiguous-run accumulation policy as reads.
-  // They are additionally capped within one 64-byte cache line so the existing
-  // single invalidation sideband covers every byte in the burst. Requests are
-  // aligned eight-byte beats, so the line and 4 KiB limits are small constants
-  // derived from the head address rather than long address arithmetic.
+  // Parallel priority decode + 3-bit cache-line tail (implies 4 KiB safety).
   always_comb begin
-    wcontiguous_len = 4'd1;
-    if ((BurstBeats >= 2) && (wrq_count_q >= 2) &&
-        wrq_contig1) wcontiguous_len = 4'd2;
-    if ((BurstBeats >= 3) && (wrq_count_q >= 3) && (wcontiguous_len == 4'd2) &&
-        (wrq_contig1 && wrq_contig2)) wcontiguous_len = 4'd3;
-    if ((BurstBeats >= 4) && (wrq_count_q >= 4) && (wcontiguous_len == 4'd3) &&
-        (wrq_contig1 && wrq_contig2 && wrq_contig3)) wcontiguous_len = 4'd4;
+    if ((BurstBeats >= 4) && (wrq_count_q >= 4) && wrq_contig1 && wrq_contig2 && wrq_contig3)
+      wcontiguous_len = 4'd4;
+    else if ((BurstBeats >= 3) && (wrq_count_q >= 3) && wrq_contig1 && wrq_contig2)
+      wcontiguous_len = 4'd3;
+    else if ((BurstBeats >= 2) && (wrq_count_q >= 2) && wrq_contig1)
+      wcontiguous_len = 4'd2;
+    else
+      wcontiguous_len = 4'd1;
     if (wcontiguous_len > BurstBeatsCount) wcontiguous_len = BurstBeatsCount;
 
-    wline_len = 4'd8 - {1'b0, wrq_head0[5:3]};
-    wboundary_len = 10'd512 - {1'b0, wrq_head0[11:3]};
-    wburst_len = wcontiguous_len;
-    if (wline_len < wburst_len) wburst_len = wline_len;
-    if ({22'h0, wboundary_len} < {28'h0, wburst_len}) wburst_len = wboundary_len[3:0];
+    wline_len = {1'b0, ~wrq_head0[5:3]} + 4'd1;
+    wboundary_len = 10'd0;
+    wburst_len = (wline_len < wcontiguous_len) ? wline_len : wcontiguous_len;
   end
 
   assign write_window_done = (wrq_count_q >= (PtrW+1)'(BurstBeats)) ||
@@ -251,7 +244,7 @@ module g6lc_net_dma_axi #(
       wrq_wptr_q <= '0;
       wrq_rptr_q <= '0;
       wrq_count_q <= '0;
-      wrq_last_addr_q <= '0;
+      wrq_last_next_q <= '0;
       wr_issue_delay_q <= '0;
       wburst_len_q <= '0;
       wbeat_idx_q <= '0;
@@ -263,16 +256,16 @@ module g6lc_net_dma_axi #(
       rd_count_q <= '0;
       rd_out_q <= '0;
       issue_delay_q <= '0;
-      rd_last_addr_q <= '0;
+      rd_last_next_q <= '0;
     end else begin
       if (read_fire) begin
         rd_addr_q[rd_wptr_q] <= dma_addr_i;
         rd_contig_q[rd_wptr_q] <= (rd_count_q != 0) &&
-                                  (dma_addr_i == (rd_last_addr_q + 64'd8));
-        rd_last_addr_q <= dma_addr_i;
+                                  (dma_addr_i == rd_last_next_q);
+        rd_last_next_q <= dma_addr_i + 64'd8;
         rd_wptr_q <= ptr_next(rd_wptr_q);
       end
-      if (ar_hs) rd_rptr_q <= ptr_add(rd_rptr_q, integer'(burst_len));
+      if (ar_hs) rd_rptr_q <= PtrW'(rd_rptr_q + PtrW'(burst_len));
       rd_count_q <= rd_count_q + (read_fire ? (PtrW+1)'(1) : '0) -
                     (ar_hs ? (PtrW+1)'(burst_len) : '0);
       rd_out_q <= rd_out_q +
@@ -286,8 +279,8 @@ module g6lc_net_dma_axi #(
         wrq_data_q[wrq_wptr_q] <= dma_wdata_i;
         wrq_be_q[wrq_wptr_q] <= dma_be_i;
         wrq_contig_q[wrq_wptr_q] <= (wrq_count_q != 0) &&
-                                    (dma_addr_i == (wrq_last_addr_q + 64'd8));
-        wrq_last_addr_q <= dma_addr_i;
+                                    (dma_addr_i == wrq_last_next_q);
+        wrq_last_next_q <= dma_addr_i + 64'd8;
         wrq_wptr_q <= ptr_next(wrq_wptr_q);
       end
       if (w_hs) wrq_rptr_q <= ptr_next(wrq_rptr_q);

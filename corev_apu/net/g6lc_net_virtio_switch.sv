@@ -56,16 +56,15 @@ module g6lc_net_virtio_switch #(
   localparam logic [15:0] VirtioBase = 16'h8000;
   localparam integer StrideBytes = 32'(16'h200);
 
-  logic [15:0] rel_addr;
   logic [2:0]  slot;
   logic        slot_valid;
   logic [NumPorts-1:0] port_req, port_rvalid, port_error;
   logic [NumPorts*32-1:0] port_rdata;
 
-  assign rel_addr = addr_i - VirtioBase;
-  assign slot = rel_addr[11:9];
-  assign slot_valid = addr_i >= VirtioBase && ({1'b0, slot} < 4'(NumPorts)) &&
-                      rel_addr < 16'(NumPorts * StrideBytes);
+  // VirtioBase=0x8000, StrideBytes=0x200, max 8 ports: pure bit-slice decode.
+  assign slot = addr_i[11:9];
+  assign slot_valid = addr_i[15] && (addr_i[14:12] == 3'b000) &&
+                      ({1'b0, slot} < 4'(NumPorts));
   assign rvalid_o = req_i;
   assign error_o = req_i && !slot_valid;
 
@@ -108,6 +107,6 @@ module g6lc_net_virtio_switch #(
   end
 
   logic unused;
-  assign unused = (|port_rvalid) | (|port_error) | (|rel_addr[15:12]);
+  assign unused = (|port_rvalid) | (|port_error) | (|VirtioBase) | (|StrideBytes);
 
 endmodule

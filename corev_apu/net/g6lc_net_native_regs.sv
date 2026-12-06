@@ -78,19 +78,42 @@ module g6lc_net_native_regs #(
   logic        ctrl_write;
   logic        counter_clear;
 
-  assign in_window = addr_i >= NativeBase;
-  assign offset = 12'(addr_i - NativeBase);
-  assign port_offset = offset - 12'(PortStatusBase);
-  assign counter_range = offset >= PortStatusBase &&
-                         ({20'h0, (port_offset >> 5)} < 32'(NumPorts));
-  assign counter_port = PortIdxBits'(port_offset >> 5);
-  assign counter_reg = 5'(port_offset[4:0]);
-  assign completion_port = PortIdxBits'((offset - 12'h030) >> 3);
-  assign counter_speed = PortSpeedMbps[counter_port*32 +: 32];
-  assign completion_range = offset >= 12'h030 && offset < 12'h070 &&
-                            ({20'h0, ((offset - 12'h030) >> 3)} < 32'(NumPorts)) &&
-                            offset[1:0] == 2'b00;
-  assign ctrl_write = req_i && we_i && in_window && offset == 12'h028;
+  // NativeBase=0xf000, PortStatusBase=0x100 (stride 0x20): bit-slice decode
+  // eliminates 16-bit and 12-bit subtractors on the MMIO read path.
+  logic [6:0]  port_idx_full;
+  logic [3:0]  comp_idx_full;
+  logic [6:0]  comp_off;
+
+  assign in_window = (addr_i[15:12] == 4'hf);
+  assign offset = addr_i[11:0];
+  assign port_offset = {offset[11:8] - 4'h1, offset[7:0]};
+  assign port_idx_full = {offset[11:8] - 4'h1, offset[7:5]};
+  assign counter_range = (offset[11:8] != 4'h0) &&
+                         ({25'h0, port_idx_full} < 32'(NumPorts));
+  assign counter_port = PortIdxBits'(port_idx_full);
+  assign counter_reg = offset[4:0];
+  assign comp_off = offset[6:0] - 7'h30;
+  assign comp_idx_full = comp_off[6:3];
+  assign completion_port = PortIdxBits'(comp_idx_full);
+  // Replace dynamic PortSpeedMbps[counter_port*32 +: 32] slice with an 8:1
+  // constant-offset case mux to eliminate dynamic bit-multiply FO4 billing.
+  always_comb begin
+    unique case (port_idx_full[2:0])
+      3'd0: counter_speed = PortSpeedMbps[31:0];
+      3'd1: counter_speed = PortSpeedMbps[63:32];
+      3'd2: counter_speed = PortSpeedMbps[95:64];
+      3'd3: counter_speed = PortSpeedMbps[127:96];
+      3'd4: counter_speed = PortSpeedMbps[159:128];
+      3'd5: counter_speed = PortSpeedMbps[191:160];
+      3'd6: counter_speed = PortSpeedMbps[223:192];
+      default: counter_speed = PortSpeedMbps[255:224];
+    endcase
+  end
+  assign completion_range = (offset[11:7] == 5'h0) &&
+                            (offset[6:4] >= 3'h3) && (offset[6:4] < 3'h7) &&
+                            ({28'h0, comp_idx_full} < 32'(NumPorts)) &&
+                            (offset[1:0] == 2'b00);
+  assign ctrl_write = req_i && we_i && in_window && (offset == 12'h028);
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
 
   function automatic logic [31:0] capabilities();

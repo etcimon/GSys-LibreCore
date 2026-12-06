@@ -4,9 +4,11 @@
 // Streaming Internet one's-complement checksum accumulator for the wide
 // network datapath. Lane zero is the first byte in time. Pairing restarts at
 // the first accepted byte, matching the virtio-net checksum-offload contract
-// for the byte range beginning at csum_start. The accumulator accepts one
-// beat per cycle; integration into the packet pipeline must account for the
-// variable-lane adder tree in timing closure.
+// for the byte range beginning at csum_start.
+//
+// FO4-optimized (Rank-0, A132/A140): replaces the 8-step serial lane loop with
+// constant byte masking into four 16-bit words and a balanced binary adder
+// tree (w0+w1 || w2+w3 -> sum0123 + base_sum -> fold20).
 
 module g6lc_net_csum16x8 (
   input  logic        clk_i,
@@ -26,44 +28,45 @@ module g6lc_net_csum16x8 (
   logic [15:0] next_sum;
   logic        next_odd;
 
-  function automatic logic [3:0] eff_len(input logic [3:0] len);
-    return len == 0 ? 4'd8 : len;
-  endfunction
-
-  function automatic logic [15:0] fold20(input logic [19:0] value);
-    logic [16:0] once;
-    logic [16:0] twice;
-    begin
-      once = {1'b0, value[15:0]} + {13'h0, value[19:16]};
-      twice = {1'b0, once[15:0]} + {16'h0, once[16]};
-      return twice[15:0];
-    end
-  endfunction
-
-  integer lane;
-  logic [19:0] total;
-  logic [15:0] word;
-  logic        byte_odd;
-  logic [15:0] base_sum;
   logic [3:0]  effective_len;
+  logic        start_odd;
+  logic [7:0]  b0, b1, b2, b3, b4, b5, b6, b7;
+  logic [15:0] w0, w1, w2, w3;
+  logic [16:0] s01, s23;
+  logic [17:0] s0123;
+  logic [18:0] total;
+  logic [16:0] fold1, fold2;
+
   always_comb begin
-    base_sum = first_i ? 16'h0 : sum_q;
-    effective_len = eff_len(len_i);
-    total = {4'h0, base_sum};
-    word = 16'h0;
-    byte_odd = 1'b0;
-    next_sum = 16'h0;
-    next_odd = 1'b0;
-    for (lane = 0; lane < 8; lane++) begin
-      if (lane < effective_len) begin
-        byte_odd = first_i ? lane[0] : (odd_next_q ^ lane[0]);
-        word = byte_odd ? {8'h0, data_i[lane*8 +: 8]} :
-                          {data_i[lane*8 +: 8], 8'h0};
-        total = total + {4'h0, word};
-      end
-    end
-    next_sum = fold20(total);
-    next_odd = (first_i ? 1'b0 : odd_next_q) ^ effective_len[0];
+    effective_len = (len_i == 4'd0) ? 4'd8 : len_i;
+    start_odd = first_i ? 1'b0 : odd_next_q;
+
+    b0 = data_i[7:0];
+    b1 = (effective_len >= 4'd2) ? data_i[15:8]  : 8'h00;
+    b2 = (effective_len >= 4'd3) ? data_i[23:16] : 8'h00;
+    b3 = (effective_len >= 4'd4) ? data_i[31:24] : 8'h00;
+    b4 = (effective_len >= 4'd5) ? data_i[39:32] : 8'h00;
+    b5 = (effective_len >= 4'd6) ? data_i[47:40] : 8'h00;
+    b6 = (effective_len >= 4'd7) ? data_i[55:48] : 8'h00;
+    b7 = (effective_len >= 4'd8) ? data_i[63:56] : 8'h00;
+
+    // Pair adjacent bytes into four 16-bit big-endian words; an odd starting
+    // parity swaps high/low byte weight across all four pairs in parallel.
+    w0 = start_odd ? {b1, b0} : {b0, b1};
+    w1 = start_odd ? {b3, b2} : {b2, b3};
+    w2 = start_odd ? {b5, b4} : {b4, b5};
+    w3 = start_odd ? {b7, b6} : {b6, b7};
+
+    // Balanced 3-level parallel tree + 2-step end-around carry fold.
+    s01   = {1'b0, w0} + {1'b0, w1};
+    s23   = {1'b0, w2} + {1'b0, w3};
+    s0123 = {1'b0, s01} + {1'b0, s23};
+    total = {1'b0, s0123} + (first_i ? 19'h0 : {3'h0, sum_q});
+
+    fold1 = {1'b0, total[15:0]} + {14'h0, total[18:16]};
+    fold2 = {1'b0, fold1[15:0]} + {16'h0, fold1[16]};
+    next_sum = fold2[15:0];
+    next_odd = start_odd ^ effective_len[0];
   end
 
   assign sum_o = sum_q;

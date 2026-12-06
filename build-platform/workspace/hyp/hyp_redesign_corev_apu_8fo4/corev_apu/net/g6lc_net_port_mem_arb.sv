@@ -44,7 +44,7 @@ module g6lc_net_port_mem_arb #(
   logic [Sw-1:0] turn_q;
   logic [Sw-1:0] last_port_q;
   logic          last_write_q;
-  logic [63:0]   last_addr_q;
+  logic [63:0]   last_addr_next_q;
   logic [3:0]    burst_cnt_q;
   logic [Sw-1:0] owner_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
@@ -52,6 +52,7 @@ module g6lc_net_port_mem_arb #(
   logic [Sw-1:0] sel;
   logic sel_valid, sel_write, fire, read_fire, write_fire, read_rsp, write_rsp, read_full, write_full;
   logic hold_eligible, prefer_write, prefer_read;
+  logic [NumPorts-1:0] elig_all, elig_pref, elig_use;
   logic [Sw-1:0] wr_owner_q [ReadDepth];
   logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
   logic [PtrW:0] wr_count_q;
@@ -60,47 +61,43 @@ module g6lc_net_port_mem_arb #(
   assign write_full = wr_count_q == ReadDepthCount;
   assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
   assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
+  // Precomputed last_addr_next_q removes the 64-bit +8 adder from hold_eligible (A134).
   assign hold_eligible = (BurstHold > 1) && (burst_cnt_q != 4'd0) &&
                          (burst_cnt_q < BurstHoldCount) &&
                          req_valid_i[last_port_q] &&
                          (req_write_i[last_port_q] == last_write_q) &&
                          ((last_write_q && !write_full) || (!last_write_q && !read_full)) &&
-                         (addr_i[last_port_q*64 +: 64] == (last_addr_q + 64'd8));
+                         (addr_i[last_port_q*64 +: 64] == last_addr_next_q);
+
+  // Single masked eligibility vector + single priority scan (eliminates the
+  // second serial loop and % NumPorts modulo arithmetic, A118/A140).
+  assign elig_all  = req_valid_i & ((req_write_i & {NumPorts{!write_full}}) |
+                                    (~req_write_i & {NumPorts{!read_full}}));
+  assign elig_pref = prefer_write ? (elig_all & req_write_i) :
+                     prefer_read  ? (elig_all & ~req_write_i) : elig_all;
+  assign elig_use  = (|elig_pref) ? elig_pref : elig_all;
 
   always_comb begin
     sel = '0;
     sel_valid = 1'b0;
-    sel_write = 1'b0;
     if (hold_eligible) begin
       sel = last_port_q;
       sel_valid = 1'b1;
-      sel_write = last_write_q;
     end else begin
-      if (prefer_write || prefer_read) begin
-        for (int off = 0; off < NumPorts; off++) begin
-          int idx;
-          idx = (int'(turn_q) + off) % NumPorts;
-          if (!sel_valid && req_valid_i[idx] &&
-              ((prefer_write && req_write_i[idx] && !write_full) ||
-               (prefer_read && !req_write_i[idx] && !read_full))) begin
-            sel = Sw'(idx);
-            sel_valid = 1'b1;
-            sel_write = req_write_i[idx];
-          end
+      for (int p = NumPorts - 1; p >= 0; p--) begin
+        if (elig_use[p]) begin
+          sel = Sw'(p);
+          sel_valid = 1'b1;
         end
       end
-      for (int off = 0; off < NumPorts; off++) begin
-        int idx;
-        idx = (int'(turn_q) + off) % NumPorts;
-        if (!sel_valid && req_valid_i[idx] &&
-            ((req_write_i[idx] && !write_full) ||
-             (!req_write_i[idx] && !read_full))) begin
-          sel = Sw'(idx);
+      for (int p = NumPorts - 1; p >= 0; p--) begin
+        if (elig_use[p] && (Sw'(p) >= turn_q)) begin
+          sel = Sw'(p);
           sel_valid = 1'b1;
-          sel_write = req_write_i[idx];
         end
       end
     end
+    sel_write = req_write_i[sel];
   end
 
   assign mem_req_valid_o = sel_valid;
@@ -140,7 +137,7 @@ module g6lc_net_port_mem_arb #(
       turn_q <= '0;
       last_port_q <= '0;
       last_write_q <= 1'b0;
-      last_addr_q <= 64'h0;
+      last_addr_next_q <= 64'h0;
       burst_cnt_q <= 4'd0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
@@ -153,7 +150,7 @@ module g6lc_net_port_mem_arb #(
         turn_q <= (sel == Sw'(NumPorts-1)) ? '0 : sel + 1'b1;
         last_port_q <= sel;
         last_write_q <= sel_write;
-        last_addr_q <= mem_addr_o;
+        last_addr_next_q <= mem_addr_o + 64'd8;
         if (hold_eligible) burst_cnt_q <= burst_cnt_q + 4'd1;
         else burst_cnt_q <= 4'd1;
       end else if (!sel_valid) begin

@@ -110,15 +110,31 @@ module g6lc_net_axi_slave32 #(
   // extract and lane-place the requested byte or halfword. Naturally aligned
   // subword accesses cannot cross a register boundary; malformed crossings
   // complete with SLVERR below.
-  assign axi_rdshift32 = reg_rdata_i >> (read_addr[1:0] * 8);
+  // Constant byte-lane muxes replace dynamic shift-by-multiply (* 8),
+  // and aligned 64-bit second-beat addressing replaces 16-bit +4 adders.
   always_comb begin
+    unique case (read_addr[1:0])
+      2'd0: axi_rdshift32 = reg_rdata_i;
+      2'd1: axi_rdshift32 = {8'h0,  reg_rdata_i[31:8]};
+      2'd2: axi_rdshift32 = {16'h0, reg_rdata_i[31:16]};
+      default: axi_rdshift32 = {24'h0, reg_rdata_i[31:24]};
+    endcase
     unique case (ar_size_i)
       3'd0: axi_rdsel32 = {24'h0, axi_rdshift32[7:0]};
       3'd1: axi_rdsel32 = {16'h0, axi_rdshift32[15:0]};
       default: axi_rdsel32 = reg_rdata_i;
     endcase
+    unique case (read_addr[2:0])
+      3'd0: axi_rdata64 = {32'h0, axi_rdsel32};
+      3'd1: axi_rdata64 = {24'h0, axi_rdsel32, 8'h0};
+      3'd2: axi_rdata64 = {16'h0, axi_rdsel32, 16'h0};
+      3'd3: axi_rdata64 = {8'h0,  axi_rdsel32, 24'h0};
+      3'd4: axi_rdata64 = {axi_rdsel32, 32'h0};
+      3'd5: axi_rdata64 = {axi_rdsel32[23:0], 40'h0};
+      3'd6: axi_rdata64 = {axi_rdsel32[15:0], 48'h0};
+      default: axi_rdata64 = {axi_rdsel32[7:0], 56'h0};
+    endcase
   end
-  assign axi_rdata64 = {32'h0, axi_rdsel32} << (read_addr[2:0] * 8);
   assign ar_wide = ar_size_i == 3'd3;
   assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd3 ||
                   (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
@@ -127,8 +143,8 @@ module g6lc_net_axi_slave32 #(
   assign reg_req_o = read_first || read_second || write_first || write_second;
   assign reg_we_o = write_first || write_second;
   assign reg_addr_o = (write_first || write_second)
-                      ? {awaddr_q[15:2], 2'b00} + (write_second ? 16'd4 : 16'd0)
-                      : {read_addr[15:2], 2'b00} + (read_second ? 16'd4 : 16'd0);
+                      ? {awaddr_q[15:3], (write_second ? 1'b1 : awaddr_q[2]), 2'b00}
+                      : {read_addr[15:3], (read_second ? 1'b1 : read_addr[2]), 2'b00};
   assign reg_wdata_o = axi_wdata32;
   assign reg_wstrb_o = axi_wstrb32;
 
