@@ -189,19 +189,27 @@ module g6lc_ai_policy_subcode
         mul_done |-> mul_pending_q && mul_launched_q &&
         (state_q inside {COST, SERVICE, TOTAL}));
     // pragma translate_on
-    // r25 registered shape facts (PREP -> COST)
+    // r25/H-RL4 registered shape facts: latch depth_q/tail_q in PREP and compute
+    // rb_full_q/rb_tail_q in COST during the 33-cycle sequential multiply (0 added cycles).
     logic [2:0] r_q, c_q;
-    logic [9:0] tail_q;
+    logic [9:0] depth_q, tail_q;
     logic [11:0] rb_full_q, rb_tail_q;
     logic [8:0] mgroups_q, ngroups_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        r_q <= '0; c_q <= '0; tail_q <= '0; rb_full_q <= '0; rb_tail_q <= '0;
+        r_q <= '0; c_q <= '0; depth_q <= '0; tail_q <= '0;
         mgroups_q <= '0; ngroups_q <= '0;
       end else if (state_q == PREP) begin
-        r_q <= r; c_q <= c; tail_q <= tail;
-        rb_full_q <= row_bytes(depth, fmt_q); rb_tail_q <= row_bytes(tail, fmt_q);
+        r_q <= r; c_q <= c; depth_q <= depth; tail_q <= tail;
         mgroups_q <= mgroups; ngroups_q <= ngroups;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rb_cost
+      if (!rst_ni) begin
+        rb_full_q <= '0; rb_tail_q <= '0;
+      end else if (state_q == COST) begin
+        rb_full_q <= row_bytes(depth_q, fmt_q);
+        rb_tail_q <= row_bytes(tail_q, fmt_q);
       end
     end
 
