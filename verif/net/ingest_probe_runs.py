@@ -216,7 +216,39 @@ QUERIES = {
                         round(max(cycle)/1000000.0,2) AS last_mcyc
                  FROM marker WHERE name LIKE 'NETVAL_%' AND name NOT IN ('NETVAL_BEGIN','NETVAL_END')
                  GROUP BY tag ORDER BY tag""",
+    "net4p": """SELECT tag,
+                       sum(CASE WHEN value LIKE 'PASS%' THEN 1 ELSE 0 END) AS pass_cnt,
+                       sum(CASE WHEN value LIKE 'FAIL%' THEN 1 ELSE 0 END) AS fail_cnt,
+                       round(max(cycle)/1000000.0,2) AS last_mcyc
+                FROM marker WHERE name LIKE 'NET4P_%' AND name NOT IN ('NET4P_BEGIN','NET4P_END')
+                GROUP BY tag ORDER BY tag""",
 }
+
+
+def compare_runs(db, tag_a, tag_b):
+    print(f"=== COMPARE {tag_a} vs {tag_b} ===")
+    for tag in (tag_a, tag_b):
+        row = db.execute(
+            "SELECT round(cycles/1000000.0,2), bytes/1024, "
+            "(SELECT count(*) FROM crash c WHERE c.tag=r.tag), "
+            "(SELECT count(*) FROM marker m WHERE m.tag=r.tag) "
+            "FROM run r WHERE r.tag=?", (tag,)
+        ).fetchone()
+        print("  RUN:", tag, row)
+    print("  EVENTS:")
+    for row in db.execute(
+        "SELECT tag, kind, count(*), round(min(cycle)/1000000.0,2), round(max(cycle)/1000000.0,2) "
+        "FROM boot_event WHERE tag IN (?,?) GROUP BY tag, kind ORDER BY kind, tag",
+        (tag_a, tag_b),
+    ):
+        print("   ", " | ".join(str(v) for v in row))
+    print("  MARKERS:")
+    for row in db.execute(
+        "SELECT tag, name, value, round(cycle/1000000.0,2) "
+        "FROM marker WHERE tag IN (?,?) ORDER BY tag, char_idx LIMIT 40",
+        (tag_a, tag_b),
+    ):
+        print("   ", " | ".join(str(v) for v in row))
 
 
 def main(argv):
@@ -225,6 +257,9 @@ def main(argv):
     if len(argv) > 2 and argv[2] == "--query":
         for row in db.execute(QUERIES[argv[3]]):
             print(" | ".join("null" if v is None else str(v) for v in row))
+        return 0
+    if len(argv) > 4 and argv[2] == "--compare":
+        compare_runs(db, argv[3], argv[4])
         return 0
     for arg in argv[2:]:
         p = Path(arg)
