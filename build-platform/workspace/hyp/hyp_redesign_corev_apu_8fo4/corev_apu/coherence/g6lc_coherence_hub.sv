@@ -736,25 +736,23 @@ assign mem_req_o            = core_req_i[0];
     assign aw_have_free   = aw_hold_q ? 1'b1 : (two_free_slots_q || (any_free_slot_q && !ar_competing));
     assign aw_free_slot   = aw_hold_q ? aw_hold_slot_q : aw_free_enc_q;
 
-    // Write data ownership is a small FIFO in AW acceptance order (AXI W has
-    // no id). Later AWs may be accepted while earlier write data is still
-    // draining; the FIFO preserves the required W ordering without serializing
-    // independent write-address admissions behind a single in-flight beat.
+    // H-PT1/H-PT2: standalone circular pointer W-owner FIFO (eliminates the
+    // shift loop and wq_count_q - 1 subtractor from the main always_comb).
     localparam int unsigned WQ_DEPTH = (OT_MAX < 2) ? 2 : OT_MAX;
+    localparam int unsigned WQ_PTR_W = $clog2(WQ_DEPTH);
     localparam int unsigned WQ_CNT_W = $clog2(WQ_DEPTH + 1);
-    logic [CID_W-1:0] w_owner_fifo_q [WQ_DEPTH], w_owner_fifo_d [WQ_DEPTH];
-    logic [OT_W-1:0]  w_slot_fifo_q  [WQ_DEPTH], w_slot_fifo_d  [WQ_DEPTH];
-    logic [WQ_CNT_W-1:0] wq_count_q, wq_count_d;
-    logic [WQ_CNT_W-1:0] wq_push_index;
-    logic             wq_pop, wq_full;
-    logic [CID_W-1:0] w_owner_q;
-    logic             w_busy_q;
-    // Slot of the in-flight W-data owner (for optional debug); B uses scoreboard.
-    logic [OT_W-1:0]  w_slot_q;
+    logic [CID_W-1:0]    w_owner_fifo_q [WQ_DEPTH];
+    logic [OT_W-1:0]     w_slot_fifo_q  [WQ_DEPTH];
+    logic [WQ_PTR_W-1:0] wq_rptr_q, wq_wptr_q;
+    logic [WQ_CNT_W-1:0] wq_count_q;
+    logic                wq_pop, wq_full;
+    logic [CID_W-1:0]    w_owner_q;
+    logic                w_busy_q;
+    logic [OT_W-1:0]     w_slot_q;
 
     assign w_busy_q  = (wq_count_q != '0);
-    assign w_owner_q = w_owner_fifo_q[0];
-    assign w_slot_q  = w_slot_fifo_q[0];
+    assign w_owner_q = w_owner_fifo_q[wq_rptr_q];
+    assign w_slot_q  = w_slot_fifo_q[wq_rptr_q];
     assign wq_full   = (wq_count_q == WQ_CNT_W'(WQ_DEPTH));
 
     // Inv ready (from bus). Still never used to gate AW: admission consults the
@@ -960,15 +958,8 @@ assign mem_req_o            = core_req_i[0];
       //pragma translate_off
       aw_ot_cnt_d = aw_ot_cnt_q;
       //pragma translate_on
-      wq_count_d    = wq_count_q;
-      wq_push_index = wq_count_q;
-      wq_pop        = 1'b0;
-      for (int unsigned s = 0; s < WQ_DEPTH; s++) begin
-        w_owner_fifo_d[s] = w_owner_fifo_q[s];
-        w_slot_fifo_d[s]  = w_slot_fifo_q[s];
-      end
+      wq_pop      = 1'b0;
       for (int unsigned s = 0; s < OT_MAX; s++) begin
-        ar_ot_d[s] = ar_ot_q[s];
         aw_ot_d[s] = aw_ot_q[s];
       end
       for (int unsigned c = 0; c < NC; c++) begin
@@ -1020,11 +1011,6 @@ assign mem_req_o            = core_req_i[0];
         //pragma translate_off
         ar_ot_cnt_d = ar_ot_cnt_q + 1'b1;
         //pragma translate_on
-        ar_ot_d[ar_free_slot].valid   = 1'b1;
-        ar_ot_d[ar_free_slot].core    = ar_win_core;
-        ar_ot_d[ar_free_slot].orig_id = core_req_i[ar_winner].ar.id;
-        ar_ot_d[ar_free_slot].line_addr =
-            coh_line_tag(core_req_i[ar_winner].ar.addr, LINE_BYTES);
       end
 
       // ---- W data follows the oldest accepted write address ----
@@ -1037,29 +1023,6 @@ assign mem_req_o            = core_req_i[0];
           if (core_req_i[w_owner_q].w.last) wq_pop = 1'b1;
         end
       end
-
-      // ---- W-owner FIFO ordering update ----
-      // Pop the head after its last W beat and append each accepted AW. The
-      // simultaneous pop/push case keeps the queue occupancy unchanged while
-      // preserving strict AW-acceptance order on the shared W channel.
-      if (wq_pop) begin
-        for (int unsigned s = 0; s < WQ_DEPTH-1; s++) begin
-          w_owner_fifo_d[s] = w_owner_fifo_q[s+1];
-          w_slot_fifo_d[s]  = w_slot_fifo_q[s+1];
-        end
-        w_owner_fifo_d[WQ_DEPTH-1] = '0;
-        w_slot_fifo_d[WQ_DEPTH-1]  = '0;
-        wq_push_index = wq_count_q - 1'b1;
-      end
-      if (aw_fire && (!wq_full || wq_pop)) begin
-        w_owner_fifo_d[wq_push_index] = aw_winner;
-        w_slot_fifo_d[wq_push_index]  = aw_free_slot;
-      end
-      unique case ({aw_fire, wq_pop})
-        2'b10:   wq_count_d = wq_count_q + 1'b1;
-        2'b01:   wq_count_d = wq_count_q - 1'b1;
-        default: wq_count_d = wq_count_q;
-      endcase
       //pragma translate_off
       if (aw_fire && wq_full && !wq_pop)
         $fatal(1, "HUB_W_OWNER_FIFO_OVERFLOW");
@@ -1189,7 +1152,6 @@ assign mem_req_o            = core_req_i[0];
           if (r_ar_fire_p[s]) begin
             r_fire = 1'b1;
             if (mem_resp_i.r.last) begin
-              ar_ot_d[s].valid = 1'b0;
               //pragma translate_off
               if (ar_ot_cnt_d != '0) ar_ot_cnt_d = ar_ot_cnt_d - 1'b1;
               //pragma translate_on
@@ -1298,13 +1260,7 @@ assign mem_req_o            = core_req_i[0];
         //pragma translate_off
         aw_ot_cnt_q <= '0;
         //pragma translate_on
-        wq_count_q <= '0;
-        for (int unsigned s = 0; s < WQ_DEPTH; s++) begin
-          w_owner_fifo_q[s] <= '0;
-          w_slot_fifo_q[s]  <= '0;
-        end
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          ar_ot_q[s]  <= '0;
           aw_ot_q[s]  <= '0;
           inv_ot_q[s] <= '0;
           b_predecessors_q[s] <= '0;
@@ -1340,13 +1296,7 @@ assign mem_req_o            = core_req_i[0];
         //pragma translate_off
         aw_ot_cnt_q <= aw_ot_cnt_d;
         //pragma translate_on
-        wq_count_q <= wq_count_d;
-        for (int unsigned s = 0; s < WQ_DEPTH; s++) begin
-          w_owner_fifo_q[s] <= w_owner_fifo_d[s];
-          w_slot_fifo_q[s]  <= w_slot_fifo_d[s];
-        end
         for (int unsigned s = 0; s < OT_MAX; s++) begin
-          ar_ot_q[s]  <= ar_ot_d[s];
           aw_ot_q[s]  <= aw_ot_d[s];
           inv_ot_q[s] <= inv_ot_d[s];
           b_predecessors_q[s] <= b_predecessors_d[s];
@@ -1364,6 +1314,53 @@ assign mem_req_o            = core_req_i[0];
               b_offer_slot_q[c] <= b_offer_slot[c];
             end
           end
+        end
+      end
+    end
+
+    // H-PT1/H-PT2: standalone circular pointer W-owner FIFO
+    wire wq_push_en = aw_fire && (!wq_full || wq_pop);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_w_fifo
+      if (!rst_ni) begin
+        wq_rptr_q  <= '0;
+        wq_wptr_q  <= '0;
+        wq_count_q <= '0;
+        for (int unsigned s = 0; s < WQ_DEPTH; s++) begin
+          w_owner_fifo_q[s] <= '0;
+          w_slot_fifo_q[s]  <= '0;
+        end
+      end else begin
+        if (wq_push_en) begin
+          w_owner_fifo_q[wq_wptr_q] <= aw_winner;
+          w_slot_fifo_q[wq_wptr_q]  <= aw_free_slot;
+          wq_wptr_q <= (wq_wptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_wptr_q + 1'b1);
+        end
+        if (wq_pop) begin
+          wq_rptr_q <= (wq_rptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_rptr_q + 1'b1);
+        end
+        unique case ({wq_push_en, wq_pop})
+          2'b10:   wq_count_q <= wq_count_q + 1'b1;
+          2'b01:   wq_count_q <= wq_count_q - 1'b1;
+          default: ;
+        endcase
+      end
+    end
+
+    // H-PT1/H-PT2: standalone row-local genvar AR OT slots
+    wire [55:0] ar_win_ltag = coh_line_tag(core_req_i[ar_winner].ar.addr, LINE_BYTES);
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_ar_ot_ff
+      wire ar_alloc_s = ar_fire && (ar_free_slot == OT_W'(gs));
+      wire ar_free_s  = mem_resp_i.r_valid && r_ar_fire_p[gs] && mem_resp_i.r.last;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_ot_row
+        if (!rst_ni) begin
+          ar_ot_q[gs] <= '0;
+        end else if (ar_free_s) begin
+          ar_ot_q[gs].valid <= 1'b0;
+        end else if (ar_alloc_s) begin
+          ar_ot_q[gs].valid     <= 1'b1;
+          ar_ot_q[gs].core      <= ar_win_core;
+          ar_ot_q[gs].orig_id   <= core_req_i[ar_winner].ar.id;
+          ar_ot_q[gs].line_addr <= ar_win_ltag;
         end
       end
     end
