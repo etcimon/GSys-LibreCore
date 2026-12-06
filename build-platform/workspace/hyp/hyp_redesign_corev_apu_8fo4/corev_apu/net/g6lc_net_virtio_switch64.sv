@@ -72,7 +72,7 @@ module g6lc_net_virtio_switch64 #(
   assign slot_valid = addr_i[15] && (addr_i[14:12] == 3'b000) &&
                       ({1'b0, slot} < 4'(NumPorts));
   assign rvalid_o = req_i;
-  assign error_o = req_i && !slot_valid;
+  assign error_o = req_i && (!slot_valid || (|port_error));
 
   always_comb begin
     rdata_o = 32'h0;
