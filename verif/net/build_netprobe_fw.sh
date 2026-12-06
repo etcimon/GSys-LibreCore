@@ -29,6 +29,7 @@
 #   MINIMAL_OPENSBI_DRIVERS probe only PLIC, MTIMER, and 8250 UART FDT drivers (default: FAST_OPENSBI_MEM)
 #   OPENSBI_RISCV_ISA OpenSBI ISA string (default rv64imafdc_zicsr_zifencei)
 #   EARLYCON      retain earlycon=sbi (default 1, or 0 with QUIET_BOOT=1)
+#   NET_NUM_PORTS virtio-mmio port count for multi-port endpoint models (default 1)
 set -euo pipefail
 
 NET_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -124,6 +125,7 @@ if "/memreserve/" not in text:
 PYMEMRES
 fi
 python3 - "$DTS" "$DTS_DIR/g6lc-hyp8-platform.dtsi" "$OUT/g6lc-hyp8-platform.dtsi" "$MEMORY_SIZE" <<'PYMEM'
+import os
 import sys
 from pathlib import Path
 out = Path(sys.argv[3])
@@ -132,7 +134,28 @@ old = "reg = <0x0 0x80000000 0x0 0x10000000>;"
 new = "reg = <0x0 0x80000000 0x0 " + sys.argv[4] + ">;"
 if old not in text:
     raise SystemExit("memory reg needle missing")
-out.write_text(text.replace(old, new, 1))
+text = text.replace(old, new, 1)
+# NET_NUM_PORTS>1 expands the single stock-ABI virtio-mmio slot into the
+# ep64 per-port array: 0x200-byte slots at +0x200 stride above 0x30008000,
+# PLIC source 12+port (irq_sources[11+port] in RTL). Port 0 already exists
+# in the platform dtsi; only ports 1..N-1 are appended here. Requires a
+# model built with the matching -GNetNumPorts override.
+nports = int(os.environ.get("NET_NUM_PORTS", "1"), 0)
+if nports > 1:
+    needle = "        virtio_mmio@30008000 {\n            compatible = \"virtio,mmio\";\n            reg = <0x0 0x30008000 0x0 0x200>;\n            interrupt-parent = <&PLIC0>;\n            interrupts = <12>;\n        };\n"
+    if needle not in text:
+        raise SystemExit("virtio_mmio slot needle missing")
+    extra = ""
+    for port in range(1, nports):
+        addr = 0x30008000 + port * 0x200
+        extra += ("\n        virtio_mmio@%x {\n"
+                  "            compatible = \"virtio,mmio\";\n"
+                  "            reg = <0x0 0x%x 0x0 0x200>;\n"
+                  "            interrupt-parent = <&PLIC0>;\n"
+                  "            interrupts = <%d>;\n"
+                  "        };\n") % (addr, addr, 12 + port)
+    text = text.replace(needle, needle + extra, 1)
+out.write_text(text)
 PYMEM
 DTS_DIR=$OUT
 

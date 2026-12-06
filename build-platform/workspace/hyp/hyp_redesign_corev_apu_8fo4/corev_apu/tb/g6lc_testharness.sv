@@ -45,6 +45,11 @@ module g6lc_testharness #(
   // Defaults to the configuration; a lint/validation composition may force
   // the wide network endpoint without creating a separate core package.
   parameter int unsigned NetDataWidth      = G6LCCfg.NetDataWidth,
+  // Multi-port validation compositions override the port count and the
+  // packed 8x32b per-port speed table here (-GNetNumPorts= / hex literal)
+  // instead of forking a core package; defaults inherit the configuration.
+  parameter int unsigned NetNumPorts       = G6LCCfg.NetNumPorts,
+  parameter [255:0]      NetPortSpeedMbps  = G6LCCfg.NetPortSpeedMbps,
   parameter [63:0]       NetDeviceFeatures = 64'h8000_0101_0001_002b,
   // Validation compositions may disable the device-write invalidation sideband
   // as a negative control; production default remains enabled.
@@ -1902,9 +1907,9 @@ module g6lc_testharness #(
     .InclSPI      ( 1'b0                     ),
     .InclEthernet ( 1'b0                     ),
     .InclG6lcNet  ( G6LC_NET_EN                 ),
-    .NetNumPorts  ( G6LCCfg.NetNumPorts       ),
+    .NetNumPorts  ( NetNumPorts               ),
     .NetSpeedMbps ( G6LCCfg.NetSpeedMbps      ),
-    .NetPortSpeedMbps ( G6LCCfg.NetPortSpeedMbps ),
+    .NetPortSpeedMbps ( NetPortSpeedMbps          ),
     .NetDataWidth ( NetDataWidth               ),
     .NetDeviceFeatures ( NetDeviceFeatures     ),
     .NetCacheInvalEn  ( NetCacheInvalEn      ),

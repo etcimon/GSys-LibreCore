@@ -96,8 +96,16 @@ module g6lc_peripherals #(
     assign irq_sources[8] = apu_irq_i;
     assign irq_sources[9] = storamic_irq_i;
     assign irq_sources[10] = storamic_vio_irq_i;
-    if (g6lc_soc::NumSources > 12)
-      assign irq_sources[g6lc_soc::NumSources-1:12] = '0;
+    // Multi-port net occupies sources 11..10+NetNumPorts (PLIC 12..11+NetNumPorts);
+    // the blanket tie-off must start above the driven range. Without the
+    // endpoint the full range above 11 is unused.
+    if (InclG6lcNet) begin : gen_irq_tieoff_net
+      if (g6lc_soc::NumSources > 11+NetNumPorts)
+        assign irq_sources[g6lc_soc::NumSources-1:11+NetNumPorts] = '0;
+    end else begin : gen_irq_tieoff_nonet
+      if (g6lc_soc::NumSources > 12)
+        assign irq_sources[g6lc_soc::NumSources-1:12] = '0;
+    end
 
     REG_BUS #(
         .ADDR_WIDTH ( 32 ),
