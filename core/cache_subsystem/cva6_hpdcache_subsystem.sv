@@ -616,16 +616,54 @@ module cva6_hpdcache_subsystem
     //  bus buffers per core, so the slot never filled in any full-core test), and
     //  an end-to-end pass cannot tell a retention that fills and drains correctly
     //  from one that never fills at all.
+    //  Per-ID in-flight cacheable read-miss nline tracker (H-PT2 row-local):
+    //  hpdcache_miss_handler has no MSHR fill-kill on REFILL_INVAL, so an
+    //  invalidation injected while a cacheable read miss for the same nline is
+    //  still in flight on AXI would miss the directory and be overwritten when
+    //  the pre-DMA refill lands. Hold inval_ready_o ONLY while a matching
+    //  in-flight cacheable read for that exact nline has not yet delivered its
+    //  last AXI R beat into HPDCACHE's in-order refill FIFO; once that beat
+    //  lands, REFILL_INVAL enters behind it and evicts the stale line.
+    localparam int unsigned RD_ID_SLOTS = 1 << HPDcacheCfg.u.memIdWidth;
+    logic [RD_ID_SLOTS-1:0] rd_trk_v_q;
+    hpdcache_nline_t        rd_trk_nline_q [RD_ID_SLOTS];
+    logic [RD_ID_SLOTS-1:0] rd_trk_hit;
+    hpdcache_nline_t        inval_nline_in;
+    wire rd_trk_alloc = dcache_read_valid && dcache_read_ready && dcache_read.mem_req_cacheable;
+    wire rd_trk_free  = axi_rresp_valid && axi_rresp_ready && axi_rresp.mem_resp_r_last;
+    assign inval_nline_in =
+        hpdcache_nline_t'(inval_addr_i[HPDC_LINE_OFF +: HPDcacheCfg.nlineWidth]);
+
+    for (genvar gi = 0; gi < RD_ID_SLOTS; gi++) begin : gen_rd_inval_trk
+      wire alloc_hit = rd_trk_alloc && (dcache_read.mem_req_id == hpdcache_mem_id_t'(gi));
+      wire free_hit  = rd_trk_free  && (axi_rresp.mem_resp_r_id == hpdcache_mem_id_t'(gi));
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_inval_trk
+        if (!rst_ni) begin
+          rd_trk_v_q[gi]     <= 1'b0;
+          rd_trk_nline_q[gi] <= '0;
+        end else if (alloc_hit) begin
+          rd_trk_v_q[gi]     <= 1'b1;
+          rd_trk_nline_q[gi] <= hpdcache_nline_t'(
+              dcache_read.mem_req_addr[HPDC_LINE_OFF +: HPDcacheCfg.nlineWidth]);
+        end else if (free_hit) begin
+          rd_trk_v_q[gi] <= 1'b0;
+        end
+      end
+      assign rd_trk_hit[gi] = rd_trk_v_q[gi] && (rd_trk_nline_q[gi] == inval_nline_in);
+    end
+    wire inval_rd_hazard = |rd_trk_hit;
+    logic inval_retain_ready;
+    assign inval_ready_o = inval_retain_ready & ~inval_rd_hazard;
+
     g6lc_inval_retain #(
         .nline_t(hpdcache_nline_t),
         .DEPTH  (1)
     ) i_inval_retain (
         .clk_i,
         .rst_ni,
-        .inval_valid_i (inval_valid_i),
-        .inval_nline_i (
-            hpdcache_nline_t'(inval_addr_i[HPDC_LINE_OFF +: HPDcacheCfg.nlineWidth])),
-        .inval_ready_o (inval_ready_o),
+        .inval_valid_i (inval_valid_i & ~inval_rd_hazard),
+        .inval_nline_i (inval_nline_in),
+        .inval_ready_o (inval_retain_ready),
         .resp_valid_i  (axi_rresp_valid),
         .resp_ready_i  (dcache_read_resp_ready),
         .inject_o      (inv_inject),
