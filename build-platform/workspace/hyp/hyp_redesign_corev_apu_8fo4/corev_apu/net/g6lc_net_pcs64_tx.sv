@@ -94,70 +94,66 @@ module g6lc_net_pcs64_tx (
   wire l4_start = (xgmii_txd_i[39:32] == XGMII_START);
   wire l0_os    = (xgmii_txd_i[7:0]   == XGMII_SEQ_OS);
   wire l4_os    = (xgmii_txd_i[39:32] == XGMII_SEQ_OS);
+  wire [7:0] lane_is_term;
+  for (genvar gt = 0; gt < 8; gt++) begin : gen_term_cmp
+    assign lane_is_term[gt] = (xgmii_txd_i[gt*8 +: 8] == XGMII_TERM);
+  end
 
-  always_comb begin : p_block_mux
-    encoded_data_v = {encoded_ctrl, BLOCK_TYPE_CTRL};
-    encoded_hdr_v  = SYNC_CTRL;
-    bad_block_v    = any_illegal;
+  // H-PT1/H-PT3: parallel sub-muxes for TERM_0..7 vs DATA/START/OS/CTRL
+  logic [63:0] term_data_v, ctrl_data_v;
+  logic        is_term_mask, term_bad_v, ctrl_bad_v;
+  wire [63:0]  ctrl_all_data = {encoded_ctrl, BLOCK_TYPE_CTRL};
 
+  always_comb begin : p_term_mux
+    is_term_mask = 1'b1;
+    term_bad_v   = any_illegal;
+    term_data_v  = ctrl_all_data;
     unique case (xgmii_txc_i)
-      8'h00: begin
-        encoded_data_v = xgmii_txd_i;
-        encoded_hdr_v  = SYNC_DATA;
-        bad_block_v    = 1'b0;
-      end
-      8'h01: begin
-        if (l0_start) encoded_data_v = {xgmii_txd_i[63:8], BLOCK_TYPE_START_0};
-        else bad_block_v = 1'b1;
-      end
-      8'h1f: begin
-        if (l4_start)      encoded_data_v = {xgmii_txd_i[63:40], 4'd0, encoded_ctrl[27:0], BLOCK_TYPE_START_4};
-        else if (l4_os)    encoded_data_v = {xgmii_txd_i[63:40], O_SEQ_OS, encoded_ctrl[27:0], BLOCK_TYPE_OS_4};
-        else               bad_block_v = 1'b1;
-      end
-      8'h11: begin
-        if (l0_os && l4_start)   encoded_data_v = {xgmii_txd_i[63:40], 4'd0, O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_START};
-        else if (l0_os && l4_os) encoded_data_v = {xgmii_txd_i[63:40], O_SEQ_OS, O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_04};
-        else                     bad_block_v = 1'b1;
-      end
-      8'hf1: begin
-        if (l0_os) encoded_data_v = {encoded_ctrl[55:28], O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_0};
-        else       bad_block_v = 1'b1;
-      end
-      8'hff: begin
-        if (xgmii_txd_i[7:0] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:7], 7'd0, BLOCK_TYPE_TERM_0};
-      end
-      8'hfe: begin
-        if (xgmii_txd_i[15:8] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:14], 6'd0, xgmii_txd_i[7:0], BLOCK_TYPE_TERM_1};
-        else bad_block_v = 1'b1;
-      end
-      8'hfc: begin
-        if (xgmii_txd_i[23:16] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:21], 5'd0, xgmii_txd_i[15:0], BLOCK_TYPE_TERM_2};
-        else bad_block_v = 1'b1;
-      end
-      8'hf8: begin
-        if (xgmii_txd_i[31:24] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:28], 4'd0, xgmii_txd_i[23:0], BLOCK_TYPE_TERM_3};
-        else bad_block_v = 1'b1;
-      end
-      8'hf0: begin
-        if (xgmii_txd_i[39:32] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:35], 3'd0, xgmii_txd_i[31:0], BLOCK_TYPE_TERM_4};
-        else bad_block_v = 1'b1;
-      end
-      8'he0: begin
-        if (xgmii_txd_i[47:40] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:42], 2'd0, xgmii_txd_i[39:0], BLOCK_TYPE_TERM_5};
-        else bad_block_v = 1'b1;
-      end
-      8'hc0: begin
-        if (xgmii_txd_i[55:48] == XGMII_TERM) encoded_data_v = {encoded_ctrl[55:49], 1'd0, xgmii_txd_i[47:0], BLOCK_TYPE_TERM_6};
-        else bad_block_v = 1'b1;
-      end
-      8'h80: begin
-        if (xgmii_txd_i[63:56] == XGMII_TERM) encoded_data_v = {xgmii_txd_i[55:0], BLOCK_TYPE_TERM_7};
-        else bad_block_v = 1'b1;
-      end
-      default: bad_block_v = 1'b1;
+      8'hff: if (lane_is_term[0]) term_data_v = {encoded_ctrl[55:7],  7'd0, BLOCK_TYPE_TERM_0};
+      8'hfe: if (lane_is_term[1]) term_data_v = {encoded_ctrl[55:14], 6'd0, xgmii_txd_i[7:0],  BLOCK_TYPE_TERM_1}; else term_bad_v = 1'b1;
+      8'hfc: if (lane_is_term[2]) term_data_v = {encoded_ctrl[55:21], 5'd0, xgmii_txd_i[15:0], BLOCK_TYPE_TERM_2}; else term_bad_v = 1'b1;
+      8'hf8: if (lane_is_term[3]) term_data_v = {encoded_ctrl[55:28], 4'd0, xgmii_txd_i[23:0], BLOCK_TYPE_TERM_3}; else term_bad_v = 1'b1;
+      8'hf0: if (lane_is_term[4]) term_data_v = {encoded_ctrl[55:35], 3'd0, xgmii_txd_i[31:0], BLOCK_TYPE_TERM_4}; else term_bad_v = 1'b1;
+      8'he0: if (lane_is_term[5]) term_data_v = {encoded_ctrl[55:42], 2'd0, xgmii_txd_i[39:0], BLOCK_TYPE_TERM_5}; else term_bad_v = 1'b1;
+      8'hc0: if (lane_is_term[6]) term_data_v = {encoded_ctrl[55:49], 1'd0, xgmii_txd_i[47:0], BLOCK_TYPE_TERM_6}; else term_bad_v = 1'b1;
+      8'h80: if (lane_is_term[7]) term_data_v = {xgmii_txd_i[55:0], BLOCK_TYPE_TERM_7}; else term_bad_v = 1'b1;
+      default: is_term_mask = 1'b0;
     endcase
   end
+
+  always_comb begin : p_ctrl_mux
+    ctrl_data_v = ctrl_all_data;
+    ctrl_bad_v  = any_illegal;
+    unique case (xgmii_txc_i)
+      8'h00: begin
+        ctrl_data_v = xgmii_txd_i;
+        ctrl_bad_v  = 1'b0;
+      end
+      8'h01: begin
+        if (l0_start) ctrl_data_v = {xgmii_txd_i[63:8], BLOCK_TYPE_START_0};
+        else          ctrl_bad_v  = 1'b1;
+      end
+      8'h1f: begin
+        if (l4_start)   ctrl_data_v = {xgmii_txd_i[63:40], 4'd0, encoded_ctrl[27:0], BLOCK_TYPE_START_4};
+        else if (l4_os) ctrl_data_v = {xgmii_txd_i[63:40], O_SEQ_OS, encoded_ctrl[27:0], BLOCK_TYPE_OS_4};
+        else            ctrl_bad_v  = 1'b1;
+      end
+      8'h11: begin
+        if (l0_os && l4_start)   ctrl_data_v = {xgmii_txd_i[63:40], 4'd0, O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_START};
+        else if (l0_os && l4_os) ctrl_data_v = {xgmii_txd_i[63:40], O_SEQ_OS, O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_04};
+        else                     ctrl_bad_v  = 1'b1;
+      end
+      8'hf1: begin
+        if (l0_os) ctrl_data_v = {encoded_ctrl[55:28], O_SEQ_OS, xgmii_txd_i[31:8], BLOCK_TYPE_OS_0};
+        else       ctrl_bad_v  = 1'b1;
+      end
+      default: ctrl_bad_v = 1'b1;
+    endcase
+  end
+
+  assign encoded_data_v = is_term_mask ? term_data_v : ctrl_data_v;
+  assign encoded_hdr_v  = (xgmii_txc_i == 8'h00) ? SYNC_DATA : SYNC_CTRL;
+  assign bad_block_v    = is_term_mask ? term_bad_v : ctrl_bad_v;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
