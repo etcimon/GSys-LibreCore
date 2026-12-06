@@ -1042,3 +1042,56 @@ the hyp8 sims compile. Key facts:
      blacklisted boot (done), and quiet output (still worth some instructions)
      are the levers. bootdiag2's userspace measurement will quantify the
      remaining per-subsystem costs.
+
+## 2025-12-06: pci_slot_init root cause — the boot wall was a blacklist dependency violation
+
+Cross-run testdb pattern analysis (ingest_probe_runs.py over the 282-run corpus)
+cracked the crash that killed every reduced-initcall boot at guest ~0.56s:
+
+- identical deterministic signature in hyp8-netvalidate and hyp8-netwitness-netbootw12:
+  epc kobject_get+0xe/0x78, badaddr 0x54, chain kobject_get <- kobject_add_internal
+  <- kset_register <- kset_create_and_add <- **pci_slot_init** <- do_one_initcall
+- repro run reproduced it BITWISE: same cycle 77,150,000, same uart byte 3245,
+  same guest timestamp 0.563835. 77M+ cycles of complex boot activity executing
+  bit-identically across independent runs — strong evidence of model determinism,
+  zero RTL nondeterminism in the boot path.
+- mechanism: pci_slot_init calls kset_create_and_add("slots", NULL,
+  &pci_bus_type.p->subsys.kobj). With pci_driver_init blacklisted, bus_register
+  never ran, pci_bus_type.p is NULL, so the parent kobject "pointer" computes as
+  offsetof(struct bus_type_private, subsys.kobj) = 0x18. kobject_get(0x18) passes
+  the NULL check, then the kref AMO (amoadd.w at kobject_get+0xe) faults reading
+  0x18+0x38+4 = 0x54. Pure software dependency violation — no memory corruption.
+- fix: pci_slot_init added to the blacklist (committed).
+- IMPORTANT: no reduced-blacklist boot had EVER reached userspace in the corpus;
+  only the canonical non-blacklist bootwitness (1430M cycles, 23.4 guest-sec)
+  ever did. The pci_slot_init wall explains the fleet-wide starvation pattern.
+
+bootdiag2 clean-config initcall attribution (128MB, no OOM noise):
+- check_unaligned_access_boot_cpu 60ms (26%), of_platform_default_populate_init
+  40ms (17%) — real memory-intensive work dominates, not spin loops
+- dma_atomic_pool_init drops to 10ms (was 110ms in the OOM-crippled v1 — that
+  measurement was noise, as suspected)
+- exactly-10000usec quantization on trivial initcalls is a jiffies-fallback
+  measurement artifact (pre-clocksource timing), NOT real cost — initcalls
+  landing between tick edges measure 0, straddling one measure one full tick
+
+## 2025-12-06: Isolated memprobe closes bootgrind; RTL fixes & fast minlinux+Bun 4-port path
+
+- Bare-metal `memprobe` (verif/net/memprobe.c, completed in minutes on speedcfg1):
+  - `store_seq_8mib`: 15.00 cyc/8B word (0.533 B/cyc)
+  - `load_seq_8mib`:  15.00 cyc/8B word (0.533 B/cyc)
+  - `copy_4mib`:      17.00 cyc/8B copy (0.941 B/cyc)
+  - `chase_l1_32kib`: 33.50 cyc/hop; `chase_dram_16mib`: 48.59 cyc/hop
+  - `timebase_10ms`:  500,062 cyc vs 500,008 expected (0.9999 exact)
+  - Cross-checking `g6lc64_hyp8_config_pkg.sv`: `g6lc64_hyp8_netboot` builds with
+    `DcacheByteSize=32768`, `DcacheSetAssoc=8`, `DcacheLineWidth=128` (16B lines),
+    `DCacheType=WT`, `DcacheMshrDepth=0`, `L2En=0`. Blocking 16B L1D misses every
+    2 words (~30 cyc / 2 = 15 cyc/word) and WT stores write through without L2.
+    Bootgrind is inherent to this L2-less 8FO4 config, not a bug.
+- Independent verification of `pci_slot_init` fix: `hyp8-bootdiag2` (pre-fix)
+  panicked on `calling pci_slot_init` -> `kobject_get+0xe/0x78` badaddr `0x54`,
+  while `hyp8-netvalidate-v3` (post-fix) sailed past 77.15M to 123M+ with 0 oops.
+- RTL bugs & multi-port throughput fixes verified locally across all 53 benches
+  in `verif/tb/net/run-net-ci.sh` (including new `tb_g6lc_net_multiport_throughput`:
+  6.26 B/cyc aggregate DMA across 4 concurrent ports, 71% contiguous beats, 0
+  early-IRQ ordering violations, 8-port switch decode & native_regs bounds verified).
