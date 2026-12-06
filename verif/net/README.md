@@ -837,3 +837,66 @@ Key facts established this segment:
   or panic in crashrepro (mechanism reproduction); NETWIT_LINK_STATUS speed/duplex/MTU markers
   in any witness (qualification evidence). The autowatcher `/tmp/autowatch.sh` on the harness
   harvests all of these into `/tmp/autowatch.log` autonomously.
+
+## bun-riscv64 in-guest validation pipeline (2025-12-05/06, in progress)
+
+Direction set by user: compile bun from source for riscv64 and run networking
+validations from TypeScript INSIDE the OpenWrt/busybox guest on the RTL sim,
+against an mc multiport/multi-speed build, with SystemVerilog debugging via
+testdb ingest.
+
+### Completed
+- `verif/net/netvalidate.ts` — the in-guest TS validation suite. Marker protocol
+  `NETVAL_BEGIN/NETVAL_<CAT>_<NAME> PASS|FAIL detail/NETVAL_END` emitted to
+  `/dev/kmsg` at KERN_CRIT (harvestable from reconstructed UART output exactly
+  like NETWIT markers). Coverage: SYS (virtio bus/driver binding/MACs), LL
+  (carrier/speed/duplex/MTU per iface, per-iface expected-speed table from
+  `/etc/netvalidate/speeds.json`), HL (UDP TX validation + near-MTU sizing sweep
+  64/512/1400/1472 exercising DMA write batching alignment cases, RX counter
+  evidence). bun-compile-checked locally.
+- Cross-build pipeline on ovh_calltorch `/opt/testharness/bun-riscv/`:
+  - bun-src checked out at PR oven-sh/bun#42801 head (`6c21b1cbb Add riscv64
+    as a build target`); webkit-src at PR oven-sh/WebKit#664 head
+    (`bec044e92d Let JSC build and run on riscv64`).
+  - Provisioned: rustc 1.100.1 + riscv64gc-unknown-linux-musl target, clang/lld 21
+    (apt.llvm.org — bun pins 21.1.x), qemu-riscv64-static 8.2.2 (smoke tests),
+    Alpine 3.21 riscv64 musl sysroot at `/opt/linux-sysroot-musl-riscv64`
+    (built via qemu-chroot + apk: musl-dev, libstdc++-dev, gcc/g++, linux-headers).
+  - Cross-configure SUCCEEDED: `linux-riscv64-musl` Release, 23 deps / 131
+    codegen / 1127 objects. Full compile launched with
+    `BUN_WEBKIT_PATH=/opt/testharness/bun-riscv/webkit-src
+    ~/.bun/bin/bun scripts/build.ts --os=linux --arch=riscv64 --abi=musl
+    --profile=release -j10` — log at `/opt/testharness/bun-riscv/build.log`.
+  - Local patches archived at `.devin-tmp/bun-42801.diff` / `webkit-664.diff`.
+
+### mc multiport/multi-speed build design (NOT yet implemented — do not ship partial)
+- `g6lc_net_virtio_switch` is an ARRAY of independent virtio-mmio devices: port p
+  at slot 0x8000+p*0x200, own MAC (MacBase+p), own IRQ, own DMA channel, own eth
+  byte-streams. Per-port speed via packed `PortSpeedMbps` (32b/port, entry 0 =
+  scalar default). DeviceFeatures bit63 already in the switch default.
+- `ariane_peripherals.sv` hardcodes NumPorts(1)/SpeedMbps(1000) and a scalar seam.
+  Required edits (designed, reverted pending careful implementation):
+  1. Parameters `NetNumPorts=1`, `NetPortSpeedMbps=256'h0`, `NetCrossConnect`.
+  2. DMA: cascade of `g6lc_net_mem_arb` merging per-port channels onto the scalar
+     memory channel — response routing is the delicate part (a/b client rsp
+     chaining between stages; copy the wiring idiom from
+     `g6lc_net_virtio_port.sv:127` where rx/tx merge).
+  3. Wire traffic: `g6lc_net_loopback` FIFO per port pair, TX[i]→RX[(i+1)%N]
+     ring — breaks combinational loops, self-contained wire-level RX+TX
+     validation (no external reactor needed; current tb eth seam is a dead-end
+     sink: tx_ready=1/rx_valid=0 — NO wire-level RX exists in current sims!).
+  4. IRQs: OR-reduce port IRQs onto irq_sources[11] or wire distinct lines;
+     DTB needs one virtio-mmio node per port at 0x8000+p*0x200.
+  5. Speeds preset for mc: ports at 1000/2500/5000/10000 Mbps.
+- IMPORTANT witness-relevant fact discovered: since the tb eth seam is dead-ended,
+  RX wire traffic has NEVER been exercised in any hyp8 sim — the w43 crash cannot
+  be RX-DMA-writeback corruption from wire traffic (there is none). Reassess the
+  corruption hypothesis accordingly: TX-side DMA reads + ring writebacks only.
+
+### Next steps
+1. When build.log completes: qemu-riscv64-static smoke test of the bun binary,
+   then initramfs integration (bun binary + netvalidate.ts + /etc/netvalidate/
+   config) into the netprobe or netboot asset.
+2. Implement the mc RTL parameterization per the design above, with lint
+   verification before any sim.
+3. testdb: extend ingest for NETVAL markers.
