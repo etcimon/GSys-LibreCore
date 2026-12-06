@@ -116,6 +116,10 @@ module g6lc_storamic_regs #(
   logic [4:0] vi, vj;
   logic vsub;
   logic [4:0] nreg_q;
+  // Pipelined 65-bit validator registers (sever add->compare in vstate 3/4)
+  logic [64:0] v_base_end_q, prev_base_end_q, v_off_end_q, v_slot_av_q;
+  logic [63:0] v_off_end_j_q;
+  logic        v_slot_ok_q, v_slot_pres_q;
   logic map_committed;
   assign map_committed = Mapped ? (BootMapEn ? 1'b1 : committed_q) : 1'b0;
   assign map_valid_o = committed_q;
@@ -282,6 +286,9 @@ module g6lc_storamic_regs #(
       committed_q <= 0; commit_evt_q <= 0; commit_err_q <= 0;
       status_q <= g6lc_storamic_region_pkg::MapOk;
       vstate <= '0; vi <= '0; vj <= '0; vsub <= '0; nreg_q <= '0;
+      v_base_end_q <= '0; prev_base_end_q <= '0; v_off_end_q <= '0;
+      v_slot_av_q <= '0; v_off_end_j_q <= '0;
+      v_slot_ok_q <= 1'b0; v_slot_pres_q <= 1'b0;
     end else begin
       // Counters (wrapping) and 33-bit totals.
       accept_total <= accept_total + 33'(txn_accept_i);
@@ -400,60 +407,79 @@ module g6lc_storamic_regs #(
             end else vj <= vj + 1;
           end
         end
-        3'd3: begin // single-region checks for staged_q[vi], in doc order
-          if (!staged_q[vi].valid) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionInvalid;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (staged_q[vi].bytes == '0) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionEmpty;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (((staged_q[vi].base | staged_q[vi].bytes |
-                         staged_q[vi].offset) &
-                        64'((DataWidth / 8) - 1)) != 0) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionAlign;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if ({1'b0, staged_q[vi].base} + {1'b0, staged_q[vi].bytes}
-                       > 65'h1_0000_0000_0000_0000) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionOverflow;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (vi != 0 && {1'b0, staged_q[vi].base} <
-                       {1'b0, staged_q[vi-1].base} +
-                       {1'b0, staged_q[vi-1].bytes}) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionOrder;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (int'(staged_q[vi].slot) >= int'(MaxSticks)) begin
-            status_q <= g6lc_storamic_region_pkg::MapSlotIndex;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (!snap_q[staged_q[vi].slot].present) begin
-            status_q <= g6lc_storamic_region_pkg::MapSlotAbsent;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (!staged_q[vi].read && !staged_q[vi].write) begin
-            status_q <= g6lc_storamic_region_pkg::MapPermission;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if ({1'b0, staged_q[vi].offset} +
-                       {1'b0, staged_q[vi].bytes} >
-                       {1'b0, snap_q[staged_q[vi].slot].ram_bytes} -
-                       {1'b0, snap_q[staged_q[vi].slot].reserved_bytes}) begin
-            status_q <= g6lc_storamic_region_pkg::MapBackingExtent;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (5'(vi + 1) == nreg_q) begin
-            vstate <= (nreg_q == 5'd1) ? 3'd5 : 3'd4; vi <= '0; vj <= 5'd1;
-          end else vi <= vi + 1;
-        end
-        3'd4: begin // region pair alias checks (vi, vj)
-          if (staged_q[vi].slot == staged_q[vj].slot &&
-              staged_q[vi].offset < staged_q[vj].offset +
-                                    staged_q[vj].bytes &&
-              staged_q[vj].offset < staged_q[vi].offset +
-                                    staged_q[vi].bytes) begin
-            status_q <= g6lc_storamic_region_pkg::MapBackingAlias;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else if (5'(vj + 1) == nreg_q) begin
-            if (5'(vi + 2) == nreg_q) vstate <= 3'd5; // last pair checked
-            else begin
-              vi <= vi + 1; vj <= vi + 5'd2;
+        3'd3: begin // single-region checks for staged_q[vi], 2-substep pipelined in exact doc order
+          if (!vsub) begin
+            if (!staged_q[vi].valid) begin
+              status_q <= g6lc_storamic_region_pkg::MapRegionInvalid;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (staged_q[vi].bytes == '0) begin
+              status_q <= g6lc_storamic_region_pkg::MapRegionEmpty;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (((staged_q[vi].base | staged_q[vi].bytes |
+                           staged_q[vi].offset) &
+                          64'((DataWidth / 8) - 1)) != 0) begin
+              status_q <= g6lc_storamic_region_pkg::MapRegionAlign;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else begin
+              v_base_end_q  <= {1'b0, staged_q[vi].base} + {1'b0, staged_q[vi].bytes};
+              v_off_end_q   <= {1'b0, staged_q[vi].offset} + {1'b0, staged_q[vi].bytes};
+              v_slot_ok_q   <= (int'(staged_q[vi].slot) < int'(MaxSticks));
+              v_slot_pres_q <= (int'(staged_q[vi].slot) < int'(MaxSticks)) ?
+                               snap_q[staged_q[vi].slot].present : 1'b0;
+              v_slot_av_q   <= (int'(staged_q[vi].slot) < int'(MaxSticks)) ?
+                               ({1'b0, snap_q[staged_q[vi].slot].ram_bytes} -
+                                {1'b0, snap_q[staged_q[vi].slot].reserved_bytes}) : 65'h0;
+              vsub <= 1'b1;
             end
-          end else vj <= vj + 1;
+          end else begin
+            if (v_base_end_q[64] && (|v_base_end_q[63:0])) begin
+              status_q <= g6lc_storamic_region_pkg::MapRegionOverflow;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if ((vi != 0) && ({1'b0, staged_q[vi].base} < prev_base_end_q)) begin
+              status_q <= g6lc_storamic_region_pkg::MapRegionOrder;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (!v_slot_ok_q) begin
+              status_q <= g6lc_storamic_region_pkg::MapSlotIndex;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (!v_slot_pres_q) begin
+              status_q <= g6lc_storamic_region_pkg::MapSlotAbsent;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (!staged_q[vi].read && !staged_q[vi].write) begin
+              status_q <= g6lc_storamic_region_pkg::MapPermission;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else if (v_off_end_q > v_slot_av_q) begin
+              status_q <= g6lc_storamic_region_pkg::MapBackingExtent;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else begin
+              prev_base_end_q <= v_base_end_q;
+              vsub <= 1'b0;
+              if (5'(vi + 1) == nreg_q) begin
+                vstate <= (nreg_q == 5'd1) ? 3'd5 : 3'd4; vi <= '0; vj <= 5'd1;
+              end else vi <= vi + 1;
+            end
+          end
+        end
+        3'd4: begin // region pair alias checks (vi, vj), 2-substep pipelined
+          if (!vsub) begin
+            v_off_end_q   <= {1'b0, staged_q[vi].offset + staged_q[vi].bytes};
+            v_off_end_j_q <= staged_q[vj].offset + staged_q[vj].bytes;
+            vsub <= 1'b1;
+          end else begin
+            if (staged_q[vi].slot == staged_q[vj].slot &&
+                staged_q[vi].offset < v_off_end_j_q &&
+                staged_q[vj].offset < v_off_end_q[63:0]) begin
+              status_q <= g6lc_storamic_region_pkg::MapBackingAlias;
+              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
+            end else begin
+              vsub <= 1'b0;
+              if (5'(vj + 1) == nreg_q) begin
+                if (5'(vi + 2) == nreg_q) vstate <= 3'd5;
+                else begin
+                  vi <= vi + 1; vj <= vi + 5'd2;
+                end
+              end else vj <= vj + 1;
+            end
+          end
         end
         3'd5: begin // commit MapOk with snapshot identities
           status_q <= g6lc_storamic_region_pkg::MapOk;
