@@ -79,14 +79,19 @@ module g6lc_net_mac_rx64 #(
                      (fifo_push_ready && meta_credit_ok);
   assign protocol_error_o = protocol_error_q;
 
-  assign cap_len_next = cap_len_q + {12'h0, s_len_i};
-  assign cap_beats_next = cap_beats_q + 16'd1;
-  assign push_len = (cap_len_next > 16'd4) ? (cap_len_next - 16'd4) : 16'd1;
-  assign push_out_beats = (push_len + 16'd7) >> 3;
-  assign push_extra = cap_beats_next != push_out_beats;
-  assign push_error = frame_error_q || (crc_next != EthernetResidue) ||
-                      (push_len < 16'd60) || (push_len > MaxFrameBytes[15:0]) ||
-                      (cap_len_next <= 16'd4);
+  // H-RL3 algebraic cancellation: collapse the 3 chained 16b adders
+  // (cap_len_q + s_len_i -> -4 -> +7) into parallel single-stage adders.
+  wire [15:0] cap_len_m4 = cap_len_q + {{12{s_len_i < 4'd4}}, (s_len_i - 4'd4)};
+  wire [15:0] cap_len_p3 = cap_len_q + {11'h0, ({1'b0, s_len_i} + 5'd3)};
+  wire        cap_gt4    = (|cap_len_q[15:3]) || (({2'b0, cap_len_q[2:0]} + {1'b0, s_len_i}) > 5'd4);
+  assign cap_len_next    = cap_len_q + {12'h0, s_len_i};
+  assign cap_beats_next  = cap_beats_q + 16'd1;
+  assign push_len        = cap_gt4 ? cap_len_m4 : 16'd1;
+  assign push_out_beats  = cap_gt4 ? {3'b0, cap_len_p3[15:3]} : 16'd1;
+  assign push_extra      = cap_beats_next != push_out_beats;
+  assign push_error      = frame_error_q || (crc_next != EthernetResidue) ||
+                           (push_len < 16'd60) || (push_len > MaxFrameBytes[15:0]) ||
+                           !cap_gt4;
 
   g6lc_net_crc32x8 i_crc (
     .clk_i(clk_i), .rst_ni(rst_ni),
