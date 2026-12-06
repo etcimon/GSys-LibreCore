@@ -207,18 +207,27 @@ module g6lc_l2_pf #(
   // and prefix-OR single-owner cross-page continuation select.
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_train_match
     logic [DLT_W-1:0] rem_s, xgap_s;
+    localparam int unsigned PG_W = LINE_BITS - PAGE_LBITS;
+    localparam int unsigned PG_CHUNKS = (PG_W + 15) / 16;
+    logic [PG_CHUNKS-1:0] xpg_eq_c, spg_eq_c;
+    for (genvar gc = 0; gc < PG_CHUNKS; gc++) begin : gen_pgeq
+      localparam int unsigned LO = gc * 16;
+      localparam int unsigned HI = ((LO + 15) < PG_W) ? (LO + 15) : (PG_W - 1);
+      assign xpg_eq_c[gc] = (tr_line_q[PAGE_LBITS + LO +: (HI - LO + 1)] == st_q[s].next_page[HI:LO]);
+      assign spg_eq_c[gc] = (tr_line_q[PAGE_LBITS + LO +: (HI - LO + 1)] == st_q[s].page[HI:LO]);
+    end
     logic             xcont_armed, xcont_pg, xcont_gap;
     assign rem_s       = DLT_W'(1 << PAGE_LBITS) - DLT_W'(st_q[s].last[PAGE_LBITS-1:0]);
     assign xgap_s      = rem_s + DLT_W'(tr_line_q[PAGE_LBITS-1:0]);
     assign xcont_armed = st_q[s].valid && (st_q[s].conf >= 2'd2) && (st_q[s].stride == DLT_W'(1));
-    assign xcont_pg    = (tr_line_q[LINE_BITS-1:PAGE_LBITS] == st_q[s].next_page);
+    assign xcont_pg    = &xpg_eq_c;
     assign xcont_gap   = (xgap_s <= DLT_W'(PF_DISTANCE + 4));
 `ifdef G6LC_MUT_PF_NO_XPAGE_CONTINUE
     assign train_xcont[s] = 1'b0;
 `else
     assign train_xcont[s] = xcont_armed && xcont_pg && xcont_gap;
 `endif
-    assign train_same[s] = st_q[s].valid && (st_q[s].page == tr_line_q[LINE_BITS-1:PAGE_LBITS]);
+    assign train_same[s] = st_q[s].valid && (&spg_eq_c);
     if (s == 0) begin : gen_xs0
       assign train_xcont_sel[0] = train_xcont[0];
     end else begin : gen_xsn
@@ -334,7 +343,20 @@ module g6lc_l2_pf #(
                               str_pcap;
     assign tr_d_s[s]        = d_s;
     assign tr_str_s[s]      = str_s;
-    assign tr_exp_next_s[s] = cur_off_s + $signed(str_s);
+    // A118 PushSelect + algebraic identity: cur_off + (cur_off - last_off) ==
+    // (cur_off << 1) - last_off, moving the late train_xcont select off the adder.
+    logic signed [DLT_W:0] exp_delta_s, exp_unit_s;
+    assign exp_delta_s      = $signed({{(DLT_W-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0], 1'b0}) -
+                              $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, st_q[s].last[PAGE_LBITS-1:0]});
+    assign exp_unit_s       = cur_off_s + $signed((DLT_W+1)'(1));
+    assign tr_exp_next_s[s] = train_xcont[s] ? axs : (STRIDE_EN ? exp_delta_s : exp_unit_s);
+    // pragma translate_off
+    always_ff @(posedge clk_i) begin
+      if (rst_ni && tr_v_q && !$isunknown({train_line, st_q[s].last, st_q[s].stride, train_xcont[s]}))
+        assert (tr_exp_next_s[s] === (cur_off_s + $signed(str_s)))
+          else $error("g6lc_l2_pf: exp_next equiv s=%0d", s);
+    end
+    // pragma translate_on
     assign tr_off_ne_s[s]   = (train_line[PAGE_LBITS-1:0] != st_q[s].last[PAGE_LBITS-1:0]);
     assign tr_arm_off_s[s]  = axs[PAGE_LBITS-1:0];
     assign tr_arm_ip_s[s]   = !(|axs[DLT_W:PAGE_LBITS]);
