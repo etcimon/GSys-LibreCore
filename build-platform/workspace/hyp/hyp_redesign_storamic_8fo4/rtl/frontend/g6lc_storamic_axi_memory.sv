@@ -238,10 +238,14 @@ module g6lc_storamic_axi_memory #(
   assign mem_tag_o            = mq.m_tag;
   assign mem_slot_o           = mq.m_slot;
 
-  // A105/A118 parallel sequence allocator + A146 byte-sliced 33-bit muxes.
+  // A105/A118/H-RL3: parallel sequence allocator with narrow 9/10-bit spans
+  // and saturation-threshold fits check (eliminates 33-bit add->add->cmp at L273).
   logic        seq_renew_ev, aw_ready_w, w_ready_w, ar_ready_w;
   logic        aw_acc_w, ar_acc_w, w_acc_w, b_ret_w, r_ret_w;
-  logic [32:0] alloc_base, aw_span33, ar_span33, aw_end_a, ar_end_only, ar_end_both;
+  logic [32:0] alloc_base, aw_end_a, ar_end_only, ar_end_both;
+  logic [8:0]  aw_span9, ar_span9;
+  logic [9:0]  both_span10;
+  logic [32:0] seq_rem_q;
   logic        aw_fits, ar_fits_after_aw, ar_fits_only, aw_admit, ar_admit;
   logic [32:0] alloc_next;
   logic [7:0]  epoch_next;
@@ -266,14 +270,18 @@ module g6lc_storamic_axi_memory #(
 
   assign aw_ok       = mem_ready_i && aw_legal;
   assign ar_ok       = mem_ready_i && ar_legal;
-  assign aw_span33   = 33'(req_i.aw.len) + 33'd1;
-  assign ar_span33   = 33'(req_i.ar.len) + 33'd1;
-  assign aw_end_a    = alloc_base + aw_span33;
-  assign ar_end_only = alloc_base + ar_span33;
-  assign ar_end_both = alloc_base + (aw_span33 + ar_span33);
-  assign aw_fits          = (aw_end_a    <= SeqLimit);
-  assign ar_fits_only     = (ar_end_only <= SeqLimit);
-  assign ar_fits_after_aw = (ar_end_both <= SeqLimit);
+  assign aw_span9    = {1'b0, req_i.aw.len} + 9'd1;
+  assign ar_span9    = {1'b0, req_i.ar.len} + 9'd1;
+  assign both_span10 = ({2'b00, req_i.aw.len} + {2'b00, req_i.ar.len}) + 10'd2;
+  assign aw_end_a    = alloc_base + {24'h0, aw_span9};
+  assign ar_end_only = alloc_base + {24'h0, ar_span9};
+  assign ar_end_both = alloc_base + {23'h0, both_span10};
+  // H-RL3 saturation guard: any span <= 512 fits automatically whenever remaining >= 1024.
+  wire [32:0] rem_eff  = seq_renew_ev ? SeqLimit : seq_rem_q;
+  wire        rem_wide = |rem_eff[32:10];
+  assign aw_fits          = rem_wide || ({1'b0, aw_span9} <= rem_eff[9:0]);
+  assign ar_fits_only     = rem_wide || ({1'b0, ar_span9} <= rem_eff[9:0]);
+  assign ar_fits_after_aw = rem_wide || (both_span10      <= rem_eff[9:0]);
   assign aw_admit         = aw_acc_w && aw_ok && aw_fits;
   assign ar_admit         = ar_acc_w && ar_ok && (aw_admit ? ar_fits_after_aw : ar_fits_only);
   assign aw_seq_assigned  = 32'(alloc_base);
@@ -293,6 +301,19 @@ module g6lc_storamic_axi_memory #(
                                  s_ar   ? ar_end_only[b +: LW] :
                                           alloc_base[b +: LW];
   end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_seq_rem
+    if (!rst_ni) seq_rem_q <= SeqLimit;
+    else         seq_rem_q <= SeqLimit - alloc_next;
+  end
+  // pragma translate_off
+  always_ff @(posedge clk_i) begin
+    if (rst_ni && service_ready_o && !$isunknown({aw_fits, ar_fits_only, ar_fits_after_aw, aw_end_a, ar_end_only, ar_end_both})) begin
+      assert (aw_fits          === (aw_end_a    <= SeqLimit)) else $error("axi_memory: aw_fits equiv");
+      assert (ar_fits_only     === (ar_end_only <= SeqLimit)) else $error("axi_memory: ar_fits_only equiv");
+      assert (ar_fits_after_aw === (ar_end_both <= SeqLimit)) else $error("axi_memory: ar_fits_after_aw equiv");
+    end
+  end
+  // pragma translate_on
 
   // A136 registered per-region derived constants (reg_end_q = base + bytes,
   // reg_delta_q = offset - base). active_map only changes on map commit, at
