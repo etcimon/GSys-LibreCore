@@ -95,7 +95,7 @@ assign present_o    = {NC{1'b1}};
     //  advertised a round-robin victim choice this structure does not have, which
     //  is misleading for anyone planning displacement handling: there is no victim
     //  to select, an install simply overwrites whatever shares the index.
-    sf_entry_t [NE-1:0] mem_q, mem_d;
+    sf_entry_t [NE-1:0] mem_q;
 
     function automatic logic [IDX_W-1:0] idx_of(input logic [ADDR_WIDTH-1:0] a);
       return a[OFF +: IDX_W];
@@ -104,116 +104,96 @@ assign present_o    = {NC{1'b1}};
       return a[ADDR_WIDTH-1 -: TAG_W];
     endfunction
 
+    localparam int unsigned TAG_CHUNKS = (TAG_W + 15) / 16;
+
     logic [IDX_W-1:0] lu_idx, al_idx, cl_idx;
     logic [TAG_W-1:0] lu_tag, al_tag, cl_tag;
 
-    // Sharer set for a newly installed entry.
-    //
-    // The filter's safety argument is that `present_o` may over-report but must
-    // never under-report: the hub uses `sf_present & ~(1 << writer)` as a write's
-    // invalidation targets, so a missing core keeps a stale line.
-    //
-    // A capacity conflict silently forgets the displaced line's sharers. That is
-    // safe for as long as the line stays untracked, because a lookup then misses
-    // and falls back to "everyone". It stops being safe the moment that line is
-    // installed again from a single core's fetch: the entry hits, reports only
-    // that core, and every other core still holding the line is skipped.
-    //
-    // An index that is still invalid has never displaced anything since reset, so
-    // the allocating core is the exact set. Installing over a DIFFERENT valid tag
-    // means this index has already forgotten at least one line, and the incoming
-    // line may be one of them, so assume every core may hold it.
-    //
-    // Cost: an index that has ever thrashed reports "everyone" for whatever line
-    // sits there, i.e. it degrades toward broadcast rather than reporting a wrong
-    // answer. The precise fix is directory-style back-invalidation on
-    // displacement (invalidate the displaced entry's sharers, so forgetting them
-    // is sound); that needs an invalidation source in the hub and is recorded as
-    // follow-up rather than bundled here.
-    logic [NC-1:0] install_present;
+    assign lu_idx = lookup_addr_i[OFF +: IDX_W];
+    assign lu_tag = lookup_addr_i[ADDR_WIDTH-1 -: TAG_W];
+    assign al_idx = alloc_addr_i[OFF +: IDX_W];
+    assign al_tag = alloc_addr_i[ADDR_WIDTH-1 -: TAG_W];
+    assign cl_idx = clear_addr_i[OFF +: IDX_W];
+    assign cl_tag = clear_addr_i[ADDR_WIDTH-1 -: TAG_W];
 
-    assign lu_idx = idx_of(lookup_addr_i);
-    assign lu_tag = tag_of(lookup_addr_i);
-    assign al_idx = idx_of(alloc_addr_i);
-    assign al_tag = tag_of(alloc_addr_i);
-    assign cl_idx = idx_of(clear_addr_i);
-    assign cl_tag = tag_of(clear_addr_i);
-    // r127: update predicates on the registered entry (see the update block).
-    logic al_hit, al_cl_same, cl_match;
-    assign al_hit     = mem_q[al_idx].valid && (mem_q[al_idx].tag == al_tag);
-    assign al_cl_same = alloc_valid_i && !al_hit && (cl_idx == al_idx);
-    assign cl_match   = al_cl_same ? (al_tag == cl_tag)
-                                   : (mem_q[cl_idx].valid && (mem_q[cl_idx].tag == cl_tag));
+    // Parallel 16-bit chunk tag equality for lookup, alloc, clear, and inv_clear
+    sf_entry_t lu_ent, al_ent, cl_ent;
+    assign lu_ent = mem_q[lu_idx];
+    assign al_ent = mem_q[al_idx];
+    assign cl_ent = mem_q[cl_idx];
+
+    logic [TAG_CHUNKS-1:0] lu_eq_c, al_eq_c, cl_eq_c, alcl_eq_c;
+    for (genvar gc = 0; gc < TAG_CHUNKS; gc++) begin : gen_teq
+      localparam int unsigned LO = gc * 16;
+      localparam int unsigned HI = ((LO + 15) < TAG_W) ? (LO + 15) : (TAG_W - 1);
+      assign lu_eq_c[gc]   = (lu_ent.tag[HI:LO] == lu_tag[HI:LO]);
+      assign al_eq_c[gc]   = (al_ent.tag[HI:LO] == al_tag[HI:LO]);
+      assign cl_eq_c[gc]   = (cl_ent.tag[HI:LO] == cl_tag[HI:LO]);
+      assign alcl_eq_c[gc] = (al_tag[HI:LO]     == cl_tag[HI:LO]);
+    end
+
+    wire lu_hit     = lookup_valid_i && lu_ent.valid && (&lu_eq_c);
+    wire al_hit     = al_ent.valid && (&al_eq_c);
+    wire al_cl_same = alloc_valid_i && !al_hit && (cl_idx == al_idx);
+    wire cl_match   = al_cl_same ? (&alcl_eq_c) : (cl_ent.valid && (&cl_eq_c));
 
     // Combinational lookup
-    always_comb begin
-      present_o    = {NC{1'b1}};  // safe default: snoop everyone
-      lookup_hit_o = 1'b0;
-      overapprox_o = 1'b1;
-      if (lookup_valid_i && mem_q[lu_idx].valid && mem_q[lu_idx].tag == lu_tag) begin
-        present_o    = mem_q[lu_idx].present;
-        lookup_hit_o = 1'b1;
-        overapprox_o = 1'b0;
+    assign present_o    = lu_hit ? lu_ent.present : {NC{1'b1}};
+    assign lookup_hit_o = lu_hit;
+    assign overapprox_o = !lu_hit;
+
+    // Pre-decode per-core inv_clear index & tag match in parallel
+    logic [NC-1:0][IDX_W-1:0] inv_idx_v;
+    logic [NC-1:0]            inv_hit_v;
+    for (genvar c = 0; c < NC; c++) begin : gen_inv_dec
+      logic [IDX_W-1:0] ci;
+      logic [TAG_W-1:0] ct;
+      logic [TAG_CHUNKS-1:0] ieq;
+      assign ci = inv_clear_addr_i[c][OFF +: IDX_W];
+      assign ct = inv_clear_addr_i[c][ADDR_WIDTH-1 -: TAG_W];
+      for (genvar gc = 0; gc < TAG_CHUNKS; gc++) begin : gen_ieq
+        localparam int unsigned LO = gc * 16;
+        localparam int unsigned HI = ((LO + 15) < TAG_W) ? (LO + 15) : (TAG_W - 1);
+        assign ieq[gc] = (mem_q[ci].tag[HI:LO] == ct[HI:LO]);
       end
+      assign inv_idx_v[c] = ci;
+      assign inv_hit_v[c] = inv_clear_valid_i[c] && !inv_clear_all_i[c] && mem_q[ci].valid && (&ieq);
     end
 
-    // An entry whose sharers have all been cleared stays VALID with an empty
-    // set: its index may still have forgotten displaced lines, and only a
-    // valid entry makes a later install of a different tag report everyone.
-    // (Invalidating it, as the single clear port used to, would let such a
-    // line come back as precise.)
-    always_comb begin
-      mem_d = mem_q;
-      install_present = '0;
+    wire [NC-1:0] alloc_core_oh = (NC'(1'b1) << alloc_core_i);
+    wire [NC-1:0] clear_core_oh = (NC'(1'b1) << clear_core_i);
 
-      if (clear_all_i) begin
-        for (int unsigned i = 0; i < NE; i++) mem_d[i].valid = 1'b0;
-      end else begin
-        // Delivered invalidations first, so a same-cycle allocation by the
-        // same core (a refetch of the line) wins and its bit survives.
-        for (int unsigned c = 0; c < NC; c++) begin
-          if (inv_clear_valid_i[c]) begin
-            if (inv_clear_all_i[c]) begin
-              for (int unsigned i = 0; i < NE; i++) mem_d[i].present[c] = 1'b0;
-            end else if (mem_q[idx_of(inv_clear_addr_i[c])].valid &&
-                         mem_q[idx_of(inv_clear_addr_i[c])].tag == tag_of(inv_clear_addr_i[c])) begin
-              mem_d[idx_of(inv_clear_addr_i[c])].present[c] = 1'b0;
-            end
-          end
-        end
-        // Alloc / update presence
-        // r127: the tag tests read the registered entry. The invalidation
-        // clears above write only presence bits, so the alloc test is on
-        // mem_q; the clear test sees an entry this same cycle's install
-        // rewrote as "valid with al_tag" (al_cl_same), otherwise mem_q.
-        // Same decisions as the former reads of mem_d, without chaining
-        // the three updates through the entry's valid/tag next state.
-        if (alloc_valid_i) begin
-          if (al_hit) begin
-            mem_d[al_idx].present[alloc_core_i] = 1'b1;
-          end else begin
-            // Install (replace on conflict — over-approx until refilled)
-            if (mem_q[al_idx].valid) install_present = {NC{1'b1}};
-            mem_d[al_idx].valid                 = 1'b1;
-            mem_d[al_idx].tag                   = al_tag;
-            mem_d[al_idx].present               = install_present;
-            mem_d[al_idx].present[alloc_core_i] = 1'b1;
-          end
-        end
-        // Clear one core's presence
-        if (clear_valid_i) begin
-          if (cl_match) begin
-            mem_d[cl_idx].present[clear_core_i] = 1'b0;
-          end
-        end
+    // Row-local per-entry always_ff (A135: eliminates monolithic mem_d = mem_q
+    // and nested for(c)/for(i) loops while preserving exact priority:
+    // clear_all > inv_clear > alloc > clear).
+    for (genvar gi = 0; gi < NE; gi++) begin : gen_sf_ent
+      logic [NC-1:0] inv_clr_mask;
+      for (genvar c = 0; c < NC; c++) begin : gen_icm
+        assign inv_clr_mask[c] = inv_clear_valid_i[c] &&
+            (inv_clear_all_i[c] || (inv_hit_v[c] && (inv_idx_v[c] == IDX_W'(gi))));
       end
-    end
+      wire is_al_row = alloc_valid_i && (al_idx == IDX_W'(gi));
+      wire is_cl_row = clear_valid_i && cl_match && (cl_idx == IDX_W'(gi));
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        mem_q <= '{default: '0};
-      end else begin
-        mem_q <= mem_d;
+      wire [NC-1:0] pres_after_inv = mem_q[gi].present & ~inv_clr_mask;
+      wire [NC-1:0] pres_after_al  = is_al_row
+          ? (al_hit ? (pres_after_inv | alloc_core_oh)
+                    : ((al_ent.valid ? {NC{1'b1}} : '0) | alloc_core_oh))
+          : pres_after_inv;
+      wire [NC-1:0] pres_next      = is_cl_row ? (pres_after_al & ~clear_core_oh) : pres_after_al;
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sf_row
+        if (!rst_ni) begin
+          mem_q[gi] <= '0;
+        end else if (clear_all_i) begin
+          mem_q[gi].valid <= 1'b0;
+        end else begin
+          if (is_al_row && !al_hit) begin
+            mem_q[gi].valid <= 1'b1;
+            mem_q[gi].tag   <= al_tag;
+          end
+          mem_q[gi].present <= pres_next;
+        end
       end
     end
 
