@@ -933,3 +933,20 @@ the hyp8 sims compile. Key facts:
   tie-off at ariane_peripherals.sv:111 covers bits 11+ while the net block also
   drives bit 11) whenever InclG6lcNet=1 — the hyp sims are unaffected (they do
   not compile ariane_peripherals).
+- 2026-12-06 netvalidate-v2 rebuild: three firmware defects found and fixed after
+  the first bun-in-guest sim stalled silent at the kernel handoff:
+  (1) FDT/initrd memory collision - the OpenSBI FDT copy target 0x82200000 sat
+      inside the appended initrd span (0x816dc000-0x855a6240), corrupting ~8K of
+      cpio data at 11.3MB into the archive. Fix: FDT_ADDR=0x88000000 explicit.
+  (2) DROP_EXTERNAL_INITRD was explicitly forced to 0 when EXT_INITRD was set
+      (build_netprobe_fw.sh line 74) - exactly backwards, since the injection
+      prepends rather than replaces. Stale duplicate linux,initrd-start/end
+      properties survived in /chosen. Fixed in the builder.
+  (3) QUIET_BOOT=1 implied EARLYCON=0, so the kernel had no output channel
+      until/unless the serial console probed - total boot blindness. Driver now
+      exports EARLYCON=1 explicitly.
+  Also: the first bun-rootfs.cpio was malformed (hand-rolled writer produced a
+  corrupt first entry, empty name, namesize=1) and missing libicudata.so.74 +
+  libgcc_s.so.1 (BFS sed extraction broke in transport escaping). Rebuilt with
+  the system cpio tool: 63MB, verified with cpio -it, qemu smoke-tested.
+  netvalidate v2 launched 03:39 pid 3399743 max-cycles=400M.
