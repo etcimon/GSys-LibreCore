@@ -640,20 +640,26 @@ module g6lc_peripherals #(
       `AXI_ASSIGN_FROM_RESP(ethernet, net_slv_resp)
 
       if (NetDataWidth == 64) begin : gen_wide_net_endpoint
+        localparam int unsigned EpPhyMode =
+            (NetSerialLoopback || NetGearboxLoopback) ? 4 :
+            (NetPcsLoopback ? 3 : (NetXgmiiLoopback ? 2 : 0));
         logic [NetNumPorts-1:0] ep_tx_valid, ep_tx_ready, ep_tx_sof, ep_tx_eof;
         logic [NetNumPorts-1:0] ep_rx_valid, ep_rx_ready, ep_rx_sof, ep_rx_eof;
         logic [NetNumPorts*64-1:0] ep_tx_data, ep_rx_data;
         logic [NetNumPorts*4-1:0] ep_tx_len, ep_rx_len;
         logic [NetNumPorts-1:0] ep_link_up;
+        logic [NetNumPorts-1:0] ep_pcs_hi_ber, ep_pma_tx_ovf, ep_pma_tx_udf;
+        logic [NetNumPorts-1:0] ep_pma_rx_bit_ovf, ep_pma_rx_blk_ovf, ep_pma_rx_cc_udf;
 
         g6lc_net_soc_ep64 #(
           .NumPorts(NetNumPorts), .QueueDepth(256), .SpeedMbps(NetSpeedMbps), .PortSpeedMbps(NetPortSpeedMbps), .Mtu(1500),
+          .PhyMode(EpPhyMode),
           .LoopbackEn(!(NetXgmiiLoopback || NetPcsLoopback || NetGearboxLoopback || NetSerialLoopback)),
           .DeviceFeatures(NetDeviceFeatures), .CacheInvalEn(NetCacheInvalEn), .MacBase(NetMacBase), .InvalLineBytes(16)
         ) i_g6lc_net (
           .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(1'b0), .link_up_i(ep_link_up),
-          .pcs_hi_ber_i('0), .pma_tx_overflow_i('0), .pma_tx_underflow_i('0),
-          .pma_rx_bit_overflow_i('0), .pma_rx_block_overflow_i('0), .pma_rx_cc_underflow_i('0),
+          .pcs_hi_ber_i(ep_pcs_hi_ber), .pma_tx_overflow_i(ep_pma_tx_ovf), .pma_tx_underflow_i(ep_pma_tx_udf),
+          .pma_rx_bit_overflow_i(ep_pma_rx_bit_ovf), .pma_rx_block_overflow_i(ep_pma_rx_blk_ovf), .pma_rx_cc_underflow_i(ep_pma_rx_cc_udf),
           .net_slv_req_i(net_slv_req), .net_slv_resp_o(net_slv_resp),
           .dma_req_o(net_dma_req_o), .dma_resp_i(net_dma_resp_i),
           .inval_valid_o(net_inval_valid_o), .inval_addr_o(net_inval_addr_o),
@@ -737,6 +743,10 @@ module g6lc_peripherals #(
                 logic        gbx_rx_valid;
                 logic        gbx_block_lock;
                 logic        pcs_rx_block_lock;
+                logic        pcs_hi_ber_phy;
+                logic        pma_tx_ovf_phy, pma_tx_udf_phy;
+                logic        pma_rx_bit_ovf_phy, pma_rx_blk_ovf_phy, pma_rx_cc_udf_phy;
+                logic [1:0]  pcs_hi_ber_sync_q;
                 wire         gbx_pma_clk = NetSerialLoopback ? serial_pma_clk : net_pma_clk_i;
 
                 // The packet gate follows the receive PCS channel lock, not
@@ -745,12 +755,23 @@ module g6lc_peripherals #(
                 // the idle-gated state.
                 assign xgmii_link_up_phy = gbx_block_lock && pcs_rx_block_lock;
 
+                always_ff @(posedge clk_i or negedge rst_ni) begin
+                  if (!rst_ni) pcs_hi_ber_sync_q <= '0;
+                  else pcs_hi_ber_sync_q <= {pcs_hi_ber_sync_q[0], pcs_hi_ber_phy};
+                end
+                assign ep_pcs_hi_ber[net_xg_port] = pcs_hi_ber_sync_q[1];
+                assign ep_pma_tx_ovf[net_xg_port] = pma_tx_ovf_phy;
+                assign ep_pma_tx_udf[net_xg_port] = pma_tx_udf_phy;
+                assign ep_pma_rx_bit_ovf[net_xg_port] = pma_rx_bit_ovf_phy;
+                assign ep_pma_rx_blk_ovf[net_xg_port] = pma_rx_blk_ovf_phy;
+                assign ep_pma_rx_cc_udf[net_xg_port] = pma_rx_cc_udf_phy;
+
                 g6lc_net_pcs64_gearbox_tx i_pcs_gbx_tx (
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
                   .payload_i(pcs_scr_data), .hdr_i(pcs_scr_hdr),
-                  .valid_i(1'b1), .ready_o(), .overflow_o(),
+                  .valid_i(1'b1), .ready_o(), .overflow_o(pma_tx_ovf_phy),
                   .pma_clk_i(gbx_pma_clk), .pma_rst_ni(rst_ni),
-                  .pma_data_o(gbx_tx_pma_data), .pma_valid_o(gbx_tx_pma_valid), .underflow_o()
+                  .pma_data_o(gbx_tx_pma_data), .pma_valid_o(gbx_tx_pma_valid), .underflow_o(pma_tx_udf_phy)
                 );
 
                 if (NetSerialLoopback) begin : gen_serial_medium
@@ -768,32 +789,43 @@ module g6lc_peripherals #(
                 g6lc_net_pcs64_gearbox_rx i_pcs_gbx_rx (
                   .pma_clk_i(gbx_pma_clk), .pma_rst_ni(rst_ni),
                   .pma_data_i(gbx_rx_pma_data), .pma_valid_i(gbx_rx_pma_valid),
-                  .bit_overflow_o(),
+                  .bit_overflow_o(pma_rx_bit_ovf_phy),
                   .blk_clk_i(phy_clk), .blk_rst_ni(rst_ni),
                   .block_lock_o(gbx_block_lock), .payload_o(gbx_rx_data), .hdr_o(gbx_rx_hdr),
-                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o(), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o()
+                  .valid_o(gbx_rx_valid), .ready_i(1'b1), .block_overflow_o(pma_rx_blk_ovf_phy), .clockcomp_drop_o(), .clockcomp_insert_o(), .clockcomp_underflow_o(pma_rx_cc_udf_phy)
                 );
 
                 g6lc_net_pcs64_rx_channel #(.InputDescrambled(1'b1)) i_pcs_rx_channel (
                   .clk_i(phy_clk), .rst_ni(rst_ni),
                   .rx_data_i(gbx_rx_data), .rx_hdr_i(gbx_rx_hdr), .rx_valid_i(gbx_rx_valid),
                   .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                  .bad_block_o(), .block_lock_o(pcs_rx_block_lock), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+                  .bad_block_o(), .block_lock_o(pcs_rx_block_lock), .slip_o(), .hi_ber_o(pcs_hi_ber_phy), .invalid_window_count_o()
                 );
               end else begin : gen_pcs_direct_loop
                 assign xgmii_link_up_phy = 1'b1;
+                assign ep_pma_tx_ovf[net_xg_port] = 1'b0;
+                assign ep_pma_tx_udf[net_xg_port] = 1'b0;
+                assign ep_pma_rx_bit_ovf[net_xg_port] = 1'b0;
+                assign ep_pma_rx_blk_ovf[net_xg_port] = 1'b0;
+                assign ep_pma_rx_cc_udf[net_xg_port] = 1'b0;
 
                 g6lc_net_pcs64_rx_channel i_pcs_rx_channel (
                   .clk_i(phy_clk), .rst_ni(rst_ni),
                   .rx_data_i(pcs_scr_data), .rx_hdr_i(pcs_scr_hdr), .rx_valid_i(1'b1),
                   .xgmii_rxd_o(xgmii_rx_wire_d), .xgmii_rxc_o(xgmii_rx_wire_c),
-                  .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(), .invalid_window_count_o()
+                  .bad_block_o(), .block_lock_o(), .slip_o(), .hi_ber_o(ep_pcs_hi_ber[net_xg_port]), .invalid_window_count_o()
                 );
               end
             end else begin : gen_xgmii_direct_loop
               assign xgmii_link_up_phy = 1'b1;
               assign xgmii_rx_wire_d = xgmii_wire_d;
               assign xgmii_rx_wire_c = xgmii_wire_c;
+              assign ep_pcs_hi_ber[net_xg_port] = 1'b0;
+              assign ep_pma_tx_ovf[net_xg_port] = 1'b0;
+              assign ep_pma_tx_udf[net_xg_port] = 1'b0;
+              assign ep_pma_rx_bit_ovf[net_xg_port] = 1'b0;
+              assign ep_pma_rx_blk_ovf[net_xg_port] = 1'b0;
+              assign ep_pma_rx_cc_udf[net_xg_port] = 1'b0;
             end
 
             g6lc_net_xgmii_rx i_xgmii_rx (
@@ -808,6 +840,12 @@ module g6lc_peripherals #(
           end
         end else begin : gen_stream_loopback_ties
           assign ep_link_up = '1;
+          assign ep_pcs_hi_ber = '0;
+          assign ep_pma_tx_ovf = '0;
+          assign ep_pma_tx_udf = '0;
+          assign ep_pma_rx_bit_ovf = '0;
+          assign ep_pma_rx_blk_ovf = '0;
+          assign ep_pma_rx_cc_udf = '0;
           assign ep_tx_ready = '0;
           assign ep_rx_valid = '0;
           assign ep_rx_data = '0;

@@ -96,9 +96,11 @@ module g6lc_net_txq #(
   logic [PlPtrW-1:0] pl_wptr_q, pl_rptr_q;
   logic [PlPtrW:0] pl_count_q;
   logic pl_full, payload_read_fire, payload_read_rsp;
+  logic [2:0] wr_outstanding_q;
 
   wire desc_fire = mem_req_valid_o && mem_req_ready_i && !mem_req_write_o;
   wire wr_fire   = mem_req_valid_o && mem_req_ready_i && mem_req_write_o;
+  wire wr_rsp    = mem_rsp_valid_i && (wr_outstanding_q != 3'd0);
   wire [15:0] used_idx_next = used_idx_q + 16'd1;
 
   assign pl_full = pl_count_q == PayloadDepthCount;
@@ -379,6 +381,7 @@ module g6lc_net_txq #(
       csum_start_q <= 16'h0;
       csum_offset_q <= 16'h0;
       csum_started_q <= 1'b0;
+      wr_outstanding_q <= 3'd0;
       notify_clear_o <= 1'b0;
     end else begin
       notify_clear_o <= 1'b0;
@@ -393,6 +396,11 @@ module g6lc_net_txq #(
         2'b10: pl_count_q <= pl_count_q + 1'b1;
         2'b01: pl_count_q <= pl_count_q - 1'b1;
         default: pl_count_q <= pl_count_q;
+      endcase
+      unique case ({wr_fire, wr_rsp})
+        2'b10: wr_outstanding_q <= wr_outstanding_q + 3'd1;
+        2'b01: wr_outstanding_q <= wr_outstanding_q - 3'd1;
+        default: wr_outstanding_q <= wr_outstanding_q;
       endcase
       if (!enable_i) begin
         state_q <= S_IDLE;
@@ -410,6 +418,7 @@ module g6lc_net_txq #(
         pl_wptr_q <= '0;
         pl_rptr_q <= '0;
         pl_count_q <= '0;
+        wr_outstanding_q <= 3'd0;
         fault_q <= 1'b0;
         drop_q <= 1'b0;
         virtio_flags_q <= 8'h0;
@@ -616,10 +625,11 @@ module g6lc_net_txq #(
         end
 
         // The interrupt-visible used-ring update is not complete at request
-        // acceptance. Wait for the serialized write completion before raising
-        // the used event so payload, element, index, interrupt and cache
-        // invalidation ordering are all enforced by the DMA path.
-        S_PUB_WAIT: if (mem_rsp_valid_i) state_q <= S_DONE;
+        // acceptance. Wait for every published write completion (including
+        // S_PUB_IDX) before raising the used event so payload, element, index,
+        // interrupt and cache invalidation ordering are all enforced by DMA.
+        S_PUB_WAIT: if ((wr_outstanding_q == 3'd0) ||
+                        ((wr_outstanding_q == 3'd1) && mem_rsp_valid_i)) state_q <= S_DONE;
 
         S_DONE: begin
           // Completion of one batch entry is also the start of the next

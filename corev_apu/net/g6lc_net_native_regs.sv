@@ -82,13 +82,14 @@ module g6lc_net_native_regs #(
   assign offset = 12'(addr_i - NativeBase);
   assign port_offset = offset - 12'(PortStatusBase);
   assign counter_range = offset >= PortStatusBase &&
-                         32'(counter_port) < 32'(NumPorts);
+                         ({20'h0, (port_offset >> 5)} < 32'(NumPorts));
   assign counter_port = PortIdxBits'(port_offset >> 5);
   assign counter_reg = 5'(port_offset[4:0]);
   assign completion_port = PortIdxBits'((offset - 12'h030) >> 3);
   assign counter_speed = PortSpeedMbps[counter_port*32 +: 32];
   assign completion_range = offset >= 12'h030 && offset < 12'h070 &&
-                            32'(completion_port) < 32'(NumPorts) && offset[1:0] == 2'b00;
+                            ({20'h0, ((offset - 12'h030) >> 3)} < 32'(NumPorts)) &&
+                            offset[1:0] == 2'b00;
   assign ctrl_write = req_i && we_i && in_window && offset == 12'h028;
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
 

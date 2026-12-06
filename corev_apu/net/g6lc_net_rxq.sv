@@ -83,9 +83,12 @@ module g6lc_net_rxq #(
   logic [63:0] write_raw_addr_q;
   logic [63:0] write_batch_data;
   logic [7:0] write_batch_strb;
+  logic [5:0] wr_outstanding_q;
   integer wsl;
 
   wire req_fire = mem_req_valid_o && mem_req_ready_i;
+  wire wr_req_fire = req_fire && mem_req_write_o;
+  wire wr_rsp_fire = mem_rsp_valid_i && (wr_outstanding_q != 6'd0);
   wire [15:0] used_idx_next = used_idx_q + 16'd1;
   wire [15:0] pkt_used_len = pkt_len_q + 16'd12;
   assign busy_o = state_q != S_IDLE || capture_active_q || packet_pending_q;
@@ -308,7 +311,7 @@ module g6lc_net_rxq #(
         mem_len_o = 3'd2;
       end
       S_DADDR_REQ: begin
-        mem_req_valid_o = 1'b1;
+        mem_req_valid_o = (wr_outstanding_q == 6'd0);
         mem_addr_o = desc_base_i + (64'(desc_idx_q) << 4);
         mem_len_o = 3'd0;
       end
@@ -353,6 +356,20 @@ module g6lc_net_rxq #(
     endcase
   end
 
+  wire [63:0] next_write_addr = write_addr_q + 64'(write_len_q);
+  wire [31:0] next_write_left = write_left_q - 32'(write_len_q);
+  wire [15:0] next_write_seq  = write_seq_q + 16'(write_len_q);
+  wire [2:0]  rx_buf_count_next = rx_buf_count_q + (pram_read_valid ? 3'd1 : 3'd0) -
+                                  (rx_write_pop ? 3'd1 : 3'd0);
+  wire [15:0] next_pidx = next_write_seq - 16'd12;
+  wire [2:0]  next_req_words = (next_pidx[2:0] == 3'd0) ? 3'd1 : 3'd2;
+  wire        can_stream_next8 = !fault_chain_q &&
+                                 (next_write_addr[2:0] == 3'd0) &&
+                                 (next_write_left >= 32'd8) &&
+                                 (next_write_seq >= 16'd12) &&
+                                 ({1'b0, next_write_seq} + 17'd8 <= {1'b0, pkt_used_len}) &&
+                                 (rx_buf_count_next >= next_req_words);
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= S_IDLE;
@@ -379,9 +396,15 @@ module g6lc_net_rxq #(
       fault_q <= 1'b0;
       fault_chain_q <= 1'b0;
       write_raw_addr_q <= 64'h0;
+      wr_outstanding_q <= 6'd0;
       notify_clear_o <= 1'b0;
     end else begin
       notify_clear_o <= 1'b0;
+      unique case ({wr_req_fire, wr_rsp_fire})
+        2'b10: wr_outstanding_q <= wr_outstanding_q + 6'd1;
+        2'b01: wr_outstanding_q <= wr_outstanding_q - 6'd1;
+        default: wr_outstanding_q <= wr_outstanding_q;
+      endcase
       if (!enable_i) begin
         state_q <= S_IDLE;
         last_avail_q <= 16'h0;
@@ -397,6 +420,7 @@ module g6lc_net_rxq #(
         write_len_q <= 4'h0;
         fault_q <= 1'b0;
         fault_chain_q <= 1'b0;
+        wr_outstanding_q <= 6'd0;
       end else unique case (state_q)
         S_IDLE: begin
           fault_chain_q <= 1'b0;
@@ -514,10 +538,16 @@ module g6lc_net_rxq #(
         end
 
         S_WRITE_REQ: if (req_fire && mem_req_write_o) begin
-          write_addr_q <= write_addr_q + 64'(write_len_q);
-          write_left_q <= write_left_q - 32'(write_len_q);
-          write_seq_q <= write_seq_q + 16'(write_len_q);
-          state_q <= S_CHAIN;
+          write_addr_q <= next_write_addr;
+          write_left_q <= next_write_left;
+          write_seq_q <= next_write_seq;
+          if (can_stream_next8) begin
+            write_len_q <= 4'd8;
+            write_raw_addr_q <= next_write_addr;
+            state_q <= S_WRITE_REQ;
+          end else begin
+            state_q <= S_CHAIN;
+          end
         end
 
         S_PUB_ID: if (req_fire && mem_req_write_o) state_q <= S_PUB_LEN;
@@ -531,10 +561,11 @@ module g6lc_net_rxq #(
         end
 
         // The interrupt-visible used-ring update is not complete at request
-        // acceptance. Wait for the serialized write completion before raising
-        // the used event so payload, element, index, interrupt and cache
-        // invalidation ordering are all enforced by the DMA path.
-        S_PUB_WAIT: if (mem_rsp_valid_i) state_q <= S_DONE;
+        // acceptance. Wait for every outstanding write (including S_PUB_IDX)
+        // to complete before raising the used event so payload, element, index,
+        // interrupt and cache invalidation ordering are all enforced by DMA.
+        S_PUB_WAIT: if ((wr_outstanding_q == 6'd0) ||
+                        ((wr_outstanding_q == 6'd1) && mem_rsp_valid_i)) state_q <= S_DONE;
 
         S_DONE: state_q <= S_IDLE;
         default: state_q <= S_IDLE;

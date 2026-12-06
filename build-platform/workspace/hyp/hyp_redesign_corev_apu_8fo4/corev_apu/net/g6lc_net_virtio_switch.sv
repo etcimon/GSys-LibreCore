@@ -64,7 +64,7 @@ module g6lc_net_virtio_switch #(
 
   assign rel_addr = addr_i - VirtioBase;
   assign slot = rel_addr[11:9];
-  assign slot_valid = addr_i >= VirtioBase && slot < NumPorts[2:0] &&
+  assign slot_valid = addr_i >= VirtioBase && ({1'b0, slot} < 4'(NumPorts)) &&
                       rel_addr < 16'(NumPorts * StrideBytes);
   assign rvalid_o = req_i;
   assign error_o = req_i && !slot_valid;

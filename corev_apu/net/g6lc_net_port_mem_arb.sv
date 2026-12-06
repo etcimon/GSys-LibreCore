@@ -9,7 +9,8 @@
 
 module g6lc_net_port_mem_arb #(
   parameter integer NumPorts = 1,
-  parameter integer ReadDepth = 8
+  parameter integer ReadDepth = 8,
+  parameter integer BurstHold = 4
 ) (
   input  logic clk_i,
   input  logic rst_ni,
@@ -38,36 +39,70 @@ module g6lc_net_port_mem_arb #(
   localparam integer Sw = (NumPorts > 1) ? $clog2(NumPorts) : 1;
   localparam integer PtrW = (ReadDepth > 1) ? $clog2(ReadDepth) : 1;
   localparam logic [PtrW:0] ReadDepthCount = (PtrW+1)'(ReadDepth);
+  localparam logic [3:0] BurstHoldCount = 4'(BurstHold);
 
   logic [Sw-1:0] turn_q;
+  logic [Sw-1:0] last_port_q;
+  logic          last_write_q;
+  logic [63:0]   last_addr_q;
+  logic [3:0]    burst_cnt_q;
   logic [Sw-1:0] owner_q [ReadDepth];
   logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
   logic [PtrW:0] rd_count_q;
   logic [Sw-1:0] sel;
   logic sel_valid, sel_write, fire, read_fire, write_fire, read_rsp, write_rsp, read_full, write_full;
+  logic hold_eligible, prefer_write, prefer_read;
   logic [Sw-1:0] wr_owner_q [ReadDepth];
   logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
   logic [PtrW:0] wr_count_q;
+
+  assign read_full = rd_count_q == ReadDepthCount;
+  assign write_full = wr_count_q == ReadDepthCount;
+  assign prefer_write = (wr_count_q != 0) && (rd_count_q == 0);
+  assign prefer_read  = (rd_count_q != 0) && (wr_count_q == 0);
+  assign hold_eligible = (BurstHold > 1) && (burst_cnt_q != 4'd0) &&
+                         (burst_cnt_q < BurstHoldCount) &&
+                         req_valid_i[last_port_q] &&
+                         (req_write_i[last_port_q] == last_write_q) &&
+                         ((last_write_q && !write_full) || (!last_write_q && !read_full)) &&
+                         (addr_i[last_port_q*64 +: 64] == (last_addr_q + 64'd8));
 
   always_comb begin
     sel = '0;
     sel_valid = 1'b0;
     sel_write = 1'b0;
-    for (int off = 0; off < NumPorts; off++) begin
-      int idx;
-      idx = (int'(turn_q) + off) % NumPorts;
-      if (!sel_valid && req_valid_i[idx] &&
-          ((req_write_i[idx] && !write_full) ||
-           (!req_write_i[idx] && !read_full))) begin
-        sel = Sw'(idx);
-        sel_valid = 1'b1;
-        sel_write = req_write_i[idx];
+    if (hold_eligible) begin
+      sel = last_port_q;
+      sel_valid = 1'b1;
+      sel_write = last_write_q;
+    end else begin
+      if (prefer_write || prefer_read) begin
+        for (int off = 0; off < NumPorts; off++) begin
+          int idx;
+          idx = (int'(turn_q) + off) % NumPorts;
+          if (!sel_valid && req_valid_i[idx] &&
+              ((prefer_write && req_write_i[idx] && !write_full) ||
+               (prefer_read && !req_write_i[idx] && !read_full))) begin
+            sel = Sw'(idx);
+            sel_valid = 1'b1;
+            sel_write = req_write_i[idx];
+          end
+        end
+      end
+      for (int off = 0; off < NumPorts; off++) begin
+        int idx;
+        idx = (int'(turn_q) + off) % NumPorts;
+        if (!sel_valid && req_valid_i[idx] &&
+            ((req_write_i[idx] && !write_full) ||
+             (!req_write_i[idx] && !read_full))) begin
+          sel = Sw'(idx);
+          sel_valid = 1'b1;
+          sel_write = req_write_i[idx];
+        end
       end
     end
   end
 
-  assign read_full = rd_count_q == ReadDepthCount;
-  assign write_full = wr_count_q == ReadDepthCount;
   assign mem_req_valid_o = sel_valid;
   assign mem_req_write_o = sel_write;
   assign mem_addr_o = addr_i[sel*64 +: 64];
@@ -103,6 +138,10 @@ module g6lc_net_port_mem_arb #(
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       turn_q <= '0;
+      last_port_q <= '0;
+      last_write_q <= 1'b0;
+      last_addr_q <= 64'h0;
+      burst_cnt_q <= 4'd0;
       rd_wptr_q <= '0;
       rd_rptr_q <= '0;
       rd_count_q <= '0;
@@ -112,6 +151,13 @@ module g6lc_net_port_mem_arb #(
     end else begin
       if (fire) begin
         turn_q <= (sel == Sw'(NumPorts-1)) ? '0 : sel + 1'b1;
+        last_port_q <= sel;
+        last_write_q <= sel_write;
+        last_addr_q <= mem_addr_o;
+        if (hold_eligible) burst_cnt_q <= burst_cnt_q + 4'd1;
+        else burst_cnt_q <= 4'd1;
+      end else if (!sel_valid) begin
+        burst_cnt_q <= 4'd0;
       end
       if (read_fire) begin
         owner_q[rd_wptr_q] <= sel;
