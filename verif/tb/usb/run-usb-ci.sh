@@ -81,4 +81,13 @@ run tb_g6lc_xhci "$ROOT/corev_apu/usb/g6lc_xhci.sv" "$ROOT/corev_apu/usb/g6lc_xh
 
 run tb_g6lc_usb_subsystem "$ROOT/corev_apu/usb/g6lc_usb_subsystem.sv" "$ROOT/corev_apu/usb/g6lc_xhci.sv" "$ROOT/corev_apu/usb/g6lc_xhci_regs.sv" "$ROOT/corev_apu/usb/g6lc_xhci_ring_walk.sv" "$ROOT/corev_apu/usb/g6lc_xhci_cmd.sv" "$ROOT/corev_apu/usb/g6lc_xhci_slot.sv" "$ROOT/corev_apu/usb/g6lc_xhci_irq.sv" "$ROOT/corev_apu/usb/g6lc_xhci_portsc.sv" "$ROOT/corev_apu/usb/g6lc_usb2_link.sv" "$ROOT/verif/tb/usb/tb_g6lc_usb_subsystem.sv"
 
+# AXI attach composition: requires Verilator (g6lc_net_dma_axi uses
+# `parameter type`, unsupported by Icarus). Gated on availability so the
+# Icarus-only cohort still runs everywhere.
+if command -v verilator >/dev/null 2>&1; then
+  run_vlt tb_g6lc_usb_pcie_attach     "$ROOT/verif/tb/usb/g6lc_attach_axi_pkg.sv"     "$ROOT/corev_apu/src/g6lc_usb_pcie_attach.sv"     "$ROOT/corev_apu/net/g6lc_net_axi_slave32.sv"     "$ROOT/corev_apu/net/g6lc_net_dma_axi.sv"     "$ROOT/corev_apu/usb/g6lc_usb_subsystem.sv"     "$ROOT/corev_apu/usb/g6lc_xhci.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_regs.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_ring_walk.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_cmd.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_slot.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_irq.sv"     "$ROOT/corev_apu/usb/g6lc_usb2_link.sv"     "$ROOT/corev_apu/usb/g6lc_usb_dma_adapt.sv"     "$ROOT/corev_apu/usb/g6lc_xhci_portsc.sv"     "$ROOT/corev_apu/pcie/g6lc_pcie_rc_subsystem.sv"     "$ROOT/corev_apu/pcie/g6lc_pcie_rc.sv"     "$ROOT/corev_apu/pcie/g6lc_pcie_ep.sv"     "$ROOT/corev_apu/pcie/g6lc_pcie_msi_irq.sv"     "$ROOT/verif/tb/usb/tb_g6lc_usb_pcie_attach.sv"
+else
+  echo "SKIP tb_g6lc_usb_pcie_attach (verilator not available)"
+fi
+
 echo "USB-CI DONE"
