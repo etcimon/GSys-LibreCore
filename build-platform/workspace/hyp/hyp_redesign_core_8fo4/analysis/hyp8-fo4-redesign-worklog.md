@@ -253,3 +253,35 @@ and run the 4-port NET4P marker sequence. Pipeline replication notes: kernel bui
 build_minlinux_netprobe.sh uses `make tinyconfig` + scripts/config overrides (tinyconfig is WHY FPU
 was missing â€” tinyconfig disables it); the correct upstream fix is adding `-e FPU` to the cfg line
 in build_minlinux_netprobe.sh ~line 204 for future witness builds.
+
+
+## Evidence-DB crash-pattern analysis (post-fix confirmation)
+
+Quantitative query across the ingested run database (`/tmp/probe_evidence.db` on
+ovh_calltorch; 285 runs, 306 boot events, 955 initcalls, 14 crashes, 20 markers):
+
+- All 14 crash records belong to pre-fix runs. Zero crash entries exist for any
+  `*-fixed` or `*-fpu` witness. The kernel-crash classes in the historical record:
+  1. `parameq+0x2a` early-boot paging crash at badaddr `6088a801f3c080e7`
+     (bootwitness-1cpu/miswrap/squashfix series, ~30M cycles) — reproducible across
+     RTL variants pre-fix; fixed witnesses boot far past this point.
+  2. `__memcpy`/`inetdev_init` badaddr 0x8 (camref-openwrtblshj12) and similar
+     small-offset NULL-ish derefs (`kobject_get` 0x54, `kmem_cache_alloc` 0x1c) —
+     the pointer-corruption signature class, also absent post-fix.
+  3. `netprobe51-uartmmio` /dev/mem write probe — test-harness probe artifact, not
+     a spontaneous failure.
+- The two post-fix witness anomalies are both explained software artifacts, not RTL:
+  the minlinux ldso SIGILL (missing CONFIG_FPU vs hard-float musl — core fetched
+  correct bytes; fixed by rebuilding the witness kernel) and the openwrt-w43
+  SIGSEGV-in-init (kernel panic 23 ms after the final NETWIT marker, bit-identical
+  pre/post fix — post-completion teardown noise).
+- w43-fixed complete marker chain ingested with cycle positions:
+  NETWIT_INIT_START @97.3M ... NETWIT_LINK_STATUS carrier=1 speed=1000 @262.35M.
+
+Witness evidence expectations for the fast-4p NET4P verdict (from the init script):
+per-port `NET4P_PORT_ethN PASS mac=02:00:00:00:00:0N speed={1000,2500,5000,10000}
+duplex=full carrier=1`, a `NET4P_RESET_DRAIN` link-flap recovery check, and
+concurrent multi-port ping loopback traffic `NET4P_LOOPBACK_ethN PASS tx_bytes
+rx_bytes` — i.e. real packet flow through all four virtio-net ports, not just
+link-state validation. Verdict harvester staged at `/tmp/verdict_harvest.py` on
+the remote host.
