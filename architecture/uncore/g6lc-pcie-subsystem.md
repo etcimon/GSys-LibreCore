@@ -5,8 +5,9 @@
 `pcie-endpoint.md` in this directory — those remain the intent documents; this file is the
 binding engineering contract for the leaf implementation. Milestone 1 is leaf-level RTL with
 directed self-checking testbenches capped by a root-complex↔endpoint loopback composition over
-the simulation serial seam. SoC integration is a documented later phase; its seams are pinned
-here so leaf design cannot drift away from them.
+the simulation serial seam. SoC integration is **implemented** in the hyp8 witness testharness
+(address decode, PLIC injection, DMA mastering) with the contract below; the earlier reserved
+multi-rule aperture plan was simplified to one contiguous window per host during integration.
 
 ## 1. Licensing and dependency boundary
 
@@ -50,24 +51,24 @@ multiple host instances — exactly the net `NumPorts` precedent. `check_cfg` tr
 combinations as illegal rather than silently exposed. Gen1/Gen2 validation may land first; the
 matrix is honest because admission is config-gated, not because all cells are validated at once.
 
-## 4. Aperture map (reserved; integration phase)
+## 4. Aperture map (implemented)
 
 Per host controller h, in the free decode region above `0x5000_4000` (sub-4G) and above 4 GB:
 
 ```text
-PCIE_ECAM[h]    0x6000_0000 + h*0x0100_0000   16 MiB (bus 0-255 × dev × fn × 4 KiB)
-PCIE_MMIO32[h]  0x7000_0000 + h*0x0800_0000  128 MiB 32-bit non-prefetchable aperture
-PCIE_MMIO64[h]  0x4_0000_0000 + h*0x10_0000_0000  64 GiB 64-bit prefetchable aperture
-MSI window      inside the RC register block  write-target for endpoint MSI/MSI-X messages
-RC registers    0x5001_0000 + h*0x1000         capability/status, ATU-class outbound/inbound
+PCIE window[h]  0x6100_0000 + h*0x1000_0000  contiguous 256 MiB per host, one xbar rule:
+                  low 16 MiB   ECAM (bus 0-255 x dev x fn x 4 KiB)
+                  middle       32-bit MMIO aperture (bus addr = cpu - 0x6200_0000)
+                  top 4 KiB    MSI doorbell write-target
 ```
 
-Each host adds xbar target rules for its apertures — PCIe is the one subsystem that legitimately
-needs multiple discontiguous rules per instance (unlike net/USB internal demux). The inbound
-(endpoint→fabric) direction passes through the mandatory address-check module before the fabric
-master port; reserved crossbar initiator port 2 is its integration seam.
+Each host uses a single xbar target rule for its contiguous window — the integration simplified
+the original multi-rule reservation because ECAM/aperture/MSI decode inside the subsystem. The
+inbound (endpoint→fabric) direction passes through the mandatory address-check module before the
+fabric master port; in the hyp8 witness testharness the xhci DMA master occupies xbar slave port 4
+(port 2 is the AI/APU DMA join, port 3 net).
 
-## 5. Interrupt map (reserved; integration phase)
+## 5. Interrupt map (implemented)
 
 INTx virtualization: 4 lines per host. MSI/MSI-X: a memory-write decode window feeding a
 message-signaled interrupt controller leaf (`g6lc_pcie_msi_irq`) that drives contiguous PLIC

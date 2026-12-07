@@ -34,10 +34,11 @@ are a chip-production concern outside the copyright cleanliness of this RTL.
 3. **Native G6LC diagnostics.** Hardware-specific counters/status in a reserved window. Correct
    stock operation must never depend on them — same discipline as the net native window.
 
-## 3. Aperture map (reserved; integration phase)
+## 3. Aperture map (implemented)
 
-One xbar window per subsystem, internal demux — the net precedent. Proposed: `USB` xbar target at
-`0x6000_0000`, 64 KiB per controller stride 0x10000 inside a 256 KiB window:
+One xbar window per subsystem, internal demux — the net precedent. Implemented: `USB` xbar target at
+`0x6000_0000`, 16 KiB per controller stride 0x4000 inside the window (the stride shrink vs the
+original 64 KiB proposal reflects the implemented register-file geometry):
 
 ```text
 +0x00000..+0x03ff   xHCI capability registers (HCSPARAMS geometry parameterized)
@@ -55,10 +56,11 @@ hard-coded addresses. `UsbNumPorts2`/`UsbNumPorts3` set HCSPARAMS1 MaxPorts and 
 supported-protocol capabilities; the port-to-protocol mapping (USB2-only ports vs USB3-capable
 shared port pairs) is a packed per-port table in the configuration.
 
-## 4. Interrupt map (reserved; integration phase)
+## 4. Interrupt map (implemented)
 
 xHCI interrupter 0 pin to one contiguous PLIC source per controller — allocated from the free
-band after net (sources 15–29): proposed base source 16+c for controller c. MSIs inside xHCI are
+band after net (sources 15–29): implemented base source 16+c for controller c (irq_sources[16+c],
+PLIC interrupt <17+c> in the DTB, wired in the hyp8 witness testharness). MSIs inside xHCI are
 implemented as message-write generation toward the PCIe/MSI-gateway seam when present; the pin
 path remains normative for the virtio-only fabric. DRD device role uses a second contiguous
 source when enabled.
