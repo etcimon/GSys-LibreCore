@@ -345,3 +345,27 @@ saving already implemented): blacklist/slim pty_init and unused crypto/net
 initcalls; attack the initcall-dominated pre-unpack span. These are witness-design
 optimizations only — they do not affect the validation content, which begins at
 userspace exec.
+
+
+## Coverage map for the multi-port networking sign-off (what the witnesses do and do not cover)
+
+Covered by the fast-4p NET4P witness family (fast-lean/fast-fpu):
+- 4-port virtio-mmio probe + registration at the exact multi-speed build
+  configuration (1G/2.5G/5G/10G), speed/duplex/carrier exposure through the
+  virtio config -> driver -> sysfs chain
+- Concurrent multi-port ping loopback traffic (TX+RX packet flow through the
+  virtio queues, the net DMA engines, the memory hierarchy, and the in-subsystem
+  loopback path)
+- Reset/drain recovery behaviour on eth0
+- Hard-float musl userspace execution (first real FP-context-switch exercise)
+
+Covered by openwrt witnesses: full OpenWrt boot to userspace with NETWIT marker
+chain (w43 completed; openwrt-bun extends to the Bun runtime on the same kernel
+context).
+
+Explicitly not covered (acceptable for the digital-core sign-off scope, noted for
+completeness): sustained throughput/utilization measurement, jumbo frames,
+multi-queue operation, checksum-offload bit-exactness validation, external
+(non-loopback) packet egress, negative/error-injection testing, and the analog
+PHY domain. If sign-off requirements later demand any of these, they are new
+witness designs, not gaps in the current evidence chain.
