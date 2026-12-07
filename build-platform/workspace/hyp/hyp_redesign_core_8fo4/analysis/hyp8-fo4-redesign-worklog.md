@@ -442,3 +442,33 @@ repacked cpio — the most prosaic explanation), (b) memory-layout-sensitive SW
 latent bug, (c) nondeterministic RTL corruption. Discriminating (a) vs (b/c):
 the lean payload construction steps should be re-audited; if clean, isolated
 memory-corruption tests become warranted per the goal criteria.
+
+
+## fast-fpu userspace verdict + systemic SIGSEGV-in-init pattern (2026-12-07)
+
+`hyp8-minlinux-4p-fast-fpu` completed to its 400M-cycle cap. Userspace evidence:
+- `NET4P_BEGIN fast_4p_multispeed` printed — the init script genuinely executed
+- `NET4P_IFACES eth0 eth1 eth2 eth3 lo` — **all four virtio-net interfaces enumerated
+  in userspace**: probe -> driver -> registration chain validated end-to-end
+- then PID1 died with `unhandled signal` SEGV: `Kernel panic - not syncing: Attempted
+  to kill init! exitcode=0x0000000b` — before the per-port NET4P_PORT checks printed.
+
+**Systemic pattern — root-cause resolution required**: this is the SECOND independent
+userspace hitting the same failure mode (w43 openwrt crashed identically in its
+post-validation polling loop). fast-fpu register signature:
+- crash in musl string-scan loop (a1=fefefefefefefeff, a2=8080808080808080 are the
+  musl strlen-family SIMD constants)
+- badaddr 0000000099bf0110 == s1 — a TRUNCATED pointer: correct form would be
+  0000003f99bf0110 (matching tp/t2/t3 in the 0x3f99xxxxxx userspace range) —
+  high bits lost, low 32 bits intact — the SAME corruption class as the lean kernel
+  kernfs crash (correct low32 / corrupted high32 there too)
+- epc 0000000000027b46 (busybox main binary, low addresses)
+
+**Root-cause campaign in flight**: windowed RVFI tracing implemented and committed
+(corev_apu/tb/rvfi_tracer.sv + g6lc_tb.cpp plusarg allowlist: +rvfi_trace_lo/hi),
+traced 4-port model rebuilding remotely as `hyp8-net-4p-traced-build`
+(script /tmp/build_traced_model.sh, launcher PID 1247082). Plan: relaunch the
+fast-fpu payload on the traced model with +rvfi_trace_lo=310000000
++rvfi_trace_hi=345000000 (dropping +rvfi_notrace), reproduce the deterministic
+crash, and backtrack the truncated pointer through the program-order trace to the
+faulting write/load — resolving whether the corruption is RTL or software.
