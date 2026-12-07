@@ -383,3 +383,19 @@ witnesses (no blacklist there), so the core resolution evidence exists; ipv6/bri
 vlan init specifically remain unexercised — an optional future witness variant without
 the blacklist would extend coverage if required, but is not needed for the current
 sign-off scope (see the coverage-map entry).
+
+
+## openwrt-bun blacklist exact contents (audit correction)
+
+Binary audit of the live payload shows the blacklist is 88 entries (1539 chars), far
+longer than the abbreviated bootargs note suggested — but the critical assessment
+holds exactly: `virtio_net_driver_init`, `inet_init`, and `virtio_mmio_init` are NOT
+blacklisted. Removed entries are ipv6/packet-socket/bridge/vlan/phy-mdio plus
+peripheral subsystems (usb, pci, virtio-blk/gpu/console, spi, mmc, ...) that are
+irrelevant to the networking datapath validation and largely absent from this SoC
+anyway. This aggressive trimming is also what lets openwrt reach userspace by ~97M
+cycles. An extended no-blacklist variant was attempted via binary patching and
+discarded: the payload contains the string `initcall_blacklist=` in kernel rodata
+param-key tables as well as in the bootargs, so naive binary patching corrupts the
+kernel image. If extended ipv6/bridge/vlan coverage is wanted later, it must be a
+proper witness rebuild with modified bootargs, not a binary patch.
