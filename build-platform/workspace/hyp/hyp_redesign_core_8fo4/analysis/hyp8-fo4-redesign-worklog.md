@@ -330,3 +330,18 @@ cycles vs 312M for the full witness — saves ~2h per iteration at the observed
 ~13k cyc/sec. Launched as `hyp8-minlinux-4p-fast-lean` in parallel with the
 in-flight `hyp8-minlinux-4p-fast-fpu` as an independent replication of the
 FPU/NET4P verdict.
+
+
+## Boot-composition analysis (fast-fixed witness, from evidence DB)
+
+Cycle-position milestones: Linux banner 8.55M; memory map 28M; clocksource 73.8M;
+virtio-mmio probes 123.8-125.4M; unpack initramfs 138.15M; userspace exec 312.55M;
+(pre-fix) panic 318.75M. Composition: kernel initcall span (8.5M->138M) is ~130M
+cycles across 168 initcalls; unpack 119M (7.9MB at ~15 cyc/byte); post-unpack late
+initcalls ~55M. Largest single initcall: pty_init at 286.75M costing 3.2s guest
+time; other notable costs: blake2s_mod_init 330ms, inet_init 70ms, virtio_net
+driver 115ms. Future witness-acceleration levers (beyond the lean-rootfs ~100M
+saving already implemented): blacklist/slim pty_init and unused crypto/net
+initcalls; attack the initcall-dominated pre-unpack span. These are witness-design
+optimizations only — they do not affect the validation content, which begins at
+userspace exec.
