@@ -187,7 +187,9 @@ module g6lc_soc_top #(
   g6lc_axi_soc::req_slv_t  [NB_MST-1:0]           mst_req;
   g6lc_axi_soc::resp_slv_t [NB_MST-1:0]           mst_resp;
 
-  localparam int unsigned NB_RULES = NB_MST;
+  // HPS/Storamic carry no address rules in this configuration; the two
+  // USB/PCIe windows restore the count to NB_MST.
+  localparam int unsigned NB_RULES = NB_MST - 2;
 
   axi_pkg::xbar_rule_64_t [NB_RULES-1:0] addr_map;
   assign addr_map = '{
@@ -210,7 +212,11 @@ module g6lc_soc_top #(
     '{ idx: g6lc_soc::GPIO,     start_addr: g6lc_soc::GPIOBase,
        end_addr: g6lc_soc::GPIOBase + g6lc_soc::GPIOLength         },
     '{ idx: g6lc_soc::DRAM,     start_addr: g6lc_soc::DRAMBase,
-       end_addr: g6lc_soc::DRAMBase + g6lc_soc::DRAMLength         }
+       end_addr: g6lc_soc::DRAMBase + g6lc_soc::DRAMLength         },
+    '{ idx: g6lc_soc::USB,      start_addr: g6lc_soc::USBBase,
+       end_addr: g6lc_soc::USBBase + g6lc_soc::USBLength           },
+    '{ idx: g6lc_soc::PCIe,     start_addr: g6lc_soc::PCIeBase,
+       end_addr: g6lc_soc::PCIeBase + g6lc_soc::PCIeLength         }
   };
 
   localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
@@ -260,9 +266,12 @@ module g6lc_soc_top #(
     .default_mst_port_i    ( '0                 )
   );
 
-  // xbar slave port 2 is reserved (upstream uses it for a second DMA
-  // master); tie it idle. Port 3 is the dedicated network DMA master.
-  assign slv_req[2] = '0;
+  // xbar slave port 2 is the USB/PCIe DMA master (upstream reserved it
+  // for a second DMA master). Port 3 is the dedicated network DMA master.
+  g6lc_axi::req_t  usbp_axi_req;
+  g6lc_axi::resp_t usbp_axi_resp;
+  assign slv_req[2]  = usbp_axi_req;
+  assign usbp_axi_resp = slv_resp[2];
   g6lc_axi::req_t  net_axi_req;
   g6lc_axi::resp_t net_axi_resp;
   assign slv_req[3]  = net_axi_req;
@@ -324,10 +333,22 @@ module g6lc_soc_top #(
   // local PLIC sources: 0 = UART, 1 = SPI (unused), 2 = legacy Ethernet,
   // 6:3 = APB timer, 11..11+NetNumPorts-1 = G6LC virtio-net ports,
   // other 7.. pins external
+  // PLIC source allocation: 11..10+NetNumPorts virtio-net, 16..19 xHCI
+  // controllers, 20..27 PCIe MSI vectors (matches the DTB generation
+  // contract in build_boot_firmware.py).
+  logic [3:0]  usb_irqs;
+  logic [7:0]  pcie_msi_irqs;
   for (genvar irq_i = 7; irq_i < g6lc_soc::NumSources; irq_i++) begin : gen_ext_irq_sources
-    if (!(G6LC_NET_EN && irq_i >= 11 && irq_i < 11 + G6LCCfg.NetNumPorts)) begin : gen_ext_irq
+    if (!(G6LC_NET_EN && irq_i >= 11 && irq_i < 11 + G6LCCfg.NetNumPorts)
+        && !(irq_i >= 16 && irq_i < 28)) begin : gen_ext_irq
       assign irq_sources[irq_i] = ext_irq_i[irq_i];
     end
+  end
+  for (genvar irq_i = 16; irq_i < 20; irq_i++) begin : gen_usb_irq_sources
+    assign irq_sources[irq_i] = usb_irqs[irq_i-16];
+  end
+  for (genvar irq_i = 20; irq_i < 28; irq_i++) begin : gen_pcie_irq_sources
+    assign irq_sources[irq_i] = pcie_msi_irqs[irq_i-20];
   end
   assign irq_sources[1] = 1'b0;
   assign irq_sources[2] = net_legacy_irq;
@@ -1031,6 +1052,127 @@ module g6lc_soc_top #(
   // Unused peripheral windows â€” combinational SLVERR responder on the
   // (already spill-registered) xbar master ports, as upstream.
   // ---------------------------------------------------------------------
+  // ---------------------------------------------------------------------
+  // USB xHCI + PCIe root-complex attach
+  // ---------------------------------------------------------------------
+  // USB window at USBBase (16 KiB per-controller stride), PCIe window at
+  // PCIeBase (256 MiB contiguous: ECAM low MiB, aperture above, MSI
+  // doorbell top 4 KiB). Register-window slaves convert the xbar master
+  // ports; the xhci DMA engine masters back into xbar slave port 2.
+  // PLIC: usb source 16+i, PCIe MSI vectors sources 20..27 (DTB contract).
+  // The serial/PHY seams are simulation tie-offs for now: no USB devices
+  // connected, no PCIe endpoint attached — the host-visible contract
+  // (register file, DMA, interrupts, ECAM decode) is what the stock
+  // xhci_hcd / pci-host-ecam-generic drivers exercise first.
+  localparam int unsigned UsbNumCtrl = 1;
+
+  logic [UsbNumCtrl*4-1:0] usb_port_reset_n_unused;
+  logic [UsbNumCtrl*4-1:0] usb_port_enabled_unused;
+
+  // --- PCIe register-window bridge (delayed response: TLP round trips) ---
+  logic        pcie_host_req, pcie_host_we;
+  logic [27:0] pcie_host_addr;
+  logic [31:0] pcie_host_wdata, pcie_host_rdata;
+  logic        pcie_host_rvalid, pcie_host_error, pcie_host_ready;
+
+  g6lc_pcie_axi_window #(
+    .AxiIdWidth(g6lc_axi_soc::IdWidthSlave), .AxiUserWidth(g6lc_axi_soc::UserWidth)
+  ) i_pcie_window (
+    .clk_i(clk_uncore_i), .rst_ni(ndmreset_n),
+    .aw_id_i   (mst_req[g6lc_soc::PCIe].aw.id),
+    .aw_addr_i (mst_req[g6lc_soc::PCIe].aw.addr),
+    .aw_len_i  (mst_req[g6lc_soc::PCIe].aw.len),
+    .aw_size_i (mst_req[g6lc_soc::PCIe].aw.size),
+    .aw_valid_i(mst_req[g6lc_soc::PCIe].aw_valid),
+    .aw_ready_o(mst_resp[g6lc_soc::PCIe].aw_ready),
+    .w_data_i  (mst_req[g6lc_soc::PCIe].w.data),
+    .w_strb_i  (mst_req[g6lc_soc::PCIe].w.strb),
+    .w_last_i  (mst_req[g6lc_soc::PCIe].w.last),
+    .w_valid_i (mst_req[g6lc_soc::PCIe].w_valid),
+    .w_ready_o (mst_resp[g6lc_soc::PCIe].w_ready),
+    .b_id_o    (mst_resp[g6lc_soc::PCIe].b.id),
+    .b_resp_o  (mst_resp[g6lc_soc::PCIe].b.resp),
+    .b_user_o  (mst_resp[g6lc_soc::PCIe].b.user),
+    .b_valid_o (mst_resp[g6lc_soc::PCIe].b_valid),
+    .b_ready_i (mst_req[g6lc_soc::PCIe].b_ready),
+    .ar_id_i   (mst_req[g6lc_soc::PCIe].ar.id),
+    .ar_addr_i (mst_req[g6lc_soc::PCIe].ar.addr),
+    .ar_len_i  (mst_req[g6lc_soc::PCIe].ar.len),
+    .ar_size_i (mst_req[g6lc_soc::PCIe].ar.size),
+    .ar_valid_i(mst_req[g6lc_soc::PCIe].ar_valid),
+    .ar_ready_o(mst_resp[g6lc_soc::PCIe].ar_ready),
+    .r_id_o    (mst_resp[g6lc_soc::PCIe].r.id),
+    .r_data_o  (mst_resp[g6lc_soc::PCIe].r.data),
+    .r_resp_o  (mst_resp[g6lc_soc::PCIe].r.resp),
+    .r_last_o  (mst_resp[g6lc_soc::PCIe].r.last),
+    .r_user_o  (mst_resp[g6lc_soc::PCIe].r.user),
+    .r_valid_o (mst_resp[g6lc_soc::PCIe].r_valid),
+    .r_ready_i (mst_req[g6lc_soc::PCIe].r_ready),
+    .host_req_o(pcie_host_req), .host_we_o(pcie_host_we),
+    .host_addr_o(pcie_host_addr), .host_wdata_o(pcie_host_wdata),
+    .host_ready_i(pcie_host_ready), .host_rdata_i(pcie_host_rdata),
+    .host_rvalid_i(pcie_host_rvalid)
+  );
+
+  logic dma_inflight_usbp;
+  g6lc_usb_pcie_attach #(
+    .UsbNumCtrl(UsbNumCtrl), .UsbMaxSlots(8), .UsbMaxPorts(4),
+    .PcieHosts(1), .PcieMsiVectors(8),
+    .AxiIdWidth(g6lc_axi::IdWidth),
+    .AxiSlvIdWidth(g6lc_axi_soc::IdWidthSlave),
+    .AxiUserWidth(g6lc_axi_soc::UserWidth),
+    .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
+  ) i_usb_pcie_attach (
+    .clk_i(clk_uncore_i), .rst_ni(ndmreset_n), .test_en_i(test_mode_i),
+    .usb_aw_id_i   (mst_req[g6lc_soc::USB].aw.id),
+    .usb_aw_addr_i (mst_req[g6lc_soc::USB].aw.addr),
+    .usb_aw_len_i  (mst_req[g6lc_soc::USB].aw.len),
+    .usb_aw_size_i (mst_req[g6lc_soc::USB].aw.size),
+    .usb_aw_valid_i(mst_req[g6lc_soc::USB].aw_valid),
+    .usb_aw_ready_o(mst_resp[g6lc_soc::USB].aw_ready),
+    .usb_w_data_i  (mst_req[g6lc_soc::USB].w.data),
+    .usb_w_strb_i  (mst_req[g6lc_soc::USB].w.strb),
+    .usb_w_last_i  (mst_req[g6lc_soc::USB].w.last),
+    .usb_w_valid_i (mst_req[g6lc_soc::USB].w_valid),
+    .usb_w_ready_o (mst_resp[g6lc_soc::USB].w_ready),
+    .usb_b_id_o    (mst_resp[g6lc_soc::USB].b.id),
+    .usb_b_resp_o  (mst_resp[g6lc_soc::USB].b.resp),
+    .usb_b_user_o  (mst_resp[g6lc_soc::USB].b.user),
+    .usb_b_valid_o (mst_resp[g6lc_soc::USB].b_valid),
+    .usb_b_ready_i (mst_req[g6lc_soc::USB].b_ready),
+    .usb_ar_id_i   (mst_req[g6lc_soc::USB].ar.id),
+    .usb_ar_addr_i (mst_req[g6lc_soc::USB].ar.addr),
+    .usb_ar_len_i  (mst_req[g6lc_soc::USB].ar.len),
+    .usb_ar_size_i (mst_req[g6lc_soc::USB].ar.size),
+    .usb_ar_valid_i(mst_req[g6lc_soc::USB].ar_valid),
+    .usb_ar_ready_o(mst_resp[g6lc_soc::USB].ar_ready),
+    .usb_r_id_o    (mst_resp[g6lc_soc::USB].r.id),
+    .usb_r_data_o  (mst_resp[g6lc_soc::USB].r.data),
+    .usb_r_resp_o  (mst_resp[g6lc_soc::USB].r.resp),
+    .usb_r_last_o  (mst_resp[g6lc_soc::USB].r.last),
+    .usb_r_user_o  (mst_resp[g6lc_soc::USB].r.user),
+    .usb_r_valid_o (mst_resp[g6lc_soc::USB].r_valid),
+    .usb_r_ready_i (mst_req[g6lc_soc::USB].r_ready),
+    .usb_irq_o(usb_irqs[UsbNumCtrl-1:0]),
+    .pcie_irq_o(pcie_msi_irqs),
+    .dma_mst_req_o(usbp_axi_req), .dma_mst_resp_i(usbp_axi_resp),
+    .dma_inflight_o(dma_inflight_usbp),
+    .usb_port_connected_i({UsbNumCtrl*4{1'b0}}),
+    .usb_port_ls_mode_i({UsbNumCtrl*4{1'b0}}),
+    .usb_port_reset_o(usb_port_reset_n_unused),
+    .usb_port_enabled_o(usb_port_enabled_unused),
+    .pcie_reg_req_i(pcie_host_req), .pcie_reg_we_i(pcie_host_we),
+    .pcie_reg_addr_i(pcie_host_addr), .pcie_reg_wdata_i(pcie_host_wdata),
+    .pcie_reg_rdata_o(pcie_host_rdata), .pcie_reg_rvalid_o(pcie_host_rvalid),
+    .pcie_reg_error_o(pcie_host_error), .pcie_reg_ready_o(pcie_host_ready),
+    .pcie_tx_data_o(), .pcie_tx_valid_o(), .pcie_tx_sop_o(), .pcie_tx_eop_o(),
+    .pcie_rx_data_i(32'd0), .pcie_rx_valid_i(1'b0),
+    .pcie_rx_sop_i(1'b0), .pcie_rx_eop_i(1'b0)
+  );
+
+  // unused irq lanes of the parameterized vectors
+  assign usb_irqs[3:UsbNumCtrl] = '0;
+
   for (genvar i = 0; i < NB_MST; i++) begin : gen_err_slave
     if (i == g6lc_soc::GPIO || (i == g6lc_soc::Ethernet && !G6LC_NET_EN)
         || i == g6lc_soc::SPI) begin : gen_slverr

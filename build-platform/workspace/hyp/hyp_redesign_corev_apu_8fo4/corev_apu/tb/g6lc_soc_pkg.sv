@@ -35,10 +35,13 @@ package g6lc_soc;
     ROM      = 8,
     Debug    = 9,
     HPS      = 10,
-    Storamic = 11
+    Storamic = 11,
+    USB      = 12,
+    PCIe     = 13
   } axi_slaves_t;
 
-  localparam NB_PERIPHERALS = Debug + 1;
+  // HPS/Storamic are not xbar-attached in this configuration; USB/PCIe are.
+  localparam NB_PERIPHERALS = PCIe + 1;
 
   localparam logic[63:0] StoramicLength = 64'h4000;
 
@@ -56,6 +59,11 @@ package g6lc_soc;
   localparam logic[63:0] AiIslandBase   = 64'h4000_0000; // alias of GPIOBase
   localparam logic[63:0] AiIslandLength = GPIOLength;
   localparam logic[63:0] HPSLength      = 64'h800000;
+  // USB xHCI window: 16 KiB stride per controller, up to 16 controllers.
+  // PCIe window: one contiguous 256 MiB region — ECAM in the first MiB,
+  // memory aperture above it, MSI doorbell in the top 4 KiB (leaf contract).
+  localparam logic[63:0] USBLength      = 64'h40000;
+  localparam logic[63:0] PCIeLength     = 64'h10000000;
 `ifdef NEXYS_VIDEO
   localparam logic[63:0] DRAMLength     = 64'h20000000; // 512MByte of DDR on Nexys video board
 `else
@@ -76,6 +84,8 @@ package g6lc_soc;
     EthernetBase = 64'h3000_0000,
     GPIOBase     = 64'h4000_0000,
     StoramicBase = 64'h5000_0000,
+    USBBase      = 64'h6000_0000,
+    PCIeBase     = 64'h6100_0000,
     DRAMBase     = 64'h8000_0000,
     HPSBase      = 64'hFF80_0000
   } soc_bus_start_t;

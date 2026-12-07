@@ -9,7 +9,11 @@
 
 module g6lc_net_axi_slave32 #(
     parameter integer AxiIdWidth = 4,
-    parameter integer AxiUserWidth = 1
+    parameter integer AxiUserWidth = 1,
+    // width of the internal register-window offset; 16 bits covers the
+    // network controllers (4 x 16 KiB), wider windows (PCIe ECAM+aperture)
+    // need up to 28
+    parameter integer RegAddrWidth = 16
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -50,7 +54,7 @@ module g6lc_net_axi_slave32 #(
 
     output logic        reg_req_o,
     output logic        reg_we_o,
-    output logic [15:0] reg_addr_o,
+    output logic [RegAddrWidth-1:0] reg_addr_o,
     output logic [31:0] reg_wdata_o,
     output logic [3:0]  reg_wstrb_o,
     input  logic [31:0] reg_rdata_i,
@@ -59,7 +63,7 @@ module g6lc_net_axi_slave32 #(
 
   logic aw_hold_q, w_hold_q;
   logic [AxiIdWidth-1:0] awid_q;
-  logic [15:0] awaddr_q;
+  logic [RegAddrWidth-1:0] awaddr_q;
   logic aw_lane_q, aw_bad_q, aw_wide_q;
   logic [63:0] wdata64_q;
   logic [7:0] wstrb8_q;
@@ -69,11 +73,11 @@ module g6lc_net_axi_slave32 #(
 
   logic rd_active_q, rd_bad_q, rd_err_q;
   logic [AxiIdWidth-1:0] rd_id_q;
-  logic [15:0] rd_addr_q;
+  logic [RegAddrWidth-1:0] rd_addr_q;
   logic [31:0] rd_low_q;
 
   logic write_first, write_second, read_first, read_second;
-  logic [15:0] read_addr;
+  logic [RegAddrWidth-1:0] read_addr;
   logic [31:0] axi_wdata32;
   logic [3:0] axi_wstrb32;
   logic [31:0] axi_rdshift32;
@@ -91,7 +95,7 @@ module g6lc_net_axi_slave32 #(
 
   assign read_first = ar_valid_i && ar_ready_o;
   assign read_second = rd_active_q;
-  assign read_addr = read_second ? rd_addr_q : ar_addr_i[15:0];
+  assign read_addr = read_second ? rd_addr_q : ar_addr_i[RegAddrWidth-1:0];
   assign ar_ready_o = !r_valid_o && !rd_active_q;
   assign r_last_o = 1'b1;
   assign r_user_o = '0;
@@ -136,8 +140,8 @@ module g6lc_net_axi_slave32 #(
   assign reg_req_o = read_first || read_second || write_first || write_second;
   assign reg_we_o = write_first || write_second;
   assign reg_addr_o = (write_first || write_second)
-                      ? {awaddr_q[15:3], (write_second ? 1'b1 : awaddr_q[2]), 2'b00}
-                      : {read_addr[15:3], (read_second ? 1'b1 : read_addr[2]), 2'b00};
+                      ? {awaddr_q[RegAddrWidth-1:3], (write_second ? 1'b1 : awaddr_q[2]), 2'b00}
+                      : {read_addr[RegAddrWidth-1:3], (read_second ? 1'b1 : read_addr[2]), 2'b00};
   assign reg_wdata_o = axi_wdata32;
   assign reg_wstrb_o = axi_wstrb32;
 
@@ -146,7 +150,7 @@ module g6lc_net_axi_slave32 #(
       aw_hold_q <= 1'b0;
       w_hold_q <= 1'b0;
       awid_q <= '0;
-      awaddr_q <= 16'h0;
+      awaddr_q <= '0;
       aw_lane_q <= 1'b0;
       aw_wide_q <= 1'b0;
       aw_bad_q <= 1'b0;
@@ -161,7 +165,7 @@ module g6lc_net_axi_slave32 #(
       if (aw_valid_i && aw_ready_o) begin
         aw_hold_q <= 1'b1;
         awid_q <= aw_id_i;
-        awaddr_q <= aw_addr_i[15:0];
+        awaddr_q <= aw_addr_i[RegAddrWidth-1:0];
         aw_lane_q <= aw_addr_i[2];
         aw_wide_q <= aw_size_i == 3'd3;
         aw_bad_q <= aw_len_i != 0 ||
@@ -205,12 +209,12 @@ module g6lc_net_axi_slave32 #(
       rd_bad_q <= 1'b0;
       rd_err_q <= 1'b0;
       rd_id_q <= '0;
-      rd_addr_q <= 16'h0;
+      rd_addr_q <= '0;
       rd_low_q <= 32'h0;
     end else begin
       if (read_first) begin
         rd_id_q <= ar_id_i;
-        rd_addr_q <= ar_addr_i[15:0];
+        rd_addr_q <= ar_addr_i[RegAddrWidth-1:0];
         rd_bad_q <= ar_bad;
         rd_err_q <= reg_error_i;
         rd_low_q <= reg_rdata_i;

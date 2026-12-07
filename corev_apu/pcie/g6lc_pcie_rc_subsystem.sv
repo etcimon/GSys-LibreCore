@@ -32,6 +32,10 @@ module g6lc_pcie_rc_subsystem #(
     output logic [31:0] rdata_o,
     output logic        rvalid_o,
     output logic        error_o,
+    // high when a request presented on req_i can be accepted this cycle:
+    // MSI-doorbell writes complete immediately; host transactions need the
+    // RC idle. Callers must hold req_i until ready_o.
+    output logic        ready_o,
 
     // MSI-facing irq lines toward PLIC
     output logic [MSI_VECTORS-1:0] msi_irq_o,
@@ -130,8 +134,6 @@ module g6lc_pcie_rc_subsystem #(
   assign rdata_o = rd_q;
   assign rvalid_o = rvld_q;
   assign error_o = err_q;
-
-  logic unused;
-  assign unused = host_ready;
+  assign ready_o = in_msi | host_ready;
 
 endmodule

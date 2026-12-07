@@ -30,6 +30,10 @@ module g6lc_usb_pcie_attach #(
     parameter integer PcieHosts   = 1,
     parameter integer PcieMsiVectors = 8,
     parameter integer AxiIdWidth  = 4,
+    // xbar integration: the slave-facing window carries widened ids
+    // (xbar prepends the port index) while the DMA master keeps the
+    // narrow initiator width; they are independent parameters.
+    parameter integer AxiSlvIdWidth = AxiIdWidth,
     parameter integer AxiUserWidth = 1,
     parameter type axi_req_t  = logic,
     parameter type axi_resp_t = logic
@@ -39,7 +43,7 @@ module g6lc_usb_pcie_attach #(
     input  logic test_en_i,
 
     // ---------------- USB subsystem register window (64K) -------------
-    input  logic [AxiIdWidth-1:0]   usb_aw_id_i,
+    input  logic [AxiSlvIdWidth-1:0]   usb_aw_id_i,
     input  logic [63:0]             usb_aw_addr_i,
     input  logic [7:0]              usb_aw_len_i,
     input  logic [2:0]              usb_aw_size_i,
@@ -50,18 +54,18 @@ module g6lc_usb_pcie_attach #(
     input  logic                    usb_w_last_i,
     input  logic                    usb_w_valid_i,
     output logic                    usb_w_ready_o,
-    output logic [AxiIdWidth-1:0]   usb_b_id_o,
+    output logic [AxiSlvIdWidth-1:0]   usb_b_id_o,
     output logic [1:0]              usb_b_resp_o,
     output logic [AxiUserWidth-1:0] usb_b_user_o,
     output logic                    usb_b_valid_o,
     input  logic                    usb_b_ready_i,
-    input  logic [AxiIdWidth-1:0]   usb_ar_id_i,
+    input  logic [AxiSlvIdWidth-1:0]   usb_ar_id_i,
     input  logic [63:0]             usb_ar_addr_i,
     input  logic [7:0]              usb_ar_len_i,
     input  logic [2:0]              usb_ar_size_i,
     input  logic                    usb_ar_valid_i,
     output logic                    usb_ar_ready_o,
-    output logic [AxiIdWidth-1:0]   usb_r_id_o,
+    output logic [AxiSlvIdWidth-1:0]   usb_r_id_o,
     output logic [63:0]             usb_r_data_o,
     output logic [1:0]              usb_r_resp_o,
     output logic                    usb_r_last_o,
@@ -92,6 +96,7 @@ module g6lc_usb_pcie_attach #(
     output logic [31:0] pcie_reg_rdata_o,
     output logic        pcie_reg_rvalid_o,
     output logic        pcie_reg_error_o,
+    output logic        pcie_reg_ready_o,
 
     // ---------------- PCIe serial seams (per host, digital leaf) -----
     output logic [PcieHosts*32-1:0] pcie_tx_data_o,
@@ -114,7 +119,7 @@ module g6lc_usb_pcie_attach #(
   logic        usb_reg_error;
 
   g6lc_net_axi_slave32 #(
-    .AxiIdWidth(AxiIdWidth), .AxiUserWidth(AxiUserWidth)
+    .AxiIdWidth(AxiSlvIdWidth), .AxiUserWidth(AxiUserWidth)
   ) usb_axi2reg (
     .clk_i(clk_i), .rst_ni(rst_ni),
     .aw_id_i(usb_aw_id_i), .aw_addr_i(usb_aw_addr_i), .aw_len_i(usb_aw_len_i),
@@ -201,7 +206,7 @@ module g6lc_usb_pcie_attach #(
           .req_i(pcie_reg_req_i), .we_i(pcie_reg_we_i),
           .addr_i(pcie_reg_addr_i), .wdata_i(pcie_reg_wdata_i),
           .rdata_o(pcie_reg_rdata_o), .rvalid_o(pcie_reg_rvalid_o),
-          .error_o(pcie_reg_error_o),
+          .error_o(pcie_reg_error_o), .ready_o(pcie_reg_ready_o),
           .msi_irq_o(pcie_irq_o[PcieMsiVectors-1:0]),
           .tx_data_o(pcie_tx_data_o[31:0]), .tx_valid_o(pcie_tx_valid_o[0]),
           .tx_sop_o(pcie_tx_sop_o[0]), .tx_eop_o(pcie_tx_eop_o[0]),
