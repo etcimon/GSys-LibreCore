@@ -285,3 +285,29 @@ concurrent multi-port ping loopback traffic `NET4P_LOOPBACK_ethN PASS tx_bytes
 rx_bytes` — i.e. real packet flow through all four virtio-net ports, not just
 link-state validation. Verdict harvester staged at `/tmp/verdict_harvest.py` on
 the remote host.
+
+
+## Build configuration decode (hyp8-net-4p-fixed-build — the sign-off model)
+
+From `/tmp/build_4p_fixed_model.sh` on ovh_calltorch, the Verilator build of the
+model under test uses these `-G` overrides over the `g6lc64_hyp8` config defaults
+(which are NetNumPorts=1, NetSpeedMbps=1000, NetPortSpeedMbps=0):
+
+```
+-GNetDataWidth=64 -GNetCacheInvalEn=1 -GNetNumPorts=4
+-GNetPortSpeedMbps=256'h000000000000000000000000000000000000271000001388000009c4000003e8
+```
+
+Packed per-port speed table decode (32-bit slots, LSB first):
+port0=0x3e8=1000, port1=0x9c4=2500, port2=0x1388=5000, port3=0x2710=10000 Mbps.
+
+The model under test is therefore exactly the multi-speed 4-port arrangement the
+fast-4p NET4P witness validates (eth0@1000/eth1@2500/eth2@5000/eth3@10000, full
+duplex, carrier=1). A NET4P PASS verdict is genuinely meaningful for the
+multi-speed datapath sign-off; any speed mismatch in the verdict would indicate
+a real datapath defect, not witness/harness misalignment. Speed exposure path:
+`g6lc_net_virtio_mmio.sv` config word 3 = SpeedMbps, word 4 = full duplex
+(8'h01), read by the kernel virtio-net driver into /sys/class/net/ethX/speed.
+Loopback for the ping-traffic phase is inside the net subsystem
+(`LoopbackEn(1'b1)` in `g6lc_peripherals.sv`). Verilator flavour g6lc with
+vthreads=2 (explains ~195% CPU per sim; no additional threading headroom).
