@@ -28,4 +28,8 @@ run tb_g6lc_usb_nrzi "$ROOT/corev_apu/usb/g6lc_usb_nrzi.sv" "$ROOT/verif/tb/usb/
 run tb_g6lc_usb_8b10b "$ROOT/corev_apu/usb/g6lc_usb_8b10b_enc.sv" "$ROOT/corev_apu/usb/g6lc_usb_8b10b_dec.sv" "$ROOT/verif/tb/usb/tb_g6lc_usb_8b10b.sv"
 run tb_g6lc_usb_128b132b "$ROOT/corev_apu/usb/g6lc_usb_128b132b_enc.sv" "$ROOT/corev_apu/usb/g6lc_usb_128b132b_dec.sv" "$ROOT/verif/tb/usb/tb_g6lc_usb_128b132b.sv"
 
+# USB2 protocol leaves: packet engines and port link FSM.
+run tb_g6lc_usb2_pkt_loopback "$ROOT/corev_apu/usb/g6lc_usb2_pkt_tx.sv" "$ROOT/corev_apu/usb/g6lc_usb2_pkt_rx.sv" "$ROOT/corev_apu/usb/g6lc_usb_nrzi.sv" "$ROOT/verif/tb/usb/tb_g6lc_usb2_pkt_loopback.sv"
+run tb_g6lc_usb2_link "$ROOT/corev_apu/usb/g6lc_usb2_link.sv" "$ROOT/verif/tb/usb/tb_g6lc_usb2_link.sv"
+
 echo "USB-CI DONE"
