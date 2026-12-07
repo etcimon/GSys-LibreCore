@@ -202,7 +202,7 @@ fi
 cd "$SRC"
 make O="$BUILD" ARCH=riscv tinyconfig >/dev/null
 cfg="scripts/config --file $BUILD/.config"
-$cfg -e 64BIT -e ARCH_RV64I -e MMU -e SOC_VIRT -e RISCV_SBI -e RISCV_SBI_V01
+$cfg -e 64BIT -e ARCH_RV64I -e MMU -e SOC_VIRT -e RISCV_SBI -e RISCV_SBI_V01 -e FPU
 if [[ $ENABLE_PRINTK != 0 ]]; then
   $cfg -e PRINTK
 else

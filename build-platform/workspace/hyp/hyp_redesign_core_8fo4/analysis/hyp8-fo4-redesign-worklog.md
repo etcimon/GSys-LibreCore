@@ -134,3 +134,122 @@ Cross-run analysis of indexed `/tmp/probe_evidence.db` (131+ runs) driving imple
    at 3283 chars right after `bootconsole [sbi0] enabled` — genuine early-boot hang on pre-fix RTL consistent
    with the coherence-corruption class; superseded by fixed witnesses (no OpenWrt vmlinux available for exact
    symbol resolution).
+
+## 2026-12-07 — Write-bisect experiment (memory-corruption localization)
+
+**Campaign state**: fast-fixed kernel boot 100% complete (4/4 virtio probes, clean initcalls),
+then ldso SIGILL with fetch-bytes `0xb920` where file has `0x8f91` (valid c-instr; `0xb920` absent
+within ±4KB). Memory-image corruption invisible to software (L1 write-buffer forwarding hides it),
+exposed only via icache refill. Hierarchy correction: netboot build has no L2/L3/hub — write path is
+wbuffer → wt_axi_adapter → xbar → DRAM backend.
+
+**Experiment live** (`hyp8-fast-traced-writebisect` on ovh_calltorch): deterministic rerun of the fast
+witness with `+soc_trace` AXI write-channel tap at the hart xbar slave port, window 130M-320M cycles
+(covers full initramfs unpack 138M-257M + exec boundary 312-318M; UART timeline reconstructed via
+byte-per-line deinterleaving). Analysis: `/tmp/rexec_verify_ldso.py` on remote — reconstructs memory
+image from `[socw]` beats (validated on probe trace: perfect 1:1 AW/W pairing, zero orphans), then
+verifies ldso page content (`/tmp/ldso-ref.bin` = stripped musl 472194B, halfword at crash offset
+0x4478a confirmed `0x8f91`). Verdict logic: bus-write corruption → core write path guilty; clean
+writes → downstream transport/memory-model or read-side (icache fill).
+
+**Key facts**: probe-measured in-window trace rate ~3-4k cyc/sec (5-7x slowdown, read-tap volume
+dominates); build takes only ~6min for future tap-optimized variants; VOID-ACK wbuffer hazard is
+documented-live-but-contained (fixup depth 8, VoidKeepEn=0 per T28/S1 — "containment, not fixed").
+netvalidate-fixed passed v3's 22M freeze boundary 15x over (A/B verdict: committed fixes resolved
+that class); `ffffffff808020c2` is the kernel idle-wait location, not a freeze signature.
+
+## 2026-12-07 (2) — netvalidate bit-determinism finding; v3 "freeze" reclassified
+
+PC-sample comparison at matched cycles: v3 (pre-fix RTL) vs netvalidate-fixed (fixed RTL) are
+**bit-identical — 201/201 pcs equal through 338M cycles**. Conclusions: (1) the v3 "hard spin" was
+never coherence corruption — it is deterministic software behavior (long silent memory-bound boot
+phase; reference witness `hyp8-netvalidate` shows a 55M-cycle silent window 21.45M→76.9M as NORMAL
+for this payload, then panic at 85M pre-fix); (2) the simulation is bit-deterministic across RTL
+variants in non-racy execution — validates the writebisect rerun design; (3) netvalidate-fixed carried
+zero marginal information — killed at 340.4M to reclaim bandwidth for the writebisect experiment.
+Reference: netvalidate UART silent after bootconsole-enabled (char 3283) for 300M+ cycles in BOTH
+variants while pcs move through kernel copy-loop regions — throughput-bound boot phases, not wedge.
+
+## 2026-12-07 (3) — ROOT CAUSE: ldso SIGILL is software-config, NOT RTL corruption
+
+**The memory-corruption theory for the fast-fixed crash is REFUTED.** The original forensic analysis
+compared the crash fetch bytes against the WRONG reference file (OpenWrt musl, 472194 bytes). The
+ACTUAL ldso in the fast4p rootfs is 613008 bytes (cpio member `lib/ld-musl-riscv64.so.1` at archive
+pos 6887892, extracted to `/tmp/ldso-real.bin` on ovh_calltorch). At the crash offset 0x4478a the REAL
+file contains EXACTLY `0xb920` — the bytes the core fetched were CORRECT. No corruption.
+
+**Mechanism**: `0xb920` decodes as `c.FSD` (Q0 funct3=101, compressed FP store double, needs D ext).
+The hyp8 core HAS FP (RVF=RVD=1 in g6lc64_hyp8_config_pkg). The SIGILL arises because the minlinux
+kernel `.config` (`/opt/testharness/runs/minlinux-bun-4p/build/.config` line 263) has
+**`# CONFIG_FPU is not set`** — musl ldso (hard-float rv64gc build) executes c.FSD in a copy routine,
+the kernel cannot enable FP for the process, illegal-instruction trap → SIGILL → init dies → panic.
+The witness was defective-by-construction: kernel-no-FPU + hard-float userspace. NOT an RTL bug.
+
+**Resolution in flight**: kernel rebuild with `CONFIG_FPU=y` — build tree
+`/opt/testharness/runs/minlinux-bun-4p/build` (src linux-6.6.93 in sibling `src/`). Build invocation:
+```
+export PATH=/opt/testharness/cache/openwrt-norand/staging_dir/toolchain-riscv64_riscv64_gcc-13.3.0_musl/bin:$PATH
+export STAGING_DIR=/opt/testharness/cache/openwrt-norand/staging_dir
+cd /opt/testharness/runs/minlinux-bun-4p/build
+sed -i "s/# CONFIG_FPU is not set/CONFIG_FPU=y/" .config   # DONE
+make ARCH=riscv CROSS_COMPILE=riscv64-openwrt-linux- olddefconfig   # DONE rc=0
+make ARCH=riscv CROSS_COMPILE=riscv64-openwrt-linux- -j10   # RUNNING (bg, log /tmp/krebuild.log)
+```
+**Remaining pipeline (TODO next)**: when vmlinux/Image finishes — repack the fast payload: the fast
+witness derives from the bun payload with the smaller fast4p overlay cpio
+(`/opt/testharness/fast4p-rootfs.cpio`, 8130048 bytes; kernel built-in initramfs supplies busybox).
+Payload assembly details need reverse-engineering (fw4p-minlinux-fast/output/fw_payload.elf — check
+for assembly scripts near /tmp/run_minlinux_4p_fast_fixed.sh, /opt/testharness/build-openwrt-fastmem64.sh,
+image.sha256+initramfs.list in minlinux-bun-4p/). Then relaunch the NET4P fast witness on fixed RTL
+with the FPU-fixed kernel — it should boot PAST the ldso exec boundary for the first time and run the
+4-port network validation markers.
+
+**Corollary reclassifications**: (1) v3/netvalidate spin = deterministic software (bit-identical PCs
+pre/post fix, 201/201 matches) — never corruption; (2) writebisect experiment killed as moot — its
+motivating evidence dissolved, though the write-path question is now moot too; (3) historical pre-fix
+crash patterns (kmem_cache_init etc.) remain attributed to the committed coherence fixes. The campaign
+evidence is now consistent with ZERO residual memory corruption on fixed RTL.
+**Open question**: whether OpenWrt kernel configs share the missing-FPU defect — the w43 witness
+completed markers but ended in SIGSEGV-in-init (bit-identical pre/post fix) — re-examine whether THAT
+is also a software artifact (page fault in init after markers — possibly unrelated/config).
+
+## 2026-12-07 (4) — payload pipeline decoded; kernel rebuild DONE, repack pending
+
+**DONE**: FPU-fixed kernel built — `/opt/testharness/runs/minlinux-bun-4p/build/arch/riscv/boot/Image`
+(with Image.gz) — CONFIG_FPU=y confirmed in auto.conf. NOTE: this tree currently has the BUN
+initramfs config; the fast witness needs the fast4p initramfs variant (see below).
+
+**Pipeline structure (decoded)**:
+- fw_payload.elf = OpenSBI (fw_jump/fw_dynamic @0x80000000) + kernel image @0x80200000, built by
+  `/opt/testharness/build_netprobe_fw.sh` (309 lines, env-driven: OUT/DTS_DIR/OPENSBI_DIR/PAYLOAD/
+  CROSS_COMPILE; does initcall blacklisting, /init patching, DTB generation, OpenSBI composite).
+- `linux-payload-with-initrd.bin` = the kernel Image with initramfs EMBEDDED via CONFIG_INITRAMFS_SOURCE
+  (initrd addrs file gives physical span, e.g. 0x8065d000-0x80e1de00 inside the kernel image footprint).
+- Fast vs bun witnesses differ ONLY in the kernel build's initramfs content (fast4p-rootfs.cpio
+  8.1MB overlay vs bun 63MB), same kernel otherwise. Fast kernel build tree may have been rotated
+  out of minlinux-bun-4p/build — check initramfs.list/initramfs/ there for which rootfs is current.
+
+**NEXT STEPS (in order)**:
+1. Inspect `/opt/testharness/runs/minlinux-bun-4p/initramfs.list` + `initramfs/` — determine how
+   overlay cpio content is injected; replicate the fast variant (fast4p-rootfs.cpio members).
+2. Rebuild kernel Image with fast initramfs + CONFIG_FPU=y (tree is warm — minutes).
+3. Repack via build_netprobe_fw.sh with same env as the original fast witness (extract invocation
+   from /tmp/wait_and_launch_4p_fixed.sh, /tmp/run_minlinux_4p_fast_fixed.sh, or shell history).
+4. Relaunch fast NET4P witness on fixed RTL — expect PASS past ldso exec boundary → NET4P markers.
+5. ALSO VALID: relaunch bun witness with the already-built FPU-fixed bun kernel (same kernel! the
+   bun payload just needs repacking) — broader coverage, needs ~1-2G cycle budget.
+6. Investigate openwrt kernel FPU config too (w43 SIGSEGV-in-init re-examination).
+
+## 2026-12-07 (5) — FPU-fixed fast witness LAUNCHED
+
+Payload reconstruction (surgical, layout-exact): new CONFIG_FPU=y kernel Image (4261376 B,
+image_size 0x44d000) + zero-pad to 4575232 + fast4p-rootfs.cpio → composite of exactly 12705280 B
+matching the original layout byte-for-byte in structure; written into ph3 of the original
+fw_payload.elf (segment offset 0x1c000) → `/opt/testharness/runs/fw4p-minlinux-fast-fpu/output/fw_payload.elf`.
+DTB initrd addrs (0x8065d000-0x80e1de00) remain valid — overlay position identical.
+Witness `hyp8-minlinux-4p-fast-fpu` launched (max-cycles 400M) — decisive test at the ldso exec
+boundary (~312-318M in the original cadence): previously SIGILL in ldso; now should execute init
+and run the 4-port NET4P marker sequence. Pipeline replication notes: kernel build env —
+build_minlinux_netprobe.sh uses `make tinyconfig` + scripts/config overrides (tinyconfig is WHY FPU
+was missing — tinyconfig disables it); the correct upstream fix is adding `-e FPU` to the cfg line
+in build_minlinux_netprobe.sh ~line 204 for future witness builds.
