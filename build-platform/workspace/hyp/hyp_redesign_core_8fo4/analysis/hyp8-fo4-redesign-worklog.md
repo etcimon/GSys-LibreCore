@@ -311,3 +311,22 @@ a real datapath defect, not witness/harness misalignment. Speed exposure path:
 Loopback for the ping-traffic phase is inside the net subsystem
 (`LoopbackEn(1'b1)` in `g6lc_peripherals.sv`). Verilator flavour g6lc with
 vthreads=2 (explains ~195% CPU per sim; no additional threading headroom).
+
+
+## Lean fast-witness redesign (verdict acceleration)
+
+The fast4p overlay rootfs carried 6.5MB of unused Bun-runtime C++ libraries
+(libicui18n 2.6M, libstdc++ 2.4M, libicuuc 1.7M, libgcc_s 112K) although its
+`/init` is a pure POSIX shell script (77 lines, no bun/node references) and
+busybox comes from the kernel-embedded initramfs. A lean overlay
+(`/opt/testharness/fast4p-lean.cpio`, 1.24MB vs 7.9MB) drops exactly those five
+libraries, cutting the initramfs-unpack phase from ~119M to ~19M cycles.
+
+Payload `fw4p-minlinux-fast-lean` = same FPU-fixed kernel + pad + lean overlay,
+with the embedded-DTB `linux,initrd-end` patched in place from 0x80e1de00 to
+0x8078d000 (be64 cell at elf offset 0x17100; start at 0x170ec intact) so the
+kernel does not scan ~6.9MB of trailing zeros. Expected exec boundary ~212M
+cycles vs 312M for the full witness — saves ~2h per iteration at the observed
+~13k cyc/sec. Launched as `hyp8-minlinux-4p-fast-lean` in parallel with the
+in-flight `hyp8-minlinux-4p-fast-fpu` as an independent replication of the
+FPU/NET4P verdict.
