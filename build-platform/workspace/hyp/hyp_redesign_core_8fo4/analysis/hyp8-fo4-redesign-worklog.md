@@ -369,3 +369,17 @@ multi-queue operation, checksum-offload bit-exactness validation, external
 (non-loopback) packet egress, negative/error-injection testing, and the analog
 PHY domain. If sign-off requirements later demand any of these, they are new
 witness designs, not gaps in the current evidence chain.
+
+
+## openwrt-bun initcall_blacklist assessment (2026-12-07)
+
+The blacklist (`inet6_init,packet_init,br_init,vlan*`) was audited for coverage impact:
+it does NOT remove ipv4/inet_init, virtio_net, or any element of the NETWIT/NET4P
+validation chain — ping uses IP sockets (inet_init, not blacklisted), link/sysfs
+validation is independent. The blacklisted items are boot-complexity/speed trimming
+with roots in pre-fix crash workarounds (`inetdev_init`-class crashes appear in the
+pre-fix DB record). Post-fix, ipv4 networking init completes cleanly in the minlinux
+witnesses (no blacklist there), so the core resolution evidence exists; ipv6/bridge/
+vlan init specifically remain unexercised — an optional future witness variant without
+the blacklist would extend coverage if required, but is not needed for the current
+sign-off scope (see the coverage-map entry).
