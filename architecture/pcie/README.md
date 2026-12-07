@@ -90,3 +90,22 @@ by `pcie-endpoint.md` §7.
   driver-visible redesign.
 - Endpoint peer-to-peer and multi-card topology are host-root-complex properties, explicitly
   optimizations per `pcie-endpoint.md` §5 — not implemented here.
+
+## Implementation status
+
+Leaf-level RTL is complete and verified (`verif/tb/pcie/run-pcie-ci.sh`,
+8/8): primitives, link layer, transaction layer, role leaves including the
+RC<->EP loopback capstone, plus the integration milestone:
+
+- `corev_apu/pcie/g6lc_pcie_rc_subsystem.sv` � host-controller integration
+  top decoding the three-region window contract (ECAM / 32-bit aperture /
+  MSI doorbell window), translating host requests into the rc leaf and
+  raising PLIC-facing MSI lines. Bench `tb_g6lc_pcie_rc_subsystem`
+  validates aperture round-trips through a looped-back endpoint, ECAM
+  folding, and MSI vector raising.
+
+Documented leaf-level simplifications: Cfg-vs-Mem TLP type selection in
+the ECAM translation path, single MSI-gateway doorbell. Remaining
+milestones: workspace SoC wiring (three xbar windows per host, DMA-master
+reversal through reserved initiator port 2 with region checking, PLIC bump
+to 64 sources), witness boot with `G6LC_PCIE_HOSTS` DTB nodes.

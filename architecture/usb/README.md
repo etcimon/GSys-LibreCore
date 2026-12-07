@@ -82,3 +82,25 @@ witness kernel provably carries these initcalls built-in, so no kernel modificat
 - USB 3.1 Gen2 (128b/132b) is an extension leaf; Gen1 is the first implementable target.
 - Device-mode witness-kernel support (UDC/gadget) is unproven in the current boot assets â€” recorded
   as a kernel-config note for the integration phase, irrelevant to leaf validation.
+
+## Implementation status
+
+Leaf-level RTL is complete and verified (`verif/tb/usb/run-usb-ci.sh`,
+15/15): primitives, USB2/USB3 link leaves, the xHCI leaf inventory, the
+DWC3-device-class device leaves, plus two integration milestones:
+
+- `corev_apu/usb/g6lc_xhci.sv` — single-controller composition top:
+  register window slave, DMA master port for ring/TRB/event memory access,
+  level irq line, per-port PHY seam. Bench `tb_g6lc_xhci` drives
+  register-window programming -> command-ring walk through a memory model
+  -> slot lifecycle -> event-ring posting -> interrupt assertion end to end.
+- `corev_apu/usb/g6lc_usb_subsystem.sv` — count-parameterized integration
+  wrapper behind one xbar window with internal 16K-stride demux (the
+  multi-port virtio-net template), contiguous irq vector, per-controller
+  DMA master ports. Bench `tb_g6lc_usb_subsystem` validates the demux.
+
+Composition simplifications recorded in
+`architecture/uncore/g6lc-usb-subsystem.md`: CRCR/ERST base shadowing at
+write time, command-walker restart seam, PORTSC reset direct wiring.
+Remaining milestones: workspace SoC wiring (xbar window 0x6000_0000, PLIC
+16+, DMA initiator merge), witness boot with `G6LC_USB_CTRLS` DTB nodes.
