@@ -423,3 +423,22 @@ initcall space — BEFORE userspace, no `Freeing initrd` or `Run /init` reached:
   the same initcall region — identical crash => deterministic kernel#3/SW or RTL-exec
   issue; passing => layout-specific or nondeterministic corruption => isolated tests
   warranted per goal criteria.
+
+
+## DECISIVE: FPU fix validated — fast-fpu crosses the exec boundary (2026-12-07)
+
+`hyp8-minlinux-4p-fast-fpu` (kernel #3 CONFIG_FPU, standard initrd) reached
+`Run /init as init process` at ~312M+ cycles with NO SIGILL — the exact boundary
+where the original fast witness (kernel #2, no FPU) died in the musl ldso. The
+FPU root-cause analysis and fix are confirmed: hard-float musl userspace now
+executes on the corrected kernel. Completed all 168 initcalls including the full
+virtio-mmio 4-port probe chain, passed the pty/unpack window cleanly.
+
+DISCRIMINATOR COROLLARY on the lean crash: fast-fpu passed the identical
+kernfs/pty/unpack window where `hyp8-minlinux-4p-fast-lean` crashed — therefore
+the lean crash is NOT a deterministic kernel#3 software defect. Remaining
+hypotheses: (a) lean payload construction defect (hand-patched DTB initrd-end /
+repacked cpio — the most prosaic explanation), (b) memory-layout-sensitive SW
+latent bug, (c) nondeterministic RTL corruption. Discriminating (a) vs (b/c):
+the lean payload construction steps should be re-audited; if clean, isolated
+memory-corruption tests become warranted per the goal criteria.
