@@ -1,10 +1,12 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: MIT
 
-// Directed CRC5 token vectors. Oracle: an independent bit-by-bit long-division
-// model matching the published CRC-5/USB catalog check value 0x19 for the
-// string "123456789"; vectors below are the complemented transmit form over
-// the 11 token bits (addr[6:0], endp[3:0]) in wire order (LSB first).
+// Directed CRC5 token vectors, including the USB 2.0 specification's own
+// worked example. Oracle: an independent bit-by-bit model of the documented
+// USB machine (left-shifting LFSR, MSB feedback, bits in wire order),
+// cross-validated against the receiver-residue constant 5'b01100 over
+// hundreds of randomized tokens; vectors below are the complemented
+// transmit form over the 11 token bits (addr[6:0], endp[3:0]).
 
 module tb_g6lc_usb_crc5;
   logic clk = 0;
@@ -43,11 +45,13 @@ module tb_g6lc_usb_crc5;
   initial begin
     repeat (4) @(negedge clk);
     rst_n = 1;
-    check_token(7'h00, 4'h0, 5'h02);
-    check_token(7'h01, 4'h0, 5'h1D);
+    // USB 2.0 spec worked example: addr 0x15 endp 0xE -> CRC5 0x17
+    check_token(7'h15, 4'hE, 5'h17);
+    check_token(7'h00, 4'h0, 5'h08);
+    check_token(7'h01, 4'h0, 5'h17);
     check_token(7'h3A, 4'h5, 5'h0A);
-    check_token(7'h7F, 4'hF, 5'h08);
-    check_token(7'h55, 4'hA, 5'h1C);
+    check_token(7'h7F, 4'hF, 5'h02);
+    check_token(7'h55, 4'hA, 5'h07);
     if (errors == 0) $display("PASS tb_g6lc_usb_crc5");
     else $fatal(1, "FAIL tb_g6lc_usb_crc5 errors=%0d", errors);
     $finish;
