@@ -1,7 +1,11 @@
 # Uncore outline — PCIe endpoint (compute card)
 
-**Domain:** interconnect · **Catalog ids:** `verilog-pcie`, `litepcie` · **Status:** planned RTL;
-**virtual stand-in live** (EDK2 GPEX = host RC, `virt_ai_card` = endpoint; transport **unpinned**)
+**Domain:** interconnect · **Catalog ids:** `verilog-pcie`, `litepcie` · **Status:** implementation
+in progress as **original first-party RTL** in `corev_apu/pcie/` — the binding contract is now
+`g6lc-pcie-subsystem.md` (this file remains the intent document, and its BAR0/2/4 layout in §4 is
+normative for the implementation). The vendored-controller path below is superseded as the primary
+implementation route: verilog-pcie/litepcie are architectural references only, never copied.
+**Virtual stand-in live** (EDK2 GPEX = host RC, `virt_ai_card` = endpoint; transport **unpinned**)
 **Scaffold only** (see `architecture/uncore/README.md`). Snapshot: `architecture/current-stage.md`.
 
 ## 1. Intent

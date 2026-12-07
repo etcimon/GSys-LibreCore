@@ -44,6 +44,8 @@ deliberately **do not restate** the feature guides in `agents/guides/` — they 
 | Directory | Growth axis | Nature | Primary guide |
 |---|---|---|---|
 | `storamic/` | First-party modular RAM/flash subsystem, native AXI attachment and CXL 2.0 target | Default-off refusal foundation; no usable media or CXL qualification | `g6lc_storamic/architecture/README.md` + `uncore/storamic.md` |
+| `usb/` | First-party USB 2/3/3.1 multi-port xHCI host + DWC3-device-class DRD in `corev_apu/usb/`, stock `xhci_hcd` normative | **Leaf implementation in progress** — original tier-R RTL, spec-clean; PHY/SerDes external seam; SoC integration deferred | `usb/README.md` + `uncore/g6lc-usb-subsystem.md` |
+| `pcie/` | First-party PCIe root complex + endpoint in `corev_apu/pcie/`, Gen1-4 × x4-x16 matrix, `pci-host-ecam-generic` normative | **Leaf implementation in progress** — original tier-R RTL, spec-clean; capstone RC↔EP loopback bench; SerDes external seam; supersedes the planned verilog-pcie vendoring path | `pcie/README.md` + `uncore/g6lc-pcie-subsystem.md` + `uncore/pcie-root-complex.md` + `uncore/pcie-endpoint.md` |
 | `branch-prediction/` | More / smarter predictors (gshare, TAGE, loop, indirect) | Microarchitectural, in-core | `agents/guides/AGENTS-branch-prediction.md` |
 | `speculative-execution/` | **FSE** deep window + recovery plan (`full-speculation-architecture.md`, `UPDATE-PLAN.md`); `DeepSpecEn` S1 | Microarchitectural, in-core | `agents/guides/AGENTS-speculation.md` |
 | `out-of-order/` | Slice-OoO (MLP) then full rename/ROB/LSQ multi-issue OoO | Microarchitectural, in-core | `agents/guides/AGENTS-speculation.md` + `router-core-upgrade-program.md` |

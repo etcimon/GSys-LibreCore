@@ -1,0 +1,116 @@
+# G6LC USB 2/3/3.1 host + device subsystem architecture
+
+`g6lc_usb` is the first-party LibreCore USB subsystem in `corev_apu/usb/`. Top-level map:
+`architecture/usb/README.md`. This document is the binding engineering contract: register
+semantics, aperture/interrupt/config maps, module inventory, validation gates. Milestone 1 is
+leaf-level RTL with directed self-checking testbenches; the SoC integration sections are reserved
+seams documented now so leaf design cannot drift away from them.
+
+## 1. Licensing and dependency boundary
+
+All RTL in `corev_apu/usb/` is original tier-R LibreCore RTL
+(`CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial`), testbenches tier T (MIT). Implementation
+references are the public specifications: the xHCI specification (Intel-published), USB 2.0 and
+USB 3.x (USB-IF public). QEMU xHCI, Linux `xhci_hcd`/`dwc3` driver code, and any vendor host
+controller RTL are architectural references only and are never copied — where behavior is
+ambiguous the arbiter is the public spec text or Linux-driver-visible semantics, never upstream
+code structure. PHY/SerDes hard IP is external and production-licensed; USB-IF implementer terms
+are a chip-production concern outside the copyright cleanliness of this RTL.
+
+## 2. Software personalities
+
+1. **Stock xHCI host (`generic-xhci` / xhci-plat).** The normative path. One xHCI instance covers
+   USB 2.0 and USB 3.x root-hub ports through the protocol-speed capability exactly as the public
+   xHCI specification arranges them. The pinned OpenWrt witness kernel carries `xhci_hcd`
+   built-in (its initcall appears in witness-boot blacklist strings, meaning it exists to be
+   blacklisted), so correct stock operation requires no kernel modification and no install.
+2. **DWC3-device-class device role.** The compute-card/gadget path: a device-mode register
+   interface implementing the EP0-control + bulk-IN/OUT subset of the broadly deployed DWC3-device
+   register model (public through the mainline driver and vendor databooks). This is the weakest
+   formally-documented interface in the subsystem; the implemented subset is deliberately minimal
+   so the reverse-engineering surface stays small and testable. Witness-kernel gadget/UDC support
+   is unproven (no UDC initcalls observed in boot evidence) — recorded as a kernel-config note for
+   the integration phase, irrelevant to leaf validation.
+3. **Native G6LC diagnostics.** Hardware-specific counters/status in a reserved window. Correct
+   stock operation must never depend on them — same discipline as the net native window.
+
+## 3. Aperture map (reserved; integration phase)
+
+One xbar window per subsystem, internal demux — the net precedent. Proposed: `USB` xbar target at
+`0x6000_0000`, 64 KiB per controller stride 0x10000 inside a 256 KiB window:
+
+```text
++0x00000..+0x03ff   xHCI capability registers (HCSPARAMS geometry parameterized)
++0x00400..+0x0fff   xHCI operational registers (incl. per-port PORTSC/PORTLI arrays)
++0x01000..+0x01fff  xHCI runtime registers (interrupter arrays)
++0x02000..+0x02fff  doorbell array
++0x03000..+0x03fff  extended capability chain (protocol-speed caps, debug cap reserved)
++0x08000..+0x08fff  device-role (DRD) register window when UsbDrdEn
++0x0f000..+0x0ffff  native G6LC diagnostic window (never required for stock operation)
+```
+
+xHCI base offsets follow the public specification (CAPLENGTH-derived operational base), so the
+stock driver discovers every window from hardware-published capability fields rather than
+hard-coded addresses. `UsbNumPorts2`/`UsbNumPorts3` set HCSPARAMS1 MaxPorts and the
+supported-protocol capabilities; the port-to-protocol mapping (USB2-only ports vs USB3-capable
+shared port pairs) is a packed per-port table in the configuration.
+
+## 4. Interrupt map (reserved; integration phase)
+
+xHCI interrupter 0 pin to one contiguous PLIC source per controller — allocated from the free
+band after net (sources 15–29): proposed base source 16+c for controller c. MSIs inside xHCI are
+implemented as message-write generation toward the PCIe/MSI-gateway seam when present; the pin
+path remains normative for the virtio-only fabric. DRD device role uses a second contiguous
+source when enabled.
+
+## 5. Protocol coverage and speed matrix
+
+| Class | Coverage in milestone 1 | Notes |
+|---|---|---|
+| USB2 LS/FS/HS packets | token/data/handshake engine, CRC5/CRC16, NRZI+bitstuff | SOF generation, chirp/reset timing counters |
+| USB2 link state | attach, speed detect, suspend/resume digital sequencing | UTMI+/ULPI seam outward |
+| USB3 Gen1 (5 GT/s) | 8b/10b coding, header packets, LMP/TP/DP classification, credit flow control, LTSSM digital core | first implementable SuperSpeed target |
+| USB3.1 Gen2 (10 GT/s) | 128b/132b codec leaf only (round-trip validation) | extension; unvalidated combinations illegal in check_cfg |
+
+`check_cfg` legality: `UsbGen2En` requires the Gen2 codec leaf validated; Gen1 is the admitted
+SuperSpeed baseline. Runtime controls never alter elaboration geometry.
+
+## 6. Module inventory (elaboration order)
+
+- `g6lc_usb_pkg` — USB PIDs, xHCI register offsets, TRB type codes, context structures,
+  `g6lc_usb_cfg_t` (UsbEn, UsbNumPorts2/3, UsbGen2En, UsbDrdEn, packed per-port protocol table).
+- Primitives: `g6lc_usb_crc5`, `g6lc_usb_crc16`, `g6lc_usb_crc32`, `g6lc_usb_nrzi`,
+  `g6lc_usb_8b10b_enc/dec`, `g6lc_usb_128b132b_enc/dec`.
+- USB2 protocol: `g6lc_usb2_pkt_tx`, `g6lc_usb2_pkt_rx`, `g6lc_usb2_link`.
+- USB3 protocol: `g6lc_usb3_link` (header build/check, credits, LTSSM digital core).
+- xHCI core: `g6lc_xhci_regs` (exact spec semantics: capability/operational/runtime/doorbell,
+  HCSPARAMS geometry parameterized), `g6lc_xhci_ring_walk` (producer/consumer cycle state,
+  dequeue advance, link-TRB wrap; shared engine instanced per ring), `g6lc_xhci_cmd` (NoOp,
+  Enable/Disable Slot, Address Device, Configure Endpoint, Reset/Stop endpoint — milestone
+  subset), `g6lc_xhci_xfer` (normal/control/bulk TRB chains, DMA scatter, TD completion → event
+  TRBs), `g6lc_xhci_slot` (slot/endpoint context RAMs at the `tc_sram` boundary, endpoint state
+  machine, scheduling pipe), `g6lc_xhci_irq` (interrupter moderation, event-ring publication),
+  `g6lc_xhci_portsc` (per-port PORTSC/PORTLI, reset sequencing, over-current/power control).
+- Device: `g6lc_usbd_regs` (DCTL/DSTS/endpoint-command subset), `g6lc_usbd_ep0` (control
+  setup/data/status), `g6lc_usbd_xfer` (bulk IN/OUT TRB execution).
+- Integration (later phase): `g6lc_usb_soc_ep` — xbar window wrapper mirroring the net endpoint
+  seam (AXI slave32 demux + DMA master + IRQ bundle).
+
+## 7. Hardware invariants
+
+Async-assert/sync-deassert active-low reset; `always_ff`/`always_comb` discipline; every protocol
+clock (UTMI 30/60 MHz, ULPI 60 MHz, PIPE per-gen clocks) is a documented clock domain crossed
+through explicit CDC primitives (the net async-FIFO pattern); `tc_sram` for context/packet
+storage, `tc_clk_gating` for gated domains; `test_en_i`/`testmode_i` threaded from the first leaf
+— retrofitting DFT threading is the exact cost the prime directive forbids. DMA traffic honors
+AXI ordering and RVWMO; no speculative non-recoverable allocation.
+
+## 8. Validation gates
+
+Milestone 1 (this phase): every leaf has a self-checking directed bench in `verif/tb/usb/` with
+exactly one `PASS tb_g6lc_<name>` marker; compositions grow primitive→packet→ring→host/device;
+Verilator lint of each composition completes with zero `%Error`; `run-usb-ci.sh` green with
+Icarus mandatory. System gates (later phase, recorded now): stock `xhci_hcd` probe/enumeration
+evidence in an OpenWrt hyp8 boot against a modeled device; EP0 control transfer evidence; bulk
+loopback throughput evidence; DRD enumeration evidence when kernel gadget support exists. None of
+these may be satisfied by mutation of canonical boot assets — the net validation-gate discipline.

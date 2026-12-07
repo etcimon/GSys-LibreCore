@@ -523,3 +523,9 @@ T   verif/tb/storamic/**
 R   corev_apu/net/**
 R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/**
 T   verif/tb/net/**
+# First-party USB host/device subsystem and isolated verification.
+R   corev_apu/usb/**
+T   verif/tb/usb/**
+# First-party PCIe root-complex/endpoint subsystem and isolated verification.
+R   corev_apu/pcie/**
+T   verif/tb/pcie/**

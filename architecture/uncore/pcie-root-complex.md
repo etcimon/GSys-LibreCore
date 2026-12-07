@@ -1,7 +1,11 @@
 # Uncore outline — PCIe root complex
 
-**Domain:** interconnect · **Catalog ids:** `verilog-pcie`, `litepcie` · **Status:** planned
-**Scaffold only** (see `architecture/uncore/README.md`).
+**Domain:** interconnect · **Catalog ids:** `verilog-pcie`, `litepcie` · **Status:** implementation
+in progress as **original first-party RTL** in `corev_apu/pcie/` — the binding contract is now
+`g6lc-pcie-subsystem.md` (this file remains the intent document). The vendored-controller path
+below (`verilog-pcie`/`litepcie` sync) is superseded as the primary implementation route: those
+projects are architectural references only, never copied. **Scaffold only** (see
+`architecture/uncore/README.md`).
 
 ## 1. Intent
 Add a **PCIe root complex** — the single highest-leverage uncore block. One PCIe seam unlocks NVMe
