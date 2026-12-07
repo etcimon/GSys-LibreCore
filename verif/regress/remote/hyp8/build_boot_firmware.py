@@ -43,6 +43,12 @@ STRICT_BINARY = "2b7cdc0495bd00e5a814d5316ae4708229967065131d3e4f3fdffdde9558401
 LINUX_SOURCE = Path("/opt/testharness/runs/linux-payload-l1s2/payload.bin")
 LINUX_BINARY = "09984642c71d7f2d8cfc503cad6dc482fbcecf7cbaec3a513864f39a1387ee58"
 NET_PORTS = int(os.environ.get("HYP8_NET_PORTS", "1"))
+# USB/xHCI controller count and PCIe host count for the first-party
+# subsystem windows documented in architecture/uncore/g6lc-usb-subsystem.md
+# and g6lc-pcie-subsystem.md. Default 0 keeps the pinned DTB hashes intact;
+# witness runs that integrate the subsystems opt in explicitly.
+USB_CTRLS = int(os.environ.get("G6LC_USB_CTRLS", "0"))
+PCIE_HOSTS = int(os.environ.get("G6LC_PCIE_HOSTS", "0"))
 if NET_PORTS < 1 or NET_PORTS > 8:
     raise ValueError("HYP8_NET_PORTS must match the hardware NetNumPorts range 1..8")
 CROSS = "/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-"
@@ -160,6 +166,45 @@ def main():
     if old_node not in text:
         raise RuntimeError("platform virtio-mmio template block not found")
     platform.write_text(text.replace(old_node, "".join(nodes), 1))
+
+    # First-party USB/PCIe subsystem nodes. Windows per the architecture
+    # contracts: xHCI controllers at 0x6000_0000 stride 0x4000, PLIC sources
+    # 16+i contiguous after the net allocation; PCIe host ECAM at
+    # 0x6100_0000 with the 32-bit MMIO aperture at 0x7000_0000-0x7FFF_FFFF
+    # and the 64-bit prefetchable aperture at 0x4_0000_0000.
+    if USB_CTRLS or PCIE_HOSTS:
+        text = platform.read_text()
+        extra = []
+        for ctrl in range(USB_CTRLS):
+            extra.append(f"""        usb@{0x60000000 + ctrl * 0x4000:x} {{
+            compatible = "generic-xhci";
+            reg = <0x0 0x{0x60000000 + ctrl * 0x4000:x} 0x0 0x4000>;
+            interrupt-parent = <&PLIC0>;
+            interrupts = <{16 + ctrl}>;
+            usb3-lpm-capable;
+        }};
+""")
+        for host in range(PCIE_HOSTS):
+            ecam = 0x61000000 + host * 0x1000000
+            extra.append(f"""        pcie@{ecam:x} {{
+            compatible = "pci-host-ecam-generic";
+            device_type = "pci";
+            reg = <0x0 0x{ecam:x} 0x0 0x1000000>;
+            bus-range = <0x0 0xf>;
+            #address-cells = <3>;
+            #size-cells = <2>;
+            ranges = <0x02000000 0x0 0x70000000 0x0 0x70000000 0x0 0x10000000
+                      0x43000000 0x4 0x00000000 0x4 0x00000000 0x4 0x00000000>;
+            // MSI doorbell gateway node joins when the fabric integration
+            // lands; endpoints on modern Linux use MSI/MSI-X regardless.
+        }};
+""")
+        marker = "        uart@10000000 {"
+        if marker not in text:
+            raise RuntimeError("platform uart template block not found")
+        platform.write_text(text.replace(marker, "".join(extra) + marker, 1))
+        report["usbCtrls"] = USB_CTRLS
+        report["pcieHosts"] = PCIE_HOSTS
 
     actual_dtbs = {}
     for name, expected in DTBS.items():
