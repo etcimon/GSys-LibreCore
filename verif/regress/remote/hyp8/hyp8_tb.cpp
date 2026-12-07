@@ -251,6 +251,7 @@ static const char *verilog_plusargs[] = {
     // +rvfi_cycle_stamp (rvfi_tracer.sv): " @<cycle>" on each core line, so a
     // retirement the memory oracle names maps to an FST window.
     "rvfi_cycle_stamp",
+    "rvfi_trace_lo", "rvfi_trace_hi",
     // +preload_bytes=<n>: DRAM preload window override (default: the whole 256 MiB
     // model; see the preload loop below). Allowlisted for the same reason.
     "preload_bytes",

@@ -472,3 +472,31 @@ fast-fpu payload on the traced model with +rvfi_trace_lo=310000000
 +rvfi_trace_hi=345000000 (dropping +rvfi_notrace), reproduce the deterministic
 crash, and backtrack the truncated pointer through the program-order trace to the
 faulting write/load — resolving whether the corruption is RTL or software.
+
+
+## Traced-build obstacle — PINNOTFOUND anomaly under investigation (2026-12-07)
+
+The first traced-build attempt (`/opt/testharness/runs/hyp8-net-4p-traced-build`, script
+`/tmp/build_traced_model.sh`, launched as PID 1247082) FAILED verilation with
+`%Error-PINNOTFOUND: g6lc_testharness.sv:2332/2473: Parameter pin not found: 'G6LCCfg'`
+— yet the fixed build succeeded with byte-identical g6lc_testharness.sv (md5-verified
+048221dd5f6c in base/fixed/traced trees, 83 G6LCCfg refs each) and the same RTL overlay
+set. Therefore the failure is NOT source content — candidate causes: (a) overlay
+ordering/cp -al hardlink casualty — the overlays in `/tmp/fixed_4p_rtl/` may have been
+modified or partially missing when the traced build copied them; (b) ccache/incremental
+state difference; (c) the fixed build's overlays are what GIVE the cluster modules their
+G6LCCfg parameter, and a missing/incomplete overlay in the traced build left the stock
+modules without the parameter. NEXT STEPS: (1) verify `/tmp/fixed_4p_rtl/` still contains
+all 9 overlay files intact; (2) diff overlaid copies in fixed vs traced build trees;
+(3) relaunch the traced build after the cause is found. ALSO ALREADY DONE: the correct
+cpp for plusarg allowlist is `verif/regress/remote/hyp8/hyp8_tb.cpp` (NOT corev_apu/tb/
+g6lc_tb.cpp — that file is unused in this build); it has been patched with
+rvfi_trace_lo/hi entries both locally and pushed into the traced build tree.
+The windowed tracer patch itself (workspace rvfi_tracer.sv) did land correctly
+([overlay-trace] confirmed in build output).
+
+fast-fpu reference data for the trace window: userspace exec ~312M cycles, crash in the
+post-exec region before 400M cap; window +rvfi_trace_lo=310000000 +rvfi_trace_hi=345000000.
+Payload to relaunch: /opt/testharness/runs/fw4p-minlinux-fast-fpu/output/fw_payload.elf.
+The run script pattern: /opt/testharness/runs/hyp8-minlinux-4p-fast-fpu/output/ command
+line (recover exact invocation from /tmp/witness_watcher.py or the run script).
