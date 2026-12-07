@@ -51,10 +51,18 @@ module rvfi_tracer #(
   // named by the program-order oracle (rvfi_memcheck.py, retire index) maps to
   // a cycle for an FST window. Opt-in: the default line stays spike-dasm-exact.
   bit cycle_stamp;
+  // +rvfi_trace_lo=<n> +rvfi_trace_hi=<n>: confine per-instruction trace writes to
+  // a cycle window, so a Linux-boot-length run can be traced only around an anomaly
+  // (e.g. a userspace crash at ~318M cycles) instead of producing ~100 GB and the
+  // host-time share of writing it. lo without hi traces to end of run.
+  bit trace_win;
+  longint unsigned trace_lo, trace_hi;
   initial begin
     TOHOST_ADDR = '0;
     trace_en = !$test$plusargs("rvfi_notrace");
     cycle_stamp = $test$plusargs("rvfi_cycle_stamp");
+    trace_win = $value$plusargs("rvfi_trace_lo=%d", trace_lo);
+    if (!$value$plusargs("rvfi_trace_hi=%d", trace_hi)) trace_hi = {64{1'b1}};
     f = $fopen($sformatf("trace_rvfi_hart_%h.dasm", HART_ID), "w");
     // Default 40M: rv64ui-v-* vm_boot page-table memset on WT-dcache configs
     // needs ~12–18M cycles (run-to-run variance); the historical 2M default
@@ -135,8 +143,8 @@ module rvfi_tracer #(
           end_of_test_q <= rvfi_i[i].mem_wdata[31:0];
           $display("*** [rvfi_tracer] INFO: Simulation terminated after %d cycles!\n", cycles);
         end
-        if (!trace_en) begin
-          // tracing off: nothing else to write for this instruction
+        if (!trace_en || (trace_win && (cycles < trace_lo || cycles > trace_hi))) begin
+          // tracing off or outside the +rvfi_trace_lo/hi window: nothing to write
         end else begin
         // Instruction information
         if (rvfi_i[i].intr[2]) begin
