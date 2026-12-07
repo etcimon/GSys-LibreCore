@@ -38,4 +38,6 @@ run tb_g6lc_xhci_ring_walk "$ROOT/corev_apu/usb/g6lc_xhci_ring_walk.sv" "$ROOT/v
 
 run tb_g6lc_xhci_regs "$ROOT/corev_apu/usb/g6lc_xhci_regs.sv" "$ROOT/verif/tb/usb/tb_g6lc_xhci_regs.sv"
 
+run tb_g6lc_xhci_core "$ROOT/corev_apu/usb/g6lc_xhci_ring_walk.sv" "$ROOT/corev_apu/usb/g6lc_xhci_cmd.sv" "$ROOT/corev_apu/usb/g6lc_xhci_slot.sv" "$ROOT/corev_apu/usb/g6lc_xhci_irq.sv" "$ROOT/corev_apu/usb/g6lc_xhci_xfer.sv" "$ROOT/corev_apu/usb/g6lc_xhci_portsc.sv" "$ROOT/verif/tb/usb/tb_g6lc_xhci_core.sv"
+
 echo "USB-CI DONE"
