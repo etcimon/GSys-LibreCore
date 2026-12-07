@@ -3,12 +3,47 @@
 # Copyright (c) 2026 Etienne Cimon
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-OUT="${TMPDIR:-/tmp}/g6lc-usb-ci"
+# Simulator resolution: native iverilog preferred; under WSL without a
+# native binary, fall back to the Windows build through interop with path
+# translation (the Windows executable cannot parse /mnt/ paths).
+IV=iverilog
+VVP=vvp
+WSLX=0
+if ! command -v iverilog >/dev/null 2>&1; then
+  if grep -qi microsoft /proc/version 2>/dev/null && [ -x "/mnt/c/ProgramData/chocolatey/bin/iverilog.exe" ]; then
+    IV="/mnt/c/ProgramData/chocolatey/bin/iverilog.exe"
+    VVP="/mnt/c/ProgramData/chocolatey/bin/vvp.exe"
+    WSLX=1
+  fi
+fi
+ivcompile() {
+  if [ "$WSLX" = 1 ]; then
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        /*) args+=("$(wslpath -w "$a" 2>/dev/null || echo "$a")");;
+        *) args+=("$a");;
+      esac
+    done
+    "$IV" "${args[@]}"
+  else
+    "$IV" "$@"
+  fi
+}
+ivrun() {
+  if [ "$WSLX" = 1 ]; then
+    "$VVP" "$(wslpath -w "$1" 2>/dev/null || echo "$1")"
+  else
+    "$VVP" "$1"
+  fi
+}
+# output dir must be windows-accessible when the wsl-interop fallback is active
+OUT="$ROOT/build-platform/workspace/build/g6lc-usb-ci"
 mkdir -p "$OUT"
 run() {
   local name="$1"; shift
-  iverilog -g2012 -o "$OUT/$name.vvp" "$@" || { echo "FAIL $name compile"; return 1; }
-  vvp "$OUT/$name.vvp" | tee "$OUT/$name.log"
+  ivcompile -g2012 -o "$OUT/$name.vvp" "$@" || { echo "FAIL $name compile"; return 1; }
+  ivrun "$OUT/$name.vvp" | tee "$OUT/$name.log"
   grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
 }
 run_vlt() {
