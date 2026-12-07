@@ -168,8 +168,10 @@ def main():
     platform.write_text(text.replace(old_node, "".join(nodes), 1))
 
     # First-party USB/PCIe subsystem nodes. Windows per the architecture
-    # contracts: xHCI controllers at 0x6000_0000 stride 0x4000, PLIC sources
-    # 16+i contiguous after the net allocation; PCIe host ECAM at
+    # contracts: xHCI controllers at 0x6000_0000 stride 0x4000, wired to
+    # hardware irq_sources[16+i] which the PLIC numbering exposes as
+    # interrupts <17+i> (irq_sources[0] is PLIC source 1: UART); PCIe host
+    # ECAM at
     # 0x6100_0000 with the 32-bit MMIO aperture at 0x7000_0000-0x7FFF_FFFF
     # and the 64-bit prefetchable aperture at 0x4_0000_0000.
     if USB_CTRLS or PCIE_HOSTS:
@@ -180,7 +182,7 @@ def main():
             compatible = "generic-xhci";
             reg = <0x0 0x{0x60000000 + ctrl * 0x4000:x} 0x0 0x4000>;
             interrupt-parent = <&PLIC0>;
-            interrupts = <{16 + ctrl}>;
+            interrupts = <{17 + ctrl}>;
             usb3-lpm-capable;
         }};
 """)
