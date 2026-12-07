@@ -221,6 +221,32 @@ export const DEFAULT_CONFIG: ResolvedBuildConfig = {
         execution: "host",
       },
       {
+        id: "usb-ci",
+        description:
+          "USB subsystem leaf CI: directed self-checking benches for the USB2/3/3.1 primitive, protocol, xHCI host and device-mode leaves in corev_apu/usb (Icarus; not driver-visible validation).",
+        script: "verif/tb/usb/run-usb-ci.sh",
+        group: "directed",
+        target: "g6lc64_smt2",
+        dvSimulators: "none",
+        tools: ["iverilog"],
+        openSource: true,
+        optional: true,
+        execution: "host",
+      },
+      {
+        id: "pcie-ci",
+        description:
+          "PCIe subsystem leaf CI: directed self-checking benches for the Gen1-4 primitive, link, transaction and role leaves in corev_apu/pcie, including the RC<->EP loopback capstone (Icarus; not driver-visible validation).",
+        script: "verif/tb/pcie/run-pcie-ci.sh",
+        group: "directed",
+        target: "g6lc64_smt2",
+        dvSimulators: "none",
+        tools: ["iverilog"],
+        openSource: true,
+        optional: true,
+        execution: "host",
+      },
+      {
         id: "storamic-ci",
         description:
           "Storamic CI gate: quick = host unittests; standard adds Verilator lint + protocol/config/region benches with negative oracles; full adds every stick/slot profile and the slow unittests. Not media or CXL qualification.",
