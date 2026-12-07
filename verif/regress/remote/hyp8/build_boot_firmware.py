@@ -193,8 +193,11 @@ def main():
             bus-range = <0x0 0xf>;
             #address-cells = <3>;
             #size-cells = <2>;
-            ranges = <0x02000000 0x0 0x70000000 0x0 0x70000000 0x0 0x10000000
-                      0x43000000 0x4 0x00000000 0x4 0x00000000 0x4 0x00000000>;
+            // hardware contract: pci bus address = cpu - 0x6200_0000 (the
+            // aperture begins above the 16 MiB ECAM region inside the
+            // contiguous 256 MiB window at 0x6100_0000). 32-bit mem space
+            // cpu 0x6200_0000-0x69FF_FFFF maps to pci 0x0-0x7FF_FFFF.
+            ranges = <0x02000000 0x0 0x00000000 0x0 0x62000000 0x0 0x08000000>;
             // MSI doorbell gateway node joins when the fabric integration
             // lands; endpoints on modern Linux use MSI/MSI-X regardless.
         }};

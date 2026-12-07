@@ -1080,7 +1080,10 @@ module g6lc_soc_top #(
   ) i_pcie_window (
     .clk_i(clk_uncore_i), .rst_ni(ndmreset_n),
     .aw_id_i   (mst_req[g6lc_soc::PCIe].aw.id),
-    .aw_addr_i (mst_req[g6lc_soc::PCIe].aw.addr),
+    // the window bridge truncates to 28 bits, so the window base must be
+    // subtracted before truncation: PCIeBase is not 256 MiB aligned and
+    // its low 28 bits are nonzero.
+    .aw_addr_i (mst_req[g6lc_soc::PCIe].aw.addr - g6lc_soc::PCIeBase),
     .aw_len_i  (mst_req[g6lc_soc::PCIe].aw.len),
     .aw_size_i (mst_req[g6lc_soc::PCIe].aw.size),
     .aw_valid_i(mst_req[g6lc_soc::PCIe].aw_valid),
@@ -1096,7 +1099,7 @@ module g6lc_soc_top #(
     .b_valid_o (mst_resp[g6lc_soc::PCIe].b_valid),
     .b_ready_i (mst_req[g6lc_soc::PCIe].b_ready),
     .ar_id_i   (mst_req[g6lc_soc::PCIe].ar.id),
-    .ar_addr_i (mst_req[g6lc_soc::PCIe].ar.addr),
+    .ar_addr_i (mst_req[g6lc_soc::PCIe].ar.addr - g6lc_soc::PCIeBase),
     .ar_len_i  (mst_req[g6lc_soc::PCIe].ar.len),
     .ar_size_i (mst_req[g6lc_soc::PCIe].ar.size),
     .ar_valid_i(mst_req[g6lc_soc::PCIe].ar_valid),

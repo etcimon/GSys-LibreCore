@@ -200,7 +200,7 @@ module g6lc_usb_pcie_attach #(
     for (gh = 0; gh < PcieHosts; gh++) begin : g_pcie
       if (gh == 0) begin : g_h0
         g6lc_pcie_rc_subsystem #(
-          .ECAM_BITS(20), .WIN_BITS(28), .MSI_VECTORS(PcieMsiVectors)
+          .ECAM_BITS(24), .WIN_BITS(28), .MSI_VECTORS(PcieMsiVectors)
         ) host (
           .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
           .req_i(pcie_reg_req_i), .we_i(pcie_reg_we_i),
