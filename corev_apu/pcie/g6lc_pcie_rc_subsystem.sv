@@ -11,10 +11,9 @@
 //                                 through as MRd/MWr host requests
 //   MSI window (top 4K)         : endpoint MSI writes land here and raise
 //                                 the PLIC-facing interrupt lines
-// The leaf-level simplification (documented in the contract): Cfg-vs-Mem
-// translation preserves the simple rc-leaf host interface, so ECAM
-// accesses are emitted as memory-class transactions at the leaf stage; the
-// type-field refinement is the documented next-milestone item.
+// ECAM accesses emit CfgRd0/CfgWr0-class TLPs with the folded BDF/register
+// DW2; aperture accesses emit MRd32/MWr32. Type-1 (behind-switch) routing is
+// the documented next-milestone item.
 
 module g6lc_pcie_rc_subsystem #(
     parameter integer ECAM_BITS = 20,   // 1 MiB ECAM region (16 buses x 32 dev x 8 fn x 4K)
@@ -83,15 +82,18 @@ module g6lc_pcie_rc_subsystem #(
   // address format [27:20]=bus [19:15]=dev [14:12]=fn [11:0]=reg-offset --
   // the leaf passes the folded address straight through; the type-field
   // selection (Cfg vs Mem) is the documented refinement seam.
+  // ECAM folding to the type-0 config DW2 layout: {bus[27:20], dev[19:15],
+  // fn[14:12], 4'b0, extreg+reg[11:2], 2'b00} -- contiguous ECAM fields land
+  // exactly on the spec bit positions.
   assign host_req   = req_i && !in_msi;
   assign host_we    = we_i;
-  assign host_addr  = in_ecam ? {4'd0, addr_i[27:12], 12'd0} | {20'd0, addr_i[11:0]}
+  assign host_addr  = in_ecam ? {addr_i[27:12], 4'b0000, addr_i[11:2], 2'b00}
                               : {4'd0, addr_i - ECAM_TOP};
   assign host_wdata = wdata_i;
 
   g6lc_pcie_rc rc (
     .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
-    .host_req_i(host_req), .host_we_i(host_we), .host_addr_i(host_addr),
+    .host_req_i(host_req), .host_we_i(host_we), .host_cfg_i(in_ecam), .host_addr_i(host_addr),
     .host_wdata_i(host_wdata), .host_ready_o(host_ready),
     .host_rdata_o(host_rdata), .host_rvalid_o(host_rvalid),
     .tx_data_o(tx_data_o), .tx_valid_o(tx_valid_o), .tx_sop_o(tx_sop_o),

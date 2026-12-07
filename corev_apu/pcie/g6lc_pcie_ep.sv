@@ -44,6 +44,11 @@ module g6lc_pcie_ep #(
   logic [31:0] addr_q;
   logic [9:0]  paycnt_q;
   logic [31:0] mem_q [0:MEM_WORDS-1];
+  // type-0 configuration space: dword0 vendor/device id, remaining dwords
+  // writable leaf registers. Decode per PCIe type field 00100 (cfg class).
+  localparam integer CFG_WORDS = 64;  // full legacy 256-byte type-0 space
+  logic [31:0] cfg_q [0:CFG_WORDS-1];
+  wire is_cfg = (fmttype_q[4:0] == 5'b00100);
 
   wire is_write = fmttype_q[6];
   wire [31:0] mem_idx = (addr_q - BAR0_BASE) >> 2;
@@ -62,6 +67,10 @@ module g6lc_pcie_ep #(
       rd_data_q <= 32'd0; rd_cnt_q <= 10'd0;
       tx_data_o <= 32'd0; tx_valid_o <= 1'b0; tx_sop_o <= 1'b0; tx_eop_o <= 1'b0;
       for (mi = 0; mi < MEM_WORDS; mi++) mem_q[mi] <= 32'd0;
+      cfg_q[0] <= 32'h6016_1E57;  // device 0x6016 vendor 0x1E57 (leaf IDs)
+      cfg_q[1] <= 32'h0000_0006;  // status/command: mem+master decode enabled
+      cfg_q[2] <= 32'h0000_0000;  // class/revision: populated at integration
+      for (mi = 3; mi < CFG_WORDS; mi++) cfg_q[mi] <= 32'd0;
     end else begin
       tx_sop_o <= 1'b0;
       tx_eop_o <= 1'b0;
@@ -87,8 +96,11 @@ module g6lc_pcie_ep #(
             addr_q <= {rx_data_i[31:2], 2'b00};
             if (is_write) st_q <= E_PAY;
             else begin
-              // memory read: capture then emit completion
-              rd_data_q <= mem_q[(rx_data_i[31:2] - (BAR0_BASE >> 2)) % MEM_WORDS];
+              // read: memory BAR or config space by class
+              if (is_cfg)
+                rd_data_q <= cfg_q[rx_data_i[7:2] % CFG_WORDS];
+              else
+                rd_data_q <= mem_q[(rx_data_i[31:2] - (BAR0_BASE >> 2)) % MEM_WORDS];
               rd_cnt_q <= 10'd0;
               st_q <= E_CPL0;
             end
@@ -96,7 +108,10 @@ module g6lc_pcie_ep #(
         end
         E_PAY: begin
           if (rx_valid_i) begin
-            if (((addr_q - BAR0_BASE) >> 2) + paycnt_q < MEM_WORDS)
+            if (is_cfg) begin
+              if ((addr_q[7:2] % CFG_WORDS) != 0)
+                cfg_q[addr_q[7:2] % CFG_WORDS] <= rx_data_i;
+            end else if (((addr_q - BAR0_BASE) >> 2) + paycnt_q < MEM_WORDS)
               mem_q[((addr_q - BAR0_BASE) >> 2) + paycnt_q] <= rx_data_i;
             paycnt_q <= paycnt_q + 10'd1;
             if (rx_eop_i || paycnt_q == len_q - 1) st_q <= E_DW0;

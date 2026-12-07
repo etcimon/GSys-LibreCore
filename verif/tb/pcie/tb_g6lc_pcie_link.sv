@@ -57,7 +57,7 @@ module tb_g6lc_pcie_link;
   // ---- lane mux ----
   logic [7:0] mtb = 0; logic mtv = 0, mts = 0;
   logic [31:0] mld; logic [3:0] mlv;
-  logic [1:0] mtln;
+  logic [2:0] mtln;
   logic [7:0] mrb; logic mrv;
   g6lc_pcie_lane_mux #(.LANES(4)) mx(.clk_i(clk), .rst_ni(rst_n), .test_en_i(1'b0),
     .tx_byte_i(mtb), .tx_valid_i(mtv), .tx_start_i(mts),

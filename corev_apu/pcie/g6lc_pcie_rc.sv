@@ -16,6 +16,7 @@ module g6lc_pcie_rc (
 
     input  logic        host_req_i,
     input  logic        host_we_i,
+    input  logic        host_cfg_i,   // 1: CfgRd0/CfgWr0 class, 0: MRd/MWr32
     input  logic [31:0] host_addr_i,
     input  logic [31:0] host_wdata_i,
     output logic        host_ready_o,
@@ -38,6 +39,7 @@ module g6lc_pcie_rc (
   logic [31:0] addr_q;
   logic [31:0] wdata_q;
   logic        we_q;
+  logic        cfg_q;
   logic [1:0]  cplcnt_q;
 
   assign host_ready_o = (st_q == RC_IDLE);
@@ -45,7 +47,7 @@ module g6lc_pcie_rc (
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       st_q <= RC_IDLE;
-      addr_q <= 32'd0; wdata_q <= 32'd0; we_q <= 1'b0; cplcnt_q <= 2'd0;
+      addr_q <= 32'd0; wdata_q <= 32'd0; we_q <= 1'b0; cfg_q <= 1'b0; cplcnt_q <= 2'd0;
       tx_data_o <= 32'd0; tx_valid_o <= 1'b0; tx_sop_o <= 1'b0; tx_eop_o <= 1'b0;
       host_rdata_o <= 32'd0; host_rvalid_o <= 1'b0;
     end else begin
@@ -59,11 +61,12 @@ module g6lc_pcie_rc (
             addr_q <= host_addr_i;
             wdata_q <= host_wdata_i;
             we_q <= host_we_i;
+            cfg_q <= host_cfg_i;
             st_q <= RC_H0;
           end
         end
         RC_H0: begin
-          tx_data_o <= {we_q ? 8'h40 : 8'h00, 14'd0, 10'd1};
+          tx_data_o <= {cfg_q ? (we_q ? 8'h44 : 8'h04) : (we_q ? 8'h40 : 8'h00), 14'd0, 10'd1};
           tx_valid_o <= 1'b1;
           tx_sop_o <= 1'b1;
           st_q <= RC_H1;

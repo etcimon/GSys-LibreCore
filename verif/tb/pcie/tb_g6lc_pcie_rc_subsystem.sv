@@ -66,10 +66,19 @@ module tb_g6lc_pcie_rc_subsystem;
       $display("FAIL rcsub: aperture roundtrip got %h", rd32); errors++;
     end
 
-    // ECAM write: bus0/dev0/fn0/reg0x40 lands folded; endpoint sees an
-    // access (leaf-level translation is documented-simplified mem class)
+    // ECAM write then readback: bus0/dev0/fn0/reg0x10 (dword 4, writable
+    // config store) round-trips as a CfgWr0/CfgRd0 pair.
     wrreg(ECAM_BASE + 28'h40, 32'hAAAA_0000);
     repeat (60) @(negedge clk);
+    rdreg(ECAM_BASE + 28'h40, rd32);
+    if (rd32 !== 32'hAAAA_0000) begin
+      $display("FAIL rcsub: ecam cfg roundtrip got %h", rd32); errors++;
+    end
+    // vendor/device id at dword0 is the leaf constant
+    rdreg(ECAM_BASE + 28'h0, rd32);
+    if (rd32 !== 32'h6016_1E57) begin
+      $display("FAIL rcsub: cfg dword0 got %h", rd32); errors++;
+    end
 
     // MSI doorbell: write vector 3 into the MSI window
     wrreg(MSI_BASE, 32'd3);

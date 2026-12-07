@@ -21,7 +21,7 @@ module tb_g6lc_pcie_loopback;
   logic [31:0] ep_txd; logic ep_txv, ep_txs, ep_txe;
 
   g6lc_pcie_rc rc(.clk_i(clk), .rst_ni(rst_n), .test_en_i(1'b0),
-    .host_req_i(hreq), .host_we_i(hwe), .host_addr_i(haddr), .host_wdata_i(hwdata),
+    .host_req_i(hreq), .host_we_i(hwe), .host_cfg_i(1'b0), .host_addr_i(haddr), .host_wdata_i(hwdata),
     .host_ready_o(hrdy), .host_rdata_o(hrdata), .host_rvalid_o(hrvld),
     .tx_data_o(rc_txd), .tx_valid_o(rc_txv), .tx_sop_o(rc_txs), .tx_eop_o(rc_txe),
     .rx_data_i(ep_txd), .rx_valid_i(ep_txv), .rx_sop_i(ep_txs), .rx_eop_i(ep_txe));
