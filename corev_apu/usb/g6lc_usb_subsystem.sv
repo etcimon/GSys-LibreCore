@@ -121,8 +121,20 @@ module g6lc_usb_subsystem #(
     end
   end
 
-  assign rdata_o = rd_q;
+  // The integration bridge transport (g6lc_net_axi_slave32) samples read
+  // data in the same cycle the register request is presented: mux the
+  // addressed controller's combinational read directly. The registered
+  // rvalid pipeline remains for the leaf benches.
+  logic [31:0] rd_comb;
+  always_comb begin
+    rd_comb = 32'hDEAD_DEAD;
+    for (int c = 0; c < NumCtrl; c++)
+      if (slot_valid && slot == c[7:0]) rd_comb = crdata[c];
+  end
+  assign rdata_o = rd_comb;
   assign rvalid_o = rvld_q;
   assign error_o = err_q;
+  logic unused_rd;
+  assign unused_rd = ^rd_q;
 
 endmodule

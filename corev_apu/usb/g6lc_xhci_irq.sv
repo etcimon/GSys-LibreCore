@@ -59,6 +59,11 @@ module g6lc_xhci_irq #(
     end else begin
       if (clear_ip_i) ip_q <= 1'b0;
 
+      // producer-enqueue pointer takes the ERST base once software has
+      // programmed it; thereafter it advances per posted event below
+      if (!busy_q && ptr_q == 64'd0 && erst_base_i != 64'd0)
+        ptr_q <= erst_base_i;
+
       if (evt_post_i && !busy_q) begin
         busy_q <= 1'b1;
         mem_we_o <= 1'b1;
@@ -78,11 +83,6 @@ module g6lc_xhci_irq #(
   end
 
   // base programming when idle
-  always_ff @(posedge clk_i) begin
-    if (!busy_q && ptr_q == 64'd0 && erst_base_i != 64'd0)
-      ptr_q <= erst_base_i;
-  end
-
   logic unused_test_en;
   assign unused_test_en = test_en_i;
 

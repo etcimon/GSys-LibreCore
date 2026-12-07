@@ -183,12 +183,36 @@ module g6lc_xhci #(
 
   // ---------------- DMA arbitration ----------------
   // leaf-level: interrupter writes win (rare), walker reads otherwise
-  assign mem_req_valid_o = evt_mem_we | walk_mem_req;
-  assign mem_req_write_o = evt_mem_we;
-  assign mem_addr_o = evt_mem_we ? evt_mem_addr : walk_mem_addr;
+  // Serialized ownership arbitration: exactly one transaction in flight on
+  // the shared DMA port. Responses route to the owning initiator rather than
+  // to whoever is asserting at response time; both initiators hold their
+  // request until served, so a simple capture-at-fire owner register suffices.
+  // Event-ring writes win ties (they are on the posting latency path).
+  logic [1:0] own_q;  // 0=idle, 1=walker, 2=interrupter
+  logic       sel_irq;
+  logic       mem_fire;
+
+  assign sel_irq = (own_q == 2'd2) | ((own_q == 2'd0) & evt_mem_we);
+  assign mem_req_valid_o = (own_q == 2'd1) ? walk_mem_req :
+                           (own_q == 2'd2) ? evt_mem_we :
+                           (evt_mem_we | walk_mem_req);
+  assign mem_req_write_o = sel_irq;
+  assign mem_addr_o = sel_irq ? evt_mem_addr : walk_mem_addr;
   assign mem_wdata_o = evt_mem_data;
-  assign walk_mem_rsp = mem_rsp_valid_i & ~evt_mem_we;
-  assign evt_mem_ack = mem_rsp_valid_i & evt_mem_we;
+  assign mem_fire = mem_req_valid_o & mem_req_ready_i;
+  assign walk_mem_rsp = mem_rsp_valid_i & (own_q == 2'd1);
+  assign evt_mem_ack = mem_rsp_valid_i & (own_q == 2'd2);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      own_q <= 2'd0;
+    end else begin
+      if ((own_q == 2'd0) && mem_fire)
+        own_q <= sel_irq ? 2'd2 : 2'd1;
+      else if ((own_q != 2'd0) && mem_rsp_valid_i)
+        own_q <= 2'd0;
+    end
+  end
 
   // ---------------- register read return ----------------
   logic [31:0] rdata_q;
@@ -205,7 +229,10 @@ module g6lc_xhci #(
       end
     end
   end
-  assign rdata_o = rdata_q;
+  // The integration bridge transport is single-cycle (net_axi_slave32
+  // samples same-cycle); expose the combinational register-file read
+  // directly. The registered rvalid pipeline remains for leaf benches.
+  assign rdata_o = (req_i && !we_i) ? regs_rdata : rdata_q;
   assign rvalid_o = rvalid_q;
 
   // ---------------- command ring base shadow + walker start -------------
