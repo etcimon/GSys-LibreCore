@@ -24,5 +24,7 @@ run tb_g6lc_pcie_link "$ROOT/corev_apu/pcie/g6lc_pcie_dll_tx.sv" "$ROOT/corev_ap
 
 run tb_g6lc_pcie_tlp "$ROOT/corev_apu/pcie/g6lc_pcie_tlp_tx.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_tlp_rx.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_cpl_mgmt.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_cfg_space.sv" "$ROOT/verif/tb/pcie/tb_g6lc_pcie_tlp.sv"
 
+run tb_g6lc_pcie_loopback "$ROOT/corev_apu/pcie/g6lc_pcie_rc.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_ep.sv" "$ROOT/verif/tb/pcie/tb_g6lc_pcie_loopback.sv"
+
 echo "PCIE-CI DONE"
 exit $FAILURES
