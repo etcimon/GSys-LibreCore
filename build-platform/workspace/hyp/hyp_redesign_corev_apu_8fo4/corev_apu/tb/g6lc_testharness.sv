@@ -310,6 +310,10 @@ module g6lc_testharness #(
   g6lc_axi::req_t  net_xbar_req;
   g6lc_axi::resp_t net_xbar_resp;
   `AXI_ASSIGN_FROM_REQ(slave[3], net_xbar_req)
+  g6lc_axi::req_t  usbp_xbar_req;
+  g6lc_axi::resp_t usbp_xbar_resp;
+  `AXI_ASSIGN_FROM_REQ(slave[4], usbp_xbar_req)
+  `AXI_ASSIGN_TO_RESP(usbp_xbar_resp, slave[4])
   `AXI_ASSIGN_TO_RESP(net_xbar_resp, slave[3])
 
   // Share the cluster's Storamic DMA-invalidation sideband between Storamic
@@ -346,7 +350,9 @@ module g6lc_testharness #(
   localparam int unsigned STORAMIC_NB_EXTRA = G6LCCfg.StoramicIoEn ? 1 : 0;
   localparam int unsigned STORAMIC_IDX = g6lc_soc::NB_PERIPHERALS + APU_NB_EXTRA;
   localparam int unsigned NB_MST = g6lc_soc::NB_PERIPHERALS + APU_NB_EXTRA + STORAMIC_NB_EXTRA;
-  localparam int unsigned NB_RULES = NB_MST + APU_NB_RULES_EXTRA;
+  // enum slots HPS(10)/Storamic(11) carry no xbar rules; the testharness
+  // places its own storamic port above the base count instead.
+  localparam int unsigned NB_RULES = NB_MST - 2 + APU_NB_RULES_EXTRA;
 
   AXI_BUS #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
@@ -1676,6 +1682,8 @@ module g6lc_testharness #(
       '{ idx: g6lc_soc::SPI,      start_addr: g6lc_soc::SPIBase,      end_addr: g6lc_soc::SPIBase + g6lc_soc::SPILength           },
       '{ idx: g6lc_soc::Ethernet, start_addr: g6lc_soc::EthernetBase, end_addr: g6lc_soc::EthernetBase + g6lc_soc::EthernetLength },
       '{ idx: g6lc_soc::GPIO,     start_addr: g6lc_soc::GPIOBase,     end_addr: g6lc_soc::GPIOBase + g6lc_soc::GPIOLength         },
+      '{ idx: g6lc_soc::USB,      start_addr: g6lc_soc::USBBase,      end_addr: g6lc_soc::USBBase + g6lc_soc::USBLength           },
+      '{ idx: g6lc_soc::PCIe,     start_addr: g6lc_soc::PCIeBase,     end_addr: g6lc_soc::PCIeBase + g6lc_soc::PCIeLength         },
       '{ idx: STORAMIC_IDX,       start_addr: g6lc_soc::StoramicBase, end_addr: g6lc_soc::StoramicBase + g6lc_soc::StoramicLength },
       apu_dram_lo_rule,
       apu_guest_rule,
@@ -1694,6 +1702,8 @@ module g6lc_testharness #(
       '{ idx: g6lc_soc::SPI,      start_addr: g6lc_soc::SPIBase,      end_addr: g6lc_soc::SPIBase + g6lc_soc::SPILength           },
       '{ idx: g6lc_soc::Ethernet, start_addr: g6lc_soc::EthernetBase, end_addr: g6lc_soc::EthernetBase + g6lc_soc::EthernetLength },
       '{ idx: g6lc_soc::GPIO,     start_addr: g6lc_soc::GPIOBase,     end_addr: g6lc_soc::GPIOBase + g6lc_soc::GPIOLength         },
+      '{ idx: g6lc_soc::USB,      start_addr: g6lc_soc::USBBase,      end_addr: g6lc_soc::USBBase + g6lc_soc::USBLength           },
+      '{ idx: g6lc_soc::PCIe,     start_addr: g6lc_soc::PCIeBase,     end_addr: g6lc_soc::PCIeBase + g6lc_soc::PCIeLength         },
       apu_dram_lo_rule,
       apu_guest_rule,
       apu_ctrl_rule,
@@ -1713,6 +1723,8 @@ module g6lc_testharness #(
       '{ idx: g6lc_soc::SPI,      start_addr: g6lc_soc::SPIBase,      end_addr: g6lc_soc::SPIBase + g6lc_soc::SPILength           },
       '{ idx: g6lc_soc::Ethernet, start_addr: g6lc_soc::EthernetBase, end_addr: g6lc_soc::EthernetBase + g6lc_soc::EthernetLength },
       '{ idx: g6lc_soc::GPIO,     start_addr: g6lc_soc::GPIOBase,     end_addr: g6lc_soc::GPIOBase + g6lc_soc::GPIOLength         },
+      '{ idx: g6lc_soc::USB,      start_addr: g6lc_soc::USBBase,      end_addr: g6lc_soc::USBBase + g6lc_soc::USBLength           },
+      '{ idx: g6lc_soc::PCIe,     start_addr: g6lc_soc::PCIeBase,     end_addr: g6lc_soc::PCIeBase + g6lc_soc::PCIeLength         },
       '{ idx: STORAMIC_IDX,       start_addr: g6lc_soc::StoramicBase, end_addr: g6lc_soc::StoramicBase + g6lc_soc::StoramicLength },
       '{ idx: g6lc_soc::DRAM,     start_addr: g6lc_soc::DRAMBase,     end_addr: g6lc_soc::DRAMBase + g6lc_soc::DRAMLength         }
     };
@@ -1727,6 +1739,8 @@ module g6lc_testharness #(
       '{ idx: g6lc_soc::SPI,      start_addr: g6lc_soc::SPIBase,      end_addr: g6lc_soc::SPIBase + g6lc_soc::SPILength           },
       '{ idx: g6lc_soc::Ethernet, start_addr: g6lc_soc::EthernetBase, end_addr: g6lc_soc::EthernetBase + g6lc_soc::EthernetLength },
       '{ idx: g6lc_soc::GPIO,     start_addr: g6lc_soc::GPIOBase,     end_addr: g6lc_soc::GPIOBase + g6lc_soc::GPIOLength         },
+      '{ idx: g6lc_soc::USB,      start_addr: g6lc_soc::USBBase,      end_addr: g6lc_soc::USBBase + g6lc_soc::USBLength           },
+      '{ idx: g6lc_soc::PCIe,     start_addr: g6lc_soc::PCIeBase,     end_addr: g6lc_soc::PCIeBase + g6lc_soc::PCIeLength         },
       '{ idx: g6lc_soc::DRAM,     start_addr: g6lc_soc::DRAMBase,     end_addr: g6lc_soc::DRAMBase + g6lc_soc::DRAMLength         }
     };
   end
@@ -1894,6 +1908,127 @@ module g6lc_testharness #(
   // Full PLIC target vector (2 Ã— G6LC_MAX_CORES); fan-out slices NR_CORES below
   logic [g6lc_soc::NumTargets-1:0] irqs;
 
+  // ---------------------------------------------------------------------
+  // first-party USB xHCI + PCIe RC attach
+  // ---------------------------------------------------------------------
+  // USB window at USBBase, PCIe window at PCIeBase (contiguous 256 MiB:
+  // ECAM low 16 MiB, aperture above, MSI doorbell top 4 KiB). xhci DMA
+  // masters xbar slave port 4. Serial seams are simulation tie-offs: no
+  // USB devices, no PCIe endpoint — the host-visible contract (register
+  // file, DMA, interrupts, ECAM decode) is what xhci_hcd /
+  // pci-host-ecam-generic exercise first.
+  g6lc_axi_soc::req_slv_t  usb_slv_req, pcie_slv_req;
+  g6lc_axi_soc::resp_slv_t usb_slv_resp, pcie_slv_resp;
+  `AXI_ASSIGN_TO_REQ(usb_slv_req, master[g6lc_soc::USB])
+  `AXI_ASSIGN_FROM_RESP(master[g6lc_soc::USB], usb_slv_resp)
+  `AXI_ASSIGN_TO_REQ(pcie_slv_req, master[g6lc_soc::PCIe])
+  `AXI_ASSIGN_FROM_RESP(master[g6lc_soc::PCIe], pcie_slv_resp)
+
+  logic [3:0] usb_irqs_th;
+  logic [7:0] pcie_irqs_th;
+  logic        pcie_host_req, pcie_host_we;
+  logic [27:0] pcie_host_addr;
+  logic [31:0] pcie_host_wdata, pcie_host_rdata;
+  logic        pcie_host_rvalid, pcie_host_ready;
+
+  g6lc_pcie_axi_window #(
+    .AxiIdWidth(g6lc_axi_soc::IdWidthSlave), .AxiUserWidth(AXI_USER_WIDTH)
+  ) i_pcie_window (
+    .clk_i(clk_i), .rst_ni(ndmreset_n),
+    .aw_id_i   (pcie_slv_req.aw.id),
+    .aw_addr_i (pcie_slv_req.aw.addr - g6lc_soc::PCIeBase),
+    .aw_len_i  (pcie_slv_req.aw.len),
+    .aw_size_i (pcie_slv_req.aw.size),
+    .aw_valid_i(pcie_slv_req.aw_valid),
+    .aw_ready_o(pcie_slv_resp.aw_ready),
+    .w_data_i  (pcie_slv_req.w.data),
+    .w_strb_i  (pcie_slv_req.w.strb),
+    .w_last_i  (pcie_slv_req.w.last),
+    .w_valid_i (pcie_slv_req.w_valid),
+    .w_ready_o (pcie_slv_resp.w_ready),
+    .b_id_o    (pcie_slv_resp.b.id),
+    .b_resp_o  (pcie_slv_resp.b.resp),
+    .b_user_o  (pcie_slv_resp.b.user),
+    .b_valid_o (pcie_slv_resp.b_valid),
+    .b_ready_i (pcie_slv_req.b_ready),
+    .ar_id_i   (pcie_slv_req.ar.id),
+    .ar_addr_i (pcie_slv_req.ar.addr - g6lc_soc::PCIeBase),
+    .ar_len_i  (pcie_slv_req.ar.len),
+    .ar_size_i (pcie_slv_req.ar.size),
+    .ar_valid_i(pcie_slv_req.ar_valid),
+    .ar_ready_o(pcie_slv_resp.ar_ready),
+    .r_id_o    (pcie_slv_resp.r.id),
+    .r_data_o  (pcie_slv_resp.r.data),
+    .r_resp_o  (pcie_slv_resp.r.resp),
+    .r_last_o  (pcie_slv_resp.r.last),
+    .r_user_o  (pcie_slv_resp.r.user),
+    .r_valid_o (pcie_slv_resp.r_valid),
+    .r_ready_i (pcie_slv_req.r_ready),
+    .host_req_o(pcie_host_req), .host_we_o(pcie_host_we),
+    .host_addr_o(pcie_host_addr), .host_wdata_o(pcie_host_wdata),
+    .host_ready_i(pcie_host_ready), .host_rdata_i(pcie_host_rdata),
+    .host_rvalid_i(pcie_host_rvalid)
+  );
+
+  localparam int unsigned ThUsbNumCtrl = 1;
+  logic dma_inflight_usbp_th;
+  logic [ThUsbNumCtrl*4-1:0] usb_port_reset_th, usb_port_enabled_th;
+  g6lc_usb_pcie_attach #(
+    .UsbNumCtrl(ThUsbNumCtrl), .UsbMaxSlots(8), .UsbMaxPorts(4),
+    .PcieHosts(1), .PcieMsiVectors(8),
+    .AxiIdWidth(g6lc_axi_soc::IdWidth),
+    .AxiSlvIdWidth(g6lc_axi_soc::IdWidthSlave),
+    .AxiUserWidth(AXI_USER_WIDTH),
+    .axi_req_t(g6lc_axi::req_t), .axi_resp_t(g6lc_axi::resp_t)
+  ) i_usb_pcie_attach (
+    .clk_i(clk_i), .rst_ni(ndmreset_n), .test_en_i(1'b0),
+    .usb_aw_id_i   (usb_slv_req.aw.id),
+    .usb_aw_addr_i (usb_slv_req.aw.addr),
+    .usb_aw_len_i  (usb_slv_req.aw.len),
+    .usb_aw_size_i (usb_slv_req.aw.size),
+    .usb_aw_valid_i(usb_slv_req.aw_valid),
+    .usb_aw_ready_o(usb_slv_resp.aw_ready),
+    .usb_w_data_i  (usb_slv_req.w.data),
+    .usb_w_strb_i  (usb_slv_req.w.strb),
+    .usb_w_last_i  (usb_slv_req.w.last),
+    .usb_w_valid_i (usb_slv_req.w_valid),
+    .usb_w_ready_o (usb_slv_resp.w_ready),
+    .usb_b_id_o    (usb_slv_resp.b.id),
+    .usb_b_resp_o  (usb_slv_resp.b.resp),
+    .usb_b_user_o  (usb_slv_resp.b.user),
+    .usb_b_valid_o (usb_slv_resp.b_valid),
+    .usb_b_ready_i (usb_slv_req.b_ready),
+    .usb_ar_id_i   (usb_slv_req.ar.id),
+    .usb_ar_addr_i (usb_slv_req.ar.addr),
+    .usb_ar_len_i  (usb_slv_req.ar.len),
+    .usb_ar_size_i (usb_slv_req.ar.size),
+    .usb_ar_valid_i(usb_slv_req.ar_valid),
+    .usb_ar_ready_o(usb_slv_resp.ar_ready),
+    .usb_r_id_o    (usb_slv_resp.r.id),
+    .usb_r_data_o  (usb_slv_resp.r.data),
+    .usb_r_resp_o  (usb_slv_resp.r.resp),
+    .usb_r_last_o  (usb_slv_resp.r.last),
+    .usb_r_user_o  (usb_slv_resp.r.user),
+    .usb_r_valid_o (usb_slv_resp.r_valid),
+    .usb_r_ready_i (usb_slv_req.r_ready),
+    .usb_irq_o(usb_irqs_th[ThUsbNumCtrl-1:0]),
+    .pcie_irq_o(pcie_irqs_th),
+    .dma_mst_req_o(usbp_xbar_req), .dma_mst_resp_i(usbp_xbar_resp),
+    .dma_inflight_o(dma_inflight_usbp_th),
+    .usb_port_connected_i({ThUsbNumCtrl*4{1'b0}}),
+    .usb_port_ls_mode_i({ThUsbNumCtrl*4{1'b0}}),
+    .usb_port_reset_o(usb_port_reset_th),
+    .usb_port_enabled_o(usb_port_enabled_th),
+    .pcie_reg_req_i(pcie_host_req), .pcie_reg_we_i(pcie_host_we),
+    .pcie_reg_addr_i(pcie_host_addr), .pcie_reg_wdata_i(pcie_host_wdata),
+    .pcie_reg_rdata_o(pcie_host_rdata), .pcie_reg_rvalid_o(pcie_host_rvalid),
+    .pcie_reg_error_o(), .pcie_reg_ready_o(pcie_host_ready),
+    .pcie_tx_data_o(), .pcie_tx_valid_o(), .pcie_tx_sop_o(), .pcie_tx_eop_o(),
+    .pcie_rx_data_i(32'd0), .pcie_rx_valid_i(1'b0),
+    .pcie_rx_sop_i(1'b0), .pcie_rx_eop_i(1'b0)
+  );
+  assign usb_irqs_th[3:ThUsbNumCtrl] = '0;
+
   g6lc_peripherals #(
     .AxiAddrWidth ( AXI_ADDRESS_WIDTH            ),
     .AxiDataWidth ( AXI_DATA_WIDTH               ),
@@ -1934,6 +2069,8 @@ module g6lc_testharness #(
     .apu_irq_i          ( apu_irq              ),
     .storamic_irq_i     ( storamic_irq         ),
     .storamic_vio_irq_i ( storamic_virtio_irq  ),
+    .usb_irq_i          ( usb_irqs_th           ),
+    .pcie_irq_i         ( pcie_irqs_th          ),
     .net_dma_req_o ( net_xbar_req ),
     .net_dma_resp_i ( net_xbar_resp ),
     .net_inval_valid_o ( net_inval_valid ),

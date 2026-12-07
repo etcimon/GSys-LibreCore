@@ -56,6 +56,10 @@ module g6lc_peripherals #(
     // Storamic control IRQ -> PLIC source 10 / irq_sources[9], VirtIO-blk -> source 11 / [10]
     input  logic       storamic_irq_i  ,
     input  logic       storamic_vio_irq_i,
+    // first-party xHCI controller irqs -> irq_sources[16..19] (PLIC <17..20>)
+    // and PCIe MSI vectors -> irq_sources[20..27] (PLIC <21..28>)
+    input  logic [3:0] usb_irq_i       ,
+    input  logic [7:0] pcie_irq_i      ,
     // Dedicated network DMA master port
     output g6lc_axi::req_t  net_dma_req_o,
     input  g6lc_axi::resp_t net_dma_resp_i,
@@ -99,12 +103,22 @@ module g6lc_peripherals #(
     // Multi-port net occupies sources 11..10+NetNumPorts (PLIC 12..11+NetNumPorts);
     // the blanket tie-off must start above the driven range. Without the
     // endpoint the full range above 11 is unused.
+    // xHCI at 16..19, PCIe MSI at 20..27 per the DTB contract
+    for (genvar ui = 0; ui < 4; ui++) begin : gen_usb_src
+      assign irq_sources[16+ui] = usb_irq_i[ui];
+    end
+    for (genvar pi = 0; pi < 8; pi++) begin : gen_pcie_src
+      assign irq_sources[20+pi] = pcie_irq_i[pi];
+    end
     if (InclG6lcNet) begin : gen_irq_tieoff_net
-      if (g6lc_soc::NumSources > 11+NetNumPorts)
-        assign irq_sources[g6lc_soc::NumSources-1:11+NetNumPorts] = '0;
+      if (g6lc_soc::NumSources > 28)
+        assign irq_sources[g6lc_soc::NumSources-1:28] = '0;
+      if (11+NetNumPorts < 16)
+        assign irq_sources[15:11+NetNumPorts] = '0;
     end else begin : gen_irq_tieoff_nonet
-      if (g6lc_soc::NumSources > 12)
-        assign irq_sources[g6lc_soc::NumSources-1:12] = '0;
+      if (g6lc_soc::NumSources > 28)
+        assign irq_sources[g6lc_soc::NumSources-1:28] = '0;
+      assign irq_sources[15:11] = '0;
     end
 
     REG_BUS #(
