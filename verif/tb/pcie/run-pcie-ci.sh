@@ -42,7 +42,8 @@ run() {
   local name="$1"; shift
   local out
   mkdir -p "$ROOT/build-platform/workspace/build/ci-tmp"
-  out=$(ivcompile -g2012 -o "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" "$@" 2>/dev/null && ivrun "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" 2>&1 | tr -d "" | grep -E "^(PASS|FAIL)")
+  out=$(ivcompile -g2012 -o "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" "$@" 2>/dev/null && ivrun "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" 2>&1 | tr -d "
+" | grep -E "^(PASS|FAIL)")
   if [ "$out" = "PASS ${name}" ]; then
     echo "PASS ${name}"
   else
@@ -62,6 +63,8 @@ run tb_g6lc_pcie_tlp "$ROOT/corev_apu/pcie/g6lc_pcie_tlp_tx.sv" "$ROOT/corev_apu
 run tb_g6lc_pcie_loopback "$ROOT/corev_apu/pcie/g6lc_pcie_rc.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_ep.sv" "$ROOT/verif/tb/pcie/tb_g6lc_pcie_loopback.sv"
 
 run tb_g6lc_pcie_roles "$ROOT/corev_apu/pcie/g6lc_pcie_axi_host.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_rc.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_ep.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_msi_irq.sv" "$ROOT/verif/tb/pcie/tb_g6lc_pcie_roles.sv"
+
+run tb_g6lc_pcie_rc_subsystem "$ROOT/corev_apu/pcie/g6lc_pcie_rc_subsystem.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_rc.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_ep.sv" "$ROOT/corev_apu/pcie/g6lc_pcie_msi_irq.sv" "$ROOT/verif/tb/pcie/tb_g6lc_pcie_rc_subsystem.sv"
 
 echo "PCIE-CI DONE"
 exit $FAILURES
