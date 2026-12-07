@@ -399,3 +399,27 @@ discarded: the payload contains the string `initcall_blacklist=` in kernel rodat
 param-key tables as well as in the bootargs, so naive binary patching corrupts the
 kernel image. If extended ipv6/bridge/vlan coverage is wanted later, it must be a
 proper witness rebuild with modified bootargs, not a binary patch.
+
+
+## NEW CRASH EVIDENCE — lean witness kernfs paging fault (2026-12-07, fixed-era regression candidate)
+
+`hyp8-minlinux-4p-fast-lean` (kernel #3 FPU build, lean 1.24MB initrd) crashed in early
+initcall space — BEFORE userspace, no `Freeing initrd` or `Run /init` reached:
+
+- `Unable to handle kernel paging request at virtual address 8000000100991b40`
+- epc `kernfs_new_node+0x2e/0x44` (ffffffff800bc8e6), cause 0xd load page fault
+- frame chain: kernfs_create_link <- sysfs_do_create_link_sd <- device_add <-
+  tty_register_device_attr <- tty/pty initcall region
+- **register signature**: badaddr/s0 `8000000100991b40` vs s2 `ffffffd800991b40` —
+  IDENTICAL low 32 bits, corrupted high word (`ffffffd8` -> `80000001`). Not a
+  small-offset NULL deref (differs from pre-fix inetdev/kobject classes); resembles
+  an upper-word corruption / wrong-width load / sign-extension class defect.
+- curiously a3 = `ffffffff80000001` contains the same `80000001` low half.
+- boot divergence analysis: lean vs fast-fpu first diverged at char 1778 ONLY in the
+  `Memory: 252296K vs 245572K available` line — exactly the 6,724K initrd size delta,
+  confirming the lean redesign took effect at the memory-management level.
+- lean verdict: redesign memory effect VALIDATED, but boot did not complete.
+- DISCRIMINATOR PENDING: fast-fpu (same kernel #3, original-size initrd) is approaching
+  the same initcall region — identical crash => deterministic kernel#3/SW or RTL-exec
+  issue; passing => layout-specific or nondeterministic corruption => isolated tests
+  warranted per goal criteria.
