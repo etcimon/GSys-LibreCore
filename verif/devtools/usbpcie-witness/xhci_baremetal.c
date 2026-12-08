@@ -32,8 +32,24 @@ static void report(const char *tag, u64 v) {
   puts1(tag); puts1(" 0x"); puthex(v); puts1("\n");
 }
 
-__attribute__((section(".text.entry")))
+void bm_main(void);
+
+// in-image stack: copied by opensbi along with the payload, so provably
+// s-mode accessible - unlike the handoff sp (m-mode scratch, pmp-restricted:
+// the original payload faulted permanently on its first frame store).
+static unsigned char bm_stack[4096] __attribute__((aligned(16), used));
+
+// naked entry: establish our own stack before any c code runs - never rely
+// on the handoff sp (if it is invalid the first frame store faults before
+// any output can appear). stack at 0x81F00000: high ram, clear of opensbi,
+// the payload, and the ring scratch area.
+__attribute__((naked, section(".text.entry")))
 void _start(void) {
+  __asm__ volatile("la sp, bm_stack\nli t0, 4096\nadd sp, sp, t0\nj bm_main");
+}
+
+__attribute__((used))
+void bm_main(void) {
   puts1("USBWIT_BM_BEGIN\n");
 
   u32 caplen_ver = cap[0];
