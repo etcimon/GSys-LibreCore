@@ -1,0 +1,25 @@
+PCIe baremetal witness on the v4 model — the write-completion defect catch
+===========================================================================
+
+PCIWIT_BM_BEGIN
+PCIWIT_RP_ID 0x00000000ffffffff
+PCIWIT_RP_ID_ABSENT
+PCIWIT_RP_CLASS 0x00000000ffffffff
+[witness frozen here: retired count stuck at 561715 across 50k+ cycles,
+ last_pc 0x802001a4 = the config write/read round-trip step]
+
+Interpretation
+--------------
+1. ECAM reads terminate with all-ones — the architected completion-timeout
+   abort (vendor id 0xFFFF = no device), correct behavior with the tied-off
+   in-system serial seam: no link partner can ever answer, so every config
+   read must time out. This half of the contract validated as-designed.
+2. The first config WRITE never completed: g6lc_pcie_rc emitted the write
+   TLP and returned to idle without ever asserting host_rvalid_o, wedging
+   the axi window bridge in W_WAIT and freezing the cpu — the host-bus hang
+   the witness was designed to catch. Root-caused in corev_apu/pcie/g6lc_pcie_rc.sv
+   (RC_PAY never answered the host port), fixed with posted write semantics,
+   bench-covered in tb_g6lc_pcie_rc_subsystem (wrreg now waits for rvld).
+3. Separately the witness itself had the wrong MSI doorbell address
+   (0x61FFF000 instead of 0x70FFF000, the top 4K of the 256MiB window) —
+   fixed before the v5 rerun.
