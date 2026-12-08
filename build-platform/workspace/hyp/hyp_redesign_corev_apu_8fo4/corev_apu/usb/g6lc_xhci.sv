@@ -60,6 +60,7 @@ module g6lc_xhci #(
   logic [7:0]  db_target;
   logic        irq_line;
   logic        event_pending;
+  logic        iman_ip_clr;
 
   g6lc_xhci_regs #(
     .MAX_SLOTS(MAX_SLOTS), .MAX_PORTS(MAX_PORTS), .MAX_INTRS(MAX_INTRS)
@@ -70,6 +71,7 @@ module g6lc_xhci #(
     .run_stop_o(run_stop), .hc_reset_pulse_o(hc_reset), .irq_enable_o(irq_enable),
     .max_slots_en_o(max_slots_en), .cmd_ring_ccs_o(cmd_ccs),
     .halt_i(1'b1), .event_irq_i(event_pending), .irq_line_o(irq_line),
+    .iman_ip_clr_o(iman_ip_clr),
     .doorbell_pulse_o(db_pulse), .doorbell_target_o(db_target)
   );
   logic [31:0] regs_rdata;
@@ -140,7 +142,7 @@ module g6lc_xhci #(
   g6lc_xhci_irq irq (
     .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
     .erst_base_i(erst_seg_base_q), .erst_size_i(erst_seg_size_q), .erst_valid_i(erst_valid_q),
-    .irq_enable_i(irq_enable), .clear_ip_i(1'b0),
+    .irq_enable_i(irq_enable), .clear_ip_i(iman_ip_clr),
     .evt_post_i(cmd_evt_post), .evt_trb_i(cmd_evt_trb),
     .mem_addr_o(evt_mem_addr), .mem_data_o(evt_mem_data), .mem_we_o(evt_mem_we),
     .mem_ack_i(evt_mem_ack),

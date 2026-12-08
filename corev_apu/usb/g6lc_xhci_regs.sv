@@ -46,6 +46,7 @@ module g6lc_xhci_regs #(
     input  logic        halt_i,          // controller not ready / halted status
     input  logic        event_irq_i,     // interrupter event pending source
     output logic        irq_line_o,      // level interrupt output
+    output logic        iman_ip_clr_o,   // pulse: software wrote IMAN.IP=1 (RW1C)
     output logic [MAX_SLOTS+MAX_PORTS-1:0] doorbell_pulse_o, // one per db cell
     output logic [7:0]  doorbell_target_o
 );
@@ -53,6 +54,8 @@ module g6lc_xhci_regs #(
   // operational registers (writable)
   logic [31:0] usbcmd_q, dnctrl_q, crcr_q, crcr_hi_q, dcbaap_lo_q, dcbaap_hi_q, config_q;
   logic iman_q_ie, iman_q_ip;
+  logic iman_clr_q;
+  assign iman_ip_clr_o = iman_clr_q;
   logic [31:0] erstsz_q, erstba_lo_q, erstba_hi_q, erdp_lo_q, erdp_hi_q;
   logic hcrst_q;
 
@@ -138,6 +141,7 @@ module g6lc_xhci_regs #(
       config_q <= 32'd0;
       iman_q_ie <= 1'b0;
       iman_q_ip <= 1'b0;
+      iman_clr_q <= 1'b0;
       erstsz_q <= 32'd0;
       erstba_lo_q <= 32'd0;
       erstba_hi_q <= 32'd0;
@@ -149,6 +153,7 @@ module g6lc_xhci_regs #(
     end else begin
       hcrst_q <= 1'b0;
       doorbell_pulse_o <= '0;
+      iman_clr_q <= 1'b0;
       // event irq pending is sticky while the source asserts
       if (event_irq_i) iman_q_ip <= 1'b1;
 
@@ -176,7 +181,10 @@ module g6lc_xhci_regs #(
           case (rt_off[7:0])
             8'h20: begin
               iman_q_ie <= reg_wdata_i[1];
-              if (reg_wdata_i[0]) iman_q_ip <= 1'b0;  // IP is write-1-clear
+              if (reg_wdata_i[0]) begin
+                iman_q_ip <= 1'b0;  // IP is write-1-clear
+                iman_clr_q <= 1'b1; // forward the ack to the interrupter leaf
+              end
             end
             8'h28: erstsz_q <= reg_wdata_i;
             8'h30: erstba_lo_q <= reg_wdata_i;
