@@ -1,0 +1,43 @@
+# baremetal xhci witness evidence - hyp8-netwitness-usbbm, v4 model sha 86aa85ca
+# captured 2026-12-08; raw capture is /opt/testharness/runs/hyp8-netwitness-usbbm/output/uart.txt
+# on the testharness. decode:
+#   CAPLENVER  caplength 0x20 + hciversion 1.0 - xhci decode-live in-system
+#   LATE_EVT3 0x8401  event control dword: type 33 (command completion) bits[15:10], cycle bit 1
+#   LATE_EVT0 0x81000000  event parameter = physical address of the command TRB (the ring base):
+#                         the spec-4.11.4 honest command-completion pointer, validated in system
+#   RING_DMA_OK  full chain validated: ERST table fetch (5.5.2.3) + command-ring walk +
+#                executor + event post + dma write through xbar port 4 + memory visibility
+#   EVTTRB_HONEST  event parameter matches the command TRB physical address exactly
+#   IMAN 0x3  interrupt pending + enabled; USBSTS 0x8 = EINT
+#   IMAN_CLEAR_FAIL  residual discrepancy: IP did not stay cleared after W1C (see plan file)
+#
+# coherency note: the first witness iteration (v1) pre-zeroed the event ring with cpu
+# writes, then polled - reads hit the cpu-cached zero lines indefinitely even though the
+# dma write had landed. removing the pre-poisoning shows correct behavior. driver-visible
+# implication: cpu-written cachelines over dma target memory mask/incoherently interact
+# with dma writes in this memory system; real drivers using fresh or properly managed
+# buffers (as linux virtio does) are unaffected.
+USBWIT_BM_BEGIN
+USBWIT_CAPLENVER 0x0000000001000020
+USBWIT_HCSPARAMS1 0x0000000004000408
+USBWIT_HCCPARAMS1 0x0000000000000001
+USBWIT_DBOFF 0x0000000000002000
+USBWIT_RTSOFF 0x0000000000001000
+USBWIT_HCRST_POLLS 0x0000000000000000
+USBWIT_PAGESIZE 0x0000000000000001
+USBWIT_LATE_EVT3 0x0000000000008401
+USBWIT_LATE_EVT0 0x0000000081000000
+USBWIT_LATE_EVT1 0x0000000000000000
+USBWIT_RING_POLLS 0x0000000000000000
+USBWIT_RING_EVT3 0x0000000000008401
+USBWIT_RING_EVT01 0x0000000081000000
+USBWIT_RING_EVT23 0x0000000000000000
+USBWIT_RING_DMA_OK
+USBWIT_EVTTRB_HONEST
+USBWIT_USBSTS 0x0000000000000008
+USBWIT_IMAN 0x0000000000000003
+USBWIT_EINT_SET
+USBWIT_IMAN_IP_SET
+USBWIT_IMAN_AFTER_W1C 0x0000000000000001
+USBWIT_IMAN_CLEAR_FAIL
+USBWIT_BM_DONE
