@@ -19,6 +19,66 @@ investigation, boot-phase cost analysis, and kmsg/UART extraction.
 - `read_initramfs_state_remote.py` — read back initramfs state from a
   running sim.
 
+## usb/pcie evidence-campaign tooling (2026-12)
+
+Promoted from `.devin-tmp` after the hyp8 usb/pcie Linux-driver evidence
+campaign. Categorized by coverage; ordered by usefulness within each.
+
+### Evidence capture (coverage: output visibility — the highest-value category)
+
+- `evwatch_universal.py` — reassembling uart evidence watcher. **The hyp8
+  testbench logs uart output byte-per-line as `[uart] X` tags in
+  run-hyp8.log** — contiguous printk lines never appear in the raw log, so
+  grep-based evidence capture against the log is structurally blind, and the
+  static `uart.txt` file is not live. This watcher reassembles the byte
+  stream into `uart-stream.txt` and scans reassembled lines for evidence
+  patterns. Deploy one per evidence boot:
+  `setsid nohup python3 evwatch_universal.py <run-output-dir> &`
+  Duplicated instances corrupt the stream with N-fold repetition — see the
+  dedup hazard below.
+
+### Firmware/DTB surgery (coverage: evidence-vehicle construction)
+
+- `patch_fw_dtb.py` — patch the embedded FDT of a `fw_payload.elf` in place:
+  bootargs replacement, rng-seed injection. This is how the CRNG-livelock
+  remedy (`random.trust_bootloader=on` + `/chosen/rng-seed`) gets into an
+  already-built firmware without an opensbi rebuild cycle. Also the escape
+  hatch when a built dtb carries a dead console setting (the
+  `earlycon=sbi`-without-SBI-console-config trap: the param parses but the
+  driver is absent, so the kernel is silent until the probed console — if
+  the sweep never completes, forever).
+
+### Transport/remote execution (coverage: reliable remote ops)
+
+- `rsh_remote.py` — base64-transport wrapper around `testharness_proxy.py`
+  shell execution. Eliminates the quoting/`$`-expansion corruption of inline
+  heredocs through the proxy. Usage: write the remote script to a file,
+  `python rsh_remote.py script.sh`.
+
+## Operational hazards (hard-won, read before launching anything)
+
+- **Transport-retry duplication**: proxy transport retries can re-execute
+  non-idempotent remote scripts. Launch scripts MUST be idempotent, and
+  fleet counts must be verified after every launch
+  (`ps aux | grep [V]ariane | grep <tag>`); keep the witness.json pid, kill
+  the rest. Duplicate sims in one output dir also corrupt uart.txt interleave.
+- **The `+time_out` trap** (fixed in 79e3ef4bf): `rvfi_tracer.sv` force-
+  terminates at `SIM_FINISH` (default exactly 40M cycles) independently of
+  `+max-cycles` — every long boot must carry `+time_out` matching its budget.
+- **RVFI tracing cost**: full tracing writes ~1.3GB dasm per 40M cycles and
+  halves sim throughput (~8-9K vs ~19K cycles/sec). Long evidence boots use
+  `+rvfi_notrace`; windowed tracing (separate diagnostic boot) is the way to
+  get instruction-level visibility on a budget.
+- **Silent-boot discrimination**: kernel executing deep (PC histogram) with
+  zero uart output and zero uart register accesses means console engagement
+  failure, not a wedge — check in order: earlycon driver presence in config,
+  bootargs delivery, CRNG livelock (below), then console probe reachability.
+- **uart access forensics**: `[uart-axi-ar]`/`[uart-rd]` log lines record
+  uart register reads; exactly N=200 identical-position reads across boots
+  are OpenSBI's banner phase. Zero post-handoff reads = kernel never touches
+  the uart = software-side engagement failure (the hardware mmio32 dword
+  path is baremetal-proven).
+
 ## Boot-cost knowledge
 
 - The OpenWrt witness kernel reaches userspace in ~100M RTL cycles with
