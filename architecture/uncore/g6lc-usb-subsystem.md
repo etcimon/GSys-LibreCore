@@ -113,9 +113,10 @@ AXI ordering and RVWMO; no speculative non-recoverable allocation.
 ## 8a. Known xHCI simplifications (witness-phase honest list)
 
 These are deliberate leaf-level simplifications, recorded so they are never mistaken for
-spec conformance. They do not affect the current witness vehicles (register-contract devmem
-probe; no platform xhci glue in the witness kernel), but each must close before real
-`xhci_hcd` ring operation is claimed:
+spec conformance. (Historical note: the witness kernel was once believed to lack platform
+xhci glue; in fact the witness-boot kernel has `xhci_hcd` and `pci-host-generic` compiled
+in, which is what made the stock-driver probe validation below possible.) Each item must
+close before real `xhci_hcd` device operation is claimed:
 
 1. ~~ERSTBA consumed as the event-ring base directly~~ **FIXED**: the composition now
    performs the spec 5.5.2.3 segment-table fetch — ERSTSZ/ERSTBA programming triggers a
@@ -161,3 +162,39 @@ Icarus mandatory. System gates (later phase, recorded now): stock `xhci_hcd` pro
 evidence in an OpenWrt hyp8 boot against a modeled device; EP0 control transfer evidence; bulk
 loopback throughput evidence; DRD enumeration evidence when kernel gadget support exists. None of
 these may be satisfied by mutation of canonical boot assets — the net validation-gate discipline.
+
+## 9. Witness close-out evidence chain (v5/v6/v7 models, December cycle)
+
+The in-system validation was driven by a baremetal xHCI witness payload
+(`verif/devtools/usbpcie-witness/xhci_baremetal.c`) running as the OpenSBI fw_payload on the
+full hyp8 witness model — programming CRCR/ERST/doorbells exactly as a driver would and reading
+back outcomes over the real AXI path. Three genuine defects were caught by this process, one at
+each level of the stack, none of them visible to the leaf benches as originally written:
+
+1. **IMAN.W1C clear race** (register RTL): the interrupter leaf's still-asserted level re-set
+   `iman_q_ip` in the exact cycle software cleared it, after which IP could never clear.
+   Fixed with a suppression window; bench now recreates the in-system race timing and fails
+   pre-fix with the exact stuck-at-1 signature. In-system: v4 `USBWIT_IMAN_CLEAR_FAIL` →
+   v5+ `USBWIT_IMAN_CLEAR_OK`.
+2. **PCIe host-port write completion missing** (integration RTL, in the PCIe subsystem):
+   config writes never answered the host port and wedged the AXI window bridge — the witness
+   CPU froze. Posted-write semantics added; see `g6lc-pcie-subsystem.md`.
+3. **xECP=0 stock-probe blocker** (software contract): HCCPARAMS1 reported no extended
+   capability chain, and kernel `xhci_setup_port_arrays` returns `-ENODEV` ("No Extended
+   Capability registers") when xECP=0 — probe would have failed regardless of all other
+   correctness. Fixed by implementing the supported-protocol chain (§memory map). A
+   second-order encoding defect in that fix (revision major/minor fields swapped vs
+   xHCI 7.2.1 — the kernel extracts major from bits [31:24]) was caught by reading the
+      exact witness-kernel source (6.6.93 `xhci_add_in_port`) and corrected to `0x02000002`.
+
+Final v7-model baremetal matrix (model sha256 `5da0ba30…`, evidence
+`verif/devtools/usbpcie-witness/uart-usbbm-v7-pass.evidence.txt`), every marker green:
+capability-register contract, extended-capability chain walk mirroring the kernel's
+(`USBWIT_EXTCAP_DW0 0x02000002`, `USBWIT_EXTCAP_OK`), command-ring DMA end-to-end with honest
+event TRB pointers (`USBWIT_RING_DMA_OK`, `USBWIT_EVTTRB_HONEST`), PLIC interrupt delivery
+(`USBWIT_PLIC_IRQ17_OK` — pending bit 17, matching the DTB `interrupts = <17>`), IMAN W1C
+clear (`USBWIT_IMAN_CLEAR_OK`). PORTSC ports all report no-device (item 5), so the stock
+probe registers roothubs without any enumeration traffic — the maximum validation depth
+available in this configuration. Linux `xhci_hcd`/`pci-host-generic` stock-probe evidence on
+the v7 model is collected by the witness boot (hours-scale simulation wall clock) and
+archived alongside when complete.
