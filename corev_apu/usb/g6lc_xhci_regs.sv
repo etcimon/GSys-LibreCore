@@ -65,16 +65,20 @@ module g6lc_xhci_regs #(
   always_comb begin
     // per xHCI spec: slots[7:0], max interrupters[18:8], max ports[31:24]
     hcsparams1 = {8'(MAX_PORTS), 5'd0, 11'(MAX_INTRS), 8'(MAX_SLOTS)};
-    // HCCPARAMS1: xECP pointer 0, 64-bit addressing capable (bit 0)
-    hccparams1 = 32'h1;
+    // HCCPARAMS1: xECP pointer bits[31:16] in dword units from capbase -
+    // the supported-protocol chain lives at +0x3000 (0xC00 dwords), so the
+    // stock driver's xhci_setup_port_arrays finds it instead of failing
+    // probe with -ENODEV ("No Extended Capability registers"). bit0 AC64.
+    hccparams1 = 32'h0C00_0001;
   end
 
-  logic in_cap, in_op, in_rt, in_db;
+  logic in_cap, in_op, in_rt, in_db, in_ext;
   always_comb begin
     in_cap = (reg_addr_i < CAPLENGTH);
     in_op  = (reg_addr_i >= CAPLENGTH) && (reg_addr_i < RUNTIME_OFF);
     in_rt  = (reg_addr_i >= RUNTIME_OFF) && (reg_addr_i < DOORBELL_OFF);
-    in_db  = (reg_addr_i >= DOORBELL_OFF);
+    in_db  = (reg_addr_i >= DOORBELL_OFF) && (reg_addr_i < 14'h3000);
+    in_ext = (reg_addr_i >= 14'h3000) && (reg_addr_i < 14'h3100);
   end
 
   logic [13:0] op_off, rt_off, db_off;
@@ -122,6 +126,19 @@ module g6lc_xhci_regs #(
         8'h34: reg_rdata_o = erstba_hi_q;
         8'h38: reg_rdata_o = erdp_lo_q;
         8'h3C: reg_rdata_o = erdp_hi_q;
+        default: reg_rdata_o = 32'd0;
+      endcase
+    end else if (in_ext) begin
+      // xHCI supported-protocol capability chain (spec 7.2), read-only
+      // constants. One USB 2.0 protocol cap covering all ports: honest for
+      // the witness configuration (tied-off serial seam, no usb3 phy
+      // behavior to expose) and sufficient for stock probe - kernels with
+      // zero usb3 ports simply skip the shared hcd. next=0 ends the chain.
+      case (reg_addr_i[7:0])
+        8'h00: reg_rdata_o = 32'h0002_0002;  // cap id 2, next 0, rev 2.0
+        8'h04: reg_rdata_o = 32'h2042_5355;  // "USB " name string
+        8'h08: reg_rdata_o = 32'h1 | (MAX_PORTS << 8); // port off 1, count MAX_PORTS
+        8'h0C: reg_rdata_o = 32'd0;          // slot type 0, psic 0 (usb2 implied speeds)
         default: reg_rdata_o = 32'd0;
       endcase
     end

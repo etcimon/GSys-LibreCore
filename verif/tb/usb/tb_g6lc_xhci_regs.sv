@@ -55,6 +55,24 @@ module tb_g6lc_xhci_regs;
     rd(14'h018, d);
     if (d !== 32'h1000) begin $display("FAIL regs: rtsoff %h", d); errors++; end
 
+    // extended capability chain: xECP in hccparams1 must point at the
+    // supported-protocol cap so the stock driver's xhci_setup_port_arrays
+    // does not fail probe with -ENODEV ("No Extended Capability registers")
+    rd(14'h010, d);
+    if (d[31:16] !== 16'h0C00 || d[0] !== 1'b1) begin
+      $display("FAIL regs: hccparams1 xecp/ac64 %h", d); errors++;
+    end
+    rd(14'h3000, d);  // cap id 2 (protocol), next 0 (chain end), rev 2.0
+    if (d[7:0] !== 8'h02 || d[15:8] !== 8'h00 || d[23:16] !== 8'h02) begin
+      $display("FAIL regs: extcap proto dword0 %h", d); errors++;
+    end
+    rd(14'h3004, d);  // "USB " name string
+    if (d !== 32'h20425355) begin $display("FAIL regs: extcap proto name %h", d); errors++; end
+    rd(14'h3008, d);  // port offset 1, count MAX_PORTS (bench = 2)
+    if (d[7:0] !== 8'h01 || d[15:8] !== 8'd2) begin
+      $display("FAIL regs: extcap proto ports %h", d); errors++;
+    end
+
     // operational: write USBCMD run+ie, read back; check runstop/irqen
     wr(14'h020, 32'h5);
     rd(14'h020, d);

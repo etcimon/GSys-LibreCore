@@ -45,7 +45,10 @@ original 64 KiB proposal reflects the implemented register-file geometry):
 +0x00400..+0x0fff   xHCI operational registers (incl. per-port PORTSC/PORTLI arrays)
 +0x01000..+0x01fff  xHCI runtime registers (interrupter arrays)
 +0x02000..+0x02fff  doorbell array
-+0x03000..+0x03fff  extended capability chain (protocol-speed caps, debug cap reserved)
++0x03000..+0x03fff  extended capability chain — implemented: one USB 2.0 supported-protocol
+                        cap covering all ports (xECP=0xC00 in HCCPARAMS1; required for stock
+                        probe: xhci_setup_port_arrays returns -ENODEV when xECP=0). USB 3.0
+                        protocol caps and the debug cap remain reserved/unimplemented.
 +0x08000..+0x08fff  device-role (DRD) register window when UsbDrdEn
 +0x0f000..+0x0ffff  native G6LC diagnostic window (never required for stock operation)
 ```
