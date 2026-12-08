@@ -10,7 +10,8 @@ return and the run is collected later with `testharness_proxy.py pull`.
                   /opt/testharness/runs; identity is checked, not assumed)
   HYP8_TOHOST     tohost address of that ELF (nm-derived, e.g. 0x80041730)
   HYP8_MAX_CYCLES budget (default 60000000)
-  HYP8_PLUSARGS   extra plusargs
+  HYP8_TIME_OUT   RVFI tracer timeout (default: HYP8_MAX_CYCLES)
+  HYP8_PLUSARGS   extra plusargs; an explicit +time_out=<n> there wins
   HYP8_WAIT_PIDS  optional comma-separated PIDs: the model starts once ANY
                   of them has exited (queue a run behind live witnesses on a
                   shared host instead of oversubscribing its cores)
@@ -39,7 +40,14 @@ def main():
     want = os.environ['HYP8_FW_SHA256']
     tohost = os.environ['HYP8_TOHOST']
     budget = os.environ.get('HYP8_MAX_CYCLES', '60000000')
+    timeout = os.environ.get('HYP8_TIME_OUT', budget)
     extra = os.environ.get('HYP8_PLUSARGS', '').split()
+    explicit_timeouts = [x.split('=', 1)[1] for x in extra if x.startswith('+time_out=')]
+    if explicit_timeouts:
+        timeout = explicit_timeouts[-1]
+        timeout_args = []
+    else:
+        timeout_args = [f'+time_out={timeout}']
     intdir = RUNS / tag / 'output'
     model = intdir / 'model' / 'Variane_testharness'
     assert model.is_file(), f'model missing: {model}'
@@ -62,7 +70,7 @@ def main():
     else:
         launch_model = [str(model)]
     cmd = [*launch_model, f'+tohost_addr={tohost}', '+debug_disable',
-           f'+max-cycles={budget}', *extra, str(elf)]
+           f'+max-cycles={budget}', *timeout_args, *extra, str(elf)]
     log = out / 'run-hyp8.log'
     wait = [w for w in os.environ.get('HYP8_WAIT_PIDS', '').split(',') if w]
     assert all(w.isdecimal() for w in wait), 'HYP8_WAIT_PIDS must be PIDs'
@@ -73,13 +81,14 @@ def main():
         launch = ['bash', '-c',
                   f'while {alive}; do sleep 60; done; exec "$@"',
                   'hyp8-witness-wait', *cmd]
-    p = subprocess.Popen(launch, stdout=log.open('w'), stderr=subprocess.STDOUT,
-                         cwd=out, start_new_session=True)
+    with log.open('w') as logf:
+        p = subprocess.Popen(launch, stdout=logf, stderr=subprocess.STDOUT,
+                             cwd=out, start_new_session=True)
     (out / 'witness.json').write_text(json.dumps({
         'intTag': tag, 'modelSha256': results['build'].get('modelSha256'),
         'nativeTuning': results['build'].get('nativeTuning'),
         'elf': str(elf), 'elfSha256': want, 'argv': cmd, 'pid': p.pid,
-        'budget': budget, 'waitPids': wait}, indent=2))
+        'budget': budget, 'timeOut': timeout, 'waitPids': wait}, indent=2))
     print(f'launched pid={p.pid} model={results["build"].get("modelSha256")} elf={elf}')
     return 0
 

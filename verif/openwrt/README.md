@@ -72,6 +72,9 @@ time.
 ## Relationship to other infrastructure
 
 - Witness execution: `verif/regress/remote/run_hyp8_witness.py` (committed).
+  Its cycle budget is applied to both independent caps (`+max-cycles` in the
+  C++ harness and `+time_out` in the RVFI tracer); omitting `+time_out` hits
+  the tracer's 40M-cycle default even when `+max-cycles` is larger.
 - Boot-progress automation: `verif/regress/remote/hyp8/bootwatch/`.
 - Minimal-kernel packet witness (predecessor, self-validating):
   `verif/net/` — the NETWIT markers deliberately mirror its `NETPROBE`
