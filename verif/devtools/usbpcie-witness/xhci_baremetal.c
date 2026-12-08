@@ -71,6 +71,19 @@ void bm_main(void) {
 
   report("USBWIT_PAGESIZE", op[0x8/4]);
 
+  // extended capability chain, walked exactly like xhci_setup_port_arrays:
+  // xECP in HCCPARAMS1 bits[31:16] (dword units from capbase), cap id 2,
+  // next pointer in bits[15:8] of dword0. missing chain = probe -ENODEV.
+  u32 hcc1 = cap[0x10/4];
+  report("USBWIT_HCCPARAMS1_XECP", hcc1);
+  volatile u32 *xecp = (volatile u32 *)(XHCI_BASE + ((hcc1 >> 16) << 2));
+  report("USBWIT_EXTCAP_DW0", xecp[0]);
+  report("USBWIT_EXTCAP_DW2", xecp[2]);
+  if ((hcc1 >> 16) == 0xC00 && (xecp[0] & 0xff) == 2 && (xecp[2] & 0xff) == 1)
+    puts1("USBWIT_EXTCAP_OK\n");
+  else
+    puts1("USBWIT_EXTCAP_MISSING\n");
+
   // ---- ring-DMA validation at fixed physical scratch ----
   volatile u32 *cring = (volatile u32 *)(SCRATCH);
   volatile u32 *erst  = (volatile u32 *)(SCRATCH + 0x1000);
