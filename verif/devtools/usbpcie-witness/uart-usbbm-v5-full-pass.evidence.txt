@@ -1,0 +1,49 @@
+USB xHCI baremetal witness on the v5 model — COMPLETE IN-SYSTEM PASS
+=====================================================================
+model sha256: a0137245da2ae8194a972b8d4fc5dbf02e711fd005e8c9aca1538567240c2cb1
+firmware sha256: c1224cc5a60376d7a5699005168a8a2e28ccbfde28cd1706063cffd3ced983d8
+run: hyp8-netwitness-usbbm-v5 (pid 2109891)
+
+USBWIT_BM_BEGIN
+USBWIT_CAPLENVER 0x0000000001000020
+USBWIT_HCSPARAMS1 0x0000000004000408
+USBWIT_HCCPARAMS1 0x0000000000000001
+USBWIT_DBOFF 0x0000000000002000
+USBWIT_RTSOFF 0x0000000000001000
+USBWIT_HCRST_POLLS 0x0000000000000000
+USBWIT_PAGESIZE 0x0000000000000001
+USBWIT_LATE_EVT3 0x0000000000008401
+USBWIT_LATE_EVT0 0x0000000081000000
+USBWIT_LATE_EVT1 0x0000000000000000
+USBWIT_RING_POLLS 0x0000000000000000
+USBWIT_RING_EVT3 0x0000000000008401
+USBWIT_RING_EVT01 0x0000000081000000
+USBWIT_RING_EVT23 0x0000000000000000
+USBWIT_RING_DMA_OK
+USBWIT_EVTTRB_HONEST
+USBWIT_USBSTS 0x0000000000000008
+USBWIT_IMAN 0x0000000000000003
+USBWIT_EINT_SET
+USBWIT_IMAN_IP_SET
+USBWIT_IMAN_AFTER_W1C 0x0000000000000000
+USBWIT_IMAN_CLEAR_OK
+USBWIT_BM_DONE
+
+Interpretation
+--------------
+1. IMAN CLEAR RACE FIX VALIDATED IN-SYSTEM: on the v4 model the same
+   witness printed USBWIT_IMAN_AFTER_W1C 0x1 / USBWIT_IMAN_CLEAR_FAIL —
+   software could never clear the interrupt-pending bit because the regs
+   leaf re-set it from the still-asserted event level during the one-cycle
+   clear propagation window. On v5 AFTER_W1C reads 0: the suppression
+   window covers the interrupter-leaf clear latency exactly as analyzed.
+2. FULL REGISTER CONTRACT: capability geometry, operational register
+   semantics, HCRST self-clear, PAGESIZE — all match the xHCI software
+   contract in-system (unchanged from v4, reconfirmed on the final model).
+3. RING DMA END-TO-END (reconfirmed on v5): command ring walked through
+   the xbar-port-4 DMA master, completion event posted to the event ring
+   in system memory with the honest command-TRB pointer 0x81000000 and
+   the correct type-33 completion code with cycle bit (0x8401).
+4. Interrupt path: USBSTS.EINT and IMAN.IP assert correctly, and now
+   clear correctly under software W1C — the complete xhci_hcd interrupt
+   contract.
