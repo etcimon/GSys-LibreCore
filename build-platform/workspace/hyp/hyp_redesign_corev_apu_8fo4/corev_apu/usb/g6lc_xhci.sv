@@ -137,9 +137,10 @@ module g6lc_xhci #(
   logic        evt_mem_we;
   logic        evt_mem_ack;
 
-  g6lc_xhci_irq #(.ERST_SIZE(16)) irq (
+  g6lc_xhci_irq irq (
     .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
-    .erst_base_i(erst_base_shadow), .irq_enable_i(irq_enable), .clear_ip_i(1'b0),
+    .erst_base_i(erst_base_shadow), .erst_size_i(32'd16), .erst_valid_i(1'b1),
+    .irq_enable_i(irq_enable), .clear_ip_i(1'b0),
     .evt_post_i(cmd_evt_post), .evt_trb_i(cmd_evt_trb),
     .mem_addr_o(evt_mem_addr), .mem_data_o(evt_mem_data), .mem_we_o(evt_mem_we),
     .mem_ack_i(evt_mem_ack),

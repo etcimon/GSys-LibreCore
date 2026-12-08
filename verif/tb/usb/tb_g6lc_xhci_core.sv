@@ -49,9 +49,10 @@ module tb_g6lc_xhci_core;
   logic [63:0] eaddr; logic [127:0] edata; logic ewe; logic eack = 0;
   logic irqpend, pcs;
   logic [63:0] enqptr;
-  g6lc_xhci_irq #(.ERST_SIZE(4)) irq(
+  g6lc_xhci_irq irq(
     .clk_i(clk), .rst_ni(rst_n), .test_en_i(1'b0),
-    .erst_base_i(64'h5000), .irq_enable_i(1'b1), .clear_ip_i(1'b0),
+    .erst_base_i(64'h5000), .erst_size_i(32'd4), .erst_valid_i(1'b1),
+    .irq_enable_i(1'b1), .clear_ip_i(1'b0),
     .evt_post_i(evtpost), .evt_trb_i(evttrb),
     .mem_addr_o(eaddr), .mem_data_o(edata), .mem_we_o(ewe), .mem_ack_i(eack),
     .irq_pending_o(irqpend), .pcs_o(pcs), .enq_ptr_o(enqptr));

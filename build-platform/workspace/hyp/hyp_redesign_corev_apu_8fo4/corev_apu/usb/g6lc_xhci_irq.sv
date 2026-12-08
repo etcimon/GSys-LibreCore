@@ -10,14 +10,14 @@
 // interval counting) is parameterized but at leaf level events post
 // immediately; the moderation counter seam is present for integration.
 
-module g6lc_xhci_irq #(
-    parameter integer ERST_SIZE = 8
-) (
+module g6lc_xhci_irq (
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        test_en_i,
 
     input  logic [63:0] erst_base_i,
+    input  logic [31:0] erst_size_i,    // segment size in TRBs (from ERST entry 0)
+    input  logic        erst_valid_i,   // table entry fetched; posting may begin
     input  logic        irq_enable_i,   // IMAN.IE & USBCMD.INTE composition input
     input  logic        clear_ip_i,     // driver wrote IP=1 to clear
 
@@ -47,8 +47,6 @@ module g6lc_xhci_irq #(
   assign mem_addr_o = ptr_q;
   assign mem_data_o = {evt_trb_i[127:97], pcs_q, evt_trb_i[95:0]};
 
-  localparam logic [63:0] RING_BYTES = ERST_SIZE * 16;
-
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       ptr_q <= 64'd0;
@@ -64,14 +62,14 @@ module g6lc_xhci_irq #(
       if (!busy_q && ptr_q == 64'd0 && erst_base_i != 64'd0)
         ptr_q <= erst_base_i;
 
-      if (evt_post_i && !busy_q) begin
+      if (evt_post_i && !busy_q && erst_valid_i) begin
         busy_q <= 1'b1;
         mem_we_o <= 1'b1;
       end else if (busy_q && mem_ack_i) begin
         busy_q <= 1'b0;
         mem_we_o <= 1'b0;
         // advance enqueue pointer, wrap with cycle toggle
-        if (ptr_q >= erst_base_i + RING_BYTES - 16) begin
+        if (ptr_q >= erst_base_i + {28'd0, erst_size_i, 4'd0} - 16) begin
           ptr_q <= erst_base_i;
           pcs_q <= ~pcs_q;
         end else begin
