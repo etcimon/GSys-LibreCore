@@ -155,6 +155,9 @@ module tb_g6lc_usb_pcie_attach;
     mem[1] = {32'h0100_2401, 32'h0000_0000};  // TRB0 enable slot type9
     mem[3] = {32'h0100_2C01, 32'h0000_0000};  // TRB1 address device type11
     mem[5] = {32'h0100_3001, 32'h0000_0000};  // TRB2 configure ep type12
+    // ERST table at 0x5000: entry0 qword0 = ring base 0x6000, dword2 = size 16
+    mem[16'h200] = 64'h6000;
+    mem[16'h201] = 64'd16;
 
     repeat (4) @(negedge clk); rst_n = 1; repeat (2) @(negedge clk);
 
@@ -168,22 +171,25 @@ module tb_g6lc_usb_pcie_attach;
       $display("FAIL attach: hcsparams1 slots %h", rd32); errors++;
     end
 
-    // program CRCR=0x4001 (ring at 0x4000, cycle state 1), run+inte, IMAN
+    // program event ring segment table (erstsz=1, erstba=0x5000); the table
+    // entry points the ring at 0x6000. Then CRCR, run+inte, IMAN.
+    axi_write(64'h1028, 32'd1);
+    axi_write(64'h1030, 32'h0000_5000);
+    axi_write(64'h1034, 32'h0);
     axi_write(64'h38, 32'h0000_4001);
     axi_write(64'h20, 32'h5);
     axi_write(64'h1020, 32'h2);
 
-    // wait for events to post through the AXI memory model: event ring
-    // base 0x5000 -> mem qword index (0x5000-0x4000)/8 = 0x200; evt TRB0 hi
-    // qword at index 0x201
+    // wait for events to post through the AXI memory model: the fetched
+    // ring base is 0x6000 -> evt TRB0 hi qword at index (0x6008-0x4000)/8
     begin integer w; w = 0;
-      while (mem[16'h201] == 64'd0 && w < 800) begin @(negedge clk); w = w + 1; end
+      while (mem[16'h401] == 64'd0 && w < 800) begin @(negedge clk); w = w + 1; end
     end
     repeat (30) @(negedge clk);
 
     // type field trb[111:106] lives at bits [47:42] of the hi qword
-    if (mem[16'h201][47:42] !== 6'd33) begin
-      $display("FAIL attach: no completion event in axi memory hi=%h", mem[16'h201]); errors++;
+    if (mem[16'h401][47:42] !== 6'd33) begin
+      $display("FAIL attach: no completion event in axi memory hi=%h", mem[16'h401]); errors++;
     end
     if (!usb_irq) begin
       $display("FAIL attach: irq not asserted through composition"); errors++;

@@ -47,12 +47,15 @@ module tb_g6lc_xhci;
       pend_addr <= maddr;
     end else if (serving) begin
       mrsp_v <= 1'b1;
-      mrsp_d <= cmdring[(pend_addr - 64'h4000) >> 4];
+      if (pend_addr >= 64'h5000 && pend_addr < 64'h5010)
+        mrsp_d <= {32'd0, 16'd0, 8'd16, 8'd0, 64'h6000};  // ERST entry0: base 0x6000, size 16
+      else
+        mrsp_d <= cmdring[(pend_addr - 64'h4000) >> 4];
       serving <= 1'b0;
     end
     // writes (event ring posts) complete immediately
     if (mreq_v && mreq_w) begin
-      evtring[(maddr - 64'h5000) >> 4] <= mwd;
+      evtring[(maddr - 64'h6000) >> 4] <= mwd;
       mrsp_v <= 1'b1;  // write ack
     end
   end
@@ -105,6 +108,11 @@ module tb_g6lc_xhci;
     cmdring[2] = mk_cmd_trb(6'd12, 8'd1, 1'b1);
     cmdring[3] = {16'd0, 6'd6, 10'd0, 1'b1, 1'b1, 96'd0};
 
+    // program event ring segment table: erstsz=1, erstba=0x5000; the table
+    // entry in memory points the ring at 0x6000 with 16 TRBs
+    wrreg(14'h1028, 32'd1);
+    wrreg(14'h1030, 32'h0000_5000);
+    wrreg(14'h1034, 32'h0);
     // write CRCR (operational base 0x20 + offset 0x18 = 0x38)
     wrreg(14'h038, 32'h0000_4001);
     // run/stop + interrupt enable in USBCMD

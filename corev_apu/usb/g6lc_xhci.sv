@@ -139,7 +139,7 @@ module g6lc_xhci #(
 
   g6lc_xhci_irq irq (
     .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
-    .erst_base_i(erst_base_shadow), .erst_size_i(32'd16), .erst_valid_i(1'b1),
+    .erst_base_i(erst_seg_base_q), .erst_size_i(erst_seg_size_q), .erst_valid_i(erst_valid_q),
     .irq_enable_i(irq_enable), .clear_ip_i(1'b0),
     .evt_post_i(cmd_evt_post), .evt_trb_i(cmd_evt_trb),
     .mem_addr_o(evt_mem_addr), .mem_data_o(evt_mem_data), .mem_we_o(evt_mem_we),
@@ -148,14 +148,55 @@ module g6lc_xhci #(
   );
   assign evt_ready = 1'b1;
 
-  // ERST base shadowed at write time (runtime register offset 0x1030 lo)
+  // ERST shadowing and segment-table fetch. Spec 5.5.2.3: ERSTBA points to
+  // the event ring segment *table*; entry 0's first qword is the ring segment
+  // base and its second dword the segment size in TRBs. The table entry is
+  // fetched once per (re)programming of ERSTBA-lo through the DMA read
+  // channel; event posting is gated until the fetch completes.
   logic [63:0] erst_base_shadow;
+  logic [31:0] erstsz_shadow;
+  logic        erst_fetch_start;
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) erst_base_shadow <= 64'h5000;
-    else if (req_i && we_i && addr_i == 14'h1030)
-      erst_base_shadow[31:0] <= wdata_i & 32'hFFFF_FFC0;
-    else if (req_i && we_i && addr_i == 14'h1034)
-      erst_base_shadow[63:32] <= wdata_i;
+    if (!rst_ni) begin
+      erst_base_shadow <= 64'h5000;
+      erstsz_shadow <= 32'd0;
+      erst_fetch_start <= 1'b0;
+    end else begin
+      erst_fetch_start <= 1'b0;
+      if (req_i && we_i && addr_i == 14'h1028)
+        erstsz_shadow <= wdata_i;
+      else if (req_i && we_i && addr_i == 14'h1030) begin
+        erst_base_shadow[31:0] <= wdata_i & 32'hFFFF_FFC0;
+        if (erstsz_shadow != 32'd0) erst_fetch_start <= 1'b1;
+      end else if (req_i && we_i && addr_i == 14'h1034)
+        erst_base_shadow[63:32] <= wdata_i;
+    end
+  end
+
+  // fetch client: single 128-bit read at the table base; entry0 layout is
+  // seg_base[63:0], seg_size[95:64] (16 bits used), rsvd[127:96].
+  logic        erst_req_q;
+  logic [63:0] erst_seg_base_q;
+  logic [31:0] erst_seg_size_q;
+  logic        erst_valid_q;
+  logic        erst_rsp;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      erst_req_q <= 1'b0;
+      erst_seg_base_q <= 64'd0;
+      erst_seg_size_q <= 32'd0;
+      erst_valid_q <= 1'b0;
+    end else begin
+      if (erst_fetch_start) begin
+        erst_req_q <= 1'b1;
+        erst_valid_q <= 1'b0;
+      end else if (erst_rsp) begin
+        erst_req_q <= 1'b0;
+        erst_seg_base_q <= mem_rdata_i[63:0] & 64'hFFFF_FFFF_FFFF_FFC0;
+        erst_seg_size_q <= {16'd0, mem_rdata_i[79:64]};
+        erst_valid_q <= 1'b1;
+      end
+    end
   end
 
   // ---------------- port link FSMs ----------------
@@ -191,27 +232,31 @@ module g6lc_xhci #(
   // to whoever is asserting at response time; both initiators hold their
   // request until served, so a simple capture-at-fire owner register suffices.
   // Event-ring writes win ties (they are on the posting latency path).
-  logic [1:0] own_q;  // 0=idle, 1=walker, 2=interrupter
-  logic       sel_irq;
+  logic [1:0] own_q;  // 0=idle, 1=walker, 2=interrupter, 3=erst-fetch
+  logic       sel_irq, sel_erst;
   logic       mem_fire;
 
   assign sel_irq = (own_q == 2'd2) | ((own_q == 2'd0) & evt_mem_we);
+  assign sel_erst = (own_q == 2'd3) | ((own_q == 2'd0) & ~evt_mem_we & erst_req_q);
   assign mem_req_valid_o = (own_q == 2'd1) ? walk_mem_req :
                            (own_q == 2'd2) ? evt_mem_we :
-                           (evt_mem_we | walk_mem_req);
+                           (own_q == 2'd3) ? erst_req_q :
+                           (evt_mem_we | erst_req_q | walk_mem_req);
   assign mem_req_write_o = sel_irq;
-  assign mem_addr_o = sel_irq ? evt_mem_addr : walk_mem_addr;
+  assign mem_addr_o = sel_irq ? evt_mem_addr :
+                      sel_erst ? erst_base_shadow : walk_mem_addr;
   assign mem_wdata_o = evt_mem_data;
   assign mem_fire = mem_req_valid_o & mem_req_ready_i;
   assign walk_mem_rsp = mem_rsp_valid_i & (own_q == 2'd1);
   assign evt_mem_ack = mem_rsp_valid_i & (own_q == 2'd2);
+  assign erst_rsp = mem_rsp_valid_i & (own_q == 2'd3);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       own_q <= 2'd0;
     end else begin
       if ((own_q == 2'd0) && mem_fire)
-        own_q <= sel_irq ? 2'd2 : 2'd1;
+        own_q <= sel_irq ? 2'd2 : (sel_erst ? 2'd3 : 2'd1);
       else if ((own_q != 2'd0) && mem_rsp_valid_i)
         own_q <= 2'd0;
     end
