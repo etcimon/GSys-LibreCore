@@ -41,6 +41,12 @@ module g6lc_pcie_rc (
   logic        we_q;
   logic        cfg_q;
   logic [1:0]  cplcnt_q;
+  // completion timeout: the spec mandates completion-timeout detection in
+  // the root complex. With no link partner (or a faulty endpoint) a non-posted
+  // read must still terminate the host transaction — all-ones read data is
+  // the architected "no device" indication (config vendor id 0xFFFF).
+  logic [11:0] timeout_q;
+  localparam logic [11:0] CPL_TIMEOUT = 12'd3000;
 
   assign host_ready_o = (st_q == RC_IDLE);
 
@@ -48,6 +54,7 @@ module g6lc_pcie_rc (
     if (!rst_ni) begin
       st_q <= RC_IDLE;
       addr_q <= 32'd0; wdata_q <= 32'd0; we_q <= 1'b0; cfg_q <= 1'b0; cplcnt_q <= 2'd0;
+      timeout_q <= 12'd0;
       tx_data_o <= 32'd0; tx_valid_o <= 1'b0; tx_sop_o <= 1'b0; tx_eop_o <= 1'b0;
       host_rdata_o <= 32'd0; host_rvalid_o <= 1'b0;
     end else begin
@@ -62,6 +69,7 @@ module g6lc_pcie_rc (
             wdata_q <= host_wdata_i;
             we_q <= host_we_i;
             cfg_q <= host_cfg_i;
+            timeout_q <= 12'd0;
             st_q <= RC_H0;
           end
         end
@@ -93,9 +101,16 @@ module g6lc_pcie_rc (
         end
         RC_WAIT: begin
           tx_valid_o <= 1'b0;
+          timeout_q <= timeout_q + 12'd1;
           if (rx_valid_i && rx_sop_i) begin
             cplcnt_q <= 2'd0;
             st_q <= RC_CPL;
+          end else if (timeout_q == CPL_TIMEOUT) begin
+            // completion timeout: synthesize the all-ones abort response so
+            // a missing endpoint cannot wedge the host interconnect
+            host_rdata_o <= 32'hFFFF_FFFF;
+            host_rvalid_o <= 1'b1;
+            st_q <= RC_IDLE;
           end
         end
         RC_CPL: begin
