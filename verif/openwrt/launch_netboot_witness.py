@@ -30,9 +30,10 @@ if not sha:
     print("NETBOOT_FW_SHA256 required (or extend to read firmware.sha256)", file=sys.stderr)
     sys.exit(2)
 
-plus = (
+plus = os.environ.get(
+    "NETBOOT_PLUSARGS_OVERRIDE",
     f"+time_out={maxcyc} +rvfi_notrace +core_notrace +smt_progress "
-    "+smt_cyc_progress=50000 +stall_census +hang_dump=2000 +smt_stats"
+    "+smt_cyc_progress=50000 +stall_census +hang_dump=2000 +smt_stats",
 )
 run_tag = f"hyp8-netwitness-{tag}"
 cmd = [

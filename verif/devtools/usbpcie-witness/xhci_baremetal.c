@@ -1,0 +1,117 @@
+// Baremetal xHCI witness for the g6lc hyp8 testbench: runs as an OpenSBI
+// fw_payload at 0x80200000 in S-mode bare memory. Validates the xhci register
+// contract and full ring-DMA operation (ERST fetch + command walk + event
+// post + honest TRB pointers) through the real testharness xbar, printing
+// USBWIT_* markers directly on the 8250 UART. No OS, no libc.
+// SPDX-License-Identifier: MIT
+
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+
+#define UART_BASE 0x10000000UL
+#define XHCI_BASE 0x60000000UL
+#define SCRATCH   0x81000000UL
+
+static volatile u32 *const uart = (volatile u32 *)UART_BASE;
+static volatile u32 *const cap  = (volatile u32 *)(XHCI_BASE + 0x0);
+static volatile u32 *const op   = (volatile u32 *)(XHCI_BASE + 0x20);
+static volatile u32 *const rt   = (volatile u32 *)(XHCI_BASE + 0x1000);
+static volatile u32 *const db   = (volatile u32 *)(XHCI_BASE + 0x2000);
+
+static void putc1(char c) {
+  while (!(uart[5] & 0x20)) { }  // LSR THRE (mmio32 stride: reg*4)
+  uart[0] = (u32)c;
+}
+static void puts1(const char *s) { while (*s) putc1(*s++); }
+static void puthex(u64 v) {
+  for (int i = 60; i >= 0; i -= 4) putc1("0123456789abcdef"[(v >> i) & 0xf]);
+}
+static void report(const char *tag, u64 v) {
+  puts1(tag); puts1(" 0x"); puthex(v); puts1("\n");
+}
+
+__attribute__((section(".text.entry")))
+void _start(void) {
+  puts1("USBWIT_BM_BEGIN\n");
+
+  u32 caplen_ver = cap[0];
+  report("USBWIT_CAPLENVER", caplen_ver);
+  report("USBWIT_HCSPARAMS1", cap[1]);
+  report("USBWIT_HCCPARAMS1", cap[4]);
+  report("USBWIT_DBOFF", cap[5]);
+  report("USBWIT_RTSOFF", cap[6]);
+
+  // controller reset (HCRST) must self-clear
+  op[0] = 0x2;
+  int polls = 0;
+  while (op[0] & 0x2) {
+    polls++;
+    if (polls > 100000) break;
+  }
+  report("USBWIT_HCRST_POLLS", (u64)polls);
+  if (polls > 100000) puts1("USBWIT_FAIL hcrst stuck\n");
+
+  report("USBWIT_PAGESIZE", op[0x8/4]);
+
+  // ---- ring-DMA validation at fixed physical scratch ----
+  volatile u32 *cring = (volatile u32 *)(SCRATCH);
+  volatile u32 *erst  = (volatile u32 *)(SCRATCH + 0x1000);
+  volatile u32 *ering = (volatile u32 *)(SCRATCH + 0x2000);
+  volatile u8 *clr = (volatile u8 *)SCRATCH;
+  for (int i = 0; i < 0x3000; i++) clr[i] = 0;
+
+  erst[0] = (u32)(SCRATCH + 0x2000); erst[1] = 0;  // entry0: event ring base
+  erst[2] = 16; erst[3] = 0;                        // size 16
+  cring[0] = 0x11112222; cring[1] = 0; cring[2] = 0; // payload cookie dword0
+  cring[3] = (23 << 10) | 1;                         // no-op cmd, cycle 1
+
+  rt[0x28/4] = 1;                       // ERSTSZ
+  rt[0x30/4] = (u32)(SCRATCH + 0x1000); // ERSTBA lo -> triggers table fetch
+  rt[0x34/4] = 0;                       // ERSTBA hi
+  op[0x18/4] = ((u32)SCRATCH) | 1;      // CRCR lo + RCS
+  op[0x1c/4] = 0;                       // CRCR hi
+  op[0] = 0x5;                          // RUN+INTE
+  rt[0x20/4] = 0x2;                     // IMAN.IE
+  db[0] = 0;                            // ring the command-ring doorbell
+
+  int epoll = 0;
+  u32 ev3 = 0;
+  while (epoll < 50000) {
+    ev3 = ering[3];
+    if ((ev3 & 1) == 1) break;
+    epoll++;
+  }
+  report("USBWIT_RING_POLLS", (u64)epoll);
+  report("USBWIT_RING_EVT3", ev3);
+  report("USBWIT_RING_EVT01", ering[0]);   // cmd TRB phys ptr lo (honesty)
+  report("USBWIT_RING_EVT23", ering[1]);   // cmd TRB phys ptr hi dword... layout check
+  if ((ev3 & 1) == 1 && ((ev3 >> 10) & 0x3f) == 33)
+    puts1("USBWIT_RING_DMA_OK\n");
+  else
+    puts1("USBWIT_RING_DMA_FAIL\n");
+
+  // honest pointer check: event parameter should be SCRATCH (cmd trb0 phys)
+  if (ering[0] == (u32)SCRATCH && ering[1] == 0)
+    puts1("USBWIT_EVTTRB_HONEST\n");
+  else
+    puts1("USBWIT_EVTTRB_WRONG\n");
+
+  // interrupt pending must be visible: USBSTS.EINT bit3, IMAN.IP bit0
+  report("USBWIT_USBSTS", op[0x4/4]);
+  report("USBWIT_IMAN", rt[0x20/4]);
+  if (op[0x4/4] & 0x8) puts1("USBWIT_EINT_SET\n");
+  if (rt[0x20/4] & 0x1) puts1("USBWIT_IMAN_IP_SET\n");
+
+  // RW1C the pending bit, verify IMAN clear semantics hold (v4 fix)
+  rt[0x20/4] = 0x1;
+  u32 iman2 = rt[0x20/4] & 0x1;
+  report("USBWIT_IMAN_AFTER_W1C", rt[0x20/4]);
+  if (iman2 == 0) puts1("USBWIT_IMAN_CLEAR_OK\n");
+  else puts1("USBWIT_IMAN_CLEAR_FAIL\n");
+
+  op[0] = 0x4;  // halt
+  puts1("USBWIT_BM_DONE\n");
+  for (;;) { }
+}
