@@ -76,7 +76,10 @@ void bm_main(void) {
   volatile u32 *erst  = (volatile u32 *)(SCRATCH + 0x1000);
   volatile u32 *ering = (volatile u32 *)(SCRATCH + 0x2000);
   volatile u8 *clr = (volatile u8 *)SCRATCH;
-  for (int i = 0; i < 0x3000; i++) clr[i] = 0;
+  // zero only the producer regions; the event ring must stay untouched by the
+  // cpu so the first read of it cannot hit a cacheline pre-poisoned with zeros
+  // (testbench dram boots zeroed, so no clearing is needed at all there).
+  for (int i = 0; i < 0x2000; i++) clr[i] = 0;
 
   erst[0] = (u32)(SCRATCH + 0x2000); erst[1] = 0;  // entry0: event ring base
   erst[2] = 16; erst[3] = 0;                        // size 16
@@ -91,6 +94,19 @@ void bm_main(void) {
   op[0] = 0x5;                          // RUN+INTE
   rt[0x20/4] = 0x2;                     // IMAN.IE
   db[0] = 0;                            // ring the command-ring doorbell
+
+  // long delay without touching the event ring, so the dma write lands before
+  // the first cpu read of those lines: a single late read then returns dram
+  // truth regardless of cache coherence, separating write-path failures from
+  // read-side staleness.
+  // register-only delay: memory-hitting loop counters are pathologically slow
+  // in this memory system (~17+ cycles/iter); this runs entirely in registers.
+  u64 dcnt = 300000;
+  __asm__ volatile("1: addi %0, %0, -1\n  bnez %0, 1b" : "+r"(dcnt));
+
+  report("USBWIT_LATE_EVT3", ering[3]);
+  report("USBWIT_LATE_EVT0", ering[0]);
+  report("USBWIT_LATE_EVT1", ering[1]);
 
   int epoll = 0;
   u32 ev3 = 0;
