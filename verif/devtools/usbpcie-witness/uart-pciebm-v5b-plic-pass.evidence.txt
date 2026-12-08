@@ -1,0 +1,28 @@
+PCIWIT_BM_BEGIN
+PCIWIT_RP_ID 0x00000000ffffffff
+PCIWIT_RP_ID_ABSENT
+PCIWIT_RP_CLASS 0x00000000ffffffff
+PCIWIT_CFG_RT1 0x00000000ffffffff
+PCIWIT_SCAN_DEV1 0x00000000ffffffff
+PCIWIT_SCAN_FF 0x0000000000000007
+PCIWIT_SCAN_ZERO 0x0000000000000000
+PCIWIT_SCAN_OTHER 0x0000000000000000
+PCIWIT_SCAN_SURVIVED
+PCIWIT_SCAN_B1D0 0x00000000ffffffff
+PCIWIT_SCAN2_SURVIVED
+PCIWIT_MSI_READBACK 0x0000000000000008
+PCIWIT_MSI_VEC3_OK
+PCIWIT_PLIC_PEND 0x0000000001000000
+PCIWIT_PLIC_MSI3_OK
+PCIWIT_BM_DONE
+
+# interpretation (v5b, firmware sha 94fc5ae2c038855c, model sha a0137245...):
+# - PCIWIT_PLIC_PEND 0x01000000 = bit 24 of the plic pending array (0x0C001000)
+#   set while the msi vector-3 line was asserted. pcie msi vec3 fans into
+#   irq_sources[23] = plic source 24 per g6lc_peripherals.sv. this validates
+#   the full interrupt delivery path: msi doorbell write -> g6lc_pcie_msi_irq
+#   -> soc irq fabric -> plic gateway pending bit. register-level interrupt
+#   state was already validated; this closes the wiring-level gap.
+# - scan/timeout/msi evidence identical to the v5 round (see
+#   uart-pciebm-v5-pass.evidence.txt); enumeration remains impossible by
+#   construction (tied-off serial seam), config reads correctly all-ones.
