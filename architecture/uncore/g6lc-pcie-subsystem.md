@@ -125,6 +125,23 @@ simplicity per the root-complex outline is the default; MSI-to-PLIC is the scali
 - Simulation only: `g6lc_pcie_serial_loop` — behavioral link interconnect for the RC↔EP
   capstone, fenced with `translate_off` discipline (never an implicit silicon path).
 
+## 8a. Host-port completion contract (as implemented, witness-validated)
+
+The RC leaf terminates every host transaction with exactly one `host_rvalid_o` pulse.
+Reads are non-posted: the response carries completion data, or — after the completion
+timeout (3000 cycles, spec-mandated machinery) — the all-ones abort value that is the
+architected "no device" indication. Writes are terminated with **posted semantics**:
+the response fires when the TLP is emitted on the wire. MWr is genuinely posted in
+PCIe; extending the same treatment to CfgWr0 is the documented leaf simplification —
+a write completion would carry no data and, with the in-system serial seam tied off,
+could never arrive anyway. The in-system consequence: no host transaction can ever
+wedge the interconnect, which is the contract the AXI window bridge relies on. This
+was witness-validated the hard way — the original leaf never answered writes at all,
+freezing the cpu on the first ECAM config write (evidence:
+`verif/devtools/usbpcie-witness/uart-pciebm-v4-writehang.evidence.txt`); the bench
+coverage gap that masked it (`wrreg` never awaiting completion) is closed in
+`tb_g6lc_pcie_rc_subsystem`.
+
 ## 9. Hardware invariants
 
 Same uncore discipline as net/USB: async-assert/sync-deassert active-low reset;
