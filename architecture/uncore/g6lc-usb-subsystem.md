@@ -119,6 +119,9 @@ probe; no platform xhci glue in the witness kernel), but each must close before 
    one-shot DMA read of table entry 0 through the ownership arbiter, and the interrupter
    uses the fetched segment base and size. Event posting is gated until the fetch
    completes. Validated through the real AXI path in `tb_g6lc_usb_pcie_attach`.
+1b. ~~Enable-slot echoed command TRB slot bits~~ **FIXED**: per spec 4.6.1.1 the executor
+   allocates the lowest free slot id (>= 1) using slot-array occupancy feedback and reports
+   it in the completion event. Validated in `tb_g6lc_xhci_core`.
 2. **IMODI moderation is a seam, not a counter** — events post immediately (documented in
    the leaf header).
 3. **ERDP event-handler-busy semantics** are register-visible but not functionally wired to
