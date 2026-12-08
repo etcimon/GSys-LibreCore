@@ -9,6 +9,9 @@ echo USBWIT_INIT_ALIVE > $K
 busybox mknod /dev/mem c 1 1 2>/dev/null
 busybox mknod /dev/null c 1 3 2>/dev/null
 busybox chmod 666 /dev/mem 2>/dev/null
+# pagemap access for the ring-DMA test needs /proc
+busybox mkdir -p /proc 2>/dev/null
+busybox mount -t proc proc /proc 2>/dev/null
 if [ -x /xhci_probe ]; then
   /xhci_probe > $K 2>&1
   echo USBWIT_PROBE_DONE rc=$? > $K

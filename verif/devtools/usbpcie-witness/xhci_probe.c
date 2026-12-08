@@ -103,6 +103,66 @@ void _start(void) {
   op[0x38/4] = 0x8;
   report("USBWIT_CONFIG", op[0x38/4]);
 
+  // ---- full ring-DMA validation: command ring -> event ring through the
+  // xhci DMA master. Physical addresses via /proc/self/pagemap.
+  //   page 0: command ring (16 TRBs)   page 1: ERST table   page 2: event ring
+  #define SYS_mlock 228
+  long region = sc6(SYS_mmap, 0, 0x10000, 3, 0x22 /*MAP_PRIVATE|ANON*/, -1, 0);
+  if (region < 0 && region > -4096) {
+    puts1("USBWIT_RING_SKIP nomem\n");
+  } else {
+    volatile unsigned char *mem8 = (volatile unsigned char *)region;
+    for (int i = 0; i < 0x10000; i += 0x1000) mem8[i] = 0;
+    sc3(SYS_mlock, region, 0x10000, 0);
+    long pfd = sc3(SYS_openat, -100, (long)"/proc/self/pagemap", 0);
+    if (pfd < 0) {
+      puts1("USBWIT_RING_SKIP nopagemap\n");
+    } else {
+      u64 phys[3] = {0,0,0};
+      int okphys = 1;
+      for (int pg = 0; pg < 3 && okphys; pg++) {
+        u64 vpn = ((u64)region + pg*0x1000) >> 12;
+        u64 entry = 0;
+        long rr = sc6(62 /*SYS_pread64*/, pfd, (long)&entry, 8, (long)(vpn*8), 0, 0);
+        if (rr != 8 || !(entry & (1UL<<63))) okphys = 0;
+        else phys[pg] = (entry & ((1UL<<55)-1)) << 12;
+      }
+      if (!okphys) {
+        puts1("USBWIT_RING_SKIP physfail\n");
+      } else {
+        report("USBWIT_RING_PHYS", phys[0]);
+        volatile u32 *cring = (volatile u32 *)(mem8);
+        volatile u32 *erst  = (volatile u32 *)(mem8 + 0x1000);
+        volatile u32 *ering = (volatile u32 *)(mem8 + 0x2000);
+        erst[0] = (u32)phys[2]; erst[1] = 0;
+        erst[2] = 16; erst[3] = 0;
+        cring[0] = 0; cring[1] = 0; cring[2] = 0;
+        cring[3] = (23 << 10) | 1;
+        rt[0x28/4] = 1;
+        rt[0x30/4] = (u32)phys[1]; rt[0x34/4] = 0;
+        op[0x18/4] = ((u32)phys[0]) | 1;
+        op[0x1c/4] = 0;
+        op[0] = 0x5;
+        rt[0x20/4] = 0x2;
+        db[0] = 0;
+        int epoll = 0;
+        u32 ev3 = 0;
+        while (epoll < 200000) {
+          ev3 = ering[3];
+          if ((ev3 & 1) == 1) break;
+          epoll++;
+        }
+        report("USBWIT_RING_POLLS", (u64)epoll);
+        report("USBWIT_RING_EVT3", ev3);
+        report("USBWIT_RING_EVT01", ering[0]);
+        if ((ev3 & 1) == 1 && ((ev3 >> 10) & 0x3f) == 33)
+          puts1("USBWIT_RING_DMA_OK\n");
+        else
+          puts1("USBWIT_RING_DMA_FAIL\n");
+        op[0] = 0x4;
+      }
+    }
+  }
   // doorbell 0 ring (target 0) - no crash expected
   db[0] = 0x0;
   puts1("USBWIT_REGS_DONE\n");
