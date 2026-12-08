@@ -5,7 +5,7 @@
 R=/opt/testharness/runs
 echo "=== USBPCIE WITNESS EVIDENCE ==="
 echo "--- boot progress (cycprog):"
-for d in hyp8-netwitness-usbprobe1 hyp8-usbpcie-witness-boot hyp8-usbpcie-smoke; do
+for d in hyp8-netwitness-usbprobe2 hyp8-usbpcie-witness-boot hyp8-usbpcie-smoke; do
   c=$(tr -d '\000' < $R/$d/output/run-hyp8.log 2>/dev/null | tr -cd '[:print:]\n' | grep -a 'cycprog\]' | tail -1 | grep -oa 'cyc=[0-9]*' | head -1)
   alive=$(pgrep -f "$d" >/dev/null && echo alive || echo "not-directly-matched")
   echo "$d: $c"
@@ -13,8 +13,8 @@ done
 echo "--- model processes:"
 ps aux | grep -a Variane_testharness | grep -av grep | wc -l
 echo
-echo "--- USBWIT markers (usbprobe1):"
-tr -cd '[:print:]\n' < $R/hyp8-netwitness-usbprobe1/output/uart.txt 2>/dev/null | grep -a 'USBWIT' | head -20
+echo "--- USBWIT markers (usbprobe2):"
+tr -cd '[:print:]\n' < $R/hyp8-netwitness-usbprobe2/output/uart.txt 2>/dev/null | grep -a 'USBWIT' | head -20
 echo "--- pci-host/ecam evidence (witness-boot):"
 tr -cd '[:print:]\n' < $R/hyp8-usbpcie-witness-boot/output/uart.txt 2>/dev/null | grep -ai 'pci-host\|ecam\|pci bus\|pci_bus\|PCIE' | head -10
 echo "--- smoke milestones:"
