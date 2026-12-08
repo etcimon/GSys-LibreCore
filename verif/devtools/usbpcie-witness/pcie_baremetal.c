@@ -92,6 +92,14 @@ void bm_main(void) {
   report("PCIWIT_MSI_READBACK", mv);
   if (mv & 0x8) puts1("PCIWIT_MSI_VEC3_OK\n");
 
+  // PLIC delivery: msi vector 3 fans into irq_sources[23] = PLIC source 24.
+  // bit 24 of the pending array must read set after the doorbell write -
+  // proof the message-signaled irq reaches the interrupt controller.
+  u32 plicpend = *(volatile u32 *)0x0C001000UL;
+  report("PCIWIT_PLIC_PEND", plicpend);
+  if (plicpend & (1u << 24)) puts1("PCIWIT_PLIC_MSI3_OK\n");
+  else puts1("PCIWIT_PLIC_MSI3_MISSING\n");
+
   puts1("PCIWIT_BM_DONE\n");
   for (;;) { }
 }

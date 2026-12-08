@@ -136,6 +136,16 @@ void bm_main(void) {
   if (op[0x4/4] & 0x8) puts1("USBWIT_EINT_SET\n");
   if (rt[0x20/4] & 0x1) puts1("USBWIT_IMAN_IP_SET\n");
 
+  // PLIC delivery: the xhci interrupt line fans into irq_sources[16] =
+  // PLIC source 17 (dtb contract: usb@60000000 interrupts = <17>). The
+  // pending array at plic+0x1000 reflects unclaimed level sources, so bit
+  // 17 must read set while IMAN.IP is asserted - proof the irq wire reaches
+  // the cpu's interrupt controller, not just the register file.
+  u32 plicpend = *(volatile u32 *)0x0C001000UL;
+  report("USBWIT_PLIC_PEND", plicpend);
+  if (plicpend & (1u << 17)) puts1("USBWIT_PLIC_IRQ17_OK\n");
+  else puts1("USBWIT_PLIC_IRQ17_MISSING\n");
+
   // RW1C the pending bit, verify IMAN clear semantics hold (v4 fix)
   rt[0x20/4] = 0x1;
   u32 iman2 = rt[0x20/4] & 0x1;
