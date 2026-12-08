@@ -110,7 +110,7 @@ module tb_g6lc_xhci;
     // run/stop + interrupt enable in USBCMD
     wrreg(14'h020, 32'h5);
     // interrupter enable (IMAN.IE at runtime base 0x1000 + 0x20)
-    wrreg(14'h1020, 32'h1);
+    wrreg(14'h1020, 32'h2);
 
     // the composition should start walking; wait for events to post
     begin integer w; w = 0; while (evtring[0] == 128'd0 && w < 400) begin @(negedge clk); w = w + 1; end end

@@ -70,9 +70,10 @@ module tb_g6lc_xhci_regs;
     if (!ccs) begin $display("FAIL regs: crcr ccs"); errors++; end
 
     // runtime interrupter: enable IE, pending should not be set without source
-    wr(14'h1020, 32'h1);
+    // IMAN per spec: bit1 IE, bit0 IP(write-1-clear)
+    wr(14'h1020, 32'h2);
     rd(14'h1020, d);
-    if (d[0] !== 1'b1) begin $display("FAIL regs: iman ie %h", d); errors++; end
+    if (d[1] !== 1'b1) begin $display("FAIL regs: iman ie %h", d); errors++; end
 
     // ERSTBA/ERDP writes
     wr(14'h1030, 32'hABCD0000);

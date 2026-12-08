@@ -171,7 +171,7 @@ module tb_g6lc_usb_pcie_attach;
     // program CRCR=0x4001 (ring at 0x4000, cycle state 1), run+inte, IMAN
     axi_write(64'h38, 32'h0000_4001);
     axi_write(64'h20, 32'h5);
-    axi_write(64'h1020, 32'h1);
+    axi_write(64'h1020, 32'h2);
 
     // wait for events to post through the AXI memory model: event ring
     // base 0x5000 -> mem qword index (0x5000-0x4000)/8 = 0x200; evt TRB0 hi

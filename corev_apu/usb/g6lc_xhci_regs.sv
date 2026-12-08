@@ -51,7 +51,7 @@ module g6lc_xhci_regs #(
 );
 
   // operational registers (writable)
-  logic [31:0] usbcmd_q, dnctrl_q, crcr_q, dcbaap_lo_q, dcbaap_hi_q, config_q;
+  logic [31:0] usbcmd_q, dnctrl_q, crcr_q, crcr_hi_q, dcbaap_lo_q, dcbaap_hi_q, config_q;
   logic iman_q_ie, iman_q_ip;
   logic [31:0] erstsz_q, erstba_lo_q, erstba_hi_q, erdp_lo_q, erdp_hi_q;
   logic hcrst_q;
@@ -95,9 +95,16 @@ module g6lc_xhci_regs #(
     end else if (in_op) begin
       case (op_off[7:0])
         8'h00: reg_rdata_o = usbcmd_q;
-        8'h04: reg_rdata_o = {20'd0, 7'd0, halt_i, 1'b0, 1'b0, event_irq_i, 1'b0, ~run_stop_o & halt_i};
+        // USBSTS per spec: bit0 HCH (halted when not running), bit3 EINT,
+        // bit11 CNR (controller ready: 0). Software polls HCH after clearing
+        // RUN and after HCRST, and requires CNR=0 before proceeding.
+        8'h04: reg_rdata_o = {20'd0, 1'b0, 7'd0, event_irq_i, 2'd0, ~run_stop_o};
+        // PAGESIZE: bit0 = 4 KiB support; xhci_mem_init requires a nonzero
+        // supported page size matching the kernel page size.
+        8'h08: reg_rdata_o = 32'h1;
         8'h14: reg_rdata_o = dnctrl_q;
         8'h18: reg_rdata_o = crcr_q;
+        8'h1C: reg_rdata_o = crcr_hi_q;
         8'h30: reg_rdata_o = dcbaap_lo_q;
         8'h34: reg_rdata_o = dcbaap_hi_q;
         8'h38: reg_rdata_o = config_q;
@@ -105,7 +112,7 @@ module g6lc_xhci_regs #(
       endcase
     end else if (in_rt) begin
       case (rt_off[7:0])
-        8'h20: reg_rdata_o = {30'd0, iman_q_ip, iman_q_ie};
+        8'h20: reg_rdata_o = {30'd0, iman_q_ie, iman_q_ip};
         8'h28: reg_rdata_o = erstsz_q;
         8'h30: reg_rdata_o = erstba_lo_q;
         8'h34: reg_rdata_o = erstba_hi_q;
@@ -125,6 +132,7 @@ module g6lc_xhci_regs #(
       usbcmd_q <= 32'd0;
       dnctrl_q <= 32'd0;
       crcr_q <= 32'd0;
+      crcr_hi_q <= 32'd0;
       dcbaap_lo_q <= 32'd0;
       dcbaap_hi_q <= 32'd0;
       config_q <= 32'd0;
@@ -144,6 +152,11 @@ module g6lc_xhci_regs #(
       // event irq pending is sticky while the source asserts
       if (event_irq_i) iman_q_ip <= 1'b1;
 
+      // HCRST self-clears when reset completes (the composed reset is
+      // single-cycle); software polls bit1 for completion before CNR.
+      // Placed before the write decode so a same-cycle write wins.
+      if (usbcmd_q[1]) usbcmd_q[1] <= 1'b0;
+
       if (reg_valid_i && reg_we_i) begin
         if (in_op) begin
           case (op_off[7:0])
@@ -153,6 +166,7 @@ module g6lc_xhci_regs #(
             end
             8'h14: dnctrl_q <= reg_wdata_i;
             8'h18: crcr_q <= reg_wdata_i;
+            8'h1C: crcr_hi_q <= reg_wdata_i;
             8'h30: dcbaap_lo_q <= reg_wdata_i;
             8'h34: dcbaap_hi_q <= reg_wdata_i;
             8'h38: config_q <= reg_wdata_i;
@@ -161,8 +175,8 @@ module g6lc_xhci_regs #(
         end else if (in_rt) begin
           case (rt_off[7:0])
             8'h20: begin
-              iman_q_ie <= reg_wdata_i[0];
-              if (reg_wdata_i[1]) iman_q_ip <= 1'b0;  // write-1-clear pending
+              iman_q_ie <= reg_wdata_i[1];
+              if (reg_wdata_i[0]) iman_q_ip <= 1'b0;  // IP is write-1-clear
             end
             8'h28: erstsz_q <= reg_wdata_i;
             8'h30: erstba_lo_q <= reg_wdata_i;

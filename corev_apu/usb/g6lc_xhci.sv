@@ -245,8 +245,11 @@ module g6lc_xhci #(
       crcr_written <= 1'b0;
     end else begin
       if (req_i && we_i && addr_i == 14'h038) begin
-        crcr_shadow <= {32'd0, wdata_i} & 64'hFFFF_FFFF_FFFF_FFC0;
+        crcr_shadow[31:0] <= wdata_i & 32'hFFFF_FFC0;
         crcr_written <= 1'b1;
+      end
+      if (req_i && we_i && addr_i == 14'h03C) begin
+        crcr_shadow[63:32] <= wdata_i;
       end
     end
   end
