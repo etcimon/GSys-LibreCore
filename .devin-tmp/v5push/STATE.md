@@ -26,3 +26,33 @@ section with v7 results, final commit, update_goal complete.
 - proxy py-runner w/ chr(0) instead of backslash-zero, no backslash escapes in transported code
 - verilator: fork's verilator_bin direct + VERILATOR_ROOT=<pgo>/share/verilator
 - model builds: stage_build_v7.py pattern (clone prior tree cp -al, overlay payload, nohup build)
+
+## CRITICAL UPDATE (kernel rebuild era)
+- witness kernel LACKS CONFIG_USB_XHCI_PLATFORM (binary string scan proof: xhci-plat
+  match table entries generic-xhci/xhci-platform/marvell/brcm all absent; xhci core
+  present via xhci-hcd description string). boot-v7 xhci platform probe can NEVER bind -
+  its only remaining value is pci-host-generic evidence (driver confirmed present).
+- usbprobe kernels also lack the glue. NO existing kernel asset can probe the usb node.
+- kernel rebuild in flight: linux-6.6.93 (exact witness version) extracted at
+  /opt/testharness/kbuild/linux-6.6.93. baremetal riscv-none-elf-ld CANNOT -shared (vdso
+  unbuildable) -> bootlin riscv64-lp64d musl toolchain downloading to
+  /opt/testharness/kbuild/bootlin-riscv64.tar.xz (was 72MB in flight).
+- continuation script READY: .devin-tmp/v5push/kernel_pipeline2.py - run it via
+  proxy py mode. it extracts toolchain, mrproper+defconfig+enables (USB_XHCI_PLATFORM,
+  PCI_HOST_GENERIC etc), builds Image j10, scans for generic-xhci presence, substitutes
+  into adapted fw2 build script (hash pin removed) at /opt/testharness/runs/hyp8-usbpcie-fwplat,
+  builds firmware with G6LC_USB_CTRLS=1 G6LC_PCIE_HOSTS=1. then LAUNCH on v7 model:
+  same run_hyp8_witness.py pattern, HYP8_INT_TAG=hyp8-usbpcie-witness-build-v7,
+  elf=/opt/testharness/runs/hyp8-usbpcie-fwplat/output/build-linux-scalar/platform/generic/firmware/fw_payload.elf
+  use tag hyp8-netwitness-bootplat-v7. lean kernel+no initramfs should reach probe in
+  FAR fewer cycles than the 63MB witness payload.
+- firmware build pipeline details: payload embedded raw at 0x80200000, FW_PAYLOAD_OFFSET=0x200000,
+  FW_PAYLOAD_FDT_ADDR=0x88000000, opensbi generic platform w/ patches, dtb auto-generated
+  with usb@60000000 + pcie@61000000 nodes when env flags set.
+- net tangent note: repro crossed 300M window, [ptw-err] signatures visible in trace window.
+  separate favor item, NOT usb/pcie goal scope - only pursue if idle.
+## decision logic for completion
+once bootplat-v7 uart shows xhci probe lines (expect: xhci_hcd, xHCI Host Controller,
+hub N-0:1.0 USB hub found / 4 ports detected) AND pci scan lines -> archive evidence,
+final doc update, update_goal complete. if probe FAILS -> read exact error, treat as new
+in-system defect evidence (the process working as intended) and fix.
