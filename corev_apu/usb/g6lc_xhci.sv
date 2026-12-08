@@ -152,7 +152,9 @@ module g6lc_xhci #(
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) erst_base_shadow <= 64'h5000;
     else if (req_i && we_i && addr_i == 14'h1030)
-      erst_base_shadow <= {32'd0, wdata_i} & 64'hFFFF_FFFF_FFFF_FFC0;
+      erst_base_shadow[31:0] <= wdata_i & 32'hFFFF_FFC0;
+    else if (req_i && we_i && addr_i == 14'h1034)
+      erst_base_shadow[63:32] <= wdata_i;
   end
 
   // ---------------- port link FSMs ----------------
