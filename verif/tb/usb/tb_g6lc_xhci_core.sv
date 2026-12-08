@@ -26,7 +26,7 @@ module tb_g6lc_xhci_core;
   logic evtpost; logic [127:0] evttrb;
   g6lc_xhci_cmd cmd(
     .clk_i(clk), .rst_ni(rst_n), .test_en_i(1'b0),
-    .trb_valid_i(tvalid), .trb_type_i(ttype), .trb_data_i(tdata), .trb_advance_o(advance),
+    .trb_valid_i(tvalid), .trb_type_i(ttype), .trb_data_i(tdata), .trb_ptr_i(dqptr), .trb_advance_o(advance),
     .slot_enable_o(sen), .slot_disable_o(sdis), .slot_address_o(saddr), .slot_config_o(scfg),
     .slot_id_o(slotid), .evt_post_o(evtpost), .evt_trb_o(evttrb), .evt_ready_i(1'b1),
     .run_i(1'b1));
@@ -146,6 +146,11 @@ module tb_g6lc_xhci_core;
     if (!irqpend) begin $display("FAIL core: irq never pending"); errors++; end
     if (evtring[0][111:106] !== 6'd33) begin
       $display("FAIL core: event trb type %0d", evtring[0][111:106]); errors++;
+    end
+    // spec 4.11.4: the completion parameter is the ring-physical address of
+    // the completed command TRB; the first completion is the first ring TRB.
+    if (evtring[0][63:0] !== 64'h4000) begin
+      $display("FAIL core: event trb cmd ptr %h != 4000", evtring[0][63:0]); errors++;
     end
 
     // xfer executor: normal TRB, buffer 0x9000, length 4, IOC set

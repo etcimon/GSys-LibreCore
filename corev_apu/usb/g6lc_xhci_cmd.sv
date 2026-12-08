@@ -19,6 +19,7 @@ module g6lc_xhci_cmd (
     input  logic        trb_valid_i,   // ring walker has a command TRB
     input  logic [3:0]  trb_type_i,
     input  logic [127:0] trb_data_i,
+    input  logic [63:0] trb_ptr_i,     // ring-physical address of this TRB
     output logic        trb_advance_o, // consume it
 
     // slot effects (broadcast with slot id)
@@ -42,6 +43,7 @@ module g6lc_xhci_cmd (
   cst_e st_q;
   logic [5:0] ctype_q;
   logic [7:0] slot_q;
+  logic [63:0] ptr_q;
 
   assign trb_advance_o = (st_q == C_IDLE) && trb_valid_i && run_i;
   assign slot_id_o = slot_q;
@@ -49,13 +51,17 @@ module g6lc_xhci_cmd (
   // completion code 1 (success) in dword2[31:24]
   // dword3[127:96] = {slot id[31:24], 8'h0, type[15:10], control[9:0]};
   // dword2[95:64] = completion code 1 (success) in [31:24]
-  assign evt_trb_o = {slot_q, 8'd0, 6'd33, 10'd0, 8'd1, 24'd0, 64'd0};
+  // dword1/dword0 carry the ring-physical address of the completed command
+  // TRB per spec 4.11.4 (Linux matches completions on it); captured when the
+  // TRB is consumed since the walker advances afterwards.
+  assign evt_trb_o = {slot_q, 8'd0, 6'd33, 10'd0, 8'd1, 24'd0, ptr_q};
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       st_q <= C_IDLE;
       ctype_q <= 6'd0;
       slot_q <= 8'd0;
+      ptr_q <= 64'd0;
       slot_enable_o <= 1'b0;
       slot_disable_o <= 1'b0;
       slot_address_o <= 1'b0;
@@ -74,6 +80,7 @@ module g6lc_xhci_cmd (
             // types exceed 4 bits, so decode from raw TRB dword3 [15:10]
             ctype_q <= trb_data_i[111:106];
             slot_q <= trb_data_i[127:120];  // slot id in dword3[31:24]
+            ptr_q <= trb_ptr_i;
             st_q <= C_EXEC;
           end
         end
