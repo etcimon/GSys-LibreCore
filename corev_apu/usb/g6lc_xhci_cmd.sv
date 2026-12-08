@@ -11,11 +11,14 @@
 // executed in ring order and completion events carry the command type and
 // success completion code.
 
-module g6lc_xhci_cmd (
+module g6lc_xhci_cmd #(
+    parameter integer MAX_SLOTS = 8
+) (
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        test_en_i,
 
+    input  logic [MAX_SLOTS-1:0] slots_enabled_i, // slot array occupancy feedback
     input  logic        trb_valid_i,   // ring walker has a command TRB
     input  logic [3:0]  trb_type_i,
     input  logic [127:0] trb_data_i,
@@ -85,6 +88,17 @@ module g6lc_xhci_cmd (
           end
         end
         C_EXEC: begin
+          // enable-slot allocates the slot: spec 4.6.1.1 - the completion
+          // carries the allocated slot id, not command bits. Lowest free id
+          // starting at 1 (slot id 0 is reserved).
+          if (ctype_q == 6'd9) begin : alloc
+            logic [7:0] pick;
+            pick = 8'd0;
+            for (int i = MAX_SLOTS-1; i >= 1; i--)
+              if (!slots_enabled_i[i]) pick = i[7:0];
+            // lowest free: scan high-to-low keeping the smallest free index
+            slot_q <= pick;
+          end
           case (ctype_q)
             6'd9:  slot_enable_o <= 1'b1;
             6'd10: slot_disable_o <= 1'b1;

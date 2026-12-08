@@ -26,6 +26,7 @@ module tb_g6lc_xhci_core;
   logic evtpost; logic [127:0] evttrb;
   g6lc_xhci_cmd cmd(
     .clk_i(clk), .rst_ni(rst_n), .test_en_i(1'b0),
+    .slots_enabled_i({6'd0, slot_en, 1'b0}),
     .trb_valid_i(tvalid), .trb_type_i(ttype), .trb_data_i(tdata), .trb_ptr_i(dqptr), .trb_advance_o(advance),
     .slot_enable_o(sen), .slot_disable_o(sdis), .slot_address_o(saddr), .slot_config_o(scfg),
     .slot_id_o(slotid), .evt_post_o(evtpost), .evt_trb_o(evttrb), .evt_ready_i(1'b1),

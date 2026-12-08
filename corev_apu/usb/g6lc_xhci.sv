@@ -107,6 +107,7 @@ module g6lc_xhci #(
 
   g6lc_xhci_cmd cmd (
     .clk_i(clk_i), .rst_ni(rst_ni), .test_en_i(test_en_i),
+    .slots_enabled_i(slot_en_vec),
     .trb_valid_i(walk_trb_valid), .trb_type_i(walk_trb_type),
     .trb_data_i(walk_trb_data), .trb_ptr_i(walk_dq), .trb_advance_o(walk_advance),
     .slot_enable_o(cmd_slot_en), .slot_disable_o(cmd_slot_dis),
