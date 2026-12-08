@@ -107,6 +107,28 @@ storage, `tc_clk_gating` for gated domains; `test_en_i`/`testmode_i` threaded fr
 — retrofitting DFT threading is the exact cost the prime directive forbids. DMA traffic honors
 AXI ordering and RVWMO; no speculative non-recoverable allocation.
 
+## 8a. Known xHCI simplifications (witness-phase honest list)
+
+These are deliberate leaf-level simplifications, recorded so they are never mistaken for
+spec conformance. They do not affect the current witness vehicles (register-contract devmem
+probe; no platform xhci glue in the witness kernel), but each must close before real
+`xhci_hcd` ring operation is claimed:
+
+1. **ERSTBA is consumed as the event-ring base directly.** Spec: ERSTBA points to the Event
+   Ring Segment *Table*; the hardware must DMA-read table entry 0 to learn the segment base
+   and size. Current composition wires the programmed ERSTBA straight to the interrupter as
+   ring base, and only the low dword is captured (hi dword writes are dropped). Consequence
+   under a real driver: events would land in the table memory, not the ring. Fix direction:
+   ERSTBA hi capture + a one-shot table-read FSM after ERSTSZ/ERSTBA programming.
+2. **IMODI moderation is a seam, not a counter** — events post immediately (documented in
+   the leaf header).
+3. **ERDP event-handler-busy semantics** are register-visible but not functionally wired to
+   the interrupter dequeue logic.
+4. **Command completion is unconditional-success** — slot state effects are broadcast but
+   command execution does not model bandwidth/parameter failure completion codes.
+5. **Serial seam tied off** — PORTSC reports no-device on all ports; no enumeration is
+   possible in the witness configuration by construction.
+
 ## 8. Validation gates
 
 Milestone 1 (this phase): every leaf has a self-checking directed bench in `verif/tb/usb/` with
