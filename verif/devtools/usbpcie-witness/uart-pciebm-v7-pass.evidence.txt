@@ -1,0 +1,21 @@
+# pciebm-v7 baremetal witness, FINAL v7 hardware - complete matrix pass
+# ecam config writes terminate (posted-write completion fix), completion timeout correct
+# on all reads (tied-off serial seam), full bus scan survives both buses, msi doorbell
+# vector 3 raise+readback, plic pending bit 24 delivery. model sha256 5da0ba30973b4d709d9eae09b5ff91e52e0ad21599d1b57214d08806b3007412
+PCIWIT_BM_BEGIN
+PCIWIT_RP_ID 0x00000000ffffffff
+PCIWIT_RP_ID_ABSENT
+PCIWIT_RP_CLASS 0x00000000ffffffff
+PCIWIT_CFG_RT1 0x00000000ffffffff
+PCIWIT_SCAN_DEV1 0x00000000ffffffff
+PCIWIT_SCAN_FF 0x0000000000000007
+PCIWIT_SCAN_ZERO 0x0000000000000000
+PCIWIT_SCAN_OTHER 0x0000000000000000
+PCIWIT_SCAN_SURVIVED
+PCIWIT_SCAN_B1D0 0x00000000ffffffff
+PCIWIT_SCAN2_SURVIVED
+PCIWIT_MSI_READBACK 0x0000000000000008
+PCIWIT_MSI_VEC3_OK
+PCIWIT_PLIC_PEND 0x0000000001000000
+PCIWIT_PLIC_MSI3_OK
+PCIWIT_BM_DONE
