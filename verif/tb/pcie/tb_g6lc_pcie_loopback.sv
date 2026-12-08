@@ -35,9 +35,18 @@ module tb_g6lc_pcie_loopback;
 
   logic rd_seen = 0;
   logic [31:0] rd_val = 0;
-  always @(posedge clk) if (hrvld) begin
-    rd_seen <= 1'b1;
-    rd_val <= hrdata;
+  // read-outstanding tracking: the host port now also acknowledges writes
+  // (posted semantics, no data), so an unqualified hrvld capture would
+  // mistake the write ack for the read completion. Only a response while a
+  // read is outstanding carries read data.
+  logic rd_pend = 0;
+  always @(posedge clk) begin
+    if (hreq && !hwe && hrdy) rd_pend <= 1'b1;
+    if (hrvld && rd_pend) begin
+      rd_pend <= 1'b0;
+      rd_seen <= 1'b1;
+      rd_val <= hrdata;
+    end
   end
 
   task automatic host_write(input logic [31:0] a, input logic [31:0] d);

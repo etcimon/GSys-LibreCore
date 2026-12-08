@@ -17,7 +17,7 @@ module tb_g6lc_xhci_regs;
     .reg_rdata_o(rdata),
     .run_stop_o(runstop), .hc_reset_pulse_o(hcrst), .irq_enable_o(irqen),
     .max_slots_en_o(maxslots), .cmd_ring_ccs_o(ccs),
-    .halt_i(1'b1), .event_irq_i(1'b0), .irq_line_o(irqline),
+    .halt_i(1'b1), .event_irq_i(evirq), .irq_line_o(irqline),
     .doorbell_pulse_o(dbpulse), .doorbell_target_o(dbtarget)
   );
 
@@ -36,6 +36,7 @@ module tb_g6lc_xhci_regs;
 
   logic [31:0] d;
   logic [7:0] dbsticky = 0;
+  logic evirq = 0;
   always @(posedge clk) dbsticky <= dbsticky | dbpulse;
   initial begin
     repeat (4) @(negedge clk); rst_n = 1; repeat (2) @(negedge clk);
@@ -79,6 +80,28 @@ module tb_g6lc_xhci_regs;
     wr(14'h1030, 32'hABCD0000);
     rd(14'h1030, d);
     if (d !== 32'hABCD0000) begin $display("FAIL regs: erstba %h", d); errors++; end
+
+    // IMAN write-1-clear round trip under a held event level: the
+    // clear must win over the still-asserted event_irq_i level during
+    // the internal clear propagation window. In-system witness evidence
+    // (USBWIT_IMAN_CLEAR_FAIL) showed software unable to clear IP without
+    // the suppression fix; this recreates the race at leaf level.
+    evirq = 1;
+    repeat (4) @(negedge clk);
+    rd(14'h1020, d);
+    if (d[0] !== 1'b1) begin $display("FAIL regs: iman ip not set by event %h", d); errors++; end
+    wr(14'h1020, 32'h1);
+    repeat (2) @(negedge clk);  // event source retires inside the propagation window,
+    evirq = 0;                  // matching the interrupter-leaf clear latency in-system
+    repeat (6) @(negedge clk);
+    rd(14'h1020, d);
+    if (d[0] !== 1'b0) begin $display("FAIL regs: iman ip clear round trip %h", d); errors++; end
+    // level semantics intact: a genuine new event re-sets IP
+    evirq = 1;
+    repeat (4) @(negedge clk);
+    rd(14'h1020, d);
+    if (d[0] !== 1'b1) begin $display("FAIL regs: iman ip re-set %h", d); errors++; end
+    evirq = 0;
 
     // doorbell: write doorbell cell 2, expect pulse captured sticky
     dbsticky = 0;

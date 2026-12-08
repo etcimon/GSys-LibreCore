@@ -39,6 +39,14 @@ module tb_g6lc_pcie_rc_subsystem;
     begin
       @(negedge clk); addr = a; wd = d; req = 1; we = 1;
       @(negedge clk); req = 0; we = 0;
+      // writes must terminate with a response at the host port (posted
+      // semantics: completion when the TLP is emitted). The bench originally
+      // dropped write requests unchecked, which masked the missing write
+      // completion that wedged the in-system axi window bridge.
+      begin integer w; w = 0; while (!rvld && w < 300) begin @(negedge clk); w = w + 1; end end
+      if (!rvld) begin
+        $display("FAIL rcsub: write to %h never completed at host port", a); errors++;
+      end
     end
   endtask
   task automatic rdreg(input logic [27:0] a, output logic [31:0] d);

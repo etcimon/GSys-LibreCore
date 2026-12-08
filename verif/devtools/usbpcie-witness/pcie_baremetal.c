@@ -12,7 +12,7 @@ typedef unsigned char u8;
 
 #define UART_BASE 0x10000000UL
 #define PCIE_ECAM 0x61000000UL
-#define PCIE_MSI  0x61FFF000UL
+#define PCIE_MSI  0x70FFF000UL
 #define PCIE_APER 0x61100000UL
 
 static volatile u32 *const uart = (volatile u32 *)UART_BASE;
