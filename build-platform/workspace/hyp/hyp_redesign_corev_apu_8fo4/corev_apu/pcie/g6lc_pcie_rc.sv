@@ -97,6 +97,16 @@ module g6lc_pcie_rc (
           tx_data_o <= wdata_q;
           tx_valid_o <= 1'b1;
           tx_eop_o <= 1'b1;
+          // posted write semantics at the host port: the transaction
+          // terminates once the TLP is on the wire. Without this the host
+          // interface never answers writes at all and the AXI window bridge
+          // wedges waiting for a response (witness evidence: cpu frozen on
+          // the first ecam config write in-system). MWr is genuinely posted
+          // in PCIe; treating CfgWr0 the same way is the documented leaf
+          // simplification -- a write completion would carry no data and,
+          // with the tied-off in-system serial seam, could never arrive
+          // anyway, so waiting would only add timeout latency.
+          host_rvalid_o <= 1'b1;
           st_q <= RC_IDLE;
         end
         RC_WAIT: begin

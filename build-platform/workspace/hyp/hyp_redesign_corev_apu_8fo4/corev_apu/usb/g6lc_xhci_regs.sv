@@ -55,6 +55,7 @@ module g6lc_xhci_regs #(
   logic [31:0] usbcmd_q, dnctrl_q, crcr_q, crcr_hi_q, dcbaap_lo_q, dcbaap_hi_q, config_q;
   logic iman_q_ie, iman_q_ip;
   logic iman_clr_q;
+  logic [2:0] iman_clr_suppress_q;
   assign iman_ip_clr_o = iman_clr_q;
   logic [31:0] erstsz_q, erstba_lo_q, erstba_hi_q, erdp_lo_q, erdp_hi_q;
   logic hcrst_q;
@@ -142,6 +143,7 @@ module g6lc_xhci_regs #(
       iman_q_ie <= 1'b0;
       iman_q_ip <= 1'b0;
       iman_clr_q <= 1'b0;
+      iman_clr_suppress_q <= 3'd0;
       erstsz_q <= 32'd0;
       erstba_lo_q <= 32'd0;
       erstba_hi_q <= 32'd0;
@@ -154,8 +156,14 @@ module g6lc_xhci_regs #(
       hcrst_q <= 1'b0;
       doorbell_pulse_o <= '0;
       iman_clr_q <= 1'b0;
-      // event irq pending is sticky while the source asserts
-      if (event_irq_i) iman_q_ip <= 1'b1;
+      if (iman_clr_suppress_q != 3'd0)
+        iman_clr_suppress_q <= iman_clr_suppress_q - 3'd1;
+      // event irq pending is sticky while the source asserts - except during
+      // the clear round-trip window: the interrupter leaf clears its own ip a
+      // cycle after the ack pulse, and without suppression its still-asserted
+      // level re-sets this bit in exactly that overlap cycle, making IP
+      // impossible for software to clear (witness: USBWIT_IMAN_CLEAR_FAIL).
+      if (event_irq_i && (iman_clr_suppress_q == 3'd0)) iman_q_ip <= 1'b1;
 
       // HCRST self-clears when reset completes (the composed reset is
       // single-cycle); software polls bit1 for completion before CNR.
@@ -184,6 +192,7 @@ module g6lc_xhci_regs #(
               if (reg_wdata_i[0]) begin
                 iman_q_ip <= 1'b0;  // IP is write-1-clear
                 iman_clr_q <= 1'b1; // forward the ack to the interrupter leaf
+                iman_clr_suppress_q <= 3'd4; // cover the leaf clear latency
               end
             end
             8'h28: erstsz_q <= reg_wdata_i;
