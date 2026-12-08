@@ -130,19 +130,22 @@ probe; no platform xhci glue in the witness kernel), but each must close before 
    command execution does not model bandwidth/parameter failure completion codes.
 5. **Serial seam tied off** — PORTSC reports no-device on all ports; no enumeration is
    possible in the witness configuration by construction.
+6. **DCBAAP is register storage only** — the device-context base address array pointer is
+   writable/readable per spec but nothing consumes it. Discovered during the driver-contract
+   review at witness close-out.
 
-**Completion audit decision (v5 witness close-out):** items 2-4 are declared **final
+**Completion audit decision (v5 witness close-out):** items 2-4 and 6 are declared **final
 limitations of the witness-phase hardware**, not open implementation debt. The reasoning is
 reachability, not expedience: every behavior they govern is conditioned on device traffic —
-IMODI moderation only affects interrupt timing under event volume, EHB dequeue semantics only
+address-device and all transfer execution consume the DCBAA, enable-slot does not. IMODI moderation only affects interrupt timing under event volume, EHB dequeue semantics only
 matter when the event ring nears full, and failure completion codes only arise from
 bandwidth/parameter evaluation of real device operations. Item 5 makes device traffic
-impossible by construction in this configuration, so items 2-4 are unreachable-conditional:
+impossible by construction in this configuration, so items 2-4 and 6 are unreachable-conditional:
 no software-visible behavior in any possible execution of this hardware can depend on them.
 Interrupt-early posting is spec-benign (xhci interrupt handling is state/level-driven), and
 the unconditional-success path was exercised end-to-end by the in-system ring-DMA witness.
 **Re-activation criterion**: if a USB device/link-partner model is ever attached to the
-serial seam, items 2-4 become mandatory implementation work before any conformance claim,
+serial seam, items 2-4 and 6 become mandatory implementation work before any conformance claim,
 and this note must be revisited. The serial seam itself (item 5) is a permanent property of
 the witness configuration, not a defect.
 
