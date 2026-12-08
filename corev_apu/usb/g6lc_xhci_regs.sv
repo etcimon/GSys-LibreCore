@@ -135,7 +135,7 @@ module g6lc_xhci_regs #(
       // behavior to expose) and sufficient for stock probe - kernels with
       // zero usb3 ports simply skip the shared hcd. next=0 ends the chain.
       case (reg_addr_i[7:0])
-        8'h00: reg_rdata_o = 32'h0002_0002;  // cap id 2, next 0, rev 2.0
+        8'h00: reg_rdata_o = 32'h0200_0002;  // cap id 2, next 0, rev 2.0 (major bits31:24)
         8'h04: reg_rdata_o = 32'h2042_5355;  // "USB " name string
         8'h08: reg_rdata_o = 32'h1 | (MAX_PORTS << 8); // port off 1, count MAX_PORTS
         8'h0C: reg_rdata_o = 32'd0;          // slot type 0, psic 0 (usb2 implied speeds)

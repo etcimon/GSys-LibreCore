@@ -79,7 +79,7 @@ void bm_main(void) {
   volatile u32 *xecp = (volatile u32 *)(XHCI_BASE + ((hcc1 >> 16) << 2));
   report("USBWIT_EXTCAP_DW0", xecp[0]);
   report("USBWIT_EXTCAP_DW2", xecp[2]);
-  if ((hcc1 >> 16) == 0xC00 && (xecp[0] & 0xff) == 2 && (xecp[2] & 0xff) == 1)
+  if ((hcc1 >> 16) == 0xC00 && (xecp[0] & 0xff) == 2 && (xecp[2] & 0xff) == 1 && ((xecp[0] >> 24) & 0xff) == 2)
     puts1("USBWIT_EXTCAP_OK\n");
   else
     puts1("USBWIT_EXTCAP_MISSING\n");

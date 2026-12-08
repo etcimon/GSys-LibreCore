@@ -62,8 +62,9 @@ module tb_g6lc_xhci_regs;
     if (d[31:16] !== 16'h0C00 || d[0] !== 1'b1) begin
       $display("FAIL regs: hccparams1 xecp/ac64 %h", d); errors++;
     end
-    rd(14'h3000, d);  // cap id 2 (protocol), next 0 (chain end), rev 2.0
-    if (d[7:0] !== 8'h02 || d[15:8] !== 8'h00 || d[23:16] !== 8'h02) begin
+    rd(14'h3000, d);  // cap id 2 (protocol), next 0 (chain end), rev 2.0:
+                      // kernel XHCI_EXT_PORT_MAJOR is bits[31:24], minor [23:16]
+    if (d[7:0] !== 8'h02 || d[15:8] !== 8'h00 || d[31:24] !== 8'h02 || d[23:16] !== 8'h00) begin
       $display("FAIL regs: extcap proto dword0 %h", d); errors++;
     end
     rd(14'h3004, d);  // "USB " name string
