@@ -128,7 +128,51 @@ void _start(void) {
         else phys[pg] = (entry & ((1UL<<55)-1)) << 12;
       }
       if (!okphys) {
-        puts1("USBWIT_RING_SKIP physfail\n");
+        // fallback: fixed scratch physical pages at 0x8FFE0000 (top of the
+        // 256MB witness RAM, almost certainly unallocated in this minimal
+        // boot). /dev/mem maps RAM directly when STRICT_DEVMEM is absent.
+        puts1("USBWIT_RING_PHYSFAIL_SCRATCH\n");
+      }
+      if (!okphys) {
+        u64 sb = 0x8FFE0000UL;
+        long svirt = sc6(SYS_mmap, 0, 0x4000, 3, 1 /*MAP_SHARED*/, fd, (long)sb);
+        if (svirt < 0 && svirt > -4096) {
+          puts1("USBWIT_RING_SKIP noscratch\n");
+        } else {
+          // scratch DRAM is NOT zeroed: clear all three pages first
+          volatile unsigned char *clr = (volatile unsigned char *)svirt;
+          for (int zi = 0; zi < 0x3000; zi++) clr[zi] = 0;
+          report("USBWIT_RING_PHYS", sb);
+          volatile u32 *cring = (volatile u32 *)svirt;
+          volatile u32 *erst  = (volatile u32 *)(svirt + 0x1000);
+          volatile u32 *ering = (volatile u32 *)(svirt + 0x2000);
+          erst[0] = (u32)(sb + 0x2000); erst[1] = 0;
+          erst[2] = 16; erst[3] = 0;
+          cring[0] = 0; cring[1] = 0; cring[2] = 0;
+          cring[3] = (23 << 10) | 1;
+          rt[0x28/4] = 1;
+          rt[0x30/4] = (u32)(sb + 0x1000); rt[0x34/4] = 0;
+          op[0x18/4] = ((u32)sb) | 1;
+          op[0x1c/4] = 0;
+          op[0] = 0x5;
+          rt[0x20/4] = 0x2;
+          db[0] = 0;
+          int epoll2 = 0;
+          u32 ev3b = 0;
+          while (epoll2 < 200000) {
+            ev3b = ering[3];
+            if ((ev3b & 1) == 1) break;
+            epoll2++;
+          }
+          report("USBWIT_RING_POLLS", (u64)epoll2);
+          report("USBWIT_RING_EVT3", ev3b);
+          report("USBWIT_RING_EVT01", ering[0]);
+          if ((ev3b & 1) == 1 && ((ev3b >> 10) & 0x3f) == 33)
+            puts1("USBWIT_RING_DMA_OK\n");
+          else
+            puts1("USBWIT_RING_DMA_FAIL\n");
+          op[0] = 0x4;
+        }
       } else {
         report("USBWIT_RING_PHYS", phys[0]);
         volatile u32 *cring = (volatile u32 *)(mem8);
