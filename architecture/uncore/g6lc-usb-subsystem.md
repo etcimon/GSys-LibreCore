@@ -114,12 +114,11 @@ spec conformance. They do not affect the current witness vehicles (register-cont
 probe; no platform xhci glue in the witness kernel), but each must close before real
 `xhci_hcd` ring operation is claimed:
 
-1. **ERSTBA is consumed as the event-ring base directly.** Spec: ERSTBA points to the Event
-   Ring Segment *Table*; the hardware must DMA-read table entry 0 to learn the segment base
-   and size. Current composition wires the programmed ERSTBA straight to the interrupter as
-   ring base, and only the low dword is captured (hi dword writes are dropped). Consequence
-   under a real driver: events would land in the table memory, not the ring. Fix direction:
-   ERSTBA hi capture + a one-shot table-read FSM after ERSTSZ/ERSTBA programming.
+1. ~~ERSTBA consumed as the event-ring base directly~~ **FIXED**: the composition now
+   performs the spec 5.5.2.3 segment-table fetch — ERSTSZ/ERSTBA programming triggers a
+   one-shot DMA read of table entry 0 through the ownership arbiter, and the interrupter
+   uses the fetched segment base and size. Event posting is gated until the fetch
+   completes. Validated through the real AXI path in `tb_g6lc_usb_pcie_attach`.
 2. **IMODI moderation is a seam, not a counter** — events post immediately (documented in
    the leaf header).
 3. **ERDP event-handler-busy semantics** are register-visible but not functionally wired to
