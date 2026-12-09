@@ -173,3 +173,37 @@ empirically testing whether harness loads sections). Hypothesis: dodges the
 layout-sensitive defect like rng3 AND passes unpack cleanly -> probes run.
 If the section does not load, fallback: extend payload segment or pad payload.
 Watcher pid 4182636 reassembling uart-stream.txt.
+
+## Update 05:19 UTC — DEFECT PROVEN: v7 data read-integrity fault
+
+### Conclusive forensic result
+jump_label_init+0xb2 executes `ld a4, 8(a0)` reading the first jump-table entry
+key-offset field at virtual 0xffffffff810436e8 (inside kernel .rodata —
+never written, correct content verified in static image).
+- CORRECT value (static image bytes d0af4f00 00000000): 0x00000000004fafd0
+- VALUE THE CORE RECEIVED (rvfi trace): 0xffffffff81409380
+The wrong key then decodes (key&-4)+(entry+8) to garbage 0xffffffff0244ca68,
+and lw from that low-unmapped address faults -> die -> panic, pre-console.
+Same instruction, same physical memory, same content in rng3 -> correct data.
+Only difference: dtb/memblock layout. Deterministic per-layout.
+**This is a LOAD DATA-INTEGRITY defect in the hyp8 v7 witness model** — the core
+receives corrupted read data under specific memory layouts/interleavings.
+Consistent with the documented OoO speculative-load issue family in
+verif/devtools/boot-linux/wl_boothang.txt, now with instruction-level
+evidence: exact PC, exact memory, correct-vs-corrupt values, determinism.
+
+### Evidence inventory (all remote, persistent)
+- trace: hyp8-netwitness-bootplat-v7-rng4trace/output/trace_rvfi_hart_00.dasm (1.2GB)
+  fault at backward-chunk-32 (8MB units), ~line 23076
+- analysis scripts: .devin-tmp/rsh/fx3-fx7,jldis,jtcontent + remote-runs/*/output logs
+- key addresses: table 0xffffffff810436e0; faulting ld at jump_label_init+0xb2
+  = 0xffffffff80a100b2; corrupting load mem 0xffffffff810436e8;
+  correct 0x00000000004fafd0 vs received 0xffffffff81409380
+
+### rng5 experiment now running (pid 4179217)
+rng3-proven-layout elf + valid empty initramfs injected as .initrd section at
+0x84000000 (riscv-none-elf-objcopy --add-section; warning 'not in segment' —
+empirically testing whether harness loads sections). Hypothesis: dodges the
+layout-sensitive defect like rng3 AND passes unpack cleanly -> probes run.
+If the section does not load, fallback: extend payload segment or pad payload.
+Watcher pid 4182636 reassembling uart-stream.txt.
