@@ -43,3 +43,53 @@ WAIT_WB_EMPTY yield arms vs the bypass-head ordering.
 ### Status
 NOT yet fixed. Coverage suite (smtquantfix) still running clean — bare-metal
 tests do not reach this firmware path. This is now the top OpenWrt-boot blocker.
+
+---
+
+## 2026-?? — rvfi-proven LOAD DATA-INTEGRITY defect (rng4 forensic campaign)
+
+### Summary
+Not a livelock this time: an instruction-level-proven WRONG-DATA load. During a
+Linux 6.6.93 boot on witness build v7 (sha 5da0ba30...), the very first
+jump-table iteration in jump_label_init executed `ld a4, 8(a0)` at PC
+0xffffffff80a100b2 (jump_label_init+0xb2), reading virtual 0xffffffff810436e8
+(kernel .rodata, never written; correct content in image and in the healthy
+rng3 boot: 0x00000000004fafd0). The core received 0xffffffff81409380 instead.
+The corrupt key decoded to garbage pointer 0xffffffff0244ca68; the dereference
+faulted -> die -> panic before console registration, killing the boot silently.
+
+### Evidence quality (unusually strong)
+- Full rvfi instruction trace (1.2GB): trace_rvfi_hart_00.dasm in
+  hyp8-netwitness-bootplat-v7-rng4trace/output on ovh_calltorch.
+- Deterministic: three independent boots of the same elf fault identically
+  at the same instruction with the same wrong value.
+- Layout-sensitive: the rng3 boot — same kernel, dtb differing only by
+  linux,initrd-* presence — read the SAME memory correctly and booted fine.
+  Physical location of .rodata is identical in both (kernel load address);
+  what changes is memblock allocation layout downstream of the initrd
+  reservation, i.e. cache/TLB/speculative interleaving conditions.
+- Arithmetic self-consistency: (0xffffffff81409380 & -4) + (entry+8) =
+  0xffffffff0244ca68 exactly matches the observed faulting access — the
+  trace's data values are internally consistent end-to-end.
+- The corrupt value 0xffffffff81409380 does NOT appear anywhere in the
+  static image — it is runtime-sourced data (its bits are a kernel .data
+  virtual address, bit_wait_table+0x1240 region) — consistent with
+  misdirected/aliased speculative-fill or bypass-forwarded data, not stale
+  image bytes.
+
+### Relation to the documented bypass family
+Same prime-suspect microarchitecture: lsu_bypass speculative-load handling.
+The documented livelock entries show younger specmiss loads ordered ahead of
+commit-head loads; this defect is what happens when such a load COMPLETES
+with wrong data instead of deadlocking — same bypass/forwarding paths are
+the first suspects (wsl_replay_fire, is_speculative_load_miss pop,
+ldbuf/bypass data muxing).
+
+### Practical consequence for the evidence campaign
+Linux-boot-based evidence gathering on v7 is layout-roulette: some memory
+layouts hit the defect deterministically in early boot. The rng5 boot
+hypothesis: replicating the exact rng3-proven layout (initrd present at
+0x84000000, now backed by a valid archive) dodges the defect window.
+A bare-metal targeted repro (specmiss-load-under-pressure with known data
+patterns) is the correct long-term isolation vehicle — same prescription as
+the livelock entries.
