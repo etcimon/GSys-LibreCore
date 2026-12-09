@@ -186,3 +186,73 @@ run harness: .devin-tmp/rsh/batch_one.py (env BATCH_MODE/ONE_TEST), tests
 staged in /opt/testharness/runs/ldwrong-isotest on ovh_calltorch; model
 /opt/testharness/runs/hyp8-usbpcie-witness-build-v7/output/model/Variane_testharness
 (single-core bootplat build — mc interference paths are dead code on it).
+
+## 2026-12-09 (cont.) — audit consolidation: staleness suspects ranked, v7=model-current negative
+
+### v7 model provenance check (decisive negative)
+The v7 witness build's load_unit.sv is byte-identical to the current in-tree
+redesign variant (sha 01069bb670f91330, 141323 bytes,
+build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/load_unit.sv).
+**No fix exists in-tree that the v7 model lacks — the defect is present in
+current RTL and remains unfixed.** Note the witness models build from the
+redesign workspace variant (state_q[LU_B_*] bit-indexed FSM, fwd_final,
+st_busy_fsm), NOT the repo-root core/load_unit.sv — audits must target the
+workspace variant.
+
+### v7 configuration established
+OoOEn=1, SuperscalarEn=1, DeepSpecEn=1 (from the build snapshot config).
+Consequences: LEGACY_SMT_KEEP/g1ao-hold forward replay is DEAD logic on this
+config (requires !OoOEn) — eliminated as a suspect. All OoO speculative-queue
+forwarding, age-matrix, cancelled_mask and WAIT_SPEC_LOAD paths are live.
+
+### mem_viol quantification (rng5b sqlite ingest)
+memory-ordering violations detected+replayed reach 146,965 cumulative at
+314M cycles (~470-800 per 2M-cycle window throughout boot), lu_replay 10,146,
+IPC degraded 0.36 → 0.186 from replay churn. The boot survives because the
+detection machinery catches almost everything — the defect is what escapes
+detection. Any coverage hole in mem_viol detection is amplified by this
+enormous hazard pressure.
+
+### Staleness-mechanism suspects, ranked (the fix-audit targets)
+
+1. **Wbuffer-drain visibility race** — hyp_redesign load_unit.sv:970-979:
+   the load interlock releases when store_buffer_empty && dcache_wbuffer_empty.
+   If wbuffer_empty asserts when entries leave the buffer but before the data
+   is readable in the cache array/writeback path, a same-cycle re-issued load
+   reads stale memory. Matches the forensic signature exactly (younger store's
+   rewrite invisible to the younger program-order load).
+2. **page_offset_matches_i engagement hole** — the interlock only engages if
+   the 12-bit page-offset match fires. If the match logic (or the store-side
+   address registration feeding it) has a window where an in-flight store is
+   not yet visible to the matcher, the load never waits at all.
+3. **fwd_final verdict timing** — the redesign's "verdict-final" refinement:
+   a forward verdict that finalizes before the store-queue state it depends on
+   is stable could forward pre-rewrite data.
+4. **Speculative-queue age-matrix edge** — spec_older_q maintained
+   incrementally; a corruption there mis-orders byte-merge priority
+   (younger-writer-wins inversion → stale byte selection). Partially covered
+   by the L5-onehot equiv checker (clean over 40M+ checks in rng4trace).
+
+### Negative-result inventory (baremetal, v7 model, all PASS clean)
+- 9/9 pre-validated directed LSU/speculation tests
+- mc_ldwrong_spec (32KB victim sweep, zero-upper32 detection): 1.2M cyc
+- mc_ldwrong_irq (+timer interrupt storm +jalr mispredicts): 1.4M cyc
+- mc_ldwrong_svst (+same-value victim-line stores): 1.6M cyc
+- mc_ldwrong_sort5 (sort-shape line interleave): slow but clean
+- mc_ldstale_v6 (staleness-exact write-write-read): 3000 iters clean
+Interpretation: single-hart baremetal at 10^5-victim-load scale is 3 orders
+short of the kernel exposure, and lacks sv39/PTW interleaving. Next repro
+iterations need: sv39 translation active (v7 candidate), longer background
+volume runs, or targeted LSU instrumentation in a mutant build.
+
+### Next-session experiment queue
+1. sv39-enabled repro (page tables + S-mode sweep — the PTW interleaving is
+   the biggest missing environmental factor; patterns in mc_smode_ptprobe.S)
+2. Targeted $display instrumentation of the forward decision path in a
+   mutant hyp8 build; boot the deterministic rng4-layout kernel (fault at
+   ~17M instructions) and capture which path served the faulting load.
+3. wbuffer-empty visibility audit inside hpdcache (writeback-array timing)
+   — static review with the cache maintainers' documentation.
+4. rng5b boot continues (pid 62002): if it ever emits xhci probe lines the
+   witness evidence completes — but it is grinding in PCI enumeration with
+   heavy replay churn as of 314M cycles.
