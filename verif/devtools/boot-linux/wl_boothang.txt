@@ -107,3 +107,82 @@ of sort order, and (b) sort-time reads of the same address returned plausible
 small values, so memory was healthy during the sort — corruption arrived at or
 after the final read. One suggestive data point: jump_label_cmp read the same
 address mid-sort and got 0x00000000003d1d89 (small, well-formed).
+
+## 2026-12-09 — rng4 forensic REVISED: stale-generation data delivery + sqlite bulk categorization
+
+### Reinterpretation of the wrong-data load (supersedes parts of the 05:19 entry)
+
+Deeper rng4trace analysis (trace lines 14437401-14443123, 17412228 region):
+1. The victim qword 0xffffffff810436e8 is **heavily written** by
+   jump_label_swap/jump_label_cmp/do_swap before the faulting read — the
+   original "memory never written" assumption is DEAD. The jump-label sort
+   mutates the table constantly (compare-and-swap of entry fields).
+2. During the sort the entries' third qwords legitimately hold FULL kernel
+   pointers (the sort's linked-list 'next' conversion), e.g. trace line
+   14442525 shows a load of the victim qword returning 0xffffffff81403d30 —
+   a legitimate sort-phase value.
+3. The faulting read (jump_label_init+0x82) returned 0xffffffff81409380 —
+   the SAME SHAPE: a sort-phase linked-list pointer value. The post-sort
+   correct content is the restored small-offset entry key.
+4. INFERENCE: the load received a **stale generation** of the qword's own
+   content — not alien fill data. The defect shape is stale-data delivery:
+   a younger store's value failed to become visible to a younger load in
+   program order. Prime suspects narrow to: store-buffer/wbuffer visibility
+   ordering, lsu_bypass forward-vs-drain race, or D$ fill-vs-writeback
+   interleaving — the documented lsu_bypass family, but specifically the
+   visibility/staleness arm rather than cross-address aliasing.
+5. The wrong value never appears anywhere in the trace before the fault
+   region (grep -m40 over 1.2GB): consistent with a value that legitimately
+   lived in the victim qword during the sort, not content forwarded from a
+   different address.
+
+### sqlite ingest bulk categorization (rng5b run, 5528 ptw_err records)
+
+Bulk processing verdict: the ptw_err population is overwhelmingly
+**legitimate speculative noise**, not independent corruption evidence:
+- 4880/5528 faults are clean lvl=0 leaf misses on genuinely-unmapped pages
+  (correct walk outcomes for wild speculative fetch/load addresses).
+- The recurring linear-map victim 0xffffffd80efe6c40 (237x): walk is
+  architecturally correct — the megapage IS mapped RW-non-exec; speculative
+  fetches fault correctly. pte=0x23b800e7 decodes to exactly the right
+  physical block.
+- Fetch-target fingerprint classes: sign-extended errno values
+  (0xffffffffffffffff 98x, small negatives), kernel data tables
+  (kallsyms area 109x, pm_runtime_attr_group 47x), null+offset clusters
+  (0xdc0-family 100% instr-fetch) — all consistent with wrong-path
+  speculation following the fault-storm environment, amplified at interrupt
+  boundaries (handle_irq_desc dominates the PC context at fault bursts).
+- pte-vs-rdata DIFF rows in the log are artifacts: pte= is the latched walk
+  data while the flags/rdata= parse the LIVE response port at print time —
+  incomparable by construction (cva6_ptw.sv:734).
+- Hang records cluster in one 0.5M-cycle window (IQ-arbitration stalls)
+  without fault co-location.
+
+### Isolated-test campaign (all against the v7 witness model, baremetal)
+
+Baseline: all 9 pre-validated directed LSU/speculation tests PASS
+(mini_spo_st_fwd, mini_stq_flush_fwd, mc_scan_epilogue_alias[1-3],
+mc_zicclsm_nonwrap_probe, mc_printc_dep, mini_wt_delay_ld, mc_branchy).
+The LSU is not trivially broken; the defect needs kernel-boot-environment
+conditions (huge footprint, sv39/PTW interleaving, interrupt storms,
+or very high instruction volume).
+
+Custom repro attempts (new: mc_ldwrong_spec.S, mc_ldwrong_irq.S,
+mc_ldwrong_svst.S, mc_ldwrong_sort5.S, mc_ldstale_v6.S):
+- v2 sweep (32KB victim table, zero-upper32 detection): PASS clean, 1.2M cyc
+- v3 (v2 + machine-timer interrupt churn + jalr mispredicts): PASS, 1.4M cyc
+- v4 (v3 + same-value victim-line stores): PASS, 1.6M cyc
+- v5 (sort-shape interleave): no corruption but too slow to scale
+  (same-line hazards serialize; ~574 cyc/iter)
+- v6 (staleness-exact write-write-read chains): pending at time of writing
+
+Negative-result interpretation: baremetal single-hart volume (~10^5 victim
+loads) is 3+ orders of magnitude below the kernel boot's exposure, and the
+PTW/translation interleaving is absent. Repro scaling needs either sv39
+paging in the harness (v7 candidate) or much longer background runs.
+
+### Tooling note
+run harness: .devin-tmp/rsh/batch_one.py (env BATCH_MODE/ONE_TEST), tests
+staged in /opt/testharness/runs/ldwrong-isotest on ovh_calltorch; model
+/opt/testharness/runs/hyp8-usbpcie-witness-build-v7/output/model/Variane_testharness
+(single-core bootplat build — mc interference paths are dead code on it).
