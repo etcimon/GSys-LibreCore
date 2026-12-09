@@ -174,9 +174,14 @@ module g6lc_can_pelican (
         ir[1] <= 1'b1;                 // transmit interrupt
       end
       if (tx_nack_i) begin
-        tx_armed <= 1'b0;
-        if (tx_arblost_i) ir[6] <= 1'b1;
-        else ir[7] <= 1'b1;            // bus error on non-arbitration abort
+        if (tx_arblost_i) begin
+          // arbitration loss is normal operation: the object stays armed
+          // and retries transparently, exactly as the NXP original does
+          ir[6] <= 1'b1;
+        end else begin
+          tx_armed <= 1'b0;
+          ir[7] <= 1'b1;               // bus error abort: software decision
+        end
       end
       if (fifo_push) ir[0] <= 1'b1;    // receive interrupt
       if (ovf_evt) begin
