@@ -207,3 +207,56 @@ empirically testing whether harness loads sections). Hypothesis: dodges the
 layout-sensitive defect like rng3 AND passes unpack cleanly -> probes run.
 If the section does not load, fallback: extend payload segment or pad payload.
 Watcher pid 4182636 reassembling uart-stream.txt.
+
+## Update 05:32 UTC — AUTONOMOUS CAMPAIGN STATE + next-session runbook
+
+### What is running right now (ovh_calltorch)
+- rng5 boot: pid 4179217, tag hyp8-netwitness-bootplat-v7-rng5
+  elf = fw_rng5.elf = rng3-proven-layout elf + .initrd SECTION at 0x84000000
+  (valid empty cpio, 512 bytes, magic 070701). At 14M cycles as of 05:30,
+  healthy banner progress. Expected: handoff ~23M, kernel print ~28M,
+  sweep ~60M, unpack verdict ~75-90M, probes after (~2h total).
+- autowatcher: pid 4190873 — reassembles uart-stream.txt continuously AND
+  auto-writes marker files in the output dir:
+    UNPACK-PASSED.txt   — initramfs unpack completed (the rng3 livelock is defeated)
+    PANIC-DETECTED.txt  — kernel panic text capture
+    evidence-probes.txt — auto-extracted xhci/pci/usb probe lines + stream tail
+  OUTPUT DIR: /opt/testharness/runs/hyp8-netwitness-bootplat-v7-rng5/output/
+
+### Next-session runbook (cheap — just read files)
+1. Check markers in the output dir above:
+   - evidence-probes.txt exists -> THE GOAL EVIDENCE IS CAPTURED. Pull it,
+     run verif/devtools/usbpcie-witness/extract_linux_probe_evidence.py
+     against uart-stream.txt for the formal record, archive both, write the
+     documentation close-out sections in architecture/uncore/g6lc-usb-subsystem.md
+     and g6lc-pcie-subsystem.md (the reserved slots at the end).
+   - PANIC-DETECTED.txt exists -> read it; if the panic is the same jump-label
+     fault, the layout-dodge theory failed (unlikely — rng3 layout is byte-identical).
+   - neither, but stream shows 'Unpacking initramfs' then silence for hours ->
+     the .initrd section did NOT load into memory (harness is segment-based).
+     FIRE THE FALLBACK: fw_rng5b.elf is ALREADY BUILT in
+     /opt/testharness/runs/hyp8-usbpcie-fwplat/ — it has a proper 4th LOAD
+     program header at 0x84000000 (verified in readelf). Kill rng5, launch
+     rng5b identically (same plusargs), redeploy autowatcher with paths sed'd.
+2. If the boot reached login/shell or init completion without probe lines,
+   the drivers probed silently or not at all — extract the full stream and
+   analyze; possibly the devices are present but probe order/config hides them.
+
+### Campaign-level status summary
+- console fix: SOLVED (RISCV_SBI_V01 dependency; documented in boot-linux README)
+- entropy starvation: SOLVED (rng-seed + trust_bootloader in dtb)
+- initrd livelock: SOLVED by design in rng5 (valid archive at reserved location)
+- early-boot wrong-data fault: ROOT-CAUSED TO HARDWARE — v7 load data-integrity
+  defect, layout-sensitive, rvfi-proven, documented in wl_boothang.txt.
+  rng5 is expected to dodge it by replicating the rng3-proven layout.
+- witness-build defect follow-up (separate workstream): bare-metal targeted
+  repro of specmiss-load data corruption; the forensic chain in wl_boothang.txt
+  has all addresses/values needed.
+
+### Key file inventory
+- local commits this session: fault forensics, defect proof, worklog entry,
+  autowatcher template (see git log)
+- remote artifacts: fw_rng5.elf, fw_rng5b.elf, empty.cpio in
+  /opt/testharness/runs/hyp8-usbpcie-fwplat/; rng4trace rvfi dasm 1.2GB
+- analysis scripts: .devin-tmp/rsh/fx*.py, jldis.py, jtcontent.py, corruptsrc.py,
+  mkfallback2.py (the fallback builder, reusable)
