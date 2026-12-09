@@ -44,16 +44,9 @@ run() {
   grep -q "PASS $name" "$OUT/$name.log" || { echo "FAIL $name missing pass"; return 1; }
 }
 FAILED=0
-for tb in tb_g6lc_can_loopback tb_g6lc_can_bus tb_g6lc_can_arb tb_g6lc_can_err; do
+for tb in tb_g6lc_can_loopback tb_g6lc_can_bus tb_g6lc_can_arb tb_g6lc_can_err tb_g6lc_can_vehicle; do
   if [ -f "$ROOT/verif/tb/can/$tb.sv" ]; then
     run "$tb" $RTL "$ROOT/verif/tb/can/$tb.sv" || FAILED=1
   fi
 done
-# non-gating audit: heavy-contention bit-error accumulation is a known
-# open item (see architecture/uncore/g6lc-can-controller.md); run the
-# vehicle scenario for its report but do not gate CI on it yet
-if [ -f "$ROOT/verif/tb/can/tb_g6lc_can_vehicle.sv" ]; then
-  echo "== tb_g6lc_can_vehicle (non-gating audit) =="
-  run tb_g6lc_can_vehicle $RTL "$ROOT/verif/tb/can/tb_g6lc_can_vehicle.sv" || true
-fi
 [ "$FAILED" = 0 ] && echo "CAN-CI PASS" || { echo "CAN-CI FAIL"; exit 1; }

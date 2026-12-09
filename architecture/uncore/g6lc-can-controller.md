@@ -175,16 +175,10 @@ green end-to-end.
   canonical detached-ECU vehicle fault) marches the full ISO 11898-1
   confinement ladder: TEC +8 per retry, error-passive territory, then
   bus-off, strictly ordered, counters frozen at 255.
-- **tb_g6lc_can_vehicle** — NON-GATING audit: four-node segment with
-  powertrain/ABS/body ECU cyclic traffic. Zero frame loss and perfect
-  per-stream sequence continuity at 53% measured bus load. **Open item:**
-  under heavy contention a small number of bit-error events accumulate
-  on the highest-priority transmitter (TEC=2 residue). On a perfect
-  wired-AND channel no bit error should ever occur, so this indicates a
-  residual interaction defect — prime suspect is the arbitration
-  monitor comparing the boundary-aligned drive register against the
-  current slot sample near contention edges. The strict oracle remains
-  in the bench; it rejoins the gating cohort when resolved.
+- **tb_g6lc_can_vehicle** — PASS: four-node segment with powertrain/ABS/
+  body ECU cyclic traffic at 53% measured bus load. Zero frame loss,
+  perfect per-stream sequence continuity, zero error counters on every
+  node under contention — the strict oracle.
 
 ### Validation-driven design corrections (in order found)
 
@@ -201,3 +195,10 @@ green end-to-end.
    tx_err on tx_active — the tx machine deasserts active on the same
    clock edge as its error pulse, misattributing transmitter errors to
    the receive counter.
+6. The transmit start condition must require the just-sampled bus bit
+   to be recessive, not merely the rx machine's idle state: at the
+   slot_valid ending another node's SOF bit, rx is still in R_IDLE (it
+   transitions on that same edge), so the stale idle flag otherwise
+   authorizes a start one full bit behind the frame in progress. This
+   was the root cause of bit-error accumulation under heavy contention —
+   caught only by the vehicle scenario, invisible to every simpler bench.

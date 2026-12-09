@@ -126,7 +126,7 @@ module g6lc_can_tx (
         active <= 1'b0;
         drv <= 1'b1;
       end else if (!active) begin
-        if (tx_req_i && !busoff_i && !teardown_i && rx_idle_i && slot_valid_i) begin
+        if (tx_req_i && !busoff_i && !teardown_i && rx_idle_i && slot_valid_i && slot_bit_i) begin
           active <= 1'b1;
           bit_idx <= 8'd0;
           ide_q <= tx_ide_i; rtr_q <= tx_rtr_i;
