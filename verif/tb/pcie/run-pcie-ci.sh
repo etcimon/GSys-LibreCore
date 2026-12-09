@@ -40,14 +40,14 @@ ivrun() {
 FAILURES=0
 run() {
   local name="$1"; shift
-  local out
+  local logf="$ROOT/build-platform/workspace/build/ci-tmp/${name}.log"
   mkdir -p "$ROOT/build-platform/workspace/build/ci-tmp"
-  out=$(ivcompile -g2012 -o "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" "$@" 2>/dev/null && ivrun "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" 2>&1 | tr -d "
-" | grep -E "^(PASS|FAIL)")
-  if [ "$out" = "PASS ${name}" ]; then
+  ivcompile -g2012 -o "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" "$@" 2>"$ROOT/build-platform/workspace/build/ci-tmp/${name}.compilelog" || { echo "FAIL ${name} compile"; FAILURES=$((FAILURES+1)); return; }
+  ivrun "$ROOT/build-platform/workspace/build/ci-tmp/${name}.vvp" 2>&1 | tee "$logf"
+  if grep -q "PASS ${name}" "$logf"; then
     echo "PASS ${name}"
   else
-    echo "FAIL ${name}: ${out}"
+    echo "FAIL ${name} missing-pass"
     FAILURES=$((FAILURES+1))
   fi
 }
