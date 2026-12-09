@@ -260,3 +260,15 @@ Watcher pid 4182636 reassembling uart-stream.txt.
   /opt/testharness/runs/hyp8-usbpcie-fwplat/; rng4trace rvfi dasm 1.2GB
 - analysis scripts: .devin-tmp/rsh/fx*.py, jldis.py, jtcontent.py, corruptsrc.py,
   mkfallback2.py (the fallback builder, reusable)
+
+## Update 06:18 UTC — CRITICAL loader correction; rng5b replaces rng5
+
+fesvr-vendored elfloader (corev_apu/tb/dpi/elfloader.cc lines 86-95) loads
+PROGRAM HEADERS only (PT_LOAD iteration), NOT sections. rng5's section-only
+.initrd would never have reached memory — it was killed at ~42M cycles before
+wasting hours on a doomed unpack. rng5b (pid 62002, tag hyp8-netwitness-
+bootplat-v7-rng5b) carries BOTH the section and a proper 4th LOAD phdr at
+0x84000000 (verified: cpio magic 070701 at file offset 0x1642000, phdr indexed
+correctly after objcopy rewrite — note objcopy DROPS manual phdrs, patch must
+be reapplied after any objcopy operation). Watcher pid 62159. Verdict timing:
+handoff ~23M, print ~28M, sweep ~60M, unpack verdict ~80M, probes after.
