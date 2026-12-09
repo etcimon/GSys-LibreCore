@@ -77,7 +77,7 @@ module g6lc_can_err (
         flagn <= 4'd0;
         delcnt <= 4'd0;
         psv <= passive_o;
-        if (tx_err_i && tx_active_i) begin
+        if (tx_err_i) begin
           tec <= (tec + 9'd8 > 9'd511) ? 9'd511 : tec + 9'd8;
           if (tec + 9'd8 >= 9'd256) busoff_q <= 1'b1;
         end else begin

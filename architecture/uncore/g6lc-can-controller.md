@@ -162,3 +162,42 @@ data bytes, with a CRC-field-time divergence under investigation (frame
 geometry resolution and stuff-slot index accounting are the suspect paths).
 Do not treat the controller as functional until the bench matrix in Â§5 is
 green end-to-end.
+
+## Validation state (isolated benches, iverilog, gating in run-can-ci.sh)
+
+- **tb_g6lc_can_loopback** — PASS: std/ext/rtr frames through the PeliCAN
+  byte ABI in self-test mode.
+- **tb_g6lc_can_bus** — PASS: two-node wired-AND segment, ACK path and
+  cross-node reception.
+- **tb_g6lc_can_arb** — PASS: simultaneous contention, strict priority
+  ordering, transparent loser retransmission, reverse-priority audit.
+- **tb_g6lc_can_err** — PASS: lone transmitter with no ACK partner (the
+  canonical detached-ECU vehicle fault) marches the full ISO 11898-1
+  confinement ladder: TEC +8 per retry, error-passive territory, then
+  bus-off, strictly ordered, counters frozen at 255.
+- **tb_g6lc_can_vehicle** — NON-GATING audit: four-node segment with
+  powertrain/ABS/body ECU cyclic traffic. Zero frame loss and perfect
+  per-stream sequence continuity at 53% measured bus load. **Open item:**
+  under heavy contention a small number of bit-error events accumulate
+  on the highest-priority transmitter (TEC=2 residue). On a perfect
+  wired-AND channel no bit error should ever occur, so this indicates a
+  residual interaction defect — prime suspect is the arbitration
+  monitor comparing the boundary-aligned drive register against the
+  current slot sample near contention edges. The strict oracle remains
+  in the bench; it rejoins the gating cohort when resolved.
+
+### Validation-driven design corrections (in order found)
+
+1. RX content parsing must begin at bit index 1 — index 0 is the SOF
+   already consumed by detection; every field otherwise shifts one bit.
+2. All bus drives must be boundary-aligned through a bit-start register:
+   mid-bit transitions corrupt the sampling of hard-synced receivers.
+3. PeliCAN AMR mask bits are inverted (1 = don't-care), and the reset
+   filter blocks everything — benches must program it like the driver.
+4. Transparent retransmission applies to error aborts as well as
+   arbitration loss; without it a node can never climb TEC to bus-off,
+   which is precisely how the detached-ECU scenario must behave.
+5. The error leaf's transmit/receive attribution must not qualify
+   tx_err on tx_active — the tx machine deasserts active on the same
+   clock edge as its error pulse, misattributing transmitter errors to
+   the receive counter.
