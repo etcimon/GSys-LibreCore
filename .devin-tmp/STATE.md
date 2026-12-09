@@ -77,3 +77,13 @@ interrupt traffic. Forward progress certain.
    and the corresponding slot in g6lc-pcie-subsystem.md (line ~159-161)
 4. commit evidence + docs; mark goal complete
 5. sim pid rng3: 3701482 watcher: 3701794 sentinel: evsentinel.py in /tmp
+
+## Update 03:31 UTC — initrd livelock found+fixed, rng4 launched
+rng3 diagnosis: tight circular loop inside unpack_to_rootfs (7 PCs, 100-byte span,
+40M+ cycles). dtb /chosen carried stale initrd pointers to empty memory; garbage
+does NOT fail gracefully — it livelocks the parser. populate_rootfs is rootfs-level,
+so ALL device probes were blocked behind it. rng3 retired.
+FIX: fwout-rng4 strips linux,initrd-start/end. elf sha 2dd0d6dbbc479caa68dbc659f49624cd.
+LAUNCHED hyp8-netwitness-bootplat-v7-rng4 pid 4072686 watcher 4072702, uncontended.
+Path to evidence: handoff ~22M cyc, sweep ~120-180M, probes immediately after
+(no unpack blocking). Everything else byte-identical to the proven rng3 chain.

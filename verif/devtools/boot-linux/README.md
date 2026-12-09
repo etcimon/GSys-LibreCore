@@ -105,6 +105,16 @@ campaign. Categorized by coverage; ordered by usefulness within each.
   the uart = software-side engagement failure (the hardware mmio32 dword
   path is baremetal-proven).
 
+- **Stale initrd-pointer livelock**: a dtb `/chosen` carrying
+  `linux,initrd-start/end` at memory with no valid initramfs does NOT
+  fail gracefully in general -- garbage or zero contents can livelock
+  `unpack_to_rootfs` in a tight circular parse loop (observed: 7 unique
+  PCs in a 100-byte span for 40M+ cycles). Because `populate_rootfs` is
+  a rootfs-level initcall, EVERY device-level probe is blocked behind
+  it -- the boot looks healthy (interrupts firing, forward PCs inside
+  the function) yet the driver sweep never runs. Evidence boots must
+  strip initrd properties from `/chosen` unless a real initramfs is
+  placed at the pointed region.
 ## Boot-cost knowledge
 
 - The OpenWrt witness kernel reaches userspace in ~100M RTL cycles with
