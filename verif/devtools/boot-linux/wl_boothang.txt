@@ -93,3 +93,17 @@ hypothesis: replicating the exact rng3-proven layout (initrd present at
 A bare-metal targeted repro (specmiss-load-under-pressure with known data
 patterns) is the correct long-term isolation vehicle — same prescription as
 the livelock entries.
+
+### Provenance follow-up (correction)
+A backward scan for the corrupt value initially appeared to show independent
+provenance at other memory addresses; symbol resolution reveals those hits are
+__show_regs/vsnprintf/_printk activity — the post-fault oops machinery reading
+the trap frame on the init_thread_union stack — NOT independent provenance.
+Corrected conclusion: the origin of the wrong data is unknown; what remains
+proven is (a) memory content at the faulting address cannot legitimately have
+high bits set in any post-sort state (pad dword is structurally zero in every
+jump-table entry), so the read result 0xffffffff81409380 is corrupt regardless
+of sort order, and (b) sort-time reads of the same address returned plausible
+small values, so memory was healthy during the sort — corruption arrived at or
+after the final read. One suggestive data point: jump_label_cmp read the same
+address mid-sort and got 0x00000000003d1d89 (small, well-formed).
