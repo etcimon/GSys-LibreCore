@@ -87,3 +87,55 @@ FIX: fwout-rng4 strips linux,initrd-start/end. elf sha 2dd0d6dbbc479caa68dbc659f
 LAUNCHED hyp8-netwitness-bootplat-v7-rng4 pid 4072686 watcher 4072702, uncontended.
 Path to evidence: handoff ~22M cyc, sweep ~120-180M, probes immediately after
 (no unpack blocking). Everything else byte-identical to the proven rng3 chain.
+
+## Update 04:20 UTC — rng4 early-boot panic, traced diagnostic running
+rng4 kernel panics pre-console (die/oops during post-jump-label-sort phase,
+panic+udelay+no_blink loop). No output because fault predates working console.
+rng3 vs rng4 differ only in initrd-strip + seed bytes. Hypotheses: nondeterministic
+memory-init sensitivity, or console-registration-window fault, or text-patching
+coherence issue. Traced diag boot launched: tag hyp8-netwitness-bootplat-v7-rng4trace
+pid 4130647, rvfi tracing ON, cap 60M cycles. Fault occurs ~30-36M.
+
+## Update 05:08 UTC — FAULT ISOLATED (trace analysis complete)
+
+### The fault (deterministic, reproduced in 3 boots)
+jump_label_init+0x7e..+0xba: jump-table iteration after the sort loads an entry
+field that comes out as 0xffffffff0244ca68 (sign-extended 32-bit 0x0244ca68 =
+~38MB physical, BELOW RAM base 0x80000000 — garbage pointer). Dereferencing it
+traps immediately -> die -> panic loop before console flush, so boot dies silent.
+Evidence: trace_rvfi_hart_00.dasm (1.2GB) in hyp8-netwitness-bootplat-v7-rng4trace/output,
+fault at chunk-32-of-8MB-from-end, line ~23076. Analysis scripts in .devin-tmp/rsh/fx*.py.
+
+### Key logic chain
+- rng3 (dtb WITH initrd lines, same kernel) booted fine through the whole sweep.
+- rng4/b/trace (dtb WITHOUT initrd, 76 bytes smaller) fault deterministically at
+  the same instruction. NOT nondeterminism — reproducible.
+- The kernel/table are identical in both; the fault must be either (a) memory
+  layout sensitivity exposing a v7 hardware read-integrity/cache defect
+  (wrong data returned for a correct address — prime suspect, exactly the
+  defect class this project exists to catch), or (b) subtle corruption whose
+  mechanism is not yet understood.
+- This is a CANDIDATE IN-SYSTEM HARDWARE DEFECT. Do not dismiss as software.
+
+### Boot fleet state
+- rng4trace pid 4130647: panicked-looping, trace captured — CAN BE KILLED
+- rng4b pid 4136532: same fault — CAN BE KILLED
+- rng3/bisect: retired earlier
+- no useful sims remain running; all evidence is in saved logs/traces
+
+### NEXT STEPS for continuation
+1. Analyze further in the trace: the instruction at jump_label_init+0xba
+   lw a5,0(a0) loaded 0xffffffff0244ca68 from mem 0xffffffff81403dd8.
+   Cross-check what SHOULD be at 0xffffffff81403dd8 (jump table content in
+   vmlinux: the __jump_table section). If the memory content in the image
+   differs from what the load returned -> PROVEN hardware read-integrity defect.
+   Extraction: vmlinux jump table via objdump; compare bytes.
+2. Also extract scause/stval from the trap-frame writes in the trace
+   (the handle_exception prologue stores are visible).
+3. If hardware defect confirmed: write it up in architecture docs as a
+   candidate erratum with the trace evidence; the USB/PCIe probe evidence
+   boot then depends on either a hardware fix or a boot layout that dodges it.
+4. IMPORTANT: rng3 DID reach the sweep cleanly — its boot proves probes CAN
+   run on v7. A retry-loop campaign (launch N boots, keep the ones that pass
+   jump-label) is a viable pragmatic path to probe evidence IF the fault is
+   layout-sensitive rather than deterministic-per-image.
