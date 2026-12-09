@@ -48,6 +48,17 @@ campaign. Categorized by coverage; ordered by usefulness within each.
   driver is absent, so the kernel is silent until the probed console â€” if
   the sweep never completes, forever).
 
+- `build_rngfw.py` — rng-fixed firmware builder. Builds linux-scalar
+  fw_payload.elf with the CRNG remedy integrated at the dts source level
+  (rng-seed byte string + `random.trust_bootloader=on` bootarg), compiled in
+  by the opensbi build system so the embedded dtb is correctly sized.
+  **Never patch the embedded dtb in place to grow it**: the FDT region in
+  these fw_payload images is followed by opensbi rodata after only a few
+  bytes of padding, so a grown dtb silently overwrites adjacent strings —
+  the `/tmp/fw_rng.elf` artifact produced exactly this corruption and must
+  never be booted. The builder also injects the usb/xhci + pcie host nodes
+  and takes the kernel payload from the usbpcie-fwplat staging area.
+
 ### Transport/remote execution (coverage: reliable remote ops)
 
 - `rsh_remote.py` â€” base64-transport wrapper around `testharness_proxy.py`
