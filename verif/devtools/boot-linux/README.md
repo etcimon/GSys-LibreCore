@@ -84,6 +84,21 @@ campaign. Categorized by coverage; ordered by usefulness within each.
   zero uart output and zero uart register accesses means console engagement
   failure, not a wedge — check in order: earlycon driver presence in config,
   bootargs delivery, CRNG livelock (below), then console probe reachability.
+- **Kconfig dependency erasure** (cost multiple sessions): editing `.config`
+  directly does NOT survive dependency resolution -- `make olddefconfig`/
+  oldconfig silently drops any symbol whose deps are off. Concrete case:
+  `SERIAL_EARLYCON_RISCV_SBI` and `HVC_RISCV_SBI` both depend on
+  `RISCV_SBI_V01` (they emit the legacy v0.1 CONSOLE_PUTCHAR/GETCHAR ecalls).
+  With `# CONFIG_RISCV_SBI_V01 is not set` the two console symbols read back
+  `=y` in the hand-edited .config yet the objects never compile and the
+  kernel links with zero SBI console paths -- total output silence with an
+  otherwise perfect dtb/bootargs/printk config. Verification is never the
+  .config text; it is the object files: check
+  `drivers/tty/serial/earlycon-riscv-sbi.o` / `drivers/tty/hvc/hvc_riscv_sbi.o`
+  exist and `early_sbi_setup` is in `nm vmlinux` BEFORE building firmware.
+  Minimum console set for hyp8 evidence boots: `CONFIG_RISCV_SBI_V01=y`
+  `CONFIG_SERIAL_EARLYCON_RISCV_SBI=y` `CONFIG_HVC_RISCV_SBI=y`
+  (plus the 8250 stack for ttyS0).
 - **uart access forensics**: `[uart-axi-ar]`/`[uart-rd]` log lines record
   uart register reads; exactly N=200 identical-position reads across boots
   are OpenSBI's banner phase. Zero post-handoff reads = kernel never touches
