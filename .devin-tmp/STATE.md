@@ -38,8 +38,42 @@ via late 8250 probe deep in the device-model sweep.
 - builder: /opt/testharness/runs/hyp8-usbpcie-fwplat/build_rngfw3.py (OUT=fwout-rng3; refuses clobber, bump suffix for rebuilds)
 - kernel build tree: /opt/testharness/kbuild/linux-6.6.93, bootlin tc at /opt/testharness/kbuild/bootlin-tc/riscv64-lp64d--musl--stable-2024.05-1/bin/riscv64-linux-
 
+## MILESTONE 22:59 UTC — CONSOLE FIX CONFIRMED WORKING
+rng3 boot prints Linux-version line immediately post-handoff via earlycon=sbi.
+Root cause conclusively validated: RISCV_SBI_V01 dependency erasure was the entire
+silence pathology. Both evidence boots now running with full visibility.
+rng3 kernel toolchain: bootlin riscv64-linux-gcc 13.3.0 buildroot.
+
 ## Remaining for goal completion
 1. capture pci/xhci/usb/hub probe lines from rng3 (and pci from bisect)
 2. archive evidence locally in verif/devtools/usbpcie-witness/ (or as directed by existing layout)
 3. update architecture/uncore/g6lc-usb-subsystem.md + g6lc-pcie-subsystem.md witness sections
 4. commit, then mark goal complete
+
+## Update 02:00 UTC — population-grind phase
+- rng3 console chain fully validated: bootconsole sbi0 handed off cleanly to
+  hvc-sbi at 0.043s; all output since flows via SBI ecall console.
+- Both boots hit the same multi-10M-cycle silent stretch in the device-model
+  population / sweep phase. PC forensics (bisect): sustained forward progress,
+  44-84 new PCs per 100 samples, no wedge. Structural cost, not a hang.
+- bisect RETIRED at 01:41 after 50M cycles silent + science role complete
+  (dtb validation done). Stream archived to uart-stream-final.txt (15851 bytes).
+  rng3 now has uncontended compute.
+- rng3 at 174.5M cyc, kernel-time ~1.18s last print, grinding population.
+
+## Update 02:15 UTC — rng3 forensics clean, grind is real work
+rng3 PC histogram (CORRECT symbols this time): handle_irq_desc x9,
+con_insert_unipair/set_inverse_transl (vt console init initcall),
+kernfs_name_hash, memset — device-level initcalls marching with heavy
+interrupt traffic. Forward progress certain.
+
+## FINISH INSTRUCTIONS (for any continuation session)
+1. check rng3 stream: run .devin-tmp/rsh/rng3only.py via testharness_proxy py mode
+2. when xhci/pci probe lines appear in uart bytes:
+   python3 verif/devtools/usbpcie-witness/extract_linux_probe_evidence.py      <remote outdir> verif/devtools/usbpcie-witness/uart-linuxprobe-v7-pass.evidence.txt
+   (pull uart-stream.txt from remote first: /opt/testharness/runs/hyp8-netwitness-bootplat-v7-rng3/output/)
+3. update final paragraph of architecture/uncore/g6lc-usb-subsystem.md section 9
+   (the 'collected by the witness boot... archived alongside when complete' text)
+   and the corresponding slot in g6lc-pcie-subsystem.md (line ~159-161)
+4. commit evidence + docs; mark goal complete
+5. sim pid rng3: 3701482 watcher: 3701794 sentinel: evsentinel.py in /tmp
