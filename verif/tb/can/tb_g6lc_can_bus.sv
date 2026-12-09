@@ -1,10 +1,10 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: MIT
 //
-// Two-node wired-AND bus bench. Validates what loopback cannot: the ACK
-// path (a frame is only completed when the *other* node pulls the ACK
-// slot dominant), cross-node frame integrity for standard/extended/RTR
-// frames, and inter-frame spacing on a shared medium.
+// Two-node wired-AND bus bench over the PeliCAN ABI. Validates the ACK
+// path, cross-node frame integrity for standard/extended/RTR frames,
+// and inter-frame spacing on a shared medium — the operations a stock
+// SocketCAN driver performs.
 
 module tb_g6lc_can_bus;
   logic clk = 0;
@@ -13,13 +13,12 @@ module tb_g6lc_can_bus;
 
   always #5 clk = ~clk;
 
-  // wired-AND bus: recessive unless any node pulls dominant
   logic txa, txb;
   wire bus = txa & txb;
 
   logic reqa = 0, wea = 0, reqb = 0, web = 0;
   logic [7:0] addra = 0, addrb = 0;
-  logic [31:0] wda = 0, rda, wdb = 0, rdb;
+  logic [7:0] wda = 0, rda, wdb = 0, rdb;
 
   g6lc_can nodea(
     .clk_i(clk), .rst_ni(rst_n),
@@ -34,19 +33,19 @@ module tb_g6lc_can_bus;
     .can_rx_i(bus), .can_tx_o(txb), .irq_o()
   );
 
-  task automatic wa(input logic [7:0] a, input logic [31:0] d);
+  task automatic wa(input logic [7:0] a, input logic [7:0] d);
     begin @(negedge clk); reqa = 1; wea = 1; addra = a; wda = d;
           @(negedge clk); reqa = 0; wea = 0; end
   endtask
-  task automatic wb(input logic [7:0] a, input logic [31:0] d);
+  task automatic wbtsk(input logic [7:0] a, input logic [7:0] d);
     begin @(negedge clk); reqb = 1; web = 1; addrb = a; wdb = d;
           @(negedge clk); reqb = 0; web = 0; end
   endtask
-  task automatic ra(input logic [7:0] a, output logic [31:0] d);
+  task automatic ra(input logic [7:0] a, output logic [7:0] d);
     begin @(negedge clk); reqa = 1; wea = 0; addra = a; #1 d = rda;
           @(negedge clk); reqa = 0; end
   endtask
-  task automatic rb(input logic [7:0] a, output logic [31:0] d);
+  task automatic rbtsk(input logic [7:0] a, output logic [7:0] d);
     begin @(negedge clk); reqb = 1; web = 0; addrb = a; #1 d = rdb;
           @(negedge clk); reqb = 0; end
   endtask
@@ -54,79 +53,98 @@ module tb_g6lc_can_bus;
   task automatic cfg_node(input logic is_a);
     begin
       if (is_a) begin
-        wa(8'h08, {17'd0, 3'd1, 4'd3, 8'd1});
-        wa(8'h00, 32'h1);   // enable, no loopback
+        wa(8'd6, 8'h01);
+        wa(8'd7, {1'b0, 3'd1, 4'd3});
+        wa(8'd20, 8'hff); wa(8'd21, 8'hff); wa(8'd22, 8'hff); wa(8'd23, 8'hff);
+        wa(8'd0, 8'h0);
       end else begin
-        wb(8'h08, {17'd0, 3'd1, 4'd3, 8'd1});
-        wb(8'h00, 32'h1);
+        wbtsk(8'd6, 8'h01);
+        wbtsk(8'd7, {1'b0, 3'd1, 4'd3});
+        wbtsk(8'd20, 8'hff); wbtsk(8'd21, 8'hff); wbtsk(8'd22, 8'hff); wbtsk(8'd23, 8'hff);
+        wbtsk(8'd0, 8'h0);
       end
     end
   endtask
 
-  // arm a transmission on node A
   task automatic tx_a(input logic [28:0] id, input logic ide, input logic rtr,
                       input logic [3:0] dlc, input logic [63:0] data);
-    logic [31:0] st;
+    logic [7:0] sr;
     int tmo;
     begin
-      wa(8'h10, {3'd0, id});
-      wa(8'h14, {24'd0, dlc, 2'd0, rtr, ide});
-      wa(8'h18, data[63:32]);
-      wa(8'h1c, data[31:0]);
-      wa(8'h20, 32'd1);
-      // wait busy then done
-      tmo = 0; st = 0;
-      while (!st[0] && tmo < 3000) begin ra(8'h04, st); tmo++; end
+      wa(8'd16, {ide, rtr, 2'b0, dlc});
+      if (!ide) begin
+        wa(8'd17, id[10:3]);
+        wa(8'd18, {id[2:0], 5'b0});
+        for (int i = 0; i < dlc && i < 8; i++) wa(8'd19 + i, data[8*(8-i)-1 -: 8]);
+      end else begin
+        wa(8'd17, id[28:21]);
+        wa(8'd18, id[20:13]);
+        wa(8'd19, id[12:5]);
+        wa(8'd20, {id[4:0], 3'b0});
+        for (int i = 0; i < dlc && i < 8; i++) wa(8'd21 + i, data[8*(8-i)-1 -: 8]);
+      end
+      wa(8'd1, 8'h1);
+      tmo = 0; sr = 0;
+      while (!sr[5] && tmo < 3000) begin ra(8'd2, sr); tmo++; end
       tmo = 0;
-      while (st[0] && tmo < 3000) begin ra(8'h04, st); tmo++; end
+      while (sr[5] && tmo < 3000) begin ra(8'd2, sr); tmo++; end
       if (tmo >= 3000) begin
-        $display("FAIL tx_a timeout");
-        errors++;
+        $display("FAIL tx_a timeout"); errors++;
       end
     end
   endtask
 
   task automatic expect_b(input logic [28:0] id, input logic ide, input logic rtr,
                           input logic [3:0] dlc, input logic [63:0] data);
-    logic [31:0] rxid, rxfmt, d0, d1, irqst;
+    logic [7:0] fi, bb, ir;
+    logic [28:0] gotid;
+    logic [63:0] gotdat;
     int tmo;
     begin
-      // wait for rx available irq bit0
-      tmo = 0; irqst = 0;
-      while (!irqst[0] && tmo < 2000) begin rb(8'h0c, irqst); tmo++; end
-      if (tmo >= 2000) begin
-        $display("FAIL nodeb no rx frame");
-        errors++;
+      tmo = 0; ir = 0;
+      while (!ir[0] && tmo < 2000) begin rbtsk(8'd3, ir); tmo++; end
+      if (!ir[0]) begin
+        $display("FAIL nodeb no rx irq"); errors++;
       end else begin
-        rb(8'h24, rxid);
-        rb(8'h28, rxfmt);
-        rb(8'h2c, d0);
-        rb(8'h30, d1);
-        if (rxid[28:0] !== id) begin
-          $display("FAIL B rx id %x exp %x", rxid[28:0], id); errors++;
+        gotid = 0; gotdat = 0;
+        rbtsk(8'd16, fi);
+        if (fi[7] !== ide || fi[6] !== rtr || fi[3:0] !== dlc) begin
+          $display("FAIL B fi %x exp ide%b rtr%b dlc%x", fi, ide, rtr, dlc); errors++;
         end
-        if (rxfmt[0] !== ide || rxfmt[1] !== rtr || rxfmt[7:4] !== dlc) begin
-          $display("FAIL B rx fmt %x exp ide%b rtr%b dlc%x", rxfmt, ide, rtr, dlc); errors++;
+        if (!ide) begin
+          rbtsk(8'd17, bb); gotid[10:3] = bb;
+          rbtsk(8'd18, bb); gotid[2:0] = bb[7:5];
+          for (int i = 0; i < dlc && i < 8; i++) begin
+            rbtsk(8'd19 + i, bb); gotdat[8*(8-i)-1 -: 8] = bb;
+          end
+        end else begin
+          rbtsk(8'd17, bb); gotid[28:21] = bb;
+          rbtsk(8'd18, bb); gotid[20:13] = bb;
+          rbtsk(8'd19, bb); gotid[12:5] = bb;
+          rbtsk(8'd20, bb); gotid[4:0] = bb[7:3];
+          for (int i = 0; i < dlc && i < 8; i++) begin
+            rbtsk(8'd21 + i, bb); gotdat[8*(8-i)-1 -: 8] = bb;
+          end
         end
-        if (dlc != 0 && dlc <= 8 && ({d0,d1} >> ((8-dlc)*8)) !== (data >> ((8-dlc)*8))) begin
-          $display("FAIL B rx data %x%x exp %x", d0, d1, data); errors++;
+        if (gotid !== id) begin
+          $display("FAIL B id %x exp %x", gotid, id); errors++;
         end
-        wb(8'h34, 32'd1);  // pop
-        wb(8'h0c, 32'h1);  // clear irq bit0
+        if (dlc != 0 && (gotdat >> ((8-dlc)*8)) !== (data >> ((8-dlc)*8))) begin
+          $display("FAIL B data %x exp %x", gotdat, data); errors++;
+        end
+        wbtsk(8'd1, 8'h4);
       end
     end
   endtask
 
-  // count tx error events on node a: ack errors would show as err irq bit2
   task automatic check_no_err_a(input string tag);
-    logic [31:0] irqst;
+    logic [7:0] ir;
     begin
-      ra(8'h0c, irqst);
-      if (irqst[2]) begin
-        $display("FAIL %s: node a error event, irqst=%x", tag, irqst);
+      ra(8'd3, ir);
+      if (ir[7] || ir[2]) begin
+        $display("FAIL %s: nodea error ir=%x", tag, ir);
         errors++;
       end
-      wa(8'h0c, 32'h7); // clear low irq bits
     end
   endtask
 
@@ -138,19 +156,16 @@ module tb_g6lc_can_bus;
     cfg_node(1'b0);
     repeat (20) @(negedge clk);
 
-    // A -> B: standard 8-byte data frame; B must ack or A nacks
     tx_a(29'h321, 1'b0, 1'b0, 4'd8, 64'h0102030405060708);
     repeat (30) @(negedge clk);
     expect_b(29'h321, 1'b0, 1'b0, 4'd8, 64'h0102030405060708);
     check_no_err_a("std8");
 
-    // A -> B: extended frame
     tx_a(29'h00AB1234, 1'b1, 1'b0, 4'd3, 64'hA1B2C30000000000);
     repeat (30) @(negedge clk);
     expect_b(29'h00AB1234, 1'b1, 1'b0, 4'd3, 64'hA1B2C30000000000);
     check_no_err_a("ext3");
 
-    // A -> B: remote frame (rtr, no data)
     tx_a(29'h100, 1'b0, 1'b1, 4'd0, 64'd0);
     repeat (30) @(negedge clk);
     expect_b(29'h100, 1'b0, 1'b1, 4'd0, 64'd0);

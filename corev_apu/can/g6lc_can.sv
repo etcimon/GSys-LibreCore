@@ -15,6 +15,10 @@
 // flag. The loopback and listen-only modes fold in at this one point,
 // so the leaves never branch on them beyond the documented ack rules.
 //
+// The host window is the SJA1000 PeliCAN byte map: stock Linux
+// SocketCAN (nxp,sja1000 binding) operates the controller without any
+// custom driver. See architecture/uncore/g6lc-can-controller.md.
+//
 // Validation scope note: synchronous isolated benches share one time
 // base across all nodes; the hard-sync simplification in g6lc_can_btl
 // is invisible there. Production asynchronous operation requires the
@@ -27,8 +31,8 @@ module g6lc_can (
     input  logic        reg_req_i,
     input  logic        reg_we_i,
     input  logic [7:0]  reg_addr_i,
-    input  logic [31:0] reg_wdata_i,
-    output logic [31:0] reg_rdata_o,
+    input  logic [7:0]  reg_wdata_i,
+    output logic [7:0]  reg_rdata_o,
     // bus pins: wired-AND physical layer, recessive = 1
     input  logic        can_rx_i,
     output logic        can_tx_o,
@@ -62,7 +66,7 @@ module g6lc_can (
   logic        tx_ide, tx_rtr;
   logic [3:0]  tx_dlc;
   logic [63:0] tx_data;
-  logic        rx_ovf, errsig;
+  logic        errsig;
 
   assign errsig = teardown;
 
@@ -162,7 +166,7 @@ module g6lc_can (
     .busoff_o(busoff)
   );
 
-  g6lc_can_regs u_regs (
+  g6lc_can_pelican u_regs (
     .clk_i, .rst_ni,
     .req_i(reg_req_i),
     .we_i(reg_we_i),
@@ -179,6 +183,7 @@ module g6lc_can (
     .tx_busy_i(tx_busy),
     .tx_done_i(tx_done),
     .tx_nack_i(tx_nack),
+    .tx_arblost_i(tx_arblost),
     .tx_id_o(tx_id),
     .tx_ide_o(tx_ide),
     .tx_rtr_o(tx_rtr),
@@ -190,7 +195,6 @@ module g6lc_can (
     .rx_rtr_i(rx_rtr),
     .rx_dlc_i(rx_dlc),
     .rx_data_i(rx_data),
-    .rx_ovf_o(rx_ovf),
     .rx_inframe_i(rx_inframe),
     .passive_i(passive),
     .busoff_i(busoff),
