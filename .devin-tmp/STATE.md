@@ -272,3 +272,11 @@ bootplat-v7-rng5b) carries BOTH the section and a proper 4th LOAD phdr at
 correctly after objcopy rewrite — note objcopy DROPS manual phdrs, patch must
 be reapplied after any objcopy operation). Watcher pid 62159. Verdict timing:
 handoff ~23M, print ~28M, sweep ~60M, unpack verdict ~80M, probes after.
+
+## Update 06:58 UTC — completion chain validated live
+
+complete_linux_evidence.py tested end-to-end against the live rng5b stream:
+remote pull mechanics, extraction, and archival write all work — final capture
+is now literally one command. rng5b boot healthy at 31.8M cycles, kernel
+printing. Probe window ETA ~60-80min of sim time. Default boottag in the
+completion script updated to rng5b.

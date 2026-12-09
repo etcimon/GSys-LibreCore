@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-BOOTTAG = sys.argv[1] if len(sys.argv) > 1 else 'hyp8-netwitness-bootplat-v7-rng5'
+BOOTTAG = sys.argv[1] if len(sys.argv) > 1 else 'hyp8-netwitness-bootplat-v7-rng5b'
 REMOTE_DIR = '/opt/testharness/runs/%s/output' % BOOTTAG
 REPO_WITNESS = 'verif/devtools/usbpcie-witness'
 PROXY = 'verif/regress/remote/testharness_proxy.py'
