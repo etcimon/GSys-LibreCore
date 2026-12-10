@@ -415,6 +415,27 @@ Do not display or copy credential values into logs or repository records. A dire
 proxy invocation may prefer another configured passphrase source, so it is not
 the equivalent route when this specific cache is requested.
 
+### 0.9 Git/index safety (standing workflow rule — incident 2026-12-09)
+
+Commit `37bec08ea` gutted `master`'s tree to ~17 files: during a WSL commit blocked by
+`index.lock` plus a missing ident, the index ended up empty and a selective `git add`
+committed only the intended files — 25,610 tracked files became deletions in one commit,
+pushed to GitHub/GitLab before detection. Rules:
+
+- **Never** run `git rm`/`git rm --cached` (any scope), `git read-tree --empty` or
+  `git read-tree <tree>` "to reset" the index, `git clean -fdx`, `git checkout --orphan`,
+  or delete `.git/index` / `.git/index.lock` by hand.
+- On `index.lock`: find and stop the owning git process (or wait it out); deleting the
+  lock while another git may be mid-write corrupts the index. On ident errors: repo-local
+  `user.name`/`user.email` are configured — do not improvise index workarounds.
+- **Pre-commit sanity check (mandatory):** `git diff --cached --stat | tail -1` must show
+  a plausible file count for the change, and `git ls-files | wc -l` must stay near the
+  tracked total (~25.5k). A staged diff that deletes thousands of files or leaves only a
+  handful is the gutting signature — abort and inspect `git status` before committing.
+- If it recurs: restore with `git read-tree <last-good-commit>` then
+  `git restore --source=<pre-gutting-HEAD> --staged -- <paths>` for the intended files
+  (worktree untouched), as done in `a46b6d02f`.
+
 ---
 
 ## 1. Why this substructure exists (reasoning)
