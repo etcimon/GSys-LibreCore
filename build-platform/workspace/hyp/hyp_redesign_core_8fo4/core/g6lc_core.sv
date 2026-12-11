@@ -1097,7 +1097,7 @@ assign irq_active = irq_i[smt_active_hart];
   logic storamic_pause_gated, storamic_halt_q, storamic_pause_q, storamic_amo_head;
   logic resync_flush_i, resync_squash, resync_squash_nopc, resync_nopc_repc, resync_done;
   logic resync_dack, resync_held, resync_active, resync_commit_step, resync_finish;
-  logic resync_was_setpc_q;
+  logic resync_was_setpc_q, repc_pend_q, repc_pulse;
   logic halt_frontend;
   logic halt_csr_ctrl;
   logic [G6LCCfg.NrHarts-1:0] smt_csr_hart_halt;
@@ -1362,10 +1362,17 @@ assign irq_active = irq_i[smt_active_hart];
       .smt_hart_i         (smt_active_hart),
       // repc: the drained-backend nopc escape covers a core paused before its
       // first commit — its npc is a speculative frontier, not a legal restart
-      // PC. Pulse a one-cycle restore redirect to the boot vector so fetch
-      // resumes at _start instead of executing never-committed fall-through.
-      .smt_restore_i      (smt_pc_restore | resync_nopc_repc),
-      .smt_npc_restore_i  (resync_nopc_repc ? boot_addr_i : smt_npc_restore),
+      // PC. Redirect fetch to the boot vector so it resumes at _start instead
+      // of executing never-committed fall-through. repc_pulse is registered
+      // AND delayed until resync fully releases (resync_held==0): the comb
+      // resync_nopc_repc cone reaches back into fetch-valid/commit state, and
+      // firing the restore while the drain/set_pc_commit tail is still live
+      // coincides two frontend redirects and hits "Active region did not
+      // converge". Arming in WAIT_HEAD, holding through RESYNC_DRAIN, and
+      // pulsing only once the FSM is back in IDLE sequences the boot-vector
+      // restore strictly after the resync tail has drained.
+      .smt_restore_i      (smt_pc_restore | repc_pulse),
+      .smt_npc_restore_i  (repc_pulse ? boot_addr_i : smt_npc_restore),
       .npc_q_o            (smt_npc_live),
       .fetch_frontier_pc_o(smt_fetch_frontier),
       .queue_oldest_valid_o(smt_queue_oldest_valid),
@@ -4224,6 +4231,9 @@ assign irq_active = irq_i[smt_active_hart];
   // instead. The WFI/quiesce leg keeps the plain nopc resume-at-npc.
   assign resync_nopc_repc = resync_squash_nopc &&
                             !(halt_csr_ctrl || smt_quiesce);
+  // Armed on the WAIT_HEAD done cycle, held through RESYNC_DRAIN, released
+  // as a single-cycle pulse once the FSM returns to IDLE.
+  assign repc_pulse = repc_pend_q && !resync_held;
   assign resync_done        = resync_squash || resync_squash_nopc;
   assign resync_active      = resync_done || (storamic_resync_state_q == RESYNC_DRAIN);
   assign resync_commit_step = resync_squash ||
@@ -4238,7 +4248,10 @@ assign irq_active = irq_i[smt_active_hart];
       storamic_drained_o      <= 1'b0;
       storamic_resync_state_q <= RESYNC_IDLE;
       resync_was_setpc_q      <= 1'b0;
+      repc_pend_q             <= 1'b0;
     end else begin
+      repc_pend_q <= (storamic_resync_state_q == RESYNC_WAIT_HEAD) ? resync_nopc_repc
+                   : resync_held ? repc_pend_q : 1'b0;
       unique case (storamic_resync_state_q)
         RESYNC_IDLE: begin
           resync_was_setpc_q <= 1'b0;
