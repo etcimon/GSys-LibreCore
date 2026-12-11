@@ -121,6 +121,15 @@ module wt_dcache_wbuffer
     input logic wr_cl_vld_i,
     input logic [DCACHE_CL_IDX_WIDTH-1:0] wr_cl_idx_i,
     input logic wr_cl_inv_i,  // cacheline write is an invalidation; no valid bits installed
+    // Refill view of the cacheline write for the stale-way guard: the tag and
+    // target-way one-hot of a line install (wr_cl_inv_i == 0). The leg/ACK
+    // write latches its hit way at tag-check time and commits the array write
+    // cycles later; a refill that evicts that way with a different tag must
+    // suppress the write — the store's bytes already reached memory via TX
+    // and the L1 line now belongs to another address (same contract as the
+    // invalidate path's tx_stat.inv / rtrn_inv, extended to wr_cl_vld_i).
+    input logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] wr_cl_tag_i,
+    input logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] wr_cl_we_i,
     // in-flight MSHR refill (same-index wait contract for the fixup
     // tag-miss retry — see FIXUP_CHECK below)
     input logic mshr_vld_i,
@@ -542,6 +551,22 @@ module wt_dcache_wbuffer
 
   logic wr_cl_vld_q, wr_cl_vld_d;
   logic [DCACHE_CL_IDX_WIDTH-1:0] wr_cl_idx_q, wr_cl_idx_d;
+  // Registered refill payload for the stale-way guard: wr_cl_refill_q marks
+  // that the previous cycle was a line install (vld && !inv); tag/we ride
+  // beside wr_cl_idx_q so a latch->offer eviction is still visible at the
+  // commit cycle.
+  logic wr_cl_refill_q;
+  logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] wr_cl_tag_q;
+  logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] wr_cl_we_q;
+  // Stale-way guard view of the in-flight leg write: the paddr fields and
+  // conflict verdict used to suppress wr_req_o when a refill evicted the
+  // latched hit way.
+  logic [DCACHE_CL_IDX_WIDTH-1:0]      leg_pidx_q;
+  logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] leg_ptag_q;
+  logic leg_stale_wr;
+  logic [DCACHE_CL_IDX_WIDTH-1:0]      chk_pidx;
+  logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] chk_ptag;
+  logic check_stale_wr;
 
   logic ack_wr_active;
   logic ack_wr_sel, ack_wr_lost;
@@ -627,6 +652,10 @@ module wt_dcache_wbuffer
   // controller, so reading it would pull that cone into the grant.
   logic                       fixup_wr_pend;
   logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] fixup_wr_oh;
+  // Eviction-by-refill verdict for the deferred fixup write: the latched
+  // way (fixup_hit_oh_q) no longer holds the entry's tag. Computed inside
+  // gen_fixup_queue where the entry's paddr slices are visible.
+  logic                       fixup_stale_wr;
   logic [DCACHE_CL_IDX_WIDTH-1:0]      fixup_wr_idx;
   logic [G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] fixup_wr_off;
   logic [G6LCCfg.XLEN-1:0]             fixup_wr_data;
@@ -659,6 +688,7 @@ module wt_dcache_wbuffer
       assign fixup_wr_req         = 1'b0;
       assign fixup_wr_pend        = 1'b0;
       assign fixup_wr_oh          = '0;
+      assign fixup_stale_wr       = 1'b0;
       assign fixup_wr_idx         = '0;
       assign fixup_wr_off         = '0;
       assign fixup_wr_data        = '0;
@@ -930,6 +960,25 @@ module wt_dcache_wbuffer
       assign refill_hit_d = (wr_cl_vld_d && (wr_cl_idx_d == paddr_cl_idx)) ||
                             (wr_cl_vld_q && (wr_cl_idx_q == paddr_cl_idx));
 
+      // Eviction-by-refill guard for the deferred fixup write — the same
+      // defect class as leg_stale_wr. fixup_hit_oh_q is the way latched at
+      // tag-check and held until FIXUP_RETIRE; a different-tag refill into
+      // {paddr_cl_idx, that way} first leaves the retire write pointing at
+      // a foreign line. fixup_wr_pend qualifies the check to the entry
+      // actually offering the write (a not-yet-checked queued entry has no
+      // valid latched way). The live stage covers the offer cycle, the
+      // registered stage the latch->offer cycle; same-tag re-installs stay
+      // writable. On a hit p_fixup_ctrl dead-marks the entry and p_wr_data
+      // masks wr_req_o, so no ack returns and the slot pops through the
+      // dead path — the array write is correctly skipped.
+      assign fixup_stale_wr = fixup_wr_pend &&
+          (((wr_cl_vld_i && !wr_cl_inv_i) &&
+            (wr_cl_idx_i == paddr_cl_idx) && (|(wr_cl_we_i & fixup_hit_oh_q)) &&
+            (wr_cl_tag_i != paddr_tag)) ||
+           (wr_cl_refill_q &&
+            (wr_cl_idx_q == paddr_cl_idx) && (|(wr_cl_we_q & fixup_hit_oh_q)) &&
+            (wr_cl_tag_q != paddr_tag)));
+
       // Tag-read interface.  The queue reads only when the wbuffer has no tag
       // check of its own in flight and the current entry is not blocked by a
       // refill.  fixup_rd_req_o below is ORed with the wbuffer rd_req_o.
@@ -1102,6 +1151,17 @@ module wt_dcache_wbuffer
           if (fixup_bypass_valid_q &&
               fixup_bypass_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == wr_cl_idx_i)
             fixup_bypass_d.be = '0;
+        end
+
+        // Eviction-by-refill: the active entry's latched way now holds a
+        // different tag, so its deferred write would land in a foreign
+        // line. Dead-mark it through the same path an invalidate uses —
+        // RETIRE drops it without touching the write port and PEND pops
+        // it. fixup_stale_wr already requires fixup_wr_pend, so only the
+        // entry offering the write is killed.
+        if (fixup_stale_wr) begin
+          if (fixup_sel_bypass_q) fixup_bypass_d.be = '0;
+          else                    fixup_d[fixup_head].be = '0;
         end
 
         // T47: a younger store accepted into the wbuffer for a word that still
@@ -1648,7 +1708,7 @@ module wt_dcache_wbuffer
       wr_off_o     = leg_paddr_q[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
       wr_data_o    = leg_data_q;
       wr_user_o    = leg_user_q;
-      wr_req_o     = leg_l1_oh_q;
+      wr_req_o     = leg_stale_wr ? '0 : leg_l1_oh_q;
     end
     if (!check_wr && fixup_wr_pend) begin
       wr_data_be_o = fixup_wr_data_be;
@@ -1656,7 +1716,7 @@ module wt_dcache_wbuffer
       wr_off_o     = fixup_wr_off;
       wr_data_o    = fixup_wr_data;
       wr_user_o    = fixup_wr_user;
-      wr_req_o     = fixup_wr_oh;
+      wr_req_o     = fixup_stale_wr ? '0 : fixup_wr_oh;
     end
     if (check_wr) begin
       wr_data_be_o = wbuffer_q[check_ptr_q1].valid;
@@ -1664,7 +1724,7 @@ module wt_dcache_wbuffer
       wr_off_o     = wr_paddr_check[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
       wr_data_o    = wbuffer_q[check_ptr_q1].data;
       wr_user_o    = wbuffer_q[check_ptr_q1].user;
-      wr_req_o     = rd_hit_oh_q;
+      wr_req_o     = check_stale_wr ? '0 : rd_hit_oh_q;
     end
   end
 
@@ -1915,6 +1975,42 @@ module wt_dcache_wbuffer
 
   assign wr_cl_vld_d = wr_cl_vld_i;
   assign wr_cl_idx_d = wr_cl_idx_i;
+
+  // Eviction-by-refill guard for the registered ACK write. leg_paddr_q /
+  // leg_l1_oh_q are the way+address captured at the leg decision and held
+  // until wr_ack; a refill committing a different tag into that
+  // {index,way} first leaves this write pointing at a foreign line. The
+  // live stage covers the offer cycle, the registered stage the
+  // latch->offer cycle; same-tag re-installs stay writable. On a hit the
+  // write is masked to '0 so no ack returns, ack_wr_lost retries, and the
+  // cleared `checked` (inval_hit already fired on this refill) drops the
+  // leg to the fire/drop path — the array write is correctly skipped.
+  assign leg_pidx_q = leg_paddr_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+  assign leg_ptag_q = leg_paddr_q[G6LCCfg.DCACHE_INDEX_WIDTH+G6LCCfg.DCACHE_TAG_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
+  assign leg_stale_wr =
+      ((wr_cl_vld_i && !wr_cl_inv_i) &&
+       (wr_cl_idx_i == leg_pidx_q) && (|(wr_cl_we_i & leg_l1_oh_q)) &&
+       (wr_cl_tag_i != leg_ptag_q)) ||
+      (wr_cl_refill_q &&
+       (wr_cl_idx_q == leg_pidx_q) && (|(wr_cl_we_q & leg_l1_oh_q)) &&
+       (wr_cl_tag_q != leg_ptag_q));
+
+  // Same eviction-by-refill guard for the check_wr arm: rd_hit_oh_q is
+  // the way the tag check hit for wbuffer_q[check_ptr_q1].wtag, held
+  // until the check_en_q1 write pulse. A different-tag refill into that
+  // {index,way} first makes the check write foreign data. chk_hit is a
+  // single-cycle pulse, so masking wr_req_o simply drops the write —
+  // correct, because the evicted line no longer needs the L1 update (the
+  // store's bytes still reach memory through the TX path).
+  assign chk_pidx = wr_paddr_check[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+  assign chk_ptag = wr_paddr_check[G6LCCfg.DCACHE_INDEX_WIDTH+G6LCCfg.DCACHE_TAG_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
+  assign check_stale_wr =
+      ((wr_cl_vld_i && !wr_cl_inv_i) &&
+       (wr_cl_idx_i == chk_pidx) && (|(wr_cl_we_i & rd_hit_oh_q)) &&
+       (wr_cl_tag_i != chk_ptag)) ||
+      (wr_cl_refill_q &&
+       (wr_cl_idx_q == chk_pidx) && (|(wr_cl_we_q & rd_hit_oh_q)) &&
+       (wr_cl_tag_q != chk_ptag));
 
   for (genvar k = 0; k < G6LCCfg.WtDcacheWbufDepth; k++) begin : gen_flags
     // only for debug, will be pruned
@@ -2452,6 +2548,9 @@ module wt_dcache_wbuffer
       rd_hit_oh_q  <= '0;
       wr_cl_vld_q  <= '0;
       wr_cl_idx_q  <= '0;
+      wr_cl_refill_q <= '0;
+      wr_cl_tag_q  <= '0;
+      wr_cl_we_q   <= '0;
       void_keep_q  <= '0;
     end else begin
       wbuffer_q    <= wbuffer_d;
@@ -2475,8 +2574,41 @@ module wt_dcache_wbuffer
       rd_hit_oh_q  <= rd_hit_oh_d;
       wr_cl_vld_q  <= wr_cl_vld_d;
       wr_cl_idx_q  <= wr_cl_idx_d;
+      wr_cl_refill_q <= wr_cl_vld_d && !wr_cl_inv_i;
+      wr_cl_tag_q  <= wr_cl_tag_i;
+      wr_cl_we_q   <= wr_cl_we_i;
     end
   end
+
+  //pragma translate_off
+  // NI-activity probe: log every ni_inside (not_ni_o=0) rising/falling edge so
+  // the NI-load livelock's store-pressure duty cycle is visible. A stuck
+  // ni_pending shows as one unbounded NI+; bursty MMIO traffic shows many
+  // short NI+/NI- pairs. Capped to avoid log flood.
+  logic        ni_q;
+  logic [15:0] ni_hi_cnt, ni_log_cnt;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_phantom
+    if (!rst_ni) begin
+      ni_q <= 1'b0; ni_hi_cnt <= '0; ni_log_cnt <= '0;
+    end else begin
+      if (ni_inside) begin
+        if (ni_hi_cnt != 16'hffff) ni_hi_cnt <= ni_hi_cnt + 16'd1;
+      end else begin
+        ni_hi_cnt <= '0;
+      end
+      if (ni_inside & ~ni_q) begin
+        if (ni_log_cnt < 16'd600)
+          $display("[phni] t=%0t NI+ not_ni=%b empty=%b", $time, not_ni_o, empty_o);
+        ni_log_cnt <= ni_log_cnt + 16'd1;
+      end else if (~ni_inside & ni_q) begin
+        if (ni_log_cnt < 16'd600)
+          $display("[phni] t=%0t NI- dur=%0d", $time, ni_hi_cnt);
+        ni_log_cnt <= ni_log_cnt + 16'd1;
+      end
+      ni_q <= ni_inside;
+    end
+  end
+  //pragma translate_on
 
 
   ///////////////////////////////////////////////////////

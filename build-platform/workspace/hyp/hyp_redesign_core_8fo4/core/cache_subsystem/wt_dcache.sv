@@ -78,7 +78,10 @@ module wt_dcache
     input  dcache_rtrn_t mem_rtrn_i,
     output logic         mem_data_req_o,
     input  logic         mem_data_ack_i,
-    output dcache_req_t  mem_data_o
+    output dcache_req_t  mem_data_o,
+
+    // debug: per-port controller FSM state (hang dumps, sim observability)
+    output logic [NumPorts-1:0][3:0] dbg_ctrl_st_o
 );
 
   localparam DCACHE_CL_IDX_WIDTH = $clog2(G6LCCfg.DCACHE_NUM_WORDS);
@@ -326,7 +329,8 @@ assign rd_prio[k] = 1'b1;
           .rd_user_i      (rd_user),
           .rd_vld_bits_i  (rd_vld_bits),
           .rd_hit_oh_i    (rd_hit_oh),
-          .wbuffer_fwd_hit_i(wbuffer_fwd_hit)
+          .wbuffer_fwd_hit_i(wbuffer_fwd_hit),
+          .dbg_st_o       (dbg_ctrl_st_o[k])
       );
     end else begin
       assign rd_prio[k] = 1'b0;
@@ -346,6 +350,7 @@ assign rd_prio[k] = 1'b1;
       assign rd_off[k] = {{G6LCCfg.DCACHE_OFFSET_WIDTH} {1'b0}};
       assign rd_req[k] = 1'b0;
       assign rd_tag_only[k] = 1'b0;
+      assign dbg_ctrl_st_o[k] = '0;
     end
   end
 
@@ -355,6 +360,8 @@ assign rd_prio[k] = 1'b1;
 
   // set read port to low priority
   assign rd_prio[NumPorts-1] = 1'b0;
+  // store port is served by the wbuffer (no wt_dcache_ctrl) — tie off debug state
+  assign dbg_ctrl_st_o[NumPorts-1] = '0;
 
   // A cacheline write with way enables but no valid bits is an invalidation
   // (external/self/CAS invalidation or flush); a refill installs vld_bits.
@@ -510,6 +517,8 @@ assign rd_prio[k] = 1'b1;
       .wr_cl_vld_i    (wr_cl_vld),
       .wr_cl_idx_i    (wr_cl_idx),
       .wr_cl_inv_i    (wr_cl_inv),
+      .wr_cl_tag_i    (wr_cl_tag),
+      .wr_cl_we_i     (wr_cl_we),
       // in-flight refill (fixup tag-miss wait/drop contract)
       .mshr_vld_i     (mshr_vld),
       .mshr_cl_idx_i  (mshr_cl_idx),

@@ -736,7 +736,14 @@ class Remote:
         if not rpath:
             die(f"tar fallback cannot parse rsync destination {dst}")
         srcdir = src.rstrip("/\\") or "."
-        tar_cmd = ["tar", "czf", "-", "-C", srcdir, "."]
+        # Windows tar.exe crashes (rc=3221225477) walking the monorepo's
+        # artifact/scratch trees; the rsync whitelist never needed them, so
+        # exclude the same non-source bulk here. Everything else still streams.
+        tar_cmd = ["tar", "czf", "-",
+                   "--exclude=.git", "--exclude=.devin-tmp",
+                   "--exclude=remote-runs*", "--exclude=node_modules",
+                   "--exclude=work-ver*", "--exclude=*.sock",
+                   "-C", srcdir, "."]
         self.vlog("tar fallback: " + " ".join(shlex.quote(c) for c in tar_cmd))
         tar_proc = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE)
         ssh_cmdline = [*SSH_BIN, *self._muxless_opts(), "-T", host,

@@ -310,6 +310,7 @@ module g6lc_ooo_dispatch
   logic [$clog2(G6LCCfg.LsqLoadEntries+1)-1:0] ld_free;
   logic [$clog2(G6LCCfg.LsqStoreEntries+1)-1:0] st_free;
   logic store_pend, stl_fwd, stl_stall, lsq_busy, mem_stall;
+  logic head_ld_unchecked;
   logic [NP-1:0] md_stall_v, md_predict_v, md_predict_early;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] st_live_mask, st_unresolved_mask;
   logic [NH-1:0][G6LCCfg.NR_SB_ENTRIES-1:0] st_hart_mask;
@@ -2131,6 +2132,7 @@ module g6lc_ooo_dispatch
       .mem_violation_id_o (mem_violation_id_o),
       .mem_violation_pc_o (mem_violation_pc),
       .ld_checked_o  (ld_checked_o),
+      .head_ld_unchecked_o(head_ld_unchecked),
       .replay_valid_o(lsq_replay_v),
       .replay_tid_o  (lsq_replay_t)
   );

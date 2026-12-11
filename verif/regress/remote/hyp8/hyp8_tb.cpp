@@ -438,6 +438,9 @@ static const char *verilog_plusargs[] = {
     "storamic_ckpt_report",
     "ckpt_preload_max",
     "g6lc_storamic_mem_trace",
+    // +rsdbg (core/g6lc_core.sv gen_rsdbg_hpd, G6LC_STORAMIC_CKPT): ckpt
+    // release/resync FSM watcher. Same allowlist rule as above.
+    "rsdbg",
     nullptr};
 
 // +mem_poke entries, applied inside the sim loop once main_time reaches cycle.

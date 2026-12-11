@@ -128,6 +128,8 @@ package g6lc_config_pkg;
   // hyp8-mc: HPDCACHE_WT is the validated witness baseline (autopf campaign,
   // closure-mc-hpdautopf-*): the CV-HPDcache WT L1 carries the stride
   // prefetcher the autopf auto-arming drives; legacy WT predates it.
+  // NOTE: ckptmcwt repro builds flip this to WT (origin_supported gate);
+  // remote repo may hold the WT variant until the next sync.
   localparam config_pkg::cache_type_t G6LCConfigDcacheType = config_pkg::HPDCACHE_WT;
 
   localparam G6LCConfigMmuPresent = 1;

@@ -1095,7 +1095,7 @@ assign irq_active = irq_i[smt_active_hart];
   logic halt_ctrl;
   // Storamic C4/C5/W2/W4 pause/drain + counted-drain-aware resync signals.
   logic storamic_pause_gated, storamic_halt_q, storamic_pause_q, storamic_amo_head;
-  logic resync_flush_i, resync_squash, resync_squash_nopc, resync_done;
+  logic resync_flush_i, resync_squash, resync_squash_nopc, resync_nopc_repc, resync_done;
   logic resync_dack, resync_held, resync_active, resync_commit_step, resync_finish;
   logic resync_was_setpc_q;
   logic halt_frontend;
@@ -1145,6 +1145,12 @@ assign irq_active = irq_i[smt_active_hart];
   dcache_req_o_t [1:0] dcache_req_ports_cache_acc;
   logic dcache_commit_wbuffer_empty;
   logic dcache_commit_wbuffer_not_ni;
+  // Storamic ckpt drain: all stores reached memory. WT is covered by
+  // dcache_commit_wbuffer_empty inside no_st_pending_commit; HPDCACHE needs
+  // the replay-table term as well (stores parked in rtab are invisible to
+  // wbuffer_empty_o). Tied 1 on non-HPDCACHE generates (origin_supported
+  // keeps those configs out of the pause path anyway).
+  logic dcache_ckpt_stores_quiet;
   logic dcache_pm_void_ack;
   logic dcache_pm_fixup_write;
   logic dcache_pm_fixup_inval;
@@ -1354,8 +1360,12 @@ assign irq_active = irq_i[smt_active_hart];
       .set_debug_pc_i     (set_debug_pc),
       .debug_mode_i       (debug_mode),
       .smt_hart_i         (smt_active_hart),
-      .smt_restore_i      (smt_pc_restore),
-      .smt_npc_restore_i  (smt_npc_restore),
+      // repc: the drained-backend nopc escape covers a core paused before its
+      // first commit — its npc is a speculative frontier, not a legal restart
+      // PC. Pulse a one-cycle restore redirect to the boot vector so fetch
+      // resumes at _start instead of executing never-committed fall-through.
+      .smt_restore_i      (smt_pc_restore | resync_nopc_repc),
+      .smt_npc_restore_i  (resync_nopc_repc ? boot_addr_i : smt_npc_restore),
       .npc_q_o            (smt_npc_live),
       .fetch_frontier_pc_o(smt_fetch_frontier),
       .queue_oldest_valid_o(smt_queue_oldest_valid),
@@ -2949,7 +2959,7 @@ assign irq_active = irq_i[smt_active_hart];
                    ex_stage_i.lsu_i.i_load_unit.req_port_i.data_rvalid,
                    ex_stage_i.lsu_i.i_load_unit.dcache_wbuffer_not_ni_i, ex_stage_i.lsu_i.i_load_unit.page_offset_matches_i,
                    ex_stage_i.lsu_i.i_load_unit.store_buffer_empty_i, ex_stage_i.lsu_i.i_load_unit.no_st_pending_i);
-          $display("[hang] D$ ld-port: rd_req=%b rd_ack=%b miss_req=%b miss_ack=%b miss_nc=%b miss_replay=%b miss_rtrn=%b wbuf_fwd_hit=%b wr_cl_vld=%b | ptw rd_req=%b miss_req=%b | missunit st=%0d mshr_vld=%b mshr_paddr=%h cnt=%0d | wbuf valid=%h empty=%b not_ni=%b tx_vld=%h | adp rvld=%b d1st=%b sinv=%b",
+          $display("[hang] D$ ld-port: rd_req=%b rd_ack=%b miss_req=%b miss_ack=%b miss_nc=%b miss_replay=%b miss_rtrn=%b wbuf_fwd_hit=%b wr_cl_vld=%b | ptw rd_req=%b miss_req=%b | missunit st=%0d mshr_vld=%b mshr_paddr=%h cnt=%0d | wbuf valid=%h empty=%b not_ni=%b tx_vld=%h | adp rvld=%b d1st=%b sinv=%b | cst=%0d",
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.rd_req[1],
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.rd_ack[1],
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[1],
@@ -2971,7 +2981,78 @@ assign irq_active = irq_i[smt_active_hart];
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_wbuffer.tx_vld_o,
                    gen_cache_wt.i_cache_subsystem.i_adapter.dcache_rtrn_vld_q,
                    gen_cache_wt.i_cache_subsystem.i_adapter.dcache_first_q,
-                   gen_cache_wt.i_cache_subsystem.i_adapter.self_inval_pend_q);
+                   gen_cache_wt.i_cache_subsystem.i_adapter.self_inval_pend_q,
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.dbg_ctrl_st_o[1]);
+          // hyp8 hang anatomy: all four D$ port controllers + the full
+          // bypass FIFO + load-buffer publish pipeline. Localises whether
+          // the wedge is a lost miss-return on a non-ld port, a bypass
+          // head that cannot complete, or a publish gate (pend/ldbuf).
+          $display("[hang] D$ ports: cst=%b | p0 req/ack/nc/rtrn=%b/%b/%b/%b paddr=%h id=%0d | p1 %b/%b/%b/%b paddr=%h id=%0d | p2 %b/%b/%b/%b paddr=%h id=%0d | p3 %b/%b/%b/%b paddr=%h id=%0d",
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.dbg_ctrl_st_o,
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_ack[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_nc[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_rtrn_vld[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_paddr[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_id[0],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_ack[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_nc[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_rtrn_vld[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_paddr[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_id[1],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_ack[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_nc[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_rtrn_vld[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_paddr[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_id[2],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[3],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_ack[3],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_nc[3],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_rtrn_vld[3],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_paddr[3],
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_id[3]);
+          $display("[hang] bypass: cnt=%0d rp=%0d wp=%0d | q0 v=%b fu=%0d tid=%0d sm=%b | q1 v=%b fu=%0d tid=%0d sm=%b | q2 v=%b fu=%0d tid=%0d sm=%b | q3 v=%b fu=%0d tid=%0d sm=%b | head v=%b fu=%0d tid=%0d | ldbuf v=%b cnt? pend=%0d ldbuf_q tid=%h,%h,%h,%h",
+                   ex_stage_i.lsu_i.lsu_bypass_i.status_cnt_q,
+                   ex_stage_i.lsu_i.lsu_bypass_i.read_pointer_q,
+                   ex_stage_i.lsu_i.lsu_bypass_i.write_pointer_q,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[0].valid,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[0].fu,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[0].trans_id,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[0].is_speculative_load_miss,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[1].valid,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[1].fu,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[1].trans_id,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[1].is_speculative_load_miss,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[2].valid,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[2].fu,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[2].trans_id,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[2].is_speculative_load_miss,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[3].valid,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[3].fu,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[3].trans_id,
+                   ex_stage_i.lsu_i.lsu_bypass_i.mem_q[3].is_speculative_load_miss,
+                   ex_stage_i.lsu_i.lsu_bypass_i.head_q.valid,
+                   ex_stage_i.lsu_i.lsu_bypass_i.head_q.fu,
+                   ex_stage_i.lsu_i.lsu_bypass_i.head_q.trans_id,
+                   ex_stage_i.lsu_i.i_load_unit.ldbuf_valid_q,
+                   ex_stage_i.lsu_i.i_load_unit.pend_cnt_q,
+                   ex_stage_i.lsu_i.i_load_unit.ldbuf_q[0].trans_id,
+                   ex_stage_i.lsu_i.i_load_unit.ldbuf_q[1].trans_id,
+                   ex_stage_i.lsu_i.i_load_unit.ldbuf_q[2].trans_id,
+                   ex_stage_i.lsu_i.i_load_unit.ldbuf_q[3].trans_id);
+          // hyp8: phys-publish wedge check — a dropped phys_valid pulse
+          // leaves phys_pending set forever (load addr_v never sets), which
+          // starves every consumer of that load's destination register.
+          $display("[hang] phys: pending=%h replay=%h | ev_phys_v=%b,%b id=%0d,%0d | head_phys_pend=%b",
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.phys_pending_o,
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.phys_replay_o,
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_lsq.ev_phys_valid[0],
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_lsq.ev_phys_valid[1],
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_lsq.ev_phys_id[0],
+                   issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_lsq.ev_phys_id[1],
+                   ooo_head_phys_pending);
           // r71: the I$ / ITLB / PTW anatomy behind an `ic_rdy=0` fetch hang
           // (r42b @15,298,922: FTQ head valid, demand=1, I$ never ready).
           $display("[hang] I$: st=%0d flush_q=%b cache_en=%b inv_q=%b vaddr_q=%h nc=%b | dreq req=%b kill_s1=%b kill_s2=%b spec=%b ready=%b valid=%b | areq fetch_req=%b fetch_valid=%b ex=%b | mem_req=%b mem_ack=%b rtrn_vld=%b | adp irtrn=%b | mmu ptw_st=%0d ptw_active=%b walking_instr=%b itlb_acc=%b itlb_hit=%b",
@@ -4124,9 +4205,25 @@ assign irq_active = irq_i[smt_active_hart];
   assign resync_flush_i     = (storamic_resync_state_q == RESYNC_FLUSH_D);
   assign resync_squash      = (storamic_resync_state_q == RESYNC_WAIT_HEAD) &&
                               commit_instr_id_commit[0].valid;
+  // Empty-head escape: a core paused before its first commit has no head to
+  // squash and asserts neither halt_csr nor smt_quiesce, so WAIT_HEAD would
+  // deadlock (resync_held blocks the fetch that could fill the head). A fully
+  // drained backend (same conjunction as the SMT drain_ready leg) proves no
+  // instruction can still reach commit, making the nopc squash safe.
   assign resync_squash_nopc = (storamic_resync_state_q == RESYNC_WAIT_HEAD) &&
                               !commit_instr_id_commit[0].valid &&
-                              (halt_csr_ctrl || smt_quiesce) && smt_sb_empty;
+                              smt_sb_empty &&
+                              ((halt_csr_ctrl || smt_quiesce) ||
+                               (no_st_pending_commit && !flush_ctrl_id &&
+                                ooo_drained_id));
+  // The drained-backend leg (not halt_csr/quiesce) covers a core paused
+  // before its first commit: nothing it fetched was ever committed, so the
+  // frontend npc is a speculative frontier that can sit on a never-committed
+  // path (e.g. fall-through past an unresolved jr). Resuming there would
+  // execute uncommitted instructions; the drain must refetch the boot vector
+  // instead. The WFI/quiesce leg keeps the plain nopc resume-at-npc.
+  assign resync_nopc_repc = resync_squash_nopc &&
+                            !(halt_csr_ctrl || smt_quiesce);
   assign resync_done        = resync_squash || resync_squash_nopc;
   assign resync_active      = resync_done || (storamic_resync_state_q == RESYNC_DRAIN);
   assign resync_commit_step = resync_squash ||
@@ -4172,12 +4269,54 @@ assign irq_active = irq_i[smt_active_hart];
       storamic_pause_q <= storamic_halt_q;
       storamic_drained_o <= storamic_pause_q && halt_ctrl &&
                             no_st_pending_commit &&
+                            dcache_ckpt_stores_quiet &&
                             !(lsu_commit_commit_ex && !lsu_commit_ready_ex_commit) &&
                             !(G6LCCfg.DebugEn && set_debug_pc) &&
                             !smt_switch &&
                             !resync_held;
     end
   end
+
+`ifdef G6LC_STORAMIC_CKPT
+  // [rsdbg] ckpt release/resync watcher: prints on any change of the
+  // pause/resync state plus a periodic census, so a core held after the
+  // ckpt release (never retires) shows which FSM stage blocks it.
+  if (G6LCCfg.DCacheType == config_pkg::HPDCACHE_WT ||
+      G6LCCfg.DCacheType == config_pkg::HPDCACHE_WB ||
+      G6LCCfg.DCacheType == config_pkg::HPDCACHE_WT_WB) begin : gen_rsdbg_hpd
+    logic rs_v_q, rs_h_q, rs_pg_q, rs_dr_q, rs_hd_q, rs_dack_q;
+    int unsigned rs_cnt;
+    always_ff @(posedge clk_i) begin
+      if (!rst_ni) begin
+        rs_v_q <= 1'b0; rs_h_q <= 1'b0; rs_pg_q <= 1'b0; rs_dr_q <= 1'b0;
+        rs_hd_q <= 1'b0; rs_dack_q <= 1'b0; rs_cnt <= 0;
+      end else begin
+        rs_cnt <= rs_cnt + 1;
+        if (($test$plusargs("rsdbg")) &&
+            (storamic_resync_state_q !== rs_v_q ||
+             storamic_halt_q !== rs_h_q ||
+             storamic_pause_gated !== rs_pg_q ||
+             storamic_drained_o !== rs_dr_q ||
+             resync_held !== rs_hd_q ||
+             resync_dack !== rs_dack_q ||
+             (rs_cnt % 50000) == 0)) begin
+          $display("[rsdbg] t=%0t hid=%0d rst=%0d halt=%0d pq=%0d pg=%0d drn=%0d held=%0d dack=%0d done=%0d headv=%0d fdc=%0d fack=%0d | cv=%0d cd=%0d crv=%0d crr=%0d crd=%0d",
+                   $time, hart_id_i, storamic_resync_state_q,
+                   storamic_halt_q, storamic_pause_q, storamic_pause_gated,
+                   storamic_drained_o, resync_held, resync_dack,
+                   resync_done, commit_instr_id_commit[0].valid,
+                   controller_i.flush_dcache_o,
+                   dcache_flush_ack_cache_ctrl,
+                   cmo_valid_o, cmo_done_i,
+                   cmo_req_valid, cmo_req_ready, cmo_req_done);
+        end
+        rs_v_q <= storamic_resync_state_q; rs_h_q <= storamic_halt_q;
+        rs_pg_q <= storamic_pause_gated; rs_dr_q <= storamic_drained_o;
+        rs_hd_q <= resync_held; rs_dack_q <= resync_dack;
+      end
+    end
+  end
+`endif
 
   controller #(
       .G6LCCfg(G6LCCfg),
@@ -4350,6 +4489,9 @@ assign irq_active = irq_i[smt_active_hart];
         .cmo_ready_i       (cmo_req_ready),
         .cmo_done_i        (cmo_req_done)
     );
+    // WT stores drain through wbuffer_empty_o (inside no_st_pending_commit);
+    // no replay-table term exists on this path.
+    assign dcache_ckpt_stores_quiet = 1'b1;
   end else if (
         G6LCCfg.DCacheType == config_pkg::HPDCACHE_WT ||
         G6LCCfg.DCacheType == config_pkg::HPDCACHE_WB ||
@@ -4400,6 +4542,7 @@ assign irq_active = irq_i[smt_active_hart];
 
         .wbuffer_empty_o (dcache_commit_wbuffer_empty),
         .wbuffer_not_ni_o(dcache_commit_wbuffer_not_ni),
+        .stores_quiet_o (dcache_ckpt_stores_quiet),
 
         .hwpf_base_set_i    ('0  /*FIXME*/),
         .hwpf_base_i        ('0  /*FIXME*/),
@@ -4482,6 +4625,9 @@ assign irq_active = irq_i[smt_active_hart];
         .axi_resp_i        (noc_resp_i)
     );
     assign dcache_commit_wbuffer_not_ni = 1'b1;
+    // std_cache is write-back and not storamic-origin-supported; the quiet
+    // term is inert on this path.
+    assign dcache_ckpt_stores_quiet     = 1'b1;
     assign inval_ready                  = 1'b1;
     assign cmo_req_valid                = 1'b0;
     assign cmo_req_op                   = '0;

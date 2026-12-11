@@ -5960,7 +5960,10 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   assert property (@(posedge clk_i) disable iff (!rst_ni) rf_mscratch_d == mscratch_d)
     else $fatal(1, "csr_regfile hyp8 two-phase split mismatch: mscratch_d");
   assert property (@(posedge clk_i) disable iff (!rst_ni) rf_mstatus_d == mstatus_d)
-    else $fatal(1, "csr_regfile hyp8 two-phase split mismatch: mstatus_d");
+    else begin
+      $display("[csr2ph] mstatus_d xor=%h mstatus_d=%h rf_mstatus_d=%h op=%0d addr=%h", mstatus_d ^ rf_mstatus_d, mstatus_d, rf_mstatus_d, csr_op_i, csr_addr_i);
+      $fatal(1, "csr_regfile hyp8 two-phase split mismatch: mstatus_d");
+    end
   assert property (@(posedge clk_i) disable iff (!rst_ni) rf_mstce_d == mstce_d)
     else $fatal(1, "csr_regfile hyp8 two-phase split mismatch: mstce_d");
   assert property (@(posedge clk_i) disable iff (!rst_ni) rf_mtinst_d == mtinst_d)

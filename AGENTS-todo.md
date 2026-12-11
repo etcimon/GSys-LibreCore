@@ -27584,3 +27584,29 @@ Receipt: `build-platform/workspace/build/storamic-review-30/FINAL-SV-30.md`.
   assert-guard-hoist. (e) An end-to-end `APU_SIM_TUNING=apu_vgsys_perf
   APU_SIM_PGO=1` provision() run would confirm the tuned image builds + trains;
   prepare() output and single-TU compile are already verified.
+
+### hyp8 witness remote-run timeout mismatch — root-caused, replacement in flight (2026-12-08)
+
+- [x] `hyp8-netwitness-bootplat-v7` / `hyp8-netwitness-boot-v7` did not hit the
+  requested 800M witness budget: both ended at exactly ~40M cycles with
+  `tohost = 2147483647`. Cause-isolation evidence: `witness.json` already contained
+  `+max-cycles=800000000`; the C++ parser honors that argument; the separate RVFI
+  tracer (`rvfi_tracer.sv`) reads `+time_out` and defaults it to 40,000,000 when absent.
+  The missing plusarg, not a kernel/PCI/USB defect and not the autolaunch watcher,
+  terminated those boots before the driver-probe window.
+- [x] Fixed `verif/regress/remote/run_hyp8_witness.py` so `HYP8_MAX_CYCLES` now also
+  emits `+time_out=<budget>` by default. `HYP8_TIME_OUT` can override it, while an
+  explicit `+time_out=<n>` in `HYP8_PLUSARGS` wins without duplication.
+- [x] Added `verif/regress/remote/test_run_hyp8_witness.py`; WSL unittest result 3/3 PASS.
+- [x] Empirical positive control: `hyp8-witness-timeout-control-launch` used the
+  patched launcher with `HYP8_MAX_CYCLES=800000000` and `HYP8_TIME_OUT=100000`;
+  the model exited at exactly 100013 cycles with `tohost = 2147483647`. This
+  reproduces the old tracer-timeout signature on command and confirms that the
+  launcher-controlled RVFI timeout is the operative mechanism.
+- [x] Relaunched through the sanctioned proxy (`hyp8-launch-bootplat-toutfix-r1`) as
+  `hyp8-netwitness-bootplat-v7-toutfix-r1`, pid 2858038. `witness.json` confirms both
+  `+max-cycles=800000000` and `+time_out=800000000`; `+rvfi_notrace` prevents the
+  previous multi-GB trace artifact while preserving timeout/tohost detection.
+- [ ] Evidence gate: the replacement must pass 40M cycles without the tracer-timeout
+  banner, then reach/capture PCI/xhci/USB probe lines in
+  `linux-driver-evidence.txt` before the USB/PCIe witness goal can close.

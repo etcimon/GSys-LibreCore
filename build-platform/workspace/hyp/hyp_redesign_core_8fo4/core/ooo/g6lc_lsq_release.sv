@@ -255,4 +255,26 @@ module g6lc_lsq_release #(
   end
   //pragma translate_on
 
+  //pragma translate_off
+  // store-resolve stall probe: name the (load-entry, store-tid) bits that
+  // keep unres_q/dwait_q non-empty during the LSU publish livelock. A stuck
+  // store tid here is the phantom unresolved store blocking ~20 loads.
+  logic [15:0] rel_cyc;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_relstall
+    if (!rst_ni) begin
+      rel_cyc <= '0;
+    end else begin
+      rel_cyc <= rel_cyc + 16'd1;
+      if ((rel_cyc & 16'h3fff) == 16'h3fff) begin
+        for (int unsigned i = 0; i < LD_ENTRIES; i++) begin
+          if (unres_q[i] != '0 || dwait_q[i] != '0)
+            $display("[relstall] t=%0t entry=%0d ldid=%0d valid=%b done=%b unres=%h dwait=%h",
+                     $time, i, ld_id_i[i], ld_valid_i[i], ld_done_i[i],
+                     unres_q[i], dwait_q[i]);
+        end
+      end
+    end
+  end
+  //pragma translate_on
+
 endmodule

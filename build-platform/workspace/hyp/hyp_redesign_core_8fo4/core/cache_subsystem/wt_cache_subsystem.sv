@@ -204,7 +204,9 @@ module wt_cache_subsystem
       .mem_rtrn_i      (adapter_dcache),
       .mem_data_req_o  (dcache_adapter_data_req),
       .mem_data_ack_i  (adapter_dcache_data_ack),
-      .mem_data_o      (dcache_adapter)
+      .mem_data_o      (dcache_adapter),
+      // debug: per-port ctrl FSM state, read hierarchically by hang dumps
+      .dbg_ctrl_st_o   ()
   );
 
 

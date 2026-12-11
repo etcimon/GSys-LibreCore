@@ -1054,6 +1054,31 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // ff's
   ///////////////////////////////////////////////////////
 
+  // debug: log every memory return beat and the port rtrn it generates.
+  // rt: 0=INV_REQ 1=STORE_ACK 2=LOAD_ACK 3=ATOMIC_ACK 4=INT_ACK.
+  // rto bit k = miss_rtrn_vld_o[k]. A LOAD_ACK with mv=0 or rto=0 is a lost return.
+  always_ff @(posedge clk_i) begin : dbg_murtrn
+    if (mem_rtrn_vld_i)
+      $display("[murtrn] t=%0t rt=%0d mv=%b mpi=%0d mnc=%b mpaddr=%h rto=%b",
+               $time, int'(mem_rtrn_i.rtype), mshr_vld_q, mshr_q.miss_port_idx,
+               mshr_q.nc, mshr_q.paddr, miss_rtrn_vld_o);
+    // Lost-return detectors for the MISS_WAIT livelock:
+    //  [mshra]  MSHR allocation — the fill now in flight (paddr/port/nc).
+    //  [lostret] LOAD_ACK arrived with no live MSHR and not AMO-CAS — the
+    //            return is silently dropped; any ctrl parked in MISS_WAIT
+    //            for it waits forever.
+    //  [mshrdrop] MSHR cleared without a LOAD_ACK ever arriving is caught
+    //            implicitly: an [mshra] paddr that never shows a matching
+    //            [murtrn] mpaddr is a return lost below the missunit.
+    if (mshr_allocate)
+      $display("[mshra] t=%0t mpaddr=%h mpi=%0d mnc=%b st=%0d",
+               $time, mshr_d.paddr, mshr_d.miss_port_idx, mshr_d.nc, state_q);
+    if (mem_rtrn_vld_i && mem_rtrn_i.rtype == DCACHE_LOAD_ACK && !mshr_vld_q &&
+        !(G6LCCfg.RVA && (state_q inside {AMO_CAS_LD, AMO_CAS_LD_WAIT})))
+      $display("[lostret] t=%0t tid=%0d rt=LOAD_ACK mv=0 st=%0d",
+               $time, mem_rtrn_i.tid, state_q);
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
     if (!rst_ni) begin
       state_q               <= FLUSH;

@@ -62,7 +62,9 @@ module wt_dcache_ctrl
     input logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_vld_bits_i,
     input logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_hit_oh_i,
     // Write-buffer/fixup holds the full XLEN word (see wt_dcache_mem).
-    input logic wbuffer_fwd_hit_i
+    input logic wbuffer_fwd_hit_i,
+    // debug: controller FSM state for hang dumps (sim observability only)
+    output logic [3:0] dbg_st_o
 );
 
   // controller FSM
@@ -81,6 +83,7 @@ module wt_dcache_ctrl
     REPLAY_READ
   } state_e;
   state_e state_d, state_q;
+  assign dbg_st_o = state_q;
 
   logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] address_tag_d, address_tag_q;
   logic [DCACHE_CL_IDX_WIDTH-1:0] address_idx_d, address_idx_q;
@@ -588,6 +591,28 @@ module wt_dcache_ctrl
     end
   end
 
+  // debug: log every miss-return pulse and whether the FSM consumed it.
+  // A pulse landing outside {MISS_WAIT,KILL_MISS} is permanently lost -> hang.
+  // Also name the pending miss (paddr/id) and flag a MISS_WAIT that never
+  // sees its return — the return was lost upstream (missunit/adapter).
+  logic [15:0] mwait_c;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_rtrn
+    if (!rst_ni) mwait_c <= '0;
+    else if (state_q == MISS_WAIT) mwait_c <= mwait_c + 16'd1;
+    else mwait_c <= '0;
+    if (miss_rtrn_vld_i)
+      $display("[rtrn] t=%0t st=%0d consumed=%b paddr=%h id=%0d",
+               $time, int'(state_q),
+               (state_q == MISS_WAIT) || (state_q == KILL_MISS),
+               miss_paddr_o, id_q);
+    if (state_q == MISS_WAIT && mwait_c == 16'h7fff)
+      $display("[mwstall] t=%0t paddr=%h id=%0d rstl=%0d",
+               $time, miss_paddr_o, id_q, mwait_c);
+    else if (state_q == MISS_WAIT && (mwait_c & 16'hffff) == 16'hffff)
+      $display("[mwstall+] t=%0t paddr=%h id=%0d n=%0d",
+               $time, miss_paddr_o, id_q, mwait_c);
+  end
+
   ///////////////////////////////////////////////////////
   // ff's
   ///////////////////////////////////////////////////////
@@ -657,5 +682,23 @@ module wt_dcache_ctrl
   end
 `endif
   //pragma translate_on
+
+  // G6LC-DBG dcache-source probe: one line per load-port response recording
+  // WHERE the returned word came from, so the impossible-read forensics can
+  // split stale-line-refill vs wbuffer/fixup-forward vs SRAM-hit delivery.
+  //   S <time> <rid> <paddr> <state> <rdata> <srcflags>
+  // srcflags = {wbuffer_fwd_hit_i, |rd_hit_oh_i, miss_rtrn_vld_i}.
+`ifdef VERILATOR
+  integer dcp_fd;
+  initial dcp_fd = $fopen("dcprobe_rvfi.txt", "w");
+  always_ff @(posedge clk_i) begin : dcp_dump
+    if (dcp_fd != -1 && req_port_o.data_rvalid) begin
+      $fdisplay(dcp_fd, "S %0d %h %h %h %h %b", $time, id_q,
+                {address_tag_q, address_idx_q, address_off_q},
+                state_q, req_port_o.data_rdata,
+                {wbuffer_fwd_hit_i, (|rd_hit_oh_i), miss_rtrn_vld_i});
+    end
+  end
+`endif
 
 endmodule  // wt_dcache_ctrl

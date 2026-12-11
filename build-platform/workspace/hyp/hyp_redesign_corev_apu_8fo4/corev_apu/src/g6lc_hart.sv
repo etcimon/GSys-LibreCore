@@ -625,4 +625,25 @@ module g6lc_hart import g6lc_core_pkg::*; #(
 
   end // gen_acc
 
+  // G6LC-DBG: AXI boundary probe — log every AR accept and R beat on the
+  // uncore side of the hart CDC so a wrong-data response can be paired back
+  // to its request address offline. Sim-only; translate_off fenced.
+  //pragma translate_off
+  int axip_fd;
+  initial axip_fd = $fopen("axiprobe_rvfi.txt", "w");
+  always_ff @(posedge clk_uncore_i) begin : axiprobe_dump
+    if (rst_ni) begin
+      if (noc_req_o.ar_valid && noc_resp_i.ar_ready) begin
+        $fdisplay(axip_fd, "A %0d %h %h %h %h", $time,
+                  noc_req_o.ar.addr, noc_req_o.ar.id, noc_req_o.ar.len,
+                  noc_req_o.ar.size);
+      end
+      if (noc_resp_i.r_valid && noc_req_o.r_ready) begin
+        $fdisplay(axip_fd, "R %0d %h %h %h", $time,
+                  noc_resp_i.r.id, noc_resp_i.r.data, noc_resp_i.r.last);
+      end
+    end
+  end
+  //pragma translate_on
+
 endmodule // the core

@@ -890,6 +890,7 @@ module load_store_unit
       .rst_ni,
       .flush_i,
       .cancelled_mask_i,
+      .sb_live_i,
       .valid_i   (ld_valid_i),
       .lsu_ctrl_i(lsu_ctrl),
       .pop_ld_o  (pop_ld_fu),

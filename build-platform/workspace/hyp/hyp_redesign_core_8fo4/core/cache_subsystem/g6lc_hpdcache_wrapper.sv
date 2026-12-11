@@ -78,6 +78,11 @@ module g6lc_hpdcache_wrapper
     // Write buffer status - EX_STAGE
     output logic                                 wbuffer_empty_o,
     output logic                                 wbuffer_not_ni_o,
+    // Storamic ckpt drain: every store has reached memory. wbuffer_empty_o
+    // covers the wbuf + st0->st1 skid but NOT transactions parked in the
+    // replay table; rtab_empty_o closes that gap (conservative: also waits
+    // for in-flight reads, which drain on their own during a pause).
+    output logic                                 stores_quiet_o,
 
     //  Hardware memory prefetcher configuration
     input  logic [NrHwPrefetchers-1:0]       hwpf_base_set_i,
@@ -587,6 +592,12 @@ module g6lc_hpdcache_wrapper
     if (!rst_ni) st_skid_q <= 1'b0;
     else st_skid_q <= dcache_req_valid[NumPorts-1] & dcache_req_ready[NumPorts-1];
   assign wbuffer_empty_o = wbuf_empty & ~st_skid_q;
+  // Storamic ckpt drain quiet: wbuf drained (incl. grant skid) AND the
+  // replay table holds no pending transaction, so no store can still be
+  // parked between the core port and memory. Hierarchical read of the
+  // vendored hpdcache ctrl (same seam the core probes use); rtab_empty_o
+  // is an output port of hpdcache_ctrl, already driven inside i_hpdcache.
+  assign stores_quiet_o = wbuffer_empty_o & i_hpdcache.hpdcache_ctrl_i.rtab_empty_o;
 
   assign dcache_miss_o = dcache_read_miss, wbuffer_not_ni_o = wbuffer_empty_o;
   //  }}}

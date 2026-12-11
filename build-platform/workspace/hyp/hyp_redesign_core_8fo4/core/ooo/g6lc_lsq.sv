@@ -144,6 +144,11 @@ module g6lc_lsq #(
     // hyp8 additions (L1):
     // Load verdict final + drains: a load may publish only when checked.
     output logic [G6LCCfg.NR_SB_ENTRIES-1:0] ld_checked_o,
+    // Commit head is a load whose checked bit is still 0 — dispatch may
+    // throttle new groups: every blocker (older unresolved store -> its
+    // rs2 producer chain) is already in flight, so younger dispatch can
+    // only flood LSU/ldbuf and deepen the publish convoy.
+    output logic                               head_ld_unchecked_o,
     // IQ re-arm / scoreboard replay — fires on a violation only.
     output logic                               replay_valid_o,
     output logic [G6LCCfg.TRANS_ID_BITS-1:0]   replay_tid_o
@@ -1241,6 +1246,60 @@ module g6lc_lsq #(
   end
   assign ld_checked_o = checked_q;
 
+  // head_ld_unchecked_o: the scoreboard head (commit_ptr_i) owns a live
+  // load entry whose checked bit has not set. Only then does dispatch
+  // throttle — a store/ALU head has no matching load entry and never
+  // asserts this, and a checked head load drains normally.
+  always_comb begin
+    head_ld_unchecked_o = 1'b0;
+    for (int unsigned i = 0; i < LD_ENTRIES; i++)
+      if (ld_q[i].valid && (ld_q[i].id == commit_ptr_i) &&
+          !checked_q[ld_q[i].id])
+        head_ld_unchecked_o = 1'b1;
+  end
+
+  //pragma translate_off
+  // [headblk] probe: assert/deassert + held-duration of the dispatch
+  // throttle, to confirm engagement during stall windows.
+  logic [19:0] headblk_dur;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_headblk
+    if (!rst_ni) begin
+      headblk_dur <= '0;
+    end else if (head_ld_unchecked_o) begin
+      headblk_dur <= headblk_dur + 20'd1;
+      if ((headblk_dur & 20'hfffff) == 20'h0)
+        $display("[headblk] t=%0t held=%0d", $time, headblk_dur);
+    end else begin
+      if (headblk_dur > 20'd100)
+        $display("[headblk] t=%0t release after %0d", $time, headblk_dur);
+      headblk_dur <= '0;
+    end
+  end
+  //pragma translate_on
+
+  //pragma translate_off
+  // publish-gate census: for each valid load entry whose checked bit is not
+  // yet set, dump which of the four gate terms is holding it. Names whether
+  // the LSU livelock is a verdict-final stall, an unresolved-store stall, or
+  // a store-data-wait stall.
+  logic [15:0] lchk_cyc;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_lsqchk
+    if (!rst_ni) begin
+      lchk_cyc <= '0;
+    end else begin
+      lchk_cyc <= lchk_cyc + 16'd1;
+      if ((lchk_cyc & 16'h3fff) == 16'h3fff) begin
+        for (int unsigned i = 0; i < LD_ENTRIES; i++) begin
+          if (ld_q[i].valid && !checked_q[ld_q[i].id])
+            $display("[lsqchk] t=%0t ent=%0d id=%0d done=%b valid=%b fin=%b unres=%b dwait=%b",
+                     $time, i, ld_q[i].id, ld_q[i].done, ld_q[i].valid,
+                     final_mask[ld_q[i].id], unres_empty[i], dwait_empty[i]);
+        end
+      end
+    end
+  end
+  //pragma translate_on
+
   // ---------------- PHYS_VALIDATE paths (folded in WT) ----------------
   logic [LD_ENTRIES-1:0] phys_alias_cand;
   logic                          phys_viol;
@@ -1532,5 +1591,30 @@ module g6lc_lsq #(
     end
   end
 //pragma translate_on
+
+  //pragma translate_off
+  // store-side census: for every live LSQ store entry, report whether its
+  // SB tid is still live and whether it is cancelled. A valid entry with
+  // addr_v=0 whose tid is dead-but-not-cancelled is an orphaned phantom
+  // store: no addr/data/commit/cancel event can ever name it again, so its
+  // tid bit in every younger load's unres_q stays set forever.
+  logic [15:0] stc_cyc;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_stchk
+    if (!rst_ni) begin
+      stc_cyc <= '0;
+    end else begin
+      stc_cyc <= stc_cyc + 16'd1;
+      if ((stc_cyc & 16'h3fff) == 16'h3fff) begin
+        for (int unsigned i = 0; i < ST_ENTRIES; i++) begin
+          if (st_q[i].valid)
+            $display("[stchk] t=%0t ent=%0d id=%0d hart=%0d av=%b dv=%b addr=%h live=%b canc=%b",
+                     $time, i, st_q[i].id, st_q[i].hart, st_q[i].addr_v,
+                     st_q[i].data_v, st_q[i].addr,
+                     sb_live_i[st_q[i].id], cancelled_mask_i[st_q[i].id]);
+        end
+      end
+    end
+  end
+  //pragma translate_on
 
 endmodule

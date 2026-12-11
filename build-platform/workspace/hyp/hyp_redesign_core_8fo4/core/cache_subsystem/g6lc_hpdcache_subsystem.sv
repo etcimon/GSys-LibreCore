@@ -101,6 +101,8 @@ module g6lc_hpdcache_subsystem
     output logic                                 wbuffer_empty_o,
     // Write buffer status to know if not non idempotent - EX_STAGE
     output logic                                 wbuffer_not_ni_o,
+    // Storamic ckpt drain: all stores reached memory (wbuf + replay table)
+    output logic                                 stores_quiet_o,
 
     //  Hardware memory prefetcher configuration
     // TO_BE_COMPLETED - TO_BE_COMPLETED
@@ -355,6 +357,7 @@ module g6lc_hpdcache_subsystem
       .dcache_req_ports_o(dcache_req_ports_o),
       .wbuffer_empty_o(wbuffer_empty_o),
       .wbuffer_not_ni_o(wbuffer_not_ni_o),
+      .stores_quiet_o(stores_quiet_o),
       .hwpf_base_set_i(hwpf_base_set_i),
       .hwpf_base_i(hwpf_base_i),
       .hwpf_base_o(hwpf_base_o),

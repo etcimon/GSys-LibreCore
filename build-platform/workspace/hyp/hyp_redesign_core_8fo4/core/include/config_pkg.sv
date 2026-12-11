@@ -1159,10 +1159,13 @@ package config_pkg;
   // SMT (including hyp8 OoO with counted-drain C4/C5 resync and origin
   // transport), while still refusing mixed-residency SMT, RVH, WB, Ara/CVXIF,
   // AI island MatrixEn, and ServerPrefetchEn.
+  // HPDCACHE_WT admitted with the stores_quiet drain term (wbuf + replay
+  // table): write-through keeps every store visible to that drain. WB
+  // variants stay refused (dirty lines are invisible to it).
   function automatic bit g6lc_storamic_origin_supported(g6lc_cfg_t Cfg);
     return Cfg.StoramicEn && Cfg.StoramicIoEn && Cfg.StoramicCheckpointEn &&
         (Cfg.NrHarts == 1 || Cfg.SmtDrainedHandoff) &&
-        !Cfg.RVH && Cfg.DCacheType == WT &&
+        !Cfg.RVH && (Cfg.DCacheType == WT || Cfg.DCacheType == HPDCACHE_WT) &&
         !Cfg.EnableAccelerator && Cfg.CoproType == COPRO_NONE &&
         !Cfg.AiCfg.MatrixEn && !Cfg.ServerPrefetchEn;
   endfunction

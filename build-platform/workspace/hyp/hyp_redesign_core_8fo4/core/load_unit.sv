@@ -40,6 +40,10 @@ module load_unit
     input logic flush_i,
     // FSE S4: younger-only cancel — mark matching TID slots flushed
     input logic [G6LCCfg.NR_SB_ENTRIES-1:0] cancelled_mask_i,
+    // OoO: per-slot issued mask — a tid whose bit cleared means the SB slot
+    // was commit-dropped and reused; LSU entries still carrying it are
+    // zombies (the bypass flags them is_speculative_load_miss).
+    input logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_live_i,
     // Load request is valid - LSU_BYPASS
     input logic valid_i,
     // Load request input - LSU_BYPASS
@@ -489,15 +493,15 @@ assign ldbuf_full = &ldbuf_valid_q;
     //  A scoreboard trans_id has only one architectural lifetime. If a new
     //  load is granted while an older slot still carries the same trans_id,
     //  the older slot is necessarily a stale duplicate/replay leftover; its
-    //  response must not be able to publish into the new lifetime. Drop the
-    //  stale slot immediately rather than waiting for a response that a
-    //  killed cache request may never return. The just-granted slot is
-    //  excluded so same-cycle replacement still allocates normally.
-    for (int unsigned li = 0; li < G6LCCfg.NrLoadBufEntries; li++) begin
-      if (ldbuf_w && (ldbuf_id_t'(li) != ldbuf_windex) && ldbuf_valid_q[li] &&
-          (ldbuf_q[li].trans_id == ldbuf_wdata.trans_id))
-        ldbuf_valid_d[li] = 1'b0;
-    end
+    //  response must not be able to publish into the new lifetime. The slot
+    //  is TOMBSTONED (flushed) rather than freed: every ldbuf slot corresponds
+    //  to a request the dcache port already granted (data_gnt == hpdcache CRI
+    //  accept with need_rsp=1), so exactly one response is still owed and the
+    //  normal rpend/drn path reclaims the slot once it lands. Freeing it here
+    //  let free_index re-issue the same bare 3-bit data_id to a new load while
+    //  the stale response was still in flight — the stale word then bound to
+    //  the new occupant's trans_id (the impossible-read defect). The
+    //  just-granted slot is excluded so same-cycle replacement is unaffected.
     //  Track a new outstanding operation in the load buffer
     if (ldbuf_w) begin
       ldbuf_valid_d[ldbuf_windex] = 1'b1;
@@ -507,15 +511,30 @@ assign ldbuf_full = &ldbuf_valid_q;
   // Flushed flags are per slot. A procedural scan that rewrote one vector
   // put the same-cycle cancel behind a carried chain. Flush still wins over
   // a same-cycle grant, and a cancelled grant is marked in this cycle.
+  // OoO zombie mask: same liveness condition the bypass uses for
+  // is_speculative_load_miss (cancelled_mask || !sb_live). A load-buffer
+  // slot whose tid is dead must tombstone like a cancel — otherwise it can
+  // publish into the reused slot's lifetime (the misaligned-entry assert
+  // caught exactly this on wrap-misaligned zombies).
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_dead;
+  assign sb_dead = G6LCCfg.OoOEn ? ~sb_live_i : '0;
   logic lu_cancel_new;
-  assign lu_cancel_new = ldbuf_w && cancelled_mask_i[ldbuf_wdata.trans_id];
+  assign lu_cancel_new = ldbuf_w &&
+      (cancelled_mask_i[ldbuf_wdata.trans_id] || sb_dead[ldbuf_wdata.trans_id]);
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ldbuf_flush
-    logic old_hit, new_hit, hold;
+    logic old_hit, new_hit, hold, same_tid_hit;
     assign old_hit = !flush_i && ldbuf_valid_q[gi]
-                  && cancelled_mask_i[ldbuf_q[gi].trans_id];
+                  && (cancelled_mask_i[ldbuf_q[gi].trans_id] ||
+                      sb_dead[ldbuf_q[gi].trans_id]);
     assign new_hit = !flush_i && lu_cancel_new && (ldbuf_windex == ldbuf_id_t'(gi));
     assign hold    = ldbuf_flushed_q[gi] && !(ldbuf_w && (ldbuf_windex == ldbuf_id_t'(gi)));
-    assign ldbuf_flushed_d[gi] = flush_i || old_hit || new_hit || hold;
+    // Same-trans_id replay leftover: tombstone (see ldbuf_comb). The slot
+    // stays valid so free_index cannot re-issue its data_id while the stale
+    // response is in flight; rpend/drn reclaims it when the response lands.
+    assign same_tid_hit = ldbuf_w && (ldbuf_id_t'(gi) != ldbuf_windex) &&
+                          ldbuf_valid_q[gi] &&
+                          (ldbuf_q[gi].trans_id == ldbuf_wdata.trans_id);
+    assign ldbuf_flushed_d[gi] = flush_i || old_hit || new_hit || hold || same_tid_hit;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : ldbuf_ff
@@ -1430,6 +1449,41 @@ assign ldbuf_full = &ldbuf_valid_q;
   // read, so no forward/violation check can apply to it.
   assign rresp_idx = (G6LCCfg.NrLoadBufEntries > 1) ? ldbuf_id_t'(req_port_i.data_rid)
                                                   : ldbuf_id_t'(1'b0);
+  // debug: log every dcache load return and whether it lands in a live slot.
+  // rvalid && !ldbuf_valid_q[rresp_idx] = dropped return -> permanent load hang.
+  always_ff @(posedge clk_i) begin : dbg_lu_rvalid
+    if (req_port_i.data_rvalid)
+      $display("[lurv] t=%0t rid=%0d ridx=%0d vld=%b", $time,
+               req_port_i.data_rid, rresp_idx, ldbuf_valid_q[rresp_idx]);
+    // A captured response marked rkill drains without publishing -> the load
+    // must be re-issued. If kill_req is high on every return the load can
+    // never complete (the hang). Decode which kill source is responsible.
+    if (req_port_i.data_rvalid && req_port_o.kill_req &&
+        (rresp_idx == ldbuf_last_id_q))
+      $display("[lkrill] t=%0t ridx=%0d tid=%0d st=%0d ks=%b kf=%b ka=%b kn=%b",
+               $time, rresp_idx, ldbuf_q[rresp_idx].trans_id, state_q,
+               kill_send, kill_flush, kill_abort, kill_abort_ni);
+  end
+
+  // debug: NI-abort livelock probe. Each ABORT_TRANSACTION_NI entry records
+  // whether the load is the commit head (not_commit_time) and which stall
+  // term holds stall_ni; WAIT_WB_EMPTY records whether ni_yield hands it back.
+  logic [9:0] lu_prev_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_lu_prev
+    if (!rst_ni) lu_prev_q <= '0;
+    else        lu_prev_q <= state_q;
+  end
+  always_ff @(posedge clk_i) begin : dbg_ni
+    if (state_q[LU_B_ABORT_TRANSACTION_NI] && lu_prev_q[LU_B_WAIT_GNT])
+      $display("[niabort] t=%0t tid=%0d cmt=%0d nct=%b ins=%b pni=%b wbn=%b nsp=%b sbe=%b ooo=%b",
+               $time, lsu_ctrl_i.trans_id, commit_tran_id_i,
+               not_commit_time, inflight_stores, paddr_ni,
+               dcache_wbuffer_not_ni_i, no_st_pending_i, store_buffer_empty_i,
+               G6LCCfg.OoOEn);
+    if (state_q[LU_B_WAIT_WB_EMPTY] && ni_yield && !req_port_i.data_rvalid)
+      $display("[niyield] t=%0t tid=%0d cmt=%0d", $time,
+               lsu_ctrl_i.trans_id, commit_tran_id_i);
+  end
   // Publish mask: one bit per slot, same predicate as the reference scan
   // (response captured, not tombstoned, LSQ verdict final, forward
   // resolved). Lowest index wins, which is what `if (!valid_o)` kept.
@@ -1441,7 +1495,56 @@ assign ldbuf_full = &ldbuf_valid_q;
     assign pub_ok[i] = rpend_q[i] && ldbuf_valid_q[i] && !ldbuf_flushed_q[i] &&
                        !rkill_q[i] && !ex_pend_q[i] &&
                        ld_checked_i[ldbuf_q[i].trans_id] &&
+                       !sb_dead[ldbuf_q[i].trans_id] &&
                        (!fwd_reqed_q[i] || fwd_seen_q[i]);
+  end
+  // debug: report each slot whose captured response is stuck behind a
+  // publish gate, once per slot (rising edge of the blocked condition),
+  // decoding which pub_ok term is holding it.
+  logic [NLD-1:0] lublk_q, lublk_d;
+  always_comb begin
+    lublk_d = '0;
+    for (int i = 0; i < NLD; i++)
+      lublk_d[i] = rpend_q[i] && ldbuf_valid_q[i] && !pub_ok[i];
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_lublk
+    if (!rst_ni) begin
+      lublk_q <= '0;
+    end else begin
+      lublk_q <= lublk_d;
+      for (int i = 0; i < NLD; i++)
+        if (lublk_d[i] & ~lublk_q[i])
+          $display("[lublk] t=%0t slot=%0d tid=%0d chk=%b fwd_r=%b fwd_s=%b fl=%b rk=%b ex=%b",
+                   $time, i, ldbuf_q[i].trans_id,
+                   ld_checked_i[ldbuf_q[i].trans_id],
+                   fwd_reqed_q[i], fwd_seen_q[i],
+                   ldbuf_flushed_q[i], rkill_q[i], ex_pend_q[i]);
+    end
+  end
+  // Periodic publish-gate census: every 32768 cycles, if any slot is blocked,
+  // dump the full term vector for every blocked slot plus the stall terms.
+  // Distinguishes a permanently-stuck pub_ok term from abort/replay churn.
+  logic [15:0] pub_cyc;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_pubcensus
+    if (!rst_ni) begin
+      pub_cyc <= '0;
+    end else begin
+      pub_cyc <= pub_cyc + 16'd1;
+      if ((pub_cyc & 16'h7fff) == 16'h7fff && (|lublk_d)) begin
+        $display("[pubc] t=%0t st=%0d stall_ni=%b ins=%b nct=%b pni=%b wbn=%b nsp=%b sbe=%b lsu_rdy=%b",
+                 $time, state_q, stall_ni, inflight_stores, not_commit_time,
+                 paddr_ni, dcache_wbuffer_not_ni_i, no_st_pending_i,
+                 store_buffer_empty_i, req_port_i.data_gnt);
+        for (int i = 0; i < NLD; i++)
+          if (lublk_d[i])
+            $display("[pubc]   slot=%0d tid=%0d chk=%b fwd_r=%b fwd_s=%b fl=%b rk=%b ex=%b pend=%b",
+                     i, ldbuf_q[i].trans_id,
+                     ld_checked_i[ldbuf_q[i].trans_id],
+                     fwd_reqed_q[i], fwd_seen_q[i],
+                     ldbuf_flushed_q[i], rkill_q[i], ex_pend_q[i],
+                     rpend_q[i]);
+      end
+    end
   end
   // Drain mask, outside rvalid_output. A procedural scan that rewrote
   // ldbuf_r sat after the publish arm and was billed in series with it.
@@ -2771,5 +2874,56 @@ assign ldbuf_full = &ldbuf_valid_q;
     end
   end
 //pragma translate_on
+
+  // G6LC-DBG impossible-read probe: record each load slot's request vaddr at
+  // grant (ldbuf_w) so the D$ response captured into rdata_q[rresp_idx] can be
+  // correlated to the exact address it claims to serve. Consumed only by the
+  // translate_off dump below; no functional effect.
+  logic [G6LCCfg.XLEN-1:0] probe_vaddr_q [G6LCCfg.NrLoadBufEntries];
+  always_ff @(posedge clk_i or negedge rst_ni) begin : probe_vaddr_ff
+    if (!rst_ni) begin
+      for (int unsigned i = 0; i < G6LCCfg.NrLoadBufEntries; i++)
+        probe_vaddr_q[i] <= '0;
+    end else if (ldbuf_w) begin
+      probe_vaddr_q[ldbuf_windex] <= G6LCCfg.XLEN'(lsu_ctrl_i.vaddr);
+    end
+  end
+
+  // G6LC-DBG: dump per load response + publish to ldprobe_rvfi.txt (CWD of the
+  // model). C <time> <vaddr> <tid> <rid> <rdata> is the D$ word captured into
+  // the slot; P <time> <tid> <word> is the data publish leaving the LSU.
+  // Offline analysis groups captures by vaddr and flags isolated divergent
+  // reads, then compares each publish word against its slot's captured rdata.
+  // translate_off so it cannot affect synthesis; $fopen failure is non-fatal.
+`ifdef VERILATOR
+  integer ldp_fd;
+  initial ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+  always_ff @(posedge clk_i) begin : ldprobe_dump
+    if (ldp_fd != -1 && req_port_i.data_rvalid &&
+        ldbuf_valid_q[rresp_idx] && !ldbuf_flushed_q[rresp_idx]) begin
+      $fdisplay(ldp_fd, "C %0d %h %h %h %h", $time,
+                probe_vaddr_q[rresp_idx],
+                ldbuf_q[rresp_idx].trans_id,
+                req_port_i.data_rid,
+                req_port_i.data_rdata);
+    end
+    if (ldp_fd != -1 && valid_o && !ex_o.valid) begin
+      $fdisplay(ldp_fd, "P %0d %h %h", $time, trans_id_o, fwd_merged_data);
+    end
+    // D <time> <vaddr> <tid> <rid> <new_rdata> <old_rdata>: a SECOND D$
+    // response for a slot that already captured one (rpend_q set, not yet
+    // popped). Two responses sharing one rid = the stale-binding precondition
+    // for the impossible-read; whichever lands last wins rdata_q.
+    if (ldp_fd != -1 && req_port_i.data_rvalid &&
+        ldbuf_valid_q[rresp_idx] && rpend_q[rresp_idx]) begin
+      $fdisplay(ldp_fd, "D %0d %h %h %h %h %h", $time,
+                probe_vaddr_q[rresp_idx],
+                ldbuf_q[rresp_idx].trans_id,
+                req_port_i.data_rid,
+                req_port_i.data_rdata,
+                rdata_q[rresp_idx]);
+    end
+  end
+`endif
 
 endmodule

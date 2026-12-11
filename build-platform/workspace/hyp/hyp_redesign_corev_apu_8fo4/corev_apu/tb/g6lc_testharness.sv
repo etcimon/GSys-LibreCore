@@ -1589,6 +1589,43 @@ module g6lc_testharness #(
         ckpt_state_line("trace");
     end
   end
+  // [ckptdbg] producer-paused component watcher: prints on any change of the
+  // three producer bits or the pause request, plus a periodic census, so a
+  // stuck init_fire input is visible without a full VCD.
+  logic ckpt_vq_d, ckpt_cq_d, ckpt_cp_d, ckpt_pr_d;
+  int unsigned ckpt_dbg_cnt;
+  always_ff @(posedge clk_i) begin
+    if (!ndmreset_n) begin
+      ckpt_vq_d <= 1'b0; ckpt_cq_d <= 1'b0; ckpt_cp_d <= 1'b0; ckpt_pr_d <= 1'b0;
+      ckpt_dbg_cnt <= 0;
+    end else begin
+      ckpt_vq_d <= ckpt_virtio_quiesced;
+      ckpt_cq_d <= ckpt_virtio_ctrl_quiesced;
+      ckpt_cp_d <= ckpt_cpu_paused;
+      ckpt_pr_d <= ckpt_pause_req;
+      ckpt_dbg_cnt <= ckpt_dbg_cnt + 1;
+      if (ckpt_trace_en &&
+          (ckpt_virtio_quiesced !== ckpt_vq_d ||
+           ckpt_virtio_ctrl_quiesced !== ckpt_cq_d ||
+           ckpt_cpu_paused !== ckpt_cp_d ||
+           ckpt_pause_req !== ckpt_pr_d ||
+           (ckpt_dbg_cnt % 50000) == 0)) begin
+        $display("[ckptdbg] t=%0t vq=%0d cq=%0d cp=%0d pr=%0d dbg=%0d cclosed=%0d cgate=%0d cdrain=%0d cinf=%0d vinf=%0d dinf=%0d init=%0d locked=%0d valid=%0d meta_ok=%0d boot_rdy=%0d phase=%0d acd=%0d cde=%b cbd=%b hub=%0d l2i=%0d l3i=%0d iinv=%0d lrp=%0d rec=%0d/%0d polrdy=%0d polq=%0d",
+                 $time, ckpt_virtio_quiesced, ckpt_virtio_ctrl_quiesced,
+                 ckpt_cpu_paused, ckpt_pause_req, ckpt_dbg_closed, ckpt_cpu_closed, ckpt_gate_close, ckpt_core_drained,
+                 ckpt_virtio_inflight || ckpt_dma_inflight, ckpt_dbg_inflight,
+                 ckpt_cpu_inflight, ckpt_out.initialized,
+                 ckpt_out.recovery_locked, ckpt_out.checkpoint_valid,
+                 ckpt_out.metadata_ok, ckpt_out.boot_ready, ckpt_out.phase,
+                 i_cluster.all_cores_drained, i_cluster.core_sto_drained_eff,
+                 i_cluster.core_boot_rel, i_cluster.hub_all_idle,
+                 i_cluster.l2_all_idle, i_cluster.l3_all_idle,
+                 i_cluster.incl_inv_busy, i_cluster.llc_release_pend,
+                 ckpt_out.recovery_active, ckpt_out.recovery_failed,
+                 ckpt_out.events.policy_commit, ckpt_out.policy_quiesce);
+      end
+    end
+  end
   final if ($test$plusargs("storamic_ckpt_report")) ckpt_state_line("final");
   // pragma translate_on
 `else
