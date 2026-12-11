@@ -158,6 +158,13 @@ RE_RVFI_TAIL = re.compile(rb'^(\d) 0x[0-9a-f]+ \(0x[0-9a-f]+\)(?: x\s*(\d+) 0x([
 RE_RVFI_CYC = re.compile(rb'@(\d+)\s*$')
 
 
+def _kvi(kv, key, default=0):
+    """int() a kv value that may be glued to interleaved log text
+    (e.g. 'retired=11774/opt/...elf' when a SIGTERM banner lands mid-line)."""
+    m = re.match(r'-?\d+', str(kv.get(key, default)))
+    return int(m.group(0)) if m else default
+
+
 def core_of(s):
     """Physical core of a record that carries its instance path (at=%m)."""
     m = RE_SCOPE_CORE.search(s)
@@ -461,11 +468,11 @@ def parse_log(run):
                 # Emits a queryable progress event and refreshes the thread row so
                 # `threads`/`profile` reflect live boot position, not just endpoint.
                 kv = dict(RE_KV.findall(s))
-                cyc = int(kv.get('cyc', run.cycle))
+                cyc = _kvi(kv, 'cyc', run.cycle)
                 run.set_cyc(cyc)
                 c_ = core_of(s)
-                hart = int(kv.get('hart', 0))
-                ret = int(kv.get('retired', 0))
+                hart = _kvi(kv, 'hart')
+                ret = _kvi(kv, 'retired')
                 pcv = kv.get('last_pc')
                 run.ev('progress', 'progress.cycprog', core=c_, hart=hart,
                        pc=hx(pcv) if pcv else None,
