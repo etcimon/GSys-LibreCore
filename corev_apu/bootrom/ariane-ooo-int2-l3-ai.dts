@@ -8,19 +8,19 @@
 /include/ "g6lc-ai-matrix.dtsi"
 
 &CPU0 {
-  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "xg6lcai";
+  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "zimop", "zcmop", "zihintntl", "zfhmin", "zfa", "zicclsm", "za64rs", "ziccif", "ziccrse", "ziccamoa", "zawrs", "zabha", "xg6lcai";
 };
 
 &CPU1 {
-  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "xg6lcai";
+  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "zimop", "zcmop", "zihintntl", "zfhmin", "zfa", "zicclsm", "za64rs", "ziccif", "ziccrse", "ziccamoa", "zawrs", "zabha", "xg6lcai";
 };
 
 &CPU2 {
-  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "xg6lcai";
+  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "zimop", "zcmop", "zihintntl", "zfhmin", "zfa", "zicclsm", "za64rs", "ziccif", "ziccrse", "ziccamoa", "zawrs", "zabha", "xg6lcai";
 };
 
 &CPU3 {
-  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "xg6lcai";
+  riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "b", "zicntr", "zicsr", "zifencei", "zihpm", "zba", "zbb", "zbs", "zcb", "zicond", "zicbom", "zicboz", "zicbop", "zacas", "zkn", "sstc", "sscofpmf", "zihintpause", "svpbmt", "zimop", "zcmop", "zihintntl", "zfhmin", "zfa", "zicclsm", "za64rs", "ziccif", "ziccrse", "ziccamoa", "zawrs", "zabha", "xg6lcai";
 };
 
 // Island geometry published to the driver (must track the CAP words of

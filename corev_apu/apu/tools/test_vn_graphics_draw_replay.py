@@ -536,7 +536,7 @@ class DrawReplayTests(unittest.TestCase):
             pCreateInfo=s('VkImageCreateInfo', pNext=[], flags=0, imageType=1,
                 format=fmt,
                 extent=s('VkExtent3D', width=8, height=4, depth=1),
-                mipLevels=1, arrayLayers=1, samples=1, tiling=0, usage=0x23,
+                mipLevels=1, arrayLayers=1, samples=1, tiling=0, usage=0x21,
                 sharingMode=0, queueFamilyIndexCount=0, pQueueFamilyIndices=[],
                 initialLayout=0))
         self.f.command('vkBindImageMemory', device=self.w.DEVICE,
@@ -3792,7 +3792,7 @@ class DrawReplayTests(unittest.TestCase):
         self.f.command('vkCreateImage', device=self.w.DEVICE, pImage=self.IMAGE,
             pCreateInfo=s('VkImageCreateInfo', pNext=[], flags=0, imageType=1,
                 format=124, extent=s('VkExtent3D', width=8, height=4, depth=1),
-                mipLevels=mips, arrayLayers=1, samples=1, tiling=0, usage=15,
+                mipLevels=mips, arrayLayers=1, samples=1, tiling=0, usage=7,
                 sharingMode=0, queueFamilyIndexCount=0, pQueueFamilyIndices=[],
                 initialLayout=1))
         self.f.command('vkBindImageMemory', device=self.w.DEVICE, image=self.IMAGE,
