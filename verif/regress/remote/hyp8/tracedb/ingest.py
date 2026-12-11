@@ -172,7 +172,10 @@ def core_of(s):
 
 
 def hx(v):
-    return f'{int(v, 16):016x}'
+    # kv fields can be glued to interleaved log text ('0000000/opt/...elf');
+    # keep the leading hex run rather than crash the whole ingest.
+    m = re.match(r'[0-9a-fA-F]+', str(v))
+    return f'{int(m.group(0), 16):016x}' if m else '0' * 16
 
 
 def soc_region(a):
@@ -474,8 +477,9 @@ def parse_log(run):
                 hart = _kvi(kv, 'hart')
                 ret = _kvi(kv, 'retired')
                 pcv = kv.get('last_pc')
+                pcm = re.match(r'[0-9a-fA-F]+', pcv) if pcv else None
                 run.ev('progress', 'progress.cycprog', core=c_, hart=hart,
-                       pc=hx(pcv) if pcv else None,
+                       pc=hx(pcm.group(0)) if pcm else None,
                        aux=f"retired={ret}", detail={'retired': ret, 'cyc': cyc}, raw=s)
                 t = run.threads.setdefault((c_, hart), {})
                 t.update(retired=ret, last_cycle=cyc)
