@@ -642,6 +642,12 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
     logic [G6LCCfg.XLEN-1:0]                          rd_data_q;
     logic [G6LCCfg.DCACHE_USER_WIDTH-1:0]             rd_user_q;
     logic                                             fwd_hit_q;
+    // G6LC-DBG: compared-request address snapshot for the memprobe. Captured
+    // at T1 (same edge as hit_t1_q/rdata_cl_q) then re-registered at T2 so all
+    // logged fields describe the SAME request that produced rd_data_q.
+    logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0]              ptag_t1_q, ptag_t2_q;
+    logic [DCACHE_CL_IDX_WIDTH-1:0]                   pidx_t1_q, pidx_t2_q;
+    logic [G6LCCfg.DCACHE_OFFSET_WIDTH-1:0]           poff_t1_q, poff_t2_q;
 
     assign hit_sel         = hit_t1_q;
 `ifdef G6LC_MUT_WBUF_FWD_LIVE_T2
@@ -703,11 +709,17 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         refill_vld_q   <= 1'b0;
         refill_word_q  <= '0;
         refill_user_q  <= '0;
+        ptag_t1_q      <= '0;
+        pidx_t1_q      <= '0;
+        poff_t1_q      <= '0;
       end else begin
         hit_t1_q      <= rd_hit_oh_c;
         vld_t1_q      <= rd_vld_bits_c;
         rdata_cl_q    <= rdata_cl;
         ruser_cl_q    <= ruser_cl;
+        ptag_t1_q     <= rd_tag;
+        pidx_t1_q     <= bank_idx_q;
+        poff_t1_q     <= bank_off_q;
         wbuf_hit_oh_q <= wbuffer_hit_oh;
         for (int k = 0; k < WbufferAllDepth; k++)
           wbuf_vld_q[k]      <= wbuffer_all[k].valid;
@@ -728,14 +740,37 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         rd_data_q <= '0;
         rd_user_q <= '0;
         fwd_hit_q <= 1'b0;
+        ptag_t2_q <= '0;
+        pidx_t2_q <= '0;
+        poff_t2_q <= '0;
       end else begin
         hit_t2_q  <= hit_t1_q;
         vld_t2_q  <= vld_t1_q;
         rd_data_q <= rd_data_c;
         rd_user_q <= rd_user_c;
         fwd_hit_q <= fwd_hit_c;
+        ptag_t2_q <= ptag_t1_q;
+        pidx_t2_q <= pidx_t1_q;
+        poff_t2_q <= poff_t1_q;
       end
     end
+
+    // G6LC-DBG memprobe: one line per tag-HIT read response recording the
+    // COMARED request address {ptag,pidx,poff}, the winning way one-hot
+    // (hit_t2_q) and the returned word (rd_data_q). Join against the ctrl
+    // dcprobe S-line paddr {address_tag_q,address_idx_q,address_off_q}: a
+    // divergence at the corrupt response proves the tag-compare saw a
+    // different request's tag than the address the LSU believes it read.
+`ifdef VERILATOR
+    integer memp_fd;
+    initial memp_fd = $fopen("memprobe_rvfi.txt", "w");
+    always_ff @(posedge clk_i) begin : memp_dump
+      if (memp_fd != -1 && (hit_t2_q != '0)) begin
+        $fdisplay(memp_fd, "M %0d %h %h %h %h %h", $time,
+                  ptag_t2_q, pidx_t2_q, poff_t2_q, hit_t2_q, rd_data_q);
+      end
+    end
+`endif
 
     //pragma translate_off
     // r38 forward-snapshot equivalence: whenever every wbuffer_all slot

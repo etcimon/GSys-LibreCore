@@ -269,6 +269,38 @@ module load_unit
     end
   end
 
+  // G6LC-DBG impossible-read probe: record each load slot's request vaddr at
+  // grant time so the D$ response (data_rdata) can be correlated to the exact
+  // address it claims to serve. Consumed only by the translate_off dump below.
+  logic [CVA6Cfg.XLEN-1:0] probe_vaddr_q [CVA6Cfg.NrLoadBufEntries];
+  always_ff @(posedge clk_i or negedge rst_ni) begin : probe_vaddr_ff
+    if (!rst_ni) begin
+      for (int unsigned i = 0; i < CVA6Cfg.NrLoadBufEntries; i++)
+        probe_vaddr_q[i] <= '0;
+    end else if (ldbuf_w) begin
+      probe_vaddr_q[ldbuf_windex] <= CVA6Cfg.XLEN'(lsu_ctrl_i.vaddr);
+    end
+  end
+
+  // G6LC-DBG: dump (vaddr, trans_id, data_rdata) for every load response to
+  // ldprobe_rvfi.txt (CWD of the model). Offline analysis joins this against
+  // the RVFI store stream to recover the architecturally-expected value and
+  // split D$-wrong-data from scoreboard/writeback crossing. translate_off so
+  // it cannot affect synthesis; $fopen failure is non-fatal.
+`ifdef VERILATOR
+  integer ldp_fd;
+  initial ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+  always_ff @(posedge clk_i) begin : ldprobe_dump
+    if (ldp_fd != -1 && req_port_i.data_rvalid &&
+        ldbuf_valid_q[ldbuf_rindex] && !ldbuf_flushed_q[ldbuf_rindex]) begin
+      $fdisplay(ldp_fd, "%0d %h %h %h", $time,
+                probe_vaddr_q[ldbuf_rindex],
+                ldbuf_q[ldbuf_rindex].trans_id,
+                req_port_i.data_rdata);
+    end
+  end
+`endif
+
   // page offset is defined as the lower 12 bits, feed through for address checker
   assign page_offset_o = lsu_ctrl_i.vaddr[11:0];
   // R3a: use load **vaddr** as STQ key. Shared MMU dtlb_ppn/paddr is

@@ -178,3 +178,6 @@ trace.spec
 
 # APU regression / guest caches (WSL-ephemeral /tmp substitute)
 .cache/
+
+# agent scratch / promote area — intentionally untracked
+/.devin-tmp/

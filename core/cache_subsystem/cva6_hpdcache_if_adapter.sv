@@ -168,6 +168,8 @@ module cva6_hpdcache_if_adapter
       // restores the pre-T19 wire-through for review builds.
       logic hold_q, abort_q, req_pend_q;
       hpdcache_req_t hold_req_q;
+      hpdcache_tag_t hold_tag_q;
+      logic         hold_uncacheable_q;
       logic req_withdrawn, held, held_fire;
       // req_pend_q: the core's own request was presented and refused last cycle;
       // it is withdrawn when the core drops data_req before the grant.
@@ -180,11 +182,15 @@ module cva6_hpdcache_if_adapter
           abort_q    <= 1'b0;
           req_pend_q <= 1'b0;
           hold_req_q <= '0;
+          hold_tag_q <= '0;
+          hold_uncacheable_q <= 1'b0;
         end else begin
           req_pend_q <= cva6_req_i.data_req & ~hpdcache_req_ready_i & ~held;
           if (cva6_req_i.data_req & ~hpdcache_req_ready_i & ~held) begin
             hold_req_q          <= hpdcache_req_live;
             hold_req_q.need_rsp <= 1'b0;
+            hold_tag_q          <= cva6_req_i.address_tag;
+            hold_uncacheable_q  <= hpdcache_req_is_uncacheable;
           end
           if (held_fire) hold_q <= 1'b0;
           else if (req_withdrawn) hold_q <= 1'b1;
@@ -203,8 +209,12 @@ module cva6_hpdcache_if_adapter
       assign hpdcache_req_abort_o = cva6_req_i.kill_req | abort_q;
       assign cva6_req_o.data_gnt = hpdcache_req_ready_i & ~held;
 `endif
-      assign hpdcache_req_tag_o = cva6_req_i.address_tag;
-      assign hpdcache_req_pma_o.uncacheable = hpdcache_req_is_uncacheable;
+      // The held (withdrawn) request must carry its OWN tag/pma sidebands, not
+      // the live head's: hpdcache_req is muxed to hold_req_q while held, so the
+      // tag/uncacheable sidebands have to be muxed the same way or the re-
+      // presented request is granted against a different address's tag/pma.
+      assign hpdcache_req_tag_o = held ? hold_tag_q : cva6_req_i.address_tag;
+      assign hpdcache_req_pma_o.uncacheable = held ? hold_uncacheable_q : hpdcache_req_is_uncacheable;
       assign hpdcache_req_pma_o.io = 1'b0;
       assign hpdcache_req_pma_o.wr_policy_hint = hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO;
 
