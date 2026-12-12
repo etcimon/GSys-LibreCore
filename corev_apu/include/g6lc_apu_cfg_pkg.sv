@@ -4909,11 +4909,11 @@ package g6lc_apu_cfg_pkg;
   endfunction
 
   // Grantable feature surface: the transport-only base plus the Venus
-  // bits (VIRGL, RESOURCE_BLOB, CONTEXT_INIT) only while VenusEn is set,
-  // plus EDID (bit 1) when a scanout is configured.
+  // bits (VIRGL=0, RESOURCE_UUID=2, RESOURCE_BLOB=3, CONTEXT_INIT=4) while
+  // VenusEn is set, plus EDID (bit 1) when a scanout is configured.
   function automatic logic [63:0] apu_impl_features(input apu_cfg_t cfg);
     return APU_IMPL_FEATURES |
-           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4) |
+           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 2) | (64'd1 << 3) | (64'd1 << 4) |
                           (cfg.NumScanouts != 0 ? (64'd1 << 1) : 64'h0)
                         : 64'h0);
   endfunction
@@ -4924,7 +4924,7 @@ package g6lc_apu_cfg_pkg;
     if (cfg.FeatureRingReset)    mask |= 64'd1 << VIRTIO_F_RING_RESET_BIT;
     if (cfg.FeatureVirgl)        mask |= 64'd1 << 0;
     if (cfg.FeatureEdid)         mask |= 64'd1 << 1;
-    if (cfg.VenusEn)             mask |= (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4);
+    if (cfg.VenusEn)             mask |= (64'd1 << 0) | (64'd1 << 2) | (64'd1 << 3) | (64'd1 << 4);
     if (cfg.FeatureIndirectDesc) mask |= 64'd1 << 28;
     if (cfg.FeatureEventIdx)     mask |= 64'd1 << 29;
     if (cfg.FeatureInOrder)      mask |= 64'd1 << 35;

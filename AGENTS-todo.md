@@ -27774,6 +27774,42 @@ the defect was latent — only new shaders would trip it.
 - [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
   by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
 
+#### Scalability, FLOPs/Area Pareto, Storamic Memory Management, Subgroups/Quad/Reconvergence & Venus X11 Extensions (2026-12-XX)
+
+- [x] **Scalability cfg & FLOPs/area Pareto (`g6lc_apu_sku_pkg.sv`, `g6lc_apu_shcluster.sv`, `gen_vn_tables.py`):**
+  Parameterized APU memory capacity (`128 MiB .. 16 GiB`, `PageBytes` 4 KiB / 64 KiB for O(KB)
+  `vgpages` bitmap SRAM), parallel shader pipelines (`ShaderCores` 1..16), SIMT width
+  (`ShaderLanes` 8/16/32), raster pipelines (`RastPipes` 1/2/4), shared FP64/SFU ratios
+  (`Alu64Ratio`, `SfuRatio`), and Storamic channels (`1/2/4/8`). Added 5 Pareto SKU presets
+  (`fpga128m` 64 GF → `x11_2g` 512 GF @ 67.7 GF/MGE peak efficiency → `max16g` 4.096 TF) and
+  `g6lc_apu_shcluster.sv` (zero-overhead pass-through at 1 core; `gx` striping + round-robin
+  graphics waves + fair memory arbitration at `ShaderCores > 1`). Added `--sku`/`--mem-mib`/
+  `--shader-cores`/`--shader-lanes`/`--rast-pipes`/`--storamic-chans`/`--clock-mhz`/`--print-skus`
+  to `gen_vn_tables.py`.
+- [x] **Storamic-backed APU memory management (`g6lc_apu_storamic_mem.sv`):** Wraps the APU AXI4
+  master in `g6lc_storamic_axi_gate` so Storamic `pause_req`/`policy_quiesce`/checkpoint
+  save-restore drains all in-flight beats cleanly (`apu_paused_o` + epoch ack), stripes 256B
+  cachelines across `StoramicChannels` (8→64 GB/s Roofline BW scaling), and classifies Guest
+  SHM / Device-Local VRAM / ObjMem / Durable tiers.
+- [x] **CTS Subgroups & Reconvergence (54,874 cases):** Added 1-cycle-per-op `QuadBroadcast`(365),
+  `QuadSwap`(366), `QuadAllKHR`(5110), `QuadAnyKHR`(5111) + `InclusiveScan`/`ExclusiveScan`/
+  `ClusteredReduce` in `sh_opcodes.py`/`shmod`/`shwave`/`spirv_model.py`, plus Caps `5087`/`5288`
+  and Modes `4421`/`5088`/`5089`/`5289`/`6023`.
+- [x] **X11-capable Venus pipeline & Vulkan 1.4 extensions:** Added `VIRTIO_GPU_CMD_RESOURCE_ASSIGN_UUID`
+  (`0x010B`/`0x1105`) + `VIRTIO_GPU_F_RESOURCE_UUID` (bit 2) in `vg_pkg`/`vgctl`/`cfg_pkg`,
+  `provoking_last` in `rast_pkg`/`rast`, and advertised 22 verified device extensions in
+  `vn_device_profile.toml` (X11 zero-copy stack: `external_memory_fd`, `external_memory_dma_buf`,
+  `image_drm_format_modifier` LINEAR, `external_semaphore_fd`, `external_fence_fd` + Vulkan 1.4
+  extensions: `depth_clamp_zero_one`, `depth_clamp_control`, `depth_clip_control`,
+  `fragment_shader_barycentric`, `robustness2`, `extended_dynamic_state3`, `provoking_vertex`,
+  `pipeline_library`, `graphics_pipeline_library`, `subgroup_uniform_control_flow`,
+  `maximal_reconvergence`, `quad_control`, `pipeline_robustness`, `maintenance7`).
+- [x] **Static verification (no device tests):** `gen_sh_opcodes --check` 0 drifted; **245/245**
+  opcodes matched verbatim against `specs/SPIRV-Headers`; `gen_vn_tables --audit-profile` **PASS
+  89/89** across `fpga128m` (128 MiB), `x11_2g` (2 GiB), and `max16g` (16 GiB).
+- [ ] **Deferred verification (owed):** Verilator lint/sim for `g6lc_apu_shcluster`,
+  `g6lc_apu_storamic_mem`, and CTS subgroups/reconvergence/wsi/drm_format_modifiers cohorts.
+
 #### Full Vulkan 1.4 + Display/GLES Separation Pass & SPIR-V Reference Infra (2026-12-XX)
 
 Large aggregated inference-driven codebase pass (static codegen/grammar/profile-audit

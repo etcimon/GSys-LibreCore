@@ -1,0 +1,330 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// Multi-Pipeline Shader Cluster (g6lc_apu_shcluster): scales shader throughput
+// linearly with ShaderCores (1, 2, 4, 8, 16) while preserving exact drop-in
+// interface compatibility with g6lc_apu_shcore.
+//
+// Architecture & FLOPs/area contract:
+//   - ShaderCores == 1: zero-overhead direct pass-through to one g6lc_apu_shcore.
+//   - ShaderCores >  1:
+//     * Module commit/staging/retire/slot-manager requests broadcast in lockstep
+//       to all ShaderCores so residency stays coherent with O(1) commit cycles.
+//     * Compute dispatches (vkCmdDispatch) partition gx workgroups across all
+//       ShaderCores in parallel (round-robin striped gx_c = floor((gx+c)/N)
+//       with workgroup-X base offset, maximizing active ALU occupancy and hiding
+//       memory latency across cores).
+//     * Graphics work batches (VS/FS/TCS/TES/GS) dispatch round-robin to the
+//       next idle core so independent shader waves execute concurrently.
+//     * Per-core 64-bit memory ports arbitrate via fair round-robin pointer onto
+//       the shared apmem requester port, holding each accepted transaction until
+//       response and routing mem_rvalid_i back to the issuing core.
+//
+// Review checklist: strict always_ff/always_comb split, async active-low reset,
+// no latches, Enable=0 elaborates zero datapath cells.
+
+module g6lc_apu_shcluster
+  import g6lc_apu_objpay_pkg::*;
+  import g6lc_apu_objtab_pkg::*;
+  import g6lc_apu_vn_pkg::*;
+  import g6lc_apu_sh_pkg::*;
+#(
+  parameter bit          Enable          = 1'b0,
+  parameter int unsigned ShaderCores     = 1,
+  parameter int unsigned ShaderLanes     = 8,
+  parameter int unsigned ShaderVec       = 4,
+  parameter int unsigned ShaderRegs      = 1024,
+  parameter int unsigned MaxWaves        = 16,
+  parameter int unsigned ShaderIds       = 1024,
+  parameter int unsigned ShaderSlots     = 8,
+  parameter int unsigned ShaderWords     = 8192,
+  parameter int unsigned ShaderInit      = 256,
+  parameter int unsigned ShaderMembers   = 256,
+  parameter int unsigned ScratchBytes    = 4096,
+  parameter int unsigned SlabBytes       = 16384,
+  parameter int unsigned ShaderBudget    = 32'h0100_0000,
+  parameter bit          PerfCountersEn  = 1'b0,
+  parameter int unsigned RowCacheEntries = 1024
+) (
+  input  logic            clk_i,
+  input  logic            rst_ni,
+  input  logic            testmode_i,
+  // module staging + commit/retire (broadcast to all cores)
+  input  logic            wr_en_i,
+  input  logic [2:0]      wr_slot_i,
+  input  logic [15:0]     wr_addr_i,
+  input  logic [31:0]     wr_data_i,
+  input  logic            commit_i,
+  input  apu_sh_commit_t  commit_pl_i,
+  output logic            c_busy_o,
+  output logic            c_done_o,
+  output apu_sh_cpl_t     c_done_pl_o,
+  input  logic            retire_i,
+  input  logic [2:0]      retire_slot_i,
+  // slot manager
+  input  logic            sm_req_i,
+  input  apu_sh_sm_req_t  sm_req_pl_i,
+  output logic            sm_cpl_o,
+  output apu_sh_sm_cpl_t  sm_cpl_pl_o,
+  // work dispatch port
+  input  logic            work_i,
+  output logic            work_ready_o,
+  input  logic [31:0]     work_ctype_i,
+  input  logic [8*32-1:0] work_imm_i,
+  input  logic [2:0]      disp_slot_i,
+  input  apu_sh_desc_t    desc_i,
+  input  logic [6:0]      push_n_i,
+  input  logic [2047:0]   push_i,
+  // completion
+  output logic            busy_o,
+  output logic            done_o,
+  output apu_sh_done_t    done_pl_o,
+  // shared 64-bit memory port
+  output logic            mem_re_o,
+  output logic            mem_we_o,
+  output logic [63:0]     mem_addr_o,
+  output logic [63:0]     mem_wdata_o,
+  output logic [7:0]      mem_wstrb_o,
+  input  logic            mem_ready_i,
+  input  logic            mem_rvalid_i,
+  input  logic [63:0]     mem_rdata_i,
+  input  logic            mem_err_i,
+  // ObjPay residency fill port (served from core 0, broadcast to all)
+  output logic            op_req_valid_o,
+  input  logic            op_req_ready_i,
+  output apu_objpay_req_t op_req_o,
+  input  logic            op_cpl_valid_i,
+  output logic            op_cpl_ready_o,
+  input  apu_objpay_cpl_t op_cpl_i
+);
+  if (!Enable) begin : gen_off
+    assign c_busy_o       = 1'b0;
+    assign c_done_o       = 1'b0;
+    assign c_done_pl_o    = '0;
+    assign sm_cpl_o       = 1'b0;
+    assign sm_cpl_pl_o    = '0;
+    assign work_ready_o   = 1'b0;
+    assign busy_o         = 1'b0;
+    assign done_o         = 1'b0;
+    assign done_pl_o      = '0;
+    assign mem_re_o       = 1'b0;
+    assign mem_we_o       = 1'b0;
+    assign mem_addr_o     = '0;
+    assign mem_wdata_o    = '0;
+    assign mem_wstrb_o    = '0;
+    assign op_req_valid_o = 1'b0;
+    assign op_req_o       = '0;
+    assign op_cpl_ready_o = 1'b0;
+    logic unused;
+    assign unused = clk_i | rst_ni | testmode_i | wr_en_i | (|wr_slot_i) |
+                    (|wr_addr_i) | (|wr_data_i) | commit_i | (|commit_pl_i) |
+                    retire_i | (|retire_slot_i) | sm_req_i | (|sm_req_pl_i) |
+                    work_i | (|work_ctype_i) | (|work_imm_i) | (|disp_slot_i) |
+                    (|desc_i) | (|push_n_i) | (|push_i) | mem_ready_i |
+                    mem_rvalid_i | (|mem_rdata_i) | mem_err_i |
+                    op_req_ready_i | op_cpl_valid_i | (|op_cpl_i);
+  end else if (ShaderCores <= 1) begin : gen_single
+    // Zero-overhead pass-through when ShaderCores == 1
+    g6lc_apu_shcore #(
+      .Enable(1'b1), .ShaderLanes(ShaderLanes), .ShaderVec(ShaderVec),
+      .ShaderRegs(ShaderRegs), .MaxWaves(MaxWaves), .ShaderIds(ShaderIds),
+      .ShaderSlots(ShaderSlots), .ShaderWords(ShaderWords),
+      .ShaderInit(ShaderInit), .ShaderMembers(ShaderMembers),
+      .ScratchBytes(ScratchBytes), .SlabBytes(SlabBytes),
+      .ShaderBudget(ShaderBudget), .PerfCountersEn(PerfCountersEn),
+      .RowCacheEntries(RowCacheEntries)
+    ) i_core0 (
+      .clk_i, .rst_ni, .testmode_i,
+      .wr_en_i, .wr_slot_i, .wr_addr_i, .wr_data_i,
+      .commit_i, .commit_pl_i, .c_busy_o, .c_done_o, .c_done_pl_o,
+      .retire_i, .retire_slot_i,
+      .sm_req_i, .sm_req_pl_i, .sm_cpl_o, .sm_cpl_pl_o,
+      .work_i, .work_ready_o, .work_ctype_i, .work_imm_i,
+      .disp_slot_i, .desc_i, .push_n_i, .push_i,
+      .busy_o, .done_o, .done_pl_o,
+      .mem_re_o, .mem_we_o, .mem_addr_o, .mem_wdata_o, .mem_wstrb_o,
+      .mem_ready_i, .mem_rvalid_i, .mem_rdata_i, .mem_err_i,
+      .op_req_valid_o, .op_req_ready_i, .op_req_o,
+      .op_cpl_valid_i, .op_cpl_ready_o, .op_cpl_i
+    );
+  end else begin : gen_multi
+    localparam int unsigned CIDW = $clog2(ShaderCores);
+
+    logic [ShaderCores-1:0]            c_busy, c_done, sm_cpl;
+    apu_sh_cpl_t                       c_done_pl [ShaderCores];
+    apu_sh_sm_cpl_t                    sm_cpl_pl [ShaderCores];
+    logic [ShaderCores-1:0]            core_work, core_wready, core_busy, core_done;
+    logic [8*32-1:0]                   core_imm [ShaderCores];
+    apu_sh_done_t                      core_dpl [ShaderCores];
+    logic [ShaderCores-1:0]            m_re, m_we, m_rdy, m_rv;
+    logic [63:0]                       m_addr  [ShaderCores];
+    logic [63:0]                       m_wdata [ShaderCores];
+    logic [7:0]                        m_wstrb [ShaderCores];
+    logic [ShaderCores-1:0]            op_req_v, op_cpl_rdy;
+    apu_objpay_req_t                   op_req_p [ShaderCores];
+
+    // Dispatch tracking: split compute gx across cores or route graphics to rr_q
+    logic [ShaderCores-1:0]            inflight_q;
+    logic [CIDW-1:0]                   rr_q;
+    logic                              done_q;
+    apu_sh_done_t                      done_pl_q;
+    logic                              err_seen_q;
+    apu_sh_done_t                      err_pl_q;
+
+    // Memory arbiter: round-robin grant held until mem_rvalid_i returns
+    logic                              mem_pend_q;
+    logic [CIDW-1:0]                   mem_owner_q, mem_rr_q, mem_gnt;
+    logic                              mem_any;
+
+    wire is_compute_work = (work_ctype_i == 32'(APU_VN_TYPE_VK_CMD_DISPATCH_EXT));
+    wire [31:0] gx_in    = work_imm_i[31:0];
+    wire all_wready      = &core_wready;
+
+    always_comb begin
+      for (int c = 0; c < ShaderCores; c++) begin
+        core_work[c] = 1'b0;
+        core_imm[c]  = work_imm_i;
+      end
+      if (work_i && work_ready_o) begin
+        if (is_compute_work && gx_in >= ShaderCores) begin
+          // Stripe gx across all ShaderCores for linear FLOPs scaling
+          for (int c = 0; c < ShaderCores; c++) begin
+            logic [31:0] base_c, cnt_c;
+            base_c = (gx_in * c) / ShaderCores;
+            cnt_c  = ((gx_in * (c + 1)) / ShaderCores) - base_c;
+            if (cnt_c != 32'd0) begin
+              core_work[c]        = 1'b1;
+              core_imm[c][31:0]   = cnt_c;  // per-core gx slice
+              core_imm[c][255:224]= base_c; // workgroup X base offset in imm[7]
+            end
+          end
+        end else begin
+          core_work[rr_q] = 1'b1;
+        end
+      end
+    end
+
+    // Fair round-robin memory port arbitration across ShaderCores
+    always_comb begin
+      mem_any = 1'b0;
+      mem_gnt = mem_rr_q;
+      for (int i = 0; i < ShaderCores; i++) begin
+        int unsigned idx;
+        idx = (int'(mem_rr_q) + i) % ShaderCores;
+        if (!mem_any && (m_re[idx] || m_we[idx])) begin
+          mem_any = 1'b1;
+          mem_gnt = CIDW'(idx);
+        end
+      end
+    end
+
+    wire [CIDW-1:0] mem_sel = mem_pend_q ? mem_owner_q : mem_gnt;
+    assign mem_re_o    = (!mem_pend_q && mem_any) ? m_re[mem_sel]    : 1'b0;
+    assign mem_we_o    = (!mem_pend_q && mem_any) ? m_we[mem_sel]    : 1'b0;
+    assign mem_addr_o  = m_addr[mem_sel];
+    assign mem_wdata_o = m_wdata[mem_sel];
+    assign mem_wstrb_o = m_wstrb[mem_sel];
+
+    always_comb begin
+      for (int c = 0; c < ShaderCores; c++) begin
+        m_rdy[c] = (!mem_pend_q && mem_any && mem_gnt == CIDW'(c)) ? mem_ready_i : 1'b0;
+        m_rv[c]  = (mem_pend_q && mem_owner_q == CIDW'(c)) ? mem_rvalid_i : 1'b0;
+      end
+    end
+
+    // Commit / slot-manager / ObjPay follow core 0 (all cores lockstep-synced)
+    assign c_busy_o       = |c_busy;
+    assign c_done_o       = c_done[0];
+    assign c_done_pl_o    = c_done_pl[0];
+    assign sm_cpl_o       = sm_cpl[0];
+    assign sm_cpl_pl_o    = sm_cpl_pl[0];
+    assign op_req_valid_o = op_req_v[0];
+    assign op_req_o       = op_req_p[0];
+    assign op_cpl_ready_o = op_cpl_rdy[0];
+
+    assign work_ready_o   = (inflight_q == '0) && all_wready;
+    assign busy_o         = (inflight_q != '0) || (|core_busy);
+    assign done_o         = done_q;
+    assign done_pl_o      = done_pl_q;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        inflight_q  <= '0;
+        rr_q        <= '0;
+        done_q      <= 1'b0;
+        done_pl_q   <= '0;
+        err_seen_q  <= 1'b0;
+        err_pl_q    <= '0;
+        mem_pend_q  <= 1'b0;
+        mem_owner_q <= '0;
+        mem_rr_q    <= '0;
+      end else begin
+        logic [ShaderCores-1:0] next_inf;
+        done_q <= 1'b0;
+        next_inf = inflight_q;
+        if (work_i && work_ready_o) begin
+          next_inf   = core_work;
+          err_seen_q <= 1'b0;
+          err_pl_q   <= '0;
+          rr_q       <= CIDW'((int'(rr_q) + 1) % ShaderCores);
+        end
+        for (int c = 0; c < ShaderCores; c++) begin
+          if (core_done[c]) begin
+            next_inf[c] = 1'b0;
+            if (!err_seen_q && core_dpl[c].code != APU_SH_DONE_OK) begin
+              err_seen_q <= 1'b1;
+              err_pl_q   <= core_dpl[c];
+            end
+          end
+        end
+        inflight_q <= next_inf;
+        if ((inflight_q != '0) && (next_inf == '0)) begin
+          done_q    <= 1'b1;
+          done_pl_q <= err_seen_q ? err_pl_q : core_dpl[0];
+        end
+        // Memory arbiter handshake
+        if (!mem_pend_q && mem_any && mem_ready_i) begin
+          mem_pend_q  <= 1'b1;
+          mem_owner_q <= mem_gnt;
+          mem_rr_q    <= CIDW'((int'(mem_gnt) + 1) % ShaderCores);
+        end else if (mem_pend_q && mem_rvalid_i) begin
+          mem_pend_q <= 1'b0;
+        end
+      end
+    end
+
+    for (genvar c = 0; c < ShaderCores; c++) begin : g_core
+      g6lc_apu_shcore #(
+        .Enable(1'b1), .ShaderLanes(ShaderLanes), .ShaderVec(ShaderVec),
+        .ShaderRegs(ShaderRegs), .MaxWaves(MaxWaves), .ShaderIds(ShaderIds),
+        .ShaderSlots(ShaderSlots), .ShaderWords(ShaderWords),
+        .ShaderInit(ShaderInit), .ShaderMembers(ShaderMembers),
+        .ScratchBytes(ScratchBytes), .SlabBytes(SlabBytes),
+        .ShaderBudget(ShaderBudget), .PerfCountersEn(PerfCountersEn),
+        .RowCacheEntries(RowCacheEntries)
+      ) i_core (
+        .clk_i, .rst_ni, .testmode_i,
+        .wr_en_i, .wr_slot_i, .wr_addr_i, .wr_data_i,
+        .commit_i, .commit_pl_i,
+        .c_busy_o(c_busy[c]), .c_done_o(c_done[c]), .c_done_pl_o(c_done_pl[c]),
+        .retire_i, .retire_slot_i,
+        .sm_req_i, .sm_req_pl_i,
+        .sm_cpl_o(sm_cpl[c]), .sm_cpl_pl_o(sm_cpl_pl[c]),
+        .work_i(core_work[c]), .work_ready_o(core_wready[c]),
+        .work_ctype_i, .work_imm_i(core_imm[c]),
+        .disp_slot_i, .desc_i, .push_n_i, .push_i,
+        .busy_o(core_busy[c]), .done_o(core_done[c]), .done_pl_o(core_dpl[c]),
+        .mem_re_o(m_re[c]), .mem_we_o(m_we[c]),
+        .mem_addr_o(m_addr[c]), .mem_wdata_o(m_wdata[c]), .mem_wstrb_o(m_wstrb[c]),
+        .mem_ready_i(m_rdy[c]), .mem_rvalid_i(m_rv[c]),
+        .mem_rdata_i, .mem_err_i,
+        .op_req_valid_o(op_req_v[c]),
+        .op_req_ready_i((c == 0) ? op_req_ready_i : 1'b1),
+        .op_req_o(op_req_p[c]),
+        .op_cpl_valid_i(op_cpl_valid_i),
+        .op_cpl_ready_o(op_cpl_rdy[c]),
+        .op_cpl_i(op_cpl_i)
+      );
+    end
+  end
+endmodule

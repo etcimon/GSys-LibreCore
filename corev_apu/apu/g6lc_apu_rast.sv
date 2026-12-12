@@ -4024,12 +4024,14 @@ module g6lc_apu_rast
             end else if (!varm_q[lc_q[2:0]]) begin
               lc_q <= f_nvar(varm_q, lc_q);
             end else if (dr_q.fs_per_vtx_mask[lc_q[2:0]]) begin
-              // KHR_fragment_shader_barycentric PerVertexKHR: bypass
-              // perspective interpolation and forward raw provoking vertex
-              conv_q[0] <= var_q[0][lc_q[2:0]][0];
-              conv_q[1] <= var_q[0][lc_q[2:0]][1];
-              conv_q[2] <= var_q[0][lc_q[2:0]][2];
-              conv_q[3] <= var_q[0][lc_q[2:0]][3];
+              // KHR_fragment_shader_barycentric PerVertexKHR + EXT_provoking_vertex:
+              // bypass interpolation and forward raw provoking vertex (0 or 2)
+              logic [1:0] pv_idx;
+              pv_idx = dr_q.provoking_last ? 2'd2 : 2'd0;
+              conv_q[0] <= var_q[pv_idx][lc_q[2:0]][0];
+              conv_q[1] <= var_q[pv_idx][lc_q[2:0]][1];
+              conv_q[2] <= var_q[pv_idx][lc_q[2:0]][2];
+              conv_q[3] <= var_q[pv_idx][lc_q[2:0]][3];
               c_q  <= '0;
               st_q <= S_F_VW0;
             end else begin

@@ -1168,8 +1168,8 @@ module g6lc_apu_shwave
         16'd334,16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,
         16'd342,16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,
         16'd350,16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,
-        16'd358,16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,
-        16'd4431,16'd5381,16'd5631:
+        16'd358,16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd365,
+        16'd366,16'd400,16'd4431,16'd5110,16'd5111,16'd5381,16'd5631:
         // GEN-END
           f_has_rty = 1'b1;
         default: f_has_rty = 1'b0;
@@ -1213,7 +1213,7 @@ module g6lc_apu_shwave
         215,227,250,251,16'd334,16'd335,16'd336,16'd338,16'd339,16'd340,
         16'd342,16'd343,16'd344,16'd349,16'd350,16'd351,16'd352,16'd353,
         16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,16'd361,
-        16'd362,16'd363,16'd364,16'd400:
+        16'd362,16'd363,16'd364,16'd400,16'd5110,16'd5111:
         // GEN-END
                  f_nva = 3'd1;
         // GEN-BEGIN sh_opcodes:nva3
@@ -3259,32 +3259,64 @@ module g6lc_apu_shwave
         16'd4431: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
           // OpGroupNonUniformRotateKHR (Vulkan 1.4 mandatory)
           int_alu[l][c] = va_q[0][3'((l + int'(va_q[1][l][0][2:0])) & 7)][c];
+        16'd365: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
+          // OpGroupNonUniformQuadBroadcast: select lane {l[2], id[1:0]} within 2x2 quad
+          int_alu[l][c] = va_q[0][{l[2], va_q[1][l][0][1:0]}][c];
+        16'd366: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++) begin
+          // OpGroupNonUniformQuadSwap: dir 0=horiz(^1), 1=vert(^2), 2=diag(^3)
+          logic [1:0] qoff;
+          qoff = (va_q[1][l][0][1:0] == 2'd0) ? (l[1:0] ^ 2'd1) :
+                 (va_q[1][l][0][1:0] == 2'd1) ? (l[1:0] ^ 2'd2) : (l[1:0] ^ 2'd3);
+          int_alu[l][c] = va_q[0][{l[2], qoff}][c];
+        end
+        16'd5110: for (int l = 0; l < LAN; l++) begin
+          // OpGroupNonUniformQuadAllKHR: true iff all 4 quad lanes have nonzero predicate
+          logic [2:0] qb;
+          qb = {l[2], 2'b00};
+          int_alu[l][0] = {31'h0, (|va_q[0][qb][0]) & (|va_q[0][qb+3'd1][0]) &
+                                  (|va_q[0][qb+3'd2][0]) & (|va_q[0][qb+3'd3][0])};
+        end
+        16'd5111: for (int l = 0; l < LAN; l++) begin
+          // OpGroupNonUniformQuadAnyKHR: true iff any of 4 quad lanes has nonzero predicate
+          logic [2:0] qb;
+          qb = {l[2], 2'b00};
+          int_alu[l][0] = {31'h0, (|va_q[0][qb][0]) | (|va_q[0][qb+3'd1][0]) |
+                                  (|va_q[0][qb+3'd2][0]) | (|va_q[0][qb+3'd3][0])};
+        end
         16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,
         16'd359,16'd360,16'd361,16'd362,16'd363,16'd364: begin
+          // Supports GroupOperation: 0=Reduce, 1=InclusiveScan, 2=ExclusiveScan,
+          // 3=ClusteredReduce (1-cycle combinational across all 8 lanes)
           for (int c = 0; c < VEC; c++) begin
-            logic [31:0] acc;
-            acc = (opc_q == 16'd351) ? 32'd1 :
-                  (opc_q == 16'd353) ? 32'h7FFF_FFFF :
-                  (opc_q == 16'd354 || opc_q == 16'd359) ? 32'hFFFF_FFFF :
-                  (opc_q == 16'd356) ? 32'h8000_0000 :
-                  (opc_q == 16'd362) ? 32'd1 : 32'h0;
-            for (int l = 0; l < LAN; l++) if (act_w[l]) begin
-              unique case (opc_q)
-                16'd349: acc = acc + va_q[0][l][c];
-                16'd351: acc = acc * va_q[0][l][c];
-                16'd353: acc = ($signed(va_q[0][l][c]) < $signed(acc)) ? va_q[0][l][c] : acc;
-                16'd354: acc = (va_q[0][l][c] < acc) ? va_q[0][l][c] : acc;
-                16'd356: acc = ($signed(va_q[0][l][c]) > $signed(acc)) ? va_q[0][l][c] : acc;
-                16'd357: acc = (va_q[0][l][c] > acc) ? va_q[0][l][c] : acc;
-                16'd359: acc = acc & va_q[0][l][c];
-                16'd360: acc = acc | va_q[0][l][c];
-                16'd361: acc = acc ^ va_q[0][l][c];
-                16'd362: acc = {31'h0, (|acc) & (|va_q[0][l][c])};
-                16'd363: acc = {31'h0, (|acc) | (|va_q[0][l][c])};
-                default: acc = {31'h0, (|acc) ^ (|va_q[0][l][c])};
-              endcase
+            logic [31:0] ident, acc;
+            ident = (opc_q == 16'd351) ? 32'd1 :
+                    (opc_q == 16'd353) ? 32'h7FFF_FFFF :
+                    (opc_q == 16'd354 || opc_q == 16'd359) ? 32'hFFFF_FFFF :
+                    (opc_q == 16'd356) ? 32'h8000_0000 :
+                    (opc_q == 16'd362) ? 32'd1 : 32'h0;
+            acc = ident;
+            for (int l = 0; l < LAN; l++) begin
+              if (ops_q[3][1:0] == 2'd2) int_alu[l][c] = acc; // ExclusiveScan
+              if (act_w[l]) begin
+                unique case (opc_q)
+                  16'd349: acc = acc + va_q[0][l][c];
+                  16'd351: acc = acc * va_q[0][l][c];
+                  16'd353: acc = ($signed(va_q[0][l][c]) < $signed(acc)) ? va_q[0][l][c] : acc;
+                  16'd354: acc = (va_q[0][l][c] < acc) ? va_q[0][l][c] : acc;
+                  16'd356: acc = ($signed(va_q[0][l][c]) > $signed(acc)) ? va_q[0][l][c] : acc;
+                  16'd357: acc = (va_q[0][l][c] > acc) ? va_q[0][l][c] : acc;
+                  16'd359: acc = acc & va_q[0][l][c];
+                  16'd360: acc = acc | va_q[0][l][c];
+                  16'd361: acc = acc ^ va_q[0][l][c];
+                  16'd362: acc = {31'h0, (|acc) & (|va_q[0][l][c])};
+                  16'd363: acc = {31'h0, (|acc) | (|va_q[0][l][c])};
+                  default: acc = {31'h0, (|acc) ^ (|va_q[0][l][c])};
+                endcase
+              end
+              if (ops_q[3][1:0] == 2'd1) int_alu[l][c] = acc; // InclusiveScan
             end
-            for (int l = 0; l < LAN; l++) int_alu[l][c] = acc;
+            if (ops_q[3][1:0] == 2'd0 || ops_q[3][1:0] == 2'd3)
+              for (int l = 0; l < LAN; l++) int_alu[l][c] = acc;
           end
         end
         // SPIR-V numbering (grammar): 172/173 u>/s>, 174/175 u>=/s>=,
@@ -5270,7 +5302,8 @@ module g6lc_apu_shwave
               16'd333,16'd334,16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,
               16'd341,16'd342,16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,
               16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,16'd359,16'd360,
-              16'd361,16'd362,16'd363,16'd364,16'd4431,16'd5631: begin
+              16'd361,16'd362,16'd363,16'd364,16'd365,16'd366,16'd4431,
+              16'd5110,16'd5111,16'd5631: begin
                 wb_q <= int_alu;
                 st_q <= W_WB;
               end

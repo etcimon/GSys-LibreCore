@@ -163,6 +163,7 @@ module g6lc_apu_vgctl
       APU_VG_GET_CAPSET_INFO:   return 9'd8;
       APU_VG_GET_CAPSET:        return 9'd8;
       APU_VG_GET_EDID:          return 9'd8;
+      APU_VG_RESOURCE_UUID:     return 9'd8;
       APU_VG_CREATE_BLOB:       return 9'd14;
       APU_VG_SET_SCANOUT_BLOB:  return 9'd24;
       APU_VG_CTX_CREATE:        return 9'd24;
@@ -842,6 +843,7 @@ module g6lc_apu_vgctl
                     state_q <= StOtReq; // LOOKUP resource req_ram[11]
                   end
                 end
+                APU_VG_RESOURCE_UUID,
                 APU_VG_RESOURCE_FLUSH,
                 APU_VG_TRANSFER_2D,
                 APU_VG_TRANSFER_FROM_3D,
@@ -1553,6 +1555,20 @@ module g6lc_apu_vgctl
                                            : (32'(req_ram[8][15:0]) *
                                               ((ot_cpl_i.entry.aux[31:24] == APU_VG_FMT_R5G6B5_UNORM)
                                                ? 32'd2 : 32'd4));
+                  end
+                  state_q <= StWrPrep;
+                end
+                APU_VG_RESOURCE_UUID: begin
+                  // X11 / DRI3 / Wayland cross-process dma-buf identity (W9.4)
+                  if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+                    resp_ram[0] <= APU_VG_ERR_RID;
+                  end else begin
+                    resp_ram[0] <= APU_VG_RESP_UUID;
+                    resp_ram[6] <= 32'h4736_4C43; // "G6LC"
+                    resp_ram[7] <= 32'h4056_4750; // version 4 UUID marker + "VGP"
+                    resp_ram[8] <= {16'h8000 | rctx_q[15:0], 16'h0001};
+                    resp_ram[9] <= req_ram[6];    // resource_id
+                    resp_n_q    <= 9'd10;
                   end
                   state_q <= StWrPrep;
                 end

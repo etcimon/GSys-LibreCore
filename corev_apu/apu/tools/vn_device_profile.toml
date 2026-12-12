@@ -29,6 +29,15 @@ chain_structs = [
     "VkDescriptorSetVariableDescriptorCountAllocateInfo",
     "VkPipelineViewportDepthClipControlCreateInfoEXT",
     "VkPipelineViewportDepthClampControlCreateInfoEXT",
+    "VkPipelineRasterizationProvokingVertexStateCreateInfoEXT",
+    "VkPipelineLibraryCreateInfoKHR",
+    "VkGraphicsPipelineLibraryCreateInfoEXT",
+    "VkImageDrmFormatModifierListCreateInfoEXT",
+    "VkImageDrmFormatModifierExplicitCreateInfoEXT",
+    "VkExternalMemoryImageCreateInfo",
+    "VkExternalMemoryBufferCreateInfo",
+    "VkExportSemaphoreCreateInfo",
+    "VkExportFenceCreateInfo",
 ]
 
 [device]
@@ -175,6 +184,12 @@ robustBufferAccess2 = true
 robustImageAccess = true
 robustImageAccess2 = true
 nullDescriptor = true
+pipelineRobustness = true
+shaderSubgroupUniformControlFlow = true
+shaderMaximalReconvergence = true
+shaderQuadControl = true
+provokingVertexLast = true
+graphicsPipelineLibrary = true
 
 [limits]
 # VkPhysicalDeviceLimits — Vulkan 1.4 minimums matched to widened RTL.
@@ -444,13 +459,36 @@ D32_SFLOAT_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST",
 # valid vkCmdResolveImage2 input to service.  Mesa lowers nothing here; it
 # sends the distinct *2 ctypes over the wire.
 "VK_KHR_copy_commands2" = 1
+# X11 / DRI3 / Present / Wayland zero-copy WSI stack (dma-buf + LINEAR
+# DRM format modifier + sync-fd external semaphores & fences; pairs with
+# virtio-gpu RESOURCE_ASSIGN_UUID + SET_SCANOUT_BLOB in g6lc_apu_vgctl).
+"VK_EXT_external_memory_dma_buf" = 1
+"VK_EXT_image_drm_format_modifier" = 2
+"VK_KHR_external_semaphore_fd" = 1
+"VK_KHR_external_fence_fd" = 1
+# Vulkan 1.4 & CTS-inferred device extensions (specVersions verified vs vk.xml)
+"VK_KHR_depth_clamp_zero_one" = 1
+"VK_EXT_depth_clamp_control" = 1
+"VK_EXT_depth_clip_control" = 1
+"VK_KHR_fragment_shader_barycentric" = 1
+"VK_EXT_robustness2" = 1
+"VK_KHR_robustness2" = 1
+"VK_EXT_extended_dynamic_state3" = 2
+"VK_EXT_provoking_vertex" = 1
+"VK_KHR_pipeline_library" = 1
+"VK_EXT_graphics_pipeline_library" = 1
+"VK_KHR_shader_subgroup_uniform_control_flow" = 1
+"VK_KHR_shader_maximal_reconvergence" = 1
+"VK_KHR_shader_quad_control" = 1
+"VK_EXT_pipeline_robustness" = 1
+"VK_KHR_maintenance7" = 1
 
 [subgroup]
-# VkPhysicalDeviceSubgroupProperties — ShaderLanes = 8 SIMT lanes.
+# VkPhysicalDeviceSubgroupProperties — ShaderLanes = 8 SIMT lanes (scalable via --sku/--shader-lanes).
 subgroupSize = 8
-supportedStages = "VERTEX|FRAGMENT|COMPUTE"
-supportedOperations = "BASIC|VOTE|ARITHMETIC|BALLOT|SHUFFLE|SHUFFLE_RELATIVE|CLUSTERED|ROTATE|ROTATE_CLUSTERED"
-quadOperationsInAllStages = false
+supportedStages = "VERTEX|TESSELLATION_CONTROL|TESSELLATION_EVALUATION|GEOMETRY|FRAGMENT|COMPUTE"
+supportedOperations = "BASIC|VOTE|ARITHMETIC|BALLOT|SHUFFLE|SHUFFLE_RELATIVE|CLUSTERED|QUAD|ROTATE|ROTATE_CLUSTERED"
+quadOperationsInAllStages = true
 
 [multiview]
 maxMultiviewViewCount = 6

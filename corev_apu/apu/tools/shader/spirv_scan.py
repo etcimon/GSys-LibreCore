@@ -160,7 +160,7 @@ CAP_OK = {1, 2, 3, 9, 10, 11, 12, 22, 23, 24, 25, 27, 32, 33, 34, 35,
           39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 57,
           61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
           4427, 4429, 4433, 4434, 4441, 4442, 4448, 4449,
-          5254, 5284,
+          5087, 5254, 5284, 5288,
           5301, 5302, 5303, 5304, 5305,
           5306, 5307, 5308, 5309, 5310, 5311, 5312,
           5345, 5346, 5347, 5379, 5629, 6026,
@@ -832,10 +832,10 @@ class Scanner:
 
     def h_16(self, opc, ops, at):       # OpExecutionMode
         if ops[1] in (0, 1, 2, 3, 4, 5, 7, 10, 12, 14, 15, 16,
-                      19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
-            # Fragment modes (OriginUpperLeft/Depth*) + Tessellation modes
-            # (Spacing*/VertexOrder*/PointMode/Triangles/Quads/Isolines/OutputVertices)
-            # + Geometry modes (Invocations/Input*/Output*)
+                      19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                      4421, 5088, 5089, 5289, 6023):
+            # Fragment + Tessellation + Geometry + SubgroupUniformControlFlow(4421)
+            # + QuadControl(5088/5089) + DerivativeGroupQuads(5289) + MaximallyReconverges(6023)
             return
         if ops[1] != 17:                # LocalSize
             raise Fault(FAULT['EXECMODE'], opc, at)

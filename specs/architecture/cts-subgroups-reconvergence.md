@@ -50,12 +50,17 @@ LOGIC SG-L1 · A subgroup is a well-defined set of invocations with the BASIC op
   FORBIDS     A subgroup size that varies between dispatches of the same pipeline
               without size control; counting helper invocations in subgroupBallot
               results as active.
-  CHECK       subgroups.basic.*, builtin_var.compute.* (CTS-1 — these are 1.1
-              obligations), shape.*.
-  COST        none for size 8; the k-pass scheme costs a mask register per wave.
+  CHECK       subgroups.basic.*, builtin_var.compute.*, vote.*, ballot_broadcast.*,
+              shuffle.*, arithmetic.* (Reduce + InclusiveScan + ExclusiveScan),
+              clustered.*, quad.*, shader_quad_control.*, reconvergence.* (CTS-1/3, deferred).
+  COST        1-cycle combinational 8-lane cross-lane network (g6lc_apu_shwave); scalable
+              via `ShaderLanes` (8/16/32) in `g6lc_apu_sku_pkg.sv`.
   FEEDS       GLSL-L4 (dfdxsubgroup), MM-L1 (subgroup scope), W6 (cooperative matrices);
               CTS-1/3.
-  STATUS      not-run (no subgroup ops accepted today — shmod faults OpGroupNonUniform*)
+  STATUS      RTL/model/profile implemented (BASIC/VOTE/ARITHMETIC[Reduce+IncScan+ExcScan]/
+              BALLOT/SHUFFLE/SHUFFLE_RELATIVE/CLUSTERED/QUAD[365/366/5110/5111]/ROTATE +
+              SubgroupUniformControlFlow[4421] + QuadControl[5087..5089] +
+              MaximallyReconverges[6023]); CTS verification deferred
 
 LOGIC SG-L2 · Vote, ballot, broadcast, shuffle, arithmetic, clustered, quad
   CLAIM       The non-uniform group operations (SPIR-V OpGroupNonUniform{All,Any,

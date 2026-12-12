@@ -73,6 +73,8 @@ package g6lc_apu_rast_pkg;
     logic [1:0]        poly_mode;            // VkPolygonMode: 0 fill, 1 line, 2 point
     logic              rast_discard;         // rasterizerDiscardEnable
     logic              restart;              // indexed primitiveRestartEnable
+    logic              cull_unused_pad;      // reserved
+    logic              provoking_last;       // VK_EXT_provoking_vertex LAST_VERTEX_EXT
     logic [1:0]        cull;                 // VkCullModeFlags bit0 FRONT bit1 BACK
     logic              front_ccw;            // VK_FRONT_FACE_COUNTER_CLOCKWISE
     apu_rast_attr_t [15:0] attr;             // Vulkan 1.4: up to 16 vertex input attributes

@@ -82,6 +82,7 @@ package g6lc_apu_vg_pkg;
   localparam logic [31:0] APU_VG_GET_CAPSET_INFO   = 32'h0108;
   localparam logic [31:0] APU_VG_GET_CAPSET        = 32'h0109;
   localparam logic [31:0] APU_VG_GET_EDID          = 32'h010A;
+  localparam logic [31:0] APU_VG_RESOURCE_UUID     = 32'h010B;
   localparam logic [31:0] APU_VG_CREATE_BLOB       = 32'h010C;
   localparam logic [31:0] APU_VG_SET_SCANOUT_BLOB  = 32'h010D;
   localparam logic [31:0] APU_VG_CTX_CREATE        = 32'h0200;
@@ -100,6 +101,7 @@ package g6lc_apu_vg_pkg;
   localparam logic [31:0] APU_VG_RESP_CAPSET_INFO  = 32'h1102;
   localparam logic [31:0] APU_VG_RESP_CAPSET       = 32'h1103;
   localparam logic [31:0] APU_VG_RESP_EDID         = 32'h1104;
+  localparam logic [31:0] APU_VG_RESP_UUID         = 32'h1105;
   localparam logic [31:0] APU_VG_RESP_MAP_INFO     = 32'h1106;
   localparam logic [31:0] APU_VG_ERR_UNSPEC        = 32'h1200;
   // §12.3 3d-d: MAP_BLOB relocation could not evict every DEVBACKED

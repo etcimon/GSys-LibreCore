@@ -2317,17 +2317,13 @@ class Model:
             return fp_minmax(acc, val, True)
         return u32(val)
 
-    def sg_reduce(self, pc, opc, vid, rty):
-        """Subgroup Reduce over the active lanes of this wave.
-
-        Lanes are folded in ascending order from the operation's
-        identity, matching the wave engine.  A 16-bit float operand is
-        widened before the fold and the committed word is the narrowed
-        half in the low 16 bits.  The first lane to reach the op pulls
-        the others up to it; later lanes reuse that result."""
-        hit = self.sg_res.get(pc)
-        if hit is not None:
-            return hit
+    def sg_reduce(self, pc, opc, vid, rty, gop=0):
+        """Subgroup Reduce / InclusiveScan / ExclusiveScan / ClusteredReduce
+        over the active lanes of this wave."""
+        if gop == 0:
+            hit = self.sg_res.get(pc)
+            if hit is not None:
+                return hit
         base = (self.inv // LAN) * LAN
         nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
         lanes = []
@@ -2348,21 +2344,29 @@ class Model:
         cols = []
         for inv in lanes:
             if inv == self.inv:
-                cols.append(self.regv(vid))
+                cols.append((inv, self.regv(vid)))
             else:
-                cols.append(self.regv_for(vid, inv))
+                cols.append((inv, self.regv_for(vid, inv)))
         out = [0, 0, 0, 0]
         for c in range(min(4, ncomp)):
             acc = self._sg_ident(opc)
-            for words in cols:
+            res = acc
+            for inv, words in cols:
+                if gop == 2 and inv == self.inv:
+                    res = acc
                 v = words[c] & 0xFFFFFFFF
                 if half:
                     v = f16_f32(v & 0xFFFF)
                 acc = self._sg_step(opc, acc, v)
+                if gop == 1 and inv == self.inv:
+                    res = acc
+            if gop in (0, 3):
+                res = acc
             if half:
-                acc = f32_f16(acc) & 0xFFFF
-            out[c] = acc & 0xFFFFFFFF
-        self.sg_res[pc] = out
+                res = f32_f16(res) & 0xFFFF
+            out[c] = res & 0xFFFFFFFF
+        if gop == 0:
+            self.sg_res[pc] = out
         return out
 
     def sg_perm(self, pc, opc, vid, iid):
@@ -2839,12 +2843,17 @@ class Model:
         if opc == 5630:                        # AssumeTrueKHR (advisory no-op)
             return pc + wc
         if opc in (349, 350, 351, 352, 353, 354, 355, 356, 357, 358):
-            # Subgroup Reduce.  A non-Reduce Group Operation is not
-            # this path (the RTL faults those float forms).
-            if len(ops) < 5 or ops[3] != 0:
+            # Subgroup Reduce / InclusiveScan / ExclusiveScan / ClusteredReduce
+            if len(ops) < 5 or ops[3] not in (0, 1, 2, 3):
                 self.fault = 'OPCODE'
                 return 'ret'
-            self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty), ncomp)
+            self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty, gop=ops[3]), ncomp)
+            return pc + wc
+        if opc in (365, 366):                  # QuadBroadcast / QuadSwap
+            self.setres(rid, va[0], ncomp)
+            return pc + wc
+        if opc in (5110, 5111):                # QuadAllKHR / QuadAnyKHR
+            self.setres(rid, [1 if va[0][0] else 0, 0, 0, 0], 1)
             return pc + wc
         if opc in (337, 338, 345, 346, 347, 348, 4431):
             # GroupNonUniform Broadcast/Shuffle/Rotate permutes.  Operand

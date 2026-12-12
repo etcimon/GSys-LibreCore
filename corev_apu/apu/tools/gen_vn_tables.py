@@ -2635,17 +2635,94 @@ def audit_profile(profile):
             'apiVersion': version_text, 'checkedRules': checked, 'findings': findings}
 
 
+SKU_PRESETS = {
+    'fpga128m':  dict(mem_mib=128,   guest_mib=64,   priv_mib=32,   cores=1,  lanes=8,  rast=1, waves=16, alu64=4, sfu=4, schans=1, sticks=1, mhz=1000),
+    'emb512m':   dict(mem_mib=512,   guest_mib=256,  priv_mib=192,  cores=2,  lanes=8,  rast=1, waves=16, alu64=4, sfu=4, schans=2, sticks=1, mhz=1000),
+    'x11_2g':    dict(mem_mib=2048,  guest_mib=1024, priv_mib=768,  cores=4,  lanes=16, rast=2, waves=32, alu64=4, sfu=4, schans=4, sticks=2, mhz=1000),
+    'desktop4g': dict(mem_mib=4096,  guest_mib=2048, priv_mib=1536, cores=8,  lanes=16, rast=4, waves=32, alu64=2, sfu=4, schans=8, sticks=2, mhz=1000),
+    'max16g':    dict(mem_mib=16384, guest_mib=8192, priv_mib=6144, cores=16, lanes=32, rast=4, waves=64, alu64=2, sfu=2, schans=8, sticks=4, mhz=1000),
+}
+
+
+def apply_sku_cfg(profile, sku_name=None, mem_mib=None, cores=None, lanes=None, rast=None, schans=None, mhz=None):
+    """Apply configurable memory (MB/GB), Storamic channels, and pipeline counts
+    onto profile dict and return analytical throughput/FLOPs-per-area/Roofline summary."""
+    cfg = dict(SKU_PRESETS[sku_name]) if sku_name else dict(SKU_PRESETS['fpga128m'])
+    if mem_mib is not None:
+        cfg['mem_mib']   = int(mem_mib)
+        cfg['guest_mib'] = max(32, int(mem_mib) // 2)
+        cfg['priv_mib']  = max(16, (int(mem_mib) * 3) // 8)
+    if cores  is not None: cfg['cores']  = int(cores)
+    if lanes  is not None: cfg['lanes']  = int(lanes)
+    if rast   is not None: cfg['rast']   = int(rast)
+    if schans is not None: cfg['schans'] = int(schans)
+    if mhz    is not None: cfg['mhz']    = int(mhz)
+    if any(x is not None for x in (sku_name, mem_mib, cores, lanes, rast, schans, mhz)):
+        priv_b  = cfg['priv_mib']  << 20
+        guest_b = cfg['guest_mib'] << 20
+        profile.setdefault('memory', {})
+        profile['memory']['heap0_size'] = priv_b
+        profile['memory']['heap1_size'] = guest_b
+        profile.setdefault('maintenance3', {})
+        profile['maintenance3']['maxMemoryAllocationSize'] = max(priv_b, guest_b)
+        profile.setdefault('image_format_props', {})
+        profile['image_format_props']['maxResourceSize'] = min(max(priv_b, guest_b), 0x40000000)
+        profile.setdefault('subgroup', {})
+        profile['subgroup']['subgroupSize'] = cfg['lanes']
+        profile.setdefault('limits', {})
+        max_inv = min(1024, cfg['lanes'] * cfg['waves'])
+        profile['limits']['maxComputeWorkGroupInvocations'] = max(256, max_inv)
+        profile['limits']['maxComputeWorkGroupSize'] = [max(256, max_inv), max(256, max_inv), 64]
+        profile['limits']['timestampPeriod'] = round(1000.0 / cfg['mhz'], 4)
+    fp32_fpc = 2 * cfg['cores'] * cfg['lanes'] * 4
+    fp32_gf  = (fp32_fpc * cfg['mhz']) / 1000.0
+    fp16_gf  = 2.0 * fp32_gf
+    fp64_gf  = ((2 * cfg['cores'] * cfg['lanes']) * cfg['mhz']) / (1000.0 * cfg['alu64'])
+    bw_gbs   = (cfg['schans'] * 8 * cfg['mhz']) / 1000.0
+    ridge    = round(fp32_gf / bw_gbs, 1) if bw_gbs else 0.0
+    kge      = (180 + cfg['cores'] * cfg['lanes'] * 4 * 18
+                + (cfg['cores'] * cfg['lanes'] * 52) // cfg['alu64']
+                + (cfg['cores'] * cfg['lanes'] * 24) // cfg['sfu']
+                + cfg['cores'] * (160 + cfg['waves'] * 4) + cfg['rast'] * 140
+                + cfg['schans'] * 32)
+    return dict(cfg=cfg, fp32_flops_per_cyc=fp32_fpc, fp32_gflops=fp32_gf,
+                fp16_gflops=fp16_gf, fp64_gflops=fp64_gf, storamic_bw_gbs=bw_gbs,
+                roofline_ridge_flop_per_byte=ridge, est_kge=kge,
+                gflops_per_mge=round((fp32_gf * 1000.0) / kge, 1))
+
+
 def main():
     parser = argparse.ArgumentParser(description='Generate Venus tables or audit the profile without writing outputs.')
     parser.add_argument('--audit-profile', action='store_true')
     parser.add_argument('--profile', type=Path)
+    parser.add_argument('--sku', choices=sorted(SKU_PRESETS), default=None,
+                        help='Apply named scalability SKU preset (memory MB/GB + pipelines + Storamic channels)')
+    parser.add_argument('--mem-mib', type=int, default=None, help='Total APU memory in MiB (128..16384)')
+    parser.add_argument('--shader-cores', type=int, default=None, help='Parallel shader pipelines (1..16)')
+    parser.add_argument('--shader-lanes', type=int, default=None, help='Physical SIMT lanes / subgroupSize (8/16/32)')
+    parser.add_argument('--rast-pipes', type=int, default=None, help='Parallel raster pipelines (1/2/4)')
+    parser.add_argument('--storamic-chans', type=int, default=None, help='Storamic memory channels (1/2/4/8)')
+    parser.add_argument('--clock-mhz', type=int, default=None, help='Target clock frequency in MHz')
+    parser.add_argument('--print-skus', action='store_true', help='Print Pareto FLOPs/area & Storamic Roofline table for all SKUs and exit')
     args = parser.parse_args()
+    if args.print_skus:
+        for name in ('fpga128m', 'emb512m', 'x11_2g', 'desktop4g', 'max16g'):
+            m = apply_sku_cfg({}, sku_name=name)
+            c = m['cfg']
+            print(f"{name:10s} mem={c['mem_mib']:5d}MiB cores={c['cores']:2d}x{c['lanes']:2d}L rast={c['rast']} "
+                  f"st={c['schans']}ch/{c['sticks']}stk BW={m['storamic_bw_gbs']:4.0f}GB/s ridge={m['roofline_ridge_flop_per_byte']:4.1f}F/B "
+                  f"FP32={m['fp32_gflops']:7.1f}GF FP16={m['fp16_gflops']:7.1f}GF FP64={m['fp64_gflops']:5.1f}GF "
+                  f"area~{m['est_kge']:5d}kGE eff={m['gflops_per_mge']:5.1f}GF/MGE")
+        return 0
     if args.profile and not args.audit_profile:
         parser.error('--profile is supported only with --audit-profile')
     profile_path = args.profile or TOOLS / 'vn_device_profile.toml'
     profile = tomllib.loads(profile_path.read_text(encoding='utf-8'))
+    sku_info = apply_sku_cfg(profile, args.sku, args.mem_mib, args.shader_cores,
+                             args.shader_lanes, args.rast_pipes, args.storamic_chans, args.clock_mhz)
     if args.audit_profile:
         result = audit_profile(profile)
+        result['skuMetrics'] = sku_info
         print(json.dumps(result, indent=2))
         return 1 if result['findings'] else 0
     model = Model(profile)

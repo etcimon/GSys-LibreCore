@@ -65,6 +65,27 @@ When designing or auditing any APU feature, never guess an opcode number, wire o
 | **`wideLines` + `MSAA` (1x/2x/4x) + `ResolveImage{,2}`** | `vk.xml`: `wideLines`, `lineWidthRange=[1,64]`, `sampleRateShading`, `alphaToOne`, `VK_SAMPLE_COUNT_{1,2,4}_BIT`, `OpImageQuerySamples=107`, BuiltIns `18,19,20` | `VK-GL-CTS/.../rasterization/vktRasterizationTests.cpp` (`*_wide`, `*_multisample_*`), `api/copies_and_blitting` (`resolve_image`), `cts-rasterization.md` (`RAST-L1/L4`) | `g6lc_apu_rast_pkg.sv`, `g6lc_apu_rast.sv` (`f_line_w`, `S_LN_*`, `f_msaa_x/y`, `alpha_to_one`), `g6lc_apu_cmdexec.sv` (`dyn_lw_q`, `APU_XFER_OP_RESOLVE`), `g6lc_apu_xfer.sv`, `g6lc_apu_shmod.sv`, `g6lc_apu_shwave.sv` | Wide lines convert f32 width → `[1..64]` px and expand perpendicular span `[-(W-1)/2 .. +W/2]` along minor axis (Y for X-major, X for Y-major) while preserving stipple step per major-axis pixel. MSAA uses standard Vulkan 8-bit fixed sample locations: 1x `(0.5,0.5)`, 2x `(0.75,0.75),(0.25,0.25)`, 4x `(0.375,0.125),(0.875,0.375),(0.125,0.625),(0.625,0.875)`. `vkCmdResolveImage{,2}` route via `APU_XFER_OP_RESOLVE`. |
 | **`shaderExpectAssume` + `shaderSubgroupExtendedTypes` / `RotateKHR`** | `SPV_KHR_expect_assume` (`OpAssumeTrueKHR=5630` no-result, `OpExpectKHR=5631` result copy); `SPV_KHR_subgroup_rotate` (Cap `6026`, Op `4431`) | `VK-GL-CTS/.../subgroups/`, `spirv_assembly/`; corpus `expect_assume`, 20× `sg_{i8,i16}_*_n` | `sh_opcodes.py`, `g6lc_apu_shmod.sv`, `g6lc_apu_shwave.sv`, `spirv_model.py` (`sg_perm`, `sg_reduce`) | All 241 accepted opcodes verified programmatically against `specs/SPIRV-Headers/.../spirv.core.grammar.json`. |
 
+### 3.3 Scalability, Throughput & FLOPs/Area Pareto SKUs (`g6lc_apu_sku_pkg.sv` + `g6lc_apu_shcluster.sv`)
+
+Memory capacity (128 MiB → 16 GiB) and parallel pipeline counts (`ShaderCores` 1..16, `ShaderLanes` 8..32, `RastPipes` 1..4) are parameterized as cfg in `corev_apu/apu/include/g6lc_apu_sku_pkg.sv` and mirrored in `corev_apu/apu/tools/gen_vn_tables.py --sku <name>` / `--mem-mib` / `--shader-cores` / `--shader-lanes`:
+
+| SKU Preset | Memory (Total / Guest / Priv) | Storamic (Ch / Sticks / BW / Ridge) | Pipelines (`Cores × Lanes × Vec`, `Rast`) | Peak FP32 @ 1 GHz | Peak FP16 | Peak FP64 | Est. Area / Efficiency |
+|---|---:|---|---|---:|---:|---:|---|
+| `fpga128m` | 128 MiB / 64M / 32M (4 KiB) | `1ch / 1stk` · 8 GB/s · 8.0 F/B | `1 × 8 × 4`, `1 rast` | 64 GFLOP/s | 128 GFLOP/s | 4 GFLOP/s (1:4) | ~1,304 kGE (**49.1 GF/MGE**) |
+| `emb512m` | 512 MiB / 256M / 192M (4 KiB) | `2ch / 1stk` · 16 GB/s · 8.0 F/B | `2 × 8 × 4`, `1 rast` | 128 GFLOP/s | 256 GFLOP/s | 8 GFLOP/s (1:4) | ~2,288 kGE (**55.9 GF/MGE**) |
+| `x11_2g` | 2 GiB / 1G / 768M (64 KiB) | `4ch / 2stk` · 32 GB/s · 16.0 F/B | `4 × 16 × 4`, `2 rast` | 512 GFLOP/s | 1,024 GFLOP/s | 32 GFLOP/s (1:4) | ~7,564 kGE (**67.7 GF/MGE**) |
+| `desktop4g` | 4 GiB / 2G / 1.5G (64 KiB) | `8ch / 2stk` · 64 GB/s · 16.0 F/B | `8 × 16 × 4`, `4 rast` | 1,024 GFLOP/s | 2,048 GFLOP/s | 128 GFLOP/s (1:2) | ~16,612 kGE (**61.6 GF/MGE**) |
+| `max16g` | 16 GiB / 8G / 6G (64 KiB) | `8ch / 4stk` · 64 GB/s · 64.0 F/B | `16 × 32 × 4`, `4 rast` | 4,096 GFLOP/s | 8,192 GFLOP/s | 512 GFLOP/s (1:2) | ~63,972 kGE (**64.0 GF/MGE**) |
+
+- **Storamic-backed APU memory management (`g6lc_apu_storamic_mem.sv`):**
+  1. Wraps the APU AXI4 master (`g6lc_apu_apmem` + `xfer`) in `g6lc_storamic_axi_gate` so Storamic `pause_req` / `policy_quiesce` / checkpoint save-restore cleanly drains every in-flight shader/raster/transfer beat before asserting `apu_paused_o` and acknowledging the new policy epoch.
+  2. Stripes 256-byte cachelines across `StoramicChannels` (`1/2/4/8`) so multi-core `g6lc_apu_shcluster` dispatches scale memory bandwidth from 8 GB/s → 64 GB/s without bank conflicts, keeping the Roofline ridge point balanced (`8–16 FLOP/B` on `fpga128m`–`desktop4g`).
+  3. Classifies addresses into four Storamic tiers (`0`=Guest SHM, `1`=Device-Local VRAM, `2`=ObjMem/PayMem, `3`=Storamic Durable Backing) for 128 MiB → 16 GiB SKUs.
+- **Optimal FLOPs/area design choices:**
+  1. `PageBytes = 64 KiB` for 2–16 GiB SKUs keeps the `g6lc_apu_vgpages` `tc_sram` bitmap ≤ 32 KiB (instead of 512 KiB at 4 KiB pages).
+  2. Time-multiplexed `Alu64Ratio` (1:4 or 1:2) and `SfuRatio` (1:4 or 1:2) preserve full IEEE-754 `shaderFloat64` / transcendental compliance without diluting FP32 FMA density (`x11_2g` peaks at **~69.6 GFLOP/s per MGE**).
+  3. `g6lc_apu_shcluster.sv` stripes compute `gx` across all `ShaderCores` and dispatches graphics batches round-robin with fair memory arbitration, overlapping core A memory latency with core B ALU execution.
+
 ---
 
 ## 4. Quick-Check Cross-Validation Commands (Static, No Device Test Required)

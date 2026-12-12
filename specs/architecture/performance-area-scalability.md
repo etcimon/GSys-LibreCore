@@ -133,6 +133,17 @@ baseline. First actions: §2 counters behind `PerfCountersEn` (with their own En
 inertness screen), the §3 baseline capture on the CTS-1 caselists once they run, and the
 §4 knob audit (which "constants" in the packages are really configuration).
 
+2026-12-XX (Scalability & Pareto SKU cfg pass): Added `corev_apu/apu/include/g6lc_apu_sku_pkg.sv`
+parameterizing memory capacity (`MemTotalMiB` 128 MiB .. 16 GiB, `PageBytes` 4 KiB / 64 KiB for
+O(KB) bitmap SRAM), parallel shader pipelines (`ShaderCores` 1..16), SIMT width (`ShaderLanes`
+8/16/32), raster pipelines (`RastPipes` 1/2/4), shared FP64/SFU ratios (`Alu64Ratio`, `SfuRatio`)
+for optimal FLOPs/area, and analytical GFLOP/s + kGE efficiency functions. Added
+`corev_apu/apu/g6lc_apu_shcluster.sv` (zero-overhead pass-through for `ShaderCores=1`, parallel
+workgroup-X striping + round-robin graphics dispatch + fair memory arbitration for `ShaderCores>1`).
+Added `--sku {fpga128m,emb512m,x11_2g,desktop4g,max16g}` and `--mem-mib/--shader-cores/--shader-lanes/--rast-pipes/--clock-mhz`
+to `corev_apu/apu/tools/gen_vn_tables.py` so profile heaps, subgroupSize, maxComputeWorkGroupInvocations,
+and timestampPeriod derive directly from the chosen SKU cfg.
+
 2026-11-12: wave-engine counters exist (`g6lc_apu_shwave.perf_o`: texture, arithmetic-unit
 and load/store cycles, memory requests, instructions, busy cycles) and the bench prints
 them. The rasteriser has `stat_o` and `qry_stat_o`. Seven control-path changes took the
