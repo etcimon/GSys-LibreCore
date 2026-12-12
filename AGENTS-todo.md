@@ -27739,3 +27739,53 @@ semantics**, not by assuming safety. Two commits:
   is Vulkan-1.4 core (RotateKHR 4431); `shaderSubgroupExtendedTypes` is the
   narrow-type gate — both now have breadth, pending e2e.
 
+#### `shaderExpectAssume` opcode-swap bugfix + vector (2026-12-XX, `059de6ae1`)
+
+Sampling-inference pass surfaced a **real latent spec violation**: `sh_opcodes.py`
+had the `SPV_KHR_expect_assume` pair backwards — `(5630,'ExpectKHR','r',2)` /
+ `(5631,'AssumeTrueKHR','',0)`. Authoritative spec + LLVM `SPIRVInstrInfo.td` +
+`spirv_asm_tables` all agree **OpAssumeTrueKHR=5630** (one bool operand, NO
+result, advisory no-op) and **OpExpectKHR=5631** (ResultType+Result+Value+
+ExpectedValue, result = copy of Value). Every consumer inherited the swap: a real
+OpAssumeTrueKHR would misread its lone Condition id as a result-type prefix
+(model `ops[1]` IndexError), and a real OpExpectKHR produced no result → its
+consumers read garbage. **Zero existing corpus vector used either opcode**, so
+the defect was latent — only new shaders would trip it.
+
+- [x] **Fix keeps each behaviour on its semantics, moved to the right opcode.**
+  Value-copy arm (`int_alu=va_q[0]`→`wb_q`/`W_WB`) 5630→5631; advisory no-op
+  (`W_NEXT`) 5631→5630 — in `sh_opcodes.py` ROWS, `spirv_model.exec_one`
+  (:2828/:2831), and the hand-written shwave arms (`int_alu` case :3159, `W_WB`
+  group :5259, `W_NEXT` no-op :5263). `gen_sh_opcodes.py` regenerated the
+  `result`/`result_shmod`/`f_has_rty` and `nva0` regions in `g6lc_apu_shmod.sv`
+  +`g6lc_apu_shwave.sv` (`--check` 0 drifted): 5631 now result-bearing, 5630 now
+  nva0. `spirv_scan`/`spirv_model` read `sh_opcodes` dynamically → propagate free.
+- [x] **New `expect_assume` vector** (`.spvasm`, `SPV_KHR_expect_assume`+cap 5629):
+  `out=in` with `out[0]=OpExpectKHR(in[0]*2+in[1])` and `OpAssumeTrueKHR` on a
+  structurally-true predicate — under the old decode `out[0]` is undefined, so it
+  is the regression check. Registered in `shader_vectors.py` (fmt=i, 4-word SSBO
+  pair, mut=False) + `tb_g6lc_apu_shwave` names[] + mut/opt skip lists.
+- [x] **Verified (static/model only, no device test):** spirv-as+spirv-val
+  vulkan1.2 clean; spirv_scan fault=NONE; `spirv_model` on emitted
+  `expect_assume_1.hex` → `out[0]=0x195100a == in0*2+in1` exactly,
+  `out[1..3]=in[1..3]` passthrough. Corpus scan: only expect_assume uses
+  5630/5631 → zero regression. Artifacts (`_1/_2/_3` + `_bad_0`) committed;
+  oracle section model-folded (no lavapipe twin for the EXT opcodes).
+- [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
+  by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
+
+#### `fragmentShaderBarycentric` — the one missing mandatory Vulkan 1.4 feature (scoped, NOT started)
+
+Profile audit: every `VkPhysicalDeviceVulkan14Features` member is declared EXCEPT
+`fragmentShaderBarycentric`. It is **builtin/decoration-based, not opcode-based**
+— exposes `BaryCoordKHR`(5286)/`BaryCoordNoPerspKHR`(5287) builtins +
+`PerVertexKHR` decoration(5285) + capability `FragmentBarycentricKHR`(5284); NO new
+SPIR-V opcodes. The rasterizer already computes barycentric weights internally
+(`g6lc_apu_rast.sv:1405` "E_k/area is exactly the barycentric weight") for
+perspective-correct interpolation. **Blocker:** `PerVertexKHR` needs raw
+per-vertex (non-interpolated) output reconstruction — a real interpolation-path
+change, coupled with BaryCoord in the single feature bit. Multi-session; do NOT
+half-declare (accepting the SPIR-V without correct per-vertex values is
+dishonest). BaryCoord-only would still need the rasterizer to surface the weights
+as fragment inputs.
+
