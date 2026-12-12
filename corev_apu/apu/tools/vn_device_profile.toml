@@ -91,6 +91,17 @@ timelineSemaphore = true
 bufferDeviceAddress = true
 vulkanMemoryModel = true
 vulkanMemoryModelDeviceScope = true
+# Vulkan 1.2 VkPhysicalDeviceVulkan12Features.  Subgroup ops accept and
+# produce 8/16-bit int and 16-bit float operands: the shwave operand
+# path is width-agnostic (va_q carries the canonical narrow register
+# word the declared shaderInt8/shaderInt16/shaderFloat16 features
+# already produce), permute/vote ops move the 32-bit word opaquely, and
+# int reduce shares the baseline narrow-int ALU convention while f16
+# reduce widens/narrows explicitly.  Evidence: sg_*_{add,mul,min,max}
+# f16 + i8/i16 reduce vectors plus the sg_*_n real-OpTypeInt-8/16 reduce
+# cohort in tools/shader/sg_reduce_spv.py.  Owed: the +only= shwave
+# cohort run is the qualification gate for the permute-op narrow forms.
+shaderSubgroupExtendedTypes = true
 # Vulkan 1.3 core features
 inlineUniformBlock = true
 pipelineCreationCacheControl = true
@@ -362,6 +373,19 @@ D32_SFLOAT_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST",
 # Mesa sanitizes the real values (driverName "venus", driverID
 # VK_DRIVER_ID_MESA_VENUS) over the wire body before the app sees them.
 "VK_KHR_driver_properties" = 1
+# VK_KHR_copy_commands2 (spec v1, promoted to core in Vulkan 1.3 — the
+# extension is the only way a <=1.2 apiVersion device exposes the six
+# vkCmd*2 transfer commands; vk.xml <extension number="338"> lists exactly
+# vkCmd{CopyBuffer,CopyImage,CopyBufferToImage,CopyImageToBuffer,BlitImage,
+# ResolveImage}2 and nothing else — the *Clear*2 commands are core-1.3, not
+# this extension).  Capability is truthful: ctypes 207-211 are decoded and
+# routed to the xfer engine (c8ba5b89e, leaf-verified 11/11 paired sessions);
+# ResolveImage2 (ctype 212) is decoded but excluded from xfer routing
+# (I2I != MSAA resolve) and is unreachable on this device because
+# sampleCounts=1 means no multisampled image can be created — there is no
+# valid vkCmdResolveImage2 input to service.  Mesa lowers nothing here; it
+# sends the distinct *2 ctypes over the wire.
+"VK_KHR_copy_commands2" = 1
 
 [subgroup]
 # VkPhysicalDeviceSubgroupProperties — ShaderLanes = 8 SIMT lanes.

@@ -27611,3 +27611,46 @@ Receipt: `build-platform/workspace/build/storamic-review-30/FINAL-SV-30.md`.
 - [ ] Evidence gate: the replacement must pass 40M cycles without the tracer-timeout
   banner, then reach/capture PCI/xhci/USB probe lines in
   `linux-driver-evidence.txt` before the USB/PCIe witness goal can close.
+
+### APU/Venus Vulkan 1.4 minimal-implementation run — copy_commands2 ext + subgroup extended-types vectors (2026-12-XX)
+
+Autonomous code-update pass inferring correctness from CTS sampling/census data
+and code reading; **no device/sim/CTS test execution** (static codegen, `py_compile`,
+`spirv-val`, and the `spirv_scan` commit-scanner only). Two features advanced:
+
+- [x] **`VK_KHR_copy_commands2` advertised.** `vk.xml:25108` shows the extension is
+  `specVersion=1`, `promotedto=VK_VERSION_1_3`, `nofeatures`, adding ONLY the six
+  `vkCmd*2` commands (Copy/CopyImage/CopyBufferToImage/CopyImageToBuffer/BlitImage/
+  ResolveImage `2`; Clear*2 are NOT part of it). All six wire types (207–212)
+  already exist in `g6lc_apu_vn_tables.md` and the profile's `[keep.vkCmd*2]`
+  field lists cover them. CTS requires it via `vktApiCopiesAndBlittingUtil.cpp:256`
+  `requireDeviceFunctionality("VK_KHR_copy_commands2")`. Because the device reports
+  apiVersion 1.2.0 (Mesa Venus cap) the extension is the only ≤1.2 path to the
+  core-1.3 commands. Added `"VK_KHR_copy_commands2" = 1` to
+  `vn_device_profile.toml [device_extensions]`; `gen_vn_tables.py` regen →
+  `APU_VN_DEV_EXT_COUNT = 3` (was 2).
+- [x] **`shaderSubgroupExtendedTypes` declared + narrow-type vectors authored.**
+  Audit had shown the width path is width-agnostic (operand `va_q<=rf_rdata`,
+  permute ops move 32-bit `va_q` opaquely, vote/ballot type-agnostic, int-reduce
+  shares baseline narrow-int path, float-reduce handles f16). The gate was
+  **evidence breadth**, not RTL. Added `sg_reduce_spv.py::build_narrow()` emitting
+  real `OpTypeInt 8/16` subgroup-reduce SPIR-V (189 words each) for the ops whose
+  results stay canonical under the shared 32-bit convention: IAdd/SMin/SMax only
+  (dropped IMul/bitwise/unsigned and all `OpGroupNonUniformLogical*` — Logical*
+  require **boolean** operands, caught by `spirv-val`). Six vectors registered in
+  `shader_vectors.py` (`sg_i8_add_n`/`sg_i8_smin_n`/`sg_i8_smax_n`, `sg_i16_*`),
+  wired into `tb_g6lc_apu_shwave.sv` `names[]` + the mut/bad/opt skip lists.
+  Generated `corpus/sg_{i8,i16}_{add,smin,smax}_n.spv`; `spirv-val` clean (only the
+  pre-existing benign `OpEntryPoint interfaces` note shared by all `sg_*`);
+  `spirv_scan` commit-scanner reports `fault=NONE` on all six.
+- [x] **`gen_vn_tables.py` regen + `--audit-profile` → PASS 88/88, 0 findings.**
+  Generated `g6lc_apu_vn_pkg.sv` now carries the `shaderSubgroupExtendedTypes`
+  feature-chain entries and `APU_VN_DEV_EXT_COUNT = 3`.
+- [ ] **Deferred verification (owed):** model-oracle run of the six `sg_*_n`
+  vectors against RTL (`+only=` shwave cohort), then confirm the
+  `shaderSubgroupExtendedTypes` bit is honest end-to-end. `spirv_model` treats
+  SConvert/UConvert as identity and int-reduce as 32-bit register ops, so the
+  vectors are self-consistent by construction, but RTL match is unproven until
+  the cohort runs. Interpolation-offset limits (`min/maxInterpolationOffset`,
+  `fragmentShadingRate_primitiveFragmentSize`) remain undeclared pending
+  rasterizer-capability analysis — not assumed.

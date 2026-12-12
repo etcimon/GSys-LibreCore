@@ -669,6 +669,29 @@ DESC = {
     'sg_i16_add': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
                        bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
                        infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    # Real OpTypeInt 8/16 subgroup operands (sg_reduce_spv.build_narrow):
+    # the lane word is SConvert'ed to the narrow type before the reduce
+    # and back after, so these exercise shaderSubgroupExtendedTypes on
+    # the signed reduce set whose results stay canonical (IAdd/SMin/SMax/
+    # Logical*).  Same i32 SSBO layout and sg_lane_in inputs as sg_i8/i16.
+    'sg_i8_add_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                        mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                        infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_smin_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_smax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i16_add_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_smin_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_smax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
     # Lane 0 stays inactive at the reduce.  Lanes 1 and 2 hold 2 and 3;
     # the else path stores 1.0.  A t1[0] identity commit stores 0 there.
     'sg_f32_add_mask': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
