@@ -6892,7 +6892,13 @@ package g6lc_apu_vn_pkg;
     8'h00, 8'h00, 8'h00, 8'h00
   };
 
-  localparam logic [63:0] APU_VN_IMG_IS_BC = 64'h0FFFF00000000000;
+  localparam logic [63:0] APU_VN_IMG_IS_BC    = 64'h0FFFF00000000000;
+  localparam logic [63:0] APU_VN_IMG_IS_SRGB  = 64'h080AA00000000028;
+  localparam logic [63:0] APU_VN_IMG_IS_BGR   = 64'h0000000000000030;
+  localparam logic [63:0] APU_VN_IMG_IS_UINT  = 64'h0000009084098C00;
+  localparam logic [63:0] APU_VN_IMG_IS_FLT   = 64'h0000080000001380;
+  localparam logic [63:0] APU_VN_IMG_IS_HALF  = 64'h0300000210000040;
+  localparam logic [63:0] APU_VN_IMG_IS_DEPTH = 64'h0000080000007000;
   localparam logic [3:0] APU_VN_IMG_BC_CODEC [0:63] = '{
     4'd0, 4'd0, 4'd0, 4'd0,
     4'd0, 4'd0, 4'd0, 4'd0,
@@ -6911,6 +6917,54 @@ package g6lc_apu_vn_pkg;
     4'd8, 4'd9, 4'd10, 4'd10,
     4'd0, 4'd0, 4'd0, 4'd0
   };
+  localparam logic [2:0] APU_VN_IMG_BPP_SH [0:63] = '{
+    3'd0, 3'd1, 3'd2, 3'd2,
+    3'd2, 3'd2, 3'd3, 3'd2,
+    3'd3, 3'd4, 3'd2, 3'd4,
+    3'd2, 3'd1, 3'd2, 3'd2,
+    3'd0, 3'd0, 3'd0, 3'd1,
+    3'd1, 3'd1, 3'd2, 3'd2,
+    3'd1, 3'd1, 3'd1, 3'd1,
+    3'd1, 3'd2, 3'd2, 3'd2,
+    3'd2, 3'd2, 3'd3, 3'd3,
+    3'd3, 3'd3, 3'd2, 3'd3,
+    3'd3, 3'd4, 3'd0, 3'd2,
+    3'd3, 3'd3, 3'd3, 3'd3,
+    3'd4, 3'd4, 3'd4, 3'd4,
+    3'd3, 3'd3, 3'd4, 3'd4,
+    3'd4, 3'd4, 3'd4, 3'd4,
+    3'd0, 3'd0, 3'd0, 3'd0
+  };
+  localparam logic [2:0] APU_VN_IMG_COMPS [0:63] = '{
+    3'd1, 3'd2, 3'd4, 3'd4,
+    3'd4, 3'd4, 3'd4, 3'd1,
+    3'd2, 3'd4, 3'd1, 3'd4,
+    3'd1, 3'd1, 3'd1, 3'd4,
+    3'd1, 3'd1, 3'd1, 3'd2,
+    3'd2, 3'd2, 3'd4, 3'd4,
+    3'd1, 3'd1, 3'd1, 3'd1,
+    3'd1, 3'd2, 3'd2, 3'd2,
+    3'd2, 3'd2, 3'd4, 3'd4,
+    3'd4, 3'd4, 3'd1, 3'd2,
+    3'd2, 3'd4, 3'd1, 3'd1,
+    3'd3, 3'd3, 3'd4, 3'd4,
+    3'd4, 3'd4, 3'd4, 3'd4,
+    3'd1, 3'd1, 3'd2, 3'd2,
+    3'd3, 3'd3, 3'd4, 3'd4,
+    3'd4, 3'd4, 3'd4, 3'd4
+  };
+  function automatic logic f_vn_img_is_srgb(input logic [7:0] f);
+    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_SRGB[f[5:0]];
+  endfunction
+  function automatic logic f_vn_img_is_bgr(input logic [7:0] f);
+    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_BGR[f[5:0]];
+  endfunction
+  function automatic logic f_vn_img_is_bc(input logic [7:0] f);
+    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_BC[f[5:0]];
+  endfunction
+  function automatic logic [2:0] f_vn_img_bpp_sh(input logic [7:0] f);
+    return (f[7:6] == 2'b00) ? APU_VN_IMG_BPP_SH[f[5:0]] : 3'd2;
+  endfunction
 
   localparam int APU_VN_STYPE_VK_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT = 1000241002;
   localparam int APU_VN_STYPE_VK_ATTACHMENT_REFERENCE_STENCIL_LAYOUT = 1000241001;
@@ -7192,21 +7246,21 @@ package g6lc_apu_vn_pkg;
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h010C701, // ALLOC kind=3 pq=0 cq=7 f=01
     25'h020FF00, // RETIRE kind=3 pq=7 cq=7 f=00
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0110701, // ALLOC kind=4 pq=0 cq=7 f=01
     25'h0900701, // SUBMIT kind=0 pq=0 cq=7 f=01
     25'h0A00701, // WAIT kind=0 pq=0 cq=7 f=01
     25'h0A00701, // WAIT kind=0 pq=0 cq=7 f=01
     25'h0128701, // ALLOC kind=10 pq=0 cq=7 f=01
     25'h0228700, // RETIRE kind=10 pq=0 cq=7 f=00
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
     25'h0C00700, // MAP kind=0 pq=0 cq=7 f=00
     25'h0C00701, // MAP kind=0 pq=0 cq=7 f=01
     25'h0C00701, // MAP kind=0 pq=0 cq=7 f=01
@@ -7215,9 +7269,9 @@ package g6lc_apu_vn_pkg;
     25'h0300701, // BIND kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0114701, // ALLOC kind=5 pq=0 cq=7 f=01
     25'h0214700, // RETIRE kind=5 pq=0 cq=7 f=00
     25'h0A00701, // WAIT kind=0 pq=0 cq=7 f=01
@@ -7329,7 +7383,7 @@ package g6lc_apu_vn_pkg;
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
@@ -7343,7 +7397,7 @@ package g6lc_apu_vn_pkg;
     25'h0230700, // RETIRE kind=12 pq=0 cq=7 f=00
     25'h0148701, // ALLOC kind=18 pq=0 cq=7 f=01
     25'h0248700, // RETIRE kind=18 pq=0 cq=7 f=00
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
@@ -7364,21 +7418,21 @@ package g6lc_apu_vn_pkg;
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h015C701, // ALLOC kind=23 pq=0 cq=7 f=01
     25'h025C700, // RETIRE kind=23 pq=0 cq=7 f=00
@@ -7415,109 +7469,109 @@ package g6lc_apu_vn_pkg;
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
     25'h0F03F00, // TRANSPORT kind=0 pq=7 cq=7 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
     25'h0400701, // QUERY kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h0C00701, // MAP kind=0 pq=0 cq=7 f=01
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
     25'h0800000, // RECORD kind=0 pq=0 cq=0 f=00
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
     25'h1000701, // EVENT kind=0 pq=0 cq=7 f=01
     25'h0D00701, // NOP_OK kind=0 pq=0 cq=7 f=01
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000, // unsupported
-    24'h000000 // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000, // unsupported
+    25'h0000000 // unsupported
   };
 
   typedef enum logic [3:0] {

@@ -121,8 +121,9 @@ def audit_profile(rows):
             uint=int(bool(color) and all(c[2] == 'UINT' for c in color)),
             flt=int(all(c[2] == 'SFLOAT' and c[1] == 32
                         for c in (color or ds[:1]))),
-            half=int(bool(color) and all(c[2] == 'SFLOAT' and c[1] == 16
-                                         for c in color)),
+            half=int(bool(color) and (
+                all(c[2] == 'SFLOAT' and c[1] == 16 for c in color) or
+                (cp == 'BC' and all(c[2] in ('SFLOAT', 'UFLOAT') for c in color)))),
             bgr=int(len(color) >= 3 and color[0][0] == 'B'),
             srgb=int(any(c[2] == 'SRGB' for c in color)))
         got = dict(bpp=int(ent.get('bpp', 4)), comps=int(ent.get('comps', 4)),

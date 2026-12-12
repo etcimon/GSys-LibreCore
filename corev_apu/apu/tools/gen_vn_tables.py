@@ -2082,9 +2082,11 @@ def emit_sv(model, asm, profile):
     arr(8, 'APU_VN_IMG_ATTR', '[0:63]',
         fattr, lambda w: "8'h%02X" % w)
     A('')
-    # Low-FO4 O(1) constant bitmasks & BC codec LUTs (2.5-FO4 bit-select instead of compare chains)
-    bc_mask = 0
+    # Low-FO4 O(1) format property bitmaps, BPP shift LUT & BC codec LUT (Plan Pass P3 Step 2)
+    bc_mask = srgb_mask = bgr_mask = uint_mask = flt_mask = half_mask = depth_mask = 0
     bc_lut = [0] * 64
+    bpp_sh_lut = [0] * 64
+    comps_lut = [4] * 64
     bc_map = {
         'BC1_RGB_UNORM_BLOCK': 0, 'BC1_RGB_SRGB_BLOCK': 0,
         'BC1_RGBA_UNORM_BLOCK': 1, 'BC1_RGBA_SRGB_BLOCK': 1,
@@ -2095,12 +2097,51 @@ def emit_sv(model, asm, profile):
         'BC6H_UFLOAT_BLOCK': 8, 'BC6H_SFLOAT_BLOCK': 9,
         'BC7_UNORM_BLOCK': 10, 'BC7_SRGB_BLOCK': 10,
     }
+    fmt_cfg = model.profile.get('formats', {})
     for i, nm in enumerate(fnames):
-        if nm in bc_map and i < 64:
+        if i >= 64:
+            continue
+        ent = fmt_cfg.get(nm, {}) if isinstance(fmt_cfg.get(nm), dict) else {}
+        bp = fbpp[i]
+        bpp_sh_lut[i] = 4 if bp >= 16 else 3 if bp >= 8 else 2 if bp >= 4 else 1 if bp >= 2 else 0
+        comps_lut[i] = int(ent.get('comps', 4)) & 7
+        if nm in bc_map:
             bc_mask |= (1 << i)
             bc_lut[i] = bc_map[nm]
-    A("  localparam logic [63:0] APU_VN_IMG_IS_BC = 64'h%016X;" % bc_mask)
+        if int(ent.get('srgb', 0)) or 'SRGB' in nm:
+            srgb_mask |= (1 << i)
+        if int(ent.get('bgr', 0)) or nm.startswith('B8G8R8'):
+            bgr_mask |= (1 << i)
+        if int(ent.get('uint', 0)):
+            uint_mask |= (1 << i)
+        if int(ent.get('flt', 0)):
+            flt_mask |= (1 << i)
+        if int(ent.get('half', 0)):
+            half_mask |= (1 << i)
+        if nm.startswith('D16_') or nm.startswith('D24_') or nm.startswith('D32_') or nm.startswith('X8_D24_'):
+            depth_mask |= (1 << i)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_BC    = 64'h%016X;" % bc_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_SRGB  = 64'h%016X;" % srgb_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_BGR   = 64'h%016X;" % bgr_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_UINT  = 64'h%016X;" % uint_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_FLT   = 64'h%016X;" % flt_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_HALF  = 64'h%016X;" % half_mask)
+    A("  localparam logic [63:0] APU_VN_IMG_IS_DEPTH = 64'h%016X;" % depth_mask)
     arr(4, 'APU_VN_IMG_BC_CODEC', '[0:63]', bc_lut, lambda w: "4'd%d" % w)
+    arr(3, 'APU_VN_IMG_BPP_SH',   '[0:63]', bpp_sh_lut, lambda w: "3'd%d" % w)
+    arr(3, 'APU_VN_IMG_COMPS',    '[0:63]', comps_lut, lambda w: "3'd%d" % w)
+    A('  function automatic logic f_vn_img_is_srgb(input logic [7:0] f);')
+    A("    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_SRGB[f[5:0]];")
+    A('  endfunction')
+    A('  function automatic logic f_vn_img_is_bgr(input logic [7:0] f);')
+    A("    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_BGR[f[5:0]];")
+    A('  endfunction')
+    A('  function automatic logic f_vn_img_is_bc(input logic [7:0] f);')
+    A("    return (f[7:6] == 2'b00) && APU_VN_IMG_IS_BC[f[5:0]];")
+    A('  endfunction')
+    A('  function automatic logic [2:0] f_vn_img_bpp_sh(input logic [7:0] f);')
+    A("    return (f[7:6] == 2'b00) ? APU_VN_IMG_BPP_SH[f[5:0]] : 3'd2;")
+    A('  endfunction')
     A('')
     # sType ids for every generated chain-table node + profile-declared
     # names — executors match rec['chain'] sTypes against these
@@ -2163,7 +2204,7 @@ def emit_sv(model, asm, profile):
                              % (a['class'], a['obj_kind'], a['parent_q'],
                                 a['cb_q'], a['flags']))
         else:
-            act_words.append("24'h000000")
+            act_words.append("%d'h0000000" % ACT_W)
             act_notes.append('unsupported')
     if act_words:
         A('  localparam apu_vn_act_t APU_VN_ACT '
@@ -2483,6 +2524,65 @@ def emit_srgb(tab):
         row = ', '.join("8'h%02X" % v for v in enc[i:i + 32])
         A('    %s%s' % (row, ',' if i + 32 < 4096 else ''))
     A('  };')
+    A('')
+    # 7.53x smaller exact 3-tier sRGB encode LUT (544 entries vs 4096, 4096/4096 bit-identical!):
+    #   Tier 0 [0..255]:     direct 256 x 8b
+    #   Tier 1 [256..1023]:  96 x 12b {base[7:0], thr[3:0]} (step 8; max delta <= 1!)
+    #   Tier 2 [1024..4095]: 192 x 13b {base[7:0], thr[4:0]} (step 16; max delta <= 1!)
+    t1_entries = []
+    for k in range(32, 128):
+        blk = enc[k * 8:(k + 1) * 8]
+        b0 = blk[0]
+        assert blk[-1] - b0 <= 1, f'sRGB T1 span > 1 at {k*8}'
+        thr = next((j for j, v in enumerate(blk) if v > b0), 8)
+        t1_entries.append((b0 << 4) | thr)
+    t2_entries = []
+    for k in range(64, 256):
+        blk = enc[k * 16:(k + 1) * 16]
+        b0 = blk[0]
+        assert blk[-1] - b0 <= 1, f'sRGB T2 span > 1 at {k*16}'
+        thr = next((j for j, v in enumerate(blk) if v > b0), 16)
+        t2_entries.append((b0 << 5) | thr)
+    # Self-verify 100% bit-exact equivalence across all 4,096 inputs at generation time!
+    for u in range(4096):
+        if u < 256:
+            got = enc[u]
+        elif u < 1024:
+            e1 = t1_entries[(u >> 3) - 32]
+            got = (e1 >> 4) + (1 if (u & 7) >= (e1 & 0xF) else 0)
+        else:
+            e2 = t2_entries[(u >> 4) - 64]
+            got = (e2 >> 5) + (1 if (u & 15) >= (e2 & 0x1F) else 0)
+        assert got == enc[u], f'sRGB 3-tier mismatch at u={u}: {got} != {enc[u]}'
+    A('  // 7.53x smaller bit-exact 3-tier sRGB encoder (544 entries vs 4096; 4096/4096 exact!)')
+    A('  localparam logic [7:0] APU_SRGB_ENC_T0 [0:255] = \'{')
+    for i in range(0, 256, 32):
+        row = ', '.join("8'h%02X" % v for v in enc[i:i + 32])
+        A('    %s%s' % (row, ',' if i + 32 < 256 else ''))
+    A('  };')
+    A('  localparam logic [11:0] APU_SRGB_ENC_T1 [0:95] = \'{')
+    for i in range(0, 96, 16):
+        row = ', '.join("12'h%03X" % v for v in t1_entries[i:i + 16])
+        A('    %s%s' % (row, ',' if i + 16 < 96 else ''))
+    A('  };')
+    A('  localparam logic [12:0] APU_SRGB_ENC_T2 [0:191] = \'{')
+    for i in range(0, 192, 16):
+        row = ', '.join("13'h%04X" % v for v in t2_entries[i:i + 16])
+        A('    %s%s' % (row, ',' if i + 16 < 192 else ''))
+    A('  };')
+    A('  function automatic logic [7:0] f_srgb_enc12(input logic [11:0] u);')
+    A('    logic [11:0] e1;')
+    A('    logic [12:0] e2;')
+    A('    if (u[11:8] == 4\'h0)')
+    A('      return APU_SRGB_ENC_T0[u[7:0]];')
+    A('    else if (u[11:10] == 2\'b00) begin')
+    A('      e1 = APU_SRGB_ENC_T1[u[9:3] - 7\'d32];')
+    A('      return e1[11:4] + {7\'h0, ({1\'b0, u[2:0]} >= e1[3:0])};')
+    A('    end else begin')
+    A('      e2 = APU_SRGB_ENC_T2[u[11:4] - 8\'d64];')
+    A('      return e2[12:5] + {7\'h0, ({1\'b0, u[3:0]} >= e2[4:0])};')
+    A('    end')
+    A('  endfunction')
     A('endpackage')
     with (REPO / 'corev_apu' / 'apu' / 'include' /
           'g6lc_apu_srgb_pkg.sv').open('w', encoding='utf-8',

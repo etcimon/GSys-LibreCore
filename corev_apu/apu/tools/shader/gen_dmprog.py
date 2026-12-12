@@ -75,19 +75,58 @@ class Gen:
         if t >= 16 or t not in self.pool:
             self.pool.insert(0, t)
 
+    def det2_pair(self, a00, a01, a10, a11):
+        """Exact det2 = fsub(fmul(a00, a11), fmul(a01, a10))."""
+        t0 = self.alloc()
+        t1 = self.alloc()
+        emit(self.prog, 'MUL', t0, a00, a11)
+        emit(self.prog, 'MUL', t1, a01, a10)
+        emit(self.prog, 'SUB', t0, 0, t0, t1)
+        self.release(t1)
+        return t0
+
+    def det3_from_2x2(self, top_row, pair_cache, cols3):
+        """Exact det3 expanding along top_row using precomputed 2x2 sub-dets
+        pair_cache[(ca, cb)] for the bottom two rows (100% bit-exact to det_prog!)."""
+        c0, c1, c2 = cols3
+        pairs = ((c1, c2), (c0, c2), (c0, c1))
+        acc = None
+        for j, (pa, pb) in enumerate(pairs):
+            t = self.alloc()
+            emit(self.prog, 'MUL', t, top_row[j], pair_cache[(pa, pb)])
+            if acc is None:
+                acc = t
+            else:
+                emit(self.prog, 'SUB' if j & 1 else 'ADD', acc, 0, acc, t)
+                self.release(t)
+        return acc
+
     def det_prog(self, elems, n):
         """elems[c][r] = flat source id of m[c][r]; returns the temp id
         holding det (comp0 scalar)."""
         if n == 1:
             return elems[0][0]
         if n == 2:
-            t0 = self.alloc()
-            t1 = self.alloc()
-            emit(self.prog, 'MUL', t0, elems[0][0], elems[1][1])
-            emit(self.prog, 'MUL', t1, elems[0][1], elems[1][0])
-            emit(self.prog, 'SUB', t0, 0, t0, t1)      # t0 = t0 - t1
-            self.release(t1)
-            return t0
+            return self.det2_pair(elems[0][0], elems[0][1], elems[1][0], elems[1][1])
+        if n == 4:
+            # Bit-exact 2x2 sub-determinant CSE for rows {2,3}: computes 6 2x2 dets ONCE instead of 12!
+            p23 = {(a, b): self.det2_pair(elems[a][2], elems[a][3], elems[b][2], elems[b][3])
+                   for a in range(4) for b in range(a + 1, 4)}
+            acc = None
+            for j in range(4):
+                cols3 = [c for c in range(4) if c != j]
+                mj = self.det3_from_2x2([elems[c][1] for c in cols3], p23, cols3)
+                t = self.alloc()
+                emit(self.prog, 'MUL', t, elems[j][0], mj)
+                self.release(mj)
+                if acc is None:
+                    acc = t
+                else:
+                    emit(self.prog, 'SUB' if j & 1 else 'ADD', acc, 0, acc, t)
+                    self.release(t)
+            for v in p23.values():
+                self.release(v)
+            return acc
         acc = None
         for j in range(n):
             sub = [[elems[c][r] for c in range(n) if c != j]
@@ -114,24 +153,94 @@ class Gen:
 
     def inv(self, n):
         elems = [[c * 4 + r for r in range(n)] for c in range(n)]
+        if n == 4:
+            # Bit-exact 2x2 sub-determinant + row-0 cofactor CSE:
+            # 1) Cache all 6 2x2 sub-dets of rows {2,3} ONCE (reused by det4, i=0 AND i=1!)
+            # 2) Save minor(0,0..3) directly into DRES[0..3] during det4 (0 recomputation for i=0!)
+            p23 = {(a, b): self.det2_pair(elems[a][2], elems[a][3], elems[b][2], elems[b][3])
+                   for a in range(4) for b in range(a + 1, 4)}
+            acc = None
+            for r in range(4):
+                cols3 = [c for c in range(4) if c != r]
+                mj = self.det3_from_2x2([elems[c][1] for c in cols3], p23, cols3)
+                emit(self.prog, 'MOV', DRES + r, mj)   # park minor(0, r) in DRES[r]
+                t = self.alloc()
+                emit(self.prog, 'MUL', t, elems[r][0], mj)
+                self.release(mj)
+                if acc is None:
+                    acc = t
+                else:
+                    emit(self.prog, 'SUB' if r & 1 else 'ADD', acc, 0, acc, t)
+                    self.release(t)
+            iv = self.alloc()
+            emit(self.prog, 'DIV', iv, ONE, acc)       # iv = 1/det
+            self.release(acc)
+            # i = 0: scale parked minor(0, r) in-place (4 ops instead of 56!)
+            for r in range(4):
+                emit(self.prog, 'MULN' if r & 1 else 'MUL', DRES + r, DRES + r, iv)
+            # i = 1: rows {0,2,3} reuses the STILL-LIVE p23 cache!
+            for r in range(4):
+                cols3 = [c for c in range(4) if c != r]
+                cof = self.det3_from_2x2([elems[c][0] for c in cols3], p23, cols3)
+                emit(self.prog, 'MULN' if (1 + r) & 1 else 'MUL', DRES + 4 + r, cof, iv)
+                self.release(cof)
+            for v in p23.values():
+                self.release(v)
+            # i = 2 (rows {0,1,3}) and i = 3 (rows {0,1,2}): cache each 6-pair 2x2 table ONCE!
+            for i, (r_top, r_a, r_b) in ((2, (0, 1, 3)), (3, (0, 1, 2))):
+                pab = {(a, b): self.det2_pair(elems[a][r_a], elems[a][r_b], elems[b][r_a], elems[b][r_b])
+                       for a in range(4) for b in range(a + 1, 4)}
+                for r in range(4):
+                    cols3 = [c for c in range(4) if c != r]
+                    cof = self.det3_from_2x2([elems[c][r_top] for c in cols3], pab, cols3)
+                    emit(self.prog, 'MULN' if (i + r) & 1 else 'MUL', DRES + i * 4 + r, cof, iv)
+                    self.release(cof)
+                for v in pab.values():
+                    self.release(v)
+            self.release(iv)
+            emit(self.prog, 'HALT', 0)
+            return
+        if n == 3:
+            # Bit-exact row-0 cofactor reuse: park minor(0, r) in DRES[r] while computing det3!
+            acc = None
+            for r in range(3):
+                cols2 = [c for c in range(3) if c != r]
+                mj = self.det2_pair(elems[cols2[0]][1], elems[cols2[0]][2],
+                                    elems[cols2[1]][1], elems[cols2[1]][2])
+                emit(self.prog, 'MOV', DRES + r, mj)
+                t = self.alloc()
+                emit(self.prog, 'MUL', t, elems[r][0], mj)
+                self.release(mj)
+                if acc is None:
+                    acc = t
+                else:
+                    emit(self.prog, 'SUB' if r & 1 else 'ADD', acc, 0, acc, t)
+                    self.release(t)
+            iv = self.alloc()
+            emit(self.prog, 'DIV', iv, ONE, acc)
+            self.release(acc)
+            for r in range(3):
+                emit(self.prog, 'MULN' if r & 1 else 'MUL', DRES + r, DRES + r, iv)
+            for i in (1, 2):
+                rows2 = [rr for rr in range(3) if rr != i]
+                for r in range(3):
+                    cols2 = [c for c in range(3) if c != r]
+                    cof = self.det2_pair(elems[cols2[0]][rows2[0]], elems[cols2[0]][rows2[1]],
+                                         elems[cols2[1]][rows2[0]], elems[cols2[1]][rows2[1]])
+                    emit(self.prog, 'MULN' if (i + r) & 1 else 'MUL', DRES + i * 4 + r, cof, iv)
+                    self.release(cof)
+            self.release(iv)
+            emit(self.prog, 'HALT', 0)
+            return
         d = self.det_prog(elems, n)                # det in temp d
         iv = self.alloc()
         emit(self.prog, 'DIV', iv, ONE, d)         # iv = 1/det
         self.release(d)
         for i in range(n):                         # inverse column i
             for r in range(n):                     # inverse row r
-                if n == 2:
-                    cof = elems[1 - r][1 - i]
-                else:
-                    sub = [[elems[c][rr] for c in range(n) if c != r]
-                           for rr in range(n) if rr != i]
-                    sg = [[sub[r2][c2] for r2 in range(n - 1)]
-                          for c2 in range(n - 1)]
-                    cof = self.det_prog(sg, n - 1)
+                cof = elems[1 - r][1 - i]
                 op = 'MULN' if (i + r) & 1 else 'MUL'
                 emit(self.prog, op, DRES + i * 4 + r, cof, iv)
-                if n > 2:
-                    self.release(cof)
         emit(self.prog, 'HALT', 0)
 
 

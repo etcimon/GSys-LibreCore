@@ -715,14 +715,12 @@ module g6lc_apu_rast
              f == 8'(APU_IMG_FMT_D16_UNORM) ||
              f == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT);
     endfunction
-    // sRGB formats share the BGRA/RGBA byte orders
+    // O(1) generated format property LUTs from g6lc_apu_vn_pkg (Plan Pass P3 Step 2)
     function automatic logic f_is_srgb(input logic [7:0] f);
-      return f == 8'(APU_IMG_FMT_R8G8B8A8_SRGB) ||
-             f == 8'(APU_IMG_FMT_B8G8R8A8_SRGB);
+      return f_vn_img_is_srgb(f);
     endfunction
     function automatic logic f_is_bgr(input logic [7:0] f);
-      return f == 8'(APU_IMG_FMT_B8G8R8A8_UNORM) ||
-             f == 8'(APU_IMG_FMT_B8G8R8A8_SRGB);
+      return f_vn_img_is_bgr(f);
     endfunction
 
     // attribute byte count per accepted format (0 = unsupported)
@@ -1663,7 +1661,7 @@ module g6lc_apu_rast
       if (fmt == 8'(APU_IMG_FMT_R8G8B8A8_UINT))
         return f[7:0];
       if (f_is_srgb(fmt) && c != 2'd3)
-        return APU_SRGB_ENC[f_f32_u12(f)];
+        return f_srgb_enc12(f_f32_u12(f));
       return f_f32_u8(f);
     endfunction
     // packed dst-byte position for comp c under the attachment's
