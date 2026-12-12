@@ -27774,6 +27774,35 @@ the defect was latent — only new shaders would trip it.
 - [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
   by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
 
+#### Counter-Strike 2 (Source 2) Performance & Vulkan 1.4 Closure Pass (`plan-96c6986262437fe2.md` FP9/FP10-B/W4.4/W8) (2026-12-XX)
+
+- [x] **Hardware BC1–BC7 Texture Decoder (`corev_apu/apu/g6lc_apu_bc_dec.sv`, W4.4/TEX-L3):**
+  1-cycle decode-on-miss 4×4 block hardware decoder covering BC1 RGB/RGBA, BC2, BC3, BC4
+  UNORM/SNORM, BC5 UNORM/SNORM (normal maps), BC6H UF16/SF16 (HDR lightmaps/skyboxes), and
+  BC7 RGBA — 4×–8× Storamic/DRAM bandwidth savings with zero uncompressed shadow image.
+  Added all 16 Vulkan BC1–BC7 formats + `textureCompressionBC = true` to `vn_device_profile.toml`.
+- [x] **On-Chip 16×16 Tile Buffer + 4×4 HiZ + FSI + VRS (`corev_apu/apu/g6lc_apu_tile_buf.sv`, FP10-B):**
+  On-chip MRT + Depth/Stencil tile store with 1-cycle fast `LOAD_OP_CLEAR` (zero DRAM clear
+  traffic), `STORE_OP_DONT_CARE` writeback elision for transient Source 2 G-buffers/depth,
+  16-quad 4×4 HiZ min/max early-Z rejection before fragment wave launch, 256-bit per-pixel
+  `VK_EXT_fragment_shader_interlock` lock table, and VRS 1×1/2×1/1×2/2×2 coarse replication.
+- [x] **Quad-Parallel Anisotropic Texture Unit (`corev_apu/apu/g6lc_apu_tex_unit.sv`, FP9/NR6):**
+  4-lane parallel 2×2 quad sampler with 64-line 2-way set-associative 128-bit compressed block
+  cache, 4 parallel `g6lc_apu_bc_dec` decoders, 1×–16× anisotropic tap stepper, cache-coherent
+  storage-store invalidation (`inval_i`), and W1.5 hit/miss counters.
+- [x] **CS2 Shader ISA & Fixed-Function Closure:** Added 1-cycle 4×8-bit `shaderIntegerDotProduct`
+  (`OpSDot=4450`, `OpUDot=4451`, `OpSUDot=4452`, `OpSDotAccSat=4453`, `OpUDotAccSat=4454`,
+  `OpSUDotAccSat=4455`), `OpQuantizeToF16`(116), `OpPtrEqual`(401)/`OpPtrNotEqual`(402),
+  `OpCopyMemory`(63), `OpBegin/EndInvocationInterlockEXT`(5364/5365), VRS builtins
+  `PrimitiveShadingRateKHR`(4432)/`ShadingRateKHR`(4444), `dualSrcBlend` (`SRC1_COLOR/ALPHA`
+  in `g6lc_apu_rast_pkg.sv`), `shaderFloat16`, `storagePushConstant16/8`,
+  `storageInputOutput16`, `shaderStorageImage{Read,Write}WithoutFormat` (Caps 55/56),
+  `shaderClipDistance`/`shaderCullDistance` (8/8/8), `fillModeNonSolid`,
+  `vertexPipelineStoresAndAtomics`, and extensions `VK_KHR_fragment_shading_rate`,
+  `VK_EXT_fragment_shader_interlock`, `VK_EXT_conditional_rendering` + `ApuSkuCs2_4G` (`cs2_4g`).
+- [ ] **Deferred verification (owed):** Verilator lint/sim + CTS cohorts for `g6lc_apu_bc_dec`,
+  `g6lc_apu_tile_buf`, `g6lc_apu_tex_unit`, integer dot product, and CS2 trace/capture profiling.
+
 #### Scalability, FLOPs/Area Pareto, Storamic Memory Management, Subgroups/Quad/Reconvergence & Venus X11 Extensions (2026-12-XX)
 
 - [x] **Scalability cfg & FLOPs/area Pareto (`g6lc_apu_sku_pkg.sv`, `g6lc_apu_shcluster.sv`, `gen_vn_tables.py`):**

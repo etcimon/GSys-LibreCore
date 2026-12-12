@@ -38,6 +38,9 @@ ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_shwave.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_shcore.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_shcluster.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tess_unit.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_bc_dec.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tex_unit.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tile_buf.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vg_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_cmdrec_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_cmdexec_pkg.sv

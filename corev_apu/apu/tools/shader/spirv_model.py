@@ -2835,7 +2835,32 @@ class Model:
         if opc == 115:                         # OpFConvert (fp16 <-> fp32 <-> fp64)
             self.setres(rid, va[0], ncomp)
             return pc + wc
-        if opc in (218, 219, 220, 221):        # GS EmitVertex/EndPrimitive/Stream
+        if opc == 116:                         # OpQuantizeToF16
+            self.setres(rid, [f16_f32(f32_f16(x)) for x in va[0]], ncomp)
+            return pc + wc
+        if opc in (401, 402):                  # OpPtrEqual / OpPtrNotEqual
+            eq = (va[0][0] == va[1][0] and va[0][1] == va[1][1])
+            self.setres(rid, [1 if (eq if opc == 401 else not eq) else 0, 0, 0, 0], 1)
+            return pc + wc
+        if opc in (4450, 4451, 4452, 4453, 4454, 4455):  # shaderIntegerDotProduct
+            a, b = va[0][0], va[1][0]
+            acc_in = va[2][0] if len(va) > 2 else 0
+            s = 0
+            for k in range(4):
+                ak = (a >> (k * 8)) & 0xFF
+                bk = (b >> (k * 8)) & 0xFF
+                if opc in (4450, 4452, 4453, 4455) and ak >= 128:
+                    ak -= 256
+                if opc in (4450, 4453) and bk >= 128:
+                    bk -= 256
+                s += ak * bk
+            if opc == 4454:
+                s = min(0xFFFFFFFF, s + (acc_in & 0xFFFFFFFF))
+            elif opc in (4453, 4455):
+                s = max(-0x80000000, min(0x7FFFFFFF, s + s32(acc_in)))
+            self.setres(rid, [s & 0xFFFFFFFF, 0, 0, 0], 1)
+            return pc + wc
+        if opc in (63, 218, 219, 220, 221, 5364, 5365):  # CopyMemory / GS / FSI
             return pc + wc
         if opc in (113, 114, 117, 120, 124, 5631):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
             self.setres(rid, va[0], ncomp)

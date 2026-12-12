@@ -100,10 +100,11 @@ BI_GFX = dict(POSITION=0, POINTSIZE=1, CLIPDIST=3, CULLDIST=4,
               SGLEMASK=4419, SGLTMASK=4420,
               BASEVERTEX=4424, BASEINSTANCE=4425, DRAWINDEX=4426,
               VIEWINDEX=4440,
-              BARYCOORD=5286, BARYCOORDNP=5287)
+              BARYCOORD=5286, BARYCOORDNP=5287,
+              PRIMSHADRATE=4432, SHADRATE=4444)
 BI_PACK_MAP = {4416: 64, 4417: 65, 4418: 66, 4419: 67, 4420: 68,
                4424: 69, 4425: 70, 4426: 71, 4440: 72,
-               5286: 73, 5287: 74}
+               5286: 73, 5287: 74, 4432: 75, 4444: 76}
 BI_GFX_IDS = set(BI_GFX.values())
 BI_GFX_DROP = {BI_GFX['POINTSIZE'], BI_GFX['CLIPDIST'],
                BI_GFX['CULLDIST']}
@@ -157,13 +158,14 @@ DEC_MBR_OK = {DEC['RelaxedPrecision'], DEC['RowMajor'], DEC['ColMajor'],
               DEC['Flat'], DEC['Stream']}
 
 CAP_OK = {1, 2, 3, 9, 10, 11, 12, 22, 23, 24, 25, 27, 32, 33, 34, 35,
-          39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 57,
+          39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56, 57,
           61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
-          4427, 4429, 4433, 4434, 4441, 4442, 4448, 4449,
+          4422, 4427, 4429, 4433, 4434, 4435, 4436, 4441, 4442, 4448, 4449, 4450,
           5087, 5254, 5284, 5288,
           5301, 5302, 5303, 5304, 5305,
           5306, 5307, 5308, 5309, 5310, 5311, 5312,
-          5345, 5346, 5347, 5379, 5629, 6026,
+          5345, 5346, 5347, 5363, 5378, 5379, 5629,
+          6016, 6017, 6018, 6019, 6026,
           28, 29, 30, 31}
 # 1=Shader, 46=SampledBuffer, 47=ImageBuffer (§12.3 Dim=Buffer texel
 # fetch/read — operand values verified from corpus .spv), 49=
@@ -833,7 +835,8 @@ class Scanner:
     def h_16(self, opc, ops, at):       # OpExecutionMode
         if ops[1] in (0, 1, 2, 3, 4, 5, 7, 10, 12, 14, 15, 16,
                       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
-                      4421, 5088, 5089, 5289, 6023):
+                      4421, 5088, 5089, 5289,
+                      5366, 5367, 5368, 5369, 5370, 5371, 6023):
             # Fragment + Tessellation + Geometry + SubgroupUniformControlFlow(4421)
             # + QuadControl(5088/5089) + DerivativeGroupQuads(5289) + MaximallyReconverges(6023)
             return

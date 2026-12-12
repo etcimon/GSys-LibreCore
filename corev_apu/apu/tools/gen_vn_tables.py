@@ -2640,6 +2640,7 @@ SKU_PRESETS = {
     'emb512m':   dict(mem_mib=512,   guest_mib=256,  priv_mib=192,  cores=2,  lanes=8,  rast=1, waves=16, alu64=4, sfu=4, schans=2, sticks=1, mhz=1000),
     'x11_2g':    dict(mem_mib=2048,  guest_mib=1024, priv_mib=768,  cores=4,  lanes=16, rast=2, waves=32, alu64=4, sfu=4, schans=4, sticks=2, mhz=1000),
     'desktop4g': dict(mem_mib=4096,  guest_mib=2048, priv_mib=1536, cores=8,  lanes=16, rast=4, waves=32, alu64=2, sfu=4, schans=8, sticks=2, mhz=1000),
+    'cs2_4g':    dict(mem_mib=4096,  guest_mib=2048, priv_mib=1536, cores=8,  lanes=16, rast=4, waves=32, alu64=2, sfu=4, schans=8, sticks=2, mhz=1000),
     'max16g':    dict(mem_mib=16384, guest_mib=8192, priv_mib=6144, cores=16, lanes=32, rast=4, waves=64, alu64=2, sfu=2, schans=8, sticks=4, mhz=1000),
 }
 

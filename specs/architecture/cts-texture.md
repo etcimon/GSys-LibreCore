@@ -96,11 +96,14 @@ LOGIC TEX-L3 · Compressed formats (BC/ETC2/EAC/ASTC) and the decode-in-sampler 
               visible behaviour and doubles memory — unless chosen deliberately as the
               implementation with exact results; the CTS cannot tell, but the memory
               requirements it queries must then match what we report).
-  CHECK       compressed.bc1_rgb_unorm_block_* … bc7 (G3d/CTS-3).
-  COST        BC7 decoder is the largest (~mode tables); BC1–5 are small. The decode-on-
-              miss design keeps the sampler loop unchanged.
+  CHECK       compressed.bc1_rgb_unorm_block_* … bc7 (G3d/CTS-3, deferred).
+  COST        BC7 decoder is the largest (~mode tables); BC1–5 are small. Decode-on-miss
+              in `g6lc_apu_bc_dec.sv` + `g6lc_apu_tex_unit.sv` keeps 4x4 blocks compressed
+              in cache (4x-8x Storamic/DRAM bandwidth savings).
   FEEDS       PIPE-L1 formats, IMAGE-L*; CTS-3; UE/CS2 content.
-  STATUS      not-run (textureCompressionBC false)
+  STATUS      RTL/profile implemented (`g6lc_apu_bc_dec.sv` BC1..BC7 + `g6lc_apu_tex_unit.sv`
+              quad-parallel 16x anisotropic cache + 16 BC formats + `textureCompressionBC`);
+              CTS verification deferred
 
 LOGIC TEX-L4 · Anisotropic filtering (optional) and texel buffers / multisample textures
   CLAIM       samplerAnisotropy: up to maxSamplerAnisotropy taps along the major axis

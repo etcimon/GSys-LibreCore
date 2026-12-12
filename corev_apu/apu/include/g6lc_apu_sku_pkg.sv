@@ -98,7 +98,10 @@ package g6lc_apu_sku_pkg;
     ClockMHz:         1000
   };
 
-  // 4. Desktop Integrated Graphics (4 GiB, 8 cores x 16 lanes = 1.024 TFLOP/s)
+  // 4. Counter-Strike 2 / Source 2 Desktop Integrated Graphics (4 GiB,
+  //    8 cores x 16 lanes = 1.024 TFLOP/s FP32 / 2.048 TFLOP/s FP16 /
+  //    4.096 TOPS Int8 Dot, 4 rast + 16x16 tile SRAM + quad BC1-BC7 tex,
+  //    8-ch Storamic = 64 GB/s)
   localparam apu_sku_cfg_t ApuSkuDesktop4G = '{
     MemTotalMiB:      4096,
     GuestWindowMiB:   2048,
@@ -117,6 +120,7 @@ package g6lc_apu_sku_pkg;
     StoramicCkptEn:   1'b1,
     ClockMHz:         1000
   };
+  localparam apu_sku_cfg_t ApuSkuCs2_4G = ApuSkuDesktop4G;
 
   // 5. High-Throughput APU SKU (16 GiB, 16 cores x 32 lanes = 4.096 TFLOP/s)
   localparam apu_sku_cfg_t ApuSkuMax16G = '{

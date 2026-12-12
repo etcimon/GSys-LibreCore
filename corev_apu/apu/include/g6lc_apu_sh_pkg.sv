@@ -123,6 +123,8 @@ package g6lc_apu_sh_pkg;
   localparam logic [6:0] APU_SH_BI_VIEWINDEX     = 7'd72;  // SPIR-V 4440
   localparam logic [6:0] APU_SH_BI_BARYCOORD     = 7'd73;  // SPIR-V 5286 BaryCoordKHR
   localparam logic [6:0] APU_SH_BI_BARYCOORDNP   = 7'd74;  // SPIR-V 5287 BaryCoordNoPerspKHR
+  localparam logic [6:0] APU_SH_BI_PRIMSHADRATE  = 7'd75;  // SPIR-V 4432 PrimitiveShadingRateKHR
+  localparam logic [6:0] APU_SH_BI_SHADRATE      = 7'd76;  // SPIR-V 4444 ShadingRateKHR
   // G3a-i FS-out record slot 8 (record byte offset 16*FSOUT_BI=128):
   //   word0 = FragDepth (f32; shader-stored via the builtin path)
   //   word1 = flags: bit0 discarded (OpKill/Terminate/demote)

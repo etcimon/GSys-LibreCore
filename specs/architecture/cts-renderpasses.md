@@ -50,11 +50,14 @@ LOGIC RP-L1 · Attachment load/store/clear semantics and layouts, per aspect
   FORBIDS     Treating DONT_CARE as CLEAR or LOAD (observable via the test's "garbage
               must remain garbage" checks? — no: DONT_CARE contents are undefined, so any
               value passes; but a *clear* of an unrelated aspect is a bug).
-  CHECK       renderpass1.suballocation.simple.*, formats.*, attachment.* (CTS-2);
-              engine: a two-subpass vector.
-  COST        state words; clears are Xfer/ROP work.
-  FEEDS       PIPE-L2 (stencil), API-L5 (ClearAttachments); CTS-2.
-  STATUS      not-run
+  CHECK       renderpass1.suballocation.simple.*, formats.*, attachment.* (CTS-2, deferred);
+              FP10-B tile buffer (`g6lc_apu_tile_buf.sv`) provides 1-cycle fast CLEAR,
+              `STORE_OP_DONT_CARE` elision, 4x4 HiZ early-Z reject, per-pixel FSI lock,
+              and VRS coarse replication.
+  COST        16x16 on-chip tile SRAM + 16-quad HiZ table + 256b FSI lock.
+  FEEDS       PIPE-L2 (stencil), API-L5 (ClearAttachments), CS2/Source 2 deferred passes; CTS-2.
+  STATUS      RTL implemented (`g6lc_apu_tile_buf.sv` FP10-B + cmdexec/rast RP1/RP2/DynRend);
+              CTS verification deferred
 
 LOGIC RP-L2 · Subpass dependencies, input attachments and self-dependencies
   CLAIM       A later subpass reads an earlier subpass's colour/depth/stencil output as

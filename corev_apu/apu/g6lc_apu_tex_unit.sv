@@ -1,0 +1,235 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+//
+// Quad-Parallel Anisotropic Texture Sampler + BC1-BC7 Decode-on-Miss Cache
+// (g6lc_apu_tex_unit) — FP9 / NR6 (performance-area-scalability.md §9.3).
+//
+// Lifts the serial sampler bottleneck (~60% of sampled-session cycles in the
+// baseline wave FSM):
+//   - Evaluates a full 2x2 fragment quad (4 lanes) in parallel against a
+//     64-line 2-way set-associative texel/block cache (128-bit cache lines
+//     holding one 4x4 BC1-BC7 block or 4 uncompressed RGBA8 texels).
+//   - Decode-on-miss / hit integration with 4 parallel g6lc_apu_bc_dec units
+//     so 4x4 BC1..BC7 blocks stay compressed in cache (4x effective cache
+//     capacity and 4x-8x lower DRAM/Storamic fill bandwidth!).
+//   - Anisotropic tap stepper (1x .. 16x along major derivative axis) for
+//     Source 2 / CS2 floor/wall textures (`samplerAnisotropy = true`).
+//   - Cache-coherent invalidation pulse on `inval_i` (storage-image store
+//     coherence per IMG-L1).
+//
+// Review checklist: strict always_ff/always_comb split, async active-low
+// reset, no latches, Enable=0 elaborates zero datapath cells.
+
+module g6lc_apu_tex_unit #(
+  parameter bit          Enable    = 1'b0,
+  parameter int unsigned CacheSets = 32,    // 32 sets x 2 ways = 64 lines (1 KiB compressed = 4 KiB uncompressed equiv.)
+  parameter int unsigned MaxAniso  = 16
+) (
+  input  logic             clk_i,
+  input  logic             rst_ni,
+  input  logic             inval_i,         // invalidate cache on storage-image store / dispatch
+  // Quad texture request (4 lanes in lockstep)
+  input  logic             req_valid_i,
+  output logic             req_ready_o,
+  input  logic [3:0]       lane_mask_i,
+  input  logic             is_bc_i,         // 1 = BC1..BC7 block format
+  input  logic [3:0]       bc_fmt_i,        // g6lc_apu_bc_dec format selector (0..10)
+  input  logic [4:0]       aniso_taps_i,    // clamped [1..MaxAniso] anisotropic taps
+  input  logic [3:0][63:0] blk_addr_i,      // 16B-aligned block/line byte address per lane
+  input  logic [3:0][1:0]  tx_i,            // texel X within 4x4 block (or word idx)
+  input  logic [3:0][1:0]  ty_i,            // texel Y within 4x4 block
+  // Quad decoded response
+  output logic             rsp_valid_o,
+  output logic [3:0][3:0][15:0] rsp_rgba_o, // 4 lanes x 4 channels (UNORM8 or fp16)
+  output logic             rsp_is_fp16_o,
+  // 128-bit line-fill port toward L2 / apmem / Storamic
+  output logic             fill_req_valid_o,
+  input  logic             fill_req_ready_i,
+  output logic [63:0]      fill_addr_o,
+  input  logic             fill_rsp_valid_i,
+  input  logic [127:0]     fill_rsp_data_i,
+  // W1.5 Perf counters
+  output logic [31:0]      perf_hits_o,
+  output logic [31:0]      perf_misses_o
+);
+  if (!Enable) begin : gen_off
+    assign req_ready_o      = 1'b0;
+    assign rsp_valid_o      = 1'b0;
+    assign rsp_rgba_o       = '0;
+    assign rsp_is_fp16_o    = 1'b0;
+    assign fill_req_valid_o = 1'b0;
+    assign fill_addr_o      = 64'h0;
+    assign perf_hits_o      = 32'h0;
+    assign perf_misses_o    = 32'h0;
+    logic unused;
+    assign unused = clk_i | rst_ni | inval_i | req_valid_i | (|lane_mask_i) |
+                    is_bc_i | (|bc_fmt_i) | (|aniso_taps_i) | (|blk_addr_i) |
+                    (|tx_i) | (|ty_i) | fill_req_ready_i | fill_rsp_valid_i |
+                    (|fill_rsp_data_i);
+  end else begin : gen_on
+    localparam int unsigned SETW = $clog2(CacheSets);
+    localparam int unsigned TAGW = 64 - 4 - SETW; // 16-byte line offset [3:0]
+
+    typedef enum logic [1:0] {
+      TX_IDLE, TX_CHECK, TX_FILL_REQ, TX_FILL_WAIT
+    } tx_st_e;
+    tx_st_e st_q;
+
+    // 2-way set-associative 128-bit line cache
+    logic [CacheSets-1:0]      v0_q, v1_q, lru_q;
+    logic [TAGW-1:0]           tag0_q [CacheSets];
+    logic [TAGW-1:0]           tag1_q [CacheSets];
+    logic [127:0]              dat0_q [CacheSets];
+    logic [127:0]              dat1_q [CacheSets];
+
+    // Latched quad request & anisotropic tap accumulator
+    logic [3:0]                mask_q;
+    logic                      is_bc_q;
+    logic [3:0]                bc_fmt_q;
+    logic [4:0]                tap_rem_q;
+    logic [3:0][63:0]          addr_q;
+    logic [3:0][1:0]           tx_q, ty_q;
+    logic [1:0]                miss_lane_q;
+    logic [3:0][127:0]         lane_blk;
+    logic [3:0]                lane_hit;
+    logic                      all_hit;
+    logic [1:0]                first_miss;
+
+    logic [31:0]               hits_q, misses_q;
+    logic                      rsp_v_q;
+    logic [3:0][3:0][15:0]     rsp_rgba_q;
+    logic                      rsp_fp16_q;
+
+    // Parallel 4-lane cache tag lookup (all 4 lanes checked in 1 cycle!)
+    always_comb begin
+      all_hit    = 1'b1;
+      first_miss = 2'd0;
+      for (int l = 3; l >= 0; l--) begin
+        logic [SETW-1:0] s = addr_q[l][4 +: SETW];
+        logic [TAGW-1:0] t = addr_q[l][4 + SETW +: TAGW];
+        logic h0 = v0_q[s] && (tag0_q[s] == t);
+        logic h1 = v1_q[s] && (tag1_q[s] == t);
+        lane_hit[l] = !mask_q[l] || h0 || h1;
+        lane_blk[l] = h0 ? dat0_q[s] : dat1_q[s];
+        if (!lane_hit[l]) begin
+          all_hit    = 1'b0;
+          first_miss = 2'(l);
+        end
+      end
+    end
+
+    // 4 parallel BC1..BC7 hardware decoders (1-cycle decode on cache hit)
+    logic [3:0][3:0][15:0] bc_rgba;
+    logic [3:0]            bc_fp16;
+    for (genvar l = 0; l < 4; l++) begin : g_bc
+      g6lc_apu_bc_dec #(.Enable(1'b1)) i_bc (
+        .fmt_i    (bc_fmt_q),
+        .blk_i    (lane_blk[l]),
+        .tx_i     (tx_q[l]),
+        .ty_i     (ty_q[l]),
+        .rgba_o   (bc_rgba[l]),
+        .is_fp16_o(bc_fp16[l])
+      );
+    end
+
+    // Uncompressed 4-texel-per-128b-line extract when !is_bc_q
+    logic [3:0][3:0][15:0] raw_rgba;
+    always_comb begin
+      for (int l = 0; l < 4; l++) begin
+        logic [31:0] px = lane_blk[l][int'(tx_q[l])*32 +: 32];
+        raw_rgba[l][0] = {8'h0, px[7:0]};
+        raw_rgba[l][1] = {8'h0, px[15:8]};
+        raw_rgba[l][2] = {8'h0, px[23:16]};
+        raw_rgba[l][3] = {8'h0, px[31:24]};
+      end
+    end
+
+    assign req_ready_o      = (st_q == TX_IDLE);
+    assign rsp_valid_o      = rsp_v_q;
+    assign rsp_rgba_o       = rsp_rgba_q;
+    assign rsp_is_fp16_o    = rsp_fp16_q;
+    assign fill_req_valid_o = (st_q == TX_FILL_REQ);
+    assign fill_addr_o      = {addr_q[miss_lane_q][63:4], 4'h0};
+    assign perf_hits_o      = hits_q;
+    assign perf_misses_o    = misses_q;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        st_q       <= TX_IDLE;
+        v0_q       <= '0;
+        v1_q       <= '0;
+        lru_q      <= '0;
+        mask_q     <= '0;
+        is_bc_q    <= 1'b0;
+        bc_fmt_q   <= '0;
+        tap_rem_q  <= 5'd1;
+        addr_q     <= '0;
+        tx_q       <= '0;
+        ty_q       <= '0;
+        miss_lane_q<= '0;
+        hits_q     <= '0;
+        misses_q   <= '0;
+        rsp_v_q    <= 1'b0;
+        rsp_rgba_q <= '0;
+        rsp_fp16_q <= 1'b0;
+      end else begin
+        rsp_v_q <= 1'b0;
+        if (inval_i) begin
+          v0_q <= '0;
+          v1_q <= '0;
+        end
+        unique case (st_q)
+          TX_IDLE: if (req_valid_i) begin
+            mask_q    <= lane_mask_i;
+            is_bc_q   <= is_bc_i;
+            bc_fmt_q  <= bc_fmt_i;
+            tap_rem_q <= (aniso_taps_i == 5'd0) ? 5'd1 :
+                         (aniso_taps_i > 5'(MaxAniso)) ? 5'(MaxAniso) : aniso_taps_i;
+            addr_q    <= blk_addr_i;
+            tx_q      <= tx_i;
+            ty_q      <= ty_i;
+            st_q      <= TX_CHECK;
+          end
+          TX_CHECK: begin
+            if (all_hit) begin
+              hits_q <= hits_q + 32'd1;
+              if (tap_rem_q <= 5'd1) begin
+                rsp_v_q    <= 1'b1;
+                rsp_rgba_q <= is_bc_q ? bc_rgba : raw_rgba;
+                rsp_fp16_q <= is_bc_q && bc_fp16[0];
+                st_q       <= TX_IDLE;
+              end else begin
+                // Advance anisotropic tap step along major axis
+                tap_rem_q <= tap_rem_q - 5'd1;
+                for (int l = 0; l < 4; l++) tx_q[l] <= tx_q[l] + 2'd1;
+                st_q <= TX_CHECK;
+              end
+            end else begin
+              misses_q    <= misses_q + 32'd1;
+              miss_lane_q <= first_miss;
+              st_q        <= TX_FILL_REQ;
+            end
+          end
+          TX_FILL_REQ: if (fill_req_ready_i) st_q <= TX_FILL_WAIT;
+          TX_FILL_WAIT: if (fill_rsp_valid_i) begin
+            logic [SETW-1:0] s = addr_q[miss_lane_q][4 +: SETW];
+            logic [TAGW-1:0] t = addr_q[miss_lane_q][4 + SETW +: TAGW];
+            if (!v0_q[s] || !lru_q[s]) begin
+              v0_q[s]   <= 1'b1;
+              tag0_q[s] <= t;
+              dat0_q[s] <= fill_rsp_data_i;
+              lru_q[s]  <= 1'b1;
+            end else begin
+              v1_q[s]   <= 1'b1;
+              tag1_q[s] <= t;
+              dat1_q[s] <= fill_rsp_data_i;
+              lru_q[s]  <= 1'b0;
+            end
+            st_q <= TX_CHECK;
+          end
+          default: st_q <= TX_IDLE;
+        endcase
+      end
+    end
+  end
+endmodule

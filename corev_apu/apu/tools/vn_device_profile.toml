@@ -68,13 +68,18 @@ depthBounds = true
 wideLines = true
 largePoints = true
 alphaToOne = true
+fillModeNonSolid = true
 multiViewport = true
 logicOp = true
 multiDrawIndirect = true
 samplerAnisotropy = true
+textureCompressionBC = true
 occlusionQueryPrecise = true
 pipelineStatisticsQuery = true
+vertexPipelineStoresAndAtomics = true
 fragmentStoresAndAtomics = true
+shaderClipDistance = true
+shaderCullDistance = true
 robustBufferAccess = true
 shaderImageGatherExtended = true
 shaderStorageImageExtendedFormats = true
@@ -102,16 +107,19 @@ descriptorBindingUpdateUnusedWhilePending = true
 descriptorBindingPartiallyBound = true
 descriptorBindingVariableDescriptorCount = true
 runtimeDescriptorArray = true
-shaderStorageImageWriteWithoutFormat = false
-shaderStorageImageReadWithoutFormat = false
+shaderStorageImageWriteWithoutFormat = true
+shaderStorageImageReadWithoutFormat = true
 shaderFloat64 = true
+shaderFloat16 = true
 shaderInt64 = true
 shaderInt16 = true
 shaderInt8 = true
-dualSrcBlend = false
+dualSrcBlend = true
 # Vulkan 1.1 core features
 storageBuffer16BitAccess = true
 uniformAndStorageBuffer16BitAccess = true
+storagePushConstant16 = true
+storageInputOutput16 = true
 multiview = true
 variablePointersStorageBuffer = true
 variablePointers = true
@@ -122,6 +130,7 @@ samplerMirrorClampToEdge = true
 drawIndirectCount = true
 storageBuffer8BitAccess = true
 uniformAndStorageBuffer8BitAccess = true
+storagePushConstant8 = true
 scalarBlockLayout = true
 imagelessFramebuffer = true
 uniformBufferStandardLayout = true
@@ -157,6 +166,7 @@ subgroupSizeControl = true
 computeFullSubgroups = true
 subgroupBroadcastDynamicId = true
 synchronization2 = true
+shaderIntegerDotProduct = true
 shaderZeroInitializeWorkgroupMemory = true
 dynamicRendering = true
 maintenance4 = true
@@ -190,6 +200,12 @@ shaderMaximalReconvergence = true
 shaderQuadControl = true
 provokingVertexLast = true
 graphicsPipelineLibrary = true
+pipelineFragmentShadingRate = true
+primitiveFragmentShadingRate = true
+attachmentFragmentShadingRate = true
+fragmentShaderPixelInterlock = true
+fragmentShaderSampleInterlock = true
+conditionalRendering = true
 
 [limits]
 # VkPhysicalDeviceLimits — Vulkan 1.4 minimums matched to widened RTL.
@@ -268,6 +284,9 @@ maxGeometryInputComponents = 64
 maxGeometryOutputComponents = 64
 maxGeometryOutputVertices = 256
 maxGeometryTotalOutputComponents = 1024
+maxClipDistances = 8
+maxCullDistances = 8
+maxCombinedClipAndCullDistances = 8
 maxDrawIndexedIndexValue = 0xFFFFFFFF
 maxDrawIndirectCount = 0xFFFFFFFF
 pointSizeRange = [1.0, 64.0]
@@ -428,6 +447,25 @@ R32G32_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb 
 R32G32B32A32_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 16 }
 S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST", bpp = 1, comps = 1 }
 D32_SFLOAT_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST", bpp = 5, comps = 1, flt = 1 }
+# Desktop BC1-BC7 block-compressed texture formats (Source 2 / CS2 / UE5;
+# hardware decode-on-miss via g6lc_apu_bc_dec.sv + g6lc_apu_tex_unit.sv).
+# bpp stores the 4x4 block size in bytes (8 B for BC1/BC4, 16 B for BC2/3/5/6H/7).
+BC1_RGB_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 3 }
+BC1_RGB_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 3, srgb = 1 }
+BC1_RGBA_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8 }
+BC1_RGBA_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, srgb = 1 }
+BC2_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC2_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
+BC3_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC3_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
+BC4_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 1 }
+BC4_SNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 1 }
+BC5_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 2 }
+BC5_SNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 2 }
+BC6H_UFLOAT_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 3, half = 1 }
+BC6H_SFLOAT_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 3, half = 1 }
+BC7_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC7_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
 
 [device_extensions]
 # vkEnumerateDeviceExtensionProperties elements.  In the Venus model the
@@ -482,6 +520,9 @@ D32_SFLOAT_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST",
 "VK_KHR_shader_quad_control" = 1
 "VK_EXT_pipeline_robustness" = 1
 "VK_KHR_maintenance7" = 1
+"VK_KHR_fragment_shading_rate" = 2
+"VK_EXT_fragment_shader_interlock" = 1
+"VK_EXT_conditional_rendering" = 2
 
 [subgroup]
 # VkPhysicalDeviceSubgroupProperties — ShaderLanes = 8 SIMT lanes (scalable via --sku/--shader-lanes).

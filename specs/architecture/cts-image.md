@@ -63,10 +63,11 @@ LOGIC IMG-L1 · Storage image load/store on every storage format, type and mip/l
   FORBIDS     Caching texels across a store without invalidation; silent format
               mismatch "success" that returns garbage where the spec defines results.
   CHECK       image.load_store.basic_format.* (CTS-2), store.*, qualifiers.*,
-              image_size.*, then lod/multisample (CTS-3).
-  COST        format table; cache coherence logic.
+              image_size.*, then lod/multisample (CTS-3, deferred).
+  COST        format table; cache coherence logic (`g6lc_apu_tex_unit.inval_i`).
   FEEDS       TEX-L1, API-L3; CTS-2.
-  STATUS      not-run
+  STATUS      RTL/scanner/profile implemented (`shaderStorageImageReadWithoutFormat` +
+              `shaderStorageImageWriteWithoutFormat` + Caps 55/56 + cache `inval_i`); CTS deferred
 
 LOGIC IMG-L2 · Image atomics
   CLAIM       imageAtomic{Add,Min,Max,And,Or,Xor,Exchange,CompSwap} on R32 int/uint (and
