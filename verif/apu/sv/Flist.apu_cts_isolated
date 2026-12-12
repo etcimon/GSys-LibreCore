@@ -1,0 +1,12 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+// Isolated CTS-0..CTS-5 SystemVerilog verification flist (purely synchronous, zero --timing).
++incdir+${CVA6_REPO_DIR}/verif/apu/sv
++incdir+${CVA6_REPO_DIR}/corev_apu/apu/include
+${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_bitops_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sh_op_lut_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_bc_dec.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_doneq.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tess_unit.sv
+${CVA6_REPO_DIR}/verif/apu/sv/g6lc_apu_cts_pkg.sv
+${CVA6_REPO_DIR}/verif/apu/sv/tb_g6lc_apu_cts_runner.sv

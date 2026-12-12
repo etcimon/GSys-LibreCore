@@ -28,6 +28,8 @@ DEFAULT_PASSES = ("packed-rows", "tiled-columns")
 VLT_FLAGS = (
     "-fclock-skip-sink",
     "-fclock-skip",
+    "-fcase-table",
+    "-fprio-oracc",
     "-fdfg-peephole-pack-byte-plane",
     "-fdfg-peephole-pack-predicates",
     "-fdfg-peephole-pack-bitwise-mux",

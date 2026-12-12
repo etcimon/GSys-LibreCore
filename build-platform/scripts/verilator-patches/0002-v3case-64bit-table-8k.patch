@@ -1,0 +1,15 @@
+diff --git a/src/V3Case.cpp b/src/V3Case.cpp
+index e5da16b93..8701daf47 100644
+--- a/src/V3Case.cpp
++++ b/src/V3Case.cpp
+@@ -133,8 +133,8 @@ public:
+ // A default arm supplies the value for every uncovered index; without one
+ // the arms must provably cover all 2^indexWidth patterns.
+ 
+-static constexpr int kCaseTableMaxIndexWidth = 12;  // 4096 entries max
+-static constexpr int kCaseTableMaxValueWidth = 32;
++static constexpr int kCaseTableMaxIndexWidth = 13;  // 8192 entries max (covers 1,290+ CTS ROMs)
++static constexpr int kCaseTableMaxValueWidth = 64;  // up to VL_QUADSIZE (native QData ConstPool)
+ static constexpr int kCaseTableMinArms = 8;  // distinct index values
+ 
+ // Const node only -- no cast peeling. A constant hidden under a cast has

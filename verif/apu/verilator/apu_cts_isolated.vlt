@@ -1,0 +1,12 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+// Control file for isolated CTS-0..CTS-5 SV suites (verif/apu/sv/).
+// Keeps 0 UNOPTFLAT hybrid loops and enforces clean lint parity.
+`verilator_config
+lint_off -rule WIDTH     -file "*/verif/apu/sv/*"
+lint_off -rule WIDTHEXPAND -file "*/verif/apu/sv/*"
+lint_off -rule WIDTHTRUNC  -file "*/verif/apu/sv/*"
+lint_off -rule UNSIGNED  -file "*/verif/apu/sv/*"
+lint_off -rule UNUSED    -file "*/verif/apu/sv/*"
+lint_off -rule BLKSEQ    -file "*/verif/apu/sv/*"
+lint_off -rule CMPCONST  -file "*/verif/apu/sv/*"
