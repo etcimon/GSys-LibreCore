@@ -148,6 +148,14 @@ submission-shaped run; `STATUS` lines in the cards are copied from it.
 and its class (mechanism / verify / profile-only) — a value is raised only with its
 mechanism and a vector that exercises the maximum.
 
+## Isolated CTS-0..CTS-5 TDD & Remote Rust Validation Methodology
+
+`cts-isolated-tdd-methodology.md`: defines the fast TDD loop bridging all 31 `cts-*.md`
+subgroups (3,247,552 cases) into 1,290 proportionally allocated isolated SV tests
+(`verif/apu/sv/`), selectable Rust Vulkan 1.4 3D-engine reference (`verif/apu/rust/`),
+remote `ovh_calltorch` execution (`verif/apu/tools/run_cts_remote.py`), and custom Lua 5.4
+Verilator optimizations (`verif/apu/verilator/apu_cts_isolated_perf.lua`).
+
 ## Performance, area and scalability
 
 `performance-area-scalability.md` defines the program that follows the cards: admissibility of a

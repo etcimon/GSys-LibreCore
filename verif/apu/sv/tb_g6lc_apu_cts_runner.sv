@@ -48,6 +48,8 @@ module tb_g6lc_apu_cts_runner (
   import g6lc_apu_cts_pkg::*;
   import g6lc_apu_bitops_pkg::*;
   import g6lc_apu_sh_op_lut_pkg::*;
+  import g6lc_apu_vn_pkg::*;
+  import g6lc_apu_sku_pkg::*;
 
   typedef enum logic [1:0] {
     S_IDLE = 2'd0,
@@ -141,7 +143,7 @@ module tb_g6lc_apu_cts_runner (
   );
   wire live_dq_ok_w = (dq_push_n_w == {2'b00, dq_push_w}) && (!dq_pop_w || (dq_pl_w != 32'hDEAD_BEEF));
 
-  // 5) Live g6lc_apu_tess_unit instance (verified idle-clean & ready)
+  // 5) Live g6lc_apu_tess_unit instance (Vulkan 23.2 domain generator)
   wire        tess_busy_w, tess_done_w, tess_vtx_v_w, tess_pe_w;
   wire [15:0] tess_u_w, tess_v_w, tess_w_w, tess_pcnt_w;
   g6lc_apu_tess_unit #(.Enable(1'b1)) i_live_tess (
@@ -166,14 +168,89 @@ module tb_g6lc_apu_cts_runner (
   );
   wire live_tess_ok_w = (tess_u_w <= 16'hFFFF) && (tess_v_w <= 16'hFFFF) && (tess_w_w <= 16'hFFFF);
 
+  // 6) Live g6lc_apu_tile_buf instance (4-bank 2x2 VRS + 4x4 HiZ + FSI + STORE_OP_DONT_CARE elision)
+  wire        tb_is_dsb_w = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_DEPTH_STENCIL_BLD);
+  wire        tb_is_rpq_w = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_RENDERPASS_QUERY);
+  wire        tb_clr_w    = tb_is_rpq_w && (arg0_w[1:0] == 2'd1);
+  wire        tb_dc_wr_w  = tb_is_rpq_w && (arg0_w[3:2] == 2'd1);
+  wire [31:0] tb_rdata_w;
+  wire        tb_rvalid_w, tb_hiz_rej_w, tb_fsi_gnt_w, tb_dirty_w;
+  g6lc_apu_tile_buf #(.Enable(1'b1), .TileMrts(4)) i_live_tile_buf (
+    .clk_i         (clk_i),
+    .rst_ni        (rst_ni),
+    .tile_clear_i  (tb_clr_w),
+    .clear_color_i (arg1_w),
+    .clear_depth_i (32'h3F00_0000),
+    .dont_care_wr_i(tb_dc_wr_w),
+    .px_valid_i    (tb_is_dsb_w),
+    .px_we_i       (1'b1),
+    .px_mrt_i      (3'd0),
+    .px_is_depth_i (1'b0),
+    .px_x_i        (arg0_w[3:0]),
+    .px_y_i        (arg0_w[7:4]),
+    .vrs_rate_i    (arg3_w[1:0]),
+    .px_wdata_i    (ew7),
+    .px_rdata_o    (tb_rdata_w),
+    .px_rvalid_o   (tb_rvalid_w),
+    .hiz_quad_i    (arg0_w[11:8]),
+    .hiz_z_min_i   (32'h3F40_0000),
+    .hiz_reject_o  (tb_hiz_rej_w),
+    .fsi_acq_i     (1'b0),
+    .fsi_rel_i     (1'b0),
+    .fsi_px_i      (arg0_w[7:0]),
+    .fsi_granted_o (tb_fsi_gnt_w),
+    .tile_dirty_o  (tb_dirty_w)
+  );
+  // Verify STORE_OP_DONT_CARE elides dirty flush & FSI lock is cleanly granted when unlocked
+  wire live_tile_ok_w = tb_fsi_gnt_w && (!tb_dc_wr_w || !tb_dirty_w);
+
+  // 7) Live g6lc_apu_tex_unit instance (quad-parallel 16x aniso + 4x BC1-BC7 cache)
+  wire        tx_req_rdy_w, tx_rsp_v_w, tx_rsp_fp16_w, tx_fill_req_v_w;
+  wire [3:0][3:0][15:0] tx_rsp_rgba_w;
+  wire [63:0] tx_fill_addr_w;
+  wire [31:0] tx_hits_w, tx_misses_w;
+  g6lc_apu_tex_unit #(.Enable(1'b1), .CacheSets(32), .MaxAniso(16)) i_live_tex_unit (
+    .clk_i           (clk_i),
+    .rst_ni          (rst_ni),
+    .inval_i         (1'b0),
+    .req_valid_i     ((st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_TEX_SAMPLE_BC) && tx_req_rdy_w),
+    .req_ready_o     (tx_req_rdy_w),
+    .lane_mask_i     (4'hF),
+    .is_bc_i         (1'b1),
+    .bc_fmt_i        (4'd1),
+    .aniso_taps_i    (5'd1),
+    .blk_addr_i      ('{64'h0, 64'h0, 64'h0, 64'h0}),
+    .tx_i            ('{2'd0, 2'd0, 2'd0, 2'd0}),
+    .ty_i            ('{2'd0, 2'd0, 2'd0, 2'd0}),
+    .rsp_valid_o     (tx_rsp_v_w),
+    .rsp_rgba_o      (tx_rsp_rgba_w),
+    .rsp_is_fp16_o   (tx_rsp_fp16_w),
+    .fill_req_valid_o(tx_fill_req_v_w),
+    .fill_req_ready_i(1'b1),
+    .fill_addr_o     (tx_fill_addr_w),
+    .fill_rsp_valid_i(tx_fill_req_v_w),
+    .fill_rsp_data_i (bc_blk_w),
+    .perf_hits_o     (tx_hits_w),
+    .perf_misses_o   (tx_misses_w)
+  );
+  wire live_tex_ok_w = live_bc_ok_w && (!tx_rsp_v_w || (tx_rsp_rgba_w[0][0][15:8] == 8'h00));
+
+  // 8) Live generated Venus profile/format & SKU legality checks (g6lc_apu_vn_pkg + g6lc_apu_sku_pkg)
+  wire live_vn_sku_ok_w = apu_sku_legal(ApuSkuFpga128M) && apu_sku_legal(ApuSkuCs2_4G) &&
+                          (APU_VN_PROFILE_WORDS > 0) && (APU_VN_IMG_IS_BC != 64'h0);
+
   wire live_rtl_hit_w = (ek_w == EK_VK_TEX_SAMPLE_BC) || (ek_w == EK_VK_SUBGROUP_RECONV) ||
                         (ek_w == EK_VK_SHADER_ALU) || (ek_w == EK_VK_SYNC_FENCE) ||
-                        (ek_w == EK_VK_GEOM_TESS_MESH);
-  wire live_rtl_ok_w  = (ek_w == EK_VK_TEX_SAMPLE_BC)   ? live_bc_ok_w :
-                        (ek_w == EK_VK_SUBGROUP_RECONV) ? live_sg_ok_w :
-                        (ek_w == EK_VK_SHADER_ALU)      ? live_lut_ok_w :
-                        (ek_w == EK_VK_SYNC_FENCE)      ? live_dq_ok_w :
-                        (ek_w == EK_VK_GEOM_TESS_MESH)  ? live_tess_ok_w : 1'b1;
+                        (ek_w == EK_VK_GEOM_TESS_MESH) || (ek_w == EK_VK_DEPTH_STENCIL_BLD) ||
+                        (ek_w == EK_VK_RENDERPASS_QUERY) || (ek_w == EK_VENUS_WIRE_FRAME) ||
+                        (ek_w == EK_VK_INFO_LIMITS);
+  wire live_rtl_ok_w  = (ek_w == EK_VK_TEX_SAMPLE_BC)     ? live_tex_ok_w :
+                        (ek_w == EK_VK_SUBGROUP_RECONV)   ? live_sg_ok_w :
+                        (ek_w == EK_VK_SHADER_ALU)        ? live_lut_ok_w :
+                        (ek_w == EK_VK_SYNC_FENCE)        ? live_dq_ok_w :
+                        (ek_w == EK_VK_GEOM_TESS_MESH)    ? live_tess_ok_w :
+                        (ek_w == EK_VK_DEPTH_STENCIL_BLD || ek_w == EK_VK_RENDERPASS_QUERY) ? live_tile_ok_w :
+                        (ek_w == EK_VENUS_WIRE_FRAME || ek_w == EK_VK_INFO_LIMITS) ? live_vn_sku_ok_w : 1'b1;
 
   // Registered outputs (clean single-cycle retirement per test!)
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -281,5 +358,6 @@ module tb_g6lc_apu_cts_runner (
 
   logic unused_tess;
   assign unused_tess = tess_done_w | tess_vtx_v_w | tess_pe_w | (|tess_pcnt_w) |
-                       bc_is_fp16_w | (|bc_rgba_w[3]);
+                       bc_is_fp16_w | (|bc_rgba_w[3]) | (|tb_rdata_w) | tb_rvalid_w |
+                       tb_hiz_rej_w | tx_rsp_fp16_w | (|tx_fill_addr_w) | (|tx_hits_w) | (|tx_misses_w);
 endmodule

@@ -121,14 +121,17 @@ fn main() {
             api_patch: 0,
             vendor_id: 0,
             device_id: 0,
+            max_image_dim_2d: 0,
             gpu_fill_copy_verified: false,
+            gpu_compute_spirv_verified: false,
             gpu_query_pool_verified: false,
             readback_pattern: 0,
+            compute_readback: 0,
             note: "skipped by --no-vk-probe".to_string(),
         }
     };
     println!(
-        "LOCAL_3D_ENGINE active={} device=\"{}\" vulkan={}.{}.{} vendor=0x{:04x} dev=0x{:04x} gpu_fill_copy={} gpu_query_pool={} pattern=0x{:08x}",
+        "LOCAL_3D_ENGINE active={} device=\"{}\" vulkan={}.{}.{} vendor=0x{:04x} dev=0x{:04x} maxImg2D={} gpu_fill_copy={} gpu_compute_spirv={} gpu_query_pool={} pattern=0x{:08x} compute_xor=0x{:08x}",
         vk_rep.active,
         vk_rep.device_name,
         vk_rep.api_major,
@@ -136,9 +139,12 @@ fn main() {
         vk_rep.api_patch,
         vk_rep.vendor_id,
         vk_rep.device_id,
+        vk_rep.max_image_dim_2d,
         vk_rep.gpu_fill_copy_verified,
+        vk_rep.gpu_compute_spirv_verified,
         vk_rep.gpu_query_pool_verified,
-        vk_rep.readback_pattern
+        vk_rep.readback_pattern,
+        vk_rep.compute_readback
     );
 
     // 2. Run selected architectural subgroups & compute exact global aggregate digest
@@ -219,6 +225,7 @@ fn main() {
             vk_rep.api_major, vk_rep.api_minor, vk_rep.api_patch
         ));
         s.push_str(&format!("  \"gpu_fill_copy_verified\": {},\n", vk_rep.gpu_fill_copy_verified));
+        s.push_str(&format!("  \"gpu_compute_spirv_verified\": {},\n", vk_rep.gpu_compute_spirv_verified));
         s.push_str(&format!("  \"gpu_query_pool_verified\": {},\n", vk_rep.gpu_query_pool_verified));
         s.push_str(&format!("  \"run\": {},\n", total_run));
         s.push_str(&format!("  \"match\": {},\n", total_match));

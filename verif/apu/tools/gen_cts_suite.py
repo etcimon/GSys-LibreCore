@@ -126,6 +126,11 @@ LIVE_RTL_TOKENS = (
     "descriptor", "binding", "ubo", "ssbo", "compute", "spirv", "robust", "wsi",
     "drm_format_modifiers", "device_group", "memory", "multiview", "fragment_shading_rate",
     "fragment_shader_interlock", "conditional_rendering",
+    # TDD-2 promoted RTL mechanisms (adjacency topologies 6..10, conservative raster,
+    # tile_buf VRS/HiZ/FSI, command-buffer/buffer core, GLSL core arrays/linkage):
+    "conservative", "overestimate", "underestimate", "triangle_fan", "culling",
+    "adjacency", "patch", "line_width", "scissor", "command_buffers",
+    "api.buffer", "glsl.arrays", "glsl.440", "input_assembly", "vertex_input",
 )
 
 

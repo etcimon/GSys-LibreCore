@@ -1227,19 +1227,18 @@ module g6lc_apu_rast
       endcase
     endfunction
 
-    // primitive vertex slot (batch-local): list steps 3; strip steps 1
-    // and swaps slots 1/2 on odd primitives to keep the winding; fan
-    // steps 1 anchored at vertex 0.  Clip mode fan-triangulates the
-    // clipped polygon: tri (0, cfan, cfan+1) of the clip_out ring.
-    wire line_w  = dr_q.topology == 8'd1 || dr_q.topology == 8'd2;
-    wire point_w = dr_q.topology == 8'd0;
-    // POINT_LIST / LINE_LIST / TRIANGLE_LIST: no vertex carries across
-    // primitives, so a draw may span several vertex batches
-    wire topo_list_w = dr_q.topology == 8'd0 || dr_q.topology == 8'd1 ||
-                       dr_q.topology == 8'd3;
-    // batch size: a primitive multiple (VSB = 63 is a multiple of 1 and
-    // 3; a line list uses the even 62)
-    wire [5:0] batch_v_w = (dr_q.topology == 8'd1) ? 6'(VSB & ~1) : 6'(VSB);
+    // primitive vertex slot (batch-local): list/strip/fan + adjacency (6..9) + patch (10)
+    wire line_w  = (dr_q.topology == 8'd1) || (dr_q.topology == 8'd2) ||
+                   (dr_q.topology == 8'd6) || (dr_q.topology == 8'd7);
+    wire point_w = (dr_q.topology == 8'd0);
+    // Non-carrying list topologies may span multiple vertex batches
+    wire topo_list_w = (dr_q.topology == 8'd0) || (dr_q.topology == 8'd1) ||
+                       (dr_q.topology == 8'd3) || (dr_q.topology == 8'd6) ||
+                       (dr_q.topology == 8'd8) || (dr_q.topology == 8'd10);
+    // batch size: primitive-aligned multiple (VSB=63 -> line=62, adj4=60, adj6=60)
+    wire [5:0] batch_v_w = (dr_q.topology == 8'd1) ? 6'(VSB & ~1)
+                         : (dr_q.topology == 8'd6 || dr_q.topology == 8'd8) ? 6'd60
+                         : 6'(VSB);
     // Late-Z slope bias is per-primitive: the S_ROP_LC bias uses the
     // last-scanned primitive's vz_q/span_w, so a merged same-facing batch
     // would give every fragment that primitive's slope.  When the slope
@@ -1279,11 +1278,28 @@ module g6lc_apu_rast
     wire [1:0] l0_w = (poly_ln_q || poly_pt_q) ? le_q : 2'd0;
     wire [1:0] l1_w = (point_w || poly_pt_q) ? l0_w :
                       poly_ln_q ? ((le_q == 2'd2) ? 2'd0 : le_q + 2'd1) : 2'd1;
+    function automatic logic [5:0] f_topo_step(input logic [7:0] topo);
+      unique case (topo)
+        8'd1, 8'd9: f_topo_step = 6'd2;  // LINE_LIST, TRI_STRIP_ADJ
+        8'd3, 8'd10: f_topo_step = 6'd3; // TRI_LIST, PATCH_LIST
+        8'd6:        f_topo_step = 6'd4; // LINE_LIST_ADJ
+        8'd8:        f_topo_step = 6'd6; // TRI_LIST_ADJ
+        default:     f_topo_step = 6'd1; // POINT/LINE_STRIP/TRI_STRIP/FAN/LINE_STRIP_ADJ
+      endcase
+    endfunction
+
     function automatic logic [5:0] f_pi(input logic [1:0] t);
       if (clip_q)
         f_pi = (t == 2'd0) ? 6'd0 : {2'b0, cfan_q} + 6'(t) - 6'd1;
+      else if (dr_q.topology == 8'd6 || dr_q.topology == 8'd7)
+        f_pi = p_q + 6'd1 + 6'(t); // LINE_*_WITH_ADJACENCY core segment (v1, v2)
       else if (line_w)
         f_pi = p_q + 6'(t);
+      else if (dr_q.topology == 8'd8)
+        f_pi = p_q + {3'b0, t, 1'b0}; // TRIANGLE_LIST_WITH_ADJACENCY (v0, v2, v4)
+      else if (dr_q.topology == 8'd9)
+        f_pi = p_q + (((p_q[1] ^ base_q[1]) && t != 2'd0)
+                      ? (t == 2'd1 ? 6'd4 : 6'd2) : {3'b0, t, 1'b0});
       else if (dr_q.topology == 8'd5)
         f_pi = (t == 2'd0) ? base_q : p_q + 6'(t);
       else if (dr_q.topology == 8'd4 && (p_q[0] ^ base_q[0]))
@@ -1371,15 +1387,11 @@ module g6lc_apu_rast
       if (clip_q) begin
         if (cfan_q >= cpn_q - 4'd2) begin
           clip_q <= 1'b0;
-          if (dr_q.topology != 8'd3) p_q <= p_q + 6'd1;
-          else                       p_q <= p_q + 6'd3;
+          p_q    <= p_q + f_topo_step(dr_q.topology);
         end else
           cfan_q <= cfan_q + 4'd1;
       end else begin
-        // line list pairs step 2; triangle list steps 3; strips step 1
-        if (dr_q.topology == 8'd1)      p_q <= p_q + 6'd2;
-        else if (dr_q.topology == 8'd3) p_q <= p_q + 6'd3;
-        else                            p_q <= p_q + 6'd1;
+        p_q <= p_q + f_topo_step(dr_q.topology);
       end
     endtask
 
@@ -1492,18 +1504,32 @@ module g6lc_apu_rast
       f_le = ec[k] + (l[0] ? -(64'(edy_q[k]) <<< 8) : 64'sd0)
                    + (l[1] ?  (64'(edx_q[k]) <<< 8) : 64'sd0);
     endfunction
-    // coverage test (same edge+top-left rule as in_tri) for lane l;
-    // lanes outside the scissor-clamped bbox are never covered (the
-    // even-aligned block may reach one pixel past the box)
+    // VK_EXT_conservative_rasterization L1 half-pixel support radius per edge:
+    // R_k = (|edx_k| + |edy_k|) << 7 (zero multipliers, exact 16.8 fixed point!)
+    logic signed [63:0] conserv_rad_w [3];
+    always_comb begin
+      for (int k = 0; k < 3; k++) begin
+        logic signed [63:0] adx, ady;
+        adx = (edx_q[k] < 0) ? -64'(edx_q[k]) : 64'(edx_q[k]);
+        ady = (edy_q[k] < 0) ? -64'(edy_q[k]) : 64'(edy_q[k]);
+        conserv_rad_w[k] = (adx + ady) <<< 7;
+      end
+    end
+
+    // coverage test (standard top-left OR conservative over/underestimate) for lane l
     function automatic logic f_lcov(input logic [1:0] l);
       logic signed [63:0] e [3];
       logic [15:0] lx, ly;
-      for (int k = 0; k < 3; k++) e[k] = f_le(k, l);
+      for (int k = 0; k < 3; k++) begin
+        e[k] = f_le(k, l);
+        if (dr_q.conserv_mode == 2'd1)      e[k] = e[k] + conserv_rad_w[k];
+        else if (dr_q.conserv_mode == 2'd2) e[k] = e[k] - conserv_rad_w[k];
+      end
       lx = sx_q + {15'h0, l[0]};
       ly = sy_q + {15'h0, l[1]};
-      f_lcov = ((e[0] > 64'sd0) || (e[0] == 64'sd0 && tl_q[0])) &&
-               ((e[1] > 64'sd0) || (e[1] == 64'sd0 && tl_q[1])) &&
-               ((e[2] > 64'sd0) || (e[2] == 64'sd0 && tl_q[2])) &&
+      f_lcov = ((e[0] > 64'sd0) || (e[0] == 64'sd0 && (tl_q[0] || dr_q.conserv_mode == 2'd1))) &&
+               ((e[1] > 64'sd0) || (e[1] == 64'sd0 && (tl_q[1] || dr_q.conserv_mode == 2'd1))) &&
+               ((e[2] > 64'sd0) || (e[2] == 64'sd0 && (tl_q[2] || dr_q.conserv_mode == 2'd1))) &&
                lx >= bx0_q && lx <= bx1_q &&
                ly >= by0_q && ly <= by1_q;
     endfunction
@@ -1592,10 +1618,11 @@ module g6lc_apu_rast
     wire signed [31:0] shi_y = slo_y + 32'({16'h0, act_sc_h}) - 32'sd1;
     wire signed [31:0] whi_x = 32'({16'h0, dr_q.ca[0].w}) - 32'sd1;
     wire signed [31:0] whi_y = 32'({16'h0, dr_q.ca[0].h}) - 32'sd1;
-    wire signed [31:0] mxlo_x = vlo_x > slo_x ? vlo_x : slo_x;
-    wire signed [31:0] mxhi_x = vhi_x < shi_x ? vhi_x : shi_x;
-    wire signed [31:0] mxlo_y = vlo_y > slo_y ? vlo_y : slo_y;
-    wire signed [31:0] mxhi_y = vhi_y < shi_y ? vhi_y : shi_y;
+    wire signed [31:0] cov_pad = (dr_q.conserv_mode == 2'd1) ? 32'sd1 : 32'sd0;
+    wire signed [31:0] mxlo_x = (vlo_x - cov_pad) > slo_x ? (vlo_x - cov_pad) : slo_x;
+    wire signed [31:0] mxhi_x = (vhi_x + cov_pad) < shi_x ? (vhi_x + cov_pad) : shi_x;
+    wire signed [31:0] mxlo_y = (vlo_y - cov_pad) > slo_y ? (vlo_y - cov_pad) : slo_y;
+    wire signed [31:0] mxhi_y = (vhi_y + cov_pad) < shi_y ? (vhi_y + cov_pad) : shi_y;
     wire signed [31:0] blo_x = mxlo_x < 0 ? 0 : mxlo_x;
     wire signed [31:0] blo_y = mxlo_y < 0 ? 0 : mxlo_y;
     wire signed [31:0] bhi_x = mxhi_x > whi_x ? whi_x : mxhi_x;
@@ -2264,7 +2291,7 @@ module g6lc_apu_rast
               APU_RAST_OP_DRAW: begin
                 // list topologies batch (S_DR_BATCH); strips and fans
                 // carry vertices across primitives and stay one batch
-                if ((dr_q.topology > 8'd5) ||
+                if ((dr_q.topology > 8'd10) ||
                     (!topo_list_w &&
                      dr_q.vertex_count > 32'(VSB)) ||
                     (dr_q.ib_type != 2'd0 && dr_q.ib_size == 32'd0) ||
@@ -3023,8 +3050,7 @@ module g6lc_apu_rast
               end
             end else if (|(oc_q[0] & oc_q[1] & oc_q[2])) begin
               // trivially outside a common plane -> drop the prim
-              if (dr_q.topology != 8'd3) p_q <= p_q + 6'd1;
-              else                       p_q <= p_q + 6'd3;
+              p_q  <= p_q + f_topo_step(dr_q.topology);
               st_q <= S_PR_I0;
             end else if (!(|oc_q[0] || |oc_q[1] || |oc_q[2])) begin
               // all inside -> straight to perspective divide
@@ -3685,9 +3711,8 @@ module g6lc_apu_rast
                          (front_w && dr_q.cull[0]) ||
                          (!front_w && dr_q.cull[1])) begin
               clip_q <= 1'b0;      // cull aborts the whole clip fan
-              if (dr_q.topology != 8'd3) p_q <= p_q + 6'd1;
-              else                       p_q <= p_q + 6'd3;
-              st_q <= S_PR_I0;
+              p_q    <= p_q + f_topo_step(dr_q.topology);
+              st_q   <= S_PR_I0;
             end else begin
               front_q <= front_w;
               vsw_q <= (area_q < 64'sd0);

@@ -71,11 +71,11 @@ package g6lc_apu_rast_pkg;
     logic              fs_late;              // FS writes FragDepth or may kill/demote -> late-Z in the ROP
     logic              fs_fdepth;            // FS declares FragDepth out -> slot8 word0 is the depth source
     logic              vs_sidefx;            // TP5: VS module may side-effect globally -> vertex reuse unsafe
-    logic [7:0]        topology;             // VkPrimitiveTopology: 0..5 (POINT/LINE/TRI LIST/STRIP/FAN)
+    logic [7:0]        topology;             // VkPrimitiveTopology: 0..10 (POINT/LINE/TRI/ADJACENCY/PATCH)
     logic [1:0]        poly_mode;            // VkPolygonMode: 0 fill, 1 line, 2 point
     logic              rast_discard;         // rasterizerDiscardEnable
     logic              restart;              // indexed primitiveRestartEnable
-    logic              cull_unused_pad;      // reserved
+    logic [1:0]        conserv_mode;         // VK_EXT_conservative_rasterization: 0=off, 1=over, 2=under
     logic              provoking_last;       // VK_EXT_provoking_vertex LAST_VERTEX_EXT
     logic [1:0]        cull;                 // VkCullModeFlags bit0 FRONT bit1 BACK
     logic              front_ccw;            // VK_FRONT_FACE_COUNTER_CLOCKWISE
