@@ -292,29 +292,26 @@ module g6lc_apu_shmod
                            : 16'(ty_size >> 2);
 
     // ---- mdecor window lookups (combinational) ------------------------
-    logic [6:0]  md_hit_d, md_hit_s;
-    logic        md_found_d, md_found_s;
-    logic [15:0] mdv_off, mdv_ms;
-    logic [7:0]  mdv_fl;
-    logic [6:0]  mdv_bi;
-    always_comb begin
-      md_hit_d = md_n_q; md_found_d = 1'b0;
-      md_hit_s = md_n_q; md_found_s = 1'b0;
-      for (int t = 0; t < MDN; t++) begin
-        if (t < md_n_q && md_id_q[t] == ops_q[0][9:0] &&
-            md_m_q[t] == ops_q[1][4:0]) begin
-          md_hit_d = 7'(t); md_found_d = 1'b1;
-        end
-        if (t < md_n_q && md_id_q[t] == ops_q[0][9:0] &&
-            md_m_q[t] == 5'(ph_q >> 1)) begin
-          md_hit_s = 7'(t); md_found_s = 1'b1;
-        end
+    // H-PT2 parallel genvar member-decoration CAM + binary-tree f_msb64 (0 64-iter serial loop!)
+    logic [63:0] md_d_mask_w, md_s_mask_w;
+    for (genvar t = 0; t < 64; t++) begin : g_md_cam
+      if (t < MDN) begin : g_live
+        wire en = (7'(t) < md_n_q) && (md_id_q[t] == ops_q[0][9:0]);
+        assign md_d_mask_w[t] = en && (md_m_q[t] == ops_q[1][4:0]);
+        assign md_s_mask_w[t] = en && (md_m_q[t] == 5'(ph_q >> 1));
+      end else begin : g_pad
+        assign md_d_mask_w[t] = 1'b0;
+        assign md_s_mask_w[t] = 1'b0;
       end
-      mdv_off = md_found_s ? md_off_q[md_hit_s] : 16'h0;
-      mdv_ms  = md_found_s ? md_ms_q[md_hit_s]  : 16'h0;
-      mdv_fl  = md_found_s ? md_fl_q[md_hit_s]  : 8'h0;
-      mdv_bi  = md_found_s ? md_bi_q[md_hit_s]  : 7'h7F;
     end
+    wire        md_found_d = |md_d_mask_w;
+    wire        md_found_s = |md_s_mask_w;
+    wire [6:0]  md_hit_d   = md_found_d ? {1'b0, g6lc_apu_bitops_pkg::f_msb64(md_d_mask_w)} : md_n_q;
+    wire [6:0]  md_hit_s   = md_found_s ? {1'b0, g6lc_apu_bitops_pkg::f_msb64(md_s_mask_w)} : md_n_q;
+    wire [15:0] mdv_off    = md_found_s ? md_off_q[md_hit_s[5:0]] : 16'h0;
+    wire [15:0] mdv_ms     = md_found_s ? md_ms_q[md_hit_s[5:0]]  : 16'h0;
+    wire [7:0]  mdv_fl     = md_found_s ? md_fl_q[md_hit_s[5:0]]  : 8'h0;
+    wire [6:0]  mdv_bi     = md_found_s ? md_bi_q[md_hit_s[5:0]]  : 7'h7F;
 
     // G3a-i: members without an Offset decoration take the natural
     // packed layout — a running total of the preceding members' sizes

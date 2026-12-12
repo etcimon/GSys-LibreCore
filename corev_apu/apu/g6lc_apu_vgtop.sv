@@ -1032,22 +1032,28 @@ module g6lc_apu_vgtop
       wire  [5:0]       eng_w = {xfer_busy_o, rs_busy, sh_busy, ex_busy,
                                  vp_busy, vc_busy};
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          eng_q <= '0; mpn_q <= '0; mpw_q <= '0;
-          any_q <= '0; mfl_q <= '0;
-        end else begin
-          if (|eng_w) any_q <= any_q + 32'd1;
-          for (int i = 0; i < 6; i++) begin
-            if (eng_w[i]) eng_q[i] <= eng_q[i] + 32'd1;
-            if (mp_req_valid_o[i] && mp_req_ready_i[i]) begin
-              mpn_q[i] <= mpn_q[i] + 32'd1;
-              mfl_q[i] <= 1'b1;
-            end else if (mp_rsp_valid_i[i]) begin
-              mfl_q[i] <= 1'b0;
-            end
-            if (mp_req_valid_o[i] || mfl_q[i])
-              mpw_q[i] <= mpw_q[i] + 32'd1;
+        if (!rst_ni)      any_q <= '0;
+        else if (|eng_w)  any_q <= any_q + 32'd1;
+      end
+      // H-PT2: 6 independent parallel genvar counter lanes (<= 6.5 FO4 each!)
+      for (genvar i = 0; i < 6; i++) begin : g_perf_lane
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)      eng_q[i] <= '0;
+          else if (eng_w[i]) eng_q[i] <= eng_q[i] + 32'd1;
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            mpn_q[i] <= '0; mfl_q[i] <= 1'b0;
+          end else if (mp_req_valid_o[i] && mp_req_ready_i[i]) begin
+            mpn_q[i] <= mpn_q[i] + 32'd1;
+            mfl_q[i] <= 1'b1;
+          end else if (mp_rsp_valid_i[i]) begin
+            mfl_q[i] <= 1'b0;
           end
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)                             mpw_q[i] <= '0;
+          else if (mp_req_valid_o[i] || mfl_q[i])  mpw_q[i] <= mpw_q[i] + 32'd1;
         end
       end
     end

@@ -362,22 +362,35 @@ module g6lc_apu_vgctl
     // mv_*_q/mv_i_q are already aperture-relative byte offsets, so no
     // SHM base is added — the requester-facing contract stays byte
     // granularity on both domains
+    // Registered guest/aperture mem outputs (H-RL1: 0-FO4 wire to mem_addr_o/mem_wdata_o!)
+    logic [63:0] mem_addr_q;
+    logic [63:0] mem_wdata_q;
+    logic [7:0]  mem_wstrb_q;
+
+    // Low-FO4 shared 12x12 shift-add display surface pixel count (0 Mul!)
+    wire [11:0] surf_w_w = (req_ram[0] == APU_VG_RESOURCE_CREATE_3D) ? req_ram[10][11:0] : req_ram[8][11:0];
+    wire [11:0] surf_h_w = (req_ram[0] == APU_VG_RESOURCE_CREATE_3D) ? req_ram[11][11:0] : req_ram[9][11:0];
+    wire [23:0] surf_p0_w = (surf_h_w[0] ? {12'h0, surf_w_w}       : 24'h0) +
+                            (surf_h_w[1] ? {11'h0, surf_w_w, 1'b0} : 24'h0) +
+                            (surf_h_w[2] ? {10'h0, surf_w_w, 2'b0} : 24'h0) +
+                            (surf_h_w[3] ? {9'h0,  surf_w_w, 3'b0} : 24'h0);
+    wire [23:0] surf_p1_w = (surf_h_w[4] ? {8'h0,  surf_w_w, 4'b0} : 24'h0) +
+                            (surf_h_w[5] ? {7'h0,  surf_w_w, 5'b0} : 24'h0) +
+                            (surf_h_w[6] ? {6'h0,  surf_w_w, 6'b0} : 24'h0) +
+                            (surf_h_w[7] ? {5'h0,  surf_w_w, 7'b0} : 24'h0);
+    wire [23:0] surf_p2_w = (surf_h_w[8] ? {4'h0,  surf_w_w, 8'b0} : 24'h0) +
+                            (surf_h_w[9] ? {3'h0,  surf_w_w, 9'b0} : 24'h0) +
+                            (surf_h_w[10]? {2'h0,  surf_w_w, 10'b0}: 24'h0) +
+                            (surf_h_w[11]? {1'h0,  surf_w_w, 11'b0}: 24'h0);
+    wire [23:0] surf_px_w = (surf_p0_w + surf_p1_w) + surf_p2_w;
+
     assign mem_req_o   = state_q == StRdFire || state_q == StWrFire ||
                          state_q == StMvRd || state_q == StMvWr;
     assign mem_we_o    = state_q == StWrFire || state_q == StMvWr;
     assign mem_dom_o   = state_q == StMvRd || state_q == StMvWr;
-    assign mem_addr_o  = state_q == StMvRd
-                         ? 64'(mv_src_q) + 64'(mv_i_q)
-                       : state_q == StMvWr
-                         ? 64'(mv_dst_q) + 64'(mv_i_q)
-                       : (state_q == StWrFire) ? resp_addr_q :
-                         desc_q[rd_d_q[1:0]].addr + 64'(rd_off_q);
-    assign mem_wdata_o = state_q == StMvWr ? mv_word_q
-                       : mem_addr_o[2] ? {resp_ram[wr_w_q[5:0]], 32'h0}
-                                       : {32'h0, resp_ram[wr_w_q[5:0]]};
-    assign mem_wstrb_o = state_q == StMvWr ? 8'hFF
-                                           : mem_addr_o[2] ? 8'hF0
-                                                           : 8'h0F;
+    assign mem_addr_o  = mem_addr_q;
+    assign mem_wdata_o = mem_wdata_q;
+    assign mem_wstrb_o = mem_wstrb_q;
     assign mem_fault_o = mem_fault_q;
     // bit2 of the issued read address, for the rdata half-select
     logic rd_hi;
@@ -584,6 +597,9 @@ module g6lc_apu_vgctl
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle;
+        mem_addr_q <= '0;
+        mem_wdata_q <= '0;
+        mem_wstrb_q <= '0;
         desc_q <= '{default: '0};
         ndesc_q <= '0; rd_d_q <= '0; wr_d_q <= '0;
         rd_off_q <= '0; read_len_q <= '0; stage_q <= '0;
@@ -651,6 +667,7 @@ module g6lc_apu_vgctl
               rd_d_q <= rd_d_q + 2'd1;
               rd_off_q <= '0;
             end else begin
+              mem_addr_q <= desc_q[rd_d_q[1:0]].addr + 64'(rd_off_q);
               state_q <= StRdFire;
             end
           end
@@ -794,12 +811,11 @@ module g6lc_apu_vgctl
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
-                    // Low-FO4 bounded 12x12 display surface size (<<1 for RGB565, <<2 for 32bpp)
                     blob_mem_q  <= 1'b0;
                     blob_addr_q <= '0;
                     blob_size_q <= (req_ram[7][7:0] == APU_VG_FMT_R5G6B5_UNORM)
-                                   ? {39'h0, 24'(req_ram[8][11:0]) * 24'(req_ram[9][11:0]), 1'b0}
-                                   : {38'h0, 24'(req_ram[8][11:0]) * 24'(req_ram[9][11:0]), 2'b0};
+                                   ? {39'h0, surf_px_w, 1'b0}
+                                   : {38'h0, surf_px_w, 2'b0};
                     disp_aux_q  <= {req_ram[7][7:0], req_ram[9][11:0], req_ram[8][11:0]};
                     state_q     <= StOtReq;
                   end
@@ -811,7 +827,7 @@ module g6lc_apu_vgctl
                   end else begin
                     blob_mem_q  <= 1'b0;
                     blob_addr_q <= '0;
-                    blob_size_q <= {38'h0, 24'(req_ram[10][11:0]) * 24'(req_ram[11][11:0]), 2'b0};
+                    blob_size_q <= {38'h0, surf_px_w, 2'b0};
                     disp_aux_q  <= {req_ram[8][7:0], req_ram[11][11:0], req_ram[10][11:0]};
                     state_q     <= StOtReq;
                   end
@@ -1011,14 +1027,14 @@ module g6lc_apu_vgctl
           end
           // evicted extent landed (ovl_newb_q): word-move X old->new
           StMapEvMv: begin
-            mv_src_q <= ovl_base_q;
-            mv_dst_q <= ovl_newb_q;
-            mv_len_q <= ovl_size_q[31:0];
-            mv_rev_q <= ovl_newb_q > ovl_base_q;
-            mv_i_q   <= ovl_newb_q > ovl_base_q
-                        ? ovl_size_q[31:0] - 32'd8 : '0;
-            mv_ret_q <= StMapEvFree;
-            state_q  <= StMvRd;
+            mv_src_q   <= ovl_base_q;
+            mv_dst_q   <= ovl_newb_q;
+            mv_len_q   <= ovl_size_q[31:0];
+            mv_rev_q   <= ovl_newb_q > ovl_base_q;
+            mv_i_q     <= ovl_newb_q > ovl_base_q ? ovl_size_q[31:0] - 32'd8 : '0;
+            mem_addr_q <= 64'(ovl_base_q) + (ovl_newb_q > ovl_base_q ? 64'(ovl_size_q[31:0] - 32'd8) : 64'h0);
+            mv_ret_q   <= StMapEvFree;
+            state_q    <= StMvRd;
           end
           // copy done: release X's old extent, then publish the new base
           StMapEvFree: begin
@@ -1034,14 +1050,14 @@ module g6lc_apu_vgctl
           StMapEvPubC: if (ot_cpl_valid_i) state_q <= StMapScan;
           // kernel extent reserved: move M's contents B -> K
           StMapMv: begin
-            mv_src_q <= map_oldb_q;
-            mv_dst_q <= req_ram[8];   // K < APU_VG_GUEST_BYTES < 2^32
-            mv_len_q <= map_size_q[31:0];
-            mv_rev_q <= req_ram[8] > map_oldb_q;
-            mv_i_q   <= req_ram[8] > map_oldb_q
-                        ? map_size_q[31:0] - 32'd8 : '0;
-            mv_ret_q <= StMapMvF;
-            state_q  <= StMvRd;
+            mv_src_q   <= map_oldb_q;
+            mv_dst_q   <= req_ram[8];
+            mv_len_q   <= map_size_q[31:0];
+            mv_rev_q   <= req_ram[8] > map_oldb_q;
+            mv_i_q     <= req_ram[8] > map_oldb_q ? map_size_q[31:0] - 32'd8 : '0;
+            mem_addr_q <= 64'(map_oldb_q) + (req_ram[8] > map_oldb_q ? 64'(map_size_q[31:0] - 32'd8) : 64'h0);
+            mv_ret_q   <= StMapMvF;
+            state_q    <= StMvRd;
           end
           // M's contents are at K: release the device-chosen extent
           StMapMvF: begin
@@ -1069,8 +1085,11 @@ module g6lc_apu_vgctl
               if (mem_err_i) begin
                 state_q <= StMapMvFail;
               end else begin
-                mv_word_q <= mem_rdata_i;
-                state_q   <= StMvWr;
+                mv_word_q   <= mem_rdata_i;
+                mem_addr_q  <= 64'(mv_dst_q) + 64'(mv_i_q);
+                mem_wdata_q <= mem_rdata_i;
+                mem_wstrb_q <= 8'hFF;
+                state_q     <= StMvWr;
               end
             end
           end
@@ -1078,14 +1097,15 @@ module g6lc_apu_vgctl
           StMvWrC: begin
             if (mem_rvalid_i) begin
               if (mem_err_i) begin
-                mem_fault_q <= 1'b1;   // aperture write fault (§6c)
+                mem_fault_q <= 1'b1;
                 state_q     <= StMapMvFail;
               end else if (mv_rev_q ? mv_i_q == 32'h0
                                    : mv_i_q + 32'd8 >= mv_len_q) begin
                 state_q <= mv_ret_q;
               end else begin
-                mv_i_q  <= mv_rev_q ? mv_i_q - 32'd8 : mv_i_q + 32'd8;
-                state_q <= StMvRd;
+                mv_i_q     <= mv_rev_q ? mv_i_q - 32'd8 : mv_i_q + 32'd8;
+                mem_addr_q <= 64'(mv_src_q) + 64'(mv_rev_q ? (mv_i_q - 32'd8) : (mv_i_q + 32'd8));
+                state_q    <= StMvRd;
               end
             end
           end
@@ -1554,9 +1574,9 @@ module g6lc_apu_vgctl
                                            ? req_ram[14][7:0] : ot_cpl_i.entry.aux[31:24];
                     scanout_q.stride    <= (rtype_q == APU_VG_SET_SCANOUT_BLOB)
                                            ? req_ram[16]
-                                           : (32'(req_ram[8][15:0]) *
-                                              ((ot_cpl_i.entry.aux[31:24] == APU_VG_FMT_R5G6B5_UNORM)
-                                               ? 32'd2 : 32'd4));
+                                           : ((ot_cpl_i.entry.aux[31:24] == APU_VG_FMT_R5G6B5_UNORM)
+                                              ? {15'h0, req_ram[8][15:0], 1'b0}
+                                              : {14'h0, req_ram[8][15:0], 2'b0});
                   end
                   state_q <= StWrPrep;
                 end
@@ -1694,6 +1714,11 @@ module g6lc_apu_vgctl
                 desc_q[wr_d_q[1:0]].write) begin
               if (4'(wr_d_q) < 4'(ndesc_q)) begin
                 resp_addr_q <= desc_q[wr_d_q[1:0]].addr;
+                mem_addr_q  <= desc_q[wr_d_q[1:0]].addr;
+                mem_wdata_q <= desc_q[wr_d_q[1:0]].addr[2]
+                               ? {resp_ram[wr_w_q[5:0]], 32'h0}
+                               : {32'h0, resp_ram[wr_w_q[5:0]]};
+                mem_wstrb_q <= desc_q[wr_d_q[1:0]].addr[2] ? 8'hF0 : 8'h0F;
                 resp_left_q <= desc_q[wr_d_q[1:0]].len;
                 state_q <= StWrFire;
               end else begin
@@ -1717,6 +1742,11 @@ module g6lc_apu_vgctl
               end
               wr_w_q <= wr_w_q + 9'd1;
               resp_addr_q <= resp_addr_q + 64'd4;
+              mem_addr_q  <= resp_addr_q + 64'd4;
+              mem_wdata_q <= !(resp_addr_q[2])
+                             ? {resp_ram[wr_w_q[5:0] + 6'd1], 32'h0}
+                             : {32'h0, resp_ram[wr_w_q[5:0] + 6'd1]};
+              mem_wstrb_q <= !(resp_addr_q[2]) ? 8'hF0 : 8'h0F;
               resp_left_q <= resp_left_q - 32'd4;
               if (wr_w_q + 9'd1 >= resp_n_q || resp_left_q <= 32'd4)
                 state_q <= StDone;

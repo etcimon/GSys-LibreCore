@@ -17,14 +17,16 @@ g6lc_apu_sys (OpenSBI/SoC MMIO 0x40001000, PLIC 9, apu_domain_legal)
               --> g6lc_apu_vnpump --> { g6lc_apu_vndec (shift-add blob_prod), g6lc_apu_vnrep (shift-add xbuf), g6lc_apu_vnfront }
               --> g6lc_apu_cmdrec / g6lc_apu_cmdexec / g6lc_apu_doneq (5.67 FO4) / g6lc_apu_xfer / g6lc_apu_rast
               --> g6lc_apu_shcore [or g6lc_apu_shcluster (10.00 FO4, 1..16 cores)]
-                    --> g6lc_apu_shmod (g6lc_apu_sh_op_lut_pkg O(1) 512b opcode + 128b cap LUTs)
-                    --> g6lc_apu_shwave (A136 split-priority wave pick, vectorized CF park, 1-cyc Dot/Quad/Scan)
+                    --> g6lc_apu_shmod (g6lc_apu_sh_op_lut_pkg O(1) 512b opcode + 128b cap LUTs; parallel genvar md CAM)
+                    --> g6lc_apu_shwave (95.00 FO4; f_mul_gstr 144B, 3-lvl popcount, f_dot_mul9)
+                          --> g6lc_apu_shwave_cf (36.66 R2R / 43.00 Any; 4-stage pipelined SPIR-V reconvergence)
   --? Optional CS2/1.4 leaf engines (all Verilator -Wall --lint-only PASS):
-        g6lc_apu_alu64 (H-RL2 CSA mul), g6lc_apu_tess_unit (RCP_LUT), g6lc_apu_bc_dec (3.00 FO4 exact div-free),
-        g6lc_apu_tex_unit (quad-parallel 16x aniso + 4x bc_dec), g6lc_apu_tile_buf (16x16 SRAM + 4x4 HiZ + FSI + VRS),
-        g6lc_hdmi_display_top --> g6lc_hdmi_linebuf (9.70) / g6lc_hdmi_scanout (7.66) / g6lc_hdmi_tmds (6.50) / g6lc_hdmi_ser (5.50).
+        g6lc_apu_alu64 (15.50 R2R, 2-cyc 32b split CSA fold), g6lc_apu_tess_unit (20.20 Any, T_NORM0/1 + precomp w),
+        g6lc_apu_bc_dec (3.00 FO4 exact div-free), g6lc_apu_tex_unit (7.50 FO4 CLOSED <=8.0, quad-parallel 16x aniso + 4x bc_dec),
+        g6lc_apu_tile_buf (12.50 FO4, 4-bank 2x2 VRS + 4-bank FSI + 4x4 HiZ),
+        g6lc_hdmi_display_top --> g6lc_hdmi_linebuf (9.70) / g6lc_hdmi_scanout (7.66 R2R) / g6lc_hdmi_tmds (6.50) / g6lc_hdmi_ser (5.50).
 ```
-Measured `sv-timing` `delay-v50` (8.0 FO4 @ 5000 MHz, 20 ps, 0.2 margin, 0 skipped files): worst module `39,084.91 -> 233.98 FO4` (-99.4%); worst cross-module stitch `39,446.78 -> 522.90 FO4` (-98.7%); 8 modules closed `<= 8.0 FO4`. See `specs/architecture/performance-area-scalability.md` for full r0->r3 board.
+Measured `sv-timing` `delay-v50` r0->r5 (8.0 FO4 @ 5000 MHz, 20 ps, 0.2 margin, 57 modules, 0 skipped files): every single module `< 100 FO4` (worst `39,084.91 -> 95.00 FO4`, -99.8%); worst cross-module stitch `39,446.78 -> 324.90 FO4` (-99.2%); 10/38 modules R2R-closed `<= 8.0 FO4` (8/38 Any-closed); opportunities `518 -> 371` (-28.4%). See `specs/architecture/performance-area-scalability.md` for full r0->r5 board.
 
 Aliases live on `apu_cfg_t` (`g6lc_apu_cfg_pkg.sv`), on `apu_vgpu_*_t` / status / completion types (`g6lc_apu_pkg.sv`), and above each `module g6lc_apu_vgpu_*`. This page is the *call graph* of those names.
 

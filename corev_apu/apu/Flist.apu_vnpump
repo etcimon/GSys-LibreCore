@@ -8,6 +8,7 @@ ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sh_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vg_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vgpages_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_objtab_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_bitops_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_objpay_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_mp_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_cmdrec_pkg.sv

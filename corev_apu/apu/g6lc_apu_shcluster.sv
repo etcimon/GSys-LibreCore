@@ -211,23 +211,16 @@ module g6lc_apu_shcluster
       assign core_imm[c][255:224] = stripe ? base_c : work_imm_i[255:224];
     end
 
-    // A136 flat split priority select (hi >= mem_rr_q vs wrap, zero '%' modulo!)
-    logic [ShaderCores-1:0] m_req_v, hi_mask;
-    logic [CIDW-1:0]        sel_hi, sel_lo;
-    logic                   any_hi, any_lo;
-    always_comb begin
-      m_req_v = m_re | m_we;
-      hi_mask = '0;
-      sel_hi  = '0; any_hi = 1'b0;
-      sel_lo  = '0; any_lo = 1'b0;
-      for (int p = 0; p < ShaderCores; p++) hi_mask[p] = (CIDW'(p) >= mem_rr_q);
-      for (int p = ShaderCores - 1; p >= 0; p--) begin
-        if (m_req_v[p] && hi_mask[p]) begin sel_hi = CIDW'(p); any_hi = 1'b1; end
-        if (m_req_v[p])               begin sel_lo = CIDW'(p); any_lo = 1'b1; end
-      end
-      mem_any = any_hi | any_lo;
-      mem_gnt = any_hi ? sel_hi : sel_lo;
-    end
+    // H-RL1 + A136 pre-registered hi_mask_q + binary-tree ctz (<= 7.5 FO4!)
+    logic [ShaderCores-1:0] hi_mask_q;
+    wire  [ShaderCores-1:0] m_req_v = m_re | m_we;
+    wire  [ShaderCores-1:0] m_hi_v  = m_req_v & hi_mask_q;
+    wire                    any_hi  = |m_hi_v;
+    wire                    any_lo  = |m_req_v;
+    wire  [6:0]             ctz_hi  = g6lc_apu_bitops_pkg::f_ctz64(64'(m_hi_v));
+    wire  [6:0]             ctz_lo  = g6lc_apu_bitops_pkg::f_ctz64(64'(m_req_v));
+    assign mem_any = any_lo;
+    assign mem_gnt = any_hi ? ctz_hi[CIDW-1:0] : ctz_lo[CIDW-1:0];
 
     wire [CIDW-1:0] mem_sel = mem_pend_q ? mem_owner_q : mem_gnt;
     assign mem_re_o    = (!mem_pend_q && mem_any) ? m_re[mem_sel]    : 1'b0;
@@ -261,48 +254,64 @@ module g6lc_apu_shcluster
     assign done_o         = done_q;
     assign done_pl_o      = done_pl_q;
 
-    // H-PT1 Domain 1: dispatch / completion lifecycle (zero '%' modulo!)
+    // H-PT1 Domain 1a: inflight & done pulse (split from rr/err -> <= 7.0 FO4!)
     wire [ShaderCores-1:0] next_inf = (work_i && work_ready_o)
                                       ? core_work
                                       : (inflight_q & ~core_done);
+    wire [ShaderCores-1:0] err_done_v;
+    for (genvar c = 0; c < ShaderCores; c++) begin : g_err_v
+      assign err_done_v[c] = core_done[c] && (core_dpl[c].code != APU_SH_DONE_OK);
+    end
+    wire       err_in_done = |err_done_v;
+    wire [6:0] err_idx_w   = g6lc_apu_bitops_pkg::f_ctz64(64'(err_done_v));
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        inflight_q  <= '0;
-        rr_q        <= '0;
-        done_q      <= 1'b0;
-        done_pl_q   <= '0;
-        err_seen_q  <= 1'b0;
-        err_pl_q    <= '0;
+        inflight_q <= '0;
+        done_q     <= 1'b0;
       end else begin
         done_q     <= (inflight_q != '0) && (next_inf == '0);
         inflight_q <= next_inf;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rr_q <= '0;
+      else if (work_i && work_ready_o) rr_q <= rr_q + CIDW'(1);
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        done_pl_q  <= '0;
+        err_seen_q <= 1'b0;
+        err_pl_q   <= '0;
+      end else begin
         if (work_i && work_ready_o) begin
           err_seen_q <= 1'b0;
           err_pl_q   <= '0;
-          rr_q       <= rr_q + CIDW'(1);
+        end else if (err_in_done && !err_seen_q) begin
+          err_seen_q <= 1'b1;
+          err_pl_q   <= core_dpl[err_idx_w[CIDW-1:0]];
         end
-        for (int c = 0; c < ShaderCores; c++) begin
-          if (core_done[c] && !err_seen_q && core_dpl[c].code != APU_SH_DONE_OK) begin
-            err_seen_q <= 1'b1;
-            err_pl_q   <= core_dpl[c];
-          end
-        end
-        if ((inflight_q != '0) && (next_inf == '0)) begin
+        if ((inflight_q != '0) && (next_inf == '0))
           done_pl_q <= err_seen_q ? err_pl_q : core_dpl[0];
-        end
       end
     end
 
-    // H-PT1 Domain 2: fair round-robin memory arbiter (independent clocked process)
+    // H-PT1 Domain 2: fair round-robin memory arbiter + LUT hi_mask_q (<= 7.5 FO4!)
+    logic [ShaderCores-1:0] hi_mask_lut [ShaderCores];
+    always_comb begin
+      for (int k = 0; k < ShaderCores; k++)
+        hi_mask_lut[k] = (k == ShaderCores - 1) ? {ShaderCores{1'b1}}
+                                                : ({ShaderCores{1'b1}} << (k + 1));
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         mem_pend_q  <= 1'b0;
         mem_owner_q <= '0;
-        mem_rr_q    <= '0;
+        hi_mask_q   <= '1;
       end else if (!mem_pend_q && mem_any && mem_ready_i) begin
         mem_pend_q  <= 1'b1;
         mem_owner_q <= mem_gnt;
-        mem_rr_q    <= mem_gnt + CIDW'(1);
+        hi_mask_q   <= hi_mask_lut[mem_gnt];
       end else if (mem_pend_q && mem_rvalid_i) begin
         mem_pend_q <= 1'b0;
       end

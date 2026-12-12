@@ -341,55 +341,48 @@ module g6lc_apu_vnpump
     // (last-polled tail ahead of the consumed head), or a fatal ring
     // makes the wait moot (the re-run then takes StFatal).  Single
     // fused scan — park_take evaluates this once per parked entry.
-    function automatic logic sem_wait_ready(input logic [31:0] rid);
-      logic pend, fat;
-      pend = 1'b0; fat = 1'b0;
-      for (int i = 0; i < Rings; i++) begin
-        if (ring_q[i].live && ring_q[i].rid == rid) begin
-          fat  |= ring_q[i].fatal;
-          pend |= !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
-        end
-      end
-      return !pend || fat;
-    endfunction
-
-    // resume scan — resumable when the wait condition holds, or
-    // (ring wait) when the waited ring is gone so the fault path runs.
-    // is_sem parks only ever occupy the execbuf slot (Rings), so the
-    // resource scan is hoisted out of the per-slot loop — nesting a
-    // Rings-loop inside this Rings-loop would exhaust the synth
-    // unroll budget.
-    logic park_take;
-    int   park_idx;
-    logic park_any;
-    logic sem_rdy;
-    always_comb begin
-      sem_rdy = 1'b0;
-      if (park_q[Rings].live && park_q[Rings].is_sem)
-        sem_rdy = sem_wait_ready(park_q[Rings].srid);
+    // H-PT2 parallel genvar semaphore-wait readiness (0 64-iter serial loop!)
+    wire [31:0] t_sem_rid_w = sem_rid_of(t_hnd_q);
+    logic [Rings-1:0] sem_fat_v, sem_pend_v, tsem_fat_v, tsem_pend_v;
+    for (genvar i = 0; i < Rings; i++) begin : g_sem_rdy
+      wire hit  = ring_q[i].live && (ring_q[i].rid == park_q[Rings].srid);
+      wire thit = ring_q[i].live && (ring_q[i].rid == t_sem_rid_w);
+      assign sem_fat_v[i]   = hit  && ring_q[i].fatal;
+      assign sem_pend_v[i]  = hit  && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
+      assign tsem_fat_v[i]  = thit && ring_q[i].fatal;
+      assign tsem_pend_v[i] = thit && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
     end
-    always_comb begin
-      park_take = 1'b0; park_idx = 0; park_any = 1'b0;
-      for (int i = 0; i <= Rings; i++) begin
-        park_any |= park_q[i].live;
-        if (park_q[i].live &&
-            (park_q[i].is_vq
-               ? (vq_seqno_q >= park_q[i].seqno)
-               : park_q[i].is_sem
-                 ? (i == Rings && sem_rdy)
-                 : (!ring_q[park_q[i].wring].live ||
-                    64'({32'h0, ring_q[park_q[i].wring].head}) >=
-                    park_q[i].seqno))) begin
-          park_take = 1'b1;
-          park_idx  = i;
-        end
-      end
-    end
+    wire sem_rdy_w  = (park_q[Rings].live && park_q[Rings].is_sem)
+                      ? (!(|sem_pend_v) || (|sem_fat_v)) : 1'b0;
+    wire tsem_rdy_w = !(|tsem_pend_v) || (|tsem_fat_v);
 
-    // execbuffer desc table (guest read-space walk)
+    // H-PT2 parallel genvar park-resume eligibility + binary-tree f_ctz64 select (0 65-iter serial loop!)
+    logic             park_take;
+    logic [RIdxW:0]   park_idx;
+    logic             park_any;
+    logic [Rings:0]   park_live_v, park_elig_v;
+    for (genvar i = 0; i <= Rings; i++) begin : g_park_elig
+      assign park_live_v[i] = park_q[i].live;
+      assign park_elig_v[i] = park_q[i].live &&
+          (park_q[i].is_vq
+             ? (vq_seqno_q >= park_q[i].seqno)
+             : park_q[i].is_sem
+               ? ((i == Rings) && sem_rdy_w)
+               : (!ring_q[park_q[i].wring].live ||
+                  64'({32'h0, ring_q[park_q[i].wring].head}) >= park_q[i].seqno));
+    end
+    assign park_any  = |park_live_v;
+    assign park_take = |park_elig_v;
+    wire [6:0] park_lo_idx = g6lc_apu_bitops_pkg::f_ctz64(64'(park_elig_v[Rings-1:0]));
+    assign park_idx  = park_elig_v[Rings] ? (RIdxW+1)'(Rings)
+                                          : (RIdxW+1)'(park_lo_idx);
+
+    // execbuffer desc table (guest read-space walk) + H-RL1 precomputed prefix offsets
     apu_vg_desc_t [APU_VG_MAX_DESC-1:0] xs_d_q;
     logic [3:0]   xs_n_q;
     logic [31:0]  xs_boff_q;
+    logic [31:0]  xs_off_q [APU_VG_MAX_DESC];
+    logic [31:0]  xs_end_q [APU_VG_MAX_DESC];
 
     // reply window
     logic        rep_live_q;
@@ -567,19 +560,17 @@ module g6lc_apu_vnpump
       return st_q[depth_q].base_w + APU_VG_AP_WORD_W'(boff >> 2);
     endfunction
 
-    // guest-memory byte address for execbuffer stream byte `boff`
-    function automatic logic [63:0] gma(input logic [31:0] boff);
-      logic [31:0] acc;
-      acc = 32'h0;
-      for (int i = 0; i < APU_VG_MAX_DESC; i++) begin
-        if (i < xs_n_q && !xs_d_q[i].write) begin
-          if (boff >= acc && boff < acc + xs_d_q[i].len)
-            return xs_d_q[i].addr + 64'(boff - acc);
-          acc = acc + xs_d_q[i].len;
-        end
-      end
-      return xs_d_q[0].addr + 64'(boff);
-    endfunction
+    // H-RL1 single-adder parallel descriptor lookup (replaces 4x 64-bit adders in loop!)
+    wire [31:0] gm_boff_w = xs_boff_q + rd_boff;
+    wire [3:0]  gm_hit_w  = {
+        (xs_n_q > 4'd3) && !xs_d_q[3].write && (gm_boff_w >= xs_off_q[3]) && (gm_boff_w < xs_end_q[3]),
+        (xs_n_q > 4'd2) && !xs_d_q[2].write && (gm_boff_w >= xs_off_q[2]) && (gm_boff_w < xs_end_q[2]),
+        (xs_n_q > 4'd1) && !xs_d_q[1].write && (gm_boff_w >= xs_off_q[1]) && (gm_boff_w < xs_end_q[1]),
+        (xs_n_q > 4'd0) && !xs_d_q[0].write && (gm_boff_w >= xs_off_q[0]) && (gm_boff_w < xs_end_q[0])
+    };
+    wire [1:0]  gm_sel_w  = gm_hit_w[0] ? 2'd0 : gm_hit_w[1] ? 2'd1 : gm_hit_w[2] ? 2'd2 : gm_hit_w[3] ? 2'd3 : 2'd0;
+    wire [31:0] gm_sub_w  = (|gm_hit_w) ? (gm_boff_w - xs_off_q[gm_sel_w]) : gm_boff_w;
+    wire [63:0] gm_addr_w = xs_d_q[gm_sel_w].addr + {32'h0, gm_sub_w};
 
     // combined decoder read strobe (vndec or vnfront cs)
     logic        cs_re;
@@ -668,85 +659,94 @@ module g6lc_apu_vnpump
     assign bg_we    = bg_any_fat | bg_any_alv;
     assign bg_fatal = bg_any_fat;
     assign bg_sel_v = bg_any_fat ? bg_fat_v : bg_alv_v;
+    wire [6:0] bg_ctz_w = g6lc_apu_bitops_pkg::f_ctz64(64'(bg_sel_v));
+    assign bg_idx   = bg_ctz_w[RIdxW-1:0];
+    assign bg_addr  = ring_q[bg_idx].status_w;
+    assign bg_data  = APU_VNRING_ALIVE |
+                      (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
+                      ((bg_we && ring_q[bg_idx].idle) ? APU_VNRING_IDLE : 32'h0);
+    // H-RL4 1-deep registered mp output slice (0-FO4 launch to vgtop/apmem + breaks 522-FO4 stitch!)
+    logic        mp_req_w, mp_we_w, mp_dom_w;
+    logic [63:0] mp_addr_w, mp_wdata_w;
+    logic [7:0]  mp_wstrb_w;
+    logic        mp_buf_v_q, mp_buf_we_q, mp_buf_dom_q;
+    logic [63:0] mp_buf_addr_q, mp_buf_wdata_q;
+    logic [7:0]  mp_buf_wstrb_q;
+    owner_e      mp_buf_src_q;
+
+    wire        mp_acc_w  = !mp_buf_v_q && (rsp_owner_q == OW_NONE);
+
+    assign mp_req_o   = mp_buf_v_q;
+    assign mp_we_o    = mp_buf_we_q;
+    assign mp_dom_o   = mp_buf_dom_q;
+    assign mp_addr_o  = mp_buf_addr_q;
+    assign mp_wdata_o = mp_buf_wdata_q;
+    assign mp_wstrb_o = mp_buf_wstrb_q;
+
     always_comb begin
-      bg_idx  = '0;
-      for (int i = Rings - 1; i >= 0; i--) begin
-        if (bg_sel_v[i]) bg_idx = RIdxW'(i);
-      end
-      bg_addr = ring_q[bg_idx].status_w;
-      bg_data = APU_VNRING_ALIVE |
-                (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
-                ((bg_we && ring_q[bg_idx].idle) ? APU_VNRING_IDLE : 32'h0);
-    end
-    always_comb begin
-      src         = OW_NONE;
-      mp_req_o    = 1'b0;
-      mp_we_o     = 1'b0;
-      mp_dom_o    = 1'b0;
-      mp_addr_o   = '0;
-      mp_wdata_o  = '0;
-      mp_wstrb_o  = '0;
-      // one request outstanding: while a response is pending no new
-      // request is issued (requesters simply hold)
-      if (rsp_owner_q != OW_NONE) begin end
+      src        = OW_NONE;
+      mp_req_w   = 1'b0;
+      mp_we_w    = 1'b0;
+      mp_dom_w   = 1'b0;
+      mp_addr_w  = '0;
+      mp_wdata_w = '0;
+      mp_wstrb_w = '0;
+      if (!mp_acc_w) begin end
       else if (pump_we) begin
         src        = OW_PWR;
-        mp_req_o   = 1'b1;
-        mp_we_o    = 1'b1;
-        mp_dom_o   = 1'b1;
-        mp_addr_o  = {(62-APU_VG_AP_WORD_W)'(1'b0), wr_addr_q, 2'b00};
-        mp_wdata_o = {2{wr_data_q}};
-        mp_wstrb_o = wr_addr_q[0] ? 8'hF0 : 8'h0F;
+        mp_req_w   = 1'b1;
+        mp_we_w    = 1'b1;
+        mp_dom_w   = 1'b1;
+        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), wr_addr_q, 2'b00};
+        mp_wdata_w = {2{wr_data_q}};
+        mp_wstrb_w = wr_addr_q[0] ? 8'hF0 : 8'h0F;
       end else if (fr_rwe) begin
         src        = OW_FRW;
-        mp_req_o   = 1'b1;
-        mp_we_o    = 1'b1;
-        mp_dom_o   = 1'b1;
-        mp_addr_o  = {(62-APU_VG_AP_WORD_W)'(1'b0), fr_waddr, 2'b00};
-        mp_wdata_o = {2{fr_wdata}};
-        mp_wstrb_o = fr_waddr[0] ? 8'hF0 : 8'h0F;
+        mp_req_w   = 1'b1;
+        mp_we_w    = 1'b1;
+        mp_dom_w   = 1'b1;
+        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), fr_waddr, 2'b00};
+        mp_wdata_w = {2{fr_wdata}};
+        mp_wstrb_w = fr_waddr[0] ? 8'hF0 : 8'h0F;
       end else if (fap_req) begin
-        // front descriptor records: full 64-bit aperture access
         src        = OW_FAP;
-        mp_req_o   = 1'b1;
-        mp_we_o    = fap_we;
-        mp_dom_o   = 1'b1;
-        mp_addr_o  = {32'h0, fap_addr};
-        mp_wdata_o = fap_wdata;
-        mp_wstrb_o = fap_wstrb;
+        mp_req_w   = 1'b1;
+        mp_we_w    = fap_we;
+        mp_dom_w   = 1'b1;
+        mp_addr_w  = {32'h0, fap_addr};
+        mp_wdata_w = fap_wdata;
+        mp_wstrb_w = fap_wstrb;
       end else if (bg_we) begin
-        // ring ALIVE heartbeat write — sits ahead of the read streams
-        // so it still fires while the front is parked in a long op
         src        = OW_BWR;
-        mp_req_o   = 1'b1;
-        mp_we_o    = 1'b1;
-        mp_dom_o   = 1'b1;
-        mp_addr_o  = {(62-APU_VG_AP_WORD_W)'(1'b0), bg_addr, 2'b00};
-        mp_wdata_o = {2{bg_data}};
-        mp_wstrb_o = bg_addr[0] ? 8'hF0 : 8'h0F;
+        mp_req_w   = 1'b1;
+        mp_we_w    = 1'b1;
+        mp_dom_w   = 1'b1;
+        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), bg_addr, 2'b00};
+        mp_wdata_w = {2{bg_data}};
+        mp_wstrb_w = bg_addr[0] ? 8'hF0 : 8'h0F;
       end else if (cs_re) begin
         src       = dec_re ? OW_DEC : OW_FRD;
-        mp_req_o  = 1'b1;
-        mp_we_o   = 1'b0;
+        mp_req_w  = 1'b1;
+        mp_we_w   = 1'b0;
         if (cs_via_gm) begin
-          mp_dom_o   = 1'b0;
-          mp_addr_o  = gma(xs_boff_q + rd_boff);
+          mp_dom_w  = 1'b0;
+          mp_addr_w = gm_addr_w;
         end else begin
-          mp_dom_o   = 1'b1;
-          mp_addr_o  = {(62-APU_VG_AP_WORD_W)'(1'b0), apw(rd_boff), 2'b00};
+          mp_dom_w  = 1'b1;
+          mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), apw(rd_boff), 2'b00};
         end
       end else if (pump_re) begin
         src       = OW_PRD;
-        mp_req_o  = 1'b1;
-        mp_we_o   = 1'b0;
-        mp_dom_o  = 1'b1;
-        mp_addr_o = {(62-APU_VG_AP_WORD_W)'(1'b0), pump_addr, 2'b00};
+        mp_req_w  = 1'b1;
+        mp_we_w   = 1'b0;
+        mp_dom_w  = 1'b1;
+        mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), pump_addr, 2'b00};
       end else if (pump_gm) begin
         src       = OW_PRD;
-        mp_req_o  = 1'b1;
-        mp_we_o   = 1'b0;
-        mp_dom_o  = 1'b0;
-        mp_addr_o = gma(xs_boff_q + rd_boff);
+        mp_req_w  = 1'b1;
+        mp_we_w   = 1'b0;
+        mp_dom_w  = 1'b0;
+        mp_addr_w = gm_addr_w;
       end
     end
 
@@ -754,10 +754,10 @@ module g6lc_apu_vnpump
     // 32-bit payload is the half selected by the issued address bit 2
     logic [31:0] mp_rd32;
     assign mp_rd32    = rsp_hi_q ? mp_rdata_i[63:32] : mp_rdata_i[31:0];
-    assign dec_rdy    = mp_ready_i && src == OW_DEC;
-    assign fr_cs_rdy  = mp_ready_i && src == OW_FRD;
-    assign fr_rep_rdy = mp_ready_i && src == OW_FRW;
-    assign fap_rdy    = mp_ready_i && src == OW_FAP;
+    assign dec_rdy    = mp_acc_w && src == OW_DEC;
+    assign fr_cs_rdy  = mp_acc_w && src == OW_FRD;
+    assign fr_rep_rdy = mp_acc_w && src == OW_FRW;
+    assign fap_rdy    = mp_acc_w && src == OW_FAP;
     assign fap_done   = mp_rvalid_i && rsp_owner_q == OW_FAP;
     assign dec_rv       = mp_rvalid_i && rsp_owner_q == OW_DEC;
     assign fr_cs_rv     = mp_rvalid_i && rsp_owner_q == OW_FRD;
@@ -862,6 +862,16 @@ module g6lc_apu_vnpump
       return v != 32'h0 && (v & (v - 32'd1)) == 32'h0;
     endfunction
 
+    // H-RL1 hoisted descriptor prefix lengths (zero blocking locals inside always_ff!)
+    wire [31:0] xs_l0_w = (xs_ndesc_i > 4'd0 && !xs_desc_i[0].write) ? xs_desc_i[0].len : 32'h0;
+    wire [31:0] xs_l1_w = (xs_ndesc_i > 4'd1 && !xs_desc_i[1].write) ? xs_desc_i[1].len : 32'h0;
+    wire [31:0] xs_l2_w = (xs_ndesc_i > 4'd2 && !xs_desc_i[2].write) ? xs_desc_i[2].len : 32'h0;
+    wire [31:0] xs_l3_w = (xs_ndesc_i > 4'd3 && !xs_desc_i[3].write) ? xs_desc_i[3].len : 32'h0;
+    wire [31:0] xs_e0_w = xs_l0_w;
+    wire [31:0] xs_e1_w = xs_l0_w + xs_l1_w;
+    wire [31:0] xs_e2_w = xs_e1_w + xs_l2_w;
+    wire [31:0] xs_e3_w = xs_e2_w + xs_l3_w;
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle;
@@ -874,8 +884,11 @@ module g6lc_apu_vnpump
         for (int i = 0; i < SEM_N; i++) sem_q[i] <= '{default: '0};
         st_q[0] <= '{default: '0}; st_q[1] <= '{default: '0};
         depth_q <= 1'b0; fatal_stream_q <= 1'b0;
-        for (int i = 0; i < APU_VG_MAX_DESC; i++)
+        for (int i = 0; i < APU_VG_MAX_DESC; i++) begin
           xs_d_q[i] <= '{default: '0};
+          xs_off_q[i] <= '0;
+          xs_end_q[i] <= '0;
+        end
         xs_n_q <= '0; xs_boff_q <= '0;
         rep_live_q <= 1'b0; rep_base_w_q <= '0;
         rep_size_q <= '0; rep_pos_q <= '0; vq_seqno_q <= '0;
@@ -894,19 +907,30 @@ module g6lc_apu_vnpump
         wr_addr_q <= '0; wr_data_q <= '0;
         poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
         rsp_owner_q <= OW_NONE; rsp_hi_q <= 1'b0;
+        mp_buf_v_q <= 1'b0; mp_buf_we_q <= 1'b0; mp_buf_dom_q <= 1'b0;
+        mp_buf_addr_q <= '0; mp_buf_wdata_q <= '0; mp_buf_wstrb_q <= '0;
+        mp_buf_src_q <= OW_NONE;
         dec_start_q <= 1'b0; fr_start_q <= 1'b0;
         alive_tk_q <= '0; alive_pend_q <= '0; bg_idx_q <= '0;
         fatal_pend_q <= '0;
       end else begin
         dec_start_q <= 1'b0;
         fr_start_q <= 1'b0;
-        // mp bookkeeping: one outstanding; accept tags the owner and
-        // the addressed 32-bit half, the response frees the port
+        // mp bookkeeping with 1-deep registered output slice:
         if (mp_rvalid_i)
           rsp_owner_q <= OW_NONE;
-        if (mp_req_o && mp_ready_i) begin
-          rsp_owner_q <= src;
-          rsp_hi_q    <= mp_addr_o[2];
+        if (mp_buf_v_q && mp_ready_i) begin
+          mp_buf_v_q  <= 1'b0;
+          rsp_owner_q <= mp_buf_src_q;
+          rsp_hi_q    <= mp_buf_addr_q[2];
+        end else if (mp_acc_w && mp_req_w) begin
+          mp_buf_v_q     <= 1'b1;
+          mp_buf_we_q    <= mp_we_w;
+          mp_buf_dom_q   <= mp_dom_w;
+          mp_buf_addr_q  <= mp_addr_w;
+          mp_buf_wdata_q <= mp_wdata_w;
+          mp_buf_wstrb_q <= mp_wstrb_w;
+          mp_buf_src_q   <= src;
           if (src == OW_BWR) bg_idx_q <= bg_idx;
         end
 
@@ -1009,6 +1033,10 @@ module g6lc_apu_vnpump
               xs_d_q <= xs_desc_i;
               xs_n_q <= xs_ndesc_i;
               xs_boff_q <= xs_off_i;
+              xs_off_q[0] <= 32'h0;    xs_end_q[0] <= xs_e0_w;
+              xs_off_q[1] <= xs_e0_w;  xs_end_q[1] <= xs_e1_w;
+              xs_off_q[2] <= xs_e1_w;  xs_end_q[2] <= xs_e2_w;
+              xs_off_q[3] <= xs_e2_w;  xs_end_q[3] <= xs_e3_w;
               st_q[0] <= '{live: 1'b1, kind: SK_LIN_GM, ring: '0,
                            base_head: '0, base_w: '0,
                            bytes: xs_bytes_i, pos: '0,
@@ -1029,7 +1057,7 @@ module g6lc_apu_vnpump
             // must not be re-polled (head/pos would desync)
             if (ring_q[poll_q].live && !ring_q[poll_q].fatal &&
                 !ring_q[poll_q].parked) begin
-              if (mp_ready_i && src == OW_PRD)
+              if (mp_acc_w && src == OW_PRD)
                 state_q <= StPollCap;
             end else if (ring_q[poll_q].live && !ring_q[poll_q].fatal) begin
               // parked on a seqno wait: the ring cannot be re-polled
@@ -1198,7 +1226,7 @@ module g6lc_apu_vnpump
 
           // ---- transport: stage the whole command into tbuf ------------------
           StTrFire: begin
-            if (mp_ready_i && src == OW_PRD)
+            if (mp_acc_w && src == OW_PRD)
               state_q <= StTrCap;
           end
           StTrCap: begin
@@ -1598,7 +1626,7 @@ module g6lc_apu_vnpump
             if (sem_of(t_hnd_q) < 0) begin
               // never imported / stale token
               state_q <= StFatal;
-            end else if (!sem_wait_ready(sem_rid_of(t_hnd_q))) begin
+            end else if (!tsem_rdy_w) begin
               park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
                                              : Rings] <=
                 '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b1,

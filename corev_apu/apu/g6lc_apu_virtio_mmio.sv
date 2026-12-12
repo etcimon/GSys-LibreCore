@@ -262,30 +262,31 @@ module g6lc_apu_virtio_mmio
     end
   end
 
-  // H-RL1: precomputed feature-acceptance flag (updated whenever driver_features_q
-  // changes; driver always writes DRIVER_FEATURES before STATUS_FEATURES_OK!)
+  // H-RL1: precomputed feature-acceptance + per-queue config-ok flags
+  // (driver always writes DRIVER_FEATURES / QUEUE_NUM / DESC / AVAIL / USED
+  // at least 1 MMIO transaction before STATUS_FEATURES_OK / QUEUE_READY=1!)
   logic features_ok_q;
+  logic [NumQueues-1:0] qcfg_ok_q;
   wire  features_ok_cur = features_ok_q;
 
-  always_comb begin
-    status_next = status_q;
-    invalid_status = 1'b0;
-    if (req_write && !dev_reset && addr_i == AddrWidth'(VREG_STATUS)) begin
-      status_next = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
-      if ((status_q & ~status_next) != 0 ||
-          ((status_next & VSTATUS_DRIVER) != 0 &&
-           (status_next & VSTATUS_ACKNOWLEDGE) == 0) ||
-          ((status_next & VSTATUS_FEATURES_OK) != 0 &&
-           (status_next & (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) !=
-           (VSTATUS_ACKNOWLEDGE | VSTATUS_DRIVER)) ||
-          ((status_next & VSTATUS_DRIVER_OK) != 0 &&
-           (status_q & VSTATUS_FEATURES_OK) == 0)) begin
-        invalid_status = 1'b1;
-        status_next = status_q;
-      end else if ((status_next & VSTATUS_FEATURES_OK) != 0 && !features_ok_cur)
-        status_next &= ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK);
-    end
-  end
+  // Compact power-of-two check for QueueDepth (max 1024 -> 11 bits, 0 32-bit sub!)
+  wire qnum_pow2_w = (wdata_i[31:11] == 21'h0) && (wdata_i[10:0] != 11'h0) &&
+                     ((wdata_i[10:0] & (wdata_i[10:0] - 11'd1)) == 11'h0);
+
+  // Flat combinational status legality check (zero RMW blocking chain!)
+  wire [7:0] st_req_w = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
+  wire       st_bad_w =
+      ((status_q & ~st_req_w) != 8'h0) ||
+      (st_req_w[1] && !st_req_w[0]) ||
+      (st_req_w[3] && !(st_req_w[0] && st_req_w[1])) ||
+      (st_req_w[2] && !status_q[3]);
+  wire       st_wr_w  = req_write && !dev_reset && (addr_i == AddrWidth'(VREG_STATUS));
+  assign invalid_status = st_wr_w && st_bad_w;
+  assign status_next    = !st_wr_w ? status_q
+                        : st_bad_w ? status_q
+                        : (st_req_w[3] && !features_ok_cur)
+                          ? (st_req_w & ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK))
+                          : st_req_w;
 
   always_comb begin
     notify_set = '0;
@@ -298,7 +299,7 @@ module g6lc_apu_virtio_mmio
                            (status_q & VSTATUS_DRIVER) == 0 ||
                            (driver_features_sel_q > 1 && wdata_i != 0);
         AddrWidth'(VREG_QUEUE_NUM):
-          invalid_access = !queue_writable || !pow2(wdata_i) ||
+          invalid_access = !queue_writable || !qnum_pow2_w ||
                            wdata_i > ApuCfg.QueueDepth;
         AddrWidth'(VREG_QUEUE_DESC_LO), AddrWidth'(VREG_QUEUE_DESC_HI),
         AddrWidth'(VREG_QUEUE_AVAIL_LO), AddrWidth'(VREG_QUEUE_AVAIL_HI),
@@ -306,8 +307,7 @@ module g6lc_apu_virtio_mmio
           invalid_access = !queue_writable;
         AddrWidth'(VREG_QUEUE_READY):
           invalid_access = !qsel_valid || wdata_i > 1 ||
-                           (wdata_i == 1 && (!queue_writable ||
-                            !apu_queue_cfg_ok(vq_q[qsel_idx])));
+                           (wdata_i == 1 && (!queue_writable || !qcfg_ok_q[qsel_idx]));
         AddrWidth'(VREG_QUEUE_NOTIFY): begin
           if (device_live && wdata_i < NumQueues &&
               vq_q[wdata_i[QidWidth-1:0]].ready &&
@@ -346,6 +346,7 @@ module g6lc_apu_virtio_mmio
       last_used_len_q <= '0;
       fw_reset_pulse_o <= 1'b0;
       features_ok_q <= 1'b0;
+      qcfg_ok_q <= '0;
     end else begin
       fw_reset_pulse_o <= dev_reset;
       if (dev_reset) begin
@@ -362,6 +363,7 @@ module g6lc_apu_virtio_mmio
           reset_pending_q <= 1'b0;
           status_q <= '0;
           features_ok_q <= 1'b0;
+          qcfg_ok_q <= '0;
           needs_reset_q <= 1'b0;
           driver_features_q <= '0;
           device_features_sel_q <= '0;
@@ -376,8 +378,10 @@ module g6lc_apu_virtio_mmio
           last_used_len_q <= '0;
         end
       end else begin
-        // H-RL1: keep precomputed feature-acceptance flag synchronized with driver_features_q
+        // H-RL1: keep precomputed feature-acceptance & per-queue cfg-ok synchronized
         features_ok_q <= apu_features_accepted(ApuCfg, driver_features_q);
+        for (int q = 0; q < NumQueues; q++)
+          qcfg_ok_q[q] <= apu_queue_cfg_ok(vq_q[q]);
         if (req_write && !invalid_access) begin
           unique case (addr_i)
             AddrWidth'(VREG_DEVICE_FEAT_SEL): device_features_sel_q <= wdata_i;

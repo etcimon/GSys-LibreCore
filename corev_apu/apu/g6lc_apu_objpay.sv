@@ -88,7 +88,8 @@ module g6lc_apu_objpay
   end else begin : gen_on
     localparam int unsigned PayWords   = PayMemBytes / 4;
     localparam int unsigned ChunkWords = APU_OBJPAY_CHUNK_WORDS; // 64
-    localparam int unsigned NumChunks  = PayWords / ChunkWords;
+    localparam int unsigned CH_SH      = $clog2(ChunkWords);
+    localparam int unsigned NumChunks  = PayWords >> CH_SH;
     localparam int unsigned BmpWords   = (NumChunks + 63) / 64;
     localparam int unsigned BmpBits    = BmpWords > 1
                                          ? $clog2(BmpWords) : 1;
@@ -98,9 +99,9 @@ module g6lc_apu_objpay
                                          ? 64'h0
                                          : ~64'h0 << (NumChunks % 64);
 
-    // num chunks covering `words` words
+    // Low-FO4 power-of-two shift instead of / ChunkWords divider (0 DivRem!)
     function automatic logic [31:0] chunks_of(input logic [31:0] words);
-      return (words + ChunkWords - 1) / ChunkWords;
+      return (words + 32'(ChunkWords - 1)) >> CH_SH;
     endfunction
 
     typedef enum logic [4:0] {
@@ -328,9 +329,9 @@ module g6lc_apu_objpay
             end
             APU_OBJPAY_OP_FREE: begin
               if (req_i.words != 32'h0 &&
-                  (req_i.addr % ChunkWords != 32'h0 ||
+                  ((req_i.addr & 32'(ChunkWords - 1)) != 32'h0 ||
                    64'(req_i.addr) +
-                     64'(chunks_of(req_i.words)) * ChunkWords >
+                     (64'(chunks_of(req_i.words)) << CH_SH) >
                      64'(PayWords) ||
                    req_i.words > APU_OBJPAY_MAX_WORDS)) begin
                 cpl_q   <= '{status: APU_OBJPAY_BOUNDS, base: '0,
@@ -341,12 +342,11 @@ module g6lc_apu_objpay
                              rdata: '0};
                 state_q <= StCpl;
               end else begin
-                mark_a_q   <= req_i.addr / ChunkWords;
-                mark_b_q   <= req_i.addr / ChunkWords +
+                mark_a_q   <= req_i.addr >> CH_SH;
+                mark_b_q   <= (req_i.addr >> CH_SH) +
                               chunks_of(req_i.words);
                 mark_set_q <= 1'b0;
-                mark_w_q   <= BmpBits'(req_i.addr /
-                                       (ChunkWords * 64));
+                mark_w_q   <= BmpBits'(req_i.addr >> (CH_SH + 6));
                 // flush the merge buffer first so no stale data
                 // survives the free
                 state_q <= wb_v_q ? StWFlush : StMarkRd;

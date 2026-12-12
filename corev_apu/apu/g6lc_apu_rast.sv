@@ -254,7 +254,7 @@ module g6lc_apu_rast
       S_DR_HW, S_DR_HH, S_DR_DZ,
       S_DR_BATCH,
       S_GA_ISET, S_GA_IBX,
-      S_GA_ATTR, S_GA_RD, S_GA_CVT,
+      S_GA_ATTR, S_GA_DIV, S_GA_RD, S_GA_CVT,
       S_GA_U8I, S_GA_U8M, S_GA_U8S,
       S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
       S_VS_ISS, S_VS_WAIT,
@@ -522,7 +522,7 @@ module g6lc_apu_rast
     function automatic logic [7:0] f_f32_u8(input logic [31:0] f);
       logic [39:0] p;
       logic [8:0]  sh;
-      p  = 40'({1'b1, f[22:0]}) * 40'd255;
+      p  = ({16'h0, 1'b1, f[22:0]} << 8) - {16'h0, 1'b1, f[22:0]};
       sh = 9'd150 - {1'b0, f[30:23]};
       if (f[31])              return 8'h00;
       if (f[30:23] == 8'h00)  return 8'h00;   // subnormal/zero
@@ -535,7 +535,7 @@ module g6lc_apu_rast
     function automatic logic [15:0] f_f32_u16(input logic [31:0] f);
       logic [39:0] p;
       logic [8:0]  sh;
-      p  = 40'({1'b1, f[22:0]}) * 40'd65535;
+      p  = ({16'h0, 1'b1, f[22:0]} << 16) - {16'h0, 1'b1, f[22:0]};
       sh = 9'd150 - {1'b0, f[30:23]};
       if (f[31])              return 16'h0000;
       if (f[30:23] == 8'h00)  return 16'h0000;
@@ -547,7 +547,7 @@ module g6lc_apu_rast
     function automatic logic [23:0] f_f32_u24(input logic [31:0] f);
       logic [47:0] p;
       logic [8:0]  sh;
-      p  = 48'({1'b1, f[22:0]}) * 48'd16777215;
+      p  = ({24'h0, 1'b1, f[22:0]} << 24) - {24'h0, 1'b1, f[22:0]};
       sh = 9'd150 - {1'b0, f[30:23]};
       if (f[31])              return 24'h000000;
       if (f[30:23] == 8'h00)  return 24'h000000;
@@ -555,15 +555,25 @@ module g6lc_apu_rast
       return 24'((p + (48'h1 << (sh - 9'd1))) >> sh);
     endfunction
 
-    // p + 0.5 as fp32, exact: (2p+1) has at most 17 significant bits
+    // p + 0.5 as fp32, exact: binary-tree MSB16 + 4-stage barrel shift (0 17-iter serial loop!)
     function automatic logic [31:0] f_pxc(input logic [15:0] p);
       logic [16:0] m, n;
-      logic [4:0]  hi;
-      m  = {p, 1'b1};
-      hi = '0;
-      for (int i = 0; i <= 16; i++) if (m[i]) hi = 5'(i);
-      n  = m << (5'd16 - hi);          // leading one at bit 16
-      return {1'b0, 8'd126 + 8'(hi), n[15:0], 7'h0};
+      logic [7:0]  v8; logic [3:0] v4; logic [1:0] v2;
+      logic [3:0]  idx;
+      logic [4:0]  hi, sh;
+      m = {p, 1'b1};
+      if (p == 16'h0) return 32'h3F00_0000; // 0.5f exact
+      idx[3] = |p[15:8]; v8 = idx[3] ? p[15:8] : p[7:0];
+      idx[2] = |v8[7:4]; v4 = idx[2] ? v8[7:4] : v8[3:0];
+      idx[1] = |v4[3:2]; v2 = idx[1] ? v4[3:2] : v4[1:0];
+      idx[0] = v2[1];
+      hi = {1'b0, idx} + 5'd1;
+      sh = 5'd16 - hi;
+      n  = sh[3] ? {m[8:0],  8'h0} : m;
+      n  = sh[2] ? {n[12:0], 4'h0} : n;
+      n  = sh[1] ? {n[14:0], 2'h0} : n;
+      n  = sh[0] ? {n[15:0], 1'b0} : n;
+      return {1'b0, 8'd126 + {3'h0, hi}, n[15:0], 7'h0};
     endfunction
 
     function automatic logic f_scmp(input logic [2:0] op,
@@ -608,7 +618,7 @@ module g6lc_apu_rast
     function automatic logic [11:0] f_f32_u12(input logic [31:0] f);
       logic [39:0] p;
       logic [8:0]  sh;
-      p  = 40'({1'b1, f[22:0]}) * 40'd4095;
+      p  = ({16'h0, 1'b1, f[22:0]} << 12) - {16'h0, 1'b1, f[22:0]};
       sh = 9'd150 - {1'b0, f[30:23]};
       if (f[31])              return 12'h000;
       if (f[30:23] == 8'h00)  return 12'h000;
@@ -645,7 +655,15 @@ module g6lc_apu_rast
     // for D16_UNORM.
     function automatic logic [31:0] f_pitch2(input logic [15:0] w,
                                              input logic [3:0]  bpp);
-      return ((32'(w) * 32'(bpp)) + 32'd63) & ~32'd63;
+      logic [31:0] rb;
+      unique case (bpp)
+        4'd1:    rb = {16'h0, w};
+        4'd2:    rb = {15'h0, w, 1'b0};
+        4'd4:    rb = {14'h0, w, 2'b0};
+        4'd8:    rb = {13'h0, w, 3'b0};
+        default: rb = {14'h0, w, 2'b0};
+      endcase
+      return (rb + 32'd63) & ~32'd63;
     endfunction
 
     // raw32 single-word colour attachments (R32_SFLOAT/R32_UINT): the
@@ -893,6 +911,10 @@ module g6lc_apu_rast
     logic [15:0]  lstip_q;                  // Vulkan 1.4 line stipple counter
     logic [7:0]   lstip_sub_q;              // running mod stip_fac (0 dividers!)
     logic [3:0]   lstip_bit_q;              // running pattern bit index (0..15)
+    // Iterative restoring divider for rare non-pow2 vb_div (0 combinational '/'!)
+    logic [31:0]  gdiv_q_q, gdiv_r_q, gdiv_d_q;
+    logic [5:0]   gdiv_i_q;
+    logic         gdiv_v_q;
     // Vulkan 1.4 wideLines + multiViewport/Layer + MSAA state
     logic [6:0]   lw_px_q;                  // clamped integer line width [1..64]
     logic signed [7:0] lw_off_q, lw_lo_q, lw_hi_q;
@@ -937,9 +959,9 @@ module g6lc_apu_rast
     // every collision, so any bounded map is functionally correct — the
     // modulo only spreads entries across the window.  Guarded against
     // VtxCacheEntries==0 so the (dead) address wires never divide by 0.
+    localparam int unsigned VTX_MASK = (VtxCacheEntries > 0) ? (VtxCacheEntries - 1) : 0;
     function automatic logic [15:0] f_vt_ent(input logic signed [31:0] i);
-      f_vt_ent = (VtxCacheEntries == 0) ? 16'd0
-                  : 16'($unsigned(i) % VtxCacheEntries);
+      f_vt_ent = (VtxCacheEntries == 0) ? 16'd0 : 16'($unsigned(i) & VTX_MASK);
     endfunction
     // Next active varying location strictly above cur in the per-draw
     // fs_in_mask (varm_q), or 8 when none remains.  The mask is constant
@@ -1020,14 +1042,17 @@ module g6lc_apu_rast
     // word0 = tag, words1..18 = the VSTR post-transform record.  The
     // entry*152 product is kept in a 48-bit self-determined width (entry
     // <=430 -> <=65360) so nothing truncates before the 64-bit add.
-    wire [63:0]  vt_tag_addr_w  = vtx_base_w +
-                    64'(f_vt_ent(vt_cur_ib) * VTXC_STR);
+    // Exact shift-add constant-stride helpers: VTXC_STR=152 (128+16+8), VSTR=144 (128+16) -> 0 Mul!
+    function automatic logic [63:0] f_mul152(input logic [15:0] e);
+      return ({41'h0, e, 7'h0} + {44'h0, e, 4'h0}) + {45'h0, e, 3'h0};
+    endfunction
+    function automatic logic [63:0] f_mul144(input logic [15:0] e);
+      return {41'h0, e, 7'h0} + {44'h0, e, 4'h0};
+    endfunction
+    wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul152(f_vt_ent(vt_cur_ib));
     wire [63:0]  vt_rec_addr_w  = vt_tag_addr_w + 64'd8;   // record word0
-    // Same addresses but indexed by the latched entry vt_e — used by the
-    // hit-copy burst and the post-VS cache fill, which run after vt_e has
-    // been overwritten by later probes.
-    wire [63:0]  vt_e_tag_w    = vtx_base_w + 64'(vt_e * VTXC_STR);
-    wire [63:0]  vt_e_rec_w    = vt_e_tag_w + 64'd8;
+    wire [63:0]  vt_e_tag_w     = vtx_base_w + f_mul152(vt_e);
+    wire [63:0]  vt_e_rec_w     = vt_e_tag_w + 64'd8;
     // Scatter/fill record + word byte addresses (all exact 64-bit).
     //   vt_src_rec = vso_c[vt_m] record base;  vt_woff* = vt_w*8 / +1*8
     //   vt_vso_os / vt_vso_j = dense vso record bases for scatter/hit.
@@ -1038,8 +1063,7 @@ module g6lc_apu_rast
     wire [63:0]  vt_woff     = {56'h0, vt_w, 3'h0};
     wire [63:0]  vt_woff_n   = {56'h0, vt_w + 5'd1, 3'h0};
     wire [63:0]  vt_cch_w    = vt_e_rec_w + vt_woff;         // cache rec wrd
-    wire [63:0]  vt_fill_tag = vtx_base_w +
-                    64'(f_vt_ent(m_idx_q[vt_m]) * VTXC_STR);
+    wire [63:0]  vt_fill_tag = vtx_base_w + f_mul152(f_vt_ent(m_idx_q[vt_m]));
     // Packed miss-record index for the dense vsi ring: when reuse is on,
     // only misses reach S_GA_ATTR..S_GA_S8B and they index vsi by mi_q;
     // when off, every vertex indexes by j_q (bit-identical).
@@ -1324,8 +1348,7 @@ module g6lc_apu_rast
     // plane reads the VS-out ring through the topology map; later
     // planes read the contiguous clip rings
     function automatic logic [63:0] f_crec(input logic [3:0] i);
-      f_crec = {32'h0, cib_q} +
-               64'(cmap_q ? f_pi(i[1:0]) : {2'b0, i}) * 64'(VSTR);
+      f_crec = {32'h0, cib_q} + f_mul144({12'h0, cmap_q ? f_pi(i[1:0]) : {2'b0, i}});
     endfunction
 
     // next violated plane after cpl_q (7 = none — mask bits above)
@@ -1524,9 +1547,44 @@ module g6lc_apu_rast
     wire [15:0] act_sc_y = dr_q.vs_writes_vp_idx ? dr_q.sc_y_arr[prim_vp_q] : dr_q.sc_y;
     wire [15:0] act_sc_w = dr_q.vs_writes_vp_idx ? dr_q.sc_w_arr[prim_vp_q] : dr_q.sc_w;
     wire [15:0] act_sc_h = dr_q.vs_writes_vp_idx ? dr_q.sc_h_arr[prim_vp_q] : dr_q.sc_h;
-    // Layer byte offset for shaderOutputLayer / multiview array attachments
-    wire [31:0] ca_layer_off_w = 32'(prim_layer_q) * dr_q.ca[at_q].layer_bytes;
-    wire [31:0] da_layer_off_w = 32'(prim_layer_q) * dr_q.da.layer_bytes;
+    // Low-FO4 shift-add attachment address builders (0 Mul for layer, y*pitch, x*bpp!)
+    function automatic logic [31:0] f_mul8_sa(input logic [7:0] k, input logic [31:0] v);
+      logic [31:0] s0, s1;
+      s0 = (k[0] ? v        : 32'h0) + (k[1] ? (v << 1) : 32'h0) +
+           (k[2] ? (v << 2) : 32'h0) + (k[3] ? (v << 3) : 32'h0);
+      s1 = (k[4] ? (v << 4) : 32'h0) + (k[5] ? (v << 5) : 32'h0) +
+           (k[6] ? (v << 6) : 32'h0) + (k[7] ? (v << 7) : 32'h0);
+      return s0 + s1;
+    endfunction
+    function automatic logic [31:0] f_mul13_sa(input logic [12:0] y, input logic [31:0] p);
+      logic [31:0] s0, s1, s2, s3;
+      s0 = (y[0] ? p        : 32'h0) + (y[1] ? (p << 1)  : 32'h0) +
+           (y[2] ? (p << 2) : 32'h0) + (y[3] ? (p << 3)  : 32'h0);
+      s1 = (y[4] ? (p << 4) : 32'h0) + (y[5] ? (p << 5)  : 32'h0) +
+           (y[6] ? (p << 6) : 32'h0) + (y[7] ? (p << 7)  : 32'h0);
+      s2 = (y[8] ? (p << 8) : 32'h0) + (y[9] ? (p << 9)  : 32'h0) +
+           (y[10]? (p << 10): 32'h0) + (y[11]? (p << 11) : 32'h0);
+      s3 = (y[12]? (p << 12): 32'h0);
+      return (s0 + s1) + (s2 + s3);
+    endfunction
+    function automatic logic [31:0] f_x_bpp(input logic [15:0] x, input logic [7:0] bpp);
+      unique case (bpp)
+        8'd1:    return {16'h0, x};
+        8'd2:    return {15'h0, x, 1'b0};
+        8'd4:    return {14'h0, x, 2'b0};
+        8'd8:    return {13'h0, x, 3'b0};
+        8'd16:   return {12'h0, x, 4'b0};
+        default: return {14'h0, x, 2'b0};
+      endcase
+    endfunction
+    wire [31:0] ca_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.ca[at_q].layer_bytes);
+    wire [31:0] da_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.da.layer_bytes);
+    wire [63:0] dz_da_addr_w   = {32'h0, dr_q.da.base + da_layer_off_w + f_mul13_sa(py_q[12:0], dpitch_w) +
+                                  ((dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ? {15'h0, px_q, 1'b0} : {14'h0, px_q, 2'b0}) & ~32'd7)};
+    wire [63:0] rop_da_addr_w  = {32'h0, dr_q.da.base + da_layer_off_w + f_mul13_sa(fr_py[12:0], dpitch_w) +
+                                  ((dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ? {15'h0, fr_px, 1'b0} : {14'h0, fr_px, 2'b0}) & ~32'd7)};
+    wire [63:0] rop_ca_addr_w  = {32'h0, dr_q.ca[at_q].base + ca_layer_off_w + f_mul13_sa(fr_py[12:0], cpitch_w) +
+                                  (f_x_bpp(fr_px, f_cbpp(dr_q.ca[at_q].fmt)) & ~32'd7)};
     // scissor ∩ attachment clamp
     wire signed [31:0] slo_x = 32'({16'h0, act_sc_x});
     wire signed [31:0] slo_y = 32'({16'h0, act_sc_y});
@@ -1959,14 +2017,21 @@ module g6lc_apu_rast
 
     // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
     wire [31:0] ga_inst_delta_w = inst_q - dr_q.first_instance;
+    wire        ga_div_slow_w   = dr_q.vb_rate[a_bnd] && dr_q.vb_div_en[a_bnd] && !gdiv_v_q &&
+                                  (dr_q.vb_div[a_bnd] != 32'd0) && (dr_q.vb_div[a_bnd] != 32'd1) &&
+                                  (dr_q.vb_div[a_bnd] != 32'd2) && (dr_q.vb_div[a_bnd] != 32'd4) &&
+                                  (dr_q.vb_div[a_bnd] != 32'd8) && (dr_q.vb_div[a_bnd] != 32'd16);
     wire [31:0] ga_inst_eff_w   =
         !dr_q.vb_div_en[a_bnd] ? inst_q :
-        (dr_q.vb_div[a_bnd] == 32'd0) ? dr_q.first_instance :
-        (dr_q.vb_div[a_bnd] == 32'd1) ? inst_q :
-        (dr_q.vb_div[a_bnd] == 32'd2) ? ((ga_inst_delta_w >> 1) + dr_q.first_instance) :
-        (dr_q.vb_div[a_bnd] == 32'd4) ? ((ga_inst_delta_w >> 2) + dr_q.first_instance) :
-        (dr_q.vb_div[a_bnd] == 32'd8) ? ((ga_inst_delta_w >> 3) + dr_q.first_instance) :
-        ((ga_inst_delta_w / dr_q.vb_div[a_bnd]) + dr_q.first_instance);
+        (dr_q.vb_div[a_bnd] == 32'd0)  ? dr_q.first_instance :
+        (dr_q.vb_div[a_bnd] == 32'd1)  ? inst_q :
+        (dr_q.vb_div[a_bnd] == 32'd2)  ? ((ga_inst_delta_w >> 1) + dr_q.first_instance) :
+        (dr_q.vb_div[a_bnd] == 32'd4)  ? ((ga_inst_delta_w >> 2) + dr_q.first_instance) :
+        (dr_q.vb_div[a_bnd] == 32'd8)  ? ((ga_inst_delta_w >> 3) + dr_q.first_instance) :
+        (dr_q.vb_div[a_bnd] == 32'd16) ? ((ga_inst_delta_w >> 4) + dr_q.first_instance) :
+        (gdiv_q_q + dr_q.first_instance);
+    wire [63:0] gdiv_sh_w  = {gdiv_r_q, gdiv_q_q} << 1;
+    wire [32:0] gdiv_dif_w = {1'b0, gdiv_sh_w[63:32]} - {1'b0, gdiv_d_q};
     wire [1:0]  pv_idx_w  = dr_q.provoking_last ? 2'd2 : 2'd0;
     wire [6:0]  ln_lw_w   = poly_pt_q ? 7'd1 : f_line_w(dr_q.line_width);
     wire [15:0] ln_adx_w  = (vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
@@ -2020,6 +2085,7 @@ module g6lc_apu_rast
         vphw_q <= '0; vphh_q <= '0; vpdz_q <= '0;
         inst_q <= '0; bat_q <= '0; nv_q <= '0; j_q <= '0; a_q <= '0;
         lstip_q <= '0; lstip_sub_q <= '0; lstip_bit_q <= '0;
+        gdiv_q_q <= '0; gdiv_r_q <= '0; gdiv_d_q <= '0; gdiv_i_q <= '0; gdiv_v_q <= 1'b0;
         lw_px_q <= 7'd1; lw_off_q <= '0; lw_lo_q <= '0; lw_hi_q <= '0;
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
@@ -2382,16 +2448,31 @@ module g6lc_apu_rast
               // valid flag set but unknown format -> honest refusal
               code_q <= APU_SH_DONE_UNSUPPORTED;
               st_q <= S_FIN_BAD;
+            end else if (ga_div_slow_w) begin
+              // Rare arbitrary non-pow2 vb_div: 32-cycle restoring shift-sub (0 comb '/')
+              gdiv_q_q <= ga_inst_delta_w;
+              gdiv_r_q <= '0;
+              gdiv_d_q <= dr_q.vb_div[a_bnd];
+              gdiv_i_q <= '0;
+              st_q     <= S_GA_DIV;
             end else begin
-              // instance-rate bindings index by the absolute instance
-              // index (or divided by vb_div when divisor is enabled);
-              // vertex-rate bindings index by the resolved vertex index
-              caddr_q <= dr_q.vb_base[a_bnd] + ga_voff_w + a_off;
-              csz_q <= f_asz(a_fmt);
-              gbase_q <= dr_q.vb_base[a_bnd];
-              gsize_q <= dr_q.vb_size[a_bnd];
-              gret_q <= S_GA_CVT;
-              st_q <= S_GA_RD;
+              gdiv_v_q <= 1'b0;
+              caddr_q  <= dr_q.vb_base[a_bnd] + ga_voff_w + a_off;
+              csz_q    <= f_asz(a_fmt);
+              gbase_q  <= dr_q.vb_base[a_bnd];
+              gsize_q  <= dr_q.vb_size[a_bnd];
+              gret_q   <= S_GA_CVT;
+              st_q     <= S_GA_RD;
+            end
+          end
+          S_GA_DIV: begin
+            gdiv_r_q <= !gdiv_dif_w[32] ? gdiv_dif_w[31:0] : gdiv_sh_w[63:32];
+            gdiv_q_q <= !gdiv_dif_w[32] ? (gdiv_sh_w[31:0] | 32'd1) : gdiv_sh_w[31:0];
+            if (gdiv_i_q == 6'd31) begin
+              gdiv_v_q <= 1'b1;
+              st_q     <= S_GA_ATTR;
+            end else begin
+              gdiv_i_q <= gdiv_i_q + 6'd1;
             end
           end
           // shared small window read (1..3 words) into win_q; bounds
@@ -2825,7 +2906,7 @@ module g6lc_apu_rast
             mp_we_q <= 1'b0;
             // clip fan tris read the clip_out ring, plain prims vso_q
             mp_addr_q <= {32'h0, clip_q ? clp_q : vso_q} +
-                         64'(f_pi(t_q)) * 64'(VSTR);
+                         f_mul144({12'h0, f_pi(t_q)});
             mp_data_q <= '0; mp_strb_q <= '0;
             mp_ret_q <= S_PR_I1;
             mp_acked_q <= 1'b0;
@@ -3168,7 +3249,7 @@ module g6lc_apu_rast
             conv_q[c_q[1:0]] <= fp_res_q;
             if (c_q[1:0] == 2'd3) begin
               mp_we_q <= 1'b1;
-              mp_addr_q <= {32'h0, cob_q} + {26'h0, co_q} * 64'(VSTR) +
+              mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
                            (cslot_q ? 64'd0
                                     : 64'd16 + {28'h0, lc_q[2:0], 4'h0});
               mp_data_q <= {conv_q[1], conv_q[0]};
@@ -3202,7 +3283,7 @@ module g6lc_apu_rast
           // ---- emit an unmodified inside vertex b --------------------
           S_CP_CB0: begin
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + {26'h0, co_q} * 64'(VSTR);
+            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q});
             mp_data_q <= {cpos_q[ceb_q][1], cpos_q[ceb_q][0]};
             mp_strb_q <= 8'hFF;
             mp_ret_q <= S_CP_CB1;
@@ -3237,7 +3318,7 @@ module g6lc_apu_rast
           end
           S_CP_CBR: begin                 // write loc lo, then read hi
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + {26'h0, co_q} * 64'(VSTR) +
+            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
                          64'd16 + {28'h0, lc_q[2:0], 4'h0};
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
@@ -3256,7 +3337,7 @@ module g6lc_apu_rast
           end
           S_CP_CBW: begin                 // write loc hi
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + {26'h0, co_q} * 64'(VSTR) +
+            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
                          64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8;
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
@@ -3412,7 +3493,7 @@ module g6lc_apu_rast
               end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             64'(f_pi(2'd0)) * 64'(VSTR) + 64'd16;
+                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3483,7 +3564,7 @@ module g6lc_apu_rast
               end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             64'(f_pi(2'd0)) * 64'(VSTR) + 64'd16;
+                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3560,7 +3641,7 @@ module g6lc_apu_rast
               if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             64'(f_pi(2'd0)) * 64'(VSTR) + 64'd16;
+                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3889,11 +3970,7 @@ module g6lc_apu_rast
           // ---- early-Z: read depth, compare, optionally write ----
           S_DZ_RD: begin
             mp_we_q <= 1'b0;
-            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
-                         64'(py_q) * 64'(dpitch_w) +
-                         64'((32'(px_q) *
-                              (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                               ? 32'd2 : 32'd4)) & ~64'd7);
+            mp_addr_q <= dz_da_addr_w;
             mp_data_q <= '0; mp_strb_q <= '0;
             mp_ret_q <= S_DZ_DI;
             mp_acked_q <= 1'b0;
@@ -3968,11 +4045,7 @@ module g6lc_apu_rast
           end
           S_DZ_WR: begin
             if (wq_ok) begin
-              t_wq({32'h0, dr_q.da.base + da_layer_off_w} +
-                   64'(py_q) * 64'(dpitch_w) +
-                   64'((32'(px_q) *
-                        (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                         ? 32'd2 : 32'd4)) & ~64'd7),
+              t_wq(dz_da_addr_w,
                    dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
                    ? {4{f_f32_u16(zc_w)}}
                    : dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT)
@@ -3987,7 +4060,7 @@ module g6lc_apu_rast
           // write fs_in slot0 {px+.5, py+.5, z, rcp_s}
           S_F_W0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + {26'h0, f_q} * 64'(VSTR),
+              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}),
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_W1;
             end
@@ -3997,7 +4070,7 @@ module g6lc_apu_rast
             // has not landed — hold the {rs_q,fz_q} record write until
             // rs_q is valid (dq_ov grab in the always_ff tail).
             if (wq_ok && !rdiv_q) begin
-              t_wq({32'h0, fsi_wr_w} + {26'h0, f_q} * 64'(VSTR) + 64'd8,
+              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) + 64'd8,
                    {rs_q, fz_q}, 8'hFF);
               lc_q <= '0;
               st_q <= S_F_LSET;
@@ -4129,7 +4202,7 @@ module g6lc_apu_rast
           end
           S_F_VW0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + {26'h0, f_q} * 64'(VSTR) +
+              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0},
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_VW1;
@@ -4137,7 +4210,7 @@ module g6lc_apu_rast
           end
           S_F_VW1: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + {26'h0, f_q} * 64'(VSTR) +
+              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
               // land the cursor on the next ACTIVE location (nva_w) or 8
@@ -4493,9 +4566,7 @@ module g6lc_apu_rast
             src_q[3] <= mp_res_q[63:32];
             if (lop_on_w) begin
               mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
-                           64'(fr_py) * 64'(cpitch_w) +
-                           64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7);
+              mp_addr_q <= rop_ca_addr_w;
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_ROP_LOP;
               mp_acked_q <= 1'b0;
@@ -4508,9 +4579,7 @@ module g6lc_apu_rast
               // blend needs the dst texel decoded to f32
               c_q <= '0; dd_q <= '0;
               mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
-                           64'(fr_py) * 64'(cpitch_w) +
-                           64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7);
+              mp_addr_q <= rop_ca_addr_w;
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_ROP_DI;
               mp_acked_q <= 1'b0;
@@ -4541,11 +4610,7 @@ module g6lc_apu_rast
           end
           S_ROP_LRD: begin
             mp_we_q <= 1'b0;
-            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
-                         64'(fr_py) * 64'(dpitch_w) +
-                         64'((32'(fr_px) *
-                              (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                               ? 32'd2 : 32'd4)) & ~64'd7);
+            mp_addr_q <= rop_da_addr_w;
             mp_data_q <= '0; mp_strb_q <= '0;
             mp_ret_q <= S_ROP_LDI;
             mp_acked_q <= 1'b0;
@@ -4599,11 +4664,7 @@ module g6lc_apu_rast
           end
           S_ROP_LWR: begin
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
-                         64'(fr_py) * 64'(dpitch_w) +
-                         64'((32'(fr_px) *
-                              (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                               ? 32'd2 : 32'd4)) & ~64'd7);
+            mp_addr_q <= rop_da_addr_w;
             mp_data_q <=
               dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
               ? {4{f_f32_u16(lzc_w)}} : {2{lzc_w}};
@@ -4822,9 +4883,7 @@ module g6lc_apu_rast
           end
           S_ROP_WR: begin
             if (wq_ok) begin
-              t_wq({32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
-                   64'(fr_py) * 64'(cpitch_w) +
-                   64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7),
+              t_wq(rop_ca_addr_w,
                    rop_data,
                    rop_strb);
               st_q <= S_ROP_NX;

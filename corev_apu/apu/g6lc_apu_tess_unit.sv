@@ -54,28 +54,32 @@ module g6lc_apu_tess_unit #(
     };
 
     typedef enum logic [2:0] {
-      T_IDLE, T_PREP, T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT, T_DONE
+      T_IDLE, T_NORM0, T_NORM1, T_PREP, T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT, T_DONE
     } tst_e;
     tst_e st_q;
 
-    logic [1:0]  dom_q, sp_q;
-    logic        ccw_q, pt_q;
-    logic [6:0]  nu_q, nv_q;
-    logic [15:0] step_u_q, step_v_q;
-    logic [4:0][6:0] lvl_q;
+    logic [1:0]      dom_q, sp_q;
+    logic            ccw_q, pt_q;
+    logic [6:0]      nu_q, nv_q;
+    logic [15:0]     step_u_q, step_v_q;
+    logic [4:0][31:0] lvl_f_q;
+    logic [4:0][6:0]  lvl_n1_q, lvl_q;
+    logic [4:0]       lvl_bad_q;
 
     logic [6:0]  iu_q, iv_q;
     logic [2:0]  sub_q;
     logic [15:0] u_base_q, v_base_q, u_next_q, v_next_q;
+    logic [15:0] w_00_q, w_10_q, w_01_q; // precomputed triangle barycentric w = ~u - v (0 sub on output!)
     logic [15:0] pcnt_q;
 
-    // H-PT2: 5 parallel single-level quantizer lanes (each <= 6 FO4, no loop/shared fn)
+    // Stage 0 (T_IDLE): register raw FP32 inputs (0-FO4 input-to-reg!)
+    // Stage 1 (T_NORM0): decode raw exponent -> clamped integer n1_q (<= 7 FO4)
+    // Stage 2 (T_NORM1): apply Vulkan spacing mode (equal/frac_even/frac_odd) -> lvl_q (<= 5 FO4)
     wire [4:0][31:0] lvl_in = '{inner_i[0], outer_i[3], outer_i[2], outer_i[1], outer_i[0]};
-    logic [4:0][6:0] lvl_raw;
     for (genvar k = 0; k < 5; k++) begin : g_qlvl
-      wire [31:0] f   = lvl_in[k];
+      wire [31:0] f   = lvl_f_q[k];
       wire        bad = f[31] || (f[30:0] == 31'h0) || (f[30:23] == 8'hFF && f[22:0] != 23'h0);
-      logic [6:0] n0, n1;
+      logic [6:0] n0;
       always_comb begin
         unique case (f[30:23])
           8'd127:  n0 = 7'd1 + {6'h0, |f[22:0]};
@@ -86,17 +90,28 @@ module g6lc_apu_tess_unit #(
           8'd132:  n0 = {1'h0, 1'b1, f[22:18]} + {6'h0, |f[17:0]};
           default: n0 = (f[30:23] < 8'd127) ? 7'd1 : 7'd64;
         endcase
-        n1 = bad ? 7'd0 : (n0 > 7'd64 ? 7'd64 : n0);
-        if (spacing_i == 2'd1 && !bad)
-          lvl_raw[k] = (n1 < 7'd2) ? 7'd2 : (n1[0] ? (n1 == 7'd63 ? 7'd64 : n1 + 7'd1) : n1);
-        else if (spacing_i == 2'd2 && !bad)
-          lvl_raw[k] = (!n1[0]) ? (n1 >= 7'd64 ? 7'd63 : n1 + 7'd1) : n1;
-        else
-          lvl_raw[k] = n1;
       end
+      wire [6:0] n1_c  = bad ? 7'd0 : (n0 > 7'd64 ? 7'd64 : n0);
+      wire [6:0] n1_q  = lvl_n1_q[k];
+      wire [6:0] sp_ev = (n1_q < 7'd2) ? 7'd2 : (n1_q[0] ? (n1_q == 7'd63 ? 7'd64 : n1_q + 7'd1) : n1_q);
+      wire [6:0] sp_od = (!n1_q[0]) ? (n1_q >= 7'd64 ? 7'd63 : n1_q + 7'd1) : n1_q;
+      wire [6:0] sp_o  = lvl_bad_q[k] ? 7'd0
+                       : (sp_q == 2'd1) ? sp_ev
+                       : (sp_q == 2'd2) ? sp_od : n1_q;
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)                          lvl_q[k] <= 7'd0;
-        else if (st_q == T_IDLE && start_i)   lvl_q[k] <= lvl_raw[k];
+        if (!rst_ni) begin
+          lvl_f_q[k]   <= 32'h0;
+          lvl_n1_q[k]  <= 7'd0;
+          lvl_bad_q[k] <= 1'b0;
+          lvl_q[k]     <= 7'd0;
+        end else begin
+          if (st_q == T_IDLE && start_i) lvl_f_q[k] <= lvl_in[k];
+          if (st_q == T_NORM0) begin
+            lvl_n1_q[k]  <= n1_c;
+            lvl_bad_q[k] <= bad;
+          end
+          if (st_q == T_NORM1) lvl_q[k] <= sp_o;
+        end
       end
     end
 
@@ -118,36 +133,24 @@ module g6lc_apu_tess_unit #(
     wire row_end   = (st_q == T_TRI_EMIT) ? ((iu_p1 + iv_q) >= nu_q) : (iu_p1 >= nu_q);
     wire last_row  = (iv_p1 >= nv_q);
 
-    // Pure 2:1 mux over registered corner coords (<= 4.5 FO4 reg-to-out!)
-    logic [15:0] cur_u, cur_v;
-    always_comb begin
-      cur_u = u_base_q;
-      cur_v = v_base_q;
-      if (st_q == T_QUAD_EMIT) begin
-        unique case (sub_q)
-          3'd0, 3'd3: begin cur_u = u_base_q; cur_v = v_base_q; end
-          3'd1:       begin cur_u = ccw_q ? u_next_q : u_base_q; cur_v = ccw_q ? v_base_q : v_next_q; end
-          3'd2, 3'd4: begin cur_u = u_next_q; cur_v = v_next_q; end
-          default:    begin cur_u = ccw_q ? u_base_q : u_next_q; cur_v = ccw_q ? v_next_q : v_base_q; end
-        endcase
-      end else if (st_q == T_TRI_EMIT) begin
-        unique case (sub_q)
-          3'd0:    begin cur_u = u_base_q; cur_v = v_base_q; end
-          3'd1:    begin cur_u = ccw_q ? u_next_q : u_base_q; cur_v = ccw_q ? v_base_q : v_next_q; end
-          default: begin cur_u = ccw_q ? u_base_q : u_next_q; cur_v = ccw_q ? v_next_q : v_base_q; end
-        endcase
-      end else if (st_q == T_ISO_EMIT) begin
-        cur_u = sub_q[0] ? u_next_q : u_base_q;
-        cur_v = v_base_q;
-      end
-    end
+    // Pure 2:1 corner selectors over registered coords (<= 4.5 FO4 reg-to-out, 0 output sub!)
+    wire use_u_next = (st_q == T_QUAD_EMIT) ? (sub_q == 3'd2 || sub_q == 3'd4 ||
+                                               (sub_q == 3'd1 && ccw_q) || (sub_q == 3'd5 && !ccw_q))
+                    : (st_q == T_TRI_EMIT)  ? ((sub_q == 3'd1 && ccw_q) || (sub_q == 3'd2 && !ccw_q))
+                    : (st_q == T_ISO_EMIT)  ? sub_q[0] : 1'b0;
+    wire use_v_next = (st_q == T_QUAD_EMIT) ? (sub_q == 3'd2 || sub_q == 3'd4 ||
+                                               (sub_q == 3'd1 && !ccw_q) || (sub_q == 3'd5 && ccw_q))
+                    : (st_q == T_TRI_EMIT)  ? ((sub_q == 3'd1 && !ccw_q) || (sub_q == 3'd2 && ccw_q))
+                    : 1'b0;
 
     assign busy_o       = (st_q != T_IDLE);
     assign done_o       = (st_q == T_DONE);
     assign vtx_valid_o  = emit_st;
-    assign vtx_u_o      = cur_u;
-    assign vtx_v_o      = cur_v;
-    assign vtx_w_o      = (dom_q == 2'd0) ? (~cur_u - cur_v) : 16'h0000;
+    assign vtx_u_o      = use_u_next ? u_next_q : u_base_q;
+    assign vtx_v_o      = use_v_next ? v_next_q : v_base_q;
+    assign vtx_w_o      = (dom_q != 2'd0) ? 16'h0000
+                        : use_u_next ? w_10_q
+                        : use_v_next ? w_01_q : w_00_q;
     assign prim_end_o   = pt_q ? 1'b1
                         : (st_q == T_ISO_EMIT)  ? (sub_q == 3'd1)
                         : (st_q == T_QUAD_EMIT) ? (sub_q == 3'd2 || sub_q == 3'd5)
@@ -157,10 +160,12 @@ module g6lc_apu_tess_unit #(
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) st_q <= T_IDLE;
       else unique case (st_q)
-        T_IDLE: if (start_i) st_q <= T_PREP;
-        T_PREP: st_q <= patch_disc ? T_DONE :
-                        (dom_q == 2'd0) ? T_TRI_EMIT :
-                        (dom_q == 2'd1) ? T_QUAD_EMIT : T_ISO_EMIT;
+        T_IDLE:  if (start_i) st_q <= T_NORM0;
+        T_NORM0: st_q <= T_NORM1;
+        T_NORM1: st_q <= T_PREP;
+        T_PREP:  st_q <= patch_disc ? T_DONE :
+                         (dom_q == 2'd0) ? T_TRI_EMIT :
+                         (dom_q == 2'd1) ? T_QUAD_EMIT : T_ISO_EMIT;
         T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT:
           if (emit_fire && cell_end && row_end && last_row) st_q <= T_DONE;
         T_DONE:  st_q <= T_IDLE;
@@ -187,29 +192,45 @@ module g6lc_apu_tess_unit #(
       end
     end
 
+    wire [15:0] prep_un_w = (nu_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nu_cand];
+    wire [15:0] prep_vn_w = (nv_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nv_cand];
+    wire [15:0] nxt_un_w  = (iu_p1 + 7'd1 >= nu_q) ? 16'hFFFF : (u_next_q + step_u_q);
+    wire [15:0] nxt_vn_w  = (iv_p1 + 7'd1 >= nv_q) ? 16'hFFFF : (v_next_q + step_v_q);
+    wire [15:0] row_un_w  = (nu_q <= 7'd1) ? 16'hFFFF : step_u_q;
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         iu_q <= '0; iv_q <= '0; sub_q <= '0;
         u_base_q <= '0; v_base_q <= '0; u_next_q <= 16'hFFFF; v_next_q <= 16'hFFFF;
+        w_00_q <= 16'hFFFF; w_10_q <= 16'h0; w_01_q <= 16'h0;
       end else if (st_q == T_PREP) begin
         iu_q <= '0; iv_q <= '0; sub_q <= '0;
         u_base_q <= '0; v_base_q <= '0;
-        u_next_q <= (nu_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nu_cand];
-        v_next_q <= (nv_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nv_cand];
+        u_next_q <= prep_un_w;
+        v_next_q <= prep_vn_w;
+        w_00_q   <= 16'hFFFF;
+        w_10_q   <= ~prep_un_w;
+        w_01_q   <= ~prep_vn_w;
       end else if (emit_fire) begin
         if (cell_end) begin
           sub_q <= 3'd0;
           if (row_end) begin
-            iu_q <= 7'd0; u_base_q <= 16'h0; u_next_q <= (nu_q <= 7'd1) ? 16'hFFFF : step_u_q;
+            iu_q <= 7'd0; u_base_q <= 16'h0; u_next_q <= row_un_w;
             if (!last_row) begin
               iv_q     <= iv_p1;
               v_base_q <= v_next_q;
-              v_next_q <= (iv_p1 + 7'd1 >= nv_q) ? 16'hFFFF : (v_next_q + step_v_q);
+              v_next_q <= nxt_vn_w;
+              w_00_q   <= ~v_next_q;
+              w_10_q   <= ~row_un_w - v_next_q;
+              w_01_q   <= ~nxt_vn_w;
             end
           end else begin
             iu_q     <= iu_p1;
             u_base_q <= u_next_q;
-            u_next_q <= (iu_p1 + 7'd1 >= nu_q) ? 16'hFFFF : (u_next_q + step_u_q);
+            u_next_q <= nxt_un_w;
+            w_00_q   <= ~u_next_q - v_base_q;
+            w_10_q   <= ~nxt_un_w - v_base_q;
+            w_01_q   <= ~u_next_q - v_next_q;
           end
         end else begin
           sub_q <= sub_q + 3'd1;

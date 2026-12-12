@@ -112,10 +112,10 @@ module g6lc_apu_vndec
     localparam logic [7:0] O_RET    = 8'd15;
 
     typedef enum logic [4:0] {
-      StIdle, StHdrType, StHdrFlags, StOp,
+      StIdle, StHdrType, StHdrFlags, StOpF, StOp,
       StW1, StW2Lo, StW2Hi, StW3, StBPay,
       StPnLo, StPnHi, StPnSt, StPnScan, StPnPop,
-      StArrSkip, StDone
+      StArrSkipF, StArrSkip, StDone
     } state_e;
 
     state_e        state_q;
@@ -152,14 +152,13 @@ module g6lc_apu_vndec
     logic [31:0]   payw_q;
     logic [16:0]   bpay_rem_q;
 
-    logic [47:0]   rom_w;
+    // H-RL4 registered ROM word (decouples 2000-entry APU_VN_DEC_ROM from cs_re_o & decode!)
+    logic [47:0]   rom_q;
     logic [7:0]    rom_op, rom_a;
     logic [31:0]   rom_b;
-    assign rom_w  = 32'(mpc_q) < APU_VN_DEC_ROM_WORDS
-                    ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
-    assign rom_op = rom_w[47:40];
-    assign rom_a  = rom_w[39:32];
-    assign rom_b  = rom_w[31:0];
+    assign rom_op = rom_q[47:40];
+    assign rom_a  = rom_q[39:32];
+    assign rom_b  = rom_q[31:0];
 
     logic [47:0]   chain_w;
     assign chain_w = 32'(scan_q) < APU_VN_CHAIN_WORDS
@@ -279,7 +278,7 @@ module g6lc_apu_vndec
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle;
-        base_q <= '0; len_q <= '0; pos_q <= '0; mpc_q <= '0;
+        base_q <= '0; len_q <= '0; pos_q <= '0; mpc_q <= '0; rom_q <= '0;
         rec_q <= '{fault: APU_VN_FAULT_NONE, default: '0}; tmp_q <= '0;
         q_q <= '{default: '0}; qkind_q <= '{default: '0};
         qrole_q <= '{default: '0}; imm_q <= '{default: '0};
@@ -365,10 +364,17 @@ module g6lc_apu_vndec
                 state_q         <= StDone;
               end else begin
                 mpc_q   <= ent_mpc;
-                state_q <= StOp;
+                state_q <= StOpF;
               end
             end
           end
+        end
+
+        // H-RL4 1-cycle registered ROM fetch (decouples APU_VN_DEC_ROM from cs_re_o & decode!)
+        StOpF: begin
+          rom_q   <= (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
+                     ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
+          state_q <= StOp;
         end
 
         // ------------------------------------------------ micro-op dispatch
@@ -429,11 +435,13 @@ module g6lc_apu_vndec
               end else begin
                 pos_q   <= pos_q + 16'(rom_b);
                 mpc_q   <= mpc_q + 16'd1;
+                state_q <= StOpF;
               end
             end
             O_OBJ: begin
               rec_q.obj_kind <= rom_b[5:0];
               mpc_q          <= mpc_q + 16'd1;
+              state_q        <= StOpF;
             end
             O_ENDARR: begin
               if (loop_sp_q == 2'd0) begin
@@ -445,10 +453,12 @@ module g6lc_apu_vndec
               end else if (loop_rem_q[loop_sp_q[0] ^ 1'b1] > 32'd1) begin
                 loop_rem_q[loop_sp_q[0] ^ 1'b1] <=
                     loop_rem_q[loop_sp_q[0] ^ 1'b1] - 32'd1;
-                mpc_q <= loop_mpc_q[loop_sp_q[0] ^ 1'b1];
+                mpc_q   <= loop_mpc_q[loop_sp_q[0] ^ 1'b1];
+                state_q <= StOpF;
               end else begin
                 loop_sp_q <= loop_sp_q - 2'd1;
                 mpc_q     <= mpc_q + 16'd1;
+                state_q   <= StOpF;
               end
             end
             O_END: begin
@@ -464,6 +474,7 @@ module g6lc_apu_vndec
               end else begin
                 ret_sp_q <= ret_sp_q - 6'd1;
                 mpc_q    <= ret_stk_q[ret_sp_q[4:0] - 5'd1];
+                state_q  <= StOpF;
               end
             end
             default: begin
@@ -486,7 +497,7 @@ module g6lc_apu_vndec
               rec_q.words      <= pos_q - 16'd1;
               state_q          <= StDone;
             end else begin
-              state_q <= StOp;
+              state_q <= StOpF;
               mpc_q   <= mpc_q + 16'd1;
               unique case (rom_op)
             O_U32: begin
@@ -594,7 +605,7 @@ module g6lc_apu_vndec
               rec_q.words      <= pos_q - 16'd1;
               state_q          <= StDone;
             end else begin
-              state_q <= StOp;
+              state_q <= StOpF;
               mpc_q   <= mpc_q + 16'd1;
               unique case (rom_op)
             O_U64: begin
@@ -660,7 +671,7 @@ module g6lc_apu_vndec
                 cnt_q[rom_a[1:0]] <= tmp_q;
                 if ({cs_rdata_i, tmp_q} == 64'h0) begin
                   skip_d_q <= 16'd1;
-                  state_q  <= StArrSkip;
+                  state_q  <= StArrSkipF;
                 end else if (loop_sp_q == 2'd2) begin
                   rec_q.fault      <= APU_VN_FAULT_LOOP;
                   rec_q.fault_word <= pos_q - 16'd2;
@@ -725,7 +736,7 @@ module g6lc_apu_vndec
 
         // ------------------------------------------------ payload walk
         // hi word of a kept 2-word op (payw_q latched in StW2Hi)
-        StW3:    state_q <= StOp;
+        StW3:    state_q <= StOpF;
         // kept BLOB: issue the next data word (one in flight), emit it
         // on rvalid; the last consume returns to StOp
         StBPay: begin
@@ -740,7 +751,7 @@ module g6lc_apu_vndec
               state_q          <= StDone;
             end else if (bpay_rem_q <= 17'd1) begin
               bpay_rem_q <= '0;
-              state_q    <= StOp;
+              state_q    <= StOpF;
             end else begin
               bpay_rem_q <= bpay_rem_q - 17'd1;
             end
@@ -856,7 +867,7 @@ module g6lc_apu_vndec
           // body programs run in reverse order; each RET pops the next.
           if (body_n_q == 4'd0) begin
             mpc_q   <= mpc_q + 16'd1;
-            state_q <= StOp;
+            state_q <= StOpF;
           end else if (ret_sp_q + 6'(body_n_q) > 6'd32) begin
             rec_q.fault      <= APU_VN_FAULT_ROM;
             rec_q.fault_word <= pos_q;
@@ -870,8 +881,14 @@ module g6lc_apu_vndec
                 ret_stk_q[5'(ret_sp_q) + 5'd1 + 5'(i)] <= body_q[i];
             ret_sp_q <= ret_sp_q + 6'(body_n_q);
             mpc_q    <= body_q[body_n_q[2:0] - 3'd1];
-            state_q  <= StOp;
+            state_q  <= StOpF;
           end
+        end
+
+        StArrSkipF: begin
+          rom_q   <= (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
+                     ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
+          state_q <= StArrSkip;
         end
 
         // ------------------------------------------------ ARRAY count==0 skip
@@ -886,16 +903,19 @@ module g6lc_apu_vndec
           end else if (rom_op == O_ARRAY) begin
             skip_d_q <= skip_d_q + 16'd1;
             mpc_q    <= mpc_q + 16'd1;
+            state_q  <= StArrSkipF;
           end else if (rom_op == O_ENDARR) begin
             if (skip_d_q == 16'd1) begin
               mpc_q   <= mpc_q + 16'd1;
-              state_q <= StOp;
+              state_q <= StOpF;
             end else begin
               skip_d_q <= skip_d_q - 16'd1;
               mpc_q    <= mpc_q + 16'd1;
+              state_q  <= StArrSkipF;
             end
           end else begin
-            mpc_q <= mpc_q + 16'd1;
+            mpc_q   <= mpc_q + 16'd1;
+            state_q <= StArrSkipF;
           end
         end
 

@@ -1420,29 +1420,41 @@ module g6lc_apu_cmdexec
     wire [63:0] xf_ib_w    = 64'(xf_xb_w) + {32'h0, rec_q.imm[2]};
     wire [63:0] xf_cb_w    = 64'(xf_xb_w) + {32'h0, rec_q.imm[4]};
 
+    // H-PT2 parallel prefix-popcount query compaction (0 11-stage serial k chain!)
+    wire [31:0] qry_dvtx_w  = qry_stat_i[31:0]   - qry_osnap_q[qry_ti_q][31:0];
+    wire [31:0] qry_dprim_w = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
+    wire [31:0] qry_dfs_w   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
+    wire [31:0] qry_dcs_w   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
+    wire [3:0]  qry_pos_w [11];
+    assign qry_pos_w[0]  = 4'd0;
+    assign qry_pos_w[1]  = 4'(qry_stats_q[0]);
+    assign qry_pos_w[2]  = 4'(qry_stats_q[0]) + 4'(qry_stats_q[1]);
+    assign qry_pos_w[3]  = 4'(qry_stats_q[0]) + 4'(qry_stats_q[1]) + 4'(qry_stats_q[2]);
+    assign qry_pos_w[4]  = qry_pos_w[3] + 4'(qry_stats_q[3]);
+    assign qry_pos_w[5]  = qry_pos_w[3] + 4'(qry_stats_q[3]) + 4'(qry_stats_q[4]);
+    assign qry_pos_w[6]  = qry_pos_w[3] + 4'(qry_stats_q[3]) + 4'(qry_stats_q[4]) + 4'(qry_stats_q[5]);
+    assign qry_pos_w[7]  = qry_pos_w[6] + 4'(qry_stats_q[6]);
+    assign qry_pos_w[8]  = qry_pos_w[6] + 4'(qry_stats_q[6]) + 4'(qry_stats_q[7]);
+    assign qry_pos_w[9]  = qry_pos_w[6] + 4'(qry_stats_q[6]) + 4'(qry_stats_q[7]) + 4'(qry_stats_q[8]);
+    assign qry_pos_w[10] = qry_pos_w[9] + 4'(qry_stats_q[9]);
+    wire [3:0]  qry_pack_nc_w = qry_pos_w[10] + 4'(qry_stats_q[10]);
+
+    wire [31:0] qry_src_w [11];
+    assign qry_src_w[0]  = qry_dvtx_w;  assign qry_src_w[1]  = qry_dprim_w;
+    assign qry_src_w[2]  = qry_dvtx_w;  assign qry_src_w[3]  = qry_dprim_w;
+    assign qry_src_w[4]  = qry_dprim_w; assign qry_src_w[5]  = qry_dprim_w;
+    assign qry_src_w[6]  = qry_dprim_w; assign qry_src_w[7]  = qry_dfs_w;
+    assign qry_src_w[8]  = qry_dprim_w; assign qry_src_w[9]  = qry_dvtx_w;
+    assign qry_src_w[10] = qry_dcs_w;
+
     logic [31:0] qry_pack_cd_w [11];
-    logic [3:0]  qry_pack_nc_w;
-    always_comb begin
-      logic [3:0]  k;
-      logic [31:0] d_vtx, d_prim, d_fs, d_cs;
-      k = 4'd0;
-      for (int q = 0; q < 11; q++) qry_pack_cd_w[q] = 32'h0;
-      d_vtx  = qry_stat_i[31:0]   - qry_osnap_q[qry_ti_q][31:0];
-      d_prim = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
-      d_fs   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
-      d_cs   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
-      if (qry_stats_q[0])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
-      if (qry_stats_q[1])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[2])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
-      if (qry_stats_q[3])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[4])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[5])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[6])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[7])  begin qry_pack_cd_w[k] = d_fs;   k = k + 4'd1; end
-      if (qry_stats_q[8])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
-      if (qry_stats_q[9])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
-      if (qry_stats_q[10]) begin qry_pack_cd_w[k] = d_cs;   k = k + 4'd1; end
-      qry_pack_nc_w = k;
+    for (genvar s = 0; s < 11; s++) begin : g_qry_pack
+      always_comb begin
+        qry_pack_cd_w[s] = 32'h0;
+        for (int b = s; b < 11; b++)
+          if (qry_stats_q[b] && qry_pos_w[b] == 4'(s))
+            qry_pack_cd_w[s] = qry_src_w[b];
+      end
     end
 
     // ---- sequential --------------------------------------------------

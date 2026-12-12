@@ -252,20 +252,16 @@ module g6lc_apu_objmem
     logic [DirBits:0]   init_q;
     logic [31:0]        epoch_q;
 
-    // dir cache probe of the request id
+    // H-PT2 parallel 4-way dir cache tag match (0 serial loop!)
     wire  [DcSetBits-1:0] dc_qset = dc_hash(ot_req_q.id);
-    logic                 dc_hit;
-    logic [1:0]           dc_hitway;
-    always_comb begin
-      dc_hit    = 1'b0;
-      dc_hitway = '0;
-      for (int w = 0; w < 4; w++)
-        if (dc_vl_q[dc_qset][w] &&
-            dc_id_q[dc_qset][w] == ot_req_q.id) begin
-          dc_hit    = 1'b1;
-          dc_hitway = 2'(w);
-        end
-    end
+    wire  [3:0]           dc_m_w  = {
+        dc_vl_q[dc_qset][3] && (dc_id_q[dc_qset][3] == ot_req_q.id),
+        dc_vl_q[dc_qset][2] && (dc_id_q[dc_qset][2] == ot_req_q.id),
+        dc_vl_q[dc_qset][1] && (dc_id_q[dc_qset][1] == ot_req_q.id),
+        dc_vl_q[dc_qset][0] && (dc_id_q[dc_qset][0] == ot_req_q.id)
+    };
+    wire                  dc_hit    = |dc_m_w;
+    wire  [1:0]           dc_hitway = dc_m_w[3] ? 2'd3 : dc_m_w[2] ? 2'd2 : dc_m_w[1] ? 2'd1 : 2'd0;
 
     // bucket read fields: {v[63], t[62], ep[61:59], pad[58],
     //                      tag[57:16], en[15:0]}

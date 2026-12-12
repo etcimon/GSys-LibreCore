@@ -455,21 +455,18 @@ module g6lc_apu_vgpages
           end else if (32'(cl) + run_q >= npg_q) begin
             // free region [64w+64-clz, 64w+64+run): extent at its top
             f0_q    <= 32'(widx_q) * 64 + 63 + run_q - (npg_q - 1);
-            f1_q    <= 32'(widx_q) * 64 + 63 + run_q;
-            res_q   <= (32'(widx_q) * 64 + 63 + run_q - (npg_q - 1)) *
-                       PageBytes;
-            widx_q  <= WBits'((32'(widx_q) * 64 + 63 + run_q -
-                               (npg_q - 1)) >> 6);
-            wend_q  <= WBits'((32'(widx_q) * 64 + 63 + run_q) >> 6);
+            f1_q    <= (32'(widx_q) << 6) + 32'd63 + run_q;
+            res_q   <= ((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) << PG_SH;
+            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) >> 6);
+            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q) >> 6);
             state_q <= StMark;
           end else if (lr != 7'd64) begin
             // highest in-word window below the top busy/excluded bit
-            f0_q    <= 32'(widx_q) * 64 + 32'(lr);
-            f1_q    <= 32'(widx_q) * 64 + 32'(lr) + npg_q - 1;
-            res_q   <= (32'(widx_q) * 64 + 32'(lr)) * PageBytes;
-            widx_q  <= WBits'((32'(widx_q) * 64 + 32'(lr)) >> 6);
-            wend_q  <= WBits'((32'(widx_q) * 64 + 32'(lr) + npg_q - 1)
-                              >> 6);
+            f0_q    <= (32'(widx_q) << 6) + 32'(lr);
+            f1_q    <= (32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1;
+            res_q   <= ((32'(widx_q) << 6) + 32'(lr)) << PG_SH;
+            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr)) >> 6);
+            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1) >> 6);
             state_q <= StMark;
           end else begin
             // carry the free bottom of this word into the next one

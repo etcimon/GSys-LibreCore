@@ -71,68 +71,70 @@ module g6lc_apu_tile_buf #(
                     (|vrs_rate_i) | (|px_wdata_i) | (|hiz_quad_i) |
                     (|hiz_z_min_i) | fsi_acq_i | fsi_rel_i | (|fsi_px_i);
   end else begin : gen_on
-    localparam int unsigned NPX = 256; // 16x16 tile
+    localparam int unsigned NPX  = 256; // 16x16 tile
+    localparam int unsigned BKPX = 64;  // 4 parity banks (2x2 VRS single-write-port per bank!)
 
-    // On-chip color MRT + depth/stencil storage (mapped to tc_sram in backend)
-    logic [31:0] color_mem [TileMrts][NPX];
+    // H-PT3: 4-bank 2x2 parity-interleaved color MRT SRAM (bank = {y[0], x[0]}, addr = {y[3:1], x[3:1]})
+    // Every 2x2 VRS coarse write touches 1 disjoint entry per bank -> 1-write-port <= 7.5 FO4!
+    logic [31:0] color_mem [TileMrts][4][BKPX];
     logic [31:0] depth_mem [NPX];
 
-    // Fast-clear bitmaps: 0 = pixel holds clear_*_q (1-cycle clear!), 1 = written
-    logic [NPX-1:0] c_init_q [TileMrts];
-    logic [NPX-1:0] d_init_q;
-    logic [31:0]    clr_c_q, clr_d_q;
-    logic           dirty_q;
+    logic [BKPX-1:0] c_init_q [TileMrts][4];
+    logic [NPX-1:0]  d_init_q;
+    logic [31:0]     clr_c_q, clr_d_q;
+    logic            dirty_q;
 
     // 4x4 HiZ per-quad max-Z tracker (16 quads per 16x16 tile)
     logic [31:0]    hiz_max_q [16];
     logic [15:0]    hiz_valid_q;
 
-    // 256-bit per-pixel FSI lock table (VK_EXT_fragment_shader_interlock)
-    logic [NPX-1:0] fsi_lock_q;
+    // H-PT3: 4x64-bit banked FSI lock table (<= 6.5 FO4!)
+    logic [63:0] fsi_lock_q [4];
+    assign fsi_granted_o = !fsi_lock_q[fsi_px_i[1:0]][fsi_px_i[7:2]];
 
     logic [31:0]    rdata_q;
     logic           rvalid_q;
 
-    wire [7:0] paddr = {px_y_i, px_x_i};
-    wire [3:0] pquad = {px_y_i[3:2], px_x_i[3:2]};
+    wire [7:0] paddr  = {px_y_i, px_x_i};
+    wire [5:0] baddr  = {px_y_i[3:1], px_x_i[3:1]};
+    wire [1:0] pbank  = {px_y_i[0], px_x_i[0]};
+    wire [3:0] pquad  = {px_y_i[3:2], px_x_i[3:2]};
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] mrt_sel =
         (int'(px_mrt_i) < TileMrts) ? px_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
 
-    // Unsigned IEEE-754 positive-depth compare (for standard [0,1] depth range)
     assign hiz_reject_o  = hiz_valid_q[hiz_quad_i] &&
                            !hiz_z_min_i[31] && !hiz_max_q[hiz_quad_i][31] &&
                            (hiz_z_min_i[30:0] > hiz_max_q[hiz_quad_i][30:0]);
-    assign fsi_granted_o = !fsi_lock_q[fsi_px_i];
     assign px_rdata_o    = rdata_q;
     assign px_rvalid_o   = rvalid_q;
     assign tile_dirty_o  = dirty_q && !dont_care_wr_i;
 
-    // H-PT1 Domain 1: fast-clear bitmaps & clear color/depth latch
-    wire [7:0] px1 = {px_y_i, px_x_i ^ 4'd1};
-    wire [7:0] py1 = {px_y_i ^ 4'd1, px_x_i};
-    wire [7:0] pxy = {px_y_i ^ 4'd1, px_x_i ^ 4'd1};
-    wire col_we    = px_valid_i && px_we_i && !px_is_depth_i;
-    wire dep_we    = px_valid_i && px_we_i &&  px_is_depth_i;
+    wire col_we = px_valid_i && px_we_i && !px_is_depth_i;
+    wire dep_we = px_valid_i && px_we_i &&  px_is_depth_i;
 
-    // H-PT2: structural genvar per-MRT init bitmaps (zero procedural loops!)
+    // Exact 4-bank VRS write-enable mask (1 single address baddr per bank!)
+    wire [3:0] vrs_bwe;
+    assign vrs_bwe[0] = (pbank == 2'd0) || (vrs_rate_i[0] && pbank == 2'd1) ||
+                        (vrs_rate_i[1] && pbank == 2'd2) || (vrs_rate_i == 2'd3);
+    assign vrs_bwe[1] = (pbank == 2'd1) || (vrs_rate_i[0] && pbank == 2'd0) ||
+                        (vrs_rate_i[1] && pbank == 2'd3) || (vrs_rate_i == 2'd3);
+    assign vrs_bwe[2] = (pbank == 2'd2) || (vrs_rate_i[0] && pbank == 2'd3) ||
+                        (vrs_rate_i[1] && pbank == 2'd0) || (vrs_rate_i == 2'd3);
+    assign vrs_bwe[3] = (pbank == 2'd3) || (vrs_rate_i[0] && pbank == 2'd2) ||
+                        (vrs_rate_i[1] && pbank == 2'd1) || (vrs_rate_i == 2'd3);
+
+    // H-PT3: 1-write-port banked MRT storage (<= 7.5 FO4!)
     for (genvar m = 0; m < TileMrts; m++) begin : g_cinit
       wire we_m = col_we && (mrt_sel == m[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0]);
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)            c_init_q[m] <= '0;
-        else if (tile_clear_i)  c_init_q[m] <= '0;
-        else if (we_m) begin
-          c_init_q[m][paddr] <= 1'b1;
-          if (vrs_rate_i[0])      c_init_q[m][px1] <= 1'b1;
-          if (vrs_rate_i[1])      c_init_q[m][py1] <= 1'b1;
-          if (vrs_rate_i == 2'd3) c_init_q[m][pxy] <= 1'b1;
+      for (genvar b = 0; b < 4; b++) begin : g_bk
+        wire we_mb = we_m && vrs_bwe[b];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)           c_init_q[m][b] <= '0;
+          else if (tile_clear_i) c_init_q[m][b] <= '0;
+          else if (we_mb)        c_init_q[m][b][baddr] <= 1'b1;
         end
-      end
-      always_ff @(posedge clk_i) begin
-        if (we_m) begin
-          color_mem[m][paddr] <= px_wdata_i;
-          if (vrs_rate_i[0])      color_mem[m][px1] <= px_wdata_i;
-          if (vrs_rate_i[1])      color_mem[m][py1] <= px_wdata_i;
-          if (vrs_rate_i == 2'd3) color_mem[m][pxy] <= px_wdata_i;
+        always_ff @(posedge clk_i) begin
+          if (we_mb) color_mem[m][b][baddr] <= px_wdata_i;
         end
       end
     end
@@ -148,7 +150,7 @@ module g6lc_apu_tile_buf #(
       end
     end
 
-    // H-PT2: 16 parallel 4x4 HiZ quad trackers (zero procedural loops!)
+    // H-PT2: 16 parallel 4x4 HiZ quad trackers
     for (genvar q = 0; q < 16; q++) begin : g_hiz
       wire q_hit   = dep_we && (pquad == 4'(q));
       wire q_raise = q_hit && (!hiz_valid_q[q] || px_wdata_i[30:0] > hiz_max_q[q][30:0]);
@@ -159,23 +161,39 @@ module g6lc_apu_tile_buf #(
       end
     end
 
-    // H-PT1 Domain 3: 256-bit per-pixel FSI lock table
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) fsi_lock_q <= '0;
-      else begin
-        if (fsi_acq_i && !fsi_lock_q[fsi_px_i]) fsi_lock_q[fsi_px_i] <= 1'b1;
-        if (fsi_rel_i)                          fsi_lock_q[fsi_px_i] <= 1'b0;
+    // H-PT3: 4 independent 64-bit FSI lock banks (<= 6.5 FO4!)
+    for (genvar fb = 0; fb < 4; fb++) begin : g_fsi_bk
+      wire fb_sel = (fsi_px_i[1:0] == 2'(fb));
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) fsi_lock_q[fb] <= '0;
+        else if (fb_sel) begin
+          if (fsi_acq_i && !fsi_lock_q[fb][fsi_px_i[7:2]]) fsi_lock_q[fb][fsi_px_i[7:2]] <= 1'b1;
+          if (fsi_rel_i)                                   fsi_lock_q[fb][fsi_px_i[7:2]] <= 1'b0;
+        end
       end
     end
 
-    // H-PT1 Domain 4: SRAM read/write datapath
-    wire [31:0] d_rd = d_init_q[paddr]          ? depth_mem[paddr]          : clr_d_q;
-    wire [31:0] c_rd = c_init_q[mrt_sel][paddr] ? color_mem[mrt_sel][paddr] : clr_c_q;
+    // H-PT1 + H-RL4 2-stage registered SRAM read datapath (<= 7.0 FO4!)
+    logic        rd1_v_q, rd1_dep_q, rd1_init_q;
+    logic [31:0] rd1_raw_q;
+    wire         rd_fire_w = px_valid_i && !px_we_i;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        rd1_v_q <= 1'b0; rd1_dep_q <= 1'b0; rd1_init_q <= 1'b0; rd1_raw_q <= 32'h0;
+      end else begin
+        rd1_v_q <= rd_fire_w;
+        if (rd_fire_w) begin
+          rd1_dep_q  <= px_is_depth_i;
+          rd1_init_q <= px_is_depth_i ? d_init_q[paddr] : c_init_q[mrt_sel][pbank][baddr];
+          rd1_raw_q  <= px_is_depth_i ? depth_mem[paddr] : color_mem[mrt_sel][pbank][baddr];
+        end
+      end
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin rdata_q <= 32'h0; rvalid_q <= 1'b0; end
       else begin
-        rvalid_q <= px_valid_i && !px_we_i;
-        if (px_valid_i && !px_we_i) rdata_q <= px_is_depth_i ? d_rd : c_rd;
+        rvalid_q <= rd1_v_q;
+        if (rd1_v_q) rdata_q <= rd1_init_q ? rd1_raw_q : (rd1_dep_q ? clr_d_q : clr_c_q);
       end
     end
     always_ff @(posedge clk_i) begin

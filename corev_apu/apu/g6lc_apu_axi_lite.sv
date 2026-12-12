@@ -144,37 +144,48 @@ module g6lc_apu_axi_lite
     logic [31:0] guest_data;
     logic guest_valid, guest_error, fw_irq;
 
+    // H-RL1: precompute epoch_inc_q & epoch_max_q (0 32-bit adder on control_allowed regtoout!)
+    logic [31:0] epoch_inc_q;
+    logic        epoch_max_q;
     assign epoch_event = (backend_reset_req_o && !reset_prev_q) ||
                          (|(backend_queue_stop_req_o & ~stop_prev_q));
-    assign epoch = epoch_q + 32'(epoch_event && !epoch_exhausted_q && epoch_q != 32'hffff_ffff);
+    assign epoch = (epoch_event && !epoch_exhausted_q && !epoch_max_q) ? epoch_inc_q : epoch_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        epoch_q <= '0;
+        epoch_q           <= '0;
+        epoch_inc_q       <= 32'd1;
+        epoch_max_q       <= 1'b0;
         epoch_exhausted_q <= 1'b0;
-        reset_prev_q <= 1'b0;
-        stop_prev_q <= '0;
+        reset_prev_q      <= 1'b0;
+        stop_prev_q       <= '0;
       end else begin
         reset_prev_q <= backend_reset_req_o;
-        stop_prev_q <= backend_queue_stop_req_o;
+        stop_prev_q  <= backend_queue_stop_req_o;
         if (epoch_event && !epoch_exhausted_q) begin
-          if (epoch_q == 32'hffff_ffff) epoch_exhausted_q <= 1'b1;
-          else epoch_q <= epoch;
+          if (epoch_max_q) begin
+            epoch_exhausted_q <= 1'b1;
+          end else begin
+            epoch_q     <= epoch_inc_q;
+            epoch_inc_q <= epoch_inc_q + 32'd1;
+            epoch_max_q <= (epoch_inc_q == 32'hFFFF_FFFF);
+          end
         end
       end
     end
+    wire [63:0] ctrl_off_w = reg_req[1].addr[63:0] - ApuCfg.ControlBase;
     assign guest_offset = reg_req[0].addr[63:0] - ApuCfg.MmioBase;
     assign guest_hit = reg_req[0].addr[63:0] >= ApuCfg.MmioBase &&
                        guest_offset < ApuCfg.MmioLength;
     assign control_hit = reg_req[1].addr[63:0] >= ApuCfg.ControlBase &&
-                         reg_req[1].addr[63:0] - ApuCfg.ControlBase < ApuCfg.ControlLength;
-    assign epoch_valid = !epoch_exhausted_q && !(epoch_event && epoch_q == 32'hffff_ffff);
+                         ctrl_off_w < ApuCfg.ControlLength;
+    assign epoch_valid = !epoch_exhausted_q && !(epoch_event && epoch_max_q);
     assign control_allowed = control_hit && reg_req[1].addr[64] &&
                              reg_req[1].addr[96:65] == epoch && epoch_valid;
-    assign mbox_sel = (reg_req[1].addr[63:0] - ApuCfg.ControlBase) >= 64'(ACTRL_MAIL_IDX) &&
-                      (reg_req[1].addr[63:0] - ApuCfg.ControlBase) < 64'(ACTRL_MAIL_END);
+    assign mbox_sel = ctrl_off_w >= 64'(ACTRL_MAIL_IDX) &&
+                      ctrl_off_w < 64'(ACTRL_MAIL_END);
     always_comb begin
       control_reg_req = '0;
-      control_reg_req.addr = reg_req[1].addr[63:0] - ApuCfg.ControlBase;
+      control_reg_req.addr = ctrl_off_w;
       control_reg_req.write = reg_req[1].write;
       control_reg_req.wdata = reg_req[1].wdata;
       control_reg_req.wstrb = reg_req[1].wstrb;

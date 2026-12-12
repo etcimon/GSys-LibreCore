@@ -161,20 +161,17 @@ module g6lc_apu_vqwalk
     assign last_avail_o   = last_avail_q;
     assign notify_clear_o = clr_q;
 
-    // u16 field extracted from the last read beat
+    // Low-FO4 shift extract (0 Mul for * 8!)
     logic [15:0] rd_u16;
-    assign rd_u16 = 16'(mp_rsp_i.rdata >> (32'(rd_off_q) * 8));
+    assign rd_u16 = 16'(mp_rsp_i.rdata >> {rd_off_q[2:0], 3'b000});
 
-    // ------------------------------------------------ request issue
-    // mp_req_o is driven combinationally in each issue state and held
-    // until mp_req_ready_i; rd_off_q latches the byte offset of the
-    // u16 field inside the beat for the matching wait state.
+    // H-RL3 single-adder collapsed ring addresses (eliminates chained 64-bit adders!)
     logic [63:0] avail_ent_a, used_elem_a;
     logic [15:0] nxt_used_idx;
-    assign avail_ent_a  = avail_q + 64'd4 +
-                          {48'h0, ring_pos_q[cur_q], 1'b0};
-    assign used_elem_a  = used_q + 64'd4 +
-                          {45'h0, used_pos_q[cur_q], 3'b000};
+    wire  [17:0] avail_off_w = {1'b0, ring_pos_q[cur_q], 1'b0} + 18'd4;
+    wire  [19:0] used_off_w  = {1'b0, used_pos_q[cur_q], 3'b000} + 20'd4;
+    assign avail_ent_a  = avail_q + {46'h0, avail_off_w};
+    assign used_elem_a  = used_q  + {44'h0, used_off_w};
     assign nxt_used_idx = used_idx_q[cur_q] + 16'd1;
 
     always_comb begin
@@ -192,11 +189,11 @@ module g6lc_apu_vqwalk
         end
         StD0: begin
           mp_req_valid_o = 1'b1;
-          mp_req_o.addr  = desc_q + {48'h0, cur_idx_q, 4'b0000};
+          mp_req_o.addr  = desc_q + {44'h0, cur_idx_q, 4'b0000};
         end
         StD1: begin
           mp_req_valid_o = 1'b1;
-          mp_req_o.addr  = desc_q + {48'h0, cur_idx_q, 4'b0000} + 64'd8;
+          mp_req_o.addr  = desc_q + {44'h0, cur_idx_q, 4'b1000};
         end
         StPubE: begin
           mp_req_valid_o = 1'b1;

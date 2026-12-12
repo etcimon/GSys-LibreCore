@@ -348,8 +348,18 @@ module g6lc_apu_xfer
     function automatic logic [31:0] f_mpitch(input logic [15:0] w,
                                              input logic [7:0]  fmt,
                                              input logic [4:0]  m);
-      return ((32'(f_mdim(w, m)) * 32'(APU_VN_IMG_BPP[fmt[5:0]])) +
-              32'd63) & ~32'd63;
+      logic [15:0] dw;
+      logic [31:0] rb;
+      dw = f_mdim(w, m);
+      unique case (APU_VN_IMG_BPP[fmt[5:0]])
+        8'd1:    rb = {16'h0, dw};
+        8'd2:    rb = {15'h0, dw, 1'b0};
+        8'd4:    rb = {14'h0, dw, 2'b0};
+        8'd8:    rb = {13'h0, dw, 3'b0};
+        8'd16:   rb = {12'h0, dw, 4'b0};
+        default: rb = {14'h0, dw, 2'b0};
+      endcase
+      return (rb + 32'd63) & ~32'd63;
     endfunction
     // ---- CLEAR colour conversions ------------------------------------
     // fp32 -> UNORM8, clamped, round-to-nearest.  v = f*255 =
@@ -802,8 +812,8 @@ module g6lc_apu_xfer
         // offset/last are dst-row-relative for the write request
         push_frag.data   = {sb_tx, sb_tx};
         push_frag.keep   = 8'hff;
-        push_frag.offset = sb_frag_q.offset * 32'd2 +
-                           32'(sb_k_q) * 32'd8;
+        push_frag.offset = {sb_frag_q.offset[30:0], 1'b0} +
+                           {23'h0, sb_k_q, 3'b0};
         push_frag.last   = push_frag.offset + 32'd8 == sb_dstlen_q;
       end else if (is_rd) begin
         push_frag = rd_data;

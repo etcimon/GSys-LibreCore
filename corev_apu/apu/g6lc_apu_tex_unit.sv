@@ -157,6 +157,7 @@ module g6lc_apu_tex_unit #(
     wire req_acc   = (st_q == TX_IDLE) && req_valid_i;
     wire hit_done  = (st_q == TX_CHECK) && all_hit && (tap_rem_q <= 5'd1);
     wire hit_more  = (st_q == TX_CHECK) && all_hit && (tap_rem_q >  5'd1);
+    logic       tap_last_q;
     wire chk_miss  = (st_q == TX_CHECK) && !all_hit;
     wire fill_done = (st_q == TX_FILL_WAIT) && fill_rsp_valid_i;
 
@@ -164,7 +165,7 @@ module g6lc_apu_tex_unit #(
       if (!rst_ni) st_q <= TX_IDLE;
       else unique case (st_q)
         TX_IDLE:      if (req_valid_i)      st_q <= TX_CHECK;
-        TX_CHECK:     st_q <= all_hit ? ((tap_rem_q <= 5'd1) ? TX_IDLE : TX_CHECK) : TX_FILL_REQ;
+        TX_CHECK:     st_q <= all_hit ? (tap_last_q ? TX_IDLE : TX_CHECK) : TX_FILL_REQ;
         TX_FILL_REQ:  if (fill_req_ready_i) st_q <= TX_FILL_WAIT;
         TX_FILL_WAIT: if (fill_rsp_valid_i) st_q <= TX_CHECK;
         default:      st_q <= TX_IDLE;
@@ -186,16 +187,19 @@ module g6lc_apu_tex_unit #(
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        mask_q <= '0; is_bc_q <= 1'b0; bc_fmt_q <= '0; tap_rem_q <= 5'd1; miss_lane_q <= '0;
+        mask_q <= '0; is_bc_q <= 1'b0; bc_fmt_q <= '0;
+        tap_rem_q <= 5'd1; tap_last_q <= 1'b1; miss_lane_q <= '0;
       end else begin
         if (req_acc) begin
-          mask_q    <= lane_mask_i;
-          is_bc_q   <= is_bc_i;
-          bc_fmt_q  <= bc_fmt_i;
-          tap_rem_q <= (aniso_taps_i == 5'd0) ? 5'd1 :
-                       (aniso_taps_i > 5'(MaxAniso)) ? 5'(MaxAniso) : aniso_taps_i;
+          mask_q     <= lane_mask_i;
+          is_bc_q    <= is_bc_i;
+          bc_fmt_q   <= bc_fmt_i;
+          tap_rem_q  <= (aniso_taps_i == 5'd0) ? 5'd1 :
+                        (aniso_taps_i > 5'(MaxAniso)) ? 5'(MaxAniso) : aniso_taps_i;
+          tap_last_q <= (aniso_taps_i <= 5'd1);
         end else if (hit_more) begin
-          tap_rem_q <= tap_rem_q - 5'd1;
+          tap_rem_q  <= tap_rem_q - 5'd1;
+          tap_last_q <= (tap_rem_q <= 5'd2);
         end
         if (chk_miss) miss_lane_q <= first_miss;
       end
@@ -224,20 +228,30 @@ module g6lc_apu_tex_unit #(
       end
     end
 
-    // H-PT1 Domain 4: response & perf counters
+    // H-PT1 Domain 4a: response capture & 1-cycle registered perf-event pulses (<= 7.5 FO4!)
+    logic hit_ev_q, miss_ev_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        hits_q <= '0; misses_q <= '0;
         rsp_v_q <= 1'b0; rsp_rgba_q <= '0; rsp_fp16_q <= 1'b0;
+        hit_ev_q <= 1'b0; miss_ev_q <= 1'b0;
       end else begin
-        rsp_v_q <= hit_done;
+        rsp_v_q   <= hit_done;
+        hit_ev_q  <= (st_q == TX_CHECK) && all_hit;
+        miss_ev_q <= chk_miss;
         if (hit_done) begin
           rsp_rgba_q <= is_bc_q ? bc_rgba : raw_rgba;
           rsp_fp16_q <= is_bc_q && bc_fp16[0];
         end
-        if (st_q == TX_CHECK && all_hit)  hits_q   <= hits_q   + 32'd1;
-        if (chk_miss)                     misses_q <= misses_q + 32'd1;
       end
+    end
+    // H-PT1 Domain 4b: decoupled perf counters (pure flop -> +1 = <= 6.5 FO4!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)       hits_q <= '0;
+      else if (hit_ev_q) hits_q <= hits_q + 32'd1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)        misses_q <= '0;
+      else if (miss_ev_q) misses_q <= misses_q + 32'd1;
     end
   end
 endmodule

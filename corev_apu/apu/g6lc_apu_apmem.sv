@@ -149,21 +149,15 @@ module g6lc_apu_apmem
     // until the carve is allocated.  The window is a strict subset of
     // the aperture window, so sel_in already covers it; the requester
     // still sees one rsp_valid pulse per accepted request.
+    // H-RL3 single shared subtract per carve window (32-bit aperture offsets!)
     logic        isrec_w;
     logic [12:0] rec_idx_d;
-    assign isrec_w = rec_en_i && sel_req.dom &&
-                     (sel_req.addr >= rec_base_i) &&
-                     ((sel_req.addr - rec_base_i) <
-                      g6lc_apu_pkg::APU_REC_CARVE_BYTES);
-    assign rec_idx_d = 13'((sel_req.addr - rec_base_i) >> 3);
+    wire  [31:0] rec_off_w = sel_req.addr[31:0] - rec_base_i[31:0];
+    assign isrec_w = rec_en_i && sel_req.dom && (sel_req.addr[63:32] == rec_base_i[63:32]) &&
+                     (sel_req.addr[31:0] >= rec_base_i[31:0]) &&
+                     (rec_off_w < 32'(g6lc_apu_pkg::APU_REC_CARVE_BYTES));
+    assign rec_idx_d = rec_off_w[15:3];
 
-    // TP5 vertex reuse: parallel on-chip window for the post-transform
-    // vertex cache.  Each cache entry is VTX_ENTRY_W 64-bit words —
-    // word0 = {valid, tag_index} written by the rasteriser, words 1..18
-    // = the 144 B post-transform record.  The window is addressed like
-    // the record carve (8 B beats) but lives in its own tc_sram banks so
-    // the 64 KiB batch carve is untouched.  vtx_en_i gates it until the
-    // rasteriser allocates the region; VtxCacheEntries==0 never matches.
     localparam int unsigned VTX_ENTRY_W  = g6lc_apu_pkg::APU_VTX_ENTRY_WORDS;
     localparam int unsigned VTX_WORDS    = VtxCacheEntries * VTX_ENTRY_W;
     localparam logic [63:0] VTX_BYTES    = g6lc_apu_pkg::APU_VTX_ENTRY_BYTES *
@@ -172,10 +166,12 @@ module g6lc_apu_apmem
     localparam int unsigned VTX_BANKS    = (VTX_WORDS + 4095) / 4096;
     logic        isvtx_w;
     logic [12:0] vtx_idx_d;
+    wire  [31:0] vtx_off_w = sel_req.addr[31:0] - vtx_base_i[31:0];
     assign isvtx_w = vtx_en_i && (VtxCacheEntries != 0) && sel_req.dom &&
-                     (sel_req.addr >= vtx_base_i) &&
-                     ((sel_req.addr - vtx_base_i) < VTX_BYTES);
-    assign vtx_idx_d = 13'((sel_req.addr - vtx_base_i) >> 3);
+                     (sel_req.addr[63:32] == vtx_base_i[63:32]) &&
+                     (sel_req.addr[31:0] >= vtx_base_i[31:0]) &&
+                     (vtx_off_w < VTX_BYTES[31:0]);
+    assign vtx_idx_d = vtx_off_w[15:3];
 
     logic        accept;
     assign accept = state_q == StIdle && sel_v && !flush_i;
