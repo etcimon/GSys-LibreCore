@@ -35,10 +35,15 @@ LOGIC GS-L1 · Geometry shaders
   REQUIRES    W3 wave engine handles variable output counts (budgeted ring space per
               invocation); layered attachments.
   FORBIDS     Expanding geometry on the host (not stock-visible).
-  CHECK       geometry.basic.*, emit.*, input.* (CTS-4).
+  CHECK       geometry.basic.*, emit.*, input.*, layered.* (CTS-4, deferred); static check:
+              `sh_opcodes.py` + `shmod`/`shwave`/`spirv_model` admit EM `GEOMETRY`(3),
+              Caps `2`/`54`, BuiltIns `PrimitiveId`/`InvocationId`/`Layer`/`ViewportIndex`,
+              and `OpEmitVertex`(218)/`OpEndPrimitive`(219)/`OpEmitStreamVertex`(220)/
+              `OpEndStreamPrimitive`(221).
   COST        the output ring and a second setup source; W8.
   FEEDS       MESH-L1, MV-L2, transform feedback; CTS-4.
-  STATUS      not-run (NotSupported)
+  STATUS      RTL/scanner/model/profile implemented (`APU_SH_EM_GEOMETRY`, ops 218..221,
+              `apu_rast_draw_t` GS fields, `Layer`/`ViewportIndex` routing); CTS deferred
 
 LOGIC TS-L1 · Tessellation control/evaluation
   CLAIM       Patches of up to maxTessellationPatchSize control points, TCS per-vertex/
@@ -62,10 +67,14 @@ LOGIC TS-L1 · Tessellation control/evaluation
               arithmetic (the CTS checks bit-exact symmetric edges).
   FORBIDS     A tessellator whose edge vertices depend on patch orientation (breaks
               common_edge/invariance).
-  CHECK       tessellation.invariance.*, tesscoord.*, tess_io.* (CTS-4).
-  COST        the generator (small but intricate) + two more wave kinds.
+  CHECK       tessellation.invariance.*, tesscoord.*, tess_io.* (CTS-4, deferred); static
+              check: `g6lc_apu_tess_unit.sv` (Vulkan §23.2 equal/frac_even/frac_odd
+              quantization for tri/quad/isoline) + `shmod`/`spirv_scan` TCS/TES EMs
+              (1,2), modes, and `TessLevel*`/`TessCoord`/`PatchVertices` builtins.
+  COST        the generator (`g6lc_apu_tess_unit.sv`) + TCS/TES wave kinds (`APU_SH_WORK_TCS/TES`).
   FEEDS       W8; Zink GL 4.0; CTS-4.
-  STATUS      not-run (NotSupported)
+  STATUS      RTL/scanner/profile implemented (`g6lc_apu_tess_unit.sv`, TCS/TES EMs & builtins,
+              `apu_rast_draw_t` tess fields); CTS invariance verification deferred
 ```
 
 ## Exceptions

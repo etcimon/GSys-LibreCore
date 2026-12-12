@@ -692,6 +692,12 @@ module g6lc_apu_vnfront
     logic [7:0]          gp_top_q;    // VkPrimitiveTopology
     logic                gp_re_q;     // primitiveRestartEnable
     logic                gp_dcl_q;    // depthClampEnable
+    logic                gp_dcl_z01_q;  // depthClampZeroOne
+    logic                gp_dclip_neg1_q; // depthClipControl negativeOneToOne
+    logic [1:0]          gp_msaa_q;     // log2(rasterizationSamples): 0=1x, 1=2x, 2=4x
+    logic                gp_ssh_q;      // sampleShadingEnable
+    logic                gp_a2c_q;      // alphaToCoverageEnable
+    logic                gp_a2o_q;      // alphaToOneEnable
     logic [1:0]          gp_poly_q;   // polygonMode, default FILL
     logic                gp_rsd_q;    // rasterizerDiscardEnable
     logic                gp_dbn_q;    // depthBoundsTestEnable
@@ -1135,9 +1141,11 @@ module g6lc_apu_vnfront
       if (i < 7'd25)
         return gp_atr_q[3'(i - 7'd17)];
       if (i == 7'd25)
-        // [23] = gp_vsf_q (TP5 VS-side-effect flag for vertex reuse);
-        // cmdexec reads only rdata[15:0] of this word so [31:24] stay pad
-        return {8'h0, gp_vsf_q, gp_lop_q, gp_loe_q,
+        // [23] = gp_vsf_q (TP5 VS-side-effect flag); [30:24] = Vulkan 1.4
+        // depthClampZeroOne, depthClipNegOne, MSAA samples, sampleShading,
+        // alphaToCoverage, alphaToOne
+        return {1'b0, gp_a2o_q, gp_a2c_q, gp_ssh_q, gp_msaa_q,
+                gp_dclip_neg1_q, gp_dcl_z01_q, gp_vsf_q, gp_lop_q, gp_loe_q,
                 gp_sca_q && !gp_scdyn_q, gp_vpa_q && !gp_vpdyn_q,
                 gp_dcl_q, gp_natt_q[2:0], gp_rsd_q, gp_poly_q, gp_sten_q, gp_dbe_q,
                 gp_dcmp_q, gp_dbn_q, gp_bcdyn_q, gp_dwr_q, gp_dte_q};
@@ -1544,6 +1552,8 @@ module g6lc_apu_vnfront
         gp_nbind_q <= '0; gp_nattr_q <= '0; gp_i_q <= '0;
         gp_sp_q <= '0;
         gp_top_q <= '0; gp_re_q <= 1'b0; gp_dcl_q <= 1'b0;
+        gp_dcl_z01_q <= 1'b0; gp_dclip_neg1_q <= 1'b0;
+        gp_msaa_q <= 2'd0; gp_ssh_q <= 1'b0; gp_a2c_q <= 1'b0; gp_a2o_q <= 1'b0;
         gp_poly_q <= 2'd0; gp_rsd_q <= 1'b0;   // VK_POLYGON_MODE_FILL
         gp_dbn_q <= 1'b0; gp_dbmin_q <= '0; gp_dbmax_q <= '0;
         gp_loe_q <= 1'b0; gp_lop_q <= '0;

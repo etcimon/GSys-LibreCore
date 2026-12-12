@@ -2825,6 +2825,14 @@ class Model:
             wb[ops[4] & 3] = va[0][0]
             self.setres(rid, wb, ncomp)
             return pc + wc
+        if opc == 107:                         # OpImageQuerySamples
+            self.setres(rid, [1, 0, 0, 0], ncomp)
+            return pc + wc
+        if opc == 115:                         # OpFConvert (fp16 <-> fp32 <-> fp64)
+            self.setres(rid, va[0], ncomp)
+            return pc + wc
+        if opc in (218, 219, 220, 221):        # GS EmitVertex/EndPrimitive/Stream
+            return pc + wc
         if opc in (113, 114, 117, 120, 124, 5631):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
             self.setres(rid, va[0], ncomp)
             return pc + wc

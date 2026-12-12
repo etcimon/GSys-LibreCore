@@ -115,6 +115,42 @@ package g6lc_apu_rast_pkg;
     logic [15:0]       stip_pat;             // lineStipplePattern (16-bit mask)
     logic [15:0]       view_idx;             // Vulkan 1.1+ multiview gl_ViewIndex
     logic [15:0]       draw_idx;             // Vulkan 1.1+ shaderDrawParameters gl_DrawID
+    // Vulkan 1.4 extended rasterization & pipeline state:
+    // (a) depthClampZeroOne / EXT_depth_clip_control / EXT_depth_clamp_control
+    logic              depth_clamp_zero_one; // clamp window z to [0,1] regardless of viewport minz/maxz
+    logic              depth_clip_neg_one;   // GLES / EXT_depth_clip_control: clip z in [-w,w] instead of [0,w]
+    logic              depth_clamp_range_en; // EXT_depth_clamp_control user clamp range
+    logic [31:0]       depth_clamp_min;      // f32 user clamp min
+    logic [31:0]       depth_clamp_max;      // f32 user clamp max
+    // (b) KHR_fragment_shader_barycentric
+    logic [7:0]        fs_per_vtx_mask;      // FS Input locations decorated PerVertexKHR (uninterpolated v0/v1/v2)
+    logic [1:0]        fs_bary_mask;         // bit0=BaryCoordKHR (persp), bit1=BaryCoordNoPerspKHR (linear)
+    // (c) shaderOutputLayer / shaderOutputViewportIndex / multiViewport
+    logic              vs_writes_layer;      // VS/TES/GS outputs BuiltIn Layer (9)
+    logic              vs_writes_vp_idx;     // VS/TES/GS outputs BuiltIn ViewportIndex (10)
+    logic [3:0]        vp_cnt;               // active viewport/scissor count - 1 (0..15)
+    apu_rast_vp_t [15:0] vp_arr;             // multi-viewport table (vp_arr[0] aliases vp)
+    logic [15:0][15:0] sc_x_arr, sc_y_arr, sc_w_arr, sc_h_arr;
+    // (d) wideLines + MSAA (1x / 2x / 4x) + sampleRateShading
+    logic [31:0]       line_width;           // f32 lineWidth (1.0..64.0)
+    logic [2:0]        msaa_samples;         // 1, 2, or 4 samples per pixel
+    logic              sample_shading_en;    // sampleShadingEnable
+    logic [31:0]       min_sample_shading;   // f32 minSampleShading
+    logic [31:0]       sample_mask;          // pSampleMask[0]
+    logic              alpha_to_cov;         // alphaToCoverageEnable
+    logic              alpha_to_one;         // alphaToOneEnable
+    // (e) geometryShader + tessellationShader pipeline stages
+    logic              tcs_en, tes_en, gs_en;
+    logic [2:0]        tcs_slot, tes_slot, gs_slot;
+    logic [5:0]        patch_ctrl_pts;       // VkPipelineTessellationStateCreateInfo.patchControlPoints (1..32)
+    logic [1:0]        tess_domain;          // 0=triangles, 1=quads, 2=isolines
+    logic [1:0]        tess_spacing;         // 0=equal, 1=fractional_even, 2=fractional_odd
+    logic              tess_ccw;             // 1=CCW, 0=CW
+    logic              tess_point_mode;      // PointMode execution mode
+    logic [2:0]        gs_in_prim;           // 0=points, 1=lines, 2=lines_adj, 3=triangles, 4=tri_adj
+    logic [1:0]        gs_out_prim;          // 0=points, 1=line_strip, 2=triangle_strip
+    logic [8:0]        gs_max_verts;         // OutputVertices (1..256)
+    logic [5:0]        gs_invocations;       // Invocations (1..32)
     logic [31:0]       vertex_count, instance_count, first_vertex, first_instance;  // Draw; DrawIndexed: index_count in vertex_count
     logic [31:0]       first_index; logic signed [31:0] vertex_offset;
     logic [3:0][31:0]  clear_color;          // CLEAR: VkClearColorValue float32[4]; depth clear uses [0], D24S8 stencil byte uses [1][7:0]
@@ -122,6 +158,7 @@ package g6lc_apu_rast_pkg;
   localparam int unsigned APU_RAST_VS_BATCH = 63;   // vertices per VS batch (multiple of 3; a strip/fan longer than this → UNSUPPORTED in v1)
   localparam int unsigned APU_RAST_FS_BATCH = 64;   // fragments per FS wave batch
   // scratch rings carved once from the private arena (vgpages ALLOC_PRIV), in this order, each 64 B aligned:
-  //   vs_in  VS_BATCH*ATTR_STRIDE, vs_out VS_BATCH*VARY_STRIDE, fs_in FS_BATCH*VARY_STRIDE, fs_out FS_BATCH*ATTR_STRIDE
-  localparam int unsigned APU_RAST_SCRATCH_BYTES = 65536;
+  //   vs_in  VS_BATCH*ATTR_STRIDE, vs_out VS_BATCH*VARY_STRIDE, fs_in FS_BATCH*VARY_STRIDE, fs_out FS_BATCH*ATTR_STRIDE,
+  //   fs_bary FS_BATCH*32 (BaryCoordKHR/NoPerspKHR), fs_pervtx FS_BATCH*8*48 (PerVertexKHR), tess/gs rings
+  localparam int unsigned APU_RAST_SCRATCH_BYTES = 131072;
 endpackage

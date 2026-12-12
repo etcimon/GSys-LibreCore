@@ -4877,6 +4877,18 @@ package g6lc_apu_cfg_pkg;
       VfnEn:              1'b0
   };
 
+  // First integrated display + windowing preset: separates 2D/scanout/EDID
+  // and Virgl/GLES capset 1 from Venus Vulkan capset 4 on the same hardware.
+  function automatic apu_cfg_t apu_venus_display_cfg();
+    apu_cfg_t c;
+    c             = ApuVenus;
+    c.FeatureEdid = 1'b1;
+    c.NumScanouts = unsigned'(1);
+    c.NumCapsets  = unsigned'(2);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusDisplay = apu_venus_display_cfg();
+
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
   endfunction
@@ -4897,12 +4909,12 @@ package g6lc_apu_cfg_pkg;
   endfunction
 
   // Grantable feature surface: the transport-only base plus the Venus
-  // bits (VIRGL, RESOURCE_BLOB, CONTEXT_INIT) only while VenusEn is set.
-  // The published capset table still refuses capset 1, so offering VIRGL
-  // never legalizes a virgl path the device cannot serve.
+  // bits (VIRGL, RESOURCE_BLOB, CONTEXT_INIT) only while VenusEn is set,
+  // plus EDID (bit 1) when a scanout is configured.
   function automatic logic [63:0] apu_impl_features(input apu_cfg_t cfg);
     return APU_IMPL_FEATURES |
-           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4)
+           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4) |
+                          (cfg.NumScanouts != 0 ? (64'd1 << 1) : 64'h0)
                         : 64'h0);
   endfunction
 
@@ -5000,12 +5012,13 @@ package g6lc_apu_cfg_pkg;
         cfg.MaxCmdBytes < 256 || cfg.MaxCmdBytes > 65536)) return 1'b0;
     if ((desired & ~apu_impl_features(cfg)) != 64'h0) return 1'b0;
     if (cfg.NumCapsets != 0 && !cfg.FeatureVirgl) return 1'b0;
-    if (cfg.NumScanouts != 0) return 1'b0;
+    if (cfg.NumScanouts > 1 || (cfg.NumScanouts != 0 && !cfg.VenusEn)) return 1'b0;
     if (cfg.VenusEn) begin
-      // F1 Venus backend: the hardware walker/engines replace the
-      // firmware mailbox entirely — no hart, no exec, no SG/DMA.
-      if (!cfg.FeatureVirgl || cfg.NumCapsets != 1 ||
-          cfg.NumScanouts != 0 || !cfg.ShmEn) return 1'b0;
+      // F1 Venus + Display/GLES backend: hardware walker/engines replace
+      // the firmware mailbox — NumCapsets=1 (Venus-only) or 2 (Venus +
+      // Virgl/GLES windowing separation), NumScanouts in {0, 1}.
+      if (!cfg.FeatureVirgl || (cfg.NumCapsets != 1 && cfg.NumCapsets != 2) ||
+          cfg.NumScanouts > 1 || !cfg.ShmEn) return 1'b0;
       if (cfg.FirmwareHart != APU_FW_HART_UNASSIGNED) return 1'b0;
       if (cfg.ExecEn || cfg.MaxResources != 0 || cfg.MaxCmdBytes != 0 ||
           cfg.SgEn || cfg.DmaReadEn || cfg.DmaWriteEn) return 1'b0;

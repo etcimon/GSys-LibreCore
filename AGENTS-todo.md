@@ -27774,6 +27774,65 @@ the defect was latent — only new shaders would trip it.
 - [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
   by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
 
+#### Full Vulkan 1.4 + Display/GLES Separation Pass & SPIR-V Reference Infra (2026-12-XX)
+
+Large aggregated inference-driven codebase pass (static codegen/grammar/profile-audit
+verified; device/sim/CTS execution explicitly deferred per user directive):
+
+- [x] **Reference repos cloned & documented (`specs/SPIRV-Headers`, `specs/SPIRV-Registry`,
+  `specs/AGENTS-apu-ref.md`):** Registered both Khronos SPIR-V repos as shallow submodules
+  (`update = none`, `shallow = true`, matching `UnrealEngine`/`venus-protocol`/`VK-GL-CTS`).
+  Authored `specs/AGENTS-apu-ref.md` cross-mapping all 5 reference repos → feature usage →
+  RTL modules & arithmetic formulas. Updated 7 `specs/architecture/cts-*.md` coverage
+  contracts (`cts-wsi-presentation`, `cts-clipping`, `cts-descriptor-indexing`,
+  `cts-query-pool`, `cts-w8-raster-extensions`, `cts-geometry-tessellation`,
+  `cts-rasterization`, `cts-spirv-assembly`).
+- [x] **Display & Windowing Separation of Concerns (Venus + GLES without Vulkan WSI):**
+  Decoupled virtio-gpu display/2D/scanout/EDID (`GET_DISPLAY_INFO`, `GET_EDID` 640×480@60Hz
+  VESA 1.4, `RESOURCE_CREATE_2D/3D`, `ATTACH/DETACH_BACKING`, `TRANSFER_2D/3D`,
+  `SET_SCANOUT{,_BLOB}`, `RESOURCE_FLUSH`) and Virgl/GLES capset 1 from Venus Vulkan capset 4
+  in `g6lc_apu_vg_pkg.sv`, `g6lc_apu_vgctl.sv`, `g6lc_apu_vgtop.sv`, `g6lc_apu_vgsys.sv`, and
+  `g6lc_apu_cfg_pkg.sv` (`ApuVenusDisplay`: `NumScanouts=1`, `FeatureEdid=1`, `NumCapsets=2`).
+  Added `corev_apu/hdmi/g6lc_hdmi_display_top.sv` (VSync-latched tear-free bridge between live
+  `apu_vg_scanout_t` RGB565/32bpp surfaces and fallback `0x8ef00000` simplefb).
+- [x] **`depthClampZeroOne` + `depthClipControl` + `depthClampControl`:** Added
+  `depth_clamp_zero_one`, `depth_clip_neg_one`, `depth_clamp_range_en/min/max` across
+  `g6lc_apu_rast_pkg.sv`, `g6lc_apu_vnfront.sv` (`w25[25:24]`), `g6lc_apu_cmdexec.sv`, and
+  `g6lc_apu_rast.sv` (`f_oc[0]` `z < -w`, `S_CP_RP2`/`S_LC_D0` `z + w`, `f_zcl`).
+- [x] **`fragmentShaderBarycentric`:** Admitted Cap `5284`, Dec `PerVertexKHR`(5285),
+  BuiltIns `BaryCoordKHR`(5286)/`BaryCoordNoPerspKHR`(5287) in `g6lc_apu_sh_pkg.sv`,
+  `g6lc_apu_shmod.sv`, `g6lc_apu_shwave.sv`, `spirv_scan.py`; wired `fs_per_vtx_mask` raw
+  vertex bypass in `g6lc_apu_rast.sv` (`S_F_LSET`) alongside `S_F_LE0` barycentric weights.
+- [x] **`shaderOutputLayer` + `shaderOutputViewportIndex` + `multiViewport` (16 viewports):**
+  Added 16-entry `vp_arr_q`/`sc_arr_q` in `g6lc_apu_cmdexec.sv`, `act_vp_w`/`act_sc_*` and
+  `prim_layer_q * layer_bytes` offsets in `g6lc_apu_rast.sv`, BuiltIns `Layer`(9)/
+  `ViewportIndex`(10) + Caps `57/69/70/5254` in `shmod`/`shwave`/`spirv_scan`.
+- [x] **`descriptorIndexing` + `nullDescriptor` + `robust*Access2`:** Admitted Dec
+  `NonUniform`(5300), Caps `5301..5312` (`RuntimeDescriptorArray`, `*NonUniformIndexing`),
+  `VkDescriptorSetLayoutBindingFlagsCreateInfo`/`VariableDescriptorCountAllocateInfo`, and
+  `VkDescriptorBindingFlags = "ALL"` in `vn_device_profile.toml`.
+- [x] **Queries (64-bit timestamps + all 11 pipeline statistics):** Added free-running 64-bit
+  `ts_cnt_q` (`timestampValidBits=64`, `timestampPeriod=1.0`), `cs_inv_q`, and full 11-bit
+  spec-ordered `VkQueryPipelineStatisticFlagBits` delta packing in `g6lc_apu_cmdexec.sv`.
+- [x] **`shaderFloat64` + `shaderInt64`:** Added `corev_apu/apu/g6lc_apu_alu64.sv`
+  (parameter-gated IEEE-754 `fpnew_fma(FP64)` + 64-bit int ALU + FP64 compares), `OpFConvert`
+  (115), Caps `10/11/12`, 64-bit `OpTypeInt/Float` (`size=8`) in `shmod`/`spirv_scan`/`model`.
+- [x] **`geometryShader` + `tessellationShader`:** Added `corev_apu/apu/g6lc_apu_tess_unit.sv`
+  (Vulkan §23.2 equal/frac_even/frac_odd tri/quad/isoline domain generator), TCS/TES/GS
+  execution models (`1/2/3`), modes (`0..5,10,19..29`), ops `218..221` (`EmitVertex`/
+  `EndPrimitive`/`EmitStreamVertex`/`EndStreamPrimitive`), and builtins `7/8/11..14`.
+- [x] **`wideLines` + `MSAA` (1x/2x/4x) + `vkCmdResolveImage{,2}`:** Added `f_line_w` [1..64] px
+  minor-axis expansion + `vkCmdSetLineWidth` (`dyn_lw_q`), Vulkan 1x/2x/4x sample LUT
+  (`f_msaa_x/y`), `alphaToOne`, `OpImageQuerySamples`(107), `ms∈{0,1}` images, and
+  `APU_XFER_OP_RESOLVE` in `g6lc_apu_cmdexec_pkg`/`cmdexec`/`xfer`.
+- [x] **Static verification (no device tests):** `gen_sh_opcodes.py --check` **0 drifted**;
+  `gen_vn_tables.py` **234 commands, 0 unfit**; `--audit-profile` **PASS 89/89 rules, 0 findings**;
+  **241/241 opcodes** matched verbatim against `specs/SPIRV-Headers/.../spirv.core.grammar.json`;
+  `py_compile` clean across all modified Python files.
+- [ ] **Deferred verification (owed):** Verilator lint/elaboration + RTL sim / CTS cohorts for
+  all newly added modules (`g6lc_hdmi_display_top`, `g6lc_apu_tess_unit`, `g6lc_apu_alu64`)
+  and modified engines (`vgctl`, `cmdexec`, `rast`, `xfer`, `shmod`, `shwave`, `vnfront`).
+
 #### `fragmentShaderBarycentric` — the one missing mandatory Vulkan 1.4 feature (scoped, NOT started)
 
 Profile audit: every `VkPhysicalDeviceVulkan14Features` member is declared EXCEPT

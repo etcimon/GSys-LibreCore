@@ -135,9 +135,14 @@ module g6lc_apu_vgsys
   input  apu_objtab_req_t dbg_ot_req_i,
   output logic            dbg_ot_cpl_valid_o,
   input  logic            dbg_ot_cpl_ready_i,
-  output apu_objtab_cpl_t dbg_ot_cpl_o
+  output apu_objtab_cpl_t dbg_ot_cpl_o,
+  // Display / windowing scanout separation-of-concerns outputs
+  output apu_vg_scanout_t scanout_o,
+  output logic            scanout_flush_o
 );
   if (!Enable) begin : gen_off
+    assign scanout_o       = '0;
+    assign scanout_flush_o = 1'b0;
     assign notify_clear_o = '0;
     assign used_valid_o   = 1'b0;
     assign used_qid_o     = '0;
@@ -389,7 +394,9 @@ module g6lc_apu_vgsys
       .dbg_ot_cpl_ready_i(dbg_ot_cpl_ready_i),
       .dbg_ot_cpl_o(dbg_ot_cpl_o),
       .scratch_base_o(vg_scratch_base),
-      .scratch_valid_o(vg_scratch_valid));
+      .scratch_valid_o(vg_scratch_valid),
+      .scanout_o(scanout_o),
+      .scanout_flush_o(scanout_flush_o));
 
     assign apflush = rst_q == RFlush || reset_req_i;
     // §12.3 C/5a: the Xfer engine gets the same cancel-and-drain as

@@ -48,7 +48,9 @@ module g6lc_apu_vgctl
   import g6lc_apu_cmdrec_pkg::*;
   import g6lc_apu_sh_pkg::*;
 #(
-  parameter bit          Enable   = 1'b0
+  parameter bit          Enable      = 1'b0,
+  parameter int unsigned NumCapsets  = 1,
+  parameter int unsigned NumScanouts = 0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -141,29 +143,46 @@ module g6lc_apu_vgctl
   output logic [31:0]     used_len_o,
   output logic            fence_done_o,    // pulse {fence_id, ring_idx}
   output logic [63:0]     fence_id_o,
-  output logic [7:0]      fence_ring_o
+  output logic [7:0]      fence_ring_o,
+  // Display / scanout separation-of-concerns output (2D / GLES / Venus)
+  output apu_vg_scanout_t scanout_o,
+  output logic            scanout_flush_o
 );
   localparam int unsigned REQW   = 64;    // request staging words
-  localparam int unsigned RESPW  = 48;    // response staging words
+  localparam int unsigned RESPW  = 112;   // response staging words (fits 102w DISPLAY_INFO)
   // request sizes in 32-bit words (UAPI struct = 6-word hdr + body)
   function automatic logic [8:0] req_words(input logic [31:0] ty);
     case (ty)
-      APU_VG_GET_CAPSET_INFO: return 9'd8;
-      APU_VG_GET_CAPSET:      return 9'd8;
-      APU_VG_CTX_CREATE:      return 9'd24;
-      APU_VG_CTX_DESTROY:     return 9'd6;
-      APU_VG_CTX_ATTACH:      return 9'd8;
-      APU_VG_CTX_DETACH:      return 9'd8;
-      APU_VG_SUBMIT_3D:       return 9'd8;
-      APU_VG_MAP_BLOB:        return 9'd10;
-      APU_VG_UNMAP_BLOB:      return 9'd8;
-      APU_VG_CREATE_BLOB:     return 9'd14;
-      APU_VG_UNREF:           return 9'd8;
-      default:                return 9'd0;   // unknown: stage all reads
+      APU_VG_GET_DISPLAY_INFO:  return 9'd6;
+      APU_VG_RESOURCE_CREATE_2D:return 9'd10;
+      APU_VG_SET_SCANOUT:       return 9'd12;
+      APU_VG_RESOURCE_FLUSH:    return 9'd12;
+      APU_VG_TRANSFER_2D:       return 9'd14;
+      APU_VG_ATTACH_BACKING:    return 9'd12; // 8w hdr + first 4w mem_entry
+      APU_VG_DETACH_BACKING:    return 9'd8;
+      APU_VG_GET_CAPSET_INFO:   return 9'd8;
+      APU_VG_GET_CAPSET:        return 9'd8;
+      APU_VG_GET_EDID:          return 9'd8;
+      APU_VG_CREATE_BLOB:       return 9'd14;
+      APU_VG_SET_SCANOUT_BLOB:  return 9'd24;
+      APU_VG_CTX_CREATE:        return 9'd24;
+      APU_VG_CTX_DESTROY:       return 9'd6;
+      APU_VG_CTX_ATTACH:        return 9'd8;
+      APU_VG_CTX_DETACH:        return 9'd8;
+      APU_VG_RESOURCE_CREATE_3D:return 9'd18;
+      APU_VG_TRANSFER_FROM_3D:  return 9'd18;
+      APU_VG_TRANSFER_TO_3D:    return 9'd18;
+      APU_VG_SUBMIT_3D:         return 9'd8;
+      APU_VG_MAP_BLOB:          return 9'd10;
+      APU_VG_UNMAP_BLOB:        return 9'd8;
+      APU_VG_UNREF:             return 9'd8;
+      default:                  return 9'd0;   // unknown: stage all reads
     endcase
   endfunction
 
   if (!Enable) begin : gen_off
+    assign scanout_o = '0;
+    assign scanout_flush_o = 1'b0;
     assign chain_ready_o = 1'b0;
     assign mem_req_o = 1'b0;     assign mem_we_o = 1'b0;
     assign mem_dom_o = 1'b0;
@@ -277,6 +296,13 @@ module g6lc_apu_vgctl
     // read what it already rewrote (the evicted extent's new base can
     // sit above the kernel range and still touch the old extent)
     logic [31:0]  mv_src_q, mv_dst_q, mv_len_q, mv_i_q;
+    // Display/scanout plane state (decoupled from Vulkan/Venus)
+    apu_vg_scanout_t scanout_q;
+    logic            scanout_flush_q;
+    logic [31:0]     disp_rid_q;    // resource_id for 2D/3D/scanout ObjTab ops
+    logic [31:0]     disp_aux_q;    // packed {fmt[7:0], h[11:0], w[11:0]}
+    assign scanout_o       = scanout_q;
+    assign scanout_flush_o = scanout_flush_q;
     logic         mv_rev_q;
     logic [63:0]  mv_word_q;
     state_e       mv_ret_q;
@@ -387,11 +413,14 @@ module g6lc_apu_vgctl
         StAuxReq: ot_req_o = '{op: APU_OBJTAB_OP_SETAUX,
             id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
             kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
-            // aux[0] = memory-backed; aux[31:8] = low 24 bits of the
-            // memory client id (debug shadow; resolution uses the
-            // {gen,slot} handle in aux[63:32])
-            mask: 32'hFF_FF_FF_01,
-            value: {req_ram[10][23:0], 8'h1},
+            // CREATE_BLOB: aux[0]=memory-backed, aux[31:8]=mem client id low 24b;
+            // CREATE_2D/3D: aux[31:24]=fmt, aux[23:12]=height, aux[11:0]=width
+            mask: (rtype_q == APU_VG_RESOURCE_CREATE_2D ||
+                   rtype_q == APU_VG_RESOURCE_CREATE_3D)
+                  ? 32'hFF_FF_FF_FF : 32'hFF_FF_FF_01,
+            value: (rtype_q == APU_VG_RESOURCE_CREATE_2D ||
+                    rtype_q == APU_VG_RESOURCE_CREATE_3D)
+                   ? disp_aux_q : {req_ram[10][23:0], 8'h1},
             default: '0};
         StAuxHiReq: ot_req_o = '{op: APU_OBJTAB_OP_SETAUXHI,
             id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
@@ -467,16 +496,30 @@ module g6lc_apu_vgctl
                 ctx: 8'(rctx_q), default: '0};
             APU_VG_CTX_DESTROY: ot_req_o = '{op: APU_OBJTAB_OP_RESET_CTX,
                 ctx: 8'(rctx_q), default: '0};
-            APU_VG_CREATE_BLOB: ot_req_o = '{op: APU_OBJTAB_OP_ALLOC,
+            APU_VG_CREATE_BLOB,
+            APU_VG_RESOURCE_CREATE_2D,
+            APU_VG_RESOURCE_CREATE_3D: ot_req_o = '{op: APU_OBJTAB_OP_ALLOC,
                 id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
-                // blobs are device-global resources — attach/detach is
-                // access control, not ownership — so they live in the
-                // never-destroyed context 0 and UNREF retires them,
-                // not a CTX_DESTROY sweep (vn_golden parity)
+                // blobs and 2D/3D display surfaces are device-global
+                // resources living in context 0 until UNREF retires them
                 ctx: 8'h0, default: '0};
             APU_VG_UNREF: ot_req_o = '{op: APU_OBJTAB_OP_RETIRE,
                 id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+                kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
+            APU_VG_SET_SCANOUT,
+            APU_VG_SET_SCANOUT_BLOB: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
+                id: APU_VG_ID_TAG | {32'h0, req_ram[11]},
+                kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
+            APU_VG_RESOURCE_FLUSH: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
+                id: APU_VG_ID_TAG | {32'h0, req_ram[10]},
+                kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
+            APU_VG_TRANSFER_2D: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
+                id: APU_VG_ID_TAG | {32'h0, req_ram[12]},
+                kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
+            APU_VG_TRANSFER_FROM_3D,
+            APU_VG_TRANSFER_TO_3D: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
+                id: APU_VG_ID_TAG | {32'h0, req_ram[14]},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             default: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
                 id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
@@ -484,9 +527,9 @@ module g6lc_apu_vgctl
           endcase
         end
         default: ot_req_o = '{op: APU_OBJTAB_OP_SETBIND,
-            id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+            id: APU_VG_ID_TAG | {32'h0, disp_rid_q},
             kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
-            mem_id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+            mem_id: APU_VG_ID_TAG | {32'h0, disp_rid_q},
             offset: blob_addr_q, size: blob_size_q, default: '0};
       endcase
     end
@@ -547,6 +590,8 @@ module g6lc_apu_vgctl
         resp_left_q <= '0; used_q <= '0; need_q <= '0;
         rtype_q <= '0; rflags_q <= '0; rctx_q <= '0; rring_q <= '0;
         rfence_q <= '0; trunc_q <= 1'b0; payload_b_q <= '0;
+        scanout_q <= '0; scanout_flush_q <= 1'b0;
+        disp_rid_q <= '0; disp_aux_q <= '0;
         blob_addr_q <= '0; blob_size_q <= '0; blob_mem_q <= 1'b0;
         map_size_q <= '0; map_memb_q <= 1'b0;
         map_memh_q <= '0;
@@ -652,6 +697,8 @@ module g6lc_apu_vgctl
 
           // ---- dispatch --------------------------------------------------
           StDispatch: begin
+            scanout_flush_q <= 1'b0;
+            disp_rid_q      <= req_ram[6];
             // response header always staged first
             resp_ram[0] <= APU_VG_RESP_NODATA;   // overwritten per arm
             resp_ram[1] <= (rflags_q & APU_VG_FLAG_FENCE) != 0
@@ -666,12 +713,47 @@ module g6lc_apu_vgctl
               state_q <= StWrPrep;
             end else begin
               unique case (rtype_q)
+                APU_VG_GET_DISPLAY_INFO: begin
+                  resp_ram[0] <= APU_VG_RESP_DISPLAY_INFO;
+                  for (int i = 0; i < 96; i++) resp_ram[6 + i] <= 32'h0;
+                  if (NumScanouts != 0) begin
+                    resp_ram[6]  <= 32'd0;   // pmodes[0].r.x
+                    resp_ram[7]  <= 32'd0;   // pmodes[0].r.y
+                    resp_ram[8]  <= 32'd640; // pmodes[0].r.width
+                    resp_ram[9]  <= 32'd480; // pmodes[0].r.height
+                    resp_ram[10] <= 32'd1;   // pmodes[0].enabled
+                    resp_ram[11] <= 32'd0;   // pmodes[0].flags
+                  end
+                  resp_n_q <= 9'd102;
+                  state_q  <= StWrPrep;
+                end
+                APU_VG_GET_EDID: begin
+                  if (NumScanouts != 0 && req_ram[6] == 32'd0) begin
+                    resp_ram[0] <= APU_VG_RESP_EDID;
+                    resp_ram[6] <= 32'd128; // size
+                    resp_ram[7] <= 32'd0;   // padding
+                    for (int i = 0; i < 32; i++)
+                      resp_ram[8 + i] <= apu_vg_edid_word(i);
+                    resp_n_q <= 9'd40;
+                  end else begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                  end
+                  state_q <= StWrPrep;
+                end
                 APU_VG_GET_CAPSET_INFO: begin
                   if (req_ram[6] == 32'd0) begin
                     resp_ram[0] <= APU_VG_RESP_CAPSET_INFO;
                     resp_ram[6] <= APU_VG_CAPSET_VENUS;
                     resp_ram[7] <= 32'd1;   // capset_max_version
                     resp_ram[8] <= 32'(APU_VN_CAPSET_WORDS * 4); // max_size
+                    resp_ram[9] <= 32'd0;
+                    resp_n_q <= 9'd10;
+                  end else if (req_ram[6] == 32'd1 && NumCapsets >= 2) begin
+                    // GLES / virgl capset separated from Vulkan/Venus
+                    resp_ram[0] <= APU_VG_RESP_CAPSET_INFO;
+                    resp_ram[6] <= APU_VG_CAPSET_VIRGL;
+                    resp_ram[7] <= 32'd1;
+                    resp_ram[8] <= 32'(APU_VG_VIRGL_CAPSET_WORDS * 4);
                     resp_ram[9] <= 32'd0;
                     resp_n_q <= 9'd10;
                   end else begin
@@ -685,19 +767,86 @@ module g6lc_apu_vgctl
                     for (int i = 0; i < APU_VN_CAPSET_WORDS; i++)
                       resp_ram[6 + i] <= APU_VN_CAPSET[i];
                     resp_n_q <= 9'(6 + APU_VN_CAPSET_WORDS);
+                  end else if (req_ram[6] == APU_VG_CAPSET_VIRGL && NumCapsets >= 2) begin
+                    resp_ram[0] <= APU_VG_RESP_CAPSET;
+                    for (int i = 0; i < APU_VG_VIRGL_CAPSET_WORDS; i++)
+                      resp_ram[6 + i] <= apu_vg_virgl_capset_word(i);
+                    resp_n_q <= 9'(6 + APU_VG_VIRGL_CAPSET_WORDS);
                   end else begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                   end
                   state_q <= StWrPrep;
                 end
                 APU_VG_CTX_CREATE: begin
-                  if ((req_ram[7] & APU_VG_CTX_INIT_MASK)
-                      != APU_VG_CAPSET_VENUS) begin
+                  if ((req_ram[7] & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VENUS ||
+                      (NumCapsets >= 2 &&
+                       ((req_ram[7] & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VIRGL ||
+                        (req_ram[7] & APU_VG_CTX_INIT_MASK) == 32'd0))) begin
+                    state_q <= StOtReq;   // ALLOC the context entry (Venus or Virgl/GLES)
+                  end else begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                    state_q <= StWrPrep;
+                  end
+                end
+                APU_VG_RESOURCE_CREATE_2D: begin
+                  if (req_ram[6] == 32'h0 || req_ram[8] == 32'h0 || req_ram[9] == 32'h0) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
-                    state_q <= StOtReq;   // ALLOC the context entry
+                    blob_mem_q  <= 1'b0;
+                    blob_addr_q <= '0;
+                    blob_size_q <= 64'(req_ram[8]) * 64'(req_ram[9]) *
+                                   ((req_ram[7][7:0] == APU_VG_FMT_R5G6B5_UNORM) ? 64'd2 : 64'd4);
+                    disp_aux_q  <= {req_ram[7][7:0], req_ram[9][11:0], req_ram[8][11:0]};
+                    state_q     <= StOtReq;
                   end
+                end
+                APU_VG_RESOURCE_CREATE_3D: begin
+                  if (req_ram[6] == 32'h0 || req_ram[10] == 32'h0 || req_ram[11] == 32'h0) begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                    state_q <= StWrPrep;
+                  end else begin
+                    blob_mem_q  <= 1'b0;
+                    blob_addr_q <= '0;
+                    blob_size_q <= 64'(req_ram[10]) * 64'(req_ram[11]) * 64'd4;
+                    disp_aux_q  <= {req_ram[8][7:0], req_ram[11][11:0], req_ram[10][11:0]};
+                    state_q     <= StOtReq;
+                  end
+                end
+                APU_VG_ATTACH_BACKING: begin
+                  // Store first backing page/extent address on the 2D/3D resource
+                  // for zero-copy unified-DRAM scanout and windowing transfers
+                  if (req_ram[7] == 32'h0) begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                    state_q <= StWrPrep;
+                  end else begin
+                    blob_addr_q <= {req_ram[9], req_ram[8]};
+                    blob_size_q <= {32'h0, req_ram[10]};
+                    state_q     <= StBindReq;
+                  end
+                end
+                APU_VG_DETACH_BACKING: begin
+                  blob_addr_q <= '0;
+                  blob_size_q <= '0;
+                  state_q     <= StBindReq;
+                end
+                APU_VG_SET_SCANOUT, APU_VG_SET_SCANOUT_BLOB: begin
+                  if (NumScanouts == 0 || req_ram[10] != 32'd0) begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                    state_q <= StWrPrep;
+                  end else if (req_ram[11] == 32'd0) begin
+                    scanout_q.enabled <= 1'b0;
+                    scanout_q.res_id  <= 32'd0;
+                    state_q           <= StWrPrep;
+                  end else begin
+                    state_q <= StOtReq; // LOOKUP resource req_ram[11]
+                  end
+                end
+                APU_VG_RESOURCE_FLUSH,
+                APU_VG_TRANSFER_2D,
+                APU_VG_TRANSFER_FROM_3D,
+                APU_VG_TRANSFER_TO_3D: begin
+                  state_q <= StOtReq; // LOOKUP resource
                 end
                 APU_VG_CTX_DESTROY: begin
                   // deterministic ring retirement: notify vnpump the
@@ -1372,13 +1521,56 @@ module g6lc_apu_vgctl
                     state_q <= StWrPrep;
                   end
                 end
-                APU_VG_CREATE_BLOB: begin
+                APU_VG_CREATE_BLOB,
+                APU_VG_RESOURCE_CREATE_2D,
+                APU_VG_RESOURCE_CREATE_3D: begin
                   if (ot_cpl_i.status != APU_OBJTAB_OK) begin
                     resp_ram[0] <= APU_VG_ERR_RID;
                     state_q <= StWrPrep;
                   end else begin
                     state_q <= StBindReq;   // SETBIND offset/size
                   end
+                end
+                APU_VG_SET_SCANOUT, APU_VG_SET_SCANOUT_BLOB: begin
+                  if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+                    resp_ram[0] <= APU_VG_ERR_RID;
+                  end else begin
+                    scanout_q.enabled   <= 1'b1;
+                    scanout_q.res_id    <= req_ram[11];
+                    scanout_q.base_addr <= ot_cpl_i.entry.bind_offset +
+                                           ((rtype_q == APU_VG_SET_SCANOUT_BLOB)
+                                            ? {32'h0, req_ram[20]} : 64'h0);
+                    scanout_q.rect_x    <= req_ram[6][15:0];
+                    scanout_q.rect_y    <= req_ram[7][15:0];
+                    scanout_q.width     <= (rtype_q == APU_VG_SET_SCANOUT_BLOB)
+                                           ? req_ram[12][15:0] : req_ram[8][15:0];
+                    scanout_q.height    <= (rtype_q == APU_VG_SET_SCANOUT_BLOB)
+                                           ? req_ram[13][15:0] : req_ram[9][15:0];
+                    scanout_q.format    <= (rtype_q == APU_VG_SET_SCANOUT_BLOB)
+                                           ? req_ram[14][7:0] : ot_cpl_i.entry.aux[31:24];
+                    scanout_q.stride    <= (rtype_q == APU_VG_SET_SCANOUT_BLOB)
+                                           ? req_ram[16]
+                                           : (32'(req_ram[8][15:0]) *
+                                              ((ot_cpl_i.entry.aux[31:24] == APU_VG_FMT_R5G6B5_UNORM)
+                                               ? 32'd2 : 32'd4));
+                  end
+                  state_q <= StWrPrep;
+                end
+                APU_VG_RESOURCE_FLUSH: begin
+                  if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+                    resp_ram[0] <= APU_VG_ERR_RID;
+                  end else if (scanout_q.enabled && scanout_q.res_id == req_ram[10]) begin
+                    scanout_q.flush_seq <= scanout_q.flush_seq + 16'd1;
+                    scanout_flush_q     <= 1'b1;
+                  end
+                  state_q <= StWrPrep;
+                end
+                APU_VG_TRANSFER_2D,
+                APU_VG_TRANSFER_FROM_3D,
+                APU_VG_TRANSFER_TO_3D: begin
+                  if (ot_cpl_i.status != APU_OBJTAB_OK)
+                    resp_ram[0] <= APU_VG_ERR_RID;
+                  state_q <= StWrPrep;
                 end
                 APU_VG_UNREF: begin
                   if (ot_cpl_i.status != APU_OBJTAB_OK) begin
@@ -1424,8 +1616,10 @@ module g6lc_apu_vgctl
               if (ot_cpl_i.status != APU_OBJTAB_OK) begin
                 resp_ram[0] <= APU_VG_ERR_RID;
                 state_q <= StWrPrep;
-              end else if (rtype_q == APU_VG_CREATE_BLOB && blob_mem_q) begin
-                state_q <= StAuxReq;   // mark memory-backed (aux[0])
+              end else if ((rtype_q == APU_VG_CREATE_BLOB && blob_mem_q) ||
+                           rtype_q == APU_VG_RESOURCE_CREATE_2D ||
+                           rtype_q == APU_VG_RESOURCE_CREATE_3D) begin
+                state_q <= StAuxReq;   // record aux metadata (memory-backed or 2D/3D dims+fmt)
               end else if (rtype_q == APU_VG_MAP_BLOB && map_memb_q) begin
                 // move the VkDeviceMemory page base to the new offset
                 state_q <= StMapAuxReq;

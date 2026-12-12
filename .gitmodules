@@ -172,3 +172,13 @@
 	url = https://github.com/etcimon/VK-GL-CTS.git
 	update = none
 	shallow = true
+[submodule "specs/SPIRV-Headers"]
+	path = specs/SPIRV-Headers
+	url = https://github.com/KhronosGroup/SPIRV-Headers.git
+	update = none
+	shallow = true
+[submodule "specs/SPIRV-Registry"]
+	path = specs/SPIRV-Registry
+	url = https://github.com/KhronosGroup/SPIRV-Registry.git
+	update = none
+	shallow = true

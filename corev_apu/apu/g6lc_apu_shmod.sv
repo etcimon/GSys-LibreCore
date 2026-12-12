@@ -330,19 +330,19 @@ module g6lc_apu_shmod
         0,1,3,4,5,6,7,8,10,11,12,14,15,16,17,19,20,21,22,23,24,25,26,27,28,
         29,30,32,33,41,42,43,44,46,48,49,50,51,52,54,55,56,57,59,60,61,62,
         65,66,68,71,72,77,78,79,80,81,82,83,84,86,87,88,89,90,91,92,93,94,
-        95,96,97,98,99,100,103,104,105,106,109,110,111,112,113,114,117,120,
-        124,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,
-        142,143,144,145,146,147,148,149,150,151,152,154,155,156,157,164,165,
-        166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,
-        183,184,185,186,187,188,189,190,191,194,195,196,197,198,199,200,201,
-        202,203,204,205,207,208,209,210,211,212,213,214,215,224,225,227,228,
-        229,230,232,233,234,235,236,237,238,239,240,241,242,245,246,247,248,
-        249,250,251,252,253,254,255,16'd333,16'd334,16'd335,16'd336,16'd337,
-        16'd338,16'd339,16'd340,16'd341,16'd342,16'd343,16'd344,16'd345,
-        16'd346,16'd347,16'd348,16'd349,16'd350,16'd351,16'd352,16'd353,
-        16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,16'd361,
-        16'd362,16'd363,16'd364,16'd400,16'd4416,16'd4431,16'd5380,16'd5381,
-        16'd5630,16'd5631:
+        95,96,97,98,99,100,103,104,105,106,107,109,110,111,112,113,114,115,
+        117,120,124,126,127,128,129,130,131,132,133,134,135,136,137,138,139,
+        140,141,142,143,144,145,146,147,148,149,150,151,152,154,155,156,157,
+        164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,
+        181,182,183,184,185,186,187,188,189,190,191,194,195,196,197,198,199,
+        200,201,202,203,204,205,207,208,209,210,211,212,213,214,215,218,219,
+        220,221,224,225,227,228,229,230,232,233,234,235,236,237,238,239,240,
+        241,242,245,246,247,248,249,250,251,252,253,254,255,16'd333,16'd334,
+        16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,16'd342,
+        16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,
+        16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,
+        16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4416,
+        16'd4431,16'd5380,16'd5381,16'd5630,16'd5631:
         // GEN-END
           is_accepted = 1'b1;
         default: is_accepted = 1'b0;
@@ -354,17 +354,18 @@ module g6lc_apu_shmod
         // (gen_sh_opcodes.py); edit the table, not this list.
         // GEN-BEGIN sh_opcodes:result_shmod
         1,60,61,65,66,68,77,78,79,80,81,82,83,84,86,87,88,89,90,91,92,93,94,
-        95,96,97,98,100,103,104,105,106,109,110,111,112,113,114,117,120,124,
-        126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,
-        143,144,145,146,147,148,149,150,151,152,154,155,156,157,164,165,166,
-        167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,
-        184,185,186,187,188,189,190,191,194,195,196,197,198,199,200,201,202,
-        203,204,205,207,208,209,210,211,212,213,214,215,227,229,230,232,233,
-        234,235,236,237,238,239,240,241,242,245,16'd333,16'd334,16'd335,
-        16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,16'd342,16'd343,
-        16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,16'd351,
-        16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,
-        16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4431,16'd5631:
+        95,96,97,98,100,103,104,105,106,107,109,110,111,112,113,114,115,117,
+        120,124,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,
+        141,142,143,144,145,146,147,148,149,150,151,152,154,155,156,157,164,
+        165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,
+        182,183,184,185,186,187,188,189,190,191,194,195,196,197,198,199,200,
+        201,202,203,204,205,207,208,209,210,211,212,213,214,215,227,229,230,
+        232,233,234,235,236,237,238,239,240,241,242,245,16'd333,16'd334,
+        16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,16'd342,
+        16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,
+        16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,
+        16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4431,
+        16'd5631:
         // GEN-END
           has_result = 1'b1;
         default: has_result = 1'b0;
@@ -422,17 +423,18 @@ module g6lc_apu_shmod
       endcase
     endfunction
     function automatic logic is_dec_id(input logic [15:0] d);
-      // 21 Volatile / 23 Coherent are inert here: every LSU access
-      // goes through the same PayMem path — no cache ordering exists
-      // for them to constrain
+      // 21 Volatile / 23 Coherent are inert; add NoPerspective(13), Flat(14),
+      // Patch(15), Centroid(16), Sample(17), Stream(29), PerVertexKHR(5285),
+      // NonUniform(5300) for Vulkan 1.4 barycentric / descriptorIndexing / tess / GS
       unique case (d)
-        0,1,2,3,6,11,19,20,21,23,24,25,26,30,33,34,42: is_dec_id = 1'b1;
+        0,1,2,3,6,11,13,14,15,16,17,19,20,21,23,24,25,26,29,30,33,34,42,
+        16'd5285,16'd5300: is_dec_id = 1'b1;
         default: is_dec_id = 1'b0;
       endcase
     endfunction
     function automatic logic is_dec_mbr(input logic [15:0] d);
       unique case (d)
-        0,1,4,5,7,11,21,23,24,25,35,42: is_dec_mbr = 1'b1;
+        0,1,4,5,7,11,13,14,21,23,24,25,29,35,42,16'd5285: is_dec_mbr = 1'b1;
         default: is_dec_mbr = 1'b0;
       endcase
     endfunction
@@ -450,10 +452,12 @@ module g6lc_apu_shmod
     // checked per variable in S_VRB (compute keeps 24..29 only)
     function automatic logic is_bi_ok(input logic [15:0] b);
       unique case (b)
-        0,1,3,4,15,17,22,23,24,25,26,27,28,29,
+        0,1,3,4,7,8,9,10,11,12,13,14,15,17,18,19,20,22,23,
+        24,25,26,27,28,29,
         36,38,40,41,42,43,
         16'd4416,16'd4417,16'd4418,16'd4419,16'd4420,
-        16'd4424,16'd4425,16'd4426,16'd4440: is_bi_ok = 1'b1;
+        16'd4424,16'd4425,16'd4426,16'd4440,
+        16'd5286,16'd5287: is_bi_ok = 1'b1;
         default: is_bi_ok = 1'b0;
       endcase
     endfunction
@@ -468,13 +472,15 @@ module g6lc_apu_shmod
         16'd4425: f_bi_pack = 8'd70;
         16'd4426: f_bi_pack = 8'd71;
         16'd4440: f_bi_pack = 8'd72;
+        16'd5286: f_bi_pack = 8'd73;
+        16'd5287: f_bi_pack = 8'd74;
         default:  f_bi_pack = b[7:0];
       endcase
     endfunction
     // gl_PerVertex member builtins (member-level OpMemberDecorate)
     function automatic logic is_mbi_ok(input logic [15:0] b);
       unique case (b)
-        0,1,3,4: is_mbi_ok = 1'b1;
+        0,1,3,4,9,10: is_mbi_ok = 1'b1;
         default: is_mbi_ok = 1'b0;
       endcase
     endfunction
@@ -858,18 +864,25 @@ module g6lc_apu_shmod
                                            0, 0, 0, 0, 0, 0);
                     20: ty_wdata = mk_type(APU_SH_TK_BOOL, 0, 1, 0, 0,
                                            0, 0, 0, 0, 4, 0);
-                    21: ty_wdata = mk_type(APU_SH_TK_INT, ops_q[2][0],
-                                           1, 0, 0, 0, 0, 0, 0, 4, 0);
+                    21: begin
+                      // OpTypeInt: 8/16/32/64-bit integer (64-bit records size 8)
+                      ty_wdata = mk_type(APU_SH_TK_INT, ops_q[2][0], 1, 0, 0,
+                                         0, 0, 0, 0,
+                                         (ops_q[1] == 32'd64) ? 16'd8 :
+                                         (ops_q[1] == 32'd16) ? 16'd2 :
+                                         (ops_q[1] == 32'd8)  ? 16'd1 : 16'd4, 0);
+                    end
                     22: begin
-                      // OpTypeFloat.  Width 16 records size 2 so a
-                      // subgroup float reduce widens the low half and
-                      // commits a 16-bit result.  Width 32 stays size 4.
+                      // OpTypeFloat: 16/32/64-bit IEEE float (size 2/4/8)
                       if (ops_q[1] == 32'd16)
                         ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
                                            0, 0, 0, 0, 0, 0, 16'd2, 0);
                       else if (ops_q[1] == 32'd32)
                         ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
                                            0, 0, 0, 0, 0, 0, 16'd4, 0);
+                      else if (ops_q[1] == 32'd64)
+                        ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
+                                           0, 0, 0, 0, 0, 0, 16'd8, 0);
                       else ty_we = 1'b0;
                     end
                     default: ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
@@ -1492,22 +1505,29 @@ module g6lc_apu_shmod
                 // variants (5306-5312) stay refused.
                 if (!(ops_q[0] == 32'd1 || ops_q[0] == 32'd9 ||
                       ops_q[0] == 32'd22 ||
-                      ops_q[0] == 32'd25 || ops_q[0] == 32'd34 ||
-                      ops_q[0] == 32'd39 || ops_q[0] == 32'd40 ||
-                      ops_q[0] == 32'd46 || ops_q[0] == 32'd47 ||
+                      ops_q[0] == 32'd2  || ops_q[0] == 32'd3  ||
+                      ops_q[0] == 32'd10 || ops_q[0] == 32'd11 ||
+                      ops_q[0] == 32'd12 || ops_q[0] == 32'd23 ||
+                      ops_q[0] == 32'd24 || ops_q[0] == 32'd25 ||
+                      ops_q[0] == 32'd27 || ops_q[0] == 32'd32 ||
+                      ops_q[0] == 32'd33 || ops_q[0] == 32'd34 ||
+                      ops_q[0] == 32'd35 || ops_q[0] == 32'd39 ||
+                      ops_q[0] == 32'd40 || ops_q[0] == 32'd46 ||
+                      ops_q[0] == 32'd47 || ops_q[0] == 32'd48 ||
                       ops_q[0] == 32'd49 || ops_q[0] == 32'd50 ||
                       ops_q[0] == 32'd51 || ops_q[0] == 32'd53 ||
+                      ops_q[0] == 32'd54 || ops_q[0] == 32'd57 ||
                       (ops_q[0] >= 32'd28 && ops_q[0] <= 32'd31) ||
-                      (ops_q[0] >= 32'd61 && ops_q[0] <= 32'd67) ||
+                      (ops_q[0] >= 32'd61 && ops_q[0] <= 32'd70) ||
                       ops_q[0] == 32'd4427 || ops_q[0] == 32'd4429 ||
                       ops_q[0] == 32'd4433 || ops_q[0] == 32'd4434 ||
                       ops_q[0] == 32'd4441 || ops_q[0] == 32'd4442 ||
                       ops_q[0] == 32'd4448 || ops_q[0] == 32'd4449 ||
-                      ops_q[0] == 32'd5301 || ops_q[0] == 32'd5304 ||
-                      ops_q[0] == 32'd5305 || ops_q[0] == 32'd5345 ||
-                      ops_q[0] == 32'd5346 || ops_q[0] == 32'd5347 ||
-                      ops_q[0] == 32'd5379 || ops_q[0] == 32'd5629 ||
-                      ops_q[0] == 32'd6026)) begin
+                      ops_q[0] == 32'd5254 || ops_q[0] == 32'd5284 ||
+                      (ops_q[0] >= 32'd5301 && ops_q[0] <= 32'd5312) ||
+                      ops_q[0] == 32'd5345 || ops_q[0] == 32'd5346 ||
+                      ops_q[0] == 32'd5347 || ops_q[0] == 32'd5379 ||
+                      ops_q[0] == 32'd5629 || ops_q[0] == 32'd6026)) begin
                   fl_code_q <= APU_SH_FAULT_CAP; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
@@ -1525,9 +1545,11 @@ module g6lc_apu_shmod
                 end
               end
               15: begin
-                // Vertex(0)/Fragment(4)/GLCompute(5) — the graphics
-                // models skip the LocalSize requirement
+                // Vertex(0)/TCS(1)/TES(2)/Geometry(3)/Fragment(4)/GLCompute(5)
                 if (ops_q[0] != APU_SH_EM_VERTEX &&
+                    ops_q[0] != APU_SH_EM_TESS_CTRL &&
+                    ops_q[0] != APU_SH_EM_TESS_EVAL &&
+                    ops_q[0] != APU_SH_EM_GEOMETRY &&
                     ops_q[0] != APU_SH_EM_FRAGMENT &&
                     ops_q[0] != APU_SH_EM_GLCOMPUTE) begin
                   fl_code_q <= APU_SH_FAULT_ENTRY; fl_opc_q <= opc_q;
@@ -1544,13 +1566,13 @@ module g6lc_apu_shmod
                 end
               end
               16: begin
-                // OriginUpperLeft (7, fragment) — accepted, ignored;
-                // G3a-i depth modes DepthReplacing(12)/DepthGreater(14)/
-                // DepthLess(15)/DepthUnchanged(16) are advisory here:
-                // fs_late already forces the late path, so accept them
-                // as no-ops
-                if (ops_q[1] == 7 || ops_q[1] == 12 || ops_q[1] == 14 ||
-                    ops_q[1] == 15 || ops_q[1] == 16) begin
+                // Fragment (OriginUpperLeft/Depth*), Tessellation (Spacing*/
+                // VertexOrder*/PointMode/Triangles/Quads/Isolines/OutputVertices),
+                // and Geometry (Invocations/Input*/Output*) execution modes
+                if (ops_q[1] <= 32'd5 || ops_q[1] == 32'd7 || ops_q[1] == 32'd10 ||
+                    ops_q[1] == 32'd12 || ops_q[1] == 32'd14 ||
+                    ops_q[1] == 32'd15 || ops_q[1] == 32'd16 ||
+                    (ops_q[1] >= 32'd19 && ops_q[1] <= 32'd29)) begin
                   at_q <= at_q + wc_q; st_q <= S_IW;
                 end else if (ops_q[1] != 17) begin
                   fl_code_q <= APU_SH_FAULT_EXECMODE;
@@ -2037,8 +2059,10 @@ module g6lc_apu_shmod
               end
               19,20,21,22: begin
                 if (ph_q == 0) begin
-                  if ((opc_q == 21 && !(ops_q[1] == 32'd8 || ops_q[1] == 32'd16 || ops_q[1] == 32'd32)) ||
-                      (opc_q == 22 && !(ops_q[1] == 32'd16 || ops_q[1] == 32'd32))) begin
+                  if ((opc_q == 21 && !(ops_q[1] == 32'd8 || ops_q[1] == 32'd16 ||
+                                        ops_q[1] == 32'd32 || ops_q[1] == 32'd64)) ||
+                      (opc_q == 22 && !(ops_q[1] == 32'd16 || ops_q[1] == 32'd32 ||
+                                        ops_q[1] == 32'd64))) begin
                     fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
                     fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                   end else ph_q <= 1;
@@ -2445,12 +2469,27 @@ module g6lc_apu_shmod
                       // vfl_q gets {2'b0, DROP, REC}
                       unique case ({em_q == APU_SH_EM_FRAGMENT,
                                    ops_q[2][3:0]})
-                        // Vertex Input: builtins 42/43 keep f_bi;
-                        // Location l -> record offset 16*l
+                        // Vertex/TCS/TES/GS Input
                         {1'b0, APU_SH_SC_INPUT}: begin
                           if (vrb_has_bi) begin
                             if (vrb_bi != APU_SH_BI_VERTEXINDEX &&
-                                vrb_bi != APU_SH_BI_INSTANCEINDEX) begin
+                                vrb_bi != APU_SH_BI_INSTANCEINDEX &&
+                                vrb_bi != APU_SH_BI_PRIMITIVEID &&
+                                vrb_bi != APU_SH_BI_INVOCATIONID &&
+                                vrb_bi != APU_SH_BI_PATCHVERTICES &&
+                                vrb_bi != APU_SH_BI_TESSCOORD &&
+                                vrb_bi != APU_SH_BI_TESSLEVELOUTER &&
+                                vrb_bi != APU_SH_BI_TESSLEVELINNER &&
+                                vrb_bi != APU_SH_BI_POSITION &&
+                                vrb_bi != APU_SH_BI_POINTSIZE &&
+                                vrb_bi != APU_SH_BI_CLIPDIST &&
+                                vrb_bi != APU_SH_BI_CULLDIST &&
+                                vrb_bi != APU_SH_BI_LAYER &&
+                                vrb_bi != APU_SH_BI_VIEWPORTINDEX &&
+                                vrb_bi != APU_SH_BI_BASEVERTEX &&
+                                vrb_bi != APU_SH_BI_BASEINSTANCE &&
+                                vrb_bi != APU_SH_BI_DRAWINDEX &&
+                                vrb_bi != APU_SH_BI_VIEWINDEX) begin
                               fl_code_q <= APU_SH_FAULT_VAR;
                               fl_opc_q <= opc_q; fl_word_q <= at_q;
                               fail_q <= 1'b1; st_q <= S_DONE;
@@ -2465,12 +2504,14 @@ module g6lc_apu_shmod
                             in_mask_q[vrb_loc[2:0]] <= 1'b1;
                           end
                         end
-                        // Vertex Output: Position/gl_PerVertex -> slot
-                        // 0; PointSize/Clip/Cull -> dropped; Location l
-                        // -> 16*(1+l)
+                        // Vertex/TCS/TES/GS Output: Position/Layer/ViewportIndex/TessLevel
                         {1'b0, APU_SH_SC_OUTPUT}: begin
                           if (vrb_has_bi) begin
-                            if (vrb_bi == APU_SH_BI_POSITION)
+                            if (vrb_bi == APU_SH_BI_POSITION ||
+                                vrb_bi == APU_SH_BI_LAYER ||
+                                vrb_bi == APU_SH_BI_VIEWPORTINDEX ||
+                                vrb_bi == APU_SH_BI_TESSLEVELOUTER ||
+                                vrb_bi == APU_SH_BI_TESSLEVELINNER)
                               vfl_q <= APU_SH_VF_REC;
                             else if (vrb_bi == APU_SH_BI_POINTSIZE ||
                                      vrb_bi == APU_SH_BI_CLIPDIST ||
@@ -2499,15 +2540,23 @@ module g6lc_apu_shmod
                             fail_q <= 1'b1; st_q <= S_DONE;
                           end
                         end
-                        // Fragment Input: FragCoord -> slot 0;
-                        // FrontFacing/HelperInvocation keep f_bi;
-                        // Location l -> 16*(1+l)
+                        // Fragment Input: FragCoord -> slot 0; FrontFacing/Helper/
+                        // BaryCoord/Layer/ViewportIndex/PrimitiveId/Sample* keep f_bi
                         {1'b1, APU_SH_SC_INPUT}: begin
                           if (vrb_has_bi) begin
                             if (vrb_bi == APU_SH_BI_FRAGCOORD)
                               vfl_q <= APU_SH_VF_REC;
                             else if (vrb_bi != APU_SH_BI_FRONTFACING &&
-                                     vrb_bi != APU_SH_BI_HELPER) begin
+                                     vrb_bi != APU_SH_BI_HELPER &&
+                                     vrb_bi != APU_SH_BI_PRIMITIVEID &&
+                                     vrb_bi != APU_SH_BI_LAYER &&
+                                     vrb_bi != APU_SH_BI_VIEWPORTINDEX &&
+                                     vrb_bi != APU_SH_BI_SAMPLEID &&
+                                     vrb_bi != APU_SH_BI_SAMPLEPOS &&
+                                     vrb_bi != APU_SH_BI_SAMPLEMASK &&
+                                     vrb_bi != APU_SH_BI_VIEWINDEX &&
+                                     vrb_bi != APU_SH_BI_BARYCOORD &&
+                                     vrb_bi != APU_SH_BI_BARYCOORDNP) begin
                               fl_code_q <= APU_SH_FAULT_VAR;
                               fl_opc_q <= opc_q; fl_word_q <= at_q;
                               fail_q <= 1'b1; st_q <= S_DONE;
@@ -2522,16 +2571,17 @@ module g6lc_apu_shmod
                             in_mask_q[vrb_loc[2:0]] <= 1'b1;
                           end
                         end
-                        // Fragment Output: Location l -> 16*l;
-                        // G3a-i: builtin 22 (FragDepth) -> slot-8
-                        // word0 of the record and arms the FS late-Z
-                        // flags; other builtins still rejected
+                        // Fragment Output: Location l -> 16*l; FragDepth -> slot 8 w0;
+                        // SampleMask -> slot 8 w2
                         default: begin
                           if (vrb_has_bi) begin
                             if (vrb_bi == APU_SH_BI_FRAGDEPTH) begin
                               voff_q <= 16'(APU_SH_FSOUT_BI * 16);
                               vfl_q  <= APU_SH_VF_REC;
                               fs_fdepth_q <= 1'b1;
+                            end else if (vrb_bi == APU_SH_BI_SAMPLEMASK) begin
+                              voff_q <= 16'(APU_SH_FSOUT_BI * 16 + 8);
+                              vfl_q  <= APU_SH_VF_REC;
                               fs_late_q   <= 1'b1;
                             end else begin
                               fl_code_q <= APU_SH_FAULT_VAR;

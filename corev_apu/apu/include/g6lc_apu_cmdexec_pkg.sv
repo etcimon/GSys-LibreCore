@@ -73,19 +73,22 @@ package g6lc_apu_cmdexec_pkg;
   // are the operand's effective extent (min(buffer.size, mem.size-off)).
   // The U64 operands (copy regions, dstOffset/size, update data) ride
   // the cmdrec payload arena; the engine replays them via PAYREAD.
-  typedef enum logic [2:0] {
-    APU_XFER_OP_COPY   = 3'd0,
-    APU_XFER_OP_FILL   = 3'd1,
-    APU_XFER_OP_UPDATE = 3'd2,
+  typedef enum logic [3:0] {
+    APU_XFER_OP_COPY    = 4'd0,
+    APU_XFER_OP_FILL    = 4'd1,
+    APU_XFER_OP_UPDATE  = 4'd2,
     // §12.3 C/5b: image-class records — BufferToImage, ImageToBuffer,
     // CopyImage (two image operands), ClearColorImage
-    APU_XFER_OP_B2I    = 3'd3,
-    APU_XFER_OP_I2B    = 3'd4,
-    APU_XFER_OP_I2I    = 3'd5,
-    APU_XFER_OP_CLEARI = 3'd6,
+    APU_XFER_OP_B2I     = 4'd3,
+    APU_XFER_OP_I2B     = 4'd4,
+    APU_XFER_OP_I2I     = 4'd5,
+    APU_XFER_OP_CLEARI  = 4'd6,
     // T1: vkCmdBlitImage — 20-word VkImageBlit regions; an unscaled,
     // unflipped region runs as I2I, anything else is refused
-    APU_XFER_OP_BLIT   = 3'd7
+    APU_XFER_OP_BLIT    = 4'd7,
+    // MSAA resolve (vkCmdResolveImage / vkCmdResolveImage2): 17-word
+    // VkImageResolve regions — box-averages samples into 1x dst
+    APU_XFER_OP_RESOLVE = 4'd8
   } apu_xfer_op_e;
 
   // §12.3 C/5b: resolved image operand — the image object's layout
@@ -142,6 +145,8 @@ package g6lc_apu_cmdexec_pkg;
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_COPY_IMAGE_TO_BUFFER_2_EXT),
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_COPY_IMAGE_EXT),
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_COPY_IMAGE_2_EXT),
+      32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT),
+      32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_2_EXT),
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_BLIT_IMAGE_EXT),
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_BLIT_IMAGE_2_EXT),
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_CLEAR_COLOR_IMAGE_EXT),

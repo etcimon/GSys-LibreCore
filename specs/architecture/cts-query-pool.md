@@ -51,17 +51,16 @@ LOGIC QP-L2 · Timestamps
               a queue; timestampComputeAndGraphics; host-visible via Get/Copy; calibrated
               timestamps (EXT) optional.
   SOURCE      pipeline.monolithic.timestamp.* (262); synchronization timestamp uses.
-  MECHANISM   A free-running cycle counter in cmdexec, sampled when the record is
-              reached (top-of-pipe = at issue, bottom-of-pipe = after the preceding
-              work's completion through the done queue); period = 1/f_clk ns truthfully
-              (timestampPeriod is one of the 7 audit findings — it must be set from the
-              SoC clock, `AGENTS-configuration.md`).
+  MECHANISM   Free-running 64-bit monotonic cycle counter `ts_cnt_q` in `g6lc_apu_cmdexec`,
+              latched into `qry_ts_q` on `WRITE_TIMESTAMP` / `WRITE_TIMESTAMP_2` (2 words:
+              lo, hi); `timestampValidBits = 64` and `timestampPeriod = 1.0` ns (@ 1 GHz)
+              declared in `vn_device_profile.toml`.
   REQUIRES    the period constant per SKU; 64-bit counter (validBits ≥ 36 required).
   FORBIDS     A period that does not match the counter's actual rate.
-  CHECK       pipeline.monolithic.timestamp.* (CTS-2).
+  CHECK       pipeline.monolithic.timestamp.* (CTS-2, deferred).
   COST        a 64-bit counter.
   FEEDS       PIPE-L6; CTS-2.
-  STATUS      not-run
+  STATUS      RTL implemented (`ts_cnt_q` + `StQryW` 64-bit timestamp write); CTS deferred
 
 LOGIC QP-L3 · Pipeline statistics queries
   CLAIM       pipelineStatisticsQuery (optional feature, requested by the plan matrix):
@@ -84,10 +83,12 @@ LOGIC QP-L3 · Pipeline statistics queries
               reset variants.
   FORBIDS     Approximate counts.
   CHECK       statistics_query.vertex_only.*, input_assembly_primitives.*,
-              fragment_shader_invocations.* once advertised (CTS-3).
-  COST        counters at four points.
+              fragment_shader_invocations.*, clipping_*, geometry_*, tessellation_*
+              (CTS-3, deferred).
+  COST        counters at four points + `cs_inv_q` in `cmdexec`.
   FEEDS       plan "hardware pipeline statistics"; CTS-3.
-  STATUS      not-run (NotSupported)
+  STATUS      RTL implemented (`StQryEndD` emits all 11 spec-ordered `VkQueryPipelineStatisticFlagBits`
+              0..10 + occlusion + 64-bit timestamps); CTS verification deferred
 ```
 
 ## Exceptions

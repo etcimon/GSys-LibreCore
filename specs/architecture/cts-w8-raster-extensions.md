@@ -79,11 +79,14 @@ LOGIC BARY-L1 · Shader barycentrics and per-vertex attribute access
               per-vertex record access from FS waves (a third pointer in the FS dispatch).
   FORBIDS     Recomputing barycentrics in the shader from gl_FragCoord (precision and
               clipping differ).
-  CHECK       data.provoking_first.* then weights.* (CTS-4).
+  CHECK       data.provoking_first.* then weights.* (CTS-4, deferred); static check:
+              `spirv_scan` + `g6lc_apu_shmod` admit Cap `5284`, Dec `PerVertexKHR`(5285),
+              BuiltIns `BaryCoordKHR`(5286)/`BaryCoordNoPerspKHR`(5287).
   COST        two more interpolated slots; per-vertex record reads per fragment (bandwidth
               — cache per primitive).
   FEEDS       UE (Nanite-style visibility buffer resolve uses barycentrics), CTS-4.
-  STATUS      not-run (NotSupported)
+  STATUS      RTL/scanner/profile implemented (`g6lc_apu_rast` `S_F_LE0` barycentrics +
+              `S_F_LSET` `PerVertexKHR` raw bypass + `shmod`/`shwave` builtins); CTS deferred
 
 LOGIC FSI-L1 · Fragment shader interlock
   CLAIM       Between beginInvocationInterlock/endInvocationInterlock, fragment

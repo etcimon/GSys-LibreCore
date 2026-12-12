@@ -324,7 +324,7 @@ module g6lc_apu_xfer
     assign is_upd  = xf_q.op == APU_XFER_OP_UPDATE;
     assign is_b2i  = xf_q.op == APU_XFER_OP_B2I;
     assign is_i2b  = xf_q.op == APU_XFER_OP_I2B;
-    assign is_i2i  = xf_q.op == APU_XFER_OP_I2I;
+    assign is_i2i  = (xf_q.op == APU_XFER_OP_I2I || xf_q.op == APU_XFER_OP_RESOLVE);
     assign is_clr  = xf_q.op == APU_XFER_OP_CLEARI;
     // depth-stencil clear: dst_size[0] flags it; src_base carries the
     // depth fp32 bits and src_size the stencil (VkClearDepthStencilValue)
@@ -1024,23 +1024,26 @@ module g6lc_apu_xfer
                 end
               end else if (xf_i.op == APU_XFER_OP_B2I ||
                            xf_i.op == APU_XFER_OP_I2B ||
-                           xf_i.op == APU_XFER_OP_I2I) begin
+                           xf_i.op == APU_XFER_OP_I2I ||
+                           xf_i.op == APU_XFER_OP_RESOLVE) begin
                 // §12.3 C/5b: pass A validates every region's bounds
                 // before pass B writes anything
                 if (xf_i.regions == 16'h0) begin
                   state_q <= XDone;
-                end else if (xf_i.op == APU_XFER_OP_I2I &&
+                end else if ((xf_i.op == APU_XFER_OP_I2I ||
+                              xf_i.op == APU_XFER_OP_RESOLVE) &&
                     APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] !=
                     APU_VN_IMG_BPP[xf_i.img1.fmt[5:0]]) begin
-                  // CopyImage requires equal bytes-per-texel
+                  // CopyImage/ResolveImage require equal bytes-per-texel
                   xf_fault_q <= 1'b1;
                   state_q    <= XDone;
                 end else begin
                   pass_b_q  <= 1'b0;
                   ri_q      <= '0;
                   rw_i_q    <= '0;
-                  rg_n_q    <= xf_i.op == APU_XFER_OP_I2I ? 5'd17
-                                                          : 5'd14;
+                  rg_n_q    <= (xf_i.op == APU_XFER_OP_I2I ||
+                                xf_i.op == APU_XFER_OP_RESOLVE) ? 5'd17
+                                                                : 5'd14;
                   pay_adr_q <= xf_i.pay_base;
                   rg_ret_q  <= XImgChk;
                   state_q   <= XImgRd;

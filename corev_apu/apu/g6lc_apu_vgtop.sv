@@ -159,9 +159,13 @@ module g6lc_apu_vgtop
   // R3 record store: rasteriser record/clip carve aperture (dom=1)
   // base + valid, forwarded by vgsys to apmem.rec_base_i/rec_en_i.
   output logic [31:0]     scratch_base_o,
-  output logic            scratch_valid_o
+  output logic            scratch_valid_o,
+  // Display / windowing scanout separation-of-concerns outputs
+  output apu_vg_scanout_t scanout_o,
+  output logic            scanout_flush_o
 );
   if (!Enable) begin : gen_off
+    assign scanout_o = '0; assign scanout_flush_o = 1'b0;
     assign chain_ready_o = 1'b0;
     assign cpl_valid_o = 1'b0; assign cpl_len_o = '0;
     assign mem_fault_o = 1'b0;
@@ -262,7 +266,11 @@ module g6lc_apu_vgtop
     // (drain_idle is driven after the sh/xfer declarations below)
     logic         vc_hold, ex_idle, drain_idle;
 
-    g6lc_apu_vgctl #(.Enable(1'b1)) i_ctl (
+    g6lc_apu_vgctl #(
+      .Enable(1'b1),
+      .NumCapsets(ApuCfg.NumCapsets),
+      .NumScanouts(ApuCfg.NumScanouts)
+    ) i_ctl (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .chain_valid_i(chain_valid_i), .chain_ready_o(chain_ready_o),
       .chain_n_i(chain_n_i), .chain_desc_i(chain_desc_i),
@@ -302,7 +310,8 @@ module g6lc_apu_vgtop
       .hold_o(vc_hold), .drain_idle_i(drain_idle),
       .busy_o(vc_busy), .done_o(vc_done), .used_len_o(vc_used_len),
       .fence_done_o(fence_pulse_o), .fence_id_o(fence_id_o),
-      .fence_ring_o(fence_ring_o));
+      .fence_ring_o(fence_ring_o),
+      .scanout_o(scanout_o), .scanout_flush_o(scanout_flush_o));
 
     // ---- vnpump --------------------------------------------------------------
     logic        vp_busy, vp_xs_active;

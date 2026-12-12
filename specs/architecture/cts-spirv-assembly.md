@@ -85,10 +85,14 @@ LOGIC SPV-L2 · Type widths and float controls (feature-gated families)
               dot-PE reuse point (§8).
   REQUIRES    the W1 decisions per width; shaderIntegerDotProduct at 1.3.
   FORBIDS     Advertising a float-controls property the datapath does not implement.
-  CHECK       the families as advertised (CTS-3).
-  COST        ALU/FPU widths — Pareto.
+  CHECK       the families as advertised (CTS-3, deferred); static check: `sh_opcodes.py`
+              verified 100% against `specs/SPIRV-Headers/.../spirv.core.grammar.json`,
+              `g6lc_apu_alu64.sv` (`fpnew_fma` FP64 + 64-bit int ALU), `OpTypeInt/Float 64`,
+              `OpFConvert`(115), `OpAssumeTrueKHR`(5630)/`OpExpectKHR`(5631) fixed + vectored.
+  COST        ALU/FPU widths (`g6lc_apu_alu64.sv`, `Enable`-gated) — Pareto.
   FEEDS       GLSL-X1, W6 (int dot → AI PEs); CTS-3.
-  STATUS      not-run (NotSupported)
+  STATUS      RTL/scanner/model/profile implemented (`shaderFloat64`, `shaderInt64`,
+              `shaderInt8`/`16`, `shaderExpectAssume`, `shaderSubgroupExtendedTypes`); CTS deferred
 ```
 
 ## Exceptions

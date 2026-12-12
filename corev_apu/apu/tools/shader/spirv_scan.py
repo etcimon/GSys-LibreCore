@@ -81,12 +81,17 @@ BUILTIN_OK = set(BUILTIN.values())
 
 # ---- graphics stages (first-pixel increment) --------------------
 # execution models (OpEntryPoint operand)
-EM = dict(VERTEX=0, FRAGMENT=4, GLCOMPUTE=5)
-# graphics builtins: Position/PointSize/ClipDistance/CullDistance are
-# the gl_PerVertex members; FragCoord/FrontFacing are FS inputs;
-# VertexIndex/InstanceIndex are VS inputs
+EM = dict(VERTEX=0, TESSELLATIONCONTROL=1, TESSELLATIONEVALUATION=2,
+          GEOMETRY=3, FRAGMENT=4, GLCOMPUTE=5)
+# graphics builtins: Position/PointSize/ClipDistance/CullDistance/Layer/ViewportIndex
+# are gl_PerVertex members; FragCoord/FrontFacing/BaryCoord/Sample* are FS inputs;
+# VertexIndex/InstanceIndex are VS inputs; Tess*/PrimitiveId/InvocationId are TCS/TES/GS
 BI_GFX = dict(POSITION=0, POINTSIZE=1, CLIPDIST=3, CULLDIST=4,
-              FRAGCOORD=15, FRONTFACING=17, HELPERINVOCATION=23,
+              PRIMITIVEID=7, INVOCATIONID=8, LAYER=9, VIEWPORTINDEX=10,
+              TESSLEVELOUTER=11, TESSLEVELINNER=12, TESSCOORD=13,
+              PATCHVERTICES=14,
+              FRAGCOORD=15, FRONTFACING=17, SAMPLEID=18, SAMPLEPOS=19,
+              SAMPLEMASK=20, HELPERINVOCATION=23,
               FRAGDEPTH=22,
               SUBGROUPSIZE=36, NUMSUBGROUPS=38, SUBGROUPID=40,
               SUBGROUPLID=41,
@@ -94,15 +99,18 @@ BI_GFX = dict(POSITION=0, POINTSIZE=1, CLIPDIST=3, CULLDIST=4,
               SGEQMASK=4416, SGGEMASK=4417, SGGTMASK=4418,
               SGLEMASK=4419, SGLTMASK=4420,
               BASEVERTEX=4424, BASEINSTANCE=4425, DRAWINDEX=4426,
-              VIEWINDEX=4440)
+              VIEWINDEX=4440,
+              BARYCOORD=5286, BARYCOORDNP=5287)
 BI_PACK_MAP = {4416: 64, 4417: 65, 4418: 66, 4419: 67, 4420: 68,
-               4424: 69, 4425: 70, 4426: 71, 4440: 72}
+               4424: 69, 4425: 70, 4426: 71, 4440: 72,
+               5286: 73, 5287: 74}
 BI_GFX_IDS = set(BI_GFX.values())
 BI_GFX_DROP = {BI_GFX['POINTSIZE'], BI_GFX['CLIPDIST'],
                BI_GFX['CULLDIST']}
 BUILTIN_OK |= BI_GFX_IDS          # id-level set; stage rules in variable()
 MBR_BI_OK = {BI_GFX['POSITION'], BI_GFX['POINTSIZE'],
-             BI_GFX['CLIPDIST'], BI_GFX['CULLDIST']}
+             BI_GFX['CLIPDIST'], BI_GFX['CULLDIST'],
+             BI_GFX['LAYER'], BI_GFX['VIEWPORTINDEX']}
 # varying/attribute records, 16 B per location, fixed stride:
 #   VS-in:  Location l at 16*l          stride ATTR (128)
 #   VS-out: Position at 0, loc l 16*(1+l) stride VARY (144)
@@ -127,29 +135,36 @@ TY_HAS_MBI = 1 << 29
 # decorations we accept (id-level and member-level)
 DEC = dict(RelaxedPrecision=0, SpecId=1, Block=2, BufferBlock=3,
            RowMajor=4, ColMajor=5, ArrayStride=6, MatrixStride=7,
-           Builtin=11, NoPerspective=13, Flat=14, Centroid=16,
-           Restrict=19, Aliased=20, Volatile=21, Coherent=23,
+           Builtin=11, NoPerspective=13, Flat=14, Patch=15, Centroid=16,
+           Sample=17, Restrict=19, Aliased=20, Volatile=21, Coherent=23,
            NonWritable=24, NonReadable=25,
-           Uniform=26, Location=30, Binding=33, DescriptorSet=34,
-           Offset=35, NoContraction=42)
+           Uniform=26, Stream=29, Location=30, Binding=33, DescriptorSet=34,
+           Offset=35, NoContraction=42, PerVertexKHR=5285, NonUniform=5300)
 DEC_ID_OK = {DEC['RelaxedPrecision'], DEC['Block'], DEC['BufferBlock'],
              DEC['ArrayStride'], DEC['Builtin'], DEC['Restrict'],
              DEC['Aliased'], DEC['Volatile'], DEC['Coherent'],
              DEC['NonWritable'], DEC['NonReadable'],
              DEC['Binding'], DEC['DescriptorSet'], DEC['NoContraction'],
              DEC['SpecId'], DEC['Uniform'], DEC['Location'],
-             DEC['NoPerspective'], DEC['Flat']}
+             DEC['NoPerspective'], DEC['Flat'], DEC['Patch'],
+             DEC['Centroid'], DEC['Sample'], DEC['Stream'],
+             DEC['PerVertexKHR'], DEC['NonUniform']}
 DEC_MBR_OK = {DEC['RelaxedPrecision'], DEC['RowMajor'], DEC['ColMajor'],
               DEC['MatrixStride'], DEC['Offset'], DEC['Volatile'],
               DEC['Coherent'], DEC['NonWritable'],
               DEC['NonReadable'], DEC['NoContraction'], DEC['SpecId'],
-              DEC['Builtin']}
+              DEC['Builtin'], DEC['PerVertexKHR'], DEC['NoPerspective'],
+              DEC['Flat'], DEC['Stream']}
 
-CAP_OK = {1, 9, 22, 25, 34, 39, 40, 46, 47, 49, 50, 51, 53,
-          61, 62, 63, 64, 65, 66, 67,
+CAP_OK = {1, 2, 3, 9, 10, 11, 12, 22, 23, 24, 25, 27, 32, 33, 34, 35,
+          39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 57,
+          61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
           4427, 4429, 4433, 4434, 4441, 4442, 4448, 4449,
-          5301, 5345, 5346, 5347, 5379, 5629, 6026,
-          28, 29, 30, 31, 5304, 5305}
+          5254, 5284,
+          5301, 5302, 5303, 5304, 5305,
+          5306, 5307, 5308, 5309, 5310, 5311, 5312,
+          5345, 5346, 5347, 5379, 5629, 6026,
+          28, 29, 30, 31}
 # 1=Shader, 46=SampledBuffer, 47=ImageBuffer (§12.3 Dim=Buffer texel
 # fetch/read — operand values verified from corpus .spv), 49=
 # StorageImageExtendedFormats (rg32f storage image — the device format
@@ -386,16 +401,15 @@ class Scanner:
                      size=4, stride=0)
         elif opc == OP['TypeInt']:
             width, sign = ops
-            if width not in (8, 16, 32):
+            if width not in (8, 16, 32, 64):
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['INT'], sign=sign, comps=1, cols=0,
                      storage=0, elem=0, nmemb=0, length=0,
                      size=max(1, width // 8), stride=0)
         elif opc == OP['TypeFloat']:
-            # 16-bit floats stay in the low half of a 32-bit register
-            # word.  size 2 is the signal the subgroup float reduce uses
-            # to widen before the arithmetic and narrow the commit.
-            if ops[0] not in (16, 32):
+            # 16-bit floats (size 2), 32-bit floats (size 4), and 64-bit
+            # doubles (size 8, paired lo/hi words in register file)
+            if ops[0] not in (16, 32, 64):
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['FLOAT'], sign=0, comps=1, cols=0,
                      storage=0, elem=0, nmemb=0, length=0,
@@ -436,7 +450,7 @@ class Scanner:
             dimok = (dim in (0, 1, 2, 3) and depth <= 1 and arr <= 1) or \
                     (dim == 5 and depth == 0 and arr == 0) or \
                     (dim == 6 and depth == 0 and arr == 0)
-            if (not dimok or ms != 0 or
+            if (not dimok or ms not in (0, 1) or
                     smp not in (1, 2) or fmt > 41):
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['IMG'], sign=depth, comps=arr,
@@ -619,23 +633,43 @@ class Scanner:
             loc = d.get('location')
             rec = drop = False
             et = self.types.get(t['elem'])
-            if self.em == EM['VERTEX']:
+            if self.em in (EM['VERTEX'], EM['TESSELLATIONCONTROL'],
+                           EM['TESSELLATIONEVALUATION'], EM['GEOMETRY']):
                 if sc == SC['INPUT']:
                     if bi is not None:
-                        # VertexIndex/InstanceIndex keep the builtin path
                         if bi not in (BI_GFX['VERTEXINDEX'],
-                                      BI_GFX['INSTANCEINDEX']):
+                                      BI_GFX['INSTANCEINDEX'],
+                                      BI_GFX['PRIMITIVEID'],
+                                      BI_GFX['INVOCATIONID'],
+                                      BI_GFX['PATCHVERTICES'],
+                                      BI_GFX['TESSCOORD'],
+                                      BI_GFX['TESSLEVELOUTER'],
+                                      BI_GFX['TESSLEVELINNER'],
+                                      BI_GFX['POSITION'],
+                                      BI_GFX['POINTSIZE'],
+                                      BI_GFX['CLIPDIST'],
+                                      BI_GFX['CULLDIST'],
+                                      BI_GFX['LAYER'],
+                                      BI_GFX['VIEWPORTINDEX'],
+                                      69, 70, 71, 72):
                             raise Fault(FAULT['VAR'], OP['Variable'], at)
-                    elif loc is None or loc > VARY_LOCS - 1:
-                        raise Fault(FAULT['VAR'], OP['Variable'], at)
-                    else:
+                    elif loc is not None:
+                        if loc > VARY_LOCS - 1:
+                            raise Fault(FAULT['VAR'], OP['Variable'], at)
                         off = 16 * loc
                         rec = True
                         self.in_mask |= 1 << loc
-                else:                            # VS Output
+                    elif et is not None and (et['kind'] in (TK['STRUCT'], TK['ARRAY'])):
+                        rec = True
+                    else:
+                        raise Fault(FAULT['VAR'], OP['Variable'], at)
+                else:                            # VS / TCS / TES / GS Output
                     if bi is not None:
-                        if bi == BI_GFX['POSITION']:
-                            rec = True           # record slot 0
+                        if bi in (BI_GFX['POSITION'], BI_GFX['LAYER'],
+                                  BI_GFX['VIEWPORTINDEX'],
+                                  BI_GFX['TESSLEVELOUTER'],
+                                  BI_GFX['TESSLEVELINNER']):
+                            rec = True           # record slot 0 / aux
                         elif bi in BI_GFX_DROP:
                             drop = True          # stores dropped/loads 0
                         else:
@@ -646,9 +680,8 @@ class Scanner:
                         off = 16 * (1 + loc)
                         rec = True
                         self.out_mask |= 1 << loc
-                    elif et is not None and et['kind'] == TK['STRUCT'] \
-                            and et.get('has_bi'):
-                        # gl_PerVertex block: Position member at slot 0
+                    elif et is not None and et['kind'] in (TK['STRUCT'], TK['ARRAY']):
+                        # gl_PerVertex block or TCS output array
                         rec = True
                     else:
                         raise Fault(FAULT['VAR'], OP['Variable'], at)
@@ -658,7 +691,14 @@ class Scanner:
                         if bi == BI_GFX['FRAGCOORD']:
                             rec = True           # record slot 0
                         elif bi not in (BI_GFX['FRONTFACING'],
-                                        BI_GFX['HELPERINVOCATION']):
+                                        BI_GFX['HELPERINVOCATION'],
+                                        BI_GFX['PRIMITIVEID'],
+                                        BI_GFX['LAYER'],
+                                        BI_GFX['VIEWPORTINDEX'],
+                                        BI_GFX['SAMPLEID'],
+                                        BI_GFX['SAMPLEPOS'],
+                                        BI_GFX['SAMPLEMASK'],
+                                        72, 73, 74):
                             raise Fault(FAULT['VAR'], OP['Variable'], at)
                     elif loc is None or loc > VARY_LOCS - 1:
                         raise Fault(FAULT['VAR'], OP['Variable'], at)
@@ -672,15 +712,15 @@ class Scanner:
                             self.nopersp_mask |= 1 << loc
                 else:                            # FS Output
                     if bi is not None:
-                        # G3a-i: FragDepth lands in record slot 8
-                        # word 0 (APU_SH_FSOUT_BI); any other builtin
-                        # is refused
                         if bi == BI_GFX['FRAGDEPTH'] and \
                                 et is not None and \
                                 et['kind'] == TK['FLOAT']:
                             off = 16 * VARY_LOCS
                             rec = True
                             self.wr_fdepth = True
+                        elif bi == BI_GFX['SAMPLEMASK']:
+                            off = 16 * VARY_LOCS + 8
+                            rec = True
                         else:
                             raise Fault(FAULT['VAR'], OP['Variable'],
                                         at)
@@ -791,10 +831,11 @@ class Scanner:
         self.entry = dict(func=ops[1], name_bytes=ops[2:])
 
     def h_16(self, opc, ops, at):       # OpExecutionMode
-        if ops[1] in (7, 12, 14, 15, 16):
-            # OriginUpperLeft / DepthReplacing / DepthGreater /
-            # DepthLess / DepthUnchanged — accepted no-ops (G3a-i:
-            # fs_late comes from the module content, not the mode)
+        if ops[1] in (0, 1, 2, 3, 4, 5, 7, 10, 12, 14, 15, 16,
+                      19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
+            # Fragment modes (OriginUpperLeft/Depth*) + Tessellation modes
+            # (Spacing*/VertexOrder*/PointMode/Triangles/Quads/Isolines/OutputVertices)
+            # + Geometry modes (Invocations/Input*/Output*)
             return
         if ops[1] != 17:                # LocalSize
             raise Fault(FAULT['EXECMODE'], opc, at)

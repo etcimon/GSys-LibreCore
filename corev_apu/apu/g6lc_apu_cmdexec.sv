@@ -380,8 +380,15 @@ module g6lc_apu_cmdexec
     logic [2:0]          qry_ti_q;      // chosen open-table index (0..QRY_OPEN-1)
     logic [31:0]         qry_bp_q;      // pending begin pool handle
     logic [15:0]         qry_bi_q;      // pending begin query index
-    // slot-order counter deltas packed at End (post-drain)
-    logic [3:0][31:0]    qry_cd_q;
+    // slot-order counter deltas packed at End (post-drain) — 11 Vulkan
+    // pipeline-statistics bits + occlusion/primitives-generated
+    logic [11:0][31:0]   qry_cd_q;
+    // Free-running 64-bit monotonic timestamp counter (timestampPeriod=1ns @1GHz)
+    logic [63:0]         ts_cnt_q;
+    logic [63:0]         qry_ts_q;
+    // Compute shader invocation counter (for pipelineStatistics bit 10)
+    logic [31:0]         cs_inv_q;
+    logic [QRY_OPEN-1:0][31:0] qry_cs_snap_q;
     // combinational open-table search for the pending {pool,index}:
     // open_hit = matching entry or QRY_OPEN; free_hit = first invalid
     logic [3:0]          qry_open_hit;
@@ -561,6 +568,13 @@ module g6lc_apu_cmdexec
     logic [2:0]          dyn_sbf_q, dyn_sbp_q, dyn_sbd_q, dyn_sbc_q;
     logic [7:0]          dyn_stip_fac_q;
     logic [15:0]         dyn_stip_pat_q;
+    logic [31:0]         dyn_lw_q;        // vkCmdSetLineWidth f32 (default 1.0f)
+    // Multi-viewport & multi-scissor shadow arrays (up to 16 viewports)
+    logic [15:0][5:0][31:0] vp_arr_q;
+    logic [15:0][3:0][31:0] sc_arr_q;
+    logic [3:0]             vp_cnt_q;
+    logic [3:0]             pay_vp_idx_q;
+    logic [2:0]             pay_vp_sub_q;
     logic [15:0][15:0]   dyn_vb_stride_q;
     logic [15:0]         dyn_vb_stride_v_q;
     logic [31:0]         view_mask_q;     // multiview active viewMask
@@ -776,10 +790,11 @@ module g6lc_apu_cmdexec
                      rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_COPY_IMAGE_TO_BUFFER_2_EXT))
                         ? APU_XFER_OP_I2B :
                     (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_COPY_IMAGE_EXT) ||
-                     rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_COPY_IMAGE_2_EXT) ||
-                     rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT) ||
-                     rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_2_EXT))
+                     rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_COPY_IMAGE_2_EXT))
                         ? APU_XFER_OP_I2I :
+                    (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT) ||
+                     rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_2_EXT))
+                        ? APU_XFER_OP_RESOLVE :
                     (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_BLIT_IMAGE_EXT) ||
                      rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_BLIT_IMAGE_2_EXT))
                         ? APU_XFER_OP_BLIT : APU_XFER_OP_CLEARI,
@@ -1302,11 +1317,12 @@ module g6lc_apu_cmdexec
                                    {28'h0, qry_wsub_q},
                              wdata: (qry_op_q == 3'd0) ? 32'd0 :
                                     (qry_wsub_q == 4'd0) ? 32'd1 :
-                                    (qry_op_q == 3'd3)
+                                    (qry_op_q == 3'd3 && qry_type_q != 8'd2)
                                       ? qry_cd_q[(qry_wsub_q == 4'd0)
-                                          ? 2'd0
-                                          : 2'(qry_wsub_q - 4'd1)]
-                                      : 32'd0,
+                                          ? 4'd0
+                                          : (qry_wsub_q - 4'd1)]
+                                      : (qry_wsub_q == 4'd1)
+                                          ? qry_ts_q[31:0] : qry_ts_q[63:32],
                              default: '0};
         end
         // ---- COPY_QUERY_POOL_RESULTS operand resolve ---------------
@@ -1517,6 +1533,16 @@ module g6lc_apu_cmdexec
         qry_bp_q    <= '0;
         qry_bi_q    <= '0;
         qry_cd_q    <= '0;
+        ts_cnt_q    <= 64'd1;
+        qry_ts_q    <= '0;
+        cs_inv_q    <= '0;
+        qry_cs_snap_q <= '0;
+        dyn_lw_q    <= 32'h3F800000;
+        vp_arr_q    <= '0;
+        sc_arr_q    <= '0;
+        vp_cnt_q    <= 4'd0;
+        pay_vp_idx_q <= 4'd0;
+        pay_vp_sub_q <= 3'd0;
         cp_buf_q    <= '0; cp_first_q <= '0; cp_count_q <= '0;
         cp_flags_q  <= '0; cp_dstoff_q <= '0; cp_stride_q <= '0;
         cp_ms_q     <= '0; cp_mg_q    <= '0; cp_bo_q <= '0;
@@ -1558,6 +1584,8 @@ module g6lc_apu_cmdexec
         pay_ib_q    <= 1'b0; pay_bc_q <= 1'b0; clr_ok_q <= 1'b0;
         pay_ret_q   <= StNextBuf;
       end else begin
+        // Free-running 64-bit monotonic timestamp counter
+        ts_cnt_q <= ts_cnt_q + 64'd1;
         // work completions retire outstanding items.  A non-OK done
         // code (FAULT/BUDGET/UNSUPPORTED) is an EXECUTION-TIME fault:
         // the work item retires with undefined results, the
@@ -1897,9 +1925,27 @@ module g6lc_apu_cmdexec
                 // G1c: BindIndexBuffer's u64 offset — lo word only
                 if (pay_i_q == 7'd0) ib_off_q <= op_cpl_i.rdata;
               end else if (pay_vp_q) begin
-                if (pay_i_q < 7'd6) vp_q[3'(pay_i_q)] <= op_cpl_i.rdata;
+                if (pay_vp_idx_q == 4'd0 && pay_vp_sub_q < 3'd6)
+                  vp_q[pay_vp_sub_q] <= op_cpl_i.rdata;
+                if (pay_vp_sub_q < 3'd6)
+                  vp_arr_q[pay_vp_idx_q][pay_vp_sub_q] <= op_cpl_i.rdata;
+                if (pay_vp_sub_q == 3'd5) begin
+                  pay_vp_sub_q <= 3'd0;
+                  pay_vp_idx_q <= pay_vp_idx_q + 4'd1;
+                end else begin
+                  pay_vp_sub_q <= pay_vp_sub_q + 3'd1;
+                end
               end else if (pay_sc_q) begin
-                if (pay_i_q < 7'd4) sc_q[2'(pay_i_q)] <= op_cpl_i.rdata;
+                if (pay_vp_idx_q == 4'd0 && pay_vp_sub_q < 3'd4)
+                  sc_q[pay_vp_sub_q[1:0]] <= op_cpl_i.rdata;
+                if (pay_vp_sub_q < 3'd4)
+                  sc_arr_q[pay_vp_idx_q][pay_vp_sub_q[1:0]] <= op_cpl_i.rdata;
+                if (pay_vp_sub_q == 3'd3) begin
+                  pay_vp_sub_q <= 3'd0;
+                  pay_vp_idx_q <= pay_vp_idx_q + 4'd1;
+                end else begin
+                  pay_vp_sub_q <= pay_vp_sub_q + 3'd1;
+                end
               end else if (pay_bc_q) begin
                 // G2a: vkCmdSetBlendConstants — four f32 words
                 if (pay_i_q < 7'd4)
@@ -2033,19 +2079,32 @@ module g6lc_apu_cmdexec
                   end
                   APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT,
                   APU_VN_TYPE_VK_CMD_SET_VIEWPORT_WITH_COUNT_EXT: begin
-                    snap_q.vp  <= rec_q.imm[0];
-                    pay_vp_q   <= 1'b1;
-                    pay_ret_q  <= StNextBuf;
-                    pay_i_q    <= '0;
-                    pay_n_q    <= 7'd6;
+                    snap_q.vp    <= rec_q.imm[0];
+                    pay_vp_q     <= 1'b1;
+                    pay_ret_q    <= StNextBuf;
+                    pay_i_q      <= '0;
+                    pay_vp_idx_q <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT))
+                                    ? rec_q.imm[0][3:0] : 4'd0;
+                    pay_vp_sub_q <= 3'd0;
+                    vp_cnt_q     <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT))
+                                    ? ((rec_q.imm[1] > 32'd16) ? 4'd15 : 4'(rec_q.imm[1] - 32'd1))
+                                    : ((rec_q.imm[0] > 32'd16) ? 4'd15 : 4'(rec_q.imm[0] - 32'd1));
+                    pay_n_q      <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT))
+                                    ? ((rec_q.imm[1] > 32'd16) ? 7'd96 : 7'(rec_q.imm[1][4:0] * 6))
+                                    : ((rec_q.imm[0] > 32'd16) ? 7'd96 : 7'(rec_q.imm[0][4:0] * 6));
                   end
                   APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT,
                   APU_VN_TYPE_VK_CMD_SET_SCISSOR_WITH_COUNT_EXT: begin
-                    snap_q.sc  <= rec_q.imm[0];
-                    pay_sc_q   <= 1'b1;
-                    pay_ret_q  <= StNextBuf;
-                    pay_i_q    <= '0;
-                    pay_n_q    <= 7'd4;
+                    snap_q.sc    <= rec_q.imm[0];
+                    pay_sc_q     <= 1'b1;
+                    pay_ret_q    <= StNextBuf;
+                    pay_i_q      <= '0;
+                    pay_vp_idx_q <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT))
+                                    ? rec_q.imm[0][3:0] : 4'd0;
+                    pay_vp_sub_q <= 3'd0;
+                    pay_n_q      <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT))
+                                    ? ((rec_q.imm[1] > 32'd16) ? 7'd64 : 7'(rec_q.imm[1][4:0] * 4))
+                                    : ((rec_q.imm[0] > 32'd16) ? 7'd64 : 7'(rec_q.imm[0][4:0] * 4));
                   end
                   APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_EXT,
                   APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_2_EXT: begin
@@ -2070,7 +2129,9 @@ module g6lc_apu_cmdexec
                     pay_ret_q <= StNextBuf;
                   end
                   // Vulkan 1.0 + 1.3 + 1.4 dynamic state setters
-                  APU_VN_TYPE_VK_CMD_SET_LINE_WIDTH_EXT: ;
+                  APU_VN_TYPE_VK_CMD_SET_LINE_WIDTH_EXT: begin
+                    dyn_lw_q <= rec_q.imm[0];
+                  end
                   APU_VN_TYPE_VK_CMD_SET_DEPTH_BIAS_EXT: begin
                     dyn_dbc_q <= rec_q.imm[0];
                     dyn_dbk_q <= rec_q.imm[1];
@@ -3934,7 +3995,17 @@ module g6lc_apu_cmdexec
                   rd_q.logic_op      <= op_cpl_i.rdata[22:19];
                   // TP5: w25[23] = VS module global-side-effect flag —
                   // gates vertex-shader reuse in the rasteriser
-                  rd_q.vs_sidefx     <= op_cpl_i.rdata[23];
+                  rd_q.vs_sidefx            <= op_cpl_i.rdata[23];
+                  // Vulkan 1.4 extended rasterization bits packed in w25[30:24]
+                  rd_q.depth_clamp_zero_one <= op_cpl_i.rdata[24];
+                  rd_q.depth_clip_neg_one   <= op_cpl_i.rdata[25];
+                  rd_q.msaa_samples         <= (op_cpl_i.rdata[27:26] == 2'd2) ? 3'd4 :
+                                               (op_cpl_i.rdata[27:26] == 2'd1) ? 3'd2 : 3'd1;
+                  rd_q.sample_shading_en    <= op_cpl_i.rdata[28];
+                  rd_q.alpha_to_cov         <= op_cpl_i.rdata[29];
+                  rd_q.alpha_to_one         <= op_cpl_i.rdata[30];
+                  rd_q.sample_mask          <= 32'hFFFF_FFFF;
+                  rd_q.line_width           <= 32'h3F800000;
                   dr_bcdyn_q       <= op_cpl_i.rdata[2];
                   dr_vpsta_q       <= op_cpl_i.rdata[16];
                   dr_scsta_q       <= op_cpl_i.rdata[17];
@@ -4063,10 +4134,21 @@ module g6lc_apu_cmdexec
                 if (dr_dynmask_q[19]) rd_q.rast_discard  <= dyn_rsd_q;
                 if (dr_dynmask_q[20]) rd_q.depth_bias_en <= dyn_dbe_q;
                 if (dr_dynmask_q[21]) rd_q.restart       <= dyn_re_q;
+                if (dr_dynmask_q[2])  rd_q.line_width    <= dyn_lw_q;
                 if (dr_dynmask_q[22]) begin
                   rd_q.stip_en  <= 1'b1;
                   rd_q.stip_fac <= dyn_stip_fac_q;
                   rd_q.stip_pat <= dyn_stip_pat_q;
+                end
+                rd_q.vp_cnt <= vp_cnt_q;
+                for (int v = 0; v < 16; v++) begin
+                  rd_q.vp_arr[v]   <= '{x: vp_arr_q[v][0], y: vp_arr_q[v][1],
+                                        w: vp_arr_q[v][2], h: vp_arr_q[v][3],
+                                        minz: vp_arr_q[v][4], maxz: vp_arr_q[v][5]};
+                  rd_q.sc_x_arr[v] <= sc_arr_q[v][0][15:0];
+                  rd_q.sc_y_arr[v] <= sc_arr_q[v][1][15:0];
+                  rd_q.sc_w_arr[v] <= sc_arr_q[v][2][15:0];
+                  rd_q.sc_h_arr[v] <= sc_arr_q[v][3][15:0];
                 end
                 rd_q.view_idx <= view_cur_q;
                 rd_q.draw_idx <= draw_idx_q;
@@ -4264,7 +4346,7 @@ module g6lc_apu_cmdexec
               end
             end else if (qry_op_q == 3'd1) begin
               // WRITE_TIMESTAMP: timestamp pool, query in range;
-              // honest 0 counter — avail + one counter word
+              // monotonic 64-bit hardware counter (2 words: lo, hi)
               if (ot_cpl_i.entry.aux[7:0] != 8'd2 ||
                   {32'h0, qry_i_q} >= ot_cpl_i.entry.size) begin
                 lost_q  <= 1'b1;
@@ -4276,7 +4358,8 @@ module g6lc_apu_cmdexec
                 qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                 qry_idx_q  <= qry_i_q[15:0];
                 qry_wsub_q <= '0;
-                qry_nc_q   <= 4'd1;
+                qry_ts_q   <= ts_cnt_q;
+                qry_nc_q   <= 4'd2;
                 state_q    <= StQryW;
               end
             end else if (qry_op_q == 3'd2 || qry_op_q == 3'd3) begin
@@ -4301,7 +4384,8 @@ module g6lc_apu_cmdexec
                   qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                   qry_idx_q  <= qry_i_q[15:0];
                   qry_wsub_q <= '0;
-                  qry_nc_q   <= 4'd1;
+                  qry_ts_q   <= ts_cnt_q;
+                  qry_nc_q   <= 4'd2;
                   state_q    <= StQryW;
                 end
               end else if (qry_op_q == 3'd2) begin
@@ -4405,45 +4489,41 @@ module g6lc_apu_cmdexec
           // post-drain BEGIN: latch the drained counter snapshot and
           // publish the open entry — single-cycle, then retire record
           StQryBegS: begin
-            qry_ov_q[qry_ti_q]     <= 1'b1;
-            qry_opool_q[qry_ti_q]  <= qry_bp_q;
-            qry_oidx_q[qry_ti_q]   <= qry_bi_q;
-            qry_osnap_q[qry_ti_q]  <= qry_stat_i;
-            state_q               <= StNextBuf;
+            qry_ov_q[qry_ti_q]      <= 1'b1;
+            qry_opool_q[qry_ti_q]   <= qry_bp_q;
+            qry_oidx_q[qry_ti_q]    <= qry_bi_q;
+            qry_osnap_q[qry_ti_q]   <= qry_stat_i;
+            qry_cs_snap_q[qry_ti_q] <= cs_inv_q;
+            state_q                 <= StNextBuf;
           end
           // post-drain END: difference the drained counters against
           // the stored baseline, pack deltas into the slot-order
-          // counter array (spec-bit order for statistics, occ for
-          // occlusion), then walk avail+counters into the slot
+          // counter array (all 11 VkQueryPipelineStatisticFlagBits in
+          // ascending spec-bit order 0..10, or occlusion/primitives-gen).
           StQryEndD: begin
-            // difference the drained counters against the stored
-            // baseline.  Statistics counters are emitted in ascending
-            // spec-bit order {0,1,2,7}; a counter's slot position is
-            // the count of lower enabled bits, so the indices are
-            // explicit 4-bit sums (concatenation would give the bit
-            // pattern, not the rank, and narrow adds could truncate).
-            // vs_invocations shares the vertex-fetch count.
             qry_cd_q <= '0;
             if (qry_type_q == 8'd0) begin
-              qry_cd_q[2'd0] <= qry_stat_i[95:64] -
+              qry_cd_q[4'd0] <= qry_stat_i[95:64] -
                                 qry_osnap_q[qry_ti_q][95:64];
               qry_nc_q   <= 4'd1;
             end else begin
-              if (qry_stats_q[0])
-                qry_cd_q[2'd0] <= qry_stat_i[31:0] -
-                                  qry_osnap_q[qry_ti_q][31:0];
-              if (qry_stats_q[1])
-                qry_cd_q[2'(qry_stats_q[0])]
-                  <= qry_stat_i[63:32] - qry_osnap_q[qry_ti_q][63:32];
-              if (qry_stats_q[2])
-                qry_cd_q[2'(qry_stats_q[0]) + 2'(qry_stats_q[1])]
-                  <= qry_stat_i[31:0] - qry_osnap_q[qry_ti_q][31:0];
-              if (qry_stats_q[7])
-                qry_cd_q[2'(qry_stats_q[0]) + 2'(qry_stats_q[1]) +
-                         2'(qry_stats_q[2])]
-                  <= qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
-              qry_nc_q <= 4'(qry_stats_q[0]) + 4'(qry_stats_q[1]) +
-                          4'(qry_stats_q[2]) + 4'(qry_stats_q[7]);
+              automatic logic [3:0] k = 4'd0;
+              automatic logic [31:0] d_vtx  = qry_stat_i[31:0]   - qry_osnap_q[qry_ti_q][31:0];
+              automatic logic [31:0] d_prim = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
+              automatic logic [31:0] d_fs   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
+              automatic logic [31:0] d_cs   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
+              if (qry_stats_q[0])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // IA_VERTICES
+              if (qry_stats_q[1])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // IA_PRIMITIVES
+              if (qry_stats_q[2])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // VS_INVOCATIONS
+              if (qry_stats_q[3])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // GS_INVOCATIONS
+              if (qry_stats_q[4])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // GS_PRIMITIVES
+              if (qry_stats_q[5])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // CLIP_INVOCATIONS
+              if (qry_stats_q[6])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // CLIP_PRIMITIVES
+              if (qry_stats_q[7])  begin qry_cd_q[k] <= d_fs;   k = k + 4'd1; end // FS_INVOCATIONS
+              if (qry_stats_q[8])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // TCS_PATCHES
+              if (qry_stats_q[9])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // TES_INVOCATIONS
+              if (qry_stats_q[10]) begin qry_cd_q[k] <= d_cs;   k = k + 4'd1; end // CS_INVOCATIONS
+              qry_nc_q <= k;
             end
             qry_idx_q  <= qry_i_q[15:0];
             qry_wsub_q <= '0;

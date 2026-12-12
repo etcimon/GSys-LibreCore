@@ -891,6 +891,14 @@ module g6lc_apu_rast
     logic [5:0]   nv_q, j_q;
     logic [3:0]   a_q;
     logic [15:0]  lstip_q;                  // Vulkan 1.4 line stipple counter
+    // Vulkan 1.4 wideLines + multiViewport/Layer + MSAA state
+    logic [6:0]   lw_px_q;                  // clamped integer line width [1..64]
+    logic signed [7:0] lw_off_q, lw_lo_q, lw_hi_q;
+    logic         lw_xmaj_q;                // 1 = X-major (expand Y), 0 = Y-major (expand X)
+    logic [15:0]  prim_layer_q;             // active primitive Layer (0..2047)
+    logic [3:0]   prim_vp_q;                // active primitive ViewportIndex (0..15)
+    logic [3:0]   msaa_cov_q;               // per-sample MSAA coverage mask [3:0]
+    logic [1:0]   msaa_s_q;                 // active MSAA sample index (0..3)
     logic [1:0]   i_q;                      // window word cursor
     logic [1:0]   t_q;                      // triangle vertex cursor
     logic signed [31:0] ib_i;               // current vertex index
@@ -1258,16 +1266,56 @@ module g6lc_apu_rast
         f_pi = p_q + 6'(t);
     endfunction
 
-    // ---- G2b clip helpers -------------------------------------------------
+    // ---- G2b + Vulkan 1.4 depthClipControl/depthClampZeroOne clip helpers -
     // 5-bit outcode for clip-space vertex p with guard product gw=4096*w:
-    //   0 near z<0 | 1 far z>w | 2 w<1e-5 | 3 |x|>gw | 4 |y|>gw
+    //   0 near (z<-w when depth_clip_neg_one else z<0) | 1 far z>w
+    //   2 w<1e-5 | 3 |x|>gw | 4 |y|>gw
     function automatic logic [4:0] f_oc(input logic [3:0][31:0] p,
                                         input logic [31:0] gw);
-      f_oc[0] = !dr_q.depth_clamp && f_f32_lt(p[2], 32'h0);
+      logic [31:0] near_lo;
+      near_lo = dr_q.depth_clip_neg_one ? {~p[3][31], p[3][30:0]} : 32'h0;
+      f_oc[0] = !dr_q.depth_clamp && f_f32_lt(p[2], near_lo);
       f_oc[1] = !dr_q.depth_clamp && f_f32_lt(p[3], p[2]);
       f_oc[2] = f_f32_lt(p[3], CLIP_EPS);
       f_oc[3] = f_f32_lt(gw, {1'b0, p[0][30:0]});
       f_oc[4] = f_f32_lt(gw, {1'b0, p[1][30:0]});
+    endfunction
+
+    // Wide-line f32 width -> clamped integer pixel width [1..64]
+    function automatic logic [6:0] f_line_w(input logic [31:0] lw);
+      logic [7:0] exp;
+      logic [31:0] val;
+      if (lw[31] || f_f32_lt(lw, 32'h3FC00000)) return 7'd1; // <= 1.5 -> 1px fast path
+      exp = lw[30:23];
+      if (exp >= 8'd133) return 7'd64;                        // >= 64.0 -> clamp 64
+      val = ({9'h1, lw[22:0]} + (32'h1 << (8'd149 - exp))) >> (8'd150 - exp);
+      return (val == 32'd0) ? 7'd1 : (val > 32'd64) ? 7'd64 : val[6:0];
+    endfunction
+
+    // Standard Vulkan MSAA sub-pixel sample offsets (8-bit fixed [0..255])
+    function automatic logic [8:0] f_msaa_x(input logic [2:0] ns, input logic [1:0] s);
+      if (ns == 3'd2) return s[0] ? 9'd64 : 9'd192;           // (0.75,0.75),(0.25,0.25)
+      if (ns == 3'd4) begin
+        unique case (s)
+          2'd0: return 9'd96;                                  // 0.375
+          2'd1: return 9'd224;                                 // 0.875
+          2'd2: return 9'd32;                                  // 0.125
+          default: return 9'd160;                              // 0.625
+        endcase
+      end
+      return 9'd128;                                           // 1x: 0.5
+    endfunction
+    function automatic logic [8:0] f_msaa_y(input logic [2:0] ns, input logic [1:0] s);
+      if (ns == 3'd2) return s[0] ? 9'd64 : 9'd192;
+      if (ns == 3'd4) begin
+        unique case (s)
+          2'd0: return 9'd32;                                  // 0.125
+          2'd1: return 9'd96;                                  // 0.375
+          2'd2: return 9'd160;                                 // 0.625
+          default: return 9'd224;                              // 0.875
+        endcase
+      end
+      return 9'd128;
     endfunction
 
     // byte address of in-polygon vertex i's record: the first clip
@@ -1468,11 +1516,20 @@ module g6lc_apu_rast
     wire signed [31:0] vhi_x = (xmax_w - 32'sd128) >>> 8;
     wire signed [31:0] vlo_y = ymin_w >>> 8;
     wire signed [31:0] vhi_y = (ymax_w - 32'sd128) >>> 8;
+    // Active viewport/scissor selection (multiViewport + shaderOutputViewportIndex)
+    wire apu_rast_vp_t act_vp_w = dr_q.vs_writes_vp_idx ? dr_q.vp_arr[prim_vp_q] : dr_q.vp;
+    wire [15:0] act_sc_x = dr_q.vs_writes_vp_idx ? dr_q.sc_x_arr[prim_vp_q] : dr_q.sc_x;
+    wire [15:0] act_sc_y = dr_q.vs_writes_vp_idx ? dr_q.sc_y_arr[prim_vp_q] : dr_q.sc_y;
+    wire [15:0] act_sc_w = dr_q.vs_writes_vp_idx ? dr_q.sc_w_arr[prim_vp_q] : dr_q.sc_w;
+    wire [15:0] act_sc_h = dr_q.vs_writes_vp_idx ? dr_q.sc_h_arr[prim_vp_q] : dr_q.sc_h;
+    // Layer byte offset for shaderOutputLayer / multiview array attachments
+    wire [31:0] ca_layer_off_w = 32'(prim_layer_q) * dr_q.ca[at_q].layer_bytes;
+    wire [31:0] da_layer_off_w = 32'(prim_layer_q) * dr_q.da.layer_bytes;
     // scissor ∩ attachment clamp
-    wire signed [31:0] slo_x = 32'({16'h0, dr_q.sc_x});
-    wire signed [31:0] slo_y = 32'({16'h0, dr_q.sc_y});
-    wire signed [31:0] shi_x = slo_x + 32'({16'h0, dr_q.sc_w}) - 32'sd1;
-    wire signed [31:0] shi_y = slo_y + 32'({16'h0, dr_q.sc_h}) - 32'sd1;
+    wire signed [31:0] slo_x = 32'({16'h0, act_sc_x});
+    wire signed [31:0] slo_y = 32'({16'h0, act_sc_y});
+    wire signed [31:0] shi_x = slo_x + 32'({16'h0, act_sc_w}) - 32'sd1;
+    wire signed [31:0] shi_y = slo_y + 32'({16'h0, act_sc_h}) - 32'sd1;
     wire signed [31:0] whi_x = 32'({16'h0, dr_q.ca[0].w}) - 32'sd1;
     wire signed [31:0] whi_y = 32'({16'h0, dr_q.ca[0].h}) - 32'sd1;
     wire signed [31:0] mxlo_x = vlo_x > slo_x ? vlo_x : slo_x;
@@ -1543,7 +1600,9 @@ module g6lc_apu_rast
     wire [7:0] rop_b0 = f_enc8(dr_q.ca[at_q].fmt, 2'd0, res_q[0]);
     wire [7:0] rop_b1 = f_enc8(dr_q.ca[at_q].fmt, 2'd1, res_q[1]);
     wire [7:0] rop_b2 = f_enc8(dr_q.ca[at_q].fmt, 2'd2, res_q[2]);
-    wire [7:0] rop_b3 = f_enc8(dr_q.ca[at_q].fmt, 2'd3, res_q[3]);
+    // alphaToOne replaces output alpha with 1.0f before format encode
+    wire [7:0] rop_b3 = f_enc8(dr_q.ca[at_q].fmt, 2'd3,
+                               dr_q.alpha_to_one ? 32'h3F800000 : res_q[3]);
     // sub-word pixels replicate their bytes across the 32-bit write
     // half so whichever 8 B lanes the strobes enable carry the pixel
     wire [31:0] rop_pix = f_is_raw32(dr_q.ca[at_q].fmt)
@@ -1653,13 +1712,24 @@ module g6lc_apu_rast
     wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[at_q].fmt) &&
                     dr_q.ca[at_q].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
                     f_cbpp(dr_q.ca[at_q].fmt) == 4'd4;
-    // Window depth.  Clamp enable uses the viewport range and the
-    // near/far planes are not clip planes.  Otherwise the value is
-    // held to [0,1], which is what the unclamped fixed path writes.
+    // Window depth clamp (Vulkan 1.0 + depthClampZeroOne + EXT_depth_clamp_control).
     function automatic logic [31:0] f_zcl(input logic [31:0] z);
-      logic [31:0] lo, hi;
-      lo = dr_q.depth_clamp ? dr_q.vp.minz : 32'h0;
-      hi = dr_q.depth_clamp ? dr_q.vp.maxz : 32'h3F800000;
+      logic [31:0] lo, hi, v_lo, v_hi;
+      v_lo = f_f32_lt(act_vp_w.maxz, act_vp_w.minz) ? act_vp_w.maxz : act_vp_w.minz;
+      v_hi = f_f32_lt(act_vp_w.maxz, act_vp_w.minz) ? act_vp_w.minz : act_vp_w.maxz;
+      if (dr_q.depth_clamp_zero_one) begin
+        lo = 32'h0;
+        hi = 32'h3F800000;
+      end else if (dr_q.depth_clamp_range_en) begin
+        lo = dr_q.depth_clamp_min;
+        hi = dr_q.depth_clamp_max;
+      end else if (dr_q.depth_clamp) begin
+        lo = v_lo;
+        hi = v_hi;
+      end else begin
+        lo = 32'h0;
+        hi = 32'h3F800000;
+      end
       if (f_f32_lt(z, lo)) f_zcl = lo;
       else if (f_f32_lt(hi, z)) f_zcl = hi;
       else f_zcl = z;
@@ -1910,6 +1980,9 @@ module g6lc_apu_rast
         vphw_q <= '0; vphh_q <= '0; vpdz_q <= '0;
         inst_q <= '0; bat_q <= '0; nv_q <= '0; j_q <= '0; a_q <= '0;
         lstip_q <= '0;
+        lw_px_q <= 7'd1; lw_off_q <= '0; lw_lo_q <= '0; lw_hi_q <= '0;
+        lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
+        msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
         i_q <= '0; t_q <= '0; ib_i <= '0; win_q <= '0; wn_q <= '0;
         caddr_q <= '0; gbase_q <= '0; gsize_q <= '0; csz_q <= '0;
         gret_q <= S_IDLE;
@@ -2105,7 +2178,7 @@ module g6lc_apu_rast
                 end else begin
                   // fp chain: vp.w*0.5, vp.h*0.5, maxz-minz
                   fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
-                  fp_a_q <= dr_q.vp.w;
+                  fp_a_q <= act_vp_w.w;
                   fp_b_q <= 32'h3F000000;           // 0.5f
                   fp_ret_q <= S_DR_HW;
                   t_fpgo();
@@ -2147,14 +2220,14 @@ module g6lc_apu_rast
           // ---- DRAW: viewport constants --------------------------------
           S_DR_HW: begin
             vphw_q <= fp_res_q;
-            fp_a_q <= dr_q.vp.h; fp_b_q <= 32'h3F000000;
+            fp_a_q <= act_vp_w.h; fp_b_q <= 32'h3F000000;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
             fp_ret_q <= S_DR_HH; t_fpgo();
           end
           S_DR_HH: begin
             vphh_q <= fp_res_q;
             fp_a_q <= '0;
-            fp_b_q <= dr_q.vp.maxz; fp_c_q <= dr_q.vp.minz;
+            fp_b_q <= act_vp_w.maxz; fp_c_q <= act_vp_w.minz;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1; // SUB b-c
             fp_ret_q <= S_DR_DZ; t_fpgo();
           end
@@ -2895,13 +2968,22 @@ module g6lc_apu_rast
             cpos_q[ce_q][2] <= mp_res_q[31:0];
             cpos_q[ce_q][3] <= mp_res_q[63:32];
             unique case (cpl_q)
-              3'd0: begin                     // near: dist = z
-                cdis_q[ce_q] <= mp_res_q[31:0];
-                cin_q[ce_q]  <= !f_f32_lt(mp_res_q[31:0], 32'h0);
-                if (ce_q == cn_q - 4'd1) begin
-                  ce_q <= '0; st_q <= S_CP_EDGE;
+              3'd0: begin                     // near: dist = z (or z+w when depth_clip_neg_one)
+                if (dr_q.depth_clip_neg_one) begin
+                  fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b0;
+                  fp_a_q <= '0;
+                  fp_b_q <= mp_res_q[31:0];
+                  fp_c_q <= mp_res_q[63:32];
+                  fp_ret_q <= S_CP_DD;
+                  t_fpgo();
                 end else begin
-                  ce_q <= ce_q + 4'd1; st_q <= S_CP_RP0;
+                  cdis_q[ce_q] <= mp_res_q[31:0];
+                  cin_q[ce_q]  <= !f_f32_lt(mp_res_q[31:0], 32'h0);
+                  if (ce_q == cn_q - 4'd1) begin
+                    ce_q <= '0; st_q <= S_CP_EDGE;
+                  end else begin
+                    ce_q <= ce_q + 4'd1; st_q <= S_CP_RP0;
+                  end
                 end
               end
               3'd3, 3'd4: begin               // guard: 4096*w first
@@ -3245,7 +3327,7 @@ module g6lc_apu_rast
           // -- screen transform per vertex: x=fma(ndc.x+1,vphw,vp.x), ----
           //    xi=F2I(x*256 RNE); same for y; z=fma(ndc.z,vpdz,vp.minz)
           S_T0SA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= dr_q.vp.x;
+            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= act_vp_w.x;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T0SF; t_fpgo();
           end
@@ -3267,7 +3349,7 @@ module g6lc_apu_rast
             fp_ret_q <= S_T0YA; t_fpgo();
           end
           S_T0YA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= dr_q.vp.y;
+            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= act_vp_w.y;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T0YF; t_fpgo();
           end
@@ -3284,7 +3366,7 @@ module g6lc_apu_rast
           S_T0YC: begin
             vyi_q[0] <= fp_res_q;
             fp_a_q <= vnd_q[0][2]; fp_b_q <= vpdz_q;
-            fp_c_q <= dr_q.vp.minz;
+            fp_c_q <= act_vp_w.minz;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T0ZF; t_fpgo();
           end
@@ -3315,7 +3397,7 @@ module g6lc_apu_rast
             end
           end
           S_T1SA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= dr_q.vp.x;
+            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= act_vp_w.x;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T1SF; t_fpgo();
           end
@@ -3337,7 +3419,7 @@ module g6lc_apu_rast
             fp_ret_q <= S_T1YA; t_fpgo();
           end
           S_T1YA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= dr_q.vp.y;
+            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= act_vp_w.y;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T1YF; t_fpgo();
           end
@@ -3354,7 +3436,7 @@ module g6lc_apu_rast
           S_T1YC: begin
             vyi_q[1] <= fp_res_q;
             fp_a_q <= vnd_q[1][2]; fp_b_q <= vpdz_q;
-            fp_c_q <= dr_q.vp.minz;
+            fp_c_q <= act_vp_w.minz;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T1ZF; t_fpgo();
           end
@@ -3386,7 +3468,7 @@ module g6lc_apu_rast
             end
           end
           S_T2SA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= dr_q.vp.x;
+            fp_a_q <= fp_res_q; fp_b_q <= vphw_q; fp_c_q <= act_vp_w.x;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T2SF; t_fpgo();
           end
@@ -3408,7 +3490,7 @@ module g6lc_apu_rast
             fp_ret_q <= S_T2YA; t_fpgo();
           end
           S_T2YA: begin
-            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= dr_q.vp.y;
+            fp_a_q <= fp_res_q; fp_b_q <= vphh_q; fp_c_q <= act_vp_w.y;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T2YF; t_fpgo();
           end
@@ -3425,7 +3507,7 @@ module g6lc_apu_rast
           S_T2YC: begin
             vyi_q[2] <= fp_res_q;
             fp_a_q <= vnd_q[2][2]; fp_b_q <= vpdz_q;
-            fp_c_q <= dr_q.vp.minz;
+            fp_c_q <= act_vp_w.minz;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_ret_q <= S_T2ZF; t_fpgo();
           end
@@ -3777,7 +3859,7 @@ module g6lc_apu_rast
           // ---- early-Z: read depth, compare, optionally write ----
           S_DZ_RD: begin
             mp_we_q <= 1'b0;
-            mp_addr_q <= {32'h0, dr_q.da.base} +
+            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
                          64'(py_q) * 64'(dpitch_w) +
                          64'((32'(px_q) *
                               (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
@@ -3856,7 +3938,7 @@ module g6lc_apu_rast
           end
           S_DZ_WR: begin
             if (wq_ok) begin
-              t_wq({32'h0, dr_q.da.base} +
+              t_wq({32'h0, dr_q.da.base + da_layer_off_w} +
                    64'(py_q) * 64'(dpitch_w) +
                    64'((32'(px_q) *
                         (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
@@ -3941,6 +4023,15 @@ module g6lc_apu_rast
               end
             end else if (!varm_q[lc_q[2:0]]) begin
               lc_q <= f_nvar(varm_q, lc_q);
+            end else if (dr_q.fs_per_vtx_mask[lc_q[2:0]]) begin
+              // KHR_fragment_shader_barycentric PerVertexKHR: bypass
+              // perspective interpolation and forward raw provoking vertex
+              conv_q[0] <= var_q[0][lc_q[2:0]][0];
+              conv_q[1] <= var_q[0][lc_q[2:0]][1];
+              conv_q[2] <= var_q[0][lc_q[2:0]][2];
+              conv_q[3] <= var_q[0][lc_q[2:0]][3];
+              c_q  <= '0;
+              st_q <= S_F_VW0;
             end else begin
               c_q <= '0;
               st_q <= S_F_V0;
@@ -4071,28 +4162,57 @@ module g6lc_apu_rast
             fz_q    <= poly_pt_q ? vz_q[l0_w] : vz_q[0];
             help_q  <= 1'b0;
             lstip_q <= 16'd0;
+            // Vulkan wideLines: compute clamped integer width [1..64] and
+            // perpendicular minor-axis expansion span [lw_lo_q .. lw_hi_q]
+            begin
+              logic [6:0] lw_w;
+              logic [15:0] adx, ady;
+              lw_w = poly_pt_q ? 7'd1 : f_line_w(dr_q.line_width);
+              adx  = (vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
+                     ? 16'((vxi_q[l0_w] >>> 8) - (vxi_q[l1_w] >>> 8))
+                     : 16'((vxi_q[l1_w] >>> 8) - (vxi_q[l0_w] >>> 8));
+              ady  = (vyi_q[l0_w] >>> 8) >= (vyi_q[l1_w] >>> 8)
+                     ? 16'((vyi_q[l0_w] >>> 8) - (vyi_q[l1_w] >>> 8))
+                     : 16'((vyi_q[l1_w] >>> 8) - (vyi_q[l0_w] >>> 8));
+              lw_px_q   <= lw_w;
+              lw_lo_q   <= -signed'({1'b0, (lw_w - 7'd1) >> 1});
+              lw_hi_q   <= signed'({1'b0, lw_w >> 1});
+              lw_off_q  <= -signed'({1'b0, (lw_w - 7'd1) >> 1});
+              lw_xmaj_q <= (adx >= ady);
+            end
             st_q    <= S_LN_PIX;
           end
           S_LN_PIX: begin
-            if (lx_q < 16'sd0 || ly_q < 16'sd0 ||
-                lx_q < signed'(dr_q.sc_x) || ly_q < signed'(dr_q.sc_y) ||
-                lx_q >= signed'(dr_q.sc_x) + signed'(dr_q.sc_w) ||
-                ly_q >= signed'(dr_q.sc_y) + signed'(dr_q.sc_h) ||
-                (!poly_pt_q && dr_q.stip_en &&
-                 !dr_q.stip_pat[4'((lstip_q / (dr_q.stip_fac == 8'd0
-                                               ? 16'd1 : {8'h0, dr_q.stip_fac}))
-                                   & 16'hF)]))
-              st_q <= S_LN_STEP;
-            else begin
-              px_q  <= 16'(lx_q);
-              py_q  <= 16'(ly_q);
-              lc_q  <= '0;
-              c_q   <= '0;
-              st_q  <= S_F_LSET;
+            begin
+              logic signed [15:0] lxe, lye;
+              lxe = lw_xmaj_q ? lx_q : lx_q + signed'({{8{lw_off_q[7]}}, lw_off_q});
+              lye = lw_xmaj_q ? ly_q + signed'({{8{lw_off_q[7]}}, lw_off_q}) : ly_q;
+              if (lxe < 16'sd0 || lye < 16'sd0 ||
+                  lxe < signed'(act_sc_x) || lye < signed'(act_sc_y) ||
+                  lxe >= signed'(act_sc_x) + signed'(act_sc_w) ||
+                  lye >= signed'(act_sc_y) + signed'(act_sc_h) ||
+                  (!poly_pt_q && dr_q.stip_en &&
+                   !dr_q.stip_pat[4'((lstip_q / (dr_q.stip_fac == 8'd0
+                                                 ? 16'd1 : {8'h0, dr_q.stip_fac}))
+                                     & 16'hF)]))
+                st_q <= S_LN_STEP;
+              else begin
+                px_q  <= 16'(lxe);
+                py_q  <= 16'(lye);
+                lc_q  <= '0;
+                c_q   <= '0;
+                st_q  <= S_F_LSET;
+              end
             end
           end
           S_LN_STEP: begin
-            lstip_q <= lstip_q + 16'd1;
+            if (!poly_pt_q && lw_off_q < lw_hi_q) begin
+              // Wide-line perpendicular span continues at same Bresenham pixel
+              lw_off_q <= lw_off_q + 8'sd1;
+              st_q     <= S_LN_PIX;
+            end else begin
+            lw_off_q <= lw_lo_q;
+            lstip_q  <= lstip_q + 16'd1;
             if (lx_q == lxe_q && ly_q == lye_q) begin
               if ((poly_ln_q || poly_pt_q) && le_q != 2'd2) begin
                 // A polygon point takes that vertex's attributes.
@@ -4137,6 +4257,7 @@ module g6lc_apu_rast
               end
               st_q <= S_LN_PIX;
             end
+            end // lw_off_q span done
           end
           // constantFactor * r, plus slopeFactor * max|dz|/span,
           // then depthBiasClamp, then add to z.
@@ -4357,7 +4478,7 @@ module g6lc_apu_rast
             src_q[3] <= mp_res_q[63:32];
             if (lop_on_w) begin
               mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, dr_q.ca[at_q].base} +
+              mp_addr_q <= {32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
                            64'(fr_py) * 64'(cpitch_w) +
                            64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7);
               mp_data_q <= '0; mp_strb_q <= '0;
@@ -4372,7 +4493,7 @@ module g6lc_apu_rast
               // blend needs the dst texel decoded to f32
               c_q <= '0; dd_q <= '0;
               mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, dr_q.ca[at_q].base} +
+              mp_addr_q <= {32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
                            64'(fr_py) * 64'(cpitch_w) +
                            64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7);
               mp_data_q <= '0; mp_strb_q <= '0;
@@ -4405,7 +4526,7 @@ module g6lc_apu_rast
           end
           S_ROP_LRD: begin
             mp_we_q <= 1'b0;
-            mp_addr_q <= {32'h0, dr_q.da.base} +
+            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
                          64'(fr_py) * 64'(dpitch_w) +
                          64'((32'(fr_px) *
                               (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
@@ -4463,7 +4584,7 @@ module g6lc_apu_rast
           end
           S_ROP_LWR: begin
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, dr_q.da.base} +
+            mp_addr_q <= {32'h0, dr_q.da.base + da_layer_off_w} +
                          64'(fr_py) * 64'(dpitch_w) +
                          64'((32'(fr_px) *
                               (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
@@ -4686,7 +4807,7 @@ module g6lc_apu_rast
           end
           S_ROP_WR: begin
             if (wq_ok) begin
-              t_wq({32'h0, dr_q.ca[at_q].base} +
+              t_wq({32'h0, dr_q.ca[at_q].base + ca_layer_off_w} +
                    64'(fr_py) * 64'(cpitch_w) +
                    64'((32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & ~64'd7),
                    rop_data,
@@ -4791,12 +4912,21 @@ module g6lc_apu_rast
           // original vertex 0 record.
           S_LC_D0: begin
             if (cpl_q == 3'd0) begin
-              cdis_q[ce_q] <= pos_q[ce_q[0]][2];
-              if (ce_q == 4'd0) begin
-                ce_q <= 4'd1;
-                st_q <= S_LC_D0;
-              end else
-                st_q <= S_LC_T0;
+              if (dr_q.depth_clip_neg_one) begin
+                fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b0;
+                fp_a_q <= '0;
+                fp_b_q <= pos_q[ce_q[0]][2];
+                fp_c_q <= pos_q[ce_q[0]][3];
+                fp_ret_q <= S_LC_DD;
+                t_fpgo();
+              end else begin
+                cdis_q[ce_q] <= pos_q[ce_q[0]][2];
+                if (ce_q == 4'd0) begin
+                  ce_q <= 4'd1;
+                  st_q <= S_LC_D0;
+                end else
+                  st_q <= S_LC_T0;
+              end
             end else if (cpl_q == 3'd1) begin
               fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
               fp_a_q <= '0;

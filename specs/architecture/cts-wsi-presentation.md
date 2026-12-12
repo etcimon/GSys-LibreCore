@@ -42,9 +42,10 @@ LOGIC WSI-L1 · Swapchain images are ordinary images the compositor can import
               x86-64 target (CTS-5).
   COST        control plane only; zero-copy is the point.
   FEEDS       plan W9; UE/CS2 on screen; CTS-5.
-  STATUS      not-run (NotSupported — no surface extensions advertised by the renderer;
-              the guest's Mesa may still expose WSI over our device once dma-buf export
-              works)
+  STATUS      display-plane RTL landed (`g6lc_apu_vgctl` 2D/scanout/EDID + `NumScanouts=1`
+              + `NumCapsets=2` Venus/Virgl separation in `ApuVenusDisplay` + `g6lc_hdmi_display_top`
+              VSync-latched RGB565/32bpp HDMI adapter); WSI CTS not-run (deferred until guest
+              KMS/dma-buf integration verification)
 
 LOGIC MOD-L1 · DRM format modifiers
   CLAIM       vkGetPhysicalDeviceFormatProperties2 lists modifiers per format with plane

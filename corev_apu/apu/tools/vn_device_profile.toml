@@ -24,7 +24,12 @@ zero_bodies = [
 ]
 
 # Request-side chain nodes admitted on decode-side validation alone:
-chain_structs = ["VkDescriptorSetLayoutBindingFlagsCreateInfo"]
+chain_structs = [
+    "VkDescriptorSetLayoutBindingFlagsCreateInfo",
+    "VkDescriptorSetVariableDescriptorCountAllocateInfo",
+    "VkPipelineViewportDepthClipControlCreateInfoEXT",
+    "VkPipelineViewportDepthClampControlCreateInfoEXT",
+]
 
 [device]
 apiVersion = "1.4.0"
@@ -44,16 +49,22 @@ deviceName = "LibreCore APU (unqualified)"
 fullDrawIndexUint32 = true
 imageCubeArray = true
 independentBlend = true
+geometryShader = true
+tessellationShader = true
 sampleRateShading = true
 drawIndirectFirstInstance = true
 depthClamp = true
 depthBiasClamp = true
 depthBounds = true
-wideLines = false
+wideLines = true
 largePoints = true
+alphaToOne = true
+multiViewport = true
 logicOp = true
 multiDrawIndirect = true
 samplerAnisotropy = true
+occlusionQueryPrecise = true
+pipelineStatisticsQuery = true
 fragmentStoresAndAtomics = true
 robustBufferAccess = true
 shaderImageGatherExtended = true
@@ -64,8 +75,28 @@ shaderStorageBufferArrayDynamicIndexing = true
 shaderStorageImageArrayDynamicIndexing = true
 shaderUniformTexelBufferArrayDynamicIndexing = true
 shaderStorageTexelBufferArrayDynamicIndexing = true
+shaderInputAttachmentArrayDynamicIndexing = true
+shaderUniformBufferArrayNonUniformIndexing = true
+shaderSampledImageArrayNonUniformIndexing = true
+shaderStorageBufferArrayNonUniformIndexing = true
+shaderStorageImageArrayNonUniformIndexing = true
+shaderInputAttachmentArrayNonUniformIndexing = true
+shaderUniformTexelBufferArrayNonUniformIndexing = true
+shaderStorageTexelBufferArrayNonUniformIndexing = true
+descriptorBindingUniformBufferUpdateAfterBind = true
+descriptorBindingSampledImageUpdateAfterBind = true
+descriptorBindingStorageImageUpdateAfterBind = true
+descriptorBindingStorageBufferUpdateAfterBind = true
+descriptorBindingUniformTexelBufferUpdateAfterBind = true
+descriptorBindingStorageTexelBufferUpdateAfterBind = true
+descriptorBindingUpdateUnusedWhilePending = true
+descriptorBindingPartiallyBound = true
+descriptorBindingVariableDescriptorCount = true
+runtimeDescriptorArray = true
 shaderStorageImageWriteWithoutFormat = false
 shaderStorageImageReadWithoutFormat = false
+shaderFloat64 = true
+shaderInt64 = true
 shaderInt16 = true
 shaderInt8 = true
 dualSrcBlend = false
@@ -102,6 +133,11 @@ vulkanMemoryModelDeviceScope = true
 # cohort in tools/shader/sg_reduce_spv.py.  Owed: the +only= shwave
 # cohort run is the qualification gate for the permute-op narrow forms.
 shaderSubgroupExtendedTypes = true
+descriptorIndexing = true
+shaderOutputViewportIndex = true
+shaderOutputLayer = true
+shaderBufferInt64Atomics = true
+shaderSharedInt64Atomics = true
 # Vulkan 1.3 core features
 inlineUniformBlock = true
 pipelineCreationCacheControl = true
@@ -131,6 +167,14 @@ maintenance5 = true
 maintenance6 = true
 hostImageCopy = true
 pushDescriptor = true
+fragmentShaderBarycentric = true
+depthClampZeroOne = true
+depthClampControl = true
+depthClipControl = true
+robustBufferAccess2 = true
+robustImageAccess = true
+robustImageAccess2 = true
+nullDescriptor = true
 
 [limits]
 # VkPhysicalDeviceLimits — Vulkan 1.4 minimums matched to widened RTL.
@@ -171,18 +215,18 @@ maxTexelGatherOffset = 7
 nonCoherentAtomSize = 64
 bufferImageGranularity = 64
 discreteQueuePriorities = 2
-framebufferColorSampleCounts = 1
-framebufferDepthSampleCounts = 1
-framebufferStencilSampleCounts = 1
-framebufferNoAttachmentsSampleCounts = 1
-sampledImageColorSampleCounts = 1
-sampledImageIntegerSampleCounts = 1
-sampledImageDepthSampleCounts = 1
-sampledImageStencilSampleCounts = 1
-storageImageSampleCounts = 1
+framebufferColorSampleCounts = 7
+framebufferDepthSampleCounts = 7
+framebufferStencilSampleCounts = 7
+framebufferNoAttachmentsSampleCounts = 7
+sampledImageColorSampleCounts = 7
+sampledImageIntegerSampleCounts = 7
+sampledImageDepthSampleCounts = 7
+sampledImageStencilSampleCounts = 7
+storageImageSampleCounts = 7
 maxSampleMaskWords = 1
 maxFragmentCombinedOutputResources = 16
-maxViewports = 1
+maxViewports = 16
 maxViewportDimensions = [8192, 8192]
 viewportBoundsRange = [-16384.0, 16383.0]
 maxColorAttachments = 8
@@ -196,12 +240,27 @@ maxVertexInputBindingStride = 2048
 maxVertexOutputComponents = 64
 maxFragmentInputComponents = 64
 maxFragmentOutputAttachments = 8
+maxTessellationGenerationLevel = 64
+maxTessellationPatchSize = 32
+maxTessellationControlPerVertexInputComponents = 64
+maxTessellationControlPerVertexOutputComponents = 64
+maxTessellationControlPerPatchOutputComponents = 64
+maxTessellationControlTotalOutputComponents = 2048
+maxTessellationEvaluationInputComponents = 64
+maxTessellationEvaluationOutputComponents = 64
+maxGeometryShaderInvocations = 32
+maxGeometryInputComponents = 64
+maxGeometryOutputComponents = 64
+maxGeometryOutputVertices = 256
+maxGeometryTotalOutputComponents = 1024
 maxDrawIndexedIndexValue = 0xFFFFFFFF
 maxDrawIndirectCount = 0xFFFFFFFF
 pointSizeRange = [1.0, 64.0]
-lineWidthRange = [1.0, 1.0]
+lineWidthRange = [1.0, 64.0]
 pointSizeGranularity = 1.0
-lineWidthGranularity = 1.0
+lineWidthGranularity = 0.125
+timestampPeriod = 1.0
+timestampComputeAndGraphics = true
 maxSamplerLodBias = 15.0
 maxSamplerAnisotropy = 16.0
 maxSamplerAllocationCount = 4000
@@ -237,10 +296,9 @@ type1_heap = 1
 # G1c: GRAPHICS joins now that the raster engine + draw assembly exist.
 queueFlags = "GRAPHICS|COMPUTE|TRANSFER"
 queueCount = 1
-# No timestamp query execution yet.  0 is the honest value; a non-zero
-# count would require timestampPeriod and pull timestamp CTS into the
-# obligation set.
-timestampValidBits = 0
+# Free-running 64-bit monotonic timestamp counter in cmdexec (ts_cnt_q,
+# 1 ns period @ 1 GHz).
+timestampValidBits = 64
 minImageTransferGranularity = [1, 1, 1]
 
 [queue_family1]
@@ -249,7 +307,7 @@ minImageTransferGranularity = [1, 1, 1]
 # share the one engine; this is not a second concurrent executor.
 queueFlags = "COMPUTE|TRANSFER"
 queueCount = 1
-timestampValidBits = 0
+timestampValidBits = 64
 minImageTransferGranularity = [1, 1, 1]
 
 [formats]
@@ -421,7 +479,7 @@ maxMemoryAllocationSize = 0x2000000
 maxMipLevels = 14
 maxArrayLayers = 2048
 maxResourceSize = 0x2000000
-sampleCounts = 1
+sampleCounts = 7
 
 [cap."vkAllocateMemory"]
 # Chained pNext members captured into the op record's imm[] for the
@@ -442,10 +500,9 @@ fields = ["VkSemaphoreTypeCreateInfo.semaphoreType"]
 # format properties), so format/usage probes may ask any combination.
 VkBufferUsageFlags = "ALL"
 VkImageUsageFlags = "ALL"
-# Literal masks are allowed ("0" = no valid bit): every
-# VkDescriptorBindingFlags bit requires an unadvertised
-# descriptor-indexing feature, so only all-zero elements decode.
-VkDescriptorBindingFlags = "0"
+# Descriptor-indexing binding flags (UPDATE_AFTER_BIND, PARTIALLY_BOUND,
+# VARIABLE_DESCRIPTOR_COUNT, UPDATE_UNUSED_WHILE_PENDING) admitted.
+VkDescriptorBindingFlags = "ALL"
 
 [capset_venus]
 # struct virgl_renderer_capset_venus (Mesa 26.0.8 src/virtio/virtio-gpu/

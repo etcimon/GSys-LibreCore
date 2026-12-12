@@ -57,12 +57,14 @@ LOGIC RAST-L1 · Points and lines (all strip/list forms), with the Bresenham/rec
               `lineWidthRange`, `pointSizeGranularity`, `lineWidthGranularity` truthful.
   FORBIDS     Rendering lines as thin triangles (fails the fill-rule/diamond tests);
               declaring strictLines while implementing the rectangle rule.
-  CHECK       primitives.points, primitives.lines, primitives.line_strip,
-              primitive_size.points.*, flatshading.* (CTS-2); engine: Bresenham reference
-              in Python for a set of lines (the CTS's own `rr` rasterizer is the arbiter).
-  COST        a line stepper and a point expander next to the triangle setup; small.
+  CHECK       primitives.points, primitives.lines, primitives.line_strip, lines_wide,
+              line_strip_wide, primitive_size.*, flatshading.* (CTS-2, deferred).
+  COST        a line stepper (with wide-line minor-axis expansion [1..64] px in `S_LN_INIT/PIX/STEP`)
+              and a point expander next to the triangle setup; small.
   FEEDS       DRAW-L1, CLIP-L1 (point/line clipping), GLSL-L4 (PointCoord); CTS-2.
-  STATUS      not-run (points/lines → UNSUPPORTED today)
+  STATUS      RTL implemented (points/lines/stipple + `wideLines` [1..64] px expansion +
+              `vkCmdSetLineWidth` dynamic overlay + Vulkan 1x/2x/4x MSAA sample LUT &
+              `alphaToOne` + `APU_XFER_OP_RESOLVE`); CTS verification deferred
 
 LOGIC RAST-L2 · Fill rules, culling, provoking vertex, rasterizer discard, side effects
   CLAIM       Top-left fill rule with no double coverage on shared edges (also under

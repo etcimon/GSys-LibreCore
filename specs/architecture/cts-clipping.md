@@ -27,19 +27,22 @@ LOGIC CLIP-L1 · The clip volume is exact at its boundaries
   SOURCE      dEQP-VK.clipping.clip_volume.{inside,outside,clipped,depth_clamp,
               depth_clip,...}.* (43); vktClippingTests.cpp.
   MECHANISM   G2b Sutherland–Hodgman clipper in g6lc_apu_rast (near/far/w/guard band),
-              fan triangulation; points and lines need their own clip rules (point
-              center test; line clipping produces a line); depthClamp needs the
-              viewport-range clamp in the fragment path instead of the z planes.
+              fan triangulation + line clipper (`S_LC_*`); Vulkan 1.4 `depthClampZeroOne`,
+              `EXT_depth_clip_control` (`negativeOneToOne` z∈[-w,w] near plane in `f_oc`,
+              `S_CP_RP2`, `S_LC_D0`), and `EXT_depth_clamp_control` user clamp range wired
+              across `vn_device_profile.toml`, `g6lc_apu_vnfront` (`w25[25:24]`),
+              `g6lc_apu_cmdexec`, and `g6lc_apu_rast` (`f_zcl`).
   REQUIRES    Points/lines topologies (RAST-L1 in cts-rasterization.md); the clipper's
               epsilon rule documented (a vertex exactly on a plane is inside).
   FORBIDS     Guard-band culling that drops a primitive whose clipped part is visible;
               clipping in window space after the perspective divide.
-  CHECK       clipping.clip_volume.* (CTS-2); engine: the G2b clip vectors + a point/line
-              set.
+  CHECK       clipping.clip_volume.* (CTS-2); implied test cohort: `depth_clamp*`,
+              `depth_clip*`, `negative_one_to_one*` (deferred sim/CTS verification).
   COST        19 fpnew ops per clipped vertex today (serial); the clipper is a
               throughput item for W4.5 (clip only when outcodes demand it — already).
   FEEDS       RAST-L1, DEPTH-L*; CTS-2.
-  STATUS      not-run
+  STATUS      RTL implemented (`depthClamp` + `depthClampZeroOne` + `depthClipControl`
+              in `g6lc_apu_rast`/`cmdexec`/`vnfront`); CTS verification deferred
 
 LOGIC CLIP-L2 · User clip and cull distances
   CLAIM       gl_ClipDistance[]/gl_CullDistance[] written by the last vertex-processing

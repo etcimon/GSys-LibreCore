@@ -78,22 +78,36 @@ package g6lc_apu_sh_pkg;
   localparam logic [6:0] APU_SH_BI_LINDEX  = 7'd29;
   localparam logic [7:0] APU_SH_BI_NONE    = 8'hFF;
 
-  // ---- graphics stages (first-pixel increment) ----
+  // ---- graphics stages (first-pixel + Vulkan 1.4 tess/geom stages) ----
   localparam logic [3:0] APU_SH_EM_VERTEX    = 4'd0;   // OpEntryPoint execution model
+  localparam logic [3:0] APU_SH_EM_TESS_CTRL = 4'd1;   // TessellationControl
+  localparam logic [3:0] APU_SH_EM_TESS_EVAL = 4'd2;   // TessellationEvaluation
+  localparam logic [3:0] APU_SH_EM_GEOMETRY  = 4'd3;   // Geometry
   localparam logic [3:0] APU_SH_EM_FRAGMENT  = 4'd4;
   localparam logic [3:0] APU_SH_EM_GLCOMPUTE = 4'd5;
   localparam logic [6:0] APU_SH_BI_POSITION      = 7'd0;   // VS Output, record slot 0
   localparam logic [6:0] APU_SH_BI_POINTSIZE     = 7'd1;   // accepted, stores dropped
   localparam logic [6:0] APU_SH_BI_CLIPDIST      = 7'd3;   // dropped region
   localparam logic [6:0] APU_SH_BI_CULLDIST      = 7'd4;   // dropped region
+  localparam logic [6:0] APU_SH_BI_PRIMITIVEID   = 7'd7;   // GS/TCS/TES/FS PrimitiveId
+  localparam logic [6:0] APU_SH_BI_INVOCATIONID  = 7'd8;   // TCS/GS InvocationId
+  localparam logic [6:0] APU_SH_BI_LAYER         = 7'd9;   // VS/TES/GS out + FS in Layer
+  localparam logic [6:0] APU_SH_BI_VIEWPORTINDEX = 7'd10;  // VS/TES/GS out + FS in ViewportIndex
+  localparam logic [6:0] APU_SH_BI_TESSLEVELOUTER= 7'd11;  // TCS out / TES in TessLevelOuter[4]
+  localparam logic [6:0] APU_SH_BI_TESSLEVELINNER= 7'd12;  // TCS out / TES in TessLevelInner[2]
+  localparam logic [6:0] APU_SH_BI_TESSCOORD     = 7'd13;  // TES in vec3 TessCoord
+  localparam logic [6:0] APU_SH_BI_PATCHVERTICES = 7'd14;  // TCS/TES in PatchVertices
   localparam logic [6:0] APU_SH_BI_FRAGCOORD     = 7'd15;  // FS Input, record slot 0 = {x+.5, y+.5, z, 1/w}
-  localparam logic [6:0] APU_SH_BI_FRONTFACING   = 7'd17;  // FS Input builtin value (v1: 1)
+  localparam logic [6:0] APU_SH_BI_FRONTFACING   = 7'd17;  // FS Input builtin value
+  localparam logic [6:0] APU_SH_BI_SAMPLEID      = 7'd18;  // FS MSAA SampleId
+  localparam logic [6:0] APU_SH_BI_SAMPLEPOS     = 7'd19;  // FS MSAA vec2 SamplePosition
+  localparam logic [6:0] APU_SH_BI_SAMPLEMASK    = 7'd20;  // FS MSAA SampleMask
   localparam logic [6:0] APU_SH_BI_HELPER        = 7'd23;  // FS Input builtin = hlp|dead per lane
   localparam logic [6:0] APU_SH_BI_VERTEXINDEX   = 7'd42;  // VS Input builtin = VS-in record slot 8 word 0
   localparam logic [6:0] APU_SH_BI_INSTANCEINDEX = 7'd43;  // VS Input builtin = VS-in record slot 8 word 1
   localparam logic [6:0] APU_SH_BI_FRAGDEPTH     = 7'd22;  // FS Output builtin -> FS-out record slot 8 word 0
-  // Vulkan 1.1-1.4 subgroup, draw-parameter, and multiview builtins
-  // (high SPIR-V ids 4416..4440 map to compact 7-bit codes 64..72)
+  // Vulkan 1.1-1.4 subgroup, draw-parameter, multiview, and barycentric builtins
+  // (high SPIR-V ids 4416..5287 map to compact 7-bit codes 64..74)
   localparam logic [6:0] APU_SH_BI_SUBGROUPSIZE  = 7'd36;
   localparam logic [6:0] APU_SH_BI_NUMSUBGROUPS  = 7'd38;
   localparam logic [6:0] APU_SH_BI_SUBGROUPID    = 7'd40;
@@ -107,6 +121,8 @@ package g6lc_apu_sh_pkg;
   localparam logic [6:0] APU_SH_BI_BASEINSTANCE  = 7'd70;  // SPIR-V 4425
   localparam logic [6:0] APU_SH_BI_DRAWINDEX     = 7'd71;  // SPIR-V 4426
   localparam logic [6:0] APU_SH_BI_VIEWINDEX     = 7'd72;  // SPIR-V 4440
+  localparam logic [6:0] APU_SH_BI_BARYCOORD     = 7'd73;  // SPIR-V 5286 BaryCoordKHR
+  localparam logic [6:0] APU_SH_BI_BARYCOORDNP   = 7'd74;  // SPIR-V 5287 BaryCoordNoPerspKHR
   // G3a-i FS-out record slot 8 (record byte offset 16*FSOUT_BI=128):
   //   word0 = FragDepth (f32; shader-stored via the builtin path)
   //   word1 = flags: bit0 discarded (OpKill/Terminate/demote)
@@ -126,8 +142,11 @@ package g6lc_apu_sh_pkg;
   localparam int unsigned APU_SH_ATTR_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
   localparam int unsigned APU_SH_VARY_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
   // graphics wave work (issued by the raster engine on the shcore work port; pseudo-ctypes outside the VN range)
-  localparam logic [31:0] APU_SH_WORK_VS = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase (first vertex index of the batch), imm[4]=instance index
-  localparam logic [31:0] APU_SH_WORK_FS = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
+  localparam logic [31:0] APU_SH_WORK_VS  = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase, imm[4]=instance
+  localparam logic [31:0] APU_SH_WORK_FS  = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
+  localparam logic [31:0] APU_SH_WORK_TCS = 32'hF000_0003;  // tessellation control wave
+  localparam logic [31:0] APU_SH_WORK_TES = 32'hF000_0004;  // tessellation evaluation wave
+  localparam logic [31:0] APU_SH_WORK_GS  = 32'hF000_0005;  // geometry shader wave
   // per-wave graphics stage register (0 = compute dispatch)
   localparam logic [1:0] APU_SH_GFX_NONE = 2'd0;
   localparam logic [1:0] APU_SH_GFX_VS   = 2'd1;

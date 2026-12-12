@@ -32,10 +32,14 @@ LOGIC DI-L1 · Non-uniform dynamic indexing of descriptor arrays
               different indices (it does not today — it is per record); runtime arrays
               need the variable descriptor count at allocation.
   FORBIDS     Assuming wave-uniform indices anywhere in a future parallel LSU (CTS-P3).
-  CHECK       the per-type base cases (CTS-3).
+  CHECK       the per-type base cases + `*_no_runtime_array` + `non_uniform_atomics`
+              (CTS-3, deferred); static check: `spirv_scan` + `g6lc_apu_shmod` admit
+              `NonUniform`(5300), `RuntimeDescriptorArray`(5302), and caps `5301..5312`.
   COST        none today; a parallel LSU must keep per-lane record fetch.
   FEEDS       BM-L4; CTS-3.
-  STATUS      not-run (NotSupported at 1.1)
+  STATUS      RTL/scanner/profile implemented (`descriptorIndexing` + `runtimeDescriptorArray`
+              + `NonUniform` caps/decorations + `VkDescriptorSetLayoutBindingFlagsCreateInfo`
+              + `nullDescriptor`); CTS verification deferred
 
 LOGIC DI-L2 · Update-after-bind and partially-bound sets, descriptor lifetime
   CLAIM       descriptorBindingUpdateAfterBind*: a set bound to a command buffer may be
