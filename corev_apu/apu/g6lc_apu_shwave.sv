@@ -1169,7 +1169,7 @@ module g6lc_apu_shwave
         16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,
         16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,
         16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4431,
-        16'd5381,16'd5630:
+        16'd5381,16'd5631:
         // GEN-END
           f_has_rty = 1'b1;
         default: f_has_rty = 1'b0;
@@ -1204,7 +1204,7 @@ module g6lc_apu_shwave
                                              {2'b0, oq[5][0]} : 4'd0));
         // GEN-BEGIN sh_opcodes:nva0
         0,1,54,56,57,59,224,225,245,246,247,248,249,252,253,254,255,16'd333,
-        16'd4416,16'd5380,16'd5381,16'd5631:
+        16'd4416,16'd5380,16'd5381,16'd5630:
         // GEN-END
                  f_nva = 3'd0;
         // GEN-BEGIN sh_opcodes:nva1
@@ -3156,7 +3156,7 @@ module g6lc_apu_shwave
                int_alu[l][c] = va_q[0][l][c] & va_q[1][l][c];
         200: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                int_alu[l][c] = ~va_q[0][l][c];
-        113,114,117,120,124,16'd5630:
+        113,114,117,120,124,16'd5631:
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = va_q[0][l][c];
         // Vulkan 1.1-1.4 Subgroup + Clustered + RotateKHR (8-lane wave)
@@ -5256,11 +5256,11 @@ module g6lc_apu_shwave
               16'd333,16'd334,16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,
               16'd341,16'd342,16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,
               16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,16'd359,16'd360,
-              16'd361,16'd362,16'd363,16'd364,16'd4431,16'd5630: begin
+              16'd361,16'd362,16'd363,16'd364,16'd4431,16'd5631: begin
                 wb_q <= int_alu;
                 st_q <= W_WB;
               end
-              16'd5631: st_q <= W_NEXT; // OpAssumeTrueKHR: advisory no-op
+              16'd5630: st_q <= W_NEXT; // OpAssumeTrueKHR: advisory no-op
               // fpnew fma ops
               // fpnew_fma ADD = ops[1]+ops[2], SUB = ops[1]-ops[2]
               // (operand A is forced to +1.0 internally)

@@ -2825,10 +2825,10 @@ class Model:
             wb[ops[4] & 3] = va[0][0]
             self.setres(rid, wb, ncomp)
             return pc + wc
-        if opc in (113, 114, 117, 120, 124, 5630):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
+        if opc in (113, 114, 117, 120, 124, 5631):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
             self.setres(rid, va[0], ncomp)
             return pc + wc
-        if opc == 5631:                        # AssumeTrueKHR (advisory no-op)
+        if opc == 5630:                        # AssumeTrueKHR (advisory no-op)
             return pc + wc
         if opc in (349, 350, 351, 352, 353, 354, 355, 356, 357, 358):
             # Subgroup Reduce.  A non-Reduce Group Operation is not

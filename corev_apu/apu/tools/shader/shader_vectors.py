@@ -794,6 +794,14 @@ DESC = {
     'agg_sel':      dict(groups=(4, 1, 1), fmt='f', push=0, mut=False,
                          cf=True,
                          bindings=[(0, 0, 16, 0), (0, 1, 64, 1)]),
+    # expect_assume is assembled from expect_assume.spvasm (hand-written):
+    # glslang emits neither OpExpectKHR nor OpAssumeTrueKHR, so coverage
+    # for shaderExpectAssume needs the .spvasm source.  out=in with
+    # out[0]=OpExpectKHR(in[0]*2+in[1]) — a swapped 5630/5631 decode
+    # leaves out[0] undefined, so this is the regression check.
+    'expect_assume': dict(groups=(4, 1, 1), fmt='i', push=0, mut=False,
+                          cf=False,
+                          bindings=[(0, 0, 4, 0), (0, 1, 4, 1)]),
     # §12.3 F5 corpus — memory-resident descriptor records.
     # bind aux = {kind[23:16], dyn[8], elem_idx[7:0]}; kind 7 =
     # STORAGE_BUFFER, 9 = STORAGE_BUFFER_DYNAMIC.

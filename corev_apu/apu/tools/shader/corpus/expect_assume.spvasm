@@ -1,0 +1,58 @@
+; expect_assume.spvasm — OpExpectKHR (5631) + OpAssumeTrueKHR (5630)
+; coverage for shaderExpectAssume (Vulkan 1.4 core, SPV_KHR_expect_assume).
+;
+;   %sm  = in[0]*2 + in[1]
+;   %ex  = OpExpectKHR %sm %hint      -> result must equal %sm (a copy of
+;                                      Value; ExpectedValue is only an
+;                                      optimizer hint, never the result)
+;   OpAssumeTrueKHR (in[0]==in[0])    -> advisory no-op on a
+;                                      structurally-true condition
+;   out = in, except out[0] = %ex
+;
+; Under a swapped opcode decode OpExpectKHR would produce no result and
+; out[0] would be garbage — this vector is the regression check for the
+; 5630/5631 table fix.
+; Assembled with `spirv-as --target-env vulkan1.2`.
+               OpCapability Shader
+               OpCapability ExpectAssumeKHR
+               OpExtension "SPV_KHR_expect_assume"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %in_var %out_var
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %arr ArrayStride 4
+               OpDecorate %blk Block
+               OpMemberDecorate %blk 0 Offset 0
+               OpDecorate %in_var DescriptorSet 0
+               OpDecorate %in_var Binding 0
+               OpDecorate %out_var DescriptorSet 0
+               OpDecorate %out_var Binding 1
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %bool = OpTypeBool
+     %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+     %uint_2 = OpConstant %uint 2
+     %uint_4 = OpConstant %uint 4
+       %arr = OpTypeArray %uint %uint_4
+       %blk = OpTypeStruct %arr
+     %ptr_blk = OpTypePointer StorageBuffer %blk
+     %ptr_arr = OpTypePointer StorageBuffer %arr
+     %in_var = OpVariable %ptr_blk StorageBuffer
+    %out_var = OpVariable %ptr_blk StorageBuffer
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+         %pa = OpAccessChain %ptr_arr %in_var %uint_0
+          %a = OpLoad %arr %pa
+         %i0 = OpCompositeExtract %uint %a 0
+         %i1 = OpCompositeExtract %uint %a 1
+         %pr = OpIMul %uint %i0 %uint_2
+         %sm = OpIAdd %uint %pr %i1
+         %ex = OpExpectKHR %uint %sm %uint_0
+         %eq = OpIEqual %bool %i0 %i0
+               OpAssumeTrueKHR %eq
+         %oi = OpCompositeInsert %arr %ex %a 0
+         %pb = OpAccessChain %ptr_arr %out_var %uint_0
+               OpStore %pb %oi
+               OpReturn
+               OpFunctionEnd

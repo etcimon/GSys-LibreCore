@@ -268,8 +268,8 @@ ROWS = [
     (4431, 'GroupNonUniformRotateKHR', 'r', 2),
     (5380, 'DemoteToHelperInvocation', 'f', 0),
     (5381, 'IsHelperInvocationEXT', 'rf', 0),
-    (5630, 'ExpectKHR', 'r', 2),
-    (5631, 'AssumeTrueKHR', '', 0),
+    (5630, 'AssumeTrueKHR', '', 0),
+    (5631, 'ExpectKHR', 'r', 2),
 ]
 
 # Result-bearing opcodes a consumer handles outside its generic path.

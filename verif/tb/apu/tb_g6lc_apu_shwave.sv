@@ -1539,6 +1539,9 @@ module tb_g6lc_apu_shwave
       // across ArrayStride / MatrixStride / row-major layouts
       "agg_struct", "cl_arr", "cl_mix",
       "agg_arr", "agg_local", "agg_ins", "agg_con", "agg_sel",
+      // shaderExpectAssume: OpExpectKHR result + OpAssumeTrueKHR no-op,
+      // hand-assembled .spvasm — out[0] is the expect result
+      "expect_assume",
       // subgroup Reduce: f32/f16 add,mul,min,max and sign-extended i8/i16
       "sg_f32_add", "sg_f32_mul", "sg_f32_min", "sg_f32_max",
       "sg_f16_add", "sg_f16_mul", "sg_f16_min", "sg_f16_max",
@@ -1615,6 +1618,7 @@ module tb_g6lc_apu_shwave
           names[i] == "cl_mix" || names[i] == "agg_arr" ||
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
+          names[i] == "expect_assume" ||
           // pushwide mut arm ENABLED for the constant-access-chain-index
           // probe: pushwide_mut_0.hex/.exp generated; verifies whether
           // shwave resolves a bare OpConstant index operand (elem -> 0).
@@ -1713,6 +1717,7 @@ module tb_g6lc_apu_shwave
           names[i] == "cl_arr" || names[i] == "cl_mix" || names[i] == "agg_arr" ||
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
+          names[i] == "expect_assume" ||
           names[i] == "texbuf" || names[i] == "texbuf_img" ||
           names[i] == "texbuf_wr" || names[i] == "texbuf_atom" ||
           names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" ||
