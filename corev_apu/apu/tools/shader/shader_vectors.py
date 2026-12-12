@@ -692,6 +692,21 @@ DESC = {
     'sg_i16_smax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                           mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
                           infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    # Narrow permute forms (sg_reduce_spv.build_perm_narrow): real
+    # OpTypeInt 8/16 Broadcast/BroadcastFirst operands — the permute path
+    # the reduce vectors do not reach.  Broadcast uses constant lane 5.
+    'sg_i8_bfirst_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                           mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                           infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_bcast_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i16_bfirst_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                            mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                            infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_bcast_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                           mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                           infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
     # Lane 0 stays inactive at the reduce.  Lanes 1 and 2 hold 2 and 3;
     # the else path stores 1.0.  A t1[0] identity commit stores 0 there.
     'sg_f32_add_mask': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,

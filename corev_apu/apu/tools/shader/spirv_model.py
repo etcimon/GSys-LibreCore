@@ -2365,6 +2365,43 @@ class Model:
         self.sg_res[pc] = out
         return out
 
+    def sg_perm(self, pc, opc, vid, idw):
+        """Subgroup permute — Broadcast (337) / BroadcastFirst (338).
+
+        Every lane commits the value operand of ONE source lane: the first
+        active lane for BroadcastFirst, lane `idw` (mod the subgroup width)
+        for Broadcast.  Lane collection mirrors sg_reduce so divergent
+        groups pick the same active set the wave engine folds over; the
+        operand is read through dpeer() so a straggler's at-pc value (not
+        its stale register) is what propagates."""
+        base = (self.inv // LAN) * LAN
+        nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
+        lanes = []
+        if self.inv < nlim:
+            lanes.append(self.inv)
+        for l in range(LAN):
+            inv = base + l
+            if inv == self.inv or inv >= nlim or inv >= len(self.ivs):
+                continue
+            if self.ivs[inv]['done']:
+                continue
+            self._pull_pc(pc, inv)
+            if self.ivs[inv]['pc'] == pc:
+                lanes.append(inv)
+        lanes.sort()
+        if not lanes:
+            return [0, 0, 0, 0]
+        if opc == 338:
+            src = lanes[0]
+        else:
+            pos = (idw[0] & 0xFFFFFFFF) % LAN
+            # lane `pos` of the subgroup; fall back to the nearest active
+            # lane when the requested position is not in the live set
+            src = base + pos
+            if src not in lanes:
+                src = lanes[min(pos, len(lanes) - 1)]
+        return self.dpeer(pc, vid, src)
+
     # -- instruction execution -------------------------------------------
     def exec_one(self, pc):
         """execute the instruction at word offset pc; returns next pc or
@@ -2774,6 +2811,17 @@ class Model:
                 self.fault = 'OPCODE'
                 return 'ret'
             self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty), ncomp)
+            return pc + wc
+        if opc in (337, 338):
+            # GroupNonUniform Broadcast / BroadcastFirst.  Permute operand
+            # layout has no Group Operation literal: ops = rty, rid, scope,
+            # value[, id] — value is ops[3], the broadcast lane index ops[4].
+            if len(ops) < 4:
+                self.fault = 'OPCODE'
+                return 'ret'
+            idw = self.regv(ops[4]) if opc == 337 and len(ops) > 4 \
+                else [0, 0, 0, 0]
+            self.setres(rid, self.sg_perm(pc, opc, ops[3], idw), ncomp)
             return pc + wc
         if opc in (333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344,
                    345, 346, 347, 348,

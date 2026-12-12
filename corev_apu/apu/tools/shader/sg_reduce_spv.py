@@ -228,6 +228,19 @@ NARROW_MODULES = [
     ('sg_i16_smax_n', 'i16', 356),
 ]
 
+# Narrow permute forms — the GroupNonUniformBroadcast family has no Group
+# Operation literal, so the operand list is scope, value[, id] (no reduce
+# "0").  BroadcastFirst (338) takes scope+value only; Broadcast (337) adds
+# a uint32 lane-index id, here the constant 5 so every lane stores lane
+# 5's narrow value.  These exercise shaderSubgroupExtendedTypes on the
+# permute path, which the reduce vectors do not reach.
+NARROW_PERM_MODULES = [
+    ('sg_i8_bfirst_n',  'i8',  338, None),
+    ('sg_i8_bcast_n',   'i8',  337, 5),
+    ('sg_i16_bfirst_n', 'i16', 338, None),
+    ('sg_i16_bcast_n',  'i16', 337, 5),
+]
+
 
 def build_narrow(family, opc):
     """sg_reduce build() variant whose subgroup op runs on a real
@@ -310,6 +323,98 @@ def build_narrow(family, opc):
     return header + words
 
 
+def build_perm_narrow(family, opc, lane_id):
+    """sg_reduce_spv.build_narrow() variant for the Broadcast family.
+
+    Same i32 SSBO in/out and SConvert bracket as build_narrow, but the
+    subgroup op is a permute: OpGroupNonUniformBroadcastFirst (338,
+    scope+value) or OpGroupNonUniformBroadcast (337, scope+value+id).  The
+    narrow-typed value operand/result id is what exercises
+    shaderSubgroupExtendedTypes on the permute path."""
+    words = []
+
+    def op(opcode, *args):
+        words.append(((len(args) + 1) << 16) | opcode)
+        words.extend(int(a) & 0xFFFFFFFF for a in args)
+
+    nbits = 8 if family == 'i8' else 16
+    # ids
+    void, fnty = 1, 2
+    u32, i32, narrow = 3, 4, 6
+    c0, cscope = 7, 8
+    c_lane = 9 if lane_id is not None else 0
+    in_elem, out_elem = i32, i32
+    arr_in, blk_in, pblk_in, var_in = 10, 11, 12, 13
+    arr_out, blk_out, pblk_out, var_out = 14, 15, 16, 17
+    pel_in, pel_out = 18, 19
+    pidx, vidx = 20, 21
+    main, label = 22, 23
+    # result ids inside the function
+    id_idx, id_pin, id_val = 24, 25, 26
+    id_val_n, id_res, id_back, id_pout = 27, 28, 29, 30
+    bound = 31
+
+    header = [0x07230203, 0x00010300, 0, bound, 0]
+    op(17, 1)
+    op(17, 61)                               # GroupNonUniform
+    op(17, 63)                               # GroupNonUniformArithmetic
+    op(17, 64)                               # GroupNonUniformBallot (permute)
+    op(17, 39 if family == 'i8' else 22)      # Int8 / Int16 capability
+    op(14, 0, 1)
+    # "main\0"
+    op(15, 5, main, 0x6E69616D, 0, vidx, var_in, var_out)
+    op(16, main, 17, 8, 1, 1)
+    op(71, arr_in, 6, 4)                   # ArrayStride 4
+    op(71, arr_out, 6, 4)
+    op(72, blk_in, 0, 35, 0)               # Member Offset 0
+    op(72, blk_out, 0, 35, 0)
+    op(71, blk_in, 2)                      # Block
+    op(71, blk_out, 2)
+    op(71, var_in, 34, 0)                  # DescriptorSet 0
+    op(71, var_in, 33, 0)                  # Binding 0
+    op(71, var_out, 34, 0)
+    op(71, var_out, 33, 1)
+    op(71, vidx, 11, 29)                   # Builtin LocalInvocationIndex
+    op(19, void)
+    op(33, fnty, void)
+    op(21, u32, 32, 0)
+    op(21, i32, 32, 1)
+    op(21, narrow, nbits, 1)               # OpTypeInt nbits, signed
+    op(43, u32, c0, 0)                     # OpConstant
+    op(43, u32, cscope, 3)                 # ScopeSubgroup
+    if lane_id is not None:
+        op(43, u32, c_lane, lane_id)       # broadcast source lane
+    op(29, arr_in, in_elem)
+    op(30, blk_in, arr_in)
+    op(32, pblk_in, 12, blk_in)            # StorageBuffer
+    op(59, pblk_in, var_in, 12)
+    op(29, arr_out, out_elem)
+    op(30, blk_out, arr_out)
+    op(32, pblk_out, 12, blk_out)
+    op(59, pblk_out, var_out, 12)
+    op(32, pel_in, 12, in_elem)
+    op(32, pel_out, 12, out_elem)
+    op(32, pidx, 1, u32)                   # Input uint
+    op(59, pidx, vidx, 1)
+    op(54, void, main, 0, fnty)
+    op(248, label)
+    op(61, u32, id_idx, vidx)              # load invocation index
+    op(65, pel_in, id_pin, var_in, c0, id_idx)
+    op(61, in_elem, id_val, id_pin)        # i32 lane word (sign-ext narrow)
+    op(114, narrow, id_val_n, id_val)      # SConvert i32 -> OpTypeInt nbits
+    # Broadcast: rty, rid, scope, value[, id] — operand is narrow-typed
+    if lane_id is None:
+        op(opc, narrow, id_res, cscope, id_val_n)
+    else:
+        op(opc, narrow, id_res, cscope, id_val_n, c_lane)
+    op(114, i32, id_back, id_res)         # SConvert narrow -> i32
+    op(65, pel_out, id_pout, var_out, c0, id_idx)
+    op(62, id_pout, id_back)
+    op(253)
+    op(56)
+    return header + words
+
+
 def write_all():
     os.makedirs(CORPUS, exist_ok=True)
     for name, family, opc in MODULES:
@@ -319,6 +424,12 @@ def write_all():
         print(path, len(data) // 4)
     for name, family, opc in NARROW_MODULES:
         data = b''.join(struct.pack('<I', x) for x in build_narrow(family, opc))
+        path = os.path.join(CORPUS, name + '.spv')
+        open(path, 'wb').write(data)
+        print(path, len(data) // 4)
+    for name, family, opc, lane_id in NARROW_PERM_MODULES:
+        data = b''.join(struct.pack('<I', x)
+                        for x in build_perm_narrow(family, opc, lane_id))
         path = os.path.join(CORPUS, name + '.spv')
         open(path, 'wb').write(data)
         print(path, len(data) // 4)

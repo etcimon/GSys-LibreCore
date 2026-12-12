@@ -1547,6 +1547,10 @@ module tb_g6lc_apu_shwave
       // reduce set that stays canonical — shaderSubgroupExtendedTypes
       "sg_i8_add_n", "sg_i8_smin_n", "sg_i8_smax_n",
       "sg_i16_add_n", "sg_i16_smin_n", "sg_i16_smax_n",
+      // narrow permute forms (build_perm_narrow): OpTypeInt 8/16
+      // Broadcast/BroadcastFirst operands — extended-types permute path
+      "sg_i8_bfirst_n", "sg_i8_bcast_n",
+      "sg_i16_bfirst_n", "sg_i16_bcast_n",
       // lane 0 inactive; lanes 1 and 2 fold 2.0+3.0
       "sg_f32_add_mask"};
 
@@ -1633,6 +1637,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
+          names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_f32_add_mask")
         continue;
       cases++;
@@ -1653,6 +1659,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
+          names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_f32_add_mask") continue;
       cases++;
       run_vec(names[i], {names[i], "_bad_0"});
@@ -1704,6 +1712,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
+          names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_f32_add_mask")
         continue;
       for (int s = 1; s <= n_seeds; s++) begin
