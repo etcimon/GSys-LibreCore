@@ -27654,3 +27654,42 @@ and code reading; **no device/sim/CTS test execution** (static codegen, `py_comp
   the cohort runs. Interpolation-offset limits (`min/maxInterpolationOffset`,
   `fragmentShadingRate_primitiveFragmentSize`) remain undeclared pending
   rasterizer-capability analysis — not assumed.
+
+#### Sampling-inference sweep — prefilter recalibrated, remaining mass = 6 large features
+
+Follow-up pass read every `cts_prefilter.py` RULE against CURRENT code (the
+predicates are self-calibrating — they re-check the profile/keep-fields/tables
+live, so a landed fix flips the rule off by itself). Findings:
+
+- **All "certain-fail" mechanism rules now return None** — verified in code, not
+  assumed: `pBindings.pImmutableSamplers` IS in `[keep.vkCreateDescriptorSetLayout]`
+  (vn_device_profile.toml:539) and vnfront implements the full immutable-sampler
+  row-build (`StDslSamLo/Hi/C/W0C/W1C`, vnfront.sv:4718-4767 — reads each
+  VkSampler handle, objtab-LOOKUPs VK_SAMPLER, writes aux into descriptor rows,
+  enforces the spec constraint count==descriptorCount && type∈{SAMPLER,
+  COMBINED_IMAGE_SAMPLER}); `pDescriptorWrites.pTexelBufferView` IS kept
+  (profile:600) and vnfront stages it (`upd_texvw_q`, `StUpdTex*` 5706+);
+  RowMajor IS consumed (`spirv_model.py:576 self.flags & 0x10`, shwave mirrors).
+- **descriptor-copy + gfx-descriptors covered** — `'VkCopyDescriptorSet'` present
+  (vn_golden.py:10202,16342) and `vkCmdBindDescriptorSets … pipelineBindPoint=0`
+  present (vn_golden.py:16747).
+- **`_semaphore` rule is a corpus-scope false-positive, not a real gap** — it
+  greps only `vn_golden.py` for `waitSemaphoreCount=[1-9]` (absent there), but the
+  wait path IS exercised by `test_vn_semaphores.py` (vkCreateSemaphore +
+  vkQueueSubmit with waitSemaphoreCount/pWaitSemaphores/pWaitDstStageMask, via the
+  `test_vn_submit` fixture) and `test_vn_compute_submit.py`/`vn_native_submit.py`.
+  `vkQueueSubmit` stages `pWaitSemaphores`/`pSignalSemaphores` BLOBs (tables.md
+  :1060,1065). Whether to widen `golden_has` to the `test_vn_*.py` corpus or treat
+  the unit-test coverage as sufficient is a prefilter-contract decision — left
+  open, since a Python-model unit test is not end-to-end RTL evidence.
+- **apiVersion is "1.4.0"** (profile:30) — all 1.3/1.4 core features are directly
+  reachable; NO KHR/EXT alias extensions are needed for them (unlike the ≤1.2
+  case copy_commands2 covers).
+- **Remaining flagged mass is exactly the six large features** — `shaderFloat64`,
+  `shaderInt64`, `geometryShader`, `tessellationShader`, `wideLines`,
+  `sampleRateShading`(MSAA). Each is binary-advertise-or-not real RTL (FP64/SFMA
+  array, 64-bit int datapath on a 32-bit register file, new pipeline stages,
+  line-width rasterizer, multisample rasterizer) — none has an honest "minimal
+  piece" that can be advertised without the full engine. These are the
+  multi-session clusters; the tractable inference-driven declaration/vector wins
+  are exhausted pending test execution.
