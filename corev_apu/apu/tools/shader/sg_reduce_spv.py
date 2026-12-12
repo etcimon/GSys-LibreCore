@@ -239,6 +239,22 @@ NARROW_PERM_MODULES = [
     ('sg_i8_bcast_n',   'i8',  337, 5),
     ('sg_i16_bfirst_n', 'i16', 338, None),
     ('sg_i16_bcast_n',  'i16', 337, 5),
+    # RotateKHR (4431): lane l <- lane[(l+delta)&7]; constant delta=3
+    # gives a real wrap-around rotation.  Needs capability 6026.
+    ('sg_i8_rot_n',     'i8',  4431, 3),
+    ('sg_i16_rot_n',    'i16', 4431, 3),
+    # Shuffle family — constant lane selector 3 keeps each vector
+    # deterministic while exercising the per-lane-id operand path on a
+    # real OpTypeInt 8/16 value: Shuffle(345)/Xor(346) ride cap 65,
+    # Up(347)/Down(348) ride cap 66.
+    ('sg_i8_shuf_n',    'i8',  345, 3),
+    ('sg_i8_shufxor_n', 'i8',  346, 3),
+    ('sg_i8_shup_n',    'i8',  347, 3),
+    ('sg_i8_shdown_n',  'i8',  348, 3),
+    ('sg_i16_shuf_n',   'i16', 345, 3),
+    ('sg_i16_shufxor_n','i16', 346, 3),
+    ('sg_i16_shup_n',   'i16', 347, 3),
+    ('sg_i16_shdown_n', 'i16', 348, 3),
 ]
 
 
@@ -358,8 +374,20 @@ def build_perm_narrow(family, opc, lane_id):
     op(17, 1)
     op(17, 61)                               # GroupNonUniform
     op(17, 63)                               # GroupNonUniformArithmetic
-    op(17, 64)                               # GroupNonUniformBallot (permute)
+    # Capability per permute opcode (SPIR-V spec): Broadcast family rides
+    # GroupNonUniformBallot(64); Shuffle/ShuffleXor ride
+    # GroupNonUniformShuffle(65); ShuffleUp/Down ride
+    # GroupNonUniformShuffleRelative(66); RotateKHR rides
+    # GroupNonUniformRotateKHR(6026) plus the SPV_KHR_subgroup_rotate
+    # extension spirv-val requires for it.
+    _PERM_CAP = {337: 64, 338: 64, 345: 65, 346: 65, 347: 66, 348: 66,
+                 4431: 6026}
+    op(17, _PERM_CAP.get(opc, 64))
     op(17, 39 if family == 'i8' else 22)      # Int8 / Int16 capability
+    if opc == 4431:
+        ext = b'SPV_KHR_subgroup_rotate\x00'
+        ext += b'\x00' * ((-len(ext)) % 4)
+        op(10, *struct.unpack('<%dI' % (len(ext) // 4), ext))
     op(14, 0, 1)
     # "main\0"
     op(15, 5, main, 0x6E69616D, 0, vidx, var_in, var_out)

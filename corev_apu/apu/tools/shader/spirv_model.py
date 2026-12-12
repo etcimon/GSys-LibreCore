@@ -2365,15 +2365,24 @@ class Model:
         self.sg_res[pc] = out
         return out
 
-    def sg_perm(self, pc, opc, vid, idw):
-        """Subgroup permute — Broadcast (337) / BroadcastFirst (338).
+    def sg_perm(self, pc, opc, vid, iid):
+        """Subgroup permute — Broadcast/BroadcastFirst/Shuffle*/Rotate.
 
-        Every lane commits the value operand of ONE source lane: the first
-        active lane for BroadcastFirst, lane `idw` (mod the subgroup width)
-        for Broadcast.  Lane collection mirrors sg_reduce so divergent
-        groups pick the same active set the wave engine folds over; the
+        Source-lane semantics mirror shwave's lane-serial tables exactly
+        (g6lc_apu_shwave.sv GroupNonUniform cases): every lane commits the
+        value operand of ONE source lane.  Lane collection mirrors
+        sg_reduce so divergent groups pick the same active set; the
         operand is read through dpeer() so a straggler's at-pc value (not
-        its stale register) is what propagates."""
+        its stale register) is what propagates.
+
+          337 Broadcast       all lanes <- lane[id&7]   (uniform id, lane0)
+          338 BroadcastFirst  all lanes <- first active lane
+          345 Shuffle         lane l <- lane[id_l&7]
+          346 ShuffleXor      lane l <- lane[l ^ (id_l&7)]
+          347 ShuffleUp       lane l <- lane[l>=d ? l-d : l]
+          348 ShuffleDown     lane l <- lane[l+d<LAN ? l+d : l]
+          4431 RotateKHR      lane l <- lane[(l+d)&7]
+        """
         base = (self.inv // LAN) * LAN
         nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
         lanes = []
@@ -2394,12 +2403,29 @@ class Model:
         if opc == 338:
             src = lanes[0]
         else:
-            pos = (idw[0] & 0xFFFFFFFF) % LAN
-            # lane `pos` of the subgroup; fall back to the nearest active
-            # lane when the requested position is not in the live set
-            src = base + pos
+            lpos = self.inv - base
+            if opc == 337:
+                # Broadcast id is uniform — RTL reads wave lane 0's view;
+                # the first active lane is the group's broadcast source.
+                idv = self.dpeer(pc, iid, lanes[0])[0] & 0xFFFFFFFF
+            else:
+                idv = self.regv(iid)[0] & 0xFFFFFFFF
+            d = idv & (LAN - 1)
+            if opc in (337, 345):
+                sp = d
+            elif opc == 346:
+                sp = (lpos ^ d) & (LAN - 1)
+            elif opc == 347:
+                sp = lpos - d if lpos >= d else lpos
+            elif opc == 348:
+                sp = lpos + d if lpos + d < LAN else lpos
+            elif opc == 4431:
+                sp = (lpos + d) & (LAN - 1)
+            else:
+                return [0, 0, 0, 0]
+            src = base + sp
             if src not in lanes:
-                src = lanes[min(pos, len(lanes) - 1)]
+                src = lanes[min(sp, len(lanes) - 1)]
         return self.dpeer(pc, vid, src)
 
     # -- instruction execution -------------------------------------------
@@ -2812,16 +2838,17 @@ class Model:
                 return 'ret'
             self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty), ncomp)
             return pc + wc
-        if opc in (337, 338):
-            # GroupNonUniform Broadcast / BroadcastFirst.  Permute operand
-            # layout has no Group Operation literal: ops = rty, rid, scope,
-            # value[, id] — value is ops[3], the broadcast lane index ops[4].
-            if len(ops) < 4:
+        if opc in (337, 338, 345, 346, 347, 348, 4431):
+            # GroupNonUniform Broadcast/Shuffle/Rotate permutes.  Operand
+            # layout rty, rid, scope, value[, id/delta] — no Group Operation
+            # literal; value is ops[3], the lane selector ops[4] (absent on
+            # BroadcastFirst).  Source-lane semantics live in sg_perm and
+            # mirror shwave's lane-serial tables.
+            if len(ops) < 4 or (opc != 338 and len(ops) < 5):
                 self.fault = 'OPCODE'
                 return 'ret'
-            idw = self.regv(ops[4]) if opc == 337 and len(ops) > 4 \
-                else [0, 0, 0, 0]
-            self.setres(rid, self.sg_perm(pc, opc, ops[3], idw), ncomp)
+            iid = ops[4] if len(ops) > 4 else 0
+            self.setres(rid, self.sg_perm(pc, opc, ops[3], iid), ncomp)
             return pc + wc
         if opc in (333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344,
                    345, 346, 347, 348,
