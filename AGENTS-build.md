@@ -492,12 +492,17 @@ input) and GitLab web/scheduled pipelines (`G6LC_CI_COVERAGE`) pick any level.
 | Level | `apu-ci` (`verif/tb/apu/run-apu-ci.sh`) | `storamic-ci` (`verif/tb/storamic/run_ci.py`) |
 |---|---|---|
 | `quick` | `gen_dmprog`/`gen_sfu_tables --check`; `verif/tb/apu` unittests (33); Venus golden-model unittests in `corev_apu/apu/tools` (~890, ~90 s) | host unittests minus the four slow collector/remote modules (12 modules, ~15 s) |
-| `standard` | + RTL unit cohort on Verilator (`APU_CI_STANDARD_SUITES`) | + config-bench lint; protocol / config / region / map benches with negative oracles and illegal-config fatals (same commands and verdict markers as `run_leaf.py`; builds run in parallel) |
+| `standard` | + isolated CTS-0..CTS-5 suite (`cts`, 1,290 committed-vector cases via `verif/apu`) and RTL unit cohort on Verilator (`APU_CI_STANDARD_SUITES`) | + config-bench lint; protocol / config / region / map benches with negative oracles and illegal-config fatals (same commands and verdict markers as `run_leaf.py`; builds run in parallel) |
 | `full` | + every remaining `unit`-stage bench (`APU_CI_FULL_SUITES`) | + every stick / slot / width profile, config lint across every target package, the slow unittests |
 
 A PASS covers the selected tier only. It is not Vulkan conformance, media/CXL qualification or leaf
 evidence: the strict, identity-checked runs stay `apu-remote-leaf` / `storamic-remote-leaf` through
-the remote gateway. **Growing coverage:** a new APU unit bench (`run-apu-<x>.sh`) joins
+the remote gateway. The `cts` lane runs the isolated CTS-0..CTS-5 architectural
+suite (`verif/apu`, `run-apu-cts.sh`): a single Verilator build replays 1,290
+committed-vector cases and reports the aggregate FNV-1a-64 digest — the local/CI
+form of `verif/apu/tools/run_cts_remote.py` (stock Verilator; the g6lc-clkskip +
+Lua policy is a remote performance A/B, not a correctness requirement). **Growing
+coverage:** a new APU unit bench (`run-apu-<x>.sh`) joins
 `APU_CI_FULL_SUITES` (and `APU_CI_STANDARD_SUITES` when it builds in about a minute); a new Storamic
 bench joins `benches()` in `run_ci.py` with its pass marker and, when it has one, its negative oracle.
 

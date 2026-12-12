@@ -9,7 +9,8 @@
 # Levels are cumulative:
 #   quick     generator self-checks (dmprog, SFU tables), verif/tb/apu unittests,
 #             Venus golden-model unittests (corev_apu/apu/tools). Host only.
-#   standard  + bounded RTL unit cohort on Verilator ($APU_CI_STANDARD_SUITES).
+#   standard  + isolated CTS-0..CTS-5 suite (verif/apu, 1,290 cases) and a
+#             bounded RTL unit cohort on Verilator ($APU_CI_STANDARD_SUITES).
 #   full      + every remaining `unit`-stage bench of run-apu-regress.sh.
 #
 # Selected-tier verdicts: exit 0 PASS, 1 FAIL, 2 usage, 3 tools. A PASS covers
@@ -36,7 +37,10 @@ case "$LEVEL" in quick) TIER=0;; standard) TIER=1;; full) TIER=2;;
   *) echo "unknown coverage level: $LEVEL" >&2; exit 2;; esac
 
 # Ordered cheapest-first; standard runs the first group, full adds the rest.
-STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-doneq gcs vndec vnrep cmdexec vgctl shmod tile}"
+# `cts` is the isolated CTS-0..CTS-5 architectural suite (verif/apu): one
+# Verilator build covers 1,290 committed-vector cases — the highest coverage
+# density per build minute in the cohort.
+STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgctl shmod tile}"
 FULL_SUITES="${APU_CI_FULL_SUITES:-objtab xfer vgpages vnpump rast vnfront shwave shcore vgtop vgsys sys-venus fwpre}"
 
 command -v python3 >/dev/null 2>&1 || { echo "BLOCKED: python3 missing" >&2; exit 3; }
