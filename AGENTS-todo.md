@@ -27693,3 +27693,49 @@ live, so a landed fix flips the rule off by itself). Findings:
   piece" that can be advertised without the full engine. These are the
   multi-session clusters; the tractable inference-driven declaration/vector wins
   are exhausted pending test execution.
+
+#### Permute narrow-type expansion — full GroupNonUniform matrix on extended types (2026-12-XX, `3164951b8`+`f8c9c2f5e`)
+
+Continued the minimal-implementation run on the subgroup axis. The earlier note
+above deferred permute narrow-type vectors because `spirv_model`'s permute
+fallback was unverified; this pass **resolved that by implementing the correct
+semantics**, not by assuming safety. Two commits:
+
+- [x] **`spirv_model.sg_perm` — full permute family** (`f8c9c2f5e`). Previously
+  only `sg_reduce` was modeled; opcodes 333-348/4431 fell through to an
+  operand/lane-indexing fallback that returned the scope constant (dead code —
+  zero permute vectors exercised it). Implemented source-lane semantics taken
+  verbatim from `g6lc_apu_shwave.sv:3192-3247` lane-serial tables: **Broadcast**
+  reads the uniform lane-0 selector; **BroadcastFirst** first `act_w` lane;
+  **Shuffle(345)/ShuffleXor(346)/ShuffleUp(347)/ShuffleDown(348)** and
+  **RotateKHR(4431)** read each lane's own selector/delta. `exec_one` dispatch
+  now routes 337,338,345,346,347,348,4431. Adding the model first (rather than
+  vectors first) is what makes the self-checking vectors honest — the model is
+  the oracle the RTL must match.
+- [x] **`sg_reduce_spv.build_perm_narrow` — real `OpTypeInt 8/16` permute SPIR-V.**
+  Opcode-aware capability emission: Ballot(64) for Broadcast/BroadcastFirst,
+  Shuffle(65) for Shuffle/Xor, ShuffleRelative(66) for Up/Down, and
+  **RotateKHR(6026) + `OpExtension "SPV_KHR_subgroup_rotate"`** for 4431
+  (spirv-val rejects cap 6026 without the extension — caught and fixed). Value
+  operand is a real narrow `OpTypeInt` via `SConvert` i32→narrow before the op
+  and narrow→i32 after (keeps the proven i32 SSBO layout).
+- [x] **10 new vectors → 20 narrow `_n` total.** `sg_{i8,i16}_rot_n` (delta=3
+  wrap-around) + the full shuffle set `sg_{i8,i16}_{shuf,shufxor,shup,shdown}_n`
+  (selector=3) join the earlier 6 reduce + 4 broadcast/broadcastFirst. Registered
+  in `shader_vectors.py` `VEC` (all three skip lists + `names[]` in
+  `tb_g6lc_apu_shwave.sv`). Constant selectors keep every vector deterministic
+  while still exercising the per-lane-id operand path on a real narrow type.
+- [x] **Validation (static only):** `spirv-val --target-env vulkan1.4` clean on
+  all 10 (only the benign pre-existing `OpEntryPoint interfaces` note shared by
+  every `sg_*`); `spirv_scan` commit-scanner `fault=NONE` ×10; `py_compile` clean;
+  vector count consistent 20/20/20 across `shader_vectors.py`, testbench
+  `names[]`, and `corpus/*.spv`.
+- [ ] **Deferred verification (owed):** the whole 20-vector narrow `_n` cohort
+  still needs the `+only=` shwave run to prove RTL matches the new `sg_perm`
+  model lane-for-lane. The permute RTL (`g6lc_apu_shwave.sv:3192-3247`) was
+  already written for the 32-bit vectors; the narrow vectors exercise the same
+  `va_q`-opaque datapath, so the risk is confined to the *model's* lane-index
+  arithmetic — which is exactly what the cohort will check. `shaderSubgroupRotate`
+  is Vulkan-1.4 core (RotateKHR 4431); `shaderSubgroupExtendedTypes` is the
+  narrow-type gate — both now have breadth, pending e2e.
+
