@@ -3,8 +3,289 @@
 **Purpose.** Defines the closed-loop, test-driven architecture and execution methodology connecting:
 1. The **pinned Khronos Vulkan CTS** (`specs/VK-GL-CTS` @ `vulkan-cts-1.4.6.2` = `f6a29701`) and all **31 `specs/architecture/cts-*.md`** decompositions (98 must-pass lists = **3,247,552 cases**, 762 `vkt*.cpp` source files, gates **CTS-0..CTS-5**).
 2. The **isolated synchronous SystemVerilog test suite** under `verif/apu/sv/` (**1,290 proportionally distributed isolated tests**, zero `--timing`, instantiating live LibreCore APU RTL engines alongside canonical Vulkan 1.4 / Venus contract checkers).
-3. The **aggregated selectable Rust Vulkan 1.4 3D-engine reference** under `verif/apu/rust/` (`g6lc-apu-cts-ref`), executing live Vulkan 1.4 hardware/ICD transactions on both the local host GPU and the remote Linux builder while enforcing **100% byte-identical 64-byte outcome frames and FNV-1a-64 digests** against the Verilated SV suite.
+3. The **selectable Rust reference** under `verif/apu/rust/` (`g6lc-apu-cts-ref`). Host Vulkan probes run separately from the architectural evaluator. The remote comparison checks counts and FNV-1a-64 digests, not raw frame bytes or APU driver conformance.
 4. **Custom Lua 5.4 Verilator optimizations** (`verif/apu/verilator/apu_cts_isolated_perf.lua`) and compiler enhancements (`tools/verilator/src/V3Case.cpp`, `build-platform/scripts/verilator-patches/0002-v3case-64bit-table-8k.patch`) tuned from `agents/guides/AGENTS-verilator-performance.md` to maximize isolated simulation speed without altering cycle accuracy.
+
+## Acceptance ledger for plan-96c6986262437fe2
+
+The manifest predicts cohorts by name. A prediction, including
+`LIVE_RTL_VERIFIED`, never substitutes for a checked transaction.
+A synthetic error code is not a device verdict.
+
+### Planning baseline after ordered replay
+
+The P passes overlap the W workstreams. Equal-weight engineering estimates
+are P1-P6 **56%** (75, 80, 55, 40, 50, 35) and W1-W10 **28%**
+(45, 55, 50, 55, 20, 10, 0, 25, 15, 5). Use only the latter for the
+broader objective. These estimates are not counts of passing CTS cases.
+
+| Checkpoint | Target | Required evidence before promotion |
+|---|---:|---|
+| A: functional closure | ~45% | P1-P5 correctness, object lifetime, tile load/store and resolve, format conversion, matching stock guest model/RTL slices |
+| B: scalable hardware | ~65% | P6/W5 memory concurrency and isolation, Storamic drain, pipeline and capacity sweeps with equal-work frame results |
+| C: advanced graphics | ~85% | W6-W9 stock-visible matrix, RT, geometry and scheduling results plus synchronized desktop presentation |
+| D: release | 100% | W10 pinned full-device QPA, Ubuntu UE and CS2 traces and all physical release gates |
+
+Start W9 PCI discovery and queue/reset in parallel with A, followed by
+DRM/KMS ownership, dma-buf/sync-fd and X11/Wayland presentation tests.
+Retain all original exit criteria. FO4 reduction is not a milestone.
+
+### Track-specific acceptance
+
+| Track | Evidence and next acceptance test |
+|---|---|
+| P1 / W1 | Scanner and RTL share capability IDs. Bounded ordered pixel interlock is opt-in; public discovery remains off. Check remaining stage/type rules and actual guest discovery. |
+| P2 / W3 | Plain 32-bit scalar and vector OpCopyMemory passes the wave bench. Exercise multi-row copies, phi/select and divergent execution next; opcode acceptance is insufficient. |
+| P3 | High VkFormat aliases are rejected. Separate linear, optimal and buffer masks drive queries; image creation shares the tiling gate. Six byte-channel formats admit linear transfers only. Validate actual pitches, codecs and copy/readback for each path next. |
+| P4 / W4 | Dynamic line width recording covers 1, 2 and 64. Compare actual raster coverage across static/dynamic state and attachment formats. |
+| P5 / W2 | Native IPC exercises diagnostic submissions. Still need stock guest triage, synchronization, lifetime and reset evidence. |
+| P6 / W4 / W8 | `verif/tb/apu/run-apu-tile.sh` checks eight attachments, VRS replication, box filtering, HiZ, lock and discard. Integrate tile load/store, sample storage and shader ordering before claiming render-pass behavior. Measure wave issue, outstanding traffic and frame bandwidth on the integrated path. |
+| W5 | Require context isolation, replay, sparse residency, cache visibility and pause/drain stress. |
+| W6 / W7 | Require actual cooperative operations and BVH traversal/query outputs, not host probes or unsupported cohorts. |
+| W8 | Geometry, tessellation, mesh/task and indirect scheduling need end-to-end output and retirement checks. |
+| W9 | Require stock x86 virtio-pci, DRM/KMS, dma-buf and sync-fd presentation, resize and reset. |
+| W10 | Require release-profile deqp-vk QPA results, application traces and physical qualification. None follows from isolated parity. |
+
+### Narrow subgroup wave regression
+
+Compile `verif/tb/apu/subgroup_ref.rs` with `rustc --edition 2021` and
+pass the executable path to `corev_apu/apu/tools/shader/narrow_probe.py`.
+The generator validates SPIR-V 1.4 under Vulkan 1.2 before comparing the
+independent Rust results with the interpreter. Use the full shwave leaf
+to compare those outputs against RTL. Out-of-range relative shuffles test
+the local self-lane fallback, not Vulkan-defined results.
+
+The old binary returned the scope constant 3 for BroadcastFirst and
+failed 640 comparisons across two checkers. Run `narrow-9276c6ecc7`
+on `ovh_calltorch` passed all 785 cases (114,548 checks, including all
+60 narrow dispatches). The operand ID and row-cache index decoders now
+skip the scope word together. This adds opcode selection logic but no
+registers, memories, ports, clock or reset changes. The interpreter
+captures peer values before any lane retires. Divergent loops and
+clustered operations still require independent tests.
+
+`ballot-440a3a7574` extends this to 788 cases and 115,106 checks. Invoke
+`ballot_probe.py` with the same Rust executable for three vote and ballot
+modules. The eight- and five-invocation waves cover inclusive and exclusive
+prefix counts and a vote whose vector components disagree only in word one.
+AllEqual uses the existing operand type read to bound component comparison;
+prefix counts mask the input to the existing population tree. This verifies
+integer vectors, not floating-point equality corner cases or divergent loops.
+
+Run `scan-8a50373add` passed 791 cases and 115,664 checks, including
+273 new Rust-checked output words. The integer fold restarts at fixed
+lane boundaries and selects the last prefix within each cluster. The
+floating fold broadcasts the source into existing per-lane accumulators
+and qualifies writes by prefix or cluster membership. The optional size
+is a constant ID, not a literal. No new clocks, ports or memory arrays.
+The integer prefix select and float write-enable paths need physical
+review. Inputs are small exact integers; floating rounding and NaN
+behavior are not qualified by those vectors.
+
+`quad-ad562b2016` passed 794 cases and 116,300 checks. Three eight-lane
+dispatches compare 312 words against Rust and the model. The optional
+rotation size takes the third existing operand slot. A masked add drives
+the existing lane mux; quad votes gate inactive lanes. No new clock,
+reset, state, memory port, AXI traffic class, scan or DTS change. The
+mask-to-mux path needs synthesis review. Full compute quads do not test
+fragment helper participation or divergent control flow.
+
+`loop-70f1d02a14` passed 797 cases and 116,456 checks. The prior model
+matched peers by static PC, mixing iterations (seed 2 first result 9455
+instead of 5033). Structured wave jobs now defer merge/continue labels
+and yield one lane instruction per Venus budget step. The same remote
+RTL matched Rust across three loops without a hardware correction.
+This tests the local reconvergence policy, not universal Vulkan ordering.
+
+### Fragment helpers
+
+Remote `helper-39438062ae` passed 800 cases and 121,299 checks.
+`ballot_probe.py` compiles `fs_helper_quad.frag` and checks 246 SSBO
+words against Rust. The graphics scoreboard now reads SSBO expectations
+before output records. Initial helper masks of zero, mixed and all-set
+produce pre/post-demote atomic counts of 40/30, 27/20 and 0/0. Quad
+participation is the local policy, not a portability guarantee.
+
+Native fragment execution maps caller and synthetic helper bits into
+screen-quad order, batches masks in windows of at most 64 records, and
+marks helpers discarded for writeback. A reversed sparse input of 18
+records produces 72 lanes but only 17 visible stores per phase. Missing
+pixels in standalone record streams still borrow a neighbour's varyings;
+duplicate coordinates in those streams are refused. Native filled triangle
+draws instead form quads per primitive before discarding edge equations.
+They evaluate uncovered lanes at pixel centres using the same flat,
+no-perspective or perspective equations. Explicit derivatives, implicit
+texture LOD and quad operations request this path. The native limit is
+1,024 expanded records. Undefined reciprocal-W interpolation faults.
+
+Before correction a one-pixel scissor returned (0,0,0) instead of
+(1,2,1.5) for the three derivative channels, and overlapping triangles
+faulted. Both pass in the host draw/raster tests, including opposite
+windings and masked writeback. This is not RTL raster evidence.
+
+Remote raster leaf `edge-cc37da844c` failed all eight FragCoord.w
+comparisons and 355 stale RG8 rejection checks. `edge-96ccba232e`
+passed 83 cases, 61,876 checks and 2,854,412 cycles after separating
+inverse clip W from varying normalization and checking encoded R8/RG8
+XOR against distinct destination bytes. The latter checks replace
+rejection, not a count of 355 independent RTL defects. The shader stub
+exposes FS input memory and ROP writes, not integrated derivative execution.
+
+### Native logic operations
+
+The native writeback table omitted COPY_INVERTED, shifting codes 12..14
+and rejecting SET. Inputs 0x33 and 0x55 pack all four Boolean input pairs
+twice: the expected result is the operation number repeated in both
+nibbles. All 16 now pass. Native replay admits R8/RG8 UNORM alongside
+RGBA/BGRA UNORM for logic operations. Integer R32 and RGBA8 writeback
+support does not imply integer render-pass admission. Blend plus logic
+remains refused. Quick CI: 1,167 Venus model tests and 36 bench tests;
+no new RTL or device CTS result.
+
+### Ordered fragment baseline
+
+`ilbase-3d06493825` ran the new work on the previous unordered wave
+binary using the existing helper vector slots: 158 failed comparisons
+against the model and Rust, not 158 distinct hardware defects. Ordered
+`ilwave-8118661db3` passed 803 cases, 128,658 checks, 4,300,466 cycles.
+Each 64-record case serializes 16 overlapping quads, preserving derivatives;
+cycles were 16,527 / 16,459 / 16,317. The three 68-word Rust expectations
+include the history before each surviving non-atomic update.
+
+`ilmod-70255c9971` lacked the flist; `ilmod-0de37c2894` lacked 66 table
+fixtures. With both present `ilmod-9089ec0f45` passed 118 cases and
+2,029,499 checks. The default scanner and RTL reject modes 5366..5371.
+This is not execution of SPIR-V interlock instructions. See
+`docs/03_cva6_design/apu_ordered_quads.md` for limits.
+
+### Ordered pixel SPIR-V leaf
+
+`ilspv-c9852f9747`: 806 cases, 136,027 checks, 4,359,485 cycles.
+The `PIXEL_INTERLOCK` variant passes Vulkan 1.2 `spirv-val` and runs with
+no work override. Three 64-fragment batches with different helper masks
+match 204 Rust SSBO words (13,851 / 13,763 / 13,581 cycles). Five
+mutations fail commit before valid slot reuse. `iloff-ed58a241d7`:
+default-off 118 cases, 2,029,499 checks. Quick CI passed 1,168 Venus
+tests, 36 bench tests and 20 Storamic modules. These are single-batch
+leaf checks, not guest interlock discovery, device CTS or silicon signoff.
+
+### Interlock fault drain and visibility
+
+Remote `ildrain-27ea6fb5f5` exposed 24 premature-ready observations:
+12 cycles each after timing out an accepted SSBO read and write inside
+the region. `ildrain-322e41b7b8` passes 806 cases, 136,155 checks and
+4,369,858 cycles after the drain and FS tail acknowledgement fixes.
+The three interlock vectors split at records 4, 28 and 60 with no reload;
+check four prefix accumulators at each completion and the continuous Rust
+history after the suffix. `CYC fs_interlock_*` reports the suffix only.
+The three ordered discard vectors delay the last flag response by 16 cycles.
+Quick APU and Storamic CI passed. This does not test SoC resource lifetime,
+multi-core visibility, device CTS or a fabric that never responds.
+
+### Ordered raster routing
+
+`ilrast-263a35ab57` hit a Verilator 5.008 testbench cast error; separate
+primitive and vertex loops avoid the cast. `ilrast-fcc8128c89`: 91 cases,
+62,908 checks, 2,862,278 cycles. Seventeen overlapping triangles produce
+64+4 records with lane 0 live per quad, distinct primitive markers and
+1,023 untouched pixels. Seven incompatible draws refuse. Shader is a stub.
+
+`ilvg-38ddce864a` staging cancelled; `ilvg-e92880730f` exposed missing
+scanout pins. `ilvg-d4ee61c9fd` exposed five self-driven command selectors
+and inferred chain decode latches. Restoring slot functions and continuous
+chain decode gives zero diagnostics in `ilvg-f90642949d` (opt-in main
+fixture, default WorkSink=0 fixture, disabled fixture). This is lint only;
+real virtqueue replay, synthesis and physical qualification remain open.
+
+### Live ordered virtqueue replay
+
+Stock Verilator 5.008 needed full inlining for the unpacked decoder port.
+`vqdraw-cac3dc2959` stopped on Xfer inheriting a Venus-only grant.
+`vqdebug-61b87456c5` traced BeginRenderPass 133 returning as payload
+address 2241; the draw lost its submission. `vqstamp-faa987bfdc` passed
+15 CmdRec cases / 1785 checks after stamping `imm[7]` rather than word 15.
+Its remaining page mismatch (58 vs 42) came from the model's 64 KiB
+reservation instead of 128 KiB. Only the expected page count changed.
+
+Exclude the missing-file compute result in `vqcheck-98e7e3de81`.
+`vqguard-250174931f` rejects missing tape, missing expectations and empty
+files. Regenerated controls and live ordered tape passed:
+
+| Tape | Cases | Checks | Cycles |
+|---|---:|---:|---:|
+| ue_gpos_interlock_1 | 27 | 17329 | 806811 |
+| ue_gpos_tri_1 | 26 | 17175 | 807151 |
+| ue_gpos_fsubo_1 | 27 | 17248 | 811819 |
+| ue_cpos_bufcopy_1 | 33 | 1066 | 717229 |
+
+G1/G2 use the same integer oracle here, not two independent references.
+Cycles include system initialization and teardown, not shader throughput.
+APU and Storamic quick gates passed. Aggregate verification was dry-run only.
+
+`vqfault-c479f5bfd9` (remote Verilator 5.008, opt-in ordered mode):
+`ue_gpos_interlock_refill_1` passed 31 cases / 17610 checks / 969413
+cycles. One pinned FS hit, one miss, one successful refill, four batches.
+The two 17-token histories end at `9154ec58` and `dc125df1` without reset.
+`ue_gpos_interlock_recover_1` passed 28 cases / 17452 checks / 853319
+cycles. The original two fence mismatches in `vqrecover-3ad6a3d3e0`
+were an oracle error: a returned fault is not a hung executor. Separately,
+the raster failure path discarded PC/wave. The new gate compares the
+sticky context-4 record to the original FS completion after the retry.
+The base ordered control passed 17329 checks. Quick CI passed; aggregate
+verification was dry-run only. No guest CTS or synthesis claim.
+
+`vqdelay-245960f645`: the strengthened read recovery control passed
+17453 checks, observing 513 drain cycles. The new delayed B-response
+case stopped at cycle 775111 on a combined lifetime assertion. Isolate
+ready, raster completion, slot validity and pins before assigning cause.
+After token 1 commits, expect accumulator `7e4b17c0`, then `8481c659`
+after the retry; do not reset the SSBO or assume store rollback.
+
+`vqprobe-affdf7fb4c` (remote Verilator 5.008, opt-in ordered mode)
+discriminated the abort: shader stayed busy and pinned with 506 B-response
+cycles remaining while raster reported `rs_done`. Root cause: `S_FIN_OK`/
+`S_FIN_BAD` waited only on the raster write-behind queue, not the shader
+wave's post-fault drain. The wave now exports `mem_drain_o` through shcore
+and shcluster, and raster finish waits for `!wq_v_q[0] && !sh_drain_i`.
+`ue_gpos_interlock_write_1` passes 17,453 checks / 853,458 cycles; the
+recover (17,453 / 853,319), base ordered (17,329 / 806,811) and refill
+(17,610 / 969,413) vectors plus tri, fsubo and bufcopy controls all pass.
+Local Verilator 5.020 leaves: `tb_g6lc_apu_rast` 91 cases / 62,908 checks,
+`tb_g6lc_apu_shcore` 11 cases / 1,075 checks, shcluster lint clean. This
+closes delayed-response lifetime on the integrated path; multi-core drain
+aggregation and a never-responding fabric remain open.
+
+### Memory copy wave regression
+
+`copy-b2c094339e` on `ovh_calltorch` exercised actual ShaderCore dispatch
+through `g6lc_apu_shwave`, not the isolated digest runner. OpCopyMemory
+resolves two pointer operands, checks their shared pointee via the existing
+type port, and stages the whole source before changing to destination stores.
+It reuses writeback and operand registers, not an extra SRAM port. Two FSM
+states separate store setup and fault retirement. The extra mux into operand
+one and the load completion select need physical review. The existing shader
+enable, reset, scan, instruction and LSU counters, fault PC and wave apply.
+No new ISA, DTS, clock or memory interface. Plain 32-bit integer/float
+scalars and vectors are bounded to Function, Private, Workgroup and
+StorageBuffer, with Uniform and PushConstant additionally readable.
+Optional memory operands and other pointees fault at execution. The three
+directed single-invocation programs took 225, 289 and 215 dispatch cycles
+(scalar, vec4, unsupported Volatile); these are not per-instruction timings.
+
+The tile check reproduced 451 mismatches in `tile-635bce704b/red`
+on `ovh_calltorch`; `tile-1703946c8b` passed with the repaired RTL.
+The clear depth contributes until the last pixel of a quad is written.
+Non-comparable writes block culling until clear; stale maxima can only
+reduce culling. The coverage reduction reuses init bits, adding a 16-bit
+reduction per quad and a clear comparison, no new memory or clock.
+Default-off elaboration and the existing dirty/reject/valid outputs remain.
+No CPU ISA, device tree, reset or scan interface changes. Physical timing,
+power, SRAM mapping, DFT and full integration remain unqualified.
+
+The isolated runner keeps `sources.sha256`, logs and JSON under a unique
+remote directory (run `apu-cts-isolated-3d0c9fc7ee59` for this revision).
+Every repeat checks live counts; the resolve scoreboard checks valid and
+data even on the last edge. This is not a qualification build manifest.
 
 ---
 

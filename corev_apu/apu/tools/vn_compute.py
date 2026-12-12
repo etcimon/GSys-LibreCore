@@ -206,7 +206,7 @@ class ShaderRuntime:
         y = self.group // self.groups[0] % self.groups[1]
         z = self.group // (self.groups[0] * self.groups[1])
         m.wg, m.slab, m.l0_idx = (x, y, z), [0] * m.slb_w, {}
-        m.ivs = [m.inv_init() for _ in range(self.local)]
+        m.init_invocations(self.local)
         self.cursor = 0
 
     def advance(self, budget):
@@ -268,7 +268,7 @@ class ShaderRuntime:
                     m.nswitch += 1
                     self.steps += 1
                     continue
-                index = next((i for i in ready if i >= self.cursor), ready[0])
+                index = m.next_inv(ready, self.cursor)
                 self.cursor = (index + 1) % self.local
                 self.memory.instruction_left = self.IO_QUANTUM
                 m.run_inv(index, single=True)

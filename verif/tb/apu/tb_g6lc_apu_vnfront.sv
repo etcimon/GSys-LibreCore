@@ -490,7 +490,7 @@ module tb_g6lc_apu_vnfront;
     .work_ctype_i(w_o.ctype), .work_imm_i(w_o.rec.imm),
     .disp_slot_i(xdisp_slot), .desc_i(xdesc),
     .push_n_i(xpush_n), .push_i(xpush),
-    .busy_o(), .done_o(w_done), .done_pl_o(w_done_pl),
+    .busy_o(), .mem_drain_o(), .done_o(w_done), .done_pl_o(w_done_pl),
     .mem_re_o(shm_re), .mem_we_o(shm_we), .mem_addr_o(shm_addr),
     .mem_wdata_o(shm_wdata), .mem_wstrb_o(shm_wstrb),
     .mem_ready_i(1'b1), .mem_rvalid_i(shm_rv),

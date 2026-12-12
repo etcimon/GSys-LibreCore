@@ -249,7 +249,7 @@ class ShadeRuntime:
             raise ValueError('vertex shader wave layout exceeds native profile')
         m = self.model
         m.wg, m.slab, m.l0_idx = (0, 0, 0), [0] * m.slb_w, {}
-        m.ivs = [m.inv_init() for _ in range(count)]
+        m.init_invocations(count)
         self.batch_start += count
         self.batches += 1
         self.cursor = 0
@@ -291,7 +291,7 @@ class ShadeRuntime:
                     self.steps += 1
                     continue
                 ready = [i for i in live if not m.ivs[i]['bwait']]
-                index = next((i for i in ready if i >= self.cursor), ready[0])
+                index = m.next_inv(ready, self.cursor)
                 self.cursor = (index + 1) % m.gcnt
                 m.run_inv(index, single=True)
                 self.steps += 1

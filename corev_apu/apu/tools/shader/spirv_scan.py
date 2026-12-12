@@ -21,7 +21,10 @@ import json
 import struct
 import sys
 
-import sh_opcodes
+if __package__:
+    from . import sh_opcodes
+else:
+    import sh_opcodes
 
 MAGIC = 0x07230203
 
@@ -157,16 +160,7 @@ DEC_MBR_OK = {DEC['RelaxedPrecision'], DEC['RowMajor'], DEC['ColMajor'],
               DEC['Builtin'], DEC['PerVertexKHR'], DEC['NoPerspective'],
               DEC['Flat'], DEC['Stream']}
 
-CAP_OK = {1, 2, 3, 9, 10, 11, 12, 22, 23, 24, 25, 27, 32, 33, 34, 35,
-          39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56, 57,
-          61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
-          4422, 4427, 4429, 4433, 4434, 4435, 4436, 4441, 4442, 4448, 4449, 4450,
-          5087, 5254, 5284, 5288,
-          5301, 5302, 5303, 5304, 5305,
-          5306, 5307, 5308, 5309, 5310, 5311, 5312,
-          5345, 5346, 5347, 5363, 5378, 5379, 5629,
-          6016, 6017, 6018, 6019, 6026,
-          28, 29, 30, 31}
+CAP_OK = sh_opcodes.CAP_OK
 # 1=Shader, 46=SampledBuffer, 47=ImageBuffer (§12.3 Dim=Buffer texel
 # fetch/read — operand values verified from corpus .spv), 49=
 # StorageImageExtendedFormats (rg32f storage image — the device format
@@ -236,8 +230,11 @@ class Fault(Exception):
 
 
 class Scanner:
-    def __init__(self, words, *, native_spec_ops=False):
+    def __init__(self, words, *, native_spec_ops=False, ordered_quads=False):
         self.w = words
+        self.ordered_quads = ordered_quads
+        self.pixel_ordered = False
+        self.interlock_phase = 0
         self.native_spec_ops = native_spec_ops
         self.types = {}       # id -> dict
         self.consts = {}      # id -> list of words (<=16)
@@ -251,6 +248,7 @@ class Scanner:
         self.branches = []    # (word off, target label id) deferred check
         self.phis = []        # (result id, [(value,parent)]) — P table
         self.loops = []       # open (merge_lbl, cont_lbl), innermost last
+        self.has_collective = False
         self.merge_pending = False  # previous insn was a merge op
         self.member_base = {}  # type id -> base idx in member table
         self.members = []      # flat member table entries
@@ -279,7 +277,8 @@ class Scanner:
         self.calls = []        # (word off, callee func id)
         self.has_kill = False  # kill/terminate/demote present
         self.wr_fdepth = False # module writes FragDepth (FS Output)
-        self.has_deriv = False # quad-derivative op (207..215) present
+        self.has_deriv = False  # explicit derivative or implicit texture LOD
+        self.has_quad = False
 
     # -- helpers -----------------------------------------------------
     # regmap row: {tag[31:30], aux[29:26] (const word count),
@@ -773,12 +772,21 @@ class Scanner:
             if wc == 0 or at + wc > len(w):
                 raise Fault(FAULT['WORDS'], opc, at)
             ops = w[at + 1: at + wc]
+            if self.ordered_quads and self._interlock(opc, ops, at):
+                at += wc
+                continue
             if opc not in ACCEPT:
                 raise Fault(FAULT['OPCODE'], opc, at)
             if opc in FRAG_ONLY and self.em != EM['FRAGMENT']:
                 raise Fault(FAULT['OPCODE'], opc, at)
-            if 207 <= opc <= 215:
+            # Implicit texture LOD uses the same screen neighbours as DPdx.
+            if (207 <= opc <= 215 or opc in (87, 89, 91, 93, 105) or
+                    (opc in (96, 97) and not (wc > 6 and ops[5] & 2))):
                 self.has_deriv = True
+            if opc in (365, 366, 5110, 5111):
+                self.has_quad = True
+            if 333 <= opc <= 366 or opc in (4431, 5110, 5111):
+                self.has_collective = True
             # accepted means executed: a struct / array result is legal
             # only on the opcodes that carry every row of it
             if (opc in sh_opcodes.RESULT and
@@ -795,6 +803,8 @@ class Scanner:
             # instruction only (§7c commit rule)
             self.merge_pending = opc in (246, 247)
             at += wc
+        if self.interlock_phase not in (0, 8):
+            raise Fault(FAULT['EXECMODE'], 16, at)
         if self.entry is None:
             raise Fault(FAULT['ENTRY'], 0, 0)
         if self.in_function:
@@ -810,6 +820,41 @@ class Scanner:
             if fid not in self.funcs:
                 raise Fault(FAULT['FUNC'], 57, at)
         return self
+
+    def _interlock(self, opc, ops, at):
+        """Opt-in single-block pixel ordering. Never extend default ACCEPT."""
+        phase = self.interlock_phase
+        if opc == 17 and ops == [5378] and not phase and not self.entry:
+            self.interlock_phase = 1
+            return True
+        if not phase:
+            return False
+        if opc == 10 and struct.pack('<%dI' % len(ops), *ops) == \
+                b'SPV_EXT_fragment_shader_interlock\0\0\0':
+            if phase != 1:
+                raise Fault(FAULT['EXECMODE'], opc, at)
+            self.interlock_phase = 2
+        elif opc == 16 and len(ops) >= 2 and ops[1] == 5366:
+            if (phase != 2 or self.em != EM['FRAGMENT'] or
+                    ops != [self.entry['func'], 5366]):
+                raise Fault(FAULT['EXECMODE'], opc, at)
+            self.pixel_ordered = True
+            self.interlock_phase = 3
+            return True
+        elif opc == 54:
+            if phase != 3 or ops[1] != self.entry['func'] or self.funcs:
+                raise Fault(FAULT['FUNC'], opc, at)
+        elif opc in (248, 5364, 5365, 253, 56):
+            if (not self.in_function or phase != {248: 3, 5364: 4, 5365: 5,
+                                                  253: 6, 56: 7}[opc] or
+                    len(ops) != int(opc == 248)):
+                raise Fault(FAULT['EXECMODE'], opc, at)
+            self.interlock_phase += 1
+            return opc in (5364, 5365)
+        elif (opc in (57, 224, 246, 247, 249, 250, 251, 252, 254, 255,
+                      4416, 4431, 5110, 5111) or 333 <= opc <= 366 or phase >= 7):
+            raise Fault(FAULT['EXECMODE'], opc, at)
+        return False
 
     # -- handlers -----------------------------------------------------
     def h_default(self, opc, ops, at):
@@ -835,8 +880,7 @@ class Scanner:
     def h_16(self, opc, ops, at):       # OpExecutionMode
         if ops[1] in (0, 1, 2, 3, 4, 5, 7, 10, 12, 14, 15, 16,
                       19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
-                      4421, 5088, 5089, 5289,
-                      5366, 5367, 5368, 5369, 5370, 5371, 6023):
+                      4421, 5088, 5089, 5289, 6023):
             # Fragment + Tessellation + Geometry + SubgroupUniformControlFlow(4421)
             # + QuadControl(5088/5089) + DerivativeGroupQuads(5289) + MaximallyReconverges(6023)
             return
@@ -1319,6 +1363,7 @@ class Scanner:
                 w32(self.scratch | (self.in_mask << 16) |
                     (self.out_mask << 24)),
                 w32(self.slab | (fs_late << 27) | (self.wr_fdepth << 26)
+                    | (self.pixel_ordered << 25)
                     | (self.em << 28))]
 
     def emit_tab(self, path):

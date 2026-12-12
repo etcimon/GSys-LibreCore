@@ -157,112 +157,111 @@ module g6lc_storamic_regs #(
   assign drain_done_ev = drain_pending_q && !inflight_i &&
                          retire_total >= snapshot_q;
 
-  // Read decode of the incoming AR address (registered at accept).
-  logic [31:0] rd_data;
-  logic rd_err;
-  int unsigned slot_idx;
-  always_comb begin
-    rd_data = '0;
-    rd_err = 0;
-    slot_idx = int'((ctrl_req_i.ar.addr[11:0] - 12'h100) >> 5);
-    r_region = int'((ctrl_req_i.ar.addr[11:0] - 12'h400) >> 5);
-    if (!Full) begin
-      case (ctrl_req_i.ar.addr[11:0])
-        12'h000: rd_data = 32'h5354_524D;
-        12'h004: rd_data = 32'(g6lc_storamic_cfg_pkg::ContractVersion);
-        12'h008: rd_data = {8'h0, 8'(Log2Bytes), 3'h0, 5'(Regions),
-                            4'(MaxSticks), 2'h0, 2'(Cfg.Profile)};
-        12'h00C: rd_data = {27'h0, drain_pending_q, sequence_exhausted_i,
-                            1'b0, model_ready_i, service_ready_i};
-        12'h010: rd_data = g6lc_storamic_cfg_pkg::ImplementedMediaCaps;
-        default: rd_err = 1;
-      endcase
-    end else if (ctrl_req_i.ar.addr[11:0] < 12'h100) begin
-      case (ctrl_req_i.ar.addr[11:0])
-        12'h000: rd_data = 32'h5354_524D;
-        12'h004: rd_data = 32'(g6lc_storamic_cfg_pkg::ContractVersion);
-        12'h008: rd_data = {8'h0, 8'(Log2Bytes), 3'h0, 5'(Regions),
-                            4'(MaxSticks), 2'h0, 2'(Cfg.Profile)};
-        12'h00C: rd_data = {27'h0, drain_pending_q, sequence_exhausted_i,
-                            map_committed, model_ready_i, service_ready_i};
-        12'h010: rd_data = g6lc_storamic_cfg_pkg::ImplementedMediaCaps;
-        12'h014: rd_data = {26'h0, faults_q};
-        12'h018: rd_data = {28'h0, irq_enable_q};
-        12'h01C: rd_data = {28'h0, irq_pending_q};
-        12'h020: rd_data = {19'h0, 5'(status_q), 5'h0, map_committed,
-                            busy_q, 1'b0};
-        12'h024: rd_data = drain_token_q;
-        12'h028: rd_data = drain_done_q;
-        12'h02C: rd_data = accept_total[31:0];
-        12'h030: rd_data = refuse_total;
-        12'h034: rd_data = complete_total;
-        12'h038: rd_data = error_total;
-        default: rd_err = 1;
-      endcase
-    end else if (ctrl_req_i.ar.addr[11:0] < 12'h400 &&
-                 slot_idx < MaxSticks &&
-                 ctrl_req_i.ar.addr[1:0] == 0) begin
-      case (ctrl_req_i.ar.addr[4:0])
-        5'h00: rd_data = {15'h0, slot_dup_i[slot_idx], 4'h0,
-                          slot_fault_i[slot_idx], 4'h0,
-                          slot_state_i[slot_idx]};
-        5'h04: rd_data = slot_map_i[slot_idx].identity;
-        5'h08: rd_data = slot_map_i[slot_idx].ram_bytes[31:0];
-        5'h0C: rd_data = slot_map_i[slot_idx].ram_bytes[63:32];
-        5'h10: rd_data = slot_map_i[slot_idx].reserved_bytes[31:0];
-        5'h14: rd_data = slot_map_i[slot_idx].reserved_bytes[63:32];
-        default: rd_err = 1; // CTRL is write-only
-      endcase
-    end else if (RuntimeMap && ctrl_req_i.ar.addr[11:0] >= 12'h400 &&
-                 r_region < Regions && ctrl_req_i.ar.addr[1:0] == 0) begin
-      case (ctrl_req_i.ar.addr[4:0])
-        5'h00: rd_data = staged_q[r_region].base[31:0];
-        5'h04: rd_data = staged_q[r_region].base[63:32];
-        5'h08: rd_data = staged_q[r_region].bytes[31:0];
-        5'h0C: rd_data = staged_q[r_region].bytes[63:32];
-        5'h10: rd_data = staged_q[r_region].offset[31:0];
-        5'h14: rd_data = staged_q[r_region].offset[63:32];
-        5'h18: rd_data = {24'h0, staged_q[r_region].slot};
-        5'h1C: rd_data = {29'h0, staged_q[r_region].write,
-                          staged_q[r_region].read, staged_q[r_region].valid};
-        default: rd_err = 1;
-      endcase
-    end else rd_err = 1;
+  // Read decode of the incoming AR address (H-PT3 parallel global/slot/region
+  // sub-muxes + bit-slice indices, zero 12-bit subtractors).
+  wire [11:0] ar_a12    = ctrl_req_i.ar.addr[11:0];
+  wire rd_in_global     = (ar_a12[11:8] == 4'h0);
+  wire rd_in_slot       = (ar_a12[11:10] == 2'b00) && (ar_a12[9:8] != 2'b00);
+  wire rd_in_reg        = (ar_a12[11:10] != 2'b00);
+  wire [4:0] r_slot_idx = {(ar_a12[9:8] - 2'd1), ar_a12[7:5]};
+  wire [6:0] r_reg_idx  = {(ar_a12[11:10] - 2'd1), ar_a12[9:5]};
+  wire r_slot_ok        = rd_in_slot && ({27'd0, r_slot_idx} < MaxSticks) && (ar_a12[1:0] == 2'b00);
+  wire r_reg_ok         = RuntimeMap && rd_in_reg && ({25'd0, r_reg_idx} < Regions) && (ar_a12[1:0] == 2'b00);
+
+  logic [31:0] rd_glob_d, rd_slot_d, rd_reg_d;
+  logic rd_glob_e, rd_slot_e, rd_reg_e;
+  always_comb begin : p_rd_glob
+    rd_glob_d = 32'h0;
+    rd_glob_e = 1'b0;
+    case (ar_a12[7:0])
+      8'h00: rd_glob_d = 32'h5354_524D;
+      8'h04: rd_glob_d = 32'(g6lc_storamic_cfg_pkg::ContractVersion);
+      8'h08: rd_glob_d = {8'h0, 8'(Log2Bytes), 3'h0, 5'(Regions),
+                          4'(MaxSticks), 2'h0, 2'(Cfg.Profile)};
+      8'h0C: rd_glob_d = {27'h0, drain_pending_q, sequence_exhausted_i,
+                          Full ? map_committed : 1'b0, model_ready_i, service_ready_i};
+      8'h10: rd_glob_d = g6lc_storamic_cfg_pkg::ImplementedMediaCaps;
+      8'h14: if (Full) rd_glob_d = {26'h0, faults_q}; else rd_glob_e = 1'b1;
+      8'h18: if (Full) rd_glob_d = {28'h0, irq_enable_q}; else rd_glob_e = 1'b1;
+      8'h1C: if (Full) rd_glob_d = {28'h0, irq_pending_q}; else rd_glob_e = 1'b1;
+      8'h20: if (Full) rd_glob_d = {19'h0, 5'(status_q), 5'h0, map_committed, busy_q, 1'b0}; else rd_glob_e = 1'b1;
+      8'h24: if (Full) rd_glob_d = drain_token_q; else rd_glob_e = 1'b1;
+      8'h28: if (Full) rd_glob_d = drain_done_q; else rd_glob_e = 1'b1;
+      8'h2C: if (Full) rd_glob_d = accept_total[31:0]; else rd_glob_e = 1'b1;
+      8'h30: if (Full) rd_glob_d = refuse_total; else rd_glob_e = 1'b1;
+      8'h34: if (Full) rd_glob_d = complete_total; else rd_glob_e = 1'b1;
+      8'h38: if (Full) rd_glob_d = error_total; else rd_glob_e = 1'b1;
+      default: rd_glob_e = 1'b1;
+    endcase
   end
 
-  // Write decode (H-PT3 bit-slice slot/region decode, zero 12-bit subtractors).
+  always_comb begin : p_rd_slot
+    rd_slot_d = 32'h0;
+    rd_slot_e = 1'b0;
+    case (ar_a12[4:0])
+      5'h00: rd_slot_d = {15'h0, slot_dup_i[r_slot_idx], 4'h0,
+                          slot_fault_i[r_slot_idx], 4'h0,
+                          slot_state_i[r_slot_idx]};
+      5'h04: rd_slot_d = slot_map_i[r_slot_idx].identity;
+      5'h08: rd_slot_d = slot_map_i[r_slot_idx].ram_bytes[31:0];
+      5'h0C: rd_slot_d = slot_map_i[r_slot_idx].ram_bytes[63:32];
+      5'h10: rd_slot_d = slot_map_i[r_slot_idx].reserved_bytes[31:0];
+      5'h14: rd_slot_d = slot_map_i[r_slot_idx].reserved_bytes[63:32];
+      default: rd_slot_e = 1'b1;
+    endcase
+  end
+
+  always_comb begin : p_rd_reg
+    rd_reg_d = 32'h0;
+    rd_reg_e = 1'b0;
+    case (ar_a12[4:0])
+      5'h00: rd_reg_d = staged_q[r_reg_idx].base[31:0];
+      5'h04: rd_reg_d = staged_q[r_reg_idx].base[63:32];
+      5'h08: rd_reg_d = staged_q[r_reg_idx].bytes[31:0];
+      5'h0C: rd_reg_d = staged_q[r_reg_idx].bytes[63:32];
+      5'h10: rd_reg_d = staged_q[r_reg_idx].offset[31:0];
+      5'h14: rd_reg_d = staged_q[r_reg_idx].offset[63:32];
+      5'h18: rd_reg_d = {24'h0, staged_q[r_reg_idx].slot};
+      5'h1C: rd_reg_d = {29'h0, staged_q[r_reg_idx].write,
+                         staged_q[r_reg_idx].read, staged_q[r_reg_idx].valid};
+      default: rd_reg_e = 1'b1;
+    endcase
+  end
+
+  logic [31:0] rd_data;
+  logic rd_err;
+  assign rd_data = rd_in_global            ? rd_glob_d :
+                   (Full && r_slot_ok)     ? rd_slot_d :
+                   (Full && r_reg_ok)      ? rd_reg_d  : 32'h0;
+  assign rd_err  = rd_in_global            ? rd_glob_e :
+                   (Full && r_slot_ok)     ? rd_slot_e :
+                   (Full && r_reg_ok)      ? rd_reg_e  : 1'b1;
+
+  // Write decode (H-PT3 parallel global/slot/region legality, zero 12-bit sub).
   logic wr_err;
   int unsigned w_slot;
   wire wr_in_global = (wr_addr[11:8] == 4'h0);
   wire wr_in_slot   = (wr_addr[11:10] == 2'b00) && (wr_addr[9:8] != 2'b00);
   wire wr_in_reg    = (wr_addr[11:10] != 2'b00);
-  always_comb begin
-    wr_err = 0;
-    w_slot   = int'({(wr_addr[9:8] - 2'd1), wr_addr[7:5]});
-    w_region = int'({(wr_addr[11:10] - 2'd1), wr_addr[9:5]});
-    if (wr_addr[1:0] != 0) wr_err = 1;
-    else if (!Full) wr_err = 1; // no writable registers in off/refuse
-    else if (wr_in_global) begin
-      case (wr_addr)
-        12'h018, 12'h024: ; // IRQ_ENABLE / DRAIN_TOKEN writable
-        12'h014, 12'h01C: ; // W1C writable
-        12'h020: begin // MAP_CTRL commit request
-          if (!(RuntimeMap && wr_strb[0] && wr_data[0] &&
-                !committed_q && !busy_q)) wr_err = 1;
-        end
-        default: wr_err = 1;
-      endcase
-    end else if (wr_in_slot && w_slot < MaxSticks &&
-                 wr_addr[4:0] == 5'h18) ; // SLOT CTRL
-    else if (RuntimeMap && wr_in_reg &&
-             w_region < int'(Regions) && !committed_q && !busy_q) begin
-      case (wr_addr[4:0])
-        5'h00, 5'h04, 5'h08, 5'h0C, 5'h10, 5'h14, 5'h18: ;
-        5'h1C: if (wr_data[31:8] != '0) wr_err = 1; // ATTR reserved bits
-        default: wr_err = 1;
-      endcase
-    end else wr_err = 1;
-  end
+  wire [4:0] w_slot_idx = {(wr_addr[9:8] - 2'd1), wr_addr[7:5]};
+  wire [6:0] w_reg_idx  = {(wr_addr[11:10] - 2'd1), wr_addr[9:5]};
+  assign w_slot   = int'(w_slot_idx);
+  assign w_region = int'(w_reg_idx);
+
+  wire wr_glob_ok = wr_in_global && (
+      (wr_addr[7:0] == 8'h14) || (wr_addr[7:0] == 8'h18) ||
+      (wr_addr[7:0] == 8'h1C) || (wr_addr[7:0] == 8'h24) ||
+      ((wr_addr[7:0] == 8'h20) && RuntimeMap && wr_strb[0] && wr_data[0] &&
+       !committed_q && !busy_q));
+  wire wr_slot_ok = wr_in_slot && ({27'd0, w_slot_idx} < MaxSticks) && (wr_addr[4:0] == 5'h18);
+  wire wr_reg_off_ok = (wr_addr[4:0] == 5'h00) || (wr_addr[4:0] == 5'h04) ||
+                       (wr_addr[4:0] == 5'h08) || (wr_addr[4:0] == 5'h0C) ||
+                       (wr_addr[4:0] == 5'h10) || (wr_addr[4:0] == 5'h14) ||
+                       (wr_addr[4:0] == 5'h18) ||
+                       ((wr_addr[4:0] == 5'h1C) && (wr_data[31:8] == 24'h0));
+  wire wr_reg_ok  = RuntimeMap && wr_in_reg && ({25'd0, w_reg_idx} < Regions) &&
+                    !committed_q && !busy_q && wr_reg_off_ok;
+  assign wr_err = (wr_addr[1:0] != 2'b00) || !Full || !(wr_glob_ok || wr_slot_ok || wr_reg_ok);
 
   wire wr_valid_ev  = wr_go && !wr_err;
   wire wr_commit_ev = wr_valid_ev && (wr_addr == 12'h020);

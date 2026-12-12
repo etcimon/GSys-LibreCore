@@ -284,7 +284,8 @@ def build_narrow(family, opc):
     id_val_n, id_red, id_back, id_pout = 26, 27, 28, 29
     bound = 30
 
-    header = [0x07230203, 0x00010300, 0, bound, 0]
+    # StorageBuffer variables in the entry interface require SPIR-V 1.4.
+    header = [0x07230203, 0x00010400, 0, bound, 0]
     op(17, 1)
     op(17, 61)
     op(17, 63)
@@ -370,7 +371,7 @@ def build_perm_narrow(family, opc, lane_id):
     id_val_n, id_res, id_back, id_pout = 27, 28, 29, 30
     bound = 31
 
-    header = [0x07230203, 0x00010300, 0, bound, 0]
+    header = [0x07230203, 0x00010400, 0, bound, 0]
     op(17, 1)
     op(17, 61)                               # GroupNonUniform
     op(17, 63)                               # GroupNonUniformArithmetic

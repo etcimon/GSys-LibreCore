@@ -230,7 +230,8 @@ def capture(engine, current, name, words, record):
         attachments = tuple(zip(*(fields[key] for key in names)))
         for i, (fmt, samples, load, store, sload, sstore, initial, final) in enumerate(attachments):
             dev_fmt = engine.golden.img_fmt_id(engine.model, fmt)
-            fmt_ok = (dev_fmt in (12, 14)) if i in depth_idx else dev_fmt in (2, 3, 4, 5)
+            # R8/RG8 use the same float shader interface as RGBA/BGRA.
+            fmt_ok = (dev_fmt in (12, 14)) if i in depth_idx else dev_fmt in (0, 1, 2, 3, 4, 5)
             if (not fmt_ok or samples != 1 or
                     load not in (0, 1, 2) or store not in (0, 1) or
                     sload not in (0, 1, 2) or sstore not in (0, 1) or

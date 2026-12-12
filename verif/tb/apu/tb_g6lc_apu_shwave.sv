@@ -136,7 +136,7 @@ module tb_g6lc_apu_shwave
   logic [7:0]   mem_wstrb;
   logic [63:0]  mem_rdata;
 
-  g6lc_apu_shcore #(.Enable(1), .PerfCountersEn(1),
+  g6lc_apu_shcore #(.Enable(1), .PerfCountersEn(1), .OrderedQuadsEn(1),
                     .RowCacheEntries(RowCacheEntries)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .wr_en_i(wr_en), .wr_slot_i(wr_slot), .wr_addr_i(wr_addr),
@@ -149,7 +149,7 @@ module tb_g6lc_apu_shwave
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
     .push_n_i(push_n), .push_i(push),
-    .busy_o(busy), .done_o(done), .done_pl_o(done_pl),
+    .busy_o(busy), .mem_drain_o(), .done_o(done), .done_pl_o(done_pl),
     .mem_re_o(mem_re), .mem_we_o(mem_we), .mem_addr_o(mem_addr),
     .mem_wdata_o(mem_wdata), .mem_wstrb_o(mem_wstrb),
     .mem_ready_i(1'b1), .mem_rvalid_i(mem_rv),
@@ -216,7 +216,7 @@ module tb_g6lc_apu_shwave
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
     .push_n_i(push_n), .push_i(push),
-    .busy_o(off_busy), .done_o(off_done), .done_pl_o(off_pl),
+    .busy_o(off_busy), .mem_drain_o(), .done_o(off_done), .done_pl_o(off_pl),
     .mem_re_o(off_re), .mem_we_o(off_we), .mem_addr_o(off_addr),
     .mem_wdata_o(off_wdata), .mem_wstrb_o(off_strb),
     .mem_ready_i(1'b1), .mem_rvalid_i(1'b0),
@@ -244,8 +244,14 @@ module tb_g6lc_apu_shwave
     end
   end
 
-  // ---- memory model: handshake port (ready=1, rvalid next cycle) ---
+  // ---- memory model: handshake port (normally rvalid next cycle) ---
   logic         mem_rv = 0;
+  bit delay_read, delay_write, release_rsp, delayed;
+  logic [63:0] delay_addr;
+  bit delay_tail;
+  logic [63:0] tail_addr;
+  logic [4:0] tail_wait;
+  bit tail_seen;
   logic [63:0] mem [0:MEMW-1];
   logic         dbg_dsc;  int dbg_dsc_n = 0;
   initial dbg_dsc = $test$plusargs("dbg_dsc");
@@ -671,9 +677,24 @@ module tb_g6lc_apu_shwave
   always_ff @(posedge clk or negedge rst_n) begin
     logic [63:0] wm;
     if (!rst_n) begin
-      mem_rv <= 1'b0; mem_rdata <= '0;
+      mem_rv <= 1'b0; mem_rdata <= '0; delayed <= 1'b0;
+      tail_wait <= '0; tail_seen <= 0;
     end else begin
       mem_rv <= 1'b0;
+      if (!delay_tail) tail_seen <= 0;
+      if (tail_wait != 0) begin
+        if (mem_re || mem_we || done || work_ready)
+          $fatal(1, "work overtook final discard acknowledgement");
+        tail_wait <= tail_wait - 1;
+        mem_rv <= tail_wait == 1;
+      end
+      if (delayed) begin
+        if (mem_we || mem_re) $fatal(1, "request overtook delayed response");
+        if (release_rsp) begin
+          mem_rv <= 1'b1;
+          delayed <= 1'b0;
+        end
+      end
       if (mem_we || mem_re) begin
         if (mem_addr >= 64'(MEMW) * 8)
           $fatal(1, "mem access out of bounds: %x", mem_addr);
@@ -696,6 +717,18 @@ module tb_g6lc_apu_shwave
           $display("DSCRD cyc=%0d addr=%x -> %x", cyc, mem_addr,
                    mem[mem_addr[19:3]]);
         end
+      end
+      if (delay_tail && mem_we && mem_addr == tail_addr && mem_wstrb == 8'hf0) begin
+        tail_seen <= 1;
+        tail_wait <= 16;
+        mem_rv <= 1'b0;
+      end
+      if (((mem_re && delay_read) || (mem_we && delay_write)) &&
+          mem_addr == delay_addr) begin
+        if (!dut.gen_on.i_wave.gen_on.interlock_held_q)
+          $fatal(1, "expected memory access inside ordered region");
+        mem_rv <= 1'b0;
+        delayed <= 1'b1;
       end
       if (dbg_dsc && mem_we && mem_addr >= 64'hF0000)
         $display("DSCWR cyc=%0d addr=%x data=%x", cyc, mem_addr,
@@ -824,6 +857,7 @@ module tb_g6lc_apu_shwave
                         input int inb, input int outb, input int vb,
                         input int inst, input int slot,
                         input longint help = 0,
+                        input bit ordered = 0,
                         output apu_sh_done_t pl);
     longint t0;
     work_ctype = 32'(ctype);
@@ -835,9 +869,14 @@ module tb_g6lc_apu_shwave
     work_imm[159:128] = inst[31:0];
     work_imm[191:160] = help[31:0];    // G3a-i: FS helper-lane mask
     work_imm[223:192] = help[63:32];   // shwave reads imm[223:160]
+    work_imm[APU_SH_FS_ORDERED_BIT] = ordered;
     disp_slot = slot[2:0];
     t0 = cyc;
-    do @(negedge clk); while (!work_ready);
+    for (int g = 0; g < 20000000; g++) begin
+      @(negedge clk);
+      if (work_ready) break;
+    end
+    if (!work_ready) $fatal(1, "graphics work port did not recover");
     work = 1;
     @(negedge clk); work = 0;
     for (int g = 0; g < 20000000; g++) begin
@@ -862,7 +901,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 96;
+  localparam int UoNames = 132;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -904,6 +943,34 @@ module tb_g6lc_apu_shwave
       hoff = 11;
     end
 
+    // Mutate the validated pixel module before committing the original.
+    if (file == "fs_interlock_1") begin
+      int first, last, mode, ext;
+      first = 0; last = 0; mode = 0; ext = 0;
+      for (int p = hoff + 5; p < hoff + n; p += wbuf[p] >> 16) begin
+        if (wbuf[p][31:16] == 0) $fatal(1, "invalid interlock fixture");
+        case (wbuf[p][15:0])
+          5364: first = p;
+          5365: last = p;
+          16: if (wbuf[p+2] == 5366) mode = p+2;
+          10: if (wbuf[p+1] == 32'h5f565053) ext = p+1;
+          default: ;
+        endcase
+      end
+      if (!first || !last || !mode || !ext || flags[5])
+        $fatal(1, "expected SPIR-V interlock without explicit dispatch override");
+      for (int k = 0; k < 5; k++) begin
+        automatic int pos = k == 0 ? first : k <= 2 ? last : k == 3 ? mode : ext;
+        automatic logic [31:0] saved = wbuf[pos];
+        wbuf[pos] = k < 2 ? 32'h00010000 : k == 2 ? wbuf[first] : saved + 1;
+        wr_words(hoff, n, 0);
+        do_commit(n, 0, cpl);
+        cmp("interlock.bad.ok", {31'h0, cpl.ok}, 0);
+        cmp("interlock.bad.mode", {24'h0, cpl.fault.code}, APU_SH_FAULT_EXECMODE);
+        wbuf[pos] = saved;
+        retire_do(0);
+      end
+    end
     // commit module words at [hoff..hoff+n)
     wr_words(hoff, n, 0);
     do_commit(n, 0, cpl);
@@ -1101,11 +1168,72 @@ module tb_g6lc_apu_shwave
     end
 
     // dispatch
-    if (gfx)
+    if (gfx && (flags[5] || nm == "fs_interlock")) begin
+      // Invalid batches must leave the SSBO untouched and release the
+      // work port for the following well-formed submission.
+      for (int k = 0; k < 4; k++) begin
+        do_gfx(APU_SH_WORK_FS, k == 0 ? 0 : k == 1 ? 5 : k == 2 ? 68 : 64,
+               k == 3 ? 32'hffff_ff00 : gin, gout, gvb, ginst, 0, ghlp, flags[5], dpl);
+        cmp({file, ".bad_layout"}, {24'h0, dpl.code}, APU_SH_DONE_UNSUPPORTED);
+      end
+    end
+    if (file == "fs_interlock_1") begin
+      for (int k = 0; k < 2; k++) begin
+        // The first history write stores zero. Accept it exactly once;
+        // only delay the acknowledgement, never roll back memory.
+        delay_addr = 64'(wbuf[boff_w[0] + 3]) + (k == 0 ? 0 : 16);
+        delay_read = k == 0;
+        delay_write = k == 1;
+        do_gfx(APU_SH_WORK_FS, gcount, gin, gout, gvb, ginst, 0, ghlp, 0, dpl);
+        delay_read = 0;
+        delay_write = 0;
+        cmp("interlock.timeout", dpl.code, APU_SH_DONE_FAULT);
+        cmp("interlock.pending", delayed, 1);
+        cmp("interlock.released", dut.gen_on.i_wave.gen_on.interlock_held_q, 0);
+        cmp("interlock.fault_pc", wbuf[hoff + dpl.pc][15:0], k == 0 ? 61 : 62);
+        repeat (12) begin
+          @(negedge clk);
+          cmp("interlock.drain", {busy, work_ready, done}, 3'b100);
+        end
+        release_rsp = 1;
+        @(negedge clk);
+        release_rsp = 0;
+        @(negedge clk);
+        cmp("interlock.recovered", {busy, work_ready, done}, 3'b010);
+        for (int j = 0; j < 34; j++)
+          cmp("interlock.no_later_store", |mem[(wbuf[boff_w[0]+3] >> 3) + j], 0);
+      end
+    end
+    if (nm == "fs_ordered") begin
+      delay_tail = 1;
+      tail_addr = 64'(gout) + (gcount - 1)*APU_SH_ATTR_STRIDE + 128;
+    end
+    if (nm == "fs_interlock") begin
+      // Keep the committed slot and SSBO live. The original Rust history
+      // must match across both dispatches, even for non-word mask splits.
+      automatic int cut = file == "fs_interlock_1" ? 4 :
+                          file == "fs_interlock_2" ? 28 : 60;
+      do_gfx(APU_SH_WORK_FS, cut, gin, gout, gvb, ginst, 0, ghlp, 0, dpl);
+      cmp("interlock.prefix", dpl.code, APU_SH_DONE_OK);
+      cmp("interlock.prefix.robust", dpl.robust, 0);
+      for (int p = 0; p < 4; p++) begin
+        automatic logic [31:0] expected = 0;
+        for (int j = p; j < cut; j += 4)
+          if (!ghlp[j]) expected = expected * 33 + j + 1;
+        cmp("interlock.visible", mem[(wbuf[boff_w[0]+3] >> 3) + p/2][32*(p%2) +: 32],
+            expected);
+      end
+      do_gfx(APU_SH_WORK_FS, gcount - cut, gin + cut*APU_SH_VARY_STRIDE,
+             gout + cut*APU_SH_ATTR_STRIDE, gvb, ginst, 0, ghlp >> cut, 0, dpl);
+    end else if (gfx)
       do_gfx(gstage == 0 ? APU_SH_WORK_VS : APU_SH_WORK_FS,
-             gcount, gin, gout, gvb, ginst, 0, ghlp, dpl);
+             gcount, gin, gout, gvb, ginst, 0, ghlp, flags[5], dpl);
     else
       do_dispatch(gx, gy, gz, 0, dpl, dbx, dby, dbz);
+    if (delay_tail) begin
+      cmp("ordered.tail_ack", {tail_seen, tail_wait}, 6'b100000);
+      delay_tail = 0;
+    end
     if (ebuf[3] == 1) begin
       cmp({file, ".done"}, {24'h0, dpl.code}, APU_SH_DONE_OK);
     end else if (ebuf[3] == 2) begin
@@ -1286,19 +1414,19 @@ module tb_g6lc_apu_shwave
         cbase += int'(sz) / 4;
       end
     end
-    // G1a graphics outputs: .exp gfx section at ebuf[5] =
+    // Graphics records follow all optional SSBO expectation sections.
     // {n_out_words, out_base} + model words + class words —
     // Gate-1 bit-exact vs the spirv_model output records.
     if (gfx) begin
       int gn, gbo;
-      gn  = int'(ebuf[5]);
-      gbo = int'(ebuf[6]);
+      gn  = int'(ebuf[cbase]);
+      gbo = int'(ebuf[cbase + 1]);
       for (int w2 = 0; w2 < gn; w2++) begin
         logic [31:0] got, xm;
         longint    aa;
         aa  = gbo + w2 * 4;
         got = (aa & 7) ? mem[aa >> 3][63:32] : mem[aa >> 3][31:0];
-        xm  = ebuf[7 + w2];
+        xm  = ebuf[cbase + 2 + w2];
         checks++;
         if (got !== xm) begin
           fails++;
@@ -1412,8 +1540,9 @@ module tb_g6lc_apu_shwave
   // dispbase: DispatchBase {3,5,2} — WorkgroupId/GlobalInvocationId
   // carry the base offset (flags bit4 header extension)
   string fault_names [3] = '{"fn_deep", "zerodim", "dispbase"};
+  string directed_names [8] = '{"fs_interlock", "fs_ordered", "fs_helper_quad", "sg_loop", "quad", "scan", "ballot", "copymemory"};
 
-  string names [111] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
+  string names [UoNames] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
       "builtin_lid", "builtin_lindex", "compare", "composite",
       "intmix", "localsize32", "localsize64", "math450", "oob",
       "pushscale", "pushwide", "vec4arith",
@@ -1589,6 +1718,13 @@ module tb_g6lc_apu_shwave
     repeat (4) @(negedge clk);
 
     is_opt = 0; cur_nidx = -1; cur_seed = 0; ou_words = 0;
+    foreach (directed_names[i]) begin
+      if (only_skip(directed_names[i])) continue;
+      for (int s = 1; s <= n_seeds; s++) begin
+        cases++;
+        run_vec(directed_names[i], {directed_names[i], "_", $sformatf("%0d", s)});
+      end
+    end
     for (int i = 0; i < n_names; i++) begin
       for (int s = 1; s <= n_seeds; s++) begin
         if (only_skip(names[i])) continue;

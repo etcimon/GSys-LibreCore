@@ -21,7 +21,8 @@ module tb_g6lc_apu_vgsys
   parameter int unsigned PayMemBytes = 16 * 1024 * 1024,
   // TP5: -GVtxCacheEntries=N enables post-transform vertex reuse through
   // the real apmem vertex window + rast FSM (end-to-end).  0 = dormant.
-  parameter int unsigned VtxCacheEntries = 0);
+  parameter int unsigned VtxCacheEntries = 0,
+  parameter bit OrderedQuadsEn = 1'b0);
   import g6lc_apu_bus_pkg::*;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_vn_pkg::*;
@@ -30,6 +31,19 @@ module tb_g6lc_apu_vgsys
   import g6lc_apu_objtab_pkg::*;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
+
+  function automatic g6lc_apu_cfg_pkg::apu_cfg_t bench_cfg();
+    g6lc_apu_cfg_pkg::apu_cfg_t cfg;
+    cfg = g6lc_apu_cfg_pkg::ApuVenus;
+    cfg.OrderedQuadsEn = OrderedQuadsEn;
+    return cfg;
+  endfunction
+
+  localparam g6lc_apu_cfg_pkg::apu_cfg_t BenchCfg = bench_cfg();
+  initial begin
+    if (!g6lc_apu_cfg_pkg::apu_cfg_legal(BenchCfg))
+      $fatal(1, "illegal Venus bench configuration");
+  end
 
   localparam int unsigned Rings  = 16;
   localparam logic [63:0] GB     = 64'h8000_0000;   // guest window
@@ -142,7 +156,7 @@ module tb_g6lc_apu_vgsys
       ws_arm_q ? i_ws0.gen_on.i_top.gen_on.i_pay.gen_on.used_q
                : i_dut.gen_on.i_top.gen_on.i_pay.gen_on.used_q;
   // TP5: the vertex-cache window rides inside the rasterizer's ALLOC_PRIV
-  // scratch carve (rast_pkg APU_RAST_SCRATCH_BYTES=64 KiB + VTX_WIN_B), so
+  // scratch carve (rast_pkg APU_RAST_SCRATCH_BYTES=128 KiB + VTX_WIN_B), so
   // at VtxCacheEntries>0 it adds ceil(VTX_WIN_B/PageBytes) used pages once
   // the carve is live.  Gate the CK_PAGES expectation on the carve's valid
   // strobe so sessions that never rasterize (no ALLOC_PRIV) keep =0 counts.
@@ -154,9 +168,11 @@ module tb_g6lc_apu_vgsys
                              : ((VtxCacheEntries * VTXC_ENT_B + 4095) / 4096);
 
   g6lc_apu_vgsys #(.Enable(1'b1), .Rings(Rings),
+                    .ApuCfg(BenchCfg),
                     .ObjEntries(ObjEntries),
                     .PayMemBytes(PayMemBytes),
                     .VtxCacheEntries(VtxCacheEntries)) i_dut (
+    .scanout_o(), .scanout_flush_o(),
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .vq0_i(vq0), .vq1_i(vq1),
     .queue_enable_i(ws_arm_q ? 2'b00 : qen),
@@ -204,6 +220,7 @@ module tb_g6lc_apu_vgsys
                     .ObjEntries(ObjEntries),
                     .PayMemBytes(PayMemBytes),
                     .VtxCacheEntries(VtxCacheEntries)) i_ws0 (
+    .scanout_o(), .scanout_flush_o(),
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .vq0_i(vq0), .vq1_i(vq1),
     .queue_enable_i(ws_arm_q ? qen : 2'b00),
@@ -245,7 +262,10 @@ module tb_g6lc_apu_vgsys
   apu_objtab_cpl_t o_dotcpl;
   apu_dma_axi_resp_t arsp0 = '0;
 
+  apu_vg_scanout_t o_scanout;
+  logic o_flush;
   g6lc_apu_vgsys #(.Enable(1'b0), .Rings(Rings)) i_off (
+    .scanout_o(o_scanout), .scanout_flush_o(o_flush),
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .vq0_i(vq0), .vq1_i(vq1),
     .queue_enable_i(qen), .notify_i(notify), .notify_clear_o(o_nclr),
@@ -357,6 +377,10 @@ module tb_g6lc_apu_vgsys
   // and r_valid — lets a queue drop land while an R is in flight
   int unsigned axi_rd_dly = 0;
   int unsigned rd_wait    = 0;
+  bit inject_watchdog = 0;
+  bit inject_write = 0;
+  int unsigned b_wait = 0;
+  bit delayed_history = 0;
   // slave request port mux: i_ws0 owns the bus only during the ws0 arm
   wire apu_dma_axi_req_t sm_areq = ws_arm_q ? w_areq : areq;
 
@@ -437,7 +461,14 @@ module tb_g6lc_apu_vgsys
         ar_n++;
         ar_beats += int'(sm_areq.ar.len) + 1;
         r_act   <= 1;
-        rd_wait <= axi_rd_dly;
+        // The recovery tape maps binding 0 at aperture offset 0x1ae00.
+        // Delay only the accepted read, never a prior descriptor fetch.
+        if (inject_watchdog && !inject_write && !delayed_history &&
+            sm_areq.ar.addr == AB + 64'h1ae00 &&
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q) begin
+          rd_wait <= 4608;
+          delayed_history <= 1;
+        end else rd_wait <= axi_rd_dly;
         r_addr  <= sm_areq.ar.addr;
         r_size  <= sm_areq.ar.size;
         r_rem   <= int'(sm_areq.ar.len) + 1;
@@ -481,12 +512,21 @@ module tb_g6lc_apu_vgsys
         w_n++;
         w_s <= 1; ww <= sm_areq.w;
       end
-      if (aw_s && w_s && !b_vld) begin
+      if (b_wait != 0) begin
+        b_wait <= b_wait - 1;
+        if (b_wait == 1) b_vld <= 1;
+      end else if (aw_s && w_s && !b_vld) begin
         // strb lanes are absolute within aw.addr & ~7 (narrow writes)
         for (int b = 0; b < 8; b++)
           if (ww.strb[b])
             wr8((waw.addr & ~64'h7) + 64'(b), ww.data[8*b +: 8]);
-        b_vld <= 1;
+        // Commit once, then withhold only B for the accumulator store.
+        if (inject_write && !delayed_history && waw.addr == AB + 64'h1ae00 &&
+            ww.strb == 8'h0f &&
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q) begin
+          delayed_history <= 1;
+          b_wait <= 4608;
+        end else b_vld <= 1;
       end
       if (b_vld && sm_areq.b_ready) begin
         b_vld <= 0; aw_s <= 0; w_s <= 0;
@@ -597,7 +637,7 @@ module tb_g6lc_apu_vgsys
         o_fp || o_dotcv || o_dotr || (|o_lav) || o_bf || o_rdone ||
         (|o_fcnt) || (|o_fid) || (|o_fring) || (|o_ra) || (|o_rs) ||
         (|o_rh) || (|o_re) || o_liv !== '0 || (|o_areq) ||
-        o_idle !== 1'b1)
+        o_scanout !== '0 || o_flush !== 1'b0 || o_idle !== 1'b1)
       $fatal(1, "disabled vgsys active");
     // Enable=0 apmem / vqwalk fixtures: outputs continuously zero
     // (idle_o high is the sanctioned non-zero output)
@@ -1886,10 +1926,104 @@ module tb_g6lc_apu_vgsys
     check_axi_bal();
   endtask
 
+  // Check the actual shader handshake, not just the resulting colour.
+  int ordered_batches = 0;
+  int fs_faults = 0, raster_faults = 0, fs_successes = 0;
+  logic [31:0] fault_location;
+  logic [2:0] ordered_slot;
+  int drain_cycles = 0;
+  apu_sh_sm_req_t pending_res;
+  bit track_res = 0;
+  logic [31:0] ordered_handle;
+  int ordered_hits = 0, ordered_misses = 0, ordered_refills = 0;
+  // Manager completions are shared. Attribute only CmdExec's pinned
+  // requests, never shader creation, teardown or unpin traffic.
+  always @(posedge clk) begin
+    if (track_res && i_dut.gen_on.i_top.gen_on.vp_sm_cpl) begin
+      automatic apu_sh_sm_cpl_t rsp = i_dut.gen_on.i_top.gen_on.vp_sm_cpl_pl;
+      track_res = 0;
+      if (rsp.ok && rsp.entry.fs_ordered && pending_res.op == APU_SH_SM_LOOKUP) begin
+        ordered_handle = pending_res.handle;
+        ordered_hits++;
+      end else if (ordered_hits != 0 && pending_res.handle == ordered_handle) begin
+        if (pending_res.op == APU_SH_SM_LOOKUP && !rsp.ok && !rsp.busy)
+          ordered_misses++;
+        if (pending_res.op == APU_SH_SM_FILL && rsp.ok && rsp.entry.fs_ordered &&
+            ordered_misses > ordered_refills)
+          ordered_refills++;
+      end
+    end
+    if (rst_ni && i_dut.gen_on.i_top.gen_on.ex_sm_gnt) begin
+      pending_res = i_dut.gen_on.i_top.gen_on.ex_sm_req_pl;
+      track_res = pending_res.pin &&
+                  pending_res.op inside {APU_SH_SM_LOOKUP, APU_SH_SM_FILL};
+    end
+  end
+  bit replay_progress;
+  initial replay_progress = $test$plusargs("replay_progress");
+  always @(posedge clk) begin
+    if (inject_watchdog && rst_ni) begin
+      if (i_dut.gen_on.i_top.gen_on.sh_done &&
+          i_dut.gen_on.i_top.gen_on.sh_done_pl.work_id == APU_SH_WORK_FS) begin
+        if (i_dut.gen_on.i_top.gen_on.sh_done_pl.code == APU_SH_DONE_FAULT) begin
+          if (!delayed_history || (inject_write ? b_wait == 0 : (!r_act || rd_wait == 0)) ||
+              !i_dut.gen_on.i_top.gen_on.sh_busy ||
+              i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q)
+            $fatal(1, "expected released region with response still pending");
+          fault_location = {i_dut.gen_on.i_top.gen_on.sh_done_pl.pc,
+                            i_dut.gen_on.i_top.gen_on.sh_done_pl.wave};
+          fs_faults++;
+        end else if (i_dut.gen_on.i_top.gen_on.sh_done_pl.code == APU_SH_DONE_OK)
+          fs_successes++;
+      end
+      if (i_dut.gen_on.i_top.gen_on.rs_done &&
+          i_dut.gen_on.i_top.gen_on.rs_done_pl.code == APU_SH_DONE_FAULT)
+        raster_faults++;
+      if (fs_faults != 0 &&
+          i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.drain_rsp_q) begin
+        drain_cycles++;
+        if (i_dut.gen_on.i_top.gen_on.sh_work_rdy ||
+            i_dut.gen_on.i_top.gen_on.rs_done ||
+            !i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].valid ||
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].pins == 0)
+          $fatal(1, "drain cycle=%0d ready=%b raster_done=%b slot=%0d valid=%b pins=%0d B_wait=%0d",
+                 cycles, i_dut.gen_on.i_top.gen_on.sh_work_rdy,
+                 i_dut.gen_on.i_top.gen_on.rs_done, ordered_slot,
+                 i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].valid,
+                 i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].pins, b_wait);
+      end
+    end
+    if (replay_progress && rst_ni && cycles[14:0] == 0)
+      $display("REPLAY cyc=%0d tape=%0d exp=%0d head=%x pump=%0d front=%0d cmd=%0d rast=%0d wave=%0d xfer=%0d ordered=%0d",
+               cycles, tp, ep, r_head[0],
+               i_dut.gen_on.i_top.gen_on.i_pump.gen_on.state_q,
+               i_dut.gen_on.i_top.gen_on.i_pump.gen_on.i_fr.gen_on.state_q,
+               i_dut.gen_on.i_top.gen_on.i_exec.gen_on.state_q,
+               i_dut.gen_on.i_top.gen_on.i_rast.gen_on.st_q,
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.st_q,
+               i_dut.gen_on.i_top.gen_on.i_xf.gen_on.state_q, ordered_batches);
+    if (rst_ni && i_dut.gen_on.i_top.gen_on.rast_sh_v &&
+        i_dut.gen_on.i_top.gen_on.sh_work_rdy &&
+        i_dut.gen_on.i_top.gen_on.rast_sh_ctype == APU_SH_WORK_FS &&
+        i_dut.gen_on.i_top.gen_on.rast_sh_imm[7][0]) begin
+      automatic logic [7:0][31:0] imm = i_dut.gen_on.i_top.gen_on.rast_sh_imm;
+      automatic bit full_batch = (ordered_batches - fs_faults) % 2 == 0;
+      ordered_slot = i_dut.gen_on.i_top.gen_on.rast_sh_slot;
+      if (imm[0] != (full_batch ? 64 : 4) ||
+          imm[5][3:0] != 4'he ||
+          (full_batch && {imm[6], imm[5]} != 64'heeeeeeeeeeeeeeee))
+        $fatal(1, "unexpected ordered FS batch %d count=%d mask=%x%x",
+               ordered_batches, imm[0], imm[6], imm[5]);
+      ordered_batches++;
+    end
+  end
+
   // --------------------------------------------------------------------------
   initial begin
     string vname;
     if (!$value$plusargs("vec=%s", vname)) vname = "ue_sm5_transport";
+    inject_write = vname == "ue_gpos_interlock_write_1";
+    inject_watchdog = inject_write || vname == "ue_gpos_interlock_recover_1";
     if (vname != "") $display("session tape: %s", vname);
     do_reset();
     if (vname == "neg_next_loop") begin
@@ -1937,12 +2071,47 @@ module tb_g6lc_apu_vgsys
       // while vgctl/vnpump are idle
       arm_epoch();
     end else begin
+      integer fd;
+      fd = $fopen({"vn_vectors/", vname, ".hex"}, "r");
+      if (!fd) $fatal(1, "missing tape: %s", vname);
+      $fclose(fd);
+      fd = $fopen({"vn_vectors/", vname, ".exp"}, "r");
+      if (!fd) $fatal(1, "missing expectations: %s", vname);
+      $fclose(fd);
       vq_init(APU_VG_SHM_BYTES);
       $readmemh({"vn_vectors/", vname, ".hex"}, tape, 0);
       $readmemh({"vn_vectors/", vname, ".exp"}, expm, 0);
+      if (tape[0] === 0 || expm[0] === 0) $fatal(1, "empty fixture: %s", vname);
       tp = 0; ep = 0;
       play_tape();
+      check(cases != 0 && ep + 1 < EXPW && expm[ep] === 32'hffffffff && expm[ep+1] === 32'hffffffff, "nonempty tape consumed all expectations");
       check_axi_bal();
+      if (inject_watchdog) begin
+        check(OrderedQuadsEn && delayed_history && ordered_batches == 3,
+              "one interrupted batch and a complete retry");
+        check(fs_faults == 1 && raster_faults == 1 && fs_successes == 2,
+              "fault propagated exactly once, both retry batches completed");
+        check(g1_n == 4136, "post-fault SSBO, successful history and image");
+        check(drain_cycles > 0, "observed outstanding response after shader fault");
+        $display("ORDERED write=%b drain_cycles=%0d", inject_write, drain_cycles);
+        begin
+          automatic logic [63:0] fault = i_dut.gen_on.i_top.gen_on.i_exec.gen_on.fault_q[4];
+          check(fault[63:48] == 1 && fault[39:32] == APU_SH_DONE_FAULT &&
+                fault_location[31:16] != 0 && fault[31:0] == fault_location,
+                $sformatf("context 4 fault=%016x expected PC/wave=%08x", fault, fault_location));
+        end
+      end else if (vname == "ue_gpos_interlock_refill_1") begin
+        $display("ORDERED hits=%0d misses=%0d refills=%0d batches=%0d",
+                 ordered_hits, ordered_misses, ordered_refills, ordered_batches);
+        check(OrderedQuadsEn && ordered_batches == 4, "two ordered draws");
+        check(ordered_hits == 1 && ordered_misses == 1 && ordered_refills == 1,
+              "same ordered FS hit then miss and refill");
+        check(g1_n == 4136, "two ordered histories and image");
+      end else if (vname == "ue_gpos_interlock_1") begin
+        check(OrderedQuadsEn && ordered_batches == 2, "ordered FS 64+4");
+        check(g1_n == 4116, "ordered SSBO and image readback length");
+      end else
+        check(ordered_batches == 0, "unexpected ordered FS work");
     end
 
     if (errors == 0) begin

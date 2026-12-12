@@ -1592,6 +1592,15 @@ Evidence: plan T21e (`t21/T21E-REPORT.md`).
 | Every `mul*` writes its destination (Part I `#sec:m-ext`); the FLU writeback port carries one result per cycle, so the multiplier's product must own the cycle `MultStages` after its input. | `core/issue_read_operands.sv` `mult_wb_block`: the MULT issue pulse (`mult_valid_q`) carried `MultStages - 1` more cycles in a shift register; the one-cycle FLU classes (ALU / branch / CSR / AES) are blocked in the colliding decision cycle only (`|mult_valid_q` is the `MultStages == 1` upstream rule; A115/A128/A147 had left it). `core/ex_stage.sv` property `flu_wb_no_collision` (sim-only). | T50 (HEAD `MultStages = 4` boot hang at c = 5.88 M, SB head `issued=1 valid=0`); stage 59 (t54 pre-fix stops at 321 retirements; t59 one-register Spike-exact; t60 = HEAD + fix is the M = 4 verdict) |
 | A program-order memory oracle covers user space: user-half VAs are folded onto physical addresses through the Sv39 tables the kernel wrote. | `verif/regress/rvfi_memcheck.py`: shadow integer register file from the trace's rd writes, `csrrw/s/c satp` tracking, Sv39 walk over the model's own memory for VA < 2^38 (U-mode loads/stores and the kernel's SUM accesses), walk cache dropped on `sfence.vma`/satp; `--merge=<trace>` interleaves a second file by cycle stamp. | T42/T43: the L1 `cat`-crash trace has 0 stored mismatches with user space folded (the crash is not a memory value); the L3 trace yields 20 stored mismatches, the first the T43 AMO pair |
 
+## APU Subgroup Routing (Non-ISA)
+
+SPIR-V 333-366, 4431 and 5110-5111: `g6lc_apu_shwave.sv` resolves
+scope-bearing operands in `f_opid` and `f_opidx`, fetches optional
+cluster IDs in `f_nva`, and executes lane permutations in `int_alu`.
+The float fold gates per-destination accumulator updates in `sg_accept`.
+`spirv_model.py` gathers peer values before retirement. This is shader
+execution, not a RISC-V extension or an additional device-tree feature.
+
 ## APU Immutable Samplers (Non-ISA)
 
 `corev_apu/apu/g6lc_apu_vnfront.sv` now retains layout-owned sampler snapshots,
@@ -2025,3 +2034,26 @@ and an `is_sem`/`srid` park predicate (resource scan hoisted out of the
 `tc_sram` sim-init unroll ceiling (reproduced on HEAD). No capset/stock/
 CTS/physical claim.
 `architecture/uncore/apu-native-semaphore-resource-implementation.md`.
+
+### LibreCore APU raster inputs and encoded logic operations (non-ISA)
+
+`g6lc_apu_shcore` passes default-off `OrderedQuadsEn` to `g6lc_apu_shmod`
+and `g6lc_apu_shwave`. A single-block PixelInterlockOrderedEXT module
+sets entry bit 121; `W_ENT1` uses this or `APU_SH_FS_ORDERED_BIT` to
+sequence complete quads at `W_EOW`. No guest discovery.
+`ApuCfg.OrderedQuadsEn` gates the VgTop ShaderCore. CmdExec carries
+`entry.fs_ordered` from the pinned slot to raster admission and FS word 7.
+VnFront resolves lookup, data, new and retired slots from the current op.
+CmdRec stamps `imm[7]` before packed serialization; Xfer clears shader
+and scanout grants in the derived DMA-only view. `vn_golden.py` reserves
+128 KiB on first raster use (draw or load-op clear).
+Raster `S_VS_WAIT`/`S_FS_WAIT` preserve the failed shader PC and wave
+for CmdExec's context fault register through `S_FIN_BAD`.
+`drain_rsp_q` keeps the untagged port busy after an accepted LSU request
+times out. `W_F8A` issues each fragment tail write; `W_F8B` waits for its response.
+
+`corev_apu/apu/g6lc_apu_rast.sv`: `S_F_LE0` preserves the interpolated
+inverse clip W for `S_F_W1`, independently of the reciprocal used by
+`S_F_V0`. `S_ROP_R2` feeds the ordinary attachment encoder before
+`S_ROP_LOP` applies byte logic to the addressed half of the read beat.
+No discovery, CPU config, device tree or ISA change.

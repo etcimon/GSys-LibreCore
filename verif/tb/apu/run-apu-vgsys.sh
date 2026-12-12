@@ -29,11 +29,16 @@ apu_record_verilator
 VLTS=("$ROOT/verif/tb/apu/apu_axi.vlt"
       "$ROOT/verif/tb/apu/apu_exec.vlt")
 vver="$("$VERILATOR" --version | grep -o '[0-9][0-9.]*' | head -1)"
+# 5.008 otherwise lowers the decoder's unpacked op port to a CData.
+VGSYS_INLINE=()
+if [[ "$vver" == 5.008 ]]; then
+  VGSYS_INLINE=(--inline-mult -1)
+fi
 if awk -v v="$vver" 'BEGIN{split(v,a,"."); exit !(a[1]>5||(a[1]==5&&a[2]>=16))}'; then
   VLTS+=("$ROOT/verif/tb/apu/apu_vn.vlt")
 fi
 if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
-  "${APU_VERILATOR_FLAGS[@]}" \
+  "${APU_VERILATOR_FLAGS[@]}" "${VGSYS_INLINE[@]}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   -Wno-BLKSEQ \
   -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
@@ -42,6 +47,7 @@ if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
   "$ROOT/verif/tb/apu/tb_g6lc_apu_vgsys.sv" \
   --top-module tb_g6lc_apu_vgsys \
   ${APU_VTX_ENTRIES:+-GVtxCacheEntries=$APU_VTX_ENTRIES} \
+  ${APU_ORDERED_QUADS:+-GOrderedQuadsEn=$APU_ORDERED_QUADS} \
   -Mdir "$OUT/sim" -o tb_g6lc_apu_vgsys \
   > "$OUT/build.log" 2>&1; then
   echo "VERILATOR BUILD FAILED"
@@ -103,6 +109,10 @@ ue_gpos_dindcnt_1 ue_gpos_dindcntz_1 ue_gpos_dindcntx_1 \
 ue_gpos_drawindxib2_1 ue_gpos_triwithcnt_1 ue_gpos_trivb2_1 \
 ue_cpos_recmany_1 ue_cpos_allocmany_1 ue_cpos_cbpoolreset_1 \
 ue_cpos_xstreams_1 ue_cpos_submit101_1"
+if [[ "${APU_ORDERED_QUADS:-0}" == 1 ]]; then
+  SESSIONS+=" ue_gpos_interlock_1 ue_gpos_interlock_refill_1 ue_gpos_interlock_recover_1"
+  SESSIONS+=" ue_gpos_interlock_write_1"
+fi
 # G3b-i: the *full* negatives also run on a small-geometry build of
 # the same RTL (ObjEntries=256, 256 KiB PayMem) so the FULL paths
 # stay covered while the default geometry is the big one
@@ -163,7 +173,8 @@ fi
 # Same RTL at ObjEntries=256 / 256 KiB PayMem so the *full* negatives
 # exercise the FULL paths on a small table while the default stays big.
 if [ "${VGSYS_SMALL:-1}" = 1 ]; then
-  if ! "$VERILATOR" --binary --timing --assert -Wall -j "$(nproc)" \
+  if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
+    "${APU_VERILATOR_FLAGS[@]}" "${VGSYS_INLINE[@]}" \
     -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
     -Wno-BLKSEQ \
     -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \

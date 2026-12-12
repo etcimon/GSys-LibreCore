@@ -85,17 +85,9 @@ def emit_lut_pkg():
             return "1'b0"
         return ' || '.join("(%s == 16'd%d)" % (var, c) for c in hi)
 
-    # Low-FO4 3-region dense SPIR-V Capability bitmaps (3 bit-selects + 6 outliers vs 33 comparators!)
-    cap_ok = sorted([
-        0, 1, 2, 3, 9, 10, 11, 12, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27,
-        28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 46, 47, 48, 49, 50, 51,
-        53, 54, 55, 56, 57, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
-        4422, 4427, 4429, 4433, 4434, 4435, 4436, 4441, 4442, 4448, 4449, 4450,
-        5087, 5254, 5284, 5288,
-        5301, 5302, 5303, 5304, 5305, 5306, 5307, 5308, 5309, 5310, 5311, 5312,
-        5345, 5346, 5347, 5363, 5378, 5379, 5629,
-        6016, 6017, 6018, 6019, 6026,
-    ])
+    cap_ok = sorted(T.CAP_OK)
+    if any(not 0 <= c < 8192 for c in cap_ok):
+        raise ValueError('capability does not fit the 13-bit decoder')
     cap_lo_v = cap_44_v = cap_52_v = 0
     cap_misc = []
     for c in cap_ok:

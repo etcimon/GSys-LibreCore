@@ -140,16 +140,15 @@ class DynamicTests(unittest.TestCase):
         self.assertEqual(self.f.owner.work_refs, 0)
 
     def test_line_width_single_slot_value_is_preserved(self):
-        # vkCmdSetLineWidth carries one fp32 in imm[0]; the bounded profile
-        # admits only the fixed 1.0 width (lineWidthRange=[1,1]).
-        source = self.line_width()
-        self.assertEqual((source.kind, source.values),
-                         ('line_width', (bits(1.0),)))
-        self.assertEqual(validate(self.e, 1, source), (bits(1.0),))
+        for width in (1.0, 2.0, 64.0):
+            source = self.line_width(width)
+            self.assertEqual((source.kind, source.values),
+                             ('line_width', (bits(width),)))
+            self.assertEqual(validate(self.e, 1, source), (bits(width),))
         self.assertEqual(self.f.owner.work_refs, 0)
 
     def test_line_width_outside_bounded_range_or_nonfinite_fails(self):
-        for value in (0.5, 2.0, float('nan'), float('inf'), -1.0):
+        for value in (0.5, 64.125, float('nan'), float('inf'), -1.0):
             with self.subTest(value=value):
                 self.refuses('line_width', value)
 

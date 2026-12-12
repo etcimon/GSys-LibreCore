@@ -4,6 +4,36 @@
 **Status:** living heuristic map of `corev_apu/apu`. Refresh it when a leaf, grant bit, or SoC instantiate changes.
 **Law:** `AGENTS.md` §0, `AGENTS-corev-apu.md`, `architecture/uncore/apu-graphics.md`. This file does not grant `FeatureVirgl`, wire private leaves into `g6lc_apu_sys`, or close gate A5.
 
+### Raster to fragment handoff
+
+With `OrderedQuadsEn`, ShMod checks the ordered pixel declaration and
+single-region structure, then writes bit 121 in the slot entry SRAM.
+ShWave reads that bit at `W_ENT1`, validates the batch before launching
+any lane, and reuses `W_WG0` after each quad. The default VgTop path
+does not enable this mode. The opt-in path carries the slot's `fs_ordered`
+through LOOKUP/FILL to `StDrModRC1`, then to Rast and FS immediate bit 224.
+See `docs/03_cva6_design/apu_ordered_quads.md`.
+
+The Xfer DMA view drops Venus-only shader and display fields. CmdRec's
+packed high word is `ctype`, not the payload pointer: stamp `imm[7]`
+before slicing. The private raster carve is 128 KiB before vertex cache.
+An FS timeout that returns a work completion is not CmdExec watchdog
+expiry. Preserve its PC/wave across the raster write drain; the sticky
+context record survives fence reset and successful resubmission.
+
+ShWave can report a watchdog fault while still busy: `drain_rsp_q` blocks
+ShCore work-ready and fill commit until a late response arrives. This
+untagged-port rule and acknowledged FS tail writes also apply to ordinary
+work, independently of interlock support.
+
+The triangle path captures `sum(lambda / w)` in `frag_invw_q` before
+division for FragCoord.w. `rs_q` still normalizes smooth varyings. The
+ROP reuses `rop_pix` after registering source components for a logic op;
+`rop_lane[2]` selects the destination word and strobes select bytes.
+Review: one additional 32-bit scalar in the existing enabled reset domain,
+no new ports, SRAM, clocks, stages or CPU-visible configuration. Encoder
+fanout and byte selection need synthesis/STA; no timing claim.
+
 ### Live Venus-Only Structural Closure & 8-FO4 Redesign Map (2026-12-XX)
 Separation of concerns: all production Vulkan 1.4 graphics work lives strictly on the live Venus closure (`Flist.apu_venus` / `Flist.apu_vgsys`) and is decoupled from the frozen legacy `g6lc_apu_vgpu_*` virgl catalog:
 ```text

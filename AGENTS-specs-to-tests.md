@@ -3157,6 +3157,98 @@ fragment array-copy). These are not remote RTL/CTS evidence. Compiler PGO
 requires a completed, validated profile-use receipt, never just -O3 or lint
 training. Details: `architecture/uncore/apu-pgo-dma-increment.md`.
 
+### APU raster edges (non-ISA)
+
+`ue_gpos_interlock_1` drives real VgSys queues, CmdRec, raster, ShaderCore
+and image copy. Check two FS handshakes, 20 SSBO words and 4096 pixels.
+The generic VgSys tape path rejects missing/empty inputs and checks the
+expectation terminator. See `apu_ordered_quads.md` for regeneration.
+`ue_gpos_interlock_{refill,recover}_1` cover same-handle FS refill and
+accepted-read timeout respectively, each with fence reset and resubmission.
+
+`tb_g6lc_apu_rast.sv` checks ordered 64+4 primitive records, helper masks,
+final colour and seven layout refusals. `APU_ORDERED_QUADS=1` selects the
+opt-in main system fixture in `run-apu-vgsys.sh` without changing presets.
+
+Native `test_vn_graphics_writeback.py` exercises the 16 VkLogicOp
+truth nibbles and a single mixed R8/RG8/R32_UINT write with guard bytes.
+`test_vn_graphics_draw_replay.py` checks SET and masked RG8 XOR through
+render-pass creation, clear, draw and readback.
+
+`verif/tb/apu/tb_g6lc_apu_rast.sv`: case 76 checks R8/RG8 XOR on
+distinct destination lanes and rejection of sub-word blending. The two
+edge draws inspect four FS-in records each with nonuniform clip W and
+opposite windings, including three helper pixels and ROP suppression.
+
+### APU Narrow Subgroup Operations (Non-ISA)
+
+`+only=fs_interlock` splits three SPIR-V vectors at 4/28/60 records with no
+forced ordering, checks five commit mutations, invalid layouts, slot recovery
+and read/write watchdog drain. `fs_ordered` delays the last discard response.
+`test_vn_vulkan14_pass.py` checks default rejection and opt-in model results.
+`+only=fs_ordered` checks overlapping fragment quads against Rust and the
+model, including helper masks, kill, demotion, derivative outputs, invalid
+batch rejection and recovery. `tb_g6lc_apu_shmod.sv` rejects interlock
+execution modes without a supported capability and checks slot reuse.
+
+Native triangle helper coverage: `test_vn_graphics_raster.py` checks
+perspective, flat and no-perspective extrapolation and overlapping
+opposite-winding triangles. `test_vn_graphics_drawexec.py` checks the
+actual derivative colour and all three untouched helper destinations
+after a one-pixel scissor. These tests do not exercise RTL.
+
+`+only=fs_helper_quad` checks three 40-fragment dispatches against
+`subgroup_ref.rs` (SSBO counters and stores before/after demote, horizontal
+quad peer helper state). `atomic_frag` also checks the count and maximum
+directly. `test_vn_graphics_pshade.py` verifies native sparse coverage
+across the 64-lane helper-mask boundary and slot-8 writeback suppression.
+
+`+only=sg_loop` exercises repeated ballot and sum instructions with a
+changing participant mask, including an empty iteration. The Rust oracle
+packs sum and mask into 72 output words. `test_vn_compute.py` runs seed 2
+through the bounded executor and checks owned SSBO memory and lease release.
+
+`ballot_probe.py` uses the same Rust executable for elect, all, any,
+vector all-equal, ballot, inverse, extraction, bit counts and find operations.
+`+only=ballot` compares 273 output words across mixed, uniform and partial
+waves, including the upper mask word. Elect checks the LibreCore lowest-lane
+policy; Vulkan does not require that particular elected invocation.
+
+`+only=quad` checks all broadcast indices, horizontal/vertical/diagonal
+swaps, rotations by 13 within 1/2/4/8 lanes and both quad votes. The
+quick check reads the directed catalog directly from the bench.
+
+`+only=scan` selects three further dispatches from that generator. Check
+integer cluster sums (1/2/4/8), bitwise AND/OR/XOR, logical AND/OR/XOR,
+inclusive/exclusive FP32 sums and clustered FP32 maxima. Five active lanes
+exercise final partial clusters; this is not divergent-loop coverage.
+
+`verif/tb/apu/subgroup_ref.rs` supplies eight independent lane results to
+`corev_apu/apu/tools/shader/narrow_probe.py` for 20 validated modules and
+three input seeds. `tb_g6lc_apu_shwave.sv` compares real SSBO readback to
+both the interpreter and Rust. The quick corpus check now requires the
+base vectors even for names excluded from optimized-module comparison.
+No change to RISC-V coverage.
+
+### APU SPIR-V Memory Copy (Non-ISA)
+
+SPIR-V OpCopyMemory (63): `corev_apu/apu/tools/shader/copymemory_probe.py`
+assembles and validates Vulkan 1.1 modules, predicts output by byte selection
+independently of the model, and emits `sh_vectors/copymemory_{1,2,3}`.
+`verif/tb/apu/tb_g6lc_apu_shwave.sv` checks SSBO to Function to SSBO
+scalar and vector copies and a fault before a Volatile destination store.
+Run the shwave leaf with `APU_SHWAVE_PLUSARGS=+only=copymemory`.
+No RISC-V spec coverage status changes.
+
+### APU Tile And Format Checks (Non-ISA)
+
+`verif/tb/apu/run-apu-tile.sh` (standard/full) compares eight MRTs against
+`tile_ref.rs` and checks conservative depth rejection and interlock state.
+`verif/apu/sv/tb_g6lc_apu_cts_runner.sv` checks registered resolve responses,
+VkFormat aliases and rejected interlock opcodes. `test_vn_bufview.py` and
+`test_vn_vulkan14_pass.py` cover wire aliases and model conversions. These
+tests do not change any RISC-V coverage status.
+
 ### APU Simulator PGO And Owned DMA Tests (Non-ISA)
 
 Simulator PGO is now required, auto-provisioned and separate from compiler

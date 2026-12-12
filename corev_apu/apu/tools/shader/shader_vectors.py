@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Increment-4a ShaderCore vector generator (architecture doc 7a/10).
 
@@ -2052,11 +2053,14 @@ def gfx_inputs(name, g, seed):
             rec[5] = f2b_w(0.5)
             rec[6] = f2b_w(0.75 - 0.03125 * i)
             rec[7] = f2b_w(1.0)
+            if name in ('fs_ordered', 'fs_interlock'):
+                rec[0] = f2b_w((i & 1) + 0.5)
+                rec[1] = f2b_w(((i >> 1) & 1) + 0.5)
             w += rec
     return w
 
 
-def emit_gfx(name, seed, spv_words, g):
+def emit_gfx(name, seed, spv_words, g, oracle=None):
     """graphics wave-work vector — the .hex appends a gfx section
     (gated by flags bit2): {stage,count,in_base,out_base,vbase,inst,
     n_in} + input-record words.  The .exp appends {n_out,out_base} +
@@ -2066,7 +2070,7 @@ def emit_gfx(name, seed, spv_words, g):
     base = os.path.join(OUT, '%s_%d' % (name, seed))
     binds = g.get('binds', [])
     in_words = gfx_inputs(name, g, seed)
-    hexw = [len(spv_words), len(binds), 0, 0, 0, 0, 4, 0]
+    hexw = [len(spv_words), len(binds), 0, 0, 0, 0, 4 | (32 if g.get('ordered') else 0), 0]
     hexw += spv_words
     for i, b in enumerate(binds):
         st, bd, w, o = b[:4]
@@ -2099,10 +2103,24 @@ def emit_gfx(name, seed, spv_words, g):
     hexw += SENT
     open(base + '.hex', 'w').write('\n'.join(words_to_hex(hexw)) + '\n')
 
-    m = spirv_model.Model(list(hexw))
+    m = spirv_model.Model(list(hexw), ordered_quads=g.get('interlock', False))
     m.run()
     ow, oc = m.gfx_outputs()
-    expw = [0, 0, m.robust, 1, 0]
+    if m.fault:
+        raise ValueError((name, seed, m.fault))
+    outputs = [(i, b) for i, b in enumerate(binds) if b[3]]
+    expw = [0, 0, m.robust, 1, len(outputs)]
+    actual = []
+    for i, b in outputs:
+        address = GFXBIND + i * 0x1000
+        expw += [b[1], b[2] * 4, address, 1]
+        actual.extend(m.mread(address + 4 * j) for j in range(b[2]))
+    if oracle is not None and actual != oracle:
+        raise ValueError((name, seed, actual, oracle))
+    if outputs:
+        if oracle is None:
+            raise ValueError(f'{name}: missing independent SSBO oracle')
+        expw += oracle + actual + [0] * len(actual)
     expw += [len(ow), GFXOUT]
     expw += ow
     expw += [CLSMAP[c] for c in oc]
@@ -2138,7 +2156,11 @@ def gfx_main():
             return 1
         sc.emit_tab(os.path.join(OUT, name + '.tab'))
         for seed in GFX_SEEDS:
-            summary.append(emit_gfx(name, seed, words, g))
+            oracle = None
+            if name == 'atomic_frag':
+                live = [i for i in range(g['count']) if not (g['help'] >> i) & 1]
+                oracle = [len(live), max(live) * 255 // 32] + [0] * 6
+            summary.append(emit_gfx(name, seed, words, g, oracle))
     print('wrote %d gfx cases to %s' % (len(summary), OUT))
     return 0
 
@@ -2202,6 +2224,19 @@ def check_opt():
     skip = set(re.findall(r'names\[i\] == "([^"]+)"', src[b:e]))
     need = [n for n in names if n not in skip]
     bad = []
+    present = set(os.listdir(OUT))
+    directed = re.search(r"string directed_names \[(\d+)\] = '\{([^}]+)\}", src)
+    if not directed:
+        raise ValueError('missing directed wave vector catalog')
+    directed_names = re.findall(r'"([^"]+)"', directed[2])
+    if len(directed_names) != int(directed[1]):
+        bad.append('directed wave vector catalog length mismatch')
+    for n in names + directed_names:
+        for seed in SEEDS:
+            for ext in ('hex', 'exp'):
+                file = f'{n}_{seed}.{ext}'
+                if file not in present:
+                    bad.append(f'{n}: missing {file}')
     for n in need:
         if not os.path.exists(os.path.join(CORPUS, n + '_opt.spv')):
             bad.append('%s: missing corpus/%s_opt.spv' % (n, n))

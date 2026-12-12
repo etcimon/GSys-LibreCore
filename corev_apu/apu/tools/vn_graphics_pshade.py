@@ -16,18 +16,16 @@ RECORD_STRIDE = ATTR_STRIDE       # FS-in/out records share the 144-byte stride
 MAX_INPUT = MAX_RECORDS * RECORD_STRIDE
 
 
-def _quad_order(records):
+def _quad_order(records, helpers=0):
     """Reorder fragment FS-in records into 2x2 quad lane order so the
     OpDPdx/OpDPdy/OpFwidth{,Fine,Coarse} quad-lane derivatives resolve
     against true screen neighbours.  The model groups lanes {4k..4k+3}
     of each 8-lane wave as one quad (lane0=TL,1=TR,2=BL,3=BR anchored at
     the even pixel pair), so every consecutive group of four records must
     be one complete screen quad.  Uncovered quad pixels are filled with
-    helper records carrying an off-screen FragCoord — the writeback
-    bounds gate drops them — and a covered neighbour's varyings.  Returns
-    the reordered record bytes, or None when the coverage cannot form
-    clean quads (non-finite or duplicated FragCoord) so the caller keeps
-    scanline order."""
+    helper records carrying the missing pixel centre and a covered
+    neighbour's varyings. Return the reordered bytes and helper mask,
+    or None for non-finite or duplicate coordinates."""
     n = len(records) // RECORD_STRIDE
     if n == 0:
         return None
@@ -48,19 +46,22 @@ def _quad_order(records):
         lane = (py & 1) * 2 + (px & 1)
         quads.setdefault((px & ~1, py & ~1), {})[lane] = i
     out = bytearray()
+    mask = 0
     for (qx, qy) in sorted(quads, key=lambda k: (k[1], k[0])):
         lanes = quads[(qx, qy)]
         ref = lanes[min(lanes)]
         refrec = records[ref * RECORD_STRIDE:(ref + 1) * RECORD_STRIDE]
         for lane in range(4):
             ri = lanes.get(lane)
+            if ri is None or (helpers >> ri) & 1:
+                mask |= 1 << (len(out) // RECORD_STRIDE)
             if ri is not None:
                 out += records[ri * RECORD_STRIDE:(ri + 1) * RECORD_STRIDE]
             else:
                 h = bytearray(refrec)
-                struct.pack_into('<4f', h, 0, -1.0e6, -1.0e6, 0.0, 1.0)
+                struct.pack_into('<2f', h, 0, qx + (lane & 1) + 0.5, qy + (lane >> 1) + 0.5)
                 out += h
-    return bytes(out)
+    return bytes(out), mask
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,7 @@ class FragmentShade:
 
 
 class FragmentShadeRuntime:
-    def __init__(self, executor, context, operation):
+    def __init__(self, executor, context, operation, *, quad_ordered=False):
         if (not isinstance(operation, FragmentShade) or
                 type(operation.records) is not bytes or
                 not operation.records or
@@ -103,7 +104,7 @@ class FragmentShadeRuntime:
                 type(operation.batch) is not int or
                 not 0 < operation.batch <= BATCH_MAX or
                 type(operation.helpers) is not int or
-                not 0 <= operation.helpers < 1 << 64 or
+                not 0 <= operation.helpers < 1 << (len(operation.records) // RECORD_STRIDE) or
                 operation.front not in (0, 1) or
                 not isinstance(operation.bindings, tuple) or
                 len(operation.bindings) > 16):
@@ -114,13 +115,17 @@ class FragmentShadeRuntime:
             raise ValueError('fragment shader scan failed: ' + str(error)) from error
         if scan.em != EM['FRAGMENT']:
             raise ValueError('fragment shade requires a fragment execution model')
-        if scan.has_deriv:
-            # quad-lane derivatives need 2x2 screen-quad record order;
-            # reorder (synthesizing off-screen helper lanes for uncovered
-            # quad pixels) when the coverage forms clean quads.
-            q = _quad_order(operation.records)
-            if q is not None and len(q) <= MAX_INPUT:
-                operation = replace(operation, records=q)
+        if scan.has_deriv or scan.has_quad:
+            q = ((operation.records, operation.helpers) if quad_ordered
+                 else _quad_order(operation.records, operation.helpers))
+            if (q is None or len(q[0]) > MAX_INPUT or operation.batch < 4 or
+                    len(q[0]) % (4 * RECORD_STRIDE)):
+                raise ValueError('fragment coverage exceeds native quad layout')
+            operation = replace(operation, records=q[0], helpers=q[1],
+                                batch=operation.batch // 4 * 4)
+        if operation.helpers:
+            # The shader work record transports two 32-bit mask words.
+            operation = replace(operation, batch=min(64, operation.batch))
         bind_rows, bind_pad, bound_owners = resolve_bindings(
             executor, context, operation.bindings, scan, 'fragment')
         self.executor, self.context, self.operation = executor, context, operation
@@ -172,7 +177,7 @@ class FragmentShadeRuntime:
             raise ValueError('fragment shader wave layout exceeds native profile')
         m = self.model
         m.wg, m.slab, m.l0_idx = (0, 0, 0), [0] * m.slb_w, {}
-        m.ivs = [m.inv_init() for _ in range(count)]
+        m.init_invocations(count)
         self.batch_start += count
         self.batches += 1
         self.cursor = 0
@@ -194,9 +199,15 @@ class FragmentShadeRuntime:
                 live = [i for i in range(m.gcnt) if not m.ivs[i]['done']]
                 if not live:
                     stride = RECORD_STRIDE // 4
+                    start = len(self.color)
                     self.color += b''.join(
                         m.mem.get(m.out_base // 4 + w, 0).to_bytes(4, 'little')
                         for w in range(m.gcnt * stride))
+                    # Raster hardware skips helper records before the ROP.
+                    # Native writeback consumes the equivalent slot-8 flag.
+                    for lane in range(m.gcnt):
+                        if (m.ghelp >> lane) & 1:
+                            self.color[start + lane * RECORD_STRIDE + 132] |= 1
                     self.robust += m.robust
                     self.model = None
                     continue
@@ -208,7 +219,7 @@ class FragmentShadeRuntime:
                     self.steps += 1
                     continue
                 ready = [i for i in live if not m.ivs[i]['bwait']]
-                index = next((i for i in ready if i >= self.cursor), ready[0])
+                index = m.next_inv(ready, self.cursor)
                 self.cursor = (index + 1) % m.gcnt
                 m.run_inv(index, single=True)
                 self.steps += 1

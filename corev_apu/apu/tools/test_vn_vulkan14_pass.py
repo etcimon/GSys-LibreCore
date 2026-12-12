@@ -80,6 +80,62 @@ class Vulkan14LargePassTests(unittest.TestCase):
         self.assertEqual(len(bpp), 64)
         self.assertEqual(len(attr), 64)
 
+    def test_clear_uses_full_device_format_id(self):
+        names, _, _, _ = self.model.img_fmt_tables()
+        fmt = names.index('R8_UINT')
+        self.assertEqual(vn_golden.img_clear_texel(self.model, fmt, [0xa5]), b'\xa5')
+        fmt = names.index('R8G8_UINT')
+        self.assertEqual(vn_golden.img_clear_texel(self.model, fmt, [1, 255]), b'\x01\xff')
+
+    def test_format_columns_and_image_usage(self):
+        # Vulkan registry values, independent of the generator's enum parser.
+        props = self.model.fmt3()
+        self.assertEqual(len(props), 768)
+        self.assertEqual(props[3*37:3*37+3], [0xc000, 0xd183, 0x40])
+        optimal, linear = self.model.fmt_usage(0), self.model.fmt_usage(1)
+        self.assertEqual(optimal[37], 0x1f)
+        self.assertEqual({i: m for i, m in enumerate(linear) if m},
+                         {i: 3 for i in (9, 16, 37, 43, 44, 50)})
+        self.assertEqual(optimal[126], 0x27)  # D32_SFLOAT
+        self.assertEqual(optimal[131], 7)     # BC1_RGB_UNORM_BLOCK
+        self.assertFalse(any(self.model.fmt_usage(2)))
+
+    def test_unwired_fragment_interlock_not_admitted(self):
+        self.assertNotIn('VK_EXT_fragment_shader_interlock', self.profile['device_extensions'])
+        for kind in ('Pixel', 'Sample'):
+            self.assertFalse(self.profile['features'][f'fragmentShader{kind}Interlock'])
+        self.assertTrue(spirv_scan.CAP_OK.isdisjoint({5363, 5372, 5378}))
+        self.assertTrue(spirv_scan.ACCEPT.isdisjoint({5364, 5365}))
+        for mode in range(5366, 5372):
+            with self.assertRaises(spirv_scan.Fault) as caught:
+                spirv_scan.Scanner([]).h_16(16, [4, mode], 5)
+            self.assertEqual(caught.exception.code, spirv_scan.FAULT['EXECMODE'])
+
+    def test_ordered_pixel_interlock_leaf_only(self):
+        vectors = TOOLS.parents[2] / 'verif/tb/apu/sh_vectors'
+        words = [int(x, 16) for x in (vectors / 'fs_interlock_1.hex').read_text().split()]
+        self.assertEqual(words[6], 4)  # no force-order bit
+        code = words[8:8 + words[0]]
+        with self.assertRaises(spirv_scan.Fault) as refused:
+            spirv_scan.Scanner(code).scan()
+        self.assertEqual(refused.exception.code, spirv_scan.FAULT['CAP'])
+        sc = spirv_scan.Scanner(code, ordered_quads=True).scan()
+        self.assertTrue(sc.entry_words()[3] & (1 << 25))
+        model = spirv_model.Model(words, ordered_quads=True)
+        model.run()
+        self.assertIsNone(model.fault)
+        self.assertTrue(all(s['done'] and not s['locked'] for s in model.ivs))
+        oracle = [int(x, 16) for x in (vectors / 'fs_interlock_1.exp').read_text().split()]
+        self.assertEqual(model.outputs()[0], oracle[9:9 + 68])
+        for before, after in ((5366, 5367), (5366, 5368), (5366, 5370),
+                              (0x10000 | 5364, 0x10000), (0x10000 | 5365, 0x10000),
+                              (0x10000 | 5365, 0x10000 | 5364),
+                              (0x10000 | 5365, 0x10000 | 252)):
+            bad = code.copy()
+            bad[bad.index(before)] = after
+            with self.subTest(before=before, after=after), self.assertRaises(spirv_scan.Fault):
+                spirv_scan.Scanner(bad, ordered_quads=True).scan()
+
     def test_shader_opcodes_capabilities_and_mirror_clamp_to_edge(self):
         for opc in (113, 114, 117, 120, 333, 339, 345, 349, 4431, 5630, 5631):
             self.assertIn(opc, sh_opcodes.ACCEPT)

@@ -168,7 +168,7 @@ class GraphicsStateTests(unittest.TestCase):
     def test_logic_blend_and_color_count_require_explicit_profile(self):
         # logicOp admission is covered by test_logicop_state_retained; here
         # the out-of-table code and the logicOp+blend combo stay refused.
-        self.refuses({'pColorBlendState': dict(logicOpEnable=1, logicOp=15)})
+        self.refuses({'pColorBlendState': dict(logicOpEnable=1, logicOp=16)})
         blendstate = self.g.w.structure('VkPipelineColorBlendAttachmentState',
             blendEnable=1, srcColorBlendFactor=1, dstColorBlendFactor=0,
             colorBlendOp=0, srcAlphaBlendFactor=1, dstAlphaBlendFactor=0,

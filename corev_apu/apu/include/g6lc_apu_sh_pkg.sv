@@ -146,6 +146,9 @@ package g6lc_apu_sh_pkg;
   // graphics wave work (issued by the raster engine on the shcore work port; pseudo-ctypes outside the VN range)
   localparam logic [31:0] APU_SH_WORK_VS  = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase, imm[4]=instance
   localparam logic [31:0] APU_SH_WORK_FS  = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
+  // Internal FS-only request: retire one complete raster quad before
+  // starting the next. Not a guest interlock capability.
+  localparam int unsigned APU_SH_FS_ORDERED_BIT = 224;
   localparam logic [31:0] APU_SH_WORK_TCS = 32'hF000_0003;  // tessellation control wave
   localparam logic [31:0] APU_SH_WORK_TES = 32'hF000_0004;  // tessellation evaluation wave
   localparam logic [31:0] APU_SH_WORK_GS  = 32'hF000_0005;  // geometry shader wave
@@ -304,6 +307,7 @@ package g6lc_apu_sh_pkg;
     // G3a-i: entry.word3[26] — the FS module declares builtin 22 on an
     // Output (slot-8 word0 carries a shader-written FragDepth)
     logic        fs_fdepth;
+    logic        fs_ordered;  // entry.word3[25]: requires complete raster quads
     // TP5: the module can produce a global memory side-effect a vertex-
     // cache hit would wrongly skip — an OpImageWrite, any atomic (a VS
     // has no workgroup shared memory so every VS atomic is global), or

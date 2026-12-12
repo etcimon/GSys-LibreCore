@@ -44,7 +44,7 @@ module g6lc_storamic_virtio_segchk #(
     if ((i >= 1) && (i < MaxSegs)) begin : gen_live
       logic active_i;
       logic [64:0] seg_end_i;
-      assign active_i      = (i < int'(last_i));
+      assign active_i      = (SegW'(i) < last_i);
       assign seg_len[i]    = active_i ? {8'd0, slen_i[i]} : 40'd0;
       assign seg_end_i     = {1'b0, saddr_i[i]} + 65'(slen_i[i]);
       assign seg_align_bad[i] = active_i &&
@@ -86,15 +86,21 @@ module g6lc_storamic_virtio_segchk #(
     end
   end
 
-  // Stage 2: reduce 8 -> 2 sums and register (captures on SHdr beat 1).
+  // Stage 2: 4:2 carry-save compress each quad of sum_l1_q into a single
+  // 40-bit CPA (replaces 2 serial 40-bit adders sum_l2->sum_l3; 0 extra cycles).
   logic [1:0][39:0] sum_l3, sum_l3_q;
   if (HalfN >= 8) begin : gen_s2_8
-    logic [3:0][39:0] sum_l2;
-    for (genvar q = 0; q < 4; q++) begin : gen_sum_l2
-      assign sum_l2[q] = sum_l1_q[2*q] + sum_l1_q[2*q+1];
+    for (genvar h = 0; h < 2; h++) begin : gen_csa42
+      wire [39:0] a = sum_l1_q[4*h + 0];
+      wire [39:0] b = sum_l1_q[4*h + 1];
+      wire [39:0] c = sum_l1_q[4*h + 2];
+      wire [39:0] d = sum_l1_q[4*h + 3];
+      wire [39:0] s0 = a ^ b ^ c;
+      wire [39:0] c0 = {((a[38:0] & b[38:0]) | (b[38:0] & c[38:0]) | (a[38:0] & c[38:0])), 1'b0};
+      wire [39:0] s1 = s0 ^ c0 ^ d;
+      wire [39:0] c1 = {((s0[38:0] & c0[38:0]) | (c0[38:0] & d[38:0]) | (s0[38:0] & d[38:0])), 1'b0};
+      assign sum_l3[h] = s1 + c1;
     end
-    assign sum_l3[0] = sum_l2[0] + sum_l2[1];
-    assign sum_l3[1] = sum_l2[2] + sum_l2[3];
   end else if (HalfN >= 4) begin : gen_s2_4
     assign sum_l3[0] = sum_l1_q[0] + sum_l1_q[1];
     assign sum_l3[1] = sum_l1_q[2] + sum_l1_q[3];

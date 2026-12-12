@@ -216,9 +216,13 @@ module g6lc_apu_cmdrec
     end
 
     wire [31:0] recw_addr_w = d_rect + {d_row[27:0], 4'b0} + {27'h0, rw_i_q};
-    wire [31:0] recw_data_w = (rw_i_q == 5'd15 && req_q.pay_n != 16'h0)
-                              ? pt_q
-                              : req_q.rec[{rw_i_q[3:0], 5'b0} +: 32];
+    // Stamp the payload before serialization: the high word is ctype.
+    apu_cmdrec_rec_t recw;
+    always_comb begin
+      recw = req_q.rec;
+      if (req_q.pay_n != 16'h0) recw.imm[7] = pt_q;
+    end
+    wire [31:0] recw_data_w = recw[{rw_i_q[3:0], 5'b0} +: 32];
     wire        rd_cur_hit_w  = cxv_q[ce_q] && (32'(req_q.idx) == cx_q[ce_q]);
     wire        rd_next_eq_w  = cxv_q[ce_q] && (32'(req_q.idx) == cx_q[ce_q] + 32'd1);
     wire        rd_in_chk_w   = in_chunk_next(ca_q[ce_q], ck_q[ce_q]);

@@ -110,6 +110,7 @@ module tb_g6lc_apu_rast;
     .sh_ctype_o(shc), .sh_imm_o(shim), .sh_slot_o(shslot),
     .sh_desc_o(shdesc), .sh_push_n_o(shpn), .sh_push_o(shpush),
     .sh_done_i(shdone), .sh_done_pl_i(shdone_pl),
+    .sh_drain_i(1'b0),
     .mp_req_valid_o(mpv), .mp_req_ready_i(mpr),
     .mp_req_o(mpreq),
     .mp_rsp_valid_i(mpsv), .mp_rsp_i(mprsp),
@@ -180,6 +181,8 @@ module tb_g6lc_apu_rast;
   // A1.3: FS batch observability — count batches and accumulate the
   // per-batch FrontFacing bits (imm[3].0) the DUT emits
   int          fs_batches = 0;
+  int          ordered_records = 0;
+  bit          check_order = 0;
   logic [1:0]  fs_frontm  = '0;
   logic [31:0] fbsnap [1024];     // case-14 baseline framebuffer
   int          nb_a = 0, nb_b = 0; // case-14 per-draw batch counts
@@ -201,6 +204,14 @@ module tb_g6lc_apu_rast;
             sh_i <= 0;
             sh_vd <= 0;
             if (shc == APU_SH_WORK_FS) begin
+              if (shim[7] != 32'(check_order))
+                $fatal(1, "unexpected fragment ordering flag");
+              if (check_order) begin
+                if (shim[0] != (ordered_records == 0 ? 64 : 4) ||
+                    shim[5][3:0] != 4'he)
+                  $fatal(1, "ordered batch count=%0d mask=%x", shim[0], shim[5]);
+                ordered_records <= ordered_records + shim[0];
+              end
               fs_batches <= fs_batches + 1;
               fs_frontm  <= fs_frontm | (2'b01 << shim[3][0]);
             end
@@ -249,6 +260,15 @@ module tb_g6lc_apu_rast;
             automatic int unsigned ib = int'(sh_imm_q[1]);
             automatic int unsigned ob = int'(sh_imm_q[2]);
             automatic int unsigned f  = sh_i;
+            if (check_order) begin
+              automatic int prim = (ordered_records - sh_n + f) / 4;
+              automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
+              if (helpers[f] != (f%4 != 0) ||
+                  i_mem.apm[apix((ib + f*144) >> 2)] != f2s(0.5 + (f%2)) ||
+                  i_mem.apm[apix((ib + f*144 + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
+                  i_mem.apm[apix((ib + f*144 + 16) >> 2)] != f2s((prim+1)/32.0))
+                $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
+            end
             for (int c = 0; c < 4; c++)
               i_mem.apm[apix((ob + f*144 + 4*c) >> 2)] =
                 i_mem.apm[apix((ib + f*144 + 16 + 4*c) >> 2)];
@@ -4352,10 +4372,7 @@ module tb_g6lc_apu_rast;
     checks++;
     if (mism != 0) fail($sformatf("case75 mism=%0d", mism));
 
-    // ============ case 76: sub-word blend/logic-op refused =========
-    // Neither sub-word format decodes dst for blending, and the logic
-    // op is not implemented on them: both refuse UNSUPPORTED at record
-    // legality and the attachment keeps its clear.
+    // ============ case 76: refuse blending, XOR encoded R8/RG8 =====
     cases++;
     d = mk_clear();
     d.ca[0].fmt = 8'(APU_IMG_FMT_R8_UNORM);
@@ -4369,26 +4386,36 @@ module tb_g6lc_apu_rast;
     if (w_dpl.code != APU_SH_DONE_UNSUPPORTED)
       fail($sformatf("case76 r8+blend code=%0d exp UNSUPPORTED",
                      w_dpl.code));
-    d = mk_clear();
-    d.ca[0].fmt = 8'(APU_IMG_FMT_R8G8_UNORM);
-    d.clear_color[0] = 32'h3E800000;
-    d.clear_color[1] = 32'h3F000000;
-    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
-    d = mk_draw();
-    d.ca[0].fmt = 8'(APU_IMG_FMT_R8G8_UNORM);
-    d.logic_op_en = 1'b1; d.logic_op = 4'd6;   // XOR
-    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
-    checks++;
-    if (w_dpl.code != APU_SH_DONE_UNSUPPORTED)
-      fail($sformatf("case76 rg8+lop code=%0d exp UNSUPPORTED",
-                     w_dpl.code));
-    for (int y = 0; y < 32; y++)
-      for (int x = 0; x < 32; x++) begin
-        checks++;
-        if (rg8px(x, y) != 16'h8040)
-          fail($sformatf("case76 px(%0d,%0d)=%04x exp 8040",
-                         x, y, rg8px(x, y)));
+    // Distinct bytes in both halves of a beat expose destination aliasing.
+    for (int i = 0; i < 3; i++) begin
+      apwr(VB + i*24 + 8, f2s(0.25));
+      apwr(VB + i*24 + 12, f2s(0.75));
+    end
+    for (int bpp = 1; bpp <= 2; bpp++) begin
+      for (int i = 0; i < 256; i++) begin
+        apwr(FB + i*8, 32'h33221100);
+        apwr(FB + i*8 + 4, 32'h77665544);
       end
+      d = mk_draw();
+      d.ca[0].fmt = bpp == 1 ? 8'(APU_IMG_FMT_R8_UNORM) : 8'(APU_IMG_FMT_R8G8_UNORM);
+      d.logic_op_en = 1'b1; d.logic_op = 4'd6;
+      do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      checks++;
+      if (w_dpl.code != APU_SH_DONE_OK)
+        fail($sformatf("case76 bpp=%0d code=%0d", bpp, w_dpl.code));
+      for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++) begin
+          automatic logic [63:0] pattern = 64'h7766554433221100;
+          automatic logic [15:0] expected = pattern >> (8*((x*bpp)%8));
+          automatic logic [15:0] observed = bpp == 1 ? {8'h0, r8px(x,y)} : rg8px(x,y);
+          if (ref_px(x,y) != 32'hFFFF_FFFF) expected ^= 16'hBF40;
+          if (bpp == 1) expected[15:8] = 0;
+          checks++;
+          if (observed != expected)
+            fail($sformatf("case76 bpp=%0d px(%0d,%0d)=%04x exp=%04x",
+                           bpp, x, y, observed, expected));
+        end
+    end
 
     // ============ case 77: RGBA16F clear ===========================
     // 8 B/px wide attachment: one whole beat per pixel, four fp16
@@ -4662,6 +4689,112 @@ module tb_g6lc_apu_rast;
                              k, x, y, fbatpx(bas, x, y), expw));
           end
         end
+    end
+
+    // A one-pixel scissor against x+y=32 leaves three helper lanes.
+    // Clip w={1,2,1}; at pixel centres reciprocal W = 1-x/64. Read
+    // the actual FS input stream, before UNORM conversion can hide errors.
+    if (!perf_cohort) for (int rev = 0; rev < 2; rev++) begin
+      automatic int before_fs = fs_batches;
+      cases++;
+      for (int i = 0; i < 3; i++) begin
+        automatic int v = (rev && i != 0) ? 3-i : i;
+        automatic real w = (v == 1) ? 2.0 : 1.0;
+        apwr(VB + 32*i,    f2s(v == 1 ? w : -w));
+        apwr(VB + 32*i+4,  f2s(v == 2 ? w : -w));
+        apwr(VB + 32*i+8,  f2s(0.5*w));
+        apwr(VB + 32*i+12, f2s(w));
+        apwr(VB + 32*i+16, f2s(v == 1 ? 1.0 : 0.0));
+        apwr(VB + 32*i+20, f2s(v == 2 ? 1.0 : 0.0));
+        apwr(VB + 32*i+24, 0);
+        apwr(VB + 32*i+28, f2s(1.0));
+      end
+      for (int l = 0; l < 4; l++)
+        apwr(FB + (l/2)*FBP + (30+l%2)*4, 32'h12345678);
+      sh_pos4 = 1'b1;
+      d = mk_draw();
+      d.cull = 0;
+      d.attr[0].fmt = APU_RAST_VF_RGBA32_SFLOAT;
+      d.attr[1].offset = 16;
+      d.vb_stride[0] = 32;
+      d.sc_x = 30; d.sc_y = 0; d.sc_w = 1; d.sc_h = 1;
+      do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      sh_pos4 = 1'b0;
+      checks++;
+      if (w_dpl.code != APU_SH_DONE_OK || fs_batches != before_fs + 1 ||
+          sh_ctype_q != APU_SH_WORK_FS || sh_imm_q[0] != 4 || sh_imm_q[5][3:0] != 4'he)
+        fail($sformatf("edge rev=%0d code=%0d count=%0d mask=%x", rev,
+                       w_dpl.code, sh_imm_q[0], sh_imm_q[5]));
+      for (int l = 0; l < 4; l++) begin
+        automatic real x = 30.5 + (l%2);
+        automatic real y = 0.5 + (l/2);
+        automatic real invw = 1.0 - x/64.0;
+        automatic int addr = int'(sh_imm_q[1]) + l*144;
+        for (int c = 0; c < 6; c++) begin
+          automatic logic [31:0] value = i_mem.apm[apw_i(addr + c*4)];
+          automatic logic [31:0] want;
+          case (c)
+            0: want = f2s(x);
+            1: want = f2s(y);
+            2: want = f2s(0.5);
+            3: want = f2s(invw);
+            4: want = f2s(x/64.0/invw);
+            default: want = f2s(y/32.0/invw);
+          endcase
+          checks++;
+          // f2s truncates the non-dyadic varying quotients.
+          if (c < 4 ? value != want : (value < want-1 || value > want+2))
+            fail($sformatf("edge rev=%0d lane=%0d word=%0d got=%08x exp=%08x",
+                           rev, l, c, value, want));
+        end
+        checks++;
+        if ((fbpx(30+l%2, l/2) == 32'h12345678) != (l != 0))
+          fail($sformatf("edge rev=%0d lane=%0d wrong ROP coverage", rev, l));
+      end
+    end
+
+    // Seventeen overlapping triangles, each with only lane 0 live. The
+    // seventeenth must start the other record bank, not replace the first.
+    begin
+      automatic int before_fs = fs_batches;
+      for (int p = 0; p < 17; p++)
+        for (int v = 0; v < 3; v++)
+          put_vert(3*p+v, f2s(v == 1 ? 1.0 : -1.0), f2s(v == 2 ? 1.0 : -1.0),
+                   f2s((p+1)/32.0), 0, 0, f2s(0.5));
+      for (int i = 0; i < 1024; i++) apwr(FB + 4*i, 32'h12345678);
+      for (int k = 0; k <= 7; k++) begin
+        cases++;
+        d = mk_draw();
+        d.fs_ordered = 1;
+        d.msaa_samples = 1;
+        d.sc_w = 1; d.sc_h = 1;
+        d.vertex_count = 51;
+        case (k)
+          0: d.topology = 0;
+          1: d.topology = 1;
+          2: d.poly_mode = 1;
+          3: d.msaa_samples = 4;
+          4: d.sample_shading_en = 1;
+          5: d.conserv_mode = 1;
+          6: d.da_valid = 1;
+          default: check_order = 1;
+        endcase
+        do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+        checks++;
+        if (k < 7 && (w_dpl.code != APU_SH_DONE_UNSUPPORTED ||
+                      fs_batches != before_fs || fbpx(0,0) != 32'h12345678))
+          fail($sformatf("ordered layout %0d not refused cleanly", k));
+      end
+      check_order = 0;
+      checks++;
+      if (w_dpl.code != APU_SH_DONE_OK || fs_batches != before_fs + 2 ||
+          ordered_records != 68 || fbpx(0,0) != 32'h80000087)
+        fail($sformatf("ordered finish code=%0d records=%0d pixel=%x",
+                       w_dpl.code, ordered_records, fbpx(0,0)));
+      for (int i = 1; i < 1024; i++) begin
+        checks++;
+        if (fbpx(i%32, i/32) != 32'h12345678) fail("ordered helper wrote colour");
+      end
     end
 
     // ---- report ---------------------------------------------------------

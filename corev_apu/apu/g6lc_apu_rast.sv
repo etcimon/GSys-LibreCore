@@ -154,6 +154,9 @@ module g6lc_apu_rast
   output logic [2047:0]     sh_push_o,
   input  logic              sh_done_i,
   input  apu_sh_done_t      sh_done_pl_i,
+  // Wave-engine watchdog drain: a returned shader completion may still
+  // own an accepted memory response; draw retirement must wait for it.
+  input  logic              sh_drain_i,
   // shared aperture memory port (dom=1, single outstanding)
   output logic              mp_req_valid_o,
   input  logic              mp_req_ready_i,
@@ -204,7 +207,8 @@ module g6lc_apu_rast
     assign unused = clk_i | rst_ni | testmode_i | work_valid_i |
                     (|work_i) | (|rd_i) | (|desc_i) | (|push_n_i) |
                     (|push_i) | sh_work_ready_i | sh_done_i |
-                    (|sh_done_pl_i) | mp_req_ready_i | mp_rsp_valid_i |
+                    (|sh_done_pl_i) | sh_drain_i |
+                    mp_req_ready_i | mp_rsp_valid_i |
                     (|mp_rsp_i) | pg_req_ready_i | pg_cpl_valid_i |
                     (|pg_cpl_i);
   end else begin : gen_on
@@ -229,7 +233,7 @@ module g6lc_apu_rast
     // OFF_VTXC parks the compacted VS-output ring (vso_c, VSB*VSTR)
     // there so it is served by the existing isrec_w window.  The
     // post-transform cache entries do NOT fit the carve; they live in
-    // apmem's parallel isvtx_w window appended at scratch_base+64 KiB
+    // apmem's parallel isvtx_w window appended at scratch_base+128 KiB
     // (VTX_WIN_B bytes), which is why the ALLOC_PRIV request below grows
     // by exactly that amount.  Cache entry stride = one tag word (8 B)
     // + the VSTR post-transform record = VSTR+8 = 152 B, mirroring
@@ -1032,10 +1036,10 @@ module g6lc_apu_rast
                     (dr_q.instance_count == 32'd1) &&
                     !dr_q.vs_sidefx;
     // Vertex-cache window base (apmem isvtx_w) sits at
-    // scratch_base+64 KiB = vsi_q+APU_RAST_SCRATCH_BYTES (OFF_VSI==0).
+    // scratch_base+128 KiB = vsi_q+APU_RAST_SCRATCH_BYTES (OFF_VSI==0).
     // vso_c is the compacted VS-output ring parked at OFF_VTXC in the
     // carve slack, still served by the isrec_w window.  Kept 64-bit so
-    // the +64 KiB window offset can never wrap a 32-bit base.
+    // the +128 KiB window offset can never wrap a 32-bit base.
     wire [63:0]  vtx_base_w = {32'h0, vsi_q} + 64'(APU_RAST_SCRATCH_BYTES);
     wire [63:0]  vso_c_w    = {32'h0, vsi_q} + 64'(OFF_VTXC);
     // Resolved vertex index for the vertex currently being probed in
@@ -1117,7 +1121,7 @@ module g6lc_apu_rast
     st_e          dret_q;                   // drain return (S_FLUSH/S_FIN_OK)
     // per-fragment temporaries
     logic signed [63:0] e_q [3];
-    logic [31:0]  lam_q [3], pv_q [3], rs_q, fz_q;
+    logic [31:0]  lam_q [3], pv_q [3], rs_q, frag_invw_q, fz_q;
     logic [3:0]   lc_q;                     // location cursor (0..8)
     // fragment tables (flops, v1 — see header note); banked for overlap
     logic [31:0]  fsxy_q  [2][FSB];         // {py[15:0], px[15:0]}
@@ -1247,6 +1251,13 @@ module g6lc_apu_rast
     wire line_w  = (dr_q.topology == 8'd1) || (dr_q.topology == 8'd2) ||
                    (dr_q.topology == 8'd6) || (dr_q.topology == 8'd7);
     wire point_w = (dr_q.topology == 8'd0);
+    // Only filled, single-sample triangles guarantee complete 2x2 groups.
+    // Do not let early depth/stencil suppress ordered shader side effects.
+    wire ordered_bad = dr_q.fs_ordered &&
+                       (dr_q.topology < 8'd3 || dr_q.topology > 8'd5 ||
+                        dr_q.poly_mode != 0 || dr_q.msaa_samples != 1 ||
+                        dr_q.sample_shading_en || dr_q.da_valid ||
+                        dr_q.conserv_mode != 0 || FSB % 4 != 0);
     // Non-carrying list topologies may span multiple vertex batches
     wire topo_list_w = (dr_q.topology == 8'd0) || (dr_q.topology == 8'd1) ||
                        (dr_q.topology == 8'd3) || (dr_q.topology == 8'd6) ||
@@ -1739,30 +1750,6 @@ module g6lc_apu_rast
         default: f_lop = 8'hFF;
       endcase
     endfunction
-    function automatic logic [31:0] f_lop_pix(
-        input logic [7:0] fmt, input logic [3:0] op,
-        input logic [31:0] s0, input logic [31:0] s1,
-        input logic [31:0] s2, input logic [31:0] s3,
-        input logic [31:0] dstw);
-      logic [31:0] src [4];
-      logic [7:0]  sb, db;
-      logic [1:0]  lane;
-      src[0] = s0; src[1] = s1; src[2] = s2; src[3] = s3;
-      f_lop_pix = dstw;
-      if (fmt == 8'(APU_IMG_FMT_R32_UINT) || f_cbpp(fmt) <= 4'd2) begin
-        // raw32 integer & sub-word (1B/2B) integer/UNORM attachments: bitwise per-byte f_lop
-        for (int b = 0; b < 4; b++)
-          f_lop_pix[8*b +: 8] = f_lop(op, s0[8*b +: 8],
-                                      dstw[8*b +: 8]);
-      end else begin
-        for (int c = 0; c < 4; c++) begin
-          lane = f_cbyte(fmt, 2'(c));
-          sb = f_enc8(fmt, 2'(c), src[c]);
-          db = dstw[8*lane +: 8];
-          f_lop_pix[8*lane +: 8] = f_lop(op, sb, db);
-        end
-      end
-    endfunction
     logic [31:0] lop_pix_q;
     // byte strobes for the pixel under the ROP cursor.  colorWriteMask
     // names logical channels (R,G,B,A); f_cbyte gives each channel's
@@ -2003,9 +1990,9 @@ module g6lc_apu_rast
     assign wq_ok  = !wq_v_q[1] || wq_pop;
     assign pg_req_valid_o = st_q == S_ALLOC;
     // TP5: reserve the 64 KiB record carve PLUS the isvtx_w vertex-cache
-    // window appended at scratch_base+64 KiB, so vgpages cannot hand the
+    // window appended at scratch_base+128 KiB, so vgpages cannot hand the
     // vertex window to another ALLOC_PRIV client.  VtxCacheEntries=0 ->
-    // VTX_WIN_B=0 -> identical 64 KiB request (bit-identical).
+    // VTX_WIN_B=0 -> identical 128 KiB request (bit-identical).
     assign pg_req_o = '{op: APU_VGPAGES_OP_ALLOC_PRIV, base: '0,
                        excl_hi: '0,
                        bytes: 32'(APU_RAST_SCRATCH_BYTES + VTX_WIN_B)};
@@ -2145,7 +2132,7 @@ module g6lc_apu_rast
         wr_bank_q <= 1'b0; pend_bank_q <= 1'b0; pend_v_q <= 1'b0;
         dnf_q <= '0; dret_q <= S_IDLE;
         fsi1_q <= '0;
-        rs_q <= '0; fz_q <= '0; lc_q <= '0;
+        rs_q <= '0; frag_invw_q <= '0; fz_q <= '0; lc_q <= '0;
         lz_q <= '0; lzdone_q <= 1'b0; bat_front_q <= 1'b0;
         for (int i = 0; i < FSB; i++) begin
           for (int b = 0; b < 2; b++) begin
@@ -2214,6 +2201,10 @@ module g6lc_apu_rast
           S_IDLE: begin
             if (work_valid_i) begin
               dr_q <= rd_i;
+              // Non-shader failures have no instruction location. Stage
+              // shader diagnostics in the idle completion payload.
+              done_pl_o.pc <= '0;
+              done_pl_o.wave <= '0;
               desc_q <= desc_i;
               push_n_q <= push_n_i;
               push_q <= push_i;
@@ -2292,7 +2283,7 @@ module g6lc_apu_rast
               APU_RAST_OP_DRAW: begin
                 // list topologies batch (S_DR_BATCH); strips and fans
                 // carry vertices across primitives and stay one batch
-                if ((dr_q.topology > 8'd10) ||
+                if (ordered_bad || (dr_q.topology > 8'd10) ||
                     (!topo_list_w &&
                      dr_q.vertex_count > 32'(VSB)) ||
                     (dr_q.ib_type != 2'd0 && dr_q.ib_size == 32'd0) ||
@@ -2867,6 +2858,8 @@ module g6lc_apu_rast
               shd_q <= 1'b0;
               if (shdp_q.code != APU_SH_DONE_OK) begin
                 code_q <= shdp_q.code;
+                done_pl_o.pc <= shdp_q.pc;
+                done_pl_o.wave <= shdp_q.wave;
                 st_q <= S_FIN_BAD;
               end else begin
                 robust_q <= robust_q + shdp_q.robust;
@@ -3930,6 +3923,9 @@ module g6lc_apu_rast
                         fp_c_q <= fz_q;
                         fp_iss_q <= 1'b1; end
                 5'd13: begin fz_q <= fma_res;      // DIV(1.0,wsum)
+                        // FragCoord.w is sum(lambda_i / w_i), not the
+                        // reciprocal used to normalize smooth varyings.
+                        frag_invw_q <= rs_q;
                         fp_kind_q <= 2'd1; fp_o_q <= 2'd0;
                         fp_a_q <= 32'h3F800000; fp_b_q <= rs_q;
                         fp_iss_q <= 1'b1; end
@@ -3962,7 +3958,7 @@ module g6lc_apu_rast
                 // between here and S_F_W1) no fp job issues and no
                 // second divider can run, so defer the 1/wsum wait:
                 // rdiv_q arms the asynchronous dq_res capture and the
-                // stall moves to S_F_W1, the first rs_q consumer.
+                // stall moves to S_F_W1 before varying interpolation.
                 rdiv_q <= 1'b1;
                 ik_q    <= '0;
                 st_q    <= S_F_PXI;
@@ -4092,7 +4088,7 @@ module g6lc_apu_rast
               st_q <= S_F_W0;
             end
           end
-          // write fs_in slot0 {px+.5, py+.5, z, rcp_s}
+          // write fs_in slot0 {px+.5, py+.5, z, inverse clip W}
           S_F_W0: begin
             if (wq_ok) begin
               t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}),
@@ -4102,11 +4098,10 @@ module g6lc_apu_rast
           end
           S_F_W1: begin
             // FP6: rdiv_q still armed means the deferred 1/wsum capture
-            // has not landed — hold the {rs_q,fz_q} record write until
-            // rs_q is valid (dq_ov grab in the always_ff tail).
+            // has not landed. Drain it before advancing to the varyings.
             if (wq_ok && !rdiv_q) begin
               t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) + 64'd8,
-                   {rs_q, fz_q}, 8'hFF);
+                   {frag_invw_q, fz_q}, 8'hFF);
               lc_q <= '0;
               st_q <= S_F_LSET;
             end
@@ -4296,6 +4291,7 @@ module g6lc_apu_rast
             pv_q[1] <= '0;
             pv_q[2] <= '0;
             rs_q    <= 32'h3F800000;
+            frag_invw_q <= 32'h3F800000;
             fz_q    <= poly_pt_q ? vz_q[l0_w] : vz_q[0];
             help_q  <= 1'b0;
             lstip_q     <= 16'd0;
@@ -4500,7 +4496,7 @@ module g6lc_apu_rast
                 sh_imm_o[5][i] <= fs_help_q[wr_bank_q][i];
                 sh_imm_o[6][i] <= fs_help_q[wr_bank_q][i + 32];
               end
-              sh_imm_o[7] <= '0;
+              sh_imm_o[7] <= {31'h0, dr_q.fs_ordered};
               shv_q <= 1'b1;
               if (shv_q && sh_work_ready_i) begin
                 shv_q <= 1'b0;
@@ -4533,6 +4529,8 @@ module g6lc_apu_rast
               fshd_q <= 1'b0;
               if (fsdp_q.code != APU_SH_DONE_OK) begin
                 code_q <= fsdp_q.code;
+                done_pl_o.pc <= fsdp_q.pc;
+                done_pl_o.wave <= fsdp_q.wave;
                 st_q <= S_FIN_BAD;
               end else begin
                 robust_q <= robust_q + fsdp_q.robust;
@@ -4600,6 +4598,8 @@ module g6lc_apu_rast
             src_q[2] <= mp_res_q[31:0];
             src_q[3] <= mp_res_q[63:32];
             if (lop_on_w) begin
+              res_q <= {mp_res_q[63:32], mp_res_q[31:0],
+                        src_q[1], src_q[0]};
               mp_we_q <= 1'b0;
               mp_addr_q <= rop_ca_addr_w;
               mp_data_q <= '0; mp_strb_q <= '0;
@@ -4941,9 +4941,11 @@ module g6lc_apu_rast
             end
           end
           S_ROP_LOP: begin
-            lop_pix_q <= f_lop_pix(dr_q.ca[at_q].fmt, dr_q.logic_op,
-                                   src_q[0], src_q[1], src_q[2], src_q[3],
-                                   mp_res_q[32*fr_px[0] +: 32]);
+            // rop_pix already encodes and replicates sub-word sources.
+            // Select the matching destination half; rop_strb gates bytes.
+            for (int b = 0; b < 4; b++)
+              lop_pix_q[8*b +: 8] <= f_lop(dr_q.logic_op, rop_pix[8*b +: 8],
+                                           mp_res_q[32*rop_lane[2] + 8*b +: 8]);
             st_q <= S_ROP_WR;
           end
           S_ROP_WR: begin
@@ -5171,8 +5173,9 @@ module g6lc_apu_rast
           end
           S_FIN_OK: begin
             // RP4: never report done while a queued write is still
-            // awaiting its memory-port response.
-            if (!wq_v_q[0]) begin
+            // awaiting its memory-port response, or while the shader
+            // wave still owns a post-fault response drain.
+            if (!wq_v_q[0] && !sh_drain_i) begin
               pend_v_q <= 1'b0;             // FP6: last frag drain done
               done_o <= 1'b1;
               done_pl_o <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
@@ -5182,11 +5185,12 @@ module g6lc_apu_rast
           end
           S_FIN_BAD: begin
             // RP4: same drain rule as S_FIN_OK.
-            if (!wq_v_q[0]) begin
+            if (!wq_v_q[0] && !sh_drain_i) begin
               pend_v_q <= 1'b0;             // FP6
               done_o <= 1'b1;
-              done_pl_o <= '{code: code_q, wave: '0, pc: '0,
-                             robust: robust_q, work_id: wid_q - 32'd1};
+              done_pl_o.code <= code_q;
+              done_pl_o.robust <= robust_q;
+              done_pl_o.work_id <= wid_q - 32'd1;
               st_q <= S_IDLE;
             end
           end
@@ -5196,7 +5200,7 @@ module g6lc_apu_rast
         // is on the direct S_F_PY2->S_F_W0 frag path, where no other fp
         // job issues and no second divider can run — so a dq_ov here is
         // unambiguously this frag's 1/wsum result.  Grab it into rs_q;
-        // S_F_W1 holds until rdiv_q clears before consuming rs_q.
+        // S_F_W1 holds until rdiv_q clears before advancing.
         if (dq_ov && rdiv_q) begin
           rs_q   <= dq_res;
           rdiv_q <= 1'b0;
@@ -5336,6 +5340,7 @@ module g6lc_apu_rast_fixture
   output logic [2047:0]     sh_push_o,
   input  logic              sh_done_i,
   input  apu_sh_done_t      sh_done_pl_i,
+  input  logic              sh_drain_i,
   output logic              mp_req_valid_o,
   input  logic              mp_req_ready_i,
   output apu_mp_req_t       mp_req_o,

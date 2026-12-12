@@ -662,7 +662,7 @@ module g6lc_apu_vgtop
     // commits come from vnfront; dispatch-class work records from
     // cmdexec issue on the work port; the LSU port is mp port 2 —
     // aperture-relative byte offsets, dom=1.
-    logic        sh_busy;
+    logic        sh_busy, sh_drain;
     logic        sh_mem_req, sh_mem_we;
     logic [63:0] sh_mem_addr, sh_mem_wdata;
     logic [7:0]  sh_mem_wstrb;
@@ -751,6 +751,7 @@ module g6lc_apu_vgtop
       .ShaderWords(ShaderWords), .ShaderInit(ShaderInit),
       .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
       .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
+      .OrderedQuadsEn(ApuCfg.OrderedQuadsEn),
       .PerfCountersEn(PerfCountersEn)) i_sh (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       // G3b-ii: module staging/commit is internal to the residency
@@ -784,7 +785,8 @@ module g6lc_apu_vgtop
       .desc_i(rast_sh_own ? rast_sh_desc : ex_desc),
       .push_n_i(rast_sh_own ? rast_sh_push_n : ex_push_n),
       .push_i(rast_sh_own ? rast_sh_push : ex_push),
-      .busy_o(sh_busy), .done_o(sh_done), .done_pl_o(sh_done_pl),
+      .busy_o(sh_busy), .mem_drain_o(sh_drain), .done_o(sh_done),
+      .done_pl_o(sh_done_pl),
       .mem_re_o(sh_mem_req), .mem_we_o(sh_mem_we),
       .mem_addr_o(sh_mem_addr), .mem_wdata_o(sh_mem_wdata),
       .mem_wstrb_o(sh_mem_wstrb),
@@ -836,6 +838,7 @@ module g6lc_apu_vgtop
       .sh_slot_o(rast_sh_slot), .sh_desc_o(rast_sh_desc),
       .sh_push_n_o(rast_sh_push_n), .sh_push_o(rast_sh_push),
       .sh_done_i(gfx_done), .sh_done_pl_i(sh_done_pl),
+      .sh_drain_i(sh_drain),
       .mp_req_valid_o(rs_mp_v),
       .mp_req_ready_i(mp_req_ready_i[3]),
       .mp_req_o(rs_mp_req),

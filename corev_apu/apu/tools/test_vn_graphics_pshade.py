@@ -3,6 +3,7 @@
 """Fragment-shader stage over FS-in records; no raster/ROP/descriptor admission."""
 import struct
 import unittest
+from pathlib import Path
 
 import test_vn_transfers as transfer_fixture
 from test_vn_graphics_shade import vs_program
@@ -724,12 +725,13 @@ class FragmentShadeTests(unittest.TestCase):
         # Scanline input: quad(0,0) complete, quad(2,0) missing its
         # bottom row (lanes 2,3).  _quad_order must emit each quad as
         # four consecutive TL,TR,BL,BR lanes and fill uncovered lanes
-        # with helper records carrying an off-screen FragCoord plus a
+        # with helper records carrying their true pixel centre plus a
         # covered neighbour's varyings.
         recs = [self._qrec(0, 0, 0xA0), self._qrec(1, 0, 0xA1),
                 self._qrec(0, 1, 0xA2), self._qrec(1, 1, 0xA3),
                 self._qrec(2, 0, 0xB0), self._qrec(3, 0, 0xB1)]
-        out = _quad_order(b''.join(recs))
+        out, helpers = _quad_order(b''.join(recs))
+        self.assertEqual(helpers, 0xc0)
         self.assertIsNotNone(out)
         self.assertEqual(len(out) // ATTR_STRIDE, 8)   # 2 quads * 4 lanes
 
@@ -751,9 +753,9 @@ class FragmentShadeTests(unittest.TestCase):
         self.assertEqual(tag(lane(5)), 0xB1)
         self.assertEqual(coord(lane(5)), (3.5, 0.5))
         for i in (6, 7):
-            self.assertEqual(coord(lane(i)), (-1.0e6, -1.0e6))
+            self.assertEqual(coord(lane(i)), (2.5 + i - 6, 1.5))
             self.assertEqual(tag(lane(i)), 0xB0)   # ref = lowest lane
-        # degenerate / duplicate FragCoord falls back to scanline order.
+        # Duplicate coordinates need per-primitive grouping.
         dup = self._qrec(0, 0, 0xC0) + self._qrec(0, 0, 0xC1)
         self.assertIsNone(_quad_order(dup))
 
@@ -799,6 +801,29 @@ class FragmentShadeTests(unittest.TestCase):
         self.drain()
         self.assertEqual(job.state, 'done')
         self.assertEqual(job.fshade_stats[0]['records'], 4)
+
+    def test_sparse_quad_helpers_suppress_ssbo_stores_across_batches(self):
+        vectors = Path(__file__).resolve().parents[3] / 'verif/tb/apu/sh_vectors'
+        record = [int(w, 16) for w in (vectors / 'fs_helper_quad_1.hex').read_text().split()]
+        code = tuple(record[8:8 + record[0]])
+        # Reverse order: the initial helper is sorted into the second mask.
+        records = b''.join(self._qrec(2 * i, 0, i) for i in reversed(range(18)))
+        op = FragmentShade(records, code, helpers=1,
+                           bindings=(ShaderBinding(self.owner, 0, 82 * 4),))
+        job = self.executor.enqueue(self.context, [op])
+        runtime = job.runtimes[0]
+        self.drain()
+        self.assertEqual(job.state, 'done')
+        words = struct.unpack('<82I', self.state.aperture.read(self.owner.base, 82 * 4))
+        self.assertEqual(words[:2], (17, 17))
+        for i in range(40):
+            live = i < 34 and i % 2 == 0
+            self.assertEqual(words[2 + i], i + 1 if live else 0)
+            self.assertEqual(words[42 + i], 3 if live else 0)
+        self.assertEqual((runtime.total, runtime.batches), (72, 2))
+        for i in range(72):
+            flag = struct.unpack_from('<I', runtime.color, i * ATTR_STRIDE + 132)[0]
+            self.assertEqual(flag & 1, int(i % 4 != 0 or i == 68))
 
     def test_ubo_descriptor_read_reaches_color(self):
         ubo = 54321

@@ -94,6 +94,22 @@ class DrawExecTests(unittest.TestCase):
                             b'\0' * 16)
         self.assertEqual(self.owner.work_refs, 0)
 
+    def test_scissored_edge_derivatives_and_helper_writeback(self):
+        self.upload([((-1., -1.), (0., 0., 0., 1.)),
+                     ((1., -1.), (8., 0., 4., 1.)),
+                     ((-1., 1.), (0., 16., 8., 1.))])
+        # Only the bottom-right lane survives. Its three neighbours must
+        # still carry the triangle's slopes, but must not write colour.
+        op = self.op(fs=tuple(vn_golden.spv_words('fs_deriv')), scissor=(1, 1, 1, 1))
+        job = self.executor.enqueue(self.context, [op])
+        self.drain()
+        self.assertEqual(job.state, 'done')
+        base = self.owner.base + 2048
+        self.assertEqual(struct.unpack('<3f', self.aperture.read(base + 272, 12)),
+                         (1., 2., 1.5))
+        for offset in (0, 16, 256):
+            self.assertEqual(self.aperture.read(base + offset, 16), bytes(16))
+
     def test_multi_triangle_and_stats(self):
         # two same-facing triangles -> 6 vertices, 2 raster triangles
         verts = self.ndc_triangle(3) + self.ndc_triangle(3)

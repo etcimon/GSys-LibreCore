@@ -26,7 +26,9 @@ import math
 import os
 import random
 import struct
+import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -1530,6 +1532,7 @@ SH_SLOTS = 8
 # CTS memory.binding device-local allocations; objmem moves up.
 VGP_PAGES = 24576
 VGP_PAGE = 4096
+RAST_SCRATCH_BYTES = 128 * 1024  # APU_RAST_SCRATCH_BYTES, excluding optional vertex cache
 # §12.3 F5: APU_VG_GUEST_BYTES — guest-mappable span (SHM_LEN); the
 # pages above it are the device-private arena (ALLOC_PRIV) the kernel's
 # shm drm_mm can never select.  64 MiB (§5a revision 2026-10-16 —
@@ -1564,7 +1567,7 @@ def img_fmt_tables(model):
 def img_fmt_id(model, vkfmt):
     """wire VkFormat -> device id, or 0xFF unsupported."""
     v2d, _b = img_fmt_tables(model)
-    return v2d[vkfmt] if vkfmt < 256 else 0xFF
+    return v2d[vkfmt] if 0 <= vkfmt < 256 else 0xFF
 
 
 def img_mdim(d, m):
@@ -1748,12 +1751,12 @@ def img_clear_texel(model, did, cw):
     # clear colour uint32[1] slot's low byte and the depth is the float32
     # in uint32[0] converted to unorm24 (f_f32_u24), not a per-component
     # UNORM8 encode.
-    if (did & 15) == 14:
+    if did == 14:
         return (((cw[1] if len(cw) > 1 else 0) & 0xFF) << 24 |
                 cl_f32_u24(cw[0])).to_bytes(4, 'little')
-    at = attr[did & 15]
+    at = attr[did]
     nc = (at & 7) + 1
-    cb = bpp[did & 15] * 8 // nc
+    cb = bpp[did] * 8 // nc
     tex = 0
     for c in range(nc):
         alpha = nc == 4 and c == 3
@@ -1767,7 +1770,7 @@ def img_clear_texel(model, did, cw):
             cv = cl_f32_u8(cw[c])
         cj = 2 - c if (at & 0x40 and c < 3) else c
         tex |= cv << (cj * cb)
-    return tex.to_bytes(bpp[did & 15], 'little')
+    return tex.to_bytes(bpp[did], 'little')
 
 
 def img_mip_off(model, w, h, did, m):
@@ -1780,7 +1783,7 @@ def img_dev_foot(model, words, im):
     (layer, mip) row data lands — pitch padding keeps the blob init
     (zero), so the expected footprint is not the staging pattern."""
     _v, bpp = img_fmt_tables(model)
-    bpp_ = bpp[im['fmt'] & 15]
+    bpp_ = bpp[im['fmt']]
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
     src = bytearray(b''.join(struct.pack('<I', w) for w in words))
@@ -1806,7 +1809,7 @@ def img_clear_words(model, words, im, cw, ranges):
     every (layer, mip) in every aspect==COLOR range gets the packed
     texel per texel; untouched subresources keep their words."""
     _v, bpp = img_fmt_tables(model)
-    bpp_ = bpp[im['fmt'] & 15]
+    bpp_ = bpp[im['fmt']]
     tb = img_clear_texel(model, im['fmt'], cw)
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
@@ -1833,7 +1836,7 @@ def img_dclear_texel(model, did, depth):
     (dev fmt 12) stores the fp32 bits raw, D16_UNORM (13) the
     cl_f32_u16 conversion."""
     _n, _v2d, bpp, attr = model.img_fmt_tables()
-    if (did & 15) == 13:
+    if did == 13:
         return cl_f32_u16(depth).to_bytes(2, 'little')
     return depth.to_bytes(4, 'little')
 
@@ -1844,7 +1847,7 @@ def img_dclear_words(model, words, im, depth, ranges):
     every (layer, mip) texel of every range gets img_dclear_texel;
     pitch padding is not written."""
     _v, bpp = img_fmt_tables(model)
-    bpp_ = bpp[im['fmt'] & 15]
+    bpp_ = bpp[im['fmt']]
     tb = img_dclear_texel(model, im['fmt'], depth)
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
@@ -1874,7 +1877,7 @@ def img_i2i_words(model, dst_words, src_words, im, regions):
     every dst texel in each rect takes the src texel at the same
     (x,y) offset; pitch padding and untouched texels are unchanged."""
     _v, bpp = img_fmt_tables(model)
-    bpp_ = bpp[im['fmt'] & 15]
+    bpp_ = bpp[im['fmt']]
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
     db = bytearray(b''.join(struct.pack('<I', w) for w in dst_words))
@@ -2043,6 +2046,7 @@ class FrontModel(ObjectTable, PayloadMemory):
         # SpecId/scalar profile, so this is the pipeline's effective code.
         self.pipe_spec = {}                    # pipeline handle -> words
         self.descriptor_sources = None         # opt-in host-only provenance
+        self.ordered_quads = False
         # §7b/5a-ii: aperture pages.  `self.ap` may be bound to a
         # TransportModel so vgctl blobs and device memory share one
         # allocator; standalone runs use this bitmap.
@@ -2059,7 +2063,7 @@ class FrontModel(ObjectTable, PayloadMemory):
         # render-pass CLEAR items — filled by _disp_assembly_lost on a
         # live replay
         self.aux_work = {}
-        # G1c: g6lc_apu_rast lazily ALLOC_PRIVs its 64 KiB scratch ring
+        # G1c: g6lc_apu_rast lazily ALLOC_PRIVs its 128 KiB scratch ring
         # on the first raster work item (CLEAR/DRAW) and never frees it
         self._rast_scr = False
         # §12.3 F5: sparse aperture mirror for descriptor records the
@@ -2249,7 +2253,8 @@ class FrontModel(ObjectTable, PayloadMemory):
         the scan)."""
         try:
             sc = spirv_scan.Scanner(list(self.sh_code.get(hnd, [])),
-                native_spec_ops=self.descriptor_sources is not None)
+                native_spec_ops=self.descriptor_sources is not None,
+                ordered_quads=self.ordered_quads)
             sc.scan()
             return sc
         except spirv_scan.Fault:
@@ -3057,7 +3062,7 @@ class FrontModel(ObjectTable, PayloadMemory):
             if img is None or buf is None:
                 return True
             nr = r['imm'][1] & 0xFFFF
-            bpp = img_fmt_tables(self.m)[1][img['fmt'] & 15]
+            bpp = img_fmt_tables(self.m)[1][img['fmt']]
             for i in range(nr):
                 o = 14 * i
                 bo, rl0, ih0 = a64(o), a32(o + 2), a32(o + 3)
@@ -3144,7 +3149,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                 return True
             # §12.3 depth clear: the engine's flag/format consistency
             # check refuses CLEARI on a depth format in either variant
-            if (img['fmt'] & 15) in (12, 13, 14):
+            if img['fmt'] in (12, 13, 14):
                 return True
             nr = r['imm'][1] & 0xFFFF
             for i in range(nr):
@@ -3167,7 +3172,7 @@ class FrontModel(ObjectTable, PayloadMemory):
             # stage A: D32_SFLOAT/D16_UNORM only, DEPTH aspect ranges,
             # rangeCount in imm[3], ranges at payload offset 5*i (no
             # colour words)
-            if (img['fmt'] & 15) not in (12, 13):
+            if img['fmt'] not in (12, 13):
                 return True
             nr = r['imm'][3] & 0xFFFF
             for i in range(nr):
@@ -3413,7 +3418,7 @@ class FrontModel(ObjectTable, PayloadMemory):
             if self.is_work(ct) and not ind_noop:
                 wk.append(ct)
                 # G1c: a draw routes to g6lc_apu_rast, which lazily
-                # ALLOC_PRIVs its 64 KiB scratch ring on first use and
+                # ALLOC_PRIVs its 128 KiB scratch ring on first use and
                 # never frees it — the page count must mirror that
                 if ct in (T.get('vkCmdDraw', -1),
                           T.get('vkCmdDrawIndexed', -1),
@@ -3423,7 +3428,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                           T.get('vkCmdClearAttachments', -1)) and \
                         not self._rast_scr:
                     self._rast_scr = True
-                    self.pg_alloc(65536, priv=True)
+                    self.pg_alloc(RAST_SCRATCH_BYTES, priv=True)
             if ct == T['vkCmdBindPipeline']:
                 bound = r['handle'][0]
             elif ct in (T['vkCmdBindDescriptorSets'],
@@ -3743,7 +3748,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                                              121))
                 if any(ld == 1 for ld in lds) and not self._rast_scr:
                     self._rast_scr = True
-                    self.pg_alloc(65536, priv=True)
+                    self.pg_alloc(RAST_SCRATCH_BYTES, priv=True)
             elif ct in (T.get('vkCmdEndRenderPass', -1),
                         T.get('vkCmdEndRenderPass2', -1)):
                 rp_on = False      # state only — no operand resolution
@@ -4202,9 +4207,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                 ew[0] = ew[1] = 0
             elif ek == 'FMT':
                 f3 = self.m.fmt3()
-                f = rec['imm'][0] & 0xFF
-                ew[0], ew[1], ew[2] = f3[3 * f], f3[3 * f + 1], \
-                    f3[3 * f + 2]
+                f = rec['imm'][0]
+                ew[:3] = f3[3*f:3*f+3] if 0 <= f < 256 else [0, 0, 0]
             elif ek == 'IMGFMT':
                 # chained output REXEC bodies consume exec words in
                 # reverse chain order (nested reply bodies), then the
@@ -4228,14 +4232,13 @@ class FrontModel(ObjectTable, PayloadMemory):
                         wp += 1
                 ip = self.m.imgprops_words()
                 ew[wp:wp + len(ip)] = ip
-                f3 = self.m.fmt3()
-                fu = self.m.fmt_usage()
-                f = rec['imm'][0] & 0xFF
-                # same checks as ExecImgFmt: supported format, 2D,
+                fu = self.m.fmt_usage(rec['imm'][2])
+                f = rec['imm'][0]
+                # same checks as ExecImgFmt: supported format, 1D/2D/3D,
                 # OPTIMAL/LINEAR, no create flags, usage inside the
                 # feature-derived mask
-                if f3[3 * f + 1] == 0 or \
-                        rec['imm'][1] != 1 or \
+                if not 0 <= f < 256 or not rec['imm'][3] or \
+                        rec['imm'][1] > 2 or \
                         rec['imm'][2] > 1 or \
                         rec['imm'][4] != 0 or \
                         (rec['imm'][3] & ~fu[f] & 0xFFFFFFFF) != 0:
@@ -4526,7 +4529,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                     # BEFORE the alloc; the entry then carries
                     # aux={usage,layers,mips,fmt,h,w}, state=lay>>6,
                     # size=layers*layer_bytes.
-                    did = img_fmt_id(self.m, rec['imm'][2] & 0xFF)
+                    did = img_fmt_id(self.m, rec['imm'][2])
                     ity = rec['imm'][1]
                     w, hh = rec['imm'][3] & 0xFFFF, rec['imm'][4] & 0xFFFF
                     depth = rec['imm'][5]
@@ -4564,7 +4567,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                           # accept SAMPLED/STORAGE usage they never
                           # advertised (CTS api.image truthfulness).
                           (usage & 0x3F &
-                           ~self.m.fmt_usage()[rec['imm'][2] & 0xFF]
+                           ~self.m.fmt_usage(rec['imm'][9])[rec['imm'][2]]
                            & 0xFFFFFFFF) != 0 or
                           ilay not in (0, 1, 2, 5, 6, 7, 8)):
                         out['result'] = VK_ERR_FEATURE
@@ -4618,7 +4621,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                     # packed {stencil,depth} plane uses the DEPTH aspect.
                     asp_ok = (rec['imm'][7] == 2) if ifmt in (12, 13, 14) \
                         else (rec['imm'][7] == 1)
-                    fmt_ok = img_fmt_id(self.m, rec['imm'][2] & 0xFF) \
+                    fmt_ok = img_fmt_id(self.m, rec['imm'][2]) \
                         == ifmt
                     if (vdim == 7 or
                             not img_view_compat(ity, vdim, bl, ac, ilays) or
@@ -4694,8 +4697,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                     st, bs_, be = self.resolve(hnd[lu[1]],
                                                KIND['VkBuffer'])
                     ext = self._buf_bound_size(be) if st == 'OK' else None
-                    did = img_fmt_id(self.m, rec['imm'][1] & 0xFF)
-                    tb = img_fmt_tables(self.m)[1][did & 15] \
+                    did = img_fmt_id(self.m, rec['imm'][1])
+                    tb = img_fmt_tables(self.m)[1][did] \
                         if did != 0xFF else 0
                     off = rec['q'][2]
                     rng0 = rec['q'][3]
@@ -5902,6 +5905,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                         out['result'] = VK_ERR_UNKNOWN
                         break
                     self.fence_sig &= ~(1 << (e['aux'] & 0xFF))
+                    self.fence_lost &= ~(1 << (e['aux'] & 0xFF))
             else:
                 fs = lu[1]
                 fe = ent_of(fs)
@@ -8404,6 +8408,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
     tm = TransportModel(model, asm, sim, rep_sim)
     tm.rep_log = []
     fm = FrontModel(model, asm, slots=obj_slots)
+    refill = gfx == 'ue_gpos_interlock_refill_1'
+    late_write = gfx == 'ue_gpos_interlock_write_1'
+    recovery = late_write or gfx == 'ue_gpos_interlock_recover_1'
+    is_interlock = recovery or refill or gfx == 'ue_gpos_interlock_1'
+    fm.ordered_quads = is_interlock
     if carry is not None:
         if carry.get('gens') is not None:
             fm.gens = list(carry['gens'])
@@ -9035,10 +9044,10 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             device image), pack=1 packs rows w*bpp (readback)."""
             im = b['img']
             layb = img_layb(im)
-            bpp_ = _bpp[im['fmt'] & 15]
+            bpp_ = _bpp[im['fmt']]
             # depth formats transfer on the DEPTH aspect (the xfer
             # engine accepts colour(1)/depth(2) on single-plane images)
-            asp_ = 2 if (im['fmt'] & 15) in (12, 13) else 1
+            asp_ = 2 if im['fmt'] in (12, 13) else 1
             regs = []
             off = 0
             boff = 0
@@ -9059,7 +9068,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         def img_pack(words, im):
             """device-layout bytes -> the CopyImageToBuffer packed-row
             order (mip-major, layer inner, w*bpp rows)."""
-            bpp_ = _bpp[im['fmt'] & 15]
+            bpp_ = _bpp[im['fmt']]
             layb = img_layb(im)
             out = []
             off = 0
@@ -13173,6 +13182,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # bind point (CTS binding_model.*.graphics shape)
         is_fsubo = 'fsubo' in gfx
         is_fsubocopy = 'fsubocopy' in gfx
+        has_fs_buffer = is_fsubo or is_interlock
+        fs_buffer_type = 7 if is_interlock else 6
+        fs_buffer_bytes = 80 if is_interlock else 16
         fs_spv = [w[0] for w in struct.iter_unpack(
             '<I', (spvd / ('fs_ubo_array.spv' if is_fsubocopy else
                           'fs_ubo.spv' if is_fsubo else
@@ -13221,6 +13233,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                           'fs_kill.spv' if is_kill else
                           'fs_fncall.spv' if is_fncall else
                           'fs_flat.spv')).read_bytes())]
+        if is_interlock:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'history.spv'
+                subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.2',
+                                spvd / 'fs_interlock_history.frag', '-o', path], check=True)
+                subprocess.run(['spirv-val', '--target-env', 'vulkan1.2', path], check=True)
+                fs_spv = [w for w, in struct.iter_unpack('<I', path.read_bytes())]
         X = {k: 0x4000_0000_1000 + i * 0x1000_0001 for i, k in enumerate(
             ('inst', 'pd', 'dev', 'queue', 'imem', 'img', 'view', 'rp',
              'fb', 'sm_vs', 'sm_fs', 'pl', 'gp', 'vmem', 'vb', 'vb2',
@@ -13442,7 +13461,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # binding 4 (stride 16); bindings 1..3 are bound but unused
         vb_words = []
         vb2_words = []
-        if is_dpair:
+        if is_interlock:
+            # 17 quads cross the 64-record limit. Use exactly representable
+            # constant varyings and keep two canaries inside the binding.
+            history = [0x13579bdf] + [0xdeadbeef] * 19
+            for token in range(1, 18):
+                for x, y, _, _ in TRI:
+                    vb_words.extend(map(f32b, (x, y, token / 32, 0, 0, 1)))
+        elif is_dpair:
             # vec3-pos stride 32 {pos.xyz@0, pad@12, col.rgba@16}: two
             # triangles share the TRI xy footprint — near (z=0.25, red)
             # and far (z=0.75, blue).  LESS draws near first (verts 0-2)
@@ -13698,7 +13724,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # before rasterization -> framebuffer keeps the clear colour
         # everywhere (cov is computed but unused by the oracle).
         is_rdiscard = 'rdiscard' in gfx
-        SC = ((0, 0, 32, 64) if is_sci else
+        SC = ((32, 32, 1, 1) if is_interlock else (0, 0, 32, 64) if is_sci else
               (24, 16, 24, 32) if is_scio else (0, 0, 64, 64))
         # frontFace = CCW(0) -> the ObjPay word carries front_ccw = 1;
         # cull BACK (2).  Only coverage matters — the FS colour is flat
@@ -13864,6 +13890,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             note('ptsrg8: %d points, %d px covered' % (PTS_N, len(cov)))
         if is_fsubo:
             tri_w = 0xFF00FF00            # UBO colour (0,1,0,1) as RGBA8
+        if is_interlock:
+            assert cov == {(32, 32)}
+            tri_w = 0xff00ff87            # last token: round(255 * 17/32)
         # fs_kill discards on ((x>>3)+(y>>3))&1 over FragCoord == the
         # framebuffer pixel (px,py); killed lanes write no colour so
         # they keep clr_w.  FragCoord int coords == (w%CW, w//CW).
@@ -15410,8 +15439,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             row = ''.join('#' if (x, y) in cov else '.'
                           for x in range(0, CW, 2))
             art.append(row)
-        print('ue_gpos_tri_1 coverage (%d px covered, 4x2 decimated):'
-              % len(cov))
+        print('%s coverage (%d px covered, 4x2 decimated):' % (gfx, len(cov)))
         for row in art:
             print('  ' + row)
         note('triangle coverage %d/4096 px; art decimated 4x2'
@@ -15959,18 +15987,18 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     flags=0, bindingCount=1,
                     pBindings=[st('VkDescriptorSetLayoutBinding',
                         binding=0,
-                        descriptorType=1 if is_tex else 6,
+                        descriptorType=1 if is_tex else fs_buffer_type,
                         descriptorCount=2 if is_fsubocopy else 1,
                         stageFlags=0x01 if is_vtex else 0x10,
                         pImmutableSamplers=[])]),
                 pSetLayout=X['dsl'])),
-        ] if (is_fsubo or is_tex) else []) + [
+        ] if (has_fs_buffer or is_tex) else []) + [
             ('vkCreatePipelineLayout', dict(
                 device=X['dev'],
                 pCreateInfo=st('VkPipelineLayoutCreateInfo',
                     flags=0,
-                    setLayoutCount=1 if (is_fsubo or is_tex) else 0,
-                    pSetLayouts=[X['dsl']] if (is_fsubo or is_tex)
+                    setLayoutCount=1 if (has_fs_buffer or is_tex) else 0,
+                    pSetLayouts=[X['dsl']] if (has_fs_buffer or is_tex)
                     else [],
                     pushConstantRangeCount=(1 if is_gpush else 0),
                     pPushConstantRanges=(
@@ -16195,7 +16223,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 # undersized buffer is a robust zero-fetch, not a draw)
                 pCreateInfo=st('VkBufferCreateInfo',
                                size=max(72, 4 * len(vb_words))
-                               if is_pts or is_dpair or is_deriv2
+                               if is_pts or is_dpair or is_deriv2 or is_interlock
                                or is_persp or is_dclamplike else 72,
                                usage=0x80, sharingMode=0,
                                queueFamilyIndexCount=0,
@@ -16276,15 +16304,15 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     device=X['dev'], buffer=X['ib2'], memory=X['vmem'],
                     memoryOffset=0xC00)),
             ]
-        if is_fsubo:
-            # the UBO lives in vmem at 0xE00 (16 B colour); pool, set and
+        if has_fs_buffer:
+            # The fragment buffer lives in vmem at 0xE00; pool, set and
             # the buffer write follow the buffer's bind
             seg_a1 += [
                 ('vkCreateBuffer', dict(
                     device=X['dev'],
                     pCreateInfo=st('VkBufferCreateInfo',
-                                   size=272 if is_fsubocopy else 16,
-                                   usage=0x10, sharingMode=0,
+                                   size=272 if is_fsubocopy else fs_buffer_bytes,
+                                   usage=0x20 if is_interlock else 0x10, sharingMode=0,
                                    queueFamilyIndexCount=0,
                                    pQueueFamilyIndices=[]),
                     pBuffer=X['ubo'])),
@@ -16297,7 +16325,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                    maxSets=2 if is_fsubocopy else 1,
                                    poolSizeCount=1,
                                    pPoolSizes=[st('VkDescriptorPoolSize',
-                                                  type=6,
+                                                  type=fs_buffer_type,
                                                   descriptorCount=4
                                                   if is_fsubocopy else 1)]),
                     pDescriptorPool=X['dp'])),
@@ -16314,11 +16342,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     device=X['dev'], descriptorWriteCount=1,
                     pDescriptorWrites=[st('VkWriteDescriptorSet',
                         dstSet=X['ds'], dstBinding=0, dstArrayElement=0,
-                        descriptorCount=1, descriptorType=6,
+                        descriptorCount=1, descriptorType=fs_buffer_type,
                         pImageInfo=[], pTexelBufferView=[],
                         pBufferInfo=[st('VkDescriptorBufferInfo',
                                         buffer=X['ubo'], offset=0,
-                                        range=16)])],
+                                        range=fs_buffer_bytes)])],
                     descriptorCopyCount=0, pDescriptorCopies=[])),
             ]
             if is_fsubocopy:
@@ -16542,7 +16570,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 else:
                     vmem_words += [0] * (0x308 - len(vmem_words)) + \
                         [0x0001_0000, 0x0000_0002]
-        if is_fsubo:
+        if is_interlock:
+            vmem_words += [0] * (0x380 - len(vmem_words)) + history
+        elif is_fsubo:
             vmem_words += [0] * (0x380 - len(vmem_words)) + \
                 ([f32b(1.0), f32b(0.0), f32b(0.0), f32b(1.0)] +
                  [0] * 60   # minUniformBufferOffsetAlignment = 256
@@ -16750,7 +16780,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 layout=X['pl'], firstSet=0, descriptorSetCount=1,
                 pDescriptorSets=[X['ds']], dynamicOffsetCount=0,
                 pDynamicOffsets=[])),
-        ] if (is_fsubo or is_tex) else []) + [
+        ] if (has_fs_buffer or is_tex) else []) + [
             (('vkCmdBindVertexBuffers2' if is_vb2 and not is_wide
               else 'vkCmdBindVertexBuffers'), dict(
                 commandBuffer=cbdraw, firstBinding=0,
@@ -16817,7 +16847,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                  drawCount=1, stride=20))] if is_drawindx else
              [('vkCmdDraw', dict(
                  commandBuffer=cbdraw,
-                 vertexCount=6 if is_dpair else
+                 vertexCount=51 if is_interlock else 6 if is_dpair else
                  PTS_N if is_pts else 2 if is_line else 3,
                  instanceCount=INST_N if is_inst else 1,
                  firstVertex=0, firstInstance=0))])[0],
@@ -17137,9 +17167,61 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                       fence=X['fen'])),
         ]
         note("B'' segment B: QueueSubmit + wait")
-        run_batches(compile_cmds(seg_b))
+        if recovery:
+            # A returned work fault increments CmdExec's context fault
+            # record, not the device-loss bit. Check that record in RTL.
+            run_batches(compile_cmds(seg_b))
+            fault_ssbo = (tm.blobs[RES_BLOB0 + 1]['base_w'] << 2) + 0xe00
+            if late_write:
+                # Both stores of token 1 reached memory. Only the second
+                # acknowledgement was delayed; retry cannot undo the store.
+                history = history.copy()
+                history[1] = history[0]
+                history[0] = (history[0] * 33 + 1) & 0xffffffff
+            W(TP_CHECK, CK_APR, len(history), fault_ssbo)
+            for j, word in enumerate(history):
+                rec(EK_APRCHK, fault_ssbo + 4 * j, word, word, 0)
+            note('internal watchdog: %s, reset fence and resubmit' %
+                 ('token 1 committed' if late_write else 'untouched SSBO'))
+            run_batches(compile_cmds([
+                ('vkResetFences', dict(device=X['dev'], fenceCount=1,
+                                       pFences=[X['fen']]))] + seg_b))
+        else:
+            run_batches(compile_cmds(seg_b))
 
         # ---- readback gate: all words of the packed image ---- #
+        if is_interlock:
+            ssbo = (tm.blobs[RES_BLOB0 + 1]['base_w'] << 2) + 0xe00
+            expected_history = history.copy()
+
+            def check_ordered_draw():
+                for token in range(1, 18):
+                    expected_history[token] = expected_history[0]
+                    expected_history[0] = (expected_history[0] * 33 + token) & 0xffffffff
+                W(TP_CHECK, CK_APR, len(expected_history), ssbo)
+                for j, word in enumerate(expected_history):
+                    rec(EK_APRCHK, ssbo + 4 * j, word, word, 0)
+                note('ordered SSBO: accumulator, 17 predecessors, two guards')
+
+            check_ordered_draw()
+            if refill:
+                # Distinct module handles displace both unpinned stages.
+                # Keep the pipeline, command buffer and mapped SSBO intact.
+                churn = [0x7000_0000_2000 + i * 0x1000_0001 for i in range(SH_SLOTS)]
+                run_batches(compile_cmds([
+                    ('vkCreateShaderModule', dict(
+                        device=X['dev'], pShaderModule=h,
+                        pCreateInfo=st('VkShaderModuleCreateInfo',
+                                       codeSize=len(vs_spv) * 4, pCode=vs_spv)))
+                    for h in churn]))
+                note('reset fence and resubmit after shader residency eviction')
+                run_batches(compile_cmds([
+                    ('vkResetFences', dict(device=X['dev'], fenceCount=1,
+                                           pFences=[X['fen']]))] + seg_b))
+                check_ordered_draw()
+                run_batches(compile_cmds([
+                    ('vkDestroyShaderModule', dict(device=X['dev'], shaderModule=h))
+                    for h in churn]))
         rst_, _rs, rbe = fm.resolve(X['rb'], KIND['VkBuffer'])
         rb_off = tm.blobs[RES_BLOB0 + 2]['base_w'] << 2
         if is_r8un or is_rg8un:
@@ -17277,9 +17359,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                              descriptorPool=X['dp'])),
             ('vkDestroyDescriptorSetLayout', dict(
                 device=X['dev'], descriptorSetLayout=X['dsl'])),
-        ] if (is_fsubo or is_tex) else []) + ([
+        ] if (has_fs_buffer or is_tex) else []) + ([
             ('vkDestroyBuffer', dict(device=X['dev'], buffer=X['ubo'])),
-        ] if is_fsubo else []) + ([
+        ] if has_fs_buffer else []) + ([
             ('vkDestroyImageView', dict(device=X['dev'],
                                         imageView=X['tview'])),
             ('vkDestroySampler', dict(device=X['dev'], sampler=X['smp'])),

@@ -824,6 +824,41 @@ class RasterShadeTests(unittest.TestCase):
         self.assertAlmostEqual(val, 11.875, places=4)
         self.assertEqual(self.owner.work_refs, 0)
 
+    def test_helpers_extrapolate_outside_triangle(self):
+        verts = [((-1., -1., 0., 1.), (0., 0., 0., 1.)),
+                 ((2., -2., 0., 2.), (8., 0., 0., 1.)),
+                 ((-1., 1., 0., 1.), (0., 8., 0., 1.))]
+        for flat, nopersp in ((0, 0), (0, 1), (1, 0)):
+            op = self.shade_op(verts, scissor=(6, 0, 1, 1), flat=flat, nopersp=nopersp,
+                               code=tuple(vn_golden.spv_words('fs_deriv')))
+            job = self.executor.enqueue(self.context, [op])
+            runtime = job.runtimes[0]
+            self.drain()
+            self.assertEqual(job.state, 'done')
+            self.assertEqual(runtime.raster.helpers, 0b1110)
+            # BR is outside x+y <= 8. At x=7.5 the reciprocal W is 17/32.
+            br = runtime.fs.operation.records[3 * ATTR_STRIDE:]
+            x, y, _, inv_w, r, g = struct.unpack_from('<6f', br)
+            self.assertEqual((x, y, inv_w), (7.5, 1.5, 17 / 32))
+            self.assertAlmostEqual(r, 0 if flat else 7.5 if nopersp else 120 / 17, places=5)
+            self.assertAlmostEqual(g, 0 if flat else 1.5 if nopersp else 48 / 17, places=5)
+
+    def test_overlapping_quads_keep_primitive_and_winding(self):
+        a = ((-1., -1., 0., 1.), (0., 0., 0., 1.))
+        b = ((1., -1., 0., 1.), (8., 0., 0., 1.))
+        c = ((-1., 1., 0., 1.), (0., 8., 0., 1.))
+        d = ((1., -1., 0., 1.), (24., 0., 0., 1.))
+        op = self.shade_op([a, b, c, a, c, d], scissor=(2, 2, 2, 2),
+                           code=tuple(vn_golden.spv_words('fs_deriv')))
+        job = self.executor.enqueue(self.context, [op])
+        runtime = job.runtimes[0]
+        self.drain()
+        self.assertEqual(job.state, 'done')
+        self.assertEqual(runtime.fs.total, 8)
+        for i in range(8):
+            self.assertEqual(struct.unpack_from('<2f', runtime.fs.color, i * ATTR_STRIDE),
+                             (1. if i < 4 else 3., 1.))
+
     def test_mixed_front_facing_faults_when_shader_reads_it(self):
         ccw = [((-1.0, -1.0, 0.0, 1.0), None),
                ((1.0, -1.0, 0.0, 1.0), None),

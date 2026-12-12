@@ -203,8 +203,9 @@ graphicsPipelineLibrary = true
 pipelineFragmentShadingRate = true
 primitiveFragmentShadingRate = true
 attachmentFragmentShadingRate = true
-fragmentShaderPixelInterlock = true
-fragmentShaderSampleInterlock = true
+# The tile lock is not yet connected to shader execution and retirement.
+fragmentShaderPixelInterlock = false
+fragmentShaderSampleInterlock = false
 conditionalRendering = true
 
 [limits]
@@ -348,7 +349,9 @@ minImageTransferGranularity = [1, 1, 1]
 # §12.3 5b: explicit per-format feature table — the truth of what the
 # shader/Xfer paths implement.  Keys:
 #   f      = VkFormatFeatureFlagBits names (VK_FORMAT_FEATURE_*_BIT),
-#            image features — fills the linear and optimal columns
+#            optimal image features
+#   fl     = linear image features (absent means unsupported). Only
+#            ordinary byte-channel transfer layouts are admitted here.
 #   fb     = names for the buffer column only (VERTEX_BUFFER); the
 #            three columns are independent so image-only bits no
 #            longer leak into bufferFeatures
@@ -365,16 +368,16 @@ minImageTransferGranularity = [1, 1, 1]
 # strobes pick the pixel's lane.  No COLOR_ATTACHMENT_BLEND: the
 # sub-word dst decode is not implemented (blendEnable refused
 # UNSUPPORTED); logicOpEnable on a sub-word attachment is refused too.
-R8_UNORM = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 1, comps = 1 }
-R8G8_UNORM = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 2, comps = 2 }
+R8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 1, comps = 1 }
+R8G8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 2, comps = 2 }
 # G1c: COLOR_ATTACHMENT on the ROP formats; VERTEX_BUFFER on the
 # float vertex-attribute formats the raster gather reads.  G2a: all
 # four 8-bit colour formats attach + blend; sRGB encodes through the
 # generated APU_SRGB_ENC table.
-R8G8B8A8_UNORM = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", fb = "VERTEX_BUFFER", bpp = 4 }
-R8G8B8A8_SRGB = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, srgb = 1 }
-B8G8R8A8_UNORM = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1 }
-B8G8R8A8_SRGB = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1, srgb = 1 }
+R8G8B8A8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", fb = "VERTEX_BUFFER", bpp = 4 }
+R8G8B8A8_SRGB = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, srgb = 1 }
+B8G8R8A8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1 }
+B8G8R8A8_SRGB = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1, srgb = 1 }
 # COLOR_ATTACHMENT (wide stage 1): the ROP stores four fp16 channels —
 # one whole 8 B beat per pixel, f32->f16 per channel, no UNORM scale.
 # No COLOR_ATTACHMENT_BLEND: the fp16 dst decode is not implemented
@@ -521,7 +524,6 @@ BC7_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|T
 "VK_EXT_pipeline_robustness" = 1
 "VK_KHR_maintenance7" = 1
 "VK_KHR_fragment_shading_rate" = 2
-"VK_EXT_fragment_shader_interlock" = 1
 "VK_EXT_conditional_rendering" = 2
 
 [subgroup]

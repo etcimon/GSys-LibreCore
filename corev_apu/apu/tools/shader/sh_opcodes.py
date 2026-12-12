@@ -81,7 +81,7 @@ ROWS = [
     (60, 'ImageTexelPointer', 'r', 3),
     (61, 'Load', 'ra', 1),
     (62, 'Store', '', 2),
-    (63, 'CopyMemory', '', 0),
+    (63, 'CopyMemory', '', 2),
     (65, 'AccessChain', 'r', 1),
     (66, 'InBoundsAccessChain', 'r', 1),
     (68, 'ArrayLength', 'r', 1),
@@ -288,9 +288,6 @@ ROWS = [
     (4455, 'SUDotAccSat', 'r', 3),
     (5110, 'GroupNonUniformQuadAllKHR', 'r', 1),
     (5111, 'GroupNonUniformQuadAnyKHR', 'r', 1),
-    # VK_EXT_fragment_shader_interlock
-    (5364, 'BeginInvocationInterlockEXT', 'f', 0),
-    (5365, 'EndInvocationInterlockEXT', 'f', 0),
     (5380, 'DemoteToHelperInvocation', 'f', 0),
     (5381, 'IsHelperInvocationEXT', 'rf', 0),
     (5630, 'AssumeTrueKHR', '', 0),
@@ -304,6 +301,17 @@ SCAN_OWN = {12: 'h_12 ExtInst', 57: 'h_57 FunctionCall', 245: 'h_245 Phi'}
 SHMOD_OWN = {12: 'ExtInst', 57: 'FunctionCall', 5381: 'IsHelperInvocation'}
 
 OP = {name: code for code, name, _, _ in ROWS}
+# Shared by the scanner and the synthesized capability decoder. Interlock
+# requires an ordered shader-to-tile handshake, not just a standalone lock.
+CAP_OK = frozenset({
+    0, 1, 2, 3, 9, 10, 11, 12, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33,
+    34, 35, 39, 40, 46, 47, 48, 49, 50, 51, 53, 54, 55, 56, 57,
+    61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+    4422, 4427, 4429, 4433, 4434, 4435, 4436, 4441, 4442, 4448, 4449, 4450,
+    5087, 5254, 5284, 5288,
+    5301, 5302, 5303, 5304, 5305, 5306, 5307, 5308, 5309, 5310, 5311, 5312,
+    5345, 5346, 5347, 5379, 5629, 6016, 6017, 6018, 6019, 6026,
+})
 ACCEPT = frozenset(OP.values())
 RESULT = frozenset(code for code, _, fl, _ in ROWS if 'r' in fl)
 FRAG_ONLY = frozenset(code for code, _, fl, _ in ROWS if 'f' in fl)

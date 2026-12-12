@@ -42,7 +42,8 @@ module g6lc_apu_shcore
   // W1.5 wave-engine counters (g6lc_apu_shwave.perf_o); 0 = no cells
   parameter bit          PerfCountersEn = 1'b0,
   // SP1 decoded-row cache entries in each wave engine; 0 = long decode
-  parameter int unsigned RowCacheEntries = 1024
+  parameter int unsigned RowCacheEntries = 1024,
+  parameter bit          OrderedQuadsEn = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -77,6 +78,7 @@ module g6lc_apu_shcore
   input  logic [2047:0] push_i,
   // completion
   output logic         busy_o,
+  output logic         mem_drain_o,
   output logic         done_o,
   output apu_sh_done_t done_pl_o,
   // guest memory word port (64-bit, handshake: request held until
@@ -116,8 +118,8 @@ module g6lc_apu_shcore
     assign c_done_pl_o = '0;
     assign sm_cpl_o = 1'b0;    assign sm_cpl_pl_o = '0;
     assign work_ready_o = 1'b0;
-    assign busy_o = 1'b0;      assign done_o = 1'b0;
-    assign done_pl_o = '0;
+    assign busy_o = 1'b0;      assign mem_drain_o = 1'b0;
+    assign done_o = 1'b0;      assign done_pl_o = '0;
     assign mem_re_o = 1'b0;    assign mem_we_o = 1'b0;
     assign mem_addr_o = '0;    assign mem_wdata_o = '0;
     assign mem_wstrb_o = '0;
@@ -142,7 +144,7 @@ module g6lc_apu_shcore
     apu_sh_dispatch_t disp_q;
     logic             disp_q_valid;
     apu_sh_done_t     wdone_pl;
-    logic             wdone, wbusy;
+    logic             wdone, wbusy, wdrain;
     logic [31:0]      wid_q;
 
     // shmod ↔ shwave read-port fabric
@@ -530,6 +532,7 @@ module g6lc_apu_shcore
     assign work_ready_o = (cast_q == C_IDLE) && !wbusy &&
                           !disp_q_valid;
     assign busy_o = wbusy | (cast_q == C_SENT) | disp_q_valid;
+    assign mem_drain_o = wdrain;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -580,6 +583,7 @@ module g6lc_apu_shcore
 
     g6lc_apu_shmod #(
       .Enable(Enable), .ShaderSlots(ShaderSlots),
+      .OrderedQuadsEn(OrderedQuadsEn),
       .ShaderIds(ShaderIds), .ShaderRegs(ShaderRegs),
       .ShaderWords(ShaderWords), .ShaderMembers(ShaderMembers),
       .ShaderInit(ShaderInit)
@@ -625,6 +629,7 @@ module g6lc_apu_shcore
       .ShaderInit(ShaderInit), .ShaderMembers(ShaderMembers),
       .ScratchBytes(ScratchBytes), .SlabBytes(SlabBytes),
       .ShaderBudget(ShaderBudget),
+      .OrderedQuadsEn(OrderedQuadsEn),
       .PerfCountersEn(PerfCountersEn),
       .RowCacheEntries(RowCacheEntries)
     ) i_wave (
@@ -638,7 +643,8 @@ module g6lc_apu_shcore
       .clk_i, .rst_ni, .testmode_i,
       .disp_i(disp_q_valid && !wbusy), .disp_pl_i(disp_q),
       .desc_i, .push_n_i, .push_i,
-      .busy_o(wbusy), .done_o(wdone), .done_pl_o(wdone_pl),
+      .busy_o(wbusy), .mem_drain_o(wdrain), .done_o(wdone),
+      .done_pl_o(wdone_pl),
       .rd_slot_o(rd_slot), .prog_addr_o(prog_addr), .prog_addr2_o(prog_addr2),
       .prog_data_i(prog_data), .prog_data2_i(prog_data2),
       .type_id_o(type_id), .type_data_i(type_data),
@@ -708,6 +714,7 @@ module g6lc_apu_shcore_fixture
   input  logic [6:0]   push_n_i,
   input  logic [2047:0] push_i,
   output logic         busy_o,
+  output logic         mem_drain_o,
   output logic         done_o,
   output apu_sh_done_t done_pl_o,
   output logic         mem_re_o,

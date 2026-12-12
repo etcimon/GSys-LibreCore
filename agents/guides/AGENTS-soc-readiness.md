@@ -1,5 +1,19 @@
 # Guide: SoC / tape-out readiness (cross-cutting)
 
+For APU pixel ordering, run both default-off module rejection and opt-in
+ShaderCore retirement checks. A leaf result does not establish primitive
+order at the raster producer or memory visibility across work records.
+See `docs/03_cva6_design/apu_ordered_quads.md` before integrating.
+On watchdog faults, distinguish completion from quiescence: an accepted
+untagged memory request may still be draining while the engine is busy.
+Use the uncore `apu_cfg_t` legality gate for `OrderedQuadsEn`. Test both
+residency hits and refills before treating raster ordering as integrated.
+`vqfault-c479f5bfd9` covers the same ordered FS handle across eviction
+and one delayed AXI read. Check the sticky PC/wave separately from fence
+success; do not infer that accepted stores can be rolled back.
+The DMA-only Xfer configuration must clear `OrderedQuadsEn`, scanouts and
+EDID along with Venus. Retain parent device grants and DMA bounds.
+
 This is the detailed expansion of **`AGENTS.md` section 0**, the prime directive. Unlike the four
 domain guides (branch prediction, L2/L3, RAM, speculation), this guide is **cross-cutting**: it binds
 *every* implementation change regardless of domain. Read `AGENTS.md` sections 0 and 4 first.

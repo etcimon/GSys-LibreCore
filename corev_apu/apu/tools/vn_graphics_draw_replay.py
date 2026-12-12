@@ -20,6 +20,7 @@ import struct
 
 from vn_graphics_drawexec import DrawExec
 from vn_graphics_fetch import Fetch, FetchVertex
+from vn_graphics_writeback import LOGIC_CHANNELS
 from vn_graphics_state import (DYNAMIC_PRIMITIVE_RESTART,
                                DYNAMIC_RASTERIZER_DISCARD,
                                DYNAMIC_CULL_MODE, DYNAMIC_FRONT_FACE,
@@ -108,7 +109,7 @@ def operation(engine, context_id, plan, remember, guards):
         if (k < len(blend_states) and blend_states[k] is not None and
                 att.fmt not in (2, 4)):
             raise ValueError('graphics blend format exceeds profile')
-        if fixed.logic_op is not None and att.fmt not in (2, 4):
+        if fixed.logic_op is not None and att.fmt not in LOGIC_CHANNELS:
             raise ValueError('graphics logicOp format exceeds profile')
     # attachments 1..N-1 become extra writeback targets carrying their own
     # writeMask and optional per-attachment blend state.  Shape matches

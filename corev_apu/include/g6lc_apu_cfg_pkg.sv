@@ -953,6 +953,8 @@ package g6lc_apu_cfg_pkg;
     logic        ShmEn;
     // VenusSystem (vgsys): generated-Venus hardware backend (vqwalk + engines + apmem) on the virtio-mmio seam. Default-off. Publishes FeatureVirgl with capset 1 refused.
     logic        VenusEn;
+    // Internal ordered pixel experiment; does not change device discovery.
+    logic        OrderedQuadsEn;
     // HostVisible (hvis): RESOURCE_CREATE_BLOB map into that SHM and CTX_CREATE context_init Venus. Default-off. FeatureVirgl stays illegal.
     logic        HvisEn;
     // VenusCs (vncs): HOST_VISIBLE ring CREATE_MODULE/DISPATCH into SpirvSubset. Default-off. FeatureVirgl stays illegal.
@@ -1702,6 +1704,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2307,6 +2310,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2916,6 +2920,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b1,
       VenusEn:            1'b1,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -3520,6 +3525,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4124,6 +4130,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4728,6 +4735,7 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4970,6 +4978,7 @@ package g6lc_apu_cfg_pkg;
   function automatic bit apu_cfg_legal(input apu_cfg_t cfg);
     logic [63:0] desired;
     desired = apu_desired_features(cfg);
+    if (cfg.OrderedQuadsEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
     if (!cfg.Enable) return 1'b1;
     if (cfg.NumQueues != APU_NUM_QUEUES) return 1'b0;
     if (!pow2(cfg.QueueDepth) || cfg.QueueDepth < 8 || cfg.QueueDepth > 1024)

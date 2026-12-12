@@ -459,7 +459,7 @@ class DrawReplayTests(unittest.TestCase):
         self.f.end()
 
     def logic_fc_texel(self, x, y, clear, lop, mask=15):
-        # oracle-mirror of Writeback._logic_write on the RGBA (fmt 2,
+        # Reference for the RGBA (fmt 2,
         # cmap=identity) attachment: src fragcoord -> UNORM8 byte, f_lop
         # vs the clear dst byte, writeMask keeps dst on clear bits.
         did = self.e.golden.img_fmt_id(self.e.model, 37)
@@ -474,6 +474,16 @@ class DrawReplayTests(unittest.TestCase):
             else:
                 out[c] = dst[c]
         return bytes(out)
+
+    def test_logicop_set_writes_only_covered_pixels(self):
+        self.upload(self.ndc_triangle())
+        self.logic_prepared(15, [0, 0, 0, 0])
+        job = self.f.enqueue()
+        self.f.drain()
+        self.assertEqual(job.state, 'done')
+        self.assertEqual(self.read_texel(1, 1), b'\xff' * 4)
+        self.assertEqual(self.read_texel(7, 3), bytes(4))
+        self.assertEqual(self.f.owner.work_refs, 0)
 
     def test_logicop_xor_writes_framebuffer(self):
         self.upload(self.ndc_triangle())
@@ -764,11 +774,11 @@ class DrawReplayTests(unittest.TestCase):
     # ---- bounded BGRA (device fmt 4) blend end-to-end ----
     # VK_FORMAT_B8G8R8A8_UNORM stores bytes [B,G,R,A]; the writeback cmap
     # permutes logical components through it.  Single colour attachment.
-    def bgr_resources(self, load=1):
+    def bgr_resources(self, load=1, fmt=44):
         s = self.w.structure
         self.f.command('vkCreateImage', device=self.w.DEVICE, pImage=self.BIMAGE,
             pCreateInfo=s('VkImageCreateInfo', pNext=[], flags=0, imageType=1,
-                format=44,
+                format=fmt,
                 extent=s('VkExtent3D', width=8, height=4, depth=1),
                 mipLevels=1, arrayLayers=1, samples=1, tiling=0, usage=0x12,
                 sharingMode=0, queueFamilyIndexCount=0, pQueueFamilyIndices=[],
@@ -777,7 +787,7 @@ class DrawReplayTests(unittest.TestCase):
             image=self.BIMAGE, memory=self.w.MEMORY, memoryOffset=4096)
         self.f.command('vkCreateImageView', device=self.w.DEVICE, pView=self.BVIEW,
             pCreateInfo=s('VkImageViewCreateInfo', pNext=[], flags=0,
-                image=self.BIMAGE, viewType=1, format=44,
+                image=self.BIMAGE, viewType=1, format=fmt,
                 components=s('VkComponentMapping', r=0, g=0, b=0, a=0),
                 subresourceRange=s('VkImageSubresourceRange', aspectMask=1,
                     baseMipLevel=0, levelCount=1, baseArrayLayer=0, layerCount=1)))
@@ -785,7 +795,7 @@ class DrawReplayTests(unittest.TestCase):
             pRenderPass=self.BRP,
             pCreateInfo=s('VkRenderPassCreateInfo', pNext=[], flags=0,
                 attachmentCount=1,
-                pAttachments=[s('VkAttachmentDescription', flags=0, format=44,
+                pAttachments=[s('VkAttachmentDescription', flags=0, format=fmt,
                     samples=1, loadOp=load, storeOp=0, stencilLoadOp=2,
                     stencilStoreOp=1, initialLayout=0, finalLayout=1)],
                 subpassCount=1,
@@ -813,6 +823,25 @@ class DrawReplayTests(unittest.TestCase):
                 clearValueCount=1, pClearValues=[self.w.structure('VkClearValue',
                     color=self.w.structure('VkClearColorValue',
                         uint32=clear))]))
+
+    def test_rg8_logicop_keeps_masked_red(self):
+        self.upload(self.ndc_triangle())
+        self.bgr_resources(fmt=16)
+        self.pipeline(rp=self.BRP, logic_op=6, attachments=[dict(colorWriteMask=2)])
+        self.bgr_begin_pass([0x3e800000, 0x3f000000, 0, 0])
+        self.viewport()
+        self.scissor()
+        self.bind()
+        self.draw()
+        self.f.command('vkCmdEndRenderPass', commandBuffer=self.f.CB)
+        self.f.end()
+        job = self.f.enqueue()
+        self.f.drain()
+        self.assertEqual(job.state, 'done')
+        base = self.f.owner.base + 4096
+        # Green is FragCoord.y, clamped to 255 for row 1. Red stays 64.
+        self.assertEqual(self.f.state.aperture.read(base + 64 + 2, 2), b'\x40\x7f')
+        self.assertEqual(self.f.state.aperture.read(base + 192 + 14, 2), b'\x40\x80')
 
     def bgr_clear_texel(self, clear):
         did = self.e.golden.img_fmt_id(self.e.model, 44)

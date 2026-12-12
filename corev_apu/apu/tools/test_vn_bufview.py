@@ -138,6 +138,33 @@ class _Wire:
         return self.fm.ent[slot] if slot is not None else None
 
 
+class ImageAdmissionTests(unittest.TestCase):
+    def test_query_and_create_use_the_same_tiling(self):
+        w = _Wire.build()
+        for fmt, tiling, usage, supported in (
+                (37, 0, 4, True), (37, 1, 4, False), (37, 1, 3, True),
+                (37, 1, 7, False), (37, 2, 3, False), (37, 0, 0, False),
+                (126, 1, 1, False), (293, 0, 1, False)):
+            with self.subTest(fmt=fmt, tiling=tiling, usage=usage):
+                common = dict(format=fmt, tiling=tiling, usage=usage, flags=0, pNext=[])
+                query = w.cmd('vkGetPhysicalDeviceImageFormatProperties2',
+                              physicalDevice=w.P['pd'],
+                              pImageFormatInfo=w.struct('VkPhysicalDeviceImageFormatInfo2',
+                                                       type=1, **common),
+                              pImageFormatProperties=w.struct('VkImageFormatProperties2', pNext=[]))
+                self.assertEqual(query['result'], VK_OK if supported else VK_ERR_FMTNS)
+                image = w._newid()
+                create = w.cmd('vkCreateImage', device=w.P['dev'], pImage=image,
+                               pCreateInfo=w.struct(
+                                   'VkImageCreateInfo', imageType=1,
+                                   extent=w.struct('VkExtent3D', width=8, height=8, depth=1),
+                                   mipLevels=1, arrayLayers=1, samples=1, sharingMode=0,
+                                   queueFamilyIndexCount=0, pQueueFamilyIndices=[],
+                                   initialLayout=0, **common))
+                self.assertEqual(create['result'] == VK_OK, supported)
+                self.assertEqual(image in w.fm.idmap, supported)
+
+
 class BufferViewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -168,6 +195,12 @@ class BufferViewTests(unittest.TestCase):
     def test_unsupported_format_refused(self):
         out, _ = self.w.bv(self.w.P['buf'], 0, 0, 0x100)
         self.assertEqual(out['result'], VK_ERR_FMTNS)
+
+    def test_high_format_bits_do_not_alias_rgba8(self):
+        for fmt in (0x125, 0xffffff25):
+            out, view = self.w.bv(self.w.P['buf'], fmt, 0, 0x100)
+            self.assertEqual(out['result'], VK_ERR_FMTNS)
+            self.assertIsNone(self.w.view_ent(view))
 
     def test_unbound_buffer_refused(self):
         out, _ = self.w.bv(self.w.P['buf2'], 37, 0, 0x100)

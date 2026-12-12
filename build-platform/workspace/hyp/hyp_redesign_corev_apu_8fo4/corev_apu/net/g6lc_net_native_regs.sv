@@ -58,6 +58,9 @@ module g6lc_net_native_regs #(
   localparam logic [11:0] PortStatusBase = 12'h100;
   localparam logic [11:0] PortStatusStride = 12'h20;
   localparam integer PortIdxBits = (NumPorts > 1) ? $clog2(NumPorts) : 1;
+  // SINGLE_PORT folds every port-indexed cone to constant 0 (localparam
+  // ternaries are constant-folded by the timing analyzer and synthesis).
+  localparam bit SINGLE_PORT = (NumPorts == 1);
 
   logic [31:0] tx_frames_q [0:NumPorts-1];
   logic [31:0] rx_frames_q [0:NumPorts-1];
@@ -80,7 +83,6 @@ module g6lc_net_native_regs #(
 
   logic        in_window;
   logic [11:0] offset;
-  logic [11:0] port_offset;
   logic [PortIdxBits-1:0] counter_port;
   logic [4:0]             counter_reg;
   logic                   counter_range;
@@ -90,46 +92,34 @@ module g6lc_net_native_regs #(
   logic        ctrl_write;
   logic        counter_clear;
 
-  // NativeBase=0xf000, PortStatusBase=0x100 (stride 0x20): bit-slice decode
-  // eliminates 16-bit and 12-bit subtractors on the MMIO read path.
-  logic [6:0]  port_idx_full;
-  logic [3:0]  comp_idx_full;
-  logic [6:0]  comp_off;
-
-  // H-PT1/H-PT3/H-RL3: split into 3 parallel read sub-muxes (global, completion,
-  // per-port counters) + subtractor-free completion LUT + fast-path port index.
+  // H-RL3/H-PT2: the port index lives entirely in offset[7:5] — the page
+  // subtractor only fed the range qualifier, and pages >= 2 always fail it
+  // (port_idx_full >= 8 >= NumPorts), so counter_range collapses to a direct
+  // page==1 compare plus a 4-bit port bound. counter_port and the speed LUT
+  // index never observed the page bits.
   assign in_window = (addr_i[15:12] == 4'hf);
   assign offset = addr_i[11:0];
-  assign port_offset = {offset[11:8] - 4'h1, offset[7:0]};
-  assign port_idx_full = (offset[11:8] == 4'h1) ? {4'h0, offset[7:5]} :
-                                                  {offset[11:8] - 4'h1, offset[7:5]};
-  assign counter_range = (offset[11:8] != 4'h0) &&
-                         (port_idx_full < 7'(NumPorts));
-  assign counter_port = PortIdxBits'(port_idx_full);
+  assign counter_port = SINGLE_PORT ? '0 : PortIdxBits'(offset[7:5]);
+  // SINGLE_PORT: counter_range reduces to page==1 && port field==0 (the only
+  // reachable port index), and completion decode becomes a constant slot
+  // compare — no subtractor, no port bound, no array index.
+  assign counter_range = SINGLE_PORT ?
+      ((offset[11:8] == 4'h1) && (offset[7:5] == 3'h0)) :
+      ((offset[11:8] == 4'h1) && ({1'b0, offset[7:5]} < 4'(NumPorts)));
   assign counter_reg = offset[4:0];
 
-  // Subtractor-free completion slot decode for 0x030..0x06f (slots 0..7)
-  logic comp_in_span;
-  always_comb begin : p_comp_dec
-    comp_in_span  = 1'b0;
-    comp_idx_full = 4'd0;
-    unique case (offset[6:3])
-      4'h6: begin comp_in_span = 1'b1; comp_idx_full = 4'd0; end
-      4'h7: begin comp_in_span = 1'b1; comp_idx_full = 4'd1; end
-      4'h8: begin comp_in_span = 1'b1; comp_idx_full = 4'd2; end
-      4'h9: begin comp_in_span = 1'b1; comp_idx_full = 4'd3; end
-      4'ha: begin comp_in_span = 1'b1; comp_idx_full = 4'd4; end
-      4'hb: begin comp_in_span = 1'b1; comp_idx_full = 4'd5; end
-      4'hc: begin comp_in_span = 1'b1; comp_idx_full = 4'd6; end
-      4'hd: begin comp_in_span = 1'b1; comp_idx_full = 4'd7; end
-      default: ;
-    endcase
-  end
-  assign comp_off = {comp_idx_full, offset[2:0]};
-  assign completion_port = PortIdxBits'(comp_idx_full);
-  assign completion_range = (offset[11:7] == 5'h0) && comp_in_span &&
-                            (comp_idx_full < 4'(NumPorts)) &&
-                            (offset[1:0] == 2'b00);
+  // H-RL3: completion slot index is offset[6:3]-6. The 5-bit subtract result
+  // wraps negatives to 26..31 and overflows to 8..9, so a single unsigned
+  // compare against NumPorts replaces the separate borrow + 4-bit bound.
+  logic [3:0] comp_idx_full;
+  logic [4:0] comp_slot_sub;
+  assign comp_slot_sub = {1'b0, offset[6:3]} - 5'h06;
+  assign comp_idx_full = comp_slot_sub[3:0];
+  assign completion_port = SINGLE_PORT ? '0 : PortIdxBits'(comp_idx_full);
+  assign completion_range = SINGLE_PORT ?
+      ((offset[11:7] == 5'h0) && (offset[1:0] == 2'b00) && (offset[6:3] == 4'h6)) :
+      ((offset[11:7] == 5'h0) && (offset[1:0] == 2'b00) &&
+       (comp_slot_sub < 5'(NumPorts)));
 
   // Pre-resolve default speed per port at elaboration (zero runtime == 0 mux)
   wire [31:0] port_speed_lut [0:7];
@@ -137,9 +127,12 @@ module g6lc_net_native_regs #(
     localparam logic [31:0] RAW_SPD = PortSpeedMbps[gs*32 +: 32];
     assign port_speed_lut[gs] = (RAW_SPD == 32'd0) ? 32'(SpeedMbps) : RAW_SPD;
   end
-  assign counter_speed = port_speed_lut[port_idx_full[2:0]];
+  assign counter_speed = SINGLE_PORT ? port_speed_lut[0] : port_speed_lut[offset[7:5]];
 
-  assign ctrl_write = req_i && we_i && in_window && (offset == 12'h028);
+  // in_window && (offset==12'h028) is exactly addr_i==16'hf028 — one 16-bit
+  // compare replaces the page decode + 12-bit offset compare + AND.
+  wire is_ctrl_addr = (addr_i == 16'hf028);
+  assign ctrl_write = req_i && we_i && is_ctrl_addr;
   assign counter_clear = ctrl_write && wstrb_i[0] && wdata_i[0];
 
   // Sub-mux 1: global config registers (0x000..0x024)
@@ -184,12 +177,14 @@ module g6lc_net_native_regs #(
   end
 
   wire is_global_win = (offset[11:8] == 4'h0);
-  wire wr_illegal    = we_i && !(in_window && (offset == 12'h028));
+  wire wr_illegal    = we_i && !is_ctrl_addr;
   wire rd_illegal    = !we_i && !is_global_win && !counter_range;
   assign error_o = req_i && (!in_window || wr_illegal || rd_illegal);
+  // completion_range implies is_global_win (offset[11:7]==0 forces
+  // offset[11:8]==0), so the priority chain flattens to a 4-way select.
   assign rdata_o = (!req_i || error_o) ? 32'h0 :
-                   is_global_win       ? (completion_range ? comp_rdata : global_rdata) :
-                   port_rdata;
+                   completion_range    ? comp_rdata :
+                   is_global_win       ? global_rdata : port_rdata;
 
   // Parallel per-port 32-bit low/high byte counters (genvar avoids procedural
   // loop serialization; hi+1 runs in parallel with lo+bytes, continuation ¶15).

@@ -279,7 +279,7 @@ class ComputeSubmissionTests(unittest.TestCase):
     def test_cli_compute_requires_transfer_before_map_or_socket_access(self):
         result = subprocess.run([sys.executable, '-B', str(bridge_fixture.HERE / 'vn_native_bridge.py'),
                                  '--sock', 'unused', '--map', 'missing', '--compute-submit'],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=bridge_fixture.CLI_START_TIMEOUT)
         self.assertEqual(result.returncode, 2)
         self.assertIn('--compute-submit requires --transfer-submit', result.stderr)
 

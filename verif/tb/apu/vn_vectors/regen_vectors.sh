@@ -177,6 +177,13 @@ python3 $G --compute-session ue_cpos_submit101_1 bufcopy_1 \
 # graphics sessions — the variant is derived from the session name
 # ('drawind'/'drawindx'/'vbwide'/'statvp'/'blend' substrings)
 python3 $G --graphics-session ue_gpos_tri_1     1
+# Internal ordered-quad fixture requires glslangValidator and spirv-val.
+if [[ "${APU_ORDERED_QUADS:-0}" == 1 ]]; then
+  python3 $G --graphics-session ue_gpos_interlock_1 1
+  python3 $G --graphics-session ue_gpos_interlock_refill_1 1
+  python3 $G --graphics-session ue_gpos_interlock_recover_1 1
+  python3 $G --graphics-session ue_gpos_interlock_write_1 1
+fi
 python3 $G --graphics-session ue_gpos_vbwide_1  1
 python3 $G --graphics-session ue_gpos_statvp_1  1
 # §5a G3b-iii: DrawIndirect/DrawIndexedIndirect produce the direct-

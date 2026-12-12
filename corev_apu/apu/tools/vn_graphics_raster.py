@@ -211,6 +211,8 @@ class RasterRuntime:
         # raster output is internally generated records: no memory owners
         self.owners = {}
         self.records = bytearray()
+        self.emit_quads = False
+        self.helpers = 0
         self.fragments = self.triangles = self.culled = 0
         self.degenerate = self.robust = self.tests = self.steps = 0
         self.fronts = []
@@ -337,13 +339,13 @@ class RasterRuntime:
         if (front and op.cull & 1) or (not front and op.cull & 2):
             return 'culled'
         self.fronts.append(front)
-        if area < 0:
-            vx[1], vx[2] = vx[2], vx[1]
-            vy[1], vy[2] = vy[2], vy[1]
-            clip[1], clip[2] = clip[2], clip[1]
+        # Orient the edges, not the vertices: weight k must still index
+        # the original clip coordinate and varying record k.
         edges = []
         for k in range(3):
             a, b = (k + 1) % 3, (k + 2) % 3
+            if area < 0:
+                a, b = b, a
             edges.append((vx[a], vy[a], vx[b] - vx[a], vy[b] - vy[a],
                           vy[a] > vy[b] or
                           (vy[a] == vy[b] and vx[a] < vx[b])))
@@ -487,19 +489,21 @@ class RasterRuntime:
         # start at the pixel containing the triangle's left/top edges
         px = max(x_lo, min(vx) // 256)
         py = max(y_lo, min(vy) // 256)
-        return {'t': t, 'px': px, 'py': py, 'x_start': px,
+        align = ~1 if self.emit_quads else -1
+        return {'t': t, 'px': px & align, 'py': py & align, 'x_start': px & align,
+                'x_lo': px, 'y_lo': py,
                 'x_hi': min(x_hi, max(vx) // 256 + 1),
                 'y_hi': min(y_hi, max(vy) // 256 + 1),
                 'vx': vx, 'vy': vy, 'edges': edges, 'clip': clip,
                 'dbias': dbias, 'voffs': self._vert_offsets(t)}
 
-    def _pixel(self, ctx, px, py):
+    def _pixel(self, ctx, px, py, *, helper=False):
         op = self.operation
         cpx, cpy = px * 256 + 128, py * 256 + 128
         es = []
         for (ex, ey, edx, edy, tl) in ctx['edges']:
             e = edx * (cpy - ey) - edy * (cpx - ex)
-            if e < 0 or (e == 0 and not tl):
+            if not helper and (e < 0 or (e == 0 and not tl)):
                 return None
             es.append(e)
         total = es[0] + es[1] + es[2]
@@ -521,7 +525,7 @@ class RasterRuntime:
             # the viewport depth range — the fragment-level approximation
             # of polygon clipping against the depth planes (the whole-
             # triangle-beyond-range oracle case yields zero records).
-            if z_win < d_lo or z_win > d_hi:
+            if not helper and (z_win < d_lo or z_win > d_hi):
                 return None
         else:
             # depthClampEnable=1: no clip; the window depth is clamped
@@ -556,6 +560,29 @@ class RasterRuntime:
                               for k in range(3))
                 struct.pack_into('<f', rec, off + c * 4, _f32(val))
         return bytes(rec)
+
+    def _emit_quad(self, ctx):
+        # Complete a quad before moving to another primitive, even when
+        # several primitives cover the same pixel.
+        coords = [(ctx['px'] + dx, ctx['py'] + dy)
+                  for dy in (0, 1) for dx in (0, 1)]
+        records = [self._pixel(ctx, x, y)
+                   if ctx['x_lo'] <= x < ctx['x_hi'] and ctx['y_lo'] <= y < ctx['y_hi']
+                   else None for x, y in coords]
+        if not any(records):
+            return
+        start = len(self.records) // RECORD_STRIDE
+        if start + 4 > MAX_RECORDS:
+            raise ValueError('raster quad record budget exhausted')
+        for lane, (x, y) in enumerate(coords):
+            if records[lane] is None:
+                records[lane] = self._pixel(ctx, x, y, helper=True)
+                if records[lane] is None:
+                    raise ValueError('undefined helper interpolation')
+                self.helpers |= 1 << (start + lane)
+            else:
+                self.fragments += 1
+        self.records += b''.join(records)
 
     def _bresenham(self, x0, y0, x1, y1):
         """Integer Bresenham over pixel coords, inclusive of both
@@ -745,13 +772,19 @@ class RasterRuntime:
                         self.emit_ctx = None
                         self.steps += 1
                         break
-                    rec = self._pixel(ctx, ctx['px'], ctx['py'])
-                    self.tests += 1
-                    tests += 1
-                    ctx['px'] += 1
+                    if self.emit_quads:
+                        self._emit_quad(ctx)
+                        rec = None
+                        step = 2
+                    else:
+                        rec = self._pixel(ctx, ctx['px'], ctx['py'])
+                        step = 1
+                    self.tests += step * step
+                    tests += step * step
+                    ctx['px'] += step
                     if ctx['px'] >= ctx['x_hi']:
                         ctx['px'] = ctx['x_start']
-                        ctx['py'] += 1
+                        ctx['py'] += step
                     if rec is not None:
                         if len(self.records) // RECORD_STRIDE >= \
                                 self.max_fragments:
@@ -782,8 +815,8 @@ class RasterShade:
     image inside one executor operation.
 
     Raster fields mirror `Raster`; `code`/`push`/`batch` mirror
-    `FragmentShade`.  Helper-invocation lanes are not generated by the
-    bounded rasterizer, so `helpers` is always zero.  When the fragment
+    `FragmentShade`. Derivative and quad shaders receive primitive-local
+    helper lanes. When the fragment
     module consumes the FrontFacing builtin, all emitted primitives must
     share one facing or the operation faults — per-fragment facing is not
     representable in the current work-record ABI."""
@@ -832,6 +865,7 @@ class RasterShadeRuntime:
             raise ValueError('raster shade scan failed: ' + str(error)) from error
         if scan.em != EM['FRAGMENT']:
             raise ValueError('raster shade requires a fragment execution model')
+        self.raster.emit_quads = scan.has_deriv or scan.has_quad
         for row in scan.decor.values():
             if row.get('binding') is not None or row.get('set') is not None:
                 raise ValueError('raster shade descriptor bindings are not admitted')
@@ -862,9 +896,9 @@ class RasterShadeRuntime:
                 fsop = FragmentShade(bytes(self.raster.records),
                                      self.operation.code,
                                      self.operation.push,
-                                     self.operation.batch, 0, front)
+                                     self.operation.batch, self.raster.helpers, front)
                 self.fs = FragmentShadeRuntime(
-                    self.executor, self.context, fsop)
+                    self.executor, self.context, fsop, quad_ordered=self.raster.emit_quads)
             used = self.fs.advance(budget)
             self.last_turn = used
             if self.fs.done:

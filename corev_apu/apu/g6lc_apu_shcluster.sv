@@ -77,6 +77,7 @@ module g6lc_apu_shcluster
   input  logic [2047:0]   push_i,
   // completion
   output logic            busy_o,
+  output logic            mem_drain_o,
   output logic            done_o,
   output apu_sh_done_t    done_pl_o,
   // shared 64-bit memory port
@@ -112,6 +113,7 @@ module g6lc_apu_shcluster
     assign sm_cpl_pl_o    = '0;
     assign work_ready_o   = 1'b0;
     assign busy_o         = 1'b0;
+    assign mem_drain_o    = 1'b0;
     assign done_o         = 1'b0;
     assign done_pl_o      = '0;
     assign mem_re_o       = 1'b0;
@@ -152,7 +154,7 @@ module g6lc_apu_shcluster
       .sm_req_i, .sm_req_pl_i, .sm_cpl_o, .sm_cpl_pl_o,
       .work_i, .work_ready_o, .work_ctype_i, .work_imm_i,
       .disp_slot_i, .desc_i, .push_n_i, .push_i,
-      .busy_o, .done_o, .done_pl_o,
+      .busy_o, .mem_drain_o, .done_o, .done_pl_o,
       .mem_re_o, .mem_we_o, .mem_addr_o, .mem_wdata_o, .mem_wstrb_o,
       .mem_ready_i, .mem_rvalid_i, .mem_rdata_i, .mem_err_i,
       .ot_req_valid_o, .ot_req_ready_i, .ot_req_o,
@@ -167,7 +169,8 @@ module g6lc_apu_shcluster
     logic [ShaderCores-1:0]            c_busy, c_done, sm_cpl;
     apu_sh_cpl_t                       c_done_pl [ShaderCores];
     apu_sh_sm_cpl_t                    sm_cpl_pl [ShaderCores];
-    logic [ShaderCores-1:0]            core_work, core_wready, core_busy, core_done;
+    logic [ShaderCores-1:0]            core_work, core_wready, core_busy;
+    logic [ShaderCores-1:0]            core_drain, core_done;
     logic [8*32-1:0]                   core_imm [ShaderCores];
     apu_sh_done_t                      core_dpl [ShaderCores];
     logic [ShaderCores-1:0]            m_re, m_we, m_rdy, m_rv;
@@ -251,6 +254,7 @@ module g6lc_apu_shcluster
 
     assign work_ready_o   = (inflight_q == '0) && all_wready;
     assign busy_o         = (inflight_q != '0) || (|core_busy);
+    assign mem_drain_o    = |core_drain;
     assign done_o         = done_q;
     assign done_pl_o      = done_pl_q;
 
@@ -341,7 +345,8 @@ module g6lc_apu_shcluster
         .work_i(core_work[c]), .work_ready_o(core_wready[c]),
         .work_ctype_i, .work_imm_i(core_imm[c]),
         .disp_slot_i, .desc_i, .push_n_i, .push_i,
-        .busy_o(core_busy[c]), .done_o(core_done[c]), .done_pl_o(core_dpl[c]),
+        .busy_o(core_busy[c]), .mem_drain_o(core_drain[c]),
+        .done_o(core_done[c]), .done_pl_o(core_dpl[c]),
         .mem_re_o(m_re[c]), .mem_we_o(m_we[c]),
         .mem_addr_o(m_addr[c]), .mem_wdata_o(m_wdata[c]), .mem_wstrb_o(m_wstrb[c]),
         .mem_ready_i(m_rdy[c]), .mem_rvalid_i(m_rv[c]),

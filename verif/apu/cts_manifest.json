@@ -4,7 +4,7 @@
   "total_mustpass_cases": 3247552,
   "total_subgroups": 31,
   "total_isolated_tests": 1290,
-  "suite_fnv1a64": "0x37697e5f336e349e",
+  "suite_fnv1a64": "0xa1e3a3dc9264e3a2",
   "by_gate": {
     "CTS-0": 35,
     "CTS-1": 122,
@@ -19,8 +19,8 @@
     "VENUS_VULKAN_JOIN": 172
   },
   "by_status": {
-    "LIVE_RTL_VERIFIED": 843,
-    "TRUTHFUL_NOT_SUPPORTED": 447,
+    "LIVE_RTL_VERIFIED": 839,
+    "TRUTHFUL_NOT_SUPPORTED": 451,
     "IMPL_GAP_GUIDED": 0
   },
   "subgroups": [
@@ -821,10 +821,10 @@
       "venus_wire_tests": 15,
       "vulkan_core_tests": 34,
       "join_tests": 8,
-      "live_rtl_tests": 34,
-      "not_supported_tests": 23,
+      "live_rtl_tests": 30,
+      "not_supported_tests": 27,
       "impl_gap_tests": 0,
-      "subgroup_fnv1a64": "0xdf8625503617e4fa"
+      "subgroup_fnv1a64": "0x0a99dedf6d2e4cfe"
     },
     {
       "subgroup_id": 28,
@@ -36102,9 +36102,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "VRS-L1",
       "cts_case": "dEQP-VK.fragment_shader_interlock.basic.discard.ssbo.sample_unordered.1xaa.no_sample_shading.1024x1024",
       "cts_cpp": "fragment_shading_rate/vktAttachmentRateTests.cpp",
@@ -36125,7 +36125,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xdae3ab3e8f6082c1"
+      "expected_fnv1a64": "0xfa67ebcbc948a0af"
     },
     {
       "test_id": 1005,
@@ -36137,9 +36137,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 10,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "BARY-L1",
       "cts_case": "dEQP-VK.fragment_shader_interlock.basic.nodiscard.image.pixel_ordered.1xaa.no_sample_shading.1024x1024",
       "cts_cpp": "fragment_shading_rate/vktFragmentShadingRateBasic.cpp",
@@ -36160,7 +36160,7 @@
         5,
         697857
       ],
-      "expected_fnv1a64": "0x78e774d726abbae7"
+      "expected_fnv1a64": "0xf65b53fd9d5629d9"
     },
     {
       "test_id": 1006,
@@ -37362,9 +37362,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 10,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "BARY-L1",
       "cts_case": "dEQP-VK.fragment_shader_interlock.basic.discard.image.pixel_ordered.1xaa.no_sample_shading.128x128",
       "cts_cpp": "mesh_shader/vktMeshShaderBuiltinTests.cpp",
@@ -37385,7 +37385,7 @@
         0,
         3091456
       ],
-      "expected_fnv1a64": "0x8001cc07cf05fd0a"
+      "expected_fnv1a64": "0xbc82dbba7acc4f70"
     },
     {
       "test_id": 1041,
@@ -37397,9 +37397,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 10,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "FSI-L1",
       "cts_case": "dEQP-VK.fragment_shader_interlock.basic.nodiscard.image.pixel_unordered.1xaa.no_sample_shading.128x128",
       "cts_cpp": "mesh_shader/vktMeshShaderBuiltinTestsEXT.cpp",
@@ -37420,7 +37420,7 @@
         3,
         968961
       ],
-      "expected_fnv1a64": "0xc89baf72355ec522"
+      "expected_fnv1a64": "0x56708cb5d335a9d4"
     },
     {
       "test_id": 1042,

@@ -56,73 +56,60 @@ module g6lc_storamic_axi_gate #(
   logic aw_commit_q, ar_commit_q;
   req_t aw_hold_q, ar_hold_q;   // captured headers; only .aw / .ar are consumed
   logic [CntWidth-1:0] wr_cnt_q, rd_cnt_q, w_cnt_q;
+  // A134 zero/max companion flags so W gating, closed_o, inflight_o, and
+  // overflow detection start directly at 0-FO4 flops.
+  logic wr_zero_q, wr_max_q, rd_zero_q, rd_max_q, w_zero_q, w_max_q;
   logic overflow_q;
 
-  // ---- channel handshake fires, all referenced to the dn (gate<->memory)
-  // boundary so the counters describe transactions on the wire. ----
-  logic dn_aw_fire, dn_ar_fire, dn_b_fire, dn_rlast_fire, dn_wlast_fire;
-  logic up_aw_accept, up_ar_accept;
+  localparam logic [CntWidth-1:0] CNT_ONE   = {{(CntWidth-1){1'b0}}, 1'b1};
+  localparam logic [CntWidth-1:0] CNT_MAXM1 = CNT_MAX - CNT_ONE;
 
+  // ---- channel handshake fires (bypass output struct readback) ----
+  logic dn_aw_fire, dn_ar_fire, dn_b_fire, dn_rlast_fire, dn_wlast_fire;
+  logic up_aw_rdy_w, up_ar_rdy_w, up_aw_accept, up_ar_accept;
+
+  assign up_aw_rdy_w   = !close_i && !aw_commit_q && !overflow_q;
+  assign up_ar_rdy_w   = !close_i && !ar_commit_q && !overflow_q;
   assign dn_aw_fire    = aw_commit_q && dn_resp_i.aw_ready;
   assign dn_ar_fire    = ar_commit_q && dn_resp_i.ar_ready;
   assign dn_b_fire     = dn_resp_i.b_valid && up_req_i.b_ready;
   assign dn_rlast_fire = dn_resp_i.r_valid && up_req_i.r_ready && dn_resp_i.r.last;
-  assign dn_wlast_fire = dn_req_o.w_valid && dn_resp_i.w_ready && up_req_i.w.last;
-  assign up_aw_accept  = up_req_i.aw_valid && up_resp_o.aw_ready;
-  assign up_ar_accept  = up_req_i.ar_valid && up_resp_o.ar_ready;
+  assign dn_wlast_fire = up_req_i.w_valid && !w_zero_q && dn_resp_i.w_ready && up_req_i.w.last;
+  assign up_aw_accept  = up_req_i.aw_valid && up_aw_rdy_w;
+  assign up_ar_accept  = up_req_i.ar_valid && up_ar_rdy_w;
 
-  // A105 single-stage +1/-1/0 delta mux per counter (replaces two cascaded
-  // adders inc-then-dec on wr_cnt_d/rd_cnt_d/w_cnt_d; 100% bit-exact).
-  logic [CntWidth-1:0] wr_cnt_d, rd_cnt_d, w_cnt_d;
-  logic wr_ovf, rd_ovf, w_ovf;
-  logic [CntWidth-1:0] wr_inc, wr_dec, rd_inc, rd_dec, w_inc, w_dec;
-  assign wr_inc = wr_cnt_q + 1'b1;
-  assign wr_dec = wr_cnt_q - 1'b1;
-  assign rd_inc = rd_cnt_q + 1'b1;
-  assign rd_dec = rd_cnt_q - 1'b1;
-  assign w_inc  = w_cnt_q  + 1'b1;
-  assign w_dec  = w_cnt_q  - 1'b1;
+  wire wr_ovf = dn_aw_fire && wr_max_q;
+  wire rd_ovf = dn_ar_fire && rd_max_q;
+  wire w_ovf  = dn_aw_fire && w_max_q;
 
-  assign wr_ovf   = dn_aw_fire && (wr_cnt_q == CNT_MAX);
-  assign rd_ovf   = dn_ar_fire && (rd_cnt_q == CNT_MAX);
-  assign w_ovf    = dn_aw_fire && (w_cnt_q  == CNT_MAX);
-
-  assign wr_cnt_d = (dn_aw_fire && !dn_b_fire)     ? (wr_ovf ? CNT_MAX : wr_inc) :
-                    (!dn_aw_fire && dn_b_fire)     ? ((wr_cnt_q != '0) ? wr_dec : '0) :
-                    (dn_aw_fire && dn_b_fire && wr_ovf) ? (CNT_MAX - 1'b1) : wr_cnt_q;
-  assign rd_cnt_d = (dn_ar_fire && !dn_rlast_fire) ? (rd_ovf ? CNT_MAX : rd_inc) :
-                    (!dn_ar_fire && dn_rlast_fire) ? ((rd_cnt_q != '0) ? rd_dec : '0) :
-                    (dn_ar_fire && dn_rlast_fire && rd_ovf) ? (CNT_MAX - 1'b1) : rd_cnt_q;
-  assign w_cnt_d  = (dn_aw_fire && !dn_wlast_fire) ? (w_ovf  ? CNT_MAX : w_inc) :
-                    (!dn_aw_fire && dn_wlast_fire) ? ((w_cnt_q  != '0) ? w_dec  : '0) :
-                    (dn_aw_fire && dn_wlast_fire && w_ovf)  ? (CNT_MAX - 1'b1) : w_cnt_q;
-
-  // ---- pass-through with close gating ----
-  always_comb begin
+  // ---- separate dn_req_o and up_resp_o pass-through comb blocks ----
+  always_comb begin : p_dn_req
     dn_req_o = '0;
     dn_req_o.aw       = aw_hold_q.aw;
     dn_req_o.aw_valid = aw_commit_q;
     dn_req_o.w        = up_req_i.w;
-    dn_req_o.w_valid  = up_req_i.w_valid && (w_cnt_q != '0);
+    dn_req_o.w_valid  = up_req_i.w_valid && !w_zero_q;
     dn_req_o.b_ready  = up_req_i.b_ready;
     dn_req_o.ar       = ar_hold_q.ar;
     dn_req_o.ar_valid = ar_commit_q;
     dn_req_o.r_ready  = up_req_i.r_ready;
+  end
 
+  always_comb begin : p_up_resp
     up_resp_o = '0;
-    up_resp_o.aw_ready = !close_i && !aw_commit_q && !overflow_q;
-    up_resp_o.ar_ready = !close_i && !ar_commit_q && !overflow_q;
-    up_resp_o.w_ready  = dn_resp_i.w_ready && (w_cnt_q != '0);
+    up_resp_o.aw_ready = up_aw_rdy_w;
+    up_resp_o.ar_ready = up_ar_rdy_w;
+    up_resp_o.w_ready  = dn_resp_i.w_ready && !w_zero_q;
     up_resp_o.b_valid  = dn_resp_i.b_valid;
     up_resp_o.b        = dn_resp_i.b;
     up_resp_o.r_valid  = dn_resp_i.r_valid;
     up_resp_o.r        = dn_resp_i.r;
   end
 
-  assign closed_o   = close_i && !aw_commit_q && !ar_commit_q && !overflow_q &&
-                      (wr_cnt_q == '0) && (rd_cnt_q == '0) && (w_cnt_q == '0);
-  assign inflight_o = aw_commit_q || ar_commit_q ||
-                      (wr_cnt_q != '0) || (rd_cnt_q != '0) || (w_cnt_q != '0);
+  wire cnts_zero  = wr_zero_q && rd_zero_q && w_zero_q;
+  wire gate_clear = !aw_commit_q && !ar_commit_q && !overflow_q;
+  assign closed_o   = close_i && gate_clear && cnts_zero;
+  assign inflight_o = aw_commit_q || ar_commit_q || !cnts_zero;
 
   // pragma translate_off
   initial begin
@@ -130,31 +117,95 @@ module g6lc_storamic_axi_gate #(
   end
   // pragma translate_on
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 isolated domains: AW/AR commit capture, 3 independent counters, overflow.
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_commit
     if (!rst_ni) begin
       aw_commit_q <= 1'b0; ar_commit_q <= 1'b0;
       aw_hold_q   <= '0;   ar_hold_q   <= '0;
-      wr_cnt_q    <= '0;   rd_cnt_q    <= '0;   w_cnt_q <= '0;
-      overflow_q  <= 1'b0;
     end else begin
-      // AW/AR capture-then-forward; up and dn accepts are mutually exclusive
-      // per channel because up_*_ready requires !commit_q while dn_*_fire
-      // requires commit_q.
       if (up_aw_accept) begin
         aw_commit_q <= 1'b1;
         aw_hold_q   <= up_req_i;
+      end else if (dn_aw_fire) begin
+        aw_commit_q <= 1'b0;
       end
-      if (dn_aw_fire) aw_commit_q <= 1'b0;
       if (up_ar_accept) begin
         ar_commit_q <= 1'b1;
         ar_hold_q   <= up_req_i;
+      end else if (dn_ar_fire) begin
+        ar_commit_q <= 1'b0;
       end
-      if (dn_ar_fire) ar_commit_q <= 1'b0;
-
-      wr_cnt_q <= wr_cnt_d;
-      rd_cnt_q <= rd_cnt_d;
-      w_cnt_q  <= w_cnt_d;
-      if (wr_ovf || rd_ovf || w_ovf) overflow_q <= 1'b1;
     end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_cnt
+    if (!rst_ni) begin
+      wr_cnt_q <= '0; wr_zero_q <= 1'b1; wr_max_q <= 1'b0;
+    end else unique case ({dn_aw_fire, dn_b_fire})
+      2'b10: if (!wr_max_q) begin
+        wr_cnt_q <= wr_cnt_q + CNT_ONE;
+        wr_zero_q <= 1'b0;
+        wr_max_q <= (wr_cnt_q == CNT_MAXM1);
+      end
+      2'b01: if (!wr_zero_q) begin
+        wr_cnt_q <= wr_cnt_q - CNT_ONE;
+        wr_zero_q <= (wr_cnt_q == CNT_ONE);
+        wr_max_q <= 1'b0;
+      end
+      2'b11: if (wr_max_q) begin
+        wr_cnt_q <= CNT_MAXM1;
+        wr_max_q <= 1'b0;
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_cnt
+    if (!rst_ni) begin
+      rd_cnt_q <= '0; rd_zero_q <= 1'b1; rd_max_q <= 1'b0;
+    end else unique case ({dn_ar_fire, dn_rlast_fire})
+      2'b10: if (!rd_max_q) begin
+        rd_cnt_q <= rd_cnt_q + CNT_ONE;
+        rd_zero_q <= 1'b0;
+        rd_max_q <= (rd_cnt_q == CNT_MAXM1);
+      end
+      2'b01: if (!rd_zero_q) begin
+        rd_cnt_q <= rd_cnt_q - CNT_ONE;
+        rd_zero_q <= (rd_cnt_q == CNT_ONE);
+        rd_max_q <= 1'b0;
+      end
+      2'b11: if (rd_max_q) begin
+        rd_cnt_q <= CNT_MAXM1;
+        rd_max_q <= 1'b0;
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_w_cnt
+    if (!rst_ni) begin
+      w_cnt_q <= '0; w_zero_q <= 1'b1; w_max_q <= 1'b0;
+    end else unique case ({dn_aw_fire, dn_wlast_fire})
+      2'b10: if (!w_max_q) begin
+        w_cnt_q <= w_cnt_q + CNT_ONE;
+        w_zero_q <= 1'b0;
+        w_max_q <= (w_cnt_q == CNT_MAXM1);
+      end
+      2'b01: if (!w_zero_q) begin
+        w_cnt_q <= w_cnt_q - CNT_ONE;
+        w_zero_q <= (w_cnt_q == CNT_ONE);
+        w_max_q <= 1'b0;
+      end
+      2'b11: if (w_max_q) begin
+        w_cnt_q <= CNT_MAXM1;
+        w_max_q <= 1'b0;
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ovf
+    if (!rst_ni) overflow_q <= 1'b0;
+    else if (wr_ovf || rd_ovf || w_ovf) overflow_q <= 1'b1;
   end
 endmodule

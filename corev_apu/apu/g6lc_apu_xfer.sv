@@ -135,6 +135,10 @@ module g6lc_apu_xfer
     apu_cfg_t d;
     d = c;
     d.VenusEn          = 1'b0;
+    // The internal DMA legs own neither a shader engine nor a display.
+    d.OrderedQuadsEn   = 1'b0;
+    d.FeatureEdid      = 1'b0;
+    d.NumScanouts      = unsigned'(0);
     d.FeatureVirgl     = 1'b0;
     d.NumCapsets       = unsigned'(0);
     d.DmaReadEn        = 1'b1;

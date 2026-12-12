@@ -103,6 +103,12 @@ int main(int argc, char** argv) {
         while (!top->done_o) {
             tick(top);
             total_cycles += 1;
+            if (top->tile_error_o) {
+                std::fprintf(stderr, "Tile resolve mismatch: test=%u repeat=%d\n",
+                             top->out_test_id_o, rep);
+                delete top;
+                return 1;
+            }
             if (rep == 0 && top->out_valid_o) {
                 uint8_t sg = static_cast<uint8_t>((top->out_meta_o >> 16) & 0xFFU);
                 if (sg < 32) {
@@ -112,6 +118,14 @@ int main(int argc, char** argv) {
                 }
                 test_fnv.push_back(top->out_fnv64_o);
             }
+        }
+        if (!top->run_cnt_o || top->mismatch_cnt_o ||
+            top->live_rtl_pass_o != top->live_rtl_checks_o) {
+            std::fprintf(stderr, "Failed sweep %d: run=%u mismatch=%u live=%u/%u\n",
+                         rep, top->run_cnt_o, top->mismatch_cnt_o,
+                         top->live_rtl_pass_o, top->live_rtl_checks_o);
+            delete top;
+            return 1;
         }
     }
     auto t1 = std::chrono::steady_clock::now();

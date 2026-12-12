@@ -1,0 +1,8 @@
+# hyp8 linux driver probe
+# source stream: .devin-tmp/evidence/hyp8-netwitness-bootplat-v7-rng5b/uart-stream.txt (3377 bytes)
+# decisive markers: xhci_probe=False xhci_roothub=False usb_hub=False pci_host=False crng_init=True
+LINUXPROBE_BEGIN
+[    0.000000] random: crng init done
+[    0.000000] Machine model: GSys LibreCore hyp8 simulation
+[    0.000000] printk: bootconsole [sbi0] enabled
+LINUXPROBE_END

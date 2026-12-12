@@ -48,7 +48,8 @@ module g6lc_apu_shmod
   // G3a-i: function table bound (OpFunction bodies beyond the entry)
   // and the param-index table bound per function
   parameter int unsigned MaxFuncs      = 16,
-  parameter int unsigned MaxParams     = 8
+  parameter int unsigned MaxParams     = 8,
+  parameter bit          OrderedQuadsEn = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -214,6 +215,10 @@ module g6lc_apu_shmod
     logic        fn_head_q, is_par_q;
     // G3a-i: FS late-Z flags for the entry record
     logic        fs_late_q, fs_fdepth_q;
+    typedef enum logic [3:0] { IlOff, IlCap, IlExt, IlMode, IlBody,
+                               IlHeld, IlReleased, IlReturn, IlDone } il_e;
+    il_e il_q, il_d;
+    logic il_bad;
     // TP5: VS vertex-cache purity — a module is reuse-unsafe when it can
     // produce a global memory side-effect a cache hit would skip.  An
     // OpImageWrite (99) or any atomic (227..242; a VS has no workgroup
@@ -340,8 +345,8 @@ module g6lc_apu_shmod
         16'd350,16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,
         16'd358,16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd365,
         16'd366,16'd400,16'd401,16'd402,16'd4416,16'd4431,16'd4450,16'd4451,
-        16'd4452,16'd4453,16'd4454,16'd4455,16'd5110,16'd5111,16'd5364,
-        16'd5365,16'd5380,16'd5381,16'd5630,16'd5631:
+        16'd4452,16'd4453,16'd4454,16'd4455,16'd5110,16'd5111,16'd5380,
+        16'd5381,16'd5630,16'd5631:
         // GEN-END
           is_accepted = 1'b1;
         default: is_accepted = 1'b0;
@@ -1019,7 +1024,7 @@ module g6lc_apu_shmod
             // word3 pad carries the G3a-i FS flags: [27] fs_late
             // (FragDepth write or kill/demote → rast runs late-Z),
             // [26] fs_fdepth (builtin 22 declared → slot-8 word0 live)
-            en_wdata = {em_q, fs_late_q, fs_fdepth_q, 10'h0, slab_q,
+            en_wdata = {em_q, fs_late_q, fs_fdepth_q, il_q == IlDone, 9'h0, slab_q,
                         out_mask_q, in_mask_q, scratch_q,
                         8'(n_init_q), ent_lz, ent_ly, ent_lx,
                         n_regs_q, entry_off_q};
@@ -1363,6 +1368,49 @@ module g6lc_apu_shmod
     wire wg_spec_bad_w = wg_xy_gt256_w || (wg_xy_prod_w > 18'd256) || (wg_xyz_prod_w > 18'd256);
 
     wire cap_ok_w = g6lc_apu_sh_op_lut_pkg::f_sh_lut_cap_ok(ops_q[0]);
+    // Only a single, straight-line entry block can be serialized without
+    // requiring dynamic region matching or changing subgroup participation.
+    wire il_ext = wc_q == 10 && {ops_q[8], ops_q[7], ops_q[6], ops_q[5],
+                  ops_q[4], ops_q[3], ops_q[2], ops_q[1], ops_q[0]} ==
+                  288'h0000006b_636f6c72_65746e69_5f726564_6168735f_746e656d_67617266_5f545845_5f565053;
+    always_comb begin
+      il_d = il_q;
+      il_bad = 1'b0;
+      if (OrderedQuadsEn && il_q != IlOff) begin
+        il_bad = (il_q == IlDone) || (il_q == IlReturn && opc_q != 56) ||
+                 (opc_q >= 333 && opc_q <= 366);
+        case (opc_q)
+          10: if (il_ext) begin
+            il_bad |= il_q != IlCap;
+            il_d = IlExt;
+          end
+          54: il_bad |= il_q != IlMode || fn_cnt_q != 0 ||
+                       ops_q[1] != {16'h0, ent_fn_q};
+          248: begin
+            il_bad |= il_q != IlMode || !in_func_q || wc_q != 2;
+            il_d = IlBody;
+          end
+          5364: begin
+            il_bad |= il_q != IlBody || wc_q != 1;
+            il_d = IlHeld;
+          end
+          5365: begin
+            il_bad |= il_q != IlHeld || wc_q != 1;
+            il_d = IlReleased;
+          end
+          253: begin
+            il_bad |= il_q != IlReleased || wc_q != 1;
+            il_d = IlReturn;
+          end
+          56: begin
+            il_bad |= il_q != IlReturn || wc_q != 1;
+            il_d = IlDone;
+          end
+          57,224,246,247,249,250,251,252,254,255,4416,4431,5110,5111: il_bad = 1'b1;
+          default: ;
+        endcase
+      end
+    end
 
     // Low-FO4 combinational constant-row builders (zero module-scope `integer t`,
     // zero dynamic 32*t multiplies inside always_ff!)
@@ -1402,7 +1450,7 @@ module g6lc_apu_shmod
         ent_fn_q <= '0; fn_at_q <= '0; fn_id_q <= '0;
         fn_cnt_q <= '0; fn_par_q <= '0; fn_pb_q <= '0;
         fn_head_q <= 1'b0; is_par_q <= 1'b0;
-        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0;
+        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; il_q <= IlOff;
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
         cl_n_q <= '0;
         md_n_q <= '0; br_n_q <= '0; mp_q <= 1'b0; lp_n_q <= '0;
@@ -1468,7 +1516,7 @@ module g6lc_apu_shmod
               em_q <= APU_SH_EM_GLCOMPUTE;
               ent_fn_q <= '0; fn_cnt_q <= '0; fn_par_q <= '0;
               fn_pb_q <= '0; fn_head_q <= 1'b0; is_par_q <= 1'b0;
-              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0;
+              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; il_q <= IlOff;
               vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
               cl_n_q <= '0;
               in_mask_q <= '0; out_mask_q <= '0; sbi_q <= 1'b0;
@@ -1516,6 +1564,9 @@ module g6lc_apu_shmod
               end else if (in_func_q) begin
                 fl_code_q <= APU_SH_FAULT_WORDS;
                 fl_word_q <= nw_q - 1; fail_q <= 1'b1; st_q <= S_DONE;
+              end else if (il_q != IlOff && il_q != IlDone) begin
+                fl_code_q <= APU_SH_FAULT_EXECMODE; fl_opc_q <= 16;
+                fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
               end else if (br_n_q != 0) begin
                 ph_q <= '0; st_q <= S_BRC;
               end else st_q <= S_ENT;
@@ -1532,7 +1583,9 @@ module g6lc_apu_shmod
               fl_code_q <= APU_SH_FAULT_WORDS;
               fl_opc_q <= pr_rdata[15:0]; fl_word_q <= at_q;
               fail_q <= 1'b1; st_q <= S_DONE;
-            end else if (!is_accepted(pr_rdata[15:0])) begin
+            end else if (!is_accepted(pr_rdata[15:0]) &&
+                         !(OrderedQuadsEn && il_q != IlOff &&
+                           (pr_rdata[15:0] == 5364 || pr_rdata[15:0] == 5365))) begin
               fl_code_q <= APU_SH_FAULT_OPCODE;
               fl_opc_q <= pr_rdata[15:0]; fl_word_q <= at_q;
               fail_q <= 1'b1; st_q <= S_DONE;
@@ -1564,7 +1617,11 @@ module g6lc_apu_shmod
             end else i_q <= i_q + 1;
           end
           S_OP: begin
-            unique case (opc_q)
+            il_q <= il_d;
+            if (il_bad) begin
+              fl_code_q <= APU_SH_FAULT_EXECMODE; fl_opc_q <= opc_q;
+              fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+            end else unique case (opc_q)
               0,3,5,6,7,8: begin
                 at_q <= at_q + wc_q; st_q <= S_IW;
               end
@@ -1586,7 +1643,11 @@ module g6lc_apu_shmod
                 // Uniform/StorageTexelBuffer (5304/5305) arrays are all
                 // admitted.  InputAttachment (5303) and the NonUniform
                 // variants (5306-5312) stay refused.
-                if (!cap_ok_w) begin
+                if (OrderedQuadsEn && ops_q[0] == 5378 && wc_q == 2 &&
+                    !entry_seen_q && il_q == IlOff) begin
+                  il_q <= IlCap;
+                  at_q <= at_q + wc_q; st_q <= S_IW;
+                end else if (!cap_ok_w) begin
                   fl_code_q <= APU_SH_FAULT_CAP; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
@@ -1628,13 +1689,16 @@ module g6lc_apu_shmod
                 // Fragment (OriginUpperLeft/Depth*), Tessellation (Spacing*/
                 // VertexOrder*/PointMode/Triangles/Quads/Isolines/OutputVertices),
                 // and Geometry (Invocations/Input*/Output*) execution modes
-                if (ops_q[1] <= 32'd5 || ops_q[1] == 32'd7 || ops_q[1] == 32'd10 ||
+                if (OrderedQuadsEn && il_q == IlExt && em_q == APU_SH_EM_FRAGMENT &&
+                    wc_q == 3 && ops_q[0] == {16'h0, ent_fn_q} && ops_q[1] == 5366) begin
+                  il_q <= IlMode;
+                  at_q <= at_q + wc_q; st_q <= S_IW;
+                end else if (ops_q[1] <= 32'd5 || ops_q[1] == 32'd7 || ops_q[1] == 32'd10 ||
                     ops_q[1] == 32'd12 || ops_q[1] == 32'd14 ||
                     ops_q[1] == 32'd15 || ops_q[1] == 32'd16 ||
                     (ops_q[1] >= 32'd19 && ops_q[1] <= 32'd29) ||
                     ops_q[1] == 32'd4421 || ops_q[1] == 32'd5088 ||
                     ops_q[1] == 32'd5089 || ops_q[1] == 32'd5289 ||
-                    (ops_q[1] >= 32'd5366 && ops_q[1] <= 32'd5371) ||
                     ops_q[1] == 32'd6023) begin
                   at_q <= at_q + wc_q; st_q <= S_IW;
                 end else if (ops_q[1] != 17) begin
@@ -2787,6 +2851,7 @@ module g6lc_apu_shmod
             done_pl_o.entry.out_mask <= out_mask_q;
             done_pl_o.entry.fs_late <= fs_late_q;
             done_pl_o.entry.fs_fdepth <= fs_fdepth_q;
+            done_pl_o.entry.fs_ordered <= il_q == IlDone;
             // TP5: reuse-unsafe iff an unconditional side-effect opcode
             // was seen, or both an OpStore and an SBUF variable exist
             done_pl_o.entry.vs_sidefx <=

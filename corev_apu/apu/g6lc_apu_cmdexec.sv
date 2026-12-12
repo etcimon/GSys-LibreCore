@@ -463,6 +463,7 @@ module g6lc_apu_cmdexec
     logic [15:0]         sm_chk_q, sm_nw_q;
     logic                sm_ok_q, sm_busy_q;
     logic [2:0]          sm_rslot_q;
+    logic                sm_ordered_q;
     logic [7:0]          sm_flt_q;
     state_e              sm_ret_q, unp_ret_q;
     // pin bookkeeping: every issued work pushes the record's pin
@@ -1544,6 +1545,7 @@ module g6lc_apu_cmdexec
         sm_ok_q     <= 1'b0;
         sm_busy_q   <= 1'b0;
         sm_rslot_q  <= '0;
+        sm_ordered_q <= 1'b0;
         sm_flt_q    <= '0;
         sm_ret_q    <= StIdle;
         unp_ret_q   <= StIdle;
@@ -2839,6 +2841,8 @@ module g6lc_apu_cmdexec
 `endif
 // pragma translate_on
               rd_q.fs_slot      <= rs_slot_q;
+              // LOOKUP and FILL both return the pinned module's entry.
+              rd_q.fs_ordered   <= sm_ordered_q;
               rec_pin_q[7:4]    <= {1'b1, rs_slot_q};
               state_q           <= StDsLayReq;
             end
@@ -2943,6 +2947,7 @@ module g6lc_apu_cmdexec
             sm_ok_q    <= sm_cpl_pl_i.ok;
             sm_busy_q  <= sm_cpl_pl_i.busy;
             sm_rslot_q <= sm_cpl_pl_i.slot;
+            sm_ordered_q <= sm_cpl_pl_i.entry.fs_ordered;
             sm_flt_q   <= sm_cpl_pl_i.fault.code;
             state_q    <= sm_ret_q;
 // pragma translate_off

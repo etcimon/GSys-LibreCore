@@ -163,6 +163,8 @@ class TransferExecutor:
                 runtimes[index] = runtime
                 owners.update(runtime.owners)
                 size += op.size
+                if isinstance(op, DrawExec):
+                    size += runtime.quad_bytes
                 if size > self.max_bytes - self.reserved_bytes:
                     raise MemoryError('aggregate compute/transfer byte budget exhausted')
                 continue

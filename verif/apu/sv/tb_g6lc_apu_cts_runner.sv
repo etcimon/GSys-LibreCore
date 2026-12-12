@@ -41,6 +41,7 @@ module tb_g6lc_apu_cts_runner (
   output logic [31:0] mismatch_cnt_o,
   output logic [31:0] live_rtl_checks_o,
   output logic [31:0] live_rtl_pass_o,
+  output logic        tile_error_o,
   output logic [31:0] ns_cnt_o,
   output logic [31:0] gap_cnt_o,
   output logic [31:0] cycles_o
@@ -125,7 +126,9 @@ module tb_g6lc_apu_cts_runner (
 
   // 3) Live g6lc_apu_sh_op_lut_pkg capability LUT check (Shader=1, Int64=11, Float64=10, GroupNonUniform=61)
   wire live_lut_ok_w = f_sh_lut_cap_ok(32'd1) && f_sh_lut_cap_ok(32'd10) &&
-                       f_sh_lut_cap_ok(32'd11) && f_sh_lut_cap_ok(32'd61);
+                       f_sh_lut_cap_ok(32'd11) && f_sh_lut_cap_ok(32'd61) &&
+                       !f_sh_lut_cap_ok(32'd5363) && !f_sh_lut_cap_ok(32'd5378) &&
+                       !f_sh_lut_accept(16'd5364) && !f_sh_lut_accept(16'd5365);
 
   // 4) Live g6lc_apu_doneq: verify multi-source zero-drop completion FIFO on sync/fence tests
   wire        dq_push_w = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_SYNC_FENCE);
@@ -216,8 +219,8 @@ module tb_g6lc_apu_cts_runner (
     .px_we_i       (1'b1),
     .px_mrt_i      (3'd0),
     .px_is_depth_i (1'b0),
-    .px_x_i        (arg0_w[3:0]),
-    .px_y_i        (arg0_w[7:4]),
+    .px_x_i        ({3'b0,arg0_w[0]}),
+    .px_y_i        ({3'b0,arg0_w[4]}),
     .vrs_rate_i    (arg3_w[1:0]),
     .px_wdata_i    (ew7),
     .px_rdata_o    (tb_rdata_w),
@@ -231,15 +234,43 @@ module tb_g6lc_apu_cts_runner (
     .fsi_granted_o (tb_fsi_gnt_w),
     .res_en_i      (tb_is_rpq_w),
     .res_mrt_i     (3'd0),
-    .res_qx_i      (arg0_w[2:0]),
-    .res_qy_i      (arg0_w[5:3]),
+    .res_qx_i      (3'd0),
+    .res_qy_i      (3'd0),
     .res_valid_o   (tb_res_v_w),
     .res_rgba_o    (tb_res_rgba_w),
     .tile_dirty_o  (tb_dirty_w)
   );
-  // Verify STORE_OP_DONT_CARE elision, unlocked FSI grant, and live 4-bank 2x2 MSAA box resolve
-  wire live_tile_ok_w = tb_fsi_gnt_w && (!tb_dc_wr_w || !tb_dirty_w) &&
-                        (!tb_res_v_w || (tb_res_rgba_w == tb_res_rgba_w));
+  // Exercise a single quad repeatedly, including partial writes. Resolve
+  // observes the pre-edge pixels even on a concurrent clear. The driver
+  // checks the registered response on every tick, including the final one.
+  logic [31:0] quad_q [4];
+  logic [31:0] expected_q;
+  logic pending_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      quad_q <= '{default:'0};
+      pending_q <= 1'b0;
+      expected_q <= '0;
+    end else begin
+      pending_q <= tb_is_rpq_w;
+      for (int i = 0; i < 4; i++) begin
+        if (tb_clr_w) quad_q[i] <= arg1_w;
+        else if (tb_is_dsb_w && (arg3_w[0] || i[0] == arg0_w[0]) &&
+                 (arg3_w[1] || i[1] == arg0_w[4])) quad_q[i] <= ew7;
+      end
+      if (tb_is_rpq_w) begin
+        for (int c = 0; c < 4; c++) begin
+          int unsigned total;
+          total = 2;
+          for (int i = 0; i < 4; i++) total += int'(quad_q[i][8*c +: 8]);
+          expected_q[8*c +: 8] <= 8'(total / 4);
+        end
+      end
+    end
+  end
+  assign tile_error_o = (tb_res_v_w != pending_q) ||
+                        (pending_q && tb_res_rgba_w != expected_q);
+  wire live_tile_ok_w = tb_fsi_gnt_w && (!tb_dc_wr_w || !tb_dirty_w);
 
   // 7) Live g6lc_apu_tex_unit instance (quad-parallel 16x aniso + 4x BC1-BC7 cache)
   wire        tx_req_rdy_w, tx_rsp_v_w, tx_rsp_fp16_w, tx_fill_req_v_w;
@@ -273,7 +304,14 @@ module tb_g6lc_apu_cts_runner (
   wire live_tex_ok_w = live_bc_ok_w && (!tx_rsp_v_w || (tx_rsp_rgba_w[0][0][15:8] == 8'h00));
 
   // 8) Live generated Venus profile/format & SKU legality checks (g6lc_apu_vn_pkg + g6lc_apu_sku_pkg)
-  wire live_vn_sku_ok_w = apu_sku_legal(ApuSkuFpga128M) && apu_sku_legal(ApuSkuCs2_4G) &&
+  wire live_vn_sku_ok_w = f_vn_fmt_props(32'd37) != '0 &&
+                          f_vn_usage_ok(37, 0, 32'h1f) &&
+                          f_vn_usage_ok(37, 1, 3) && !f_vn_usage_ok(37, 1, 7) &&
+                          !f_vn_usage_ok(37, 2, 1) && !f_vn_usage_ok(37, 0, 0) &&
+                          !f_vn_usage_ok(293, 0, 1) && !f_vn_usage_ok(37, 0, 32'h80000001) &&
+                          f_vn_fmt_props(32'd293) == '0 &&
+                          f_vn_fmt_props({24'hffffff,arg0_w[7:0]}) == '0 &&
+                          apu_sku_legal(ApuSkuFpga128M) && apu_sku_legal(ApuSkuCs2_4G) &&
                           (APU_VN_PROFILE_WORDS > 0) && (APU_VN_IMG_IS_BC != 64'h0);
 
   wire live_rtl_hit_w = (ek_w == EK_VK_TEX_SAMPLE_BC) || (ek_w == EK_VK_SUBGROUP_RECONV) ||
@@ -356,7 +394,7 @@ module tb_g6lc_apu_cts_runner (
             else         mis_q   <= mis_q   + 32'd1;
             if (status_w == ST_TRUTHFUL_NOT_SUPP) ns_q  <= ns_q  + 32'd1;
             if (status_w == ST_IMPL_GAP_GUIDED)   gap_q <= gap_q + 32'd1;
-            if (live_rtl_hit_w) begin
+            if (live_rtl_hit_w && status_w != ST_TRUTHFUL_NOT_SUPP) begin
               rtl_chk_q <= rtl_chk_q + 32'd1;
               if (live_rtl_ok_w) rtl_ok_q <= rtl_ok_q + 32'd1;
             end

@@ -38,7 +38,7 @@ module g6lc_apu_tile_buf #(
   // Pixel read/write port inside current 16x16 tile
   input  logic            px_valid_i,
   input  logic            px_we_i,
-  input  logic [2:0]      px_mrt_i,        // 0..TileMrts-1 (7 = depth/stencil)
+  input  logic [2:0]      px_mrt_i,        // 0..TileMrts-1; depth uses px_is_depth_i
   input  logic            px_is_depth_i,
   input  logic [3:0]      px_x_i,          // 0..15 inside tile
   input  logic [3:0]      px_y_i,          // 0..15 inside tile
@@ -96,7 +96,7 @@ module g6lc_apu_tile_buf #(
 
     // 4x4 HiZ per-quad max-Z tracker (16 quads per 16x16 tile)
     logic [31:0]    hiz_max_q [16];
-    logic [15:0]    hiz_valid_q;
+    wire [15:0]     hiz_full;
 
     // H-PT3: 16x16-bit banked FSI lock table (<= 6.5 FO4!)
     logic [15:0] fsi_lock_q [16];
@@ -112,9 +112,15 @@ module g6lc_apu_tile_buf #(
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] mrt_sel =
         (int'(px_mrt_i) < TileMrts) ? px_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
 
-    assign hiz_reject_o  = hiz_valid_q[hiz_quad_i] &&
-                           !hiz_z_min_i[31] && !hiz_max_q[hiz_quad_i][31] &&
-                           (hiz_z_min_i[30:0] > hiz_max_q[hiz_quad_i][30:0]);
+    // Positive finite D32 values sort as unsigned words. A non-comparable
+    // stored value disables rejection rather than risking a visible fragment.
+    function automatic logic ordered_z(input logic [31:0] z);
+      return !z[31] && z[30:23] != 8'hff;
+    endfunction
+    assign hiz_reject_o = ordered_z(hiz_z_min_i) &&
+                          (hiz_z_min_i > hiz_max_q[hiz_quad_i]) &&
+                          (hiz_full[hiz_quad_i] ||
+                           (ordered_z(clr_d_q) && hiz_z_min_i > clr_d_q));
     assign px_rdata_o    = rdata_q;
     assign px_rvalid_o   = rvalid_q;
     assign tile_dirty_o  = dirty_q && !dont_care_wr_i;
@@ -160,14 +166,22 @@ module g6lc_apu_tile_buf #(
       end
     end
 
-    // H-PT2: 16 parallel 4x4 HiZ quad trackers
+    // Track only explicit writes. Until all 16 pixels have been written,
+    // the implicit clear value also contributes to the conservative bound.
+    // Overwriting an old maximum with a nearer value can only lose culls.
     for (genvar q = 0; q < 16; q++) begin : g_hiz
+      wire [15:0] covered;
+      for (genvar row = 0; row < 4; row++) begin : g_row
+        localparam int Base = (q / 4) * 64 + row * 16 + (q % 4) * 4;
+        assign covered[row*4 +: 4] = d_init_q[Base +: 4];
+      end
+      assign hiz_full[q] = &covered;
       wire q_hit   = dep_we && (pquad == 4'(q));
-      wire q_raise = q_hit && (!hiz_valid_q[q] || px_wdata_i[30:0] > hiz_max_q[q][30:0]);
+      wire [31:0] bound = ordered_z(px_wdata_i) ? px_wdata_i : 32'hffff_ffff;
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)           begin hiz_max_q[q] <= 32'h3F80_0000; hiz_valid_q[q] <= 1'b0; end
-        else if (tile_clear_i) begin hiz_max_q[q] <= clear_depth_i; hiz_valid_q[q] <= 1'b1; end
-        else if (q_raise)      begin hiz_max_q[q] <= px_wdata_i;    hiz_valid_q[q] <= 1'b1; end
+        if (!rst_ni)           hiz_max_q[q] <= '0;
+        else if (tile_clear_i) hiz_max_q[q] <= '0;
+        else if (q_hit && bound > hiz_max_q[q]) hiz_max_q[q] <= bound;
       end
     end
 
@@ -222,7 +236,7 @@ module g6lc_apu_tile_buf #(
     logic        res_v_q;
     logic [31:0] res_rgba_q;
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] rmrt_sel =
-        (res_mrt_i < TileMrts[2:0]) ? res_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
+        (int'(res_mrt_i) < TileMrts) ? res_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
     wire [5:0]   rq_addr = {res_qy_i, res_qx_i};
     wire [31:0]  rs0_w   = c_init_q[rmrt_sel][0][rq_addr] ? color_mem[rmrt_sel][0][rq_addr] : clr_c_q;
     wire [31:0]  rs1_w   = c_init_q[rmrt_sel][1][rq_addr] ? color_mem[rmrt_sel][1][rq_addr] : clr_c_q;

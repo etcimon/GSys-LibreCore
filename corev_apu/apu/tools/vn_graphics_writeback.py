@@ -17,6 +17,13 @@ from vn_graphics_raster import MAX_FRAGMENTS
 
 WRITE_QUANTUM = 4096            # fragment writes per cooperative turn
 
+# Device format -> logical channel for each stored byte. R32_UINT has
+# one mask bit for the whole word. BGRA's permutation is its own inverse.
+LOGIC_CHANNELS = {
+    0: (0,), 1: (0, 1), 2: (0, 1, 2, 3), 4: (2, 1, 0, 3),
+    10: (0, 0, 0, 0), 15: (0, 1, 2, 3),
+}
+
 
 def _depth_pass(op, frag, stored):
     """VkCompareOp depth test: fragment passes when frag <op> stored."""
@@ -87,11 +94,11 @@ def _blend_op(op, a, b):
 
 
 def _lop(op, s, d):
-    """VkLogicOp `op` (CLEAR..SET, 0..14) on the UNORM8 src/dst bytes —
+    """VkLogicOp `op` (CLEAR..SET, 0..15) on encoded src/dst bytes —
     the 16-case table mirrors the RTL rast.sv f_lop exactly."""
     return ((0x00, s & d, s & (~d & 0xFF), s, (~s & 0xFF) & d,
              d, s ^ d, s | d, (~(s | d)) & 0xFF, (~(s ^ d)) & 0xFF,
-             (~d) & 0xFF, s | (~d & 0xFF), (~s & 0xFF) | d,
+             (~d) & 0xFF, s | (~d & 0xFF), ~s & 0xFF, (~s & 0xFF) | d,
              (~(s & d)) & 0xFF, 0xFF)[op])
 
 
@@ -175,15 +182,11 @@ class Writeback:
     `write_mask` is the standalone colourWriteMask gate applied when no
     blend is present (`blend is None`): a 4-bit mask (VkColorComponentFlag
     R=1,G=2,B=4,A=8) where a clear bit keeps the stored dst byte for that
-    logical channel.  Bounded to the same UNORM8 four-component outputs
-    (device fmt 2 / fmt 4) as blend so the byte merge reuses `cmap`;
+    logical channel. Partial masks require a LOGIC_CHANNELS entry;
     `15` keeps the unmasked write-through fast path with no dst read.
 
-    `logic_op` is an optional VkLogicOp code (0..14 CLEAR..SET) replacing
-    the colour result when set: per-channel `f_lop` on the UNORM8 src/dst
-    byte encodings via `cmap`, bounded to the same device fmt 2 / fmt 4
-    outputs.  It takes precedence over `blend`/`write_mask` upstream
-    (blendEnable is enforced 0), matching the RTL logicOp oracle."""
+    `logic_op` is an optional VkLogicOp code (0..15 CLEAR..SET) applied
+    to encoded bytes instead of blending, before the channel mask."""
     inputs: bytes
     colors: bytes
     count: int
@@ -314,31 +317,15 @@ class WritebackRuntime:
         self.blend = None
         if operation.blend is not None:
             self.blend = _parse_blend(operation.blend, operation.fmt)
-        # standalone colourWriteMask (blendEnable=0): a clear mask bit keeps
-        # the stored dst byte for that logical channel.  The byte merge
-        # needs the UNORM8 component map, so it is bounded to the same
-        # device fmt 2 / fmt 4 outputs as blend; 15 keeps the fast path.
+        self.cmap = LOGIC_CHANNELS.get(operation.fmt)
         self.wmask = operation.write_mask
-        if (self.blend is None and self.wmask != 15 and
-                operation.fmt not in (2, 4)):
+        if self.blend is None and self.wmask != 15 and self.cmap is None:
             raise ValueError('writeback write-mask format exceeds profile')
-        # bounded logicOp: the f_lop byte table needs the UNORM8 component
-        # map, so it is bounded to the same device fmt 2 / fmt 4 outputs.
         self.logic_op = operation.logic_op
         if self.logic_op is not None and (
                 type(self.logic_op) is not int or
-                not 0 <= self.logic_op <= 14 or
-                operation.fmt not in (2, 4)):
+                not 0 <= self.logic_op <= 15 or self.cmap is None):
             raise ValueError('writeback logicOp exceeds native profile')
-        # component c -> texel byte position (BGRA swaps comps 0/2),
-        # mirroring img_clear_texel's `cj` selection; shared by the blend
-        # dst decode and the standalone mask merge.
-        self.cmap = None
-        if operation.fmt in (2, 4):
-            at = self.executor.execution.model.img_fmt_tables()[3][
-                operation.fmt]
-            self.cmap = tuple(2 - c if (at & 0x40 and c < 3) else c
-                              for c in range(4))
         # bounded depth-bounds window: (minDepthBounds, maxDepthBounds)
         # fp32 pair; a covered fragment outside [min, max] is dropped.
         self.bounds = None
@@ -382,20 +369,16 @@ class WritebackRuntime:
             if not xbpp:
                 raise ValueError('writeback extra format has no bytes-per-pixel')
             xtblend = xblends[xi] if xi < len(xblends) else None
-            if (xtblend is None and xwmask != 15 and xfmt not in (2, 4)):
+            xcmap = LOGIC_CHANNELS.get(xfmt)
+            if xtblend is None and xwmask != 15 and xcmap is None:
                 raise ValueError('writeback extra write-mask format exceeds profile')
-            if (self.logic_op is not None and xfmt not in (2, 4)):
+            if self.logic_op is not None and xcmap is None:
                 raise ValueError('writeback extra logicOp format exceeds profile')
             if xtblend is not None and xfmt not in (2, 4):
                 raise ValueError('writeback extra blend format exceeds profile')
             xspan = ((operation.height - 1) * xpitch +
                      operation.width * xbpp)
             xbase = executor._extent(context, xowner, xoffset, xspan)
-            xcmap = None
-            if xfmt in (2, 4):
-                at = model.img_fmt_tables()[3][xfmt]
-                xcmap = tuple(2 - c if (at & 0x40 and c < 3) else c
-                              for c in range(4))
             self.targets.append((xbase, xpitch, xbpp, xfmt, xloc * 16,
                                  xcmap, xwmask, xtblend))
             self.owners[id(xowner)] = xowner
@@ -508,16 +491,13 @@ class WritebackRuntime:
                     words = struct.unpack_from('<4I', op.colors,
                                                i + tloff)
                     caddr = tbase + py * tpitch + px * tbpp
-                    if self.logic_op is not None:
-                        self._logic_write(memory, caddr, words,
-                                          tcmap, twmask)
-                    elif tblend is not None:
+                    if self.logic_op is None and tblend is not None:
                         self._blend_write(memory, caddr, words,
                                           tblend, tcmap)
                     else:
                         texel = vn_golden.img_clear_texel(
                             self.executor.execution.model, tfmt, words)
-                        if twmask != 15:
+                        if self.logic_op is not None or twmask != 15:
                             dst = memory.read(caddr, tbpp)
                             texel = self._mask_merge(texel, dst,
                                                      tcmap, twmask)
@@ -568,30 +548,14 @@ class WritebackRuntime:
         memory.write(caddr, bytes(out))
 
     def _mask_merge(self, texel, dst, cmap, wmask):
-        """Standalone colourWriteMask merge for one covered fragment.
-        `texel` is the packed src output of img_clear_texel and `dst` the
-        stored bpp-byte texel; a clear mask bit keeps the dst byte at the
-        logical channel's cmap position (BGRA-aware)."""
+        """Apply logic to encoded bytes, preserving masked destination channels."""
         out = bytearray(texel)
-        for c in range(4):
+        for p, c in enumerate(cmap):
             if not (wmask >> c) & 1:
-                out[cmap[c]] = dst[cmap[c]]
-        return bytes(out)
-
-    def _logic_write(self, memory, caddr, words, cmap, wmask):
-        """Bounded logicOp for one covered fragment: per-channel f_lop on
-        the UNORM8 src/dst byte encodings (cmap handles BGRA), with the
-        standalone writeMask gating each channel's dst byte."""
-        dst = memory.read(caddr, 4)
-        out = bytearray(4)
-        for c in range(4):
-            p = cmap[c]
-            if (wmask >> c) & 1:
-                out[p] = _lop(self.logic_op,
-                              vn_golden.cl_f32_u8(words[c]), dst[p])
-            else:
                 out[p] = dst[p]
-        memory.write(caddr, bytes(out))
+            elif self.logic_op is not None:
+                out[p] = _lop(self.logic_op, texel[p], dst[p])
+        return bytes(out)
 
     @property
     def memory(self):

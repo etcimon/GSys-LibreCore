@@ -41,7 +41,13 @@ module g6lc_apu_apmem
   // TP5 vertex reuse: post-transform cache record slots served from a
   // second on-chip window (isvtx_w) parallel to the R3 record carve.
   // 0 = no vertex-cache SRAM (bit-identical to pre-TP5).
-  parameter int unsigned VtxCacheEntries = 0
+  parameter int unsigned VtxCacheEntries = 0,
+  // NR1 (§14): one transaction slot per mp port instead of the single
+  // global FSM.  Default 0 keeps the original one-outstanding path
+  // bit-identical; 1 gives every port an independent slot so DRAM
+  // latency overlaps across engines.  Single-beat only in this stage —
+  // the apu_mp_req_t beats/last burst fields land with the burst pass.
+  parameter bit          SlotsEn       = 1'b0
 ) (
   input  logic                    clk_i,
   input  logic                    rst_ni,
@@ -93,7 +99,8 @@ module g6lc_apu_apmem
                     (|ap_base_i) | (|ap_bytes_i) |
                     (|rec_base_i) | rec_en_i |
                     (|vtx_base_i) | vtx_en_i;
-  end else begin : gen_on
+  end
+  if (Enable && !SlotsEn) begin : gen_single
     typedef enum logic [3:0] {
       StIdle,    // grant + classify
       StResp,    // classification fault: err response, no AXI
@@ -456,6 +463,374 @@ module g6lc_apu_apmem
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       state_q == StResp |=> !rsp_valid_o[port_q])
       else $fatal(1, "APU APMEM: rsp pulse wider than one cycle");
+    `endif
+  end
+
+  // ================= NR1: per-port transaction slots ==================
+  // specs/architecture/performance-area-scalability.md §14.  Every mp
+  // port owns an independent single-beat FSM; ports accept, issue and
+  // retire concurrently so DRAM latency overlaps across engines.  AXI
+  // ID = port index (the xfer legs must move off IDs 0/1 before this is
+  // enabled on the joined master — tracked at integration).  Writes
+  // serialise AW+W issue: the W channel carries no ID, so only the
+  // lowest-index issuing slot drives AW/W at once, preserving AW->W
+  // order; reads pipeline ARs and B/R demultiplex by ID.  bursts
+  // (apu_mp_req_t.beats / rsp.last) are a later pass — every slot here
+  // is exactly one beat.  Carve (record/vertex tc_sram) hits never
+  // reach AXI and share the SRAM port through sram_own_q.
+  if (Enable && SlotsEn) begin : gen_slots
+    localparam int unsigned VTX_ENTRY_W = g6lc_apu_pkg::APU_VTX_ENTRY_WORDS;
+    localparam int unsigned VTX_WORDS   = VtxCacheEntries * VTX_ENTRY_W;
+    localparam logic [63:0] VTX_BYTES   = g6lc_apu_pkg::APU_VTX_ENTRY_BYTES *
+                                           64'(VtxCacheEntries);
+    localparam int unsigned VTX_BANKS   = (VTX_WORDS + 4095) / 4096;
+    localparam logic [3:0] OWN_NONE = 4'(N);
+
+    localparam logic [3:0] S_IDLE  = 4'd0, S_CLS   = 4'd1,
+                          S_WR_ISS = 4'd2, S_WR_B  = 4'd3,
+                          S_RD_ISS = 4'd4, S_RD_R  = 4'd5,
+                          S_DONE   = 4'd6, S_SWR   = 4'd7,
+                          S_SRD    = 4'd8, S_SCP   = 4'd9;
+
+    // ---- per-slot state + registered request fields ------------------
+    logic [3:0]  st_q    [N];
+    logic [63:0] phys_q  [N];
+    logic [63:0] wdata_q [N];
+    logic [7:0]  wstrb_q [N];
+    logic [12:0] cidx_q  [N];
+    logic        vtxf_q  [N];
+    logic        aw_d_q  [N];
+    logic        w_d_q   [N];
+    logic [63:0] rdata_q [N];
+    logic        err_q   [N];
+
+    // ---- shared status vectors (bit p = slot p) ----------------------
+    logic [N-1:0] st_idle, st_wriss, st_rdiss, st_wrb, st_rdr;
+    logic [N-1:0] st_swr, st_srd, st_scp, st_done, busy_v, fault_v;
+    logic [N-1:0] own_is;
+
+    // ---- channel/sram drive view of the selected slots ---------------
+    logic [63:0] aw_addr, aw_wdata;
+    logic [7:0]  aw_wstrb;
+    logic        aw_drv_v;
+    logic [63:0] ar_addr;
+    logic        ar_drv_v;
+    logic [11:0] sram_addr;
+    logic [63:0] sram_wdata;
+    logic [7:0]  sram_be;
+    logic        sram_bank, sram_vtx;
+    logic        sram_req, sram_we;
+    logic [3:0]  sram_own_q;
+    logic        own_done_v;
+    logic [63:0] sram_rdata, sram_rdata_b [1:0];
+    logic [63:0] vtx_rdata_b [1:0];
+    logic [31:0] fault_q;
+
+    function automatic logic [3:0] lowest_set(input logic [N-1:0] v);
+      logic [3:0] r;
+      r = OWN_NONE;
+      for (int unsigned i = 0; i < N; i++)
+        if (v[i] && (r == OWN_NONE)) r = 4'(i);
+      return r;
+    endfunction
+
+    wire [3:0] wr_drv    = lowest_set(st_wriss);
+    wire [3:0] rd_drv    = lowest_set(st_rdiss);
+    wire [3:0] carve_drv = lowest_set(st_swr | st_srd);
+    wire       carve_drv_v = |(st_swr | st_srd);
+
+    assign outstanding_o = |busy_v;
+    assign idle_o        = ~|busy_v;
+    assign fault_cnt_o   = fault_q;
+
+    // ---- per-port slot: classification, port wiring, FSM -------------
+    for (genvar p = 0; p < N; p++) begin : g_slot
+      // classification (combinational on req_i[p], registered at accept)
+      logic        al_p, in_p, isrec_p, isvtx_p, cls_ok_p;
+      logic [63:0] phys_p;
+      logic [31:0] roff, voff;
+      logic [12:0] cidx_p;
+      assign al_p = req_i[p].addr[1:0] == 2'b00;
+      if (req_i[p].dom) begin : g_dom
+        assign in_p   = req_i[p].addr < ap_bytes_i;
+        assign phys_p = ap_base_i + req_i[p].addr;
+      end else begin : g_gdom
+        assign in_p   = (req_i[p].addr >= guest_base_i) &&
+                       (req_i[p].addr - guest_base_i < guest_bytes_i);
+        assign phys_p = req_i[p].addr;
+      end
+      assign cls_ok_p = al_p && in_p;
+      assign roff = req_i[p].addr[31:0] - rec_base_i[31:0];
+      assign isrec_p = rec_en_i && req_i[p].dom &&
+                       (req_i[p].addr[63:32] == rec_base_i[63:32]) &&
+                       (req_i[p].addr[31:0] >= rec_base_i[31:0]) &&
+                       (roff < 32'(g6lc_apu_pkg::APU_REC_CARVE_BYTES));
+      assign voff = req_i[p].addr[31:0] - vtx_base_i[31:0];
+      assign isvtx_p = vtx_en_i && (VtxCacheEntries != 0) && req_i[p].dom &&
+                       (req_i[p].addr[63:32] == vtx_base_i[63:32]) &&
+                       (req_i[p].addr[31:0] >= vtx_base_i[31:0]) &&
+                       (voff < VTX_BYTES[31:0]);
+      assign cidx_p = isvtx_p ? voff[15:3] : roff[15:3];
+      wire [1:0] carve_k_p = isrec_p ? 2'd1 : (isvtx_p ? 2'd2 : 2'd0);
+
+      // status vectors
+      assign st_idle[p]  = (st_q[p] == S_IDLE);
+      assign st_wriss[p] = (st_q[p] == S_WR_ISS);
+      assign st_rdiss[p] = (st_q[p] == S_RD_ISS);
+      assign st_wrb[p]   = (st_q[p] == S_WR_B);
+      assign st_rdr[p]   = (st_q[p] == S_RD_R);
+      assign st_swr[p]   = (st_q[p] == S_SWR);
+      assign st_srd[p]   = (st_q[p] == S_SRD);
+      assign st_scp[p]   = (st_q[p] == S_SCP);
+      assign st_done[p]  = (st_q[p] == S_DONE);
+      assign busy_v[p]   = (st_q[p] != S_IDLE);
+      assign own_is[p]   = (sram_own_q == 4'(p));
+
+      // requester port
+      assign req_ready_o[p]  = st_idle[p] && !flush_i;
+      assign rsp_valid_o[p]  = (st_q[p] == S_DONE) || (st_q[p] == S_CLS);
+      assign rsp_o[p].rdata  = err_q[p] ? 64'h0 : rdata_q[p];
+      assign rsp_o[p].err    = err_q[p];
+
+      // fault events this cycle (shared counter below)
+      assign fault_v[p] =
+          (st_q[p] == S_IDLE && req_valid_i[p] && !flush_i && !cls_ok_p) ||
+          (st_q[p] == S_WR_B && axi_rsp_i.b_valid &&
+           axi_rsp_i.b.id == 4'(p) &&
+           axi_rsp_i.b.resp != axi_pkg::RESP_OKAY) ||
+          (st_q[p] == S_RD_R && axi_rsp_i.r_valid &&
+           axi_rsp_i.r.id == 4'(p) &&
+           (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY || !axi_rsp_i.r.last));
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          st_q[p]    <= S_IDLE;
+          phys_q[p]  <= '0;
+          wdata_q[p] <= '0;
+          wstrb_q[p] <= '0;
+          cidx_q[p]  <= '0;
+          vtxf_q[p]  <= 1'b0;
+          aw_d_q[p]  <= 1'b0;
+          w_d_q[p]   <= 1'b0;
+          rdata_q[p] <= '0;
+          err_q[p]   <= 1'b0;
+        end else begin
+          if (st_q[p] == S_IDLE && req_valid_i[p] && !flush_i) begin
+            phys_q[p]  <= phys_p;
+            wdata_q[p] <= req_i[p].wdata;
+            wstrb_q[p] <= req_i[p].wstrb;
+            cidx_q[p]  <= cidx_p;
+            vtxf_q[p]  <= (carve_k_p == 2'd2);
+            aw_d_q[p]  <= 1'b0;
+            w_d_q[p]   <= 1'b0;
+            rdata_q[p] <= '0;
+            if (!cls_ok_p) begin
+              err_q[p] <= 1'b1;
+              st_q[p]  <= S_CLS;
+            end else begin
+              err_q[p] <= 1'b0;
+              if (carve_k_p != 2'd0)
+                st_q[p] <= req_i[p].we ? S_SWR : S_SRD;
+              else if (req_i[p].we)
+                st_q[p] <= S_WR_ISS;
+              else
+                st_q[p] <= S_RD_ISS;
+            end
+          end else begin
+            unique case (st_q[p])
+              S_WR_ISS: begin
+                // lowest-index issuing slot drives AW+W; W order = AW
+                // order because only one slot drives the channel.
+                if (wr_drv == 4'(p)) begin
+                  if (axi_rsp_i.aw_ready && !aw_d_q[p]) aw_d_q[p] <= 1'b1;
+                  if (axi_rsp_i.w_ready  && !w_d_q[p])  w_d_q[p]  <= 1'b1;
+                end
+                // flush drops only while nothing reached the wire; an
+                // AW/W accepted this cycle vetoes the drop.
+                if (flush_i && !aw_d_q[p] && !w_d_q[p] &&
+                    !(wr_drv == 4'(p) &&
+                      (axi_rsp_i.aw_ready || axi_rsp_i.w_ready))) begin
+                  st_q[p] <= S_IDLE;
+                end else if ((aw_d_q[p] || (wr_drv == 4'(p) && axi_rsp_i.aw_ready)) &&
+                             (w_d_q[p]  || (wr_drv == 4'(p) && axi_rsp_i.w_ready))) begin
+                  st_q[p] <= S_WR_B;
+                end
+              end
+              S_WR_B: begin
+                if (axi_rsp_i.b_valid && axi_rsp_i.b.id == 4'(p)) begin
+                  if (axi_rsp_i.b.resp != axi_pkg::RESP_OKAY)
+                    err_q[p] <= 1'b1;
+                  st_q[p] <= S_DONE;
+                end
+              end
+              S_RD_ISS: begin
+                if (rd_drv == 4'(p) && axi_rsp_i.ar_ready) begin
+                  st_q[p] <= S_RD_R;
+                end else if (flush_i &&
+                             !(rd_drv == 4'(p) && axi_rsp_i.ar_ready)) begin
+                  st_q[p] <= S_IDLE;
+                end
+              end
+              S_RD_R: begin
+                if (axi_rsp_i.r_valid && axi_rsp_i.r.id == 4'(p)) begin
+                  rdata_q[p] <= axi_rsp_i.r.data;
+                  if (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY || !axi_rsp_i.r.last)
+                    err_q[p] <= 1'b1;
+                  st_q[p] <= S_DONE;
+                end
+              end
+              // carve fast-path: wait for the shared SRAM owner, then
+              // run the same 1-cycle write / issue+capture read timing
+              // as the single-FSM StSram* states.
+              S_SWR: if (sram_own_q == 4'(p)) st_q[p] <= S_DONE;
+              S_SRD: if (sram_own_q == 4'(p)) st_q[p] <= S_SCP;
+              S_SCP: if (sram_own_q == 4'(p)) begin
+                       rdata_q[p] <= vtxf_q[p]
+                           ? ((VTX_BANKS <= 1) ? vtx_rdata_b[0]
+                              : (cidx_q[p][12] ? vtx_rdata_b[1] : vtx_rdata_b[0]))
+                           : (cidx_q[p][12] ? sram_rdata_b[1] : sram_rdata_b[0]);
+                       st_q[p] <= S_DONE;
+                     end
+              // S_CLS / S_DONE: one-cycle response pulse, then idle
+              default: st_q[p] <= S_IDLE;
+            endcase
+          end
+        end
+      end
+    end
+
+    // ---- AXI channel drivers ------------------------------------------
+    // AW+W: fields of the lowest-index S_WR_ISS slot (the only driver).
+    always_comb begin
+      aw_addr = '0; aw_wdata = '0; aw_wstrb = '0; aw_drv_v = 1'b0;
+      for (int p = N-1; p >= 0; p--) begin
+        if (st_wriss[p]) begin
+          aw_addr   = phys_q[p] & ~64'h7;
+          aw_wdata  = wdata_q[p];
+          aw_wstrb  = wstrb_q[p];
+          aw_drv_v  = 1'b1;
+        end
+      end
+      ar_addr = '0; ar_drv_v = 1'b0;
+      for (int p = N-1; p >= 0; p--) begin
+        if (st_rdiss[p]) begin
+          ar_addr  = phys_q[p] & ~64'h7;
+          ar_drv_v = 1'b1;
+        end
+      end
+    end
+
+    always_comb begin
+      axi_req_o = '0;
+      if (aw_drv_v) begin
+        axi_req_o.aw_valid = 1'b1;
+        // ID = port index of the driving (lowest-index) slot.
+        axi_req_o.aw.id    = wr_drv;
+        axi_req_o.aw.addr  = aw_addr;
+        axi_req_o.aw.len   = 8'd0;
+        axi_req_o.aw.size  = 3'd3;
+        axi_req_o.aw.burst = axi_pkg::BURST_INCR;
+        axi_req_o.w_valid  = 1'b1;
+        axi_req_o.w.data   = aw_wdata;
+        axi_req_o.w.strb   = aw_wstrb;
+        axi_req_o.w.last   = 1'b1;
+      end
+      if (ar_drv_v) begin
+        axi_req_o.ar_valid = 1'b1;
+        axi_req_o.ar.id    = rd_drv;
+        axi_req_o.ar.addr  = ar_addr;
+        axi_req_o.ar.len   = 8'd0;
+        axi_req_o.ar.size  = 3'd3;
+        axi_req_o.ar.burst = axi_pkg::BURST_INCR;
+      end
+      axi_req_o.b_ready = |st_wrb;
+      axi_req_o.r_ready = |st_rdr;
+    end
+
+    // ---- shared SRAM port: record carve + vertex cache ----------------
+    // Owner grant: lowest-index slot waiting in S_SWR/S_SRD takes the
+    // port; held until that slot reaches S_DONE (full serialisation —
+    // carve ops are 1-2 cycles and rare next to AXI traffic).
+    assign own_done_v = |(own_is & st_done);
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) sram_own_q <= OWN_NONE;
+      else if (sram_own_q == OWN_NONE) begin
+        if (carve_drv_v) sram_own_q <= carve_drv;
+      end else if (own_done_v) begin
+        sram_own_q <= OWN_NONE;
+      end
+    end
+
+    // SRAM drive view of the owning slot (fields are stable regs).
+    always_comb begin
+      sram_addr = '0; sram_wdata = '0; sram_be = '0;
+      sram_bank = 1'b0; sram_vtx = 1'b0;
+      for (int p = N-1; p >= 0; p--) begin
+        if (own_is[p]) begin
+          sram_addr  = cidx_q[p][11:0];
+          sram_wdata = wdata_q[p];
+          sram_be    = wstrb_q[p];
+          sram_bank  = cidx_q[p][12];
+          sram_vtx   = vtxf_q[p];
+        end
+      end
+      sram_req = |(own_is & (st_swr | st_srd));
+      sram_we  = |(own_is & st_swr);
+    end
+
+    assign sram_rdata = sram_bank ? sram_rdata_b[1] : sram_rdata_b[0];
+    for (genvar b = 0; b < 2; b++) begin : g_recstore
+      tc_sram #(.NumWords(4096), .DataWidth(64), .NumPorts(1),
+                .SimInit("none")) i_recstore (
+        .clk_i, .rst_ni,
+        .req_i(sram_req && !sram_vtx && (sram_bank == 1'(b))),
+        .we_i(sram_we), .addr_i(sram_addr),
+        .wdata_i(sram_wdata), .be_i(sram_be),
+        .rdata_o(sram_rdata_b[b]));
+    end
+
+    // TP5 vertex-cache store: parallel tc_sram array, same timing.
+    for (genvar b = 0; b < 2; b++) begin : g_vtxstore
+      if (b < VTX_BANKS) begin : g_vtxbank
+        tc_sram #(.NumWords(4096), .DataWidth(64), .NumPorts(1),
+                  .SimInit("none")) i_vtxstore (
+          .clk_i, .rst_ni,
+          .req_i(sram_req && sram_vtx && (sram_bank == 1'(b))),
+          .we_i(sram_we), .addr_i(sram_addr),
+          .wdata_i(sram_wdata), .be_i(sram_be),
+          .rdata_o(vtx_rdata_b[b]));
+      end else begin : g_vtxbank_off
+        assign vtx_rdata_b[b] = 64'h0;
+      end
+    end
+
+    // ---- fault counter ------------------------------------------------
+    logic [3:0] fault_n;
+    always_comb begin
+      fault_n = '0;
+      for (int p = 0; p < N; p++) fault_n = fault_n + 4'(fault_v[p]);
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) fault_q <= '0;
+      else         fault_q <= fault_q + {28'd0, fault_n};
+    end
+
+    logic unused;
+    assign unused = testmode_i;
+
+    `ifndef SYNTHESIS
+    initial begin
+      if (VtxCacheEntries * g6lc_apu_pkg::APU_VTX_ENTRY_WORDS > 8192)
+        $fatal(1, "APU APMEM: VtxCacheEntries=%0d exceeds the 8192-word vertex store (max %0d)",
+               VtxCacheEntries, 8192 / g6lc_apu_pkg::APU_VTX_ENTRY_WORDS);
+    end
+    // Per-port protocol: rsp_valid_o[p] is a single-cycle pulse only —
+    // a slot in S_DONE/S_CLS must reach S_IDLE (rsp off) next cycle.
+    for (genvar p = 0; p < N; p++) begin : g_assert
+      assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q[p] == S_DONE || st_q[p] == S_CLS) |=> !rsp_valid_o[p])
+        else $fatal(1, "APU APMEM: slot %0d rsp pulse wider than one cycle", p);
+    end
     `endif
   end
 endmodule

@@ -27,7 +27,7 @@ module g6lc_storamic_axi_lanes #(
   assign last_off = off_i | align_mask;
 
   for (genvar i = 0; i < Bytes; i++) begin : gen_lane
-    assign lanes_o[i] = (int'(size_i) <= int'(MaxSize)) &&
+    assign lanes_o[i] = (size_i <= 3'(MaxSize)) &&
                         (OffW'(i) >= off_i) && (OffW'(i) <= last_off);
   end
 endmodule
@@ -50,36 +50,52 @@ module g6lc_storamic_axi_req_check #(
   localparam int unsigned MaxSize = (Bytes > 1) ? $clog2(Bytes) : 0;
   localparam logic [64:0] RegionEnd = {1'b0, BaseAddr} + {1'b0, RegionBytes};
 
-  // Narrow beat-count / span arithmetic (max legal len=255, size<=7 -> span <= 32768, 16 bits).
-  logic [15:0] unit_m1, span_m1;
+  // H-RL3: ((len+1) << size) - 1 == (len << size) | ((1 << size) - 1) identically
+  // for all (len_i, size_i), eliminating the 16b +1 adder, barrel shifter, and
+  // 16b -1 subtractor in favor of a flat 8-way constant bit-concat LUT.
+  logic [11:0] unit_m1;
+  logic [15:0] span_m1;
   logic [12:0] addr_lo12, aligned_lo12, first_lo12, last_lo12;
   logic [11:0] wrap_mask12;
   logic        size_ok, burst_ok, wrap_len_ok, wrap_align_ok, page_ok, win_ok;
   logic [63:0] first_addr, last_addr;
   logic        last_ovf;
 
-  assign size_ok   = !lock_i && (int'(size_i) <= int'(MaxSize));
-  assign unit_m1   = (16'd1 << size_i) - 16'd1;
-  assign span_m1   = ((16'(len_i) + 16'd1) << size_i) - 16'd1;
+  assign size_ok = !lock_i && (size_i <= 3'(MaxSize));
+  always_comb begin : p_span_lut
+    unique case (size_i)
+      3'd0: begin unit_m1 = 12'h000; span_m1 = {8'h00, len_i};         end
+      3'd1: begin unit_m1 = 12'h001; span_m1 = {7'h00, len_i, 1'b1};   end
+      3'd2: begin unit_m1 = 12'h003; span_m1 = {6'h00, len_i, 2'h3};   end
+      3'd3: begin unit_m1 = 12'h007; span_m1 = {5'h00, len_i, 3'h7};   end
+      3'd4: begin unit_m1 = 12'h00f; span_m1 = {4'h0,  len_i, 4'hf};   end
+      3'd5: begin unit_m1 = 12'h01f; span_m1 = {3'h0,  len_i, 5'h1f};  end
+      3'd6: begin unit_m1 = 12'h03f; span_m1 = {2'h0,  len_i, 6'h3f};  end
+      3'd7: begin unit_m1 = 12'h07f; span_m1 = {1'b0,  len_i, 7'h7f};  end
+    endcase
+  end
   assign addr_lo12 = {1'b0, addr_i[11:0]};
-  assign aligned_lo12 = addr_lo12 & ~{1'b0, unit_m1[11:0]};
+  assign aligned_lo12 = addr_lo12 & ~{1'b0, unit_m1};
   assign wrap_mask12  = span_m1[11:0];
 
   assign wrap_len_ok   = (len_i == 8'd1) || (len_i == 8'd3) ||
                          (len_i == 8'd7) || (len_i == 8'd15);
-  assign wrap_align_ok = ((addr_i[11:0] & unit_m1[11:0]) == 12'd0);
+  assign wrap_align_ok = ((addr_i[11:0] & unit_m1) == 12'd0);
 
+  // Parallel FIXED / INCR / WRAP candidate bounds (flat select, no adder on FIXED/WRAP).
+  wire [12:0] incr_last_lo12 = aligned_lo12 + {1'b0, span_m1[11:0]};
+  wire [12:0] fix_last_lo12  = {1'b0, addr_i[11:0] | unit_m1};
   always_comb begin
     burst_ok   = 1'b0;
     first_lo12 = addr_lo12;
-    last_lo12  = aligned_lo12 + {1'b0, unit_m1[11:0]};
+    last_lo12  = fix_last_lo12;
     unique case (burst_i)
       2'b00: begin
         burst_ok = (len_i <= 8'd15);
       end
       2'b01: begin
         burst_ok  = 1'b1;
-        last_lo12 = aligned_lo12 + {1'b0, span_m1[11:0]};
+        last_lo12 = incr_last_lo12;
       end
       2'b10: begin
         // For legal WRAP bursts span is a power of two, so wrap_mask12 = 2^k-1:

@@ -58,58 +58,56 @@ module g6lc_storamic_dma_axi #(
   typedef enum logic [3:0] {PUp, PDrain, PAw, PWait, PAr, PRWait, PDone, PInv,
                             PInvWait} phase_t;
   phase_t ph_q;
+  // A134 one-hot phase companions & counter zero/full/sign companions so
+  // allow_aw/ar/w, dma_gnt_o, inflight_o and AXI valids start at 0-FO4 flops.
+  logic ph_up_q, ph_drain_q, ph_aw_q, ph_wait_q, ph_ar_q, ph_rwait_q, ph_done_q, ph_inv_q;
   logic aw_done_q, w_done_q, we_q;
   logic [63:0] addr_q, wdata_q, rdata_q;
   logic [7:0] be_q;
   logic err_q;
   logic [7:0] wr_out_q, rd_out_q;   // upstream transactions in flight
+  logic wr_out_zero_q, wr_out_full_q, rd_out_zero_q, rd_out_full_q;
   logic signed [8:0] wr_data_q;   // accepted AW minus WLAST, possibly -1 for offered AW
+  logic wr_data_zero_q, wr_data_pos_q;
   logic aw_stalled_q, ar_stalled_q;
-  assign inflight_o = rst_ni && (ph_q != PUp || wr_out_q != 0 || rd_out_q != 0 ||
-                               wr_data_q != 0 || aw_stalled_q || ar_stalled_q);
+  assign inflight_o = rst_ni && (!ph_up_q || !wr_out_zero_q || !rd_out_zero_q ||
+                                 !wr_data_zero_q || aw_stalled_q || ar_stalled_q);
 
-  // A134 pre-registered up_owns_q + A146 separate control gating from wide
-  // data pass-through (removes ph_q == PUp || ph_q == PDrain broadcast).
   logic up_owns_q;
   logic up_owns;
   assign up_owns = up_owns_q;
   logic hold_new;                   // block new upstream AW/AR
-  assign hold_new = (ph_q != PUp) || dma_req_i;
+  assign hold_new = !ph_up_q || dma_req_i;
   logic allow_aw, allow_ar, allow_w;
-  assign allow_aw = up_owns_q && (!hold_new || aw_stalled_q) && !(&wr_out_q);
-  assign allow_ar = up_owns_q && (!hold_new || ar_stalled_q) && !(&rd_out_q);
-  assign allow_w  = (wr_data_q > 0) ||
-                    ((wr_data_q == 0) && allow_aw && up_req_i.aw_valid);
+  assign allow_aw = up_owns_q && (!hold_new || aw_stalled_q) && !wr_out_full_q;
+  assign allow_ar = up_owns_q && (!hold_new || ar_stalled_q) && !rd_out_full_q;
+  assign allow_w  = wr_data_pos_q ||
+                    (wr_data_zero_q && allow_aw && up_req_i.aw_valid);
 
-  // Upstream outstanding tracking (only while upstream owns the port).
+  // Upstream handshakes bypass the wide mst_req_o mux (H-PT1).
   logic up_aw_hs, up_ar_hs, up_b_hs, up_rl_hs, up_wl_hs;
-  assign up_aw_hs = up_owns && mst_req_o.aw_valid && mst_resp_i.aw_ready;
-  assign up_ar_hs = up_owns && mst_req_o.ar_valid && mst_resp_i.ar_ready;
-  assign up_b_hs = up_owns && mst_resp_i.b_valid && up_req_i.b_ready;
-  assign up_rl_hs = up_owns && mst_resp_i.r_valid && mst_resp_i.r.last && up_req_i.r_ready;
-  assign up_wl_hs = up_owns && mst_req_o.w_valid && mst_resp_i.w_ready && mst_req_o.w.last;
+  assign up_aw_hs = allow_aw && up_req_i.aw_valid && mst_resp_i.aw_ready;
+  assign up_ar_hs = allow_ar && up_req_i.ar_valid && mst_resp_i.ar_ready;
+  assign up_b_hs = up_owns_q && mst_resp_i.b_valid && up_req_i.b_ready;
+  assign up_rl_hs = up_owns_q && mst_resp_i.r_valid && mst_resp_i.r.last && up_req_i.r_ready;
+  assign up_wl_hs = up_owns_q && allow_w && up_req_i.w_valid && mst_resp_i.w_ready && up_req_i.w.last;
 
-  always_comb begin
-    mst_req_o = up_req_i;
-    up_resp_o = mst_resp_i;
-    if (up_owns) begin
-      // A stalled VALID is already visible downstream and cannot be withdrawn.
-      // Saturated credits backpressure new addresses instead of wrapping to idle.
-      if (!allow_aw) begin
-        mst_req_o.aw_valid = 1'b0;
-        up_resp_o.aw_ready = 1'b0;
-      end
-      if (!allow_ar) begin
-        mst_req_o.ar_valid = 1'b0;
-        up_resp_o.ar_ready = 1'b0;
-      end
-      if (!allow_w) begin
-        mst_req_o.w_valid = 1'b0;
-        up_resp_o.w_ready = 1'b0;
-      end
+  // Pre-compute the gated valid/ready bits as standalone wires so the
+  // always_comb struct muxes have zero allow_aw->allow_w->valid chaining.
+  wire up_aw_v_w = allow_aw && up_req_i.aw_valid;
+  wire up_ar_v_w = allow_ar && up_req_i.ar_valid;
+  wire up_w_v_w  = allow_w  && up_req_i.w_valid;
+  wire up_aw_r_w = allow_aw && mst_resp_i.aw_ready;
+  wire up_ar_r_w = allow_ar && mst_resp_i.ar_ready;
+  wire up_w_r_w  = allow_w  && mst_resp_i.w_ready;
+
+  always_comb begin : p_mst_req
+    if (up_owns_q) begin
+      mst_req_o          = up_req_i;
+      mst_req_o.aw_valid = up_aw_v_w;
+      mst_req_o.ar_valid = up_ar_v_w;
+      mst_req_o.w_valid  = up_w_v_w;
     end else begin
-      // Storamic owns the port: the upstream sees no handshakes at all.
-      up_resp_o = '0;
       mst_req_o = '0;
       mst_req_o.aw.id = DmaId;
       mst_req_o.aw.addr = addr_q;
@@ -117,72 +115,184 @@ module g6lc_storamic_dma_axi #(
       mst_req_o.aw.size = 3'd3;
       mst_req_o.aw.burst = 2'b01;
       mst_req_o.aw.cache = 4'b0010;
-      mst_req_o.aw_valid = (ph_q == PAw) && !aw_done_q;
+      mst_req_o.aw_valid = ph_aw_q && !aw_done_q;
       mst_req_o.w.data = wdata_q;
       mst_req_o.w.strb = be_q;
       mst_req_o.w.last = 1'b1;
-      mst_req_o.w_valid = (ph_q == PAw) && !w_done_q;
-      mst_req_o.b_ready = (ph_q == PWait);
+      mst_req_o.w_valid = ph_aw_q && !w_done_q;
+      mst_req_o.b_ready = ph_wait_q;
       mst_req_o.ar.id = DmaId;
       mst_req_o.ar.addr = addr_q;
       mst_req_o.ar.len = 8'd0;
       mst_req_o.ar.size = 3'd3;
       mst_req_o.ar.burst = 2'b01;
       mst_req_o.ar.cache = 4'b0010;
-      mst_req_o.ar_valid = (ph_q == PAr);
-      mst_req_o.r_ready = (ph_q == PRWait);
+      mst_req_o.ar_valid = ph_ar_q;
+      mst_req_o.r_ready = ph_rwait_q;
     end
   end
 
-  assign dma_gnt_o = (ph_q == PDrain) && dma_req_i && wr_out_q == 0 && rd_out_q == 0 &&
-                     wr_data_q == 0 && !aw_stalled_q && !ar_stalled_q;
-  assign dma_rvalid_o = (ph_q == PDone);
+  always_comb begin : p_up_resp
+    if (up_owns_q) begin
+      up_resp_o          = mst_resp_i;
+      up_resp_o.aw_ready = up_aw_r_w;
+      up_resp_o.ar_ready = up_ar_r_w;
+      up_resp_o.w_ready  = up_w_r_w;
+    end else begin
+      up_resp_o = '0;
+    end
+  end
+
+  assign dma_gnt_o = ph_drain_q && dma_req_i && wr_out_zero_q && rd_out_zero_q &&
+                     wr_data_zero_q && !aw_stalled_q && !ar_stalled_q;
+  assign dma_rvalid_o = ph_done_q;
   assign dma_rdata_o = rdata_q;
   assign dma_err_o = err_q;
-  assign inval_valid_o = InvalEn && (ph_q == PInv);
-  assign inval_addr_o = addr_q & ~64'h3F;
+  assign inval_valid_o = InvalEn && ph_inv_q;
+  assign inval_addr_o = {addr_q[63:6], 6'h0};
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 isolated domains: credit counters, stall trackers, DMA metadata, FSM.
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_out
     if (!rst_ni) begin
-      ph_q <= PUp; up_owns_q <= 1'b1; aw_done_q <= 1'b0; w_done_q <= 1'b0; we_q <= 1'b0;
-      addr_q <= '0; wdata_q <= '0; rdata_q <= '0; be_q <= '0; err_q <= 1'b0;
-      wr_out_q <= '0; rd_out_q <= '0; wr_data_q <= '0;
-      aw_stalled_q <= 0; ar_stalled_q <= 0;
+      wr_out_q <= 8'd0;
+      wr_out_zero_q <= 1'b1;
+      wr_out_full_q <= 1'b0;
+    end else unique case ({up_aw_hs, up_b_hs})
+      2'b10: begin
+        wr_out_q <= wr_out_q + 8'd1;
+        wr_out_zero_q <= 1'b0;
+        wr_out_full_q <= (wr_out_q == 8'hfe);
+      end
+      2'b01: begin
+        wr_out_q <= wr_out_q - 8'd1;
+        wr_out_zero_q <= (wr_out_q == 8'd1);
+        wr_out_full_q <= 1'b0;
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_out
+    if (!rst_ni) begin
+      rd_out_q <= 8'd0;
+      rd_out_zero_q <= 1'b1;
+      rd_out_full_q <= 1'b0;
+    end else unique case ({up_ar_hs, up_rl_hs})
+      2'b10: begin
+        rd_out_q <= rd_out_q + 8'd1;
+        rd_out_zero_q <= 1'b0;
+        rd_out_full_q <= (rd_out_q == 8'hfe);
+      end
+      2'b01: begin
+        rd_out_q <= rd_out_q - 8'd1;
+        rd_out_zero_q <= (rd_out_q == 8'd1);
+        rd_out_full_q <= 1'b0;
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_data
+    if (!rst_ni) begin
+      wr_data_q <= 9'sd0;
+      wr_data_zero_q <= 1'b1;
+      wr_data_pos_q <= 1'b0;
+    end else unique case ({up_aw_hs, up_wl_hs})
+      2'b10: begin
+        wr_data_q <= wr_data_q + 9'sd1;
+        wr_data_zero_q <= (wr_data_q == -9'sd1);
+        wr_data_pos_q <= !wr_data_q[8];
+      end
+      2'b01: begin
+        wr_data_q <= wr_data_q - 9'sd1;
+        wr_data_zero_q <= (wr_data_q == 9'sd1);
+        wr_data_pos_q <= wr_data_pos_q && (wr_data_q != 9'sd1);
+      end
+      default: ;
+    endcase
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_stalled
+    if (!rst_ni) begin
+      aw_stalled_q <= 1'b0;
+      ar_stalled_q <= 1'b0;
     end else begin
-      wr_out_q <= wr_out_q + 8'(up_aw_hs) - 8'(up_b_hs);
-      rd_out_q <= rd_out_q + 8'(up_ar_hs) - 8'(up_rl_hs);
-      wr_data_q <= wr_data_q + 9'(up_aw_hs) - 9'(up_wl_hs);
-      aw_stalled_q <= up_owns && mst_req_o.aw_valid && !mst_resp_i.aw_ready;
-      ar_stalled_q <= up_owns && mst_req_o.ar_valid && !mst_resp_i.ar_ready;
+      aw_stalled_q <= allow_aw && up_req_i.aw_valid && !mst_resp_i.aw_ready;
+      ar_stalled_q <= allow_ar && up_req_i.ar_valid && !mst_resp_i.ar_ready;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dma_meta
+    if (!rst_ni) begin
+      we_q <= 1'b0; addr_q <= '0; wdata_q <= '0; rdata_q <= '0;
+      be_q <= '0; err_q <= 1'b0;
+    end else begin
+      if (dma_gnt_o) begin
+        we_q <= dma_we_i; addr_q <= dma_addr_i; wdata_q <= dma_wdata_i; be_q <= dma_be_i;
+      end
+      if (ph_wait_q && mst_resp_i.b_valid) begin
+        err_q <= mst_resp_i.b.resp[1]; rdata_q <= '0;
+      end else if (ph_rwait_q && mst_resp_i.r_valid) begin
+        err_q <= mst_resp_i.r.resp[1]; rdata_q <= mst_resp_i.r.data;
+      end
+    end
+  end
+
+  wire stor_aw_done = aw_done_q || mst_resp_i.aw_ready;
+  wire stor_w_done  = w_done_q  || mst_resp_i.w_ready;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_phase
+    if (!rst_ni) begin
+      ph_q <= PUp; up_owns_q <= 1'b1; aw_done_q <= 1'b0; w_done_q <= 1'b0;
+      ph_up_q <= 1'b1; ph_drain_q <= 1'b0; ph_aw_q <= 1'b0; ph_wait_q <= 1'b0;
+      ph_ar_q <= 1'b0; ph_rwait_q <= 1'b0; ph_done_q <= 1'b0; ph_inv_q <= 1'b0;
+    end else begin
       unique case (ph_q)
-        PUp: if (dma_req_i) ph_q <= PDrain;
+        PUp: if (dma_req_i) begin
+          ph_q <= PDrain; ph_up_q <= 1'b0; ph_drain_q <= 1'b1;
+        end
         PDrain: begin
-          if (!dma_req_i) ph_q <= PUp;      // request withdrawn (device reset)
-          else if (dma_gnt_o) begin
-            we_q <= dma_we_i; addr_q <= dma_addr_i; wdata_q <= dma_wdata_i;
-            be_q <= dma_be_i; aw_done_q <= 1'b0; w_done_q <= 1'b0;
+          if (!dma_req_i) begin
+            ph_q <= PUp; ph_drain_q <= 1'b0; ph_up_q <= 1'b1;
+          end else if (dma_gnt_o) begin
+            aw_done_q <= 1'b0; w_done_q <= 1'b0;
             ph_q <= dma_we_i ? PAw : PAr;
+            ph_drain_q <= 1'b0; ph_aw_q <= dma_we_i; ph_ar_q <= !dma_we_i;
             up_owns_q <= 1'b0;
           end
         end
         PAw: begin
-          if (mst_req_o.aw_valid && mst_resp_i.aw_ready) aw_done_q <= 1'b1;
-          if (mst_req_o.w_valid && mst_resp_i.w_ready) w_done_q <= 1'b1;
-          if ((aw_done_q || mst_resp_i.aw_ready) && (w_done_q || mst_resp_i.w_ready))
-            ph_q <= PWait;
+          if (!aw_done_q && mst_resp_i.aw_ready) aw_done_q <= 1'b1;
+          if (!w_done_q && mst_resp_i.w_ready) w_done_q <= 1'b1;
+          if (stor_aw_done && stor_w_done) begin
+            ph_q <= PWait; ph_aw_q <= 1'b0; ph_wait_q <= 1'b1;
+          end
         end
         PWait: if (mst_resp_i.b_valid) begin
-          err_q <= mst_resp_i.b.resp[1]; rdata_q <= '0;
           ph_q <= InvalEn ? PInv : PDone;
+          ph_wait_q <= 1'b0; ph_inv_q <= InvalEn; ph_done_q <= !InvalEn;
         end
-        PInv: if (inval_ready_i) ph_q <= inval_done_i ? PDone : PInvWait;
-        PInvWait: if (inval_done_i) ph_q <= PDone;
-        PAr: if (mst_resp_i.ar_ready) ph_q <= PRWait;
+        PInv: if (inval_ready_i) begin
+          ph_q <= inval_done_i ? PDone : PInvWait;
+          ph_inv_q <= 1'b0; ph_done_q <= inval_done_i;
+        end
+        PInvWait: if (inval_done_i) begin
+          ph_q <= PDone; ph_done_q <= 1'b1;
+        end
+        PAr: if (mst_resp_i.ar_ready) begin
+          ph_q <= PRWait; ph_ar_q <= 1'b0; ph_rwait_q <= 1'b1;
+        end
         PRWait: if (mst_resp_i.r_valid) begin
-          err_q <= mst_resp_i.r.resp[1]; rdata_q <= mst_resp_i.r.data; ph_q <= PDone;
+          ph_q <= PDone; ph_rwait_q <= 1'b0; ph_done_q <= 1'b1;
         end
-        PDone: begin ph_q <= PUp; up_owns_q <= 1'b1; end
-        default: begin ph_q <= PUp; up_owns_q <= 1'b1; end
+        PDone: begin
+          ph_q <= PUp; up_owns_q <= 1'b1; ph_done_q <= 1'b0; ph_up_q <= 1'b1;
+        end
+        default: begin
+          ph_q <= PUp; up_owns_q <= 1'b1;
+          ph_up_q <= 1'b1; ph_drain_q <= 1'b0; ph_aw_q <= 1'b0; ph_wait_q <= 1'b0;
+          ph_ar_q <= 1'b0; ph_rwait_q <= 1'b0; ph_done_q <= 1'b0; ph_inv_q <= 1'b0;
+        end
       endcase
     end
   end

@@ -502,6 +502,39 @@ class WritebackTests(unittest.TestCase):
                             vkfmt=109)
         WritebackRuntime(self.executor, self.context, ok)
 
+    def test_logicop_truth_tables(self):
+        # Every bit pair occurs twice in (0x33, 0x55). Reading the result
+        # high-to-low gives the VkLogicOp truth nibble twice.
+        for op in range(16):
+            with self.subTest(op=op):
+                self.state.aperture.write(self.owner.base, b'\x55' * 4)
+                job = self.executor.enqueue(self.context, [self._blend_op(
+                    [(0, 0)], [(0.2,) * 4], logic_op=op)])
+                self.drain()
+                self.assertEqual(job.state, 'done')
+                self.assertEqual(self._unorm8_at(0, 0), bytes([op * 17]) * 4)
+
+    def test_logicop_mixed_packed_targets(self):
+        # Distinct neighbouring bytes catch over-wide stores. RG writes
+        # only green; the integer output treats all four bytes as red.
+        data = bytes(range(64))
+        self.state.aperture.write(self.owner.base, data)
+        cols = bytearray(color_record_mrt((0.25, 0., 0., 0.), (0., 0.75, 0., 0.)))
+        struct.pack_into('<I', cols, 32, 0x10203040)
+        op = Writeback(fsin_record(3, 0), bytes(cols), 1, self.owner, 0,
+                       64, 4, 1, self.fmt_id(9), logic_op=6, write_mask=1,
+                       extras=((self.owner, 8, 64, self.fmt_id(16), 1, 2),
+                               (self.owner, 16, 64, self.fmt_id(98), 2, 1)))
+        job = self.executor.enqueue(self.context, [op])
+        self.drain()
+        self.assertEqual(job.state, 'done')
+        expected = bytearray(data)
+        expected[3] ^= 0x40
+        expected[15] ^= 0xbf
+        for i, byte in enumerate((0x40, 0x30, 0x20, 0x10)):
+            expected[28 + i] ^= byte
+        self.assertEqual(self.state.aperture.read(self.owner.base, 64), bytes(expected))
+
     def test_logicop_xor_and_and(self):
         # logicOp on UNORM8 bytes: XOR(6) src^dst, AND(1) src&dst per
         # channel.  dst [200,100,50,255], src (1,0,0,1)->[255,0,0,255].

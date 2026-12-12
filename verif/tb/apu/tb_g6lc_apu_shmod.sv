@@ -3,7 +3,7 @@
 // Directed test of g6lc_apu_shmod (commit scanner): every corpus
 // module is committed and its tables are compared word-for-word
 // against spirv_scan.py's --emit-tab image; then the fault matrix
-// (bad magic / version / Int64 capability / bound > ShaderIds /
+// (bad magic / version / interlock capability and modes / bound > ShaderIds /
 // two entry points / LocalSize > 64 / > ShaderRegs registers /
 // injected OpSin) is exercised.  The Enable=0 fixture must stay
 // quiet.
@@ -341,8 +341,14 @@ module tb_g6lc_apu_shmod;
     mheader(32); wbuf[1] = 32'h0007_0300;       // version 1.7
     cases++; run_synth("badver", APU_SH_FAULT_VERSION, -1);
 
-    mheader(32); minst(17, 2); mw(11);         // OpCapability Int64
-    cases++; run_synth("cap64", APU_SH_FAULT_CAP, 17);
+    mheader(32); minst(17, 2); mw(5378);
+    cases++; run_synth("pixel_interlock", APU_SH_FAULT_CAP, 17);
+    for (int mode = 5366; mode <= 5371; mode++) begin
+      mheader(32); minst(17, 2); mw(1); minst(14, 3); mw(0); mw(1);
+      minst(15, 4); mw(4); mw(4); mw(0);
+      minst(16, 3); mw(4); mw(mode);
+      cases++; run_synth($sformatf("interlock_%0d", mode), APU_SH_FAULT_EXECMODE, 16);
+    end
 
     mheader(1025);
     cases++; run_synth("bigbound", APU_SH_FAULT_BOUND, -1);
@@ -359,7 +365,7 @@ module tb_g6lc_apu_shmod;
     minst(16, 6); mw(4); mw(17); mw(16); mw(16); mw(2);
     cases++; run_synth("biglocal", APU_SH_FAULT_LOCALSIZE, 16);
 
-    // > ShaderRegs registers: 260 OpVariable in the function
+    // Exceed the 256-entry ShaderInit table with function variables.
     mheader(600); minst(17, 2); mw(1); minst(14, 3); mw(0); mw(1);
     minst(15, 4); mw(5); mw(4); mw(0);
     minst(16, 6); mw(4); mw(17); mw(8); mw(1); mw(1);
@@ -401,12 +407,12 @@ module tb_g6lc_apu_shmod;
       fails++; $display("FAIL Enable=0 not quiet");
     end
 
-    $display("PASS tb_g6lc_apu_shmod cases=%0d checks=%0d cycles=%0d",
-             cases, checks, cyc);
     if (fails) begin
       $display("FAILURES=%0d", fails);
       $fatal(1);
     end
+    $display("PASS tb_g6lc_apu_shmod cases=%0d checks=%0d cycles=%0d",
+             cases, checks, cyc);
     $finish;
   end
 endmodule

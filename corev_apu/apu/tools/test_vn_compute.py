@@ -3,6 +3,7 @@
 """Internal cooperative compute with real owned memory, not wire shader admission."""
 import struct
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import test_vn_transfers as transfer_fixture
@@ -103,6 +104,26 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(job.state, 'faulted')
         self.assertIn('instruction budget', job.error)
         self.assertEqual(self.state.aperture.read(self.owner.base, 4), b'\0' * 4)
+
+    def test_divergent_collectives_across_poll_boundaries(self):
+        vectors = Path(__file__).resolve().parents[3] / 'verif/tb/apu/sh_vectors'
+        record = [int(w, 16) for w in (vectors / 'sg_loop_2.hex').read_text().split()]
+        code = tuple(record[8:8 + record[0]])
+        data = struct.pack('<8I', 1, 2, 4, 3, 0, 7, 6, 5)
+        op = Compute(code, (ShaderBinding(self.owner, 0, 32),
+                            ShaderBinding(self.owner, 64, 96, binding=1)))
+        job = self.executor.enqueue(self.context, [Transfer('update', self.owner, 0, 32,
+                                                            data=data), op])
+        self.executor.poll()
+        self.assertNotEqual(job.state, 'done')
+        self.drain()
+        self.assertEqual(job.state, 'done')
+        # Active masks a9, 6a, e4. Each high byte sums (lane + iteration bit).
+        expected = tuple(word if word & (1 << i) else 0
+                         for word in (0x13a9, 0x176a, 0x24e4) for i in range(8))
+        self.assertEqual(struct.unpack('<24I', self.state.aperture.read(self.owner.base + 64, 96)),
+                         expected)
+        self.assertEqual(self.owner.work_refs, 0)
 
     def test_global_invocation_id_drives_per_lane_store(self):
         # corpus builtin_gid.spv: dst[gl_GlobalInvocationID.x] =

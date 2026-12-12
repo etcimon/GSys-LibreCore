@@ -6,13 +6,13 @@ ShaderCore increment-4b subset (architecture doc §7a/§7c — 4a
 straight-line subset plus structured control flow, workgroup barriers
 and matrix ops).
 
-4b control-flow semantics are INDEPENDENT-LANE, not lockstep: each
+Modules without collectives use independent-lane control flow: each
 invocation runs its own pc straight through branches (prev_blk
 records the block it came from for OpPhi) until it reaches an
 OpControlBarrier or terminates; a workgroup runs in phases separated
 by barriers, with Workgroup (slab) memory the only shared state.
-Gate 1 (bit-exact RTL == this model) is then the proof that the
-RTL's wave reconvergence stack reproduces independent-lane results.
+Collective modules schedule structured groups through merge and continue
+labels so equal instruction addresses on different loop trips never mix.
 
 This is the Gate-1 oracle: `tb_g6lc_apu_shwave` requires the RTL to
 match this model **bit-for-bit** on every output word and on the
@@ -559,7 +559,7 @@ class Model:
     """Executes one dispatch of a scanned 4a-subset module."""
 
     def __init__(self, words, scratch_words=SCRATCH_WORDS,
-                 slab_words=SLAB_WORDS, memory=None):
+                 slab_words=SLAB_WORDS, memory=None, *, ordered_quads=False):
         self.w = words
         self.sc_w = scratch_words
         self.slb_w = slab_words
@@ -674,8 +674,10 @@ class Model:
             self.drecs[(st, row['off32'] + idx)] = \
                 (ad, sz, kind, 1, meta)        # (base,size,kind,fl,meta)
         # ---- scan the module (spirv_scan golden tables) ----
-        self.sc = spirv_scan.Scanner(self.spv)
+        self.sc = spirv_scan.Scanner(self.spv, ordered_quads=ordered_quads)
         self.sc.scan()
+        if self.sc.pixel_ordered and self.gfx != GFX_FS:
+            raise ValueError('ordered pixel module requires fragment work')
         self.lx, self.ly, self.lz = self.sc.localsize
         # G3a-i: FS late-Z arm — the slot-8 tail write only runs for
         # modules with kills/demotes or a FragDepth output (mirrors
@@ -696,7 +698,7 @@ class Model:
         self.prev_lbl = 0         # label id this block was entered from
         self.l0_idx = {}          # (pc, id) -> lane-0 chain index value
         self.dvals = {}           # (pc, id) -> {inv: operand value} G2b
-        self.sg_res = {}          # pc -> subgroup-reduce result words
+        self.sg_res = {}          # (pc, invocation) -> pending collective result
         self.nswitch = 0          # barrier/wave interleave counter (info)
 
     # -- memory --------------------------------------------------------
@@ -2254,23 +2256,6 @@ class Model:
                 r = u32(-r)
         return r if want_rem else q
 
-    def _pull_pc(self, pc, inv):
-        """Step invocation inv until it is sitting on pc, without
-        executing that instruction.  Restores the caller's lane."""
-        save = (self.wave, self.lane, self.inv, self.rf, self.scratch,
-                self.stack, self.dead, self.cur_lbl, self.prev_lbl,
-                self.cur_pc)
-        guard = 0
-        while guard < (1 << 20):
-            s = self.ivs[inv]
-            if s['done'] or s['bwait'] or s['pc'] == pc:
-                break
-            self.run_inv(inv, single=True)
-            guard += 1
-        (self.wave, self.lane, self.inv, self.rf, self.scratch,
-         self.stack, self.dead, self.cur_lbl, self.prev_lbl,
-         self.cur_pc) = save
-
     def _sg_half(self, rty):
         t = self.sc.types.get(rty, {})
         return t.get('kind') == TK['FLOAT'] and t.get('size') == 2
@@ -2278,13 +2263,13 @@ class Model:
     def _sg_ident(self, opc):
         if opc in (349, 350):
             return 0
-        if opc == 351:
+        if opc in (351, 362):
             return 1
         if opc == 352:
             return 0x3F800000
         if opc == 353:
             return 0x7FFFFFFF
-        if opc == 354:
+        if opc in (354, 359):
             return 0xFFFFFFFF
         if opc == 355:
             return 0x7F800000
@@ -2315,69 +2300,79 @@ class Model:
             return u32(max(u32(acc), u32(val)))
         if opc == 358:
             return fp_minmax(acc, val, True)
+        if opc in (359, 362):
+            return acc & val
+        if opc in (360, 363):
+            return acc | val
+        if opc in (361, 364):
+            return acc ^ val
         return u32(val)
 
-    def sg_reduce(self, pc, opc, vid, rty, gop=0):
+    def sg_vote(self, pc, opc, vid):
+        hit = self.sg_res.pop((pc, self.inv), None)
+        if hit is not None:
+            return hit
+        lanes = self.sg_active
+        if opc in (5110, 5111):
+            vote = all if opc == 5110 else any
+            for inv in lanes:
+                result = vote(self.regv_for(vid, peer)[0] for peer in lanes
+                              if peer // 4 == inv // 4)
+                self.sg_res[pc, inv] = [int(result)]
+        elif opc == 333:
+            for inv in lanes:
+                self.sg_res[pc, inv] = [int(inv == lanes[0])]
+        else:
+            width = self.ncomps(self.regt(vid))
+            values = [self.regv_for(vid, inv)[:width] for inv in lanes]
+            if opc == 339:
+                mask = sum(1 << (inv % LAN) for inv, v in zip(lanes, values) if v[0])
+                result = [mask, 0, 0, 0]
+            elif opc == 336:
+                result = [int(all(v == values[0] for v in values))]
+            else:
+                vote = all if opc == 334 else any
+                result = [int(vote(v[0] for v in values))]
+            for inv in lanes:
+                self.sg_res[pc, inv] = result
+        return self.sg_res.pop((pc, self.inv))
+
+    def sg_reduce(self, pc, opc, vid, rty, gop=0, cluster=LAN):
         """Subgroup Reduce / InclusiveScan / ExclusiveScan / ClusteredReduce
         over the active lanes of this wave."""
-        if gop == 0:
-            hit = self.sg_res.get(pc)
-            if hit is not None:
-                return hit
-        base = (self.inv // LAN) * LAN
-        nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
-        lanes = []
-        if self.inv < nlim:
-            lanes.append(self.inv)
-        for l in range(LAN):
-            inv = base + l
-            if inv == self.inv or inv >= nlim or inv >= len(self.ivs):
-                continue
-            if self.ivs[inv]['done']:
-                continue
-            self._pull_pc(pc, inv)
-            if self.ivs[inv]['pc'] == pc:
-                lanes.append(inv)
-        lanes.sort()
+        hit = self.sg_res.pop((pc, self.inv), None)
+        if hit is not None:
+            return hit
+        lanes = self.sg_active
         half = self._sg_half(rty)
         ncomp = max(1, self.ncomps(rty))
-        cols = []
+        groups = {}
         for inv in lanes:
-            if inv == self.inv:
-                cols.append((inv, self.regv(vid)))
-            else:
-                cols.append((inv, self.regv_for(vid, inv)))
-        out = [0, 0, 0, 0]
-        for c in range(min(4, ncomp)):
-            acc = self._sg_ident(opc)
-            res = acc
-            for inv, words in cols:
-                if gop == 2 and inv == self.inv:
-                    res = acc
-                v = words[c] & 0xFFFFFFFF
-                if half:
-                    v = f16_f32(v & 0xFFFF)
-                acc = self._sg_step(opc, acc, v)
-                if gop == 1 and inv == self.inv:
-                    res = acc
-            if gop in (0, 3):
-                res = acc
-            if half:
-                res = f32_f16(res) & 0xFFFF
-            out[c] = res & 0xFFFFFFFF
-        if gop == 0:
-            self.sg_res[pc] = out
-        return out
+            groups.setdefault(inv // cluster, {})[inv] = self.regv_for(vid, inv)
+            self.sg_res[pc, inv] = [0] * 4
+        for group in groups.values():
+            for c in range(min(4, ncomp)):
+                acc = self._sg_ident(opc)
+                for inv, words in group.items():
+                    before = acc
+                    value = f16_f32(words[c] & 0xffff) if half else words[c]
+                    acc = self._sg_step(opc, acc, value)
+                    if gop in (1, 2):
+                        res = before if gop == 2 else acc
+                        self.sg_res[pc, inv][c] = f32_f16(res) if half else u32(res)
+                if gop in (0, 3):
+                    for inv in group:
+                        self.sg_res[pc, inv][c] = f32_f16(acc) if half else u32(acc)
+        return self.sg_res.pop((pc, self.inv))
 
-    def sg_perm(self, pc, opc, vid, iid):
+    def sg_perm(self, pc, opc, vid, iid, cluster=LAN):
         """Subgroup permute — Broadcast/BroadcastFirst/Shuffle*/Rotate.
 
         Source-lane semantics mirror shwave's lane-serial tables exactly
         (g6lc_apu_shwave.sv GroupNonUniform cases): every lane commits the
         value operand of ONE source lane.  Lane collection mirrors
         sg_reduce so divergent groups pick the same active set; the
-        operand is read through dpeer() so a straggler's at-pc value (not
-        its stale register) is what propagates.
+        values are captured before any lane advances past this instruction.
 
           337 Broadcast       all lanes <- lane[id&7]   (uniform id, lane0)
           338 BroadcastFirst  all lanes <- first active lane
@@ -2385,37 +2380,20 @@ class Model:
           346 ShuffleXor      lane l <- lane[l ^ (id_l&7)]
           347 ShuffleUp       lane l <- lane[l>=d ? l-d : l]
           348 ShuffleDown     lane l <- lane[l+d<LAN ? l+d : l]
-          4431 RotateKHR      lane l <- lane[(l+d)&7]
+          4431 RotateKHR      wrap within the specified cluster
         """
+        hit = self.sg_res.pop((pc, self.inv), None)
+        if hit is not None:
+            return hit
         base = (self.inv // LAN) * LAN
-        nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
-        lanes = []
-        if self.inv < nlim:
-            lanes.append(self.inv)
-        for l in range(LAN):
-            inv = base + l
-            if inv == self.inv or inv >= nlim or inv >= len(self.ivs):
-                continue
-            if self.ivs[inv]['done']:
-                continue
-            self._pull_pc(pc, inv)
-            if self.ivs[inv]['pc'] == pc:
-                lanes.append(inv)
-        lanes.sort()
-        if not lanes:
-            return [0, 0, 0, 0]
-        if opc == 338:
-            src = lanes[0]
-        else:
-            lpos = self.inv - base
-            if opc == 337:
-                # Broadcast id is uniform — RTL reads wave lane 0's view;
-                # the first active lane is the group's broadcast source.
-                idv = self.dpeer(pc, iid, lanes[0])[0] & 0xFFFFFFFF
-            else:
-                idv = self.regv(iid)[0] & 0xFFFFFFFF
-            d = idv & (LAN - 1)
-            if opc in (337, 345):
+        lanes = self.sg_active
+        values = {inv: self.regv_for(vid, inv) for inv in lanes}
+        for inv in lanes:
+            lpos = inv - base
+            d = self.regv_for(iid, inv)[0] & (LAN - 1) if iid else 0
+            if opc == 338:
+                sp = lanes[0] - base
+            elif opc in (337, 345):
                 sp = d
             elif opc == 346:
                 sp = (lpos ^ d) & (LAN - 1)
@@ -2423,14 +2401,16 @@ class Model:
                 sp = lpos - d if lpos >= d else lpos
             elif opc == 348:
                 sp = lpos + d if lpos + d < LAN else lpos
+            elif opc == 365:
+                sp = (lpos & ~3) | (d & 3)
+            elif opc == 366:
+                sp = lpos ^ (d + 1)
             elif opc == 4431:
-                sp = (lpos + d) & (LAN - 1)
+                sp = lpos // cluster * cluster + (lpos + d) % cluster
             else:
                 return [0, 0, 0, 0]
-            src = base + sp
-            if src not in lanes:
-                src = lanes[min(sp, len(lanes) - 1)]
-        return self.dpeer(pc, vid, src)
+            self.sg_res[pc, inv] = values.get(base + sp, values[inv])
+        return self.sg_res.pop((pc, self.inv))
 
     # -- instruction execution -------------------------------------------
     def exec_one(self, pc):
@@ -2446,7 +2426,7 @@ class Model:
         ncomp = self.ncomps(rty) if opc in self.HAS_RTY else 1
         # operand vectors
         def opid(k):
-            if opc in (62, 99):               # Store / ImageWrite: no rty
+            if opc in (62, 63, 99):           # Store / CopyMemory / ImageWrite: no rty
                 return ops[k] if k < len(ops) else 0
             if opc in (95, 87, 88):           # operand mask word at [4]
                 if k == 0:
@@ -2475,8 +2455,12 @@ class Model:
                 return ops[2 + k] if 2 + k < len(ops) else 0
             # GroupNonUniform arithmetic: the value id follows the
             # scope id and the Group Operation literal.
-            if 349 <= opc <= 358:
-                return ops[4] if k == 0 and len(ops) > 4 else 0
+            if opc == 342:
+                return ops[4]
+            if 334 <= opc <= 348 or opc in (365, 366, 4431):
+                return ops[3 + k] if 3 + k < len(ops) else 0
+            if 349 <= opc <= 364:
+                return ops[4 + k] if len(ops) > 4 + k else 0
             if opc == 12:
                 return ops[4 + k] if 4 + k < len(ops) else 0
             if opc == 228:                    # AtomicStore: ptr, val
@@ -2553,6 +2537,13 @@ class Model:
         if opc == 5381:                       # IsHelperInvocationEXT
             h = ((self.ghelp >> self.inv) & 1) | int(self.dead)
             self.setres(rid, [h, 0, 0, 0], 1)
+            return pc + wc
+        if opc in (5364, 5365):
+            state = self.ivs[self.inv]
+            if not self.sc.pixel_ordered or state['locked'] != (opc == 5365):
+                self.fault = 'INTERLOCK'
+                return 'ret'
+            state['locked'] = opc == 5364
             return pc + wc
         if opc in (246, 247, 225):            # LoopMerge SelectionMerge
             return pc + wc                    # MemoryBarrier (no-op)
@@ -2690,6 +2681,33 @@ class Model:
                                  False, 0, 'i')
                 wb[c] = r if r is not None else 0
             self.setres(rid, wb, ncomp)
+            return pc + wc
+        if opc == 63:                         # CopyMemory: no Memory Access operands
+            dst, src = (self.sc.types.get(tid, {}) for tid in vt[:2])
+            writable = (SC_FUNCTION, SC_PRIVATE, SC_WORKGROUP, SC_SBUF)
+            tid = dst.get('elem')
+            value = self.sc.types.get(tid, {})
+            scalar = (self.sc.types.get(value['elem'], {})
+                      if value.get('kind') == TK['VEC'] else value)
+            if (wc != 3 or dst.get('kind') != TK['PTR'] or src.get('kind') != TK['PTR']
+                    or src.get('elem') != tid or dst['storage'] not in writable
+                    or src['storage'] not in (*writable, SC_UNIFORM, SC_PUSHCONST)
+                    or scalar.get('kind') not in (TK['INT'], TK['FLOAT'])
+                    or scalar['size'] != 4):
+                self.fault = 'COPYMEMORY'
+                return 'ret'
+            def access(ptr, c, store=False, word=0):
+                offset = self.vec_comp_off(ptr, c)
+                return self.lsu(ptr[0] if offset is None else offset, ptr[1], ptr[2],
+                                c if offset is None else 0, store, word, self.classof(tid))
+            words = [access(va[1], c) for c in range(self.ncomps(tid))]
+            if self.fault:
+                return 'ret'
+            if not ((self.dead or self.helper()) and dst['storage'] in (SC_SBUF, SC_WORKGROUP)):
+                for c, word in enumerate(words):
+                    access(va[0], c, True, word or 0)
+                    if self.fault:
+                        return 'ret'
             return pc + wc
         if opc == 62:                         # Store
             if (self.dead or self.helper()) and \
@@ -2860,27 +2878,27 @@ class Model:
                 s = max(-0x80000000, min(0x7FFFFFFF, s + s32(acc_in)))
             self.setres(rid, [s & 0xFFFFFFFF, 0, 0, 0], 1)
             return pc + wc
-        if opc in (63, 218, 219, 220, 221, 5364, 5365):  # CopyMemory / GS / FSI
+        if opc in (218, 219, 220, 221):       # GS
             return pc + wc
         if opc in (113, 114, 117, 120, 124, 5631):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
             self.setres(rid, va[0], ncomp)
             return pc + wc
         if opc == 5630:                        # AssumeTrueKHR (advisory no-op)
             return pc + wc
-        if opc in (349, 350, 351, 352, 353, 354, 355, 356, 357, 358):
+        if 349 <= opc <= 364:
             # Subgroup Reduce / InclusiveScan / ExclusiveScan / ClusteredReduce
-            if len(ops) < 5 or ops[3] not in (0, 1, 2, 3):
+            if not ((wc == 6 and ops[3] < 3) or
+                    (wc == 7 and ops[3] == 3 and ops[5] in self.sc.consts
+                     and va[1][0] in (1, 2, 4, 8))):
                 self.fault = 'OPCODE'
                 return 'ret'
-            self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty, gop=ops[3]), ncomp)
-            return pc + wc
-        if opc in (365, 366):                  # QuadBroadcast / QuadSwap
-            self.setres(rid, va[0], ncomp)
+            cluster = va[1][0] if ops[3] == 3 else LAN
+            self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty, ops[3], cluster), ncomp)
             return pc + wc
         if opc in (5110, 5111):                # QuadAllKHR / QuadAnyKHR
-            self.setres(rid, [1 if va[0][0] else 0, 0, 0, 0], 1)
+            self.setres(rid, self.sg_vote(pc, opc, ops[2]), 1)
             return pc + wc
-        if opc in (337, 338, 345, 346, 347, 348, 4431):
+        if opc in (337, 338, 345, 346, 347, 348, 365, 366, 4431):
             # GroupNonUniform Broadcast/Shuffle/Rotate permutes.  Operand
             # layout rty, rid, scope, value[, id/delta] — no Group Operation
             # literal; value is ops[3], the lane selector ops[4] (absent on
@@ -2890,28 +2908,33 @@ class Model:
                 self.fault = 'OPCODE'
                 return 'ret'
             iid = ops[4] if len(ops) > 4 else 0
-            self.setres(rid, self.sg_perm(pc, opc, ops[3], iid), ncomp)
+            cluster = LAN
+            if opc == 4431 and wc != 6:
+                if wc != 7 or ops[5] not in self.sc.consts or va[2][0] not in (1, 2, 4, 8):
+                    self.fault = 'OPCODE'
+                    return 'ret'
+                cluster = va[2][0]
+            self.setres(rid, self.sg_perm(pc, opc, ops[3], iid, cluster), ncomp)
             return pc + wc
-        if opc in (333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344,
-                   345, 346, 347, 348,
-                   359, 360, 361, 362, 363, 364, 4431):
-            # Single-invocation model fallback for subgroup ops (lane 0 active)
-            if opc == 333:
-                self.setres(rid, [1], 1)
-            elif opc in (334, 335, 336):
-                self.setres(rid, [1 if va[0][0] else 0], 1)
-            elif opc == 339:
-                self.setres(rid, [1 if va[0][0] else 0, 0, 0, 0], 4)
-            elif opc == 340:
-                self.setres(rid, [va[0][0] & 1], 1)
+        if opc in (333, 334, 335, 336, 339):
+            self.setres(rid, self.sg_vote(pc, opc, 0 if opc == 333 else ops[3]), ncomp)
+            return pc + wc
+        if 340 <= opc <= 344:
+            mask = va[0][0] & ((1 << LAN) - 1)
+            if opc == 340:
+                value = (mask >> self.lane) & 1
+            elif opc == 341:
+                index = va[1][0] & 127
+                value = (va[0][index // 32] >> (index % 32)) & 1
             elif opc == 342:
-                self.setres(rid, [bin(va[0][0] & 0xFF).count('1')], 1)
-            elif opc in (343, 344):
-                m = va[0][0] & 0xFF
-                bits = [b for b in range(8) if (m >> b) & 1]
-                self.setres(rid, [bits[0] if (bits and opc == 343) else (bits[-1] if bits else 0)], 1)
+                if ops[3] > 2:
+                    self.fault = 'OPCODE'
+                    return 'ret'
+                limit = (LAN, self.lane + 1, self.lane)[ops[3]]
+                value = (mask & ((1 << limit) - 1)).bit_count()
             else:
-                self.setres(rid, va[0], ncomp)
+                value = max(0, ((mask & -mask) if opc == 343 else mask).bit_length() - 1)
+            self.setres(rid, [value], 1)
             return pc + wc
 
         # ---- matrix ops (§7c lane micro-sequences; products then
@@ -3154,6 +3177,12 @@ class Model:
     def nva(opc, wc, ops):
         """f_nva() — operand count per opcode (mask-aware for the
         G3a-ii image ops: Lod/ConstOffset ids trail the mask word)."""
+        if opc in (5364, 5365):
+            return 0
+        if opc == 4431 and wc == 7:
+            return 3
+        if 349 <= opc <= 364 and wc == 7:
+            return 2
         n = sh_opcodes.NVA.get(opc)           # fixed counts: the table
         if n is not None:
             return n
@@ -3343,7 +3372,7 @@ class Model:
         return dict(rf=rf, scratch=[0] * self.sc_w,
                     pc=self.sc.entry_off, cur_lbl=0, prev_lbl=0,
                     done=False, bwait=False, steps=0,
-                    stack=[], dead=False, killed=False)
+                    stack=[], dead=False, killed=False, locked=False)
 
     def run_inv(self, i, single=False):
         """run invocation i until it ends or waits at a barrier; with
@@ -3383,6 +3412,54 @@ class Model:
             self.mwrite(base + 136, 0xFFFFFFFF, 'i')
             self.mwrite(base + 140, 0, 'i')
 
+    def collective_wave(self, lanes):
+        """Yield one invocation per instruction step, preserving deferred joins.
+
+        A join job only resumes lanes that actually reached its label. A
+        branch to an outer continue or merge bypasses inner joins. Reuse
+        the loop exit job across backedges, but join continues each trip.
+        """
+        jobs = [(lanes, frozenset(), None)]
+        while jobs:
+            group, stops, resume = jobs.pop()
+            active = [i for i in group if not self.ivs[i]['done'] and
+                      (resume is None or self.ivs[i]['pc'] == resume)]
+            while active:
+                paths = {}
+                for i in active:
+                    pc = self.ivs[i]['pc']
+                    if pc not in stops:
+                        paths.setdefault(pc, []).append(i)
+                if not paths:
+                    break
+                pc, active = paths.popitem()
+                jobs.extend((peers, stops, None) for peers in paths.values())
+                opc = self.spv[pc] & 0xffff
+                if opc in (246, 247):
+                    targets = self.spv[pc + 1:pc + (3 if opc == 246 else 2)]
+                    for label in targets:
+                        target = self.sc.labels[label]
+                        if target not in stops:
+                            jobs.append((active, stops, target))
+                            stops = stops | {target}
+                for i in active:
+                    self.sg_active = active
+                    yield i
+                active = [i for i in active if not self.ivs[i]['done']]
+
+    def init_invocations(self, count):
+        self.sg_res = {}
+        self.ivs = [self.inv_init() for _ in range(count)]
+        if self.sc.has_collective:
+            self.sg_waves = [self.collective_wave(range(b, min(b + LAN, count)))
+                             for b in range(0, count, LAN)]
+
+    def next_inv(self, ready, cursor):
+        """Keep the Venus instruction budget at one lane per step."""
+        if self.sc.has_collective:
+            return next(self.sg_waves[ready[0] // LAN])
+        return next((i for i in ready if i >= cursor), ready[0])
+
     def run(self):
         """whole dispatch: workgroups x-fastest (W_EOW order); within a
         workgroup the invocations run in barrier-separated phases —
@@ -3397,8 +3474,37 @@ class Model:
                     self.wg = (wgx, wgy, wgz)
                     self.slab = [0] * self.slb_w
                     self.l0_idx = {}
-                    self.sg_res = {}
-                    self.ivs = [self.inv_init() for _ in range(ninv)]
+                    self.init_invocations(ninv)
+                    if self.gfx == GFX_FS and (self.flags & 32 or self.sc.pixel_ordered):
+                        # Ordered raster work: each primitive contributes one
+                        # complete quad, with unique destinations within it.
+                        if not 4 <= ninv <= 64 or ninv % 4 or self.sc.has_collective:
+                            self.fault = 'ORDERED_LAYOUT'
+                            return self.mem
+                        for base in range(0, ninv, 4):
+                            lanes = range(base, base + 4)
+                            while any(not self.ivs[i]['done'] for i in lanes):
+                                for i in lanes:
+                                    if not self.ivs[i]['done']:
+                                        self.run_inv(i, single=True)
+                                        if self.ivs[i]['bwait']:
+                                            self.fault = 'ORDERED_BARRIER'
+                                        if self.fault:
+                                            return self.mem
+                        continue
+                    if self.sc.has_collective:
+                        while True:
+                            live = [i for i, s in enumerate(self.ivs) if not s['done']]
+                            if not live:
+                                break
+                            ready = [i for i in live if not self.ivs[i]['bwait']]
+                            if ready:
+                                self.run_inv(self.next_inv(ready, 0), single=True)
+                            else:
+                                self.nswitch += 1
+                                for i in live:
+                                    self.ivs[i]['bwait'] = False
+                        continue
                     phases = 0
                     while True:
                         live = [i for i in range(ninv)

@@ -38,7 +38,7 @@ class GraphicsState:
     # same 11-tuple as `blend`.  None when the subpass has a single colour
     # output or no attachment enables blend.
     blend_extra: object = None
-    # optional bounded logicOp (VkLogicOp code 0..14) when logicOpEnable=1
+    # optional bounded logicOp (VkLogicOp code 0..15) when logicOpEnable=1
     # and no blend is enabled; None keeps the blend/write-through path.
     logic_op: object = None
     # rasterizerDiscardEnable: 1 discards every primitive before
@@ -296,8 +296,7 @@ def validate(engine, fields, blobs, render_pass, subpass=0):
         blend_extra = tuple(states[1:])
     # bounded logicOp: a pipeline-global VkLogicOp code replacing the blend
     # result.  Admitted only with blendEnable=0 on every attachment (the
-    # logicOp-replaces-blend precedence combo stays refused); the code is
-    # bounded to the 15-entry CLEAR..SET table the RTL f_lop mirrors.
+    # logicOp-replaces-blend precedence combo stays refused).
     logic_op = None
     loe = one('logicOpEnable')
     if loe not in (0, 1):
@@ -305,10 +304,7 @@ def validate(engine, fields, blobs, render_pass, subpass=0):
     if loe:
         if blend is not None or any(fields.get('blendEnable', ())):
             raise ValueError('graphics fixed logicOp/blend combination exceeds profile')
-        lop = one('logicOp')
-        if not 0 <= lop <= 14:
-            raise ValueError('graphics fixed logicOp code exceeds profile')
-        logic_op = lop
+        logic_op = one('logicOp')  # validated with the other fixed enums
     nb, na = one('vertexBindingDescriptionCount'), one('vertexAttributeDescriptionCount')
     if (not 0 <= nb <= 16 or not 0 <= na <= 8 or
             one('pVertexBindingDescriptions') != nb or one('pVertexAttributeDescriptions') != na):

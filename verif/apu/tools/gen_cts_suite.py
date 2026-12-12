@@ -106,6 +106,7 @@ ST_IMPL_GAP_GUIDED   = 2      # Target Vulkan 1.4 contract guiding upcoming APU 
 
 # Truthfully NotSupported token markers (absent from current vn_device_profile.toml)
 NOT_SUPP_TOKENS = (
+    "fragment_shader_interlock",
     "ray_tracing", "ray_query", "raytracing", "acceleration_structure", "sparse", "protected",
     "mesh_shader", "task_shader", "add_f16vec2_", "cooperative_vector", "cooperative_matrix",
     "data_graph", "tensor", "video", "image_processing", "device_generated_commands",
@@ -126,7 +127,7 @@ LIVE_RTL_TOKENS = (
     "dynamic_rendering", "blend", "stencil", "depth", "sampler", "texture",
     "descriptor", "binding", "ubo", "ssbo", "compute", "spirv", "robust", "wsi",
     "drm_format_modifiers", "device_group", "memory", "multiview", "fragment_shading_rate",
-    "fragment_shader_interlock", "conditional_rendering",
+    "conditional_rendering",
     # TDD-2 promoted RTL mechanisms (adjacency topologies 6..10, conservative raster,
     # tile_buf VRS/HiZ/FSI, command-buffer/buffer core, GLSL core arrays/linkage):
     "conservative", "overestimate", "underestimate", "triangle_fan", "culling",

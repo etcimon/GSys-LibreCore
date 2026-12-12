@@ -22,6 +22,9 @@ from vn_native_bridge import FrameChannel, geometry_from_map
 
 
 HERE = Path(__file__).parent
+# Cold imports from a mounted checkout can exceed the IPC timeout. This
+# budget covers process launch only, not frame handling or disconnect.
+CLI_START_TIMEOUT = 15
 ROOT = HERE.parents[2]
 CLIENT = HERE / 'bridge_client_fixture.py'
 MAP = HERE / 'venus_map.h'
@@ -96,7 +99,7 @@ class NativeBridgeTests(unittest.TestCase):
         label = ('COMPUTE-DEBUG' if getattr(self, 'compute_submit', False) else
                  'TRANSFER-DEBUG' if getattr(self, 'transfer_submit', False) else 'CONTROL-ONLY')
         try:
-            ready_line = ready_q.get(timeout=3)
+            ready_line = ready_q.get(timeout=CLI_START_TIMEOUT)
         except queue.Empty:
             self.fail('native CLI did not become ready')
         if isinstance(ready_line, Exception):
@@ -449,6 +452,6 @@ class NativeBridgeTests(unittest.TestCase):
         sentinel.write_text('preserve')
         result = subprocess.run(
             [sys.executable, '-B', str(HERE / 'vn_native_bridge.py'), '--sock', str(sentinel),
-             '--map', str(MAP)], capture_output=True, text=True, timeout=3)
+             '--map', str(MAP)], capture_output=True, text=True, timeout=CLI_START_TIMEOUT)
         self.assertEqual(result.returncode, 4)
         self.assertEqual(sentinel.read_text(), 'preserve')

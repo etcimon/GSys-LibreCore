@@ -65,13 +65,24 @@ module g6lc_storamic_ctrl_bridge #(
   logic lite_aw_q, lite_aw_d;     // AXI-Lite AW accepted
   logic lite_w_q, lite_w_d;       // AXI-Lite W accepted
 
-  logic [63:0] aw_addr, aw_off;
-  assign aw_addr = axi_req_i.aw.addr;
-  assign aw_off = aw_addr - Base;
+  // Base is 1 MiB aligned in all SoC configs (e.g. 64'h5000_0000), so
+  // BaseAligned folds out the 64-bit subtractors and 64-bit range compares in
+  // favor of 3 parallel 16-bit prefix compares + direct bit-slices (H-RL3).
+  localparam bit BaseAligned = (Base[19:0] == 20'h0);
+
+  logic [63:0] aw_addr, aw_off_gen;
+  assign aw_addr    = axi_req_i.aw.addr;
+  assign aw_off_gen = aw_addr - Base;
+  wire aw_hi_eq = (aw_addr[63:48] == Base[63:48]) &&
+                  (aw_addr[47:32] == Base[47:32]) &&
+                  (aw_addr[31:20] == Base[31:20]);
+  wire [12:0] aw_off13 = BaseAligned ? aw_addr[12:0] : aw_off_gen[12:0];
   logic aw_shape, aw_ctrl;
-  assign aw_shape = axi_req_i.aw.len == 8'h0 && axi_req_i.aw.size <= 3'd2 &&
-                    axi_req_i.aw.atop == '0;
-  assign aw_ctrl = aw_addr >= Base && aw_off < 64'h2000;
+  assign aw_shape = (axi_req_i.aw.len == 8'h0) && (axi_req_i.aw.size <= 3'd2) &&
+                    (axi_req_i.aw.atop == '0);
+  assign aw_ctrl  = BaseAligned ? (aw_hi_eq && (aw_addr[19:13] == 7'h0))
+                                : ((aw_addr >= Base) && (aw_off_gen < 64'h2000));
+  wire aw_page_ok = aw_ctrl && (CtrlPageEn || aw_off13[12]);
 
   // ---- read channel ----
   rstate_t r_q, r_d;
@@ -84,12 +95,18 @@ module g6lc_storamic_ctrl_bridge #(
   logic [31:0] r_data_q, r_data_d;
   logic lite_ar_q, lite_ar_d;
 
-  logic [63:0] ar_addr, ar_off;
-  assign ar_addr = axi_req_i.ar.addr;
-  assign ar_off = ar_addr - Base;
+  logic [63:0] ar_addr, ar_off_gen;
+  assign ar_addr    = axi_req_i.ar.addr;
+  assign ar_off_gen = ar_addr - Base;
+  wire ar_hi_eq = (ar_addr[63:48] == Base[63:48]) &&
+                  (ar_addr[47:32] == Base[47:32]) &&
+                  (ar_addr[31:20] == Base[31:20]);
+  wire [12:0] ar_off13 = BaseAligned ? ar_addr[12:0] : ar_off_gen[12:0];
   logic ar_shape, ar_ctrl;
-  assign ar_shape = axi_req_i.ar.len == 8'h0 && axi_req_i.ar.size <= 3'd2;
-  assign ar_ctrl = ar_addr >= Base && ar_off < 64'h2000;
+  assign ar_shape = (axi_req_i.ar.len == 8'h0) && (axi_req_i.ar.size <= 3'd2);
+  assign ar_ctrl  = BaseAligned ? (ar_hi_eq && (ar_addr[19:13] == 7'h0))
+                                : ((ar_addr >= Base) && (ar_off_gen < 64'h2000));
+  wire ar_page_ok = ar_ctrl && (CtrlPageEn || ar_off13[12]);
 
   // Assembled channel outputs: each struct member is driven by exactly one
   // combinational assignment below.
@@ -103,6 +120,16 @@ module g6lc_storamic_ctrl_bridge #(
   logic l_aw_valid_c, l_w_valid_c, l_b_ready_c;
   logic l_ar_valid_c, l_r_ready_c;
 
+  // Standalone AXI-Lite payload muxes (break always_comb struct chaining).
+  wire [31:0] w_lane_data = w_off_q[2] ? axi_req_i.w.data[63:32] : axi_req_i.w.data[31:0];
+  wire [3:0]  w_lane_strb = w_off_q[2] ? axi_req_i.w.strb[7:4]   : axi_req_i.w.strb[3:0];
+  assign lreq.aw.addr = l_aw_valid_c ? {52'h0, w_off_q[11:2], 2'b00} : 64'h0;
+  assign lreq.aw.prot = '0;
+  assign lreq.w.data  = l_w_valid_c  ? (w_axi_w_q ? w_wdata_q : w_lane_data) : 32'h0;
+  assign lreq.w.strb  = l_w_valid_c  ? (w_axi_w_q ? w_wstrb_q : w_lane_strb) : 4'h0;
+  assign lreq.ar.addr = l_ar_valid_c ? {52'h0, r_off_q[11:2], 2'b00} : 64'h0;
+  assign lreq.ar.prot = '0;
+
   always_comb begin : p_write
     w_d = w_q; w_id_d = w_id_q; w_off_d = w_off_q; w_code_d = w_code_q;
     w_page_d = w_page_q;
@@ -112,22 +139,16 @@ module g6lc_storamic_ctrl_bridge #(
     aw_ready_c = 1'b0; w_ready_c = 1'b0;
     b_valid_c = 1'b0; b_id_c = w_id_q; b_resp_c = w_code_q;
     l_aw_valid_c = 1'b0; l_w_valid_c = 1'b0; l_b_ready_c = 1'b0;
-    lreq.aw.addr = '0; lreq.aw.prot = '0;
-    lreq.w.data = '0; lreq.w.strb = '0;
     unique case (w_q)
       WIdle: begin
         aw_ready_c = 1'b1;
         if (axi_req_i.aw_valid) begin
           w_id_d = axi_req_i.aw.id;
-          w_off_d = aw_off[11:0];
-          w_page_d = aw_off[12];
-          w_lite_d = aw_shape && aw_ctrl && (CtrlPageEn || aw_off[12]);
-          if (aw_addr < Base || aw_off >= 64'h10_0000) w_code_d = DecErr;
-          else if (aw_off >= 64'h2000) w_code_d = DecErr;
-          else if (!CtrlPageEn && aw_off < 64'h1000) w_code_d = DecErr;
-          else if (!aw_shape) w_code_d = SlvErr;
-          else w_code_d = 2'b00;
-          w_d = w_lite_d ? WBeat : WDrain;
+          w_off_d = aw_off13[11:0];
+          w_page_d = aw_off13[12];
+          w_lite_d = aw_shape && aw_page_ok;
+          w_code_d = !aw_page_ok ? DecErr : (!aw_shape ? SlvErr : 2'b00);
+          w_d = (aw_shape && aw_page_ok) ? WBeat : WDrain;
           lite_aw_d = 1'b0; lite_w_d = 1'b0;
         end
       end
@@ -138,26 +159,17 @@ module g6lc_storamic_ctrl_bridge #(
           w_ready_c = 1'b1;
           if (axi_req_i.w_valid) begin
             w_axi_w_d = 1'b1;
-            w_wdata_d = w_off_q[2] ? axi_req_i.w.data[63:32]
-                                   : axi_req_i.w.data[31:0];
-            w_wstrb_d = w_off_q[2] ? axi_req_i.w.strb[7:4]
-                                   : axi_req_i.w.strb[3:0];
+            w_wdata_d = w_lane_data;
+            w_wstrb_d = w_lane_strb;
           end
         end
         if (w_axi_w_q || axi_req_i.w_valid) begin
           if (!lite_aw_q) begin
             l_aw_valid_c = 1'b1;
-            lreq.aw.addr = {52'h0, w_off_q[11:2], 2'b00};
             if (lresp.aw_ready) lite_aw_d = 1'b1;
           end
           if (!lite_w_q) begin
             l_w_valid_c = 1'b1;
-            lreq.w.data = w_axi_w_q ? w_wdata_q :
-                (w_off_q[2] ? axi_req_i.w.data[63:32]
-                            : axi_req_i.w.data[31:0]);
-            lreq.w.strb = w_axi_w_q ? w_wstrb_q :
-                (w_off_q[2] ? axi_req_i.w.strb[7:4]
-                            : axi_req_i.w.strb[3:0]);
             if (lresp.w_ready) lite_w_d = 1'b1;
           end
           if ((lite_aw_q || lresp.aw_ready) &&
@@ -195,35 +207,28 @@ module g6lc_storamic_ctrl_bridge #(
     r_d = r_q; r_id_d = r_id_q; r_len_d = r_len_q;
     r_off_d = r_off_q; r_code_d = r_code_q; r_lite_d = r_lite_q;
     r_page_d = r_page_q;
-    r_data_d = r_data_q;
     lite_ar_d = lite_ar_q;
     ar_ready_c = 1'b0;
     r_valid_c = 1'b0; r_last_c = 1'b0;
     r_id_c = r_id_q; r_data_c = '0; r_resp_c = r_code_q;
     l_ar_valid_c = 1'b0; l_r_ready_c = 1'b0;
-    lreq.ar.addr = '0; lreq.ar.prot = '0;
     unique case (r_q)
       RIdle: begin
         ar_ready_c = 1'b1;
         if (axi_req_i.ar_valid) begin
           r_id_d = axi_req_i.ar.id;
           r_len_d = axi_req_i.ar.len;
-          r_off_d = ar_off[11:0];
-          r_page_d = ar_off[12];
-          r_lite_d = ar_shape && ar_ctrl && (CtrlPageEn || ar_off[12]);
-          if (ar_addr < Base || ar_off >= 64'h10_0000) r_code_d = DecErr;
-          else if (ar_off >= 64'h2000) r_code_d = DecErr;
-          else if (!CtrlPageEn && ar_off < 64'h1000) r_code_d = DecErr;
-          else if (!ar_shape) r_code_d = SlvErr;
-          else r_code_d = 2'b00;
-          r_d = r_lite_d ? RLite : RResp;
+          r_off_d = ar_off13[11:0];
+          r_page_d = ar_off13[12];
+          r_lite_d = ar_shape && ar_page_ok;
+          r_code_d = !ar_page_ok ? DecErr : (!ar_shape ? SlvErr : 2'b00);
+          r_d = (ar_shape && ar_page_ok) ? RLite : RResp;
           lite_ar_d = 1'b0;
         end
       end
       RLite: begin
         if (!lite_ar_q) begin
           l_ar_valid_c = 1'b1;
-          lreq.ar.addr = {52'h0, r_off_q[11:2], 2'b00};
           if (lresp.ar_ready) lite_ar_d = 1'b1;
         end
         if (lite_ar_q || lresp.ar_ready) begin
@@ -314,19 +319,26 @@ module g6lc_storamic_ctrl_bridge #(
                                          : ctrl_resp_i.r.data[b*8 +: 8];
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 split write and read sequential domains.
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_ff
     if (!rst_ni) begin
       w_q <= WIdle; w_id_q <= '0; w_off_q <= '0; w_code_q <= '0; w_page_q <= 1'b0;
       w_lite_q <= '0; w_axi_w_q <= '0; w_wdata_q <= '0; w_wstrb_q <= '0;
       lite_aw_q <= '0; lite_w_q <= '0;
-      r_q <= RIdle; r_id_q <= '0; r_len_q <= '0; r_off_q <= '0; r_page_q <= 1'b0;
-      r_code_q <= '0; r_lite_q <= '0; r_data_q <= '0;
-      lite_ar_q <= '0;
     end else begin
       w_q <= w_d; w_id_q <= w_id_d; w_off_q <= w_off_d; w_page_q <= w_page_d;
       w_code_q <= w_code_d; w_lite_q <= w_lite_d;
       w_axi_w_q <= w_axi_w_d; w_wdata_q <= w_wdata_d;
       w_wstrb_q <= w_wstrb_d; lite_aw_q <= lite_aw_d; lite_w_q <= lite_w_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_ff
+    if (!rst_ni) begin
+      r_q <= RIdle; r_id_q <= '0; r_len_q <= '0; r_off_q <= '0; r_page_q <= 1'b0;
+      r_code_q <= '0; r_lite_q <= '0; r_data_q <= '0;
+      lite_ar_q <= '0;
+    end else begin
       r_q <= r_d; r_id_q <= r_id_d; r_len_q <= r_len_d;
       r_off_q <= r_off_d; r_code_q <= r_code_d; r_lite_q <= r_lite_d;
       r_page_q <= r_page_d;

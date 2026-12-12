@@ -50,7 +50,7 @@ _VECTOR_DYNAMIC = {
     'vkCmdSetStencilCompareMask': ('stencil_compare_mask', 2),
     'vkCmdSetStencilWriteMask': ('stencil_write_mask', 2),
     'vkCmdSetStencilReference': ('stencil_reference', 2),
-    # single fp32 line width in imm[0]; bounded to lineWidthRange=[1,1]
+    # Single fp32 in imm[0], checked against the active lineWidthRange.
     'vkCmdSetLineWidth': ('line_width', 1),
     # (lineStippleFactor u8-bounded, lineStipplePattern u16) raw immediates
     'vkCmdSetLineStipple': ('stipple', 2),

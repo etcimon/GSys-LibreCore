@@ -623,6 +623,14 @@ configs; a specific build may have less. Use the source maps + the target's prof
 
 ---
 
+## Non-ISA APU fragment ordering
+
+Partial: enabled leaf checks single-block ordered pixel interlock, split
+dispatch visibility, timeout recovery and malformed-module rejection.
+Integrated VgSys replay passes one ordered draw (64+4 records) with live
+shaders. Forced refill and a returned FS read fault pass on resubmission.
+Late writes, unrecoverable device loss and guest qualification remain open.
+
 ## Non-ISA APU transport
 
 **N/A for RISC-V ISA coverage; partial subsystem implementation.** Transport,

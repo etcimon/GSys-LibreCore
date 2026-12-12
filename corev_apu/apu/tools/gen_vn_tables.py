@@ -1664,8 +1664,7 @@ class Model:
     def fmt3(self):
         """APU_VN_FMT3[256*3]: per VkFormat {linear, optimal, buffer}
         feature masks mirrored from [formats]; unsupported = zeros.
-        §12.3 5b: each [formats] entry carries its own explicit feature
-        string `f` — the table is exactly what the engine implements."""
+        Columns are independent; a missing field grants no features."""
         fe = self.enum_ints('VkFormat')
         fmt = self.profile.get('formats', {})
         tbl = [0] * 768
@@ -1673,22 +1672,13 @@ class Model:
             if not isinstance(ent, dict):
                 continue
             f = fe.get('VK_FORMAT_' + nm)
-            if f is None:
-                continue
-            bits = self.flag_bits(
-                ent.get('f', '') or 'SAMPLED_IMAGE',
-                'VkFormatFeatureFlagBits',
-                'VK_FORMAT_FEATURE_', '_BIT') \
-                if ent.get('f') else 0
-            # G1c: the buffer column is independent — fb carries the
-            # vertex-buffer feature set (image-only bits never leak
-            # into bufferFeatures)
-            bbits = self.flag_bits(
-                ent.get('fb', ''),
-                'VkFormatFeatureFlagBits',
-                'VK_FORMAT_FEATURE_', '_BIT') \
-                if ent.get('fb') else 0
-            tbl[3 * f:3 * f + 3] = [bits, bits, bbits]
+            if f is None or not 0 <= f < 256:
+                raise ValueError(f'{nm}: outside the dense VkFormat table')
+            for column, key in enumerate(('fl', 'f', 'fb')):
+                if ent.get(key):
+                    tbl[3 * f + column] = self.flag_bits(
+                        ent[key], 'VkFormatFeatureFlagBits',
+                        'VK_FORMAT_FEATURE_', '_BIT')
         return tbl
 
     def img_fmt_tables(self):
@@ -1705,7 +1695,7 @@ class Model:
         names, vk2dfmt = [], [255] * 256
         bpp, attr = [0] * 64, [0] * 64
         for nm, ent in fmt.items():
-            if not isinstance(ent, dict) or not (ent.get('f') or
+            if not isinstance(ent, dict) or not (ent.get('f') or ent.get('fl') or
                                                  ent.get('wired')):
                 continue
             f = fe.get('VK_FORMAT_' + nm)
@@ -1730,14 +1720,11 @@ class Model:
             attr[did] = a
         return names, vk2dfmt, bpp, attr
 
-    def fmt_usage(self):
-        """APU_VN_FMT_USAGE[256]: per VkFormat allowed VkImageUsageFlags
-        for vkGetPhysicalDeviceImageFormatProperties2.  A usage bit is
-        allowed when the format's optimal-tiling features claim the
-        capability it exercises (fixed spec mapping, resolved here at
-        generation time); TRANSIENT_ATTACHMENT has no feature gate but
-        requires a LAZILY_ALLOCATED memory type we do not advertise, so
-        it is never allowed.  Unsupported formats map to 0."""
+    def fmt_usage(self, tiling=0):
+        """VkImageTiling 0=optimal, 1=linear; property columns are reversed.
+        Only the six usage classes supported by image creation are admitted."""
+        if tiling not in (0, 1):
+            return [0] * 256
         fu = self.enum_ints('VkImageUsageFlagBits')
         f3 = self.fmt3()
         u2f = self.enum_ints('VkFormatFeatureFlagBits')
@@ -1754,16 +1741,14 @@ class Model:
                 'VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT',
             'VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT':
                 'VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT',
-            'VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT':
-                'VK_FORMAT_FEATURE_INPUT_ATTACHMENT_BIT',
         }
         tbl = [0] * 256
         for f in range(256):
-            opt = f3[3 * f + 1]
+            features = f3[3 * f + 1 - tiling]
             m = 0
             for uname, fname in usage_to_feature.items():
                 if uname in fu and fname in u2f and \
-                        opt & u2f[fname]:
+                        features & u2f[fname]:
                     m |= fu[uname]
             tbl[f] = m
         return tbl
@@ -2059,11 +2044,28 @@ def emit_sv(model, asm, profile):
     A('  localparam int APU_VN_FMT3_WORDS = %d;' % len(f3))
     arr(32, 'APU_VN_FMT3', '[0:APU_VN_FMT3_WORDS-1]',
         f3, lambda w: "32'h%08X" % w)
+    A('  // Do not alias extension VkFormat values onto core formats.')
+    A('  function automatic logic [95:0] f_vn_fmt_props(input logic [31:0] fmt);')
+    A('    int unsigned base;')
+    A("    if (|fmt[31:8]) return '0;")
+    A("    base = 3 * int'(fmt[7:0]);")
+    A('    return {APU_VN_FMT3[base+2], APU_VN_FMT3[base+1], APU_VN_FMT3[base]};')
+    A('  endfunction')
     A('')
-    fu = model.fmt_usage()
+    # One row per VkFormat, with adjacent 6-bit usage masks.
+    fu = [optimal | (linear << 6) for optimal, linear in
+          zip(model.fmt_usage(0), model.fmt_usage(1), strict=True)]
     A('  localparam int APU_VN_FMT_USAGE_WORDS = %d;' % len(fu))
-    arr(32, 'APU_VN_FMT_USAGE', '[0:APU_VN_FMT_USAGE_WORDS-1]',
-        fu, lambda w: "32'h%08X" % w)
+    arr(12, 'APU_VN_FMT_USAGE', '[0:APU_VN_FMT_USAGE_WORDS-1]',
+        fu, lambda w: "12'h%03X" % w)
+    A('  function automatic logic f_vn_usage_ok(input logic [31:0] fmt, tiling, usage);')
+    A('    logic [11:0] masks;')
+    A('    logic [5:0] allowed;')
+    A('    masks = APU_VN_FMT_USAGE[fmt[7:0]];')
+    A('    allowed = tiling[0] ? masks[11:6] : masks[5:0];')
+    A("    return !(|fmt[31:8]) && !(|tiling[31:1]) && (|usage) &&")
+    A("           !(|usage[31:6]) && !(|(usage[5:0] & ~allowed));")
+    A('  endfunction')
     A('')
     # §12.3 5b device-format tables: VkFormat -> APU_IMG_FMT_* id (255 =
     # unsupported), bytes-per-texel and attribute byte per id

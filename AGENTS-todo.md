@@ -1,5 +1,26 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] LibreCore APU P1-P6 / W1-W10: follow the acceptance ledger in
+  `specs/architecture/cts-isolated-tdd-methodology.md` for plan `96c6986262437fe2`.
+  ShaderCore: remote `ildrain-322e41b7b8` passes 806 cases including
+  opt-in single-block SPIR-V pixel interlock. Native filled triangles now interpolate
+  primitive-local quads. RTL raster `ilrast-fcc8128c89` passes 91 cases.
+  Native VkLogicOp 0..15 and packed UNORM replay pass. Integer
+  render-pass admission still needs typed shader interface checks;
+  line/point helpers and mixed front-facing draws remain open.
+  Split-batch SSBO visibility and held-region watchdog recovery pass at
+  the ShaderCore leaf. `vqguard-250174931f` passes a live ordered
+  virtqueue draw and three controls. `vqfault-c479f5bfd9` verifies FS
+  eviction/refill, repeated submissions and delayed-read recovery.
+  `vqprobe-affdf7fb4c` closes the `vqdelay-245960f645` write-drain
+  assertion: raster finish now waits for the shader wave's `mem_drain_o`
+  (all four interlock vectors plus controls pass remotely).
+  Keep interlock discovery disabled pending all feature gates.
+  A: functional closure, tile load/store and resolve, codecs and guest CTS slices.
+  B: concurrent memory, scalable shader issue and measured frame workloads.
+  C: advanced graphics and stock presentation. Start W9 PCI/DRM in parallel with A.
+  D: full device CTS, stock applications and physical release qualification.
+
 Live tracker for agent work. **Retrieval contract:** every open item below cites the architecture /
 progress files that hold its priors (why it exists, seams, acceptance). Open those first; this file
 is the queue, not the design.
@@ -27944,4 +27965,3 @@ change, coupled with BaryCoord in the single feature bit. Multi-session; do NOT
 half-declare (accepting the SPIR-V without correct per-vertex values is
 dishonest). BaryCoord-only would still need the rasterizer to surface the weights
 as fragment inputs.
-

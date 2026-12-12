@@ -201,7 +201,8 @@ module g6lc_apu_shwave
   // shadow at W_F0 and skip W_F1/W_LD0/W_LD1, landing at W_PRE.  Verified
   // cycle-exact-correct on the full shwave suite (~1.3% cycle reduction).
   // 0 = observational only (serial front-end always).
-  parameter bit          LaCutEn        = 1'b1
+  parameter bit          LaCutEn        = 1'b1,
+  parameter bit          OrderedQuadsEn = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -218,6 +219,9 @@ module g6lc_apu_shwave
   output logic         busy_o,
   output logic         done_o,
   output apu_sh_done_t done_pl_o,
+  // Watchdog-fault drain: a returned completion may precede the last
+  // accepted memory response; consumers that retire work must wait here.
+  output logic         mem_drain_o,
   // shmod read ports (rd_slot_o selects the slot; 1-cycle latency)
   output logic [2:0]   rd_slot_o,
   output logic [15:0]  prog_addr_o,
@@ -284,7 +288,7 @@ module g6lc_apu_shwave
   if (!Enable) begin : gen_off
     assign perf_o = '0;
     assign busy_o = 1'b0;   assign done_o = 1'b0;
-    assign done_pl_o = '0;
+    assign done_pl_o = '0;  assign mem_drain_o = 1'b0;
     assign rd_slot_o = '0;  assign prog_addr_o = '0;  assign prog_addr2_o = '0;
     assign type_id_o = '0;  assign const_id_o = '0;
     assign memb_id_o = '0;  assign rm_id_o = '0;
@@ -507,7 +511,8 @@ module g6lc_apu_shwave
       W_AK0, W_AK1, W_AK2, W_AK3, W_AKN,
       // aggregate OpPhi row write; aggregate OpSelect (two row reads,
       // merge, row write)
-      W_PHW, W_SL0, W_SL1, W_SL2, W_SLW
+      W_PHW, W_SL0, W_SL1, W_SL2, W_SLW,
+      W_COPY_STORE, W_OPERAND_FAULT
     } st_e;
     st_e st_q, ret_q;
 
@@ -520,6 +525,14 @@ module g6lc_apu_shwave
     // batch; lane l of wave w is record index w*LAN + l
     logic [1:0]   gfx_q;              // APU_SH_GFX_*
     logic [31:0]  gcnt_q;             // imm[0]: record count
+    logic [3:0]   quads_left_q;
+    logic         ordered_bad_q, pixel_ordered_q, interlock_held_q;
+    wire ordered_fs = disp_pl_i.work_id == APU_SH_WORK_FS &&
+                      disp_pl_i.imm[APU_SH_FS_ORDERED_BIT];
+    wire ordered_bad = !OrderedQuadsEn || disp_pl_i.imm[31:0] == 0 ||
+                       disp_pl_i.imm[31:0] > 64 || |disp_pl_i.imm[1:0] ||
+                       disp_pl_i.imm[63:32] > 32'hffff_ffff - (64*APU_SH_VARY_STRIDE-1) ||
+                       disp_pl_i.imm[95:64] > 32'hffff_ffff - (64*APU_SH_ATTR_STRIDE-1);
     logic [31:0]  in_base_q;          // imm[1]: input-record base (aperture byte addr)
     logic [31:0]  out_base_q;         // imm[2]: output-record base
     logic [31:0]  vbase_q;            // imm[3]: first vertex index
@@ -1015,7 +1028,11 @@ module g6lc_apu_shwave
     wire  [3:0]   ph_nc  = !f_isagg(rkind_q) ? 4'(ncomp_q)
                          : (ph_rem >= 16'd4) ? 4'd4 : ph_rem[3:0];
 
-    assign busy_o = st_q != W_IDLE;
+    // The watchdog reports a fault promptly, but an accepted memory
+    // transaction still owns the untagged response port until it drains.
+    logic drain_rsp_q;
+    assign busy_o = st_q != W_IDLE || drain_rsp_q;
+    assign mem_drain_o = drain_rsp_q;
     // ---- W1.5 performance counters ------------------------------------------
     // Cleared when a dispatch is accepted.  Classes are by engine state:
     // lsu = load/store unit incl. descriptor resolve and the aggregate
@@ -1183,10 +1200,15 @@ module g6lc_apu_shwave
     function automatic logic [2:0] f_nva(input logic [15:0] o,
                                          input logic [15:0] wc,
                                          input logic [31:0] oq [OPB]);
+      // The table counts mandatory operands. ClusteredReduce additionally
+      // resolves a constant ID, not a literal size.
+      if (o >= 349 && o <= 364 && wc == 7) return 3'd2;
+      if (o == 4431 && wc == 7) return 3'd3;
       unique case (o)
         // Operand counts.  The arms below with a computed count are
         // written here; every fixed count comes from sh_opcodes.py
         // (2 is the default).
+        5364,5365: f_nva = 3'd0;
         80:      f_nva = (wc > 7) ? 3'd4 : 3'(wc - 3);
         12:      f_nva = (wc > 8) ? 3'd3
                        : (wc > 5 ? 3'(wc - 5) : 3'd0);
@@ -1208,9 +1230,8 @@ module g6lc_apu_shwave
                                              {2'b0, oq[5][1]} +
                                              {2'b0, oq[5][0]} : 4'd0));
         // GEN-BEGIN sh_opcodes:nva0
-        0,1,54,56,57,59,63,218,219,220,221,224,225,245,246,247,248,249,252,
-        253,254,255,16'd333,16'd4416,16'd5364,16'd5365,16'd5380,16'd5381,
-        16'd5630:
+        0,1,54,56,57,59,218,219,220,221,224,225,245,246,247,248,249,252,253,
+        254,255,16'd333,16'd4416,16'd5380,16'd5381,16'd5630:
         // GEN-END
                  f_nva = 3'd0;
         // GEN-BEGIN sh_opcodes:nva1
@@ -1263,7 +1284,7 @@ module g6lc_apu_shwave
     function automatic logic [31:0] f_opid(input logic [15:0] o,
                                            input logic [2:0] k,
                                            input logic [31:0] oq [OPB]);
-      if (o == 62 || o == 99)           f_opid = oq[k];
+      if (o == 62 || o == 63 || o == 99) f_opid = oq[k];
       else if (o == 250 || o == 251)    f_opid = oq[k];
       else if (o == 95 || o == 88)      // operand mask word at oq[4]
         f_opid = (k == 0) ? oq[2] : (k == 1) ? oq[3] : oq[5];
@@ -1280,10 +1301,12 @@ module g6lc_apu_shwave
         f_opid = (k < 3) ? oq[2 + k] : oq[k + 3];
       else if (o == 105)                // QueryLod: img,coord
         f_opid = oq[2 + k];
-      // GroupNonUniform arithmetic: scope id, Group Operation literal,
-      // then the value id.  The wave resolves only the value.
-      else if (o >= 16'd349 && o <= 16'd358)
-        f_opid = oq[4];
+      // GroupNonUniform arithmetic: scope, operation, value[, cluster size].
+      else if (o == 342) f_opid = oq[4]; // BallotBitCount has a Group Operation
+      else if ((o >= 334 && o <= 348) || o == 365 || o == 366 || o == 4431)
+        f_opid = oq[3 + k];
+      else if (o >= 16'd349 && o <= 16'd364)
+        f_opid = oq[4 + k];
       else if (o == 12)                 f_opid = oq[4 + k];
       else if (o == 228)                // AtomicStore: ptr,scope,sem,val
         f_opid = (k == 0) ? oq[0] : oq[3];
@@ -1306,7 +1329,7 @@ module g6lc_apu_shwave
     // a stale ops_q tail can never resolve differently on a later hit.
     function automatic logic [3:0] f_opidx(input logic [15:0] o,
                                            input logic [2:0] k);
-      if (o == 62 || o == 99 || o == 250 || o == 251)
+      if (o == 62 || o == 63 || o == 99 || o == 250 || o == 251)
         f_opidx = 4'(k);
       else if (o == 95 || o == 88)
         f_opidx = (k == 0) ? 4'd2 : (k == 1) ? 4'd3 : 4'd5;
@@ -1316,8 +1339,11 @@ module g6lc_apu_shwave
       else if (o == 92 || o == 87 || o == 91)
         f_opidx = (k < 2) ? 4'(k + 2) : 4'(k + 3);
       else if (o == 105)              f_opidx = 4'(k + 2);
-      else if (o >= 16'd349 && o <= 16'd358)
-        f_opidx = 4'd4;
+      else if (o == 342) f_opidx = 4'd4;
+      else if ((o >= 334 && o <= 348) || o == 365 || o == 366 || o == 4431)
+        f_opidx = 4'(k + 3);
+      else if (o >= 16'd349 && o <= 16'd364)
+        f_opidx = 4'(k + 4);
       else if (o == 12)               f_opidx = 4'(k + 4);
       else if (o == 228)              f_opidx = (k == 0) ? 4'd0 : 4'd3;
       else if (o == 230)              f_opidx = (k == 0) ? 4'd2
@@ -1941,10 +1967,9 @@ module g6lc_apu_shwave
           S_V1:    f_src = va_q[1][l][cc];
           S_V2:    f_src = va_q[2][l][cc];
           S_V3:    f_src = va_q[3][l][cc];
-          // sg_fold broadcasts the running accumulator (t1 lane 0) and
-          // the lane selected by sg_src_q (t0) into every unit lane.
+          // Broadcast the source, retaining a separate prefix per destination.
           S_T0:    f_src = sg_fold_q ? t0_q[sg_src_q][cc] : t0_q[l][cc];
-          S_T1:    f_src = sg_fold_q ? t1_q[0][cc] : t1_q[l][cc];
+          S_T1:    f_src = t1_q[l][cc];
           S_T2:    f_src = t2_q[l][cc];
           S_MA:    f_src = ma_q[l][cc];
           S_MB:    f_src = mb_q[l][cc];
@@ -2013,7 +2038,7 @@ module g6lc_apu_shwave
                 st_q <= W_LS0;
               end else begin
                 ls_comp_q <= '0; ls_lane_q <= '0;
-                st_q <= (ls_store_q && !ls_wbb_q) ? W_NEXT : W_WB;
+                st_q <= ls_ret_w;
               end
             end else begin
               // matrix access — (column, lane, comp) order: the RF row
@@ -2091,6 +2116,16 @@ module g6lc_apu_shwave
               : (jm == 2) ? W_CVT0 : W_NC0;
     endtask
 
+    wire [2:0] sg_mask_w = va_q[1][0][0][2:0] - 3'd1;
+    function automatic logic sg_accept(input logic [2:0] lane);
+      case (ops_q[3][1:0])
+        2'd1: return sg_src_q <= lane;
+        2'd2: return sg_src_q < lane;
+        2'd3: return ((sg_src_q ^ lane) & ~sg_mask_w) == 0;
+        default: return 1'b1;
+      endcase
+    endfunction
+
     // write unit result into dst register for lane l comp c;
     // G3a-i dsts 4/5 write the DM temp/result banks at jdtx_q
     // ({reg[3:2],comp[1:0]}) — the comp arg is ignored for those
@@ -2099,7 +2134,7 @@ module g6lc_apu_shwave
       unique case (dst)
         3'd0: wb_q[l][c] <= v;
         3'd1: t0_q[l][c] <= v;
-        3'd2: t1_q[l][c] <= v;
+        3'd2: if (!sg_fold_q || sg_accept(l[2:0])) t1_q[l][c] <= v;
         3'd3: t2_q[l][c] <= v;
         3'd4: dtm_q[jdtx_q[3:2]][l][jdtx_q[1:0]] <= v;
         default: dres_q[jdtx_q[3:2]][l][jdtx_q[1:0]] <= v;
@@ -3489,11 +3524,12 @@ module g6lc_apu_shwave
           for (int l = 0; l < LAN; l++) int_alu[l][0] = {31'h0, ok};
         end
         16'd336: begin // OpGroupNonUniformAllEqual
-          logic first; logic [31:0] refv; logic ok;
-          first = 1'b0; refv = 32'h0; ok = 1'b1;
+          logic first; logic [2:0] ref_lane; logic ok;
+          first = 1'b0; ref_lane = '0; ok = 1'b1;
           for (int l = 0; l < LAN; l++) if (act_w[l]) begin
-            if (!first) begin refv = va_q[0][l][0]; first = 1'b1; end
-            else if (va_q[0][l][0] != refv) ok = 1'b0;
+            if (!first) begin ref_lane = 3'(l); first = 1'b1; end
+            else for (int c = 0; c < VEC; c++)
+              if (c < ot_comps_q && va_q[0][l][c] != va_q[0][ref_lane][c]) ok = 1'b0;
           end
           for (int l = 0; l < LAN; l++) int_alu[l][0] = {31'h0, ok};
         end
@@ -3529,6 +3565,8 @@ module g6lc_apu_shwave
           logic [1:0] p0, p1, p2, p3;
           logic [2:0] q0, q1;
           bv = va_q[0][l][0][7:0];
+          if (ops_q[3] == 1) bv &= 8'hff >> (7-l);
+          if (ops_q[3] == 2) bv &= 8'hff >> (8-l);
           p0 = {1'b0, bv[0]} + {1'b0, bv[1]}; p1 = {1'b0, bv[2]} + {1'b0, bv[3]};
           p2 = {1'b0, bv[4]} + {1'b0, bv[5]}; p3 = {1'b0, bv[6]} + {1'b0, bv[7]};
           q0 = {1'b0, p0} + {1'b0, p1};       q1 = {1'b0, p2} + {1'b0, p3};
@@ -3556,9 +3594,15 @@ module g6lc_apu_shwave
         16'd348: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
           int_alu[l][c] = va_q[0][(l + int'(va_q[1][l][0][2:0]) < LAN)
                                   ? 3'(l + int'(va_q[1][l][0][2:0])) : 3'(l)][c];
-        16'd4431: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-          // OpGroupNonUniformRotateKHR (Vulkan 1.4 mandatory)
-          int_alu[l][c] = va_q[0][3'((l + int'(va_q[1][l][0][2:0])) & 7)][c];
+        16'd4431: begin
+          logic [2:0] mask, src;
+          mask = (wc_q == 7) ? va_q[2][0][0][2:0] - 3'd1 : 3'd7;
+          for (int l = 0; l < LAN; l++) begin
+            // Preserve the cluster base and wrap only the local lane bits.
+            src = (3'(l) & ~mask) | ((3'(l) + va_q[1][l][0][2:0]) & mask);
+            for (int c = 0; c < VEC; c++) int_alu[l][c] = va_q[0][src][c];
+          end
+        end
         16'd365: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
           // OpGroupNonUniformQuadBroadcast: select lane {l[2], id[1:0]} within 2x2 quad
           int_alu[l][c] = va_q[0][{l[2], va_q[1][l][0][1:0]}][c];
@@ -3569,19 +3613,12 @@ module g6lc_apu_shwave
                  (va_q[1][l][0][1:0] == 2'd1) ? (l[1:0] ^ 2'd2) : (l[1:0] ^ 2'd3);
           int_alu[l][c] = va_q[0][{l[2], qoff}][c];
         end
-        16'd5110: for (int l = 0; l < LAN; l++) begin
-          // OpGroupNonUniformQuadAllKHR: true iff all 4 quad lanes have nonzero predicate
-          logic [2:0] qb;
-          qb = {l[2], 2'b00};
-          int_alu[l][0] = {31'h0, (|va_q[0][qb][0]) & (|va_q[0][qb+3'd1][0]) &
-                                  (|va_q[0][qb+3'd2][0]) & (|va_q[0][qb+3'd3][0])};
-        end
-        16'd5111: for (int l = 0; l < LAN; l++) begin
-          // OpGroupNonUniformQuadAnyKHR: true iff any of 4 quad lanes has nonzero predicate
-          logic [2:0] qb;
-          qb = {l[2], 2'b00};
-          int_alu[l][0] = {31'h0, (|va_q[0][qb][0]) | (|va_q[0][qb+3'd1][0]) |
-                                  (|va_q[0][qb+3'd2][0]) | (|va_q[0][qb+3'd3][0])};
+        16'd5110,16'd5111: for (int q = 0; q < LAN; q += 4) begin
+          logic [3:0] votes;
+          for (int i = 0; i < 4; i++) votes[i] = |va_q[0][q+i][0];
+          for (int i = 0; i < 4; i++)
+            int_alu[q+i][0] = {31'h0, (opc_q == 5110) ? &(votes | ~act_w[q+:4])
+                                                      : |(votes & act_w[q+:4])};
         end
         16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,
         16'd359,16'd360,16'd361,16'd362,16'd363,16'd364: begin
@@ -3589,6 +3626,7 @@ module g6lc_apu_shwave
           // 3=ClusteredReduce (1-cycle combinational across all 8 lanes)
           for (int c = 0; c < VEC; c++) begin
             logic [31:0] ident, acc;
+            logic [31:0] prefix [LAN];
             ident = (opc_q == 16'd351) ? 32'd1 :
                     (opc_q == 16'd353) ? 32'h7FFF_FFFF :
                     (opc_q == 16'd354 || opc_q == 16'd359) ? 32'hFFFF_FFFF :
@@ -3596,6 +3634,8 @@ module g6lc_apu_shwave
                     (opc_q == 16'd362) ? 32'd1 : 32'h0;
             acc = ident;
             for (int l = 0; l < LAN; l++) begin
+              // Cluster boundaries follow invocation IDs even with holes in act_w.
+              if (ops_q[3] == 3 && (3'(l) & sg_mask_w) == 0) acc = ident;
               if (ops_q[3][1:0] == 2'd2) int_alu[l][c] = acc; // ExclusiveScan
               if (act_w[l]) begin
                 unique case (opc_q)
@@ -3613,9 +3653,12 @@ module g6lc_apu_shwave
                   default: acc = {31'h0, (|acc) ^ (|va_q[0][l][c])};
                 endcase
               end
+              prefix[l] = acc;
               if (ops_q[3][1:0] == 2'd1) int_alu[l][c] = acc; // InclusiveScan
             end
-            if (ops_q[3][1:0] == 2'd0 || ops_q[3][1:0] == 2'd3)
+            if (ops_q[3] == 3)
+              for (int l = 0; l < LAN; l++) int_alu[l][c] = prefix[3'(l) | sg_mask_w];
+            else if (ops_q[3] == 0)
               for (int l = 0; l < LAN; l++) int_alu[l][c] = acc;
           end
         end
@@ -4160,6 +4203,11 @@ module g6lc_apu_shwave
                         ? t1_q[ls_lane_q[2:0]][ls_comp_q[1:0] + 2'd1]
                         : va_q[1][ls_lane_q[2:0]][ls_comp_q[1:0] + 2'd1];
 
+    // Serial, paired and banked accesses all finish through this edge.
+    // CopyMemory has no result register: hold the wave until stores retire.
+    wire st_e ls_ret_w = (ls_store_q && !ls_wbb_q) ? W_NEXT :
+                         (opc_q == 16'd63) ? W_COPY_STORE : W_WB;
+
     // ---- SRAM port drive ------------------------------------------------------
     always_comb begin
       rf_req = 1'b0; rf_we = 1'b0; rf_addr = '0; rf_wdata = '0;
@@ -4553,7 +4601,7 @@ module g6lc_apu_shwave
     wire txw_mem = (st_q == W_TXW0);
     // G3a-i: SSBO atomic read-modify-write and the FS-out slot-8 tail beats
     wire atr_mem = (st_q == W_ATR) || (st_q == W_ATW);
-    wire f8_mem  = (st_q == W_F8A) || (st_q == W_F8B);
+    wire f8_mem  = st_q == W_F8A;
     // SP5: W_LSC issues the plain device-memory request in the
     // classify cycle itself, one state earlier than the old
     // W_LSC -> W_LS1 -> (ready) -> W_LS2 walk.  ls_iss_w is exactly
@@ -4922,8 +4970,10 @@ module g6lc_apu_shwave
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         st_q <= W_IDLE; ret_q <= W_EX; cf_run_q <= 1'b0;
+        drain_rsp_q <= 1'b0;
         slot_q <= '0; gx_q <= '0; gy_q <= '0; gz_q <= '0; wid_q <= '0;
-        gfx_q <= APU_SH_GFX_NONE; gcnt_q <= '0;
+        gfx_q <= APU_SH_GFX_NONE; gcnt_q <= '0; quads_left_q <= '0;
+        ordered_bad_q <= 1'b0; pixel_ordered_q <= 1'b0; interlock_held_q <= 1'b0;
         in_base_q <= '0; out_base_q <= '0;
         vbase_q <= '0; inst_q <= '0;
         view_idx_q <= '0; draw_idx_q <= '0;
@@ -5092,20 +5142,25 @@ module g6lc_apu_shwave
         done_o <= 1'b0;
       end else begin
         done_o <= 1'b0;
+        if (mem_rvalid_i) drain_rsp_q <= 1'b0;
         // bounded waits: only the unit-wait states count cycles
         if (st_q == W_FU0 || st_q == W_FU1 || st_q == W_DQ0 ||
             st_q == W_DQ1 || st_q == W_CVT0 || st_q == W_CVT1 ||
             st_q == W_NC0 || st_q == W_NC1 || st_q == W_LS1 ||
-            st_q == W_LS2 || st_q == W_SSB1)
+            st_q == W_LS2 || st_q == W_SSB1 || st_q == W_F8A || st_q == W_F8B)
           wait_q <= (wait_q != 16'hFFFF) ? wait_q + 1 : wait_q;
         else wait_q <= '0;
         if (wait_q > 16'(WaitBound)) begin
+          if (st_q == W_LS2 || st_q == W_F8B)
+            drain_rsp_q <= !mem_rvalid_i;
+          else if (st_q == W_LS1 || st_q == W_F8A)
+            drain_rsp_q <= (mem_re_o || mem_we_o) && mem_ready_i;
           done_code_q <= APU_SH_DONE_FAULT;
           fl_pc_q <= pc_q[wave_q]; fl_wave_q <= {8'h0, wave_q};
           st_q <= W_DONE;
         end else unique case (st_q)
           // -------------------------------------------------- dispatch --
-          W_IDLE: if (disp_i) begin
+          W_IDLE: if (disp_i && !drain_rsp_q) begin
             slot_q <= disp_pl_i.slot;
             gx_q <= disp_pl_i.gx; gy_q <= disp_pl_i.gy;
             gz_q <= disp_pl_i.gz; wid_q <= disp_pl_i.work_id;
@@ -5113,7 +5168,11 @@ module g6lc_apu_shwave
             gfx_q <= (disp_pl_i.work_id == APU_SH_WORK_VS) ? APU_SH_GFX_VS
                    : (disp_pl_i.work_id == APU_SH_WORK_FS) ? APU_SH_GFX_FS
                                                          : APU_SH_GFX_NONE;
-            gcnt_q     <= disp_pl_i.imm[31:0];
+            gcnt_q <= disp_pl_i.imm[31:0];
+            ordered_bad_q <= ordered_bad;
+            pixel_ordered_q <= ordered_fs;
+            interlock_held_q <= 1'b0;
+            quads_left_q <= '0;
             in_base_q  <= disp_pl_i.imm[63:32];
             out_base_q <= disp_pl_i.imm[95:64];
             vbase_q    <= disp_pl_i.imm[127:96];
@@ -5146,7 +5205,11 @@ module g6lc_apu_shwave
             // dispatch issues no workgroups at all — retire OK
             // without fetching the entry; gfx batches ride gcnt
             // and always run their single iteration
-            st_q <= (disp_pl_i.work_id != APU_SH_WORK_VS &&
+            if (ordered_fs && ordered_bad) begin
+              done_code_q <= APU_SH_DONE_UNSUPPORTED;
+              fl_pc_q <= '0; fl_wave_q <= '0;
+              st_q <= W_DONE;
+            end else st_q <= (disp_pl_i.work_id != APU_SH_WORK_VS &&
                      disp_pl_i.work_id != APU_SH_WORK_FS &&
                      (disp_pl_i.gx == 0 || disp_pl_i.gy == 0 ||
                       disp_pl_i.gz == 0)) ? W_DONE : W_ENT0;
@@ -5165,7 +5228,18 @@ module g6lc_apu_shwave
             nwaves_q  <= ent_nwaves_w;
             wfin_q <= '0; wbar_q <= '0; wave_q <= '0;
             init_i_q <= '0;
-            st_q <= W_IW0;
+            if (OrderedQuadsEn && (pixel_ordered_q || entry_data_i[121])) begin
+              if (ordered_bad_q || gfx_q != APU_SH_GFX_FS) begin
+                done_code_q <= APU_SH_DONE_UNSUPPORTED;
+                fl_pc_q <= '0; fl_wave_q <= '0;
+                st_q <= W_DONE;
+              end else begin
+                pixel_ordered_q <= 1'b1;
+                quads_left_q <= 4'(gcnt_q[6:2] - 5'd1);
+                gcnt_q <= 32'd4; tot_q <= 32'd4; nwaves_q <= 8'd1;
+                st_q <= W_IW0;
+              end
+            end else st_q <= W_IW0;
           end
           // ------------------------------------------- wave reg init --
           // Per wave of the workgroup: walk the init rows (pointer regs),
@@ -5449,7 +5523,39 @@ module g6lc_apu_shwave
               ncomp_q <= (ty_kind == APU_SH_TK_MAT)
                          ? 5'(ty_cols) * {2'b0, f_nc(ty_comps)}
                          : 5'(f_nc(ty_comps));
-            st_q <= W_EX;
+            if (opc_q == 16'd63) begin
+              // Reuse the operand type port for destination, source, common
+              // pointee and (for vectors) the scalar element, in that order.
+              unique case (vk_q)
+                0, 1: begin
+                  if (ty_kind != APU_SH_TK_PTR ||
+                      !(type_data_i[14:11] inside {APU_SH_SC_FUNCTION, APU_SH_SC_PRIVATE,
+                          APU_SH_SC_WORKGROUP, APU_SH_SC_SBUF} ||
+                        (vk_q == 1 && type_data_i[14:11] inside
+                          {APU_SH_SC_UNIFORM, APU_SH_SC_PUSHCONST})) ||
+                      (vk_q == 1 && ty_elem != ot_elem_q)) st_q <= W_OPERAND_FAULT;
+                  else begin
+                    oty_id_q <= (vk_q == 0) ? vty_q[1] : ty_elem;
+                    vk_q <= vk_q + 1;
+                    st_q <= W_OT0;
+                  end
+                end
+                default: begin
+                  if (vk_q == 2 && ty_kind == APU_SH_TK_VEC &&
+                      ty_comps >= 1 && ty_comps <= 4) begin
+                    ncomp_q <= 5'(ty_comps);
+                    oty_id_q <= ty_elem;
+                    vk_q <= 3;
+                    st_q <= W_OT0;
+                  end else if (ty_kind inside {APU_SH_TK_INT, APU_SH_TK_FLOAT} &&
+                               ty_size == 16'd4) begin
+                    if (vk_q == 2) ncomp_q <= 5'd1;
+                    vk_q <= '0;
+                    st_q <= W_EX;
+                  end else st_q <= W_OPERAND_FAULT;
+                end
+              endcase
+            end else st_q <= W_EX;
           end
           W_RMI: begin
             if (vk_q >= nva_q) begin
@@ -5521,6 +5627,13 @@ module g6lc_apu_shwave
           W_PRE: begin
             unique case (opc_q)
               62:  begin oty_id_q <= vty_q[1]; st_q <= W_OT0; end
+              63: begin
+                vk_q <= '0;
+                oty_id_q <= vty_q[0];
+                st_q <= (wc_q == 3 && ops_q[0] != 0 && ops_q[1] != 0 &&
+                         ops_q[0] < ShaderIds && ops_q[1] < ShaderIds)
+                        ? W_OT0 : W_OPERAND_FAULT;
+              end
               81:  begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               169: if (f_isagg(rkind_q)) begin
                      // struct / array select: one condition per lane
@@ -5530,7 +5643,17 @@ module g6lc_apu_shwave
                    end else begin
                      oty_id_q <= vty_q[0]; st_q <= W_OT0;
                    end
-              113,114,115,
+              16'd342: st_q <= (ops_q[3] <= 2) ? W_EX : W_OPERAND_FAULT;
+              16'd4431:
+                st_q <= (wc_q == 6 || (wc_q == 7 && otag_q[2] == APU_SH_RT_CONST &&
+                         va_q[2][0][0] inside {32'd1,32'd2,32'd4,32'd8}))
+                        ? W_EX : W_OPERAND_FAULT;
+              349,350,351,352,353,354,355,356,357,358,359,360,361,362,363,364:
+                st_q <= ((wc_q == 6 && ops_q[3] < 3) ||
+                         (wc_q == 7 && ops_q[3] == 3 && otag_q[1] == APU_SH_RT_CONST &&
+                          va_q[1][0][0] inside {32'd1,32'd2,32'd4,32'd8}))
+                        ? W_EX : W_OPERAND_FAULT;
+              16'd336,113,114,115,
               142,148:
                    begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               // G3a-ii: proj-sample ops need the coordinate operand's
@@ -5595,16 +5718,11 @@ module g6lc_apu_shwave
             if (xsub_q != 6'd0) sfu_step();
             else
             unique case (opc_q)
-              // Subgroup-scope Reduce of the four group-float opcodes.
+              // Subgroup float fold. sg_accept gates each destination.
               // A float16 result (type size 2) widens each lane's low
               // half, folds in fp32, and commits the narrowed half.
-              // Group Operation other than Reduce is refused.
               16'd350, 16'd352, 16'd355, 16'd358: begin
-                if (ops_q[3] != 32'd0) begin
-                  done_code_q <= APU_SH_DONE_FAULT;
-                  fl_pc_q <= pc_q[wave_q]; fl_wave_q <= {8'h0, wave_q};
-                  st_q <= W_DONE;
-                end else if (xq_q == 0) begin
+                if (xq_q == 0) begin
                   for (int l = 0; l < LAN; l++)
                     for (int c = 0; c < VEC; c++) begin
                       if (rkind_q == APU_SH_TK_FLOAT && rsz_q == 16'd2)
@@ -5645,9 +5763,9 @@ module g6lc_apu_shwave
                   for (int l = 0; l < LAN; l++)
                     for (int c = 0; c < VEC; c++)
                       if (rkind_q == APU_SH_TK_FLOAT && rsz_q == 16'd2)
-                        wb_q[l][c] <= {16'h0, f_f32_f16(t1_q[0][c])};
+                        wb_q[l][c] <= {16'h0, f_f32_f16(t1_q[l][c])};
                       else
-                        wb_q[l][c] <= t1_q[0][c];
+                        wb_q[l][c] <= t1_q[l][c];
                   st_q <= W_WB;
                 end
               end
@@ -5664,9 +5782,17 @@ module g6lc_apu_shwave
                 wb_q <= int_alu;
                 st_q <= W_WB;
               end
-              // Geometry shader emission + FSI interlock + CopyMemory + AssumeTrueKHR
-              16'd63, 16'd218, 16'd219, 16'd220, 16'd221,
-              16'd5364, 16'd5365, 16'd5630: st_q <= W_NEXT;
+              // Geometry shader emission + AssumeTrueKHR
+              16'd218, 16'd219, 16'd220, 16'd221, 16'd5630: st_q <= W_NEXT;
+              16'd63: begin
+                ls_store_q <= 1'b0; ls_ps_q <= 1'b1;
+                ls_atom_q <= 1'b0; ls_vec_q <= 1'b0; ls_mat_q <= 1'b0;
+                ls_tsrc_q <= 1'b0; ls_wbb_q <= 1'b0;
+                ls_lane_q <= '0; ls_comp_q <= '0;
+                ls_vs_q <= va_q[1][0][3][17] && |va_q[1][0][3][15:0];
+                ls_mstr_q <= va_q[1][0][3][15:0];
+                st_q <= W_LS0;
+              end
               // fpnew fma ops
               // fpnew_fma ADD = ops[1]+ops[2], SUB = ops[1]-ops[2]
               // (operand A is forced to +1.0 internally)
@@ -6044,6 +6170,19 @@ module g6lc_apu_shwave
                 ncomp_q <= 5'd1;                    // one word/lane
                 ls_comp_q <= '0; ls_lane_q <= '0;
                 st_q <= W_LS0;
+              end
+              // Whole-quad serialization spans both boundaries. No other
+              // primitive in this work record may issue until W_EOW.
+              5364,5365: begin
+                if (!OrderedQuadsEn || !pixel_ordered_q || wc_q != 1 ||
+                    interlock_held_q != (opc_q == 5365)) begin
+                  st_q <= W_OPERAND_FAULT;
+                end else begin
+                  interlock_held_q <= opc_q == 5364;
+                  lb_v_q <= 1'b0;
+                  txc_v_q <= '0;
+                  st_q <= W_NEXT;
+                end
               end
               // DemoteToHelper: dead lane — keeps executing (registers
               // feed quad derivatives), side effects suppressed
@@ -6900,16 +7039,6 @@ module g6lc_apu_shwave
                              3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
                              fma_ov[l][c] ? fma_res[l][c]
                                           : fu_rc_q[l][c]);
-                      // The fold's accumulator is t1[0] for every lane.
-                      // jstore above skips an inactive lane 0, so copy
-                      // this step's broadcast result there from the lane
-                      // whose value was just folded.
-                      if (sg_fold_q && jdst_q == 3'd2 &&
-                          4'(l) == {1'b0, sg_src_q} && l != 0)
-                        jstore(3'd2, 4'd0,
-                               3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
-                               fma_ov[l][c] ? fma_res[l][c]
-                                            : fu_rc_q[l][c]);
                     end
                 st_q <= ret_q;
               end
@@ -6991,17 +7120,6 @@ module g6lc_apu_shwave
                            ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
                            : {31'h0, (nc_ov[l] ? nc_res[l][0]
                                               : nc_rc_q[l][0])});
-                  // Same accumulator capture as W_FU1: min/max also
-                  // commit from t1[0], which an inactive lane 0 never
-                  // receives from the act_w-gated jstore.
-                  if (sg_fold_q && jdst_q == 3'd2 &&
-                      4'(l) == {1'b0, sg_src_q} && l != 0)
-                    jstore(3'd2, 4'd0,
-                           3'(jucc_q ? {1'b0, ccc_q} : 3'(tc_q)),
-                           xop_q[0]
-                             ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
-                             : {31'h0, (nc_ov[l] ? nc_res[l][0]
-                                                : nc_rc_q[l][0])});
                 end
               if (tc_q + 1 >= ncomp_q) st_q <= ret_q;
               else begin
@@ -7273,6 +7391,19 @@ module g6lc_apu_shwave
           // captures; W_SSB/W_SSB1 do the same for the residual
           // scratch/slab paths; W_LSA advances the (lane,comp)
           // cursor for accesses that still detour through it.
+          W_OPERAND_FAULT: begin
+            done_code_q <= APU_SH_DONE_FAULT;
+            fl_pc_q <= pc_q[wave_q]; fl_wave_q <= {8'h0, wave_q};
+            st_q <= W_DONE;
+          end
+          W_COPY_STORE: begin
+            va_q[1] <= wb_q;
+            ls_ps_q <= 1'b0; ls_store_q <= 1'b1;
+            ls_vs_q <= va_q[0][0][3][17] && |va_q[0][0][3][15:0];
+            ls_mstr_q <= va_q[0][0][3][15:0];
+            ds_v_q <= 1'b0; lb_v_q <= 1'b0;
+            st_q <= W_LS0;
+          end
           W_LS0: begin
             // SP2: ls_o32_w/ls_tg_w are the module-scope decode of this
             // word (shared with the port comb block); skipped words
@@ -8566,7 +8697,7 @@ module g6lc_apu_shwave
                   st_q <= W_LS0;
                 end else begin
                   ls_comp_q <= '0; ls_lane_q <= '0;
-                  st_q <= (ls_store_q && !ls_wbb_q) ? W_NEXT : W_WB;
+                  st_q <= ls_ret_w;
                 end
               end else begin
               if (mem_err_i) robust_q <= robust_q + 1;
@@ -8609,7 +8740,7 @@ module g6lc_apu_shwave
                 st_q <= W_LS0;
               end else begin
                 ls_comp_q <= '0; ls_lane_q <= '0;
-                st_q <= (ls_store_q && !ls_wbb_q) ? W_NEXT : W_WB;
+                st_q <= ls_ret_w;
               end
             end else begin
             if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
@@ -9064,9 +9195,14 @@ module g6lc_apu_shwave
           // Every started lane writes flags/SampleMask/zero words of
           // the builtin-output slot (word0 FragDepth is written by the
           // shader's own record store).  f8d/f8b carry the pending
-          // word; W_F8A/W_F8B alternate single-word writes.
-          W_F8A, W_F8B: begin
-            if (mem_ready_i) begin
+          // word. Wait for each write response before changing the
+          // record cursor or retiring the wave.
+          W_F8A: if (mem_ready_i) st_q <= W_F8B;
+          W_F8B: begin
+            if (mem_rvalid_i) begin
+              wait_q <= '0;
+              if (mem_err_i) robust_q <= robust_q + 1;
+              st_q <= W_F8A;
               // write order word2 → word3 → word1: the flags word is
               // staged (below) at least one cycle after wave finish so
               // a kill that retires the wave's last lane in the same
@@ -9088,10 +9224,6 @@ module g6lc_apu_shwave
                 f8b_q     <= 5'd8;
                 f8d_q     <= 32'hFFFF_FFFF;
               end
-              if (!(f8b_q == 5'd4 &&
-                    (32'(wave_q) * LAN + {28'h0, f8l_q} + 1 >= tot_q ||
-                     f8l_q + 1 >= LAN)))
-                st_q <= (st_q == W_F8A) ? W_F8B : W_F8A;
             end
           end
           // ---------------- G3a-i: Determinant/MatrixInverse ---------
@@ -9638,7 +9770,19 @@ module g6lc_apu_shwave
           end
           W_EOW: begin
             // all waves of the workgroup finished → next workgroup
-            if (wgx_q + 1 < gx_q) begin
+            if (OrderedQuadsEn && interlock_held_q) begin
+              st_q <= W_OPERAND_FAULT;
+            end else if (OrderedQuadsEn && quads_left_q != 0) begin
+              // All stores and late discard records have retired. Keep the
+              // batch's instruction budget, robust count and completion ID.
+              quads_left_q <= quads_left_q - 4'd1;
+              in_base_q <= in_base_q + 4*APU_SH_VARY_STRIDE;
+              out_base_q <= out_base_q + 4*APU_SH_ATTR_STRIDE;
+              ghelp_q <= ghelp_q >> 4;
+              lb_v_q <= 1'b0;
+              txc_v_q <= '0;
+              st_q <= W_WG0;
+            end else if (wgx_q + 1 < gx_q) begin
               wgx_q <= wgx_q + 1; st_q <= W_WG0;
             end else if (wgy_q + 1 < gy_q) begin
               wgx_q <= '0; wgy_q <= wgy_q + 1; st_q <= W_WG0;
@@ -9652,6 +9796,7 @@ module g6lc_apu_shwave
             end
           end
           W_DONE: begin
+            interlock_held_q <= 1'b0;
             done_o <= 1'b1;
             tx_1lane_q <= 1'b0;
             rty_v_q <= 1'b0;        // the next dispatch may use another slot
@@ -10059,6 +10204,7 @@ module g6lc_apu_shwave_fixture
   output logic         busy_o,
   output logic         done_o,
   output apu_sh_done_t done_pl_o,
+  output logic         mem_drain_o,
   output logic [2:0]   rd_slot_o,
   output logic [15:0]  prog_addr_o,
   // TP3a-3f: dedicated lookahead word address for shmod port 1.  = la_addr

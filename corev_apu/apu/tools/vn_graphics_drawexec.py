@@ -12,7 +12,7 @@ import struct
 from dataclasses import dataclass
 
 from shader.spirv_scan import EM, SC, Scanner
-from vn_graphics_fetch import Fetch, ATTR_STRIDE
+from vn_graphics_fetch import Fetch, ATTR_STRIDE, MAX_RECORDS
 from vn_graphics_pshade import BATCH_MAX, FragmentShade, FragmentShadeRuntime
 from vn_graphics_raster import (MAX_FRAGMENTS, Raster, RasterRuntime,
                                  RECORD_STRIDE)
@@ -81,7 +81,7 @@ class DrawExec:
     # standalone colourWriteMask gate (VkColorComponentFlag bits) applied
     # by writeback when no blend is present; 15 is the unmasked fast path.
     write_mask: int = 15
-    # optional bounded VkLogicOp code (0..14) forwarded to writeback; when
+    # optional bounded VkLogicOp code (0..15) forwarded to writeback; when
     # set it replaces the blend/write-through colour result (blendEnable=0
     # is enforced upstream).  None keeps the blend/mask/direct profile.
     logic_op: object = None
@@ -149,6 +149,8 @@ class DrawExecRuntime:
                                   Shade(op.fetch, op.vs, op.vs_push,
                                         op.batch, op.vs_bindings))
         scan = _fragment_scan(op.fs)
+        self.emit_quads = ((scan.has_deriv or scan.has_quad) and
+                           op.topology in (3, 4, 5) and not op.poly_mode)
         # eager binding probe: fragment descriptor operands must validate at
         # admission (coverage + storage), matching the vertex stage, before
         # any fetch/shade/raster work is published
@@ -159,6 +161,12 @@ class DrawExecRuntime:
             probe_count, op.flat, op.nopersp, op.front_ccw, op.cull,
             op.discard, op.depth_bias, op.depth_clamp, op.poly_mode,
             op.topology, stipple=op.stipple))
+        # Multiple primitives can occupy the same screen quad. Account for
+        # the bounded FS input/output images beyond the scissor-based estimate.
+        self.quad_bytes = 0
+        if scan.has_deriv or scan.has_quad:
+            extra = max(0, MAX_RECORDS - op.scissor[2] * op.scissor[3])
+            self.quad_bytes = extra * RECORD_STRIDE * 2
         # single writeback probe: primary + MRT extras validate together so
         # every attachment's fmt/location/write_mask is admitted before any
         # work is published.
@@ -216,6 +224,7 @@ class DrawExecRuntime:
                                                op.poly_mode,
                                                op.topology, restarts,
                                                istride, stipple=op.stipple))
+            self.raster.emit_quads = self.emit_quads
             return True
         if not self.raster.done:
             return True
@@ -234,8 +243,9 @@ class DrawExecRuntime:
                                            FragmentShade(
                                                bytes(self.raster.records),
                                                op.fs, op.fs_push,
-                                               op.batch, 0, front,
-                                               op.fs_bindings))
+                                               op.batch, self.raster.helpers, front,
+                                               op.fs_bindings),
+                                           quad_ordered=self.emit_quads)
             return True
         if not self.fs.done:
             return True
