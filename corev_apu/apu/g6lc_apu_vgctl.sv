@@ -632,8 +632,12 @@ module g6lc_apu_vgctl
         reap_inval_q <= 1'b0; reap_ppipe_q <= 1'b0;
         reap_opsel_q <= '0;  reap_cbd_q <= '0;
         ctx_kill_valid_o <= 1'b0; ctx_kill_id_o <= '0;
-        for (int i = 0; i < REQW; i++) req_ram[i] <= '0;
-        for (int i = 0; i < RESPW; i++) resp_ram[i] <= '0;
+        // Array clears use blocking writes: Verilator rejects delayed
+        // (<=) assignment to an unpacked array element inside a for
+        // loop (BLKLOOPINIT).  These are the only writers of req_ram /
+        // resp_ram on this branch, so blocking is race-free here.
+        for (int i = 0; i < REQW; i++) req_ram[i] = '0;
+        for (int i = 0; i < RESPW; i++) resp_ram[i] = '0;
       end else begin
         ctx_kill_valid_o <= 1'b0;
         if (map_hold_q) reloc_cyc_q <= reloc_cyc_q + 1;
@@ -733,7 +737,9 @@ module g6lc_apu_vgctl
               unique case (rtype_q)
                 APU_VG_GET_DISPLAY_INFO: begin
                   resp_ram[0] <= APU_VG_RESP_DISPLAY_INFO;
-                  for (int i = 0; i < 96; i++) resp_ram[6 + i] <= 32'h0;
+                  // blocking clear (BLKLOOPINIT): pmodes below are NBA
+                  // and win for resp_ram[6..11]; [12..101] stay zero.
+                  for (int i = 0; i < 96; i++) resp_ram[6 + i] = 32'h0;
                   if (NumScanouts != 0) begin
                     resp_ram[6]  <= 32'd0;   // pmodes[0].r.x
                     resp_ram[7]  <= 32'd0;   // pmodes[0].r.y

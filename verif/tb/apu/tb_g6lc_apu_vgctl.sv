@@ -93,7 +93,8 @@ module tb_g6lc_apu_vgctl;
     .ctx_kill_valid_o(ck_v), .ctx_kill_id_o(ck_id),
     .hold_o(hold), .drain_idle_i(drain_idle),
     .busy_o(busy), .done_o(dn), .used_len_o(used_len),
-    .fence_done_o(f_dn), .fence_id_o(f_id), .fence_ring_o(f_ring));
+    .fence_done_o(f_dn), .fence_id_o(f_id), .fence_ring_o(f_ring),
+    .scanout_o(), .scanout_flush_o());
 
   // ---- objmem plumbing (ObjTab-V DRAM backing) --------------------
   localparam int unsigned ObjEntries = 256;

@@ -27,7 +27,7 @@ module tb_g6lc_apu_vndec_rep;
 
   // ---- CS model (shared: vndec scans, vnrep echoes RBLOB) ----
   logic [31:0] cs   [0:65535];
-  logic [31:0] expm [0:524287];
+  logic [31:0] expm [0:4194303];
   logic [31:0] repm [0:65535];
 
   // ---- vndec ----

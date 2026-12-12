@@ -139,6 +139,9 @@ module g6lc_apu_cmdexec
   input  logic [4*32-1:0]    qry_stat_i
 );
   if (!Enable) begin : gen_off
+    // Constant fills on multi-Kbit structs (rd_o is ~9.4 Kbit) trip
+    // WIDTHCONCAT's >8k replication heuristic; they are deliberate zeros.
+    /*verilator lint_off WIDTHCONCAT*/
     assign submit_ready_o  = 1'b0;
     assign busy_o          = 1'b0;
     assign cr_req_valid_o  = 1'b0;
@@ -169,6 +172,7 @@ module g6lc_apu_cmdexec
     assign devlost_valid_o = 1'b0;
     assign devlost_ctx_o   = '0;
     assign dead_o          = 1'b0;
+    /*verilator lint_on WIDTHCONCAT*/
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | submit_valid_i |
                     hold_i |
@@ -383,9 +387,6 @@ module g6lc_apu_cmdexec
     // slot-order counter deltas packed at End (post-drain) — 11 Vulkan
     // pipeline-statistics bits + occlusion/primitives-generated
     logic [11:0][31:0]   qry_cd_q;
-    // Free-running 64-bit monotonic timestamp counter (timestampPeriod=1ns @1GHz)
-    logic [63:0]         ts_cnt_q;
-    logic [63:0]         qry_ts_q;
     // Compute shader invocation counter (for pipelineStatistics bit 10)
     logic [31:0]         cs_inv_q;
     logic [QRY_OPEN-1:0][31:0] qry_cs_snap_q;
@@ -1310,7 +1311,9 @@ module g6lc_apu_cmdexec
         // word[0] bit0 is availability, words[1:4] hold up to four
         // 32-bit counter deltas in spec order.  reset clears avail;
         // timestamp/end set avail then commit their counter words
-        // (timestamp's honest 0, end's differenced deltas in cd[])
+        // (timestamp's honest 0 — the bounded model matches vn_golden
+        // and advertises no deterministic cycle timestamp; end's
+        // differenced deltas ride cd[])
         StQryW: begin
           op_req_valid_o = 1'b1;
           op_req_o       = '{op: APU_OBJPAY_OP_WRITE,
@@ -1322,8 +1325,7 @@ module g6lc_apu_cmdexec
                                       ? qry_cd_q[(qry_wsub_q == 4'd0)
                                           ? 4'd0
                                           : (qry_wsub_q - 4'd1)]
-                                      : (qry_wsub_q == 4'd1)
-                                          ? qry_ts_q[31:0] : qry_ts_q[63:32],
+                                      : 32'h0,
                              default: '0};
         end
         // ---- COPY_QUERY_POOL_RESULTS operand resolve ---------------
@@ -1462,8 +1464,11 @@ module g6lc_apu_cmdexec
     for (genvar s = 0; s < 11; s++) begin : g_qry_pack
       wire [31:0] term [11];
       for (genvar b = 0; b < 11; b++) begin : g_b
-        if (b >= s) assign term[b] = (qry_stats_q[b] && (qry_pos_w[b] == 4'(s))) ? qry_src_w[b] : 32'h0;
-        else        assign term[b] = 32'h0;
+        if (b >= s) begin : g_hi
+          assign term[b] = (qry_stats_q[b] && (qry_pos_w[b] == 4'(s))) ? qry_src_w[b] : 32'h0;
+        end else begin : g_lo
+          assign term[b] = 32'h0;
+        end
       end
       assign qry_pack_cd_w[s] =
           ((term[0] | term[1]) | (term[2] | term[3])) |
@@ -1619,8 +1624,6 @@ module g6lc_apu_cmdexec
         qry_bp_q    <= '0;
         qry_bi_q    <= '0;
         qry_cd_q    <= '0;
-        ts_cnt_q    <= 64'd1;
-        qry_ts_q    <= '0;
         cs_inv_q    <= '0;
         qry_cs_snap_q <= '0;
         dyn_lw_q    <= 32'h3F800000;
@@ -1670,8 +1673,6 @@ module g6lc_apu_cmdexec
         pay_ib_q    <= 1'b0; pay_bc_q <= 1'b0; clr_ok_q <= 1'b0;
         pay_ret_q   <= StNextBuf;
       end else begin
-        // Free-running 64-bit monotonic timestamp counter
-        ts_cnt_q <= ts_cnt_q + 64'd1;
         // work completions retire outstanding items.  A non-OK done
         // code (FAULT/BUDGET/UNSUPPORTED) is an EXECUTION-TIME fault:
         // the work item retires with undefined results, the
@@ -4362,7 +4363,6 @@ module g6lc_apu_cmdexec
                 qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                 qry_idx_q  <= qry_i_q[15:0];
                 qry_wsub_q <= '0;
-                qry_ts_q   <= ts_cnt_q;
                 qry_nc_q   <= 4'd2;
                 state_q    <= StQryW;
               end
@@ -4388,7 +4388,6 @@ module g6lc_apu_cmdexec
                   qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                   qry_idx_q  <= qry_i_q[15:0];
                   qry_wsub_q <= '0;
-                  qry_ts_q   <= ts_cnt_q;
                   qry_nc_q   <= 4'd2;
                   state_q    <= StQryW;
                 end
