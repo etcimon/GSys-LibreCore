@@ -118,21 +118,31 @@ module g6lc_net_virtio_port64 #(
   wire rx_req_acc   = rx_mrv_arb && rx_mrr;
   wire tx_req_acc   = tx_mrv_arb && tx_mrr;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_reset_orphan_drain
+  // Separate combinational next-inflight wires (eliminates 68.0 FO4 blocking-local
+  // chained +1/-1 inside always_ff) and isolate RX vs TX drain domains (H-PT1/H-RL3).
+  wire [3:0] rx_inf_n = ( rx_req_acc && !rx_msrv) ? (rx_inflight_q + 4'd1) :
+                        (!rx_req_acc &&  rx_msrv) ? (rx_inflight_q - 4'd1) : rx_inflight_q;
+  wire [3:0] tx_inf_n = ( tx_req_acc && !tx_msrv) ? (tx_inflight_q + 4'd1) :
+                        (!tx_req_acc &&  tx_msrv) ? (tx_inflight_q - 4'd1) : tx_inflight_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_orphan_drain
     if (!rst_ni) begin
       rx_inflight_q <= 4'd0;
       rx_drain_q    <= 4'd0;
+    end else begin
+      rx_inflight_q <= rx_inf_n;
+      if (!queue_enable[0])            rx_drain_q <= rx_inf_n;
+      else if (rx_draining && rx_msrv) rx_drain_q <= rx_drain_q - 4'd1;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_tx_orphan_drain
+    if (!rst_ni) begin
       tx_inflight_q <= 4'd0;
       tx_drain_q    <= 4'd0;
     end else begin
-      logic [3:0] rx_inf_n, tx_inf_n;
-      rx_inf_n = rx_inflight_q + (rx_req_acc ? 4'd1 : 4'd0) - (rx_msrv ? 4'd1 : 4'd0);
-      tx_inf_n = tx_inflight_q + (tx_req_acc ? 4'd1 : 4'd0) - (tx_msrv ? 4'd1 : 4'd0);
-      rx_inflight_q <= rx_inf_n;
       tx_inflight_q <= tx_inf_n;
-      if (!queue_enable[0])      rx_drain_q <= rx_inf_n;
-      else if (rx_draining && rx_msrv) rx_drain_q <= rx_drain_q - 4'd1;
-      if (!queue_enable[1])      tx_drain_q <= tx_inf_n;
+      if (!queue_enable[1])            tx_drain_q <= tx_inf_n;
       else if (tx_draining && tx_msrv) tx_drain_q <= tx_drain_q - 4'd1;
     end
   end

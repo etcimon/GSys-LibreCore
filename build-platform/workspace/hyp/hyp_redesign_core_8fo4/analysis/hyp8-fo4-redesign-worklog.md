@@ -500,3 +500,28 @@ post-exec region before 400M cap; window +rvfi_trace_lo=310000000 +rvfi_trace_hi
 Payload to relaunch: /opt/testharness/runs/fw4p-minlinux-fast-fpu/output/fw_payload.elf.
 The run script pattern: /opt/testharness/runs/hyp8-minlinux-4p-fast-fpu/output/ command
 line (recover exact invocation from /tmp/witness_watcher.py or the run script).
+
+
+---
+
+## Wave E — PCIe, USB, CAN & Net `virtio_port64` (`delay-v50`, Budget = 8.0 FO4)
+
+Strict `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/{can,pcie,usb,net}/` scope (top-level `core/` and `corev_apu/` untouched as Linux-bootable reference). Seeded `hyp_redesign_corev_apu_8fo4/corev_apu/can/` from canonical `corev_apu/can/`. All changes Rank-0 (0 added latency cycles, cycle-exact).
+
+### Subsystem Summary (`sv-timing` `delay-v50`, `--target-mhz 5000 --fo4-ps 20 --budget-margin 0.2`)
+
+| Subsystem | Base Worst (FO4) | New Worst (FO4) | Drop | Base Fail | New Fail | CLOSED <=8.0 | Gate (`verif/tb/`) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **CAN** (`can/`) | **1818.0** (`can_rx`) | **21.2** (`can_err`; `can_rx` 18.9, `can_tx` 16.6) | **85.8x** | 39/114 | **23/110** | 2/10 (`can`, `can_filter`; `fifo` rr=6.0) | **5/5 PASS** (`loopback`, `bus`, `arb`, `err`, `vehicle`) |
+| **PCIe** (`pcie/`) | **377.9** (`pcie_ep`) | **18.3** (`axi_window`; `ep` 17.3, `tlp_tx` 17.0) | **20.7x** | 44/178 | **24/203** | **9/24 CLOSED** (`ltssm` 7.7, `lcrc32` 6.5, `rc_subsystem` 6.5, `scrambler` 6.5, `tlp_rx` 6.5, `8b10b_enc` 5.5, `msg`, `rc`, `pipe`) | **8/8 PASS** (`crc`, `8b10b`, `coding`, `link`, `tlp`, `loopback`, `roles`, `rc_subsystem`) |
+| **USB** (`usb/`) | **164.1** (`xhci_cmd`) | **15.8 any / 15.3 rr** (`usbd_regs` 15.3, `pkt_rx` 12.0, `usb3_link` 10.3, `pkt_tx` 8.6) | **10.4x** | 116/289 | **32/287** | **7/25 CLOSED** (`xhci_ring_walk` 7.5, `xhci_regs` 6.9, `portsc` 6.5, `slot` 6.5, `8b10b_enc` 5.5, `128b132b_enc/dec`) | **15/15 PASS** (all Icarus USB/xHCI/USBD benches) |
+| **Net bonus** (`virtio_port64`, `virtio_port`) | **68.0** rr | **6.5 rr CLOSED** (`port64` 0/4 fail) | **10.5x** | 6/8 | **1/9** (`port` io=12.0) | `virtio_port64` **CLOSED** | **3/3 PASS** (`virtio_port64`, `reset_drain`, `virtio_switch64`) |
+
+### Key Mechanisms Applied (Rank-0)
+- **CAN**: eliminated `*8` multipliers and 64b dynamic barrel shifter (`datash << (64-nb)`) in `g6lc_can_rx` via byte-aligned `case (dlc_eff_q)` + single-stage constant-offset geometry (`1818.0 -> 18.9`); replaced `content()` (7 dynamic subtractors) in `g6lc_can_tx` with 102b MSB-first `hdr_data_sh_q` + 15b `crc_sh_q` shift registers (`895.7 -> 16.6`); replaced `(K-addr_i)*8` dynamic slices in `g6lc_can_pelican` with constant-index cases (`31.9 -> 12.5`); A134 `bo_bit10_q`/`bo_grp127_q` flags in `g6lc_can_err` (`23.9 -> 21.2`), `bit_len_m1_q` in `g6lc_can_btl`, `empty_q`/`full_q` in `g6lc_can_fifo`.
+- **PCIe**: removed `% CFG_WORDS`/`% MEM_WORDS` modulo in `g6lc_pcie_ep` (`377.9 -> 17.3`); row-local `genvar` tag banks + A134 `age_exp_q` + prefix-OR first-free in `g6lc_pcie_cpl_mgmt` (`214.3 -> 12.4`); isolated 4 domains in `g6lc_pcie_replay` (`135.5 -> 9.0`); A134 `tmo_hit_q` in `g6lc_pcie_ltssm` (`41.1 -> 7.7 CLOSED`); exact IBM 8b/10b disparity algebra (`rd_mid = rd_q ^ flip6`, `rd_next = rd_q ^ flip6 ^ flip4`) & direct table flags in `8b10b_enc`/`dec` (`34.2 -> 5.5 CLOSED` / `27.8 -> 9.2`); balanced binary-tree GF(2) XOR vectors in `g6lc_pcie_scrambler` (`18.8 -> 6.5 CLOSED`); power-of-2 bit-slice decode in `g6lc_pcie_rc_subsystem` (`17.0 -> 6.5 CLOSED`); inline 1-XOR `g6lc_pcie_lcrc32` (`16.3 -> 6.5 CLOSED`); precomputed `len_m1_q` + async reset fix in `g6lc_pcie_tlp_rx` (`13.0 -> 6.5 CLOSED`).
+- **USB**: prefix-OR lowest-free slot isolate in `g6lc_xhci_cmd` (`164.1 -> 10.4`); 32b slot index `idx_q` replacing 64b 3-op wrap compare in `g6lc_xhci_irq` (`45.3 -> 9.5`); masked prefix-OR RR arbiter + precomputed `cur_addr_hi_q` in `g6lc_usb_dma_adapt` (`32.1 -> 10.5 / rr=7.3 CLOSED`); narrow `slot_q` wrap counter in `g6lc_xhci_ring_walk` (`30.8 -> 7.5 CLOSED`); 16-entry 4b header LUT in `g6lc_usb_128b132b_dec` (`27.3 -> 0.0 CLOSED`); constant-folded `CAPLENGTH + 8'hXX` page decode + `genvar` doorbells in `g6lc_xhci_regs` (`14.5 / 32 fail -> 6.9 / 0 fail CLOSED`); A134 `last_byte_q`/`bp_eq7_q` + LSB shift registers in `g6lc_usb2_pkt_tx/rx` (`27.4 -> 8.6` / `21.7 -> 12.0`); byte shift registers + incremental GF(2) CRC16 in `g6lc_usb3_link` (`23.3 -> 10.3`); A134 `deb_hit_q`/`rst_hit_q` in `g6lc_usb2_link` (`19.3 -> 8.5`); direct `bufptr_q` increment in `g6lc_xhci_xfer` (`20.2 -> 10.3`).
+- **Next-pass targets toward <=8.0 FO4 (Rank-0/Rank-1)**:
+  - CAN: split `p_tec`/`p_rec` 9b add/sub into 4b+5b carry-select or separate `tec_inc8`/`tec_dec1` (`g6lc_can_err` 21.2); split `p_fsm` `rx_idx` increment from `is_eof_last`/`is_dlc_last` (`g6lc_can_rx` 18.9); split `crc_sh_q` load vs shift (`g6lc_can_tx` 16.6).
+  - PCIe: register `host_rdata_i` capture / split `bad_aw`/`bad_ar` into pre-registered validation (`g6lc_pcie_axi_window` 18.3); bank `mem_q`/`cfg_q` write decode (`g6lc_pcie_ep` 17.3); split `p_out` header vs payload mux (`g6lc_pcie_tlp_tx` 17.0); split `cpl_got_n >= expect_q` to 1-cycle registered completion retire (`g6lc_pcie_cpl_mgmt` 12.4).
+  - USB: register `rd_comb` or flatten 1-controller fast-path (`g6lc_usb_subsystem` 15.8 io); split `reg_addr_i` decode wire out of `p_dctl` (`g6lc_usbd_regs` 15.3); register `comp_byte` before tail push (`g6lc_usb2_pkt_rx` 12.0); register `alloc_slot_w` on `C_IDLE -> C_EXEC` boundary (`g6lc_xhci_cmd` 10.4).

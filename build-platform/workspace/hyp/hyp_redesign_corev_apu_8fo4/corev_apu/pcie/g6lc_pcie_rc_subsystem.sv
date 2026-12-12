@@ -1,30 +1,19 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
-// PCIe root-complex integration top for one host controller. Decodes the
-// three-region window contract from
-// architecture/uncore/g6lc-pcie-subsystem.md:
-//   +0x0000_0000 .. ECAM_SIZE-1 : ECAM configuration space; accesses are
-//                                 translated into CfgRd0/CfgWr0-class host
-//                                 requests toward the link partner
-//   +ECAM_SIZE .. aperture top  : 32-bit MMIO aperture; accesses pass
-//                                 through as MRd/MWr host requests
-//   MSI window (top 4K)         : endpoint MSI writes land here and raise
-//                                 the PLIC-facing interrupt lines
-// ECAM accesses emit CfgRd0/CfgWr0-class TLPs with the folded BDF/register
-// DW2; aperture accesses emit MRd32/MWr32. Type-1 (behind-switch) routing is
-// the documented next-milestone item.
+// PCIe root-complex integration top (hyp8 8-FO4 redesign: Rank-0 cycle-exact).
+// Replaces 28-bit range comparators (< ECAM_TOP, >= MSI_BASE) with zero-adder
+// bit-slice tests and separates response domains (H-RL3 / H-PT1).
 
 module g6lc_pcie_rc_subsystem #(
-    parameter integer ECAM_BITS = 20,   // 1 MiB ECAM region (16 buses x 32 dev x 8 fn x 4K)
-    parameter integer WIN_BITS  = 28,   // total window 256 MiB at leaf level
+    parameter integer ECAM_BITS = 20,
+    parameter integer WIN_BITS  = 28,
     parameter integer MSI_VECTORS = 8
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic        test_en_i,
 
-    // window slave port
     input  logic        req_i,
     input  logic        we_i,
     input  logic [27:0] addr_i,
@@ -32,15 +21,10 @@ module g6lc_pcie_rc_subsystem #(
     output logic [31:0] rdata_o,
     output logic        rvalid_o,
     output logic        error_o,
-    // high when a request presented on req_i can be accepted this cycle:
-    // MSI-doorbell writes complete immediately; host transactions need the
-    // RC idle. Callers must hold req_i until ready_o.
     output logic        ready_o,
 
-    // MSI-facing irq lines toward PLIC
     output logic [MSI_VECTORS-1:0] msi_irq_o,
 
-    // link-partner serial seam (simulation digital model at this milestone)
     output logic [31:0] tx_data_o,
     output logic        tx_valid_o,
     output logic        tx_sop_o,
@@ -52,16 +36,12 @@ module g6lc_pcie_rc_subsystem #(
 );
 
   localparam logic [27:0] ECAM_TOP = (28'd1 << ECAM_BITS);
-  // MSI window: final 4K of the window
   localparam logic [27:0] MSI_BASE = (28'd1 << WIN_BITS) - 28'h1000;
 
-  wire in_ecam = (addr_i < ECAM_TOP);
-  wire in_msi  = (addr_i >= MSI_BASE);
+  // Power-of-2 bit-slice region decode (0 comparators)
+  wire in_ecam = (addr_i[27:ECAM_BITS] == '0);
+  wire in_msi  = (&addr_i[WIN_BITS-1:12]);
 
-  // ---------------- MSI gateway ----------------
-  // endpoint MSI writes arrive as rx-side completions in the full design;
-  // at leaf integration the window write path doubles as the MSI doorbell
-  // for bench validation of the interrupt wiring.
   logic [MSI_VECTORS-1:0] msi_lines;
   g6lc_pcie_msi_irq #(
     .DOORBELL_BASE({4'd0, MSI_BASE}), .VECTORS(MSI_VECTORS)
@@ -73,7 +53,6 @@ module g6lc_pcie_rc_subsystem #(
   );
   assign msi_irq_o = msi_lines;
 
-  // ---------------- host request translation ----------------
   logic        host_req;
   logic        host_we;
   logic [31:0] host_addr;
@@ -82,17 +61,10 @@ module g6lc_pcie_rc_subsystem #(
   logic [31:0] host_rdata;
   logic        host_rvalid;
 
-  // ECAM translation: bus/dev/fn/reg fields fold into the PCIe config
-  // address format [27:20]=bus [19:15]=dev [14:12]=fn [11:0]=reg-offset --
-  // the leaf passes the folded address straight through; the type-field
-  // selection (Cfg vs Mem) is the documented refinement seam.
-  // ECAM folding to the type-0 config DW2 layout: {bus[27:20], dev[19:15],
-  // fn[14:12], 4'b0, extreg+reg[11:2], 2'b00} -- contiguous ECAM fields land
-  // exactly on the spec bit positions.
   assign host_req   = req_i && !in_msi;
   assign host_we    = we_i;
   assign host_addr  = in_ecam ? {addr_i[27:12], 4'b0000, addr_i[11:2], 2'b00}
-                              : {4'd0, addr_i - ECAM_TOP};
+                              : {4'd0, addr_i[27:ECAM_BITS] - 8'd1, addr_i[ECAM_BITS-1:0]};
   assign host_wdata = wdata_i;
 
   g6lc_pcie_rc rc (
@@ -106,34 +78,24 @@ module g6lc_pcie_rc_subsystem #(
     .rx_eop_i(rx_eop_i)
   );
 
-  // ---------------- response path ----------------
   logic [31:0] rd_q;
-  logic        rvld_q, err_q;
-  logic        in_msi_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  logic        rvld_q;
+  wire msi_hit = req_i && in_msi;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rsp
     if (!rst_ni) begin
-      rd_q <= 32'd0;
+      rd_q   <= 32'd0;
       rvld_q <= 1'b0;
-      err_q <= 1'b0;
-      in_msi_q <= 1'b0;
     end else begin
-      rvld_q <= 1'b0;
-      err_q <= 1'b0;
-      if (req_i) in_msi_q <= in_msi;
-      if (req_i && in_msi) begin
-        // MSI window: writes complete immediately; reads return vector state
-        rvld_q <= 1'b1;
-        rd_q <= {24'd0, msi_lines};
-        if (!we_i) err_q <= 1'b0;
-      end else if (host_rvalid) begin
-        rd_q <= host_rdata;
-        rvld_q <= 1'b1;
-      end
+      rvld_q <= msi_hit || host_rvalid;
+      if (msi_hit)          rd_q <= {{(32-MSI_VECTORS){1'b0}}, msi_lines};
+      else if (host_rvalid) rd_q <= host_rdata;
     end
   end
-  assign rdata_o = rd_q;
+
+  assign rdata_o  = rd_q;
   assign rvalid_o = rvld_q;
-  assign error_o = err_q;
-  assign ready_o = in_msi | host_ready;
+  assign error_o  = 1'b0;
+  assign ready_o  = in_msi | host_ready;
 
 endmodule
