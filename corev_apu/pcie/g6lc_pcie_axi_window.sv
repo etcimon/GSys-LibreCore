@@ -69,6 +69,7 @@ module g6lc_pcie_axi_window #(
   logic         we_q;
   logic         err_q;
   logic [31:0]  rdata_q;
+  logic         last_wr_q;
 
   wire bad_aw = (aw_len_i != 8'd0) || (aw_size_i > 3'd2) ||
                 (aw_size_i == 3'd2 && aw_addr_i[1:0] != 2'b00) ||
@@ -79,9 +80,18 @@ module g6lc_pcie_axi_window #(
                 (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
                 (ar_size_i == 3'd0);
 
-  assign aw_ready_o = (st_q == W_IDLE) && aw_valid_i && w_valid_i && !ar_valid_i;
-  assign w_ready_o  = (st_q == W_IDLE) && aw_valid_i && w_valid_i && !ar_valid_i;
-  assign ar_ready_o = (st_q == W_IDLE) && ar_valid_i && !aw_valid_i;
+  // Acceptable-now qualification + round-robin direction grant. A posted write
+  // needs the AW and W beats together; a read needs AR alone. When both are
+  // present, alternate so the pair can never deadlock — the previous
+  // !ar_valid/!aw_valid cross-coupling wedged W_IDLE forever (PCIe ECAM hang).
+  wire req_wr   = aw_valid_i && w_valid_i;
+  wire req_rd   = ar_valid_i;
+  wire grant_wr = req_wr && (!req_rd || !last_wr_q);
+  wire grant_rd = req_rd && (!req_wr || last_wr_q);
+
+  assign aw_ready_o = (st_q == W_IDLE) && grant_wr;
+  assign w_ready_o  = (st_q == W_IDLE) && grant_wr;
+  assign ar_ready_o = (st_q == W_IDLE) && grant_rd;
 
   assign host_req_o = (st_q == W_ISSUE);
   assign host_we_o  = we_q;
@@ -109,22 +119,25 @@ module g6lc_pcie_axi_window #(
       we_q <= 1'b0;
       err_q <= 1'b0;
       rdata_q <= 32'd0;
+      last_wr_q <= 1'b0;
     end else begin
       case (st_q)
         W_IDLE: begin
           err_q <= 1'b0;
-          if (aw_valid_i && w_valid_i && !ar_valid_i) begin
+          if (grant_wr) begin
             id_q <= aw_id_i;
             addr_q <= {aw_addr_i[27:2], 2'b00};
             wdata_q <= aw_addr_i[2] ? w_data_i[63:32] : w_data_i[31:0];
             we_q <= 1'b1;
             err_q <= bad_aw;
+            last_wr_q <= 1'b1;
             st_q <= bad_aw ? W_RESP : W_ISSUE;
-          end else if (ar_valid_i && !aw_valid_i) begin
+          end else if (grant_rd) begin
             id_q <= ar_id_i;
             addr_q <= {ar_addr_i[27:2], 2'b00};
             we_q <= 1'b0;
             err_q <= bad_ar;
+            last_wr_q <= 1'b0;
             st_q <= bad_ar ? W_RESP : W_ISSUE;
           end
         end

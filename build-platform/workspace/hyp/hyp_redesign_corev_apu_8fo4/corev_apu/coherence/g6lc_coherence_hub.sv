@@ -716,7 +716,7 @@ assign mem_req_o            = core_req_i[0];
       assign aw_free_now_v[s]    = ((aw_b_held_fire_v[s] || b_fire_p[s]) && !aw_ot_q[s].expect_r) ||
                                    ((aw_r_held_last_v[s] || (mem_resp_i.r_valid && r_aw_fire_p[s])) &&
                                     aw_b_done_next_v[s]);
-      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant && aw_free_oh[s]);
+      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant && aw_slot_oh[s]);
       assign slot_used_next[s]   = ar_v_next | aw_v_next;
     end
     assign free_vec_next = ~slot_used_next;
@@ -1343,7 +1343,7 @@ assign mem_req_o            = core_req_i[0];
         end
       end
 
-      wire aw_alloc_s  = aw_fire && aw_free_oh[gs];
+      wire aw_alloc_s  = aw_fire && aw_slot_oh[gs];
       wire aw_r_fast_s = mem_resp_i.r_valid && r_aw_fire_p[gs];
       wire aw_r_park_s = mem_resp_i.r_valid && r_aw_park_p[gs];
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_ot_row
@@ -1634,7 +1634,7 @@ assign mem_req_o            = core_req_i[0];
       wire [1:0] settle_next = (inv_ot_q[gs].inv_wait == '0)
           ? ((inv_ot_q[gs].inv_settle == 2'd3) ? 2'd3 : (inv_ot_q[gs].inv_settle + 2'd1))
           : 2'd0;
-      wire is_inv_aw_alloc = aw_fire && aw_free_oh[gs];
+      wire is_inv_aw_alloc = aw_fire && aw_slot_oh[gs];
       wire is_inv_stamp    = coh_inv_fire_o && inv_ot_q[gs].inv_owed && (inv_pend_slot_q == OT_W'(gs));
 
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_inv_ot_row

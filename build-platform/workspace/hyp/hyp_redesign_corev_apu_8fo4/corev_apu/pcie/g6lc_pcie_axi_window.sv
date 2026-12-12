@@ -58,15 +58,24 @@ module g6lc_pcie_axi_window #(
   logic         we_q;
   logic         err_q;
   logic [31:0]  rdata_q;
+  logic         last_wr_q;
 
   wire bad_aw = (|aw_len_i) || aw_size_i[2] || (aw_size_i == 3'd3) || (aw_size_i == 3'd0) ||
                 (aw_size_i[1] && (|aw_addr_i[1:0])) || (aw_size_i[0] && aw_addr_i[0]);
   wire bad_ar = (|ar_len_i) || ar_size_i[2] || (ar_size_i == 3'd3) || (ar_size_i == 3'd0) ||
                 (ar_size_i[1] && (|ar_addr_i[1:0])) || (ar_size_i[0] && ar_addr_i[0]);
 
-  wire take_aw = (st_q == W_IDLE) && aw_valid_i && w_valid_i && !ar_valid_i;
-  wire take_ar = (st_q == W_IDLE) && ar_valid_i && !aw_valid_i;
-  wire resp_ok = (we_q && b_ready_i) || (!we_q && r_ready_i);
+  // Acceptable-now qualification + round-robin direction grant. A posted write
+  // needs the AW and W beats together; a read needs AR alone. When both are
+  // present, alternate so the pair can never deadlock — the previous
+  // !ar_valid/!aw_valid cross-coupling wedged W_IDLE forever (PCIe ECAM hang).
+  wire req_wr   = aw_valid_i && w_valid_i;
+  wire req_rd   = ar_valid_i;
+  wire grant_wr = req_wr && (!req_rd || !last_wr_q);
+  wire grant_rd = req_rd && (!req_wr || last_wr_q);
+  wire take_aw  = (st_q == W_IDLE) && grant_wr;
+  wire take_ar  = (st_q == W_IDLE) && grant_rd;
+  wire resp_ok  = (we_q && b_ready_i) || (!we_q && r_ready_i);
 
   assign aw_ready_o   = take_aw;
   assign w_ready_o    = take_aw;
@@ -107,27 +116,30 @@ module g6lc_pcie_axi_window #(
     end
   end
 
-  // Domain 2: Write-once AXI request capture
+  // Domain 2: Write-once AXI request capture + round-robin direction state
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_req
     if (!rst_ni) begin
-      id_q    <= '0;
-      addr_q  <= 28'd0;
-      wdata_q <= 32'd0;
-      we_q    <= 1'b0;
-      err_q   <= 1'b0;
+      id_q      <= '0;
+      addr_q    <= 28'd0;
+      wdata_q   <= 32'd0;
+      we_q      <= 1'b0;
+      err_q     <= 1'b0;
+      last_wr_q <= 1'b0;
     end else if (take_aw) begin
-      id_q    <= aw_id_i;
-      addr_q  <= {aw_addr_i[27:2], 2'b00};
-      wdata_q <= aw_addr_i[2] ? w_data_i[63:32] : w_data_i[31:0];
-      we_q    <= 1'b1;
-      err_q   <= bad_aw;
+      id_q      <= aw_id_i;
+      addr_q    <= {aw_addr_i[27:2], 2'b00};
+      wdata_q   <= aw_addr_i[2] ? w_data_i[63:32] : w_data_i[31:0];
+      we_q      <= 1'b1;
+      err_q     <= bad_aw;
+      last_wr_q <= 1'b1;
     end else if (take_ar) begin
-      id_q    <= ar_id_i;
-      addr_q  <= {ar_addr_i[27:2], 2'b00};
-      we_q    <= 1'b0;
-      err_q   <= bad_ar;
+      id_q      <= ar_id_i;
+      addr_q    <= {ar_addr_i[27:2], 2'b00};
+      we_q      <= 1'b0;
+      err_q     <= bad_ar;
+      last_wr_q <= 1'b0;
     end else if (st_q == W_IDLE) begin
-      err_q   <= 1'b0;
+      err_q     <= 1'b0;
     end
   end
 
