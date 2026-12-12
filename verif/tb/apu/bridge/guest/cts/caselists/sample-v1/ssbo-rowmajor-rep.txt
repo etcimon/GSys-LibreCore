@@ -1,0 +1,6 @@
+dEQP-VK.ssbo.layout.single_basic_array.std140.row_major_mat2
+dEQP-VK.ssbo.layout.single_basic_array.std430.row_major_mat2
+dEQP-VK.ssbo.layout.single_basic_array.std140.row_major_mat2_comp_access
+dEQP-VK.ssbo.layout.single_basic_array.std140.row_major_mat2_store_cols
+dEQP-VK.ssbo.layout.single_basic_array.std430.row_major_mat2x3
+dEQP-VK.ssbo.layout.single_basic_array.std140.column_major_mat2

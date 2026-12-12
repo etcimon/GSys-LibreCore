@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.shuffle.compute.subgroupshuffle_uint
+dEQP-VK.subgroups.shuffle.compute.subgroupshuffle_uvec4
+dEQP-VK.subgroups.shuffle.compute.subgroupshufflexor_uint
+dEQP-VK.subgroups.shuffle.compute.subgroupshufflexor_uvec4
+dEQP-VK.subgroups.shuffle.compute.subgroupshuffleup_uint
+dEQP-VK.subgroups.shuffle.compute.subgroupshuffledown_uint

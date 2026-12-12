@@ -60,8 +60,15 @@ if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
 fi
 echo "VERILATOR BUILD OK"
 set +e
+# APU_SHWAVE_PLUSARGS is a short plusarg list, for example
+# "+only=sg_f32_add_mask", so a leaf can run one corpus case.
+shwave_plus=()
+if [[ -n "${APU_SHWAVE_PLUSARGS:-}" ]]; then
+  read -r -a shwave_plus <<< "$APU_SHWAVE_PLUSARGS"
+fi
 stdbuf -o0 -e0 "$OUT/sim/tb_g6lc_apu_shwave" \
-  +shv="$ROOT/verif/tb/apu/sh_vectors" > "$OUT/sim.log" 2>&1
+  +shv="$ROOT/verif/tb/apu/sh_vectors" "${shwave_plus[@]}" \
+  > "$OUT/sim.log" 2>&1
 rc=$?
 set -e
 echo "SIM rc=$rc"

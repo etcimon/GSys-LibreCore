@@ -339,9 +339,10 @@ module g6lc_apu_shmod
         229,230,232,233,234,235,236,237,238,239,240,241,242,245,246,247,248,
         249,250,251,252,253,254,255,16'd333,16'd334,16'd335,16'd336,16'd337,
         16'd338,16'd339,16'd340,16'd341,16'd342,16'd343,16'd344,16'd345,
-        16'd346,16'd347,16'd348,16'd349,16'd351,16'd353,16'd354,16'd356,
-        16'd357,16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,
-        16'd4416,16'd4431,16'd5380,16'd5381,16'd5630,16'd5631:
+        16'd346,16'd347,16'd348,16'd349,16'd350,16'd351,16'd352,16'd353,
+        16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,16'd361,
+        16'd362,16'd363,16'd364,16'd400,16'd4416,16'd4431,16'd5380,16'd5381,
+        16'd5630,16'd5631:
         // GEN-END
           is_accepted = 1'b1;
         default: is_accepted = 1'b0;
@@ -361,9 +362,9 @@ module g6lc_apu_shmod
         203,204,205,207,208,209,210,211,212,213,214,215,227,229,230,232,233,
         234,235,236,237,238,239,240,241,242,245,16'd333,16'd334,16'd335,
         16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,16'd342,16'd343,
-        16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd351,16'd353,
-        16'd354,16'd356,16'd357,16'd359,16'd360,16'd361,16'd362,16'd363,
-        16'd364,16'd400,16'd4431,16'd5630:
+        16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,16'd351,
+        16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,
+        16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4431,16'd5630:
         // GEN-END
           has_result = 1'b1;
         default: has_result = 1'b0;
@@ -859,6 +860,18 @@ module g6lc_apu_shmod
                                            0, 0, 0, 0, 4, 0);
                     21: ty_wdata = mk_type(APU_SH_TK_INT, ops_q[2][0],
                                            1, 0, 0, 0, 0, 0, 0, 4, 0);
+                    22: begin
+                      // OpTypeFloat.  Width 16 records size 2 so a
+                      // subgroup float reduce widens the low half and
+                      // commits a 16-bit result.  Width 32 stays size 4.
+                      if (ops_q[1] == 32'd16)
+                        ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
+                                           0, 0, 0, 0, 0, 0, 16'd2, 0);
+                      else if (ops_q[1] == 32'd32)
+                        ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
+                                           0, 0, 0, 0, 0, 0, 16'd4, 0);
+                      else ty_we = 1'b0;
+                    end
                     default: ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
                                            0, 0, 0, 0, 0, 0, 4, 0);
                   endcase
@@ -1477,7 +1490,8 @@ module g6lc_apu_shmod
                 // Uniform/StorageTexelBuffer (5304/5305) arrays are all
                 // admitted.  InputAttachment (5303) and the NonUniform
                 // variants (5306-5312) stay refused.
-                if (!(ops_q[0] == 32'd1 || ops_q[0] == 32'd22 ||
+                if (!(ops_q[0] == 32'd1 || ops_q[0] == 32'd9 ||
+                      ops_q[0] == 32'd22 ||
                       ops_q[0] == 32'd25 || ops_q[0] == 32'd34 ||
                       ops_q[0] == 32'd39 || ops_q[0] == 32'd40 ||
                       ops_q[0] == 32'd46 || ops_q[0] == 32'd47 ||
@@ -2024,7 +2038,7 @@ module g6lc_apu_shmod
               19,20,21,22: begin
                 if (ph_q == 0) begin
                   if ((opc_q == 21 && !(ops_q[1] == 32'd8 || ops_q[1] == 32'd16 || ops_q[1] == 32'd32)) ||
-                      (opc_q == 22 && ops_q[1] != 32'd32)) begin
+                      (opc_q == 22 && !(ops_q[1] == 32'd16 || ops_q[1] == 32'd32))) begin
                     fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
                     fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                   end else ph_q <= 1;

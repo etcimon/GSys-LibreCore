@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.vote.compute.subgroupall_uint
+dEQP-VK.subgroups.vote.compute.subgroupany_uint
+dEQP-VK.subgroups.vote.compute.subgroupallequal_bool
+dEQP-VK.subgroups.vote.compute.subgroupallequal_bvec4
+dEQP-VK.subgroups.vote.compute.subgroupallequal_uint
+dEQP-VK.subgroups.vote.compute.subgroupallequal_uvec4

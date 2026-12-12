@@ -1,0 +1,5 @@
+dEQP-VK.ubo.single_basic_array.std140.row_major_mat2.compute
+dEQP-VK.ubo.single_basic_array.std430.row_major_mat2.compute
+dEQP-VK.ubo.single_basic_array.std140.row_major_mat2.compute_comp_access
+dEQP-VK.ubo.single_basic_array.std430.row_major_mat2x3.compute
+dEQP-VK.ubo.single_basic_array.std140.column_major_mat2.compute

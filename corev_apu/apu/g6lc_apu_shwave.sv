@@ -845,6 +845,11 @@ module g6lc_apu_shwave
     logic [6:0]   ja_q, jb_q, jc_q; // {cmode[1:0], src[4:0]}
     logic [2:0]   jdst_q;         // 0 wb, 1 t0, 2 t1, 3 t2, 4 dtm, 5 dres
     vt_t          t0_q, t1_q, t2_q;
+    // Subgroup float reduce: fold one active lane per FMA/MINMAX step.
+    // sg_lane_q counts 0..LAN; sg_src_q is the lane whose t0 the unit reads.
+    logic          sg_fold_q;
+    logic [3:0]    sg_lane_q;
+    logic [2:0]    sg_src_q;
     logic [2:0]   tc_q;           // iterating comp for serial units
     logic         jdot_q;         // fma dot-product mode
     logic         jrev_q;         // dot fold reads comp ncomp-1-tc
@@ -1161,9 +1166,10 @@ module g6lc_apu_shwave
         201,202,203,204,205,207,208,209,210,211,212,213,214,215,227,229,230,
         232,233,234,235,236,237,238,239,240,241,242,245,16'd333,16'd334,
         16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,16'd341,16'd342,
-        16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd351,
-        16'd353,16'd354,16'd356,16'd357,16'd359,16'd360,16'd361,16'd362,
-        16'd363,16'd364,16'd400,16'd4431,16'd5381,16'd5630:
+        16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,16'd349,16'd350,
+        16'd351,16'd352,16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,
+        16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400,16'd4431,
+        16'd5381,16'd5630:
         // GEN-END
           f_has_rty = 1'b1;
         default: f_has_rty = 1'b0;
@@ -1205,8 +1211,9 @@ module g6lc_apu_shwave
         61,65,66,68,81,83,84,109,110,111,112,113,114,117,120,124,126,127,
         154,155,156,157,168,200,204,205,207,208,209,210,211,212,213,214,215,
         227,250,251,16'd334,16'd335,16'd336,16'd338,16'd339,16'd340,16'd342,
-        16'd343,16'd344,16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,
-        16'd359,16'd360,16'd361,16'd362,16'd363,16'd364,16'd400:
+        16'd343,16'd344,16'd349,16'd350,16'd351,16'd352,16'd353,16'd354,
+        16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,16'd361,16'd362,
+        16'd363,16'd364,16'd400:
         // GEN-END
                  f_nva = 3'd1;
         // GEN-BEGIN sh_opcodes:nva3
@@ -1257,6 +1264,10 @@ module g6lc_apu_shwave
         f_opid = (k < 3) ? oq[2 + k] : oq[k + 3];
       else if (o == 105)                // QueryLod: img,coord
         f_opid = oq[2 + k];
+      // GroupNonUniform arithmetic: scope id, Group Operation literal,
+      // then the value id.  The wave resolves only the value.
+      else if (o >= 16'd349 && o <= 16'd358)
+        f_opid = oq[4];
       else if (o == 12)                 f_opid = oq[4 + k];
       else if (o == 228)                // AtomicStore: ptr,scope,sem,val
         f_opid = (k == 0) ? oq[0] : oq[3];
@@ -1289,6 +1300,8 @@ module g6lc_apu_shwave
       else if (o == 92 || o == 87 || o == 91)
         f_opidx = (k < 2) ? 4'(k + 2) : 4'(k + 3);
       else if (o == 105)              f_opidx = 4'(k + 2);
+      else if (o >= 16'd349 && o <= 16'd358)
+        f_opidx = 4'd4;
       else if (o == 12)               f_opidx = 4'(k + 4);
       else if (o == 228)              f_opidx = (k == 0) ? 4'd0 : 4'd3;
       else if (o == 230)              f_opidx = (k == 0) ? 4'd2
@@ -1756,8 +1769,10 @@ module g6lc_apu_shwave
           S_V1:    f_src = va_q[1][l][cc];
           S_V2:    f_src = va_q[2][l][cc];
           S_V3:    f_src = va_q[3][l][cc];
-          S_T0:    f_src = t0_q[l][cc];
-          S_T1:    f_src = t1_q[l][cc];
+          // sg_fold broadcasts the running accumulator (t1 lane 0) and
+          // the lane selected by sg_src_q (t0) into every unit lane.
+          S_T0:    f_src = sg_fold_q ? t0_q[sg_src_q][cc] : t0_q[l][cc];
+          S_T1:    f_src = sg_fold_q ? t1_q[0][cc] : t1_q[l][cc];
           S_T2:    f_src = t2_q[l][cc];
           S_MA:    f_src = ma_q[l][cc];
           S_MB:    f_src = mb_q[l][cc];
@@ -4587,6 +4602,7 @@ module g6lc_apu_shwave
         cmstride_q <= '0; cty2_q <= '0;
         wb_q <= '0; wbm_q <= '0; wreg_q <= '0;
         xq_q <= '0; xop_q <= '0; jmode_q <= '0;
+        sg_fold_q <= 1'b0; sg_lane_q <= '0; sg_src_q <= '0;
         xsub_q <= '0; xcall_q <= '0; xret_q <= '0; xret_st_q <= W_EX;
         ja_q <= '0; jb_q <= '0; jc_q <= '0; jdst_q <= '0;
         t0_q <= '0; t1_q <= '0; t2_q <= '0; tc_q <= '0; jdot_q <= '0;
@@ -5178,6 +5194,62 @@ module g6lc_apu_shwave
             if (xsub_q != 6'd0) sfu_step();
             else
             unique case (opc_q)
+              // Subgroup-scope Reduce of the four group-float opcodes.
+              // A float16 result (type size 2) widens each lane's low
+              // half, folds in fp32, and commits the narrowed half.
+              // Group Operation other than Reduce is refused.
+              16'd350, 16'd352, 16'd355, 16'd358: begin
+                if (ops_q[3] != 32'd0) begin
+                  done_code_q <= APU_SH_DONE_FAULT;
+                  fl_pc_q <= pc_q[wave_q]; fl_wave_q <= {8'h0, wave_q};
+                  st_q <= W_DONE;
+                end else if (xq_q == 0) begin
+                  for (int l = 0; l < LAN; l++)
+                    for (int c = 0; c < VEC; c++) begin
+                      if (rkind_q == APU_SH_TK_FLOAT && rsz_q == 16'd2)
+                        t0_q[l][c] <= f_f16_f32(va_q[0][l][c][15:0]);
+                      else
+                        t0_q[l][c] <= va_q[0][l][c];
+                      t1_q[l][c] <= (opc_q == 16'd352) ? 32'h3F80_0000 :
+                                    (opc_q == 16'd355) ? 32'h7F80_0000 :
+                                    (opc_q == 16'd358) ? 32'hFF80_0000 :
+                                    32'h0;
+                    end
+                  sg_lane_q <= '0;
+                  sg_fold_q <= 1'b0;
+                  st_q <= W_XCNT;
+                end else if (sg_lane_q < 4'(LAN)) begin
+                  if (act_w[sg_lane_q[2:0]]) begin
+                    sg_src_q <= sg_lane_q[2:0];
+                    sg_fold_q <= 1'b1;
+                    sg_lane_q <= sg_lane_q + 4'd1;
+                    if (opc_q == 16'd350)
+                      jset(0, 5'd0, {2'd0, S_ZERO}, {2'd0, S_T1},
+                           {2'd0, S_T0}, 3'd2, 0, W_XCNT);
+                    else if (opc_q == 16'd352)
+                      jset(0, 5'd2, {2'd0, S_T1}, {2'd0, S_T0},
+                           {2'd0, S_ZERO}, 3'd2, 0, W_XCNT);
+                    else if (opc_q == 16'd355)
+                      jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b1},
+                           {2'd0, S_T1}, {2'd0, S_T0}, 7'h0,
+                           3'd2, 0, W_XCNT);
+                    else
+                      jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b1},
+                           {2'd0, S_T1}, {2'd0, S_T0}, 7'h0,
+                           3'd2, 0, W_XCNT);
+                  end else
+                    sg_lane_q <= sg_lane_q + 4'd1;
+                end else begin
+                  sg_fold_q <= 1'b0;
+                  for (int l = 0; l < LAN; l++)
+                    for (int c = 0; c < VEC; c++)
+                      if (rkind_q == APU_SH_TK_FLOAT && rsz_q == 16'd2)
+                        wb_q[l][c] <= {16'h0, f_f32_f16(t1_q[0][c])};
+                      else
+                        wb_q[l][c] <= t1_q[0][c];
+                  st_q <= W_WB;
+                end
+              end
               // combinational integer/bool/bitcast/select/subgroup/expect ops
               113,114,117,120,124,126,127,128,130,132,164,165,166,167,168,169,170,171,
               172,173,174,175,176,177,178,179,194,195,196,197,198,199,200,
@@ -6466,11 +6538,22 @@ module g6lc_apu_shwave
                   for (int c = 0; c < VEC; c++)
                     if (act_w[l] && c < ncomp_q &&
                         (!tx_1lane_q ||
-                         4'(l) == {1'b0, ls_lane_q[2:0]}))
+                         4'(l) == {1'b0, ls_lane_q[2:0]})) begin
                       jstore(jdst_q, 4'(l),
                              3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
                              fma_ov[l][c] ? fma_res[l][c]
                                           : fu_rc_q[l][c]);
+                      // The fold's accumulator is t1[0] for every lane.
+                      // jstore above skips an inactive lane 0, so copy
+                      // this step's broadcast result there from the lane
+                      // whose value was just folded.
+                      if (sg_fold_q && jdst_q == 3'd2 &&
+                          4'(l) == {1'b0, sg_src_q} && l != 0)
+                        jstore(3'd2, 4'd0,
+                               3'(jucc_q ? {1'b0, ccc_q} : 3'(c)),
+                               fma_ov[l][c] ? fma_res[l][c]
+                                            : fu_rc_q[l][c]);
+                    end
                 st_q <= ret_q;
               end
             end
@@ -6581,13 +6664,25 @@ module g6lc_apu_shwave
             if (&((nc_dn_q | nc_ov) | ~ncact_q)) begin
               for (int l = 0; l < LAN; l++)
                 if (act_w[l] &&
-                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]}))
+                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]})) begin
                   jstore(jdst_q, 4'(l),
                              3'(jucc_q ? {1'b0, ccc_q} : 3'(tc_q)),
                          xop_q[0]
                            ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
                            : {31'h0, (nc_ov[l] ? nc_res[l][0]
                                               : nc_rc_q[l][0])});
+                  // Same accumulator capture as W_FU1: min/max also
+                  // commit from t1[0], which an inactive lane 0 never
+                  // receives from the act_w-gated jstore.
+                  if (sg_fold_q && jdst_q == 3'd2 &&
+                      4'(l) == {1'b0, sg_src_q} && l != 0)
+                    jstore(3'd2, 4'd0,
+                           3'(jucc_q ? {1'b0, ccc_q} : 3'(tc_q)),
+                           xop_q[0]
+                             ? (nc_ov[l] ? nc_res[l] : nc_rc_q[l])
+                             : {31'h0, (nc_ov[l] ? nc_res[l][0]
+                                                : nc_rc_q[l][0])});
+                end
               if (tc_q + 1 >= ncomp_q) st_q <= ret_q;
               else begin
                 tc_q <= tc_q + 1;
@@ -9610,6 +9705,7 @@ module g6lc_apu_shwave
                                     // (la_waveq_q is frozen earlier at
                                     //  LA_D_EVAL — the wave va_l reads use.)
             xq_q <= '0;      // ExtInst step counter is per instruction
+            sg_fold_q <= 1'b0; sg_lane_q <= '0;
             xsub_q <= '0; xcall_q <= '0;   // §7d SFU seq is per instr
             ls_agg_q <= 1'b0;              // aggregate LSU mode is too
             ds_v_q <= 1'b0;

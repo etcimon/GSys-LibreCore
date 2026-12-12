@@ -1,0 +1,6 @@
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_uint
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_uvec4
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_nonconst_uint
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_nonconst_uvec4
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcastfirst_uint
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcastfirst_uvec4

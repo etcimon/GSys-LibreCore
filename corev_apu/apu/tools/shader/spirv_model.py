@@ -696,6 +696,7 @@ class Model:
         self.prev_lbl = 0         # label id this block was entered from
         self.l0_idx = {}          # (pc, id) -> lane-0 chain index value
         self.dvals = {}           # (pc, id) -> {inv: operand value} G2b
+        self.sg_res = {}          # pc -> subgroup-reduce result words
         self.nswitch = 0          # barrier/wave interleave counter (info)
 
     # -- memory --------------------------------------------------------
@@ -2253,6 +2254,117 @@ class Model:
                 r = u32(-r)
         return r if want_rem else q
 
+    def _pull_pc(self, pc, inv):
+        """Step invocation inv until it is sitting on pc, without
+        executing that instruction.  Restores the caller's lane."""
+        save = (self.wave, self.lane, self.inv, self.rf, self.scratch,
+                self.stack, self.dead, self.cur_lbl, self.prev_lbl,
+                self.cur_pc)
+        guard = 0
+        while guard < (1 << 20):
+            s = self.ivs[inv]
+            if s['done'] or s['bwait'] or s['pc'] == pc:
+                break
+            self.run_inv(inv, single=True)
+            guard += 1
+        (self.wave, self.lane, self.inv, self.rf, self.scratch,
+         self.stack, self.dead, self.cur_lbl, self.prev_lbl,
+         self.cur_pc) = save
+
+    def _sg_half(self, rty):
+        t = self.sc.types.get(rty, {})
+        return t.get('kind') == TK['FLOAT'] and t.get('size') == 2
+
+    def _sg_ident(self, opc):
+        if opc in (349, 350):
+            return 0
+        if opc == 351:
+            return 1
+        if opc == 352:
+            return 0x3F800000
+        if opc == 353:
+            return 0x7FFFFFFF
+        if opc == 354:
+            return 0xFFFFFFFF
+        if opc == 355:
+            return 0x7F800000
+        if opc == 356:
+            return 0x80000000
+        if opc == 358:
+            return 0xFF800000
+        return 0
+
+    def _sg_step(self, opc, acc, val):
+        if opc == 349:
+            return u32(acc + val)
+        if opc == 350:
+            return fadd(acc, val)
+        if opc == 351:
+            return u32(acc * val)
+        if opc == 352:
+            return fmul(acc, val)
+        if opc == 353:
+            return u32(min(s32(acc), s32(val)))
+        if opc == 354:
+            return u32(min(u32(acc), u32(val)))
+        if opc == 355:
+            return fp_minmax(acc, val, False)
+        if opc == 356:
+            return u32(max(s32(acc), s32(val)))
+        if opc == 357:
+            return u32(max(u32(acc), u32(val)))
+        if opc == 358:
+            return fp_minmax(acc, val, True)
+        return u32(val)
+
+    def sg_reduce(self, pc, opc, vid, rty):
+        """Subgroup Reduce over the active lanes of this wave.
+
+        Lanes are folded in ascending order from the operation's
+        identity, matching the wave engine.  A 16-bit float operand is
+        widened before the fold and the committed word is the narrowed
+        half in the low 16 bits.  The first lane to reach the op pulls
+        the others up to it; later lanes reuse that result."""
+        hit = self.sg_res.get(pc)
+        if hit is not None:
+            return hit
+        base = (self.inv // LAN) * LAN
+        nlim = self.gcnt if self.gfx else self.lx * self.ly * self.lz
+        lanes = []
+        if self.inv < nlim:
+            lanes.append(self.inv)
+        for l in range(LAN):
+            inv = base + l
+            if inv == self.inv or inv >= nlim or inv >= len(self.ivs):
+                continue
+            if self.ivs[inv]['done']:
+                continue
+            self._pull_pc(pc, inv)
+            if self.ivs[inv]['pc'] == pc:
+                lanes.append(inv)
+        lanes.sort()
+        half = self._sg_half(rty)
+        ncomp = max(1, self.ncomps(rty))
+        cols = []
+        for inv in lanes:
+            if inv == self.inv:
+                cols.append(self.regv(vid))
+            else:
+                cols.append(self.regv_for(vid, inv))
+        out = [0, 0, 0, 0]
+        for c in range(min(4, ncomp)):
+            acc = self._sg_ident(opc)
+            for words in cols:
+                v = words[c] & 0xFFFFFFFF
+                if half:
+                    v = f16_f32(v & 0xFFFF)
+                acc = self._sg_step(opc, acc, v)
+            if half:
+                acc = f32_f16(acc) & 0xFFFF
+            out[c] = acc & 0xFFFFFFFF
+        self.sg_res[pc] = out
+        return out
+
     # -- instruction execution -------------------------------------------
     def exec_one(self, pc):
         """execute the instruction at word offset pc; returns next pc or
@@ -2294,6 +2406,10 @@ class Model:
                     (ops[k + 3] if k + 3 < len(ops) else 0)
             if opc == 105:
                 return ops[2 + k] if 2 + k < len(ops) else 0
+            # GroupNonUniform arithmetic: the value id follows the
+            # scope id and the Group Operation literal.
+            if 349 <= opc <= 358:
+                return ops[4] if k == 0 and len(ops) > 4 else 0
             if opc == 12:
                 return ops[4 + k] if 4 + k < len(ops) else 0
             if opc == 228:                    # AtomicStore: ptr, val
@@ -2651,8 +2767,16 @@ class Model:
             return pc + wc
         if opc == 5631:                        # AssumeTrueKHR (advisory no-op)
             return pc + wc
+        if opc in (349, 350, 351, 352, 353, 354, 355, 356, 357, 358):
+            # Subgroup Reduce.  A non-Reduce Group Operation is not
+            # this path (the RTL faults those float forms).
+            if len(ops) < 5 or ops[3] != 0:
+                self.fault = 'OPCODE'
+                return 'ret'
+            self.setres(rid, self.sg_reduce(pc, opc, ops[4], rty), ncomp)
+            return pc + wc
         if opc in (333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344,
-                   345, 346, 347, 348, 349, 351, 353, 354, 356, 357,
+                   345, 346, 347, 348,
                    359, 360, 361, 362, 363, 364, 4431):
             # Single-invocation model fallback for subgroup ops (lane 0 active)
             if opc == 333:
@@ -3156,6 +3280,7 @@ class Model:
                     self.wg = (wgx, wgy, wgz)
                     self.slab = [0] * self.slb_w
                     self.l0_idx = {}
+                    self.sg_res = {}
                     self.ivs = [self.inv_init() for _ in range(ninv)]
                     phases = 0
                     while True:

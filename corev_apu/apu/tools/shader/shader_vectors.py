@@ -637,6 +637,44 @@ DESC = {
     # the branch_past_barrier / max_local_size CTS shape.
     'barrier_reduce128': dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
                               bindings=[(0, 0, 128, 0), (0, 1, 256, 1)]),
+    # Subgroup Reduce, 8 lanes.  f16 inputs are half encodings in the
+    # low 16 bits; i8/i16 inputs are the sign-extended 32-bit form.
+    'sg_f32_add': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f32', s, bi, w)),
+    'sg_f32_mul': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f32', s, bi, w)),
+    'sg_f32_min': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f32', s, bi, w)),
+    'sg_f32_max': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f32', s, bi, w)),
+    'sg_f16_add': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f16', s, bi, w)),
+    'sg_f16_mul': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f16', s, bi, w)),
+    'sg_f16_min': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f16', s, bi, w)),
+    'sg_f16_max': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('f16', s, bi, w)),
+    'sg_i8_add': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                      bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                      infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i16_add': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False, mut=False,
+                       bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                       infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    # Lane 0 stays inactive at the reduce.  Lanes 1 and 2 hold 2 and 3;
+    # the else path stores 1.0.  A t1[0] identity commit stores 0 there.
+    'sg_f32_add_mask': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
+                            mut=False,
+                            bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                            infn=lambda s, bi, w: sg_mask_in(s, bi, w)),
     'matvec':       dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
                          bindings=[(0, 0, 128, 0), (0, 1, 128, 1)]),
     'matmat':       dict(groups=(1, 1, 1), fmt='f', push=0, cf=False,
@@ -1743,6 +1781,47 @@ GFX_SEEDS = [1]
 
 def f2b_w(x):
     return struct.unpack('<I', struct.pack('<f', x))[0]
+
+
+def sg_lane_in(family, seed, bi, w):
+    """Per-lane subgroup-reduce inputs.  Output bindings stay zero."""
+    if bi != 0:
+        return [0.0] * w if family == 'f32' else [0] * w
+    f32 = {
+        1: [1.0, 2.0, 0.5, 4.0, -1.0, 0.25, 8.0, -0.5],
+        2: [2.0, 4.0, 1.0, 8.0, -2.0, 0.5, 16.0, -1.0],
+        3: [0.5, 1.0, 0.25, 2.0, -0.5, 0.125, 4.0, -0.25],
+    }[seed]
+    if family == 'f32':
+        return f32
+    if family == 'f16':
+        return [spirv_model.f32_f16(f2b_w(v)) for v in f32]
+    i8 = {
+        1: [-1, 2, -3, 4, -5, 6, -7, 8],
+        2: [-8, 7, -6, 5, -4, 3, -2, 1],
+        3: [-128, 127, -1, 1, -2, 2, 3, -2],
+    }
+    i16 = {
+        1: [-1000, 2000, -3000, 4000, -500, 600, -700, 800],
+        2: [-8, 16, -32, 64, -128, 256, -512, 1024],
+        3: [-30000, 1000, -2000, 4000, 7, -9, 11, -13],
+    }
+    src = i8 if family == 'i8' else i16
+    return [v & 0xFFFFFFFF for v in src[seed]]
+
+
+def sg_mask_in(seed, bi, w):
+    """Inputs for sg_f32_add_mask.
+
+    Lanes 1 and 2 are the only invocations that reach the reduce, and
+    they are 2.0 and 3.0 on every seed.  Lane 0 and lanes 3..7 are
+    large enough that folding them cannot produce 5.0.  The output
+    binding stays zero until the shader stores.
+    """
+    if bi != 0:
+        return [0.0] * w
+    lane0 = {1: 100.0, 2: 200.0, 3: 50.0}[seed]
+    return [lane0, 2.0, 3.0, 10.0, 10.0, 10.0, 10.0, 10.0]
 
 
 def gfx_inputs(name, g, seed):

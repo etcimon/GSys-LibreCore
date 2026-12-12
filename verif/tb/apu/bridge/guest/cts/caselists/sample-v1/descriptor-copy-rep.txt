@@ -1,0 +1,8 @@
+dEQP-VK.binding_model.descriptor_copy.compute.combined_image_sampler_array0
+dEQP-VK.binding_model.descriptor_copy.compute.sampled_image_array0
+dEQP-VK.binding_model.descriptor_copy.compute.sampler_array0
+dEQP-VK.binding_model.descriptor_copy.compute.storage_image_array1
+dEQP-VK.binding_model.descriptor_copy.graphics.uniform_buffer_1
+dEQP-VK.binding_model.descriptor_copy.graphics.storage_buffer_1
+dEQP-VK.binding_model.descriptor_copy.graphics.sampler_0
+dEQP-VK.binding_model.descriptor_copy.misc.copy_immutable_sampler_1_images
