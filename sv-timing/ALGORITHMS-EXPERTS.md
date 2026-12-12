@@ -1864,6 +1864,9 @@ stated strictly in terms of SystemVerilog structure and hardware archetypes
 | **H-PT1 · Lifecycle domain isolation** | High-activity control predicates (abort, timeout, error, handshake) drive a monolithic next-state struct carrying wide low-activity context or payload records. | Partition registers by **write-event lifecycle** into independent clocked processes (control state, cold context, bulk records, streaming datapath) driven by narrow decoded event strobes (A38). | Splitting an intermediate predicate while leaving the same wide downstream dynamic-index select intact (adds a logic hop without reducing fanout or depth). |
 | **H-PT2 · Structural replication + direct one-hot ownership** | Procedural `for` loops over independent entries, lanes, or ports — especially reusing a blocking temporary across iterations — serialize `N` independent cones (`O(N)` FO4) and induce one-hot→binary→one-hot round-trips. | Elaborate independent entries/lanes via `for (genvar)` row-local processes, feed prefix-OR one-hot masks directly into per-row updates, and express inner bit-clear loops as vectorized mask equations. | Using `wire <packed_struct>` or cross-scope function calls inside nested `genvar` continuous assigns where simulator lowering drops width/sensitivity; or erasing write-priority order when two writers target one row. |
 | **H-PT3 · Parallel chunked equality & banked word storage** | Monolithic wide (`>=48`-bit) equality comparators, or flat byte-addressed memories written/read via base subtractors and multi-byte loops. | Split wide equalities into parallel narrow (e.g., 16-bit) chunk compares followed by an AND-reduce; refactor power-of-two-aligned byte arrays into `W` parallel byte-lane word banks addressed by pure bit-slices (`addr[hi:log2(W)]`). | Banked word-indexing when unaligned multi-byte accesses can legally straddle word boundaries without a cross-bank aligner, or chunk slicing wider than the declared signal width (silent out-of-bounds mismatch). |
+| **H-PT4 · Blocking-local extraction from multi-branch `always_ff`** | Procedural `automatic` or blocking temporaries (`tmp = expr;`) inside arms of a multi-state `always_ff` serialize independent LHS assignments, collapsing `independent_lhs_bundle` deflation into one long `plain` cone and duplicating shared sub-expressions across states. | Hoist combinational derivations that depend solely on state flops and module inputs into module-scope continuous `wire`s so the clocked process contains strictly non-blocking (`<=`) transfers of pre-evaluated wires. | Hoisting an expression whose index or branch predicate mutates mid-cycle within the same procedural arm, or hoisting a function carrying side effects or non-local state. |
+| **H-PT5 · Parity-interleaved neighborhood banking & split bit-lock tables** | Simultaneous aligned neighborhood writes (`2x1`, `1x2`, `2x2` coarse blocks) into one flat array require multi-write-port decode; wide monolithic bit-lock/valid vectors (`>=128` bits) incur deep dynamic bit-write muxes. | Partition array storage by low coordinate parity bits (`bank = {y[0], x[0]}`, `baddr = {y[hi:1], x[hi:1]}`) so every aligned `2x2` write touches at most one entry per bank via one shared bank address and disjoint 1-bit enables; partition wide bit-lock tables into `B` narrow independent banks indexed by low address bits. | Unaligned neighborhood writes that can legally hit two entries in the same parity bank on one cycle, or read paths that chain 3D `[outer][bank][addr]` selects in one cycle without staging the outer dimension. |
+| **H-PT6 · Width-matched logarithmic bit-trees & constant-shift run masks** | Serial `for` priority scans (`ctz`/`clz`/`msb`/`next-set-bit`/`first-run`) and variable-width shift masks (`((1 << n) - 1) << k`) synthesize `O(W)` combinational chains; invoking a 64-bit bit-tree helper on an 8-bit or 16-bit mask pays unnecessary tree levels. | Replace serial scans with exact-width `O(log2 W)` binary trees (`ctz8` for 8-bit masks, `ctz64`/`msb64` for 64-bit masks); synthesize contiguous run masks via a `ceil(log2 W)`-step constant-shift doubling network (`m = m | (m << 2^k)` gated by `len[k]`) with zero variable shifters and zero subtractors. | Reusing a wide 64-bit tree helper where mask width is statically `<=16` bits; omitting boundary verification at `len = 0`, `len = 1`, `len = W`, and `len > W` saturation. |
 
 ```text
 PROPOSITION  H-PT1 · Write-event lifecycle governs process boundaries
@@ -1919,6 +1922,54 @@ JUDGEMENT    H-PT3 · Banked word representation vs flat byte array
              word banks with bit-slice decode cut structural R2R by >30x while
              exposing an SRAM-macro-ready boundary; chunked 16-bit equality on
              56–160-bit keys cut acceptance and lookup cones 1.5x–3x.
+
+PROPOSITION  H-PT4 · Sequential blocks must transfer, not derive
+  CLAIM      Any blocking temporary (`=`) evaluated inside a multi-state
+             `always_ff` introduces lexical write-before-read edges that defeat
+             independent-LHS bundle classification and inflate the entire
+             process cone; hoisting pure flop/input expressions to module-scope
+             wires restores parallel per-LHS arrival attribution at zero latency.
+  EVIDENCE   Extracting blocking local derivations out of monolithic multi-state
+             FSMs eliminates orders-of-magnitude structural inflation (`>50x` on
+             wide multi-arm control blocks) while exposing the true residual
+             arithmetic bottleneck on individual LHS fields. Negative control:
+             reintroducing even a single 4-line blocking local inside a large
+             `always_ff` immediately re-collapses bundle deflation across the
+             whole process.
+  FORBIDS    Mixing combinational expression derivation (blocking `=`) and
+             multi-register state update (NBA `<=`) inside the same clocked
+             process arm.
+  REQUIRES   Pure `wire` expressions evaluated strictly from registered state
+             and module inputs, verified unchanged across all control arms.
+
+THOUGHT      H-PT5 · Can coordinate parity make a multi-write single-ported?
+  TRIGGER    A tile, stencil, or coarse-rate writer updates `2^d` neighboring
+             coordinates in one cycle, or a single wide bitmask registers
+             dynamic single-bit set/clear locks.
+  I ASK      Are simultaneous writes guaranteed to differ in their low
+             coordinate parity bits? Can reads stage the outer dimension
+             separately from the bank read?
+  I ACCEPT   Parity-interleaving storage into `2^d` independent single-write-
+             port banks with one shared upper address and `2^d` write-enables;
+             splitting `N`-bit lock vectors into `B` narrow banks of `N/B` bits.
+  I REJECT   Combining an outer array select (`[M]`), bank select (`[B]`), and
+             word read (`[A]`) into a single unpipelined stage when that 3D mux
+             exceeds budget, or applying parity banking to unaligned writes.
+  YIELDS     Single-write-port neighborhood broadcast with flat per-bank depth
+             and SRAM-macro-compatible banks.
+
+THOUGHT      H-PT6 · Match the tree width to the mask, and double by constants
+  TRIGGER    A priority scan (`for`), next-set-bit search, or variable-length
+             mask construction (`((1 << n) - 1)`) sits on a critical cone.
+  I ASK      What is the tightest static width `W` of the mask? Can a variable-
+             length run mask be factored into `ceil(log2 W)` constant shifts?
+  I ACCEPT   Width-matched binary trees (`W=8/16/32/64`) and 6-step constant-
+             shift doubling networks (`m |= (m << 1)`, `<< 2`, `<< 4`, ...)
+             with exact saturation at `n >= W`.
+  I REJECT   Promoting an 8-bit mask through a 64-bit CTZ/MSB tree (adds 3
+             superfluous mux tiers), or shipping a constant-shift run-mask
+             rewrite without exhaustive/randomized domain verification.
+  YIELDS     `O(log2 W)` priority select and zero-variable-shift mask builders.
 ```
 
 ### Behavioural study
@@ -2803,6 +2854,10 @@ budgets without blind auto-inserted cuts or broken caller handshakes:
 | **H-RL2 · Streaming carry-save + zero-adder fold** | T2/T3 representation relocation | Keep streaming associative reductions in redundant `{sum_q, carry_q}` form via registered 4:2 CSA stages (wire bit-rotate for end-around carry); auto-drain through narrow speculative split adds + zero-adder 2:1 carry-select fold. | Sustained 1 beat/cycle; latency `d` hidden whenever callers already wait `>= d` cycles (`d <= min(u - a)`) or handshake a completion strobe. |
 | **H-RL3 · Invariant-prefix narrowing & saturation threshold** | T0/T1 bounded-domain relocation | When a protocol caps a run inside a `2^k` line or at a small maximum count, hold the invariant upper prefix fixed and count only narrow intra-line offsets; guard wide ceiling/division with an upper-bit OR saturation check + one narrow sum + algebraic reduction (e.g., `a + (a - b) == (a << 1) - b`). | Zero latency change; pin the parameter bound and power-of-two geometry with elaboration `$error` and `translate_off` equivalence assertions. |
 | **H-RL4 · Parameterized elastic skid & multi-substep FSM** | T2 elastic / T3 multi-substep | (a) Break cross-module combinational `valid/ready` loops with a parameter-gated 1-slot registered output skid. (b) Inside polled multi-cycle FSMs, split wide `add/sub -> compare` states into a sum substep (parallel wide arithmetic) followed by a compare substep (registered compares + cached prior bound). | (a) 0-cycle sustained burst throughput loss; default-off parameter preserves combinational unit benches. (b) Preserves external ports and error priority order; valid only when callers poll `busy`/`done`. |
+| **H-RL5 · Power-of-two fast path + narrow restoring fallback & exact bounded reciprocals** | T0/T1 common-case + T3 rare-case | Guard runtime `/` and `%` with `(d != 0) && ((d & (d - 1)) == 0)`: serve power-of-two divisors in 0 extra cycles via bit-mask and `ctz` shift, routing only non-power-of-two divisors to a compact narrow sequential restoring shift-subtract state (`<= 6 FO4/step`). Replace fixed small-integer divisions (`/3`, `/5`, `/7`) over bounded ranges with exhaustively verified constant reciprocal shift-add trees (`0` dividers, `0` multipliers). | Zero latency overhead on power-of-two workloads; multi-cycle fallback requires a `busy/done` or `valid/ready` stalling contract and must be bit-exact on all non-power-of-two remainders. |
+| **H-RL6 · Byte-segmented carry counters, narrow shift-add factorization & chunked CSA fold** | T1 arithmetic / T2 segmented fold | (a) Split wide monotonic counters into `K` narrow (e.g., 8-bit) segments chained by registered 1-bit terminal-count carries (`c_k_q <= en_k && (&b_k_q)`). (b) Factor `A * B` into balanced constant-shift adder trees whenever `B` is drawn from a small constant set (e.g., `{1,2,4,8,16}`, `{144}`, `{152}`, `{0,2,5,6}`) or statically narrow (`<= 16` bits). (c) Fold redundant 64-bit carry-save products via `4 x 16-bit` sequential carry chunks rather than one 64-bit CPA. | (a) Legal for telemetry/PMU counters read at quiesce/drain, refused for live same-cycle comparison pointers; (b) 0-cycle exact equivalence; (c) valid when the caller already awaits a `done` strobe. |
+| **H-RL7 · Generator-time dense LUT emission & registered ROM-fetch staging** | T0 codegen / T2 ROM fetch | Emit dense constant bitmaps (`MASK[idx[k-1:0]]`) and compact direct LUT arrays directly from table/ISA generators instead of 50-to-300-arm `case` comparator trees; pair large micro-op ROMs with a 1-cycle registered ROM-fetch state (`StOpF -> StOp`, `rom_q <= ROM[mpc_q]`) so ROM array muxes never drive external handshakes or decode trees combinationally. | Generators enforce low-FO4 structure by construction; `StOpF` requires an explicit range guard on upper index bits and a polled/stalling micro-op consumer (or prefetch when 1 op/cycle is mandatory). |
+| **H-RL8 · Two-stage registered address/descriptor pipe & deferred arbitration-mask update** | T2 seam decouple / T0 deferred control | (a) Precompute static descriptor prefix offsets (`off_q[i], end_q[i]`) once at stream launch so lookup uses parallel compares and one shared adder, split across a 2-stage registered launch pipe (`prep_q -> buf_q`) driving master ports strictly from flops. (b) Update round-robin priority masks (`hi_mask_q <= LUT[owner_q]`) one cycle after grant from registered `owner_q` while the granted beat is in flight. | Severs `port_bridged` cross-module stitches (`0 FO4` external launch) and breaks combinational `ready` return loops; deferred mask update requires >= 1 in-flight cycle between consecutive grants. |
 
 ```text
 PROPOSITION  H-RL1 · Mutually exclusive mutation and consumption decouple state
@@ -2877,6 +2932,73 @@ JUDGEMENT    H-RL4 · Elastic skid vs multi-substep FSM relocation
              zero burst-throughput loss when the 1-slot skid is enabled;
              polled map validators severed 65-bit add->compare cones across
              all regions while passing 200-iteration oracle equivalence.
+
+PROPOSITION  H-RL5 · Separate the power-of-two fast path from arbitrary division
+  CLAIM      When a runtime divisor `d` is power-of-two in the common case but
+             legally arbitrary under the specification, paying a combinational
+             divider on every cycle penalizes the whole module for a rare corner.
+             A parallel power-of-two test serves the common case in 0 cycles via
+             mask+shift while a narrow sequential restoring divider closes the
+             non-power-of-two corner inside <= 8 FO4 without losing exactness.
+  EVIDENCE   Replacing combinational `/` and `%` in workgroup/instance-divisor
+             and block-decoder paths eliminated 50–120 FO4 cones; exact bounded
+             constant reciprocals (`/3`, `/5`, `/7` via shift-add) closed block
+             decoders to 3.0 FO4 with 0 errors across exhaustive input sweeps.
+  FORBIDS    Silently truncating or approximating non-power-of-two remainders,
+             or omitting a stalling handshake on the multi-cycle fallback arm.
+  REQUIRES   Bit-exact equivalence across both power-of-two and arbitrary
+             divisors (including `d = 0` / `d = 1` guards).
+
+THOUGHT      H-RL6 · Factor narrow operands and segment cold wide carries
+  TRIGGER    A 32-bit telemetry incrementer (`+ 1`) exceeds an 8-FO4 budget, a
+             wide multiplier has one statically narrow or small-set operand, or
+             a single-cycle 64-bit carry-save fold dominates a multi-cycle ALU.
+  I ASK      Does any same-cycle comparator read the full 32-bit counter mid-
+             wrap? What is the true bit width or constant set of operand `B`?
+             Does the caller already handshake completion on a `done` pulse?
+  I ACCEPT   4x8-bit pipelined-carry counters for quiesce-read telemetry,
+             balanced constant-shift adder trees for narrow/constant-set `B`,
+             and 4x16-bit sequential fold steps after iterative CSA compression.
+  I REJECT   Segmenting a counter that feeds a live cycle-exact address or
+             sequence comparator without a snapshot/freeze contract, or
+             replacing a wide variable-by-variable multiply with unpipelined
+             shift-adds wider than the budget.
+  YIELDS     Single-digit-FO4 counters, multiplier-free stride/weight math, and
+             budget-compliant wide folds.
+
+PROPOSITION  H-RL7 · Structural timing belongs inside the code generator
+  CLAIM      Procedural decoders and ROM lookup tables emitted by scripts must
+             generate low-FO4 representations (dense bitmaps, direct index LUTs,
+             registered ROM-fetch states) at generation time; hand-patching
+             generated RTL drifts and leaves cross-module ROM cones intact.
+  EVIDENCE   Replacing 50–257-arm opcode and capability `case` functions with
+             generated 512-bit/128-bit constant bitmaps and registering micro-op
+             ROM fetches (`StOpF -> StOp`) cut decoder/reply cones 1.5x–4x and
+             removed ROM array muxes from output handshakes with zero drift.
+  FORBIDS    Emitting flat multi-hundred-arm comparison cascades from table
+             generators, or indexing a wide bitmap without an upper-bit guard.
+  REQUIRES   Generator `--check` drift enforcement and explicit upper-bit range
+             checks alongside any dense LUT index.
+
+JUDGEMENT    H-RL8 · Sever cross-module stitches at the launch & grant seam
+  GIVEN      A cross-module `port_bridged` stitch chaining upstream request
+             offsets through a descriptor scan and base adder onto a downstream
+             port, OR an arbiter updating its priority mask combinationally from
+             the current grant index.
+  AND        Every requester honors `valid/ready` backpressure and transactions
+             occupy the downstream port for at least one cycle.
+  THEN       Precompute static descriptor prefix offsets once at launch, split
+             address assembly into a 2-stage registered launch pipe (`prep_q ->
+             buf_q`, gating requesters from registered occupancy), and defer the
+             arbitration mask LUT update (`hi_mask_q <= LUT[owner_q]`) by one
+             cycle onto the registered in-flight owner.
+  UNLESS     Downstream slaves require zero-cycle combinational request
+             forwarding or consecutive grants can issue back-to-back on every
+             cycle with zero in-flight window.
+  EVIDENCE   Precomputed parallel prefix lookup + 2-stage registered launch
+             severed >500-FO4 cross-module stitches and cut local request cones
+             nearly in half; deferring round-robin `hi_mask_q` onto registered
+             `mem_owner_q` closed a multi-core arbiter strictly below 8.0 FO4.
 ```
 
 ### Behavioural study
