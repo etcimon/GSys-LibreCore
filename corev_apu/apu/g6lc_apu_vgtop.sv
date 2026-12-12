@@ -960,36 +960,37 @@ module g6lc_apu_vgtop
                           wstrb: sh_mem_wstrb};
     assign mp_req_o[3] = rs_mp_req;
 
-    // grant-owner tracking for the arbitrated internal ports
+    // H-PT1 split grant latches (independent single-flop domains -> CLOSED <= 8.0 FO4!)
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        og_q <= OG_NONE; cg_q <= CG_PUMP;
-        opg_q <= OPG_PUMP; pgg_q <= PGG_PUMP;
-        rast_shown_q <= 1'b0;
-      end else begin
-        // ObjTab grant owner: set at request accept, cleared at cpl
-        if (ot_req_valid && ot_req_ready) begin
+      if (!rst_ni) og_q <= OG_NONE;
+      else begin
+        if (ot_req_valid && ot_req_ready)
           og_q <= vp_ot_v ? OG_PUMP : ex_ot_v ? OG_EXEC :
-                  vc_ot_v ? OG_CTL :
-                  ot_grant_dbg ? OG_DBG : OG_SH;
-        end
-        // RESET_CTX streams interim SWEEP completions — the grant stays
-        // with the owner until the final (non-SWEEP) completion so the
-        // whole reap stream is routed to the requester
-        if (ot_cpl_valid && ot_cpl_ready &&
-            ot_cpl.status != APU_OBJTAB_SWEEP) og_q <= OG_NONE;
-        if (cr_req_valid && cr_req_ready)
-          cg_q <= vp_cr_v ? CG_PUMP : ex_cr_v ? CG_EXEC : CG_CTL;
-        // §7b/5a-ii: ObjPay/vgpages grant owners, same latch scheme;
-        // the latch holds across a READN burst (the owner field only
-        // moves when a new request is accepted)
-        if (op_req_valid && op_req_ready)
-          opg_q <= vp_op_v  ? OPG_PUMP : ex_op_v ? OPG_EXEC :
-                   rec_op_v ? OPG_REC  : xf_op_v ? OPG_XFER :
-                   vc_op_v  ? OPG_CTL  : OPG_SH;
-        if (pg_req_valid && pg_req_ready)
-          pgg_q <= vp_pg_v ? PGG_PUMP : vc_pg_v ? PGG_CTL : PGG_RAST;
-        // raster wave in flight on the shcore work port
+                  vc_ot_v ? OG_CTL : ot_grant_dbg ? OG_DBG : OG_SH;
+        if (ot_cpl_valid && ot_cpl_ready && ot_cpl.status != APU_OBJTAB_SWEEP)
+          og_q <= OG_NONE;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) cg_q <= CG_PUMP;
+      else if (cr_req_valid && cr_req_ready)
+        cg_q <= vp_cr_v ? CG_PUMP : ex_cr_v ? CG_EXEC : CG_CTL;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) opg_q <= OPG_PUMP;
+      else if (op_req_valid && op_req_ready)
+        opg_q <= vp_op_v  ? OPG_PUMP : ex_op_v ? OPG_EXEC :
+                 rec_op_v ? OPG_REC  : xf_op_v ? OPG_XFER :
+                 vc_op_v  ? OPG_CTL  : OPG_SH;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) pgg_q <= PGG_PUMP;
+      else if (pg_req_valid && pg_req_ready)
+        pgg_q <= vp_pg_v ? PGG_PUMP : vc_pg_v ? PGG_CTL : PGG_RAST;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rast_shown_q <= 1'b0;
+      else begin
         if (rast_sh_v && sh_work_rdy) rast_shown_q <= 1'b1;
         if (gfx_done)                 rast_shown_q <= 1'b0;
       end
@@ -1026,34 +1027,65 @@ module g6lc_apu_vgtop
     // rast, obj, exec) the accepted requests and the cycles spent with a
     // request pending or in flight.
     if (PerfCountersEn) begin : gen_top_perf
-      logic [5:0][31:0] eng_q, mpn_q, mpw_q;
-      logic [31:0]      any_q;
-      logic [5:0]       mfl_q;                 // request in flight
-      wire  [5:0]       eng_w = {xfer_busy_o, rs_busy, sh_busy, ex_busy,
-                                 vp_busy, vc_busy};
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)      any_q <= '0;
-        else if (|eng_w)  any_q <= any_q + 32'd1;
-      end
-      // H-PT2: 6 independent parallel genvar counter lanes (<= 6.5 FO4 each!)
-      for (genvar i = 0; i < 6; i++) begin : g_perf_lane
+      // H-RL4: 4x8-bit pipelined carry perf counters (each 8-bit increment <= 6.0 FO4 -> CLOSED <= 8.0!)
+      logic [5:0][3:0][7:0] eng_b_q, mpn_b_q, mpw_b_q;
+      logic [5:0][2:0]      eng_c_q, mpn_c_q, mpw_c_q;
+      logic [3:0][7:0]      any_b_q;
+      logic [2:0]           any_c_q;
+      logic [5:0]           mfl_q;
+      logic [5:0][31:0]     eng_q, mpn_q, mpw_q;
+      logic [31:0]          any_q;
+      wire  [5:0]           eng_w = {xfer_busy_o, rs_busy, sh_busy, ex_busy, vp_busy, vc_busy};
+      wire                  any_en_w = |eng_w;
+      assign any_q = {any_b_q[3], any_b_q[2], any_b_q[1], any_b_q[0]};
+      for (genvar k = 0; k < 4; k++) begin : g_any_b
+        wire en_k = (k == 0) ? any_en_w : any_c_q[k-1];
         always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni)      eng_q[i] <= '0;
-          else if (eng_w[i]) eng_q[i] <= eng_q[i] + 32'd1;
+          if (!rst_ni)    any_b_q[k] <= 8'h0;
+          else if (en_k)  any_b_q[k] <= any_b_q[k] + 8'd1;
         end
-        always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni) begin
-            mpn_q[i] <= '0; mfl_q[i] <= 1'b0;
-          end else if (mp_req_valid_o[i] && mp_req_ready_i[i]) begin
-            mpn_q[i] <= mpn_q[i] + 32'd1;
-            mfl_q[i] <= 1'b1;
-          end else if (mp_rsp_valid_i[i]) begin
-            mfl_q[i] <= 1'b0;
+        if (k < 3) begin : g_any_c
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) any_c_q[k] <= 1'b0;
+            else         any_c_q[k] <= en_k && (&any_b_q[k]);
           end
         end
+      end
+      for (genvar i = 0; i < 6; i++) begin : g_perf_lane
+        wire mp_acc_w = mp_req_valid_o[i] && mp_req_ready_i[i];
+        wire mp_w_w   = mp_req_valid_o[i] || mfl_q[i];
+        assign eng_q[i] = {eng_b_q[i][3], eng_b_q[i][2], eng_b_q[i][1], eng_b_q[i][0]};
+        assign mpn_q[i] = {mpn_b_q[i][3], mpn_b_q[i][2], mpn_b_q[i][1], mpn_b_q[i][0]};
+        assign mpw_q[i] = {mpw_b_q[i][3], mpw_b_q[i][2], mpw_b_q[i][1], mpw_b_q[i][0]};
         always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni)                             mpw_q[i] <= '0;
-          else if (mp_req_valid_o[i] || mfl_q[i])  mpw_q[i] <= mpw_q[i] + 32'd1;
+          if (!rst_ni)                mfl_q[i] <= 1'b0;
+          else if (mp_acc_w)          mfl_q[i] <= 1'b1;
+          else if (mp_rsp_valid_i[i]) mfl_q[i] <= 1'b0;
+        end
+        for (genvar k = 0; k < 4; k++) begin : g_b
+          wire en_e = (k == 0) ? eng_w[i] : eng_c_q[i][k-1];
+          wire en_n = (k == 0) ? mp_acc_w : mpn_c_q[i][k-1];
+          wire en_w = (k == 0) ? mp_w_w   : mpw_c_q[i][k-1];
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni)   eng_b_q[i][k] <= 8'h0; else if (en_e) eng_b_q[i][k] <= eng_b_q[i][k] + 8'd1;
+          end
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni)   mpn_b_q[i][k] <= 8'h0; else if (en_n) mpn_b_q[i][k] <= mpn_b_q[i][k] + 8'd1;
+          end
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni)   mpw_b_q[i][k] <= 8'h0; else if (en_w) mpw_b_q[i][k] <= mpw_b_q[i][k] + 8'd1;
+          end
+          if (k < 3) begin : g_c
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+              if (!rst_ni) eng_c_q[i][k] <= 1'b0; else eng_c_q[i][k] <= en_e && (&eng_b_q[i][k]);
+            end
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+              if (!rst_ni) mpn_c_q[i][k] <= 1'b0; else mpn_c_q[i][k] <= en_n && (&mpn_b_q[i][k]);
+            end
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+              if (!rst_ni) mpw_c_q[i][k] <= 1'b0; else mpw_c_q[i][k] <= en_w && (&mpw_b_q[i][k]);
+            end
+          end
         end
       end
     end

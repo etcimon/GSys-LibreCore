@@ -133,6 +133,17 @@ baseline. First actions: §2 counters behind `PerfCountersEn` (with their own En
 inertness screen), the §3 baseline capture on the CTS-1 caselists once they run, and the
 §4 knob audit (which "constants" in the packages are really configuration).
 
+2026-12-XX (8-FO4 `sv-timing` Structural Redesign Pass 3, r5->r6 — All 57 APU+HDMI Modules `<= 76.00 FO4`):
+- **Top-Giant Algorithmic & Pipeline Kills:**
+  - `g6lc_apu_shwave`: **`95.00 -> 76.00 FO4`** (-99.8% / 514× vs r0 `39,084.91`): eliminated all four 32-bit combinational dividers & four multipliers from `f_bi` (power-of-two fast path + 11-bit sequential restoring `W_BIDIV` fallback + `f_mul8_32`), eliminated 33×33 & 26×26 bilinear/trilinear Muls via `f_mul17x16_sa`/`txa_fw_prod_w`, and eliminated mip-plane 32×32 Muls via `f_mul16_32_sa`.
+  - `g6lc_apu_shwave_cf`: **`43.00 -> 25.00 FO4`** (-41.9%; stitch `181.14 -> 163.15`): parallel 14-way switch match + `f_msb64` + 3-level 8-bit `f_ctz8` + hoisted `pk_same_w`.
+  - `g6lc_apu_rast`: **`93.30 -> 69.00 FO4`** (-99.7% vs r0 `20,287.01`, while preserving adjacency `6..10` & conservative raster): pre-registered `conserv_bias_q`, 32×32 edge multiplies, shift-only IB byte offset (`0` Mul), remaining `* VSTR` → `f_mul144`, binary-tree `f_nvar`.
+  - `g6lc_apu_vnfront`: **`74.95 -> 45.70 FO4`** (-99.9% / 745× vs r0 `34,032.29`): `upd_full_skip_w`, 10-bit shift-add `f_mul10_32` for `StImgSub`/`StUpdImgMW`/`StDevImgReqRep`, shift-only `cp_b_q`.
+  - `g6lc_apu_vnpump`: **`74.00 -> 46.80 FO4`** (-44.8%): 2-stage registered `mp_p_*_q -> mp_buf_*_q` address pipe breaking the 4-adder `gm_addr` cone.
+  - `g6lc_apu_cmdexec`: **`57.60 -> 53.20 FO4`** (`>8 Any` 47 -> 37 via balanced 2-level prefix popcount + one-hot OR compaction); `g6lc_apu_xfer`: **`51.20 -> 43.10 FO4`** (algebraic `crem <= 8` + `clr_tail_keep_w` LUT); `g6lc_apu_vgpages`: **`39.05 -> 38.60 FO4`** (shared hoisted scan wires).
+- **Near-8 Closures:** **`g6lc_apu_shcluster` `8.50 -> 6.50 FO4` (CLOSED `<= 8.0 FO4`, 0 violations, -95.5% vs r0 `146.05`!)** via 1-cycle-deferred `hi_mask_q` from `mem_owner_q`; **`g6lc_apu_vgtop` `16.65 -> 8.50 FO4`** via 4×8-bit pipelined carry perf counters + split grant latches; **`g6lc_apu_tile_buf` `12.50 -> 10.00 FO4`** via 16×16-bit banked FSI + split depth/color read; **`g6lc_apu_alu64` `16.55 -> 14.50 FO4`** via 4-cycle 16-bit split CSA fold.
+- **Board Summary (`r0 -> r6`, 57 modules, 0 skipped):** Worst module **`39,084.91 -> 76.00 FO4`** (-99.8%, 514×); **11/38 modules R2R-closed `<= 8.0 FO4`** (9/38 Any-closed); Verilator `-Wall --lint-only` **11/11 PASS**; remote `ovh_calltorch` live 31-subgroup CTS parity **PASS** (`live_rtl=580/580`, `1.34×` Lua speedup, `0xd5b2c52959f4156b`).
+
 2026-12-XX (8-FO4 `sv-timing` Structural Redesign Pass 2, r3->r5 — All 57 APU+HDMI Modules `< 100 FO4`):
 - **Sub-module Extraction & Pipelined Protocol Seams:**
   - Extracted <ref_file file="E:\cva6\corev_apu\apu\g6lc_apu_shwave_cf.sv" /> (`36.66 R2R / 43.00 Any`): 4-stage pipelined SPIR-V structured control-flow & reconvergence unit (`CF_IDLE -> CF_PARK -> CF_BREX -> CF_UNW -> CF_DONE`) with registered `blk_id_o` handoff to `shmod`; plus 8-bit shift-add `Op*Dot` (`f_dot_mul9`), exact 144B `f_mul_gstr`, 8-bit shift-add trilinear blend, and 3-level binary popcount trees → **`shwave` `260.57 -> 95.00 FO4`** (-99.8% vs r0 `39,084.91`).

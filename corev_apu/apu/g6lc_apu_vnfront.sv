@@ -1534,10 +1534,13 @@ module g6lc_apu_vnfront
                                   20'(dsl_dn_q) + 20'(dsl_pick_c_q) > 20'(APU_DESC_DYN)) ||
                                  (20'(dsl_recs_q) + 20'(dsl_pick_c_q) > 20'd2047);
     wire [31:0] upd_left_w = (upd_dcnt_q > {16'h0, ent_j_q}) ? (upd_dcnt_q - {16'h0, ent_j_q}) : 32'h0;
-    // Low-FO4 constant stride skip: upd_left * {6,5,2,0} (0 Mul!)
+    // Low-FO4 constant stride skip: upd_left/upd_dcnt * {6,5,2,0} (0 Mul!)
     wire [15:0] upd_skip_w = is_buf_typ(upd_type_q[7:0]) ? ({upd_left_w[13:0], 2'b0} + {upd_left_w[14:0], 1'b0})
                            : is_img_typ(upd_type_q[7:0]) ? ({upd_left_w[13:0], 2'b0} + upd_left_w[15:0])
                            : is_tex_typ(upd_type_q[7:0]) ? {upd_left_w[14:0], 1'b0} : 16'h0;
+    wire [15:0] upd_full_skip_w = is_buf_typ(upd_type_q[7:0]) ? ({upd_dcnt_q[13:0], 2'b0} + {upd_dcnt_q[14:0], 1'b0})
+                                : is_img_typ(upd_type_q[7:0]) ? ({upd_dcnt_q[13:0], 2'b0} + upd_dcnt_q[15:0])
+                                : is_tex_typ(upd_type_q[7:0]) ? {upd_dcnt_q[14:0], 1'b0} : 16'h0;
     wire [63:0] upd_rnge_w = (upd_rng_q == 64'hFFFF_FFFF_FFFF_FFFF)
                              ? (64'(upd_esz_q) - upd_off_q) : upd_rng_q;
     wire [9:0]  imgic_usage_w = ot_cpl_i.entry.aux[63:54];
@@ -1634,6 +1637,20 @@ module g6lc_apu_vnfront
     wire [31:0] dimg_lays_w = (op_q.imm[1] == 32'd2)
                               ? (op_q.imm[5] == 32'd0 ? 32'd1 : op_q.imm[5])
                               : (op_q.imm[7] == 32'd0 ? 32'd1 : op_q.imm[7]);
+
+    // Low-FO4 10-bit shift-add layer multiplier (0 Mul for arrayLayer/layerCount < 1024!)
+    function automatic logic [31:0] f_mul10_32(input logic [31:0] a, input logic [9:0] b);
+      logic [31:0] p0, p1, p2, p3, p4;
+      p0 = (b[0] ? a             : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+      p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
+      p2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
+      p3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
+      p4 = (b[8] ? {a[23:0], 8'b0} : 32'h0) + (b[9] ? {a[22:0], 9'b0} : 32'h0);
+      return ((p0 + p1) + (p2 + p3)) + p4;
+    endfunction
+    wire [31:0] imw_lay_off_w = f_mul10_32(imw_lay_q, {1'b0, op_q.imm[2][8:0]});
+    wire [31:0] upd_bl_off_w  = f_mul10_32(imw_lay_q, upd_vw_q[45:36]);
+    wire [31:0] upd_ac_sz_w   = f_mul10_32(imw_lay_q, upd_vw_q[55:46]);
 
     // ---- sequential ---------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -5388,8 +5405,7 @@ module g6lc_apu_vnfront
             if (rsv_dead_q) begin
               // dead pool or layout: the records are unreachable —
               // consume this write's staged infos and move on
-              stg_i_q <= stg_i_q + StgBits'(upd_dcnt_q[15:0] *
-                         16'(upd_stride(upd_type_q[7:0])));
+              stg_i_q <= stg_i_q + StgBits'(upd_full_skip_w);
               state_q <= StUpdWNext;
             end else begin
               rw_bind_q <= upd_dstb_q[15:0];
@@ -5414,8 +5430,7 @@ module g6lc_apu_vnfront
                  upd_arr_q >= {16'h0, rw_cnt_q}))
               upd_pois_q <= 1'b1;
             if (!rw_ok_q || rw_typ_q != upd_type_q[7:0]) begin
-              stg_i_q <= stg_i_q + StgBits'(upd_dcnt_q[15:0] *
-                         16'(upd_stride(upd_type_q[7:0])));
+              stg_i_q <= stg_i_q + StgBits'(upd_full_skip_w);
               state_q <= StUpdWNext;
             end else begin
               ent_j_q <= '0;
@@ -5672,9 +5687,8 @@ module g6lc_apu_vnfront
             // after the walk (no ObjTab op intervened: ot_cpl_i.entry
             // still holds the image entry) — off(bl,bm) = bl*lay+off_m,
             // size = ac*lay - off_m; mip-0 dims in imw_wm_q/imw_hm_q
-            upd_eb_q  <= upd_eb_q + 32'(upd_vw_q[45:36]) * imw_lay_q +
-                         imw_off_q;
-            upd_esz_q <= 32'(upd_vw_q[55:46]) * imw_lay_q - imw_off_q;
+            upd_eb_q  <= upd_eb_q + upd_bl_off_w + imw_off_q;
+            upd_esz_q <= upd_ac_sz_w - imw_off_q;
             otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
                          id: {48'h0, ot_cpl_i.entry.bind_mem[15:0]},
                          kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
@@ -6104,7 +6118,7 @@ module g6lc_apu_vnfront
               ap_addr_q <= {5'h0, cp_sbase_q, 2'b00} +
                            ((32'(cp_soff_q) + cp_sa_q +
                              32'(ent_j_q)) << 5) +
-                           {26'h0, cp_b_q + 4'd1} * 32'd8;
+                           {25'h0, (cp_b_q + 4'd1), 3'b000};
               ap_ret_q  <= StUpdCpRC;
               state_q   <= StApReq;
             end
@@ -7949,15 +7963,14 @@ module g6lc_apu_vnfront
               result_q <= APU_VK_SUCCESS;   // out-of-range: zero layout
               state_q  <= StRep;
             end else begin
-              exec_w_q[0*32 +: 32] <=
-                  op_q.imm[2] * imw_lay_q + imw_off_q;
-              exec_w_q[2*32 +: 32] <= imw_pit_q * 32'(imw_hm_q);
+              exec_w_q[0*32 +: 32] <= imw_lay_off_w + imw_off_q;
+              exec_w_q[2*32 +: 32] <= imw_plane_w;
               exec_w_q[4*32 +: 32] <= imw_pit_q;
               exec_w_q[6*32 +: 32] <= imw_lay_q;
               // 3D slices are stored as layers of a full mip chain, so
               // the slice stride is layer_bytes.  1D/2D keep the plane.
               exec_w_q[8*32 +: 32] <= ent_q.state[20:19] == 2'd2
-                  ? imw_lay_q : imw_pit_q * 32'(imw_hm_q);
+                  ? imw_lay_q : imw_plane_w;
               result_q <= APU_VK_SUCCESS;
               state_q  <= StRep;
             end
@@ -8149,7 +8162,7 @@ module g6lc_apu_vnfront
           end
           // vkGetDeviceImageMemoryRequirements reply after StImgMip
           StDevImgReqRep: begin
-            exec_w_q[0*32 +: 32] <= dimg_lays_w * imw_lay_q;
+            exec_w_q[0*32 +: 32] <= f_mul10_32(imw_lay_q, dimg_lays_w[9:0]);
             exec_w_q[1*32 +: 32] <= 32'h0;
             exec_w_q[2*32 +: 32] <= 32'd64;
             exec_w_q[3*32 +: 32] <= 32'h0;

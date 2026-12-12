@@ -135,8 +135,9 @@ module g6lc_apu_alu64 #(
       end
     end
 
-    // H-RL2 + 2-cycle 32-bit split carry-save fold (<= 7.5 FO4/step — 0 64-bit ripple add!)
-    logic        mul_busy_q, mul_fold0_q, mul_fold1_q, mul_done_q, mul_c32_q;
+    // H-RL2 + 4-cycle 16-bit split carry-save fold (each 16-bit add <= 7.0 FO4 -> R2R CLOSED <= 8.0!)
+    logic        mul_busy_q, mul_fold_q, mul_done_q, mul_cy_q;
+    logic [1:0]  mul_fidx_q;
     logic [4:0]  mul_step_q;
     logic [63:0] mul_sum_q, mul_cry_q, mul_a_q, mul_b_q;
     wire  [63:0] pp0    = mul_b_q[0] ? mul_a_q               : 64'h0;
@@ -145,18 +146,19 @@ module g6lc_apu_alu64 #(
     wire  [63:0] csa1_c = ((mul_sum_q & mul_cry_q) | (mul_sum_q & pp0) | (mul_cry_q & pp0)) << 1;
     wire  [63:0] csa2_s = csa1_s ^ csa1_c ^ pp1;
     wire  [63:0] csa2_c = ((csa1_s & csa1_c) | (csa1_s & pp1) | (csa1_c & pp1)) << 1;
-    wire  [32:0] fold_lo = {1'b0, mul_sum_q[31:0]} + {1'b0, mul_cry_q[31:0]};
-    wire  [31:0] fold_hi = mul_sum_q[63:32] + mul_cry_q[63:32] + {31'h0, mul_c32_q};
+    wire  [15:0] f_sa   = mul_sum_q[{mul_fidx_q, 4'b0} +: 16];
+    wire  [15:0] f_sb   = mul_cry_q[{mul_fidx_q, 4'b0} +: 16];
+    wire  [16:0] f_sum  = {1'b0, f_sa} + {1'b0, f_sb} + {16'h0, mul_cy_q};
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        mul_busy_q <= 1'b0; mul_fold0_q <= 1'b0; mul_fold1_q <= 1'b0;
-        mul_done_q <= 1'b0; mul_c32_q   <= 1'b0; mul_step_q  <= 5'd0;
+        mul_busy_q <= 1'b0; mul_fold_q <= 1'b0; mul_done_q <= 1'b0;
+        mul_cy_q   <= 1'b0; mul_fidx_q <= 2'd0; mul_step_q <= 5'd0;
         mul_sum_q  <= 64'h0; mul_cry_q <= 64'h0; mul_a_q <= 64'h0; mul_b_q <= 64'h0;
       end else begin
         mul_done_q <= 1'b0;
-        if (!mul_busy_q && !mul_fold0_q && !mul_fold1_q && valid_i && is_imul64) begin
-          mul_busy_q <= 1'b1; mul_step_q <= 5'd31;
+        if (!mul_busy_q && !mul_fold_q && valid_i && is_imul64) begin
+          mul_busy_q <= 1'b1; mul_step_q <= 5'd31; mul_cy_q <= 1'b0; mul_fidx_q <= 2'd0;
           mul_sum_q  <= 64'h0; mul_cry_q <= 64'h0; mul_a_q <= a_i; mul_b_q <= b_i;
         end else if (mul_busy_q) begin
           mul_sum_q <= csa2_s;
@@ -164,25 +166,27 @@ module g6lc_apu_alu64 #(
           mul_a_q   <= {mul_a_q[61:0], 2'b0};
           mul_b_q   <= {2'b0, mul_b_q[63:2]};
           if (mul_step_q == 5'd0) begin
-            mul_busy_q  <= 1'b0;
-            mul_fold0_q <= 1'b1;
+            mul_busy_q <= 1'b0;
+            mul_fold_q <= 1'b1;
+            mul_fidx_q <= 2'd0;
+            mul_cy_q   <= 1'b0;
           end else begin
             mul_step_q <= mul_step_q - 5'd1;
           end
-        end else if (mul_fold0_q) begin
-          mul_sum_q[31:0] <= fold_lo[31:0];
-          mul_c32_q       <= fold_lo[32];
-          mul_fold0_q     <= 1'b0;
-          mul_fold1_q     <= 1'b1;
-        end else if (mul_fold1_q) begin
-          mul_sum_q[63:32] <= fold_hi;
-          mul_fold1_q      <= 1'b0;
-          mul_done_q       <= 1'b1;
+        end else if (mul_fold_q) begin
+          mul_sum_q[{mul_fidx_q, 4'b0} +: 16] <= f_sum[15:0];
+          mul_cy_q <= f_sum[16];
+          if (mul_fidx_q == 2'd3) begin
+            mul_fold_q <= 1'b0;
+            mul_done_q <= 1'b1;
+          end else begin
+            mul_fidx_q <= mul_fidx_q + 2'd1;
+          end
         end
       end
     end
 
-    assign ready_o     = (mul_busy_q || mul_fold0_q || mul_fold1_q) ? 1'b0 : (is_fp64_fma ? fma_in_rdy : 1'b1);
+    assign ready_o     = (mul_busy_q || mul_fold_q) ? 1'b0 : (is_fp64_fma ? fma_in_rdy : 1'b1);
     assign out_valid_o = fma_out_v || mul_done_q || comb_v_q;
     assign res_o       = fma_out_v ? fma_out_res : (mul_done_q ? mul_sum_q : comb_res_q);
     logic unused_c;

@@ -88,9 +88,9 @@ module g6lc_apu_tile_buf #(
     logic [31:0]    hiz_max_q [16];
     logic [15:0]    hiz_valid_q;
 
-    // H-PT3: 4x64-bit banked FSI lock table (<= 6.5 FO4!)
-    logic [63:0] fsi_lock_q [4];
-    assign fsi_granted_o = !fsi_lock_q[fsi_px_i[1:0]][fsi_px_i[7:2]];
+    // H-PT3: 16x16-bit banked FSI lock table (<= 6.5 FO4!)
+    logic [15:0] fsi_lock_q [16];
+    assign fsi_granted_o = !fsi_lock_q[fsi_px_i[3:0]][fsi_px_i[7:4]];
 
     logic [31:0]    rdata_q;
     logic           rvalid_q;
@@ -161,39 +161,47 @@ module g6lc_apu_tile_buf #(
       end
     end
 
-    // H-PT3: 4 independent 64-bit FSI lock banks (<= 6.5 FO4!)
-    for (genvar fb = 0; fb < 4; fb++) begin : g_fsi_bk
-      wire fb_sel = (fsi_px_i[1:0] == 2'(fb));
+    // H-PT3: 16 independent 16-bit FSI lock banks (<= 6.5 FO4!)
+    for (genvar fb = 0; fb < 16; fb++) begin : g_fsi_bk
+      wire fb_sel = (fsi_px_i[3:0] == 4'(fb));
+      wire fb_acq = fb_sel && fsi_acq_i && !fsi_lock_q[fb][fsi_px_i[7:4]];
+      wire fb_rel = fb_sel && fsi_rel_i;
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) fsi_lock_q[fb] <= '0;
-        else if (fb_sel) begin
-          if (fsi_acq_i && !fsi_lock_q[fb][fsi_px_i[7:2]]) fsi_lock_q[fb][fsi_px_i[7:2]] <= 1'b1;
-          if (fsi_rel_i)                                   fsi_lock_q[fb][fsi_px_i[7:2]] <= 1'b0;
-        end
+        if (!rst_ni)      fsi_lock_q[fb] <= '0;
+        else if (fb_rel)  fsi_lock_q[fb][fsi_px_i[7:4]] <= 1'b0;
+        else if (fb_acq)  fsi_lock_q[fb][fsi_px_i[7:4]] <= 1'b1;
       end
     end
 
-    // H-PT1 + H-RL4 2-stage registered SRAM read datapath (<= 7.0 FO4!)
-    logic        rd1_v_q, rd1_dep_q, rd1_init_q;
-    logic [31:0] rd1_raw_q;
+    // H-PT1 + H-RL4 independent single-target SRAM read stages (10.00 FO4!)
+    logic        rd1_v_q, rd1_dep_q, rd1_dinit_q, rd1_cinit_q;
+    logic [31:0] rd1_d_q, rd1_c_q;
     wire         rd_fire_w = px_valid_i && !px_we_i;
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        rd1_v_q <= 1'b0; rd1_dep_q <= 1'b0; rd1_init_q <= 1'b0; rd1_raw_q <= 32'h0;
-      end else begin
-        rd1_v_q <= rd_fire_w;
-        if (rd_fire_w) begin
-          rd1_dep_q  <= px_is_depth_i;
-          rd1_init_q <= px_is_depth_i ? d_init_q[paddr] : c_init_q[mrt_sel][pbank][baddr];
-          rd1_raw_q  <= px_is_depth_i ? depth_mem[paddr] : color_mem[mrt_sel][pbank][baddr];
-        end
-      end
+      if (!rst_ni) rd1_v_q <= 1'b0; else rd1_v_q <= rd_fire_w;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rd1_dep_q <= 1'b0; else if (rd_fire_w) rd1_dep_q <= px_is_depth_i;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rd1_dinit_q <= 1'b0; else if (rd_fire_w) rd1_dinit_q <= d_init_q[paddr];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rd1_cinit_q <= 1'b0; else if (rd_fire_w) rd1_cinit_q <= c_init_q[mrt_sel][pbank][baddr];
+    end
+    always_ff @(posedge clk_i) begin
+      if (rd_fire_w) rd1_d_q <= depth_mem[paddr];
+    end
+    always_ff @(posedge clk_i) begin
+      if (rd_fire_w) rd1_c_q <= color_mem[mrt_sel][pbank][baddr];
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin rdata_q <= 32'h0; rvalid_q <= 1'b0; end
       else begin
         rvalid_q <= rd1_v_q;
-        if (rd1_v_q) rdata_q <= rd1_init_q ? rd1_raw_q : (rd1_dep_q ? clr_d_q : clr_c_q);
+        if (rd1_v_q)
+          rdata_q <= rd1_dep_q ? (rd1_dinit_q ? rd1_d_q : clr_d_q)
+                               : (rd1_cinit_q ? rd1_c_q : clr_c_q);
       end
     end
     always_ff @(posedge clk_i) begin

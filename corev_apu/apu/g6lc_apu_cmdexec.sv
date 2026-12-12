@@ -1425,19 +1425,28 @@ module g6lc_apu_cmdexec
     wire [31:0] qry_dprim_w = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
     wire [31:0] qry_dfs_w   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
     wire [31:0] qry_dcs_w   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
-    wire [3:0]  qry_pos_w [11];
+    // H-RL1: balanced 2-level prefix popcount + parallel one-hot mux (kills 57.6 FO4 chain!)
+    wire [1:0] qp_p01 = {1'b0, qry_stats_q[0]} + {1'b0, qry_stats_q[1]};
+    wire [1:0] qp_p23 = {1'b0, qry_stats_q[2]} + {1'b0, qry_stats_q[3]};
+    wire [1:0] qp_p45 = {1'b0, qry_stats_q[4]} + {1'b0, qry_stats_q[5]};
+    wire [1:0] qp_p67 = {1'b0, qry_stats_q[6]} + {1'b0, qry_stats_q[7]};
+    wire [1:0] qp_p89 = {1'b0, qry_stats_q[8]} + {1'b0, qry_stats_q[9]};
+    wire [2:0] qp_q03 = {1'b0, qp_p01} + {1'b0, qp_p23};
+    wire [2:0] qp_q47 = {1'b0, qp_p45} + {1'b0, qp_p67};
+    wire [3:0] qp_q07 = {1'b0, qp_q03} + {1'b0, qp_q47};
+    wire [3:0] qry_pos_w [11];
     assign qry_pos_w[0]  = 4'd0;
-    assign qry_pos_w[1]  = 4'(qry_stats_q[0]);
-    assign qry_pos_w[2]  = 4'(qry_stats_q[0]) + 4'(qry_stats_q[1]);
-    assign qry_pos_w[3]  = 4'(qry_stats_q[0]) + 4'(qry_stats_q[1]) + 4'(qry_stats_q[2]);
-    assign qry_pos_w[4]  = qry_pos_w[3] + 4'(qry_stats_q[3]);
-    assign qry_pos_w[5]  = qry_pos_w[3] + 4'(qry_stats_q[3]) + 4'(qry_stats_q[4]);
-    assign qry_pos_w[6]  = qry_pos_w[3] + 4'(qry_stats_q[3]) + 4'(qry_stats_q[4]) + 4'(qry_stats_q[5]);
-    assign qry_pos_w[7]  = qry_pos_w[6] + 4'(qry_stats_q[6]);
-    assign qry_pos_w[8]  = qry_pos_w[6] + 4'(qry_stats_q[6]) + 4'(qry_stats_q[7]);
-    assign qry_pos_w[9]  = qry_pos_w[6] + 4'(qry_stats_q[6]) + 4'(qry_stats_q[7]) + 4'(qry_stats_q[8]);
-    assign qry_pos_w[10] = qry_pos_w[9] + 4'(qry_stats_q[9]);
-    wire [3:0]  qry_pack_nc_w = qry_pos_w[10] + 4'(qry_stats_q[10]);
+    assign qry_pos_w[1]  = {3'b0, qry_stats_q[0]};
+    assign qry_pos_w[2]  = {2'b0, qp_p01};
+    assign qry_pos_w[3]  = {2'b0, qp_p01} + {3'b0, qry_stats_q[2]};
+    assign qry_pos_w[4]  = {1'b0, qp_q03};
+    assign qry_pos_w[5]  = {1'b0, qp_q03} + {3'b0, qry_stats_q[4]};
+    assign qry_pos_w[6]  = {1'b0, qp_q03} + {2'b0, qp_p45};
+    assign qry_pos_w[7]  = {1'b0, qp_q03} + {2'b0, qp_p45} + {3'b0, qry_stats_q[6]};
+    assign qry_pos_w[8]  = qp_q07;
+    assign qry_pos_w[9]  = qp_q07 + {3'b0, qry_stats_q[8]};
+    assign qry_pos_w[10] = qp_q07 + {2'b0, qp_p89};
+    wire [3:0] qry_pack_nc_w = qp_q07 + {2'b0, qp_p89} + {3'b0, qry_stats_q[10]};
 
     wire [31:0] qry_src_w [11];
     assign qry_src_w[0]  = qry_dvtx_w;  assign qry_src_w[1]  = qry_dprim_w;
@@ -1447,14 +1456,18 @@ module g6lc_apu_cmdexec
     assign qry_src_w[8]  = qry_dprim_w; assign qry_src_w[9]  = qry_dvtx_w;
     assign qry_src_w[10] = qry_dcs_w;
 
-    logic [31:0] qry_pack_cd_w [11];
+    // Parallel one-hot OR reduction per output slot (0 serial loop!)
+    wire [31:0] qry_pack_cd_w [11];
     for (genvar s = 0; s < 11; s++) begin : g_qry_pack
-      always_comb begin
-        qry_pack_cd_w[s] = 32'h0;
-        for (int b = s; b < 11; b++)
-          if (qry_stats_q[b] && qry_pos_w[b] == 4'(s))
-            qry_pack_cd_w[s] = qry_src_w[b];
+      wire [31:0] term [11];
+      for (genvar b = 0; b < 11; b++) begin : g_b
+        if (b >= s) assign term[b] = (qry_stats_q[b] && (qry_pos_w[b] == 4'(s))) ? qry_src_w[b] : 32'h0;
+        else        assign term[b] = 32'h0;
       end
+      assign qry_pack_cd_w[s] =
+          ((term[0] | term[1]) | (term[2] | term[3])) |
+          ((term[4] | term[5]) | (term[6] | term[7])) |
+          ((term[8] | term[9]) | term[10]);
     end
 
     // ---- sequential --------------------------------------------------

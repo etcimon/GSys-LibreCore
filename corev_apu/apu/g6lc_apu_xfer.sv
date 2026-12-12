@@ -805,6 +805,24 @@ module g6lc_apu_xfer
       return off[3] ? clr_pat_q[127:64] : clr_pat_q[63:0];
     endfunction
 
+    // Algebraic identity: csent_q + min(8, crem) == csz_q  <=>  crem <= 32'd8!
+    // Constant 8-entry tail keep-mask LUT eliminates barrel shift + sub!
+    wire       crem_ge8_w  = (crem >= 32'd8);
+    wire       crem_last_w = (crem <= 32'd8);
+    logic [7:0] clr_tail_keep_w;
+    always_comb begin
+      unique case (crem[2:0])
+        3'd1: clr_tail_keep_w = 8'h01;
+        3'd2: clr_tail_keep_w = 8'h03;
+        3'd3: clr_tail_keep_w = 8'h07;
+        3'd4: clr_tail_keep_w = 8'h0F;
+        3'd5: clr_tail_keep_w = 8'h1F;
+        3'd6: clr_tail_keep_w = 8'h3F;
+        3'd7: clr_tail_keep_w = 8'h7F;
+        default: clr_tail_keep_w = 8'hFF;
+      endcase
+    end
+
     always_comb begin
       push_frag = '0;
       if (sblit_q) begin
@@ -819,20 +837,17 @@ module g6lc_apu_xfer
         push_frag = rd_data;
       end else if (is_fill) begin
         // dstOffset and size are 4-byte aligned -> fragments are 8 or 4 B
-        push_frag.data   = crem >= 32'd8 ? {2{fill_q}} : {32'h0, fill_q};
-        push_frag.keep   = crem >= 32'd8 ? 8'hff : 8'h0f;
+        push_frag.data   = crem_ge8_w ? {2{fill_q}} : {32'h0, fill_q};
+        push_frag.keep   = crem_ge8_w ? 8'hff : 8'h0f;
         push_frag.offset = csent_q;
-        push_frag.last   = csent_q + (crem >= 32'd8 ? 32'd8 : 32'd4) ==
-                           csz_q;
+        push_frag.last   = crem_last_w;
       end else if (is_clr) begin
         // a fragment never crosses a 16 B pattern pair; the tail keep
         // mask carries a whole texel count since bpp | 8
         push_frag.data   = f_clr_frag(csent_q);
-        push_frag.keep   = crem >= 32'd8 ? 8'hff : 8'hff >> (8 - crem[2:0]);
+        push_frag.keep   = crem_ge8_w ? 8'hff : clr_tail_keep_w;
         push_frag.offset = csent_q;
-        push_frag.last   = csent_q + (crem >= 32'd8 ? 32'd8
-                                                  : {29'h0, crem[2:0]}) ==
-                           csz_q;
+        push_frag.last   = crem_last_w;
       end else begin
         push_frag = up_frag_q;
       end

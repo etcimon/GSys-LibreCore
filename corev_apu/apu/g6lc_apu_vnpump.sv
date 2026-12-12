@@ -560,17 +560,23 @@ module g6lc_apu_vnpump
       return st_q[depth_q].base_w + APU_VG_AP_WORD_W'(boff >> 2);
     endfunction
 
-    // H-RL1 single-adder parallel descriptor lookup (replaces 4x 64-bit adders in loop!)
-    wire [31:0] gm_boff_w = xs_boff_q + rd_boff;
+    // H-RL4 Stage-1 guest-memory single-adder descriptor lookup from REGISTERED mp_p_gmboff_q!
+    // Breaks the 4-adder rd_boff -> gm_boff -> gm_hit -> gm_sub -> gm_addr 74-FO4 chain in half!
+    logic        mp_p_v_q, mp_p_we_q, mp_p_dom_q, mp_p_gm_q, mp_p_ap_q;
+    logic [31:0] mp_p_gmboff_q, mp_p_apboff_q;
+    logic [63:0] mp_p_addr_q, mp_p_wdata_q;
+    logic [7:0]  mp_p_wstrb_q;
+
     wire [3:0]  gm_hit_w  = {
-        (xs_n_q > 4'd3) && !xs_d_q[3].write && (gm_boff_w >= xs_off_q[3]) && (gm_boff_w < xs_end_q[3]),
-        (xs_n_q > 4'd2) && !xs_d_q[2].write && (gm_boff_w >= xs_off_q[2]) && (gm_boff_w < xs_end_q[2]),
-        (xs_n_q > 4'd1) && !xs_d_q[1].write && (gm_boff_w >= xs_off_q[1]) && (gm_boff_w < xs_end_q[1]),
-        (xs_n_q > 4'd0) && !xs_d_q[0].write && (gm_boff_w >= xs_off_q[0]) && (gm_boff_w < xs_end_q[0])
+        (xs_n_q > 4'd3) && !xs_d_q[3].write && (mp_p_gmboff_q >= xs_off_q[3]) && (mp_p_gmboff_q < xs_end_q[3]),
+        (xs_n_q > 4'd2) && !xs_d_q[2].write && (mp_p_gmboff_q >= xs_off_q[2]) && (mp_p_gmboff_q < xs_end_q[2]),
+        (xs_n_q > 4'd1) && !xs_d_q[1].write && (mp_p_gmboff_q >= xs_off_q[1]) && (mp_p_gmboff_q < xs_end_q[1]),
+        (xs_n_q > 4'd0) && !xs_d_q[0].write && (mp_p_gmboff_q >= xs_off_q[0]) && (mp_p_gmboff_q < xs_end_q[0])
     };
     wire [1:0]  gm_sel_w  = gm_hit_w[0] ? 2'd0 : gm_hit_w[1] ? 2'd1 : gm_hit_w[2] ? 2'd2 : gm_hit_w[3] ? 2'd3 : 2'd0;
-    wire [31:0] gm_sub_w  = (|gm_hit_w) ? (gm_boff_w - xs_off_q[gm_sel_w]) : gm_boff_w;
+    wire [31:0] gm_sub_w  = (|gm_hit_w) ? (mp_p_gmboff_q - xs_off_q[gm_sel_w]) : mp_p_gmboff_q;
     wire [63:0] gm_addr_w = xs_d_q[gm_sel_w].addr + {32'h0, gm_sub_w};
+    wire [63:0] ap_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), apw(mp_p_apboff_q), 2'b00};
 
     // combined decoder read strobe (vndec or vnfront cs)
     logic        cs_re;
@@ -665,16 +671,17 @@ module g6lc_apu_vnpump
     assign bg_data  = APU_VNRING_ALIVE |
                       (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
                       ((bg_we && ring_q[bg_idx].idle) ? APU_VNRING_IDLE : 32'h0);
-    // H-RL4 1-deep registered mp output slice (0-FO4 launch to vgtop/apmem + breaks 522-FO4 stitch!)
-    logic        mp_req_w, mp_we_w, mp_dom_w;
+    // H-RL4 2-stage registered mp launch pipe (mp_p_*_q -> mp_buf_*_q: cuts 74-FO4 gm_addr cone!)
+    logic        mp_req_w, mp_we_w, mp_dom_w, mp_gm_w, mp_ap_w;
     logic [63:0] mp_addr_w, mp_wdata_w;
     logic [7:0]  mp_wstrb_w;
     logic        mp_buf_v_q, mp_buf_we_q, mp_buf_dom_q;
     logic [63:0] mp_buf_addr_q, mp_buf_wdata_q;
     logic [7:0]  mp_buf_wstrb_q;
+    owner_e      mp_p_src_q;
     owner_e      mp_buf_src_q;
 
-    wire        mp_acc_w  = !mp_buf_v_q && (rsp_owner_q == OW_NONE);
+    wire        mp_acc_w  = !mp_p_v_q && !mp_buf_v_q && (rsp_owner_q == OW_NONE);
 
     assign mp_req_o   = mp_buf_v_q;
     assign mp_we_o    = mp_buf_we_q;
@@ -688,6 +695,8 @@ module g6lc_apu_vnpump
       mp_req_w   = 1'b0;
       mp_we_w    = 1'b0;
       mp_dom_w   = 1'b0;
+      mp_gm_w    = 1'b0;
+      mp_ap_w    = 1'b0;
       mp_addr_w  = '0;
       mp_wdata_w = '0;
       mp_wstrb_w = '0;
@@ -728,25 +737,22 @@ module g6lc_apu_vnpump
         src       = dec_re ? OW_DEC : OW_FRD;
         mp_req_w  = 1'b1;
         mp_we_w   = 1'b0;
-        if (cs_via_gm) begin
-          mp_dom_w  = 1'b0;
-          mp_addr_w = gm_addr_w;
-        end else begin
-          mp_dom_w  = 1'b1;
-          mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), apw(rd_boff), 2'b00};
-        end
+        mp_dom_w  = !cs_via_gm;
+        mp_gm_w   =  cs_via_gm;
+        mp_ap_w   = !cs_via_gm;
       end else if (pump_re) begin
         src       = OW_PRD;
         mp_req_w  = 1'b1;
         mp_we_w   = 1'b0;
         mp_dom_w  = 1'b1;
+        mp_ap_w   = (state_q == StTrFire);
         mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), pump_addr, 2'b00};
       end else if (pump_gm) begin
         src       = OW_PRD;
         mp_req_w  = 1'b1;
         mp_we_w   = 1'b0;
         mp_dom_w  = 1'b0;
-        mp_addr_w = gm_addr_w;
+        mp_gm_w   = 1'b1;
       end
     end
 
@@ -907,6 +913,11 @@ module g6lc_apu_vnpump
         wr_addr_q <= '0; wr_data_q <= '0;
         poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
         rsp_owner_q <= OW_NONE; rsp_hi_q <= 1'b0;
+        mp_p_v_q <= 1'b0; mp_p_we_q <= 1'b0; mp_p_dom_q <= 1'b0;
+        mp_p_gm_q <= 1'b0; mp_p_ap_q <= 1'b0;
+        mp_p_gmboff_q <= '0; mp_p_apboff_q <= '0;
+        mp_p_addr_q <= '0; mp_p_wdata_q <= '0; mp_p_wstrb_q <= '0;
+        mp_p_src_q <= OW_NONE;
         mp_buf_v_q <= 1'b0; mp_buf_we_q <= 1'b0; mp_buf_dom_q <= 1'b0;
         mp_buf_addr_q <= '0; mp_buf_wdata_q <= '0; mp_buf_wstrb_q <= '0;
         mp_buf_src_q <= OW_NONE;
@@ -916,21 +927,34 @@ module g6lc_apu_vnpump
       end else begin
         dec_start_q <= 1'b0;
         fr_start_q <= 1'b0;
-        // mp bookkeeping with 1-deep registered output slice:
+        // 2-stage registered mp launch pipe: mp_p_*_q -> mp_buf_*_q
         if (mp_rvalid_i)
           rsp_owner_q <= OW_NONE;
         if (mp_buf_v_q && mp_ready_i) begin
           mp_buf_v_q  <= 1'b0;
           rsp_owner_q <= mp_buf_src_q;
           rsp_hi_q    <= mp_buf_addr_q[2];
-        end else if (mp_acc_w && mp_req_w) begin
+        end else if (mp_p_v_q && !mp_buf_v_q) begin
+          mp_p_v_q       <= 1'b0;
           mp_buf_v_q     <= 1'b1;
-          mp_buf_we_q    <= mp_we_w;
-          mp_buf_dom_q   <= mp_dom_w;
-          mp_buf_addr_q  <= mp_addr_w;
-          mp_buf_wdata_q <= mp_wdata_w;
-          mp_buf_wstrb_q <= mp_wstrb_w;
-          mp_buf_src_q   <= src;
+          mp_buf_we_q    <= mp_p_we_q;
+          mp_buf_dom_q   <= mp_p_dom_q;
+          mp_buf_addr_q  <= mp_p_gm_q ? gm_addr_w : (mp_p_ap_q ? ap_addr_w : mp_p_addr_q);
+          mp_buf_wdata_q <= mp_p_wdata_q;
+          mp_buf_wstrb_q <= mp_p_wstrb_q;
+          mp_buf_src_q   <= mp_p_src_q;
+        end else if (mp_acc_w && mp_req_w) begin
+          mp_p_v_q      <= 1'b1;
+          mp_p_we_q     <= mp_we_w;
+          mp_p_dom_q    <= mp_dom_w;
+          mp_p_gm_q     <= mp_gm_w;
+          mp_p_ap_q     <= mp_ap_w;
+          mp_p_gmboff_q <= xs_boff_q + rd_boff;
+          mp_p_apboff_q <= rd_boff;
+          mp_p_addr_q   <= mp_addr_w;
+          mp_p_wdata_q  <= mp_wdata_w;
+          mp_p_wstrb_q  <= mp_wstrb_w;
+          mp_p_src_q    <= src;
           if (src == OW_BWR) bg_idx_q <= bg_idx;
         end
 

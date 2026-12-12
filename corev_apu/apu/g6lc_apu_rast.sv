@@ -967,11 +967,22 @@ module g6lc_apu_rast
     // fs_in_mask (varm_q), or 8 when none remains.  The mask is constant
     // for a draw, so the S_F_LSET inactive-location scan collapses to one
     // priority jump instead of one cycle per masked-off slot.
+    // Low-FO4 3-level binary-tree next active varying location (0 8-step serial loop!)
     function automatic logic [3:0] f_nvar(input logic [7:0] m,
-                                         input logic [3:0] cur);
-      f_nvar = 4'd8;
-      for (int l = 0; l < 8; l++)
-        if (l > int'(cur) && m[l] && f_nvar == 4'd8) f_nvar = 4'(l);
+                                          input logic [3:0] cur);
+      logic [7:0] hi;
+      logic [3:0] n4;
+      logic [1:0] n2;
+      logic [2:0] idx;
+      if (cur >= 4'd7) return 4'd8;
+      hi = m & (8'hFE << cur[2:0]);
+      if (hi == 8'h00) return 4'd8;
+      idx[2] = ~(|hi[3:0]);
+      n4     = idx[2] ? hi[7:4] : hi[3:0];
+      idx[1] = ~(|n4[1:0]);
+      n2     = idx[1] ? n4[3:2] : n4[1:0];
+      idx[0] = ~n2[0];
+      return {1'b0, idx};
     endfunction
     wire [15:0] span_w = f_mx2(16'd1, f_mx2(
         f_mx2(f_uad(vxi_q[1], vxi_q[0]), f_uad(vyi_q[1], vyi_q[0])),
@@ -1489,42 +1500,30 @@ module g6lc_apu_rast
     // interior-positive for the post-swap positive-area winding, so
     // E_k / area is exactly the barycentric weight of vertex k
     logic signed [63:0] ec [3];
+    // Edge equations: pre-registered conserv_bias_q (+/- L1 half-px radius) folded ONCE into ec!
+    logic signed [63:0] conserv_bias_q [3];
     always_comb begin
-      for (int k = 0; k < 3; k++)
-        ec[k] = 64'(edx_q[k]) * (64'(cpy) - 64'(ey_q[k])) -
-                64'(edy_q[k]) * (64'(cpx) - 64'(ex_q[k]));
+      for (int k = 0; k < 3; k++) begin
+        logic signed [31:0] dpx, dpy;
+        dpx = cpx - ex_q[k];
+        dpy = cpy - ey_q[k];
+        ec[k] = ($signed(edx_q[k]) * $signed(dpy)) -
+                ($signed(edy_q[k]) * $signed(dpx));
+      end
     end
     wire in_tri = ((ec[0] > 64'sd0) || (ec[0] == 64'sd0 && tl_q[0])) &&
                   ((ec[1] > 64'sd0) || (ec[1] == 64'sd0 && tl_q[1])) &&
                   ((ec[2] > 64'sd0) || (ec[2] == 64'sd0 && tl_q[2]));
-    // edge-function value at block lane l of the current 2x2 block
-    // (the lane offsets shift the 16.8 sample point by one pixel)
     function automatic logic signed [63:0] f_le(
         input int k, input logic [1:0] l);
       f_le = ec[k] + (l[0] ? -(64'(edy_q[k]) <<< 8) : 64'sd0)
                    + (l[1] ?  (64'(edx_q[k]) <<< 8) : 64'sd0);
     endfunction
-    // VK_EXT_conservative_rasterization L1 half-pixel support radius per edge:
-    // R_k = (|edx_k| + |edy_k|) << 7 (zero multipliers, exact 16.8 fixed point!)
-    logic signed [63:0] conserv_rad_w [3];
-    always_comb begin
-      for (int k = 0; k < 3; k++) begin
-        logic signed [63:0] adx, ady;
-        adx = (edx_q[k] < 0) ? -64'(edx_q[k]) : 64'(edx_q[k]);
-        ady = (edy_q[k] < 0) ? -64'(edy_q[k]) : 64'(edy_q[k]);
-        conserv_rad_w[k] = (adx + ady) <<< 7;
-      end
-    end
-
-    // coverage test (standard top-left OR conservative over/underestimate) for lane l
+    // Pure sign-compare coverage using pre-registered conserv_bias_q (0 extra adder in f_lcov!)
     function automatic logic f_lcov(input logic [1:0] l);
       logic signed [63:0] e [3];
       logic [15:0] lx, ly;
-      for (int k = 0; k < 3; k++) begin
-        e[k] = f_le(k, l);
-        if (dr_q.conserv_mode == 2'd1)      e[k] = e[k] + conserv_rad_w[k];
-        else if (dr_q.conserv_mode == 2'd2) e[k] = e[k] - conserv_rad_w[k];
-      end
+      for (int k = 0; k < 3; k++) e[k] = f_le(k, l) + conserv_bias_q[k];
       lx = sx_q + {15'h0, l[0]};
       ly = sy_q + {15'h0, l[1]};
       f_lcov = ((e[0] > 64'sd0) || (e[0] == 64'sd0 && (tl_q[0] || dr_q.conserv_mode == 2'd1))) &&
@@ -2406,10 +2405,11 @@ module g6lc_apu_rast
               a_q <= '0;
               st_q <= S_GA_ATTR;
             end else begin
+              // Low-FO4 shift-only index byte offset (0 Mul for * {1,2,4}!)
               caddr_q <= dr_q.ib_base +
-                         (dr_q.first_index + bat_q + {26'h0, j_q}) *
-                         (dr_q.ib_type == 2'd3 ? 32'd1 :
-                          dr_q.ib_type == 2'd1 ? 32'd2 : 32'd4);
+                         ((dr_q.ib_type == 2'd3) ?  (dr_q.first_index + bat_q + {26'h0, j_q})
+                        : (dr_q.ib_type == 2'd1) ? ((dr_q.first_index + bat_q + {26'h0, j_q}) << 1)
+                        :                          ((dr_q.first_index + bat_q + {26'h0, j_q}) << 2));
               csz_q <= (dr_q.ib_type == 2'd3) ? 5'd1 :
                        (dr_q.ib_type == 2'd1) ? 5'd2 : 5'd4;
               gbase_q <= dr_q.ib_base;
@@ -3774,6 +3774,15 @@ module g6lc_apu_rast
                      dr_q.sc_x, dr_q.sc_y, dr_q.sc_w, dr_q.sc_h, $time);
 `endif
 // pragma translate_on
+            // Pre-register conservative half-pixel L1 edge bias (0 if disabled, +rad over, -rad under)
+            for (int k = 0; k < 3; k++)
+              conserv_bias_q[k] <= (dr_q.conserv_mode == 2'd1)
+                ?  (((edx_q[k][31] ? -64'(edx_q[k]) : 64'(edx_q[k])) +
+                     (edy_q[k][31] ? -64'(edy_q[k]) : 64'(edy_q[k]))) <<< 7)
+                : (dr_q.conserv_mode == 2'd2)
+                ? -(((edx_q[k][31] ? -64'(edx_q[k]) : 64'(edx_q[k])) +
+                     (edy_q[k][31] ? -64'(edy_q[k]) : 64'(edy_q[k]))) <<< 7)
+                : 64'sd0;
             if (bbox_empty) begin
               t_pd();
               st_q <= S_PR_I0;
@@ -3816,8 +3825,7 @@ module g6lc_apu_rast
               // vsw_q: slots 1/2 swapped at S_PR_AREA, so the record for
               // post-swap vertex t lives at f_pi of the mirrored index
               mp_addr_q <= {32'h0, clip_q ? clp_q : vso_q} +
-                           64'(f_pi(vsw_q && t_q != 2'd0
-                                    ? 2'd3 - t_q : t_q)) * 64'(VSTR) +
+                           f_mul144({10'h0, f_pi(vsw_q && t_q != 2'd0 ? 2'd3 - t_q : t_q)}) +
                            64'd16 + {28'h0, lc_q[2:0], 4'h0};
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_PR_VF;
@@ -4333,7 +4341,7 @@ module g6lc_apu_rast
                 if (poly_pt_q && dr_q.fs_in_mask[0]) begin
                   mp_we_q <= 1'b0;
                   mp_addr_q <= {32'h0, vso_q} +
-                               64'(f_pi(le_q + 2'd1)) * 64'(VSTR) + 64'd16;
+                               f_mul144({10'h0, f_pi(le_q + 2'd1)}) + 64'd16;
                   mp_data_q <= '0; mp_strb_q <= '0;
                   mp_ret_q <= S_LN_VF2;
                   mp_acked_q <= 1'b0;

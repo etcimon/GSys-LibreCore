@@ -423,7 +423,7 @@ module g6lc_apu_shwave
       W_CC0, W_CC1, W_PRE, W_TY0A,
       W_EX,
       W_FU0, W_FU1, W_DQ0, W_DQ1, W_CVT0, W_CVT1, W_NC0, W_NC1,
-      W_IDIV,
+      W_IDIV, W_BIDIV,
       W_IR0, W_IR1, W_IR2, W_IR3,
       W_RW0, W_RW1,
       W_CHT0, W_CHT1, W_CHM0, W_CHM1, W_CHE0, W_CHE1, W_CHX,
@@ -1344,22 +1344,96 @@ module g6lc_apu_shwave
       f_rowok = (nv <= 3'd6) && (wc >= 16'd3) &&
                 (16'(m) < wc - 16'd1);
     endfunction
-    // builtin value: lane l, builtin bi, vector component c
+    // Low-FO4 16-bit shift-add mip plane bytes: txm_pit_w * txm_hd_w (0 32x32 Mul!)
+    function automatic logic [31:0] f_mul16_32_sa(input logic [31:0] a, input logic [15:0] b);
+      logic [31:0] p0, p1, p2, p3, p4, p5, p6, p7;
+      p0 = (b[0]  ? a               : 32'h0) + (b[1]  ? {a[30:0], 1'b0}  : 32'h0);
+      p1 = (b[2]  ? {a[29:0], 2'b0} : 32'h0) + (b[3]  ? {a[28:0], 3'b0}  : 32'h0);
+      p2 = (b[4]  ? {a[27:0], 4'b0} : 32'h0) + (b[5]  ? {a[26:0], 5'b0}  : 32'h0);
+      p3 = (b[6]  ? {a[25:0], 6'b0} : 32'h0) + (b[7]  ? {a[24:0], 7'b0}  : 32'h0);
+      p4 = (b[8]  ? {a[23:0], 8'b0} : 32'h0) + (b[9]  ? {a[22:0], 9'b0}  : 32'h0);
+      p5 = (b[10] ? {a[21:0], 10'b0}: 32'h0) + (b[11] ? {a[20:0], 11'b0} : 32'h0);
+      p6 = (b[12] ? {a[19:0], 12'b0}: 32'h0) + (b[13] ? {a[18:0], 13'b0} : 32'h0);
+      p7 = (b[14] ? {a[17:0], 14'b0}: 32'h0) + (b[15] ? {a[16:0], 15'b0} : 32'h0);
+      return ((p0 + p1) + (p2 + p3)) + ((p4 + p5) + (p6 + p7));
+    endfunction
+    wire [31:0] txm_plane_w = f_mul16_32_sa(txm_pit_w, txm_hd_w);
+    wire [31:0] txm_next_w  = tx_macc_q + txm_plane_w;
+
+    // Low-FO4 17x9 shift-add trilinear weight multiply (eliminates 26x26 Mul in W_TXA1!)
+    wire [16:0] txa_gw_w  = tx_gw_q[tx_gi_q[2:0]];
+    wire [8:0]  txa_mw_w  = (tx_gm_q[tx_gi_q[2:0]] == 5'd1) ? {1'b0, tx_fw_q} : (9'd256 - {1'b0, tx_fw_q});
+    wire [25:0] txa_mw_p0 = (txa_mw_w[0] ? {9'h0, txa_gw_w}       : 26'h0) + (txa_mw_w[1] ? {8'h0, txa_gw_w, 1'b0} : 26'h0);
+    wire [25:0] txa_mw_p1 = (txa_mw_w[2] ? {7'h0, txa_gw_w, 2'b0} : 26'h0) + (txa_mw_w[3] ? {6'h0, txa_gw_w, 3'b0} : 26'h0);
+    wire [25:0] txa_mw_p2 = (txa_mw_w[4] ? {5'h0, txa_gw_w, 4'b0} : 26'h0) + (txa_mw_w[5] ? {4'h0, txa_gw_w, 5'b0} : 26'h0);
+    wire [25:0] txa_mw_p3 = (txa_mw_w[6] ? {3'h0, txa_gw_w, 6'b0} : 26'h0) + (txa_mw_w[7] ? {2'h0, txa_gw_w, 7'b0} : 26'h0);
+    wire [25:0] txa_fw_prod_w = ((txa_mw_p0 + txa_mw_p1) + (txa_mw_p2 + txa_mw_p3)) +
+                                (txa_mw_w[8] ? {1'h0, txa_gw_w, 8'b0} : 26'h0);
+
+    // Low-FO4 17x16 shift-add bilinear weight multiply (eliminates 33x33 Mul in W_TXA1!)
+    function automatic logic [32:0] f_mul17x16_sa(input logic [16:0] w, input logic [15:0] ch);
+      logic [32:0] p0, p1, p2, p3, p4, p5, p6, p7;
+      p0 = (ch[0]  ? {16'h0, w}        : 33'h0) + (ch[1]  ? {15'h0, w, 1'b0}  : 33'h0);
+      p1 = (ch[2]  ? {14'h0, w, 2'b0}  : 33'h0) + (ch[3]  ? {13'h0, w, 3'b0}  : 33'h0);
+      p2 = (ch[4]  ? {12'h0, w, 4'b0}  : 33'h0) + (ch[5]  ? {11'h0, w, 5'b0}  : 33'h0);
+      p3 = (ch[6]  ? {10'h0, w, 6'b0}  : 33'h0) + (ch[7]  ? {9'h0,  w, 7'b0}  : 33'h0);
+      p4 = (ch[8]  ? {8'h0,  w, 8'b0}  : 33'h0) + (ch[9]  ? {7'h0,  w, 9'b0}  : 33'h0);
+      p5 = (ch[10] ? {6'h0,  w, 10'b0} : 33'h0) + (ch[11] ? {5'h0,  w, 11'b0} : 33'h0);
+      p6 = (ch[12] ? {4'h0,  w, 12'b0} : 33'h0) + (ch[13] ? {3'h0,  w, 13'b0} : 33'h0);
+      p7 = (ch[14] ? {2'h0,  w, 14'b0} : 33'h0) + (ch[15] ? {1'h0,  w, 15'b0} : 33'h0);
+      return ((p0 + p1) + (p2 + p3)) + ((p4 + p5) + (p6 + p7));
+    endfunction
+    wire [32:0] txa_prod_w [4];
+    for (genvar tc = 0; tc < 4; tc++) begin : g_txa_prod
+      assign txa_prod_w[tc] = f_mul17x16_sa(tx_gw_q[tx_gi_q[2:0]], tx_ch_q[tc]);
+    end
+
+    // Low-FO4 8-bit shift-add multiply: a * b[7:0] (0 Mul!)
+    function automatic logic [31:0] f_mul8_32(input logic [31:0] a, input logic [7:0] b);
+      logic [31:0] s0, s1, s2, s3;
+      s0 = (b[0] ? a : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+      s1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
+      s2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
+      s3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
+      return (s0 + s1) + (s2 + s3);
+    endfunction
+
+    // Sequential restoring divider state for rare non-power-of-two workgroup LocalSize
+    logic [10:0] bid_q_q, bid_r_q;
+    logic [7:0]  bid_d_q;
+    logic [3:0]  bid_i_q;
+    logic        bid_ph_q;     // 0=div by lx_q, 1=div by ly_q
+    logic [10:0] bid_lix_q, bid_liy_q, bid_liz_q;
+    logic        bid_rdy_q;
+    wire         bi_lx_p2_w = (lx_q != 8'd0) && ((lx_q & (lx_q - 8'd1)) == 8'd0);
+    wire         bi_ly_p2_w = (ly_q != 8'd0) && ((ly_q & (ly_q - 8'd1)) == 8'd0);
+    wire         bi_p2_w    = bi_lx_p2_w && bi_ly_p2_w;
+    wire [6:0]   bi_lx_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({56'h0, lx_q});
+    wire [6:0]   bi_ly_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({56'h0, ly_q});
+    wire [2:0]   bi_lx_sh_w  = bi_lx_ctz_w[2:0];
+    wire [2:0]   bi_ly_sh_w  = bi_ly_ctz_w[2:0];
+
+    // Divider-free & multiplier-free builtin evaluator (pow2 fast path + W_BIDIV fallback!)
     function automatic logic [31:0] f_bi(
         input logic [7:0] bi, input logic [3:0] l, input logic [2:0] c);
-      logic [31:0] inv, lix, liy, liz;
+      logic [31:0] inv, lix, liy, liz, q0;
       begin
-        inv = 32'(wave_q) * LAN + l;
-        lix = (lx_q == 0) ? 0 : inv % {24'h0, lx_q};
-        liy = (lx_q == 0 || ly_q == 0) ? 0
-              : (inv / {24'h0, lx_q}) % {24'h0, ly_q};
-        liz = (lx_q == 0 || ly_q == 0) ? 0
-              : inv / ({24'h0, lx_q} * {24'h0, ly_q});
+        inv = {21'h0, wave_q, 3'b0} + {28'h0, l};
+        if (bi_p2_w) begin
+          lix = inv & {24'h0, (lx_q - 8'd1)};
+          q0  = inv >> bi_lx_sh_w;
+          liy = q0 & {24'h0, (ly_q - 8'd1)};
+          liz = q0 >> bi_ly_sh_w;
+        end else begin
+          lix = {21'h0, bid_lix_q};
+          liy = {21'h0, bid_liy_q};
+          liz = {21'h0, bid_liz_q};
+        end
         unique case (bi)
           APU_SH_BI_GID: unique case (c)
-            0: f_bi = ((32'(wgx_q) + wbx_q) * lx_q) + lix;
-            1: f_bi = ((32'(wgy_q) + wby_q) * ly_q) + liy;
-            2: f_bi = ((32'(wgz_q) + wbz_q) * lz_q) + liz;
+            0: f_bi = f_mul8_32(32'(wgx_q) + wbx_q, lx_q) + lix;
+            1: f_bi = f_mul8_32(32'(wgy_q) + wby_q, ly_q) + liy;
+            2: f_bi = f_mul8_32(32'(wgz_q) + wbz_q, lz_q) + liz;
             default: f_bi = 0; endcase
           APU_SH_BI_LID: unique case (c)
             0: f_bi = lix; 1: f_bi = liy; 2: f_bi = liz;
@@ -6818,6 +6892,31 @@ module g6lc_apu_shwave
               end
             end
           end
+          // 11-bit sequential restoring divider for rare non-pow2 workgroup LocalSize
+          W_BIDIV: begin
+            if (bid_i_q < 4'd11) begin
+              if ({bid_r_q[9:0], bid_q_q[10]} >= {3'b0, bid_d_q}) begin
+                bid_r_q <= {bid_r_q[9:0], bid_q_q[10]} - {3'b0, bid_d_q};
+                bid_q_q <= {bid_q_q[9:0], 1'b1};
+              end else begin
+                bid_r_q <= {bid_r_q[9:0], bid_q_q[10]};
+                bid_q_q <= {bid_q_q[9:0], 1'b0};
+              end
+              bid_i_q <= bid_i_q + 4'd1;
+            end else if (!bid_ph_q) begin
+              bid_lix_q <= bid_r_q;
+              if (ly_q == 8'd0) begin
+                bid_liy_q <= '0; bid_liz_q <= '0; bid_rdy_q <= 1'b1; st_q <= W_LS0;
+              end else begin
+                bid_ph_q <= 1'b1; bid_r_q <= '0; bid_d_q <= ly_q; bid_i_q <= 4'd0;
+              end
+            end else begin
+              bid_liy_q <= bid_r_q;
+              bid_liz_q <= bid_q_q;
+              bid_rdy_q <= 1'b1;
+              st_q      <= W_LS0;
+            end
+          end
           W_XCNT: begin xq_q <= xq_q + 1; st_q <= W_EX; end
           W_XG: begin
             wb_q <= int_alu; st_q <= W_WB;
@@ -7103,13 +7202,25 @@ module g6lc_apu_shwave
               ls_bsz_q  <= f_mul_gstr(gcnt_q);
               st_q <= W_LSC;
             end else if (ls_tg_w[3:0] == APU_SH_SC_INPUT) begin
-              // builtin vec component comes from the pointer byte
-              // offset (scalar extracts load .y/.z too), not from the
-              // output component cursor
-              if (!ls_store_q)
-                wb_q[ls_lane_q[2:0]][ls_wc] <=
-                  f_bi(ls_tg_w[11:4], ls_lane_q, 3'(ls_o32_w >> 2));
-              ls_adv();
+              if (!bi_p2_w && !bid_rdy_q &&
+                  (ls_tg_w[11:4] == 8'(APU_SH_BI_GID) || ls_tg_w[11:4] == 8'(APU_SH_BI_LID))) begin
+                if (lx_q == 8'd0) begin
+                  bid_lix_q <= '0; bid_liy_q <= '0; bid_liz_q <= '0; bid_rdy_q <= 1'b1;
+                end else begin
+                  bid_q_q  <= 11'({wave_q, 3'b0} + {7'h0, ls_lane_q});
+                  bid_r_q  <= '0;
+                  bid_d_q  <= lx_q;
+                  bid_i_q  <= 4'd0;
+                  bid_ph_q <= 1'b0;
+                  st_q     <= W_BIDIV;
+                end
+              end else begin
+                bid_rdy_q <= 1'b0;
+                if (!ls_store_q)
+                  wb_q[ls_lane_q[2:0]][ls_wc] <=
+                    f_bi(ls_tg_w[11:4], ls_lane_q, 3'(ls_o32_w >> 2));
+                ls_adv();
+              end
             end else if (ls_tg_w[3:0] == APU_SH_SC_PUSHCONST) begin
               if ((ls_o32_w >> 2) >= {25'h0, push_n_q}) begin
                 robust_q <= robust_q + 1;
@@ -7606,11 +7717,11 @@ module g6lc_apu_shwave
               tx_mof1_q <= tx_macc_q; tx_pit1_q <= txm_pit_w;
               tx_w1_q   <= txm_wd_w;  tx_h1_q   <= txm_hd_w;
             end
-            tx_macc_q <= tx_macc_q + txm_pit_w * {16'h0, txm_hd_w};
+            tx_macc_q <= txm_next_w;
             tx_wm_q   <= txm_wd_w >> 1; tx_hm_q <= txm_hd_w >> 1;
             tx_mcur_q <= tx_mcur_q + 5'd1;
             if (tx_mcur_q + 5'd1 >= tx_lvl_q) begin
-              tx_laysz_q <= tx_macc_q + txm_pit_w * {16'h0, txm_hd_w};
+              tx_laysz_q <= txm_next_w;
               st_q <= tx_mret_q;
             end
           end
@@ -8018,21 +8129,17 @@ module g6lc_apu_shwave
               // dref ops ride this path with fc[0] = compare result
               for (int c = 0; c < VEC; c++)
                 t1_q[ls_lane_q[2:0]][c] <= tx_fc_q[c];
-              txfa_q[0] <= {6'h0,
-                            26'(tx_gw_q[tx_gi_q[2:0]]) *
-                            26'(tx_gm_q[tx_gi_q[2:0]] == 5'd1
-                                ? {1'b0, tx_fw_q}
-                                : 9'd256 - {1'b0, tx_fw_q})};
+              txfa_q[0] <= {6'h0, txa_fw_prod_w};
               ncomp_q <= 4'd1;
               jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
                    {2'd1, S_TX}, 7'h0, 7'h0, 1, 0, W_TXA2);
             end else begin
-              // fixed-point u16 path: acc_mip[c] += (wu*wv) * ch16
+              // fixed-point u16 path: acc_mip[c] += (wu*wv) * ch16 (0 33x33 Mul!)
               for (int c = 0; c < 4; c++) begin
                 if (tx_gm_q[tx_gi_q[2:0]] == 5'd1)
-                  tx_acc1_q[c] <= tx_acc1_q[c] + 40'(33'(tx_gw_q[tx_gi_q[2:0]]) * 33'({17'h0, tx_ch_q[c]}));
+                  tx_acc1_q[c] <= tx_acc1_q[c] + {7'h0, txa_prod_w[c]};
                 else
-                  tx_acc_q[c]  <= tx_acc_q[c]  + 40'(33'(tx_gw_q[tx_gi_q[2:0]]) * 33'({17'h0, tx_ch_q[c]}));
+                  tx_acc_q[c]  <= tx_acc_q[c]  + {7'h0, txa_prod_w[c]};
               end
               tx_gi_q <= tx_gi_q + 4'd1;
               st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXR0 : W_TXT0;

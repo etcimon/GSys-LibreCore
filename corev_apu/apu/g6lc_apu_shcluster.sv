@@ -296,25 +296,29 @@ module g6lc_apu_shcluster
       end
     end
 
-    // H-PT1 Domain 2: fair round-robin memory arbiter + LUT hi_mask_q (<= 7.5 FO4!)
+    // H-PT1 Domain 2: decoupled mem_pend/owner & 1-cycle-deferred LUT hi_mask_q (<= 7.0 FO4!)
     logic [ShaderCores-1:0] hi_mask_lut [ShaderCores];
     always_comb begin
       for (int k = 0; k < ShaderCores; k++)
         hi_mask_lut[k] = (k == ShaderCores - 1) ? {ShaderCores{1'b1}}
                                                 : ({ShaderCores{1'b1}} << (k + 1));
     end
+    wire mem_issue_w = !mem_pend_q && mem_any && mem_ready_i;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         mem_pend_q  <= 1'b0;
         mem_owner_q <= '0;
-        hi_mask_q   <= '1;
-      end else if (!mem_pend_q && mem_any && mem_ready_i) begin
+      end else if (mem_issue_w) begin
         mem_pend_q  <= 1'b1;
         mem_owner_q <= mem_gnt;
-        hi_mask_q   <= hi_mask_lut[mem_gnt];
       end else if (mem_pend_q && mem_rvalid_i) begin
         mem_pend_q <= 1'b0;
       end
+    end
+    // Update hi_mask_q directly from registered mem_owner_q while beat is in flight (0 comb hop from mem_gnt!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)         hi_mask_q <= '1;
+      else if (mem_pend_q) hi_mask_q <= hi_mask_lut[mem_owner_q];
     end
 
     for (genvar c = 0; c < ShaderCores; c++) begin : g_core

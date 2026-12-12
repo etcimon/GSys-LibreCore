@@ -233,6 +233,18 @@ module g6lc_apu_vgpages
       endcase
     end
 
+    // Shared low-FO4 scan helpers (single evaluation for StScanH & StScanHW, 0 * 64 Muls!)
+    wire [63:0] scan_w     = (state_q == StScanHW) ? (map_rdata | xh_mask)
+                           : empty_q[widx_q]       ? xh_mask
+                           : full_q[widx_q]        ? 64'hFFFF_FFFF_FFFF_FFFF : 64'h0;
+    wire [6:0]  scan_cl_w  = clz64(scan_w);
+    wire [6:0]  scan_ctz_w = ctz64(scan_w);
+    wire [6:0]  scan_lr_w  = last_run(scan_w, npg_q);
+    wire [31:0] scan_top_w = {widx_q, 6'h0} + 32'd63 + run_q;
+    wire [31:0] scan_f0a_w = scan_top_w - (npg_q - 32'd1);
+    wire [31:0] scan_f0b_w = {widx_q, 6'h0} + {25'h0, scan_lr_w};
+    wire [31:0] scan_f1b_w = scan_f0b_w + (npg_q - 32'd1);
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle; cpl_q <= '0;
@@ -444,33 +456,26 @@ module g6lc_apu_vgpages
         // the top of the highest reachable run — the highest-address
         // placement — then shares the StMark machinery.
         StScanH: begin
-          automatic logic [63:0] w = empty_q[widx_q] ? xh_mask :
-              full_q[widx_q] ? 64'hFFFF_FFFF_FFFF_FFFF : 64'h0;
-          automatic logic [6:0]  cl = clz64(w);
-          automatic logic [6:0]  lr = last_run(w, npg_q);
           if (!empty_q[widx_q] && !full_q[widx_q]) begin
             // mixed word: read and resolve in StScanHW
             word_i_q <= widx_q;
             state_q  <= StScanHW;
-          end else if (32'(cl) + run_q >= npg_q) begin
-            // free region [64w+64-clz, 64w+64+run): extent at its top
-            f0_q    <= 32'(widx_q) * 64 + 63 + run_q - (npg_q - 1);
-            f1_q    <= (32'(widx_q) << 6) + 32'd63 + run_q;
-            res_q   <= ((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) << PG_SH;
-            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) >> 6);
-            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q) >> 6);
+          end else if ({25'h0, scan_cl_w} + run_q >= npg_q) begin
+            f0_q    <= scan_f0a_w;
+            f1_q    <= scan_top_w;
+            res_q   <= scan_f0a_w << PG_SH;
+            widx_q  <= WBits'(scan_f0a_w >> 6);
+            wend_q  <= WBits'(scan_top_w >> 6);
             state_q <= StMark;
-          end else if (lr != 7'd64) begin
-            // highest in-word window below the top busy/excluded bit
-            f0_q    <= (32'(widx_q) << 6) + 32'(lr);
-            f1_q    <= (32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1;
-            res_q   <= ((32'(widx_q) << 6) + 32'(lr)) << PG_SH;
-            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr)) >> 6);
-            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1) >> 6);
+          end else if (scan_lr_w != 7'd64) begin
+            f0_q    <= scan_f0b_w;
+            f1_q    <= scan_f1b_w;
+            res_q   <= scan_f0b_w << PG_SH;
+            widx_q  <= WBits'(scan_f0b_w >> 6);
+            wend_q  <= WBits'(scan_f1b_w >> 6);
             state_q <= StMark;
           end else begin
-            // carry the free bottom of this word into the next one
-            run_q <= cl == 7'd64 ? run_q + 32'd64 : 32'(ctz64(w));
+            run_q <= (scan_cl_w == 7'd64) ? (run_q + 32'd64) : {25'h0, scan_ctz_w};
             if (widx_q == '0) begin
               cpl_q   <= '{status: APU_VGPAGES_FULL, base: '0};
               state_q <= StCpl;
@@ -481,36 +486,29 @@ module g6lc_apu_vgpages
         end
 
         StScanHW: begin
-          // map_rdata = busy bits of word widx_q (word_i_q); xh_mask
-          // merges the exclusion in for the fit logic only — the
-          // cached word stays the real bitmap so a later mark RMW
-          // cannot write exclusion bits into the map
-          automatic logic [63:0] w = map_rdata | xh_mask;
-          automatic logic [6:0]  cl = clz64(w);
-          automatic logic [6:0]  lr = last_run(w, npg_q);
           word_q   <= map_rdata;
           word_v_q <= 1'b1;
-          if (32'(cl) + run_q >= npg_q) begin
-            f0_q    <= 32'(widx_q) * 64 + 63 + run_q - (npg_q - 1);
-            f1_q    <= (32'(widx_q) << 6) + 32'd63 + run_q;
-            res_q   <= ((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) << PG_SH;
-            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) >> 6);
-            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q) >> 6);
+          if ({25'h0, scan_cl_w} + run_q >= npg_q) begin
+            f0_q    <= scan_f0a_w;
+            f1_q    <= scan_top_w;
+            res_q   <= scan_f0a_w << PG_SH;
+            widx_q  <= WBits'(scan_f0a_w >> 6);
+            wend_q  <= WBits'(scan_top_w >> 6);
             state_q <= StMark;
-          end else if (lr != 7'd64) begin
-            f0_q    <= (32'(widx_q) << 6) + 32'(lr);
-            f1_q    <= (32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1;
-            res_q   <= ((32'(widx_q) << 6) + 32'(lr)) << PG_SH;
-            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr)) >> 6);
-            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1) >> 6);
+          end else if (scan_lr_w != 7'd64) begin
+            f0_q    <= scan_f0b_w;
+            f1_q    <= scan_f1b_w;
+            res_q   <= scan_f0b_w << PG_SH;
+            widx_q  <= WBits'(scan_f0b_w >> 6);
+            wend_q  <= WBits'(scan_f1b_w >> 6);
             state_q <= StMark;
           end else begin
-            run_q <= cl == 7'd64 ? run_q + 32'd64 : 32'(ctz64(w));
+            run_q <= (scan_cl_w == 7'd64) ? (run_q + 32'd64) : {25'h0, scan_ctz_w};
             if (widx_q == '0) begin
               cpl_q   <= '{status: APU_VGPAGES_FULL, base: '0};
               state_q <= StCpl;
             end else begin
-              widx_q <= widx_q - 1'b1;
+              widx_q  <= widx_q - 1'b1;
               state_q <= StScanH;
             end
           end
