@@ -12,5 +12,6 @@ ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tex_unit.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tile_buf.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_doneq.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tess_unit.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_gs_asm.sv
 ${CVA6_REPO_DIR}/verif/apu/sv/g6lc_apu_cts_pkg.sv
 ${CVA6_REPO_DIR}/verif/apu/sv/tb_g6lc_apu_cts_runner.sv

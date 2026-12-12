@@ -92,6 +92,7 @@ package g6lc_apu_rast_pkg;
     logic [15:0]       sc_x, sc_y, sc_w, sc_h;
     apu_xfer_img_t [7:0] ca;                 // color attachments (FS out loc l -> ca[l]); CLEAR uses ca[0]
     logic [7:0]        ca_valid;
+    logic [7:0]        cwe_disable;          // VK_EXT_color_write_enable: bit a=1 disables writes to att a (0=enabled)
     apu_xfer_img_t     da;                   // depth attachment (D32_SFLOAT / D16_UNORM / D24_UNORM_S8_UINT)
     logic              da_valid;
     apu_rast_blend_t [7:0] blend;            // per-attachment blend state

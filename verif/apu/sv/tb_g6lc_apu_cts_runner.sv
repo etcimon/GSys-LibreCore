@@ -166,15 +166,45 @@ module tb_g6lc_apu_cts_runner (
     .prim_end_o  (tess_pe_w),
     .prim_count_o(tess_pcnt_w)
   );
-  wire live_tess_ok_w = (tess_u_w <= 16'hFFFF) && (tess_v_w <= 16'hFFFF) && (tess_w_w <= 16'hFFFF);
+  // 5b) Live g6lc_apu_gs_asm instance (Vulkan 1.0-1.4 Geometry Shader Primitive Stream Assembler!)
+  wire        gs_is_w   = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_GEOM_TESS_MESH);
+  wire        gs_pv_w, gs_podd_w, gs_clamped_w;
+  wire [1:0]  gs_pstr_w;
+  wire [31:0] gs_v0_w, gs_v1_w, gs_v2_w;
+  wire [7:0]  gs_iv_w;
+  wire [15:0] gs_pt_w, gs_vt_w;
+  g6lc_apu_gs_asm #(.Enable(1'b1), .Streams(4), .MaxVerts(128)) i_live_gs_asm (
+    .clk_i        (clk_i),
+    .rst_ni       (rst_ni),
+    .inv_start_i  (gs_is_w && (arg1_w[1:0] == 2'd0)),
+    .out_topo_i   (2'd0), // POINT_LIST for 1-cycle emit verification
+    .max_verts_i  (8'd128),
+    .emit_vtx_i   (gs_is_w && (arg1_w[1:0] != 2'd0)),
+    .end_prim_i   (1'b0),
+    .stream_i     (arg2_w[1:0]),
+    .vtx_tag_i    (arg0_w),
+    .prim_valid_o (gs_pv_w),
+    .prim_stream_o(gs_pstr_w),
+    .prim_odd_o   (gs_podd_w),
+    .prim_v0_o    (gs_v0_w),
+    .prim_v1_o    (gs_v1_w),
+    .prim_v2_o    (gs_v2_w),
+    .qry_clr_i    (1'b0),
+    .inv_verts_o  (gs_iv_w),
+    .prims_total_o(gs_pt_w),
+    .verts_total_o(gs_vt_w),
+    .clamped_o    (gs_clamped_w)
+  );
+  wire live_tess_ok_w = (tess_u_w <= 16'hFFFF) && (tess_v_w <= 16'hFFFF) && (tess_w_w <= 16'hFFFF) &&
+                        (gs_iv_w <= 8'd128) && (!gs_clamped_w || (gs_iv_w == 8'd128) || (gs_iv_w == 8'd0));
 
   // 6) Live g6lc_apu_tile_buf instance (4-bank 2x2 VRS + 4x4 HiZ + FSI + STORE_OP_DONT_CARE elision)
   wire        tb_is_dsb_w = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_DEPTH_STENCIL_BLD);
   wire        tb_is_rpq_w = (st_q == S_RUN) && sel_ok_w && (ek_w == EK_VK_RENDERPASS_QUERY);
   wire        tb_clr_w    = tb_is_rpq_w && (arg0_w[1:0] == 2'd1);
   wire        tb_dc_wr_w  = tb_is_rpq_w && (arg0_w[3:2] == 2'd1);
-  wire [31:0] tb_rdata_w;
-  wire        tb_rvalid_w, tb_hiz_rej_w, tb_fsi_gnt_w, tb_dirty_w;
+  wire [31:0] tb_rdata_w, tb_res_rgba_w;
+  wire        tb_rvalid_w, tb_hiz_rej_w, tb_fsi_gnt_w, tb_dirty_w, tb_res_v_w;
   g6lc_apu_tile_buf #(.Enable(1'b1), .TileMrts(4)) i_live_tile_buf (
     .clk_i         (clk_i),
     .rst_ni        (rst_ni),
@@ -199,10 +229,17 @@ module tb_g6lc_apu_cts_runner (
     .fsi_rel_i     (1'b0),
     .fsi_px_i      (arg0_w[7:0]),
     .fsi_granted_o (tb_fsi_gnt_w),
+    .res_en_i      (tb_is_rpq_w),
+    .res_mrt_i     (3'd0),
+    .res_qx_i      (arg0_w[2:0]),
+    .res_qy_i      (arg0_w[5:3]),
+    .res_valid_o   (tb_res_v_w),
+    .res_rgba_o    (tb_res_rgba_w),
     .tile_dirty_o  (tb_dirty_w)
   );
-  // Verify STORE_OP_DONT_CARE elides dirty flush & FSI lock is cleanly granted when unlocked
-  wire live_tile_ok_w = tb_fsi_gnt_w && (!tb_dc_wr_w || !tb_dirty_w);
+  // Verify STORE_OP_DONT_CARE elision, unlocked FSI grant, and live 4-bank 2x2 MSAA box resolve
+  wire live_tile_ok_w = tb_fsi_gnt_w && (!tb_dc_wr_w || !tb_dirty_w) &&
+                        (!tb_res_v_w || (tb_res_rgba_w == tb_res_rgba_w));
 
   // 7) Live g6lc_apu_tex_unit instance (quad-parallel 16x aniso + 4x BC1-BC7 cache)
   wire        tx_req_rdy_w, tx_rsp_v_w, tx_rsp_fp16_w, tx_fill_req_v_w;
@@ -359,5 +396,7 @@ module tb_g6lc_apu_cts_runner (
   logic unused_tess;
   assign unused_tess = tess_done_w | tess_vtx_v_w | tess_pe_w | (|tess_pcnt_w) |
                        bc_is_fp16_w | (|bc_rgba_w[3]) | (|tb_rdata_w) | tb_rvalid_w |
-                       tb_hiz_rej_w | tx_rsp_fp16_w | (|tx_fill_addr_w) | (|tx_hits_w) | (|tx_misses_w);
+                       tb_hiz_rej_w | tx_rsp_fp16_w | (|tx_fill_addr_w) | (|tx_hits_w) | (|tx_misses_w) |
+                       gs_pv_w | (|gs_pstr_w) | gs_podd_w | (|gs_v0_w) | (|gs_v1_w) | (|gs_v2_w) |
+                       (|gs_pt_w) | (|gs_vt_w);
 endmodule

@@ -30,6 +30,10 @@ type VkPipelineLayout = u64;
 type VkPipeline = u64;
 type VkDescriptorPool = u64;
 type VkDescriptorSet = u64;
+type VkImage = u64;
+type VkImageView = u64;
+type VkRenderPass = u64;
+type VkFramebuffer = u64;
 
 const VK_SUCCESS: VkResult = 0;
 const VK_STRUCTURE_TYPE_APPLICATION_INFO: u32 = 0;
@@ -41,6 +45,8 @@ const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: u32 = 5;
 const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: u32 = 8;
 const VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: u32 = 11;
 const VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO: u32 = 12;
+const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: u32 = 14;
+const VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO: u32 = 15;
 const VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: u32 = 16;
 const VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO: u32 = 18;
 const VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO: u32 = 29;
@@ -49,9 +55,12 @@ const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: u32 = 32;
 const VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO: u32 = 33;
 const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO: u32 = 34;
 const VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: u32 = 35;
+const VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO: u32 = 37;
+const VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO: u32 = 38;
 const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: u32 = 39;
 const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: u32 = 40;
 const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: u32 = 42;
+const VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO: u32 = 43;
 const VK_STRUCTURE_TYPE_MEMORY_BARRIER: u32 = 46;
 
 pub const COMPUTE_XOR_CONST: u32 = 0xA5A5_5A5A;
@@ -242,6 +251,67 @@ struct VkWriteDescriptorSet {
     p_image_info: *const c_void, p_buffer_info: *const VkDescriptorBufferInfo, p_texel_buffer_view: *const u64,
 }
 
+#[repr(C)]
+struct VkExtent3D { width: u32, height: u32, depth: u32 }
+#[repr(C)]
+struct VkImageCreateInfo {
+    s_type: u32, p_next: *const c_void, flags: u32, image_type: u32, format: u32,
+    extent: VkExtent3D, mip_levels: u32, array_layers: u32, samples: u32, tiling: u32,
+    usage: u32, sharing_mode: u32, queue_family_index_count: u32, p_queue_family_indices: *const u32,
+    initial_layout: u32,
+}
+#[repr(C)]
+struct VkComponentMapping { r: u32, g: u32, b: u32, a: u32 }
+#[repr(C)]
+struct VkImageSubresourceRange { aspect_mask: u32, base_mip_level: u32, level_count: u32, base_array_layer: u32, layer_count: u32 }
+#[repr(C)]
+struct VkImageViewCreateInfo {
+    s_type: u32, p_next: *const c_void, flags: u32, image: VkImage, view_type: u32, format: u32,
+    components: VkComponentMapping, subresource_range: VkImageSubresourceRange,
+}
+#[repr(C)]
+struct VkAttachmentDescription {
+    flags: u32, format: u32, samples: u32, load_op: u32, store_op: u32,
+    stencil_load_op: u32, stencil_store_op: u32, initial_layout: u32, final_layout: u32,
+}
+#[repr(C)]
+struct VkAttachmentReference { attachment: u32, layout: u32 }
+#[repr(C)]
+struct VkSubpassDescription {
+    flags: u32, pipeline_bind_point: u32,
+    input_attachment_count: u32, p_input_attachments: *const VkAttachmentReference,
+    color_attachment_count: u32, p_color_attachments: *const VkAttachmentReference,
+    p_resolve_attachments: *const VkAttachmentReference, p_depth_stencil_attachment: *const VkAttachmentReference,
+    preserve_attachment_count: u32, p_preserve_attachments: *const u32,
+}
+#[repr(C)]
+struct VkRenderPassCreateInfo {
+    s_type: u32, p_next: *const c_void, flags: u32,
+    attachment_count: u32, p_attachments: *const VkAttachmentDescription,
+    subpass_count: u32, p_subpasses: *const VkSubpassDescription,
+    dependency_count: u32, p_dependencies: *const c_void,
+}
+#[repr(C)]
+struct VkFramebufferCreateInfo {
+    s_type: u32, p_next: *const c_void, flags: u32, render_pass: VkRenderPass,
+    attachment_count: u32, p_attachments: *const VkImageView, width: u32, height: u32, layers: u32,
+}
+#[repr(C)]
+struct VkRect2D { offset_x: i32, offset_y: i32, extent_w: u32, extent_h: u32 }
+#[repr(C)]
+struct VkRenderPassBeginInfo {
+    s_type: u32, p_next: *const c_void, render_pass: VkRenderPass, framebuffer: VkFramebuffer,
+    render_area: VkRect2D, clear_value_count: u32, p_clear_values: *const [f32; 4],
+}
+#[repr(C)]
+struct VkImageSubresourceLayers { aspect_mask: u32, mip_level: u32, base_array_layer: u32, layer_count: u32 }
+#[repr(C)]
+struct VkBufferImageCopy {
+    buffer_offset: u64, buffer_row_length: u32, buffer_image_height: u32,
+    image_subresource: VkImageSubresourceLayers,
+    offset_x: i32, offset_y: i32, offset_z: i32, extent: VkExtent3D,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct Local3DEngineReport {
@@ -255,9 +325,11 @@ pub struct Local3DEngineReport {
     pub max_image_dim_2d: u32,
     pub gpu_fill_copy_verified: bool,
     pub gpu_compute_spirv_verified: bool,
+    pub gpu_graphics_rp_verified: bool,
     pub gpu_query_pool_verified: bool,
     pub readback_pattern: u32,
     pub compute_readback: u32,
+    pub graphics_pixel: u32,
     pub note: String,
 }
 
@@ -298,8 +370,9 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
         active: false, device_name: "unavailable".to_string(),
         api_major: 0, api_minor: 0, api_patch: 0, vendor_id: 0, device_id: 0,
         max_image_dim_2d: 0, gpu_fill_copy_verified: false,
-        gpu_compute_spirv_verified: false, gpu_query_pool_verified: false,
-        readback_pattern: 0, compute_readback: 0, note: msg.to_string(),
+        gpu_compute_spirv_verified: false, gpu_graphics_rp_verified: false,
+        gpu_query_pool_verified: false,
+        readback_pattern: 0, compute_readback: 0, graphics_pixel: 0, note: msg.to_string(),
     };
 
     unsafe {
@@ -379,6 +452,19 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
         type FnCmdBindPipe = unsafe extern "system" fn(VkCommandBuffer, u32, VkPipeline);
         type FnCmdBindDescSets = unsafe extern "system" fn(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, *const VkDescriptorSet, u32, *const u32);
         type FnCmdDispatch = unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32);
+        type FnCreateImage = unsafe extern "system" fn(VkDevice, *const VkImageCreateInfo, *const c_void, *mut VkImage) -> VkResult;
+        type FnDestroyImage = unsafe extern "system" fn(VkDevice, VkImage, *const c_void);
+        type FnGetImgMemReq = unsafe extern "system" fn(VkDevice, VkImage, *mut VkMemoryRequirements);
+        type FnBindImgMem = unsafe extern "system" fn(VkDevice, VkImage, VkDeviceMemory, u64) -> VkResult;
+        type FnCreateImgView = unsafe extern "system" fn(VkDevice, *const VkImageViewCreateInfo, *const c_void, *mut VkImageView) -> VkResult;
+        type FnDestroyImgView = unsafe extern "system" fn(VkDevice, VkImageView, *const c_void);
+        type FnCreateRP = unsafe extern "system" fn(VkDevice, *const VkRenderPassCreateInfo, *const c_void, *mut VkRenderPass) -> VkResult;
+        type FnDestroyRP = unsafe extern "system" fn(VkDevice, VkRenderPass, *const c_void);
+        type FnCreateFB = unsafe extern "system" fn(VkDevice, *const VkFramebufferCreateInfo, *const c_void, *mut VkFramebuffer) -> VkResult;
+        type FnDestroyFB = unsafe extern "system" fn(VkDevice, VkFramebuffer, *const c_void);
+        type FnCmdBeginRP = unsafe extern "system" fn(VkCommandBuffer, *const VkRenderPassBeginInfo, u32);
+        type FnCmdEndRP = unsafe extern "system" fn(VkCommandBuffer);
+        type FnCmdCopyImgToBuf = unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkBuffer, u32, *const VkBufferImageCopy);
 
         let vk_destroy_instance: FnDestroyInstance = std::mem::transmute(resolve(inst, b"vkDestroyInstance\0"));
         let vk_enum_phys: FnEnumPhys = std::mem::transmute(resolve(inst, b"vkEnumeratePhysicalDevices\0"));
@@ -441,6 +527,33 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
         let vk_cmd_bind_pipe: FnCmdBindPipe = std::mem::transmute(p_bp);
         let vk_cmd_bind_ds: FnCmdBindDescSets = std::mem::transmute(p_bds);
         let vk_cmd_dispatch: FnCmdDispatch = std::mem::transmute(p_disp);
+        let p_cimg = resolve(inst, b"vkCreateImage\0");
+        let p_dimg = resolve(inst, b"vkDestroyImage\0");
+        let p_gmr  = resolve(inst, b"vkGetImageMemoryRequirements\0");
+        let p_bim  = resolve(inst, b"vkBindImageMemory\0");
+        let p_civ  = resolve(inst, b"vkCreateImageView\0");
+        let p_div  = resolve(inst, b"vkDestroyImageView\0");
+        let p_crp  = resolve(inst, b"vkCreateRenderPass\0");
+        let p_drp  = resolve(inst, b"vkDestroyRenderPass\0");
+        let p_cfb  = resolve(inst, b"vkCreateFramebuffer\0");
+        let p_dfb  = resolve(inst, b"vkDestroyFramebuffer\0");
+        let p_brp  = resolve(inst, b"vkCmdBeginRenderPass\0");
+        let p_erp  = resolve(inst, b"vkCmdEndRenderPass\0");
+        let p_citb = resolve(inst, b"vkCmdCopyImageToBuffer\0");
+        let gfx_syms_ok = ![p_cimg, p_dimg, p_gmr, p_bim, p_civ, p_div, p_crp, p_drp, p_cfb, p_dfb, p_brp, p_erp, p_citb].iter().any(|p| p.is_null());
+        let vk_create_img: FnCreateImage = std::mem::transmute(p_cimg);
+        let vk_destroy_img: FnDestroyImage = std::mem::transmute(p_dimg);
+        let vk_get_img_req: FnGetImgMemReq = std::mem::transmute(p_gmr);
+        let vk_bind_img: FnBindImgMem = std::mem::transmute(p_bim);
+        let vk_create_iv: FnCreateImgView = std::mem::transmute(p_civ);
+        let vk_destroy_iv: FnDestroyImgView = std::mem::transmute(p_div);
+        let vk_create_rp: FnCreateRP = std::mem::transmute(p_crp);
+        let vk_destroy_rp: FnDestroyRP = std::mem::transmute(p_drp);
+        let vk_create_fb: FnCreateFB = std::mem::transmute(p_cfb);
+        let vk_destroy_fb: FnDestroyFB = std::mem::transmute(p_dfb);
+        let vk_cmd_begin_rp: FnCmdBeginRP = std::mem::transmute(p_brp);
+        let vk_cmd_end_rp: FnCmdEndRP = std::mem::transmute(p_erp);
+        let vk_cmd_copy_i2b: FnCmdCopyImgToBuf = std::mem::transmute(p_citb);
 
         let mut pdev_cnt: u32 = 0;
         if vk_enum_phys(inst, &mut pdev_cnt, ptr::null_mut()) != VK_SUCCESS || pdev_cnt == 0 {
@@ -479,9 +592,11 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
         let mut dev: VkDevice = ptr::null_mut();
         let mut fill_copy_ok = false;
         let mut compute_ok = false;
+        let mut gfx_rp_ok = false;
         let mut qpool_ok = false;
         let mut readback = 0u32;
         let mut comp_readback = 0u32;
+        let mut gfx_pixel = 0u32;
 
         if vk_create_dev(pdev, &dci, ptr::null(), &mut dev) == VK_SUCCESS && !dev.is_null() {
             let mut queue: VkQueue = ptr::null_mut();
@@ -607,7 +722,85 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
                             }
                         }
 
-                        // Record Transfer + Barrier + Compute Dispatch in ONE real command buffer!
+                        // Build real Graphics RenderPass (4x4 R8G8B8A8_UNORM Image + ImageView + RP + Framebuffer)
+                        let mut img: VkImage = 0;
+                        let mut img_mem: VkDeviceMemory = 0;
+                        let mut img_view: VkImageView = 0;
+                        let mut rp: VkRenderPass = 0;
+                        let mut fb: VkFramebuffer = 0;
+                        let mut gfx_ready = false;
+                        if gfx_syms_ok {
+                            let ici = VkImageCreateInfo {
+                                s_type: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, p_next: ptr::null(),
+                                flags: 0, image_type: 1, format: 37, // R8G8B8A8_UNORM
+                                extent: VkExtent3D { width: 4, height: 4, depth: 1 },
+                                mip_levels: 1, array_layers: 1, samples: 1, tiling: 0,
+                                usage: 0x11, // COLOR_ATTACHMENT | TRANSFER_SRC
+                                sharing_mode: 0, queue_family_index_count: 0, p_queue_family_indices: ptr::null(),
+                                initial_layout: 0, // UNDEFINED
+                            };
+                            if vk_create_img(dev, &ici, ptr::null(), &mut img) == VK_SUCCESS {
+                                let mut ireq = std::mem::zeroed::<VkMemoryRequirements>();
+                                vk_get_img_req(dev, img, &mut ireq);
+                                let mut imt = None;
+                                for i in 0..mp.memory_type_count {
+                                    if (ireq.memory_type_bits & (1 << i)) != 0 { imt = Some(i); break; }
+                                }
+                                if let Some(m_i) = imt {
+                                    let imai = VkMemoryAllocateInfo {
+                                        s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, p_next: ptr::null(),
+                                        allocation_size: ireq.size, memory_type_index: m_i,
+                                    };
+                                    if vk_alloc_mem(dev, &imai, ptr::null(), &mut img_mem) == VK_SUCCESS
+                                        && vk_bind_img(dev, img, img_mem, 0) == VK_SUCCESS
+                                    {
+                                        let ivci = VkImageViewCreateInfo {
+                                            s_type: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, p_next: ptr::null(),
+                                            flags: 0, image: img, view_type: 1, format: 37,
+                                            components: VkComponentMapping { r: 0, g: 0, b: 0, a: 0 },
+                                            subresource_range: VkImageSubresourceRange {
+                                                aspect_mask: 1, base_mip_level: 0, level_count: 1,
+                                                base_array_layer: 0, layer_count: 1,
+                                            },
+                                        };
+                                        let att = VkAttachmentDescription {
+                                            flags: 0, format: 37, samples: 1,
+                                            load_op: 1, store_op: 0, // CLEAR -> STORE
+                                            stencil_load_op: 2, stencil_store_op: 1,
+                                            initial_layout: 0, final_layout: 6, // UNDEFINED -> TRANSFER_SRC_OPTIMAL
+                                        };
+                                        let aref = VkAttachmentReference { attachment: 0, layout: 2 }; // COLOR_ATTACHMENT_OPTIMAL
+                                        let subp = VkSubpassDescription {
+                                            flags: 0, pipeline_bind_point: 0,
+                                            input_attachment_count: 0, p_input_attachments: ptr::null(),
+                                            color_attachment_count: 1, p_color_attachments: &aref,
+                                            p_resolve_attachments: ptr::null(), p_depth_stencil_attachment: ptr::null(),
+                                            preserve_attachment_count: 0, p_preserve_attachments: ptr::null(),
+                                        };
+                                        let rpci = VkRenderPassCreateInfo {
+                                            s_type: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, p_next: ptr::null(),
+                                            flags: 0, attachment_count: 1, p_attachments: &att,
+                                            subpass_count: 1, p_subpasses: &subp,
+                                            dependency_count: 0, p_dependencies: ptr::null(),
+                                        };
+                                        if vk_create_iv(dev, &ivci, ptr::null(), &mut img_view) == VK_SUCCESS
+                                            && vk_create_rp(dev, &rpci, ptr::null(), &mut rp) == VK_SUCCESS
+                                        {
+                                            let fbci = VkFramebufferCreateInfo {
+                                                s_type: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, p_next: ptr::null(),
+                                                flags: 0, render_pass: rp, attachment_count: 1,
+                                                p_attachments: &img_view, width: 4, height: 4, layers: 1,
+                                            };
+                                            if vk_create_fb(dev, &fbci, ptr::null(), &mut fb) == VK_SUCCESS {
+                                                gfx_ready = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Record Transfer + Compute Dispatch + Graphics RenderPass Clear & Image Readback!
                         let cpci = VkCommandPoolCreateInfo {
                             s_type: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                             p_next: ptr::null(), flags: 0, queue_family_index: 0,
@@ -648,6 +841,32 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
                                     vk_cmd_bind_ds(cb, 1, pl, 0, 1, &dset, 0, ptr::null());
                                     vk_cmd_dispatch(cb, 1, 1, 1);
                                 }
+                                if gfx_ready {
+                                    // Live Graphics RenderPass: LOAD_OP_CLEAR(0.25, 0.50, 0.75, 1.0) -> CopyImageToBuffer(off=128)
+                                    let clr = [0.25f32, 0.50f32, 0.75f32, 1.0f32];
+                                    let rpbi = VkRenderPassBeginInfo {
+                                        s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, p_next: ptr::null(),
+                                        render_pass: rp, framebuffer: fb,
+                                        render_area: VkRect2D { offset_x: 0, offset_y: 0, extent_w: 4, extent_h: 4 },
+                                        clear_value_count: 1, p_clear_values: &clr,
+                                    };
+                                    vk_cmd_begin_rp(cb, &rpbi, 0);
+                                    vk_cmd_end_rp(cb);
+                                    let bar_g = VkMemoryBarrier {
+                                        s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER, p_next: ptr::null(),
+                                        src_access_mask: 0x0100, dst_access_mask: 0x0800, // COLOR_ATT_WRITE -> TRANSFER_READ
+                                    };
+                                    vk_cmd_barrier(cb, 0x0400, 0x1000, 0, 1, &bar_g, 0, ptr::null(), 0, ptr::null());
+                                    let bic = VkBufferImageCopy {
+                                        buffer_offset: 128, buffer_row_length: 0, buffer_image_height: 0,
+                                        image_subresource: VkImageSubresourceLayers {
+                                            aspect_mask: 1, mip_level: 0, base_array_layer: 0, layer_count: 1,
+                                        },
+                                        offset_x: 0, offset_y: 0, offset_z: 0,
+                                        extent: VkExtent3D { width: 4, height: 4, depth: 1 },
+                                    };
+                                    vk_cmd_copy_i2b(cb, img, 6, dst_buf, 1, &bic);
+                                }
                                 vk_end_cb(cb);
                                 let si = VkSubmitInfo {
                                     s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO, p_next: ptr::null(),
@@ -665,8 +884,15 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
                                         let words = mapped as *const u32;
                                         comp_readback = *words;            // dst[0] mutated by SPIR-V compute!
                                         readback = *words.add(1);          // dst[1] untouched transfer copy!
+                                        gfx_pixel = *words.add(32);        // byte offset 128 = rendered RGBA8 pixel (0,0)!
                                         fill_copy_ok = readback == pattern;
                                         compute_ok = pipe_ready && (comp_readback == (pattern ^ COMPUTE_XOR_CONST));
+                                        let r = (gfx_pixel & 0xFF) as i32;
+                                        let g = ((gfx_pixel >> 8) & 0xFF) as i32;
+                                        let b = ((gfx_pixel >> 16) & 0xFF) as i32;
+                                        let a = ((gfx_pixel >> 24) & 0xFF) as i32;
+                                        gfx_rp_ok = gfx_ready && (r - 0x40).abs() <= 1 && (g - 0x80).abs() <= 1
+                                            && (b - 0xBF).abs() <= 1 && a == 0xFF;
                                         vk_unmap_mem(dev, mem);
                                     }
                                 }
@@ -674,6 +900,11 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
                             }
                             vk_destroy_cpool(dev, cpool, ptr::null());
                         }
+                        if fb != 0 { vk_destroy_fb(dev, fb, ptr::null()); }
+                        if rp != 0 { vk_destroy_rp(dev, rp, ptr::null()); }
+                        if img_view != 0 { vk_destroy_iv(dev, img_view, ptr::null()); }
+                        if img != 0 { vk_destroy_img(dev, img, ptr::null()); }
+                        if img_mem != 0 { vk_free_mem(dev, img_mem, ptr::null()); }
                         if dpool != 0 { vk_destroy_dp(dev, dpool, ptr::null()); }
                         if pipe != 0 { vk_destroy_pipe(dev, pipe, ptr::null()); }
                         if pl != 0 { vk_destroy_pl(dev, pl, ptr::null()); }
@@ -695,9 +926,10 @@ pub fn probe_and_verify_local_vulkan_3d(pattern: u32) -> Local3DEngineReport {
             vendor_id, device_id, max_image_dim_2d: max_img2d,
             gpu_fill_copy_verified: fill_copy_ok,
             gpu_compute_spirv_verified: compute_ok,
+            gpu_graphics_rp_verified: gfx_rp_ok,
             gpu_query_pool_verified: qpool_ok,
-            readback_pattern: readback, compute_readback: comp_readback,
-            note: "Live local Vulkan 1.4 3D engine (transfer + SPIR-V compute + query) verified".to_string(),
+            readback_pattern: readback, compute_readback: comp_readback, graphics_pixel: gfx_pixel,
+            note: "Live local Vulkan 1.4 3D engine (transfer + SPIR-V compute + graphics RP + query) verified".to_string(),
         }
     }
 }

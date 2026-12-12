@@ -55,6 +55,13 @@ module g6lc_apu_tile_buf #(
   input  logic            fsi_rel_i,
   input  logic [7:0]      fsi_px_i,        // {y[3:0], x[3:0]}
   output logic            fsi_granted_o,
+  // 4-bank parallel 2x2 MSAA box color resolve port (imageless_framebuffer.color_resolve / MSAA 4x)
+  input  logic            res_en_i,        // pulse: resolve 2x2 quad at {res_qy_i, res_qx_i}
+  input  logic [2:0]      res_mrt_i,       // color MRT attachment index
+  input  logic [2:0]      res_qx_i,        // 0..7 coarse 2x2 quad X
+  input  logic [2:0]      res_qy_i,        // 0..7 coarse 2x2 quad Y
+  output logic            res_valid_o,
+  output logic [31:0]     res_rgba_o,      // rounded 4-sample RGBA8 box average
   // Observability
   output logic            tile_dirty_o
 );
@@ -63,13 +70,16 @@ module g6lc_apu_tile_buf #(
     assign px_rvalid_o   = 1'b0;
     assign hiz_reject_o  = 1'b0;
     assign fsi_granted_o = 1'b1;
+    assign res_valid_o   = 1'b0;
+    assign res_rgba_o    = 32'h0;
     assign tile_dirty_o  = 1'b0;
     logic unused;
     assign unused = clk_i | rst_ni | tile_clear_i | (|clear_color_i) |
                     (|clear_depth_i) | dont_care_wr_i | px_valid_i | px_we_i |
                     (|px_mrt_i) | px_is_depth_i | (|px_x_i) | (|px_y_i) |
                     (|vrs_rate_i) | (|px_wdata_i) | (|hiz_quad_i) |
-                    (|hiz_z_min_i) | fsi_acq_i | fsi_rel_i | (|fsi_px_i);
+                    (|hiz_z_min_i) | fsi_acq_i | fsi_rel_i | (|fsi_px_i) |
+                    res_en_i | (|res_mrt_i) | (|res_qx_i) | (|res_qy_i);
   end else begin : gen_on
     localparam int unsigned NPX  = 256; // 16x16 tile
     localparam int unsigned BKPX = 64;  // 4 parity banks (2x2 VRS single-write-port per bank!)
@@ -207,5 +217,36 @@ module g6lc_apu_tile_buf #(
     always_ff @(posedge clk_i) begin
       if (dep_we) depth_mem[paddr] <= px_wdata_i;
     end
+
+    // 4-bank parallel 2x2 MSAA box color resolve (zero bank conflicts across parity banks 0..3!)
+    logic        res_v_q;
+    logic [31:0] res_rgba_q;
+    wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] rmrt_sel =
+        (res_mrt_i < TileMrts[2:0]) ? res_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
+    wire [5:0]   rq_addr = {res_qy_i, res_qx_i};
+    wire [31:0]  rs0_w   = c_init_q[rmrt_sel][0][rq_addr] ? color_mem[rmrt_sel][0][rq_addr] : clr_c_q;
+    wire [31:0]  rs1_w   = c_init_q[rmrt_sel][1][rq_addr] ? color_mem[rmrt_sel][1][rq_addr] : clr_c_q;
+    wire [31:0]  rs2_w   = c_init_q[rmrt_sel][2][rq_addr] ? color_mem[rmrt_sel][2][rq_addr] : clr_c_q;
+    wire [31:0]  rs3_w   = c_init_q[rmrt_sel][3][rq_addr] ? color_mem[rmrt_sel][3][rq_addr] : clr_c_q;
+    logic [31:0] res_avg_w;
+    always_comb begin
+      for (int ch = 0; ch < 4; ch++) begin
+        logic [9:0] sum;
+        sum = {2'b0, rs0_w[8*ch +: 8]} + {2'b0, rs1_w[8*ch +: 8]} +
+              {2'b0, rs2_w[8*ch +: 8]} + {2'b0, rs3_w[8*ch +: 8]} + 10'd2;
+        res_avg_w[8*ch +: 8] = sum[9:2];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        res_v_q    <= 1'b0;
+        res_rgba_q <= 32'h0;
+      end else begin
+        res_v_q <= res_en_i;
+        if (res_en_i) res_rgba_q <= res_avg_w;
+      end
+    end
+    assign res_valid_o = res_v_q;
+    assign res_rgba_o  = res_rgba_q;
   end
 endmodule

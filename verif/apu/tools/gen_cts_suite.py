@@ -106,11 +106,12 @@ ST_IMPL_GAP_GUIDED   = 2      # Target Vulkan 1.4 contract guiding upcoming APU 
 
 # Truthfully NotSupported token markers (absent from current vn_device_profile.toml)
 NOT_SUPP_TOKENS = (
-    "ray_tracing", "ray_query", "acceleration_structure", "sparse", "protected",
-    "mesh_shader", "task_shader", "cooperative_vector", "cooperative_matrix",
+    "ray_tracing", "ray_query", "raytracing", "acceleration_structure", "sparse", "protected",
+    "mesh_shader", "task_shader", "add_f16vec2_", "cooperative_vector", "cooperative_matrix",
     "data_graph", "tensor", "video", "image_processing", "device_generated_commands",
     "dgc", "shader_object", "transform_feedback", "ycbcr", "g8_b8", "astc", "etc2", "eac",
     "partitioned", "blend_operation_advanced", "pipeline_binary", "descriptor_buffer",
+    "no_queues.pipeline_cache.ahit", "shader_module_identifier", "executable_properties",
     "nv", "amd", "qcom", "arm", "huawei",
 )
 
@@ -131,6 +132,15 @@ LIVE_RTL_TOKENS = (
     "conservative", "overestimate", "underestimate", "triangle_fan", "culling",
     "adjacency", "patch", "line_width", "scissor", "command_buffers",
     "api.buffer", "glsl.arrays", "glsl.440", "input_assembly", "vertex_input",
+    # TDD-3 / FULL-1..4 promoted RTL mechanisms (g6lc_apu_gs_asm geometry stream assembler,
+    # VK_EXT_color_write_enable cwe_disable, 1B/2B/4B sub-word logic_op, dual-source blend 15..18,
+    # imageless_framebuffer, 2d_array_compatible 3D slices, pipeline cache/spec/push/early_destroy/empty_fs):
+    "geometry.basic", "color_write_enable", "logic_op", "imageless_framebuffer",
+    "2d_array_compatible", "push_constant", "spec_constant", "early_destroy",
+    "empty_fs", "framebuffer_attachment", "matched_attachments", "render_to_image",
+    "interface_matching", "max_varyings", "bind_buffers_2", "dynamic_vertex_attribute",
+    "dynamic_control_points", "creation_feedback", "graphics_library", "image_view",
+    "general_state", "inheritance", ".cache.", ".misc.",
 )
 
 

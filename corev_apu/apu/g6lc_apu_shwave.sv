@@ -941,7 +941,7 @@ module g6lc_apu_shwave
     localparam int unsigned AGD = 8;     // type nesting depth of the walk
     logic         ls_agg_q;              // LSU is serving an aggregate row
     logic         cder_q;                // chain base is a derived pointer
-    logic [15:0]  rlw_q, ot_lw_q;        // logical words: result / operand type
+    logic [15:0]  rlw_q, ot_lw_q, ot_sz_q; // logical words & operand byte size
     logic [15:0]  ag_lw_q, ag_w_q;       // words in the value / walked so far
     logic [13:0]  ag_row_q;              // RF row cursor
     logic [2:0]   ag_k_q;                // words gathered for this row
@@ -1703,6 +1703,77 @@ module g6lc_apu_shwave
         endcase
       end
     endfunction
+    // exact IEEE-754 fp32 -> fp64 widening (OpFConvert 32->64)
+    function automatic logic [63:0] f_f32_f64(input logic [31:0] f);
+      logic        s;
+      logic [7:0]  e;
+      logic [22:0] m;
+      logic [10:0] de;
+      logic [51:0] dm;
+      logic [4:0]  lz;
+      s = f[31]; e = f[30:23]; m = f[22:0];
+      if (e == 8'hFF) begin
+        // Inf or quiet NaN preserving payload
+        return {s, 11'h7FF, (m != 23'h0) ? {1'b1, m[21:0], 29'h0} : 52'h0};
+      end else if (e == 8'h00) begin
+        if (m == 23'h0) return {s, 63'h0};
+        // Subnormal f32 -> normal f64
+        lz = 5'd0;
+        for (int k = 22; k >= 0; k--)
+          if (m[k] && lz == 5'd0) lz = 5'(22 - k);
+        de = 11'd896 - {6'h0, lz};
+        dm = {m << (lz + 5'd1), 29'h0};
+        return {s, de, dm};
+      end else begin
+        return {s, {3'h0, e} + 11'd896, m, 29'h0};
+      end
+    endfunction
+
+    // exact IEEE-754 fp64 -> fp32 narrowing with round-to-nearest-even (OpFConvert 64->32)
+    function automatic logic [31:0] f_f64_f32(input logic [63:0] d);
+      logic        s, g, r, st, inc;
+      logic [10:0] e;
+      logic [51:0] m;
+      logic signed [12:0] ue;
+      logic [24:0] fm;
+      logic [22:0] rm;
+      logic [7:0]  fe;
+      s = d[63]; e = d[62:52]; m = d[51:0];
+      if (e == 11'h7FF) begin
+        return {s, 8'hFF, (m != 52'h0) ? {1'b1, m[50:29]} : 23'h0};
+      end else if (e == 11'h000) begin
+        return {s, 31'h0};
+      end
+      ue = $signed({2'b0, e}) - 13'sd896;
+      if (ue >= 13'sd255) begin
+        return {s, 8'hFF, 23'h0}; // overflow -> Inf
+      end else if (ue <= 13'sd0) begin
+        // Subnormal / underflow to zero
+        if (ue < -13'sd24) return {s, 31'h0};
+        begin
+          logic [4:0] sh;
+          logic [53:0] full_m;
+          sh     = 5'(1 - ue);
+          full_m = {1'b1, m, 1'b0} >> sh;
+          rm     = full_m[52:30];
+          g      = full_m[29];
+          st     = (|full_m[28:0]);
+          inc    = g && (st || rm[0]);
+          fm     = {2'b0, rm} + {24'h0, inc};
+          return fm[23] ? {s, 8'h01, 23'h0} : {s, 8'h00, fm[22:0]};
+        end
+      end else begin
+        rm  = m[51:29];
+        g   = m[28];
+        r   = m[27];
+        st  = (|m[26:0]);
+        inc = g && (r || st || rm[0]);
+        fm  = {2'b0, rm} + {24'h0, inc};
+        fe  = ue[7:0] + {7'h0, fm[23]};
+        return (fe == 8'hFF) ? {s, 8'hFF, 23'h0} : {s, fe, fm[22:0]};
+      end
+    endfunction
+
     // exact fp16 -> fp32 widening (every fp16 is fp32-representable)
     function automatic logic [31:0] f_f16_f32(input logic [15:0] h);
       logic [4:0]  e;
@@ -3283,7 +3354,75 @@ module g6lc_apu_shwave
         107: // OpImageQuerySamples (MSAA sample count)
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = (c == 0) ? 32'd1 : 32'd0;
-        113,114,115,117,120,124,16'd5631:
+        113: // OpUConvert: exact unsigned width conversion (8/16/32/64)
+          for (int l = 0; l < LAN; l++) begin
+            if (rsz_q == 16'd8 && ot_sz_q <= 16'd4) begin
+              int_alu[l][0] = (ot_sz_q == 16'd1) ? {24'h0, va_q[0][l][0][7:0]}
+                            : (ot_sz_q == 16'd2) ? {16'h0, va_q[0][l][0][15:0]}
+                            : va_q[0][l][0];
+              int_alu[l][1] = 32'h0;
+            end else begin
+              for (int c = 0; c < VEC; c++) begin
+                logic [31:0] v;
+                v = (ot_sz_q == 16'd1) ? {24'h0, va_q[0][l][c][7:0]}
+                  : (ot_sz_q == 16'd2) ? {16'h0, va_q[0][l][c][15:0]}
+                  : va_q[0][l][c];
+                int_alu[l][c] = (rsz_q == 16'd1) ? {24'h0, v[7:0]}
+                              : (rsz_q == 16'd2) ? {16'h0, v[15:0]} : v;
+              end
+            end
+          end
+        114: // OpSConvert: exact signed width conversion (8/16/32/64)
+          for (int l = 0; l < LAN; l++) begin
+            if (rsz_q == 16'd8 && ot_sz_q <= 16'd4) begin
+              logic [31:0] sv;
+              sv = (ot_sz_q == 16'd1) ? {{24{va_q[0][l][0][7]}},  va_q[0][l][0][7:0]}
+                 : (ot_sz_q == 16'd2) ? {{16{va_q[0][l][0][15]}}, va_q[0][l][0][15:0]}
+                 : va_q[0][l][0];
+              int_alu[l][0] = sv;
+              int_alu[l][1] = {32{sv[31]}};
+            end else begin
+              for (int c = 0; c < VEC; c++) begin
+                logic [31:0] sv;
+                sv = (ot_sz_q == 16'd1) ? {{24{va_q[0][l][c][7]}},  va_q[0][l][c][7:0]}
+                   : (ot_sz_q == 16'd2) ? {{16{va_q[0][l][c][15]}}, va_q[0][l][c][15:0]}
+                   : va_q[0][l][c];
+                int_alu[l][c] = (rsz_q == 16'd1) ? {{24{sv[7]}},  sv[7:0]}
+                              : (rsz_q == 16'd2) ? {{16{sv[15]}}, sv[15:0]} : sv;
+              end
+            end
+          end
+        115: // OpFConvert: exact IEEE-754 fp16<->fp32 & fp32<->fp64
+          for (int l = 0; l < LAN; l++) begin
+            if (rsz_q == 16'd8 && ot_sz_q == 16'd4) begin
+              logic [63:0] d64;
+              d64 = f_f32_f64(va_q[0][l][0]);
+              int_alu[l][0] = d64[31:0];
+              int_alu[l][1] = d64[63:32];
+            end else if (rsz_q == 16'd4 && ot_sz_q == 16'd8) begin
+              int_alu[l][0] = f_f64_f32({va_q[0][l][1], va_q[0][l][0]});
+            end else if (rsz_q == 16'd8 && ot_sz_q == 16'd2) begin
+              logic [63:0] d64;
+              d64 = f_f32_f64(f_f16_f32(va_q[0][l][0][15:0]));
+              int_alu[l][0] = d64[31:0];
+              int_alu[l][1] = d64[63:32];
+            end else if (rsz_q == 16'd2 && ot_sz_q == 16'd8) begin
+              int_alu[l][0] = {16'h0, f_f32_f16(f_f64_f32({va_q[0][l][1], va_q[0][l][0]}))};
+            end else begin
+              for (int c = 0; c < VEC; c++) begin
+                // Per-component byte size: rsz_q/ncomp vs ot_sz_q/ot_comps (handles scalar & vec2/3/4 fp16<->fp32!)
+                if ((rsz_q == 16'd2 || (ncomp_q > 4'd1 && (rsz_q >> 1) == {12'h0, ncomp_q})) &&
+                    !(ot_sz_q == 16'd2 || (ot_comps_q > 3'd1 && (ot_sz_q >> 1) == {13'h0, ot_comps_q})))
+                  int_alu[l][c] = {16'h0, f_f32_f16(va_q[0][l][c])};
+                else if ((ot_sz_q == 16'd2 || (ot_comps_q > 3'd1 && (ot_sz_q >> 1) == {13'h0, ot_comps_q})) &&
+                         !(rsz_q == 16'd2 || (ncomp_q > 4'd1 && (rsz_q >> 1) == {12'h0, ncomp_q})))
+                  int_alu[l][c] = f_f16_f32(va_q[0][l][c][15:0]);
+                else
+                  int_alu[l][c] = va_q[0][l][c];
+              end
+            end
+          end
+        117,120,124,16'd5631:
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = va_q[0][l][c];
         116: // OpQuantizeToF16: round f32 -> fp16 -> f32 (1 cycle)
@@ -3588,33 +3727,38 @@ module g6lc_apu_shwave
         // OpBitFieldInsert(base,ins,off,cnt): off/cnt are scalars,
         // base/insert per-comp
         201:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-               begin
+               begin                                   // BitFieldInsert (SPIR-V §3.32.16 exact bounds)
                  logic [31:0] msk;
-                 msk = (va_q[3][l][0] >= 32) ? 32'hFFFF_FFFF :
-                       ((32'h1 << va_q[3][l][0][4:0]) - 1)
-                         << va_q[2][l][0][4:0];
-                 int_alu[l][c] = (va_q[0][l][c] & ~msk) |
-                                 ((va_q[1][l][c] << va_q[2][l][0][4:0])
-                                  & msk);
+                 if (va_q[3][l][0] == 32'd0 || va_q[2][l][0] >= 32'd32)
+                   int_alu[l][c] = va_q[0][l][c];
+                 else begin
+                   msk = (va_q[3][l][0] >= 32'd32) ? (32'hFFFF_FFFF << va_q[2][l][0][4:0]) :
+                         (((32'h1 << va_q[3][l][0][4:0]) - 32'd1) << va_q[2][l][0][4:0]);
+                   int_alu[l][c] = (va_q[0][l][c] & ~msk) |
+                                   ((va_q[1][l][c] << va_q[2][l][0][4:0]) & msk);
+                 end
                end
         202:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-               begin                                   // SExtract
+               begin                                   // BitFieldSExtract (SPIR-V §3.32.16 exact bounds)
                  logic [31:0] r;
-                 r = (va_q[2][l][0] == 0) ? 32'h0 :
-                     (va_q[0][l][c] >> va_q[1][l][0][4:0]) &
-                     ((va_q[2][l][0] >= 32) ? 32'hFFFF_FFFF
-                      : (32'h1 << va_q[2][l][0][4:0]) - 1);
-                 int_alu[l][c] = (va_q[2][l][0] < 32 &&
-                                  va_q[2][l][0] != 0 &&
-                                  r[va_q[2][l][0][4:0] - 1])
-                   ? r | ~((32'h1 << va_q[2][l][0][4:0]) - 1) : r;
+                 if (va_q[2][l][0] == 32'd0)
+                   int_alu[l][c] = 32'h0;
+                 else if (va_q[1][l][0] >= 32'd32)
+                   int_alu[l][c] = {32{va_q[0][l][c][31]}};
+                 else begin
+                   r = (va_q[0][l][c] >> va_q[1][l][0][4:0]) &
+                       ((va_q[2][l][0] >= 32'd32) ? 32'hFFFF_FFFF
+                        : (32'h1 << va_q[2][l][0][4:0]) - 32'd1);
+                   int_alu[l][c] = (va_q[2][l][0] < 32'd32 && r[va_q[2][l][0][4:0] - 5'd1])
+                     ? r | ~((32'h1 << va_q[2][l][0][4:0]) - 32'd1) : r;
+                 end
                end
         203:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-               int_alu[l][c] =                          // UExtract
-                   (va_q[2][l][0] == 0) ? 32'h0 :
+               int_alu[l][c] =                          // BitFieldUExtract (SPIR-V §3.32.16 exact bounds)
+                   (va_q[2][l][0] == 32'd0 || va_q[1][l][0] >= 32'd32) ? 32'h0 :
                    (va_q[0][l][c] >> va_q[1][l][0][4:0]) &
-                   ((va_q[2][l][0] >= 32) ? 32'hFFFF_FFFF
-                    : (32'h1 << va_q[2][l][0][4:0]) - 1);
+                   ((va_q[2][l][0] >= 32'd32) ? 32'hFFFF_FFFF
+                    : (32'h1 << va_q[2][l][0][4:0]) - 32'd1);
         204:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                  for (int b = 0; b < 32; b++)           // BitReverse
                    int_alu[l][c][b] = va_q[0][l][c][31 - b];
@@ -4932,7 +5076,7 @@ module g6lc_apu_shwave
         ds_v_q <= 1'b0; ds_key_q <= '0;
         lb_v_q <= 1'b0; lb_a_q <= '0; lb_d_q <= '0;
         rty_v_q <= 1'b0; rty_id_q <= '0;
-        rlw_q <= '0; ot_lw_q <= '0; ag_lw_q <= '0; ag_w_q <= '0;
+        rlw_q <= '0; ot_lw_q <= '0; ot_sz_q <= '0; ag_lw_q <= '0; ag_w_q <= '0;
         ag_row_q <= '0; ag_k_q <= '0; ag_lf_q <= '0; ag_sp_q <= '0;
         ag_sc_q <= '0; ag_ct_q <= '0; ag_cb_q <= '0; ag_cm_q <= '0;
         ag_cr_q <= 1'b0;
@@ -5300,6 +5444,7 @@ module g6lc_apu_shwave
             ot_cols_q  <= ty_cols;
             ot_elem_q <= ty_elem;
             ot_lw_q   <= ty_lw;
+            ot_sz_q   <= ty_size;
             if (opc_q == 62)
               ncomp_q <= (ty_kind == APU_SH_TK_MAT)
                          ? 5'(ty_cols) * {2'b0, f_nc(ty_comps)}
@@ -5385,6 +5530,7 @@ module g6lc_apu_shwave
                    end else begin
                      oty_id_q <= vty_q[0]; st_q <= W_OT0;
                    end
+              113,114,115,
               142,148:
                    begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               // G3a-ii: proj-sample ops need the coordinate operand's

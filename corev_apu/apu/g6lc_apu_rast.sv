@@ -296,7 +296,7 @@ module g6lc_apu_rast
       S_CP_PDN,
       S_F_PY2, S_F_LNEXT,
       S_FLUSH, S_FS_WAIT, S_DGATE,
-      S_ROP_R0, S_ROP_R1, S_ROP_R2,
+      S_ROP_R0, S_ROP_R1, S_ROP_R2, S_ROP_D1, S_ROP_D2,
       S_ROP_F8, S_ROP_LRD, S_ROP_LDI, S_ROP_LDM,
       S_ROP_LC, S_ROP_LWR,
       S_ROP_DI, S_ROP_DM, S_ROP_DS,
@@ -878,12 +878,14 @@ module g6lc_apu_rast
     // (the ONE_MINUS_* variants share the code's base and are flagged
     // by f_fminus; SRC_ALPHA_SATURATE uses the precomputed 1-dst.a)
     function automatic logic f_fminus(input logic [4:0] f);
-      return f == APU_RAST_BF_OM_SRC_COLOR  ||
-             f == APU_RAST_BF_OM_DST_COLOR  ||
-             f == APU_RAST_BF_OM_SRC_ALPHA  ||
-             f == APU_RAST_BF_OM_DST_ALPHA  ||
+      return f == APU_RAST_BF_OM_SRC_COLOR   ||
+             f == APU_RAST_BF_OM_DST_COLOR   ||
+             f == APU_RAST_BF_OM_SRC_ALPHA   ||
+             f == APU_RAST_BF_OM_DST_ALPHA   ||
              f == APU_RAST_BF_OM_CONST_COLOR ||
-             f == APU_RAST_BF_OM_CONST_ALPHA;
+             f == APU_RAST_BF_OM_CONST_ALPHA ||
+             f == APU_RAST_BF_OM_SRC1_COLOR  ||
+             f == APU_RAST_BF_OM_SRC1_ALPHA;
     endfunction
     // f32 strictly positive and finite (w > 0 keeps the prim)
     function automatic logic f_wpos(input logic [31:0] w);
@@ -1185,6 +1187,7 @@ module g6lc_apu_rast
     logic [5:0]   r_q;
     logic [2:0]   at_q;                     // attachment cursor (0..7)
     logic [3:0][31:0] src_q;                // fs_out color (f32)
+    logic [3:0][31:0] src1_q;               // dual-source blend secondary fs_out (loc 1, f32)
     logic [3:0][31:0] dst_q;                // decoded dst texel (f32)
     logic [3:0][31:0] res_q;                // blend result / src pass
     logic [31:0]  sf_q, df_q;               // blend factors
@@ -1230,6 +1233,10 @@ module g6lc_apu_rast
         APU_RAST_BF_OM_CONST_COLOR: f_fbase = dr_q.blend_const[c];
         APU_RAST_BF_CONST_ALPHA,
         APU_RAST_BF_OM_CONST_ALPHA: f_fbase = dr_q.blend_const[3];
+        APU_RAST_BF_SRC1_COLOR,
+        APU_RAST_BF_OM_SRC1_COLOR:  f_fbase = src1_q[c];
+        APU_RAST_BF_SRC1_ALPHA,
+        APU_RAST_BF_OM_SRC1_ALPHA:  f_fbase = src1_q[3];
         default: // SRC_ALPHA_SATURATE: min(As, 1-Ad) on RGB, 1 on alpha
           f_fbase = (c == 2'd3) ? 32'h3F800000
                     : (src_q[3][31] ? src_q[3]
@@ -1744,10 +1751,8 @@ module g6lc_apu_rast
       logic [1:0]  lane;
       src[0] = s0; src[1] = s1; src[2] = s2; src[3] = s3;
       f_lop_pix = dstw;
-      if (fmt == 8'(APU_IMG_FMT_R32_UINT)) begin
-        // raw32 integer: the logic op is bitwise on the whole stored
-        // word — per-byte f_lop on the raw source word s0 against the
-        // destination word (channels 1..3 carry no meaning).
+      if (fmt == 8'(APU_IMG_FMT_R32_UINT) || f_cbpp(fmt) <= 4'd2) begin
+        // raw32 integer & sub-word (1B/2B) integer/UNORM attachments: bitwise per-byte f_lop
         for (int b = 0; b < 4; b++)
           f_lop_pix[8*b +: 8] = f_lop(op, s0[8*b +: 8],
                                       dstw[8*b +: 8]);
@@ -1776,7 +1781,7 @@ module g6lc_apu_rast
     // keeps mask[1:0]; B/A bits name components the format lacks.
     // RGBA16F channels are fp16 pairs: mask bit c enables both bytes
     // of channel c (the pixel is the whole beat, lane is always 0).
-    wire [7:0] rop_pmask = f_cbpp(dr_q.ca[at_q].fmt) == 4'd1
+    wire [7:0] rop_pmask_raw = f_cbpp(dr_q.ca[at_q].fmt) == 4'd1
         ? {7'h0, dr_q.blend[at_q].mask[0]}
         : f_cbpp(dr_q.ca[at_q].fmt) == 4'd2
         ? {6'h0, dr_q.blend[at_q].mask[1:0]}
@@ -1786,18 +1791,16 @@ module g6lc_apu_rast
            dr_q.blend[at_q].mask[1], dr_q.blend[at_q].mask[1],
            dr_q.blend[at_q].mask[0], dr_q.blend[at_q].mask[0]}
         : {4'h0, rop_msk};
+    // VK_EXT_color_write_enable: cwe_disable[at_q]=1 gates all color byte writes to zero
+    wire [7:0] rop_pmask = dr_q.cwe_disable[at_q] ? 8'h00 : rop_pmask_raw;
     // byte lane of the pixel inside its 8 B write word: (x*bpp) mod 8
     wire [2:0] rop_lane =
         (32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & 7;
     wire [7:0] rop_strb = ({1'b0, rop_pmask} << rop_lane);
-    // VkLogicOp applies to integer and normalized-integer attachments
-    // only: an sRGB attachment takes the plain source colour, and so
-    // does a raw32 float attachment (R32_SFLOAT); R32_UINT is integer
-    // and takes the bitwise op on the whole word.  logicOpEnable still
-    // disables blending on every attachment.
+    // VkLogicOp (1B/2B/4B integer and linear UNORM attachments)
     wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[at_q].fmt) &&
                     dr_q.ca[at_q].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
-                    f_cbpp(dr_q.ca[at_q].fmt) == 4'd4;
+                    (f_cbpp(dr_q.ca[at_q].fmt) <= 4'd4);
     // Window depth clamp (Vulkan 1.0 + depthClampZeroOne + EXT_depth_clamp_control).
     function automatic logic [31:0] f_zcl(input logic [31:0] z);
       logic [31:0] lo, hi, v_lo, v_hi;
@@ -1943,7 +1946,7 @@ module g6lc_apu_rast
                       S_ROP_F8, S_ROP_LRD, S_ROP_LDI, S_ROP_LDM,
                       S_ROP_LC, S_ROP_LWR}) return CL_DEPTH;
         if (s inside {S_FLUSH, S_FS_WAIT, S_DGATE}) return CL_FSWAIT;
-        if (s inside {S_ROP_R0, S_ROP_R1, S_ROP_R2,
+        if (s inside {S_ROP_R0, S_ROP_R1, S_ROP_R2, S_ROP_D1, S_ROP_D2,
                       S_ROP_DI, S_ROP_DM, S_ROP_DS,
                       S_BL_SAT, S_BL_MM, S_BL_F1, S_BL_F1B,
                       S_BL_F2B, S_BL_M2, S_BL_OP, S_BL_ST,
@@ -2030,13 +2033,14 @@ module g6lc_apu_rast
           // T3/raw32/sub-word: blending these is invalid usage — refuse
           if (dr_q.blend[i].en) begin
             if (f_noblend(dr_q.ca[i].fmt)) ca_noblend = 1'b1;
-            if (dr_q.blend[i].src_c > 5'd14 || dr_q.blend[i].dst_c > 5'd14 ||
-                dr_q.blend[i].src_a > 5'd14 || dr_q.blend[i].dst_a > 5'd14 ||
+            // Allow full Vulkan 1.4 blend factors including dual-source SRC1_* (15..18)
+            if (dr_q.blend[i].src_c > 5'd18 || dr_q.blend[i].dst_c > 5'd18 ||
+                dr_q.blend[i].src_a > 5'd18 || dr_q.blend[i].dst_a > 5'd18 ||
                 dr_q.blend[i].op_c  > 3'd4  || dr_q.blend[i].op_a  > 3'd4)
               ca_blend_bad = 1'b1;
           end
-          // logic op on a sub-word attachment is not implemented
-          if (f_cbpp(dr_q.ca[i].fmt) != 4'd4) ca_subw = 1'b1;
+          // Logic op supported on 1B/2B/4B attachments; only 8B FP16 unsupported
+          if (f_cbpp(dr_q.ca[i].fmt) > 4'd4) ca_subw = 1'b1;
         end
       end
     end
@@ -2172,7 +2176,7 @@ module g6lc_apu_rast
         ctt_q <= '0; clip_q <= 1'b0; cfan_q <= '0; cpn_q <= '0;
         dz_q <= '0;
         r_q <= '0; at_q <= '0;
-        src_q <= '0; dst_q <= '0; res_q <= '0;
+        src_q <= '0; src1_q <= '0; dst_q <= '0; res_q <= '0;
         sf_q <= '0; df_q <= '0; bm1_q <= '0; bm2_q <= '0; omd3_q <= '0;
         dd_q <= '0; dcv_q <= '0;
         flr_q <= S_IDLE;
@@ -4608,6 +4612,16 @@ module g6lc_apu_rast
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
               st_q <= S_ROP_WR;
+            end else if ((at_q == 3'd0) &&
+                         ((dr_q.blend[0].src_c >= 5'd15) || (dr_q.blend[0].dst_c >= 5'd15) ||
+                          (dr_q.blend[0].src_a >= 5'd15) || (dr_q.blend[0].dst_a >= 5'd15))) begin
+              // Vulkan dualSrcBlend: fetch secondary FS output slot 1 (src1_q[0..3])
+              mp_we_q <= 1'b0;
+              mp_addr_q <= {32'h0, fso_q} + {26'h0, r_q} * 64'(ASTR) + 64'd16;
+              mp_data_q <= '0; mp_strb_q <= '0;
+              mp_ret_q <= S_ROP_D1;
+              mp_acked_q <= 1'b0;
+              st_q <= S_MPW;
             end else begin
               // blend needs the dst texel decoded to f32
               c_q <= '0; dd_q <= '0;
@@ -4618,6 +4632,26 @@ module g6lc_apu_rast
               mp_acked_q <= 1'b0;
               st_q <= S_MPW;
             end
+          end
+          S_ROP_D1: begin
+            src1_q[0] <= mp_res_q[31:0];
+            src1_q[1] <= mp_res_q[63:32];
+            mp_we_q <= 1'b0;
+            mp_addr_q <= mp_addr_q + 64'd8;
+            mp_ret_q <= S_ROP_D2;
+            mp_acked_q <= 1'b0;
+            st_q <= S_MPW;
+          end
+          S_ROP_D2: begin
+            src1_q[2] <= mp_res_q[31:0];
+            src1_q[3] <= mp_res_q[63:32];
+            c_q <= '0; dd_q <= '0;
+            mp_we_q <= 1'b0;
+            mp_addr_q <= rop_ca_addr_w;
+            mp_data_q <= '0; mp_strb_q <= '0;
+            mp_ret_q <= S_ROP_DI;
+            mp_acked_q <= 1'b0;
+            st_q <= S_MPW;
           end
           // ---- G3a-i late-Z: slot-8 flags/FragDepth, then the ----
           // depth test+write that fs_late deferred from early-Z ----

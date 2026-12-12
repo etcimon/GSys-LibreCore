@@ -35,6 +35,7 @@ def main() -> None:
             (ROOT / "corev_apu/apu/g6lc_apu_tile_buf.sv", f"{REMOTE_DIR}/corev_apu/apu/", None),
             (ROOT / "corev_apu/apu/g6lc_apu_doneq.sv", f"{REMOTE_DIR}/corev_apu/apu/", None),
             (ROOT / "corev_apu/apu/g6lc_apu_tess_unit.sv", f"{REMOTE_DIR}/corev_apu/apu/", None),
+            (ROOT / "corev_apu/apu/g6lc_apu_gs_asm.sv", f"{REMOTE_DIR}/corev_apu/apu/", None),
             (ROOT / "verif/regress/remote/g6lc_tuning_policy.py", f"{REMOTE_DIR}/verif/regress/remote/", None),
             (ROOT / "verif/regress/remote/g6lc_tuning_driver.lua", f"{REMOTE_DIR}/verif/regress/remote/", None),
         ]

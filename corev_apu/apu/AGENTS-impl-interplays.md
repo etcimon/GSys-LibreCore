@@ -22,8 +22,9 @@ g6lc_apu_sys (OpenSBI/SoC MMIO 0x40001000, PLIC 9, apu_domain_legal)
                           --> g6lc_apu_shwave_cf (25.00 FO4; parallel 14-way switch + f_ctz8 4-stage pipelined reconvergence)
   --? Optional CS2/1.4 leaf engines (all Verilator -Wall --lint-only PASS):
         g6lc_apu_alu64 (14.50 Any, 4-cyc 16b split CSA fold), g6lc_apu_tess_unit (20.20 Any, T_NORM0/1 + precomp w),
+        g6lc_apu_gs_asm (4-stream 0..128v Geometry Shader primitive stream assembler + exact query counters),
         g6lc_apu_bc_dec (3.00 FO4 exact div-free), g6lc_apu_tex_unit (7.50 FO4 CLOSED <=8.0),
-        g6lc_apu_shcluster (6.50 FO4 CLOSED <=8.0), g6lc_apu_tile_buf (10.00 FO4, 4-bank VRS + 16-bank FSI),
+        g6lc_apu_shcluster (6.50 FO4 CLOSED <=8.0), g6lc_apu_tile_buf (4-bank VRS + 16-bank FSI + parallel 2x2 MSAA box resolve),
         g6lc_hdmi_display_top --> g6lc_hdmi_linebuf (9.70) / g6lc_hdmi_scanout (7.66 R2R) / g6lc_hdmi_tmds (6.50) / g6lc_hdmi_ser (5.50).
 ```
 Measured `sv-timing` `delay-v50` r0->r6 (8.0 FO4 @ 5000 MHz, 20 ps, 0.2 margin, 57 modules, 0 skipped files): every single module `<= 76.00 FO4` (worst `39,084.91 -> 76.00 FO4`, -99.8% / 514x); worst cross-module stitch `39,446.78 -> 324.90 FO4` (-99.2%); 11/38 modules R2R-closed `<= 8.0 FO4` (9/38 Any-closed, incl. newly closed `g6lc_apu_shcluster` at `6.50 FO4` and `g6lc_apu_vgtop` at `8.50 FO4`). See `specs/architecture/performance-area-scalability.md` for full r0->r6 board.

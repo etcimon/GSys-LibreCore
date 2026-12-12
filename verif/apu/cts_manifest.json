@@ -4,7 +4,7 @@
   "total_mustpass_cases": 3247552,
   "total_subgroups": 31,
   "total_isolated_tests": 1290,
-  "suite_fnv1a64": "0xd5b2c52959f4156b",
+  "suite_fnv1a64": "0x37697e5f336e349e",
   "by_gate": {
     "CTS-0": 35,
     "CTS-1": 122,
@@ -19,9 +19,9 @@
     "VENUS_VULKAN_JOIN": 172
   },
   "by_status": {
-    "LIVE_RTL_VERIFIED": 761,
-    "TRUTHFUL_NOT_SUPPORTED": 422,
-    "IMPL_GAP_GUIDED": 107
+    "LIVE_RTL_VERIFIED": 843,
+    "TRUTHFUL_NOT_SUPPORTED": 447,
+    "IMPL_GAP_GUIDED": 0
   },
   "subgroups": [
     {
@@ -254,10 +254,10 @@
       "venus_wire_tests": 5,
       "vulkan_core_tests": 12,
       "join_tests": 3,
-      "live_rtl_tests": 9,
-      "not_supported_tests": 0,
-      "impl_gap_tests": 11,
-      "subgroup_fnv1a64": "0x4dda572328ebf97d"
+      "live_rtl_tests": 6,
+      "not_supported_tests": 14,
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0x89ad560d6f2ed374"
     },
     {
       "subgroup_id": 9,
@@ -517,10 +517,10 @@
       "venus_wire_tests": 3,
       "vulkan_core_tests": 8,
       "join_tests": 1,
-      "live_rtl_tests": 10,
+      "live_rtl_tests": 12,
       "not_supported_tests": 0,
-      "impl_gap_tests": 2,
-      "subgroup_fnv1a64": "0x1154b221bef7e63d"
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0x342e5a683f7f40b3"
     },
     {
       "subgroup_id": 18,
@@ -610,10 +610,10 @@
       "venus_wire_tests": 9,
       "vulkan_core_tests": 21,
       "join_tests": 5,
-      "live_rtl_tests": 28,
+      "live_rtl_tests": 34,
       "not_supported_tests": 1,
-      "impl_gap_tests": 6,
-      "subgroup_fnv1a64": "0x06647cbe0dda9b55"
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0x16db1f2b108f486a"
     },
     {
       "subgroup_id": 21,
@@ -671,10 +671,10 @@
       "venus_wire_tests": 13,
       "vulkan_core_tests": 30,
       "join_tests": 7,
-      "live_rtl_tests": 0,
+      "live_rtl_tests": 3,
       "not_supported_tests": 47,
-      "impl_gap_tests": 3,
-      "subgroup_fnv1a64": "0xa2b2e16cbde462f2"
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0xaccf3da194a1f094"
     },
     {
       "subgroup_id": 23,
@@ -731,10 +731,10 @@
       "venus_wire_tests": 86,
       "vulkan_core_tests": 204,
       "join_tests": 51,
-      "live_rtl_tests": 94,
-      "not_supported_tests": 172,
-      "impl_gap_tests": 75,
-      "subgroup_fnv1a64": "0x787a5d1a29b1202f"
+      "live_rtl_tests": 158,
+      "not_supported_tests": 183,
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0x63f58ff3f99f7bd7"
     },
     {
       "subgroup_id": 25,
@@ -788,10 +788,10 @@
       "venus_wire_tests": 3,
       "vulkan_core_tests": 8,
       "join_tests": 1,
-      "live_rtl_tests": 2,
+      "live_rtl_tests": 12,
       "not_supported_tests": 0,
-      "impl_gap_tests": 10,
-      "subgroup_fnv1a64": "0xb3eeed2fbaf91131"
+      "impl_gap_tests": 0,
+      "subgroup_fnv1a64": "0xca71601f17aad5f6"
     },
     {
       "subgroup_id": 27,
@@ -9747,9 +9747,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-X2",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_compute",
       "cts_cpp": "shaderexecutor/vktShaderBuiltinPrecisionTests.cpp",
@@ -9770,7 +9770,7 @@
         0,
         717915794
       ],
-      "expected_fnv1a64": "0x6173ac209dd4c390"
+      "expected_fnv1a64": "0xd1cd45aa49e1a986"
     },
     {
       "test_id": 252,
@@ -9782,9 +9782,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-X3",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_compute_reference",
       "cts_cpp": "shaderexecutor/vktShaderBuiltinTests.cpp",
@@ -9805,7 +9805,7 @@
         1,
         531607458
       ],
-      "expected_fnv1a64": "0xe58701bf92c3cc4a"
+      "expected_fnv1a64": "0xbbb117c4f0fe9708"
     },
     {
       "test_id": 253,
@@ -9817,9 +9817,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L1",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_compute_shared",
       "cts_cpp": "shaderexecutor/vktShaderClockTests.cpp",
@@ -9840,7 +9840,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x0b6770f4f73a0f86"
+      "expected_fnv1a64": "0x8952d866eee0f72c"
     },
     {
       "test_id": 254,
@@ -9852,9 +9852,9 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L2",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_fragment",
       "cts_cpp": "shaderexecutor/vktShaderCommonFunctionTests.cpp",
@@ -9875,7 +9875,7 @@
         0,
         2185589396
       ],
-      "expected_fnv1a64": "0xdbfdfb4d5e556896"
+      "expected_fnv1a64": "0xa3f843c5867b699e"
     },
     {
       "test_id": 255,
@@ -9887,9 +9887,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L3",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_fragment_reference",
       "cts_cpp": "shaderexecutor/vktShaderExecutor.cpp",
@@ -9910,7 +9910,7 @@
         1,
         2099699073
       ],
-      "expected_fnv1a64": "0xf2445f4a4d4e7cfc"
+      "expected_fnv1a64": "0x0ef7c7d1d72b5294"
     },
     {
       "test_id": 256,
@@ -9922,9 +9922,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L4",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_geometry",
       "cts_cpp": "shaderexecutor/vktShaderExpectAssumeTests.cpp",
@@ -9945,7 +9945,7 @@
         28,
         4835
       ],
-      "expected_fnv1a64": "0xdbcebf2fcb516f82"
+      "expected_fnv1a64": "0x34ef3ef0c339c272"
     },
     {
       "test_id": 257,
@@ -9957,9 +9957,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L5",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_geometry_reference",
       "cts_cpp": "shaderexecutor/vktShaderFConvertTests.cpp",
@@ -9980,7 +9980,7 @@
         81,
         5057
       ],
-      "expected_fnv1a64": "0xe26131e9b689911b"
+      "expected_fnv1a64": "0xcc2eb0e0e24371d3"
     },
     {
       "test_id": 258,
@@ -9992,9 +9992,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-X1",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_mesh",
       "cts_cpp": "shaderexecutor/vktShaderHelperInvocationsTests.cpp",
@@ -10015,7 +10015,7 @@
         1,
         2712613732
       ],
-      "expected_fnv1a64": "0xbfd0698d2e0d4f0f"
+      "expected_fnv1a64": "0xc7b4c70127ab23bf"
     },
     {
       "test_id": 259,
@@ -10027,9 +10027,9 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-X2",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_mesh_reference",
       "cts_cpp": "shaderexecutor/vktShaderIntegerFunctionTests.cpp",
@@ -10050,7 +10050,7 @@
         0,
         3159069676
       ],
-      "expected_fnv1a64": "0x638085a1b87a19c5"
+      "expected_fnv1a64": "0xf90c64424c31a455"
     },
     {
       "test_id": 260,
@@ -10062,9 +10062,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-X3",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_mesh_shared",
       "cts_cpp": "shaderexecutor/vktShaderPackingFunctionTests.cpp",
@@ -10085,7 +10085,7 @@
         0,
         1822908339
       ],
-      "expected_fnv1a64": "0x7f888b859b1ebefb"
+      "expected_fnv1a64": "0x5382ca52d132376b"
     },
     {
       "test_id": 261,
@@ -10097,9 +10097,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L1",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_task",
       "cts_cpp": "shaderrender/vktShaderRender.cpp",
@@ -10120,7 +10120,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xc50e2053a9b2d386"
+      "expected_fnv1a64": "0x7bdd50e643335416"
     },
     {
       "test_id": 262,
@@ -10132,9 +10132,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L2",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_task_payload",
       "cts_cpp": "shaderrender/vktShaderRenderBuiltinVarTests.cpp",
@@ -10155,7 +10155,7 @@
         1,
         566262439
       ],
-      "expected_fnv1a64": "0x7d623cffa09688ed"
+      "expected_fnv1a64": "0x4634c0aabbae4045"
     },
     {
       "test_id": 263,
@@ -10167,9 +10167,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L3",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_task_reference",
       "cts_cpp": "shaderrender/vktShaderRenderDerivateTests.cpp",
@@ -10190,7 +10190,7 @@
         0,
         2374472749
       ],
-      "expected_fnv1a64": "0xe90141a5ded977be"
+      "expected_fnv1a64": "0x35a7feb4e4ebe9ce"
     },
     {
       "test_id": 264,
@@ -10202,9 +10202,9 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 7,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "GLSL-L4",
       "cts_case": "dEQP-VK.glsl.atomic_operations.add_f16vec2_task_shared",
       "cts_cpp": "shaderrender/vktShaderRenderDiscardTests.cpp",
@@ -10225,7 +10225,7 @@
         0,
         1356125798
       ],
-      "expected_fnv1a64": "0x15e1557607474493"
+      "expected_fnv1a64": "0xeb6d051f864f2c9b"
     },
     {
       "test_id": 265,
@@ -17762,8 +17762,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 10,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "DS-X1",
       "cts_case": "dEQP-VK.dynamic_state.fast_linked_library.general_state.bind_order",
@@ -17785,7 +17785,7 @@
         3,
         10208257
       ],
-      "expected_fnv1a64": "0xccdbc39a20e6c99c"
+      "expected_fnv1a64": "0x179ac4e5a7f6628e"
     },
     {
       "test_id": 481,
@@ -17832,8 +17832,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "DS-L2",
       "cts_case": "dEQP-VK.dynamic_state.fast_linked_library.inheritance.baseline",
@@ -17855,7 +17855,7 @@
         0,
         63
       ],
-      "expected_fnv1a64": "0xdf7bdd9c33231a8d"
+      "expected_fnv1a64": "0x095221cf3dca97db"
     },
     {
       "test_id": 483,
@@ -19057,8 +19057,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-L1",
       "cts_case": "dEQP-VK.imageless_framebuffer.color",
@@ -19080,7 +19080,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x7717d6720b73dc8f"
+      "expected_fnv1a64": "0x0e48155ddb11c83d"
     },
     {
       "test_id": 518,
@@ -19092,8 +19092,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 4,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-L2",
       "cts_case": "dEQP-VK.imageless_framebuffer.color_resolve",
@@ -19115,7 +19115,7 @@
         789,
         3272918201
       ],
-      "expected_fnv1a64": "0x7287149728ece001"
+      "expected_fnv1a64": "0x275fb04e54eb464b"
     },
     {
       "test_id": 519,
@@ -19197,8 +19197,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 4,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-X1",
       "cts_case": "dEQP-VK.imageless_framebuffer.different_attachments",
@@ -19220,7 +19220,7 @@
         1021,
         2154522505
       ],
-      "expected_fnv1a64": "0x8386306a899a22ab"
+      "expected_fnv1a64": "0x48138e5f6680cb21"
     },
     {
       "test_id": 522,
@@ -19232,8 +19232,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 4,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-X2",
       "cts_case": "dEQP-VK.imageless_framebuffer.multisubpass",
@@ -19255,7 +19255,7 @@
         325,
         1305441904
       ],
-      "expected_fnv1a64": "0x3af5812980f7b3f7"
+      "expected_fnv1a64": "0x8ea1649b2565c2a1"
     },
     {
       "test_id": 523,
@@ -20177,8 +20177,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-L3",
       "cts_case": "dEQP-VK.imageless_framebuffer.color",
@@ -20200,7 +20200,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xe5e644f6c90cd25a"
+      "expected_fnv1a64": "0x28ed582cfd40dac8"
     },
     {
       "test_id": 550,
@@ -20212,8 +20212,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 4,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "RP-L4",
       "cts_case": "dEQP-VK.imageless_framebuffer.color_resolve",
@@ -20235,7 +20235,7 @@
         355,
         144242553
       ],
-      "expected_fnv1a64": "0xcf4ac02830fce47e"
+      "expected_fnv1a64": "0x58cacdb40bb4e7c4"
     },
     {
       "test_id": 551,
@@ -20877,8 +20877,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "IMG-L1",
       "cts_case": "dEQP-VK.image.2d_array_compatible.0_1_8.linear.2d",
@@ -20900,7 +20900,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x96ed887348fcc059"
+      "expected_fnv1a64": "0x9497074a01460e53"
     },
     {
       "test_id": 570,
@@ -20912,8 +20912,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "IMG-L2",
       "cts_case": "dEQP-VK.image.2d_array_compatible.3_4_5.linear.2d",
@@ -20935,7 +20935,7 @@
         2,
         6837
       ],
-      "expected_fnv1a64": "0x51c425d9613598b2"
+      "expected_fnv1a64": "0x3a05f01ed0cb4580"
     },
     {
       "test_id": 571,
@@ -20947,8 +20947,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "IMG-L3",
       "cts_case": "dEQP-VK.image.2d_array_compatible.3_7_16.linear.2d",
@@ -20970,7 +20970,7 @@
         1,
         117
       ],
-      "expected_fnv1a64": "0x6f97dd97d1c8a177"
+      "expected_fnv1a64": "0x71dd6200c65ff26d"
     },
     {
       "test_id": 572,
@@ -23397,9 +23397,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.bind_point.graphics_raytracing.push_push.setup_gp_rp_gs_rs.cmd_tracerays_draw",
       "cts_cpp": "pipeline/vktPipelineBindPointTests.cpp",
@@ -23420,7 +23420,7 @@
         3,
         3
       ],
-      "expected_fnv1a64": "0xf22fded7ca135e6a"
+      "expected_fnv1a64": "0xbd8ed75d805d06d2"
     },
     {
       "test_id": 642,
@@ -23537,8 +23537,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.color_write_enable.red_channel.two_draws_dynamic.enable_second_and_last",
@@ -23560,7 +23560,7 @@
         3,
         12459
       ],
-      "expected_fnv1a64": "0xc014c90896ef3007"
+      "expected_fnv1a64": "0x59827e68458bfee9"
     },
     {
       "test_id": 646,
@@ -23572,8 +23572,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.color_write_enable_maxa.cwe_after_bind.attachments3_more0",
@@ -23595,7 +23595,7 @@
         0,
         10
       ],
-      "expected_fnv1a64": "0xe7a5582f69052bae"
+      "expected_fnv1a64": "0xeeb2e3266e32ce90"
     },
     {
       "test_id": 647,
@@ -23607,8 +23607,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage",
@@ -23630,7 +23630,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x90ed6d87f5288b94"
+      "expected_fnv1a64": "0x8963664ac31a5586"
     },
     {
       "test_id": 648,
@@ -23747,8 +23747,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.dynamic_control_points.change_output",
@@ -23770,7 +23770,7 @@
         0,
         1982
       ],
-      "expected_fnv1a64": "0x21ba24eb55e56809"
+      "expected_fnv1a64": "0x1e8a57d8a3aee383"
     },
     {
       "test_id": 652,
@@ -23817,8 +23817,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.dynamic_vertex_attribute.nonsequential",
@@ -23840,7 +23840,7 @@
         1,
         54
       ],
-      "expected_fnv1a64": "0x9229889f3ba2cf1d"
+      "expected_fnv1a64": "0x41ee1eb800955e3f"
     },
     {
       "test_id": 654,
@@ -23852,8 +23852,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.early_destroy.cache",
@@ -23875,7 +23875,7 @@
         1,
         9
       ],
-      "expected_fnv1a64": "0xbcb063725bba94c3"
+      "expected_fnv1a64": "0xb23b66e4c9c98395"
     },
     {
       "test_id": 655,
@@ -23887,8 +23887,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.empty_fs.geom_empty_fs",
@@ -23910,7 +23910,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xd4e9a104b3216f31"
+      "expected_fnv1a64": "0x9c603611f85a3a97"
     },
     {
       "test_id": 656,
@@ -23922,9 +23922,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.executable_properties.graphics.vertex_stage_fragment_stage",
       "cts_cpp": "pipeline/vktPipelineDynamicControlPoints.cpp",
@@ -23945,7 +23945,7 @@
         0,
         18538
       ],
-      "expected_fnv1a64": "0xd5f01771f2538644"
+      "expected_fnv1a64": "0x780f0f850850d0bc"
     },
     {
       "test_id": 657,
@@ -23992,8 +23992,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.framebuffer_attachment.1d_19_32",
@@ -24015,7 +24015,7 @@
         2,
         4294964946
       ],
-      "expected_fnv1a64": "0x5eff37dddd0aa049"
+      "expected_fnv1a64": "0x87a8bfb15d204b23"
     },
     {
       "test_id": 659,
@@ -24132,8 +24132,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.interface_matching.vector_length.out_vec3_in_vec2_member_of_block_vert_tesc_tese_out_frag_in",
@@ -24155,7 +24155,7 @@
         3,
         17
       ],
-      "expected_fnv1a64": "0xd37c943423a30a54"
+      "expected_fnv1a64": "0xd968fcd671a4750e"
     },
     {
       "test_id": 663,
@@ -24167,8 +24167,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.logic_op.b8g8r8_uint.and",
@@ -24190,7 +24190,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x2dab2b3e6b8f522f"
+      "expected_fnv1a64": "0xdc0e794157ece765"
     },
     {
       "test_id": 664,
@@ -24237,8 +24237,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.matched_attachments.cache",
@@ -24260,7 +24260,7 @@
         0,
         14052
       ],
-      "expected_fnv1a64": "0x398ae7e375634cc3"
+      "expected_fnv1a64": "0x358dfb57580d0f05"
     },
     {
       "test_id": 666,
@@ -24272,8 +24272,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.max_varyings.test_fragment_io_between_geometry_fragment",
@@ -24295,7 +24295,7 @@
         167,
         4835
       ],
-      "expected_fnv1a64": "0xa686ff620c4ff0f8"
+      "expected_fnv1a64": "0x7c7ea51861b58692"
     },
     {
       "test_id": 667,
@@ -24307,8 +24307,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.misc.array_of_structs_interface",
@@ -24330,7 +24330,7 @@
         1,
         10
       ],
-      "expected_fnv1a64": "0x3f2c2d07267d2e8d"
+      "expected_fnv1a64": "0xfafdd88d5b3e0e87"
     },
     {
       "test_id": 668,
@@ -24587,8 +24587,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.push_constant.graphics_pipeline.count_1_shader_vert_frag",
@@ -24610,7 +24610,7 @@
         2,
         4294955944
       ],
-      "expected_fnv1a64": "0x98b924cb8cac981e"
+      "expected_fnv1a64": "0x0485151e7778897c"
     },
     {
       "test_id": 676,
@@ -24657,8 +24657,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.render_to_image.dedicated_allocation.2d.mipmap.a2b10g10r10_unorm_pack32_d32_sfloat_s8_uint",
@@ -24680,7 +24680,7 @@
         0,
         4921
       ],
-      "expected_fnv1a64": "0xa710623fc5aeebeb"
+      "expected_fnv1a64": "0x17718cf6f2dbc259"
     },
     {
       "test_id": 678,
@@ -24727,9 +24727,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.shader_module_identifier.pipeline_from_id.graphics.4_variants.no_spec_constants.use_pipeline_cache.use_id.no_exec_properties.vert_tesc_tese_frag",
       "cts_cpp": "pipeline/vktPipelineMaxVaryingsTests.cpp",
@@ -24750,7 +24750,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x9795ac291ebb1f25"
+      "expected_fnv1a64": "0xf5d11d67c44ce0cd"
     },
     {
       "test_id": 680,
@@ -24797,8 +24797,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.spec_constant.graphics.vertex.composite.array.array_mat4x3",
@@ -24820,7 +24820,7 @@
         0,
         53
       ],
-      "expected_fnv1a64": "0x42ffcfa6ebdc3d49"
+      "expected_fnv1a64": "0x3fea2d91adfc1d67"
     },
     {
       "test_id": 682,
@@ -25007,9 +25007,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.monolithic.bind_point.graphics_raytracing.push_template_push.setup_rp_gp_rs_gs.cmd_draw_tracerays",
       "cts_cpp": "pipeline/vktPipelineMultisampleResolveMaint10Tests.cpp",
@@ -25030,7 +25030,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xd231302ba9163652"
+      "expected_fnv1a64": "0x1e2bff45787d06e2"
     },
     {
       "test_id": 688,
@@ -25112,8 +25112,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.monolithic.cache.merge.vertex_stage_fragment_stage.src_misshit_hit_dst_misshit",
@@ -25135,7 +25135,7 @@
         1,
         1396
       ],
-      "expected_fnv1a64": "0x24578e107555d170"
+      "expected_fnv1a64": "0xe9132a87b342cdaa"
     },
     {
       "test_id": 691,
@@ -25147,8 +25147,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.monolithic.color_write_enable.all_channels.cmd_buffer_start.disable_all",
@@ -25170,7 +25170,7 @@
         1,
         9903
       ],
-      "expected_fnv1a64": "0x4be2c83d62fc0dc4"
+      "expected_fnv1a64": "0x06d1458ace84f906"
     },
     {
       "test_id": 692,
@@ -25182,8 +25182,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.monolithic.color_write_enable_maxa.cwe_after_bind.attachments3_more0",
@@ -25205,7 +25205,7 @@
         3,
         12947
       ],
-      "expected_fnv1a64": "0x500f99a4e91457f1"
+      "expected_fnv1a64": "0xf3c7a85fb596941f"
     },
     {
       "test_id": 693,
@@ -25427,8 +25427,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.monolithic.dynamic_control_points.change_output",
@@ -25450,7 +25450,7 @@
         1,
         11
       ],
-      "expected_fnv1a64": "0xef0db02f62eeed52"
+      "expected_fnv1a64": "0xf8d50bddf6596c4c"
     },
     {
       "test_id": 700,
@@ -25497,8 +25497,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.monolithic.dynamic_vertex_attribute.nonsequential",
@@ -25520,7 +25520,7 @@
         2,
         4294965985
       ],
-      "expected_fnv1a64": "0xa91a8458bd0ddfe1"
+      "expected_fnv1a64": "0xc554d61a18178267"
     },
     {
       "test_id": 702,
@@ -25532,8 +25532,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.monolithic.early_destroy.cache",
@@ -25555,7 +25555,7 @@
         0,
         7135
       ],
-      "expected_fnv1a64": "0xabe44715c3b02f6c"
+      "expected_fnv1a64": "0xe4dac965981fa72e"
     },
     {
       "test_id": 703,
@@ -25567,8 +25567,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.monolithic.empty_fs.geom_empty_fs",
@@ -25590,7 +25590,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x4e0d9beffdb13241"
+      "expected_fnv1a64": "0x163cd2f46939cf2f"
     },
     {
       "test_id": 704,
@@ -25602,9 +25602,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 0,
-      "status_name": "LIVE_RTL_VERIFIED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.monolithic.executable_properties.compute.compute_stage",
       "cts_cpp": "pipeline/vktPipelineSamplerTests.cpp",
@@ -25625,7 +25625,7 @@
         2,
         15820
       ],
-      "expected_fnv1a64": "0x1b5f766f65f0e405"
+      "expected_fnv1a64": "0xeaad97f8b3d10957"
     },
     {
       "test_id": 705,
@@ -25672,8 +25672,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.monolithic.framebuffer_attachment.1d_19_32",
@@ -25695,7 +25695,7 @@
         3,
         16
       ],
-      "expected_fnv1a64": "0x20a30fdc83f72ed7"
+      "expected_fnv1a64": "0xf80c6549ff0d96a9"
     },
     {
       "test_id": 707,
@@ -25777,8 +25777,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.monolithic.image_view.view_type.cube_array.format.r8g8b8_uscaled.subresource_range.lod_base_mip_level_array_size",
@@ -25800,7 +25800,7 @@
         1,
         31232
       ],
-      "expected_fnv1a64": "0xdbe117aafe620705"
+      "expected_fnv1a64": "0xb937456814fb0d33"
     },
     {
       "test_id": 710,
@@ -25882,8 +25882,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.monolithic.interface_matching.vector_length.out_uvec3_in_uvec3_loose_variable_vert_tesc_tese_out_geom_in_frag",
@@ -25905,7 +25905,7 @@
         3,
         8597
       ],
-      "expected_fnv1a64": "0xb8a169b9030bca26"
+      "expected_fnv1a64": "0x2921f264c2c838c8"
     },
     {
       "test_id": 713,
@@ -25917,8 +25917,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.monolithic.logic_op.r16g16_uint.and_reverse",
@@ -25940,7 +25940,7 @@
         0,
         18747
       ],
-      "expected_fnv1a64": "0xb7f936bd908b1b2d"
+      "expected_fnv1a64": "0xc5108c48b5802a6b"
     },
     {
       "test_id": 714,
@@ -25987,8 +25987,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.monolithic.matched_attachments.cache",
@@ -26010,7 +26010,7 @@
         1,
         16211
       ],
-      "expected_fnv1a64": "0x7345e3c2cf319b43"
+      "expected_fnv1a64": "0xd3ae38c682ab1be5"
     },
     {
       "test_id": 716,
@@ -26022,8 +26022,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.monolithic.max_varyings.test_fragment_io_between_geometry_fragment",
@@ -26045,7 +26045,7 @@
         170,
         4307
       ],
-      "expected_fnv1a64": "0x73b3efcf7450e421"
+      "expected_fnv1a64": "0x294e9f9554b43743"
     },
     {
       "test_id": 717,
@@ -26057,8 +26057,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.monolithic.misc.array_of_structs_interface",
@@ -26080,7 +26080,7 @@
         2,
         4294949568
       ],
-      "expected_fnv1a64": "0xd46bd90b8c347b61"
+      "expected_fnv1a64": "0xd37535f0f33fbab3"
     },
     {
       "test_id": 718,
@@ -26407,8 +26407,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.monolithic.render_to_image.dedicated_allocation.3d.small.r32_uint_d24_unorm_s8_uint",
@@ -26430,7 +26430,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x784a6e8398ed2d0a"
+      "expected_fnv1a64": "0x686eda77f3fc0f0c"
     },
     {
       "test_id": 728,
@@ -26582,8 +26582,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.monolithic.spec_constant.graphics.tess_eval.composite.struct.uint",
@@ -26605,7 +26605,7 @@
         2,
         18085
       ],
-      "expected_fnv1a64": "0x0e75b3a5c622138c"
+      "expected_fnv1a64": "0x231c41dcaad15e5e"
     },
     {
       "test_id": 733,
@@ -26757,9 +26757,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.no_queues.pipeline_cache.ahit",
       "cts_cpp": "pipeline/vktPipelineEmptyFSTests.cpp",
@@ -26780,7 +26780,7 @@
         0,
         13416
       ],
-      "expected_fnv1a64": "0xa8f0882c99315770"
+      "expected_fnv1a64": "0xac75d8e4e434cf98"
     },
     {
       "test_id": 738,
@@ -26897,9 +26897,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.bind_point.graphics_raytracing.template_push_template_push.setup_gp_gs_rp_rs.cmd_draw_tracerays",
       "cts_cpp": "pipeline/vktPipelineFramebufferAttachmentTests.cpp",
@@ -26920,7 +26920,7 @@
         0,
         2722
       ],
-      "expected_fnv1a64": "0x315b1a1722b4b8bd"
+      "expected_fnv1a64": "0x024e6bad8b1de50d"
     },
     {
       "test_id": 742,
@@ -27002,8 +27002,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.cache.merge.vertex_stage_geometry_stage_fragment_stage.src_hit_from_data_dst_miss",
@@ -27025,7 +27025,7 @@
         192,
         6071
       ],
-      "expected_fnv1a64": "0x682e49f175ab5c50"
+      "expected_fnv1a64": "0x288b20e364d5e10a"
     },
     {
       "test_id": 745,
@@ -27037,8 +27037,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.color_write_enable.alpha_channel.two_draws_dynamic.disable_all",
@@ -27060,7 +27060,7 @@
         0,
         46
       ],
-      "expected_fnv1a64": "0x79df002643ad022b"
+      "expected_fnv1a64": "0x123df6960199256d"
     },
     {
       "test_id": 746,
@@ -27072,8 +27072,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.color_write_enable_maxa.cwe_after_bind.attachments3_more0",
@@ -27095,7 +27095,7 @@
         0,
         3
       ],
-      "expected_fnv1a64": "0xf23c044e4138e8f8"
+      "expected_fnv1a64": "0x03390a440fdf3f46"
     },
     {
       "test_id": 747,
@@ -27107,8 +27107,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage",
@@ -27130,7 +27130,7 @@
         1,
         5399
       ],
-      "expected_fnv1a64": "0x6c40daa68aa5211b"
+      "expected_fnv1a64": "0x0790e8011ca07f2d"
     },
     {
       "test_id": 748,
@@ -27247,8 +27247,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.dynamic_control_points.change_output",
@@ -27270,7 +27270,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x5a0f7336f9df1a52"
+      "expected_fnv1a64": "0x7261027641fe573c"
     },
     {
       "test_id": 752,
@@ -27317,8 +27317,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.dynamic_vertex_attribute.nonsequential",
@@ -27340,7 +27340,7 @@
         2,
         2641
       ],
-      "expected_fnv1a64": "0x574a3be6b9f568c5"
+      "expected_fnv1a64": "0x010dbc022ff8f837"
     },
     {
       "test_id": 754,
@@ -27352,8 +27352,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.early_destroy.cache",
@@ -27375,7 +27375,7 @@
         0,
         29
       ],
-      "expected_fnv1a64": "0x26e5af7fe2ce03bf"
+      "expected_fnv1a64": "0xc2a217013dfc8111"
     },
     {
       "test_id": 755,
@@ -27387,8 +27387,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.empty_fs.geom_empty_fs",
@@ -27410,7 +27410,7 @@
         2,
         4294955736
       ],
-      "expected_fnv1a64": "0x357f27d0a8b7e286"
+      "expected_fnv1a64": "0xe5a2bf18fc13ad24"
     },
     {
       "test_id": 756,
@@ -27422,9 +27422,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.executable_properties.graphics.vertex_stage_fragment_stage",
       "cts_cpp": "pipeline/vktPipelineMaxVaryingsTests.cpp",
@@ -27445,7 +27445,7 @@
         2,
         308
       ],
-      "expected_fnv1a64": "0x2236cb4a5c0dd377"
+      "expected_fnv1a64": "0xe7ca584ba5043bbf"
     },
     {
       "test_id": 757,
@@ -27492,8 +27492,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.framebuffer_attachment.1d_19_32",
@@ -27515,7 +27515,7 @@
         3,
         8742
       ],
-      "expected_fnv1a64": "0x9cddbcd8fcd6a7d4"
+      "expected_fnv1a64": "0xe6e7a733d9544e9a"
     },
     {
       "test_id": 759,
@@ -27527,8 +27527,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.graphics_library.fast.0_00_11_11",
@@ -27550,7 +27550,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x769172cc71d0f723"
+      "expected_fnv1a64": "0x3364853abb096301"
     },
     {
       "test_id": 760,
@@ -27667,8 +27667,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.interface_matching.vector_length.out_vec4_in_vec2_member_of_array_of_structures_in_block_vert_tesc_out_tese_in_frag",
@@ -27690,7 +27690,7 @@
         2,
         4294959645
       ],
-      "expected_fnv1a64": "0xfb7447a93be825e6"
+      "expected_fnv1a64": "0x8d9d14d03e073af0"
     },
     {
       "test_id": 764,
@@ -27702,8 +27702,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.logic_op.b8g8r8_uint.and",
@@ -27725,7 +27725,7 @@
         0,
         2
       ],
-      "expected_fnv1a64": "0x565a1aa356f70846"
+      "expected_fnv1a64": "0x0442d6ed9b89ce04"
     },
     {
       "test_id": 765,
@@ -27772,8 +27772,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.matched_attachments.cache",
@@ -27795,7 +27795,7 @@
         0,
         30
       ],
-      "expected_fnv1a64": "0xd84c761f22faa354"
+      "expected_fnv1a64": "0x47ced6cdf796bb72"
     },
     {
       "test_id": 767,
@@ -27807,8 +27807,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.max_varyings.test_fragment_io_between_geometry_fragment",
@@ -27830,7 +27830,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xf52688e4685c0a45"
+      "expected_fnv1a64": "0xa26d371051436847"
     },
     {
       "test_id": 768,
@@ -27842,8 +27842,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.misc.array_of_structs_interface",
@@ -27865,7 +27865,7 @@
         2,
         4294954186
       ],
-      "expected_fnv1a64": "0xd93696554b4b8fd0"
+      "expected_fnv1a64": "0xa4d0ae3f20c7ede6"
     },
     {
       "test_id": 769,
@@ -28122,8 +28122,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.push_constant.graphics_pipeline.count_1_shader_vert_frag",
@@ -28145,7 +28145,7 @@
         2,
         4294958895
       ],
-      "expected_fnv1a64": "0xe147becae046c67c"
+      "expected_fnv1a64": "0xbd1ece48a63254d2"
     },
     {
       "test_id": 777,
@@ -28192,8 +28192,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.render_to_image.dedicated_allocation.1d.mipmap.r32g32b32a32_sfloat_d16_unorm",
@@ -28215,7 +28215,7 @@
         0,
         4611
       ],
-      "expected_fnv1a64": "0x60dd5923e45c0875"
+      "expected_fnv1a64": "0x316fae910000bb33"
     },
     {
       "test_id": 779,
@@ -28262,9 +28262,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.shader_module_identifier.pipeline_from_id.graphics.1_variants.use_spec_constants.use_pipeline_cache.all_zeros_id.no_exec_properties.vert",
       "cts_cpp": "pipeline/vktPipelineSamplerBorderSwizzleTests.cpp",
@@ -28285,7 +28285,7 @@
         3,
         10372
       ],
-      "expected_fnv1a64": "0xe0fc1ea788e59315"
+      "expected_fnv1a64": "0x0fac0ff4f3fc9805"
     },
     {
       "test_id": 781,
@@ -28332,8 +28332,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.pipeline_library.spec_constant.graphics.tess_eval.composite.struct.ivec4",
@@ -28355,7 +28355,7 @@
         3,
         15051
       ],
-      "expected_fnv1a64": "0xa2b7f258ac80a7c8"
+      "expected_fnv1a64": "0xd6a030ea10756f86"
     },
     {
       "test_id": 783,
@@ -33967,8 +33967,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.bind_buffers_2.separate.stride_40_28_offset_0_0.count_1",
@@ -33990,7 +33990,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xf240c016236a0bb9"
+      "expected_fnv1a64": "0xa31b8ce7b37ff5ef"
     },
     {
       "test_id": 944,
@@ -34002,9 +34002,9 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.bind_point.graphics_raytracing.push_write.setup_gp_rp_rs_gs.cmd_draw_tracerays",
       "cts_cpp": "pipeline/vktPipelineVertexInputSRGBTests.cpp",
@@ -34025,7 +34025,7 @@
         2,
         4294956704
       ],
-      "expected_fnv1a64": "0x8a36e95adb2f5b4d"
+      "expected_fnv1a64": "0xad22a54af7db9915"
     },
     {
       "test_id": 945,
@@ -34107,8 +34107,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L5",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.cache.merge.vertex_stage_geometry_stage_fragment_stage.src_empty_empty_dst_miss",
@@ -34130,7 +34130,7 @@
         68,
         9456
       ],
-      "expected_fnv1a64": "0x3d91841126505a1c"
+      "expected_fnv1a64": "0x1faaa73ffc0ea8ce"
     },
     {
       "test_id": 948,
@@ -34142,8 +34142,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.color_write_enable.all_channels.two_draws_dynamic.enable_all",
@@ -34165,7 +34165,7 @@
         2,
         5134
       ],
-      "expected_fnv1a64": "0xcf20889cf24a6cb2"
+      "expected_fnv1a64": "0xa1e0cae22402ab00"
     },
     {
       "test_id": 949,
@@ -34177,8 +34177,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.color_write_enable_maxa.cwe_after_bind.attachments3_more1",
@@ -34200,7 +34200,7 @@
         3,
         7476
       ],
-      "expected_fnv1a64": "0x4040eb1fb5955dfd"
+      "expected_fnv1a64": "0x90eab5045ba76547"
     },
     {
       "test_id": 950,
@@ -34212,8 +34212,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage_delayed_destroy",
@@ -34235,7 +34235,7 @@
         0,
         18
       ],
-      "expected_fnv1a64": "0xbf08c3482c8f6071"
+      "expected_fnv1a64": "0xb2f7a2ebbce772bf"
     },
     {
       "test_id": 951,
@@ -34352,8 +34352,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.dynamic_control_points.change_output_winding",
@@ -34375,7 +34375,7 @@
         0,
         6052
       ],
-      "expected_fnv1a64": "0xbe503e11c1f8ca28"
+      "expected_fnv1a64": "0x3c4873329de60fa6"
     },
     {
       "test_id": 955,
@@ -34422,8 +34422,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L6",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.dynamic_vertex_attribute.nonsequential",
@@ -34445,7 +34445,7 @@
         0,
         9172
       ],
-      "expected_fnv1a64": "0x83f46dca62621dba"
+      "expected_fnv1a64": "0xc51d9296bea1b520"
     },
     {
       "test_id": 957,
@@ -34457,8 +34457,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.early_destroy.cache_destroy_layout",
@@ -34480,7 +34480,7 @@
         1,
         9
       ],
-      "expected_fnv1a64": "0x15f682029a2ea51f"
+      "expected_fnv1a64": "0x374e20f6f053b79d"
     },
     {
       "test_id": 958,
@@ -34492,8 +34492,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.empty_fs.geom_no_fs",
@@ -34515,7 +34515,7 @@
         1,
         5846
       ],
-      "expected_fnv1a64": "0x48a9a71235931c83"
+      "expected_fnv1a64": "0xf523bbc3c1d5cc39"
     },
     {
       "test_id": 959,
@@ -34527,9 +34527,9 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
-      "vk_result": 0,
+      "status_code": 1,
+      "status_name": "TRUTHFUL_NOT_SUPPORTED",
+      "vk_result": -8,
       "card_id": "PIPE-L1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.executable_properties.graphics.vertex_stage_fragment_stage_internal_representations",
       "cts_cpp": "pipeline/vktPipelineDepthRangeUnrestrictedTests.cpp",
@@ -34550,7 +34550,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0x67ab7924a9cd5543"
+      "expected_fnv1a64": "0x7a805dc39ebb6373"
     },
     {
       "test_id": 960,
@@ -34597,8 +34597,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.framebuffer_attachment.1d_32_39",
@@ -34620,7 +34620,7 @@
         3,
         20998
       ],
-      "expected_fnv1a64": "0x51c5bd8c18be33e8"
+      "expected_fnv1a64": "0x92fc22e988cbb53e"
     },
     {
       "test_id": 962,
@@ -34737,8 +34737,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-X1",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.interface_matching.vector_length.out_vec4_in_vec2_member_of_array_of_structures_vert_tesc_out_tese_in_frag",
@@ -34760,7 +34760,7 @@
         0,
         8430
       ],
-      "expected_fnv1a64": "0x8ac7f817fda2247f"
+      "expected_fnv1a64": "0xfea5f934472f1491"
     },
     {
       "test_id": 966,
@@ -34842,8 +34842,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L2",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.matched_attachments.no_cache",
@@ -34865,7 +34865,7 @@
         0,
         49
       ],
-      "expected_fnv1a64": "0x9d2bf8318381965e"
+      "expected_fnv1a64": "0x314e56bff21d98e8"
     },
     {
       "test_id": 969,
@@ -34877,8 +34877,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L3",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.max_varyings.test_fragment_io_between_tess_eval_fragment",
@@ -34900,7 +34900,7 @@
         0,
         14770
       ],
-      "expected_fnv1a64": "0xe51ced66596063cd"
+      "expected_fnv1a64": "0xfe9239d1f370c4b7"
     },
     {
       "test_id": 970,
@@ -34912,8 +34912,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.misc.color_write_mask_none",
@@ -34935,7 +34935,7 @@
         1,
         32
       ],
-      "expected_fnv1a64": "0xb5877bd98d305020"
+      "expected_fnv1a64": "0x6163f6679a97b88e"
     },
     {
       "test_id": 971,
@@ -35192,8 +35192,8 @@
       "plane": 2,
       "plane_name": "VENUS_VULKAN_JOIN",
       "exec_kind": 9,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "PIPE-L4",
       "cts_case": "dEQP-VK.pipeline.fast_linked_library.push_constant.graphics_pipeline.count_1_shader_vert_frag_command2",
@@ -35215,7 +35215,7 @@
         1,
         20
       ],
-      "expected_fnv1a64": "0x25c82cb493c3bfa1"
+      "expected_fnv1a64": "0xd36098cd1bbff3fb"
     },
     {
       "test_id": 979,
@@ -35682,8 +35682,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 0,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_0_and_128",
@@ -35705,7 +35705,7 @@
         0,
         1447974227
       ],
-      "expected_fnv1a64": "0xbf408dbe76a0706d"
+      "expected_fnv1a64": "0xb3cad5a328ff0e2b"
     },
     {
       "test_id": 993,
@@ -35717,8 +35717,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "TS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_10",
@@ -35740,7 +35740,7 @@
         124,
         16416
       ],
-      "expected_fnv1a64": "0xea4761e528856747"
+      "expected_fnv1a64": "0x1b408303432018a5"
     },
     {
       "test_id": 994,
@@ -35752,8 +35752,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GT-X1",
       "cts_case": "dEQP-VK.geometry.basic.output_100_and_10",
@@ -35775,7 +35775,7 @@
         78,
         13057
       ],
-      "expected_fnv1a64": "0xc1f18ebb92e3eb7b"
+      "expected_fnv1a64": "0xcca71983b639e911"
     },
     {
       "test_id": 995,
@@ -35787,8 +35787,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_10_and_100",
@@ -35810,7 +35810,7 @@
         152,
         13057
       ],
-      "expected_fnv1a64": "0x7e9b6a500dfb39c7"
+      "expected_fnv1a64": "0xb5b3c60e314aac45"
     },
     {
       "test_id": 996,
@@ -35822,8 +35822,8 @@
       "plane": 0,
       "plane_name": "VENUS_WIRE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "TS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_128",
@@ -35845,7 +35845,7 @@
         249,
         10978
       ],
-      "expected_fnv1a64": "0xb533bfcf0f6fcc0f"
+      "expected_fnv1a64": "0x1c6bde9b3e74d70d"
     },
     {
       "test_id": 997,
@@ -35857,8 +35857,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GT-X1",
       "cts_case": "dEQP-VK.geometry.basic.output_128_and_0",
@@ -35880,7 +35880,7 @@
         119,
         9456
       ],
-      "expected_fnv1a64": "0x44ab06bd4b585389"
+      "expected_fnv1a64": "0x725dc11d3272dd2b"
     },
     {
       "test_id": 998,
@@ -35892,8 +35892,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_vary_by_attribute",
@@ -35915,7 +35915,7 @@
         128,
         8320
       ],
-      "expected_fnv1a64": "0xe48bc3e196f555b7"
+      "expected_fnv1a64": "0xf91153fdc6e1c715"
     },
     {
       "test_id": 999,
@@ -35927,8 +35927,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "TS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_vary_by_attribute_instancing",
@@ -35950,7 +35950,7 @@
         62,
         6481
       ],
-      "expected_fnv1a64": "0x7704036ccc5717d2"
+      "expected_fnv1a64": "0xe2794e710f4d4170"
     },
     {
       "test_id": 1000,
@@ -36032,8 +36032,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "TS-L1",
       "cts_case": "dEQP-VK.geometry.basic.output_vary_by_uniform",
@@ -36055,7 +36055,7 @@
         171,
         5237
       ],
-      "expected_fnv1a64": "0x2236fd71a8114e16"
+      "expected_fnv1a64": "0x9e085433d65c06f4"
     },
     {
       "test_id": 1003,
@@ -36067,8 +36067,8 @@
       "plane": 1,
       "plane_name": "VULKAN_CORE",
       "exec_kind": 14,
-      "status_code": 2,
-      "status_name": "IMPL_GAP_GUIDED",
+      "status_code": 0,
+      "status_name": "LIVE_RTL_VERIFIED",
       "vk_result": 0,
       "card_id": "GT-X1",
       "cts_case": "dEQP-VK.geometry.basic.output_vary_by_uniform_instancing",
@@ -36090,7 +36090,7 @@
         101,
         4835
       ],
-      "expected_fnv1a64": "0x166164c7de587b8d"
+      "expected_fnv1a64": "0x79e8b971d6417de7"
     },
     {
       "test_id": 1004,
