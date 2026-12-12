@@ -134,7 +134,7 @@ import hpdcache_pkg::*;
             axi_aw_o.burst                  = axi_pkg::BURST_INCR,
             axi_aw_o.lock                   = lock,
             axi_aw_o.cache                  = cache,
-            axi_aw_o.prot                   = '0,
+            axi_aw_o.prot                   = req_i.mem_req_prot,
             axi_aw_o.qos                    = '0,
             axi_aw_o.region                 = '0,
             axi_aw_o.atop                   = atop,

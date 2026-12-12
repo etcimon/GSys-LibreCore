@@ -441,6 +441,11 @@ static const char *verilog_plusargs[] = {
     // +rsdbg (core/g6lc_core.sv gen_rsdbg_hpd, G6LC_STORAMIC_CKPT): ckpt
     // release/resync FSM watcher. Same allowlist rule as above.
     "rsdbg",
+    // C2 interconnect scoreboard transaction trace/report
+    // (verif/tb/storamic/g6lc_storamic_c2_monitor.sv, $test$plusargs): needed
+    // to observe refused checkpoint-control reads on the storamic slave port.
+    "c2_trace",
+    "storamic_c2_report",
     nullptr};
 
 // +mem_poke entries, applied inside the sim loop once main_time reaches cycle.

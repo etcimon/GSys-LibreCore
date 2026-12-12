@@ -634,14 +634,65 @@ module g6lc_hart import g6lc_core_pkg::*; #(
   always_ff @(posedge clk_uncore_i) begin : axiprobe_dump
     if (rst_ni) begin
       if (noc_req_o.ar_valid && noc_resp_i.ar_ready) begin
-        $fdisplay(axip_fd, "A %0d %h %h %h %h", $time,
+        $fdisplay(axip_fd, "A %0d %h %h %h %h p%h c%h", $time,
                   noc_req_o.ar.addr, noc_req_o.ar.id, noc_req_o.ar.len,
-                  noc_req_o.ar.size);
+                  noc_req_o.ar.size, noc_req_o.ar.prot, noc_req_o.ar.cache);
+      end
+      if (noc_req_o.aw_valid && noc_resp_i.aw_ready) begin
+        $fdisplay(axip_fd, "W %0d %h %h %h %h %h p%h c%h", $time,
+                  noc_req_o.aw.addr, noc_req_o.aw.id, noc_req_o.aw.len,
+                  noc_req_o.aw.size, noc_req_o.aw.burst, noc_req_o.aw.prot,
+                  noc_req_o.aw.cache);
+      end
+      if (noc_req_o.w_valid && noc_resp_i.w_ready) begin
+        $fdisplay(axip_fd, "D %0d %h %h", $time,
+                  noc_req_o.w.data, noc_req_o.w.strb);
+      end
+      if (noc_resp_i.b_valid && noc_req_o.b_ready) begin
+        $fdisplay(axip_fd, "B %0d %h %h", $time,
+                  noc_resp_i.b.id, noc_resp_i.b.resp);
       end
       if (noc_resp_i.r_valid && noc_req_o.r_ready) begin
         $fdisplay(axip_fd, "R %0d %h %h %h", $time,
                   noc_resp_i.r.id, noc_resp_i.r.data, noc_resp_i.r.last);
       end
+    end
+  end
+  // Stuck-valid detection: the standard probe only prints completed
+  // handshakes, so a transaction held valid-but-never-accepted is invisible.
+  // Hyp8 ckpt SAVE-stall investigation: discriminates "never generated
+  // inside the core" from "presented at the boundary but never accepted".
+  //pragma translate_off
+  logic [15:0] awstuck_q, arstuck_q, wstuck_q;
+  initial begin
+    awstuck_q = '0; arstuck_q = '0; wstuck_q = '0;
+  end
+  always_ff @(posedge clk_uncore_i) begin : axiprobe_stuck
+    if (!rst_ni) begin
+      awstuck_q <= '0; arstuck_q <= '0; wstuck_q <= '0;
+    end else begin
+      if (noc_req_o.aw_valid && !noc_resp_i.aw_ready) begin
+        awstuck_q <= awstuck_q + 1'b1;
+        if (awstuck_q[12] && awstuck_q[9:0] == 10'h0)
+          $fdisplay(axip_fd, "AWSTUCK %0d %h id=%h len=%h sz=%h b=%h p=%h c=%h", $time,
+                    noc_req_o.aw.addr, noc_req_o.aw.id, noc_req_o.aw.len,
+                    noc_req_o.aw.size, noc_req_o.aw.burst, noc_req_o.aw.prot,
+                    noc_req_o.aw.cache);
+      end else awstuck_q <= '0;
+      if (noc_req_o.ar_valid && !noc_resp_i.ar_ready) begin
+        arstuck_q <= arstuck_q + 1'b1;
+        if (arstuck_q[12] && arstuck_q[9:0] == 10'h0)
+          $fdisplay(axip_fd, "ARSTUCK %0d %h id=%h len=%h sz=%h b=%h p=%h c=%h", $time,
+                    noc_req_o.ar.addr, noc_req_o.ar.id, noc_req_o.ar.len,
+                    noc_req_o.ar.size, noc_req_o.ar.burst, noc_req_o.ar.prot,
+                    noc_req_o.ar.cache);
+      end else arstuck_q <= '0;
+      if (noc_req_o.w_valid && !noc_resp_i.w_ready) begin
+        wstuck_q <= wstuck_q + 1'b1;
+        if (wstuck_q[12] && wstuck_q[9:0] == 10'h0)
+          $fdisplay(axip_fd, "WSTUCK %0d %h strb=%h last=%b", $time,
+                    noc_req_o.w.data, noc_req_o.w.strb, noc_req_o.w.last);
+      end else wstuck_q <= '0;
     end
   end
   //pragma translate_on

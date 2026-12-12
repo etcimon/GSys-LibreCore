@@ -148,6 +148,10 @@ module g6lc_hpdcache_if_adapter
       assign hpdcache_req_live.pma.uncacheable = 1'b0;
       assign hpdcache_req_live.pma.io = 1'b0;
       assign hpdcache_req_live.pma.wr_policy_hint = hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO;
+      // Embedded pma.prot is unused on the normal path (phys_indexed=0 takes
+      // core_req_pma_i) but keeps rtab-replayed requests authorized.
+      assign hpdcache_req_live.pma.prot = G6LCCfg.StoramicCheckpointEn
+          ? g6lc_req_i.data_prot : 3'b000;
 
       // T19 (defect 2): a withdrawn request is held until it is granted, then
       // aborted. The HPDcache CRI is valid/ready with the rule that a source
@@ -208,6 +212,8 @@ module g6lc_hpdcache_if_adapter
       assign hpdcache_req_pma_o.uncacheable = hpdcache_req_is_uncacheable;
       assign hpdcache_req_pma_o.io = 1'b0;
       assign hpdcache_req_pma_o.wr_policy_hint = hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO;
+      assign hpdcache_req_pma_o.prot = G6LCCfg.StoramicCheckpointEn
+          ? g6lc_req_i.data_prot : 3'b000;
 
       //    Response forwarding
       assign g6lc_req_o.data_rvalid = hpdcache_rsp_valid_i;
@@ -427,7 +433,8 @@ module g6lc_hpdcache_if_adapter
                                || (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_LR)
                                || (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_SC),
                   io: 1'b0,
-                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO
+                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO,
+                  prot: 3'b000
               }
           };
 
@@ -453,7 +460,9 @@ module g6lc_hpdcache_if_adapter
               pma: '{
                   uncacheable: hpdcache_req_is_uncacheable,
                   io: 1'b0,
-                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO
+                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO,
+                  prot: G6LCCfg.StoramicCheckpointEn ? g6lc_req_i.data_prot
+                                                   : 3'b000
               }
           };
 
@@ -476,7 +485,8 @@ module g6lc_hpdcache_if_adapter
               pma: '{
                   uncacheable: 1'b0,
                   io: 1'b0,
-                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO
+                  wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO,
+                  prot: 3'b000
               }
           };
 
@@ -763,6 +773,7 @@ module g6lc_hpdcache_if_adapter
       assign hpdcache_req_pma_o.uncacheable = 1'b0;
       assign hpdcache_req_pma_o.io = 1'b0;
       assign hpdcache_req_pma_o.wr_policy_hint = hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO;
+      assign hpdcache_req_pma_o.prot = 3'b000;
       //  }}}
 
       //  Response forwarding

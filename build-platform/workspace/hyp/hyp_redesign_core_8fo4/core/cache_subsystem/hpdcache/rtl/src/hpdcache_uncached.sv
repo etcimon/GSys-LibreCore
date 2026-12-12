@@ -64,6 +64,7 @@ import hpdcache_pkg::*;
     input  logic                  req_need_rsp_i,
     input  hpdcache_way_vector_t  req_hit_way_i,
     input  hpdcache_req_data_t    req_old_data_i,
+    input  logic [2:0]            req_prot_i,
     //  }}}
 
     //  Write buffer interface
@@ -218,6 +219,7 @@ import hpdcache_pkg::*;
     hpdcache_req_tid_t    req_tid_q;
     logic                 req_need_rsp_q;
     hpdcache_way_vector_t req_hit_way_q;
+    logic [2:0]           req_prot_q;
     logic                 req_hit;
     hpdcache_req_data_t   req_old_data_q;
 
@@ -747,6 +749,7 @@ import hpdcache_pkg::*;
         mem_req_read_o.mem_req_cacheable = 1'b0;
         mem_req_read_o.mem_req_command   = HPDCACHE_MEM_READ;
         mem_req_read_o.mem_req_atomic    = HPDCACHE_MEM_ATOMIC_ADD;
+        mem_req_read_o.mem_req_prot      = req_prot_q;
 
         unique case (1'b1)
             req_op_q.is_ld: begin
@@ -778,6 +781,7 @@ import hpdcache_pkg::*;
         mem_req_write_o.mem_req_size      = req_size_q;
         mem_req_write_o.mem_req_id        = mem_write_id_i;
         mem_req_write_o.mem_req_cacheable = 1'b0;
+        mem_req_write_o.mem_req_prot      = req_prot_q;
         unique case (1'b1)
             req_op_q.is_amo_sc: begin
                 mem_req_write_o.mem_req_command = HPDCACHE_MEM_ATOMIC;
@@ -988,6 +992,7 @@ import hpdcache_pkg::*;
             req_need_rsp_q <= 1'b0;
             req_hit_way_q <= '0;
             req_old_data_q <= '0;
+            req_prot_q <= 3'b000;
             cas_store_q <= 1'b0;
         end else begin
             // req_* capture is gated on the request handshake, but cas_store_q
@@ -1002,6 +1007,7 @@ import hpdcache_pkg::*;
                 req_need_rsp_q <= req_need_rsp_i;
                 req_hit_way_q <= req_hit_way_i;
                 req_old_data_q <= req_old_data_i;
+                req_prot_q <= req_prot_i;
             end
             cas_store_q <= cas_store_d;
         end
@@ -1066,6 +1072,50 @@ import hpdcache_pkg::*;
         end
     end
 //  }}}
+
+//  Sim-only UC stuck probe (hyp8 ckpt SAVE-stall investigation). Logs FSM
+//  transitions and, when the FSM stays out of UC_IDLE for >4096 cycles, the
+//  memory handshake state so the probe can distinguish "request never
+//  generated" from "valid held but never accepted" from "response missing".
+//pragma translate_off
+    hpdcache_uc_fsm_t ucp_rev_q;
+    logic [15:0]      ucp_stuck_q;
+    initial begin
+        ucp_rev_q = UC_IDLE;
+        ucp_stuck_q = '0;
+    end
+    always_ff @(posedge clk_i) begin : ucprobe
+        if (!rst_ni) begin
+            ucp_rev_q  <= UC_IDLE;
+            ucp_stuck_q <= '0;
+        end else begin
+            if (uc_fsm_q != ucp_rev_q) begin
+                $display("[ucp] t=%0t %m st=%0d->%0d addr=%h ld=%b st=%b wr_v=%b wr_r=%b wd_v=%b wd_r=%b bw_v=%b rd_v=%b rd_r=%b crsp_v=%b crsp_r=%b",
+                         $time, ucp_rev_q, uc_fsm_q, req_addr_q, req_op_q.is_ld,
+                         req_op_q.is_st, mem_req_write_valid_o, mem_req_write_ready_i,
+                         mem_req_write_data_valid_o, mem_req_write_data_ready_i,
+                         mem_resp_write_valid_i, mem_req_read_valid_o,
+                         mem_req_read_ready_i, core_rsp_valid_o, core_rsp_ready_i);
+                ucp_rev_q <= uc_fsm_q;
+            end
+            if (uc_fsm_q != UC_IDLE) begin
+                ucp_stuck_q <= ucp_stuck_q + 1'b1;
+                if (ucp_stuck_q[12] && ucp_stuck_q[9:0] == 10'h0) begin
+                    $display("[ucp-stuck] t=%0t %m st=%0d addr=%h ld=%b st=%b needrsp=%b wr_v=%b wr_r=%b wd_v=%b wd_r=%b bw_v=%b rd_v=%b rd_r=%b rr_v=%b crsp_v=%b crsp_r=%b prot=%b",
+                             $time, uc_fsm_q, req_addr_q, req_op_q.is_ld,
+                             req_op_q.is_st, req_need_rsp_q, mem_req_write_valid_o,
+                             mem_req_write_ready_i, mem_req_write_data_valid_o,
+                             mem_req_write_data_ready_i, mem_resp_write_valid_i,
+                             mem_req_read_valid_o, mem_req_read_ready_i,
+                             mem_resp_read_valid_i, core_rsp_valid_o, core_rsp_ready_i,
+                             req_prot_q);
+                end
+            end else begin
+                ucp_stuck_q <= '0;
+            end
+        end
+    end
+//pragma translate_on
 
 //  Assertions
 //  {{{

@@ -88,6 +88,10 @@ package hpdcache_pkg;
 
         //  Write Policy Hint
         hpdcache_wr_policy_hint_t wr_policy_hint;
+
+        //  G6LC Storamic: AXI PROT captured at the core request boundary and
+        //  forwarded to the memory-side AXI channels (0 when unused).
+        logic [2:0] prot;
     } hpdcache_pma_t;
     //      }}}
 

@@ -146,6 +146,7 @@ import hpdcache_pkg::*;
     output wbuf_data_t            wbuf_write_data_o,
     output wbuf_be_t              wbuf_write_be_o,
     output logic                  wbuf_write_uncacheable_o,
+    output logic [2:0]            wbuf_write_prot_o,
     input  logic                  wbuf_read_hit_i,
     output logic                  wbuf_read_flush_hit_o,
     output hpdcache_req_addr_t    wbuf_rtab_addr_o,
@@ -172,6 +173,7 @@ import hpdcache_pkg::*;
     output logic                  uc_req_need_rsp_o,
     output hpdcache_way_vector_t  uc_req_dir_hit_way_o,
     output hpdcache_req_data_t    uc_req_old_data_o,
+    output logic [2:0]            uc_req_prot_o,
     input  logic                  uc_wbuf_flush_all_i,
     input  logic                  uc_data_amo_write_i,
     input  logic                  uc_data_amo_write_enable_i,
@@ -541,6 +543,12 @@ import hpdcache_pkg::*;
         if (!HPDcacheCfg.u.wbEn) begin
             st1_req_pma.wr_policy_hint = HPDCACHE_WR_POLICY_WT;
         end
+        //  prot always comes from the stage-0 captured request: for
+        //  phys_indexed it is identical to st1_req_pma anyway, and for
+        //  normal requests core_req_pma_i is combinational on the live
+        //  requester interface which may already carry the next request
+        //  (or be held). The embedded pma.prot was sampled at accept time.
+        st1_req_pma.prot = st1_req_q.req.pma.prot;
     end
 
     //         In case of replay or physically-indexed cache, the tag and PMA come
@@ -1154,6 +1162,7 @@ import hpdcache_pkg::*;
     assign wbuf_write_addr_o = st1_req_addr;
     assign wbuf_write_data_o = st1_req.req.wdata;
     assign wbuf_write_be_o   = st1_req.req.be;
+    assign wbuf_write_prot_o = st1_req.req.pma.prot;
     assign wbuf_flush_all_o  = cmo_wbuf_flush_all_i | uc_wbuf_flush_all_i | wbuf_flush_i;
     //  }}}
 
@@ -1227,6 +1236,7 @@ import hpdcache_pkg::*;
     assign uc_req_need_rsp_o         = st1_req.req.need_rsp;
     assign uc_req_dir_hit_way_o      = st1_dir_hit_way;
     assign uc_req_old_data_o         = data_req_read_data;
+    assign uc_req_prot_o             = st1_req.req.pma.prot;
     assign uc_req_op_o.is_ld         = st1_req_is_load;
     assign uc_req_op_o.is_st         = st1_req_is_store;
     assign uc_req_op_o.is_amo_lr     = st1_req_is_amo_lr;

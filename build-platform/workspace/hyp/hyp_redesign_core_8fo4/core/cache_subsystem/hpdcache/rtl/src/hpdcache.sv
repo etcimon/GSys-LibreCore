@@ -233,6 +233,7 @@ import hpdcache_pkg::*;
     wbuf_data_t            wbuf_write_data;
     wbuf_be_t              wbuf_write_be;
     logic                  wbuf_write_uncacheable;
+    logic [2:0]            wbuf_write_prot;
     logic                  wbuf_read_hit;
     logic                  wbuf_read_flush_hit;
     hpdcache_req_addr_t    wbuf_rtab_addr;
@@ -255,6 +256,7 @@ import hpdcache_pkg::*;
     logic                  uc_req_need_rsp;
     hpdcache_way_vector_t  uc_req_dir_hit_way;
     hpdcache_req_data_t    uc_req_old_data;
+    logic [2:0]            uc_req_prot;
     logic                  uc_wbuf_flush_all;
     logic                  uc_data_amo_write;
     logic                  uc_data_amo_write_enable;
@@ -562,6 +564,7 @@ import hpdcache_pkg::*;
         .wbuf_write_data_o                  (wbuf_write_data),
         .wbuf_write_be_o                    (wbuf_write_be),
         .wbuf_write_uncacheable_o           (wbuf_write_uncacheable),
+        .wbuf_write_prot_o                  (wbuf_write_prot),
         .wbuf_read_hit_i                    (wbuf_read_hit),
         .wbuf_read_flush_hit_o              (wbuf_read_flush_hit),
         .wbuf_rtab_addr_o                   (wbuf_rtab_addr),
@@ -587,6 +590,7 @@ import hpdcache_pkg::*;
         .uc_req_need_rsp_o                  (uc_req_need_rsp),
         .uc_req_dir_hit_way_o               (uc_req_dir_hit_way),
         .uc_req_old_data_o                  (uc_req_old_data),
+        .uc_req_prot_o                      (uc_req_prot),
         .uc_wbuf_flush_all_i                (uc_wbuf_flush_all),
         .uc_data_amo_write_i                (uc_data_amo_write),
         .uc_data_amo_write_enable_i         (uc_data_amo_write_enable),
@@ -706,6 +710,7 @@ import hpdcache_pkg::*;
             .write_data_i                       (wbuf_write_data),
             .write_be_i                         (wbuf_write_be),
             .write_uc_i                         (wbuf_write_uncacheable),
+            .write_prot_i                       (wbuf_write_prot),
 
             .read_addr_i                        (wbuf_write_addr),
             .read_hit_o                         (wbuf_read_hit),
@@ -878,6 +883,7 @@ import hpdcache_pkg::*;
         .req_need_rsp_i                (uc_req_need_rsp),
         .req_hit_way_i                 (uc_req_dir_hit_way),
         .req_old_data_i                (uc_req_old_data),
+        .req_prot_i                    (uc_req_prot),
 
         .wbuf_flush_all_o              (uc_wbuf_flush_all),
 

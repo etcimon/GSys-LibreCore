@@ -155,6 +155,7 @@ module g6lc_hpdcache_subsystem_axi_arbiter
   assign icache_miss_req_wdata.mem_req_command = hpdcache_pkg::HPDCACHE_MEM_READ;
   assign icache_miss_req_wdata.mem_req_atomic = hpdcache_pkg::hpdcache_mem_atomic_e'(0);
   assign icache_miss_req_wdata.mem_req_cacheable = ~icache_miss_i.nc;
+  assign icache_miss_req_wdata.mem_req_prot = 3'b000;
 
 
   //    I$ response

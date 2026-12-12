@@ -1083,6 +1083,14 @@ assign irq_active = irq_i[smt_active_hart];
   logic flush_ctrl_if;
   logic flush_ctrl_id;
   logic flush_ctrl_ex;
+  // Registered view of flush_ctrl_id for the resync nopc guard: the comb
+  // flush_ctrl_id is driven by the controller's flush_id_comb, which the
+  // resync_squash_nopc leg itself asserts -- reading it combinationally
+  // closes a zero-delay loop (nopc -> flush_id -> !flush_ctrl_id -> nopc)
+  // that hangs Verilator's active region. The flop keeps the "no flush in
+  // progress" intent with a one-cycle-stale view, which is exact here
+  // because the FSM only evaluates the leg while parked in WAIT_HEAD.
+  logic flush_ctrl_id_q;
   logic flush_ctrl_bp;
   logic flush_tlb_ctrl_ex;
   logic flush_tlb_vvma_ctrl_ex;
@@ -4221,7 +4229,7 @@ assign irq_active = irq_i[smt_active_hart];
                               !commit_instr_id_commit[0].valid &&
                               smt_sb_empty &&
                               ((halt_csr_ctrl || smt_quiesce) ||
-                               (no_st_pending_commit && !flush_ctrl_id &&
+                               (no_st_pending_commit && !flush_ctrl_id_q &&
                                 ooo_drained_id));
   // The drained-backend leg (not halt_csr/quiesce) covers a core paused
   // before its first commit: nothing it fetched was ever committed, so the
@@ -4231,6 +4239,11 @@ assign irq_active = irq_i[smt_active_hart];
   // instead. The WFI/quiesce leg keeps the plain nopc resume-at-npc.
   assign resync_nopc_repc = resync_squash_nopc &&
                             !(halt_csr_ctrl || smt_quiesce);
+  // See flush_ctrl_id_q declaration: registered tap breaks the comb loop.
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) flush_ctrl_id_q <= 1'b0;
+    else        flush_ctrl_id_q <= flush_ctrl_id;
+  end
   // Armed on the WAIT_HEAD done cycle, held through RESYNC_DRAIN, released
   // as a single-cycle pulse once the FSM returns to IDLE.
   assign repc_pulse = repc_pend_q && !resync_held;
