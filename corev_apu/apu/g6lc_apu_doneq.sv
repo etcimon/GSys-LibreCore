@@ -26,28 +26,46 @@ module g6lc_apu_doneq #(
   localparam int unsigned W = $clog2(Depth);
   pl_t            q_q [Depth];
   logic [W-1:0]   head_q, tail_q;
-  logic [W-1:0]   n0, n1, n2;
+  logic [W-1:0]   off1, off2, off3, tail1, tail2, tail3;
+  logic [2:0]     pn_w;
 
-  assign n0       = W'(push_i[0]);
-  assign n1       = W'(push_i[1]);
-  assign n2       = W'(push_i[2]);
-  assign push_n_o = 3'(push_i[0]) + 3'(push_i[1]) + 3'(push_i[2]) +
-                    3'(push_i[3]);
+  // Flat 16-entry LUT popcount + parallel write-slot offsets (<= 6 FO4)
+  always_comb begin
+    unique case (push_i)
+      4'b0000: pn_w = 3'd0;
+      4'b0001, 4'b0010, 4'b0100, 4'b1000: pn_w = 3'd1;
+      4'b0011, 4'b0101, 4'b0110, 4'b1001, 4'b1010, 4'b1100: pn_w = 3'd2;
+      4'b0111, 4'b1011, 4'b1101, 4'b1110: pn_w = 3'd3;
+      default: pn_w = 3'd4;
+    endcase
+    off1  = {{(W-1){1'b0}}, push_i[0]};
+    off2  = W'({1'b0, push_i[0]} + {1'b0, push_i[1]});
+    off3  = W'({1'b0, push_i[0]} + {1'b0, push_i[1]} + {1'b0, push_i[2]});
+    tail1 = tail_q + off1;
+    tail2 = tail_q + off2;
+    tail3 = tail_q + off3;
+  end
+
+  assign push_n_o = pn_w;
   assign pop_o    = head_q != tail_q;
   assign pl_o     = q_q[head_q];
 
+  // H-PT1: separate pointer domain from payload array writes
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       head_q <= '0;
       tail_q <= '0;
     end else begin
-      if (push_i[0]) q_q[tail_q]                <= pl_i[0];
-      if (push_i[1]) q_q[tail_q + n0]           <= pl_i[1];
-      if (push_i[2]) q_q[tail_q + n0 + n1]      <= pl_i[2];
-      if (push_i[3]) q_q[tail_q + n0 + n1 + n2] <= pl_i[3];
-      tail_q <= tail_q + W'(push_n_o);
+      tail_q <= tail_q + W'(pn_w);
       head_q <= head_q + W'(pop_o);
     end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (push_i[0]) q_q[tail_q] <= pl_i[0];
+    if (push_i[1]) q_q[tail1]  <= pl_i[1];
+    if (push_i[2]) q_q[tail2]  <= pl_i[2];
+    if (push_i[3]) q_q[tail3]  <= pl_i[3];
   end
 
   // pragma translate_off

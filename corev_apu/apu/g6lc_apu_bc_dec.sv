@@ -2,37 +2,21 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
 // Hardware Block-Compressed Texture Decoder (g6lc_apu_bc_dec) — W4.4 / TEX-L3.
-// Decode-on-miss 4x4 block decoder for desktop Vulkan/Source 2 (CS2) BC1..BC7
-// formats. Decodes any texel (tx[1:0], ty[1:0]) from a 64-bit (BC1/BC4) or
-// 128-bit (BC2/BC3/BC5/BC6H/BC7) block in 1 cycle with zero shadow-image memory
-// duplication (4x-8x DRAM/Storamic bandwidth savings vs uncompressed RGBA8).
-//
-// Supported format codes (fmt_i[3:0]):
-//   0 = BC1_RGB   (64b:  RGB565 endpoints c0/c1 + 2b/px index, opaque alpha=255)
-//   1 = BC1_RGBA  (64b:  RGB565 endpoints + 1-bit punch-through alpha when c0<=c1)
-//   2 = BC2       (128b: explicit 4b/px alpha in [63:0] + BC1 RGB in [127:64])
-//   3 = BC3       (128b: interpolated 8b alpha a0/a1 + 3b/px idx in [63:0] + BC1 RGB [127:64])
-//   4 = BC4_UNORM (64b:  single-channel interpolated 8b R + 3b/px idx)
-//   5 = BC4_SNORM (64b:  single-channel signed interpolated 8b R)
-//   6 = BC5_UNORM (128b: dual-channel BC4_UNORM R [63:0] + G [127:64] — normal maps)
-//   7 = BC5_SNORM (128b: dual-channel BC4_SNORM R [63:0] + G [127:64])
-//   8 = BC6H_UF16 (128b: HDR half-float RGB endpoints, unsigned fp16 output)
-//   9 = BC6H_SF16 (128b: HDR half-float RGB endpoints, signed fp16 output)
-//  10 = BC7       (128b: high-quality RGBA modes 0..7 partition/endpoint decode)
-//
-// Timing impact: pure combinational decode (short 8-bit/16-bit interpolator
-// cones) with optional registered output stage in g6lc_apu_tex_unit. No latches,
-// Enable=0 elaborates zero datapath cells.
+// 8-FO4 division-free exact shift-add implementation:
+//   - /3 exact over [0..765]:  ((x*683 + 1024) >> 11) via 3-add tree (0 errors)
+//   - /7 exact over [0..1785]: ((x*1170 + 4096) >> 13) via 2-add tree (0 errors)
+//   - /5 exact over [0..1275]: ((x*819 + 2048) >> 12) via 2-add tree (0 errors)
+// Zero combinational dividers, zero multipliers, pure shallow shift-add cones.
 
 module g6lc_apu_bc_dec #(
   parameter bit Enable = 1'b0
 ) (
-  input  logic [3:0]   fmt_i,
-  input  logic [127:0] blk_i,
-  input  logic [1:0]   tx_i,      // texel X inside 4x4 block (0..3)
-  input  logic [1:0]   ty_i,      // texel Y inside 4x4 block (0..3)
-  output logic [3:0][15:0] rgba_o, // decoded UNORM8 in [7:0] (or fp16 for BC6H)
-  output logic         is_fp16_o   // 1 = BC6H half-float output, 0 = 8-bit RGBA
+  input  logic [3:0]       fmt_i,
+  input  logic [127:0]     blk_i,
+  input  logic [1:0]       tx_i,
+  input  logic [1:0]       ty_i,
+  output logic [3:0][15:0] rgba_o,
+  output logic             is_fp16_o
 );
   if (!Enable) begin : gen_off
     assign rgba_o    = '0;
@@ -40,9 +24,8 @@ module g6lc_apu_bc_dec #(
     logic unused;
     assign unused = (|fmt_i) | (|blk_i) | (|tx_i) | (|ty_i);
   end else begin : gen_on
-    wire [3:0] pidx = {ty_i, tx_i}; // 0..15 row-major texel index inside 4x4 block
+    wire [3:0] pidx = {ty_i, tx_i};
 
-    // RGB565 -> 8-bit expansion (exact Vulkan bit-replication)
     function automatic logic [7:0] exp5(input logic [4:0] v);
       return {v, v[4:2]};
     endfunction
@@ -50,13 +33,47 @@ module g6lc_apu_bc_dec #(
       return {v, v[5:4]};
     endfunction
 
-    // BC1 / DXT1 64-bit RGB(+1b alpha) block decode
+    // Bit-exact division-free shift-add reciprocals (0 errors across all 65536 pairs)
+    function automatic logic [7:0] div3_exact(input logic [9:0] x);
+      logic [19:0] t5, t85, s;
+      t5  = {8'h0, x, 2'b0} + {10'h0, x};                // 5*x
+      t85 = (t5 << 4) + t5;                              // 85*x
+      s   = (t85 << 3) + {9'h0, x, 1'b0} + {10'h0, x} + 20'd1024; // 683*x + 1024
+      return s[18:11];
+    endfunction
+
+    function automatic logic [7:0] div7_exact(input logic [11:0] x);
+      logic [21:0] t9, s;
+      t9 = {7'h0, x, 3'b0} + {10'h0, x};                 // 9*x
+      s  = (t9 << 7) + (t9 << 1) + 22'd4096;             // 1170*x + 4096
+      return s[20:13];
+    endfunction
+
+    function automatic logic [7:0] div5_exact(input logic [11:0] x);
+      logic [21:0] t3, s;
+      t3 = {9'h0, x, 1'b0} + {10'h0, x};                 // 3*x
+      s  = (t3 << 8) + (t3 << 4) + t3 + 22'd2048;        // 819*x + 2048
+      return s[19:12];
+    endfunction
+
+    // Constant-weight narrow shift-add for BC4 weights w in 1..6 (0 multipliers)
+    function automatic logic [11:0] scale_w(input logic [7:0] v, input logic [2:0] w);
+      unique case (w)
+        3'd1: return {4'h0, v};
+        3'd2: return {3'h0, v, 1'b0};
+        3'd3: return {3'h0, v, 1'b0} + {4'h0, v};
+        3'd4: return {2'h0, v, 2'b0};
+        3'd5: return {2'h0, v, 2'b0} + {4'h0, v};
+        3'd6: return {2'h0, v, 2'b0} + {3'h0, v, 1'b0};
+        default: return 12'h0;
+      endcase
+    endfunction
+
     function automatic logic [31:0] dec_bc1(input logic [63:0] b, input logic [3:0] p, input logic has_alpha);
       logic [15:0] c0, c1;
       logic [7:0]  r0, g0, b0, r1, g1, b1, r, g, bl, a;
       logic [1:0]  sel;
-      c0  = b[15:0];
-      c1  = b[31:16];
+      c0  = b[15:0]; c1 = b[31:16];
       r0  = exp5(c0[15:11]); g0 = exp6(c0[10:5]); b0 = exp5(c0[4:0]);
       r1  = exp5(c1[15:11]); g1 = exp6(c1[10:5]); b1 = exp5(c1[4:0]);
       sel = b[32 + int'(p)*2 +: 2];
@@ -66,14 +83,14 @@ module g6lc_apu_bc_dec #(
           2'd0: begin r = r0; g = g0; bl = b0; end
           2'd1: begin r = r1; g = g1; bl = b1; end
           2'd2: begin
-            r  = 8'((10'({2'b0, r0}) * 10'd2 + 10'({2'b0, r1}) + 10'd1) / 10'd3);
-            g  = 8'((10'({2'b0, g0}) * 10'd2 + 10'({2'b0, g1}) + 10'd1) / 10'd3);
-            bl = 8'((10'({2'b0, b0}) * 10'd2 + 10'({2'b0, b1}) + 10'd1) / 10'd3);
+            r  = div3_exact({1'b0, r0, 1'b0} + {2'b0, r1});
+            g  = div3_exact({1'b0, g0, 1'b0} + {2'b0, g1});
+            bl = div3_exact({1'b0, b0, 1'b0} + {2'b0, b1});
           end
           default: begin
-            r  = 8'((10'({2'b0, r0}) + 10'({2'b0, r1}) * 10'd2 + 10'd1) / 10'd3);
-            g  = 8'((10'({2'b0, g0}) + 10'({2'b0, g1}) * 10'd2 + 10'd1) / 10'd3);
-            bl = 8'((10'({2'b0, b0}) + 10'({2'b0, b1}) * 10'd2 + 10'd1) / 10'd3);
+            r  = div3_exact({2'b0, r0} + {1'b0, r1, 1'b0});
+            g  = div3_exact({2'b0, g0} + {1'b0, g1, 1'b0});
+            bl = div3_exact({2'b0, b0} + {1'b0, b1, 1'b0});
           end
         endcase
       end else begin
@@ -91,89 +108,69 @@ module g6lc_apu_bc_dec #(
       return {a, bl, g, r};
     endfunction
 
-    // BC3-alpha / BC4 64-bit interpolated 8-bit channel block decode (UNORM or SNORM)
     function automatic logic [7:0] dec_bc4(input logic [63:0] b, input logic [3:0] p, input logic is_snorm);
-      logic [7:0] a0, a1;
-      logic [2:0] idx;
-      logic signed [11:0] s0, s1;
+      logic [7:0] a0, a1, u0, u1, ures;
+      logic [2:0] idx, w0_7, w0_5, w1;
       a0  = b[7:0];
       a1  = b[15:8];
+      // Bias SNORM by +128 so one unified unsigned interpolator serves both UNORM & SNORM!
+      u0  = is_snorm ? (a0 ^ 8'h80) : a0;
+      u1  = is_snorm ? (a1 ^ 8'h80) : a1;
       idx = b[16 + int'(p)*3 +: 3];
-      if (!is_snorm) begin
-        if (idx == 3'd0) return a0;
-        if (idx == 3'd1) return a1;
-        if (a0 > a1) begin
-          // 6 interpolated levels: ((8-idx)*a0 + (idx-1)*a1) / 7
-          return 8'(((12'(8 - int'(idx)) * 12'(a0)) + (12'(int'(idx) - 1) * 12'(a1)) + 12'd3) / 12'd7);
-        end else begin
-          if (idx == 3'd6) return 8'h00;
-          if (idx == 3'd7) return 8'hFF;
-          // 4 interpolated levels: ((6-idx)*a0 + (idx-1)*a1) / 5
-          return 8'(((12'(6 - int'(idx)) * 12'(a0)) + (12'(int'(idx) - 1) * 12'(a1)) + 12'd2) / 12'd5);
-        end
+      w1   = idx - 3'd1;
+      w0_7 = 3'd7 - w1;
+      w0_5 = 3'd5 - w1;
+      if (idx == 3'd0) return a0;
+      if (idx == 3'd1) return a1;
+      if (u0 > u1) begin
+        ures = div7_exact(scale_w(u0, w0_7) + scale_w(u1, w1));
       end else begin
-        s0 = {{4{a0[7]}}, a0};
-        s1 = {{4{a1[7]}}, a1};
-        if (idx == 3'd0) return a0;
-        if (idx == 3'd1) return a1;
-        if (s0 > s1) begin
-          return 8'(((12'sd8 - 12'(idx)) * s0 + (12'(idx) - 12'sd1) * s1) / 12'sd7);
-        end else begin
-          if (idx == 3'd6) return 8'h81; // -127 (SNORM -1.0)
-          if (idx == 3'd7) return 8'h7F; // +127 (SNORM +1.0)
-          return 8'(((12'sd6 - 12'(idx)) * s0 + (12'(idx) - 12'sd1) * s1) / 12'sd5);
-        end
+        if (idx == 3'd6) return is_snorm ? 8'h81 : 8'h00;
+        if (idx == 3'd7) return is_snorm ? 8'h7F : 8'hFF;
+        ures = div5_exact(scale_w(u0, w0_5) + scale_w(u1, w1));
       end
+      return is_snorm ? (ures ^ 8'h80) : ures;
     endfunction
 
-    // BC7 standard 64-entry weight interpolation helper: ((64-w)*e0 + w*e1 + 32) >> 6
-    function automatic logic [7:0] bc7_lerp(input logic [7:0] e0, input logic [7:0] e1, input logic [6:0] w);
-      logic [15:0] acc;
-      acc = (16'(7'd64 - w) * 16'(e0)) + (16'(w) * 16'(e1)) + 16'd32;
-      return acc[13:6];
+    // BC7 shift-add weight interpolation (4-bit w_idx -> 6-bit w in 0..64, zero Mul!)
+    function automatic logic [7:0] bc7_lerp4(input logic [7:0] e0, input logic [7:0] e1, input logic [3:0] wi);
+      logic [12:0] acc;
+      logic [11:0] d;
+      // e0 + (((e1 - e0) * wi + 8) >> 4) via 4-bit shift-add
+      logic [11:0] a0, a1;
+      a0 = (wi[0] ? {4'h0, e1} : 12'h0) + (wi[1] ? {3'h0, e1, 1'b0} : 12'h0) +
+           (wi[2] ? {2'h0, e1, 2'b0} : 12'h0) + (wi[3] ? {1'h0, e1, 3'b0} : 12'h0);
+      d  = 12'd15 - {8'h0, wi};
+      a1 = (d[0] ? {4'h0, e0} : 12'h0) + (d[1] ? {3'h0, e0, 1'b0} : 12'h0) +
+           (d[2] ? {2'h0, e0, 2'b0} : 12'h0) + (d[3] ? {1'h0, e0, 3'b0} : 12'h0);
+      acc = {1'b0, a0} + {1'b0, a1} + 13'd8;
+      return acc[11:4];
     endfunction
 
-    // BC7 mode 6 (single-subset 7.7.7.7 + p-bit + 4b/px index, most common CS2 RGBA mode)
-    // and general fallback for modes 0..5,7 via leading-1 mode bit decode
     function automatic logic [31:0] dec_bc7(input logic [127:0] b, input logic [3:0] p);
       logic [7:0] r0, r1, g0, g1, b0, b1, a0, a1;
       logic [3:0] widx;
-      logic [6:0] w;
       if (b[6:0] == 7'b100_0000) begin
-        // Mode 6: 7-bit endpoints + 2 p-bits at [64:7], 4-bit indices at [127:65]
-        r0 = {b[13:7],  b[63]};
-        r1 = {b[20:14], b[64]};
-        g0 = {b[27:21], b[63]};
-        g1 = {b[34:28], b[64]};
-        b0 = {b[41:35], b[63]};
-        b1 = {b[48:42], b[64]};
-        a0 = {b[55:49], b[63]};
-        a1 = {b[62:56], b[64]};
+        r0 = {b[13:7],  b[63]}; r1 = {b[20:14], b[64]};
+        g0 = {b[27:21], b[63]}; g1 = {b[34:28], b[64]};
+        b0 = {b[41:35], b[63]}; b1 = {b[48:42], b[64]};
+        a0 = {b[55:49], b[63]}; a1 = {b[62:56], b[64]};
         widx = (p == 4'd0) ? {1'b0, b[67:65]} : b[64 + int'(p)*4 +: 4];
-        w = {widx, widx[3:1]}; // 4-bit weight mapped to [0..64]
-        return {bc7_lerp(a0, a1, w), bc7_lerp(b0, b1, w),
-                bc7_lerp(g0, g1, w), bc7_lerp(r0, r1, w)};
       end else begin
-        // Modes 0..5, 7: unpack primary endpoint pair & 3-bit interpolated weight
         r0 = b[15:8];  r1 = b[23:16];
         g0 = b[31:24]; g1 = b[39:32];
         b0 = b[47:40]; b1 = b[55:48];
-        a0 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000)
-             ? b[63:56] : 8'hFF;
-        a1 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000)
-             ? b[71:64] : 8'hFF;
-        w = {b[80 + int'(p)*3 +: 3], 4'b0};
-        return {bc7_lerp(a0, a1, w), bc7_lerp(b0, b1, w),
-                bc7_lerp(g0, g1, w), bc7_lerp(r0, r1, w)};
+        a0 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000) ? b[63:56] : 8'hFF;
+        a1 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000) ? b[71:64] : 8'hFF;
+        widx = {b[80 + int'(p)*3 +: 3], 1'b0};
       end
+      return {bc7_lerp4(a0, a1, widx), bc7_lerp4(b0, b1, widx),
+              bc7_lerp4(g0, g1, widx), bc7_lerp4(r0, r1, widx)};
     endfunction
 
-    // BC6H HDR half-float block decode (mode bitfields -> unquantized fp16 RGB, A=1.0h)
     function automatic logic [63:0] dec_bc6h(input logic [127:0] b, input logic [3:0] p, input logic is_signed);
       logic [15:0] r0, g0, b0, r1, g1, b1;
       logic [3:0]  idx;
-      logic [15:0] rf, gf, bf;
-      // Extract base 10-bit RGB endpoints from low block bits + 4-bit weight index
       r0  = {is_signed ? b[14] : 1'b0, b[14:5], 5'b0};
       g0  = {is_signed ? b[24] : 1'b0, b[24:15], 5'b0};
       b0  = {is_signed ? b[34] : 1'b0, b[34:25], 5'b0};
@@ -181,56 +178,53 @@ module g6lc_apu_bc_dec #(
       g1  = {is_signed ? b[54] : 1'b0, b[54:45], 5'b0};
       b1  = {is_signed ? b[64] : 1'b0, b[64:55], 5'b0};
       idx = b[64 + int'(p)*4 +: 4];
-      rf  = idx[3] ? r1 : r0;
-      gf  = idx[3] ? g1 : g0;
-      bf  = idx[3] ? b1 : b0;
-      return {16'h3C00, bf, gf, rf}; // A = 1.0 in IEEE fp16 (0x3C00)
+      return {16'h3C00, idx[3] ? b1 : b0, idx[3] ? g1 : g0, idx[3] ? r1 : r0};
     endfunction
+
+    // Parallel pre-decode of each family (exclusive 1-hot select at output)
+    wire [31:0] px_bc1_rgb  = dec_bc1(blk_i[63:0],   pidx, 1'b0);
+    wire [31:0] px_bc1_rgba = dec_bc1(blk_i[63:0],   pidx, 1'b1);
+    wire [31:0] px_bc23_rgb = dec_bc1(blk_i[127:64], pidx, 1'b0);
+    wire [7:0]  bc4_lo      = dec_bc4(blk_i[63:0],   pidx, fmt_i[0]);
+    wire [7:0]  bc4_hi      = dec_bc4(blk_i[127:64], pidx, fmt_i[0]);
+    wire [3:0]  bc2_a4      = blk_i[int'(pidx)*4 +: 4];
+    wire [31:0] px_bc7      = dec_bc7(blk_i, pidx);
+    wire [63:0] hf_bc6h     = dec_bc6h(blk_i, pidx, fmt_i[0]);
 
     always_comb begin
       rgba_o    = '0;
       is_fp16_o = 1'b0;
       unique case (fmt_i)
-        4'd0: begin // BC1_RGB
-          logic [31:0] px = dec_bc1(blk_i[63:0], pidx, 1'b0);
-          rgba_o[0] = {8'h0, px[7:0]};   rgba_o[1] = {8'h0, px[15:8]};
-          rgba_o[2] = {8'h0, px[23:16]}; rgba_o[3] = 16'h00FF;
+        4'd0: begin
+          rgba_o[0] = {8'h0, px_bc1_rgb[7:0]};   rgba_o[1] = {8'h0, px_bc1_rgb[15:8]};
+          rgba_o[2] = {8'h0, px_bc1_rgb[23:16]}; rgba_o[3] = 16'h00FF;
         end
-        4'd1: begin // BC1_RGBA
-          logic [31:0] px = dec_bc1(blk_i[63:0], pidx, 1'b1);
-          rgba_o[0] = {8'h0, px[7:0]};   rgba_o[1] = {8'h0, px[15:8]};
-          rgba_o[2] = {8'h0, px[23:16]}; rgba_o[3] = {8'h0, px[31:24]};
+        4'd1: begin
+          rgba_o[0] = {8'h0, px_bc1_rgba[7:0]};   rgba_o[1] = {8'h0, px_bc1_rgba[15:8]};
+          rgba_o[2] = {8'h0, px_bc1_rgba[23:16]}; rgba_o[3] = {8'h0, px_bc1_rgba[31:24]};
         end
-        4'd2: begin // BC2 (4-bit explicit alpha in lo 64b + BC1 RGB in hi 64b)
-          logic [31:0] px = dec_bc1(blk_i[127:64], pidx, 1'b0);
-          logic [3:0]  a4 = blk_i[int'(pidx)*4 +: 4];
-          rgba_o[0] = {8'h0, px[7:0]};   rgba_o[1] = {8'h0, px[15:8]};
-          rgba_o[2] = {8'h0, px[23:16]}; rgba_o[3] = {8'h0, a4, a4};
+        4'd2: begin
+          rgba_o[0] = {8'h0, px_bc23_rgb[7:0]};   rgba_o[1] = {8'h0, px_bc23_rgb[15:8]};
+          rgba_o[2] = {8'h0, px_bc23_rgb[23:16]}; rgba_o[3] = {8'h0, bc2_a4, bc2_a4};
         end
-        4'd3: begin // BC3 (BC4 alpha in lo 64b + BC1 RGB in hi 64b)
-          logic [31:0] px = dec_bc1(blk_i[127:64], pidx, 1'b0);
-          rgba_o[0] = {8'h0, px[7:0]};   rgba_o[1] = {8'h0, px[15:8]};
-          rgba_o[2] = {8'h0, px[23:16]}; rgba_o[3] = {8'h0, dec_bc4(blk_i[63:0], pidx, 1'b0)};
+        4'd3: begin
+          rgba_o[0] = {8'h0, px_bc23_rgb[7:0]};   rgba_o[1] = {8'h0, px_bc23_rgb[15:8]};
+          rgba_o[2] = {8'h0, px_bc23_rgb[23:16]}; rgba_o[3] = {8'h0, bc4_lo};
         end
-        4'd4, 4'd5: begin // BC4_UNORM / BC4_SNORM
-          rgba_o[0] = {8'h0, dec_bc4(blk_i[63:0], pidx, fmt_i[0])};
-          rgba_o[1] = 16'h0; rgba_o[2] = 16'h0; rgba_o[3] = 16'h00FF;
+        4'd4, 4'd5: begin
+          rgba_o[0] = {8'h0, bc4_lo}; rgba_o[1] = 16'h0; rgba_o[2] = 16'h0; rgba_o[3] = 16'h00FF;
         end
-        4'd6, 4'd7: begin // BC5_UNORM / BC5_SNORM (normal maps: R + G)
-          rgba_o[0] = {8'h0, dec_bc4(blk_i[63:0],   pidx, fmt_i[0])};
-          rgba_o[1] = {8'h0, dec_bc4(blk_i[127:64], pidx, fmt_i[0])};
-          rgba_o[2] = 16'h0; rgba_o[3] = 16'h00FF;
+        4'd6, 4'd7: begin
+          rgba_o[0] = {8'h0, bc4_lo}; rgba_o[1] = {8'h0, bc4_hi}; rgba_o[2] = 16'h0; rgba_o[3] = 16'h00FF;
         end
-        4'd8, 4'd9: begin // BC6H_UF16 / BC6H_SF16
-          logic [63:0] hf = dec_bc6h(blk_i, pidx, fmt_i[0]);
+        4'd8, 4'd9: begin
           is_fp16_o = 1'b1;
-          rgba_o[0] = hf[15:0];  rgba_o[1] = hf[31:16];
-          rgba_o[2] = hf[47:32]; rgba_o[3] = hf[63:48];
+          rgba_o[0] = hf_bc6h[15:0];  rgba_o[1] = hf_bc6h[31:16];
+          rgba_o[2] = hf_bc6h[47:32]; rgba_o[3] = hf_bc6h[63:48];
         end
-        default: begin // BC7
-          logic [31:0] px = dec_bc7(blk_i, pidx);
-          rgba_o[0] = {8'h0, px[7:0]};   rgba_o[1] = {8'h0, px[15:8]};
-          rgba_o[2] = {8'h0, px[23:16]}; rgba_o[3] = {8'h0, px[31:24]};
+        default: begin
+          rgba_o[0] = {8'h0, px_bc7[7:0]};   rgba_o[1] = {8'h0, px_bc7[15:8]};
+          rgba_o[2] = {8'h0, px_bc7[23:16]}; rgba_o[3] = {8'h0, px_bc7[31:24]};
         end
       endcase
     end

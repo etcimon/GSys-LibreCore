@@ -794,10 +794,12 @@ module g6lc_apu_vgctl
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
+                    // Low-FO4 bounded 12x12 display surface size (<<1 for RGB565, <<2 for 32bpp)
                     blob_mem_q  <= 1'b0;
                     blob_addr_q <= '0;
-                    blob_size_q <= 64'(req_ram[8]) * 64'(req_ram[9]) *
-                                   ((req_ram[7][7:0] == APU_VG_FMT_R5G6B5_UNORM) ? 64'd2 : 64'd4);
+                    blob_size_q <= (req_ram[7][7:0] == APU_VG_FMT_R5G6B5_UNORM)
+                                   ? {39'h0, 24'(req_ram[8][11:0]) * 24'(req_ram[9][11:0]), 1'b0}
+                                   : {38'h0, 24'(req_ram[8][11:0]) * 24'(req_ram[9][11:0]), 2'b0};
                     disp_aux_q  <= {req_ram[7][7:0], req_ram[9][11:0], req_ram[8][11:0]};
                     state_q     <= StOtReq;
                   end
@@ -809,7 +811,7 @@ module g6lc_apu_vgctl
                   end else begin
                     blob_mem_q  <= 1'b0;
                     blob_addr_q <= '0;
-                    blob_size_q <= 64'(req_ram[10]) * 64'(req_ram[11]) * 64'd4;
+                    blob_size_q <= {38'h0, 24'(req_ram[10][11:0]) * 24'(req_ram[11][11:0]), 2'b0};
                     disp_aux_q  <= {req_ram[8][7:0], req_ram[11][11:0], req_ram[10][11:0]};
                     state_q     <= StOtReq;
                   end

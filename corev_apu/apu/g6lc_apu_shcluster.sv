@@ -89,13 +89,20 @@ module g6lc_apu_shcluster
   input  logic            mem_rvalid_i,
   input  logic [63:0]     mem_rdata_i,
   input  logic            mem_err_i,
-  // ObjPay residency fill port (served from core 0, broadcast to all)
+  // ObjTab READSLOT port (descriptor memory handle resolution)
+  output logic            ot_req_valid_o,
+  input  logic            ot_req_ready_i,
+  output apu_objtab_req_t ot_req_o,
+  input  logic            ot_cpl_valid_i,
+  output logic            ot_cpl_ready_o,
+  input  apu_objtab_cpl_t ot_cpl_i,
+  // ObjPay payload port (broadcast to all cores during module FILL)
   output logic            op_req_valid_o,
   input  logic            op_req_ready_i,
   output apu_objpay_req_t op_req_o,
   input  logic            op_cpl_valid_i,
-  output logic            op_cpl_ready_o,
-  input  apu_objpay_cpl_t op_cpl_i
+  input  apu_objpay_cpl_t op_cpl_i,
+  output logic            sm_busy_o
 );
   if (!Enable) begin : gen_off
     assign c_busy_o       = 1'b0;
@@ -112,9 +119,12 @@ module g6lc_apu_shcluster
     assign mem_addr_o     = '0;
     assign mem_wdata_o    = '0;
     assign mem_wstrb_o    = '0;
+    assign ot_req_valid_o = 1'b0;
+    assign ot_req_o       = '0;
+    assign ot_cpl_ready_o = 1'b0;
     assign op_req_valid_o = 1'b0;
     assign op_req_o       = '0;
-    assign op_cpl_ready_o = 1'b0;
+    assign sm_busy_o      = 1'b0;
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | wr_en_i | (|wr_slot_i) |
                     (|wr_addr_i) | (|wr_data_i) | commit_i | (|commit_pl_i) |
@@ -122,6 +132,7 @@ module g6lc_apu_shcluster
                     work_i | (|work_ctype_i) | (|work_imm_i) | (|disp_slot_i) |
                     (|desc_i) | (|push_n_i) | (|push_i) | mem_ready_i |
                     mem_rvalid_i | (|mem_rdata_i) | mem_err_i |
+                    ot_req_ready_i | ot_cpl_valid_i | (|ot_cpl_i) |
                     op_req_ready_i | op_cpl_valid_i | (|op_cpl_i);
   end else if (ShaderCores <= 1) begin : gen_single
     // Zero-overhead pass-through when ShaderCores == 1
@@ -144,8 +155,11 @@ module g6lc_apu_shcluster
       .busy_o, .done_o, .done_pl_o,
       .mem_re_o, .mem_we_o, .mem_addr_o, .mem_wdata_o, .mem_wstrb_o,
       .mem_ready_i, .mem_rvalid_i, .mem_rdata_i, .mem_err_i,
+      .ot_req_valid_o, .ot_req_ready_i, .ot_req_o,
+      .ot_cpl_valid_i, .ot_cpl_ready_o, .ot_cpl_i,
       .op_req_valid_o, .op_req_ready_i, .op_req_o,
-      .op_cpl_valid_i, .op_cpl_ready_o, .op_cpl_i
+      .op_cpl_valid_i, .op_cpl_i,
+      .sm_busy_o
     );
   end else begin : gen_multi
     localparam int unsigned CIDW = $clog2(ShaderCores);
@@ -160,8 +174,9 @@ module g6lc_apu_shcluster
     logic [63:0]                       m_addr  [ShaderCores];
     logic [63:0]                       m_wdata [ShaderCores];
     logic [7:0]                        m_wstrb [ShaderCores];
-    logic [ShaderCores-1:0]            op_req_v, op_cpl_rdy;
+    logic [ShaderCores-1:0]            op_req_v, ot_req_v, ot_cpl_rdy, core_sm_busy;
     apu_objpay_req_t                   op_req_p [ShaderCores];
+    apu_objtab_req_t                   ot_req_p [ShaderCores];
 
     // Dispatch tracking: split compute gx across cores or route graphics to rr_q
     logic [ShaderCores-1:0]            inflight_q;
@@ -178,44 +193,40 @@ module g6lc_apu_shcluster
 
     wire is_compute_work = (work_ctype_i == 32'(APU_VN_TYPE_VK_CMD_DISPATCH_EXT));
     wire [31:0] gx_in    = work_imm_i[31:0];
+    wire [31:0] gx_quot  = gx_in >> CIDW;              // power-of-two exact shift (0 dividers!)
+    wire [CIDW-1:0] gx_rem = gx_in[CIDW-1:0];
     wire all_wready      = &core_wready;
 
-    always_comb begin
-      for (int c = 0; c < ShaderCores; c++) begin
-        core_work[c] = 1'b0;
-        core_imm[c]  = work_imm_i;
-      end
-      if (work_i && work_ready_o) begin
-        if (is_compute_work && gx_in >= ShaderCores) begin
-          // Stripe gx across all ShaderCores for linear FLOPs scaling
-          for (int c = 0; c < ShaderCores; c++) begin
-            logic [31:0] base_c, cnt_c;
-            base_c = (gx_in * c) / ShaderCores;
-            cnt_c  = ((gx_in * (c + 1)) / ShaderCores) - base_c;
-            if (cnt_c != 32'd0) begin
-              core_work[c]        = 1'b1;
-              core_imm[c][31:0]   = cnt_c;  // per-core gx slice
-              core_imm[c][255:224]= base_c; // workgroup X base offset in imm[7]
-            end
-          end
-        end else begin
-          core_work[rr_q] = 1'b1;
-        end
-      end
+    // H-PT2: structural genvar per-core dispatch (zero dividers, zero dynamic '*')
+    for (genvar c = 0; c < ShaderCores; c++) begin : g_disp
+      wire [31:0] rem_add = (c < gx_rem) ? 32'd1 : 32'd0;
+      wire [31:0] cnt_c   = gx_quot + rem_add;
+      wire [31:0] base_c  = (gx_quot * c) + ((c < gx_rem) ? 32'(c) : { {(32-CIDW){1'b0}}, gx_rem });
+      wire        stripe  = is_compute_work && (gx_in >= 32'(ShaderCores));
+      assign core_work[c] = (work_i && work_ready_o)
+                            ? (stripe ? (cnt_c != 32'd0) : (rr_q == CIDW'(c)))
+                            : 1'b0;
+      assign core_imm[c][31:0]    = stripe ? cnt_c  : work_imm_i[31:0];
+      assign core_imm[c][223:32]  = work_imm_i[223:32];
+      assign core_imm[c][255:224] = stripe ? base_c : work_imm_i[255:224];
     end
 
-    // Fair round-robin memory port arbitration across ShaderCores
+    // A136 flat split priority select (hi >= mem_rr_q vs wrap, zero '%' modulo!)
+    logic [ShaderCores-1:0] m_req_v, hi_mask;
+    logic [CIDW-1:0]        sel_hi, sel_lo;
+    logic                   any_hi, any_lo;
     always_comb begin
-      mem_any = 1'b0;
-      mem_gnt = mem_rr_q;
-      for (int i = 0; i < ShaderCores; i++) begin
-        int unsigned idx;
-        idx = (int'(mem_rr_q) + i) % ShaderCores;
-        if (!mem_any && (m_re[idx] || m_we[idx])) begin
-          mem_any = 1'b1;
-          mem_gnt = CIDW'(idx);
-        end
+      m_req_v = m_re | m_we;
+      hi_mask = '0;
+      sel_hi  = '0; any_hi = 1'b0;
+      sel_lo  = '0; any_lo = 1'b0;
+      for (int p = 0; p < ShaderCores; p++) hi_mask[p] = (CIDW'(p) >= mem_rr_q);
+      for (int p = ShaderCores - 1; p >= 0; p--) begin
+        if (m_req_v[p] && hi_mask[p]) begin sel_hi = CIDW'(p); any_hi = 1'b1; end
+        if (m_req_v[p])               begin sel_lo = CIDW'(p); any_lo = 1'b1; end
       end
+      mem_any = any_hi | any_lo;
+      mem_gnt = any_hi ? sel_hi : sel_lo;
     end
 
     wire [CIDW-1:0] mem_sel = mem_pend_q ? mem_owner_q : mem_gnt;
@@ -238,15 +249,22 @@ module g6lc_apu_shcluster
     assign c_done_pl_o    = c_done_pl[0];
     assign sm_cpl_o       = sm_cpl[0];
     assign sm_cpl_pl_o    = sm_cpl_pl[0];
+    assign ot_req_valid_o = ot_req_v[0];
+    assign ot_req_o       = ot_req_p[0];
+    assign ot_cpl_ready_o = ot_cpl_rdy[0];
     assign op_req_valid_o = op_req_v[0];
     assign op_req_o       = op_req_p[0];
-    assign op_cpl_ready_o = op_cpl_rdy[0];
+    assign sm_busy_o      = |core_sm_busy;
 
     assign work_ready_o   = (inflight_q == '0) && all_wready;
     assign busy_o         = (inflight_q != '0) || (|core_busy);
     assign done_o         = done_q;
     assign done_pl_o      = done_pl_q;
 
+    // H-PT1 Domain 1: dispatch / completion lifecycle (zero '%' modulo!)
+    wire [ShaderCores-1:0] next_inf = (work_i && work_ready_o)
+                                      ? core_work
+                                      : (inflight_q & ~core_done);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         inflight_q  <= '0;
@@ -255,41 +273,38 @@ module g6lc_apu_shcluster
         done_pl_q   <= '0;
         err_seen_q  <= 1'b0;
         err_pl_q    <= '0;
+      end else begin
+        done_q     <= (inflight_q != '0) && (next_inf == '0);
+        inflight_q <= next_inf;
+        if (work_i && work_ready_o) begin
+          err_seen_q <= 1'b0;
+          err_pl_q   <= '0;
+          rr_q       <= rr_q + CIDW'(1);
+        end
+        for (int c = 0; c < ShaderCores; c++) begin
+          if (core_done[c] && !err_seen_q && core_dpl[c].code != APU_SH_DONE_OK) begin
+            err_seen_q <= 1'b1;
+            err_pl_q   <= core_dpl[c];
+          end
+        end
+        if ((inflight_q != '0) && (next_inf == '0)) begin
+          done_pl_q <= err_seen_q ? err_pl_q : core_dpl[0];
+        end
+      end
+    end
+
+    // H-PT1 Domain 2: fair round-robin memory arbiter (independent clocked process)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
         mem_pend_q  <= 1'b0;
         mem_owner_q <= '0;
         mem_rr_q    <= '0;
-      end else begin
-        logic [ShaderCores-1:0] next_inf;
-        done_q <= 1'b0;
-        next_inf = inflight_q;
-        if (work_i && work_ready_o) begin
-          next_inf   = core_work;
-          err_seen_q <= 1'b0;
-          err_pl_q   <= '0;
-          rr_q       <= CIDW'((int'(rr_q) + 1) % ShaderCores);
-        end
-        for (int c = 0; c < ShaderCores; c++) begin
-          if (core_done[c]) begin
-            next_inf[c] = 1'b0;
-            if (!err_seen_q && core_dpl[c].code != APU_SH_DONE_OK) begin
-              err_seen_q <= 1'b1;
-              err_pl_q   <= core_dpl[c];
-            end
-          end
-        end
-        inflight_q <= next_inf;
-        if ((inflight_q != '0) && (next_inf == '0)) begin
-          done_q    <= 1'b1;
-          done_pl_q <= err_seen_q ? err_pl_q : core_dpl[0];
-        end
-        // Memory arbiter handshake
-        if (!mem_pend_q && mem_any && mem_ready_i) begin
-          mem_pend_q  <= 1'b1;
-          mem_owner_q <= mem_gnt;
-          mem_rr_q    <= CIDW'((int'(mem_gnt) + 1) % ShaderCores);
-        end else if (mem_pend_q && mem_rvalid_i) begin
-          mem_pend_q <= 1'b0;
-        end
+      end else if (!mem_pend_q && mem_any && mem_ready_i) begin
+        mem_pend_q  <= 1'b1;
+        mem_owner_q <= mem_gnt;
+        mem_rr_q    <= mem_gnt + CIDW'(1);
+      end else if (mem_pend_q && mem_rvalid_i) begin
+        mem_pend_q <= 1'b0;
       end
     end
 
@@ -318,12 +333,18 @@ module g6lc_apu_shcluster
         .mem_addr_o(m_addr[c]), .mem_wdata_o(m_wdata[c]), .mem_wstrb_o(m_wstrb[c]),
         .mem_ready_i(m_rdy[c]), .mem_rvalid_i(m_rv[c]),
         .mem_rdata_i, .mem_err_i,
+        .ot_req_valid_o(ot_req_v[c]),
+        .ot_req_ready_i((c == 0) ? ot_req_ready_i : 1'b1),
+        .ot_req_o(ot_req_p[c]),
+        .ot_cpl_valid_i((c == 0) ? ot_cpl_valid_i : 1'b0),
+        .ot_cpl_ready_o(ot_cpl_rdy[c]),
+        .ot_cpl_i(ot_cpl_i),
         .op_req_valid_o(op_req_v[c]),
         .op_req_ready_i((c == 0) ? op_req_ready_i : 1'b1),
         .op_req_o(op_req_p[c]),
         .op_cpl_valid_i(op_cpl_valid_i),
-        .op_cpl_ready_o(op_cpl_rdy[c]),
-        .op_cpl_i(op_cpl_i)
+        .op_cpl_i(op_cpl_i),
+        .sm_busy_o(core_sm_busy[c])
       );
     end
   end

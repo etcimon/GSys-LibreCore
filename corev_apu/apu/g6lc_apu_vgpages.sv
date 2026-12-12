@@ -100,50 +100,24 @@ module g6lc_apu_vgpages
     localparam int unsigned PrivPages  = Pages - GuestPages;
     // word-aligned guest/private split (elaboration-asserted below)
     localparam int unsigned GuestWords = GuestPages / 64;
-    // pages covering `bytes` bytes
+    localparam int unsigned PG_SH      = $clog2(PageBytes);
+    // Power-of-two shift instead of / PageBytes divider (0 DivRem!)
     function automatic logic [31:0] pages_of(input logic [31:0] bytes);
-      return (bytes + PageBytes - 1) / PageBytes;
+      return (bytes + 32'(PageBytes - 1)) >> PG_SH;
     endfunction
 
-    // ---- 64-bit busy-word helpers (bit=1 means allocated) ----------
-    // index of the lowest busy bit; 64 when the word is all-free
+    // Low-FO4 binary-tree & 6-step constant-shift helpers
     function automatic logic [6:0] ctz64(input logic [63:0] v);
-      for (int i = 0; i < 64; i++)
-        if (v[i]) return 7'(i);
-      return 7'd64;
+      return g6lc_apu_bitops_pkg::f_ctz64(v);
     endfunction
-    // free bits above the highest busy bit; 64 when all-free
     function automatic logic [6:0] clz64(input logic [63:0] v);
-      for (int i = 63; i >= 0; i--)
-        if (v[i]) return 7'(63 - i);
-      return 7'd64;
+      return g6lc_apu_bitops_pkg::f_clz64(v);
     endfunction
-    // first word-local window of n free pages: index i with
-    // [i, i+n) all clear in `w` (busy=1 view); 64 when none fits.
-    // g[i] = AND of free bits f[i .. i+n-1] via shift-accumulate.
-    function automatic logic [6:0] first_run(
-        input logic [63:0] w, input logic [31:0] n);
-      logic [63:0] f, g;
-      f = ~w;
-      g = f;
-      for (int k = 1; k < 64; k++)
-        if (k < n) g &= f >> k;
-      for (int i = 0; i < 64; i++)
-        if (32'(i) + n <= 64 && g[i]) return 7'(i);
-      return 7'd64;
+    function automatic logic [6:0] first_run(input logic [63:0] w, input logic [31:0] n);
+      return g6lc_apu_bitops_pkg::f_first_run64(~w, n);
     endfunction
-    // §12.3 3d-d: highest word-local window for ALLOC_HI — same
-    // accumulate as first_run but returning the largest index.
-    function automatic logic [6:0] last_run(
-        input logic [63:0] w, input logic [31:0] n);
-      logic [63:0] f, g;
-      f = ~w;
-      g = f;
-      for (int k = 1; k < 64; k++)
-        if (k < n) g &= f >> k;
-      for (int i = 63; i >= 0; i--)
-        if (32'(i) + n <= 64 && g[i]) return 7'(i);
-      return 7'd64;
+    function automatic logic [6:0] last_run(input logic [63:0] w, input logic [31:0] n);
+      return g6lc_apu_bitops_pkg::f_last_run64(~w, n);
     endfunction
     // bits of word m covered by the page extent [f0, f1]
     function automatic logic [63:0] ext_mask(
@@ -296,9 +270,9 @@ module g6lc_apu_vgpages
                 run_q   <= '0;
                 run_s_q <= '0;
                 ep0_q   <= req_i.base < req_i.excl_hi
-                           ? req_i.base / PageBytes : 32'hFFFF_FFFF;
+                           ? (req_i.base >> PG_SH) : 32'hFFFF_FFFF;
                 ep1_q   <= req_i.base < req_i.excl_hi
-                           ? (req_i.excl_hi - 32'h1) / PageBytes : '0;
+                           ? ((req_i.excl_hi - 32'h1) >> PG_SH) : '0;
                 state_q <= StScanH;
               end else begin
                 npg_q   <= pages_of(req_i.bytes);
@@ -326,11 +300,10 @@ module g6lc_apu_vgpages
                 cpl_q   <= '{status: APU_VGPAGES_BOUNDS, base: '0};
                 state_q <= StCpl;
               end else begin
-                f0_q   <= req_i.base / PageBytes;
-                f1_q   <= (req_i.base + req_i.bytes - 32'h1) / PageBytes;
-                widx_q <= WBits'((req_i.base / PageBytes) >> 6);
-                wend_q <= WBits'(((req_i.base + req_i.bytes - 32'h1) /
-                                  PageBytes) >> 6);
+                f0_q   <= req_i.base >> PG_SH;
+                f1_q   <= (req_i.base + req_i.bytes - 32'h1) >> PG_SH;
+                widx_q <= WBits'(req_i.base >> (PG_SH + 6));
+                wend_q <= WBits'((req_i.base + req_i.bytes - 32'h1) >> (PG_SH + 6));
                 res_q  <= req_i.base;
                 clr_q  <= 1'b0;
                 state_q <= StChk;
@@ -343,11 +316,10 @@ module g6lc_apu_vgpages
                 state_q <= StCpl;
               end else begin
                 if (req_i.bytes != 32'h0) begin
-                  f0_q   <= req_i.base / PageBytes;
-                  f1_q   <= (req_i.base + req_i.bytes - 32'h1) / PageBytes;
-                  widx_q <= WBits'((req_i.base / PageBytes) >> 6);
-                  wend_q <= WBits'(((req_i.base + req_i.bytes - 32'h1) /
-                                    PageBytes) >> 6);
+                  f0_q   <= req_i.base >> PG_SH;
+                  f1_q   <= (req_i.base + req_i.bytes - 32'h1) >> PG_SH;
+                  widx_q <= WBits'(req_i.base >> (PG_SH + 6));
+                  wend_q <= WBits'((req_i.base + req_i.bytes - 32'h1) >> (PG_SH + 6));
                   clr_q  <= 1'b1;
                   state_q <= StMark;
                 end else begin
@@ -366,11 +338,9 @@ module g6lc_apu_vgpages
           if (empty_q[widx_q]) begin
             if (64'(run_q) + 64 >= 64'(npg_q)) begin
               // run completes inside this all-free word
-              res_q   <= 32'(run_q != 0 ? run_s_q
-                                        : 32'(widx_q) * 64) *
-                         PageBytes;
-              f0_q    <= run_q != 0 ? run_s_q : 32'(widx_q) * 64;
-              f1_q    <= (run_q != 0 ? run_s_q : 32'(widx_q) * 64) +
+              res_q   <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) << PG_SH;
+              f0_q    <= run_q != 0 ? run_s_q : (32'(widx_q) << 6);
+              f1_q    <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) +
                          npg_q - 1;
               widx_q  <= WBits'((run_q != 0 ? run_s_q
                                             : 32'(widx_q) * 64) >> 6);
@@ -414,11 +384,9 @@ module g6lc_apu_vgpages
             if (w == '0) begin
               // defence in depth: summary said mixed; treat as empty
               if (64'(run_q) + 64 >= 64'(npg_q)) begin
-                res_q   <= 32'(run_q != 0 ? run_s_q
-                                          : 32'(widx_q) * 64) *
-                           PageBytes;
-                f0_q    <= run_q != 0 ? run_s_q : 32'(widx_q) * 64;
-                f1_q    <= (run_q != 0 ? run_s_q : 32'(widx_q) * 64) +
+                res_q   <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) << PG_SH;
+                f0_q    <= run_q != 0 ? run_s_q : (32'(widx_q) << 6);
+                f1_q    <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) +
                            npg_q - 1;
                 widx_q  <= WBits'((run_q != 0 ? run_s_q
                                               : 32'(widx_q) * 64) >> 6);
@@ -438,19 +406,16 @@ module g6lc_apu_vgpages
                 end
               end
             end else if (run_q != 0 && 64'(run_q) + ld >= 64'(npg_q)) begin
-              // carried run completes at/before the first busy bit
-              res_q   <= run_s_q * PageBytes;
+              res_q   <= run_s_q << PG_SH;
               f0_q    <= run_s_q;
               f1_q    <= run_s_q + npg_q - 1;
               widx_q  <= WBits'(run_s_q >> 6);
               wend_q  <= WBits'((run_s_q + npg_q - 1) >> 6);
               state_q <= StMark;
             end else if (fr != 7'd64) begin
-              // first in-word window; any fit in bits [0,lead) would
-              // already have been taken by the carried run
-              res_q   <= (32'(widx_q) * 64 + fr) * PageBytes;
-              f0_q    <= 32'(widx_q) * 64 + fr;
-              f1_q    <= 32'(widx_q) * 64 + fr + npg_q - 1;
+              res_q   <= ((32'(widx_q) << 6) + {25'h0, fr}) << PG_SH;
+              f0_q    <= (32'(widx_q) << 6) + {25'h0, fr};
+              f1_q    <= (32'(widx_q) << 6) + {25'h0, fr} + npg_q - 1;
               widx_q  <= WBits'((32'(widx_q) * 64 + fr) >> 6);
               wend_q  <= WBits'((32'(widx_q) * 64 + fr + npg_q - 1) >> 6);
               state_q <= StMark;
@@ -530,20 +495,17 @@ module g6lc_apu_vgpages
           word_v_q <= 1'b1;
           if (32'(cl) + run_q >= npg_q) begin
             f0_q    <= 32'(widx_q) * 64 + 63 + run_q - (npg_q - 1);
-            f1_q    <= 32'(widx_q) * 64 + 63 + run_q;
-            res_q   <= (32'(widx_q) * 64 + 63 + run_q - (npg_q - 1)) *
-                       PageBytes;
-            widx_q  <= WBits'((32'(widx_q) * 64 + 63 + run_q -
-                               (npg_q - 1)) >> 6);
-            wend_q  <= WBits'((32'(widx_q) * 64 + 63 + run_q) >> 6);
+            f1_q    <= (32'(widx_q) << 6) + 32'd63 + run_q;
+            res_q   <= ((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) << PG_SH;
+            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q - (npg_q - 32'd1)) >> 6);
+            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'd63 + run_q) >> 6);
             state_q <= StMark;
           end else if (lr != 7'd64) begin
-            f0_q    <= 32'(widx_q) * 64 + 32'(lr);
-            f1_q    <= 32'(widx_q) * 64 + 32'(lr) + npg_q - 1;
-            res_q   <= (32'(widx_q) * 64 + 32'(lr)) * PageBytes;
-            widx_q  <= WBits'((32'(widx_q) * 64 + 32'(lr)) >> 6);
-            wend_q  <= WBits'((32'(widx_q) * 64 + 32'(lr) + npg_q - 1)
-                              >> 6);
+            f0_q    <= (32'(widx_q) << 6) + 32'(lr);
+            f1_q    <= (32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1;
+            res_q   <= ((32'(widx_q) << 6) + 32'(lr)) << PG_SH;
+            widx_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr)) >> 6);
+            wend_q  <= WBits'(((32'(widx_q) << 6) + 32'(lr) + npg_q - 32'd1) >> 6);
             state_q <= StMark;
           end else begin
             run_q <= cl == 7'd64 ? run_q + 32'd64 : 32'(ctz64(w));

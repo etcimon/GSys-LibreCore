@@ -1386,6 +1386,65 @@ module g6lc_apu_cmdexec
 `endif
 // pragma translate_on
 
+    // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
+    logic [2:0]  dyn_bs_w;
+    logic [4:0]  dyn_bk_w;
+    always_comb begin
+      logic [6:0] w;
+      logic [4:0] c1, c2, c3;
+      w  = pay_i_q - {1'b0, pay_nset_q, 1'b0};
+      c1 = pay_dnb_q[0];
+      c2 = c1 + pay_dnb_q[1];
+      c3 = c2 + pay_dnb_q[2];
+      if (w < {2'h0, c1})      begin dyn_bs_w = 3'd0; dyn_bk_w = 5'(w); end
+      else if (w < {2'h0, c2}) begin dyn_bs_w = 3'd1; dyn_bk_w = 5'(w - {2'h0, c1}); end
+      else if (w < {2'h0, c3}) begin dyn_bs_w = 3'd2; dyn_bk_w = 5'(w - {2'h0, c2}); end
+      else                     begin dyn_bs_w = 3'd3; dyn_bk_w = 5'(w - {2'h0, c3}); end
+    end
+
+    wire [63:0] ind_nbase_w  = ind_base_q + {32'h0, ind_stride_q};
+    wire [63:0] ind_noff_w   = ind_nbase_w - ind_xb_q;
+    wire [63:0] ind_xsz_w    = {32'h0, ind_xs_q};
+    wire [63:0] ind_nl_w     = {32'h0, ind_len_q};
+    wire [31:0] ind_cnt0_w   = f_iw(3'd0);
+    wire [31:0] ind_dr_w     = (ind_cnt0_w < rec_q.imm[0]) ? ind_cnt0_w : rec_q.imm[0];
+    wire [63:0] ind_nb_cnt_w = ind_xb_q + {32'h0, rec_q.imm[2]};
+
+    wire [63:0] xf_rem_m_w = ot_cpl_i.entry.size - xf_bo_q;
+    wire [31:0] xf_xs_w    = (xf_bs_q < xf_rem_m_w) ? xf_bs_q[31:0] : xf_rem_m_w[31:0];
+    wire [31:0] xf_xb_w    = ot_cpl_i.entry.aux[63:32] + xf_bo_q[31:0];
+    wire [4:0]  xf_lenb_w  = ind_idx_q ? 5'd20 :
+                             (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_EXT) ||
+                              rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT))
+                                 ? 5'd16 : 5'd12;
+    wire [63:0] xf_ib_w    = 64'(xf_xb_w) + {32'h0, rec_q.imm[2]};
+    wire [63:0] xf_cb_w    = 64'(xf_xb_w) + {32'h0, rec_q.imm[4]};
+
+    logic [31:0] qry_pack_cd_w [11];
+    logic [3:0]  qry_pack_nc_w;
+    always_comb begin
+      logic [3:0]  k;
+      logic [31:0] d_vtx, d_prim, d_fs, d_cs;
+      k = 4'd0;
+      for (int q = 0; q < 11; q++) qry_pack_cd_w[q] = 32'h0;
+      d_vtx  = qry_stat_i[31:0]   - qry_osnap_q[qry_ti_q][31:0];
+      d_prim = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
+      d_fs   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
+      d_cs   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
+      if (qry_stats_q[0])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
+      if (qry_stats_q[1])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[2])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
+      if (qry_stats_q[3])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[4])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[5])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[6])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[7])  begin qry_pack_cd_w[k] = d_fs;   k = k + 4'd1; end
+      if (qry_stats_q[8])  begin qry_pack_cd_w[k] = d_prim; k = k + 4'd1; end
+      if (qry_stats_q[9])  begin qry_pack_cd_w[k] = d_vtx;  k = k + 4'd1; end
+      if (qry_stats_q[10]) begin qry_pack_cd_w[k] = d_cs;   k = k + 4'd1; end
+      qry_pack_nc_w = k;
+    end
+
     // ---- sequential --------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -1971,28 +2030,9 @@ module g6lc_apu_cmdexec
                         op_cpl_i.rdata[4:0];
                   end
                 end else begin
-                  begin
-                    logic [6:0] w;
-                    logic [4:0] c1, c2, c3;
-                    logic [2:0] bs;
-                    logic [4:0] bk;
-                    w  = pay_i_q - {1'b0, pay_nset_q, 1'b0};
-                    c1 = pay_dnb_q[0];
-                    c2 = c1 + pay_dnb_q[1];
-                    c3 = c2 + pay_dnb_q[2];
-                    if (w < {2'h0, c1}) begin
-                      bs = 3'd0; bk = 5'(w);
-                    end else if (w < {2'h0, c2}) begin
-                      bs = 3'd1; bk = 5'(w - {2'h0, c1});
-                    end else if (w < {2'h0, c3}) begin
-                      bs = 3'd2; bk = 5'(w - {2'h0, c2});
-                    end else begin
-                      bs = 3'd3; bk = 5'(w - {2'h0, c3});
-                    end
-                    if ({2'b0, bs} < pay_nset_q && bk < 5'd16)
-                      snap_q.dyn[3'(rec_q.imm[1] + {29'h0, bs})]
-                              [bk[3:0]] <= op_cpl_i.rdata;
-                  end
+                  if ({2'b0, dyn_bs_w} < pay_nset_q && dyn_bk_w < 5'd16)
+                    snap_q.dyn[3'(rec_q.imm[1] + {29'h0, dyn_bs_w})]
+                            [dyn_bk_w[3:0]] <= op_cpl_i.rdata;
                 end
               end else begin
                 snap_q.dset[3'(rec_q.imm[1] + {24'h0, pay_i_q})] <=
@@ -2062,7 +2102,7 @@ module g6lc_apu_cmdexec
                     pay_ret_q  <= StNextBuf;
                     pay_i_q    <= '0;
                     pay_nset_q <= 5'(rec_q.imm[1]);
-                    pay_n_q    <= 7'(rec_q.imm[1] * 32'd3);
+                    pay_n_q    <= {rec_q.imm[1][5:0], 1'b0} + rec_q.imm[1][6:0];
                   end
                   APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_EXT,
                   APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_2_EXT: begin
@@ -2090,8 +2130,8 @@ module g6lc_apu_cmdexec
                                     ? ((rec_q.imm[1] > 32'd16) ? 4'd15 : 4'(rec_q.imm[1] - 32'd1))
                                     : ((rec_q.imm[0] > 32'd16) ? 4'd15 : 4'(rec_q.imm[0] - 32'd1));
                     pay_n_q      <= (rec_q.ctype == 32'(APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT))
-                                    ? ((rec_q.imm[1] > 32'd16) ? 7'd96 : 7'(rec_q.imm[1][4:0] * 6))
-                                    : ((rec_q.imm[0] > 32'd16) ? 7'd96 : 7'(rec_q.imm[0][4:0] * 6));
+                                    ? ((rec_q.imm[1] > 32'd16) ? 7'd96 : ({rec_q.imm[1][4:0], 2'b0} + {1'b0, rec_q.imm[1][4:0], 1'b0}))
+                                    : ((rec_q.imm[0] > 32'd16) ? 7'd96 : ({rec_q.imm[0][4:0], 2'b0} + {1'b0, rec_q.imm[0][4:0], 1'b0}));
                   end
                   APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT,
                   APU_VN_TYPE_VK_CMD_SET_SCISSOR_WITH_COUNT_EXT: begin
@@ -3122,20 +3162,15 @@ module g6lc_apu_cmdexec
               // per-submission so re-assembly cannot leak pins.  Each
               // stride step is bounds-checked against the resolved
               // operand extent exactly like the first fetch.
-              automatic logic [63:0] nbase =
-                  ind_base_q + {32'h0, ind_stride_q};
-              automatic logic [63:0] noff  = nbase - ind_xb_q;
-              automatic logic [63:0] xsz   = {32'h0, ind_xs_q};
-              automatic logic [63:0] nl    = {32'h0, ind_len_q};
-              if (noff > xsz || xsz - noff < nl) begin
+              if (ind_noff_w > ind_xsz_w || ind_xsz_w - ind_noff_w < ind_nl_w) begin
                 lost_q     <= 1'b1;
                 ind_loop_q <= 1'b0;
                 state_q    <= StUnpReq;
               end else begin
                 ind_left_q  <= ind_left_q - 32'd1;
-                ind_base_q  <= nbase;
+                ind_base_q  <= ind_nbase_w;
                 ind_nb_q    <= 3'((32'(ind_len_q) +
-                                  (nbase[2] ? 32'd4 : 32'd0) + 7) >> 3);
+                                  (ind_nbase_w[2] ? 32'd4 : 32'd0) + 7) >> 3);
                 ind_i_q     <= '0;
                 state_q     <= StIndRd;
               end
@@ -3243,30 +3278,22 @@ module g6lc_apu_cmdexec
                   // clamped to maxDrawCount (imm[0]); zero draws skip
                   // the record, otherwise the first Vk*IndirectCommand
                   // fetch is armed at the parked commands extent.
-                  automatic logic [31:0] cnt = f_iw(3'd0);
-                  automatic logic [31:0] dr  =
-                      cnt < rec_q.imm[0] ? cnt : rec_q.imm[0];
-                  automatic logic [63:0] nb  =
-                      ind_xb_q + {32'h0, rec_q.imm[2]};
-                  if (dr == 32'd0) begin
-                    // count=0 retires the record with no draw work —
-                    // clear ind_q like the normal StIndRdC completion so
-                    // no indirect-fetch state leaks into the next record
+                  if (ind_dr_w == 32'd0) begin
                     ind_q       <= 1'b0;
                     ind_cnt_q   <= 1'b0;
                     ind_loop_q  <= 1'b0;
                     ind_left_q  <= '0;
                     state_q     <= StNextBuf;
                   end else begin
-                    ind_base_q <= nb;
+                    ind_base_q <= ind_nb_cnt_w;
                     ind_nb_q   <= 3'((32'(ind_len_q) +
-                                      (nb[2] ? 32'd4 : 32'd0) + 7)
+                                      (ind_nb_cnt_w[2] ? 32'd4 : 32'd0) + 7)
                                      >> 3);
                     ind_i_q    <= '0;
                     ind_cnt_q  <= 1'b0;
-                    if (dr > 32'd1) begin
+                    if (ind_dr_w > 32'd1) begin
                       ind_loop_q <= 1'b1;
-                      ind_left_q <= dr - 32'd1;
+                      ind_left_q <= ind_dr_w - 32'd1;
                     end else begin
                       ind_loop_q <= 1'b0;
                       ind_left_q <= '0;
@@ -3464,61 +3491,26 @@ module g6lc_apu_cmdexec
               lost_q  <= 1'b1;
               state_q <= StUnpReq;
             end else begin
-              // operand extent = min(res.size, memory.size -
-              // bind_offset) — the same defence-in-depth clamp the
-              // dispatch path applies; all values are < 4 GiB here
-              automatic logic [63:0] rem_m =
-                  ot_cpl_i.entry.size - xf_bo_q;
-              automatic logic [31:0] xs =
-                  xf_bs_q < rem_m ? xf_bs_q[31:0] : rem_m[31:0];
-              automatic logic [31:0] xb =
-                  ot_cpl_i.entry.aux[63:32] + xf_bo_q[31:0];
               if (ind_q) begin
-                // §5a G3b-iii: the bound buffer's resolved aperture
-                // base carries the record's u64 offset; the operand
-                // must fit inside the operand extent — else the
-                // submission is lost, never a silent fetch.  lenb is
-                // the Vk*IndirectCommand byte size: indexed draws
-                // fetch 20B, non-indexed draws 16B (incl. the Vulkan
-                // 1.2 Count variants — same command layout), dispatch
-                // 12B.  Count variants resolve TWO buffers: opnd 0 is
-                // the commands buffer (its extent is parked for the
-                // draw loop), opnd 1 is the countBuffer whose single
-                // word is fetched before any command.
-                automatic logic [4:0]  lenb =
-                    ind_idx_q ? 5'd20 :
-                    (rec_q.ctype ==
-                        32'(APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_EXT) ||
-                     rec_q.ctype ==
-                        32'(APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT))
-                        ? 5'd16 : 5'd12;
                 if (xf_opnd_q == 2'd0) begin
-                  automatic logic [63:0] ib =
-                      64'(xb) + {32'h0, rec_q.imm[2]};
-                  if (rec_q.imm[2] > xs ||
-                      xs - rec_q.imm[2] < 32'(lenb)) begin
+                  if (rec_q.imm[2] > xf_xs_w ||
+                      xf_xs_w - rec_q.imm[2] < 32'(xf_lenb_w)) begin
                     lost_q  <= 1'b1;
                     state_q <= StUnpReq;
                   end else begin
-                    ind_xb_q     <= xb;
-                    ind_xs_q     <= xs;
-                    ind_len_q    <= lenb;
+                    ind_xb_q     <= xf_xb_w;
+                    ind_xs_q     <= xf_xs_w;
+                    ind_len_q    <= xf_lenb_w;
                     ind_stride_q <= rec_q.imm[1];
                     if (rec_is_cnt_draw) begin
-                      // countBuffer (handle[1]) resolves next; the
-                      // draw count is unknown until that word returns
                       xf_opnd_q <= 2'd1;
                       state_q   <= StXfBufReq;
                     end else begin
-                      ind_base_q <= ib;
-                      ind_nb_q   <= 3'((32'(lenb) +
-                                        (ib[2] ? 32'd4 : 32'd0) + 7)
+                      ind_base_q <= xf_ib_w;
+                      ind_nb_q   <= 3'((32'(xf_lenb_w) +
+                                        (xf_ib_w[2] ? 32'd4 : 32'd0) + 7)
                                        >> 3);
                       ind_i_q    <= '0;
-                      // multi-draw-indirect: non-Count draw ctypes
-                      // carry drawCount in imm[0]; stride is imm[1]
-                      // and the loop re-arms StIndRd at
-                      // ind_base + i*stride while ind_left_q > 0.
                       if (rec_is_ind_draw && rec_q.imm[0] > 32'd1) begin
                         ind_loop_q <= 1'b1;
                         ind_left_q <= rec_q.imm[0] - 32'd1;
@@ -3530,50 +3522,35 @@ module g6lc_apu_cmdexec
                     end
                   end
                 end else begin
-                  // xf_opnd_q == 1: the countBuffer resolved.  Fetch
-                  // the 32-bit draw count at countBufferOffset
-                  // (imm[4:5]); the aperture offset's hi word must be
-                  // zero and the word must fit the operand extent.
-                  automatic logic [63:0] cb =
-                      64'(xb) + {32'h0, rec_q.imm[4]};
-                  if (rec_q.imm[5] != 32'h0 || rec_q.imm[4] > xs ||
-                      xs - rec_q.imm[4] < 32'd4) begin
+                  if (rec_q.imm[5] != 32'h0 || rec_q.imm[4] > xf_xs_w ||
+                      xf_xs_w - rec_q.imm[4] < 32'd4) begin
                     lost_q  <= 1'b1;
                     state_q <= StUnpReq;
                   end else begin
-                    // one aligned 64-bit beat holds the 4-byte count
-                    // at any 4-byte-aligned offset; f_iw(0) extracts
-                    // it on the StIndRdC completion.
-                    ind_base_q <= cb;
+                    ind_base_q <= xf_cb_w;
                     ind_nb_q   <= 3'd1;
                     ind_i_q    <= '0;
                     state_q    <= StIndRd;
                   end
                 end
               end else if (xf_for_q == 2'd1) begin
-                // G1c: bound vertex buffer — aperture base += the
-                // recorded bind offset; effective bytes shrink alike
-                rd_q.vb_base[dr_bq[3:0]] <= xb + xf_xoff_q;
-                rd_q.vb_size[dr_bq[3:0]] <= xs > xf_xoff_q
-                                       ? xs - xf_xoff_q : 32'h0;
+                rd_q.vb_base[dr_bq[3:0]] <= xf_xb_w + xf_xoff_q;
+                rd_q.vb_size[dr_bq[3:0]] <= xf_xs_w > xf_xoff_q
+                                       ? xf_xs_w - xf_xoff_q : 32'h0;
                 dr_bq   <= dr_bq + 5'd1;
                 state_q <= StDrVbN;
               end else if (xf_for_q == 2'd2) begin
-                // G1c: bound index buffer
-                rd_q.ib_base <= xb + xf_xoff_q;
-                rd_q.ib_size <= xs > xf_xoff_q
-                                ? xs - xf_xoff_q : 32'h0;
+                rd_q.ib_base <= xf_xb_w + xf_xoff_q;
+                rd_q.ib_size <= xf_xs_w > xf_xoff_q
+                                ? xf_xs_w - xf_xoff_q : 32'h0;
                 state_q <= StDsIssue;
               end else if (xf_for_q == 2'd3) begin
-                // G2a: attachment image resolved — base/size land in
-                // the indexed slot, then the next attachment's view
-                // resolves; the CLEAR-issue loop runs after all views
-                att_img_q[brp_ak_q].base <= xb;
-                att_img_q[brp_ak_q].size <= xs;
+                att_img_q[brp_ak_q].base <= xf_xb_w;
+                att_img_q[brp_ak_q].size <= xf_xs_w;
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
                 $display("[DBG] attimg[%0d] base=%016x size=%08x fmt? t=%0t",
-                         brp_ak_q, xb, xs, $time);
+                         brp_ak_q, xf_xb_w, xf_xs_w, $time);
 `endif
 // pragma translate_on
                 if (brp_ak_q + 3'd1 < brp_att_q) begin
@@ -3585,11 +3562,11 @@ module g6lc_apu_cmdexec
                 end
               end else if (xf_op_img) begin
                 if (xf_img_sel) begin
-                  xf_img1_q.base <= xb;
-                  xf_img1_q.size <= xs;
+                  xf_img1_q.base <= xf_xb_w;
+                  xf_img1_q.size <= xf_xs_w;
                 end else begin
-                  xf_img0_q.base <= xb;
-                  xf_img0_q.size <= xs;
+                  xf_img0_q.base <= xf_xb_w;
+                  xf_img0_q.size <= xf_xs_w;
                 end
                 if (xf_two_ops && xf_opnd_q == 2'd0) begin
                   xf_opnd_q <= 2'd1;
@@ -3602,23 +3579,20 @@ module g6lc_apu_cmdexec
                             32'(APU_VN_TYPE_VK_CMD_COPY_BUFFER_EXT) ||
                             rec_q.ctype ==
                             32'(APU_VN_TYPE_VK_CMD_COPY_BUFFER_2_EXT))) begin
-                xf_src_base_q <= xb;
-                xf_src_size_q <= xs;
+                xf_src_base_q <= xf_xb_w;
+                xf_src_size_q <= xf_xs_w;
                 xf_opnd_q     <= 2'd1;
                 state_q       <= StXfBufReq;
               end else begin
-                // single-operand records land their buffer in dst; a
-                // B2I source buffer / I2B destination buffer lands in
-                // src/dst respectively per the op direction
                 if (rec_q.ctype ==
                     32'(APU_VN_TYPE_VK_CMD_COPY_BUFFER_TO_IMAGE_EXT) ||
                     rec_q.ctype ==
                     32'(APU_VN_TYPE_VK_CMD_COPY_BUFFER_TO_IMAGE_2_EXT)) begin
-                  xf_src_base_q <= xb;
-                  xf_src_size_q <= xs;
+                  xf_src_base_q <= xf_xb_w;
+                  xf_src_size_q <= xf_xs_w;
                 end else begin
-                  xf_dst_base_q <= xb;
-                  xf_dst_size_q <= xs;
+                  xf_dst_base_q <= xf_xb_w;
+                  xf_dst_size_q <= xf_xs_w;
                 end
                 if (xf_two_ops && xf_opnd_q == 2'd0) begin
                   xf_opnd_q <= 2'd1;
@@ -4507,23 +4481,8 @@ module g6lc_apu_cmdexec
                                 qry_osnap_q[qry_ti_q][95:64];
               qry_nc_q   <= 4'd1;
             end else begin
-              automatic logic [3:0] k = 4'd0;
-              automatic logic [31:0] d_vtx  = qry_stat_i[31:0]   - qry_osnap_q[qry_ti_q][31:0];
-              automatic logic [31:0] d_prim = qry_stat_i[63:32]  - qry_osnap_q[qry_ti_q][63:32];
-              automatic logic [31:0] d_fs   = qry_stat_i[127:96] - qry_osnap_q[qry_ti_q][127:96];
-              automatic logic [31:0] d_cs   = cs_inv_q           - qry_cs_snap_q[qry_ti_q];
-              if (qry_stats_q[0])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // IA_VERTICES
-              if (qry_stats_q[1])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // IA_PRIMITIVES
-              if (qry_stats_q[2])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // VS_INVOCATIONS
-              if (qry_stats_q[3])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // GS_INVOCATIONS
-              if (qry_stats_q[4])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // GS_PRIMITIVES
-              if (qry_stats_q[5])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // CLIP_INVOCATIONS
-              if (qry_stats_q[6])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // CLIP_PRIMITIVES
-              if (qry_stats_q[7])  begin qry_cd_q[k] <= d_fs;   k = k + 4'd1; end // FS_INVOCATIONS
-              if (qry_stats_q[8])  begin qry_cd_q[k] <= d_prim; k = k + 4'd1; end // TCS_PATCHES
-              if (qry_stats_q[9])  begin qry_cd_q[k] <= d_vtx;  k = k + 4'd1; end // TES_INVOCATIONS
-              if (qry_stats_q[10]) begin qry_cd_q[k] <= d_cs;   k = k + 4'd1; end // CS_INVOCATIONS
-              qry_nc_q <= k;
+              for (int q = 0; q < 11; q++) qry_cd_q[q] <= qry_pack_cd_w[q];
+              qry_nc_q <= qry_pack_nc_w;
             end
             qry_idx_q  <= qry_i_q[15:0];
             qry_wsub_q <= '0;

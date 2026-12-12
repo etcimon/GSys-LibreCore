@@ -2082,6 +2082,26 @@ def emit_sv(model, asm, profile):
     arr(8, 'APU_VN_IMG_ATTR', '[0:63]',
         fattr, lambda w: "8'h%02X" % w)
     A('')
+    # Low-FO4 O(1) constant bitmasks & BC codec LUTs (2.5-FO4 bit-select instead of compare chains)
+    bc_mask = 0
+    bc_lut = [0] * 64
+    bc_map = {
+        'BC1_RGB_UNORM_BLOCK': 0, 'BC1_RGB_SRGB_BLOCK': 0,
+        'BC1_RGBA_UNORM_BLOCK': 1, 'BC1_RGBA_SRGB_BLOCK': 1,
+        'BC2_UNORM_BLOCK': 2, 'BC2_SRGB_BLOCK': 2,
+        'BC3_UNORM_BLOCK': 3, 'BC3_SRGB_BLOCK': 3,
+        'BC4_UNORM_BLOCK': 4, 'BC4_SNORM_BLOCK': 5,
+        'BC5_UNORM_BLOCK': 6, 'BC5_SNORM_BLOCK': 7,
+        'BC6H_UFLOAT_BLOCK': 8, 'BC6H_SFLOAT_BLOCK': 9,
+        'BC7_UNORM_BLOCK': 10, 'BC7_SRGB_BLOCK': 10,
+    }
+    for i, nm in enumerate(fnames):
+        if nm in bc_map and i < 64:
+            bc_mask |= (1 << i)
+            bc_lut[i] = bc_map[nm]
+    A("  localparam logic [63:0] APU_VN_IMG_IS_BC = 64'h%016X;" % bc_mask)
+    arr(4, 'APU_VN_IMG_BC_CODEC', '[0:63]', bc_lut, lambda w: "4'd%d" % w)
+    A('')
     # sType ids for every generated chain-table node + profile-declared
     # names — executors match rec['chain'] sTypes against these
     for n in model.profile.get('named_stypes', []):

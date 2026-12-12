@@ -30,17 +30,18 @@ module g6lc_apu_tdma
     logic unused;
     assign unused = clk_i | rst_ni | (|a_req_i) | (|b_req_i) | (|mst_rsp_i);
   end else begin : gen_on
-    logic lock_q, lock_b_q, r_busy_q, w_busy_q;
+    logic lock_q, lock_b_q, r_busy_q, w_busy_q, any_busy_q;
     logic a_go, b_go, take_b, ar_h, aw_h, r_done, b_done;
 
-    assign a_go = a_req_i.ar_valid || a_req_i.aw_valid;
-    assign b_go = b_req_i.ar_valid || b_req_i.aw_valid;
-    assign take_b = (lock_q || r_busy_q || w_busy_q) ? lock_b_q : (!a_go && b_go);
+    assign a_go   = a_req_i.ar_valid || a_req_i.aw_valid;
+    assign b_go   = b_req_i.ar_valid || b_req_i.aw_valid;
+    assign take_b = any_busy_q ? lock_b_q : (!a_go && b_go);
     assign mst_req_o = take_b ? b_req_i : a_req_i;
-    assign ar_h = mst_req_o.ar_valid && mst_rsp_i.ar_ready;
-    assign aw_h = mst_req_o.aw_valid && mst_rsp_i.aw_ready;
-    assign r_done = mst_rsp_i.r_valid && mst_req_o.r_ready && mst_rsp_i.r.last;
-    assign b_done = mst_rsp_i.b_valid && mst_req_o.b_ready;
+    // Direct port-parallel handshake detection (breaks mst_req_o -> ar_h mux hop!)
+    assign ar_h   = mst_rsp_i.ar_ready && (take_b ? b_req_i.ar_valid : a_req_i.ar_valid);
+    assign aw_h   = mst_rsp_i.aw_ready && (take_b ? b_req_i.aw_valid : a_req_i.aw_valid);
+    assign r_done = mst_rsp_i.r_valid && mst_rsp_i.r.last && (take_b ? b_req_i.r_ready : a_req_i.r_ready);
+    assign b_done = mst_rsp_i.b_valid && (take_b ? b_req_i.b_ready : a_req_i.b_ready);
 
     always_comb begin
       a_rsp_o = mst_rsp_i;
@@ -60,20 +61,22 @@ module g6lc_apu_tdma
       end
     end
 
+    wire r_next = ar_h ? !(r_done && !r_busy_q) : (r_busy_q && !r_done);
+    wire w_next = aw_h ? !(b_done && !w_busy_q) : (w_busy_q && !b_done);
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        lock_q <= 1'b0;
-        lock_b_q <= 1'b0;
-        r_busy_q <= 1'b0;
-        w_busy_q <= 1'b0;
+        lock_q     <= 1'b0;
+        lock_b_q   <= 1'b0;
+        r_busy_q   <= 1'b0;
+        w_busy_q   <= 1'b0;
+        any_busy_q <= 1'b0;
       end else begin
-        // ar_h with r_done: idle 0-wait last beat completes; outstanding
-        // last beat plus a new AR stays busy (R belongs to the old burst).
-        r_busy_q <= ar_h ? !(r_done && !r_busy_q) : (r_busy_q && !r_done);
-        w_busy_q <= aw_h ? !(b_done && !w_busy_q) : (w_busy_q && !b_done);
+        r_busy_q   <= r_next;
+        w_busy_q   <= w_next;
         if (ar_h || aw_h) lock_b_q <= take_b;
-        lock_q <= (ar_h ? !(r_done && !r_busy_q) : (r_busy_q && !r_done)) ||
-                  (aw_h ? !(b_done && !w_busy_q) : (w_busy_q && !b_done));
+        lock_q     <= r_next || w_next;
+        any_busy_q <= r_next || w_next;
       end
     end
   end

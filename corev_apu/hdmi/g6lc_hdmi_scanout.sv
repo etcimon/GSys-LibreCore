@@ -52,6 +52,7 @@ module g6lc_hdmi_scanout #(
   end else begin : gen_on
     logic [$clog2(HTotal)-1:0] h_q;
     logic [$clog2(VTotal)-1:0] v_q;
+    logic [31:0] pix_addr_q;     // running byte address (0 multipliers!)
     logic de_d, hs_d, vs_d;
     logic de_q, hs_q, vs_q;
     logic [15:0] pix_q;
@@ -61,7 +62,6 @@ module g6lc_hdmi_scanout #(
     wire de_w  = run_i && h_act && v_act;
     wire hs_w  = (h_q >= (HAct + HFp)) && (h_q < (HAct + HFp + HSyncW));
     wire vs_w  = (v_q >= (VAct + VFp)) && (v_q < (VAct + VFp + VSyncW));
-    wire [31:0] pix_i = (32'(v_q) * HAct) + 32'(h_q);
 
     function automatic logic [7:0] exp5(input logic [4:0] c);
       return {c, c[4:2]};
@@ -71,7 +71,7 @@ module g6lc_hdmi_scanout #(
     endfunction
 
     assign fb_re_o   = de_w;
-    assign fb_addr_o = pix_i << 1;
+    assign fb_addr_o = pix_addr_q;
     assign fb_x_o    = 16'(h_q);
     assign fb_y_o    = 16'(v_q);
     assign de_o      = de_q;
@@ -81,33 +81,34 @@ module g6lc_hdmi_scanout #(
     assign g_o       = de_q ? exp6(pix_q[10:5])  : 8'h00;
     assign b_o       = de_q ? exp5(pix_q[4:0])   : 8'h00;
 
+    // H-PT1 Domain 1: timing counters
+    wire h_end = (h_q == HTotal - 1);
+    wire v_end = (v_q == VTotal - 1);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        h_q   <= '0;
-        v_q   <= '0;
-        de_d  <= 1'b0;
-        hs_d  <= 1'b0;
-        vs_d  <= 1'b0;
-        de_q  <= 1'b0;
-        hs_q  <= 1'b0;
-        vs_q  <= 1'b0;
+        h_q <= '0; v_q <= '0; pix_addr_q <= '0;
+      end else if (run_i) begin
+        if (h_end) begin
+          h_q <= '0;
+          v_q <= v_end ? '0 : v_q + 1'b1;
+          if (v_end) pix_addr_q <= '0;
+        end else begin
+          h_q <= h_q + 1'b1;
+          if (de_w) pix_addr_q <= pix_addr_q + 32'd2;
+        end
+      end
+    end
+
+    // H-PT1 Domain 2: output pipeline registers
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        de_d <= 1'b0; hs_d <= 1'b0; vs_d <= 1'b0;
+        de_q <= 1'b0; hs_q <= 1'b0; vs_q <= 1'b0;
         pix_q <= '0;
       end else begin
-        de_d  <= de_w;
-        hs_d  <= hs_w;
-        vs_d  <= vs_w;
-        de_q  <= de_d;
-        hs_q  <= hs_d;
-        vs_q  <= vs_d;
+        de_d <= de_w; hs_d <= hs_w; vs_d <= vs_w;
+        de_q <= de_d; hs_q <= hs_d; vs_q <= vs_d;
         pix_q <= fb_rdata_i;
-        if (run_i) begin
-          if (h_q == HTotal - 1) begin
-            h_q <= '0;
-            v_q <= (v_q == VTotal - 1) ? '0 : v_q + 1'b1;
-          end else begin
-            h_q <= h_q + 1'b1;
-          end
-        end
       end
     end
   end

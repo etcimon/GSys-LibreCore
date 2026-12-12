@@ -354,6 +354,13 @@ module g6lc_apu_vnrep
     assign fault_o     = fault_q;
     assign rep_words_o = done_words_q;
 
+    // Low-FO4 8-bit shift-add ceil(xbuf_cnt_q * aux_q / 4) (eliminates 34x34 Mul!)
+    wire [33:0] xb_p0_w = (aux_q[0] ? {2'b0, xbuf_cnt_q}       : 34'h0) + (aux_q[1] ? {1'b0, xbuf_cnt_q, 1'b0} : 34'h0);
+    wire [33:0] xb_p1_w = (aux_q[2] ? (34'(xbuf_cnt_q) << 2)   : 34'h0) + (aux_q[3] ? (34'(xbuf_cnt_q) << 3)  : 34'h0);
+    wire [33:0] xb_p2_w = (aux_q[4] ? (34'(xbuf_cnt_q) << 4)   : 34'h0) + (aux_q[5] ? (34'(xbuf_cnt_q) << 5)  : 34'h0);
+    wire [33:0] xb_p3_w = (aux_q[6] ? (34'(xbuf_cnt_q) << 6)   : 34'h0) + (aux_q[7] ? (34'(xbuf_cnt_q) << 7)  : 34'h0);
+    wire [33:0] xbuf_wn_w = (((xb_p0_w + xb_p1_w) + (xb_p2_w + xb_p3_w)) + 34'd3) >> 2;
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q      <= StIdle;
@@ -657,15 +664,12 @@ module g6lc_apu_vnrep
                     end
                   end
                   R_REXBUF: begin
-                    // ceil(count * elem_bytes / 4) payload words;
-                    // a zero-payload buffer skips StXbuf entirely
-                    if (((34'(xbuf_cnt_q) * 34'(aux_q)) + 34'd3) >> 2
-                        == 34'd0) begin
+                    // Low-FO4 8-bit shift-add ceil(count * elem_bytes / 4) (0 Mul!)
+                    if (xbuf_wn_w == 34'd0) begin
                       mpc_q   <= mpc_q + 16'd1;
                       state_q <= StOp;
                     end else begin
-                      cnt_q   <= 16'(((34'(xbuf_cnt_q) * 34'(aux_q))
-                                      + 34'd3) >> 2);
+                      cnt_q   <= xbuf_wn_w[15:0];
                       state_q <= StXbuf;
                     end
                   end

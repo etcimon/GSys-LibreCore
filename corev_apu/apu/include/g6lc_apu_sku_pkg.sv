@@ -156,11 +156,15 @@ package g6lc_apu_sku_pkg;
   endfunction
 
   function automatic int unsigned apu_sku_managed_pages(input apu_sku_cfg_t s);
-    return int unsigned'((apu_sku_guest_bytes(s) + apu_sku_priv_bytes(s)) / 64'(s.PageBytes));
+    logic [63:0] q;
+    q = (apu_sku_guest_bytes(s) + apu_sku_priv_bytes(s)) / 64'(s.PageBytes);
+    return q[31:0];
   endfunction
 
   function automatic int unsigned apu_sku_guest_pages(input apu_sku_cfg_t s);
-    return int unsigned'(apu_sku_guest_bytes(s) / 64'(s.PageBytes));
+    logic [63:0] q;
+    q = apu_sku_guest_bytes(s) / 64'(s.PageBytes);
+    return q[31:0];
   endfunction
 
   // ---- Analytical Throughput (FLOPs/cycle, GFLOP/s) & Area (kGE) ----------

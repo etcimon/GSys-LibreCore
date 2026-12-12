@@ -107,11 +107,11 @@ module g6lc_hdmi_display_top
 
     logic [31:0] lb_ar_addr;
     logic [7:0]  lb_ar_len;
-    assign ar_addr_o = active_32bpp_q
-                       ? active_base_q + ((lb_ar_addr - active_base_q) << 1)
-                       : lb_ar_addr;
-    assign ar_len_o  = active_32bpp_q ? 8'd255 : lb_ar_len; // capped burst for 32bpp scanline
+    // Eliminate lb_ar_addr - active_base_q subtractor by tracking base directly
+    assign ar_addr_o = lb_ar_addr;
+    assign ar_len_o  = active_32bpp_q ? 8'd255 : lb_ar_len;
 
+    // H-PT1 Domain 1: VSync flip & scanout latch
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         active_base_q   <= SimpleFbBase;
@@ -119,8 +119,6 @@ module g6lc_hdmi_display_top
         active_bgr_q    <= 1'b0;
         vs_prev_q       <= 1'b0;
         pending_flip_q  <= 1'b0;
-        half_q          <= 1'b0;
-        half_lo_q       <= '0;
         display_event_o <= 1'b0;
       end else begin
         vs_prev_q       <= vs_w;
@@ -135,16 +133,22 @@ module g6lc_hdmi_display_top
             display_event_o <= 1'b1;
           end
         end
-        if (active_32bpp_q && r_valid_i && r_ready_o) begin
-          if (!half_q) begin
-            half_lo_q <= {pack_rgb565(r_data_i[63:32], active_bgr_q),
-                          pack_rgb565(r_data_i[31:0],  active_bgr_q)};
-            half_q    <= 1'b1;
-          end else begin
-            half_q    <= 1'b0;
-          end
-        end else if (!active_32bpp_q) begin
-          half_q <= 1'b0;
+      end
+    end
+
+    // H-PT1 Domain 2: 32bpp -> RGB565 beat packer
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        half_q <= 1'b0; half_lo_q <= '0;
+      end else if (!active_32bpp_q) begin
+        half_q <= 1'b0;
+      end else if (r_valid_i && r_ready_o) begin
+        if (!half_q) begin
+          half_lo_q <= {pack_rgb565(r_data_i[63:32], active_bgr_q),
+                        pack_rgb565(r_data_i[31:0],  active_bgr_q)};
+          half_q    <= 1'b1;
+        end else begin
+          half_q    <= 1'b0;
         end
       end
     end
@@ -180,7 +184,7 @@ module g6lc_hdmi_display_top
       .clk_i(clk_i), .rst_ni(rst_ni),
       .de_i(de_w), .hs_i(hs_w), .vs_i(vs_w),
       .r_i(r_w), .g_i(g_w), .b_i(b_w),
-      .c0_o(tmds_c0_o), .c1_o(tmds_c1_o), .c2_o(tmds_c2_o)
+      .b_o(tmds_c0_o), .g_o(tmds_c1_o), .r_o(tmds_c2_o)
     );
 
     assign hs_o = hs_w;

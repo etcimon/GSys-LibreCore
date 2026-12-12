@@ -86,6 +86,16 @@ Memory capacity (128 MiB → 16 GiB) and parallel pipeline counts (`ShaderCores`
   2. Time-multiplexed `Alu64Ratio` (1:4 or 1:2) and `SfuRatio` (1:4 or 1:2) preserve full IEEE-754 `shaderFloat64` / transcendental compliance without diluting FP32 FMA density (`x11_2g` peaks at **~69.6 GFLOP/s per MGE**).
   3. `g6lc_apu_shcluster.sv` stripes compute `gx` across all `ShaderCores` and dispatches graphics batches round-robin with fair memory arbitration, overlapping core A memory latency with core B ALU execution.
 
+### 3.4 8-FO4 Structural Timing Campaign & Low-FO4 Generator Rules (`sv-timing` `delay-v50`)
+
+All structural FO4 work in `corev_apu/` is constrained to `corev_apu/apu/` and `corev_apu/hdmi/` on the live Venus closure (0 skipped files under `sv-timing` `delay-v50` @ `5000 MHz`, `fo4_ps=20`, `margin=0.2` => 8.0 FO4 budget):
+
+- **Low-FO4 Python Generators (enforced by `--check`):**
+  - `corev_apu/apu/tools/shader/gen_sh_opcodes.py` emits **`g6lc_apu_sh_op_lut_pkg.sv`**: O(1) dense 512-bit opcode bitmaps (`APU_SH_OP_*_LO[o[8:0]]`) and 128-bit SPIR-V capability bitmap (`APU_SH_CAP_OK_LO[c[6:0]]`), replacing 50-to-257-arm comparator chains with <= 3-FO4 bit selects.
+  - `corev_apu/apu/tools/gen_vn_tables.py` emits **`APU_VN_IMG_IS_BC`** (64-bit constant bitmask) and **`APU_VN_IMG_BC_CODEC[0:63]`** (4-bit direct LUT) so BC1–BC7 codec selection is a single bit/table index.
+- **Shared Low-FO4 Primitives:** `corev_apu/apu/include/g6lc_apu_bitops_pkg.sv` supplies O(log2 64) binary-tree `f_ctz64`/`f_msb64`/`f_clz64` and a 128k-verified 6-step constant-shift `f_run_mask64` (zero variable shifts, zero 64-iteration serial loops).
+- **Measured r0 -> r3 `sv-timing` Board Highlights:** Worst module **39,084.91 -> 233.98 FO4** (-99.4%, `shwave`); all 7 monolithic engines reduced **99.1%–99.8%** (`shmod` 40.20, `cmdrec` 32.35, `cmdexec` 53.20, `xfer` 70.50, `vnfront` 110.30, `rast` 129.00, `shwave` 233.98); worst cross-module stitch **39,446.78 -> 522.90 FO4** (-98.7%); 8 modules closed `<= 8.0 FO4` (`bc_dec` 3.00, `doneq` 5.67, `storamic_mem` 5.50/6.50, `hdmi_scanout` 7.66 R2R, `vgsys` 8.00, `hdmi_tmds` 6.50, `hdmi_ser` 5.50, `sys` 1.00); Verilator `-Wall --lint-only` **10/10 PASS** including `g6lc_apu_sys` (OpenSBI/SoC seam).
+
 ---
 
 ## 4. Quick-Check Cross-Validation Commands (Static, No Device Test Required)

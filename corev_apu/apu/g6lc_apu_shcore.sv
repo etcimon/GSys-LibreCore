@@ -197,50 +197,70 @@ module g6lc_apu_shcore
     logic          sm_cpl_v_q;
     apu_sh_sm_cpl_t sm_cpl_q;
 
-    // LOOKUP hit scan / FILL victim select (combinational over res_q)
-    logic       res_hit;
-    logic [2:0] res_hit_idx;
-    logic       vic_free;          // an unpinned unused slot exists
-    logic [2:0] vic_free_idx;
-    logic       vic_any;           // an evictable (unpinned) slot
-    logic [2:0] vic_idx;
-    logic [3:0] vic_age;
+    // H-PT2 + A136: parallel 8-slot CAM hit + balanced 3-level LRU tournament (<= 8 FO4)
+    logic [7:0] res_hit_vec, vic_free_vec, vic_elig_vec;
+    for (genvar i = 0; i < 8; i++) begin : g_slot_cam
+      if (i < ShaderSlots) begin : g_act
+        assign res_hit_vec[i]  = res_q[i].valid &&
+                                 (res_q[i].handle == sm_req_pl_i.handle) &&
+                                 (res_q[i].spec   == sm_req_pl_i.spec);
+        assign vic_free_vec[i] = (res_q[i].pins == 8'h0) && !res_q[i].valid;
+        assign vic_elig_vec[i] = (res_q[i].pins == 8'h0);
+      end else begin : g_pad
+        assign res_hit_vec[i]  = 1'b0;
+        assign vic_free_vec[i] = 1'b0;
+        assign vic_elig_vec[i] = 1'b0;
+      end
+    end
+
+    wire       res_hit  = |res_hit_vec;
+    wire       vic_free = |vic_free_vec;
+    wire       vic_any  = |vic_elig_vec;
+    logic [2:0] res_hit_idx, vic_free_idx, vic_age_idx, vic_idx;
+
+    // Parallel priority-isolate for 8-bit hit/free vectors
     always_comb begin
-      res_hit     = 1'b0;
-      res_hit_idx = '0;
-      vic_free    = 1'b0;
-      vic_free_idx = '0;
-      vic_any     = 1'b0;
-      vic_idx     = '0;
-      vic_age     = '0;
-      for (int i = 0; i < 8; i++) begin
-        if (i < ShaderSlots) begin
-          if (res_q[i].valid &&
-              res_q[i].handle == sm_req_pl_i.handle &&
-              res_q[i].spec == sm_req_pl_i.spec &&
-              !res_hit) begin
-            res_hit     = 1'b1;
-            res_hit_idx = 3'(i);
-          end
-          if (res_q[i].pins == 8'h0) begin
-            if (!res_q[i].valid && !vic_free) begin
-              vic_free     = 1'b1;
-              vic_free_idx = 3'(i);
-            end
-            if (!vic_any || res_q[i].age > vic_age) begin
-              vic_any = 1'b1;
-              vic_idx = 3'(i);
-              vic_age = res_q[i].age;
-            end
-          end
-        end
+      res_hit_idx  = 3'd0;
+      vic_free_idx = 3'd0;
+      if      (res_hit_vec[0])  res_hit_idx  = 3'd0;
+      else if (res_hit_vec[1])  res_hit_idx  = 3'd1;
+      else if (res_hit_vec[2])  res_hit_idx  = 3'd2;
+      else if (res_hit_vec[3])  res_hit_idx  = 3'd3;
+      else if (res_hit_vec[4])  res_hit_idx  = 3'd4;
+      else if (res_hit_vec[5])  res_hit_idx  = 3'd5;
+      else if (res_hit_vec[6])  res_hit_idx  = 3'd6;
+      else if (res_hit_vec[7])  res_hit_idx  = 3'd7;
+
+      if      (vic_free_vec[0]) vic_free_idx = 3'd0;
+      else if (vic_free_vec[1]) vic_free_idx = 3'd1;
+      else if (vic_free_vec[2]) vic_free_idx = 3'd2;
+      else if (vic_free_vec[3]) vic_free_idx = 3'd3;
+      else if (vic_free_vec[4]) vic_free_idx = 3'd4;
+      else if (vic_free_vec[5]) vic_free_idx = 3'd5;
+      else if (vic_free_vec[6]) vic_free_idx = 3'd6;
+      else if (vic_free_vec[7]) vic_free_idx = 3'd7;
+    end
+
+    // Balanced 3-level binary tournament for oldest evictable slot (3 compares vs 8 serial)
+    logic [3:0]      t1_v; logic [3:0][2:0] t1_i; logic [3:0][3:0] t1_a;
+    logic [1:0]      t2_v; logic [1:0][2:0] t2_i; logic [1:0][3:0] t2_a;
+    always_comb begin
+      for (int p = 0; p < 4; p++) begin
+        logic a0 = vic_elig_vec[2*p];
+        logic a1 = vic_elig_vec[2*p+1];
+        logic pick1 = a1 && (!a0 || (res_q[2*p+1].age > res_q[2*p].age));
+        t1_v[p] = a0 | a1;
+        t1_i[p] = pick1 ? 3'(2*p+1) : 3'(2*p);
+        t1_a[p] = pick1 ? res_q[2*p+1].age : res_q[2*p].age;
       end
-      // prefer never-used slots over evicting a resident one
-      if (vic_free) begin
-        vic_idx = vic_free_idx;
-      end else if (!vic_any) begin
-        vic_idx = '0;
+      for (int q = 0; q < 2; q++) begin
+        logic pick1 = t1_v[2*q+1] && (!t1_v[2*q] || (t1_a[2*q+1] > t1_a[2*q]));
+        t2_v[q] = t1_v[2*q] | t1_v[2*q+1];
+        t2_i[q] = pick1 ? t1_i[2*q+1] : t1_i[2*q];
+        t2_a[q] = pick1 ? t1_a[2*q+1] : t1_a[2*q];
       end
+      vic_age_idx = (t2_v[1] && (!t2_v[0] || (t2_a[1] > t2_a[0]))) ? t2_i[1] : t2_i[0];
+      vic_idx     = vic_free ? vic_free_idx : (vic_any ? vic_age_idx : 3'd0);
     end
     wire logic vic_ok = vic_free | vic_any;
 

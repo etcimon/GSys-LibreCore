@@ -891,6 +891,8 @@ module g6lc_apu_rast
     logic [5:0]   nv_q, j_q;
     logic [3:0]   a_q;
     logic [15:0]  lstip_q;                  // Vulkan 1.4 line stipple counter
+    logic [7:0]   lstip_sub_q;              // running mod stip_fac (0 dividers!)
+    logic [3:0]   lstip_bit_q;              // running pattern bit index (0..15)
     // Vulkan 1.4 wideLines + multiViewport/Layer + MSAA state
     logic [6:0]   lw_px_q;                  // clamped integer line width [1..64]
     logic signed [7:0] lw_off_q, lw_lo_q, lw_hi_q;
@@ -1955,6 +1957,44 @@ module g6lc_apu_rast
       end
     end
 
+    // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
+    wire [31:0] ga_inst_delta_w = inst_q - dr_q.first_instance;
+    wire [31:0] ga_inst_eff_w   =
+        !dr_q.vb_div_en[a_bnd] ? inst_q :
+        (dr_q.vb_div[a_bnd] == 32'd0) ? dr_q.first_instance :
+        (dr_q.vb_div[a_bnd] == 32'd1) ? inst_q :
+        (dr_q.vb_div[a_bnd] == 32'd2) ? ((ga_inst_delta_w >> 1) + dr_q.first_instance) :
+        (dr_q.vb_div[a_bnd] == 32'd4) ? ((ga_inst_delta_w >> 2) + dr_q.first_instance) :
+        (dr_q.vb_div[a_bnd] == 32'd8) ? ((ga_inst_delta_w >> 3) + dr_q.first_instance) :
+        ((ga_inst_delta_w / dr_q.vb_div[a_bnd]) + dr_q.first_instance);
+    wire [1:0]  pv_idx_w  = dr_q.provoking_last ? 2'd2 : 2'd0;
+    wire [6:0]  ln_lw_w   = poly_pt_q ? 7'd1 : f_line_w(dr_q.line_width);
+    wire [15:0] ln_adx_w  = (vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
+                            ? 16'((vxi_q[l0_w] >>> 8) - (vxi_q[l1_w] >>> 8))
+                            : 16'((vxi_q[l1_w] >>> 8) - (vxi_q[l0_w] >>> 8));
+    wire [15:0] ln_ady_w  = (vyi_q[l0_w] >>> 8) >= (vyi_q[l1_w] >>> 8)
+                            ? 16'((vyi_q[l0_w] >>> 8) - (vyi_q[l1_w] >>> 8))
+                            : 16'((vyi_q[l1_w] >>> 8) - (vyi_q[l0_w] >>> 8));
+    wire signed [15:0] ln_lxe_w = lw_xmaj_q ? lx_q : lx_q + signed'({{8{lw_off_q[7]}}, lw_off_q});
+    wire signed [15:0] ln_lye_w = lw_xmaj_q ? ly_q + signed'({{8{lw_off_q[7]}}, lw_off_q}) : ly_q;
+    wire [7:0]  stip_fac_eff_w  = (dr_q.stip_fac == 8'd0) ? 8'd1 : dr_q.stip_fac;
+
+    // Low-FO4 16-bit stride shift-add (eliminates 32x16 Mul on S_GA_ATTR!)
+    function automatic logic [31:0] f_mul_stride_sa(input logic [31:0] idx, input logic [15:0] str);
+      logic [31:0] s0, s1, s2, s3;
+      s0 = (str[0]  ? idx        : 32'h0) + (str[1]  ? (idx << 1)  : 32'h0) +
+           (str[2]  ? (idx << 2) : 32'h0) + (str[3]  ? (idx << 3)  : 32'h0);
+      s1 = (str[4]  ? (idx << 4) : 32'h0) + (str[5]  ? (idx << 5)  : 32'h0) +
+           (str[6]  ? (idx << 6) : 32'h0) + (str[7]  ? (idx << 7)  : 32'h0);
+      s2 = (str[8]  ? (idx << 8) : 32'h0) + (str[9]  ? (idx << 9)  : 32'h0) +
+           (str[10] ? (idx << 10): 32'h0) + (str[11] ? (idx << 11) : 32'h0);
+      s3 = (str[12] ? (idx << 12): 32'h0) + (str[13] ? (idx << 13) : 32'h0) +
+           (str[14] ? (idx << 14): 32'h0) + (str[15] ? (idx << 15) : 32'h0);
+      return (s0 + s1) + (s2 + s3);
+    endfunction
+    wire [31:0] ga_vidx_w = dr_q.vb_rate[a_bnd] ? ga_inst_eff_w : 32'(ib_i);
+    wire [31:0] ga_voff_w = f_mul_stride_sa(ga_vidx_w, dr_q.vb_stride[a_bnd]);
+
     // ---- the FSM ---------------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -1979,7 +2019,7 @@ module g6lc_apu_rast
         clr_pix_q <= '0; cy_q <= '0; cx_q <= '0;
         vphw_q <= '0; vphh_q <= '0; vpdz_q <= '0;
         inst_q <= '0; bat_q <= '0; nv_q <= '0; j_q <= '0; a_q <= '0;
-        lstip_q <= '0;
+        lstip_q <= '0; lstip_sub_q <= '0; lstip_bit_q <= '0;
         lw_px_q <= 7'd1; lw_off_q <= '0; lw_lo_q <= '0; lw_hi_q <= '0;
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
@@ -2346,17 +2386,7 @@ module g6lc_apu_rast
               // instance-rate bindings index by the absolute instance
               // index (or divided by vb_div when divisor is enabled);
               // vertex-rate bindings index by the resolved vertex index
-              automatic logic [31:0] inst_eff =
-                  !dr_q.vb_div_en[a_bnd] ? inst_q :
-                  (dr_q.vb_div[a_bnd] == 32'd0) ? dr_q.first_instance :
-                  (dr_q.vb_div[a_bnd] == 32'd1) ? inst_q :
-                  (((inst_q - dr_q.first_instance) / dr_q.vb_div[a_bnd]) +
-                   dr_q.first_instance);
-              caddr_q <= dr_q.vb_base[a_bnd] +
-                         32'($signed(dr_q.vb_rate[a_bnd]
-                                    ? inst_eff : 32'(ib_i)) *
-                             $signed({16'h0, dr_q.vb_stride[a_bnd]})) +
-                         a_off;
+              caddr_q <= dr_q.vb_base[a_bnd] + ga_voff_w + a_off;
               csz_q <= f_asz(a_fmt);
               gbase_q <= dr_q.vb_base[a_bnd];
               gsize_q <= dr_q.vb_size[a_bnd];
@@ -4024,14 +4054,11 @@ module g6lc_apu_rast
             end else if (!varm_q[lc_q[2:0]]) begin
               lc_q <= f_nvar(varm_q, lc_q);
             end else if (dr_q.fs_per_vtx_mask[lc_q[2:0]]) begin
-              // KHR_fragment_shader_barycentric PerVertexKHR + EXT_provoking_vertex:
-              // bypass interpolation and forward raw provoking vertex (0 or 2)
-              logic [1:0] pv_idx;
-              pv_idx = dr_q.provoking_last ? 2'd2 : 2'd0;
-              conv_q[0] <= var_q[pv_idx][lc_q[2:0]][0];
-              conv_q[1] <= var_q[pv_idx][lc_q[2:0]][1];
-              conv_q[2] <= var_q[pv_idx][lc_q[2:0]][2];
-              conv_q[3] <= var_q[pv_idx][lc_q[2:0]][3];
+              // KHR_fragment_shader_barycentric PerVertexKHR + EXT_provoking_vertex
+              conv_q[0] <= var_q[pv_idx_w][lc_q[2:0]][0];
+              conv_q[1] <= var_q[pv_idx_w][lc_q[2:0]][1];
+              conv_q[2] <= var_q[pv_idx_w][lc_q[2:0]][2];
+              conv_q[3] <= var_q[pv_idx_w][lc_q[2:0]][3];
               c_q  <= '0;
               st_q <= S_F_VW0;
             end else begin
@@ -4163,58 +4190,44 @@ module g6lc_apu_rast
             rs_q    <= 32'h3F800000;
             fz_q    <= poly_pt_q ? vz_q[l0_w] : vz_q[0];
             help_q  <= 1'b0;
-            lstip_q <= 16'd0;
-            // Vulkan wideLines: compute clamped integer width [1..64] and
-            // perpendicular minor-axis expansion span [lw_lo_q .. lw_hi_q]
-            begin
-              logic [6:0] lw_w;
-              logic [15:0] adx, ady;
-              lw_w = poly_pt_q ? 7'd1 : f_line_w(dr_q.line_width);
-              adx  = (vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
-                     ? 16'((vxi_q[l0_w] >>> 8) - (vxi_q[l1_w] >>> 8))
-                     : 16'((vxi_q[l1_w] >>> 8) - (vxi_q[l0_w] >>> 8));
-              ady  = (vyi_q[l0_w] >>> 8) >= (vyi_q[l1_w] >>> 8)
-                     ? 16'((vyi_q[l0_w] >>> 8) - (vyi_q[l1_w] >>> 8))
-                     : 16'((vyi_q[l1_w] >>> 8) - (vyi_q[l0_w] >>> 8));
-              lw_px_q   <= lw_w;
-              lw_lo_q   <= -signed'({1'b0, (lw_w - 7'd1) >> 1});
-              lw_hi_q   <= signed'({1'b0, lw_w >> 1});
-              lw_off_q  <= -signed'({1'b0, (lw_w - 7'd1) >> 1});
-              lw_xmaj_q <= (adx >= ady);
-            end
-            st_q    <= S_LN_PIX;
+            lstip_q     <= 16'd0;
+            lstip_sub_q <= 8'd0;
+            lstip_bit_q <= 4'd0;
+            lw_px_q     <= ln_lw_w;
+            lw_lo_q     <= -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_hi_q     <= signed'({1'b0, ln_lw_w >> 1});
+            lw_off_q    <= -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_xmaj_q   <= (ln_adx_w >= ln_ady_w);
+            st_q        <= S_LN_PIX;
           end
           S_LN_PIX: begin
-            begin
-              logic signed [15:0] lxe, lye;
-              lxe = lw_xmaj_q ? lx_q : lx_q + signed'({{8{lw_off_q[7]}}, lw_off_q});
-              lye = lw_xmaj_q ? ly_q + signed'({{8{lw_off_q[7]}}, lw_off_q}) : ly_q;
-              if (lxe < 16'sd0 || lye < 16'sd0 ||
-                  lxe < signed'(act_sc_x) || lye < signed'(act_sc_y) ||
-                  lxe >= signed'(act_sc_x) + signed'(act_sc_w) ||
-                  lye >= signed'(act_sc_y) + signed'(act_sc_h) ||
-                  (!poly_pt_q && dr_q.stip_en &&
-                   !dr_q.stip_pat[4'((lstip_q / (dr_q.stip_fac == 8'd0
-                                                 ? 16'd1 : {8'h0, dr_q.stip_fac}))
-                                     & 16'hF)]))
-                st_q <= S_LN_STEP;
-              else begin
-                px_q  <= 16'(lxe);
-                py_q  <= 16'(lye);
-                lc_q  <= '0;
-                c_q   <= '0;
-                st_q  <= S_F_LSET;
-              end
+            if (ln_lxe_w < 16'sd0 || ln_lye_w < 16'sd0 ||
+                ln_lxe_w < signed'(act_sc_x) || ln_lye_w < signed'(act_sc_y) ||
+                ln_lxe_w >= signed'(act_sc_x) + signed'(act_sc_w) ||
+                ln_lye_w >= signed'(act_sc_y) + signed'(act_sc_h) ||
+                (!poly_pt_q && dr_q.stip_en && !dr_q.stip_pat[lstip_bit_q]))
+              st_q <= S_LN_STEP;
+            else begin
+              px_q  <= 16'(ln_lxe_w);
+              py_q  <= 16'(ln_lye_w);
+              lc_q  <= '0;
+              c_q   <= '0;
+              st_q  <= S_F_LSET;
             end
           end
           S_LN_STEP: begin
             if (!poly_pt_q && lw_off_q < lw_hi_q) begin
-              // Wide-line perpendicular span continues at same Bresenham pixel
               lw_off_q <= lw_off_q + 8'sd1;
               st_q     <= S_LN_PIX;
             end else begin
             lw_off_q <= lw_lo_q;
             lstip_q  <= lstip_q + 16'd1;
+            if (lstip_sub_q + 8'd1 >= stip_fac_eff_w) begin
+              lstip_sub_q <= 8'd0;
+              lstip_bit_q <= lstip_bit_q + 4'd1;
+            end else begin
+              lstip_sub_q <= lstip_sub_q + 8'd1;
+            end
             if (lx_q == lxe_q && ly_q == lye_q) begin
               if ((poly_ln_q || poly_pt_q) && le_q != 2'd2) begin
                 // A polygon point takes that vertex's attributes.

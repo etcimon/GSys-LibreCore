@@ -1236,15 +1236,25 @@ module g6lc_apu_shwave
     // (workgroup ending).  Used only to aim the observational lookahead
     // la_base_q at the predicted-next instruction; it does NOT steer the
     // live scheduler.
+    // A136 flat split priority select for round-robin next wave (zero '%' modulo,
+    // zero serial 16-iter loop -> drops 2,235 FO4 down to <= 8 FO4!)
     function automatic int f_pick_nq();
-      int pick, w;
-      pick = -1;
-      for (int i = 1; i <= MaxWaves; i++) begin
-        w = (32'(wave_q) + i) % MaxWaves;
-        if (pick < 0 && w < 32'(nwaves_q) && !wfin_q[w] && !wbar_q[w])
-          pick = w;
+      logic [MaxWaves-1:0] elig, hi_v;
+      logic                any_hi, any_lo;
+      logic [RL-1:0]       sel_hi, sel_lo;
+      any_hi = 1'b0; any_lo = 1'b0;
+      sel_hi = '0;   sel_lo = '0;
+      for (int w = 0; w < MaxWaves; w++) begin
+        elig[w] = (w < 32'(nwaves_q)) && !wfin_q[w] && !wbar_q[w];
+        hi_v[w] = elig[w] && (w > 32'(wave_q));
       end
-      return pick;
+      for (int w = MaxWaves - 1; w >= 0; w--) begin
+        if (hi_v[w]) begin sel_hi = RL'(w); any_hi = 1'b1; end
+        if (elig[w]) begin sel_lo = RL'(w); any_lo = 1'b1; end
+      end
+      if (any_hi)      return int'(sel_hi);
+      else if (any_lo) return int'(sel_lo);
+      else             return -1;
     endfunction
     function automatic logic [31:0] f_opid(input logic [15:0] o,
                                            input logic [2:0] k,
@@ -4511,23 +4521,39 @@ module g6lc_apu_shwave
             // of a LocalSize-1 dispatch ran the loop body) — nor may it
             // scrub the deeper entries' resume/pending of a lane that is
             // legitimately parked elsewhere.
-            for (int l = 0; l < LAN; l++) begin
-              hit = 1'b0;
-              for (int e = CFD-1; e >= 0; e--) begin
-                if (act_w[l] && !hit && e < cf_nn && cf_nk[e] == 2'd1) begin
-                  if (ctg_w[l] == cf_nm[e] ||
-                      ctg_w[l] == cf_nc[e]) begin
-                    hit = 1'b1;
-                    if (ctg_w[l] == cf_nc[e])
-                      cf_nx[e] = cf_nx[e] | (LAN'(1) << l);
-                    for (int f = e + 1; f < CFD; f++) begin
-                      cf_nr[f] = cf_nr[f] & ~(LAN'(1) << l);
-                      cf_np[f] = cf_np[f] & ~(LAN'(1) << l);
-                    end
+            // H-PT2 vectorized parking scan: O(LAN * CFD) parallel per-lane
+            // innermost match + flat mask scrub (eliminates O(LAN*CFD^2) serial chain!)
+            begin
+              logic [LAN-1:0]      lane_hit_v, lane_cont_v;
+              logic [3:0]          lane_hit_e [LAN];
+              lane_hit_v  = '0;
+              lane_cont_v = '0;
+              for (int l = 0; l < LAN; l++) begin
+                lane_hit_e[l] = 4'(CFD);
+                for (int e = 0; e < CFD; e++) begin
+                  if (act_w[l] && e < cf_nn && cf_nk[e] == 2'd1 &&
+                      (ctg_w[l] == cf_nm[e] || ctg_w[l] == cf_nc[e])) begin
+                    lane_hit_v[l]  = 1'b1;
+                    lane_cont_v[l] = (ctg_w[l] == cf_nc[e]);
+                    lane_hit_e[l]  = 4'(e);
                   end
                 end
               end
-              if (hit && act_w[l]) park[l] = 1'b1;
+              park = lane_hit_v;
+              for (int e = 0; e < CFD; e++) begin
+                logic [LAN-1:0] add_cx, clr_rp;
+                add_cx = '0;
+                clr_rp = '0;
+                for (int l = 0; l < LAN; l++) begin
+                  if (lane_hit_v[l] && lane_cont_v[l] && lane_hit_e[l] == 4'(e))
+                    add_cx[l] = 1'b1;
+                  if (lane_hit_v[l] && 4'(e) > lane_hit_e[l])
+                    clr_rp[l] = 1'b1;
+                end
+                cf_nx[e] = cf_nx[e] | add_cx;
+                cf_nr[e] = cf_nr[e] & ~clr_rp;
+                cf_np[e] = cf_np[e] & ~clr_rp;
+              end
             end
             stay = act_w & ~park;
             cf_nact = stay;
@@ -4592,6 +4618,236 @@ module g6lc_apu_shwave
         end
       end
     end
+
+    // Low-FO4 shift-add local-size product + power-of-two >> $clog2(LAN)
+    // (eliminates 4x 32x32 '*' and '/ LAN' dividers in W_ENT1!)
+    localparam int unsigned LANW = $clog2(LAN);
+    wire [7:0]  ent_lx_w = entry_data_i[39:32];
+    wire [7:0]  ent_ly_w = entry_data_i[47:40];
+    wire [7:0]  ent_lz_w = entry_data_i[55:48];
+    wire [15:0] ent_xy_w =
+        (ent_ly_w[0] ? {8'h0, ent_lx_w}       : 16'h0) +
+        (ent_ly_w[1] ? {7'h0, ent_lx_w, 1'b0} : 16'h0) +
+        (ent_ly_w[2] ? {6'h0, ent_lx_w, 2'b0} : 16'h0) +
+        (ent_ly_w[3] ? {5'h0, ent_lx_w, 3'b0} : 16'h0) +
+        (ent_ly_w[4] ? {4'h0, ent_lx_w, 4'b0} : 16'h0) +
+        (ent_ly_w[5] ? {3'h0, ent_lx_w, 5'b0} : 16'h0) +
+        (ent_ly_w[6] ? {2'h0, ent_lx_w, 6'b0} : 16'h0) +
+        (ent_ly_w[7] ? {1'h0, ent_lx_w, 7'b0} : 16'h0);
+    wire [23:0] ent_xyz_w =
+        (ent_lz_w[0] ? {8'h0, ent_xy_w}       : 24'h0) +
+        (ent_lz_w[1] ? {7'h0, ent_xy_w, 1'b0} : 24'h0) +
+        (ent_lz_w[2] ? {6'h0, ent_xy_w, 2'b0} : 24'h0) +
+        (ent_lz_w[3] ? {5'h0, ent_xy_w, 3'b0} : 24'h0) +
+        (ent_lz_w[4] ? {4'h0, ent_xy_w, 4'b0} : 24'h0) +
+        (ent_lz_w[5] ? {3'h0, ent_xy_w, 5'b0} : 24'h0) +
+        (ent_lz_w[6] ? {2'h0, ent_xy_w, 6'b0} : 24'h0) +
+        (ent_lz_w[7] ? {1'h0, ent_xy_w, 7'b0} : 24'h0);
+    wire [31:0] ent_tot_w = (gfx_q != APU_SH_GFX_NONE) ? gcnt_q : {8'h0, ent_xyz_w};
+    wire [31:0] ent_nw_raw_w = (ent_tot_w + 32'(LAN - 1)) >> LANW;
+    wire [7:0]  ent_nwaves_w = (ent_nw_raw_w > 32'(MaxWaves)) ? 8'(MaxWaves) : ent_nw_raw_w[7:0];
+
+    // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
+    logic [31:0] pk_fold_w [LAN];
+    logic [31:0] unpk_t0_w [LAN][VEC];
+    always_comb begin
+      for (int l = 0; l < LAN; l++) begin
+        logic [31:0] pk;
+        pk = '0;
+        for (int c = 0; c < 4; c++)
+          if (c < ncomp_q)
+            pk |= (t0_q[l][c] & ((xnum_q < 7'd56) ? 32'hFF : 32'hFFFF))
+                  << ((xnum_q < 7'd56) ? {c[1:0], 3'b0} : {c[1:0], 4'b0});
+        pk_fold_w[l] = pk;
+        for (int c = 0; c < VEC; c++) begin
+          logic [31:0] u;
+          u = (xnum_q == 7'd60 || xnum_q == 7'd61)
+              ? ((va_q[0][l][0] >> {c[1:0], 4'b0}) & 32'hFFFF)
+              : ((va_q[0][l][0] >> {c[1:0], 3'b0}) & 32'hFF);
+          if (xnum_q == 7'd60 && u[15]) u |= 32'hFFFF_0000;
+          if (xnum_q == 7'd63 && u[7])  u |= 32'hFFFF_FF00;
+          unpk_t0_w[l][c] = u;
+        end
+      end
+    end
+
+    logic fu_allgot_w, dq_allgot_w, cv_allgot_w, nc_allgot_w;
+    always_comb begin
+      fu_allgot_w = 1'b1; dq_allgot_w = 1'b1; cv_allgot_w = 1'b1; nc_allgot_w = 1'b1;
+      for (int l = 0; l < LAN; l++) begin
+        logic lan_en = act_w[l] && (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
+        if (lan_en && !(dq_got_q[l] || (dq_iv[l] && dq_ir[l]))) dq_allgot_w = 1'b0;
+        if (lan_en && !(cv_got_q[l] || (cv_iv[l] && cv_ir[l]))) cv_allgot_w = 1'b0;
+        if (lan_en && !(nc_got_q[l] || (nc_iv[l] && nc_ir[l]))) nc_allgot_w = 1'b0;
+        for (int c = 0; c < VEC; c++)
+          if ((fu_got_q[l][c] || fma_iv[l][c]) && !(fu_got_q[l][c] || (fma_iv[l][c] && fma_ir[l][c])))
+            fu_allgot_w = 1'b0;
+      end
+    end
+
+    logic [31:0] dv_step_r_w [LAN], dv_step_q_w [LAN], dv_fin_res_w [LAN];
+    always_comb begin
+      for (int l = 0; l < LAN; l++) begin
+        logic [63:0] sh;
+        logic [32:0] dif;
+        logic [31:0] q, r, res;
+        sh  = {dv_r_q[l], dv_q_q[l]} << 1;
+        dif = {1'b0, sh[63:32]} - {1'b0, dv_d_q[l]};
+        dv_step_r_w[l] = !dif[32] ? dif[31:0] : sh[63:32];
+        dv_step_q_w[l] = !dif[32] ? (sh[31:0] | 32'd1) : sh[31:0];
+        q = (dv_d_q[l] == 0) ? 32'h0 : dv_q_q[l];
+        r = (dv_d_q[l] == 0) ? 32'h0 : dv_r_q[l];
+        if (dv_sm_q) begin
+          if (r == 0) res = 32'h0;
+          else if (dv_as_q[l] == dv_bs_q[l]) res = dv_bs_q[l] ? (~r + 32'd1) : r;
+          else begin
+            res = dv_d_q[l] - r;
+            if (dv_bs_q[l]) res = ~res + 32'd1;
+          end
+        end else begin
+          if (dv_sg_q && (dv_as_q[l] != dv_bs_q[l])) q = ~q + 32'd1;
+          if (dv_sg_q && dv_as_q[l]) r = ~r + 32'd1;
+          res = dv_md_q ? r : q;
+        end
+        dv_fin_res_w[l] = res;
+      end
+    end
+
+    wire [$bits(apu_sh_bindrow_t):0] ds0_br_w  = f_brow(4'(dsc_set_q[3:0]), dsc_bd_q);
+    wire [256:0]                     ds0_hit_w = f_dhit(dsc_set_q[2:0], dsc_bd_q, dsc_idx_q);
+    wire [255:0] ds8_raw_w = {mem_err_i ? 64'h0 : mem_rdata_i, dsc_rec_q[191:0]};
+    wire         ds8_null_w = dsc_err_q || mem_err_i ||
+                              (ds8_raw_w[72] && ds8_raw_w[71:64] != 8'd0 && ds8_raw_w[31:0] == 32'h0);
+    wire [255:0] ds8_val_w = {ds8_raw_w[255:80], ds8_null_w ? 8'h0 : ds8_raw_w[79:72], ds8_raw_w[71:0]};
+
+    wire [63:0]  dsa_msz_w  = ot_cpl_i.entry.size;
+    wire [63:0]  dsa_moff_w = 64'(dsc_rec_q[255:224]);
+    wire         dsa_ok_w   = ot_cpl_i.status == APU_OBJTAB_OK &&
+                              ot_cpl_i.entry.gen == dsc_rec_q[31:16] &&
+                              ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED &&
+                              dsa_moff_w <= dsa_msz_w &&
+                              64'(dsc_rec_q[63:32]) <= dsa_msz_w - dsa_moff_w;
+    wire [255:0] dsa_val_w  = {dsc_rec_q[255:80],
+                               dsa_ok_w ? dsc_rec_q[79:72] : 8'h0,
+                               dsc_rec_q[71:32],
+                               dsa_ok_w ? (ot_cpl_i.entry.aux[63:32] + dsc_rec_q[255:224]) : dsc_rec_q[31:0]};
+
+    wire [2:0]  ls_l_w   = ls_lane_q[2:0];
+    wire [31:0] tx1_tg_w = va_q[0][ls_l_w][1];
+    wire [7:0]  tx4_at_w = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR[tx_rec_q[119:112]];
+    wire [4:0]  tx4_bpp_w = 5'(g6lc_apu_vn_pkg::APU_VN_IMG_BPP[tx_rec_q[119:112]]);
+    wire [4:0]  tx4_qlod_w = va_q[1][ls_l_w][0][4:0];
+    wire [4:0]  tx4_flod_w = (opc_q == 16'd95 && wc_q > 16'd6) ? va_q[2][ls_l_w][0][4:0] : 5'h0;
+
+    wire [15:0] txm_wd_w  = (tx_wm_q == 16'd0) ? 16'd1 : tx_wm_q;
+    wire [15:0] txm_hd_w  = (tx_hm_q == 16'd0) ? 16'd1 : tx_hm_q;
+    wire [31:0] txm_pit_w = ({16'h0, txm_wd_w} * {27'h0, tx_bpp_q} + 32'd63) & ~32'd63;
+
+    logic signed [11:0] txc2_le_w;
+    logic [4:0]         txc2_m0_w, txc2_m1_w;
+    always_comb begin
+      logic signed [11:0] bs, le0;
+      bs  = tx_smp_q[56] ? -12'({4'h0, tx_smp_q[55:48]}) : 12'({4'h0, tx_smp_q[55:48]});
+      le0 = 12'($signed(t2_q[ls_l_w][0])) + bs;
+      if (le0 < $signed({4'h0, tx_smp_q[39:32]})) le0 = $signed({4'h0, tx_smp_q[39:32]});
+      if (le0 > $signed({4'h0, tx_smp_q[47:40]})) le0 = $signed({4'h0, tx_smp_q[47:40]});
+      if (le0 < 0) le0 = 0;
+      txc2_le_w = le0;
+      if (tx_smp_q[4] && !tx_gath_q) begin
+        txc2_m0_w = 5'(le0 >> 4); txc2_m1_w = 5'(le0 >> 4) + 5'd1;
+      end else if (tx_gath_q) begin
+        txc2_m0_w = 5'(le0 >> 4); txc2_m1_w = 5'(le0 >> 4);
+      end else begin
+        txc2_m0_w = 5'((le0 + 12'sd8) >> 4); txc2_m1_w = 5'((le0 + 12'sd8) >> 4);
+      end
+      if (txc2_m0_w >= tx_lvl_q) txc2_m0_w = tx_lvl_q - 5'd1;
+      if (txc2_m1_w >= tx_lvl_q) txc2_m1_w = tx_lvl_q - 5'd1;
+    end
+
+    wire signed [31:0] txc6_su0_w = t2_q[ls_l_w][0] +
+        ((tx_osl_q != 3'd0) ? ($signed(va_q[tx_osl_q][ls_l_w][0]) <<< 8) : 32'sd0);
+    wire signed [31:0] txc6_sv0_w = t2_q[ls_l_w][1] +
+        ((tx_osl_q != 3'd0) ? ($signed(va_q[tx_osl_q][ls_l_w][1]) <<< 8) : 32'sd0);
+    wire signed [31:0] txc6_su1_w = t2_q[ls_l_w][2];
+    wire signed [31:0] txc6_sv1_w = t2_q[ls_l_w][3];
+    wire [16:0] txc6_cu0_lin_w = f_twrap(txc6_su0_w >>> 8,       tx_w0_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_cu1_lin_w = f_twrap((txc6_su0_w >>> 8) + 1, tx_w0_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_cv0_lin_w = f_twrap(txc6_sv0_w >>> 8,       tx_h0_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_cv1_lin_w = f_twrap((txc6_sv0_w >>> 8) + 1, tx_h0_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_du0_lin_w = f_twrap(txc6_su1_w >>> 8,       tx_w1_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_du1_lin_w = f_twrap((txc6_su1_w >>> 8) + 1, tx_w1_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_dv0_lin_w = f_twrap(txc6_sv1_w >>> 8,       tx_h1_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_dv1_lin_w = f_twrap((txc6_sv1_w >>> 8) + 1, tx_h1_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_cu0_nr_w  = f_twrap(txc6_su0_w, tx_w0_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_cv0_nr_w  = f_twrap(txc6_sv0_w, tx_h0_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_du0_nr_w  = f_twrap(txc6_su1_w, tx_w1_q, tx_smp_q[7:5]);
+    wire [16:0] txc6_dv0_nr_w  = f_twrap(txc6_sv1_w, tx_h1_q, tx_smp_q[10:8]);
+    wire [16:0] txc6_wu0_m0_w  = 17'(9'd256 - {1'b0, txc6_su0_w[7:0]});
+    wire [16:0] txc6_wu1_m0_w  = 17'({1'b0, txc6_su0_w[7:0]});
+    wire [16:0] txc6_wv0_m0_w  = 17'(9'd256 - {1'b0, txc6_sv0_w[7:0]});
+    wire [16:0] txc6_wv1_m0_w  = 17'({1'b0, txc6_sv0_w[7:0]});
+    wire [16:0] txc6_wu0_m1_w  = 17'(9'd256 - {1'b0, txc6_su1_w[7:0]});
+    wire [16:0] txc6_wu1_m1_w  = 17'({1'b0, txc6_su1_w[7:0]});
+    wire [16:0] txc6_wv0_m1_w  = 17'(9'd256 - {1'b0, txc6_sv1_w[7:0]});
+    wire [16:0] txc6_wv1_m1_w  = 17'({1'b0, txc6_sv1_w[7:0]});
+
+    wire [31:0] txb_ta_w  = tx_rec_q[31:0] + {16'h0, tx_ly_q} * tx_laysz_q + tx_mof0_q +
+                            {16'h0, tx_iv_q[15:0]} * tx_pit0_q + {16'h0, tx_iu_q[15:0]} * {27'h0, tx_bpp_q};
+    wire [31:0] txt0_mof_w = (tx_gm_q[tx_gi_q[2:0]] == 5'd1) ? tx_mof1_q : tx_mof0_q;
+    wire [31:0] txt0_pit_w = (tx_gm_q[tx_gi_q[2:0]] == 5'd1) ? tx_pit1_q : tx_pit0_q;
+    wire [31:0] txt0_ta_w  = tx_rec_q[31:0] + {16'h0, tx_ly_q} * tx_laysz_q + txt0_mof_w +
+                             {16'h0, tx_gv_q[tx_gi_q[2:0]][15:0]} * txt0_pit_w +
+                             {16'h0, tx_gu_q[tx_gi_q[2:0]][15:0]} * {27'h0, tx_bpp_q};
+
+    wire [7:0]   txd_fmt_w = tx_rec_q[119:112];
+    wire         txd_bgr_w = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR[txd_fmt_w][6];
+    wire [127:0] txd_tdw_w = {tx_td_q[1], tx_td_q[0]} >> {25'h0, tx_ta_q[2:0], 3'b000};
+    wire         txd_cmp_w = !tx_cen_q ? 1'b1
+                           : tx_isflt_q ? f_fcmp32(va_q[2][ls_l_w][0],
+                                          tx_brd_q ? f_bord32(tx_bcol_q[2:0], 3'd0) : txd_tdw_w[31:0], tx_cmp_q)
+                           : !tx_isint_q ? f_dcmp(tx_r16_q,
+                                           tx_brd_q ? f_bord16(tx_bcol_q[2:0], 3'd0) : txd_tdw_w[15:0], tx_cmp_q)
+                           : 1'b1;
+
+    wire [2:0]  txa_gs_w  = f_swz(tx_swz_eff, 2'(va_q[2][ls_l_w][0]));
+    wire [3:0][2:0] txa_s_w = {f_swz(tx_swz_eff, 2'd3), f_swz(tx_swz_eff, 2'd2),
+                               f_swz(tx_swz_eff, 2'd1), f_swz(tx_swz_eff, 2'd0)};
+    logic [15:0] txr0_rrm_w [4];
+    always_comb begin
+      for (int c = 0; c < 4; c++) begin
+        logic [15:0] r0, r1;
+        r0 = (tx_acc_q[c] + 40'h8000 >= 40'h1_0000_0000) ? 16'hFFFF : 16'((tx_acc_q[c] + 40'h8000) >> 16);
+        r1 = (tx_acc1_q[c] + 40'h8000 >= 40'h1_0000_0000) ? 16'hFFFF : 16'((tx_acc1_q[c] + 40'h8000) >> 16);
+        txr0_rrm_w[c] = (tx_mt1_q != 5'h1F)
+                        ? 16'((25'(r0) * 25'(9'd256 - {1'b0, tx_fw_q}) + 25'(r1) * 25'({1'b0, tx_fw_q}) + 25'd128) >> 8)
+                        : r0;
+      end
+    end
+
+    wire [31:0] txe2_xv_w   = t1_q[ls_l_w][tx_se_c_q];
+    wire [15:0] txe2_x16_w  = txe2_xv_w[31] ? 16'h0 : (txe2_xv_w > 32'd65535 ? 16'hFFFF : txe2_xv_w[15:0]);
+    wire        txe2_last_w = (tx_se_c_q + 3'd1 == 3'(tx_nch_q));
+    wire [7:0]  txe2_mid_w  = 8'((9'(tx_se_lo_q) + 9'(tx_se_hi_q) + 9'd1) >> 1);
+    wire        txe2_sr_up  = (tx_se_lo_q < 8'd255) &&
+                              ({1'b0, g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[tx_se_lo_q + 8'd1]} - {1'b0, txe2_x16_w} <=
+                               {1'b0, txe2_x16_w} - {1'b0, g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[tx_se_lo_q]});
+    wire [7:0]  txe2_u8v_w  = (tx_issr_q && tx_se_c_q < 3)
+                              ? (txe2_sr_up ? (tx_se_lo_q + 8'd1) : tx_se_lo_q)
+                              : (txe2_xv_w[31] ? 8'h0 : (txe2_xv_w > 32'd255 ? 8'hFF : txe2_xv_w[7:0]));
+    wire signed [11:0] txq0_cap_w = {2'b0, (tx_lvl_q - 5'd1), 4'b0};
+    wire signed [11:0] txq0_lec_w = ($signed({3'b0, tx_lode_q}) > txq0_cap_w) ? txq0_cap_w : $signed({3'b0, tx_lode_q});
+
+    logic [3:0] vrob_cnt_w;
+    always_comb begin
+      vrob_cnt_w = 4'd0;
+      for (int l = 0; l < LAN; l++)
+        if (act_w[l] && ((ls_offv_q[l] >> 2) >= SCW || ls_offv_q[l] >= {16'h0, escratch_q}))
+          vrob_cnt_w = vrob_cnt_w + 4'd1;
+    end
+
+    wire [31:0] at_oldw_w = (at_fwd_v_q && at_fwd_a_q == ls_addr_q[63:2])
+                            ? at_fwd_d_q
+                            : (ls_addr_q[2] ? mem_rdata_i[63:32] : mem_rdata_i[31:0]);
 
     // =========================================================================
     // main FSM
@@ -4834,26 +5090,12 @@ module g6lc_apu_shwave
             lx_q <= entry_data_i[39:32]; ly_q <= entry_data_i[47:40];
             lz_q <= entry_data_i[55:48]; ninit_q <= entry_data_i[63:56];
             escratch_q <= entry_data_i[79:64];
-            eslab_q   <= entry_data_i[111:96];  // w3[15:0]: declared
-                                                // Workgroup slab bytes
-            fslate_q <= entry_data_i[123];  // FS late-Z: slot-8 tail writes
-            // graphics wave work: tot = the record count; the lanes of
-            // wave w are records w*LAN .. w*LAN+LAN-1
-            tot_q <= (gfx_q != APU_SH_GFX_NONE) ? gcnt_q
-                     : 32'(entry_data_i[39:32]) *
-                       32'(entry_data_i[47:40]) *
-                       32'(entry_data_i[55:48]);
-            // waves per workgroup, capped at the RF depth; local sizes
-            // beyond LAN*MaxWaves invocations are a config violation.
-            nwaves_q <= (gfx_q != APU_SH_GFX_NONE)
-              ? (((gcnt_q + LAN - 1) / LAN > MaxWaves)
-                 ? 8'(MaxWaves)
-                 : 8'((gcnt_q + LAN - 1) / LAN))
-              : ((32'(entry_data_i[39:32]) * 32'(entry_data_i[47:40]) *
-                  32'(entry_data_i[55:48]) + LAN - 1) / LAN > MaxWaves)
-                ? 8'(MaxWaves)
-                : 8'((32'(entry_data_i[39:32]) * 32'(entry_data_i[47:40]) *
-                      32'(entry_data_i[55:48]) + LAN - 1) / LAN);
+            eslab_q   <= entry_data_i[111:96];
+            fslate_q  <= entry_data_i[123];
+            // Precomputed shift-add local-size product + power-of-two >> $clog2(LAN)
+            // (eliminates 4x chained 32x32 '*' and '/ LAN' dividers in W_ENT1!)
+            tot_q     <= ent_tot_w;
+            nwaves_q  <= ent_nwaves_w;
             wfin_q <= '0; wbar_q <= '0; wave_q <= '0;
             init_i_q <= '0;
             st_q <= W_IW0;
@@ -6100,14 +6342,11 @@ module g6lc_apu_shwave
                     0: begin
                       for (int l = 0; l < LAN; l++)
                         for (int c = 0; c < VEC; c++) begin
-                          logic [7:0] ex;
-                          ex = va_q[0][l][c][30:23];
-                          t0_q[l][c] <= (ex == 0 || ex == 8'hFF)
+                          t0_q[l][c] <= (va_q[0][l][c][30:23] == 8'h0 || va_q[0][l][c][30:23] == 8'hFF)
                             ? va_q[0][l][c]
-                            : (va_q[0][l][c] & 32'h807F_FFFF) |
-                              32'h3F00_0000;
-                          t1_q[l][c] <= (ex == 0 || ex == 8'hFF)
-                            ? 32'h0 : {24'h0, ex} - 32'd126;
+                            : ((va_q[0][l][c] & 32'h807F_FFFF) | 32'h3F00_0000);
+                          t1_q[l][c] <= (va_q[0][l][c][30:23] == 8'h0 || va_q[0][l][c][30:23] == 8'hFF)
+                            ? 32'h0 : ({24'h0, va_q[0][l][c][30:23]} - 32'd126);
                         end
                       st_q <= W_XCNT;
                     end
@@ -6128,14 +6367,11 @@ module g6lc_apu_shwave
                     0: begin
                       for (int l = 0; l < LAN; l++)
                         for (int c = 0; c < VEC; c++) begin
-                          logic [7:0] ex;
-                          ex = va_q[0][l][c][30:23];
-                          wb_q[l][c]  <= (ex == 0 || ex == 8'hFF)
+                          wb_q[l][c] <= (va_q[0][l][c][30:23] == 8'h0 || va_q[0][l][c][30:23] == 8'hFF)
                             ? va_q[0][l][c]
-                            : (va_q[0][l][c] & 32'h807F_FFFF) |
-                              32'h3F00_0000;
-                          t2_q[l][c] <= (ex == 0 || ex == 8'hFF)
-                            ? 32'h0 : {24'h0, ex} - 32'd126;
+                            : ((va_q[0][l][c] & 32'h807F_FFFF) | 32'h3F00_0000);
+                          t2_q[l][c] <= (va_q[0][l][c][30:23] == 8'h0 || va_q[0][l][c][30:23] == 8'hFF)
+                            ? 32'h0 : ({24'h0, va_q[0][l][c][30:23]} - 32'd126);
                         end
                       st_q <= W_XCNT;
                     end
@@ -6185,37 +6421,20 @@ module g6lc_apu_shwave
                     3: jset(2, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
                             {2'd0, S_T0}, 7'h0, 7'h0, 1, 0, W_XCNT);
                     default: begin                   // fold fields
-                      for (int l = 0; l < LAN; l++) begin
-                        logic [31:0] pk;
-                        pk = '0;
-                        for (int c = 0; c < 4; c++)
-                          if (c < ncomp_q)
-                            pk |= (t0_q[l][c] &
-                                   ((xnum_q < 7'd56) ? 32'hFF
-                                                     : 32'hFFFF))
-                                  << ((xnum_q < 7'd56) ? 8*c : 16*c);
-                        wb_q[l][0] <= pk;
-                      end
+                      for (int l = 0; l < LAN; l++) wb_q[l][0] <= pk_fold_w[l];
                       st_q <= W_WB;
                     end
                   endcase
                   58: begin                        // PackHalf2x16
-                    for (int l = 0; l < LAN; l++) begin
-                      logic [31:0] pk;
-                      pk = {16'(f_f32_f16(va_q[0][l][1])),
-                            f_f32_f16(va_q[0][l][0])};
-                      wb_q[l][0] <= pk;
-                    end
+                    for (int l = 0; l < LAN; l++)
+                      wb_q[l][0] <= {16'(f_f32_f16(va_q[0][l][1])), f_f32_f16(va_q[0][l][0])};
                     st_q <= W_WB;
                   end
                   // UnpackSnorm/Unorm2x16,4x8 / UnpackHalf2x16
                   62: begin
                     for (int l = 0; l < LAN; l++) begin
-                      logic [31:0] u0, u1;
-                      u0 = f_f16_f32(va_q[0][l][0][15:0]);
-                      u1 = f_f16_f32(va_q[0][l][0][31:16]);
-                      wb_q[l][0] <= u0;
-                      wb_q[l][1] <= u1;
+                      wb_q[l][0] <= f_f16_f32(va_q[0][l][0][15:0]);
+                      wb_q[l][1] <= f_f16_f32(va_q[0][l][0][31:16]);
                     end
                     st_q <= W_WB;
                   end
@@ -6228,20 +6447,7 @@ module g6lc_apu_shwave
                               (xnum_q == 7'd63) ? 32'h42FE_0000
                                                 : 32'h437F_0000;
                       for (int l = 0; l < LAN; l++)
-                        for (int c = 0; c < VEC; c++) begin
-                          logic [31:0] u;
-                          u = (xnum_q == 7'd60 || xnum_q == 7'd61)
-                              ? (va_q[0][l][0] >> (16 * c)) &
-                                32'hFFFF
-                              : (va_q[0][l][0] >> (8 * c)) & 32'hFF;
-                          if (xnum_q == 7'd60 || xnum_q == 7'd63) begin
-                            if (xnum_q == 7'd60 && u[15])
-                              u |= 32'hFFFF_0000;
-                            if (xnum_q == 7'd63 && u[7])
-                              u |= 32'hFFFF_FF00;
-                          end
-                          t0_q[l][c] <= u;
-                        end
+                        for (int c = 0; c < VEC; c++) t0_q[l][c] <= unpk_t0_w[l][c];
                       st_q <= W_XCNT;
                     end
                     1: jset(2, {(xnum_q == 7'd61 || xnum_q == 7'd64),
@@ -6580,24 +6786,11 @@ module g6lc_apu_shwave
           // (ir/rdy handshake); out_valid pulses are latched per
           // element with their result, then the wait exits once every
           // issued element has produced one.
-          W_FU0: begin                          // fma issue
-            begin
-              logic allgot;
-              allgot = 1'b1;
-              for (int l = 0; l < LAN; l++)
-                for (int c = 0; c < VEC; c++)
-                  if ((fu_got_q[l][c] || fma_iv[l][c]) &&
-                      !(fu_got_q[l][c] ||
-                        (fma_iv[l][c] && fma_ir[l][c])))
-                    allgot = 1'b0;
-              for (int l = 0; l < LAN; l++)
-                for (int c = 0; c < VEC; c++)
-                  if (fma_iv[l][c] && fma_ir[l][c])
-                    fu_got_q[l][c] <= 1'b1;
-              if (allgot) begin
-                fuact_q <= fma_iv | fu_got_q; st_q <= W_FU1;
-              end
-            end
+          W_FU0: begin
+            for (int l = 0; l < LAN; l++)
+              for (int c = 0; c < VEC; c++)
+                if (fma_iv[l][c] && fma_ir[l][c]) fu_got_q[l][c] <= 1'b1;
+            if (fu_allgot_w) begin fuact_q <= fma_iv | fu_got_q; st_q <= W_FU1; end
           end
           W_FU1: begin                          // fma result wait
             for (int l = 0; l < LAN; l++)
@@ -6657,22 +6850,9 @@ module g6lc_apu_shwave
             // in_ready_o already encodes the unit's IDLE accept gate;
             // holding in_valid until each lane's own accept prevents
             // re-issue while waiting on a slower lane.
-            begin
-              logic allgot;
-              allgot = 1'b1;
-              for (int l = 0; l < LAN; l++)
-                if (act_w[l] &&
-                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]}) &&
-                    !(dq_got_q[l] ||
-                      (dq_iv[l] && dq_ir[l])))
-                  allgot = 1'b0;
-              for (int l = 0; l < LAN; l++)
-                if (dq_iv[l] && dq_ir[l])
-                  dq_got_q[l] <= 1'b1;
-              if (allgot) begin
-                dqact_q <= dq_iv | dq_got_q; st_q <= W_DQ1;
-              end
-            end
+            for (int l = 0; l < LAN; l++)
+              if (dq_iv[l] && dq_ir[l]) dq_got_q[l] <= 1'b1;
+            if (dq_allgot_w) begin dqact_q <= dq_iv | dq_got_q; st_q <= W_DQ1; end
           end
           W_DQ1: begin
             for (int l = 0; l < LAN; l++)
@@ -6696,21 +6876,9 @@ module g6lc_apu_shwave
             end
           end
           W_CVT0: begin
-            begin
-              logic allgot;
-              allgot = 1'b1;
-              for (int l = 0; l < LAN; l++)
-                if (act_w[l] &&
-                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]}) &&
-                    !(cv_got_q[l] || (cv_iv[l] && cv_ir[l])))
-                  allgot = 1'b0;
-              for (int l = 0; l < LAN; l++)
-                if (cv_iv[l] && cv_ir[l])
-                  cv_got_q[l] <= 1'b1;
-              if (allgot) begin
-                cvact_q <= cv_iv | cv_got_q; st_q <= W_CVT1;
-              end
-            end
+            for (int l = 0; l < LAN; l++)
+              if (cv_iv[l] && cv_ir[l]) cv_got_q[l] <= 1'b1;
+            if (cv_allgot_w) begin cvact_q <= cv_iv | cv_got_q; st_q <= W_CVT1; end
           end
           W_CVT1: begin
             for (int l = 0; l < LAN; l++)
@@ -6734,21 +6902,9 @@ module g6lc_apu_shwave
             end
           end
           W_NC0: begin
-            begin
-              logic allgot;
-              allgot = 1'b1;
-              for (int l = 0; l < LAN; l++)
-                if (act_w[l] &&
-                    (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]}) &&
-                    !(nc_got_q[l] || (nc_iv[l] && nc_ir[l])))
-                  allgot = 1'b0;
-              for (int l = 0; l < LAN; l++)
-                if (nc_iv[l] && nc_ir[l])
-                  nc_got_q[l] <= 1'b1;
-              if (allgot) begin
-                ncact_q <= nc_iv | nc_got_q; st_q <= W_NC1;
-              end
-            end
+            for (int l = 0; l < LAN; l++)
+              if (nc_iv[l] && nc_ir[l]) nc_got_q[l] <= 1'b1;
+            if (nc_allgot_w) begin ncact_q <= nc_iv | nc_got_q; st_q <= W_NC1; end
           end
           W_NC1: begin
             for (int l = 0; l < LAN; l++)
@@ -6791,52 +6947,21 @@ module g6lc_apu_shwave
           W_IDIV: begin
             if (dv_init_q) begin
               for (int l = 0; l < LAN; l++) begin
-                logic [31:0] a, b;
-                a = va_q[0][l][tc_q]; b = va_q[1][l][tc_q];
-                dv_q_q[l] <= (dv_sg_q && a[31]) ? ~a + 1 : a;
-                dv_d_q[l] <= (dv_sg_q && b[31]) ? ~b + 1 : b;
-                dv_r_q[l] <= '0;
-                dv_as_q[l] <= a[31]; dv_bs_q[l] <= b[31];
+                dv_q_q[l]  <= (dv_sg_q && va_q[0][l][tc_q][31]) ? (~va_q[0][l][tc_q] + 32'd1) : va_q[0][l][tc_q];
+                dv_d_q[l]  <= (dv_sg_q && va_q[1][l][tc_q][31]) ? (~va_q[1][l][tc_q] + 32'd1) : va_q[1][l][tc_q];
+                dv_r_q[l]  <= '0;
+                dv_as_q[l] <= va_q[0][l][tc_q][31];
+                dv_bs_q[l] <= va_q[1][l][tc_q][31];
               end
               dv_init_q <= 1'b0; dv_i_q <= '0;
             end else if (dv_i_q < 32) begin
               for (int l = 0; l < LAN; l++) begin
-                logic [63:0] sh;
-                logic [32:0] dif;
-                sh  = {dv_r_q[l], dv_q_q[l]} << 1;
-                dif = {1'b0, sh[63:32]} - {1'b0, dv_d_q[l]};
-                if (!dif[32]) begin
-                  dv_r_q[l] <= dif[31:0];
-                  dv_q_q[l] <= sh[31:0] | 32'd1;
-                end else begin
-                  dv_r_q[l] <= sh[63:32];
-                  dv_q_q[l] <= sh[31:0];
-                end
+                dv_r_q[l] <= dv_step_r_w[l];
+                dv_q_q[l] <= dv_step_q_w[l];
               end
               dv_i_q <= dv_i_q + 1;
             end else begin
-              // sign fix + wb write for comp tc_q
-              for (int l = 0; l < LAN; l++) begin
-                logic [31:0] q, r, res;
-                q = (dv_d_q[l] == 0) ? 32'h0 : dv_q_q[l];
-                r = (dv_d_q[l] == 0) ? 32'h0 : dv_r_q[l];
-                if (dv_sm_q) begin
-                  // SMod: result takes the divisor's sign
-                  if (r == 0) res = 32'h0;
-                  else if (dv_as_q[l] == dv_bs_q[l])
-                    res = dv_bs_q[l] ? ~r + 1 : r;
-                  else begin
-                    res = dv_d_q[l] - r;
-                    if (dv_bs_q[l]) res = ~res + 1;
-                  end
-                end else begin
-                  if (dv_sg_q && (dv_as_q[l] != dv_bs_q[l]))
-                    q = ~q + 1;
-                  if (dv_sg_q && dv_as_q[l]) r = ~r + 1;
-                  res = dv_md_q ? r : q;
-                end
-                wb_q[l][tc_q] <= res;
-              end
+              for (int l = 0; l < LAN; l++) wb_q[l][tc_q] <= dv_fin_res_w[l];
               if (tc_q + 1 >= ncomp_q) st_q <= ret_q;
               else begin
                 tc_q <= tc_q + 1; dv_init_q <= 1'b1;
@@ -7210,36 +7335,26 @@ module g6lc_apu_shwave
             // {found, row}.  The row is 57 bits once binding is 16
             // bits.  A 50-bit temporary drops the found bit, so every
             // lookup misses and the store is dropped.
-            logic [$bits(apu_sh_bindrow_t):0] br;
-            logic [256:0] hit;
-            br  = f_brow(4'(dsc_set_q[3:0]), dsc_bd_q);
-            hit = f_dhit(dsc_set_q[2:0], dsc_bd_q, dsc_idx_q);
-            if (!br[$bits(apu_sh_bindrow_t)] ||
-                {16'h0, dsc_idx_q} >= {16'h0, br[40:25]}) begin
-              // unbound set / no such binding / idx past the array:
-              // null descriptor (zero size, invalid)
+            if (!ds0_br_w[$bits(apu_sh_bindrow_t)] ||
+                {16'h0, dsc_idx_q} >= {16'h0, ds0_br_w[40:25]}) begin
               ls_bind_q <= '0; ls_bsz_q <= '0; ls_bok_q <= 1'b0;
               dsc_rec_q <= '0;
               if (tx_full_q) tx_rec_q <= '0;
               st_q <= dret_q;
             end else begin
-              dsc_row_q <= br[56:0];
-              if (hit[256]) begin
-                // {kind,flags,base,size} in w0/w1 + dynamic offset
-                dsc_rec_q <= hit[255:0];
-                if (tx_full_q) tx_rec_q <= hit[255:0];
-                ls_bind_q <= hit[31:0] +
-                             f_doff(dsc_set_q[2:0],
-                                    apu_sh_bindrow_t'(br[56:0]),
-                                    dsc_idx_q);
-                ls_bsz_q  <= hit[63:32];
-                ls_bok_q  <= hit[72] && f_buf_kind(hit[71:64]);
+              dsc_row_q <= ds0_br_w[56:0];
+              if (ds0_hit_w[256]) begin
+                dsc_rec_q <= ds0_hit_w[255:0];
+                if (tx_full_q) tx_rec_q <= ds0_hit_w[255:0];
+                ls_bind_q <= ds0_hit_w[31:0] +
+                             f_doff(dsc_set_q[2:0], apu_sh_bindrow_t'(ds0_br_w[56:0]), dsc_idx_q);
+                ls_bsz_q  <= ds0_hit_w[63:32];
+                ls_bok_q  <= ds0_hit_w[72] && f_buf_kind(ds0_hit_w[71:64]);
                 st_q <= dret_q;
               end else begin
                 dsc_err_q <= 1'b0;
                 dsc_addr_q <= {32'h0, desc_i.set_base[dsc_set_q[2:0]]} +
-                              ((64'(br[24:5]) + 64'(dsc_idx_q))
-                               << 5);
+                              ((64'(ds0_br_w[24:5]) + 64'(dsc_idx_q)) << 5);
                 st_q <= W_DS1;
               end
             end
@@ -7284,53 +7399,21 @@ module g6lc_apu_shwave
           end
           W_DS8: begin
             if (mem_rvalid_i) begin
-              logic [255:0] val;
-              logic [7:0]   kind, flags;
-              logic [31:0]  memh, size;
-              val = {mem_err_i ? 64'h0 : mem_rdata_i,
-                     dsc_rec_q[191:0]};
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-              $display("[DBG] dsrec set=%0d bd=%0d idx=%0d off32=%0d memh=%08x size=%08x kind=%0d flags=%02x t=%0t",
-                       dsc_set_q[3:0], dsc_bd_q, dsc_idx_q,
-                       dsc_row_q.off32, val[31:0], val[63:32],
-                       val[71:64], val[79:72], $time);
-`endif
-// pragma translate_on
-              memh  = val[31:0];
-              size  = val[63:32];
-              kind  = val[71:64];
-              flags = val[79:72];
-              if (!dsc_err_q && !mem_err_i && flags[0] &&
-                  kind != 8'd0 && memh != 32'h0) begin
-                // §12.3 3d-d: +0 names a memory {gen,slot}, not a
-                // base — resolve the CURRENT base through ObjTab
-                // before the record enters the cache
-                dsc_rec_q <= val;
-                if (tx_full_q) tx_rec_q <= val;
+              if (!dsc_err_q && !mem_err_i && ds8_raw_w[72] &&
+                  ds8_raw_w[71:64] != 8'd0 && ds8_raw_w[31:0] != 32'h0) begin
+                dsc_rec_q <= ds8_raw_w;
+                if (tx_full_q) tx_rec_q <= ds8_raw_w;
                 st_q <= W_DS9;
               end else begin
-                // no memory to resolve (sampler-only kind 0, a null
-                // record) or the fetch faulted: a faulted / handleless
-                // memory record is nulled by clearing flags[0] — the
-                // base word itself is never trusted again
-                if (dsc_err_q || mem_err_i ||
-                    (flags[0] && kind != 8'd0 && memh == 32'h0))
-                  val[79:72] = 8'h0;
-                // fill the record cache (round-robin victim)
                 dc_v_q[dc_vic_q]   <= 1'b1;
-                dc_key_q[dc_vic_q] <= {dsc_idx_q, dsc_bd_q,
-                                       dsc_set_q[2:0]};
-                dc_val_q[dc_vic_q] <= val;
-                dc_vic_q           <= dc_vic_q == 3'(APU_DESC_CACHE-1)
-                                      ? 3'h0 : dc_vic_q + 3'h1;
-                dsc_rec_q <= val;
-                if (tx_full_q) tx_rec_q <= val;
-                ls_bind_q <= val[31:0] +
-                             f_doff(dsc_set_q[2:0], dsc_row_q,
-                                    dsc_idx_q);
-                ls_bsz_q  <= size;
-                ls_bok_q  <= val[72] && f_buf_kind(kind);
+                dc_key_q[dc_vic_q] <= {dsc_idx_q, dsc_bd_q, dsc_set_q[2:0]};
+                dc_val_q[dc_vic_q] <= ds8_val_w;
+                dc_vic_q           <= dc_vic_q == 3'(APU_DESC_CACHE-1) ? 3'h0 : dc_vic_q + 3'h1;
+                dsc_rec_q <= ds8_val_w;
+                if (tx_full_q) tx_rec_q <= ds8_val_w;
+                ls_bind_q <= ds8_val_w[31:0] + f_doff(dsc_set_q[2:0], dsc_row_q, dsc_idx_q);
+                ls_bsz_q  <= ds8_raw_w[63:32];
+                ls_bok_q  <= ds8_val_w[72] && f_buf_kind(ds8_raw_w[71:64]);
                 st_q <= dret_q;
               end
             end
@@ -7340,42 +7423,15 @@ module g6lc_apu_shwave
           W_DS9: if (ot_req_ready_i) st_q <= W_DSA;
           W_DSA: begin
             if (ot_cpl_valid_i) begin
-              logic [255:0] val;
-              logic [63:0]  msz, moff;
-              logic         ok;
-              val  = dsc_rec_q;
-              msz  = ot_cpl_i.entry.size;
-              moff = 64'(dsc_rec_q[255:224]);   // record +28 offset
-              // live && the generation the record names && still a
-              // DEVICE_MEMORY (READSLOT's kind check covers kind) &&
-              // backed && the resource window fits the extent
-              ok = ot_cpl_i.status == APU_OBJTAB_OK &&
-                   ot_cpl_i.entry.gen == dsc_rec_q[31:16] &&
-                   ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED &&
-                   moff <= msz &&
-                   64'(val[63:32]) <= msz - moff;
-              if (ok)
-                // resolved absolute base = mem base + resource offset
-                val[31:0] = ot_cpl_i.entry.aux[63:32] +
-                            dsc_rec_q[255:224];
-              else
-                // dead/recycled/unbacked/out-of-extent: the null
-                // record (robust zero / dropped store downstream)
-                val[79:72] = 8'h0;
-              // cache the RESOLVED record — +0 now carries the base
               dc_v_q[dc_vic_q]   <= 1'b1;
-              dc_key_q[dc_vic_q] <= {dsc_idx_q, dsc_bd_q,
-                                     dsc_set_q[2:0]};
-              dc_val_q[dc_vic_q] <= val;
-              dc_vic_q           <= dc_vic_q == 3'(APU_DESC_CACHE-1)
-                                    ? 3'h0 : dc_vic_q + 3'h1;
-              dsc_rec_q <= val;
-              if (tx_full_q) tx_rec_q <= val;
-              ls_bind_q <= val[31:0] +
-                           f_doff(dsc_set_q[2:0], dsc_row_q,
-                                  dsc_idx_q);
-              ls_bsz_q  <= val[63:32];
-              ls_bok_q  <= val[72] && f_buf_kind(val[71:64]);
+              dc_key_q[dc_vic_q] <= {dsc_idx_q, dsc_bd_q, dsc_set_q[2:0]};
+              dc_val_q[dc_vic_q] <= dsa_val_w;
+              dc_vic_q           <= dc_vic_q == 3'(APU_DESC_CACHE-1) ? 3'h0 : dc_vic_q + 3'h1;
+              dsc_rec_q <= dsa_val_w;
+              if (tx_full_q) tx_rec_q <= dsa_val_w;
+              ls_bind_q <= dsa_val_w[31:0] + f_doff(dsc_set_q[2:0], dsc_row_q, dsc_idx_q);
+              ls_bsz_q  <= dsa_val_w[63:32];
+              ls_bok_q  <= dsa_val_w[72] && f_buf_kind(dsa_val_w[71:64]);
               st_q <= dret_q;
             end
           end
@@ -7492,8 +7548,6 @@ module g6lc_apu_shwave
             endcase
           end
           W_TX1: begin
-            logic [31:0] tg;
-            tg = va_q[0][ls_lane_q[2:0]][1];
             if (!act_w[ls_lane_q[2:0]] ||
                 (opc_q == 16'd99 &&
                  (dead_q[wave_q][ls_lane_q[2:0]] ||
@@ -7510,8 +7564,8 @@ module g6lc_apu_shwave
                 st_q <= (opc_q == 16'd99) ? W_NEXT : W_WB;
               end
             end else begin
-              dsc_set_q <= tg[19:12];
-              dsc_bd_q  <= {va_q[0][ls_lane_q[2:0]][3][31:24], tg[27:20]};
+              dsc_set_q <= tx1_tg_w[19:12];
+              dsc_bd_q  <= {va_q[0][ls_lane_q[2:0]][3][31:24], tx1_tg_w[27:20]};
               dsc_idx_q <= va_q[0][ls_lane_q[2:0]][2][15:0];
               dret_q    <= W_TX2;
               st_q      <= W_DS0;
@@ -7628,22 +7682,13 @@ module g6lc_apu_shwave
           // (trilinear); 5'h1F marks an unused target.  The walk seeds
           // here and iterates in W_TXM to tx_mret_q.
           W_TX4: begin
-            logic [7:0] at;
-            logic [4:0] lod, bpp_w;
-            logic       isint_w;
-            at = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR[tx_rec_q[119:112]];
-            bpp_w = 5'(g6lc_apu_vn_pkg::APU_VN_IMG_BPP
-                       [tx_rec_q[119:112]]);
-            isint_w = at[3];
-            tx_bad_q  <= 1'b0;
-            // bpp/isint are registered below; the opcode-60 check must
-            // use these values, not the previous image's registers.
-            tx_bpp_q  <= bpp_w;
-            tx_nch_q  <= {1'b0, at[2:0]} + 4'd1;
-            tx_isflt_q <= at[4] || at[5];
-            tx_isf16_q <= at[5];
-            tx_isint_q <= isint_w;
-            tx_issr_q  <= at[7];
+            tx_bad_q   <= 1'b0;
+            tx_bpp_q   <= tx4_bpp_w;
+            tx_nch_q   <= {1'b0, tx4_at_w[2:0]} + 4'd1;
+            tx_isflt_q <= tx4_at_w[4] || tx4_at_w[5];
+            tx_isf16_q <= tx4_at_w[5];
+            tx_isint_q <= tx4_at_w[3];
+            tx_issr_q  <= tx4_at_w[7];
             tx_lvl_q   <= tx_rec_q[123:120];
             tx_ly_q    <= (tx_rec_q[126:124] == 3'd1)
                           ? 16'(va_q[1][ls_lane_q[2:0]][2]) : 16'h0;
@@ -7666,10 +7711,9 @@ module g6lc_apu_shwave
               unique case (opc_q)
                 16'd104, 16'd106:
                   st_q <= W_TXQ;           // no walk needed
-                16'd103: begin             // QuerySizeLod
-                  lod = va_q[1][ls_lane_q[2:0]][0][4:0];
-                  tx_mt_q   <= (lod >= tx_rec_q[123:120])
-                               ? tx_rec_q[123:120] - 5'd1 : lod;
+                16'd103: begin
+                  tx_mt_q   <= (tx4_qlod_w >= tx_rec_q[123:120])
+                               ? (tx_rec_q[123:120] - 5'd1) : tx4_qlod_w;
                   tx_mret_q <= W_TXQ;
                   st_q      <= W_TXM;
                 end
@@ -7684,32 +7728,21 @@ module g6lc_apu_shwave
                   st_q <= (opc_q == 16'd96 && !tx_msk_q[1])
                           ? W_TXL0
                           : ((tx_bsl_q != 3'd0) ? W_TXC0A : W_TXC0);
-                16'd60, 16'd95, 16'd98, 16'd99: begin  // ptr / fetch / read / write
-                  lod = (opc_q == 16'd95 && wc_q > 16'd6)
-                        ? va_q[2][ls_lane_q[2:0]][0][4:0] : 5'h0;
-                  // Image atomics are only required for 32-bit integer
-                  // texels.  Other formats fault rather than alias.
-                  if (opc_q == 16'd60 &&
-                      !(isint_w && bpp_w == 5'd4)) begin
+                16'd60, 16'd95, 16'd98, 16'd99: begin
+                  if (opc_q == 16'd60 && !(tx4_at_w[3] && tx4_bpp_w == 5'd4)) begin
                     done_code_q <= APU_SH_DONE_FAULT;
                     fl_pc_q <= pc_q[wave_q];
                     fl_wave_q <= {8'h0, wave_q};
                     st_q <= W_DONE;
-                  end else if (lod >= tx_rec_q[123:120]) begin
-                    // out-of-range lod: robust zero / dropped store
+                  end else if (tx4_flod_w >= tx_rec_q[123:120]) begin
                     robust_q <= robust_q + 1;
                     st_q <= W_TXR0;
                   end else begin
                     tx_iu_q <= 32'(va_q[1][ls_lane_q[2:0]][0]);
-                    // §12.3 texel-buffer: Dim=Buffer has a single index
-                    // coordinate — no v component; force it to zero so a
-                    // stale vector slot can't trip the height bound
-                    tx_iv_q <= (tx_rec_q[71:64] == 8'd4 ||
-                                tx_rec_q[71:64] == 8'd5)
-                               ? 32'sd0
-                               : 32'(va_q[1][ls_lane_q[2:0]][1]);
-                    tx_ld_q <= lod;
-                    tx_mt_q <= lod;
+                    tx_iv_q <= (tx_rec_q[71:64] == 8'd4 || tx_rec_q[71:64] == 8'd5)
+                               ? 32'sd0 : 32'(va_q[1][ls_lane_q[2:0]][1]);
+                    tx_ld_q <= tx4_flod_w;
+                    tx_mt_q <= tx4_flod_w;
                     tx_mret_q <= W_TXB;    // bounds + gather build
                     st_q      <= W_TXM;
                   end
@@ -7723,25 +7756,19 @@ module g6lc_apu_shwave
           // mip_bytes_m = pitch*h_m; layer_bytes = Σ all levels.
           // Captures {offset,pitch,dims} for tx_mt_q and tx_mt1_q.
           W_TXM: begin
-            logic [31:0] pit;
-            logic [15:0] wd, hd;
-            wd  = tx_wm_q == 0 ? 16'd1 : tx_wm_q;
-            hd  = tx_hm_q == 0 ? 16'd1 : tx_hm_q;
-            pit = ({16'h0, wd} * {27'h0, tx_bpp_q} + 32'd63) &
-                  ~32'd63;
             if (tx_mcur_q == tx_mt_q) begin
-              tx_mof0_q <= tx_macc_q; tx_pit0_q <= pit;
-              tx_w0_q   <= wd;        tx_h0_q   <= hd;
+              tx_mof0_q <= tx_macc_q; tx_pit0_q <= txm_pit_w;
+              tx_w0_q   <= txm_wd_w;  tx_h0_q   <= txm_hd_w;
             end
             if (tx_mcur_q == tx_mt1_q) begin
-              tx_mof1_q <= tx_macc_q; tx_pit1_q <= pit;
-              tx_w1_q   <= wd;        tx_h1_q   <= hd;
+              tx_mof1_q <= tx_macc_q; tx_pit1_q <= txm_pit_w;
+              tx_w1_q   <= txm_wd_w;  tx_h1_q   <= txm_hd_w;
             end
-            tx_macc_q <= tx_macc_q + pit * {16'h0, hd};
-            tx_wm_q   <= wd >> 1; tx_hm_q <= hd >> 1;
+            tx_macc_q <= tx_macc_q + txm_pit_w * {16'h0, txm_hd_w};
+            tx_wm_q   <= txm_wd_w >> 1; tx_hm_q <= txm_hd_w >> 1;
             tx_mcur_q <= tx_mcur_q + 5'd1;
             if (tx_mcur_q + 5'd1 >= tx_lvl_q) begin
-              tx_laysz_q <= tx_macc_q + pit * {16'h0, hd};
+              tx_laysz_q <= tx_macc_q + txm_pit_w * {16'h0, txm_hd_w};
               st_q <= tx_mret_q;
             end
           end
@@ -7873,54 +7900,16 @@ module g6lc_apu_shwave
                  {2'd0, S_T1}, 7'h0, 7'h0, 3, 0, W_TXC2);
           end
           W_TXC2: begin
-            logic signed [11:0] le, bs;
-            logic [7:0]         mn44, mx44;
-            logic [4:0]         m0, m1;
-            bs   = tx_smp_q[56] ? -12'({4'h0, tx_smp_q[55:48]})
-                                : 12'({4'h0, tx_smp_q[55:48]});
-            mn44 = tx_smp_q[39:32];
-            mx44 = tx_smp_q[47:40];
-            // λ·16 (and the bias) are signed: keep the clamp compares
-            // signed or a negative λ wraps to a huge positive and
-            // clamps to maxLod instead of 0
-            le   = 12'($signed(t2_q[ls_lane_q[2:0]][0])) + bs;
-            if (le < $signed({4'h0, mn44})) le = $signed({4'h0, mn44});
-            if (le > $signed({4'h0, mx44})) le = $signed({4'h0, mx44});
-            if (le < 0) le = 0;
-            // array layer = RNE(coord.z), converted by the W_TXC1 F2I
-            // comp1 (W_TXC5's F2I would overwrite t2 later);
-            // only a 2D-array image owns an array layer — on 2D/3D/
-            // cube records coord.z is the proj divisor or the depth
-            // reference, not a layer index (W_TX4 already cleared it)
-            if (tx_rec_q[126:124] == 3'd1)
-              tx_ly_q <= 16'(t2_q[ls_lane_q[2:0]][1]);
-            tx_lode_q <= le[8:0];
+            if (tx_rec_q[126:124] == 3'd1) tx_ly_q <= 16'(t2_q[ls_lane_q[2:0]][1]);
+            tx_lode_q <= txc2_le_w[8:0];
             if (tx_qlod_q) begin
-              // OpImageQueryLod: {clamped, unclamped} — W_TXQ0 finishes
               st_q <= W_TXQ0;
             end else begin
-            // magnification when lod <= 0, else minification; gathers
-            // use the linear footprint math regardless of filter mode
-            tx_lin_q  <= tx_gath_q ? 1'b1 :
-                         (le > 12'sd0) ? tx_smp_q[3:2] != 2'd0
-                                       : tx_smp_q[1:0] != 2'd0;
-            if (tx_smp_q[4] && !tx_gath_q) begin   // mipmap LINEAR
-              m0 = 5'(le >> 4);
-              m1 = m0 + 5'd1;
-              tx_fw_q <= {1'b0, le[3:0], 4'h0};
-            end else if (tx_gath_q) begin        // gather: mip floor
-              m0 = 5'(le >> 4);
-              m1 = m0;
-              tx_fw_q <= '0;
-            end else begin                      // mipmap NEAREST
-              m0 = 5'((le + 12'sd8) >> 4);
-              m1 = m0;
-              tx_fw_q <= '0;
-            end
-            if (m0 >= tx_lvl_q) m0 = tx_lvl_q - 5'd1;
-            if (m1 >= tx_lvl_q) m1 = tx_lvl_q - 5'd1;
-            tx_mt_q  <= m0;
-            tx_mt1_q <= (m1 == m0) ? 5'h1F : m1;
+            tx_lin_q <= tx_gath_q ? 1'b1 :
+                        (txc2_le_w > 12'sd0) ? (tx_smp_q[3:2] != 2'd0) : (tx_smp_q[1:0] != 2'd0);
+            tx_fw_q  <= (tx_smp_q[4] && !tx_gath_q) ? {1'b0, txc2_le_w[3:0], 4'h0} : '0;
+            tx_mt_q  <= txc2_m0_w;
+            tx_mt1_q <= (txc2_m1_w == txc2_m0_w) ? 5'h1F : txc2_m1_w;
             tx_mcur_q <= '0; tx_macc_q <= '0;
             tx_wm_q <= tx_rec_q[95:80];
             tx_hm_q <= tx_rec_q[111:96];
@@ -7959,123 +7948,48 @@ module g6lc_apu_shwave
           W_TXC6: begin
             // build the gather list.  linear: t2 = {su0,sv0,su1,sv1}
             // s8.8; nearest: plain integer pixel indices.
-            logic signed [31:0] su0, sv0, su1, sv1;
-            logic [16:0]        wu0, wv0, wu1, wv1;
-            logic [16:0]        cu0, cu1, cv0, cv1;
-            logic [16:0]        du0, du1, dv0, dv1;
-            logic [8:0]         npt;
-            su0 = t2_q[ls_lane_q[2:0]][0];
-            sv0 = t2_q[ls_lane_q[2:0]][1];
-            su1 = t2_q[ls_lane_q[2:0]][2];
-            sv1 = t2_q[ls_lane_q[2:0]][3];
-            // ConstOffset (gathers): integer texel shift in the s8.8
-            // domain, applied before the address-mode wrap
-            if (tx_osl_q != 3'd0) begin
-              su0 = su0 + ($signed(va_q[tx_osl_q]
-                                    [ls_lane_q[2:0]][0]) <<< 8);
-              sv0 = sv0 + ($signed(va_q[tx_osl_q]
-                                    [ls_lane_q[2:0]][1]) <<< 8);
-            end
             tx_gn_q <= '0; tx_gi_q <= '0;
             for (int c = 0; c < 4; c++) begin
-              tx_acc_q[c]  <= '0; tx_acc1_q[c] <= '0;
-              t2_q[ls_lane_q[2:0]][c] <= '0;    // fp acc reset
+              tx_acc_q[c] <= '0; tx_acc1_q[c] <= '0;
+              t2_q[ls_lane_q[2:0]][c] <= '0;
             end
             if (tx_gath_q) begin
-              // gather footprint: the linear corner texels of mip m0 in
-              // the SPIR-V result order (i0,j1),(i1,j1),(i1,j0),(i0,j0)
-              cu0 = f_twrap(su0 >>> 8, tx_w0_q, tx_smp_q[7:5]);
-              cu1 = f_twrap((su0 >>> 8) + 1, tx_w0_q, tx_smp_q[7:5]);
-              cv0 = f_twrap(sv0 >>> 8, tx_h0_q, tx_smp_q[10:8]);
-              cv1 = f_twrap((sv0 >>> 8) + 1, tx_h0_q, tx_smp_q[10:8]);
               tx_gn_q <= 4'd4;
-              tx_gu_q[0] <= 32'(cu0[15:0]);      // (i0,j1) -> R
-              tx_gv_q[0] <= 32'(cv1[15:0]);
-              tx_gb_q[0] <= cu0[16] || cv1[16];
-              tx_gw_q[0] <= 17'd65536; tx_gm_q[0] <= '0;
-              tx_gu_q[1] <= 32'(cu1[15:0]);      // (i1,j1) -> G
-              tx_gv_q[1] <= 32'(cv1[15:0]);
-              tx_gb_q[1] <= cu1[16] || cv1[16];
-              tx_gw_q[1] <= 17'd65536; tx_gm_q[1] <= '0;
-              tx_gu_q[2] <= 32'(cu1[15:0]);      // (i1,j0) -> B
-              tx_gv_q[2] <= 32'(cv0[15:0]);
-              tx_gb_q[2] <= cu1[16] || cv0[16];
-              tx_gw_q[2] <= 17'd65536; tx_gm_q[2] <= '0;
-              tx_gu_q[3] <= 32'(cu0[15:0]);      // (i0,j0) -> A
-              tx_gv_q[3] <= 32'(cv0[15:0]);
-              tx_gb_q[3] <= cu0[16] || cv0[16];
-              tx_gw_q[3] <= 17'd65536; tx_gm_q[3] <= '0;
+              tx_gu_q[0] <= 32'(txc6_cu0_lin_w[15:0]); tx_gv_q[0] <= 32'(txc6_cv1_lin_w[15:0]);
+              tx_gb_q[0] <= txc6_cu0_lin_w[16] || txc6_cv1_lin_w[16]; tx_gw_q[0] <= 17'd65536; tx_gm_q[0] <= '0;
+              tx_gu_q[1] <= 32'(txc6_cu1_lin_w[15:0]); tx_gv_q[1] <= 32'(txc6_cv1_lin_w[15:0]);
+              tx_gb_q[1] <= txc6_cu1_lin_w[16] || txc6_cv1_lin_w[16]; tx_gw_q[1] <= 17'd65536; tx_gm_q[1] <= '0;
+              tx_gu_q[2] <= 32'(txc6_cu1_lin_w[15:0]); tx_gv_q[2] <= 32'(txc6_cv0_lin_w[15:0]);
+              tx_gb_q[2] <= txc6_cu1_lin_w[16] || txc6_cv0_lin_w[16]; tx_gw_q[2] <= 17'd65536; tx_gm_q[2] <= '0;
+              tx_gu_q[3] <= 32'(txc6_cu0_lin_w[15:0]); tx_gv_q[3] <= 32'(txc6_cv0_lin_w[15:0]);
+              tx_gb_q[3] <= txc6_cu0_lin_w[16] || txc6_cv0_lin_w[16]; tx_gw_q[3] <= 17'd65536; tx_gm_q[3] <= '0;
             end else if (tx_lin_q) begin
-              // mip0 axis wrap
-              cu0 = f_twrap(su0 >>> 8, tx_w0_q, tx_smp_q[7:5]);
-              cu1 = f_twrap((su0 >>> 8) + 1, tx_w0_q, tx_smp_q[7:5]);
-              cv0 = f_twrap(sv0 >>> 8, tx_h0_q, tx_smp_q[10:8]);
-              cv1 = f_twrap((sv0 >>> 8) + 1, tx_h0_q, tx_smp_q[10:8]);
-              wu0 = 17'(9'd256 - {1'b0, su0[7:0]});
-              wu1 = 17'({1'b0, su0[7:0]});
-              wv0 = 17'(9'd256 - {1'b0, sv0[7:0]});
-              wv1 = 17'({1'b0, sv0[7:0]});
               tx_gn_q <= 4'd4 + ((tx_mt1_q != 5'h1F) ? 4'd4 : 4'd0);
-              // mip0 texels
-              tx_gu_q[0] <= 32'(cu0[15:0]);
-              tx_gv_q[0] <= 32'(cv0[15:0]);
-              tx_gb_q[0] <= cu0[16] || cv0[16];
-              tx_gw_q[0] <= wu0 * wv0; tx_gm_q[0] <= '0;
-              tx_gu_q[1] <= 32'(cu1[15:0]);
-              tx_gv_q[1] <= 32'(cv0[15:0]);
-              tx_gb_q[1] <= cu1[16] || cv0[16];
-              tx_gw_q[1] <= wu1 * wv0; tx_gm_q[1] <= '0;
-              tx_gu_q[2] <= 32'(cu0[15:0]);
-              tx_gv_q[2] <= 32'(cv1[15:0]);
-              tx_gb_q[2] <= cu0[16] || cv1[16];
-              tx_gw_q[2] <= wu0 * wv1; tx_gm_q[2] <= '0;
-              tx_gu_q[3] <= 32'(cu1[15:0]);
-              tx_gv_q[3] <= 32'(cv1[15:0]);
-              tx_gb_q[3] <= cu1[16] || cv1[16];
-              tx_gw_q[3] <= wu1 * wv1; tx_gm_q[3] <= '0;
+              tx_gu_q[0] <= 32'(txc6_cu0_lin_w[15:0]); tx_gv_q[0] <= 32'(txc6_cv0_lin_w[15:0]);
+              tx_gb_q[0] <= txc6_cu0_lin_w[16] || txc6_cv0_lin_w[16]; tx_gw_q[0] <= txc6_wu0_m0_w * txc6_wv0_m0_w; tx_gm_q[0] <= '0;
+              tx_gu_q[1] <= 32'(txc6_cu1_lin_w[15:0]); tx_gv_q[1] <= 32'(txc6_cv0_lin_w[15:0]);
+              tx_gb_q[1] <= txc6_cu1_lin_w[16] || txc6_cv0_lin_w[16]; tx_gw_q[1] <= txc6_wu1_m0_w * txc6_wv0_m0_w; tx_gm_q[1] <= '0;
+              tx_gu_q[2] <= 32'(txc6_cu0_lin_w[15:0]); tx_gv_q[2] <= 32'(txc6_cv1_lin_w[15:0]);
+              tx_gb_q[2] <= txc6_cu0_lin_w[16] || txc6_cv1_lin_w[16]; tx_gw_q[2] <= txc6_wu0_m0_w * txc6_wv1_m0_w; tx_gm_q[2] <= '0;
+              tx_gu_q[3] <= 32'(txc6_cu1_lin_w[15:0]); tx_gv_q[3] <= 32'(txc6_cv1_lin_w[15:0]);
+              tx_gb_q[3] <= txc6_cu1_lin_w[16] || txc6_cv1_lin_w[16]; tx_gw_q[3] <= txc6_wu1_m0_w * txc6_wv1_m0_w; tx_gm_q[3] <= '0;
               if (tx_mt1_q != 5'h1F) begin
-                // mip1 axis wrap
-                du0 = f_twrap(su1 >>> 8, tx_w1_q, tx_smp_q[7:5]);
-                du1 = f_twrap((su1 >>> 8) + 1, tx_w1_q, tx_smp_q[7:5]);
-                dv0 = f_twrap(sv1 >>> 8, tx_h1_q, tx_smp_q[10:8]);
-                dv1 = f_twrap((sv1 >>> 8) + 1, tx_h1_q, tx_smp_q[10:8]);
-                wu0 = 17'(9'd256 - {1'b0, su1[7:0]});
-                wu1 = 17'({1'b0, su1[7:0]});
-                wv0 = 17'(9'd256 - {1'b0, sv1[7:0]});
-                wv1 = 17'({1'b0, sv1[7:0]});
-                tx_gu_q[4] <= 32'(du0[15:0]);
-                tx_gv_q[4] <= 32'(dv0[15:0]);
-                tx_gb_q[4] <= du0[16] || dv0[16];
-                tx_gw_q[4] <= wu0 * wv0; tx_gm_q[4] <= 5'd1;
-                tx_gu_q[5] <= 32'(du1[15:0]);
-                tx_gv_q[5] <= 32'(dv0[15:0]);
-                tx_gb_q[5] <= du1[16] || dv0[16];
-                tx_gw_q[5] <= wu1 * wv0; tx_gm_q[5] <= 5'd1;
-                tx_gu_q[6] <= 32'(du0[15:0]);
-                tx_gv_q[6] <= 32'(dv1[15:0]);
-                tx_gb_q[6] <= du0[16] || dv1[16];
-                tx_gw_q[6] <= wu0 * wv1; tx_gm_q[6] <= 5'd1;
-                tx_gu_q[7] <= 32'(du1[15:0]);
-                tx_gv_q[7] <= 32'(dv1[15:0]);
-                tx_gb_q[7] <= du1[16] || dv1[16];
-                tx_gw_q[7] <= wu1 * wv1; tx_gm_q[7] <= 5'd1;
+                tx_gu_q[4] <= 32'(txc6_du0_lin_w[15:0]); tx_gv_q[4] <= 32'(txc6_dv0_lin_w[15:0]);
+                tx_gb_q[4] <= txc6_du0_lin_w[16] || txc6_dv0_lin_w[16]; tx_gw_q[4] <= txc6_wu0_m1_w * txc6_wv0_m1_w; tx_gm_q[4] <= 5'd1;
+                tx_gu_q[5] <= 32'(txc6_du1_lin_w[15:0]); tx_gv_q[5] <= 32'(txc6_dv0_lin_w[15:0]);
+                tx_gb_q[5] <= txc6_du1_lin_w[16] || txc6_dv0_lin_w[16]; tx_gw_q[5] <= txc6_wu1_m1_w * txc6_wv0_m1_w; tx_gm_q[5] <= 5'd1;
+                tx_gu_q[6] <= 32'(txc6_du0_lin_w[15:0]); tx_gv_q[6] <= 32'(txc6_dv1_lin_w[15:0]);
+                tx_gb_q[6] <= txc6_du0_lin_w[16] || txc6_dv1_lin_w[16]; tx_gw_q[6] <= txc6_wu0_m1_w * txc6_wv1_m1_w; tx_gm_q[6] <= 5'd1;
+                tx_gu_q[7] <= 32'(txc6_du1_lin_w[15:0]); tx_gv_q[7] <= 32'(txc6_dv1_lin_w[15:0]);
+                tx_gb_q[7] <= txc6_du1_lin_w[16] || txc6_dv1_lin_w[16]; tx_gw_q[7] <= txc6_wu1_m1_w * txc6_wv1_m1_w; tx_gm_q[7] <= 5'd1;
               end
             end else begin
-              // NEAREST: one texel per selected mip
-              cu0 = f_twrap(su0, tx_w0_q, tx_smp_q[7:5]);
-              cv0 = f_twrap(sv0, tx_h0_q, tx_smp_q[10:8]);
               tx_gn_q <= (tx_mt1_q != 5'h1F) ? 4'd2 : 4'd1;
-              tx_gu_q[0] <= 32'(cu0[15:0]);
-              tx_gv_q[0] <= 32'(cv0[15:0]);
-              tx_gb_q[0] <= cu0[16] || cv0[16];
-              tx_gw_q[0] <= 17'd65536; tx_gm_q[0] <= '0;
+              tx_gu_q[0] <= 32'(txc6_cu0_nr_w[15:0]); tx_gv_q[0] <= 32'(txc6_cv0_nr_w[15:0]);
+              tx_gb_q[0] <= txc6_cu0_nr_w[16] || txc6_cv0_nr_w[16]; tx_gw_q[0] <= 17'd65536; tx_gm_q[0] <= '0;
               if (tx_mt1_q != 5'h1F) begin
-                du0 = f_twrap(su1, tx_w1_q, tx_smp_q[7:5]);
-                dv0 = f_twrap(sv1, tx_h1_q, tx_smp_q[10:8]);
-                tx_gu_q[1] <= 32'(du0[15:0]);
-                tx_gv_q[1] <= 32'(dv0[15:0]);
-                tx_gb_q[1] <= du0[16] || dv0[16];
-                tx_gw_q[1] <= 17'd65536; tx_gm_q[1] <= 5'd1;
+                tx_gu_q[1] <= 32'(txc6_du0_nr_w[15:0]); tx_gv_q[1] <= 32'(txc6_dv0_nr_w[15:0]);
+                tx_gb_q[1] <= txc6_du0_nr_w[16] || txc6_dv0_nr_w[16]; tx_gw_q[1] <= 17'd65536; tx_gm_q[1] <= 5'd1;
               end
             end
             st_q <= W_TXT0;
@@ -8092,18 +8006,9 @@ module g6lc_apu_shwave
               tx_bad_q  <= 1'b1;
               st_q <= W_TXR0;          // zeros / dropped store
             end else begin
-              logic [31:0] ta;
-              ta = tx_rec_q[31:0] +
-                   {16'h0, tx_ly_q} * tx_laysz_q +
-                   tx_mof0_q +
-                   {16'h0, tx_iv_q[15:0]} * tx_pit0_q +
-                   {16'h0, tx_iu_q[15:0]} * {27'h0, tx_bpp_q};
-              tx_ta_q <= ta;
+              tx_ta_q <= txb_ta_w;
               if (opc_q == 16'd60) begin
-                // pointer consumed by OpAtomic*: comp0 is the absolute
-                // texel address, comp1 storage class Image.  W_LS0
-                // then uses the lane-serial RMW already used for SSBOs.
-                wb_q[ls_lane_q[2:0]][0] <= ta;
+                wb_q[ls_lane_q[2:0]][0] <= txb_ta_w;
                 wb_q[ls_lane_q[2:0]][1] <= {28'h0, APU_SH_SC_IMAGE};
                 wb_q[ls_lane_q[2:0]][2] <= '0;
                 wb_q[ls_lane_q[2:0]][3] <= '0;
@@ -8133,22 +8038,11 @@ module g6lc_apu_shwave
           // (hit) or walks an 8-beat line fill (miss).  Border points
           // skip memory entirely.
           W_TXT0: begin
-            logic [31:0] ta, mof, pit;
-            logic [15:0] gwd, ghd;
-            mof = tx_gm_q[tx_gi_q[2:0]] == 5'd1 ? tx_mof1_q
-                                                : tx_mof0_q;
-            pit = tx_gm_q[tx_gi_q[2:0]] == 5'd1 ? tx_pit1_q
-                                                : tx_pit0_q;
-            ta  = tx_rec_q[31:0] +
-                  {16'h0, tx_ly_q} * tx_laysz_q + mof +
-                  {16'h0, tx_gv_q[tx_gi_q[2:0]][15:0]} * pit +
-                  {16'h0, tx_gu_q[tx_gi_q[2:0]][15:0]} *
-                  {27'h0, tx_bpp_q};
-            tx_ta_q  <= ta;
+            tx_ta_q  <= txt0_ta_w;
             tx_brd_q <= tx_gb_q[tx_gi_q[2:0]];
             if (tx_gb_q[tx_gi_q[2:0]]) begin
-              st_q <= W_TXD;                 // border colour
-            end else if (ta + {27'h0, tx_bpp_q} >
+              st_q <= W_TXD;
+            end else if (txt0_ta_w + {27'h0, tx_bpp_q} >
                          tx_rec_q[31:0] + tx_rec_q[63:32]) begin
               // past the view's bound extent: robust zero
               robust_q <= robust_q + 1;
@@ -8205,112 +8099,40 @@ module g6lc_apu_shwave
           // linear channels (UNORM/sRGB), fp32 channels (SFLOAT), or
           // raw ints (UINT) — missing channels are {0,0,0,max}.
           W_TXD: begin
-            logic [7:0]   by [16];
-            logic [7:0]   fmt;
-            logic         bgr;
-            logic [127:0] tdw;
-            fmt = tx_rec_q[119:112];
-            bgr = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR[fmt][6];
-            // sub-word texels: the 8B SRAM word holds two RGBA8 texels
-            // (or 4/8 narrower ones) — byte-align the window on
-            // tx_ta_q[2:0] exactly like the store path's tx_wbe shift
-            tdw = {tx_td_q[1], tx_td_q[0]} >>
-                  {25'h0, tx_ta_q[2:0], 3'b000};
-            for (int i = 0; i < 16; i++)
-              by[i] = tdw[8 * i +: 8];
-            for (int c = 0; c < 4; c++) begin
-              tx_ch_q[c] <= '0; tx_fc_q[c] <= '0;
-            end
+            for (int c = 0; c < 4; c++) begin tx_ch_q[c] <= '0; tx_fc_q[c] <= '0; end
             if (tx_brd_q) begin
               for (int c = 0; c < 4; c++) begin
                 tx_ch_q[c] <= f_bord16(tx_bcol_q[2:0], 3'(c));
-                // int formats take the integer border (opaque white =
-                // all-ones, opaque black = alpha 1); float sel on an
-                // int image is UB and maps onto the same numerals
                 tx_fc_q[c] <= tx_isint_q
-                    ? (tx_bcol_q[2:0] >= 3'd4 ? 32'd1
-                       : (tx_bcol_q[2:0] == 3'd3 && c == 3)
-                         ? 32'd1 : 32'h0)
+                    ? (tx_bcol_q[2:0] >= 3'd4 ? 32'd1 : (tx_bcol_q[2:0] == 3'd3 && c == 3) ? 32'd1 : 32'h0)
                     : f_bord32(tx_bcol_q[2:0], 3'(c));
               end
-            end else unique case (fmt)
-              8'd0: begin                        // R8_UNORM
-                tx_ch_q[0] <= {by[0], by[0]};
-                tx_ch_q[3] <= 16'hFFFF;
+            end else unique case (txd_fmt_w)
+              8'd0: begin tx_ch_q[0] <= {txd_tdw_w[7:0], txd_tdw_w[7:0]}; tx_ch_q[3] <= 16'hFFFF; end
+              8'd1: begin tx_ch_q[0] <= {txd_tdw_w[7:0], txd_tdw_w[7:0]}; tx_ch_q[1] <= {txd_tdw_w[15:8], txd_tdw_w[15:8]}; tx_ch_q[3] <= 16'hFFFF; end
+              8'd2, 8'd4: begin
+                tx_ch_q[txd_bgr_w ? 2 : 0] <= {txd_tdw_w[7:0], txd_tdw_w[7:0]};
+                tx_ch_q[1]                 <= {txd_tdw_w[15:8], txd_tdw_w[15:8]};
+                tx_ch_q[txd_bgr_w ? 0 : 2] <= {txd_tdw_w[23:16], txd_tdw_w[23:16]};
+                tx_ch_q[3]                 <= {txd_tdw_w[31:24], txd_tdw_w[31:24]};
               end
-              8'd1: begin                        // R8G8_UNORM
-                tx_ch_q[0] <= {by[0], by[0]};
-                tx_ch_q[1] <= {by[1], by[1]};
-                tx_ch_q[3] <= 16'hFFFF;
+              8'd3, 8'd5: begin
+                tx_ch_q[txd_bgr_w ? 2 : 0] <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[txd_tdw_w[7:0]];
+                tx_ch_q[1]                 <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[txd_tdw_w[15:8]];
+                tx_ch_q[txd_bgr_w ? 0 : 2] <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[txd_tdw_w[23:16]];
+                tx_ch_q[3]                 <= {txd_tdw_w[31:24], txd_tdw_w[31:24]};
               end
-              8'd2, 8'd4: begin                  // [B]RGBA8_UNORM
-                tx_ch_q[bgr ? 2 : 0] <= {by[0], by[0]};
-                tx_ch_q[1]           <= {by[1], by[1]};
-                tx_ch_q[bgr ? 0 : 2] <= {by[2], by[2]};
-                tx_ch_q[3]           <= {by[3], by[3]};
-              end
-              8'd3, 8'd5: begin                  // [B]RGBA8_SRGB
-                tx_ch_q[bgr ? 2 : 0] <=
-                  g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[by[0]];
-                tx_ch_q[1] <=
-                  g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[by[1]];
-                tx_ch_q[bgr ? 0 : 2] <=
-                  g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[by[2]];
-                tx_ch_q[3] <= {by[3], by[3]};    // alpha is linear
-              end
-              8'd6: begin                        // RGBA16_SFLOAT
-                for (int c = 0; c < 4; c++)
-                  tx_fc_q[c] <= f_f16_f32(tdw[16 * c +: 16]);
-              end
-              8'd7: begin                        // R32_SFLOAT
-                tx_fc_q[0] <= tdw[31:0];
-                tx_fc_q[3] <= 32'h3F80_0000;
-              end
-              8'd8: begin                        // R32G32_SFLOAT
-                tx_fc_q[0] <= tdw[31:0];
-                tx_fc_q[1] <= tdw[63:32];
-                tx_fc_q[3] <= 32'h3F80_0000;
-              end
-              8'd9: begin                        // R32G32B32A32_SFLOAT
-                for (int c = 0; c < 4; c++)
-                  tx_fc_q[c] <= tdw[32 * c +: 32];
-              end
-              8'd10: begin                       // R32_UINT
-                tx_fc_q[0] <= tdw[31:0];
-                tx_fc_q[3] <= 32'd1;
-              end
-              8'd15: begin                       // R8G8B8A8_UINT (T3)
-                for (int c = 0; c < 4; c++)
-                  tx_fc_q[c] <= {24'h0, by[c]};
-              end
-              default: begin                     // R32G32B32A32_UINT
-                for (int c = 0; c < 4; c++)
-                  tx_fc_q[c] <= tdw[32 * c +: 32];
-              end
+              8'd6: for (int c = 0; c < 4; c++) tx_fc_q[c] <= f_f16_f32(txd_tdw_w[{c[1:0], 4'b0} +: 16]);
+              8'd7: begin tx_fc_q[0] <= txd_tdw_w[31:0]; tx_fc_q[3] <= 32'h3F80_0000; end
+              8'd8: begin tx_fc_q[0] <= txd_tdw_w[31:0]; tx_fc_q[1] <= txd_tdw_w[63:32]; tx_fc_q[3] <= 32'h3F80_0000; end
+              8'd9: for (int c = 0; c < 4; c++) tx_fc_q[c] <= txd_tdw_w[{c[1:0], 5'b0} +: 32];
+              8'd10: begin tx_fc_q[0] <= txd_tdw_w[31:0]; tx_fc_q[3] <= 32'd1; end
+              8'd15: for (int c = 0; c < 4; c++) tx_fc_q[c] <= {24'h0, txd_tdw_w[{c[1:0], 3'b0} +: 8]};
+              default: for (int c = 0; c < 4; c++) tx_fc_q[c] <= txd_tdw_w[{c[1:0], 5'b0} +: 32];
             endcase
-            // G3a-ii dref: replace the decoded texel with the compare
-            // result — PCF = per-texel compare, then the same weight
-            // apply (linear/trilinear) as colour sampling
             if (tx_dref_q) begin
-              logic cmp;
-              if (!tx_cen_q) begin
-                cmp = 1'b1;              // no compareOp -> pass
-              end else if (tx_isflt_q) begin
-                // SFLOAT depth (D32): fp32 compare, ref unclamped
-                cmp = f_fcmp32(va_q[2][ls_lane_q[2:0]][0],
-                               tx_brd_q ? f_bord32(tx_bcol_q[2:0], 3'd0)
-                                        : tdw[31:0], tx_cmp_q);
-              end else if (!tx_isint_q) begin
-                // UNORM depth (D16): ref pre-quantized to u16 (W_TXS*)
-                cmp = f_dcmp(tx_r16_q,
-                             tx_brd_q ? f_bord16(tx_bcol_q[2:0], 3'd0)
-                                      : tdw[15:0], tx_cmp_q);
-              end else begin
-                cmp = 1'b1;              // int formats: no compare
-              end
-              tx_fc_q[0] <= cmp ? 32'h3F80_0000 : 32'h0;
-              tx_fc_q[1] <= 32'h0; tx_fc_q[2] <= 32'h0;
-              tx_fc_q[3] <= 32'h0;
+              tx_fc_q[0] <= txd_cmp_w ? 32'h3F80_0000 : 32'h0;
+              tx_fc_q[1] <= 32'h0; tx_fc_q[2] <= 32'h0; tx_fc_q[3] <= 32'h0;
             end
             st_q <= W_TXA;
           end
@@ -8321,43 +8143,32 @@ module g6lc_apu_shwave
               // (the spec-order footprint was built in W_TXC6); the
               // component operand picks the texel channel through the
               // view swizzle
-              logic [2:0] s;
-              s = f_swz(tx_swz_eff,
-                        2'(va_q[2][ls_lane_q[2:0]][0]));
               if (tx_dref_q) begin
                 wb_q[ls_lane_q[2:0]][tx_gi_q[1:0]] <= tx_fc_q[0];
                 tx_gi_q <= tx_gi_q + 4'd1;
                 st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXN : W_TXT0;
               end else if (tx_isint_q) begin
                 wb_q[ls_lane_q[2:0]][tx_gi_q[1:0]] <=
-                  s == 3'd1 ? 32'h0 : s == 3'd2 ? 32'd1
-                                              : tx_fc_q[s - 3'd3];
+                  txa_gs_w == 3'd1 ? 32'h0 : txa_gs_w == 3'd2 ? 32'd1 : tx_fc_q[txa_gs_w - 3'd3];
                 tx_gi_q <= tx_gi_q + 4'd1;
                 st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXN : W_TXT0;
               end else if (tx_isflt_q) begin
                 wb_q[ls_lane_q[2:0]][tx_gi_q[1:0]] <=
-                  s == 3'd1 ? 32'h0 : s == 3'd2 ? 32'h3F80_0000
-                                              : tx_fc_q[s - 3'd3];
+                  txa_gs_w == 3'd1 ? 32'h0 : txa_gs_w == 3'd2 ? 32'h3F80_0000 : tx_fc_q[txa_gs_w - 3'd3];
                 tx_gi_q <= tx_gi_q + 4'd1;
                 st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXN : W_TXT0;
               end else begin
-                // UNORM/sRGB: ch16 -> fp32 normalize (W_TXG0 finishes)
-                txfa_q[0] <= s == 3'd1 ? 32'h0 :
-                             s == 3'd2 ? 32'd65535
-                                       : {16'h0, tx_ch_q[s - 3'd3]};
+                txfa_q[0] <= txa_gs_w == 3'd1 ? 32'h0 :
+                             txa_gs_w == 3'd2 ? 32'd65535 : {16'h0, tx_ch_q[txa_gs_w - 3'd3]};
                 ncomp_q <= 4'd1;
                 jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
                      {2'd0, S_TX}, 7'h0, 7'h0, 1, 0, W_TXG0);
               end
             end else if (tx_isint_q) begin
               // single-point raw result: swizzle into wb directly
-              for (int c = 0; c < VEC; c++) begin
-                logic [2:0] s;
-                s = f_swz(tx_swz_eff, 2'(c));
+              for (int c = 0; c < VEC; c++)
                 wb_q[ls_lane_q[2:0]][c] <=
-                  s == 3'd1 ? 32'h0 :
-                  s == 3'd2 ? 32'd1 : tx_fc_q[s - 3'd3];
-              end
+                  txa_s_w[c] == 3'd1 ? 32'h0 : txa_s_w[c] == 3'd2 ? 32'd1 : tx_fc_q[txa_s_w[c] - 3'd3];
               st_q <= W_TXR0;
             end else if (tx_isflt_q || tx_dref_q) begin
               // fp32 accumulate: stage texel into t1 row, then
@@ -8375,14 +8186,11 @@ module g6lc_apu_shwave
                    {2'd1, S_TX}, 7'h0, 7'h0, 1, 0, W_TXA2);
             end else begin
               // fixed-point u16 path: acc_mip[c] += (wu*wv) * ch16
-              logic [32:0] pr;
               for (int c = 0; c < 4; c++) begin
-                pr = 33'(tx_gw_q[tx_gi_q[2:0]]) *
-                     33'({17'h0, tx_ch_q[c]});
                 if (tx_gm_q[tx_gi_q[2:0]] == 5'd1)
-                  tx_acc1_q[c] <= tx_acc1_q[c] + 40'(pr);
+                  tx_acc1_q[c] <= tx_acc1_q[c] + 40'(33'(tx_gw_q[tx_gi_q[2:0]]) * 33'({17'h0, tx_ch_q[c]}));
                 else
-                  tx_acc_q[c] <= tx_acc_q[c] + 40'(pr);
+                  tx_acc_q[c]  <= tx_acc_q[c]  + 40'(33'(tx_gw_q[tx_gi_q[2:0]]) * 33'({17'h0, tx_ch_q[c]}));
               end
               tx_gi_q <= tx_gi_q + 4'd1;
               st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXR0 : W_TXT0;
@@ -8405,58 +8213,28 @@ module g6lc_apu_shwave
           end
           // ---- per-lane result ---------------------------------------
           W_TXR0: begin
-            logic [15:0] rrm [4];
-            logic [15:0] r1c;
-            logic [2:0]  s;
             if (!tx_rec_q[72] || tx_bad_q) begin
-              // invalid record or out-of-bounds: robust zero for reads,
-              // dropped write for stores
               if (opc_q != 16'd99)
-                for (int c = 0; c < VEC; c++)
-                  wb_q[ls_lane_q[2:0]][c] <= '0;
+                for (int c = 0; c < VEC; c++) wb_q[ls_lane_q[2:0]][c] <= '0;
               st_q <= W_TXN;
             end else if (tx_dref_q) begin
-              // G3a-ii: dref sample result is the scalar compare
-              // fraction in accumulator comp0 (swizzle does not apply)
               wb_q[ls_lane_q[2:0]][0] <= t2_q[ls_lane_q[2:0]][0];
               wb_q[ls_lane_q[2:0]][1] <= 32'h0;
               wb_q[ls_lane_q[2:0]][2] <= 32'h0;
               wb_q[ls_lane_q[2:0]][3] <= 32'h0;
               st_q <= W_TXN;
             end else if (tx_isint_q) begin
-              st_q <= W_TXN;           // wb written in W_TXA
+              st_q <= W_TXN;
             end else if (tx_isflt_q) begin
-              for (int c = 0; c < VEC; c++) begin
-                s = f_swz(tx_swz_eff, 2'(c));
+              for (int c = 0; c < VEC; c++)
                 wb_q[ls_lane_q[2:0]][c] <=
-                  s == 3'd1 ? 32'h0 :
-                  s == 3'd2 ? 32'h3F80_0000 :
-                  t2_q[ls_lane_q[2:0]][s - 3'd3];
-              end
+                  txa_s_w[c] == 3'd1 ? 32'h0 :
+                  txa_s_w[c] == 3'd2 ? 32'h3F80_0000 : t2_q[ls_lane_q[2:0]][txa_s_w[c] - 3'd3];
               st_q <= W_TXN;
             end else begin
-              // u16 accumulators -> rounded 16-bit per mip ->
-              // trilinear blend -> swizzle -> fp32 via I2F * (1/65535)
-              for (int c = 0; c < 4; c++) begin
-                rrm[c] = (tx_acc_q[c] + 40'h8000 >= 40'h1_0000_0000)
-                         ? 16'hFFFF
-                         : 16'((tx_acc_q[c] + 40'h8000) >> 16);
-                if (tx_mt1_q != 5'h1F) begin
-                  r1c = (tx_acc1_q[c] + 40'h8000 >= 40'h1_0000_0000)
-                        ? 16'hFFFF
-                        : 16'((tx_acc1_q[c] + 40'h8000) >> 16);
-                  rrm[c] = 16'((25'(rrm[c]) *
-                                25'(9'd256 - {1'b0, tx_fw_q}) +
-                                25'(r1c) * 25'({1'b0, tx_fw_q}) +
-                                25'd128) >> 8);
-                end
-              end
-              for (int c = 0; c < 4; c++) begin
-                s = f_swz(tx_swz_eff, 2'(c));
-                txfa_q[c] <= s == 3'd1 ? 32'h0 :
-                             s == 3'd2 ? 32'd65535 :
-                             {16'h0, rrm[s - 3'd3]};
-              end
+              for (int c = 0; c < 4; c++)
+                txfa_q[c] <= txa_s_w[c] == 3'd1 ? 32'h0 :
+                             txa_s_w[c] == 3'd2 ? 32'd65535 : {16'h0, txr0_rrm_w[txa_s_w[c] - 3'd3]};
               ncomp_q <= 4'd4;
               jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
                    {2'd0, S_TX}, 7'h0, 7'h0, 1, 0, W_TXR1);
@@ -8480,8 +8258,6 @@ module g6lc_apu_shwave
           end
           // ---- store encode (op99): value channels -> texel bytes ----
           W_TXE0: begin
-            logic [7:0] fmt;
-            fmt = tx_rec_q[119:112];
             txc_fi_q <= '0;
             tx_stb_q <= '0;
             tx_wbe_q <= (tx_bpp_q < 5'd8)
@@ -8526,53 +8302,21 @@ module g6lc_apu_shwave
                  {2'd0, S_T0}, 7'h0, 7'h0, 2, 0, W_TXE2);
           end
           W_TXE2: begin
-            // per channel: UNORM clamps the fp-int; sRGB channels
-            // binary-search APU_SRGB_TO_LIN for the nearest code
-            // (ties resolve upward, matching srgb_lut.py)
-            logic [31:0] xv;
-            logic [15:0] x16;
-            logic [7:0]  mid, u8v;
-            logic        last;
-            xv   = t1_q[ls_lane_q[2:0]][tx_se_c_q];
-            x16  = xv[31] ? 16'h0 :
-                   (xv > 32'd65535) ? 16'hFFFF : xv[15:0];
-            last = (tx_se_c_q + 3'd1 == 3'(tx_nch_q));
-            u8v  = xv[31] ? 8'h0 : (xv > 32'd255) ? 8'hFF : xv[7:0];
-            if (tx_issr_q && tx_se_c_q < 3 &&
-                tx_se_lo_q < tx_se_hi_q) begin
-              mid = 8'((9'(tx_se_lo_q) + 9'(tx_se_hi_q) + 9'd1) >> 1);
-              if (g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[mid] <= x16)
-                tx_se_lo_q <= mid;
+            if (tx_issr_q && tx_se_c_q < 3 && tx_se_lo_q < tx_se_hi_q) begin
+              if (g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[txe2_mid_w] <= txe2_x16_w)
+                tx_se_lo_q <= txe2_mid_w;
               else
-                tx_se_hi_q <= mid - 8'd1;
+                tx_se_hi_q <= txe2_mid_w - 8'd1;
             end else begin
-              if (tx_issr_q && tx_se_c_q < 3) begin
-                if (tx_se_lo_q < 8'd255 &&
-                    {1'b0, g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN
-                          [tx_se_lo_q + 8'd1]} - {1'b0, x16} <=
-                    {1'b0, x16} - {1'b0, g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN
-                          [tx_se_lo_q]})
-                  u8v = tx_se_lo_q + 8'd1;
-                else
-                  u8v = tx_se_lo_q;
-              end
-              tx_se_i_q[tx_se_c_q] <= u8v;
+              tx_se_i_q[tx_se_c_q] <= txe2_u8v_w;
               tx_se_c_q  <= tx_se_c_q + 3'd1;
               tx_se_lo_q <= '0;
               tx_se_hi_q <= 8'd255;
-              if (last) begin
-                // pack bytes; BGR formats swap R<->B in memory order
-                logic bgr;
-                bgr = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR
-                      [tx_rec_q[119:112]][6];
-                for (int c = 0; c < 4; c++) begin
-                  logic [1:0] bi;
-                  bi = bgr ? (c == 0 ? 2'd2 : c == 2 ? 2'd0 : 2'(c))
-                           : 2'(c);
+              if (txe2_last_w) begin
+                for (int c = 0; c < 4; c++)
                   if (4'(c) < tx_nch_q)
-                    tx_stb_q[8 * bi +: 8] <=
-                      (3'(c) == tx_se_c_q) ? u8v : tx_se_i_q[c];
-                end
+                    tx_stb_q[{(txd_bgr_w ? (c == 0 ? 2'd2 : c == 2 ? 2'd0 : 2'(c)) : 2'(c)), 3'b0} +: 8] <=
+                      (3'(c) == tx_se_c_q) ? txe2_u8v_w : tx_se_i_q[c];
                 st_q <= W_TXW0;
               end
             end
@@ -8640,11 +8384,7 @@ module g6lc_apu_shwave
           // `le` of W_TXC2 additionally clamped to the mip range),
           // comp1 = the raw λ stashed in tx_qraw_q
           W_TXQ0: begin
-            logic signed [11:0] lec;
-            lec = $signed({3'b0, tx_lode_q});
-            if (lec > 12'(tx_lvl_q - 5'd1) * 12'sd16)
-              lec = 12'(tx_lvl_q - 5'd1) * 12'sd16;
-            txfa_q[0] <= 32'(lec);        // int -> fp next
+            txfa_q[0] <= 32'(txq0_lec_w);
             ncomp_q <= 4'd1;
             jset(2, {1'b0, fpnew_pkg::RNE[2:0], 1'b1},
                  {2'd0, S_TX}, 7'h0, 7'h0, 1, 0, W_TXQ1);
@@ -8759,21 +8499,16 @@ module g6lc_apu_shwave
             // take their own bank's rdata, out-of-bounds lanes count
             // once toward robust_q and load zero.  The advance skips
             // the whole lane sweep: next comp, or instruction end.
-            int vrob;
             if (ls_vec_q) begin
-              vrob = 0;
               for (int l = 0; l < LAN; l++) begin
-                if (act_w[l]) begin
-                  if ((ls_offv_q[l] >> 2) >= SCW ||
-                      ls_offv_q[l] >= {16'h0, escratch_q}) begin
-                    vrob = vrob + 1;
-                    if (!ls_store_q) wb_q[l][ls_wc] <= '0;
-                  end else if (!ls_store_q) begin
+                if (act_w[l] && !ls_store_q) begin
+                  if ((ls_offv_q[l] >> 2) >= SCW || ls_offv_q[l] >= {16'h0, escratch_q})
+                    wb_q[l][ls_wc] <= '0;
+                  else
                     wb_q[l][ls_wc] <= scb_rdata[l];
-                  end
                 end
               end
-              robust_q <= robust_q + vrob;
+              robust_q <= robust_q + {28'h0, vrob_cnt_w};
               if (ls_comp_q + 1 < ncomp_q) begin
                 ls_comp_q <= ls_comp_q + 1;
                 st_q <= W_LS0;
@@ -9197,16 +8932,9 @@ module g6lc_apu_shwave
                 if (!ls_store_q) wb_q[ls_lane_q[2:0]][0] <= '0;
                 st_q <= W_LSA;
               end else begin
-                logic [31:0] oldw;
-                oldw = (at_fwd_v_q &&
-                        at_fwd_a_q == ls_addr_q[63:2])
-                       ? at_fwd_d_q
-                       : (ls_addr_q[2] ? mem_rdata_i[63:32]
-                                       : mem_rdata_i[31:0]);
-                at_old_q <= oldw;
-                at_new_q <= f_atomic(at_op_q, oldw, atb_w, atc_w);
-                if (!ls_store_q)
-                  wb_q[ls_lane_q[2:0]][0] <= oldw;
+                at_old_q <= at_oldw_w;
+                at_new_q <= f_atomic(at_op_q, at_oldw_w, atb_w, atc_w);
+                if (!ls_store_q) wb_q[ls_lane_q[2:0]][0] <= at_oldw_w;
                 // AtomicLoad is read-only — skip the RMW write
                 st_q <= (at_op_q == 16'd227) ? W_LSA : W_ATW;
               end

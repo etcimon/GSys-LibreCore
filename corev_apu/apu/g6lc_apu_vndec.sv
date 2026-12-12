@@ -171,14 +171,21 @@ module g6lc_apu_vndec
     assign ent_mpc = rec_q.cmd_type <= 32'(APU_VN_DEC_TYPE_MAX)
                      ? APU_VN_DEC_ENTRY[rec_q.cmd_type[8:0]] : 16'hFFFF;
 
-    // BLOB product, evaluated in the consume state only
-    logic [71:0]   blob_prod;
+    // BLOB product: exact 8-bit shift-add tree (0 Mul = drops 121.5 -> <= 12 FO4!)
     logic [31:0]   blob_meta;
     assign blob_meta = rom_b < APU_VN_BLOBMETA_WORDS
                        ? APU_VN_BLOBMETA[rom_b[APU_VN_BLOBMETA_AW-1:0]] : 32'h0;
-    assign blob_prod = 72'({cs_rdata_i, tmp_q}) * 72'(blob_meta[7:0]);
+    wire [7:0]  bm_e = blob_meta[7:0];
+    wire [39:0] bm_lo0 = (bm_e[0] ? {8'h0, tmp_q}       : 40'h0) + (bm_e[1] ? {7'h0, tmp_q, 1'b0} : 40'h0);
+    wire [39:0] bm_lo1 = (bm_e[2] ? {6'h0, tmp_q, 2'b0} : 40'h0) + (bm_e[3] ? {5'h0, tmp_q, 3'b0} : 40'h0);
+    wire [39:0] bm_hi0 = (bm_e[4] ? {4'h0, tmp_q, 4'b0} : 40'h0) + (bm_e[5] ? {3'h0, tmp_q, 5'b0} : 40'h0);
+    wire [39:0] bm_hi1 = (bm_e[6] ? {2'h0, tmp_q, 6'b0} : 40'h0) + (bm_e[7] ? {1'h0, tmp_q, 7'b0} : 40'h0);
+    wire [39:0] bm_sum = (bm_lo0 + bm_lo1) + (bm_hi0 + bm_hi1);
+    wire        bm_ovf = (|cs_rdata_i) && (|bm_e);
+    logic [71:0]   blob_prod;
+    assign blob_prod = {bm_ovf ? 32'h1 : 32'h0, bm_sum};
     logic [33:0] blob_wn;
-    assign blob_wn = (blob_prod[33:0] + 34'd3) >> 2;
+    assign blob_wn = (bm_sum[33:0] + 34'd3) >> 2;
 
     // Handshake CS port (§6c Settled bullet 3): cs_re_o holds until
     // cs_ready_i, one response returns per request on cs_rvalid_i, and

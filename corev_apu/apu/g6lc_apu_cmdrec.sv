@@ -197,6 +197,37 @@ module g6lc_apu_cmdrec
     logic [31:0]  pf_b_q [2];          // chunk base per entry
     logic [511:0] pf_d_q [2];
     logic [31:0]  pf_ck_q;             // chunk base of pf_pa_q
+    // Pre-muxed sequential prefetch, CAM hit, record-word & read-resolve wires
+    // (zero blocking locals, zero dynamic multiplies inside always_ff!)
+    wire [31:0] pf_bck_sel_w  = pf_b_q[1'(pf_n_q - 2'd1)];
+    wire [31:0] pf_base_w     = (pf_n_q == 2'd0) ? ca_q[ce_q] : pf_a_q[1'(pf_n_q - 2'd1)];
+    wire [31:0] pf_bck_w      = (pf_n_q == 2'd0) ? ck_q[ce_q] : pf_bck_sel_w;
+    wire        pf_in_chunk_w = in_chunk_next(pf_base_w, pf_bck_w);
+
+    logic [CbOpen-1:0] cbd_hit_v_w;
+    for (genvar i = 0; i < CbOpen; i++) begin : g_cbd_cam
+      assign cbd_hit_v_w[i] = cv_q[i] && (cc_q[i] == ob_q);
+    end
+    wire cbd_hit_any_w = |cbd_hit_v_w;
+    logic [CSel-1:0] cbd_hit_idx_w;
+    always_comb begin
+      cbd_hit_idx_w = '0;
+      for (int i = 0; i < CbOpen; i++) if (cbd_hit_v_w[i]) cbd_hit_idx_w = CSel'(i);
+    end
+
+    wire [31:0] recw_addr_w = d_rect + {d_row[27:0], 4'b0} + {27'h0, rw_i_q};
+    wire [31:0] recw_data_w = (rw_i_q == 5'd15 && req_q.pay_n != 16'h0)
+                              ? pt_q
+                              : req_q.rec[{rw_i_q[3:0], 5'b0} +: 32];
+    wire        rd_cur_hit_w  = cxv_q[ce_q] && (32'(req_q.idx) == cx_q[ce_q]);
+    wire        rd_next_eq_w  = cxv_q[ce_q] && (32'(req_q.idx) == cx_q[ce_q] + 32'd1);
+    wire        rd_in_chk_w   = in_chunk_next(ca_q[ce_q], ck_q[ce_q]);
+    wire        rd_next_in_w  = rd_next_eq_w &&  rd_in_chk_w;
+    wire        rd_next_hop_w = rd_next_eq_w && !rd_in_chk_w;
+    wire        rd_have_w     = rd_cur_hit_w || rd_next_in_w || (req_q.idx == 16'h0);
+    wire [31:0] rd_cand_w     = rd_cur_hit_w ? ca_q[ce_q]
+                              : rd_next_in_w ? (ca_q[ce_q] + 32'd16)
+                              : (d_rech + 32'(RFIRST));
 
     function automatic int cbd_hit(input logic [31:0] a);
       int r;
@@ -294,21 +325,16 @@ module g6lc_apu_cmdrec
             endcase
           end else if (pf_n_q != 2'd2 && cv_q[ce_q] && cxv_q[ce_q] &&
                        cx_q[ce_q] + 32'(pf_n_q) + 32'd1 < d_count) begin
-            // fill one FIFO slot behind the sequential cursor
-            automatic logic [31:0] base, bck;
-            base = pf_n_q == 2'd0 ? ca_q[ce_q]
-                                  : pf_a_q[1'(pf_n_q - 2'd1)];
-            bck  = pf_n_q == 2'd0 ? ck_q[ce_q]
-                                  : pf_b_q[1'(pf_n_q - 2'd1)];
-            if (in_chunk_next(base, bck)) begin
-              pf_pa_q <= base + 32'd16;
-              pf_ck_q <= bck;
-              op_go(APU_OBJPAY_OP_READN, base + 32'd16, 32'd16, '0,
+            // fill one FIFO slot behind the sequential cursor (uses pre-muxed wires)
+            if (pf_in_chunk_w) begin
+              pf_pa_q <= pf_base_w + 32'd16;
+              pf_ck_q <= pf_bck_w;
+              op_go(APU_OBJPAY_OP_READN, pf_base_w + 32'd16, 32'd16, '0,
                     StPfRd);
             end else begin
-              // w0 of the chunk holding `base` is the next-chunk link
-              pf_ck_q <= bck;
-              op_go(APU_OBJPAY_OP_READN, bck, 32'd1, '0, StPfHop);
+              // w0 of the chunk holding `pf_base_w` is the next-chunk link
+              pf_ck_q <= pf_bck_w;
+              op_go(APU_OBJPAY_OP_READN, pf_bck_w, 32'd1, '0, StPfHop);
             end
           end
         end
@@ -339,7 +365,7 @@ module g6lc_apu_cmdrec
             obi_q   <= '0;
             state_q <= opret_q;
           end else if (opq_q.op == APU_OBJPAY_OP_READN) begin
-            lb_q[obi_q * 32 +: 32] <= op_cpl_i.rdata;
+            lb_q[{obi_q[3:0], 5'b0} +: 32] <= op_cpl_i.rdata;
             if (obi_q == opn_q - 5'd1) begin
               obi_q   <= '0;
               state_q <= opret_q;
@@ -353,9 +379,8 @@ module g6lc_apu_cmdrec
 
         // ================ descriptor-open subroutine ================
         StOpenGo: begin
-          automatic int h = cbd_hit(ob_q);
-          if (h >= 0) begin
-            ce_q    <= CSel'(h);
+          if (cbd_hit_any_w) begin
+            ce_q    <= cbd_hit_idx_w;
             state_q <= ob_ret_q;
           end else begin
             ce_q <= vic_q;
@@ -757,19 +782,7 @@ module g6lc_apu_cmdrec
               state_q <= StPayW;
             end
           end else begin
-            automatic apu_cmdrec_rec_t rr;
-            rr = req_q.rec;
-            if (req_q.pay_n != 16'h0) rr.imm[7] = pt_q;
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] recw row=%0d i=%0d pt=%08x imm7=%08x payn=%0d ct=%0d t=%0t",
-                     d_row, rw_i_q, pt_q, rr.imm[7], req_q.pay_n,
-                     rr.ctype, $time);
-`endif
-// pragma translate_on
-            op_go(APU_OBJPAY_OP_WRITE,
-                  d_rect + d_row * 32'd16 + 32'(rw_i_q), 32'd0,
-                  rr[rw_i_q * 32 +: 32], StApRecW);
+            op_go(APU_OBJPAY_OP_WRITE, recw_addr_w, 32'd0, recw_data_w, StApRecW);
             rw_i_q <= rw_i_q + 5'd1;
           end
         end
@@ -815,26 +828,9 @@ module g6lc_apu_cmdrec
         end
 
         // ================ READ ======================================
-        StRead: begin : read_resolve
-          automatic logic [31:0] cand;
-          automatic logic        have;
-          cand = '0; have = 1'b0;
-          if (cxv_q[ce_q] && 32'(req_q.idx) == cx_q[ce_q]) begin
-            cand = ca_q[ce_q]; have = 1'b1;
-          end else if (cxv_q[ce_q] &&
-                       32'(req_q.idx) == cx_q[ce_q] + 32'd1 &&
-                       in_chunk_next(ca_q[ce_q], ck_q[ce_q])) begin
-            cand = ca_q[ce_q] + 32'd16; have = 1'b1;
-          end else if (req_q.idx == 16'h0) begin
-            cand = d_rech + 32'(RFIRST); have = 1'b1;
-          end
-          if (cxv_q[ce_q] && 32'(req_q.idx) == cx_q[ce_q] + 32'd1 &&
-              !in_chunk_next(ca_q[ce_q], ck_q[ce_q])) begin
-            // sequential read across a chunk boundary — never a head
-            // walk: the prefetch hop line is by construction record
-            // cx+1 (serve it and adopt its chunk base); without it,
-            // follow this chunk's w0 link once and let StRdWk serve
-            // the new head directly
+        StRead: begin
+          if (rd_next_hop_w) begin
+            // sequential read across a chunk boundary
             if (pf_n_q != 2'd0) begin
               cpl_q <= '{status: APU_CMDREC_OK, count: d_count,
                          pdata: '0,
@@ -853,7 +849,7 @@ module g6lc_apu_cmdrec
               op_go(APU_OBJPAY_OP_READN, ck_q[ce_q], 32'd1, '0,
                     StRdHop);
             end
-          end else if (have && pf_n_q != 2'd0 && pf_a_q[0] == cand) begin
+          end else if (rd_have_w && pf_n_q != 2'd0 && pf_a_q[0] == rd_cand_w) begin
             // prefetch FIFO hit — serve the held line, pop
             cpl_q <= '{status: APU_CMDREC_OK, count: d_count,
                        pdata: '0,
@@ -863,15 +859,15 @@ module g6lc_apu_cmdrec
             pf_d_q[0] <= pf_d_q[1];
             pf_n_q    <= pf_n_q - 2'd1;
             cx_q[ce_q] <= req_q.idx;
-            ca_q[ce_q] <= cand;
+            ca_q[ce_q] <= rd_cand_w;
             ck_q[ce_q] <= req_q.idx == 16'h0 ? d_rech : ck_q[ce_q];
             state_q    <= StCpl;
-          end else if (have) begin
+          end else if (rd_have_w) begin
             pf_n_q    <= '0;
-            wk_addr_q <= cand;
+            wk_addr_q <= rd_cand_w;
             wk_chunk_q <= req_q.idx == 16'h0 ? d_rech
                                              : ck_q[ce_q];
-            op_go(APU_OBJPAY_OP_READN, cand, 32'd16, '0, StRdFetch);
+            op_go(APU_OBJPAY_OP_READN, rd_cand_w, 32'd16, '0, StRdFetch);
           end else begin
             // walk the chain from the head
             pf_n_q     <= '0;

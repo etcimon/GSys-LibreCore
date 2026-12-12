@@ -656,35 +656,27 @@ module g6lc_apu_vnpump
     logic [APU_VG_AP_WORD_W-1:0] bg_addr;
     logic [31:0]      bg_data;
     wire bg_done = mp_rvalid_i && rsp_owner_q == OW_BWR;
+    // H-PT2: parallel genvar ring heartbeat/fatal eligibility + prefix-OR isolate (<= 8 FO4)
+    logic [Rings-1:0] bg_fat_v, bg_alv_v, bg_sel_v;
+    for (genvar i = 0; i < Rings; i++) begin : g_bg_elig
+      wire not_killed = !(ctx_kill_valid_i && (ring_q[i].ctx == ctx_kill_id_i));
+      assign bg_fat_v[i] = fatal_pend_q[i] && ring_q[i].live && not_killed;
+      assign bg_alv_v[i] = alive_pend_q[i] && ring_q[i].live && !ring_q[i].fatal && not_killed;
+    end
+    wire bg_any_fat = |bg_fat_v;
+    wire bg_any_alv = |bg_alv_v;
+    assign bg_we    = bg_any_fat | bg_any_alv;
+    assign bg_fatal = bg_any_fat;
+    assign bg_sel_v = bg_any_fat ? bg_fat_v : bg_alv_v;
     always_comb begin
-      bg_we    = 1'b0;
-      bg_fatal = 1'b0;
-      bg_idx   = '0;
-      bg_addr  = '0;
-      // descending iteration leaves the lowest pending index selected;
-      // a pending FATAL write wins over an ALIVE refresh
+      bg_idx  = '0;
       for (int i = Rings - 1; i >= 0; i--) begin
-        if (fatal_pend_q[i] && ring_q[i].live &&
-            !(ctx_kill_valid_i && ring_q[i].ctx == ctx_kill_id_i)) begin
-          bg_we    = 1'b1;
-          bg_fatal = 1'b1;
-          bg_idx   = RIdxW'(i);
-          bg_addr  = ring_q[i].status_w;
-        end else if (alive_pend_q[i] && ring_q[i].live &&
-                     !ring_q[i].fatal &&
-                     !(ctx_kill_valid_i &&
-                       ring_q[i].ctx == ctx_kill_id_i)) begin
-          bg_we   = 1'b1;
-          bg_idx  = RIdxW'(i);
-          bg_addr = ring_q[i].status_w;
-        end
+        if (bg_sel_v[i]) bg_idx = RIdxW'(i);
       end
-      // never drop a published IDLE or FATAL bit: a cleared IDLE makes
-      // the guest skip the NotifyRing the poll backoff relies on
+      bg_addr = ring_q[bg_idx].status_w;
       bg_data = APU_VNRING_ALIVE |
-                (bg_we && bg_fatal ? APU_VNRING_FATAL : 32'h0) |
-                (bg_we && ring_q[bg_idx].idle ? APU_VNRING_IDLE
-                                              : 32'h0);
+                (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
+                ((bg_we && ring_q[bg_idx].idle) ? APU_VNRING_IDLE : 32'h0);
     end
     always_comb begin
       src         = OW_NONE;

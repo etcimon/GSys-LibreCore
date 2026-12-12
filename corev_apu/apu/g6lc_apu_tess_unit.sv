@@ -2,46 +2,30 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
 // Synthesizable Vulkan 1.4 Tessellation Primitive Generator (g6lc_apu_tess_unit).
-// Consumes per-patch tessellation levels (outer[0..3], inner[0..1]), domain
-// (0=triangles, 1=quads, 2=isolines), spacing (0=equal, 1=fractional_even,
-// 2=fractional_odd), winding (ccw), and point_mode, and streams normalized
-// Q0.16 domain coordinates (u, v, w) + primitive topology vertices for TES
-// invocation batches.
-//
-// Arithmetic contract (Vulkan 1.4 §23.2):
-//   - Outer/inner levels clamped to [1..64] (<= 0 discards patch immediately).
-//   - Equal spacing: ceil(level) uniform segments of size 1/N.
-//   - Fractional_even: even N = 2*ceil(level/2) >= 2.
-//   - Fractional_odd:  odd  N = 2*ceil((level-1)/2)+1 >= 1.
-//   - Quads: (N_u + 1) x (N_v + 1) grid emitting 2 triangles per cell.
-//   - Triangles: concentric rings from outer edges to inner center point.
-//   - Isolines: N_v parallel lines each split into N_u segments.
-//
-// Review checklist: strict always_ff/always_comb split, async active-low
-// reset, no latches, Enable=0 elaborates zero datapath cells.
+// 8-FO4 structural redesign (H-PT1 lifecycle isolation + constant ROM LUT +
+// zero combinational dividers/multipliers/variable-shifts).
 
 module g6lc_apu_tess_unit #(
   parameter bit Enable = 1'b0
 ) (
-  input  logic        clk_i,
-  input  logic        rst_ni,
-  input  logic        start_i,
-  input  logic [1:0]  domain_i,      // 0=tri, 1=quad, 2=isoline
-  input  logic [1:0]  spacing_i,     // 0=equal, 1=frac_even, 2=frac_odd
-  input  logic        ccw_i,
-  input  logic        point_mode_i,
-  input  logic [3:0][31:0] outer_i,  // f32 TessLevelOuter[0..3]
-  input  logic [1:0][31:0] inner_i,  // f32 TessLevelInner[0..1]
-  output logic        busy_o,
-  output logic        done_o,
-  // Emitted domain vertex stream (Q0.16 fixed-point -> f32 in TES setup)
-  output logic        vtx_valid_o,
-  input  logic        vtx_ready_i,
-  output logic [15:0] vtx_u_o,
-  output logic [15:0] vtx_v_o,
-  output logic [15:0] vtx_w_o,
-  output logic        prim_end_o,    // last vertex of current tri/line/point
-  output logic [15:0] prim_count_o   // emitted primitives for query counters
+  input  logic             clk_i,
+  input  logic             rst_ni,
+  input  logic             start_i,
+  input  logic [1:0]       domain_i,
+  input  logic [1:0]       spacing_i,
+  input  logic             ccw_i,
+  input  logic             point_mode_i,
+  input  logic [3:0][31:0] outer_i,
+  input  logic [1:0][31:0] inner_i,
+  output logic             busy_o,
+  output logic             done_o,
+  output logic             vtx_valid_o,
+  input  logic             vtx_ready_i,
+  output logic [15:0]      vtx_u_o,
+  output logic [15:0]      vtx_v_o,
+  output logic [15:0]      vtx_w_o,
+  output logic             prim_end_o,
+  output logic [15:0]      prim_count_o
 );
   if (!Enable) begin : gen_off
     assign busy_o       = 1'b0;
@@ -56,91 +40,114 @@ module g6lc_apu_tess_unit #(
     assign unused = clk_i | rst_ni | start_i | (|domain_i) | (|spacing_i) |
                     ccw_i | point_mode_i | (|outer_i) | (|inner_i) | vtx_ready_i;
   end else begin : gen_on
+    // Constant Q0.16 reciprocal ROM: floor(65536/n), indexed directly (<= 3 FO4, 0 dividers)
+    localparam logic [15:0] RCP_LUT [0:64] = '{
+      16'hFFFF, 16'hFFFF, 16'h8000, 16'h5555, 16'h4000, 16'h3333, 16'h2AAA, 16'h2492,
+      16'h2000, 16'h1C71, 16'h1999, 16'h1745, 16'h1555, 16'h13B1, 16'h1249, 16'h1111,
+      16'h1000, 16'h0F0F, 16'h0E38, 16'h0D79, 16'h0CCC, 16'h0C30, 16'h0BA2, 16'h0B21,
+      16'h0AAA, 16'h0A3D, 16'h09D8, 16'h097B, 16'h0924, 16'h08D3, 16'h0888, 16'h0842,
+      16'h0800, 16'h07C1, 16'h0787, 16'h0750, 16'h071C, 16'h06EB, 16'h06BC, 16'h0690,
+      16'h0666, 16'h063E, 16'h0618, 16'h05F4, 16'h05D1, 16'h05B0, 16'h0590, 16'h0572,
+      16'h0555, 16'h0539, 16'h051E, 16'h0505, 16'h04EC, 16'h04D4, 16'h04BD, 16'h04A7,
+      16'h0492, 16'h047D, 16'h0469, 16'h0456, 16'h0444, 16'h0432, 16'h0421, 16'h0410,
+      16'h0400
+    };
+
     typedef enum logic [2:0] {
-      T_IDLE, T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT, T_DONE
+      T_IDLE, T_PREP, T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT, T_DONE
     } tst_e;
     tst_e st_q;
 
-    logic [1:0]  dom_q;
+    logic [1:0]  dom_q, sp_q;
     logic        ccw_q, pt_q;
-    logic [6:0]  nu_q, nv_q;         // quantized integer segment counts [1..64]
-    logic [6:0]  iu_q, iv_q;         // cell / ring cursors
-    logic [2:0]  sub_q;              // vertex-within-cell cursor (0..5 for quad 2-tri, 0..2 for tri)
+    logic [6:0]  nu_q, nv_q;
+    logic [15:0] step_u_q, step_v_q;
+    logic [4:0][6:0] lvl_q;
+
+    logic [6:0]  iu_q, iv_q;
+    logic [2:0]  sub_q;
+    logic [15:0] u_base_q, v_base_q, u_next_q, v_next_q;
     logic [15:0] pcnt_q;
 
-    // Positive f32 -> quantized tessellation segment count [0..64]
-    // Returns 0 if <= 0 or NaN (signals patch discard per Vulkan §23.2).
-    function automatic logic [6:0] f_quant_lvl(input logic [31:0] f, input logic [1:0] sp);
-      logic [7:0] exp;
-      logic [31:0] raw;
-      logic [6:0] n;
-      if (f[31] || f[30:0] == 31'h0 || (f[30:23] == 8'hFF && f[22:0] != 23'h0))
-        return 7'd0;
-      exp = f[30:23];
-      if (exp < 8'd127) n = 7'd1;
-      else if (exp >= 8'd133) n = 7'd64;
-      else begin
-        // ceil(f) for positive f in [1.0, 64.0)
-        raw = ({9'h1, f[22:0]} + ((32'h1 << (8'd150 - exp)) - 32'd1)) >> (8'd150 - exp);
-        n = (raw > 32'd64) ? 7'd64 : (raw == 32'd0) ? 7'd1 : raw[6:0];
+    // H-PT2: 5 parallel single-level quantizer lanes (each <= 6 FO4, no loop/shared fn)
+    wire [4:0][31:0] lvl_in = '{inner_i[0], outer_i[3], outer_i[2], outer_i[1], outer_i[0]};
+    logic [4:0][6:0] lvl_raw;
+    for (genvar k = 0; k < 5; k++) begin : g_qlvl
+      wire [31:0] f   = lvl_in[k];
+      wire        bad = f[31] || (f[30:0] == 31'h0) || (f[30:23] == 8'hFF && f[22:0] != 23'h0);
+      logic [6:0] n0, n1;
+      always_comb begin
+        unique case (f[30:23])
+          8'd127:  n0 = 7'd1 + {6'h0, |f[22:0]};
+          8'd128:  n0 = {5'h0, 1'b1, f[22]}    + {6'h0, |f[21:0]};
+          8'd129:  n0 = {4'h0, 1'b1, f[22:21]} + {6'h0, |f[20:0]};
+          8'd130:  n0 = {3'h0, 1'b1, f[22:20]} + {6'h0, |f[19:0]};
+          8'd131:  n0 = {2'h0, 1'b1, f[22:19]} + {6'h0, |f[18:0]};
+          8'd132:  n0 = {1'h0, 1'b1, f[22:18]} + {6'h0, |f[17:0]};
+          default: n0 = (f[30:23] < 8'd127) ? 7'd1 : 7'd64;
+        endcase
+        n1 = bad ? 7'd0 : (n0 > 7'd64 ? 7'd64 : n0);
+        if (spacing_i == 2'd1 && !bad)
+          lvl_raw[k] = (n1 < 7'd2) ? 7'd2 : (n1[0] ? (n1 == 7'd63 ? 7'd64 : n1 + 7'd1) : n1);
+        else if (spacing_i == 2'd2 && !bad)
+          lvl_raw[k] = (!n1[0]) ? (n1 >= 7'd64 ? 7'd63 : n1 + 7'd1) : n1;
+        else
+          lvl_raw[k] = n1;
       end
-      if (sp == 2'd1) begin
-        // fractional_even: round up to even >= 2
-        if (n < 7'd2) n = 7'd2;
-        else if (n[0]) n = (n == 7'd63) ? 7'd64 : (n + 7'd1);
-      end else if (sp == 2'd2) begin
-        // fractional_odd: round up to odd >= 1 (max 63)
-        if (!n[0]) n = (n >= 7'd64) ? 7'd63 : (n + 7'd1);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)                          lvl_q[k] <= 7'd0;
+        else if (st_q == T_IDLE && start_i)   lvl_q[k] <= lvl_raw[k];
       end
-      return n;
-    endfunction
+    end
 
-    // Normalized Q0.16 ratio: k / N (0xFFFF for k == N)
-    function automatic logic [15:0] f_q16(input logic [6:0] k, input logic [6:0] n);
-      if (n == 7'd0 || k == 7'd0) return 16'h0000;
-      if (k >= n) return 16'hFFFF;
-      return 16'((32'(k) << 16) / 32'(n));
-    endfunction
+    wire patch_disc = (dom_q == 2'd0) ? (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0 || lvl_q[2] == 7'd0)
+                    : (dom_q == 2'd1) ? (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0 || lvl_q[2] == 7'd0 || lvl_q[3] == 7'd0)
+                    : (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0);
+    wire [6:0] nu_cand = (dom_q == 2'd0) ? ((lvl_q[4] > lvl_q[0]) ? lvl_q[4] : lvl_q[0])
+                       : (dom_q == 2'd1) ? ((lvl_q[1] > lvl_q[3]) ? lvl_q[1] : lvl_q[3]) : lvl_q[1];
+    wire [6:0] nv_cand = (dom_q == 2'd0) ? ((lvl_q[4] > lvl_q[0]) ? lvl_q[4] : lvl_q[0])
+                       : (dom_q == 2'd1) ? ((lvl_q[0] > lvl_q[2]) ? lvl_q[0] : lvl_q[2]) : lvl_q[0];
 
-    logic [6:0] cu, cv;
+    wire emit_st   = (st_q == T_QUAD_EMIT || st_q == T_TRI_EMIT || st_q == T_ISO_EMIT);
+    wire emit_fire = emit_st && vtx_ready_i;
+    wire cell_end  = (st_q == T_QUAD_EMIT && sub_q == 3'd5) ||
+                     (st_q == T_TRI_EMIT  && sub_q == 3'd2) ||
+                     (st_q == T_ISO_EMIT  && sub_q == 3'd1);
+    wire [6:0] iu_p1 = iu_q + 7'd1;
+    wire [6:0] iv_p1 = iv_q + 7'd1;
+    wire row_end   = (st_q == T_TRI_EMIT) ? ((iu_p1 + iv_q) >= nu_q) : (iu_p1 >= nu_q);
+    wire last_row  = (iv_p1 >= nv_q);
+
+    // Pure 2:1 mux over registered corner coords (<= 4.5 FO4 reg-to-out!)
+    logic [15:0] cur_u, cur_v;
     always_comb begin
-      cu = iu_q;
-      cv = iv_q;
+      cur_u = u_base_q;
+      cur_v = v_base_q;
       if (st_q == T_QUAD_EMIT) begin
-        // Two triangles per cell (iu,iv): (0,0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1)
         unique case (sub_q)
-          3'd0: begin cu = iu_q;           cv = iv_q; end
-          3'd1: begin cu = ccw_q ? (iu_q + 7'd1) : iu_q;
-                      cv = ccw_q ? iv_q          : (iv_q + 7'd1); end
-          3'd2: begin cu = iu_q + 7'd1;    cv = iv_q + 7'd1; end
-          3'd3: begin cu = iu_q;           cv = iv_q; end
-          3'd4: begin cu = iu_q + 7'd1;    cv = iv_q + 7'd1; end
-          default: begin cu = ccw_q ? iu_q          : (iu_q + 7'd1);
-                         cv = ccw_q ? (iv_q + 7'd1) : iv_q; end
+          3'd0, 3'd3: begin cur_u = u_base_q; cur_v = v_base_q; end
+          3'd1:       begin cur_u = ccw_q ? u_next_q : u_base_q; cur_v = ccw_q ? v_base_q : v_next_q; end
+          3'd2, 3'd4: begin cur_u = u_next_q; cur_v = v_next_q; end
+          default:    begin cur_u = ccw_q ? u_base_q : u_next_q; cur_v = ccw_q ? v_next_q : v_base_q; end
         endcase
       end else if (st_q == T_TRI_EMIT) begin
-        // Barycentric sub-triangle (iu + iv < nu)
         unique case (sub_q)
-          3'd0: begin cu = iu_q;           cv = iv_q; end
-          3'd1: begin cu = ccw_q ? (iu_q + 7'd1) : iu_q;
-                      cv = ccw_q ? iv_q          : (iv_q + 7'd1); end
-          default: begin cu = ccw_q ? iu_q          : (iu_q + 7'd1);
-                         cv = ccw_q ? (iv_q + 7'd1) : iv_q; end
+          3'd0:    begin cur_u = u_base_q; cur_v = v_base_q; end
+          3'd1:    begin cur_u = ccw_q ? u_next_q : u_base_q; cur_v = ccw_q ? v_base_q : v_next_q; end
+          default: begin cur_u = ccw_q ? u_base_q : u_next_q; cur_v = ccw_q ? v_next_q : v_base_q; end
         endcase
       end else if (st_q == T_ISO_EMIT) begin
-        cu = sub_q[0] ? (iu_q + 7'd1) : iu_q;
-        cv = iv_q;
+        cur_u = sub_q[0] ? u_next_q : u_base_q;
+        cur_v = v_base_q;
       end
     end
 
     assign busy_o       = (st_q != T_IDLE);
     assign done_o       = (st_q == T_DONE);
-    assign vtx_valid_o  = (st_q == T_QUAD_EMIT || st_q == T_TRI_EMIT || st_q == T_ISO_EMIT);
-    assign vtx_u_o      = f_q16(cu, nu_q);
-    assign vtx_v_o      = f_q16(cv, (dom_q == 2'd0) ? nu_q : nv_q);
-    assign vtx_w_o      = (dom_q == 2'd0)
-                          ? (16'hFFFF - vtx_u_o - vtx_v_o)
-                          : 16'h0000;
+    assign vtx_valid_o  = emit_st;
+    assign vtx_u_o      = cur_u;
+    assign vtx_v_o      = cur_v;
+    assign vtx_w_o      = (dom_q == 2'd0) ? (~cur_u - cur_v) : 16'h0000;
     assign prim_end_o   = pt_q ? 1'b1
                         : (st_q == T_ISO_EMIT)  ? (sub_q == 3'd1)
                         : (st_q == T_QUAD_EMIT) ? (sub_q == 3'd2 || sub_q == 3'd5)
@@ -148,98 +155,72 @@ module g6lc_apu_tess_unit #(
     assign prim_count_o = pcnt_q;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) st_q <= T_IDLE;
+      else unique case (st_q)
+        T_IDLE: if (start_i) st_q <= T_PREP;
+        T_PREP: st_q <= patch_disc ? T_DONE :
+                        (dom_q == 2'd0) ? T_TRI_EMIT :
+                        (dom_q == 2'd1) ? T_QUAD_EMIT : T_ISO_EMIT;
+        T_QUAD_EMIT, T_TRI_EMIT, T_ISO_EMIT:
+          if (emit_fire && cell_end && row_end && last_row) st_q <= T_DONE;
+        T_DONE:  st_q <= T_IDLE;
+        default: st_q <= T_IDLE;
+      endcase
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        st_q   <= T_IDLE;
-        dom_q  <= 2'd0;
-        ccw_q  <= 1'b1;
-        pt_q   <= 1'b0;
-        nu_q   <= 7'd1;
-        nv_q   <= 7'd1;
-        iu_q   <= 7'd0;
-        iv_q   <= 7'd0;
-        sub_q  <= 3'd0;
-        pcnt_q <= 16'd0;
-      end else begin
-        unique case (st_q)
-          T_IDLE: begin
-            if (start_i) begin
-              logic [6:0] l0, l1, l2, l3, li0;
-              l0  = f_quant_lvl(outer_i[0], spacing_i);
-              l1  = f_quant_lvl(outer_i[1], spacing_i);
-              l2  = f_quant_lvl(outer_i[2], spacing_i);
-              l3  = f_quant_lvl(outer_i[3], spacing_i);
-              li0 = f_quant_lvl(inner_i[0], spacing_i);
-              dom_q  <= domain_i;
-              ccw_q  <= ccw_i;
-              pt_q   <= point_mode_i;
-              iu_q   <= 7'd0;
-              iv_q   <= 7'd0;
-              sub_q  <= 3'd0;
-              pcnt_q <= 16'd0;
-              if (domain_i == 2'd0) begin
-                // Triangles: discard if any outer[0..2] == 0
-                if (l0 == 7'd0 || l1 == 7'd0 || l2 == 7'd0) st_q <= T_DONE;
-                else begin
-                  nu_q <= (li0 > l0) ? li0 : l0;
-                  nv_q <= (li0 > l0) ? li0 : l0;
-                  st_q <= T_TRI_EMIT;
-                end
-              end else if (domain_i == 2'd1) begin
-                // Quads: discard if any outer[0..3] == 0
-                if (l0 == 7'd0 || l1 == 7'd0 || l2 == 7'd0 || l3 == 7'd0) st_q <= T_DONE;
-                else begin
-                  nu_q <= (l1 > l3) ? l1 : l3;
-                  nv_q <= (l0 > l2) ? l0 : l2;
-                  st_q <= T_QUAD_EMIT;
-                end
-              end else begin
-                // Isolines: outer[0]=detail(lines), outer[1]=segments
-                if (l0 == 7'd0 || l1 == 7'd0) st_q <= T_DONE;
-                else begin
-                  nu_q <= l1;
-                  nv_q <= l0;
-                  st_q <= T_ISO_EMIT;
-                end
-              end
-            end
-          end
-          T_QUAD_EMIT: if (vtx_ready_i) begin
-            if (prim_end_o) pcnt_q <= pcnt_q + 16'd1;
-            if (sub_q == 3'd5) begin
-              sub_q <= 3'd0;
-              if (iu_q + 7'd1 >= nu_q) begin
-                iu_q <= 7'd0;
-                if (iv_q + 7'd1 >= nv_q) st_q <= T_DONE;
-                else iv_q <= iv_q + 7'd1;
-              end else iu_q <= iu_q + 7'd1;
-            end else sub_q <= sub_q + 3'd1;
-          end
-          T_TRI_EMIT: if (vtx_ready_i) begin
-            if (prim_end_o) pcnt_q <= pcnt_q + 16'd1;
-            if (sub_q == 3'd2) begin
-              sub_q <= 3'd0;
-              if (iu_q + iv_q + 7'd1 >= nu_q) begin
-                iu_q <= 7'd0;
-                if (iv_q + 7'd1 >= nu_q) st_q <= T_DONE;
-                else iv_q <= iv_q + 7'd1;
-              end else iu_q <= iu_q + 7'd1;
-            end else sub_q <= sub_q + 3'd1;
-          end
-          T_ISO_EMIT: if (vtx_ready_i) begin
-            if (prim_end_o) pcnt_q <= pcnt_q + 16'd1;
-            if (sub_q == 3'd1) begin
-              sub_q <= 3'd0;
-              if (iu_q + 7'd1 >= nu_q) begin
-                iu_q <= 7'd0;
-                if (iv_q + 7'd1 >= nv_q) st_q <= T_DONE;
-                else iv_q <= iv_q + 7'd1;
-              end else iu_q <= iu_q + 7'd1;
-            end else sub_q <= sub_q + 3'd1;
-          end
-          T_DONE: st_q <= T_IDLE;
-          default: st_q <= T_IDLE;
-        endcase
+        dom_q <= '0; sp_q <= '0; ccw_q <= 1'b1; pt_q <= 1'b0;
+      end else if (st_q == T_IDLE && start_i) begin
+        dom_q <= domain_i; sp_q <= spacing_i; ccw_q <= ccw_i; pt_q <= point_mode_i;
       end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        nu_q <= 7'd1; nv_q <= 7'd1; step_u_q <= 16'hFFFF; step_v_q <= 16'hFFFF;
+      end else if (st_q == T_PREP && !patch_disc) begin
+        nu_q     <= nu_cand;
+        nv_q     <= nv_cand;
+        step_u_q <= RCP_LUT[nu_cand];
+        step_v_q <= RCP_LUT[nv_cand];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        iu_q <= '0; iv_q <= '0; sub_q <= '0;
+        u_base_q <= '0; v_base_q <= '0; u_next_q <= 16'hFFFF; v_next_q <= 16'hFFFF;
+      end else if (st_q == T_PREP) begin
+        iu_q <= '0; iv_q <= '0; sub_q <= '0;
+        u_base_q <= '0; v_base_q <= '0;
+        u_next_q <= (nu_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nu_cand];
+        v_next_q <= (nv_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nv_cand];
+      end else if (emit_fire) begin
+        if (cell_end) begin
+          sub_q <= 3'd0;
+          if (row_end) begin
+            iu_q <= 7'd0; u_base_q <= 16'h0; u_next_q <= (nu_q <= 7'd1) ? 16'hFFFF : step_u_q;
+            if (!last_row) begin
+              iv_q     <= iv_p1;
+              v_base_q <= v_next_q;
+              v_next_q <= (iv_p1 + 7'd1 >= nv_q) ? 16'hFFFF : (v_next_q + step_v_q);
+            end
+          end else begin
+            iu_q     <= iu_p1;
+            u_base_q <= u_next_q;
+            u_next_q <= (iu_p1 + 7'd1 >= nu_q) ? 16'hFFFF : (u_next_q + step_u_q);
+          end
+        end else begin
+          sub_q <= sub_q + 3'd1;
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)                       pcnt_q <= 16'd0;
+      else if (st_q == T_PREP)           pcnt_q <= 16'd0;
+      else if (emit_fire && prim_end_o)  pcnt_q <= pcnt_q + 16'd1;
     end
   end
 endmodule

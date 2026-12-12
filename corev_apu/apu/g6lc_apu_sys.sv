@@ -147,7 +147,8 @@ module g6lc_apu_sys
       .ring_active_o(), .ring_status_o(), .ring_head_o(),
       .ring_extra_w_o(), .objtab_live_o(),
       .dbg_ot_valid_i(1'b0), .dbg_ot_ready_o(), .dbg_ot_req_i('0),
-      .dbg_ot_cpl_valid_o(), .dbg_ot_cpl_ready_i(1'b0), .dbg_ot_cpl_o()
+      .dbg_ot_cpl_valid_o(), .dbg_ot_cpl_ready_i(1'b0), .dbg_ot_cpl_o(),
+      .scanout_o(), .scanout_flush_o()
     );
     assign be_notify_clr = vg_notify_clr;
     assign be_reset_ack  = vg_reset_done;

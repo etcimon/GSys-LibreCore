@@ -4,6 +4,28 @@
 **Status:** living heuristic map of `corev_apu/apu`. Refresh it when a leaf, grant bit, or SoC instantiate changes.
 **Law:** `AGENTS.md` §0, `AGENTS-corev-apu.md`, `architecture/uncore/apu-graphics.md`. This file does not grant `FeatureVirgl`, wire private leaves into `g6lc_apu_sys`, or close gate A5.
 
+### Live Venus-Only Structural Closure & 8-FO4 Redesign Map (2026-12-XX)
+Separation of concerns: all production Vulkan 1.4 graphics work lives strictly on the live Venus closure (`Flist.apu_venus` / `Flist.apu_vgsys`) and is decoupled from the frozen legacy `g6lc_apu_vgpu_*` virgl catalog:
+```text
+g6lc_apu_sys (OpenSBI/SoC MMIO 0x40001000, PLIC 9, apu_domain_legal)
+  --> g6lc_apu_axi_lite --> g6lc_apu_virtio_mmio (H-RL1 precomputed features_ok_q)
+  --> g6lc_apu_vgsys (8.00 FO4; Verilator -Wall --lint-only PASS)
+        --> g6lc_apu_vqwalk <--> g6lc_apu_apmem [--> g6lc_apu_storamic_mem (5.50 R2R / 6.50 Any, Storamic C4 AXI gate + 256B multi-ch stripe)]
+        --> g6lc_apu_vgtop
+              --> g6lc_apu_objmem / g6lc_apu_objtab / g6lc_apu_objpay (g6lc_apu_bitops_pkg 6-step const-shift run64)
+              --> g6lc_apu_vgpages (g6lc_apu_bitops_pkg + shift-only PG_SH) / g6lc_apu_vgctl (RESOURCE_UUID + 2D/3D scanout -> g6lc_hdmi_display_top)
+              --> g6lc_apu_vnpump --> { g6lc_apu_vndec (shift-add blob_prod), g6lc_apu_vnrep (shift-add xbuf), g6lc_apu_vnfront }
+              --> g6lc_apu_cmdrec / g6lc_apu_cmdexec / g6lc_apu_doneq (5.67 FO4) / g6lc_apu_xfer / g6lc_apu_rast
+              --> g6lc_apu_shcore [or g6lc_apu_shcluster (10.00 FO4, 1..16 cores)]
+                    --> g6lc_apu_shmod (g6lc_apu_sh_op_lut_pkg O(1) 512b opcode + 128b cap LUTs)
+                    --> g6lc_apu_shwave (A136 split-priority wave pick, vectorized CF park, 1-cyc Dot/Quad/Scan)
+  --? Optional CS2/1.4 leaf engines (all Verilator -Wall --lint-only PASS):
+        g6lc_apu_alu64 (H-RL2 CSA mul), g6lc_apu_tess_unit (RCP_LUT), g6lc_apu_bc_dec (3.00 FO4 exact div-free),
+        g6lc_apu_tex_unit (quad-parallel 16x aniso + 4x bc_dec), g6lc_apu_tile_buf (16x16 SRAM + 4x4 HiZ + FSI + VRS),
+        g6lc_hdmi_display_top --> g6lc_hdmi_linebuf (9.70) / g6lc_hdmi_scanout (7.66) / g6lc_hdmi_tmds (6.50) / g6lc_hdmi_ser (5.50).
+```
+Measured `sv-timing` `delay-v50` (8.0 FO4 @ 5000 MHz, 20 ps, 0.2 margin, 0 skipped files): worst module `39,084.91 -> 233.98 FO4` (-99.4%); worst cross-module stitch `39,446.78 -> 522.90 FO4` (-98.7%); 8 modules closed `<= 8.0 FO4`. See `specs/architecture/performance-area-scalability.md` for full r0->r3 board.
+
 Aliases live on `apu_cfg_t` (`g6lc_apu_cfg_pkg.sv`), on `apu_vgpu_*_t` / status / completion types (`g6lc_apu_pkg.sv`), and above each `module g6lc_apu_vgpu_*`. This page is the *call graph* of those names.
 
 ---

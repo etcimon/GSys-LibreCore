@@ -27,7 +27,9 @@ ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vn_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_srgb_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sfu_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_objtab_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_bitops_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sh_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sh_op_lut_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_sku_pkg.sv
 // G3b-ii: shcore's residency FILL client imports the ObjPay types —
 // the package must precede g6lc_apu_shcore.sv here.

@@ -27774,6 +27774,23 @@ the defect was latent — only new shaders would trip it.
 - [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
   by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
 
+#### 8-FO4 `sv-timing` Structural Redesign Campaign & Low-FO4 Codegen (Venus-Only `corev_apu/apu/` + `corev_apu/hdmi/`) (2026-12-XX)
+
+- [x] **Baseline & Matched `sv-timing` `delay-v50` Board (56 modules, 8.0 FO4 @ 5000 MHz, 0 skipped files):**
+  Fixed `g6lc_apu_sku_pkg.sv` cast + AXI incdirs so 100% of live Venus APU + HDMI RTL parses cleanly.
+- [x] **Low-FO4 Python Generators & Shared Bitops Package:**
+  - `gen_sh_opcodes.py` now emits `corev_apu/apu/include/g6lc_apu_sh_op_lut_pkg.sv` (O(1) dense 512-bit opcode bitmaps + 128-bit SPIR-V capability bitmap, wired into `g6lc_apu_shmod.sv` and verified by `--check`: 8 regions + `lut_pkg`, 0 drifted).
+  - `gen_vn_tables.py` now emits `APU_VN_IMG_IS_BC` (64-bit mask) + `APU_VN_IMG_BC_CODEC[0:63]` direct LUT.
+  - Added `corev_apu/apu/include/g6lc_apu_bitops_pkg.sv` (6-level binary-tree `ctz64`/`msb64`/`clz64` + 128k-verified 6-step constant-shift `run_mask64`, zero variable shifts; shared by `objpay` and `vgpages` across all unit/top flists).
+- [x] **Measured r0 -> r3 FO4 Reductions (H-PT1/H-PT2/H-PT3/H-RL1..4 + `APU-PT-01`):**
+  - All 7 monolithic engines reduced **99.1%–99.8%**: `shwave` **39,084.91 -> 233.98** (A136 split-priority wave pick + vectorized CF park + hoisted locals), `vnfront` **34,032.29 -> 110.30**, `rast` **20,287.01 -> 129.00** (running stipple counter + shift-add `vb_stride`), `cmdexec` **19,672.45 -> 53.20**, `shmod` **19,254.40 -> 40.20** (cap LUT + shift-add WG/array check), `xfer` **9,571.53 -> 70.50** (shift-add `XCalc`), `cmdrec` **3,549.66 -> 32.35**.
+  - Leaf/transport engines: `tess_unit` **697.33 -> 20.20** (`RCP_LUT` ROM, 0 dividers), `objpay` **471.30 -> 119.30**, `vgctl` **160.90 -> 96.70**, `shcluster` **146.05 -> 10.00** (pow2 shift + A136 arb), `vgpages` **138.00 -> 39.05** (`PG_SH` shift-only), `vndec` **121.52 -> 38.65** (8b shift-add `blob_prod`), `vnrep` **75.10 -> 53.80** (shift-add `xbuf`), `alu64` **67.20 -> 18.50** Any (H-RL2 CSA iterative 64b mul), `shcore` **41.45 -> 21.85** (parallel CAM + 3-level LRU tournament), `hdmi_linebuf` **30.70 -> 9.70** (running `line_off_q` + split bank writes), `tdma` **12.80 -> 9.70**.
+  - Closed `<= 8.0 FO4`: `bc_dec` (**28.50 -> 3.00**, 65k-verified exact shift-add `/3,/5,/7`), `doneq` (**10.67 -> 5.67**), `storamic_mem` (**10.50 -> 6.50** Any / **5.50** R2R), `hdmi_scanout` (**15.36 -> 7.66** R2R), `vgsys` (8.00), `hdmi_tmds` (6.50), `hdmi_ser` (5.50), `sys` (1.00).
+  - Worst cross-module stitch: **39,446.78 -> 522.90 FO4** (-98.7%).
+- [x] **Verilator `-Wall --lint-only` & OpenSBI/SoC Seam Validation (10/10 PASS, 0 errors, 0 warnings):**
+  `g6lc_apu_sys` (wired `.scanout_o()/.scanout_flush_o()` for SoC caller parity), `g6lc_apu_vgsys`, `g6lc_apu_shcluster` (matched `ot_*`/`sm_busy_o` `shcore` ports), `g6lc_apu_storamic_mem`, `g6lc_apu_tex_unit`, `g6lc_apu_tile_buf`, `g6lc_apu_tess_unit`, `g6lc_apu_alu64`, `g6lc_apu_bc_dec`, and `g6lc_hdmi_display_top` (fixed TMDS `.b_o/.g_o/.r_o` binding).
+- [ ] **Remaining toward strict 8.0 FO4 closure & physical/boot sign-off (owed):** Multi-cycle pipeline/submodule splits on remaining `> 8.0 FO4` engines (`shwave` 233.98, `rast` 129.00, `objpay` 119.30, `vnfront` 110.30, `vgctl` 96.70, `vnpump` 84.00, `virtio_mmio` 76.85, `xfer` 70.50), OpenROAD physical STA, and full-SoC Verilator OpenSBI boot + CTS execution.
+
 #### Counter-Strike 2 (Source 2) Performance & Vulkan 1.4 Closure Pass (`plan-96c6986262437fe2.md` FP9/FP10-B/W4.4/W8) (2026-12-XX)
 
 - [x] **Hardware BC1–BC7 Texture Decoder (`corev_apu/apu/g6lc_apu_bc_dec.sv`, W4.4/TEX-L3):**

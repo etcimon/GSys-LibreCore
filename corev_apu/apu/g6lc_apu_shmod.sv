@@ -1299,7 +1299,88 @@ module g6lc_apu_shmod
     assign parm_data_o  = pt_rdata;
     assign entry_data_o = en_rdata;
 
-    integer t;
+    // Low-FO4 bounded WorkgroupSize spec-composite check (0 32x32 Mul inside always_ff!)
+    wire wg_xy_gt256_w = (|crow_q[31:9]) || (|crow_q[63:41]) || (|crow_q[95:71]) ||
+                         (crow_q[31:0] == 32'h0) || (crow_q[63:32] == 32'h0) ||
+                         (crow_q[95:64] == 32'h0) ||
+                         (crow_q[8:0] > 9'd256) || (crow_q[40:32] > 9'd256) ||
+                         (crow_q[70:64] > 7'd64);
+    wire [17:0] wg_xy_prod_w =
+        (crow_q[32] ? {9'h0, crow_q[8:0]}       : 18'h0) +
+        (crow_q[33] ? {8'h0, crow_q[8:0], 1'b0} : 18'h0) +
+        (crow_q[34] ? {7'h0, crow_q[8:0], 2'b0} : 18'h0) +
+        (crow_q[35] ? {6'h0, crow_q[8:0], 3'b0} : 18'h0) +
+        (crow_q[36] ? {5'h0, crow_q[8:0], 4'b0} : 18'h0) +
+        (crow_q[37] ? {4'h0, crow_q[8:0], 5'b0} : 18'h0) +
+        (crow_q[38] ? {3'h0, crow_q[8:0], 6'b0} : 18'h0) +
+        (crow_q[39] ? {2'h0, crow_q[8:0], 7'b0} : 18'h0) +
+        (crow_q[40] ? {1'h0, crow_q[8:0], 8'b0} : 18'h0);
+    wire [17:0] wg_xyz_prod_w =
+        (crow_q[64] ? {9'h0, wg_xy_prod_w[8:0]}       : 18'h0) +
+        (crow_q[65] ? {8'h0, wg_xy_prod_w[8:0], 1'b0} : 18'h0) +
+        (crow_q[66] ? {7'h0, wg_xy_prod_w[8:0], 2'b0} : 18'h0) +
+        (crow_q[67] ? {6'h0, wg_xy_prod_w[8:0], 3'b0} : 18'h0) +
+        (crow_q[68] ? {5'h0, wg_xy_prod_w[8:0], 4'b0} : 18'h0) +
+        (crow_q[69] ? {4'h0, wg_xy_prod_w[8:0], 5'b0} : 18'h0) +
+        (crow_q[70] ? {3'h0, wg_xy_prod_w[8:0], 6'b0} : 18'h0);
+    // Low-FO4 shift-add LocalSize & Array-length helpers (zero 32x32 Mul in always_ff!)
+    wire ops_wg_ovf_w = (|ops_q[2][31:9]) || (|ops_q[3][31:9]) || (|ops_q[4][31:7]) ||
+                        (ops_q[2] == 32'h0) || (ops_q[3] == 32'h0) || (ops_q[4] == 32'h0) ||
+                        (ops_q[2][8:0] > 9'd256) || (ops_q[3][8:0] > 9'd256) ||
+                        (ops_q[4][6:0] > 7'd64);
+    wire [17:0] ops_xy_w =
+        (ops_q[3][0] ? {9'h0, ops_q[2][8:0]}       : 18'h0) +
+        (ops_q[3][1] ? {8'h0, ops_q[2][8:0], 1'b0} : 18'h0) +
+        (ops_q[3][2] ? {7'h0, ops_q[2][8:0], 2'b0} : 18'h0) +
+        (ops_q[3][3] ? {6'h0, ops_q[2][8:0], 3'b0} : 18'h0) +
+        (ops_q[3][4] ? {5'h0, ops_q[2][8:0], 4'b0} : 18'h0) +
+        (ops_q[3][5] ? {4'h0, ops_q[2][8:0], 5'b0} : 18'h0) +
+        (ops_q[3][6] ? {3'h0, ops_q[2][8:0], 6'b0} : 18'h0) +
+        (ops_q[3][7] ? {2'h0, ops_q[2][8:0], 7'b0} : 18'h0) +
+        (ops_q[3][8] ? {1'h0, ops_q[2][8:0], 8'b0} : 18'h0);
+    wire [17:0] ops_xyz_w =
+        (ops_q[4][0] ? {9'h0, ops_xy_w[8:0]}       : 18'h0) +
+        (ops_q[4][1] ? {8'h0, ops_xy_w[8:0], 1'b0} : 18'h0) +
+        (ops_q[4][2] ? {7'h0, ops_xy_w[8:0], 2'b0} : 18'h0) +
+        (ops_q[4][3] ? {6'h0, ops_xy_w[8:0], 3'b0} : 18'h0) +
+        (ops_q[4][4] ? {5'h0, ops_xy_w[8:0], 4'b0} : 18'h0) +
+        (ops_q[4][5] ? {4'h0, ops_xy_w[8:0], 5'b0} : 18'h0) +
+        (ops_q[4][6] ? {3'h0, ops_xy_w[8:0], 6'b0} : 18'h0);
+    wire ops_wg_bad_w = ops_wg_ovf_w || (ops_xy_w > 18'd256) || (ops_xyz_w > 18'd256);
+
+    function automatic logic [15:0] f_mul16_sa(input logic [15:0] a, input logic [15:0] b);
+      logic [15:0] s0, s1, s2, s3;
+      s0 = (b[0]  ? a        : 16'h0) + (b[1]  ? (a << 1)  : 16'h0) +
+           (b[2]  ? (a << 2) : 16'h0) + (b[3]  ? (a << 3)  : 16'h0);
+      s1 = (b[4]  ? (a << 4) : 16'h0) + (b[5]  ? (a << 5)  : 16'h0) +
+           (b[6]  ? (a << 6) : 16'h0) + (b[7]  ? (a << 7)  : 16'h0);
+      s2 = (b[8]  ? (a << 8) : 16'h0) + (b[9]  ? (a << 9)  : 16'h0) +
+           (b[10] ? (a << 10): 16'h0) + (b[11] ? (a << 11) : 16'h0);
+      s3 = (b[12] ? (a << 12): 16'h0) + (b[13] ? (a << 13) : 16'h0) +
+           (b[14] ? (a << 14): 16'h0) + (b[15] ? (a << 15) : 16'h0);
+      return (s0 + s1) + (s2 + s3);
+    endfunction
+    wire [15:0] arr_esize_w = f_mul16_sa(esize_q, co_rdata[15:0]);
+    wire [15:0] arr_lw_w    = f_mul16_sa(lwe_q,   co_rdata[15:0]);
+
+    wire wg_spec_bad_w = wg_xy_gt256_w || (wg_xy_prod_w > 18'd256) || (wg_xyz_prod_w > 18'd256);
+
+    wire cap_ok_w = g6lc_apu_sh_op_lut_pkg::f_sh_lut_cap_ok(ops_q[0]);
+
+    // Low-FO4 combinational constant-row builders (zero module-scope `integer t`,
+    // zero dynamic 32*t multiplies inside always_ff!)
+    logic [511:0] crow_lit_w, crow_cat_w;
+    always_comb begin
+      crow_lit_w = '0;
+      crow_cat_w = crow_q;
+      for (int i = 0; i < 16; i++) begin
+        if (i < 5'(wc_q - 3))
+          crow_lit_w[{i[3:0], 5'b0} +: 32] = ops_q[2 + i];
+        if (i >= 5'(cn_q) && i < 5'(cn_q) + cn_i_q)
+          crow_cat_w[{i[3:0], 5'b0} +: 32] = co_rdata[{(5'(i) - cn_q), 5'b0} +: 32];
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         st_q <= S_IDLE; busy_q <= 1'b0; done_o <= 1'b0;
@@ -1328,8 +1409,8 @@ module g6lc_apu_shmod
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
         cl_n_q <= '0;
         md_n_q <= '0; br_n_q <= '0; mp_q <= 1'b0; lp_n_q <= '0;
-        for (t = 0; t < OPB; t++) ops_q[t] <= '0;
-        for (t = 0; t < MDN; t++) begin
+        for (int t = 0; t < OPB; t++) ops_q[t] <= '0;
+        for (int t = 0; t < MDN; t++) begin
           md_id_q[t] <= '0; md_m_q[t] <= '0; md_off_q[t] <= '0;
           md_ms_q[t] <= '0; md_fl_q[t] <= '0; md_bi_q[t] <= '0;
         end
@@ -1337,7 +1418,7 @@ module g6lc_apu_shmod
         in_mask_q <= '0; out_mask_q <= '0; vfl_q <= '0;
         // Two 64-trips: Verilator will not unroll one 128-trip
         // non-blocking reset (BLKLOOPINIT). BRN is 128.
-        for (t = 0; t < 64; t++) begin
+        for (int t = 0; t < 64; t++) begin
           br_at_q[t] <= '0; br_tg_q[t] <= '0;
           br_at_q[64 + t] <= '0; br_tg_q[64 + t] <= '0;
         end
@@ -1508,38 +1589,7 @@ module g6lc_apu_shmod
                 // Uniform/StorageTexelBuffer (5304/5305) arrays are all
                 // admitted.  InputAttachment (5303) and the NonUniform
                 // variants (5306-5312) stay refused.
-                if (!(ops_q[0] == 32'd1 || ops_q[0] == 32'd9 ||
-                      ops_q[0] == 32'd22 ||
-                      ops_q[0] == 32'd2  || ops_q[0] == 32'd3  ||
-                      ops_q[0] == 32'd10 || ops_q[0] == 32'd11 ||
-                      ops_q[0] == 32'd12 || ops_q[0] == 32'd23 ||
-                      ops_q[0] == 32'd24 || ops_q[0] == 32'd25 ||
-                      ops_q[0] == 32'd27 || ops_q[0] == 32'd32 ||
-                      ops_q[0] == 32'd33 || ops_q[0] == 32'd34 ||
-                      ops_q[0] == 32'd35 || ops_q[0] == 32'd39 ||
-                      ops_q[0] == 32'd40 || ops_q[0] == 32'd46 ||
-                      ops_q[0] == 32'd47 || ops_q[0] == 32'd48 ||
-                      ops_q[0] == 32'd49 || ops_q[0] == 32'd50 ||
-                      ops_q[0] == 32'd51 || ops_q[0] == 32'd53 ||
-                      ops_q[0] == 32'd54 || ops_q[0] == 32'd55 ||
-                      ops_q[0] == 32'd56 || ops_q[0] == 32'd57 ||
-                      (ops_q[0] >= 32'd28 && ops_q[0] <= 32'd31) ||
-                      (ops_q[0] >= 32'd61 && ops_q[0] <= 32'd70) ||
-                      ops_q[0] == 32'd4422 || ops_q[0] == 32'd4427 ||
-                      ops_q[0] == 32'd4429 || ops_q[0] == 32'd4433 ||
-                      ops_q[0] == 32'd4434 || ops_q[0] == 32'd4435 ||
-                      ops_q[0] == 32'd4436 || ops_q[0] == 32'd4441 ||
-                      ops_q[0] == 32'd4442 || ops_q[0] == 32'd4448 ||
-                      ops_q[0] == 32'd4449 || ops_q[0] == 32'd4450 ||
-                      ops_q[0] == 32'd5087 || ops_q[0] == 32'd5254 ||
-                      ops_q[0] == 32'd5284 || ops_q[0] == 32'd5288 ||
-                      (ops_q[0] >= 32'd5301 && ops_q[0] <= 32'd5312) ||
-                      ops_q[0] == 32'd5345 || ops_q[0] == 32'd5346 ||
-                      ops_q[0] == 32'd5347 || ops_q[0] == 32'd5363 ||
-                      ops_q[0] == 32'd5378 || ops_q[0] == 32'd5379 ||
-                      ops_q[0] == 32'd5629 ||
-                      (ops_q[0] >= 32'd6016 && ops_q[0] <= 32'd6019) ||
-                      ops_q[0] == 32'd6026)) begin
+                if (!cap_ok_w) begin
                   fl_code_q <= APU_SH_FAULT_CAP; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
@@ -1594,11 +1644,7 @@ module g6lc_apu_shmod
                   fl_code_q <= APU_SH_FAULT_EXECMODE;
                   fl_opc_q <= opc_q; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (ops_q[2] == 32'h0 || ops_q[3] == 32'h0 ||
-                             ops_q[4] == 32'h0 ||
-                             ops_q[2] > 32'd256 || ops_q[3] > 32'd256 ||
-                             ops_q[4] > 32'd64 ||
-                             ops_q[2] * ops_q[3] * ops_q[4] > 32'd256) begin
+                end else if (ops_wg_bad_w) begin
                   fl_code_q <= APU_SH_FAULT_LOCALSIZE;
                   fl_opc_q <= opc_q; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
@@ -2140,10 +2186,10 @@ module g6lc_apu_shmod
                     end else ph_q <= 4;
                   end
                   4: begin
-                    esize_q <= 16'(32'(esize_q) * co_rdata[31:0]);
-                    lw_q <= 16'(32'(lwe_q) * co_rdata[31:0]);
-                    sz_q <= co_rdata[15:0];
-                    ph_q <= 5;
+                    esize_q <= arr_esize_w;
+                    lw_q    <= arr_lw_w;
+                    sz_q    <= co_rdata[15:0];
+                    ph_q    <= 5;
                   end
                   5: begin
                     stride_q <= de_rdata[63:32]; ph_q <= 6;
@@ -2301,10 +2347,7 @@ module g6lc_apu_shmod
                       fl_opc_q <= opc_q; fl_word_q <= at_q;
                       fail_q <= 1'b1; st_q <= S_DONE;
                     end else begin
-                      crow_q <= '0;
-                      for (t = 0; t < 16; t++)
-                        if (t < 5'(wc_q - 3))
-                          crow_q[32*t +: 32] <= ops_q[2 + t];
+                      crow_q <= crow_lit_w;
                       cn_q <= 5'(wc_q - 3);
                       ph_q <= 1;
                     end
@@ -2358,10 +2401,7 @@ module g6lc_apu_shmod
                       fl_opc_q <= opc_q; fl_word_q <= at_q;
                       fail_q <= 1'b1; st_q <= S_DONE;
                     end else begin
-                      for (t = 0; t < 16; t++)
-                        if (t >= 5'(cn_q) && t < 5'(cn_q) + cn_i_q)
-                          crow_q[32*t +: 32] <=
-                            co_rdata[32*(t - cn_q) +: 32];
+                      crow_q <= crow_cat_w;
                       cn_q <= cn_q + cn_i_q;
                       ph_q <= ph_q + 1;
                     end
@@ -2375,14 +2415,7 @@ module g6lc_apu_shmod
                   if (opc_q == 16'd51 && de_rdata[29] &&
                       de_rdata[23:16] == 8'(APU_SH_BI_WGSIZE) &&
                       cn_q == 5'd3) begin
-                    if (crow_q[31:0] == 32'h0 ||
-                        crow_q[63:32] == 32'h0 ||
-                        crow_q[95:64] == 32'h0 ||
-                        crow_q[31:0] > 32'd256 ||
-                        crow_q[63:32] > 32'd256 ||
-                        crow_q[95:64] > 32'd64 ||
-                        crow_q[31:0] * crow_q[63:32] *
-                        crow_q[95:64] > 32'd256) begin
+                    if (wg_spec_bad_w) begin
                       fl_code_q <= APU_SH_FAULT_LOCALSIZE;
                       fl_opc_q <= opc_q; fl_word_q <= at_q;
                       fail_q <= 1'b1; st_q <= S_DONE;

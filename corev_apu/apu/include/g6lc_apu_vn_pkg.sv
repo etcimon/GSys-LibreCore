@@ -6892,6 +6892,26 @@ package g6lc_apu_vn_pkg;
     8'h00, 8'h00, 8'h00, 8'h00
   };
 
+  localparam logic [63:0] APU_VN_IMG_IS_BC = 64'h0FFFF00000000000;
+  localparam logic [3:0] APU_VN_IMG_BC_CODEC [0:63] = '{
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd0, 4'd0,
+    4'd0, 4'd0, 4'd1, 4'd1,
+    4'd2, 4'd2, 4'd3, 4'd3,
+    4'd4, 4'd5, 4'd6, 4'd7,
+    4'd8, 4'd9, 4'd10, 4'd10,
+    4'd0, 4'd0, 4'd0, 4'd0
+  };
+
   localparam int APU_VN_STYPE_VK_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT = 1000241002;
   localparam int APU_VN_STYPE_VK_ATTACHMENT_REFERENCE_STENCIL_LAYOUT = 1000241001;
   localparam int APU_VN_STYPE_VK_BIND_BUFFER_MEMORY_DEVICE_GROUP_INFO = 1000060013;

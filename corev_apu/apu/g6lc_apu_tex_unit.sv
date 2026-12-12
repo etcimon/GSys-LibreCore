@@ -153,82 +153,90 @@ module g6lc_apu_tex_unit #(
     assign perf_hits_o      = hits_q;
     assign perf_misses_o    = misses_q;
 
+    // H-PT1 Domain 1: narrow FSM control
+    wire req_acc   = (st_q == TX_IDLE) && req_valid_i;
+    wire hit_done  = (st_q == TX_CHECK) && all_hit && (tap_rem_q <= 5'd1);
+    wire hit_more  = (st_q == TX_CHECK) && all_hit && (tap_rem_q >  5'd1);
+    wire chk_miss  = (st_q == TX_CHECK) && !all_hit;
+    wire fill_done = (st_q == TX_FILL_WAIT) && fill_rsp_valid_i;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) st_q <= TX_IDLE;
+      else unique case (st_q)
+        TX_IDLE:      if (req_valid_i)      st_q <= TX_CHECK;
+        TX_CHECK:     st_q <= all_hit ? ((tap_rem_q <= 5'd1) ? TX_IDLE : TX_CHECK) : TX_FILL_REQ;
+        TX_FILL_REQ:  if (fill_req_ready_i) st_q <= TX_FILL_WAIT;
+        TX_FILL_WAIT: if (fill_rsp_valid_i) st_q <= TX_CHECK;
+        default:      st_q <= TX_IDLE;
+      endcase
+    end
+
+    // H-PT2: 4 parallel lane latches (zero procedural loops!)
+    for (genvar l = 0; l < 4; l++) begin : g_lane_q
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          addr_q[l] <= '0; tx_q[l] <= '0; ty_q[l] <= '0;
+        end else if (req_acc) begin
+          addr_q[l] <= blk_addr_i[l]; tx_q[l] <= tx_i[l]; ty_q[l] <= ty_i[l];
+        end else if (hit_more) begin
+          tx_q[l] <= tx_q[l] + 2'd1;
+        end
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        st_q       <= TX_IDLE;
-        v0_q       <= '0;
-        v1_q       <= '0;
-        lru_q      <= '0;
-        mask_q     <= '0;
-        is_bc_q    <= 1'b0;
-        bc_fmt_q   <= '0;
-        tap_rem_q  <= 5'd1;
-        addr_q     <= '0;
-        tx_q       <= '0;
-        ty_q       <= '0;
-        miss_lane_q<= '0;
-        hits_q     <= '0;
-        misses_q   <= '0;
-        rsp_v_q    <= 1'b0;
-        rsp_rgba_q <= '0;
-        rsp_fp16_q <= 1'b0;
+        mask_q <= '0; is_bc_q <= 1'b0; bc_fmt_q <= '0; tap_rem_q <= 5'd1; miss_lane_q <= '0;
       end else begin
-        rsp_v_q <= 1'b0;
-        if (inval_i) begin
-          v0_q <= '0;
-          v1_q <= '0;
+        if (req_acc) begin
+          mask_q    <= lane_mask_i;
+          is_bc_q   <= is_bc_i;
+          bc_fmt_q  <= bc_fmt_i;
+          tap_rem_q <= (aniso_taps_i == 5'd0) ? 5'd1 :
+                       (aniso_taps_i > 5'(MaxAniso)) ? 5'(MaxAniso) : aniso_taps_i;
+        end else if (hit_more) begin
+          tap_rem_q <= tap_rem_q - 5'd1;
         end
-        unique case (st_q)
-          TX_IDLE: if (req_valid_i) begin
-            mask_q    <= lane_mask_i;
-            is_bc_q   <= is_bc_i;
-            bc_fmt_q  <= bc_fmt_i;
-            tap_rem_q <= (aniso_taps_i == 5'd0) ? 5'd1 :
-                         (aniso_taps_i > 5'(MaxAniso)) ? 5'(MaxAniso) : aniso_taps_i;
-            addr_q    <= blk_addr_i;
-            tx_q      <= tx_i;
-            ty_q      <= ty_i;
-            st_q      <= TX_CHECK;
-          end
-          TX_CHECK: begin
-            if (all_hit) begin
-              hits_q <= hits_q + 32'd1;
-              if (tap_rem_q <= 5'd1) begin
-                rsp_v_q    <= 1'b1;
-                rsp_rgba_q <= is_bc_q ? bc_rgba : raw_rgba;
-                rsp_fp16_q <= is_bc_q && bc_fp16[0];
-                st_q       <= TX_IDLE;
-              end else begin
-                // Advance anisotropic tap step along major axis
-                tap_rem_q <= tap_rem_q - 5'd1;
-                for (int l = 0; l < 4; l++) tx_q[l] <= tx_q[l] + 2'd1;
-                st_q <= TX_CHECK;
-              end
-            end else begin
-              misses_q    <= misses_q + 32'd1;
-              miss_lane_q <= first_miss;
-              st_q        <= TX_FILL_REQ;
-            end
-          end
-          TX_FILL_REQ: if (fill_req_ready_i) st_q <= TX_FILL_WAIT;
-          TX_FILL_WAIT: if (fill_rsp_valid_i) begin
-            logic [SETW-1:0] s = addr_q[miss_lane_q][4 +: SETW];
-            logic [TAGW-1:0] t = addr_q[miss_lane_q][4 + SETW +: TAGW];
-            if (!v0_q[s] || !lru_q[s]) begin
-              v0_q[s]   <= 1'b1;
-              tag0_q[s] <= t;
-              dat0_q[s] <= fill_rsp_data_i;
-              lru_q[s]  <= 1'b1;
-            end else begin
-              v1_q[s]   <= 1'b1;
-              tag1_q[s] <= t;
-              dat1_q[s] <= fill_rsp_data_i;
-              lru_q[s]  <= 1'b0;
-            end
-            st_q <= TX_CHECK;
-          end
-          default: st_q <= TX_IDLE;
-        endcase
+        if (chk_miss) miss_lane_q <= first_miss;
+      end
+    end
+
+    // H-PT1 Domain 3: cache tag/valid/LRU & data fill
+    wire [SETW-1:0] fill_s = addr_q[miss_lane_q][4 +: SETW];
+    wire [TAGW-1:0] fill_t = addr_q[miss_lane_q][4 + SETW +: TAGW];
+    wire fill_way0 = !v0_q[fill_s] || !lru_q[fill_s];
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        v0_q <= '0; v1_q <= '0; lru_q <= '0;
+      end else if (inval_i) begin
+        v0_q <= '0; v1_q <= '0;
+      end else if (fill_done) begin
+        if (fill_way0) begin v0_q[fill_s] <= 1'b1; lru_q[fill_s] <= 1'b1; end
+        else           begin v1_q[fill_s] <= 1'b1; lru_q[fill_s] <= 1'b0; end
+      end
+    end
+
+    always_ff @(posedge clk_i) begin
+      if (fill_done) begin
+        if (fill_way0) begin tag0_q[fill_s] <= fill_t; dat0_q[fill_s] <= fill_rsp_data_i; end
+        else           begin tag1_q[fill_s] <= fill_t; dat1_q[fill_s] <= fill_rsp_data_i; end
+      end
+    end
+
+    // H-PT1 Domain 4: response & perf counters
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        hits_q <= '0; misses_q <= '0;
+        rsp_v_q <= 1'b0; rsp_rgba_q <= '0; rsp_fp16_q <= 1'b0;
+      end else begin
+        rsp_v_q <= hit_done;
+        if (hit_done) begin
+          rsp_rgba_q <= is_bc_q ? bc_rgba : raw_rgba;
+          rsp_fp16_q <= is_bc_q && bc_fp16[0];
+        end
+        if (st_q == TX_CHECK && all_hit)  hits_q   <= hits_q   + 32'd1;
+        if (chk_miss)                     misses_q <= misses_q + 32'd1;
       end
     end
   end

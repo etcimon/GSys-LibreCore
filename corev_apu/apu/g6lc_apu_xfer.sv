@@ -297,7 +297,8 @@ module g6lc_apu_xfer
     logic           covf_q;            // any product/sum exceeded u32
     logic [31:0]    acc_q, t0_q, t1_q; // program temporaries
     logic           mrun_q;            // radix multiply in flight
-    logic [31:0]    ma_q, mb_q;        // latched operands
+    logic [31:0]    ma_q;              // latched multiplicand (shifted right)
+    logic [63:0]    mb_q;              // latched multiplier (shifted left -> 0 variable shift!)
     logic [63:0]    mp_q;              // product accumulator
     logic [5:0]     mk_q;              // radix step
     logic [2:0]     mop_q;             // latched micro-op
@@ -871,6 +872,131 @@ module g6lc_apu_xfer
       end
     end
 
+    // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
+    wire [63:0] hdr_eff_w = (is_fill && hsz_q == WHOLE)
+                            ? (hoff_q >= 64'(xf_q.dst_size) ? 64'h0
+                               : ((64'(xf_q.dst_size) - hoff_q) & ~64'h3))
+                            : hsz_q;
+
+    wire [31:0] bl_ex_w  = rg_q[7]  - rg_q[4];
+    wire [31:0] bl_ey_w  = rg_q[8]  - rg_q[5];
+    wire [31:0] bl_ez_w  = rg_q[9]  - rg_q[6];
+    wire [31:0] bl_dex_w = rg_q[17] - rg_q[14];
+    wire [31:0] bl_dey_w = rg_q[18] - rg_q[15];
+    wire [31:0] bl_dez_w = rg_q[19] - rg_q[16];
+    wire        bl_sok_w = xf_q.regions == 16'd1 &&
+                           bl_dex_w == bl_ex_w + bl_ex_w && bl_dey_w == bl_ey_w + bl_ey_w &&
+                           bl_ez_w == 32'd1 && bl_dez_w == 32'd1 &&
+                           rg_q[4] == 32'h0 && rg_q[5] == 32'h0 && rg_q[6] == 32'h0 &&
+                           rg_q[14] == 32'h0 && rg_q[15] == 32'h0 && rg_q[16] == 32'h0 &&
+                           rg_q[1] == 32'h0 && rg_q[11] == 32'h0 &&
+                           rg_q[2] == 32'h0 && rg_q[3] == 32'd1 &&
+                           rg_q[12] == 32'h0 && rg_q[13] == 32'd1 &&
+                           rg_q[0] == 32'd1 && rg_q[10] == 32'd1 &&
+                           cbpp == 32'd4 && bl_ex_w >= 32'd1 && bl_ey_w >= 32'd1 &&
+                           32'(APU_VN_IMG_BPP[xf_q.img1.fmt[5:0]]) == 32'd4 &&
+                           xf_q.img0.fmt == xf_q.img1.fmt &&
+                           bl_ex_w  <= 32'(f_mdim(xf_q.img0.w, 5'd0)) &&
+                           bl_ey_w  <= 32'(f_mdim(xf_q.img0.h, 5'd0)) &&
+                           bl_dex_w <= 32'(f_mdim(xf_q.img1.w, 5'd0)) &&
+                           bl_dey_w <= 32'(f_mdim(xf_q.img1.h, 5'd0)) &&
+                           {bl_ex_w[29:0], 2'b0}  <= 32'(ChunkMax) &&
+                           {bl_dex_w[29:0], 2'b0} <= 32'(ChunkMax);
+
+    wire [31:0] chk_sbl_w = is_i2i ? (xf_q.img0.itype == 2'd2 ? rg_q[6]  : rg_q[2])
+                          : (is_b2i || is_i2b) ? (xf_q.img0.itype == 2'd2 ? rg_q[10] : rg_q[6]) : 32'h0;
+    wire [31:0] chk_slc_w = is_i2i ? (xf_q.img0.itype == 2'd2 ? rg_q[16] : rg_q[3])
+                          : (is_b2i || is_i2b) ? (xf_q.img0.itype == 2'd2 ? rg_q[13] : rg_q[7]) : 32'h0;
+    wire [31:0] chk_dbl_w = is_i2i ? (xf_q.img1.itype == 2'd2 ? rg_q[13] : rg_q[9])  : 32'h0;
+    wire [31:0] chk_dlc_w = is_i2i ? (xf_q.img1.itype == 2'd2 ? rg_q[16] : rg_q[10]) : 32'h0;
+    wire [15:0] chk_wm_w  = f_mdim(xf_q.img0.w, is_i2i ? 5'(rg_q[1][4:0]) : 5'(rg_q[5][4:0]));
+    wire [15:0] chk_hm_w  = f_mdim(xf_q.img0.h, is_i2i ? 5'(rg_q[1][4:0]) : 5'(rg_q[5][4:0]));
+    wire        chk_vok_w = is_clr ? (
+                   rg_q[0] == (is_dclr ? 32'd2 : 32'd1) &&
+                   (rg_q[2] == 32'hFFFF_FFFF ? rg_q[1] < 32'(xf_q.img0.mips)
+                      : (rg_q[2] >= 32'd1 && rg_q[1] + rg_q[2] <= 32'(xf_q.img0.mips))) &&
+                   (xf_q.img0.itype == 2'd2
+                      ? (rg_q[3] == 32'h0 && (rg_q[4] == 32'd1 || rg_q[4] == 32'hFFFF_FFFF))
+                      : (rg_q[4] == 32'hFFFF_FFFF ? rg_q[3] < 32'(xf_q.img0.layers)
+                           : (rg_q[4] >= 32'd1 && rg_q[3] + rg_q[4] <= 32'(xf_q.img0.layers)))))
+                 : is_i2i ? (
+                   rg_q[0] == 32'd1 && rg_q[7] == 32'd1 &&
+                   rg_q[1] < 32'(xf_q.img0.mips) && rg_q[8] < 32'(xf_q.img1.mips) &&
+                   chk_slc_w >= 32'd1 && chk_slc_w == chk_dlc_w &&
+                   chk_sbl_w + chk_slc_w <= 32'(xf_q.img0.layers) &&
+                   chk_dbl_w + chk_dlc_w <= 32'(xf_q.img1.layers) &&
+                   (xf_q.img0.itype == 2'd2 || (rg_q[6] == 32'h0 && rg_q[16] == 32'd1)) &&
+                   (xf_q.img1.itype == 2'd2 || (rg_q[13] == 32'h0 && rg_q[16] == 32'd1)) &&
+                   rg_q[14] >= 32'd1 && rg_q[15] >= 32'd1 &&
+                   (xf_q.img0.itype == 2'd2 || rg_q[16] == 32'd1) &&
+                   rg_q[4] + rg_q[14] <= 32'(chk_wm_w) && rg_q[5] + rg_q[15] <= 32'(chk_hm_w) &&
+                   rg_q[11] + rg_q[14] <= 32'(f_mdim(xf_q.img1.w, 5'(rg_q[8][4:0]))) &&
+                   rg_q[12] + rg_q[15] <= 32'(f_mdim(xf_q.img1.h, 5'(rg_q[8][4:0]))))
+                 : ((rg_q[4] == 32'd1 || rg_q[4] == 32'd2) &&
+                   rg_q[5] < 32'(xf_q.img0.mips) && chk_slc_w >= 32'd1 &&
+                   chk_sbl_w + chk_slc_w <= 32'(xf_q.img0.layers) &&
+                   (xf_q.img0.itype == 2'd2 || (rg_q[10] == 32'h0 && rg_q[13] == 32'd1)) &&
+                   rg_q[11] >= 32'd1 && rg_q[12] >= 32'd1 && rg_q[1] == 32'h0 &&
+                   rg_q[8] + rg_q[11] <= 32'(chk_wm_w) && rg_q[9] + rg_q[12] <= 32'(chk_hm_w) &&
+                   crl >= rg_q[11] && cih >= rg_q[12]);
+
+    wire [18:0] xc_u_w  = f_uop(cprog_q, cpc_q);
+    wire [31:0] xc_av_w = f_cop(xc_u_w[11:6]);
+    wire [31:0] xc_bv_w = f_cop(xc_u_w[5:0]);
+    wire [31:0] xc_dv_w = f_cdst(xc_u_w[15:12]);
+    logic [63:0] xc_pp_w;
+    always_comb begin
+      xc_pp_w = 64'h0;
+      for (int b = 0; b < MulRadixBits; b++)
+        if (ma_q[b]) xc_pp_w = xc_pp_w + (mb_q << b);
+    end
+    wire [63:0] xc_mn_w    = mp_q + xc_pp_w;
+    wire [32:0] xc_s33m_w  = 33'(f_cdst(mdst_q)) + 33'(xc_mn_w[31:0]);
+    wire [32:0] xc_s33a_w  = 33'(xc_dv_w) + 33'(xc_av_w);
+
+    wire [31:0] clr_lc_w = (rg_q[2] == 32'hFFFF_FFFF)
+                           ? (rg_q[1] >= 32'(xf_q.img0.mips) ? 32'h0 : 32'(xf_q.img0.mips) - rg_q[1])
+                           : rg_q[2];
+    wire [31:0] clr_nl0_w = (rg_q[4] == 32'hFFFF_FFFF)
+                            ? (xf_q.img0.itype == 2'd2 ? (rg_q[3] == 32'h0 ? 32'd1 : 32'h0)
+                               : (rg_q[3] >= 32'(xf_q.img0.layers) ? 32'h0 : 32'(xf_q.img0.layers) - rg_q[3]))
+                            : rg_q[4];
+    wire [31:0] clr_nl_w = (xf_q.img0.itype == 2'd2 && rg_q[3] == 32'h0 && clr_nl0_w == 32'd1)
+                           ? {22'h0, xf_q.img0.layers} : clr_nl0_w;
+
+    wire [15:0] mip_wm2_w = f_mdim(cwl_iw, im_m_q);
+    wire [31:0] mip_pt_w  = f_mpitch(cwl_iw, im_dst_q ? xf_q.img1.fmt : xf_q.img0.fmt, im_m_q);
+    wire [4:0]  mip_nm_w  = im_dst_q ? xf_q.img1.mips : xf_q.img0.mips;
+
+    wire [64:0] nxt_sn_w = (r_row_q + 32'd1 < r_rows_q) ? ({1'b0, so_q} + 65'(s_rstep_q))
+                                                        : ({1'b0, so_q} + 65'(s_ladj_q));
+    wire [64:0] nxt_dn_w = (r_row_q + 32'd1 < r_rows_q) ? ({1'b0, do_q} + 65'(d_rstep_q))
+                                                        : ({1'b0, do_q} + 65'(d_ladj_q));
+    wire [64:0] sb_dn_w  = {1'b0, sb_drow_q} + 65'(sb_dpit_q);
+    wire [64:0] sb_sn_w  = sb_yy_q[0] ? ({1'b0, sb_srow_q} + 65'(sb_spit_q)) : {1'b0, sb_srow_q};
+
+    wire [7:0]   cp_attr_w  = APU_VN_IMG_ATTR[xf_q.img0.fmt[5:0]];
+    wire [7:0]   cp_bpp_w   = APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]];
+    wire [3:0]   cp_ncomp_w = 4'(cp_attr_w[2:0]) + 4'd1;
+    wire [5:0]   cp_cbits_w = 6'({cp_bpp_w, 3'b0} >>
+                              (cp_attr_w[2:0] == 3'd3 ? 6'd2 : cp_attr_w[2:0] == 3'd1 ? 6'd1 : 6'd0));
+    wire [31:0]  cp_cw_w    = (clr_ci_q == 4'd0) ? rg_q[0] : clr_col_q[clr_ci_q[1:0]];
+    wire         cp_alpha_w = (cp_ncomp_w == 4'd4) && (clr_ci_q == 4'd3);
+    wire         cp_need_sr = cp_attr_w[7] && !cp_alpha_w && !cp_attr_w[3] && !cp_attr_w[4] && !sr_rdy_q;
+    wire [127:0] cp_cv_w    = (cp_attr_w[3] || cp_attr_w[4]) ? (128'(cp_cw_w) & ((128'h1 << cp_cbits_w) - 128'h1))
+                            : cp_attr_w[5] ? 128'(32'(f_f32_f16(cp_cw_w)))
+                            : (cp_attr_w[7] && !cp_alpha_w) ? 128'(32'(sr_res_q))
+                            : 128'(32'(f_f32_u8(cp_cw_w)));
+    wire [3:0]   cp_cj_w    = (cp_attr_w[6] && clr_ci_q < 4'd3) ? (4'd2 - clr_ci_q) : clr_ci_q;
+    wire [127:0] cp_tex_w   = ((clr_ci_q == 4'd0) ? 128'h0 : clr_pat_q) |
+                              (cp_cv_w << ({2'h0, cp_cj_w, 3'b0} << cp_cbits_w[5:4]));
+
+    wire [8:0]  sr_mid_w  = (sr_lo_q + sr_hi_q + 9'd1) >> 1;
+    wire [15:0] sr_lv_w   = 16'(APU_SRGB_TO_LIN[sr_mid_w[7:0]]);
+    wire [8:0]  sr_flo_w  = (sr_lv_w <= sr_lin_q) ? sr_mid_w : sr_lo_q;
+    wire [15:0] sr_flut_w = (sr_lv_w <= sr_lin_q) ? sr_lv_w  : sr_lut_q;
+    wire [15:0] sr_lup_w  = 16'(APU_SRGB_TO_LIN[sr_flo_w[7:0] + 8'd1]);
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q    <= XIdle;
@@ -1144,26 +1270,18 @@ module g6lc_apu_xfer
             state_q <= XHdrChk;
           end
           XHdrChk: begin
-            automatic logic [63:0] eff;
-            eff = hsz_q;
-            // VK_WHOLE_SIZE fills the remainder rounded down to a
-            // multiple of 4 (vkCmdFillBuffer: "the nearest smaller
-            // multiple is used"); the tail bytes stay untouched
-            if (is_fill && hsz_q == WHOLE)
-              eff = hoff_q >= 64'(xf_q.dst_size) ? 64'h0
-                    : (64'(xf_q.dst_size) - hoff_q) & ~64'h3;
-            if (hoff_q[1:0] != 2'b00 ||              // dstOffset % 4
-                (is_upd && (hsz_q[1:0] != 2'b00 ||   // dataSize % 4
+            if (hoff_q[1:0] != 2'b00 ||
+                (is_upd && (hsz_q[1:0] != 2'b00 ||
                             hsz_q == 64'h0 || hsz_q > 64'd65536)) ||
                 (is_fill && hsz_q != WHOLE && hsz_q[1:0] != 2'b00) ||
                 hoff_q > 64'(xf_q.dst_size) ||
-                eff > 64'(xf_q.dst_size) - hoff_q) begin
+                hdr_eff_w > 64'(xf_q.dst_size) - hoff_q) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
-            end else if (eff == 64'h0) begin
-              state_q <= XDone;                      // legal no-op
+            end else if (hdr_eff_w == 64'h0) begin
+              state_q <= XDone;
             end else begin
-              rem_q     <= eff;
+              rem_q     <= hdr_eff_w;
               // UPDATE data words follow the 4-word header
               if (is_upd) pay_adr_q <= xf_q.pay_base + 16'd4;
               rd_iss_q  <= 1'b0;
@@ -1175,8 +1293,8 @@ module g6lc_apu_xfer
               fn_q      <= '0; fwr_q <= '0; frd_q <= '0;
               up_ph_q   <= 1'b0;
               up_v_q    <= 1'b0;
-              csz_q     <= eff > 64'(ChunkMax) ? 32'(ChunkMax)
-                                               : 32'(eff);
+              csz_q     <= hdr_eff_w > 64'(ChunkMax) ? 32'(ChunkMax)
+                                                     : 32'(hdr_eff_w);
               state_q   <= XReq;
             end
           end
@@ -1480,53 +1598,8 @@ module g6lc_apu_xfer
           // extent 14..16}.  Only an unscaled, unflipped region is a copy
           // (filter irrelevant); scaled/flipped/empty is refused unwritten.
           XBlitCvt: begin
-            automatic logic [31:0] ex, ey, ez, dex, dey, dez;
-            automatic logic        s_ok;
-            // pragma translate_off
-`ifndef SYNTHESIS
-            if ($test$plusargs("dbg_blit")) begin
-              $write("[xfer] BLIT rg:");
-              for (int k = 0; k < 20; k++) $write(" %0h", rg_q[k]);
-              $write("\n");
-            end
-`endif
-            // pragma translate_on
-            ex  = rg_q[7]  - rg_q[4];
-            ey  = rg_q[8]  - rg_q[5];
-            ez  = rg_q[9]  - rg_q[6];
-            dex = rg_q[17] - rg_q[14];
-            dey = rg_q[18] - rg_q[15];
-            dez = rg_q[19] - rg_q[16];
-            // T1 scaled NEAREST: exact-2x upscale on both axes, one
-            // colour R8G8B8A8-class region (bpp==4) with zero offsets,
-            // mip0 and a single layer — the only shape CTS emits
-            // (BLIT_SCALE_20).  Everything else keeps the 1:1 rewrite or
-            // faults; sblit_q gates the whole dedicated path below.
-            s_ok = xf_q.regions == 16'd1 &&
-                   dex == ex + ex && dey == ey + ey &&
-                   ez == 32'd1 && dez == 32'd1 &&
-                   rg_q[4] == 32'h0 && rg_q[5] == 32'h0 &&
-                   rg_q[6] == 32'h0 &&
-                   rg_q[14] == 32'h0 && rg_q[15] == 32'h0 &&
-                   rg_q[16] == 32'h0 &&
-                   rg_q[1] == 32'h0 && rg_q[11] == 32'h0 &&
-                   rg_q[2] == 32'h0 && rg_q[3] == 32'd1 &&
-                   rg_q[12] == 32'h0 && rg_q[13] == 32'd1 &&
-                   rg_q[0] == 32'd1 && rg_q[10] == 32'd1 &&
-                   cbpp == 32'd4 && ex >= 32'd1 && ey >= 32'd1 &&
-                   32'(APU_VN_IMG_BPP[xf_q.img1.fmt[5:0]]) == 32'd4 &&
-                   xf_q.img0.fmt == xf_q.img1.fmt &&
-                   ex  <= 32'(f_mdim(xf_q.img0.w, 5'd0)) &&
-                   ey  <= 32'(f_mdim(xf_q.img0.h, 5'd0)) &&
-                   dex <= 32'(f_mdim(xf_q.img1.w, 5'd0)) &&
-                   dey <= 32'(f_mdim(xf_q.img1.h, 5'd0)) &&
-                   ex * 32'd4 <= 32'(ChunkMax) &&
-                   dex * 32'd4 <= 32'(ChunkMax);
-            if (s_ok) begin
+            if (bl_sok_w) begin
               if (!pass_b_q) begin
-                // validation sweep: geometry is clean; hand off to the
-                // execute sweep exactly like XImgChkN — re-read region 0
-                // so pass B re-derives the same s_ok and arms the path
                 pass_b_q  <= 1'b1;
                 ri_q      <= '0;
                 rw_i_q    <= '0;
@@ -1535,14 +1608,10 @@ module g6lc_apu_xfer
                 rg_ret_q  <= XBlitCvt;
                 state_q   <= XImgRd;
               end else begin
-                // execute sweep: arm the row-expansion path; op stays
-                // I2I so the read/write aperture maps and is_rd/is_img
-                // plumbing hold, and sblit_q diverts execution away from
-                // the 1:1 microprogram
                 sblit_q     <= 1'b1;
-                sb_srclen_q <= ex  * 32'd4;
-                sb_dstlen_q <= dex * 32'd4;
-                sb_drows_q  <= dey;
+                sb_srclen_q <= {bl_ex_w[29:0],  2'b0};
+                sb_dstlen_q <= {bl_dex_w[29:0], 2'b0};
+                sb_drows_q  <= bl_dey_w;
                 sb_spit_q   <= f_mpitch(xf_q.img0.w, xf_q.img0.fmt, 5'd0);
                 sb_dpit_q   <= f_mpitch(xf_q.img1.w, xf_q.img1.fmt, 5'd0);
                 sb_srow_q   <= '0;
@@ -1557,9 +1626,7 @@ module g6lc_apu_xfer
             end else if ($signed(rg_q[7]) <= $signed(rg_q[4]) ||
                 $signed(rg_q[8]) <= $signed(rg_q[5]) ||
                 $signed(rg_q[9]) <= $signed(rg_q[6]) ||
-                rg_q[17] - rg_q[14] != ex ||
-                rg_q[18] - rg_q[15] != ey ||
-                rg_q[19] - rg_q[16] != ez) begin
+                bl_dex_w != bl_ex_w || bl_dey_w != bl_ey_w || bl_dez_w != bl_ez_w) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
             end else begin
@@ -1567,54 +1634,25 @@ module g6lc_apu_xfer
               rg_q[9]  <= rg_q[12]; rg_q[10] <= rg_q[13];
               rg_q[11] <= rg_q[14]; rg_q[12] <= rg_q[15];
               rg_q[13] <= rg_q[16];
-              rg_q[14] <= ex; rg_q[15] <= ey; rg_q[16] <= ez;
-              // from here the record is an ordinary one-region CopyImage
+              rg_q[14] <= bl_ex_w; rg_q[15] <= bl_ey_w; rg_q[16] <= bl_ez_w;
               xf_q.op <= APU_XFER_OP_I2I;
               state_q <= pass_b_q ? XImgGo : XImgChk;
             end
           end
-          // pass A: every region's bounds before a single write
           XImgChk: begin
-            automatic logic        v_ok;
-            automatic logic [15:0] wm, hm;
-            automatic logic [31:0] rl, ih;
-            automatic logic [31:0] sbl, slc, dbl, dlc;
-            // §9a: a 3D image stores depth as layers.  Map offset.z and
-            // extent.depth onto that range.  A clear of a 3D image
-            // (base 0, count 1) covers every slice.  The microprogram
-            // reads the spliced words on a later cycle.
-            sbl = 32'h0; slc = 32'h0; dbl = 32'h0; dlc = 32'h0;
             if (is_i2i) begin
-              sbl = xf_q.img0.itype == 2'd2 ? rg_q[6] : rg_q[2];
-              slc = xf_q.img0.itype == 2'd2 ? rg_q[16] : rg_q[3];
-              dbl = xf_q.img1.itype == 2'd2 ? rg_q[13] : rg_q[9];
-              dlc = xf_q.img1.itype == 2'd2 ? rg_q[16] : rg_q[10];
               if (xf_q.img0.itype == 2'd2) begin
-                rg_q[2] <= sbl;
-                rg_q[3] <= slc;
+                rg_q[2] <= chk_sbl_w;
+                rg_q[3] <= chk_slc_w;
               end
               if (xf_q.img1.itype == 2'd2) begin
-                rg_q[9]  <= dbl;
-                rg_q[10] <= dlc;
+                rg_q[9]  <= chk_dbl_w;
+                rg_q[10] <= chk_dlc_w;
               end
-            end else if (is_b2i || is_i2b) begin
-              if (xf_q.img0.itype == 2'd2) begin
-                sbl = rg_q[10];
-                slc = rg_q[13];
-                rg_q[6] <= sbl;
-                rg_q[7] <= slc;
-              end else begin
-                sbl = rg_q[6];
-                slc = rg_q[7];
-              end
+            end else if ((is_b2i || is_i2b) && xf_q.img0.itype == 2'd2) begin
+              rg_q[6] <= chk_sbl_w;
+              rg_q[7] <= chk_slc_w;
             end
-            // VK_REMAINING_MIP_LEVELS / VK_REMAINING_ARRAY_LAYERS arrive
-            // as all-ones.  Resolve them before the bounds check.  The
-            // mip cursor is 4 bits and compares against the raw count,
-            // so an unresolved ~0 never reaches XDone and never stops
-            // issuing the range.  A 3D image's array extent is 1; its
-            // depth is spliced onto layerCount only for the Vulkan
-            // {base 0, count 1} range that means "every slice".
             if (is_clr) begin
               if (rg_q[2] == 32'hFFFF_FFFF)
                 rg_q[2] <= rg_q[1] >= 32'(xf_q.img0.mips) ? 32'h0
@@ -1630,75 +1668,7 @@ module g6lc_apu_xfer
                 (rg_q[4] == 32'd1 || rg_q[4] == 32'hFFFF_FFFF)) begin
               rg_q[4] <= {22'h0, xf_q.img0.layers};
             end
-            v_ok = 1'b0;
-            rl = 32'h0; ih = 32'h0;
-            wm = 16'h0;  hm = 16'h0;
-            if (is_clr) begin
-              // {aspect, baseMip, levelCount, baseLayer, layerCount}.
-              // The REMAINING rewrite above is nonblocking, so this
-              // check still sees the wire values.  all-ones is in
-              // range only when the base lies inside the image; the
-              // clamped count is what the mip cursor walks.
-              v_ok = rg_q[0] == (is_dclr ? 32'd2 : 32'd1) &&
-                     (rg_q[2] == 32'hFFFF_FFFF
-                        ? rg_q[1] < 32'(xf_q.img0.mips)
-                        : (rg_q[2] >= 32'd1 &&
-                           rg_q[1] + rg_q[2] <= 32'(xf_q.img0.mips))) &&
-                     (xf_q.img0.itype == 2'd2
-                        ? (rg_q[3] == 32'h0 &&
-                           (rg_q[4] == 32'd1 ||
-                            rg_q[4] == 32'hFFFF_FFFF))
-                        : (rg_q[4] == 32'hFFFF_FFFF
-                             ? rg_q[3] < 32'(xf_q.img0.layers)
-                             : (rg_q[4] >= 32'd1 &&
-                                rg_q[3] + rg_q[4] <=
-                                  32'(xf_q.img0.layers))));
-            end else if (is_i2i) begin
-              // {srcSub, srcOff, dstSub, dstOff, extent}
-              wm = f_mdim(xf_q.img0.w, 5'(rg_q[1][4:0]));
-              hm = f_mdim(xf_q.img0.h, 5'(rg_q[1][4:0]));
-              v_ok = rg_q[0] == 32'd1 && rg_q[7] == 32'd1 &&
-                     rg_q[1] < 32'(xf_q.img0.mips) &&
-                     rg_q[8] < 32'(xf_q.img1.mips) &&
-                     slc >= 32'd1 && slc == dlc &&
-                     sbl + slc <= 32'(xf_q.img0.layers) &&
-                     dbl + dlc <= 32'(xf_q.img1.layers) &&
-                     (xf_q.img0.itype == 2'd2 ||
-                      (rg_q[6] == 32'h0 && rg_q[16] == 32'd1)) &&
-                     (xf_q.img1.itype == 2'd2 ||
-                      (rg_q[13] == 32'h0 && rg_q[16] == 32'd1)) &&
-                     rg_q[14] >= 32'd1 && rg_q[15] >= 32'd1 &&
-                     (xf_q.img0.itype == 2'd2 || rg_q[16] == 32'd1) &&
-                     rg_q[4] + rg_q[14] <= 32'(wm) &&
-                     rg_q[5] + rg_q[15] <= 32'(hm) &&
-                     rg_q[11] + rg_q[14] <=
-                       32'(f_mdim(xf_q.img1.w, 5'(rg_q[8][4:0]))) &&
-                     rg_q[12] + rg_q[15] <=
-                       32'(f_mdim(xf_q.img1.h, 5'(rg_q[8][4:0])));
-            end else begin
-              // B2I/I2B: {bufOff u64, rowLen, imgH, aspect, mip,
-              // baseLayer, layerCount, off.xyz, ext.whd}.  3D uses
-              // off.z/extent.depth as the layer span (sbl/slc).
-              // aspect is a validation tag only — the image operand is
-              // single-plane, so colour (1) and depth (2) selects both
-              // resolve to img0.base; stencil-only (4) stays refused.
-              wm = f_mdim(xf_q.img0.w, 5'(rg_q[5][4:0]));
-              hm = f_mdim(xf_q.img0.h, 5'(rg_q[5][4:0]));
-              rl = crl;
-              ih = cih;
-              v_ok = (rg_q[4] == 32'd1 || rg_q[4] == 32'd2) &&
-                     rg_q[5] < 32'(xf_q.img0.mips) &&
-                     slc >= 32'd1 &&
-                     sbl + slc <= 32'(xf_q.img0.layers) &&
-                     (xf_q.img0.itype == 2'd2 ||
-                      (rg_q[10] == 32'h0 && rg_q[13] == 32'd1)) &&
-                     rg_q[11] >= 32'd1 && rg_q[12] >= 32'd1 &&
-                     rg_q[1] == 32'h0 &&               // bo[63:32] == 0
-                     rg_q[8] + rg_q[11] <= 32'(wm) &&
-                     rg_q[9] + rg_q[12] <= 32'(hm) &&
-                     rl >= rg_q[11] && ih >= rg_q[12];
-            end
-            if (!v_ok) begin
+            if (!chk_vok_w) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
             end else if (is_b2i || is_i2b) begin
@@ -1745,62 +1715,51 @@ module g6lc_apu_xfer
           // A >32-bit product or sum latches covf_q; the program's END
           // step turns it into the record's validation fault.
           XCalc: begin
-            automatic logic [18:0] u;
-            automatic logic [31:0] av, bv, dv;
-            automatic logic [32:0] s33;
-            automatic logic [63:0] mn;
-            u  = f_uop(cprog_q, cpc_q);
-            av = f_cop(u[11:6]);
-            bv = f_cop(u[5:0]);
-            dv = f_cdst(u[15:12]);
             if (mrun_q) begin
-              mn = mp_q + ((64'(ma_q[MulRadixBits-1:0]) * mb_q)
-                           << (mk_q * MulRadixBits));
-              mp_q <= mn;
+              mp_q <= xc_mn_w;
               ma_q <= ma_q >> MulRadixBits;
+              mb_q <= mb_q << MulRadixBits;
               if (mk_q == 6'(MulSteps - 1)) begin
                 mrun_q <= 1'b0;
                 cpc_q  <= cpc_q + 6'd1;
                 if (mop_q == COP_MUL) begin
-                  if (mn[63:32] != 32'h0) covf_q <= 1'b1;
-                  f_cwb(mdst_q, mn[31:0]);
+                  if (xc_mn_w[63:32] != 32'h0) covf_q <= 1'b1;
+                  f_cwb(mdst_q, xc_mn_w[31:0]);
                 end else if (mop_q == COP_MULNF) begin
-                  f_cwb(mdst_q, mn[31:0]);
+                  f_cwb(mdst_q, xc_mn_w[31:0]);
                 end else begin
-                  s33 = 33'(f_cdst(mdst_q)) + 33'(mn[31:0]);
-                  if (mn[63:32] != 32'h0 || s33[32])
+                  if (xc_mn_w[63:32] != 32'h0 || xc_s33m_w[32])
                     covf_q <= 1'b1;
-                  f_cwb(mdst_q, s33[31:0]);
+                  f_cwb(mdst_q, xc_s33m_w[31:0]);
                 end
               end else begin
                 mk_q <= mk_q + 6'd1;
               end
-            end else if (u[18:16] == COP_END) begin
+            end else if (xc_u_w[18:16] == COP_END) begin
               if (covf_q) begin
                 xf_fault_q <= 1'b1;
                 state_q    <= XDone;
               end else begin
                 state_q <= cret_q;
               end
-            end else if (u[18:16] == COP_SET) begin
-              f_cwb(u[15:12], av);
+            end else if (xc_u_w[18:16] == COP_SET) begin
+              f_cwb(xc_u_w[15:12], xc_av_w);
               cpc_q <= cpc_q + 6'd1;
-            end else if (u[18:16] == COP_ADD) begin
-              s33 = 33'(dv) + 33'(av);
-              if (s33[32]) covf_q <= 1'b1;
-              f_cwb(u[15:12], s33[31:0]);
+            end else if (xc_u_w[18:16] == COP_ADD) begin
+              if (xc_s33a_w[32]) covf_q <= 1'b1;
+              f_cwb(xc_u_w[15:12], xc_s33a_w[31:0]);
               cpc_q <= cpc_q + 6'd1;
-            end else if (u[18:16] == COP_SUB) begin
-              if (av > dv) covf_q <= 1'b1;          // underflow
-              f_cwb(u[15:12], dv - av);
+            end else if (xc_u_w[18:16] == COP_SUB) begin
+              if (xc_av_w > xc_dv_w) covf_q <= 1'b1;
+              f_cwb(xc_u_w[15:12], xc_dv_w - xc_av_w);
               cpc_q <= cpc_q + 6'd1;
             end else begin
-              ma_q   <= av;
-              mb_q   <= bv;
+              ma_q   <= xc_av_w;
+              mb_q   <= {32'h0, xc_bv_w};
               mp_q   <= '0;
               mk_q   <= '0;
-              mop_q  <= u[18:16];
-              mdst_q <= u[15:12];
+              mop_q  <= xc_u_w[18:16];
+              mdst_q <= xc_u_w[15:12];
               mrun_q <= 1'b1;
             end
           end
@@ -1841,23 +1800,8 @@ module g6lc_apu_xfer
           // only after this walk, so the nonblocking update is visible
           // at the loop bound.  A raw ~0 never reaches XDone.
           XClrMip: begin
-            automatic logic [31:0] lc, nl;
-            lc = rg_q[2];
-            nl = rg_q[4];
-            if (lc == 32'hFFFF_FFFF)
-              lc = rg_q[1] >= 32'(xf_q.img0.mips) ? 32'h0
-                   : 32'(xf_q.img0.mips) - rg_q[1];
-            if (nl == 32'hFFFF_FFFF)
-              nl = xf_q.img0.itype == 2'd2
-                   ? (rg_q[3] == 32'h0 ? 32'd1 : 32'h0)
-                   : (rg_q[3] >= 32'(xf_q.img0.layers) ? 32'h0
-                      : 32'(xf_q.img0.layers) - rg_q[3]);
-            // {base 0, count 1} on a 3D image covers every slice.
-            if (xf_q.img0.itype == 2'd2 && rg_q[3] == 32'h0 &&
-                nl == 32'd1)
-              nl = {22'h0, xf_q.img0.layers};
-            rg_q[2] <= lc;
-            rg_q[4] <= nl;
+            rg_q[2]  <= clr_lc_w;
+            rg_q[4]  <= clr_nl_w;
             im_m_q   <= '0;
             im_acc_q <= '0;
             im_dst_q <= 1'b0;
@@ -1866,34 +1810,21 @@ module g6lc_apu_xfer
             state_q  <= XImgMip;
           end
 
-          // mip_off[m] accumulation — captures {off, pitch, w, h} at
-          // the target level; each level's pitch*h term accumulates
-          // through the shared multiplier (CP_MIP).  I2I walks the
-          // destination image second.
           XImgMip: begin
-            automatic logic [15:0] iw, ih2, wm2;
-            automatic logic [31:0] pt;
-            automatic logic [4:0]  nm;
-            iw   = cwl_iw;
-            ih2  = cwl_ih;
-            wm2  = f_mdim(iw, im_m_q);
-            pt   = f_mpitch(iw, im_dst_q ? xf_q.img1.fmt
-                                         : xf_q.img0.fmt, im_m_q);
-            nm   = im_dst_q ? xf_q.img1.mips : xf_q.img0.mips;
             if (im_m_q == im_tgt_q) begin
               if (im_dst_q) begin
                 dm_off_q   <= im_acc_q;
-                dm_pitch_q <= pt;
-                dm_wm_q    <= wm2;
+                dm_pitch_q <= mip_pt_w;
+                dm_wm_q    <= mip_wm2_w;
                 dm_hm_q    <= cwl_hm;
               end else begin
                 im_off_q   <= im_acc_q;
-                im_pitch_q <= pt;
-                im_wm_q    <= wm2;
+                im_pitch_q <= mip_pt_w;
+                im_wm_q    <= mip_wm2_w;
                 im_hm_q    <= cwl_hm;
               end
             end
-            if (im_m_q + 5'd1 >= nm) begin
+            if (im_m_q + 5'd1 >= mip_nm_w) begin
               // walk done; the layer strides ride the descriptor
               // (img{i}.layer_bytes, resolved at record assembly)
               if (is_i2i && !im_dst_q) begin
@@ -1929,9 +1860,6 @@ module g6lc_apu_xfer
 
           // seed row 0 after the mip walk, or advance row/layer/region
           XImgNxt: begin
-            automatic logic [64:0] s_n, d_n;
-            s_n = 65'h0;
-            d_n = 65'h0;
             if (seed_q) begin
               seed_q    <= 1'b0;
               r_row_q   <= '0;
@@ -1951,32 +1879,23 @@ module g6lc_apu_xfer
               state_q   <= XCalc;
             end else if (!(r_row_q + 32'd1 >= r_rows_q &&
                            r_lay_q + 32'd1 >= r_lays_q)) begin
-              // next row (or next layer's row 0) of this region; a
-              // row/layer advance that carries out of u32 faults —
-              // sound seeds make that unreachable, but the check is
-              // the contract, not the DMA map
               if (r_row_q + 32'd1 < r_rows_q) begin
-                s_n = {1'b0, so_q} + 65'(s_rstep_q);
-                d_n = {1'b0, do_q} + 65'(d_rstep_q);
                 r_row_q <= r_row_q + 32'd1;
               end else begin
-                s_n = {1'b0, so_q} + 65'(s_ladj_q);
-                d_n = {1'b0, do_q} + 65'(d_ladj_q);
                 r_row_q <= '0;
                 r_lay_q <= r_lay_q + 32'd1;
               end
-              if (s_n[64:32] != 33'h0 || d_n[64:32] != 33'h0) begin
+              if (nxt_sn_w[64:32] != 33'h0 || nxt_dn_w[64:32] != 33'h0) begin
                 xf_fault_q <= 1'b1;
                 state_q    <= XDone;
               end else begin
-                so_q      <= s_n[63:0];
-                do_q      <= d_n[63:0];
+                so_q      <= nxt_sn_w[63:0];
+                do_q      <= nxt_dn_w[63:0];
                 coff_q    <= '0;
                 csent_q   <= '0;
                 rd_iss_q  <= 1'b0; rd_done_q <= 1'b0;
                 wr_iss_q  <= 1'b0; wr_done_q <= 1'b0;
-                csz_q     <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax)
-                                                    : r_sz_q;
+                csz_q     <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax) : r_sz_q;
                 state_q   <= XReq;
               end
             end else begin
@@ -2028,50 +1947,25 @@ module g6lc_apu_xfer
           // every second dst row (src_row = yy>>1 changes after an odd
           // yy).  A >u32 row address faults rather than wrapping.
           XSbNxt: begin
-            automatic logic [64:0] s_n, d_n;
             if (sb_yy_q + 32'd1 >= sb_drows_q) begin
-              state_q <= XDone;              // single layer: record done
+              state_q <= XDone;
+            end else if (sb_dn_w[64:32] != 33'h0 || sb_sn_w[64:32] != 33'h0) begin
+              xf_fault_q <= 1'b1;
+              state_q    <= XDone;
             end else begin
-              d_n = {1'b0, sb_drow_q} + 65'(sb_dpit_q);
-              s_n = sb_yy_q[0] ? ({1'b0, sb_srow_q} + 65'(sb_spit_q))
-                               : {1'b0, sb_srow_q};
-              if (d_n[64:32] != 33'h0 || s_n[64:32] != 33'h0) begin
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
-              end else begin
-                sb_drow_q <= d_n[31:0];
-                if (sb_yy_q[0]) sb_srow_q <= s_n[31:0];
-                sb_yy_q   <= sb_yy_q + 32'd1;
-                state_q   <= XSbRow;
-              end
+              sb_drow_q <= sb_dn_w[31:0];
+              if (sb_yy_q[0]) sb_srow_q <= sb_sn_w[31:0];
+              sb_yy_q   <= sb_yy_q + 32'd1;
+              state_q   <= XSbRow;
             end
           end
 
-          // build the repeated-texel pattern for CLEAR, one colour
-          // component per cycle; then pass A over the ranges
           XClrPat: begin
-            automatic logic [7:0]   attr, bpp;
-            automatic logic [3:0]   ncomp;
-            automatic logic [31:0]  cw;
-            automatic logic [5:0]   cbits;
-            automatic logic [3:0]   cj;
-            automatic logic         is_alpha, go;
-            automatic logic [127:0] cv, tex;
-            attr  = APU_VN_IMG_ATTR[xf_q.img0.fmt[5:0]];
-            bpp   = APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]];
-            ncomp = 4'(attr[2:0]) + 4'd1;
-            cbits = 6'({bpp, 3'b0} >>
-                    (attr[2:0] == 3'd3 ? 6'd2 :
-                     attr[2:0] == 3'd1 ? 6'd1 : 6'd0));
             if (is_dclr) begin
-              // depth-stencil clear: the packed texel is the
-              // descriptor's depth — D16_UNORM stores f_f32_u16,
-              // D32_SFLOAT the raw fp32 bits — and the payload holds
-              // only the 5-word ranges starting at the pay base
               clr_pat_q <= f_rep16(
                   xf_q.img0.fmt == 8'(APU_IMG_FMT_D16_UNORM)
                     ? 128'(f_f32_u16(xf_q.src_base))
-                    : 128'(xf_q.src_base), f_l2(bpp));
+                    : 128'(xf_q.src_base), f_l2(cp_bpp_w));
               ri_q      <= '0;
               rw_i_q    <= '0;
               c_mip_q   <= '0;
@@ -2081,99 +1975,58 @@ module g6lc_apu_xfer
               rg_ret_q  <= XImgChk;
               state_q   <= XImgRd;
             end else begin
-            if (clr_ci_q == 4'd0) begin
-              clr_col_q[0] <= rg_q[0];
-              clr_col_q[1] <= rg_q[1];
-              clr_col_q[2] <= rg_q[2];
-              clr_col_q[3] <= rg_q[3];
-              clr_pat_q    <= '0;
-              sr_rdy_q     <= 1'b0;
-            end
-            cw = clr_ci_q == 4'd0 ? rg_q[0]
-                                  : clr_col_q[clr_ci_q[1:0]];
-            // §12.3 C/5b-r2: conversion selects on the format's
-            // attribute bits, not the texel byte width — a UINT or
-            // FLOAT format stores the VkClearColorValue union words
-            // raw; half formats convert fp32->fp16; sRGB encodes the
-            // linear colour through the sequential LUT search (RGB
-            // components only — alpha stays linear UNORM); every
-            // other format clamps round-to-nearest UNORM8.
-            is_alpha = ncomp == 4'd4 && clr_ci_q == 4'd3;
-            go = 1'b1;
-            if (attr[7] && !is_alpha && !attr[3] && !attr[4] &&
-                !sr_rdy_q) begin
-              // launch the 8-step binary search for this component
-              sr_lin_q <= f_f32_l16(cw);
-              sr_lo_q  <= '0;
-              sr_hi_q  <= 9'd255;
-              sr_lut_q <= 16'(APU_SRGB_TO_LIN[0]);
-              sr_k_q   <= '0;
-              state_q  <= XSrEnc;
-              go = 1'b0;
-            end
-            if (go) begin
-              if (attr[3] || attr[4])
-                // integer and float words are stored raw, cast to the
-                // component width (an integer value above it truncates)
-                cv = 128'(cw) & ((128'h1 << cbits) - 128'h1);
-              else if (attr[5])
-                cv = 128'(32'(f_f32_f16(cw)));
-              else if (attr[7] && !is_alpha)
-                cv = 128'(32'(sr_res_q));
-              else
-                cv = 128'(32'(f_f32_u8(cw)));
-              // BGRA storage swaps colour components 0/2
-              cj  = attr[6] && clr_ci_q < 4'd3 ? 4'd2 - clr_ci_q
-                                               : clr_ci_q;
-              tex = (clr_ci_q == 4'd0 ? 128'h0 : clr_pat_q) |
-                    (cv << ({2'h0, cj, 3'b0} << cbits[5:4]));
-              sr_rdy_q <= 1'b0;
-              if (clr_ci_q + 4'd1 >= ncomp) begin
-                clr_pat_q <= f_rep16(tex, f_l2(bpp));
-                ri_q      <= '0;
-                rw_i_q    <= '0;
-                c_mip_q   <= '0;
-                pass_b_q  <= 1'b0;
-                rg_n_q    <= 5'd5;
-                pay_adr_q <= xf_q.pay_base + 16'd4;
-                rg_ret_q  <= XImgChk;
-                state_q   <= XImgRd;
-              end else begin
-                clr_pat_q <= tex;
-                clr_ci_q  <= clr_ci_q + 4'd1;
+              if (clr_ci_q == 4'd0) begin
+                clr_col_q[0] <= rg_q[0];
+                clr_col_q[1] <= rg_q[1];
+                clr_col_q[2] <= rg_q[2];
+                clr_col_q[3] <= rg_q[3];
+                clr_pat_q    <= '0;
+                sr_rdy_q     <= 1'b0;
               end
-            end
+              if (cp_need_sr) begin
+                sr_lin_q <= f_f32_l16(cp_cw_w);
+                sr_lo_q  <= '0;
+                sr_hi_q  <= 9'd255;
+                sr_lut_q <= 16'(APU_SRGB_TO_LIN[0]);
+                sr_k_q   <= '0;
+                state_q  <= XSrEnc;
+              end else begin
+                sr_rdy_q <= 1'b0;
+                if (clr_ci_q + 4'd1 >= cp_ncomp_w) begin
+                  clr_pat_q <= f_rep16(cp_tex_w, f_l2(cp_bpp_w));
+                  ri_q      <= '0;
+                  rw_i_q    <= '0;
+                  c_mip_q   <= '0;
+                  pass_b_q  <= 1'b0;
+                  rg_n_q    <= 5'd5;
+                  pay_adr_q <= xf_q.pay_base + 16'd4;
+                  rg_ret_q  <= XImgChk;
+                  state_q   <= XImgRd;
+                end else begin
+                  clr_pat_q <= cp_tex_w;
+                  clr_ci_q  <= clr_ci_q + 4'd1;
+                end
+              end
             end
           end
 
-          // sRGB encode: one LUT binary-search step per cycle — the
-          // same "nearest entry, ties upward" rule as
-          // srgb_lut.py::lin16_to_srgb8; at k==7 the final table
-          // entry breaks the tie against LUT[lo+1]
           XSrEnc: begin
-            automatic logic [8:0]  mid, flo;
-            automatic logic [15:0] lv, flut, lup;
-            mid  = (sr_lo_q + sr_hi_q + 9'd1) >> 1;
-            lv   = 16'(APU_SRGB_TO_LIN[mid[7:0]]);
-            flo  = lv <= sr_lin_q ? mid : sr_lo_q;
-            flut = lv <= sr_lin_q ? lv : sr_lut_q;
-            lup  = 16'(APU_SRGB_TO_LIN[flo[7:0] + 8'd1]);
             if (sr_k_q == 3'd7) begin
-              if (flo == 9'd255 ||
-                  17'(lup) - 17'(sr_lin_q) >
-                  17'(sr_lin_q) - 17'(flut))
-                sr_res_q <= 8'(flo);
+              if (sr_flo_w == 9'd255 ||
+                  17'(sr_lup_w) - 17'(sr_lin_q) >
+                  17'(sr_lin_q) - 17'(sr_flut_w))
+                sr_res_q <= 8'(sr_flo_w);
               else
-                sr_res_q <= 8'(flo + 9'd1);
+                sr_res_q <= 8'(sr_flo_w + 9'd1);
               sr_rdy_q <= 1'b1;
               state_q  <= XClrPat;
             end else begin
               sr_k_q <= sr_k_q + 3'd1;
-              if (lv <= sr_lin_q) begin
-                sr_lo_q  <= mid;
-                sr_lut_q <= lv;
+              if (sr_lv_w <= sr_lin_q) begin
+                sr_lo_q  <= sr_mid_w;
+                sr_lut_q <= sr_lv_w;
               end else begin
-                sr_hi_q <= mid - 9'd1;
+                sr_hi_q <= sr_mid_w - 9'd1;
               end
             end
           end

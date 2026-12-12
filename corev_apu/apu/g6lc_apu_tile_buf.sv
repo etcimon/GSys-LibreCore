@@ -107,77 +107,79 @@ module g6lc_apu_tile_buf #(
     assign px_rvalid_o   = rvalid_q;
     assign tile_dirty_o  = dirty_q && !dont_care_wr_i;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        for (int m = 0; m < TileMrts; m++) c_init_q[m] <= '0;
-        d_init_q    <= '0;
-        clr_c_q     <= 32'h0;
-        clr_d_q     <= 32'h3F80_0000;
-        dirty_q     <= 1'b0;
-        for (int q = 0; q < 16; q++) hiz_max_q[q] <= 32'h3F80_0000;
-        hiz_valid_q <= 16'h0;
-        fsi_lock_q  <= '0;
-        rdata_q     <= 32'h0;
-        rvalid_q    <= 1'b0;
-      end else begin
-        rvalid_q <= 1'b0;
+    // H-PT1 Domain 1: fast-clear bitmaps & clear color/depth latch
+    wire [7:0] px1 = {px_y_i, px_x_i ^ 4'd1};
+    wire [7:0] py1 = {px_y_i ^ 4'd1, px_x_i};
+    wire [7:0] pxy = {px_y_i ^ 4'd1, px_x_i ^ 4'd1};
+    wire col_we    = px_valid_i && px_we_i && !px_is_depth_i;
+    wire dep_we    = px_valid_i && px_we_i &&  px_is_depth_i;
 
-        // 1-cycle fast CLEAR (zero DRAM traffic)
-        if (tile_clear_i) begin
-          for (int m = 0; m < TileMrts; m++) c_init_q[m] <= '0;
-          d_init_q    <= '0;
-          clr_c_q     <= clear_color_i;
-          clr_d_q     <= clear_depth_i;
-          dirty_q     <= 1'b1;
-          for (int q = 0; q < 16; q++) hiz_max_q[q] <= clear_depth_i;
-          hiz_valid_q <= 16'hFFFF;
-        end
-
-        // Per-pixel FSI lock acquire / release
-        if (fsi_acq_i && !fsi_lock_q[fsi_px_i]) fsi_lock_q[fsi_px_i] <= 1'b1;
-        if (fsi_rel_i)                          fsi_lock_q[fsi_px_i] <= 1'b0;
-
-        // Pixel read / write (+ VRS coarse 2x1 / 1x2 / 2x2 replication)
-        if (px_valid_i) begin
-          if (!px_we_i) begin
-            rvalid_q <= 1'b1;
-            if (px_is_depth_i)
-              rdata_q <= d_init_q[paddr] ? depth_mem[paddr] : clr_d_q;
-            else
-              rdata_q <= c_init_q[mrt_sel][paddr] ? color_mem[mrt_sel][paddr] : clr_c_q;
-          end else begin
-            dirty_q <= 1'b1;
-            if (px_is_depth_i) begin
-              depth_mem[paddr] <= px_wdata_i;
-              d_init_q[paddr]  <= 1'b1;
-              // Conservative HiZ update: raise quad max-Z if written Z exceeds it
-              if (!hiz_valid_q[pquad] || px_wdata_i[30:0] > hiz_max_q[pquad][30:0]) begin
-                hiz_max_q[pquad]   <= px_wdata_i;
-                hiz_valid_q[pquad] <= 1'b1;
-              end
-            end else begin
-              color_mem[mrt_sel][paddr] <= px_wdata_i;
-              c_init_q[mrt_sel][paddr]  <= 1'b1;
-              // VRS coarse replication across neighbor pixels inside same 2x2 block
-              if (vrs_rate_i[0]) begin // 2x1 or 2x2: replicate +X
-                logic [7:0] px1 = {px_y_i, px_x_i ^ 4'd1};
-                color_mem[mrt_sel][px1] <= px_wdata_i;
-                c_init_q[mrt_sel][px1]  <= 1'b1;
-              end
-              if (vrs_rate_i[1]) begin // 1x2 or 2x2: replicate +Y
-                logic [7:0] py1 = {px_y_i ^ 4'd1, px_x_i};
-                color_mem[mrt_sel][py1] <= px_wdata_i;
-                c_init_q[mrt_sel][py1]  <= 1'b1;
-              end
-              if (vrs_rate_i == 2'd3) begin // 2x2: replicate +XY
-                logic [7:0] pxy = {px_y_i ^ 4'd1, px_x_i ^ 4'd1};
-                color_mem[mrt_sel][pxy] <= px_wdata_i;
-                c_init_q[mrt_sel][pxy]  <= 1'b1;
-              end
-            end
-          end
+    // H-PT2: structural genvar per-MRT init bitmaps (zero procedural loops!)
+    for (genvar m = 0; m < TileMrts; m++) begin : g_cinit
+      wire we_m = col_we && (mrt_sel == m[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0]);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)            c_init_q[m] <= '0;
+        else if (tile_clear_i)  c_init_q[m] <= '0;
+        else if (we_m) begin
+          c_init_q[m][paddr] <= 1'b1;
+          if (vrs_rate_i[0])      c_init_q[m][px1] <= 1'b1;
+          if (vrs_rate_i[1])      c_init_q[m][py1] <= 1'b1;
+          if (vrs_rate_i == 2'd3) c_init_q[m][pxy] <= 1'b1;
         end
       end
+      always_ff @(posedge clk_i) begin
+        if (we_m) begin
+          color_mem[m][paddr] <= px_wdata_i;
+          if (vrs_rate_i[0])      color_mem[m][px1] <= px_wdata_i;
+          if (vrs_rate_i[1])      color_mem[m][py1] <= px_wdata_i;
+          if (vrs_rate_i == 2'd3) color_mem[m][pxy] <= px_wdata_i;
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        d_init_q <= '0; clr_c_q <= 32'h0; clr_d_q <= 32'h3F80_0000; dirty_q <= 1'b0;
+      end else if (tile_clear_i) begin
+        d_init_q <= '0; clr_c_q <= clear_color_i; clr_d_q <= clear_depth_i; dirty_q <= 1'b1;
+      end else begin
+        if (dep_we)      begin dirty_q <= 1'b1; d_init_q[paddr] <= 1'b1; end
+        else if (col_we) begin dirty_q <= 1'b1; end
+      end
+    end
+
+    // H-PT2: 16 parallel 4x4 HiZ quad trackers (zero procedural loops!)
+    for (genvar q = 0; q < 16; q++) begin : g_hiz
+      wire q_hit   = dep_we && (pquad == 4'(q));
+      wire q_raise = q_hit && (!hiz_valid_q[q] || px_wdata_i[30:0] > hiz_max_q[q][30:0]);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)           begin hiz_max_q[q] <= 32'h3F80_0000; hiz_valid_q[q] <= 1'b0; end
+        else if (tile_clear_i) begin hiz_max_q[q] <= clear_depth_i; hiz_valid_q[q] <= 1'b1; end
+        else if (q_raise)      begin hiz_max_q[q] <= px_wdata_i;    hiz_valid_q[q] <= 1'b1; end
+      end
+    end
+
+    // H-PT1 Domain 3: 256-bit per-pixel FSI lock table
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) fsi_lock_q <= '0;
+      else begin
+        if (fsi_acq_i && !fsi_lock_q[fsi_px_i]) fsi_lock_q[fsi_px_i] <= 1'b1;
+        if (fsi_rel_i)                          fsi_lock_q[fsi_px_i] <= 1'b0;
+      end
+    end
+
+    // H-PT1 Domain 4: SRAM read/write datapath
+    wire [31:0] d_rd = d_init_q[paddr]          ? depth_mem[paddr]          : clr_d_q;
+    wire [31:0] c_rd = c_init_q[mrt_sel][paddr] ? color_mem[mrt_sel][paddr] : clr_c_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin rdata_q <= 32'h0; rvalid_q <= 1'b0; end
+      else begin
+        rvalid_q <= px_valid_i && !px_we_i;
+        if (px_valid_i && !px_we_i) rdata_q <= px_is_depth_i ? d_rd : c_rd;
+      end
+    end
+    always_ff @(posedge clk_i) begin
+      if (dep_we) depth_mem[paddr] <= px_wdata_i;
     end
   end
 endmodule

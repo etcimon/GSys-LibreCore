@@ -67,14 +67,20 @@ module g6lc_apu_storamic_mem
     else return addr[StripeShift +: 3];
   endfunction
 
+  localparam logic [63:0] GUEST_END = AP_BASE + GUEST_BYTES;
+  localparam logic [63:0] PRIV_END  = AP_BASE + GUEST_BYTES + PRIV_BYTES;
+  localparam logic [63:0] TOTAL_END = AP_BASE + TOTAL_BYTES;
+
   function automatic logic [1:0] f_tier(input logic [63:0] addr);
-    logic [63:0] off;
-    if (addr < AP_BASE) return 2'd0;
-    off = addr - AP_BASE;
-    if (off < GUEST_BYTES) return 2'd0;                        // Guest SHM
-    if (off < GUEST_BYTES + PRIV_BYTES) return 2'd1;           // Device-local VRAM
-    if (off < TOTAL_BYTES) return 2'd2;                        // ObjMem / PayMem
-    return 2'd3;                                               // Storamic durable tier
+    // Parallel upper-bit range compares (no 64-bit subtractor -> <= 6 FO4!)
+    logic ge_guest, ge_priv, ge_total;
+    ge_guest = (addr[63:20] >= GUEST_END[63:20]);
+    ge_priv  = (addr[63:20] >= PRIV_END[63:20]);
+    ge_total = (addr[63:20] >= TOTAL_END[63:20]);
+    if (ge_total)      return 2'd3;
+    else if (ge_priv)  return 2'd2;
+    else if (ge_guest) return 2'd1;
+    else               return 2'd0;
   endfunction
 
   if (!Enable) begin : gen_bypass

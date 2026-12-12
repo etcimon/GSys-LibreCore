@@ -262,6 +262,11 @@ module g6lc_apu_virtio_mmio
     end
   end
 
+  // H-RL1: precomputed feature-acceptance flag (updated whenever driver_features_q
+  // changes; driver always writes DRIVER_FEATURES before STATUS_FEATURES_OK!)
+  logic features_ok_q;
+  wire  features_ok_cur = features_ok_q;
+
   always_comb begin
     status_next = status_q;
     invalid_status = 1'b0;
@@ -277,8 +282,7 @@ module g6lc_apu_virtio_mmio
            (status_q & VSTATUS_FEATURES_OK) == 0)) begin
         invalid_status = 1'b1;
         status_next = status_q;
-      end else if ((status_next & VSTATUS_FEATURES_OK) != 0 &&
-                   !apu_features_accepted(ApuCfg, driver_features_q))
+      end else if ((status_next & VSTATUS_FEATURES_OK) != 0 && !features_ok_cur)
         status_next &= ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK);
     end
   end
@@ -341,6 +345,7 @@ module g6lc_apu_virtio_mmio
       last_used_fence_q <= '0;
       last_used_len_q <= '0;
       fw_reset_pulse_o <= 1'b0;
+      features_ok_q <= 1'b0;
     end else begin
       fw_reset_pulse_o <= dev_reset;
       if (dev_reset) begin
@@ -356,6 +361,7 @@ module g6lc_apu_virtio_mmio
           queue_reset_pending_q <= '0;
           reset_pending_q <= 1'b0;
           status_q <= '0;
+          features_ok_q <= 1'b0;
           needs_reset_q <= 1'b0;
           driver_features_q <= '0;
           device_features_sel_q <= '0;
@@ -370,6 +376,8 @@ module g6lc_apu_virtio_mmio
           last_used_len_q <= '0;
         end
       end else begin
+        // H-RL1: keep precomputed feature-acceptance flag synchronized with driver_features_q
+        features_ok_q <= apu_features_accepted(ApuCfg, driver_features_q);
         if (req_write && !invalid_access) begin
           unique case (addr_i)
             AddrWidth'(VREG_DEVICE_FEAT_SEL): device_features_sel_q <= wdata_i;

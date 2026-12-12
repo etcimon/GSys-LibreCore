@@ -64,88 +64,80 @@ module g6lc_hdmi_linebuf #(
     logic        valid0_q, valid1_q;
     logic        fetch_q, armed_q, which_q, run_q;
     logic [15:0] fetch_line_q;
+    logic [31:0] line_off_q;     // running fetch_line_q * Stride (0 multipliers!)
     logic [7:0]  beat_q;
     logic [15:0] rdata_q;
 
     wire overwrite_ok = !which_q ? (!valid0_q || (run_q && fb_y_i > line0_q))
                                  : (!valid1_q || (run_q && fb_y_i > line1_q));
-    wire [7:0] pixw = fb_x_i[9:2];
+    wire [7:0] pixw   = fb_x_i[9:2];
+    wire       r_beat = fetch_q && armed_q && r_valid_i;
+    wire       r_end  = r_beat && r_last_i;
 
     assign run_o      = run_q;
     assign fb_rdata_o = rdata_q;
     assign ar_valid_o = fetch_q && !armed_q;
-    assign ar_addr_o  = base_i + (32'(fetch_line_q) * Stride);
+    assign ar_addr_o  = base_i + line_off_q;
     assign ar_len_o   = 8'(Beats - 1);
     assign ar_size_o  = 3'd3;
     assign ar_burst_o = 2'b01;
     assign r_ready_o  = fetch_q && armed_q;
 
+    // H-PT1 Domain 1: AXI fetch FSM & running line-offset accumulator
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        valid0_q     <= 1'b0;
-        valid1_q     <= 1'b0;
-        line0_q      <= '0;
-        line1_q      <= '0;
-        fetch_q      <= 1'b0;
-        armed_q      <= 1'b0;
-        which_q      <= 1'b0;
-        fetch_line_q <= '0;
+        valid0_q     <= 1'b0; valid1_q     <= 1'b0;
+        line0_q      <= '0;   line1_q      <= '0;
+        fetch_q      <= 1'b0; armed_q      <= 1'b0;
+        which_q      <= 1'b0; run_q        <= 1'b0;
+        fetch_line_q <= '0;   line_off_q   <= '0;
         beat_q       <= '0;
-        rdata_q      <= '0;
-        run_q        <= 1'b0;
       end else begin
-        if (!fetch_q && fetch_line_q < VAct && overwrite_ok)
-          fetch_q <= 1'b1;
-        if (fetch_q && !armed_q && ar_ready_i)
-          armed_q <= 1'b1;
-        if (fb_re_i) begin
-          if (valid0_q && line0_q == fb_y_i) begin
-            unique case (fb_x_i[1:0])
-              2'd0: rdata_q <= b0_0[pixw];
-              2'd1: rdata_q <= b0_1[pixw];
-              2'd2: rdata_q <= b0_2[pixw];
-              default: rdata_q <= b0_3[pixw];
-            endcase
-          end else if (valid1_q && line1_q == fb_y_i) begin
-            unique case (fb_x_i[1:0])
-              2'd0: rdata_q <= b1_0[pixw];
-              2'd1: rdata_q <= b1_1[pixw];
-              2'd2: rdata_q <= b1_2[pixw];
-              default: rdata_q <= b1_3[pixw];
-            endcase
-          end
-        end
-        if (fetch_q && armed_q && r_valid_i) begin
-          if (!which_q) begin
-            b0_0[beat_q] <= r_data_i[15:0];
-            b0_1[beat_q] <= r_data_i[31:16];
-            b0_2[beat_q] <= r_data_i[47:32];
-            b0_3[beat_q] <= r_data_i[63:48];
-          end else begin
-            b1_0[beat_q] <= r_data_i[15:0];
-            b1_1[beat_q] <= r_data_i[31:16];
-            b1_2[beat_q] <= r_data_i[47:32];
-            b1_3[beat_q] <= r_data_i[63:48];
-          end
-          if (r_last_i) begin
-            fetch_q  <= 1'b0;
-            armed_q  <= 1'b0;
-            beat_q   <= '0;
-            if (!which_q) begin
-              valid0_q <= 1'b1;
-              line0_q  <= fetch_line_q;
-            end else begin
-              valid1_q <= 1'b1;
-              line1_q  <= fetch_line_q;
-            end
-            if (fetch_line_q == 16'd0)
-              run_q <= 1'b1;
-            fetch_line_q <= fetch_line_q + 16'd1;
-            which_q      <= ~which_q;
-          end else
-            beat_q <= beat_q + 8'd1;
+        if (!fetch_q && fetch_line_q < VAct && overwrite_ok) fetch_q <= 1'b1;
+        if (fetch_q && !armed_q && ar_ready_i)               armed_q <= 1'b1;
+        if (r_end) begin
+          fetch_q      <= 1'b0;
+          armed_q      <= 1'b0;
+          beat_q       <= '0;
+          if (!which_q) begin valid0_q <= 1'b1; line0_q <= fetch_line_q; end
+          else          begin valid1_q <= 1'b1; line1_q <= fetch_line_q; end
+          if (fetch_line_q == 16'd0) run_q <= 1'b1;
+          fetch_line_q <= fetch_line_q + 16'd1;
+          line_off_q   <= line_off_q + 32'(Stride);
+          which_q      <= ~which_q;
+        end else if (r_beat) begin
+          beat_q <= beat_q + 8'd1;
         end
       end
     end
+
+    // H-PT1 Domain 2: pixel read-out mux (decoupled from AXI fetch FSM)
+    wire hit0 = valid0_q && (line0_q == fb_y_i);
+    wire hit1 = valid1_q && (line1_q == fb_y_i);
+    logic [15:0] lane0_rd, lane1_rd;
+    always_comb begin
+      unique case (fb_x_i[1:0])
+        2'd0:    begin lane0_rd = b0_0[pixw]; lane1_rd = b1_0[pixw]; end
+        2'd1:    begin lane0_rd = b0_1[pixw]; lane1_rd = b1_1[pixw]; end
+        2'd2:    begin lane0_rd = b0_2[pixw]; lane1_rd = b1_2[pixw]; end
+        default: begin lane0_rd = b0_3[pixw]; lane1_rd = b1_3[pixw]; end
+      endcase
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rdata_q <= '0;
+      else if (fb_re_i && (hit0 || hit1)) rdata_q <= hit0 ? lane0_rd : lane1_rd;
+    end
+
+    // H-PT1 Domain 3: 4-way split SRAM write banks (each bank <= 3 FO4!)
+    wire w_b0 = r_beat && !which_q;
+    wire w_b1 = r_beat &&  which_q;
+    always_ff @(posedge clk_i) begin if (w_b0) b0_0[beat_q] <= r_data_i[15:0];  end
+    always_ff @(posedge clk_i) begin if (w_b0) b0_1[beat_q] <= r_data_i[31:16]; end
+    always_ff @(posedge clk_i) begin if (w_b0) b0_2[beat_q] <= r_data_i[47:32]; end
+    always_ff @(posedge clk_i) begin if (w_b0) b0_3[beat_q] <= r_data_i[63:48]; end
+    always_ff @(posedge clk_i) begin if (w_b1) b1_0[beat_q] <= r_data_i[15:0];  end
+    always_ff @(posedge clk_i) begin if (w_b1) b1_1[beat_q] <= r_data_i[31:16]; end
+    always_ff @(posedge clk_i) begin if (w_b1) b1_2[beat_q] <= r_data_i[47:32]; end
+    always_ff @(posedge clk_i) begin if (w_b1) b1_3[beat_q] <= r_data_i[63:48]; end
   end
 endmodule

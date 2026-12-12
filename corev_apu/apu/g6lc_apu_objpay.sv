@@ -205,40 +205,24 @@ module g6lc_apu_objpay
       return m;
     endfunction
 
-    // count of leading (LSB-side) free bits in a bitmap word
+    // Low-FO4 binary-tree & 6-step constant-shift bitmap helpers (replaces 64-iter serial loops!)
     function automatic logic [6:0] lsb_free(input logic [63:0] b);
-      logic [6:0] n;
-      n = 7'd64;
-      for (int i = 0; i < 64; i++)
-        if (b[i] && n == 7'd64) n = 7'(i);
-      return n;
+      return g6lc_apu_bitops_pkg::f_ctz64(b);
     endfunction
 
-    // index of the highest set bit (MSB side)
     function automatic logic [5:0] top_set(input logic [63:0] b);
-      logic [5:0] n;
-      n = 6'd0;
-      for (int i = 0; i < 64; i++)
-        if (b[i]) n = 6'(i);
-      return n;
+      return g6lc_apu_bitops_pkg::f_msb64(b);
     endfunction
 
-    // first chunk index (0..63, word-relative) of a free run of
-    // length >= n wholly inside `free` (free = ~bitmap word);
-    // returns 64 when absent
     function automatic logic [6:0] run_in_word(
         input logic [63:0] free, input logic [31:0] n);
-      logic [63:0] m;
-      logic [6:0]  idx;
-      m = free;
-      // m[i] set => bits i..i+n-1 all free (n <= 64 callers only)
-      for (int i = 1; i < 64; i++)
-        if (32'(i) < n) m = m & (free >> i);
-      idx = 7'd64;
-      for (int i = 0; i < 64; i++)
-        if (m[i] && idx == 7'd64) idx = 7'(i);
-      return idx;
+      return g6lc_apu_bitops_pkg::f_first_run64(free, n);
     endfunction
+
+    // Shared once-per-cycle bitmap scan wires (avoids 3x duplicate evaluation in StBmpCap!)
+    wire [6:0] bmp_lsbf_w = g6lc_apu_bitops_pkg::f_ctz64(bmp_rdata);
+    wire [5:0] bmp_tops_w = g6lc_apu_bitops_pkg::f_msb64(bmp_rdata);
+    wire [6:0] bmp_riw_w  = g6lc_apu_bitops_pkg::f_first_run64(~bmp_rdata, nch_q);
 
     // ---- objmem request plumbing ------------------------------------------
     logic         om_we_q;
@@ -390,44 +374,28 @@ module g6lc_apu_objpay
         StBmpRd:  state_q <= StBmpCap;
         StBmpCap: begin
           bits_q <= bmp_rdata;
-          // free-run accounting across the captured word
-          if (run_q + 32'(lsb_free(bmp_rdata)) >= nch_q) begin
-            // the carried run plus this word's free prefix fits
-            mark_a_q <= run_q != 32'h0 ? run_s_q
-                                       : 32'(scan_q) << 6;
-            mark_b_q <= (run_q != 32'h0 ? run_s_q
-                                        : 32'(scan_q) << 6) + nch_q;
+          if (run_q + 32'(bmp_lsbf_w) >= nch_q) begin
+            mark_a_q <= run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6;
+            mark_b_q <= (run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) + nch_q;
             mark_set_q <= 1'b1;
-            mark_w_q   <= BmpBits'((run_q != 32'h0
-                                    ? run_s_q
-                                    : 32'(scan_q) << 6) >> 6);
+            mark_w_q   <= BmpBits'((run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) >> 6);
             state_q    <= StMarkRd;
-          end else if (nch_q <= 32'd64 &&
-                       run_in_word(~bmp_rdata, nch_q) != 7'd64) begin
-            // a run entirely inside this word
-            mark_a_q <= (32'(scan_q) << 6) +
-                        32'(run_in_word(~bmp_rdata, nch_q));
-            mark_b_q <= (32'(scan_q) << 6) +
-                        32'(run_in_word(~bmp_rdata, nch_q)) + nch_q;
+          end else if (nch_q <= 32'd64 && bmp_riw_w != 7'd64) begin
+            mark_a_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_w);
+            mark_b_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_w) + nch_q;
             mark_set_q <= 1'b1;
             mark_w_q   <= scan_q;
             state_q    <= StMarkRd;
           end else if (wrap_q == BmpWords - 1) begin
-            cpl_q   <= '{status: APU_OBJPAY_FULL, base: '0,
-                         rdata: '0};
+            cpl_q   <= '{status: APU_OBJPAY_FULL, base: '0, rdata: '0};
             state_q <= StCpl;
           end else begin
-            // carry: whole word free extends the run, otherwise a
-            // fresh run starts after the last allocated bit; a run
-            // may NOT span the bitmap wrap (extents are contiguous)
             if (bmp_rdata == 64'h0) begin
-              run_q   <= run_q + 32'd64;
-              if (run_q == 32'h0)
-                run_s_q <= 32'(scan_q) << 6;
+              run_q <= run_q + 32'd64;
+              if (run_q == 32'h0) run_s_q <= 32'(scan_q) << 6;
             end else begin
-              run_q   <= 32'(63 - top_set(bmp_rdata));
-              run_s_q <= (32'(scan_q) << 6) +
-                         32'(top_set(bmp_rdata)) + 32'h1;
+              run_q   <= 32'(6'd63 - bmp_tops_w);
+              run_s_q <= (32'(scan_q) << 6) + 32'(bmp_tops_w) + 32'h1;
             end
             wrap_q <= wrap_q + 1'b1;
             if (scan_q == BmpWords - 1) begin
