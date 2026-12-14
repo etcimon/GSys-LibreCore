@@ -655,6 +655,13 @@ module tb_g6lc_apu_vnpump
   localparam logic [31:0] SUBVQ64 [6] = '{
     32'h000000fb, 32'h00000000, 32'h00000400, 32'h00000000,
     32'h00000040, 32'h00000000};
+  // WAITVQ128 seq=0x80 / SUBVQ128 seq=0x80 — second park/drain round
+  // for the device-only semaphore wait (vq_seqno_q is already 0x40)
+  localparam logic [31:0] WAITVQ128 [4] = '{
+    32'h000000fc, 32'h00000000, 32'h00000080, 32'h00000000};
+  localparam logic [31:0] SUBVQ128 [6] = '{
+    32'h000000fb, 32'h00000000, 32'h00000400, 32'h00000000,
+    32'h00000080, 32'h00000000};
 
   logic [31:0] wq [$];
 
@@ -1207,10 +1214,24 @@ module tb_g6lc_apu_vnpump
     for (int i = 0; i < 6; i++) wq.push_back(SEMWAIT0[i]);
     xs_go(wq, 1'b0, "T23a2 wait on signaled rid0 sem");
 
-    // T23b: wait on a never-imported semaphore -> fault
+    // T23b: wait on a never-imported semaphore is NOT a fault — it is
+    // a device-only semaphore, which the device resolves as
+    // wait-for-idle over ALL live rings.  Kill the ctx4/ctx5 residue
+    // first: T20d left ring0 (ctx5, R0_BASE) live+FATAL and T22 left
+    // ring1 (ctx4, R1_BASE) live+parked with tail>head — both would
+    // gate semall forever.  T23e/f recreate fresh rings on the same
+    // windows, so nothing downstream depends on the old slots.
+    @(negedge clk);
+    ctx_kill_id = 8'd4; ctx_kill_v = 1'b1;
+    @(negedge clk);
+    ctx_kill_v = 1'b0;
+    ctx_kill_id = 8'd5; ctx_kill_v = 1'b1;
+    @(negedge clk);
+    ctx_kill_v = 1'b0;
+    repeat (32) @(posedge clk);
     wq = {};
     for (int i = 0; i < 6; i++) wq.push_back(SEMWAIT_UNK[i]);
-    xs_go(wq, 1'b1, "T23b wait unimported sem faults");
+    xs_go(wq, 1'b0, "T23b wait unimported sem = device-only idle");
 
     // T23c/d: import null semaphore / unmapped resourceId -> fault
     wq = {};
@@ -1311,10 +1332,74 @@ module tb_g6lc_apu_vnpump
       end
     end
 
+    // T23h: device-only semaphore wait parks while ANY ring holds
+    // unconsumed work, then resolves once all rings drain — same
+    // park/drain shape as T23f but with is_semall (no rid scope).
+    // ringA re-parks on vq seqno 0x80 (vq_seqno_q is 0x40 after T23f);
+    // ringB supplies SUBVQ128 to release it.
+    wq = {};
+    for (int i = 0; i < 4; i++) wq.push_back(WAITVQ128[i]);
+    ring_put(R0_BASE + 48, 16, wq, R0_BASE + 16, 32);
+    begin
+      automatic int g = -1;
+      automatic int unsigned t;
+      for (int i = 0; i < Rings; i++)
+        if (dut.gen_on.ring_q[i].live && dut.gen_on.ring_q[i].rid == 32'd100)
+          g = i;
+      cases++;
+      check(g >= 0, "T23h rid100 ring slot found");
+      t = 0;
+      while (g >= 0 && !dut.gen_on.ring_q[g].parked && t < TMO)
+        begin @(posedge clk); t++; end
+      cases++;
+      check(g >= 0 && t < TMO && dut.gen_on.ring_q[g].head == 32'd16 &&
+            dut.gen_on.ring_q[g].tail == 32'd32,
+            "T23h ringA parked with pending tail");
+      // issue the device-only wait asynchronously
+      for (int i = 0; i < 8; i++) gmem[GXW + i] = 32'h0;
+      for (int i = 0; i < 6; i++) gmem[GXW + 8 + i] = SEMWAIT_UNK[i];
+      xs_d[0] = '{addr: GXBUF, len: 32'd56, write: 1'b0, default: '0};
+      xs_d[1] = '0; xs_d[2] = '0; xs_d[3] = '0;
+      xs_n = 4'd1; xs_off = 32'd32;
+      xs_bytes = 32'd24; xs_ctx = 8'd4;
+      begin
+        automatic int unsigned s0 = xs_seen;
+        automatic int unsigned a0 = xs_acc;
+        @(negedge clk);
+        xs_v = 1'b1;
+        t = 0;
+        while (xs_acc == a0 && t < TMO) begin @(posedge clk); t++; end
+        check(t < TMO, "T23h wait stream accepted");
+        @(negedge clk);
+        xs_v = 1'b0;
+        // the wait must park while ringA holds unconsumed work
+        t = 0;
+        while (!(dut.gen_on.park_q[Rings].live &&
+                 dut.gen_on.park_q[Rings].is_semall) && t < TMO)
+          begin @(posedge clk); t++; end
+        cases++;
+        check(t < TMO, "T23h device-only wait parked on pending work");
+        // supply the vq seqno from ringB -> ringA drains -> wait resumes
+        wq = {};
+        for (int i = 0; i < 6; i++) wq.push_back(SUBVQ128[i]);
+        ring_put(R1_BASE + 48, 24, wq, R1_BASE + 16, 48);
+        t = 0;
+        while (xs_seen == s0 && t < TMO) begin @(posedge clk); t++; end
+        check(t < TMO, "T23h parked wait resolves after drain");
+        check(!xs_fault, "T23h wait stream clean");
+        wait_ap(R0_BASE, 32'd32, "T23h ringA fully drained");
+        check(!dut.gen_on.park_q[Rings].live, "T23h park slot released");
+        t = 0;
+        while (!xs_rdy && t < TMO) begin @(posedge clk); t++; end
+        check(t < TMO, "T23h pump back to idle");
+      end
+    end
+
     // T23g: a fatal ring on the bound resource fails the wait
+    // (head/tail are 32/32 after T23h's drain — append at byte 32)
     wq = {};
     for (int i = 0; i < 4; i++) wq.push_back(BADCMD[i]);
-    ring_put(R0_BASE + 48, 16, wq, R0_BASE + 16, 32);
+    ring_put(R0_BASE + 48, 32, wq, R0_BASE + 16, 48);
     begin
       automatic int unsigned t = 0;
       cases++;
@@ -1325,6 +1410,12 @@ module tb_g6lc_apu_vnpump
     wq = {};
     for (int i = 0; i < 6; i++) wq.push_back(SEMWAIT[i]);
     xs_go(wq, 1'b1, "T23g wait on fatal resource faults");
+
+    // T23i: the device-only wait has no rid scope — ringA's fatal
+    // state is visible to semall, so the unbound wait faults too
+    wq = {};
+    for (int i = 0; i < 6; i++) wq.push_back(SEMWAIT_UNK[i]);
+    xs_go(wq, 1'b1, "T23i device-only wait on fatal ring faults");
 
     // FP0 class counters (aggregate across cases; PerfClassEn=1 arm)
     $display("PERF vnpump busy=%0d decode=%0d exec=%0d poll=%0d park=%0d xfer=%0d ctl=%0d",

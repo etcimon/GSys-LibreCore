@@ -282,7 +282,8 @@ module g6lc_apu_vnpump
     typedef struct packed {
       logic        live;
       logic        is_vq;         // 1 = WaitVirtqueueSeqno
-      logic        is_sem;        // 1 = WaitSemaphoreResource
+      logic        is_sem;        // 1 = WaitSemaphoreResource (bound rid)
+      logic        is_semall;     // 1 = WaitSemaphoreResource (device-only)
       stream_t     st0;
       stream_t     st1;
       logic        depth;
@@ -347,6 +348,7 @@ module g6lc_apu_vnpump
     logic [63:0] t_hnd_q;
     wire [31:0] t_sem_rid_w = sem_rid_of(t_hnd_q);
     logic [Rings-1:0] sem_fat_v, sem_pend_v, tsem_fat_v, tsem_pend_v;
+    logic [Rings-1:0] semall_fat_v, semall_pend_v;
     for (genvar i = 0; i < Rings; i++) begin : g_sem_rdy
       wire hit  = ring_q[i].live && (ring_q[i].rid == park_q[Rings].srid);
       wire thit = ring_q[i].live && (ring_q[i].rid == t_sem_rid_w);
@@ -354,10 +356,16 @@ module g6lc_apu_vnpump
       assign sem_pend_v[i]  = hit  && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
       assign tsem_fat_v[i]  = thit && ring_q[i].fatal;
       assign tsem_pend_v[i] = thit && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
+      // device-only semaphore wait: no rid filter — any live ring's
+      // unconsumed submissions or fatal state gates the wait
+      assign semall_fat_v[i]  = ring_q[i].live && ring_q[i].fatal;
+      assign semall_pend_v[i] = ring_q[i].live && !ring_q[i].fatal &&
+                                (ring_q[i].tail > ring_q[i].head);
     end
     wire sem_rdy_w  = (park_q[Rings].live && park_q[Rings].is_sem)
                       ? (!(|sem_pend_v) || (|sem_fat_v)) : 1'b0;
     wire tsem_rdy_w = !(|tsem_pend_v) || (|tsem_fat_v);
+    wire semall_rdy_w = !(|semall_pend_v) || (|semall_fat_v);
 
     // H-PT2 parallel genvar park-resume eligibility + binary-tree f_ctz64 select (0 65-iter serial loop!)
     logic             park_take;
@@ -371,6 +379,8 @@ module g6lc_apu_vnpump
              ? (vq_seqno_q >= park_q[i].seqno)
              : park_q[i].is_sem
                ? ((i == Rings) && sem_rdy_w)
+             : park_q[i].is_semall
+               ? ((i == Rings) && semall_rdy_w)
                : (!ring_q[park_q[i].wring].live ||
                   64'({32'h0, ring_q[park_q[i].wring].head}) >= park_q[i].seqno));
     end
@@ -1611,6 +1621,7 @@ module g6lc_apu_vnpump
               park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
                                              : Rings] <=
                 '{live: 1'b1, is_vq: 1'b1, is_sem: 1'b0,
+                  is_semall: 1'b0,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q, wring: '0, srid: '0,
                   seqno: {tbuf[depth_q][3], tbuf[depth_q][2]}};
@@ -1638,6 +1649,7 @@ module g6lc_apu_vnpump
               park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
                                              : Rings] <=
                 '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b0,
+                  is_semall: 1'b0,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q,
                   wring: RIdxW'(ring_of(t_hnd_q, st_q[depth_q].ctx)),
@@ -1660,12 +1672,38 @@ module g6lc_apu_vnpump
           // wait lifts into park_q and re-runs on resume via StDecFire.
           StWaitSem: begin
             if (sem_of(t_hnd_q) < 0) begin
-              // never imported / stale token
-              state_q <= StFatal;
+              // never imported: a device-only semaphore carries no
+              // per-semaphore signal state to the device (submit
+              // signal/wait arrays are consumed host-side in venus —
+              // vkWaitSemaphores already resolves them as
+              // wait-for-idle).  Wait until every live ring drains;
+              // a fatal ring is device lost.  Reference:
+              // virglrenderer blocks in vkGetSemaphoreFdKHR on the
+              // renderer semaphore — equivalent ordering barrier.
+              if (!semall_rdy_w) begin
+                park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
+                                               : Rings] <=
+                  '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b0,
+                    is_semall: 1'b1,
+                    st0: st_q[0], st1: st_q[1],
+                    depth: depth_q, wring: '0,
+                    srid: '0, seqno: '0};
+                if (st_q[0].ring_stream)
+                  ring_q[st_q[0].ring].parked <= 1'b1;
+                st_q[0].live <= 1'b0;
+                st_q[1].live <= 1'b0;
+                depth_q <= 1'b0;
+                poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
+                state_q <= StPollFire;
+              end else if (|semall_fat_v)
+                state_q <= StFatal;
+              else
+                state_q <= StNext;
             end else if (!tsem_rdy_w) begin
               park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
                                              : Rings] <=
                 '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b1,
+                  is_semall: 1'b0,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q, wring: '0,
                   srid: sem_rid_of(t_hnd_q), seqno: '0};
