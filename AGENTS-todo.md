@@ -1,5 +1,30 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] APU leaf campaign status (2026-12-14): leaf-1
+  `apu-leaf-20261214T000210-84d77c3a66e8` finished — perf rc=124 at the
+  7200 s `APU_REGRESS_TIMEOUT` default (the 204 MB rast DepSet TU needs
+  ~106 CPU-min; launch env lacked `APU_REGRESS_TIMEOUT`, so leaf-3 must
+  set it e.g. 21600), vgtop fail = 154× CK_PAGES got=58 exp=42 (stale
+  oracle, FIXED `b8d9c5671`) + ue_cneg_badfmt_1 (FIXED `b46bd9ed3`),
+  vgsys/sys-venus "simulator PGO provisioning did not finish" (vgsys =
+  60 s `APU_SIM_TRAIN_TIMEOUT` default hit under load — leaf-2 env has
+  900; sys-venus = `VenusEn+NumCapsets=2 must be illegal` assert —
+  FIXED `4c4d8e925`, present in leaf-2), bridge-build + bridge-selftest
+  (2651 checks) PASS; sim-PGO receipts exist for bridge ×2 and vgtop
+  (126 profiles) proving instrument→train→profile-use(+LTO) fired on
+  real RTL. Leaf-2 `apu-leaf-20261214T024443-4b7c9531822c` @4c4d8e925
+  manually launched (push_tree rsync workaround): running perf stage on
+  the same rast TU, ~17 CPU-min in, deadline ~2 h — likely perf timeout
+  again but correctness stages still run. Vector oracle refresh:
+  `check_fresh.sh` equivalent regen applied as `b8d9c5671` (362 .exp /
+  360 .json / 1 .pay; EK_PAGES 42→58 in 172 sessions proven vs remote
+  RTL, EK_HEAD relocations benign, EK_REPLY drift confined to
+  ue_sm5_transport = post-0670901b7 modeled replies — validates on
+  current-master leaf only). Deferred-verification debts cleared same
+  day: tile_buf remote PASS, cts_runner CTS-ISOLATED PASS 1290/1290,
+  hdmi_display_top lint elaborated. Still owed: integer-dot-product +
+  CS2 trace/capture CTS cohorts, sim (not lint) for hdmi/tess/alu64,
+  fragmentShaderBarycentric (scoped, multi-session).
 - [ ] tracedb MC-run diagnosis (2026-12-13): finished-run deviations found —
   `hyp8-mcowrt7fix-wfix11`/`hyp8-mcowrt8-wfix11` die in OpenSBI
   `sbi_domain_root_add_memregion` on a malformed FDT region
