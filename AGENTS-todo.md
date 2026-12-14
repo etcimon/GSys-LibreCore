@@ -27142,11 +27142,22 @@ Retired incomplete/unrelated artifacts outside the `smt_legacy` / `fetch_B` trac
   payloads too (vn_GetSemaphoreFdKHR waits whenever payload is not
   IMPORTED_SYNC_FD), i.e. on semaphores that were never imported — our
   `StWaitSem` faults on `sem_of<0`. The device-side semaphore signal
-  state itself is not modeled at all. Remaining fix shape for (b):
-  decide the never-imported/device-semaphore wait semantics (track
-  device signal or treat per reference — virglrenderer keeps a
-  per-semaphore payload/signaled state); keep the blob-binding path
-  for nonzero rids (memory-resource payloads). Requires coordinated
+  state itself is not modeled at all. Reference semantics pinned
+  (virglrenderer `src/venus/vkr_queue.c`, master):
+  `vkr_dispatch_vkImportSemaphoreResource100000MESA` asserts
+  `!res_info->resourceId` and calls `ImportSemaphoreFdKHR` with
+  `fd=-1`+`VK_SEMAPHORE_IMPORT_TEMPORARY_BIT` — a signaled payload, no
+  blob lookup (matches the landed rid=0 fix);
+  `vkr_dispatch_vkWaitSemaphoreResource100000MESA` ignores resourceId
+  entirely and calls `vk->GetSemaphoreFdKHR(semaphore, SYNC_FD_BIT)` —
+  i.e. the wait is on the **semaphore's own signal state**, not on any
+  resource binding. Implementing (b) therefore needs per-semaphore
+  signal state plumbed through the submit/signal path (today every
+  `VkSubmitInfo` in `vn_golden` carries `waitSemaphoreCount=0`/
+  `signalSemaphoreCount=0` and no `vkSignalSemaphore`/`vkWaitSemaphores`
+  device command exists), then `StWaitSem` waits on that state for
+  unbound handles instead of faulting. Nonzero rids keep the
+  blob-binding path (memory-resource payloads). Requires coordinated
   vnfront/vnpump + vn_golden `t_cmd` + LinearExecution `sem_res` +
   directed vectors; verify against a real
   `vkImportSemaphoreFdKHR`/`vkGetSemaphoreFdKHR` CTS leaf before
