@@ -2676,6 +2676,27 @@ def emit_imgfmts(model):
         f.write('\n'.join(py) + '\n')
 
 
+_LIMITS_MEMBERS = None
+
+
+def limits_member_names():
+    """VkPhysicalDeviceLimits member names from the pinned vk.xml registry.
+
+    profile_words() emits ``lim.get(v.name, 0)`` for every struct member, so
+    a member absent from vn_device_profile.toml silently reports 0 to the
+    guest. The audit requires every member to be declared explicitly.
+    """
+    global _LIMITS_MEMBERS
+    if _LIMITS_MEMBERS is None:
+        reg = vkxml.VkRegistry.parse(
+            VN_DIR / 'xmls' / 'vk.xml',
+            [VN_DIR / 'xmls' / 'VK_EXT_command_serialization.xml',
+             VN_DIR / 'xmls' / 'VK_MESA_venus_protocol.xml'])
+        _LIMITS_MEMBERS = {v.name for v in
+                           reg.type_table['VkPhysicalDeviceLimits'].variables}
+    return _LIMITS_MEMBERS
+
+
 def audit_profile(profile):
     findings = []
     checked = 0
@@ -2706,6 +2727,38 @@ def audit_profile(profile):
     for name, minimum in minima.items():
         value = limits.get(name, 0)
         check('limits.' + name, value, f'>= {minimum}', type(value) is int and value >= minimum)
+    # Every VkPhysicalDeviceLimits member must be declared: profile_words()
+    # zero-defaults the undeclared ones, so absence is indistinguishable
+    # from an explicit 0 downstream.
+    members = limits_member_names()
+    declared = set(limits)
+    check('limits.declaredMembers', sorted(members - declared),
+          'every VkPhysicalDeviceLimits member declared',
+          members <= declared)
+    check('limits.unknownMembers', sorted(declared - members),
+          'no limit names outside VkPhysicalDeviceLimits',
+          declared <= members)
+    # Vulkan required-minimum floors that are not plain ">= int" checks.
+    mio = limits.get('minInterpolationOffset', 0)
+    check('limits.minInterpolationOffset', mio, '<= -0.5',
+          isinstance(mio, (int, float)) and mio <= -0.5)
+    mxio = limits.get('maxInterpolationOffset', 0)
+    check('limits.maxInterpolationOffset', mxio, '>= 0.5',
+          isinstance(mxio, (int, float)) and mxio >= 0.5)
+    spib = limits.get('subPixelInterpolationOffsetBits', 0)
+    check('limits.subPixelInterpolationOffsetBits', spib, '>= 4',
+          type(spib) is int and spib >= 4)
+    vpsb = limits.get('viewportSubPixelBits', 0)
+    check('limits.viewportSubPixelBits', vpsb, '>= 4',
+          type(vpsb) is int and vpsb >= 4)
+    dfsa = limits.get('maxFragmentDualSrcAttachments', 0)
+    check('limits.maxFragmentDualSrcAttachments', dfsa, '>= 1',
+          type(dfsa) is int and dfsa >= 1)
+    for name in ('optimalBufferCopyOffsetAlignment',
+                 'optimalBufferCopyRowPitchAlignment'):
+        value = limits.get(name, 0)
+        check('limits.' + name, value, 'power of two >= 1',
+              type(value) is int and value >= 1 and (value & (value - 1)) == 0)
     shape = limits.get('maxComputeWorkGroupSize', [])
     minimum_shape = [256, 256, 64] if minor >= 4 else [128, 128, 64]
     check('limits.maxComputeWorkGroupSize', shape, minimum_shape,

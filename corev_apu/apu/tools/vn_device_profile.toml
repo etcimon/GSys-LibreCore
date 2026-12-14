@@ -306,6 +306,20 @@ mipmapPrecisionBits = 8
 subTexelPrecisionBits = 8
 subPixelPrecisionBits = 8
 minMemoryMapAlignment = 4096
+# Vulkan 1.4 required-minimum completeness — every VkPhysicalDeviceLimits
+# member must be declared (gen_vn_tables.py --audit-profile enforces).
+# Interpolation/viewport fields carry the spec floors; dual-src, sample
+# locations and copy alignment match the declared feature set.
+maxFragmentDualSrcAttachments = 1
+viewportSubPixelBits = 8
+minInterpolationOffset = -0.5
+maxInterpolationOffset = 0.5
+subPixelInterpolationOffsetBits = 4
+strictLines = 0
+standardSampleLocations = 1
+sparseAddressSpaceSize = 0
+optimalBufferCopyOffsetAlignment = 16
+optimalBufferCopyRowPitchAlignment = 16
 
 [memory]
 # VkPhysicalDeviceMemoryProperties: two heaps (§12.3 C).
