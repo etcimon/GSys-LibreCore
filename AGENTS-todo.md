@@ -117,6 +117,30 @@
   51 TUs — epoch + tuning flags + assert-hoist + pow2 companion all
   stacking on one Mdir. (Remote `/opt/testharness/repo` tool copies
   were stale — predating pow2-i32; refreshed via direct push.)
+  **Sim-PGO machinery re-proven 2026-12-14 on the epoch-capable
+  toolchain:** `tb_g6lc_sim_pgo_probe` through the real
+  `apu-verilator.sh`→`apu_sim_pgo.py` path with
+  `APU_REAL_VERILATOR=…/f94a3eef…/pgo-69aec2d0…/bin/verilator`,
+  `VERILATOR_ROOT`=same, gcc-16.2.0-znver4 — cold provision
+  instrument(gcov)→generate→train(`PASS checks=1`)→**4 gcov
+  profiles**→profile-use(`-fprofile-use -flto=auto`)→receipt→publish
+  in ~45 s wall; published image re-run `PASS`; warm-cache re-entry
+  republished the identical receipt-validated image in **1.57 s**.
+  Request args carry auto-injected `--unroll-count 256
+  --unroll-stmts 131072 --stats`; `apu_vgsys_perf.lua` (sha
+  `709756ab…`) rides the request identity and the overlay prepare
+  degraded cleanly (`unsupported packed-tiled layout` → untuned,
+  by design for the 1-module probe). Repeat with explicit
+  `-fclock-skip-epoch` in argv: separate cache identity
+  `31471346…`, same 4-profile profile-use PASS — epoch flag
+  plumbing through the official wrapper confirmed (the policy does
+  not emit epoch for the probe top; real-model emission already
+  proven above). This is infrastructure evidence only — device-RTL
+  sim-PGO qualification still rides the apu-leaf top/bridge stages.
+  Stale remote driver files (`apu_sim_pgo.py`, `apu_vlt_policy.py`,
+  `apu_source_manifest.py`) refreshed to master hashes via
+  `Remote.push` base64 fallback (`sync` remains broken on this
+  Windows host).
 - [x] `mc-apu-Wl8hwi/routes-cZlYEjYx/windows`: recovered inherited
   SEL/CONCAT and dynamic-window contexts with identical native text.
 - [x] `mc-apu-Wl8hwi/align-Y0FI5OhW`: bounded aligned-payload DFG
