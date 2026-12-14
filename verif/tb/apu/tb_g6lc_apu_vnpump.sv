@@ -637,6 +637,16 @@ module tb_g6lc_apu_vnpump
     32'h000000f6, 32'h00000000, 32'h20001002, 32'h00004000,
     32'h00000001, 32'h00000000, 32'h3ba0a604, 32'h00000000,
     32'h00000000, 32'h00005000, 32'h00000000, 32'h000003e7};
+  // SEMIMP0: vkImportSemaphoreResourceMESA sem=0x5001 -> resourceId=0
+  //   (signaled sync-fd payload sentinel — no blob lookup); SEMWAIT0
+  //   waits on 0x5001 and must complete immediately (no rings on rid 0)
+  localparam logic [31:0] SEMIMP0 [12] = '{
+    32'h000000f6, 32'h00000000, 32'h20001002, 32'h00004000,
+    32'h00000001, 32'h00000000, 32'h3ba0a604, 32'h00000000,
+    32'h00000000, 32'h00005001, 32'h00000000, 32'h00000000};
+  localparam logic [31:0] SEMWAIT0 [6] = '{
+    32'h000000f5, 32'h00000000, 32'h20001002, 32'h00004000,
+    32'h00005001, 32'h00000000};
   // WAITVQ64 seq=0x40 / SUBVQ64 seq=0x40 — park ringA on an
   // unsubmitted vqueue seqno (its cached tail stays ahead of head
   // while parked), then supply it from ringB's stream
@@ -1177,6 +1187,25 @@ module tb_g6lc_apu_vnpump
       cases++;
       check(bound, "T23a sem_q bound 0x5000->rid100");
     end
+
+    // T23a2: resourceId=0 signaled sync-fd sentinel — binds with no
+    // ObjTab blob lookup and the wait completes immediately (no ring
+    // is ever created on resource 0, so there is no pending work)
+    wq = {};
+    for (int i = 0; i < 12; i++) wq.push_back(SEMIMP0[i]);
+    xs_go(wq, 1'b0, "T23a2 import sem->rid0 signaled");
+    begin
+      automatic bit bound = 1'b0;
+      for (int i = 0; i < 16; i++)
+        if (dut.gen_on.sem_q[i].valid &&
+            dut.gen_on.sem_q[i].handle == 64'h5001 &&
+            dut.gen_on.sem_q[i].rid == 32'd0) bound = 1'b1;
+      cases++;
+      check(bound, "T23a2 sem_q bound 0x5001->rid0");
+    end
+    wq = {};
+    for (int i = 0; i < 6; i++) wq.push_back(SEMWAIT0[i]);
+    xs_go(wq, 1'b0, "T23a2 wait on signaled rid0 sem");
 
     // T23b: wait on a never-imported semaphore -> fault
     wq = {};

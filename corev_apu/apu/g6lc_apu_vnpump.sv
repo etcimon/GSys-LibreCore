@@ -294,9 +294,11 @@ module g6lc_apu_vnpump
 
     // Imported external-semaphore bindings (vkImportSemaphoreResource-
     // MESA): semaphore handle -> the blob resourceId it was imported
-    // against.  Bounded; the ObjTab resolve already proved the resource
-    // is a live mapped blob, matching the native blob_of check.  A
-    // fresh import with no free slot faults (fail-closed).
+    // against.  Bounded; a nonzero rid's ObjTab resolve already proved
+    // the resource is a live mapped blob, matching the native blob_of
+    // check; rid 0 is the signaled sync-fd sentinel and binds with no
+    // resource at all.  A fresh import with no free slot faults
+    // (fail-closed).
     localparam int unsigned SEM_N = 16;
     typedef struct packed {
       logic        valid;
@@ -1361,7 +1363,16 @@ module g6lc_apu_vnpump
                 t_hnd_q <= {tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd2)],
                             tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd3)]};
                 t_rid_q <= tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd1)];
-                state_q <= StOtReq;
+                // resourceId 0 is the signaled sync-fd payload sentinel:
+                // Mesa vn_queue.c sends it unconditionally for
+                // IMPORTED_SYNC_FD and virglrenderer asserts
+                // resourceId==0 with no blob lookup (imports a signaled
+                // sync_fd -1 payload).  Bind directly through StOtDo's
+                // 0xF6 arm — it consumes only t_hnd_q/t_rid_q, never the
+                // ObjTab-resolved blob window — skipping the LOOKUP that
+                // would fault on an absent blob 0.
+                state_q <= (tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd1)]
+                            == 32'd0) ? StOtDo : StOtReq;
               end
               default: state_q <= StFatal;
             endcase
