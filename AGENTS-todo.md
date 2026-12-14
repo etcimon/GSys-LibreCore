@@ -20,7 +20,14 @@
   360 .json / 1 .pay; EK_PAGES 42→58 in 172 sessions proven vs remote
   RTL, EK_HEAD relocations benign, EK_REPLY drift confined to
   ue_sm5_transport = post-0670901b7 modeled replies — validates on
-  current-master leaf only). Deferred-verification debts cleared same
+  current-master leaf only). Leaf-3
+  `apu-leaf-20261214T033837-23b54432c655` launched @b146ad066 with
+  `--suite-timeout 21600` (perf gets 6 h vs leaf-1/2's 7200 s default
+  that killed the rast TU compile twice) via manual snapshot: cp -a of
+  leaf-2 source + **tar-gzip delta push** (6.1 MB for 1095 changed
+  files — replaces both the broken rsync push_tree AND the ~10 min
+  base64 loop; remote `tar -xzf -` through `_muxless_opts()` ssh).
+  sha256sum -c verified all 14447 files before launch. Deferred-verification debts cleared same
   day: tile_buf remote PASS, cts_runner CTS-ISOLATED PASS 1290/1290,
   hdmi_display_top lint elaborated. Still owed: integer-dot-product +
   CS2 trace/capture CTS cohorts, sim (not lint) for hdmi/tess/alu64,
