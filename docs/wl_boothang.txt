@@ -1,0 +1,67 @@
+
+## 2026-12-09 15:45 — FORENSIC REVERSAL: the faulting load read CORRECT memory
+
+### The evidence chain (trace_rvfi_hart_00.dasm, rng4trace)
+Victim-line access scan, 6000 instructions before the faulting load at
+L17412228 (pc 0xffffffff80a100b2, `ld a4,8(a0)` -> x14 <- mem 0xffffffff810436e8):
+
+    L17412135: 1 0xffffffff80134dfa (0x0141) mem 0xffffffff810436e8 0xffffffff81409380
+
+L17412135 is a STORE (no xN writeback; cf. loads which show `xN val mem`)
+writing **0xffffffff81409380** to the victim qword - the exact value the
+load then returned. It is the LAST write to that qword before the read
+(final victim-line access of any kind: L17412143, i.e. 85 instructions
+before the faulting load). Architecturally the load MUST return
+0xffffffff81409380, and it did. **The load data was correct.** The
+wrong-data-at-the-read hypothesis (and every baremetal repro targeting
+stale/wrong load data) is dead for this fault.
+
+### What this means
+- The load is innocent. The anomaly is that the qword HELD a list-pointer
+  generation value at iteration time at all: at rest the key field is a
+  small relative offset (static image: 0x00000000004fafd0; relative jump
+  label encoding). During the sort phase entries temporarily carry kernel
+  pointers. By the time jump_label_init iterates entries for patching,
+  keys must be final small offsets. This entry's final/restore write is
+  absent from the trace.
+- Two live explanations:
+  (a) a restore write that should have retired never executed - the sort
+      machinery's control flow was corrupted UPSTREAM (wrong data read
+      earlier in the sort's pointer chasing), i.e. the defect manifested
+      earlier and this is a downstream symptom;
+  (b) a restore write retired but was lost in memory ordering - still a
+      wrong-data defect, but in the STORE path, not the load path.
+  Discriminator: audit the trace for the sort phase's processing of THIS
+  entry - was a restore store to 0xffffffff810436e8 ever issued? (If yes,
+  memory ordering lost it -> store-path defect. If no, control-flow/data
+  corruption further upstream -> find the earliest divergence.)
+- The deterministic-3-boot replication says the corruption is not random
+  noise; it is layout-sensitive deterministic traversal of a defective
+  path.
+
+### Consequences for the campaign
+- All baremetal wrong-data-load repros (v2-v11) were aimed at the wrong
+  mechanism. Their clean passes are consistent with the reversal and are
+  NOT evidence about the true defect.
+- The correct repro shape must target whatever corrupted the sort's
+  upstream pointer arithmetic or lost the restore store. Unknown until
+  the upstream audit completes.
+- sqlite bulk findings stand as environmental evidence (huge mem_viol
+  pressure) but the categorical inference 'wild branches from wrong
+  loads' must be re-examined: wrong branch targets can equally arise from
+  wrong COMPUTATION upstream of branch-address generation.
+
+### Next steps (priority order)
+1. Trace-audit the sort phase: locate the processing of the victim entry
+   (search backward from L17412135 for the unlink/restore pattern; the
+   sort touches the line repeatedly - the window already shows 4-byte
+   granular writes across 436e0..436f8). Determine whether a restore
+   store to the key qword was ever issued.
+2. If restore absent: find the earliest point where the sort's data
+   deviates from the correct algorithm state - compare against a correct
+   reference execution model of jump_label sort on the same static input.
+   THAT is the crime scene.
+3. If restore present-but-invisible: the store-visibility/ordering path
+   is confirmed as the defect - proceed to the wbuffer/WT visibility
+   audit with certainty.
+4. Only then shape the baremetal repro.
