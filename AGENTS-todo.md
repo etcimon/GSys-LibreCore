@@ -27147,11 +27147,11 @@ Retired incomplete/unrelated artifacts outside the `smt_legacy` / `fetch_B` trac
   Committed in the APU/Venus lane checkpoint (see git log for the
   `APU/Venus: RTL vnpump semaphore-resource execution` commit); unit/
   synth leaf evidence only, zero capsets.
-- [ ] Semaphore-resource protocol fidelity gap vs reference renderer
-  (found 2026-12-14, L1 root-cause; case (a) fixed 2026-12-14, case
-  (b) still open): the committed
+- [x] Semaphore-resource protocol fidelity gap vs reference renderer
+  (found 2026-12-14, L1 root-cause; both cases fixed 2026-12-14): the
+  committed
   `vkImportSemaphoreResourceMESA`/`vkWaitSemaphoreResourceMESA` path
-  implements only the "imported resource binding" subset and diverges
+  implemented only the "imported resource binding" subset and diverged
   from stock Mesa+virglrenderer on the two cases that actually occur.
   (a) `vkImportSemaphoreResourceMESA`: Mesa `vn_queue.c` sends
   `resourceId=0` unconditionally for `VN_SYNC_TYPE_IMPORTED_SYNC_FD`
@@ -27183,17 +27183,31 @@ Retired incomplete/unrelated artifacts outside the `smt_legacy` / `fetch_B` trac
   `vkr_dispatch_vkWaitSemaphoreResource100000MESA` ignores resourceId
   entirely and calls `vk->GetSemaphoreFdKHR(semaphore, SYNC_FD_BIT)` —
   i.e. the wait is on the **semaphore's own signal state**, not on any
-  resource binding. Implementing (b) therefore needs per-semaphore
-  signal state plumbed through the submit/signal path (today every
-  `VkSubmitInfo` in `vn_golden` carries `waitSemaphoreCount=0`/
-  `signalSemaphoreCount=0` and no `vkSignalSemaphore`/`vkWaitSemaphores`
-  device command exists), then `StWaitSem` waits on that state for
-  unbound handles instead of faulting. Nonzero rids keep the
-  blob-binding path (memory-resource payloads). Requires coordinated
-  vnfront/vnpump + vn_golden `t_cmd` + LinearExecution `sem_res` +
-  directed vectors; verify against a real
-  `vkImportSemaphoreFdKHR`/`vkGetSemaphoreFdKHR` CTS leaf before
-  claiming the external-semaphore gate.
+  resource binding. **FIXED** with the device-accurate subset: no
+  per-semaphore signal state reaches the device at all (every
+  `VkSubmitInfo` carries `waitSemaphoreCount=0`/`signalSemaphoreCount=0`
+  — submit signal/wait arrays are consumed host-side in venus, and
+  `vkWaitSemaphores` already resolves as wait-for-idle), so an
+  unimported (`sem_of<0`) handle is a **device-only semaphore** whose
+  wait drains like `vkWaitSemaphores`: block while ANY live ring holds
+  unconsumed submissions (`tail>head`) or is fatal, complete when all
+  rings idle. `StWaitSem`'s unbound arm now parks in `park_q` with a
+  new `is_semall` kind (slot `Rings`, `semall_rdy_w` =
+  `!(|semall_pend_v) || (|semall_fat_v)` over ALL live rings — the
+  rid-scoped `sem_pend_v`/`tsem_pend_v` scans are unchanged for bound
+  waits); fatal-anywhere → `StFatal`. Mirrored in `vn_golden.t_cmd`
+  (rid `None` scans all rings) and `vn_native_execution._transport`
+  (rid `None` → `RingBlocked` on any pending/fatal ring). Bench:
+  T23b ctx-kills the ctx4/ctx5 residue rings then expects the
+  unimported wait to COMPLETE on an idle device; new T23h parks a
+  device-only wait on ringA's pending work (`is_semall` probe) and
+  resolves it via ringB's SUBVQ128 drain; T23i expects the
+  fatal-anywhere fault. Remote `tb_g6lc_apu_vnpump`
+  (verilator-v5.008-g6lc-clkskip): **PASS 110 cases / 331 checks**;
+  `test_vn_semaphore_resource.py` **18/18 PASS** (4 new device-only
+  cases). Residual: a real `vkImportSemaphoreFdKHR`/
+  `vkGetSemaphoreFdKHR` CTS leaf is still the gate for claiming the
+  external-semaphore path end-to-end.
 - [x] apu-leaf unit verdict collected
   (`apu-leaf-20261106T173600-891a56a947e1`, snapshot d0493ae878e8):
   INCOMPLETE — 12 leaves PASS including the changed modules
