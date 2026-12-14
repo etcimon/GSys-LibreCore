@@ -9239,13 +9239,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 im = b['img']
                 vkfmt = d2vk[im['fmt']]
                 if variant == 'badfmt' and i == first_img_i:
-                    # §12.3 5b: BC1_RGB_UNORM_BLOCK is outside the
-                    # format table -> vkCreateImage answers
-                    # FORMAT_NOT_SUPPORTED; the dead handle cascades
-                    # -> DEVICE_LOST at dispatch.  (D32_SFLOAT, then
-                    # D24_UNORM_S8_UINT filled this role until G2a and
-                    # the D24S8 stencil work made them real formats.)
-                    vkfmt = 131
+                    # §12.3 5b: R64_UINT is outside the format table ->
+                    # vkCreateImage answers FORMAT_NOT_SUPPORTED; the
+                    # dead handle cascades -> DEVICE_LOST at dispatch.
+                    # (D32_SFLOAT, then D24_UNORM_S8_UINT filled this
+                    # role until G2a and the D24S8 stencil work made
+                    # them real formats; BC1_RGB_UNORM_BLOCK held it
+                    # until the P3 BC codec LUT gave BC1 a device id.)
+                    vkfmt = 110
                 usage = (0x3 | (0x4 if b['kind'] in (1, 2) else 0)
                          | (0x8 if b['kind'] == 3 else 0))
                 imgs[i] = 0x5100_0000_1000 + i * 0x1000_0001

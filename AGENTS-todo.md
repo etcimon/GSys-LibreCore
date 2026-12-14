@@ -8539,7 +8539,14 @@ list/strip only, dynamic viewport/scissor only, indexed `gl_VertexIndex` unsuppo
       - `ue_cneg_badfmt_1`: the negative relied on `D24_UNORM_S8_UINT` being outside the
         format table, but the D24S8 stencil work made it real (VK 129 -> device 14), so
         creation correctly succeeds. Moved to `BC1_RGB_UNORM_BLOCK` (131, still 0xFF) and
-        regenerated.
+        regenerated. **Second migration (2026-12-14):** the P3 BC codec LUT
+        (`gen_vn_tables.py` `bc_map`) gave BC1 a real device id, so creation succeeded
+        again — remote sys-venus `ue_cneg_badfmt_1` FAILed with `CK_REPLY got=00000000
+        exp=fffffff5`. Moved to `R64_UINT` (VK 110, still 0xFF — no 64-bit-per-component
+        path exists or is planned) and regenerated; remote rerun PASS
+        cases=41 checks=1316. Lesson: this arm breaks every time a format table gains a
+        member — the durable fix is picking a format class the device can never represent
+        (64-bit components), not chasing the next unsupported entry.
       - `ue_cneg_spec_1`: the golden compute path refuses any `pSpecializationInfo`
         (`vn_golden` ~L4343), but the RTL implements COMPUTE-H1 specialization (vnfront
         `StPipeSp*`), so the empty spec info now creates a pipeline. Mirror the spec parse
