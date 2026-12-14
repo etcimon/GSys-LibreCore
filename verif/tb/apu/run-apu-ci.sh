@@ -40,7 +40,7 @@ case "$LEVEL" in quick) TIER=0;; standard) TIER=1;; full) TIER=2;;
 # `cts` is the isolated CTS-0..CTS-5 architectural suite (verif/apu): one
 # Verilator build covers 1,290 committed-vector cases — the highest coverage
 # density per build minute in the cohort.
-STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgctl shmod tile apmem priority}"
+STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgctl shmod tile apmem priority alu64}"
 FULL_SUITES="${APU_CI_FULL_SUITES:-objtab xfer vgpages vnpump rast vnfront shwave shcore vgtop vgsys sys-venus fwpre}"
 
 command -v python3 >/dev/null 2>&1 || { echo "BLOCKED: python3 missing" >&2; exit 3; }
