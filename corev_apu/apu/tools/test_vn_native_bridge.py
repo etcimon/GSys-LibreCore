@@ -70,6 +70,8 @@ class FrameTests(unittest.TestCase):
             FrameChannel(FragmentSocket(b'\1')).receive()
 
 
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'),
+                     'native bridge requires Unix-domain sockets')
 class NativeBridgeTests(unittest.TestCase):
     def setUp(self):
         cleanup_owner = getattr(self, 'cleanup_owner', self)
