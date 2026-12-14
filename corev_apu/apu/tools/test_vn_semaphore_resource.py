@@ -68,7 +68,27 @@ class PumpTransportTests(unittest.TestCase):
         self.assertFalse(fatal)
         self.assertEqual(self.tm.sem_res[0x111], 7)
 
-    def test_wait_without_import_is_fatal(self):
+    def test_wait_without_import_drained_is_clean(self):
+        # device-only semaphore: no imported binding — the wait is
+        # wait-for-idle over ALL rings; with none live it completes.
+        _cons, fatal = self._run(self._wait(0x111))
+        self.assertFalse(fatal)
+
+    def test_wait_without_import_blocks_on_any_pending_ring(self):
+        # device-only wait has no rid scope: pending work on ANY live
+        # ring (even an unrelated resource) blocks it.
+        self._ring(8, head=0, tail=8)
+        _cons, fatal = self._run(self._wait(0x111))
+        self.assertTrue(fatal)
+
+    def test_wait_without_import_completes_once_rings_drain(self):
+        self._ring(8, head=8, tail=8)
+        _cons, fatal = self._run(self._wait(0x111))
+        self.assertFalse(fatal)
+
+    def test_wait_without_import_on_fatal_ring_is_fatal(self):
+        self._ring(8, head=0, tail=0)
+        self.tm.rings[0]['fatal'] = True
         _cons, fatal = self._run(self._wait(0x111))
         self.assertTrue(fatal)
 
@@ -141,9 +161,23 @@ class LinearTransportTests(unittest.TestCase):
         result = self.execution.execute(1, self._wait(0x111))
         self.assertIsInstance(result, int)   # task reached 'done'
 
-    def test_wait_without_import_faults(self):
-        with self.assertRaises(StreamFault):
-            self.execution.execute(1, self._wait(0x111))
+    def test_wait_without_import_drained_completes(self):
+        # device-only semaphore: wait-for-idle over all rings; with
+        # none live the wait completes instead of faulting.
+        result = self.execution.execute(1, self._wait(0x111))
+        self.assertIsInstance(result, int)   # task reached 'done'
+
+    def test_wait_without_import_parks_on_pending_ring(self):
+        # any live ring's unconsumed submissions block the device-only
+        # wait regardless of its resource binding.
+        self.execution.execute(1, self.wire.create_ring(0x100, 8))
+        ring = self.execution.rings.rings[(1, 0x100)]
+        self.execution.rings.write32(ring, ring.tail_offset, 4)
+        result = self.execution.execute(1, self._wait(0x111))
+        self.assertNotIsInstance(result, int)  # parked 'waiting'
+        self.execution.rings.retire(ring)
+        result = self.execution.execute(1, self._wait(0x111))
+        self.assertIsInstance(result, int)
 
     def test_import_unmapped_resource_faults(self):
         self.blobs.create(77, 4096)          # exists but not mapped

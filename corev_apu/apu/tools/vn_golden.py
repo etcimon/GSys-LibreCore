@@ -7684,13 +7684,15 @@ class TransportModel(ApertureState):
         elif name == 'vkWaitSemaphoreResourceMESA':
             # 0:type 1:flags 2-3:device 4-5:semaphore
             rid = self.sem_res.get(u64(4))
-            if rid is None:
-                return True                # never imported / stale token
-            # pending work through the bound resource: any live ring
-            # created on this blob resource still holding unconsumed
-            # submissions ([head,tail) non-empty) or already fatal.
+            # rid None = device-only semaphore (never imported): the
+            # device has no per-semaphore signal state — submit
+            # signal/wait arrays are host-side in venus, matching the
+            # RTL's wait-for-idle (any live ring's pending submissions
+            # or fatal state blocks).  A bound rid (incl. the 0
+            # signaled sentinel, which matches no ring) keeps the
+            # resource-scoped drain check.
             for r in self.rings:
-                if r is None or r['rid'] != rid:
+                if r is None or (rid is not None and r['rid'] != rid):
                     continue
                 tail = self.ap[r['tail_base_w']] & 0xFFFFFFFF
                 if r['fatal'] or tail > r['head']:

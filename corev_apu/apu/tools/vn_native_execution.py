@@ -318,13 +318,14 @@ class LinearExecution:
         elif name == 'vkWaitSemaphoreResourceMESA':
             # 0:type 1:flags 2-3:device 4-5:semaphore
             rid = self.rings.sem_res.get(u64(4))
-            if rid is None:
-                raise StreamFault('semaphore resource was never imported')
-            # pending work through the bound resource: any live ring
-            # created on this blob resource still holding unconsumed
-            # submissions ([head,tail) non-empty) or already fatal.
+            # rid None = device-only semaphore (never imported): no
+            # per-semaphore signal state reaches the device — the wait
+            # drains like vkWaitSemaphores' wait-for-idle, so any live
+            # ring's pending submissions or fatal state blocks.  A
+            # bound rid (incl. the 0 signaled sentinel, which matches
+            # no ring) keeps the resource-scoped drain check.
             for ring in self.rings.rings.values():
-                if ring.mapping.resource != rid:
+                if rid is not None and ring.mapping.resource != rid:
                     continue
                 if (ring.fatal or
                         self.rings.read32(ring, ring.tail_offset) > ring.head):
