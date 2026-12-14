@@ -55,7 +55,9 @@ module g6lc_hdmi_scanout #(
     logic [31:0] pix_addr_q;     // running byte address (0 multipliers!)
     logic de_d, hs_d, vs_d;
     logic de_q, hs_q, vs_q;
-    logic [15:0] pix_q;
+    // public_flat_rd: tb_g6lc_hdmi_display_top reads the raw RGB565 pixel
+    // stream through the composed AXI->linebuf->scanout->TMDS path.
+    logic [15:0] pix_q /*verilator public_flat_rd*/;
 
     wire h_act = (h_q < HAct);
     wire v_act = (v_q < VAct);

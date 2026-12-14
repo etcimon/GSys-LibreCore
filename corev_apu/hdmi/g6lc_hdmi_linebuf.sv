@@ -60,19 +60,39 @@ module g6lc_hdmi_linebuf #(
     logic [15:0] b1_1 [0:LaneN-1];
     logic [15:0] b1_2 [0:LaneN-1];
     logic [15:0] b1_3 [0:LaneN-1];
-    logic [15:0] line0_q, line1_q;
     logic        valid0_q, valid1_q;
-    logic        fetch_q, armed_q, which_q, run_q;
-    logic [15:0] fetch_line_q;
-    logic [31:0] line_off_q;     // running fetch_line_q * Stride (0 multipliers!)
+    // Fetch policy is demand-driven in scan-position space. pos counts
+    // active scan lines monotonically (pos % VAct = line, pos / VAct =
+    // frame), so every frame's lines are refetched — required because the
+    // scanout revisits lines 0..VAct-1 each frame and the two banks can
+    // only hold the last two fetched. A bank is evictable once its pos
+    // falls behind the displayed pos; hits match pos equality, which also
+    // makes stale-frame content miss automatically.
+    logic [31:0] tag0_q, tag1_q;       // scan pos held by each bank
+    logic        fetch_q, armed_q, run_q, victim_q;
+    logic [31:0] scan_pos_q;           // pos of the line being scanned
+    logic [31:0] next_pos_q;           // next pos to fetch
+    logic [31:0] fetch_tag_q;          // pos of the armed/in-flight fetch
+    logic [15:0] prev_fby_q;
+    logic [31:0] line_off_q;           // (pos % VAct) * Stride
     logic [7:0]  beat_q;
     logic [15:0] rdata_q;
+    wire [7:0]  pixw   = fb_x_i[9:2];
+    wire        r_beat = fetch_q && armed_q && r_valid_i;
+    wire        r_end  = r_beat && r_last_i;
 
-    wire overwrite_ok = !which_q ? (!valid0_q || (run_q && fb_y_i > line0_q))
-                                 : (!valid1_q || (run_q && fb_y_i > line1_q));
-    wire [7:0] pixw   = fb_x_i[9:2];
-    wire       r_beat = fetch_q && armed_q && r_valid_i;
-    wire       r_end  = r_beat && r_last_i;
+    // A new scan line starts when fb_y_i enters the active region with a
+    // new value; blanking lines (fb_y_i >= VAct) do not advance pos.
+    wire new_scan_line = (fb_y_i < 16'(VAct)) && (fb_y_i != prev_fby_q);
+    // Fetch cursor target: never behind the next needed line. Before
+    // run_q the current pos itself still needs fetching (pos0), so the
+    // floor is scan_pos; afterwards it is scan_pos + 1.
+    wire [31:0] min_pos_w  = scan_pos_q + {31'h0, run_q};
+    wire [31:0] want_pos_w = (next_pos_q > min_pos_w) ? next_pos_q : min_pos_w;
+    // Bank evictable when invalid or its pos was already displayed.
+    wire evict0 = !valid0_q || (tag0_q < scan_pos_q);
+    wire evict1 = !valid1_q || (tag1_q < scan_pos_q);
+    wire fetch_start = !fetch_q && !armed_q && (evict0 || evict1);
 
     assign run_o      = run_q;
     assign fb_rdata_o = rdata_q;
@@ -83,28 +103,39 @@ module g6lc_hdmi_linebuf #(
     assign ar_burst_o = 2'b01;
     assign r_ready_o  = fetch_q && armed_q;
 
-    // H-PT1 Domain 1: AXI fetch FSM & running line-offset accumulator
+    // H-PT1 Domain 1: AXI fetch FSM & scan-position tracker
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         valid0_q     <= 1'b0; valid1_q     <= 1'b0;
-        line0_q      <= '0;   line1_q      <= '0;
+        tag0_q       <= '0;   tag1_q       <= '0;
         fetch_q      <= 1'b0; armed_q      <= 1'b0;
-        which_q      <= 1'b0; run_q        <= 1'b0;
-        fetch_line_q <= '0;   line_off_q   <= '0;
+        run_q        <= 1'b0; victim_q     <= 1'b0;
+        scan_pos_q   <= '0;   next_pos_q   <= '0;
+        fetch_tag_q  <= '0;
+        line_off_q   <= '0;   prev_fby_q   <= '0;
         beat_q       <= '0;
       end else begin
-        if (!fetch_q && fetch_line_q < VAct && overwrite_ok) fetch_q <= 1'b1;
-        if (fetch_q && !armed_q && ar_ready_i)               armed_q <= 1'b1;
+        prev_fby_q <= fb_y_i;
+        if (new_scan_line) scan_pos_q <= scan_pos_q + 32'd1;
+        if (fetch_start) begin
+          fetch_q     <= 1'b1;
+          fetch_tag_q <= want_pos_w;
+          line_off_q  <= 32'(want_pos_w % VAct) * 32'(Stride);
+          // Prefer an invalid bank, else the older (lower pos) tag; the
+          // evict* guards guarantee the pick is evictable.
+          victim_q    <= (!valid0_q)          ? 1'b0 :
+                         (!valid1_q)          ? 1'b1 :
+                         (tag0_q < tag1_q)    ? 1'b0 : 1'b1;
+        end
+        if (fetch_q && !armed_q && ar_ready_i) armed_q <= 1'b1;
         if (r_end) begin
-          fetch_q      <= 1'b0;
-          armed_q      <= 1'b0;
-          beat_q       <= '0;
-          if (!which_q) begin valid0_q <= 1'b1; line0_q <= fetch_line_q; end
-          else          begin valid1_q <= 1'b1; line1_q <= fetch_line_q; end
-          if (fetch_line_q == 16'd0) run_q <= 1'b1;
-          fetch_line_q <= fetch_line_q + 16'd1;
-          line_off_q   <= line_off_q + 32'(Stride);
-          which_q      <= ~which_q;
+          fetch_q <= 1'b0;
+          armed_q <= 1'b0;
+          beat_q  <= '0;
+          if (victim_q) begin valid1_q <= 1'b1; tag1_q <= fetch_tag_q; end
+          else          begin valid0_q <= 1'b1; tag0_q <= fetch_tag_q; end
+          if (fetch_tag_q == 32'd0) run_q <= 1'b1;
+          next_pos_q <= fetch_tag_q + 32'd1;
         end else if (r_beat) begin
           beat_q <= beat_q + 8'd1;
         end
@@ -112,8 +143,16 @@ module g6lc_hdmi_linebuf #(
     end
 
     // H-PT1 Domain 2: pixel read-out mux (decoupled from AXI fetch FSM)
-    wire hit0 = valid0_q && (line0_q == fb_y_i);
-    wire hit1 = valid1_q && (line1_q == fb_y_i);
+    // scan_pos_q trails fb_y_i by one cycle at each line boundary:
+    // new_scan_line is high during the first scan cycle of the new line
+    // while scan_pos_q still holds the previous line's pos. The position
+    // being scanned right now is therefore scan_pos_q + new_scan_line;
+    // matching tags on the raw scan_pos_q would return the previous
+    // line's first pixel for one cycle per line (and the previous
+    // frame's last line at frame wrap).
+    wire [31:0] cur_pos_w = scan_pos_q + {31'h0, new_scan_line};
+    wire hit0 = valid0_q && (tag0_q == cur_pos_w);
+    wire hit1 = valid1_q && (tag1_q == cur_pos_w);
     logic [15:0] lane0_rd, lane1_rd;
     always_comb begin
       unique case (fb_x_i[1:0])
@@ -129,8 +168,8 @@ module g6lc_hdmi_linebuf #(
     end
 
     // H-PT1 Domain 3: 4-way split SRAM write banks (each bank <= 3 FO4!)
-    wire w_b0 = r_beat && !which_q;
-    wire w_b1 = r_beat &&  which_q;
+    wire w_b0 = r_beat && !victim_q;
+    wire w_b1 = r_beat &&  victim_q;
     always_ff @(posedge clk_i) begin if (w_b0) b0_0[beat_q] <= r_data_i[15:0];  end
     always_ff @(posedge clk_i) begin if (w_b0) b0_1[beat_q] <= r_data_i[31:16]; end
     always_ff @(posedge clk_i) begin if (w_b0) b0_2[beat_q] <= r_data_i[47:32]; end
