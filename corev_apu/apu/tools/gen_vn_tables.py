@@ -2776,6 +2776,29 @@ def audit_profile(profile):
         period = limits.get('timestampPeriod', 0)
         check('limits.timestampPeriod', period, 'finite positive nanoseconds per tick',
               type(period) in (int, float) and 0 < period < float('inf'))
+    # A single vkAllocateMemory is backed by exactly one heap (type-0 eager
+    # in heap0, lazy type-1 ALLOC_HI in heap1), so the advertised maximum
+    # allocation must not exceed the larger heap span.
+    mem = profile.get('memory', {})
+    heaps = [int(mem.get(k, 0)) for k in ('heap0_size', 'heap1_size')]
+    heaps = [h for h in heaps if h > 0]
+    heap_max = max(heaps) if heaps else 0
+    m3sz = int(profile.get('maintenance3', {}).get('maxMemoryAllocationSize', 0))
+    check('maintenance3.maxMemoryAllocationSize', m3sz,
+          'power of two, <= max(heap0_size, heap1_size)',
+          m3sz >= 1 and (m3sz & (m3sz - 1)) == 0 and
+          heap_max > 0 and m3sz <= heap_max)
+    # Buffers and images are backed by a single heap-backed allocation
+    # (no sparse binding), so their advertised size caps share the bound.
+    vp = profile.get('properties', {})
+    mbuf = int(vp.get('maxBufferSize', 0))
+    check('properties.maxBufferSize', mbuf, '<= max(heap0_size, heap1_size)',
+          mbuf >= 1 and heap_max > 0 and mbuf <= heap_max)
+    ip = profile.get('image_format_props', {})
+    mres = int(ip.get('maxResourceSize', 0))
+    check('image_format_props.maxResourceSize', mres,
+          '<= max(heap0_size, heap1_size)',
+          mres >= 1 and heap_max > 0 and mres <= heap_max)
     image_only = {'SAMPLED_IMAGE', 'STORAGE_IMAGE', 'STORAGE_IMAGE_ATOMIC',
                   'COLOR_ATTACHMENT', 'COLOR_ATTACHMENT_BLEND', 'DEPTH_STENCIL_ATTACHMENT',
                   'BLIT_SRC', 'BLIT_DST', 'SAMPLED_IMAGE_FILTER_LINEAR', 'TRANSFER_SRC', 'TRANSFER_DST'}

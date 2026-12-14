@@ -553,7 +553,9 @@ maxMultiviewInstanceIndex = 0x07FFFFFF
 
 [properties]
 maxTimelineSemaphoreValueDifference = 0x7FFFFFFF
-maxBufferSize = 0x40000000
+# Largest VkBuffer must fit one heap-backed vkAllocateMemory (no sparse
+# binding advertised): heap1 guest window = 64 MiB.
+maxBufferSize = 0x4000000
 maxPushDescriptors = 32
 maxVertexAttribDivisor = 0xFFFFFFFF
 supportedDepthResolveModes = 1
@@ -564,16 +566,20 @@ maxDescriptorSetInlineUniformBlocks = 4
 maxInlineUniformTotalSize = 256
 
 [maintenance3]
-# VkPhysicalDeviceMaintenance3Properties — allocation bound is the SHM
-# aperture (APU_SHM_BYTES = 32 MiB); descriptor sets cap at 4096 per set.
+# VkPhysicalDeviceMaintenance3Properties — a single vkAllocateMemory is
+# backed by exactly one heap, so the bound is the larger heap span:
+# heap1 (guest-mappable, ALLOC_HI-backed lazy type-1) = 64 MiB >
+# heap0 (eager type-0 private arena) = 32 MiB.  APU_SHM_BYTES = 128 MiB
+# is the whole aperture; the managed window is heap0+heap1 = 96 MiB.
 maxPerSetDescriptors = 4096
-maxMemoryAllocationSize = 0x2000000
+maxMemoryAllocationSize = 0x4000000
 
 [image_format_props]
-# VkImageFormatProperties body for a supported 2D image.
+# VkImageFormatProperties body for a supported 2D image. maxResourceSize is
+# bounded by the largest heap-backed allocation (heap1 = 64 MiB).
 maxMipLevels = 14
 maxArrayLayers = 2048
-maxResourceSize = 0x2000000
+maxResourceSize = 0x4000000
 sampleCounts = 7
 
 [cap."vkAllocateMemory"]
