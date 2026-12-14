@@ -108,7 +108,15 @@
   TUs** and wrote `hyp8-packed-tiled/rules.mk` (90 lines) — Lua
   flag-selection + AST-overlay stacking proven through prepare(); the
   instrument→train→profile-use(+LTO) legs remain for the apu-leaf
-  top/bridge stages.
+  top/bridge stages. **Full-chain rerun 2026-12-14 (current tools,
+  `APU_DEV_POW2=1`):** manifest reports `clockSkip epoch
+  opportunistic` with parsed stats **262 scopes / 566 guarded calls /
+  35 groups / 664 cold invalidators**, `assertGuardHoists=1006`,
+  companion `apu_pow2.lua` **`pow2I32=160`** hits on the six
+  `fpnew_cast_multi` TUs, `vltFlags` including `-fclock-skip-epoch`,
+  51 TUs — epoch + tuning flags + assert-hoist + pow2 companion all
+  stacking on one Mdir. (Remote `/opt/testharness/repo` tool copies
+  were stale — predating pow2-i32; refreshed via direct push.)
 - [x] `mc-apu-Wl8hwi/routes-cZlYEjYx/windows`: recovered inherited
   SEL/CONCAT and dynamic-window contexts with identical native text.
 - [x] `mc-apu-Wl8hwi/align-Y0FI5OhW`: bounded aligned-payload DFG
