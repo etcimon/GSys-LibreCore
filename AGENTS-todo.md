@@ -27988,14 +27988,17 @@ and code reading; **no device/sim/CTS test execution** (static codegen, `py_comp
 - [x] **`gen_vn_tables.py` regen + `--audit-profile` → PASS 88/88, 0 findings.**
   Generated `g6lc_apu_vn_pkg.sv` now carries the `shaderSubgroupExtendedTypes`
   feature-chain entries and `APU_VN_DEV_EXT_COUNT = 3`.
-- [ ] **Deferred verification (owed):** model-oracle run of the six `sg_*_n`
-  vectors against RTL (`+only=` shwave cohort), then confirm the
-  `shaderSubgroupExtendedTypes` bit is honest end-to-end. `spirv_model` treats
-  SConvert/UConvert as identity and int-reduce as 32-bit register ops, so the
-  vectors are self-consistent by construction, but RTL match is unproven until
-  the cohort runs. Interpolation-offset limits (`min/maxInterpolationOffset`,
-  `fragmentShadingRate_primitiveFragmentSize`) remain undeclared pending
-  rasterizer-capability analysis — not assumed.
+- [x] **Deferred verification (done 2026-12-14):** model-oracle run of the
+  `sg_*_n` narrow vectors against RTL — remote `run-apu-shwave.sh`
+  `+only=` cohort on `verilator-v5.008-g6lc-clkskip` through the full
+  sim-PGO wrapper (`APU_SIM_PGO=1`, receipt `mode=profile-use`,
+  unroll 256/131072 auto-injected): **PASS cases=67 checks=1249
+  maxulp=0** covering all six reduce families plus the 14 narrow
+  permute families and `expect_assume`. `shaderSubgroupExtendedTypes`
+  is honest end-to-end. Interpolation-offset limits
+  (`min/maxInterpolationOffset`,
+  `fragmentShadingRate_primitiveFragmentSize`) remain undeclared
+  pending rasterizer-capability analysis — not assumed.
 
 #### Sampling-inference sweep — prefilter recalibrated, remaining mass = 6 large features
 
@@ -28072,14 +28075,14 @@ semantics**, not by assuming safety. Two commits:
   every `sg_*`); `spirv_scan` commit-scanner `fault=NONE` ×10; `py_compile` clean;
   vector count consistent 20/20/20 across `shader_vectors.py`, testbench
   `names[]`, and `corpus/*.spv`.
-- [ ] **Deferred verification (owed):** the whole 20-vector narrow `_n` cohort
-  still needs the `+only=` shwave run to prove RTL matches the new `sg_perm`
-  model lane-for-lane. The permute RTL (`g6lc_apu_shwave.sv:3192-3247`) was
-  already written for the 32-bit vectors; the narrow vectors exercise the same
-  `va_q`-opaque datapath, so the risk is confined to the *model's* lane-index
-  arithmetic — which is exactly what the cohort will check. `shaderSubgroupRotate`
+- [x] **Deferred verification (done 2026-12-14):** the whole 20-family
+  narrow `_n` cohort ran the `+only=` shwave cohort — remote
+  `run-apu-shwave.sh` on `verilator-v5.008-g6lc-clkskip` via sim-PGO
+  profile-use: **PASS cases=67 checks=1249 maxulp=0** — RTL matches the
+  `sg_perm` model lane-for-lane on OpTypeInt 8/16 Broadcast/BroadcastFirst/
+  Rotate/Shuffle/ShuffleXor/ShuffleUp/ShuffleDown. `shaderSubgroupRotate`
   is Vulkan-1.4 core (RotateKHR 4431); `shaderSubgroupExtendedTypes` is the
-  narrow-type gate — both now have breadth, pending e2e.
+  narrow-type gate — both now have breadth, e2e-proven.
 
 #### `shaderExpectAssume` opcode-swap bugfix + vector (2026-12-XX, `059de6ae1`)
 
@@ -28113,8 +28116,11 @@ the defect was latent — only new shaders would trip it.
   `out[1..3]=in[1..3]` passthrough. Corpus scan: only expect_assume uses
   5630/5631 → zero regression. Artifacts (`_1/_2/_3` + `_bad_0`) committed;
   oracle section model-folded (no lavapipe twin for the EXT opcodes).
-- [ ] **Deferred:** RTL match owed to `+only=` shwave cohort; `.out.bin` absent
-  by design (model-folded oracle — regenerate via lavapipe if a twin is wanted).
+- [x] **Deferred (done 2026-12-14):** RTL match proven — `expect_assume`
+  family ran in the same remote `+only=` shwave cohort (sim-PGO
+  profile-use on g6lc-clkskip): PASS within cases=67 checks=1249
+  maxulp=0. `.out.bin` absent by design (model-folded oracle —
+  regenerate via lavapipe if a twin is wanted).
 
 #### 8-FO4 `sv-timing` Structural Redesign Campaign & Low-FO4 Codegen (Venus-Only `corev_apu/apu/` + `corev_apu/hdmi/`) (2026-12-XX)
 
@@ -28175,7 +28181,10 @@ the defect was latent — only new shaders would trip it.
   `vertexPipelineStoresAndAtomics`, and extensions `VK_KHR_fragment_shading_rate`,
   `VK_EXT_fragment_shader_interlock`, `VK_EXT_conditional_rendering` + `ApuSkuCs2_4G` (`cs2_4g`).
 - [ ] **Deferred verification (owed):** Verilator lint/sim + CTS cohorts for `g6lc_apu_bc_dec`,
-  `g6lc_apu_tile_buf`, `g6lc_apu_tex_unit`, integer dot product, and CS2 trace/capture profiling.
+  `g6lc_apu_tex_unit`, integer dot product, and CS2 trace/capture profiling.
+  (`g6lc_apu_tile_buf` DONE 2026-12-14: remote `run-apu-tile.sh` on
+  `verilator-v5.008-g6lc-clkskip` — PASS reads=2048 resolves=512;
+  tile is in the `run-apu-ci.sh` standard cohort.)
 
 #### Scalability, FLOPs/Area Pareto, Storamic Memory Management, Subgroups/Quad/Reconvergence & Venus X11 Extensions (2026-12-XX)
 
