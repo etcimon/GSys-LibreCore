@@ -10,11 +10,13 @@ REPO = Path(r"E:\cva6")
 REMOTE_REPO = "/opt/testharness/repo"
 
 FILES = [
-    "corev_apu/apu/g6lc_apu_vnpump.sv",
-    "verif/tb/apu/tb_g6lc_apu_vnpump.sv",
-    "corev_apu/apu/tools/vn_golden.py",
-    "corev_apu/apu/tools/vn_native_execution.py",
-    "corev_apu/apu/tools/test_vn_semaphore_resource.py",
+    "corev_apu/hdmi/g6lc_hdmi_linebuf.sv",
+    "corev_apu/hdmi/g6lc_hdmi_scanout.sv",
+    "verif/tb/hdmi/tb_g6lc_hdmi_display_top.sv",
+    "verif/tb/hdmi/run-hdmi-display-top.sh",
+    "verif/tb/apu/tb_g6lc_apu_alu64.sv",
+    "verif/tb/apu/run-apu-alu64.sh",
+    "verif/tb/apu/run-apu-ci.sh",
 ]
 
 
@@ -24,6 +26,9 @@ def main():
         for rel in FILES:
             local = REPO / rel
             remote_path = f"{REMOTE_REPO}/{rel}"
+            # Remote.push truncates in place; remove first so a changed file
+            # cannot corrupt a hardlinked basis copy.
+            rem.run(f"rm -f {thp.shlex.quote(remote_path)}")
             rem.run(f"mkdir -p {thp.shlex.quote(str(Path(remote_path).parent))}")
             rem.push(local, remote_path)
         out = rem.run(

@@ -28326,12 +28326,29 @@ verified; device/sim/CTS execution explicitly deferred per user directive):
   `gen_vn_tables.py` **234 commands, 0 unfit**; `--audit-profile` **PASS 89/89 rules, 0 findings**;
   **241/241 opcodes** matched verbatim against `specs/SPIRV-Headers/.../spirv.core.grammar.json`;
   `py_compile` clean across all modified Python files.
-- [ ] **Deferred verification (owed):** RTL sim / CTS cohorts for
-  `g6lc_apu_alu64` (in `Flist.apu_venus` → elaborated by soc benches, but
-  uninstantiated — sim arrives with shaderFloat64/Int64 integration) and the
-  modified engines (`vgctl`, `cmdexec`, `rast`, `xfer`, `shmod`, `shwave`,
-  `vnfront` — all exercised by the soc benches).
-  (`g6lc_hdmi_display_top` DONE 2026-12-14: it is in NO flist, so a targeted
+- [x] **Deferred verification (sim legs landed 2026-12-14):**
+  `tb_g6lc_apu_alu64` (directed bench, `run-apu-alu64.sh`, added to
+  `run-apu-ci.sh` STANDARD_SUITES) — remote PASS **85 checks / 0 errors** on
+  `verilator-v5.008-g6lc-clkskip`: all 1-cycle comb ops (neg/abs-variant
+  opc127/add/sub/compares/logic/shifts incl. `b_i[5:0]` 64-wrap), iterative
+  `imul64` (opc132), and FP64 FMA (opc129/131/133 via fpnew). Bench drives
+  `valid_i` negedge-to-negedge so the single sampling posedge sees settled
+  inputs; results checked at negedge while `out_valid_o` is high.
+  `tb_g6lc_hdmi_display_top` (new composition bench, `run-hdmi-display-top.sh`)
+  — remote PASS **18 checks / 0 errors**: HdmiEn=0 twin quiet, simplefb
+  16bpp pixel-exact frame, virtio 565 base latch on `vs_rise`, RESOURCE_FLUSH
+  → `display_event_o` once, 32bpp BGRX line-0 pixels + `ar_len=255` bursts,
+  timing census (de=HAct*VAct, hs=96*VTotal, vs=2*HTotal, TMDS green
+  transitions). This bench exposed and now verifies the `g6lc_hdmi_linebuf`
+  fetch-FSM rework (demand-driven scan-position space: `scan_pos_q`/
+  `next_pos_q`/`fetch_tag_q` bank tags, evict on `tag < scan_pos_q`, hits on
+  pos equality incl. the `cur_pos_w = scan_pos_q + new_scan_line` one-cycle
+  boundary correction — every frame refetches lines 0..VAct-1). `run-hdmi-scanout.sh`
+  all PASS with the reworked linebuf (simplefb_model/scanout/linebuf/tmds/ser).
+  Still owed: CTS cohorts for the modified engines (`vgctl`, `cmdexec`,
+  `rast`, `xfer`, `shmod`, `shwave`, `vnfront` — exercised by the soc benches)
+  and integer-dot-product + CS2 trace/capture CTS cohorts.
+  (`g6lc_hdmi_display_top` elaboration note 2026-12-14: it is in NO flist, so a targeted
   `--lint-only --top-module g6lc_hdmi_display_top -GHdmiEn=1 -Wall` run on
   `verilator-v5.008-g6lc-clkskip` was the first elaboration — gen_on
   hierarchy elaborates, 84 warnings all cosmetic (58 UNUSEDPARAM pkg
