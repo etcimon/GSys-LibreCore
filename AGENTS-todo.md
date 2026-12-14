@@ -28187,11 +28187,15 @@ the defect was latent — only new shaders would trip it.
   `shaderClipDistance`/`shaderCullDistance` (8/8/8), `fillModeNonSolid`,
   `vertexPipelineStoresAndAtomics`, and extensions `VK_KHR_fragment_shading_rate`,
   `VK_EXT_fragment_shader_interlock`, `VK_EXT_conditional_rendering` + `ApuSkuCs2_4G` (`cs2_4g`).
-- [ ] **Deferred verification (owed):** Verilator lint/sim + CTS cohorts for `g6lc_apu_bc_dec`,
-  `g6lc_apu_tex_unit`, integer dot product, and CS2 trace/capture profiling.
-  (`g6lc_apu_tile_buf` DONE 2026-12-14: remote `run-apu-tile.sh` on
-  `verilator-v5.008-g6lc-clkskip` — PASS reads=2048 resolves=512;
-  tile is in the `run-apu-ci.sh` standard cohort.)
+- [ ] **Deferred verification (owed):** CTS cohorts for integer dot product and
+  CS2 trace/capture profiling.
+  (`g6lc_apu_bc_dec` + `g6lc_apu_tex_unit` DONE 2026-12-14: isolated CTS suite
+  `run-apu-cts.sh` on `verilator-v5.008-g6lc-clkskip` — **CTS-ISOLATED PASS
+  run=1290 match=1290 mismatch=0 live_rtl=379/379
+  digest=0xa1e3a3dc9264e3a2**; both are live instances in
+  `tb_g6lc_apu_cts_runner`. `g6lc_apu_tile_buf` DONE earlier same day:
+  `run-apu-tile.sh` PASS reads=2048 resolves=512; tile is in the
+  `run-apu-ci.sh` standard cohort.)
 
 #### Scalability, FLOPs/Area Pareto, Storamic Memory Management, Subgroups/Quad/Reconvergence & Venus X11 Extensions (2026-12-XX)
 
@@ -28226,8 +28230,14 @@ the defect was latent — only new shaders would trip it.
 - [x] **Static verification (no device tests):** `gen_sh_opcodes --check` 0 drifted; **245/245**
   opcodes matched verbatim against `specs/SPIRV-Headers`; `gen_vn_tables --audit-profile` **PASS
   89/89** across `fpga128m` (128 MiB), `x11_2g` (2 GiB), and `max16g` (16 GiB).
-- [ ] **Deferred verification (owed):** Verilator lint/sim for `g6lc_apu_shcluster`,
-  `g6lc_apu_storamic_mem`, and CTS subgroups/reconvergence/wsi/drm_format_modifiers cohorts.
+- [ ] **Deferred verification (owed):** CTS subgroups/reconvergence/wsi/
+  drm_format_modifiers cohorts; dedicated sim for `g6lc_apu_shcluster` /
+  `g6lc_apu_storamic_mem` (both are in `Flist.apu_soc` so every soc bench
+  elaborates them, but nothing instantiates them yet — sim coverage arrives
+  with the multi-core/storamic integration, not a standalone bench).
+  (`g6lc_apu_shcluster`, `g6lc_apu_storamic_mem` lint/elab DONE 2026-12-14:
+  they ride `Flist.apu_venus` inside `Flist.apu_soc`, verilated by every
+  vgsys/sys-venus bench on the remote leaf toolchain.)
 
 #### Full Vulkan 1.4 + Display/GLES Separation Pass & SPIR-V Reference Infra (2026-12-XX)
 
@@ -28284,9 +28294,19 @@ verified; device/sim/CTS execution explicitly deferred per user directive):
   `gen_vn_tables.py` **234 commands, 0 unfit**; `--audit-profile` **PASS 89/89 rules, 0 findings**;
   **241/241 opcodes** matched verbatim against `specs/SPIRV-Headers/.../spirv.core.grammar.json`;
   `py_compile` clean across all modified Python files.
-- [ ] **Deferred verification (owed):** Verilator lint/elaboration + RTL sim / CTS cohorts for
-  all newly added modules (`g6lc_hdmi_display_top`, `g6lc_apu_tess_unit`, `g6lc_apu_alu64`)
-  and modified engines (`vgctl`, `cmdexec`, `rast`, `xfer`, `shmod`, `shwave`, `vnfront`).
+- [ ] **Deferred verification (owed):** RTL sim / CTS cohorts for
+  `g6lc_apu_alu64` (in `Flist.apu_venus` → elaborated by soc benches, but
+  uninstantiated — sim arrives with shaderFloat64/Int64 integration) and the
+  modified engines (`vgctl`, `cmdexec`, `rast`, `xfer`, `shmod`, `shwave`,
+  `vnfront` — all exercised by the soc benches).
+  (`g6lc_hdmi_display_top` DONE 2026-12-14: it is in NO flist, so a targeted
+  `--lint-only --top-module g6lc_hdmi_display_top -GHdmiEn=1 -Wall` run on
+  `verilator-v5.008-g6lc-clkskip` was the first elaboration — gen_on
+  hierarchy elaborates, 84 warnings all cosmetic (58 UNUSEDPARAM pkg
+  localparams, 12 UNUSEDSIGNAL pipe bits, 14 benign WIDTHTRUNC/EXPAND on
+  constants/one-bit accumulators — same classes the benches suppress).
+  `g6lc_apu_tess_unit` DONE 2026-12-14: live instance in
+  `tb_g6lc_apu_cts_runner`, CTS-ISOLATED PASS run=1290 live_rtl=379/379.)
 
 #### `fragmentShaderBarycentric` — the one missing mandatory Vulkan 1.4 feature (scoped, NOT started)
 
