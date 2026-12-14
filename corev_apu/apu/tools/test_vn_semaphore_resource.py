@@ -102,6 +102,16 @@ class PumpTransportTests(unittest.TestCase):
         _cons, fatal = self._run(self._import(0x111, 7), self._wait(0x111))
         self.assertFalse(fatal)
 
+    def test_import_zero_resource_is_signaled_sentinel(self):
+        # resourceId 0 needs no blob: it is the signaled sync-fd payload
+        # sentinel (virglrenderer asserts resourceId==0).  The import
+        # binds and the wait completes immediately — no ring is ever
+        # created on resource 0, so there is no pending work to drain.
+        self._ring(8, head=0, tail=16)   # pending work on an unrelated rid
+        _cons, fatal = self._run(self._import(0x111, 0), self._wait(0x111))
+        self.assertFalse(fatal)
+        self.assertEqual(self.tm.sem_res[0x111], 0)
+
 
 class LinearTransportTests(unittest.TestCase):
     """LinearExecution._transport path (native ring scheduler)."""
@@ -155,6 +165,14 @@ class LinearTransportTests(unittest.TestCase):
         # drain the ring, then the wait completes
         self.execution.rings.retire(ring)
         self.execution.execute(1, self._wait(0x111))
+
+    def test_import_zero_resource_is_signaled_sentinel(self):
+        # resourceId 0 is the signaled sync-fd payload sentinel: no blob
+        # mapping is required and the wait completes immediately.
+        self.execution.execute(1, self._import(0x111, 0))
+        self.assertEqual(self.execution.rings.sem_res[0x111], 0)
+        result = self.execution.execute(1, self._wait(0x111))
+        self.assertIsInstance(result, int)   # task reached 'done'
 
 
 if __name__ == '__main__':

@@ -305,11 +305,15 @@ class LinearExecution:
             sem, rid = u64(len(words) - 3), words[-1]
             if sem == 0:
                 raise StreamFault('null semaphore resource import')
-            try:
-                self.blobs.mapping(rid)
-            except (KeyError, ValueError) as error:
-                raise StreamFault(
-                    'semaphore resource is absent or unmapped') from error
+            # resourceId 0 is the signaled sync-fd payload sentinel
+            # (virglrenderer asserts resourceId==0, no blob lookup); a
+            # nonzero rid must resolve to a live mapped blob.
+            if rid != 0:
+                try:
+                    self.blobs.mapping(rid)
+                except (KeyError, ValueError) as error:
+                    raise StreamFault(
+                        'semaphore resource is absent or unmapped') from error
             self.rings.sem_res[sem] = rid
         elif name == 'vkWaitSemaphoreResourceMESA':
             # 0:type 1:flags 2-3:device 4-5:semaphore

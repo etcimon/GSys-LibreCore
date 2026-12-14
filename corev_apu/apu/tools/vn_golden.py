@@ -7675,7 +7675,10 @@ class TransportModel(ApertureState):
             # members — semaphore u64 and resourceId u32 always close
             # the command (they follow the chain in wire order).
             sem, rid = u64(len(w) - 3), w[-1]
-            if sem == 0 or self.blob_of(rid) is None:
+            # resourceId 0 is the signaled sync-fd payload sentinel
+            # (virglrenderer asserts resourceId==0, no blob lookup); a
+            # nonzero rid must resolve to a live mapped blob.
+            if sem == 0 or (rid != 0 and self.blob_of(rid) is None):
                 return True
             self.sem_res[sem] = rid
         elif name == 'vkWaitSemaphoreResourceMESA':
