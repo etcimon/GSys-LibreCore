@@ -19,6 +19,7 @@ Reports
   buckets  [-r TAG ...]     event_analysis counts by bucket and evidence
   primary  [-r TAG ...]     grouped primary-candidate events from event_analysis
   threads  [-r TAG]         per core / hart: retired, IPC, gap, events
+  retirecheck -r TAG        paired heartbeat vs census counts by core and hart
   uart     -r TAG           boot phases: cycle, kernel time, text
   profile  -r TAG [-b N]    where the sampled PCs are (region x privilege)
   diff     A B              error types of two runs over their common cycles
@@ -272,10 +273,35 @@ class Q:
                     'SELECT core, hart, retired, ipc, last_cycle, max_gap, wfi FROM thread WHERE run_id=? '
                     'ORDER BY core IS NULL, core, hart', (rid,)):
                 ev = self.db.execute(
-                    "SELECT COUNT(*) FROM event WHERE run_id=? AND class NOT IN ('verdict','tlb','wbuf') AND "
-                    + ('core=?' if hart is None else 'hart=?'), (rid, core if hart is None else hart)).fetchone()[0]
+                    "SELECT COUNT(*) FROM event WHERE run_id=? AND class NOT IN ('verdict','tlb','wbuf') "
+                    "AND core IS ? AND hart IS ?", (rid, core, hart)).fetchone()[0]
                 rows.append([self.name(rid), core, hart, ret, ipc, lc, gap, wfi, ev])
         return table(rows, ['run', 'core', 'hart', 'retired', 'ipc', 'last_cycle', 'max_gap', 'wfi', 'events'])
+
+    def retirecheck(self, a):
+        # Both probes count from local reset; never pair by nearest cycle or
+        # compare different cores across the secondary boot-hold offset.
+        rows = []
+        for rid in self.run_ids(a.run):
+            pairs = self.db.execute("""
+                WITH paired AS (
+                    SELECT e.core, e.hart, e.cycle,
+                           json_extract(e.detail, '$.retired') - c.ret AS delta
+                    FROM event e JOIN census c
+                      ON c.run_id=e.run_id AND c.cycle=e.cycle AND c.hart=e.hart
+                     AND c.kind='periodic.core' || e.core
+                    WHERE e.run_id=? AND e.class='progress' AND e.etype='progress.cycprog'
+                )
+                SELECT core, hart, count(delta), sum(delta != 0),
+                       min(CASE WHEN delta != 0 THEN cycle END), min(delta), max(delta)
+                FROM paired GROUP BY core, hart
+            """, (rid,))
+            by_thread = {(c, h): stats for c, h, *stats in pairs}
+            for core, hart in self.db.execute(
+                    'SELECT core,hart FROM thread WHERE run_id=? ORDER BY core,hart', (rid,)):
+                stats = by_thread.get((core, hart), [0, None, None, None, None])
+                rows.append([self.name(rid), core, hart, *stats])
+        return table(rows, ['run', 'core', 'hart', 'pairs', 'mismatch', 'first_cycle', 'min_delta', 'max_delta'])
 
     def uart(self, a):
         rid = self.run_ids(a.run)[0]

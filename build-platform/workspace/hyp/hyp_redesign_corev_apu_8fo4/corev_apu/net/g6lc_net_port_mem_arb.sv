@@ -169,6 +169,7 @@ module g6lc_net_port_mem_arb #(
   // breaking the cross-module ready/valid combinational loop. PIPE_EN is a
   // localparam so the analyzer folds the dead side of every select.
   localparam bit PIPE_EN = OutPipeEn;
+  logic        pipe_ready;
   logic        op_v_q, op_w_q;
   logic [63:0] op_addr_q, op_wdata_q;
   logic [2:0]  op_len_q;

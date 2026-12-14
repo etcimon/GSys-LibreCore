@@ -504,30 +504,34 @@ module g6lc_storamic_checkpoint_media #(
     end
   end
 
-  // Domain 2: context & generation registers (including A134 best_next_gen_q)
+  // Domain 2: context & generation registers (H-PT1/H-PT4 split)
+  wire [63:0] rec_gen_plus1_w = record_q.generation + 64'd1;
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctx
     if (!rst_ni) begin
       context_module_q     <= '0;
       context_map_q        <= 32'h0;
       context_reset_q      <= 32'h0;
       foreign_generation_q <= 64'h0;
-      best_next_gen_q      <= 64'd1;
     end else begin
       if (ev_rec_start) begin
         context_module_q     <= module_id_i;
         context_map_q        <= mapping_generation_i;
         context_reset_q      <= reset_generation_i;
         foreign_generation_q <= 64'h0;
-        best_next_gen_q      <= 64'd1;
       end else begin
         if (ev_chk_for && rec_gt_for_w)
           foreign_generation_q <= record_q.generation;
         if (ev_idle_pub)
           context_reset_q <= reset_generation_i;
-        if (ev_vfy_best || ev_pub_commit)
-          best_next_gen_q <= record_q.generation + 64'd1;
       end
     end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_best_gen
+    if (!rst_ni)            best_next_gen_q <= 64'd1;
+    else if (ev_rec_start)  best_next_gen_q <= 64'd1;
+    else if (ev_vfy_best || ev_pub_commit)
+                            best_next_gen_q <= rec_gen_plus1_w;
   end
 
   // Domain 3: heavy 512-bit record_q & best_q structs (isolated from abort/CRC)

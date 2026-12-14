@@ -8,7 +8,7 @@
 // flag echo/pulse.  The session-level tape covers the ring paths;
 // this TB exercises the request/response edge cases directly.
 
-module tb_g6lc_apu_vgctl;
+module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0);
   import g6lc_apu_vn_pkg::*;
   import g6lc_apu_vg_pkg::*;
   import g6lc_apu_objtab_pkg::*;
@@ -61,7 +61,7 @@ module tb_g6lc_apu_vgctl;
     ck_count++; ck_seen <= ck_id;
   end
 
-  g6lc_apu_vgctl #(.Enable(1'b1)) i_dut (
+  g6lc_apu_vgctl #(.Enable(1'b1), .NumScanouts(NumScanouts)) i_dut (
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .chain_valid_i(ch_v), .chain_ready_o(ch_r),
     .chain_n_i(ch_n), .chain_desc_i(ch_d),
@@ -485,6 +485,24 @@ module tb_g6lc_apu_vgctl;
     check(resp(6) == APU_VN_CAPSET[0], "capset[0] wire fmt");
     check(resp(6 + 39) == APU_VN_CAPSET[39], "capset[39]");
     check(used_len == 32 + 24 + 160, "capset used_len");
+
+    // Reuse the capset response buffer. Unused modes must not leak previous
+    // reply words, and the device must not write beyond the 16 mode slots.
+    for (int i = 0; i <= 102; i++) gmem[32'(GRESP >> 2) + i] = 32'hdeadbeef;
+    wr(0, APU_VG_GET_DISPLAY_INFO);
+    run_chain(6, 103 * 4);
+    exp_resp(APU_VG_RESP_DISPLAY_INFO);
+    check(used_len == (6 + 102) * 4, "display-info used_len");
+    for (int i = 6; i < 102; i++) begin
+      automatic logic [31:0] expected = 0;
+      if (NumScanouts != 0) begin
+        if (i == 8) expected = 640;
+        if (i == 9) expected = 480;
+        if (i == 10) expected = 1;
+      end
+      check(resp(i) === expected, $sformatf("display-info word %0d", i));
+    end
+    check(resp(102) === 32'hdeadbeef, "display-info response overrun");
 
     // ---- A3: CTX_CREATE ctx=4 context_init=4 ------------------------------
     wr(0, 32'h0200); wr(4, 4);

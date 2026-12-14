@@ -11,8 +11,12 @@
 // Author: Florian Zaruba, ETH Zurich
 // Date: 28/09/2018
 // Description: Mock replacement for UART in testbench (not synthesizable!)
+// Modified 2026 Etienne Cimon: opt-in Hyp8 snapshot console.
 
 module mock_uart (
+`ifdef G6LC_SIM_SNAPSHOT
+    output logic          rx_irq_o,
+`endif
     input  logic          clk_i,
     input  logic          rst_ni,
     input  logic          penable_i,
@@ -53,8 +57,55 @@ module mock_uart (
     assign pready_o = 1'b1;
     assign pslverr_o = 1'b0;
 
+`ifdef G6LC_SIM_SNAPSHOT
+    //pragma translate_off
+    import "DPI-C" function int g6lc_console_read();
+    import "DPI-C" function void g6lc_console_write(input byte ch);
+    logic [7:0] poll_q, rx_q;
+    logic rx_valid_q, thre_pending_q;
+    wire rx_pending = rx_valid_q && ier[0];
+    assign rx_irq_o = rx_pending || (thre_pending_q && ier[1]);
+    // Empty transmitter: signal once on enable and after each THR write.
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) thre_pending_q <= 1'b0;
+        else if (psel_i && penable_i) begin
+            if (pwrite_i && !lcr[7] && paddr_i[4:2] == 1 && !ier[1])
+                thre_pending_q <= pwdata_i[1];
+            if (pwrite_i && !lcr[7] && paddr_i[4:2] == 0)
+                thre_pending_q <= 1'b1;
+            if (!pwrite_i && paddr_i[4:2] == 2 && !rx_pending)
+                thre_pending_q <= 1'b0;
+        end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            poll_q <= '0;
+            rx_valid_q <= 1'b0;
+            rx_q <= '0;
+        end else if (rx_valid_q) begin
+            if (psel_i && penable_i &&
+                ((!pwrite_i && !lcr[7] && paddr_i[4:2] == 0) ||
+                 (pwrite_i && paddr_i[4:2] == 2 && pwdata_i[1])))
+                rx_valid_q <= 1'b0;
+        end else begin
+            poll_q <= poll_q + 1'b1;
+            if (&poll_q) begin
+                int ch;
+                ch = g6lc_console_read();
+                rx_valid_q <= ch >= 0;
+                rx_q <= ch[7:0];
+            end
+        end
+    end
+    //pragma translate_on
+`endif
+
     function void uart_tx(byte ch);
+`ifdef G6LC_SIM_SNAPSHOT
+        g6lc_console_write(ch);
+`else
         $write("%c", ch);
+`endif
     endfunction : uart_tx
 
 /* verilator lint_off WIDTHTRUNC */
@@ -104,6 +155,9 @@ module mock_uart (
             case ((paddr_i >> 'h2) & 'h7)
                 THR: begin
                     if (lcr & 'h80) prdata_o = {24'b0, dll};
+`ifdef G6LC_SIM_SNAPSHOT
+                    else if (rx_valid_q) prdata_o[7:0] = rx_q;
+`endif
                 end
                 IER: begin
                     if (lcr & 'h80) prdata_o = {24'b0, dlm};
@@ -112,6 +166,9 @@ module mock_uart (
                 IIR: begin
                     if (fifo_enabled) prdata_o = {24'b0, 8'hc0};
                     else prdata_o = {24'b0, 8'b0};
+`ifdef G6LC_SIM_SNAPSHOT
+                    prdata_o[3:0] = rx_pending ? 4'h4 : (rx_irq_o ? 4'h2 : 4'h1);
+`endif
                 end
                 LCR: prdata_o = {24'b0, lcr};
                 MCR: prdata_o = {24'b0, mcr};
@@ -120,6 +177,9 @@ module mock_uart (
                 SCR: prdata_o = {24'b0, scr};
                 default:;
             endcase
+`ifdef G6LC_SIM_SNAPSHOT
+            if (paddr_i[4:2] == 5) prdata_o[0] = rx_valid_q;
+`endif
         end
     end
 

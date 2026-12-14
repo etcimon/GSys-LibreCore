@@ -8,6 +8,15 @@
 # Vectors are generated — regenerate after a model/contract change with
 #   bash verif/tb/apu/vn_vectors/regen_vectors.sh   (WSL python3)
 set -euo pipefail
+# VGSYS_SPLIT=1 builds a normal model and a dedicated neg_worksink0
+# model. Use VGSYS_NONEG=1 to build only the normal arm for development.
+case "${VGSYS_SPLIT:=0}:${APU_MP_BURST:=0}:${VGSYS_OBSERVE:=0}" in
+  [01]:[01]:[01]) ;;
+  *) echo "VGSYS_SPLIT, APU_MP_BURST and VGSYS_OBSERVE must be 0 or 1" >&2; exit 2 ;;
+esac
+if [[ "$VGSYS_OBSERVE" == 1 && "$VGSYS_SPLIT" != 1 ]]; then
+  echo "VGSYS_OBSERVE requires VGSYS_SPLIT=1" >&2; exit 2
+fi
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 export CVA6_REPO_DIR="$ROOT"
 source "$ROOT/verif/tb/apu/local-verilator.sh"
@@ -29,15 +38,25 @@ apu_record_verilator
 VLTS=("$ROOT/verif/tb/apu/apu_axi.vlt"
       "$ROOT/verif/tb/apu/apu_exec.vlt")
 vver="$("$VERILATOR" --version | grep -o '[0-9][0-9.]*' | head -1)"
-# 5.008 otherwise lowers the decoder's unpacked op port to a CData.
+# Preserve the legacy dual-model decoder workaround. Split models keep
+# the bounded inline policy used by the verified repository fork.
 VGSYS_INLINE=()
-if [[ "$vver" == 5.008 ]]; then
+if [[ "$vver" == 5.008 && "$VGSYS_SPLIT" == 0 && "${1:-}" != --build-only ]]; then
   VGSYS_INLINE=(--inline-mult -1)
 fi
 if awk -v v="$vver" 'BEGIN{split(v,a,"."); exit !(a[1]>5||(a[1]==5&&a[2]>=16))}'; then
   VLTS+=("$ROOT/verif/tb/apu/apu_vn.vlt")
 fi
-if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
+build_vgsys() {
+  local suffix=$1 fixture=$2
+  shift 2
+  local -a params=()
+  if [[ "$fixture" != 0 ]]; then params+=("-GFixture=$fixture"); fi
+  if [[ "$APU_MP_BURST" == 1 ]]; then params+=("-GMpBurstEn=1"); fi
+  if [[ "$VGSYS_OBSERVE" == 1 && "$fixture" == 1 ]]; then
+    params+=(-DG6LC_VGSYS_OBSERVE -LDFLAGS -Wl,--build-id)
+  fi
+  if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
   "${APU_VERILATOR_FLAGS[@]}" "${VGSYS_INLINE[@]}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   -Wno-BLKSEQ \
@@ -46,15 +65,23 @@ if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
   -f "$ROOT/corev_apu/apu/Flist.apu_vgsys" \
   "$ROOT/verif/tb/apu/tb_g6lc_apu_vgsys.sv" \
   --top-module tb_g6lc_apu_vgsys \
-  ${APU_VTX_ENTRIES:+-GVtxCacheEntries=$APU_VTX_ENTRIES} \
-  ${APU_ORDERED_QUADS:+-GOrderedQuadsEn=$APU_ORDERED_QUADS} \
-  -Mdir "$OUT/sim" -o tb_g6lc_apu_vgsys \
-  > "$OUT/build.log" 2>&1; then
-  echo "VERILATOR BUILD FAILED"
-  tail -n 80 "$OUT/build.log"
-  exit 1
+  "${params[@]}" "$@" \
+  -Mdir "$OUT/sim$suffix" -o tb_g6lc_apu_vgsys \
+  > "$OUT/build$suffix.log" 2>&1; then
+    echo "VERILATOR BUILD FAILED (fixture=$fixture)"
+    tail -n 80 "$OUT/build$suffix.log"
+    exit 1
+  fi
+  echo "VERILATOR BUILD OK (fixture=$fixture, burst=$APU_MP_BURST)"
+}
+full_params=()
+if [[ -n "${APU_VTX_ENTRIES:-}" ]]; then full_params+=("-GVtxCacheEntries=$APU_VTX_ENTRIES"); fi
+if [[ -n "${APU_ORDERED_QUADS:-}" ]]; then full_params+=("-GOrderedQuadsEn=$APU_ORDERED_QUADS"); fi
+build_vgsys "" "$VGSYS_SPLIT" "${full_params[@]}"
+if [[ "$VGSYS_SPLIT" == 1 && "${VGSYS_NONEG:-0}" != 1 ]]; then
+  build_vgsys "-ws0" 2 "${full_params[@]}"
 fi
-echo "VERILATOR BUILD OK"
+if [[ "${1:-}" == --build-only ]]; then exit 0; fi
 
 SESSIONS="ue_sm5_transport \
 ue_cpos_arrlen_1 ue_cpos_bufcopy_1 ue_cpos_bufscale_1 \
@@ -123,6 +150,15 @@ NEGATIVES="neg_next_loop neg_desc_oob neg_buf_oob neg_aperture \
 neg_used_oob neg_reset neg_cursor neg_batch neg_flush neg_qdrop \
 neg_drainkick neg_resp_oob neg_worksink0 epoch_reuse"
 
+session_passed() {
+  local cases='[1-9][0-9]*'
+  # Directed queue faults can finish before any tape case is dispatched.
+  if [[ $2 == neg_* ]]; then cases='[0-9]+'; fi
+  grep -Fxq "session tape: $2" "$1" &&
+    grep -Eq "^PASS tb_g6lc_apu_vgsys cases=$cases checks=[1-9][0-9]* cycles=[1-9][0-9]*$" "$1" &&
+    ! grep -Eq '^(FAIL|FATAL|%Error|%Fatal)|[$]readmem.*(not found|No such file)' "$1"
+}
+
 cfail=0
 : > "$OUT/sessions.log"
 for v in $SESSIONS; do
@@ -134,7 +170,7 @@ for v in $SESSIONS; do
   set -e
   grep -E '^(PASS-COMPUTE|PASS|FAIL)' "$OUT/session-$v.log" \
     | sed "s/^/[$v] /" | tee -a "$OUT/sessions.log"
-  if ! grep -q '^PASS tb_g6lc_apu_vgsys ' "$OUT/session-$v.log" \
+  if ! session_passed "$OUT/session-$v.log" "$v" \
      || [ "$vrc" -ne 0 ]; then
     cfail=1
   fi
@@ -143,21 +179,23 @@ if [ "$cfail" -ne 0 ]; then
   echo "SESSIONS FAILED"
   exit 1
 fi
-echo "SESSIONS OK (40 incl. transport)"
+echo "SESSIONS OK ($(wc -w <<< "$SESSIONS") incl. transport)"
 
 if [ "${VGSYS_NONEG:-0}" != 1 ]; then
   : > "$OUT/negatives.log"
   nfail=0
   for v in $NEGATIVES; do
+    sim=sim
+    if [[ "$VGSYS_SPLIT" == 1 && "$v" == neg_worksink0 ]]; then sim=sim-ws0; fi
     set +e
     (cd "$ROOT/verif/tb/apu" && \
-     stdbuf -o0 -e0 "$OUT/sim/tb_g6lc_apu_vgsys" +vec="$v") \
+     stdbuf -o0 -e0 "$OUT/$sim/tb_g6lc_apu_vgsys" +vec="$v") \
       > "$OUT/neg-$v.log" 2>&1
     vrc=$?
     set -e
     grep -E '^(PASS|FAIL)' "$OUT/neg-$v.log" \
       | sed "s/^/[$v] /" | tee -a "$OUT/negatives.log"
-    if ! grep -q '^PASS tb_g6lc_apu_vgsys ' "$OUT/neg-$v.log" \
+    if ! session_passed "$OUT/neg-$v.log" "$v" \
        || [ "$vrc" -ne 0 ]; then
       nfail=1
     fi
@@ -166,29 +204,14 @@ if [ "${VGSYS_NONEG:-0}" != 1 ]; then
     echo "NEGATIVE ARMS FAILED"
     exit 1
   fi
-  echo "NEGATIVE ARMS OK (11 arms)"
+  echo "NEGATIVE ARMS OK ($(wc -w <<< "$NEGATIVES") arms)"
 fi
 
 # ---- G3b-i small-geometry arm -------------------------------------------
 # Same RTL at ObjEntries=256 / 256 KiB PayMem so the *full* negatives
 # exercise the FULL paths on a small table while the default stays big.
 if [ "${VGSYS_SMALL:-1}" = 1 ]; then
-  if ! "$VERILATOR" --binary --timing --assert -Wall -j "$APU_BUILD_JOBS" \
-    "${APU_VERILATOR_FLAGS[@]}" "${VGSYS_INLINE[@]}" \
-    -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
-    -Wno-BLKSEQ \
-    -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
-    "${VLTS[@]}" \
-    -f "$ROOT/corev_apu/apu/Flist.apu_vgsys" \
-    "$ROOT/verif/tb/apu/tb_g6lc_apu_vgsys.sv" \
-    --top-module tb_g6lc_apu_vgsys \
-    -GObjEntries="$SMALL_OBJ" -GPayMemBytes="$SMALL_PAY" \
-    -Mdir "$OUT/sim-small" -o tb_g6lc_apu_vgsys \
-    > "$OUT/build-small.log" 2>&1; then
-    echo "VERILATOR BUILD FAILED (small)"
-    tail -n 80 "$OUT/build-small.log"
-    exit 1
-  fi
+  build_vgsys "-small" "$VGSYS_SPLIT" -GObjEntries="$SMALL_OBJ" -GPayMemBytes="$SMALL_PAY"
   echo "VERILATOR BUILD OK (small ObjEntries=$SMALL_OBJ PayMemBytes=$SMALL_PAY)"
   sfail=0
   for v in $SMALL_SESSIONS; do
@@ -200,7 +223,7 @@ if [ "${VGSYS_SMALL:-1}" = 1 ]; then
     set -e
     grep -E '^(PASS|FAIL)' "$OUT/small-$v.log" \
       | sed "s/^/[small $v] /"
-    if ! grep -q '^PASS tb_g6lc_apu_vgsys ' "$OUT/small-$v.log" \
+    if ! session_passed "$OUT/small-$v.log" "$v" \
        || [ "$vrc" -ne 0 ]; then
       sfail=1
     fi
@@ -238,7 +261,7 @@ echo "SYNTH OK Enable=0"
 # small screen (same -G set as the vgtop screen); the default-geometry
 # ShaderCore screen is skipped as in run-apu-vgtop.sh
 cat > "$OUT/vgsys-synth-small.ys" <<EOF
-read_slang --unroll-limit 8192 -f $ROOT/corev_apu/apu/Flist.apu_vgsys --top g6lc_apu_vgsys_fixture -GEnable=1 -GRings=1 -GFences=4 -GPayWords=512 -GShaderRegs=16 -GMaxWaves=1 -GSlabBytes=1024 -GScratchBytes=64 -GShaderSlots=2 -GShaderIds=64 -GShaderWords=64 -GShaderMembers=16 -GShaderInit=8 -GObjEntries=256 -GPayMemBytes=16384
+read_slang --unroll-limit 8192 -f $ROOT/corev_apu/apu/Flist.apu_vgsys --top g6lc_apu_vgsys_fixture -GEnable=1 -GRings=1 -GFences=4 -GCrPayWords=512 -GShaderRegs=16 -GMaxWaves=1 -GSlabBytes=1024 -GScratchBytes=64 -GShaderSlots=2 -GShaderIds=64 -GShaderWords=64 -GShaderMembers=16 -GShaderInit=8 -GObjEntries=256 -GPayMemBytes=16384
 hierarchy -top g6lc_apu_vgsys_fixture
 flatten
 proc

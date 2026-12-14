@@ -1154,7 +1154,7 @@ module g6lc_testharness #(
 `ifdef G6LC_AI_EXCL_MULTI
   localparam bit EXCL_ADDR_KEYED = 1'b1;
 `else
-  localparam bit EXCL_ADDR_KEYED = (NR_HARTS > 1);
+  localparam bit EXCL_ADDR_KEYED = (NR_HARTS > 1) || STORAMIC_CKPT;
 `endif
   // SIM_CHANS keeps island MaxAROut=2 so dram_aw_out=1 (cookie identity).
   // g6lc wrap + AMOS deadlock an AMO at 1 write slot; S4/CLASS1 already
@@ -1358,9 +1358,9 @@ module g6lc_testharness #(
 `else
   localparam int unsigned STORAMIC_CKPT_RSP = 0;
 `endif
-  localparam int unsigned STORAMIC_CKPT_BYTES = STORAMIC_CKPT_WORDS * 8;
-  localparam int unsigned STORAMIC_CKPT_FLASH =
-      ((2 * STORAMIC_CKPT_BYTES + 128 + 511) / 512) * 512 + 4096;
+  localparam longint unsigned STORAMIC_CKPT_BYTES = 64'(STORAMIC_CKPT_WORDS) * 64'd8;
+  localparam longint unsigned STORAMIC_CKPT_FLASH =
+      ((64'd2 * STORAMIC_CKPT_BYTES + 64'd128 + 64'd511) / 64'd512) * 64'd512 + 64'd4096;
   // int unsigned cannot represent words*256 for a full 256 MiB boot-memory
   // window. Saturate rather than wrap: the largest representable timeout is
   // still far above the legal 32-cycle/word minimum.
@@ -1533,6 +1533,12 @@ module g6lc_testharness #(
     .ckpt_plat_in_i(ckpt_in), .ckpt_plat_out_o(ckpt_out)
   );
 
+  // Modified 2026 Etienne Cimon: simulation-only Storamic media exchange.
+`ifdef G6LC_STORAMIC_MEDIA
+  `define G6LC_MEDIA_DUT i_ckpt_attach.gen_native_ckpt.i_native_ckpt.endpoint.gen_model.media
+  `include "g6lc_storamic_media.svh"
+  `undef G6LC_MEDIA_DUT
+`endif
   // pragma translate_off
   int unsigned ckpt_pause_count, ckpt_release_count, ckpt_done_count;
   int unsigned ckpt_error_count, ckpt_refuse_count, ckpt_issue_count;
@@ -2736,7 +2742,7 @@ module g6lc_testharness #(
             if (mc_gap_cur[c] > mc_gap_max[c]) mc_gap_max[c] <= mc_gap_cur[c];
             mc_gap_cur[c]  <= 0;
             mc_last_wfi[c] <= mc_retire_is_wfi[c];
-          end else begin
+          end else if (!ckpt_core_pause) begin
             mc_gap_cur[c] <= mc_gap_cur[c] + 1;
           end
         end

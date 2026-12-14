@@ -7,11 +7,19 @@
 //   0 = absolute guest byte address (virtqueue control queue)
 //   1 = aperture-relative byte offset (virtio-gpu resource/shm window)
 // Semantics: a requester holds req_valid until req_ready; at most one
-// request is outstanding per requester; exactly one rsp_valid pulse per
-// accepted request, writes included (after the AXI B beat).  rsp.err
-// means zero data, no usable beat, and a counted fault.
+// request is outstanding per requester; a request produces a response
+// stream closed by a last-flagged rsp_valid pulse (writes included, after
+// the AXI B beat).  rsp.err means zero data, no usable beat, and a
+// counted fault.
+//
+// §14.1 bursts: beats==0/1 is a single beat (unchanged).  beats>=2 is a
+// burst of 8-byte beats — a read returns beats rsp_valid pulses (last on
+// the final beat); a write streams wdata/wstrb per beat through the
+// req_valid/req_ready handshake (req_ready is a per-beat accept strobe)
+// and returns one rsp_valid pulse after the B beat.
 package g6lc_apu_mp_pkg;
   typedef struct packed {
+    logic [3:0]  beats;
     logic        dom;
     logic        we;
     logic [63:0] addr;
@@ -20,6 +28,7 @@ package g6lc_apu_mp_pkg;
   } apu_mp_req_t;
 
   typedef struct packed {
+    logic        last;
     logic [63:0] rdata;
     logic        err;
   } apu_mp_rsp_t;

@@ -87,7 +87,11 @@ module g6lc_apu_vgtop
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
   // W1.5/FP0 bench counters: shader-core perf_o and raster stage
   // classes; 0 = no cells
-  parameter bit          PerfCountersEn = 1'b0
+  parameter bit          PerfCountersEn = 1'b0,
+  // §14.1 NR1 burst mode: objmem line fills issue apu_mp read bursts.
+  // Requires the downstream apmem to run gen_slots (SlotsEn=1) — vgsys
+  // drives both from one switch.  0 = single-beat (bit-identical).
+  parameter bit          MpBurstEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -454,6 +458,13 @@ module g6lc_apu_vgtop
     // G3b-ii: shcore's ObjPay client (module pCode fills)
     logic               sc_op_v, sc_op_rdy;
     apu_objpay_req_t    sc_op_req;
+    // Raster and transfer clients of the shared work and memory arbiters.
+    logic              rs_work_rdy, rast_sh_own;
+    apu_rast_draw_t    rs_rd;
+    logic              rs_pg_v, rs_pg_rdy, rs_pg_cpl_rdy;
+    apu_vgpages_req_t  rs_pg_req;
+    logic              xf_op_v, xf_op_rdy, xf_op_cpl_rdy;
+    apu_objpay_req_t   xf_op_req;
 
     assign work_valid_o = ex_work_v && !work_is_disp && !work_is_xfer &&
                           !work_is_draw;
@@ -562,7 +573,7 @@ module g6lc_apu_vgtop
     g6lc_apu_objmem #(
         .Enable(1'b1), .ObjEntries(ObjEntries),
         .DirCacheSets(DirCacheSets), .EntCacheLines(EntCacheLines),
-        .PayCacheLines(PayCacheLines)) i_objmem (
+        .PayCacheLines(PayCacheLines), .MpBurstEn(MpBurstEn)) i_objmem (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .omt_req_valid_i(omt_req_v), .omt_req_ready_o(omt_req_rdy),
       .omt_req_i(omt_req),
@@ -680,10 +691,9 @@ module g6lc_apu_vgtop
     // (shwave reads desc_i live during LSU descriptor resolution).
     // A graphics wave's done payload carries work_id = the pseudo-ctype
     // (APU_SH_WORK_VS/FS) so it routes back here, never to cmdexec.
-    logic              rs_work_rdy, rs_done, rs_busy;
+    logic              rs_done, rs_busy;
     apu_sh_done_t      rs_done_pl;
-    apu_rast_draw_t    rs_rd;
-    logic              rast_sh_v, rast_sh_own, rast_shown_q;
+    logic              rast_sh_v, rast_shown_q;
     logic [31:0]       rast_sh_ctype;
     logic [7:0][31:0]  rast_sh_imm;
     logic [2:0]        rast_sh_slot;
@@ -737,8 +747,6 @@ module g6lc_apu_vgtop
     end
 `endif
 // pragma translate_on
-    logic              rs_pg_v, rs_pg_rdy, rs_pg_cpl_rdy;
-    apu_vgpages_req_t  rs_pg_req;
     logic              rs_mp_v;
     apu_mp_req_t       rs_mp_req;
     logic [31:0]       rs_scratch_base;
@@ -804,8 +812,6 @@ module g6lc_apu_vgtop
     // replayed from the cmdrec payload arena (a third, lowest-priority
     // requester).  The checked-DMA pair inside presents one AXI master —
     // vgsys joins it with apmem's through g6lc_apu_tdma.
-    logic xf_op_v, xf_op_rdy, xf_op_cpl_rdy;
-    apu_objpay_req_t xf_op_req;
     g6lc_apu_xfer #(.Enable(1'b1), .ApuCfg(ApuCfg),
                     .PerfClassEn(PerfCountersEn)) i_xf (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
@@ -952,13 +958,13 @@ module g6lc_apu_vgtop
     assign mp_req_valid_o[3:0] = {rs_mp_v,
                                   sh_mem_req | sh_mem_we,
                                   vp_mp_req, vc_mem_req};
-    assign mp_req_o[0] = '{dom: vc_mem_dom, we: vc_mem_we,
+    assign mp_req_o[0] = '{beats: 4'd0, dom: vc_mem_dom, we: vc_mem_we,
                           addr: vc_mem_addr, wdata: vc_mem_wdata,
                           wstrb: vc_mem_wstrb};
-    assign mp_req_o[1] = '{dom: vp_mp_dom, we: vp_mp_we,
+    assign mp_req_o[1] = '{beats: 4'd0, dom: vp_mp_dom, we: vp_mp_we,
                           addr: vp_mp_addr, wdata: vp_mp_wdata,
                           wstrb: vp_mp_wstrb};
-    assign mp_req_o[2] = '{dom: 1'b1, we: sh_mem_we,
+    assign mp_req_o[2] = '{beats: 4'd0, dom: 1'b1, we: sh_mem_we,
                           addr: sh_mem_addr, wdata: sh_mem_wdata,
                           wstrb: sh_mem_wstrb};
     assign mp_req_o[3] = rs_mp_req;
@@ -1063,7 +1069,10 @@ module g6lc_apu_vgtop
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni)                mfl_q[i] <= 1'b0;
           else if (mp_acc_w)          mfl_q[i] <= 1'b1;
-          else if (mp_rsp_valid_i[i]) mfl_q[i] <= 1'b0;
+          // §14.1: a burst returns a response STREAM closed by a
+          // last-flagged rsp; the request stays in flight until that
+          // closing pulse, not the first beat's rsp.
+          else if (mp_rsp_valid_i[i] && mp_rsp_i[i].last) mfl_q[i] <= 1'b0;
         end
         for (genvar k = 0; k < 4; k++) begin : g_b
           wire en_e = (k == 0) ? eng_w[i] : eng_c_q[i][k-1];
@@ -1139,7 +1148,8 @@ module g6lc_apu_vgtop_fixture
   parameter int unsigned ScratchBytes  = 4096,
   parameter int unsigned SlabBytes     = 16384,
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
-  parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus
+  parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
+  parameter bit          MpBurstEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1199,5 +1209,6 @@ module g6lc_apu_vgtop_fixture
     .ShaderWords(ShaderWords), .ShaderInit(ShaderInit),
     .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
     .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
+    .MpBurstEn(MpBurstEn),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule

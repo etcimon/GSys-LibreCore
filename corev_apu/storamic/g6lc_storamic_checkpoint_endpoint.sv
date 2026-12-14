@@ -6,7 +6,7 @@
 module g6lc_storamic_checkpoint_endpoint #(
   parameter g6lc_storamic_cfg_pkg::storamic_cfg_t Cfg = g6lc_storamic_cfg_pkg::StoramicOff,
   parameter int unsigned NumProducers = 2,
-  parameter int unsigned RawFlashBytes = 1024,
+  parameter longint unsigned RawFlashBytes = 64'd1024,
   parameter int unsigned RspCycles = 0,
   parameter int unsigned TimeoutCycles = 4096,
   parameter type req_t = g6lc_storamic_pkg::axi_req_t,
@@ -114,7 +114,7 @@ module g6lc_storamic_checkpoint_endpoint #(
       .map_valid_i(1'b0), .slot_map_i('0), .region_map_i('0)
     );
     g6lc_storamic_checkpoint_model #(
-      .NumProducers(NumProducers), .ModelBytes(int'(Cfg.ModelBytes)),
+      .NumProducers(NumProducers), .ModelBytes(Cfg.ModelBytes),
       .RawFlashBytes(RawFlashBytes), .RamRspCycles(RspCycles), .FlashRspCycles(RspCycles),
       .TimeoutCycles(TimeoutCycles)
     ) media (

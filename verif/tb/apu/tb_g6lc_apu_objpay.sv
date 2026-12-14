@@ -54,7 +54,7 @@ module tb_g6lc_apu_objpay;
   // the omt port is idle in this TB — objmem still needs a legal
   // requester tie-off
   g6lc_apu_objmem #(.Enable(1'b1), .ObjEntries(ObjEntries),
-                    .PayMemBytes(PayMemBytes),
+                    .PayMemBytes(PayMemBytes), .MpBurstEn(1'b1),
                     .DirCacheSets(8), .EntCacheLines(8),
                     .PayCacheLines(4)) i_om (
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),

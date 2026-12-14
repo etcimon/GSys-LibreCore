@@ -511,7 +511,7 @@ module tb_g6lc_apu_bridge
     wire [7:0]  pu_pol  = {6'b0,
         i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_pump.gen_on.poll_q};
     wire [7:0]  mp_os   = {7'b0,
-        i_dut.gen_venus.i_vgsys.gen_on.i_mem.gen_on.out_q};
+        i_dut.gen_venus.i_vgsys.gen_on.i_mem.outstanding_o};
     wire [63:0] fr_ot_id = i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on
                            .i_pump.gen_on.i_fr.gen_on.otr_q.id;
     wire [63:0] fr_ot_par = i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on

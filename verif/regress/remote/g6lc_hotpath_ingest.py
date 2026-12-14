@@ -8,7 +8,23 @@ import re
 import subprocess
 
 from g6lc_sentinel_dataflow import dataflow_index
-from g6lc_sentinel_index import schedule_input
+from g6lc_sentinel_index import schedule_input, serial_moves
+
+
+def folded_symbols(lines, symbols):
+    """Recover exact entry aliases, never infer equivalence from similar names."""
+    by_name = defaultdict(set)
+    by_addr = defaultdict(set)
+    indexed = {addr for addresses in symbols.values() for addr in addresses}
+    for line in lines:
+        parts = line.split(None, 2)
+        if len(parts) != 3 or parts[1] not in ("T", "t", "W", "w"):
+            continue
+        addr = int(parts[0], 16)
+        by_name[parts[2]].add(addr)
+        if addr in indexed:
+            by_addr[addr].add(parts[2])
+    return {addr: sorted(names) for addr, names in by_addr.items() if len(names) > 1}, by_name
 
 
 def digest(path):
@@ -19,15 +35,22 @@ def digest(path):
     return h.hexdigest()
 
 
-def ingest(db, elf, snapshots, perf, bindings):
+def ingest(db, elf, snapshots, perf, bindings, *, time_bins=0):
+    if time_bins and not (perf and 2 <= time_bins <= 100):
+        raise ValueError("expected perf capture and 2-100 time bins")
     sha = digest(elf)
     db.executescript("""
         CREATE TABLE image(sha256 TEXT PRIMARY KEY, path TEXT);
         CREATE TABLE snapshot(hash TEXT PRIMARY KEY, path TEXT, kind TEXT, scope TEXT);
+        CREATE TABLE serial_move(hash TEXT, id INTEGER, ordinal INTEGER, domain INTEGER,
+                                 scope INTEGER, deleted INTEGER, deps TEXT, PRIMARY KEY(hash,id));
+        CREATE TABLE folded_symbol(func_addr INTEGER, name TEXT, PRIMARY KEY(func_addr,name));
         CREATE TABLE region(hash TEXT, vertex INTEGER, info TEXT, PRIMARY KEY(hash,vertex));
         CREATE TABLE task(hash TEXT, id INTEGER, info TEXT, PRIMARY KEY(hash,id));
         CREATE TABLE binding(hash TEXT, vertex INTEGER, func_addr INTEGER, evidence TEXT,
                              PRIMARY KEY(hash,vertex,func_addr));
+        CREATE TABLE region_ip(hash TEXT, vertex INTEGER, func_addr INTEGER, addr INTEGER,
+                               storage_epoch TEXT, PRIMARY KEY(addr,hash,vertex));
         CREATE TABLE task_binding(hash TEXT, task_id INTEGER, func_addr INTEGER, evidence TEXT,
                                   PRIMARY KEY(hash,task_id,func_addr));
         CREATE TABLE sample(event TEXT, addr INTEGER, func_addr INTEGER, period INTEGER, count INTEGER,
@@ -51,6 +74,12 @@ def ingest(db, elf, snapshots, perf, bindings):
             scope = obj["module"] + ":" + obj["phase"]
             db.executemany("INSERT INTO region VALUES(?,?,?)", (
                 (h, r["vertex"], json.dumps(r)) for r in idx["regions"]))
+        elif kind == "v3-serial-moves-1":
+            scope = serial_moves(obj)["region"]
+            db.executemany("INSERT INTO serial_move VALUES(?,?,?,?,?,?,?)", (
+                (h, i, ordinal, node.get("domain"), node.get("scope"), node.get("deleted"),
+                 json.dumps(node["deps"])) for ordinal, i in enumerate(obj["order"])
+                for node in [obj["nodes"][i]]))
         else:
             schedule_input(obj)
             scope = obj["region"]
@@ -77,6 +106,17 @@ def ingest(db, elf, snapshots, perf, bindings):
             insert = ("INSERT INTO task_binding" if is_task else "INSERT INTO binding")
             db.execute(insert + " VALUES(?,?,?,?)",
                        (h, v, symbols[b["symbol"]][0], b["evidence"]))
+            if "native_ips" in b or "storage_epoch" in b:
+                ips, epoch = b.get("native_ips"), b.get("storage_epoch")
+                if (is_task or not isinstance(ips, list) or not ips
+                        or not isinstance(epoch, str) or not epoch.strip()):
+                    raise ValueError("exact DFG bindings require native_ips and reviewed storage_epoch")
+                owner = symbols[b["symbol"]][0]
+                for ip in ips:
+                    if type(ip) is not int or not db.execute(
+                            "SELECT 1 FROM insns WHERE addr=? AND func_addr=?", (ip, owner)).fetchone():
+                        raise ValueError("bound IP does not belong to the reviewed symbol")
+                    db.execute("INSERT INTO region_ip VALUES(?,?,?,?,?)", (h, v, owner, ip, epoch))
     if not perf:
         return {"elf_sha256": sha}
     notes = subprocess.check_output(["readelf", "-n", elf], text=True)
@@ -88,13 +128,32 @@ def ingest(db, elf, snapshots, perf, bindings):
             dsos.add(parts[1])
     if not dsos:
         raise ValueError("missing or mismatched perf build ID; relink with -Wl,--build-id")
+    folded, by_name = folded_symbols(subprocess.check_output(
+        ["nm", "--defined-only", "--no-demangle", elf], text=True).splitlines(), symbols)
+    db.executemany("INSERT INTO folded_symbol VALUES(?,?)",
+                   ((addr, name) for addr, names in folded.items() for name in names))
+    for name, addresses in by_name.items():
+        if len(addresses) == 1 and next(iter(addresses)) in folded and name not in symbols:
+            symbols[name] = list(addresses)
     weights, counts, cov, n = Counter(), Counter(), Counter(), Counter()
-    cmd = ["perf", "script", "-i", perf, "--no-demangle", "-F", "event,period,ip,sym,symoff,dso"]
+    # A -g capture otherwise prints a multiline stack for one sample. Charge
+    # only its sampled IP, never every frame containing the same period.
+    cmd = ["perf", "script", "-G", "-i", perf, "--no-demangle", "-F", "event,period,ip,sym,symoff,dso"]
+    if time_bins:
+        cmd[-1] = "time," + cmd[-1]
+        cmd.append("--ns")
+        db.execute("CREATE TEMP TABLE timed(event TEXT, ns INTEGER, status TEXT, func_addr INTEGER, period INTEGER)")
     addr_cache, owners = {}, {}
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             if not line.strip() or line.startswith("#"):
                 continue
+            if time_bins:
+                stamp = re.match(r"\s*(\d+)\.(\d{9}):\s+", line)
+                if not stamp:
+                    raise ValueError("missing nanosecond perf timestamp")
+                ns = int(stamp[1]) * 1000000000 + int(stamp[2])
+                line = line[stamp.end():]
             m = re.fullmatch(r"\s*(\d+)\s+(\S+):\s+\S+\s+(.*?)\s+\((.*)\)\s*", line)
             if not m:
                 raise ValueError("unexpected perf script record: " + line[:160])
@@ -120,10 +179,24 @@ def ingest(db, elf, snapshots, perf, bindings):
                     counts[event, addr] += 1
             cov[event, status] += wt
             n[event, status] += 1
+            if time_bins:
+                owner = owners[addr] if status == "mapped" else None
+                db.execute("INSERT INTO timed VALUES(?,?,?,?,?)", (event, ns, status, owner, wt))
         if proc.wait():
             raise ValueError("perf script failed")
     if not weights:
         raise ValueError("no sampled IP resolved to an instruction in this ELF")
+    if time_bins:
+        # Event-local first/last sample, not simulation time or inferred phase markers.
+        db.execute("""CREATE TABLE capture_span AS
+                      SELECT event,min(ns) AS first_ns,max(ns) AS last_ns,? AS bins
+                      FROM timed GROUP BY event""", (time_bins,))
+        db.execute("""CREATE TABLE window_self AS
+                      SELECT event, (ns-first_ns)*bins/(last_ns-first_ns+1) AS bucket,
+                             status,func_addr,sum(period) AS period,count(*) AS samples
+                      FROM timed JOIN capture_span USING(event)
+                      GROUP BY event,bucket,status,func_addr""")
+        db.execute("DROP TABLE temp.timed")
     db.executemany("INSERT INTO sample VALUES(?,?,?,?,?)",
                    ((e, a, owners[a], w, counts[e, a]) for (e, a), w in weights.items()))
     db.executemany("INSERT INTO coverage VALUES(?,?,?,?)",

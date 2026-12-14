@@ -1618,6 +1618,8 @@ module g6lc_apu_rast
         default: return {14'h0, x, 2'b0};
       endcase
     endfunction
+    wire [15:0] fr_px = fsxy_q[pend_bank_q][r_q][15:0];
+    wire [15:0] fr_py = fsxy_q[pend_bank_q][r_q][31:16];
     wire [31:0] ca_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.ca[at_q].layer_bytes);
     wire [31:0] da_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.da.layer_bytes);
     wire [63:0] dz_da_addr_w   = {32'h0, dr_q.da.base + da_layer_off_w + f_mul13_sa(py_q[12:0], dpitch_w) +
@@ -1655,8 +1657,6 @@ module g6lc_apu_rast
     // fragment pixel coordinates (fsxy widened to 16+16); the deferred
     // drain reads the pending batch's bank (pend_bank_q), not the bank
     // frag production is currently writing (wr_bank_q).
-    wire [15:0] fr_px = fsxy_q[pend_bank_q][r_q][15:0];
-    wire [15:0] fr_py = fsxy_q[pend_bank_q][r_q][31:16];
     // frag-in record base for the bank frag production is writing —
     // used by the four t_wq FSI record writes and by the wave launch.
     wire [31:0] fsi_wr_w = wr_bank_q ? fsi1_q : fsi_q;
@@ -1722,11 +1722,6 @@ module g6lc_apu_rast
     // store, inf on overflow).
     wire [63:0] rop_pix64 = {f_f32_f16(res_q[3]), f_f32_f16(res_q[2]),
                              f_f32_f16(res_q[1]), f_f32_f16(res_q[0])};
-    // 64-bit write-beat data: RGBA16F is the beat itself; every other
-    // format replicates its 32-bit pixel (or logic-op result) so the
-    // enabled byte lanes all carry the pixel.
-    wire [63:0] rop_data = f_cbpp(dr_q.ca[at_q].fmt) == 4'd8
-        ? rop_pix64 : {2{lop_on_w ? lop_pix_q : rop_pix}};
     // VkLogicOp on the encoded attachment bytes.  Blend is not used.
     function automatic logic [7:0] f_lop(input logic [3:0] op,
                                          input logic [7:0] s,
@@ -1786,6 +1781,11 @@ module g6lc_apu_rast
     wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[at_q].fmt) &&
                     dr_q.ca[at_q].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
                     (f_cbpp(dr_q.ca[at_q].fmt) <= 4'd4);
+    // 64-bit write-beat data: RGBA16F is the beat itself; every other
+    // format replicates its 32-bit pixel (or logic-op result) so the
+    // enabled byte lanes all carry the pixel.
+    wire [63:0] rop_data = f_cbpp(dr_q.ca[at_q].fmt) == 4'd8
+        ? rop_pix64 : {2{lop_on_w ? lop_pix_q : rop_pix}};
     // Window depth clamp (Vulkan 1.0 + depthClampZeroOne + EXT_depth_clamp_control).
     function automatic logic [31:0] f_zcl(input logic [31:0] z);
       logic [31:0] lo, hi, v_lo, v_hi;
@@ -1980,9 +1980,9 @@ module g6lc_apu_rast
     assign mp_req_valid_o = wq_v_q[0] ? !wq_acked_q
                                     : (st_q == S_MPW && !mp_acked_q);
     assign mp_req_o = wq_v_q[0]
-                     ? '{dom: 1'b1, we: 1'b1, addr: wq_addr_q[0],
+                     ? '{beats: 4'd0, dom: 1'b1, we: 1'b1, addr: wq_addr_q[0],
                         wdata: wq_data_q[0], wstrb: wq_strb_q[0]}
-                     : '{dom: 1'b1, we: mp_we_q, addr: mp_addr_q,
+                     : '{beats: 4'd0, dom: 1'b1, we: mp_we_q, addr: mp_addr_q,
                         wdata: mp_data_q, wstrb: mp_strb_q};
     // head pops on its write response (accepted => acked); a push is
     // legal while entry 1 is free or the head pops this same cycle

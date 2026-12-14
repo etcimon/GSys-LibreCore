@@ -87,9 +87,15 @@ module tb_apu_mp_mem
     for (int i = 0; i < APW + PPW; i++) apm[i] = '0;
   end
 
-  // per-port state: one outstanding per requester
+  // per-port state: one outstanding per requester.  §14.1 bursts: a read
+  // burst (we=0, beats>=2) returns beats rsp pulses — beat i carries the
+  // 8-byte word at addr+i*8, last=1 on the final beat.  Write bursts are
+  // not modelled yet (no requester issues them); they $fatal loudly on
+  // accept rather than silently dropping beats.
   logic [N-1:0]  pend_q;
   int unsigned   cnt_q  [N];
+  int unsigned   nb_q   [N];   // total beats in the outstanding burst
+  int unsigned   bc_q   [N];   // next beat index to respond
   apu_mp_req_t   rq_q   [N];
   int unsigned   dice_q [N];
 
@@ -109,6 +115,8 @@ module tb_apu_mp_mem
       rsp_o       <= '{default: '0};
       for (int p = 0; p < N; p++) begin
         cnt_q[p]  = 0;
+        nb_q[p]   = 0;
+        bc_q[p]   = 0;
         dice_q[p] = 0;
         rq_q[p]   = '0;
       end
@@ -123,16 +131,25 @@ module tb_apu_mp_mem
         if (req_valid_i[p] && req_ready_o[p]) begin
           pend_q[p] <= 1'b1;
           rq_q[p]   = req_i[p];
+          nb_q[p]   = (req_i[p].beats < 4'd2) ? 1 : int'(req_i[p].beats);
+          bc_q[p]   = 0;
+          if (req_i[p].we && req_i[p].beats >= 4'd2)
+            $fatal(1, "tb_apu_mp_mem: write bursts not modelled (port %0d)", p);
           cnt_q[p]  = lat_min +
                       ((lat_max > lat_min)
                        ? $urandom_range(lat_max - lat_min) : 0);
         end else if (pend_q[p]) begin
           if (cnt_q[p] <= 1) begin
-            pend_q[p]      <= 1'b0;
+            // response cycle: emit the next burst beat.  curt indexes the
+            // 8-byte word (addr + curt*8); last flags the final beat.
+            automatic int unsigned curt = bc_q[p];
+            automatic logic [63:0]   a    = (rq_q[p].addr + 64'(curt) * 64'd8)
+                                              & ~64'h7;
             rsp_valid_o[p] <= 1'b1;
             rsp_o[p].err   <= 1'b0;
+            rsp_o[p].last  <= (curt == nb_q[p] - 1);
             if (rq_q[p].we) begin
-              automatic logic [63:0] a = rq_q[p].addr & ~64'h7;
+              // single-beat write commits at response time (beats==1)
               rsp_o[p].rdata <= '0;
               for (int b = 0; b < 8; b++) begin
                 automatic int unsigned byt = int'(a) + b;
@@ -156,7 +173,6 @@ module tb_apu_mp_mem
                 end
               end
             end else begin
-              automatic logic [63:0] a = rq_q[p].addr & ~64'h7;
               automatic logic [63:0] d = '0;
               for (int b = 0; b < 8; b++) begin
                 automatic int unsigned byt = int'(a) + b;
@@ -170,6 +186,13 @@ module tb_apu_mp_mem
                 end
               end
               rsp_o[p].rdata <= d;
+            end
+            if (curt == nb_q[p] - 1) begin
+              pend_q[p] <= 1'b0;
+              bc_q[p]   = 0;
+            end else begin
+              bc_q[p]   = curt + 1;
+              cnt_q[p]  = 1;   // stay in response mode: next beat next cycle
             end
           end else
             cnt_q[p] = cnt_q[p] - 1;

@@ -81,42 +81,63 @@ module g6lc_storamic_checkpoint_io #(
       $fatal(1, "STORAMIC_CHECKPOINT_IO_PARAM");
   end
   // pragma translate_on
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire [CW-1:0] count_inc_w  = count_q + 1'b1;
+  wire          count_max_w  = &count_q;
+  wire          ram_cmd_ok_w = (state_q == IIdle) && command_i && ram_i && !flush_i &&
+                               !(bad_namespace || (exhausted_q && !renew));
+  wire          tag_match_w  = (mem_tag_i.reset_generation == tag_q.reset_generation) &&
+                               (mem_tag_i.seq == tag_q.seq) &&
+                               ({mem_tag_i.epoch, mem_tag_i.axi_id, mem_tag_i.source, mem_tag_i.beat} ==
+                                {tag_q.epoch, tag_q.axi_id, tag_q.source, tag_q.beat});
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_io_tag
+    if (!rst_ni) begin
+      namespace_q <= '0;
+      count_q     <= '0;
+      exhausted_q <= 1'b0;
+      tag_q       <= '0;
+    end else if (state_q == IIdle) begin
+      if (renew) begin
+        namespace_q <= reset_generation_i;
+        count_q     <= ram_cmd_ok_w ? CW'(1) : '0;
+        exhausted_q <= 1'b0;
+      end else if (ram_cmd_ok_w) begin
+        if (count_max_w) exhausted_q <= 1'b1;
+        else             count_q     <= count_inc_w;
+      end
+      if (ram_cmd_ok_w) begin
+        tag_q                  <= '0;
+        tag_q.reset_generation <= reset_generation_i;
+        tag_q.source           <= Source;
+        tag_q.axi_id           <= 16'hFFFF;
+        tag_q.seq              <= renew ? '0 : 32'(count_q[SeqWidth-1:0]);
+        tag_q.epoch            <= renew ? '0 : 8'(count_q[CW-1:SeqWidth]);
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_io_fsm
     if (!rst_ni) begin
       state_q <= IIdle;
-      write_q <= 0; error_q <= 0; exhausted_q <= 0;
+      write_q <= 0; error_q <= 0;
       addr_q <= 0; data_q <= 0; response_q <= 0;
-      namespace_q <= 0; count_q <= 0; tag_q <= '0; stale_event_o <= 0;
+      stale_event_o <= 0;
     end else begin
       stale_event_o <= 0;
       case (state_q)
-        IIdle: begin
-          if (renew) begin
-            namespace_q <= reset_generation_i; count_q <= 0; exhausted_q <= 0;
-          end
-          if (command_i) begin
-            write_q <= write_i; addr_q <= addr_i; data_q <= data_i;
-            error_q <= 0; response_q <= 0;
-            if ((ram_i && flush_i) ||
-                (ram_i && (bad_namespace || (exhausted_q && !renew)))) begin
-              error_q <= 1; state_q <= IResponse;
-            end else if (ram_i) begin
-              tag_q <= '0;
-              tag_q.reset_generation <= reset_generation_i;
-              tag_q.source <= Source;
-              tag_q.axi_id <= 16'hFFFF;
-              tag_q.seq <= renew ? '0 : 32'(count_q[SeqWidth-1:0]);
-              tag_q.epoch <= renew ? '0 : 8'(count_q[CW-1:SeqWidth]);
-              if (renew) count_q <= CW'(1);
-              else if (&count_q) exhausted_q <= 1;
-              else count_q <= count_q + 1'b1;
-              state_q <= IRamOffer;
-            end else state_q <= flush_i ? IFlush : IStoreOffer;
-          end
+        IIdle: if (command_i) begin
+          write_q <= write_i; addr_q <= addr_i; data_q <= data_i;
+          error_q <= 0; response_q <= 0;
+          if ((ram_i && flush_i) ||
+              (ram_i && (bad_namespace || (exhausted_q && !renew)))) begin
+            error_q <= 1; state_q <= IResponse;
+          end else if (ram_i) begin
+            state_q <= IRamOffer;
+          end else state_q <= flush_i ? IFlush : IStoreOffer;
         end
         IRamOffer: if (mem_gnt_i) state_q <= IRamWait;
         IRamWait: if (mem_rvalid_i) begin
-          if (mem_tag_i == tag_q) begin
+          if (tag_match_w) begin
             response_q <= mem_error_i ? 64'd0 : mem_rdata_i;
             error_q <= mem_error_i; state_q <= IResponse;
           end else stale_event_o <= 1;

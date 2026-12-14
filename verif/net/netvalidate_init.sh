@@ -77,4 +77,16 @@ sleep 1
 rc=$?
 echo "<2>NETVAL_RUN_RC=$rc" > /dev/kmsg
 
+# Broad peripheral sweep (PCIe/USB/CAN/MMC/GPIO/I2C/SPI/WDT/TTY/HWM + net
+# presence). Runs under the same riscv64 bun runtime; subsystems absent from
+# the device tree report SKIP rather than FAIL. Optional: absent file -> skip.
+if [ -f /etc/netvalidate/periphcheck.ts ]; then
+  /usr/bin/bun /etc/netvalidate/periphcheck.ts
+  prc=$?
+  echo "<2>PERIPH_RUN_RC=$prc" > /dev/kmsg
+fi
+
+echo "<2>G6LC_OPENWRT_READY" > /dev/kmsg
+printf 'G6LC_OPENWRT_READY\n'
+
 exec /bin/sh

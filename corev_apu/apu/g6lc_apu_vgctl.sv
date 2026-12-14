@@ -150,6 +150,7 @@ module g6lc_apu_vgctl
 );
   localparam int unsigned REQW   = 64;    // request staging words
   localparam int unsigned RESPW  = 112;   // response staging words (fits 102w DISPLAY_INFO)
+  localparam int unsigned RespIdxBits = $clog2(RESPW);
   // request sizes in 32-bit words (UAPI struct = 6-word hdr + body)
   function automatic logic [8:0] req_words(input logic [31:0] ty);
     case (ty)
@@ -632,12 +633,9 @@ module g6lc_apu_vgctl
         reap_inval_q <= 1'b0; reap_ppipe_q <= 1'b0;
         reap_opsel_q <= '0;  reap_cbd_q <= '0;
         ctx_kill_valid_o <= 1'b0; ctx_kill_id_o <= '0;
-        // Array clears use blocking writes: Verilator rejects delayed
-        // (<=) assignment to an unpacked array element inside a for
-        // loop (BLKLOOPINIT).  These are the only writers of req_ram /
-        // resp_ram on this branch, so blocking is race-free here.
+        // Whole-array reset avoids delayed writes inside large loops.
         for (int i = 0; i < REQW; i++) req_ram[i] = '0;
-        for (int i = 0; i < RESPW; i++) resp_ram[i] = '0;
+        resp_ram <= '{default: '0};
       end else begin
         ctx_kill_valid_o <= 1'b0;
         if (map_hold_q) reloc_cyc_q <= reloc_cyc_q + 1;
@@ -737,9 +735,9 @@ module g6lc_apu_vgctl
               unique case (rtype_q)
                 APU_VG_GET_DISPLAY_INFO: begin
                   resp_ram[0] <= APU_VG_RESP_DISPLAY_INFO;
-                  // blocking clear (BLKLOOPINIT): pmodes below are NBA
-                  // and win for resp_ram[6..11]; [12..101] stay zero.
-                  for (int i = 0; i < 96; i++) resp_ram[6 + i] = 32'h0;
+                  // Six words per mode. Clear unused modes without mixing
+                  // blocking and nonblocking writes to the response array.
+                  resp_ram[12:101] <= '{default: '0};
                   if (NumScanouts != 0) begin
                     resp_ram[6]  <= 32'd0;   // pmodes[0].r.x
                     resp_ram[7]  <= 32'd0;   // pmodes[0].r.y
@@ -747,6 +745,8 @@ module g6lc_apu_vgctl
                     resp_ram[9]  <= 32'd480; // pmodes[0].r.height
                     resp_ram[10] <= 32'd1;   // pmodes[0].enabled
                     resp_ram[11] <= 32'd0;   // pmodes[0].flags
+                  end else begin
+                    resp_ram[6:11] <= '{default: '0};
                   end
                   resp_n_q <= 9'd102;
                   state_q  <= StWrPrep;
@@ -1722,8 +1722,8 @@ module g6lc_apu_vgctl
                 resp_addr_q <= desc_q[wr_d_q[1:0]].addr;
                 mem_addr_q  <= desc_q[wr_d_q[1:0]].addr;
                 mem_wdata_q <= desc_q[wr_d_q[1:0]].addr[2]
-                               ? {resp_ram[wr_w_q[5:0]], 32'h0}
-                               : {32'h0, resp_ram[wr_w_q[5:0]]};
+                               ? {resp_ram[RespIdxBits'(wr_w_q)], 32'h0}
+                               : {32'h0, resp_ram[RespIdxBits'(wr_w_q)]};
                 mem_wstrb_q <= desc_q[wr_d_q[1:0]].addr[2] ? 8'hF0 : 8'h0F;
                 resp_left_q <= desc_q[wr_d_q[1:0]].len;
                 state_q <= StWrFire;
@@ -1749,15 +1749,16 @@ module g6lc_apu_vgctl
               wr_w_q <= wr_w_q + 9'd1;
               resp_addr_q <= resp_addr_q + 64'd4;
               mem_addr_q  <= resp_addr_q + 64'd4;
-              mem_wdata_q <= !(resp_addr_q[2])
-                             ? {resp_ram[wr_w_q[5:0] + 6'd1], 32'h0}
-                             : {32'h0, resp_ram[wr_w_q[5:0] + 6'd1]};
               mem_wstrb_q <= !(resp_addr_q[2]) ? 8'hF0 : 8'h0F;
               resp_left_q <= resp_left_q - 32'd4;
               if (wr_w_q + 9'd1 >= resp_n_q || resp_left_q <= 32'd4)
                 state_q <= StDone;
-              else
+              else begin
+                mem_wdata_q <= !resp_addr_q[2]
+                               ? {resp_ram[RespIdxBits'(wr_w_q + 9'd1)], 32'h0}
+                               : {32'h0, resp_ram[RespIdxBits'(wr_w_q + 9'd1)]};
                 state_q <= StWrFire;
+              end
             end
           end
 
@@ -1883,7 +1884,9 @@ module g6lc_apu_vgctl_fixture
   output logic [31:0]     used_len_o,
   output logic            fence_done_o,
   output logic [63:0]     fence_id_o,
-  output logic [7:0]      fence_ring_o
+  output logic [7:0]      fence_ring_o,
+  output apu_vg_scanout_t scanout_o,
+  output logic            scanout_flush_o
 );
   g6lc_apu_vgctl #(.Enable(Enable)) i_dut (.*);
 endmodule

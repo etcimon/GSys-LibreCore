@@ -17,6 +17,10 @@ headline view: it deliberately carries **no file references and no line numbers*
 
 ## Storamic memory/storage — foundation only
 
+Committed flash exchange passed across two simulator builds in the
+checkpoint-model bench only. Native multicore cold recovery across builds
+and guest hibernation are not qualified. No ISA coverage promotion.
+
 The independent load-translation process has equivalent control behavior and
 selected actual-module simulation/synthesis evidence, including original-RTL
 rejection and a real-loop canary. It removes one captured scheduling dependency;
@@ -632,6 +636,16 @@ shaders. Forced refill and a returned FS read fault pass on resubmission.
 Late writes, unrecoverable device loss and guest qualification remain open.
 
 ## Non-ISA APU transport
+
+Directed evidence includes promoted graphics payload replay, interrupted
+directory initialization and display-info response bounds for zero and
+one scanout. These checks do not establish WSI or physical display support.
+
+Directed dual/split replay agrees for graphics, compute, refusal, reset,
+ordered interlock and small geometry. Host-only priority, scheduling and
+shift probes add no architectural coverage. Warm runs do not cover cold boot.
+Host family-plan and DFG census tests check attribution and replay order
+only; subsystem and ISA qualification status are unchanged.
 
 **N/A for RISC-V ISA coverage; partial subsystem implementation.** Transport,
 AXI-Lite control, checked read/write DMA, SRAM SG snapshots, mapping/command

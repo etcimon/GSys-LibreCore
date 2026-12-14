@@ -43,6 +43,11 @@ RISCV = '/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3'
 
 FLIST = 'verif/regress/remote/hyp8/Flist.hyp8_sim'
 HARNESS = 'verif/regress/remote/hyp8/hyp8-build-harness.sh'
+# Targets whose build selects the MC flist (FLIST_MC in hyp8-build-harness.sh);
+# snapshot support defaults on for exactly this set, matching the harness.
+MC_SNAPSHOT_TARGETS = frozenset({
+    'g6lc64_hyp8_mc', 'g6lc64_hyp8_mc_arb1',
+    'g6lc64_hyp8_mc_grpslow', 'g6lc64_hyp8_mc_sleep'})
 WARN_POLICY = [
     '-Werror-PINMISSING', '-Werror-IMPLICIT', '-Wno-fatal',
     '-Wno-PINCONNECTEMPTY', '-Wno-ASSIGNDLY', '-Wno-DECLFILENAME',
@@ -362,21 +367,34 @@ def main():
 
     # --- 3. full-top lint, scalar then SMT2 -------------------------------
     lint_profiles = [('scalar', []), ('smt2', ['-DG6LC_HYP8_SMT2'])]
+    sto_defs = []
     if os.environ.get('HYP8_STORAMIC_CKPT') == '1':
         # A Storamic build changes the generated memory/IO topology through
         # build_config_pkg; linting only the default scalar topology would not
         # cover the composition being built. Use the same words parameter as
         # the build so large boot-memory windows elaborate exactly once here.
         sto_defs = ['-DG6LC_STORAMIC_CKPT']
+        if os.environ.get('HYP8_STORAMIC_MEDIA') == '1':
+            sto_defs.extend(['-DG6LC_STORAMIC_MEDIA', '+incdir+verif/regress/remote/hyp8'])
         if os.environ.get('HYP8_STORAMIC_MODEL', '1') != '0':
             sto_defs.append('-DG6LC_STORAMIC_MODEL')
         if os.environ.get('HYP8_STORAMIC_CKPT_WORDS'):
             sto_defs.append(
                 '-DG6LC_STORAMIC_CKPT_WORDS='
                 + os.environ['HYP8_STORAMIC_CKPT_WORDS'])
-        lint_profiles.append(('storamic-scalar', sto_defs))
+        lint_profiles.append(('storamic-scalar', list(sto_defs)))
     if os.environ.get('HYP8_LINT_MC'):
-        lint_profiles.append(('mc', []))
+        lint_profiles.append(('mc', ['-DG6LC_HYP8_MC', *sto_defs]))
+    snapshot = os.environ.get('HYP8_BUILD_SNAPSHOT')
+    if snapshot is None:
+        # Mirror the harness: MC targets default snapshot on (including
+        # Storamic-checkpoint builds, whose post_restore hook resyncs preload).
+        snapshot = ('1' if os.environ.get('HYP8_BUILD_TARGET', 'g6lc64_hyp8')
+                    in MC_SNAPSHOT_TARGETS
+                    else '0')
+    if snapshot == '1':
+        for _, defs in lint_profiles:
+            defs.extend(['--savable', '-DG6LC_SIM_SNAPSHOT'])
     for name, defs in lint_profiles:
         log = out / f'lint-{name}.log'
         if resume_tag:

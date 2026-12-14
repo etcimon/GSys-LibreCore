@@ -2,12 +2,16 @@
 # Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Exercise overlay publication/resume rules on a disposable generated layout."""
+import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from g6lc_hyp8_tuning import OUTPUT, PREFIX, UnsupportedLayout, prepare
+from g6lc_hyp8_tuning import (OUTPUT, PREFIX, UnsupportedLayout, _collect_sentinel_info, dfg_plan,
+                              _scan_tu_markers, hot_objects, lower_pow2, observe, prepare)
 from g6lc_pack_age_compare import lower_age_compare
 from g6lc_pack_assert_cone import compute_assert_only_vars, lower_assert_cone
 from g6lc_pack_assert_guard import lower_assert_guard
@@ -15,10 +19,161 @@ from g6lc_pack_bit_columns import lower_bit_columns
 from g6lc_pack_generated_rows import lower_mux_rows
 from g6lc_pack_scatter_mask import lower_scatter_mask
 from g6lc_pack_wide_mux import lower_wide_mux
+from g6lc_sentinel_dataflow import dataflow_index
 from g6lc_tuning_policy import lua_binary, plan_verilator_flags, select_policy
 
 
 class NativeOverlayTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("VERILATOR_ROOT"), "needs the replay runtime headers")
+    def test_pow2_against_runtime(self):
+        include = Path(os.environ["VERILATOR_ROOT"]) / "include"
+        calls = []
+        for width in (1, 9, 32):
+            call = f"VL_POWSS_III({width},32,32, (IData)(2U), (++reads, e), ls, rs)"
+            lowered, hits = lower_pow2(call)
+            self.assertEqual(hits, 1)
+            calls.append(f"{{ const IData ref = {call}; if (ref != {lowered}) return 1; }}")
+        program = """
+#include "verilated.h"
+int main() {
+    for (unsigned i = 0; i < 65536; ++i) {
+        const IData e = i < 256 ? i : i < 512 ? ~IData(i - 256) : i * 2654435761U;
+        for (int ls = 0; ls < 2; ++ls) for (int rs = 0; rs < 2; ++rs) {
+            unsigned reads = 0;
+            %s
+            if (reads != 6) return 2;
+        }
+    }
+}
+""" % "\n".join(calls)
+        binary = self.root / "pow2"
+        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O2",
+                        "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
+                        "-I", include, "-I", include / "vltstd", "-x", "c++", "-",
+                        "-o", binary], input=program, text=True, check=True)
+        subprocess.run([binary], check=True)
+
+    def test_guard_requires_ordered_unshared_bank(self):
+        vertices = []
+
+        def node(op, width, *args, **attrs):
+            i = len(vertices)
+            vertices.append(dict(id=i, op=op, bits=width, inputs=list(enumerate(args)),
+                                 file="mask.sv", line=1, **attrs))
+            return i
+
+        var = dict(keep=False, module_refs=False, external_refs=False)
+        mask = node("VARPACKED", 8, name="mask", **var)
+        for i in range(8):
+            word = node("VARPACKED", 8, name=f"w{i}", **var)
+            red = node("REDOR", 1, node("AND", 8, mask, word))
+            sel = node("SEL", 1, mask, lsb=i)
+            lane = node("AND", 1, node("NOT", 1, red) if i % 2 else red, sel)
+            root = node("CONCAT", i+1, lane, root) if i else lane
+        node("VARPACKED", 8, root, name="out", **var)
+
+        def guards():
+            raw = dict(phase="pre", module="bank", vertices=vertices)
+            return [r["mask"] for r in dataflow_index(raw)["regions"]
+                    if r["operation"] == "guarded_mask_tree"]
+
+        self.assertEqual(guards(), [mask])
+        vertices[sel]["lsb"] = 6
+        self.assertEqual(guards(), [])
+        vertices[sel]["lsb"] = 7
+        node("NOT", 1, red)
+        self.assertEqual(guards(), [])
+
+    @unittest.skipUnless(lua_binary(), "requires Lua on PATH")
+    def test_apu_default_power_gate(self):
+        policy = Path(__file__).with_name("apu_vgsys_perf.lua")
+        def selected(prefix):
+            markers = _scan_tu_markers(self.root, [self.name])
+            rules, meta = select_policy(prefix, "--timing", policy, markers=markers)
+            if any(op == "pow2-i32" for _, _, op in rules):
+                self.assertEqual(meta["companion"]["plugin"], "apu_pow2.lua")
+            else:
+                self.assertNotIn("companion", meta)
+            return {op for _, _, op in rules}
+        call = "VL_POWSS_III(9,32,32, (IData)(2U), e, false, true)"
+        self.source.write_text("ctx->assertOn(); " + call)
+        with patch.dict(os.environ, APU_DEV_POW2="0"):
+            self.assertEqual(selected("Vtb_g6lc_apu_vgtop"), {"assert-guard-hoist"})
+        with patch.dict(os.environ, APU_DEV_POW2="1"):
+            for top in ("vgtop", "vgsys"):
+                self.assertEqual(selected("Vtb_g6lc_apu_" + top), {"assert-guard-hoist", "pow2-i32"})
+            self.assertNotIn("pow2-i32", selected("Vtb_g6lc_apu_shwave"))
+            self.source.write_text("ctx->assertOn(); " + call.replace("2U", "3U"))
+            self.assertEqual(selected("Vtb_g6lc_apu_vgtop"), {"assert-guard-hoist"})
+
+    def test_pow2_specialization_preserves_argument_evaluation(self):
+        call = "VL_POWSS_III(9,32,32, (IData)(2U), \n next_exp(), 1,0)"
+        changed, hits = lower_pow2(call)
+        self.assertEqual(hits, 1)
+        self.assertEqual(changed.count("next_exp()"), 1)
+        for other in (call.replace("2U", "3U"), call.replace(",32,32", ",32,8"),
+                      call.replace("9,", "33,"), "OTHER_" + call, "// " + call):
+            self.assertEqual(lower_pow2(other), (other, 0))
+
+    @unittest.skipUnless(lua_binary(), "requires Lua on PATH")
+    def test_second_build_excludes_unconditional_flags_and_foreign_snapshots(self):
+        plugin = Path(__file__).parent / "apu_vgsys_perf.lua"
+        (self.root / (PREFIX + "_classes.mk")).write_text("VM_PARALLEL_BUILDS = 0\n")
+        with self.assertRaisesRegex(ValueError, "no DFG"):
+            dfg_plan(self.root, PREFIX, plugin)
+        (self.root / f"{PREFIX}_033_sentinel_dfg.json").write_text(json.dumps({
+            "schema": "v3-sentinel-dfg-1", "module": "leaf", "phase": "post inline",
+            "vertices": [{"op": "AND", "id": 1, "bits": 8, "inputs": []},
+                         {"op": "REDOR", "id": 2, "file": "leaf.sv", "line": 2, "inputs": [[0, 1]]}]}))
+        (self.root / "Vother_034_sentinel_dfg.json").write_text("{")
+        plan = dfg_plan(self.root, PREFIX, plugin)
+        self.assertEqual(plan["extraDfgFlags"], [])
+        self.assertEqual(len(plan["evidence"]["snapshots"]), 1)
+
+    def test_hot_definitions_not_prototypes_calls_or_stale_sources(self):
+        self.source.write_text("void eval(int x);\nvoid caller() { eval(42); }\n")
+        with self.assertRaisesRegex(UnsupportedLayout, "found 0"):
+            hot_objects(self.root, [self.name], ["eval"])
+        self.source.write_text("void eval(int x) {}\nvoid check() {}\n")
+        self.assertEqual(hot_objects(self.root, [self.name], ["eval", "check"]), [self.name + ".o"])
+        other = self.name + "_other"
+        (self.root / (other + ".cpp")).write_text("void eval(int x) {}\n")
+        with self.assertRaisesRegex(UnsupportedLayout, "found 2"):
+            hot_objects(self.root, [self.name, other], ["eval"])
+
+    @unittest.skipUnless(lua_binary(), "requires Lua on PATH")
+    def test_opt_in_hot_makefile(self):
+        plugin = self.root / "test.lua"
+        plugin.write_text('select_hot_function("dispatch")\n')
+        self.source.write_text("void dispatch(int x) {}\n")
+        rules = self.root / "hot.mk"
+        report = observe(self.root, PREFIX, plugin, rules)
+        self.assertEqual(report["objects"], [self.name + ".o"])
+        self.assertIn("private override OPT_FAST += -O3", rules.read_text())
+        self.assertFalse((self.root / OUTPUT).exists())
+        with self.assertRaises(FileExistsError):
+            observe(self.root, PREFIX, plugin, rules)
+
+    def test_region_named_schedule_and_phase_isolation(self):
+        schedule = self.root / "Vmodel_033_sentinel_nba.json"
+        schedule.write_text(json.dumps({"schema": "v3-sentinel-1", "region": "nba",
+                                        "tasks": [{"lane": 0, "id": 1, "deps": [], "waits": []},
+                                                  {"lane": 1, "id": 2, "deps": [1], "waits": [1]}]}))
+        for phase in ("pre", "post"):
+            (self.root / f"Vmodel_{phase}_sentinel_dfg.json").write_text(json.dumps({
+                "schema": "v3-sentinel-dfg-1", "module": "leaf", "phase": phase,
+                "vertices": [{"op": "AND", "id": 1, "bits": 8, "inputs": []},
+                             {"op": "REDOR", "id": 2, "file": "leaf.sv", "line": 2,
+                              "inputs": [[0, 1]]}]}))
+        (self.root / "Vother_033_sentinel_nba.json").write_text("{")
+        info, regions = _collect_sentinel_info(self.root, "Vmodel")
+        self.assertEqual(info["sched"], {"tasks": 2, "lanes": 2, "edges": 1})
+        self.assertEqual(info["dfg"]["masked_reduction"], 1)
+        self.assertEqual({r["phase"] for r in regions}, {"pre", "post"})
+        schedule.write_text("{")
+        with self.assertRaisesRegex(ValueError, "sentinel_nba"):
+            _collect_sentinel_info(self.root, "Vmodel")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -304,7 +459,11 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertTrue({"packed-rows", "packed-mux-rows", "tiled-columns",
                          "strided-bit-columns", "circular-age-compare",
                          "scatter-eq-mask", "wide-mux-guard"} <= ops)
-        self.assertEqual(len(meta["sentinelProbes"]), 4)
+        self.assertEqual({p["op"] for p in meta["sentinelProbes"]},
+                         {"field_slice", "field_deinterlace", "lane_carry", "strided_column_tile",
+                          "circular_age_compare", "scatter_eq_mask", "wide_mux_guard"})
+        self.assertEqual(meta["symbolGroups"]["active_triggers"], PREFIX + "___024root___eval_triggers__act")
+        self.assertEqual(meta["symbolGroups"]["worker_loop"], "VlWorkerThread10workerLoop")
 
     @unittest.skipUnless(lua_binary(), "requires Lua on PATH")
     def test_apu_vgsys_perf_policy_gating_and_flags(self):
@@ -319,6 +478,18 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertNotIn("-fclock-skip-sink", flags_timing)
         self.assertNotIn("-fdfg-peephole-pack-bitwise-mux", flags_timing)
         self.assertNotIn("clockSkip", meta_timing)
+        self.assertNotIn("symbolGroups", meta_timing)
+        _, system = select_policy("Vtb_g6lc_apu_vgsys", "--timing", apu_policy)
+        self.assertEqual(system["symbolGroups"]["work_sink_fixture"], "__DOT__i_ws0__DOT__")
+        self.assertIn("shared_decode", {p["op"] for p in system["sentinelProbes"]})
+        for shape, expected in (("bit_select_concat", None), ("field_deinterlace", None),
+                                ("pack_byte_plane", "byte-plane"), ("mux_lane_tree", "bitwise-mux"),
+                                ("predicate_lane_tree", "predicates")):
+            _, policy = select_policy("Vtb_g6lc_apu_vgsys", "--timing", apu_policy,
+                                      sentinel_info={"dfg": {shape: 1}})
+            prefix = "-fdfg-peephole-pack-"
+            self.assertEqual([f for f in policy["vltFlags"] if f.startswith(prefix)],
+                             [prefix + expected] if expected else [])
 
         flags_notiming, meta_notiming = plan_verilator_flags(
             "Vtb_g6lc_apu_vgtop", "--cc --no-timing --assert", apu_policy)
@@ -328,7 +499,7 @@ class NativeOverlayTests(unittest.TestCase):
         rules, meta_ov = select_policy(
             "Vtb_g6lc_apu_vgtop", "--binary --timing --assert", apu_policy,
             markers=("->assertOn()", "VL_ONEHOT"),
-            sentinel_info={"dfg": {"masked_reduction": 3}})
+            sentinel_info={"dfg": {"guarded_mask_tree": 1}})
         self.assertEqual({op for _, _, op in rules}, {"assert-guard-hoist"})
         self.assertIn("-fdfg-peephole-guard-empty-mask", meta_ov.get("vltFlags", []))
         self.assertNotIn("-fdfg-peephole-fuse-transpose-reductions", meta_ov.get("vltFlags", []))

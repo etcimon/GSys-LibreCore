@@ -25,7 +25,9 @@ def schedule_input(raw):
     lanes, waits, full = defaultdict(list), {}, {}
     for task in raw["tasks"]:
         t = task["id"]
-        if t in waits or not set(task["waits"]) <= set(task["deps"]):
+        if (type(t) is not int or t < 0 or str(t) in waits
+                or type(task["lane"]) is not int or task["lane"] < 0
+                or not set(task["waits"]) <= set(task["deps"])):
             raise ValueError("duplicate task or non-dependency wait")
         lanes[str(task["lane"])].append(t)
         waits[str(t)], full[str(t)] = task["waits"], task["deps"]
@@ -42,6 +44,64 @@ def schedule_input(raw):
         if not set(full[str(t)]) <= ancestors[t]:
             raise ValueError(f"uncovered compiler dependency at task {t}")
     return dict(seq=dict(lanes), pred=waits, full_pred=full, idioms=raw.get("idioms", []))
+
+
+def serial_moves(raw):
+    """Validate the simplified move graph, including non-logic forwarding vertices."""
+    if raw.get("schema") != "v3-serial-moves-1" or not raw.get("region"):
+        raise ValueError("expected a serial move graph")
+    nodes, order = raw["nodes"], raw["order"]
+    if (len(order) != len(nodes) or any(type(i) is not int for i in order)
+            or set(order) != set(range(len(nodes)))):
+        raise ValueError("incomplete serial order")
+    depth, domains, scopes = {}, Counter(), set()
+    edges = deleted = barriers = transitions = 0
+    previous = None
+    for i in order:
+        node = nodes[i]
+        deps = node["deps"]
+        if (type(node["id"]) is not int or node["id"] != i or not isinstance(deps, list)
+                or any(type(p) is not int or p not in depth for p in deps)
+                or len(deps) != len(set(deps))):
+            raise ValueError("invalid or non-topological serial dependency")
+        depth[i] = 1 + max((depth[p] for p in deps), default=0)
+        edges += len(deps)
+        if set(node) == {"id", "deps"}:
+            barriers += 1
+            continue
+        if (any(type(node.get(k)) is not int or node[k] < 0 for k in ("domain", "scope"))
+                or type(node.get("deleted")) is not bool):
+            raise ValueError("incomplete serial logic vertex")
+        if node["deleted"]:
+            deleted += 1
+            continue
+        domain = node["domain"]
+        domains[domain] += 1
+        scopes.add(node["scope"])
+        transitions += previous is not None and domain != previous
+        previous = domain
+    return dict(region=raw["region"], vertices=len(nodes), dependency_edges=edges,
+                forwarding=barriers, deleted=deleted, logic_by_domain=dict(domains),
+                scopes=len(scopes), domain_transitions=transitions,
+                longest_dependency_chain=max(depth.values(), default=0),
+                evidence="static serial move order only; not trigger activity or reorder permission")
+
+
+def ready_frontiers(raw):
+    """Semantic ready sets before each deterministic DAG wave, not runtime triggers."""
+    if raw.get("schema") != "v3-sentinel-1" or not raw.get("region") or not raw.get("tasks"):
+        raise ValueError("ready sets require a nonempty compiler region and full dependency graph")
+    schedule = schedule_input(raw)
+    dag = TopologicalSorter({int(t): ps for t, ps in schedule["full_pred"].items()})
+    dag.prepare()
+    waves = []
+    while dag.is_active():
+        ready = sorted(dag.get_ready())
+        waves.append(ready)
+        dag.done(*ready)
+    return dict(region=raw["region"], semantic_waves=waves, emitted_lanes=schedule["seq"],
+                dependency_edges=sum(map(len, schedule["full_pred"].values())),
+                scope="static readiness only; no trigger or storage independence inferred")
 
 
 def compile_plan(lanes, deps):
@@ -224,6 +284,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("snapshot", type=Path, help="compiler DFG, schedule, or legacy seq/pred JSON")
     ap.add_argument("captures", nargs="*", type=Path, help="stamp directories (schedule only)")
+    ap.add_argument("--ready-sets", action="store_true", help="inspect compiler DAG without stamps")
     ap.add_argument("--write-controls", type=Path, metavar="NEW.f",
                     help="write an opt-in Verilator response file for a DFG experiment")
     ap.add_argument("--retain-body", action="append", default=[], metavar="TASK=FRACTION",
@@ -233,6 +294,18 @@ def main():
         ap.error("duplicate capture")
     raw = args.snapshot.read_bytes()
     source = json.loads(raw)
+    if source.get("schema") == "v3-serial-moves-1":
+        if args.captures or args.write_controls or args.retain_body or args.ready_sets:
+            ap.error("serial moves are not mtask IDs or DFG controls")
+        print(json.dumps(dict(serial_moves(source), schedule_sha256=hashlib.sha256(raw).hexdigest()),
+                         indent=2))
+        return
+    if args.ready_sets:
+        if args.captures or args.write_controls or args.retain_body:
+            ap.error("--ready-sets is a standalone static inspection")
+        print(json.dumps(dict(ready_frontiers(source), schedule_sha256=hashlib.sha256(raw).hexdigest()),
+                         indent=2))
+        return
     if source.get("schema") == "v3-sentinel-dfg-1":
         if args.retain_body:
             ap.error("body timing scenarios require a schedule")

@@ -4,6 +4,10 @@
 # Mechanism sample, not a replacement for the full regression or CTS.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+# Keep explicit tuning policies and non-dev validation builds independent.
+if [[ ! -v APU_SIM_TUNING ]]; then
+  export APU_DEV_POW2="${APU_DEV_POW2:-1}"
+fi
 source "$ROOT/verif/tb/apu/local-verilator.sh"
 export APU_VGTOP_OUT="${APU_VGTOP_OUT:-$APU_BUILD_CACHE/vgtop}"
 sessions=(ue_gpos_tri_1 ue_gpos_fsubo_1 ue_gpos_fsubocopy_1

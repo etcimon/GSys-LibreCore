@@ -69,11 +69,18 @@ select_verilator_flag("--x-assign-fast")
 select_verilator_flag("--inline-mult-500")
 select_verilator_flag("--output-split-cfuncs-2000")
 
--- Sink-domain clock-skip: V3ClkSkip bails out on --timing/--binary models
+-- Sink-domain clock-skip: V3ClkSkip::clkSkipSinkAll bails out on --timing/--binary models
 -- ("Clock skip sink unsupported model (timing)"), so only request it on
 -- non-timing models where sink-domain deferral can actually fire.
 if not model.has_flag("--timing") and not model.has_flag("--binary") then
     select_clock_skip("sink", "opportunistic")
+end
+
+-- Producer-epoch / 2-step SRAM / mutual fixed-point NBA skip (-fclock-skip-epoch):
+-- works on both --timing (vgtop, vgsys) and --trace-fst (apu_bridge) single-thread
+-- models because resident module fields stay bit-identical on skipped cycles.
+if model.threads() == 1 then
+    select_clock_skip("epoch", "opportunistic")
 end
 
 -- DFG peepholes: sentinel DFG census on tb_g6lc_apu_vgtop measured 0 hits
@@ -81,12 +88,19 @@ end
 -- opportunistically on observed sentinel DFG evidence so it activates
 -- automatically if future RTL introduces matching patterns.
 if sentinel.has_dfg() then
-    if sentinel.dfg_count("bit_select_concat") > 0 then
+    -- A contiguous slice or PEXT-shaped read is not evidence of a mux,
+    -- predicate or byte plane. Never turn storage observations into flags.
+    if sentinel.dfg_count("pack_byte_plane") > 0 then
         select_verilator_flag("-fdfg-peephole-pack-byte-plane")
+    end
+    if sentinel.dfg_count("mux_lane_tree") > 0 then
         select_verilator_flag("-fdfg-peephole-pack-bitwise-mux")
+    end
+    if sentinel.dfg_count("predicate_lane_tree") > 0 then
         select_verilator_flag("-fdfg-peephole-pack-predicates")
     end
-    if sentinel.dfg_count("masked_reduction") > 0 then
+    -- A lone |(word & mask) has no bank of lanes to bypass.
+    if sentinel.dfg_count("guarded_mask_tree") > 0 then
         select_verilator_flag("-fdfg-peephole-guard-empty-mask")
     end
     if sentinel.dfg_count("masked_transpose_reductions") > 0 then
@@ -106,11 +120,38 @@ end
 -- counts feed summary.sentinelProbeCounts).
 -- ---------------------------------------------------------------------------
 select_sentinel_probe("packed_rows",       "bit_select_concat",          "*")
+select_sentinel_probe("field_slices",      "field_slice",                "*")
+select_sentinel_probe("field_columns",     "field_deinterlace",          "*")
+select_sentinel_probe("byte_planes",       "pack_byte_plane",            "*")
+select_sentinel_probe("mux_trees",         "mux_lane_tree",              "*")
+select_sentinel_probe("predicate_trees",   "predicate_lane_tree",         "*")
 select_sentinel_probe("tiled_columns",     "strided_column_tile",        "*")
 select_sentinel_probe("scatter_masks",     "scatter_eq_mask",            "*")
 select_sentinel_probe("wide_muxes",        "wide_mux_guard",             "*")
 select_sentinel_probe("masked_transposes", "masked_transpose_reductions","*")
 select_sentinel_probe("masked_reductions", "masked_reduction",           "*")
+select_sentinel_probe("guardable_masks",   "guarded_mask_tree",          "*")
+-- Reassociation screen only: the host may already vectorize these sums.
+select_sentinel_probe("shared_addends",    "shared_addends",             "*")
+
+-- Pre-inline module boundaries and post-inline parent scopes differ.
+-- These observations do not enable a rewrite or imply SIMD legality.
+select_sentinel_probe("shader_guards", "shared_guard", "g6lc_apu_shwave*")
+select_sentinel_probe("shader_decode", "shared_decode", "g6lc_apu_shwave*")
+select_sentinel_probe("shader_decode_reuse", "decode_reuse", "g6lc_apu_shwave*")
+select_sentinel_probe("raster_guards", "shared_guard", "g6lc_apu_rast*")
+select_sentinel_probe("frontend_decode", "shared_decode", "g6lc_apu_vnfront*")
+select_sentinel_probe("composed_decode", "shared_decode", "g6lc_apu_vgtop*")
+
+-- Descriptive native symbol cohorts only. No source/DFG binding is inferred.
+if model.prefix == "Vtb_g6lc_apu_vgsys" then
+    select_symbol_group("work_sink_fixture", "__DOT__i_ws0__DOT__")
+    select_symbol_group("primary", "__DOT__i_dut__DOT__")
+    select_symbol_group("trigger_proxy", "VlTriggerVec")
+    -- Only --hot-make uses these hints; never change the PGO build.
+    select_hot_function(model.prefix .. "___024root___eval_triggers__act")
+    select_hot_function(model.prefix .. "___024root___eval_nba")
+end
 
 -- ---------------------------------------------------------------------------
 -- Overlay phase: emit checked select_rule() lowering requests.  Each rule is

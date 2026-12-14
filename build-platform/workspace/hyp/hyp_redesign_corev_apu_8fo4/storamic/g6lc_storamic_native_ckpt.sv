@@ -13,7 +13,7 @@ module g6lc_storamic_native_ckpt #(
   parameter int unsigned NumIngress = 3,
   parameter int unsigned NumProviders = 5,
   parameter int unsigned NumProducers = 3,
-  parameter int unsigned RawFlashBytes = 4096,
+  parameter longint unsigned RawFlashBytes = 64'd4096,
   parameter int unsigned RspCycles = 0,
   parameter int unsigned TimeoutCycles = 32768,
   // Restore a valid checkpoint automatically after reset (C6b). Off leaves a

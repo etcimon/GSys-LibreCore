@@ -1206,7 +1206,9 @@ export async function lintTargetsRemote(
     `REPO=${REMOTE_REPO}`,
     `RUNROOT="$HOME/.cache/g6lc-lint"`,
     'mkdir -p "$RUNROOT"',
-    `if [ -x ${REMOTE_VERILATOR}/verilator ]; then VL=${REMOTE_VERILATOR}/verilator;`,
+    // The installed launcher finds its sibling executable. A login-shell
+    // VERILATOR_ROOT pointing at share/verilator masks that lookup.
+    `if [ -x ${REMOTE_VERILATOR}/verilator ]; then VL=${REMOTE_VERILATOR}/verilator; unset VERILATOR_ROOT;`,
     '  else VL="$(command -v verilator || true)"; fi',
     'if [ -z "$VL" ]; then echo "RESULT_TOOLCHAIN fail verilator"; exit 3; fi',
     '"$VL" --version || true',

@@ -41,7 +41,7 @@ EXTRA_NAMES = {'user-data', 'meta-data'}
 CONFIGURATION_KEYS = ('TARGET_CFG', 'VERILATOR', 'VERILATOR_ROOT', 'YOSYS',
                       'NUM_JOBS', 'APU_REGRESS_TIMEOUT', 'G6LC_QEMU', 'G6LC_QLIB',
                       'APU_VERILATOR_HOME', 'APU_VERILATOR_SOURCE_ID_FILE',
-                      'APU_DEV_COHORT', 'APU_DEV_TEST_TIMEOUT',
+                      'APU_DEV_COHORT', 'APU_DEV_TEST_TIMEOUT', 'APU_DEV_POW2',
                       'APU_DEV_BUILD_TIMEOUT', 'APU_TOOL_SETUP_TIMEOUT',
                       'APU_SIM_PGO', 'APU_REAL_VERILATOR', 'APU_SIM_PGO_TIMEOUT',
                       'APU_SIM_BUILD_TIMEOUT', 'APU_SIM_TRAIN_TIMEOUT',

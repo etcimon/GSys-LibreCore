@@ -48,7 +48,7 @@ module tb_g6lc_apu_objtab;
 
   // omp (payload) port tied off — objmem still needs a legal tie
   g6lc_apu_objmem #(.Enable(1'b1), .ObjEntries(ObjEntries),
-                    .PayMemBytes(PayMemB),
+                    .PayMemBytes(PayMemB), .MpBurstEn(1'b1),
                     .DirCacheSets(16), .EntCacheLines(8),
                     .PayCacheLines(4)) i_om (
     .clk_i(clk), .rst_ni, .testmode_i(testmode),

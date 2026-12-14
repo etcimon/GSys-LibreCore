@@ -3,6 +3,14 @@
 This is a portable model implementation, not a physical persistence or Linux
 PMEM qualification. The native protected profile remains disabled.
 
+The optional Hyp8 simulation bridge (`HYP8_STORAMIC_MEDIA=1`) exchanges
+committed flash words, not generated simulator state. A rebuilt reader
+must run normal cold recovery; it cannot inherit a live CPU or Linux
+session from those words alone. See
+`verif/regress/remote/hyp8/SNAPSHOTS.md` for the v1 format, compatibility
+checks and separate archived-executable mode. This testbench-only hook
+adds no hardware port, timing path, register, interrupt or DT binding.
+
 ## Ownership and Data
 
 `g6lc_storamic_checkpoint_ctrl` pauses producers, seals/drains ingress and

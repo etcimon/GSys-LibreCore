@@ -1383,8 +1383,7 @@ module g6lc_apu_shwave
       p7 = (b[14] ? {a[17:0], 14'b0}: 32'h0) + (b[15] ? {a[16:0], 15'b0} : 32'h0);
       return ((p0 + p1) + (p2 + p3)) + ((p4 + p5) + (p6 + p7));
     endfunction
-    wire [31:0] txm_plane_w = f_mul16_32_sa(txm_pit_w, txm_hd_w);
-    wire [31:0] txm_next_w  = tx_macc_q + txm_plane_w;
+    wire st_e ls_ret_w;
 
     // Low-FO4 17x9 shift-add trilinear weight multiply (eliminates 26x26 Mul in W_TXA1!)
     wire [16:0] txa_gw_w  = tx_gw_q[tx_gi_q[2:0]];
@@ -3481,22 +3480,22 @@ module g6lc_apu_shwave
             a = va_q[0][l][0]; b = va_q[1][l][0]; acc_in = va_q[2][l][0];
             sum_s = 34'sd0; sum_u = 34'd0;
             for (int k = 0; k < 4; k++) begin
-              logic signed [8:0] ak_s = {a[k*8+7], a[k*8 +: 8]};
-              logic signed [8:0] ak_u = {1'b0,     a[k*8 +: 8]};
-              logic signed [8:0] bk_s = {b[k*8+7], b[k*8 +: 8]};
-              logic signed [8:0] bk_u = {1'b0,     b[k*8 +: 8]};
-              logic signed [8:0] aa   = (opc_q == 16'd4451 || opc_q == 16'd4454) ? ak_u : ak_s;
-              logic signed [8:0] bb   = (opc_q == 16'd4450 || opc_q == 16'd4453) ? bk_s : bk_u;
-              logic signed [17:0] pr  = f_dot_mul9(aa, bb);
+              automatic logic signed [8:0] ak_s = {a[k*8+7], a[k*8 +: 8]};
+              automatic logic signed [8:0] ak_u = {1'b0,     a[k*8 +: 8]};
+              automatic logic signed [8:0] bk_s = {b[k*8+7], b[k*8 +: 8]};
+              automatic logic signed [8:0] bk_u = {1'b0,     b[k*8 +: 8]};
+              automatic logic signed [8:0] aa   = (opc_q == 16'd4451 || opc_q == 16'd4454) ? ak_u : ak_s;
+              automatic logic signed [8:0] bb   = (opc_q == 16'd4450 || opc_q == 16'd4453) ? bk_s : bk_u;
+              automatic logic signed [17:0] pr  = f_dot_mul9(aa, bb);
               sum_s = sum_s + {{16{pr[17]}}, pr};
               sum_u = sum_u + {16'h0, pr};
             end
             if (opc_q == 16'd4451) int_alu[l][0] = sum_u[31:0];
             else if (opc_q == 16'd4454) begin
-              logic [33:0] sat_u = sum_u + {2'b0, acc_in};
+              automatic logic [33:0] sat_u = sum_u + {2'b0, acc_in};
               int_alu[l][0] = (|sat_u[33:32]) ? 32'hFFFF_FFFF : sat_u[31:0];
             end else if (opc_q == 16'd4453 || opc_q == 16'd4455) begin
-              logic signed [33:0] sat_s = sum_s + {{2{acc_in[31]}}, acc_in};
+              automatic logic signed [33:0] sat_s = sum_s + {{2{acc_in[31]}}, acc_in};
               int_alu[l][0] = (sat_s > 34'sd2147483647)  ? 32'h7FFF_FFFF :
                               (sat_s < -34'sd2147483648) ? 32'h8000_0000 : sat_s[31:0];
             end else int_alu[l][0] = sum_s[31:0];
@@ -4205,7 +4204,7 @@ module g6lc_apu_shwave
 
     // Serial, paired and banked accesses all finish through this edge.
     // CopyMemory has no result register: hold the wave until stores retire.
-    wire st_e ls_ret_w = (ls_store_q && !ls_wbb_q) ? W_NEXT :
+    assign ls_ret_w = (ls_store_q && !ls_wbb_q) ? W_NEXT :
                          (opc_q == 16'd63) ? W_COPY_STORE : W_WB;
 
     // ---- SRAM port drive ------------------------------------------------------
@@ -4781,7 +4780,7 @@ module g6lc_apu_shwave
     always_comb begin
       fu_allgot_w = 1'b1; dq_allgot_w = 1'b1; cv_allgot_w = 1'b1; nc_allgot_w = 1'b1;
       for (int l = 0; l < LAN; l++) begin
-        logic lan_en = act_w[l] && (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
+        automatic logic lan_en = act_w[l] && (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
         if (lan_en && !(dq_got_q[l] || (dq_iv[l] && dq_ir[l]))) dq_allgot_w = 1'b0;
         if (lan_en && !(cv_got_q[l] || (cv_iv[l] && cv_ir[l]))) cv_allgot_w = 1'b0;
         if (lan_en && !(nc_got_q[l] || (nc_iv[l] && nc_ir[l]))) nc_allgot_w = 1'b0;
@@ -4848,6 +4847,8 @@ module g6lc_apu_shwave
     wire [15:0] txm_wd_w  = (tx_wm_q == 16'd0) ? 16'd1 : tx_wm_q;
     wire [15:0] txm_hd_w  = (tx_hm_q == 16'd0) ? 16'd1 : tx_hm_q;
     wire [31:0] txm_pit_w = ({16'h0, txm_wd_w} * {27'h0, tx_bpp_q} + 32'd63) & ~32'd63;
+    wire [31:0] txm_plane_w = f_mul16_32_sa(txm_pit_w, txm_hd_w);
+    wire [31:0] txm_next_w  = tx_macc_q + txm_plane_w;
 
     logic signed [11:0] txc2_le_w;
     logic [4:0]         txc2_m0_w, txc2_m1_w;

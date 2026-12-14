@@ -150,7 +150,8 @@ module tb_g6lc_apu_vgtop
     .xf_axi_req_o(xf_areq), .xf_axi_rsp_i(xf_arsp),
     .ap_base_i(64'(g6lc_apu_pkg::APU_SHM_BASE)),
     .xf_flush_i(1'b0), .xfer_busy_o(xf_busy),
-    .scratch_base_o(), .scratch_valid_o());
+    .scratch_base_o(), .scratch_valid_o(),
+    .scanout_o(), .scanout_flush_o());
 
   // shared memory model: mp ports 0..3,5 -> {guest, aperture} backing
   // vgtop port order {CTL,PUMP,SH,RAST,OBJ,EXEC} — six requesters; the
@@ -314,7 +315,8 @@ module tb_g6lc_apu_vgtop
     .xf_axi_req_o(o_xareq),
     .xf_axi_rsp_i(g6lc_apu_bus_pkg::apu_dma_axi_resp_t'('0)),
     .ap_base_i('0), .xf_flush_i(1'b0), .xfer_busy_o(o_xbusy),
-    .scratch_base_o(), .scratch_valid_o());
+    .scratch_base_o(), .scratch_valid_o(),
+    .scanout_o(), .scanout_flush_o());
 
   // ---- tape / expected stores (the guest RAM + aperture live in the
   // mp model i_mem; this TB pokes i_mem.gmem / i_mem.apm directly) ----

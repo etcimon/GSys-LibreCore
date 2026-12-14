@@ -7,6 +7,7 @@
 // this License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
+// Modified 2026 Etienne Cimon: opt-in Hyp8 snapshot console.
 
 `include "register_interface/assign.svh"
 `include "register_interface/typedef.svh"
@@ -346,8 +347,13 @@ module g6lc_peripherals #(
         // Sim TB uses InclUART=0 + mock_uart. Keep mock_uart out of
         // pragma translate_off so Verilator elaborates it (otherwise APB
         // UART is undriven and OpenSBI console polls hang — R3a RTL hang).
+`ifndef G6LC_SIM_SNAPSHOT
         assign irq_sources[0] = 1'b0;
+`endif
         mock_uart i_mock_uart (
+`ifdef G6LC_SIM_SNAPSHOT
+            .rx_irq_o  ( irq_sources[0] ),
+`endif
             .clk_i     ( clk_i        ),
             .rst_ni    ( rst_ni       ),
             .penable_i ( uart_penable ),
@@ -371,12 +377,14 @@ module g6lc_peripherals #(
     always_ff @(posedge clk_i) begin
       if (rst_ni && uart_psel && uart_penable && uart_pwrite &&
           (((uart_paddr >> 2) & 3'h7) == 3'd0)) begin
+`ifndef G6LC_SIM_SNAPSHOT
         if (uart_fd == -1) uart_fd = $fopen("uart.txt", "w");
         $display("[uart] %c", byte'(uart_pwdata[7:0]));
         if (uart_fd != 0) begin
           $fwrite(uart_fd, "%c", byte'(uart_pwdata[7:0]));
           $fflush(uart_fd);
         end
+`endif
         uart_bytes <= uart_bytes + 1;
       end
       // r57: read-side probe — LSR reads during the putc poll are the

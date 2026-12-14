@@ -22,7 +22,12 @@ module tb_g6lc_apu_vgsys
   // TP5: -GVtxCacheEntries=N enables post-transform vertex reuse through
   // the real apmem vertex window + rast FSM (end-to-end).  0 = dormant.
   parameter int unsigned VtxCacheEntries = 0,
-  parameter bit OrderedQuadsEn = 1'b0);
+  parameter bit OrderedQuadsEn = 1'b0,
+  // 0: reference pair, 1: normal replay only, 2: neg_worksink0 only.
+  parameter int unsigned Fixture = 0,
+  // §14.1 NR1 burst mode: -GMpBurstEn=1 runs apmem gen_slots + objmem
+  // read bursts end-to-end through the real memory port.  0 = single.
+  parameter bit MpBurstEn = 1'b0);
   import g6lc_apu_bus_pkg::*;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_vn_pkg::*;
@@ -142,25 +147,29 @@ module tb_g6lc_apu_vgsys
   // WorkSink=0 arm flag: gates i_dut inert and muxes the AXI slave onto
   // i_ws0 for the +vec=neg_worksink0 run only.
   logic            ws_arm_q = 1'b0;
-  wire vw_cv = ws_arm_q ? i_ws0.gen_on.vw_chain_v
+  wire ws_cv, ws_cr, ws_scratch;
+  wire [31:0] ws_pages, ws_pay;
+  wire ws_lost;
+  wire [15:0] ws_faults[32];
+  wire vw_cv = ws_arm_q ? ws_cv
                         : i_dut.gen_on.vw_chain_v;
-  wire vw_cr = ws_arm_q ? i_ws0.gen_on.vw_chain_rdy
+  wire vw_cr = ws_arm_q ? ws_cr
                         : i_dut.gen_on.vw_chain_rdy;
   // §12.3 3d-c: the busy bitmap moved into tc_sram; the DUT keeps an
   // incremental busy-page count for observability
   wire [31:0] vgp_used =
-      ws_arm_q ? i_ws0.gen_on.i_top.gen_on.i_vgp.gen_on.used_q
+      ws_arm_q ? ws_pages
                : i_dut.gen_on.i_top.gen_on.i_vgp.gen_on.used_q;
   // ObjPay-V: allocated-chunk counter replaces the flop free bitmap
   wire [31:0] pay_free =
-      ws_arm_q ? i_ws0.gen_on.i_top.gen_on.i_pay.gen_on.used_q
+      ws_arm_q ? ws_pay
                : i_dut.gen_on.i_top.gen_on.i_pay.gen_on.used_q;
   // TP5: the vertex-cache window rides inside the rasterizer's ALLOC_PRIV
   // scratch carve (rast_pkg APU_RAST_SCRATCH_BYTES=128 KiB + VTX_WIN_B), so
   // at VtxCacheEntries>0 it adds ceil(VTX_WIN_B/PageBytes) used pages once
   // the carve is live.  Gate the CK_PAGES expectation on the carve's valid
   // strobe so sessions that never rasterize (no ALLOC_PRIV) keep =0 counts.
-  wire scratch_live = ws_arm_q ? i_ws0.gen_on.vg_scratch_valid
+  wire scratch_live = ws_arm_q ? ws_scratch
                                : i_dut.gen_on.vg_scratch_valid;
   localparam int unsigned VTXC_ENT_B = APU_SH_VARY_STRIDE + 8;  // 152 B/entry
   localparam int unsigned VTX_PG_D =
@@ -168,10 +177,12 @@ module tb_g6lc_apu_vgsys
                              : ((VtxCacheEntries * VTXC_ENT_B + 4095) / 4096);
 
   g6lc_apu_vgsys #(.Enable(1'b1), .Rings(Rings),
-                    .ApuCfg(BenchCfg),
+                    .ApuCfg(Fixture == 2 ? g6lc_apu_cfg_pkg::ApuVenus : BenchCfg),
+                    .WorkSink(Fixture != 2),
                     .ObjEntries(ObjEntries),
                     .PayMemBytes(PayMemBytes),
-                    .VtxCacheEntries(VtxCacheEntries)) i_dut (
+                    .VtxCacheEntries(VtxCacheEntries),
+                    .MpBurstEn(MpBurstEn)) i_dut (
     .scanout_o(), .scanout_flush_o(),
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .vq0_i(vq0), .vq1_i(vq1),
@@ -185,8 +196,8 @@ module tb_g6lc_apu_vgsys
     .guest_base_i(GB), .guest_bytes_i(64'h100000),
     .ap_base_i(AB), .ap_bytes_i(ap_bytes),
     .fault_cnt_o(d_fcnt),
-    .work_valid_o(w_v), .work_ready_i(w_r), .work_o(w_o),
-    .work_done_i(w_done), .work_done_pl_i('0),
+    .work_valid_o(w_v), .work_ready_i(Fixture != 2 && w_r), .work_o(w_o),
+    .work_done_i(Fixture != 2 && w_done), .work_done_pl_i('0),
     .done_o(d_done),
     .fence_pulse_o(d_fpu), .fence_id_o(d_fid), .fence_ring_o(d_fring),
     .ring_active_o(d_ra), .ring_status_o(d_rs),
@@ -216,10 +227,12 @@ module tb_g6lc_apu_vgsys
   apu_cmdexec_work_t w_wo;
   apu_objtab_cpl_t w_dotcpl;
 
+  if (Fixture == 0) begin : gen_twin
   g6lc_apu_vgsys #(.Enable(1'b1), .Rings(Rings), .WorkSink(1'b0),
                     .ObjEntries(ObjEntries),
                     .PayMemBytes(PayMemBytes),
-                    .VtxCacheEntries(VtxCacheEntries)) i_ws0 (
+                    .VtxCacheEntries(VtxCacheEntries),
+                    .MpBurstEn(MpBurstEn)) i_ws0 (
     .scanout_o(), .scanout_flush_o(),
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .vq0_i(vq0), .vq1_i(vq1),
@@ -244,6 +257,22 @@ module tb_g6lc_apu_vgsys
     .dbg_ot_req_i(dot_req),
     .dbg_ot_cpl_valid_o(w_dotcv), .dbg_ot_cpl_ready_i(1'b0),
     .dbg_ot_cpl_o(w_dotcpl));
+    assign ws_cv = i_ws0.gen_on.vw_chain_v;
+    assign ws_cr = i_ws0.gen_on.vw_chain_rdy;
+    assign ws_pages = i_ws0.gen_on.i_top.gen_on.i_vgp.gen_on.used_q;
+    assign ws_pay = i_ws0.gen_on.i_top.gen_on.i_pay.gen_on.used_q;
+    assign ws_scratch = i_ws0.gen_on.vg_scratch_valid;
+    assign ws_lost = |i_ws0.gen_on.i_top.gen_on.i_exec.gen_on.flost_q;
+    for (genvar c = 0; c < 32; c++)
+      assign ws_faults[c] = i_ws0.gen_on.i_top.gen_on.i_exec.gen_on.fault_q[c][63:48];
+  end else begin : gen_single
+    assign {w_nclr, w_lav, w_uv, w_rdone, w_idle, w_bf, w_fp, w_uqid, w_ulen,
+            w_fcnt, w_fid, w_fring, w_ra, w_rs, w_rh, w_re, w_liv, w_areq,
+            ws_cv, ws_cr, ws_pages, ws_pay, ws_scratch} = '0;
+    assign ws_lost = |i_dut.gen_on.i_top.gen_on.i_exec.gen_on.flost_q;
+    for (genvar c = 0; c < 32; c++)
+      assign ws_faults[c] = i_dut.gen_on.i_top.gen_on.i_exec.gen_on.fault_q[c][63:48];
+  end
 
   // Enable=0 fixture: all outputs quiet, idle_o high
   logic [1:0]      o_nclr;
@@ -351,6 +380,7 @@ module tb_g6lc_apu_vgsys
   int unsigned wlog;
   initial wlog = $value$plusargs("wlog=%d", wlog);
   logic [63:0] r_addr;
+  logic [3:0]  r_id_q;
   logic [2:0]  r_size;
   int unsigned r_rem;
   apu_dma_axi_r_chan_t  rch;
@@ -444,13 +474,15 @@ module tb_g6lc_apu_vgsys
     arsp.aw_ready = !aw_s && !stall_aw;
     arsp.w_ready  = !w_s && !stall_w;
     arsp.b_valid  = b_vld;
-    arsp.b        = '{id: 4'd1, resp: axi_pkg::RESP_OKAY, user: '0};
+    // echo the write's AW id (AXI4: B carries the AW id) — gen_slots
+    // demuxes B by slot id, so a constant id deadlocks non-zero writers
+    arsp.b        = '{id: waw.id, resp: axi_pkg::RESP_OKAY, user: '0};
   end
 
   always @(posedge clk or negedge rst_ni) begin
     if (!rst_ni) begin
-      r_act <= 0; r_vld <= 0; r_addr <= '0; r_size <= '0; r_rem <= 0;
-      rch <= '0;
+      r_act <= 0; r_vld <= 0; r_addr <= '0; r_id_q <= '0; r_size <= '0;
+      r_rem <= 0; rch <= '0;
       aw_s <= 0; w_s <= 0; b_vld <= 0; waw <= '0; ww <= '0;
       rd_wait <= 0;
     end else begin
@@ -461,6 +493,7 @@ module tb_g6lc_apu_vgsys
         ar_n++;
         ar_beats += int'(sm_areq.ar.len) + 1;
         r_act   <= 1;
+        r_id_q  <= sm_areq.ar.id;
         // The recovery tape maps binding 0 at aperture offset 0x1ae00.
         // Delay only the accepted read, never a prior descriptor fetch.
         if (inject_watchdog && !inject_write && !delayed_history &&
@@ -482,6 +515,7 @@ module tb_g6lc_apu_vgsys
       end else if (r_act && !r_vld) begin
         r_vld <= 1;
         rch   <= '0;
+        rch.id   <= r_id_q;
         rch.resp <= axi_pkg::RESP_OKAY;
         rch.last <= r_rem == 1;
         for (int b = 0; b < 8; b++)
@@ -632,6 +666,87 @@ module tb_g6lc_apu_vgsys
 
   always #5 clk = ~clk;
   always @(posedge clk) cycles++;
+`ifdef G6LC_VGSYS_BURST_TRACE
+  // Burst-only diagnostics reference gen_slots; omit from timed builds.
+  always @(posedge clk) if (cycles != 0 && cycles % 250000 == 0) begin
+    $display("HB cycles=%0d tp=%0d ep=%0d cases=%0d rqv=%b rdy=%b rspv=%b",
+             cycles, tp, ep, cases,
+             i_dut.gen_on.i_top.mp_req_valid_o,
+             i_dut.gen_on.i_top.mp_req_ready_i,
+             i_dut.gen_on.i_top.mp_rsp_valid_i);
+    $display("HB-OBJ ot_q=%0d op_q=%0d eg_b=%0d op_b=%0d busy=%b own=%b",
+             int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.ot_q),
+             int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.op_q),
+             i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.eg_beat_q,
+             i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.op_beat_q,
+             i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_busy_q,
+             i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_ot_own_q);
+    $display("HB-APM st3=%0d bc3=%0d nb3=%0d | st=%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d r_vld=%b r_id=%0d r_last=%b ar_v=%b",
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[3]),
+             i_dut.gen_on.i_mem.gen_slots.bc_q[3],
+             i_dut.gen_on.i_mem.gen_slots.nb_q[3],
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[0]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[1]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[2]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[3]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[4]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[5]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[6]),
+             int'(i_dut.gen_on.i_mem.gen_slots.st_q[7]),
+             i_dut.gen_on.i_mem.axi_rsp_i.r_valid,
+             i_dut.gen_on.i_mem.axi_rsp_i.r.id,
+             i_dut.gen_on.i_mem.axi_rsp_i.r.last,
+             i_dut.gen_on.i_mem.axi_req_o.ar_valid);
+  end
+  // TEMP-DIAG mp tracer (revert): log objmem mp req-accepts + rsp beats
+  int omc = 0;
+  always @(posedge clk) begin
+    if (cycles < 700000 && omc < 600) begin
+      if (i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_valid_o &&
+          i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_ready_i) begin
+        omc <= omc + 1;
+        $display("OM-REQ t=%0d beats=%0d we=%b dom=%b addr=%h",
+                 cycles,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.beats,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.we,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.dom,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.addr);
+      end
+      if (i_dut.gen_on.i_top.gen_on.i_objmem.mp_rsp_valid_i) begin
+        omc <= omc + 1;
+        $display("OM-RSP t=%0d last=%b rdata=%h busy=%b otq=%0d opq=%0d own=%b",
+                 cycles,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_rsp_i.last,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_rsp_i.rdata,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_busy_q,
+                 int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.ot_q),
+                 int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.op_q),
+                 i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_ot_own_q);
+      end
+    end
+  end
+  // TEMP-DIAG busy-edge tracer (revert): capture the request that sets
+  // mp_busy_q (the hung transaction) + every rsp attempt to clear it.
+  logic om_busy_d = 1'b0;
+  always @(posedge clk) begin
+    if (cycles < 900000) begin
+      if (i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_busy_q && !om_busy_d) begin
+        $display("BUSY-SET t=%0d beats=%0d we=%b dom=%b addr=%h own=%b otq=%0d opq=%0d",
+                 cycles,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.beats,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.we,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.dom,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o.addr,
+                 i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_ot_own_q,
+                 int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.ot_q),
+                 int'(i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.op_q));
+      end
+      if (!i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_busy_q && om_busy_d)
+        $display("BUSY-CLR t=%0d", cycles);
+      om_busy_d <= i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.mp_busy_q;
+    end
+  end
+`endif
   always @(negedge clk) begin
     if (o_uv || (|o_uqid) || (|o_ulen) || (|o_nclr) || o_wv || o_dn ||
         o_fp || o_dotcv || o_dotr || (|o_lav) || o_bf || o_rdone ||
@@ -1136,10 +1251,68 @@ module tb_g6lc_apu_vgsys
   endfunction
 
   // ---- queue init / reset --------------------------------------------------
+  // Development-only warm boot: a clean directory and persisted epoch zero
+  // take the real OT_INIT_RD2 path to epoch one. Never bypass DUT handshakes.
+  bit warm_directory;
+  localparam logic [63:0] MagicOffset =
+      apu_objmem_stk_off(ObjEntries) + 64'(ObjEntries) * 2;
+  localparam logic [63:0] DirectoryMagic = 64'h6F62_6A5F_6D65_6D21;
+`ifdef G6LC_VGSYS_OBSERVE
+  // Count accepted directory clears, not cycles stalled at the request port.
+  int unsigned directory_writes = 0;
+  bit init_published = 0;
+  logic [Rings-1:0] previous_eligible;
+  int unsigned samples, mask_changes, nonempty;
+  always @(posedge clk) begin
+    if (rst_ni) begin
+      automatic logic [Rings-1:0] eligible = i_dut.gen_on.i_top.gen_on.i_pump.gen_on.bg_sel_v;
+      samples++;
+      if (eligible != previous_eligible) mask_changes++;
+      if (|eligible) nonempty++;
+      previous_eligible = eligible;
+    end else previous_eligible = '0;
+    // A guest reset can interrupt a partial clear without resetting the TB.
+    if (!i_dut.gen_on.eng_rst_n) begin
+      directory_writes = 0;
+      init_published = 0;
+    end else if (i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_valid_o &&
+        i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_ready_i) begin
+      automatic apu_mp_req_t req = i_dut.gen_on.i_top.gen_on.i_objmem.mp_req_o;
+      if (!init_published && req.we && req.addr >= apu_objmem_dir_off(ObjEntries) &&
+          req.addr < apu_objmem_stk_off(ObjEntries)) directory_writes++;
+      if (!init_published && req.we && req.addr == MagicOffset + 8) begin
+        init_published = 1;
+        $display("PHASE epoch_request cycle=%0d writes=%0d epoch=%0d",
+                 cycles, directory_writes, req.wdata);
+        $display("ACTIVITY epoch_request samples=%0d mask_changes=%0d nonempty=%0d",
+                 samples, mask_changes, nonempty);
+        if (directory_writes != (warm_directory ? 0 : 2 * ObjEntries))
+          $fatal(1, "unexpected directory initialization traffic");
+      end
+    end
+    if (rst_ni && i_dut.gen_on.i_top.gen_on.pg_req_valid &&
+        i_dut.gen_on.i_top.gen_on.pg_req_ready)
+      $display("PHASE pages cycle=%0d op=%0d bytes=%0d", cycles,
+               i_dut.gen_on.i_top.gen_on.pg_req.op, i_dut.gen_on.i_top.gen_on.pg_req.bytes);
+    if (rst_ni && u_v && u_rdy)
+      $display("PHASE publication cycle=%0d used=%0d", cycles, u_count);
+  end
+  final $display("ACTIVITY final samples=%0d mask_changes=%0d nonempty=%0d",
+                 samples, mask_changes, nonempty);
+`endif
+  task automatic clear_aperture();
+    for (int i = 0; i < APWT; i++) apm[i] = '0;
+    if (warm_directory) begin
+      int unsigned m = apix(32'(MagicOffset >> 2));
+      {apm[m+1], apm[m]} = DirectoryMagic;
+    end
+  endtask
+
   task automatic vq_init(input logic [31:0] u0);
     // u0 = aperture bytes presented to the DUT (64 KiB shrink arm)
     for (int i = 0; i < GBW; i++) gmem[i] = '0;
-    for (int i = 0; i < APWT; i++) apm[i] = '0;
+    // Warm startup initializes backing memory before releasing reset.
+    if (!warm_directory) clear_aperture();
     vq0 = '{desc: GB + Q0D, avail: GB + Q0A, used: GB + Q0U,
             num: 16'(Q0N), ready: 1'b1};
     vq1 = '{desc: GB + Q1D, avail: GB + Q1A, used: GB + Q1U,
@@ -1156,6 +1329,7 @@ module tb_g6lc_apu_vgsys
   task automatic do_reset();
     qen = '0; notify = '0; rreq = 0;
     rst_ni = 0;
+    if (warm_directory) clear_aperture();
     repeat (8) @(posedge clk);
     rst_ni = 1;
     repeat (4) @(posedge clk);
@@ -1584,14 +1758,14 @@ module tb_g6lc_apu_vgsys
     play_tape();
     repeat (200) @(posedge clk);
     check(u_count > pubs0, "worksink0: chains still publish");
-    check(~|i_ws0.gen_on.i_top.gen_on.i_exec.gen_on.flost_q,
+    check(!ws_lost,
           "worksink0: fence signals, not lost (execution fault)");
     begin
       // the session's context id is the tape's, not 0 — aggregate the
       // per-context fault counts
       int unsigned fc = 0;
       for (int c = 0; c < 32; c++)
-        fc += i_ws0.gen_on.i_top.gen_on.i_exec.gen_on.fault_q[c][63:48];
+        fc += int'(ws_faults[c]);
       check(fc != 0, "worksink0: sticky fault register recorded the fault");
     end
     check_axi_bal();
@@ -1601,8 +1775,8 @@ module tb_g6lc_apu_vgsys
     rreq = 1'b1;
     begin
       int unsigned tr = 0;
-      while (!w_rdone && tr < 100_000) begin @(posedge clk); tr++; end
-      check(w_rdone, "worksink0: reset_done after lost session");
+      while (!rdone && tr < 100_000) begin @(posedge clk); tr++; end
+      check(rdone, "worksink0: reset_done after lost session");
     end
     rreq = 1'b0;
     repeat (8) @(posedge clk);
@@ -2022,6 +2196,14 @@ module tb_g6lc_apu_vgsys
   initial begin
     string vname;
     if (!$value$plusargs("vec=%s", vname)) vname = "ue_sm5_transport";
+    warm_directory = $test$plusargs("warm_directory");
+    if (warm_directory) begin
+      if (Fixture != 1 || (vname.substr(0, 7) != "ue_gpos_" && vname.substr(0, 7) != "ue_cpos_"))
+        $fatal(1, "warm_directory requires a positive single-instance replay");
+      $display("DEV warm_directory: zeroed aperture, persisted epoch 0; not cold-start evidence");
+    end
+    if (Fixture > 2 || (Fixture != 0 && ((Fixture == 2) != (vname == "neg_worksink0"))))
+      $fatal(1, "wrong VGSYS fixture %0d for session %s", Fixture, vname);
     inject_write = vname == "ue_gpos_interlock_write_1";
     inject_watchdog = inject_write || vname == "ue_gpos_interlock_recover_1";
     if (vname != "") $display("session tape: %s", vname);
@@ -2063,7 +2245,7 @@ module tb_g6lc_apu_vgsys
       vq_init(APU_VG_SHM_BYTES);
       neg_resp_oob();
     end else if (vname == "neg_worksink0") begin
-      ws_arm_q = 1'b1;             // i_ws0 owns queues + AXI slave
+      ws_arm_q = (Fixture == 0);  // dedicated build uses i_dut with WorkSink=0
       vq_init(APU_VG_SHM_BYTES);
       neg_worksink0();
     end else if (vname == "epoch_reuse") begin
@@ -2114,6 +2296,12 @@ module tb_g6lc_apu_vgsys
         check(ordered_batches == 0, "unexpected ordered FS work");
     end
 
+    if (warm_directory) begin
+      int unsigned m = apix(32'(MagicOffset >> 2));
+      if ({apm[m+1], apm[m]} !== DirectoryMagic || {apm[m+3], apm[m+2]} !== 64'd1 ||
+          i_dut.gen_on.i_top.gen_on.i_objmem.gen_on.epoch_q !== 32'd1)
+        $fatal(1, "warm directory did not publish epoch one");
+    end
     if (errors == 0) begin
       if (g1_n != 0)
         $display("PASS-COMPUTE g1=%0d g2=%0d ulp1=%0d ulp2=%0d maxulp=%0d cycles=%0d",

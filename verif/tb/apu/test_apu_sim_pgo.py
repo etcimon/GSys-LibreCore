@@ -16,6 +16,62 @@ HERE = Path(__file__).parent
 
 
 class SimulatorPgoTests(unittest.TestCase):
+    def test_dev_power_specialization_has_separate_cache_key(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ), \
+                patch.object(pgo, '_tuning_tools_dir', return_value=Path(tmp)):
+            for name in ('apu_vgsys_perf.lua', 'g6lc_hyp8_tuning.py', 'apu_pow2.lua'):
+                (Path(tmp) / name).write_text(name)
+            os.environ.pop('APU_SIM_TUNING', None)
+            with patch.dict(os.environ, APU_DEV_POW2='0'):
+                control = pgo._tuning_identity()
+            with patch.dict(os.environ, APU_DEV_POW2='1'):
+                dev = pgo._tuning_identity()
+                (Path(tmp) / 'apu_pow2.lua').write_text('changed')
+                self.assertNotEqual(dev, pgo._tuning_identity())
+            self.assertNotEqual(control, dev)
+            self.assertEqual(control['pluginSha256'], dev['pluginSha256'])
+
+    def test_overlay_receipt_rejects_stale_rules_and_does_not_claim_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'image'
+            binary.write_bytes(b'image')
+            rules = root / 'hyp8-packed-tiled' / 'rules.mk'
+            rules.parent.mkdir()
+            rules.write_text('rule')
+            manifest = rules.with_name('manifest.json')
+            manifest.write_text('{}')
+            request = {'tuning': {'plugin': 'test.lua'}}
+            identity = pgo.hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+            report = dict(schemaVersion=1, mode='profile-use', requestSha256=identity,
+                          request=request, top='tb', binary=str(binary), binarySha256=pgo.sha(binary),
+                          profileCount=1, profileUseReturnCode=0, trainingPassed=True)
+            with patch('builtins.print') as output, patch.dict(os.environ, APU_SIM_RECEIPT_DIR=''):
+                pgo.publish(report, identity, root / 'sim', 'image')
+                self.assertNotIn('overlay=', str(output.call_args_list))
+            report['appliedOverlay'] = dict(plugin='test.lua', rules=str(rules),
+                                            rulesSha256=pgo.sha(rules), manifestSha256=pgo.sha(manifest))
+            self.assertTrue(pgo.receipt_valid(report, identity))
+            rules.write_text('other')
+            self.assertFalse(pgo.receipt_valid(report, identity))
+
+    def test_dedicated_worksink_training_includes_recovery_tape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vectors = root / 'verif/tb/apu/vn_vectors'
+            vectors.mkdir(parents=True)
+            top = 'tb_g6lc_apu_vgsys'
+            for name in ('ue_ws0_texfetch_1', 'ue_sm5_transport'):
+                for suffix in ('.hex', '.exp', '.json'):
+                    (vectors / (name + suffix)).touch()
+            plan = training_plan(root, top, ['-GFixture=2'], root)
+            self.assertEqual(plan['cases'], [['+vec=neg_worksink0']])
+            self.assertEqual(len(plan['files']), 6)
+            with self.assertRaises(FileNotFoundError):
+                training_plan(root, top, ['-GFixture=1'], root)
+            self.assertFalse(training_passed('%Warning: $readmem file not found\n'
+                                             'PASS tb_g6lc_apu_vgsys checks=8', plan['expect']))
+
     def test_runtime_source_identity_invalidates_unchanged_compiler_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -49,12 +49,25 @@ EXTRA_FILES = [
     'verif/regress/remote/analyze_objdump_hotpaths.py',
     'verif/regress/remote/g6lc_hotpath_ingest.py',
     'verif/regress/remote/g6lc_sentinel_index.py',
+    'verif/regress/remote/g6lc_sentinel_execution.py',
+    'verif/regress/remote/g6lc_family_plan.py',
+    'verif/regress/remote/g6lc_epoch.py',
+    'verif/regress/remote/g6lc_lineage.py',
+    'verif/regress/remote/g6lc_carry.py',
+    'verif/regress/remote/g6lc_repeat_probe.py',
+    'verif/regress/remote/g6lc_repeat_probe.h',
+    'verif/regress/remote/g6lc_repeat_rank.py',
+    'verif/regress/remote/g6lc_sentinel_census.py',
     'verif/regress/remote/g6lc_sentinel_dataflow.py',
     # split_var controls the harness rewrites for the hyp module names, and
     # the fork installer whose PGO round trains on this closure
     'build-platform/scripts/verilator-split-loops.vlt',
     'build-platform/scripts/install-verilator-g6lc.sh',
     'verif/regress/remote/hyp8/hyp8_tb.cpp',
+    'verif/regress/remote/hyp8/g6lc_snapshot.h',
+    'verif/regress/remote/hyp8/g6lc_storamic_media.svh',
+    'verif/regress/remote/hyp8/fix_savable_checkvals.py',
+    'verif/tb/storamic/tb_g6lc_storamic_checkpoint_model.sv',
     'verif/regress/remote/hyp8/build_boot_firmware.py',
     'verif/regress/remote/hyp8/capture_cfg.py',
     'verif/regress/remote/hyp8/check_boot_dts.py',
@@ -75,6 +88,7 @@ EXTRA_FILES = [
 ]
 EXTRA_GLOBS = [
     'verif/regress/remote/hyp8/policies/*.lua',
+    'verif/regress/remote/hyp8/policies/*.vlt',
     'verif/regress/remote/hyp8/*.dts', 'verif/regress/remote/hyp8/*.dtsi',
     'verif/tests/custom/hyp8_*.S',
     'verif/tests/custom/multicore/*.S',
@@ -110,7 +124,7 @@ def main() -> int:
     flists = list(FLISTS) + ([FLIST_MC] if args.mc else [])
     rels: set[str] = set(flists)
     for fl in flists:
-        for raw in (ROOT / fl).read_text().splitlines():
+        for raw in (ROOT / fl).read_text(encoding="utf-8").splitlines():
             line = raw.strip()
             if not line or line.startswith('#'):
                 continue

@@ -169,12 +169,38 @@ module g6lc_storamic_sim_mem #(
   assign mem_error_o = err_q;
   assign mem_tag_o = tag_q;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 split: fast command-response pipeline vs checkpoint scan FSM
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rsp_pipe
     if (!rst_ni) begin
-      rsp_q <= 1'b0;
+      rsp_q     <= 1'b0;
       rsp_cnt_q <= '0;
-      err_q <= 1'b0;
-      tag_q <= '0;
+      err_q     <= 1'b0;
+      tag_q     <= '0;
+    end else begin
+      if (RspDelay == 0) rsp_q <= accepted;
+      else begin
+        rsp_q <= rsp_cnt_q == 1;
+        if (accepted) rsp_cnt_q <= RW'(RspDelay);
+        else if (rsp_cnt_q != '0) rsp_cnt_q <= rsp_cnt_q - 1'b1;
+      end
+      if (accepted) begin
+        err_q <= !cmd_ok;
+        tag_q <= mem_tag_i;
+      end
+      if (power_cut_i && (rsp_cnt_q != '0)) begin
+        rsp_q     <= 1'b1;
+        rsp_cnt_q <= '0;
+        err_q     <= 1'b1;
+      end
+    end
+  end
+
+  wire [IW-1:0] scan_idx_p1_w   = scan_idx_q + 1'b1;
+  wire          scan_idx_last_w = (scan_idx_q == IW'(NumWords - 1));
+  wire          scan_rd_last_w  = (scan_rd_q == IW'(NumWords - 1));
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_scan_fsm
+    if (!rst_ni) begin
       scan_q <= ScanIdle;
       scan_idx_q <= '0;
       scan_rd_q <= '0;
@@ -189,19 +215,7 @@ module g6lc_storamic_sim_mem #(
       restore_done_q <= 1'b0;
     end else begin
       restore_done_q <= 1'b0;
-      if (RspDelay == 0) rsp_q <= accepted;
-      else begin
-        rsp_q <= rsp_cnt_q == 1;
-        if (accepted) rsp_cnt_q <= RW'(RspDelay);
-        else if (rsp_cnt_q != '0) rsp_cnt_q <= rsp_cnt_q - 1'b1;
-      end
-      if (accepted) begin
-        err_q <= !cmd_ok;
-        tag_q <= mem_tag_i;
-      end
       if (power_cut_i) begin
-        // Volatile live contents must be cleared before reopening admission.
-        // The last published checkpoint survives interrupted save or restore.
         lost_q <= 1'b1;
         scan_q <= ScanClear;
         scan_idx_q <= '0;
@@ -209,16 +223,8 @@ module g6lc_storamic_sim_mem #(
         save_pending_q <= 1'b0;
         restore_pending_q <= 1'b0;
         checkpoint_prepared_q <= 1'b0;
-        // An accepted delayed command still owns one completion on a cut.
-        if (rsp_cnt_q != '0) begin
-          rsp_q <= 1'b1;
-          rsp_cnt_q <= '0;
-          err_q <= 1'b1;
-        end
       end else begin
         if (scan_q == ScanIdle || scan_q == ScanClear) begin
-          // Latch a control pulse while the command response drains. Save
-          // wins a simultaneous request; do not start a scan on a live reply.
           if (!save_pending_q && !restore_pending_q && !checkpoint_prepared_q &&
               !abort_checkpoint) begin
             if (save_i) begin
@@ -234,7 +240,6 @@ module g6lc_storamic_sim_mem #(
             save_pending_q <= 1'b0;
             restore_pending_q <= 1'b0;
             if (ExternalFlashCheckpoint && save_pending_q) begin
-              // Real backups live in the media owner, not a retained shadow.
               checkpoint_prepared_q <= 1'b1;
               scan_q <= ScanIdle;
             end else scan_q <= save_pending_q ? ScanSave : ScanRestore;
@@ -243,15 +248,13 @@ module g6lc_storamic_sim_mem #(
             scan_has_q <= 1'b0;
           end
           if (scan_q == ScanClear) begin
-            if (scan_idx_q == IW'(NumWords - 1)) begin
+            if (scan_idx_last_w) begin
               scan_q <= ScanIdle;
               lost_q <= 1'b0;
-            end else scan_idx_q <= scan_idx_q + 1'b1;
+            end else scan_idx_q <= scan_idx_p1_w;
           end
         end else begin
-          // Both SRAMs have one read cycle. Commit the previous address,
-          // and publish completion only after the final write edge.
-          if (scan_has_q && scan_rd_q == IW'(NumWords - 1)) begin
+          if (scan_has_q && scan_rd_last_w) begin
             scan_q <= ScanIdle;
             if (scan_q == ScanSave) begin
               if (ExternalCheckpointCommit) checkpoint_prepared_q <= 1'b1;
@@ -266,8 +269,8 @@ module g6lc_storamic_sim_mem #(
           end else begin
             scan_has_q <= 1'b1;
             scan_rd_q <= scan_idx_q;
-            if (scan_idx_q != IW'(NumWords - 1))
-              scan_idx_q <= scan_idx_q + 1'b1;
+            if (!scan_idx_last_w)
+              scan_idx_q <= scan_idx_p1_w;
           end
         end
         if (ExternalCheckpointCommit && checkpoint_commit_i && checkpoint_prepared_q)
@@ -277,7 +280,6 @@ module g6lc_storamic_sim_mem #(
           checkpoint_prepared_q <= 1'b0;
           save_pending_q <= 1'b0;
           restore_pending_q <= 1'b0;
-          // A clear scan is loss recovery, not a checkpoint operation.
           if (scan_q != ScanClear) begin
             scan_q <= ScanIdle;
             scan_has_q <= 1'b0;

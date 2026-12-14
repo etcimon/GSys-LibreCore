@@ -69,7 +69,12 @@ module g6lc_apu_objmem
   parameter int unsigned PayMemBytes   = 16 * 1024 * 1024,
   parameter int unsigned DirCacheSets  = 256,
   parameter int unsigned EntCacheLines = 64,
-  parameter int unsigned PayCacheLines = 32
+  parameter int unsigned PayCacheLines = 32,
+  // §14.1: 1 = issue the 512-bit entry/payload line fills as one 8-beat
+  // apu_mp read burst; 0 = the legacy eight single-beat fills.  Must
+  // match the backing apmem burst capability (gen_slots SlotsEn=1);
+  // gen_single ignores req.beats and would return only the head beat.
+  parameter bit          MpBurstEn     = 1'b0
 ) (
   input  logic          clk_i,
   input  logic          rst_ni,
@@ -320,40 +325,40 @@ module g6lc_apu_objmem
       unique case (ot_q)
         OT_INIT_RD, OT_INIT_RD2: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b0,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b0,
                         addr: MAG_OFF +
                               (ot_q == OT_INIT_RD2 ? 64'd8 : 64'd0),
                         wdata: '0, wstrb: '0};
         end
         OT_INIT_SW: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: DIR_OFF + 64'(init_q[DirBits-1:0]) * 8,
                         wdata: '0, wstrb: 8'hFF};
         end
         OT_INIT_MW: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: MAG_OFF + 64'(init_q[0]) * 8,
                         wdata: init_q[0] ? 64'(epoch_q) : MAG_PAT,
                         wstrb: 8'hFF};
         end
         OT_PR_RD: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b0,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b0,
                         addr: DIR_OFF + 64'(pr_bk_q) * 8,
                         wdata: '0, wstrb: '0};
         end
         OT_PR_TOMB: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: DIR_OFF + 64'(pr_bk_q) * 8,
                         wdata: dir_row(1'b1, ot_req_q.id, 16'h0),
                         wstrb: 8'hFF};
         end
         OT_DWR: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: DIR_OFF + 64'(ot_req_q.bucket
                                             [DirBits-1:0]) * 8,
                         wdata: dir_row(1'b0, ot_req_q.id,
@@ -366,7 +371,7 @@ module g6lc_apu_objmem
         end
         OT_EG_WB, OT_EWB_WB, OT_FL_WB: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: ENT_OFF +
                               64'(ec_tag_q[ot_q == OT_EG_WB ? eg_vic_q
                                                            : eg_way_q])
@@ -376,10 +381,15 @@ module g6lc_apu_objmem
                         wstrb: 8'hFF};
         end
         OT_EG_FILL: begin
+          // §14.1: with MpBurstEn the whole 512-bit entry line is one
+          // 8-beat read burst (eg_beat_q==0 at issue so the +beat*8
+          // offset is the line base); else eight single-beat fills.
+          // eg_beat_q then counts the returned rsp beats into eg_line_q.
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b0,
+          ot_mp_req = '{beats: MpBurstEn ? 4'd8 : 4'd0,
+                        dom: 1'b1, we: 1'b0,
                         addr: ENT_OFF + 64'(eg_idx_q) * 64 +
-                              eg_beat_q * 8,
+                              64'(eg_beat_q) * 8,
                         wdata: '0, wstrb: '0};
         end
         OT_EG_WR: begin
@@ -397,7 +407,7 @@ module g6lc_apu_objmem
         end
         OT_PUSH_W: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b1,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: STK_OFF +
                               ((64'(stk_sp_q) * 2) & ~64'h7),
                         wdata: 64'(ot_req_q.entry) <<
@@ -406,7 +416,7 @@ module g6lc_apu_objmem
         end
         OT_POP_RD: begin
           ot_mp_v = 1'b1;
-          ot_mp_req = '{dom: 1'b1, we: 1'b0,
+          ot_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b0,
                         addr: STK_OFF +
                               (((64'(stk_sp_q) - 1) * 2) & ~64'h7),
                         wdata: '0, wstrb: '0};
@@ -429,17 +439,21 @@ module g6lc_apu_objmem
         end
         OP_WB: begin
           op_mp_v = 1'b1;
-          op_mp_req = '{dom: 1'b1, we: 1'b1,
+          op_mp_req = '{beats: 4'd0, dom: 1'b1, we: 1'b1,
                         addr: PAY_OFF + 64'(pc_ln_q[op_way_q]) * 64 +
                               op_beat_q * 8,
                         wdata: wb2_line_q[op_beat_q*64 +: 64],
                         wstrb: 8'hFF};
         end
         OP_FILL: begin
+          // §14.1: MpBurstEn -> one 8-beat read burst for the whole
+          // 512-bit payload line (op_beat_q==0 at issue); else eight
+          // single-beat fills.  op_beat_q counts the rsp beats.
           op_mp_v = 1'b1;
-          op_mp_req = '{dom: 1'b1, we: 1'b0,
-                        addr: PAY_OFF +
-                              64'(pc_qline) * 64 + op_beat_q * 8,
+          op_mp_req = '{beats: MpBurstEn ? 4'd8 : 4'd0,
+                        dom: 1'b1, we: 1'b0,
+                        addr: PAY_OFF + 64'(pc_qline) * 64 +
+                              64'(op_beat_q) * 8,
                         wdata: '0, wstrb: '0};
         end
         OP_FST: begin
@@ -493,7 +507,10 @@ module g6lc_apu_objmem
           mp_ot_own_q <= mp_grt_ot;
           mp_rr_q     <= ~mp_rr_q;
         end
-        if (mp_rsp_valid_i) mp_busy_q <= 1'b0;
+        // §14.1: a burst returns a response STREAM closed by a
+        // last-flagged rsp; stay busy until that closing pulse so the
+        // sibling engine cannot interleave into the burst's beats.
+        if (mp_rsp_valid_i && mp_rsp_i.last) mp_busy_q <= 1'b0;
 
         // ================= ot engine =================================
         unique case (ot_q)

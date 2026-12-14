@@ -87,6 +87,18 @@ class DevelopmentHarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len((self.out / 'dev/selected.txt').read_text().splitlines()), 3)
 
+    def test_development_tuning_default_and_overrides(self):
+        self.builder.write_text('echo "${APU_DEV_POW2-unset}" > "$APU_VGTOP_OUT/toolchain.txt"\n')
+        self.env.pop('APU_SIM_TUNING', None)
+        self.env.pop('APU_DEV_POW2', None)
+        for env, expected in (({}, '1'), ({'APU_DEV_POW2': '0'}, '0'),
+                              ({'APU_SIM_TUNING': 'off'}, 'unset')):
+            self.env.pop('APU_DEV_POW2', None)
+            self.env.update(env)
+            result = self.run_harness('--session', 'ue_gpos_tri_1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.out / 'toolchain.txt').read_text().strip(), expected)
+
     def test_zero_checked_success_is_not_a_pass(self):
         self.sim.write_text('#!/bin/sh\necho "PASS tb_g6lc_apu_vgtop checks=0"\n')
         self.assertEqual(self.run_harness().returncode, 4)

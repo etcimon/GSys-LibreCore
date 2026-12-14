@@ -215,6 +215,9 @@ module g6lc_apu_cmdrec
       for (int i = 0; i < CbOpen; i++) if (cbd_hit_v_w[i]) cbd_hit_idx_w = CSel'(i);
     end
 
+    wire [31:0] d_rech  = cw_q[ce_q][APU_CBD_RECH];
+    wire [31:0] d_rect  = cw_q[ce_q][APU_CBD_RECT];
+    wire [31:0] d_row   = cw_q[ce_q][APU_CBD_ROW];
     wire [31:0] recw_addr_w = d_rect + {d_row[27:0], 4'b0} + {27'h0, rw_i_q};
     // Stamp the payload before serialization: the high word is ctype.
     apu_cmdrec_rec_t recw;
@@ -254,9 +257,6 @@ module g6lc_apu_cmdrec
 
     wire [31:0] d_flags = cw_q[ce_q][APU_CBD_W0];
     wire [31:0] d_count = cw_q[ce_q][APU_CBD_COUNT];
-    wire [31:0] d_rech  = cw_q[ce_q][APU_CBD_RECH];
-    wire [31:0] d_rect  = cw_q[ce_q][APU_CBD_RECT];
-    wire [31:0] d_row   = cw_q[ce_q][APU_CBD_ROW];
     wire [31:0] d_payh  = cw_q[ce_q][APU_CBD_PAYH];
     wire [31:0] d_payt  = cw_q[ce_q][APU_CBD_PAYT];
     wire [31:0] d_ptop  = cw_q[ce_q][APU_CBD_PTOP];

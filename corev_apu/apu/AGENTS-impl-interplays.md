@@ -4,6 +4,15 @@
 **Status:** living heuristic map of `corev_apu/apu`. Refresh it when a leaf, grant bit, or SoC instantiate changes.
 **Law:** `AGENTS.md` §0, `AGENTS-corev-apu.md`, `architecture/uncore/apu-graphics.md`. This file does not grant `FeatureVirgl`, wire private leaves into `g6lc_apu_sys`, or close gate A5.
 
+### Promoted graphics payloads and control responses
+
+VnDec -> VnFront -> CmdRec -> CmdExec: preserve the promoted command ID.
+PushConstants2, BindIndexBuffer2 and viewport/scissor WithCount retain the
+decoder's staged words. BindVertexBuffers2 takes the existing handle lookup
+and offsets path, not a verbatim copy of guest IDs. Static stride only.
+VgCtl -> guest response DMA: the 102-word display-info reply needs a
+seven-bit staging index, independent of the number of enabled scanouts.
+
 ### Raster to fragment handoff
 
 With `OrderedQuadsEn`, ShMod checks the ordered pixel declaration and

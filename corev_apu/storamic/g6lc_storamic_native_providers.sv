@@ -75,42 +75,39 @@ module g6lc_storamic_native_providers #(
   localparam int unsigned DescLen = 12;
   localparam logic [31:0] DescFlags =
       32'h7 | (32'(SupportedProfile) << 8);   // RAM|flash|persist | profile
-  function automatic logic [31:0] ram_word(input int unsigned i);
-    if (i == 4) return ModelBytes[31:0];
-    if (i == 5) return ModelBytes[63:32];
-    return '0;
-  endfunction
-  function automatic logic [31:0] flash_word(input int unsigned i);
-    if (i == 8) return RawFlashBytes[31:0];
-    if (i == 9) return RawFlashBytes[63:32];
-    return '0;
-  endfunction
-  function automatic logic [31:0] desc_word(input logic [7:0] a, input logic alt);
-    logic [31:0] w [DescLen];
-    logic [31:0] s;
-    if (32'(a) >= DescLen) return '0;   // never index past the descriptor
-    w[0] = DescMagic;
-    w[1] = (32'(DescVersion) << 16) | 32'(DescLen);
-    w[2] = alt ? AltIdentity : Identity;
-    w[3] = DescFlags;
-    w[4] = ram_word(4); w[5] = ram_word(5);
-    w[6] = '0; w[7] = '0;
-    w[8] = flash_word(8); w[9] = flash_word(9);
-    w[10] = EraseBytes;
-    s = '0;
-    for (int i = 0; i < DescLen - 1; i++) s += w[i];
-    w[11] = 0 - s;
-    return (32'(a) < DescLen) ? w[a] : '0;
-  endfunction
+  localparam logic [31:0] DescWord1 = (32'(DescVersion) << 16) | 32'(DescLen);
+  localparam logic [31:0] DescBaseSum =
+      DescMagic + DescWord1 + DescFlags +
+      ModelBytes[31:0] + ModelBytes[63:32] +
+      RawFlashBytes[31:0] + RawFlashBytes[63:32] + EraseBytes;
+  localparam logic [31:0] DescCsum0 = 32'd0 - (DescBaseSum + Identity);
+  localparam logic [31:0] DescCsum1 = 32'd0 - (DescBaseSum + AltIdentity);
 
-  // ---- descriptor responder: level valid, combinational data aligned to addr
+  // ---- descriptor responder: H-RL7 precomputed constant LUT (zero runtime adders)
   logic desc_req, desc_valid;
   logic [7:0] desc_addr;
   logic [31:0] desc_data;
   logic desc_error;
   assign desc_valid = desc_req;         // static descriptor: always available
-  assign desc_data = desc_word(desc_addr, desc_alt_i);
   assign desc_error = 1'b0;
+  always_comb begin : p_desc_lut
+    desc_data = '0;
+    if (desc_addr[7:4] == 4'h0) begin
+      unique case (desc_addr[3:0])
+        4'd0:  desc_data = DescMagic;
+        4'd1:  desc_data = DescWord1;
+        4'd2:  desc_data = desc_alt_i ? AltIdentity : Identity;
+        4'd3:  desc_data = DescFlags;
+        4'd4:  desc_data = ModelBytes[31:0];
+        4'd5:  desc_data = ModelBytes[63:32];
+        4'd8:  desc_data = RawFlashBytes[31:0];
+        4'd9:  desc_data = RawFlashBytes[63:32];
+        4'd10: desc_data = EraseBytes;
+        4'd11: desc_data = desc_alt_i ? DescCsum1 : DescCsum0;
+        default: desc_data = '0;
+      endcase
+    end
+  end
 
   // ---- init: independent model-stick init, completes one cycle after req ----
   logic init_req, init_done, init_error;

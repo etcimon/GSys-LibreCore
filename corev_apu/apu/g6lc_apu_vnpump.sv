@@ -342,6 +342,7 @@ module g6lc_apu_vnpump
     // makes the wait moot (the re-run then takes StFatal).  Single
     // fused scan — park_take evaluates this once per parked entry.
     // H-PT2 parallel genvar semaphore-wait readiness (0 64-iter serial loop!)
+    logic [63:0] t_hnd_q;
     wire [31:0] t_sem_rid_w = sem_rid_of(t_hnd_q);
     logic [Rings-1:0] sem_fat_v, sem_pend_v, tsem_fat_v, tsem_pend_v;
     for (genvar i = 0; i < Rings; i++) begin : g_sem_rdy
@@ -405,7 +406,7 @@ module g6lc_apu_vnpump
     logic [15:0] cmd_words_q [2];
     logic [31:0] cmd_type_q [2];
     logic [3:0]  cmd_cn_q [2];
-    logic [63:0] t_hnd_q, t_val_q, t_off64_q, t_size64_q;
+    logic [63:0] t_val_q, t_off64_q, t_size64_q;
     logic [31:0] t_rid_q;
     // ExecuteCommandStreams iteration: stream index plus the running
     // record-word offsets of the current tuple and its reply position

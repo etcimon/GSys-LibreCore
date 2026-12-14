@@ -2519,6 +2519,97 @@ reference diagnostic; none of these tests proves APU RTL or adds ISA coverage.
 
 ## Standalone APU transport verification (non-ISA)
 
+`run-apu-vgctl.sh` (default and `VGCTL_SCANOUTS=1`) exercises
+GET_DISPLAY_INFO after a capset reply, including the 63/64 word boundary,
+all 16 mode slots, used length and the untouched following word.
+`run-apu-vgsys.sh` covers `ue_gpos_{gpushbloffpc2,drawindxib2,triwithcnt,trivb2}_1`
+against independently generated pixels. `neg_reset` with the observer
+checks a restarted cold directory clear. Directed `neg_*` queue faults may
+have zero tape cases, never zero checks or cycles.
+`test_g6lc_epoch.py` checks straight-line barriers, feedback, conditional
+exclusion, line attribution and, with a compiler argument, matched edges,
+an invalidation mutant and a valid empty candidate report.
+It also rejects overlapping packed drivers and shared or truncated
+intermediate sums. `test_g6lc_hyp8_tuning.py` checks mask-bank ordering,
+sharing and the opt-in base-two helper against the replay runtime with
+UBSan. These are simulator checks only; no new subsystem coverage.
+`test_g6lc_carry.py` checks modular operand dependencies, range routing,
+fan-out, storage barriers and direct versus neighboring sample attribution.
+It also checks dynamic shifts, sign fill, boundary selects and huge counts.
+`test_g6lc_epoch.py` distinguishes inherited routes, overlapping markers
+and dynamic windows; `test_g6lc_sentinel_compiler.py` checks level-2
+generated-source neutrality at one and two threads.
+`test_g6lc_align_payload.py` compares both compiler modes to an independent
+bit oracle over five payload shapes and sticky reductions, detects a
+one-bit displacement mutant and rejects unsupported input shapes.
+`test_g6lc_priority_scan.py` checks linear and balanced priorities,
+simultaneous requests, nonzero fallback, 64-bit scan boundaries and
+clocked consumption; malformed guards and result codes must not fold.
+`test_g6lc_jit_lzc.py` checks a pinned single-thread model against a
+runtime-compiled LZC kernel, forces a stale-key failure, and compares
+six replay arms with byte-identical stdout. No ISA coverage change.
+Its FMA modes compare original and LLVM outputs per invocation. The
+arithmetic session must reject a stale key; constant-output graphics
+lanes are an idle control. `test_g6lc_jit_fma.py` compares 19 destination
+words/fields after clobbers, tests projected control equivalence, and
+detects omission of the partial-write carry input. Simulator-only checks.
+`test_g6lc_jit_resident.py` checks producer and consumer destinations
+after randomized transfers, holds, reset, owner changes and cold writes
+in native and ORC variants. Removing cold invalidation must fail.
+This verifies simulator execution, not additional RISC-V ISA coverage.
+`test_g6lc_owners.py` checks single-receiver joins, shared/ambiguous
+writers, FMA dependency mutations, unchanged generated code and
+multitask exclusion. Reassessment leaves ISA coverage statuses unchanged.
+`test_g6lc_fp_regions.py` compares generated cast and noncomp stages
+under changing operands, resets and holds, including transfer and cold
+writer mutants. The combined replay adds comparison and GLSL math
+sessions; these simulator checks do not change RISC-V chapter coverage.
+`test_g6lc_scheduled_groups.py` compares the grouped FP and optional
+divider combinational paths against original archive calls under mixed
+lane masks, resets, receiver changes and output interference. Negative
+controls cover split schedules, dropped lanes, lost cold invalidation
+and missing divider state comparisons. Simulator-only; no ISA status delta.
+`test_g6lc_jit_expr.py` compares read-only root expression ORC results
+against the original RHS before each scheduled store. The vector-trained
+fixture exercises both 16-bit input domains and randomized dynamic word
+selection with tag and guard mutations. No RISC-V coverage status change.
+`test_g6lc_islands.py` checks scalar read-before-write versioning, split
+sequences, omitted inputs and output restoration, plus an independent
+17x16 shift/add oracle against the trained ORC kernel. The expression
+runner also compares grouped control, ORC and AOT island replays.
+Simulator-only; derived chapter coverage unchanged.
+`test_apu_dev.py`, `test_apu_sim_pgo.py` and `test_g6lc_hyp8_tuning.py`
+cover the development companion Lua default, override, cache identity and
+ABI gating. `test_g6lc_islands.py` also checks local-output projection,
+including references before and after a region. No ISA coverage change.
+`test_g6lc_max_groups.py` and `g6lc_pgo_max.py` verify producer-epoch
+divider settling, two-step post-write SRAM read-hold synchronization,
+raster FMA reuse, four invalidation/sync mutations, split-schedule
+rejection, and matched PGO+LTO holdout equivalence (including sustained
+transfer `ue_cpos_xfer_big_1`). Simulator-only; no ISA coverage delta.
+
+VGSYS fixture separation: `verif/tb/apu/run-apu-vgsys.sh` retains dual
+elaboration by default; `VGSYS_SPLIT=1` isolates the WorkSink refusal arm.
+`apu_replay_pair.py` checks balanced runs, tape identity, simulated cycles,
+and observed event ordering. `run-apu-priority.sh` is a simulation-only
+incremental-mask oracle with a missed-invalidation mutation. Remote Sentinel
+and short-shift tests check host scheduling and code generation, not ISA
+coverage. Cold runs remain mandatory; warm initialization is diagnostic.
+`verif/regress/remote/test_g6lc_family_plan.py` checks holdout isolation,
+single charging of repeated call sites and mixed overlays, stale receipts,
+and independent DFG phase counts. `test_apu_replay_pair.py` checks both
+ABBA and BAAB without exchanging baseline/candidate identities.
+`apu_replay_transfer.py` rechecks retained pairs; `test_apu_replay_pair.py`
+covers cross-order work/input drift and a counter reversal masked by an average.
+`test_g6lc_sentinel_compiler.py` checks serial observer neutrality at one
+and two threads; `test_g6lc_sentinel_index.py` rejects broken move orders.
+`test_g6lc_sentinel_execution.py` and `test_g6lc_family_plan.py` cover
+shared ELF entries and ambiguous object ownership. `test_apu_sim_pgo.py`
+rejects stale overlay rules and checks fallback reporting.
+`test_g6lc_repeat_probe.py` checks observation omissions, early returns,
+folded entry accounting and separate instruction/cycle target denominators.
+This diagnostic never changes the execution decision.
+
 **2026-10-10 harness/profile continuation (no ISA promotion):**
 `verif/regress/remote/test_testharness_proxy.py::{ApuRegressionGateTests,ApuProfileAuditTests}`
 adds 22 host-only tests using temporary shell fixtures and independent profile rules.
@@ -3711,6 +3802,16 @@ tb_g6lc_apu_objtab cases=16 checks=101566 cycles=6963392;
 VGCTL_SYNTH=1 SYNTH OK Enable=0 and Enable=1 (16426 cells / 2531 ff,
 no latches). Directed leaf only; no CTS/device/physical qualification.
 `architecture/uncore/apu-vgctl-unmap-hold-implementation.md`.
+
+Hyp8 simulator continuation (not Storamic media qualification):
+`verif/regress/remote/test_hyp8_snapshot.py` checks receipt integrity,
+identity and publication failures; `hyp8/test_snapshot_uart.cpp` checks
+two-process UART state, DLAB and IRQ; `hyp8/check_snapshot.py` requires
+post-cut four-core RVFI equality and matching bounded tohost success.
+See `verif/regress/remote/hyp8/SNAPSHOTS.md` for the guest console check.
+`hyp8/check_media.py` checks cross-build committed flash exchange on the
+Storamic checkpoint model with different response delays, including wrong
+geometry and damaged image controls. This is not guest hibernation.
 
 Storamic checkpoint-writer model24: `storamic-all-f8d457c509b4` passes all ten
 selected stages with source-post identity. Six simulation profiles cover

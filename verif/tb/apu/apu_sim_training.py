@@ -26,7 +26,13 @@ def training_plan(root, top, arguments, mdir):
     plan = {'cwd': str(tb), 'cases': [[]], 'files': [],
             'expect': r'^PASS ' + re.escape(top) + r'\b',
             'coverage': 'bounded directed self-test'}
-    if top in ('tb_g6lc_apu_vgtop', 'tb_g6lc_apu_vgsys', 'tb_g6lc_apu_sys_venus'):
+    if top == 'tb_g6lc_apu_vgsys' and option(arguments, '-GFixture') == '2':
+        plan['cases'] = [['+vec=neg_worksink0']]
+        plan['files'] = [str(tb / 'vn_vectors' / (name + suffix))
+                         for name in ('ue_ws0_texfetch_1', 'ue_sm5_transport')
+                         for suffix in ('.hex', '.exp', '.json')]
+        plan['coverage'] = 'WorkSink refusal, fence, reset and transport recovery'
+    elif top in ('tb_g6lc_apu_vgtop', 'tb_g6lc_apu_vgsys', 'tb_g6lc_apu_sys_venus'):
         sessions = ('ue_cpos_imm_copy_1', 'ue_gpos_fsubocopy_1')
         plan['cases'] = [['+vec=' + name, '+xf_ok'] for name in sessions]
         plan['files'] = [str(tb / 'vn_vectors' / (name + suffix))
@@ -73,6 +79,8 @@ def training_plan(root, top, arguments, mdir):
 
 
 def training_passed(text, expect):
+    if re.search(r'\$readmem.*(not found|No such file)', text):
+        return False
     if re.search(r'^(FAIL\b|FATAL\b|%Error|%Fatal|BLOCKED\b|INCOMPLETE\b)', text, re.M):
         return False
     if not re.search(expect, text, re.M):

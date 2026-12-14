@@ -5,8 +5,8 @@
 // physical power/flash qualification and coherence providers remain external.
 module g6lc_storamic_checkpoint_model #(
   parameter int unsigned NumProducers = 2,
-  parameter int unsigned ModelBytes = 64,
-  parameter int unsigned RawFlashBytes = 1024,
+  parameter longint unsigned ModelBytes = 64'd64,
+  parameter longint unsigned RawFlashBytes = 64'd1024,
   parameter int unsigned RamRspCycles = 0,
   parameter int unsigned FlashRspCycles = 0,
   parameter int unsigned StageEntries = 4,
@@ -145,7 +145,7 @@ module g6lc_storamic_checkpoint_model #(
     else if (rr && rg) ram_owner_q <= maintenance;
   end
   g6lc_storamic_sim_mem #(
-    .NumWords(ModelBytes / 8), .ModelBytes(64'(ModelBytes)), .RspDelay(RamRspCycles),
+    .NumWords(int'(ModelBytes / 8)), .ModelBytes(64'(ModelBytes)), .RspDelay(RamRspCycles),
     .ExternalCheckpointCommit(1'b1), .ExternalFlashCheckpoint(1'b1)
   ) i_ram (
     .clk_i, .rst_ni, .mem_ready_o, .mem_req_i(rr), .mem_gnt_o(rg), .mem_we_i(rw),
@@ -220,7 +220,7 @@ module g6lc_storamic_checkpoint_model #(
   assign media_hold_o = meta_owned || maintenance || !guard_idle ||
                         !flash_drained || flush_active_q || nf_req;
   g6lc_storamic_durable_store #(
-    .NumWords(RawFlashBytes / 8), .StageEntries(StageEntries),
+    .NumWords(int'(RawFlashBytes / 8)), .StageEntries(StageEntries),
     .RspCycles(FlashRspCycles), .CommitCycles(CommitCycles)
   ) i_flash (
     .clk_i, .rst_ni, .power_cut_i, .idle_o(flash_idle), .drained_o(flash_drained),

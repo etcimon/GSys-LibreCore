@@ -217,6 +217,9 @@ static inline auto g6lc_tb_core_pi(Vg6lc_testharness* t, int c) {
 #include <fesvr/elfloader.h>
 #include "remote_bitbang.h"
 #include "g6lc_tb_trace.h"
+#ifdef G6LC_SIM_SNAPSHOT
+#include "g6lc_snapshot.h"
+#endif
 
 // This software is heavily based on Rocket Chip
 // Checkout this awesome project:
@@ -437,6 +440,9 @@ static const char *verilog_plusargs[] = {
     "storamic_ckpt_trace",
     "storamic_ckpt_report",
     "ckpt_preload_max",
+#ifdef G6LC_STORAMIC_MEDIA
+    "media_export", "media_import", "media_image_bytes", "media_flash_bytes",
+#endif
     "g6lc_storamic_mem_trace",
     // +rsdbg (core/g6lc_core.sv gen_rsdbg_hpd, G6LC_STORAMIC_CKPT): ckpt
     // release/resync FSM watcher. Same allowlist rule as above.
@@ -561,6 +567,71 @@ class preload_aware_dtm_t : public dtm_t {
     // be such a big problem.
     void reset() {}
 };
+
+#ifdef G6LC_SIM_SNAPSHOT
+// Post-restore DMI transport quiesce. A --savable snapshot can capture a DMI
+// transaction in flight: an accepted request sitting in dm_csrs::req_q, its
+// response staged in resp_queue_data or already popped into the resp spill,
+// and response-FIFO pointers/count mid-update. The resumed process constructs
+// a fresh dtm_t that never issued that transaction, so the orphaned response
+// desyncs its request/response matching — observed as fesvr
+// dtm_t::producer_thread() "DM_HARTINFO_NSCRATCH > 0" ~15 cycles after
+// restore (the HARTINFO read returns another register's data). Clearing the
+// transport returns the DTM to the empty state a cold boot presents; CSR
+// storage the host rewrites anyway (dmcontrol, progbuf, data, sb*) and hart
+// halt state are preserved, and the system-bus side of dm_top (abstract
+// command execution, dm_mem/dm_axi_master/dm_sba, the registered slave_*
+// handshake) is left alone so any genuinely in-flight bus transaction can
+// drain harmlessly.
+namespace {
+// dm_top leaf access: partitioned models hang the leaves off the
+// g6lc_testharness module class under __PVT__; flat models inline them into
+// the top root under g6lc_testharness__DOT__ (no __PVT__ split).
+#if defined(G6LC_TB_PARTITIONED)
+#define G6LC_SNAP_DM_P __PVT__i_dm_top__DOT__
+#define G6LC_SNAP_DM(m, leaf) ((m).g6lc_testharness->G6LC_SNAP_CAT(G6LC_SNAP_DM_P, leaf))
+#else
+#define G6LC_SNAP_DM_P g6lc_testharness__DOT__i_dm_top__DOT__
+#define G6LC_SNAP_DM(m, leaf) ((m).rootp->G6LC_SNAP_CAT(G6LC_SNAP_DM_P, leaf))
+#endif
+#define G6LC_SNAP_CAT_I(a, b) a##b
+#define G6LC_SNAP_CAT(a, b) G6LC_SNAP_CAT_I(a, b)
+}  // namespace
+
+static void g6lc_snapshot_reset_dmi(Vg6lc_testharness& m) {
+  // Pending accepted request and its decode (also stops resp_queue_push).
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__req_v_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__req_q) = 0;
+  // Pending abstract command (would otherwise execute post-restore).
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__command_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__cmd_valid_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__abstractauto_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__cmderr_q) = 0;
+  // Response FIFO (fifo_v2 wraps fifo_v3): empty it, including the comb
+  // next-state members --savable serialized with save-time values.
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__mem_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__read_pointer_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__write_pointer_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__status_cnt_q) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__status_cnt_n) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__read_pointer_n) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__write_pointer_n) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__mem_n) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__i_fifo__DOT__i_fifo_v3__DOT__gate_clock) = 1;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__resp_queue_pop) = 0;
+  G6LC_SNAP_DM(m, i_dm_csrs__DOT__resp_queue_data) = 0;
+  // Rank-4 cut spill registers between dm_top and dm_csrs: mark both halves
+  // empty so a popped-but-undelivered response cannot leak to the new dtm_t.
+  G6LC_SNAP_DM(m, i_dmi_req_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_data_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_req_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_data_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_req_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_full_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_req_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_full_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_data_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_data_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_full_q) = 0;
+  G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_full_q) = 0;
+}
+#endif
 
 int main(int argc, char **argv) {
   std::clock_t c_start = std::clock();
@@ -945,6 +1016,13 @@ done_processing:
     if (std::strncmp(argv[i], "+ckpt_preload_max=", 18) == 0)
       ckpt_preload_max = std::strtol(argv[i] + 18, nullptr, 0);
   bool ckpt_boot_ready_q = false;
+#ifdef G6LC_STORAMIC_MEDIA
+  if (Verilated::commandArgsPlusMatch("media_import")[0]) {
+    // Never let a cold ELF preload mask blank or rejected media.
+    ckpt_preload_max = 0;
+    std::memset(MEM, 0, mem_size);
+  }
+#endif
 #endif
 
   // Optional mid-run MEM probe (set env CVA6_PRELOAD_PROBE=1)
@@ -992,7 +1070,25 @@ done_processing:
               << std::dec << "\n";
   }
 
+#ifdef G6LC_SIM_SNAPSHOT
+  // Initialize host resources in the fresh process before replacing model state.
+  g6lc_snapshot::begin(*top, main_time, [&](Vg6lc_testharness &m) {
+    g6lc_snapshot_reset_dmi(m);
+#ifdef G6LC_STORAMIC_CKPT_TB
+#if defined(G6LC_TB_PARTITIONED)
+    ckpt_boot_ready_q = m.g6lc_testharness->storamic_ckpt_boot_ready;
+#else
+    ckpt_boot_ready_q = m.rootp->g6lc_testharness__DOT__storamic_ckpt_boot_ready;
+#endif
+    if (ckpt_boot_ready_q && ckpt_preload_max > 0)
+      ckpt_preload_count = ckpt_preload_max;
+#endif
+  });
+#endif
   while (!dtm->done() && !jtag->done() && !(top->exit_o & 0x1)) {
+#ifdef G6LC_SIM_SNAPSHOT
+    if (!sigterm_seen && !Verilated::gotFinish()) g6lc_snapshot::boundary(*top, main_time);
+#endif
     top->clk_i = 0;
     // Half-cycle-indexed validation PHY clocks: XGMII period 33 core cycles
     // and PMA period 8 core cycles, the required 33:8 (4.125) ratio.

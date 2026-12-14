@@ -1,8 +1,9 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // NR1 §14 apmem gate: the shared memory port (g6lc_apu_apmem) standalone.
-// SlotsEn=0 = the original single-FSM one-outstanding path; SlotsEn=1 =
-// per-port transaction slots (the bench parameterizes both).
+// SlotsEn=0 = the production single-FSM one-outstanding path (gen_single);
+// SlotsEn=1 = the per-port transaction-slot path (gen_slots) the bench
+// exercises.
 +incdir+${CVA6_REPO_DIR}/corev_apu/apu/include
 ${CVA6_REPO_DIR}/core/include/config_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/include/g6lc_apu_cfg_pkg.sv

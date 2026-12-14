@@ -1056,7 +1056,7 @@ module g6lc_apu_cmdexec
         // aperture beat per request (dom=1, byte address)
         StIndRd: begin
           mp_req_valid_o = 1'b1;
-          mp_req_o       = '{dom: 1'b1, we: 1'b0,
+          mp_req_o       = '{beats: 4'd0, dom: 1'b1, we: 1'b0,
                             addr: {ind_base_q[63:3], 3'b000} +
                                   {58'h0, ind_i_q, 3'b000},
                             wdata: '0, wstrb: '0};
@@ -1368,7 +1368,7 @@ module g6lc_apu_cmdexec
         // is what the bounded model writes.
         StCpWr: begin
           mp_req_valid_o = 1'b1;
-          mp_req_o       = '{dom: 1'b1, we: 1'b1, addr: cp_wr_addr,
+          mp_req_o       = '{beats: 4'd0, dom: 1'b1, we: 1'b1, addr: cp_wr_addr,
                              wdata: cp_wr_wdata, wstrb: cp_wr_wstrb};
         end
         default: ;

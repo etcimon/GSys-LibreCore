@@ -186,6 +186,9 @@ module scoreboard
       .x_issue_writeback_i,
       .x_id_i,
       .commit_ack_i,
+      //pragma translate_off
+      .trace_commit_drop_i (commit_drop_o),
+      //pragma translate_on
       .commit_sel_slot_i (commit_sel_slot),
       .decoded_instr_i,
       .orig_instr_i,

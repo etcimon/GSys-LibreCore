@@ -59,6 +59,11 @@ module tb_g6lc_storamic_checkpoint_model #(
     .st_be_i(8'hFF), .st_rvalid_o(srv), .st_error_o(se), .st_rdata_o(sdata),
     .st_flush_req_i(fr), .st_flush_ack_o(fa), .st_flush_error_o(fe)
   );
+`ifdef G6LC_STORAMIC_MEDIA
+  `define G6LC_MEDIA_DUT dut
+  `include "g6lc_storamic_media.svh"
+  `undef G6LC_MEDIA_DUT
+`endif
   task automatic ok(input bit condition, input string label);
     checks++;
     if (!condition) $fatal(1, "CHECKPOINT_MODEL_FAIL %s phase=%0d media=%0d result=%0d",
@@ -122,10 +127,21 @@ module tb_g6lc_storamic_checkpoint_model #(
     ok(!locked && !seal && generation == 1, "explicit-recovery-reopens");
     read_image(64'hA000);
   endtask
-  initial begin
+  initial begin : run
     req = '0;
     repeat (3) tick(); rst_n = 1;
     while (!initialized) tick();
+`ifdef G6LC_STORAMIC_MEDIA
+    if ($test$plusargs("media_import")) begin
+      ok(locked && seal && valid && generation == 1, "fresh-process-scan");
+      restore(20);
+      store_word(0, 0, 64'h1234, 0);
+      store_word(504, 0, 64'h5678, 0);
+      $display("STORAMIC_MEDIA_RECOVERED generation=%0d rsp=%0d", generation, RspCycles);
+      $finish;
+      disable run;
+    end
+`endif
     ok(metadata_ok && !valid && !locked && sectors == 1 && reserved == 512, "blank-boot-layout");
     authorized = 0; command(0, 1); response(CP_DENIED, 1); consume(); authorized = 1;
     write_image(64'hA000);
@@ -148,6 +164,13 @@ module tb_g6lc_storamic_checkpoint_model #(
     consume();
     store_word(0, 0, 64'h1234, 0); store_word(504, 0, 64'h5678, 0);
     write_image(64'hB000);
+`ifdef G6LC_STORAMIC_MEDIA
+    if ($test$plusargs("media_export")) begin
+      read_image(64'hB000);
+      $finish;
+      disable run;
+    end
+`endif
     resume_safe = 0; command(1, 11);
     while (!dut.restore_done) tick();
     tick();

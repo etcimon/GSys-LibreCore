@@ -16,9 +16,11 @@ local valid_passes = {
     ["scatter-eq-mask"] = true,
     ["wide-mux-guard"] = true,
     ["assert-guard-hoist"] = true,
+    ["pow2-i32"] = true,
     ["assert-cone-gate"] = true,
 }
 local valid_vlt_flags = {
+    ["-fclock-skip-epoch"] = true,
     ["-fclock-skip-sink"] = true,
     ["-fclock-skip"] = true,
     ["-fcase-table"] = true,
@@ -36,9 +38,20 @@ local valid_vlt_flags = {
     ["--output-split-cfuncs-2000"] = true,
 }
 local valid_probe_ops = {
+    ["shared_guard"] = true,
+    ["shared_decode"] = true,
+    ["decode_reuse"] = true,
+    ["field_slice"] = true,
+    ["field_deinterlace"] = true,
+    ["lane_carry"] = true,
+    ["pack_byte_plane"] = true,
+    ["mux_lane_tree"] = true,
+    ["predicate_lane_tree"] = true,
     ["bit_select_concat"] = true,
     ["masked_transpose_reductions"] = true,
     ["masked_reduction"] = true,
+    ["guarded_mask_tree"] = true,
+    ["shared_addends"] = true,
     ["strided_column_tile"] = true,
     ["one_word_pext"] = true,
     ["byte_movemask"] = true,
@@ -65,10 +78,11 @@ end
 local function select_clock_skip(mode, policy)
     mode = mode or "sink"
     policy = policy or "opportunistic"
-    assert(mode == "sink" or mode == "causal" or mode == "auto", "unknown clock-skip mode")
+    assert(mode == "sink" or mode == "causal" or mode == "epoch" or mode == "auto", "unknown clock-skip mode")
     assert(policy == "required" or policy == "opportunistic", "unknown clock-skip policy")
     local resolved = mode == "auto" and "sink" or mode
-    local flag = resolved == "sink" and "-fclock-skip-sink" or "-fclock-skip"
+    local flag = resolved == "sink" and "-fclock-skip-sink"
+        or (resolved == "epoch" and "-fclock-skip-epoch" or "-fclock-skip")
     select_verilator_flag(flag)
     io.write("@clock_skip\t", resolved, "\t", policy, "\n")
 end
@@ -87,6 +101,22 @@ end
 local sources = {}
 local markers = {}
 local stats = {}
+local symbol_groups = {}
+local hot_functions = {}
+local function select_hot_function(name)
+    assert(type(name) == "string" and name:match("^[%a_][%w_]*$") and #name <= 512
+           and not hot_functions[name], "invalid or duplicate generated function")
+    hot_functions[name] = true
+    io.write("@hot_function\t", name, "\n")
+end
+local function select_symbol_group(name, marker)
+    assert(type(name) == "string" and name:match("^[%w_%-]+$") and not symbol_groups[name],
+           "invalid or duplicate symbol group")
+    assert(type(marker) == "string" and marker:match("^[%w_%.]+$"), "invalid symbol marker")
+    symbol_groups[name] = true
+    io.write("@symbol_group\t", name, "\t", marker, "\n")
+end
+
 local sentinel_dfg = {}
 local sentinel_sched = {has = false, tasks = 0, edges = 0, lanes = 0}
 local sentinel_has_dfg = false
@@ -152,6 +182,8 @@ local env = {
     select_verilator_flag = select_verilator_flag,
     select_clock_skip = select_clock_skip,
     select_sentinel_probe = select_sentinel_probe,
+    select_symbol_group = select_symbol_group,
+    select_hot_function = select_hot_function,
     assert = assert, ipairs = ipairs, pairs = pairs, string = string, tonumber = tonumber,
 }
 local policy = assert(load(io.read("*a"), "model policy", "t", env))

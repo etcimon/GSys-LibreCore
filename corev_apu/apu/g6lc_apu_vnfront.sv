@@ -608,6 +608,13 @@ module g6lc_apu_vnfront
     logic                bnd_arr_q;
 
     // cmdrec payload producer
+    // The decoder flattens the promoted forms. Keep their command IDs for
+    // replay but use the same validation, handle resolution and arena layout.
+    logic rec_push, rec_vb;
+    assign rec_push = op_q.cmd_type == APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_EXT ||
+                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_2_EXT;
+    assign rec_vb = op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT ||
+                    op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_2_EXT;
     logic [15:0]         pay_send_q;   // stream index
     logic [15:0]         pay_send_n_q; // total words
     logic [31:0]         pay_word_q;   // current cr_pay_data_o
@@ -1558,11 +1565,11 @@ module g6lc_apu_vnfront
     logic [31:0] pl_sval_next_w [8];
     always_comb begin
       for (int i = 0; i < 8; i++) begin
-        logic [5:0]  wi  = pl_soff_q[i][7:2];
-        logic [1:0]  shb = pl_soff_q[i][1:0];
-        logic [31:0] raw = (wi >= 6'd16) ? 32'h0 :
+        automatic logic [5:0]  wi  = pl_soff_q[i][7:2];
+        automatic logic [1:0]  shb = pl_soff_q[i][1:0];
+        automatic logic [31:0] raw = (wi >= 6'd16) ? 32'h0 :
                            (wi == pl_di_q) ? stg_word_q : pl_data_q[wi[3:0]];
-        logic [31:0] sh  = raw >> {shb, 3'b0};
+        automatic logic [31:0] sh  = raw >> {shb, 3'b0};
         unique case (pl_ssz_q[i])
           3'd1:    pl_sval_next_w[i] = {24'h0, sh[7:0]};
           3'd2:    pl_sval_next_w[i] = {16'h0, sh[15:0]};
@@ -4212,16 +4219,12 @@ module g6lc_apu_vnfront
               // pragma translate_on
               if ((ent_q.state & APU_CB_RECORDING) == 0 ||
                   (ent_q.state & (APU_CB_INVALID | APU_CB_PENDING)) != 0 ||
-                  (op_q.cmd_type ==
-                   APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_EXT &&
-                   op_q.imm[2] > 32'd256) ||
+                  (rec_push && op_q.imm[2] > 32'd256) ||
                   // G1c: maxVertexInputBindings = 16; a call whose
                   // [firstBinding, firstBinding+bindingCount) range
                   // exceeds the 16-slot binding table cannot be
                   // recorded into the arena stream
-                  (op_q.cmd_type ==
-                   APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT &&
-                   op_q.imm[0] + op_q.imm[1] > 32'd16)) begin
+                  (rec_vb && {1'b0, op_q.imm[0]} + {1'b0, op_q.imm[1]} > 33'd16)) begin
                 // §7b: pValues over 256 B joins the INVALID path
                 result_q <= APU_VK_ERROR_UNKNOWN;
                 otr_q    <= '{op: APU_OBJTAB_OP_SETSTATE,
@@ -4273,8 +4276,7 @@ module g6lc_apu_vnfront
                               APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT;
                 // G1c: BindVB streams nbind resolved buffer handles
                 // then the verbatim u64 offset words
-                pay_vb_q   <= op_q.cmd_type ==
-                              APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT;
+                pay_vb_q   <= rec_vb;
                 // §5a G3b-iii: ExecuteCommands/WaitEvents stream the
                 // staged u64 id lists re-resolved to {gen,slot}
                 // handles — one word per element
@@ -4286,9 +4288,7 @@ module g6lc_apu_vnfront
                                APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT
                                ? 6'(APU_VN_KIND_VK_COMMAND_BUFFER)
                                : 6'(APU_VN_KIND_VK_EVENT);
-                pay_nset_q <= 16'(op_q.cmd_type ==
-                                  APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT
-                                  ? op_q.imm[1] : op_q.imm[2]);
+                pay_nset_q <= 16'(rec_vb ? op_q.imm[1] : op_q.imm[2]);
                 pay_pbnd_q <=
                     16'(op_q.imm[2] > 32'd4 - op_q.imm[1]
                         ? 32'd4 - op_q.imm[1] : op_q.imm[2]) << 1;
@@ -4299,8 +4299,7 @@ module g6lc_apu_vnfront
                              ? 32'd4 - op_q.imm[1] : op_q.imm[2])
                           + (op_q.imm[3] > 32'd64
                              ? 32'd64 : op_q.imm[3]))
-                    : op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT
+                    : rec_vb
                       // resolved handle word + u64 offset per binding
                     ? 16'(op_q.imm[1] * 32'd3)
                     : op_q.cmd_type ==
@@ -4310,8 +4309,7 @@ module g6lc_apu_vnfront
                       // §5a G3b-iii: one resolved handle word per
                       // listed element (imm[0] = the element count)
                     ? 16'(op_q.imm[0])
-                    : op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_EXT ||
+                    : rec_push ||
                       // §12.3 C/5a+5b: Xfer operand payloads (copy
                       // regions, fill/update headers, update data,
                       // image region/range words — VkImageBlit 20w/
@@ -4325,14 +4323,17 @@ module g6lc_apu_vnfront
                       // offset is 2 kept words)
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT ||
+                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_SET_VIEWPORT_WITH_COUNT_EXT ||
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT ||
+                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_SET_SCISSOR_WITH_COUNT_EXT ||
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT ||
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_2_EXT ||
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_EXT ||
+                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_2_EXT ||
                       // G2a: the four float blendConstants words
                       op_q.cmd_type ==
                       APU_VN_TYPE_VK_CMD_SET_BLEND_CONSTANTS_EXT
@@ -4376,8 +4377,7 @@ module g6lc_apu_vnfront
             if (rhi_q == 4'd4 || res_i_q == 4'd8) begin
               if ((op_q.cmd_type ==
                    APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT ||
-                   op_q.cmd_type ==
-                   APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT) &&
+                   rec_vb) &&
                   op_q.blob[0].words >= 17'd2 && rhi_q < 4'd4) begin
                 blob_sel_q  <= 1'b0;
                 blob_i_q    <= '0;

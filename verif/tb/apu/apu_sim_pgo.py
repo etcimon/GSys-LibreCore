@@ -69,7 +69,29 @@ def _tuning_plugin():
     raise ValueError('APU_SIM_TUNING policy not found: ' + spec)
 
 
-def _plan_tuning_vlt_flags(prefix, arguments):
+def _elf_supports_fork_flag(compiler, tok):
+    """Check whether a real verilator_bin ELF supports a fork-specific -f flag."""
+    if not tok.startswith('-f'):
+        return True
+    cands = []
+    vroot = os.environ.get('VERILATOR_ROOT') or ''
+    if vroot:
+        cands.append(Path(vroot) / 'bin/verilator_bin')
+    if compiler:
+        cp = Path(compiler)
+        cands.extend([cp, cp.with_name('verilator_bin'), cp.parent.parent / 'bin/verilator_bin'])
+    for cand in cands:
+        try:
+            if cand.is_file():
+                blob = cand.read_bytes()
+                if blob[:4] == b'\x7fELF':
+                    return tok[1:].encode() in blob
+        except OSError:
+            continue
+    return True
+
+
+def _plan_tuning_vlt_flags(prefix, arguments, compiler=None):
     """Query pre-verilate Verilator flags from the active Lua policy.
 
     Degrades cleanly to ``[]`` if Lua or the policy helper is unavailable, and
@@ -102,7 +124,7 @@ def _plan_tuning_vlt_flags(prefix, arguments):
                 extra.extend([tok, planned[i + 1]])
             i += 2
         else:
-            if tok not in present:
+            if tok not in present and _elf_supports_fork_flag(compiler, tok):
                 extra.append(tok)
             i += 1
     return extra
@@ -119,8 +141,13 @@ def _tuning_identity():
     if plugin is None:
         return None
     driver = _tuning_tools_dir() / 'g6lc_tuning_driver.lua'
-    return {'plugin': plugin.name, 'pluginSha256': sha(plugin),
-            'driverSha256': sha(driver) if driver.is_file() else None}
+    identity = {'plugin': plugin.name, 'pluginSha256': sha(plugin),
+                'driverSha256': sha(driver) if driver.is_file() else None}
+    if (os.environ.get('APU_DEV_POW2') == '1'
+            and plugin == (_tuning_tools_dir() / 'apu_vgsys_perf.lua').resolve()):
+        companion = plugin.with_name('apu_pow2.lua')
+        identity['companion'] = {'plugin': companion.name, 'pluginSha256': sha(companion)}
+    return identity
 
 
 def _prepare_tuning(build, prefix):
@@ -150,7 +177,7 @@ def _prepare_tuning(build, prefix):
               + (tail[-1] if tail else 'prepare failed'), file=sys.stderr)
         return None
     rules = build / 'hyp8-packed-tiled' / 'rules.mk'
-    if not rules.is_file():
+    if not rules.is_file() or not rules.read_bytes().strip():
         return None
     print('SIM TUNING overlay=' + str(rules) + ' plugin=' + plugin.name
           + (' ' + proc.stdout.strip()[:200] if proc.stdout.strip() else ''))
@@ -226,6 +253,14 @@ def request(root, compiler, arguments, mdir, plan):
 def receipt_valid(report, identity):
     try:
         binary = Path(report['binary'])
+        overlay = report.get('appliedOverlay')
+        if overlay is not None:
+            rules = binary.parent / 'hyp8-packed-tiled' / 'rules.mk'
+            if (overlay['rules'] != str(rules)
+                    or overlay['plugin'] != report['request']['tuning']['plugin']
+                    or overlay['rulesSha256'] != sha(rules)
+                    or overlay['manifestSha256'] != sha(rules.with_name('manifest.json'))):
+                return False
         return (report['schemaVersion'] == 1 and report['mode'] == 'profile-use'
                 and report['requestSha256'] == identity
                 and identity == hashlib.sha256(
@@ -262,11 +297,14 @@ def publish(report, identity, mdir, executable):
         local.replace(binding)
     # A cache hit does not re-run prepare(), so the build log would
     # otherwise omit the plugin that this binary was tuned with.
-    tuning = (report.get('request') or {}).get('tuning') or {}
-    plugin = tuning.get('plugin')
-    if plugin:
-        overlay = Path(report['binary']).resolve().parent / 'hyp8-packed-tiled' / 'rules.mk'
-        print('SIM TUNING overlay=' + str(overlay) + ' plugin=' + plugin)
+    applied = report.get('appliedOverlay')
+    if applied:
+        print('SIM TUNING overlay=' + applied['rules'] + ' plugin=' + applied['plugin'])
+        if applied.get('companion'):
+            print('SIM TUNING companion=' + applied['companion']['plugin']
+                  + ' pow2I32=' + str(applied['pow2I32']))
+    elif (report.get('request') or {}).get('tuning'):
+        print('SIM TUNING requested but no applied overlay recorded')
     print(f'SIMULATOR PGO READY mode=profile-use binary={report["binary"]} receipt={target}')
 
 
@@ -351,20 +389,36 @@ def provision(compiler, arguments):
         for name in ('GCOV_PREFIX', 'GCOV_PREFIX_STRIP', 'GCOV_ERROR_FILE'):
             env.pop(name, None)
 
+        elapsed_ns = {}
+
         def execute(command, cwd, name, limit):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, 0)
+            started = time.monotonic_ns()
             run(command, cwd, env, attempt / name, min(limit, remaining))
+            elapsed_ns[name] = time.monotonic_ns() - started
 
         build_wait = budget('APU_SIM_BUILD_TIMEOUT', 600)
-        vlt_extra = _plan_tuning_vlt_flags(prefix, arguments)
+        vlt_extra = _plan_tuning_vlt_flags(prefix, arguments, compiler)
         execute([compiler, *verilate_only([*arguments, *vlt_extra], build)], Path.cwd(),
                 'verilate.log', build_wait)
         # g6lc overlay (opportunistic via APU_SIM_TUNING): rewrite the generated
         # DepSet .cpp under hyp8-packed-tiled/ and append its rules.mk so both
         # the instrumented and profile-use makes compile the lowered sources.
         tuning_rules = _prepare_tuning(build, prefix)
+        applied = None
+        if tuning_rules:
+            manifest = Path(tuning_rules).with_name('manifest.json')
+            applied = {'plugin': description['tuning']['plugin'], 'rules': tuning_rules,
+                       'rulesSha256': sha(tuning_rules), 'manifestSha256': sha(manifest)}
+            summary = json.loads(manifest.read_text())['summary']
+            if 'companion' in summary:
+                companion = description['tuning'].get('companion')
+                if (not companion or any(summary['companion'].get(k) != v for k, v in companion.items())
+                        or not summary.get('pow2I32')):
+                    raise ValueError('development overlay does not match requested companion')
+                applied.update(companion=companion, pow2I32=summary['pow2I32'])
         make = ['make', '-C', str(build), '-f', prefix + '.mk',
                 '-j', str(budget('APU_BUILD_JOBS', 4)), '-B', 'OBJCACHE=',
                 'CXX=' + str(wrapper), 'LINK=' + str(wrapper),
@@ -392,6 +446,9 @@ def provision(compiler, arguments):
         use_log = (attempt / 'use.log').read_text(errors='replace')
         if 'PGO-CXX phase=use' not in use_log:
             raise ValueError('no observed native simulator profile-use compilation')
+        if applied and (sha(tuning_rules) != applied['rulesSha256']
+                        or sha(manifest) != applied['manifestSha256']):
+            raise ValueError('native overlay changed during PGO setup')
         # Never publish a cache entry from a moving implementation worktree.
         if description != request(root, compiler, arguments, mdir, plan):
             raise ValueError('source/tool/training inputs changed during PGO setup')
@@ -403,6 +460,7 @@ def provision(compiler, arguments):
             'profileCount': len(profiles), 'profileUseReturnCode': 0,
             'trainingPassed': True, 'trainingIsValidation': False,
             'buildSourceRoot': str(root),
+            'appliedOverlay': applied, 'stageElapsedNs': elapsed_ns,
             'logs': {name: {'path': str(attempt / name), 'sha256': sha(attempt / name)}
                      for name in logs},
         }

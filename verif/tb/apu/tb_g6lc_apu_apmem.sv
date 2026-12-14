@@ -1,0 +1,910 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+`timescale 1ns/1ps
+// NR1 §14 unit bench for g6lc_apu_apmem SlotsEn: one transaction slot per
+// mp port.  Drives concurrent mp requests on the 8 ports and answers the
+// AXI4 master side with a multi-outstanding slave (tb_apu_axi4_slv) so
+// per-port ordering, cross-port overlap, carve hits, classification
+// faults and flush are all exercised in isolation.
+//
+// Protocol notes exercised here:
+//  - req/req_ready is a level handshake; the request is captured at the
+//    posedge where req_valid && req_ready.  rsp_valid is a single-cycle
+//    pulse per accepted request (writes included, after the B beat).
+//  - dom=1 addr is an aperture offset [0,ap_bytes); the record carve
+//    [rec_base, rec_base+64KiB) is served from tc_sram with no AXI.
+//  - dom=0 addr is an absolute guest byte address in
+//    [guest_base, guest_base+guest_bytes); phys == addr (no rebase).
+//  - classify fault = !4-byte-aligned (addr[1:0]!=0) or out-of-window.
+//  - the AXI id is the mp port index; B/R are routed back by id.
+module tb_g6lc_apu_apmem;
+  import g6lc_apu_mp_pkg::*;
+  import g6lc_apu_bus_pkg::*;
+
+  localparam int unsigned N   = APU_MP_N;
+  localparam bit            SLOTS = 1'b1;   // exercise the per-port path
+  localparam int unsigned MEMW  = 8192;     // 64 KiB AXI window, 8 B/word
+
+  bit clk = 0, rst_n = 0;
+  always #5 clk = ~clk;
+
+  logic [N-1:0]        req_valid, req_ready, rsp_valid;
+  apu_mp_req_t  [N-1:0] req;
+  apu_mp_rsp_t  [N-1:0] rsp;
+  logic                flush = 1'b0;
+  logic                ar_hold = 1'b0, wr_hold = 1'b0;
+  logic         [63:0] guest_base, guest_bytes, ap_base, ap_bytes;
+  logic         [63:0] rec_base, vtx_base;
+  logic                rec_en, vtx_en;
+  apu_dma_axi_req_t    areq;
+  apu_dma_axi_resp_t   arsp;
+  logic                outstanding, idle;
+  logic         [31:0] fault_cnt;
+
+  // dom=1 aperture: ap_base=0 so phys == aperture offset.  AXI-visible
+  // region is [0,0x10000); the record carve occupies [0x10000,0x20000)
+  // (rec_base=0x10000, 64 KiB carve) and the vertex cache window is
+  // appended at +64 KiB -> [0x20000,0x20000+VTX_BYTES) (vtx_base=0x20000,
+  // VtxCacheEntries=8 -> VTX_BYTES=1216).  Neither carve reaches the slave.
+  assign guest_base  = 64'h0000_0100_0000_0000;
+  assign guest_bytes = 64'h0000_0000_0010_0000;   // 1 MiB guest window
+  assign ap_base     = 64'h0;
+  assign ap_bytes    = 64'h0000_0000_0002_1000;   // 132 KiB aperture
+  assign rec_base    = 64'h0000_0000_0001_0000;   // carve at +64 KiB
+  assign rec_en      = 1'b1;
+  assign vtx_base    = 64'h0000_0000_0002_0000;   // vertex at +128 KiB
+  assign vtx_en      = 1'b1;
+
+  g6lc_apu_apmem #(.Enable(1'b1), .SlotsEn(SLOTS), .N(N),
+                   .VtxCacheEntries(8)) dut (
+    .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0), .flush_i(flush),
+    .req_valid_i(req_valid), .req_ready_o(req_ready), .req_i(req),
+    .rsp_valid_o(rsp_valid), .rsp_o(rsp),
+    .guest_base_i(guest_base), .guest_bytes_i(guest_bytes),
+    .ap_base_i(ap_base), .ap_bytes_i(ap_bytes),
+    .rec_base_i(rec_base), .rec_en_i(rec_en),
+    .vtx_base_i(vtx_base), .vtx_en_i(vtx_en),
+    .axi_req_o(areq), .axi_rsp_i(arsp),
+    .outstanding_o(outstanding), .fault_cnt_o(fault_cnt), .idle_o(idle));
+
+  tb_apu_axi4_slv #(.MEMW(MEMW), .RD_LAT(8), .WR_LAT(4), .DEPTH(8)) slv (
+    .clk_i(clk), .rst_ni(rst_n),
+    .ar_hold_i(ar_hold), .wr_hold_i(wr_hold),
+    .areq(areq), .arsp(arsp));
+
+  // ---- response recorder ------------------------------------------------
+  // rsp_valid is a one-cycle pulse; responses may complete out of order
+  // across ports, so an always-block logs every pulse into a per-port
+  // FIFO the tasks then consume.  Captures on the trailing edge of the
+  // pulse (st_q leaves S_DONE/S_CLS there) exactly once.
+  apu_mp_rsp_t  rsp_hist [N][8];
+  int unsigned  rsp_cnt  [N];
+  int unsigned  rsp_used [N];
+  always @(posedge clk) begin
+    for (int p = 0; p < N; p++)
+      if (rsp_valid[p]) begin
+        rsp_hist[p][rsp_cnt[p] % 8] = rsp[p];
+        rsp_cnt[p] = rsp_cnt[p] + 1;
+      end
+  end
+
+  // ---- scoreboard ------------------------------------------------------
+  int unsigned n_checks = 0, n_fail = 0;
+  task automatic check(input bit ok, input string msg);
+    n_checks++;
+    if (!ok) begin n_fail++; $display("FAIL: %s", msg); end
+  endtask
+
+  // expected 64-bit AXI beat for the aperture word holding byte a.
+  // The slave aliases addr[15:3]; for the [0,0x10000) AXI window this is
+  // the plain word index, and 4-aligned (non-8) reads land on a&~7.
+  function automatic logic [63:0] expw(input logic [63:0] a);
+    return {32'h9e37_0000 + 32'(a[15:3]), 32'h1234_0000 + 32'(a[15:3])};
+  endfunction
+
+  // issue one mp request; returns after the accept edge
+  task automatic issue(input int p, input logic dom, input logic we,
+                       input logic [63:0] a, input logic [63:0] d,
+                       input logic [7:0] s);
+    @(negedge clk);
+    req[p].dom   = dom;
+    req[p].we    = we;
+    req[p].beats = 4'd0;   // single beat (beats 0/1 both mean one beat)
+    req[p].addr  = a;
+    req[p].wdata = d;
+    req[p].wstrb = s;
+    req_valid[p] = 1'b1;
+    while (!req_ready[p]) @(negedge clk);
+    @(posedge clk);
+    @(negedge clk);
+    req_valid[p] = 1'b0;
+  endtask
+
+  // consume the next recorded response for port p (any completion order)
+  task automatic wait_rsp(input int p, output apu_mp_rsp_t r);
+    @(negedge clk);
+    while (rsp_cnt[p] == rsp_used[p]) @(negedge clk);
+    r = rsp_hist[p][rsp_used[p] % 8];
+    rsp_used[p] = rsp_used[p] + 1;
+  endtask
+
+  task automatic wrq(input int p, input logic [63:0] a,
+                     input logic [63:0] d, input logic [7:0] s);
+    apu_mp_rsp_t tmp;
+    issue(p, 1'b1, 1'b1, a, d, s);
+    wait_rsp(p, tmp);
+  endtask
+  task automatic rdq(input int p, input logic [63:0] a,
+                     output apu_mp_rsp_t r);
+    issue(p, 1'b1, 1'b0, a, '0, '0);
+    wait_rsp(p, r);
+  endtask
+
+  // issue a burst request: beats = total beat count (1 = single beat,
+  // matching beats=0).  Same accept handshake as issue().
+  task automatic issue_b(input int p, input logic dom, input logic we,
+                         input logic [3:0] beats, input logic [63:0] a,
+                         input logic [63:0] d, input logic [7:0] s);
+    @(negedge clk);
+    req[p].dom   = dom;
+    req[p].we    = we;
+    req[p].beats = beats;
+    req[p].addr  = a;
+    req[p].wdata = d;
+    req[p].wstrb = s;
+    req_valid[p] = 1'b1;
+    while (!req_ready[p]) @(negedge clk);
+    @(posedge clk);
+    @(negedge clk);
+    req_valid[p] = 1'b0;
+  endtask
+
+  // §14.1 read burst: issue nb beats at 8-aligned base a and check every
+  // returned rsp — beat i carries expw(a+i*8), only the final beat has
+  // last=1, none has err.
+  task automatic rd_burst(input int p, input logic [63:0] a, input int nb);
+    apu_mp_rsp_t r;
+    issue_b(p, 1'b1, 1'b0, 4'(nb), a, '0, '0);
+    for (int i = 0; i < nb; i++) begin
+      wait_rsp(p, r);
+      check(r.err   === 1'b0, "burst read beat err");
+      check(r.rdata === expw(a + 64'(i) * 64'd8), "burst read rdata");
+      check(r.last  === (i == nb-1), "burst read last flag");
+    end
+  endtask
+
+  // §14.1 write burst: hold req_valid and stream nb {wdata,wstrb} beats —
+  // one per req_ready pulse — then collect the single completion rsp.
+  // Beat i writes d0+i at word (base>>3)+i.
+  task automatic wr_burst(input int p, input logic [63:0] base, input int nb,
+                          input logic [63:0] d0);
+    apu_mp_rsp_t r;
+    // whole-struct write every beat: under fork, member-assigns to the
+    // unpacked req[] array can lose narrow fields on some schedulers.
+    for (int i = 0; i < nb; i++) begin
+      @(negedge clk);
+      req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base,
+                 wdata:d0 + 64'(i), wstrb:8'hff};
+      req_valid[p] = 1'b1;
+      @(posedge clk);
+      while (!req_ready[p]) @(posedge clk);   // this beat's accept edge
+      @(negedge clk);
+    end
+    req_valid[p] = 1'b0;
+    wait_rsp(p, r);
+    check(r.err  === 1'b0, "write burst rsp err");
+    check(r.last === 1'b1, "write burst single rsp last");
+  endtask
+
+  // Two write bursts driven from ONE process.  fork/join on the unpacked
+  // req[] array loses the narrow we/beats fields under some Verilator
+  // schedulers, so concurrency is exercised by holding both req_valid lines
+  // and advancing each port's wdata on its own req_ready strobe.
+  task automatic wr_burst_pair(
+      input int pA, input logic [63:0] baseA, input int nbA, input logic [63:0] dA,
+      input int pB, input logic [63:0] baseB, input int nbB, input logic [63:0] dB);
+    apu_mp_rsp_t rA, rB;
+    int cA, cB;
+    bit a_acc, b_acc;
+    @(negedge clk);
+    req[pA] = '{dom:1'b1, we:1'b1, beats:4'(nbA), addr:baseA,
+               wdata:dA, wstrb:8'hff};
+    req[pB] = '{dom:1'b1, we:1'b1, beats:4'(nbB), addr:baseB,
+               wdata:dB, wstrb:8'hff};
+    req_valid[pA] = 1'b1;
+    req_valid[pB] = 1'b1;
+    cA = 0; cB = 0;
+    // req_ready is sampled at negedge: it predicts the capture at the next
+    // posedge, and the beat's wdata must already be stable then.  Advance a
+    // port's wdata only AFTER that capture edge so the new value is never
+    // visible to the same posedge that consumed the previous one.
+    while ((cA < nbA) || (cB < nbB)) begin
+      @(negedge clk);
+      a_acc = req_ready[pA] && (cA < nbA);
+      b_acc = req_ready[pB] && (cB < nbB);
+      if (a_acc || b_acc) begin
+        @(posedge clk);              // the predicted captures land here
+        if (a_acc) begin
+          cA = cA + 1;
+          if (cA < nbA) req[pA].wdata = dA + 64'(cA);
+          else req_valid[pA] = 1'b0; // last beat accepted: drop valid now so
+        end                          // a slot returning to idle can't re-accept
+        if (b_acc) begin             // the stale burst header still on req[pB]
+          cB = cB + 1;
+          if (cB < nbB) req[pB].wdata = dB + 64'(cB);
+          else req_valid[pB] = 1'b0;
+        end
+      end
+    end
+    req_valid[pA] = 1'b0;
+    req_valid[pB] = 1'b0;
+    wait_rsp(pA, rA);
+    wait_rsp(pB, rB);
+    check(rA.err === 1'b0 && rA.last === 1'b1, "T11b pA write rsp");
+    check(rB.err === 1'b0 && rB.last === 1'b1, "T11b pB write rsp");
+  endtask
+
+  // §14.1 carve write burst (single port): stream nb beats into tc_sram.
+  // Unlike the AXI write burst the carve skid drains every cycle (a
+  // tc_sram write commits unconditionally), so req_ready stays high for
+  // the whole burst and wdata must advance on EVERY req_ready strobe —
+  // holding a stale beat would be captured as the next beat whenever the
+  // SRAM grant is delayed.  Same negedge-sample / post-capture-advance
+  // discipline as wr_burst_pair, and req_valid drops the moment the last
+  // beat is accepted so an idle-returning slot cannot re-accept the stale
+  // header.  Beat i writes d0+i at carve word (base-carve_base)/8 + i.
+  task automatic wr_cburst(input int p, input logic [63:0] base, input int nb,
+                           input logic [63:0] d0);
+    apu_mp_rsp_t r;
+    int c;
+    bit acc;
+    @(negedge clk);
+    req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base, wdata:d0, wstrb:8'hff};
+    req_valid[p] = 1'b1;
+    c = 0;
+    while (c < nb) begin
+      @(negedge clk);
+      acc = req_ready[p] && (c < nb);
+      if (acc) begin
+        @(posedge clk);              // this beat's capture edge
+        c = c + 1;
+        if (c < nb) req[p].wdata = d0 + 64'(c);
+        else        req_valid[p] = 1'b0;
+      end
+    end
+    req_valid[p] = 1'b0;
+    wait_rsp(p, r);
+    check(r.err === 1'b0, "carve write burst rsp err");
+    check(r.last === 1'b1, "carve write burst single rsp last");
+  endtask
+
+  // ---- stimulus ---------------------------------------------------------
+  initial begin
+    req = '{default: '0};          // beats=0 -> single beat for all ports
+    repeat (4) @(posedge clk);
+    rst_n = 1;
+    repeat (4) @(posedge clk);
+    check(idle === 1'b1, "idle after reset");
+    check(outstanding === 1'b0, "no outstanding after reset");
+
+    // T1: four concurrent reads on ports 0,1,2,5 issued in one cycle —
+    // all ARs must be accepted before the first R returns (proves the
+    // per-port slots overlap instead of serialising on one FSM).
+    begin
+      @(negedge clk);
+      req[0].dom=1'b1; req[0].we=1'b0; req[0].addr=64'h0000; req[0].wdata='0; req[0].wstrb='0;
+      req[1].dom=1'b1; req[1].we=1'b0; req[1].addr=64'h0040; req[1].wdata='0; req[1].wstrb='0;
+      req[5].dom=1'b1; req[5].we=1'b0; req[5].addr=64'h0080; req[5].wdata='0; req[5].wstrb='0;
+      req[2].dom=1'b1; req[2].we=1'b0; req[2].addr=64'h0100; req[2].wdata='0; req[2].wstrb='0;
+      req_valid = 8'h27;              // ports 0,1,2,5
+      @(posedge clk);                // all four accept (slots idle)
+      @(negedge clk);
+      req_valid = 8'h00;
+      // wait until all four ARs are on the wire
+      @(negedge clk);
+      while (slv.ar_n < 4) @(negedge clk);
+      check(slv.r_n == 0, "T1 all 4 ARs before first R (overlap)");
+      begin
+        automatic apu_mp_rsp_t r0, r1, r5, r2;
+        wait_rsp(0, r0); check(r0.err === 1'b0 && r0.rdata === expw(64'h0000), "T1 p0 data");
+        wait_rsp(1, r1); check(r1.err === 1'b0 && r1.rdata === expw(64'h0040), "T1 p1 data");
+        wait_rsp(5, r5); check(r5.err === 1'b0 && r5.rdata === expw(64'h0080), "T1 p5 data");
+        wait_rsp(2, r2); check(r2.err === 1'b0 && r2.rdata === expw(64'h0100), "T1 p2 data");
+      end
+      check(slv.ar_n == 4 && slv.r_n == 4, "T1 AR/R count");
+    end
+
+    // T2: per-port ordering — two reads on port 3; the second must wait
+    // for the first's slot, and responses keep request order.
+    begin
+      automatic apu_mp_rsp_t r1, r2;
+      issue(3, 1'b1, 1'b0, 64'h0200, '0, '0);
+      issue(3, 1'b1, 1'b0, 64'h0240, '0, '0);   // held until slot frees
+      wait_rsp(3, r1);
+      wait_rsp(3, r2);
+      check(r1.err === 1'b0 && r2.err === 1'b0, "T2 no err");
+      check(r1.rdata === expw(64'h0200) && r2.rdata === expw(64'h0240),
+            "T2 per-port order/data");
+    end
+
+    // T3: write/read overlap — write port0, read port4 concurrently.
+    begin
+      automatic apu_mp_rsp_t rw, rr, rb;
+      issue(0, 1'b1, 1'b1, 64'h0300, 64'hdead_beef_cafe_f00d, 8'hff);
+      issue(4, 1'b1, 1'b0, 64'h0340, '0, '0);
+      wait_rsp(0, rw);
+      wait_rsp(4, rr);
+      check(rw.err === 1'b0 && rr.err === 1'b0, "T3 no err");
+      rdq(6, 64'h0300, rb);
+      check(rb.err === 1'b0 && rb.rdata === 64'hdead_beef_cafe_f00d,
+            "T3 write committed");
+    end
+
+    // T4: record carve — write+read inside [0x10000,0x20000) must be
+    // served from tc_sram with ZERO AXI transactions.
+    begin
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      automatic apu_mp_rsp_t rc;
+      wrq(1, 64'h0001_0000, 64'ha5a5_5a5a_1234_5678, 8'hff);
+      wrq(6, 64'h0001_0040, 64'h0f0f_f0f0_aaaa_5555, 8'hff);
+      rdq(1, 64'h0001_0000, rc);
+      check(rc.err === 1'b0 && rc.rdata === 64'ha5a5_5a5a_1234_5678,
+            "T4 carve write/read data");
+      rdq(6, 64'h0001_0040, rc);
+      check(rc.err === 1'b0 && rc.rdata === 64'h0f0f_f0f0_aaaa_5555,
+            "T4 carve 2nd port");
+      check(slv.ar_n == ar0 && slv.aw_n == aw0,
+            "T4 carve produced no AXI traffic");
+    end
+
+    // T4b: vertex-cache carve — write+read inside [0x20000,0x204c0)
+    // (vtx_base=0x20000, VtxCacheEntries=8 -> VTX_BYTES=1216) must be
+    // served from the vertex tc_sram banks with ZERO AXI transactions and
+    // land in a different store than the record carve.
+    begin
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      automatic apu_mp_rsp_t vc;
+      wrq(4, 64'h0002_0000, 64'hc0de_f00d_1234_5678, 8'hff);
+      wrq(0, 64'h0002_0020, 64'h5a5a_a5a5_dead_beef, 8'hff);
+      rdq(4, 64'h0002_0000, vc);
+      check(vc.err === 1'b0 && vc.rdata === 64'hc0de_f00d_1234_5678,
+            "T4b vertex carve write/read data");
+      rdq(0, 64'h0002_0020, vc);
+      check(vc.err === 1'b0 && vc.rdata === 64'h5a5a_a5a5_dead_beef,
+            "T4b vertex carve 2nd port");
+      check(slv.ar_n == ar0 && slv.aw_n == aw0,
+            "T4b vertex carve produced no AXI traffic");
+    end
+
+    // T4c: concurrent carve — four ports carve at once (record read p2,
+    // vertex read p6, record write p4, vertex write p7) and must serialize
+    // through the single shared SRAM port (sram_own_q lowest-index grant)
+    // with no AXI traffic and no cross-store corruption.
+    begin
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      automatic apu_mp_rsp_t r2, r4, r6, r7, rb;
+      // seed the two read locations (sequential, before the burst)
+      wrq(3, 64'h0001_00c0, 64'h1111_2222_3333_4444, 8'hff);  // record
+      wrq(5, 64'h0002_0030, 64'h5555_6666_7777_8888, 8'hff);  // vertex
+      @(negedge clk);
+      req[2].dom=1'b1; req[2].we=1'b0; req[2].addr=64'h0001_00c0; req[2].wdata='0; req[2].wstrb='0;
+      req[6].dom=1'b1; req[6].we=1'b0; req[6].addr=64'h0002_0030; req[6].wdata='0; req[6].wstrb='0;
+      req[4].dom=1'b1; req[4].we=1'b1; req[4].addr=64'h0001_00e0; req[4].wdata=64'haaaa_bbbb_cccc_dddd; req[4].wstrb=8'hff;
+      req[7].dom=1'b1; req[7].we=1'b1; req[7].addr=64'h0002_0050; req[7].wdata=64'h1234_5678_9abc_def0; req[7].wstrb=8'hff;
+      req_valid = 8'hD4;                       // ports 2,4,6,7
+      @(posedge clk);                          // all four accept -> carve slots
+      @(negedge clk);
+      req_valid = 8'h00;
+      wait_rsp(2, r2); check(r2.err===1'b0 && r2.rdata===64'h1111_2222_3333_4444, "T4c p2 record carve read");
+      wait_rsp(6, r6); check(r6.err===1'b0 && r6.rdata===64'h5555_6666_7777_8888, "T4c p6 vertex carve read");
+      wait_rsp(4, r4); check(r4.err===1'b0, "T4c p4 record carve write");
+      wait_rsp(7, r7); check(r7.err===1'b0, "T4c p7 vertex carve write");
+      check(slv.ar_n==ar0 && slv.aw_n==aw0, "T4c concurrent carve no AXI");
+      // the two writes must have landed in their own stores
+      rdq(1, 64'h0001_00e0, rb);
+      check(rb.err===1'b0 && rb.rdata===64'haaaa_bbbb_cccc_dddd, "T4c record write landed");
+      rdq(1, 64'h0002_0050, rb);
+      check(rb.err===1'b0 && rb.rdata===64'h1234_5678_9abc_def0, "T4c vertex write landed");
+    end
+
+    // T5: classification faults.  A truly misaligned address
+    // (addr[1:0]!=0) faults; a 4-byte-aligned-but-not-8 address is legal
+    // and returns the full aligned 64-bit beat.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic logic [31:0] f0 = fault_cnt;
+      rdq(2, 64'h0006, r);        // addr[1:0]=2 -> misaligned
+      check(r.err === 1'b1, "T5 misalign err");
+      check(fault_cnt == f0 + 1, "T5 fault counted");
+      rdq(2, 64'h0004, r);        // 4-aligned: legal, AXI at 0x0000
+      check(r.err === 1'b0 && r.rdata === expw(64'h0000),
+            "T5 4-aligned read returns aligned beat");
+    end
+
+    // T6: out-of-window dom=1 address -> classify fault.
+    begin
+      automatic apu_mp_rsp_t r;
+      rdq(7, 64'h0003_0000, r);  // >= ap_bytes 0x20000
+      check(r.err === 1'b1, "T6 oob err");
+    end
+
+    // T7: guest domain (dom=0) absolute address -> AXI at the absolute
+    // guest address (guest_base + offset), not an aperture offset.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic logic [63:0] gaddr = guest_base + 64'h1000;
+      automatic logic [63:0] seen_ar;
+      issue(5, 1'b0, 1'b0, gaddr, '0, '0);   // dom=0 guest read
+      wait_rsp(5, r);
+      check(r.err === 1'b0, "T7 guest read no err");
+      // the AXI address must be the absolute guest address (this read's
+      // AR is the most recent one the slave accepted)
+      seen_ar = slv.last_ar_addr;
+      check(seen_ar == (gaddr & ~64'h7), "T7 AXI addr = absolute guest");
+    end
+
+    // T8: flush semantics.
+    //  (a) flush during idle is harmless and the port recovers.
+    //  (b) a transaction already past AR issue (R in flight) runs to
+    //      completion and still delivers its response.
+    //  (c) a request still waiting to issue (AR held, nothing on the
+    //      wire) is dropped with no response and no fault.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic int unsigned ar_b, rsp_b;
+      automatic logic [31:0] f_b;
+
+      // (a) idle flush
+      flush = 1'b1;
+      @(posedge clk);
+      flush = 1'b0;
+      rdq(0, 64'h0400, r);
+      check(r.err === 1'b0, "T8a recover after idle flush");
+
+      // (b) in-flight read survives flush
+      ar_b = slv.ar_n;
+      issue(1, 1'b1, 1'b0, 64'h0440, '0, '0);
+      @(negedge clk);
+      while (slv.ar_n == ar_b) @(negedge clk);   // AR accepted -> S_RD_R
+      flush = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      flush = 1'b0;
+      wait_rsp(1, r);
+      check(r.err === 1'b0 && r.rdata === expw(64'h0440),
+            "T8b in-flight read survives flush");
+
+      // (c) flush drops a not-yet-issued request (AR held off the wire)
+      rsp_b = rsp_cnt[2];
+      f_b   = fault_cnt;
+      ar_hold = 1'b1;                          // slave stops accepting AR
+      issue(2, 1'b1, 1'b0, 64'h0480, '0, '0);   // -> S_RD_ISS, AR blocked
+      flush = 1'b1;
+      @(posedge clk);                          // slot drops S_RD_ISS->IDLE
+      @(negedge clk);
+      flush = 1'b0;
+      ar_hold = 1'b0;
+      repeat (8) @(negedge clk);
+      check(rsp_cnt[2] == rsp_b, "T8c flush drop -> no response");
+      check(fault_cnt == f_b, "T8c flush drop -> no fault");
+      rdq(2, 64'h0480, r);                      // port recovers
+      check(r.err === 1'b0, "T8c port recovers after drop");
+    end
+
+    // T9: AXI read burst — beats=N returns N rsp pulses with per-beat
+    // rdata and last=1 only on the final beat.
+    rd_burst(0, 64'h0100, 4);                   // 4 beats @0x100
+
+    // T10: two ports issue read bursts concurrently; each port's beats
+    // stay ordered on its own rsp stream while sharing the R channel.
+    begin
+      automatic apu_mp_rsp_t r0, r1;
+      issue_b(0, 1'b1, 1'b0, 4'd3, 64'h0200, '0, '0);  // p0: 3 beats @0x200
+      issue_b(1, 1'b1, 1'b0, 4'd2, 64'h0400, '0, '0);  // p1: 2 beats @0x400
+      for (int i = 0; i < 3; i++) begin
+        wait_rsp(0, r0);
+        check(r0.err   === 1'b0, "T10 p0 beat err");
+        check(r0.rdata === expw(64'h0200 + 64'(i) * 64'd8), "T10 p0 rdata");
+        check(r0.last  === (i == 2), "T10 p0 last flag");
+      end
+      for (int i = 0; i < 2; i++) begin
+        wait_rsp(1, r1);
+        check(r1.err   === 1'b0, "T10 p1 beat err");
+        check(r1.rdata === expw(64'h0400 + 64'(i) * 64'd8), "T10 p1 rdata");
+        check(r1.last  === (i == 1), "T10 p1 last flag");
+      end
+    end
+
+    // T11: AXI write burst — stream nb beats (one req_ready accept each),
+    // one completion rsp; the beats must land as consecutive words.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic int unsigned aw0=slv.aw_n, w0=slv.w_n, b0=slv.b_n;
+      wr_burst(0, 64'h0600, 4, 64'hB000_0000); // 4 beats @0x600 -> words 0xC0..0xC3
+      check(slv.aw_n-aw0==1 && slv.w_n-w0==4 && slv.b_n-b0==1,
+            "T11 AXI burst shape (1 AW, 4 W, 1 B)");
+      for (int i = 0; i < 4; i++) begin
+        rdq(0, 64'h0600 + 64'(i) * 64'd8, r);
+        if (!(r.err === 1'b0 && r.rdata === 64'hB000_0000 + 64'(i)))
+          $display("T11 beat %0d: err=%b rdata=%h exp=%h", i, r.err, r.rdata,
+                   64'hB000_0000 + 64'(i));
+        check(r.err === 1'b0 && r.rdata === 64'hB000_0000 + 64'(i),
+              "T11 write burst data");
+      end
+    end
+
+    // T11b: two ports write bursts concurrently — the ID-less W channel
+    // serialises them, but both must complete with their own data intact.
+    begin
+      automatic apu_mp_rsp_t r;
+      wr_burst_pair(1, 64'h0800, 3, 64'hC1_0000_0000,   // p1: words 0x100..0x102
+                    3, 64'h0900, 2, 64'hC3_0000_0000);  // p3: words 0x120..0x121
+      rdq(1, 64'h0800, r); check(r.rdata===64'hC1_0000_0000, "T11b p1 w0");
+      rdq(1, 64'h0810, r); check(r.rdata===64'hC1_0000_0002, "T11b p1 w2");
+      rdq(3, 64'h0900, r); check(r.rdata===64'hC3_0000_0000, "T11b p3 w0");
+      rdq(3, 64'h0908, r); check(r.rdata===64'hC3_0000_0001, "T11b p3 w1");
+    end
+
+    // T12: record-carve read burst — N tc_sram reads return N rsp pulses
+    // with per-beat data and last=1 only on the final beat.  The burst
+    // starts at word 4095 (bank0) and crosses into bank1 at beat 1, so it
+    // exercises the per-bank rdata mux (cb_cap_bank) at the 4096-word
+    // boundary.  No AXI traffic may be produced.
+    begin
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      automatic apu_mp_rsp_t r;
+      automatic logic [63:0] d0 = 64'hC0FF_EE00_0000_0000;
+      // seed words 4095..4098 (addrs 0x17ff8..0x18010) via single writes
+      for (int i = 0; i < 4; i++)
+        wrq(0, 64'h17ff8 + 64'(i) * 64'd8, d0 + 64'(i), 8'hff);
+      issue_b(0, 1'b1, 1'b0, 4'd4, 64'h17ff8, '0, '0);
+      for (int i = 0; i < 4; i++) begin
+        wait_rsp(0, r);
+        check(r.err   === 1'b0, "T12 carve rd burst err");
+        check(r.rdata === d0 + 64'(i), "T12 carve rd burst data");
+        check(r.last  === (i == 3), "T12 carve rd burst last");
+      end
+      check(slv.ar_n == ar0 && slv.aw_n == aw0, "T12 carve burst no AXI");
+    end
+
+    // T12b: record-carve write burst — stream nb beats into tc_sram (one
+    // req_ready accept each), a single completion rsp, and the words land
+    // consecutively.  Verified by single-beat carve reads.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      wr_cburst(2, 64'h1_0100, 4, 64'hDB00_0000_0000_0000); // words @0x10100..
+      for (int i = 0; i < 4; i++) begin
+        rdq(2, 64'h1_0100 + 64'(i) * 64'd8, r);
+        check(r.err === 1'b0 &&
+              r.rdata === 64'hDB00_0000_0000_0000 + 64'(i),
+              "T12b carve wr burst data");
+      end
+      check(slv.ar_n == ar0 && slv.aw_n == aw0, "T12b carve wr burst no AXI");
+    end
+
+    // T12c: carve burst bounds — a burst whose last beat would leave the
+    // carve window is a classify fault (err), not a partial write/read.
+    // 0x1fff8 is the last record word; beats=2 would reach offset 65536.
+    begin
+      automatic apu_mp_rsp_t r;
+      issue_b(0, 1'b1, 1'b0, 4'd2, 64'h1_fff8, '0, '0);
+      wait_rsp(0, r);
+      check(r.err === 1'b1, "T12c carve read burst OOB -> err");
+      check(r.last === 1'b1, "T12c carve burst single rsp last");
+      issue_b(0, 1'b1, 1'b1, 4'd2, 64'h1_fff8, '0, '0);  // write side too
+      wait_rsp(0, r);
+      check(r.err === 1'b1, "T12c carve write burst OOB -> err");
+      check(r.last === 1'b1, "T12c carve wr burst single rsp last");
+    end
+
+    // T12d: vertex-cache carve read burst — same N-rsp contract inside the
+    // [0x20000,0x204c0) window, served from the vertex tc_sram banks.
+    begin
+      automatic int unsigned ar0 = slv.ar_n, aw0 = slv.aw_n;
+      automatic apu_mp_rsp_t r;
+      automatic logic [63:0] d0 = 64'h5EED_5EED_0000_0000;
+      for (int i = 0; i < 3; i++)
+        wrq(4, 64'h2_0020 + 64'(i) * 64'd8, d0 + 64'(i), 8'hff);
+      issue_b(4, 1'b1, 1'b0, 4'd3, 64'h2_0020, '0, '0);
+      for (int i = 0; i < 3; i++) begin
+        wait_rsp(4, r);
+        check(r.err   === 1'b0, "T12d vtx carve rd burst err");
+        check(r.rdata === d0 + 64'(i), "T12d vtx carve rd burst data");
+        check(r.last  === (i == 2), "T12d vtx carve rd burst last");
+      end
+      check(slv.ar_n == ar0 && slv.aw_n == aw0, "T12d vtx burst no AXI");
+    end
+
+    check(n_fail == 0, "all checks passed");
+    if (n_fail == 0)
+      $display("PASS tb_g6lc_apu_apmem checks=%0d", n_checks);
+    else
+      $display("FAIL tb_g6lc_apu_apmem checks=%0d fails=%0d", n_checks, n_fail);
+    $finish;
+  end
+
+  // watchdog
+  initial begin
+    #4_000_000;
+    $display("TIMEOUT checks=%0d fails=%0d", n_checks, n_fail);
+    $finish;
+  end
+endmodule
+
+
+// ---- multi-outstanding AXI4 slave --------------------------------------
+// Backs the apmem AXI master with DEPTH independent read slots and DEPTH
+// independent write slots so up to N transactions are in flight at once
+// (the apmem SlotsEn path issues one AR and one AW+W per port).  The AXI
+// id is the mp port index and is echoed on R/B so the DUT can route.
+//
+// Write AW+W are accepted atomically: arsp.aw_ready == arsp.w_ready, so
+// the pair always handshakes in the same cycle (the DUT re-drives AW/W
+// while either beat is unaccepted — splitting them would double-issue).
+// The W data is committed to memw[] at accept; the B beat is scheduled
+// WR_LAT cycles later.  Reads commit nothing; the R beat is scheduled
+// RD_LAT cycles after AR accept.  R and B beats are serialised onto the
+// shared response channels one per cycle (id-routed, order-free legal).
+//
+// ar_hold_i / wr_hold_i are bench hooks that stall AR / AW+W issue so the
+// TB can park a request in S_RD_ISS / S_WR_ISS for the flush-drop test.
+module tb_apu_axi4_slv
+  import g6lc_apu_bus_pkg::*;
+#(
+  parameter int unsigned MEMW   = 8192,
+  parameter int unsigned RD_LAT = 8,
+  parameter int unsigned WR_LAT = 4,
+  parameter int unsigned DEPTH  = 8
+) (
+  input  logic               clk_i,
+  input  logic               rst_ni,
+  input  logic               ar_hold_i,
+  input  logic               wr_hold_i,
+  input  apu_dma_axi_req_t   areq,
+  output apu_dma_axi_resp_t  arsp
+);
+
+  // 64 KiB window of 64-bit words.  The AXI-visible aperture is
+  // [0,0x10000); dom=0 guest addresses carry guest_base in the high bits
+  // and alias into the same window via addr[15:3] (their data is not
+  // checked — only err).  The record carve never reaches this slave.
+  logic [63:0] memw [MEMW];
+
+  initial begin
+    for (int i = 0; i < MEMW; i++)
+      memw[i] = {32'h9e37_0000 + 32'(i), 32'h1234_0000 + 32'(i)};
+  end
+
+  // last accepted addresses, for the dom=0 rebasing check
+  logic [63:0] last_ar_addr, last_aw_addr;
+  int unsigned ar_n = 0, r_n = 0, aw_n = 0, w_n = 0, b_n = 0;
+
+  // read slots: AR accepted -> countdown -> due -> rch -> accepted.
+  // A burst AR (ar.len>0) occupies its slot for ar.len+1 R beats; rd_beat
+  // counts the beats already returned and rd_len holds ar.len.
+  logic [DEPTH-1:0] rd_act;
+  logic [3:0]       rd_id   [DEPTH];
+  logic [12:0]      rd_idx  [DEPTH];
+  logic [7:0]       rd_len  [DEPTH];
+  logic [7:0]       rd_beat [DEPTH];
+  int               rd_tmr  [DEPTH];
+  logic             r_vld;
+  apu_dma_axi_r_chan_t rch;
+  int               r_ch;
+  logic [13:0]      s_ridx;
+
+  // write slots: AW accepted -> (single: W same cycle commits + arms B;
+  // burst: W beats stream in over later cycles) -> countdown -> bch -> acc
+  logic [DEPTH-1:0] b_act;
+  logic [DEPTH-1:0] b_wpend;   // AW reserved, W beats still arriving
+  logic [3:0]       b_id  [DEPTH];
+  int               b_tmr [DEPTH];
+  logic             b_vld;
+  apu_dma_axi_b_chan_t bch;
+  int               b_ch;
+
+  // pending-write tracker: the one AW currently receiving W beats.
+  // apmem serialises writes on the ID-less W channel, so at most one AW
+  // awaits W data at a time.  pw_* holds its base/len/id/b-slot/beat count.
+  logic             pw_act;
+  logic [12:0]      pw_widx;   // word index of beat 0
+  int               pw_len;    // aw.len (beats-1)
+  logic [3:0]       pw_id;
+  int               pw_bslot;  // reserved b-slot for the completion
+  int               pw_beat;   // beats received so far
+  int               s_widx;    // pw_widx + pw_beat scratch
+
+  int s_idx;
+
+  // deposit w.strb-enabled bytes of d into the 64-bit word at byte
+  // address a (already 8-aligned); returns the merged word.
+  function automatic logic [63:0] wr_word(input logic [63:0] a,
+                                          input logic [63:0] d,
+                                          input logic [7:0]  s);
+    logic [63:0] nw;
+    nw = memw[a[15:3]];
+    for (int by = 0; by < 8; by++)
+      if (s[by]) nw[8*by +: 8] = d[8*by +: 8];
+    return nw;
+  endfunction
+
+  // same merge but indexed directly by 64-bit word index (burst beats)
+  function automatic logic [63:0] wr_word_idx(input int unsigned idx,
+                                              input logic [63:0] d,
+                                              input logic [7:0]  s);
+    logic [63:0] nw;
+    nw = memw[idx[12:0]];
+    for (int by = 0; by < 8; by++)
+      if (s[by]) nw[8*by +: 8] = d[8*by +: 8];
+    return nw;
+  endfunction
+
+  wire rd_free = ~(&rd_act);   // at least one read slot free
+  wire b_free  = ~(&b_act);    // at least one write slot free
+
+  always_comb begin
+    arsp = '0;
+    arsp.ar_ready = rd_free && !ar_hold_i;
+    // AW is accepted when a B slot is free and no write is mid-W-stream
+    // (W has no ID, so only one AW may await data).  W accepts a beat when
+    // a burst is awaiting beats (pw_act) or an AW+W pair handshakes together
+    // (single write: aw_valid && aw_ready this cycle).
+    arsp.aw_ready = b_free && !wr_hold_i && !pw_act;
+    arsp.w_ready  = !wr_hold_i &&
+                    (pw_act || (areq.aw_valid && arsp.aw_ready));
+    arsp.r_valid  = r_vld;
+    arsp.r        = rch;
+    arsp.b_valid  = b_vld;
+    arsp.b        = bch;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      rd_act <= '0; b_act <= '0; b_wpend <= '0;
+      r_vld <= 1'b0; b_vld <= 1'b0; rch <= '0; bch <= '0;
+      r_ch <= 0; b_ch <= 0;
+      pw_act <= 1'b0; pw_widx <= '0; pw_len <= 0; pw_id <= '0;
+      pw_bslot <= 0; pw_beat <= 0;
+      ar_n <= 0; r_n <= 0; aw_n <= 0; w_n <= 0; b_n <= 0;
+      last_ar_addr <= '0; last_aw_addr <= '0;
+      for (int i = 0; i < DEPTH; i++) begin
+        rd_id[i] <= '0; rd_idx[i] <= '0; rd_tmr[i] <= 0;
+        rd_len[i] <= '0; rd_beat[i] <= '0;
+        b_id[i]  <= '0; b_tmr[i]  <= 0;
+      end
+    end else begin
+      // ---- AR accept: allocate lowest free read slot ----
+      if (areq.ar_valid && arsp.ar_ready) begin
+        if (areq.ar.burst != axi_pkg::BURST_INCR || areq.ar.len > 8'd15)
+          $fatal(1, "SLV: bad read burst len/burst");
+        s_idx = -1;
+        for (int i = 0; i < DEPTH; i++)
+          if (s_idx < 0 && !rd_act[i]) s_idx = i;
+        if (s_idx < 0) $fatal(1, "SLV: rd slots exhausted");
+        rd_act[s_idx]  <= 1'b1;
+        rd_id[s_idx]   <= areq.ar.id;
+        rd_idx[s_idx]  <= areq.ar.addr[15:3];
+        rd_len[s_idx]  <= areq.ar.len;
+        rd_beat[s_idx] <= '0;
+        rd_tmr[s_idx]  <= RD_LAT;
+        last_ar_addr   <= areq.ar.addr;
+        ar_n <= ar_n + 1;
+      end
+
+      // ---- write accept: AW arms the pending-write tracker + reserves a
+      // B slot; W beats commit bytes.  A single write presents AW+W in the
+      // same cycle (beat0 with the header); a burst AW lands alone and its
+      // beats stream on later cycles (apmem serialises W, so only one AW
+      // awaits data at a time -> the pw_* tracker is a single instance).
+      begin
+        bit aw_hs = areq.aw_valid && arsp.aw_ready;
+        bit w_hs  = areq.w_valid  && arsp.w_ready;
+        if (aw_hs) begin
+          if (pw_act) $fatal(1, "SLV: AW while write burst W pending");
+          if (areq.aw.burst != axi_pkg::BURST_INCR || areq.aw.len > 8'd15)
+            $fatal(1, "SLV: bad write burst len/burst");
+          s_idx = -1;
+          for (int i = 0; i < DEPTH; i++)
+            if (s_idx < 0 && !b_act[i]) s_idx = i;
+          if (s_idx < 0) $fatal(1, "SLV: b slots exhausted");
+          b_act[s_idx] <= 1'b1;
+          b_wpend[s_idx]<= 1'b1;               // B held until W completes
+          b_id[s_idx]  <= areq.aw.id;
+          b_tmr[s_idx]<= 0;                  // armed when last W beat lands
+          last_aw_addr  <= areq.aw.addr;
+          aw_n <= aw_n + 1;
+          pw_act   <= 1'b1;
+          pw_widx  <= areq.aw.addr[15:3];
+          pw_len   <= areq.aw.len;
+          pw_id    <= areq.aw.id;
+          pw_bslot <= s_idx;
+          pw_beat  <= 0;
+        end
+        if (w_hs) begin
+          if (aw_hs) begin
+            // beat0 riding with the AW: a single-beat write completes now
+            if (areq.aw.len != 8'd0)
+              $fatal(1, "SLV: burst AW+W presented same cycle");
+            memw[areq.aw.addr[15:3]] <=
+                wr_word(areq.aw.addr, areq.w.data, areq.w.strb);
+            w_n <= w_n + 1;
+            b_tmr[s_idx]    <= WR_LAT;
+            b_wpend[s_idx]  <= 1'b0;
+            pw_act <= 1'b0;                  // overrides the arm above
+          end else if (pw_act) begin
+            // burst W beat: commit at base+beat, arm B on the last one
+            s_widx = pw_widx + pw_beat;
+            memw[s_widx[12:0]] <=
+                wr_word_idx(s_widx, areq.w.data, areq.w.strb);
+            w_n <= w_n + 1;
+            if (pw_beat == pw_len) begin
+              b_tmr[pw_bslot]   <= WR_LAT;
+              b_wpend[pw_bslot] <= 1'b0;
+              pw_act <= 1'b0;
+            end
+            pw_beat <= pw_beat + 1;
+          end else begin
+            $fatal(1, "SLV: W beat with no pending write");
+          end
+        end
+      end
+
+      // ---- latency countdowns ----
+      for (int i = 0; i < DEPTH; i++) begin
+        if (rd_act[i] && rd_tmr[i] > 0) rd_tmr[i] <= rd_tmr[i] - 1;
+        if (b_act[i]  && b_tmr[i]  > 0) b_tmr[i]  <= b_tmr[i]  - 1;
+      end
+
+      // ---- load next due R beat (lowest slot index) ----
+      if (!r_vld) begin
+        s_idx = -1;
+        for (int i = 0; i < DEPTH; i++)
+          if (s_idx < 0 && rd_act[i] && rd_tmr[i] == 0) s_idx = i;
+        if (s_idx >= 0) begin
+          r_vld <= 1'b1;
+          r_ch  <= s_idx;
+          rch   <= '0;
+          s_ridx       = rd_idx[s_idx] + rd_beat[s_idx];
+          rch.id       <= rd_id[s_idx];
+          rch.data     <= memw[s_ridx[12:0]];
+          rch.resp     <= axi_pkg::RESP_OKAY;
+          rch.last     <= (rd_beat[s_idx] == rd_len[s_idx]);
+          rch.user     <= '0;
+        end
+      end
+      // ---- R beat accepted by the master ----
+      if (r_vld && areq.r_ready) begin
+        r_vld <= 1'b0;
+        if (rd_beat[r_ch] == rd_len[r_ch])
+          rd_act[r_ch] <= 1'b0;          // burst complete
+        else begin
+          rd_beat[r_ch] <= rd_beat[r_ch] + 1;
+          rd_tmr[r_ch]  <= RD_LAT;       // inter-beat latency
+        end
+        r_n <= r_n + 1;
+      end
+
+      // ---- load next due B beat (skip slots still awaiting W beats) ----
+      if (!b_vld) begin
+        s_idx = -1;
+        for (int i = 0; i < DEPTH; i++)
+          if (s_idx < 0 && b_act[i] && !b_wpend[i] && b_tmr[i] == 0) s_idx = i;
+        if (s_idx >= 0) begin
+          b_vld <= 1'b1;
+          b_ch  <= s_idx;
+          bch   <= '0;
+          bch.id    <= b_id[s_idx];
+          bch.resp  <= axi_pkg::RESP_OKAY;
+          bch.user  <= '0;
+        end
+      end
+      // ---- B beat accepted by the master ----
+      if (b_vld && areq.b_ready) begin
+        b_vld      <= 1'b0;
+        b_act[b_ch] <= 1'b0;
+        b_n <= b_n + 1;
+      end
+    end
+  end
+endmodule

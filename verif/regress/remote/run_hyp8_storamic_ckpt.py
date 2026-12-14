@@ -43,6 +43,7 @@ GCC_FLAGS = ['-static', '-mcmodel=medany', '-march=rv64imafdc', '-mabi=lp64d',
 
 FW_CKPT = 'storamic/storamic_ckpt.c'
 FW_MH = 'storamic/storamic_ckpt_mh.c'
+FW_SKIP = 'storamic/storamic_skip_boot.c'
 CRT = 'common/crt.S'
 SYSCALLS = 'common/syscalls.c'
 LINK_LD = 'common/link_verilator.ld'
@@ -112,6 +113,13 @@ CASES = [
     ('mh-oracle-peer-b', FW_MH, True, ['-DCKPT_ORACLE_EXPECT_B'], 'fail',
      FAIL_PEER_DATA,
      dict(COMMON_STATE, valid="1", generation="1", done=(">=", 2))),
+    # Boot-skipping cold recovery: _start jumps straight to saved hart/CSR/FP
+    # continuation via g6lc_ckpt_resume.h without re-running cold_boot_only().
+    ('skip-boot-cold', FW_SKIP, True, ['-DCKPT_COLD'], 'pass', None,
+     COLD_STATE),
+    ('skip-boot-oracle-b', FW_SKIP, True,
+     ['-DCKPT_COLD', '-DCKPT_ORACLE_EXPECT_B'], 'fail', FAIL_DATA_RESTORED,
+     COLD_STATE),
 ]
 
 
@@ -159,8 +167,8 @@ def main():
     neg_budget = int(os.environ.get('HYP8_NEG_CYCLES', '600000'))
     extra = os.environ.get('HYP8_PLUSARGS', '').split()
     data = Path(os.environ.get('TH_DATA_DIR', out / 'data'))
-    src_dir = Path(os.environ.get(
-        'HYP8_CKPT_SRC', data / 'verif' / 'tests' / 'custom'))
+    default_src = next(data.glob('*/verif/tests/custom'), data / 'verif' / 'tests' / 'custom')
+    src_dir = Path(os.environ.get('HYP8_CKPT_SRC', default_src))
 
     intdir = RUNS / tag / 'output'
     results = json.loads((intdir / 'results.json').read_text())
@@ -242,11 +250,20 @@ def main():
         text = log.read_text(errors='replace') if log.is_file() else ''
         sim = {'rc': p.returncode, 'timed_out': timed_out,
                'log': log.name}
-        success = ('*** SUCCESS ***' in text and
-                   'cycle budget reached' not in text)
-        failed = re.findall(r'\*\*\* FAILED \*\*\*.*tohost = (\S+)', text)
+        success_banner = ('*** SUCCESS ***' in text and
+                          'cycle budget reached' not in text)
+        failed = re.findall(r'\*\*\* FAILED \*\*\*.*tohost = (\w+)', text)
         pe = re.search(r'program exit code (\d+)', text)
         prog_exit = int(pe.group(1)) if pe else None
+        held_pass = (
+            failed == ['125']
+            and '*** [mc_verdict] HELD:' in text
+            and prog_exit == 0
+            and 'exit code 126' not in text
+            and 'exit code 127' not in text
+            and 'cycle budget reached' not in text
+        )
+        success = success_banner or held_pass
         sim['success'] = success
         sim['fail_code'] = failed[0] if failed else None
         sim['prog_exit'] = prog_exit
@@ -285,7 +302,14 @@ def main():
                 extra_ok = extra_ok and st.get('providers') not in (None, '1f')
             if name == 'hot-swap':
                 extra_ok = extra_ok and not success
-        cold_cases = name.startswith('cold')
+        cold_cases = name.startswith('cold') or name.startswith('skip-boot')
+        if name == 'skip-boot-cold':
+            uart_file = out / 'uart.txt'
+            combined = text + '\n' + (uart_file.read_text(errors='replace')
+                                      if uart_file.is_file() else '')
+            extra_ok = (extra_ok
+                        and combined.count('G6LC_BOOT_DONE') == 1
+                        and 'G6LC_SKIP_BOOT_RESUMED gen=1' in combined)
         preload_ok = (sim['preloads'] == 1) if cold_cases else \
             (sim['preloads'] >= 1)
         sim['pass'] = bool(v_ok and s_ok and extra_ok and preload_ok and

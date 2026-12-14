@@ -8,7 +8,7 @@ module g6lc_storamic_attach #(
   // && NativeBound the packed platform structs are driven and the endpoint
   // serves slave+ctrl; the legacy g6lc_storamic_top path is not instantiated.
   parameter bit NativeBound = 1'b0,
-  parameter int unsigned CkptRawFlashBytes = 4096,
+  parameter longint unsigned CkptRawFlashBytes = 64'd4096,
   parameter int unsigned CkptRspCycles = 0,
   parameter int unsigned CkptTimeoutCycles = 0,
   parameter bit CkptBootRecovery = 1'b1,

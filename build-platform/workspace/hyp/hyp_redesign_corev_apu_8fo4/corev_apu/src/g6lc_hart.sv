@@ -630,7 +630,8 @@ module g6lc_hart import g6lc_core_pkg::*; #(
   // to its request address offline. Sim-only; translate_off fenced.
   //pragma translate_off
   int axip_fd;
-  initial axip_fd = $fopen("axiprobe_rvfi.txt", "w");
+  initial axip_fd = $fopen((hart_id_i == '0) ? "axiprobe_rvfi.txt"
+                                             : $sformatf("axiprobe_hart_%02d.txt", hart_id_i), "w");
   always_ff @(posedge clk_uncore_i) begin : axiprobe_dump
     if (rst_ni) begin
       if (noc_req_o.ar_valid && noc_resp_i.ar_ready) begin

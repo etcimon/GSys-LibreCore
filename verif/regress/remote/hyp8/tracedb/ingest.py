@@ -276,16 +276,23 @@ def parse_log(run):
             return
         cyc, lines = hang
         d = {}
+        slot_harts = {}
         for ln in lines:
             for part in ln.split(' | '):
                 mk = RE_KV.search(part)
                 label = (part[:mk.start()].strip() if mk else part.strip()) or 'top'
-                d.setdefault(label, {}).update(dict(RE_KV.findall(part)))
+                fields = dict(RE_KV.findall(part))
+                if label == 'SBX' and 'slot' in fields and 'hart' in fields:
+                    slot_harts[fields['slot']] = fields['hart']
+                d.setdefault(label, {}).update(fields)
         head = d.get('SB head', {})
+        # hd_print emits one SBX per issued slot, not necessarily head first.
+        hart = head.get('hart', slot_harts.get(head.get('slot')))
         lu = d.get('LU req:', {})
         # Parse the header line directly: later `| k=v` fragments (e.g. FE: | iq_rdy=0 halt=0)
         # also have an empty label and would otherwise clobber d['top']['halt'].
         top = dict(RE_KV.findall(lines[0]))
+        d['top'].update(top)
         run.set_cyc(cyc)
         # fu 6 / op 27 is WFI at the commit head; halt=1 & sb_empty=1 is a
         # clock-held or parked secondary core -- neither is a real hang.
@@ -295,7 +302,7 @@ def parse_log(run):
               'idle.halted' if idle_halt else
               f"hang.fu{head.get('fu', '?')}.op{head.get('op', '?')}")
         run.ev('hang', et,
-               core=core_of(lines[0]), hart=int(head['hart']) if 'hart' in head else None,
+               core=core_of(lines[0]), hart=int(hart) if hart and hart.isdecimal() else None,
                pc=hx(head['pc']) if 'pc' in head else None,
                addr=hx(lu['vaddr']) if 'vaddr' in lu else None,
                aux=f"since_ack={top.get('since_ack')} lsu_ready={top.get('lsu_ready')} "
@@ -679,29 +686,37 @@ def analyze_run_events(db, run_id):
     rows = db.execute(
         'SELECT id,seq,cycle,class,etype,core,hart,pc,aux,raw FROM event WHERE run_id=? ORDER BY cycle,seq',
         (run_id,)).fetchall()
-    verdict_row = db.execute('SELECT verdict, cores FROM run WHERE id=?', (run_id,)).fetchone()
-    verdict = verdict_row[0] if verdict_row else None
-    cores = verdict_row[1] if verdict_row else None
+    verdict, cores, harts = db.execute(
+        'SELECT verdict, cores, harts FROM run WHERE id=?', (run_id,)).fetchone() or (None, None, None)
     db.execute('DELETE FROM event_analysis WHERE run_id=?', (run_id,))
 
-    # Build per-cycle max retirement per hart from periodic census rows. Using
-    # periodic rows only (which fire at aligned cycle boundaries) and taking
-    # MAX(ret) per cycle avoids comparing secondary-core final rows (offset by
-    # boot-hold cycles) against core-0 final rows, while proving whether the
-    # active hart retired strictly more instructions after a commit gap.
+    # Hart numbers and cycles are core-local. A sibling's progress cannot
+    # resolve this head's gap. Never mix final samples with periodic ones.
     census_by_hart = {}
-    for cyc, hart, mret in db.execute(
-        "SELECT cycle, hart, MAX(ret) FROM census WHERE run_id=? AND kind='periodic' "
-        "AND ret IS NOT NULL GROUP BY hart, cycle ORDER BY cycle",
+    for kind, cyc, hart, mret in db.execute(
+        "SELECT kind, cycle, hart, MAX(ret) FROM census WHERE run_id=? "
+        "AND (kind='periodic' OR kind GLOB 'periodic.core[0-9]*') "
+        "AND ret IS NOT NULL GROUP BY kind, hart, cycle ORDER BY cycle",
         (run_id,)):
-        census_by_hart.setdefault(hart, []).append((cyc, mret))
+        if kind == 'periodic':
+            if cores not in (None, 1):
+                continue
+            core = 0
+        else:
+            suffix = kind.removeprefix('periodic.core')
+            if not suffix.isdecimal():
+                continue
+            core = int(suffix)
+        census_by_hart.setdefault((core, hart), []).append((cyc, mret))
 
     def retired_after(core, hart, last_cyc):
-        pts = census_by_hart.get(hart if hart is not None else 0)
-        if not pts and (cores in (None, 1)):
-            pts = census_by_hart.get(0) or census_by_hart.get(None)
-        if not pts:
+        if (core is None and cores not in (None, 1)) or (hart is None and harts not in (None, 1)):
             return False
+        matches = [pts for (c, h), pts in census_by_hart.items()
+                   if (core is None or c == core) and (hart is None or h == hart)]
+        if len(matches) != 1:
+            return False
+        pts = matches[0]
         after = [(c, r) for c, r in pts if c > last_cyc]
         if len(after) < 2:
             return False
@@ -909,14 +924,16 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
             run.verdict = 'no-shell'
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
     db.executemany('INSERT INTO uart VALUES(?,?,?,?,?)', [(rid,) + u for u in run.uart])
-    analyze_run_events(db, rid)
     files = rvfi_files(out_dir, test)
     harts = sorted({h for (_, h) in run.threads if h is not None}) or [0]
     for (core, hart), t in sorted(run.threads.items(), key=lambda kv: str(kv[0])):
         db.execute('INSERT INTO thread VALUES(?,?,?,?,?,?,?,?)',
                    (rid, core, hart, t.get('retired'), t.get('ipc'), t.get('last_cycle'),
                     t.get('max_gap'), t.get('wfi')))
-    db.execute('UPDATE run SET cores=?, harts=? WHERE id=?', (max(1, len(files)), len(harts), rid))
+    observed_cores = {c for c, _ in run.threads if c is not None}
+    db.execute('UPDATE run SET cores=?, harts=? WHERE id=?',
+               (len(observed_cores) or max(1, len(files)), len(harts), rid))
+    analyze_run_events(db, rid)
     # RVFI context around the anchors
     n_rv = 0
     if files and args.window:

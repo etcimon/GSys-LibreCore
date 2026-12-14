@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
+# Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 # virtio-gpu control-queue processor (g6lc_apu_vgctl) — directed unit
 # test over the real ObjTab; VGCTL_SYNTH=1 adds the yosys Enable=0/1
 # screens.
 set -euo pipefail
+case "${VGCTL_SCANOUTS:=0}" in
+  0|1) ;;
+  *) echo "VGCTL_SCANOUTS must be 0 or 1" >&2; exit 2 ;;
+esac
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 export CVA6_REPO_DIR="$ROOT"
 OUT="${APU_VGCTL_OUT:-/tmp/g6lc-apu-vgctl}"
@@ -39,6 +44,7 @@ if ! "$VERILATOR" --binary --timing --assert -Wall \
   "$ROOT/verif/tb/apu/tb_apu_mp_mem.sv" \
   "$ROOT/verif/tb/apu/tb_g6lc_apu_vgctl.sv" \
   --top-module tb_g6lc_apu_vgctl \
+  -GNumScanouts="$VGCTL_SCANOUTS" \
   -Mdir "$OUT/sim" -o tb_g6lc_apu_vgctl \
   > "$OUT/build.log" 2>&1; then
   echo "VERILATOR BUILD FAILED"

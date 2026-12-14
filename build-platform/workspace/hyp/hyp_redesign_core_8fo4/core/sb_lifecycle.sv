@@ -70,6 +70,9 @@ module sb_lifecycle
     // Commit acknowledge - COMMIT_STAGE (registered, one cycle after the
     // presented bundle's decision)
     input  logic              [G6LCCfg.NrCommitPorts-1:0] commit_ack_i,
+    //pragma translate_off
+    input  logic              [G6LCCfg.NrCommitPorts-1:0] trace_commit_drop_i,
+    //pragma translate_on
     // Presented commit slots (from sb_commit_bundle)
     input  logic              [G6LCCfg.NrCommitPorts-1:0][G6LCCfg.TRANS_ID_BITS-1:0] commit_sel_slot_i,
 
@@ -812,10 +815,9 @@ module sb_lifecycle
   function automatic logic [G6LCCfg.VLEN-1:0] sbe_pc(input int p);
     return mem_q[commit_sel_slot_i[p]].sbe.pc;
   endfunction
-  logic [G6LCCfg.NrCommitPorts-1:0] commit_instr_c;
-  always_comb
-    for (int p = 0; p < G6LCCfg.NrCommitPorts; p++)
-      commit_instr_c[p] = mem_q[commit_sel_slot_i[p]].cancelled;
+  // Upper ports can drop a same-cycle mispredict victim before its sticky
+  // cancelled bit is set. Match the commit bundle used by stall-census.
+  wire [G6LCCfg.NrCommitPorts-1:0] trace_retire = commit_ack_i & ~trace_commit_drop_i;
   initial begin
     smt_progress_enabled = $test$plusargs("smt_progress");
     if ($value$plusargs("smt_cyc_progress=%d", smt_cycprog_interval))
@@ -835,7 +837,7 @@ module sb_lifecycle
       smt_cycprog_cycle = 0;
     end else if (smt_progress_enabled || smt_cycprog_enabled) begin
       for (int p = 0; p < G6LCCfg.NrCommitPorts; p++)
-        if (commit_ack_i[p] && !commit_instr_c[p]) begin
+        if (trace_retire[p]) begin
           smt_retired_count[sbe_hart(p)] = smt_retired_count[sbe_hart(p)] + 1'b1;
           smt_last_retired_pc[sbe_hart(p)] = sbe_pc(p);
         end
@@ -1004,10 +1006,9 @@ module sb_lifecycle
         // First same-hart commit of a post-resolution entry = recovered.
         found = 1'b0;
         for (int unsigned p = 0; p < G6LCCfg.NrCommitPorts; p++) begin
-          if (!found && commit_ack_i[p] &&
+          if (!found && trace_retire[p] &&
               int'(mem_q[commit_sel_slot_i[p]].sbe.hart_id) == misp_hart_q &&
-              slot_epoch_q[commit_sel_slot_i[p]] == misp_epoch_q &&
-              !mem_q[commit_sel_slot_i[p]].cancelled) begin
+              slot_epoch_q[commit_sel_slot_i[p]] == misp_epoch_q) begin
             found = 1'b1;
             misp_pend_q    = 1'b0;
             misp_resolved++;

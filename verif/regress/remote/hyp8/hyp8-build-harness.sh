@@ -60,6 +60,13 @@
 #
 # Long builds (the 8-hart g6lc64_hyp8_mc model verilates for hours and emits
 # ~13 GB of C++): the work of a completed stage is never redone.
+#   HYP8_BUILD_SNAPSHOT=0|1       process-independent model save/restore + mock
+#                                 UART RX; default 1 on MC targets (FLIST_MC),
+#                                 0 elsewhere. =0 is the explicit opt-out.
+#   HYP8_BUILD_RENAME_CARRY=0|1   split_var the g6lc_rename_read lane carry
+#                                 before DFG scheduling; default 1 on MC
+#                                 targets (mc-carry A/B: ~25% fewer host
+#                                 instructions, RVFI-identical). =0 opts out.
 #   HYP8_BUILD_RESUME=1           reuse a completed verilation in the model
 #                                 directory (Vg6lc_testharness.mk and
 #                                 __verFiles.dat present) instead of redoing it
@@ -214,6 +221,17 @@ if [[ "${HYP8_STORAMIC_CKPT:-0}" == "1" ]]; then
     TARGET_VLT_DEFS="$TARGET_VLT_DEFS -DG6LC_STORAMIC_CKPT_WORDS=$HYP8_STORAMIC_CKPT_WORDS"
   fi
   TARGET_CFLAGS="$TARGET_CFLAGS -DG6LC_STORAMIC_CKPT_TB"
+  if [[ "${HYP8_STORAMIC_MEDIA:-0}" == 1 ]]; then
+    if [[ "${HYP8_STORAMIC_MODEL:-1}" == 0 || "${HYP8_STORAMIC_CKPT_NO_BOOT_CLEAR:-0}" == 1 ]]; then
+      echo "Storamic media requires the native model and boot clear" >&2
+      exit 2
+    fi
+    TARGET_VLT_DEFS="$TARGET_VLT_DEFS -DG6LC_STORAMIC_MEDIA +incdir+$ROOT/verif/regress/remote/hyp8"
+    TARGET_CFLAGS="$TARGET_CFLAGS -DG6LC_STORAMIC_MEDIA"
+  fi
+elif [[ "${HYP8_STORAMIC_MEDIA:-0}" == 1 ]]; then
+  echo "HYP8_STORAMIC_MEDIA requires HYP8_STORAMIC_CKPT=1" >&2
+  exit 2
 fi
 JOBS="${SOFT_LADDER_BUILD_JOBS:-$( (command -v nproc >/dev/null && nproc) || echo 8)}"
 if [[ "$JOBS" == "$(nproc)" ]] || [[ "$JOBS" == "\$(nproc)" ]]; then
@@ -270,11 +288,29 @@ OBJCACHE="${SOFT_LADDER_BUILD_OBJCACHE:-}"
 BUILD_LDFLAGS="${SOFT_LADDER_BUILD_LDFLAGS:-}"
 BUILD_CXXFLAGS="${SOFT_LADDER_BUILD_CXXFLAGS:-}"
 BUILD_VLT_ARGS="${SOFT_LADDER_BUILD_VLT_ARGS:-}"
+# Snapshot support is the default on MC targets so every MC model (including
+# Storamic checkpoint/media models) can be saved/resumed through
+# hyp8_snapshot.py; HYP8_BUILD_SNAPSHOT=0 opts out. The post_restore hook in
+# hyp8_tb.cpp resynchronizes ckpt_boot_ready_q and ckpt_preload_count from the
+# restored model so a resumed live snapshot never re-runs initial ELF preload.
+SNAPSHOT_DEFAULT=0
+[[ -n "${FLIST_MC:-}" ]] && SNAPSHOT_DEFAULT=1
+SNAPSHOT="${HYP8_BUILD_SNAPSHOT:-$SNAPSHOT_DEFAULT}"
+case "$SNAPSHOT" in
+  0|1) ;;
+  *) log "bad HYP8_BUILD_SNAPSHOT=$SNAPSHOT (want 0|1)"; exit 2 ;;
+esac
+if [[ "$SNAPSHOT" == 1 ]]; then
+  TARGET_VLT_DEFS="$TARGET_VLT_DEFS --savable -DG6LC_SIM_SNAPSHOT"
+  TARGET_CFLAGS="$TARGET_CFLAGS -DG6LC_SIM_SNAPSHOT"
+fi
 
-# Sentinel observation is opt-in. It is carried in its own argv slot (never in
-# BUILD_VLT_ARGS) so it does not count as an "extra Verilator argument" for the
-# auto tuning-eligibility rule below.
-SENTINEL="${HYP8_BUILD_SENTINEL:-0}"
+# Sentinel observation feeds the lua policy's evidence-gated flags and the
+# post-build dataflow analysis; it is the MC default (~1.3 GB of DFG JSON per
+# model dir — HYP8_BUILD_SENTINEL=0 opts out). It is carried in its own argv
+# slot (never in BUILD_VLT_ARGS) so it does not count as an "extra Verilator
+# argument" for the auto tuning-eligibility rule below.
+SENTINEL="${HYP8_BUILD_SENTINEL:-$([[ -n "${FLIST_MC:-}" ]] && echo 1 || echo 0)}"
 case "$SENTINEL" in
   0|1) ;;
   *) log "bad HYP8_BUILD_SENTINEL=$SENTINEL (want 0|1)"; exit 2 ;;
@@ -406,6 +442,32 @@ else
   log "split-loops .vlt: off"
 fi
 
+# Rename carry split: validated MC default. The mc-carry-sGqwaI8V/pgo-oz0cvzRL
+# A/B campaign (identical lua+sentinel PGO builds, i64 workload, RVFI-identical
+# on every run) measured ~25% fewer retired host instructions and ~35% lower
+# wall time with active triggers 11173 -> 981. It separates the earlier-lane
+# reservation data carry in g6lc_rename_read before DFG scheduling so the
+# apparent combinational loop resolves as forward-only lane dependencies.
+# HYP8_BUILD_RENAME_CARRY=0 opts out.
+RENAME_CARRY="${HYP8_BUILD_RENAME_CARRY:-$([[ -n "${FLIST_MC:-}" ]] && echo 1 || echo 0)}"
+case "$RENAME_CARRY" in
+  0|1) ;;
+  *) log "bad HYP8_BUILD_RENAME_CARRY=$RENAME_CARRY (want 0|1)"; exit 2 ;;
+esac
+if [[ "$RENAME_CARRY" == "1" ]]; then
+  RENAME_CARRY_SRC="$ROOT/verif/regress/remote/hyp8/policies/hyp8_mc_rename_carry.vlt"
+  if [[ ! -f "$RENAME_CARRY_SRC" ]]; then
+    log "warn: $RENAME_CARRY_SRC missing; rename-carry split skipped"
+  else
+    RENAME_CARRY_VLT="$VERLIB_DIR/verilator-mc-rename-carry.vlt"
+    cp "$RENAME_CARRY_SRC" "$RENAME_CARRY_VLT"
+    SPLIT_ARGS+=("$RENAME_CARRY_VLT")
+    log "rename-carry split_var: on -> $RENAME_CARRY_VLT"
+  fi
+else
+  log "rename-carry split_var: off"
+fi
+
 # Resolve the native profile before selecting ISA or starting expensive stages.
 TUNING="${HYP8_BUILD_TUNING:-auto}"
 TUNED_DIR="$VERLIB_DIR/hyp8-packed-tiled"
@@ -425,6 +487,19 @@ find_lua_bin() {
   done
   return 1
 }
+# MC default: the optimized sentinel-tuned build — the lua policy plus the
+# DFG observer that feeds its evidence-gated flags. Any explicit
+# HYP8_BUILD_TUNING / HYP8_BUILD_TUNING_PLUGIN wins; on a host without Lua the
+# auto packed-tiled path remains the fallback. Scope matches the policy's
+# declared targets (g6lc64_hyp8_mc, g6lc64_hyp8_mc_sleep); the arb1/grpslow
+# experiment targets keep their own explicit configuration.
+if [[ ( "$TARGET" == g6lc64_hyp8_mc || "$TARGET" == g6lc64_hyp8_mc_sleep ) &&
+      -z "${HYP8_BUILD_TUNING:-}" && -z "${HYP8_BUILD_TUNING_PLUGIN:-}" ]] &&
+   find_lua_bin >/dev/null 2>&1; then
+  TUNING=lua
+  HYP8_BUILD_TUNING=lua
+  HYP8_BUILD_TUNING_PLUGIN=hyp8_mc_sentinel.lua
+fi
 if [[ -n "${HYP8_BUILD_TUNING_PLUGIN:-}" ]]; then
   [[ "$TUNING" == auto || "$TUNING" == lua ]] ||
     { log "explicit Lua plugin conflicts with HYP8_BUILD_TUNING=$TUNING"; exit 2; }
@@ -573,6 +648,12 @@ fi
 VER_DONE=0
 if [[ "$RESUME" == "1" && -f "$VERLIB_DIR/Vg6lc_testharness.mk" && -f "$VERLIB_DIR/Vg6lc_testharness__verFiles.dat" ]]; then
   VER_DONE=1
+  snapshot=0
+  grep -Fq -- '-DG6LC_SIM_SNAPSHOT' "$VERLIB_DIR/Vg6lc_testharness.mk" && snapshot=1
+  [[ "$snapshot" == "$SNAPSHOT" ]] || { log "resume: snapshot mode mismatch"; exit 2; }
+  media=0
+  grep -Fq -- '-DG6LC_STORAMIC_MEDIA' "$VERLIB_DIR/Vg6lc_testharness.mk" && media=1
+  [[ "$media" == "${HYP8_STORAMIC_MEDIA:-0}" ]] || { log "resume: media mode mismatch"; exit 2; }
 fi
 if [[ "$PGO_STAGE" == "use" && "$VER_DONE" != "1" ]]; then
   log "HYP8_BUILD_PGO_STAGE=use needs HYP8_BUILD_RESUME=1 and a verilated model in $VERLIB_DIR"; exit 2
@@ -665,6 +746,19 @@ if [[ "$SPLIT_VLT_ON" == "1" ]]; then
   log "SPLITVAR refusals: $(grep -c '%Warning-SPLITVAR' "$BUILD_LOG" || true)"
 fi
 
+if [[ "$SNAPSHOT" == 1 ]]; then
+  # Prebuilt verilator binaries can emit mismatched __Vserialize/__Vdeserialize
+  # checkvals on very large modules (lazy stmtsp growth between the two
+  # emissions), which makes every restore fail "different model". Normalize the
+  # deserialize constants to the serialize values; tools/verilator
+  # V3EmitCImp.cpp carries the permanent fix for rebuilt compilers. Runs on
+  # every path that leaves generated sources behind, including verilate-only
+  # and PGO stage-1 exits whose objects are compiled by a later resume.
+  if ! python3 "$ROOT/verif/regress/remote/hyp8/fix_savable_checkvals.py" "$VERLIB_DIR" >>"$BUILD_LOG" 2>&1; then
+    log "warn: savable checkval normalization failed; snapshot restore may fail"
+  fi
+fi
+
 if [[ "${HYP8_BUILD_VERILATE_ONLY:-0}" == "1" ]]; then
   log "VERILATE OK (verilate-only): $VERLIB_DIR"
   exit 0
@@ -717,7 +811,7 @@ if [[ $rc -ne 0 || ! -x "$VERLIB_DIR/Variane_testharness" ]]; then
   exit 1
 fi
 
-printf 'native_tuning=%s\nclock_skip=%s\nsentinel=%s\nverilator: %s\n' "$TUNING" "$CLOCK_SKIP_EFFECTIVE" "$SENTINEL" "$("$VERILATOR" --version)" >>"$BUILD_LOG"
+printf 'native_tuning=%s\nclock_skip=%s\nsentinel=%s\nsnapshot=%s\nverilator: %s\n' "$TUNING" "$CLOCK_SKIP_EFFECTIVE" "$SENTINEL" "$SNAPSHOT" "$("$VERILATOR" --version)" >>"$BUILD_LOG"
 
 if [[ "$PGO" == "1" && "$PGO_STAGE" == "instrumented" ]]; then
   log "BUILD OK (PGO stage 1 of 2): $VERLIB_DIR/Variane_testharness is the instrumented model; runs on it train the profile in $PGO_DIR"

@@ -151,6 +151,31 @@ module g6lc_storamic_virtio_ring #(
   logic rsp_beat;
   assign rsp_beat = out_q && dma_rvalid_i;
 
+  // H-PT4 precomputes + H-PT1 isolated 776-bit segment array (written only in SDescB).
+  wire [15:0] rdata_f16        = field16(dma_rdata_i, shift_q);
+  wire [63:0] desc_head_addr_w = queue_desc_i + {44'h0, rdata_f16, 4'h0};
+  wire [63:0] desc_next_addr_w = queue_desc_i + {44'h0, d_next, 4'h0};
+  wire        sdescb_bad_w     = dma_err_i || (d_flags & FIndirect) != 0 || d_len == 0 ||
+                                 ((d_flags & FWrite) == 0 && seen_write_q) ||
+                                 int'(nseg_q) >= int'(MaxSegs) ||
+                                 !in_window(daddr_q, {33'h0, d_len}, dma_base_i, win_end);
+  wire        seg_push_ev      = !reset_pending_i && (reset_epoch_i == epoch_q) &&
+                                 (state_q == SDescB) && rsp_beat && !sdescb_bad_w;
+
+  for (genvar si = 0; si < MaxSegs; si++) begin : gen_seg_row
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        seg_addr_q[si] <= '0;
+        seg_len_q[si]  <= '0;
+        seg_wr_q[si]   <= 1'b0;
+      end else if (seg_push_ev && (nseg_q == SegW'(si))) begin
+        seg_addr_q[si] <= daddr_q;
+        seg_len_q[si]  <= d_len;
+        seg_wr_q[si]   <= (d_flags & FWrite) != 0;
+      end
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= SIdle;
@@ -159,7 +184,7 @@ module g6lc_storamic_virtio_ring #(
       notify_pend_q <= 1'b0; epoch_q <= '0;
       last_avail_q <= '0; used_idx_q <= '0; head_q <= '0; desc_i_q <= '0;
       count_q <= '0; daddr_q <= '0; nseg_q <= '0; seen_write_q <= 1'b0;
-      seg_addr_q <= '0; seg_len_q <= '0; seg_wr_q <= '0; wlen_q <= '0;
+      wlen_q <= '0;
       used_event_q <= 1'b0; fault_q <= 1'b0;
     end else begin
       used_event_q <= 1'b0;
@@ -215,16 +240,15 @@ module g6lc_storamic_virtio_ring #(
             end
           end
           SHead: if (rsp_beat) begin
-            if (dma_err_i || field16(dma_rdata_i, shift_q) >= queue_num_i ||
-                !in_window(queue_desc_i + {44'h0, field16(dma_rdata_i, shift_q), 4'h0},
-                           65'd16, dma_base_i, win_end)) begin
+            if (dma_err_i || rdata_f16 >= queue_num_i ||
+                !in_window(desc_head_addr_w, 65'd16, dma_base_i, win_end)) begin
               fault_q <= 1'b1; state_q <= SDead;
             end else begin
-              head_q <= field16(dma_rdata_i, shift_q);
-              desc_i_q <= field16(dma_rdata_i, shift_q);
+              head_q <= rdata_f16;
+              desc_i_q <= rdata_f16;
               count_q <= 16'd1; nseg_q <= '0; seen_write_q <= 1'b0;
               pend_q <= 1'b1;
-              addr_q <= queue_desc_i + {44'h0, field16(dma_rdata_i, shift_q), 4'h0};
+              addr_q <= desc_head_addr_w;
               state_q <= SDescA;
             end
           end
@@ -238,26 +262,19 @@ module g6lc_storamic_virtio_ring #(
             end
           end
           SDescB: if (rsp_beat) begin
-            if (dma_err_i || (d_flags & FIndirect) != 0 || d_len == 0 ||
-                ((d_flags & FWrite) == 0 && seen_write_q) ||
-                int'(nseg_q) >= int'(MaxSegs) ||
-                !in_window(daddr_q, {33'h0, d_len}, dma_base_i, win_end)) begin
+            if (sdescb_bad_w) begin
               fault_q <= 1'b1; state_q <= SDead;
             end else begin
-              seg_addr_q[nseg_q] <= daddr_q;
-              seg_len_q[nseg_q] <= d_len;
-              seg_wr_q[nseg_q] <= (d_flags & FWrite) != 0;
               nseg_q <= nseg_q + 1'b1;
               if ((d_flags & FWrite) != 0) seen_write_q <= 1'b1;
               if ((d_flags & FNext) == 0) begin
                 state_q <= SHandoff;
               end else if (d_next >= queue_num_i || count_q >= queue_num_i ||
-                           !in_window(queue_desc_i + {44'h0, d_next, 4'h0}, 65'd16,
-                                      dma_base_i, win_end)) begin
+                           !in_window(desc_next_addr_w, 65'd16, dma_base_i, win_end)) begin
                 fault_q <= 1'b1; state_q <= SDead;
               end else begin
                 desc_i_q <= d_next; count_q <= count_q + 16'd1;
-                pend_q <= 1'b1; addr_q <= queue_desc_i + {44'h0, d_next, 4'h0};
+                pend_q <= 1'b1; addr_q <= desc_next_addr_w;
                 state_q <= SDescA;
               end
             end

@@ -1,5 +1,181 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] tracedb MC-run diagnosis (2026-12-13): finished-run deviations found —
+  `hyp8-mcowrt7fix-wfix11`/`hyp8-mcowrt8-wfix11` die in OpenSBI
+  `sbi_domain_root_add_memregion` on a malformed FDT region
+  (`base=0xffffff8 order=2 flags=0x8000001b`); later mcowrt9/10 and the
+  mcobun5 payloads fixed the DTB. `hyp8-mcobun5-hyp8-mcfix-smoke` and
+  `hyp8-mcobun5_smp4-hyp8-mcfix` are SIGSTOPped mid-boot, not failed: UART
+  emits ~1 signature char per ~1.5M cycles (healthy — hart0 retires
+  steadily inside OpenSBI `sbi_strcmp`/`sbi_strlen`/`fdt_next_node`, six
+  harts parked at `sbi_hsm_init` wfi 0x8000f89e). Ingest assigns them
+  `no-shell`, which reads as a boot failure; a live/paused witness has no
+  termination record so `no-shell` is a transient artifact. Consider a
+  `running` verdict when the log is fresh or the runner state says live.
+  ckpt* `fail(progExit=2)` runs are diagnostic SAVE-stall probes, not
+  regressions.
+- [ ] Hyp8 process snapshots: `runs/snapshot-3Bs7MbsX` on ovh_calltorch.
+  Check `mc.log` and `compare.log` for the fresh MC build and i64 post-cut
+  RVFI test. Then qualify a genuine OpenWrt prompt and two independent
+  command sessions per `verif/regress/remote/hyp8/SNAPSHOTS.md`. Do not
+  promote the UART leaf or a network-init image as an OpenWrt boot.
+  Snapshot support (`--savable`+UART RX) and the lua sentinel tuning are
+  now the harness default for all FLIST_MC targets; `HYP8_BUILD_SNAPSHOT=0`,
+  `HYP8_BUILD_TUNING`/`_PLUGIN`/`_SENTINEL` remain the explicit overrides.
+  First compare exposed a Verilator savable defect: emitSavableImp recomputes
+  the module checkval hash inside the ser/de emission loop and lazy stmtsp
+  growth on huge modules made __Vserialize/__Vdeserialize constants differ,
+  so every restore failed "different model" (cluster pi9 + core pi42 only).
+  Fixed in tools/verilator V3EmitCImp.cpp (hash hoisted) and healed for
+  prebuilt compilers by verif/regress/remote/hyp8/fix_savable_checkvals.py,
+  wired into hyp8-build-harness.sh for all snapshot builds.
+  Restore then exposed a second defect: fesvr `dtm_t::producer_thread()`
+  asserted `DM_HARTINFO_NSCRATCH > 0` ~15 cycles post-restore. Diagnosed
+  with the new `verif/tools/snap_probe/` probe (promoted diagnostic:
+  restores a snapshot, dumps dm_top/dm_csrs/FIFO/spill state per half
+  cycle, `--reset-dmi` A/B): a DMI transaction in flight at save
+  (req_v_q=1 DMStatus read + popped resp 0x303208 in the spill) left an
+  orphaned response the fresh dtm_t consumed as its own reply, shifting
+  the DMI stream by one so HARTINFO returned nscratch=0. Fixed by a
+  `post_restore` hook in `g6lc_snapshot.h` + `g6lc_snapshot_reset_dmi`
+  in `hyp8_tb.cpp` (empties the DMI transport pre-first-eval; CSR/hart
+  state preserved, bus side drains). Verified: probe A/B and full
+  check_snapshot.py compare PASS — resume 12188 cycles, 4x RVFI traces
+  byte-identical to control (compare2/).
+- [ ] Storamic media v1 + snapshot→Storamic fixed-RTL boot-skip & Hyp8 Storamic FO4 pass (2026-12-13):
+  - **Root-caused & resolved earlier MC `ckpthpd` SAVE stall + scalar `flow` `FAIL_SC_SUCCEEDED`:**
+    Dec-11 `ckpthpd` runs predated `b0939df50` (`g6lc_coherence_hub` AW-hold slot desync where an AW-hold re-fire sent `aw_hold_slot_q` to L2 while allocating `aw_free_oh`, causing the returned `B` to miss `aw_ot_q` and leave `hpdcache_wbuf[0]` stuck before `sw R_SAVE`). Also fixed `EXCL_ADDR_KEYED = (NR_HARTS > 1) || STORAMIC_CKPT` in `g6lc_testharness.sv` (scalar `WT` previously elaborated `axi_riscv_atomics_wrap` without `res_clr_i`, causing `flow.elf` `tohost=18`), gated `mc_gap_track` off `ckpt_core_pause` (prevents false exit 126 during >5k-cycle `SAVE`/`RESTORE`), per-hart `axiprobe` filenames in `g6lc_hart.sv`, `longint unsigned` 64-bit `ModelBytes`/`RawFlashBytes` across both `corev_apu/storamic` and hyp8 `storamic`, missing `pipe_ready` wire in hyp8 `g6lc_net_port_mem_arb.sv`, and `fix_savable_checkvals.py` + `policies/*.vlt` in `build_closure.py`.
+  - **Unified live snapshot + Storamic checkpoint + boot-skipping resume + Bun script injection:**
+    `hyp8_tb.cpp` `post_restore` now resynchronizes `ckpt_boot_ready_q`/`ckpt_preload_count` so `HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1 HYP8_BUILD_SNAPSHOT=1` co-exist; `g6lc_snapshot.h` supports `G6LC_CONSOLE_IN=1` for cold `media-restore` UART input; added `verif/tests/custom/storamic/g6lc_ckpt_resume.h` + `storamic_skip_boot.c` (M/S CSR + FPR + GPR + stack capture/restore jumping straight from `_start` to post-boot continuation on `ST_CP_VALID`), `snap-to-media` + `--bun-script` + `--require-skip-boot` + MC `held-125` handling in `hyp8_snapshot.py` / `run_hyp8_storamic_ckpt.py`, and `verif/net/resumecheck.ts` + `G6LC_OPENWRT_READY` marker in `netvalidate_init.sh`.
+  - **Hyp8 Storamic `sv-timing` (`delay-v51`, budget 8.0 FO4, 36 modules) reduction:**
+    Board worst `reg->reg` **34.0 → 27.8 FO4 (-18.2%)**: `g6lc_storamic_axi_memory` 34.0 → 27.7 (`H-PT1`/`H-PT3`/`H-RL3`/Boolean absorption), `g6lc_storamic_checkpoint_ctrl` 32.3 → 26.8 (`H-RL1` late abort override + `H-PT1` timer split), `g6lc_storamic_virtio_segchk` 29.0 → 19.9 (`H-RL3` 33b/35b narrow sums + `H-PT6` thermometer LUT), `g6lc_storamic_virtio_ring` 28.0 → 22.2 (`H-PT1` `gen_seg_row` split + `H-PT4`), `g6lc_storamic_checkpoint_io` 24.1 → 12.5 (-48.1%, `H-PT1`/`H-PT3`), `g6lc_storamic_checkpoint_media` 28.3 → 27.8; cross-module `port_bridged` stitches `native_providers.i_disc` **59.9 → 42.1 FO4 (-17.8)** (`H-RL7` constant descriptor LUT) and `checkpoint_media.i_io` **52.4 → 40.3 FO4 (-12.1)**.
+  - **Verified (`ovh_calltorch` + local):** canonical + hyp8 `tb_g6lc_storamic_checkpoint_{model,endpoint,ctrl,media}` and `tb_g6lc_storamic_virtio_{blk,ring}` all PASS; `check_media.py` (`hyp8-media-64b-qual-02`) PASS; full 4-profile lint (`scalar`, `smt2`, `storamic-scalar`, `mc` with `STORAMIC_CKPT+MEDIA+SNAPSHOT`) PASS; `hyp8-skipboot-ckptsuite-fixed02` (`boot`, `flow`, `skip-boot-cold`) 3/3 PASS (`rc=0`); end-to-end `snap-skipboot-01` (Model A `hyp8-skipboot-prod-02` `01be0b29…`) → `media-from-snap-01` → `fixedrtl-resume-01` (rebuilt FO4-optimized `g6lc64_hyp8_arb1` Model B `ea2e69d0…`) **PASS**: raw `snapshot.bin` rejected on Model B (`rc=255`), while `media-restore --require-skip-boot` recovered gen=1 with 0 ELF preloads, skipped `cold_boot_only()`, printed `G6LC_SKIP_BOOT_RESUMED gen=1` + `G6LC_RESUME_EXEC:RUN_BUN_RESUME_CHECK`, and exited `tohost=0`. Full 8-hart OpenWrt userspace hibernation/device-rebind qualification remains open.
+- [ ] Linux/OpenWrt checkpoint-resume on fixed RTL + multi-peripheral Bun validation (2026-12-14):
+  - **Recon of OpenWrt boot state:** all OpenWrt/netboot runs in tracedb are single-hart (`cores=1,harts=1`, `work-ver-hyp8-wfix*`/`mcfix` models). Furthest progress: `hyp8-netwitness-wfix2-rng5b` 718M cycles reached `mount_root` → VFS `unknown-block(0,0)` panic (full driver init done, rootfs config wrong); `hyp8-mcobun5*`/`mcowrt*` initramfs runs reached late driver init (~2.9s kernel time, NFS/9p/io-sched) at 300–492M cycles when stopped — they use `initramfs-mcobun5.cpio` (busybox+musl+bun+`netvalidate`) + `fw_payload_mcobun5*.elf`. No run has reached userspace yet. The `g6lc-hyp8-*.dts` platform exposes only UART + virtio-mmio net + CLINT/PLIC/L2/L3 — PCIe/USB/CAN exist in `corev_apu/{pcie,usb,can}` RTL but are NOT in the Linux device tree.
+  - **Bun validators:** added `verif/net/periphcheck.ts` — broad sysfs sweep (net/PCIe/USB/CAN/MMC/GPIO/I2C/SPI/WDT/TTY/hwmon-thermal) emitting `PERIPH_<CLASS>_<NAME> PASS|FAIL|SKIP` (absent subsystems SKIP, present-but-broken FAIL). `netvalidate_init.sh` now runs `netvalidate.ts` then `periphcheck.ts` (optional) before `G6LC_OPENWRT_READY`; `resumecheck.ts` stays a resume-time `--bun-script` injection. All three bundle clean under `bun build --target=bun`.
+  - **Architecture doc:** `g6lc_storamic/architecture/linux-resume.md` — scopes the "RAM restore ≠ CPU hibernation" contract for a booted Linux guest. Two gaps: (1) per-hart architectural state (GPRs/FPRs/M+S CSRs) must be captured into DRAM before `R_SAVE` — recommended path is a `dtm_t` abstract-command agent inside `hyp8_tb.cpp` (halt→`save_reg`/`read_csr`/progbuf-FPR-dump→write per-hart record→`R_SAVE`; reverse on `media-restore`), or an OpenSBI/SBI-extension self-capture; single-hart `g6lc64_hyp8` first, MC `maxcpus=8` later. `dtm_t` is HTIF/ucontext-driven, not a synchronous loop call. (2) Device state (VirtIO cursors, PCIe/USB/CAN) needs rescan/re-probe or driver reinit on resume — `checkpoint-coordination.md` already flags queue-index/driver-state exclusion.
+  - **Enabling build:** merge OpenWrt-boot target + `HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1 HYP8_BUILD_SNAPSHOT=1 HYP8_STORAMIC_MODEL=1`. `work-ver-hyp8-wfix*` have Storamic RTL but no snapshot/media; skip-boot models have snapshot+media but tiny firmware. Ordered packages L1–L6 in the doc; L3 (hart-state capture) is critical-path, gated on L2 (a live userspace hart to verify abstract-command CSR/FPR coverage + privilege-mode resume).
+
+- [x] Hyp8 MC rename carry (`mc-carry-sGqwaI8V/pgo-oz0cvzRL`, performance
+  guide section 69): campaign COMPLETE PASS. Both arms fresh-PGO on the same
+  i64 workload with lua+sentinel; only arm B carried lanes.vlt (the 8
+  g6lc_rename_read split_var directives). Medians over 4 reversed-order
+  timed runs: A 26.04 s / 517 guest cyc/s / 136.99 G host instructions;
+  B 16.87 s / 766.8 cyc/s / 103.19 G instructions — ~25% fewer host
+  instructions, ~35% lower wall, ~48% higher guest throughput, RVFI
+  byte-identical on verifyA/verifyB and all 8 timed runs. Active triggers
+  11173 -> 981. Now the harness default for FLIST_MC via
+  policies/hyp8_mc_rename_carry.vlt (HYP8_BUILD_RENAME_CARRY=0 opts out).
+  The earlier shared-ICO/ACT history question is resolved: the split model
+  matched the independent allocator on all 32,768 vectors and the full-model
+  RVFI is clean; the unsplit fixture defect was reproduced only in the
+  combinational-loop fixture, not the registered MC configuration.
+
+- [x] `mc-apu-Wl8hwi/final-vg`: 315/315 VGSYS replays after promoted
+  graphics payload, reset observation and elaboration fixes. VgCtl
+  display-info reply no longer wraps at word 64; both scanout counts
+  passed 434 checks. Disabled/enabled controller synthesis passed.
+- [ ] S6 remains open: enabled VGSYS synthesis exceeded 1,800 s at
+  `PROC_PRUNE` on `fix3`; final reduced geometry elaboration only.
+  Core lint runs after clearing the stale remote launcher root, but
+  warnings exceed baselines (12/8 cv64a6, 55/54 cv32a65x). Investigate
+  CV32 HPDcache/load-unit combinational loop, strict standalone slang
+  availability and isolated core simulation before promotion.
+
+- [ ] `packed-study-ZXyFWm5V`: qualify the three MC second-build DFG
+  candidates individually on matched current MC captures with RVFI,
+  wait stamps and fresh PGO. Bind `__868`-style merges to emission and
+  storage epochs before lowering. Historical VGSYS selected no extra
+  flags. See Verilator performance guide section 67.
+
+- [x] VGSYS large-gain gate: `mc-apu-Wl8hwi/repeat-0zBb3H` observed
+  66-67% cycle-weighted repeating direct state but only ~11% without
+  known observation gaps. **Resolved 2026-12-14:** compiler-proven
+  grouped producer/consumer epochs landed as `-fclock-skip-epoch`
+  (`V3ClkSkip` epoch families); invalidation cost is the emitted
+  `__Vclkskip_ep_*` mask test plus cold-writer clears, measured at
+  49.2% fewer retired insns/cyc and 2.29-4.19x wall on vgsys A/B with
+  byte-identical output. Remaining: qualify stacking with Lua policies
+  + PGO/LTO and the L4 `tb_g6lc_apu_bridge` closure.
+- [x] `mc-apu-Wl8hwi/routes-cZlYEjYx/windows`: recovered inherited
+  SEL/CONCAT and dynamic-window contexts with identical native text.
+- [x] `mc-apu-Wl8hwi/align-Y0FI5OhW`: bounded aligned-payload DFG
+  lowering and sticky oracle verified. Keep opt-in: PGO holdouts saved
+  0.76-0.82% instructions, graphics throughput reversed with order.
+- [x] `mc-apu-Wl8hwi/jit-WrZTXpnk`: LLVM ORC and last-value memoization
+  validated on 34 LZC sites. Inline memo saved more instructions; no
+  stable throughput result. No default JIT or priority scan.
+- [x] `mc-apu-Wl8hwi/fmajit-VpEdBz7G`: 32 FMA regions, full and
+  projected-key kernels checked. Non-PGO only; graphics idle control.
+- [x] `mc-apu-Wl8hwi/owned-jn5EbqWq`: pinned FMA producer invalidation
+  and resident results; high-churn differential checks and 16 cold runs.
+- [x] `mc-apu-Wl8hwi/owners-eRUshySs`: derive FMA pairs from final AST
+  receiver edges and reproduce all four resident binaries exactly.
+- [x] `mc-apu-Wl8hwi/fpgroup-vuqemcaj`: cast/noncomp resident suffixes
+  with FMA, 32 non-PGO replays and two high-activity differential tests.
+- [x] `mc-apu-Wl8hwi/groups-1nsvoY7y`: grouped FP, LZC, rounding and
+  divider combinational fixed points; 64 timed replays plus mixed-mask
+  differential tests. Sequential divider and SRAM operations unchanged.
+- [x] `mc-apu-Wl8hwi/maxspeed-WzSsMXk1`: producer-epoch mutual fixed-point
+  divider (63 sites), two-step memory-version synced SRAM (74 sites),
+  raster FMA+LZC reuse (6 sites), and matched PGO+LTO+Lua qualification
+  on five untrained holdouts (`ue_cpos_vec4arith_1`, `ue_gpos_fsubocopy_1`,
+  `ue_cpos_compare_1`, `ue_cpos_math450_1`, `ue_cpos_xfer_big_1`):
+  1.565-1.590x wall speedup over stock PGO+LTO+pow2 (2.887-2.997x over
+  non-PGO original; ~217k-219k cyc/s native). **Ported 2026-12-14:** the
+  same three mechanisms now emit compiler-natively via opt-in
+  `-fclock-skip-epoch` in `V3ClkSkip::clkSkipEpochAll` (four families +
+  cold invalidators; 283 guarded calls / 131 scopes on vgsys). A/B on
+  `tb_g6lc_apu_vgsys --binary --timing`: 13/13 sessions byte-identical,
+  2.29-4.19x wall, 49.2% fewer insns/cyc — see apu-performance.md
+  2026-12-14. Mutually exclusive with `g6lc_max_groups.py` (its parser
+  requires unguarded call blocks).
+- [x] `mc-apu-Wl8hwi/autoexpr-3kotP0OC`: automatic read-only RHS scan,
+  profile-selected ORC, constant guards and tagged tables. No measured
+  gain vs grouped ORC; keep off by default.
+- [x] `mc-apu-Wl8hwi/islands-7RvME8xn`: level-3 scalar regions,
+  feedback/clobber tests and matched grouped/ORC/AOT replays. Fewer
+  instructions but no wall-time gain; retain as an opt-in experiment.
+- [ ] Compare FMA memoization on changing operands and clean matched
+  PGO builds before considering any default; retain inline control.
+
+- [x] `mc-apu-Wl8hwi/liveouts-RwWOlXO2`: enable `apu_pow2.lua` for
+  matching development builds, verify both Lua identities and compile
+  the eight rewritten cast units. Project island results 262 -> 85;
+  no additional throughput gain established.
+- [ ] `mc-apu-Wl8hwi/walk-5M1e38Nj`: repeat `pow2-i32` with clean
+  production PGO receipts and full regression before broader promotion.
+  Three private PGO holdouts gained 6.3-8.1% throughput.
+  Rank producer changes across root NBA/FMA/SRAM; the packed response
+  and divider sum screens alone do not support a large gain.
+
+- [ ] VGSYS performance (`mc-apu-Wl8hwi/auto-5E1BPW`): auto-PGO
+  comparison complete; neither replay supported promotion. Serial move
+  export and folded-symbol accounting verified. Matched `native-cost`
+  measured 186.01 s selective vs 387.69 s broad, excluding Verilation.
+  Guardable scalar containing functions cover only ~14% of host cycles.
+  Prove cross-region epochs and native expression survival before suppression.
+  MC needs separate native captures and RVFI checks. See
+  `tools/verilator/apu-performance.md`.
+
+- [ ] APU performance (2026-12-13): `tools/verilator/apu-performance.md`
+  records `apu-isolate-wULTbN`: CK_PAGES resolved by regenerating the
+  128 KiB scratch oracle. Cold ABBA single vs dual 4.295x triangle,
+  4.504x compute copy; negative and reset counts match. Keep VGSYS_SPLIT
+  opt-in pending full regenerated suite and PGO/LTO. Warm-directory mode
+  changes simulated cycles and cannot qualify cold boot. Next: establish
+  compiler-proven storage epochs and emission provenance before generic
+  suppression. Refill activated the mask for eight samples. Two-lane
+  stamps found no beneficial swap in either direction. Variable-only
+  short shifts stay opt-in (copy 1.050x, triangle 0.994x). See worklog
+  for selective PGO, rejected broad shifts and the SQLite profile loop.
+  Remote `apu-sentinel-qlaqua` on older matched VGSYS: 28 tooling tests
+  PASS; selective two-TU -O3 reduced instructions 7.51% on one triangle
+  pair. Keep opt-in pending quiet reversed-order and holdout measurements.
+  Walkback `apu-walk-sn9XOz`: historical copy replay PASS; fixture names
+  exceed 38% of instruction weight in 99/100 windows on both tapes.
+  Negative fixture isolated; measure hot/cold layout vs PGO separately.
+
 - [ ] LibreCore APU P1-P6 / W1-W10: follow the acceptance ledger in
   `specs/architecture/cts-isolated-tdd-methodology.md` for plan `96c6986262437fe2`.
   ShaderCore: remote `ildrain-322e41b7b8` passes 806 cases including
@@ -1507,6 +1683,46 @@ remain release requirements; intermediate raster gates do not narrow the product
     R2 deferred: `.cache/apu-perf/r2-brief.md` — apmem single-outstanding device-wide,
     needs downstream AXI multi-outstanding/ID audit first. Shader-local fallback:
     SP5-alt operand stream (W_LD0/W_LD1, ~12% of suite busy, near single-port floor).
+    R2/NR1 §14 step-1 progress (2026-12-12): `gen_slots` (SlotsEn=1) per-port slot FSM is
+    implemented and bench-verified — `tb_g6lc_apu_apmem` (new, MIT) drives 8 ports
+    through a multi-outstanding AXI4 slave; PASS 37 checks under Verilator 5.008 and
+    5.020, wired into `run-apu-ci.sh` standard cohort. Coverage: 4-port concurrent AXI
+    reads, per-port ordering, wr/rd overlap, record AND vertex tc_sram carves
+    (VtxCacheEntries=8), 4-port concurrent carve arbitration through the shared
+    sram_own_q port, classify faults, guest domain, flush drop/in-flight survival.
+    Two bring-up fixes: generate-`if` on runtime `req_i[p].dom` → in-process decode;
+    Verilator does not settle comb classify cones on the unpacked-array `req_i` port,
+    so classify decode moved into `always_ff` blocking temps (`cl_*`, bit-sliced
+    `rq_v`) with classify-fault feeding `fault_v` via registered `cf_q`.
+    **§14.1 burst protocol IMPLEMENTED (2026-12-12):** `apu_mp_req_t.beats[3:0]`
+    (MSB) + `apu_mp_rsp_t.last` (MSB) added; `beats==0/1` single-beat unchanged.
+    gen_slots burst paths all bench-verified under Verilator 5.008 AND 5.020
+    (`tb_g6lc_apu_apmem` PASS checks=111): AXI read bursts (S_B_R, ar.len, N
+    inline rsps), AXI write bursts (write-lock + per-slot beat skid +
+    S_BW_AW/S_BW_W, 1 AW/N W/1 B, N req_ready beat strobes -> 1 rsp), and
+    tc_sram carve bursts (S_CBR pipelined read N inline rsps / S_CBW skid->
+    sram write 1 rsp / S_CBD release, bank-crossing via per-bank rdata_b +
+    cb_cap_bank, bounds-checked). Shared `tb_apu_mp_mem` slave models read
+    bursts (per-beat rsp at addr+i*8, last on final) and now sets last=1 on
+    single beats. Requester adoption: `g6lc_apu_objmem` OT_EG_FILL/OP_FILL
+    issue 8-beat line-fill read bursts behind new `MpBurstEn` param
+    (default 0 = single-beat, matching gen_single production); objtab
+    (MpBurstEn=1) PASS checks=102087, objpay PASS checks=3287, xfer
+    (MpBurstEn=0) PASS checks=1625. vgtop `mfl_q[i]` perf in-flight flag
+    made last-aware (clears on rsp.last). **Coherent burst-mode switch
+    plumbed (2026-12-12):** `g6lc_apu_vgsys.MpBurstEn` (default 0) drives
+    apmem `.SlotsEn(MpBurstEn)` (gen_slots, required for bursts) AND
+    vgtop `.MpBurstEn(MpBurstEn)` -> objmem `.MpBurstEn(MpBurstEn)`;
+    vgtop/vgsys fixtures pass it through. One switch keeps the pair
+    coherent — bursts into gen_single would hang. Lint-clean
+    (`--lint-only` rc=0). Real-apmem end-to-end (objmem burst ->
+    gen_slots -> AXI) verified via `tb_g6lc_apu_vgsys -GMpBurstEn=1`.
+    Remaining burst consumers per
+    §14.1: shwave texel-cache fill (W_TXF0/1, 8 beats) + descriptor-record
+    fetch (W_DS1, 4 beats) — both behind shwave's word `mem_*` port, a
+    larger follow-on; rast (port 3) + exec/cmdexec (port 5) requesters not
+    yet burst-adopted. SlotsEn=1 is bench-only today — production `vgsys`
+    uses SlotsEn=0/gen_single, so MpBurstEn stays 0 there (safe).
   - [x] Harness fixes found by the `unit` stage: `run-apu-rast.sh` calls the compiler
     behind the simulator-PGO launcher (the launcher re-adds the unroll flags);
     `tb_g6lc_apu_cmdexec` case 5 binds a pipeline in its second primary buffer (the

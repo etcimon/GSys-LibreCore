@@ -1315,7 +1315,8 @@ def build_recipe_record(rem: Remote, root: Path, args, verlib: str) -> dict:
         elif key in ("SOFT_LADDER_ISOLATED", "SOFT_LADDER_OVERLAY", "G6LC_STORAMIC_DEFINES",
                      "HYP8_BUILD_TUNING", "HYP8_BUILD_TUNING_PLUGIN",
                      "HYP8_BUILD_CLOCK_SKIP", "SOFT_LADDER_BUILD_CLOCK_SKIP",
-                     "SOFT_LADDER_BUILD_TUNING_PLUGIN"):
+                     "SOFT_LADDER_BUILD_TUNING_PLUGIN", "HYP8_BUILD_SNAPSHOT",
+                     "HYP8_BUILD_SENTINEL"):
             build_env[key] = value
     version = rem.out(
         f"sed -n 's/^.*verilator: *//p' {shlex.quote(verlib_dir + '/build.log')} | head -1"
@@ -2327,11 +2328,12 @@ APU_LEAF_ENV_ALLOW = (
     'G6LC_ONLY', 'G6LC_SKIP_APT', 'G6LC_VN_DEBUG', 'G6LC_GUEST_MEM',
     'G6LC_VENUS_ONLY', 'G6LC_VKCMP_ENV', 'G6LC_APU_DBG_LOST',
     'G6LC_APU_DBG_TRACE',
-    'APU_DEV_COHORT', 'APU_DEV_TEST_TIMEOUT', 'APU_DEV_BUILD_TIMEOUT',
+    'APU_DEV_COHORT', 'APU_DEV_TEST_TIMEOUT', 'APU_DEV_BUILD_TIMEOUT', 'APU_DEV_POW2',
     'APU_TOOL_SETUP_TIMEOUT', 'APU_AUTO_INSTALL',
     'APU_SIM_PGO_TIMEOUT', 'APU_SIM_BUILD_TIMEOUT', 'APU_SIM_TRAIN_TIMEOUT',
     # Limit a unit leaf to named suites and pass shwave plusargs.
     'APU_UNIT_SUITES', 'APU_SHWAVE_PLUSARGS',
+    'VGSYS_SPLIT', 'APU_MP_BURST', 'VGSYS_OBSERVE',
 )
 
 
@@ -2363,6 +2365,8 @@ def apu_leaf_env(pairs: list[str]) -> dict[str, str]:
             die(f"unknown development cohort: {value}", 2)
         if key == 'APU_AUTO_INSTALL' and value not in ('0', '1'):
             die("APU_AUTO_INSTALL must be 0 or 1", 2)
+        if key in ('VGSYS_SPLIT', 'APU_MP_BURST', 'VGSYS_OBSERVE', 'APU_DEV_POW2') and value not in ('0', '1'):
+            die(f"{key} must be 0 or 1", 2)
         if key in ('APU_DEV_TEST_TIMEOUT', 'APU_DEV_BUILD_TIMEOUT',
                    'APU_TOOL_SETUP_TIMEOUT', 'APU_SIM_PGO_TIMEOUT',
                    'APU_SIM_BUILD_TIMEOUT', 'APU_SIM_TRAIN_TIMEOUT') and not re.fullmatch(r'[1-9][0-9]*', value):

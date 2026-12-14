@@ -1,5 +1,397 @@
 # Verilator simulation performance — bottleneck structure, redesigns, methodology
 
+For Hyp8 replay across builds, see `verif/regress/remote/hyp8/SNAPSHOTS.md`.
+Live snapshots execute the archived model, so they cannot benchmark a
+new compiler. The separate Storamic media path cold-recovers a new build.
+`hyp8-media-roundtrip-v2-3Bs7MbsX` verified the latter on the checkpoint
+bench, not a complete MC guest. Compare post-recovery functional evidence
+before timing; exclude media import and startup from steady-state samples.
+
+For VGSYS use `tools/verilator/apu-performance.md` for the matched fixture
+and startup experiments. Build a positive observation model with
+`VGSYS_SPLIT=1 VGSYS_OBSERVE=1`. `apu_replay_pair.py --profile` records
+separate build-ID-checked SQLite profiles after the ABBA runs. Keep both
+images on the same instrumentation settings. Never use `+warm_directory`
+for a cold gate. `g6lc_sentinel_stamps.py SNAPSHOT INPUT.cpp OUTPUT.cpp`
+instruments a private copy of a single-TU, one-word NBA schedule for a
+single model; use fresh working directories per capture. Timestamps perturb
+execution and are intended for offline predictions, not wall throughput.
+
+### Cross-model family experiments (diagnostic only)
+
+Use a private proxy worker directory. Do not change the MC harness policy
+or point `make` at a shared Mdir. `hyp8/policies/compute_families.lua`
+is a classification policy for the following tools, **not** a replacement
+for a checked lowering plugin. Set `remote` to the absolute path of
+`verif/regress/remote`. The inventory checks emitted class membership,
+the overlay receipt, inputs for lowered units and overlay outputs. It
+partitions fast DepSet units once per combination of applied passes.
+`<no-overlay>` means no native overlay, not no compiler optimization.
+
+```sh
+policy=$remote/hyp8/policies/compute_families.lua
+python3 "$remote/g6lc_family_plan.py" --model "$mc" --prefix Vg6lc_testharness \
+    --plugin "$policy" --family core > mc-inventory.json
+python3 "$remote/g6lc_sentinel_census.py" "$mc"/*_sentinel_dfg.json > census.json
+```
+
+The census reads the fork's line-delimited vertex format, retaining only
+source-locus counters per phase. Use the archived sources to interpret
+line numbers. Do not add pre- and post-inline counts or infer a speedup.
+
+For a measured plan, `scratch` is a **private copy** of the original
+generated model including compiled objects, `base` the unmodified
+executable, and `profiles` a successful warm-directory `--profile` pair.
+The example uses the warm B samples for selection and cold A for checking.
+Only uniquely matched emitted definitions receive sampled self weight.
+Neither indirect calls nor call counts are inferred from static call sites.
+
+```sh
+python3 "$remote/g6lc_family_plan.py" --model "$scratch" \
+    --prefix Vtb_g6lc_apu_vgsys --plugin "$policy" --family arithmetic \
+    --native "$profiles/A/native.db" --capture "$profiles/B/capture.db" \
+    --holdout "$profiles/A/capture.db" --elf "$base" --family-pct 80 \
+    --make "$PWD/family.mk" > plan.json
+```
+
+Omit `--family-pct` to test the entire family. The include forces the
+selected objects to rebuild, even when only flags change. For the
+non-LTO GCC 16 NR1 experiment use the same toolchain and `VERILATOR_ROOT`
+as the control. Run with absolute paths, one profile directory per plan:
+
+```sh
+set -eu
+export CCACHE_DISABLE=1
+mkdir "$PWD/counts"
+counts=$PWD/counts
+image=$scratch/tb_g6lc_apu_vgsys
+rebuild() {
+    make -C "$scratch" -j1 -f Vtb_g6lc_apu_vgsys.mk -f "$PWD/family.mk" \
+        OPT_FAST=-O3 OPT_SLOW=-O1 OPT_GLOBAL=-O2 \
+        "G6LC_FAMILY_FLAGS=$1" "LDFLAGS=-Wl,--build-id $2"
+}
+rebuild '' ''
+cmp "$base" "$image"
+rebuild "-fprofile-generate=$counts" -fprofile-generate
+(cd "$tb" && "$image" +vec=ue_gpos_tri_1 +warm_directory) > train.log
+grep '^PASS tb_g6lc_apu_vgsys cases=26 checks=17175 cycles=155168$' train.log
+rebuild "-fprofile-use=$counts -Werror=missing-profile -freorder-blocks-and-partition" ''
+for order in ABBA BAAB; do
+    python3 "$tb/apu_replay_pair.py" --tb "$tb" --baseline "$base" \
+        --candidate "$image" --order "$order" --session ue_cpos_imm_copy_1 \
+        --cpu 3 --out "copy-$order"
+done
+```
+
+The training count above is specific to the recorded ordered burst fixture.
+Verify training inputs and checks, never relax missing-profile errors, and
+keep the Mdir stable across GCC generation and use. An MC replay needs its
+own workload, captures and RVFI checks; no APU result qualifies MC.
+
+For serial ordering, add `--dumpi-sentinelserial 1` to the scratch fork
+invocation. Inspect each `*_serial_moves_*.json` with
+`python3 "$remote/g6lc_sentinel_index.py" "$snapshot"`. These files are
+not MTask schedules. Preserve forwarding vertices and compare generated
+headers and C++ to an observer-off build. Native capture ingest accepts
+them as separate `serial_move` rows keyed by snapshot and vertex. Keep
+all `entry_aliases` when walking back a folded native symbol. Never count
+its self weight once per alias or treat a printed instance as its caller.
+
+`g6lc_epoch.py --compiler BIN --out FRESH -- ARGS...` emits a control
+and `--dumpi-sentinelepoch 1` model. An empty report is valid. Only
+`--apply` rewrites eligible scalar RHS evaluations in the marked copy.
+Keep every store and never pre-read conditional operands. Verify with
+`test_g6lc_epoch.py BIN` in addition to the Python tests.
+
+For the separate read-only expression experiment, regenerate the exact
+retained level-2 lineage model with `--dumpi-sentinelepoch 2` in a fresh
+`EPOCHS` directory. Use the grouped `fp-groups-dsq` output as `wide`.
+Keep `g6lc_jit_lzc.cpp` next to the new Python driver. On the proxy:
+
+```sh
+python3 g6lc_jit_expr.py "$MODEL" "$EPOCHS" wide scan
+python3 test_g6lc_jit_expr.py scan "$TB" measured --cpu 3
+python3 g6lc_jit_expr.py "$MODEL" "$EPOCHS" wide trained --profile measured/ue_cpos_vec4arith_1-0-shadow.stderr
+python3 test_g6lc_jit_expr.py trained "$TB" eval --cpu 3 --stress
+```
+
+Only feed unfiltered scan logs from the same receipt to `--profile`.
+The stress fixture assumes this three-kernel plan. Check the site manifest,
+shadow counts, exact output, total instructions and cold ORC cost separately.
+This is a negative control for profitability, not a production default.
+
+**Scalar islands.** Regenerate the retained non-PGO closure with the
+same model flags except a fresh `--Mdir` and `--dumpi-sentinelepoch 3`.
+Do not feed `tmp:` markers to the earlier assignment rewriter. Keep
+`g6lc_jit_expr.py`, `g6lc_jit_lzc.cpp` and both island scripts adjacent.
+Use absolute `TB`, `MODEL`, `EPOCHS` and `WIDE` (the reviewed
+`fp-groups-dsq` directory) on the proxy, with the same GCC/LLVM/runtime.
+
+```sh
+python3 g6lc_islands.py "$MODEL" "$EPOCHS" "$WIDE" scan
+root=$PWD
+(cd "$TB" && taskset -c 3 "$root/scan/shadow" +vec=ue_cpos_vec4arith_1) >train.log 2>train.stderr
+(cd "$TB" && taskset -c 3 "$root/scan/control" +vec=ue_cpos_vec4arith_1) >control.log
+cmp train.log control.log
+python3 g6lc_islands.py "$MODEL" "$EPOCHS" "$WIDE" trained --profile train.stderr
+python3 test_g6lc_islands.py trained
+python3 g6lc_islands.py "$MODEL" "$EPOCHS" "$WIDE" trained --aot-control
+python3 test_g6lc_jit_expr.py trained "$TB" matched --cpu 3 --native
+```
+
+The training file must be the full ordered scan, not a filtered run.
+`SITE` counts visits; `KERNEL` counts misses per site (not per shared
+body). `island` in the manifest identifies the normalized code body.
+The native control only changes compilation of these additional kernels,
+not the existing FMA ORC. Retain originals, wrappers, bitcode, hashes,
+shadow stderr and mirrored perf receipts. Recheck cold initialization,
+instructions and time separately before suggesting any policy change.
+
+For `--dumpi-sentinellineage 1`, build the marked model with line tables,
+hash the compiler, all generated C++/headers, optimized graph JSONs and
+ELF in a sha256sum manifest relative to the model. Use `g6lc_lineage.py`
+with `--model --control --receipt --elf --native --capture` (each takes
+a path). The control must match after removing marker comments. A sampled
+IP locating an assignment is not proof of operand identity, native fusion,
+storage lifetime or safe suppression. Keep multi-origin weights separate.
+`apu_pgo_cost.py` measures native builds plus training from one retained
+emission; its selective arm does not replace the auto-PGO baseline.
+
+For a relinked capture, `g6lc_lineage.py --debug-elf DEBUG` requires
+the marked receipt to bind DEBUG, the native and capture DBs to bind
+`--elf`, and both images to have identical `.text` address, size and
+bytes. Include actual overlay C++ and its manifest in the receipt when
+profiling replacements. `bank_context` partitions marked line periods
+by direct packed writers and equal-width shared additions; inspect
+`mnemonics`, not just source names. A shared assignment counts once,
+and multiple matching banks go to ambiguity. Repeat at a different
+sample period before ranking small differences. `apu_execution_families.lua`
+is an analysis-only plugin for `g6lc_sentinel_execution.py`.
+
+The APU dev stage keeps compiler/simulator PGO and LTO. With no explicit
+policy it sets `APU_DEV_POW2=1`. For VGTOP/VGSYS, a verified literal-two
+call triggers a second bounded Lua invocation of `apu_pow2.lua` alongside
+`apu_vgsys_perf.lua`. Do not concatenate files. Verify `appliedOverlay`
+contains `companion.plugin`, `companion.pluginSha256` and `pow2I32`, not
+just a requested policy. Use proxy `--env APU_DEV_POW2=0` for the
+standard-only control; assertion-hoist counts should agree. Explicit
+`APU_SIM_TUNING` still selects its own policy. `apu_pow2.lua` alone
+remains available for isolated ablation.
+Run `test_g6lc_hyp8_tuning.py` via unittest with `VERILATOR_ROOT` set to
+the matching runtime prefix for the UBSan differential. Never substitute
+a masked shift count for an out-of-range exponent.
+
+The separate pinned non-PGO builder `g6lc_jit_lzc.py` now selects
+`fp-max` (`g6lc_max_groups.py`) with `--owners` and no `--family`; pass
+`--family fp-groups-dsq` or `--family fp-groups` for the earlier controls,
+and omit `--owners` for the legacy `lzc` probe. Keep `g6lc_max_groups.py`,
+`test_g6lc_max_groups.py` and `g6lc_pgo_max.py` adjacent:
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" max --owners "$DUMP"
+python3 test_g6lc_max_groups.py "$MODEL" max "$DUMP"
+python3 test_g6lc_jit_lzc.py "$MODEL" max "$TB" max-default --cpu 3 --resident wide --max-groups
+python3 test_g6lc_jit_lzc.py "$MODEL" max "$TB" max-active --cpu 3 --resident wide --max-groups --active
+python3 g6lc_pgo_max.py "$MODEL" "$DUMP" "$TB" verilator-pgo-cxx.sh apu_vgsys_perf.lua pgo-qual --cpu 3 --jobs 6
+```
+
+`fp-max` requires compiler-sidecar proof of zero non-constructor external
+writes for `fpnew_divsqrt_th_32__pi13`, `tc_sram__*` and `fpnew_fma__pi12`.
+Never skip the cycle-`T+1` post-request SRAM sync or any `dsq __2`
+assertion. This does not substitute a retained executable for arbitrary
+RTL development builds. For the level-3 island
+experiment add `--live-outs` to a fresh trained build and use
+`test_g6lc_jit_expr.py ... --full "$TRAINED/fast"` to compare the original
+trained full-output image with the projected one and grouped control.
+
+`g6lc_lineage.py` also reports three overlapping views. Never sum them:
+
+- `bit_demand` unions readers before propagating through each operation.
+  `--word-bits 32` models EData; other widths are sensitivity checks.
+  Arithmetic includes low carry/borrow/product dependencies.
+- `bit_routes` follows select/concat trees back to their first opaque
+  sources. Segments are `[destination_lsb, source_vertex, source_lsb, width]`
+  in LSB order. Adjacent ranges coalesce; repeated reads remain separate.
+  Roots exceeding 512 routing visits are excluded, not partially inferred.
+- `route_boundary_context` charges immediate source or consumer origins
+  separately. This is especially important when routing markers have not
+  survived emission. It cannot establish the cost of the route itself.
+
+These are offline screens. Unknown operations demand all operands, and
+storage writes are sinks. Do not lower a route across storage or discard
+stores based on these reports. Run `test_g6lc_carry` with the lineage tests.
+
+Use `--dumpi-sentinellineage 2 --dumpi-sentineldfg 1` in a fresh scratch
+build to recover routing context after word expansion. Level 1 retains
+the same-operation/width screen. Level 2 additionally emits `VL_ROUTES`
+for inherited fixed selects and concatenations, and `VL_WINDOWS` for
+dynamic selects and shifts. DFG MUX and SEL both become AstSel: validate
+the original DFG opcode, not just the AST class. Keep the new marked
+ELF and its own receipt; comments change line tables. Do not reuse an
+older debug image by filename. Compare `.text` identity before reusing
+any native samples.
+
+`-fdfg-peephole-align-payload` is a default-off scratch experiment.
+Run `python3 test_g6lc_align_payload.py /absolute/path/to/verilator_bin`
+through the proxy with the matching `VERILATOR_ROOT`. Check both the
+`aligned payloads` counters in `--stats` and the generated wide shift
+calls. The pass acts on acyclic DFGs after X removal, before normal
+peepholes. Each output word uses a guarded scalar shift of a common
+64-bit seed. No shift count is masked without a separate range check.
+Do not infer a speedup from eliminating helper calls. Use a fresh Mdir
+per arm and keep the same PGO overlays, profiles trained separately,
+and the same checked work. This is not a default Lua rule.
+
+`-fdfg-peephole-priority-scan` is a separate, default-off experiment.
+After ordinary acyclic DFG simplification it recognizes constant-index
+conditional trees over contiguous descending bit slices of one packed value. Each OR
+guard must cover the tests of its true subtree with at most one extra
+bit selecting the subtree default. The pass declines shared nested
+conditionals, nonlinear codes and unproved guards. The priority order
+comes from the conditional arms, not OR operand order. Look for
+`priority scans` in `--stats` and `VL_CLOG2_I/Q` in emitted expressions.
+Run `python3 test_g6lc_priority_scan.py /absolute/path/to/verilator_bin`
+via the proxy. Compare native pack/scan cost with the original branches;
+do not equate scan-site count with executions or bypass the scheduler.
+
+**LLVM ORC memoization experiment (private model only).** Use the
+testharness proxy with the matching `VERILATOR_ROOT`, `CXX` and LLVM 18
+(`llvm-config`, clang++, development headers). From a fresh scratch
+directory, with the driver and test Python files, `g6lc_owners.py`,
+`g6lc_fp_regions.py`, `g6lc_scheduled_groups.py` and `g6lc_jit_lzc.cpp` adjacent:
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" checked
+python3 test_g6lc_jit_lzc.py "$MODEL" checked "$TB" results --cpu 3
+```
+
+`MODEL` is the retained `routes-cZlYEjYx/windows/model`, not an
+arbitrary Verilator build. The harness checks its receipt, native
+relink and the normalized generated function hash. It compiles one
+reviewed two-word input, two-output expression to bitcode offline.
+Each fresh JIT process compiles this bitcode to native code once.
+One thread-local last-value entry per call site covers the entire input;
+both output writes execute on hits. No serialized pointers or cache
+state. Do not generalize the key to SRAM or NBA functions. Verify
+shadow and stale-key controls before comparing mirrored runs. Report
+ORC startup separately, but retain it in cold end-to-end measurements.
+
+**FPnew FMA extension.** Use `--family fma` for the full-field control or
+`--family fma-compact` for the projected key, 128-bit alignment and
+recursive LLVM extraction. Use different empty destinations:
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" compact --family fma-compact
+python3 test_g6lc_jit_fma.py "$MODEL" compact
+python3 test_g6lc_jit_lzc.py "$MODEL" compact "$TB" compact-pair --cpu 3
+```
+
+The old script name remains valid; omitting `--family` selects LZC.
+Use LLVM 18 with `llvm-extract` and the retained x86-64 toolchain.
+The generated FMA body after the input pipeline assignments must hash
+to the reviewed expression. An unrecognized body is not permission to
+update a hash. Recheck reads-before-writes and caller-visible outputs.
+The 76-bit product write retains bit 76; the next addition consumes it.
+It is an input even though the product is also an output. Each hit must
+restore 19 scalar/word destinations. The directed fixture exercises a
+missing-carry mutant, overwrites destinations, and varies inactive fields.
+The arithmetic replay must detect a frozen cache. Fragment copy is an
+idle control only if the mutant checks all original outputs and every
+fresh JIT evaluation, matches stdout and misses once per lane. Never
+count such a run as evidence of arithmetic invalidation coverage.
+
+**Producer-owned FMA reuse.** Only the reviewed, single-thread, one-model
+closure is eligible. Run via the same proxy with a separate output tree:
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" owned --family fma-resident
+python3 test_g6lc_jit_resident.py "$MODEL" owned
+python3 test_g6lc_jit_lzc.py "$MODEL" owned "$TB" results --cpu 3 --restore compact
+```
+
+`compact` is the earlier `fma-compact` build directory. The bitcode must
+match. Audit all units and the receipt, not just the arithmetic body.
+Check 32 paired producers/consumers and 34 cold writers. Each producer
+samples reset and pre-update transfer valid, then performs the scheduled
+pipeline writes. Hold preserves the low control slices and operands.
+Only classification and pure arithmetic may return early. Do not use
+this specialization with external signal edits, checkpoints, thread
+migration or an unreviewed scheduler. Keep restore-on-hit for other
+audited kernels and the unchanged simulator for unsupported closures.
+
+**Compiler ownership sidecar.** Include `g6lc_owners.py` beside the JIT
+scripts. Generate a fresh single-thread model with the original arguments
+plus `--dumpi-sentinelowners 1`; use a fresh Mdir to avoid stale dumps.
+The sidecar is disabled for protected IDs, SystemC and multitask builds.
+
+```sh
+python3 g6lc_owners.py "$DUMP" report.json
+python3 test_g6lc_owners.py "$COMPILER" "$DUMP"
+python3 g6lc_jit_lzc.py "$MODEL" paired --family fma-resident --owners "$DUMP"
+python3 test_g6lc_jit_resident.py "$MODEL" paired
+```
+
+`DUMP` is the generated `*__owners.tsv`, not the JSON report. The
+generic screen joins declaration IDs with direct receiver identities,
+not printed member names. Read/modify/write is a possible dependency,
+not a definite live-in. The optional binding requires the reviewed dump
+and model receipts. Do not relax the guards to accommodate other builds.
+Require an independent writer audit before adding another specialization.
+
+**Combined FP resident experiment.** Use the same pinned sources, owners
+dump and FMA-only `paired` control. Add `test_g6lc_fp_regions.py`:
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" arms --family fp-resident --owners "$DUMP"
+python3 test_g6lc_fp_regions.py "$MODEL" arms
+python3 test_g6lc_jit_lzc.py "$MODEL" arms "$TB" measured --cpu 3 --fma paired
+python3 test_g6lc_jit_lzc.py "$MODEL" arms "$TB" active --cpu 3 --fma paired --active
+```
+
+`--active` selects `ue_cpos_compare_1` and `ue_cpos_math450_1`. Check
+the four shadow counters (cast producer/consumer, noncomp producer/
+consumer) for actual misses, not just the name of the vector. Misses
+include reset. These replays do not represent sustained lane utilization.
+The paired stress test drives real generated methods and compares stores
+after each stage. It must catch both a missing transfer invalidation and
+a missing cold invalidation for each family. Keep the min/max assertion
+and the four shared control writes before the noncomp consumer guard.
+
+**Grouped NBA dispatch.** Run from a fresh private proxy directory. Use
+the `fp-resident` directory `arms` above for the first comparison and
+the new `groups` directory for the second. Keep the retained compiler,
+runtime, `MODEL`, `DUMP`, `CXX` and single-thread closure unchanged.
+Builds use up to four compiler processes; time the replay arms serially.
+
+```sh
+python3 g6lc_jit_lzc.py "$MODEL" groups --family fp-groups --owners "$DUMP"
+python3 test_g6lc_scheduled_groups.py "$MODEL" groups "$DUMP"
+python3 test_g6lc_jit_lzc.py "$MODEL" groups "$TB" grouped --cpu 3 --resident arms
+python3 test_g6lc_jit_lzc.py "$MODEL" groups "$TB" grouped-active --cpu 3 --resident arms --active
+python3 g6lc_jit_lzc.py "$MODEL" wide --family fp-groups-dsq --owners "$DUMP"
+python3 test_g6lc_scheduled_groups.py "$MODEL" wide "$DUMP"
+python3 test_g6lc_jit_lzc.py "$MODEL" wide "$TB" dsq --cpu 3 --resident groups --divider
+python3 test_g6lc_jit_lzc.py "$MODEL" wide "$TB" dsq-active --cpu 3 --resident groups --divider --active
+```
+
+`GROUP` counters 0/1/2 are FMA/cast/noncomp, 3 is optional divider
+combinational evaluation. `calls`, `idle`, `mixed` count group visits;
+`active` counts individual receivers. The first three masks must agree
+with the independently executed resident miss counts. Division uses an
+independent trigger and exact fixed-point test, not FP input validity.
+Never join across intervening calls or extend this to the assertion,
+sequential divider or memory paths. The stress test checks the projected
+FP schedule, not a standalone simulation of those omitted paths.
+
+`inherited_routes.exclusive_period` excludes original marked lines;
+`overlap_period` is already in the original attribution. `dynamic_windows`
+is a separate overlapping partition. It screens nonconstant offsets
+with sources wider than `--word-bits`; constant shifts and narrow
+sources stay in `other_marked`. `max_window_words` bounds the number of
+words touched by projected intervals for a valid offset, not the number
+of loads emitted or eliminated. Preserve bounds checks and full producer
+demand. Use `test_g6lc_sentinel_compiler.py BIN` for emission neutrality.
+
 Scope: the Verilated models of the GSys LibreCore testharness (`Variane_testharness`,
 pinned Verilator v5.008, builder `ovh_calltorch`). This guide records what the models
 actually spend their host instructions on (measured with callgrind, not guessed), which
@@ -5334,3 +5726,242 @@ cycles/s** with `+verilator+noassert` and IPC 0.87), while Round 2 (`VL_ONEHOT`-
 hoist) delivered **849.3 cycles/s** with full runtime assertions enabled. Both keep
 `--assert` intact in the binary and preserve exact 4-core RVFI traces.
 
+## 67. Packed field screen and second-build planning (2026-12-13)
+
+Proxy `ovh_calltorch`, `runs/packed-study-ZXyFWm5V`. Question: is there
+enough sampled scalar bit work outside the runtime to justify investigating
+deinterlacing? Reject a specific lowering without same-image IP ownership,
+producer/consumer epoch safety and matched fixed-work timing.
+
+Recovered `hyp8-fast-gcc13-t2` from perf's build-ID cache (`993d3684c36940a903551f8af43d61e984272495`,
+ELF SHA-256 `14296127f6f3e43d6b2b9b5c8bdd2f92c1a169554d027af9c07ac18740193c51`).
+`/tmp/clkskip-work/perf_fast/perf_fast.data` SHA-256
+`c0367f78f4e09d5a6545353bdaf3d7dafdf1532ebac41da5e9409941447cfb0e`;
+historical two-worker i64 SUCCESS at 13257 cycles. Not the paused boot
+models. Other historical sentinel captures without build IDs excluded.
+`mc-native.db` indexes 13043739 instructions. For `-g` captures, ingest
+uses `perf script -G` to suppress caller lines, not to count every frame.
+Independent period/count export agrees with `mc-cycles.db`: 49698 samples,
+243575057270 `cycles:Pu` period, 48172 mapped, 281 unresolved, 1245 other.
+
+`mc-cohorts.json`: spinUntil 17.43%, dequeWork 8.07%, core symbols
+64.65% of all period. The scalar logic + shift screen covers 29.03% total,
+27.50 percentage points in core symbols. Not all bit work is packing;
+even halving the latter at constant other cost would remove only 13.75%
+of sampled CPU period, not a wall prediction. Wait costs can move.
+At 0x16fb004 in core0 NBA comb `__868`, `shrd eax,edx,4` feeds a masked
+shift/OR merge. This 641823-byte function has 0.40% self weight; `__886`
+has 82341 bytes and 0.47%. Neither text size nor nearby displacements
+identify a SystemVerilog field. No reviewed DFG/IP bindings here.
+
+Separate `hyp8-wave8-sentinel-v1/output/model` survey: 520 pre / 9 post
+DFG snapshots, never add phases. Post-inline `mc-fields.jsonl`: 3932
+contiguous runs, 310 strided runs. All 19 strided runs of >=32 lanes hit
+observable storage, including 128 x 527-bit ROB records (518/6-bit fields)
+and 64 x 522-bit mem records (518/4-bit fields). These are direct reads,
+not a license to change storage. Index groups >=4 equal-width reads by
+source and adjacent constant gaps, retaining duplicate readers. A hole or
+interleaved unrelated offset can split a run. Do not coalesce writes.
+
+From `verif/regress/remote`, use a clean first Mdir with `--dumpi-sentinel 1`:
+
+```sh
+python3 g6lc_hyp8_tuning.py "$mdir" --dfg-plan --plugin hyp8/policies/hyp8_mc_sentinel.lua
+python3 g6lc_sentinel_execution.py --native-db mc-native.db --capture mc-cycles.db \
+  --event cycles:Pu --prefix Vg6lc_testharness --plugin hyp8/policies/hyp8_mc_sentinel.lua
+```
+
+`extraDfgFlags` is the incremental plan relative to the same Lua policy
+without observations, not a recipe override. Inspect the snapshot hashes
+and source/config/compiler identity before testing each flag separately
+in fresh Mdirs; never reuse a mixed or stale dump. `mc-plan.json` selects
+byte-plane, predicate packing and transpose fusion for experiments only.
+Check compiler hit counts, fresh matching PGO, four-hart RVFI, wait stamps
+and reversed-order wall comparisons before promotion. No RTL, silicon
+timing, ISA, config, reset, DFT or DTS changes.
+
+## 68. Distinguishing word carries from partial products (2026-12-13)
+
+`runs/carry-ba849DUX` on `ovh_calltorch`. `carry_walkback` in the native
+shortlist ranks SHLD/SHRD separately from ADC/ADCX/ADOX/SBB, by sampled
+self-period at matched instruction and function addresses. Static counts
+include unsampled sites; the denominator retains unmapped periods. These
+are mnemonic screens, not dependency proofs. Word transfers overlap the
+scalar shift screen. Do not add them.
+
+On section 67's MC capture, word transfers account for 1537476343 of
+243575057270 cycles:Pu period (0.631%); carry arithmetic for 24343154
+(0.010%). Core functions `__1123` and `__800` each have 3423 static double
+shifts but only 0.061% and 0.059% of total period on those IPs. The hottest
+sites (0x181bc02 and 0x1db4681) sit between word loads, masks and stores.
+An SHRD is not a multiply or proof of a particular RTL variable.
+
+The separate APU partial-product experiment was removed, including both
+policy hooks. It had no MC justification. Its historical artifacts are
+not a supported compiler recipe.
+
+## 69. Hyp8 MC rename reservation carry (2026-12-13)
+
+Question: does the host repeatedly schedule a forward-only dependency as
+feedback? Proxy `ovh_calltorch`, `/opt/testharness/runs/mc-carry-sGqwaI8V`.
+`wave` is a new build-ID relink from `hyp8-wave8-sentinel-v1/output/model`
+objects and archive (GCC 16.2 PGO, MC, four cores, two workers, assertions
+enabled). It is **not** the original ELF or section 67's GCC 13 executable.
+
+- `wave` SHA-256 `4927d8f5c3b71490add40fc60413d8c603b066bd4395442e7062647114212068`,
+  build ID `cbd71e62189ae9171290f7ee90ec4c4c03cb9369`. `native.db`:
+  16,155,395 instructions, 12,790 functions. Link map, dependency files
+  and overlay hashes identify translation units, not exact SV ownership of IPs.
+- `i64.elf` SHA-256 `304cf7492012b79e07ce3bf1a39874854ba57c3d2f16397b909f7871bd0a8a1a`;
+  `+tohost_addr=0x80001000 +debug_disable +max-cycles=200000`. Discovery
+  and holdout both SUCCESS at 12,878 cycles. RVFI 00/02/04/06 byte-identical
+  between these two runs. Not identical to the older 13,257-cycle build:
+  hart 00 line 930 reads 0 vs 1 at 0x80090240. Do not pool the builds.
+- Use `discovery/cap.db` and `holdout/final.db` only. `holdout/cap.db`
+  was attempted before perf closed and rejected. Mapped IP period conserved;
+  mapped instructions 83.65/88.10%, cycles 73.49/77.51%. Unresolved and
+  other-DSO periods stay in the denominators. `walk-{instructions,cycles}.json`
+  are two events, not additive. These unpinned captures are not a timing A/B.
+- `_eval_triggers__act` at 0x30c8d50: 926,444 bytes, 5,497 BTR and
+  5,497 BTS, 11.45/12.41% instruction and 4.44/4.07% cycle self-period.
+  `___024root__DepSet_he3e5f5a1__0.cpp` has 11,173 active trigger assignments
+  excluding initialization; 10,176 reference `u_read` (2,544 per core).
+  Assignment share is not a cost allocation. Trigger-word guard merging
+  already ran; it does not eliminate the change detectors that feed guards.
+
+`g6lc_rename_read.sv` SHA-256 `4470175bc337ecc321d3d9ee0558e752215821dd258428cc6e250faca88cc34a`,
+lines 215-236, 258-267, 313-342: each later lane consumes earlier same-bank
+reservations. `taken_lt[p] = OR({W{alloc_do[e]}} & lone_p[e])` for
+`e < p` in that bank, with a separate FP pool. Each allocation depends on
+its own candidate after the earlier takes. Aggregating lanes makes this
+look cyclic. The unsplit UNOPTFLAT path runs from 220 through 225, 262,
+284, 314 and 341 back to 220. Preserve lane 1's high-first priority,
+integer zero exclusion, all published masks and stall logic.
+
+Wave8 pre-inline snapshot 325 SHA-256
+`b6a2e742b5f543ad1af9c1a5479592f76fc42e20996c3f0088fe9d0210f5f62e`.
+`lane_carry` screens full-width, uniformly repeated constant-index row
+selects ANDed with one packed gate bit. Twelve groups: widths 224/200,
+lanes 0..5 with multiplicities 3,3,2,2,1,1 per pool. Old CONST vertices
+lack values; this cannot certify index equality, ordering or write epochs.
+Lua records the probe and separates active trigger and worker-loop symbols.
+Do not replace storage, ignore feedback or infer a runtime win from a hit.
+Instead expose independent lanes **before** DFG scheduling using the existing
+`split_var` machinery. The eight directives ship as
+`hyp8/policies/hyp8_mc_rename_carry.vlt` and are the MC build default
+(qualification below; `HYP8_BUILD_RENAME_CARRY=0` opts out). Use a fresh
+Mdir and the ordinary split-loop file as well.
+
+Isolated MC-file-list fixture: `ctl.json` records the invocation, compiler
+SHA-256 `8b390b26e29a5617c9105c3c82abd9ecb4ed2a90d9dbb73a133b38aa7f8e4346`.
+`g6lc_mc_rename_probe.cpp` checks allocation masks and stall independently,
+then streams all output words for comparison. Eight lanes, two banks,
+two harts, CKPT_DEPTH=128, 8-bit tags; random vectors are module stress,
+not a legal firmware trace. GCC 13.3 `-O2`. Control-only splitting (`bits`)
+retains seven UNOPTFLAT warnings and 2,548 active triggers; splitting both
+controls and payloads (`lanes`) leaves zero of each. DFG-on unsplit `ctl`
+and `single` fail trial 2 word 0 (INT/FP 0x4/0x5 expected 0x14/0x5).
+Repeated eval did not fix it. Unsplit `-fno-dfg`, split `-fno-dfg`, and
+split DFG-on one/two workers pass 32,768 vectors; all 5,898,240 output bytes
+match (SHA-256 `c6a9d4232c25a016e79232de4fc25036827453c3297b45f674bb8264f5af502d`).
+This disqualifies the failing fixture as a speed baseline. It does not
+establish incorrect architectural execution on the full model.
+
+`final-probe.cpp` is the repository driver with `--pair`: free mask 0x14,
+change valid/need from 0 to 5. Both lanes request INT; lane 0 takes bit 2,
+lane 2 must take bit 4. Unsplit DFG produced `alloc_do=5`, `taken_lt[2]=0`,
+both picks 4 and no stall. Disabling either pre- or post-inline DFG alone
+also fails. `pair_prev.cpp` observed `h048664bc__0=1` and previous=1.
+ICO trigger 3 and ACT trigger 2 use the same previous bit; ICO updates it
+before ACT's `act_sequent__TOP__802` can update `taken_lt[2][2]`.
+Scratch `onebit.cpp` saved/restored only this previous bit around ICO;
+the directed result changed to `taken_lt[2]=4`, second pick 0x10 and
+mask 0x14. Not a general fix. `V3Sched.cpp` shares a SenExprBuilder.
+The fixture shares 1,696 named previous fields between ICO and ACT;
+Wave8 shares **zero**. Do not apply this diagnosis to a full MC boot.
+
+Registered-input control: `registered.sv` registers each input before
+the same module, `reg.cpp` drives low then high per vector. Both arms use
+the same two-thread DFG recipe; `regA.json` unsplit vs `regB.json` with
+the eight directives. Both pass the pair and match the full reference
+stream. Active trigger width 2,549 vs 1. Raw `registered-abba.json` spans
+a severe timing regime change (A 60.71 to 3.13 seconds); reject the
+pooled median. No threshold or flag is learned from this batch.
+In `registered-repeat.json` (ABBA/BAAB, CPUs 3,5, output checked each
+trial), A used 24.33-25.33B instructions and B 3.34-4.21B. Median
+24.47B vs 3.54B, including driver and worker overhead. A took 2.96-5.29 s
+and B 0.20-1.59 s. The direction held in every pair but host variability
+precludes a precise ratio. These are isolated registered-module results.
+
+Fresh full MC emission only (`full.json`, original source closure, no
+native compile/link flags). Active vector 11,173 -> 981, `u_read` references
+in its trigger assignments 10,176 -> 0, total trigger word tests 73,421 ->
+9,012. Pre-inline snapshot 325 `e2b6b3995bb99016d509625e3e7f6b0a1b6636b2d499fdc540fb27b28937b59a`
+has zero unsplit carry groups. NBA still has 27 tasks, but dependencies
+change 55 -> 52 and lane assignment changes. No reuse of native objects,
+old profile counters or task IDs.
+
+**Qualification (2026-12-13, `mc-carry-sGqwaI8V/pgo-oz0cvzRL`, PASS).** Both
+arms verilated fresh from the same source closure with identical lua+sentinel
+tuning and fresh two-stage PGO on the same i64 workload (the archived Wave8
+training run's `tohost=125` failure was discarded; both arms trained on a
+verified 12,878-cycle PASS elf). Arm B differed only by `lanes.vlt` — the
+eight `split_var` directives now shipped as
+`hyp8/policies/hyp8_mc_rename_carry.vlt` and applied by default to all
+FLIST_MC targets (`HYP8_BUILD_RENAME_CARRY=0` opts out). Triggers 11,173 ->
+981 as predicted. Four reversed-order timed runs per arm (RVFI checked on
+every run, `perf stat` pinned): median A 26.04 s / 517 guest cycles/s /
+136.99 G retired host instructions; median B 16.87 s / 766.8 cycles/s /
+103.19 G instructions — ~25% fewer host instructions, ~35% lower wall time,
+~48% higher guest throughput, byte-identical four-hart RVFI on verifyA,
+verifyB and all eight timed replays. In-sample workload caveat stands: the
+same i64 elf trained and measured both arms; a boot-path PGO profile
+(`fw_payload.elf@0x80041730`) remains the open generalization check.
+
+## 70. Compiler-native producer-epoch NBA skipping — `-fclock-skip-epoch` (2026-12-14)
+
+`fp-max` is no longer receipt-pinned. `V3ClkSkip::clkSkipEpochAll`
+(`tools/verilator/src/V3ClkSkip.cpp:1973`) emits producer-epoch resident
+hold, two-step sequential sync and mutual fixed-point settling directly
+in the compiler under opt-in `-fclock-skip-epoch` (default off,
+`V3Options.cpp:1248`). It runs after `V3Trace`, refuses only `mtasks()`
+models, and tolerates `--timing` — unlike `clkSkipSinkAll`, which
+refuses timing designs. `collectEpochNbaSites` walks `_eval_nba`
+trigger-ifs; leaves need `callCount==1`, non-top scope, no args. Four
+families (TwoStepSeq, PipeHold, ExtKeyedCascade, MutualFixedPoint) plus
+cold invalidators emit `__Vclkskip_ep_*` masks and per-stage guarded
+call blocks; stats report groups/scopes/guarded calls/cold invalidators.
+
+**Evidence.** `t_clock_skip_epoch` self-passes
+(groups=6/scopes=6/calls=12/invalidators=4, all families MATCH);
+`t_clock_skip_epoch_trace` proves `--trace` coexistence; four emitted-
+code mutations all rejected; flag-off emits nothing. On
+`tb_g6lc_apu_vgsys` (`--binary --timing --assert`): 283 guarded calls
+across 131 scopes / 18 groups / 332 cold invalidators, 27 mask files.
+A/B vs identical control: **13/13 sessions byte-identical stdout**
+(compute/graphics/transfer/negative/epoch-reuse), wall speedups
+2.29x-4.19x (geomean ~2.7x, single samples); `perf stat` on
+`ue_cpos_vec4arith_1` shows 49.2% fewer retired instructions
+(125,745 -> 63,916 insns/sim-cycle, matching fp-max+PGO territory
+without PGO/LTO), IPC 0.67 -> 1.10, branch-misses 12.7x fewer.
+
+**Boundary vs `fp-max`.** Mutually exclusive: `g6lc_max_groups.py`
+requires unguarded contiguous call blocks and raises `ValueError` on
+epoch-guarded emission — do not stack them. The pass is the generic
+form; `fp-max` remains the oracle where generic proof fails
+(`vlSymsp`, `public_flat_rw`, args, top scope, multi-call leaves).
+Untested: stacking with `apu_vgsys_perf.lua`/`apu_pow2.lua` (AST-level,
+expected orthogonal) and with PGO/LTO. A 108-vector stratified sweep on
+the epoch binary gave 56 PASS + 52 pre-existing failures (46× CK_PAGES
+`got=58 exp=42` gpos oracle gap, fixture/bounds asserts) all verified
+byte-identical to control — zero epoch-attributable divergence. Wall
+times were taken on a contended shared host; instruction counts are
+the load-immune evidence. `tb_g6lc_apu_bridge` (full `g6lc_apu_sys` +
+`ApuVenus`) verilates cleanly with identical coverage (18/131/283/332)
+after fixing a stale `i_mem.gen_on.out_q` probe -> `i_mem.outstanding_o`
+(pre-existing TB bug). Note: the epoch code currently lives only in the
+local `tools/verilator` nested repo + `/tmp/vlt-epoch-work/vlt` build —
+`/opt/testharness/repo` and the provisioned `apu-verilator-pgo-v1` do
+NOT have `-fclock-skip-epoch` yet; committing/syncing the fork is the
+remaining step before the official APU flow can use it. Full data:
+`tools/verilator/apu-performance.md` (2026-12-14 section).

@@ -1615,14 +1615,39 @@ change (§1 correctness-preserving). Line numbers drift; names are the contract.
 
 ### 14.1 Interface delta (`g6lc_apu_mp_pkg.sv`)
 
-- `apu_mp_req_t` gains `beats[3:0]` (burst length in 8-byte beats; `0` = one beat,
-  today's behaviour) and, for writes, the beat data already streams on `wdata` per
-  beat as today — a burst read returns `beats` responses.
-- `apu_mp_rsp_t` gains `last` (set on the final beat of a burst) alongside `rdata`,
-  `err`. A burst of N beats produces exactly N `rsp_valid` pulses, the last flagged.
-- `beats` is sampled at accept; a requester may not change it mid-transaction. The
-  per-port contract is preserved: **at most one transaction per port, exactly one
-  response stream per accepted request, `flush_i` drops only un-issued work.**
+- `apu_mp_req_t` gains `beats[3:0]` — burst length in 8-byte beats. `beats` of `0`
+  or `1` is a single beat and is **bit-identical to today's behaviour**; `2..15` is a
+  burst. `beats` is sampled once, on the first beat-accept; a requester may not
+  change it mid-transaction. `addr` is the burst base (8-byte aligned); `dom`/`we`
+  are likewise latched on the first accept and held stable for the whole burst.
+- `apu_mp_rsp_t` gains `last` (set on the final beat of a response stream) alongside
+  `rdata`, `err`.
+
+**Read burst (`we=0`, `beats=N≥2`).** One `req_ready` pulse accepts the header
+(`dom`/`addr`/`beats`); `apmem` issues one `AR` (`len=N-1`, `BURST_INCR`, `size=3`)
+— or performs N `tc_sram` reads on a carve hit — and returns **N `rsp_valid` pulses**,
+one per beat, `rsp_o.rdata`/`err` per beat and `last` set on the final pulse. The
+requester consumes N responses; the `last`-flagged one ends the stream.
+
+**Write burst (`we=1`, `beats=N≥2`).** The beat data streams on `wdata`/`wstrb` **per
+beat through the existing `req_valid`/`req_ready` handshake** — `req_ready` becomes a
+per-beat accept strobe for the burst's duration. The requester holds `req_valid`
+high and presents one `{wdata,wstrb}` beat per `req_ready` pulse; the first pulse
+also latches the header (`dom`/`we`/`addr`/`beats`). `apmem` issues one `AW`
+(`len=N-1`, `BURST_INCR`) then streams the N captured beats on `W` (`last` on beat
+N-1), or writes the `tc_sram` banks directly on a carve hit. A write burst returns
+**one `rsp_valid` pulse** (`last=1`) after the `B` beat — writes carry no per-beat
+return data, so the response stream is a single completion, matching today's
+one-response-per-request for the write case.
+
+**Single beat (`beats` `0`/`1`).** Unchanged: one `req_ready` accept, one `rsp_valid`
+pulse (`last=1`).
+
+The per-port contract is preserved: **at most one transaction per port, exactly one
+response stream per accepted request, `flush_i` drops only un-issued work.** A burst
+is one transaction — one `req_valid` assertion — even though a write burst consumes
+N `req_ready` pulses (one per data beat) and a read burst emits N `rsp_valid` pulses.
+Non-burst requesters (`beats==0`) see no change.
 
 ### 14.2 Slot design (`g6lc_apu_apmem`)
 

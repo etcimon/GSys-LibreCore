@@ -1,5 +1,30 @@
 # LibreCore APU ordered fragment work
 
+## Graphics command and response boundaries
+
+Before rasterization, VnFront records both push-constant forms with the
+same 256-byte payload limit. Both vertex-buffer forms validate the full
+binding range without wrapping and resolve buffer handles before recording
+64-bit offsets. BindVertexBuffers2 does not enable dynamic stride. The
+index-buffer and viewport/scissor count forms keep their decoder payloads;
+CmdExec still receives the original command ID. These paths do not require
+ordered quads.
+
+GET_DISPLAY_INFO writes a six-word header and sixteen six-word modes.
+The response staging index follows the array depth, not the short capset
+length. The headless reply clears all modes; the single-scanout test
+checks the existing 640 by 480 mode. This does not negotiate a host
+surface or drive a physical output.
+
+Timing review: additional command comparisons and the binding carry bit
+feed record selection. The response read mux now covers the upper words
+before the registered write beat. No clock, reset, pipeline stage, SRAM,
+scan chain, ISA, configuration preset or device-tree change. Inspect
+these paths in STA before physical sign-off. The synthesis wrappers expose
+the existing scanout signals so wildcard port binding remains complete.
+
+## Ordered fragment execution
+
 `OrderedQuadsEn` is a default-off uncore `apu_cfg_t` experiment. All six
 presets leave it off. `apu_cfg_legal` requires an enabled Venus device.
 `APU_ORDERED_QUADS=1` enables the main VgSys test fixture. FS immediate

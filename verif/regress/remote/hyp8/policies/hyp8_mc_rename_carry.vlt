@@ -1,0 +1,18 @@
+// Copyright 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+// Validated MC default (hyp8-build-harness.sh applies it to FLIST_MC targets;
+// HYP8_BUILD_RENAME_CARRY=0 opts out). mc-carry-sGqwaI8V/pgo-oz0cvzRL A/B:
+// identical lua+sentinel PGO builds differed only by this file — arm B showed
+// ~25% fewer retired host instructions, ~35% lower wall time and byte-identical
+// RVFI on every timed run, with active triggers 11173 -> 981. Separates the
+// earlier-lane reservations before DFG scheduling; keep both pools and their
+// controls together — splitting controls alone was tested and did not help.
+`verilator_config
+split_var -module "g6lc_rename_read" -var "alloc_do"
+split_var -module "g6lc_rename_read" -var "falloc_do"
+split_var -module "g6lc_rename_read" -var "alloc_ok"
+split_var -module "g6lc_rename_read" -var "falloc_ok"
+split_var -module "g6lc_rename_read" -var "lone_p"
+split_var -module "g6lc_rename_read" -var "flone_p"
+split_var -module "g6lc_rename_read" -var "taken_lt"
+split_var -module "g6lc_rename_read" -var "ftaken_lt"

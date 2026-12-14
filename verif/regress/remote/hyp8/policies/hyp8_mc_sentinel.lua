@@ -16,7 +16,29 @@ else
 end
 select_verilator_flag("-fdfg-peephole-pack-bitwise-mux")
 
+-- Second-build candidates only. No evidence is passed on a normal first build.
+if sentinel.has_dfg() then
+    if sentinel.dfg_count("pack_byte_plane") > 0 then
+        select_verilator_flag("-fdfg-peephole-pack-byte-plane")
+    end
+    if sentinel.dfg_count("predicate_lane_tree") > 0 then
+        select_verilator_flag("-fdfg-peephole-pack-predicates")
+    end
+    if sentinel.dfg_count("masked_transpose_reductions") > 0 then
+        select_verilator_flag("-fdfg-peephole-fuse-transpose-reductions")
+    end
+end
+select_symbol_group("core", model.prefix .. "_g6lc_core")
+select_symbol_group("task_wait", "VlMTaskDoneMask9spinUntil")
+select_symbol_group("worker_queue", "VlWorkerThread9dequeWork")
+select_symbol_group("active_triggers", model.prefix .. "___024root___eval_triggers__act")
+select_symbol_group("worker_loop", "VlWorkerThread10workerLoop")
+
 -- Model-specific sentinel DFG probes (recorded in manifest.json).
+select_sentinel_probe("field_columns", "field_deinterlace", "*")
+select_sentinel_probe("field_slices", "field_slice", "*")
+-- Check the producer and scheduler separately. A row census cannot prove lane order.
+select_sentinel_probe("rename_carries", "lane_carry", "g6lc_rename_read*")
 select_sentinel_probe("strided_columns", "strided_column_tile", "*g6lc_core*")
 select_sentinel_probe("age_compares", "circular_age_compare", "*g6lc_core*")
 select_sentinel_probe("scatter_masks", "scatter_eq_mask", "*g6lc_core*")

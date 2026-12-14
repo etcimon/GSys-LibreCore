@@ -370,6 +370,12 @@ class ApuSourceManifestTests(unittest.TestCase):
 
 
 class ApuLeafTests(unittest.TestCase):
+    def test_vgsys_modes_are_binary(self):
+        for key in ('VGSYS_SPLIT', 'APU_MP_BURST', 'VGSYS_OBSERVE'):
+            self.assertEqual(proxy.apu_leaf_env([key + '=1']), {key: '1'})
+            with self.assertRaises(SystemExit):
+                proxy.apu_leaf_env([key + '=2'])
+
     def test_development_stage_and_budget_validation(self):
         self.assertEqual(proxy.apu_leaf_stages('dev'), ['dev'])
         self.assertEqual(proxy.apu_leaf_env(['APU_DEV_COHORT=layout',
@@ -613,14 +619,16 @@ class ApuProfileAuditTests(unittest.TestCase):
         profile['device']['apiVersion'] = 'latest'
         self.assertEqual(self.tables.audit_profile(profile)['status'], 'fail')
 
-    def test_live_profile_is_reported_as_experimental_not_conformant(self):
+    def test_live_profile_passes_static_audit_without_claiming_conformance(self):
         generated = self.root / 'corev_apu/apu/include/g6lc_apu_vn_pkg.sv'
         before = generated.read_bytes()
         result = subprocess.run([sys.executable, '-B', str(self.root / 'corev_apu/apu/tools/gen_vn_tables.py'),
                                  '--audit-profile'], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         report = json.loads(result.stdout)
-        self.assertEqual(report['status'], 'fail')
+        self.assertEqual(report['status'], 'pass')
+        self.assertEqual(report['findings'], [])
+        self.assertGreaterEqual(report['checkedRules'], 105)
         self.assertFalse(report['conformance'])
         self.assertEqual(generated.read_bytes(), before)
 

@@ -248,15 +248,15 @@ module g6lc_apu_shcore
     logic [1:0]      t2_v; logic [1:0][2:0] t2_i; logic [1:0][3:0] t2_a;
     always_comb begin
       for (int p = 0; p < 4; p++) begin
-        logic a0 = vic_elig_vec[2*p];
-        logic a1 = vic_elig_vec[2*p+1];
-        logic pick1 = a1 && (!a0 || (res_q[2*p+1].age > res_q[2*p].age));
+        automatic logic a0 = vic_elig_vec[2*p];
+        automatic logic a1 = vic_elig_vec[2*p+1];
+        automatic logic pick1 = a1 && (!a0 || (res_q[2*p+1].age > res_q[2*p].age));
         t1_v[p] = a0 | a1;
         t1_i[p] = pick1 ? 3'(2*p+1) : 3'(2*p);
         t1_a[p] = pick1 ? res_q[2*p+1].age : res_q[2*p].age;
       end
       for (int q = 0; q < 2; q++) begin
-        logic pick1 = t1_v[2*q+1] && (!t1_v[2*q] || (t1_a[2*q+1] > t1_a[2*q]));
+        automatic logic pick1 = t1_v[2*q+1] && (!t1_v[2*q] || (t1_a[2*q+1] > t1_a[2*q]));
         t2_v[q] = t1_v[2*q] | t1_v[2*q+1];
         t2_i[q] = pick1 ? t1_i[2*q+1] : t1_i[2*q];
         t2_a[q] = pick1 ? t1_a[2*q+1] : t1_a[2*q];

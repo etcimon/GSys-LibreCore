@@ -116,13 +116,11 @@ module g6lc_storamic_axi_memory #(
   // FIXED repeats its aligned unit, INCR spans the whole burst and WRAP
   // covers the entire wrap window. {last_byte, first_byte}, both 65-bit.
   // Narrow 12-bit within-page next_addr (legal AXI4 bursts never cross 4 KiB).
-  function automatic logic [63:0] next_addr(
-      input logic [63:0] addr, input logic [7:0] len,
-      input logic [2:0] size, input logic [1:0] burst);
-    logic [11:0] unit_bytes, span_m1, inc12, next12;
-    unit_bytes = 12'd1 << size;
-    span_m1    = ((12'(len) + 12'd1) << size) - 12'd1;
-    inc12      = (addr[11:0] & ~(unit_bytes - 12'd1)) + unit_bytes;
+  function automatic logic [63:0] next_addr_pre(
+      input logic [63:0] addr, input logic [11:0] unit_bytes,
+      input logic [11:0] span_m1, input logic [1:0] burst);
+    logic [11:0] inc12, next12;
+    inc12 = (addr[11:0] & ~(unit_bytes - 12'd1)) + unit_bytes;
     if (burst == 2'b00) next12 = addr[11:0];
     else if (burst == 2'b10) next12 = (addr[11:0] & ~span_m1) | (inc12 & span_m1);
     else next12 = inc12;
@@ -176,12 +174,14 @@ module g6lc_storamic_axi_memory #(
   typedef struct packed {
     mem_state_t           mem_state;
     logic                 m_write, m_last, prefer_write;
-    logic [7:0]           m_slot;
-    logic [63:0]          m_addr;
-    logic [DataWidth-1:0] m_data;
-    logic [Bytes-1:0]     m_mask;
-    txn_id_t              m_tag;
   } m_state_t;
+
+  logic [7:0]           m_slot_q;
+  logic [63:0]          m_addr_q;
+  logic [DataWidth-1:0] m_data_q;
+  logic [Bytes-1:0]     m_mask_q;
+  logic [3:0]           m_bytes_q;
+  txn_id_t              m_tag_q;
 
   typedef struct packed {
     logic [32:0] allocated;
@@ -232,11 +232,11 @@ module g6lc_storamic_axi_memory #(
   assign inflight_o           = wq.active || rq.active || (mq.mem_state != MIdle);
   assign quiesced_o           = rst_ni && quiesce_i && !inflight_o;
   assign mem_we_o             = mq.m_write;
-  assign mem_addr_o           = mq.m_addr;
-  assign mem_wdata_o          = mq.m_data;
-  assign mem_be_o             = mq.m_mask;
-  assign mem_tag_o            = mq.m_tag;
-  assign mem_slot_o           = mq.m_slot;
+  assign mem_addr_o           = m_addr_q;
+  assign mem_wdata_o          = m_data_q;
+  assign mem_be_o             = m_mask_q;
+  assign mem_tag_o            = m_tag_q;
+  assign mem_slot_o           = m_slot_q;
 
   // A105/A118/H-RL3: parallel sequence allocator with narrow 9/10-bit spans
   // and saturation-threshold fits check (eliminates 33-bit add->add->cmp at L273).
@@ -273,9 +273,12 @@ module g6lc_storamic_axi_memory #(
   assign aw_span9    = {1'b0, req_i.aw.len} + 9'd1;
   assign ar_span9    = {1'b0, req_i.ar.len} + 9'd1;
   assign both_span10 = ({2'b00, req_i.aw.len} + {2'b00, req_i.ar.len}) + 10'd2;
-  assign aw_end_a    = alloc_base + {24'h0, aw_span9};
-  assign ar_end_only = alloc_base + {24'h0, ar_span9};
-  assign ar_end_both = alloc_base + {23'h0, both_span10};
+  wire [32:0] aw_end_keep      = sq.allocated + {24'h0, aw_span9};
+  wire [32:0] ar_end_only_keep = sq.allocated + {24'h0, ar_span9};
+  wire [32:0] ar_end_both_keep = sq.allocated + {23'h0, both_span10};
+  assign aw_end_a    = seq_renew_ev ? {24'h0, aw_span9}    : aw_end_keep;
+  assign ar_end_only = seq_renew_ev ? {24'h0, ar_span9}    : ar_end_only_keep;
+  assign ar_end_both = seq_renew_ev ? {23'h0, both_span10} : ar_end_both_keep;
   // H-RL3 saturation guard: any span <= 512 fits automatically whenever remaining >= 1024.
   wire [32:0] rem_eff  = seq_renew_ev ? SeqLimit : seq_rem_q;
   wire        rem_wide = |rem_eff[32:10];
@@ -283,19 +286,22 @@ module g6lc_storamic_axi_memory #(
   assign ar_fits_only     = rem_wide || ({1'b0, ar_span9} <= rem_eff[9:0]);
   assign ar_fits_after_aw = rem_wide || (both_span10      <= rem_eff[9:0]);
   assign aw_admit         = aw_acc_w && aw_ok && aw_fits;
-  assign ar_admit         = ar_acc_w && ar_ok && (aw_admit ? ar_fits_after_aw : ar_fits_only);
+  wire   ar_admit_no_aw   = ar_acc_w && ar_ok && ar_fits_only;
+  wire   ar_admit_with_aw = ar_acc_w && ar_ok && ar_fits_after_aw;
+  assign ar_admit         = aw_admit ? ar_admit_with_aw : ar_admit_no_aw;
   assign aw_seq_assigned  = 32'(alloc_base);
   for (genvar b = 0; b < 32; b = b + 8) begin : gen_arseq_lane
     logic aw_a_b;
-    assign aw_a_b = aw_admit;
+    assign aw_a_b = aw_acc_w && aw_ok && aw_fits;
     assign ar_seq_assigned[b +: 8] = aw_a_b ? aw_end_a[b +: 8] : alloc_base[b +: 8];
   end
   for (genvar b = 0; b < 33; b = b + 8) begin : gen_alloc_next_lane
     localparam int unsigned LW = ((b + 8) <= 33) ? 8 : (33 - b);
     logic s_both, s_aw, s_ar;
-    assign s_both = aw_admit && ar_admit;
-    assign s_aw   = aw_admit && !ar_admit;
-    assign s_ar   = !aw_admit && ar_admit;
+    // Boolean absorption (Part XII.5): evaluate s_both/s_aw/s_ar in parallel without chaining aw_admit -> ar_admit.
+    assign s_both = aw_acc_w && aw_ok && aw_fits && ar_admit_with_aw;
+    assign s_aw   = aw_acc_w && aw_ok && aw_fits && !ar_admit_with_aw;
+    assign s_ar   = !(aw_acc_w && aw_ok && aw_fits) && ar_admit_no_aw;
     assign alloc_next[b +: LW] = s_both ? ar_end_both[b +: LW] :
                                  s_aw   ? aw_end_a[b +: LW] :
                                  s_ar   ? ar_end_only[b +: LW] :
@@ -311,7 +317,14 @@ module g6lc_storamic_axi_memory #(
       assert (aw_fits          === (aw_end_a    <= SeqLimit)) else $error("axi_memory: aw_fits equiv");
       assert (ar_fits_only     === (ar_end_only <= SeqLimit)) else $error("axi_memory: ar_fits_only equiv");
       assert (ar_fits_after_aw === (ar_end_both <= SeqLimit)) else $error("axi_memory: ar_fits_after_aw equiv");
+      assert (aw_end_a         === (alloc_base + {24'h0, aw_span9}))    else $error("axi_memory: aw_end_a equiv");
+      assert (ar_end_only      === (alloc_base + {24'h0, ar_span9}))    else $error("axi_memory: ar_end_only equiv");
+      assert (ar_end_both      === (alloc_base + {23'h0, both_span10})) else $error("axi_memory: ar_end_both equiv");
     end
+    if (rst_ni && service_ready_o && wq.active && !wq.fault && !wq.done)
+      assert (w_cur_seq_q === (wq.seq + 32'(wq.beat))) else $error("axi_memory: w_cur_seq_q equiv");
+    if (rst_ni && service_ready_o && rq.active && !rq.fault)
+      assert (r_cur_seq_q === (rq.seq + 32'(rq.beat))) else $error("axi_memory: r_cur_seq_q equiv");
   end
   // pragma translate_on
 
@@ -383,7 +396,11 @@ module g6lc_storamic_axi_memory #(
   // Shared memory-completion & walker-end precomputes (hoisted once).
   logic mem_rsp_match, mem_rsp_stale, mem_rsp_err;
   assign mem_rsp_match = service_ready_o && mem_rvalid_i &&
-                         (mq.mem_state == MResponse) && (mem_tag_i == mq.m_tag);
+                         (mq.mem_state == MResponse) &&
+                         (mem_tag_i.reset_generation == m_tag_q.reset_generation) &&
+                         (mem_tag_i.seq == m_tag_q.seq) &&
+                         ({mem_tag_i.epoch, mem_tag_i.axi_id, mem_tag_i.source, mem_tag_i.beat} ==
+                          {m_tag_q.epoch, m_tag_q.axi_id, m_tag_q.source, m_tag_q.beat});
   assign mem_rsp_stale = service_ready_o && mem_rvalid_i && !mem_rsp_match;
   assign mem_rsp_err   = mem_error_i || !mem_ready_i;
 
@@ -391,9 +408,34 @@ module g6lc_storamic_axi_memory #(
   assign w_walk_end = {1'b0, active_map[wq.walk_i].base} + {1'b0, active_map[wq.walk_i].bytes};
   assign r_walk_end = {1'b0, active_map[rq.walk_i].base} + {1'b0, active_map[rq.walk_i].bytes};
 
+  logic [31:0] w_cur_seq_q, r_cur_seq_q;
+  logic [11:0] w_unit_q, w_span_m1_q, r_unit_q, r_span_m1_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_burst_step_regs
+    if (!rst_ni) begin
+      w_cur_seq_q <= '0; r_cur_seq_q <= '0;
+      w_unit_q <= 12'd1; w_span_m1_q <= '0;
+      r_unit_q <= 12'd1; r_span_m1_q <= '0;
+    end else if (service_ready_o) begin
+      if (aw_acc_w) begin
+        w_unit_q    <= 12'd1 << req_i.aw.size;
+        w_span_m1_q <= ((12'(req_i.aw.len) + 12'd1) << req_i.aw.size) - 12'd1;
+        w_cur_seq_q <= aw_seq_assigned;
+      end else if (w_acc_w && (wq.left != 0)) begin
+        w_cur_seq_q <= w_cur_seq_q + 32'd1;
+      end
+      if (ar_acc_w) begin
+        r_unit_q    <= 12'd1 << req_i.ar.size;
+        r_span_m1_q <= ((12'(req_i.ar.len) + 12'd1) << req_i.ar.size) - 12'd1;
+        r_cur_seq_q <= ar_seq_assigned;
+      end else if (r_ret_w && (rq.left != 0)) begin
+        r_cur_seq_q <= r_cur_seq_q + 32'd1;
+      end
+    end
+  end
+
   logic [63:0] w_next_addr_c, r_next_addr_c;
-  assign w_next_addr_c = next_addr(wq.addr, wq.len, wq.size, wq.burst);
-  assign r_next_addr_c = next_addr(rq.addr, rq.len, rq.size, rq.burst);
+  assign w_next_addr_c = next_addr_pre(wq.addr, w_unit_q, w_span_m1_q, wq.burst);
+  assign r_next_addr_c = next_addr_pre(rq.addr, r_unit_q, r_span_m1_q, rq.burst);
 
   // Separate output-family continuous assigns for resp_o.
   always_comb begin : p_resp_out
@@ -487,7 +529,7 @@ module g6lc_storamic_axi_memory #(
           wd.data     = req_i.w.data;
           wd.mask     = req_i.w.strb;
           wd.tag      = '{reset_generation: wq.generation, epoch: sq.epoch,
-                          seq: wq.seq + 32'(wq.beat), axi_id: 16'(wq.id),
+                          seq: w_cur_seq_q, axi_id: 16'(wq.id),
                           source: wq.source, beat: wq.beat};
         end
       end
@@ -586,40 +628,44 @@ module g6lc_storamic_axi_memory #(
         rd.valid = 1'b1;
         rd.error = rq.fault || mem_rsp_err;
         rd.fault = rq.fault || mem_rsp_err;
-        rd.data  = (rq.fault || mem_rsp_err) ? '0 : mask_data(mem_rdata_i, mq.m_mask);
+        rd.data  = (rq.fault || mem_rsp_err) ? '0 : mask_data(mem_rdata_i, m_mask_q);
       end
     end
   end
 
-  // ---- Channel 3: Memory Command Arbiter ----
+  // ---- Channel 3: Memory Command Arbiter (H-PT1 narrow control vs cold payload) ----
   logic [63:0] r_flat_addr_c;
   assign r_flat_addr_c = r_word_aligned - BaseAddr;
+  wire m_issue_ev = service_ready_o && (mq.mem_state == MIdle) && (want_read || want_write);
+  wire [Bytes-1:0] m_mask_sel = pick_wr_beat ? wq.mask : read_lanes;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mem_payload
+    if (!rst_ni) begin
+      m_slot_q  <= '0;
+      m_addr_q  <= '0;
+      m_data_q  <= '0;
+      m_mask_q  <= '0;
+      m_bytes_q <= '0;
+      m_tag_q   <= '0;
+    end else if (m_issue_ev) begin
+      m_slot_q  <= MapEn ? reg_hit_slot : '0;
+      m_addr_q  <= MapEn ? reg_hit_addr : (pick_wr_beat ? wq.word : r_flat_addr_c);
+      m_data_q  <= pick_wr_beat ? wq.data : '0;
+      m_mask_q  <= m_mask_sel;
+      m_bytes_q <= 4'($countones(m_mask_sel));
+      m_tag_q   <= pick_wr_beat ? wq.tag
+                                : '{reset_generation: rq.generation, epoch: sq.epoch,
+                                    seq: r_cur_seq_q, axi_id: 16'(rq.id),
+                                    source: rq.source, beat: rq.beat};
+    end
+  end
+
   always_comb begin : p_mem_chan
     md = mq;
     if (service_ready_o) begin
       if ((mq.mem_state == MIdle) && (want_read || want_write)) begin
         md.mem_state = MGrant;
-        if (MapEn) begin
-          md.m_slot = reg_hit_slot;
-          md.m_addr = reg_hit_addr;
-        end
-        if (pick_wr_beat) begin
-          md.m_write = 1'b1;
-          md.m_last  = wq.buf_last;
-          if (!MapEn) md.m_addr = wq.word;
-          md.m_data  = wq.data;
-          md.m_mask  = wq.mask;
-          md.m_tag   = wq.tag;
-        end else begin
-          md.m_write = 1'b0;
-          md.m_last  = (rq.left == 0);
-          if (!MapEn) md.m_addr = r_flat_addr_c;
-          md.m_data  = '0;
-          md.m_mask  = read_lanes;
-          md.m_tag   = '{reset_generation: rq.generation, epoch: sq.epoch,
-                         seq: rq.seq + 32'(rq.beat), axi_id: 16'(rq.id),
-                         source: rq.source, beat: rq.beat};
-        end
+        md.m_write   = pick_wr_beat;
+        md.m_last    = pick_wr_beat ? wq.buf_last : (rq.left == 0);
         // pragma translate_off
         if (MapEn && !found)
           $fatal(1, "STORAMIC_MAP_LOOKUP_MISS");
@@ -668,7 +714,7 @@ module g6lc_storamic_axi_memory #(
     events_o.mem_error        = mem_rsp_match && mem_rsp_err;
     events_o.mem_read         = mem_rsp_match && !mem_rsp_err && !mq.m_write;
     events_o.mem_write        = mem_rsp_match && !mem_rsp_err &&  mq.m_write;
-    events_o.mem_bytes        = (mem_rsp_match && !mem_rsp_err) ? 8'($countones(mq.m_mask)) : 8'd0;
+    events_o.mem_bytes        = (mem_rsp_match && !mem_rsp_err) ? {4'd0, m_bytes_q} : 8'd0;
     events_o.stale_completion = mem_rsp_stale;
   end
 
