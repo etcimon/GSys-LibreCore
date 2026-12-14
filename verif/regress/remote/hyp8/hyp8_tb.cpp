@@ -946,6 +946,26 @@ done_processing:
   }
   bool bulk_done = false;
   while (get_section(&addr, &len)) {
+    // DRAM-window overflow diagnostic. Every copy below clips its section to
+    // [dram_base, dram_base+mem_size); a LOAD that reaches into the DRAM
+    // aperture but past that window is silently dropped (reads back as zero)
+    // and the storamic AXI frontend SLVERRs every store there. That is the
+    // failure of a small CKPT_WORDS model (e.g. 2**15 = 256 KiB) handed a
+    // full Linux image whose .data/.bss sit above the window — name it at
+    // preload time instead of after a multi-million-cycle fault storm.
+    if (len > 0) {
+      const uint64_t sa = (uint64_t)addr;
+      const uint64_t se = sa + (uint64_t)len;
+      const uint64_t wend = dram_base + (uint64_t)mem_size;
+      const uint64_t ap_hi = dram_base + 0x40000000ULL;  // ariane_soc DRAM aperture
+      if (se > dram_base && sa < ap_hi && se > wend) {
+        std::cerr << std::hex
+                  << "[preload] DRAM-OVERFLOW LOAD@0x" << sa << "+0x" << (uint64_t)len
+                  << " end=0x" << se << " beyond model window end=0x" << wend
+                  << " (mem_size=0x" << (uint64_t)mem_size << "); clipped tail "
+                     "reads as zero and stores there will SLVERR" << std::dec << "\n";
+      }
+    }
     if (!bulk_done && addr == (long long)dram_base) {
       // Read the PHDR's real extent, not the whole window: fesvr's hexwriter
       // memif is a sparse map that materialises a node per chunk touched, so a

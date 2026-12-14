@@ -105,6 +105,11 @@ SOC_MAP = [
     ('dram', 0x80000000, 0x40000000),
 ]
 
+# A witness log still being written this recently belongs to a live run;
+# 'no-shell' is only honest once the log has gone stale. Matches the
+# autoingest cadence (300 s) with headroom for large-log parse time.
+LIVE_LOG_FRESH_S = 300
+
 # error type -> (origin, rfix entry, description); matched by longest prefix
 ETYPES = {
     'axi.r.va-alias': ('stale-context', 'RFIX-131a-01/02',
@@ -921,7 +926,14 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
               run.max_cycle is not None and run.max_cycle >= 100000):
             run.verdict = 'fail(storamic-boot-not-ready)'
         elif run.verdict is None:
-            run.verdict = 'no-shell'
+            # No terminal marker and no shell/userspace milestone. If the
+            # log is still being written the run is live — 'running' until
+            # a verdict or milestone lands; a stale log stays 'no-shell'.
+            try:
+                log_age = time.time() - log.stat().st_mtime
+            except OSError:
+                log_age = float('inf')
+            run.verdict = 'running' if log_age < LIVE_LOG_FRESH_S else 'no-shell'
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
     db.executemany('INSERT INTO uart VALUES(?,?,?,?,?)', [(rid,) + u for u in run.uart])
     files = rvfi_files(out_dir, test)
