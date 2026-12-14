@@ -97,6 +97,18 @@
   49.2% fewer retired insns/cyc and 2.29-4.19x wall on vgsys A/B with
   byte-identical output. Remaining: qualify stacking with Lua policies
   + PGO/LTO and the L4 `tb_g6lc_apu_bridge` closure.
+  **Composition smoke 2026-12-14:** full `apu_vgsys_perf.lua` stack
+  verilated clean on the epoch-capable PGO toolchain
+  (`f94a3eef…/pgo-69aec2d0…`) — `--unroll-count 256 --unroll-stmts
+  131072 --stats` + `--x-initial fast --x-assign fast --inline-mult 500
+  --output-split-cfuncs 2000 -fclock-skip-epoch` + codegen opts → 196
+  cpp / 281 MB, epoch guards live in emitted code
+  (`epoch__1290__st/hnd/swept/live_slots`). `g6lc_hyp8_tuning.py
+  prepare` overlay phase then fired **assert-guard-hoist ×1006 across 45
+  TUs** and wrote `hyp8-packed-tiled/rules.mk` (90 lines) — Lua
+  flag-selection + AST-overlay stacking proven through prepare(); the
+  instrument→train→profile-use(+LTO) legs remain for the apu-leaf
+  top/bridge stages.
 - [x] `mc-apu-Wl8hwi/routes-cZlYEjYx/windows`: recovered inherited
   SEL/CONCAT and dynamic-window contexts with identical native text.
 - [x] `mc-apu-Wl8hwi/align-Y0FI5OhW`: bounded aligned-payload DFG
