@@ -27103,6 +27103,40 @@ Retired incomplete/unrelated artifacts outside the `smt_legacy` / `fetch_B` trac
   Committed in the APU/Venus lane checkpoint (see git log for the
   `APU/Venus: RTL vnpump semaphore-resource execution` commit); unit/
   synth leaf evidence only, zero capsets.
+- [ ] Semaphore-resource protocol fidelity gap vs reference renderer
+  (found 2026-12-14, L1 root-cause, not yet fixed): the committed
+  `vkImportSemaphoreResourceMESA`/`vkWaitSemaphoreResourceMESA` path
+  implements only the "imported resource binding" subset and diverges
+  from stock Mesa+virglrenderer on the two cases that actually occur.
+  (a) `vkImportSemaphoreResourceMESA`: Mesa `vn_queue.c` sends
+  `resourceId=0` unconditionally for `VN_SYNC_TYPE_IMPORTED_SYNC_FD`
+  (sync-fd import at submit fixup, and the `vkGetSemaphoreFdKHR`
+  re-import); virglrenderer `vkr_dispatch_vkImportSemaphoreResource-
+  100000MESA` asserts `resourceId==0` and performs NO blob lookup —
+  resourceId 0 is the "signaled sync_fd -1 payload" sentinel
+  (`VK_SEMAPHORE_IMPORT_TEMPORARY_BIT`, fd=-1). Our `g6lc_apu_vnpump.sv`
+  0xF6 arm instead runs `StOtReq` → `APU_OBJTAB_OP_LOOKUP`
+  `APU_VG_ID_TAG|rid` kind `APU_VN_KIND_APU_BLOB_SHMEM`, so rid=0 only
+  survives if the guest happened to create a blob-kind resource with
+  virtio id 0 (scanout/blob); otherwise `APU_OBJTAB_OK` fails →
+  `StFatal` → ring fault → device lost. Golden `t_cmd` mirrors the same
+  `blob_of(rid)` requirement, so the whole model stack consistently
+  encodes the narrower semantics — the gap is invisible to current
+  vectors (they use real blob rids ≥100). (b)
+  `vkWaitSemaphoreResourceMESA`: Mesa sends it for `DEVICE_ONLY`
+  payloads too (vn_GetSemaphoreFdKHR waits whenever payload is not
+  IMPORTED_SYNC_FD), i.e. on semaphores that were never imported — our
+  `StWaitSem` faults on `sem_of<0`. The device-side semaphore signal
+  state itself is not modeled at all. Fix shape: special-case
+  resourceId=0 in the 0xF6 arm as a "signaled" binding (no objtab
+  lookup; `vkWaitSemaphoreResourceMESA` on it returns immediately),
+  keep the blob-binding path for nonzero rids (memory-resource
+  payloads), and decide the never-imported/device-semaphore wait
+  semantics (track device signal or treat per reference). Requires
+  coordinated vnfront/vnpump + vn_golden `t_cmd` + LinearExecution
+  `sem_res` + directed vectors; verify against a real
+  `vkImportSemaphoreFdKHR`/`vkGetSemaphoreFdKHR` CTS leaf before
+  claiming the external-semaphore gate.
 - [x] apu-leaf unit verdict collected
   (`apu-leaf-20261106T173600-891a56a947e1`, snapshot d0493ae878e8):
   INCOMPLETE — 12 leaves PASS including the changed modules
