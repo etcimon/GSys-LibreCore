@@ -29,14 +29,20 @@ OPT_MAKEFLAGS = 'OPT_FAST=-O3 OPT_SLOW=-O1 OPT_GLOBAL=-O2'
 VLT_CODEGEN_FLAGS = ('--x-initial', 'fast', '--inline-mult', '500',
                      '--output-split-cfuncs', '2000')
 
-# hyp8-style fork passes (clock-skip-sink + opt-in DFG peepholes).  Measured
-# 0 hits on --timing APU models (V3ClkSkip bails out on --timing; sentinel DFG
-# reports 0 matching candidates), so kept opt-in via APU_VLT_FORK_PASSES=1.
-FORK_FLAGS = ('-fclock-skip-sink', '-fdfg-peephole',
+# hyp8-style fork passes (producer-epoch + clock-skip-sink + opt-in DFG
+# peepholes).  Kept opt-in via APU_VLT_FORK_PASSES=1: sink bails out on
+# --timing/--binary models and the sentinel DFG reports 0 matching
+# candidates on current APU RTL.  -fclock-skip-epoch is the exception —
+# it fires on single-threaded --timing models too (measured 2.29-4.19x
+# wall / ~49% fewer insns on tb_g6lc_apu_vgsys); the managed per-model
+# selection lives in apu_vgsys_perf.lua, this flag set is the blunt
+# all-fork-passes opt-in.
+FORK_FLAGS = ('-fclock-skip-epoch', '-fclock-skip-sink', '-fdfg-peephole',
               '-fdfg-peephole-pack-byte-plane', '-fdfg-peephole-pack-predicates',
               '-fdfg-peephole-pack-bitwise-mux', '-fdfg-peephole-guard-empty-mask',
               '-fdfg-peephole-fuse-transpose-reductions')
-_FORK_MARKERS = (b'clock-skip-sink', b'pack-bitwise-mux', b'fuse-transpose')
+_FORK_MARKERS = (b'clock-skip-epoch', b'clock-skip-sink', b'pack-bitwise-mux',
+                 b'fuse-transpose')
 
 
 def unroll_flags():
