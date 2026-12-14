@@ -296,6 +296,11 @@ ai-tensor:
 apu:
   extends: .pinned-verilator
   timeout: 1h
+  variables:
+    # register_interface typedefs (g6lc_apu_bus_pkg) + cvfpu fpnew sources
+    # (alu64 FP64 FMA; Flist.apu_{venus,shwave,rast,exec,fw,soc} at full).
+    GIT_SUBMODULE_STRATEGY: recursive
+    GIT_SUBMODULE_PATHS: corev_apu/register_interface core/cvfpu
   script:
     # `update = none` in .gitmodules: explicit syncs pass --checkout.
     - git submodule update --init --checkout --depth 1 specs/venus-protocol || git submodule update --init --checkout specs/venus-protocol

@@ -90,16 +90,16 @@ module tb_g6lc_apu_alu64;
     repeat (4) @(posedge clk);
 
     // ---- combinational integer ops ----
-    issue(16'd126, 64'h1, 64'h0, 64'hFFFF_FFFF_FFFF_FFFF, "neg 1");
-    issue(16'd126, 64'hFFFF_FFFF_FFFF_FFFB, 64'h0, 64'h5, "neg -5");
-    // -MIN wraps to MIN in two's complement (no abs semantics here).
-    issue(16'd126, 64'h8000_0000_0000_0000, 64'h0, 64'h8000_0000_0000_0000, "neg MIN");
-    // opc127 computes {~a[63], a[62:0]} (sign/magnitude transform), NOT
-    // abs(a): +5 -> 0x8000...5, -5 -> 0x7FFF...FB. Flagged in AGENTS-todo
-    // as a likely RTL bug pending the shader-ALU opcode spec.
-    issue(16'd127, 64'hFFFF_FFFF_FFFF_FFFB, 64'h0, 64'h7FFF_FFFF_FFFF_FFFB, "opc127 -5");
-    issue(16'd127, 64'h5, 64'h0, 64'h8000_0000_0000_0005, "opc127 +5");
-    issue(16'd127, 64'h8000_0000_0000_0000, 64'h0, 64'h0, "opc127 MIN");
+    // opc126 is OpSNegate (two's complement -a; -MIN wraps to MIN).
+    issue(16'd126, 64'h1, 64'h0, 64'hFFFF_FFFF_FFFF_FFFF, "sneg 1");
+    issue(16'd126, 64'hFFFF_FFFF_FFFF_FFFB, 64'h0, 64'h5, "sneg -5");
+    issue(16'd126, 64'h8000_0000_0000_0000, 64'h0, 64'h8000_0000_0000_0000, "sneg MIN");
+    // opc127 is OpFNegate (the ALU64 opcode space is literal SPIR-V
+    // opcode numbers): {~a[63],a[62:0]} == a ^ 0x8000...0, the IEEE-754
+    // sign-bit flip — correct for NaN and -0/+0 alike.
+    issue(16'd127, 64'hFFFF_FFFF_FFFF_FFFB, 64'h0, 64'h7FFF_FFFF_FFFF_FFFB, "fneg NaN");
+    issue(16'd127, 64'h5, 64'h0, 64'h8000_0000_0000_0005, "fneg denorm");
+    issue(16'd127, 64'h8000_0000_0000_0000, 64'h0, 64'h0, "fneg -0.0");
     issue(16'd128, 64'hFFFF_FFFF_FFFF_FFFF, 64'h1, 64'h0, "add carry");
     issue(16'd128, 64'h5, 64'h7, 64'hC, "add 5+7");
     issue(16'd128, 64'h7FFF_FFFF_FFFF_FFFF, 64'h1, 64'h8000_0000_0000_0000, "add ovf");

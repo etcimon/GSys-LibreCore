@@ -80,14 +80,21 @@ class PromotedTransferVectorTests(unittest.TestCase):
                 self.assertEqual(len(base_words), len(prom_words))
                 diffs = [i for i, (b, p) in enumerate(zip(base_words, prom_words))
                          if b != p]
-                # only a few recorded address words may move, all by the same
-                # word-aligned positive delta (the *2 payload relocation)
+                # only a few recorded address words may move, all by positive
+                # word-aligned deltas (the *2 payload relocations). A session
+                # promoting N commands produces up to N cumulative deltas —
+                # pointers after the k-th promoted payload shift by the sum of
+                # the first k payload growths (ue_cpos_clear_rgba8_c2_1 has
+                # two promoted commands -> deltas {92, 184}).
                 self.assertLessEqual(len(diffs), 32)
                 deltas = {prom_words[i] - base_words[i] for i in diffs}
-                self.assertEqual(len(deltas), 1)
-                delta = next(iter(deltas))
-                self.assertGreater(delta, 0)
-                self.assertEqual(delta % 4, 0)
+                n_promoted = sum(prom_n for p, _c, _b, _s, prom_n, _l in PROMOTED
+                                 if p == promoted)
+                self.assertGreaterEqual(len(deltas), 1)
+                self.assertLessEqual(len(deltas), max(1, n_promoted))
+                for delta in deltas:
+                    self.assertGreater(delta, 0)
+                    self.assertEqual(delta % 4, 0)
 
 
 if __name__ == '__main__':

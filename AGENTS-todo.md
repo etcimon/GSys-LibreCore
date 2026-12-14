@@ -28327,10 +28327,12 @@ verified; device/sim/CTS execution explicitly deferred per user directive):
   **241/241 opcodes** matched verbatim against `specs/SPIRV-Headers/.../spirv.core.grammar.json`;
   `py_compile` clean across all modified Python files.
 - [x] **Deferred verification (sim legs landed 2026-12-14):**
-  `tb_g6lc_apu_alu64` (directed bench, `run-apu-alu64.sh`, added to
-  `run-apu-ci.sh` STANDARD_SUITES) — remote PASS **85 checks / 0 errors** on
-  `verilator-v5.008-g6lc-clkskip`: all 1-cycle comb ops (neg/abs-variant
-  opc127/add/sub/compares/logic/shifts incl. `b_i[5:0]` 64-wrap), iterative
+  `tb_g6lc_apu_alu64` (directed bench, `run-apu-alu64.sh`, in
+  `run-apu-ci.sh` FULL_SUITES — fpnew_fma is %Error-BLKANDNBLK on the CI
+  pinned upstream v5.008, so it needs the repo g6lc toolchain like
+  vgtop/vgsys) — remote PASS **85 checks / 0 errors** on
+  `verilator-v5.008-g6lc-clkskip`: all 1-cycle comb ops (OpSNegate/OpFNegate/
+  OpIAdd/OpISub/compares/logic/shifts incl. `b_i[5:0]` 64-wrap), iterative
   `imul64` (opc132), and FP64 FMA (opc129/131/133 via fpnew). Bench drives
   `valid_i` negedge-to-negedge so the single sampling posedge sees settled
   inputs; results checked at negedge while `out_valid_o` is high.

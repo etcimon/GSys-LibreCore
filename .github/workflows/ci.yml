@@ -402,6 +402,15 @@ jobs:
           git submodule update --init --checkout --depth 1 specs/venus-protocol \
             || git submodule update --init --checkout specs/venus-protocol
 
+      # APU lanes compile against two more submodule trees: the register-bus
+      # typedefs (corev_apu/register_interface, g6lc_apu_bus_pkg.sv) and the
+      # cvfpu fpnew sources (alu64 FP64 FMA; also Flist.apu_{venus,shwave,
+      # rast,exec,fw,soc} at full coverage).
+      - name: APU submodules (register_interface + cvfpu)
+        run: |
+          git submodule update --init --checkout --recursive --depth 1 \
+            corev_apu/register_interface core/cvfpu
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
