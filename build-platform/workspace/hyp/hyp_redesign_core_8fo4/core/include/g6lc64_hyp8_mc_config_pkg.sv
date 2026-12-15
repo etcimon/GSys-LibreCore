@@ -85,7 +85,16 @@ package g6lc_config_pkg;
 
   localparam G6LCConfigDcacheFlushOnFence = 1'b0;
   localparam G6LCConfigDcacheFlushOnFenceI = 1'b0;
-  localparam G6LCConfigDcacheInvalidateOnFlush = 1'b0;
+  // hyp8-mc ckpt: the resync-on-release flush_dcache must invalidate the L1
+  // directory, not merely write back dirty lines. HPDCACHE_WT maps
+  // dcache_flush_i to CMO_FLUSH_ALL when this is 0, which keeps clean lines
+  // valid — a cdata[] line cached as pattern B before R_RESTORE then serves
+  // stale B after the image write-back (FAIL_DATA_RESTORED). FLUSH_INVAL_ALL
+  // drops the directory like the legacy-WT flush_i set-walk does. In this
+  // package dcache_flush_i is only ever asserted by the checkpoint resync
+  // (DcacheFlushOnFence*=0, exceptions use exc_flush), so the invalidate is
+  // free outside ckpt.
+  localparam G6LCConfigDcacheInvalidateOnFlush = 1'b1;
 
   // 8 load-buffer entries need 3 bits of D\$ request id. At 1 the
   // load_unit assertion "DcacheIdWidth parameter is not wide enough to
