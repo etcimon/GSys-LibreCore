@@ -1308,6 +1308,15 @@ assign irq_active = irq_i[smt_active_hart];
   logic [HART_ID_BITS-1:0] smt_outgoing_hart;
   logic [G6LCCfg.VLEN-1:0] smt_npc_restore;
   logic                    smt_pc_restore;
+  // repc npc select: under drained-handoff SMT the PC bank tracks each hart's
+  // last-retire successor (the architectural frontier) for committed harts and
+  // the reset boot vector for never-committed ones, so smt_npc_restore already
+  // yields the correct restart for both. Forcing boot_addr_i on repc would
+  // reboot a hart that merely drained after running (flow ckpt re-ran main ->
+  // FAIL_BOOT_STATUS). NrHarts==1 banks a constant-0 wire-through and
+  // non-drained residency is not the architectural frontier, so those keep the
+  // boot-vector redirect. Driven below with the resync/repc assigns.
+  logic [G6LCCfg.VLEN-1:0] smt_npc_restore_sel;
   // Declared ahead of gen_smt_restart_frontier (slang requires declaration
   // before use); driven below with the rest of the commit-side redirects.
   logic                    smt_arch_redirect_valid;
@@ -1380,7 +1389,7 @@ assign irq_active = irq_i[smt_active_hart];
       // pulsing only once the FSM is back in IDLE sequences the boot-vector
       // restore strictly after the resync tail has drained.
       .smt_restore_i      (smt_pc_restore | repc_pulse),
-      .smt_npc_restore_i  (repc_pulse ? boot_addr_i : smt_npc_restore),
+      .smt_npc_restore_i  (smt_npc_restore_sel),
       .npc_q_o            (smt_npc_live),
       .fetch_frontier_pc_o(smt_fetch_frontier),
       .queue_oldest_valid_o(smt_queue_oldest_valid),
@@ -4247,6 +4256,10 @@ assign irq_active = irq_i[smt_active_hart];
   // Armed on the WAIT_HEAD done cycle, held through RESYNC_DRAIN, released
   // as a single-cycle pulse once the FSM returns to IDLE.
   assign repc_pulse = repc_pend_q && !resync_held;
+  assign smt_npc_restore_sel =
+      ((G6LCCfg.NrHarts > 1) && G6LCCfg.SmtDrainedHandoff)
+          ? smt_npc_restore
+          : (repc_pulse ? boot_addr_i : smt_npc_restore);
   assign resync_done        = resync_squash || resync_squash_nopc;
   assign resync_active      = resync_done || (storamic_resync_state_q == RESYNC_DRAIN);
   assign resync_commit_step = resync_squash ||
