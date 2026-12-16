@@ -41,12 +41,14 @@ unmodified while the entire optimization machinery observes and publishes teleme
 | [`pe-datapath.md`](pe-datapath.md) | `pe_dot`/`pe_dot_pipe`/`pe_dot_float`/`pe_dot_float_pipe`/`fp_dot`/`fp_mac` — the block-floating-point reduction model, `mac_step`, lane provisioning, measured FO4 state |
 | [`coherence-dma.md`](coherence-dma.md) | `desc_engine`/`desc_fetch`, `inval_queue` (DmaInvalEn→CMO), `cpl_fifo`, `dram_timing` page commands, `mem_store`, `enq_arb`, `cmd_fifo`, `addr_check`, `cap_window`, `island_apb`, `axi_cut` |
 | [`workload-autotuning.md`](workload-autotuning.md) | The inferred methodology — codec-of-policy (not profiler), frozen offline-PGO, operator-walk tracer, pattern cache, warm-up moving window, sub-code elevation, rejection/reshuffle, node shapes, provable MAC/s gains, the six directed tests, the QEMU/HF ladder |
+| [`performance-algorithms.md`](performance-algorithms.md) | **Performance-improving algorithms & measured >60× GPT-2 results** — governing cycle equation, dual-slot `ReuseBSlots=2` residency (`70.92×` / `60.07×` on Storamic), shift-addressed flat panels, grouped INT8 + FP16 `lm_head` + `accmode=01` chaining, watermarked trail C-store, 8-FO4 pipelining, and gated Storamic ST-025 persistence |
 | [`state-and-verification.md`](state-and-verification.md) | Current state — hyp-vs-production drift census, FO4 results (r17/r31–r41), the test surface, dormant-vs-live summary, open consumer seams and the ordered completion path |
 
 ## Reading order
 
 For the *contract* read `../ai-matrix/isa-encoding.md` §7 then `descriptor-abi.md` here.
-For the *compute path* read `gemm-sequencer.md` → `pe-datapath.md` → `cluster-dispatch.md`.
+For the *compute path & >60× speedup mechanisms* read `gemm-sequencer.md` → `pe-datapath.md`
+→ `cluster-dispatch.md` → `performance-algorithms.md`.
 For the *optimization plane* read `policy-codec.md` → `subcode-autotuner.md` → `va-turbo.md`
 → `workload-autotuning.md`. For *bring-up/config* read `config-gates.md` → `coherence-dma.md`.
 `state-and-verification.md` is the audit trail — read it last, or first if you want the

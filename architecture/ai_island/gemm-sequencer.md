@@ -69,21 +69,37 @@ are per-lane `{req,addr,data}` port arrays `[PeLanes]`/`[OutCols][PeLanes]`.
 
 ## 4. Residency — `reuse_a` / `reuse_b` (the VA-Turbo operand cache)
 
-Two independent directories, each a small CAM of resident operand panels:
+Two independent directories (`:1862-2085`), each a small associative CAM of resident
+operand panels (full algorithmic + benchmark breakdown in
+[`performance-algorithms.md`](performance-algorithms.md) §3):
 
-- **B directory** (`ReuseBEn`, weights): `ReuseBSlots=2` halves so **two half-panels
-  coexist**; a "big" panel evicts. Key = `{ptr, n/k dims, ldb, numfmt, epoch}`.
-- **A directory** (`ReuseAEn`, activations): key = `{ptr, m/k dims, lda, numfmt, epoch}`.
+- **B directory** (`ReuseBEn`, weights): `ReuseBSlots=2` bisects `OperandWordsBGrp` into
+  two `SlotWordsB = OperandWordsBGrp / 2` halves (`slot_base_tab[s] = s * SlotWordsB`).
+  A panel satisfying `small_c = ai_slot_small(n_grp_c, pitch_sh_c, SlotWordsB)` claims one
+  half-slot (`big_q[cur_q] = 0`) so **two half-panels coexist across tokens without
+  eviction** (note `OperandWordsB = LimN × ceil(MaxElementBytes·LimK / PeLanes)`: on the
+  integer strip `MaxElementBytes=1` gives `SlotWordsB = 128 KiB` = `256×512` INT8; on the
+  FP island `MaxElementBytes=4` gives `BankB = 1 MiB` and `SlotWordsB = 512 KiB`, so both
+  `512×512` and `256×512` INT8 panels of a `d_model=768` layer satisfy `small_c`). A larger
+  panel (`!small_c`) takes the whole bank (`b_base_q = 0, big_q[cur_q] = 1`) and evicts
+  the companion slot. Key = `{ptr_b, n, k, ldb, numfmt, epoch}` (`m` intentionally omitted
+  so weights survive `m` changes across prefill/decode).
+- **A directory** (`ReuseAEn`, activations): single-slot CAM, key =
+  `{ptr_a, m, k, lda, numfmt, epoch}` (`n` omitted so activation tiles survive across
+  output-column panels).
 
-A load is **skipped** only when `reuse_*_i && key match && safe`:
-`safe = disjoint(A,B) && !invalidated`. `g6lc_ai_gemm_span` (parallel
-`g6lc_ai_mul_seq` products → span/end/compare) proves the A/B/C regions disjoint —
-the residency-safety oracle. `epoch` invalidates on writer touch: software manages a
-`ReuseLease` (no HW snoop); `reuse_*_invalidate_i`/`reuse_*_epoch_i` are the inputs,
-`pmu_reuse_{a,b}_hit_o` the counters.
+A load is **skipped** (`ST_CHK → ST_MAC` on `A+B` hit; `ST_LA → ST_MAC` bypassing `ST_LB`
+on `B`-only decode hit) only when `reuse_*_i && key match && safe`:
+`safe = disjoint && !invalidated`. `valid_q[cur_q]` is cleared tentatively at `ST_IDLE &&
+start_i` and only re-established at `ST_DONE` if `!invalidated_q && !err_q` (any AXI
+`SLVERR` on `R` or C-store `B` drops residency). `g6lc_ai_gemm_span` (parallel
+`g6lc_ai_mul_seq` products → span/end/compare) proves the A/B/C regions disjoint. On the
+512-MAC Storamic-backed hyp8 build, `FLAG_REUSE_B` reduces `1×512×512` INT8 decode from
+`133,478 → 1,882` cycles (**`70.92×`**) and dual-slot `2 × (1×256×512)` decode from
+`133,836 → 2,228` cycles (**`60.07×`**).
 
-On the live plane `reuse_*=0` and `VaTurboEn=0` — the directories elaborate but never
-skip a load. `flags.reuse_a`/`reuse_b` (desc `bit23`/`bit15`) only take effect when
+On the live shipped package `reuse_*=0` and `VaTurboEn=0` — the directories elaborate but
+never skip a load. `flags.reuse_a`/`reuse_b` (desc `bit23`/`bit15`) only take effect when
 `VaTurboEn=1`.
 
 ## 5. Accumulate mode — `ST_LC` + dual accumulator banks
@@ -99,14 +115,21 @@ padding in the `OutCols` array (V2 column groups may have `g < OutCols` real col
 identity with one long reduction holds when the K split is a multiple of the PE lane
 count (the lane tree partitions each step).
 
-## 6. C store — trail + dual/wide
+## 6. C store — commit-watermarked trail + dual/wide
 
-`stc_i/stc_j` trail cursor runs behind `mac_i/mac_j` (`stc < mac`), so C stores
-overlap the MAC tail. `DualCRead = PeLanes>=2` reads `C[j],C[j+1]` in one cycle
-(different banks since `j%PeLanes`); `WideCStore = DualCRead && StoreWordsMax>2 &&
-PeLanes>=StoreWordsMax` packs an 8-byte pair per W. `c_cols_row_q`/`c_cols_done_q`
-track row-complete. `g6lc_ai_gemm_store_plan` computes the C-store burst plan +
-DRAM stripe math (`2^(ChanShift−s) − ceil(offset/2^s)` beats).
+`stc_i_q/stc_j_q` trail cursor runs behind the **committed** C-bank watermark
+`c_rows_done_q` / `c_cols_done_q` (never the raw issue cursor `i_q/j_q`, so in-flight
+pipelined dot results cannot be read early):
+- `trail_ready` (`:2409-2412`) fires either when a full row has committed
+  (`stc_i_q < c_rows_done_q`) or — for even $n \ge \text{TrailMinCols}$ (`32`) — intra-row
+  as soon as `TrailMinPairs` (`4` pairs = `8` outputs) commit ahead of `stc_j_q`. Wide
+  decode rows (`1×512`) therefore stream their 256 C-store beats concurrently with ongoing
+  MACs (`stc_cycles = 0`), whereas short rows ($n < 32$) wait for row completion to avoid
+  extra `AW` handshakes.
+- `DualCRead = PeLanes>=2` reads `C[j],C[j+1]` in one cycle (different banks since
+  `j & (PeLanes-1)`); `WideCStore = DualCRead && StoreWordsMax>2 && PeLanes>=StoreWordsMax`
+  packs an 8-byte pair per `W` beat. `g6lc_ai_gemm_store_plan` computes the C-store burst
+  plan + DRAM stripe math (`2^(ChanShift−s) − ceil(offset/2^s)` beats).
 
 ## 7. Elaboration asserts (legality)
 
