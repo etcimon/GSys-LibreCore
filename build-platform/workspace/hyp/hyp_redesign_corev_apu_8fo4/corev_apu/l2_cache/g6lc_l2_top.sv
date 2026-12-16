@@ -56,6 +56,12 @@ module g6lc_l2_top
     parameter bit          POSTED_WRITES = 1'b0,
     parameter int unsigned WTRK_DEPTH    = 4,
     parameter int unsigned RDTRK_DEPTH   = 4,
+    // Lever#1a early store-drain (needs POSTED_WRITES): a posted write's
+    // slave-B returns once its W burst is forwarded downstream (data-safe),
+    // not on the memory B. The tracker entry still lives to the memory B so
+    // the R1/R2/ATOP same-line hazard window is unchanged. Default 0 = the
+    // legacy "B on memory-B" behaviour bit-for-bit.
+    parameter bit          EARLY_B       = 1'b0,
     // T9d/M1d: set when the upstream agent may itself re-tag its posted
     // writes onto the reserved WR_ID — the inner engine of an L3 stack,
     // whose L2 forwards posted writes downstream on WR_ID. At the outer
@@ -808,6 +814,12 @@ assign mst_req_o  = slv_req_i;
   logic                        wtrk_aw_ok;
   logic                        wr_posted_q, wr_posted_d;
   logic [WTRK_W-1:0]           wr_trk_idx_q, wr_trk_idx_d;
+  // Lever#1a: one-cycle pulse naming the tracker entry whose posted write
+  // just had its last W beat forwarded downstream (data-safe → slave-B may
+  // return early). Driven in the S_BYPASS_W last-beat arm, sampled by the
+  // write tracker; tied low when EARLY_B=0.
+  logic                        wtrk_elig;
+  logic [WTRK_W-1:0]           wtrk_elig_idx;
   logic                        r_rdtrk_active_q, r_rdtrk_active_d;
   logic                        r_turn_q, r_turn_d;
   logic                        rdtrk_wants, rdtrk_grant;
@@ -1190,7 +1202,8 @@ assign mst_req_o  = slv_req_i;
         .DEPTH          (WTRK_DEPTH),
         .ID_WIDTH       (AXI_ID_WIDTH),
         .ADDR_WIDTH     (AXI_ADDR_WIDTH),
-        .AXI_USER_WIDTH (AXI_USER_WIDTH)
+        .AXI_USER_WIDTH (AXI_USER_WIDTH),
+        .EARLY_B        (EARLY_B)
     ) i_wtrk (
         .clk_i,
         .rst_ni,
@@ -1202,6 +1215,8 @@ assign mst_req_o  = slv_req_i;
         .push_need_r_i     (slv_req_i.aw.atop[5]),
         .mark_i            (wtrk_mark),
         .mark_idx_i        (wr_trk_idx_q),
+        .elig_i            (wtrk_elig),
+        .elig_idx_i        (wtrk_elig_idx),
         .full_o            (wtrk_full),
         .alloc_idx_o       (wtrk_alloc_idx),
         .m_b_valid_i       (mst_resp_i.b_valid),
@@ -1757,6 +1772,8 @@ assign mst_req_o  = slv_req_i;
     wr_r_pending_d = wr_r_pending_q;
     wr_b_done_d    = wr_b_done_q;
     wtrk_push      = 1'b0;
+    wtrk_elig      = 1'b0;
+    wtrk_elig_idx  = '0;
     rdtrk_push     = 1'b0;
     rdtrk_pop      = 1'b0;
     wr_posted_d    = wr_posted_q;
@@ -2231,10 +2248,19 @@ assign mst_req_o  = slv_req_i;
           slv_resp_o.r       = mst_resp_i.r;
           mst_req_o.r_ready  = slv_req_i.r_ready;
         end
-        if (slv_req_i.w_valid && mst_resp_i.w_ready && slv_req_i.w.last)
+        if (slv_req_i.w_valid && mst_resp_i.w_ready && slv_req_i.w.last) begin
           // A posted write is done here: its tracker entry routes the later
           // B through the uniform slave B channel (ordering rule 4).
+          // Lever#1a: this handshake is the data-safe point — the last W beat
+          // was just accepted downstream. Mark the entry B-eligible so its
+          // slave-B can return now rather than on the memory B. wr_trk_idx_q
+          // still names this write's entry (no AW is accepted mid-burst).
+          if (EARLY_B && POSTED_WRITES && wr_posted_q) begin
+            wtrk_elig     = 1'b1;
+            wtrk_elig_idx = wr_trk_idx_q;
+          end
           state_d = (POSTED_WRITES && wr_posted_q) ? S_IDLE : S_BYPASS_B;
+        end
       end
 
       S_BYPASS_B: begin

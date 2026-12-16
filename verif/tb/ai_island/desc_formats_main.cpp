@@ -20,6 +20,13 @@ int main(int argc, char** argv) {
     };
     top.rst_ni = 0; tick(); top.rst_ni = 1; tick();
     check(top.enums_ok_o, "core config enum/production mask contract");
+    // The descriptor engine computes the three operand spans in ST_SPAN through
+    // g6lc_ai_mul_seq, a WB-cycle shift-add multiplier (span_a/span_b WB=64,
+    // span_c WB=32).  Accepted descriptors therefore take ~WB_max + FSM
+    // overhead cycles, not the few cycles a pure PARSE->COMPLETE refusal needs.
+    // 128 covers the worst-case span stage with margin while still catching a
+    // descriptor that never completes.
+    constexpr unsigned kDescBound = 128;
     for (unsigned fmt = 0; fmt < 8; ++fmt)
     for (unsigned dtype = 0; dtype < 4; ++dtype)
     for (unsigned acc = 0; acc < 4; ++acc)
@@ -28,7 +35,10 @@ int main(int argc, char** argv) {
         top.fmt_i = fmt; top.dtype_i = dtype; top.accmode_i = acc;
         top.ew_i = ew; top.sparse_i = sparse;
         const unsigned effective = fmt == 0 && ew == 1 ? 1 : fmt;
-        const bool legal = !dtype && !acc && !sparse && fmt != 2 && ew < 2 && (fmt < 3 || !ew);
+        // desc_compute_mode_legal (g6lc_ai_desc_pkg): structural legality of the
+        // request.  accmode 01 (accumulate) is legal-as-request here; whether it
+        // executes is the separate CAP_OFF_ACCMODE/AccumulateEn gate below.
+        const bool legal = !dtype && acc < 2 && !sparse && fmt != 2 && ew < 2 && (fmt < 3 || !ew);
         for (unsigned mask : {1u, 3u, 0xfbu}) {
             top.mask_i = mask; top.eval();
             check(top.raw_fmt_o == fmt, "raw ingest accessor");
@@ -38,11 +48,15 @@ int main(int argc, char** argv) {
         // Full bitmap must not authorize sparse or unsupported arithmetic modes.
         top.mask_i = 0xff; top.eval();
         check(bool(top.granted_o) == legal, "wide-mask legality");
-        const bool accepted = legal && (3u & (1u << effective));
+        // Engine PARSE accepts iff desc_numfmt_granted(desc, DtypeMask=0x0003)
+        // AND NOT (accumulate && !AccumulateEn).  AccumulateEn=0 here, so an
+        // accmode==01 request is refused ST_BAD_FMT even though its format grant
+        // (granted_o) is high.
+        const bool accepted = legal && (3u & (1u << effective)) && acc != 1;
         check(top.ready_o, "engine ready");
         top.submit_i = 1; tick(); top.submit_i = 0;
         unsigned kicks = 0, checks = 0;
-        for (unsigned cycle = 0; cycle < 24 && !top.done_o; ++cycle) {
+        for (unsigned cycle = 0; cycle < kDescBound && !top.done_o; ++cycle) {
             top.eval();
             if (top.gemm_start_o) {
                 ++kicks;

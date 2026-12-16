@@ -130,7 +130,12 @@ package g6lc_apu_rast_pkg;
     logic [31:0]       depth_clamp_max;      // f32 user clamp max
     // (b) KHR_fragment_shader_barycentric
     logic [7:0]        fs_per_vtx_mask;      // FS Input locations decorated PerVertexKHR (uninterpolated v0/v1/v2)
-    logic [1:0]        fs_bary_mask;         // bit0=BaryCoordKHR (persp), bit1=BaryCoordNoPerspKHR (linear)
+    // w25[31] = FS declares BaryCoordKHR or BaryCoordNoPerspKHR → the
+    // rasterizer emits the 24 B payload at FS-in record +144.  Only one
+    // spare w25 bit exists, so bit0 carries "any bary builtin" and the
+    // rasterizer writes BOTH payload halves unconditionally (an
+    // undeclared builtin is simply never read by the shader).
+    logic [1:0]        fs_bary_mask;         // bit0 = any BaryCoord*KHR declared
     // (c) shaderOutputLayer / shaderOutputViewportIndex / multiViewport
     logic              vs_writes_layer;      // VS/TES/GS outputs BuiltIn Layer (9)
     logic              vs_writes_vp_idx;     // VS/TES/GS outputs BuiltIn ViewportIndex (10)

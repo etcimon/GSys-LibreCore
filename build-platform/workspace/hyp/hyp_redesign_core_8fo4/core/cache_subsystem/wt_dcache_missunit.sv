@@ -1054,6 +1054,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // ff's
   ///////////////////////////////////////////////////////
 
+`ifdef G6LC_SIM_VERBOSE
   // debug: log every memory return beat and the port rtrn it generates.
   // rt: 0=INV_REQ 1=STORE_ACK 2=LOAD_ACK 3=ATOMIC_ACK 4=INT_ACK.
   // rto bit k = miss_rtrn_vld_o[k]. A LOAD_ACK with mv=0 or rto=0 is a lost return.
@@ -1078,6 +1079,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       $display("[lostret] t=%0t tid=%0d rt=LOAD_ACK mv=0 st=%0d",
                $time, mem_rtrn_i.tid, state_q);
   end
+`endif
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
     if (!rst_ni) begin

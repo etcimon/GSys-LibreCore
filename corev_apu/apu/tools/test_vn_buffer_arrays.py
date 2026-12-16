@@ -112,12 +112,19 @@ class BufferArrayTests(unittest.TestCase):
             self.f.drain()
         self.assertEqual((job.state, reads), ('done', [(41).to_bytes(4, 'little')]))
 
-    def test_missing_second_element_refuses_before_object_or_memory_leases(self):
+    def test_missing_second_element_reads_robust_zero(self):
+        # DI-L2: an unwritten array element is an elok=0 record — the
+        # operand resolver omits its binds row so the shader's access
+        # robust-zeros (robust=1, reads 0) instead of failing the dispatch.
         self.write(count=1)
         self.record()
-        with self.assertRaises((ValueError, KeyError)):
-            self.r.enqueue()
-        self.r.no_work()
+        job = self.r.enqueue()
+        self.f.drain()
+        self.assertEqual(job.state, 'done')
+        self.assertEqual([b.element for b in job.operations[0].bindings], [0])
+        self.assertEqual(self.r.word(512), 0)      # element 1 -> robust-zero
+        self.assertEqual(job.compute_stats[0]['robust'], 1)
+        self.assertEqual(self.f.owner.work_refs, 0)
 
     def test_shader_array_count_cannot_exceed_layout_or_row_budget(self):
         for count in (3, 17):

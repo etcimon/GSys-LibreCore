@@ -32,9 +32,11 @@ module tb_g6lc_ai_desc_formats
   initial begin
     checked_cfg = CoreCfg;
     config_pkg::check_cfg(checked_cfg);
-    assert (CoreCfg.AiCfg.MatrixEn &&
-            CoreCfg.AiCfg.FormatMask == cva6_config_pkg::ai_cfg.FormatMask)
-      else $fatal(1, "core normalization changed the configured MatrixEn/format gate");
+    // hyp8 core config carries AiCfgOff (the matrix island is a separate
+    // accelerator, not gated by core AiCfg.MatrixEn).  Assert the format gate
+    // survived build_config normalization against the AiCfgOff preset.
+    assert (CoreCfg.AiCfg.FormatMask == config_pkg::AiCfgOff.FormatMask)
+      else $fatal(1, "core normalization changed the configured format gate");
     $display("CORE_CONFIG PASS MatrixEn=%0d FormatMask=%0h", CoreCfg.AiCfg.MatrixEn,
              CoreCfg.AiCfg.FormatMask);
   end

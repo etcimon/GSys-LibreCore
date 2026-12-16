@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' cbpoolreset: pool reset + rerecord + resubmit",
   "B' gates: cbpoolreset fill 4 words",
@@ -113,5 +113,5 @@
   "ring0 vkDestroyInstance head=5500"
  ],
  "tape_words": 6402,
- "exp_records": 321
+ "exp_records": 329
 }

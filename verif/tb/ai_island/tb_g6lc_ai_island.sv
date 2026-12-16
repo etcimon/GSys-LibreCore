@@ -67,17 +67,29 @@ module tb_g6lc_ai_island;
   endtask
 
   task automatic reg_read(input logic [15:0] a, output logic [31:0] d);
+    int guard;
+    // The island read port is edge-sensitive: sim_main.cpp drops req_i after a
+    // single tick.  Pulse req for exactly one clock -- holding it high re-arms
+    // the 2-stage cap-window read (addr[15:8]==0 -> i_cap -> cap_pending_q ->
+    // rdata_q/rvalid_q) every cycle so rvalid never qualifies and the cap
+    // version/arm reads return stale 0.  Reg-file reads only appeared correct
+    // because they re-sample the same flopped value each cycle.
     @(negedge clk);
     req  <= 1'b1;
     we   <= 1'b0;
     addr <= a;
     @(posedge clk);
     cycles++;
-    @(posedge clk);
-    cycles++;
-    d = rdata;
     @(negedge clk);
     req <= 1'b0;
+    // Response is registered (cap window has +1); wait for rvalid_o.
+    guard = 0;
+    while (!rvalid && guard < 16) begin
+      @(posedge clk);
+      cycles++;
+      guard++;
+    end
+    d = rdata;
   endtask
 
   task automatic wait_done(output logic [15:0] st, output logic [31:0] ticket);

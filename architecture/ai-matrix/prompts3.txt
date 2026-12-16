@@ -1,0 +1,124 @@
+I've now read the full catalog. Here's the analysis.
+
+1. There are only three throughput mechanisms, and only one of them works today
+Everything in the 32-recipe namespace reduces to one of three ways of going faster, and the measured datapath responds to only one of them:
+
+Mechanism	How it would pay	Measured verdict
+Fewer operand read beats (narrow storage, residency, lossless packing)	the engine is transaction-bound at these shapes	The only lever that moves cycles
+Fewer MAC steps (zero-skip)	pays only when k_bytes > PeLanes, i.e. multi-step reductions	Untested — no consumer
+More outputs per cycle (lane grouping)	uses idle lanes for concurrent outputs	Refuted — see §3
+This is why the recipe table below sorts by storage, not by exactness. Storage is what the memory system charges for.
+
+2. The full 32-recipe catalog
+Bank = {bank[1:0], subcode[2:0]}. Arithmetic from @E:/cva6/corev_apu/ai_island/include/g6lc_ai_policy_pkg.sv:392-446, predicates from @E:/cva6/corev_apu/ai_island/include/g6lc_ai_policy_pkg.sv:645-652.
+
+Bank A — representation (0–7)
+id	What it does	Kind	eps ppm	Formats	Speedup	Status
+0	Native exact fallback	EXACT	0	all	1.000×	✅ runs; never asserts apply
+1	Lossless repack	EXACT	0	INT only	untested	❌ no consumer
+2	Skip proven-zero products	EXACT	0	INT only	untested	❌ no consumer
+3	Lossless repack (variant)	EXACT	0	INT only	untested	❌ no consumer
+4	FP32→FP16	REL	977	FP32 src	1.917×	✅ via execute()
+5	FP32→BF16	REL	7,828	FP32 src	1.917×	✅ via execute()
+6	FP32→scaled INT8	FULL	7,892	FP32 src	3.540×	✅ via execute()
+7	FP32→FP8 E4M3	REL	128,907	FP32 src	3.540×	✅ via execute()
+Bank B — exact concurrency and placement (8–15)
+id	What it does	Kind	Speedup	Status
+8	Bank-local exact fallback	EXACT	1.000×	✅ eligible-only
+9	2 outputs sharing A	EXACT	1.000×	⛔ refuted
+10	4 outputs sharing A	EXACT	1.000×	⛔ refuted
+11	Pack independent jobs (max G)	EXACT	untested	❌ needs job packer
+12	Pack 2 independent jobs	EXACT	untested	❌ needs job packer
+13	Occupancy-based grouping (rows for TALL/N=1)	EXACT	1.000×	⛔ refuted
+14	Read-order change only (needs ≥2 bank groups)	EXACT	untested	❌ no consumer
+15	Pack independent jobs	EXACT	untested	❌ needs job packer
+Bank C — reuse and predictive compression (16–23)
+id	What it does	Kind	Speedup	Status
+16	Reuse resident A/B operands	EXACT	1.279× FP32, 1.359× INT8	✅ implemented + measured
+17	Lossless repack + resident B	EXACT	untested	❌ INT-only gate
+18	Caller-selected conversion (0 FP16, 1 BF16, 2 INT8, 3 E5M2)	REL/FULL	1.917–3.540×	✅ via execute()
+19	INT8 quantise, no narrowing	FULL	1.000×	⛔ buys nothing
+20	INT8 quantise with narrowing	FULL	3.540×	✅ via execute()
+21	Mantissa truncation (param = bits)	REL	1,953–437,500	1.000× ⛔
+22	Plan prefetch	EXACT	1.000×	⛔ prior AR-depth prefetch measured harmful
+23	Context separation	EXACT	1.000×	❌ no consumer
+Bank D — approximate arithmetic (24–31)
+id	What it does	Kind	eps ppm	Speedup	Status
+24	Bank-local exact fallback	EXACT	0	1.000×	✅ eligible-only
+25	Mantissa truncation	REL	param	1.000×	⛔
+26	Unspecified	NONE	0xfffff	—	⛔ no derivation exists
+27	Mitchell logarithmic multiply	REL	250,000	1.000×	⛔
+28	Mitchell variant	REL	250,000	1.000×	⛔ arithmetic identical to 27; difference unspecified
+29	FP32→INT4 (7 levels)	FULL	147,961	6.138×	✅ via execute()
+30, 31	Mantissa truncation variants	REL	param	1.000×	⛔
+3. Why the whole of bank B is refuted
+Grouping was the plan for spending idle lanes. It cannot work in this datapath, and the blocker is the C side:
+
+one element is written on its last reduction step — a single c_w_req/c_w_addr/c_w_data — so the engine retires at most one element per cycle whatever the lane count;
+idle lanes exist exactly when k_bytes < PeLanes, which is exactly when a reduction already finishes in one step.
+The two conditions are mutually exclusive. Confirmed: INT8 k=16 at PE_LANES=16 and 32 is byte-identical (250/200/125 cycles). Grouping is a C-port widening, not free lane use.
+
+4. What actually accelerates FP32 — the uncomfortable answer
+FP32 is the worst-served format. At k=16 it needs 64 operand bytes/row (8 MAC steps at 8 lanes), so it is both traffic- and step-heavy. Yet:
+
+Lever	Available to FP32?
+16 residency	✅ the only implemented bit-preserving FP32 speedup: 1.279×
+1 / 3 / 17 lossless packing	❌ integer-only by predicate — !policy_integer_format(r.numfmt) refuses FP32 @E:/cva6/corev_apu/ai_island/include/g6lc_ai_policy_pkg.sv:731-737
+2 zero-skip	❌ integer-only, and float zero-skip is explicitly forbidden @E:/cva6/corev_apu/ai_island/include/g6lc_ai_policy_pkg.sv:738-740
+9–15 grouping	⛔ refuted
+21/25/27/28/30/31 approx arithmetic	⛔ 1.000×
+4/5/18 narrowing	✅ 1.917× — but the result is no longer FP32
+So bit-preserving FP32 has exactly one lever (1.279×), and the two exact levers that could help it are locked out by an integer-only gate. That gate is the single highest-value thing to revisit: a lossless FP32 operand codec is the only way to cut FP32 traffic without touching numerics.
+
+The consolation is that FP16 is nearly free in quality terms: 661 ppm end-to-end at depth 12 and top-1 agreement 1.000 — it changes no decision — for 1.917×. If a workload tolerates FP16 storage, that dominates everything else.
+
+5. What needs implementing, and where
+RTL only:
+
+Lossless operand codec (1/3/17) + relax the integer gate → the only exact FP32 traffic lever. Needs a decompressor in the load path and a lossless_proven producer.
+Zero-skip step elision (2) → pays only when MAC-bound, i.e. FP32/large-k. Needs step-skip logic in ST_MAC plus a zero-proof path.
+G C-write ports + G accumulators → the prerequisite before bank B is even measurable.
+Recipe 26 → needs a derivation before it can be anything but a sentinel.
+ai-tensor only: nothing blocking. The six conversions already execute via execute() (convert in software → native descriptor at the narrower format).
+
+Neither (don't build): 19, 21, 25, 27, 28, 30, 31 — they buy 0% throughput here. They are area/energy levers, and cycle-based evaluation is the wrong instrument for them.
+
+6. What it takes to evaluate any of these on performance/area/quality
+The protocol that produced the numbers above, and its non-negotiables:
+
+A connected consumer. Without a nonzero consumer mask you measure nothing — this is why 22 recipes have "untested" above rather than a number.
+Paired measurement, identical work, same physical engines, PMU read/write beats and cycles, every C element checked against an independent reference, C poisoned between phases, plus a feature-off control run.
+Isolated synthesis on/off for the area denominator: generic cells, sequential cells, latch assertion. Residency cost +184 cells (+2.44%), +22 FF, 0 latches.
+Quality on two scales — the caller's tensors and end-to-end through depth. Per-tile error is a conservative proxy: end-to-end error grows as only depth^0.21.
+Provenance labels on every number: measured / inferred / modeled, and never "silicon".
+Efficiency, computed as return per unit area:
+
+Lever	Speedup	Area	Return per %area
+Resident A+B	1.359×	+2.44%	14.7×
+8→16 lanes	1.510×	+61.4%	0.8×
+16→32 lanes	1.000×	+85.2%	0.0×
+Two orders of magnitude separate residency from width. Any new recipe should be judged against that 14.7×, not against 1.0×.
+
+7. Caveats that bound all of the above
+One shape (m=n=8, k=16, PeLanes=8, one engine, class-0 SRAM model). Verilator cycles are a traffic/latency proxy — not silicon, not MAC/s.
+Quality figures use random-weight networks and synthetic tiles: error propagation is real, model accuracy is not claimed.
+Recipe 16 is production-tied-off (reuse_b_i is permission, not coherence) pending an ownership/epoch ABI.
+Speedups are relative to FP32 native at this shape; a large-k regime shifts the balance toward lane supply, where the refuted grouping analysis would need redoing.
+
+
+
+Can you explore further opportunities for stacking v/a turbo's 32 recipes in-order/sequentially in a loopback, potentially dynamically, such that optimizing would reasonably apply narrowing lossless with the current assessments, and potentially further run more arithmetics on top, which could be inferred or more specifically parameterized as well in ai-tensor, planning the loopback to sequential sub-code algorithm application with respect to window and accumulators structurally for incremental performance improvements with efficient area utilization as applicable, with case-by-case compatibility assessments that prevent and solve unreasonable sequences?
+
+
+
+Can you explore further opportunities for either cementing lossless narrowing as part of an extension of the logical optimization pipeline along lanes, replications, groupings and concurrency -- or enabling stacking v/a turbo's 32 recipes in-order/sequentially in a loopback, potentially dynamically, such that optimizing would reasonably apply narrowing lossless first according to the current assessments, and construct piping algorithms to include more arithmetics, which could be inferred or more specifically parameterized as well in ai-tensor, planning a loopback-like to sequential sub-code algorithm application on resultants with respect to window and accumulators structurally for incremental performance improvements with efficient area utilization as applicable, with case-by-case compatibility assessments that prevent and solve unreasonable sequences, and determine an RTL architecture update leveraging current optimization research going forward before evaluating zero-skip?
+
+
+5. Structural limits — reported, not worked around
+m=1 itself hit NO structural limit. No bank-sizing issue, no odd-m*n path (1·8=8), no AR-depth assumption, and the golden helper does not assume square (golden_element(i,r,c) + check_engine divides by n_v[i]). It worked first try, and all correctness assertions passed.
+
+Two pre-existing limits block the exact predicted point (m=1, n=16, k=16):
+
+B sub-slot too small. OFF_C - OFF_B = 0x200 = 512 B. FP32 n=16,k=16 needs 16·64 = 1024 B. Rejected by the "measurement slots exceed memory" guard. To fix: enlarge OFF_B/OFF_C/SLOT (e.g. B region 0x200→0x400, SLOT 0x600→0x800) and raise NWORDS past 1024 for N_ENGINES>1. With N_ENGINES=1 the existing 8 KiB has room, but those are localparams shared by every engine, so changing them would move every multi-engine address — I did not do it.
+A previously-unreachable loader bug at k=8, found while probing the alternative n=16 point. JOB_N=16, JOB_K=8 fits B exactly (16·32 = 512 B), so I built it. It fails: configure_engine sets lda = ldb = JOB_K, so INT4 at k=8 gets a 4-byte row stride, and the loader does not read non-8-byte-aligned rows back correctly. Proof from that run: experiments 0–11 (all-ones INT4 included) pass — uniform data cannot detect a shifted read — and the first signed INT4 tile fails golden at C[0][0] with exp=ffffffd7 got=00000033. It is the stride, not the row content: the directed INT4_odd_n_k case runs k=7 happily because it leaves ldb=16. I added a guard (JOB_K must be a multiple of 16 while INT4 is in the tables) rather than silently papering over it. This is a real, if latent, constraint on the new geometry axis.
+Net: to actually measure the 1.99x point, someone must enlarge the B sub-slot. No other change is needed.N

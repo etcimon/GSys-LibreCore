@@ -6,13 +6,14 @@ import math
 import struct
 from dataclasses import dataclass, replace
 
-from shader.spirv_model import Model
+from shader.spirv_model import FSIN_STRIDE, Model
 from shader.spirv_scan import EM, Scanner
 from vn_graphics_fetch import ATTR_STRIDE, MAX_RECORDS
 from vn_graphics_shade import (BATCH_MAX, GfxMemory, STEP_QUANTUM, MAX_STEPS,
                               resolve_bindings)
 
-RECORD_STRIDE = ATTR_STRIDE       # FS-in/out records share the 144-byte stride
+RECORD_STRIDE = FSIN_STRIDE       # FS-in records: 144 B + 24 B bary payload
+OUT_STRIDE = ATTR_STRIDE          # FS-out colour records keep the 144-byte stride
 MAX_INPUT = MAX_RECORDS * RECORD_STRIDE
 
 
@@ -68,8 +69,9 @@ def _quad_order(records, helpers=0):
 class FragmentShade:
     """One fragment-shader stage over a caller-supplied FS-in record image.
 
-    `records` is an immutable byte string of `count` 144-byte records
-    (FragCoord slot 0, Location'd varyings at 16*(1+loc)).  `helpers` is a
+    `records` is an immutable byte string of `count` 168-byte records
+    (FragCoord slot 0, Location'd varyings at 16*(1+loc), the 24 B
+    barycentric payload at +144).  `helpers` is a
     per-record helper-invocation bitmask (bit i -> record i; only the low
     64 bits of each batch window are visible to the model, matching the
     two-word work-record field).  `front` carries the primitive
@@ -198,7 +200,7 @@ class FragmentShadeRuntime:
                 m = self.model
                 live = [i for i in range(m.gcnt) if not m.ivs[i]['done']]
                 if not live:
-                    stride = RECORD_STRIDE // 4
+                    stride = OUT_STRIDE // 4
                     start = len(self.color)
                     self.color += b''.join(
                         m.mem.get(m.out_base // 4 + w, 0).to_bytes(4, 'little')
@@ -207,7 +209,7 @@ class FragmentShadeRuntime:
                     # Native writeback consumes the equivalent slot-8 flag.
                     for lane in range(m.gcnt):
                         if (m.ghelp >> lane) & 1:
-                            self.color[start + lane * RECORD_STRIDE + 132] |= 1
+                            self.color[start + lane * OUT_STRIDE + 132] |= 1
                     self.robust += m.robust
                     self.model = None
                     continue

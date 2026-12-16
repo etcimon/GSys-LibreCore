@@ -24,10 +24,11 @@ class DescriptorLayoutTests(unittest.TestCase):
         self.assertIsNone(descriptor_bindings(malformed, 1))
 
     def test_permutations_have_same_offsets_and_words(self):
+        # D-BIND: off seeds at ceil(3/4)=1 directory word, then packs
         bindings = [(9, 8, 2), (1, 9, 1), (5, 6, 3)]
-        expected = [(1, 9, 1, 0, 1, 0),
-                    (5, 6, 3, 1, 0, 1),
-                    (9, 8, 2, 4, 1, 1)]
+        expected = [(1, 9, 1, 1, 1, 0),
+                    (5, 6, 3, 2, 0, 1),
+                    (9, 8, 2, 5, 1, 1)]
         for perm in itertools.permutations(bindings):
             rows = descriptor_rows(staged(perm), 3)
             self.assertEqual(rows, expected)
@@ -37,7 +38,8 @@ class DescriptorLayoutTests(unittest.TestCase):
     def test_high_binding_bits_are_not_offset_bits(self):
         rows = descriptor_rows(staged([(257, 8, 1), (1, 9, 1)]), 2)
         self.assertEqual([r[0] for r in rows], [1, 257])
-        self.assertEqual(descriptor_row_words(rows[1]), (0x01080001, 0x01001801))
+        # off=2: ceil(2/4)=1 directory word + the first row's count
+        self.assertEqual(descriptor_row_words(rows[1]), (0x01080001, 0x01002801))
 
     def test_limits_and_duplicates(self):
         for bindings in ([(1, 8, 17)], [(1, 6, 2048)],
@@ -48,5 +50,6 @@ class DescriptorLayoutTests(unittest.TestCase):
 
     def test_maximum_binding_and_dynamic_boundary(self):
         rows = descriptor_rows(staged([(65535, 8, 8), (0, 9, 8)]), 2)
-        self.assertEqual(rows[-1], (65535, 8, 8, 8, 1, 8))
-        self.assertEqual(descriptor_row_words(rows[-1]), (0xFF080008, 0xFF008808))
+        # off=9: ceil(2/4)=1 directory word + first row's 8 elements
+        self.assertEqual(rows[-1], (65535, 8, 8, 9, 1, 8))
+        self.assertEqual(descriptor_row_words(rows[-1]), (0xFF080008, 0xFF009808))

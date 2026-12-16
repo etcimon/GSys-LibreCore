@@ -12,6 +12,8 @@
 static Vg6lc_ai_island_top *dut;
 static uint64_t cycles;
 static int errors;
+static uint16_t g_last_st;
+static uint32_t g_last_ticket;
 
 static void tick() {
   dut->clk_i = 0;
@@ -46,19 +48,56 @@ static uint32_t reg_read(uint16_t addr) {
 }
 
 static void wait_done(uint16_t &status, uint32_t &ticket) {
-  for (int i = 0; i < 200; i++) {
+  uint32_t last_sticky = 0, last_tick = 0, last_stat = 0;
+  // hyp8's FO4-deepened pipeline retires each island job slower than the
+  // production spine; give the poll loop headroom for back-to-back jobs.
+  for (int i = 0; i < 4000; i++) {
     uint32_t sticky = reg_read(0x010C);
+    last_sticky = sticky;
     if (sticky & 1) {
-      ticket = reg_read(0x0110);
-      status = (uint16_t)(reg_read(0x0114) & 0xFFFF);
+      last_tick = reg_read(0x0110);
+      last_stat = reg_read(0x0114);
+      ticket = last_tick;
+      status = (uint16_t)(last_stat & 0xFFFF);
+      g_last_st = status;
+      g_last_ticket = ticket;
       reg_write(0x010C, 1);
       return;
     }
   }
-  std::fprintf(stderr, "timeout waiting for done\n");
+  std::fprintf(stderr,
+               "timeout waiting for done (sticky=%08x head_tick=%u head_stat=%04x)\n",
+               last_sticky, last_tick, last_stat & 0xFFFF);
   errors++;
   status = 0xFFFF;
   ticket = 0;
+  g_last_st = status;
+  g_last_ticket = ticket;
+}
+
+// CommandDepth=0 has no submission queue: a doorbell write that cannot let
+// through (engine busy or CPL FIFO full) latches into a single db_pending
+// slot, and the NEXT doorbell write overwrites that slot — silently dropping
+// the earlier submit. To submit back-to-back safely, drain the engine first:
+// wait until STATUS[0] (busy) deasserts, which means the accepted job has
+// finished and returned the engine to ST_IDLE (submit_ready). The completion
+// remains in the CPL FIFO for the caller to claim, preserving FIFO-order
+// coverage. busy_engine is the only busy term here (EnableDmaFetch=0 ties
+// fetch_busy low).
+static void submit_db_drain(uint32_t dbval) {
+  reg_write(0x0108, dbval);
+  // Let the submit pulse be consumed into the engine (pickup is ~1-2 cycles;
+  // the margin also lets even instant-error completions push before we poll).
+  for (int i = 0; i < 16; i++)
+    tick();
+  // Wait for the engine to go idle.
+  for (int i = 0; i < 200000; i++) {
+    if (!(reg_read(0x0104) & 1u))
+      break;
+    tick();
+  }
+  for (int i = 0; i < 4; i++)
+    tick();
 }
 
 static void program_region(int q, uint64_t base, uint64_t limit, uint32_t perm) {
@@ -118,7 +157,7 @@ static void expect(const char *name, bool ok) {
   if (ok) {
     std::printf("PASS %s\n", name);
   } else {
-    std::printf("FAIL %s\n", name);
+    std::printf("FAIL %s  [st=%u ticket=%u]\n", name, g_last_st, g_last_ticket);
     errors++;
   }
 }
@@ -222,24 +261,15 @@ int main(int argc, char **argv) {
   program_region(0, 0x80010000ull, 0x80014000ull, 0x3);
   make_ok_desc(desc);
   load_desc_words(desc);
-  // Submit tickets 20,21,22 without claiming between
-  reg_write(0x0108, (20u << 8) | 0);
-  for (int i = 0; i < 50; i++) {
-    if (reg_read(0x010C) & 1)
-      break;
-    tick();
-  }
-  // Do not claim — leave sticky set, push more finishes
+  // Submit tickets 20,21,22 without claiming between. CommandDepth=0 cannot
+  // queue submissions, so each doorbell write must wait for the previous job
+  // to drain or the single db_pending slot would drop it; completions still
+  // accumulate unclaimed in the CPL FIFO to exercise multi-claim ordering.
+  submit_db_drain((20u << 8) | 0);
   load_desc_words(desc);
-  reg_write(0x0108, (21u << 8) | 0);
-  for (int i = 0; i < 50; i++) {
-    tick();
-  }
+  submit_db_drain((21u << 8) | 0);
   load_desc_words(desc);
-  reg_write(0x0108, (22u << 8) | 0);
-  for (int i = 0; i < 50; i++) {
-    tick();
-  }
+  submit_db_drain((22u << 8) | 0);
   // Head should be oldest (ticket 20)
   uint32_t sticky = reg_read(0x010C);
   ticket = reg_read(0x0110);
@@ -282,8 +312,7 @@ int main(int argc, char **argv) {
   make_ok_desc(desc);
   load_desc_words(desc);
   for (unsigned t = 100; t < 116; ++t) {
-    reg_write(0x0108, t << 8);
-    for (int i = 0; i < 30; ++i) tick();
+    submit_db_drain(t << 8);
   }
   expect("admission full head", reg_read(0x0110) == 100);
   dut->sb_qid_i = 0;
@@ -310,7 +339,8 @@ int main(int argc, char **argv) {
     delete dut;
     return 0;
   }
-  std::printf("*** FAILED *** %d errors\n", errors);
+  std::printf("*** FAILED *** %d errors  (%llu cycles)\n", errors,
+              (unsigned long long)cycles);
   delete dut;
   return 1;
 }

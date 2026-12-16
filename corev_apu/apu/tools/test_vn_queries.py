@@ -78,7 +78,9 @@ class QueryTests(unittest.TestCase):
                           'QueryReset'])
         self.f.drain()
         self.assertEqual(job.state, 'done')
-        self.assertEqual(self.slots(), [None, None, 0, None])
+        # S-TS: timestamp slots commit the monotonic stamp ordinal —
+        # slot 2 keeps the last stamp's value after the range reset
+        self.assertEqual(self.slots(), [None, None, 3, None])
         self.assertEqual(job.query_stats[0], {'stamped': 0})
         self.assertEqual(job.query_stats[3], {'reset': 2})
 
@@ -92,12 +94,12 @@ class QueryTests(unittest.TestCase):
         self.f.end()
         self.f.enqueue()
         self.f.drain()
-        self.assertEqual(self.slots(), [0, 0, 0, 0])
+        self.assertEqual(self.slots(), [1, 2, 3, 4])
         # host-side reset (act EVENT) must clear only [first, first+count)
         # and leave the pool's ObjTab state intact — it is NOT an event.
         self.f.command('vkResetQueryPool', device=self.w.DEVICE,
             queryPool=self.POOL, firstQuery=1, queryCount=2)
-        self.assertEqual(self.slots(), [0, None, None, 0])
+        self.assertEqual(self.slots(), [1, None, None, 4])
 
     def test_occlusion_stats_flags_and_count_refuse_at_create(self):
         for i, kwargs in enumerate((dict(qtype=1, stats=0x8),
@@ -237,7 +239,7 @@ class QueryTests(unittest.TestCase):
         self.f.drain()
         self.assertEqual(job.state, 'done')
         self.assertEqual(self.f.entry(self.POOL)['pins'], 0)
-        self.assertEqual(self.slots()[0], 0)
+        self.assertEqual(self.slots()[0], 1)
 
     def test_results_readback_after_ordered_stamps(self):
         self.create()
@@ -251,7 +253,8 @@ class QueryTests(unittest.TestCase):
         self.results(count=2)
         rtype, result, count, payload = self.read_reply()
         self.assertEqual((rtype, result, count), (49, 0, 16))
-        self.assertEqual(payload, b'\0' * 16)
+        # S-TS: stamped slots read back their monotonic stamp ordinals
+        self.assertEqual(payload, struct.pack('<QQ', 1, 2))
         # availability variant: 16-byte records, u64 value then u64 flag
         self.f.command('vkSeekReplyCommandStreamMESA', position=0)
         self.results(count=2, flags=0x9)
@@ -259,7 +262,7 @@ class QueryTests(unittest.TestCase):
         self.assertEqual((result, count), (0, 32))
         records = struct.unpack('<QQQQ', payload[:32])
         # per record: u64 value + u64 available; packed stride 16
-        self.assertEqual(records, (0, 1, 0, 1))
+        self.assertEqual(records, (1, 1, 2, 1))
 
     def test_results_not_ready_before_stamps_drain(self):
         self.create()
@@ -352,7 +355,7 @@ class QueryTests(unittest.TestCase):
         self.assertEqual([op.__class__.__name__ for op in job.operations],
                          ['QueryStamp', 'QueryStamp'])
         self.f.drain()
-        self.assertEqual(self.slots()[:2], [0, 0])
+        self.assertEqual(self.slots()[:2], [1, 2])
         self.f.command('vkSeekReplyCommandStreamMESA', position=0)
         self.results(count=2)
         _rtype, result, count, _payload = self.read_reply()
@@ -380,9 +383,10 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(job.state, 'done')
         self.assertEqual(job.query_stats[2], {'copied': 4, 'bytes': 64})
         expected = b''
-        for stamped in (True, False, True, False):
-            expected += ((0).to_bytes(8, 'little') +
-                         (1 if stamped else 0).to_bytes(8, 'little'))
+        # slots: query0 stamped first (ordinal 1), query2 second (2)
+        for value, stamped in ((1, True), (0, False), (2, True), (0, False)):
+            expected += (value).to_bytes(8, 'little') + \
+                (1 if stamped else 0).to_bytes(8, 'little')
         self.assertEqual(
             self.f.state.aperture.read(self.f.owner.base + 512, 64), expected)
         self.assertEqual(self.f.entry(self.f.BUFFER)['pins'], 0)
@@ -396,11 +400,12 @@ class QueryTests(unittest.TestCase):
         self.f.end()
         self.f.enqueue()
         self.f.drain()
-        # availability-only 32-bit records pack as u32 value + u32 flag
+        # availability-only 32-bit records pack as u32 value + u32 flag;
+        # stamped slots carry their monotonic ordinals 1 and 2
         self.assertEqual(
             self.f.state.aperture.read(self.f.owner.base + 1024, 16),
-            b'\0' * 4 + (1).to_bytes(4, 'little') +
-            b'\0' * 4 + (1).to_bytes(4, 'little'))
+            (1).to_bytes(4, 'little') + (1).to_bytes(4, 'little') +
+            (2).to_bytes(4, 'little') + (1).to_bytes(4, 'little'))
 
     def test_copy_results_validation_refusals(self):
         self.create()

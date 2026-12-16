@@ -116,13 +116,18 @@ MBR_BI_OK = {BI_GFX['POSITION'], BI_GFX['POINTSIZE'],
              BI_GFX['CLIPDIST'], BI_GFX['CULLDIST'],
              BI_GFX['LAYER'], BI_GFX['VIEWPORTINDEX']}
 # varying/attribute records, 16 B per location, fixed stride:
-#   VS-in:  Location l at 16*l          stride ATTR (128)
+#   VS-in:  Location l at 16*l          stride ATTR (144)
 #   VS-out: Position at 0, loc l 16*(1+l) stride VARY (144)
-#   FS-in:  FragCoord at 0, loc l 16*(1+l) stride VARY
-#   FS-out: Location l at 16*l          stride ATTR
+#   FS-in:  FragCoord at 0, loc l 16*(1+l), BaryCoordKHR payload at
+#           +144 (3 f32), BaryCoordNoPerspKHR at +156 (3 f32)
+#           stride FSIN (168)
+#   FS-out: Location l at 16*l          stride ATTR (144)
 VARY_LOCS = 8
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)  # 144 (VS-in slot 8 = VertexIndex/InstanceIndex)
 VARY_STRIDE = 16 * (1 + VARY_LOCS)  # 144
+FSIN_STRIDE = 168                   # 144 + 24 B barycentric payload
+FSIN_BARY_OFF = 144                 # BaryCoordKHR {p0,p1,p2} f32 x3
+FSIN_BARYNP_OFF = 156               # BaryCoordNoPerspKHR {l0,l1,l2} f32 x3
 # interface-variable/pointer flags nibble (var row w0[31:28], init
 # row w0[31:28], pointer tag comp1[31:28])
 VF_REC = 0x1     # aperture record access
@@ -259,6 +264,7 @@ class Scanner:
         self.out_mask = 0          # Location'd Output variables
         self.flat_mask = 0         # FS Input varyings marked Flat (bit/loc)
         self.nopersp_mask = 0      # FS Input varyings marked NoPerspective
+        self.fs_bary = 0           # FS declares BaryCoordKHR(1)/BaryCoordNoPerspKHR(2)
         self.localsize = (0, 0, 0)
         self.scratch = 0
         self.slab = 0
@@ -691,6 +697,20 @@ class Scanner:
                     if bi is not None:
                         if bi == BI_GFX['FRAGCOORD']:
                             rec = True           # record slot 0
+                        elif bi == 73:          # BaryCoordKHR (packed)
+                            if d.get('pervertex'):
+                                # flat barycentric needs the provoking
+                                # vertex's one-hot — not delivered yet
+                                raise Fault(FAULT['VAR'], OP['Variable'], at)
+                            off = FSIN_BARY_OFF
+                            rec = True
+                            self.fs_bary |= 1
+                        elif bi == 74:          # BaryCoordNoPerspKHR
+                            if d.get('pervertex'):
+                                raise Fault(FAULT['VAR'], OP['Variable'], at)
+                            off = FSIN_BARYNP_OFF
+                            rec = True
+                            self.fs_bary |= 2
                         elif bi not in (BI_GFX['FRONTFACING'],
                                         BI_GFX['HELPERINVOCATION'],
                                         BI_GFX['PRIMITIVEID'],
@@ -699,7 +719,7 @@ class Scanner:
                                         BI_GFX['SAMPLEID'],
                                         BI_GFX['SAMPLEPOS'],
                                         BI_GFX['SAMPLEMASK'],
-                                        72, 73, 74):
+                                        72):
                             raise Fault(FAULT['VAR'], OP['Variable'], at)
                     elif loc is None or loc > VARY_LOCS - 1:
                         raise Fault(FAULT['VAR'], OP['Variable'], at)
@@ -920,6 +940,8 @@ class Scanner:
             d['nopersp'] = 1
         elif dec == DEC['Flat']:
             d['flat'] = 1
+        elif dec == DEC['PerVertexKHR']:
+            d['pervertex'] = 1
         else:
             d['flags'] = d.get('flags', 0) | (1 << (dec % 8))
 
@@ -1355,14 +1377,17 @@ class Scanner:
         # G3a-i FS sideband: w3[27] = fs_late (kills or FragDepth → the
         # rasterizer defers the depth test), w3[26] = writes FragDepth
         # (shmod en_wdata packs {em[31:28], late[27], fdepth[26],
-        # pad[25:16], slab[15:0]})
+        # pad[25:16], slab[15:0]}); w3[24] = fs_bary (BaryCoordKHR /
+        # BaryCoordNoPerspKHR declared → the rasterizer emits the 24 B
+        # barycentric payload at FS-in record +144)
         fs_late = 1 if (self.wr_fdepth or self.has_kill) else 0
         return [w32((self.entry_off & 0xFFFF) | (self.n_regs << 16)),
                 w32(lx | (ly << 8) | (lz << 16) |
                     (len(self.init) << 24)),
                 w32(self.scratch | (self.in_mask << 16) |
                     (self.out_mask << 24)),
-                w32(self.slab | (fs_late << 27) | (self.wr_fdepth << 26)
+                w32(self.slab | ((self.fs_bary != 0) << 24)
+                    | (fs_late << 27) | (self.wr_fdepth << 26)
                     | (self.pixel_ordered << 25)
                     | (self.em << 28))]
 
@@ -1410,7 +1435,7 @@ class Scanner:
                 lines.append('I %d %d %08x' % (i, j, v))
         for j, v in enumerate(self.entry_words()):
             lines.append('E 0 %d %08x' % (j, v))
-        with open(path, 'w') as f:
+        with open(path, 'w', newline='') as f:
             f.write('\n'.join(lines) + '\n')
 
 

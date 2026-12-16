@@ -11,6 +11,7 @@ fi
 source "$ROOT/verif/tb/apu/local-verilator.sh"
 export APU_VGTOP_OUT="${APU_VGTOP_OUT:-$APU_BUILD_CACHE/vgtop}"
 sessions=(ue_gpos_tri_1 ue_gpos_fsubo_1 ue_gpos_fsubocopy_1
+          ue_gpos_fsubopush_1
           ue_cpos_dcopy_descarr_1)
 jitter=0
 cohort="${APU_DEV_COHORT:-baseline}"

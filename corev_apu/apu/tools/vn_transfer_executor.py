@@ -97,6 +97,11 @@ class TransferExecutor:
         # for pipeline-statistics queries: (bits, [counters]) per
         # (pool,index), accumulated from DrawExec stage counters
         self.statistics = {}
+        # S-TS: device-global monotonic timestamp counter — QueryStamp
+        # ops commit successive values, mirroring cmdexec's free-running
+        # ts_cnt_q (the RTL samples engine cycles; the bounded model
+        # counts stamps — both are monotonic, nonzero, never reused)
+        self.ts_q = 0
         # id(context) -> (predicate_addr, inverted) for an open
         # conditional-rendering region; draw ops re-read the word
         self.cond = {}

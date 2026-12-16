@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' segment C: teardown",
   "D/ctxkill: arm guard; CTX_DESTROY ctx4 with ring0+ring1 live",
@@ -160,5 +160,5 @@
   "ring0 vkGetFenceStatus head=4352"
  ],
  "tape_words": 8104,
- "exp_records": 484
+ "exp_records": 492
 }

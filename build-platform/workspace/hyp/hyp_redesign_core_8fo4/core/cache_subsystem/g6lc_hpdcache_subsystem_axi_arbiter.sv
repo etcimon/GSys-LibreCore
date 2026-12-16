@@ -256,9 +256,12 @@ module g6lc_hpdcache_subsystem_axi_arbiter
 
   //  Read request arbiter
   //  {{{
-  logic              [1:0] mem_req_read_ready;
-  logic              [1:0] mem_req_read_valid;
-  hpdcache_mem_req_t [1:0] mem_req_read;
+  //  Port 2 is the speculative I-side prefetch channel (IFetchPfEn): it issues
+  //  droppable reads that warm L2/L3 so I$ demand misses hit L2 instead of
+  //  DRAM. It is the lowest-priority read source and never faults.
+  logic              [2:0] mem_req_read_ready;
+  logic              [2:0] mem_req_read_valid;
+  hpdcache_mem_req_t [2:0] mem_req_read;
 
   logic                    mem_req_read_ready_arb;
   logic                    mem_req_read_valid_arb;
@@ -271,8 +274,11 @@ module g6lc_hpdcache_subsystem_axi_arbiter
   assign mem_req_read_valid[1] = dcache_read_valid_i;
   assign mem_req_read[1] = dcache_read_i;
 
+  assign mem_req_read_valid[2] = ipf_req_valid_q;
+  assign mem_req_read[2] = ipf_req_wdata;
+
   hpdcache_mem_req_read_arbiter #(
-      .N                 (2),
+      .N                 (3),
       .hpdcache_mem_req_t(hpdcache_mem_req_t)
   ) i_mem_req_read_arbiter (
       .clk_i,
@@ -296,20 +302,29 @@ module g6lc_hpdcache_subsystem_axi_arbiter
   logic                 mem_resp_read_valid;
   hpdcache_mem_resp_r_t mem_resp_read;
 
-  logic                 mem_resp_read_ready_arb[1:0];
-  logic                 mem_resp_read_valid_arb[1:0];
-  hpdcache_mem_resp_r_t mem_resp_read_arb      [1:0];
+  logic                 mem_resp_read_ready_arb[2:0];
+  logic                 mem_resp_read_valid_arb[2:0];
+  hpdcache_mem_resp_r_t mem_resp_read_arb      [2:0];
 
   mem_resp_rt_t         mem_resp_read_rt;
 
+  //  IPF_RDTXID is chosen in the provably-unused read-id slot: it has the MSB
+  //  set (above every D$ MSHR id, which the subsystem guard bounds below the
+  //  MSB) but is neither ICACHE_RDTXID (MSB only) nor the all-ones uncached id.
+  //  It is only routed when IFetchPfEn; otherwise the table is exactly the
+  //  original 2-way split so disabled configs are bit-identical.
+  localparam hpdcache_mem_id_t IPF_RDTXID =
+      {1'b1, {G6LCCfg.MEM_TID_WIDTH-2{1'b0}}, 1'b1};
+
   always_comb begin
     for (int i = 0; i < MEM_RESP_RT_DEPTH; i++) begin
-      mem_resp_read_rt[i] = (i == int'(icache_miss_id_i)) ? 0 : 1;
+      mem_resp_read_rt[i] = (i == int'(icache_miss_id_i)) ? 0 :
+                            (G6LCCfg.IFetchPfEn && (i == int'(IPF_RDTXID))) ? 2 : 1;
     end
   end
 
   hpdcache_mem_resp_demux #(
-      .N        (2),
+      .N        (3),
       .resp_t   (hpdcache_mem_resp_r_t),
       .resp_id_t(hpdcache_mem_id_t)
   ) i_mem_resp_read_demux (
@@ -335,6 +350,132 @@ module g6lc_hpdcache_subsystem_axi_arbiter
   assign dcache_read_resp_valid_o = mem_resp_read_valid_arb[1];
   assign dcache_read_resp_o = mem_resp_read_arb[1];
   assign mem_resp_read_ready_arb[1] = dcache_read_resp_ready_i;
+
+  //  Port 2 (I-prefetch) responses are drained and discarded: the L2/L3 fill
+  //  is the benefit, the returned data is not needed by the core. Always-ready
+  //  lets the r-channel complete every prefetch beat without backpressure.
+  assign mem_resp_read_ready_arb[2] = 1'b1;
+  //  }}}
+
+  //  I-side prefetch channel (IFetchPfEn)
+  //  {{{
+  //  Train the stream/stride learner on every cacheable L1I$ miss (physical
+  //  line address). nc misses (MMIO instruction fetch) never train and are
+  //  never prefetched.
+  logic                        ipf_train;
+  logic [AxiAddrWidth-1:0]     ipf_train_line;
+  assign ipf_train      = icache_miss_valid_i & icache_miss_ready_o & ~icache_miss_i.nc;
+  assign ipf_train_line = AxiAddrWidth'(icache_miss_i.paddr);
+
+  logic                        ipf_cand_vld;
+  logic                        ipf_cand_take;
+  logic [AxiAddrWidth-1:0]     ipf_cand_line;
+  logic                        ipf_pma_ok;
+  hpdcache_mem_req_t           ipf_req_wdata;
+
+  //  Outstanding-read throttle: count issued-minus-returned prefetch reads so
+  //  the channel cannot monopolise the shared L2 MSHR / read port.
+  logic [4:0]                  ipf_out_q;
+  logic                        ipf_req_fire;   // request accepted by arbiter
+  logic                        ipf_resp_fire;  // last beat of a pf response
+
+  //  One-deep skid: capture a PMA-legal candidate, then present it as a stable
+  //  registered request until the read arbiter grants port 2.
+  logic                        ipf_req_valid_q;
+  logic [AxiAddrWidth-1:0]     ipf_req_addr_q;
+
+  assign ipf_req_fire   = ipf_req_valid_q & mem_req_read_ready[2];
+  assign ipf_resp_fire  = mem_resp_read_valid_arb[2] &
+                          mem_resp_read_arb[2].mem_resp_r_last;
+
+  //  PMA gate on the physical candidate address (zero-extended to 64b). A
+  //  prefetch may only target execute+cacheable+idempotent space — never MMIO.
+  logic [63:0] ipf_cand_addr64;
+  assign ipf_cand_addr64 = ipf_cand_line;
+  assign ipf_pma_ok = config_pkg::is_inside_execute_regions(G6LCCfg, ipf_cand_addr64) &&
+                      config_pkg::is_inside_cacheable_regions(G6LCCfg, ipf_cand_addr64) &&
+                      !config_pkg::is_inside_nonidempotent_regions(G6LCCfg, ipf_cand_addr64);
+
+  //  Take the candidate the moment it is legal and we have skid+outstanding
+  //  headroom. A PMA-illegal candidate is taken-and-dropped (advance the
+  //  learner); a headroom stall holds the candidate (no take) for later.
+  wire ipf_take_now = G6LCCfg.IFetchPfEn && ipf_cand_vld &&
+                      (!ipf_pma_ok || (!ipf_req_valid_q && (ipf_out_q < G6LCCfg.IFetchPfMaxOut)));
+  assign ipf_cand_take = ipf_take_now;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : ipf_skid_ff
+    if (!rst_ni) begin
+      ipf_req_valid_q <= 1'b0;
+      ipf_req_addr_q  <= '0;
+    end else begin
+      if (ipf_req_fire) begin
+        ipf_req_valid_q <= 1'b0;
+      end else if (ipf_take_now && ipf_pma_ok) begin
+        ipf_req_valid_q <= 1'b1;
+        ipf_req_addr_q  <= ipf_cand_line;
+      end
+    end
+  end
+
+  //  Outstanding counter: +1 on arbiter accept, -1 on response last-beat.
+  always_ff @(posedge clk_i or negedge rst_ni) begin : ipf_out_ff
+    if (!rst_ni) begin
+      ipf_out_q <= '0;
+    end else begin
+      unique case ({ipf_req_fire, ipf_resp_fire})
+        2'b10:   ipf_out_q <= ipf_out_q + 5'd1;
+        2'b01:   ipf_out_q <= (ipf_out_q != '0) ? (ipf_out_q - 5'd1) : '0;
+        default: ipf_out_q <= ipf_out_q;
+      endcase
+    end
+  end
+
+  //  Format the registered candidate as a one-L2-line cacheable read.
+  localparam int unsigned IPF_LINE_BYTES = G6LCCfg.L2LineWidth / 8;
+  localparam int unsigned IPF_BEATS      = IPF_LINE_BYTES / (G6LCCfg.AxiDataWidth / 8);
+  localparam int unsigned IPF_SIZE       = $clog2(G6LCCfg.AxiDataWidth / 8);
+  always_comb begin : ipf_req_comb
+    ipf_req_wdata = '0;
+    if (ipf_req_valid_q) begin
+      ipf_req_wdata.mem_req_addr     = ipf_req_addr_q;
+      ipf_req_wdata.mem_req_len      = hpdcache_pkg::hpdcache_mem_len_t'(IPF_BEATS - 1);
+      ipf_req_wdata.mem_req_size     = hpdcache_pkg::hpdcache_mem_size_t'(IPF_SIZE);
+      ipf_req_wdata.mem_req_id       = IPF_RDTXID;
+      ipf_req_wdata.mem_req_command  = hpdcache_pkg::HPDCACHE_MEM_READ;
+      ipf_req_wdata.mem_req_atomic   = hpdcache_pkg::hpdcache_mem_atomic_e'(0);
+      ipf_req_wdata.mem_req_cacheable = 1'b1;
+      ipf_req_wdata.mem_req_prot     = 3'b000;
+    end
+  end
+
+  generate
+    if (G6LCCfg.IFetchPfEn) begin : gen_ifetch_pf
+      g6lc_ifetch_pf #(
+          .NR_STREAMS     (G6LCCfg.IFetchPfStreams),
+          .PF_DISTANCE    (G6LCCfg.IFetchPfDistance),
+          .STRIDE_EN      (1'b1),
+          // Arm at full distance; the ipf_out_q throttle (IFetchPfMaxOut)
+          // bounds how many reads are actually in flight, so the learner
+          // never starves the skid of candidates.
+          .MAX_OUT        (G6LCCfg.IFetchPfDistance),
+          .QUIET          (0),
+          .LINE_BYTES     (IPF_LINE_BYTES),
+          .AXI_ADDR_WIDTH (AxiAddrWidth)
+      ) i_ifetch_pf (
+          .clk_i,
+          .rst_ni,
+          .train_i      (ipf_train),
+          .train_miss_i (ipf_train),
+          .train_line_i (ipf_train_line),
+          .cand_valid_o (ipf_cand_vld),
+          .cand_line_o  (ipf_cand_line),
+          .cand_take_i  (ipf_cand_take)
+      );
+    end else begin : gen_no_ifetch_pf
+      assign ipf_cand_vld  = 1'b0;
+      assign ipf_cand_line = '0;
+    end
+  endgenerate
   //  }}}
 
   //  I$ miss pending

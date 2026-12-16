@@ -145,30 +145,51 @@ EXCEPTION BM-X1 · NotSupported by truthful absence
               an update that the spec orders before the use.
 
 EXCEPTION BM-X2 · Device limits on layout shape
-  CONDITION   A layout exceeds our documented limits: > 16 binding rows per set (ObjPay
-              row table), > 128 B push constants, > 4 sets.
-  RESULT      vkCreateDescriptorSetLayout → VK_ERROR_OUT_OF_DEVICE_MEMORY (documented,
-              §11 F5); sets > limit → the application cannot bind them (limit advertised).
-  TRUTH       Legal only while the advertised limits say so; the 1.4 minima (7 sets,
-              256 B push constants, maxPerStageDescriptor* ≥ 16/… ) make the current
-              numbers release blockers (plan W10.2).
-  MECHANISM   vnfront layout parse; profile limits.
+  CONDITION   A layout exceeds our documented limits: > 256 binding rows per set
+              (the memory-resident binding directory; APU_DESC_BND — D-BIND moved
+              the rows off the old 16-entry ObjPay row table into the set's arena
+              slice), > 256 B push constants, > 8 bound sets (APU_DESC_SETS).
+  RESULT      vkCreateDescriptorSetLayout → VK_ERROR_OUT_OF_DEVICE_MEMORY for
+              binding rows above the directory cap; sets/push-constants above the
+              advertised profile are illegal application usage (the limit is
+              advertised, §11 F5).
+  TRUTH       Legal only while the advertised limits say so.  The Vulkan 1.4
+              profile (maxPerStageResources 200, per-type descriptor counts ≤ 144,
+              maxBoundDescriptorSets 8, maxPushConstantsSize 256) now fits inside
+              the mechanism — at the old 16-row table none of the 1.4 per-type
+              minima were satisfiable (plan W10.2).
+  MECHANISM   vnfront layout parse (APU_DESC_BND legality cap at DSL-create);
+              shwave walks the set's directory (W_DS0..W_DR*) to resolve rows;
+              profile limits.
   CHECK       shader_access cases that use many bindings; maintenance3_check.
   FORBIDS     Advertising a limit above the mechanism.
 
-EXCEPTION BM-X3 · Poisoned sets
+EXCEPTION BM-X3 · Poisoned sets / invalid records
   CONDITION   An update references a destroyed/unbound resource or an out-of-range
               element.
-  RESULT      The update returns nothing (per spec, no error); a later dispatch/draw
-              using the poisoned set is DEVICE_LOST (our documented behaviour) — the CTS
-              never does this deliberately in binding_model; robustness.* does (and
-              expects robust results, not device loss) — see cts-robustness.md.
+  RESULT      Split by failure class (DI-L2). A per-element resolve failure — a
+              binding row whose buffer/image/texture element cannot be resolved
+              (destroyed resource, OOB offset+range, dead view) — writes the
+              all-zero invalid record (flags bit0=0) and does NOT poison the set:
+              a later dispatch using it completes, and the invalid element
+              bounds-checks as robust-zero / dropped-store on access (the
+              advertised `robustBufferAccess2`/`robustImageAccess2`/`nullDescriptor`
+              behaviour). A *structural* failure — missing/incompatible binding
+              row, array-element overrun, spill type-mismatch, or a bad
+              `vkCmdCopyDescriptorSet` — still sets the set's poison bit
+              (aux[31]) and a later dispatch using the poisoned set is
+              DEVICE_LOST. The CTS never does this deliberately in binding_model;
+              robustness.* expects robust results, not device loss — see
+              cts-robustness.md.
   TRUTH       Spec: using an invalid descriptor is undefined behaviour unless
               robustBufferAccess2/nullDescriptor; DEVICE_LOST is a permitted undefined
               outcome but a poor one — ROBUSTNESS-L* replaces it with zero-reads for
               the null-descriptor feature.
-  MECHANISM   vnfront poison bit (aux[31]), cmdexec dispatch assembly.
-  CHECK       ue_cneg_* engine vectors; robustness.* later.
+  MECHANISM   vnfront poison bit (aux[31]) for structural faults only;
+              per-record flags bit0 validity for element-resolve failures;
+              cmdexec dispatch assembly checks the set bit.
+  CHECK       ue_cneg_* engine vectors (descoob/updoob/badfmt/viewoob now complete;
+              baddesc/kindmix/layoutmix/deadpool still DEVICE_LOST); robustness.* later.
   FORBIDS     Treating a poisoned record as a valid zero-size buffer silently in a
               non-robust context (it must be visible as device loss or robust zero, not
               as wrong data).

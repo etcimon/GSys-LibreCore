@@ -226,6 +226,23 @@ NARROW_MODULES = [
     ('sg_i16_add_n',  'i16', 349),
     ('sg_i16_smin_n', 'i16', 353),
     ('sg_i16_smax_n', 'i16', 356),
+    # Wrap/unsigned/bitwise reduces — the oracle (lavapipe) pins the
+    # reference, so the earlier "blind vector" exclusion no longer
+    # applies.  IMul is the interesting arm: the i8 product must wrap
+    # before SConvert re-widens; UMin/UMax/Bitwise* preserve the
+    # sign-extended canonical form by construction.
+    ('sg_i8_imul_n', 'i8',  351),
+    ('sg_i8_umin_n', 'i8',  354),
+    ('sg_i8_umax_n', 'i8',  357),
+    ('sg_i8_band_n', 'i8',  359),
+    ('sg_i8_bor_n',  'i8',  360),
+    ('sg_i8_bxor_n', 'i8',  361),
+    ('sg_i16_imul_n', 'i16', 351),
+    ('sg_i16_umin_n', 'i16', 354),
+    ('sg_i16_umax_n', 'i16', 357),
+    ('sg_i16_band_n', 'i16', 359),
+    ('sg_i16_bor_n',  'i16', 360),
+    ('sg_i16_bxor_n', 'i16', 361),
 ]
 
 # Narrow permute forms — the GroupNonUniformBroadcast family has no Group
@@ -269,11 +286,19 @@ def build_narrow(family, opc):
         words.extend(int(a) & 0xFFFFFFFF for a in args)
 
     nbits = 8 if family == 'i8' else 16
+    # UMin/UMax require an unsigned integer operand type (spirv-val);
+    # conversions then ride OpUConvert (113, zero-extend) instead of
+    # OpSConvert (114, sign-extend).
+    uns = opc in (354, 357)
+    cvop = 113 if uns else 114
     # ids
     void, fnty = 1, 2
     u32, i32, narrow = 3, 4, 6
     c0, cscope = 7, 8
-    in_elem, out_elem = i32, i32
+    # UMin/UMax store through an unsigned out_elem: UConvert's result
+    # type must be unsigned, and u32->i32 would need a bitcast the i32
+    # SSBO layout does not require (the buffer is raw words either way).
+    in_elem, out_elem = i32, (u32 if uns else i32)
     arr_in, blk_in, pblk_in, var_in = 9, 10, 11, 12
     arr_out, blk_out, pblk_out, var_out = 13, 14, 15, 16
     pel_in, pel_out = 17, 18
@@ -309,7 +334,7 @@ def build_narrow(family, opc):
     op(33, fnty, void)
     op(21, u32, 32, 0)
     op(21, i32, 32, 1)
-    op(21, narrow, nbits, 1)               # OpTypeInt nbits, signed
+    op(21, narrow, nbits, 0 if uns else 1)  # OpTypeInt nbits (unsigned for UMin/UMax)
     op(43, u32, c0, 0)                     # OpConstant
     op(43, u32, cscope, 3)                 # ScopeSubgroup
     op(29, arr_in, in_elem)
@@ -329,10 +354,10 @@ def build_narrow(family, opc):
     op(61, u32, id_idx, vidx)              # load invocation index
     op(65, pel_in, id_pin, var_in, c0, id_idx)
     op(61, in_elem, id_val, id_pin)        # i32 lane word (sign-ext narrow)
-    op(114, narrow, id_val_n, id_val)      # SConvert i32 -> OpTypeInt nbits
+    op(cvop, narrow, id_val_n, id_val)     # Convert i32 -> OpTypeInt nbits
     # result type, result, scope, Reduce, value — operand is narrow-typed
     op(opc, narrow, id_red, cscope, 0, id_val_n)
-    op(114, i32, id_back, id_red)         # SConvert narrow -> i32
+    op(cvop, out_elem, id_back, id_red)  # Convert narrow -> out_elem
     op(65, pel_out, id_pout, var_out, c0, id_idx)
     op(62, id_pout, id_back)
     op(253)

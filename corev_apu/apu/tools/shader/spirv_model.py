@@ -111,6 +111,11 @@ VARY_LOCS = 8
 # 0, 0}; FS-out records share the stride
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)
 VARY_STRIDE = 16 * (1 + VARY_LOCS)
+# FS-in records carry a 24 B barycentric payload past the 144 B
+# FragCoord+varyings area (BaryCoordKHR @144, BaryCoordNoPerspKHR @156)
+FSIN_STRIDE = 168
+FSIN_BARY_OFF = 144
+FSIN_BARYNP_OFF = 156
 VF_REC = 0x1
 VF_DROP = 0x2
 # graphics stage codes mirror APU_SH_GFX_* (0 = compute dispatch) —
@@ -1401,7 +1406,7 @@ class Model:
             if sc == SC_INPUT:
                 base = self.in_base
                 stride = ATTR_STRIDE if self.gfx == GFX_VS \
-                    else VARY_STRIDE
+                    else FSIN_STRIDE
             else:
                 base = self.out_base
                 stride = VARY_STRIDE if self.gfx == GFX_VS \
@@ -2880,7 +2885,31 @@ class Model:
             return pc + wc
         if opc in (218, 219, 220, 221):       # GS
             return pc + wc
-        if opc in (113, 114, 117, 120, 124, 5631):  # U/SConvert, PtrCast, Bitcast, ExpectKHR
+        if opc in (113, 114):
+            # U/SConvert: value-preserving width change — keep the low
+            # min(opw,rw) bits, then zero- (U) or sign- (S) extend into
+            # the 32-bit register.  Without this the narrow subgroup
+            # types (i8/i16/u8/u16) leave 32-bit residue: e.g. an i8
+            # UMax result must store 0x000000FF, not the sign-extended
+            # 0xFFFFFFFF the operand arrived as.
+            ot = self.sc.types.get(self.regt(ops[2]), {})
+            rt = self.sc.types.get(rty, {})
+            if ot.get('kind') == TK['INT'] and rt.get('kind') == TK['INT']:
+                bits = min(ot.get('size', 4) * 8,
+                           rt.get('size', 4) * 8, 32)
+                mask = (1 << bits) - 1 if bits < 32 else 0xFFFFFFFF
+                sgn = (opc == 114)
+                out = []
+                for c in range(ncomp):
+                    v = (va[0][c] if c < len(va[0]) else 0) & mask
+                    if sgn and bits < 32 and (v >> (bits - 1)) & 1:
+                        v |= (~mask) & 0xFFFFFFFF
+                    out.append(v & 0xFFFFFFFF)
+                self.setres(rid, out, ncomp)
+            else:
+                self.setres(rid, va[0], ncomp)
+            return pc + wc
+        if opc in (117, 120, 124, 5631):  # PtrCast, Bitcast, ExpectKHR
             self.setres(rid, va[0], ncomp)
             return pc + wc
         if opc == 5630:                        # AssumeTrueKHR (advisory no-op)

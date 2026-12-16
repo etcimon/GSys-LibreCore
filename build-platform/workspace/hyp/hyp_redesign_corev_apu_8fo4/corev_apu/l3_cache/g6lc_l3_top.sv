@@ -23,6 +23,8 @@ module g6lc_l3_top
     parameter bit          POSTED_WRITES = 1'b0,
     parameter int unsigned WTRK_DEPTH    = 4,
     parameter int unsigned RDTRK_DEPTH   = 4,
+    // Lever#1a early store-drain pass-through (see g6lc_l2_top EARLY_B).
+    parameter bit          EARLY_B       = 1'b0,
     // T9h/M5: same stream/stride prefetcher as the L2 (pass-through of
     // g6lc_l2_top PF_*); default off at L3 in this milestone.
     parameter bit          PF_EN          = 1'b0,
@@ -108,6 +110,7 @@ module g6lc_l3_top
       .POSTED_WRITES  (POSTED_WRITES),
       .WTRK_DEPTH     (WTRK_DEPTH),
       .RDTRK_DEPTH    (RDTRK_DEPTH),
+      .EARLY_B        (EARLY_B),
       .PF_EN          (PF_EN),
       .PF_STREAMS     (PF_STREAMS),
       .PF_DISTANCE    (PF_DISTANCE),

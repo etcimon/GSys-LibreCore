@@ -3881,10 +3881,17 @@ depth 1 is fatal.
 
 Descriptor-memory path (F5): pool/set backing pages vgpages ALLOC_PRIV ->
 vnfront bump-allocates set tables and writes 32-byte records through
-RingPump's mp PUMP port; CmdExec sideband = set_base/dyn_off/boff per bound
-set (layout rows read from ObjPay at dispatch; set/pool lifecycle =
+RingPump's mp PUMP port; CmdExec sideband = set_base/dyn_off/dir_cnt per
+bound set (D-BIND: each set's arena slice opens with a memory-resident
+binding directory — one packed 64-bit bindrow per layout row at
+set_base+j*8, record off32 values carry the directory-word prefix;
+layout rows are read from ObjPay at dispatch only for the nbind count;
+set/pool lifecycle =
 RETIRE_KIDS sweep, DSL compatibility = FNV-1a content hash in the DSL
-entry's state word); WaveEngine's LSU fetches
+entry's state word); WaveEngine's LSU resolves
+{set,binding,idx} through a dispatch-scoped binding-row cache
+(APU_DESC_RC=32) whose miss walks the set's directory one 8-byte row
+per beat (W_DR1/W_DR2), then fetches
 records on mp SH (8-entry {set,binding,idx} cache, invalidated per
 dispatch) -> aperture.  Records carry no absolute base (3d-d): +0 =
 memory handle {gen,slot}, +28 = resource-relative offset; the LSU

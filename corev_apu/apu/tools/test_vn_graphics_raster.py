@@ -8,6 +8,7 @@ import test_vn_transfers as transfer_fixture
 import vn_golden
 from shader.spirv_scan import Scanner
 from test_vn_graphics_pshade import fs_program
+from shader.spirv_scan import FSIN_STRIDE
 from vn_graphics_fetch import ATTR_STRIDE
 from vn_graphics_raster import (MAX_FRAGMENTS, Raster, RasterRuntime,
                                  RasterShade, RasterShadeRuntime)
@@ -27,7 +28,7 @@ def vary_bytes(verts):
 
 def fragcoords(records):
     out = set()
-    for i in range(0, len(records), ATTR_STRIDE):
+    for i in range(0, len(records), FSIN_STRIDE):
         x, y = struct.unpack_from('<2f', records, i)
         out.add((int(x - 0.5), int(y - 0.5)))
     return out
@@ -73,7 +74,7 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(fragcoords(bytes(runtime.records)), expected)
         self.assertEqual(stats['records'], len(expected))
         # FragCoord.z maps NDC z=0 through [minz,maxz]=[0,1] -> 0; w=1/clipw=1
-        for i in range(0, len(runtime.records), ATTR_STRIDE):
+        for i in range(0, len(runtime.records), FSIN_STRIDE):
             _x, _y, z, w = struct.unpack_from('<4f', runtime.records, i)
             self.assertEqual((z, w), (0.0, 1.0))
         self.assertEqual(self.owner.work_refs, 0)
@@ -96,7 +97,7 @@ class RasterTests(unittest.TestCase):
 
     def _zmap(self, runtime):
         out = {}
-        for i in range(0, len(runtime.records), ATTR_STRIDE):
+        for i in range(0, len(runtime.records), FSIN_STRIDE):
             x, y, z = struct.unpack_from('<3f', runtime.records, i)
             out[(int(x - 0.5), int(y - 0.5))] = z
         return out
@@ -215,7 +216,7 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(fragcoords(bytes(runtime.records)), expected)
         # point fragments carry the vertex's own window depth (z_ndc=0
         # -> z_win=0) at the vertex pixel.
-        for i in range(0, len(runtime.records), ATTR_STRIDE):
+        for i in range(0, len(runtime.records), FSIN_STRIDE):
             _x, _y, z, w = struct.unpack_from('<4f', runtime.records, i)
             self.assertAlmostEqual(z, 0.0, places=6)
 
@@ -245,7 +246,7 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(fragcoords(bytes(runtime.records)), expected)
         # line fragments carry interpolated window depth like polygonMode
         # LINE: z_ndc=0 -> z_win=0 across the segment.
-        for i in range(0, len(runtime.records), ATTR_STRIDE):
+        for i in range(0, len(runtime.records), FSIN_STRIDE):
             _x, _y, z, w = struct.unpack_from('<4f', runtime.records, i)
             self.assertAlmostEqual(z, 0.0, places=6)
 
@@ -552,7 +553,7 @@ class RasterTests(unittest.TestCase):
         # pixel (0,0): screen (0.5,0.5) -> lam = (0.875, 0.0625, 0.0625)
         # value = 0.875*10 + 0.0625*20 + 0.0625*30 = 11.875
         found = False
-        for i in range(0, len(records), ATTR_STRIDE):
+        for i in range(0, len(records), FSIN_STRIDE):
             x, y = struct.unpack_from('<2f', records, i)
             if (int(x - 0.5), int(y - 0.5)) == (0, 0):
                 val = struct.unpack_from('<f', records, i + 16)[0]
@@ -569,7 +570,7 @@ class RasterTests(unittest.TestCase):
         job, runtime = self.execute(self.raster(verts))
         records = bytes(runtime.records)
         self.assertTrue(records)
-        for i in range(0, len(records), ATTR_STRIDE):
+        for i in range(0, len(records), FSIN_STRIDE):
             _x, _y, _z, w = struct.unpack_from('<4f', records, i)
             self.assertAlmostEqual(w, 0.5, places=5)
 
@@ -594,7 +595,7 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(job.state, 'done')
         records = bytes(runtime.records)
         self.assertTrue(records)
-        for i in range(0, len(records), ATTR_STRIDE):
+        for i in range(0, len(records), FSIN_STRIDE):
             self.assertEqual(struct.unpack_from('<4I', records, i + 16),
                              marker)
 
@@ -616,7 +617,7 @@ class RasterTests(unittest.TestCase):
             job, runtime = self.execute(self.raster(verts, nopersp=nopersp))
             records = bytes(runtime.records)
             self.assertTrue(records)
-            for i in range(0, len(records), ATTR_STRIDE):
+            for i in range(0, len(records), FSIN_STRIDE):
                 x, y = struct.unpack_from('<2f', records, i)
                 if (int(x - 0.5), int(y - 0.5)) == (0, 0):
                     return struct.unpack_from('<f', records, i + 16)[0]
@@ -815,10 +816,10 @@ class RasterShadeTests(unittest.TestCase):
         fsin = bytes(runtime.raster.records)
         color = bytes(runtime.fs.color)
         target = None
-        for i in range(0, len(fsin), ATTR_STRIDE):
+        for i in range(0, len(fsin), FSIN_STRIDE):
             x, y = struct.unpack_from('<2f', fsin, i)
             if (int(x - 0.5), int(y - 0.5)) == (0, 0):
-                target = i // ATTR_STRIDE
+                target = i // FSIN_STRIDE
         self.assertIsNotNone(target)
         val = struct.unpack_from('<f', color, target * ATTR_STRIDE)[0]
         self.assertAlmostEqual(val, 11.875, places=4)
@@ -837,7 +838,7 @@ class RasterShadeTests(unittest.TestCase):
             self.assertEqual(job.state, 'done')
             self.assertEqual(runtime.raster.helpers, 0b1110)
             # BR is outside x+y <= 8. At x=7.5 the reciprocal W is 17/32.
-            br = runtime.fs.operation.records[3 * ATTR_STRIDE:]
+            br = runtime.fs.operation.records[3 * FSIN_STRIDE:]
             x, y, _, inv_w, r, g = struct.unpack_from('<6f', br)
             self.assertEqual((x, y, inv_w), (7.5, 1.5, 17 / 32))
             self.assertAlmostEqual(r, 0 if flat else 7.5 if nopersp else 120 / 17, places=5)
@@ -877,8 +878,9 @@ class RasterShadeTests(unittest.TestCase):
         runtime = job.runtimes[0]
         self.drain()
         self.assertEqual(job.state, 'done')
-        self.assertEqual(len(runtime.fs.color),
-                         len(runtime.raster.records))
+        # one 144 B FS-out colour record per 168 B FS-in record
+        self.assertEqual(len(runtime.fs.color) // ATTR_STRIDE,
+                         len(runtime.raster.records) // FSIN_STRIDE)
 
     def test_stage_and_descriptor_refusals(self):
         verts = [((-1.0, -1.0, 0.0, 1.0), None)] * 3

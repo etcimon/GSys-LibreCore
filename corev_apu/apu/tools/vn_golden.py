@@ -37,7 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # by bare name: the shader directory must be on the path before it.
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'shader'))
 import gen_vn_tables as G   # noqa: E402
-from vn_layout import descriptor_bindings, descriptor_rows, descriptor_row_words  # noqa: E402
+from vn_layout import (descriptor_bindings, descriptor_rows,  # noqa: E402
+                       descriptor_row_words, binding_seq)
 from vn_model import ApertureState, ObjectTable, PAY_CHUNK, PayloadMemory  # noqa: E402
 from vn_image_operands import ImageSource, capture_source, immutable_source  # noqa: E402
 from vn_specialization import specialize  # noqa: E402
@@ -1447,7 +1448,9 @@ def gen_reply_exec(model, asm, rep_sim, cmd, ty, cs_words, rec, result,
 # .exp record (386 words + FFFFFFFF FFFFFFFF sentinel):
 #   0   cs_base            1   cs_len (words)
 #   2   cmd_type           3   flags: bit0 has_reply, bit1 has_record,
-#                          bit2 has_work, bit3 reset_before
+#                          bit2 has_work, bit3 reset_before,
+#                          bit4 gate work port, bit5 reply has wild
+#                          words (S-TS: FFFFFFFF pairs are don't-care)
 #   4   expected result    5   expected rep_words
 #   6   expected ObjTab live count after the command
 #   7   expected fault
@@ -1474,6 +1477,11 @@ VATTR_OK = frozenset((9, 10, 13, 14, 16, 17, 20, 21, 23, 24, 27, 28,
                       98) + tuple(range(99, 110)))
 VK_ERR_EXT_HANDLE = 0xC4641CBD   # VK_ERROR_INVALID_EXTERNAL_HANDLE
 VK_ERR_FMTNS = 0xFFFFFFF5        # VK_ERROR_FORMAT_NOT_SUPPORTED
+# §22.3 S-TS: timestamp query slots commit this marker — the RTL stamps
+# the real free-running ts_cnt_q engine-cycle count, which the stream
+# model cannot predict.  _query_results emits it as the u64 value, so
+# .exp reply words arrive as FFFFFFFF pairs under the rep_wild flag.
+QRY_TS_WILD = 0xFFFFFFFFFFFFFFFF
 VK_EVENT_SET, VK_EVENT_RESET = 3, 4      # G3b-iii event replies
 
 CB_REC, CB_EXEC, CB_PEND, CB_INV = 1, 2, 4, 8
@@ -2941,8 +2949,16 @@ class FrontModel(ObjectTable, PayloadMemory):
             self.apw32(out, rec_addr + 28, eb if elok else 0)
         if self.descriptor_sources is not None and source is not None:
             self.descriptor_sources[rec_addr] = source
-        return 1 if (self._buf_typ(dtype) or self._img_typ(dtype) or
-                     self._tex_typ(dtype)) and not elok else 0
+        # DI-L2 per-record validity: an element-resolve failure leaves the
+        # all-zero invalid record above (flags bit0 = elok = 0) which the
+        # LSU treats as robust-zero / dropped-store on access.  It must
+        # NOT poison the set — update-after-bind, partially-bound and
+        # nullDescriptor all require an unused invalid element to leave
+        # the rest of the set usable.  Set poison is reserved for the
+        # structural faults the caller raises directly (missing/
+        # incompatible binding row, array-element overrun, spill type
+        # mismatch, bad copy), never for a per-element resolve failure.
+        return 0
 
     def _xfer_extent(self, h, kind):
         """§12.3 C/5a: mirror cmdexec's StXf* operand assembly —
@@ -3232,10 +3248,16 @@ class FrontModel(ObjectTable, PayloadMemory):
         slots = pe['qslots']
         qopen = pe.setdefault('qopen', set())
         # committed slot shape mirrors _query_results: statistics pools
-        # carry one u64 per enabled counter, other types one scalar
+        # carry one u64 per enabled counter, other types one scalar.
+        # Timestamp slots commit QRY_TS_WILD — cmdexec stamps the real
+        # free-running ts_cnt_q cycle count, which no stream model can
+        # predict; the .exp reply marks those words wild (flags bit5)
+        # instead of comparing a fabricated constant.
         if ptype == 1:
             smask = (pe['aux'] & 0xFFFFFFFF) >> 8
             commit = [0] * sum(1 for b in range(11) if (smask >> b) & 1)
+        elif ptype == 2:
+            commit = QRY_TS_WILD
         else:
             commit = 0
         if ct == T.get('vkCmdResetQueryPool', -1):
@@ -3251,8 +3273,8 @@ class FrontModel(ObjectTable, PayloadMemory):
             return False
         if ct == T.get('vkCmdWriteTimestamp', -1):
             qi = r['imm'][1] & 0xFFFFFFFF
-            # WRITE_TIMESTAMP is a timestamp-pool op only; the honest
-            # bounded counter is 0 (avail + one counter word)
+            # WRITE_TIMESTAMP is a timestamp-pool op only; the slot
+            # commits the wild ts marker (avail + wild u64 counter)
             if ptype != 2 or qi >= size:
                 return True
             slots[qi] = commit
@@ -3264,7 +3286,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                 return True
             if ptype == 2:
                 # timestamp pool: begin/end degenerate to a stamp —
-                # avail + honest-0 counter; flags/imm[1] must be 0
+                # avail + wild ts marker; flags/imm[1] must be 0
                 if fl != 0:
                     return True
                 slots[qi] = commit
@@ -4260,6 +4282,18 @@ class FrontModel(ObjectTable, PayloadMemory):
                     rec['imm'][1] & 0xFFFFFFFF, rec['imm'][2] & 0xFFFFFFFF,
                     rec['q'][2], rec['q'][3])
                 out['result'] = res
+                # S-TS: a timestamp pool with any published slot in the
+                # read range returns wild ts_cnt words — flag the reply
+                # so the .exp compare skips the FFFFFFFF pairs instead
+                # of demanding a fabricated cycle count
+                if pe is not None and (pe['aux'] & 0xFF) == 2:
+                    _slots = pe.get('qslots') or []
+                    _first = rec['imm'][0] & 0xFFFFFFFF
+                    _count = rec['imm'][1] & 0xFFFFFFFF
+                    if any(_slots[_first + i] is not None
+                           for i in range(_count)
+                           if _first + i < len(_slots)):
+                        out['rep_wild'] = True
                 n = min(len(qout), len(ew))
                 ew[:n] = qout[:n]
                 ew[n:] = [0] * (len(ew) - n)
@@ -4282,27 +4316,68 @@ class FrontModel(ObjectTable, PayloadMemory):
                     # table — word0 {pad,nbind} then per binding
                     # {binding,type,count} + {off32,dyn,dynbase} built
                     # from the staged {binding,type,count,flags} quads;
-                    # >16 bindings, >16 dynamic elements or >2047
-                    # records are device limits -> OOM
+                    # >APU_DESC_BND bindings, >16 dynamic elements or
+                    # >2047 slice words are device limits -> OOM
                     nbind = rec['imm'][1] & 0xFFFF
-                    if nbind > 16:
+                    if nbind > 256:
                         out['result'] = VK_ERR_OOM
                     else:
-                        bindings = descriptor_bindings(rec['pay'], nbind)
+                        # DI-H2: a VkDescriptorSetLayoutBindingFlagsCreateInfo
+                        # pNext MAY prefix pay with {bindingCount,flags[]} —
+                        # emitted only while the decoder keep-paths are armed
+                        # (a validation-only chain body emits nothing, and the
+                        # struct is dual-purpose: update-after-bind AND
+                        # variable-count, so chain presence != intent).  The
+                        # prefix is self-delimiting: raw pay WITH a prefix
+                        # always fails descriptor_bindings (trailing words ->
+                        # pos!=len), while the stripped remainder parses.  Only
+                        # strip when raw fails and stripped succeeds.  Flags
+                        # are array-order (pBindingFlags[i] <-> pBindings[i]),
+                        # so binding_seq preserves wire order for the match.
+                        lpay = rec['pay']
+                        varbind = None
+                        if (any(st == 1000161000 for st, _ in
+                                rec.get('chain', ()))
+                                and descriptor_bindings(lpay, nbind) is None):
+                            fcount = lpay[0] if lpay else 0
+                            if 0 <= fcount <= 256 and \
+                                    1 + fcount < len(lpay):
+                                cand = lpay[1 + fcount:]
+                                if descriptor_bindings(cand, nbind) is not None:
+                                    flags = lpay[1:1 + fcount]
+                                    lpay = cand
+                                    seq = binding_seq(lpay, nbind)
+                                    if seq and flags:
+                                        maxb = max(b for b, _ in seq)
+                                        for i, (bnum, cnt) in enumerate(seq):
+                                            if (bnum == maxb
+                                                    and i < len(flags)
+                                                    and flags[i] & 0x8):
+                                                varbind = {'binding': bnum,
+                                                           'max': cnt}
+                                                break
+                        bindings = descriptor_bindings(lpay, nbind)
                         ns = sum(len(b[4]) for b in bindings) if bindings else 0
                         nw = 1 + 2 * nbind + (nbind + 2 * ns if ns else 0)
                         pbase = self.pay_alloc(nw)
                         if pbase is None:
                             out['result'] = VK_ERR_OOM
                         else:
-                            off = dn = recs = 0
-                            rows = descriptor_rows(rec['pay'], nbind)
+                            # D-BIND: off seeds at the directory prefix
+                            # (ceil(nbind/4) 32B words) so set_bytes covers
+                            # directory + records, matching dsl_off_q.
+                            off = (nbind + 3) >> 2
+                            dn = recs = 0
+                            rows = descriptor_rows(lpay, nbind)
                             bad = rows is None
                             for b, ty, cn, _of, dyn, _dnb in rows or []:
                                 off += cn
                                 recs += cn
                                 if dyn:
                                     dn += cn
+                                if (varbind is not None
+                                        and b == varbind['binding']):
+                                    varbind['dyn'] = dyn
                             w = nbind | ((1 << 31) if ns else 0)
                             self.pay[pbase] = w
                             out['payw'].append((pbase, w))
@@ -4354,6 +4429,12 @@ class FrontModel(ObjectTable, PayloadMemory):
                                     # content, not object identity
                                     hh = fnv1a(hh, dn)
                                     self.setstate(h, 0xFFFFFFFF, hh)
+                                    # DI-H2: stash the variable-binding
+                                    # marker (None when no binding flags
+                                    # VARIABLE_DESCRIPTOR_COUNT_BIT) so
+                                    # vkAllocateDescriptorSets can size
+                                    # each set by its actual count.
+                                    self.ent[slot]['varbind'] = varbind
                                     if self.descriptor_sources is not None:
                                         entry = self.ent[slot]
                                         entry['native_rows'] = tuple(
@@ -4374,7 +4455,11 @@ class FrontModel(ObjectTable, PayloadMemory):
                     # free-list block parked in size[63:32], w0 = 0
                     dsum = sum(rec['pay'][2 * i + 1] & 0xFFFFFFFF
                                for i in range(rec['imm'][2] & 0xFFFF))
-                    cap = min(dsum << 5, 0xFFFFFFFF)
+                    # D-BIND: record store = dsum*32 record bytes +
+                    # directory allowance (dsum*8 covers nbind<=elements
+                    # layouts; maxSets*32 covers 32B rounding slack).
+                    cap = min(dsum * 40 + (rec['imm'][1] & 0xFFFF) * 32,
+                              0xFFFFFFFF)
                     pg = self.pg_alloc(cap, priv=True)
                     flb = None
                     if pg is not None and (rec['imm'][0] & 1):
@@ -4838,12 +4923,30 @@ class FrontModel(ObjectTable, PayloadMemory):
                     # set_base}}; size = pool {gen,slot}; state[15:0] =
                     # the pool epoch.  A failed element nulls the rest.
                     ds_err = False
+                    # DI-H2: a VkDescriptorSetVariableDescriptorCountAllocateInfo
+                    # pNext MAY prefix pay with {descriptorSetCount,counts[]} —
+                    # only while the decoder keep-paths are armed (a
+                    # validation-only chain body emits nothing).  The prefix
+                    # is self-delimiting: stripping 1+vcount must leave
+                    # exactly the 2*nset layout-id words.  counts[ei] is set
+                    # ei's ACTUAL variable-binding size (ignored when that
+                    # layout has none; absent descriptorSetCount==0 -> 0).
+                    payskip = 0
+                    vcounts = ()
+                    if any(st == 1000161003 for st, _ in
+                           rec.get('chain', ())):
+                        nset = len(blob_ids(slot))
+                        vcount = rec['pay'][0] if rec['pay'] else 0
+                        if (0 <= vcount and
+                                len(rec['pay']) - (1 + vcount) == 2 * nset):
+                            vcounts = tuple(rec['pay'][1:1 + vcount])
+                            payskip = 1 + vcount
                     for ei, idv in enumerate(blob_ids(slot)):
                         if ds_err:
                             out['null_mask'].add(ei)
                             continue
-                        lay = (rec['pay'][2 * ei]
-                               | (rec['pay'][2 * ei + 1] << 32))
+                        lay = (rec['pay'][payskip + 2 * ei]
+                               | (rec['pay'][payskip + 2 * ei + 1] << 32))
                         st, ls, le = self.resolve(
                             lay, KIND['VkDescriptorSetLayout'])
                         if st != 'OK':
@@ -4854,6 +4957,26 @@ class FrontModel(ObjectTable, PayloadMemory):
                         layh = ((le['gen'] << 16) | ls) & 0xFFFFFFFF
                         ndyn = (le['aux'] >> 16) & 0xFFFF
                         sbyt = le['aux'] & 0xFFFF
+                        # DI-H2: shrink this set's slice to the variable
+                        # binding's ACTUAL count (pDescriptorCounts[ei]);
+                        # the layout's stored sbyt/ndyn assume the max.
+                        # The variable binding is the highest-numbered
+                        # (last) row, so only the tail shrinks.  A count
+                        # above the layout max is a VUID-09380 violation —
+                        # clamp defensively.  Sets whose layout has no
+                        # variable binding ignore pDescriptorCounts[ei].
+                        vb = le.get('varbind')
+                        vactual = None
+                        if vb is not None:
+                            vactual = (vcounts[ei] if ei < len(vcounts)
+                                       else 0)
+                            if vactual > vb['max']:
+                                vactual = vb['max']
+                            d = vb['max'] - vactual
+                            if d:
+                                sbyt -= d << 5
+                                if vb.get('dyn'):
+                                    ndyn -= d
                         ph = hnd[lu[1]]
                         ps_ = ph & 0xFFFF
                         pe = self.ent[ps_] if ps_ < self.SLOTS else None
@@ -4937,9 +5060,35 @@ class FrontModel(ObjectTable, PayloadMemory):
                         self.setstate(h, 0xFFFF, pe['state'] & 0xFFFF)
                         if self.descriptor_sources is not None:
                             se['native_layout'] = dict(le)
-                        for k in range(sbyt >> 2):
+                        drows = self.lay_rows(le)
+                        # DI-H2: the set's directory row reports the
+                        # variable binding's ACTUAL count so record-cache
+                        # indexing bounds it (past-actual -> robust-zero).
+                        if vactual is not None:
+                            for drow in drows:
+                                if drow['binding'] == vb['binding']:
+                                    drow['count'] = vactual
+                                    break
+                        # D-BIND: the slice head is the memory binding
+                        # directory — one packed 64-bit bindrow per
+                        # layout row at sbase + j*8, written for every
+                        # row (immutable samplers or not).  The zero-fill
+                        # expectations must skip those head words: they
+                        # hold the directory, not zero.
+                        dwords = len(drows) * 2
+                        for k in range(dwords, sbyt >> 2):
                             self.apw32(out, sbase + 4 * k, 0)
-                        for row in self.lay_rows(le):
+                        for j, drow in enumerate(drows):
+                            d64 = ((drow['binding'] & 0xFFFF) << 41 |
+                                   (drow['count'] & 0xFFFF) << 25 |
+                                   (drow['off'] & 0xFFF) << 5 |
+                                   (drow['dyn'] & 1) << 4 |
+                                   (drow['dynbase'] & 0xF))
+                            self.apw32(out, sbase + j * 8,
+                                       d64 & 0xFFFFFFFF)
+                            self.apw32(out, sbase + j * 8 + 4,
+                                       (d64 >> 32) & 0xFFFFFFFF)
+                        for row in drows:
                             if not row['immutable']:
                                 continue
                             for element in range(row['count']):
@@ -6381,6 +6530,61 @@ def build_session(model, asm, sim, rep_sim, enc, gen, rng,
         cmd('vkDestroyInstance', instance=P['inst'])
         return cmds, fm
 
+    if kind == 'varcount':
+        # DI-H2 variableDescriptorCount: a layout whose highest-numbered
+        # binding (binding=1) carries VARIABLE_DESCRIPTOR_COUNT_BIT (0x8)
+        # via VkDescriptorSetLayoutBindingFlagsCreateInfo, then two sets
+        # allocated with different actual counts through
+        # VkDescriptorSetVariableDescriptorCountAllocateInfo.  set0 asks
+        # for 3, set1 for 5 (both <= the layout max of 8): their record
+        # slices must size by ACTUAL, not max.
+        P = {k: newid() for k in ('inst', 'pd', 'dev', 'dsl', 'pool',
+                                  'dset', 'dset2')}
+        cmd('vkCreateInstance', pInstance=P['inst'])
+        cmd('vkEnumeratePhysicalDevices', instance=P['inst'],
+            pPhysicalDeviceCount=1, pPhysicalDevices=[P['pd']])
+        cmd('vkCreateDevice', physicalDevice=P['pd'],
+            pCreateInfo=struct('VkDeviceCreateInfo'), pDevice=P['dev'])
+        cmd('vkCreateDescriptorSetLayout', device=P['dev'],
+            pCreateInfo=struct(
+                'VkDescriptorSetLayoutCreateInfo', flags=0, bindingCount=2,
+                pBindings=[
+                    struct('VkDescriptorSetLayoutBinding', binding=0,
+                           descriptorType=6, descriptorCount=4,
+                           stageFlags=0x20, pImmutableSamplers=[]),
+                    struct('VkDescriptorSetLayoutBinding', binding=1,
+                           descriptorType=7, descriptorCount=8,
+                           stageFlags=0x20, pImmutableSamplers=[])],
+                pNext=[struct(
+                    'VkDescriptorSetLayoutBindingFlagsCreateInfo',
+                    bindingCount=2, pBindingFlags=[0, 8])]),
+            pSetLayout=P['dsl'])
+        cmd('vkCreateDescriptorPool', device=P['dev'],
+            pCreateInfo=struct(
+                'VkDescriptorPoolCreateInfo', flags=0, maxSets=2,
+                poolSizeCount=2,
+                pPoolSizes=[struct('VkDescriptorPoolSize', type=6,
+                                    descriptorCount=8),
+                            struct('VkDescriptorPoolSize', type=7,
+                                    descriptorCount=16)]),
+            pDescriptorPool=P['pool'])
+        cmd('vkAllocateDescriptorSets', device=P['dev'],
+            pAllocateInfo=struct(
+                'VkDescriptorSetAllocateInfo',
+                descriptorPool=P['pool'], descriptorSetCount=2,
+                pSetLayouts=[P['dsl'], P['dsl']],
+                pNext=[struct(
+                    'VkDescriptorSetVariableDescriptorCountAllocateInfo',
+                    descriptorSetCount=2, pDescriptorCounts=[3, 5])]),
+            pDescriptorSets=[P['dset'], P['dset2']])
+        cmd('vkDestroyDescriptorPool', device=P['dev'],
+            descriptorPool=P['pool'])
+        cmd('vkDestroyDescriptorSetLayout', device=P['dev'],
+            descriptorSetLayout=P['dsl'])
+        cmd('vkDestroyDevice', device=P['dev'])
+        cmd('vkDestroyInstance', instance=P['inst'])
+        return cmds, fm
+
     if kind == 'cbfull':
         # W3.5 wedge characterization: the command-buffer arena holds
         # CB_BUFS=16 slots.  Slot 17's vkAllocateCommandBuffers reply
@@ -7151,7 +7355,8 @@ def write_session(name, cmds, fm):
         flags = (1 if out['rep'] else 0) | \
                 (2 if out['record'] is not None else 0) | \
                 (4 if out['work'] else 0) | (8 if c['reset'] else 0) | \
-                (16 if out.get('gate') else 0)
+                (16 if out.get('gate') else 0) | \
+                (32 if out.get('rep_wild') else 0)
         hex_lines.append('// %s' % c['name'])
         hex_lines += ['%08X' % w for w in words]
         rw = list(out['record'] and sess_rec_words(out['record'])
@@ -8383,10 +8588,56 @@ def load_shvec(name):
             outs.append({'bind_idx': k, 'size': ebinds[k]['size'],
                          'oracle': oracle[n], 'model': model_w[n],
                          'cls': cls[n]})
-    return {'name': name, 'spv': spv, 'gx': gx, 'gy': gy, 'gz': gz,
-            'wb': wb, 'push': push, 'binds': binds, 'inits': inits,
-            'dyn_off': dyn_off, 'ebinds': ebinds, 'outs': outs,
-            'commit_fault': commit_fault}
+    return {'name': name, 'src': name, 'spv': spv, 'gx': gx, 'gy': gy,
+            'gz': gz, 'wb': wb, 'push': push, 'binds': binds,
+            'inits': inits, 'dyn_off': dyn_off, 'ebinds': ebinds,
+            'outs': outs, 'commit_fault': commit_fault}
+
+
+def robust_zero_outs(vec, variant):
+    """DI-L2 robust-zero readback for element-level descriptor failures.
+
+    descoob/updoob/badfmt/viewoob complete rather than device-lose: the
+    failed VkWriteDescriptorSet element stores an all-zero elok=0 record,
+    so the shader's access robust-faults (loads read 0 / stores dropped).
+    The shvec .exp oracle was computed against VALID descriptors, so
+    recompute spirv_model with the variant's bad element marked elok=0 and
+    read each declared output binding's final memory image — matching the
+    RTL's robust-zero result (a dropped store leaves the init image)."""
+    bad_i = {'descoob': 1, 'updoob': 0, 'badfmt': 0, 'viewoob': 0}.get(
+        variant)
+    if bad_i is None or vec.get('src') is None:
+        return None
+    hw = [int(l, 16) for l in
+          (REPO / 'verif' / 'tb' / 'apu' / 'sh_vectors' /
+           (vec['src'] + '.hex')).read_text().split()]
+    cm = spirv_model.Model(list(hw))
+    bb = vec['binds'][bad_i]
+    row = cm.drows.get((bb['set'], bb['binding']))
+    key = None if row is None else (bb['set'], row['off32'] + bb['idx'])
+    rec = None if key is None else cm.drecs.get(key)
+    if rec is None:
+        return None
+    cm.drecs[key] = (rec[0], rec[1], rec[2], rec[3] & ~1, rec[4])
+    cm.run()
+    # map each declared output binding to its spirv_model bind by
+    # (set,binding) — the .exp ebind index need not equal cm.binds'
+    cmb = {(b[0], b[1]): b for b in cm.binds}
+    res = []
+    for o in vec['outs']:
+        k = o['bind_idx']
+        vb = vec['binds'][k]
+        mb = cmb.get((vb['set'], vb['binding']))
+        if mb is None:
+            return None
+        nw = o['size'] // 4
+        res.append({'bind_idx': k, 'size': o['size'],
+                    'model': [cm.mem.get((mb[3] >> 2) + j, 0)
+                              for j in range(nw)],
+                    'oracle': [cm.mem.get((mb[3] >> 2) + j, 0)
+                               for j in range(nw)],
+                    'cls': list(o['cls'])})
+    return res
 
 
 def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
@@ -9241,7 +9492,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 if variant == 'badfmt' and i == first_img_i:
                     # §12.3 5b: R64_UINT is outside the format table ->
                     # vkCreateImage answers FORMAT_NOT_SUPPORTED; the
-                    # dead handle cascades -> DEVICE_LOST at dispatch.
+                    # dead handle makes the descriptor element elok=0
+                    # (DI-L2) -> texture access robust-faults, the
+                    # dispatch completes.
                     # (D32_SFLOAT, then D24_UNORM_S8_UINT filled this
                     # role until G2a and the D24S8 stencil work made
                     # them real formats; BC1_RGB_UNORM_BLOCK held it
@@ -10191,8 +10444,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     pTexelBufferView=[],
                     # descoob/updoob: a descriptor view whose
                     # offset+range runs past the buffer — the F5
-                    # update-time bounds check fails it and
-                    # poisons the set -> DEVICE_LOST at dispatch
+                    # update-time bounds check fails the element and
+                    # stores an elok=0 record (DI-L2): accesses
+                    # robust-fault, the dispatch completes
                     pBufferInfo=[st(
                         'VkDescriptorBufferInfo', buffer=bufs[i],
                         offset=(64 if variant == 'descoob'
@@ -11121,14 +11375,19 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
 
             # ---- §7a gates at the aperture ---------------------------- #
             lost = variant in ('lostbuf', 'baddesc', 'nopipe',
-                               'bindoob', 'worksink', 'descoob',
-                               'updoob', 'layoutmix', 'deadpool',
+                               'bindoob', 'worksink',
+                               'layoutmix', 'deadpool',
                                'xfer_oob', 'xfer_oob2', 'xfer_overlap',
                                'unbacked',
-                               'badfmt', 'viewoob', 'kindmix',
+                               'kindmix',
                                'xfer_img_oob', 'unnorm', 'clear_oob',
                                'clear_ds_asp',
                                'bind_full', 'blit_scaled')
+            # DI-L2: descoob/updoob/badfmt/viewoob are element-level
+            # descriptor failures -> robust-zero completion, so they take
+            # the readback path with recomputed robust-zero outputs.
+            rz_outs = robust_zero_outs(vec, variant)
+            eff_outs = rz_outs if rz_outs is not None else vec['outs']
             if not lost:
                 # §12.3 F5: the descriptor record-store image — every
                 # record word (zeroed or {base,size,kind,flags}) must
@@ -11222,7 +11481,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     else:
                         note("B' gates: xfer_update oracle words")
                 else:
-                    for o in vec['outs']:
+                    for o in eff_outs:
                         k = o['bind_idx']
                         im = vec['binds'][k].get('img')
                         if im is not None:
@@ -11262,28 +11521,32 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                 om[j], oo[j], o['cls'][j])
                     # §12.3 C/5b: in-only images also read back —
                     # checks the CopyBufferToImage upload verbatim
-                    out_idx = set(o['bind_idx'] for o in vec['outs'])
+                    out_idx = set(o['bind_idx'] for o in eff_outs)
                     for i, b in enumerate(vec['binds']):
                         if 'img' not in b or i in out_idx:
                             continue
                         # in-only image: the footprint must equal the
                         # upload verbatim (B2I is same-address) and the
-                        # packed readback must equal the packed init
+                        # packed readback must equal the packed init.
+                        # badfmt's vkCreateImage is refused, so its
+                        # image is dead: the B2I no-ops and both read
+                        # back the zero image.
+                        iw = (vec['inits'][i] if not (
+                            variant == 'badfmt' and i == first_img_i)
+                            else [0] * len(vec['inits'][i]))
                         base_b = blob_base[i]
-                        W(TP_CHECK, CK_APR, len(vec['inits'][i]),
-                          base_b)
-                        for j in range(len(vec['inits'][i])):
+                        W(TP_CHECK, CK_APR, len(iw), base_b)
+                        for j in range(len(iw)):
                             rec(EK_APRCHK, base_b + 4 * j,
-                                vec['inits'][i][j],
-                                vec['inits'][i][j], 0)
+                                iw[j], iw[j], 0)
                         base_b = rb_base[i]
-                        pm = img_pack(vec['inits'][i], b['img'])
+                        pm = img_pack(iw, b['img'])
                         W(TP_CHECK, CK_APR, len(pm), base_b)
                         for j in range(len(pm)):
                             rec(EK_APRCHK, base_b + 4 * j,
                                 pm[j], pm[j], 0)
                     note("B' gates: %d output words checked"
-                         % sum(o['size'] // 4 for o in vec['outs']))
+                         % sum(o['size'] // 4 for o in eff_outs))
             else:
                 note("B' gates: dispatch lost (%s), no readback"
                      % variant)
@@ -13188,6 +13451,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # bind point (CTS binding_model.*.graphics shape)
         is_fsubo = 'fsubo' in gfx
         is_fsubocopy = 'fsubocopy' in gfx
+        # fsubopush: same single-UBO fragment read as fsubo but the
+        # descriptor reaches the draw through vkCmdPushDescriptorSet
+        # (push overlay) instead of vkCmdBindDescriptorSets — the only
+        # end-to-end execution coverage of the D-PUSH device path.
+        # 'fsubopush' contains 'fsubo' so is_fsubo/has_fs_buffer/fs_ubo.spv
+        # all inherit; is_fsubocopy stays False (no 'fsubocopy' substring).
+        is_fsubopush = 'fsubopush' in gfx
         has_fs_buffer = is_fsubo or is_interlock
         fs_buffer_type = 7 if is_interlock else 6
         fs_buffer_bytes = 80 if is_interlock else 16
@@ -16781,6 +17051,23 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                       pValues=b''.join(struct.pack('<f', w)
                                        for w in (0.1, 0.2, 0.3, 1.0))))),
         ] if is_gpush else []) + ([
+            # fsubopush: push the same single-UBO write through
+            # vkCmdPushDescriptorSet instead of binding a descriptor set.
+            # dstSet is a LOOKUP handle the push decoder ignores; the
+            # pushed (set=0,binding=0,element=0) write is the sole
+            # descriptor source resolve() sees (no vkCmdBindDescriptorSets
+            # -> self.sets stays empty -> the push overlay must supply it).
+            ('vkCmdPushDescriptorSet', dict(
+                commandBuffer=cbdraw, pipelineBindPoint=0, layout=X['pl'],
+                set=0, descriptorWriteCount=1,
+                pDescriptorWrites=[st('VkWriteDescriptorSet',
+                    dstSet=X['ds'], dstBinding=0, dstArrayElement=0,
+                    descriptorCount=1, descriptorType=fs_buffer_type,
+                    pImageInfo=[], pTexelBufferView=[],
+                    pBufferInfo=[st('VkDescriptorBufferInfo',
+                                    buffer=X['ubo'], offset=0,
+                                    range=fs_buffer_bytes)])]))
+            if is_fsubopush else
             ('vkCmdBindDescriptorSets', dict(
                 commandBuffer=cbdraw, pipelineBindPoint=0,
                 layout=X['pl'], firstSet=0, descriptorSetCount=1,
@@ -18031,6 +18318,11 @@ def main():
                          'kind-9 ALLOC validation arms (bound extent, '
                          'format, geometry, unbound) plus kind-agnostic '
                          'RETIRE destroy')
+    ap.add_argument('--varcount-session', nargs=2,
+                    metavar=('NAME', 'SEED'),
+                    help='DI-H2 variableDescriptorCount session: '
+                         'layout binding-flags pNext + per-set actual '
+                         'descriptor counts at allocate')
     ap.add_argument('--objslots', type=int, default=None,
                     help='FrontModel ObjTab capacity (default 256); '
                          'raise to the RTL ObjEntries parameter for '
@@ -18402,6 +18694,20 @@ def main():
         insts = write_session(name, cmds, fm)
         nerr = sum(1 for c in cmds if c['out']['result'] != VK_OK)
         print('wrote %s bvw session to %s: %d commands, '
+              '%d non-OK' % (name, VEC_DIR, len(cmds), nerr))
+        return 0
+
+    if args.varcount_session:
+        name, seed = args.varcount_session
+        rng = random.Random(int(seed))
+        gen = ArgGen(model, rng)
+        rep_sim = ReplySim(model, asm)
+        VEC_DIR.mkdir(parents=True, exist_ok=True)
+        cmds, fm = build_session(model, asm, sim, rep_sim, enc, gen,
+                                 rng, kind='varcount')
+        insts = write_session(name, cmds, fm)
+        nerr = sum(1 for c in cmds if c['out']['result'] != VK_OK)
+        print('wrote %s varcount session to %s: %d commands, '
               '%d non-OK' % (name, VEC_DIR, len(cmds), nerr))
         return 0
 

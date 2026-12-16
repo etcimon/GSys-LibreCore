@@ -1261,6 +1261,7 @@ module g6lc_lsq #(
   //pragma translate_off
   // [headblk] probe: assert/deassert + held-duration of the dispatch
   // throttle, to confirm engagement during stall windows.
+`ifdef G6LC_SIM_VERBOSE
   logic [19:0] headblk_dur;
   always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_headblk
     if (!rst_ni) begin
@@ -1275,6 +1276,7 @@ module g6lc_lsq #(
       headblk_dur <= '0;
     end
   end
+`endif
   //pragma translate_on
 
   //pragma translate_off

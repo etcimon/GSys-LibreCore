@@ -309,7 +309,6 @@ module tb_g6lc_ai_gemm_concurrent
       .AXI_USER_WIDTH   ( 1 ),
       .NO_SLV_PORTS     ( N_PORTS )
   ) i_mux (
-      .storamic_ctrl_req_i('0),
       .clk_i  ( clk ),
       .rst_ni ( rst_ni ),
       .test_i ( 1'b0 ),

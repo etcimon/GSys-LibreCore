@@ -214,6 +214,11 @@ module g6lc_apu_shwave
   input  logic         disp_i,
   input  apu_sh_dispatch_t disp_pl_i,
   input  apu_sh_desc_t desc_i,         // §12.3 F5 descriptor sideband
+  // §23 D-PUSH: cmdexec-streamed push-descriptor operand writes + the
+  // CB-begin clear; the wave engine keeps a CB-local store and
+  // last-match consults it at W_DS0 ahead of the bound-set directory.
+  input  apu_sh_pdsc_wr_t pdsc_wr_i,
+  input  logic         pdsc_clr_i,
   input  logic [6:0]   push_n_i,       // valid push words (0..64)
   input  logic [2047:0] push_i,        // push-constant block (256 B)
   output logic         busy_o,
@@ -448,13 +453,18 @@ module g6lc_apu_shwave
       W_MLF, W_MLA,                     // MAT result column flush (load)
       W_SMR0, W_SMR1,                   // MAT store operand column fetch
       W_XC0, W_XC1,                     // MAT composite-extract column read
-      // §12.3 F5: memory-resident descriptor resolve (boff CAM ->
-      // record cache -> four-beat aperture fetch) shared by the LSU
-      // and OpArrayLength, plus the post-resolve bounds-check point
+      // §12.3 F5: memory-resident descriptor resolve (binding-row
+      // cache -> directory walk on miss -> record cache -> four-beat
+      // aperture fetch) shared by the LSU and OpArrayLength, plus the
+      // post-resolve bounds-check point
       W_DS0, W_DS1, W_DS2, W_DS3, W_DS4, W_DS5, W_DS6, W_DS7, W_DS8,
       // §12.3 3d-d: record memory-handle resolution — ObjTab READSLOT
       // request (W_DS9) and completion/resolve (W_DSA)
       W_DS9, W_DSA,
+      // D-BIND: binding-row cache miss walks the set's memory-resident
+      // directory — W_DR1 holds the row-beat request, W_DR2 captures
+      // and compares; both return to W_DS0 with the row cache filled
+      W_DR1, W_DR2,
       W_LSC,
       // §12.3 C/5b texture path: image ops serialize lanes through a
       // record fetch (DS path), a per-mip layout walk, then a texel
@@ -531,7 +541,11 @@ module g6lc_apu_shwave
                       disp_pl_i.imm[APU_SH_FS_ORDERED_BIT];
     wire ordered_bad = !OrderedQuadsEn || disp_pl_i.imm[31:0] == 0 ||
                        disp_pl_i.imm[31:0] > 64 || |disp_pl_i.imm[1:0] ||
-                       disp_pl_i.imm[63:32] > 32'hffff_ffff - (64*APU_SH_VARY_STRIDE-1) ||
+                       // input batch extent: FS-in records are 168 B
+                       // (barycentric payload), VS-in stays 144 B
+                       disp_pl_i.imm[63:32] > 32'hffff_ffff -
+                         (64*(disp_pl_i.work_id == APU_SH_WORK_FS
+                               ? APU_SH_FSIN_STRIDE : APU_SH_VARY_STRIDE)-1) ||
                        disp_pl_i.imm[95:64] > 32'hffff_ffff - (64*APU_SH_ATTR_STRIDE-1);
     logic [31:0]  in_base_q;          // imm[1]: input-record base (aperture byte addr)
     logic [31:0]  out_base_q;         // imm[2]: output-record base
@@ -551,12 +565,23 @@ module g6lc_apu_shwave
     logic [2:0]   dla_q, dlb_q;
     logic [1:0]   dva_q;
     wire  [31:0]  gfx_istr = (gfx_q == APU_SH_GFX_VS)
-                           ? 32'(APU_SH_ATTR_STRIDE) : 32'(APU_SH_VARY_STRIDE);
+                           ? 32'(APU_SH_ATTR_STRIDE)
+                           : (gfx_q == APU_SH_GFX_FS)
+                           ? 32'(APU_SH_FSIN_STRIDE) : 32'(APU_SH_VARY_STRIDE);
     wire  [31:0]  gfx_ostr = (gfx_q == APU_SH_GFX_VS)
                            ? 32'(APU_SH_VARY_STRIDE) : 32'(APU_SH_ATTR_STRIDE);
     // Low-FO4 exact 144B stride helper (APU_SH_ATTR_STRIDE == APU_SH_VARY_STRIDE == 144 = 128 + 16; 0 Mul!)
     function automatic logic [31:0] f_mul_gstr(input logic [31:0] x);
       return (x << 7) + (x << 4);
+    endfunction
+    // Record-classify stride select: FS-in records are 168 B
+    // (144 B + 24 B barycentric payload, exact shift-add 0 Mul!),
+    // every other record access keeps the 144 B stride.
+    function automatic logic [31:0] f_mul_rstr(input logic [31:0] x,
+                                             input logic is_in,
+                                             input logic is_fs);
+      return (is_in && is_fs) ? ((x << 7) + (x << 5) + (x << 3))
+                              : ((x << 7) + (x << 4));
     endfunction
     // F5: desc_i is NOT latched — cmdexec holds desc_o stable from
     // dispatch until work_done (StDsDone blocks on work_done_i), so a
@@ -582,6 +607,22 @@ module g6lc_apu_shwave
     logic [APU_DESC_CACHE-1:0][255:0] dc_val_q;
     logic [2:0]                       dc_vic_q;
     logic [255:0] dsc_rec_q;         // record beats assembled on fill
+    // D-BIND binding-row cache: {set,binding} -> bindrow, filled by the
+    // directory walk; dispatch-scoped like dc_* (absent rows cache as
+    // count==0 so a miss never re-walks)
+    logic [APU_DESC_RC-1:0]          rc_v_q;
+    logic [APU_DESC_RC-1:0][18:0]    rc_key_q;   // {binding,set}
+    logic [APU_DESC_RC-1:0][56:0]    rc_row_q;   // packed bindrow
+    logic [4:0]                      rc_vic_q;
+    logic [15:0]                     dr_i_q;     // directory row cursor
+    // §23 D-PUSH: CB-local push-descriptor operand store.  cmdexec
+    // streams each resolved element (pdsc_wr_i.we) into the append slot
+    // pdsc_wr_i.idx and pulses pdsc_clr_i at primary-command-buffer
+    // begin; W_DS0 last-match consults it ahead of the bound-set
+    // directory walk.  Entries are append-ordered — a higher idx is a
+    // later push and wins (model "later writes win" parity).
+    apu_sh_pdsc_ent_t                pdsc_q [APU_PUSHDESC_N];
+    logic [5:0]                      pdsc_n_q;    // valid entries (cap 32)
 
     // ---- §12.3 C/5b texture path -----------------------------------
     // Dispatch-scoped texel cache: TexCacheLines x 64B lines in tc_sram,
@@ -1044,7 +1085,8 @@ module g6lc_apu_shwave
       always_comb begin
         s_lsu = st_q inside {W_LS0, W_LS1, W_LS2, W_LSC, W_LSA, W_SSB,
                              W_SSB1, W_DS0, W_DS1, W_DS2, W_DS3, W_DS4,
-                             W_DS5, W_DS6, W_DS7, W_DS8, W_DS9, W_DSA, W_MLF,
+                             W_DS5, W_DS6, W_DS7, W_DS8, W_DS9, W_DSA,
+                             W_DR1, W_DR2, W_MLF,
                              W_SMR0, W_SMR1, W_AG0, W_AG1, W_AGE0, W_AGE1,
                              W_AGM0, W_AGM1, W_AGN, W_AGL, W_AGS0, W_AGS1,
                              W_AGF, W_AGR, W_ATR, W_ATC, W_ATW, W_ATS0,
@@ -1271,7 +1313,7 @@ module g6lc_apu_shwave
       sel_hi = '0;   sel_lo = '0;
       for (int w = 0; w < MaxWaves; w++) begin
         elig[w] = (w < 32'(nwaves_q)) && !wfin_q[w] && !wbar_q[w];
-        hi_v[w] = elig[w] && (w > 32'(wave_q));
+        hi_v[w] = elig[w] && (w > int'(wave_q));
       end
       for (int w = MaxWaves - 1; w >= 0; w--) begin
         if (hi_v[w]) begin sel_hi = RL'(w); any_hi = 1'b1; end
@@ -1521,16 +1563,15 @@ module g6lc_apu_shwave
       end
     endfunction
     // ---- §12.3 F5 descriptor resolution helpers ---------------------
-    // boff CAM: {set,binding} -> {found, row}; an absent row (count 0)
-    // or an out-of-range set is reported as not found
+    // D-BIND binding-row cache: {set,binding} -> {hit, row}; absent
+    // bindings cache as count==0 rows so the directory walk runs once
+    // per distinct key per dispatch
     function automatic logic [$bits(apu_sh_bindrow_t):0]
-        f_brow(input logic [3:0] s, input logic [15:0] bd);
-      f_brow = '0;
-      if (s < 4'(APU_DESC_SETS))
-        for (int b = 0; b < APU_DESC_BND; b++)
-          if (desc_i.boff[s[2:0]][b].count != 16'h0 &&
-              desc_i.boff[s[2:0]][b].binding == bd)
-            f_brow = {1'b1, desc_i.boff[s[2:0]][b]};
+        f_rc(input logic [2:0] s, input logic [15:0] bd);
+      f_rc = '0;
+      for (int c = 0; c < APU_DESC_RC; c++)
+        if (rc_v_q[c] && rc_key_q[c] == {bd, s})
+          f_rc = {1'b1, rc_row_q[c]};
     endfunction
     // record cache: {set[2:0],binding,idx} -> {hit, record[255:0]};
     // invalidated at dispatch
@@ -4581,9 +4622,11 @@ module g6lc_apu_shwave
 
     wire ls_mem = (ls_sc_q == APU_SH_SC_UNIFORM) ||
                   (ls_sc_q == APU_SH_SC_SBUF) || ls_rec_q;
-    // F5: W_DS1/3/5/7 issue the four descriptor-record beats
+    // F5: W_DS1/3/5/7 issue the four descriptor-record beats; W_DR1
+    // holds the D-BIND directory-row beat the same way
     wire dsc_mem = (st_q == W_DS1) || (st_q == W_DS3) ||
-                   (st_q == W_DS5) || (st_q == W_DS7);
+                   (st_q == W_DS5) || (st_q == W_DS7) ||
+                   (st_q == W_DR1);
     // §12.3 3d-d: record memory-handle resolve — the READSLOT request
     // is built from the just-fetched record (dsc_rec_q) and held until
     // the arbitrated ObjTab accepts; the completion is consumed in
@@ -4818,8 +4861,44 @@ module g6lc_apu_shwave
       end
     end
 
-    wire [$bits(apu_sh_bindrow_t):0] ds0_br_w  = f_brow(4'(dsc_set_q[3:0]), dsc_bd_q);
+    wire [$bits(apu_sh_bindrow_t):0] ds0_rc_w  = f_rc(dsc_set_q[2:0], dsc_bd_q);
     wire [256:0]                     ds0_hit_w = f_dhit(dsc_set_q[2:0], dsc_bd_q, dsc_idx_q);
+    // §23 D-PUSH: last-match consult of the CB-local push-operand store.
+    // Scan high->low so the highest append index (the latest push) wins
+    // — model "later writes win".  Only entries below pdsc_n_q are valid
+    // (the CB-begin clear drops the count; stale slots never match).  A
+    // hit packs the same 32B record a bound descriptor carries —
+    // {mh,esz,(ok<<8)|dtype,…,eb} — so W_DS9->W_DSA resolves it through
+    // the identical aperture/gen/bounds path, skipping the directory
+    // walk + record fetch entirely.
+    logic        pdsc_hit_w;
+    logic [255:0] pdsc_rec_w;
+    always_comb begin
+      pdsc_hit_w = 1'b0;
+      pdsc_rec_w = '0;
+      for (int i = APU_PUSHDESC_N-1; i >= 0; i--) begin
+        if (!pdsc_hit_w && (i < int'(pdsc_n_q)) &&
+            (pdsc_q[i].dstset == dsc_set_q[2:0]) &&
+            (pdsc_q[i].binding == dsc_bd_q) &&
+            (pdsc_q[i].el == dsc_idx_q)) begin
+          pdsc_hit_w = 1'b1;
+          // mid carries record words w2..w6 verbatim — buffer elements
+          // pack {128'h0,(ok<<8)|ty}, image elements carry geometry/
+          // swizzle/sampler; W_DSA resolves {mh,eb} identically either
+          // way and tx_full_q routes image records to W_TX.
+          pdsc_rec_w = {pdsc_q[i].eb,
+                        pdsc_q[i].mid,
+                        pdsc_q[i].es,
+                        pdsc_q[i].mh};
+        end
+      end
+    end
+    // D-BIND directory walk: the beat under W_DR2, its binding compare,
+    // and the row-cursor bound against the set's dir_cnt
+    wire [63:0] dr_dw_w   = mem_err_i ? 64'h0 : mem_rdata_i;
+    wire        dr_match_w = !mem_err_i && dr_dw_w[56:41] == dsc_bd_q;
+    wire        dr_more_w  = (dr_i_q + 16'd1) <
+                             desc_i.dir_cnt[dsc_set_q[2:0]];
     wire [255:0] ds8_raw_w = {mem_err_i ? 64'h0 : mem_rdata_i, dsc_rec_q[191:0]};
     wire         ds8_null_w = dsc_err_q || mem_err_i ||
                               (ds8_raw_w[72] && ds8_raw_w[71:64] != 8'd0 && ds8_raw_w[31:0] == 32'h0);
@@ -4982,8 +5061,11 @@ module g6lc_apu_shwave
         frontf_q <= 1'b0; dla_q <= '0; dlb_q <= '0; dva_q <= '0;
         push_n_q <= '0;
         dc_v_q <= '0; dc_vic_q <= '0;
+        rc_v_q <= '0; rc_vic_q <= '0; dr_i_q <= '0;
         dsc_set_q <= '0; dsc_bd_q <= '0; dsc_idx_q <= '0;
         dsc_row_q <= '0; dsc_addr_q <= '0; dsc_rec_q <= '0;
+        pdsc_n_q  <= '0;
+        for (int i = 0; i < APU_PUSHDESC_N; i++) pdsc_q[i] <= '0;
         dsc_err_q <= '0; dret_q <= W_IDLE;
         tx_rec_q <= '0; tx_smp_q <= '0; tx_smpok_q <= '0;
         tx_full_q <= '0; tx_mcur_q <= '0; tx_lvl_q <= '0;
@@ -5142,6 +5224,24 @@ module g6lc_apu_shwave
         wb2_q <= '0; xk_q <= '0;
         done_o <= 1'b0;
       end else begin
+        // §23 D-PUSH: sideband store write — cmdexec streams one resolved
+        // push element per we pulse into its append slot; the CB-begin
+        // clear drops the count so stale entries stay unreachable (they
+        // are not individually cleared — pdsc_n_q bounds the scan).
+        if (pdsc_clr_i) begin
+          pdsc_n_q <= '0;
+        end else if (pdsc_wr_i.we) begin
+          pdsc_q[pdsc_wr_i.idx] <= '{dstset: pdsc_wr_i.dstset,
+                                    binding: pdsc_wr_i.binding,
+                                    el: pdsc_wr_i.el,
+                                    ty: pdsc_wr_i.ty,
+                                    mh: pdsc_wr_i.mh,
+                                    eb: pdsc_wr_i.eb,
+                                    es: pdsc_wr_i.es,
+                                    mid: pdsc_wr_i.mid,
+                                    ok: pdsc_wr_i.ok};
+          pdsc_n_q <= pdsc_wr_i.idx + 6'd1;
+        end
         done_o <= 1'b0;
         if (mem_rvalid_i) drain_rsp_q <= 1'b0;
         // bounded waits: only the unit-wait states count cycles
@@ -5192,6 +5292,9 @@ module g6lc_apu_shwave
             // so is the 5b texture cache
             dc_v_q  <= '0;
             dc_vic_q <= '0;
+            rc_v_q  <= '0;
+            rc_vic_q <= '0;
+            dr_i_q  <= '0;
             txc_v_q <= '0;
             txc_vic_q <= '0;
             for (int i = 0; i < 64; i++)
@@ -7458,8 +7561,11 @@ module g6lc_apu_shwave
               ds_v_q <= 1'b0;
               if (ls_tg_w[3:0] == APU_SH_SC_INPUT) begin
                 ls_bind_q <= {32'h0, in_base_q};
-                ls_off_q  <= f_mul_gstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q}) + ls_o32_w;
-                ls_bsz_q  <= f_mul_gstr(gcnt_q);
+                // FS-in records are 168 B (barycentric payload);
+                // VS-in and both output directions stay 144 B
+                ls_off_q  <= f_mul_rstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q},
+                                        1'b1, gfx_q == APU_SH_GFX_FS) + ls_o32_w;
+                ls_bsz_q  <= f_mul_rstr(gcnt_q, 1'b1, gfx_q == APU_SH_GFX_FS);
               end else begin
                 ls_bind_q <= {32'h0, out_base_q};
                 ls_off_q  <= f_mul_gstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q}) + ls_o32_w;
@@ -7558,35 +7664,86 @@ module g6lc_apu_shwave
           end
           // ---- §12.3 F5: descriptor record resolve ------------------
           // dsc_set/bd/idx + dret are latched by the caller (W_LS0,
-          // W_AL0).  W_DS0 runs the binding CAM and the record cache;
-          // a miss fetches the record's first 16 bytes in two 64-bit
-          // beats.  All exits write ls_bind/ls_bsz/ls_bok and jump to
-          // dret_q.
+          // W_AL0).  W_DS0 runs the binding-row cache; a miss walks
+          // the set's memory directory (W_DR1/W_DR2) and returns here
+          // with the row cache filled.  A hit fetches the record's
+          // four 64-bit beats on a record-cache miss.  All exits write
+          // ls_bind/ls_bsz/ls_bok and jump to dret_q.
           W_DS0: begin
-            // {found, row}.  The row is 57 bits once binding is 16
-            // bits.  A 50-bit temporary drops the found bit, so every
-            // lookup misses and the store is dropped.
-            if (!ds0_br_w[$bits(apu_sh_bindrow_t)] ||
-                {16'h0, dsc_idx_q} >= {16'h0, ds0_br_w[40:25]}) begin
+            // {hit, row}.  The row is 57 bits once binding is 16
+            // bits; an absent binding caches as a count==0 row.
+            if (pdsc_hit_w) begin
+              // §23 D-PUSH: a push descriptor overlays the bound set —
+              // inject the synthesized record and enter the shared
+              // W_DS9->W_DSA aperture resolve.  dsc_row_q='0 keeps the
+              // dynamic-offset term at 0 (a push element carries no
+              // bind-time dynamic word for the buffer kinds staged
+              // here); the record's own (ok<<8)|dtype + mh/eb/es drive
+              // dsa_ok_w/f_buf_kind exactly like a fetched record.
+              dsc_rec_q <= pdsc_rec_w;
+              dsc_row_q <= '0;
+              st_q      <= W_DS9;
+            end else if (!ds0_rc_w[$bits(apu_sh_bindrow_t)]) begin
+              if (desc_i.dir_cnt[dsc_set_q[2:0]] == 16'h0) begin
+                // empty directory: cache the absence — the walk must
+                // not fetch a phantom row at an unset base
+                rc_v_q[rc_vic_q]   <= 1'b1;
+                rc_key_q[rc_vic_q] <= {dsc_bd_q, dsc_set_q[2:0]};
+                rc_row_q[rc_vic_q] <= '0;
+                rc_vic_q <= rc_vic_q == 5'(APU_DESC_RC-1)
+                            ? 5'h0 : rc_vic_q + 5'h1;
+                st_q <= W_DS0;
+              end else begin
+                // row-cache miss: walk dir_cnt rows from set_base
+                dr_i_q     <= '0;
+                dsc_addr_q <= {32'h0, desc_i.set_base[dsc_set_q[2:0]]};
+                st_q <= W_DR1;
+              end
+            end else if ({16'h0, dsc_idx_q} >=
+                         {16'h0, ds0_rc_w[40:25]}) begin
               ls_bind_q <= '0; ls_bsz_q <= '0; ls_bok_q <= 1'b0;
               dsc_rec_q <= '0;
               if (tx_full_q) tx_rec_q <= '0;
               st_q <= dret_q;
             end else begin
-              dsc_row_q <= ds0_br_w[56:0];
+              dsc_row_q <= ds0_rc_w[56:0];
               if (ds0_hit_w[256]) begin
                 dsc_rec_q <= ds0_hit_w[255:0];
                 if (tx_full_q) tx_rec_q <= ds0_hit_w[255:0];
                 ls_bind_q <= ds0_hit_w[31:0] +
-                             f_doff(dsc_set_q[2:0], apu_sh_bindrow_t'(ds0_br_w[56:0]), dsc_idx_q);
+                             f_doff(dsc_set_q[2:0], apu_sh_bindrow_t'(ds0_rc_w[56:0]), dsc_idx_q);
                 ls_bsz_q  <= ds0_hit_w[63:32];
                 ls_bok_q  <= ds0_hit_w[72] && f_buf_kind(ds0_hit_w[71:64]);
                 st_q <= dret_q;
               end else begin
                 dsc_err_q <= 1'b0;
                 dsc_addr_q <= {32'h0, desc_i.set_base[dsc_set_q[2:0]]} +
-                              ((64'(ds0_br_w[24:5]) + 64'(dsc_idx_q)) << 5);
+                              ((64'(ds0_rc_w[24:5]) + 64'(dsc_idx_q)) << 5);
                 st_q <= W_DS1;
+              end
+            end
+          end
+          // D-BIND directory walk: W_DR1 holds the 8-byte row request
+          // until the port accepts (dsc_mem); W_DR2 compares the
+          // binding field, advances or fills the row cache and
+          // returns to W_DS0 — a match caches the row, exhaustion
+          // caches the absence (count==0)
+          W_DR1: begin
+            if (mem_ready_i) st_q <= W_DR2;
+          end
+          W_DR2: begin
+            if (mem_rvalid_i) begin
+              if (dr_match_w || !dr_more_w) begin
+                rc_v_q[rc_vic_q]   <= 1'b1;
+                rc_key_q[rc_vic_q] <= {dsc_bd_q, dsc_set_q[2:0]};
+                rc_row_q[rc_vic_q] <= dr_match_w ? dr_dw_w[56:0] : '0;
+                rc_vic_q <= rc_vic_q == 5'(APU_DESC_RC-1)
+                            ? 5'h0 : rc_vic_q + 5'h1;
+                st_q <= W_DS0;
+              end else begin
+                dr_i_q     <= dr_i_q + 16'd1;
+                dsc_addr_q <= dsc_addr_q + 64'd8;
+                st_q <= W_DR1;
               end
             end
           end
@@ -9777,7 +9934,10 @@ module g6lc_apu_shwave
               // All stores and late discard records have retired. Keep the
               // batch's instruction budget, robust count and completion ID.
               quads_left_q <= quads_left_q - 4'd1;
-              in_base_q <= in_base_q + 4*APU_SH_VARY_STRIDE;
+              // ordered-quad advance: FS-in records are 168 B
+              in_base_q <= in_base_q +
+                (gfx_q == APU_SH_GFX_FS ? 32'(4*APU_SH_FSIN_STRIDE)
+                                        : 32'(4*APU_SH_VARY_STRIDE));
               out_base_q <= out_base_q + 4*APU_SH_ATTR_STRIDE;
               ghelp_q <= ghelp_q >> 4;
               lb_v_q <= 1'b0;
@@ -10200,6 +10360,8 @@ module g6lc_apu_shwave_fixture
   input  logic         disp_i,
   input  apu_sh_dispatch_t disp_pl_i,
   input  apu_sh_desc_t desc_i,
+  input  apu_sh_pdsc_wr_t pdsc_wr_i,
+  input  logic         pdsc_clr_i,
   input  logic [6:0]   push_n_i,
   input  logic [2047:0] push_i,
   output logic         busy_o,

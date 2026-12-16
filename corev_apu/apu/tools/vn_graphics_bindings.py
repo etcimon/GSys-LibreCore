@@ -251,6 +251,8 @@ class GraphicsBindings:
                     else:
                         operand = image_descriptor(self.engine, self.context_id, descriptor,
                             resource.binding, element, resource.descriptor_set)
+                    if operand is None:
+                        continue        # DI-L2: invalid element -> robust-zero binds row
                     if operand.binding.kind != resource.kind:
                         raise ValueError('graphics binding resource class differs from shader')
                     bindings.append(operand.binding)

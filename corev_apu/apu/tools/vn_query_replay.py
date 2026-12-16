@@ -34,7 +34,7 @@ class QueryReset:
 
 
 class QueryStamp:
-    """Publish an available timestamp slot (honest value 0)."""
+    """Publish an available timestamp slot (monotonic stamp counter)."""
     __slots__ = ('slots', 'size')
 
     def __init__(self, slots):
@@ -131,9 +131,12 @@ class QueryStampRuntime(_QueryRuntime):
         if self.done or budget <= 0:
             return 0
         (entry, index), = self.operation.slots
-        # timestampPeriod is 0 in the bounded profile: 0 is the honest
-        # timestamp value, not a fabricated clock reading
-        entry['qslots'][index] = 0
+        # S-TS: the bounded model cannot count engine cycles, so the
+        # timestamp is a device-global monotonic stamp ordinal — the
+        # same contract the RTL's free-running ts_cnt_q keeps (strictly
+        # increasing, nonzero, never reused within a device lifetime)
+        self.executor.ts_q += 1
+        entry['qslots'][index] = self.executor.ts_q
         self.done = True
         return 0
 

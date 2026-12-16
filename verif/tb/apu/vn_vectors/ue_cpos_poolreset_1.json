@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' poolreset: alloc/reset x3 + destroy-with-live",
   "B' segment C: teardown",
@@ -121,5 +121,5 @@
   "ring0 vkDestroyInstance head=6208"
  ],
  "tape_words": 7016,
- "exp_records": 406
+ "exp_records": 414
 }

@@ -23,15 +23,49 @@ deferred; its access-control contract (SR-11) is planned. First RTL deltas
 when work starts: SR-3 record class, SR-5 segment manifest, SR-6 frame /
 relative-jump append layout, SR-13 tape journal device + replay engine.
 
-W2 status (2026-11-23): in-order multi-hart/multi-core checkpointing
-(SMT2, SMT2+L3, `G6LC_STORAMIC_MC2`) committed as `283db4303` +
-`d7881eadf`. SMT2 cases pass remotely (`storamic-837c36f99341`:
-smt2-flow/mh/cold + smt2l3-mh all `tohost=0`); `ckpt-mc2` cases failed on
-a `check_cfg` snoop-filter assertion — the MC2 overlay set
-`SnoopFilterEn=1` but the package-default block reset
+W2 status (2026-11-23; hyp8 update 2026-12-14): in-order
+multi-hart/multi-core checkpointing (SMT2, SMT2+L3, `G6LC_STORAMIC_MC2`)
+committed as `283db4303` + `d7881eadf`. SMT2 cases pass remotely
+(`storamic-837c36f99341`: smt2-flow/mh/cold + smt2l3-mh all `tohost=0`);
+`ckpt-mc2` cases failed on a `check_cfg` snoop-filter assertion — the MC2
+overlay set `SnoopFilterEn=1` but the package-default block reset
 `SnoopFilterEntries` to 0; fixed by reading the effective `cfg` value in
-`build_config_pkg.sv` (uncommitted). Rerun `storamic-056099bf7707` in
-progress.
+`build_config_pkg.sv` (committed since).
+
+Hyp8 port (verified element-by-element 2026-12-14, see
+`hyp8-port-ledger.md` §5d): the full W2 mechanism set — widened
+`origin_supported`, per-core pause fan-out + all-drained cluster gate,
+SMT/OoO drain + resync FSM (incl. nopc legs), `fwd_keep` resync eviction,
+L2/L3 quiesce + coherent invalidate-on-release, 3-producer platform ABI —
+is present in the hyp8 tree in native form. Scalar `g6lc64_hyp8`/`_arb1`
+ckpt+media+snapshot qualification passed remotely
+(`hyp8-skipboot-ckptsuite-fixed02` 3/3; snap→media→fixed-RTL resume e2e).
+MC `g6lc64_hyp8_mc` (4c×2h=8 harts) build `hyp8-mc-ckpt-01`
+(CKPT+MEDIA+MODEL, snapshot auto-on) completed remotely
+(`build_complete`, sha `fa538d36`). First suite run exposed a real MC
+RTL bug: `boot` PASS but `flow` FAIL with `program exit code 2`
+(`FAIL_BOOT_STATUS`) — the per-core resync `repc` (reset-pc-redirect)
+path misfired on a fully-drained *running* hart, forcing
+`smt_npc_restore_i = boot_addr_i` and rebooting hart0 ~3.8k cycles
+after RESTORE release (checkpoint state itself was correct:
+`valid=1 generation=1 done=1 llc_invals=2`). Scalar passed because
+in-order keeps a valid commit head; MC's OoO/SMT drain empties it.
+Fix (uncommitted, `g6lc_core.sv`): under `SmtDrainedHandoff` resume
+from `g6lc_smt_pc_bank`'s per-hart last-retire successor
+(`smt_npc_restore`) instead of `boot_addr` — config-gated to
+`NrHarts>1 && SmtDrainedHandoff`, scalar/mixed unchanged. Fixed-model
+rebuild `hyp8-mc-ckpt-03` COMPLETE (sha `eb6709c7`); the ckpt suite is
+running on it — `boot` PASS and `flow` confirmed the repc signature is
+gone (hart survived multiple pause/release cycles deep into the slow
+256 KiB RESTORE before the suite's 4 h per-case wall-clock timeout cut
+it; timeout raised to 12 h and the suite re-sharded f/g/h/i for
+parallel coverage). MC snapshot e2e: `mcsk03`/`mcmk03` complete,
+`mcr03` media-restore in flight. Pending evidence = per-case
+PASS/FAIL across the shards + `mcr03` skip-boot verdict, then commit
+the fix. Dec-11
+`hyp8-ckptmc-*` SAVE stalls predate the `b0939df50` coherence-hub
+AW-hold fix and related repairs (`EXCL_ADDR_KEYED`, `mc_gap_track`
+gating, per-hart axiprobe, 64-bit ModelBytes, `pipe_ready`).
 
 Latest C0 follow-up (CPU51, closed under the pinned-diagnostic rule): the
 full-core gate-level SCC/latch proof is a permanent registered stage

@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' submit101: 101 CBs, chunked submit, 10 shared events",
   "B' submit101: all 10 events must reply SET",
@@ -691,5 +691,5 @@
   "ring0 vkDestroyInstance head=27320"
  ],
  "tape_words": 15540,
- "exp_records": 1056
+ "exp_records": 1064
 }

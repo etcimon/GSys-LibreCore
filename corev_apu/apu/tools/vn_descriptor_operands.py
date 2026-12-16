@@ -53,6 +53,12 @@ def buffer_descriptor(engine, context_id, descriptor_set, binding, element=0,
     address = ((descriptor['aux'] & 0x1FFFFFF) << 2) + (row['off'] + element) * 32
     source = (front.descriptor_sources.get(address)
               if front.descriptor_sources is not None else None)
+    words = [front.apr64(address + i * 8) for i in range(4)]
+    # DI-L2: an element-resolve failure leaves an invalid record whose
+    # flags word keeps elok (w2 bit8) clear — a robust-zero operand, not
+    # a provenance error.  Returns None so callers omit the binds row.
+    if not (words[1] & 0x100):
+        return None
     if not isinstance(source, tuple) or len(source) != 7:
         raise KeyError('descriptor has no native buffer provenance')
     buffer_handle, memory_handle, binding_offset, buffer_size, offset, size, dtype = source
@@ -79,7 +85,6 @@ def buffer_descriptor(engine, context_id, descriptor_set, binding, element=0,
             size > buffer_size - offset - dynamic_offset or
             binding_offset + offset + dynamic_offset + size > memory['size']):
         raise ValueError('descriptor type/usage/alignment/range exceeds logical resource')
-    words = [front.apr64(address + i * 8) for i in range(4)]
     if (words[0] != memory_handle | size << 32 or
             words[1] & 0xFFFFFFFF != dtype | 1 << 8 or
             words[3] >> 32 != binding_offset + offset):

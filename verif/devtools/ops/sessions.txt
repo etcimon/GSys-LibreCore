@@ -156,6 +156,7 @@ ue_gpos_fcolor_1
 ue_gpos_fncall_1
 ue_gpos_fsubo_1
 ue_gpos_fsubocopy_1
+ue_gpos_fsubopush_1
 ue_gpos_ftex_1
 ue_gpos_ftex_ary_1
 ue_gpos_ftex_bias_1

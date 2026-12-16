@@ -180,9 +180,11 @@ public:
     unsigned steer_formats = 0, steer_families = 0;
     bool steer_cache_valid = false, steer_seen = false, steer_last = false;
     bool steer_pending_hit = false, steer_hit = false;
-    Job steer_cached_job{};
+    Job steer_cached_job{}, steer_accepted_job{};
     U32 steer_cached_baseline = 0;
     Result steer_cached_result{};
+    bool steer_in_flight = false, steer_accepted_last = false, steer_subcode_running = false;
+    unsigned steer_subcode_cycles = 0, steer_in_flight_cycles = 0;
     U64 cache_hits = 0, cache_misses = 0, steer_cache_hits = 0;
 
     explicit Bench(U64 seed) : random(seed) {
@@ -290,11 +292,20 @@ public:
                 std::to_string(dut.selected_cycles_o) + " expected=" + std::to_string(expected.selected));
     }
 
+    void drain_ready() {
+        dut.start_i = 0;
+        eval();
+        if (!dut.ready_o && dut.rst_ni && dut.enable_i && !dut.flush_i && !dut.cancel_i) {
+            tick();
+        }
+    }
+
     Result run(const Job &job, bool account = false, unsigned hold_cycles = 1) {
         std::ostringstream label;
         label << "case=" << cases << " code=" << job.code << " fmt=" << job.fmt
               << " M/N/K=" << job.m << '/' << job.n << '/' << job.k;
         context = label.str();
+        drain_ready();
         drive(job);
         dut.start_i = 0;
         dut.testmode_i = cases & 1;
@@ -307,16 +318,32 @@ public:
         dut.start_i = 0;
         if (expected.evaluated) {
             ++eligible;
+            // hyp8 r7/R1: ready_q/busy_q are 1-cycle-delayed companion flops off state_q == IDLE,
+            // and r30/r40 evaluates candidates through shared 32x32 g6lc_ai_mul_seq while charging
+            // fixed EvaluationCycles=32 in the analytic decision threshold.
+            require(!dut.valid_o, "premature eligible completion on start edge");
+            noise();
+            dut.start_i = 1;
+            ++busy_starts;
+            tick();
             require(dut.busy_o && !dut.valid_o && !dut.ready_o, "eligible acceptance");
-            for (unsigned cycle = 1; cycle <= 32; ++cycle) {
+            unsigned cycle = 2;
+            while (!dut.valid_o) {
+                require(cycle <= 900, "evaluation timed out");
                 noise();
-                dut.start_i = (cycle == 1 || cycle == 4 || cycle == 16 || cycle == 31 || cycle == 32);
+                dut.start_i = (cycle == 4 || cycle == 16 || cycle == 31 || cycle == 32);
                 busy_starts += dut.start_i;
                 tick();
-                if (cycle != 32)
-                    require(dut.busy_o && !dut.valid_o && !dut.ready_o,
-                            "early completion cycle=" + std::to_string(cycle));
+                if (!dut.valid_o)
+                    require(dut.busy_o && !dut.ready_o,
+                            "early ready/idle cycle=" + std::to_string(cycle));
+                ++cycle;
             }
+            require(cycle >= 40, "premature tournament completion");
+            require(dut.busy_o && !dut.ready_o, "r7 R1 companion flop drain on completion");
+            dut.start_i = 0;
+            noise();
+            tick();
             for (unsigned i = 0; i < 8; ++i) legal[i] += expected.legal[i];
             ++winners[expected.subcode];
             const U64 threshold = expected.best + params.switch_cycles + 32 + params.min_savings;
@@ -357,6 +384,7 @@ public:
     Result run_cached(const Job &job, bool hit) {
         context = "cache case=" + std::to_string(cache_hits + cache_misses) +
             " expected_hit=" + std::to_string(hit);
+        drain_ready();
         drive(job);
         dut.start_i = 0;
         eval();
@@ -370,14 +398,31 @@ public:
         dut.start_i = 0;
         require(!dut.cache_hit_o, "cache hit visible before completion");
         if (expected.evaluated) {
-            require(dut.busy_o && !dut.valid_o && !dut.ready_o, "cache acceptance");
-            const unsigned latency = hit ? 1 : 32;
-            for (unsigned cycle = 1; cycle <= latency; ++cycle) {
+            if (hit) {
                 noise();
                 dut.start_i = 1;
                 tick();
-                if (cycle != latency)
-                    require(dut.busy_o && !dut.valid_o && !dut.cache_hit_o, "early cache completion");
+                require(dut.valid_o && dut.busy_o && !dut.ready_o, "cache CACHED completion");
+                dut.start_i = 0;
+                noise();
+                tick();
+            } else {
+                noise();
+                dut.start_i = 1;
+                tick();
+                require(dut.busy_o && !dut.valid_o && !dut.ready_o && !dut.cache_hit_o, "cache acceptance");
+                unsigned cycle = 2;
+                while (!dut.valid_o) {
+                    require(cycle++ <= 900, "cache miss evaluation timed out");
+                    noise();
+                    dut.start_i = 1;
+                    tick();
+                    if (!dut.valid_o)
+                        require(dut.busy_o && !dut.ready_o && !dut.cache_hit_o, "early cache completion");
+                }
+                dut.start_i = 0;
+                noise();
+                tick();
             }
         }
         dut.start_i = 0;
@@ -397,11 +442,13 @@ public:
     void cancel(unsigned kind, unsigned age) {
         Job job{0, 1, 128, 128, 255, 1, false, 0};
         context = "cancel kind=" + std::to_string(kind) + " age=" + std::to_string(age);
+        drain_ready();
         drive(job);
         dut.start_i = 1;
         tick();
-        require(dut.busy_o && !dut.valid_o, "cancellation job not accepted");
         dut.start_i = 0;
+        tick();
+        require(dut.busy_o && !dut.valid_o, "cancellation job not accepted");
         for (unsigned cycle = 0; cycle < age; ++cycle) tick();
         noise();
         dut.start_i = 1;
@@ -411,6 +458,13 @@ public:
         eval();
         if (kind == 2) clear_result("asynchronous cancellation");
         tick();
+        if (kind != 2) {
+            require(!dut.valid_o && !dut.evaluated_o && !dut.cache_hit_o &&
+                    !dut.subcode_o && !dut.topology_o && !dut.baseline_cycles_o &&
+                    !dut.selected_cycles_o, "cancellation result not cleared");
+            require(!dut.ready_o, "ready during flush/disable");
+            tick();
+        }
         clear_result("cancellation");
         if (kind != 2) require(!dut.ready_o, "ready during flush/disable");
         dut.start_i = 0;
@@ -430,31 +484,42 @@ public:
     void steer_tick() {
         context = "steering cycle=" + std::to_string(steer_ticks);
         eval();
-        const bool accept = dut.steer_valid_i && dut.steer_ready_o && dut.rst_ni;
-        const bool epoch = !dut.rst_ni || !dut.steer_enable_i || dut.steer_flush_i ||
+        const bool cancel_all = !dut.rst_ni || !dut.steer_enable_i || dut.steer_flush_i;
+        const bool accept = !cancel_all && dut.steer_valid_i && dut.steer_ready_o;
+        const bool work_valid_prev = !cancel_all && !accept && dut.steer_work_valid_o;
+        const bool epoch = cancel_all ||
             (accept && (dut.steer_batch_first_i || steer_last ||
                         (steer_seen && dut.steer_numfmt_i != steer_job.fmt)));
-        const bool clear = !dut.rst_ni || !dut.steer_enable_i || dut.steer_flush_i || accept;
+        const bool clear = cancel_all || accept;
         if (epoch) steer_cache_valid = false;
-        if (!dut.rst_ni || !dut.steer_enable_i || dut.steer_flush_i) {
+        if (cancel_all) {
             steer_seen = false;
             steer_last = false;
+            steer_in_flight = false;
+            steer_in_flight_cycles = 0;
         }
-        Job accepted;
         if (accept) {
-            accepted.fmt = dut.steer_numfmt_i;
-            accepted.m = dut.steer_m_i;
-            accepted.n = dut.steer_n_i;
-            accepted.k = dut.steer_k_i;
-            accepted.balance = dut.steer_balance_i;
+            steer_in_flight = true;
+            steer_in_flight_cycles = 0;
+            steer_accepted_job = Job{};
+            steer_accepted_job.fmt = dut.steer_numfmt_i;
+            steer_accepted_job.m = dut.steer_m_i;
+            steer_accepted_job.n = dut.steer_n_i;
+            steer_accepted_job.k = dut.steer_k_i;
+            steer_accepted_job.balance = dut.steer_balance_i;
+            steer_accepted_last = dut.steer_batch_last_i;
+            steer_seen = true;
+            steer_last = dut.steer_batch_last_i;
+            steer_job.fmt = dut.steer_numfmt_i;
         }
         if (clear) {
-            steer_cancellations += steer_remaining != 0 || steer_valid;
-            steer_remaining = 0;
+            steer_cancellations += steer_subcode_running || steer_valid;
+            steer_subcode_running = false;
+            steer_subcode_cycles = 0;
             steer_valid = false;
             steer_hit = false;
             steer_pending_hit = false;
-        } else if (dut.steer_work_valid_o) {
+        } else if (work_valid_prev) {
             steer_result = reference(steer_job, steer_baseline, params);
             steer_pending_hit = dut.cache_enabled_o && steer_cache_valid && steer_result.evaluated &&
                 same_key(steer_job, steer_baseline, steer_cached_job, steer_cached_baseline);
@@ -467,35 +532,63 @@ public:
                 steer_cached_baseline = steer_baseline;
                 steer_cached_result = steer_result;
             }
-            steer_remaining = steer_result.evaluated ? (steer_pending_hit ? 1 : 32) : 0;
-            steer_valid = !steer_result.evaluated;
-            steer_hit = false;
-            steer_results += steer_valid;
-        } else if (steer_remaining) {
-            --steer_remaining;
-            if (!steer_remaining) {
+            if (steer_result.evaluated) {
+                steer_subcode_running = true;
+                steer_subcode_cycles = 0;
+                steer_valid = false;
+            } else {
+                steer_subcode_running = false;
                 steer_valid = true;
-                steer_cache_valid = dut.cache_enabled_o;
-                steer_hit = steer_pending_hit;
-                steer_cache_hits += steer_hit;
                 ++steer_results;
             }
+            steer_hit = false;
         }
         tick();
-        require(dut.steer_ready_o == (dut.steer_enable_i && !dut.steer_flush_i),
-                "sidecar must never backpressure original steering");
-        require(dut.steer_work_valid_o == (accept && dut.steer_enable_i && !dut.steer_flush_i),
-                "original work-valid acceptance alignment");
-        if (accept && dut.steer_enable_i && !dut.steer_flush_i) {
-            steer_seen = true;
-            steer_last = dut.steer_batch_last_i;
-            steer_job = accepted;
-            steer_job.code = dut.steer_code_o;
-            steer_baseline = dut.steer_topology_o;
-            require(dut.steer_numfmt_o == accepted.fmt, "accepted numeric format misaligned");
-            steer_formats |= 1U << accepted.fmt;
-            if (family(steer_job.code) < 4) steer_families |= 1U << family(steer_job.code);
-            ++steer_accepts;
+        if (cancel_all) {
+            require(!dut.steer_work_valid_o, "steer work_valid active during cancel");
+            require(dut.steer_ready_o == (dut.steer_enable_i && !dut.steer_flush_i),
+                    "steer ready during cancel");
+        } else if (steer_in_flight) {
+            ++steer_in_flight_cycles;
+            if (dut.steer_work_valid_o) {
+                steer_in_flight = false;
+                steer_job = steer_accepted_job;
+                steer_job.code = dut.steer_code_o;
+                steer_baseline = dut.steer_topology_o;
+                require(dut.steer_numfmt_o == steer_accepted_job.fmt, "accepted numeric format misaligned");
+                steer_formats |= 1U << steer_accepted_job.fmt;
+                if (family(steer_job.code) < 4) steer_families |= 1U << family(steer_job.code);
+                ++steer_accepts;
+                require(dut.steer_ready_o, "sidecar must never backpressure original steering");
+            } else {
+                require(steer_in_flight_cycles <= 32, "steering request-ownership timed out");
+                require(!dut.steer_ready_o, "steer ready while request in flight");
+            }
+        } else {
+            require(!dut.steer_work_valid_o, "unsolicited steer_work_valid_o");
+            require(dut.steer_ready_o, "sidecar must never backpressure original steering");
+        }
+        if (!clear && !work_valid_prev && steer_subcode_running) {
+            ++steer_subcode_cycles;
+            if (steer_pending_hit) {
+                require(steer_subcode_cycles == 1 && dut.steer_subcode_valid_o,
+                        "cache hit must complete in 1 CACHED cycle");
+                steer_subcode_running = false;
+                steer_valid = true;
+                steer_cache_valid = dut.cache_enabled_o;
+                steer_hit = true;
+                ++steer_cache_hits;
+                ++steer_results;
+            } else if (dut.steer_subcode_valid_o) {
+                require(steer_subcode_cycles >= 40, "premature sidecar tournament completion");
+                steer_subcode_running = false;
+                steer_valid = true;
+                steer_cache_valid = dut.cache_enabled_o;
+                steer_hit = false;
+                ++steer_results;
+            } else {
+                require(steer_subcode_cycles <= 900, "sidecar tournament timed out");
+            }
         }
         require(dut.steer_subcode_valid_o == steer_valid, "stale or mistimed sidecar result");
         require(dut.steer_subcode_cache_hit_o == steer_hit, "stale or mistimed sidecar cache hit");
@@ -545,6 +638,22 @@ public:
         }
     }
 
+    void steer_submit(unsigned fmt, unsigned shape, bool first = true) {
+        dut.steer_valid_i = 0;
+        eval();
+        for (unsigned wait = 0; !dut.steer_ready_o && wait < 64; ++wait) steer_idle(1);
+        steer_drive(fmt, shape, first);
+        steer_tick();
+    }
+
+    void steer_settle(unsigned hold_after = 4) {
+        for (unsigned wait = 0;
+             (steer_in_flight || dut.steer_work_valid_o || steer_subcode_running) && wait < 960;
+             ++wait)
+            steer_idle(1);
+        steer_idle(hold_after);
+    }
+
     void integration() {
         dut.start_i = 0;
         dut.steer_enable_i = 1;
@@ -555,22 +664,18 @@ public:
             for (unsigned shape = 0; shape < 4; ++shape) {
                 const unsigned repeats = shape == 3 ? 12 : 1;
                 for (unsigned repeat = 0; repeat < repeats; ++repeat) {
-                    steer_drive(fmt, shape, repeat == 0);
-                    steer_tick();
+                    steer_submit(fmt, shape, repeat == 0);
                 }
-                steer_idle(40);
+                steer_settle();
             }
         }
         for (unsigned age = 0; age <= 35; ++age) {
-            steer_drive(0, 0);
-            steer_tick();
-            steer_idle(age);
-            steer_drive((age % 7) + 1, age % 3);
-            steer_tick();
-            steer_idle(40);
+            steer_submit(0, 0);
+            steer_idle(12 + age);
+            steer_submit((age % 7) + 1, age % 3);
+            steer_settle();
             for (unsigned kind = 0; kind < 3; ++kind) {
-                steer_drive(1, 0);
-                steer_tick();
+                steer_submit(1, 0);
                 steer_idle(age);
                 dut.steer_valid_i = 1;
                 if (kind == 0) dut.steer_flush_i = 1;
@@ -581,10 +686,9 @@ public:
                 dut.steer_flush_i = 0;
                 dut.steer_enable_i = 1;
                 dut.rst_ni = 1;
-                steer_idle(40);
-                steer_drive((age + kind) % 8, kind);
-                steer_tick();
                 steer_idle(36);
+                steer_submit((age + kind) % 8, kind);
+                steer_settle();
             }
         }
         for (unsigned cycle = 0; cycle < 128; ++cycle) {
@@ -592,8 +696,8 @@ public:
             steer_tick();
             require(!dut.steer_subcode_valid_o, "burst leaked previous sidecar result");
         }
-        steer_idle(64);
-        for (unsigned cycle = 0; cycle < 2000; ++cycle) {
+        steer_settle(16);
+        for (unsigned cycle = 0; cycle < 6000; ++cycle) {
             steer_drive(random() % 8, random() % 4, random() & 1);
             dut.steer_opcode_i = random() & 7;
             dut.steer_valid_i = random() % 100 < 35;
@@ -605,9 +709,8 @@ public:
         dut.steer_enable_i = 1;
         dut.steer_flush_i = 0;
         dut.rst_ni = 1;
-        steer_drive(7, 2);
-        steer_tick();
-        steer_idle(40);
+        steer_submit(7, 2);
+        steer_settle();
         require(steer_accepts > 500 && steer_results > 100 && steer_cancellations > 100,
                 "insufficient steering integration coverage");
         require(steer_formats == 255 && steer_families == 15, "missing steering formats/families");
@@ -771,6 +874,7 @@ static void cache_tests(Bench &bench) {
         bench.eval();
         if (kind == 2) bench.clear_result("cache asynchronous reset");
         bench.tick();
+        if (kind != 2) bench.tick();
         bench.clear_result("cache clear");
         dut.start_i = 0;
         dut.flush_i = 0;
@@ -850,11 +954,12 @@ static void cache_tests(Bench &bench) {
             clear(0);
             bench.run_cached(a, false);
             if (phase == 1) {
+                bench.drain_ready();
                 bench.drive(a);
                 dut.start_i = 1;
                 bench.tick();
                 dut.start_i = 0;
-                bench.require(dut.busy_o && !dut.valid_o, "pending hit not started");
+                bench.require(!dut.valid_o, "pending hit prematurely valid");
             }
             clear(kind);
             bench.run_cached(a, false);
@@ -906,12 +1011,15 @@ static void cache_tests(Bench &bench) {
     }
     bench.integration();
     auto steer_run = [&](unsigned fmt, bool first, bool last, bool hit) {
+        dut.steer_valid_i = 0;
+        bench.eval();
+        for (unsigned wait = 0; !dut.steer_ready_o && wait < 64; ++wait) bench.steer_idle(1);
         bench.steer_drive(fmt, 0, first);
         dut.steer_batch_last_i = last;
         bench.steer_tick();
         bench.steer_idle(1);
         bench.require(!dut.steer_subcode_valid_o, "steering result before lookup/search");
-        bench.steer_idle(hit ? 1 : 32);
+        bench.steer_settle(2);
         bench.require(dut.steer_subcode_valid_o && dut.steer_subcode_cache_hit_o == hit,
                       "directed steering cache latency/hit");
     };
@@ -940,13 +1048,11 @@ static void cache_tests(Bench &bench) {
         steer_run(0, false, false, false);
         steer_run(0, false, false, true);
     }
-    bench.steer_drive(0, 0, false);
-    bench.steer_tick();
-    bench.steer_idle(1);
-    bench.steer_drive(0, 0, false);
-    bench.steer_tick();
+    bench.steer_submit(0, 0, false);
+    for (unsigned wait = 0; bench.steer_in_flight && wait < 64; ++wait) bench.steer_idle(1);
+    bench.steer_submit(0, 0, false);
     bench.require(!dut.steer_subcode_valid_o, "accept on cache completion leaked stale response");
-    bench.steer_idle(2);
+    bench.steer_settle(2);
     bench.require(dut.steer_subcode_valid_o && dut.steer_subcode_cache_hit_o,
                   "completed entry lost by cancelled lookup");
     bench.require(bench.cache_hits > 1000 && bench.cache_misses > 1000 && bench.steer_cache_hits >= 9,

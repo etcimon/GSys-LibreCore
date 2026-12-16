@@ -1,0 +1,33 @@
+
+Deferred: directed RTL test for the >640-bit alignment-spread product drop
+Deferred: approximate execution consumer, runtime ABI, applied-plan PMU readback
+
+candidate                format    bytes win  W  sites kappa_win  eps    bound ppm  lvl  measured   holds  site
+BF16                     BF16      2     4    4  7     4.921      7828   21902      9    2644       yes    per_product
+FP16                     FP16      2     4    4  7     4.921      977    2743       6    325        yes    per_product
+FP8_E4M3                 FP8_E4M3  1     8    2  3     3.198      128907 380966     13   3.755e+04  yes    per_product
+FP8_E5M2                 FP8_E5M2  1     8    2  3     3.198      265625 743085     14   8.194e+04  yes    per_product
+INT4                     INT4      0.5   16   1  1     2          61465  refused    none 2.066e+05  n/a    per_product
+INT8                     INT8      1     8    2  3     3.198      3124   123037     12   1.049e+04  yes    per_product
+mantissa_truncated:10    FP32      4     2    8  15    8.007      1953   5475       7    852.4      yes    per_product
+mantissa_truncated:8     FP32      4     2    8  15    8.007      7798   21823      9    3178       yes    per_product
+mantissa_truncated:6     FP32      4     2    8  15    8.007      31006  86732      11   1.413e+04  yes    per_product
+mantissa_truncated:4     FP32      4     2    8  15    8.007      121094 338697     13   5.074e+04  yes    per_product
+mantissa_truncated:2     FP32      4     2    8  15    8.007      437500 refused    none 1.833e+05  n/a    per_product
+mitchell_logarithmic     FP32      4     2    8  15    8.007      250000 699231     14   1.122e+05  yes    per_product
+native_FP32_accumulation FP32      4     2    8  15    8.007      1      10         1    0.0672     yes    per_window
+
+FP32's verdict
+Level 1 (bound 10 ppm = windowed 9 + floor 1; budget level 1 = 100 ppm).
+Qualified Frobenius-matched only, NOT per-element. qualification_scope = "frobenius_matched_only", element_worst_refused_by = "q8_kappa_word".
+Stated kappa ceiling: 255.9961, binding wall = q8_metadata_word (budget wall is 1e6, Q8 wall is 65535/256). This is reported as a ceiling, not forced into a pass.
+Measured 0.0672 ppm against the exact rational reference over all 6 tiles (149× slack vs the bound, and below eps itself) → FP32 accumulation is not the accuracy limiter at K=16.
+Things that contradict / refine the framing — please read
+The per-element FP32 bound is NOT above 100%. It is refused by metadata width. Worst-element kappa_windowed = 962.3, unclipped bound 962 ppm — comfortably inside budget (level 4) — but Q8.8 (kappa_window_q8, logic [15:0]) tops out at 255.996, so it fails closed. The task's expectation "exceeds 100% on cancelling tiles" is only reachable at eps=1 ppm if kappa > 1e6; on ordinary tiles the wall you actually hit is the Q8 word. I made this distinction structural (element_worst_refused_by ∈ {budget_above_100_percent, q8_kappa_word, none}) and tested both. A wider kappa field in the RTL would convert FP32 from Frobenius-matched to per-element qualified — that is a real, cheap RTL win, and it is the only thing standing between FP32 and a per-element guarantee on this sample.
+The RTL's own accumulation bound uses a different composition from windowed_bound_ppm. g6lc_ai_policy_pkg.sv:516-525 va_turbo_accum_bound_ppm computes sites * kappa_window_q8 / 256, i.e. it multiplies by the site count on top of an aggregate kappa. windowed_bound_ppm charges eps * kappa once because kappa_windowed already sums over all 2W terms. At window=2/K=16 that is a 15× divergence: this model says 10 ppm, the RTL would emit ~135 ppm. The RTL is the conservative side (not unsound), but they are not the same formula and the parent should not quote 10 ppm as "what the RTL will report". Same epsilon though — the RTL comment at lines 521-522 states exactly the 2⁻²⁴ → 1 ppm derivation I reused, so the eps side is confirmed identical.
+Framing confirmed on exactness, and the FP_DOT_MAXW caveat is dead code. block_exp is the minimum lane exponent (g6lc_ai_pe_dot_float.sv:132-145), so shift = prod.exp - block_exp ≥ 0 always; the zeroing arm in fp_dot_product_aligned needs shift ≥ 640, and the module's own invariant (lines 181-189) proves worst case 562. So "exact 48-bit product, exact 640-bit reduction, only 2W-1 RNE sites" holds. bfp_mant_exp_to_fp32 is genuinely RNE (round_up = guard && (sticky || lsb)), which is what fraction_to_fp32 reproduces.
+The exact reference proves float64 was almost good enough, rather than showing it was wrong. On real-shaped tiles the Fraction-vs-float64 gap is 2.45e-11 ppm out of 0.0672 ppm (~3.6e-10 relative). The gap is total only on the crafted fixture ([[1, 2⁻⁶⁰]]·[[1],[1]]: float64 reference says 0.0 ppm, exact says 8.67e-13 ppm). So the honest claim is "the measurement is now provably of FP32", not "float64 was misleading us".
+Asymmetry of fidelity that remains. The measured column is now exact, but kappa_windowed is still computed from float64 partial sums (WINDOWED_EXACTNESS). Bound and measurement are therefore no longer at the same fidelity — the bound side is the weaker one now. Not fixed (out of scope), but it is the next honest gap.
+main() could not be run against the pinned model: there is no models--* HF snapshot on this host. I drove main() through its mocked collection seam (snapshot_dir/collect_operands/tiles) with FP32-resident pseudo-random tiles at the shipped 8×16×16×8 shape, seed 20260717. The ppm figures in the table above are from that synthetic driver, not from the pinned model — the structure, refusals, sites, eps, kappa layout and levels are exercised for real, but the parent must re-run with a real snapshot before quoting per-format ppm as measured-on-model.
+Deliberate placement decision. The native row lives at bounds["native_fp32"] (and in bounds["fitting_table"]), not inside bounds["entries"]. entries is the per-product table and the shipped test asserts len(windowed_bound_diagnostic_only) == len(entries) — an aggregate that is only true because every member is per-product. Putting native in entries would have falsified that shipped assertion; keeping it beside entries preserves all 41 tests and makes the per-window/per-product split visible at the top level (windowed_bound_sound_for == ["native_FP32_accumulation"]). schema_version stays 3 (purely additive; native_fp32_model_version: 1 carries the new model's version).
+Commands run

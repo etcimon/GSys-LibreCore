@@ -232,42 +232,90 @@ the debug-command-refused case is skipped on hyp8), W1 `G6LC_STORAMIC_L2/L3`
 qualification overlays in hyp8 `build_config_pkg.sv`, and the section-4
 `load_unit`/`store_buffer` items marked not-ported above.
 
-### 5d. Checkpoint widening W2: in-order multi-hart / multi-core (2026-11-23, in qualification)
+### 5d. Checkpoint widening W2: in-order multi-hart / multi-core (2026-11-23; hyp8 port verified 2026-12-14, MC sim qualification in progress)
 
 Committed as `283db4303` (core/corev_apu) + `d7881eadf` (Storamic
 verification). Widens `g6lc_storamic_origin_supported` to in-order WT
 multi-core and drained-handoff SMT (`NrHarts == 1 || SmtDrainedHandoff`);
 mixed-residency SMT, OoO, RVH, WB, AI island and `ServerPrefetchEn` remain
-refused. Remote evidence in progress: `storamic-837c36f99341` (SMT2/SMT2+L3
+refused. Main-tree remote evidence: `storamic-837c36f99341` (SMT2/SMT2+L3
 cases pass; `ckpt-mc2` cases failed on a config assertion — fixed by the
 `build_config_pkg.sv` row below, rerun pending).
 
+**2026-12-14 update:** every row below is now present in the hyp8 tree in
+hyp8-native form (re-derived against `g6lc_core.sv`/`sb_lifecycle`, not
+copied verbatim — the "not ported" cells were stale). Element-by-element
+verification against `build-platform/workspace/hyp/hyp_redesign_core_8fo4`
+and `hyp_redesign_corev_apu_8fo4` confirmed each mechanism; the earlier
+"unverified mapping" design notes are resolved (see below). Scalar
+(`g6lc64_hyp8`/`_arb1`) ckpt qualification already passed remotely
+(`hyp8-skipboot-ckptsuite-fixed02` 3/3 + snap→media→fixed-RTL resume e2e).
+MC (`g6lc64_hyp8_mc`, 4c×2h=8 harts) simulation qualification is in
+progress: build `hyp8-mc-ckpt-01` (`HYP8_BUILD_TARGET=g6lc64_hyp8_mc`,
+`HYP8_STORAMIC_CKPT=1 MEDIA=1 MODEL=1`, snapshot auto-on via `FLIST_MC`,
+clkskip toolchain, `TUNING/SENTINEL/PGO off`) on `ovh_calltorch`.
+
 | Main-tree file | Content | hyp8 counterpart | Status |
 |---|---|---|---|
-| `core/include/config_pkg.sv` | `g6lc_storamic_origin_supported`: admits `NrCores>1` in-order WT and `SmtDrainedHandoff` SMT | hyp8 `core/include/config_pkg.sv` | not ported |
-| `core/include/build_config_pkg.sv` | `G6LC_STORAMIC_MC2` overlay (NrCores=2 + coherence hub + L2 feature plane); snoop-filter default now reads effective `cfg.SnoopFilterEn` so the overlay's `En=1` gets the 64-per-core entries default instead of being reset to the package's 0 | hyp8 `build_config_pkg.sv` | not ported |
-| `core/controller.sv` | `resync_storamic_nopc_i`: a core parked in WFI or SMT drain-quiesce with an empty scoreboard flushes IF/ID/EX + I-cache without `set_pc_commit_o` instead of wedging in `RESYNC_WAIT_HEAD` | hyp8 controller equivalent | not ported |
-| `core/cva6.sv` | Resync FSM: WFI/SMT-drain nopc path; `i_smt_thread_select`/`smt_drain_safe` frozen during pause/resync; `storamic_drained_o` gated on `!smt_switch`; `storamic_resync_i` threaded to the store path; decode-validity gate during `RESYNC_WAIT_HEAD` | hyp8 `g6lc_core.sv` (name mapping unverified) | not ported |
-| `core/ex_stage.sv`, `core/load_store_unit.sv`, `core/store_unit.sv`, `core/store_buffer.sv` | `storamic_resync_i` evicts all speculative stores including `LEGACY_SMT_KEEP` `fwd_keep` entries (with assertion) | hyp8 store-buffer/LSU equivalents | not ported |
-| `corev_apu/coherence/g6lc_coherence_hub.sv` | `hub_block_slv_i` + `hub_idle_o` (AR/AW/W/hold/inval-bus empty) | hyp8 coherence hub | not ported |
-| `corev_apu/src/g6lc_cluster.sv` | Pause/resync fanned to all NC cores; `storamic_drained_o` requires every core drained plus `hub_all_idle` | hyp8 `corev_apu/src/g6lc_cluster.sv` | not ported |
-| `corev_apu/tb/ariane_testharness.sv`, `verif/tb/core/*.sv`, `verif/tb/{l2,uncore}/` | W2 tie-offs for new ports | hyp8 `g6lc_testharness.sv` + bench equivalents | not ported |
+| `core/include/config_pkg.sv` | `g6lc_storamic_origin_supported`: admits `NrCores>1` in-order WT and `SmtDrainedHandoff` SMT | hyp8 `core/include/config_pkg.sv:1165` — admits `NrHarts==1 \|\| SmtDrainedHandoff`, `WT \|\| HPDCACHE_WT`, no `NrCores` cap (comment: "hyp8 W0-W2 + OoO W4 port"); `g6lc64_hyp8_mc` passes all `check_cfg` asserts | ported, verified |
+| `core/include/build_config_pkg.sv` | `G6LC_STORAMIC_MC2` overlay (NrCores=2 + coherence hub + L2 feature plane); snoop-filter default now reads effective `cfg.SnoopFilterEn` so the overlay's `En=1` gets the 64-per-core entries default instead of being reset to the package's 0 | hyp8 `build_config_pkg.sv:579-582` — same effective-cfg default (`NrCores*64` when `En=1, Entries=0`); MC is the `g6lc64_hyp8_mc` config package (NrCores=4, NrHarts=2, SmtDrainedHandoff=1), not an overlay | ported, verified |
+| `core/controller.sv` | `resync_storamic_nopc_i`: a core parked in WFI or SMT drain-quiesce with an empty scoreboard flushes IF/ID/EX + I-cache without `set_pc_commit_o` instead of wedging in `RESYNC_WAIT_HEAD` | hyp8 resync FSM in `g6lc_core.sv:4212-4247` — `RESYNC_IDLE/FLUSH_D/WAIT_HEAD/DRAIN`, `resync_squash_nopc` + `resync_nopc_repc` legs cover the WFI/drain-quiesce nopc path | ported, verified |
+| `core/cva6.sv` | Resync FSM: WFI/SMT-drain nopc path; `i_smt_thread_select`/`smt_drain_safe` frozen during pause/resync; `storamic_drained_o` gated on `!smt_switch`; `storamic_resync_i` threaded to the store path; decode-validity gate during `RESYNC_WAIT_HEAD` | hyp8 `core/g6lc_core.sv` — `storamic_pause_i`/`storamic_drained_o` ports (:508-509), origin gate (:4216), `thread_select.hold_i` includes `storamic_pause_gated \|\| storamic_halt_q \|\| resync_held` (:2147-2148), `smt_drain_safe` excludes ckpt pause/resync (:2132-2136), `storamic_resync_i` to store path (:3834), `!smt_switch` in drain | ported, verified |
+| `core/ex_stage.sv`, `core/load_store_unit.sv`, `core/store_unit.sv`, `core/store_buffer.sv` | `storamic_resync_i` evicts all speculative stores including `LEGACY_SMT_KEEP` `fwd_keep` entries (with assertion) | hyp8 `store_buffer.sv:142-143,390-398` — `storamic_resync_i` spec-remove covers `fwd_keep` (`LEGACY_SMT_KEEP=0` in this build); hazard machinery present as `page_offset_matches_o`/`page_offset_spec_only_o` (:84-90); `load_unit.sv` `WAIT_PAGE_OFFSET` FSM + `st_fwd_covers` + OoO replay — hyp8-native equivalents, not verbatim ports | ported, verified |
+| `corev_apu/coherence/g6lc_coherence_hub.sv` | `hub_block_slv_i` + `hub_idle_o` (AR/AW/W/hold/inval-bus empty) | hyp8 `g6lc_cluster.sv:111,129-133` — `hub_all_idle` in `storamic_drained_o`, `hub_block_slv = l2_block_slv` quiesces hub+LLC writes once cores drain | ported, verified |
+| `corev_apu/src/g6lc_cluster.sv` | Pause/resync fanned to all NC cores; `storamic_drained_o` requires every core drained plus `hub_all_idle` | hyp8 `corev_apu/src/g6lc_cluster.sv:110-156` — `core_sto_pause` broadcast, `all_cores_drained = &core_sto_drained_eff`, `storamic_drained_o` ANDs `hub/l2/l3_all_idle && !incl_inv_busy && !llc_release_pend`; `llc_inval_q` release sequence drives `l2_inval_all_i`+`l3_inval_all_i` | ported, verified |
+| `corev_apu/tb/ariane_testharness.sv`, `verif/tb/core/*.sv`, `verif/tb/{l2,uncore}/` | W2 tie-offs for new ports | hyp8 `g6lc_testharness.sv` — `i_ckpt_cpu_gate` on xbar `slave[0]` (whole-cluster egress), debug gate `slave[1]`, virtio quiesce producer 2; `producer_paused={virtio,dbg,cpu}` + `restore_resume_safe` incl. `ckpt_res_clr_seen_q` (:1494-1505); `NRes=NR_HARTS` reservation clear (:1186); `[ckptdbg]` census prints all drain terms; `STORAMIC_CKPT_STATE` report | ported, verified |
 
-hyp8-specific design notes for W2:
-- hyp8 has SMT2 (`g6lc64_hyp8_smt2`) and MC (`hyp8_mc`) profiles, so the
-  per-hart/per-core fan-out has real targets; the `g6lc_core.sv` mapping
-  for `cva6.sv` resync logic is unverified — read before porting.
-- `SmtDrainedHandoff` semantics in hyp8's SMT switch may differ; the
-  `!smt_switch` drain gate and frozen `smt_drain_safe` need re-derivation,
-  not copy-paste.
-- The `fwd_keep`/`LEGACY_SMT_KEEP` store-buffer entries are the highest-risk
-  port: hyp8's store buffer was restructured; verify retained-entry
-  eviction semantics before qualifying.
+hyp8-specific design notes for W2 — all resolved by the 2026-12-14
+verification pass:
+- ~~the `g6lc_core.sv` mapping for `cva6.sv` resync logic is unverified~~ —
+  verified: the full `RESYNC_*` FSM, nopc legs and all freeze terms live in
+  `g6lc_core.sv:4204-4301`.
+- ~~`SmtDrainedHandoff` semantics may differ~~ — verified consistent: the
+  ckpt pause holds `i_smt_thread_select` (`hold_i` at :2147) so no switch
+  starts mid-pause, and `storamic_drained_o` additionally requires
+  `!smt_switch`; `smt_drain_safe` explicitly excludes ckpt pause/resync, so
+  the two drain mechanisms are mutually exclusive (no deadlock).
+- ~~`fwd_keep`/`LEGACY_SMT_KEEP` eviction is highest-risk~~ — verified:
+  hyp8 `store_buffer.sv` keeps the same `fwd_keep` marking and the
+  `storamic_resync_i` remove term covers it; the LSQ-side hazard is the
+  hyp8-native `page_offset_matches`/`spec_only` + `WAIT_PAGE_OFFSET`
+  machinery rather than the main-tree `load_unit` hold.
+
+Memory-image consistency (verified, closes the SAVE-side question): L1/L2/L3
+are all write-through — `g6lc_l2_top.sv` `l2_write_idle_o` requires
+`wtrk_empty` ("idle here also implies memory has observed the write"),
+`l2_idle_o` adds `state_q==S_IDLE`/`rdtrk_empty`/`!mst_r_ot_q`/
+`!pf_probe_q`/`!inval_all_act_q`; L3 wraps the same engine. DRAM is
+authoritative at `storamic_drained_o`; the `llc_inval_q` release sequence
+invalidates L2+L3 in parallel before cores resume.
 
 Qualification to repeat: `origin-profile`, `origin-queue`,
 `stq-commit-flush`, `native-ckpt-w2` (SMT2, SMT2+L3, `G6LC_STORAMIC_MC2`
 flow/dual-active/cold/oracle + mutants `w4-no-core1-pause`,
-`w5-no-smt-l2-inval`).
+`w5-no-smt-l2-inval`) — on hyp8 the equivalent is the 13-case
+`run_hyp8_storamic_ckpt.py` suite (`HYP8_CKPT_TESTS=all`) against the
+MC model, watching `mh-dual-active` (core0 SMT siblings),
+HPDCACHE `stores_quiet` under 8-wide OoO, and `skip-boot-cold`
+`BootHoldCyc=200000` vs SAVE timing.
+
+First MC run (`hyp8-mc-ckpt-01`, sha `fa538d36`) caught a real resync
+bug the static port could not see: `boot` PASS, `flow` FAIL
+(`exit code 2` = `FAIL_BOOT_STATUS`) because the `repc`
+(reset-pc-redirect) leg of `resync_squash_nopc` fired on a
+drained-after-running hart and forced the resume PC to `boot_addr_i`,
+rebooting hart0. Fixed by resuming from `g6lc_smt_pc_bank`'s per-hart
+last-retire successor under `SmtDrainedHandoff` (`smt_npc_restore_sel`,
+`g6lc_core.sv`); scalar/mixed configs unchanged. Fixed-model rebuild
+`hyp8-mc-ckpt-03` COMPLETE (sha `eb6709c7`); re-qualification in
+flight — `boot` PASS and `flow` confirmed the repc signature is gone
+(hart survived `pauses=3 releases=2` deep into the slow 256 KiB
+RESTORE, far past the buggy reboot point; the suite's 4 h per-case
+wall-clock timeout then cut it, an infra limit not an RTL fault —
+timeout raised to 12 h). Suite re-sharded f/g/h/i for parallel
+coverage of all 12 cases; MC snapshot e2e `mcsk03`/`mcmk03` complete,
+`mcr03` media-restore running. Pending = per-case verdicts across the
+shards + `mcr03` skip-boot verdict, then commit.
 
 ## 6. Suggested port order
 

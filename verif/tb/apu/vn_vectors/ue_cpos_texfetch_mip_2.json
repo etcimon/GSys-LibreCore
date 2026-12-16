@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' segment C: teardown",
   "D RESOURCE_UNREF exec blob, CTX_DESTROY ctx=4 -> live 0",
@@ -125,5 +125,5 @@
   "ring0 vkDestroyInstance head=7344"
  ],
  "tape_words": 7126,
- "exp_records": 478
+ "exp_records": 486
 }

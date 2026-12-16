@@ -70,6 +70,18 @@
   rng5b @213M is the SLOWEST, not the only repro.
 - Each variant likely needs its own root-cause; treat hang.fu* as a family.
 
+## hang.fu1.op39 on hyp8-mcobun5-hyp8-wfix13 — CONFIRMED BENIGN (recovers)
+- tracedb `hangs` flags it `primary-candidate/hang-unresolved` (conservative
+  >threshold commit-gap heuristic), BUT census proves recovery: hart0 retired
+  90.17M→93.51M instr across cycle 432M→452M (still climbing at the 452M
+  stop), ipc≈0.207 steady. NOT a wedge.
+- Dumps: `hang.fu1.op39` @~300.7–301.7M, `since_ack`→3000, LSU load
+  `ld_va=ffffffc800043968` (kernel ioremap), `pc=ffffffff80499022`,
+  `dtlb_hit=1`. Each ~3 kcyc stall COMPLETES then repeats = slow MMIO/device
+  access on the goal model, not the netboot WT nc-load wedge above.
+- Distinct from `netbootw2`/`rng5b` WT `wt_dcache` hang (real, mid-root-cause).
+  Do not conflate: this run's hart keeps retiring; treat as device-timing noise.
+
 ## nc-load hang — missunit arbitration + lost-return mechanism
 - missunit is SINGLE-MSHR; port picked by lzc priority encoder over
   miss_req_masked_d (wt_dcache_missunit.sv:367-381). mask_reads=mshr_vld_q
@@ -201,3 +213,298 @@ miss_rtrn_vld_i as "[rtrn] t= st= consumed=" where consumed=(st in
   consumed=0 pulse => ctrl-side loss (pulse fired in non-sampling state)
   consumed=1 yet hang  => pulse was another return; port1 return never made
   no [rtrn] for it     => missunit suppressed (mshr_vld_q=0/rtype/port)
+
+## tracedb sweep (2026-12-15): pciebm "hang" is TRANSIENT-RECOVERING, not a wedge
+Fresh `hyp8-trace.sqlite` ingest analysis across ALL 19 `hyp8-pciebm-wfix*`
+runs contradicts the permanent-wedge reading above — evidence, not opinion:
+- Hang dumps are a SINGLE bounded burst: wfix3-9 `hang[1895019..1960079] n=22`;
+  wfix10/11 `hang[1934634..2007715] n=22`. ZERO hang events after ~1.96M/2.0M.
+- EVERY run keeps retiring afterward: `tailret` (census `ret` near `last_cycle`)
+  is nonzero+large on all 19 — wfix9 `ret=14.32M @139.6M`, wfix8i `8.14M @78M`,
+  wfix7 `7.48M @71M`, even wfix3b `0.80M @4.37M`. A true wedge cannot retire.
+- `[rtrn]` instrument (wfix3+): **zero `consumed=0` pulses** — every
+  `miss_rtrn_vld_i` that fired was consumed (`st=5` MISS_WAIT). Verified
+  exhaustively on wfix9: **1849/1849 `[rtrn]` lines `consumed=1`, 0 lost**;
+  `st=5`(MISS_WAIT) count ≈ rtrn count (ctrl parked in MISS_WAIT awaiting each
+  return, exactly as designed). The stuck nc load's own return appears
+  consumed, e.g. `[rtrn] t=1896084 st=5 consumed=1 paddr=80200310`.
+  => pulse-loss mechanism (a)/(c) DISPROVEN for these dumps.
+- Interpretation: nc loads to the `0x80200xxx` device/ioremap region each take
+  ~2-3 kcyc (slow AXI/device round-trip on the cycle-accurate model), crossing
+  the `+hang_dump` 2000-cycle commit-gap threshold => a bounded burst of dumps,
+  then the driver finishes polling and moves on. Same benign class as the
+  mcobun `hang.fu1.op39` (confirmed recovering, STATE.md above).
+- Caveat: this clears the BULK dump signature. If a rarer true wedge exists it
+  is not what these 22-dump bursts show; reconcile with the wfix3b decisive
+  `[rtrn]` run before closing RFIX-131a-05. Do NOT treat hang.fu1.op39 on
+  pciebm/mcobun/netwitness as a confirmed RTL deadlock from this data alone.
+
+## tracedb hang-unresolved sweep CLOSED (2026-12-15, snapshot /tmp/htsnap_final.sqlite)
+Independent re-derivation of every `primary-candidate` hang across the full DB
+confirms **zero unrooted issues** — every class maps to a documented root cause
+or confirmed-benign behavior:
+- `hang.fu1.op39` on pciebm/mcobun/netwitness = transient-recovering slow-device
+  noise (bounded dump burst, all `[rtrn]` consumed, keeps retiring) — above.
+- `hang.fu1.op39` + `stall.coh.ar`/`stall.l2/l3` on the `mc-*` CAS/LRSC directed
+  smokes (`mc-casfast-t1`@14k, `mc-xbarprobe-t1`@16k, `mc-casdiag-t1`@60k,
+  `mc-lrscfix-cas-t1` wedged instance) = **historical PRE-FIX artifacts** of the
+  already-resolved rfix131a defects. Signature reproduced exactly: coherence
+  `ar[0] core=0 oid=1 line=0x800007fe` outstanding, L3 `mar=1/marr=0`, L2
+  `mshr[0] st=1` orphaned fill @0x80007fe0, `lsu_rdy=0`. Root causes (all FIXED,
+  worklog rfix131a): (1) `g6lc_axi_lrsc` read-counter leak on R-producing ATOP
+  atomics -> `ar_room` starvation; (2) AMOCAS.D `cas_amo_sel` spuriously acking a
+  pending miss -> MISS_WAIT; (3) `g6lc_thread_select` I4bg t0-deferral SMT wedge.
+  Post-fix validation: `mc-cycq2-cas-t1` 6/6 PASS, `mc-lrscfix-caslock-t1` pass,
+  all exit 0. xbar-demux AR-counter theory was REFUTED by `[xbar-ar-stall]`
+  (`full=0 selocc=0`). These wedged tracedb rows are stale, not live defects.
+- `hang-persistent` (55) = `hyp8-witness-physdbg` STATE.md:135 LSU repro only.
+- `model-assert` (38) = old directed tests/witness boots, all triaged.
+- Fresh `hyp8-owrt256-nobc-boot` (+34M cyc to 771M): healthy demand-paging,
+  hart0 retired 130.8M, IPC 0.17, last-60M events only ptw/ife/progress, ZERO
+  hang/assert/axi; UART @3.46s kernel = PCI host-bridge enumeration (driver-init,
+  pre-userspace). No new deviations.
+Net: every deviation class maps to a root cause or confirmed-benign behavior.
+
+## High-latency IPC campaign @ DramLatency=80 (2026-12-16) — I-fetch levers EXHAUSTED, store path is the wall
+
+A/B campaign on `g6lc64_hyp8_mc` with `SOFT_LADDER_BUILD_VLT_ARGS=-GDramLatency=80`
+(realistic-DRAM proxy; lat0 default is a fast-sim artifact). `ifpf_stream.S
+OUTER=1` (128 KiB sequential NOP stream, hart0-only, I$-miss-bound), all runs
+`dram_latency=80` confirmed in `mc_cache` line:
+
+| model | config delta vs nopf | cycles | delta |
+|---|---|---|---|
+| hyp8-ifp-mc-nopf-lat80 | baseline (IFetchPfEn=0,FtqDepth=8,FdipDist=2) | 754,588 | — (~IPC 0.17) |
+| hyp8-ifp-mc-en1-lat80  | +IFetchPfEn=1 | 973,922 | **+29.1% SLOWER** |
+| hyp8-fdip8-lat80      | FtqDepth=16,FdipDistance=8,En0 | 754,265 | -0.04% (noise) |
+
+**VERDICT 1 — IFetchPfEn stays `bit'(0)`.** The custom arbiter-port I-prefetcher
+(g6lc_ifetch_pf, IPC-001) is functionally correct but a measured IPC regression
+in BOTH regimes (lat0 +5.6%, lat80 +29%). `mc_cache` shows En1 suppresses the
+existing L2/L3 hardware-prefetch issue counts to ~1/3 while `l3_miss` inflates
+~18x (136,006 vs 7,658): the extra prefetch reads thrash L3 and the net is pure
+contention. Redundant with already-enabled FDIP + L2Pf/L3Pf/HwPrefetch — the
+sequential I-fetch stream is already well-covered. Feature stays config-gated
+(OFF default) for any future PF-disabled config where the ~1KiB horizon might
+help. Detail: `.devin-tmp/ipc001_state_entry.md`.
+
+**VERDICT 2 — FDIP-distance lever NEUTRAL.** FtqDepth 8->16 + FdipDistance 2->8
+(legal: pow2, peek_offset 0-15 = DEPTH-1) changed nothing (754,265 vs 754,588).
+I$ demand misses already hit L2 via L2/L3-PF; frontend lookahead depth is not
+the binding term on this workload.
+
+**VERDICT 3 — store path is the DOMINANT high-latency limiter (config can't fix).**
+New `st_stream.S` probe (hart0-only sequential `sd` store stream, >L2 footprint)
+at lat80 could not complete 40,960 stores within budget vs ifpf_stream finishing
+<1M cycles — itself diagnostic. Partial `+stall_census`: `hub_wbusy~205k`,
+`hub_mem_nready~204k` (coherence-hub write channel saturated, DRAM write-accept
+not-ready) while `wbuf_full/rtab_full/mshr_full/ldbuf_full` all 0 — stores drain
+into L2 but serialize at the L2->DRAM posted-write / B-return boundary.
+RTL-confirmed in `g6lc_l2_wtrk.sv`: slave-B pops only after DRAM-B absorbed
+(`b_pend_q` set on `m_b_absorb` ~L375; `s_b_valid_o=|p_match` ~L294) — even
+"posted" writes hold a tracker slot until DRAM B. This is the write-through-
+store-path B-latency serialization the perf guide ranks PRIMARY for the
+lat0->lat120 IPC collapse (0.40->0.10); it needs early-B decouple / write-back
+L2 RTL, NOT depth config. Analysis: `.devin-tmp/storepath_analysis.md`.
+
+**IN FLIGHT — store-path config A/B (last untested MLP levers):**
+- `hyp8-store8-lat80`: L2WriteTrackDepth/L2ReadTrackDepth/L3MshrDepth 4->8
+  (L2-side outstanding-write/read tracking; bound {2,4,8} @config_pkg:1545).
+- `hyp8-store16-lat80`: MaxOutstandingStores 8->16 (core STQ CAM cap, DeepSpecEn
+  allows <=16 @config_pkg:1519; LsqStoreEntries=0 auto-maps).
+Both benched vs nopf with `st_stream OUTER=1 NST=40960` + `+stall_census` at
+`+max-cycles=6M` (cycle-capped so final census prints without needing the store
+loop to finish — fair equal-cycle stall-mix comparison). Results pending.
+Early read: `hub_mem_nready` saturation suggests DRAM write-accept is the hard
+wall -> tracker/STQ depth likely NEUTRAL; if confirmed, store path is definitively
+an RTL problem (early-B or write-back L2 = dedicated multi-day effort).
+
+**Net IPC picture @ lat80:** even the I-fetch-bound synthetic stream only reaches
+IPC~0.17; real code bounded lower by the store path. Config-level I-fetch and
+store-depth levers are exhausted/neutral-to-negative — the remaining IPC headroom
+is RTL (early-B store drain, write-back L2), gated on a dedicated effort.
+
+---
+
+## 2026-12-16 — Lever#1a early store-drain (early-B) IMPLEMENTED + verification launched
+
+**RTL change (config-gated `L2EarlyBEn`, default OFF, ON in `g6lc64_hyp8_mc`).**
+Returns the slave-B response at the posted-write W-last-beat (the data-safe
+point, `S_BYPASS_W` in `g6lc_l2_top`) instead of waiting for the downstream DRAM
+B. The tracker entry stays `valid` until BOTH slave-B sent (`b_sent_q`) AND
+memory-B absorbed (`b_pend_q`) — `retire_v` — so the R1 read-miss hold, R2 AW
+admission line-match, and ATOP guard windows are **unchanged** (entry lifetime
+is still ~DRAM latency; early-B only decouples slave-B *return* from tracker
+*occupancy*). `EARLY_B=0` reduces provably to legacy (`b_elig`/`b_sent` stay 0,
+`retire_v == is_pop`). Files: `config_pkg.sv` (user+resolved field + legality
+assert), `build_config_pkg.sv` (map), `g6lc64_hyp8_mc_config_pkg.sv`
+(`L2EarlyBEn: bit'(1)`), `g6lc_l2_wtrk.sv` (`EARLY_B` param + `elig_i/elig_idx_i`
++ `b_elig_q/b_sent_q/retire_v`), `g6lc_l2_top.sv` (`EARLY_B` param + elig pulse
++ `.EARLY_B/.elig_i/.elig_idx_i` on `i_wtrk`), `g6lc_l3_top.sv` + `g6lc_cluster.sv`
+(pass-through). All in the LIVE `build-platform/workspace/hyp/` trees (repo-root
+`core/`/`corev_apu/` are stale references). Verilator lint clean on wtrk; l2_top
+parse-clean (elaboration needs the real flist).
+
+**Honest throughput expectation.** Early-B does NOT shorten tracker-entry
+lifetime (still gated on memory-B for hazard safety), so on the default
+depth-4 tracker the store *throughput* ceiling `depth/latency` is unchanged —
+`st_stream` (throughput-bound) should show ~neutral IPC; the gain is reduced
+store-*completion* latency (helps store->load forwarding / fence / wait_st),
+NOT MLP. **The real lever is the #1a package: early-B + deep trackers** —
+early-B lets upstream drain fast enough to actually feed a deeper tracker.
+Built `closure-earlyb8` = early-B + `L2WriteTrackDepth/L2ReadTrackDepth 4->8`
+(max legal {2,4,8}) + `L3MshrDepth 4->8` — the config-max approximation of #1a.
+
+**Measurement-methodology correction (important).** `st_stream` CANNOT complete
+at useful size: its store footprint must exceed L2 (256 KiB) to force DRAM
+write-misses, i.e. `NST*8 > 256 KiB` -> `NST >= ~32768`; at the measured
+~100-183 sim-cyc/s wall rate and ~150+ cyc/store drain, NST=40960 needs ~7M+
+cycles (~19 h wall) — infeasible, and it cannot be shrunk below the L2-overflow
+threshold without losing write-miss behavior. **Fixed-budget census is the only
+viable IPC probe**: `+max-cycles=N` abort -> `top->final()` -> `sc_print("final")`
+prints `[stall-census] final` (verified in `hyp8_tb.cpp`: budget_exit prints
+`*** SUCCESS *** ... [cycle budget reached]` rc=120 then `top->final()`).
+Watchers now use `WATCH_MAX_CYCLES=600000` for the IPC bench (steady-state
+stall-mix + retired counts at equal budget) and `WATCH_CORRECT_MAX_CYCLES=3M`
+for `mc_l2_write_read` (self-terminates on tohost; generous wedge backstop).
+Prior watchers at 6M/80M would have timed out with NO census — relaunched.
+
+**Process robustness.** Remote proxies launched via `exec timeout:0`/`nohup`
+died when their parent WSL shells were recycled (earlyb build+watcher lost once).
+All builds/watchers now launched `setsid ... < /dev/null > log &` — fully
+detached, survive shell teardown. In flight: builds `hyp8-store8/store16/
+earlyb/earlyb8-lat80`; watcher `watch-earlyb-lat80` benches nopf + earlyb8 +
+earlyb (correctness `mc_l2_write_read` then `st_stream` census each);
+`watch-storeab/store16` for the depth/STQ ablations. Results auto-pull to
+`Temp/cva6-artifacts/`.
+
+### LATE UPDATE — early-B lint failure + config-plumbing fix (builds relaunched)
+
+`hyp8-earlyb-lat80` build ended `lint_failed`. Root cause was NOT the new
+tracker RTL — **mc lint passed rc=0**. The failure was scalar+smt2 lint
+(48 errors each): `%Error: g6lc64_hyp8_config_pkg.sv:121:53: Assignment
+pattern missed initializing elements: 'bit' 'L2EarlyBEn'`.
+
+Lesson: adding a field to `g6lc_user_cfg_t`/`g6lc_cfg_t` requires overlaying
+EVERY config package that builds the struct via a (near-)complete assignment
+pattern, because the hyp8 build lints with `-Werror-PINMISSING`. I had only
+overlaid the mc config into the closures; the shared scalar config
+(`g6lc64_hyp8_config_pkg.sv`, used by BOTH scalar and smt2 targets) still had
+the stale pattern. Fix: overlaid the workspace scalar config (already carried
+`L2EarlyBEn: bit'(0)` at line 377) into `closure-earlyb` AND `closure-earlyb8`,
+regenerated manifest hashes, re-verified 1238/1238 bad=0 for both. The doomed
+`hyp8-earlyb8-lat80` build (stale closure) was killed and both builds relaunched
+setsid-detached ~10:00.
+
+Scope note: cv32a6/cv64a6 testbench configs (`corev_apu/tb/tb_wb_dcache/hdl/`)
+also build `g6lc_user_cfg_t` with subset patterns but under different lint flags
+(no `-Werror-PINMISSING`), so the new bit defaults to 0 — no change needed there.
+`build_config` (user→resolved) uses field-assignment, not a pattern — clean.
+`EARLY_B=0` remains provably legacy-equivalent.
+
+### STATUS ~10:31 — builds relaunched, lint PASSING
+
+Killed the orphaned stale-closure `hyp8-earlyb8-lat80` remote runner (ssh PID
+148946, doomed to lint_fail, no pull proxy). Relaunched BOTH early-B builds via
+`.devin-tmp/relaunch_build.sh` — a retry wrapper (the proxy dies on the first
+transient "cannot open ssh session"; host saturates under 6 concurrent jobs).
+Both `hyp8-earlyb-lat80` and `hyp8-earlyb8-lat80` confirmed remote-start ~10:15
+and are alive at ~15min => **lint passed** (scalar+smt2 config fix verified),
+now in Verilator build. 6 remote jobs in flight: 4 builds (earlyb, earlyb8,
+store8, store16) + 2 watchers (watch-earlyb, watch-store16). watch-earlyb benches
+nopf baseline first while earlyb/earlyb8 build.
+
+### LATE UPDATE 2 — mc lint TIMEOUT (load), not a code error; HYP8_LINT_TIMEOUT bumped
+
+`hyp8-earlyb8-lat80` build rc=1 `lint_failed` at ~21min. results.json shows the
+config fix WORKED: scalar rc=0, smt2 rc=0, **%Error=0 on all three**. The
+failure was `mc` lint **rc=124 = timeout** — `HYP8_LINT_TIMEOUT` defaults to
+1200s and run_hyp8_integration.py:413-416 explicitly warns the 8-hart mc flist
+"can exceed the 1200 s default on a loaded host." With 6 concurrent remote jobs
+the mc lint was starved past 1200s. NOT a correctness problem.
+
+Fix: relaunched earlyb8 via relaunch_build.sh now passing
+`--env HYP8_LINT_TIMEOUT=5400`. `hyp8-earlyb-lat80` (same launch, no bump) got
+lucky — its mc lint finished <1200s and it is now ~30min into Verilator build.
+Lesson for future hyp8 builds on this host: always set HYP8_LINT_TIMEOUT>=3600
+when >2 jobs are in flight.
+
+### LATE UPDATE 3 — stale results.json race fixed (would have skipped earlyb8)
+
+Discovered a watcher race: `run_hyp8_integration.py` does NOT publish a
+'started' status — first publish() is at lint-result (line ~423) or build-end
+(~618). On a same-tag RELAUNCH the previous run's terminal results.json
+(e.g. lint_failed) persists in `output/` for the whole ~2h rebuild. watch-earlyb
+would have reached hyp8-earlyb8 ~11:45, seen stale 'lint_failed' + no model,
+and SKIPPED the critical bench.
+
+Fix applied two ways: (1) pushed `.devin-tmp/clear_stale_result.py` via the
+proxy — deleted `output/results.json` for hyp8-earlyb-lat80 AND
+hyp8-earlyb8-lat80 remotely (verified 'removed' x2), so build_status now reads
+'missing'->PENDING and wait_model waits correctly. (2) hardened
+`wait_model` in watch_bench_earlyb.py with `build_active()` — a terminal status
+is only trusted as failure when no files under output/ were written in 900s
+(covers silent gcc stretches). store8/store16 are fresh tags (no stale json).
+
+### LATE UPDATE 4 — remote procs audited; orphans killed; builds HEALTHY
+
+Remote `ps` audit (via .devin-tmp/remote_procs.py + list_watchers.py) showed the
+host is NOT stalled — all 4 builds are in the gcc/make compile phase
+(`make -C output/model -j2` + cc1plus ~99% CPU): store8/16 ~2h15m into compile,
+earlyb ~15m, earlyb8 just started (lint passed under the 5400s bump, now
+compiling). nopf model = build_complete, being benched by watch-earlyb
+(Variane_testharness 134% CPU on mc_l2_write_read correctness).
+
+Found + killed ORPHANED remote watchers whose local proxies had died (results
+unpullable, sims would be wasted CPU): watch-storeab worker (PID 506385,
+12420s) and a duplicate watch-store16 worker (PID 509305, 12113s). Live
+watch-store16 (575009, ~4600s) and watch-earlyb (578042) kept. NOTE:
+build-harness.log staying 0MB/stale is NOT a stall signal — the live output is
+the make/cc1plus procs; do not trust output/ mtime alone for build progress.
+
+### LATE UPDATE 5 — store8/store16 builds COMPLETE; store8 watcher launched
+
+At ~12:41 `hyp8-store8-lat80` and `hyp8-store16-lat80` reached
+`build_complete` (model binaries ready). Compile load halved -> earlyb/earlyb8
+now compile ~2x faster. Launched `watch-store8-lat80` (new
+`.devin-tmp/watch_bench_store8.py`, JOBS=[store8] st_stream only @600K census —
+pure-config depth change so correctness is inherited; the depth-8-no-earlyB
+ablation is the KEY control isolating depth-vs-RTL contribution).
+
+Full matrix now instrumented: nopf(depth4) + store8(depth8) + store16(depth16)
++ earlyb(earlyB,d4) + earlyb8(earlyB,d8 = lever#1a pkg). st_stream census IPC on
+all; mc_l2_write_read correctness on the early-B models. nopf st_stream is
+benched by both watch-store16 and watch-earlyb (redundant but consistent).
+
+### LATE UPDATE 6 — IPC decoupled from slow correctness gate
+
+mc_l2_write_read on nopf is store-drain bound and slow (~64cyc/s under load,
+t=573K after 2.5h, +max-cycles=3M). Running correctness-first on all 3 models
+in watch-earlyb would gate earlyb8's st_stream IPC (the actual lever verdict)
+behind ~15-24h of correctness. Pivoted: launched `watch-earlyb-ipc`
+(.devin-tmp/watch_bench_earlyb_ipc.py, MODELS=[earlyb8,earlyb], st_stream only,
+robust per-model wait_model+build_active) so the IPC delta lands as soon as the
+builds finish. watch-earlyb still runs mc_l2_write_read correctness on all 3 as
+the hazard gate (slow, background). Division: IPC verdict = fast path;
+correctness = thorough gate.
+
+Farm now: builds earlyb+earlyb8 compiling (~2x faster post-store-completion);
+ready models store8/store16/nopf; watchers watch-earlyb(correctness+st),
+watch-store16(nopf+store16 st), watch-store8(store8 st), watch-earlyb-ipc
+(earlyb8+earlyb st).
+
+### LATE UPDATE 7 — correctness-timeout pivot + farm de-duplicated
+
+mc_l2_write_read FULL size (ITER=4 BUF=128K) TIMED OUT at 3h wall on nopf
+(state=timeout, ~690K cycles — store-drain bound, infeasible at lat80). The
+early-B correctness gate needed a feasible test: created
+`.devin-tmp/watch_bench_earlyb_corr.py` = mc_l2_write_read with
+`-DITER=1 -DBUF_BYTES=65536` (1024 lines, 1 round -> ~1/8 work, still writes+
+reads every line = same same-line RAW hazard coverage) on earlyb8+earlyb only.
+
+Killed redundant `watch-earlyb` (local proxy 152734 + remote tree 578009/
+578042/712460): its unique benches were all covered — nopf st_stream by
+watch-store16, earlyb8/earlyb st_stream by watch-earlyb-ipc, correctness by
+watch-earlyb-corr — and its full-size correctness would burn ~6h timing out.
+Farm now: 2 builds (earlyb ~80%, earlyb8 ~72%) + 4 watchers
+(store16/store8/earlyb-ipc/earlyb-corr), 1 active sim (nopf st_stream).

@@ -49,6 +49,7 @@ class DevelopmentHarnessTests(unittest.TestCase):
         self.vectors = self.tb / 'vn_vectors'
         self.vectors.mkdir()
         for name in ('ue_gpos_tri_1', 'ue_gpos_fsubo_1', 'ue_gpos_fsubocopy_1',
+                     'ue_gpos_fsubopush_1',
                      'ue_cpos_dcopy_descarr_1', 'ue_cpos_imm_texlod_1',
                      'ue_cpos_imm_copy_1', 'ue_cpos_imm_array_1'):
             for ext in ('.hex', '.exp', '.json'):

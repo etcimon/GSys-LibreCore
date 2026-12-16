@@ -692,9 +692,15 @@ default = 1048576
 # Staged binding: {binding,type,count,flags,immutableCount,sampler[2*count]}.
 # The frontend snapshots immutable sampler state into layout-owned ObjPay.
 # (bindingCount rides the op record; the front prepends it on objpay write)
+# DI-H2: a VkDescriptorSetLayoutBindingFlagsCreateInfo pNext prefixes pay
+# with {bindingCount, pBindingFlags[]} so vnfront can mark the
+# VARIABLE_DESCRIPTOR_COUNT binding.  Self-delimiting: the struct's own
+# bindingCount heads the prefix.
 fields = ["pBindings.binding", "pBindings.descriptorType",
           "pBindings.descriptorCount", "pBindings.stageFlags",
-          "pBindings.pImmutableSamplers"]
+          "pBindings.pImmutableSamplers",
+          "VkDescriptorSetLayoutBindingFlagsCreateInfo.bindingCount",
+          "VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags"]
 
 [keep.vkCreatePipelineLayout]
 # {setLayout handles (2w each), per push range {stageFlags, offset, size}}
@@ -723,7 +729,13 @@ fields = ["pPoolSizes.type", "pPoolSizes.descriptorCount"]
 
 [keep.vkAllocateDescriptorSets]
 # {set layout ids (2w each)}
-fields = ["pSetLayouts"]
+# DI-H2: a VkDescriptorSetVariableDescriptorCountAllocateInfo pNext
+# prefixes pay with {descriptorSetCount, pDescriptorCounts[]} — one
+# actual count per set, consumed by vnfront for per-set sizing.  The
+# struct's descriptorSetCount heads the prefix (0 => all actuals 0).
+fields = ["pSetLayouts",
+          "VkDescriptorSetVariableDescriptorCountAllocateInfo.descriptorSetCount",
+          "VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts"]
 
 # Handles legal-null on the wire: decode role OPTIONAL (skips the
 # HANDLE_ZERO fault).  VkDescriptorImageInfo.{sampler,imageView} are

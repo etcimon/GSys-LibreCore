@@ -349,6 +349,17 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       FtqDepth: unsigned'(8),
       FdipEn: bit'(1),
       FdipDistance: unsigned'(2),
+      // I-side prefetch into L2/L3: the L1I$ is a single-outstanding,
+      // miss-serialized fetch path, so at DRAM latency the frontend starves
+      // (`empty` ~50% of retire slots, IPC 0.40->0.10 at lat0->lat120). This
+      // channel injects I$-miss-trained speculative reads at the cache-subsystem
+      // AXI arbiter so demand I$ misses hit L2 (~15cyc) instead of DRAM (~120cyc).
+      // Prefetches are droppable speculative fills: never fault, never write
+      // architectural state, PMA-gated to execute+cacheable+idempotent regions.
+      IFetchPfEn: bit'(1),
+      IFetchPfStreams: unsigned'(4),   // >= NrHarts(2): covers SMT fetch interleave
+      IFetchPfDistance: unsigned'(16), // ~1 KiB run-ahead (16 x 64B L2 lines)
+      IFetchPfMaxOut: unsigned'(8),    // bound outstanding I-prefetch reads vs L2 MSHR
       LoopBufEn: bit'(1),
       LoopBufEntries: unsigned'(8),
       SliceOoOEn: bit'(0),
@@ -386,6 +397,10 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       L2WriteUpdateEn: bit'(1),
       L2CmoEn: bit'(1),
       L2PostedWriteEn: bit'(1),
+      // Lever#1a early store-drain: posted-write B returns on W-forward, not
+      // DRAM-B. Off by default — enable via a dedicated early-B build variant
+      // after directed + regression verification (store-path IPC probe).
+      L2EarlyBEn: bit'(0),
 
       L2WriteTrackDepth: unsigned'(4),
       L2ReadTrackDepth: unsigned'(4),

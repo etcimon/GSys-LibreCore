@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' maxconc: 4096 live VkBuffer objects",
   "B' maxconc: destroy 4096",
@@ -12513,5 +12513,5 @@
   "ring0 vkDestroyInstance head=675564"
  ],
  "tape_words": 247470,
- "exp_records": 25311
+ "exp_records": 25319
 }

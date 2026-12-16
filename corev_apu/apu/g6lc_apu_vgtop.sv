@@ -443,6 +443,10 @@ module g6lc_apu_vgtop
     apu_xfer_desc_t ex_xfer;
     logic [2:0]         ex_disp_slot;
     apu_sh_desc_t           ex_desc;
+    // §23 D-PUSH: resolved push-descriptor operand stream + CB-begin
+    // clear, cmdexec -> shcore -> shwave's local push store
+    apu_sh_pdsc_wr_t        ex_pdsc_wr;
+    logic                   ex_pdsc_clr;
     logic [6:0]         ex_push_n;
     logic [2047:0]      ex_push;
     logic               ex_done_v;
@@ -503,6 +507,7 @@ module g6lc_apu_vgtop
       .work_done_i(ex_done_v),
       .work_done_pl_i(ex_done_pl),
       .disp_slot_o(ex_disp_slot), .desc_o(ex_desc),
+      .pdsc_wr_o(ex_pdsc_wr), .pdsc_clr_o(ex_pdsc_clr),
       .push_n_o(ex_push_n), .push_o(ex_push),
       .done_seq_o(ex_done_seq),
       .fence_signaled_o(ex_fence_sig), .fence_lost_o(ex_fence_lost),
@@ -791,6 +796,7 @@ module g6lc_apu_vgtop
       .work_imm_i(rast_sh_own ? rast_sh_imm : work_o.rec.imm),
       .disp_slot_i(rast_sh_own ? rast_sh_slot : ex_disp_slot),
       .desc_i(rast_sh_own ? rast_sh_desc : ex_desc),
+      .pdsc_wr_i(ex_pdsc_wr), .pdsc_clr_i(ex_pdsc_clr),
       .push_n_i(rast_sh_own ? rast_sh_push_n : ex_push_n),
       .push_i(rast_sh_own ? rast_sh_push : ex_push),
       .busy_o(sh_busy), .mem_drain_o(sh_drain), .done_o(sh_done),

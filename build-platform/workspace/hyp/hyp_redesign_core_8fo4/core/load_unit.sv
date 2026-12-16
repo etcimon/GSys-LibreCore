@@ -1451,6 +1451,9 @@ assign ldbuf_full = &ldbuf_valid_q;
                                                   : ldbuf_id_t'(1'b0);
   // debug: log every dcache load return and whether it lands in a live slot.
   // rvalid && !ldbuf_valid_q[rresp_idx] = dropped return -> permanent load hang.
+  // G6LC_SIM_VERBOSE: per-event debug displays are compiled out of the fast
+  // functional model (they dominate sim time); +define+G6LC_SIM_VERBOSE restores.
+`ifdef G6LC_SIM_VERBOSE
   always_ff @(posedge clk_i) begin : dbg_lu_rvalid
     if (req_port_i.data_rvalid)
       $display("[lurv] t=%0t rid=%0d ridx=%0d vld=%b", $time,
@@ -1464,10 +1467,12 @@ assign ldbuf_full = &ldbuf_valid_q;
                $time, rresp_idx, ldbuf_q[rresp_idx].trans_id, state_q,
                kill_send, kill_flush, kill_abort, kill_abort_ni);
   end
+`endif
 
   // debug: NI-abort livelock probe. Each ABORT_TRANSACTION_NI entry records
   // whether the load is the commit head (not_commit_time) and which stall
   // term holds stall_ni; WAIT_WB_EMPTY records whether ni_yield hands it back.
+`ifdef G6LC_SIM_VERBOSE
   logic [9:0] lu_prev_q;
   always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_lu_prev
     if (!rst_ni) lu_prev_q <= '0;
@@ -1484,6 +1489,7 @@ assign ldbuf_full = &ldbuf_valid_q;
       $display("[niyield] t=%0t tid=%0d cmt=%0d", $time,
                lsu_ctrl_i.trans_id, commit_tran_id_i);
   end
+`endif
   // Publish mask: one bit per slot, same predicate as the reference scan
   // (response captured, not tombstoned, LSQ verdict final, forward
   // resolved). Lowest index wins, which is what `if (!valid_o)` kept.
@@ -1501,12 +1507,16 @@ assign ldbuf_full = &ldbuf_valid_q;
   // debug: report each slot whose captured response is stuck behind a
   // publish gate, once per slot (rising edge of the blocked condition),
   // decoding which pub_ok term is holding it.
-  logic [NLD-1:0] lublk_q, lublk_d;
+  logic [NLD-1:0] lublk_d;
+`ifdef G6LC_SIM_VERBOSE
+  logic [NLD-1:0] lublk_q;
+`endif
   always_comb begin
     lublk_d = '0;
     for (int i = 0; i < NLD; i++)
       lublk_d[i] = rpend_q[i] && ldbuf_valid_q[i] && !pub_ok[i];
   end
+`ifdef G6LC_SIM_VERBOSE
   always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_lublk
     if (!rst_ni) begin
       lublk_q <= '0;
@@ -1521,6 +1531,7 @@ assign ldbuf_full = &ldbuf_valid_q;
                    ldbuf_flushed_q[i], rkill_q[i], ex_pend_q[i]);
     end
   end
+`endif
   // Periodic publish-gate census: every 32768 cycles, if any slot is blocked,
   // dump the full term vector for every blocked slot plus the stall terms.
   // Distinguishes a permanently-stuck pub_ok term from abort/replay churn.

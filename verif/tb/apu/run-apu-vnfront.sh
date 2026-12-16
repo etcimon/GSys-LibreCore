@@ -35,6 +35,7 @@ if awk -v v="$vver" 'BEGIN{split(v,a,"."); exit !(a[1]>5||(a[1]==5&&a[2]>=16))}'
   VLTS+=("$ROOT/verif/tb/apu/apu_vn.vlt")
 fi
 if ! "$VERILATOR" --binary --timing --assert -Wall \
+  -j "${APU_BUILD_JOBS:-$(nproc)}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   -Wno-BLKSEQ \
   -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
@@ -69,6 +70,7 @@ fi
 # ue_sm5_payfull session (regenerate with
 #   vn_golden.py --payfull-session ue_sm5_payfull 1 --paywords 512)
 if ! "$VERILATOR" --binary --timing --assert -Wall \
+  -j "${APU_BUILD_JOBS:-$(nproc)}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   -Wno-BLKSEQ \
   -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
@@ -202,6 +204,30 @@ if ! grep -q '^PASS tb_g6lc_apu_vnfront ' "$OUT/sim-bvw.log"; then
 fi
 if [ "$rc" -ne 0 ]; then
   echo "SIM-BVW rc=$rc despite PASS"
+  exit 1
+fi
+# DI-H2 variableDescriptorCount arm: BindingFlagsCreateInfo prefixes the
+# layout pay with {bindingCount,pBindingFlags[]} (VARIABLE_DESCRIPTOR_
+# COUNT_BIT on the highest-numbered binding), and
+# VariableDescriptorCountAllocateInfo prefixes the alloc pay with
+# {descriptorSetCount,pDescriptorCounts[]}.  Two sets sized by ACTUAL
+# count (3,5 <= max 8) must shrink the record extent off max.  Regenerate
+# with vn_golden.py --varcount-session ue_sm5_varcount 1.  Reuses the
+# default-geometry sim binary.
+set +e
+(cd "$ROOT/verif/tb/apu" && stdbuf -o0 -e0 \
+  "$OUT/sim/tb_g6lc_apu_vnfront" +ses=ue_sm5_varcount) \
+  > "$OUT/sim-varcount.log" 2>&1
+rc=$?
+set -e
+echo "SIM-VARCOUNT rc=$rc"
+cat "$OUT/sim-varcount.log"
+if ! grep -q '^PASS tb_g6lc_apu_vnfront ' "$OUT/sim-varcount.log"; then
+  echo "SIM-VARCOUNT FAILED"
+  exit 1
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "SIM-VARCOUNT rc=$rc despite PASS"
   exit 1
 fi
 if [ "${VNFRONT_SYNTH:-0}" != 1 ]; then

@@ -115,6 +115,11 @@ def image_descriptor(engine, context_id, descriptor_set, binding, element=0, set
     if row is None or row['type'] not in (0, 1, 2, 3) or element >= row['count']:
         raise ValueError('image descriptor row/element exceeds native profile')
     address = ((descriptor['aux'] & 0x1FFFFFF) << 2) + (row['off'] + element) * 32
+    # DI-L2: an element-resolve failure leaves an invalid record whose
+    # flags word keeps elok (rec+8 bit8) clear — a robust-zero operand,
+    # not a provenance error.  Returns None so callers omit the binds row.
+    if not (front.apr64(address + 8) & 0x100):
+        return None
     source = front.descriptor_sources.get(address)
     if not isinstance(source, ImageSource) or source.dtype != row['type']:
         raise KeyError('image descriptor has no typed native provenance')

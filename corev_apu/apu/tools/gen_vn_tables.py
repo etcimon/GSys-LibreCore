@@ -611,10 +611,13 @@ class Model:
             # ENDARR — decode validates each element word against the
             # profile mask (VkDescriptorSetLayoutBindingFlagsCreateInfo.
             # pBindingFlags at mask 0: every flag bit requires a
-            # descriptor-indexing feature the device does not advertise)
+            # descriptor-indexing feature the device does not advertise).
+            # A keep-listed masked array instead falls through to the
+            # blob path so its raw words stream to pay (DI-H2 needs the
+            # per-binding flags; the consumer validates them).
             if cat == base.BITMASK:
                 fmc = self.flag_mask_const(base)
-                if fmc is not None:
+                if fmc is not None and not keep:
                     cnt = self.cnt_slot(scope)
                     self.emit('ARRAY', cnt,
                               self.arr_meta_idx(

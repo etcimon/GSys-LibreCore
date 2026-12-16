@@ -82,6 +82,7 @@ module tb_g6lc_apu_shcore;
     .work_i(work), .work_ready_o(work_ready),
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
+    .pdsc_wr_i('{default:'0}), .pdsc_clr_i(1'b0),
     .push_n_i(push_n), .push_i(push),
     .busy_o(busy), .mem_drain_o(), .done_o(done), .done_pl_o(done_pl),
     .mem_re_o(mem_re), .mem_we_o(mem_we), .mem_addr_o(mem_addr),
@@ -153,6 +154,7 @@ module tb_g6lc_apu_shcore;
     .work_i(work), .work_ready_o(off_ready),
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
+    .pdsc_wr_i('{default:'0}), .pdsc_clr_i(1'b0),
     .push_n_i(push_n), .push_i(push),
     .busy_o(off_busy), .mem_drain_o(), .done_o(off_done), .done_pl_o(off_pl),
     .mem_re_o(off_mem_re), .mem_we_o(off_mem_we),
@@ -337,13 +339,16 @@ module tb_g6lc_apu_shcore;
       int row_cnt [4][16];
       int row_off [4][16];
       int row_dynb [4][16];
+      logic [7:0] row_bd [4][16];
       bit row_dyn [4][16];
+      int dirw [4];                   // D-BIND directory words/set
       for (int i = 0; i < 4; i++) begin
         ecnt[i] = 0; dord[i] = 0; nrow[i] = 0;
-        desc.set_base[i] = 32'hF0000 + 32'(i) * 32'd1024;
+        desc.set_base[i] = 32'hF0000 + 32'(i) * 32'd2048;
         for (int r = 0; r < 16; r++) begin
           row_cnt[i][r] = 0; row_off[i][r] = 0;
           row_dynb[i][r] = 0; row_dyn[i][r] = 0;
+          row_bd[i][r] = 8'h0;
         end
       end
       for (int b = 0; b < nb; b++) begin
@@ -360,6 +365,7 @@ module tb_g6lc_apu_shcore;
           row_off[st][nrow[st]] = ecnt[st];
           row_dyn[st][nrow[st]] = wbuf[base + b*5 + 4][8];
           row_dynb[st][nrow[st]] = dord[st];
+          row_bd[st][nrow[st]] = bd;
           nrow[st]++;
         end
         if (row_of[b] >= 0) begin
@@ -373,6 +379,19 @@ module tb_g6lc_apu_shcore;
             dord[st] = (row_dynb[st][r] + i2 + 1 > dord[st])
                        ? row_dynb[st][r] + i2 + 1 : dord[st];
         end
+      end
+      // D-BIND: each set's slice opens with ceil(nrow/4) 32-byte words
+      // of packed bindrows; records shift by that prefix.  Directory
+      // row j sits at set_base + j*8; off32 carries the absolute
+      // record offset (prefix included), matching vnfront's StDi*.
+      for (int i = 0; i < 4; i++) begin
+        dirw[i] = (nrow[i] + 3) >> 2;
+        desc.dir_cnt[i] = 16'(nrow[i]);
+        for (int r = 0; r < nrow[i]; r++)
+          mem[(64'(desc.set_base[i]) + 64'(r) * 8) >> 3] =
+              {7'h0, 16'(row_bd[i][r]), 16'(row_cnt[i][r]),
+               20'(dirw[i] + row_off[i][r]), row_dyn[i][r],
+               4'(row_dynb[i][r])};
       end
       for (int b = 0; b < nb; b++) begin
         logic [7:0] st, bd, kind;
@@ -390,11 +409,7 @@ module tb_g6lc_apu_shcore;
         if (row_of[b] >= 0) begin
           r  = row_of[b];
           ra = 64'(desc.set_base[st[1:0]]) +
-               64'(row_off[st][r] + i2) * 32;
-          desc.boff[st[1:0]][r[3:0]] =
-              '{binding: bd, count: 16'(row_cnt[st][r]),
-                off32: 20'(row_off[st][r]), dyn: row_dyn[st][r],
-                dynbase: 4'(row_dynb[st][r])};
+               64'(dirw[st[1:0]] + row_off[st][r] + i2) * 32;
           // §12.3 3d-d record: +0 = mem handle {gen:1,slot:1},
           // +28 = resource offset (stub base 0 -> same resolved base)
           mem[ra >> 3]       = {sz, 32'h0001_0001};

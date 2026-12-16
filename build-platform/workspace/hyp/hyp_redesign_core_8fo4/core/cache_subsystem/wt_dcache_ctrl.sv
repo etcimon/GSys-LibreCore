@@ -595,6 +595,7 @@ module wt_dcache_ctrl
   // A pulse landing outside {MISS_WAIT,KILL_MISS} is permanently lost -> hang.
   // Also name the pending miss (paddr/id) and flag a MISS_WAIT that never
   // sees its return — the return was lost upstream (missunit/adapter).
+`ifdef G6LC_SIM_VERBOSE
   logic [15:0] mwait_c;
   always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_rtrn
     if (!rst_ni) mwait_c <= '0;
@@ -612,6 +613,7 @@ module wt_dcache_ctrl
       $display("[mwstall+] t=%0t paddr=%h id=%0d n=%0d",
                $time, miss_paddr_o, id_q, mwait_c);
   end
+`endif
 
   ///////////////////////////////////////////////////////
   // ff's

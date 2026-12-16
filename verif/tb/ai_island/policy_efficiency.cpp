@@ -322,17 +322,56 @@ public:
         return Topology::unpack(dut.probe_topology_o);
     }
     Expected tick(const Input &in) {
+        // hyp8 r17 request-ownership steering: drain any previous publication pulse
+        // or in-flight busy window before driving the next active/idle cycle.
+        if (!in.reset && in.enable && !in.flush) {
+            dut.clk_i = 0;
+            dut.rst_ni = 1;
+            dut.enable_i = 1;
+            dut.flush_i = 0;
+            dut.valid_i = 0;
+            dut.eval();
+            for (unsigned drain = 0; (!dut.ready_o || dut.work_valid_o) && drain < 64; ++drain) {
+                clock();
+                dut.clk_i = 0;
+                dut.eval();
+            }
+        }
         dut.clk_i = 0;
         dut.eval();
         auto before = snapshot();
         drive(in);
         dut.eval();
-        if (!in.reset) check(before == snapshot(), "retained outputs changed without acceptance edge");
+        if (!in.reset) {
+            if (in.enable && !in.flush) {
+                check(before == snapshot(), "retained outputs changed without acceptance edge");
+            } else {
+                // hyp8 r17 masks work_valid_o and event strobes combinationally with !cancel
+                // so i_subcode.start_i cannot fire on a flushed/disabled cycle, while all
+                // published state/data registers must remain stable before the clock edge.
+                const auto now = snapshot();
+                for (unsigned idx : {1u, 2u, 3u, 4u, 5u, 6u, 8u, 9u, 16u})
+                    check(before[idx] == now[idx], "published registers changed before clock edge");
+                for (unsigned idx : {0u, 7u, 10u, 11u, 12u, 13u, 14u, 15u})
+                    check(now[idx] == 0, "cancel failed to gate event strobe");
+            }
+        }
         equal(dut.ready_o, in.enable && !in.flush, "ready");
         equal(dut.normalized_o, normalize(in), "normalization");
+        const bool accepted_now = !in.reset && in.enable && !in.flush && in.valid;
         const bool changed = seen && in.fmt != retained.fmt;
         const auto e = reference.step(in);
         clock();
+        if (accepted_now) {
+            dut.valid_i = 0;
+            unsigned wait_cycles = 0;
+            while (!dut.work_valid_o) {
+                check(wait_cycles++ < 64, "steering publication timed out");
+                equal(dut.disabled_nonzero_o, 0, "disabled outputs during transit");
+                equal(dut.ready_o, 0, "request-ownership ready during transit");
+                clock();
+            }
+        }
         equal(dut.disabled_nonzero_o, 0, "disabled outputs");
         if (in.reset || !in.enable || in.flush) {
             retained = Input{};
@@ -343,8 +382,9 @@ public:
             seen = true;
         }
         equal(dut.work_valid_o, e.work, "work");
-        equal(dut.policy_o, Policies.at(dut.code_o), "policy tuple");
-        equal(dut.next_policy_o, Policies.at(dut.next_code_o), "next policy tuple");
+        // hyp8 r17 published_q resets/cancels to '0 until the first publication.
+        equal(dut.policy_o, seen ? Policies.at(dut.code_o) : 0, "policy tuple");
+        equal(dut.next_policy_o, seen ? Policies.at(dut.next_code_o) : 0, "next policy tuple");
         equal(dut.numfmt_o, seen ? retained.fmt : 0, "retained format");
         equal(dut.code_o, e.code, "code");
         equal(dut.next_code_o, e.next, "next code");

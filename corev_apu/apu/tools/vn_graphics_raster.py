@@ -6,11 +6,11 @@ import math
 import struct
 from dataclasses import dataclass
 
-from shader.spirv_scan import EM, Scanner
+from shader.spirv_scan import EM, FSIN_STRIDE, Scanner
 from vn_graphics_fetch import ATTR_STRIDE, MAX_RECORDS
 from vn_graphics_pshade import BATCH_MAX, FragmentShade, FragmentShadeRuntime
 
-RECORD_STRIDE = ATTR_STRIDE       # FS-in records share the 9-slot stride
+RECORD_STRIDE = FSIN_STRIDE       # FS-in records: 144 B + 24 B bary payload
 MAX_FRAGMENTS = 1 << 15           # covered pixels per raster operation
 PIXEL_QUANTUM = 1 << 14           # pixel-center tests per cooperative turn
 TRIANGLE_LIST = 3
@@ -114,10 +114,10 @@ class RasterRuntime:
     def __init__(self, executor, context, operation):
         if (not isinstance(operation, Raster) or
                 type(operation.vary) is not bytes or
-                len(operation.vary) % RECORD_STRIDE or
+                len(operation.vary) % ATTR_STRIDE or
                 type(operation.count) is not int or
                 not 1 <= operation.count <= MAX_RECORDS or
-                operation.count * RECORD_STRIDE != len(operation.vary) or
+                operation.count * ATTR_STRIDE != len(operation.vary) or
                 type(operation.viewport) is not tuple or
                 len(operation.viewport) != 6 or
                 any(type(v) is not float or not math.isfinite(v)
@@ -289,7 +289,7 @@ class RasterRuntime:
         to hold winding; TRIANGLE_FAN anchors slot 0 at vertex 0 and
         slides the (t+1, t+2) pair — mirroring the g6lc_apu_rast f_pi
         topology map."""
-        rs = RECORD_STRIDE
+        rs = ATTR_STRIDE
         if self.prim_records is not None:
             recs = self.prim_records[t]
             idx = list(recs) + [recs[-1]] * (3 - len(recs))
@@ -317,7 +317,7 @@ class RasterRuntime:
         verts, clip = [], []
         vo = self._vert_offsets(t)
         for k in range(3):
-            rec = op.vary[vo[k]:vo[k] + RECORD_STRIDE]
+            rec = op.vary[vo[k]:vo[k] + ATTR_STRIDE]
             x, y, z, w = struct.unpack_from('<4f', rec, 0)
             if not (math.isfinite(x) and math.isfinite(y) and
                     math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
@@ -372,7 +372,7 @@ class RasterRuntime:
         verts, clip = [], []
         vo = self._vert_offsets(t)
         for k in range(2):
-            rec = op.vary[vo[k]:vo[k] + RECORD_STRIDE]
+            rec = op.vary[vo[k]:vo[k] + ATTR_STRIDE]
             x, y, z, w = struct.unpack_from('<4f', rec, 0)
             if not (math.isfinite(x) and math.isfinite(y) and
                     math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
@@ -407,7 +407,7 @@ class RasterRuntime:
         vphw, vphh = _f32(vp[2] * 0.5), _f32(vp[3] * 0.5)
         fma = getattr(math, 'fma', lambda a, b, c: a * b + c)
         vo = self._vert_offsets(t)
-        rec = op.vary[vo[0]:vo[0] + RECORD_STRIDE]
+        rec = op.vary[vo[0]:vo[0] + ATTR_STRIDE]
         x, y, z, w = struct.unpack_from('<4f', rec, 0)
         if not (math.isfinite(x) and math.isfinite(y) and
                 math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
@@ -559,6 +559,15 @@ class RasterRuntime:
                                     voffs[k] + off + c * 4)[0]
                               for k in range(3))
                 struct.pack_into('<f', rec, off + c * 4, _f32(val))
+        # fragmentShaderBarycentric payload at +144 (S_F_WB0..5): the
+        # perspective-corrected weights (lam_i/w_i)/den feed BaryCoordKHR
+        # and the screen-space lambdas feed BaryCoordNoPerspKHR; both are
+        # emitted unconditionally — a shader that never declares the
+        # builtins simply never reads them.
+        for k in range(3):
+            struct.pack_into('<f', rec, 144 + k * 4,
+                             _f32(lam[k] / clip[k][3] / den))
+            struct.pack_into('<f', rec, 156 + k * 4, _f32(lam[k]))
         return bytes(rec)
 
     def _emit_quad(self, ctx):
@@ -711,6 +720,8 @@ class RasterRuntime:
                     val = (wa * struct.unpack_from('<f', vary, coa)[0] +
                            wb * struct.unpack_from('<f', vary, cob)[0])
                 struct.pack_into('<f', rec, off + c * 4, _f32(val))
+        # line/point primitives carry no triangle barycentric: the +144
+        # payload stays zeroed (the spec leaves it undefined there)
         return bytes(rec)
 
     def advance(self, budget):

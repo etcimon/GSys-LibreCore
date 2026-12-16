@@ -11,7 +11,7 @@
   "B' segment A1: device, 2 buffers+mems, module, layouts, pipeline",
   "B' segment A2: descriptors, cmdbuf, dispatch, fence",
   "B' segment B: QueueSubmit + waits",
-  "B' gates: 16 descriptor record words",
+  "B' gates: 24 descriptor record words",
   "B' gates: 32 output words checked",
   "B' xstreams: create 8 events",
   "B' xstreams: ExecuteCommandStreams streamCount=8",
@@ -116,5 +116,5 @@
   "ring0 vkDestroyInstance head=5972"
  ],
  "tape_words": 6791,
- "exp_records": 381
+ "exp_records": 389
 }

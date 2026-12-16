@@ -287,6 +287,7 @@ R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/aes.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/alu.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/branch_unit.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/g6lc_icache.sv
+R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/g6lc_ifetch_pf.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/g6lc_inval_retain.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/g6lc_rrip_repl.sv
 R   build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/g6lc_way_predictor.sv

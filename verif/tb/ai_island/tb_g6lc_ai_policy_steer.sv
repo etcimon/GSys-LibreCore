@@ -27,7 +27,7 @@ module tb_g6lc_ai_policy_steer_instance #(
   output logic residual_skip_o, eval_o, commit_o, hold_o, predict_hit_o, predict_miss_o
 );
   function automatic config_pkg::ai_cfg_t make_cfg();
-    config_pkg::ai_cfg_t cfg = CodecEn ? cva6_config_pkg::ai_cfg : config_pkg::AiCfgOff;
+    config_pkg::ai_cfg_t cfg = CodecEn ? config_pkg::AiCfgIsland : config_pkg::AiCfgOff;
     cfg.PolicyCodecEn = CodecEn;
     cfg.PolicyBenefitEn = BenefitEn;
     return cfg;

@@ -135,7 +135,10 @@ package g6lc_apu_sh_pkg;
   // varying/attribute records, 16 B per location, fixed stride:
   //   VS-in  record (per vertex):   attribute Location l at 16*l            stride APU_SH_ATTR_STRIDE = 16*APU_SH_VARY_LOCS
   //   VS-out record (per vertex):   Position at 0, Location l at 16*(1+l)  stride APU_SH_VARY_STRIDE = 16*(1+APU_SH_VARY_LOCS)
-  //   FS-in  record (per fragment): FragCoord at 0, Location l at 16*(1+l) stride APU_SH_VARY_STRIDE
+  //   FS-in  record (per fragment): FragCoord at 0, Location l at 16*(1+l),
+  //                                 BaryCoordKHR payload {p0,p1,p2} at +144,
+  //                                 BaryCoordNoPerspKHR {l0,l1,l2} at +156
+  //                                 stride APU_SH_FSIN_STRIDE = 168
   //   FS-out record (per fragment): color Location l at 16*l               stride APU_SH_ATTR_STRIDE
   localparam int unsigned APU_SH_VARY_LOCS   = 8;
   // VS-in records carry a ninth slot (8) with {VertexIndex,
@@ -143,6 +146,15 @@ package g6lc_apu_sh_pkg;
   // share the stride (loc l at 16*l).
   localparam int unsigned APU_SH_ATTR_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
   localparam int unsigned APU_SH_VARY_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
+  // fragmentShaderBarycentric: the FS-in record grows a 24 B payload —
+  // {BaryCoordKHR.x/y/z, BaryCoordNoPerspKHR.x/y/z} f32 at byte offsets
+  // 144..167 (perspective-corrected pv_i*rs first, linear lambda_i
+  // second).  Written by the rasterizer only when the bound FS module
+  // declares either builtin (entry.fs_bary); the space is reserved
+  // unconditionally so the stride stays a compile-time constant.
+  localparam int unsigned APU_SH_FSIN_STRIDE  = 168;  // 144 + 24
+  localparam int unsigned APU_SH_FSIN_BARY    = 144;  // BaryCoordKHR vec3
+  localparam int unsigned APU_SH_FSIN_BARYNP  = 156;  // BaryCoordNoPerspKHR vec3
   // graphics wave work (issued by the raster engine on the shcore work port; pseudo-ctypes outside the VN range)
   localparam logic [31:0] APU_SH_WORK_VS  = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase, imm[4]=instance
   localparam logic [31:0] APU_SH_WORK_FS  = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
@@ -233,14 +245,20 @@ package g6lc_apu_sh_pkg;
   // Scaling levers toward UE SM5 / CS2-class bindless:
   //   APU_DESC_SETS  bound sets per dispatch — must equal the profile's
   //                  maxBoundDescriptorSets
-  //   APU_DESC_BND   binding rows per set in the dispatch sideband —
-  //                  profile per-stage/per-set descriptor limits must
+  //   APU_DESC_BND   binding rows per set — D-BIND moved the rows into
+  //                  the set's own arena slice (a memory-resident
+  //                  directory the LSU walks); this is now only the
+  //                  legality cap vnfront enforces at set allocate.
+  //                  Profile per-stage/per-set descriptor limits must
   //                  not exceed this
   //   APU_DESC_DYN   dynamic-offset slots per set — profile
   //                  maxDescriptorSet*Dynamic must not exceed this
   //   APU_DESC_CACHE LSU record-cache entries (dispatch-scoped flops;
   //                  the only per-access flop cost — grow for more
   //                  distinct {set,binding,idx} keys per dispatch)
+  //   APU_DESC_RC    LSU binding-row cache entries (dispatch-scoped
+  //                  flops): {set,binding} -> bindrow, filled by the
+  //                  directory walk so repeat resolutions stay on flops
   //   record arena   the device-private aperture tail
   //                  (g6lc_apu_pkg::APU_SHM_BYTES - APU_SHM_GUEST_BYTES);
   //                  pool arenas are carved from it by vgpages
@@ -249,9 +267,10 @@ package g6lc_apu_sh_pkg;
   localparam int unsigned APU_DESC_BYTES = 32;
   localparam int unsigned APU_DESC_WORDS = 8;     // 32-byte records
   localparam int unsigned APU_DESC_SETS  = 8;     // maxBoundDescriptorSets (Vulkan 1.4 >= 7)
-  localparam int unsigned APU_DESC_BND   = 16;    // binding rows per set
+  localparam int unsigned APU_DESC_BND   = 256;   // binding rows per set (memory directory)
   localparam int unsigned APU_DESC_DYN   = 16;    // dynamic elems per set
   localparam int unsigned APU_DESC_CACHE = 8;     // LSU record cache entries
+  localparam int unsigned APU_DESC_RC    = 32;    // LSU binding-row cache entries
   localparam int unsigned APU_DESC_POISON = 31;   // set aux poison bit
 
   // binding row — one per descriptor-set-layout binding, stored in the
@@ -272,16 +291,60 @@ package g6lc_apu_sh_pkg;
     logic [3:0]  dynbase;   // per-set dynamic ordinal of element 0
   } apu_sh_bindrow_t;
 
-  // dispatch sideband replacing the 16x113 flop bind table: the LSU
-  // resolves (set,binding,idx) through boff (a 16-entry CAM per bound
-  // set), then fetches the record at set_base[set] + off32*32 + idx*32
-  // through the shared memory port, adding dyn_off[set][dynbase+idx]
-  // for *_DYNAMIC kinds.
+  // dispatch sideband: the LSU resolves (set,binding,idx) through the
+  // set's memory-resident binding directory — dir_cnt[set] rows of
+  // packed apu_sh_bindrow_t at set_base[set] (the directory heads the
+  // set's arena slice; record off32 values already include the
+  // directory's 32-byte-word count).  A dispatch-scoped row cache
+  // (APU_DESC_RC flops in the wave engine) absorbs repeat resolutions;
+  // a miss walks the directory one 8-byte row per beat.  The resolved
+  // record is fetched at set_base[set] + off32*32 + idx*32 through the
+  // shared memory port, adding dyn_off[set][dynbase+idx] for
+  // *_DYNAMIC kinds.
   typedef struct packed {
-    apu_sh_bindrow_t [APU_DESC_SETS-1:0][APU_DESC_BND-1:0] boff;
+    logic            [APU_DESC_SETS-1:0][15:0]             dir_cnt;
     logic            [APU_DESC_SETS-1:0][31:0]             set_base;
     logic            [APU_DESC_SETS-1:0][APU_DESC_DYN-1:0][31:0] dyn_off;
   } apu_sh_desc_t;
+
+  // ---- §23 D-PUSH push-descriptor operand sideband --------------------
+  // vkCmdPushDescriptorSet{,2} resolves each element in cmdexec at push
+  // time (objtab buffer->bind_mem->memory) and streams one write record
+  // per stored element; shwave keeps a CB-local copy (cap
+  // APU_PUSHDESC_N) and last-match consults it at W_DS0 before the
+  // bound-set directory walk, synthesizing the same 32B record a bound
+  // descriptor would carry so W_DSA resolves it identically.  `idx` is
+  // cmdexec's append cursor — writes arrive in order 0..n-1.
+  localparam int unsigned APU_PUSHDESC_N = 32;   // profile maxPushDescriptors
+  typedef struct packed {
+    logic        we;              // write enable (one cycle per element)
+    logic [4:0]  idx;             // append slot (0..APU_PUSHDESC_N-1)
+    logic [2:0]  dstset;             // dstSet index (push legality < 4)
+    logic [15:0] binding;            // dstBinding
+    logic [15:0] el;              // array element (dstArrayElement + i)
+    logic [7:0]  ty;              // descriptorType
+    logic [31:0] mh;              // {mem_gen,mem_slot} = entry.bind_mem
+    logic [31:0] eb;              // bind_offset + descriptor offset
+    logic [31:0] es;              // effective range (rng_eff)
+    logic [159:0] mid;            // record words w2..w6 verbatim —
+                                  // buffer: {128'h0,(ok<<8)|ty}; image:
+                                  // {swz/smp w6..w3, {w,0,type} w2}
+    logic        ok;              // resolve legality (0 => null operand)
+  } apu_sh_pdsc_wr_t;
+
+  // stored push operand — the fields W_DS0's last-match scan + record
+  // packer consume (we/idx are sideband-only, not stored)
+  typedef struct packed {
+    logic [2:0]  dstset;
+    logic [15:0] binding;
+    logic [15:0] el;
+    logic [7:0]  ty;
+    logic [31:0] mh;
+    logic [31:0] eb;
+    logic [31:0] es;
+    logic [159:0] mid;            // record words w2..w6 verbatim
+    logic        ok;
+  } apu_sh_pdsc_ent_t;
 
   // ---- commit status record (out of shmod) ---------------------------
   typedef struct packed {
@@ -308,6 +371,10 @@ package g6lc_apu_sh_pkg;
     // Output (slot-8 word0 carries a shader-written FragDepth)
     logic        fs_fdepth;
     logic        fs_ordered;  // entry.word3[25]: requires complete raster quads
+    // fragmentShaderBarycentric: entry.word3[24] — the FS module
+    // declares BaryCoordKHR or BaryCoordNoPerspKHR → the rasterizer
+    // emits the 24 B barycentric payload at FS-in record +144
+    logic        fs_bary;
     // TP5: the module can produce a global memory side-effect a vertex-
     // cache hit would wrongly skip — an OpImageWrite, any atomic (a VS
     // has no workgroup shared memory so every VS atomic is global), or

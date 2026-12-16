@@ -373,6 +373,32 @@ def nclamp_in(seed, bi, w):
     return vals
 
 
+def intdot_in(seed, bi, w):
+    """intdot input hook — src[3i]={lhs,rhs,acc} packed-4x8 u32 words.
+    lhs/rhs get full-range u32 (all int8/uint8 lane patterns incl.
+    negatives); acc slots (i%3==2) plant near-limit patterns so the
+    AccSat arms actually clip: ~INT32_MAX, ~INT32_MIN, ~UINT32_MAX,
+    plus random."""
+    if bi != 0:
+        return [0] * w
+    rng = random.Random(seed * 104729 + 3)
+    out = []
+    for i in range(w):
+        if i % 3 == 2:
+            r = rng.random()
+            if r < 0.2:
+                out.append(0x7FFFFFF0 + rng.randint(0, 14))
+            elif r < 0.4:
+                out.append(0x80000010 + rng.randint(0, 14))
+            elif r < 0.6:
+                out.append(0xFFFFFFF0 + rng.randint(0, 14))
+            else:
+                out.append(rng.getrandbits(32))
+        else:
+            out.append(rng.getrandbits(32))
+    return out
+
+
 def sfu_in(name, bi, w):
     """sfu_* input hook for gen_inputs — binding 0 gets the domain-
     spanning record table; any other binding gets zeros."""
@@ -693,6 +719,49 @@ DESC = {
     'sg_i16_smax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                           mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
                           infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    # Wrap/unsigned/bitwise narrow reduces (sg_reduce_spv.NARROW_MODULES
+    # tail): IMul exercises the iN product wrap before SConvert re-widens;
+    # UMin/UMax ride unsigned OpTypeInt + OpUConvert (zero-extended
+    # canonical form); Bitwise* preserve the sign-extended form.  The
+    # lavapipe oracle pins the reference — these complete the
+    # shaderSubgroupExtendedTypes reduce matrix (Logical* 362-364 need
+    # OpTypeBool and remain out of scope).
+    'sg_i8_imul_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_umin_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_umax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_band_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_bor_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                        mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                        infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i8_bxor_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i8', s, bi, w)),
+    'sg_i16_imul_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_umin_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_umax_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_band_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_bor_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                         infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
+    'sg_i16_bxor_n': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                          mut=False, bindings=[(0, 0, 8, 0), (0, 1, 8, 1)],
+                          infn=lambda s, bi, w: sg_lane_in('i16', s, bi, w)),
     # Narrow permute forms (sg_reduce_spv.build_perm_narrow): real
     # OpTypeInt 8/16 Broadcast/BroadcastFirst operands — the permute path
     # the reduce vectors do not reach.  Broadcast uses constant lane 5.
@@ -803,6 +872,15 @@ DESC = {
     'expect_assume': dict(groups=(4, 1, 1), fmt='i', push=0, mut=False,
                           cf=False,
                           bindings=[(0, 0, 4, 0), (0, 1, 4, 1)]),
+    # intdot is assembled from intdot.spvasm (hand-written): glslang
+    # 15.1.0 has no GL_EXT_integer_dot_product, so coverage for the six
+    # SPV_KHR_integer_dot_product scalar-packed ops needs the .spvasm
+    # source.  src[3i]={lhs,rhs,acc}; dst[6i] = SDot UDot SUDot
+    # SDotAccSat UDotAccSat SUDotAccSat.  PackedVectorFormat4x8Bit is
+    # required by spirv-val on the scalar packed form.
+    'intdot':      dict(groups=(1, 1, 1), fmt='i', push=0, mut=False,
+                        cf=False, infn=intdot_in,
+                        bindings=[(0, 0, 96, 0), (0, 1, 192, 1)]),
     # §12.3 F5 corpus — memory-resident descriptor records.
     # bind aux = {kind[23:16], dyn[8], elem_idx[7:0]}; kind 7 =
     # STORAGE_BUFFER, 9 = STORAGE_BUFFER_DYNAMIC.
@@ -813,6 +891,26 @@ DESC = {
                                    (0, 0, 32, 0, (7 << 16) | 1),
                                    (0, 0, 32, 0, (7 << 16) | 2),
                                    (0, 0, 32, 0, (7 << 16) | 3),
+                                   (0, 1, 32, 1, 7 << 16)]),
+    # DI-H2 descarr_vc: same ins[4]/o[] module (corpus/descarr_vc.spv is
+    # a byte copy of descarr.spv) but the array binding provisions only
+    # elements 0..1, so the memory directory's row count is 2 — the
+    # state vnfront produces for a VARIABLE_DESCRIPTOR_COUNT layout
+    # allocated with actual=2 (max=4).  ins[i/8] for i/8 in {2,3} then
+    # indexes past the ACTUAL count -> robust-zero, exercising the
+    # actual-count bound end-to-end (o[16..31] collapse to 0).
+    'descarr_vc':   dict(groups=(4, 1, 1), fmt='f', push=0, cf=False,
+                         bindings=[(0, 0, 32, 0, (7 << 16) | 0),
+                                   (0, 0, 32, 0, (7 << 16) | 1),
+                                   (0, 1, 32, 1, 7 << 16)]),
+    # DI-H2 descarr_rt: runtimeDescriptorArray form — corpus/descarr_rt.spv
+    # declares `ins[]` unsized (glslang GL_EXT_nonuniform_qualifier) so the
+    # array has NO SPIR-V-declared extent; only the directory row count=2
+    # bounds ins[i/8].  Same actual=2<access-range semantics as descarr_vc
+    # but exercises the runtime-sized-array declaration path end-to-end.
+    'descarr_rt':   dict(groups=(4, 1, 1), fmt='f', push=0, cf=False,
+                         bindings=[(0, 0, 32, 0, (7 << 16) | 0),
+                                   (0, 0, 32, 0, (7 << 16) | 1),
                                    (0, 1, 32, 1, 7 << 16)]),
     # multiset: four sets, one SSBO each; set 2 is bound dynamic with
     # a +128 B dispatch-time offset (reads the buffer's upper half);
@@ -1498,7 +1596,7 @@ def emit(name, seed, spv_words, desc, inputs, expect_fault=(0, 0),
     bindings = desc['bindings']
     hexw = _build_hexw(spv_words, desc, inputs, seed,
                        expect_fault, mutated)
-    open(base + '.hex', 'w').write('\n'.join(words_to_hex(hexw)) + '\n')
+    open(base + '.hex', 'w', newline='').write('\n'.join(words_to_hex(hexw)) + '\n')
 
     # model run (skipped for commit-fault modules); model_cache lets
     # the post-oracle re-emit reuse the result.  model_words carries a
@@ -1553,7 +1651,7 @@ def emit(name, seed, spv_words, desc, inputs, expect_fault=(0, 0),
                        for c in ocls.get(i, ['i'] * w)]
         expw += ow + ow + cc
     expw += SENT
-    open(base + '.exp', 'w').write('\n'.join(words_to_hex(expw)) + '\n')
+    open(base + '.exp', 'w', newline='').write('\n'.join(words_to_hex(expw)) + '\n')
 
     # oracle side inputs — idx/dyn describe the descriptor-array
     # element and dynamic kind; dyn_off is the pDynamicOffsets list.
@@ -1594,7 +1692,7 @@ def emit(name, seed, spv_words, desc, inputs, expect_fault=(0, 0),
             bd_j['smpmaxl'] = int(round(smp.get('maxl', 0.0) * 16))
             bd_j['smpbias'] = int(round(smp.get('bias', 0.0) * 16))
         descj['bindings'].append(bd_j)
-    open(base + '.desc.json', 'w').write(json.dumps(descj))
+    open(base + '.desc.json', 'w', newline='').write(json.dumps(descj))
     return base, (mrob, mwords, cwords, _m)
 
 
@@ -1718,6 +1816,11 @@ GFX = {
                                                 au=2, av=2))]),
     # 16 fragments: FragCoord + vcol(loc0) -> o(loc0)
     'fs_color':    dict(stage=4, count=16, vbase=0, inst=0),
+    # fs_bary: fragmentShaderBarycentric — BaryCoordKHR (persp,
+    # pv_i*rs) + BaryCoordNoPerspKHR (linear lambda_i) passthrough to
+    # loc0/loc1; the +144/+156 FS-in payload words carry per-fragment
+    # values that must survive the record round-trip bit-exactly.
+    'fs_bary':     dict(stage=4, count=16, vbase=0, inst=0),
     # fs_ubo: fragment colour = a uniform buffer read at set0/binding0
     # (the CTS descriptor_copy.graphics shape — a UBO descriptor feed).
     # kind 6 = UNIFORM buffer; init words carry vec4(1,.5,.25,1) so a
@@ -1865,9 +1968,12 @@ def f2b_w(x):
 
 
 def sg_lane_in(family, seed, bi, w):
-    """Per-lane subgroup-reduce inputs.  Output bindings stay zero."""
+    """Per-lane subgroup-reduce inputs.  Output bindings stay zero.
+    The bad arm calls gen_inputs with seed 7 — out-of-table seeds fall
+    back to seed 1's lane values (the arm faults before inputs matter)."""
     if bi != 0:
         return [0.0] * w if family == 'f32' else [0] * w
+    seed = seed if seed in (1, 2, 3) else 1
     f32 = {
         1: [1.0, 2.0, 0.5, 4.0, -1.0, 0.25, 8.0, -0.5],
         2: [2.0, 4.0, 1.0, 8.0, -2.0, 0.5, 16.0, -1.0],
@@ -1901,6 +2007,7 @@ def sg_mask_in(seed, bi, w):
     """
     if bi != 0:
         return [0.0] * w
+    seed = seed if seed in (1, 2, 3) else 1
     lane0 = {1: 100.0, 2: 200.0, 3: 50.0}[seed]
     return [lane0, 2.0, 3.0, 10.0, 10.0, 10.0, 10.0, 10.0]
 
@@ -1917,7 +2024,7 @@ def gfx_inputs(name, g, seed):
         # per-quad base so the quads differ)
         for i in range(g['count']):
             lx, ly, q = i & 1, (i >> 1) & 1, i >> 2
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -1938,7 +2045,7 @@ def gfx_inputs(name, g, seed):
             lx, ly, q = i & 1, (i >> 1) & 1, i >> 2
             du = (0.5, 0.125, 0.0, 0.0625)[q]
             dv = (0.0, 0.0, 0.5, 0.125)[q]
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -1952,7 +2059,7 @@ def gfx_inputs(name, g, seed):
         # depth map, ref sweeping 0..1 so the LESS_OR_EQUAL PCF mixes
         # pass/fail, divisor varies the projected lookup.
         for i in range(g['count']):
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -1967,7 +2074,7 @@ def gfx_inputs(name, g, seed):
         # vcol = {u_num, v_num, divisor}: divisors {0.5,1,2,4} give
         # effective uvs inside/outside [0,1] (CLAMP_TO_EDGE).
         for i in range(g['count']):
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -1980,7 +2087,7 @@ def gfx_inputs(name, g, seed):
     if name == 'fs_tex_gather':
         # vcol.xy = uv spread over the 4x4 colour map.
         for i in range(g['count']):
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -1998,7 +2105,7 @@ def gfx_inputs(name, g, seed):
             lx, ly, q = i & 1, (i >> 1) & 1, i >> 2
             du = (0.5, 0.125, 0.0, 0.0625)[q]
             dv = (0.0, 0.0, 0.5, 0.125)[q]
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -2016,7 +2123,7 @@ def gfx_inputs(name, g, seed):
             lx, ly, q = i & 1, (i >> 1) & 1, i >> 2
             du = (0.75, 0.25, 0.0, 0.125)[q]
             dv = (0.0, 0.0, 0.75, 0.25)[q]
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -2042,9 +2149,10 @@ def gfx_inputs(name, g, seed):
             rec[33] = g['inst']
             w += rec
     else:
-        # FS input (VARY_STRIDE 144 B): FragCoord @0, vcol @loc0(+16)
+        # FS input (FSIN_STRIDE 168 B): FragCoord @0, vcol @loc0(+16),
+        # barycentric payload @+144 (words 36..41; unused -> zero)
         for i in range(g['count']):
-            rec = [0] * (spirv_model.VARY_STRIDE // 4)
+            rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)          # pixel-center x
             rec[1] = f2b_w(0.5)
             rec[2] = f2b_w(0.0)
@@ -2053,6 +2161,23 @@ def gfx_inputs(name, g, seed):
             rec[5] = f2b_w(0.5)
             rec[6] = f2b_w(0.75 - 0.03125 * i)
             rec[7] = f2b_w(1.0)
+            if name == 'fs_bary':
+                # payload: persp {pv_i*rs} @w36..38, nopersp {lambda_i}
+                # @w39..41 — distinct per fragment and mutually
+                # different so a swapped/misordered delivery mismatches.
+                # Values stay in [0,1] and sum to ~1 like real weights.
+                px = 0.25 + 0.03125 * (i % 8)
+                py = 0.25 + 0.0625 * ((i // 8) % 2)
+                pz = 1.0 - px - py
+                nx = 0.4 + 0.01 * i
+                ny = 0.1 + 0.015 * i
+                nz = 1.0 - nx - ny
+                rec[36] = f2b_w(px)
+                rec[37] = f2b_w(py)
+                rec[38] = f2b_w(pz)
+                rec[39] = f2b_w(nx)
+                rec[40] = f2b_w(ny)
+                rec[41] = f2b_w(nz)
             if name in ('fs_ordered', 'fs_interlock'):
                 rec[0] = f2b_w((i & 1) + 0.5)
                 rec[1] = f2b_w(((i >> 1) & 1) + 0.5)
@@ -2101,7 +2226,7 @@ def emit_gfx(name, seed, spv_words, g, oracle=None):
     hlp = g.get('help', 0)
     hexw += [hlp & 0xFFFFFFFF, (hlp >> 32) & 0xFFFFFFFF]
     hexw += SENT
-    open(base + '.hex', 'w').write('\n'.join(words_to_hex(hexw)) + '\n')
+    open(base + '.hex', 'w', newline='').write('\n'.join(words_to_hex(hexw)) + '\n')
 
     m = spirv_model.Model(list(hexw), ordered_quads=g.get('interlock', False))
     m.run()
@@ -2125,14 +2250,14 @@ def emit_gfx(name, seed, spv_words, g, oracle=None):
     expw += ow
     expw += [CLSMAP[c] for c in oc]
     expw += SENT
-    open(base + '.exp', 'w').write('\n'.join(words_to_hex(expw)) + '\n')
+    open(base + '.exp', 'w', newline='').write('\n'.join(words_to_hex(expw)) + '\n')
 
     descj = {'stage': g['stage'], 'count': g['count'],
              'in_base': GFXIN, 'out_base': GFXOUT,
              'vbase': g['vbase'], 'inst': g['inst'],
              'in_bytes': b''.join(
                  struct.pack('<I', w) for w in in_words).hex()}
-    open(base + '.desc.json', 'w').write(json.dumps(descj))
+    open(base + '.desc.json', 'w', newline='').write(json.dumps(descj))
     return base
 
 

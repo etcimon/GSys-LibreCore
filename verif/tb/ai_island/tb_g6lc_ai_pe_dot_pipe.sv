@@ -7,9 +7,14 @@
 // combinational cell as the oracle (two's-complement wrap is associative, so
 // the oracle is exact).
 module tb_g6lc_ai_pe_dot_pipe #(
-    parameter int unsigned LANES = 4
+    parameter int unsigned LANES = 4,
+    // hyp8 adds one pipeline stage (M3 + output register) to the integer pipe
+    // for FO4/timing; its valid_o returns $clog2(Lanes)+6 edges after issue
+    // instead of the production $clog2(Lanes)+5.  LAT_BIAS=1 selects the hyp
+    // latency; 0 (default) preserves the production expectation.
+    parameter int unsigned LAT_BIAS = 0
 );
-  localparam int unsigned LAT = $clog2(LANES < 1 ? 1 : LANES) + 5;
+  localparam int unsigned LAT = $clog2(LANES < 1 ? 1 : LANES) + 5 + LAT_BIAS;
   logic clk = 0, rst_n = 0;
   logic signed [7:0] a [LANES];
   logic signed [7:0] b [LANES];

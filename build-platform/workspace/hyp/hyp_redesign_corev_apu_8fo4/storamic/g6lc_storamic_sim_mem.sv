@@ -311,4 +311,39 @@ module g6lc_storamic_sim_mem #(
       .ruser_o (         ),
       .rdata_o ( sram_rdata )
   );
+
+`ifdef VERILATOR
+  // pragma translate_off
+  // ---- DEBUG ckpt memwatch (sim-only, always-on for this debug build): dump
+  // every DRAM-seam access landing in cdata[]'s exact window [0x12c0,0x14c0)
+  // to discriminate DRAM-content vs stale-cache on checkpoint RESTORE. The
+  // save scan reads i_sram directly (invisible here); the media restore writes
+  // and all CPU accesses both arrive on mem_req_i. pat_a/pat_b high bytes make
+  // image-write vs CPU-mutation writes distinguishable.
+  logic [63:0] mw_raddr_q;
+  logic        mw_rpend_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      mw_raddr_q <= '0;
+      mw_rpend_q <= 1'b0;
+    end else if (mem_rvalid_o) begin
+      mw_rpend_q <= 1'b0;
+    end else if (accepted && !mem_we_i) begin
+      mw_raddr_q <= mem_addr_i;
+      mw_rpend_q <= 1'b1;
+    end
+  end
+  always @(posedge clk_i) begin
+    if (accepted) begin
+      if (mem_we_i && mem_addr_i >= 64'h12c0 && mem_addr_i < 64'h14c0)
+        $display("[%0t] MW_W %h <= %h be=%h", $time, mem_addr_i, mem_wdata_i, mem_be_i);
+      else if (!mem_we_i && mem_addr_i >= 64'h12c0 && mem_addr_i < 64'h14c0)
+        $display("[%0t] MW_R %h", $time, mem_addr_i);
+    end
+    if (mem_rvalid_o && mw_rpend_q &&
+        mw_raddr_q >= 64'h12c0 && mw_raddr_q < 64'h14c0)
+      $display("[%0t] MW_D %h => %h", $time, mw_raddr_q, mem_rdata_o);
+  end
+  // pragma translate_on
+`endif
 endmodule

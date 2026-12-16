@@ -61,7 +61,19 @@ LOGIC DI-L2 · Update-after-bind and partially-bound sets, descriptor lifetime
               view after bind → draw succeeds.
   COST        none (flag already in the record).
   FEEDS       ROBUSTNESS (nullDescriptor); CTS-3.
-  STATUS      not-run
+  STATUS      partially implemented — per-record validity landed: an element-resolve
+              failure in `g6lc_apu_vnfront` (`StUpdElemCk` `!upd_elok_q`) no longer
+              poisons the set; it writes the all-zero invalid record (flags bit0=0)
+              which `g6lc_apu_shwave` bounds-checks as robust-zero / dropped-store.
+              Structural faults (missing/incompatible binding row, array-element
+              overrun, spill type-mismatch, bad copy) still poison → DEVICE_LOST.
+              Model parity in `vn_golden._upd_elem` (returns 0 for element failures);
+              `ue_cneg_{descoob,updoob,badfmt,viewoob}_1` regenerated to complete
+              (fence SUCCESS). Residuals: (a) golden operand-resolver cannot yet model
+              invalid-record robust-zero reads (`buffer_descriptor`/`image_descriptor`
+              KeyError on elok=0) so flipped vectors assert completion only, no
+              readback; (b) `variableDescriptorCount` pool accounting (DI-H2);
+              (c) `_lifetime` CTS arms; (d) CTS verification deferred.
 
 LOGIC DI-L3 · Non-uniform atomics
   CLAIM       Atomics through non-uniformly indexed storage buffers/images are per-lane
@@ -93,7 +105,7 @@ EXCEPTION DI-X1 · NotSupported at 1.1
 | Heuristic | Trigger | Priority | Smallest useful action | Reject / defer when |
 |---|---|---:|---|---|
 | DI-H1 Per-record validity | BM-X3 / 1.2 ladder | high | replace set poison with record valid + "used invalid record ⇒ robust zero or device-lost per feature" | — |
-| DI-H2 Variable counts | 1.2 ladder | medium | variable descriptor count at allocation (pool accounting) | — |
+| DI-H2 Variable counts | 1.2 ladder | medium | variable descriptor count at allocation (pool accounting). **LANDED + VERIFIED 2026-12-15:** decoder `[keep.*]` prefix paths re-armed + vnfront create/alloc consume `{bindingCount,flags[]}`/`{varDSC,counts[]}` (actual→directory `count`, `sbyt`/`ndyn` shrink); shwave bound inherited via bindrow `count` ⇒ index≥actual robust-zero. e2e: `ue_sm5_varcount` (vnfront) + `descarr_vc`/`descarr_rt` runtimeDescriptorArray shwave vectors bit-exact vs model. Contract: `AGENTS-todo.md` DI-H2 entry. | — |
 
 ## Performance / area / scalability
 

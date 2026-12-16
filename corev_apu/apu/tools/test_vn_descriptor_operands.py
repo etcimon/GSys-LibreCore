@@ -68,8 +68,12 @@ class DescriptorTests(unittest.TestCase):
         return buffer_descriptor(self.e, 1, descriptor_set or self.SOURCE, 0, **kwargs)
 
     def address(self, descriptor_set=None):
+        # D-BIND: the record lives past the slice's binding directory —
+        # row['off'] already carries the directory-word prefix
         entry = self.f.entry(descriptor_set or self.SOURCE)
-        return (entry['aux'] & 0x1FFFFFF) << 2
+        layout = self.f.entry(entry['aux'] >> 32)
+        row = self.front.lay_row(layout, 0)
+        return ((entry['aux'] & 0x1FFFFFF) << 2) + row['off'] * 32
 
     def test_real_descriptor_resolves_buffer_memory_pool_layout_generations(self):
         self.sets()
@@ -129,16 +133,16 @@ class DescriptorTests(unittest.TestCase):
 
     def test_unwritten_alignment_and_non_dynamic_fail_before_leases(self):
         self.sets()
-        with self.assertRaises(KeyError):
-            self.operand()
+        # DI-L2: an unwritten element is an elok=0 record -> robust-zero
+        # operand (None), not a provenance KeyError and no lease.
+        self.assertIsNone(self.operand())
         self.write(offset=128)
         with self.assertRaises(ValueError):
             self.operand()
         self.write()
         with self.assertRaises(ValueError):
             self.operand(dynamic_offset=256)
-        with self.assertRaises(KeyError):
-            self.operand(element=1)
+        self.assertIsNone(self.operand(element=1))
         self.assertEqual(self.f.owner.work_refs, 0)
 
     def test_front_write_invalidates_and_raw_tamper_cannot_forge_provenance(self):

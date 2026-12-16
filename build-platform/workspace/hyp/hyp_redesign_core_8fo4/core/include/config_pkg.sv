@@ -735,6 +735,11 @@ package config_pkg;
     int unsigned FtqDepth;            // fetch-target queue depth (0 = off)
     bit          FdipEn;              // fetch-directed I-prefetch
     int unsigned FdipDistance;        // FTQ entries of run-ahead for FDIP
+    // L1I$-miss trained instruction prefetch into L2/L3 (arbiter read port)
+    bit          IFetchPfEn;          // enable I-side prefetch read channel
+    int unsigned IFetchPfStreams;     // prefetch stream-table entries (>= NrHarts)
+    int unsigned IFetchPfDistance;    // lines of run-ahead per confirmed stream
+    int unsigned IFetchPfMaxOut;      // max outstanding prefetch reads
     bit          LoopBufEn;           // loop buffer
     int unsigned LoopBufEntries;      // max fetch blocks in the loop body
     // U4 slice-out-of-order (mutually exclusive with U5 OoOEn)
@@ -793,6 +798,12 @@ package config_pkg;
     bit          L2PostedWriteEn;     // posted writes + bypass-read tracking at
                                       // L2/L3 (T9b); 0 folds to the blocking
                                       // AW/W/B path
+    bit          L2EarlyBEn;          // lever#1a early store-drain: a posted
+                                      // write's slave-B returns once its W burst
+                                      // is forwarded downstream (data-safe), not
+                                      // on DRAM-B; the tracker entry still lives
+                                      // to DRAM-B for R1/R2/ATOP hazard tracking.
+                                      // Needs L2PostedWriteEn; default 0.
     int unsigned L2WriteTrackDepth;   // write tracker entries (pow2 2..8, 0→4)
     int unsigned L2ReadTrackDepth;    // bypass-read tracker entries (2..8, 0→4)
     // T9h/M5 L2 stream/stride prefetcher (engine inside g6lc_l2_top; 0 folds
@@ -983,6 +994,10 @@ package config_pkg;
     int unsigned FtqDepth;
     bit          FdipEn;
     int unsigned FdipDistance;
+    bit          IFetchPfEn;
+    int unsigned IFetchPfStreams;
+    int unsigned IFetchPfDistance;
+    int unsigned IFetchPfMaxOut;
     bit          LoopBufEn;
     int unsigned LoopBufEntries;
     bit          SliceOoOEn;
@@ -1013,6 +1028,7 @@ package config_pkg;
     bit          L2WriteUpdateEn;
     bit          L2CmoEn;
     bit          L2PostedWriteEn;
+    bit          L2EarlyBEn;
     // Staged: WT-L1 eviction notify that clears hub snoop-filter presence.
     // Derived 0 by build_config until the cache_subsystem sideband lands
     // (architecture/multi-core/README.md, snoop-filter precision).
@@ -1395,6 +1411,17 @@ package config_pkg;
     assert (Cfg.LoopBufEntries == 0 ||
             (2 ** $clog2(Cfg.LoopBufEntries) == Cfg.LoopBufEntries));
     assert (Cfg.FtqDepth == 0 || (2 ** $clog2(Cfg.FtqDepth) == Cfg.FtqDepth));
+    // I-side L2/L3 prefetch legality: streams must cover the SMT fetch
+    // interleave, distance/max-out stay within the response-table and
+    // prefetch-queue budgets, and powers of two where the engine requires.
+    assert (!(Cfg.IFetchPfEn &&
+              (Cfg.IFetchPfStreams == 0 || Cfg.IFetchPfDistance == 0 ||
+               Cfg.IFetchPfMaxOut == 0 || Cfg.IFetchPfMaxOut > 16 ||
+               Cfg.MEM_TID_WIDTH < 3)));
+    assert (!(Cfg.IFetchPfEn &&
+              Cfg.IFetchPfStreams < Cfg.NrHarts));
+    assert (!(Cfg.IFetchPfEn &&
+              (2 ** $clog2(Cfg.IFetchPfStreams) != Cfg.IFetchPfStreams)));
     // U4 slice-OoO legality (mutually exclusive with U5; needs speculative SB + non-blocking D$).
     assert (!(Cfg.SliceOoOEn && Cfg.OoOEn));
     // Configurable multiply depth; every arithmetic/CLMUL/control path agrees.
@@ -1517,6 +1544,10 @@ package config_pkg;
     // T9b posted writes need the L2 engine; tracker depths are small powers
     // of two (the compare cones stay 4-entry by default, ~1 FO4 each).
     assert (!(Cfg.L2PostedWriteEn && !Cfg.L2En));
+    // Lever#1a early store-drain is a posted-write-only optimization: the
+    // tracker must exist for the entry to stay live until DRAM-B after the
+    // early slave-B has already been returned.
+    assert (!(Cfg.L2EarlyBEn && (!Cfg.L2En || !Cfg.L2PostedWriteEn)));
     // Eviction-notify presence clear needs a hub with a tagged filter
     // behind WT L1s (the only L1 that evicts clean lines silently).
     assert (!Cfg.CohEvictNotifyEn ||

@@ -2537,6 +2537,38 @@ done_processing:
     }
   }
 
+  // ---- DEBUG ckpt cdata[] DRAM dump (always-on for this debug build) ----
+  // Read the raw checkpoint-model DRAM (i_sram.m_storage via MEM) for the
+  // cdata[] window [0x12c0,0x14c0): 64 x u64. Classify each word vs the
+  // firmware's pat_a/pat_b so we can tell whether RESTORE left image-A, the
+  // mutated B, or something else in DRAM — independent of any cache state.
+  {
+    auto *cbytes = reinterpret_cast<const uint8_t *>(MEM);
+    auto rd64m = [&](size_t off) -> uint64_t {
+      uint64_t v = 0;
+      for (int i = 0; i < 8; i++) v |= (uint64_t)cbytes[off + i] << (8 * i);
+      return v;
+    };
+    auto patA = [](unsigned i) -> uint64_t {
+      return 0xA5A50000A5A50000ULL ^ ((uint64_t)i * 0x0101010101010101ULL);
+    };
+    auto patB = [](unsigned i) -> uint64_t {
+      return 0x5B5B11115B5B1111ULL ^ ((uint64_t)i * 0x1001100110011001ULL);
+    };
+    int na = 0, nb = 0, no = 0;
+    std::cerr << std::hex << "[ckpt-cdata-dump] t=" << main_time
+              << " window=0x12c0..0x14c0 (64xu64)\n" << std::dec;
+    for (unsigned i = 0; i < 64; i++) {
+      uint64_t v = rd64m(0x12c0 + (size_t)i * 8);
+      const char *cls = (v == patA(i)) ? "A" : (v == patB(i)) ? "B" : "?";
+      if (v == patA(i)) na++; else if (v == patB(i)) nb++; else no++;
+      std::cerr << "[ckpt-cdata] [" << i << "] 0x" << std::hex << v << std::dec
+                << " " << cls << "\n";
+    }
+    std::cerr << "[ckpt-cdata-dump] summary A=" << na << " B=" << nb
+              << " other=" << no << "\n";
+  }
+
   if (dtm->exit_code()) {
     fprintf(stderr, "%s *** FAILED *** (tohost = %d) after %ld cycles\n", htif_argv[1], dtm->exit_code(), main_time);
     ret = dtm->exit_code();

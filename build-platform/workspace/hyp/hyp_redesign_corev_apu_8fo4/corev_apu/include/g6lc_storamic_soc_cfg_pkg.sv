@@ -23,6 +23,9 @@ package g6lc_storamic_soc_cfg_pkg;
       1'b0;
 `endif
   localparam bit DirectBackendSelected = 1'b0
+`ifdef G6LC_HAVE_LITEDRAM
+      || 1'b1
+`endif
 `ifdef G6LC_AI_DRAM_CLASS1
       || 1'b1
 `endif

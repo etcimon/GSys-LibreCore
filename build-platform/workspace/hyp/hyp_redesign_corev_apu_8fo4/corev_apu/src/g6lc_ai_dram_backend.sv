@@ -420,6 +420,16 @@ module g6lc_ai_dram_backend
     assign slave.r_last   = 1'b0;
     assign slave.r_user   = '0;
   end else begin : gen_need_litedram
+`ifdef G6LC_STORAMIC
+    // Gated Storamic builds exclude LiteDRAM (g6lc_ai_dram_channels /
+    // g6lc_ai_litedram_wrap / litedram_core) from compilation and elaboration.
+    assign init_done_o  = 1'b0;
+    assign ch_r_beats_o = '0;
+    assign ch_w_beats_o = '0;
+    // pragma translate_off
+    initial $fatal(1, "STORAMIC_BACKEND_CONFLICT: LiteDRAM excluded under G6LC_STORAMIC");
+    // pragma translate_on
+`else
     // Class 1: N independent LiteDRAM controllers (one gen.py --sim core
     // each). Testharness CLASS1/CHANS_* elaborate this; default is class 0.
     g6lc_ai_dram_channels #(
@@ -439,6 +449,7 @@ module g6lc_ai_dram_backend
         .ch_r_beats_o ( ch_r_beats_o ),
         .ch_w_beats_o ( ch_w_beats_o )
     );
+`endif
   end
 
 endmodule

@@ -217,6 +217,9 @@ module g6lc_apu_rast
     localparam int unsigned FSB  = APU_RAST_FS_BATCH;   // 64
     localparam int unsigned ASTR = APU_SH_ATTR_STRIDE;  // 144
     localparam int unsigned VSTR = APU_SH_VARY_STRIDE;  // 144
+    // FS-in records are 168 B (144 B FragCoord+varyings + 24 B
+    // barycentric payload); every other record type keeps 144 B.
+    localparam int unsigned FSISTR = APU_SH_FSIN_STRIDE;  // 168
     // scratch carve order (pkg): vs_in, vs_out, fs_in, fs_out,
     // clip_out, clip_tmp — each base 64 B aligned.  The two 9-record
     // clip rings are the S-H ping-pong buffers; clip_out always
@@ -225,11 +228,11 @@ module g6lc_apu_rast
     localparam int unsigned OFF_VSI = 0;
     localparam int unsigned OFF_VSO = VSB * ASTR;                          // 8064
     localparam int unsigned OFF_FSI = (OFF_VSO + VSB * VSTR + 63) & ~63;   // 17152
-    localparam int unsigned OFF_FSO = OFF_FSI + FSB * VSTR;                // 26368
+    localparam int unsigned OFF_FSO = OFF_FSI + FSB * FSISTR;              // 27904
     localparam int unsigned OFF_CLP = (OFF_FSO + FSB * ASTR + 63) & ~63;
     localparam int unsigned OFF_CTP = OFF_CLP + ((9 * VSTR + 63) & ~63);
     // TP5 vertex reuse (scatter-v1).  The six rings above end at
-    // CTP_END = 39296, leaving ~25.6 KiB of carve slack to 64 KiB —
+    // CTP_END = 39840, leaving ~25 KiB of carve slack to 64 KiB —
     // OFF_VTXC parks the compacted VS-output ring (vso_c, VSB*VSTR)
     // there so it is served by the existing isrec_w window.  The
     // post-transform cache entries do NOT fit the carve; they live in
@@ -244,11 +247,11 @@ module g6lc_apu_rast
     localparam int unsigned VTX_WIN_B = VtxCacheEntries * VTXC_STR;
     // FP6 frag-pipeline overlap: bank-1 frag-in (FSI) records park in the
     // carve slack right after the vso_c ring (OFF_VTXC + VSB*VSTR ends at
-    // 48368).  FSI bank-1 = FSB*VSTR = 9216 B -> OFF_FSI1+FSB*VSTR = 57600,
+    // 48912).  FSI bank-1 = FSB*FSISTR = 10752 B -> OFF_FSI1+10752 = 59712,
     // still < 64 KiB, so NO record-SRAM growth is needed (unlike a full
     // FSI+FSO pair).  FSO stays single: its writer (shader) and reader
     // (ROP) are ordered by the deferred drain before each wave launch.
-    localparam int unsigned OFF_FSI1 = (OFF_VTXC + VSB * VSTR + 63) & ~63; // 48384
+    localparam int unsigned OFF_FSI1 = (OFF_VTXC + VSB * VSTR + 63) & ~63; // 48960
 
     typedef enum logic [7:0] {
       S_IDLE,
@@ -329,7 +332,18 @@ module g6lc_apu_rast
       S_VT_MISS,     // miss: record out_slot, enter packed-miss gather
       S_VT_SC,       // post-VS scatter: vso_c[m] -> vso[out_slot[m]]
       S_VT_F0,       // fill miss setup: cache tag write + first rec read
-      S_VT_FL        // post-VS cache fill: vso_c[m] -> cache entry record
+      S_VT_FL,       // post-VS cache fill: vso_c[m] -> cache entry record
+      // fragmentShaderBarycentric: per-fragment barycentric payload
+      // writes at FS-in record +144.  Appended so all earlier state
+      // numbers hold.  S_F_W1 exits here only when |dr_q.fs_bary_mask;
+      // rs_q is final (the deferred rdiv capture has drained) and the
+      // ik-chain's lam_q/pv_q still hold this fragment's weights.
+      S_F_WB0,       // issue MUL(pv0*rs) fp + MUL(pv1*rs) fp2 in parallel
+      S_F_WB1,       // capture pv0*rs/pv1*rs -> conv_q[0..1]; issue MUL(pv2*rs)
+      S_F_WB2,       // capture pv2*rs -> conv_q[2]
+      S_F_WB3,       // t_wq @+144 {persp.y, persp.x}
+      S_F_WB4,       // t_wq @+152 {nopersp.x, persp.z}
+      S_F_WB5        // t_wq @+160 {nopersp.z, nopersp.y} -> S_F_LSET
     } st_e;
     st_e st_q;
 
@@ -1063,6 +1077,11 @@ module g6lc_apu_rast
     endfunction
     function automatic logic [63:0] f_mul144(input logic [15:0] e);
       return {41'h0, e, 7'h0} + {44'h0, e, 4'h0};
+    endfunction
+    // FS-in stride 168 = 128+32+8 (record 144 B + 24 B barycentric
+    // payload at +144): exact shift-add, still 0 Mul!
+    function automatic logic [63:0] f_mul168(input logic [15:0] e);
+      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {45'h0, e, 3'h0};
     endfunction
     wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul152(f_vt_ent(vt_cur_ib));
     wire [63:0]  vt_rec_addr_w  = vt_tag_addr_w + 64'd8;   // record word0
@@ -1923,6 +1942,8 @@ module g6lc_apu_rast
                       S_F_Z1, S_F_Z2, S_F_Z3,
                       S_F_PXI, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2,
                       S_F_W0, S_F_W1, S_F_LSET,
+                      S_F_WB0, S_F_WB1, S_F_WB2, S_F_WB3, S_F_WB4,
+                      S_F_WB5,
                       S_F_V0, S_F_V1, S_F_V2, S_F_VS, S_F_VN,
                       S_F_VW0, S_F_VW1, S_F_LNEXT}) return CL_INTERP;
         if (s inside {S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_WR,
@@ -4091,7 +4112,7 @@ module g6lc_apu_rast
           // write fs_in slot0 {px+.5, py+.5, z, inverse clip W}
           S_F_W0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}),
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}),
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_W1;
             end
@@ -4100,9 +4121,69 @@ module g6lc_apu_rast
             // FP6: rdiv_q still armed means the deferred 1/wsum capture
             // has not landed. Drain it before advancing to the varyings.
             if (wq_ok && !rdiv_q) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) + 64'd8,
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd8,
                    {frag_invw_q, fz_q}, 8'hFF);
               lc_q <= '0;
+              // fragmentShaderBarycentric: when the FS declares either
+              // BaryCoord*KHR builtin, detour through the BP states to
+              // emit the 24 B payload at record +144 before the
+              // per-location varying writes.  rs_q is final here (the
+              // rdiv drain above just proved it) and lam_q/pv_q still
+              // hold this fragment's ik-chain weights.
+              st_q <= |dr_q.fs_bary_mask ? S_F_WB0 : S_F_LSET;
+            end
+          end
+          // -- fragmentShaderBarycentric payload -------------------------
+          // FS-in record +144..167: {BaryCoordKHR.xyz = pv_i*rs_q
+          // (perspective-corrected), BaryCoordNoPerspKHR.xyz = lam_q
+          // (screen-space linear λ_i, already normalized by 1/area)}.
+          // Three 8 B t_wq writes cover all six words; the nopersp half
+          // needs no fp work — lam_q[i] are already final f32 values.
+          // fp discipline mirrors S_F_LE0/S_F_V0: operands sit in the
+          // fp_*_q flops, the NumPipeRegs(0) FMA returns fma_res
+          // combinationally the same cycle in_valid is high, and the
+          // next state captures it.
+          S_F_WB0: begin
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+            fp_a_q <= pv_q[0]; fp_b_q <= rs_q; fp_c_q <= '0;
+            fp_iss_q <= 1'b1;
+            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+            fp2_a_q <= pv_q[1]; fp2_b_q <= rs_q; fp2_c_q <= '0;
+            fp2_iss_q <= 1'b1;
+            st_q <= S_F_WB1;
+          end
+          S_F_WB1: begin
+            conv_q[0] <= fma_res;              // persp.x = pv0*rs
+            conv_q[1] <= fma2_res;             // persp.y = pv1*rs
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+            fp_a_q <= pv_q[2]; fp_b_q <= rs_q; fp_c_q <= '0;
+            fp_iss_q <= 1'b1;
+            fp2_iss_q <= 1'b0;
+            st_q <= S_F_WB2;
+          end
+          S_F_WB2: begin
+            conv_q[2] <= fma_res;              // persp.z = pv2*rs
+            fp_iss_q <= 1'b0;
+            st_q <= S_F_WB3;
+          end
+          S_F_WB3: begin
+            if (wq_ok) begin
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd144,
+                   {conv_q[1], conv_q[0]}, 8'hFF);   // {persp.y, persp.x}
+              st_q <= S_F_WB4;
+            end
+          end
+          S_F_WB4: begin
+            if (wq_ok) begin
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd152,
+                   {lam_q[0], conv_q[2]}, 8'hFF);    // {nopersp.x, persp.z}
+              st_q <= S_F_WB5;
+            end
+          end
+          S_F_WB5: begin
+            if (wq_ok) begin
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd160,
+                   {lam_q[2], lam_q[1]}, 8'hFF);     // {nopersp.z, nopersp.y}
               st_q <= S_F_LSET;
             end
           end
@@ -4232,7 +4313,7 @@ module g6lc_apu_rast
           end
           S_F_VW0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) +
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0},
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_VW1;
@@ -4240,7 +4321,7 @@ module g6lc_apu_rast
           end
           S_F_VW1: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul144({10'h0, f_q}) +
+              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
               // land the cursor on the next ACTIVE location (nva_w) or 8
@@ -5253,13 +5334,14 @@ module g6lc_apu_rast
     logic wq_push;
     assign wq_push = wq_ok && (st_q inside {
         S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
-        S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR});
+        S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
+        S_F_WB3, S_F_WB4, S_F_WB5});
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         wq_push |-> wq_ok);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q inside {S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
                       S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
-                      S_ROP_WR} && !wq_ok)
+                      S_ROP_WR, S_F_WB3, S_F_WB4, S_F_WB5} && !wq_ok)
         |=> (st_q == $past(st_q)));
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the
     //    merged interpolation chains S_F_LE0 / S_F_V0 (RP2); in_valid
@@ -5267,7 +5349,8 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (fma_iv || fma2_iv || dq_iv || cv_iv) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
-         st_q == S_ROP_DI));
+         st_q == S_ROP_DI ||
+         st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     //  - out_valid pulses are consumed in S_FPW, or land inside the
     //    merged chains whose steps read fma_res/cv_res directly and
     //    handshake dq_ov (divider result pending).  FP6: a deferred
@@ -5278,7 +5361,8 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (fma_ov || fma2_ov || cv_ov) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
-         st_q == S_ROP_DI));
+         st_q == S_ROP_DI ||
+         st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         dq_ov |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 || rdiv_q));

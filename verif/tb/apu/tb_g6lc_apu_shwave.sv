@@ -36,7 +36,7 @@
 // desc sideband {set_base, boff rows, dyn_off} — matches
 // g6lc_apu_shwave's LSU resolver.  Records park at RECBASE upward
 // per set (512 B window each), above every buffer the vectors use.
-localparam int unsigned RECBASE = 32'hF0000;   // 960 KiB, 1 KiB/set
+localparam int unsigned RECBASE = 32'hF0000;   // 960 KiB, 2 KiB/set
 
 module tb_g6lc_apu_shwave
   #(parameter int unsigned RowCacheEntries = 1024);
@@ -49,6 +49,7 @@ module tb_g6lc_apu_shwave
   localparam int unsigned MEMW = 131072;   // 64-bit mem words (1 MiB)
   string  shv;
   string  only;
+  string  pdscnm;   // +pdscnm=name: arm the §23 push-descriptor probe
   // +only=a,b,c: run just the named cases (comma list; empty = all) —
   // a pair list reproduces order-dependent state between two cases
   function automatic bit only_skip(input string nm);
@@ -130,6 +131,11 @@ module tb_g6lc_apu_shwave
   apu_sh_desc_t desc;
   logic [6:0]   push_n;
   logic [2047:0] push;
+  // §23 D-PUSH consumer probe: a synthetic push beat driven on
+  // pdsc_wr_i for the +pdscnm= vector, plus clr to drop the CB-local
+  // store afterwards so later corpus cases stay clean.
+  apu_sh_pdsc_wr_t pdsc_wr;
+  logic            pdsc_clr = 1'b0;
   logic         busy, done; apu_sh_done_t done_pl;
   logic         mem_re, mem_we;
   logic [63:0]  mem_addr, mem_wdata;
@@ -148,6 +154,7 @@ module tb_g6lc_apu_shwave
     .work_i(work), .work_ready_o(work_ready),
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
+    .pdsc_wr_i(pdsc_wr), .pdsc_clr_i(pdsc_clr),
     .push_n_i(push_n), .push_i(push),
     .busy_o(busy), .mem_drain_o(), .done_o(done), .done_pl_o(done_pl),
     .mem_re_o(mem_re), .mem_we_o(mem_we), .mem_addr_o(mem_addr),
@@ -196,6 +203,42 @@ module tb_g6lc_apu_shwave
     end
   end
 
+  // §23 D-PUSH consumer probe.  Armed for the +pdscnm= vector: records
+  // whether the CB-local push store matched a descriptor fetch
+  // (pdsc_hit_w -> pdsc_rec_w pack) and whether the resolved operand
+  // base landed on the pushed extent.  pdsc_arm brackets one dispatch.
+  // pdsc_arm is task-driven (set/cleared around the armed dispatch);
+  // the probe flops below only read it and self-clear on its rise.
+  logic        pdsc_arm = 1'b0;
+  logic        pdsc_arm_q = 1'b0;
+  logic        pdsc_hit_seen = 1'b0;
+  logic        pdsc_bind_ok = 1'b0;
+  logic [255:0] pdsc_rec_seen = '0;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      pdsc_arm_q <= 1'b0; pdsc_hit_seen <= 1'b0;
+      pdsc_bind_ok <= 1'b0; pdsc_rec_seen <= '0;
+    end else begin
+      pdsc_arm_q <= pdsc_arm;
+      if (pdsc_arm && !pdsc_arm_q) begin
+        pdsc_hit_seen <= 1'b0; pdsc_bind_ok <= 1'b0;
+        pdsc_rec_seen <= '0;
+      end else if (pdsc_arm) begin
+        if (dut.gen_on.i_wave.gen_on.pdsc_hit_w) begin
+          pdsc_hit_seen <= 1'b1;
+          pdsc_rec_seen  <= dut.gen_on.i_wave.gen_on.pdsc_rec_w;
+        end
+        // ls_bind_q resolves a few cycles after the W_DS0 consult; the
+        // pushed extent base is unique to this arm.  Two beats share the
+        // {set,binding,el} key — last-match must resolve the LATER
+        // append (0xB000, idx1), proving both store order and the
+        // high->low winning scan.
+        if (dut.gen_on.i_wave.gen_on.ls_bind_q == 64'h0000_B000)
+          pdsc_bind_ok <= 1'b1;
+      end
+    end
+  end
+
   // Enable=0 fixture — every externally visible output is wired and
   // monitored continuously below.
   logic        off_cbusy, off_cdone; apu_sh_cpl_t off_cpl;
@@ -215,6 +258,7 @@ module tb_g6lc_apu_shwave
     .work_i(work), .work_ready_o(off_ready),
     .work_ctype_i(work_ctype), .work_imm_i(work_imm),
     .disp_slot_i(disp_slot), .desc_i(desc),
+    .pdsc_wr_i('{default:'0}), .pdsc_clr_i(1'b0),
     .push_n_i(push_n), .push_i(push),
     .busy_o(off_busy), .mem_drain_o(), .done_o(off_done), .done_pl_o(off_pl),
     .mem_re_o(off_re), .mem_we_o(off_we), .mem_addr_o(off_addr),
@@ -901,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 132;
+  localparam int UoNames = 147;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1006,7 +1050,9 @@ module tb_g6lc_apu_shwave
       int row_cnt [4][16];
       int row_off [4][16];
       int row_dynb [4][16];
+      logic [7:0] row_bd [4][16];
       bit row_dyn [4][16];
+      int dirw [4];                   // D-BIND directory words/set
       int q;
       q = base;
       for (int b = 0; b < nb; b++) begin
@@ -1015,10 +1061,11 @@ module tb_g6lc_apu_shwave
       end
       for (int i = 0; i < 4; i++) begin
         ecnt[i] = 0; dord[i] = 0; nrow[i] = 0;
-        desc.set_base[i] = RECBASE + 32'(i) * 32'd1024;
+        desc.set_base[i] = RECBASE + 32'(i) * 32'd2048;
         for (int r = 0; r < 16; r++) begin
           row_cnt[i][r] = 0; row_off[i][r] = 0;
           row_dynb[i][r] = 0; row_dyn[i][r] = 0;
+          row_bd[i][r] = 8'h0;
         end
       end
       // pass 1: assign each bind entry a row within its set
@@ -1036,6 +1083,7 @@ module tb_g6lc_apu_shwave
           row_off[st][nrow[st]] = ecnt[st];
           row_dyn[st][nrow[st]] = wbuf[boff_w[b] + 4][8];
           row_dynb[st][nrow[st]] = dord[st];
+          row_bd[st][nrow[st]] = bd;
           nrow[st]++;
         end
         if (row_of[b] >= 0) begin
@@ -1050,7 +1098,22 @@ module tb_g6lc_apu_shwave
                        ? row_dynb[st][r] + i2 + 1 : dord[st];
         end
       end
-      // pass 2: rows into desc.boff + records into aperture mem
+      // pass 1.5: D-BIND — each set's slice opens with ceil(nrow/4)
+      // 32-byte words of packed bindrows; records shift by that prefix
+      for (int i = 0; i < 4; i++) begin
+        dirw[i] = (nrow[i] + 3) >> 2;
+        desc.dir_cnt[i] = 16'(nrow[i]);
+      end
+      // pass 2: directory rows into aperture mem + records into
+      // aperture mem.  Directory row j sits at set_base + j*8; its
+      // off32 field carries the absolute record offset (directory
+      // prefix included), matching vnfront's StDi* emit.
+      for (int i = 0; i < 4; i++)
+        for (int r = 0; r < nrow[i]; r++)
+          mem[(64'(desc.set_base[i]) + 64'(r) * 8) >> 3] =
+              {7'h0, 16'(row_bd[i][r]), 16'(row_cnt[i][r]),
+               20'(dirw[i] + row_off[i][r]), row_dyn[i][r],
+               4'(row_dynb[i][r])};
       for (int b = 0; b < nb; b++) begin
         logic [7:0] st, bd, kind;
         logic [31:0] sz;
@@ -1072,11 +1135,7 @@ module tb_g6lc_apu_shwave
         if (row_of[b] >= 0) begin
           r  = row_of[b];
           ra = 64'(desc.set_base[st[1:0]]) +
-               64'(row_off[st][r] + i2) * 32;
-          desc.boff[st[1:0]][r[3:0]] =
-              '{binding: bd, count: 16'(row_cnt[st][r]),
-                off32: 20'(row_off[st][r]), dyn: row_dyn[st][r],
-                dynbase: 4'(row_dynb[st][r])};
+               64'(dirw[st[1:0]] + row_off[st][r] + i2) * 32;
           // §12.3 3d-d record: beat 0 {size,memh{gen,slot}}; beat 1
           // {kind,flags=1}; +28 = resource offset (the .hex binding's
           // absolute base — the stub memory has base 0, so the
@@ -1204,6 +1263,43 @@ module tb_g6lc_apu_shwave
           cmp("interlock.no_later_store", |mem[(wbuf[boff_w[0]+3] >> 3) + j], 0);
       end
     end
+    // §23 D-PUSH consumer probe (+pdscnm=<name>): stream TWO synthetic
+    // push beats for binding index 0 — same {set,binding,el} key, later
+    // append wins per Vulkan "later writes win" — redirecting the
+    // operand base to scratch extents holding a copy of the bound
+    // input bytes, so the .exp compare still validates execution while
+    // the probe proves the push overlay fed W_DSA and that the LAST
+    // match (0xB000, idx1) shadowed the earlier (0xA000, idx0).  The
+    // store is CB-local; clr drops it after this vector.
+    if (nm == pdscnm) begin
+      automatic int pdsc_src = int'(wbuf[boff_w[0] + 3]) >> 3;
+      automatic int pdsc_nw  = int'(wbuf[boff_w[0] + 2]) / 8;
+      for (int i = 0; i < pdsc_nw; i++) begin
+        mem[32'h1400 + i] = mem[pdsc_src + i];    // bound -> 0xA000
+        mem[32'h1600 + i] = mem[pdsc_src + i];    // bound -> 0xB000
+      end
+      // idx0 -> 0xA000 (shadowed), idx1 -> 0xB000 (must win); each beat
+      // is held across exactly one posedge, set/clear on negedge.
+      @(negedge clk);
+      pdsc_wr = '{we: 1'b1, idx: 5'd0,
+                  dstset: wbuf[boff_w[0] + 0][2:0],
+                  binding: {8'h0, wbuf[boff_w[0] + 1][7:0]},
+                  el: 16'd0, ty: 8'd6,
+                  mh: 32'h0001_0001, eb: 32'h0000_A000,
+                  es: wbuf[boff_w[0] + 2],
+                  mid: {128'h0, {23'h0, 1'b1, 8'd6}}, ok: 1'b1};
+      @(negedge clk);
+      pdsc_wr = '{we: 1'b1, idx: 5'd1,
+                  dstset: wbuf[boff_w[0] + 0][2:0],
+                  binding: {8'h0, wbuf[boff_w[0] + 1][7:0]},
+                  el: 16'd0, ty: 8'd6,
+                  mh: 32'h0001_0001, eb: 32'h0000_B000,
+                  es: wbuf[boff_w[0] + 2],
+                  mid: {128'h0, {23'h0, 1'b1, 8'd6}}, ok: 1'b1};
+      @(negedge clk);
+      pdsc_wr = '{default: '0};
+      pdsc_arm = 1'b1;
+    end
     if (nm == "fs_ordered") begin
       delay_tail = 1;
       tail_addr = 64'(gout) + (gcount - 1)*APU_SH_ATTR_STRIDE + 128;
@@ -1223,13 +1319,40 @@ module tb_g6lc_apu_shwave
         cmp("interlock.visible", mem[(wbuf[boff_w[0]+3] >> 3) + p/2][32*(p%2) +: 32],
             expected);
       end
-      do_gfx(APU_SH_WORK_FS, gcount - cut, gin + cut*APU_SH_VARY_STRIDE,
+      // FS input records are 168 B (barycentric payload); output
+      // records stay 144 B
+      do_gfx(APU_SH_WORK_FS, gcount - cut, gin + cut*APU_SH_FSIN_STRIDE,
              gout + cut*APU_SH_ATTR_STRIDE, gvb, ginst, 0, ghlp >> cut, 0, dpl);
     end else if (gfx)
       do_gfx(gstage == 0 ? APU_SH_WORK_VS : APU_SH_WORK_FS,
              gcount, gin, gout, gvb, ginst, 0, ghlp, flags[5], dpl);
     else
       do_dispatch(gx, gy, gz, 0, dpl, dbx, dby, dbz);
+    if (nm == pdscnm) begin
+      // §23 D-PUSH probe verdicts: the store matched a {set,binding,el}
+      // fetch, packed the synthesized record, and W_DSA resolved the
+      // pushed base.  Then drop the CB-local store for later cases.
+      checks += 3;
+      if (!pdsc_hit_seen) begin
+        fails++; $display("FAIL %s pdsc: no push-descriptor match", nm);
+      end
+      if (!pdsc_bind_ok) begin
+        fails++; $display("FAIL %s pdsc: operand base not pushed", nm);
+      end
+      // synthesized record must carry the WINNING push {mh,eb=0xB000,
+      // es,ok,ty} — the later append shadowing idx0's 0xA000.
+      if (pdsc_rec_seen[31:0]  != 32'h0001_0001 ||
+          pdsc_rec_seen[255:224] != 32'h0000_B000 ||
+          pdsc_rec_seen[72]      != 1'b1 ||
+          pdsc_rec_seen[71:64]   != 8'd6 ||
+          pdsc_rec_seen[63:32]   != wbuf[boff_w[0] + 2]) begin
+        fails++; $display("FAIL %s pdsc: record pack mismatch %h",
+                          nm, pdsc_rec_seen);
+      end
+      pdsc_arm = 1'b0;
+      @(negedge clk); pdsc_clr = 1'b1;
+      @(negedge clk); pdsc_clr = 1'b0;
+    end
     if (delay_tail) begin
       cmp("ordered.tail_ack", {tail_seen, tail_wait}, 6'b100000);
       delay_tail = 0;
@@ -1503,9 +1626,13 @@ module tb_g6lc_apu_shwave
   endtask
 
   // G1a graphics wave work — no mut/bad/opt arms (single vector each)
-  string gfx_names [22] = '{"vs_passthru",
+  string gfx_names [23] = '{"vs_passthru",
                           // G3a-ii: vertex-stage ExplicitLod sample
                           "vs_texlod", "fs_color",
+                          // fragmentShaderBarycentric: BaryCoordKHR +
+                          // BaryCoordNoPerspKHR passthrough — proves the
+                          // +144/+156 FS-in payload delivery bit-exact
+                          "fs_bary",
                           // descriptor_copy.graphics shape: FS reads a
                           // UBO descriptor (kind6) bound at set0/binding0
                           "fs_ubo",
@@ -1551,7 +1678,7 @@ module tb_g6lc_apu_shwave
       "earlyret", "phiflow", "barrier_prefix", "barrier_reduce",
       "matvec", "matmat", "precise_dot",
       // §12.3 F5 memory-resident descriptor corpus
-      "descarr", "multiset", "arroob",
+      "descarr", "descarr_vc", "descarr_rt", "multiset", "arroob",
       // read_unbound_ssbo guest variant (StorageBuffer class)
       "cts_arrlensb",
       // webgl_spirv_loop probe: Function-var zero initializer
@@ -1671,6 +1798,10 @@ module tb_g6lc_apu_shwave
       // shaderExpectAssume: OpExpectKHR result + OpAssumeTrueKHR no-op,
       // hand-assembled .spvasm — out[0] is the expect result
       "expect_assume",
+      // SPV_KHR_integer_dot_product: six scalar-packed dot ops
+      // (SDot/UDot/SUDot + AccSat), hand-assembled .spvasm —
+      // glslang has no GL_EXT_integer_dot_product
+      "intdot",
       // subgroup Reduce: f32/f16 add,mul,min,max and sign-extended i8/i16
       "sg_f32_add", "sg_f32_mul", "sg_f32_min", "sg_f32_max",
       "sg_f16_add", "sg_f16_mul", "sg_f16_min", "sg_f16_max",
@@ -1679,6 +1810,12 @@ module tb_g6lc_apu_shwave
       // reduce set that stays canonical — shaderSubgroupExtendedTypes
       "sg_i8_add_n", "sg_i8_smin_n", "sg_i8_smax_n",
       "sg_i16_add_n", "sg_i16_smin_n", "sg_i16_smax_n",
+      // extended narrow reduce set (sg_reduce_spv.py): unsigned min/max,
+      // logic and multiply — exercises U/SConvert canonicalisation
+      "sg_i8_imul_n", "sg_i8_umin_n", "sg_i8_umax_n",
+      "sg_i8_band_n", "sg_i8_bor_n", "sg_i8_bxor_n",
+      "sg_i16_imul_n", "sg_i16_umin_n", "sg_i16_umax_n",
+      "sg_i16_band_n", "sg_i16_bor_n", "sg_i16_bxor_n",
       // narrow permute forms (build_perm_narrow): OpTypeInt 8/16
       // Broadcast/BroadcastFirst operands — extended-types permute path
       "sg_i8_bfirst_n", "sg_i8_bcast_n",
@@ -1698,6 +1835,7 @@ module tb_g6lc_apu_shwave
     dbg_sc = $test$plusargs("dbg_sc");
     dbg_wd = $test$plusargs("dbg_wd");
     if (!$value$plusargs("only=%s", only)) only = "";
+    if (!$value$plusargs("pdscnm=%s", pdscnm)) pdscnm = "";
     // Corpus loop bounds are read at run time on purpose.  With constant
     // bounds Verilator unrolls every corpus loop and inlines run_vec once
     // per iteration (535 copies): one 196 MB / 1.96 M-line coroutine that
@@ -1713,6 +1851,7 @@ module tb_g6lc_apu_shwave
       n_seeds = 3;
     wr_en = 0; commit = 0; retire = 0; work = 0; work_ctype = 0;
     work_imm = '0; disp_slot = 0; desc = '{default: '0}; push_n = 0; push = '0;
+    pdsc_wr = '{default: '0}; pdsc_clr = 1'b0;
     for (int i = 0; i < MEMW; i++) mem[i] = '0;
     repeat (8) @(negedge clk); rst_n = 1;
     repeat (4) @(negedge clk);
@@ -1754,7 +1893,7 @@ module tb_g6lc_apu_shwave
           names[i] == "cl_mix" || names[i] == "agg_arr" ||
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
-          names[i] == "expect_assume" ||
+          names[i] == "expect_assume" || names[i] == "intdot" ||
           // pushwide mut arm ENABLED for the constant-access-chain-index
           // probe: pushwide_mut_0.hex/.exp generated; verifies whether
           // shwave resolves a bare OpConstant index operand (elem -> 0).
@@ -1780,6 +1919,12 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_imul_n" || names[i] == "sg_i8_umin_n" ||
+          names[i] == "sg_i8_umax_n" || names[i] == "sg_i8_band_n" ||
+          names[i] == "sg_i8_bor_n" || names[i] == "sg_i8_bxor_n" ||
+          names[i] == "sg_i16_imul_n" || names[i] == "sg_i16_umin_n" ||
+          names[i] == "sg_i16_umax_n" || names[i] == "sg_i16_band_n" ||
+          names[i] == "sg_i16_bor_n" || names[i] == "sg_i16_bxor_n" ||
           names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
           names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_i8_rot_n" || names[i] == "sg_i16_rot_n" ||
@@ -1787,7 +1932,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_shup_n" || names[i] == "sg_i8_shdown_n" ||
           names[i] == "sg_i16_shuf_n" || names[i] == "sg_i16_shufxor_n" ||
           names[i] == "sg_i16_shup_n" || names[i] == "sg_i16_shdown_n" ||
-          names[i] == "sg_f32_add_mask")
+          names[i] == "sg_f32_add_mask" ||
+          names[i] == "descarr_vc" || names[i] == "descarr_rt")
         continue;
       cases++;
       run_vec(names[i], {names[i], "_mut_0"});
@@ -1807,6 +1953,12 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_imul_n" || names[i] == "sg_i8_umin_n" ||
+          names[i] == "sg_i8_umax_n" || names[i] == "sg_i8_band_n" ||
+          names[i] == "sg_i8_bor_n" || names[i] == "sg_i8_bxor_n" ||
+          names[i] == "sg_i16_imul_n" || names[i] == "sg_i16_umin_n" ||
+          names[i] == "sg_i16_umax_n" || names[i] == "sg_i16_band_n" ||
+          names[i] == "sg_i16_bor_n" || names[i] == "sg_i16_bxor_n" ||
           names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
           names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_i8_rot_n" || names[i] == "sg_i16_rot_n" ||
@@ -1814,7 +1966,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_shup_n" || names[i] == "sg_i8_shdown_n" ||
           names[i] == "sg_i16_shuf_n" || names[i] == "sg_i16_shufxor_n" ||
           names[i] == "sg_i16_shup_n" || names[i] == "sg_i16_shdown_n" ||
-          names[i] == "sg_f32_add_mask") continue;
+          names[i] == "sg_f32_add_mask" || names[i] == "descarr_vc" ||
+          names[i] == "descarr_rt") continue;
       cases++;
       run_vec(names[i], {names[i], "_bad_0"});
     end
@@ -1866,6 +2019,12 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_smax_n" ||
           names[i] == "sg_i16_add_n" || names[i] == "sg_i16_smin_n" ||
           names[i] == "sg_i16_smax_n" ||
+          names[i] == "sg_i8_imul_n" || names[i] == "sg_i8_umin_n" ||
+          names[i] == "sg_i8_umax_n" || names[i] == "sg_i8_band_n" ||
+          names[i] == "sg_i8_bor_n" || names[i] == "sg_i8_bxor_n" ||
+          names[i] == "sg_i16_imul_n" || names[i] == "sg_i16_umin_n" ||
+          names[i] == "sg_i16_umax_n" || names[i] == "sg_i16_band_n" ||
+          names[i] == "sg_i16_bor_n" || names[i] == "sg_i16_bxor_n" ||
           names[i] == "sg_i8_bfirst_n" || names[i] == "sg_i8_bcast_n" ||
           names[i] == "sg_i16_bfirst_n" || names[i] == "sg_i16_bcast_n" ||
           names[i] == "sg_i8_rot_n" || names[i] == "sg_i16_rot_n" ||
@@ -1873,7 +2032,8 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i8_shup_n" || names[i] == "sg_i8_shdown_n" ||
           names[i] == "sg_i16_shuf_n" || names[i] == "sg_i16_shufxor_n" ||
           names[i] == "sg_i16_shup_n" || names[i] == "sg_i16_shdown_n" ||
-          names[i] == "sg_f32_add_mask")
+          names[i] == "sg_f32_add_mask" ||
+          names[i] == "descarr_vc" || names[i] == "descarr_rt")
         continue;
       for (int s = 1; s <= n_seeds; s++) begin
         if (only_skip(names[i])) continue;

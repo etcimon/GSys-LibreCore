@@ -311,6 +311,7 @@ ${HYP_CORE_DIR}/core/include/dummy_l15_pkg.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/g6lc_inval_retain.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/g6lc_hpdcache_subsystem.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/g6lc_hpdcache_subsystem_axi_arbiter.sv
+${HYP_CORE_DIR}/core/cache_subsystem/g6lc_ifetch_pf.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/g6lc_hpdcache_if_adapter.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/g6lc_hpdcache_wrapper.sv
 ${HYP_CORE_DIR}/core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_1rw.sv

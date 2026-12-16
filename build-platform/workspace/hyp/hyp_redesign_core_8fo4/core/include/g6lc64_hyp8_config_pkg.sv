@@ -315,6 +315,10 @@ package g6lc_config_pkg;
       FtqDepth: unsigned'(8),
       FdipEn: bit'(1),
       FdipDistance: unsigned'(2),
+      IFetchPfEn: bit'(0),
+      IFetchPfStreams: unsigned'(0),
+      IFetchPfDistance: unsigned'(0),
+      IFetchPfMaxOut: unsigned'(0),
       LoopBufEn: bit'(1),
       LoopBufEntries: unsigned'(8),
       SliceOoOEn: bit'(0),
@@ -370,6 +374,7 @@ package g6lc_config_pkg;
       L2CmoEn: bit'(0),
       L2PostedWriteEn: bit'(0),
 `endif
+      L2EarlyBEn: bit'(0),  // lever#1a early store-drain; needs L2PostedWriteEn; default 0 (matches g6lc64_hyp8_mc)
       L2WriteTrackDepth: unsigned'(4),
       L2ReadTrackDepth: unsigned'(4),
       L2PrefetchEn: bit'(0),

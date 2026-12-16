@@ -138,13 +138,17 @@ class ImageOperandTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.operand()
 
-    def test_image_reuse_under_old_view_poisons_update(self):
+    def test_image_reuse_under_old_view_leaves_invalid_record(self):
+        # DI-L2 per-record validity: the stale view->image resolve fails
+        # (elok=0) so the element's record is the all-zero invalid record.
+        # The operand resolver models it as a robust-zero operand (None) —
+        # the set itself is NOT poisoned: an unused/invalid element must
+        # not DEVICE_LOST the whole set (update-after-bind / partially-bound).
         self.f.command('vkDestroyImage', device=self.w.DEVICE, image=self.IMAGE)
         self.image()
         self.write()
-        with self.assertRaises(KeyError):
-            self.operand()
-        self.assertTrue(self.f.entry(self.d.SOURCE)['aux'] & (1 << 31))
+        self.assertIsNone(self.operand())
+        self.assertFalse(self.f.entry(self.d.SOURCE)['aux'] & (1 << 31))
 
     def test_sampler_generation_reuse_is_rejected(self):
         self.sets(1)

@@ -28,6 +28,7 @@ if awk -v v="$vver" 'BEGIN{split(v,a,"."); exit !(a[1]>5||(a[1]==5&&a[2]>=16))}'
   VLTS+=("$ROOT/verif/tb/apu/apu_vn.vlt")
 fi
 if ! "$VERILATOR" --binary --timing --assert -Wall \
+  -j "${APU_BUILD_JOBS:-$(nproc)}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-BLKSEQ \
   -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
   "${VLTS[@]}" \

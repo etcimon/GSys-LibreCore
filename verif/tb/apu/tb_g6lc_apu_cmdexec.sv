@@ -77,6 +77,8 @@ module tb_g6lc_apu_cmdexec;
   int    m_fill_fault_at = -1;  // fault the Nth FILL attempt
   logic [2:0]         dslot, odslot;
   apu_sh_desc_t       ddesc, oddesc;
+  apu_sh_pdsc_wr_t    pds_wr;
+  logic               pds_clr;
   logic [6:0]         dpushn, odpushn;
   logic [2047:0]      dpush, odpush;
   // §12.3 3d-d: relocation hold — cmdexec must stop dequeuing new
@@ -115,6 +117,7 @@ module tb_g6lc_apu_cmdexec;
     .work_valid_o(w_v), .work_ready_i(w_r), .work_o(w_o),
     .work_done_i(w_done), .work_done_pl_i(w_done_pl),
     .disp_slot_o(dslot), .desc_o(ddesc),
+    .pdsc_wr_o(pds_wr), .pdsc_clr_o(pds_clr),
     .push_n_o(dpushn), .push_o(dpush),
     .done_seq_o(done_seq),
     .fence_signaled_o(fsig), .fence_lost_o(flost),
@@ -151,6 +154,7 @@ module tb_g6lc_apu_cmdexec;
     .work_valid_o(ow_v), .work_ready_i(w_r), .work_o(ow_o),
     .work_done_i(w_done), .work_done_pl_i(w_done_pl),
     .disp_slot_o(odslot), .desc_o(oddesc),
+    .pdsc_wr_o(), .pdsc_clr_o(),
     .push_n_o(odpushn), .push_o(odpush),
     .done_seq_o(odone),
     .fence_signaled_o(ofsig), .fence_lost_o(oflost),
@@ -476,6 +480,20 @@ module tb_g6lc_apu_cmdexec;
   // work_ready: deasserted for a cycle out of every 5
   always @(negedge clk) w_r <= (cycles % 5) != 4;
 
+  // §23 D-PUSH: latch each push-descriptor operand write beat — `we` is
+  // a single-cycle pulse per stored element.  pds_cap[] records them in
+  // arrival order; pds_n counts.  Cleared at the start of each case that
+  // exercises the path (the store itself is CB-scoped, cleared by
+  // pdsc_clr_o at primary-begin).
+  apu_sh_pdsc_wr_t pds_cap [APU_PUSHDESC_N];
+  int             pds_n = 0;
+  always @(posedge clk) begin
+    if (pds_wr.we && pds_n < APU_PUSHDESC_N) begin
+      pds_cap[pds_n] <= pds_wr;
+      pds_n           <= pds_n + 1;
+    end
+  end
+
   task automatic check(input string name, input logic ok);
     checks++;
     if (ok !== 1'b1) begin
@@ -489,6 +507,13 @@ module tb_g6lc_apu_cmdexec;
   // pay stream magic — cases may switch it to keep streams
   // distinguishable in paymem (case 7's push check)
   logic [31:0] pay_magic = 32'hCAFE_0000;
+  // §23 D-PUSH: optional arbitrary payload words for records whose pay
+  // stream is data (not sequential magic) — e.g. the nested
+  // VkWriteDescriptorSet words of vkCmdPushDescriptorSet.  When
+  // pay_use_arr is set, cr_op streams pay_arr[i] instead of
+  // pay_magic+i; cleared by the caller right after the APPEND.
+  logic [31:0] pay_arr [64];
+  logic        pay_use_arr = 1'b0;
 
   task automatic cr_op(input apu_cmdrec_op_e o, input logic [31:0] b,
                        input logic [15:0] ix, input apu_cmdrec_rec_t r,
@@ -505,7 +530,7 @@ module tb_g6lc_apu_cmdexec;
     if (pn != 0) begin
       @(negedge clk); tpay_v = 1'b1;
       for (int i = 0; i < pn; i++) begin
-        tpay_d = pay_magic + 32'(i);
+        tpay_d = pay_use_arr ? pay_arr[i] : (pay_magic + 32'(i));
         while (!tpay_r) @(negedge clk);
         @(negedge clk);
       end
@@ -549,6 +574,7 @@ module tb_g6lc_apu_cmdexec;
   logic [31:0] qry_h, qry2_h, qry3_h;
   logic [31:0] cp_mem_h, cp_buf_h;
   logic [31:0] ind_mem_h, ind_buf_h, ind_mem2_h, ind_buf2_h;
+  logic [31:0] pd_img_h, pd_view_h, pd_smp_h, pd_mem_h;
   localparam int QRY_EXT = 28672;   // result-extent word base in paymem
   // COPY dst aperture: dedicated memory at byte base 0x8000 -> apm
   // word 0x2000, kept clear of the shared buf0/buf1 region (0x4000)
@@ -1700,9 +1726,12 @@ module tb_g6lc_apu_cmdexec;
       fclr[0] = 1'b1; @(negedge clk); fclr[0] = 1'b0; @(negedge clk);
       submit(5'd0, 1, cbd[18], cb_h, 32'h0, 32'h0);
       wait_fence(0, 8000);
-      // query 2 slot: word0 avail=1, word1 counter=0
+      // query 2 slot: word0 avail=1, words1..2 = ts_cnt lo/hi — the
+      // free-running counter has run thousands of cycles so lo is
+      // nonzero while hi stays 0 below 2^32 ticks (S-TS)
       check("ts avail",   paymem[QRY_EXT + 2*16 + 0] == 32'h1);
-      check("ts counter", paymem[QRY_EXT + 2*16 + 1] == 32'h0);
+      check("ts counter", paymem[QRY_EXT + 2*16 + 1] != 32'h0);
+      check("ts counter hi", paymem[QRY_EXT + 2*16 + 2] == 32'h0);
       check("ts no lost", flost[0] === 1'b0);
       cases++;
 
@@ -1728,7 +1757,7 @@ module tb_g6lc_apu_cmdexec;
       // TS2 shares the timestamp write path (qry_op_q=1) but packs the
       // query index at imm[0] and a stageFlags scalar at imm[1]; imm[2:7]
       // must stay zero (qspare_bad).  Verifies slot targeting on an
-      // untouched query (index 1): avail=1 + honest-0 counter.
+      // untouched query (index 1): avail=1 + wild ts counter (S-TS).
       tb_drv = 1'b1;
       cr_op(APU_CMDREC_OP_BEGIN, cbd[19], 0, '0);
       wq = mkrec(APU_VN_TYPE_VK_CMD_WRITE_TIMESTAMP_2_EXT, qry_h,
@@ -1742,13 +1771,14 @@ module tb_g6lc_apu_cmdexec;
       submit(5'd0, 1, cbd[19], cb_h, 32'h0, 32'h0);
       wait_fence(0, 8000);
       check("ts2 avail",   paymem[QRY_EXT + 1*16 + 0] == 32'h1);
-      check("ts2 counter", paymem[QRY_EXT + 1*16 + 1] == 32'h0);
+      check("ts2 counter", paymem[QRY_EXT + 1*16 + 1] != 32'h0);
+      check("ts2 counter hi", paymem[QRY_EXT + 1*16 + 2] == 32'h0);
       check("ts2 no lost", flost[0] === 1'b0);
       cases++;
 
       // ---- BEGIN/END_QUERY on the timestamp pool (type 2) --------------
       // Degenerate path: aux[7:0]==2 reduces both ops to a QueryStamp —
-      // avail=1 + honest-0 counter at imm[0], flags/imm[1] must be 0, and
+      // avail=1 + wild ts counter at imm[0], flags/imm[1] must be 0, and
       // no open-table entry is taken (matches the model's unconditional
       // stamp).  BEGIN stamps query 0; END stamps query 3 without a prior
       // BEGIN (timestamp END needs no open state).
@@ -1764,7 +1794,8 @@ module tb_g6lc_apu_cmdexec;
       submit(5'd0, 1, cbd[19], cb_h, 32'h0, 32'h0);
       wait_fence(0, 8000);
       check("tsbeg avail",   paymem[QRY_EXT + 0*16 + 0] == 32'h1);
-      check("tsbeg counter", paymem[QRY_EXT + 0*16 + 1] == 32'h0);
+      check("tsbeg counter", paymem[QRY_EXT + 0*16 + 1] != 32'h0);
+      check("tsbeg counter hi", paymem[QRY_EXT + 0*16 + 2] == 32'h0);
       check("tsbeg no lost", flost[0] === 1'b0);
       cases++;
       tb_drv = 1'b1;
@@ -1779,9 +1810,20 @@ module tb_g6lc_apu_cmdexec;
       submit(5'd0, 1, cbd[19], cb_h, 32'h0, 32'h0);
       wait_fence(0, 8000);
       check("tsend avail",   paymem[QRY_EXT + 3*16 + 0] == 32'h1);
-      check("tsend counter", paymem[QRY_EXT + 3*16 + 1] == 32'h0);
+      check("tsend counter", paymem[QRY_EXT + 3*16 + 1] != 32'h0);
+      check("tsend counter hi", paymem[QRY_EXT + 3*16 + 2] == 32'h0);
       check("tsend no lost", flost[0] === 1'b0);
       cases++;
+      // S-TS monotonicity: stamps landed in submit order q2 < q1 < q0
+      // < q3 (q2's slot was reset but its counter words persist), so
+      // the captured lo words must strictly increase — the free-running
+      // counter cannot repeat a value across separated submissions
+      check("ts monotonic q2<q1",
+            paymem[QRY_EXT + 2*16 + 1] < paymem[QRY_EXT + 1*16 + 1]);
+      check("ts monotonic q1<q0",
+            paymem[QRY_EXT + 1*16 + 1] < paymem[QRY_EXT + 0*16 + 1]);
+      check("ts monotonic q0<q3",
+            paymem[QRY_EXT + 0*16 + 1] < paymem[QRY_EXT + 3*16 + 1]);
       // BEGIN on a timestamp pool with flags!=0 must be rejected — the
       // aux[7:0]==2 branch requires qry_n_q(=imm[1])==0.
       tb_drv = 1'b1;
@@ -2256,6 +2298,282 @@ module tb_g6lc_apu_cmdexec;
       end
       cases++;
     end
+
+    // ---- case 14: §23 D-PUSH vkCmdPushDescriptorSet buffer resolve ----
+    // One VkWriteDescriptorSet {dstBinding=5, dstArrayElement=0,
+    // descCount=1, dtype=UNIFORM_BUFFER(6)} carrying one
+    // VkDescriptorBufferInfo {buffer=client 0xB1, offset=0, range=64}.
+    // cmdexec decodes the nested pay stream, resolves buffer->
+    // bind_mem->bound memory and streams one pdsc_wr beat
+    // {dstset,binding,el,ty,mh,eb,es,ok} to shwave's CB-local store.
+    pds_n = 0;
+    tb_drv = 1'b1;
+    // tagged client ids (APU_VN_ID_TAG | client) — the objtab directory
+    // probe resolves them to the ALLOC'd objects
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00B1,
+          APU_VN_KIND_VK_BUFFER, .size(64'd256));
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00B2,
+          APU_VN_KIND_VK_DEVICE_MEMORY, .size(64'd256));
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h0000_0002_0000_00B2,
+          APU_VN_KIND_VK_DEVICE_MEMORY,
+          .mask(32'hFFFF_FFFF), .value(32'h0000_4000));
+    // SETBIND carries the bound extent = the buffer's declared size
+    // (vnfront StBind passes ent_q.size so entry.size survives the
+    // bind — omitting it zeroes the §7b dispatch bound)
+    ot_op(APU_OBJTAB_OP_SETBIND, 64'h0000_0002_0000_00B1,
+          APU_VN_KIND_VK_BUFFER,
+          .mem_id(64'h0000_0002_0000_00B2), .offset(64'd0),
+          .size(64'd256));
+    begin
+      apu_cmdrec_rec_t pr = mkrec(
+          APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT, 0, 0, 0);
+      pr.imm[0] = 32'h0;   // bindPoint = graphics
+      pr.imm[1] = 32'd1;   // dstSet
+      pr.imm[2] = 32'd1;   // writeCount
+      // pay: [dstBinding][dstArrayElement][descCount][dtype] then the
+      // stride-6 VkDescriptorBufferInfo {buffer,offset,range} u64s
+      pay_arr[0] = 32'd5;              // dstBinding
+      pay_arr[1] = 32'd0;              // dstArrayElement
+      pay_arr[2] = 32'd1;              // descriptorCount
+      pay_arr[3] = 32'd6;              // VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+      pay_arr[4] = 32'h0000_00B1;      // buffer lo
+      pay_arr[5] = 32'h0000_0002;      // buffer hi
+      pay_arr[6] = 32'h0;              // offset lo
+      pay_arr[7] = 32'h0;              // offset hi
+      pay_arr[8] = 32'd64;             // range lo
+      pay_arr[9] = 32'h0;              // range hi
+      pay_use_arr = 1'b1;
+      cr_op(APU_CMDREC_OP_BEGIN, cbd[10], 0, '0);
+      cr_op(APU_CMDREC_OP_APPEND, cbd[10], 0, pr, 16'd10);
+      cr_op(APU_CMDREC_OP_END, cbd[10], 0, '0);
+      pay_use_arr = 1'b0;
+    end
+    tb_drv = 1'b0;
+    // fence slot 10 was signaled by an earlier case — clear the sticky
+    // fsig/flost so wait_fence observes THIS submission's completion
+    fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+    submit(5'd10, 1, cbd[10], cb_h, 32'h0, 32'h0);
+    wait_fence(10, 4000);
+    check("pdsc one beat", pds_n == 1);
+    if (pds_n == 1) begin
+      check("pdsc we",   pds_cap[0].we);
+      check("pdsc idx",  pds_cap[0].idx == 5'd0);
+      check("pdsc set",  pds_cap[0].dstset == 3'd1);
+      check("pdsc bind", pds_cap[0].binding == 16'd5);
+      check("pdsc el",   pds_cap[0].el == 16'd0);
+      check("pdsc ty",   pds_cap[0].ty == 8'd6);
+      check("pdsc eb",   pds_cap[0].eb == 32'h0);
+      check("pdsc es",   pds_cap[0].es == 32'd64);
+      check("pdsc ok",   pds_cap[0].ok);
+      check("pdsc mh",   pds_cap[0].mh != 32'h0);
+      // w2..w6 verbatim: buffer elements carry only the {ok,ty} kind word
+      // at w2 — {128'h0,(ok<<8)|ty} — w3..w6 stay zero.
+      check("pdsc mid",  pds_cap[0].mid ==
+                         {128'h0, {23'h0, 1'b1, 8'd6}});
+    end
+    check("pdsc no lost", flost[10] === 1'b0);
+    cases++;
+
+    // ---- case 15: §23 D-PUSH vkCmdPushDescriptorSet image resolve ----
+    // One COMBINED_IMAGE_SAMPLER (dtype 1) element {sampler,view,layout}
+    // over a 2-mip 64x64 R8-ish image, view baseMip=1/levelCount=1.
+    // Exercises the full StPdImg* chain: view LOOKUP -> image READSLOT
+    // -> mip walk (off=16384,w=32,h=32 at mip1) -> memory READSLOT ->
+    // sampler LOOKUP -> record {mh,eb=0x4000,es=0x1000,mid=w2..w6}.
+    pds_n = 0;
+    tb_drv = 1'b1;
+    // bound DEVICE_MEMORY (aperture base in aux[63:32], != UNBACKED)
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00D1,
+          APU_VN_KIND_VK_DEVICE_MEMORY, .size(64'd65536));
+    pd_mem_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h0000_0002_0000_00D1,
+          APU_VN_KIND_VK_DEVICE_MEMORY,
+          .mask(32'hFFFF_FFFF), .value(32'h0000_4000));
+    // image: aux[31:0]={h,w}={64,64}; aux[63:32]={usage=0x004(layers1,
+    // mips2,fmt2)}; state={itype=2D, layer_bytes>>6=320} (20480 B total:
+    // mip0 pitch256*h64=16384 + mip1 pitch128*h32=4096)
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00D2,
+          APU_VN_KIND_VK_IMAGE, .size(64'd20480));
+    pd_img_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUX, 64'h0000_0002_0000_00D2,
+          APU_VN_KIND_VK_IMAGE,
+          .mask(32'hFFFF_FFFF), .value(32'h0040_0040));
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h0000_0002_0000_00D2,
+          APU_VN_KIND_VK_IMAGE,
+          .mask(32'hFFFF_FFFF),
+          .value({10'h004, 9'h001, 5'h002, 8'h002}));
+    ot_op(APU_OBJTAB_OP_SETSTATE, 64'h0000_0002_0000_00D2,
+          APU_VN_KIND_VK_IMAGE,
+          .mask(32'hFFFF_FFFF), .value({11'h0, 2'b01, 19'd320}));
+    ot_op(APU_OBJTAB_OP_SETBIND, 64'h0000_0002_0000_00D2,
+          APU_VN_KIND_VK_IMAGE,
+          .mem_id(64'h0000_0002_0000_00D1), .offset(64'd0),
+          .size(64'd20480));
+    // sampler: opaque packed aux -> record w5/w6 verbatim
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00D3,
+          APU_VN_KIND_VK_SAMPLER);
+    pd_smp_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUX, 64'h0000_0002_0000_00D3,
+          APU_VN_KIND_VK_SAMPLER,
+          .mask(32'hFFFF_FFFF), .value(32'hAAAA_5555));
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h0000_0002_0000_00D3,
+          APU_VN_KIND_VK_SAMPLER,
+          .mask(32'hFFFF_FFFF), .value(32'h1234_5678));
+    // view: aux[31:0]={baseMip=1,swz=0xABC,image_slot}; aux[63:32]=
+    // {dim=0,layerCount=1,baseLayer=0,levelCount=1}
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h0000_0002_0000_00D4,
+          APU_VN_KIND_VK_IMAGE_VIEW);
+    pd_view_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUX, 64'h0000_0002_0000_00D4,
+          APU_VN_KIND_VK_IMAGE_VIEW,
+          .mask(32'hFFFF_FFFF),
+          .value({4'h1, 12'hABC, pd_img_h[15:0]}));
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h0000_0002_0000_00D4,
+          APU_VN_KIND_VK_IMAGE_VIEW,
+          .mask(32'hFFFF_FFFF),
+          .value({5'h0, 3'h0, 10'h1, 10'h0, 4'h1}));
+    begin
+      apu_cmdrec_rec_t pr = mkrec(
+          APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT, 0, 0, 0);
+      pr.imm[0] = 32'h0;   // bindPoint = graphics
+      pr.imm[1] = 32'd1;   // dstSet
+      pr.imm[2] = 32'd1;   // writeCount
+      // pay: header {dstBinding,dstArrayElement,descCount,dtype=1} then
+      // the stride-5 VkDescriptorImageInfo {smp u64, view u64, layout}.
+      // Element handles are the tagged CLIENT ids (APU_VN_ID_TAG|client)
+      // the objects were ALLOC'd under — {hi=0x00000002, lo=client}.
+      pay_arr[0] = 32'd6;              // dstBinding
+      pay_arr[1] = 32'd0;              // dstArrayElement
+      pay_arr[2] = 32'd1;              // descriptorCount
+      pay_arr[3] = 32'd1;              // COMBINED_IMAGE_SAMPLER
+      pay_arr[4] = 32'h0000_00D3;      // sampler lo
+      pay_arr[5] = 32'h0000_0002;      // sampler hi
+      pay_arr[6] = 32'h0000_00D4;      // imageView lo
+      pay_arr[7] = 32'h0000_0002;      // imageView hi
+      pay_arr[8] = 32'h0;              // imageLayout (unused)
+      pay_use_arr = 1'b1;
+      cr_op(APU_CMDREC_OP_BEGIN, cbd[10], 0, '0);
+      cr_op(APU_CMDREC_OP_APPEND, cbd[10], 0, pr, 16'd9);
+      cr_op(APU_CMDREC_OP_END, cbd[10], 0, '0);
+      pay_use_arr = 1'b0;
+    end
+    tb_drv = 1'b0;
+    fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+    submit(5'd10, 1, cbd[10], cb_h, 32'h0, 32'h0);
+    wait_fence(10, 8000);
+    check("pdsc img one beat", pds_n == 1);
+    if (pds_n == 1) begin
+      check("pdsc img we",   pds_cap[0].we);
+      check("pdsc img ty",   pds_cap[0].ty == 8'd1);
+      check("pdsc img ok",   pds_cap[0].ok);
+      check("pdsc img mh",   pds_cap[0].mh == pd_mem_h);
+      check("pdsc img eb",   pds_cap[0].eb == 32'h0000_4000);
+      check("pdsc img es",   pds_cap[0].es == 32'h0000_1000);
+      // mid = {w6=smpHI, w5=smpLO, w4={0,swz,layers}, w3={dim,mips,fmt,h},
+      //        w2={width@baseMip,flags,kind}}
+      check("pdsc img mid",  pds_cap[0].mid ==
+             {32'h1234_5678, 32'hAAAA_5555, 32'h0ABC_0001,
+              32'h0102_0020, 32'h0020_0101});
+    end
+    check("pdsc img no lost", flost[10] === 1'b0);
+    cases++;
+
+    // ---- case 16: §23 D-PUSH pure SAMPLER (dtype 0) null record --------
+    // Skips view/image/mip/memory entirely — sampler LOOKUP only.  The
+    // record commits mh=eb=es=0 with mid={smp_hi,smp_lo,0,0,{0,ok,kind0}}
+    // (model expected=[0,0,0x100,0,0,smp_lo,smp_hi,0]).  view words are
+    // present in the stride-5 element but never resolved.
+    pds_n = 0;
+    // record with tb_drv=1 (TB owns the cmdrec bus), then tb_drv=0 for
+    // submit so cmdexec executes — same split as the buffer/image cases
+    tb_drv = 1'b1;
+    begin
+      apu_cmdrec_rec_t pr = mkrec(
+          APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT, 0, 0, 0);
+      pr.imm[0] = 32'h0;
+      pr.imm[1] = 32'd1;
+      pr.imm[2] = 32'd1;
+      pay_arr[0] = 32'd7;              // dstBinding
+      pay_arr[1] = 32'd0;
+      pay_arr[2] = 32'd1;
+      pay_arr[3] = 32'd0;              // SAMPLER
+      pay_arr[4] = 32'h0000_00D3;      // sampler lo (reuses case-15 obj)
+      pay_arr[5] = 32'h0000_0002;      // sampler hi
+      pay_arr[6] = 32'h0;              // imageView lo (ignored)
+      pay_arr[7] = 32'h0;              // imageView hi (ignored)
+      pay_arr[8] = 32'h0;              // imageLayout
+      pay_use_arr = 1'b1;
+      cr_op(APU_CMDREC_OP_BEGIN, cbd[0], 0, '0);
+      cr_op(APU_CMDREC_OP_APPEND, cbd[0], 0, pr, 16'd9);
+      cr_op(APU_CMDREC_OP_END, cbd[0], 0, '0);
+      pay_use_arr = 1'b0;
+    end
+    tb_drv = 1'b0;
+    fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+    submit(5'd10, 1, cbd[0], cb_h, 32'h0, 32'h0);
+    wait_fence(10, 8000);
+    check("pdsc smp one beat", pds_n == 1);
+    if (pds_n == 1) begin
+      check("pdsc smp we",   pds_cap[0].we);
+      check("pdsc smp ty",   pds_cap[0].ty == 8'd0);
+      check("pdsc smp ok",   pds_cap[0].ok);
+      check("pdsc smp mh0",  pds_cap[0].mh == 32'h0);
+      check("pdsc smp eb0",  pds_cap[0].eb == 32'h0);
+      check("pdsc smp es0",  pds_cap[0].es == 32'h0);
+      check("pdsc smp mid",  pds_cap[0].mid ==
+             {32'h1234_5678, 32'hAAAA_5555, 32'h0, 32'h0,
+              32'h0000_0100});
+    end
+    check("pdsc smp no lost", flost[10] === 1'b0);
+    cases++;
+
+    // ---- case 17: §23 D-PUSH SAMPLED_IMAGE (dtype 2) — no sampler LOOKUP
+    // Same view->image->mip->memory chain as case 15 but dtype!=1 so
+    // StPdIMemCpl commits directly: iw[3]=iw[4]=0 (sampler aux NOT read —
+    // a valid sampler id is supplied to prove it is ignored).  Reuses the
+    // case-15 image/view/memory objects; fresh record slot cbd[1].
+    pds_n = 0;
+    tb_drv = 1'b1;
+    begin
+      apu_cmdrec_rec_t pr = mkrec(
+          APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT, 0, 0, 0);
+      pr.imm[0] = 32'h0;
+      pr.imm[1] = 32'd1;
+      pr.imm[2] = 32'd1;
+      pay_arr[0] = 32'd8;              // dstBinding
+      pay_arr[1] = 32'd0;
+      pay_arr[2] = 32'd1;
+      pay_arr[3] = 32'd2;              // SAMPLED_IMAGE
+      pay_arr[4] = 32'h0000_00D3;      // sampler lo (present but ignored)
+      pay_arr[5] = 32'h0000_0002;      // sampler hi (ignored)
+      pay_arr[6] = 32'h0000_00D4;      // imageView lo
+      pay_arr[7] = 32'h0000_0002;      // imageView hi
+      pay_arr[8] = 32'h0;              // imageLayout
+      pay_use_arr = 1'b1;
+      cr_op(APU_CMDREC_OP_BEGIN, cbd[1], 0, '0);
+      cr_op(APU_CMDREC_OP_APPEND, cbd[1], 0, pr, 16'd9);
+      cr_op(APU_CMDREC_OP_END, cbd[1], 0, '0);
+      pay_use_arr = 1'b0;
+    end
+    tb_drv = 1'b0;
+    fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+    submit(5'd10, 1, cbd[1], cb_h, 32'h0, 32'h0);
+    wait_fence(10, 8000);
+    check("pdsc ssi one beat", pds_n == 1);
+    if (pds_n == 1) begin
+      check("pdsc ssi we",   pds_cap[0].we);
+      check("pdsc ssi ty",   pds_cap[0].ty == 8'd2);
+      check("pdsc ssi ok",   pds_cap[0].ok);
+      check("pdsc ssi mh",   pds_cap[0].mh == pd_mem_h);
+      check("pdsc ssi eb",   pds_cap[0].eb == 32'h0000_4000);
+      check("pdsc ssi es",   pds_cap[0].es == 32'h0000_1000);
+      // iw[3]=iw[4]=0 (no sampler); w2={width32,flags,kind=2}->0x00200102
+      check("pdsc ssi mid",  pds_cap[0].mid ==
+             {32'h0, 32'h0, 32'h0ABC_0001, 32'h0102_0020,
+              32'h0020_0102});
+    end
+    check("pdsc ssi no lost", flost[10] === 1'b0);
+    cases++;
 
     // ---- case 13: watchdog expiry = true device loss ----------------------
     // The engine never returns: pend_hold starves the done model, the

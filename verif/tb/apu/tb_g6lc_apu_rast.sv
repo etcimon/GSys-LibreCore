@@ -167,6 +167,12 @@ module tb_g6lc_apu_rast;
                                  // 1=checkerboard discard, 2=FragDepth
   logic [31:0] sh_f8z = '0;      // FragDepth value for mode 2
   bit          dbg_f8 = 1'b0;
+  // fragmentShaderBarycentric payload check: 0=off, 1=expect
+  // persp==nopersp==lambda (all clip w = 1), 2=persp=(l/w)/sum(l/w)
+  // with bv_w[] the per-vertex clip w's (sh_pos4 cases only)
+  int          sh_bary = 0;
+  real         bv_w [3] = '{1.0, 1.0, 1.0};
+  bit          bary_seen = 1'b0;   // one-shot vertex-state dump per case
   // +perf_cohort: run only the 42 cases of the throughput origin capture
   // (apu-perf-baseline.json) so run-apu-perf.sh compares equal work.
   // Cases added later (6b-6h, 43 onward) are skipped; the unit stage
@@ -264,14 +270,14 @@ module tb_g6lc_apu_rast;
               automatic int prim = (ordered_records - sh_n + f) / 4;
               automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
               if (helpers[f] != (f%4 != 0) ||
-                  i_mem.apm[apix((ib + f*144) >> 2)] != f2s(0.5 + (f%2)) ||
-                  i_mem.apm[apix((ib + f*144 + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
-                  i_mem.apm[apix((ib + f*144 + 16) >> 2)] != f2s((prim+1)/32.0))
+                  i_mem.apm[apix((ib + f*168) >> 2)] != f2s(0.5 + (f%2)) ||
+                  i_mem.apm[apix((ib + f*168 + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
+                  i_mem.apm[apix((ib + f*168 + 16) >> 2)] != f2s((prim+1)/32.0))
                 $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
             end
             for (int c = 0; c < 4; c++)
               i_mem.apm[apix((ob + f*144 + 4*c) >> 2)] =
-                i_mem.apm[apix((ib + f*144 + 16 + 4*c) >> 2)];
+                i_mem.apm[apix((ib + f*168 + 16 + 4*c) >> 2)];
             // MRT loc1 (case 47): constant marker colour, written
             // unconditionally — dead when ca_valid bit1 is clear.  Cyan
             // {r,g,b,a}={0,1,1,1} stays distinct from the interpolated
@@ -317,8 +323,8 @@ module tb_g6lc_apu_rast;
             if (sh_f8 != 0) begin
               automatic int pxi, pyi;
               automatic logic [31:0] fx, fy, fl;
-              fx = i_mem.apm[apix((ib + f*144 + 0) >> 2)];
-              fy = i_mem.apm[apix((ib + f*144 + 4) >> 2)];
+              fx = i_mem.apm[apix((ib + f*168 + 0) >> 2)];
+              fy = i_mem.apm[apix((ib + f*168 + 4) >> 2)];
               pxi = f32f(fx); pyi = f32f(fy);
               fl = (sh_f8 == 1 &&
                     (((pxi >> 3) + (pyi >> 3)) & 1) != 0)
@@ -331,6 +337,76 @@ module tb_g6lc_apu_rast;
               i_mem.apm[apix((ob + f*144 + 136) >> 2)] =
                 32'hFFFFFFFF;
               i_mem.apm[apix((ob + f*144 + 140) >> 2)] = 32'h0;
+            end
+            // fragmentShaderBarycentric: FS-in +144 = persp {x,y,z},
+            // +156 = nopersp {x,y,z} (24 B payload, 168 B stride).
+            // sh_bary=1: all clip w = 1 so both halves must equal the
+            // reference lambda; sh_bary=2: nopersp = lambda, persp =
+            // (lambda_i/w_i)/sum_j(lambda_j/w_j) with bv_w[] vertex w's.
+            if (sh_bary != 0) begin
+              automatic int fpx, fpy, cov;
+              automatic real lw [3], pw [3], ws;
+              automatic logic [31:0] bw [6];
+              // helper lanes (uncovered members of a covered 2x2 block)
+              // carry a defined-but-outside lambda; only real fragments
+              // are coverage-checked.  ref_lam fills lw[] either way.
+              automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
+              automatic bit is_help = helpers[f];
+              fpx = f32f(i_mem.apm[apix((ib + f*168 + 0) >> 2)]);
+              fpy = f32f(i_mem.apm[apix((ib + f*168 + 4) >> 2)]);
+              cov = ref_lam(fpx, fpy, lw);
+              for (int c = 0; c < 6; c++)
+                bw[c] = i_mem.apm[apix((ib + f*168 + 144 + 4*c) >> 2)];
+              checks++;
+              // one-shot per-case dump of the DUT's per-primitive vertex
+              // state + this fragment's raw payload — diagnoses whether
+              // a payload mismatch is geometric (vxi/vyi) or lambda-path
+              if (sh_bary != 0 && !bary_seen) begin
+                bary_seen = 1'b1;
+                $display("BARYDBG mode=%0d f=%0d px(%0d,%0d) cov=%0d help=%0d",
+                         sh_bary, f, fpx, fpy, cov, is_help);
+                $display("  vxi={%0d,%0d,%0d} vyi={%0d,%0d,%0d} vz={%0d,%0d,%0d}",
+                         dut.gen_on.vxi_q[0], dut.gen_on.vxi_q[1],
+                         dut.gen_on.vxi_q[2], dut.gen_on.vyi_q[0],
+                         dut.gen_on.vyi_q[1], dut.gen_on.vyi_q[2],
+                         dut.gen_on.vz_q[0], dut.gen_on.vz_q[1],
+                         dut.gen_on.vz_q[2]);
+                $display("  ref_xi={%0d,%0d,%0d} ref_yi={%0d,%0d,%0d}",
+                         ref_xi[0], ref_xi[1], ref_xi[2],
+                         ref_yi[0], ref_yi[1], ref_yi[2]);
+                $display("  vrw={%h,%h,%h} lam={%h,%h,%h} pv={%h,%h,%h} rs=%h",
+                         dut.gen_on.vrw_q[0], dut.gen_on.vrw_q[1],
+                         dut.gen_on.vrw_q[2], dut.gen_on.lam_q[0],
+                         dut.gen_on.lam_q[1], dut.gen_on.lam_q[2],
+                         dut.gen_on.pv_q[0], dut.gen_on.pv_q[1],
+                         dut.gen_on.pv_q[2], dut.gen_on.rs_q);
+                $display("  bw={%h,%h,%h,%h,%h,%h} ref_lam={%g,%g,%g}",
+                         bw[0], bw[1], bw[2], bw[3], bw[4], bw[5],
+                         lw[0], lw[1], lw[2]);
+              end
+              if (!cov && !is_help) begin
+                fail($sformatf("bary frag %0d px(%0d,%0d) outside ref",
+                               f, fpx, fpy));
+              end
+              if (cov || is_help) begin
+                ws = 0.0;
+                for (int k = 0; k < 3; k++)
+                  ws += lw[k] / bv_w[k];
+                for (int k = 0; k < 3; k++)
+                  pw[k] = (lw[k] / bv_w[k]) / ws;
+                for (int k = 0; k < 3; k++) begin
+                  automatic real gp = f2r(bw[k]);      // persp .xyz
+                  automatic real gn = f2r(bw[3 + k]);  // nopersp .xyz
+                  automatic real ep = (sh_bary == 1) ? lw[k] : pw[k];
+                  automatic real en = lw[k];
+                  checks += 2;
+                  if (gp < ep - 2e-3 || gp > ep + 2e-3 ||
+                      gn < en - 2e-3 || gn > en + 2e-3)
+                    fail($sformatf(
+                      "bary%s f=%0d px(%0d,%0d) k=%0d persp=%g exp=%g nopersp=%g exp=%g",
+                      is_help ? "H" : "", f, fpx, fpy, k, gp, ep, gn, en));
+                end
+              end
             end
             if (sh_i + 1 >= sh_n) shst <= SH_DONE;
             else sh_i <= sh_i + 1;
@@ -444,6 +520,55 @@ module tb_g6lc_apu_rast;
     m = (longint'(1) << 23) | longint'(w[22:0]);
     if (e - 127 >= 31) return 32'h7FFFFFFF;
     return int'((m << (e - 127)) >> 23);
+  endfunction
+
+  // fp32 -> real (normal finite range; payload/bary values are small
+  // positives but the decoder is general for |v| < 2^64)
+  function automatic real f2r(input logic [31:0] w);
+    int e; longint m; real v; int sh;
+    e = int'(w[30:23]); m = longint'(w[22:0]);
+    if (e == 0) return 0.0;          // zero/subnormal (payload range)
+    v = real'((longint'(1) << 23) | m);
+    sh = e - 150;                     // value = m * 2^(e-150)
+    for (int k = 0; k < sh; k++)      v = v * 2.0;
+    for (int k = 0; k < -sh; k++)     v = v / 2.0;
+    return w[31] ? -v : v;
+  endfunction
+
+  // screen-space lambda weights for pixel (px,py) — same int16.8 edge
+  // math as ref_px/ref_pxf; returns 1 when covered, l[0..2] = the three
+  // vertex weights (sum 1).  Used by the fragmentShaderBarycentric
+  // payload check: BaryCoordNoPerspKHR must equal l[], and
+  // BaryCoordKHR must equal (l_i/w_i)/sum(l_j/w_j).
+  function automatic int ref_lam(input int px, input int py,
+                                 output real l[3]);
+    int signed cx, cy;
+    longint signed e[3], ar;
+    logic [2:0] tl;
+    int x0, x1, x2, y0, y1, y2;
+    x0 = ref_xi[0]; x1 = ref_xi[1]; x2 = ref_xi[2];
+    y0 = ref_yi[0]; y1 = ref_yi[1]; y2 = ref_yi[2];
+    cx = px*256 + 128;
+    cy = py*256 + 128;
+    ar = longint'(x1-x0)*longint'(y2-y0) -
+         longint'(x2-x0)*longint'(y1-y0);
+    e[0] = longint'(x2-x1)*longint'(cy-y1) -
+           longint'(y2-y1)*longint'(cx-x1);
+    e[1] = longint'(x0-x2)*longint'(cy-y2) -
+           longint'(y0-y2)*longint'(cx-x2);
+    e[2] = longint'(x1-x0)*longint'(cy-y0) -
+           longint'(y1-y0)*longint'(cx-x0);
+    tl[0] = (y1 > y2) || (y1 == y2 && x1 < x2);
+    tl[1] = (y2 > y0) || (y2 == y0 && x2 < x0);
+    tl[2] = (y0 > y1) || (y0 == y1 && x0 < x1);
+    // l[] is the unclamped barycentric triple — defined even outside
+    // the triangle (helper lanes sit there), so fill it unconditionally
+    // and let the return value carry the coverage verdict.
+    for (int k = 0; k < 3; k++)
+      l[k] = real'(e[k]) / real'(ar);
+    return ((e[0] > 0 || (e[0] == 0 && tl[0])) &&
+            (e[1] > 0 || (e[1] == 0 && tl[1])) &&
+            (e[2] > 0 || (e[2] == 0 && tl[2])));
   endfunction
 
   // fp32 -> 12-bit linear index (mirror of the DUT's f_f32_u12, used
@@ -4729,7 +4854,7 @@ module tb_g6lc_apu_rast;
         automatic real x = 30.5 + (l%2);
         automatic real y = 0.5 + (l/2);
         automatic real invw = 1.0 - x/64.0;
-        automatic int addr = int'(sh_imm_q[1]) + l*144;
+        automatic int addr = int'(sh_imm_q[1]) + l*168;
         for (int c = 0; c < 6; c++) begin
           automatic logic [31:0] value = i_mem.apm[apw_i(addr + c*4)];
           automatic logic [31:0] want;
@@ -4796,6 +4921,67 @@ module tb_g6lc_apu_rast;
         if (fbpx(i%32, i/32) != 32'h12345678) fail("ordered helper wrote colour");
       end
     end
+
+    // ================= fragmentShaderBarycentric ======================
+    // FS-in record +144/+156 payload written by the rasterizer's BP
+    // states; the FS stub checks every produced fragment against the
+    // reference lambda (ref_lam) inside SH_RUN.
+    // case A: unit clip w -> persp == nopersp == lambda.
+    cases++;
+    put_vert(0, 32'hBF600000, 32'hBF600000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(1, 32'h3F400000, 32'hBF200000,
+                32'h00000000, 32'h3F800000, 32'h00000000, 32'h3F800000);
+    put_vert(2, 32'hBF200000, 32'h3F600000,
+                32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
+    ref_xi = '{512, 7168, 1536}; ref_yi = '{512, 1536, 7680};
+    bv_w = '{1.0, 1.0, 1.0};
+    sh_bary = 1; bary_seen = 1'b0;
+    d = mk_draw();
+    d.fs_bary_mask = 2'b11;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    sh_bary = 0;
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("baryA code=%0d", w_dpl.code));
+
+    // case B: clip w = {1,2,0.5} with pos.xy = ndc*w so the projected
+    // triangle is identical (all quotients dyadic -> exact fp32) —
+    // persp = (l_i/w_i)/sum(l_j/w_j) now differs measurably from
+    // nopersp = l_i, proving both payload halves and the pv*rs path.
+    cases++;
+    d = mk_clear();
+    d.clear_color[0] = 32'h00000000;
+    d.clear_color[1] = 32'h00000000;
+    d.clear_color[2] = 32'h00000000;
+    d.clear_color[3] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    // VB stride-32 pos4 layout {x,y,z,w}@0 {r,g,b,a}@16 (case-9 form)
+    // v0 (-0.875,-0.875,z,1)  v1 (1.5,-1.25,0.5,2)  v2 (-0.3125,0.4375,0.25,0.5)
+    apwr(VB +  0, 32'hBF600000); apwr(VB +  4, 32'hBF600000);
+    apwr(VB +  8, 32'h3F000000); apwr(VB + 12, 32'h3F800000);
+    apwr(VB + 16, 32'h3F800000); apwr(VB + 20, 32'h00000000);
+    apwr(VB + 24, 32'h00000000); apwr(VB + 28, 32'h3F800000);
+    apwr(VB + 32, 32'h3FC00000); apwr(VB + 36, 32'hBFA00000);
+    apwr(VB + 40, 32'h3F000000); apwr(VB + 44, 32'h40000000);
+    apwr(VB + 48, 32'h00000000); apwr(VB + 52, 32'h3F800000);
+    apwr(VB + 56, 32'h00000000); apwr(VB + 60, 32'h3F800000);
+    apwr(VB + 64, 32'hBEA00000); apwr(VB + 68, 32'h3EE00000);
+    apwr(VB + 72, 32'h3E800000); apwr(VB + 76, 32'h3F000000);
+    apwr(VB + 80, 32'h00000000); apwr(VB + 84, 32'h00000000);
+    apwr(VB + 88, 32'h3F800000); apwr(VB + 92, 32'h3F800000);
+    bv_w = '{1.0, 2.0, 0.5};
+    sh_bary = 2; sh_pos4 = 1'b1; bary_seen = 1'b0;
+    d = mk_draw();
+    d.attr[0].fmt = APU_RAST_VF_RGBA32_SFLOAT;
+    d.attr[0].offset = 12'd0;
+    d.attr[1].fmt = APU_RAST_VF_RGBA32_SFLOAT;
+    d.attr[1].offset = 12'd16;
+    d.vb_stride[0] = 16'd32;
+    d.fs_bary_mask = 2'b11;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    sh_bary = 0; sh_pos4 = 1'b0;
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("baryB code=%0d", w_dpl.code));
 
     // ---- report ---------------------------------------------------------
     // draw-path counters: the suite draws and writes pixels, so both

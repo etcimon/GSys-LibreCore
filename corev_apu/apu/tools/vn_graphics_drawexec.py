@@ -157,7 +157,7 @@ class DrawExecRuntime:
         resolve_bindings(executor, context, op.fs_bindings, scan, 'fragment')
         probe_count = {0: 1, 1: 2, 2: 2}.get(op.topology, 3)
         RasterRuntime(executor, context, Raster(
-            b'\0' * (probe_count * RECORD_STRIDE), op.viewport, op.scissor,
+            b'\0' * (probe_count * ATTR_STRIDE), op.viewport, op.scissor,
             probe_count, op.flat, op.nopersp, op.front_ccw, op.cull,
             op.discard, op.depth_bias, op.depth_clamp, op.poly_mode,
             op.topology, stipple=op.stipple))
@@ -171,7 +171,7 @@ class DrawExecRuntime:
         # every attachment's fmt/location/write_mask is admitted before any
         # work is published.
         WritebackRuntime(executor, context, Writeback(
-            b'\0' * ATTR_STRIDE, b'\0' * ATTR_STRIDE, 1, op.owner,
+            b'\0' * RECORD_STRIDE, b'\0' * ATTR_STRIDE, 1, op.owner,
             op.offset, op.pitch, op.width, op.height, op.fmt,
             op.location, op.depth, op.blend, op.write_mask, op.logic_op,
             op.bounds, extras=op.extra_targets))

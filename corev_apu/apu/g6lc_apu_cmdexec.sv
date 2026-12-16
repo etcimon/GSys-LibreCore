@@ -105,6 +105,10 @@ module g6lc_apu_cmdexec
   output apu_rast_draw_t     rd_o,
   output logic [2:0]         disp_slot_o,
   output apu_sh_desc_t       desc_o, // §12.3 F5 descriptor sideband
+  // §23 D-PUSH: resolved push-descriptor operand writes -> shwave
+  // store + CB-begin clear pulse (see apu_sh_pdsc_wr_t)
+  output apu_sh_pdsc_wr_t    pdsc_wr_o,
+  output logic               pdsc_clr_o,
   output logic [6:0]         push_n_o,
   output logic [2047:0]      push_o,
   output logic [15:0]        done_seq_o,
@@ -163,6 +167,8 @@ module g6lc_apu_cmdexec
     assign rd_o            = '0;
     assign disp_slot_o     = '0;
     assign desc_o          = '{default: '0};
+    assign pdsc_wr_o       = '{default: '0};
+    assign pdsc_clr_o      = 1'b0;
     assign push_n_o        = '0;
     assign push_o          = '0;
     assign done_seq_o      = '0;
@@ -187,7 +193,7 @@ module g6lc_apu_cmdexec
     localparam int unsigned Fifo = 4;
     localparam logic [4:0]   FENCE_NONE = 5'd31;
 
-    typedef enum logic [6:0] {
+    typedef enum logic [7:0] {
       StIdle, StPinReq, StPinCpl, StCntReq, StCntCpl,
       StRdReq, StRdCpl, StResReq, StResCpl, StDispatch,
       StWork, StDrain, StUnpReq, StUnpCpl, StNextBuf,
@@ -206,6 +212,19 @@ module g6lc_apu_cmdexec
       StDrModR0, StDrModR1, StDrModR2, StDrModR3,
       StDrModRC0, StDrModRC1,
       StPayReq, StPayCpl,
+      // §23 D-PUSH stage 2: per-element objtab resolve of the decoded
+      // pd_raw_q operands — buffer LOOKUP (handle->bind_mem/bind_off/
+      // size) then bound-memory READSLOT (kind/gen/UNBACKED/bounds) ->
+      // {mh,eb,esz,ok} into the pdsc_* overlay store
+      StPdRes, StPdBufReq, StPdBufCpl, StPdMemReq, StPdMemCpl,
+      StPdOk0, StPdDone,
+      // §23 D-PUSH image/texel arm: dtype 0..3 resolve view LOOKUP ->
+      // image READSLOT -> per-mip offset/dim walk (StPdMip) -> bound-
+      // memory READSLOT -> sampler LOOKUP (dtype 0/1) -> mid={w2..w6}
+      // record words into the same pdsc beat.  dtype 4/5 (texel) and
+      // the model-rejected forms fail closed through StPdOk0.
+      StPdVwReq, StPdVwCpl, StPdImgReq, StPdImgCpl, StPdMip,
+      StPdIMemReq, StPdIMemCpl, StPdSmpReq, StPdSmpCpl, StPdImgOk,
       // §7b/5a-ii + §12.3 F5: dispatch assembly — pipeline -> pipeline
       // layout -> per bound set {layout compat, pool liveness, poison,
       // binding rows}; resolves into the desc sideband, no flop bind
@@ -219,7 +238,6 @@ module g6lc_apu_cmdexec
       StDsDslReq, StDsDslCpl,
       StDsPoolReq, StDsPoolCpl,
       StDsRowNb, StDsRowNbC,
-      StDsRowRd, StDsRowRdC,
       StDsIssue, StDsDone,
       // §12.3 C/5a: Xfer operand assembly (buffer LOOKUP + bound-memory
       // READSLOT per operand, then the record issues on StWork); G1c
@@ -333,6 +351,96 @@ module g6lc_apu_cmdexec
     logic [4:0]          pay_nset_q;    // bind walk: sets/bindings in the call
     logic [3:0][4:0]     pay_dnb_q;     // bind walk: ndyn per set
                                         // (call order)
+    // §23 D-PUSH: vkCmdPushDescriptorSet{,2} — the pay stream is a
+    // nested VkWriteDescriptorSet array: per write a 4-word header
+    // {dstBinding,dstArrayElement,descriptorCount,descriptorType}
+    // then descriptorCount elements of stride(dtype) union words
+    // (6=buffer {buf,off,rng} u64s, 5=image {smp,view,layout},
+    // 2=texel {view}).  The shared pay_i_q is only 7 bits (<128 words)
+    // while a legal push can exceed that, so the walk uses its own
+    // 10-bit cursor pd_cur_q and terminates on writeCount==imm[2]
+    // rather than pay_n_q.  Completed elements land in pd_raw_q as
+    // {set,binding,element,dtype,handle,off,rng} for the objtab pass.
+    logic                pay_pdesc_q;
+    logic [9:0]          pd_cur_q;      // pay word cursor (10b, 1 chunk)
+    logic [4:0]          pd_wr_q;       // writes completed (imm[2])
+    logic [2:0]          pd_hd_q;       // header word index 0..3
+    logic [3:0]          pd_st_q;       // element stride this write
+    logic [15:0]         pd_el_q;       // elements emitted this write
+    logic [2:0]          pd_wi_q;       // word index inside element
+    logic [15:0]         pd_bind_q;     // dstBinding
+    logic [15:0]         pd_e0_q;       // dstArrayElement
+    logic [15:0]         pd_cnt_q;      // descriptorCount
+    logic [7:0]          pd_type_q;     // descriptorType
+    logic [5:0][31:0]    pd_ew_q;       // current element's raw words
+    // parsed-element buffer (decode stage output); the objtab pass
+    // resolves each {binding,element,dtype,w[]} into the push-operand
+    // store the shwave overlay consults.  set is uniform = imm[1].
+    logic [5:0]          pd_raw_n_q;    // elements buffered (cap 32)
+    logic [31:0]         pd_raw_bind_q [32];
+    logic [31:0]         pd_raw_el_q   [32];
+    logic [31:0]         pd_raw_ty_q   [32];
+    logic [31:0]         pd_raw_w0_q   [32];
+    logic [31:0]         pd_raw_w1_q   [32];
+    logic [31:0]         pd_raw_w2_q   [32];
+    logic [31:0]         pd_raw_w3_q   [32];
+    logic [31:0]         pd_raw_w4_q   [32];
+    logic [31:0]         pd_raw_w5_q   [32];
+    // §23 D-PUSH stage 2: resolved push-operand store.  Overlay key
+    // (set=imm[1], binding, element) -> the record fields shwave
+    // consumes; mh={mem_gen,mem_slot} is re-resolved to the aperture
+    // base by the W_DSA path at the overlay consult.  Buffer dtype
+    // 6/7 resolve here; image 0-3 / texel 4-5 / dynamic 8-9 stay ok=0
+    // (fail-closed) until their operand arms land.
+    logic [5:0]          pdsc_n_q;     // operands stored (cap 32)
+    logic [7:0]          pdsc_set_q  [32];
+    logic [15:0]         pdsc_bind_q [32];
+    logic [15:0]         pdsc_el_q   [32];
+    logic [7:0]          pdsc_ty_q   [32];
+    logic [31:0]         pdsc_mh_q   [32];
+    logic [31:0]         pdsc_eb_q   [32];
+    logic [31:0]         pdsc_es_q   [32];
+    logic                pdsc_ok_q   [32];
+    // resolve iteration + per-element working registers
+    logic [5:0]          pd_ri_q;      // raw element index
+    logic [63:0]         pd_buf_q;     // buffer handle u64
+    logic [63:0]         pd_off_q;     // VkDescriptorBufferInfo.offset
+    logic [63:0]         pd_rng_q;     // VkDescriptorBufferInfo.range
+    logic [63:0]         pd_boff_q;    // buffer bind_offset
+    logic [63:0]         pd_bsz_q;     // buffer size
+    logic [15:0]         pd_mg_q;      // bound memory gen (bind_mgen)
+    logic [15:0]         pd_ms_q;      // bound memory slot
+    logic [31:0]         pd_rbd_q;     // element dstBinding
+    logic [31:0]         pd_rel_q;     // element absolute index
+    logic [7:0]          pd_rty_q;     // element dtype
+    logic                pd_is_img_q;  // element is an image dtype (0..3)
+    // §23 D-PUSH image arm operands: the 5-word VkDescriptorImageInfo
+    // {sampler u64, imageView u64, imageLayout u32} staged per element,
+    // then the resolved view/image/memory/sampler fields the record
+    // pack consumes.  iw[] holds record words w2..w6 ([0]=w2 .. [4]=w6);
+    // iw[0] bit8 (elok) stays 0 here and is patched with pd_ok_w at the
+    // beat, matching the buffer {ok,ty} word.
+    logic [63:0]         pd_smp_q;     // sampler handle u64 {w1,w0}
+    logic [63:0]         pd_vwh_q;     // imageView handle u64 {w3,w2}
+    logic [63:0]         pd_vw_q;      // image-view aux (see vnfront)
+    logic [31:0]         pd_img_bo_q;  // image bind_offset low32
+    logic [15:0]         pd_img_mg_q;  // bound memory gen (bind_mem[31:16])
+    logic [15:0]         pd_img_ms_q;  // bound memory slot (bind_mem[15:0])
+    logic [31:0]         pd_ilay_q;    // layer_bytes = state[18:0]<<6
+    // mip-walk registers (mirror vnfront imw_*): cursor im, level count
+    // in, capture target it (=view baseMip), running byte acc ia, image
+    // base dims iw/ih + fmt, and the captured {off,w,h} at target.
+    logic [4:0]          pd_im_q;
+    logic [4:0]          pd_in_q;
+    logic [4:0]          pd_it_q;
+    logic [31:0]         pd_ia_q;
+    logic [15:0]         pd_iw16_q;
+    logic [15:0]         pd_ih16_q;
+    logic [7:0]          pd_ifmt_q;
+    logic [31:0]         pd_ioff_q;    // mip_offset (bytes before baseMip)
+    logic [15:0]         pd_iwm_q;     // width  at baseMip
+    logic [15:0]         pd_ihm_q;     // height at baseMip
+    logic [31:0]         pd_iw_q [5];   // record words w2..w6 ([0]=w2)
     logic [3:0]          pinned_q;      // per-buffer pin success
     logic                lost_q;        // DEVICE_LOST on this submit
     logic [7:0]          outst_q;       // outstanding work items
@@ -390,6 +498,13 @@ module g6lc_apu_cmdexec
     // Compute shader invocation counter (for pipelineStatistics bit 10)
     logic [31:0]         cs_inv_q;
     logic [QRY_OPEN-1:0][31:0] qry_cs_snap_q;
+    // Free-running 64-bit monotonic timestamp counter (S-TS /
+    // timestampPeriod=1ns @1GHz).  qry_ts_q captures it at the
+    // timestamp-slot commit so the two StQryW counter words are a
+    // stable lo/hi pair; vn_golden marks those reply words wild —
+    // the value is real elapsed engine cycles, not a model constant.
+    logic [63:0]         ts_cnt_q;
+    logic [63:0]         qry_ts_q;
     // combinational open-table search for the pending {pool,index}:
     // open_hit = matching entry or QRY_OPEN; free_hit = first invalid
     logic [3:0]          qry_open_hit;
@@ -436,6 +551,18 @@ module g6lc_apu_cmdexec
     logic [63:0]         cp_xb_w;       // aperture byte base + bind_offset
     logic [63:0]         cp_span_w;     // dstOffset+(count-1)*stride+record
     logic                cp_strd_big_w; // stride exceeds capacity, count>1
+    // §23 D-PUSH stage 2: resolved buffer-descriptor operand fields,
+    // computed unconditionally (consumed only in StPdMemCpl) — legality
+    // mirrors vn_golden's buffer arm: DEVICE_MEMORY kind, bind-time gen
+    // still live, backed aperture, off<=bsz, rng_eff<=bsz-off and
+    // boff+off+rng_eff<=mem.size.  rng==VK_WHOLE_SIZE clamps to bsz-off.
+    logic [63:0]         pd_bsz_w;     // buffer size (zero-ext)
+    logic [63:0]         pd_boff_w;    // bind_offset (zero-ext low32)
+    logic [63:0]         pd_rngeff_w;  // effective descriptor range
+    logic                pd_leg_w;     // operand legality (model parity)
+    logic [31:0]         pd_eb_w;      // bind_off + desc offset
+    logic [31:0]         pd_es_w;      // esz = rng_eff low32
+    logic [31:0]         pd_mh_w;      // {mem_gen,mem_slot} = bind_mem
     // COPY result-word formatting for the StCpWr aperture write —
     // computed in cp_fmt_comb so the issue always_comb stays a pure
     // request mux with no per-branch temporaries
@@ -507,10 +634,6 @@ module g6lc_apu_cmdexec
     logic [15:0]         ds_sdg_q;      // set's DSL generation
     logic [31:0]         ds_pool_q;     // bound set's pool handle
     logic [15:0]         ds_epoch_q;    // bound set's pool epoch
-    logic [4:0]          ds_i_q;        // binding-row cursor
-    logic [4:0]          ds_nb_q;       // layout binding count
-    logic                ds_rh_q;       // row word half (0/1)
-    logic [31:0]         ds_rw0_q;      // row word0 {binding,pad,count}
     apu_sh_desc_t        desc_q;        // F5 sideband being assembled
     logic [2047:0]       push_sh_q;     // 64-word push shadow (256 B)
     logic [6:0]          push_max_q;    // highest written word + 1
@@ -864,6 +987,44 @@ module g6lc_apu_cmdexec
       return ind_w_q[iw];
     endfunction
 
+    // §23 D-PUSH image arm: per-mip geometry helpers, mirrored from
+    // vnfront's StImgMip walk so a pushed image descriptor resolves to
+    // the same record a bound one produces.  f_mdim = max(1, d>>m);
+    // f_mpitch = 64B-aligned row pitch at mip m; f_mul10_32 = shift-add
+    // layer multiply (no multiplier, mirrors vnfront).
+    function automatic logic [15:0] f_mdim(input logic [15:0] d,
+                                           input logic [4:0]  m);
+      logic [15:0] s;
+      s = d >> m;
+      return s == 16'h0 ? 16'd1 : s;
+    endfunction
+    function automatic logic [31:0] f_mpitch(input logic [15:0] w,
+                                             input logic [7:0]  fmt,
+                                             input logic [4:0]  m);
+      logic [15:0] dw;
+      logic [31:0] rb;
+      dw = f_mdim(w, m);
+      unique case (APU_VN_IMG_BPP[fmt[5:0]])
+        8'd1:    rb = {16'h0, dw};
+        8'd2:    rb = {15'h0, dw, 1'b0};
+        8'd4:    rb = {14'h0, dw, 2'b0};
+        8'd8:    rb = {13'h0, dw, 3'b0};
+        8'd16:   rb = {12'h0, dw, 4'b0};
+        default: rb = {14'h0, dw, 2'b0};
+      endcase
+      return (rb + 32'd63) & ~32'd63;
+    endfunction
+    function automatic logic [31:0] f_mul10_32(input logic [31:0] a,
+                                               input logic [9:0]  b);
+      logic [31:0] p0, p1, p2, p3, p4;
+      p0 = (b[0] ? a             : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+      p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
+      p2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
+      p3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
+      p4 = (b[8] ? {a[23:0], 8'b0} : 32'h0) + (b[9] ? {a[22:0], 9'b0} : 32'h0);
+      return ((p0 + p1) + (p2 + p3)) + p4;
+    endfunction
+
     // §3a open-query table search — evaluated on the pending pool
     // handle + query index captured at record dispatch
     always_comb begin
@@ -939,6 +1100,117 @@ module g6lc_apu_cmdexec
       cp_wr_wstrb = cp_wr_addr[2] ? 8'hF0 : 8'h0F;
     end
 
+    // §23 D-PUSH stage 2: buffer-descriptor operand geometry.  Unconditional
+    // (like cp_*_w) — only registered while StPdMemCpl holds the bound
+    // memory entry in ot_cpl_i.  No automatic temporaries leak into
+    // always_ff; every net is a module-level wire.
+    always_comb begin
+      pd_bsz_w   = {32'h0, pd_bsz_q[31:0]};
+      pd_boff_w  = {32'h0, pd_boff_q[31:0]};
+      // rng_eff: VK_WHOLE_SIZE (all-ones) clamps to the buffer's
+      // remaining extent bsz-off, else the declared range verbatim
+      pd_rngeff_w = (pd_rng_q == 64'hFFFF_FFFF_FFFF_FFFF)
+                    ? (pd_bsz_w - pd_off_q) : pd_rng_q;
+      pd_leg_w   = (ot_cpl_i.entry.kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY)) &&
+                   (ot_cpl_i.entry.gen == pd_mg_q) &&
+                   (ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED) &&
+                   (ot_cpl_i.entry.size[63:32] == 32'h0) &&
+                   (pd_off_q <= pd_bsz_w) &&
+                   (pd_rngeff_w <= (pd_bsz_w - pd_off_q)) &&
+                   ((pd_boff_w + pd_off_q + pd_rngeff_w) <=
+                    ot_cpl_i.entry.size);
+      pd_eb_w    = pd_boff_q[31:0] + pd_off_q[31:0];
+      pd_es_w    = pd_rngeff_w[31:0];
+      pd_mh_w    = {pd_mg_q[15:0], pd_ms_q[15:0]};
+    end
+
+    // §23 D-PUSH image arm comb: the mip walk evaluates one level per
+    // StPdMip cycle at cursor pd_im_q — dims/pitch/plane-bytes mirror
+    // vnfront's imw_* exactly (plane = pitch*height as a 14-bit
+    // shift-add, no multiplier).  eb/es/mh are the record's w7/w1/w0:
+    // eb = bind_offset + baseLayer*layer_bytes + mip_offset,
+    // es = layerCount*layer_bytes - mip_offset, mh = bound {gen,slot}.
+    wire [15:0] pd_cwm_w  = f_mdim(pd_iw16_q, pd_im_q);
+    wire [15:0] pd_chm_w  = f_mdim(pd_ih16_q, pd_im_q);
+    wire [31:0] pd_cpt_w  = f_mpitch(pd_iw16_q, pd_ifmt_q, pd_im_q);
+    wire [31:0] pd_cpl0_w = (pd_chm_w[0]  ? pd_cpt_w        : 32'h0) +
+                            (pd_chm_w[1]  ? (pd_cpt_w << 1)  : 32'h0) +
+                            (pd_chm_w[2]  ? (pd_cpt_w << 2)  : 32'h0) +
+                            (pd_chm_w[3]  ? (pd_cpt_w << 3)  : 32'h0);
+    wire [31:0] pd_cpl1_w = (pd_chm_w[4]  ? (pd_cpt_w << 4)  : 32'h0) +
+                            (pd_chm_w[5]  ? (pd_cpt_w << 5)  : 32'h0) +
+                            (pd_chm_w[6]  ? (pd_cpt_w << 6)  : 32'h0) +
+                            (pd_chm_w[7]  ? (pd_cpt_w << 7)  : 32'h0);
+    wire [31:0] pd_cpl2_w = (pd_chm_w[8]  ? (pd_cpt_w << 8)  : 32'h0) +
+                            (pd_chm_w[9]  ? (pd_cpt_w << 9)  : 32'h0) +
+                            (pd_chm_w[10] ? (pd_cpt_w << 10) : 32'h0) +
+                            (pd_chm_w[11] ? (pd_cpt_w << 11) : 32'h0);
+    wire [31:0] pd_cpl3_w = (pd_chm_w[12] ? (pd_cpt_w << 12) : 32'h0) +
+                            (pd_chm_w[13] ? (pd_cpt_w << 13) : 32'h0);
+    wire [31:0] pd_cpl_w  = (pd_cpl0_w + pd_cpl1_w) + (pd_cpl2_w + pd_cpl3_w);
+    // image record extents — valid once StPdIMemCpl/StPdSmpCpl hold the
+    // resolved fields (iw[]/eb/es regs are stable through the commit)
+    wire [31:0] pd_ieb_w  = pd_img_bo_q +
+                            f_mul10_32(pd_ilay_q, pd_vw_q[45:36]) +
+                            pd_ioff_q;
+    wire [31:0] pd_ies_w  = f_mul10_32(pd_ilay_q, pd_vw_q[55:46]) -
+                            pd_ioff_q;
+    wire [31:0] pd_imh_w  = {pd_img_mg_q, pd_img_ms_q};
+    // view-compat gate for the image resolve: usage bits must cover the
+    // descriptor type (STORAGE_IMAGE needs bit3, sampled/combined bit2)
+    wire        pd_iuse_bad_w =
+        ((ot_cpl_i.entry.aux[63:54] &
+          ((pd_rty_q[7:0] == 8'd3) ? 10'h008 : 10'h004)) !=
+         ((pd_rty_q[7:0] == 8'd3) ? 10'h008 : 10'h004));
+
+    // §23 D-PUSH stage 4: stream each resolved push element to shwave's
+    // CB-local operand store.  `we` is high for exactly the commit cycle
+    // — StPdMemCpl's ok=1 write or StPdOk0's fail-closed null — and only
+    // while the append cursor is in range (mirrors the pdsc_* 32-cap so
+    // idx never wraps).  `pdsc_clr_o` pulses on each PRIMARY command-
+    // buffer begin — the same !sec_v_q gate that clears the other CB-
+    // local dynamic state (push descriptors are not inherited by
+    // secondaries and do not survive a new primary buffer).
+    wire        pd_ok_w  = ((state_q == StPdMemCpl) && ot_cpl_valid_i &&
+                            (ot_cpl_i.status == APU_OBJTAB_OK) && pd_leg_w) ||
+                           (state_q == StPdImgOk);
+    wire        pd_bad_w = (state_q == StPdOk0);
+    wire        pd_wr_w  = (pd_ok_w || pd_bad_w) && (pdsc_n_q < 6'd32);
+    wire        pd_clr_w = (state_q == StCntCpl) && cr_cpl_valid_i &&
+                           (cr_cpl_i.status == APU_CMDREC_OK) &&
+                           (cr_cpl_i.count != 32'h0) && !sec_v_q;
+    always_comb begin
+      pdsc_wr_o = '{default: '0};
+      if (pd_wr_w) begin
+        pdsc_wr_o.we   = 1'b1;
+        pdsc_wr_o.idx  = pdsc_n_q[4:0];
+        pdsc_wr_o.dstset  = rec_q.imm[1][2:0];
+        pdsc_wr_o.binding = pd_rbd_q[15:0];
+        pdsc_wr_o.el   = pd_rel_q[15:0];
+        pdsc_wr_o.ty   = pd_rty_q[7:0];
+        pdsc_wr_o.mh   = pd_ok_w ? (pd_is_img_q ? pd_imh_w : pd_mh_w)
+                                 : 32'h0;
+        pdsc_wr_o.eb   = pd_ok_w ? (pd_is_img_q ? pd_ieb_w : pd_eb_w)
+                                 : 32'h0;
+        pdsc_wr_o.es   = pd_ok_w ? (pd_is_img_q ? pd_ies_w : pd_es_w)
+                                 : 32'h0;
+        // record words w2..w6 verbatim.  Buffer elements carry only the
+        // {ok,ty} kind word at w2 (w3..w6 stay 0); image elements fill
+        // w2..w6 with {width,flags,kind}/{dim,mips,fmt,h}/{swz,layers}/
+        // {sampler aux lo,hi} resolved by the StPdImg* chain.  `mid` is
+        // the authoritative record payload — shwave packs {eb,mid,es,mh}
+        // verbatim into dsc_rec_q.  iw[0] bit8 (elok) is patched with
+        // pd_ok_w here exactly like the buffer {ok,ty} word.
+        pdsc_wr_o.mid  = pd_is_img_q
+                         ? {pd_iw_q[4], pd_iw_q[3], pd_iw_q[2],
+                            pd_iw_q[1], {pd_iw_q[0][31:9], pd_ok_w,
+                                         pd_iw_q[0][7:0]}}
+                         : {128'h0, {23'h0, pd_ok_w, pd_rty_q}};
+        pdsc_wr_o.ok   = pd_ok_w;
+      end
+      pdsc_clr_o = pd_clr_w;
+    end
+
     always_comb begin
       cr_req_valid_o = 1'b0;
       cr_req_o       = '0;
@@ -1000,12 +1272,16 @@ module g6lc_apu_cmdexec
           // header words (pay[0..1]); the values start at +2
           op_req_valid_o = 1'b1;
           op_req_o       = '{op: APU_OBJPAY_OP_READ,
-                             addr: rec_q.imm[7] + 32'(pay_i_q) +
-                                   (pay_push_q ? 32'd2 :
-                                    // BeginRP stream leads with
-                                    // {rp id, fb id, area} — 8 words
-                                    // before clearValueCount
-                                    pay_clr_q ? 32'd8 : 32'd0),
+                             addr: rec_q.imm[7] +
+                                   // §23 D-PUSH: dedicated 10-bit cursor
+                                   // (pay_i_q is only 7 bits)
+                                   (pay_pdesc_q ? 32'(pd_cur_q) :
+                                    32'(pay_i_q) +
+                                    (pay_push_q ? 32'd2 :
+                                     // BeginRP stream leads with
+                                     // {rp id, fb id, area} — 8 words
+                                     // before clearValueCount
+                                     pay_clr_q ? 32'd8 : 32'd0)),
                              default: '0};
         end
         // §5a G3b-iii: vkCmdExecuteCommands — the secondary-buffer
@@ -1123,18 +1399,14 @@ module g6lc_apu_cmdexec
                              kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
                              default: '0};
         end
-        StDsRowNb, StDsRowRd: begin
+        StDsRowNb: begin
           op_req_valid_o = 1'b1;
           // ds_slo_q is the layout payload word base
-          // (aux[63:48] << 6), a 22-bit address.  The header and the
-          // bind rows sit at that base; a 16-bit slice aliases every
-          // layout whose chunk index is >= 1024.
+          // (aux[63:48] << 6), a 22-bit address.  The header sits at
+          // that base; a 16-bit slice aliases every layout whose
+          // chunk index is >= 1024.
           op_req_o       = '{op: APU_OBJPAY_OP_READ,
-                             addr: state_q == StDsRowNb
-                                   ? ds_slo_q
-                                   : ds_slo_q + 32'd1 +
-                                     (32'(ds_i_q) << 1) +
-                                     32'(ds_rh_q),
+                             addr: ds_slo_q,
                              default: '0};
         end
         StDsIssue: begin
@@ -1173,6 +1445,55 @@ module g6lc_apu_cmdexec
           ot_req_o       = '{op: APU_OBJTAB_OP_READSLOT,
                              id: {48'h0, xf_ms_q},
                              kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
+                             default: '0};
+        end
+        // §23 D-PUSH stage 2: resolve one decoded element.  StPdBufReq
+        // LOOKUPs the tagged-u64 buffer client id through the directory
+        // (APU_VN_ID_TAG forces the id-form probe); StPdMemReq READSLOTs
+        // the bound memory {gen,slot} for the bounds/UNBACKED/gen check.
+        StPdBufReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_LOOKUP,
+                             id: APU_VN_ID_TAG | pd_buf_q,
+                             kind: 6'(APU_VN_KIND_VK_BUFFER),
+                             default: '0};
+        end
+        StPdMemReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_READSLOT,
+                             id: {48'h0, pd_ms_q},
+                             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
+                             default: '0};
+        end
+        // §23 D-PUSH image arm requests — same LOOKUP/READSLOT idiom as
+        // vnfront's StUpdImg*: the view is a tagged client id, the image
+        // and bound memory resolve by raw slot, the sampler is tagged.
+        StPdVwReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_LOOKUP,
+                             id: APU_VN_ID_TAG | pd_vwh_q,
+                             kind: 6'(APU_VN_KIND_VK_IMAGE_VIEW),
+                             default: '0};
+        end
+        StPdImgReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_READSLOT,
+                             id: {48'h0, pd_vw_q[15:0]},
+                             kind: 6'(APU_VN_KIND_VK_IMAGE),
+                             default: '0};
+        end
+        StPdIMemReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_READSLOT,
+                             id: {48'h0, pd_img_ms_q},
+                             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
+                             default: '0};
+        end
+        StPdSmpReq: begin
+          ot_req_valid_o = 1'b1;
+          ot_req_o       = '{op: APU_OBJTAB_OP_LOOKUP,
+                             id: APU_VN_ID_TAG | pd_smp_q,
+                             kind: 6'(APU_VN_KIND_VK_SAMPLER),
                              default: '0};
         end
         StUnpReq: begin
@@ -1311,8 +1632,8 @@ module g6lc_apu_cmdexec
         // word[0] bit0 is availability, words[1:4] hold up to four
         // 32-bit counter deltas in spec order.  reset clears avail;
         // timestamp/end set avail then commit their counter words
-        // (timestamp's honest 0 — the bounded model matches vn_golden
-        // and advertises no deterministic cycle timestamp; end's
+        // (timestamp's captured ts_cnt lo/hi — a real free-running
+        // engine-cycle count, wild to the bounded model; end's
         // differenced deltas ride cd[])
         StQryW: begin
           op_req_valid_o = 1'b1;
@@ -1325,7 +1646,9 @@ module g6lc_apu_cmdexec
                                       ? qry_cd_q[(qry_wsub_q == 4'd0)
                                           ? 4'd0
                                           : (qry_wsub_q - 4'd1)]
-                                      : 32'h0,
+                                      : (qry_wsub_q == 4'd1)
+                                          ? qry_ts_q[31:0]
+                                          : qry_ts_q[63:32],
                              default: '0};
         end
         // ---- COPY_QUERY_POOL_RESULTS operand resolve ---------------
@@ -1577,16 +1900,42 @@ module g6lc_apu_cmdexec
         ds_slhash_q <= '0;
         ds_sdsl_q   <= '0;   ds_sdg_q <= '0;
         ds_pool_q   <= '0;   ds_epoch_q <= '0;
-        ds_i_q      <= '0;   ds_nb_q <= '0;
-        ds_rw0_q    <= '0;
         desc_q      <= '{default: '0};
-        ds_rh_q     <= '0;
         pay_bind_q  <= 1'b0;
         pay_nset_q  <= '0;   pay_dnb_q <= '0;
         push_sh_q   <= '0;
         push_max_q  <= '0;
         pay_push_q  <= 1'b0;
         pay_dst_q   <= '0;
+        pay_pdesc_q <= 1'b0;
+        pd_cur_q    <= '0;   pd_wr_q <= '0;   pd_hd_q <= '0;
+        pd_st_q     <= '0;   pd_el_q <= '0;   pd_wi_q <= '0;
+        pd_bind_q   <= '0;   pd_e0_q <= '0;   pd_cnt_q <= '0;
+        pd_type_q   <= '0;   pd_ew_q <= '0;
+        pd_raw_n_q  <= '0;
+        pdsc_n_q    <= '0;
+        for (int i = 0; i < 32; i++) begin
+          pd_raw_bind_q[i] <= '0; pd_raw_el_q[i] <= '0;
+          pd_raw_ty_q[i]   <= '0;
+          pd_raw_w0_q[i]   <= '0; pd_raw_w1_q[i] <= '0;
+          pd_raw_w2_q[i]   <= '0; pd_raw_w3_q[i] <= '0;
+          pd_raw_w4_q[i]   <= '0; pd_raw_w5_q[i] <= '0;
+          pdsc_set_q[i]    <= '0; pdsc_bind_q[i] <= '0;
+          pdsc_el_q[i]     <= '0; pdsc_ty_q[i]  <= '0;
+          pdsc_mh_q[i]     <= '0; pdsc_eb_q[i]  <= '0;
+          pdsc_es_q[i]     <= '0; pdsc_ok_q[i]  <= '0;
+        end
+        pd_ri_q     <= '0;
+        pd_buf_q    <= '0; pd_off_q <= '0; pd_rng_q <= '0;
+        pd_boff_q   <= '0; pd_bsz_q <= '0; pd_mg_q <= '0; pd_ms_q <= '0;
+        pd_rbd_q    <= '0; pd_rel_q <= '0; pd_rty_q <= '0;
+        pd_is_img_q <= 1'b0;
+        pd_smp_q    <= '0; pd_vwh_q <= '0; pd_vw_q <= '0;
+        pd_img_bo_q <= '0; pd_img_mg_q <= '0; pd_img_ms_q <= '0;
+        pd_ilay_q   <= '0; pd_ioff_q <= '0; pd_iwm_q <= '0; pd_ihm_q <= '0;
+        pd_im_q     <= '0; pd_in_q <= '0; pd_it_q <= '0; pd_ia_q <= '0;
+        pd_iw16_q   <= '0; pd_ih16_q <= '0; pd_ifmt_q <= '0;
+        for (int i = 0; i < 5; i++) pd_iw_q[i] <= '0;
         xf_opnd_q   <= '0;
         xf_ms_q     <= '0;
         xf_mg_q     <= '0;
@@ -1626,6 +1975,8 @@ module g6lc_apu_cmdexec
         qry_cd_q    <= '0;
         cs_inv_q    <= '0;
         qry_cs_snap_q <= '0;
+        ts_cnt_q    <= 64'd1;
+        qry_ts_q    <= '0;
         dyn_lw_q    <= 32'h3F800000;
         vp_arr_q    <= '0;
         sc_arr_q    <= '0;
@@ -1673,6 +2024,10 @@ module g6lc_apu_cmdexec
         pay_ib_q    <= 1'b0; pay_bc_q <= 1'b0; clr_ok_q <= 1'b0;
         pay_ret_q   <= StNextBuf;
       end else begin
+        // S-TS: the device timestamp counter free-runs on the engine
+        // clock — one tick per cycle, 64-bit, reset to 1 so the first
+        // stamp is never the reset value
+        ts_cnt_q <= ts_cnt_q + 64'd1;
         // work completions retire outstanding items.  A non-OK done
         // code (FAULT/BUDGET/UNSUPPORTED) is an EXECUTION-TIME fault:
         // the work item retires with undefined results, the
@@ -1874,6 +2229,11 @@ module g6lc_apu_cmdexec
                 da_q        <= '0; da_valid_q <= 1'b0;
                 bconst_q    <= '0;
                 push_sh_q   <= '0; push_max_q <= '0;
+                // §23 D-PUSH: push-descriptor operands are CB-local
+                // dynamic state — cleared at primary-begin like the
+                // push-constant window.  pdsc_n_q is the store count;
+                // stale entries beyond it are unreachable to W_DS0.
+                pdsc_n_q    <= '0;
                 dr_dynmask_q <= '0;
                 dyn_cull_q  <= '0; dyn_ff_q <= 1'b0; dyn_top_q <= 8'd3;
                 dyn_dte_q   <= 1'b0; dyn_dwr_q <= 1'b0; dyn_dbn_q <= 1'b0;
@@ -1923,6 +2283,7 @@ module g6lc_apu_cmdexec
               pay_clr_q  <= 1'b0;
               pay_ib_q   <= 1'b0;
               pay_bc_q   <= 1'b0;
+              pay_pdesc_q <= 1'b0;
               clr_ok_q   <= 1'b0;
               pay_ret_q  <= StNextBuf;
               xf_for_q   <= 2'd0;
@@ -1983,7 +2344,107 @@ module g6lc_apu_cmdexec
                        pay_push_q, op_cpl_i.status, $time);
 `endif
 // pragma translate_on
-              if (pay_push_q) begin
+              if (pay_pdesc_q) begin
+                // §23 D-PUSH: nested VkWriteDescriptorSet stream.  Header
+                // words (pd_hd_q 0..3) = {dstBinding, dstArrayElement,
+                // descriptorCount, descriptorType}; then descriptorCount
+                // elements of pd_st_q stride words each.  Cursor is the
+                // dedicated pd_cur_q (10b); termination is writeCount.
+                if (pd_hd_q < 3'd4) begin
+                  case (pd_hd_q)
+                    3'd0: pd_bind_q <= op_cpl_i.rdata[15:0];
+                    3'd1: pd_e0_q   <= op_cpl_i.rdata[15:0];
+                    3'd2: pd_cnt_q  <= op_cpl_i.rdata[15:0];
+                    default: begin
+                      pd_type_q <= op_cpl_i.rdata[7:0];
+                      // stride(dtype): 6-9 buffer=6, 0-3 image=5,
+                      // 4-5 texel=2, else invalid
+                      pd_st_q <= (op_cpl_i.rdata inside
+                                  {32'd6,32'd7,32'd8,32'd9}) ? 4'd6 :
+                                 (op_cpl_i.rdata <= 32'd3)     ? 4'd5 :
+                                 (op_cpl_i.rdata inside
+                                  {32'd4,32'd5})               ? 4'd2 : 4'd0;
+                    end
+                  endcase
+                  if (pd_hd_q == 3'd3) begin
+                    // dtype word is op_cpl_i.rdata NOW; pd_st_q (the
+                    // registered stride) only settles next cycle, so
+                    // test the raw word for the invalid-stride bail
+                    if (!((op_cpl_i.rdata inside
+                          {32'd6,32'd7,32'd8,32'd9}) ||
+                          (op_cpl_i.rdata <= 32'd3) ||
+                          (op_cpl_i.rdata inside {32'd4,32'd5}))) begin
+                      lost_q  <= 1'b1;
+                      state_q <= StUnpReq;
+                    end else if (pd_cnt_q == 16'd0) begin
+                      // degenerate zero-descriptor write: no element
+                      // words — advance straight to the next write (or
+                      // done) so the element phase can't spin forever
+                      if (pd_wr_q + 5'd1 == 5'(rec_q.imm[2]))
+                        state_q <= pay_ret_q;
+                      else begin
+                        pd_wr_q <= pd_wr_q + 5'd1;
+                        pd_hd_q <= 3'd0;
+                        state_q <= StPayReq;
+                      end
+                    end else begin
+                      pd_hd_q <= 3'd4;
+                      pd_el_q <= 16'd0;
+                      pd_wi_q <= 3'd0;
+                      state_q <= StPayReq;
+                    end
+                  end else begin
+                    pd_hd_q <= pd_hd_q + 3'd1;
+                    state_q  <= StPayReq;
+                  end
+                end else begin
+                  // element word pd_wi_q of the current element
+                  pd_ew_q[pd_wi_q] <= op_cpl_i.rdata;
+                  if (pd_wi_q == pd_st_q - 4'd1) begin
+                    // element complete → buffer {bind,elem,type,words}.
+                    // The LAST stride word is op_cpl_i.rdata (written
+                    // this cycle); earlier words come from pd_ew_q.
+                    // Strides are only {2,5,6} → last-idx ∈ {1,4,5},
+                    // so w0/w2/w3 are never the current word.
+                    if (pd_raw_n_q < 6'd32) begin
+                      pd_raw_bind_q[pd_raw_n_q[4:0]] <= {16'h0, pd_bind_q};
+                      pd_raw_el_q[pd_raw_n_q[4:0]]   <=
+                          {16'h0, pd_e0_q} + pd_el_q;
+                      pd_raw_ty_q[pd_raw_n_q[4:0]]   <= {24'h0, pd_type_q};
+                      pd_raw_w0_q[pd_raw_n_q[4:0]]   <= pd_ew_q[0];
+                      pd_raw_w1_q[pd_raw_n_q[4:0]]   <=
+                          (pd_st_q == 4'd2) ? op_cpl_i.rdata : pd_ew_q[1];
+                      pd_raw_w2_q[pd_raw_n_q[4:0]]   <=
+                          (pd_st_q > 4'd2) ? pd_ew_q[2] : 32'h0;
+                      pd_raw_w3_q[pd_raw_n_q[4:0]]   <=
+                          (pd_st_q > 4'd3) ? pd_ew_q[3] : 32'h0;
+                      pd_raw_w4_q[pd_raw_n_q[4:0]]   <=
+                          (pd_st_q == 4'd5) ? op_cpl_i.rdata :
+                          (pd_st_q > 4'd4)  ? pd_ew_q[4] : 32'h0;
+                      pd_raw_w5_q[pd_raw_n_q[4:0]]   <=
+                          (pd_st_q == 4'd6) ? op_cpl_i.rdata : 32'h0;
+                      pd_raw_n_q <= pd_raw_n_q + 6'd1;
+                    end
+                    pd_wi_q <= 3'd0;
+                    if (pd_el_q + 16'd1 == pd_cnt_q) begin
+                      // write complete → next header or all done
+                      if (pd_wr_q + 5'd1 == 5'(rec_q.imm[2])) begin
+                        state_q <= pay_ret_q;
+                      end else begin
+                        pd_wr_q <= pd_wr_q + 5'd1;
+                        pd_hd_q <= 3'd0;
+                        state_q <= StPayReq;
+                      end
+                    end else begin
+                      pd_el_q <= pd_el_q + 16'd1;
+                      state_q <= StPayReq;
+                    end
+                  end else begin
+                    pd_wi_q <= pd_wi_q + 3'd1;
+                    state_q  <= StPayReq;
+                  end
+                end
+              end else if (pay_push_q) begin
                 // §7b: merge the PushConstants payload into the
                 // 64-word shadow at the imm[1] word offset
                 push_sh_q[32*(pay_dst_q + pay_i_q[5:0]) +: 32] <=
@@ -2066,10 +2527,248 @@ module g6lc_apu_cmdexec
                 snap_q.dset[3'(rec_q.imm[1] + {24'h0, pay_i_q})] <=
                     op_cpl_i.rdata;
               end
-              pay_i_q <= pay_i_q + 7'd1;
-              state_q <= pay_i_q + 7'd1 >= pay_n_q
-                         ? pay_ret_q : StPayReq;
+              if (pay_pdesc_q) begin
+                // D-PUSH: dedicated cursor; state_q was set by the
+                // decode branch (StPayReq / pay_ret_q / StUnpReq)
+                pd_cur_q <= pd_cur_q + 10'd1;
+              end else begin
+                pay_i_q <= pay_i_q + 7'd1;
+                state_q <= pay_i_q + 7'd1 >= pay_n_q
+                           ? pay_ret_q : StPayReq;
+              end
             end
+          end
+
+          // ---- §23 D-PUSH stage 2: operand resolve ------------------
+          // Walk pd_raw_q; buffer dtype 6/7 resolve handle->bind_mem->
+          // bound memory into {mh,eb,esz,ok}.  EVERY failure (objtab
+          // miss/gen/kind, illegal bounds, non-buffer dtype) stores a
+          // fail-closed ok=0 operand — model elok=0 parity, never a
+          // device-lost (a bad descriptor is a null operand).
+          StPdRes: begin
+            if (pd_ri_q >= pd_raw_n_q) begin
+              state_q <= StPdDone;
+            end else begin
+              pd_rbd_q <= pd_raw_bind_q[pd_ri_q[4:0]];
+              pd_rel_q <= pd_raw_el_q[pd_ri_q[4:0]];
+              pd_rty_q <= pd_raw_ty_q[pd_ri_q[4:0]][7:0];
+              // buffer-backed dtypes 6-9 (uniform/storage buffer +
+              // dynamic variants) share the 6-word VkBuffer layout and
+              // resolve identically.  Image dtypes 0-3 stage the 5-word
+              // VkDescriptorImageInfo {sampler u64, imageView u64,
+              // imageLayout u32} and take the StPdImg* chain; texel
+              // 4-5 (model-rejected) and anything else fail closed.
+              if (pd_raw_ty_q[pd_ri_q[4:0]][7:0] inside
+                  {8'd6, 8'd7, 8'd8, 8'd9}) begin
+                pd_is_img_q <= 1'b0;
+                pd_buf_q <= {pd_raw_w1_q[pd_ri_q[4:0]], pd_raw_w0_q[pd_ri_q[4:0]]};
+                pd_off_q <= {pd_raw_w3_q[pd_ri_q[4:0]], pd_raw_w2_q[pd_ri_q[4:0]]};
+                pd_rng_q <= {pd_raw_w5_q[pd_ri_q[4:0]], pd_raw_w4_q[pd_ri_q[4:0]]};
+                state_q   <= StPdBufReq;
+              end else if (pd_raw_ty_q[pd_ri_q[4:0]][7:0] <= 8'd3) begin
+                pd_is_img_q <= 1'b1;
+                // {smp u64, view u64, layout u32}: sampler = {w1,w0},
+                // view = {w3,w2}, layout word w4 unused (matches
+                // vnfront StUpdImgRd).  iw[] clears; iw[0] carries the
+                // dtype kind now and gains the base-mip width later.
+                pd_smp_q <= {pd_raw_w1_q[pd_ri_q[4:0]],
+                             pd_raw_w0_q[pd_ri_q[4:0]]};
+                pd_vwh_q <= {pd_raw_w3_q[pd_ri_q[4:0]],
+                             pd_raw_w2_q[pd_ri_q[4:0]]};
+                pd_iw_q  <= '{default: '0};
+                pd_iw_q[0] <= {16'h0, 7'h0, 1'b0,
+                               pd_raw_ty_q[pd_ri_q[4:0]][7:0]};
+                // extent regs start clean — a pure SAMPLER (dtype 0)
+                // never reaches the image/memory resolve, so these stay
+                // 0 and the record commits mh=eb=es=0 like vnfront.
+                pd_img_bo_q <= '0; pd_img_mg_q <= '0; pd_img_ms_q <= '0;
+                pd_ilay_q   <= '0; pd_ioff_q <= '0;
+                pd_iwm_q    <= '0; pd_ihm_q <= '0;
+                // SAMPLER(0) resolves the sampler pair only; the image
+                // types walk view->image->mip->memory first.
+                state_q <= (pd_raw_ty_q[pd_ri_q[4:0]][7:0] == 8'd0)
+                           ? StPdSmpReq : StPdVwReq;
+              end else begin
+                pd_is_img_q <= 1'b0;
+                state_q <= StPdOk0;
+              end
+            end
+          end
+          StPdBufReq: if (ot_req_ready_i) state_q <= StPdBufCpl;
+          StPdBufCpl: if (ot_cpl_valid_i) begin
+            if (ot_cpl_i.status != APU_OBJTAB_OK ||
+                ot_cpl_i.entry.bind_mem[15:0] == APU_OBJTAB_SLOT_NONE ||
+                |ot_cpl_i.entry.size[63:32]) begin
+              state_q <= StPdOk0;
+            end else begin
+              pd_boff_q <= ot_cpl_i.entry.bind_offset;
+              pd_bsz_q  <= ot_cpl_i.entry.size;
+              pd_mg_q   <= ot_cpl_i.entry.bind_mem[31:16];
+              pd_ms_q   <= ot_cpl_i.entry.bind_mem[15:0];
+              state_q   <= StPdMemReq;
+            end
+          end
+          StPdMemReq: if (ot_req_ready_i) state_q <= StPdMemCpl;
+          StPdMemCpl: if (ot_cpl_valid_i) begin
+            if (ot_cpl_i.status == APU_OBJTAB_OK && pd_leg_w) begin
+              // §23 D-PUSH: append into the CB-local push-operand store.
+              // pdsc_n_q is the running append cursor/count across ALL
+              // push commands in this buffer (later pushes append; the
+              // W_DS0 consumer picks the last match per key).  Capped at
+              // 32 (= profile maxPushDescriptors); overflow drops the
+              // store but the resolve walk still drains cleanly.
+              if (pdsc_n_q < 6'd32) begin
+                pdsc_set_q[pdsc_n_q[4:0]]  <= rec_q.imm[1][7:0];
+                pdsc_bind_q[pdsc_n_q[4:0]] <= pd_rbd_q[15:0];
+                pdsc_el_q[pdsc_n_q[4:0]]   <= pd_rel_q[15:0];
+                pdsc_ty_q[pdsc_n_q[4:0]]   <= pd_rty_q;
+                pdsc_mh_q[pdsc_n_q[4:0]]   <= pd_mh_w;
+                pdsc_eb_q[pdsc_n_q[4:0]]   <= pd_eb_w;
+                pdsc_es_q[pdsc_n_q[4:0]]   <= pd_es_w;
+                pdsc_ok_q[pdsc_n_q[4:0]]   <= 1'b1;
+                pdsc_n_q <= pdsc_n_q + 6'd1;
+              end
+              pd_ri_q <= pd_ri_q + 6'd1;
+              state_q <= (pd_ri_q + 6'd1 >= pd_raw_n_q)
+                         ? StPdDone : StPdRes;
+            end else begin
+              state_q <= StPdOk0;
+            end
+          end
+          StPdOk0: begin
+            // fail-closed null operand (model elok=0): same append slot.
+            if (pdsc_n_q < 6'd32) begin
+              pdsc_set_q[pdsc_n_q[4:0]]  <= rec_q.imm[1][7:0];
+              pdsc_bind_q[pdsc_n_q[4:0]] <= pd_rbd_q[15:0];
+              pdsc_el_q[pdsc_n_q[4:0]]   <= pd_rel_q[15:0];
+              pdsc_ty_q[pdsc_n_q[4:0]]   <= pd_rty_q;
+              pdsc_mh_q[pdsc_n_q[4:0]]   <= '0;
+              pdsc_eb_q[pdsc_n_q[4:0]]   <= '0;
+              pdsc_es_q[pdsc_n_q[4:0]]   <= '0;
+              pdsc_ok_q[pdsc_n_q[4:0]]   <= 1'b0;
+              pdsc_n_q <= pdsc_n_q + 6'd1;
+            end
+            pd_ri_q <= pd_ri_q + 6'd1;
+            state_q <= (pd_ri_q + 6'd1 >= pd_raw_n_q)
+                       ? StPdDone : StPdRes;
+          end
+          StPdDone: begin
+            state_q  <= StNextBuf;
+          end
+
+          // ---- §23 D-PUSH image arm: view->image->mip->memory->sampler
+          // Mirrors vnfront StUpdImg*; every miss/kind/gen/usage failure
+          // drops to StPdOk0 (fail-closed ok=0, model elok=0 parity).
+          StPdVwReq: if (ot_req_ready_i) state_q <= StPdVwCpl;
+          StPdVwCpl: if (ot_cpl_valid_i) begin
+            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+              state_q <= StPdOk0;
+            end else begin
+              pd_vw_q  <= ot_cpl_i.entry.aux;
+              state_q  <= StPdImgReq;
+            end
+          end
+          StPdImgReq: if (ot_req_ready_i) state_q <= StPdImgCpl;
+          StPdImgCpl: if (ot_cpl_valid_i) begin
+            // image entry: kind, a bound memory slot, and usage covering
+            // the descriptor type (STORAGE_IMAGE bit3, sampled bit2)
+            if (ot_cpl_i.status != APU_OBJTAB_OK ||
+                ot_cpl_i.entry.kind != 6'(APU_VN_KIND_VK_IMAGE) ||
+                ot_cpl_i.entry.bind_mem[15:0] == APU_OBJTAB_SLOT_NONE ||
+                pd_iuse_bad_w) begin
+              state_q <= StPdOk0;
+            end else begin
+              pd_img_bo_q <= ot_cpl_i.entry.bind_offset[31:0];
+              pd_img_mg_q <= ot_cpl_i.entry.bind_mem[31:16];
+              pd_img_ms_q <= ot_cpl_i.entry.bind_mem[15:0];
+              // layer_bytes was baked into state[18:0]<<6 at create
+              pd_ilay_q   <= {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};
+              // seed the mip walk at level 0, capture target = the
+              // view's baseMip (vw[31:28]); nm = image mipLevels
+              pd_im_q   <= '0;
+              pd_in_q   <= 5'(ot_cpl_i.entry.aux[44:40]);
+              pd_it_q   <= {1'b0, pd_vw_q[31:28]};
+              pd_ia_q   <= '0;
+              pd_iw16_q <= ot_cpl_i.entry.aux[15:0];
+              pd_ih16_q <= ot_cpl_i.entry.aux[31:16];
+              pd_ifmt_q <= ot_cpl_i.entry.aux[39:32];
+              state_q   <= StPdMip;
+            end
+          end
+          // one mip level per cycle; captures {off,w,h} at baseMip.
+          // Runs to nm like vnfront (layer_bytes cross-check not needed
+          // — pd_ilay_q already holds the baked total).
+          StPdMip: begin
+            if (pd_im_q == pd_it_q) begin
+              pd_ioff_q <= pd_ia_q;
+              pd_iwm_q  <= pd_cwm_w;
+              pd_ihm_q  <= pd_chm_w;
+            end
+            if (pd_im_q + 5'd1 >= pd_in_q) begin
+              state_q <= StPdIMemReq;
+            end else begin
+              pd_ia_q <= pd_ia_q + pd_cpl_w;
+              pd_im_q <= pd_im_q + 5'd1;
+            end
+          end
+          StPdIMemReq: if (ot_req_ready_i) state_q <= StPdIMemCpl;
+          StPdIMemCpl: if (ot_cpl_valid_i) begin
+            // bound memory: kind, live generation, backed aperture —
+            // mirrors vnfront StUpdImgMC (no explicit extent bound; the
+            // record's eb/es are consumed by W_TX).
+            if (ot_cpl_i.status != APU_OBJTAB_OK ||
+                ot_cpl_i.entry.kind !=
+                    6'(APU_VN_KIND_VK_DEVICE_MEMORY) ||
+                ot_cpl_i.entry.gen != pd_img_mg_q ||
+                ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED) begin
+              state_q <= StPdOk0;
+            end else begin
+              // record w2={width@baseMip,flags0,kind}, w3={dim,mips,fmt,
+              // height@baseMip}, w4={0,swz,layers}; sampler words w5/w6
+              // fill at StPdSmpCpl for COMBINED/SAMPLER, stay 0 else.
+              pd_iw_q[0] <= {pd_iwm_q, 7'h0, 1'b0, pd_rty_q[7:0]};
+              pd_iw_q[1] <= {{1'b0, pd_vw_q[58:56], pd_vw_q[35:32]},
+                             pd_ifmt_q, pd_ihm_q};
+              pd_iw_q[2] <= {4'h0, pd_vw_q[27:16],
+                             16'(pd_vw_q[55:46])};
+              if (pd_rty_q[7:0] == 8'd1) begin
+                state_q <= StPdSmpReq;   // COMBINED_IMAGE_SAMPLER
+              end else begin
+                pd_iw_q[3] <= '0;
+                pd_iw_q[4] <= '0;
+                state_q <= StPdImgOk;
+              end
+            end
+          end
+          StPdSmpReq: if (ot_req_ready_i) state_q <= StPdSmpCpl;
+          StPdSmpCpl: if (ot_cpl_valid_i) begin
+            // sampler resolved: record w5/w6 = its packed aux
+            if (ot_cpl_i.status == APU_OBJTAB_OK) begin
+              pd_iw_q[3] <= ot_cpl_i.entry.aux[31:0];
+              pd_iw_q[4] <= ot_cpl_i.entry.aux[63:32];
+              state_q    <= StPdImgOk;
+            end else begin
+              state_q <= StPdOk0;
+            end
+          end
+          // image commit: same append slot as the buffer ok path; the
+          // beat's pd_ok_w fires on this state and packs {eb,mid,es,mh}
+          // from the resolved image fields.
+          StPdImgOk: begin
+            if (pdsc_n_q < 6'd32) begin
+              pdsc_set_q[pdsc_n_q[4:0]]  <= rec_q.imm[1][7:0];
+              pdsc_bind_q[pdsc_n_q[4:0]] <= pd_rbd_q[15:0];
+              pdsc_el_q[pdsc_n_q[4:0]]   <= pd_rel_q[15:0];
+              pdsc_ty_q[pdsc_n_q[4:0]]   <= pd_rty_q;
+              pdsc_mh_q[pdsc_n_q[4:0]]   <= pd_imh_w;
+              pdsc_eb_q[pdsc_n_q[4:0]]   <= pd_ieb_w;
+              pdsc_es_q[pdsc_n_q[4:0]]   <= pd_ies_w;
+              pdsc_ok_q[pdsc_n_q[4:0]]   <= 1'b1;
+              pdsc_n_q <= pdsc_n_q + 6'd1;
+            end
+            pd_ri_q <= pd_ri_q + 6'd1;
+            state_q <= (pd_ri_q + 6'd1 >= pd_raw_n_q)
+                       ? StPdDone : StPdRes;
           end
 
           // ---- dispatch ----------------------------------------------
@@ -2262,10 +2961,28 @@ module g6lc_apu_cmdexec
                     dyn_stip_pat_q <= rec_q.imm[1][15:0];
                   end
                   APU_VN_TYPE_VK_CMD_SET_DEVICE_MASK_EXT,
-                  APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT,
-                  APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT,
                   APU_VN_TYPE_VK_CMD_SET_RENDERING_ATTACHMENT_LOCATIONS_EXT,
                   APU_VN_TYPE_VK_CMD_SET_RENDERING_INPUT_ATTACHMENT_INDICES_EXT: ;
+                  APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT,
+                  APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT: begin
+                    // §23 D-PUSH: decode the nested VkWriteDescriptorSet
+                    // pay stream into pd_raw_q, then resolve each element
+                    // into the pdsc_* overlay store.  Legality (model
+                    // parity): bindPoint==0, set<4, 0<writeCount<=16 —
+                    // gated by the StPayReq route below; illegal no-ops.
+                    pay_pdesc_q <= 1'b1;
+                    pd_cur_q    <= '0;
+                    pd_wr_q     <= '0;
+                    pd_hd_q     <= '0;
+                    pd_el_q     <= '0;
+                    pd_wi_q     <= '0;
+                    pd_raw_n_q  <= '0;
+                    pd_ri_q     <= '0;
+                    // pdsc_n_q is NOT reset here — it is the CB-local
+                    // append cursor that accumulates across push
+                    // commands (cleared only at primary-begin/reset).
+                    pay_ret_q   <= StPdRes;
+                  end
                   APU_VN_TYPE_VK_CMD_BEGIN_RENDERING_EXT: begin
                     // Vulkan 1.3 dynamicRendering: enters active
                     // rendering pass with viewMask from VkRenderingInfo
@@ -2458,6 +3175,11 @@ module g6lc_apu_cmdexec
                     ((rec_q.ctype == APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_EXT ||
                       rec_q.ctype == APU_VN_TYPE_VK_CMD_PUSH_CONSTANTS_2_EXT) &&
                      rec_q.imm[1] < 32'd256 && rec_q.imm[2] >= 32'd4) ||
+                    // §23 D-PUSH: bindPoint==0, set<4, 0<writeCount<=16
+                    ((rec_q.ctype == APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT ||
+                      rec_q.ctype == APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT) &&
+                     rec_q.imm[0] == 32'h0 && rec_q.imm[1] < 32'd4 &&
+                     rec_q.imm[2] != 32'h0 && rec_q.imm[2] <= 32'd16) ||
                     ((rec_q.ctype == APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_EXT ||
                       rec_q.ctype == APU_VN_TYPE_VK_CMD_BIND_VERTEX_BUFFERS_2_EXT) &&
                      rec_q.imm[1] != 32'h0) ||
@@ -3099,46 +3821,17 @@ module g6lc_apu_cmdexec
               state_q <= StDsRowNb;
             end
           end
-          // layout payload word0 = {pad, nbind}; rows are
-          // apu_sh_bindrow_t-packed pairs
+          // layout payload word0 = {pad, nbind}; D-BIND: the rows
+          // themselves live in the set's memory directory — the
+          // sideband only needs the count for the LSU's walk bound
           StDsRowNb:  if (op_req_ready_i) state_q <= StDsRowNbC;
           StDsRowNbC: if (op_cpl_valid_i) begin
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               lost_q  <= 1'b1;
               state_q <= StUnpReq;
             end else begin
-              ds_nb_q <= op_cpl_i.rdata[20:16] != 5'h0
-                         ? 5'd16 : 5'(op_cpl_i.rdata[15:0]);
-              ds_i_q  <= '0;
-              ds_rh_q <= '0;
-              state_q <= op_cpl_i.rdata[15:0] == 16'h0
-                         ? StDsSetCkN : StDsRowRd;
-            end
-          end
-          StDsRowRd:  if (op_req_ready_i) state_q <= StDsRowRdC;
-          StDsRowRdC: if (op_cpl_valid_i) begin
-            if (op_cpl_i.status != APU_OBJPAY_OK) begin
-              lost_q  <= 1'b1;
-              state_q <= StUnpReq;
-            end else if (!ds_rh_q) begin
-              ds_rw0_q <= op_cpl_i.rdata;
-              ds_rh_q  <= 1'b1;
-              state_q  <= StDsRowRd;
-            end else begin
-              desc_q.boff[ds_set_q][ds_i_q[3:0]] <=
-                  apu_sh_bindrow_t'{binding: {op_cpl_i.rdata[31:24],
-                                                      ds_rw0_q[31:24]},
-                                    count:   ds_rw0_q[15:0],
-                                    off32:   {8'h0, op_cpl_i.rdata[23:12]},
-                                    dyn:     op_cpl_i.rdata[11],
-                                    dynbase: op_cpl_i.rdata[3:0]};
-              ds_rh_q <= 1'b0;
-              if (ds_i_q + 5'd1 >= ds_nb_q) begin
-                state_q <= StDsSetCkN;
-              end else begin
-                ds_i_q  <= ds_i_q + 5'd1;
-                state_q <= StDsRowRd;
-              end
+              desc_q.dir_cnt[ds_set_q] <= op_cpl_i.rdata[15:0];
+              state_q <= StDsSetCkN;
             end
           end
           // issue on the shcore work port; wait work_done
@@ -3149,12 +3842,9 @@ module g6lc_apu_cmdexec
                      rec_q.ctype, rd_q.vb_base[0], rd_q.vb_size[0],
                      rd_q.vb_stride[0], rd_q.attr[0].valid,
                      rd_q.vs_slot, rd_q.fs_slot, $time);
-            $display("[DBG] ds0 base=%08x row0={b=%0d n=%0d o=%0d} row1={b=%0d n=%0d o=%0d}",
-                     desc_q.set_base[0],
-                     desc_q.boff[0][0].binding, desc_q.boff[0][0].count,
-                     desc_q.boff[0][0].off32,
-                     desc_q.boff[0][1].binding, desc_q.boff[0][1].count,
-                     desc_q.boff[0][1].off32);
+            $display("[DBG] ds0 base=%08x dircnt0=%0d set1=%08x",
+                     desc_q.set_base[0], desc_q.dir_cnt[0],
+                     desc_q.set_base[1]);
 `endif
 // pragma translate_on
             if (pinq_full && unpq_full) begin
@@ -4009,6 +4699,11 @@ module g6lc_apu_cmdexec
                   rd_q.sample_shading_en    <= op_cpl_i.rdata[28];
                   rd_q.alpha_to_cov         <= op_cpl_i.rdata[29];
                   rd_q.alpha_to_one         <= op_cpl_i.rdata[30];
+                  // w25[31] = FS declares BaryCoordKHR/BaryCoordNoPerspKHR
+                  // → the rasterizer emits the 24 B barycentric payload
+                  // at FS-in record +144 (bit0 = any-bary for now; the
+                  // per-variant bits stay 0 until gated writes land)
+                  rd_q.fs_bary_mask         <= {1'b0, op_cpl_i.rdata[31]};
                   rd_q.sample_mask          <= 32'hFFFF_FFFF;
                   rd_q.line_width           <= 32'h3F800000;
                   dr_bcdyn_q       <= op_cpl_i.rdata[2];
@@ -4363,15 +5058,16 @@ module g6lc_apu_cmdexec
                 qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                 qry_idx_q  <= qry_i_q[15:0];
                 qry_wsub_q <= '0;
+                qry_ts_q   <= ts_cnt_q;
                 qry_nc_q   <= 4'd2;
                 state_q    <= StQryW;
               end
             end else if (qry_op_q == 3'd2 || qry_op_q == 3'd3) begin
               // BEGIN(op2)/END(op3).  A timestamp pool (type 2)
               // degenerates both to a QueryStamp at imm[0] in the
-              // bounded model — avail + honest-0 counter, flags and
-              // imm[1] must be zero.  Occlusion/statistics pools ride
-              // the open-table + drain-then-delta path.
+              // bounded model — avail + the captured ts_cnt counter,
+              // flags and imm[1] must be zero.  Occlusion/statistics
+              // pools ride the open-table + drain-then-delta path.
               if ({32'h0, qry_i_q} >= ot_cpl_i.entry.size) begin
                 lost_q  <= 1'b1;
                 state_q <= StUnpReq;
@@ -4388,6 +5084,7 @@ module g6lc_apu_cmdexec
                   qry_base_q <= {16'h0, ot_cpl_i.entry.aux[63:48]} << 6;
                   qry_idx_q  <= qry_i_q[15:0];
                   qry_wsub_q <= '0;
+                  qry_ts_q   <= ts_cnt_q;
                   qry_nc_q   <= 4'd2;
                   state_q    <= StQryW;
                 end
@@ -4520,7 +5217,7 @@ module g6lc_apu_cmdexec
           // extent word write issued; completion advances the walk.
           // reset clears avail once per slot over [first,+count);
           // timestamp/end write word0=avail then counter words
-          // wsub=1..nc (timestamp nc=1 -> honest 0; end nc=popcount)
+          // wsub=1..nc (timestamp nc=2 -> ts_cnt lo/hi; end nc=popcount)
           StQryW: if (op_req_ready_i) state_q <= StQryWC;
           StQryWC: if (op_cpl_valid_i) begin
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
@@ -4725,8 +5422,7 @@ module g6lc_apu_cmdexec
                       StDsSetCk, StDsSetCkN, StDsSlRd, StDsSlRdC, StDsSlHi,
                       StDsSlHiC, StDsSlReq, StDsSlCpl, StDsSetReq,
                       StDsSetCpl, StDsDslReq, StDsDslCpl, StDsPoolReq,
-                      StDsPoolCpl, StDsRowNb, StDsRowNbC, StDsRowRd,
-                      StDsRowRdC
+                      StDsPoolCpl, StDsRowNb, StDsRowNbC
         }) return CD_ASM_DRES;
         if (s inside {
                       StDrModR0, StDrModR1, StDrModR2, StDrModR3, StDrModRC0,
@@ -4833,6 +5529,8 @@ module g6lc_apu_cmdexec_fixture
   input  apu_sh_done_t       work_done_pl_i,
   output logic [2:0]         disp_slot_o,
   output apu_sh_desc_t       desc_o,
+  output apu_sh_pdsc_wr_t    pdsc_wr_o,
+  output logic               pdsc_clr_o,
   output logic [6:0]         push_n_o,
   output logic [2047:0]      push_o,
   output logic [15:0]        done_seq_o,

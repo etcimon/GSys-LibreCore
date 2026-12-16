@@ -215,6 +215,10 @@ module g6lc_apu_shmod
     logic        fn_head_q, is_par_q;
     // G3a-i: FS late-Z flags for the entry record
     logic        fs_late_q, fs_fdepth_q;
+    // fragmentShaderBarycentric: FS declares BaryCoordKHR /
+    // BaryCoordNoPerspKHR → entry.word3[24] tells the rasterizer to
+    // emit the 24 B barycentric payload at FS-in record +144
+    logic        fs_bary_q;
     typedef enum logic [3:0] { IlOff, IlCap, IlExt, IlMode, IlBody,
                                IlHeld, IlReleased, IlReturn, IlDone } il_e;
     il_e il_q, il_d;
@@ -1023,8 +1027,11 @@ module g6lc_apu_shmod
             // model and Location masks in the record's spare halves
             // word3 pad carries the G3a-i FS flags: [27] fs_late
             // (FragDepth write or kill/demote → rast runs late-Z),
-            // [26] fs_fdepth (builtin 22 declared → slot-8 word0 live)
-            en_wdata = {em_q, fs_late_q, fs_fdepth_q, il_q == IlDone, 9'h0, slab_q,
+            // [26] fs_fdepth (builtin 22 declared → slot-8 word0 live),
+            // [24] fs_bary (BaryCoordKHR/NoPerspKHR declared → rast emits
+            // the 24 B barycentric payload at FS-in record +144)
+            en_wdata = {em_q, fs_late_q, fs_fdepth_q, il_q == IlDone,
+                        fs_bary_q, 8'h0, slab_q,
                         out_mask_q, in_mask_q, scratch_q,
                         8'(n_init_q), ent_lz, ent_ly, ent_lx,
                         n_regs_q, entry_off_q};
@@ -1450,7 +1457,7 @@ module g6lc_apu_shmod
         ent_fn_q <= '0; fn_at_q <= '0; fn_id_q <= '0;
         fn_cnt_q <= '0; fn_par_q <= '0; fn_pb_q <= '0;
         fn_head_q <= 1'b0; is_par_q <= 1'b0;
-        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; il_q <= IlOff;
+        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
         cl_n_q <= '0;
         md_n_q <= '0; br_n_q <= '0; mp_q <= 1'b0; lp_n_q <= '0;
@@ -1516,7 +1523,7 @@ module g6lc_apu_shmod
               em_q <= APU_SH_EM_GLCOMPUTE;
               ent_fn_q <= '0; fn_cnt_q <= '0; fn_par_q <= '0;
               fn_pb_q <= '0; fn_head_q <= 1'b0; is_par_q <= 1'b0;
-              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; il_q <= IlOff;
+              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
               vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
               cl_n_q <= '0;
               in_mask_q <= '0; out_mask_q <= '0; sbi_q <= 1'b0;
@@ -2651,12 +2658,21 @@ module g6lc_apu_shmod
                           end
                         end
                         // Fragment Input: FragCoord -> slot 0; FrontFacing/Helper/
-                        // BaryCoord/Layer/ViewportIndex/PrimitiveId/Sample* keep f_bi
+                        // Layer/ViewportIndex/PrimitiveId/Sample* keep f_bi;
+                        // BaryCoord/BaryCoordNP -> the +144/+156 payload
                         {1'b1, APU_SH_SC_INPUT}: begin
                           if (vrb_has_bi) begin
                             if (vrb_bi == APU_SH_BI_FRAGCOORD)
                               vfl_q <= APU_SH_VF_REC;
-                            else if (vrb_bi != APU_SH_BI_FRONTFACING &&
+                            else if (vrb_bi == APU_SH_BI_BARYCOORD) begin
+                              voff_q <= 16'(APU_SH_FSIN_BARY);
+                              vfl_q  <= APU_SH_VF_REC;
+                              fs_bary_q <= 1'b1;
+                            end else if (vrb_bi == APU_SH_BI_BARYCOORDNP) begin
+                              voff_q <= 16'(APU_SH_FSIN_BARYNP);
+                              vfl_q  <= APU_SH_VF_REC;
+                              fs_bary_q <= 1'b1;
+                            end else if (vrb_bi != APU_SH_BI_FRONTFACING &&
                                      vrb_bi != APU_SH_BI_HELPER &&
                                      vrb_bi != APU_SH_BI_PRIMITIVEID &&
                                      vrb_bi != APU_SH_BI_LAYER &&
@@ -2664,9 +2680,7 @@ module g6lc_apu_shmod
                                      vrb_bi != APU_SH_BI_SAMPLEID &&
                                      vrb_bi != APU_SH_BI_SAMPLEPOS &&
                                      vrb_bi != APU_SH_BI_SAMPLEMASK &&
-                                     vrb_bi != APU_SH_BI_VIEWINDEX &&
-                                     vrb_bi != APU_SH_BI_BARYCOORD &&
-                                     vrb_bi != APU_SH_BI_BARYCOORDNP) begin
+                                     vrb_bi != APU_SH_BI_VIEWINDEX) begin
                               fl_code_q <= APU_SH_FAULT_VAR;
                               fl_opc_q <= opc_q; fl_word_q <= at_q;
                               fail_q <= 1'b1; st_q <= S_DONE;
@@ -2852,6 +2866,7 @@ module g6lc_apu_shmod
             done_pl_o.entry.fs_late <= fs_late_q;
             done_pl_o.entry.fs_fdepth <= fs_fdepth_q;
             done_pl_o.entry.fs_ordered <= il_q == IlDone;
+            done_pl_o.entry.fs_bary <= fs_bary_q;
             // TP5: reuse-unsafe iff an unconditional side-effect opcode
             // was seen, or both an OpStore and an SBUF variable exist
             done_pl_o.entry.vs_sidefx <=

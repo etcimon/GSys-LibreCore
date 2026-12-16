@@ -242,8 +242,13 @@ def main():
         timed_out = False
         try:
             with log.open('w') as fh:
+                # MC (4c x OoO x SMT) ckpt cases are cycle-heavy: a 256 KiB
+                # SAVE+RESTORE is ~4-6M cycles and the model evaluates ~200
+                # cycles/s under load, so a single case can need >4 h wall.
+                # 14400 s timed out mid-restore on hyp8-mc-ckpt-03 flow; give
+                # each case a 12 h ceiling (still bounded by +max-cycles).
                 p = subprocess.run(run_cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                   cwd=out, timeout=14400)
+                                   cwd=out, timeout=43200)
         except subprocess.TimeoutExpired:
             timed_out = True
             p = subprocess.CompletedProcess(run_cmd, 124, '', '')

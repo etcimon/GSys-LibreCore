@@ -250,6 +250,23 @@ public:
     ~Bench() { dut.final(); }
 
     Expected tick(const Input &in) {
+        // hyp8 r7/R5 3-stage codec pipeline (f1 -> f2 -> state_q) with 1-in-flight
+        // window gate (win_busy = win_q0|win_q1|win_q2).  If the previous accepted
+        // sample left win_q2 set on the publish edge, drain one idle edge before the
+        // next active/idle transaction (reset/flush/disable clear win_q* directly).
+        if (!in.reset && in.enable && !in.flush) {
+            dut.clk_i = 0;
+            dut.rst_ni = 1;
+            dut.enable_i = 1;
+            dut.flush_i = 0;
+            dut.valid_i = 0;
+            dut.eval();
+            if (!dut.ready_o) {
+                dut.clk_i = 1;
+                dut.eval();
+                ++cycles;
+            }
+        }
         dut.clk_i = 0;
         dut.eval();
         const auto before = snapshot();
@@ -259,9 +276,28 @@ public:
             require(snapshot() == before, "registered output changed before rising edge at cycle=" +
                     std::to_string(cycles));
         equal(dut.ready_o, in.enable && !in.flush, "ready");
+        const bool accepted_now = !in.reset && in.enable && !in.flush && in.valid;
         dut.clk_i = 1;
         dut.eval();
         ++cycles;
+        if (accepted_now) {
+            // Advance through f2 and assemble stages (2 edges) while win_busy holds
+            // ready_o low and work_valid_o suppressed until the assemble edge.
+            for (unsigned stage = 0; stage < 2; ++stage) {
+                equal(dut.disabled_nonzero_o, 0, "compile-disabled outputs");
+                equal(dut.ready_o, 0, "window-gate ready during pipeline transit");
+                equal(dut.work_valid_o, 0, "work_valid during pipeline transit");
+                dut.clk_i = 0;
+                dut.valid_i = 0;
+                dut.eval();
+                const auto mid = snapshot();
+                dut.eval();
+                require(snapshot() == mid, "registered output changed before rising edge");
+                dut.clk_i = 1;
+                dut.eval();
+                ++cycles;
+            }
+        }
         const Expected e = ref.step(in);
         equal(dut.disabled_nonzero_o, 0, "compile-disabled outputs");
         equal(dut.work_valid_o, e.work, "work_valid");

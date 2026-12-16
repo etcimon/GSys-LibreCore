@@ -8,6 +8,7 @@ from pathlib import Path
 import test_vn_transfers as transfer_fixture
 from test_vn_graphics_shade import vs_program
 from vn_compute import ShaderBinding
+from shader.spirv_scan import FSIN_STRIDE
 from vn_graphics_fetch import ATTR_STRIDE
 from vn_graphics_pshade import FragmentShade, _quad_order
 
@@ -695,7 +696,7 @@ class FragmentShadeTests(unittest.TestCase):
     def records(self, count=4, vcol=None):
         out = bytearray()
         for i in range(count):
-            rec = bytearray(ATTR_STRIDE)
+            rec = bytearray(FSIN_STRIDE)
             # FragCoord slot 0: {x=i+0.5, y=0.25, z=0.0, w=1.0}
             struct.pack_into('<4f', rec, 0, i + 0.5, 0.25, 0.0, 1.0)
             # vcol loc0 at byte 16
@@ -716,7 +717,7 @@ class FragmentShadeTests(unittest.TestCase):
         self.fail('bounded fragment shade cohort did not drain')
 
     def _qrec(self, px, py, tag):
-        rec = bytearray(ATTR_STRIDE)
+        rec = bytearray(FSIN_STRIDE)
         struct.pack_into('<4f', rec, 0, px + 0.5, py + 0.5, 0.0, 1.0)
         struct.pack_into('<I', rec, 16, tag)      # marker in slot1/vcol
         return bytes(rec)
@@ -733,10 +734,10 @@ class FragmentShadeTests(unittest.TestCase):
         out, helpers = _quad_order(b''.join(recs))
         self.assertEqual(helpers, 0xc0)
         self.assertIsNotNone(out)
-        self.assertEqual(len(out) // ATTR_STRIDE, 8)   # 2 quads * 4 lanes
+        self.assertEqual(len(out) // FSIN_STRIDE, 8)  # 2 quads * 4 lanes
 
         def lane(i):
-            return out[i * ATTR_STRIDE:(i + 1) * ATTR_STRIDE]
+            return out[i * FSIN_STRIDE:(i + 1) * FSIN_STRIDE]
 
         def coord(rec):
             return struct.unpack_from('<2f', rec, 0)

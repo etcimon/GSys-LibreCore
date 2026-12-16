@@ -1,0 +1,31 @@
+Can you re-analyze the sv-timing/ architecture starting from README and AGENTS-todo towards all files related to algorithm and evaluate the underlying algorithms in sv-timing/creates amongst others to correct, refine and tune them in correctedness within necessary contexts of a pass strategy documented below?
+
+
+Deeply analyze PASS-STRATEGY.md , indexed in the architecture README, and summarized in AGENTS-todo.md. I wrote a verifier that re-derived every asserted number from the artifacts — it caught one imprecision of mine, which I corrected.
+
+Why plan ahead: the passes are mostly idle
+full_core	full_corev_apu
+Passes that moved primary_fo4	1 (70.0→54.0)	6 (304.5→96.5)
+Passes flat afterwards	13	4
+worst_all across whole run	176.0 → 176.0	304.5 → 131.0
+applies / refuses	192 / 1	122 / 1
+Emitted delta	0.0	0.0
+Three distinct defects in one table: no fixpoint stop, a worklist that refuses ~1 in 193 (so it isn't selecting), and IR credit that doesn't exist in the output.
+
+Nine pattern signatures, computable before any transform
+The triage that matters is artifact vs. real:
+
+P1 — elaboration-constant arithmetic billed as hardware. 17 of full_core's 35 atomic paths — 1601.0 of 3158.5 FO4 (51%). Includes 3 * PRECISION_BITS + 4 (×4), $clog2(CVA6Cfg.AxiDataWidth / 8), and two replication counts the LRM requires to be constant. delay-v4 fixed only [msb:lsb]; P1 generalizes it via a constant lattice seeded by the param-map.
+P2 — comment text still billed as arithmetic. Block-comment interiors (te_priority.sv:139, 56.0) and trailing // on continued statements (cva6_shared_tlb.sv:260, 136.0).
+P3 — 204 core paths (Σ 4692.5 FO4) have node_count ≤ 1. No cut strategy can ever touch them — that is exactly why worst_all never moved.
+P4 — atomic applied to a whole path because one node is atomic. cache_ctrl 125.0 FO4 has 117 nodes; wt_axi_adapter 121.5 has 71. The path-level verdict suppresses cutting the ordinary remainder.
+P5 — 423 of 621 core failures are intoout fragments, not flop-to-flop paths.
+P6 — the workload is shallow. 469 of 621 (75%) sit in [10,20) FO4: one rebalance or one register each. Only 15 exceed 80.
+Strategy consequences
+The planner's key move is to abort, not optimize, when artifacts are present — here it would have refused both profiles and named 19 specific expressions instead of applying 314 edits for a 0.0 delta.
+
+The S0–S5 schedule then orders work so latency-neutral passes reach fixpoint before anything adds state (the same reasoning that made -Os beat -O3 on alu with 2 registers instead of 4), and re-measures P7 bundles first because that changes which paths are failing at all.
+
+Highest-value fix stays the IR/emit credit contract. The APU's worst path is 304.5 FO4, nodes=144, plain, regtoreg — genuinely cuttable, and the IR already found a 3.2× plan. Emit simply didn't produce it.
+
+One caveat I'd stress: P1/P2 work lowers reported FO4 without improving any hardware. It must be reported as a measurement correction, never as an optimization gain — the doc says so explicitly, since roughly half the remaining "hard" mass will evaporate that way.

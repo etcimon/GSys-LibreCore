@@ -197,6 +197,8 @@ class ComputeReplay:
                 else:
                     operand = buffer_descriptor(self.engine, self.front.ctx, handle, key[1], element,
                                                 dynamic_offset=dynamic[element], set_index=key[0])
+                if operand is None:
+                    continue        # DI-L2: invalid element -> robust-zero binds row
                 if operand.binding.kind != kind:
                     raise ValueError('shader resource storage class differs from descriptor type')
                 for ref, ref_kind in operand.references:

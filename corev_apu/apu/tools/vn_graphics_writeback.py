@@ -12,6 +12,7 @@ import struct
 from dataclasses import dataclass
 
 import vn_golden
+from shader.spirv_scan import FSIN_STRIDE
 from vn_graphics_fetch import ATTR_STRIDE
 from vn_graphics_raster import MAX_FRAGMENTS
 
@@ -155,8 +156,9 @@ def _parse_blend(b, fmt):
 @dataclass(frozen=True)
 class Writeback:
     """ROP stage: FS-in FragCoord records + FS-out color records -> one
-    color attachment.  `inputs`/`colors` are immutable 144-byte record
-    images of equal `count`; `owner`/`offset`/`pitch`/`width`/`height`
+    color attachment.  `inputs` are immutable 168-byte FS-in records and
+    `colors` immutable 144-byte FS-out records of equal `count`;
+    `owner`/`offset`/`pitch`/`width`/`height`
     describe the destination span and `fmt` the device format id.
     `location` selects the FS-out color slot (0..7).
 
@@ -246,11 +248,12 @@ class WritebackRuntime:
                 type(operation.inputs) is not bytes or
                 type(operation.colors) is not bytes or
                 not operation.inputs or
-                len(operation.inputs) != len(operation.colors) or
-                len(operation.inputs) % ATTR_STRIDE or
+                len(operation.inputs) % FSIN_STRIDE or
+                len(operation.colors) % ATTR_STRIDE or
                 type(operation.count) is not int or
                 not 0 < operation.count <= MAX_FRAGMENTS or
-                operation.count * ATTR_STRIDE != len(operation.inputs) or
+                operation.count * FSIN_STRIDE != len(operation.inputs) or
+                operation.count * ATTR_STRIDE != len(operation.colors) or
                 type(operation.offset) is not int or operation.offset < 0 or
                 type(operation.pitch) is not int or
                 not 0 < operation.pitch <= 1 << 22 or
@@ -400,8 +403,9 @@ class WritebackRuntime:
             while self.cursor < end:
                 if not self.executor._live(self.context):
                     raise KeyError('writeback context retired during work')
-                i = self.cursor * ATTR_STRIDE
-                fx, fy = struct.unpack_from('<2f', op.inputs, i)
+                ii = self.cursor * FSIN_STRIDE
+                ci = self.cursor * ATTR_STRIDE
+                fx, fy = struct.unpack_from('<2f', op.inputs, ii)
                 px, py = int(fx), int(fy)
                 self.cursor += 1
                 self.steps += 1
@@ -413,14 +417,14 @@ class WritebackRuntime:
                 if self.bounds is not None or self.dbase is not None:
                     # window-space z_win (record offset 8) feeds both the
                     # depth-bounds window and the late-z depth compare.
-                    z_win = struct.unpack_from('<f', op.inputs, i + 8)[0]
+                    z_win = struct.unpack_from('<f', op.inputs, ii + 8)[0]
                 if (self.bounds is not None and
                         not self.bounds[0] <= z_win <= self.bounds[1]):
                     # depth-bounds reject: window depth outside [min,max]
                     # drops the colour and any depth write for this frag.
                     self.dropped += 1
                     continue
-                if struct.unpack_from('<I', op.colors, i + 132)[0] & 1:
+                if struct.unpack_from('<I', op.colors, ci + 132)[0] & 1:
                     # FS-out slot-8 flags bit0: an fs_late module marked
                     # this lane dead via OpKill/TerminateInvocation or
                     # DemoteToHelperInvocation — the fragment writes no
@@ -489,7 +493,7 @@ class WritebackRuntime:
                 for tbase, tpitch, tbpp, tfmt, tloff, tcmap, twmask, \
                         tblend in self.targets:
                     words = struct.unpack_from('<4I', op.colors,
-                                               i + tloff)
+                                               ci + tloff)
                     caddr = tbase + py * tpitch + px * tbpp
                     if self.logic_op is None and tblend is not None:
                         self._blend_write(memory, caddr, words,

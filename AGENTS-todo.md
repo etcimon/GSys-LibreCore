@@ -1,5 +1,488 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
+  gated: **push descriptors are advertised (`pushDescriptor=true`) but
+  device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with
+  `SET_DEVICE_MASK`/`SET_RENDERING_*` at `g6lc_apu_cmdexec.sv:2267-2271`.
+  Model is DONE: `vn_graphics_bindings.py::_push_descriptors` (L157-196)
+  folds the pay stream into `push_descriptors[(set,binding,element)]=(dtype,
+  elem)`; `resolve()` (L223+) overlays pushed elements over bound-set
+  operands via `_push_operand`→`push_buffer_descriptor`/`push_image_descriptor`.
+  **Pay contract** (`_push_descriptors` + `_push_stride` L145-155):
+  `imm=[bindPoint,set,writeCount,…,pay_base@imm[7]]` (imm[0]=bindPoint folded
+  0=gfx/1=comp, imm[1]=set, imm[2]=writeCount); legality bindPoint==0,
+  0≤set<4, 0<writeCount≤16, descCount≤256, dstBinding<256. `dstSet` in pay is
+  a LOOKUP handle, semantically ignored. Pay = per VkWriteDescriptorSet
+  `[dstBinding][dstArrayElement][descCount][dtype]` (4 words) then
+  `descCount×stride(dtype)` union words. **stride table:** dtype∈{6,7,8,9}
+  (buffer)→6 `{buf u64,off u64,range u64}`; dtype∈{0..3} (image)→5
+  `{sampler u64,view u64,layout u32}`; dtype∈{4,5} (texel)→2 `{view u64}`.
+  Model `_push_operand` only resolves dtype 0-3 (image) + 6,7 (buffer);
+  4,5/8,9 parse but reject. Overlay key `(set,binding,dstArrayElement+j)`.
+  **Handles are tagged u64** (e.g. `0x400040001004`). **ObjTab crux
+  RESOLVED:** cmdexec ALREADY owns handle resolution — `ot_req_o`/`ot_cpl_i`,
+  "every stored handle re-resolved through objtab LOOKUP by {gen,slot}"
+  (L6-7); `BIND_VERTEX_BUFFERS`/`BIND_DESCRIPTOR_SETS`/`PUSH_CONSTANTS` use
+  the `pay_*_q`+`pay_ret_q` walk and resolve handles→slots→aperture.
+  **Record-format reuse:** shwave's 32B `dsc_rec_q` already carries a
+  `{gen,slot}` memory handle resolved at `W_DSA` via `ot_cpl_i.entry.aux`
+  →`ls_bind_q/ls_bsz_q/ls_bok_q` — so a push operand only needs the record's
+  {handle,off,size,kind} fields; aperture base resolution is REUSED.
+  **Handle→operand chain (FULLY TRACED):** push pay carries tagged u64 client
+  ids (e.g. `0x400040001004`). `vn_objects.py::resolve` L26-52: idv≥2^32 →
+  `idmap[idv]`→slot→`ent[slot]`; idv<2^32 with gen≠0 → `{gen,slot}` fast
+  path. RTL objtab `ot_req.id` (64b) accepts BOTH — `APU_VN_ID_TAG =
+  64'h0000_0002_0000_0000` is ORed into id-form requests to force the
+  directory-probe path (`g6lc_apu_objtab_pkg.sv` L179-183). Returned
+  `apu_objtab_entry_t` (L142-156) exposes **`bind_mem[31:0]`={gen,slot} of the
+  bound VkDeviceMemory, `bind_offset[63:0]`, `size`, `kind`, `aux`** — exactly
+  the record fields needed. **32B record layout** (vn_golden L2930-2948):
+  w0=`mh`={mem_gen[31:16],mem_slot[15:0]}, w1=`esz`=range, w2=`(ok<<8)|dtype`,
+  w7=`eb`=bind_off+desc_offset. shwave `dsc_rec_q`→`W_DSA` resolves mh→
+  `ot_cpl_i.entry.aux[63:32]`+eb→`ls_bind_q`, esz→`ls_bsz_q`, ok→`ls_bok_q`.
+  So cmdexec computes per element: `mh=entry.bind_mem`, `eb=entry.bind_offset
+  + VkDescriptorBufferInfo.offset`, `esz=range`, `kind=dtype` — then shwave
+  reuses W_DSA for aperture base. **Buffer objtab `kind`=VK_BUFFER,
+  image-view kind for dtype 0-3 (view→image→bind_mem chain is the HARD
+  part — view's aux holds {buffer handle,fmt}, image holds bind_mem).**
+  **Impl plan:** (0) **WIDTH CONSTRAINT:** `pay_i_q`/`pay_n_q` are 7-bit
+  (≤128 pay words) but a legal max push (32 buf descs ≈196 words) exceeds
+  it → need wider cursor or chunked reads; `payload_words` is host-side
+  only (NOT in RTL imm[8] ABI) so pay extent isn't directly readable —
+  terminate on writeCount==imm[2] via sub-state, or read chunk-header
+  w1=allocated. (1) cmdexec `pay_pdesc_q` NESTED walk — per-write 4-word
+  header→descCount×stride elements; stride is dtype-dep so `pay_n_q` can't
+  be precomputed → header/elem sub-state or buffer-then-parse (cap table at
+  profile maxPushDescriptors, fault on overflow); (2) per-element
+  `ot_req{id=handle|ID_TAG,kind}`→entry→{mh,eb,esz,kind}→push table
+  [(set,binding,element)]; (3) clear on vkCmdBindDescriptorSets{,2}/CB-end/
+  primary-begin (reset block L1869-1894); (4) cmdexec→shwave operand
+  sideband (push_i/push_n_i are push-CONSTANTS, unrelated); (5) shwave
+  overlay consult at W_DS0 before directory walk; (6) legality→fault;
+  (7) vectors+TB+model parity. **VERIFY VECTOR: `vn_vectors/ue_sm5_core.hex`
+  already exercises vkCmdPushDescriptorSet.** Queued: O(n log n) DSL-create
+  sort, D-SETS 8→9 (tc_sram), D-IDX (§21/§22-gated). Leaf
+  `apu-leaf-20261215T103935-49f93fc4ebc5`: 5 suites PASS, on `rast`.
+  **STAGE 1 LANDED (2026-12-15, lint-clean):** cmdexec pay-decode —
+  `pay_pdesc_q` walk uses dedicated 10-bit `pd_cur_q` (shared `pay_i_q` is
+  7-bit <128w) terminating on `writeCount==imm[2]`; nested header(4w)→
+  descCount×stride parse fills `pd_raw_q[32]`={bind,elem,type,w0..w5} with
+  the last-word-from-rdata fix; legality bindPoint==0/set<4/writeCount∈1..16
+  + invalid-dtype bail→`lost_q`; wired out of the cmdexec no-op group +
+  StPayReq route. **pd_raw_q is write-only pending STAGE 2** (objtab
+  resolve→operand store) — dormant in cmdexec TB (no push cases) so zero
+  regression; Verilator `--lint-only` clean. Remaining: resolve (buffer
+  dtype 6,7 first — 2-step objtab buffer→bind_mem→memory for bounds/UNBACKED,
+  `mh=bind_mem`,`eb=bind_off+off`,`esz=rng_eff` w/ VK_WHOLE_SIZE clamp),
+  operand store[(set,binding,element)] cap32, lifetime clears, cmdexec→
+  shwave sideband, W_DS0 overlay, vectors.
+  **STAGE 2 LANDED (2026-12-15, lint-clean):** per-element objtab resolve →
+  `pdsc_*[32]` operand store. Buffer dtypes {6,7,8,9} (uniform/storage buf +
+  dynamic) take the 2-step resolve: StPdBufReq LOOKUP `id=APU_VN_ID_TAG|
+  tagged_u64` (kind VK_BUFFER) → entry.bind_mem{gen,slot}/bind_offset/size;
+  StPdMemReq READSLOT bound memory (kind DEVICE_MEMORY, gen re-check,
+  UNBACKED aux[63:32], size<4GB) → operand `{mh={gen,slot}, eb=boff+off,
+  es=rng_eff(WHOLE_SIZE→bsz-off clamp), ok}`. EVERY failure (ot miss/gen/
+  kind, illegal bounds, non-buffer dtype) stores fail-closed `ok=0` — model
+  elok=0 parity, NOT device-lost. **Append semantics:** `pdsc_n_q` is the
+  CB-local running cursor accumulating across ALL push commands (later
+  pushes append; W_DS0 picks last-match per key) — cleared ONLY at
+  primary-begin (added beside push_sh_q/push_max_q) + global reset, NOT per
+  push command (fixed a per-dispatch reset bug). Image dtypes 0-3 + texel
+  4-5 → StPdOk0 null operand pending their resolve arms. Robustness: added
+  descriptorCount==0 guard (was an infinite element-phase loop). Lint clean;
+  still dormant (pdsc_* write-only until stage-4 sideband+W_DS0). Remaining:
+  image/texel resolve arms, cmdexec→shwave sideband, W_DS0 overlay,
+  lifetime-vs-secondary review, vectors.
+  **STAGE 4 LANDED — BUFFER PATH (2026-12-15, TB-verified):** implemented as a
+  STREAMING WRITE sideband (revised from the comb-query sketch — cmdexec
+  already computes one element per StPdMemCpl/StPdOk0 step, so it emits each
+  resolved element as an `apu_sh_pdsc_wr_t` beat; shwave OWNS the store and
+  does the last-match consult locally at W_DS0). New pkg types
+  `apu_sh_pdsc_wr_t`{we,idx[4:0],dstset[2:0],binding,el,ty,mh,eb,es,ok} +
+  `apu_sh_pdsc_ent_t`{dstset,binding,el,ty,mh,eb,es,ok} +
+  `APU_PUSHDESC_N=32` (g6lc_apu_sh_pkg.sv). cmdexec drives `pdsc_wr_o`
+  (we high exactly on the StPdMemCpl-ok/StPdOk0 commit cycle, idx=append
+  cursor) + `pdsc_clr_o` (pulse at primary-begin StCntCpl, !sec_v_q). Wired
+  cmdexec→vgtop(ex_pdsc_wr/clr)→shcore(pdsc_wr_i/clr_i)→shwave; shcluster's
+  two shcore instances (not in cmdexec path) tied off. **shwave:** `pdsc_q
+  [32]`+`pdsc_n_q` store — `pdsc_clr_i` drops count, `pdsc_wr_i.we` appends
+  at idx & sets n_q=idx+1 (dense sequential writes); CB-scoped (cleared at
+  CB-begin) while `dc_`/`rc_` caches stay dispatch-scoped (cleared per
+  work-item accept) → no cross-CB/draw leak (cmdexec holds sideband stable
+  through work_done, same contract as desc_o). **W_DS0 consult:**
+  `pdsc_hit_w` last-match scan (high→low idx = later-push-wins) on
+  {dstset==dsc_set_q,binding==dsc_bd_q,el==dsc_idx_q} over entries <n_q;
+  on hit packs `pdsc_rec_w={eb,128'h0,(ok<<8)|ty,es,mh}` (exact 32B
+  dsc_rec_q layout verified vs vn_golden L2931-48 + dsa_ok_w/dsa_val_w/
+  f_buf_kind) into dsc_rec_q, dsc_row_q<='0 (dyn=0→f_doff=0), st_q<=W_DS9 —
+  reusing the entire W_DS9→W_DSA aperture/gen/bounds resolve
+  (ls_bind=mem_base+eb, ls_bsz=esz, ls_bok=ok&&f_buf_kind∈{6-9}).
+  **Bugs fixed en route:** unpacked-array `'0` reset (→for-loop),
+  always_comb→wire PROCASSWIRE (→logic), Enable=0 gen_off missing
+  pdsc output defaults, pd_mg/pd_ms 32→16-bit (READSLOT id width), TB
+  port-maps updated (cmdexec i_dut+i_off, shcore/shwave dut+off, vnfront
+  i_exec+i_shc now wire the real sideband). **Verified:** cmdexec TB
+  46c/204chk PASS, shcore TB 11c/1083chk PASS, vgsys lint 0 %Error.
+  Still fail-closed (StPdOk0→ok=0): image 0-3 + texel 4-5 + sampler —
+  those produce iw[]/texdid records for the W_TX path, a separate resolve.
+  **DIRECTED BUFFER TEST LANDED (2026-12-15):** tb_g6lc_apu_cmdexec case 14
+  drives a real vkCmdPushDescriptorSet{,_2}-shaped record — tagged client
+  ids (APU_VN_ID_TAG|0xB1 buffer / |0xB2 DEVICE_MEMORY), SETBIND, then a
+  10-word pay stream {[dstBinding=5][dstArrayElement=0][descCount=1]
+  [dtype=6]}+6-word VkDescriptorBufferInfo{buffer,offset=0,range=64} via a
+  new `pay_arr[]`/`pay_use_arr` controlled-pay mechanism in cr_op (replaces
+  pay_magic+i auto-gen). Asserts the single pdsc_wr beat field-by-field
+  {we,idx=0,dstset=1,binding=5,el=0,ty=6,eb=0,es=64,ok=1,mh≠0} + no lost.
+  **Setup subtlety found:** ObjTab SETBIND writes entry.size=req.size
+  (set_bind L307) — the bound extent must be re-passed as the buffer's
+  declared size or the §7b dispatch bound reads 0 (vnfront StBind passes
+  ent_q.size for exactly this reason; the older Xfer buffers omit it and
+  survive only because Xfer bounds against the memory extent, not
+  buffer.size). **Verified:** cmdexec TB 47c/217chk PASS (incl. the new
+  case), shwave TB 850c/139790chk PASS (W_DS0 consult dormant — no vector
+  sends push commands), vnfront + shcore PASS, vgsys lint 0 %Error.
+  **Vector audit (2026-12-15, corrected):** `ue_sm5_core.hex` is the ONLY
+  vector carrying `vkCmdPushDescriptorSet{,2}` (10+10 calls) — but it is a
+  DECODER-level vector (`tb_g6lc_apu_vndec` checks op/pay decode only, NOT
+  in the vgsys execution SESSIONS). No `ue_gpos_*`/`ue_cpos_*` execution
+  vector pushes descriptors → the device path has NO execution coverage;
+  image/texel arms would need a new generated session. Model `_push_operand`
+  accepts image 0-3 + buffer 6,7 (fails closed on texel 4-5/dyn 8-9) — RTL
+  buffer arm is a superset (6-9) and matches on the shared 6-7.
+  **shwave consumer test LANDED (2026-12-15):** `tb_g6lc_apu_shwave` gained a
+  `+pdscnm=<name>` probe — for the named vector it copies binding0's bound
+  extent to a scratch base (0x8000→0xA000), streams one synthetic
+  `apu_sh_pdsc_wr_t` beat {dstset,binding,el from the .hex bind entry,
+  ty=6, mh={gen1,slot1}, eb=0xA000, es=bind size, ok=1} on `pdsc_wr_i`,
+  then checks three probe flops: `pdsc_hit_w` matched a {set,binding,el}
+  fetch, `pdsc_rec_w` packed {mh,eb,es,(ok<<8)|ty} bit-exact, and
+  `ls_bind_q==0xB000`.  TWO beats share the key — idx0→0xA000 shadowed,
+  idx1→0xB000 — so the probe also proves Vulkan "later writes win"
+  (the high→low last-match scan; a wrong-direction scan would resolve
+  the shadowed entry and fail). `pdsc_clr_i` drops the store after.
+  `+only=bufcopy +pdscnm=bufcopy` PASS 11c/482chk — all 3 seeds routed
+  the input read through the push overlay with bit-identical .exp
+  output. This closes the last untested link: cmdexec beat → shwave
+  store → W_DS0 last-match → W_DSA operand.
+  Image/texel resolve arms now LANDED+VERIFIED (see IMAGE/TEXEL DESIGN
+  TRACED below): StPdImg* chain + `mid` record words, directed cases 15/16,
+  model parity confirmed.  Remaining: texel dtype4/5 (model rejects →
+  fail-closed, acceptable).
+  **EXECUTION VECTOR LANDED+VERIFIED (2026-12-15):** `ue_gpos_fsubopush_1`
+  is the first end-to-end `vkCmdPushDescriptorSet` execution vector — the
+  `fsubo` single-UBO draw with `vkCmdBindDescriptorSets` swapped for
+  `vkCmdPushDescriptorSet` (push is the sole descriptor source; `.exp`
+  framebuffer is bit-identical to fsubo, `tri_w=0xFF00FF00`).  Registered
+  in `regen_vectors.sh`, `sessions.txt`, `run-apu-vgtop.sh`,
+  `run-apu-vgsys.sh`.  **TWO RTL BUGS found+fixed bringing it up:**
+  (1) `g6lc_apu_vnfront.sv` `pay_send_n_q` whitelisted every payload
+  command EXCEPT `vkCmdPushDescriptorSet{,2}` → `pay_n=0` → cmdrec never
+  stamped `imm[7]` (cmdrec L226 `if pay_n!=0`) and no pay words streamed;
+  the executor read `PayMem[0]` (`"!mem_obj"` sentinel) as the
+  VkWriteDescriptorSet header → garbage `{bind,el,ty}` → fail-closed
+  operand → FS kept clear colour.  Fix: added both ctypes to the verbatim
+  `? op_q.pay_words` arm (the StPayProd `else` already streams staged
+  words correctly).  (2) `g6lc_apu_cmdexec.sv` `pay_pdesc_q` was set on
+  the push dispatch but NEVER cleared — StRdCpl resets every other
+  `pay_*` selector but not this one → it leaked into the NEXT record's
+  pay walk (`vkCmdBindVertexBuffers` reused `pd_cur_q`+pdesc-parse).
+  Fix: `pay_pdesc_q <= 1'b0` alongside the other selectors in StRdCpl.
+  **Verified:** vgtop release `+vec=ue_gpos_fsubopush_1` PASS
+  cases=27/checks=17083 (pixwr=512, tris=1) — identical check count to
+  fsubo; debug probes showed pay walk reading the correct 10-word
+  VkWriteDescriptorSet stream at `imm7=0x80e`, `[pdsc]` store
+  `{ok=1,mh=0x1000b,eb=0xe00,es=0x10,ty=6}` and the shwave W_DS0 consult
+  hitting it per fragment.  Regression sample clean: ftex_1,
+  gpushbloff_1, trivb2_1, secnd_1, fsubocopy_1 all PASS.
+  **IMAGE/TEXEL DESIGN TRACED (2026-12-15) — foundation LANDED:** the pdsc
+  record was generalized to carry the image middle words.  `apu_sh_pdsc_wr_t`/
+  `apu_sh_pdsc_ent_t` gained `mid[159:0]` = record words w2..w6 verbatim;
+  `pdsc_rec_w` is now `{eb,mid,es,mh}` (was `{eb,128'h0,(ok<<8)|ty,es,mh}` —
+  buffer elements pack `mid={128'h0,(ok<<8)|ty}` so the record is
+  BYTE-IDENTICAL; verified cmdexec 47c/218chk + shwave bufcopy probe
+  11c/482chk + full corpus 850c/139790chk, zero regression).  shwave needs
+  NO further change: image records flow W_DS0→W_DS9→W_DSA→(tx_full_q)→
+  `tx_rec_q`→W_TX exactly like bound descriptors (fs_tex_*/texfetch_*
+  vectors prove the path); `f_tx_kind`/`W_TX3` read `tx_rec_q[71:64]`=kind
+  and `[223:160]`=sampler words.  **Image record layout (vnfront StUpdWr*):**
+  w0=mh{mem_gen,mem_slot}, w1=esz, w2={width[31:16],7'b0,elok[8],type[7:0]}
+  (elok shares the buffer ok bit-8), w3={{1'b0,dim[2:0],mips[3:0]},fmt[7:0],
+  height[15:0]}, w4={4'h0,swz[11:0],layers[15:0]}, w5=sampler_aux[31:0],
+  w6=sampler_aux[63:32], w7=eb=bind_off+layer*layer_bytes+mip_offset.  So
+  `mid`={w6,w5,w4,w3,w2}={iw_q[4],iw_q[3],iw_q[2],iw_q[1],iw_q[0]} where
+  iw_q[0]=w2.  **Per-dtype resolve (model `_push_operand`→`push_image_
+  descriptor`, vnfront `StUpdImg*` mirror):** dtype0 SAMPLER→sampler LOOKUP
+  only (record w5,w6=aux, rest 0); dtype1 COMBINED→view→image→mip→memory→
+  sampler; dtype2/3 SAMPLED/STORAGE_IMAGE→view→image→mip→memory (no sampler).
+  **cmdexec resolve chain to replicate:** view LOOKUP(id=TAG|view_handle,
+  kind=VK_IMAGE_VIEW)→upd_vw_q=aux{image_slot[15:0],swz[27:16],baseMip,
+  levelCount,baseLayer,layerCount,dim}; image READSLOT(slot=view.aux[15:0],
+  kind=VK_IMAGE)→aux{w[15:0],h[31:16],fmt[39:32],mips[44:40],layers[53:45],
+  itype=state[20:19]} + `layer_bytes`=state[18:0]<<6 PRECOMPUTED (no walk
+  needed for total); mip-walk StImgMip iterates baseMip computing
+  mip_offset=Σpitch_i*h_i + dims/size for the view's {baseMip,levelCount}
+  (helpers f_mdim=max(1,d>>m), f_mpitch=align(w_m*bpp,64), plane=pitch*h —
+  APU_VN_IMG_BPP table); memory READSLOT(image.bind_mem)→mh/UNBACKED/bounds;
+  sampler LOOKUP(dtype0/1)→aux→w5,w6.  **RESOLVED (dtype0 verified):** pure-SAMPLER (dtype0) produces mh=eb=es=0
+  records — `pd_is_img_q=1` keeps the image-field mux but the extent regs
+  stay cleared (StPdRes zeroes them; the view→image→mip→memory chain is
+  skipped via the `dtype==0?StPdSmpReq:StPdVwReq` dispatch).  Directed case
+  16 confirms the null record {mh=0,eb=0,es=0,mid={smp_hi,smp_lo,0,0,
+  {0,ok,kind0}=0x100}} matches the model `expected=[0,0,0x100,0,0,smp_lo,
+  smp_hi,0]`.  The mh=0→W_DSA elok-gating concern is MOOT for pushed records:
+  `mid` carries w2[8]=elok directly (patched by `pd_ok_w`), bypassing the
+  `dsa_ok_w` memory-gen/bounds check that only gates BOUND-record w2[15:8].
+  texel dtype4/5 (texel-buffer view→buffer) the model REJECTS — RTL
+  fail-closes to StPdOk0 like dyn 8/9.  **STATUS: LANDED+VERIFIED** —
+  cmdexec `state_e` widened to [7:0]; new StPdVw*/StPdImg*/StPdMip/
+  StPdIMem*/StPdSmp*/StPdImgOk chain mirrors vnfront StUpdImg* (helpers
+  f_mdim/f_mpitch/f_mul10_32); directed cases 15 (COMBINED dtype1,
+  view baseMip=1 mips=2 → eb=0x4000/es=0x1000/mid bit-exact) + 16
+  (SAMPLER dtype0 null record) PASS — cmdexec 49c/238chk.  **MODEL PARITY
+  CONFIRMED by construction:** vn_image_operands `_image_source_operand`
+  `expected[0..7]` == the resolved record {mh=w0,es=w1,mid=w2..w6,eb=w7}
+  word-for-word (w2=width<<16|0x100|dtype→iw[0], w3=levels<<24|fmt<<16|
+  height→iw[1], w4=swizzle<<16|count→iw[2], w5/w6=smp_aux→iw[3]/iw[4],
+  w7=offset→eb, w1=layer_bytes-mip_offset→es for the model-enforced
+  layerCount==1).  dtype2/3 differ from dtype1 only by skipping the
+  sampler LOOKUP (StPdIMemCpl→StPdImgOk directly) — dtype2 directed-tested
+  (case 17); dtype3 is the same path with usage-need 0x008 vs 0x004.
+  **CONSUMER SIDE needs NO change + assessed by transitivity:** the pushed
+  image record is byte-identical to a bound image record's resolved form
+  ({mh,eb,es,mid=w2..w6}); it rides the SAME pdsc→W_DS0-last-match→
+  dsc_rec_q→W_DSA→tx_rec_q→W_TX path proven by bound texfetch_*/fs_tex_*
+  vectors, and f_tx_kind accepts kinds {0..3} per-opcode (kind0 SAMPLER
+  feeds the sampler-record half, never an image op directly).  A dedicated
+  W_TX end-to-end probe (inject pushed image record→verify sampled texel)
+  is the only residual — high effort (needs a texture vector + valid
+  geometry/memory/sampler + scratch data copy), low marginal risk given
+  the byte-identical record + shared consumer.  No execution vector
+  exists (would need a generated push-descriptor graphics session).
+- [ ] APU D-IDX DI-L2 per-record validity (2026-12-15) — core LANDED,
+  residuals open. **Change:** element-resolve failures in descriptor updates
+  no longer poison the set. `g6lc_apu_vnfront.sv` `StUpdElemCk` dropped the
+  `!upd_elok_q → upd_pois_q` arm (structural poisons `StUpdWBad`/`StUpdSpillC`
+  + copy `updcp_bad_w` kept); the element still writes the all-zero invalid
+  record (flags bit0=`elok`=0) which `g6lc_apu_shwave` bounds-checks as
+  robust-zero / dropped-store — matching the advertised
+  `robustBufferAccess2`/`robustImageAccess2`/`nullDescriptor` +
+  `descriptorBinding*UpdateAfterBind`/`partiallyBound`. Model parity:
+  `vn_golden._upd_elem` returns 0 poison for element failures (was 1);
+  `descriptor_sources` provenance + record write unchanged. **Verified:**
+  vnfront TB 179c/3138chk PASS; 385 model unit tests pass (1 pre-existing
+  AF_UNIX platform fail, unrelated). **Vectors:** `_disp_assembly_lost`
+  confirmed the 4 element-failure variants flip DEVICE_LOST→COMPLETE —
+  `ue_cneg_{descoob,updoob,badfmt,viewoob}_1` regenerated (bufcopy_1 +
+  texfetch_1), fence=SUCCESS; `baddesc`/`kindmix`/`layoutmix`/`deadpool`/
+  `nopipe` still DEVICE_LOST (structural/other, correctly kept). Record-cache
+  coherence (BM-X1) already OK — `dc_v_q` clears at each dispatch
+  (shwave L5293), dispatch-scoped. **RESIDUALS:** (a) golden operand-resolver
+  `buffer_descriptor`/`image_descriptor` raise KeyError on elok=0 records —
+  cannot emit robust-zero readback, so the 4 flipped vectors assert
+  completion only (no data check) and keep the now-stale "dispatch lost"
+  .json note; full robust-zero readback needs operand-resolver +
+  `Compute._access` null-descriptor modeling (large). **2026-12-16
+  operand-resolver half LANDED:** `buffer_descriptor`/`image_descriptor`
+  now read the record's `elok` flag (rec+8 bit8) up front and return
+  `None` for elok=0 elements instead of raising KeyError;
+  `vn_compute_replay`/`vn_graphics_bindings` skip the binds row so the
+  model's `desc_rec` yields `ok=False` → robust-zero (the missing
+  `drecs` slot IS the null descriptor — `Compute._access` never sees it,
+  so no `_access` change needed). TOCTOU order preserved (source lookup
+  before the single `words` read). 1166 model unit tests PASS. **2026-12-16
+  vn_golden `.exp` robust-zero readback LANDED+VERIFIED:** the 4 variants
+  dropped out of the `lost` set; new `robust_zero_outs()` re-runs
+  `spirv_model` with the variant's bad descriptor element forced
+  `elok=0` (`drecs` flags bit0 cleared) and reads each declared output
+  binding's final `cm.mem` image (init-preloaded, so a dropped store
+  leaves the init verbatim). `eff_outs` substitutes these for
+  `vec['outs']` in the B′ readback (cls/size/bind_idx reused — word
+  class is a static shader property). `badfmt`'s dead `vkCreateImage`
+  makes its in-only image footprint + packed readback the zero image
+  (B2I to a dead handle no-ops). Verified on `tb_g6lc_apu_vgtop`:
+  descoob/updoob 33c/897chk, badfmt/viewoob 40c/1394chk all PASS with
+  real G1/G2 readback (descoob=init-verbatim, others=robust-zero);
+  1166 model unit tests PASS; cneg regression sample clean. **Still
+  open:** (b)
+  `variableDescriptorCount` pool accounting (DI-H2); (c) `_lifetime` CTS
+  arms; (d) CTS verification deferred to CTS-3. Spec docs updated:
+  `cts-descriptor-indexing.md` DI-L2 STATUS, `cts-binding-model.md` BM-X3
+  split (element→per-record robust-zero vs structural→DEVICE_LOST).
+- [ ] APU D-IDX DI-H2 `variableDescriptorCount` (2026-12-15 recon, NEXT
+  feature — LARGE, multi-stage like D-PUSH): runtime-sized descriptor
+  arrays are ADVERTISED but unimplemented end-to-end. Profile:
+  `descriptorBindingVariableDescriptorCount`/`runtimeDescriptorArray`/
+  `descriptorIndexing`/`nullDescriptor`/`robustBufferAccess2` all true +
+  every `updateAfterBind`/`partiallyBound`/`updateUnusedWhilePending` flag
+  (`vn_device_profile.toml` L108-109, L154). stype ids already in
+  `g6lc_apu_vn_pkg.sv` L6978-6980 (`BINDING_FLAGS_CREATE_INFO`=1000161000,
+  `VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO`=1000161003,
+  `..._LAYOUT_SUPPORT`=1000161004). **Decoder state (stage-0 capture
+  channel BUILT then REVERTED 2026-12-15 — see regression note):** BOTH
+  structs already in `chain_structs` (`vn_device_profile.toml` L28-29) so
+  vndec walks+validates them, and `flag_masks VkDescriptorBindingFlags =
+  "ALL"` (L606) admits every binding-flag bit. **Capture channel mechanism
+  SOLVED:** `gen_vn_tables.py` chain bodies set `self.path=[NodeType]`, so
+  a *prefixed* keep-path like
+  `VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts`
+  DOES match `[keep.*]` (same mechanism `[cap.*]` uses); the L854-855
+  "can never reach" comment only blocks *unprefixed* paths. `pBindingFlags`
+  (masked-bitmask array) needed a generator route: a keep-listed
+  masked-bitmask array now falls through to the BLOB path (`and not keep`
+  gate, gen ~L615) so raw u32 words stream to pay — RETAINED (dormant:
+  only fires on keep-listed masked arrays). **REGRESSION FOUND+FIXED:**
+  the keep-paths were NOT dormant — `ue_sm5_session` idx71 uses
+  `VkDescriptorSetLayoutBindingFlagsCreateInfo` (`pBindingFlags=[9,4]`,
+  bit3=VARIABLE_DESCRIPTOR_COUNT_BIT) for update-after-bind, so emitting
+  the `{bindingCount,flags[]}` pay prefix broke vnfront's positional
+  parse → `vkCreateDescriptorSetLayout` returned VK_ERROR_UNKNOWN
+  (vnfront TB FAIL rec~116). **Root cause: decoder emission and consumer
+  parsing MUST land atomically** — new pay-stream data is invisible to RTL
+  until stage-2 consumption exists. **FIX:** keep-paths REVERTED (both
+  structs back to validation-only; profile `[keep.*]` restored);
+  `gen_vn_tables.py` BLOB-route gate retained for re-landing; model made
+  SELF-DISCRIMINATING (below). Verified: ue_sm5_session .hex/.exp/.pay/
+  .json byte-identical to baseline, vnfront `ue_sm5_session` PASS
+  (179c/3138chk), 1174 model tests PASS.
+  **Pay layout (prefix, self-delimiting) — for re-landing:** chain bodies
+  run INLINE at the `PNEXT` op position, so counts/flags emit BEFORE the
+  main body's later KEEP words — alloc pay = `[varDSC u32][counts u32×N]
+  [pSetLayouts ids]`, layout pay = `[bindingCount u32][flags u32×N]
+  [pBindings fields…]` (bindingCount kept too so prefix self-delimits at
+  bindingCount==0). Chain bodies use `scope=True`→scratch blob.
+  **Semantics (spec-verified):** `VkDescriptorSetLayoutBindingFlagsCreateInfo`
+  `.pBindingFlags[]` (parallel to pBindings) carries per-binding
+  `VkDescriptorSetLayoutBindingFlags`; at most ONE binding per layout may
+  set `VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT` and it is the
+  highest-numbered binding (the "variable-sized descriptor"). Its
+  `descriptorCount` is the MAX. `vkAllocateDescriptorSets` pNext
+  `VkDescriptorSetVariableDescriptorCountAllocateInfo{descriptorSetCount,
+  pDescriptorCounts[descriptorSetCount]}` gives the ACTUAL count per set:
+  `pDescriptorCounts[i]` applies to set `i`'s variable binding (≤ max;
+  VUID-09380), ignored for layouts with no variable binding, and
+  absent/`descriptorSetCount==0` ⇒ count 0. Pool accounting + record-store
+  sizing must use ACTUAL for the variable binding, MAX for the rest.
+  **Loci:** decoder — `gen_vn_tables.py` struct defs + pNext allowlist →
+  `g6lc_apu_vndec.sv` chain walk (`StPnScan`/`chain_q`, chain table
+  `{stype,mpc}` pairs ≤8) emits pay words; vnfront — layout `StDsl*`
+  bindrow emit `{binding,type,count}` L4890-4906 + `dsl_recs_q`/`dsl_dn_q`
+  sizing L4914-4916 must record WHICH binding is variable + max; alloc
+  `StDSetLay*`→READSLOT→ALLOC→zero→bump chain L4951+ must apply per-set
+  counts; `vkCreateDescriptorPool` Σ`descriptorCount` L4587 must count
+  actual; shwave/cmdexec — variable-binding record array bound = actual
+  (indexing past actual ⇒ robust-zero via DI-L2 per-record elok=0, already
+  landed); model — `vn_golden.py` `descriptor_bindings`/`descriptor_rows`
+  L2726-2746, set-layout sizing L4315-4406 (`recs`/`dn`/`off`), alloc
+  dispatch, `pay_alloc`/`pay_free`.
+  **Stages (mirror D-PUSH) — RE-SCOPED after regression:** stage-0
+  decoder emission is REVERTED (non-dormant — see Decoder state); the
+  capture channel mechanism + pay-layout contract are proven and retained
+  in `gen_vn_tables.py`/docs for re-landing. **Model consumption code is
+  LANDED but DORMANT** (self-discriminating, verified byte-identical to
+  baseline): vkCreateDescriptorSetLayout strips the `{bindingCount,
+  flags[]}` prefix ONLY when raw pay fails `descriptor_bindings` but the
+  stripped remainder parses (robust to prefix absent/present), marks
+  `ent['varbind']={binding,max,dyn}` on the highest-numbered
+  `VARIABLE_DESCRIPTOR_COUNT_BIT` binding; vkAllocateDescriptorSets strips
+  `{varDSC,counts[]}` only when `len(pay)-(1+vcount)==2*nset`, `payskip`s
+  layout ids, per set shrinks `sbyt`/`ndyn` by `(max-actual)<<5` + overrides
+  the directory row `count` to actual. `varcount` session
+  (`--varcount-session`) emits both pNext structs (verified `fm.apm`
+  bindrows count=3/5) — **but produces model-only vectors until the
+  decoder keep-paths are re-armed with RTL consumption**. **REQUIRED
+  ORDER:** re-arm `[keep.*]` prefix paths AND land vnfront consumption in
+  the SAME change, else existing vectors using `BindingFlagsCreateInfo`
+  (ue_sm5_session idx71) regress. Remaining = RTL consumption + e2e:
+  (2) vnfront layout `StDsl*` captures the
+  variable-binding marker {which binding, max count} into the
+  bindrow/directory — scan the `pBindingFlags` pay prefix (present iff
+  chain[] has sType 1000161000) for `VARIABLE_DESCRIPTOR_COUNT_BIT`,
+  record the highest-numbered flagged binding + its `descriptorCount`
+  max; (3) vnfront alloc `StDSetLay*`→ALLOC applies per-set actual counts
+  — read the `{varDSC,counts[]}` pay prefix (present iff chain[] has
+  sType 1000161003), size `dsl_recs_q`/`dsl_dn_q` records +
+  `vkCreateDescriptorPool` Σ`descriptorCount` accounting by ACTUAL for
+  the variable binding, MAX for the rest; absent/`varDSC==0`⇒0;
+  (4) shwave/cmdexec actual-count indexing bound (index>actual ⇒
+  robust-zero via DI-L2 per-record elok=0, already landed); (5) RTL TB
+  e2e on the `ue_sm5_varcount` vector + a `runtimeDescriptorArray`
+  compute session (SSBO/UBO array indexed past/within actual) via
+  ordinary `vkCmdBindDescriptorSets` — compute push is bindPoint==1,
+  gated to graphics-only per D-PUSH profile. **RTL loci (stage-2 recon
+  2026-12-15):** `op_q.chain[]`→`chain_st[i]` wires (vnfront L1488-1534)
+  already expose pNext sTypes — detect 1000161000/1000161003 same as
+  model `rec['chain']`. **Key simplification:** `StDslPick` emits bindrows
+  in ascending binding-number order and the variable binding is the
+  highest-numbered (VUID-03004) ⇒ it is ALWAYS the LAST emitted row, so
+  the layout entry needs only a `has_varbind` marker + the variable
+  binding's MAX count (store in a spare aux/state field at `StDslAuxL`/
+  `StDslHash`), not a per-binding map. **DSL create:** `StDslHdrC` reads
+  `op_q.imm[1]`=nbind then `StDslRd`/`StDslPick` walk binding fields from
+  `stg_word_q`/`stg_i_q` — the `{bindingCount,flags[]}` prefix sits at the
+  head of that staged stream, so add a prefix-consume step (read fcount,
+  capture `flags[i]&0x8` bitmask `dsl_varflags_q`, skip `1+fcount` words)
+  before the binding walk; map flagged array-index→binding number during
+  `StDslRd` (array order) and set the marker on the highest-numbered one.
+  **Alloc:** `StDSetLayLo` reads layout ids at `stg_i_q=blob_i_q<<1` —
+  offset by `payskip=1+vcount` (vcount=pay[0]) when chain has 1000161003;
+  counts[ei] at stg `1+ei`. `StDSetLayCpl` loads `ds_sbyt_q`=aux[15:0]
+  (max) — shrink `ds_sbyt_q-=(max-actual)<<5`, `ds_ndyn_q-=(max-actual)`
+  iff variable binding dynamic. `StDiRow1C` writes each bindrow with
+  `di_count_q`=layout count — override to `actual` for the LAST row
+  (`di_i_q==di_n_q-1`) when has_varbind. `StDSetBump` already uses
+  `ds_sbyt_q>>5` so shrunk size flows through. `StDSetZero` zeroes
+  `ds_sbyt_q` — shrunk size correct. Verify staging SRAM holds the extra
+  `1+vcount` prefix words. **VERIFY:** legality (≤1
+  variable binding, highest-numbered) in `vkCreateDescriptorSetLayout`;
+  `pDescriptorCounts[i]≤max` (VUID-09380) + absent⇒0 in alloc;
+  **STATUS 2026-12-15 — LANDED + VERIFIED (all stages):** decoder
+  `[keep.*]` prefix paths re-armed (`vn_device_profile.toml`) +
+  `gen_vn_tables.py` masked-array BLOB route → `g6lc_apu_vn_pkg.sv`
+  regenerated; vnfront create `StDslFszC`/`StDslVfCntC`/`StDslVfC` consume
+  `{bindingCount,flags[]}` (prefix-aware ObjPay sizing via early `fcnt`
+  read), `StDslPick` captures the `VARIABLE_DESCRIPTOR_COUNT_BIT` binding
+  → `entry.size[33:0]={has,num,max,dyn}` at `StAllocGo`, `dsl_bbase_q`
+  fixes the nested re-scan misalignment; alloc `StDSetVdscC` payskip
+  `1+vcount`, `StDSetCntC` per-set actual, `StDSetSize` shrinks
+  `sbyt`/`ndyn` by `max−clamp(actual)`, `StDiRow0C` overrides the LAST
+  bindrow directory `count`→actual. shwave/cmdexec bound needed NO RTL —
+  inherited: `W_DS0` bounds `dsc_idx_q` by bindrow `count`[40:25] which
+  `StDiRow0C` set to actual ⇒ index≥actual ⇒ `ls_bok=0` robust-zero;
+  model mirrors (`drow['count']=vactual`). **e2e verified:** vnfront
+  `ue_sm5_varcount` 10c/235chk + all 7 std sessions PASS; shwave
+  `descarr_vc` (fixed `ins[4]` @count=2) + `descarr_rt` (unsized `ins[]`
+  runtimeDescriptorArray @count=2, new `corpus/descarr_rt.{comp,spv}` via
+  glslangValidator) both robust=16 bit-exact vs `spirv_model`,
+  `o[16:32]`→0; full shwave regression 856c/140198chk `oum=0`; model
+  selftest 936 ok/0 faults. Remaining VERIFY legality/VUID clamps are
+  spec-conformance hardening, not correctness blockers.
+- [ ] APU D-BIND + local-PGO + `-j`/`-f` fix (2026-12-15): memory-resident
+  binding directory landed — `APU_DESC_BND` 16→256 rows/set, `push_i` 256 B,
+  `ds_set_q` 3-bit = 8 sets; profile advertises `maxBoundDescriptorSets=8` /
+  `maxPushConstantsSize=256` / per-type ≤144 (`vn_device_profile.toml`).
+  `cts-binding-model.md` BM-X2 rewritten to match. vnfront `.pay` regen fixed
+  a stale zero-fill that emitted `{addr:0}` expectations over the directory
+  head (model bug, RTL was correct); TB `shmem`→96 MiB covers the managed
+  `[0,0x6000000)` window. **vnfront all 7 sessions PASS** on the local PGO
+  build (`sim` 179c/3138chk, `payfull` 11c/395chk @149,792 cyc — the
+  pre-existing O(n²) DSL-create selection-sort, invisible at BND=16, now
+  bounded by a 2M-cycle TB timeout; O(n log n) sort logged as §23 follow-up).
+  **Local optimized Verilator built** (`~/apu-verilator-pgo-v1`): remote
+  `f94a3eef…/pgo-b0801285…` copy SIGILL'd — built `-march=znver4`+AVX-512,
+  local Arrow Lake has AVX2 only; local rebuild used the identical PGO
+  recipe (generate→train→`-fprofile-use`, 132 gcda profiles, receipt-valid,
+  `apu_repo_verilator_ready`=READY) natively. NOTE: `/home/etcim/.cache` is
+  root-owned → export `APU_VERILATOR_HOME` + `APU_BUILD_CACHE` under `$HOME`.
+  **Verilator-fork `-j`/`-f` bug root-caused:** `-j` placed *after* `-f Flist`
+  silently builds `make -j 1` — `V3Options::parseOptsList` ends with
+  `if(m_buildJobs==-1) m_buildJobs=1` and runs recursively per `-f` file, so
+  the sub-parse defaults jobs to 1 before the outer `-j` is seen (its
+  `-1` guard then fails). `--build-jobs N` is unconditional (position-safe);
+  `-j` before `-f` also works. Fixed `run-apu-vnfront.sh` to put `-j` before
+  `-f` (siblings shwave/vgsys/vgtop already did; cmdexec/shcore/xfer pass no
+  `-j` = serial). New leaf `apu-leaf-20261215T103935-49f93fc4ebc5` launched
+  unit-stage on the fixed tree (vgpages+vgctl PASS, vnfront running).
 - [ ] APU leaf campaign status (2026-12-14): leaf-1
   `apu-leaf-20261214T000210-84d77c3a66e8` finished — perf rc=124 at the
   7200 s `APU_REGRESS_TIMEOUT` default (the 204 MB rast DepSet TU needs
@@ -29,9 +512,18 @@
   base64 loop; remote `tar -xzf -` through `_muxless_opts()` ssh).
   sha256sum -c verified all 14447 files before launch. Deferred-verification debts cleared same
   day: tile_buf remote PASS, cts_runner CTS-ISOLATED PASS 1290/1290,
-  hdmi_display_top lint elaborated. Still owed: integer-dot-product +
-  CS2 trace/capture CTS cohorts, sim (not lint) for hdmi/tess/alu64,
-  fragmentShaderBarycentric (scoped, multi-session).
+  hdmi_display_top lint elaborated. Same-day follow-ups cleared the rest
+  of that line: hdmi_display_top pixel-exact sim PASS (18/0), alu64 sim
+  PASS (85/0, FULL tier — fpnew_fma BLKANDNBLK on pinned v5.008),
+  g6lc_apu_tess_unit first sim coverage `run-apu-tess.sh` STANDARD tier
+  — `PASS cases=10 checks=479` with exact spec-derived counts
+  (tri 4.0→30v/10p triangular grid, quad frac_even 4.0→96v/32p,
+  frac_odd 4.0→5→150v/50p, frac_even 3.0→4 rounding, isoline 3x2→12v/6p,
+  point-mode 9v/9p, degenerate+NaN→0/0, sub-1.0→3v/1p, ccw both ways,
+  ready-stall exercised). Still owed: integer-dot-product +
+  CS2 trace/capture CTS cohorts (wave-level intdot cohort DONE
+  2026-12-14 — see entry below), fragmentShaderBarycentric
+  (scoped, multi-session).
 - [ ] tracedb MC-run diagnosis (2026-12-13): finished-run deviations found —
   `hyp8-mcowrt7fix-wfix11`/`hyp8-mcowrt8-wfix11` die in OpenSBI
   `sbi_domain_root_add_memregion` on a malformed FDT region
@@ -46,6 +538,40 @@
   `running` verdict when the log is fresh or the runner state says live.
   ckpt* `fail(progExit=2)` runs are diagnostic SAVE-stall probes, not
   regressions.
+- [ ] tracedb ingest fixes + storamic-window root cause (2026-12-14):
+  - **`running` verdict implemented** (`tracedb/ingest.py`, deployed +
+    committed `a568f0b11`): a witness whose log is still being written
+    (<`LIVE_LOG_FRESH_S`=300 s, matching autoingest cadence) now reports
+    `running` instead of the transient-artifact `no-shell`; stale logs
+    keep `no-shell`. Verified live: `hyp8-owrt256-nobc-boot` → `running`.
+  - **`hyp8-owrt-skipboot-prod02-bc` SLVERR storm root-caused — NOT RTL.**
+    `g6lc_storamic_axi_memory.request_legal` rejected every write to
+    `0x80040000–0x80045fff` (`aw_ok=0 legal=0` → `w_fault=1` → AXI SLVERR)
+    because `RegionEnd = ModelBase + ModelBytes` sat at `0x80040000`: the
+    run used the default `STORAMIC_CKPT_WORDS=2**15` (256 KiB window,
+    `boot_ready bytes=0x40000`) while `fw_payload_mcobun5.elf` places
+    `.data`@`0x80040000`/`.bss`@`0x80041000` exactly at the edge. Preload
+    silently clips those LOADs (read-as-zero AND unwritable). The
+    `hyp8-owrt256-*` builds (`CKPT_WORDS=2**25`, `bytes=0x10000000`)
+    are unaffected. Operational rule: OpenWrt-class payloads need the
+    256 MiB window; small `CKPT_WORDS` models only suit <256 KiB images.
+  - **`[preload] DRAM-OVERFLOW` guard added** (`hyp8_tb.cpp`, local +
+    remote `/opt/testharness/repo` spliced — remote file had diverged
+    ~116 lines elsewhere): names any ELF LOAD reaching into the DRAM
+    aperture but past `dram_base+mem_size` at load time, instead of a
+    multi-million-cycle fault storm. Effective on next model build.
+  - **Boot progress:** `hyp8-owrt256-nobc-boot` (`NO_BOOT_CLEAR`, no
+    media, 256 MiB window) is the furthest OpenWrt boot yet — 242M+
+    cycles, `ipc≈0.23`, 0 hang/assert/bus-error events, UART through
+    late kernel init (`audit`/`pinctrl`/`devtmpfs`/`crng`,
+    `Initmem 0x80000000-0x8fffffff`, `maxcpus=1 nokaslr`). Still short
+    of userspace; ~7 kcyc/s sim rate is the wall (~73-file unconditional
+    `$display` debug-probe flood in `hyp_redesign_core_8fo4`, dedicated
+    `dbg_*` always-blocks identified as strip candidates — unverified
+    payoff, compute-bound at 199 % CPU).
+  - `hyp8-owrt256-rate` (media model) exited clean `rc=0` at its 80M
+    budget inside U-Boot (`domain_finalize`), 0 errors — `incomplete`
+    verdict is honest budget-exhaustion, not a bug.
 - [ ] Hyp8 process snapshots: `runs/snapshot-3Bs7MbsX` on ovh_calltorch.
   Check `mc.log` and `compare.log` for the fresh MC build and i64 post-cut
   RVFI test. Then qualify a genuine OpenWrt prompt and two independent
@@ -87,6 +613,17 @@
   - **Bun validators:** added `verif/net/periphcheck.ts` — broad sysfs sweep (net/PCIe/USB/CAN/MMC/GPIO/I2C/SPI/WDT/TTY/hwmon-thermal) emitting `PERIPH_<CLASS>_<NAME> PASS|FAIL|SKIP` (absent subsystems SKIP, present-but-broken FAIL). `netvalidate_init.sh` now runs `netvalidate.ts` then `periphcheck.ts` (optional) before `G6LC_OPENWRT_READY`; `resumecheck.ts` stays a resume-time `--bun-script` injection. All three bundle clean under `bun build --target=bun`.
   - **Architecture doc:** `g6lc_storamic/architecture/linux-resume.md` — scopes the "RAM restore ≠ CPU hibernation" contract for a booted Linux guest. Two gaps: (1) per-hart architectural state (GPRs/FPRs/M+S CSRs) must be captured into DRAM before `R_SAVE` — recommended path is a `dtm_t` abstract-command agent inside `hyp8_tb.cpp` (halt→`save_reg`/`read_csr`/progbuf-FPR-dump→write per-hart record→`R_SAVE`; reverse on `media-restore`), or an OpenSBI/SBI-extension self-capture; single-hart `g6lc64_hyp8` first, MC `maxcpus=8` later. `dtm_t` is HTIF/ucontext-driven, not a synchronous loop call. (2) Device state (VirtIO cursors, PCIe/USB/CAN) needs rescan/re-probe or driver reinit on resume — `checkpoint-coordination.md` already flags queue-index/driver-state exclusion.
   - **Enabling build:** merge OpenWrt-boot target + `HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1 HYP8_BUILD_SNAPSHOT=1 HYP8_STORAMIC_MODEL=1`. `work-ver-hyp8-wfix*` have Storamic RTL but no snapshot/media; skip-boot models have snapshot+media but tiny firmware. Ordered packages L1–L6 in the doc; L3 (hart-state capture) is critical-path, gated on L2 (a live userspace hart to verify abstract-command CSR/FPR coverage + privilege-mode resume).
+
+- [ ] W2+ MC ckpt qualification on `g6lc64_hyp8_mc` (4c×2h=8 harts) (2026-12-14):
+  - **State corrected:** the hyp8 port ledger §5d "not ported" rows were stale — element-by-element verification (pause FSM, cluster fan-out `g6lc_cluster.sv:110-156`, `g6lc_core.sv` RESYNC FSM + SMT hold gates, `store_buffer.sv`/`load_unit.sv` hazard machinery, WT L1/L2/L3 memory consistency, 3-producer ABI, `origin_supported`/`check_cfg` for the MC config) confirms the complete W2 mechanism set is present in hyp8-native form. Scalar path already qualified (`hyp8-skipboot-ckptsuite-fixed02` 3/3 + e2e). Ledger §5d + `development-status.md` W2 row updated to match.
+  - **Dec-11 `hyp8-ckptmc-*` failures explained:** those runs used `work-ver-hyp8-ckptmc` (since deleted) and predate `b0939df50` (coherence-hub AW-hold desched fix, 2026-12-12) plus `ec1cdc05b`/`41ce4da6a`/`a2fefdc32` ckpt/resync repairs — their `mc_verdict FAIL` + stuck `paused=110`/`pauses=0` state is the old stall, not current RTL.
+  - **`hyp8-mc-ckpt-01` build COMPLETE + first suite run** (sha `fa538d36`, 73 min): `boot` PASS (held-125, clean pause/release), `flow` **FAIL** — `program exit code 2` = `FAIL_BOOT_STATUS` (`storamic_ckpt.c:56`), i.e. hart0 **rebooted** ~3.8k cycles after RESTORE release. Checkpoint hardware state was fully correct (`valid=1 generation=1 pauses=3 releases=3 llc_invals=2 done=1`).
+  - **Root cause — resync `repc` misfire (real MC RTL bug):** on pause release the per-core resync FSM (`g6lc_core.sv` ~4214) reaches `RESYNC_WAIT_HEAD`; for a fully-drained *running* hart `resync_squash_nopc` is true (commit head invalid + `smt_sb_empty` + drained backend), so `resync_nopc_repc`→`repc_pulse` forced `smt_npc_restore_i = boot_addr_i` → hart refetched the boot vector → `_start`→`main` saw unconsumed `ST_RESULT`→`FAIL_BOOT_STATUS`. repc (commit `21fc8aa7a`) was designed for "paused before first commit" but has no committed-guard; scalar passed because in-order keeps a valid commit head (uses `resync_squash`, not nopc). MC's OoO/SMT drain empties it → nopc+repc.
+  - **Fix implemented (`g6lc_core.sv`, uncommitted):** under `SmtDrainedHandoff` the `g6lc_smt_pc_bank` already tracks each hart's last-retire successor (architectural frontier; `boot_addr` for never-committed harts), so `smt_npc_restore` is already the correct resume PC for both cases. Added `smt_npc_restore_sel` = `smt_npc_restore` when `(NrHarts>1 && SmtDrainedHandoff)`, else original `repc?boot_addr:npc` — config-gated, scalar/mixed byte-identical. Verified `g6lc_fe_redirect` `SRC_RESTORE` consumes it → fetch restarts at bank frontier. Blast radius: only `g6lc64_hyp8`/`g6lc64_hyp8_mc` (the two `NrHarts=2 DrainedHandoff` targets); all 4 lint profiles clean.
+  - **`hyp8-mc-ckpt-03` rebuild COMPLETE + fixed-model suite RUNNING** on `ovh_calltorch` — closure `.devin-tmp/mc-ckpt-closure-02`, model sha `eb6709c7` (154 MB), build_complete rc=0. **`boot` PASS** (held-125, clean pause/release). **`flow` repc fix CONFIRMED working then hit an infra timeout:** hart survived `pauses=3 releases=2 issue=2 done=1` and was ~56% through the RESTORE (`phase=9` CWaitRestore, the slow ~2.5M-cycle 2-pass 256 KiB image restore) at t≈2.95M — far past the buggy reboot point (~t=1.5M, exit 2 `FAIL_BOOT_STATUS`), no reboot markers. The ckpt restore is legitimately slow (~32-cycle/word CRC ×2 passes); the suite's per-case `subprocess.run(timeout=14400)` killed flow at ~4 h wall before it could finish (~needs ~6 h at ~200 cyc/s under load). **Infra fix:** raised per-case timeout to 43200 s in `run_hyp8_storamic_ckpt.py` (commented). A frozen in-flight D$ load on core0 (`ucp-stuck` @ `0x50000010`) is watchdog noise that clears on release — it does not block restore (ckpt uses its own maintenance port, not the HPDCACHE path).
+  - **Suite re-sharded for parallel coverage + timeout headroom:** killed the sequential `hyp8-mc-ckpt03-suite` runner (was redundantly re-running cases the shards cover) and launched 4 detached shards on the fixed model, disjoint `HYP8_CKPT_TESTS` subsets, each own `output/`+`storamic-ckpt-results.json`: **f**=`flow cold-recovery presence-drop`, **g**=`oracle-expect-b cold-oracle-expect-b power-good-drop`, **h**=`mh-dual-active mh-oracle-peer-b hot-swap`, **i**=`skip-boot-cold skip-boot-oracle-b`. 6 heavy sims total (4 shards + soak + mcr03) ≈ 12 cores, ~200+ cyc/s each, every case < 12 h timeout. Makespan ≈ ~12 h (2 slow ckpt cases per shard). Per-case `<name>.log` `STORAMIC_CKPT_STATE final` + SUCCESS/FAILED banner is the verdict evidence regardless of shard.
+  - **MC snapshot e2e on fixed model:** `mcsk03` save COMPLETE (cycle 37891); `mcmk03` snap-to-media COMPLETE (`media.hex` 1 123 904 B, gen=1, model_sha=eb6709c7); `mcr03` media-restore RUNNING (`--require-skip-boot`, independent repc verdict via `G6LC_SKIP_BOOT_RESUMED` present / `G6LC_BOOT_DONE` absent). Watch: `mh-dual-active` SMT-sibling drain (shard h), HPDCACHE `stores_quiet` under 8-wide OoO, `skip-boot-cold` BootHoldCyc vs SAVE timing (shard i).
+  - **ckpt-05 (closure-04) ALL_PASS 12/12; UART "bug" RESOLVED as misdiagnosis (2026-12-15):** `InvalidateOnFlush=1` + repc `smt_npc_restore_sel` fixes verified end-to-end (config→`cva6_hpdcache_if_adapter`→`CMO_FLUSH_INVAL_ALL`→`hpdcache_cmo` `dir_updt_valid_o=0` all ways/sets). A/B control ckpt-04 `flow`→`prog_exit=16 FAIL_DATA_RESTORED` confirmed. **ckpt-05 suite: ALL 12/12 PASS** (`agg_ckpt.py`→ALL_PASS, model sha `089d43d3`): suite-e boot+3 provider_neg 4/4; `flow`/`cold-recovery`/`mh-dual-active`/`skip-boot-cold` all `prog_exit=0` held-125 state-match; all 4 oracles correctly detected expected-fail (`prog_exit=16`/`25`). **UART "bug" was a MISREAD:** suite-d runs `skip-boot-cold` then `skip-boot-oracle-b` sequentially sharing one `uart.txt` (`fopen "wb"` truncates per case process). `skip-boot-oracle-b` exits at `prog_exit=16 FAIL_DATA_RESTORED` (data check) BEFORE the `G6LC_SKIP_BOOT_RESUMED` `uart_puts` → its `uart_bytes=15`/uart.txt=15B (BOOT_DONE only) is CORRECT-by-design. The earlier "uart_bytes=44 but uart.txt=15" observation read oracle-b's file, not skip-boot-cold's — skip-boot-cold's own `uart_bytes=44` + `pass=true` proves `G6LC_SKIP_BOOT_RESUMED gen=1` reached `uart.txt` (runner `extra_ok` requires it in `log+uart.txt`; the log has no UART text under `G6LC_SIM_SNAPSHOT`). **No RTL bug; no InvalidateOnFlush regression.** Debug builds `hyp8-mc-ckpt-06-dbg`/`07-inv0` now unnecessary (probes targeted a phantom); left to finish harmlessly. => fixes COMMITTED 2026-12-15: `bba0c42a1` (`g6lc_core.sv` repc `smt_npc_restore_sel`) + `7bb89af80` (`g6lc64_hyp8_mc_config_pkg.sv` `DcacheInvalidateOnFlush=1`); TEMP-DIAG UART probes reverted from `mock_uart.sv`/`g6lc_peripherals.sv` (phantom target). Remaining open scope: full 8-hart OpenWrt userspace hibernation/device-rebind + native full-MC cold-recovery qualification (gated on L2 userspace boot).
 
 - [x] Hyp8 MC rename carry (`mc-carry-sGqwaI8V/pgo-oz0cvzRL`, performance
   guide section 69): campaign COMPLETE PASS. Both arms fresh-PGO on the same
@@ -28123,6 +28660,46 @@ semantics**, not by assuming safety. Two commits:
   is Vulkan-1.4 core (RotateKHR 4431); `shaderSubgroupExtendedTypes` is the
   narrow-type gate — both now have breadth, e2e-proven.
 
+#### Narrow reduce-set completion — IMul/UMin/UMax/bitwise on OpTypeInt 8/16 (2026-12-14)
+
+The ops dropped at the `build_narrow` audit ("results stay canonical"
+assumption covered only IAdd/SMin/SMax) are now covered end-to-end. Three
+stacked defects had to be fixed before vectors could be honest:
+
+- [x] **`sg_reduce_spv.py` unsigned-op emission.** `OpGroupNonUniformUMin/
+  UMax` (354/357) require an *unsigned* Result type — the narrow value must
+  arrive via `OpUConvert` (113, zero-extend), not `OpSConvert` (114). And
+  the narrow→i32 writeback for unsigned results is `OpUConvert`, signed
+  stays `OpSConvert`. All 12 emitted `.spv` re-validate clean.
+- [x] **`spirv_model.py` U/SConvert semantics.** Opcodes 113/114 were a
+  pass-through no-op, which left 32-bit residue in "narrow" registers —
+  an i8 IMul product stayed an unbounded i32 and a u8 0xFF stayed
+  0xFFFFFFFF, so the model diverged from lavapipe beyond Gate-2 tolerance
+  (the "ORACLE section carries model words" fallback). Implemented the
+  RTL-matching rule (`shwave.sv:3391-3428`): keep low min(opw,rw) bits,
+  then zero- (U) or sign- (S) extend into the 32-bit register. Verified
+  arm-by-arm equivalent to the RTL tables including i8→i16→i32 chains.
+- [x] **`shader_vectors.py` kind-7 binding + 12 DESC entries**
+  (`sg_{i8,i16}_{imul,umin,umax,band,bor,bxor}_n`, groups=(1,1,1)) and the
+  `sg_lane_in` seed clamp for the new binding kind.
+- [x] **Bench wiring.** 12 names added to `tb_g6lc_apu_shwave.sv` `names[]`
+  (UoNames 133→145) and all three skip lists (mut/bad/opt — same treatment
+  as the existing `sg_*_n` families; `_bad_0` vectors exist but are not
+  run, matching precedent).
+- [x] **Deferred verification (done 2026-12-14):** vectors regenerated on
+  remote with the lavapipe oracle — Gate-2 fallback gone for all 12
+  (model now bit-matches oracle). Remote `run-apu-shwave.sh`
+  `+only=<12 names>` on `verilator-v5.008-g6lc-clkskip` via the sim-PGO
+  wrapper (`APU_SIM_PGO=1`, profile-use receipt, epoch+Lua+unroll stack):
+  **PASS cases=39 checks=730 ulp1=0 ulp2=0 maxulp=0 ouw=0 oum=0** — 36
+  seed cases, every output bit-exact. The narrow-type reduce matrix is
+  now complete: add/sub-style, smin/smax, imul, umin/umax, band/bor/bxor
+  on both i8 and i16.
+- [x] **Done:** `sh_vectors/sg_*_{imul,umin,umax,band,bor,bxor}_n_*`
+  artifacts + `corpus/sg_*_n.spv` are in the local tree (pulled from remote
+  after the PASS run; all work still uncommitted per user constraint —
+  remote `/opt/testharness/repo` carries the identical tested state).
+
 #### `shaderExpectAssume` opcode-swap bugfix + vector (2026-12-XX, `059de6ae1`)
 
 Sampling-inference pass surfaced a **real latent spec violation**: `sh_opcodes.py`
@@ -28227,7 +28804,23 @@ the defect was latent — only new shaders would trip it.
   digest=0xa1e3a3dc9264e3a2**; both are live instances in
   `tb_g6lc_apu_cts_runner`. `g6lc_apu_tile_buf` DONE earlier same day:
   `run-apu-tile.sh` PASS reads=2048 resolves=512; tile is in the
-  `run-apu-ci.sh` standard cohort.)
+  `run-apu-ci.sh` standard cohort.
+  Integer-dot-product wave coverage IN PROGRESS 2026-12-14: glslang 15.1.0
+  lacks `GL_EXT_integer_dot_product`, so `corpus/intdot.spvasm` (hand-written,
+  all six ops 4450–4455 in scalar-packed 4x8Bit form + `PackedVectorFormat4x8Bit`
+  operand, `DotProductInput4x8BitPackedKHR`+`DotProductKHR` caps) assembles
+  spec-valid under `spirv-as/val --target-env vulkan1.2`; `intdot_in` plants
+  near-saturation accumulators; `intdot_{1,2,3}` + `intdot_bad_0` vectors
+  generated with the lavapipe oracle (built against skia third_party Vulkan
+  headers + `libvulkan_lvp.so`); added to `tb_g6lc_apu_shwave` names[] with
+  mut/opt skips per hand-assembled precedent.  **VERIFIED 2026-12-14:**
+  `run-apu-shwave.sh` with `+only=intdot` on the repo PGO toolchain —
+  `PASS cases=10 checks=2344 maxulp=0 ouw=576 oum=0`; intdot_{1,2,3} and
+  intdot_opt_{1,2,3} (spirv-opt -O twin, kept in the opt cohort — NOT
+  opt-skipped) all commit clean and match the lavapipe oracle bit-exact;
+  unopt==opt check 576 words / 0 mismatches; bad arm faults as injected.
+  Remaining: the real CTS cohort proper (dEQP shaderIntegerDotProduct
+  through the full stack).)
 
 #### Scalability, FLOPs/Area Pareto, Storamic Memory Management, Subgroups/Quad/Reconvergence & Venus X11 Extensions (2026-12-XX)
 
@@ -28359,17 +28952,145 @@ verified; device/sim/CTS execution explicitly deferred per user directive):
   `g6lc_apu_tess_unit` DONE 2026-12-14: live instance in
   `tb_g6lc_apu_cts_runner`, CTS-ISOLATED PASS run=1290 live_rtl=379/379.)
 
-#### `fragmentShaderBarycentric` — the one missing mandatory Vulkan 1.4 feature (scoped, NOT started)
+#### `fragmentShaderBarycentric` — the one missing mandatory Vulkan 1.4 feature (implementation map, 2026-12-14)
 
 Profile audit: every `VkPhysicalDeviceVulkan14Features` member is declared EXCEPT
 `fragmentShaderBarycentric`. It is **builtin/decoration-based, not opcode-based**
 — exposes `BaryCoordKHR`(5286)/`BaryCoordNoPerspKHR`(5287) builtins +
 `PerVertexKHR` decoration(5285) + capability `FragmentBarycentricKHR`(5284); NO new
-SPIR-V opcodes. The rasterizer already computes barycentric weights internally
-(`g6lc_apu_rast.sv:1405` "E_k/area is exactly the barycentric weight") for
-perspective-correct interpolation. **Blocker:** `PerVertexKHR` needs raw
-per-vertex (non-interpolated) output reconstruction — a real interpolation-path
-change, coupled with BaryCoord in the single feature bit. Multi-session; do NOT
-half-declare (accepting the SPIR-V without correct per-vertex values is
-dishonest). BaryCoord-only would still need the rasterizer to surface the weights
-as fragment inputs.
+SPIR-V opcodes. Admission layer is DONE (`28364` checklist): caps/decoration/
+builtins accepted in `sh_pkg`/`shmod`/`shwave`/`spirv_scan`, and the
+`fs_per_vtx_mask` raw-vertex bypass already works in `g6lc_apu_rast.sv:4159-4166`
+(`var_q[pv_idx_w]` → `S_F_VW0`, no interpolation). **What remains is honest
+BaryCoord values + the profile bit.** Concrete plumbing map (verified in RTL):
+
+- **Weights exist but are transient.** `g6lc_apu_rast.sv:1124`
+  `lam_q[3]`/`pv_q[3]`/`rs_q`/`frag_invw_q`/`fz_q` are computed per fragment in
+  the `S_F_LE0` chain (ik 1-14, ~L3874-3946): `lam_q[i]` = E_i/area screen-space
+  barycentric weights (sum=1 → **BaryCoordNoPerspKHR**), `pv_q[i]` =
+  lam·(1/w_i) perspective weights, `rs_q` = 1/Σ(lam/w) → **BaryCoordKHR** =
+  pv_i·rs_q (careful: `pv_q[2]` is overwritten as the partial sum at ik9 —
+  capture pv[2] before reuse or recompute). Unlike `fsz_q`/`fs_help_q`/
+  `fsxy_q` they are NOT stored per-fragment; frag-complete is ~L4118.
+- **Delivery path is the blocker.** shmod routes BARYCOORD/BARYCOORDNP to the
+  `f_bi` builtin evaluator (`shmod.sv:2668-2669`), which today returns
+  hardcoded `(1,0,0)` (`shwave.sv:1517-1518` "default when no sideband").
+  `f_bi` is a pure function — no LSU access. Per-fragment sideband today only
+  reaches shwave as (a) fs_in record slots through LSU record loads
+  (`VF_REC`+`SC_INPUT`, the FragCoord path — `ls_fast_w` excludes them,
+  `shwave.sv:4122-4125`) or (b) per-BATCH imm words (`sh_imm_o[0..7]` all
+  allocated, `rast.sv:4483-4499`). Bary needs 3×f32 **per fragment** — imm
+  cannot carry it.
+- **fs_in record is full.** Stride is fixed 144 B = 9×16 B slots: slot0
+  {FragCoord.xy, z, 1/w} + 8 varying locations (`f_mul144`, `S_F_W0/W1` +
+  `S_F_LSET`). No padding; extending to 160 B (slot9 = {bary2,bary1,bary0,
+  pad}) means changing the stride on BOTH the rast write side and the
+  shwave record-read side — contained but cross-module, plus vn/model
+  record-format mirrors. Cheaper variant: write slot9 only when the draw's
+  FS declares BaryCoord (needs a `dr_q`/record flag; unconditional +16 B/frag
+  ≈ +11% fs_in bandwidth otherwise).
+- **Alternative shape:** keep `f_bi` and add a per-fragment sideband RAM
+  parallel to fs_in (rast already keeps `fs_help_q[64]`-style flops; a
+  `fsbary` array + second work-item pointer is more plumbing than the
+  record-slot route — prefer slot9).
+- **Then:** declare `fragmentShaderBarycentric` in `vn_device_profile.toml`
+  `[device_features]` + `gen_vn_tables.py` regen, and add directed vectors
+  (barycentric FS reading BaryCoord/BaryCoordNoPersp on a known triangle —
+  lavapipe oracle gives exact weights). Do NOT half-declare: advertising the
+  feature with stub `(1,0,0)` values is dishonest.
+
+**STATUS 2026-12-14 — IMPLEMENTED, shwave-verified, rast pending.** All map
+items landed (uncommitted working tree): FS-in stride 144→**168 B
+unconditional** (`APU_SH_FSIN_STRIDE`; slot9 payload = BaryCoordKHR.xyz @+144,
+BaryCoordNoPerspKHR.xyz @+156 — chose unconditional over the conditional
++16 B variant for stride simplicity). Flag chain: `spirv_scan` bi 73/74 →
+`fs_bary` → shmod `entry.fs_bary`+en_wdata w3[24] → vnfront `gp_pay` w25[31]
+(replaces the old `1'b0` pad; all other bit positions unchanged) → cmdexec
+`rd_q.fs_bary_mask[0]`. rast: `f_mul168` exact shift-add (128+32+8, still 0
+Mul), all 7 FS-in write sites converted, carve offsets recomputed (<64 KiB),
+6 new states `S_F_WB0..5` appended at enum tail (state numbers pinned by unit
+TB): `pv_q[i]*rs_q` via fp pipes → `conv_q`, 3 `t_wq` writes @+144/+152/+160
+pack `{persp.y,persp.x}/{nopersp.x,persp.z}/{nopersp.z,nopersp.y}`; detour
+gated on `|dr_q.fs_bary_mask` at `S_F_W1` (post-rdiv-drain ⇒ `rs_q` final,
+`lam_q`/`pv_q` still live) — zero cost for non-bary FS. shwave: `f_mul_rstr`
+FS-aware stride at record-classify/`ls_bsz`, `ordered_bad` extent, `W_EOW`
+`4*FSIN_STRIDE` advance, `in_base` overflow check. Models: `spirv_model
+.FSIN_STRIDE=168`, `shader_vectors` FSIN images + `fs_bary` GFX case
+(`corpus/fs_bary.frag`, EXT builtins → KHR 5286/5287). Profile bit was
+already `true` in `vn_device_profile.toml:189`. PerVertexKHR+BaryCoord faults
+VAR (provoking-vertex one-hot not delivered — same conservative posture as
+the pre-existing `fs_per_vtx_mask` gap). **Verified**: `tb_g6lc_apu_shwave`
+`+only=fs_bary,fs_ordered,fs_interlock,fs_helper_quad,fs_color,fs_ubo,
+fs_deriv,geomops` PASS 17 cases/22598 checks maxulp=0; **full suite PASS
+850 cases/139790 checks** (ulp1=52 maxulp=1 ouw=18120 — pre-existing fp
+tolerance buckets, bench's own gates green) on `verilator-v5.008-g6lc-
+clkskip`. Also fixed en route: stale line-pinned UNSIGNED waiver
+(`apu_exec.vlt` shwave.sv:1274→removed; `w > int'(wave_q)` same-signedness
+fix at `f_pick_nq`), CRLF phantom diffs in vector regen (`newline=''` at 7
+write sites). **Verified**: `tb_g6lc_apu_rast` **PASS 93 cases/68732
+checks** (remote `/tmp/apu-rast-bary4`) incl. the new directed bary
+payload check — two cases appended: baryA (unit clip w ⇒ persp==nopersp
+==λ) and baryB (pos4 clip w={1,2,0.5} ⇒ identical projected triangle,
+persp=(λ/w)/Σ(λ/w)≠nopersp=λ, exercises `pv·rs`). TB-side fixes en route:
+FS-in read sites `f*168`, helper-lane-aware check (`sh_imm_q[5:6]`
+bitmask; `ref_lam` now fills `l[]` unconditionally so helper λ is
+verified too), and two wrong hand-packed VB hex constants in baryB
+(v1.y `-0.75`→`-1.25`=`0xBFA00000`, v2.x `-0.28125`→`-0.3125`=`0xBEA00000`)
+— the DUT was correct; BARYDBG one-shot dump (`vxi/vyi/vz/vrw/lam/pv/rs`)
+confirmed screen coords + λ path. **Feature COMPLETE + verified
+e2e.**
+
+### Leaf-3 perf-stage cycle drift — decomposed, re-baseline decision owed (2026-12-14)
+
+Leaf `apu-leaf-20261214T033837-23b54432c655` (snapshot ~`b146ad066`) perf stage
+rc=1: `apu_perf.py diff` vs `apu-perf-current.json` (admitted `002e68667`,
+pre-`0670901b7`) flags cycle growth across the cohort. Full `--subset` diff
+pulled from `output/perf/capture.json`:
+
+- rast `pass.cycles` 1,066,697 → 1,350,606 **+26.6%**; shwave 3,666,123 →
+  4,369,858 **+19.2%**; shwave-rc0 +21.7%; vgtop sessions +1.5%…+14.1%
+  (worst `ue_gpos_vtex_1` +10.8%, `ue_gpos_tri_1` +8.6%, `ue_gpos_line_1`
+  +9.6%; `ue_gpos_mrt4_1` only +1.9%).
+- Class decomposition is a **redistribution, not uniform inflation**: `merge`
+  +4.4–5.0 pts (19.7→24.1 tri, 23.8→28.8 rast), `interp` −2.5–3.5 pts,
+  `fswait`/`clear`/`depth` slightly down; engine `pump` +2–3 pts, `sh` −3–4.
+- ~24 commits touched `g6lc_apu_{rast,shwave,shcore,vgtop}.sv` since the
+  admission — dominated by the three FO4 structural redesign passes
+  (`e281ad102`/`10ce680a4`/`2fe974f3f`, timing-over-cycles trade), the
+  drain-lifetime correctness fix + ordered-quad interlock scaffolding
+  (`25b9d43e8`), §14.1 mp burst mode (`0670901b7`), CS2/Vulkan-1.4 engine
+  passes, and the sub-word/wide ROP stages. Cycle counts are deterministic
+  sim cycles — PGO/build flags cannot explain this; it is real RTL cycle
+  growth accumulated across correctness+feature+timing work.
+- **Assessment:** expected cost of the landed work, not a bisectable bug —
+  the drain-lifetime fix and FO4 passes were deliberate. The gate did its
+  job; resolution is a re-baseline at a campaign boundary. Precedent
+  (2026-11-15, `AGENTS-todo` ~L1964): when `--admit-from` refuses on a
+  nonzero diff, `apu-perf-current.json` is replaced directly with the leaf's
+  `output/perf/capture.json`. **Owed:** that replacement (plus a
+  `bench_adjust`/note documenting the accepted delta) once commits resume —
+  currently blocked by the no-commit constraint. Do NOT "fix" cycles by
+  reverting correctness work.
+
+Leaf-3 stage results so far: vgtop rc=0, vgsys rc=0 (fixed CK_PAGES/CK_REPLY
+vectors confirmed), sys-venus rc=1 — decomposed to a **stale TB assert**, not
+RTL: `arm_legality` still expected `VenusEn+NumCapsets=2` illegal after
+`4c4d8e925` legalized {1,2} in `apu_cfg_legal` (`g6lc_apu_cfg_pkg.sv:5029`)
+and updated only the initial-block asserts. Fixed the missed copy to
+`NumCapsets=3` — **verified**: dedicated `+vec=legality` build+run PASS
+cases=1 checks=7 on `verilator-v5.008-g6lc-clkskip` (uncommitted).
+
+**Leaf-3 FINAL (`apu-leaf-20261214T033837-23b54432c655` @~`b146ad066`,
+stages top,bridge,perf): APU-REGRESS FAIL but every functional check
+green.** vgtop PASS 7,716,430 checks; vgsys PASS 4,299,445; sys-venus 218,598
+checks (sole FAIL = the stale legality assert above); bridge-build PASS;
+bridge-selftest PASS 2,651. perf rc=1 = documented cycle drift (re-baseline
+owed, commit-blocked). **Optimized-stack goal PROVEN end-to-end on device
+RTL**: `toolchain.txt` shows `simulator_pgo_required=1`, unroll 256/131072,
+PGO'd verilator `pgo-b08012852`; `output/simulator-pgo/` holds profile-use
+receipts for all 5 benches (vgtop×2, vgsys×2, sys-venus, bridge×2); vgsys
+build.log shows `SIM TUNING overlay=…/rules.mk plugin=apu_vgsys_perf.lua
+{assertGuardHoists:730, clockSkip epoch, hotFunctions}` + `SIMULATOR PGO
+READY mode=profile-use`; receipt request args carry `--unroll-count 256
+--unroll-stmts 131072 --stats --x-initial fast --inline-mult 500
+--output-split-cfuncs 2000` + `OPT_FAST=-O3` on gcc-16.2.0-znver4.

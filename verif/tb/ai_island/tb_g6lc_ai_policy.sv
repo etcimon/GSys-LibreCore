@@ -44,7 +44,7 @@ module tb_g6lc_ai_policy_instance #(
   output logic predict_miss_o
 );
   function automatic config_pkg::ai_cfg_t make_cfg();
-    config_pkg::ai_cfg_t cfg = CodecEn ? cva6_config_pkg::ai_cfg : config_pkg::AiCfgOff;
+    config_pkg::ai_cfg_t cfg = CodecEn ? config_pkg::AiCfgIsland : config_pkg::AiCfgOff;
     cfg.PolicyCodecEn = CodecEn;
     return cfg;
   endfunction

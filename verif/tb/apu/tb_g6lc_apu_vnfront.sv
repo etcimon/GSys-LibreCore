@@ -18,6 +18,8 @@
 //     +2  command type   +3  flags  bit0 reply  bit1 record
 //                                   bit2 work   bit3 reset-first
 //                                   bit4 gate work port
+//                                   bit5 reply-wild (S-TS: FFFFFFFF
+//                                   words are don't-care timestamps)
 //     +4  result         +5  reply words
 //     +6  live count     +7  fault
 //     +8..23  expected appended record (16 words, word i=[32*i +:32])
@@ -229,6 +231,8 @@ module tb_g6lc_apu_vnfront;
   apu_sh_done_t       w_done_pl;
   logic [2:0]         xdisp_slot;
   apu_sh_desc_t       xdesc;
+  apu_sh_pdsc_wr_t    xpdsc_wr;
+  logic               xpdsc_clr;
   logic [6:0]         xpush_n;
   logic [2047:0]      xpush;
   // §5a G3b-iii: exec's indirect-fetch aperture port — dom=1 byte
@@ -252,6 +256,7 @@ module tb_g6lc_apu_vnfront;
     .sm_gnt_i(xsm_gnt),
     .sm_cpl_i(sm_cpl), .sm_cpl_pl_i(sm_cpl_pl),
     .disp_slot_o(xdisp_slot), .desc_o(xdesc),
+    .pdsc_wr_o(xpdsc_wr), .pdsc_clr_o(xpdsc_clr),
     .push_n_o(xpush_n), .push_o(xpush),
     .done_seq_o(f_dseq),
     .fence_signaled_o(f_fsig), .fence_lost_o(f_flost),
@@ -489,6 +494,7 @@ module tb_g6lc_apu_vnfront;
     .work_i(w_v_sh), .work_ready_o(w_r_sh),
     .work_ctype_i(w_o.ctype), .work_imm_i(w_o.rec.imm),
     .disp_slot_i(xdisp_slot), .desc_i(xdesc),
+    .pdsc_wr_i(xpdsc_wr), .pdsc_clr_i(xpdsc_clr),
     .push_n_i(xpush_n), .push_i(xpush),
     .busy_o(), .mem_drain_o(), .done_o(w_done), .done_pl_o(w_done_pl),
     .mem_re_o(shm_re), .mem_we_o(shm_we), .mem_addr_o(shm_addr),
@@ -501,18 +507,18 @@ module tb_g6lc_apu_vnfront;
 
   // shader-side aperture: byte-addressed SHM window, handshake
   // port (ready=1, rvalid next cycle)
-  localparam int SHAPB = 1 << 21;
-  // §12.3 F5: pool record stores land in the device-private arena
-  // [APU_VG_GUEST_BYTES, APU_VG_SHM_BYTES) — the dense model covers
-  // the low window plus that range via the compressed apb() view
-  localparam int PV0   = 32'(g6lc_apu_vg_pkg::APU_VG_GUEST_BYTES);
-  localparam int PVN   = g6lc_apu_vg_pkg::APU_VG_PRIV_PAGES *
-                         g6lc_apu_vg_pkg::APU_VG_PAGE_BYTES;
-  localparam int SHAPN = SHAPB + PVN;
-  logic [7:0] shmem [SHAPN];
+  // §12.3 F5 + D-BIND: the managed window [0, APU_VG_MANAGED_BYTES)
+  // is modelled densely — the whole guest span (64 MiB) AND the
+  // ALLOC_PRIV arena (32 MiB).  ALLOC_HI placements put DEVBACKED
+  // buffers at the top of the guest window (the 256 KiB bind in
+  // ue_sm5_session resolves to 0x3fc0000, just under the private
+  // arena), so the low-window + private-arena-only view is no longer
+  // sufficient.  The objmem/PayMem carve above MANAGED_BYTES is not
+  // shader-visible and stays a fatal tripwire.
+  localparam int SHAMN = 32'(g6lc_apu_vg_pkg::APU_VG_MANAGED_BYTES);
+  logic [7:0] shmem [SHAMN];
   function automatic int unsigned apb(input int unsigned a);
-    if (a < SHAPB) return a;
-    if (a >= PV0 && a < PV0 + PVN) return SHAPB + (a - PV0);
+    if (a < SHAMN) return a;
     $fatal(1, "aperture byte %08x past TB model", a);
     return 0;
   endfunction
@@ -557,6 +563,7 @@ module tb_g6lc_apu_vnfront;
           $fatal(1, "exec mp: unsupported write/guest-domain req");
         xmp_rv <= 1'b1;
         xmp_rsp.err <= 1'b0;
+        xmp_rsp.last <= 1'b1;   // single-beat read: last beat
         for (int b = 0; b < 8; b++)
           xmp_rsp.rdata[b*8 +: 8] <=
               shmem[apb(32'(xmp_req.addr) + 32'(b))];
@@ -817,7 +824,7 @@ module tb_g6lc_apu_vnfront;
     for (int i = 0; i < $size(expm); i++) expm[i] = '0;
     for (int i = 0; i < $size(paym); i++) paym[i] = '0;
     for (int i = 0; i < $size(repm); i++) repm[i] = '0;
-    for (int i = 0; i < SHAPN; i++) shmem[i] = '0;
+    for (int i = 0; i < SHAMN; i++) shmem[i] = '0;
     $readmemh($sformatf("vn_vectors/%s.hex", ses), cs, 0);
     $readmemh($sformatf("vn_vectors/%s.exp", ses), expm, 0);
     $readmemh($sformatf("vn_vectors/%s.pay", ses), paym, 0);
@@ -857,7 +864,12 @@ module tb_g6lc_apu_vnfront;
       while (!f_done) begin
         @(negedge clk);
         tmo++;
-        if (tmo > 20000) begin
+        // vkCreateDescriptorSetLayout emits binding rows in binding-number
+        // order via an O(nbind^2) selection sort over the staged headers —
+        // ~16 cycles per binding re-scan, so a legal APU_DESC_BND(256)
+        // layout needs ~1.1M cycles.  BND=16 masked this (~4k cycles);
+        // the bound must cover the full legal range, not just the vectors.
+        if (tmo > 2000000) begin
           // timeout forensics: front/cmdrec/exec/objtab/objpay FSM
           // states plus the in-flight request beats — hierarchical
           // probes are brittle by design (rename breaks the TB
@@ -890,10 +902,18 @@ module tb_g6lc_apu_vnfront;
       if ((fl & 32'd1) != 0) begin
         check("rep_words", f_rwords === 16'(ev(rec, 5)));
         nrep = int'(ev(rec, 33));
-        for (int i = 0; i < nrep; i++)
+        // flags bit5 (rep_wild): the model emits FFFFFFFF for words
+        // that carry the free-running S-TS timestamp counter — real
+        // engine cycles the stream model cannot predict, so those
+        // positions are don't-care.  The flag is only set on replies
+        // that contain such words, keeping every other compare exact.
+        for (int i = 0; i < nrep; i++) begin
+          if ((fl & 32'd32) != 0 && ev(rec, 34 + i) === 32'hFFFFFFFF)
+            continue;
           check($sformatf("rep[%0d] got %08x exp %08x", i,
                           repm[12'(REP_BASE + 16'(i))], ev(rec, 34 + i)),
                 repm[12'(REP_BASE + 16'(i))] === ev(rec, 34 + i));
+        end
       end else begin
         check("norep", f_rwords === 16'h0);
       end

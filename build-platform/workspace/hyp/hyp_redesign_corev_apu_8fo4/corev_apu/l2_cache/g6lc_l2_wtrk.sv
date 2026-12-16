@@ -42,7 +42,13 @@ module g6lc_l2_wtrk #(
     parameter int unsigned DEPTH          = 4,
     parameter int unsigned ID_WIDTH       = 4,
     parameter int unsigned ADDR_WIDTH     = 64,
-    parameter int unsigned AXI_USER_WIDTH = 1
+    parameter int unsigned AXI_USER_WIDTH = 1,
+    // Lever#1a early store-drain: when set, a posted write's slave-B is
+    // presented once its W burst is forwarded downstream (elig_i) instead of
+    // waiting for the memory B. The entry stays live until the memory B is
+    // absorbed so R1/R2/ATOP same-line hazards are unchanged; it retires on
+    // (slave-B sent) && (memory-B absorbed) rather than on the slave pop.
+    parameter bit          EARLY_B        = 1'b0
 ) (
     input  logic     clk_i,
     input  logic     rst_ni,
@@ -64,6 +70,12 @@ module g6lc_l2_wtrk #(
     // write-update-hit (line0_wu_o).
     input  logic                        mark_i,
     input  logic [((DEPTH>1)?$clog2(DEPTH):1)-1:0] mark_idx_i,
+    // Lever#1a: parent pulses elig_i with elig_idx_i in the cycle the named
+    // entry's write data is fully forwarded downstream (last W beat accepted
+    // by mst w_ready) — the data-safe point at which its slave-B may return
+    // early. Only meaningful under EARLY_B; ignored (folded) otherwise.
+    input  logic                        elig_i,
+    input  logic [((DEPTH>1)?$clog2(DEPTH):1)-1:0] elig_idx_i,
     output logic                        full_o,
     output logic [((DEPTH>1)?$clog2(DEPTH):1)-1:0] alloc_idx_o,
     // Memory B channel: absorb a B into the oldest matching unserved entry
@@ -109,6 +121,12 @@ module g6lc_l2_wtrk #(
   logic [DEPTH-1:0]        ent_needs_q, ent_needs_d;
   logic [DEPTH-1:0]        ent_wu_q,    ent_wu_d;
   logic [DEPTH-1:0]        b_pend_q,    b_pend_d;
+  // Lever#1a early-B state (EARLY_B only): b_elig_q marks "W fully forwarded"
+  // (data-safe, slave-B may return); b_sent_q marks "slave-B already
+  // returned" so a later memory-B absorb does not re-present it. The entry
+  // retires on b_sent && b_pend (memory-B absorbed), not on the slave pop.
+  logic [DEPTH-1:0]        b_elig_q,    b_elig_d;
+  logic [DEPTH-1:0]        b_sent_q,    b_sent_d;
   logic [1:0]              b_resp_q    [DEPTH];
   logic [AXI_USER_WIDTH-1:0] b_user_q  [DEPTH];
   // older_q[i][j] == 1: entry i was allocated before entry j.
@@ -266,7 +284,12 @@ module g6lc_l2_wtrk #(
   logic [IDX_W-1:0] p_sel_idx;
   for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_mp_match
     assign m_match[gi] = valid_q[gi] && !b_pend_q[gi] && (ent_dsid_q[gi] == m_b_id_i);
-    assign p_match[gi] = valid_q[gi] && b_pend_q[gi];
+    // Lever#1a: a slave-B candidate is an entry whose B is "ready" — either
+    // the memory B already arrived (b_pend) or, under EARLY_B, its W burst
+    // was fully forwarded (b_elig) — and whose slave-B was not yet returned
+    // (b_sent). With EARLY_B=0 this reduces to valid && b_pend exactly.
+    assign p_match[gi] = valid_q[gi] && !b_sent_q[gi] &&
+                         (b_pend_q[gi] || (EARLY_B && b_elig_q[gi]));
     assign m_sel[gi]   = m_match[gi] && !(|(m_match & age_column[gi]));
     assign p_sel[gi]   = p_match[gi] && !(|(p_match & age_column[gi]));
   end
@@ -311,6 +334,19 @@ module g6lc_l2_wtrk #(
   assign pop_o          = s_b_valid_o && s_b_ready_i;
   assign pop_idx_o      = p_sel_idx;
 
+  // Lever#1a retire: an entry frees once its slave-B has been returned
+  // (b_sent, or this-cycle's pop handshake) AND its memory B has been
+  // absorbed (b_pend). Under EARLY_B=0 b_sent stays 0 and this reduces to the
+  // legacy "pop frees the entry" exactly (a slave-B candidate always has
+  // b_pend set, so pop && p_sel implies b_pend). Under EARLY_B an entry that
+  // was served on W-forward (b_sent, b_pend still 0) stays live until the
+  // memory B lands — the hazard window is unchanged.
+  logic [DEPTH-1:0] retire_v;
+  for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_retire
+    assign retire_v[gi] = valid_q[gi] && b_pend_q[gi] &&
+                          (b_sent_q[gi] || (pop_o && p_sel[gi]));
+  end
+
   // --------------------
   // Hazard probes: parallel 16-bit chunk line compare + genvar ID match
   // --------------------
@@ -353,6 +389,11 @@ module g6lc_l2_wtrk #(
     wire is_pop  = pop_o  && p_sel[gi];
     wire is_mb   = mb_absorb && m_sel[gi];
     wire is_mark = mark_i && (IDX_W'(gi) == mark_idx_i);
+    // Lever#1a: the free event is retire_v (slave-B sent && memory-B
+    // absorbed), not the raw slave-B pop. is_pop still marks "this entry's
+    // slave-B handshake happened this cycle" for b_sent.
+    wire is_retire = retire_v[gi];
+    wire is_elig   = EARLY_B && elig_i && (IDX_W'(gi) == elig_idx_i);
 
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_wtrk_ent
       if (!rst_ni) begin
@@ -361,6 +402,8 @@ module g6lc_l2_wtrk #(
         ent_needs_q[gi] <= 1'b0;
         ent_wu_q[gi]    <= 1'b0;
         b_pend_q[gi]    <= 1'b0;
+        b_elig_q[gi]    <= 1'b0;
+        b_sent_q[gi]    <= 1'b0;
         ent_id_q[gi]    <= '0;
         ent_dsid_q[gi]  <= '0;
         ent_line_q[gi]  <= '0;
@@ -368,11 +411,17 @@ module g6lc_l2_wtrk #(
         b_user_q[gi]    <= '0;
         older_q[gi]     <= '0;
       end else begin
-        if (is_pop)       valid_q[gi] <= 1'b0;
-        else if (is_push) valid_q[gi] <= 1'b1;
+        if (is_retire)     valid_q[gi] <= 1'b0;
+        else if (is_push)  valid_q[gi] <= 1'b1;
 
-        if (is_pop)       b_pend_q[gi] <= 1'b0;
-        else if (is_mb)   b_pend_q[gi] <= 1'b1;
+        if (is_mb)         b_pend_q[gi] <= 1'b1;
+        else if (is_retire) b_pend_q[gi] <= 1'b0;
+
+        if (is_push)       b_elig_q[gi] <= 1'b0;
+        else if (is_elig)  b_elig_q[gi] <= 1'b1;
+
+        if (is_push)       b_sent_q[gi] <= 1'b0;
+        else if (EARLY_B && is_pop) b_sent_q[gi] <= 1'b1;
 
         if (is_push) begin
           ent_block_q[gi] <= push_blocking_i;
@@ -390,9 +439,13 @@ module g6lc_l2_wtrk #(
           b_user_q[gi] <= m_b_user_i;
         end
 
-        older_q[gi] <= ((pop_o && p_sel[gi]) || is_push) ? '0 :
+        // Age-matrix cleanup keys on the retire event (retire_v), not the raw
+        // slave-B pop: an early-served entry stays in the age order until its
+        // memory B lands and it actually frees. Under EARLY_B=0 retire_v ==
+        // (pop_o ? p_sel : '0), so this is the legacy expression exactly.
+        older_q[gi] <= (is_retire || is_push) ? '0 :
             ((older_q[gi] | ((push_i && valid_q[gi]) ? free_oh : '0)) &
-             ~(pop_o ? p_sel : '0));
+             ~retire_v);
       end
     end
   end

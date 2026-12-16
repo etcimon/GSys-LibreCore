@@ -329,11 +329,14 @@ module g6lc_apu_vnfront
       StDslWr, StDslWrC, StDslAuxL, StDslHash,
       StDslPtr, StDslPtrC, StDslSamLo, StDslSamHi, StDslSamC,
       StDslSamW0C, StDslSamW1C, StDslFail,
+      StDslVfCntC, StDslVfC, StDslFszC,
       // §12.3 F5: descriptor-set allocation element chain
       StDSetLayLo, StDSetLayHi, StDSetLayId, StDSetLayCpl,
+      StDSetVdscC, StDSetCntC, StDSetSize,
       StDSetPoolC, StDSetObj, StDSetOCpl, StDSetAuxH,
       StDSetEpoch, StDSetZero, StDSetZeroC, StDSetBump, StDSetBumpC,
       StDiHdr, StDiHdrC, StDiRow, StDiRow0C, StDiRow1C,
+      StDiDirWrC,
       StDiPtrC, StDiSam0C, StDiSam1C, StDiWrite, StDiWriteC,
       StDiFail, StDiFailC,
       // §12.3 F5: vkUpdateDescriptorSets — resolve-set and
@@ -504,6 +507,11 @@ module g6lc_apu_vnfront
     logic [7:0]          di_type_q;
     logic [1:0]          di_beat_q;
     logic [63:0]         di_sampler_q;
+    // D-BIND: full bindrow fields captured during the ObjPay row walk so
+    // each row can also be emitted into the set's memory directory
+    logic [15:0]         di_bind_q;
+    logic                di_dyn_q, di_imm_q;
+    logic [3:0]          di_dynbase_q;
     logic [15:0]         ds_sbyt_q;    // layout set-table byte extent
     logic [15:0]         ds_ndyn_q;    // layout dynamic count
     logic [24:0]         ds_sbase_q;   // set-table base (word index)
@@ -511,6 +519,37 @@ module g6lc_apu_vnfront
     logic [15:0]         ds_z_n_q;     // record-zeroing beat count
     apu_objtab_entry_t   ds_pent_q;    // pool entry sampled at alloc
     logic                ds_err_q;     // a set element already failed
+
+    // DI-H2 variableDescriptorCount.  vkCreateDescriptorSetLayout can
+    // carry a VkDescriptorSetLayoutBindingFlagsCreateInfo pNext that
+    // prefixes the staged pay with {bindingCount, pBindingFlags[]};
+    // vnfront folds the VARIABLE_DESCRIPTOR_COUNT_BIT (0x8) of each
+    // array-ordered flag into dsl_varm_q so the (highest-numbered, last
+    // emitted) variable binding is marked on the layout entry's size
+    // field.  vkAllocateDescriptorSets can carry a
+    // VkDescriptorSetVariableDescriptorCountAllocateInfo pNext prefixing
+    // {descriptorSetCount, pDescriptorCounts[]} — one ACTUAL count per
+    // set — which shrinks the set's sbyt/ndyn slice and the directory
+    // row count.  Absent the alloc struct a variable binding's count is
+    // 0 (spec: "variable lengths are considered to be zero").
+    logic [APU_DESC_BND-1:0] dsl_varm_q; // bit i = pBindingFlags[i] bit3
+    logic [15:0]         dsl_fi_q, dsl_fcnt_q;
+    // DI-H2: pay index of the first VkDescriptorSetLayoutBinding record —
+    // 0 with no flags prefix, 1+bindingCount with one.  The per-row emit
+    // scan re-reads every binding record from this base each pass, so the
+    // prefix offset must survive the StDslWrC re-scan stg_i_q reset.
+    logic [StgBits-1:0]  dsl_bbase_q;
+    logic                dsl_vb_v_q;
+    logic [15:0]         dsl_vb_num_q, dsl_vb_max_q;
+    logic                dsl_vb_dyn_q;
+    logic                ds_vdsc_q;     // alloc pNext has the counts struct
+    logic [15:0]         ds_vcnt_q;     // its descriptorSetCount
+    logic [StgBits-1:0]  ds_payskip_q;  // pay index of first layout id
+    logic [31:0]         ds_vact_q;     // this set's actual var count
+    logic                ds_lvb_v_q;    // layout has a variable binding
+    logic [15:0]         ds_lvb_num_q;  // variable binding number
+    logic [15:0]         ds_lvb_max_q;  // its max descriptorCount
+    logic                ds_lvb_dyn_q;  // variable binding is dynamic
 
     // §12.3 F5: resolve-descriptor-set subroutine (rsv_*) — LOOKUP set,
     // READSLOT pool (epoch), READSLOT layout → rsv_ok/dead/base/nbind
@@ -691,6 +730,7 @@ module g6lc_apu_vnfront
     logic [7:0]          gp_fsm_q;    // FS entry.in_mask
     logic                gp_late_q;   // FS entry.fs_late (G3a-i late-Z)
     logic                gp_fdep_q;   // FS entry.fs_fdepth (writes FragDepth)
+    logic                gp_bary_q;   // FS entry.fs_bary (BaryCoord payload)
     logic                gp_vsf_q;    // VS entry.vs_sidefx (TP5 vertex reuse)
     logic [4:0]          gp_nbind_q;
     logic [4:0]          gp_nattr_q;
@@ -1160,10 +1200,12 @@ module g6lc_apu_vnfront
       if (i < 7'd25)
         return gp_atr_q[3'(i - 7'd17)];
       if (i == 7'd25)
-        // [23] = gp_vsf_q (TP5 VS-side-effect flag); [30:24] = Vulkan 1.4
+        // [31] = gp_bary_q (FS declares BaryCoord*KHR → rast emits the
+        // 24 B barycentric payload at FS-in record +144); [23] = gp_vsf_q
+        // (TP5 VS-side-effect flag); [30:24] = Vulkan 1.4
         // depthClampZeroOne, depthClipNegOne, MSAA samples, sampleShading,
         // alphaToCoverage, alphaToOne
-        return {1'b0, gp_a2o_q, gp_a2c_q, gp_ssh_q, gp_msaa_q,
+        return {gp_bary_q, gp_a2o_q, gp_a2c_q, gp_ssh_q, gp_msaa_q,
                 gp_dclip_neg1_q, gp_dcl_z01_q, gp_vsf_q, gp_lop_q, gp_loe_q,
                 gp_sca_q && !gp_scdyn_q, gp_vpa_q && !gp_vpdyn_q,
                 gp_dcl_q, gp_natt_q[2:0], gp_rsd_q, gp_poly_q, gp_sten_q, gp_dbe_q,
@@ -1534,14 +1576,42 @@ module g6lc_apu_vnfront
         alloc_feat_bad_w = 1'b1;
     end
 
+    // DI-H2: the two variableDescriptorCount chain structs.  The decoder
+    // emits their keep-fields as a self-delimiting pay prefix only while
+    // the struct rides the command's pNext; chain_st mirrors that.
+    logic dsl_bf_w, ds_vd_w;
+    always_comb begin
+      dsl_bf_w = 1'b0;
+      ds_vd_w  = 1'b0;
+      for (int i = 0; i < 8; i++) begin
+        if (i < int'(op_q.chain_n)) begin
+          if (chain_st[i] == APU_VN_STYPE_VK_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
+            dsl_bf_w = 1'b1;
+          if (chain_st[i] == APU_VN_STYPE_VK_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO)
+            ds_vd_w = 1'b1;
+        end
+      end
+    end
+
     wire [$clog2(Fences)-1:0] fenc_fsb_w = ent_q.aux[$clog2(Fences)-1:0];
     wire [15:0] fl_eoff_w  = op_cpl_i.rdata[31:16];
     wire [15:0] fl_elen_w  = op_cpl_i.rdata[15:0];
+    // D-BIND: pool record store = dsum*32 record bytes + directory
+    // allowance.  Each set's slice heads with ceil(nbind/4)*32 bytes of
+    // packed bindrows; spec-legal layouts keep nbind <= element count so
+    // total directory bytes stay <= dsum*8, plus <32 B of 32-byte
+    // rounding slack per set (maxSets*32 covers it).  Saturates like
+    // the old dsum<<5 form.
+    wire [63:0] ds_pool_bytes_w = dsum_q*64'd40 +
+                                  {32'h0, op_q.imm[1]}*64'd32;
     wire [63:0] bind_moff_w = (op_ds_w < 0) ? 64'h0 : op_q.q[op_ds_w];
+    // D-BIND: dsl_off_q already carries the directory prefix, so the
+    // bound is on the whole arena slice (directory + records <= 2047
+    // words = the 16-bit set_bytes aux field's 64 KiB ceiling).
     wire        dsl_emit_bad_w = !dsl_pick_v_q ||
                                  ((dsl_pick_t_q == 8'd8 || dsl_pick_t_q == 8'd9) &&
                                   20'(dsl_dn_q) + 20'(dsl_pick_c_q) > 20'(APU_DESC_DYN)) ||
-                                 (20'(dsl_recs_q) + 20'(dsl_pick_c_q) > 20'd2047);
+                                 (20'(dsl_off_q) + 20'(dsl_pick_c_q) > 20'd2047);
     wire [31:0] upd_left_w = (upd_dcnt_q > {16'h0, ent_j_q}) ? (upd_dcnt_q - {16'h0, ent_j_q}) : 32'h0;
     // Low-FO4 constant stride skip: upd_left/upd_dcnt * {6,5,2,0} (0 Mul!)
     wire [15:0] upd_skip_w = is_buf_typ(upd_type_q[7:0]) ? ({upd_left_w[13:0], 2'b0} + {upd_left_w[14:0], 1'b0})
@@ -1708,9 +1778,20 @@ module g6lc_apu_vnfront
         di_count_q <= '0; di_elem_q <= '0; di_ptr_q <= '0;
         di_off_q <= '0; di_type_q <= '0; di_beat_q <= '0;
         di_sampler_q <= '0;
+        di_bind_q <= '0; di_dyn_q <= 1'b0; di_imm_q <= 1'b0;
+        di_dynbase_q <= '0;
         ds_sbyt_q <= '0; ds_ndyn_q <= '0; ds_sbase_q <= '0;
         ds_z_i_q <= '0; ds_z_n_q <= '0; ds_pent_q <= '0;
         ds_err_q <= 1'b0;
+        // DI-H2
+        dsl_varm_q <= '0; dsl_fi_q <= '0; dsl_fcnt_q <= '0;
+        dsl_bbase_q <= '0;
+        dsl_vb_v_q <= 1'b0; dsl_vb_num_q <= '0;
+        dsl_vb_max_q <= '0; dsl_vb_dyn_q <= 1'b0;
+        ds_vdsc_q <= 1'b0; ds_vcnt_q <= '0; ds_payskip_q <= '0;
+        ds_vact_q <= '0;
+        ds_lvb_v_q <= 1'b0; ds_lvb_num_q <= '0;
+        ds_lvb_max_q <= '0; ds_lvb_dyn_q <= 1'b0;
         rsv_hnd_q <= '0; rsv_base_q <= '0;
         rsv_layh_q <= '0; rsv_phnd_q <= '0; rsv_ep_q <= '0;
         rsv_layb_q <= '0; rsv_nbnd_q <= '0;
@@ -2297,21 +2378,19 @@ module g6lc_apu_vnfront
                       state_q  <= StRep;
                     end else begin
                       prepend_n_q <= '0;
-                      // Five header words/binding plus two words/sampler.
-                      // With immutable state, append N pointers and snapshots.
-                      dsl_hasimm_q <= op_q.pay_words > 5*op_q.imm[1];
                       dsl_next_q <= 16'd1 + 3*16'(op_q.imm[1]);
-                      op_words_q <= op_q.pay_words > 5*op_q.imm[1]
-                          ? 16'd1 + 16'(op_q.pay_words) - 2*16'(op_q.imm[1])
-                          : 16'd1 + 2*16'(op_q.imm[1]);
-                      opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                                    words: op_q.pay_words > 5*op_q.imm[1]
-                                        ? 32'd1 + 32'(op_q.pay_words) -
-                                          2*op_q.imm[1]
-                                        : 32'd1 + 2*op_q.imm[1],
-                                    default: '0};
-                      op_ret_q <= StPayAlcCpl;
-                      state_q  <= StOpReq;
+                      // DI-H2: a BindingFlagsCreateInfo pNext prefixes pay
+                      // with {bindingCount,pBindingFlags[]}.  Read that
+                      // count now so the ObjPay extent and the immutable-
+                      // sampler detect in StDslFszC size the binding
+                      // records only — never the prefix words.
+                      if (dsl_bf_w) begin
+                        stg_i_q   <= '0;
+                        stg_ret_q <= StDslFszC;
+                        state_q   <= StStgRd;
+                      end else begin
+                        state_q   <= StDslFszC;
+                      end
                     end
                   end else if (act_q.obj_kind ==
                                6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
@@ -2443,7 +2522,24 @@ module g6lc_apu_vnfront
                                     >> 1);
                   blob_ret_q  <= StDSetLayLo;
                   blob_done_q <= StRep;
-                  state_q     <= StBlobRd;
+                  // DI-H2: a VariableDescriptorCountAllocateInfo pNext
+                  // prefixes pay with {descriptorSetCount,
+                  // pDescriptorCounts[]} — read the count word first so
+                  // payskip/cnt can offset the layout-id reads.
+                  ds_vact_q   <= '0;
+                  if (ds_vd_w) begin
+                    ds_vdsc_q    <= 1'b1;
+                    ds_vcnt_q    <= '0;
+                    ds_payskip_q <= '0;
+                    stg_i_q      <= '0;
+                    stg_ret_q    <= StDSetVdscC;
+                    state_q      <= StStgRd;
+                  end else begin
+                    ds_vdsc_q    <= 1'b0;
+                    ds_vcnt_q    <= '0;
+                    ds_payskip_q <= '0;
+                    state_q      <= StBlobRd;
+                  end
                 end else if (act_q.obj_kind ==
                              6'(APU_VN_KIND_VK_PIPELINE) &&
                              op_q.pay_words != 16'h0) begin
@@ -2817,7 +2913,9 @@ module g6lc_apu_vnfront
                                  ? 32'h0
                                  : {16'(fl_base_q >> 6),
                                     16'(DsFreeMax + 1)},
-                                 32'(dsum_q << 5)}
+                                 ds_pool_bytes_w > 64'hFFFF_FFFF
+                                 ? 32'hFFFF_FFFF
+                                 : 32'(ds_pool_bytes_w)}
                               : act_q.obj_kind ==
                                 6'(APU_VN_KIND_VK_IMAGE)
                               // 3D stores depth as the layer count
@@ -2839,6 +2937,16 @@ module g6lc_apu_vnfront
                               // {range[63:32], offset[31:0]} resolved in
                               // StBufVwMC (VK_WHOLE_SIZE already applied)
                               ? {bvw_rng_q, bvw_off_q}
+                              : act_q.obj_kind ==
+                                6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT)
+                              // DI-H2: entry.size[33:0] parks the
+                              // variable-binding marker
+                              // {has,num[15:0],max[15:0],dyn}.  Always
+                              // encode (has=0 for plain layouts) so bit0
+                              // is a reliable flag; entry.size is never
+                              // read for kind-16 objects.
+                              ? {30'h0, dsl_vb_dyn_q, dsl_vb_max_q,
+                                 dsl_vb_num_q, dsl_vb_v_q}
                               : op_ds_w < 0 ? 64'h0 : op_q.q[op_ds_w],
                          // §12.3 3d-d: a type-1 (lazy host-visible)
                          // entry is born aux[63:32]=UNBACKED — no
@@ -4336,7 +4444,14 @@ module g6lc_apu_vnfront
                       op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_2_EXT ||
                       // G2a: the four float blendConstants words
                       op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_SET_BLEND_CONSTANTS_EXT
+                      APU_VN_TYPE_VK_CMD_SET_BLEND_CONSTANTS_EXT ||
+                      // §23 D-PUSH: the nested VkWriteDescriptorSet
+                      // stream (per-write header + union words) rides
+                      // the payload chain verbatim like push constants
+                      op_q.cmd_type ==
+                      APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT ||
+                      op_q.cmd_type ==
+                      APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT
                       ? 16'(op_q.pay_words) : 16'h0;
                 res_i_q <= '0;
                 rhi_q   <= '0;
@@ -4546,7 +4661,14 @@ module g6lc_apu_vnfront
 
           // ---- §12.3 F5: descriptor-record aperture port -----------------
           // ap_*_q holds the request; one accepted request = one done
-          StApReq: if (ap_ready_i) state_q <= StApCpl;
+          StApReq: if (ap_ready_i) begin
+            // DBG: aperture accesses into the unmodelled guest gap
+            if (ap_addr_q >= 32'h0020_0000 && ap_addr_q < 32'h0400_0000)
+              $display("APGAP we=%0d addr=%08x ret=%0d sbase=%x sbyt=%0d di_i=%0d di_n=%0d rsv=%x updr=%x",
+                       ap_we_q, ap_addr_q, ap_ret_q, ds_sbase_q, ds_sbyt_q,
+                       di_i_q, di_n_q, rsv_base_q, upd_rec_q);
+            state_q <= StApCpl;
+          end
           StApCpl: if (ap_done_i) begin
             ap_rd_q <= ap_rdata_i;
             state_q <= ap_ret_q;
@@ -4563,8 +4685,8 @@ module g6lc_apu_vnfront
               // never collide with it at MAP_BLOB
               pg_op_q    <= APU_VGPAGES_OP_ALLOC_PRIV;
               pg_base_q  <= '0;
-              pg_bytes_q <= dsum_q > 64'h7FF_FFFF
-                            ? 32'hFFFF_FFFF : 32'(dsum_q << 5);
+              pg_bytes_q <= ds_pool_bytes_w > 64'hFFFF_FFFF
+                            ? 32'hFFFF_FFFF : 32'(ds_pool_bytes_w);
               pg_ret_q   <= StDPoolPgC;
               state_q    <= StPgReq;
             end else begin
@@ -4691,20 +4813,45 @@ module g6lc_apu_vnfront
             dsl_dn_q <= '0;
             dsl_recs_q <= '0;
             dsl_hash_q <= 32'h811C_9DC5;
+            // DI-H2: reset the variable-binding capture for every DSL
+            // create — including the empty-layout fast path that skips
+            // the StDsl* scan — so a stale flag can never leak into
+            // entry.size.
+            dsl_varm_q   <= '0;
+            dsl_fi_q     <= '0;
+            dsl_fcnt_q   <= '0;
+            dsl_vb_v_q   <= 1'b0;
+            dsl_vb_num_q <= '0;
+            dsl_vb_max_q <= '0;
+            dsl_vb_dyn_q <= 1'b0;
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
               state_q  <= StRep;
             end else if (op_q.imm[1] == 32'h0) begin
               state_q <= StAllocGo;
             end else begin
-              dsl_i_q    <= '0;
-              dsl_scan_q <= '0;
-              dsl_last_q <= '0;
+              // D-BIND: the set's arena slice opens with its binding
+              // directory — ceil(nbind/4) 32-byte words of packed
+              // bindrows — so every record off32 starts that far in.
+              // dsl_off_q doubles as the slice-word high-water mark for
+              // the emit bound and the set_bytes aux below.
+              dsl_off_q    <= 20'((32'(op_q.imm[1]) + 32'd3) >> 2);
+              dsl_i_q      <= '0;
+              dsl_scan_q   <= '0;
+              dsl_last_q   <= '0;
               dsl_pick_v_q <= 1'b0;
-              dsl_h_q    <= '0;
-              stg_i_q    <= '0;
-              stg_ret_q  <= StDslRd;
-              state_q    <= StStgRd;
+              dsl_h_q      <= '0;
+              stg_i_q      <= '0;
+              // DI-H2: binding-record base = 0 with no flags prefix; the
+              // prefix path overwrites this with 1+bindingCount in
+              // StDslVfC once the flag array is consumed.
+              dsl_bbase_q  <= '0;
+              if (dsl_bf_w) begin
+                stg_ret_q <= StDslVfCntC;
+              end else begin
+                stg_ret_q <= StDslRd;
+              end
+              state_q      <= StStgRd;
             end
           end
           StDslRd: begin
@@ -4728,6 +4875,15 @@ module g6lc_apu_vnfront
           StDslPick: begin
             // pBindings order is arbitrary. Emit rows in binding-number
             // order so dynbase and the content hash have canonical meaning.
+            // DI-H2: dsl_scan_q is this binding's pBindings[] index; a set
+            // pBindingFlags[i] VARIABLE bit marks the variable binding
+            // (VUID-03004 makes it the highest-numbered = last emitted).
+            if (dsl_scan_q < 16'(APU_DESC_BND) && dsl_varm_q[dsl_scan_q]) begin
+              dsl_vb_v_q   <= 1'b1;
+              dsl_vb_num_q <= dsl_b_q;
+              dsl_vb_max_q <= dsl_c_q;
+              dsl_vb_dyn_q <= (dsl_t_q == 8'd8 || dsl_t_q == 8'd9);
+            end
             if ((dsl_i_q == 16'h0 || dsl_b_q > dsl_last_q) &&
                 (!dsl_pick_v_q || dsl_b_q < dsl_pick_b_q)) begin
               dsl_pick_v_q <= 1'b1;
@@ -4749,6 +4905,67 @@ module g6lc_apu_vnfront
                 (dsl_acnt_q != dsl_c_q ||
                  (dsl_t_q != 8'd0 && dsl_t_q != 8'd1)))
               state_q <= StDslFail;
+          end
+          // DI-H2: consume the BindingFlagsCreateInfo pay prefix
+          // {bindingCount, pBindingFlags[]} before the binding records.
+          // StDslVfCntC sees the struct's own bindingCount (the flag-array
+          // length, self-delimiting); StDslVfC folds each flag's
+          // VARIABLE_DESCRIPTOR_COUNT_BIT into dsl_varm_q by array index.
+          StDslVfCntC: begin
+            dsl_fcnt_q <= stg_word_q[15:0];
+            if (stg_word_q[15:0] == 16'h0) begin
+              // no flags: binding records start at pay[1]
+              dsl_bbase_q <= StgBits'(1);
+              stg_i_q   <= StgBits'(1);
+              stg_ret_q <= StDslRd;
+            end else begin
+              stg_i_q   <= StgBits'(1);
+              stg_ret_q <= StDslVfC;
+            end
+            state_q <= StStgRd;
+          end
+          StDslVfC: begin
+            // stg_word_q = pBindingFlags[dsl_fi_q], stg_i_q = 1+fi
+            if (stg_word_q[3] && dsl_fi_q < 16'(APU_DESC_BND))
+              dsl_varm_q[dsl_fi_q] <= 1'b1;
+            dsl_fi_q <= dsl_fi_q + 16'd1;
+            stg_i_q  <= stg_i_q + 1'b1;
+            if (dsl_fi_q + 16'd1 >= dsl_fcnt_q) begin
+              // all flags consumed; stg_i_q = 1+fcnt = first binding.
+              // Park that as the re-scan base so later emit passes skip
+              // the prefix instead of re-reading it as a binding record.
+              dsl_bbase_q <= stg_i_q + 1'b1;
+              stg_ret_q <= StDslRd;
+            end else begin
+              stg_ret_q <= StDslVfC;
+            end
+            state_q <= StStgRd;
+          end
+          // DI-H2: size the ObjPay extent once the flags-prefix length is
+          // known.  pay_words counts the {bindingCount,pBindingFlags[]}
+          // prefix, which never reaches ObjPay — subtract it so both the
+          // immutable-sampler detect and the extent match the binding
+          // records alone.  stg_word_q is pay[0]=struct bindingCount on
+          // the dsl_bf_w path; the no-prefix entry leaves it unused.
+          StDslFszC: begin
+            automatic logic [15:0]  fc   = dsl_bf_w ? stg_word_q[15:0]
+                                                  : 16'h0;
+            automatic logic [31:0]  epay = 32'(op_q.pay_words) -
+                                            (dsl_bf_w ? 32'(fc) + 32'd1
+                                                     : 32'd0);
+            automatic logic        hasimm = epay > 32'(5*op_q.imm[1]);
+            dsl_fcnt_q   <= fc;
+            dsl_hasimm_q <= hasimm;
+            op_words_q   <= hasimm
+                ? 16'd1 + 16'(epay) - 2*16'(op_q.imm[1])
+                : 16'd1 + 2*16'(op_q.imm[1]);
+            opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                          words: hasimm
+                              ? 32'd1 + epay - 2*32'(op_q.imm[1])
+                              : 32'd1 + 2*32'(op_q.imm[1]),
+                          default: '0};
+            op_ret_q <= StPayAlcCpl;
+            state_q  <= StOpReq;
           end
           StDslEmit: begin
             // Limits apply in emitted order. No next distinct binding
@@ -4885,7 +5102,10 @@ module g6lc_apu_vnfront
               end else begin
                 dsl_scan_q <= '0;
                 dsl_pick_v_q <= 1'b0;
-                stg_i_q   <= '0;
+                // DI-H2: restart the binding scan at the first record,
+                // past any flags prefix — pay[0] is the prefix count,
+                // not a binding, once BindingFlagsCreateInfo is present.
+                stg_i_q   <= dsl_bbase_q;
                 stg_ret_q <= StDslRd;
                 state_q   <= StStgRd;
               end
@@ -4911,6 +5131,15 @@ module g6lc_apu_vnfront
           // ---- §12.3 F5: vkAllocateDescriptorSets element chain ----------
           // staged layout id for set blob_i_q -> LOOKUP -> READSLOT pool
           // (capacity + epoch) -> ALLOC -> aux -> zero records -> bump
+          // DI-H2: the VariableDescriptorCountAllocateInfo pay prefix
+          // opens with the struct's descriptorSetCount (= the
+          // pDescriptorCounts array length).  Layout ids begin after
+          // {count, counts[count]}, so payskip = 1 + count.
+          StDSetVdscC: begin
+            ds_vcnt_q    <= stg_word_q[15:0];
+            ds_payskip_q <= StgBits'(32'(stg_word_q[15:0]) + 32'd1);
+            state_q      <= StBlobRd;
+          end
           StDSetLayLo: begin
             if (ds_err_q) begin
               // an earlier element failed: null the rest without
@@ -4919,7 +5148,11 @@ module g6lc_apu_vnfront
               blob_i_q <= blob_i_q + 16'd1;
               state_q  <= StBlobRd;
             end else begin
-              stg_i_q   <= StgBits'({2'b0, blob_i_q} << 1);
+              // DI-H2: ds_payskip_q (0 normally, 1+vcount when a
+              // VariableDescriptorCountAllocateInfo pNext prefixes pay
+              // with {descriptorSetCount,pDescriptorCounts[]}) offsets
+              // the layout-id read past the counts.
+              stg_i_q   <= ds_payskip_q + StgBits'({2'b0, blob_i_q} << 1);
               stg_ret_q <= StDSetLayHi;
               state_q   <= StStgRd;
             end
@@ -4952,14 +5185,58 @@ module g6lc_apu_vnfront
               ds_layw_q <= ot_cpl_i.entry.aux[47:32];
               ds_ndyn_q <= ot_cpl_i.entry.aux[31:16];
               ds_sbyt_q <= ot_cpl_i.entry.aux[15:0];
-              // pool entry for the capacity / maxSets checks
-              otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
-                           id: {48'h0, hnd_q[op_ls1_w][15:0]},
-                           kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
-                           default: '0};
-              ot_ret_q <= StDSetPoolC;
-              state_q  <= StOtReq;
+              // DI-H2: the layout's variable-binding marker is parked in
+              // entry.size[33:0] = {has,num[15:0],max[15:0],dyn}.
+              ds_lvb_v_q   <= ot_cpl_i.entry.size[0];
+              ds_lvb_num_q <= ot_cpl_i.entry.size[16:1];
+              ds_lvb_max_q <= ot_cpl_i.entry.size[32:17];
+              ds_lvb_dyn_q <= ot_cpl_i.entry.size[33];
+              ds_vact_q    <= 32'h0;
+              // Read this set's actual count only when the layout is
+              // variable AND the alloc pNext supplied a count for this
+              // index; otherwise the count is 0 (spec: absent/0 -> 0).
+              if (ot_cpl_i.entry.size[0] && ds_vdsc_q &&
+                  blob_i_q < ds_vcnt_q) begin
+                stg_i_q   <= StgBits'(32'(blob_i_q) + 32'd1);
+                stg_ret_q <= StDSetCntC;
+                state_q   <= StStgRd;
+              end else begin
+                state_q <= StDSetSize;
+              end
             end
+          end
+          // DI-H2: this set's actual variable count, staged at
+          // pay[1+blob_i_q]; lands in StDSetSize for the shrink.
+          StDSetCntC: begin
+            ds_vact_q <= stg_word_q;
+            state_q   <= StDSetSize;
+          end
+          // DI-H2: apply the (max - actual) shrink to the set's record
+          // extent and dynamic count, then issue the pool READSLOT the
+          // capacity/maxSets checks consume.
+          StDSetSize: begin
+            automatic logic [15:0] vdiff;
+            automatic logic [20:0] vbytes;
+            automatic logic [31:0] vmin;
+            // shrink by (max - actual); actual is clamped to max so a
+            // VUID-09380 over-count can never grow the extent.  Compare
+            // in 32 bits — ds_vact_q is a raw u32 count word.
+            vmin  = (ds_vact_q > 32'(ds_lvb_max_q))
+                    ? 32'(ds_lvb_max_q) : ds_vact_q;
+            vdiff = ds_lvb_max_q - 16'(vmin);
+            vbytes = 21'(vdiff) << 5;   // APU_DESC_BYTES = 32
+            if (ds_lvb_v_q && vdiff != 16'h0) begin
+              ds_sbyt_q <= ds_sbyt_q - 16'(vbytes);
+              if (ds_lvb_dyn_q)
+                ds_ndyn_q <= ds_ndyn_q - vdiff;
+            end
+            // pool entry for the capacity / maxSets checks
+            otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
+                         id: {48'h0, hnd_q[op_ls1_w][15:0]},
+                         kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
+                         default: '0};
+            ot_ret_q <= StDSetPoolC;
+            state_q  <= StOtReq;
           end
           StDSetPoolC: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK ||
@@ -5088,11 +5365,14 @@ module g6lc_apu_vnfront
           StDiHdrC: begin
             if (op_cpl_i.rdata[15:0] > 16'(APU_DESC_BND))
               state_q <= StDiFail;
-            else if (!op_cpl_i.rdata[31]) state_q <= StDSetBump;
             else begin
+              // D-BIND: the row walk now runs for every non-empty
+              // layout — it emits the memory binding directory even
+              // when no row carries immutable samplers (rdata[31]).
               di_n_q <= op_cpl_i.rdata[15:0];
               di_i_q <= '0;
-              state_q <= StDiRow;
+              state_q <= op_cpl_i.rdata[15:0] == 16'h0
+                         ? StDSetBump : StDiRow;
             end
           end
           StDiRow: begin
@@ -5106,8 +5386,15 @@ module g6lc_apu_vnfront
             end
           end
           StDiRow0C: begin
-            di_count_q <= op_cpl_i.rdata[15:0];
+            // DI-H2: the variable binding is the highest-numbered, so it
+            // is always the last bindrow (di_i_q == di_n_q-1).  Record
+            // this set's ACTUAL count there instead of the layout max so
+            // the directory row, the imm-sampler loop bound and the
+            // record extent all agree.
+            di_count_q <= (ds_lvb_v_q && di_i_q + 16'd1 >= di_n_q)
+                          ? ds_vact_q[15:0] : op_cpl_i.rdata[15:0];
             di_type_q <= op_cpl_i.rdata[23:16];
+            di_bind_q[7:0] <= op_cpl_i.rdata[31:24];
             opr_q <= '{op: APU_OBJPAY_OP_READ,
                        addr: di_base_q + 32'd2 + (32'(di_i_q) << 1),
                        default: '0};
@@ -5116,9 +5403,27 @@ module g6lc_apu_vnfront
           end
           StDiRow1C: begin
             di_off_q <= op_cpl_i.rdata[23:12];
-            if (!op_cpl_i.rdata[10] || di_count_q == 16'h0) begin
+            di_bind_q[15:8] <= op_cpl_i.rdata[31:24];
+            di_dyn_q      <= op_cpl_i.rdata[11];
+            di_imm_q      <= op_cpl_i.rdata[10];
+            di_dynbase_q  <= op_cpl_i.rdata[3:0];
+            // D-BIND: every row lands in the set's memory directory at
+            // slice_base + row*8 before any immutable-sampler work.
+            // wdata is built from the live rdata — the di_* captures
+            // above only settle next cycle.
+            ap_we_q    <= 1'b1;
+            ap_addr_q  <= {5'h0, ds_sbase_q, 2'b00} + (32'(di_i_q) << 3);
+            ap_wdata_q <= {7'h0, {op_cpl_i.rdata[31:24], di_bind_q[7:0]},
+                           di_count_q, 8'h0, op_cpl_i.rdata[23:12],
+                           op_cpl_i.rdata[11], op_cpl_i.rdata[3:0]};
+            ap_wstrb_q <= 8'hFF;
+            ap_ret_q   <= StDiDirWrC;
+            state_q    <= StApReq;
+          end
+          StDiDirWrC: begin
+            if (!di_imm_q || di_count_q == 16'h0) begin
               di_i_q <= di_i_q + 16'd1;
-              state_q <= StDiRow;
+              state_q <= di_i_q + 16'd1 >= di_n_q ? StDSetBump : StDiRow;
             end else begin
               opr_q <= '{op: APU_OBJPAY_OP_READ,
                          addr: di_base_q + 32'd1 + (32'(di_n_q) << 1) +
@@ -5934,21 +6239,29 @@ module g6lc_apu_vnfront
             state_q    <= StApReq;
           end
           StUpdElemCk: begin
-            // a failed buffer- or image-descriptor element poisons the
-            // set (unbacked memory / bad handle / usage mismatch are
-            // truthfully fatal at dispatch)
+            // DI-L2 per-record validity: a failed buffer-/image-descriptor
+            // element resolve (unbacked memory / bad handle / usage
+            // mismatch / destroyed resource) leaves the element's 32-byte
+            // record as the all-zero invalid record written above — the
+            // record's flags bit0 (elok) is 0, so the LSU treats it as
+            // robust-zero / dropped-store on access rather than poisoning
+            // the whole set.  Set-level poison is reserved for structural
+            // update faults (missing/incompatible binding row, array-
+            // element overrun, bad copy) handled in StUpdWBad/StUpdSpillC/
+            // StUpdCpGo.  This is what descriptorBindingUpdateAfterBind,
+            // descriptorBindingPartiallyBound and nullDescriptor require:
+            // an unused invalid element must not DEVICE_LOST the set.
+// pragma translate_off
+`ifdef G6LC_APU_DBG_LOST
             if (!upd_elok_q &&
                 (is_buf_typ(upd_type_q[7:0]) ||
                  is_img_typ(upd_type_q[7:0]) ||
                  is_tex_typ(upd_type_q[7:0]))) begin
-              upd_pois_q <= 1'b1;
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-              $display("[DBG] upd-poison set=%08x el=%0d type=%08x img=%0d t=%0t",
+              $display("[DBG] upd-elbad set=%08x el=%0d type=%08x img=%0d t=%0t",
                        rsv_hnd_q, ent_j_q, upd_type_q, upd_img_q, $time);
+            end
 `endif
 // pragma translate_on
-            end
             ent_j_q <= ent_j_q + 16'd1;
             arr_i_q <= arr_i_q + 32'd1;
             state_q <= StUpdInfo;
@@ -7053,6 +7366,7 @@ module g6lc_apu_vnfront
                 gp_fsm_q  <= sm_entry_q.in_mask;
                 gp_late_q <= sm_entry_q.fs_late;
                 gp_fdep_q <= sm_entry_q.fs_fdepth;
+                gp_bary_q <= sm_entry_q.fs_bary;
               end else begin
                 // TP5: VS stage — capture the module's global-side-effect
                 // flag; the draw record carries it to the rasteriser's
@@ -8320,16 +8634,18 @@ module g6lc_apu_vnfront
                       StPayResHi, StPayResCpl, StPayCapW, StPaySend
                       }) return VF_PAY;
         if (s inside {
-                      StDslHdrC, StDslRd, StDslPick, StDslEmit, StDslWr, StDslWrC,
+                      StDslHdrC, StDslRd, StDslPick, StDslVfCntC, StDslVfC,
+                      StDslEmit, StDslWr, StDslWrC,
                       StDslAuxL, StDslHash, StDslPtr, StDslPtrC, StDslSamLo, StDslSamHi,
                       StDslSamC, StDslSamW0C, StDslSamW1C, StDslFail
                       }) return VF_DSL;
         if (s inside {
-                      StDSetLayLo, StDSetLayHi, StDSetLayId, StDSetLayCpl, StDSetPoolC, StDSetObj,
+                      StDSetLayLo, StDSetLayHi, StDSetLayId, StDSetLayCpl, StDSetVdscC,
+                      StDSetCntC, StDSetSize, StDSetPoolC, StDSetObj,
                       StDSetOCpl, StDSetAuxH, StDSetEpoch, StDSetZero, StDSetZeroC, StDSetBump,
                       StDSetBumpC, StDiHdr, StDiHdrC, StDiRow, StDiRow0C, StDiRow1C,
-                      StDiPtrC, StDiSam0C, StDiSam1C, StDiWrite, StDiWriteC, StDiFail,
-                      StDiFailC
+                      StDiDirWrC, StDiPtrC, StDiSam0C, StDiSam1C, StDiWrite, StDiWriteC,
+                      StDiFail, StDiFailC
                       }) return VF_DSET;
         if (s inside {
                       StRsvLuC, StRsvPoolC, StRsvLayC, StRsvHdrC, StRowSc, StRowW0C,

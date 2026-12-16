@@ -5,7 +5,9 @@
 
 def descriptor_bindings(payload, count):
     """Parse kept binding headers and optional sampler arrays."""
-    if not 0 <= count <= 16:
+    # D-BIND: rows live in the set's memory directory — the legality cap
+    # is APU_DESC_BND (256), matching vnfront's StDiHdrC check.
+    if not 0 <= count <= 256:
         return None
     bindings = []
     pos = 0
@@ -24,13 +26,39 @@ def descriptor_bindings(payload, count):
     return sorted(bindings, key=lambda b: b[0]) if pos == len(payload) else None
 
 
+def binding_seq(payload, count):
+    """-> [(binding, descriptorCount)] in wire (pBindings array) order, or
+    None if malformed.  Parallel to a pBindingFlags[] prefix: element i
+    describes pBindings[i] before descriptor_bindings() sorts by binding
+    number.  DI-H2 needs array order to line flags up with bindings."""
+    if not 0 <= count <= 256:
+        return None
+    seq = []
+    pos = 0
+    for _ in range(count):
+        if pos + 5 > len(payload):
+            return None
+        binding, _kind, size, _fl, ns = payload[pos:pos + 5]
+        pos += 5
+        if pos + 2 * ns > len(payload):
+            return None
+        seq.append((binding & 0xFFFF, size & 0xFFFF))
+        pos += 2 * ns
+    return seq if pos == len(payload) else None
+
+
 def descriptor_rows(payload, count):
-    """Return rows in binding order, or None for exceeded/invalid row limits."""
+    """Return rows in binding order, or None for exceeded/invalid row limits.
+
+    D-BIND: each set's arena slice opens with its binding directory —
+    ceil(nbind/4) 32-byte words of packed bindrows — so record offsets
+    start that far into the slice (mirrors vnfront dsl_off_q init)."""
     bindings = descriptor_bindings(payload, count)
     if bindings is None:
         return None
     rows = []
-    off = ndyn = 0
+    off = (count + 3) >> 2
+    ndyn = 0
     previous = None
     for binding, kind, size, _flags, _samplers in bindings:
         dynamic = int(kind in (8, 9))

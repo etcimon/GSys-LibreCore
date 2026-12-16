@@ -419,6 +419,10 @@ package build_config_pkg;
     cfg.FtqDepth = G6LCCfg.FtqDepth;
     cfg.FdipEn = G6LCCfg.FdipEn;
     cfg.FdipDistance = G6LCCfg.FdipDistance;
+    cfg.IFetchPfEn = G6LCCfg.IFetchPfEn;
+    cfg.IFetchPfStreams = G6LCCfg.IFetchPfStreams;
+    cfg.IFetchPfDistance = G6LCCfg.IFetchPfDistance;
+    cfg.IFetchPfMaxOut = G6LCCfg.IFetchPfMaxOut;
     cfg.LoopBufEn = G6LCCfg.LoopBufEn;
     cfg.LoopBufEntries = G6LCCfg.LoopBufEntries;
     cfg.SliceOoOEn = G6LCCfg.SliceOoOEn;
@@ -544,6 +548,9 @@ package build_config_pkg;
     // T9b posted writes: 0 means "auto" (4-entry trackers), matching the
     // other geometry fields' convention.
     cfg.L2PostedWriteEn = G6LCCfg.L2PostedWriteEn;
+    // Lever#1a early store-drain: default 0 (off); a config opts in by setting
+    // L2EarlyBEn=1. Requires L2PostedWriteEn (check_cfg asserts this).
+    cfg.L2EarlyBEn = G6LCCfg.L2EarlyBEn;
     cfg.CohEvictNotifyEn = 1'b0;  // staged: no L1 eviction sideband yet
     cfg.L2WriteTrackDepth =
         (G6LCCfg.L2WriteTrackDepth != 0) ? G6LCCfg.L2WriteTrackDepth : 4;

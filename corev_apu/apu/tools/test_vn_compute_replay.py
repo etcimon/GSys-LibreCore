@@ -447,10 +447,16 @@ class ComputeReplayTests(unittest.TestCase):
                         range=128)])])
             return result
 
+        # DI-L2 per-record validity: the late bad-descriptor update leaves
+        # an invalid record in TARGET binding 0 rather than poisoning the
+        # set.  TARGET is bound but unused by the shader, so the invalid
+        # record is never fetched — update-after-bind / partially-bound
+        # semantics let the dispatch complete instead of DEVICE_LOST.
         with patch('vn_compute_replay.buffer_descriptor', side_effect=poison_unused):
-            with self.assertRaises(KeyError):
-                self.enqueue()
-        self.no_work()
+            job = self.enqueue()
+        self.f.drain()
+        self.assertEqual(job.state, 'done')
+        self.assertEqual(self.word(), 5)
 
     COND = 0x7B0000008000
 

@@ -7,18 +7,19 @@ import unittest
 
 import test_vn_transfers as transfer_fixture
 import vn_golden
+from shader.spirv_scan import FSIN_STRIDE
 from vn_graphics_fetch import ATTR_STRIDE
 from vn_graphics_writeback import Writeback, WritebackRuntime, WRITE_QUANTUM
 
 
 def fsin_record(x, y):
-    rec = bytearray(ATTR_STRIDE)
+    rec = bytearray(FSIN_STRIDE)
     struct.pack_into('<4f', rec, 0, x + 0.5, y + 0.5, 0.0, 1.0)
     return bytes(rec)
 
 
 def fsin_record_z(x, y, z):
-    rec = bytearray(ATTR_STRIDE)
+    rec = bytearray(FSIN_STRIDE)
     struct.pack_into('<4f', rec, 0, x + 0.5, y + 0.5, z, 1.0)
     return bytes(rec)
 
@@ -131,11 +132,12 @@ class WritebackTests(unittest.TestCase):
 
     def test_location_selects_color_slot(self):
         did = self.fmt_id(109)
+        fin = bytearray(FSIN_STRIDE)
+        struct.pack_into('<4f', fin, 0, 1.5, 1.5, 0.0, 1.0)   # FragCoord
         rec = bytearray(ATTR_STRIDE)
-        struct.pack_into('<4f', rec, 0, 1.5, 1.5, 0.0, 1.0)   # FragCoord
         struct.pack_into('<4f', rec, 16 * 1, 9.0, 9.0, 9.0, 9.0)  # loc1
         pitch = 64 * 4
-        op = Writeback(bytes(rec), bytes(rec), 1, self.owner, 0, pitch,
+        op = Writeback(bytes(fin), bytes(rec), 1, self.owner, 0, pitch,
                        8, 8, did, 1)
         job = self.executor.enqueue(self.context, [op])
         self.drain()
