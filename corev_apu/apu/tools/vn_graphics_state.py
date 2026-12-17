@@ -77,8 +77,9 @@ class GraphicsState:
     # packed depth-stencil format; None keeps the depth-only path.
     stencil: object = None
     # primitiveRestartEnable: 1 lets indexed draws break the primitive
-    # stream on the index-width sentinel (0xFFFF for 16-bit, 0xFFFFFFFF
-    # for 32-bit indices) evaluated on the raw index before vertexOffset;
+    # stream on the index-width sentinel (0xFF for 8-bit, 0xFFFF for
+    # 16-bit, 0xFFFFFFFF for 32-bit indices — Vulkan 1.4 indexTypeUint8)
+    # evaluated on the raw index before vertexOffset;
     # 0 keeps contiguous assembly.  Indexed draws only — non-indexed draws
     # ignore it per Vulkan semantics.
     restart: int = 0

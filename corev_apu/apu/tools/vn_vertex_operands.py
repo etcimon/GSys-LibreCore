@@ -84,14 +84,17 @@ def capture(engine, current, name, record):
     else:
         first, index_type = 0, record['imm'][0]
         is2 = name == 'vkCmdBindIndexBuffer2'
-        if (index_type not in (0, 1) or
+        # VkIndexType: 0 UINT16->2B, 1 UINT32->4B, 1000265000 UINT8->1B
+        # (VK_KHR_maintenance5 / Vulkan 1.4 indexTypeUint8).
+        index_bytes = {0: 2, 1: 4, 1000265000: 1}.get(index_type)
+        if (index_bytes is None or
                 len(record['pay']) != (4 if is2 else 2)):
-            raise ValueError('index type/payload exceeds uint16/uint32 profile')
+            raise ValueError('index type/payload exceeds uint8/16/32 profile')
         buffer = next(record['q'][i] for i in range(8)
                       if record['qv'] >> i & 1 and record['kind'][i] == kinds['VkBuffer'])
         offset = record['pay'][0] | record['pay'][1] << 32
         bsize = record['pay'][2] | record['pay'][3] << 32 if is2 else 0
-        values = [(buffer, offset, 2 << index_type, bsize, 0)]
+        values = [(buffer, offset, index_bytes, bsize, 0)]
     sources = []
     for raw, offset, index_bytes, bsize, bstride in values:
         buffer, entry = resolve(raw, 'VkBuffer')

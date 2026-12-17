@@ -141,7 +141,7 @@ class FetchRuntime:
         self.indices = None
         if operation.indices is not None:
             span = operation.indices
-            if (not isinstance(span, BufferOperand) or span.index_bytes not in (2, 4)):
+            if (not isinstance(span, BufferOperand) or span.index_bytes not in (1, 2, 4)):
                 raise ValueError('index fetch operand exceeds native profile')
             base = executor._extent(context, span.owner, span.offset, span.size)
             self.owners[id(span.owner)] = span.owner
@@ -164,8 +164,10 @@ class FetchRuntime:
         # flag; the sentinel is the all-ones value of the index width and
         # is matched on the raw index before vertexOffset is applied.
         self.restart = bool(operation.restart) and operation.indexed
-        self.sentinel = (0xFFFF if self.indices and self.indices[2] == 2
-                         else 0xFFFFFFFF) if self.indices else 0
+        # index_bytes -> all-ones sentinel of that width (UINT8 0xFF,
+        # UINT16 0xFFFF, UINT32 0xFFFFFFFF; Vulkan 1.4 indexTypeUint8).
+        self.sentinel = ({1: 0xFF, 2: 0xFFFF}.get(self.indices[2], 0xFFFFFFFF)
+                         if self.indices else 0)
         self.breaks = set()
         if self.args is not None:
             self._bind_args(self.args)

@@ -214,6 +214,11 @@ python3 $G --graphics-session ue_gpos_dindcntx_1 1
 # index buffer binds through the *2 operand (offset + byte-size bound);
 # coverage identical to ue_gpos_drawindx_1 (only arena pointers shift)
 python3 $G --graphics-session ue_gpos_drawindxib2_1 1
+# drawindxu8: VK_INDEX_TYPE_UINT8 (1000265000, Vulkan 1.4 indexTypeUint8)
+# indexed indirect triangle — the {0,1,2} byte list decodes to the same
+# triangle as the u16 list, so coverage/readback match drawindx_1; the
+# .hex carries indexType=3B9ED528 + the packed u8 index word.
+python3 $G --graphics-session ue_gpos_drawindxu8_1 1
 # triwithcnt: vkCmdSet{Viewport,Scissor}WithCount(count=1) dynamic state —
 # identical VP/SC values to ue_gpos_tri_1 so coverage is unchanged; first
 # RTL-level exercise of the *2 payload path (golden pwords whitelist fix)

@@ -39,6 +39,31 @@
   1 MiB+1, deterministic readback mismatch, fails with `+objmem_cold` too)
   — unreachable by image-layer changes; log separately.
 
+- [x] **Vulkan 1.4 `indexTypeUint8` — model oracle + vector LANDED
+  (2026-12-17).** `VK_INDEX_TYPE_UINT8` (`1000265000`, VK_KHR_maintenance5
+  → core 1.4) was already fully implemented in RTL (P4 draw-state batch:
+  `cmdexec` maps `imm[0]==1000265000`→`ib_type_q=2'd3`, `rast` does the
+  `{24'h0,win_q[+:8]}` byte fetch at `ib_base+index` ×1, `csz=1`, and the
+  `8'hFF` restart sentinel) but the golden model rejected it, so no vector
+  could exercise it. **Model:** `vn_vertex_operands.capture` maps
+  `indexType`→`index_bytes` `{0:2,1:4,1000265000:1}` (was `not in (0,1)`);
+  `vn_graphics_draws._index_binding` + `vn_graphics_fetch` admit
+  `index_bytes in (1,2,4)`; fetch sentinel is now width-keyed
+  (`{1:0xFF,2:0xFFFF}.get(w,0xFFFFFFFF)`) matching the RTL per-width
+  restart detect; `vn_graphics_state` comment updated. The `_index()`
+  value decode and operand alignment/usage checks were already
+  width-agnostic. **Vector:** new `ue_gpos_drawindxu8_1` graphics session
+  (`drawindxu8` flag → `indexType=1000265000` + the `{0,1,2}` byte list
+  packed as word `0x00020100`); identical triangle/readback to
+  `ue_gpos_drawindx_1` (`512 tri px 0xff996633`), `.exp` byte-identical
+  (index decode lives inside the cmdbuf, off the tracked record stream),
+  `.hex` carries `indexType=3B9ED528`. Registered in `run-apu-vgsys.sh`
+  + `regen_vectors.sh`. **Tests:** `test_vn_vertex_operands` gained a
+  uint8 positive case and dropped `1000265000` from the fault list;
+  graphics suite 254+64 green. **Verification:** `tb_g6lc_apu_vgtop`
+  PASS `cases=26 checks=17032` — identical stats to `drawindx_1`, proving
+  the u8 fetch produces the same triangle end-to-end.
+
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
   device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with

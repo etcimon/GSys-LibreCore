@@ -65,6 +65,14 @@ class VertexOperandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             operand(self.e, 1, source, 6)
 
+    def test_uint8_index_span_is_typed(self):
+        # VK_INDEX_TYPE_UINT8 (1000265000) — Vulkan 1.4 indexTypeUint8;
+        # the byte-wide span types identically to the u16/u32 forms.
+        source = self.index(index_type=1000265000)
+        self.assertEqual(operand(self.e, 1, source, 3).index_bytes, 1)
+        with self.assertRaises(ValueError):
+            operand(self.e, 1, source, 0)
+
     def test_buffer_wire_id_reuse_cannot_redirect_source(self):
         source = self.vertex().sources[0]
         self.buffer()
@@ -105,8 +113,9 @@ class VertexOperandTests(unittest.TestCase):
                 self.assertEqual(case.f.owner.work_refs, 0)
 
     def test_index_alignment_type_and_u64_offset_are_not_truncated(self):
-        for values in (dict(offset=1), dict(offset=4096), dict(offset=0x100000004),
-                       dict(index_type=1000265000)):
+        # index_type=1000265000 (UINT8) is admitted — see
+        # test_uint8_index_span_is_typed; only alignment/overflow fault.
+        for values in (dict(offset=1), dict(offset=4096), dict(offset=0x100000004)):
             with self.subTest(values=values):
                 case = VertexOperandTests()
                 case.setUp()

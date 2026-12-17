@@ -208,7 +208,7 @@ class GraphicsDraws:
     def _index_binding(self, record):
         snapshot = record.get('native_graphics_buffers')
         if (not isinstance(snapshot, BufferBindings) or len(snapshot.sources) != 1 or
-                snapshot.sources[0].index_bytes not in (2, 4)):
+                snapshot.sources[0].index_bytes not in (1, 2, 4)):
             raise KeyError('graphics draw index binding snapshot is unavailable')
         self.index_source = snapshot.sources[0]
         return True

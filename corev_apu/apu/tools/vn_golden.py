@@ -13172,6 +13172,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # buffer binds through vkCmdBindIndexBuffer2 — the *2 operand
         # adds a byte-size bound (ib2+0x20 index list) alongside offset.
         is_ib2 = 'ib2' in gfx
+        # drawindxu8: same indexed-indirect triangle but the index list
+        # binds as VK_INDEX_TYPE_UINT8 (1000265000, Vulkan 1.4
+        # indexTypeUint8) — the {0,1,2} bytes decode to the identical
+        # triangle as the u16 list, so the readback matches drawindx.
+        is_u8idx = is_drawindx and 'u8' in gfx
         is_drawind = 'drawind' in gfx and not is_drawindx
         # drawindmd<N>: multi-draw-indirect — N stride-stepped identical
         # VkDrawIndirectCommand structs issue N work items over the one
@@ -16881,8 +16886,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         vmem_words += [0] * (0x360 - len(vmem_words)) + \
                             [_ccount]
                 else:
+                    # u16 {0,1,2} list = words 0x0001_0000/0x0000_0002;
+                    # drawindxu8 packs the same indices as bytes
+                    # {0,1,2,(pad)} = word 0x00020100 (indexTypeUint8).
                     vmem_words += [0] * (0x308 - len(vmem_words)) + \
-                        [0x0001_0000, 0x0000_0002]
+                        ([0x0002_0100] if is_u8idx else
+                         [0x0001_0000, 0x0000_0002])
         if is_interlock:
             vmem_words += [0] * (0x380 - len(vmem_words)) + history
         elif is_fsubo:
@@ -17155,7 +17164,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             ('vkCmdBindIndexBuffer2' if is_ib2 else 'vkCmdBindIndexBuffer',
              dict(commandBuffer=cbdraw, buffer=X['ib2'],
                   offset=(0x100 if (is_ixmd or is_ixcnt) else 0x20),
-                  indexType=0,
+                  indexType=(1000265000 if is_u8idx else 0),
                   **({'size': 0x100} if is_ib2 else {}))),
         ]) + [
             ([('vkCmdDrawIndirect', dict(
