@@ -101,6 +101,30 @@
   `lineWidth>1` is unimplemented in RTL too (hardwired 1.0) — only the
   dynamic path is live, matching hardware.
 
+- [ ] Advertised-but-unimplemented raster features — RTL evidence
+  (2026-12-17 audit). Part of the documented aspirational
+  `apiVersion=1.4.0` feature floor (see `*2`-transfer entry, "feature
+  floor" finding — resolution is completing the feature set or a
+  deliberate feature-floor decision, NOT flag flips). Confirmed gaps:
+  **`largePoints`** — `largePoints=true` + `pointSizeRange=[1,64]` +
+  `pointSizeGranularity=1.0` advertised (`vn_device_profile.toml` L69,
+  L293-295) but `PointSize`/`Clip`/`CullDistance` builtins are
+  unconditionally dropped in `g6lc_apu_shwave.sv` via `APU_SH_VF_DROP`
+  (~L7369-7373, L7547-7550); `g6lc_apu_rast.sv` has **no point-size
+  field** (`point_w` is topology-only, `topology==8'd0` ~L1272);
+  `vn_golden.py` hardcodes `gl_PointSize=1`. Plan per
+  `cts-rasterization.md`/performance-area-scalability.md: points+wide
+  lines as two-triangle quads (FP5/FP6) — LARGE raster feature.
+  **`alphaToOne`** (+ whole multisample state) — `alphaToOne=true`,
+  `sampleRateShading=true` advertised (L63, L70) but vnfront has **no
+  multisample decode**: `gp_msaa_q`/`gp_ssh_q`/`gp_a2c_q`/`gp_a2o_q`
+  (`g6lc_apu_vnfront.sv` L744-747) are only ever reset to 0 (L1886) and
+  packed into the state word (L1208) — never assigned non-zero;
+  generator emits `pMultisampleState=None`. cmdexec `rd_q.alpha_to_one`
+  (w25[30]→rast writeback) is wired but the source bit is never set.
+  Both need coordinated generator+vnfront(+rast for point-size) work —
+  same atomic-landing class as MSAA, not model-only fixes.
+
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
   device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with
