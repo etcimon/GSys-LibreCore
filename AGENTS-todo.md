@@ -7,6 +7,40 @@
   `g6lc_l2_top`, `tc_sram` TAGE) are recorded in `architecture/hyp-ipc-deferred-backport-notes.md`
   and `architecture/AGENTS-ipc-speed-reasoning-principles.md`.
 
+- [x] **`ue_cpos_imgarr_st_1` vn readback defect — ROOT-CAUSED to a
+  vn_golden expected-generation gap, NOT RTL; FIXED + regression-enabled
+  (2026-12-17).** The 4-element STORAGE_IMAGE (kind=3, rgba32f)
+  descriptor-array compute vector failed vgtop only on the
+  `vkCmdCopyImageToBuffer` readback checks (`0xa000`–`0xd000`), while the
+  `o[]` SSBO output (`0xe000`, `before*1024+after`) passed bit-exact and
+  the per-element store markers (`0.5/1.5/2.5/3.5` = `e+0.5`) indexed
+  correctly — unstored rows 2–3 matched init, stored rows 0–1 "failed"
+  only because expected was wrong. **Root cause:** `shader_vectors.py`
+  `DESC['imgarr_st']` marked all four image-array elements `is_out=0`
+  (the dynamic-index `imageStore(imgs[e],…)` was not recognised as a
+  write), so `vn_golden.py`'s in-only image path (`~L11597`) checked the
+  readback against `vec['inits']` — pre-store upload data, ignoring
+  `imageStore`. Siblings escaped: `imgarr` is kind=2 sampled (cannot
+  store), `imgloadstore` marks its stored-to image `out=1`. The earlier
+  "malformed SPIR-V" theory was a tape-extraction artifact — the 475-word
+  module is contiguous across a ring-buffer wrap (`off=0x1a04` head +
+  `off=0xc0` tail) and reconstructs 0-diff vs `corpus/imgarr_st.spv`.
+  **Fix:** `out=1` on the four `img_bind` entries (data-only change —
+  `out` never enters `_build_hexw`, so `.hex`/RTL input is bit-identical;
+  only `.exp` ebind flags + ORACLE/MODEL/CLASS sections change). Audited
+  every other `kind=3` binding: `cts_imgcopy`/`texquery`/`fs_img` are
+  read-only, `imgloadstore`/`texsrgb`/etc. already `out=1` — `imgarr_st`
+  was the only latent case. Regenerated `sh_vectors/imgarr_st_{1,2,3,
+  mut_0,bad_0}.exp` via the lavapipe oracle (model+oracle agree, no
+  Gate-2 fallback) and `vn_vectors/ue_cpos_imgarr_st_1.{hex,exp,json}`
+  (byte-identical on regen). Registered `ue_cpos_imgarr_st_1` in
+  `run-apu-vgtop.sh` `SESSIONS` (was a known-problem exclusion).
+  **Verification:** `tb_g6lc_apu_vgtop +vec=ue_cpos_imgarr_st_1
+  +objmem_cold` **PASS** `cases=68 checks=5414`, `PASS-COMPUTE
+  g1=976 g2=976 ulp1=0 ulp2=0 maxulp=0`; `tb_g6lc_apu_shwave +only=
+  imgarr_st` **PASS** `cases=6 checks=3478 maxulp=0`; sibling
+  `ue_cpos_imgloadstore_1` still PASS (no regression).
+
 - [x] **Vulkan 1.4 `maxImageArrayLayers` 256→2048 — LANDED (2026-12-17, plan
   pass P3).** `apiVersion="1.4.0"`/`audit_profile` enforce the 1.4 floor
   `maxImageArrayLayers>=2048`; RTL now implements it. Encoding

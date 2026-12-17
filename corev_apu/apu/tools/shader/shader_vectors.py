@@ -1137,16 +1137,19 @@ DESC = {
     # image descriptor array (kind=3, rgba32f) at binding 0, gid/8
     # indexed.  imageLoad reads each element's distinct w-seeded data
     # (read-index proof); imageStore+reload proves write coherence.
+    # The dynamic-index imageStore writes every element, so all four
+    # are outputs (out=1) — vn_golden's in-only verbatim-init readback
+    # would otherwise reject the correct post-store image contents.
     'imgarr_st':   dict(groups=(4, 1, 1), fmt='f', push=0, cf=False,
                          bindings=[
         img_bind(0, 0, dict(w=4, h=4, fmt=9, mips=1, layers=1, dim=0),
-                 kind=3, idx=0),
+                 kind=3, idx=0, out=1),
         img_bind(0, 0, dict(w=5, h=4, fmt=9, mips=1, layers=1, dim=0),
-                 kind=3, idx=1),
+                 kind=3, idx=1, out=1),
         img_bind(0, 0, dict(w=6, h=4, fmt=9, mips=1, layers=1, dim=0),
-                 kind=3, idx=2),
+                 kind=3, idx=2, out=1),
         img_bind(0, 0, dict(w=7, h=4, fmt=9, mips=1, layers=1, dim=0),
-                 kind=3, idx=3),
+                 kind=3, idx=3, out=1),
         (0, 1, 128, 1, 7 << 16)]),
     # texsrgb: R8G8B8A8_SRGB sample + R8G8B8A8_UNORM (rgba8) store.
     # The store-out words carry packed unorm bytes -> class 3.
