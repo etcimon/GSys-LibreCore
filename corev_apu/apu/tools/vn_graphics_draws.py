@@ -56,6 +56,7 @@ class DrawPlan(Recording):
     stencil_reference: object
     blend_constants: object
     stipple: object
+    line_width: object
     vertices: tuple
     indices: object
     references: tuple
@@ -104,9 +105,11 @@ class GraphicsDraws:
         # carries (factor,pattern); the hardware ties the enable to the
         # declared dynamic bit with an all-ones default pattern.
         self.stipple = None
-        # line width is bounded-inert: create-info requires exactly 1.0 and
-        # the raster ignores width, so the dynamic command is validated and
-        # consumed but carries no per-draw override into DrawPlan.
+        # vkCmdSetLineWidth is dynamic-command state: the create-info
+        # lineWidth stays at the bounded 1.0, and when the pipeline
+        # declares VK_DYNAMIC_STATE_LINE_WIDTH the draw_replay resolution
+        # folds this override (fp32 bits) into DrawPlan.line_width for the
+        # raster's f_line_w band expansion (wideLines).
         self.line_width = None
         self.vertices, self.index_source = {}, None
         self.pass_state = None
@@ -420,5 +423,5 @@ class GraphicsDraws:
                 self.stencil_test, self.stencil_op,
                 self.stencil_compare_mask, self.stencil_write_mask,
                 self.stencil_reference, self.blend_constants,
-                self.stipple,
+                self.stipple, self.line_width,
                 vertices, indices, references, validate))

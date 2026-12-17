@@ -36,7 +36,7 @@ from vn_graphics_state import (DYNAMIC_PRIMITIVE_RESTART,
                                DYNAMIC_STENCIL_WRITE_MASK,
                                DYNAMIC_STENCIL_REFERENCE,
                                DYNAMIC_BLEND_CONSTANTS,
-                               DYNAMIC_LINE_STIPPLE)
+                               DYNAMIC_LINE_STIPPLE, DYNAMIC_LINE_WIDTH)
 
 
 def _push(stages):
@@ -292,6 +292,14 @@ def operation(engine, context_id, plan, remember, guards):
         if plan.stipple is not None:
             stip_fac, stip_pat = plan.stipple
         stipple = (1, stip_fac if stip_fac else 1, stip_pat)
+    # vkCmdSetLineWidth overrides the pipeline line width only when the
+    # pipeline declared VK_DYNAMIC_STATE_LINE_WIDTH; otherwise the create-info
+    # lineWidth applies (the bounded profile fixes it at 1.0).  The raster
+    # clamps the effective fp32 bits through f_line_w to [1,64] pixels for
+    # wideLines coverage; an unset dynamic value keeps the 1.0f default.
+    line_width = 0x3F800000
+    if DYNAMIC_LINE_WIDTH in fixed.dynamic and plan.line_width is not None:
+        line_width = plan.line_width[0]
     fetch = Fetch(indexed, plan.indices, vertices, direct, indirect,
                   restart)
     viewport = struct.unpack('<6f', struct.pack('<6I', *plan.viewport))
@@ -312,7 +320,7 @@ def operation(engine, context_id, plan, remember, guards):
                   depth_clamp=fixed.depth_clamp, poly_mode=fixed.poly_mode,
                   topology=topology, depth_fmt=depth_fmt,
                   stencil=stencil, blend_extra=blend_extra,
-                  stipple=stipple)
+                  stipple=stipple, line_width=line_width)
     for ref, kind in plan.references:
         remember(ref, kind)
     guards.append(plan.validate)

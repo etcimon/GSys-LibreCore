@@ -64,6 +64,43 @@
   PASS `cases=26 checks=17032` — identical stats to `drawindx_1`, proving
   the u8 fetch produces the same triangle end-to-end.
 
+- [x] **Vulkan 1.4 `wideLines` — model oracle + vector LANDED
+  (2026-12-17).** `wideLines`/`lineWidthRange=[1,64]` were advertised but
+  the model rasterized every line as a 1-px Bresenham — the same
+  "advertised-but-model-drops" class as `indexTypeUint8`. **RTL was
+  already complete:** `cmdexec` decodes `VK_CMD_SET_LINE_WIDTH_EXT`→
+  `dyn_lw_q` gated by `dr_dynmask_q[2]` (declared `VK_DYNAMIC_STATE_
+  LINE_WIDTH`) → `rd_q.line_width` (static create-info hardwired to
+  `32'h3F800000`=1.0); `rast` `f_line_w` clamps fp32 bits→int [1,64]
+  (≤1.5→1, ≥64→64, else significand×2^(exp-150) round-half-up) and the
+  `S_LN_PIX`/`S_LN_STEP` machine iterates `lw_off_q∈[lw_lo,lw_hi]` per
+  Bresenham step emitting a perpendicular band (`lw_xmaj=(adx>=ady)` →
+  X-major offsets Y, else X); the whole band shares one `lstip` stipple
+  decision and each offset pixel is scissor-checked on `ln_lxe/lye_w`.
+  **Model:** mirrored `f_line_w` bit-exact (`_line_w_px` in both
+  `vn_graphics_raster` + `vn_golden`); `line_width` plumbed
+  `DrawPlan.line_width`→`operation()` (`DYNAMIC_LINE_WIDTH in
+  fixed.dynamic` + `plan.line_width` → fp32 bits, else `0x3F800000`)→
+  `DrawExec.line_width`→`Raster.line_width`; `_bresenham` expands each
+  stipple-passed step into the `[lw_lo,lw_hi]` band (scoped to line
+  primitives only — `POLYGON_MODE_POINT`/`POINT_LIST` keep 1px, matching
+  RTL `poly_pt_q?1:f_line_w`); `gfx_line_coverage` oracle gained the
+  `line_width` param with identical band+scissor semantics. **Vector:**
+  new `ue_gpos_wline_1` (`'wline'` contains `'line'`→LINE_LIST +
+  is_wline): `pDynamicStates=[0,1,2]` declares LINE_WIDTH, `vkCmdSetLineWidth`
+  carries `5.0`→5px band; uniform `COL` keeps vcol flat so coverage is
+  the only variable (de-risked interpolation-`t`). Registered in
+  `run-apu-vgtop.sh`/`run-apu-vgtop_lf.sh`/`run-apu-vgsys.sh` +
+  `regen_vectors.sh`. **Tests:** `test_vn_graphics_raster` gained
+  `test_wide_line_band_matches_golden_oracle` +
+  `test_wide_line_stipple_shares_band_decision`. **Verification:**
+  `tb_g6lc_apu_vgtop` PASS `cases=26 checks=17016 pixwr=205` — RTL
+  rasterizer wrote exactly the oracle's 205-px band, pixel-exact; all
+  line/point/tri vectors re-PASS with identical counts (no regression);
+  graphics suite 291+64 green. **Residual:** static create-info
+  `lineWidth>1` is unimplemented in RTL too (hardwired 1.0) — only the
+  dynamic path is live, matching hardware.
+
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
   device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with

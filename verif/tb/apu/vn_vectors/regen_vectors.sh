@@ -682,6 +682,12 @@ python3 $G --graphics-session ue_gpos_polyln_1 1
 # degenerate point->itself Bresenham = its pixel, plus the per-vertex
 # FS-input re-fetch; oracle unions the three vertex pixels
 python3 $G --graphics-session ue_gpos_polypnt_1 1
+# wideLines: LINE_LIST + VK_DYNAMIC_STATE_LINE_WIDTH; vkCmdSetLineWidth
+# carries 5.0 so f_line_w clamps to a 5-px band and each Bresenham step
+# expands perpendicular (xmaj offsets Y).  The create-info lineWidth
+# stays at the bounded 1.0; uniform vertex colour keeps the footprint
+# coverage-only so the band is bit-exact against the oracle.
+python3 $G --graphics-session ue_gpos_wline_1 1
 
 # deferred-work and capacity arms
 python3 $G --compute-session ue_cpos_defer2_1  bufcopy_1 --variant defer2

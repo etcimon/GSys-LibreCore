@@ -30,6 +30,22 @@ def _f2i_rne(value):
     return f
 
 
+def _line_w_px(lw):
+    """Mirror g6lc_apu_rast f_line_w: fp32 bits -> clamped integer pixel
+    width [1,64].  <=1.5 (or negative) -> 1; >=64.0 -> 64; else the
+    significand is scaled by 2^(exp-150) with round-half-up."""
+    if (lw >> 31) or lw < 0x3FC00000:
+        return 1
+    exp = (lw >> 23) & 0xFF
+    if exp >= 133:
+        return 64
+    sig = (1 << 23) | (lw & 0x7FFFFF)
+    val = (sig + (1 << (149 - exp))) >> (150 - exp)
+    if val == 0:
+        return 1
+    return 64 if val > 64 else (val & 0x7F)
+
+
 @dataclass(frozen=True)
 class Raster:
     """One bounded raster stage over VS-out records.
@@ -102,6 +118,12 @@ class Raster:
     # step counter resets per primitive; point primitives never stipple.
     # None keeps full unstippled coverage.
     stipple: object = None
+    # lineWidth as raw fp32 bits (VkPipelineRasterizationStateCreateInfo
+    # .lineWidth or the vkCmdSetLineWidth dynamic override): the raster
+    # clamps it through f_line_w to an integer pixel width [1,64] and
+    # expands each line step into a perpendicular band (wideLines).
+    # 0x3F800000 (1.0f) keeps the single-pixel fast path.
+    line_width: int = 0x3F800000
 
     @property
     def size(self):
@@ -595,7 +617,11 @@ class RasterRuntime:
 
     def _bresenham(self, x0, y0, x1, y1):
         """Integer Bresenham over pixel coords, inclusive of both
-        endpoints — mirrors vn_golden gfx_line_coverage / RTL S_LN_*."""
+        endpoints — mirrors vn_golden gfx_line_coverage / RTL S_LN_*.
+        wideLines: each stipple-passed step expands into a perpendicular
+        band of `line_width` pixels — X-major (adx>=ady) offsets Y, else X —
+        matching the RTL lw_lo/lw_hi/lw_off/lw_xmaj sequence; the whole
+        band shares the step's stipple decision (lstip advances per step)."""
         ldx, ldy = abs(x0 - x1), abs(y0 - y1)
         xs = 1 if x0 < x1 else -1
         ys = 1 if y0 < y1 else -1
@@ -607,13 +633,24 @@ class RasterRuntime:
         if stip is not None:
             _en, fac, pat = stip
             fac = fac or 1
+        lw = _line_w_px(self.operation.line_width)
+        lw_lo = -((lw - 1) >> 1)
+        lw_hi = lw >> 1
+        xmaj = ldx >= ldy
         step = 0
         while True:
             # S_LN_PIX stipple: a candidate emits only when the pattern bit
             # for this step is set; `step` counts every Bresenham candidate
             # (scissor-clipped ones included) and resets per primitive.
             if stip is None or (pat >> ((step // fac) & 0xF)) & 1:
-                out.append((lx, ly))
+                if lw <= 1:
+                    out.append((lx, ly))
+                elif xmaj:
+                    for off in range(lw_lo, lw_hi + 1):
+                        out.append((lx, ly + off))
+                else:
+                    for off in range(lw_lo, lw_hi + 1):
+                        out.append((lx + off, ly))
             step += 1
             if lx == x1 and ly == y1:
                 break

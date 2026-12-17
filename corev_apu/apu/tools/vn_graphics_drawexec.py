@@ -127,6 +127,11 @@ class DrawExec:
     # raster stage: factor is the u8 repeat count (0 already folded to 1),
     # pattern the 16-bit mask.  None keeps unstippled coverage.
     stipple: object = None
+    # lineWidth as raw fp32 bits forwarded to the raster stage (wideLines):
+    # the effective value is the vkCmdSetLineWidth dynamic override when the
+    # pipeline declared VK_DYNAMIC_STATE_LINE_WIDTH, else the create-info
+    # lineWidth (bounded profile fixes it at 1.0).  0x3F800000 = 1.0f.
+    line_width: int = 0x3F800000
 
     @property
     def size(self):
@@ -160,7 +165,7 @@ class DrawExecRuntime:
             b'\0' * (probe_count * ATTR_STRIDE), op.viewport, op.scissor,
             probe_count, op.flat, op.nopersp, op.front_ccw, op.cull,
             op.discard, op.depth_bias, op.depth_clamp, op.poly_mode,
-            op.topology, stipple=op.stipple))
+            op.topology, stipple=op.stipple, line_width=op.line_width))
         # Multiple primitives can occupy the same screen quad. Account for
         # the bounded FS input/output images beyond the scissor-based estimate.
         self.quad_bytes = 0
@@ -223,7 +228,8 @@ class DrawExecRuntime:
                                                op.depth_clamp,
                                                op.poly_mode,
                                                op.topology, restarts,
-                                               istride, stipple=op.stipple))
+                                               istride, stipple=op.stipple,
+                                               line_width=op.line_width))
             self.raster.emit_quads = self.emit_quads
             return True
         if not self.raster.done:

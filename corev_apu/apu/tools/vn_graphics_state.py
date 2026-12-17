@@ -107,7 +107,9 @@ DYNAMIC_STENCIL_WRITE_MASK = 7
 DYNAMIC_STENCIL_REFERENCE = 8
 # base VkDynamicState enum for the pipeline-global blend constants
 DYNAMIC_BLEND_CONSTANTS = 4
-# base VkDynamicState enum for line width (bounded to the fixed 1.0 range)
+# base VkDynamicState enum for line width; the create-info lineWidth stays
+# at the bounded 1.0 and a declared dynamic bit lets vkCmdSetLineWidth carry
+# the wideLines override the raster expands through f_line_w [1,64].
 DYNAMIC_LINE_WIDTH = 2
 # base VkDynamicState enums (vk.xml <enums> values, not extension offsets)
 DYNAMIC_DEPTH_BOUNDS = 5

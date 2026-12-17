@@ -8065,7 +8065,23 @@ def gfx_fan_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
     return cov
 
 
-def gfx_line_coverage(verts, vp, sc, cw, ch, stipple=None):
+def _line_w_px(lw):
+    """Mirror g6lc_apu_rast f_line_w: fp32 bits -> clamped integer pixel
+    width [1,64].  <=1.5 (or negative) -> 1; >=64.0 -> 64; else the
+    significand is scaled by 2^(exp-150) with round-half-up."""
+    if (lw >> 31) or lw < 0x3FC00000:
+        return 1
+    exp = (lw >> 23) & 0xFF
+    if exp >= 133:
+        return 64
+    sig = (1 << 23) | (lw & 0x7FFFFF)
+    val = (sig + (1 << (149 - exp))) >> (150 - exp)
+    if val == 0:
+        return 1
+    return 64 if val > 64 else (val & 0x7F)
+
+
+def gfx_line_coverage(verts, vp, sc, cw, ch, stipple=None, line_width=None):
     """G1c reference rasterizer for one LINE_LIST segment — mirrors the
     g6lc_apu_rast S_LN_* integer path: the same f32 viewport transform +
     F2I RNE to 16.8 fixed, then vxi>>>8 to integer pixels and the
@@ -8076,6 +8092,11 @@ def gfx_line_coverage(verts, vp, sc, cw, ch, stipple=None):
     stipple = optional (enable, factor, pattern): when set, a candidate
     emits only when bit (step//factor)&0xF of the 16-bit pattern is set —
     the same per-primitive lstip_q sequence the raster applies.
+    line_width = optional fp32 bits (vkCmdSetLineWidth dynamic override or
+    create-info lineWidth): f_line_w clamps it to [1,64] pixels and each
+    stipple-passed Bresenham step expands into a perpendicular band
+    (X-major offsets Y, else X) — the RTL lw_lo/lw_hi/lw_off/lw_xmaj
+    sequence.  None or 1.0f keeps single-pixel coverage.
     -> set of covered (px, py)."""
     vphw = _f32(_f32(vp[2]) * 0.5)
     vphh = _f32(_f32(vp[3]) * 0.5)
@@ -8105,14 +8126,29 @@ def gfx_line_coverage(verts, vp, sc, cw, ch, stipple=None):
     if stipple is not None:
         _en, fac, pat = stipple
         fac = fac or 1
+    lw = _line_w_px(line_width) if line_width is not None else 1
+    lw_lo = -((lw - 1) >> 1)
+    lw_hi = lw >> 1
+    xmaj = ldx >= ldy
     step = 0
     while True:
-        # S_LN_PIX: emit when inside the scissor window and, when
-        # stippled, the pattern bit for this step is set
-        if (not (lx < 0 or ly < 0 or lx < scx or ly < scy or
-                 lx >= scx + scw or ly >= scy + sch) and
-                (stipple is None or (pat >> ((step // fac) & 0xF)) & 1)):
-            cov.add((lx, ly))
+        # S_LN_PIX: a step emits only when, when stippled, the pattern bit
+        # for this step is set; the whole perpendicular band then shares
+        # that decision and each band pixel is scissor-clipped on its own
+        # offset coordinate (ln_lxe_w/ln_lye_w), matching the RTL.
+        if stipple is None or (pat >> ((step // fac) & 0xF)) & 1:
+            if lw <= 1:
+                band = ((lx, ly),)
+            elif xmaj:
+                band = ((lx, ly + off)
+                        for off in range(lw_lo, lw_hi + 1))
+            else:
+                band = ((lx + off, ly)
+                        for off in range(lw_lo, lw_hi + 1))
+            for bx, by in band:
+                if not (bx < 0 or by < 0 or bx < scx or by < scy or
+                        bx >= scx + scw or by >= scy + sch):
+                    cov.add((bx, by))
         step += 1
         # S_LN_STEP: terminate on the far endpoint, else Bresenham step
         if lx == x1 and ly == y1:
@@ -13459,6 +13495,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # Bresenham per vertex (l0_w==l1_w) plus the per-vertex FS-input
         # re-fetch; coverage is the 3 vertex pixels
         is_polypnt = 'polypnt' in gfx
+        # wline: VK_DYNAMIC_STATE_LINE_WIDTH — vkCmdSetLineWidth drives a
+        # >1px lineWidth (wideLines); the create-info stays at the bounded
+        # 1.0 and the raster expands each Bresenham step into a
+        # perpendicular band (f_line_w clamps to [1,64]).  'wline' contains
+        # 'line' so the same name also selects LINE_LIST.
+        is_wline = 'wline' in gfx
         is_tex = is_vtex or is_ftex
         # vs_pos3/fs_vcol forward the vertex alpha into FS out; the
         # passthru/flat pair forces a=1 and cannot see a blend
@@ -14045,7 +14087,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         SC = ((32, 32, 1, 1) if is_interlock else (0, 0, 32, 64) if is_sci else
               (24, 16, 24, 32) if is_scio else (0, 0, 64, 64))
         # frontFace = CCW(0) -> the ObjPay word carries front_ccw = 1;
-        # cull BACK (2).  Only coverage matters — the FS colour is flat
+        # cull BACK (2).  Only coverage matters — the FS colour is flat.
+        # wline: the vkCmdSetLineWidth fp32 bits (5.0 -> f_line_w 5px) the
+        # coverage oracles expand into a perpendicular band; None keeps
+        # the single-pixel path for every non-wline session.
+        lw_bits = f32b(5.0) if is_wline else None
         if is_inst:
             # union of the INST_N instance triangles; vs_inst shifts
             # clip-x by 0.4*i-0.6 for gl_InstanceIndex i (firstInstance
@@ -14058,8 +14104,10 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     VP, SC, CW, CH, front_ccw=1, cull=2)
         elif is_line:
             # LINE_LIST Bresenham over the two clip endpoints (flat
-            # colour from vertex 0 -> fs_vcol constant)
-            cov = gfx_line_coverage(L_CLIP, VP, SC, CW, CH)
+            # colour from vertex 0 -> fs_vcol constant); wline expands
+            # each step into the f_line_w perpendicular band
+            cov = gfx_line_coverage(L_CLIP, VP, SC, CW, CH,
+                                    line_width=lw_bits)
         elif is_lstrip:
             # LINE_STRIP: p_q steps by 1, so the 3 vertices chain two
             # independent Bresenhams (v0->v1, v1->v2); union their
@@ -14067,7 +14115,8 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             cov = set()
             for _i in range(len(L_CLIP) - 1):
                 cov |= gfx_line_coverage(
-                    [L_CLIP[_i], L_CLIP[_i + 1]], VP, SC, CW, CH)
+                    [L_CLIP[_i], L_CLIP[_i + 1]], VP, SC, CW, CH,
+                    line_width=lw_bits)
         elif is_polyln:
             # POLYGON_MODE_LINE: the le_q edge cursor walks the triangle
             # perimeter v0->v1->v2->v0, each edge an independent S_LN_*
@@ -14075,7 +14124,8 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             cov = set()
             for _i in range(3):
                 cov |= gfx_line_coverage(
-                    [TRI[_i], TRI[(_i + 1) % 3]], VP, SC, CW, CH)
+                    [TRI[_i], TRI[(_i + 1) % 3]], VP, SC, CW, CH,
+                    line_width=lw_bits)
         elif is_polypnt:
             # POLYGON_MODE_POINT: l0_w==l1_w so each vertex is a
             # degenerate point->itself Bresenham = its single pixel;
@@ -16528,8 +16578,10 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     pDynamicState=(
                         None if is_statvp else
                         st('VkPipelineDynamicStateCreateInfo',
-                           flags=0, dynamicStateCount=2,
-                           pDynamicStates=[0, 1])),
+                           flags=0,
+                           dynamicStateCount=3 if is_wline else 2,
+                           pDynamicStates=([0, 1, 2] if is_wline
+                                           else [0, 1]))),
                     layout=X['pl'], renderPass=X['rp'],
                     subpass=(1 if is_ms else 0),
                     basePipelineHandle=0, basePipelineIndex=0)],
@@ -17157,6 +17209,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     offset=st('VkOffset2D', x=SC[0], y=SC[1]),
                     extent=st('VkExtent2D',
                               width=SC[2], height=SC[3]))]))),
+        ]) + ([] if not is_wline else [
+            # wline: VK_DYNAMIC_STATE_LINE_WIDTH was declared above, so the
+            # dynamic lineWidth overrides the bounded create-info 1.0 —
+            # vkCmdSetLineWidth carries one fp32 (5.0 -> f_line_w 5px band).
+            ('vkCmdSetLineWidth', dict(
+                commandBuffer=cbdraw, lineWidth=f32b(5.0))),
         ]) + ([] if not is_drawindx else [
             # drawindx binds the u16 {0,1,2} list inside ib2 before
             # the indexed indirect record; drawindxib2 rides the *2

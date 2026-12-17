@@ -250,6 +250,48 @@ class RasterTests(unittest.TestCase):
             _x, _y, z, w = struct.unpack_from('<4f', runtime.records, i)
             self.assertAlmostEqual(z, 0.0, places=6)
 
+    def test_wide_line_band_matches_golden_oracle(self):
+        # wideLines: line_width=5.0 fp32 bits -> f_line_w 5px; each
+        # Bresenham step expands into a perpendicular band (xmaj offsets
+        # Y) that the oracle reproduces via gfx_line_coverage's
+        # line_width path.  Uniform clip z/w keeps t interpolation flat.
+        lw5 = struct.unpack('<I', struct.pack('<f', 5.0))[0]
+        segs = [[(-0.75, -0.5, 0.0, 1.0), (0.75, -0.25, 0.0, 1.0)],
+                [(-0.25, 0.75, 0.0, 1.0), (0.5, 0.75, 0.0, 1.0)]]
+        verts = [(p, None) for seg in segs for p in seg]
+        job, runtime = self.execute(
+            self.raster(verts, topology=1, line_width=lw5))
+        stats = job.raster_stats[0]
+        self.assertEqual(stats['triangles'], 2)
+        self.assertGreater(stats['records'], 0)
+        vp, sc, cw, ch = ((0.0, 0.0, 8.0, 8.0, 0.0, 1.0),
+                          (0, 0, 8, 8), 8, 8)
+        expected = set()
+        narrow = set()
+        for seg in segs:
+            expected |= vn_golden.gfx_line_coverage(
+                seg, vp, sc, cw, ch, line_width=lw5)
+            narrow |= vn_golden.gfx_line_coverage(seg, vp, sc, cw, ch)
+        self.assertEqual(fragcoords(bytes(runtime.records)), expected)
+        # a 5-px band is strictly wider than the 1-px centreline.
+        self.assertGreater(len(expected), len(narrow))
+
+    def test_wide_line_stipple_shares_band_decision(self):
+        # stipple advances per Bresenham step, so the whole perpendicular
+        # band of a passed step emits together (the RTL lstip sequence).
+        lw3 = struct.unpack('<I', struct.pack('<f', 3.0))[0]
+        seg = [(-0.75, -0.5, 0.0, 1.0), (0.75, -0.25, 0.0, 1.0)]
+        verts = [(p, None) for p in seg]
+        stipple = (1, 1, 0b1010101010101010)
+        job, runtime = self.execute(
+            self.raster(verts, topology=1, line_width=lw3,
+                        stipple=stipple))
+        vp, sc, cw, ch = ((0.0, 0.0, 8.0, 8.0, 0.0, 1.0),
+                          (0, 0, 8, 8), 8, 8)
+        expected = vn_golden.gfx_line_coverage(
+            seg, vp, sc, cw, ch, stipple=stipple, line_width=lw3)
+        self.assertEqual(fragcoords(bytes(runtime.records)), expected)
+
     def test_line_list_admission_and_degenerate(self):
         # an odd vertex count is not segment-aligned; a zero-length
         # segment is degenerate; out-of-profile topologies refuse.
