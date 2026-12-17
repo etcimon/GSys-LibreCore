@@ -836,7 +836,7 @@ module g6lc_apu_vnfront
     logic                gq_notready_q;// any slot unavailable seen
     // vkCreateImageView: resolved effective range (VK_REMAINING_*)
     logic [3:0]          vw_lvl_q;
-    logic [9:0]          vw_lay_q;
+    logic [11:0]         vw_lay_q;
     // vkCreateSampler: packed record words (+20..+27 of the descriptor
     // record) parked until the post-alloc aux writes
     logic [31:0]         sam_w0_q, sam_w1_q;
@@ -1508,14 +1508,25 @@ module g6lc_apu_vnfront
     end
 
     // Low-FO4 9-bit layers * layer_bytes shift-add (0 Mul!)
-    wire [31:0] img_lb_w  = {7'h0, ent_q.state[18:0], 6'h0};
-    wire [8:0]  img_ly_w  = ent_q.aux[53:45];
+    wire [31:0] img_lb_w   = {7'h0, ent_q.state[18:0], 6'h0};
+    // layers[11:0] split across the packed aux (low 9 = aux[53:45]) and the
+    // image entry state's spare bits (high 3 = state[23:21]) so the 64-bit
+    // aux layout is unchanged — §10.1 maxImageArrayLayers 2048.
+    wire [11:0] img_ly_w   = {ent_q.state[23:21], ent_q.aux[53:45]};
     wire [31:0] img_ib_p0 = (img_ly_w[0] ? img_lb_w        : 32'h0) + (img_ly_w[1] ? (img_lb_w << 1) : 32'h0) +
                             (img_ly_w[2] ? (img_lb_w << 2) : 32'h0) + (img_ly_w[3] ? (img_lb_w << 3) : 32'h0);
     wire [31:0] img_ib_p1 = (img_ly_w[4] ? (img_lb_w << 4) : 32'h0) + (img_ly_w[5] ? (img_lb_w << 5) : 32'h0) +
                             (img_ly_w[6] ? (img_lb_w << 6) : 32'h0) + (img_ly_w[7] ? (img_lb_w << 7) : 32'h0) +
                             (img_ly_w[8] ? (img_lb_w << 8) : 32'h0);
-    wire [31:0] img_ib_w  = img_ib_p0 + img_ib_p1;
+    wire [31:0] img_ib_p2 = (img_ly_w[9]  ? (img_lb_w << 9)  : 32'h0) +
+                            (img_ly_w[10] ? (img_lb_w << 10) : 32'h0) +
+                            (img_ly_w[11] ? (img_lb_w << 11) : 32'h0);
+    wire [31:0] img_ib_w  = (img_ib_p0 + img_ib_p1) + img_ib_p2;
+    // Resolved create-time layer count: arrayLayers (imm[7]) for 1D/2D,
+    // depth (imm[5]) stored in the layer field for 3D.  12 bits so the
+    // high 3 can be parked in state[23:21] at create.
+    wire [11:0] iml_ly_w  = 12'(op_q.imm[1] == 32'd2 ? op_q.imm[5]
+                                                  : op_q.imm[7]);
     wire [31:0] dbuf_rsz_w = (op_q.q[1][31:0] + 32'd255) & ~32'd255;
 
     wire [31:0] chain_st [8];
@@ -1654,11 +1665,11 @@ module g6lc_apu_vnfront
     wire        imgck_dimok_w =
         (op_q.imm[1] == 32'd0) ? ((op_q.imm[4] == 32'd1) && (op_q.imm[5] == 32'd1) &&
                                   (op_q.imm[3] >= 32'd1) && (op_q.imm[3] <= 32'd4096) &&
-                                  (op_q.imm[7] >= 32'd1) && (op_q.imm[7] <= 32'd256))
+                                  (op_q.imm[7] >= 32'd1) && (op_q.imm[7] <= 32'd2048))
       : (op_q.imm[1] == 32'd1) ? ((op_q.imm[5] == 32'd1) &&
                                   (op_q.imm[3] >= 32'd1) && (op_q.imm[3] <= 32'd8192) &&
                                   (op_q.imm[4] >= 32'd1) && (op_q.imm[4] <= 32'd8192) &&
-                                  (op_q.imm[7] >= 32'd1) && (op_q.imm[7] <= 32'd256))
+                                  (op_q.imm[7] >= 32'd1) && (op_q.imm[7] <= 32'd2048))
       : (op_q.imm[1] == 32'd2) ? ((op_q.imm[7] == 32'd1) &&
                                   (op_q.imm[3] >= 32'd1) && (op_q.imm[3] <= 32'd256) &&
                                   (op_q.imm[4] >= 32'd1) && (op_q.imm[4] <= 32'd256) &&
@@ -1678,7 +1689,7 @@ module g6lc_apu_vnfront
     wire [31:0] imw_plane_w = (imw_pl0_w + imw_pl1_w) + (imw_pl2_w + imw_pl3_w);
 
     wire [4:0]  ivw_imips_w = 5'(ent_q.aux[44:40]);
-    wire [9:0]  ivw_ilays_w = {1'b0, ent_q.aux[53:45]};
+    wire [11:0] ivw_ilays_w = img_ly_w;
     wire [2:0]  ivw_vdim_w  = f_view_dim(op_q.imm[1]);
     wire [31:0] ivw_lc_w    = (op_q.imm[9] == 32'hFFFF_FFFF) ? (32'(ivw_imips_w) - op_q.imm[8]) : op_q.imm[9];
     wire [31:0] ivw_ac_w    = (op_q.imm[11] == 32'hFFFF_FFFF)
@@ -1717,19 +1728,20 @@ module g6lc_apu_vnfront
                               ? (op_q.imm[5] == 32'd0 ? 32'd1 : op_q.imm[5])
                               : (op_q.imm[7] == 32'd0 ? 32'd1 : op_q.imm[7]);
 
-    // Low-FO4 10-bit shift-add layer multiplier (0 Mul for arrayLayer/layerCount < 1024!)
-    function automatic logic [31:0] f_mul10_32(input logic [31:0] a, input logic [9:0] b);
-      logic [31:0] p0, p1, p2, p3, p4;
+    // Low-FO4 12-bit shift-add layer multiplier (0 Mul for arrayLayer/layerCount < 4096!)
+    function automatic logic [31:0] f_mul12_32(input logic [31:0] a, input logic [11:0] b);
+      logic [31:0] p0, p1, p2, p3, p4, p5;
       p0 = (b[0] ? a             : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
       p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
       p2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
       p3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
       p4 = (b[8] ? {a[23:0], 8'b0} : 32'h0) + (b[9] ? {a[22:0], 9'b0} : 32'h0);
-      return ((p0 + p1) + (p2 + p3)) + p4;
+      p5 = (b[10]? {a[21:0], 10'b0}: 32'h0) + (b[11]? {a[20:0], 11'b0}: 32'h0);
+      return (((p0 + p1) + (p2 + p3)) + p4) + p5;
     endfunction
-    wire [31:0] imw_lay_off_w = f_mul10_32(imw_lay_q, {1'b0, op_q.imm[2][8:0]});
-    wire [31:0] upd_bl_off_w  = f_mul10_32(imw_lay_q, upd_vw_q[45:36]);
-    wire [31:0] upd_ac_sz_w   = f_mul10_32(imw_lay_q, upd_vw_q[55:46]);
+    wire [31:0] imw_lay_off_w = f_mul12_32(imw_lay_q, {1'b0, op_q.imm[2][10:0]});
+    wire [31:0] upd_bl_off_w  = f_mul12_32(imw_lay_q, {1'b0, upd_vw_q[61], upd_vw_q[45:36]});
+    wire [31:0] upd_ac_sz_w   = f_mul12_32(imw_lay_q, {upd_vw_q[63:62], upd_vw_q[55:46]});
 
     // ---- sequential ---------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -6021,9 +6033,10 @@ module g6lc_apu_vnfront
               upd_iw_q[1] <= {{1'b0, upd_vw_q[58:56],
                                upd_vw_q[35:32]},
                               imw_fmt_q, imw_hm_q};
-              // +16 word: {4'b0, swz12, layers16}
+              // +16 word: {4'b0, swz12, layers16} — layers16 now carries the
+              // full 12-bit view layerCount (was 10b): {aux[63:62],aux[55:46]}
               upd_iw_q[2] <= {4'h0, upd_vw_q[27:16],
-                              16'(upd_vw_q[55:46])};
+                              16'({upd_vw_q[63:62], upd_vw_q[55:46]})};
             end
             if (upd_type_q[7:0] == 8'd1 && !upd_imm_q) begin
               // COMBINED_IMAGE_SAMPLER still needs the sampler pair
@@ -8089,17 +8102,18 @@ module g6lc_apu_vnfront
           // 3D stores depth in the layer field.  state[20:19] = imageType,
           // state[18:0] = layer_bytes>>6.
           StImgAuxH: begin
-            auxhi_val_q <= {10'(op_q.imm[10]),
-                            9'(op_q.imm[1] == 32'd2 ? op_q.imm[5]
-                                                   : op_q.imm[7]),
+            // aux[53:45] keeps layers[8:0]; layers[11:9] moves to
+            // state[23:21] in StImgState (12-bit maxImageArrayLayers).
+            auxhi_val_q <= {10'(op_q.imm[10]), 9'(iml_ly_w),
                             5'(op_q.imm[6]),
                             f_img_fmt(op_q.imm[2])};
             auxhi_ret_q <= StImgState;
             state_q     <= StAuxSet;
           end
           StImgState: begin
-            stv_val_q  <= {11'h0, op_q.imm[1][1:0], 19'(imw_lay_q >> 6)};
-            stv_mask_q <= 32'h001F_FFFF;
+            stv_val_q  <= {8'h0, iml_ly_w[11:9], op_q.imm[1][1:0],
+                           19'(imw_lay_q >> 6)};
+            stv_mask_q <= 32'h00FF_FFFF;
             stv_ret_q  <= StRep;
             state_q    <= StStSet;
           end
@@ -8130,14 +8144,18 @@ module g6lc_apu_vnfront
             end else begin
               vw_lvl_q <= 4'(ivw_lc_w);
               vw_lay_q <= ivw_vdim_w == 3'd4 ? ivw_ilays_w :
-                          ivw_vdim_w == 3'd5 ? 10'd6 : 10'(ivw_ac_w);
+                          ivw_vdim_w == 3'd5 ? 12'd6 : 12'(ivw_ac_w);
               state_q  <= StAllocGo;
             end
           end
           StImgVwAuxH: begin
-            // [58:56] = descriptor dim (3 bits)
-            auxhi_val_q <= {5'h0, f_view_dim(op_q.imm[1]),
-                            vw_lay_q, 10'(op_q.imm[10]), vw_lvl_q};
+            // aux[58:56]=dim [55:46]=layerCount[9:0] [45:36]=baseLayer[9:0]
+            // [35:32]=levelCount; the high bits ride the former 5'h0 spare:
+            // aux[63:62]=layerCount[11:10], aux[61]=baseLayer[10],
+            // aux[60:59]=spare — low-field positions unchanged.
+            auxhi_val_q <= {vw_lay_q[11:10], op_q.imm[10][10], 2'h0,
+                            f_view_dim(op_q.imm[1]),
+                            vw_lay_q[9:0], op_q.imm[10][9:0], vw_lvl_q};
             auxhi_ret_q <= StRep;
             state_q     <= StAuxSet;
           end
@@ -8248,7 +8266,7 @@ module g6lc_apu_vnfront
             exec_w_q <= EXEC_W_ZERO;
             if (op_q.imm[0] != 32'd1 ||
                 op_q.imm[1] >= 32'({27'h0, ent_q.aux[44:40]}) ||
-                op_q.imm[2] >= 32'({23'h0, ent_q.aux[53:45]})) begin
+                op_q.imm[2] >= 32'(img_ly_w)) begin
               result_q <= APU_VK_SUCCESS;   // out-of-range: zero layout
               state_q  <= StRep;
             end else begin
@@ -8451,7 +8469,7 @@ module g6lc_apu_vnfront
           end
           // vkGetDeviceImageMemoryRequirements reply after StImgMip
           StDevImgReqRep: begin
-            exec_w_q[0*32 +: 32] <= f_mul10_32(imw_lay_q, dimg_lays_w[9:0]);
+            exec_w_q[0*32 +: 32] <= f_mul12_32(imw_lay_q, dimg_lays_w[11:0]);
             exec_w_q[1*32 +: 32] <= 32'h0;
             exec_w_q[2*32 +: 32] <= 32'd64;
             exec_w_q[3*32 +: 32] <= 32'h0;

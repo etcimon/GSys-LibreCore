@@ -101,7 +101,7 @@ package g6lc_apu_cmdexec_pkg;
     logic [15:0] w, h;         // mip-0 extent
     logic [7:0]  fmt;          // APU_IMG_FMT_* device format id
     logic [4:0]  mips;         // mipLevels
-    logic [9:0]  layers;       // arrayLayers, or depth for a 3D image
+    logic [11:0] layers;       // arrayLayers, or depth for a 3D image
     logic [1:0]  itype;        // VkImageType: 0=1D 1=2D 2=3D
     logic [31:0] layer_bytes;  // Σ_m pitch_m*h_m per layer
   } apu_xfer_img_t;

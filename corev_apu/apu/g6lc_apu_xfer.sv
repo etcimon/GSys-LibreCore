@@ -991,7 +991,7 @@ module g6lc_apu_xfer
                                : (rg_q[3] >= 32'(xf_q.img0.layers) ? 32'h0 : 32'(xf_q.img0.layers) - rg_q[3]))
                             : rg_q[4];
     wire [31:0] clr_nl_w = (xf_q.img0.itype == 2'd2 && rg_q[3] == 32'h0 && clr_nl0_w == 32'd1)
-                           ? {22'h0, xf_q.img0.layers} : clr_nl0_w;
+                           ? {20'h0, xf_q.img0.layers} : clr_nl0_w;
 
     wire [15:0] mip_wm2_w = f_mdim(cwl_iw, im_m_q);
     wire [31:0] mip_pt_w  = f_mpitch(cwl_iw, im_dst_q ? xf_q.img1.fmt : xf_q.img0.fmt, im_m_q);
@@ -1695,7 +1695,7 @@ module g6lc_apu_xfer
             if (is_clr && xf_q.img0.itype == 2'd2 &&
                 rg_q[3] == 32'h0 &&
                 (rg_q[4] == 32'd1 || rg_q[4] == 32'hFFFF_FFFF)) begin
-              rg_q[4] <= {22'h0, xf_q.img0.layers};
+              rg_q[4] <= {20'h0, xf_q.img0.layers};
             end
             if (!chk_vok_w) begin
               xf_fault_q <= 1'b1;

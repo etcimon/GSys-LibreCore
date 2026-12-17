@@ -35,7 +35,10 @@ class ImageReplay:
         owner, binding, size = self.extent(record, index, 'VkImage')
         aux, state = entry['aux'], entry['state']
         w, h, fmt = aux & 0xFFFF, aux >> 16 & 0xFFFF, aux >> 32 & 255
-        mips, layers, itype = aux >> 40 & 31, aux >> 45 & 511, state >> 19 & 3
+        # layers[11:0] = {state[23:21], aux[53:45]} (12-bit arrayLayers).
+        mips, layers, itype = (aux >> 40 & 31,
+                               ((state >> 21) & 7) << 9 | (aux >> 45 & 511),
+                               state >> 19 & 3)
         names, _, bpp, _ = self.engine.model.img_fmt_tables()
         # depth=True admits pure-depth 'D' formats (stage-A bound to device
         # fmt 12/13 in _clear_ds); stencil-first S8/X8_D stay refused either
@@ -45,7 +48,7 @@ class ImageReplay:
                 not bpp[fmt] or itype not in (0, 1) or
                 not 0 < w <= 4096 or not 0 < h <= 4096 or
                 itype == 0 and h != 1 or not 0 < mips <= 13 or
-                not 0 < layers <= 256):
+                not 0 < layers <= 2048):
             raise ValueError('image type/format/dimensions exceed raw color-copy profile')
         layer_bytes = golden.img_layer_bytes(self.engine.model, w, h, fmt, mips)
         if layer_bytes != (state & 0x7FFFF) << 6 or size != layer_bytes * layers:

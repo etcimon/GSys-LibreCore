@@ -167,7 +167,12 @@ def _attachment_for(engine, context_id, device, fields, need_usage, d2vk):
         raise ValueError('dynamic rendering image has no live memory binding')
     memory, me = resolve(ie.get('bind_mgen', 0) << 16 | slot, 'VkDeviceMemory')
     aux, va = ie['aux'], ve['aux']
-    mip, layer = va >> 28 & 15, va >> 36 & 1023
+    mip = va >> 28 & 15
+    # view baseLayer[10:0]={va[61],va[45:36]}, layerCount[11:0]={va[63:62],va[55:46]};
+    # image layers[11:0] = {ie.state[23:21], aux[53:45]}.
+    layer = (va >> 36 & 1023) | ((va >> 61 & 1) << 10)
+    count = (va >> 46 & 1023) | ((va >> 62 & 3) << 10)
+    ilayers = ((ie['state'] >> 21) & 7) << 9 | (aux >> 45 & 511)
     dev_fmt = aux >> 32 & 255
     vkfmt = d2vk.get(dev_fmt)
     if vkfmt is None:
@@ -175,8 +180,8 @@ def _attachment_for(engine, context_id, device, fields, need_usage, d2vk):
     if (any(value['parent'] != parent for value in (ve, ie, me)) or
             ie['state'] >> 19 & 3 != 1 or va & 0xFFFF != image & 0xFFFF or
             va >> 56 & 7 or va >> 16 & 0xFFF or
-            va >> 32 & 15 != 1 or va >> 46 & 1023 != 1 or
-            mip >= aux >> 40 & 31 or layer >= aux >> 45 & 511 or
+            va >> 32 & 15 != 1 or count != 1 or
+            mip >= aux >> 40 & 31 or layer >= ilayers or
             not aux >> 54 & need_usage or
             fields.get('resolveImageView', 0) or
             ie.get('bind_off', 0) + ie['size'] > me['size']):
@@ -283,8 +288,12 @@ def dynamic_framebuffer_operand(engine, context_id, framebuffer):
         entries.append((source, ve, ie, me))
         aux, va = source.image_aux, source.view_aux
         width, height, fmt = aux & 0xFFFF, aux >> 16 & 0xFFFF, aux >> 32 & 255
-        mips, layers = aux >> 40 & 31, aux >> 45 & 511
-        mip, layer = va >> 28 & 15, va >> 36 & 1023
+        # image layers[11:0] = {image_state[23:21], aux[53:45]}; view
+        # baseLayer[10:0] = {va[61], va[45:36]}.
+        mips, layers = (aux >> 40 & 31,
+                        ((source.image_state >> 21) & 7) << 9 | (aux >> 45 & 511))
+        mip = va >> 28 & 15
+        layer = (va >> 36 & 1023) | ((va >> 61 & 1) << 10)
         stride = engine.golden.img_layer_bytes(engine.model, width, height,
                                                fmt, mips)
         offset = source.binding + layer * stride + sum(

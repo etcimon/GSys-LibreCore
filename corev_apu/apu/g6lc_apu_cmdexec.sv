@@ -1014,15 +1014,16 @@ module g6lc_apu_cmdexec
       endcase
       return (rb + 32'd63) & ~32'd63;
     endfunction
-    function automatic logic [31:0] f_mul10_32(input logic [31:0] a,
-                                               input logic [9:0]  b);
-      logic [31:0] p0, p1, p2, p3, p4;
+    function automatic logic [31:0] f_mul12_32(input logic [31:0] a,
+                                               input logic [11:0] b);
+      logic [31:0] p0, p1, p2, p3, p4, p5;
       p0 = (b[0] ? a             : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
       p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
       p2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
       p3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
       p4 = (b[8] ? {a[23:0], 8'b0} : 32'h0) + (b[9] ? {a[22:0], 9'b0} : 32'h0);
-      return ((p0 + p1) + (p2 + p3)) + p4;
+      p5 = (b[10]? {a[21:0], 10'b0}: 32'h0) + (b[11]? {a[20:0], 11'b0}: 32'h0);
+      return (((p0 + p1) + (p2 + p3)) + p4) + p5;
     endfunction
 
     // §3a open-query table search — evaluated on the pending pool
@@ -1151,9 +1152,9 @@ module g6lc_apu_cmdexec
     // image record extents — valid once StPdIMemCpl/StPdSmpCpl hold the
     // resolved fields (iw[]/eb/es regs are stable through the commit)
     wire [31:0] pd_ieb_w  = pd_img_bo_q +
-                            f_mul10_32(pd_ilay_q, pd_vw_q[45:36]) +
+                            f_mul12_32(pd_ilay_q, {1'b0, pd_vw_q[61], pd_vw_q[45:36]}) +
                             pd_ioff_q;
-    wire [31:0] pd_ies_w  = f_mul10_32(pd_ilay_q, pd_vw_q[55:46]) -
+    wire [31:0] pd_ies_w  = f_mul12_32(pd_ilay_q, {pd_vw_q[63:62], pd_vw_q[55:46]}) -
                             pd_ioff_q;
     wire [31:0] pd_imh_w  = {pd_img_mg_q, pd_img_ms_q};
     // view-compat gate for the image resolve: usage bits must cover the
@@ -2730,7 +2731,7 @@ module g6lc_apu_cmdexec
               pd_iw_q[1] <= {{1'b0, pd_vw_q[58:56], pd_vw_q[35:32]},
                              pd_ifmt_q, pd_ihm_q};
               pd_iw_q[2] <= {4'h0, pd_vw_q[27:16],
-                             16'(pd_vw_q[55:46])};
+                             16'({pd_vw_q[63:62], pd_vw_q[55:46]})};
               if (pd_rty_q[7:0] == 8'd1) begin
                 state_q <= StPdSmpReq;   // COMBINED_IMAGE_SAMPLER
               end else begin
@@ -4166,7 +4167,7 @@ module g6lc_apu_cmdexec
                 att_img_q[brp_ak_q].mips        <=
                     ot_cpl_i.entry.aux[44:40];
                 att_img_q[brp_ak_q].layers      <=
-                    ot_cpl_i.entry.aux[53:45];
+                    {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                 att_img_q[brp_ak_q].itype       <=
                     ot_cpl_i.entry.state[20:19];
                 att_img_q[brp_ak_q].layer_bytes <=
@@ -4177,7 +4178,7 @@ module g6lc_apu_cmdexec
                   xf_img1_q.h           <= ot_cpl_i.entry.aux[31:16];
                   xf_img1_q.fmt         <= ot_cpl_i.entry.aux[39:32];
                   xf_img1_q.mips        <= ot_cpl_i.entry.aux[44:40];
-                  xf_img1_q.layers      <= ot_cpl_i.entry.aux[53:45];
+                  xf_img1_q.layers      <= {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                   xf_img1_q.itype       <= ot_cpl_i.entry.state[20:19];
                   xf_img1_q.layer_bytes <=
                       {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};
@@ -4186,7 +4187,7 @@ module g6lc_apu_cmdexec
                   xf_img0_q.h           <= ot_cpl_i.entry.aux[31:16];
                   xf_img0_q.fmt         <= ot_cpl_i.entry.aux[39:32];
                   xf_img0_q.mips        <= ot_cpl_i.entry.aux[44:40];
-                  xf_img0_q.layers      <= ot_cpl_i.entry.aux[53:45];
+                  xf_img0_q.layers      <= {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                   xf_img0_q.itype       <= ot_cpl_i.entry.state[20:19];
                   xf_img0_q.layer_bytes <=
                       {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};

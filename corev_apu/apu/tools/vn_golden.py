@@ -1966,6 +1966,14 @@ CLEAR_SESSIONS = {
                           cw=[F32_H, F32_Q, F32_TQ, F32_ONE],
                           ranges=[(1, 0, 4, 0, 1), (1, 0, 1, 1, 2),
                                   (2, 0, 1, 0, 1)]),
+    # §10.1 maxImageArrayLayers 2048: a 512-layer image parks layers[11:9]
+    # in state[23:21] (aux[53:45] alone caps at 511).  The clear range sits
+    # entirely above layer 255 so the high-3 storage and the layer-index
+    # operand path are both exercised; the upload/readback staging still
+    # walks every layer so untouched low layers stay distinguishable.
+    'clear_rgba8_lyr512': dict(vkfmt=37, w=1, h=1, mips=1, layers=512,
+                               cw=[F32_H, F32_Q, F32_TQ, F32_ONE],
+                               ranges=[(1, 0, 1, 500, 12)]),
     # §12.3 depth clears ride the same CLEARI op: the descriptor
     # carries {depth fp32 bits, stencil} and the payload is the
     # 5-word ranges only; clear_ds_asp's COLOR aspect refuses the
@@ -2841,8 +2849,10 @@ class FrontModel(ObjectTable, PayloadMemory):
                                 me['kind'] == KIND['VkDeviceMemory']
                                 and (me['aux'] >> 32) & 0xFFFFFFFF
                                 != UNBACKED):
-                            bl = (va >> 36) & 0x3FF
-                            ac = (va >> 46) & 0x3FF
+                            # baseLayer[10:0]={va[61],va[45:36]},
+                            # layerCount[11:0]={va[63:62],va[55:46]}.
+                            bl = ((va >> 36) & 0x3FF) | ((va >> 61 & 1) << 10)
+                            ac = ((va >> 46) & 0x3FF) | ((va >> 62 & 3) << 10)
                             # §12.3 3d-d: the record carries the memory
                             # handle {gen,slot} and the resource offset
                             # (bind_off + layer/mip base) — the LSU
@@ -3008,7 +3018,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                 'h': (ie['aux'] >> 16) & 0xFFFF,
                 'fmt': (ie['aux'] >> 32) & 0xFF,
                 'mips': (ie['aux'] >> 40) & 0x1F,
-                'layers': (ie['aux'] >> 45) & 0x1FF,
+                'layers': (((ie['state'] >> 21) & 7) << 9) |
+                          ((ie['aux'] >> 45) & 0x1FF),
                 'itype': (ie['state'] >> 19) & 3,
                 'layb': (ie['state'] & 0x7FFFF) << 6}
 
@@ -4147,7 +4158,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                 # §12.3 C/5b: size = layers * layer_bytes (aux[53:45]
                 # x state[18:0]<<6), alignment 64, both heaps
                 e = ent_of(lu[1] if len(lu) > 1 else lu[0])
-                sz = ((e['aux'] >> 45) & 0x1FF) * \
+                sz = ((((e['state'] >> 21) & 7) << 9) |
+                      ((e['aux'] >> 45) & 0x1FF)) * \
                     ((e['state'] & 0x7FFFF) << 6)
                 ew[0], ew[1] = sz & 0xFFFFFFFF, (sz >> 32) & 0xFFFFFFFF
                 ew[2], ew[3], ew[4] = 64, 0, 3
@@ -4159,7 +4171,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                 hh = (e['aux'] >> 16) & 0xFFFF
                 did = (e['aux'] >> 32) & 0xFF
                 mips = (e['aux'] >> 40) & 0x1F
-                lays = (e['aux'] >> 45) & 0x1FF
+                lays = (((e['state'] >> 21) & 7) << 9) | \
+                    ((e['aux'] >> 45) & 0x1FF)
                 lay = (e['state'] & 0x7FFFF) << 6
                 asp, mip, arr = (rec['imm'][0] & 0xFFFFFFFF,
                                  rec['imm'][1] & 0xFFFFFFFF,
@@ -4619,16 +4632,16 @@ class FrontModel(ObjectTable, PayloadMemory):
                     w, hh = rec['imm'][3] & 0xFFFF, rec['imm'][4] & 0xFFFF
                     depth = rec['imm'][5]
                     mips = rec['imm'][6] & 0x1F
-                    lays = rec['imm'][7] & 0x1FF
+                    lays = rec['imm'][7]
                     extmax = max(w, hh, depth & 0xFFFFFFFF)
                     dim_ok = False
                     if ity == 0:
                         dim_ok = (hh == 1 and depth == 1 and
-                                  1 <= w <= 4096 and 1 <= lays <= 256)
+                                  1 <= w <= 4096 and 1 <= lays <= 2048)
                     elif ity == 1:
                         dim_ok = (depth == 1 and
                                   1 <= w <= 4096 and 1 <= hh <= 4096 and
-                                  1 <= lays <= 256)
+                                  1 <= lays <= 2048)
                     elif ity == 2:
                         dim_ok = (lays == 1 and
                                   1 <= w <= 256 and 1 <= hh <= 256 and
@@ -4664,16 +4677,19 @@ class FrontModel(ObjectTable, PayloadMemory):
                             out['result'] = self._err(st)
                         else:
                             e = self.ent[slot]
-                            e['size'] = (nlay & 0x1FF) * lay
+                            e['size'] = (nlay & 0xFFF) * lay
                             self.setaux(h, 0xFFFFFFFF,
                                         (hh << 16) | w)
+                            # aux[53:45]=layers[8:0]; state[23:21]=layers[11:9]
+                            # (§10.1 maxImageArrayLayers 2048).
                             self.setauxhi(h,
                                           ((usage & 0x3FF) << 22)
                                           | ((nlay & 0x1FF) << 13)
                                           | (mips << 8) | did)
-                            self.setstate(h, 0x1FFFFF,
+                            self.setstate(h, 0xFFFFFF,
                                           ((ity & 3) << 19) |
-                                          ((lay >> 6) & 0x7FFFF))
+                                          ((lay >> 6) & 0x7FFFF) |
+                                          (((nlay >> 9) & 0x7) << 21))
                             # §12.3 image layout tracking: the wire
                             # initialLayout (imm[13]) seeds the tracked
                             # layout; explicit barriers validate
@@ -4691,7 +4707,9 @@ class FrontModel(ObjectTable, PayloadMemory):
                     st, is_, ie = self.resolve(hnd[lu[1]],
                                                KIND['VkImage'])
                     imips = (ie['aux'] >> 40) & 0x1F
-                    ilays = (ie['aux'] >> 45) & 0x1FF
+                    # image layers[11:0] = {state[23:21], aux[53:45]}.
+                    ilays = (((ie['state'] >> 21) & 7) << 9) | \
+                        ((ie['aux'] >> 45) & 0x1FF)
                     ity = (ie['state'] >> 19) & 3
                     vdim = img_view_dim(rec['imm'][1])
                     bm, bl = rec['imm'][8], rec['imm'][10]
@@ -4733,8 +4751,13 @@ class FrontModel(ObjectTable, PayloadMemory):
                                         | (is_ & 0xFFFF))
                             nlay = ilays if vdim == 4 else (
                                 6 if vdim == 5 else ac)
+                            # view aux: layerCount[11:0]={aux[63:62],
+                            # aux[55:46]}, baseLayer[10:0]={aux[61],
+                            # aux[45:36]} (§10.1 maxImageArrayLayers 2048).
                             self.setauxhi(h,
                                           ((vdim & 7) << 24)
+                                          | (((nlay >> 10) & 0x3) << 30)
+                                          | ((bl >> 10) & 0x1) << 29
                                           | ((nlay & 0x3FF) << 14)
                                           | ((bl & 0x3FF) << 4)
                                           | (lc & 0xF))
@@ -9304,6 +9327,20 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # depth formats transfer on the DEPTH aspect (the xfer
             # engine accepts colour(1)/depth(2) on single-plane images)
             asp_ = 2 if im['fmt'] in (12, 13) else 1
+            # mips==1: every layer's slice is contiguous in the buffer
+            # (device layout layer stride = layb; packed stride =
+            # w*h*bpp), so ONE region with imageSubresource.layerCount
+            # covers the whole array — keeps the wire command small
+            # enough for the ring buffer when layers is large (§10.1
+            # 2048-layer images would otherwise emit one region/layer).
+            if im['mips'] == 1:
+                wm, hm = img_mdim(im['w'], 0), img_mdim(im['h'], 0)
+                pt = (wm * bpp_ + 63) & ~63
+                return [dict(
+                    bufferOffset=0,
+                    bufferRowLength=0 if pack else pt // bpp_,
+                    bufferImageHeight=0 if pack else hm,
+                    sub=(asp_, 0, 0, im['layers']), ext=(wm, hm, 1))]
             regs = []
             off = 0
             boff = 0
