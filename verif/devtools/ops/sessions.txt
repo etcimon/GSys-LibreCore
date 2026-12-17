@@ -236,6 +236,7 @@ ue_gpos_rgba8ubloff_1
 ue_gpos_scio_1
 ue_gpos_scis_1
 ue_gpos_secnd_1
+ue_gpos_secndftexpush_1
 ue_gpos_srgbbopadd_1
 ue_gpos_srgblopinvert_1
 ue_gpos_stencil_1

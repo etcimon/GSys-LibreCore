@@ -399,6 +399,11 @@ python3 $G --graphics-session ue_gpos_ftex_1 1
 # (push overlay is the sole source — no bind); exercises the StPdImg*/
 # StPdMip/StPdSmp* resolve arms feeding W_TX end-to-end.
 python3 $G --graphics-session ue_gpos_ftexpush_1 1
+# D-PUSH lifetime/secondary arm: same pushed-image fragment read but the
+# vkCmdPushDescriptorSet is recorded into a level-1 SECONDARY command
+# buffer (cb2) executed via vkCmdExecuteCommands — verifies the push
+# overlay applies during secondary execution (positive lifetime case).
+python3 $G --graphics-session ue_gpos_secndftexpush_1 1
 # fragment discard/helper lane: fs_kill drops a FragCoord 8x8
 # checkerboard; vs_pos3 keeps vcol constant so tri_w holds on survivors
 python3 $G --graphics-session ue_gpos_kill_1 1

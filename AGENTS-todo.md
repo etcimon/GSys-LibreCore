@@ -384,6 +384,45 @@
   ops/sessions.txt.  D-PUSH image arm now has end-to-end execution
   coverage; remaining D-PUSH residual is only the lifetime-vs-secondary
   review.
+  **LIFETIME/POSITIVE-SECONDARY CASE VERIFIED (2026-12-17):**
+  `ue_gpos_secndftexpush_1` — same pushed-image fragment read but the
+  `vkCmdPushDescriptorSet` is recorded into a level-1 SECONDARY cb
+  (cb2, inheritanceInfo={renderPass,subpass=0,framebuffer}) executed
+  via `vkCmdExecuteCommands`; no `vkCmdBindDescriptorSets`.  Verified
+  on both benches: vgtop PASS cases=28 checks=17142 pixwr=512, vgsys
+  PASS cases=28 checks=17313 — the push overlay correctly supplies the
+  image descriptor during secondary execution (StPd*→pdsc→W_DS0→W_TX).
+  Registered in regen_vectors.sh + run-apu-{vgtop,vgsys}.sh (NOT
+  vgtop_lf — it excludes secondary/multi-subpass) + ops/sessions.txt.
+  **OPEN EDGE CASES (review continues — spec analysis done
+  2026-12-17):** this proves the positive path only.  RTL observation —
+  `pdsc_*[32]` operand store + `pdsc_n_q` cursor is a SINGLE store
+  shared by primary and secondary streams, cleared ONLY on
+  primary-begin (`pdsc_clr_o`/`!sec_v_q`, cmdexec ~L1171/L2237) +
+  global reset, NOT at secondary-begin nor on ExecuteCommands return.
+  **Spec semantics (docs.vulkan.org cmdbuffers, default path —
+  `commandBufferInheritance` NOT advertised):** there is NO inheritance
+  of state across primary/secondary; each CB's state is UNDEFINED at
+  begin and the primary's is UNDEFINED after ExecuteCommands (except
+  render-pass + descriptor-heap + VkCommandBufferInheritanceViewport-
+  ScissorInfoNV viewport/scissor).  "Undefined" = the app cannot RELY
+  on cross-boundary push state in either direction — so the shared
+  pdsc_* store is spec-LEGAL (it preserves state the spec leaves
+  undefined), but the RTL comments contradict: L1173 claims "push
+  descriptors are not inherited by secondaries" while L2220 models
+  "secondaries inherit the primary's live state" (pdsc is part of that
+  live state).  Two unverified edge cases remain: (a) LEAK-BACK — a
+  secondary's push persisting in pdsc_* for a LATER primary draw in
+  the same submit (W_DS0 last-match still finds it); (b)
+  NON-INHERITANCE — a secondary seeing the primary's earlier pushes.
+  Neither is covered by a vector; a conformant app re-establishes state
+  so sharing is benign UNLESS a CTS test probes the boundary expecting
+  spec-model isolation (secondary-must-not-see-primary-push /
+  primary-must-not-see-secondary-push).  Resolution = design decision:
+  either accept shared-store as spec-legal undefined-state behaviour
+  (document), or add per-CB pdsc scope / secondary-boundary save-
+  restore to match strict spec isolation.  No vector exercises either
+  edge case yet.
 - [ ] APU D-IDX DI-L2 per-record validity (2026-12-15) — core LANDED,
   residuals open. **Change:** element-resolve failures in descriptor updates
   no longer poison the set. `g6lc_apu_vnfront.sv` `StUpdElemCk` dropped the
