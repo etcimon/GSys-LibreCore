@@ -76,7 +76,11 @@ def inventory(root: Path, files: list[str] | None = None) -> dict[str, str | Non
                 for name in sorted(names):
                     p = Path(directory) / name
                     if _wanted(name):
-                        sources[p.relative_to(root).as_posix()] = _sha256(p)
+                        # is_file() follows symlinks: a dangling link (e.g.
+                        # the openpiton bootrom shim symlinks) records null,
+                        # matching the file-list mode contract.
+                        sources[p.relative_to(root).as_posix()] = \
+                            _sha256(p) if p.is_file() else None
         for surface in FILE_SURFACES:
             p = root / surface
             if p.is_file():

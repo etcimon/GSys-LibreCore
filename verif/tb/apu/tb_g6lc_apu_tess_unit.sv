@@ -81,8 +81,10 @@ module tb_g6lc_apu_tess_unit;
         if (vtx_valid && vtx_ready) begin
           vtx_seen++;
           if (prim_end) prim_ends++;
+          /* verilator lint_off CMPCONST */
           chk(u <= 16'hFFFF && v <= 16'hFFFF && w <= 16'hFFFF,
               "vertex coord out of Q0.16 range");
+          /* verilator lint_on CMPCONST */
           if (dom == 2'd2) chk(w == 16'h0000, "isoline vertex w != 0");
         end
       end
@@ -99,7 +101,7 @@ module tb_g6lc_apu_tess_unit;
 
   // IEEE-754 binary32 constants — hardcoded so the vectors do not depend
   // on $realtobits/shortreal support in the simulator.
-  function automatic logic [31:0] f32(input shortreal x);
+  function automatic logic [31:0] f32(input real x);
     unique case (x)
       0.0: return 32'h00000000;
       0.5: return 32'h3F000000;
