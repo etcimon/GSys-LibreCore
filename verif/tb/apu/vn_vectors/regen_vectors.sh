@@ -55,6 +55,19 @@ python3 $G --compute-session ue_cneg_xfer_oob2_1 bufcopy_1 --variant xfer_oob2
 python3 $G --compute-session ue_cpos_dcopy_bufcopy_1 bufcopy_1 --variant dcopy
 python3 $G --compute-session ue_cpos_dcopy_descarr_1 descarr_1 --variant dcopy
 python3 $G --compute-session ue_cpos_dcopy_multiset_1 multiset_1 --variant dcopy
+# non-buffer descriptor copies (descriptor_copy CTS cluster): sampled
+# image + sampler (texfetch), storage image (imgloadstore), texture
+# array (texarr) — the copy is a raw 32B record move, type-agnostic
+python3 $G --compute-session ue_cpos_dcopy_texfetch_1 texfetch_1 --variant dcopy
+python3 $G --compute-session ue_cpos_dcopy_imgloadstore_1 imgloadstore_1 --variant dcopy
+python3 $G --compute-session ue_cpos_dcopy_texarr_1 texarr_1 --variant dcopy
+# image-descriptor ARRAY copies (CTS combined_image_sampler_array /
+# sampler_array): 4-element arrays copied element-wise through staging
+python3 $G --compute-session ue_cpos_dcopy_imgarr_1 imgarr_1 --variant dcopy
+python3 $G --compute-session ue_cpos_dcopy_imgarr_smp_1 imgarr_smp_1 --variant dcopy
+# NOTE: imgarr_st_* (storage-image array, kind=3) FAILS on the vn
+# transport path with and without --variant dcopy — a base storage-image
+# array descriptor defect, tracked separately (NOT a copy bug).
 # T4: one-region whole-buffer copy of 1 MiB + 1 bytes (dEQP buffer_1048577)
 python3 $G --compute-session ue_cpos_xfer_big_1 bufcopy_1 --variant xfer_big
 python3 $G --compute-session ue_cpos_xfer_update_1 bufcopy_1 --variant xfer_update
@@ -86,7 +99,8 @@ for v in texfetch_1 texfetch_2 texfetch_3 \
          texquery_1 texquery_2 texquery_3 \
          texsrgb_1 texsrgb_2 texsrgb_3 \
          imgloadstore_1 imgloadstore_2 imgloadstore_3 \
-         imgatom_1 imgatom_2 imgatom_3; do
+         imgatom_1 imgatom_2 imgatom_3 \
+         imgarr_1 imgarr_smp_1; do
   python3 $G --compute-session ue_cpos_$v $v
 done
 for va in badfmt viewoob kindmix xfer_img_oob unnorm; do

@@ -56,7 +56,12 @@ ue_cpos_composite_1
 ue_cpos_ctxkill_reuse_1
 ue_cpos_dcopy_bufcopy_1
 ue_cpos_dcopy_descarr_1
+ue_cpos_dcopy_imgarr_1
+ue_cpos_dcopy_imgarr_smp_1
+ue_cpos_dcopy_imgloadstore_1
 ue_cpos_dcopy_multiset_1
+ue_cpos_dcopy_texarr_1
+ue_cpos_dcopy_texfetch_1
 ue_cpos_descarr_1
 ue_cpos_dispbase_1
 ue_cpos_dispind_1
@@ -65,6 +70,8 @@ ue_cpos_emptylayout_1
 ue_cpos_events_1
 ue_cpos_evict_1
 ue_cpos_exec2nd_1
+ue_cpos_imgarr_1
+ue_cpos_imgarr_smp_1
 ue_cpos_imgatom_1
 ue_cpos_imgloadstore_1
 ue_cpos_imm_array_1

@@ -6495,6 +6495,26 @@ list/strip only, dynamic viewport/scissor only, indexed `gl_VertexIndex` unsuppo
       Next: a graphics session where the FS reads a UBO/SSBO via a descriptor set (the
       CTS shape), and image-descriptor array copies in a compute dcopy variant on an
       image vector.
+      **Compute non-buffer + image-array dcopy coverage DONE (2026-12-17):**
+      the "image-descriptor array copies in a compute dcopy variant" next-step
+      is landed.  Seven vectors, all PASS on vgtop+vgsys: `dcopy` of the
+      non-buffer singles `texfetch_1`(COMBINED_IMAGE_SAMPLER)/
+      `imgloadstore_1`(STORAGE_IMAGE)/`texarr_1`, plus NEW base+dcopy
+      image-descriptor-ARRAY sessions `imgarr_1`/`imgarr_smp_1` (4-element
+      COMBINED_IMAGE_SAMPLER / SAMPLER arrays = CTS
+      combined_image_sampler_array/sampler_array) and their `dcopy` twins.
+      The copy is a raw 32B record move, type-agnostic — this proves
+      compute-side copies work for every descriptor class.  Registered in
+      regen_vectors.sh + run-apu-{vgtop,vgtop_lf,vgsys}.sh + sessions.txt.
+      **NEW DEFECT found:** `imgarr_st_*` (4-element STORAGE_IMAGE rgba32f
+      array, kind=3) FAILS on the vn transport path — got=0x3f000000 (0.5f)
+      vs varied expected — IDENTICALLY with and without `--variant dcopy`,
+      so it is a BASE storage-image-array descriptor defect (array index
+      `dsc_idx_q` / record resolve), NOT a copy bug.  Matches the CTS
+      `storage_image_array*` sub-cluster; sampled(kind2)/sampler arrays
+      pass.  shwave unit bench reportedly passes imgarr_st → suspect the
+      vnfront/cmdexec descriptor-record path for kind=3 arrays.  Artifacts
+      removed; NOT registered pending fix.
       **Done: `ue_gpos_fsubo_1`** (`--graphics-session`, variant `fsubo`). The DSL
       declares UBO binding 0 for stage FS; the set is bound at pipelineBindPoint=0; the
       FS (`corpus/fs_ubo.frag`) outputs the UBO colour (0,1,0,1). vgtop PASS
