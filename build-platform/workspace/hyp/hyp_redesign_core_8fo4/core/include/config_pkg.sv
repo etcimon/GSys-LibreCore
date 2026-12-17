@@ -804,6 +804,9 @@ package config_pkg;
                                       // on DRAM-B; the tracker entry still lives
                                       // to DRAM-B for R1/R2/ATOP hazard tracking.
                                       // Needs L2PostedWriteEn; default 0.
+    bit          IcacheLineBufEn;     // 128b I$ upper-half same-line buffer (READ_LB)
+    bit          MultiAluWbEn;        // wire extra ALU2..ALU3 onto dedicated WB ports
+    bit          WriteCombineEn;      // 64B full-line AXI write-combining merger ahead of hub/L2
     int unsigned L2WriteTrackDepth;   // write tracker entries (pow2 2..8, 0→4)
     int unsigned L2ReadTrackDepth;    // bypass-read tracker entries (2..8, 0→4)
     // T9h/M5 L2 stream/stride prefetcher (engine inside g6lc_l2_top; 0 folds
@@ -1029,6 +1032,9 @@ package config_pkg;
     bit          L2CmoEn;
     bit          L2PostedWriteEn;
     bit          L2EarlyBEn;
+    bit          IcacheLineBufEn;
+    bit          MultiAluWbEn;
+    bit          WriteCombineEn;
     // Staged: WT-L1 eviction notify that clears hub snoop-filter presence.
     // Derived 0 by build_config until the cache_subsystem sideband lands
     // (architecture/multi-core/README.md, snoop-filter precision).
@@ -1548,15 +1554,17 @@ package config_pkg;
     // tracker must exist for the entry to stay live until DRAM-B after the
     // early slave-B has already been returned.
     assert (!(Cfg.L2EarlyBEn && (!Cfg.L2En || !Cfg.L2PostedWriteEn)));
+    assert (!(Cfg.IcacheLineBufEn && (Cfg.ICACHE_LINE_WIDTH != 128 || Cfg.FETCH_WIDTH != 64)));
+    assert (!(Cfg.MultiAluWbEn && (!Cfg.SuperscalarEn || Cfg.NrALUs < 4)));
     // Eviction-notify presence clear needs a hub with a tagged filter
     // behind WT L1s (the only L1 that evicts clean lines silently).
     assert (!Cfg.CohEvictNotifyEn ||
             (Cfg.NrCores > 1 && Cfg.SnoopFilterEn && Cfg.DCacheType == WT &&
              Cfg.CohPolicy inside {COH_FILTERED, COH_OOO}));
     assert (Cfg.L2WriteTrackDepth == 0 ||
-            (Cfg.L2WriteTrackDepth inside {2, 4, 8}));
+            (Cfg.L2WriteTrackDepth inside {2, 4, 8, 16, 32}));
     assert (Cfg.L2ReadTrackDepth == 0 ||
-            (Cfg.L2ReadTrackDepth inside {2, 4, 8}));
+            (Cfg.L2ReadTrackDepth inside {2, 4, 8, 16, 32}));
     // T9h/M5: the L2 prefetcher needs the L2 engine (the L3 instance needs
     // L3); the reserve must leave at least one MSHR entry usable by a
     // prefetcher at all (reserve < depth) so the reserve itself is the only

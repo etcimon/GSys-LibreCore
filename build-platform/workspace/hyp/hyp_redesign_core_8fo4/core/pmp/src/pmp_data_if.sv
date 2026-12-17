@@ -56,6 +56,8 @@ module pmp_data_if
     input logic [avoid_neg(G6LCCfg.NrPMPEntries-1):0][G6LCCfg.PLEN-3:0] fet_pmpaddr_i
 );
   logic pmp_if_allow;
+  logic pmp_if_allow_hi;
+  logic match_hi_execute_region_q;
   logic data_allow_o;
 
   // Wires to PMP checks
@@ -93,6 +95,9 @@ module pmp_data_if
   assign match_any_execute_region_q = config_pkg::is_inside_execute_regions(
       G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, if_req_q.fetch_paddr}
   );
+  assign match_hi_execute_region_q = config_pkg::is_inside_execute_regions(
+      G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, if_req_q.fetch_paddr[G6LCCfg.PLEN-1:4], 4'b1000}
+  );
 
   // hyp8: the standing response is presented only while it still answers
   // the address on the request pins. if_req_q snapshots the MMU/PMA reply
@@ -109,6 +114,10 @@ module pmp_data_if
   always_comb begin : instr_interface
     icache_areq_o.fetch_valid     = if_req_q.fetch_valid && if_rsp_current;
     icache_areq_o.fetch_paddr     = if_req_q.fetch_paddr;
+    if (G6LCCfg.IcacheLineBufEn || (G6LCCfg.FETCH_WIDTH == 128)) begin
+      icache_areq_o.fetch_paddr[0] = if_req_q.fetch_paddr[0] |
+                                     ~(pmp_if_allow_hi & match_hi_execute_region_q);
+    end
     icache_areq_o.fetch_exception = if_req_q.fetch_exception;
 
     // if it didn't match any execute region throw an `Instruction Access Fault` (PMA)
@@ -162,6 +171,23 @@ module pmp_data_if
       .conf_i       (fet_pmpcfg_i),
       .allow_o      (pmp_if_allow)
   );
+
+  if (G6LCCfg.IcacheLineBufEn || (G6LCCfg.FETCH_WIDTH == 128)) begin : gen_pmp_if_hi
+    pmp #(
+        .G6LCCfg(G6LCCfg)
+    ) i_pmp_if_hi (
+        .clk_i        (clk_i),
+        .rst_ni       (rst_ni),
+        .addr_i       ({icache_areq_i.fetch_paddr[G6LCCfg.PLEN-1:4], 4'b1000}),
+        .priv_lvl_i   (priv_lvl_i),
+        .access_type_i(riscv::ACCESS_EXEC),
+        .conf_addr_i  (fet_pmpaddr_i),
+        .conf_i       (fet_pmpcfg_i),
+        .allow_o      (pmp_if_allow_hi)
+    );
+  end else begin : gen_no_pmp_if_hi
+    assign pmp_if_allow_hi = 1'b1;
+  end
 
   //-----------------------
   // Data Interface

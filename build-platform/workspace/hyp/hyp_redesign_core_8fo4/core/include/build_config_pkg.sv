@@ -43,7 +43,8 @@ package build_config_pkg;
 `else
     bit CvxifEnEff = G6LCCfg.CvxifEn;
 `endif
-    int unsigned NrWbPorts = (CvxifEnEff || EnableAccelerator) ? 5 : 4;
+    int unsigned NrWbPorts = ((CvxifEnEff || EnableAccelerator) ? 5 : 4) +
+                             (G6LCCfg.MultiAluWbEn ? 3 : 0);
 
     int unsigned ICACHE_INDEX_WIDTH = $clog2(G6LCCfg.IcacheByteSize / G6LCCfg.IcacheSetAssoc);
     int unsigned DCACHE_INDEX_WIDTH = $clog2(G6LCCfg.DcacheByteSize / G6LCCfg.DcacheSetAssoc);
@@ -104,7 +105,7 @@ package build_config_pkg;
     // Dual ALU minimum under SS; scale toward issue width (cap 4 for area).
     // Hang-6: NrALUs=1 under dual still BADOFFSET — not dual-ALU residual.
     if (G6LCCfg.SuperscalarEn) begin
-      cfg.NrALUs = (cfg.NrIssuePorts >= 4) ? unsigned'(4) :
+      cfg.NrALUs = (G6LCCfg.MultiAluWbEn || cfg.NrIssuePorts >= 4) ? unsigned'(4) :
                    (cfg.NrIssuePorts >= 2) ? unsigned'(2) : unsigned'(1);
     end else begin
       cfg.NrALUs = unsigned'(1);
@@ -551,6 +552,9 @@ package build_config_pkg;
     // Lever#1a early store-drain: default 0 (off); a config opts in by setting
     // L2EarlyBEn=1. Requires L2PostedWriteEn (check_cfg asserts this).
     cfg.L2EarlyBEn = G6LCCfg.L2EarlyBEn;
+    cfg.IcacheLineBufEn = G6LCCfg.IcacheLineBufEn;
+    cfg.MultiAluWbEn = G6LCCfg.MultiAluWbEn;
+    cfg.WriteCombineEn = G6LCCfg.WriteCombineEn;
     cfg.CohEvictNotifyEn = 1'b0;  // staged: no L1 eviction sideband yet
     cfg.L2WriteTrackDepth =
         (G6LCCfg.L2WriteTrackDepth != 0) ? G6LCCfg.L2WriteTrackDepth : 4;

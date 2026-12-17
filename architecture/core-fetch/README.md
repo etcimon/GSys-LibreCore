@@ -14,6 +14,7 @@ Normative why: [`../firmware-boot-principles.md`](../firmware-boot-principles.md
 | [`LEDGER.md`](LEDGER.md) | Every kept increment: subsumed into a B combo, or frozen in `smt_legacy` |
 | [`NEGATIVE.md`](NEGATIVE.md) | **Read first.** Mechanisms that failed; do not port into B |
 | [`SMT-LEGACY.md`](SMT-LEGACY.md) | What default B still compiles from `smt_legacy` vs recover vs oracle frontend |
+| [`../hyp-ipc-deferred-backport-notes.md`](../hyp-ipc-deferred-backport-notes.md) | **Deferred `hyp` (`out_rtl/`) → `core/fetch_B/` backport queue:** `FetchWidth=128` (`INSTR_PER_FETCH=8`, sub-line PMP + 2-beat NC fetch), `IcacheLineBufEn` (`READ_LB`), `FeNextlineTagged` + 2-bit confidence hysteresis, and `II=1.0` unaligned-header/post-`ov2` `g6lc_loop_buffer` (`verif/regress/remote/hyp8/run_icache_atrans_leaf.sh`, `run_loop_buffer_leaf.sh`) |
 
 ## The rule
 

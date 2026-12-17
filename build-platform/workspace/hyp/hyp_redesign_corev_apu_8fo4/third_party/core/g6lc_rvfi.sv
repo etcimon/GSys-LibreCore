@@ -278,7 +278,7 @@ module g6lc_rvfi
   logic [(G6LCCfg.XLEN/8)-1:0] lsu_ctrl_be;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] lsu_ctrl_trans_id;
 
-  logic [((G6LCCfg.CvxifEn || G6LCCfg.RVV) ? 5 : 4)-1:0][G6LCCfg.XLEN-1:0] wbdata;
+  logic [G6LCCfg.NrWbPorts-1:0][G6LCCfg.XLEN-1:0] wbdata;
   logic [G6LCCfg.NrCommitPorts-1:0] commit_ack;
   logic [G6LCCfg.PLEN-1:0] mem_paddr;
   logic debug_mode;
@@ -1230,6 +1230,17 @@ always_comb begin
 
   always_comb begin : issue_fifo
     mem_n = mem_q;
+
+    // Clear per-slot LSU/paddr latches upon retirement so reused trans_ids
+    // under pipelined dispatch (capture_pop != alloc_valid) never inherit a
+    // prior store/AMO's paddr_valid or write mask.
+    for (int unsigned c = 0; c < G6LCCfg.NrCommitPorts; c++) begin
+      if (commit_ack[c]) begin
+        mem_n[commit_pointer[c]].paddr_valid = 1'b0;
+        mem_n[commit_pointer[c]].lsu_wmask   = '0;
+        mem_n[commit_pointer[c]].lsu_rmask   = '0;
+      end
+    end
 
     for (int unsigned i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
       if (decoded_instr_valid[i] && decoded_instr_ack[i] && !flush_unissued_instr) begin

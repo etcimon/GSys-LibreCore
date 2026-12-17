@@ -80,7 +80,7 @@ package g6lc_config_pkg;
   // this fix ("G1n: hang-7 raised NrLoadBufEntries to 8; 1-bit D\$ rid
   // truncated"); it was never propagated to the OoO packages, which
   // could not reach simulation to expose it.
-  localparam G6LCConfigDcacheIdWidth = 3;
+  localparam G6LCConfigDcacheIdWidth = 4;
   localparam G6LCConfigMemTidWidth = 2;
 
   localparam G6LCConfigWtDcacheWbufDepth = 8;
@@ -96,7 +96,7 @@ package g6lc_config_pkg;
   localparam G6LCConfigWtDcacheFixupDepth = 8;
   localparam G6LCConfigWtDcacheFixupVoidKeepEn = 1'b0;
 
-  localparam G6LCConfigNrScoreboardEntries = 32;
+  localparam G6LCConfigNrScoreboardEntries = 64;
 
   localparam G6LCConfigNrLoadPipeRegs = 1;
   localparam G6LCConfigNrStorePipeRegs = 0;
@@ -125,10 +125,10 @@ package g6lc_config_pkg;
       FpgaAlteraEn: bit'(0),  // for Altera (only)
       TechnoCut: bit'(0),
       SuperscalarEn: bit'(1),
-      NrIssuePorts: unsigned'(2),
-      FetchWidth: unsigned'(0),
+      NrIssuePorts: unsigned'(4),
+      FetchWidth: unsigned'(128),
       ALUBypass: bit'(0),
-      NrCommitPorts: unsigned'(2),
+      NrCommitPorts: unsigned'(4),
       AxiAddrWidth: unsigned'(G6LCConfigAxiAddrWidth),
       AxiDataWidth: unsigned'(G6LCConfigAxiDataWidth),
       AxiIdWidth: unsigned'(G6LCConfigAxiIdWidth),
@@ -198,15 +198,15 @@ package g6lc_config_pkg;
       BPType: config_pkg::TAGE_LITE,
       BHTEntries: unsigned'(G6LCConfigBHTEntries),
       BHTHist: unsigned'(3),
-      BPGhistLen: unsigned'(24),
-      BPTageTables: unsigned'(3),
-      BPTageTableEntries: unsigned'(64),
-      BPTageTagBits: unsigned'(8),
+      BPGhistLen: unsigned'(32),
+      BPTageTables: unsigned'(4),
+      BPTageTableEntries: unsigned'(128),
+      BPTageTagBits: unsigned'(9),
       BPLoopEn: bit'(1),
       BPIndirectEn: bit'(1),
-      BPIndirectEntries: unsigned'(32),
+      BPIndirectEntries: unsigned'(64),
       BPStatCorEn: bit'(1),
-      BPCkptDepth: unsigned'(32),
+      BPCkptDepth: unsigned'(64),
       BPBaseHash: bit'(0),
       DmBaseAddress: 64'h0,
       TvalEn: bit'(G6LCConfigTvalEn),
@@ -375,6 +375,9 @@ package g6lc_config_pkg;
       L2PostedWriteEn: bit'(0),
 `endif
       L2EarlyBEn: bit'(0),  // lever#1a early store-drain; needs L2PostedWriteEn; default 0 (matches g6lc64_hyp8_mc)
+      IcacheLineBufEn: bit'(0),
+      MultiAluWbEn: bit'(1),
+      WriteCombineEn: bit'(1),
       L2WriteTrackDepth: unsigned'(4),
       L2ReadTrackDepth: unsigned'(4),
       L2PrefetchEn: bit'(0),

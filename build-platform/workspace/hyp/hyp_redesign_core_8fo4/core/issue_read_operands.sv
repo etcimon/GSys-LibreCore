@@ -654,7 +654,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   end else if (G6LCCfg.SuperscalarEn && G6LCCfg.NrALUs >= 2 &&
                G6LCCfg.NrIssuePorts > 1) begin
     for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_alu2_wb
-      if (i == 0) begin : gen_p0
+      if (i == 0 && !G6LCCfg.MultiAluWbEn) begin : gen_p0
         assign use_alu2[i] = 1'b0;
       end else begin : gen_pn
         assign use_alu2[i] = issue_instr_valid_i[i] &&
@@ -706,7 +706,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
     assign mult_wb_block = mult_issued_sr_q[MulWbLag-1];
   end else begin : gen_mul_wb_block_direct
-    assign mult_wb_block = |mult_valid_q;
+    assign mult_wb_block = HypCfg.WbReserve ? 1'b0 : (|mult_valid_q);
   end
 
   always_comb begin : structural_hazards
@@ -862,19 +862,15 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
                              issue_instr_i[i-1].fu == FPU_VEC) &&
                             (issue_instr_i[i-1].op inside {[FLD : FSB]});
       assign older_one_cycle = issue_instr_valid_i[i-1] &&
-          ((issue_instr_i[i-1].fu == ALU) ||
+          (((issue_instr_i[i-1].fu == ALU) && !(G6LCCfg.SuperscalarEn && use_alu2[i-1])) ||
            (issue_instr_i[i-1].fu == CTRL_FLOW) ||
            (issue_instr_i[i-1].fu == CSR) ||
            (issue_instr_i[i-1].fu == AES));
       assign lsu_hold = fus_busy[0].load ||
           (issue_instr_valid_i[i-1] &&
-           (issue_instr_i[i-1].fu != ALU) &&
-           (issue_instr_i[i-1].fu != CTRL_FLOW) &&
-           (issue_instr_i[i-1].fu != MULT) &&
-           (issue_instr_i[i-1].fu != NONE) &&
-           (issue_instr_i[i-1].fu != FPU) &&
-           (issue_instr_i[i-1].fu != FPU_VEC)) ||
-          (issue_instr_valid_i[i-1] && older_fp_mem);
+           ((issue_instr_i[i-1].fu == LOAD) ||
+            (issue_instr_i[i-1].fu == STORE) ||
+            older_fp_mem));
       assign alu_pipe_hold = fus_busy[0].alu || fus_busy[0].ctrl_flow ||
                              older_one_cycle;
       assign mul_hold = fus_busy[0].mult ||
@@ -1030,22 +1026,14 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
         if (wb_hit[w]) fwd_src = 3'(w);
     end
     always_comb begin
-      unique case (fwd_src)
-        3'd0:    fwd_hi = fwd_i.wb[0].data[63:32];
-        3'd1:    fwd_hi = fwd_i.wb[1].data[63:32];
-        3'd2:    fwd_hi = fwd_i.wb[2].data[63:32];
-        3'd3:    fwd_hi = fwd_i.wb[3].data[63:32];
-        default: fwd_hi = fwd_i.sbe[s].result[63:32];
-      endcase
-    end
-    always_comb begin
-      unique case (fwd_src)
-        3'd0:    fwd_lo = fwd_i.wb[0].data[31:0];
-        3'd1:    fwd_lo = fwd_i.wb[1].data[31:0];
-        3'd2:    fwd_lo = fwd_i.wb[2].data[31:0];
-        3'd3:    fwd_lo = fwd_i.wb[3].data[31:0];
-        default: fwd_lo = fwd_i.sbe[s].result[31:0];
-      endcase
+      fwd_hi = fwd_i.sbe[s].result[63:32];
+      fwd_lo = fwd_i.sbe[s].result[31:0];
+      for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++) begin
+        if (fwd_src == 3'(w)) begin
+          fwd_hi = fwd_i.wb[w].data[63:32];
+          fwd_lo = fwd_i.wb[w].data[31:0];
+        end
+      end
     end
     assign fwd_res[s] = {fwd_hi, fwd_lo};
     // A118: (fwd_src != 3'd7) is exact-equivalent to (|wb_hit), removing the
@@ -1301,8 +1289,11 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     assign st_bad = st2_i && (k_jal[i] || k_asp[i] || e_asp[i]);
     assign ld_bad = k_ld1[i] || e_ld1[i] || k_ld2[i] || e_ld2[i];
     assign cs_bad = k_cs1[i] || e_cs1[i] || k_cs2[i] || e_cs2[i];
+    // Renamed OoO instructions already resolved register dependencies in the
+    // physical-register IQ; unrenamed architectural rs==rd across ports is a
+    // false WAW/WAR alias and must only stall in-order / non-renamed lanes.
     assign stall_raw_w[i] = stall_i || (oa_en[i] && (rs_bad || st_bad || ld_bad ||
-                              cs_bad || j_stall[i])) || ss_raw[i];
+                              cs_bad || j_stall[i] || ss_raw[i]));
   end
 
   always_comb begin : operands_available
@@ -1370,8 +1361,9 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
 
-  // AMOCAS.Q: 2-phase RF gather for register pairs (rd/rd+1, rs2/rs2+1)
-  logic casq_phase_q, casq_phase_d;
+  // AMOCAS.Q: 3-phase RF gather for register pairs (rd/rd+1, rs2/rs2+1) over
+  // hyp8's 1-cycle registered g6lc_regfile_ff read (raddr_q -> rdata_o).
+  logic [1:0] casq_phase_q, casq_phase_d;
   logic [G6LCCfg.XLEN-1:0] casq_new_lo_q, casq_exp_lo_q;
   logic [G6LCCfg.XLEN-1:0] casq_new_hi_q, casq_exp_hi_q;
   logic casq_active;
@@ -1767,15 +1759,21 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       begin
         automatic logic oc_taken   = 1'b0;
         automatic logic alu2_taken = 1'b0;
+        automatic logic [1:0] xalu_cnt = 2'd0;
         automatic logic mul_taken  = 1'b0;
         automatic logic fpu_taken  = 1'b0;
         for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
           if (issue_ack_o[p] && !issue_instr_i[p].ex.valid) begin
             if (issue_instr_i[p].fu == ALU && use_alu2[p]) begin
-              if (alu2_taken || (G6LCCfg.FpPresent && fpu_early_valid_i))
-                issue_ack_o[p] = 1'b0;
-              else
-                alu2_taken = 1'b1;
+              if (G6LCCfg.MultiAluWbEn) begin
+                if (xalu_cnt == 2'd3) issue_ack_o[p] = 1'b0;
+                else                  xalu_cnt = xalu_cnt + 2'd1;
+              end else begin
+                if (alu2_taken || (G6LCCfg.FpPresent && fpu_early_valid_i))
+                  issue_ack_o[p] = 1'b0;
+                else
+                  alu2_taken = 1'b1;
+              end
             end else if ((issue_instr_i[p].fu == ALU) ||
                          (issue_instr_i[p].fu == CTRL_FLOW) ||
                          (issue_instr_i[p].fu == CSR) ||
@@ -1939,24 +1937,31 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     assign wdata_pack[i] = wdata_i[i];
     assign we_pack[i]    = we_gpr_i[i];
   end
-  // Force pair addresses during CASQ second RF phase (issue port 0 only)
+  // Force pair addresses during CASQ RF gather (issue port 0 only).
+  // hyp8 g6lc_regfile_ff registers raddr_i -> raddr_q (+1 cycle read latency):
+  //   phase 0: drive lo addresses (rs2, rd) -> latched into raddr_q
+  //   phase 1: rdata holds lo halves; drive hi addresses (rs2|1, rd|1) -> latched into raddr_q
+  //   phase 2: rdata holds hi halves; set casq_ready_q <= 1
   always_comb begin
     casq_phase_d = casq_phase_q;
     raddr_pack = raddr_pack_base;
     if (casq_active && OPERANDS_PER_INSTR == 3) begin
       if (casq_ready_q) begin
-        casq_phase_d = 1'b0;
-      end else if (!casq_phase_q) begin
-        // phase0: normal rs1/rs2/rd — after RF, latch lo and advance
-        casq_phase_d = 1'b1;
+        casq_phase_d = 2'd0;
+      end else if (casq_phase_q == 2'd0) begin
+        casq_phase_d = 2'd1;
+      end else if (casq_phase_q == 2'd1) begin
+        // phase1: rdata has lo; present hi addresses (base x0 -> pair hi reads zero per Zacas spec)
+        raddr_pack[1] = (issue_instr_i[0].rs2[4:0] == 5'd0) ? 5'd0 : (issue_instr_i[0].rs2[4:0] | 5'b00001);
+        raddr_pack[CASQ_HI_IDX] = (issue_instr_i[0].result[4:0] == 5'd0) ? 5'd0 : (issue_instr_i[0].result[4:0] | 5'b00001);
+        casq_phase_d = 2'd2;
       end else begin
-        // phase1: reread high halves
-        raddr_pack[1] = issue_instr_i[0].rs2[4:0] | 5'b00001;  // rs2+1
-        raddr_pack[CASQ_HI_IDX] = issue_instr_i[0].result[4:0] | 5'b00001;  // rd+1
-        casq_phase_d = 1'b0;
+        raddr_pack[1] = (issue_instr_i[0].rs2[4:0] == 5'd0) ? 5'd0 : (issue_instr_i[0].rs2[4:0] | 5'b00001);
+        raddr_pack[CASQ_HI_IDX] = (issue_instr_i[0].result[4:0] == 5'd0) ? 5'd0 : (issue_instr_i[0].result[4:0] | 5'b00001);
+        casq_phase_d = 2'd0;
       end
     end else begin
-      casq_phase_d = 1'b0;
+      casq_phase_d = 2'd0;
     end
     g1gq_raddr = '0;
     for (int unsigned p = 0; p < G6LCCfg.NrRgprPorts; p++)
@@ -1967,34 +1972,36 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      casq_phase_q  <= 1'b0;
+      casq_phase_q  <= 2'd0;
       casq_ready_q  <= 1'b0;
       casq_new_lo_q <= '0;
       casq_exp_lo_q <= '0;
       casq_new_hi_q <= '0;
       casq_exp_hi_q <= '0;
     end else if (flush_i) begin
-      casq_phase_q <= 1'b0;
+      casq_phase_q <= 2'd0;
       casq_ready_q <= 1'b0;
     end else if (casq_active && OPERANDS_PER_INSTR == 3) begin
       if (casq_ready_q) begin
-        // Hold gathered pair until issue_ack drops the instr (casq_active clears)
-        casq_phase_q <= 1'b0;
-        casq_ready_q <= 1'b1;
+        // Hold gathered pair until issue_ack drops the instr
+        casq_phase_q <= 2'd0;
+        casq_ready_q <= !issue_ack_o[0];
       end else begin
         casq_phase_q <= casq_phase_d;
-        if (!casq_phase_q) begin
+        if (casq_phase_q == 2'd1) begin
           casq_new_lo_q <= rdata[1];
           casq_exp_lo_q <= rdata[CASQ_HI_IDX];
           casq_ready_q  <= 1'b0;
-        end else begin
+        end else if (casq_phase_q == 2'd2) begin
           casq_new_hi_q <= rdata[1];
           casq_exp_hi_q <= rdata[CASQ_HI_IDX];
           casq_ready_q  <= 1'b1;
+        end else begin
+          casq_ready_q  <= 1'b0;
         end
       end
     end else begin
-      casq_phase_q <= 1'b0;
+      casq_phase_q <= 2'd0;
       casq_ready_q <= 1'b0;
     end
   end
@@ -2266,7 +2273,15 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       fu_data_q <= fu_data_n;
       alu_bypass_q <= alu_bypass_n;
       if (G6LCCfg.ZKN) begin
-        orig_instr_aes_bits <= {orig_instr_i[0][31:30], orig_instr_i[0][23:20]};
+        automatic logic [31:0] aes_orig;
+        aes_orig = orig_instr_i[0];
+        if (G6LCCfg.SuperscalarEn) begin
+          for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
+            if (aes_valid_n[p]) aes_orig = orig_instr_i[p];
+          end
+          if (aes_valid_n[0]) aes_orig = orig_instr_i[0];
+        end
+        orig_instr_aes_bits <= {aes_orig[31:30], aes_orig[23:20]};
       end
       if (G6LCCfg.RVH) begin
         tinst_q <= tinst_n;

@@ -170,10 +170,26 @@ module g6lc_icache
     IDLE,
     READ,
     READ_V,    // hyp8: response presentation, +1 behind the token echo
+    READ_LB,   // hyp8: 1-cycle same-line upper-half response presentation
     MISS,
+    NC_HI_REQ, // hyp8: 2nd 64b single-beat read for 128b fetch from NC memory
     KILL_MISS
   } state_e;
   state_e state_d, state_q;
+
+  localparam bit LB_EN = G6LCCfg.IcacheLineBufEn &&
+                         (G6LCCfg.ICACHE_LINE_WIDTH == 128) &&
+                         (G6LCCfg.FETCH_WIDTH == 64);
+  localparam bit NC_128 = (G6LCCfg.FETCH_WIDTH == 128) &&
+                          (G6LCCfg.AxiDataWidth == 64);
+  logic                            lb_vld_d, lb_vld_q;
+  logic [G6LCCfg.VLEN-1:0]         lb_va_d, lb_va_q;
+  logic [G6LCCfg.FETCH_WIDTH-1:0]  lb_data_d, lb_data_q;
+  logic [G6LCCfg.FETCH_USER_WIDTH-1:0] lb_user_d, lb_user_q;
+  logic                            miss_hi_allow_d, miss_hi_allow_q;
+  logic                            hi_allow, lb_req_hit;
+  logic                            nc_hi_d, nc_hi_q;
+  logic [63:0]                     nc_lo_d, nc_lo_q;
 
   // hyp8: icache response staging. The tag compare and way-hit select run
   // in READ against the SRAM outputs; the response record (selected data,
@@ -280,17 +296,19 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   ));
 
   // pass exception through
-  // hyp8: in READ_V the exception rides the registered response record.
-  assign dreq_o.ex = (state_q == READ_V) ? rsp_ex_q : areq_i.fetch_exception;
+  // hyp8: in READ_V/READ_LB the exception rides the registered response record.
+  assign dreq_o.ex = ((state_q == READ_V) || (state_q == READ_LB))
+                     ? rsp_ex_q : areq_i.fetch_exception;
 
   // Same accept as dreq_o.ready: IDLE when not flushing or blocked on an
-  // inval return, and READ_V when the stream is not killed. Named here so
+  // inval return, and READ_V/READ_LB when the stream is not killed. Named here so
   // the address mux does not wait on the FSM procedure. The port ready
   // is still that procedure, and it matches this expression.
   logic fetch_accept, read_v_accept;
   logic acc0, acc1, acc2, acc3;
   logic [63:0] vaddr_bits;
-  assign read_v_accept = (state_q == READ_V) && ~dreq_i.kill_s1 && ~dreq_i.kill_s2;
+  assign read_v_accept = ((state_q == READ_V) || (state_q == READ_LB)) &&
+                         ~dreq_i.kill_s1 && ~dreq_i.kill_s2;
   assign fetch_accept =
       ((state_q == IDLE) && !((flush_q | flush_i) || (en_i && !cache_en_q)) && !mem_rtrn_vld_i) ||
       read_v_accept;
@@ -325,13 +343,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // READ_V alongside the SRAM index read (cl_index) so the verdict lands on
   // cycle 1 of READ (2-cycle streaming cadence instead of 3).
 `ifdef G6LC_MUT_ICACHE_LATE_ATRANS
-  assign areq_o.fetch_vaddr = (vaddr_q >> G6LCCfg.FETCH_ALIGN_BITS) << G6LCCfg.FETCH_ALIGN_BITS;
+  assign areq_o.fetch_vaddr = (vaddr_q >> 3) << 3;
 `else
   logic atrans_use_next;
   assign atrans_use_next = read_v_accept & dreq_i.req;
   assign areq_o.fetch_vaddr = atrans_use_next
-      ? {dreq_i.vaddr[G6LCCfg.VLEN-1:G6LCCfg.FETCH_ALIGN_BITS], {G6LCCfg.FETCH_ALIGN_BITS{1'b0}}}
-      : {vaddr_q[G6LCCfg.VLEN-1:G6LCCfg.FETCH_ALIGN_BITS], {G6LCCfg.FETCH_ALIGN_BITS{1'b0}}};
+      ? {dreq_i.vaddr[G6LCCfg.VLEN-1:3], 3'b000}
+      : {vaddr_q[G6LCCfg.VLEN-1:3], 3'b000};
 `endif
 
   // split virtual address into index and offset to address cache arrays
@@ -365,12 +383,17 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // A shift by FETCH_ALIGN_BITS does not fold. Clear the low 3 bits.
   // pragma translate_off
   initial begin
-    assert (G6LCCfg.FETCH_ALIGN_BITS == 3);
+    assert (G6LCCfg.FETCH_ALIGN_BITS == 3 || G6LCCfg.FETCH_ALIGN_BITS == 4);
     assert (ICACHE_OFFSET_WIDTH == 4);
     assert (G6LCCfg.NOCType == config_pkg::NOC_TYPE_AXI4_ATOP);
   end
   // pragma translate_on
-  if (1'b1) begin : gen_axi_offset
+  if (G6LCCfg.FETCH_WIDTH == 128) begin : gen_axi_offset_128
+    assign cl_offset_d = '0;
+    assign mem_data_o.paddr = (paddr_is_nc)
+        ? {cl_tag_d, vaddr_q[G6LCCfg.ICACHE_INDEX_WIDTH-1:4], (vaddr_q[3] | nc_hi_q), 3'b0}
+        : {cl_tag_d, vaddr_q[G6LCCfg.ICACHE_INDEX_WIDTH-1:ICACHE_OFFSET_WIDTH], {ICACHE_OFFSET_WIDTH{1'b0}}};
+  end else begin : gen_axi_offset
     // if we generate a noncacheable access, the word will be at offset 0 or 4 in the cl coming from memory
     assign cl_offset_d = ( fetch_accept & dreq_i.req)      ? {dreq_i.vaddr[3], 3'b0} :
                          ( paddr_is_nc  & mem_data_req_o ) ? {{ICACHE_OFFSET_WIDTH-3{1'b0}}, cl_offset_q[2], 2'b0} : // needed since we transfer 32bit over a 64bit AXI bus in this case
@@ -421,17 +444,22 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   ///////////////////////////////////////////////////////
   logic addr_ni;
   assign addr_ni = config_pkg::is_inside_nonidempotent_regions(
-      G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, areq_i.fetch_paddr}
+      G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, areq_i.fetch_paddr[G6LCCfg.PLEN-1:1], 1'b0}
   );
+  assign hi_allow = ~areq_i.fetch_paddr[0];
+  assign lb_req_hit = LB_EN && lb_vld_q && cache_en_q && !flush_d && !inv_en && !inv_q &&
+                      (dreq_i.vaddr[G6LCCfg.VLEN-1:3] == lb_va_q[G6LCCfg.VLEN-1:3]);
   // Refill request used to be assigned inside the READ miss else-if, so the
   // whole hit/miss priority landed on that 1-bit. Same cycle as before.
-  logic fetch_ok, hit_arm, read_miss_arm;
+  logic fetch_ok, hit_arm, read_miss_arm, nc_hi_req_arm;
   assign fetch_ok = areq_i.fetch_valid &&
       (!dreq_i.spec || ((G6LCCfg.NonIdemPotenceEn && !addr_ni) || !G6LCCfg.NonIdemPotenceEn));
   assign hit_arm = (((|cl_hit) && cache_en_q) || areq_i.fetch_exception.valid) && !inv_q;
   assign read_miss_arm = (state_q == READ) && fetch_ok && !(flush_q | flush_i) && !hit_arm &&
                          !dreq_i.kill_s2 && !inv_q;
-  assign mem_data_req_o = read_miss_arm;
+  assign nc_hi_req_arm = NC_128 && (state_q == NC_HI_REQ) && !(flush_q | flush_i) &&
+                         !dreq_i.kill_s1 && !inv_q;
+  assign mem_data_req_o = read_miss_arm | nc_hi_req_arm;
 
   always_comb begin : p_fsm
     // default assignment
@@ -453,6 +481,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
     rsp_data_d = rsp_data_q;
     rsp_user_d = rsp_user_q;
     rsp_ex_d   = rsp_ex_q;
+    lb_vld_d        = lb_vld_q;
+    lb_va_d         = lb_va_q;
+    lb_data_d       = lb_data_q;
+    lb_user_d       = lb_user_q;
+    miss_hi_allow_d = miss_hi_allow_q;
+    nc_hi_d         = nc_hi_q;
+    nc_lo_d         = nc_lo_q;
 
     // handle invalidations unconditionally
     // note: invals are mutually exclusive with
@@ -491,7 +526,15 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
             // we have a new request
             if (dreq_i.req) begin
               cache_rden = 1'b1;
-              state_d    = READ;
+              if (lb_req_hit) begin
+                rsp_data_d = lb_data_q;
+                rsp_user_d = lb_user_q;
+                rsp_ex_d   = '0;
+                lb_vld_d   = 1'b0;
+                state_d    = READ_LB;
+              end else begin
+                state_d    = READ;
+              end
             end
           end
           if (dreq_i.kill_s1) begin
@@ -539,6 +582,18 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
               rsp_data_d = dreq_data_sel;
               rsp_user_d = dreq_user_sel;
               rsp_ex_d   = $bits(rsp_ex_d)'(areq_i.fetch_exception);
+              if (LB_EN && !dreq_i.kill_s1 && !areq_i.fetch_exception.valid &&
+                  !paddr_is_nc && hi_allow && (cl_offset_q[3] == 1'b0)) begin
+                lb_vld_d  = 1'b1;
+                lb_va_d   = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
+                lb_data_d = G6LCCfg.FETCH_WIDTH'(cl_rdata[hit_idx][127:64]);
+                lb_user_d = (G6LCCfg.FETCH_USER_EN != 32'd0)
+                            ? cl_ruser[hit_idx][64+:G6LCCfg.FETCH_USER_WIDTH] : '0;
+              end
+              if ((G6LCCfg.FETCH_WIDTH == 128) && !areq_i.fetch_exception.valid &&
+                  !hi_allow && !vaddr_q[3]) begin
+                rsp_data_d = G6LCCfg.FETCH_WIDTH'(dreq_data_sel[63:0]);
+              end
               state_d      = (dreq_i.kill_s1) ? IDLE : READ_V;
               force_all_ways_d = 1'b0;
             end
@@ -552,8 +607,10 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
             // send out ifill request
             // refill request is read_miss_arm, outside this case.
             if (mem_data_ack_i) begin
-              miss_o  = ~paddr_is_nc;
-              state_d = MISS;
+              miss_o          = ~paddr_is_nc;
+              miss_hi_allow_d = hi_allow;
+              nc_hi_d         = 1'b0;
+              state_d         = MISS;
             end
           end
           // bail out if this request is being killed (and we missed on the TLB)
@@ -576,7 +633,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       // 2-bit token). This is the emit's hit-response cycle moved one stage
       // later — the W1 request/response overlap accept lives here now, so a
       // hit can still admit the next lookup in the response cycle.
-      READ_V: begin
+      READ_V, READ_LB: begin
         cmp_en_d         = cache_en_q;
         cache_rden       = cache_en_q;
         state_d          = IDLE;
@@ -585,17 +642,20 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
         // accept the next request: `cl_index` already keys off `vaddr_d`,
         // which carries the arriving address while `ready & req`, so the
         // accepted request's array read is launched in this same cycle
-        // and its verdict returns in READ next cycle. In the staged design
-        // `ready` no longer reads `cl_hit` — it is a function of this state
-        // and the kill pins only, which keeps the I4xi/I4xj feedback cut.
-        //
-        // Killed streams are not accepted: on kill_s1/kill_s2 the offered
-        // address belongs to a dying or redirected stream, so the requester
-        // re-offers in IDLE next cycle.
+        // and its verdict returns in READ next cycle (or in 1 cycle via
+        // READ_LB when hitting the latched upper half of the 128b line).
         if (~dreq_i.kill_s1 & ~dreq_i.kill_s2) begin
           dreq_o.ready = 1'b1;
           if (dreq_i.req) begin
-            state_d = READ;
+            if (lb_req_hit) begin
+              rsp_data_d = lb_data_q;
+              rsp_user_d = lb_user_q;
+              rsp_ex_d   = '0;
+              lb_vld_d   = 1'b0;
+              state_d    = READ_LB;
+            end else begin
+              state_d    = READ;
+            end
           end
         end
       end
@@ -607,22 +667,40 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
         // note: this is mutually exclusive with ICACHE_INV_REQ,
         // so we do not have to check for invals here
         if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK) begin
-          state_d = IDLE;
-          // I4xj: do not gate refill return on bp_fire (kill_s2); that creates
-          // a combinational loop through the frontend branch predictor.
-          // bp_pend_q / same_win already drops fall-through returns after a
-          // taken branch. Cancel only on architectural kills (flush/misp/replay).
-          // T17: install the line even when the requester killed the stream
-          // (mispredict, SMT hart switch). The refill is current memory for a
-          // cacheable address, so keeping it is always safe; dropping it let
-          // two harts whose I$ miss latency exceeds the starve-switch cadence
-          // kill each other's refill forever (g6lc64_ooo_server after
-          // OpenSBI's fence.i: no hart fetched again for 18 M cycles). Only a
-          // pending I$ flush (fence.i semantics) forbids the install.
-          cache_wren = ~paddr_is_nc & ~flush_d;
+          if (NC_128 && paddr_is_nc && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) begin
+            if (dreq_i.kill_s1 || flush_d) begin
+              nc_hi_d = 1'b0;
+              state_d = IDLE;
+            end else begin
+              nc_lo_d = mem_rtrn_i.data[63:0];
+              nc_hi_d = 1'b1;
+              state_d = NC_HI_REQ;
+            end
+          end else begin
+            nc_hi_d = 1'b0;
+            state_d = IDLE;
+            cache_wren = ~paddr_is_nc & ~flush_d;
+            if (LB_EN && !(dreq_i.kill_s1 || flush_d) && !paddr_is_nc && miss_hi_allow_q &&
+                (cl_offset_q[3] == 1'b0)) begin
+              lb_vld_d  = 1'b1;
+              lb_va_d   = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
+              lb_data_d = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[127:64]);
+              lb_user_d = (G6LCCfg.FETCH_USER_EN != 32'd0)
+                          ? mem_rtrn_i.user[64+:G6LCCfg.FETCH_USER_WIDTH] : '0;
+            end
+          end
           // bail out if this request is being killed
         end else if (dreq_i.kill_s1 || flush_d) begin
+          nc_hi_d = 1'b0;
           state_d = KILL_MISS;
+        end
+      end
+      NC_HI_REQ: begin
+        if (dreq_i.kill_s1 || flush_d) begin
+          nc_hi_d = 1'b0;
+          state_d = IDLE;
+        end else if (!inv_q && mem_data_ack_i) begin
+          state_d = MISS;
         end
       end
       //////////////////////////////////
@@ -631,6 +709,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       // go back to idle
       KILL_MISS: begin
         if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK) begin
+          nc_hi_d = 1'b0;
           state_d = IDLE;
           // T17: same as MISS — the killed stream's line is still worth
           // installing unless an I$ flush is pending (flush_d is sticky until
@@ -644,6 +723,11 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
         state_d = FLUSH;
       end
     endcase  // state_q
+
+    if (flush_d || flush_en || inv_en || inv_q || !cache_en_q || !en_i ||
+        dreq_i.kill_s1 || (cache_wren && !(state_q == MISS && miss_hi_allow_q && cl_offset_q[3] == 1'b0 && !dreq_i.kill_s1 && !flush_d))) begin
+      lb_vld_d = 1'b0;
+    end
   end
 
   // Pending flush, the frontend fetch request and the cache response
@@ -652,17 +736,19 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // process stops the response path from depending on the branch predictor
   // it feeds. Values are identical to the in-FSM assignments they replace:
   // flush_d is only cleared by a completed FLUSH, fetch_req is asserted in
-  // READ/READ_V, and valid follows the READ_V hit and MISS refill rules.
+  // READ/READ_V/READ_LB, and valid follows the READ_V/READ_LB hit and MISS refill rules.
   assign flush_d = (flush_q | flush_i) & ~((state_q == FLUSH) & flush_done);
 
-  // READ / READ_V hold the frontend fetch request (hyp8 adds READ_V, the
-  // registered hit-response state, on top of main's READ). No state holds it
-  // behind a kill (rfix131a-04): every kill leaves READ / READ_V for IDLE.
-  assign areq_o.fetch_req = (state_q == READ) || (state_q == READ_V);
+  // READ / READ_V / READ_LB hold the frontend fetch request (hyp8 adds READ_V
+  // and READ_LB, the registered hit-response states, on top of main's READ).
+  // No state holds it behind a kill (rfix131a-04): every kill leaves for IDLE.
+  assign areq_o.fetch_req = (state_q == READ) || (state_q == READ_V) ||
+                            (state_q == READ_LB) || (state_q == NC_HI_REQ) ||
+                            (NC_128 && (state_q == MISS) && paddr_is_nc);
 
   always_comb begin : p_response_valid
     dreq_o.valid = 1'b0;
-    if (state_q == READ_V) begin
+    if ((state_q == READ_V) || (state_q == READ_LB)) begin
       // don't output on flush/misp/replay
       dreq_o.valid = ~dreq_i.kill_s1;
     end else if (state_q == MISS) begin
@@ -671,6 +757,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       // bp_pend_q / same_win already drops fall-through returns after a
       // taken branch. Cancel only on architectural kills (flush/misp/replay).
       if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK &&
+          !(NC_128 && paddr_is_nc && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) &&
           !(dreq_i.kill_s1 || flush_d))
         dreq_o.valid = 1'b1;
     end
@@ -861,7 +948,19 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       dreq_data_sel = cl_sel[hit_idx];
       dreq_user_sel = (G6LCCfg.FETCH_USER_EN != 32'd0) ? cl_user[hit_idx] : '0;
     end else begin
-      dreq_data_sel = mem_rtrn_i.data[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
+      if (NC_128 && paddr_is_nc) begin
+        if (nc_hi_q) begin
+          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], nc_lo_q});
+        end else if (vaddr_q[3]) begin
+          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], 64'h0});
+        end else begin
+          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({64'h0, mem_rtrn_i.data[63:0]});
+        end
+      end else if ((G6LCCfg.FETCH_WIDTH == 128) && !miss_hi_allow_q && !vaddr_q[3]) begin
+        dreq_data_sel = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[63:0]);
+      end else begin
+        dreq_data_sel = mem_rtrn_i.data[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
+      end
       dreq_user_sel = (G6LCCfg.FETCH_USER_EN != 32'd0) ? mem_rtrn_i.user[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH] : '0;
     end
     // I1 / SPEC §7: B never smuggles a sibling I$ half on user[]. A keeps G1iw/jl.
@@ -874,7 +973,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
     // hyp8: the registered response record owns the data/user pins in
     // READ_V; every other state takes the live selection (incl. the
     // mem_rtrn bypass on the ifill return).
-    if (state_q == READ_V) begin
+    if ((state_q == READ_V) || (state_q == READ_LB)) begin
       dreq_o.data = rsp_data_q;
       dreq_o.user = rsp_user_q;
     end else begin
@@ -955,6 +1054,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       rsp_data_q       <= '0;
       rsp_user_q       <= '0;
       rsp_ex_q         <= '0;
+      lb_vld_q         <= 1'b0;
+      lb_va_q          <= '0;
+      lb_data_q        <= '0;
+      lb_user_q        <= '0;
+      miss_hi_allow_q  <= 1'b0;
+      nc_hi_q          <= 1'b0;
+      nc_lo_q          <= '0;
     end else begin
       cl_tag_q        <= cl_tag_d;
       flush_cnt_q     <= flush_cnt_d;
@@ -970,6 +1076,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       rsp_data_q      <= rsp_data_d;
       rsp_user_q      <= rsp_user_d;
       rsp_ex_q        <= rsp_ex_d;
+      lb_vld_q        <= lb_vld_d;
+      lb_va_q         <= lb_va_d;
+      lb_data_q       <= lb_data_d;
+      lb_user_q       <= lb_user_d;
+      miss_hi_allow_q <= miss_hi_allow_d;
+      nc_hi_q         <= nc_hi_d;
+      nc_lo_q         <= nc_lo_d;
     end
   end
 
@@ -1007,7 +1120,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
 
   invalid_state :
   assert property (
-    @(posedge clk_i) disable iff (!rst_ni) (state_q inside {FLUSH, IDLE, READ, READ_V, MISS, KILL_MISS}))
+    @(posedge clk_i) disable iff (!rst_ni) (state_q inside {FLUSH, IDLE, READ, READ_V, READ_LB, MISS, KILL_MISS}))
   else $fatal(1, "[l1 icache] fsm reached an invalid state");
 
   hot1 :

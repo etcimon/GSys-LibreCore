@@ -153,9 +153,9 @@ package g6lc_config_pkg;
       TechnoCut: bit'(0),
       SuperscalarEn: bit'(1),
       NrIssuePorts: unsigned'(8),  // hyp8-mc: 8-wide issue (max legal)
-      FetchWidth: unsigned'(64),   // hyp8-mc: fetch-bound 8-issue on the hardened 64-bit path (r72 A)
+      FetchWidth: unsigned'(128),  // hyp8-mc: full 128-bit I$ line supply (INSTR_PER_FETCH=8)
       ALUBypass: bit'(0),
-      NrCommitPorts: unsigned'(2),
+      NrCommitPorts: unsigned'(4),
       AxiAddrWidth: unsigned'(G6LCConfigAxiAddrWidth),
       AxiDataWidth: unsigned'(G6LCConfigAxiDataWidth),
       AxiIdWidth: unsigned'(G6LCConfigAxiIdWidth),
@@ -231,13 +231,13 @@ package g6lc_config_pkg;
       BPType: config_pkg::TAGE_LITE,
       BHTEntries: unsigned'(G6LCConfigBHTEntries),
       BHTHist: unsigned'(3),
-      BPGhistLen: unsigned'(24),
-      BPTageTables: unsigned'(3),
-      BPTageTableEntries: unsigned'(64),
-      BPTageTagBits: unsigned'(8),
+      BPGhistLen: unsigned'(32),
+      BPTageTables: unsigned'(4),
+      BPTageTableEntries: unsigned'(128),
+      BPTageTagBits: unsigned'(9),
       BPLoopEn: bit'(1),
       BPIndirectEn: bit'(1),
-      BPIndirectEntries: unsigned'(32),
+      BPIndirectEntries: unsigned'(64),
       BPStatCorEn: bit'(1),
       BPCkptDepth: unsigned'(128),  // hyp8-mc: >= derived RobEntries (NrIssuePorts*16 = 128)
       BPBaseHash: bit'(0),
@@ -356,7 +356,7 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       // AXI arbiter so demand I$ misses hit L2 (~15cyc) instead of DRAM (~120cyc).
       // Prefetches are droppable speculative fills: never fault, never write
       // architectural state, PMA-gated to execute+cacheable+idempotent regions.
-      IFetchPfEn: bit'(1),
+      IFetchPfEn: bit'(0),             // Verdict 1: +29% regression @lat80 (thrash vs L2/L3 PF); keep OFF
       IFetchPfStreams: unsigned'(4),   // >= NrHarts(2): covers SMT fetch interleave
       IFetchPfDistance: unsigned'(16), // ~1 KiB run-ahead (16 x 64B L2 lines)
       IFetchPfMaxOut: unsigned'(8),    // bound outstanding I-prefetch reads vs L2 MSHR
@@ -383,7 +383,7 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       L3ByteSize: unsigned'(1048576),
       L3SetAssoc: unsigned'(16),
       L3LineWidth: unsigned'(512),
-      L3MshrDepth: unsigned'(4),
+      L3MshrDepth: unsigned'(8),
       L3DataBanks: unsigned'(4),
       ServerPrefetchEn: bit'(0),
       ServerPfStreams: unsigned'(0),
@@ -400,10 +400,13 @@ L2En: bit'(1),  // hyp8-mc: always on (4-core shared L2/L3)
       // Lever#1a early store-drain: posted-write B returns on W-forward, not
       // DRAM-B. Off by default — enable via a dedicated early-B build variant
       // after directed + regression verification (store-path IPC probe).
-      L2EarlyBEn: bit'(0),
+      L2EarlyBEn: bit'(1),
+      IcacheLineBufEn: bit'(0),
+      MultiAluWbEn: bit'(1),
+      WriteCombineEn: bit'(1),
 
-      L2WriteTrackDepth: unsigned'(4),
-      L2ReadTrackDepth: unsigned'(4),
+      L2WriteTrackDepth: unsigned'(32),
+      L2ReadTrackDepth: unsigned'(8),
       L2PrefetchEn: bit'(1),
       // Hitmax directed SQL (mc_l2_write_read/mc_l3_stride_scan) confirms
       // the combined operating point: L2 prefetch with warm-evict allocation,

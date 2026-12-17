@@ -587,12 +587,13 @@ module g6lc_iq_arb
   // offset. A second such winner shares that one FPU_WB bit and blocks.
   logic [NPORTS-1:0] alu2_p, eff_in, eff_flu, eff_fpu;
   for (genvar p = 0; p < NPORTS; p++) begin : gen_alu2cls
-    assign alu2_p[p] = (p != 0) && win_s[p].flu_in &&
+    assign alu2_p[p] = (G6LCCfg.MultiAluWbEn || (p != 0)) && win_s[p].flu_in &&
                        (win_s[p].wb_port == WB_FLU) &&
                        (win_s[p].wb_off == 5'd6);
     assign eff_in[p]  = win_s[p].flu_in && !alu2_p[p];
     assign eff_flu[p] = (win_s[p].wb_port == WB_FLU) && !alu2_p[p];
-    assign eff_fpu[p] = (win_s[p].wb_port == WB_FPU) || alu2_p[p];
+    assign eff_fpu[p] = (win_s[p].wb_port == WB_FPU) ||
+                        (!G6LCCfg.MultiAluWbEn && alu2_p[p]);
   end
 
   // hyp8: port p's block conditions are evaluated directly against the
@@ -607,9 +608,10 @@ module g6lc_iq_arb
     assign dec_off[p] = RES_WIN'(1) << win_s[p].wb_off;
   end
   for (genvar p = 0; p < NPORTS; p++) begin : gen_gate
-    logic blk_in, blk_flu, blk_fpu, blk_div, blk_dliv;
+    logic blk_in, blk_flu, blk_fpu, blk_xalu, blk_div, blk_dliv;
     logic flu_self_busy, fpu_self_busy;
-    logic [NPORTS-1:0] ein, eflu, efpu, ediv;
+    logic [NPORTS-1:0] ein, eflu, efpu, exalu, ediv;
+    logic [NPORTS-1:0] exalu_rem1, exalu_rem2;
     // A118: evaluate flop-only window matches in parallel with earlier-port take_grant.
     assign flu_self_busy = |(flu_wb_q & dec_off[p]);
     assign fpu_self_busy = |(fpu_wb_q & dec_off[p]);
@@ -621,23 +623,30 @@ module g6lc_iq_arb
         assign q_fpu_hit   = eff_fpu[q] && same_off_qp;
         // r47: only a granted take reserves -- a killed winner must not
         // consume an earlier-port slot on the way out.
-        assign ein[q]  = take_grant[q] && eff_in[q];
-        assign eflu[q] = take_grant[q] && q_flu_hit;
-        assign efpu[q] = take_grant[q] && q_fpu_hit;
-        assign ediv[q] = take_grant[q] && eff_flu[q];
+        assign ein[q]   = take_grant[q] && eff_in[q];
+        assign eflu[q]  = take_grant[q] && q_flu_hit;
+        assign efpu[q]  = take_grant[q] && q_fpu_hit;
+        assign exalu[q] = take_grant[q] && alu2_p[q];
+        assign ediv[q]  = take_grant[q] && eff_flu[q];
       end else begin : gen_nq
-        assign ein[q]  = 1'b0;
-        assign eflu[q] = 1'b0;
-        assign efpu[q] = 1'b0;
-        assign ediv[q] = 1'b0;
+        assign ein[q]   = 1'b0;
+        assign eflu[q]  = 1'b0;
+        assign efpu[q]  = 1'b0;
+        assign exalu[q] = 1'b0;
+        assign ediv[q]  = 1'b0;
       end
     end
+    // MultiAluWbEn provides 3 dedicated low-ALU pipes/WB ports (ALU2..ALU4):
+    // block only when >=3 earlier ports already claimed an xalu slot.
+    assign exalu_rem1 = exalu & (exalu - 1'b1);
+    assign exalu_rem2 = exalu_rem1 & (exalu_rem1 - 1'b1);
+    assign blk_xalu = G6LCCfg.MultiAluWbEn && alu2_p[p] && (|exalu_rem2);
     assign blk_in   = eff_in[p] && (flu_in_q[KIN] || (|ein));
     assign blk_flu  = eff_flu[p] && (flu_self_busy || (|eflu));
     assign blk_fpu  = eff_fpu[p] && (fpu_self_busy || (|efpu));
     assign blk_div  = win_s[p].div && ((|flu_wb_q) || (|ediv) || div_live_q);
     assign blk_dliv = div_live_q && (eff_in[p] || eff_flu[p]);
-    assign res_block[p] = blk_in | blk_flu | blk_fpu | blk_div | blk_dliv;
+    assign res_block[p] = blk_in | blk_flu | blk_fpu | blk_xalu | blk_div | blk_dliv;
     assign gate_ok[p]   = !(win_s[p].gate[0] && !lsu_ready_i) &&
                           !(win_s[p].gate[1] && !fpu_ready_i) &&
                           !(win_s[p].gate[2] && !csr_ready_i) &&

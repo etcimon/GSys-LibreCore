@@ -17,6 +17,12 @@ branch-path isolation benches.
 - `run_alu_branch_probe_remote.py` — leaf-level probe execution pattern.
 - `tb_g6lc_fetch_queue_soak.sv` — fetch-queue soak testbench (promoted
   from scratch).
+- `probe_amocas_flow.py` — runs an `AMOCAS.W/D/Q` ELF under `+smt_flow_trace`
+  and filters CAS/AMO/dual-write flow events for root-cause inspection.
+- `reconstruct_socw_writes.py` — reconstructs AXI write beats and memory byte
+  state from `[socw]` SoC write-trace logs (multi-beat `BURST_INCR` aware).
+- `ab_st_stream_compare.py` — parallel 150k-cycle `st_stream` A/B runner across
+  two Verilator model builds (`[stall-census]`, `[mc_hub]`, `[mc_cache]`).
 
 Coherence note: `run_l1line_coh.sh` and the `coh` scripts encode the
 cache-coherence validation flow used with the tohost signaller.

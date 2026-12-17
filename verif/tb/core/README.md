@@ -28,3 +28,17 @@ interaction, back-to-back commits, pending-store forwarding, and the RVFI
 completion-visibility seam. Its targeted mutants include the historical
 beat-1 overwrite, hidden flush arrival, and insertion-only RVFI capture
 hazards.
+
+`tb_g6lc_cfg_check.sv` (driven by `verif/regress/remote/hyp8/run_hyp8_cfg_check.sh`)
+elaborates `build_config_pkg::build_config` and runs `config_pkg::check_cfg`
+across the `scalar`, `smt2`, and `mc` `hyp8` configuration packages.
+
+`tb_g6lc_loop_buffer_rearm_hyp8.sv` (driven by
+`verif/regress/remote/hyp8/run_loop_buffer_leaf.sh`) verifies post-`ov2` epoch
+re-arm, `II = 1.0` wrap-around streaming replay across 64-bit and 128-bit fetch
+parcels, and clean disarm on loop exit.
+
+`tb_g6lc_icache_atrans_hyp8.sv` (driven by
+`verif/regress/remote/hyp8/run_icache_atrans_leaf.sh`) verifies `READ_V` early
+translation launch across 4 KiB page crossings, sub-line PMP execute fences,
+`+oracle_negative`, and `-DG6LC_MUT_ICACHE_LATE_ATRANS`.

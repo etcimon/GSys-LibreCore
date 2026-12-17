@@ -88,6 +88,7 @@ module g6lc_fe_override
     input  ras_t                                          ras_predict_i,
     // ---- stage-S same-cycle handshake (instruction queue consumption)
     input  logic [G6LCCfg.INSTR_PER_FETCH-1:0]              consumed_i,
+    input  logic [G6LCCfg.VLEN-1:0]                         resume_pc_i,
 
     // ---- stage-L registered outputs are internal; stage-S outputs to the queue
     output logic                    s_valid_o,     // a live window is at stage S
@@ -129,7 +130,8 @@ module g6lc_fe_override
     // g6lc_fe_btb_check's i_chk_btb is live). Only such verdicts may leave
     // a taken guess in the untagged line table: a guess the check cannot
     // back re-fires override #1 on every revisit.
-    output logic                    train_tagdom_o
+    output logic                    train_tagdom_o,
+    output logic                    train_uncond_o
 );
 
   localparam int unsigned NrInstr = G6LCCfg.INSTR_PER_FETCH;
@@ -211,8 +213,12 @@ module g6lc_fe_override
   // Stage S — prefix filter, classify, cf_select, verdict
   // svt-stage: begin S
   // ------------------------------------------------------------------
+  // Suppress Stage S in the cycle immediately after Stage S registered an ov2
+  // redirect: 1-cycle fetch sources (READ_LB / preloaded loop buffer) can
+  // place a sequential fall-through window into Stage L before g6lc_fe_redirect
+  // applies ov2 and increments epoch_i on the following edge.
   logic s_live;
-  assign s_live = l_valid_q && (l_epoch_q == epoch_i);
+  assign s_live = l_valid_q && (l_epoch_q == epoch_i) && !ov2_valid_o;
 
   // Per-slot shifted prediction (serving_unaligned slot0 uses the saved
   // uppermost prediction of the previous window)
@@ -382,9 +388,11 @@ module g6lc_fe_override
     assign call_win[i] = slot_call_v[i] && (i == 0 || !call_prefix[i-1]);
   end
 
+  logic pred_uncond;
   always_comb begin : cf_reduce
     predict_address = '0;
     pred_tagdom     = 1'b0;
+    pred_uncond     = 1'b0;
     sel_cf_pc       = '0;
     ras_update_d    = '0;
     ras_push_d      = 1'b0;
@@ -392,8 +400,10 @@ module g6lc_fe_override
       // pred_win / cf_win / call_win are one-hot, so this is an OR tree.
       predict_address |= pred_win[i] ? slot_pred[i] : '0;
       pred_tagdom     |= pred_win[i]
-                         && ((cf_type[i] == JumpR && CHK_TAGGED_BTB)
+                         && (HypCfg.FeNextlineTagged
+                             || (cf_type[i] == JumpR && CHK_TAGGED_BTB)
                              || (cf_type[i] == Return));
+      pred_uncond     |= pred_win[i] && (cf_type[i] != Branch) && (cf_type[i] != NoCF);
       sel_cf_pc       |= cf_win[i]   ? l_addr_q[i]  : '0;
       ras_push_d      |= call_win[i] && consumed_i[i];
       ras_update_d    |= call_win[i] ? slot_ras_upd[i] : '0;
@@ -479,8 +489,15 @@ module g6lc_fe_override
   // request-time accept (want_*_line regs / FTQ entry). Agreement = the
   // fetch stream is already headed to the predicted target.
   logic guess_ok;
+  logic fallthrough_override;
   assign guess_ok = bp_valid &&
       ((l_line_taken_q && (l_line_target_q == predict_address)));
+  // When the tagged next-line table steered fetch to a taken target, a live
+  // Stage-S verdict with no taken CF (e.g. loop exit or prefix-filtered CF)
+  // whose window was consumed into instr_queue redirects to the queue frontier
+  // (resume_pc_i) and clears the line-table entry.
+  assign fallthrough_override = HypCfg.FeNextlineTagged && s_live &&
+      !bp_fire_live && l_line_taken_q && (|consumed_i);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -491,6 +508,7 @@ module g6lc_fe_override
       train_taken_o  <= 1'b0;
       train_target_o <= '0;
       train_tagdom_o <= 1'b0;
+      train_uncond_o <= 1'b0;
     end else if (flush_i) begin
       ov2_valid_o   <= 1'b0;
       train_valid_o <= 1'b0;
@@ -498,15 +516,19 @@ module g6lc_fe_override
       // Override #2: a live window whose verdict disagrees with what the
       // stream fetched next. FeOverridePred=0 still fires — the verdict IS
       // the reference bp_fire, one registered record later.
-      ov2_valid_o <= bp_fire_live && !guess_ok;
-      ov2_pc_o    <= predict_address;
+      ov2_valid_o <= (bp_fire_live && !guess_ok) || fallthrough_override;
+      ov2_pc_o    <= bp_fire_live ? predict_address : resume_pc_i;
       // Line training: every live verdict teaches the table the outcome for
-      // this window's block (taken -> target; no CF -> clear).
-      train_valid_o  <= s_live;
+      // this window's block (taken -> target; no CF -> clear). Do not clear
+      // a hot entry when instr_queue backpressure refused the CF (!consumed).
+      train_valid_o  <= s_live && (HypCfg.FeNextlineTagged
+                        ? (bp_fire_live || fallthrough_override)
+                        : ((|consumed_i) || !bp_valid));
       train_pc_o     <= l_vaddr_q;
       train_taken_o  <= bp_fire_live;
       train_target_o <= predict_address;
       train_tagdom_o <= pred_tagdom;
+      train_uncond_o <= pred_uncond;
     end
   end
   // svt-stage: end S

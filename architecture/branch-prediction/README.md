@@ -29,3 +29,15 @@ Sizes power-of-two or 0; RAS only on consumed instructions.
 ## Status vs scaffold
 **No longer scaffold-only for U1** — RTL is in `core/frontend/`. This directory remains the *map*
 for further predictor growth (e.g. full TAGE-SC, multi-level BTB).
+
+## Deferred `hyp` (`out_rtl/`) predictor & next-line backport queue
+Validated in `build-platform/workspace/hyp/hyp_redesign_core_8fo4` and queued for canonical
+`core/frontend/` + `core/fetch_B/` backport (full specification in
+[`../hyp-ipc-deferred-backport-notes.md`](../hyp-ipc-deferred-backport-notes.md)):
+- **`FeNextlineTagged` + 2-bit confidence hysteresis (`g6lc_fe_nextline.sv`, `g6lc_fe_override.sv`, `frontend.sv`):**
+  24-bit PC tag array + 2-bit saturating confidence (`lconf_q`) locking `2'b11` immediately on
+  unconditional `Jump`/`JumpR`/`Return` while requiring two confirmations on conditional `Branch`,
+  with Stage-S `!ov2_valid_o` 1-cycle shadow suppression and `next_pc - 2` straddled-RVI training.
+- **Scaled server TAGE / loop / statistical-corrector tables (`g6lc_bp_top.sv`, target `*_config_pkg.sv`):**
+  4-table geometric-history TAGE (`BPGhistLen = 32`, `BPTageTableEntries = 128`, `BPTageTagBits = 9`),
+  64-entry `BPIndirectEntries`, and capacity-scaled `g6lc_bp_loop` / `g6lc_bp_statcor` sizing.

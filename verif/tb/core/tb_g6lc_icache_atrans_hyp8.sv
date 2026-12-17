@@ -128,6 +128,15 @@ module tb_g6lc_icache_atrans_hyp8;
     return {32'hCAFE_0000 | {16'h0, pa64[15:0]}, pa64[31:0]};
   endfunction
 
+  function automatic logic [C.FETCH_WIDTH-1:0] mem_fetch_word(input logic [C.PLEN-1:0] pa);
+    if (C.FETCH_WIDTH == 128) begin
+      return C.FETCH_WIDTH'({mem_word({pa[C.PLEN-1:4], 4'b1000}),
+                             mem_word({pa[C.PLEN-1:4], 4'b0000})});
+    end else begin
+      return C.FETCH_WIDTH'(mem_word(pa));
+    end
+  endfunction
+
   always_comb begin
     pmp_icache_areq_i = '0;
     pmp_icache_areq_i.fetch_valid = icache_areq_o.fetch_req;
@@ -252,7 +261,7 @@ module tb_g6lc_icache_atrans_hyp8;
     end
     check(!dreq_o.ex.valid, "WARM_NO_EX");
     check(dreq_o.vaddr == va, "WARM_VADDR");
-    check(dreq_o.data == mem_word(map_va(va)), "WARM_DATA");
+    check(dreq_o.data == mem_fetch_word(map_va(va)), "WARM_DATA");
     tick(); // return to IDLE
   endtask
 
@@ -326,7 +335,7 @@ module tb_g6lc_icache_atrans_hyp8;
         if (dreq_o.valid) begin
           check(!dreq_o.ex.valid, "STREAM_NO_EX");
           check(dreq_o.vaddr == seq_va[rsp_idx], "STREAM_VADDR");
-          check(dreq_o.data == mem_word(map_va(seq_va[rsp_idx])), "STREAM_DATA_4K");
+          check(dreq_o.data == mem_fetch_word(map_va(seq_va[rsp_idx])), "STREAM_DATA_4K");
           if (rsp_idx == 1) t_start = cyc;
           if (rsp_idx == 9) t_end   = cyc;
           rsp_idx++;
@@ -346,7 +355,8 @@ module tb_g6lc_icache_atrans_hyp8;
     // Eight streaming windows include a page crossing that aliases the way
     // predictor. The all-way read must not be replayed on a mismatched hint.
     span = t_end - t_start;
-    max_allowed = oracle_neg ? 12 : 16;
+    max_allowed = oracle_neg ? (C.IcacheLineBufEn ? 10 : 12)
+                             : (C.IcacheLineBufEn ? 13 : 16);
     $display("STREAM_CADENCE 8_wins span=%0d cyc (%.2f cy/win)", span, real'(span) / 8.0);
     check(span <= max_allowed, "ICACHE_ATRANS_CADENCE");
 
@@ -366,7 +376,7 @@ module tb_g6lc_icache_atrans_hyp8;
       w = 0;
       while (!dreq_o.valid) begin tick(); w++; check(w < 50, "MISS_T2"); end
       check(dreq_o.vaddr == 64'h8000_0ff8, "MISS_HIT_VA");
-      check(dreq_o.data == mem_word(map_va(64'h8000_0ff8)), "MISS_HIT_DATA");
+      check(dreq_o.data == mem_fetch_word(map_va(64'h8000_0ff8)), "MISS_HIT_DATA");
       check(dreq_o.ready, "MISS_READV_ACCEPT");
       tick(); // 0x8000_1020 accepted in READ_V!
       dreq_i.req = 1'b0;
@@ -375,7 +385,7 @@ module tb_g6lc_icache_atrans_hyp8;
       check(refill_cnt == pre_refills + 1, "MISS_REFILL_FIRED");
       check(last_refill_paddr == C.PLEN'(64'h8000_5020), "MISS_REFILL_PADDR_EXACT");
       check(dreq_o.vaddr == 64'h8000_1020, "MISS_RET_VA");
-      check(dreq_o.data == mem_word(C.PLEN'(64'h8000_5020)), "MISS_RET_DATA");
+      check(dreq_o.data == mem_fetch_word(C.PLEN'(64'h8000_5020)), "MISS_RET_DATA");
       tick();
     end
 
@@ -406,7 +416,7 @@ module tb_g6lc_icache_atrans_hyp8;
       while (!dreq_o.valid) begin tick(); w++; check(w < 50, "PMP_T2"); end
       check(!dreq_o.ex.valid, "PMP_ALLOW_NO_EX");
       check(dreq_o.vaddr == 64'h8000_0018, "PMP_ALLOW_VA");
-      check(dreq_o.data == mem_word(map_va(64'h8000_0018)), "PMP_ALLOW_DATA");
+      check(dreq_o.data == mem_fetch_word(map_va(64'h8000_0018)), "PMP_ALLOW_DATA");
       check(dreq_o.ready, "PMP_READV_ACCEPT");
       tick(); // 0x8000_0020 accepted in READ_V
       dreq_i.req = 1'b0;

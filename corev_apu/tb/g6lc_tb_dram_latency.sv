@@ -27,7 +27,7 @@ module g6lc_tb_dram_latency #(
     parameter int unsigned AXI_DATA_WIDTH = 64,
     parameter int unsigned AXI_USER_WIDTH = 1,
     parameter int unsigned Latency        = 0,
-    parameter int unsigned Depth          = 32
+    parameter int unsigned Depth          = 64
 ) (
     input  logic   clk_i,
     input  logic   rst_ni,
@@ -101,13 +101,22 @@ module g6lc_tb_dram_latency #(
     logic [PTRW:0]        rd_count_q;
     logic                 rd_pending_q; // first beat of head burst passed
 
-    // Write-side deadline FIFO, one entry per completed W beat sequence.
-    logic [31:0]          wr_fifo [Depth];
+    // Write-side B-response FIFO: absorbs mst.b immediately so a single-FSM
+    // SRAM adapter (axi2mem) returns to IDLE without stalling AW/AR for
+    // Latency cycles, then releases slv.b at each write's deadline.
+    typedef struct packed {
+      logic [31:0]               deadline;
+      logic [AXI_ID_WIDTH-1:0]   id;
+      logic [1:0]                resp;
+      logic [AXI_USER_WIDTH-1:0] user;
+    } wr_entry_t;
+
+    wr_entry_t            wr_fifo [Depth];
     logic [PTRW-1:0]      wr_head_q, wr_tail_q;
     logic [PTRW:0]        wr_count_q;
 
-    logic                 ar_hs, w_last_hs, r_hs, r_last_hs, b_hs;
-    logic                 rd_gated, wr_gated;
+    logic                 ar_hs, mst_b_hs, r_hs, r_last_hs, b_hs;
+    logic                 rd_gated, wr_ready_out;
 
     // AW passes through untouched.
     assign mst.aw_id     = slv.aw_id;
@@ -125,7 +134,7 @@ module g6lc_tb_dram_latency #(
     assign mst.aw_valid  = slv.aw_valid;
     assign slv.aw_ready  = mst.aw_ready;
 
-    // W passes through; each completed burst earns a B deadline.
+    // W passes through.
     assign mst.w_data    = slv.w_data;
     assign mst.w_strb    = slv.w_strb;
     assign mst.w_last    = slv.w_last;
@@ -133,13 +142,13 @@ module g6lc_tb_dram_latency #(
     assign mst.w_valid   = slv.w_valid;
     assign slv.w_ready   = mst.w_ready;
 
-    // B is held until the head write deadline.
-    assign wr_gated      = (wr_count_q != 0) && (cycle_q < wr_fifo[wr_head_q]);
-    assign slv.b_id      = mst.b_id;
-    assign slv.b_resp    = mst.b_resp;
-    assign slv.b_user    = mst.b_user;
-    assign slv.b_valid   = mst.b_valid && !wr_gated;
-    assign mst.b_ready   = slv.b_ready && !wr_gated;
+    // B is absorbed into wr_fifo and held until the head write deadline.
+    assign wr_ready_out  = (wr_count_q != 0) && (cycle_q >= wr_fifo[wr_head_q].deadline);
+    assign slv.b_id      = (wr_count_q != 0) ? wr_fifo[wr_head_q].id   : '0;
+    assign slv.b_resp    = (wr_count_q != 0) ? wr_fifo[wr_head_q].resp : '0;
+    assign slv.b_user    = (wr_count_q != 0) ? wr_fifo[wr_head_q].user : '0;
+    assign slv.b_valid   = wr_ready_out;
+    assign mst.b_ready   = (wr_count_q < (PTRW+1)'(Depth));
 
     // AR passes through; each accepted AR earns a first-beat deadline.
     assign mst.ar_id     = slv.ar_id;
@@ -170,10 +179,10 @@ module g6lc_tb_dram_latency #(
     assign mst.r_ready   = slv.r_ready && !rd_gated;
 
     assign ar_hs      = mst.ar_valid && mst.ar_ready;
-    assign w_last_hs  = mst.w_valid && mst.w_ready && mst.w_last;
+    assign mst_b_hs   = mst.b_valid && mst.b_ready;
     assign r_hs       = mst.r_valid && mst.r_ready;
     assign r_last_hs  = r_hs && mst.r_last;
-    assign b_hs       = mst.b_valid && mst.b_ready;
+    assign b_hs       = slv.b_valid && slv.b_ready;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_dram_latency
       if (!rst_ni) begin
@@ -210,12 +219,15 @@ module g6lc_tb_dram_latency #(
           rd_head_q <= (rd_head_q == PTRW'(Depth-1)) ? '0 : rd_head_q + 1'b1;
         end
 
-        if (w_last_hs) begin
-          if (wr_count_q == PTRW+1'(Depth)) $fatal(1, "DRAM_LAT_DEPTH");
-          wr_fifo[wr_tail_q] <= cycle_q + 32'(Latency);
+        if (mst_b_hs) begin
+          if (wr_count_q == (PTRW+1)'(Depth) && !b_hs) $fatal(1, "DRAM_LAT_DEPTH");
+          wr_fifo[wr_tail_q].deadline <= cycle_q + 32'(Latency > 1 ? Latency - 1 : 0);
+          wr_fifo[wr_tail_q].id       <= mst.b_id;
+          wr_fifo[wr_tail_q].resp     <= mst.b_resp;
+          wr_fifo[wr_tail_q].user     <= mst.b_user;
           wr_tail_q <= (wr_tail_q == PTRW'(Depth-1)) ? '0 : wr_tail_q + 1'b1;
         end
-        case ({w_last_hs, b_hs})
+        case ({mst_b_hs, b_hs})
           2'b10:   wr_count_q <= wr_count_q + 1'b1;
           2'b01:   wr_count_q <= wr_count_q - 1'b1;
           default: ;

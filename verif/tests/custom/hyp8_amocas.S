@@ -17,6 +17,12 @@
 .section .text.init
 .globl _start
 _start:
+  csrr  t0, mhartid
+  bnez  t0, park
+  .option push
+  .option norelax
+  la    sp, cas_stack_top
+  .option pop
   la    t0, trap
   csrw  mtvec, t0
   fence
@@ -77,8 +83,7 @@ _start:
   li    t1, 0xFFFFFFFF80000001
   bne   a0, t1, fail_w_sext
   lw    t2, 36(sp)
-  li    t3, 0x80000001
-  bne   t2, t3, fail_w_mem2         # mem unchanged
+  bne   t2, t1, fail_w_mem2         # mem unchanged (lw sign-extends bit 31 to XLEN)
 
 # ================================================================ AMOCAS.Q
   andi sp, sp, -16
@@ -158,6 +163,17 @@ trap:
   sw    t0, 0(t1)
 trap_spin:
   j     trap_spin
+
+park:
+  wfi
+  j     park
+
+.section .bss
+.align 6
+cas_stack_base:
+  .space 256
+cas_stack_top:
+  .space 128
 
 .section .tohost,"aw",@progbits
 .align 6

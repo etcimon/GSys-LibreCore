@@ -1,5 +1,35 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] **Canonical `core/` & `corev_apu/` deferred backport of `hyp` Waves 1–4 IPC/contention upgrades
+  (2026-12-17, `hyp/` implemented & verified, canonical backport deferred).** Full module-by-module
+  backport map, stage-difference notes, and remaining multi-module canonical redesigns (split Load/Store
+  AGU + dual-store commit, `4×4` cross-ALU `A2`/`A3` forwarding + `T+0` wakeup, pipelined multi-bank
+  `g6lc_l2_top`, `tc_sram` TAGE) are recorded in `architecture/hyp-ipc-deferred-backport-notes.md`
+  and `architecture/AGENTS-ipc-speed-reasoning-principles.md`.
+
+- [ ] **Vulkan 1.4 `maxImageArrayLayers` — the isolated required-limit gap
+  (2026-12-16, scoping DONE, impl = dedicated P3 pass).** `apiVersion="1.4.0"`
+  and `audit_profile` (`gen_vn_tables.py` L2724-29) enforce the **1.4 floor
+  `maxImageArrayLayers>=2048`**; the profile advertises 2048, but RTL
+  `imgck_dimok_w` caps `arrayLayers`/`depth` at **256** (`imm[7]`/`imm[5]`,
+  `g6lc_apu_vnfront.sv` ~L1655-1665) and the model agrees (`layers<=256` in
+  `vn_image_operands.py`/`vn_image_replay.py`). Every other 1.4 minimum is both
+  advertised AND implemented — this is the only advertised-but-unimplemented
+  capacity limit. **It is a real conformance gap, not over-advertising.**
+  **Full constraint map** (in `performance-area-scalability.md` §10.1 row):
+  ObjTab `entry.state` is 32 b with `state[31:21]` = 11 spare bits for images,
+  so `layers[11:0]` splits as `aux[53:45]`=low9 + `state[23:21]`=high3 **with no
+  packed-aux reshuffle** — every reader sees both `entry.aux`+`entry.state`.
+  Touch points enumerated there: vnfront `StImgAuxH`/`StImgState`/`img_ly_w`/
+  `ivw_ilays_w`/L8251-bound/`imgck_dimok_w`/`f_mul10_32`→12b; cmdexec
+  `apu_xfer_img_t.layers`→`[11:0]` + 3 readers; view-aux `baseLayer`/
+  `layerCount` 10→12 b (5 spare bits `[63:59]`); model `aux>>45&511`→state+aux
+  concat + `256`→`2048`; all image vectors regen. **Blocker to a safe land:**
+  no >256-layer test vector exists — needs model widened first, then a
+  multi-hundred-layer create/clear/copy vector to prove layer addressing.
+  Multi-file, correctness-critical (wrong layer count = silent memory
+  corruption) — do NOT half-land; treat as its own pass with dedicated vectors.
+
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
   device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with

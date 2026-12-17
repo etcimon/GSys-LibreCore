@@ -152,7 +152,13 @@ The dated investigation record (exception redirect and offset assertion, pre-gra
 memory-ordering repairs, FP lifetime, two-issue recovery, rename recovery, broad RTL review,
 combinational-loop evidence) is preserved verbatim in [`log-2026-09.md`](log-2026-09.md).
 The active architecture contract is `core/ooo/AGENTS-ooo-contract.md`; the step plan is
-`core/ooo/AGENTS-ooo-plan.md`.
+`core/ooo/AGENTS-ooo-plan.md`. Validated `hyp` (`out_rtl/`) OoO throughput, contention, and
+Zacas `AMOCAS.W/D/Q` fixes queued for canonical `core/` backport — including `II = 1` dispatch
+group cut-through (`cfifo = 0`), deterministic `T+1` / `T+2` / `T_ld` early wakeup (`5.0` cy/link),
+`MultiAluWbEn` (`NrWbPorts = 7`), symmetric 4-port non-store retirement (`NrCommitPorts = 4`),
+renamed `ss_raw` / `lsu_hold` contention gating, `arch_odd_prd_q` `PRF_MIRROR` pair retirement,
+and deferred split-AGU / cross-ALU forwarding redesigns — are recorded in
+[`../hyp-ipc-deferred-backport-notes.md`](../hyp-ipc-deferred-backport-notes.md).
 
 ## Pipeline (OoOEn=1)
 

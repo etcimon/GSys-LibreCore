@@ -162,13 +162,16 @@ module wt_dcache_missunit
     AMO_CAS_LD,
     AMO_CAS_LD_WAIT,
     AMO_CAS_ST,
-    AMO_CAS_ST_WAIT
+    AMO_CAS_ST_WAIT,
+    AMO_CAS_DONE
   } state_e;
   state_e state_d, state_q;
 
-  // Zacas local RMW (dword CAS)
-  logic        cas_local_en;  // size==dword && AMO_CAS1
+  // Zacas local RMW (dword & quadword CAS)
+  logic        cas_local_en;  // (size==dword || is_quad) && AMO_CAS1
+  logic        cas_hi_d, cas_hi_q;
   logic [63:0] cas_old_d, cas_old_q;
+  logic [63:0] cas_old_hi_d, cas_old_hi_q;
   logic [63:0] cas_new_d, cas_new_q;
   logic        cas_ld_ack, cas_st_ack;
   logic        cas_amo_sel;  // drive AMO paddr/size/tid without ATOP
@@ -574,7 +577,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     // samples result with ack, so the live formation never has to reach the
     // output. The SC retry verdict reads the same registered value in
     // AMO_RESULT — no consumer reads the live formation.
-    assign amo_resp_o.result = (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT})
+    assign amo_resp_o.result = (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT, AMO_CAS_DONE})
                                    ? cas_old_q
                                    : amo_result_q;
     // end BIG ENDIAN CAPABLE logic for amo return value from memory
@@ -582,9 +585,10 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     assign amo_req_d = amo_req_i.req;
   end
 
-  // Local RMW for AMOCAS.D (size dword). Word CAS stays on AXI AtomicCompare.
+  // Local RMW for AMOCAS.D (size dword) and AMOCAS.Q (is_quad). Word CAS stays on AXI AtomicCompare.
   assign cas_local_en = G6LCCfg.RVA && G6LCCfg.RVZacas && G6LCCfg.IS_XLEN64
-      && (amo_req_i.amo_op == AMO_CAS1) && (amo_req_i.size == 2'b11);
+      && (amo_req_i.amo_op == AMO_CAS1)
+      && ((amo_req_i.size == 2'b11) || amo_req_i.is_quad);
 
   // Outgoing memory request packet (A149 M12). Assembled once as
   // mem_req_c / mem_req_valid_c and published through one assign each, so a
@@ -603,7 +607,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   assign mem_req_c.nc = (G6LCCfg.RVA && (amo_sel || cas_amo_sel)) ? 1'b1 : miss_nc_i[miss_port_idx];
   assign mem_req_c.way = (G6LCCfg.RVA && (amo_sel || cas_amo_sel)) ? '0 : repl_way;
   assign mem_req_c.data = (G6LCCfg.RVA && cas_amo_sel && (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT}))
-                               ? cas_new_q
+                               ? (cas_hi_q ? amo_req_i.operand_b_hi : cas_new_q)
                                : (G6LCCfg.RVA && amo_sel) ? amo_data : miss_wdata_i[miss_port_idx];
   assign mem_req_c.user = (G6LCCfg.RVA && amo_sel) ? amo_user : miss_wuser_i[miss_port_idx];
   // The size is a separate net so paddr alignment does not read back a field
@@ -623,9 +627,18 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
     logic amo_addr_sel_b;
     assign amo_addr_sel_b = G6LCCfg.RVA && (amo_sel || cas_amo_sel);
-    assign tmp_paddr[HI:LO] = amo_addr_sel_b
-        ? amo_req_i.operand_a[HI:LO]
-        : miss_paddr_i[miss_port_idx][HI:LO];
+    if (bi == 0) begin : gen_lo_byte
+      // AMOCAS.Q is 16B-aligned (operand_a[3:0]==0); high dword is at +8 (bit 3 = 1).
+      logic [HI:LO] amo_lo_b;
+      assign amo_lo_b = {amo_req_i.operand_a[HI:4],
+                         amo_req_i.operand_a[3] | (cas_amo_sel & cas_hi_q),
+                         amo_req_i.operand_a[2:0]};
+      assign tmp_paddr[HI:LO] = amo_addr_sel_b ? amo_lo_b : miss_paddr_i[miss_port_idx][HI:LO];
+    end else begin : gen_hi_byte
+      assign tmp_paddr[HI:LO] = amo_addr_sel_b
+          ? amo_req_i.operand_a[HI:LO]
+          : miss_paddr_i[miss_port_idx][HI:LO];
+    end
   end
   assign mem_req_c.paddr = paddrSizeAlign(tmp_paddr, mem_req_size);
   assign mem_req_c.data_prot = (G6LCCfg.StoramicCheckpointEn &&
@@ -790,9 +803,15 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // CAS match is two half compares. They read the same return dword
   // and do not depend on each other.
   logic cas_eq_lo, cas_eq_hi, cas_eq;
-  assign cas_eq_lo = amo_rtrn_mux[31:0] == amo_req_i.operand_c[31:0];
-  assign cas_eq_hi = amo_rtrn_mux[63:32] == amo_req_i.operand_c[63:32];
-  assign cas_eq    = cas_eq_lo && cas_eq_hi;
+  logic cas_hi_eq_lo, cas_hi_eq_hi, cas_q_eq;
+  assign cas_eq_lo    = amo_rtrn_mux[31:0]  == amo_req_i.operand_c[31:0];
+  assign cas_eq_hi    = amo_rtrn_mux[63:32] == amo_req_i.operand_c[63:32];
+  assign cas_eq       = cas_eq_lo && cas_eq_hi;
+  assign cas_hi_eq_lo = amo_rtrn_mux[31:0]  == amo_req_i.operand_c_hi[31:0];
+  assign cas_hi_eq_hi = amo_rtrn_mux[63:32] == amo_req_i.operand_c_hi[63:32];
+  assign cas_q_eq     = (cas_old_q[31:0]  == amo_req_i.operand_c[31:0]) &&
+                        (cas_old_q[63:32] == amo_req_i.operand_c[63:32]) &&
+                        cas_hi_eq_lo && cas_hi_eq_hi;
   // r127: the compare-and-swap data select per byte lane behind an explicit
   // fan-out copy of the compare result (same value as `cas_eq ? b : rtrn`).
   logic [63:0] cas_new_w;
@@ -835,7 +854,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     amo_sel          = 1'b0;
     cas_amo_sel      = 1'b0;
     cas_inv          = 1'b0;
+    cas_hi_d         = cas_hi_q;
     cas_old_d        = cas_old_q;
+    cas_old_hi_d     = cas_old_hi_q;
     cas_new_d        = cas_new_q;
     update_lfsr      = 1'b0;
     mshr_allocate    = 1'b0;
@@ -949,8 +970,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       AMO: begin
         if (G6LCCfg.RVA) begin
           if (cas_local_en) begin
-            // AMOCAS.D: local uncached load → compare → store
-            state_d = AMO_CAS_LD;
+            // AMOCAS.D / AMOCAS.Q: local uncached load(s) -> compare -> conditional store(s)
+            cas_hi_d = 1'b0;
+            state_d  = AMO_CAS_LD;
           end else begin
             mem_req_c.rtype = DCACHE_ATOMIC_REQ;
             amo_sel          = 1'b1;
@@ -1014,10 +1036,21 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
         if (G6LCCfg.RVA) begin
           cas_amo_sel = 1'b1;
           if (cas_ld_ack) begin
-            // Full 64-bit lane (dword CAS is naturally aligned)
-            cas_old_d = amo_rtrn_mux;
-            cas_new_d = cas_new_w;
-            state_d   = AMO_CAS_ST;
+            if (!cas_hi_q) begin
+              cas_old_d = amo_rtrn_mux;
+              if (G6LCCfg.RVZacas && amo_req_i.is_quad) begin
+                cas_hi_d = 1'b1;
+                state_d  = AMO_CAS_LD;
+              end else begin
+                cas_new_d = cas_new_w;
+                state_d   = cas_eq ? AMO_CAS_ST : AMO_CAS_DONE;
+              end
+            end else begin
+              cas_old_hi_d = amo_rtrn_mux;
+              cas_hi_d     = 1'b0;
+              cas_new_d    = amo_req_i.operand_b;
+              state_d      = cas_q_eq ? AMO_CAS_ST : AMO_CAS_DONE;
+            end
           end
         end
       end
@@ -1035,11 +1068,26 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
         if (G6LCCfg.RVA) begin
           cas_amo_sel = 1'b1;
           if (cas_st_ack) begin
-            // Drop L1 line for CAS paddr (uncached store does not update D$).
-            cas_inv        = 1'b1;
-            amo_resp_o.ack = 1'b1;
-            state_d        = IDLE;
+            if (G6LCCfg.RVZacas && amo_req_i.is_quad && !cas_hi_q) begin
+              cas_hi_d = 1'b1;
+              state_d  = AMO_CAS_ST;
+            end else begin
+              cas_hi_d = 1'b0;
+              state_d  = AMO_CAS_DONE;
+            end
           end
+        end
+      end
+      AMO_CAS_DONE: begin
+        if (G6LCCfg.RVA) begin
+          // Drop L1 line for CAS paddr (uncached store does not update D$) and
+          // present registered cas_old_q / cas_old_hi_q.
+          cas_amo_sel          = 1'b1;
+          cas_inv              = 1'b1;
+          amo_resp_o.ack       = 1'b1;
+          amo_resp_o.result_hi = cas_old_hi_q;
+          amo_resp_o.dual_we   = G6LCCfg.RVZacas && amo_req_i.is_quad;
+          state_d              = IDLE;
         end
       end
       //////////////////////////////////
@@ -1095,7 +1143,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       amo_req_q             <= '0;
       amo_paddr_q           <= '0;
       stores_inflight_q     <= '0;
+      cas_hi_q              <= 1'b0;
       cas_old_q             <= '0;
+      cas_old_hi_q          <= '0;
       cas_new_q             <= '0;
       lr_pending_q          <= 1'b0;
     end else begin
@@ -1115,7 +1165,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       if (state_q == IDLE && G6LCCfg.RVA && amo_req_i.req)
         amo_paddr_q       <= amo_req_i.operand_a[G6LCCfg.PLEN-1:0];
       stores_inflight_q     <= stores_inflight_d;
+      cas_hi_q              <= cas_hi_d;
       cas_old_q             <= cas_old_d;
+      cas_old_hi_q          <= cas_old_hi_d;
       cas_new_q             <= cas_new_d;
       // AMO depth-1 keeps LR/SC ordering exact: the flag is set when an LR
       // result is presented and consumed by the next SC result. It is read

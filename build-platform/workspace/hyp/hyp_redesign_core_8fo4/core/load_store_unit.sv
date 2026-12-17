@@ -93,6 +93,8 @@ module load_store_unit
     output logic load_valid_o,
     // Load exception - ISSUE_STAGE
     output exception_t load_exception_o,
+    output logic load_early_valid_o,
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_o,
 
     // Store transaction ID - ISSUE_STAGE
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] store_trans_id_o,
@@ -947,6 +949,10 @@ module load_store_unit
 
   // amount of pipeline registers inserted for load/store return path
   // can be tuned to trade-off IPC vs. cycle time
+
+  assign load_early_valid_o = (G6LCCfg.NrLoadPipeRegs >= 1) && ld_valid && !ld_ex.valid &&
+                              !flush_i && !cancelled_mask_i[ld_trans_id];
+  assign load_early_tid_o   = ld_trans_id;
 
   shift_reg #(
       .dtype(logic [$bits(ld_valid) + $bits(ld_trans_id) + $bits(ld_result) + $bits(ld_ex) - 1:0]),

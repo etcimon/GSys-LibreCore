@@ -246,7 +246,7 @@ module g6lc_hpdcache_subsystem
     userCfg.wbufDataEntries = G6LCCfg.WtDcacheWbufDepth;
     userCfg.wbufWords = 1;
     userCfg.wbufTimecntWidth = 3;
-    userCfg.rtabEntries = 4;
+    userCfg.rtabEntries = G6LCCfg.OoOEn ? 8 : 4;
     userCfg.flushEntries = G6LCCfg.WtDcacheWbufDepth;  /*FIXME add additional G6LC parameter*/
     userCfg.flushFifoDepth = G6LCCfg.WtDcacheWbufDepth;  /*FIXME add additional G6LC parameter*/
     userCfg.memAddrWidth = G6LCCfg.AxiAddrWidth;

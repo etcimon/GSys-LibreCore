@@ -713,6 +713,8 @@ module g6lc_core
   logic [G6LCCfg.TRANS_ID_BITS-1:0] store_trans_id_ex_id;
   logic store_valid_ex_id;
   exception_t store_exception_ex_id;
+  logic load_early_valid_ex_id;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_ex_id;
   // MULT
   logic [G6LCCfg.NrIssuePorts-1:0] mult_valid_id_ex;
   // FPU
@@ -725,8 +727,11 @@ module g6lc_core
   logic fpu_valid_ex_id;
   exception_t fpu_exception_ex_id;
   logic fpu_early_valid_ex_id;
-  // ALU2
+  // ALU2 + dedicated extra-ALU WB lanes (MultiAluWbEn)
   logic [G6LCCfg.NrIssuePorts-1:0] alu2_valid_id_ex;
+  logic [2:0]                                    xalu_valid_ex_id;
+  logic [2:0][G6LCCfg.XLEN-1:0]                  xalu_result_ex_id;
+  logic [2:0][G6LCCfg.TRANS_ID_BITS-1:0]         xalu_trans_id_ex_id;
   // Accelerator
   logic stall_acc_id;
   scoreboard_entry_t issue_instr_id_acc;
@@ -2040,8 +2045,10 @@ assign irq_active = irq_i[smt_active_hart];
           smt_boot_done_q <= 1'b1;
           if (commit_ack[0])
             smt_hart_left_rom_q[commit_instr_id_commit[0].hart_id] <= 1'b1;
-          if (G6LCCfg.NrCommitPorts > 1 && commit_ack[1])
-            smt_hart_left_rom_q[commit_instr_id_commit[1].hart_id] <= 1'b1;
+          for (int unsigned cp = 1; cp < G6LCCfg.NrCommitPorts; cp++) begin
+            if (commit_ack[cp])
+              smt_hart_left_rom_q[commit_instr_id_commit[cp].hart_id] <= 1'b1;
+          end
           if (smt_dram_grace_q < SMT_DRAM_GRACE)
             smt_dram_grace_q <= smt_dram_grace_q + 8'd1;
         end
@@ -3442,6 +3449,17 @@ assign irq_active = irq_i[smt_active_hart];
     $error("X-interface and accelerator port cannot be enabled at the same time.");
   end
 
+  if (G6LCCfg.MultiAluWbEn) begin : gen_xalu_wb
+    localparam int unsigned XALU_WB_BASE =
+        (G6LCCfg.CvxifEn || G6LCCfg.EnableAccelerator) ? 5 : 4;
+    for (genvar k = 0; k < 3; k++) begin : gen_xalu_k
+      assign trans_id_ex_id[XALU_WB_BASE + k] = xalu_trans_id_ex_id[k];
+      assign wbdata_ex_id[XALU_WB_BASE + k]   = xalu_result_ex_id[k];
+      assign ex_ex_ex_id[XALU_WB_BASE + k]    = '0;
+      assign wt_valid_ex_id[XALU_WB_BASE + k] = xalu_valid_ex_id[k];
+    end
+  end
+
   // ---------
   // Issue
   // ---------
@@ -3545,6 +3563,8 @@ assign irq_active = irq_i[smt_active_hart];
       .lsu_ready_i             (lsu_ready_ex_id),
       .lsu_count_i             (lsu_count_ex_id),
       .lsu_valid_o             (lsu_valid_id_ex),
+      .load_early_valid_i      (load_early_valid_ex_id),
+      .load_early_tid_i        (load_early_tid_ex_id),
       // Multiplier
       .mult_valid_o            (mult_valid_id_ex),
       // FPU
@@ -3725,6 +3745,8 @@ assign irq_active = irq_i[smt_active_hart];
       .load_trans_id_o (load_trans_id_ex_id),
       .load_valid_o    (load_valid_ex_id),
       .load_exception_o(load_exception_ex_id),
+      .load_early_valid_o(load_early_valid_ex_id),
+      .load_early_tid_o  (load_early_tid_ex_id),
 
       .store_result_o   (store_result_ex_id),
       .store_trans_id_o (store_trans_id_ex_id),
@@ -3754,8 +3776,11 @@ assign irq_active = irq_i[smt_active_hart];
       .fpu_valid_o             (fpu_valid_ex_id),
       .fpu_exception_o         (fpu_exception_ex_id),
       .fpu_early_valid_o       (fpu_early_valid_ex_id),
-      // ALU2
+      // ALU2 + dedicated extra-ALU WB lanes
       .alu2_valid_i            (alu2_valid_id_ex),
+      .xalu_valid_o            (xalu_valid_ex_id),
+      .xalu_result_o           (xalu_result_ex_id),
+      .xalu_trans_id_o         (xalu_trans_id_ex_id),
       .amo_valid_commit_i      (amo_valid_commit),
       .amo_req_o               (amo_req),
       .amo_resp_i              (amo_resp),

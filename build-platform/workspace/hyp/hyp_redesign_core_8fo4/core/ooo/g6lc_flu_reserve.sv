@@ -106,7 +106,7 @@ module g6lc_flu_reserve #(
           g6lc_core_pkg::MULHSU, g6lc_core_pkg::MULW,
           g6lc_core_pkg::CLMUL, g6lc_core_pkg::CLMULH,
           g6lc_core_pkg::CLMULR}) === 1'b1;
-      if (p == 0) begin : gen_primary
+      if (p == 0 && !G6LCCfg.MultiAluWbEn) begin : gen_primary
         assign alu_mask = alu_low ? LOW_MASK : FULL_MASK;
       end else begin : gen_secondary
         assign alu_mask = {RES_WIN{!alu_low}} & FULL_MASK;
@@ -245,7 +245,8 @@ module g6lc_flu_reserve #(
         int unsigned        ref_cyc [NIP];
         ref_used = reserved_q; ref_claim = div_live_q; ref_admit = '0;
         for (int unsigned p = 0; p < NIP; p++) begin
-          ref_cyc[p] = (p != 0 && fu_i[p] == g6lc_core_pkg::ALU &&
+          ref_cyc[p] = ((G6LCCfg.MultiAluWbEn || p != 0) &&
+              fu_i[p] == g6lc_core_pkg::ALU &&
               g6lc_ooo_pkg::ooo_lat_class(fu_i[p], op_i[p]) ==
               g6lc_hyp_pkg::LAT_ALU_LOW) ? 0 :
               g6lc_ooo_pkg::ooo_flu_cycles(G6LCCfg, HypCfg, fu_i[p], op_i[p]);

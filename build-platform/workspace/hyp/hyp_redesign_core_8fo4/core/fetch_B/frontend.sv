@@ -661,7 +661,7 @@ module frontend
           .peek_epoch_i   (ftq_peek_epoch),
           .peek_valid_i   (ftq_peek_valid),
           .peek_vaddr_i   (ftq_peek_vaddr),
-          .demand_active_i(demand_req),
+          .demand_active_i(demand_req | lbuf_active | lbuf_hold),
           .icache_ready_i (icache_dreq_i.ready),
           .pf_req_o       (pf_req),
           .pf_vaddr_o     (pf_vaddr),
@@ -682,7 +682,7 @@ module frontend
           .clk_i,
           .rst_ni,
           .flush_i       (flush_i | is_mispredict | flush_bp_i | smt_restore_flush
-                          | reseed_now),
+                          | (HypCfg.FeNextlineTagged ? 1'b0 : reseed_now)),
           .enable_i      (1'b1),
           .epoch_i       (fe_epoch),
           // arm on the verdict of the window that produced the taken CF
@@ -690,13 +690,20 @@ module frontend
           .cf_taken_i    (s_bp_valid),
           .cf_pc_i       (s_cf_pc),
           .cf_target_i   (s_predict),
-          // demand fills only (never speculative FDIP)
-          .fill_valid_i  (icache_dreq_i.valid & ~spec_req),
+          // demand fills only (never speculative FDIP: icache_take excludes
+          // want_pf_q and kill_drop; icache_data already applies shamt so
+          // mid-block loop targets replay aligned bytes identically)
+          .fill_valid_i  (HypCfg.FeNextlineTagged
+                          ? (icache_take & icache_dreq_i.valid)
+                          : (icache_dreq_i.valid & ~spec_req)),
           .fill_vaddr_i  (icache_dreq_i.vaddr),
-          .fill_data_i   (icache_dreq_i.data[G6LCCfg.FETCH_WIDTH-1:0]),
+          .fill_data_i   (HypCfg.FeNextlineTagged
+                          ? icache_data
+                          : icache_dreq_i.data[G6LCCfg.FETCH_WIDTH-1:0]),
           .lookup_vaddr_i(ftq_head_vaddr),
           .lookup_valid_i(ftq_head_valid),
-          .lookup_ready_i(instr_queue_ready & ~halt_frontend_i),
+          .lookup_ready_i(instr_queue_ready & ~halt_frontend_i
+                          & (~HypCfg.FeNextlineTagged | ~icache_dreq_i.valid)),
           .hit_o         (lbuf_hit),
           .data_o        (lbuf_data),
           .active_o      (lbuf_active),
@@ -826,9 +833,9 @@ module frontend
   // Line-table training, highest priority first: resolve (the architecturally
   // true outcome), then override #2 (response verdict), then override #1
   // (tagged BTB check). resolve trains on any active-hart CF outcome.
-  logic nl_train_valid, nl_train_taken, nl_train_tagdom;
+  logic nl_train_valid, nl_train_taken, nl_train_tagdom, nl_train_uncond;
   logic [G6LCCfg.VLEN-1:0] nl_train_pc, nl_train_target;
-  logic ov2_train_valid, ov2_train_taken, ov2_train_tagdom;
+  logic ov2_train_valid, ov2_train_taken, ov2_train_tagdom, ov2_train_uncond;
   logic [G6LCCfg.VLEN-1:0] ov2_train_pc, ov2_train_target;
 
   // Mirrors gen_no_chk_btb in g6lc_fe_btb_check: a cached taken guess is
@@ -845,16 +852,19 @@ module frontend
   always_comb begin
     if (resolve_train) begin
       nl_train_valid  = 1'b1;
-      nl_train_pc     = resolved_branch_i.pc;
+      // Use (next_pc - 2) under FeNextlineTagged so a 32-bit CF straddling an
+      // 8-byte block boundary (pc[2:1]==2'b11, next_pc=pc+4) trains/clears its
+      // completing block (0x...8 == l_vaddr_q) rather than the first half.
+      nl_train_pc     = HypCfg.FeNextlineTagged
+                        ? (resolved_branch_i.next_pc - G6LCCfg.VLEN'(2))
+                        : resolved_branch_i.pc;
       nl_train_taken  = resolved_branch_i.is_taken;
       nl_train_target = resolved_branch_i.target_address;
-      // Only tag-domain CF outcomes may leave a taken guess; a direct
-      // Jump/Branch resolve cached here would re-fire override #1 on every
-      // sequential revisit (no adjudicator exists for it) — train_tagdom=0
-      // clears/refuses instead.
-      nl_train_tagdom = (resolved_branch_i.cf_type == g6lc_core_pkg::Return)
+      nl_train_tagdom = HypCfg.FeNextlineTagged
+                        || (resolved_branch_i.cf_type == g6lc_core_pkg::Return)
                         || (resolved_branch_i.cf_type == g6lc_core_pkg::JumpR
                             && CHK_TAGGED_BTB);
+      nl_train_uncond = (resolved_branch_i.cf_type != g6lc_core_pkg::Branch);
     end else if (ov1_train_valid && !ov1_train_taken) begin
       // r36 (D2): override #1's unlearn is the refutation of the guess
       // that just caused a squelch — it must never be dropped to a
@@ -868,12 +878,14 @@ module frontend
       nl_train_taken  = ov1_train_taken;
       nl_train_target = ov1_train_target;
       nl_train_tagdom = 1'b1;
+      nl_train_uncond = 1'b1;
     end else if (ov2_train_valid) begin
       nl_train_valid  = 1'b1;
       nl_train_pc     = ov2_train_pc;
       nl_train_taken  = ov2_train_taken;
       nl_train_target = ov2_train_target;
       nl_train_tagdom = ov2_train_tagdom;
+      nl_train_uncond = ov2_train_uncond;
     end else begin
       nl_train_valid  = ov1_train_valid;
       nl_train_pc     = ov1_train_pc;
@@ -882,6 +894,7 @@ module frontend
       // override #1 only trains on a tagged BTB hit — tag-domain by
       // construction
       nl_train_tagdom = 1'b1;
+      nl_train_uncond = 1'b1;
     end
   end
 
@@ -918,6 +931,7 @@ module frontend
       .train_taken_i (nl_train_taken),
       .train_target_i(nl_train_target),
       .train_tagdom_i(nl_train_tagdom),
+      .train_uncond_i(nl_train_uncond),
       .npc_o          (npc_q),
       .npc_d_o        (npc_d),
       .fetch_address_o(fetch_address),
@@ -1278,6 +1292,7 @@ module frontend
       .ras_predict_i       (ras_predict),
       // same-cycle queue handshake
       .consumed_i          (instr_queue_consumed),
+      .resume_pc_i         (resume_d),
       // stage-S products
       .s_valid_o           (s_live),
       .s_win_o             (s_win),
@@ -1309,7 +1324,8 @@ module frontend
       .train_pc_o          (ov2_train_pc),
       .train_taken_o       (ov2_train_taken),
       .train_target_o      (ov2_train_target),
-      .train_tagdom_o      (ov2_train_tagdom)
+      .train_tagdom_o      (ov2_train_tagdom),
+      .train_uncond_o      (ov2_train_uncond)
   );
 
   // carry restore verdict: when the completing window reaches stage S and

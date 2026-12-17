@@ -17,7 +17,7 @@
 #
 # Knobs (env):
 #   UNCORE_OUT=<dir>       output dir (default /tmp/g6lc-uncore-leaf)
-#   UNCORE_BENCH=all|inval_retain|ooo_snoop_filter|snoop_filter|axi_2to1_mux
+#   UNCORE_BENCH=all|inval_retain|ooo_snoop_filter|snoop_filter|axi_2to1_mux|axi_write_combiner
 #   UNCORE_NEGATIVE=0|1    also run each scenario negative control (default 0)
 #   UNCORE_RTL=<repo-rel>  RTL root holding coherence/, src/, cache_subsystem/
 #                          (default corev_apu for coherence+src; inval_retain
@@ -29,7 +29,7 @@ UNCORE_RTL="${UNCORE_RTL:-corev_apu}"
 OUT="${UNCORE_OUT:-/tmp/g6lc-uncore-leaf}"
 mkdir -p "$OUT"
 BENCH="${UNCORE_BENCH:-all}"
-case "$BENCH" in all|inval_retain|ooo_snoop_filter|snoop_filter|axi_2to1_mux) ;; *) echo "[uncore-leaf] bad UNCORE_BENCH=$BENCH" >&2; exit 2;; esac
+case "$BENCH" in all|inval_retain|ooo_snoop_filter|snoop_filter|axi_2to1_mux|axi_write_combiner) ;; *) echo "[uncore-leaf] bad UNCORE_BENCH=$BENCH" >&2; exit 2;; esac
 NEG="${UNCORE_NEGATIVE:-0}"
 
 VERILATOR="${VERILATOR:-verilator}"
@@ -138,6 +138,17 @@ if [ "$BENCH" = all ] || [ "$BENCH" = axi_2to1_mux ]; then
     "$R/src/g6lc_axi_2to1_mux.sv" \
     "$ROOT/verif/tb/uncore/tb_g6lc_axi_2to1_mux.sv" || rc_all=1
   [ "$rc_all" = 0 ] && run_bench "$OUT/axi_2to1_mux/mux_tb" 'RTL_REVIEW_PASS' +oracle_negative 0 1 2
+fi
+
+# ---- tb_g6lc_axi_write_combiner : 64B full-line AXI write combiner ----------
+if [ "$BENCH" = all ] || [ "$BENCH" = axi_write_combiner ]; then
+  WC_SRC="$R/src/g6lc_axi_write_combiner.sv"
+  [ -f "$WC_SRC" ] || WC_SRC="$ROOT/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/src/g6lc_axi_write_combiner.sv"
+  build axi_write_combiner tb_g6lc_axi_write_combiner wc_tb \
+    "$ROOT/vendor/pulp-platform/axi/src/axi_pkg.sv" \
+    "$WC_SRC" \
+    "$ROOT/verif/tb/uncore/tb_g6lc_axi_write_combiner.sv" || rc_all=1
+  [ "$rc_all" = 0 ] && run_bench "$OUT/axi_write_combiner/wc_tb" 'RTL_REVIEW_PASS' +oracle_negative ''
 fi
 
 exit $rc_all

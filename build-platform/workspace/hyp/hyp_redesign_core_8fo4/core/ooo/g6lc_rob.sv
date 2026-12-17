@@ -332,13 +332,15 @@ module g6lc_rob #(
     assign pos_cnt_w = posfire_w[0] ? (posfire_w[1] ? (ROB_W+1)'(2) : (ROB_W+1)'(1))
                                     : (ROB_W+1)'(0);
   end else begin : gen_pcn
-    always_comb begin
-      pos_cnt_w = '0;
-      for (int unsigned r = 0; r < NR_RETIRE; r++) begin
-        if ((r == 0) || (&posfire_w[r-1:0]))
-          pos_cnt_w += (ROB_W+1)'(posfire_w[r] && ((r == 0) || (&posfire_w[r-1:0])));
+    logic [NR_RETIRE-1:0] pos_pref;
+    for (genvar r = 0; r < NR_RETIRE; r++) begin : gen_ppref
+      if (r == 0) begin : gen_r0
+        assign pos_pref[0] = posfire_w[0];
+      end else begin : gen_rn
+        assign pos_pref[r] = pos_pref[r-1] & posfire_w[r];
       end
     end
+    assign pos_cnt_w = (ROB_W+1)'($countones(pos_pref));
   end
   logic [ROB_W-1:0] head_incr;
   assign head_incr = head_q + pos_cnt_w[ROB_W-1:0];

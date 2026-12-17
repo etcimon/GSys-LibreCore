@@ -35,6 +35,11 @@ per-char records, `[cycprog]` progress records (with `last_pc`), and
 - `upload_chunks.sh` (ops category) — chunked base64 upload transport that
   survives Windows-ssh command-length/quoting limits; the reliable way to
   push files when `Remote.push` is unavailable.
+- `launch_ckpt_shards.py`, `ckpt_verify_orchestrator.py` — detached multi-shard
+  Storamic checkpoint suite launcher (`setsid -f` + liveness retry) and build-
+  completion orchestrator.
+- `remote_procs_status.py` — lightweight harness process & `/proc/loadavg`
+  inspector for active builds/simulations.
 
 ## Key lessons encoded here
 

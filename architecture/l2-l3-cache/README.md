@@ -35,6 +35,12 @@ Detail: [`../uncore/dram-channel-scaling.md`](../uncore/dram-channel-scaling.md)
 prefetch throttle/distance), read [`memory-parallelism-parametering.md`](memory-parallelism-parametering.md):
 the caps bind *in series*, single-cap lifts measure neutral even when the cap is real,
 and the census occupancy histogram — not intuition — is what identifies the binding one.
+For the validated `hyp` (`out_rtl/`) memory-side write-path upgrades queued for canonical
+`corev_apu/` backport — post-hub 64-byte full-line write combining (`g6lc_axi_write_combiner.sv`,
+`verif/tb/uncore/run-axi-write-combiner.sh`), `L2WriteTrackDepth = 32`, `rtabEntries = 8`,
+non-blocking `g6lc_tb_dram_latency` `wr_fifo` (`verif/tb/uncore/run-dram-latency.sh`), and
+deferred pipelined multi-bank `g6lc_l2_top` redesign — see
+[`../hyp-ipc-deferred-backport-notes.md`](../hyp-ipc-deferred-backport-notes.md).
 
 ## P2 read-response ownership increment
 

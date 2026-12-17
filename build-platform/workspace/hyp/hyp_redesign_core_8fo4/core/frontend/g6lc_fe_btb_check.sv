@@ -198,7 +198,7 @@ module g6lc_fe_btb_check
   assign leg2 = live && HypCfg.FeOverridePred &&
       !btb_hit && chk_line_taken_q && !ras_agree;
 `else
-  assign leg2 = live && HypCfg.FeOverridePred &&
+  assign leg2 = !HypCfg.FeNextlineTagged && live && HypCfg.FeOverridePred &&
       !btb_hit && chk_line_taken_q && !ras_agree &&
       !(sq_valid_q && (chk_vaddr_q == sq_vaddr_q) &&
         (resume_pc_i == sq_resume_q));

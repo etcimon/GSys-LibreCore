@@ -508,3 +508,67 @@ watch-store16, earlyb8/earlyb st_stream by watch-earlyb-ipc, correctness by
 watch-earlyb-corr — and its full-size correctness would burn ~6h timing out.
 Farm now: 2 builds (earlyb ~80%, earlyb8 ~72%) + 4 watchers
 (store16/store8/earlyb-ipc/earlyb-corr), 1 active sim (nopf st_stream).
+
+## Farm expansion 14:08 — earlyb decoupled from earlyb8 serialization
+- earlyb `build_complete` ~13:53; earlyb8 still compiling (last build).
+- watch-earlyb-ipc / watch-earlyb-corr iterate MODELS sequentially
+  (earlyb8 first) → earlyb results would wait ~2h behind earlyb8's
+  build+bench. Launched two earlyb-only watchers so the depth-4
+  early-B ablation benches in parallel NOW:
+  - watch-earlyb-only      : st_stream census IPC (600K cap)
+  - watch-earlyb-only-corr : mc_l2_write_read ITER=1/64KB correctness
+- earlyb8 remains serialized-first in watch-earlyb-ipc/corr (the #1a
+  package verdict). earlyb st_stream will run twice (only + ipc) —
+  harmless duplicate, kept for latency.
+- get_results.py extended for the two new watcher tags.
+
+## ALL BUILDS COMPLETE 14:08 — full ablation matrix benched in parallel
+- hyp8-earlyb8-lat80 build_complete ~14:08 (last build; HYP8_LINT_TIMEOUT=5400
+  + fixed scalar config → lint clean, Verilator OK).
+- 6 sims live @lat80: nopf+store8 st_stream (~1h36m, nearing 600K census),
+  earlyb st_stream + earlyb corr (earlyb-only watchers), earlyb8 st_stream +
+  earlyb8 corr (ipc/corr watchers). Zero compile load — host at sim-bound.
+- Remaining serial tail: earlyb-ipc/corr will re-bench earlyb after earlyb8
+  (harmless duplicates of the earlyb-only results).
+
+## FIRST CORRECTNESS VERDICT 14:38 — earlyb PASS
+- hyp8-earlyb-lat80 mc_l2_write_read ITER=1 BUF_BYTES=65536 @lat80:
+  **PASS**, 174,924 cycles, progExit=0, dram_latency=80.
+  Census: mem_wbuf_full=0 mem_rtab_full=0 mem_mshr_full=0 mem_ldbuf_full=0
+  mem_lu_replay=0 mem_dmiss=0 — no tracker overflow, no replay storms.
+  hub_wbusy=82039 hub_mem_nready=81028 (~47% store-path busy — drain-bound
+  as expected at lat80). Early-B hazard gate GREEN at depth-4.
+- earlyb8 corr running (~20min in); all four st_stream censuses pending
+  (store8 ~90%, nopf ~80%, earlyb/earlyb8 ~15%).
+
+## store8 st_stream census 14:48 (600K cycle budget, @lat80)
+- state=pass (budget abort → final census), wall=7087s.
+- hart0: ret=29312 ipc=0.049 | st=7324 alu=14658 br=7327 ld=0
+  harts1-3 idle (ret=12) — st_stream stresses hart0 only.
+- held st_sb=575655/600K (96%) — store buffer saturated entire run.
+- mem census: wbuf_full=576247 rtab_full=564838 (~94-96% full-cycles)
+  dc_req=597548 dc_gnt=7316 (0.8% grant — massive backpressure)
+  mshr_occ bucket0 ~always (L3 MSHR NOT the limiter)
+  hub_aw_sc_collide=299223 l2_posted=7304 l2_rdtrk=33
+- Reading: even depth-8 trackers saturate → depth alone likely NOT the
+  lever; drain bandwidth/latency is. Awaiting nopf baseline for delta.
+- BOTH early-B correctness gates GREEN: earlyb + earlyb8 mc_l2_write_read
+  PASS @174,924 cycles identical (deterministic; depth doesn't move this test).
+
+## DEPTH ABLATION RESULT + store16 MISCONFIG 15:05
+- Remote config audit (check_depths.py over each build's pushed source):
+  nopf=4/4/4 EarlyB=0 | store8=8/8/8 EarlyB=0 | store16=**4/4/4** EarlyB=0
+  (!!) | earlyb=4/4/4 EarlyB=1 | earlyb8=8/8/8 EarlyB=1.
+- store16 is functionally IDENTICAL to nopf — depth-16 is not a legal
+  {2,4,8} value so the config silently stayed 4. Its queued st_stream
+  bench will reproduce the nopf census; wasted slot, harmless.
+- store8 vs nopf st_stream census: **BIT-IDENTICAL** (l2_posted=7304,
+  aw_fire=7308, wbusy=591040, mem_nready=587529, mshr_occ identical,
+  hart0 ret=29312 ipc=0.049). Depth 4->8 changed NOTHING → tracker depth
+  is NOT the store-drain limiter. Consistent with dc_req=597548 vs
+  dc_gnt=7316 (0.8% grant) — serialization is at the DRAM/hub channel,
+  not tracker occupancy. DEPTH LEVER: DEAD for streaming.
+- Launched watch-base-corr: shrunk mc_l2_write_read (ITER=1/64KB) on
+  nopf→store8→store16 for fair correctness-timing vs earlyb/earlyb8
+  (both PASS @174,924 cycles — need baseline cycle count to judge if
+  early-B actually speeds the fence/drain path).

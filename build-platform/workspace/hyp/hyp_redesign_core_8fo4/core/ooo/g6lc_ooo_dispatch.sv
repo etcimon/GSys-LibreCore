@@ -157,6 +157,8 @@ module g6lc_ooo_dispatch
     // IQ re-arm broadcast below; a losing tid queues in rp_mask_q.
     input  logic                                       lsu_replay_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0]           lsu_replay_tid_i,
+    input  logic                                       load_early_valid_i,
+    input  logic [G6LCCfg.TRANS_ID_BITS-1:0]           load_early_tid_i,
     // hyp8 H27: perf pulse — IQ arb take-gate declined a selected ready
     // candidate only for a WB/FLU reservation slot.
     output logic                                       hyp_wb_reserve_stall_o
@@ -201,7 +203,9 @@ module g6lc_ooo_dispatch
   localparam int unsigned CKPT_W = $clog2(CKPT+1);
   localparam int unsigned PRF_MIRROR =
       (G6LCCfg.RVZacas && G6LCCfg.NrCommitPorts > 1) ? 2 : 1;
-  localparam int unsigned DATA_WB_NR = G6LCCfg.NrWbPorts + PRF_MIRROR;
+  localparam int unsigned TAKE_EWB_NR = (NP < 3) ? NP : 3;
+  localparam int unsigned EARLY_WB_NR = HypCfg.IqEarlyWake ? (NP + TAKE_EWB_NR + 1) : 0;
+  localparam int unsigned DATA_WB_NR = G6LCCfg.NrWbPorts + PRF_MIRROR + EARLY_WB_NR;
   localparam int unsigned NB   = (HypCfg.IqBanks < 1) ? 1 : HypCfg.IqBanks;
   localparam int unsigned BW   = (NB > 1) ? $clog2(NB) : 1;
 
@@ -572,12 +576,70 @@ module g6lc_ooo_dispatch
     assign fdata_wb_valid[w] = fwb_value_valid[w];
     assign fdata_wb_prd[w]   = fwb_prd[w];
   end
+  // Zacas AMOCAS.Q odd-destination architectural PRF mirror: when AMOCAS.Q
+  // retires on port 0, commit_stage dual-writes rd+1 on port 1 without
+  // asserting commit_ack_i[1] (and raises flush_commit_o so rename restores
+  // map_q from amap_d). Track the committed physical tag of odd GPRs so
+  // PRF_MIRROR slot 1 writes result_hi to amap[hart][rd|1] rather than to an
+  // unrelated unretired instruction sitting on commit_instr_i[1].
+  logic [PRF_MIRROR-1:0][PRF_W-1:0] mirror_prd;
+  logic [PRF_MIRROR-1:0]            mirror_valid;
+  if (G6LCCfg.RVZacas && (PRF_MIRROR > 1)) begin : gen_casq_odd_amap
+    logic [NH-1:0][15:0][PRF_W-1:0] arch_odd_prd_q;
+    logic                           casq_commit_hi;
+    logic [PRF_W-1:0]               casq_hi_prd;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        for (int unsigned h = 0; h < NH; h++)
+          for (int unsigned k = 0; k < 16; k++)
+            arch_odd_prd_q[h][k] <= PRF_W'(31 * h + (2 * k + 1));
+      end else begin
+        for (int unsigned c = 0; c < G6LCCfg.NrCommitPorts; c++) begin
+          if (commit_wr[c] && !commit_is_fpr[c] && commit_rd[c][0] &&
+              (commit_prd[c] != '0))
+            arch_odd_prd_q[commit_hart[c]][commit_rd[c][4:1]] <= commit_prd[c];
+        end
+      end
+    end
+    assign casq_commit_hi = commit_arch[0] &&
+                            (commit_instr_i[0].op == AMO_CASQ) &&
+                            (commit_instr_i[0].rd[4:0] != 5'd0);
+    assign casq_hi_prd    = arch_odd_prd_q[commit_hart[0]][commit_instr_i[0].rd[4:1]];
+    assign mirror_prd[0]   = commit_prd[0];
+    assign mirror_valid[0] = commit_arch[0] && commit_we_i[0] && (commit_prd[0] != '0);
+    assign mirror_prd[1]   = casq_commit_hi ? casq_hi_prd : commit_prd[1];
+    assign mirror_valid[1] = (casq_commit_hi || commit_arch[1]) &&
+                             commit_we_i[1] && (mirror_prd[1] != '0);
+    //pragma translate_off
+    always_ff @(posedge clk_i) begin
+      if (rst_ni) begin
+        for (int unsigned h = 0; h < NH; h++)
+          for (int unsigned k = 0; k < 16; k++)
+            g6lc_casq_odd_amap_eq: assert (arch_odd_prd_q[h][k] === i_rename.u_recover.amap_q[h][2*k+1])
+              else $error("g6lc_ooo_dispatch: arch_odd_prd_q diverged from rename amap_q");
+      end
+    end
+    //pragma translate_on
+  end else begin : gen_no_casq_odd_amap
+    for (genvar c = 0; c < PRF_MIRROR; c++) begin : gen_m
+      assign mirror_prd[c]   = commit_prd[c];
+      assign mirror_valid[c] = commit_arch[c] && commit_we_i[c] && (commit_prd[c] != '0);
+    end
+  end
+
   for (genvar c = 0; c < PRF_MIRROR; c++) begin : gen_dwb_mirror
-    assign data_wb_valid[G6LCCfg.NrWbPorts+c] =
-        commit_arch[c] && commit_we_i[c] && commit_prd[c] != '0;
-    assign data_wb_prd[G6LCCfg.NrWbPorts+c] = commit_prd[c];
+    assign data_wb_valid[G6LCCfg.NrWbPorts+c] = mirror_valid[c];
+    assign data_wb_prd[G6LCCfg.NrWbPorts+c]   = mirror_prd[c];
     assign fdata_wb_valid[G6LCCfg.NrWbPorts+c] = 1'b0;
     assign fdata_wb_prd[G6LCCfg.NrWbPorts+c]   = '0;
+  end
+  logic [(EARLY_WB_NR > 0 ? EARLY_WB_NR : 1)-1:0]           early_wb_v;
+  logic [(EARLY_WB_NR > 0 ? EARLY_WB_NR : 1)-1:0][PRF_W-1:0] early_wb_prd;
+  for (genvar e = 0; e < EARLY_WB_NR; e++) begin : gen_dwb_early
+    assign data_wb_valid[G6LCCfg.NrWbPorts+PRF_MIRROR+e]  = early_wb_v[e];
+    assign data_wb_prd[G6LCCfg.NrWbPorts+PRF_MIRROR+e]    = early_wb_prd[e];
+    assign fdata_wb_valid[G6LCCfg.NrWbPorts+PRF_MIRROR+e] = 1'b0;
+    assign fdata_wb_prd[G6LCCfg.NrWbPorts+PRF_MIRROR+e]   = '0;
   end
 
   // Physical destinations of the scoreboard entries killed by the current
@@ -834,14 +896,18 @@ module g6lc_ooo_dispatch
   assign slot_credit_ok =
       ({4'b0, inflight_lanes_q} + {4'b0, cap_lanes}) <= {1'b0, sb_free_cnt_i};
 
-  logic head_empty, select_tail, head_reload, grp_consume, pub_tail;
+  logic head_empty, head_avail, select_tail, head_reload, grp_consume, pub_tail;
+  logic [CFW-1:0] cf_load_idx;
+  logic [3:0]     grp_lane_cnt_q;
   assign grp_consume   = grp_go && grp_done;
   assign head_empty    = grp_v_q == '0;
+  assign cf_load_idx   = head_empty ? cf_alloc_q : (cf_alloc_q + CFW'(1));
+  assign head_avail    = head_empty || (HypCfg.IqEarlyWake && grp_consume);
   // The payload can select the oldest source before the head is available.
   // Only head_load writes it; a coincident publish then queues behind it.
-  assign select_tail   = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
-  assign head_reload   = head_empty && select_tail;
-  assign pub_tail      = ren_pub && (!head_empty || pq_ready_q[cf_alloc_q]) &&
+  assign select_tail   = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
+  assign head_reload   = head_avail && select_tail;
+  assign pub_tail      = ren_pub && (!head_avail || pq_ready_q[cf_load_idx]) &&
                          !(mispredict_i || flush_i || flush_unissued_i);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -914,7 +980,7 @@ module g6lc_ooo_dispatch
         end
         // head reload consumes the tail entry
         if (head_reload)
-          pq_ready_q[cf_alloc_q] <= 1'b0;
+          pq_ready_q[cf_load_idx] <= 1'b0;
       end
     end
   end
@@ -940,57 +1006,59 @@ module g6lc_ooo_dispatch
     // broadcast off select_tail (removes 23.6-FO4 fanout penalty).
     logic [DISP_SBE_BITS-1:0] pq_sbe_b, pub_sbe_b, ld_sbe_b;
     scoreboard_entry_t        ld_sbe_raw;
-    assign pq_sbe_b  = pq_sbe_q[cf_alloc_q][p];
+    assign pq_sbe_b  = pq_sbe_q[cf_load_idx][p];
     assign pub_sbe_b = sbe_pub[p];
     for (genvar bi = 0; bi < (DISP_SBE_BITS + 7) / 8; bi++) begin : gen_ldsbe_b
       localparam int unsigned LO = bi * 8;
       localparam int unsigned HI = ((LO + 7) < DISP_SBE_BITS) ? (LO + 7) : (DISP_SBE_BITS - 1);
       logic st_b;
-      assign st_b = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign st_b = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
       assign ld_sbe_b[HI:LO] = st_b ? pq_sbe_b[HI:LO] : pub_sbe_b[HI:LO];
     end
     assign ld_sbe_raw = scoreboard_entry_t'(ld_sbe_b);
     for (genvar bi = 0; bi < 4; bi++) begin : gen_ldorig_b
       logic st_o;
-      assign st_o = pq_ready_q[cf_alloc_q] && !(mispredict_i || flush_i || flush_unissued_i);
-      assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_q[cf_alloc_q][p][bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
+      assign st_o = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_q[cf_load_idx][p][bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
     end
     always_comb begin
       ld_sbe[p]          = ld_sbe_raw;
-      ld_sbe[p].trans_id = rvfi_issue_pointer_i[p];
-      ld_vmask[p]     = select_tail ? pq_vmask_q[cf_alloc_q][p] : grp_v_pre[p];
-      ld_bypass[p]    = select_tail ? pq_bypass_q[cf_alloc_q][p]
+      ld_sbe[p].trans_id = head_empty
+          ? rvfi_issue_pointer_i[p]
+          : (rvfi_issue_pointer_i[p] + G6LCCfg.TRANS_ID_BITS'(grp_lane_cnt_q));
+      ld_vmask[p]     = select_tail ? pq_vmask_q[cf_load_idx][p] : grp_v_pre[p];
+      ld_bypass[p]    = select_tail ? pq_bypass_q[cf_load_idx][p]
                                     : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
-      ld_prs1[p]      = select_tail ? pq_prs1_q[cf_alloc_q][p] : prs1[p];
-      ld_prs2[p]      = select_tail ? pq_prs2_q[cf_alloc_q][p] : prs2[p];
-      ld_prd[p]       = select_tail ? pq_prd_q[cf_alloc_q][p]  : prd[p];
-      ld_prd_old[p]   = select_tail ? pq_prd_old_q[cf_alloc_q][p] : prd_old[p];
-      ld_fprs1[p]     = select_tail ? pq_fprs1_q[cf_alloc_q][p] : fprs1[p];
-      ld_fprs2[p]     = select_tail ? pq_fprs2_q[cf_alloc_q][p] : fprs2[p];
-      ld_fprs3[p]     = select_tail ? pq_fprs3_q[cf_alloc_q][p] : fprs3[p];
-      ld_fprd[p]      = select_tail ? pq_fprd_q[cf_alloc_q][p]  : fprd[p];
-      ld_fprd_old[p]  = select_tail ? pq_fprd_old_q[cf_alloc_q][p] : fprd_old[p];
-      ld_is_fpr_rs1[p] = select_tail ? pq_is_fpr_rs1_q[cf_alloc_q][p] : is_fpr_rs1_p[p];
-      ld_is_fpr_rs2[p] = select_tail ? pq_is_fpr_rs2_q[cf_alloc_q][p] : is_fpr_rs2_p[p];
-      ld_is_fpr_rs3[p] = select_tail ? pq_is_fpr_rs3_q[cf_alloc_q][p] : is_fpr_rs3_p[p];
-      ld_is_st[p]     = select_tail ? pq_is_st_q[cf_alloc_q][p] : is_st_p[p];
-      ld_is_ld[p]     = select_tail ? pq_is_ld_q[cf_alloc_q][p] : is_ld_p[p];
-      ld_is_br[p]     = select_tail ? pq_is_br_q[cf_alloc_q][p] : is_br_p[p];
-      ld_is_fpr_rd[p] = select_tail ? pq_is_fpr_rd_q[cf_alloc_q][p] : is_fpr_rd_p[p];
-      ld_ckpt[p]      = select_tail ? pq_ckpt_q[cf_alloc_q][p] : ren_ckpt_id[p];
+      ld_prs1[p]      = select_tail ? pq_prs1_q[cf_load_idx][p] : prs1[p];
+      ld_prs2[p]      = select_tail ? pq_prs2_q[cf_load_idx][p] : prs2[p];
+      ld_prd[p]       = select_tail ? pq_prd_q[cf_load_idx][p]  : prd[p];
+      ld_prd_old[p]   = select_tail ? pq_prd_old_q[cf_load_idx][p] : prd_old[p];
+      ld_fprs1[p]     = select_tail ? pq_fprs1_q[cf_load_idx][p] : fprs1[p];
+      ld_fprs2[p]     = select_tail ? pq_fprs2_q[cf_load_idx][p] : fprs2[p];
+      ld_fprs3[p]     = select_tail ? pq_fprs3_q[cf_load_idx][p] : fprs3[p];
+      ld_fprd[p]      = select_tail ? pq_fprd_q[cf_load_idx][p]  : fprd[p];
+      ld_fprd_old[p]  = select_tail ? pq_fprd_old_q[cf_load_idx][p] : fprd_old[p];
+      ld_is_fpr_rs1[p] = select_tail ? pq_is_fpr_rs1_q[cf_load_idx][p] : is_fpr_rs1_p[p];
+      ld_is_fpr_rs2[p] = select_tail ? pq_is_fpr_rs2_q[cf_load_idx][p] : is_fpr_rs2_p[p];
+      ld_is_fpr_rs3[p] = select_tail ? pq_is_fpr_rs3_q[cf_load_idx][p] : is_fpr_rs3_p[p];
+      ld_is_st[p]     = select_tail ? pq_is_st_q[cf_load_idx][p] : is_st_p[p];
+      ld_is_ld[p]     = select_tail ? pq_is_ld_q[cf_load_idx][p] : is_ld_p[p];
+      ld_is_br[p]     = select_tail ? pq_is_br_q[cf_load_idx][p] : is_br_p[p];
+      ld_is_fpr_rd[p] = select_tail ? pq_is_fpr_rd_q[cf_load_idx][p] : is_fpr_rd_p[p];
+      ld_ckpt[p]      = select_tail ? pq_ckpt_q[cf_load_idx][p] : ren_ckpt_id[p];
     end
   end
-  assign ld_steer    = select_tail ? pq_steer_q[cf_alloc_q] : (steer_q + BW'(NP));
-  assign ld_need_ld  = select_tail ? pq_need_ld_q[cf_alloc_q] : LDW'($countones(is_ld_p));
-  assign ld_need_st  = select_tail ? pq_need_st_q[cf_alloc_q] : STW'($countones(is_st_p));
-  assign ld_csr_need = select_tail ? pq_csr_need_q[cf_alloc_q] : CSR_W'($countones(ren_csr_pub));
+  assign ld_steer    = select_tail ? pq_steer_q[cf_load_idx] : (steer_q + BW'(NP));
+  assign ld_need_ld  = select_tail ? pq_need_ld_q[cf_load_idx] : LDW'($countones(is_ld_p));
+  assign ld_need_st  = select_tail ? pq_need_st_q[cf_load_idx] : STW'($countones(is_st_p));
+  assign ld_csr_need = select_tail ? pq_csr_need_q[cf_load_idx] : CSR_W'($countones(ren_csr_pub));
   // head-load strobe shared by all group-record writers. Kill suppression:
   // at a mispredict/flush edge the load sources (live presentation, cfifo/pq
   // tail) are mid-drain and carry pre-kill trans_ids frozen from a pointer
   // the flush is about to reset -- a group loaded here is dead-on-arrival at
   // best and tid-corrupting at worst. The kill edge costs one load bubble.
   logic head_load;
-  assign head_load = head_empty && (select_tail || ren_pub) &&
+  assign head_load = head_avail && (select_tail || ren_pub) &&
                      !(mispredict_i || flush_i || flush_unissued_i);
 `else
   assign capture_pop_o = '0;
@@ -1071,6 +1139,7 @@ module g6lc_ooo_dispatch
     if (!rst_ni) begin
       grp_pend_q <= 1'b0;
       grp_v_q    <= '0;
+      grp_lane_cnt_q <= '0;
       grp_may_bypass_q <= '0;
       steer_q    <= '0;
     end else begin
@@ -1095,6 +1164,7 @@ module g6lc_ooo_dispatch
       // a performance hint, and grp_pend_q already has kill priority.
       if (mispredict_i || flush_i || flush_unissued_i) begin
         grp_v_q <= '0;
+        grp_lane_cnt_q <= '0;
       end else if (head_load) begin
         // Mask the published lanes by the scoreboard's live view. A group
         // captured before a kill the rename pipe does not observe
@@ -1107,6 +1177,7 @@ module g6lc_ooo_dispatch
         // DISPPIPE: the mask is the frozen capture-time valid prefix,
         // reloaded from the tail arrays when the head reloads.
         grp_v_q <= ld_vmask;
+        grp_lane_cnt_q <= 4'($countones(ld_vmask));
 //pragma translate_off
         if (grp_v_pre != grp_v_raw)
           $display("[grpnp] t=%0t raw=%b pre=%b rgv=%b dv=%b",
@@ -1123,6 +1194,7 @@ module g6lc_ooo_dispatch
         steer_q <= steer_q + BW'(NP);
       end else if (grp_go && grp_done) begin
         grp_v_q <= '0;
+        grp_lane_cnt_q <= '0;
       end
     end
   end
@@ -1439,11 +1511,11 @@ module g6lc_ooo_dispatch
   logic [NP-1:0][BW-1:0] steer_pre_hint;
   assign steer_pre_valid =
       (mispredict_i || flush_i || flush_unissued_i) ? '0 :
-      ren_pub              ? grp_v_pre :
+      head_load            ? ld_vmask :
       (grp_go && grp_done) ? '0 : grp_v_q;
   for (genvar p = 0; p < NP; p++) begin : gen_steer_pre_hint
     assign steer_pre_hint[p] =
-        ((ren_pub && !(mispredict_i || flush_i || flush_unissued_i)) ? steer_q + BW'(NP) : steer_q)
+        (head_load ? steer_q + BW'(NP) : steer_q)
         + BW'(p);
   end
 
@@ -1579,6 +1651,8 @@ module g6lc_ooo_dispatch
   end
 
   logic [NP-1:0] iss_pop;
+  logic [NP-1:0] iss_early_woke_q;
+  logic [NP-1:0] iqi_early_wake;
   // hyp8: while an FP operation holds a lane's staged record the shared
   // FPRF's registered read addresses still belong to it; a new FP
   // candidate may launch its read only on the current holder's pop edge.
@@ -1586,6 +1660,25 @@ module g6lc_ooo_dispatch
   assign fp_pending_hold = |(iss_v_q & iss_fpsel_q & ~iss_pop);
   for (genvar p = 0; p < NP; p++) begin : gen_take
     assign iss_pop[p]  = iss_v_q[p] && issue_ack_i[p];
+    // Deterministic post-IRO-ack early wakeup: once iss_pop fires, a fixed-
+    // latency integer op (ALU, CTRL_FLOW link, 1-stage AES) has crossed every
+    // stall gate and writes g6lc_prf in <=4 cycles, strictly before any newly
+    // woken IQ consumer can reach iqi_take/iss_q (5..6 cycles through bank
+    // rdy_q -> cand_q -> CTL -> win_s -> win_q).
+    if (HypCfg.IqEarlyWake) begin : gen_ewb_pop
+      assign early_wb_v[p] = iss_pop[p] && !iss_early_woke_q[p] &&
+                             !flush_i && !flush_unissued_i &&
+                             !cancelled_mask_i[iss_sbe_q[p].trans_id] &&
+                             !iss_sbe_q[p].ex.valid &&
+                             iss_sbe_q[p].ooo_renamed &&
+                             !tid_is_fpr_q[iss_sbe_q[p].trans_id] &&
+                             (iss_prd_q[p] != '0) &&
+                             ((iss_sbe_q[p].fu == ALU) ||
+                              (iss_sbe_q[p].fu == CTRL_FLOW) ||
+                              (G6LCCfg.ZKN && (HypCfg.AesStages == 1) &&
+                               (iss_sbe_q[p].fu == AES)));
+      assign early_wb_prd[p] = iss_prd_q[p];
+    end
     // hyp8: a take under flush/cancel is not an accepted transfer — the
     // candidate's read/capture must not launch on dead work.
     assign iqi_take[p] = iqi_valid[p] && !fp_blocked[p] &&
@@ -1593,6 +1686,31 @@ module g6lc_ooo_dispatch
                          !cancelled_mask_i[iqi_sbe[p].trans_id] &&
                          (!iss_v_q[p] || iss_pop[p]) &&
                          !(fp_need[p] && fp_pending_hold);
+    assign iqi_early_wake[p] = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
+                               G6LCCfg.MultiAluWbEn && (p < 3) && iqi_take[p] &&
+                               !iqi_sbe[p].ex.valid && iqi_sbe[p].ooo_renamed &&
+                               !tid_is_fpr_q[iqi_sbe[p].trans_id] &&
+                               (iqi_prd[p] != '0) &&
+                               (iqi_sbe[p].fu == ALU) &&
+                               (ooo_lat_class(iqi_sbe[p].fu, iqi_sbe[p].op) ==
+                                g6lc_hyp_pkg::LAT_ALU_LOW);
+  end
+  if (HypCfg.IqEarlyWake) begin : gen_ewb_extra
+    for (genvar t = 0; t < TAKE_EWB_NR; t++) begin : gen_ewb_take
+      assign early_wb_v[NP + t]   = iqi_early_wake[t];
+      assign early_wb_prd[NP + t] = iqi_prd[t];
+    end
+    assign early_wb_v[NP + TAKE_EWB_NR] =
+        load_early_valid_i && !flush_i && !flush_unissued_i &&
+        !cancelled_mask_i[load_early_tid_i] &&
+        !tid_is_fpr_q[load_early_tid_i] &&
+        !tid_late_result_q[load_early_tid_i] &&
+        tid_dst_alloc_q[load_early_tid_i] &&
+        (tid_prd_q[load_early_tid_i] != '0);
+    assign early_wb_prd[NP + TAKE_EWB_NR] = tid_prd_q[load_early_tid_i];
+  end else begin : gen_no_ewb
+    assign early_wb_v   = '0;
+    assign early_wb_prd = '0;
   end
   assign iq_issue_ack = iqi_take;
 
@@ -1608,6 +1726,7 @@ module g6lc_ooo_dispatch
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         iss_v_q[p] <= '0;
+        iss_early_woke_q[p] <= 1'b0;
         iss_sbe_q[p] <= '0;
         iss_orig_q[p] <= '0;
         iss_prd_q[p] <= '0;
@@ -1627,8 +1746,10 @@ module g6lc_ooo_dispatch
         if (flush_i ||
             (iss_v_q[p] && cancelled_mask_i[iss_sbe_q[p].trans_id])) begin
           iss_v_q[p] <= 1'b0;
+          iss_early_woke_q[p] <= 1'b0;
         end else if (iqi_take[p]) begin
           iss_v_q[p]   <= 1'b1;
+          iss_early_woke_q[p] <= iqi_early_wake[p];
           iss_sbe_q[p] <= iqi_sbe[p];
           iss_orig_q[p]<= iqi_orig[p];
           iss_prd_q[p] <= iqi_prd[p];
@@ -1703,10 +1824,9 @@ module g6lc_ooo_dispatch
   // Mirror exactly what the architectural register file receives, keyed
   // by the committing instruction's OWN physical register.
   for (genvar c = 0; c < PRF_MIRROR; c++) begin : gen_prf_mirror
-    assign prf_waddr[G6LCCfg.NrWbPorts+c] = commit_prd[c];
+    assign prf_waddr[G6LCCfg.NrWbPorts+c] = mirror_prd[c];
     assign prf_wdata[G6LCCfg.NrWbPorts+c] = commit_wdata_i[c];
-    assign prf_we[G6LCCfg.NrWbPorts+c]    = commit_we_i[c] &&
-                                          (commit_prd[c] != '0);
+    assign prf_we[G6LCCfg.NrWbPorts+c]    = mirror_valid[c];
   end
 
   // hyp8: fp_port_sel is one-hot-ish (at most one granted lane), so the

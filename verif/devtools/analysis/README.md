@@ -17,6 +17,13 @@ census/verdict extraction, hit-ratio analysis, initcall cost measurement.
   addr2line pattern).
 - `analyze_stall_census_intervals.py` — stall-interval analysis against
   the testdb.
+- `ab_compare_mc_results.py` — deterministic cycle-delta, IPC, and state-mismatch
+  comparator across `mc-directed-results.json` or `ipc_suite_results.json`.
+- `harvest_ipc_census.py` — extracts core-0 `[stall-census]`, `[fe-supply]`,
+  `[disp-supply]`, `[mc_cache]`/`[mc_hub]`, and `[stchk]` store-throughput slopes
+  across remote benchmark logs.
+- `aggregate_ckpt_shards.py` — aggregates per-case verdicts across sharded
+  Storamic checkpoint suite runs (`storamic-ckpt-results.json`).
 
 ## testdb pattern
 

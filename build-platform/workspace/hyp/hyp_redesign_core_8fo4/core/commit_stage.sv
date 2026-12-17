@@ -136,7 +136,8 @@ module commit_stage
 
   assign casq_dual_now = G6LCCfg.RVA && G6LCCfg.RVZacas &&
                           amo_resp_i.dual_we && amo_resp_i.ack &&
-                          (commit_instr_i[0].op == g6lc_core_pkg::AMO_CASQ);
+                          (commit_instr_i[0].op == g6lc_core_pkg::AMO_CASQ) &&
+                          (commit_instr_i[0].rd[4:0] != 5'd0);
 
   for (genvar i = 0; i < G6LCCfg.NrCommitPorts; i++) begin : gen_waddr
     if (i == 0) begin
@@ -433,14 +434,33 @@ module commit_stage
           // Hold amo_valid while dual_we pulse OR while finishing hi
           // write on 1-port.
           amo_valid_commit_o = 1'b1;
-          // hyp8 RVZacas is 0. The dual-write arm does not fold and its
-          // XLEN result slice was on the commit cone.
-          commit_dec[0] = amo_resp_i.ack;
-          // Soft-ladder B1 (b1-lrsc-cmpxchg): do NOT flush after LR.
-          if (!amo_is_lr) begin
-            flush_commit_o = amo_resp_i.ack;
+          if (G6LCCfg.RVZacas &&
+              ((amo_resp_i.dual_we && (commit_instr_i[0].rd[4:0] != 5'd0)) ||
+               casq_hi_pending_q)) begin
+            if (G6LCCfg.NrCommitPorts > 1) begin
+              commit_dec[0]  = amo_resp_i.ack;
+              flush_commit_o = amo_resp_i.ack;
+              we_gpr_o[0]    = amo_resp_i.ack;
+              wdata_o[0]     = amo_resp_i.result[G6LCCfg.XLEN-1:0];
+            end else if (casq_hi_pending_q) begin
+              commit_dec[0]  = 1'b1;
+              flush_commit_o = 1'b1;
+              we_gpr_o[0]    = 1'b1;
+              wdata_o[0]     = casq_hi_data_q;
+            end else begin
+              commit_dec[0]  = 1'b0;
+              flush_commit_o = 1'b0;
+              we_gpr_o[0]    = amo_resp_i.ack;
+              wdata_o[0]     = amo_resp_i.result[G6LCCfg.XLEN-1:0];
+            end
+          end else begin
+            commit_dec[0] = amo_resp_i.ack;
+            // Soft-ladder B1 (b1-lrsc-cmpxchg): do NOT flush after LR.
+            if (!amo_is_lr) begin
+              flush_commit_o = amo_resp_i.ack;
+            end
+            we_gpr_o[0] = amo_resp_i.ack;
           end
-          we_gpr_o[0] = amo_resp_i.ack;
         end
 
         // The OoO csr_buffer frees an entry on each csr_commit_i pulse,
@@ -454,9 +474,11 @@ module commit_stage
     if (G6LCCfg.NrCommitPorts > 1) begin
       commit_macro_ack[1] = 1'b0;
       commit_dec[1]     = 1'b0;
-      // Preserve AMOCAS.Q dual-write on port1 (set above when
-      // casq_dual_now)
-      if (!(G6LCCfg.RVZacas && casq_dual_now)) begin
+      // Preserve AMOCAS.Q dual-write on port1 when port 0 actually fires.
+      if (G6LCCfg.RVZacas && casq_dual_now && commit_dec[0] && !commit_drop_i[0]) begin
+        we_gpr_o[1] = 1'b1;
+        wdata_o[1]  = amo_resp_i.result_hi[G6LCCfg.XLEN-1:0];
+      end else begin
         we_gpr_o[1] = 1'b0;
         wdata_o[1]  = commit_instr_i[1].result;
       end
@@ -577,6 +599,55 @@ module commit_stage
         end
       end
     end
+
+    // -----------------
+    // Commit Ports 3..N (in-order contiguous retirement prefix)
+    // -----------------
+    if (G6LCCfg.NrCommitPorts > 2) begin
+      for (int unsigned p = 2; p < G6LCCfg.NrCommitPorts; p++) begin
+        commit_macro_ack[p] = 1'b0;
+        commit_dec[p]       = 1'b0;
+        we_gpr_o[p]         = 1'b0;
+        wdata_o[p]          = commit_instr_i[p].result;
+
+        if (!MixedSmt && commit_dec[p-1] && !commit_replay_i[p-1]
+                      && commit_bundle_valid_i[p]
+                      && !halt_i
+                      && !suppress[p]
+                      && !commit_replay_i[p]
+                      && !(commit_instr_i[0].fu inside {CSR} && !commit_drop_i[0] &&
+                           (commit_instr_i[0].op != CSR_READ))
+                      && !flush_dcache_i
+                      && !(G6LCCfg.RVA && instr_0_is_amo && !commit_drop_i[0])
+                      && !single_step_i
+                      && (commit_instr_i[p].hart_id == commit_instr_i[0].hart_id)) begin
+          if (commit_drop_i[p]) begin
+`ifndef G6LC_MUT_CMT_NO_P1_DROP
+            commit_dec[p] = 1'b1;
+`endif
+          end else if (commit_instr_i[p].valid && !commit_instr_i[p].ex.valid &&
+                       (commit_instr_i[p].fu inside {ALU, LOAD, CTRL_FLOW, MULT, FPU, FPU_VEC}) &&
+                       !(csr_head && !commit_drop_i[0] &&
+                         (commit_instr_i[p].fu inside {FPU, FPU_VEC}))) begin
+            if (G6LCCfg.RVZCMP && commit_instr_i[p].is_macro_instr &&
+                commit_instr_i[p].is_last_macro_instr)
+              commit_macro_ack[p] = 1'b1;
+            commit_dec[p] = 1'b1;
+            if (G6LCCfg.FpPresent && g6lc_core_pkg::is_rd_fpr(commit_instr_i[p].op))
+              we_fpr_o[p] = 1'b1;
+            else
+              we_gpr_o[p] = 1'b1;
+            if (G6LCCfg.FpPresent && (commit_instr_i[p].fu inside {FPU, FPU_VEC})) begin
+              if (csr_write_fflags_o)
+                csr_wdata_dec |= {{G6LCCfg.XLEN - 5{1'b0}}, commit_instr_i[p].ex.cause[4:0]};
+              else
+                csr_wdata_dec = {{G6LCCfg.XLEN - 5{1'b0}}, commit_instr_i[p].ex.cause[4:0]};
+              csr_write_fflags_o = 1'b1;
+            end
+          end
+        end
+      end
+    end
     // No commit-stage value filter lives here (see the emit note: a
     // result-conditioned write is speculation visibility channel 5 and is
     // not expressible over any closed tuple).
@@ -686,7 +757,8 @@ module commit_stage
     if (G6LCCfg.RVA && G6LCCfg.RVZacas && G6LCCfg.NrCommitPorts == 1) begin
       // Arm one cycle after dual_we/ack so hi write runs when resp pulse
       // is gone
-      if (amo_resp_i.ack && amo_resp_i.dual_we && !casq_hi_pending_q)
+      if (amo_resp_i.ack && amo_resp_i.dual_we &&
+          (commit_instr_i[0].rd[4:0] != 5'd0) && !casq_hi_pending_q)
         casq_hi_pending_d = 1'b1;
     end
   end

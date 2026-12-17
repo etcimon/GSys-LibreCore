@@ -156,6 +156,8 @@ module issue_stage
     input logic [2:0] lsu_count_i,
     // Load store unit FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_o,
+    input  logic load_early_valid_i,
+    input  logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_i,
     // Mult FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] mult_valid_o,
     // FPU FU is ready - EX_STAGE
@@ -599,6 +601,8 @@ assign issue_instr_o    = issue_instr_iro[0];
         .ld_checked_o       (ld_checked),
         .lsu_replay_i       (replay_i),
         .lsu_replay_tid_i   (replay_tid_i),
+        .load_early_valid_i (load_early_valid_i),
+        .load_early_tid_i   (load_early_tid_i),
         .hyp_wb_reserve_stall_o (hyp_wb_reserve_stall_ooo),
         .ooo_drained_o      (ooo_drained_o)
     );

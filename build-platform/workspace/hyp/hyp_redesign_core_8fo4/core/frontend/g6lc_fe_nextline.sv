@@ -70,6 +70,7 @@ module g6lc_fe_nextline
     // and its CF is re-predicted at the verdict stage on every pass,
     // instead of being cached where no tagged predictor can endorse it.
     input  logic                    train_tagdom_i,
+    input  logic                    train_uncond_i,
 
     output logic [G6LCCfg.VLEN-1:0] npc_o,          // npc_q (enqueue cursor)
     output logic [G6LCCfg.VLEN-1:0] npc_d_o,        // next cursor (kernel out)
@@ -105,32 +106,41 @@ module g6lc_fe_nextline
 
   if (NENT > 0) begin : gen_line_table
     // {taken, target} per entry; index = block address bits above the block
-    // offset. Untagged: a hit is assumed whenever the entry was ever trained
-    // (taken flag doubles as the valid bit).
+    // offset. When HypCfg.FeNextlineTagged is set, each entry also carries a
+    // LTAG_W-bit PC tag verified at the read-ahead register edge so direct
+    // branches/jumps can be cached with zero false-alias redirects and zero
+    // extra gates on the npc_select critical recurrence.
+    localparam int unsigned LTAG_W = 24;
     logic [NENT-1:0]                 ltaken_q;
+    logic [NENT-1:0][1:0]            lconf_q;
     logic [NENT-1:0][G6LCCfg.VLEN-1:0] ltarget_q;
+    logic [NENT-1:0][LTAG_W-1:0]     ltag_q;
     logic [LIDX_W-1:0]               rd_idx, wr_idx;
+    logic [LTAG_W-1:0]               rd_tag, wr_tag, red_tag, cursor_tag;
 
-    // hyp8: narrow read-ahead index — a LIDX_W-bit select/increment
-    // feeding the 256:1 table read instead of the full-VLEN npc_d mux in
-    // front of it. The equivalence: next_block(x) masks the block offset
-    // before adding one block, so its index bits are x[idx]+1 (carry
-    // propagates upward only, never into the field); npc_q is block
-    // aligned, so next_block(npc_q)[idx] == npc_q[idx] + 1. cursor covers
-    // the post-reset boot cycle.
-    assign wr_idx = train_pc_i[BLOCK_W +: LIDX_W];
+    assign wr_idx     = train_pc_i[BLOCK_W +: LIDX_W];
+    assign wr_tag     = train_pc_i[(BLOCK_W + LIDX_W) +: LTAG_W];
+    assign red_tag    = red_pc_i[(BLOCK_W + LIDX_W) +: LTAG_W];
+    assign cursor_tag = cursor[(BLOCK_W + LIDX_W) +: LTAG_W];
 
     always_comb begin
-      if (red_valid_i)
+      if (red_valid_i) begin
         rd_idx = red_step_i ? red_pc_i[BLOCK_W +: LIDX_W] + LIDX_W'(1)
                             : red_pc_i[BLOCK_W +: LIDX_W];
-      else if (hold_i)
+        rd_tag = (red_step_i && (&red_pc_i[BLOCK_W +: LIDX_W]))
+                 ? (red_tag + LTAG_W'(1)) : red_tag;
+      end else if (hold_i) begin
         rd_idx = hold_pc_i[BLOCK_W +: LIDX_W];
-      else if (advance_i)
+        rd_tag = hold_pc_i[(BLOCK_W + LIDX_W) +: LTAG_W];
+      end else if (advance_i) begin
         rd_idx = line_taken_q ? line_target_q[BLOCK_W +: LIDX_W]
                               : cursor_idx + LIDX_W'(1);
-      else
+        rd_tag = line_taken_q ? line_target_q[(BLOCK_W + LIDX_W) +: LTAG_W]
+                              : ((&cursor_idx) ? (cursor_tag + LTAG_W'(1)) : cursor_tag);
+      end else begin
         rd_idx = cursor_idx;
+        rd_tag = cursor_tag;
+      end
     end
 
     // Read one cycle ahead: the lookup of npc_d registers as the guess that
@@ -143,7 +153,8 @@ module g6lc_fe_nextline
         // a redirect/override invalidates the guess in flight
         line_taken_q  <= 1'b0;
       end else begin
-        line_taken_q  <= ltaken_q[rd_idx];
+        line_taken_q  <= (HypCfg.FeNextlineTagged ? lconf_q[rd_idx][1] : ltaken_q[rd_idx]) &&
+                         (!HypCfg.FeNextlineTagged || (ltag_q[rd_idx] == rd_tag));
         line_target_q <= ltarget_q[rd_idx];
       end
     end
@@ -151,20 +162,55 @@ module g6lc_fe_nextline
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         ltaken_q  <= '0;
+        lconf_q   <= '0;
         ltarget_q <= '0;
+        ltag_q    <= '0;
 `ifdef G6LC_MUT_FE_NL_FLUSH_WIPE
       end else if (flush_i) begin
         ltaken_q <= '0;
+        lconf_q  <= '0;
 `else
       end else if (flush_bp_i) begin
         ltaken_q <= '0;
+        lconf_q  <= '0;
 `endif
       end else if (train_valid_i) begin
-        // the taken flag doubles as the valid bit — masking it with
-        // train_tagdom_i both refuses non-adjudicable taken guesses and
-        // clears a stale entry on any not-taken/unqualified write
-        ltaken_q[wr_idx]  <= train_taken_i & train_tagdom_i;
-        ltarget_q[wr_idx] <= train_target_i;
+        if (!HypCfg.FeNextlineTagged) begin
+          // the taken flag doubles as the valid bit — masking it with
+          // train_tagdom_i both refuses non-adjudicable taken guesses and
+          // clears a stale entry on any not-taken/unqualified write
+          ltaken_q[wr_idx]  <= train_taken_i & train_tagdom_i;
+          ltarget_q[wr_idx] <= train_target_i;
+          ltag_q[wr_idx]    <= wr_tag;
+        end else if (train_taken_i && train_tagdom_i) begin
+          if (train_uncond_i) begin
+            lconf_q[wr_idx]   <= 2'b11;
+            ltaken_q[wr_idx]  <= 1'b1;
+            ltarget_q[wr_idx] <= train_target_i;
+            ltag_q[wr_idx]    <= wr_tag;
+          end else if ((ltag_q[wr_idx] == wr_tag) && (ltarget_q[wr_idx] == train_target_i)) begin
+            automatic logic [1:0] c_inc;
+            c_inc = (lconf_q[wr_idx] == 2'b11) ? 2'b11 : (lconf_q[wr_idx] + 2'd1);
+            lconf_q[wr_idx]  <= c_inc;
+            ltaken_q[wr_idx] <= c_inc[1];
+          end else if (!lconf_q[wr_idx][1]) begin
+            lconf_q[wr_idx]   <= 2'b01;
+            ltaken_q[wr_idx]  <= 1'b0;
+            ltarget_q[wr_idx] <= train_target_i;
+            ltag_q[wr_idx]    <= wr_tag;
+          end else begin
+            automatic logic [1:0] c_dec;
+            c_dec = lconf_q[wr_idx] - 2'd1;
+            lconf_q[wr_idx]  <= c_dec;
+            ltaken_q[wr_idx] <= c_dec[1];
+          end
+        end else if (ltag_q[wr_idx] == wr_tag) begin
+          automatic logic [1:0] c_nt;
+          c_nt = (train_uncond_i || (lconf_q[wr_idx] == 2'b00))
+                 ? 2'b00 : (lconf_q[wr_idx] - 2'd1);
+          lconf_q[wr_idx]  <= c_nt;
+          ltaken_q[wr_idx] <= c_nt[1];
+        end
       end
     end
   end else begin : gen_no_line_table

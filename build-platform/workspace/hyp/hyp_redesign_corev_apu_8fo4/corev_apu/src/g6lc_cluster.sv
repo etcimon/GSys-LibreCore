@@ -184,8 +184,9 @@ module g6lc_cluster
   logic                l1_inv_valid[NC];
   logic                l1_inv_ready[NC];
 
-  axi_req_t  hub_mem_req;
-  axi_resp_t hub_mem_resp;
+  axi_req_t  hub_mem_req, hub_wc_req;
+  axi_resp_t hub_mem_resp, hub_wc_resp;
+  logic      hub_wc_idle;
 
   logic l2_miss_w, l2_evict_v;
   logic [AXI_ADDR_WIDTH-1:0] l2_evict_a;
@@ -364,7 +365,7 @@ module g6lc_cluster
       end
       //pragma translate_on
       // idle: nothing outstanding and nothing being presented on any request channel
-      assign core_noc_idle[c] = (inflight_q == 8'd0) & ~core_req[c].aw_valid &
+      assign core_noc_idle[c] = (inflight_q == 8'd0) & hub_wc_idle & ~core_req[c].aw_valid &
                                 ~core_req[c].ar_valid & ~core_req[c].w_valid;
       assign core_sleep_ok[c] = core_wfi_all[c] & core_noc_idle[c] & ~core_wake[c] &
                                 ~debug_req_i[c] & ~l1_inv_valid[c] & ~cmo_done[c] &
@@ -629,8 +630,40 @@ module g6lc_cluster
   end
 
   // --------------------
-  // L2 → L3 → PF → DRAM
+  // Post-hub 64-byte write combiner → L2 → L3 → PF → DRAM
   // --------------------
+  // Placed at the coherence serialization point (downstream of i_hub), so
+  // every core store still triggers exact LINE_B (16B) L1 snoop invalidations
+  // before 8 x 8B sequential beats coalesce into a single 64B L2/L3/DRAM burst.
+  localparam int unsigned WC_LINE_B =
+      (G6LCCfg.L2LineWidth != 0) ? (G6LCCfg.L2LineWidth / 8) : 32'd64;
+  logic l2_raw_write_idle;
+  g6lc_axi_write_combiner #(
+      .Enable        (G6LCCfg.WriteCombineEn),
+      .LINE_BYTES    (WC_LINE_B),
+      .AXI_ADDR_WIDTH(AXI_ADDR_WIDTH),
+      .AXI_DATA_WIDTH(AXI_DATA_WIDTH),
+      .AXI_ID_WIDTH  (AXI_ID_WIDTH),
+      .AXI_USER_WIDTH(AXI_USER_WIDTH),
+      .RamBase       ((G6LCCfg.NrCachedRegionRules >= 1) ? G6LCCfg.CachedRegionAddrBase[63:0]
+                                                         : 64'h0000_0000_8000_0000),
+      .RamBytes      ((G6LCCfg.NrCachedRegionRules >= 1) ? G6LCCfg.CachedRegionLength[63:0]
+                                                         : 64'h0000_0000_4000_0000),
+      .axi_req_t     (axi_req_t),
+      .axi_resp_t    (axi_resp_t)
+  ) i_hub_write_combiner (
+      .clk_i,
+      .rst_ni,
+      .flush_i   ((&core_wfi_all) | (|cmo_req_v) | cmo_l2_v | l2_back_inval_v | llc_quiesce),
+      .up_req_i  (hub_mem_req),
+      .up_resp_o (hub_mem_resp),
+      .dn_req_o  (hub_wc_req),
+      .dn_resp_i (hub_wc_resp),
+      .wc_idle_o (hub_wc_idle),
+      .wc_merge_o(),
+      .wc_burst_o()
+  );
+
   axi_req_t  l2_mst_req, l3_mst_req;
   axi_resp_t l2_mst_resp, l3_mst_resp;
 
@@ -668,8 +701,8 @@ module g6lc_cluster
     ) i_l2 (
         .clk_i,
         .rst_ni,
-        .slv_req_i          (hub_mem_req),
-        .slv_resp_o         (hub_mem_resp),
+        .slv_req_i          (hub_wc_req),
+        .slv_resp_o         (hub_wc_resp),
         .mst_req_o          (l2_mst_req),
         .mst_resp_i         (l2_mst_resp),
         .l2_hit_o           (),
@@ -703,21 +736,23 @@ module g6lc_cluster
         .l2_back_inval_valid_i (l2_back_inval_v),
         .l2_back_inval_addr_i  (l2_back_inval_a),
         .l2_back_inval_ready_o (l2_back_inval_ready),
-        .l2_write_idle_o       (l2_idle_w),
+        .l2_write_idle_o       (l2_raw_write_idle),
         .l2_quiesce_i          (llc_quiesce),
         .l2_block_slv_i        (l2_block_slv),
         .l2_idle_o             (l2_all_idle),
         .l2_inval_all_i        (llc_inval_q),
         .l2_inval_all_done_o   (l2_inval_all_done)
     );
+    assign l2_idle_w = l2_raw_write_idle & hub_wc_idle;
   end else begin : gen_no_l2
-    assign l2_mst_req   = hub_mem_req;
-    assign hub_mem_resp = l2_mst_resp;
-    assign l2_miss_w    = 1'b0;
-    assign l2_evict_v   = 1'b0;
-    assign l2_evict_a   = '0;
+    assign l2_mst_req        = hub_wc_req;
+    assign hub_wc_resp       = l2_mst_resp;
+    assign l2_miss_w         = 1'b0;
+    assign l2_evict_v        = 1'b0;
+    assign l2_evict_a        = '0;
     assign l2_back_inval_ready = 1'b1;
-    assign l2_idle_w    = 1'b1;
+    assign l2_raw_write_idle = 1'b1;
+    assign l2_idle_w         = hub_wc_idle;
     assign l2_all_idle  = 1'b1;
     assign l2_inval_all_done = llc_inval_q;
     assign l2_pwhold_w  = 1'b0;

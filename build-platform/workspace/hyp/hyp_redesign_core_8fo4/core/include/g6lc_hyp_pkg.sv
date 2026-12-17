@@ -126,6 +126,8 @@ package g6lc_hyp_pkg;
     // yields after this many cycles even if it has not reached
     // SmtFetchQuantum fetches.
     int unsigned SmtCycleQuantum;
+    bit FeNextlineTagged;
+    bit IqEarlyWake;
   } g6lc_hyp_cfg_t;
 
   // Pre-redesign behaviour: single stages, no banking, no overrides.
@@ -177,7 +179,9 @@ package g6lc_hyp_pkg;
       // unconditionally (AMO_RESULT_FORM), so even the pre-redesign
       // profile carries 2 — the ==1 arm does not exist yet.
       MissunitResultStages: 2,
-      SmtCycleQuantum: 0
+      SmtCycleQuantum: 0,
+      FeNextlineTagged: 1'b0,
+      IqEarlyWake: 1'b0
   };
 
   // The 8-FO4 operating point.
@@ -246,7 +250,9 @@ package g6lc_hyp_pkg;
       // Same r76 note as HypDefault: the formed-result register is
       // unconditional in today's missunit.
       MissunitResultStages: 2,
-      SmtCycleQuantum: 16384
+      SmtCycleQuantum: 16384,
+      FeNextlineTagged: 1'b1,
+      IqEarlyWake: 1'b1
   };
 
   // r76 deep-publish profile: Hyp8 with LoadPubStages==2. The registered
@@ -303,7 +309,9 @@ package g6lc_hyp_pkg;
       CommitStages: 1,
       AesStages: 1,
       MissunitResultStages: 2,
-      SmtCycleQuantum: 16384
+      SmtCycleQuantum: 16384,
+      FeNextlineTagged: 1'b1,
+      IqEarlyWake: 1'b1
   };
 
   // r127: the profile the integrated core has actually run. Until r127

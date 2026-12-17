@@ -368,7 +368,7 @@ module g6lc_bp_top
     g6lc_bp_loop #(
         .G6LCCfg     (G6LCCfg),
         .bht_update_t(bht_update_t),
-        .NR_ENTRIES  (16)
+        .NR_ENTRIES  ((TABLE_ENTRIES >= 256) ? 64 : 16)
     ) i_loop (
         .clk_i,
         .rst_ni,
@@ -387,7 +387,7 @@ module g6lc_bp_top
     g6lc_bp_statcor #(
         .G6LCCfg     (G6LCCfg),
         .bht_update_t(bht_update_t),
-        .NR_ENTRIES  (64)
+        .NR_ENTRIES  ((TABLE_ENTRIES >= 256) ? 256 : 64)
     ) i_sc (
         .clk_i,
         .rst_ni,
