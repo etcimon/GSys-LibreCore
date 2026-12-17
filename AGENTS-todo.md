@@ -360,6 +360,30 @@
   geometry/memory/sampler + scratch data copy), low marginal risk given
   the byte-identical record + shared consumer.  No execution vector
   exists (would need a generated push-descriptor graphics session).
+  **PUSHED-IMAGE EXECUTION VECTOR LANDED+VERIFIED (2026-12-17):**
+  `ue_gpos_ftexpush_1` — base `ftex` (1x1 COMBINED_IMAGE_SAMPLER,
+  fs_tex_implicit) but the image descriptor reaches the draw through
+  `vkCmdPushDescriptorSet` (push overlay is the sole source; `.json`
+  confirms no `vkCmdBindDescriptorSets`).  vn_golden gains
+  `is_ftexpush='ftexpush' in gfx` (clean: only 'ftex'+'ftexpush'
+  substrings match, no ftex* variant/fsubo/gpush collision) and the
+  bind/push emission site generalizes to push either the UBO
+  (fsubopush) or the image `VkDescriptorImageInfo{sampler,imageView,
+  imageLayout}` (ftexpush, descriptorType=1) — the same write the bound
+  `vkUpdateDescriptorSets` posts, so the resolved record is
+  byte-identical.  No model/RTL change needed: `GraphicsBindings.
+  _push_descriptors`/`_push_operand` already dispatch image dtype 0-3 →
+  `push_image_descriptor`, and the profile `[keep.vkCmdPushDescriptorSet]
+  + [optional_handles]` already stage `pImageInfo.{sampler,imageView,
+  imageLayout}`.  **Verified:** vgtop `+vec=ue_gpos_ftexpush_1` PASS
+  cases=28 checks=17122 pixwr=512 — identical to bound `ue_gpos_ftex_1`
+  (same coverage+checks), proving the pushed record resolves to the same
+  sampled texel through StPdImg*/StPdMip/StPdSmp*→W_TX; vgsys PASS
+  cases=28 checks=17293.  fsubopush_1/ftex_1 re-PASS unchanged.
+  Registered in regen_vectors.sh + run-apu-{vgtop,vgtop_lf,vgsys}.sh +
+  ops/sessions.txt.  D-PUSH image arm now has end-to-end execution
+  coverage; remaining D-PUSH residual is only the lifetime-vs-secondary
+  review.
 - [ ] APU D-IDX DI-L2 per-record validity (2026-12-15) — core LANDED,
   residuals open. **Change:** element-resolve failures in descriptor updates
   no longer poison the set. `g6lc_apu_vnfront.sv` `StUpdElemCk` dropped the

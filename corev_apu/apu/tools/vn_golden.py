@@ -13542,6 +13542,15 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # 'fsubopush' contains 'fsubo' so is_fsubo/has_fs_buffer/fs_ubo.spv
         # all inherit; is_fsubocopy stays False (no 'fsubocopy' substring).
         is_fsubopush = 'fsubopush' in gfx
+        # ftexpush: same 1x1 COMBINED_IMAGE_SAMPLER fragment texture read
+        # as base ftex but the image descriptor reaches the draw through
+        # vkCmdPushDescriptorSet (push overlay) instead of
+        # vkCmdBindDescriptorSets — end-to-end coverage of the D-PUSH
+        # image resolve arms (StPdImg*/StPdMip/StPdSmp*) feeding W_TX.
+        # 'ftexpush' contains 'ftex' so is_ftex/fs_tex_implicit.spv/the
+        # is_tex setup all inherit; no other ftex* variant substring
+        # matches, and it carries neither 'fsubo' nor 'gpush'.
+        is_ftexpush = 'ftexpush' in gfx
         has_fs_buffer = is_fsubo or is_interlock
         fs_buffer_type = 7 if is_interlock else 6
         fs_buffer_bytes = 80 if is_interlock else 16
@@ -17149,23 +17158,34 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                       pValues=b''.join(struct.pack('<f', w)
                                        for w in (0.1, 0.2, 0.3, 1.0))))),
         ] if is_gpush else []) + ([
-            # fsubopush: push the same single-UBO write through
+            # fsubopush/ftexpush: push the single descriptor write through
             # vkCmdPushDescriptorSet instead of binding a descriptor set.
             # dstSet is a LOOKUP handle the push decoder ignores; the
             # pushed (set=0,binding=0,element=0) write is the sole
             # descriptor source resolve() sees (no vkCmdBindDescriptorSets
             # -> self.sets stays empty -> the push overlay must supply it).
+            # fsubopush pushes the UBO (buffer dtype); ftexpush pushes the
+            # COMBINED_IMAGE_SAMPLER (image dtype 1) — the same
+            # VkDescriptorImageInfo {sampler,imageView,imageLayout} the
+            # bound vkUpdateDescriptorSets writes, so the resolved record
+            # is byte-identical and only the push-vs-bind path differs.
             ('vkCmdPushDescriptorSet', dict(
                 commandBuffer=cbdraw, pipelineBindPoint=0, layout=X['pl'],
                 set=0, descriptorWriteCount=1,
                 pDescriptorWrites=[st('VkWriteDescriptorSet',
                     dstSet=X['ds'], dstBinding=0, dstArrayElement=0,
-                    descriptorCount=1, descriptorType=fs_buffer_type,
-                    pImageInfo=[], pTexelBufferView=[],
-                    pBufferInfo=[st('VkDescriptorBufferInfo',
+                    descriptorCount=1,
+                    descriptorType=1 if is_ftexpush else fs_buffer_type,
+                    pImageInfo=([st('VkDescriptorImageInfo',
+                                    sampler=X['smp'], imageView=X['tview'],
+                                    imageLayout=0)]
+                                if is_ftexpush else []),
+                    pTexelBufferView=[],
+                    pBufferInfo=([st('VkDescriptorBufferInfo',
                                     buffer=X['ubo'], offset=0,
-                                    range=fs_buffer_bytes)])]))
-            if is_fsubopush else
+                                    range=fs_buffer_bytes)]
+                                 if not is_ftexpush else []))]))
+            if (is_fsubopush or is_ftexpush) else
             ('vkCmdBindDescriptorSets', dict(
                 commandBuffer=cbdraw, pipelineBindPoint=0,
                 layout=X['pl'], firstSet=0, descriptorSetCount=1,

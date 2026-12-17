@@ -394,6 +394,11 @@ python3 $G --graphics-session ue_gpos_vtex_1 1
 # same 1x1 COMBINED_IMAGE_SAMPLER (FRAGMENT stage, implicit LOD) ->
 # constant colour; exercises the FS texture/sampler descriptor path
 python3 $G --graphics-session ue_gpos_ftex_1 1
+# D-PUSH image arm: same 1x1 COMBINED_IMAGE_SAMPLER fragment read as
+# ftex but the image descriptor arrives via vkCmdPushDescriptorSet
+# (push overlay is the sole source — no bind); exercises the StPdImg*/
+# StPdMip/StPdSmp* resolve arms feeding W_TX end-to-end.
+python3 $G --graphics-session ue_gpos_ftexpush_1 1
 # fragment discard/helper lane: fs_kill drops a FragCoord 8x8
 # checkerboard; vs_pos3 keeps vcol constant so tri_w holds on survivors
 python3 $G --graphics-session ue_gpos_kill_1 1

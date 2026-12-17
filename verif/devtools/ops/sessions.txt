@@ -185,6 +185,7 @@ ue_gpos_ftexmir_1
 ue_gpos_ftexn_1
 ue_gpos_ftexpi_1
 ue_gpos_ftexpj_1
+ue_gpos_ftexpush_1
 ue_gpos_ftexq_1
 ue_gpos_ftexr_1
 ue_gpos_ftexs_1
