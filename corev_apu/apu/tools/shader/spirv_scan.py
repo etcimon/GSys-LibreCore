@@ -93,7 +93,7 @@ BI_GFX = dict(POSITION=0, POINTSIZE=1, CLIPDIST=3, CULLDIST=4,
               PRIMITIVEID=7, INVOCATIONID=8, LAYER=9, VIEWPORTINDEX=10,
               TESSLEVELOUTER=11, TESSLEVELINNER=12, TESSCOORD=13,
               PATCHVERTICES=14,
-              FRAGCOORD=15, FRONTFACING=17, SAMPLEID=18, SAMPLEPOS=19,
+              FRAGCOORD=15, POINTCOORD=16, FRONTFACING=17, SAMPLEID=18, SAMPLEPOS=19,
               SAMPLEMASK=20, HELPERINVOCATION=23,
               FRAGDEPTH=22,
               SUBGROUPSIZE=36, NUMSUBGROUPS=38, SUBGROUPID=40,
@@ -127,9 +127,10 @@ VARY_LOCS = 8
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)  # 144 (VS-in slot 8 = VertexIndex/InstanceIndex)
 VARY_STRIDE = 16 * (2 + VARY_LOCS)  # 160 (VS-out PointSize slot 9)
 VARY_PTSZ = 16 * (1 + VARY_LOCS)    # 144: gl_PointSize byte offset (slot 9)
-FSIN_STRIDE = 168                   # 144 + 24 B barycentric payload
+FSIN_STRIDE = 176                   # 168 + 8 B PointCoord vec2
 FSIN_BARY_OFF = 144                 # BaryCoordKHR {p0,p1,p2} f32 x3
 FSIN_BARYNP_OFF = 156               # BaryCoordNoPerspKHR {l0,l1,l2} f32 x3
+FSIN_POINTCOORD_OFF = 168           # PointCoord {s,t} f32 x2
 # interface-variable/pointer flags nibble (var row w0[31:28], init
 # row w0[31:28], pointer tag comp1[31:28])
 VF_REC = 0x1     # aperture record access
@@ -267,6 +268,7 @@ class Scanner:
         self.flat_mask = 0         # FS Input varyings marked Flat (bit/loc)
         self.nopersp_mask = 0      # FS Input varyings marked NoPerspective
         self.fs_bary = 0           # FS declares BaryCoordKHR(1)/BaryCoordNoPerspKHR(2)
+        self.fs_pcoord = 0         # FS declares PointCoord (FS-in record +168)
         self.localsize = (0, 0, 0)
         self.scratch = 0
         self.slab = 0
@@ -724,6 +726,14 @@ class Scanner:
                             off = FSIN_BARYNP_OFF
                             rec = True
                             self.fs_bary |= 2
+                        elif bi == BI_GFX['POINTCOORD']:
+                            # largePoints: gl_PointCoord vec2 -> FS-in
+                            # record +168; the rasterizer fills it for
+                            # point-primitive fragments (0.5+(fragCtr-
+                            # pointCtr)/pointSize per axis).
+                            off = FSIN_POINTCOORD_OFF
+                            rec = True
+                            self.fs_pcoord = 1
                         elif bi not in (BI_GFX['FRONTFACING'],
                                         BI_GFX['HELPERINVOCATION'],
                                         BI_GFX['PRIMITIVEID'],

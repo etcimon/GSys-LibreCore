@@ -221,6 +221,10 @@ module g6lc_apu_shmod
     // BaryCoordNoPerspKHR → entry.word3[24] tells the rasterizer to
     // emit the 24 B barycentric payload at FS-in record +144
     logic        fs_bary_q;
+    // largePoints PointCoord: FS declares the PointCoord builtin →
+    // entry.fs_pcoord tells the rasterizer to emit the 8 B {s,t} vec2
+    // at FS-in record +168 for point-primitive fragments
+    logic        fs_pcoord_q;
     typedef enum logic [3:0] { IlOff, IlCap, IlExt, IlMode, IlBody,
                                IlHeld, IlReleased, IlReturn, IlDone } il_e;
     il_e il_q, il_d;
@@ -489,7 +493,7 @@ module g6lc_apu_shmod
     // checked per variable in S_VRB (compute keeps 24..29 only)
     function automatic logic is_bi_ok(input logic [15:0] b);
       unique case (b)
-        0,1,3,4,7,8,9,10,11,12,13,14,15,17,18,19,20,22,23,
+        0,1,3,4,7,8,9,10,11,12,13,14,15,16,17,18,19,20,22,23,
         24,25,26,27,28,29,
         36,38,40,41,42,43,
         16'd4416,16'd4417,16'd4418,16'd4419,16'd4420,
@@ -1497,7 +1501,7 @@ module g6lc_apu_shmod
         ent_fn_q <= '0; fn_at_q <= '0; fn_id_q <= '0;
         fn_cnt_q <= '0; fn_par_q <= '0; fn_pb_q <= '0;
         fn_head_q <= 1'b0; is_par_q <= 1'b0;
-        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
+        fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; fs_pcoord_q <= 1'b0; il_q <= IlOff;
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
         vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
         ptsz_np_q <= '0;
@@ -1565,7 +1569,7 @@ module g6lc_apu_shmod
               em_q <= APU_SH_EM_GLCOMPUTE;
               ent_fn_q <= '0; fn_cnt_q <= '0; fn_par_q <= '0;
               fn_pb_q <= '0; fn_head_q <= 1'b0; is_par_q <= 1'b0;
-              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
+              fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; fs_pcoord_q <= 1'b0; il_q <= IlOff;
               vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
               vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
               ptsz_np_q <= '0;
@@ -2766,6 +2770,14 @@ module g6lc_apu_shmod
                               voff_q <= 16'(APU_SH_FSIN_BARYNP);
                               vfl_q  <= APU_SH_VF_REC;
                               fs_bary_q <= 1'b1;
+                            end else if (vrb_bi == APU_SH_BI_POINTCOORD) begin
+                              // largePoints: gl_PointCoord vec2 -> FS-in
+                              // record +168; entry.fs_pcoord tells the
+                              // rasterizer to emit {s,t} for point
+                              // fragments.
+                              voff_q <= 16'(APU_SH_FSIN_POINTCOORD);
+                              vfl_q  <= APU_SH_VF_REC;
+                              fs_pcoord_q <= 1'b1;
                             end else if (vrb_bi != APU_SH_BI_FRONTFACING &&
                                      vrb_bi != APU_SH_BI_HELPER &&
                                      vrb_bi != APU_SH_BI_PRIMITIVEID &&
@@ -2978,6 +2990,10 @@ module g6lc_apu_shmod
             done_pl_o.entry.fs_fdepth <= fs_fdepth_q;
             done_pl_o.entry.fs_ordered <= il_q == IlDone;
             done_pl_o.entry.fs_bary <= fs_bary_q;
+            // largePoints PointCoord: the FS declared the PointCoord
+            // builtin — the rasterizer emits the {s,t} vec2 at FS-in
+            // record +168 for point-primitive fragments.
+            done_pl_o.entry.fs_pcoord <= fs_pcoord_q;
             // TP5: reuse-unsafe iff an unconditional side-effect opcode
             // was seen, or both an OpStore and an SBUF variable exist
             done_pl_o.entry.vs_sidefx <=

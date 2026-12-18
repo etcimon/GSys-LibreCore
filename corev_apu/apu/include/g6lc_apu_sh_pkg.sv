@@ -98,6 +98,7 @@ package g6lc_apu_sh_pkg;
   localparam logic [6:0] APU_SH_BI_TESSCOORD     = 7'd13;  // TES in vec3 TessCoord
   localparam logic [6:0] APU_SH_BI_PATCHVERTICES = 7'd14;  // TCS/TES in PatchVertices
   localparam logic [6:0] APU_SH_BI_FRAGCOORD     = 7'd15;  // FS Input, record slot 0 = {x+.5, y+.5, z, 1/w}
+  localparam logic [6:0] APU_SH_BI_POINTCOORD   = 7'd16;  // FS Input, record slot @APU_SH_FSIN_POINTCOORD = {s,t} f32
   localparam logic [6:0] APU_SH_BI_FRONTFACING   = 7'd17;  // FS Input builtin value
   localparam logic [6:0] APU_SH_BI_SAMPLEID      = 7'd18;  // FS MSAA SampleId
   localparam logic [6:0] APU_SH_BI_SAMPLEPOS     = 7'd19;  // FS MSAA vec2 SamplePosition
@@ -139,8 +140,9 @@ package g6lc_apu_sh_pkg;
   //                                 stride APU_SH_VARY_STRIDE = 16*(2+APU_SH_VARY_LOCS)
   //   FS-in  record (per fragment): FragCoord at 0, Location l at 16*(1+l),
   //                                 BaryCoordKHR payload {p0,p1,p2} at +144,
-  //                                 BaryCoordNoPerspKHR {l0,l1,l2} at +156
-  //                                 stride APU_SH_FSIN_STRIDE = 168
+  //                                 BaryCoordNoPerspKHR {l0,l1,l2} at +156,
+  //                                 PointCoord vec2 {s,t} f32 at +168
+  //                                 stride APU_SH_FSIN_STRIDE = 176
   //   FS-out record (per fragment): color Location l at 16*l               stride APU_SH_ATTR_STRIDE
   localparam int unsigned APU_SH_VARY_LOCS   = 8;
   // VS-in records carry a ninth slot (8) with {VertexIndex,
@@ -161,9 +163,15 @@ package g6lc_apu_sh_pkg;
   // second).  Written by the rasterizer only when the bound FS module
   // declares either builtin (entry.fs_bary); the space is reserved
   // unconditionally so the stride stays a compile-time constant.
-  localparam int unsigned APU_SH_FSIN_STRIDE  = 168;  // 144 + 24
+  // largePoints PointCoord: the record then grows an 8 B vec2 payload —
+  // {s,t} f32 at byte offset 168, the fragment's position inside the
+  // point square (0.5 + (fragCenter-pointCenter)/pointSize per axis).
+  // Written by the rasterizer only when the bound FS module declares
+  // PointCoord (entry.fs_pcoord); reserved unconditionally like bary.
+  localparam int unsigned APU_SH_FSIN_STRIDE  = 176;  // 168 + 8
   localparam int unsigned APU_SH_FSIN_BARY    = 144;  // BaryCoordKHR vec3
   localparam int unsigned APU_SH_FSIN_BARYNP  = 156;  // BaryCoordNoPerspKHR vec3
+  localparam int unsigned APU_SH_FSIN_POINTCOORD = 168; // PointCoord vec2 {s,t}
   // graphics wave work (issued by the raster engine on the shcore work port; pseudo-ctypes outside the VN range)
   localparam logic [31:0] APU_SH_WORK_VS  = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase, imm[4]=instance
   localparam logic [31:0] APU_SH_WORK_FS  = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
@@ -384,6 +392,10 @@ package g6lc_apu_sh_pkg;
     // declares BaryCoordKHR or BaryCoordNoPerspKHR → the rasterizer
     // emits the 24 B barycentric payload at FS-in record +144
     logic        fs_bary;
+    // largePoints PointCoord: the FS module declares the PointCoord
+    // builtin → the rasterizer emits the 8 B {s,t} vec2 at FS-in
+    // record +168 for point-primitive fragments.
+    logic        fs_pcoord;
     // TP5: the module can produce a global memory side-effect a vertex-
     // cache hit would wrongly skip — an OpImageWrite, any atomic (a VS
     // has no workgroup shared memory so every VS atomic is global), or

@@ -731,6 +731,7 @@ module g6lc_apu_vnfront
     logic                gp_late_q;   // FS entry.fs_late (G3a-i late-Z)
     logic                gp_fdep_q;   // FS entry.fs_fdepth (writes FragDepth)
     logic                gp_bary_q;   // FS entry.fs_bary (BaryCoord payload)
+    logic                gp_pcoord_q; // FS entry.fs_pcoord (PointCoord vec2)
     logic                gp_vsf_q;    // VS entry.vs_sidefx (TP5 vertex reuse)
     logic                gp_pts_q;    // VS entry.vs_ptsz (lgpt: VS writes gl_PointSize)
     logic [4:0]          gp_nbind_q;
@@ -1245,7 +1246,10 @@ module g6lc_apu_vnfront
       // dynamic state mask + lgpt vs_ptsz at [24]; w62..69 = vertex
       // attributes 8..15.
       if (i == 7'd61)
-        return {7'h0, gp_pts_q, gp_dynmask_q};
+        // [25] = gp_pcoord_q (FS declares PointCoord → rast emits the
+        // 8 B {s,t} vec2 at FS-in record +168); [24] = gp_pts_q (VS
+        // writes gl_PointSize); [23:0] = per-field dynamic mask
+        return {6'h0, gp_pcoord_q, gp_pts_q, gp_dynmask_q};
       if (i >= 7'd62 && i <= 7'd69)
         return gp_atr_q[4'(i - 7'd54)];
       // w70 = static VkPipelineRasterizationStateCreateInfo.lineWidth
@@ -1886,7 +1890,7 @@ module g6lc_apu_vnfront
         gp_mh0_q <= '0; gp_mh1_q <= '0;
         gp_mc0_q <= '0; gp_mc1_q <= '0; gp_fsm_q <= '0;
         gp_late_q <= 1'b0; gp_fdep_q <= 1'b0; gp_vsf_q <= 1'b0;
-        gp_pts_q <= 1'b0;
+        gp_pts_q <= 1'b0; gp_pcoord_q <= 1'b0;
         pl_modh_q <= '0; pl_modc_q <= '0; pl_pin_q <= 1'b0;
         gp_nbind_q <= '0; gp_nattr_q <= '0; gp_i_q <= '0;
         gp_sp_q <= '0;
@@ -7430,6 +7434,7 @@ module g6lc_apu_vnfront
                 gp_late_q <= sm_entry_q.fs_late;
                 gp_fdep_q <= sm_entry_q.fs_fdepth;
                 gp_bary_q <= sm_entry_q.fs_bary;
+                gp_pcoord_q <= sm_entry_q.fs_pcoord;
               end else begin
                 // TP5: VS stage — capture the module's global-side-effect
                 // flag; the draw record carries it to the rasteriser's

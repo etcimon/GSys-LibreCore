@@ -541,8 +541,9 @@ module g6lc_apu_shwave
                       disp_pl_i.imm[APU_SH_FS_ORDERED_BIT];
     wire ordered_bad = !OrderedQuadsEn || disp_pl_i.imm[31:0] == 0 ||
                        disp_pl_i.imm[31:0] > 64 || |disp_pl_i.imm[1:0] ||
-                       // input batch extent: FS-in records are 168 B
-                       // (barycentric payload), VS-in stays ATTR 144 B
+                       // input batch extent: FS-in records are 176 B
+                       // (barycentric payload + PointCoord vec2), VS-in
+                       // stays ATTR 144 B
                        disp_pl_i.imm[63:32] > 32'hffff_ffff -
                          (64*(disp_pl_i.work_id == APU_SH_WORK_FS
                                ? APU_SH_FSIN_STRIDE : APU_SH_ATTR_STRIDE)-1) ||
@@ -588,14 +589,14 @@ module g6lc_apu_shwave
       return (gfx_q == APU_SH_GFX_VS) ? ((x << 7) + (x << 5))
                                       : ((x << 7) + (x << 4));
     endfunction
-    // Record-classify stride select: FS-in records are 168 B
-    // (144 B + 24 B barycentric payload, exact shift-add 0 Mul!),
-    // VS-in stays ATTR 144 B; the non-FS/non-VS VARY branch is dead
-    // (only VS/FS gfx stages exist).
+    // Record-classify stride select: FS-in records are 176 B
+    // (144 B + 24 B barycentric payload + 8 B PointCoord vec2, exact
+    // shift-add 0 Mul!), VS-in stays ATTR 144 B; the non-FS/non-VS
+    // VARY branch is dead (only VS/FS gfx stages exist).
     function automatic logic [31:0] f_mul_rstr(input logic [31:0] x,
                                              input logic is_in,
                                              input logic is_fs);
-      return (is_in && is_fs) ? ((x << 7) + (x << 5) + (x << 3))
+      return (is_in && is_fs) ? ((x << 7) + (x << 5) + (x << 4))
                               : ((x << 7) + (x << 4));
     endfunction
     // F5: desc_i is NOT latched — cmdexec holds desc_o stable from
@@ -7576,9 +7577,9 @@ module g6lc_apu_shwave
               ds_v_q <= 1'b0;
               if (ls_tg_w[3:0] == APU_SH_SC_INPUT) begin
                 ls_bind_q <= {32'h0, in_base_q};
-                // FS-in records are 168 B (barycentric payload);
-                // VS-in stays ATTR 144 B, outputs pick VS=VARY 160 /
-                // FS=ATTR 144 via f_mul_ostr below
+                // FS-in records are 176 B (barycentric payload +
+                // PointCoord vec2); VS-in stays ATTR 144 B, outputs
+                // pick VS=VARY 160 / FS=ATTR 144 via f_mul_ostr below
                 ls_off_q  <= f_mul_rstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q},
                                         1'b1, gfx_q == APU_SH_GFX_FS) + ls_o32_w;
                 ls_bsz_q  <= f_mul_rstr(gcnt_q, 1'b1, gfx_q == APU_SH_GFX_FS);
@@ -9950,7 +9951,7 @@ module g6lc_apu_shwave
               // All stores and late discard records have retired. Keep the
               // batch's instruction budget, robust count and completion ID.
               quads_left_q <= quads_left_q - 4'd1;
-              // ordered-quad advance: FS-in records are 168 B
+              // ordered-quad advance: FS-in records are 176 B
               in_base_q <= in_base_q +
                 (gfx_q == APU_SH_GFX_FS ? 32'(4*APU_SH_FSIN_STRIDE)
                                         : 32'(4*APU_SH_VARY_STRIDE));

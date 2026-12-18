@@ -217,10 +217,11 @@ module g6lc_apu_rast
     localparam int unsigned FSB  = APU_RAST_FS_BATCH;   // 64
     localparam int unsigned ASTR = APU_SH_ATTR_STRIDE;  // 144
     localparam int unsigned VSTR = APU_SH_VARY_STRIDE;  // 160 (largePoints slot 9)
-    // FS-in records are 168 B (144 B FragCoord+varyings + 24 B
-    // barycentric payload); VS-out/clip/vertex-cache records are 160 B
-    // (the VSTR largePoints slot); VS-in/FS-out attribute records stay 144 B.
-    localparam int unsigned FSISTR = APU_SH_FSIN_STRIDE;  // 168
+    // FS-in records are 176 B (144 B FragCoord+varyings + 24 B
+    // barycentric payload + 8 B PointCoord vec2); VS-out/clip/
+    // vertex-cache records are 160 B (the VSTR largePoints slot);
+    // VS-in/FS-out attribute records stay 144 B.
+    localparam int unsigned FSISTR = APU_SH_FSIN_STRIDE;  // 176
     // scratch carve order (pkg): vs_in, vs_out, fs_in, fs_out,
     // clip_out, clip_tmp — each base 64 B aligned.  The two 9-record
     // clip rings are the S-H ping-pong buffers; clip_out always
@@ -229,7 +230,7 @@ module g6lc_apu_rast
     localparam int unsigned OFF_VSI = 0;
     localparam int unsigned OFF_VSO = VSB * ASTR;                          // 9072
     localparam int unsigned OFF_FSI = (OFF_VSO + VSB * VSTR + 63) & ~63;   // 19200
-    localparam int unsigned OFF_FSO = OFF_FSI + FSB * FSISTR;              // 29952
+    localparam int unsigned OFF_FSO = OFF_FSI + FSB * FSISTR;              // 30464
     localparam int unsigned OFF_CLP = (OFF_FSO + FSB * ASTR + 63) & ~63;
     localparam int unsigned OFF_CTP = OFF_CLP + ((9 * VSTR + 63) & ~63);
     // TP5 vertex reuse (scatter-v1).  The six rings above end at
@@ -248,7 +249,7 @@ module g6lc_apu_rast
     localparam int unsigned VTX_WIN_B = VtxCacheEntries * VTXC_STR;
     // FP6 frag-pipeline overlap: bank-1 frag-in (FSI) records park in the
     // carve slack right after the vso_c ring (OFF_VTXC + VSB*VSTR ends at
-    // 52224).  FSI bank-1 = FSB*FSISTR = 10752 B -> OFF_FSI1+10752 = 62976,
+    // 52736).  FSI bank-1 = FSB*FSISTR = 11264 B -> OFF_FSI1+11264 = 64000,
     // still < 64 KiB, so NO record-SRAM growth is needed (unlike a full
     // FSI+FSO pair).  FSO stays single: its writer (shader) and reader
     // (ROP) are ordered by the deferred drain before each wave launch.
@@ -348,7 +349,18 @@ module g6lc_apu_rast
       // lgpt largePoints: POINT_LIST fetches gl_PointSize (VS-out record
       // slot 9, byte 144) before varying/init so S_LN_INIT can size the
       // point square.  Appended so all earlier state numbers hold.
-      S_PT_PSZ       // capture PointSize f32 -> continue varying/init
+      S_PT_PSZ,      // capture PointSize f32 -> continue varying/init
+      // lgpt PointCoord: FS-in record +168 {t,s} f32 for point
+      // primitives.  S_LN_INIT issues one DIV for the per-point scale
+      // K = 2^-8/size (S_PC_K captures it); each fragment then runs two
+      // I2F + two FMADD t_fpgo jobs (S_PC_X0..S_PC_T1) and one t_wq.
+      // Appended so all earlier state numbers hold.
+      S_PC_K,        // capture K = 1/(256*size) -> S_LN_PIX
+      S_PC_X0,       // issue I2F(num_x); ret S_PC_Y0
+      S_PC_Y0,       // capture num_x_f; issue I2F(num_y); ret S_PC_S0
+      S_PC_S0,       // capture num_y_f; issue FMADD(num_x_f*K+0.5); ret S_PC_T0
+      S_PC_T0,       // capture s; issue FMADD(num_y_f*K+0.5); ret S_PC_T1
+      S_PC_T1        // capture t -> t_wq FSIN@168 {t,s} -> S_F_LSET
     } st_e;
     st_e st_q;
 
@@ -945,6 +957,9 @@ module g6lc_apu_rast
     // lgpt largePoints: raw f32 gl_PointSize latched from VS-out record
     // slot 9 (byte 144) at S_PT_PSZ; integer size derives via f_line_w.
     logic [31:0]  psz_q;
+    // lgpt PointCoord: per-point scale K = 1/(256*size) (f32) latched at
+    // S_LN_INIT; per-fragment I2F operands/results for {t,s} at FS-in +168
+    logic [31:0]  pc_k_q, pc_fx_q, pc_fy_q, pc_sq_q;
     logic [15:0]  prim_layer_q;             // active primitive Layer (0..2047)
     logic [3:0]   prim_vp_q;                // active primitive ViewportIndex (0..15)
     logic [3:0]   msaa_cov_q;               // per-sample MSAA coverage mask [3:0]
@@ -1087,6 +1102,12 @@ module g6lc_apu_rast
     // payload at +144): exact shift-add, still 0 Mul!
     function automatic logic [63:0] f_mul168(input logic [15:0] e);
       return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {45'h0, e, 3'h0};
+    endfunction
+    // largePoints PointCoord: FS-in stride grew 168 -> 176 (record
+    // 144 B + 24 B bary + 8 B PointCoord vec2 at +168).  176 =
+    // 128+32+16: exact shift-add, still 0 Mul!  VTXC_STR stays 168.
+    function automatic logic [63:0] f_mulfsin(input logic [15:0] e);
+      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {44'h0, e, 4'h0};
     endfunction
     wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul168(f_vt_ent(vt_cur_ib));
     wire [63:0]  vt_rec_addr_w  = vt_tag_addr_w + 64'd8;   // record word0
@@ -2114,6 +2135,17 @@ module g6lc_apu_rast
     wire signed [15:0] pt_px0_w = f_pt_lo(vxi_q[l0_w], pt_sz_w);
     wire signed [15:0] pt_px1_w = pt_px0_w + signed'({1'b0, pt_sz_w}) - 16'sd1;
     wire signed [15:0] pt_py0_w = f_pt_lo(vyi_q[l0_w], pt_sz_w);
+    // lgpt PointCoord (FS-in record +168): active only for point
+    // primitives whose FS declares the builtin.  The per-axis value is
+    //   coord = 0.5 + (fragCenter - pointCenter)/size
+    //         = 0.5 + num*K,  num = frag*256 + 128 - vtx   (1/256 px int)
+    //         K   = 1/(256*size) = 2^-8/size               (f32, pc_k_q)
+    // fragCenter = px+0.5 -> frag*256+128 in 1/256 px units; vtx = the
+    // point vertex window coord vxi_q[l0_w]/vyi_q[l0_w] (16.8).  num is
+    // an exact signed integer so I2F is lossless for in-range points.
+    wire        pc_en     = dr_q.fs_pcoord && (point_w || poly_pt_q);
+    wire signed [31:0] pc_nx_w = signed'({16'h0, px_q} <<< 8) + 32'sd128 - vxi_q[l0_w];
+    wire signed [31:0] pc_ny_w = signed'({16'h0, py_q} <<< 8) + 32'sd128 - vyi_q[l0_w];
     // Effective Bresenham endpoints (signed 16.8 -> integer pixel, kept at
     // 32 bits so the delta comparisons match the legacy vxi_q>>>8 width).
     // For a point primitive the point square is walked as a
@@ -4172,7 +4204,7 @@ module g6lc_apu_rast
           // write fs_in slot0 {px+.5, py+.5, z, inverse clip W}
           S_F_W0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}),
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}),
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_W1;
             end
@@ -4181,7 +4213,7 @@ module g6lc_apu_rast
             // FP6: rdiv_q still armed means the deferred 1/wsum capture
             // has not landed. Drain it before advancing to the varyings.
             if (wq_ok && !rdiv_q) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd8,
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                    {frag_invw_q, fz_q}, 8'hFF);
               lc_q <= '0;
               // fragmentShaderBarycentric: when the FS declares either
@@ -4228,21 +4260,21 @@ module g6lc_apu_rast
           end
           S_F_WB3: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd144,
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd144,
                    {conv_q[1], conv_q[0]}, 8'hFF);   // {persp.y, persp.x}
               st_q <= S_F_WB4;
             end
           end
           S_F_WB4: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd152,
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd152,
                    {lam_q[0], conv_q[2]}, 8'hFF);    // {nopersp.x, persp.z}
               st_q <= S_F_WB5;
             end
           end
           S_F_WB5: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) + 64'd160,
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd160,
                    {lam_q[2], lam_q[1]}, 8'hFF);     // {nopersp.z, nopersp.y}
               st_q <= S_F_LSET;
             end
@@ -4373,7 +4405,7 @@ module g6lc_apu_rast
           end
           S_F_VW0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) +
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0},
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_VW1;
@@ -4381,7 +4413,7 @@ module g6lc_apu_rast
           end
           S_F_VW1: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mul168({10'h0, f_q}) +
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
               // land the cursor on the next ACTIVE location (nva_w) or 8
@@ -4410,6 +4442,55 @@ module g6lc_apu_rast
               st_q <= S_MPW;
             end else
               st_q <= S_LN_INIT;
+          end
+          // ---- lgpt PointCoord: {t,s} f32 -> FS-in record +168 ---------
+          // Reached from S_LN_PIX for a point fragment when pc_en.  px_q/
+          // py_q are settled (S_LN_PIX latched them), vxi_q[l0_w]/
+          // vyi_q[l0_w] hold this point's window centre and pc_k_q its
+          // 1/(256*size) scale.  coord = 0.5 + I2F(num)*K with
+          // num = frag*256 + 128 - vtx (exact int, 1/256 px units).  All
+          // fp jobs run the shared t_fpgo -> S_FPW -> fp_res_q path; the
+          // result register is captured one state after each issue.
+          S_PC_K: begin
+            pc_k_q <= fp_res_q;                 // K = 2^-8/size (f32)
+            st_q   <= S_LN_PIX;
+          end
+          S_PC_X0: begin
+            fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;  // I2F
+            fp_a_q <= pc_nx_w;
+            fp_ret_q <= S_PC_Y0;
+            t_fpgo();
+          end
+          S_PC_Y0: begin
+            pc_fx_q <= fp_res_q;                // num_x_f = I2F(num_x)
+            fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+            fp_a_q <= pc_ny_w;
+            fp_ret_q <= S_PC_S0;
+            t_fpgo();
+          end
+          S_PC_S0: begin
+            pc_fy_q <= fp_res_q;                // num_y_f = I2F(num_y)
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;  // FMADD
+            fp_a_q <= pc_fx_q; fp_b_q <= pc_k_q; fp_c_q <= 32'h3F00_0000;
+            fp_ret_q <= S_PC_T0;
+            t_fpgo();
+          end
+          S_PC_T0: begin
+            pc_sq_q <= fp_res_q;                // s = num_x_f*K + 0.5
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+            fp_a_q <= pc_fy_q; fp_b_q <= pc_k_q; fp_c_q <= 32'h3F00_0000;
+            fp_ret_q <= S_PC_T1;
+            t_fpgo();
+          end
+          S_PC_T1: begin
+            // fp_res_q = t = num_y_f*K + 0.5 (stable: no new fp job is
+            // issued while parked on wq_ok).  vec2 {s,t}: s -> +168 low,
+            // t -> +172 high, matching the FragCoord {x,y} byte order.
+            if (wq_ok) begin
+              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd168,
+                   {fp_res_q, pc_sq_q}, 8'hFF);
+              st_q <= S_F_LSET;
+            end
           end
           S_LN_VF2: begin
             var_q[0][0][0] <= mp_res_q[31:0];
@@ -4467,7 +4548,24 @@ module g6lc_apu_rast
             lw_hi_q     <= pt_sq_w ? 8'(pt_sz_w - 7'd1) : signed'({1'b0, ln_lw_w >> 1});
             lw_off_q    <= pt_sq_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
             lw_xmaj_q   <= pt_sq_w ? 1'b1 : (ln_adx_w >= ln_ady_w);
-            st_q        <= S_LN_PIX;
+            // lgpt PointCoord: latch the per-point scale K = 1/(256*size)
+            // before this primitive's fragment walk.  A PointSize-writing
+            // VS sources size from the fetched gl_PointSize (psz_q) via
+            // one fp DIV; otherwise size == 1 so K == 2^-8 exactly.  The
+            // divide runs through the shared t_fpgo/S_FPW path and lands
+            // in pc_k_q at S_PC_K before the first fragment needs it.
+            if (pc_en) begin
+              if (dr_q.vs_ptsz) begin
+                fp_kind_q <= 2'd1; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                fp_a_q <= 32'h3B80_0000; fp_b_q <= psz_q;
+                fp_ret_q <= S_PC_K;
+                t_fpgo();
+              end else begin
+                pc_k_q <= 32'h3B80_0000;
+                st_q   <= S_LN_PIX;
+              end
+            end else
+              st_q <= S_LN_PIX;
           end
           S_LN_PIX: begin
             if (ln_lxe_w < 16'sd0 || ln_lye_w < 16'sd0 ||
@@ -4481,7 +4579,11 @@ module g6lc_apu_rast
               py_q  <= 16'(ln_lye_w);
               lc_q  <= '0;
               c_q   <= '0;
-              st_q  <= S_F_LSET;
+              // lgpt PointCoord: a point fragment with the builtin
+              // declared detours through the {t,s} compute + FSIN@168
+              // write before the shared varying loop; everything else
+              // (lines, non-PointCoord shaders) goes straight to S_F_LSET.
+              st_q  <= pc_en ? S_PC_X0 : S_F_LSET;
             end
           end
           S_LN_STEP: begin
@@ -5437,13 +5539,13 @@ module g6lc_apu_rast
     assign wq_push = wq_ok && (st_q inside {
         S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
         S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
-        S_F_WB3, S_F_WB4, S_F_WB5});
+        S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1});
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         wq_push |-> wq_ok);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q inside {S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
                       S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
-                      S_ROP_WR, S_F_WB3, S_F_WB4, S_F_WB5} && !wq_ok)
+                      S_ROP_WR, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1} && !wq_ok)
         |=> (st_q == $past(st_q)));
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the
     //    merged interpolation chains S_F_LE0 / S_F_V0 (RP2); in_valid

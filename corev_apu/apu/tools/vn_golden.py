@@ -8586,6 +8586,45 @@ def gfx_demdrv_pixels(verts, cols, vp, sc, cw, ch, front_ccw, cull):
     return out
 
 
+def gfx_pcoord_pixels(PTS, size, sc, cw, ch):
+    """lgpt largePoints PointCoord oracle — per covered fragment pixel the
+    FS reads gl_PointCoord {s,t} = 0.5 + (fragCenter - pointCenter)/size
+    per axis (CTS vktShaderRenderBuiltinVarTests.cpp).  Mirror the RTL:
+    num = frag*256 + 128 - pointCenter16.8 (exact int, 1/256-px units),
+    K = 1/(256*size) f32, coord = FMADD(I2F(num), K, 0.5).  Each PTS entry
+    is a (vx_b, vy_b) RG8 vertex byte pair mapped through the same fbx/fby
+    -> _f2i_rne 16.8 window transform the is_lgpt coverage model uses, and
+    the square footprint is f_pt_lo(v, size) = (v - 128*size + 128) >> 8.
+    Overlapping points resolve last-drawn-wins (dict overwrite in vertex
+    order).  -> {(px,py): packed RGBA8 word} with o_color=vec4(s,t,0,1)."""
+    fma = getattr(math, 'fma', lambda a, b, c: a * b + c)
+    scx, scy, scw, sch = sc
+    x_lo, x_hi = max(scx, 0), min(scx + scw, cw)
+    y_lo, y_hi = max(scy, 0), min(scy + sch, ch)
+    K = _f32(1.0 / _f32(float(256 * size)))        # 1/(256*size), f32
+    half = _f32(0.5)
+    out = {}
+    for vx_b, vy_b in PTS:
+        fbx = _f32(((1.998 * vx_b / 255.0 - 0.999) + 1.0) * 0.5 * cw)
+        fby = _f32(((1.998 * vy_b / 255.0 - 0.999) + 1.0) * 0.5 * ch)
+        wx = _f2i_rne(_f32(fbx * 256.0))
+        wy = _f2i_rne(_f32(fby * 256.0))
+        px0 = (wx - 128 * size + 128) >> 8
+        py0 = (wy - 128 * size + 128) >> 8
+        for px in range(px0, px0 + size):
+            if not (x_lo <= px < x_hi):
+                continue
+            nx = px * 256 + 128 - wx
+            s = _f32(fma(_f32(float(nx)), K, half))
+            for py in range(py0, py0 + size):
+                if not (y_lo <= py < y_hi):
+                    continue
+                ny = py * 256 + 128 - wy
+                t = _f32(fma(_f32(float(ny)), K, half))
+                out[(px, py)] = _u8pack((s, t, 0.0, 1.0))
+    return out
+
+
 def load_shvec(name):
     """Parse sh_vectors/<name>.{hex,exp} into a compute-session vec.
 
@@ -13308,6 +13347,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # 'ptsrg8' so is_pts still selects the point topology/FS; 'lgpt'
         # only overrides the VS and the coverage footprint.
         is_lgpt = 'lgpt' in gfx
+        # pcoord: largePoints gl_PointCoord — the lgpt point pipeline with
+        # an FS that reads the builtin (fs_pcoord.spv -> BuiltIn PointCoord
+        # -> FS-in record +168).  'pcoord' is unique; is_pts/is_lgpt still
+        # select the POINT_LIST topology, RG8 vertex buffer and the
+        # PointSize=4 VS, so the name carries 'ptsrg8'+'lgpt' too.
+        is_pcoord = 'pcoord' in gfx
         # inst: instanced draw — vs_inst offsets clip-x by
         # 0.4*gl_InstanceIndex-0.6 per instance; fs_flat keeps one
         # colour so expected coverage is the union over INST_N
@@ -13607,6 +13652,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         fs_spv = [w[0] for w in struct.iter_unpack(
             '<I', (spvd / ('fs_ubo_array.spv' if is_fsubocopy else
                           'fs_ubo.spv' if is_fsubo else
+                          'fs_pcoord.spv' if is_pcoord else
                           'fs_white.spv' if is_pts else
                           'fs_deriv.spv' if is_deriv else
                           'fs_deriv2.spv' if is_deriv2 else
@@ -15836,6 +15882,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     _wbb = _sm.fmul(_sm.i2f(_rr, True), _K16)
                     _wb |= cl_f32_u8(_wbb) << (8 * _c)
                 exp_img.append(_wb)
+        elif is_pcoord:
+            # lgpt PointCoord: per-fragment gl_PointCoord {s,t} ->
+            # o_color=vec4(s,t,0,1) -> UNORM8.  gfx_pcoord_pixels mirrors
+            # the RTL FMADD(I2F(num),K,0.5) bit-exactly and resolves
+            # overlapping point squares last-drawn-wins.
+            _gp = gfx_pcoord_pixels(PTS, LGP_S, SC, CW, CH)
+            exp_img = [_gp.get((w % CW, w // CW), clr_w)
+                       for w in range(CW * CH)]
         else:
             # is_stdf/is_stf: a depth-NEVER or stencil-compare fail sets
             # help_q -> the fragment is discarded before the colour write

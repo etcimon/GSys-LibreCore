@@ -4763,6 +4763,9 @@ module g6lc_apu_cmdexec
                   // lgpt: VS writes gl_PointSize -> VS-out record slot 9
                   // is fresh; the rasteriser may size points from it
                   rd_q.vs_ptsz <= op_cpl_i.rdata[24];
+                  // lgpt PointCoord: FS declares the builtin -> raster
+                  // emits the {s,t} vec2 at FS-in record +168
+                  rd_q.fs_pcoord <= op_cpl_i.rdata[25];
                 end
                 7'd62, 7'd63, 7'd64, 7'd65,
                 7'd66, 7'd67, 7'd68, 7'd69: begin

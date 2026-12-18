@@ -73,6 +73,7 @@ package g6lc_apu_rast_pkg;
     logic              fs_ordered;           // pinned FS requires ordered, complete pixel quads
     logic              vs_sidefx;            // TP5: VS module may side-effect globally -> vertex reuse unsafe
     logic              vs_ptsz;              // lgpt: VS writes gl_PointSize -> VS-out record slot 9 is fresh
+    logic              fs_pcoord;            // lgpt PointCoord: FS declares builtin -> emit {s,t} vec2 at FS-in record +168
     logic [7:0]        topology;             // VkPrimitiveTopology: 0..10 (POINT/LINE/TRI/ADJACENCY/PATCH)
     logic [1:0]        poly_mode;            // VkPolygonMode: 0 fill, 1 line, 2 point
     logic              rast_discard;         // rasterizerDiscardEnable
