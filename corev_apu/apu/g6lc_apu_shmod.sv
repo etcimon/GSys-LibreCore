@@ -326,6 +326,16 @@ module g6lc_apu_shmod
     // packed layout — a running total of the preceding members' sizes
     // (carry/borrow structs carry no decorations).
     wire [15:0] moff_w = md_found_s ? mdv_off : nat_off_q;
+    // largePoints: a gl_PerVertex builtin member lands on its VS-out
+    // RECORD slot, not the packed member offset — Position->0,
+    // PointSize->APU_SH_VARY_PTSZ (slot 9).  Clip/CullDistance keep
+    // moff_w (still VF_DROP via MF_DROP); non-builtin members (mdv_bi
+    // == 7'h7F) keep moff_w.  Only gl_PerVertex may carry builtin
+    // members (S_TY validation), so this cannot fire on a plain struct.
+    wire [15:0] memb_rec_off =
+        (mdv_bi == APU_SH_BI_POSITION)  ? 16'd0 :
+        (mdv_bi == APU_SH_BI_POINTSIZE) ? 16'(APU_SH_VARY_PTSZ) :
+        moff_w;
 
     // ---- opcode predicates -------------------------------------------
     function automatic logic is_accepted(input logic [15:0] o);
@@ -495,9 +505,11 @@ module g6lc_apu_shmod
         default: is_mbi_ok = 1'b0;
       endcase
     endfunction
+    // largePoints: PointSize (1) is a real VS-out record member now
+    // (slot 9); only ClipDistance (3) / CullDistance (4) stay dropped.
     function automatic logic is_mbi_drop(input logic [15:0] b);
       unique case (b)
-        1,3,4: is_mbi_drop = 1'b1;
+        3,4: is_mbi_drop = 1'b1;
         default: is_mbi_drop = 1'b0;
       endcase
     endfunction
@@ -835,9 +847,12 @@ module g6lc_apu_shmod
                   mb_req = 1'b1; mb_we = 1'b1;
                   mb_addr = {slot_q, MW'(n_memb_q + (ph_q >> 1))};
                   // [63:50]: the member's word offset inside a VALUE of
-                  // the struct (logical image) — lw_q before this member
+                  // the struct (logical image) — lw_q before this member.
+                  // [15:0] off = memb_rec_off: builtin members carry their
+                  // record slot (Position 0 / PointSize APU_SH_VARY_PTSZ),
+                  // plain members the packed offset moff_w.
                   mb_wdata = {lw_q[13:0], ops_q[1 + (ph_q >> 1)][9:0],
-                              mdv_fl, mdv_ms, moff_w};
+                              mdv_fl, mdv_ms, memb_rec_off};
                 end
                 if (ph_q == 6'(2 * (wc_q - 2))) begin
                   ty_req = 1'b1; ty_we = 1'b1;
@@ -2630,9 +2645,13 @@ module g6lc_apu_shmod
                                 vrb_bi == APU_SH_BI_TESSLEVELOUTER ||
                                 vrb_bi == APU_SH_BI_TESSLEVELINNER)
                               vfl_q <= APU_SH_VF_REC;
-                            else if (vrb_bi == APU_SH_BI_POINTSIZE ||
-                                     vrb_bi == APU_SH_BI_CLIPDIST ||
-                                     vrb_bi == APU_SH_BI_CULLDIST)
+                            else if (vrb_bi == APU_SH_BI_POINTSIZE) begin
+                              // largePoints: gl_PointSize -> VS-out record
+                              // slot 9 (byte APU_SH_VARY_PTSZ)
+                              voff_q <= 16'(APU_SH_VARY_PTSZ);
+                              vfl_q  <= APU_SH_VF_REC;
+                            end else if (vrb_bi == APU_SH_BI_CLIPDIST ||
+                                         vrb_bi == APU_SH_BI_CULLDIST)
                               vfl_q <= APU_SH_VF_DROP;
                             else begin
                               fl_code_q <= APU_SH_FAULT_VAR;

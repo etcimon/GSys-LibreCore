@@ -126,6 +126,7 @@ MBR_BI_OK = {BI_GFX['POSITION'], BI_GFX['POINTSIZE'],
 VARY_LOCS = 8
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)  # 144 (VS-in slot 8 = VertexIndex/InstanceIndex)
 VARY_STRIDE = 16 * (2 + VARY_LOCS)  # 160 (VS-out PointSize slot 9)
+VARY_PTSZ = 16 * (1 + VARY_LOCS)    # 144: gl_PointSize byte offset (slot 9)
 FSIN_STRIDE = 168                   # 144 + 24 B barycentric payload
 FSIN_BARY_OFF = 144                 # BaryCoordKHR {p0,p1,p2} f32 x3
 FSIN_BARYNP_OFF = 156               # BaryCoordNoPerspKHR {l0,l1,l2} f32 x3
@@ -519,7 +520,14 @@ class Scanner:
                     raise Fault(FAULT['FWDREF'], opc, at)
                 d = self.mdecor.get((rid, i), {})
                 mo = d.get('offset', noff)
-                self.members.append(dict(type=mt, offset=mo,
+                # largePoints: a gl_PerVertex builtin member's access
+                # offset is its VS-out record slot — Position->0,
+                # PointSize->VARY_PTSZ (slot 9).  noff/woff keep the
+                # packed layout for sizing; only the record offset moves.
+                bi_m = d.get('builtin')
+                mo_acc = (0 if bi_m == BI_GFX['POSITION'] else
+                          VARY_PTSZ if bi_m == BI_GFX['POINTSIZE'] else mo)
+                self.members.append(dict(type=mt, offset=mo_acc,
                                          mstride=d.get('mstride', 0),
                                          flags=d.get('flags', 0),
                                          woff=woff))
@@ -678,8 +686,12 @@ class Scanner:
                                   BI_GFX['TESSLEVELOUTER'],
                                   BI_GFX['TESSLEVELINNER']):
                             rec = True           # record slot 0 / aux
+                        elif bi == BI_GFX['POINTSIZE']:
+                            # largePoints: gl_PointSize -> VS-out slot 9
+                            off = VARY_PTSZ
+                            rec = True
                         elif bi in BI_GFX_DROP:
-                            drop = True          # stores dropped/loads 0
+                            drop = True          # Clip/CullDistance: dropped
                         else:
                             raise Fault(FAULT['VAR'], OP['Variable'], at)
                     elif loc is not None:
@@ -959,12 +971,13 @@ class Scanner:
         elif dec == DEC['MatrixStride']:
             d['mstride'] = ops[3]
         elif dec == DEC['Builtin']:
-            # gl_PerVertex members: Position (record slot 0) or the
-            # dropped region (PointSize/ClipDistance/CullDistance)
+            # gl_PerVertex members: Position (record slot 0), PointSize
+            # (record slot 9 @VARY_PTSZ) or the dropped region
+            # (ClipDistance/CullDistance)
             if ops[3] not in MBR_BI_OK:
                 raise Fault(FAULT['DECOR'], opc, at)
             d['builtin'] = ops[3]
-            if ops[3] in BI_GFX_DROP:
+            if ops[3] in BI_GFX_DROP and ops[3] != BI_GFX['POINTSIZE']:
                 d['flags'] = d.get('flags', 0) | MF_DROP
         else:
             d['flags'] = d.get('flags', 0) | (1 << (dec % 8))
