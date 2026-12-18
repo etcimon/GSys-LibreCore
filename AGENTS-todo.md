@@ -185,15 +185,25 @@
   `vn_golden.py` hardcodes `gl_PointSize=1`. Plan per
   `cts-rasterization.md`/performance-area-scalability.md: points+wide
   lines as two-triangle quads (FP5/FP6) — LARGE raster feature.
-  **`alphaToOne`** (+ whole multisample state) — `alphaToOne=true`,
-  `sampleRateShading=true` advertised (L63, L70) but vnfront has **no
-  multisample decode**: `gp_msaa_q`/`gp_ssh_q`/`gp_a2c_q`/`gp_a2o_q`
-  (`g6lc_apu_vnfront.sv` L744-747) are only ever reset to 0 (L1886) and
-  packed into the state word (L1208) — never assigned non-zero;
-  generator emits `pMultisampleState=None`. cmdexec `rd_q.alpha_to_one`
-  (w25[30]→rast writeback) is wired but the source bit is never set.
-  Both need coordinated generator+vnfront(+rast for point-size) work —
-  same atomic-landing class as MSAA, not model-only fixes.
+  **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
+  `VkPipelineMultisampleStateCreateInfo` decode path is now wired:
+  profile KEEP markers (`vn_device_profile.toml` ~L971) → regen
+  `g6lc_apu_vn_pkg.sv` (ops L2332-2341) → vnfront `StGpCap` phases
+  `7'd92-96` between rasterization and depthStencil (presence-gated,
+  per-pipeline clears in `StPipeH0`, `rasterizationSamples` bounded to
+  advertised `{1,2,4}`→`gp_msaa_q{0,1,2}`) → ObjPay `gp_pay_w`
+  `{a2o@30,a2c@29,ssh@28,msaa@[27:26]}` → cmdexec w25 → rast writeback
+  `rop_b3` (`alpha_to_one ? 1.0f : res_q[3]`, pre-existing). Model
+  `_gpipe_build` consumes the staged words + packs w25 identically;
+  generator emits the struct for the `a2o` session and the oracle
+  forces covered alpha→1.0 on the is_bloff base. Vector
+  `ue_gpos_a2obloff_1` (COL α=0.625 → stores 0xFF) registered in
+  vgtop/vgtop_lf/vgsys; a2o + 14 graphics siblings PASS bit-exact,
+  graphics unit tests OK. **Residual MSAA gap (still open):**
+  `sampleShadingEnable`, `alphaToCoverageEnable`, per-sample resolve
+  and `rasterizationSamples>1` are decoded but raster treats non-1 as
+  single-sample (`ordered_bad` skips the opt-in interlock) — real
+  multisample rasterization remains unimplemented.
 
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
