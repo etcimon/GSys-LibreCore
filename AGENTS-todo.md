@@ -330,13 +330,40 @@
   pending Stage C/D).  **Unused downstream** — mask correctness awaits the
   Stage F oracle; samples=1 regression must stay bit-identical.
   (3) **Depth** — early-Z `S_DZ_RD/DI/DM/C2/WR` reads ONE `dz_q`
-  texel/px (L4115-4190); late-Z defers to `S_ROP_D*`.  MSAA needs
-  per-sample depth read/test/write (4× storage + 4× compare; the
-  interpolated z differs per sample position on sloped triangles).
+  texel/px (L4154-4242); late-Z defers to `S_ROP_LRD/LDI/LDM/LC/LW`
+  (L5005+).  **Stage C design (recon complete, semantics confirmed vs
+  Vulkan spec fragops "Depth Test" + PIPE-L4):** with
+  `sampleShadingEnable=false` the fragment depth `zc_w`/`fz_q` is the
+  pixel-CENTRE interpolated value used for ALL samples — NO per-sample
+  z interpolation is needed (per-sample z only under sample shading,
+  Stage E).  Per covered sample s: `f_dcmp(depth_op, zc_w, depth[s])`;
+  fail ⇒ clear coverage bit s ("coverage for the sample is set to 0").
+  Depth/stencil WRITE `zc_w`→each passing covered sample.  **Addressing:**
+  per-sample depth addr = `dz_da_addr_w + s*dz_plane_off_w` where
+  `dz_plane_off_w = dr_q.da.layer_bytes >> dr_q.da.samples`
+  (`layer_bytes`=`samples`*`plane`, `.samples`=log2 count from Stage A;
+  samples=1 ⇒ offset 0 ⇒ unchanged).  `da_layer_off_w` already uses
+  `layer_bytes` so whole-layer stride is correct.  **Stencil** rides the
+  same per-sample D24S8 texel ({S8,D24} per sample).  **Constraint:**
+  `mp_*` port = one 8B access/cycle ⇒ ns reads + ≤ns writes per fragment,
+  serialized; D32/D24S8=4B/px (2px/word), D16=2B/px (4px/word), same
+  byte-lane decode per sample at a different plane base.  **Approach:**
+  add `ms_s_q` sample cursor + `ms_dpass_q[3:0]` per-sample pass
+  accumulator; when `msaa_samples>1 && !fs_late` loop samples through the
+  existing RD→DI→DM→C2 decode/compare (reused per sample), accumulate
+  pass bits, then coverage-after-depth = `fs_msaa_q & ms_dpass_q` gates
+  colour (Stage D).  Mirror the same loop in the `S_ROP_L*` late-Z path
+  for `fs_late`.  samples=1 must stay bit-identical (cursor stays 0).
+  MSAA correctness unverifiable until Stage F oracle — groundwork only.
   (4) **Stencil** — per-sample (currently D24S8 high-byte front-only).
   (5) **Color** — ROP writes one texel/px/attachment (`at_q` cursor,
-  `rop_ca_addr_w`); MSAA writes the shaded colour to each covered+
-  depth/stencil-passing sample (sample mask `dr_q.sample_mask`).
+  `rop_ca_addr_w`); MSAA writes the shaded colour to each
+  coverage∩depth/stencil-passing sample (`fs_msaa_q & ms_dpass_q`,
+  gated by `dr_q.sample_mask`).  Per-sample colour addr =
+  `rop_ca_addr_w + s*(ca[at_q].layer_bytes >> ca[at_q].samples)` — same
+  plane-offset formula as depth; `ca_layer_off_w` already uses
+  `layer_bytes`.  The ROP colour-write states (`S_ROP_WR`/`S_ROP_C*`)
+  need the same sample-cursor loop as depth.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
