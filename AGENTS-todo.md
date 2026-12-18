@@ -1257,6 +1257,35 @@
     scan suppressed the authoritative capture). Verified live:
     `hyp8-owrt256-nobc-boot` 1→249 rows, `hyp8-owrt256-rate` 1→20 rows.
     Only surviving run dirs benefit; deleted-dir runs unrecoverable.
+  - **nobc-boot census RESOLUTION (canonical `tracedb/query.py` reports +
+    pairing correlation, run 13653):** every report cross-checked —
+    `primary`=empty, `hangs`=empty, `buckets`=context-noise only,
+    `retirecheck` 199 pairs/0 mismatch, `diff` vs `owrt256-rate` is a
+    boot-depth artifact (rate stopped @80 M in U-Boot → 0 ptw/ife vs
+    nobc-boot already in MMU-on kernel). **ife↔ptw pairing:** 20,888/26,969
+    `ife.priv1` forward-match a `ptw.fetch.*` walk record at same addr +
+    |Δcyc|≤8 (77%); reverse 26,689/32,815 ptw.fetch pair back (~81%).
+    Residual = 3 `itlb_hit=1` (no walk → no ptw record, correct) + timing
+    skew — **the two etype families are the SAME wrong-path ifetch events
+    seen at the PTW-walk and IFU-fault taps**, not independent bugs.
+    `ife.priv1` VA split refined: near-null `<64K` 16,180 (60%) + kernel
+    `0xffffff…` 6,661 + **wild/data-value targets** 4,128 — the "other"
+    bucket is dominated by ASCII-looking VAs (`0x20202020`="    ",
+    `0x656e6966`="fine") + high-entropy randoms = branch/return targets
+    computed from speculative data → textbook wrong-path. **satp census:**
+    `0x8170f` dominates early (kernel swapper pgd) across all ptw etypes;
+    `0x8307x/9x` per-process pgds appear only in the ≥1.8 G userspace
+    window → normal Linux MMU, two address spaces as expected.
+    `ptw.data.kernel` is ~70% garbage-base (`0xffffffffffffffff`=-1
+    family, 270/381) = wrong-path loads, ~30% real kernel VA.
+    `ptw.data.user`/`fetch.user` all genuine user VAs → architectural
+    demand paging. `mem_viol` timeline column is NOT an event etype (0
+    matches) — census/sample-derived stall metric (max 744 k cumulative),
+    steady ~60–80 k/200 M baseline, not an issue. `pc_sample` 100 % priv1
+    after boot = thin user layer doing syscalls, kernel does the work.
+    **Net: run 13653 is clean — all 86 k events are known wrong-path
+    (RFIX-131a-02/-03/-04), architectural demand paging, or benign
+    bookkeeping; zero new/unresolved classes.**
   - **`mcobun5-wfix13` HUNG — instruction-fetch deadlock (NEW finding,
     separate from the 2 B ingest):** relaunched gated build (pid
     2451360, no `*_rvfi.txt` flood, outdir 384 K) wedged in early
