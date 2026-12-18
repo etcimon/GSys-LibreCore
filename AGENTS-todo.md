@@ -185,41 +185,32 @@
   `apiVersion=1.4.0` feature floor (see `*2`-transfer entry, "feature
   floor" finding — resolution is completing the feature set or a
   deliberate feature-floor decision, NOT flag flips). Confirmed gaps:
-  **`largePoints`** — `largePoints=true` + `pointSizeRange=[1,64]` +
-  `pointSizeGranularity=1.0` advertised (`vn_device_profile.toml` L69,
-  L293-295) but `PointSize`/`Clip`/`CullDistance` builtins are
-  unconditionally dropped in `g6lc_apu_shwave.sv` via `APU_SH_VF_DROP`
-  (~L7369-7373, L7547-7550); `g6lc_apu_rast.sv` has **no point-size
-  field** (`point_w` is topology-only, `topology==8'd0` ~L1272);
-  `vn_golden.py` hardcodes `gl_PointSize=1`. **Recon 2026-12-17**
-  (dataflow map for the next session): `PointSize` is builtin
-  `APU_SH_BI_POINTSIZE=1` (`sh_pkg.sv` L89) and is dropped on TWO
-  paths — (a) direct builtin output var → `vfl_q<=APU_SH_VF_DROP` at
-  `g6lc_apu_shmod.sv` L2633-2636, (b) `gl_PerVertex` struct member →
-  `APU_SH_MF_DROP` member flag (`is_mbi_drop` L498-503 marks builtins
-  {1,3,4}) → `shwave` W_CHM1 L7372-7373 + store/load drop L7546-7551.
-  **Record-slot blocker:** VS-out/clip_out/clip_tmp/vertex-cache
-  records are all fixed `VSTR=APU_SH_VARY_STRIDE=144` B (Position@0 +
-  Location0-7 @16*(1+l), `sh_pkg.sv` L143-148); the 152 B
-  `VTXC_STR=VSTR+8` cache entry is record+8 B tag, NOT spare — there
-  is **no free slot** for a scalar PointSize. `clip_out`/`clip_tmp`
-  rings (`rast` OFF_CLP/OFF_CTP, `9*VSTR` each) re-emit VS-out-format
-  records so PointSize must survive the S-H clipper or be re-fetched.
-  `point_w` path: `S_OC_G1` outcode→`S_T0R`→single-pixel emit (~L3009,
-  L3528, L4418); no size field reaches it. **FS side:** `PointCoord`
-  builtin input also absent (needed for non-vacuous oracle). **Design
-  decision needed** (pick before coding): (1) grow VSTR 144→160 +
-  `f_mul144`→new stride (invasive — touches shader record writes,
-  clipper, all record consumers, FS-in 168 B); (2) parallel PointSize
-  sideband f32[vertex] in the record carve + a rast fetch path for
-  point prims (no record growth; needs a new aperture region +
-  per-vertex index); (3) expand points→two-tri quads at the
-  VS-out→clip boundary consuming PointSize once (matches the FP5/FP6
-  quad plan, avoids carrying size through clip/rast records but needs
-  the size at that boundary anyway). All three still need the shader
-  un-drop + a record/sideband home first — that is the shared Stage-1
-  blocker. LARGE multi-module feature (shmod+shwave+sh_pkg record
-  layout+rast clipper+point emit+FS PointCoord+model oracle).
+  **`largePoints`** — **SUBSTANTIALLY LANDED 2026-12-17** across four
+  commits (design option 1, record-grow, was picked):
+  `cb1d833fa` Stage-1a grew `VARY_STRIDE` 144→160 with PointSize at
+  record byte 144/slot 9 (ATTR_STRIDE stays 144, FSIN stays 168);
+  `a728047e8` Stage-1b un-dropped PointSize in `g6lc_apu_shmod.sv`
+  (`VF_REC`/`voff=144` for direct vars + `memb_rec_off` remap for
+  `gl_PerVertex` member1) and `spirv_scan.py`; `7bb49a19a` Stage-2a
+  made `g6lc_apu_rast.sv` fetch PointSize at `S_PT_PSZ` and walk each
+  POINT_LIST vertex as an `s×s` square through the verified `S_LN_*`
+  Bresenham machinery (`f_pt_lo` left/top bound, `lw_off∈[0,s-1]`
+  perpendicular rows, `f_line_w` clamps size to [1,64], `s==1` collapses
+  to the legacy single pixel); `7e7213b78` Stage-3/4 added the
+  `is_lgpt` oracle path in `vn_golden.py`, `corpus/vs_cts_lgpt.spv`
+  (`gl_PointSize=4`), and vector **`ue_gpos_ptsrg8_lgpt_1`** (registered
+  in `run-apu-vgsys.sh`) — **PASS, 18 points × 4×4 = 288 px bit-exact**.
+  Original recon/design note follows. `PointSize`/`Clip`/`CullDistance`
+  were unconditionally dropped via `APU_SH_VF_DROP`/`APU_SH_MF_DROP`;
+  `point_w` was topology-only with no size field; `vn_golden.py`
+  hardcoded `gl_PointSize=1`. **Residual (not yet done):**
+  (a) `poly_pt_q` (POLYGON_MODE_POINT on triangles) still reads a stale
+  record slot 9 — needs a "VS writes PointSize" flag plumbed
+  spirv-entry→vnfront pipeline word→cmdexec→`dr_q` before coverage can
+  extend to it; (b) `PointCoord` per-fragment FS-in builtin needs an
+  FSIN_STRIDE growth (deferred); (c) point shaders that do not declare
+  `gl_PointSize` rely on slot-9 being fresh — safe for POINT_LIST
+  (always declares it) but the flag closes the general case.
   **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
   `VkPipelineMultisampleStateCreateInfo` decode path is now wired:
   profile KEEP markers (`vn_device_profile.toml` ~L971) → regen
