@@ -13302,6 +13302,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # derives the point from gl_VertexIndex
         is_vidx = 'ptsvidx' in gfx
         is_pts = 'ptsrg8' in gfx or is_vidx
+        # lgpt: Vulkan 1.4 largePoints — the ptsrg8 point pipeline with
+        # gl_PointSize = 4 (vs_cts_lgpt.spv) so each vertex covers an
+        # s x s fragment square instead of one pixel.  The name carries
+        # 'ptsrg8' so is_pts still selects the point topology/FS; 'lgpt'
+        # only overrides the VS and the coverage footprint.
+        is_lgpt = 'lgpt' in gfx
         # inst: instanced draw — vs_inst offsets clip-x by
         # 0.4*gl_InstanceIndex-0.6 per instance; fs_flat keeps one
         # colour so expected coverage is the union over INST_N
@@ -13543,6 +13549,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # passthru/flat pair forces a=1 and cannot see a blend
         vs_spv = [w[0] for w in struct.iter_unpack(
             '<I', (spvd / ('vs_cts_vidx.spv' if is_vidx else
+                          'vs_cts_lgpt.spv' if is_lgpt else
                           'vs_cts_pbvb.spv' if is_pts else
                           'vs_inst.spv' if is_inst else
                           'vs_texlod.spv' if is_vtex else
@@ -14300,9 +14307,40 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             pb = bytes(b & 0xFF for p in PTS for b in p)
             pb += bytes((-len(pb)) % 4)
             vb_words = [w[0] for w in struct.iter_unpack('<I', pb)]
-            cov = {(fbpix(x), fbpix(y)) for x, y in PTS}
+            if is_lgpt:
+                # lgpt largePoints: each vertex rasterizes as an
+                # LGP_S x LGP_S square (gl_PointSize = LGP_S in
+                # vs_cts_lgpt.spv).  Mirror g6lc_apu_rast f_pt_lo on the
+                # signed 16.8 window coord: the square's top-left pixel
+                # is floor((v - 128*s + 128)/256) and it covers the next
+                # s-1 pixels on each axis.  fb is the analytic window
+                # coord (== the viewport sx for VP=(0,0,CW,CH)); quantize
+                # to the same 16.8 fixed point the raster transform emits.
+                LGP_S = 4
+                scx, scy, scw, sch = SC
+                x_lo, x_hi = max(scx, 0), min(scx + scw, CW)
+                y_lo, y_hi = max(scy, 0), min(scy + sch, CH)
+                cov = set()
+                for vx_b, vy_b in PTS:
+                    fbx = _f32(((1.998 * vx_b / 255.0 - 0.999) + 1.0)
+                               * 0.5 * CW)
+                    fby = _f32(((1.998 * vy_b / 255.0 - 0.999) + 1.0)
+                               * 0.5 * CH)
+                    wx = _f2i_rne(_f32(fbx * 256.0))
+                    wy = _f2i_rne(_f32(fby * 256.0))
+                    px0 = (wx - 128 * LGP_S + 128) >> 8
+                    py0 = (wy - 128 * LGP_S + 128) >> 8
+                    for px in range(px0, px0 + LGP_S):
+                        if not (x_lo <= px < x_hi):
+                            continue
+                        for py in range(py0, py0 + LGP_S):
+                            if y_lo <= py < y_hi:
+                                cov.add((px, py))
+            else:
+                cov = {(fbpix(x), fbpix(y)) for x, y in PTS}
             tri_w = 0xFFFF_FFFF                       # white RGBA8
-            note('ptsrg8: %d points, %d px covered' % (PTS_N, len(cov)))
+            note('%s: %d points, %d px covered'
+                 % ('lgpt' if is_lgpt else 'ptsrg8', PTS_N, len(cov)))
         if is_fsubo:
             tri_w = 0xFF00FF00            # UBO colour (0,1,0,1) as RGBA8
         if is_interlock:
