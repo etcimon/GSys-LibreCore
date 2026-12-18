@@ -561,8 +561,19 @@
   substitute) — each extracted to a `_fw` helper + `gfx_interp_map`
   centre uv + resolve.  Verified `ue_msaa{,4_}_{ftexr,ftexmir,ftexc}_1`
   PASS (`.exp` differs single-sample, 2x vs 4x; note: a stale pre-edit
-  `.exp` correctly FAILed, proving discrimination).  6 features done:
-  persp, ftexn/l/r/mir/c.
+  `.exp` correctly FAILed, proving discrimination).  **ftexs MSAA
+  DONE:** NEAREST+RGBA8_SRGB+CLAMP_TO_EDGE — per-channel sRGB decode
+  (`_s8`/`_n8` via `srgb_lut.TO_LIN16`+K16) extracted to `_fw`,
+  `gfx_interp_map` centre uv + resolve.  Verified
+  `ue_msaa{,4_}_ftexs_1` PASS.  **ftex_gath/ftexh MSAA DONE:**
+  gather (`ue_msaa{,4_}_ftex_gath_1` — note flag is `'ftex_gath' in
+  gfx` with underscore; `ftexgath` without it is a plain-MPAA dup,
+  deleted) extracted to `_ftexgath_fw` (8.8 coord floor → 4 footprint
+  texels CLAMP_TO_EDGE unfiltered, comp0/comp1 picks); ftexh
+  (RGBA16F→UNORM8) extracted to `_ftexh_fw` (`TEX16` fp16→`f16u8`
+  per channel).  Both `ue_msaa{,4_}_{ftex_gath,ftexh}_1` PASS,
+  `.exp` differs single-sample AND 2x vs 4x.  9 features done:
+  persp, ftexn/l/r/mir/c/s/gath/h.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on

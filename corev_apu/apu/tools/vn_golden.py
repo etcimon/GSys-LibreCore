@@ -15350,7 +15350,6 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # (cl_f32_u8) re-quantises.  RGB is NOT byte-identity — the
             # sRGB->linear->UNORM8 roundtrip reshapes the codes.
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _K = _f32(struct.unpack('<f', struct.pack('<I', 0x37800080))[0])
             def _s8(b):                    # sRGB byte -> UNORM8 out
                 return cl_f32_u8(_f32bits(
@@ -15358,13 +15357,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             def _n8(b):                    # UNORM byte -> UNORM8 out
                 return cl_f32_u8(_f32bits(
                     _f32(float((b & 0xFF) * 0x101) * _K)))
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexs_fw(_v):
                 _iu = int(_f32(_v[0] * TEX_W))
                 _iv = int(_f32(_v[1] * TEX_H))
                 _iu = 0 if _iu < 0 else (TEX_W - 1 if _iu >= TEX_W
@@ -15372,10 +15365,33 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _iv = 0 if _iv < 0 else (TEX_H - 1 if _iv >= TEX_H
                                          else _iv)
                 _tw = TEX_TEXELS[_iv * TEX_W + _iu]
-                exp_img.append((_s8(_tw & 0xFF) |
-                                (_s8((_tw >> 8) & 0xFF) << 8) |
-                                (_s8((_tw >> 16) & 0xFF) << 16) |
-                                (_n8((_tw >> 24) & 0xFF) << 24)))
+                return (_s8(_tw & 0xFF)
+                        | (_s8((_tw >> 8) & 0xFF) << 8)
+                        | (_s8((_tw >> 16) & 0xFF) << 16)
+                        | (_n8((_tw >> 24) & 0xFF) << 24))
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexs_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexs_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexgath:
             # OpImageGather + ConstOffset footprint (W_TX* gather arm):
             # 8.8 coord su=floor(u*w*256-128) identical to LINEAR; the
@@ -15388,25 +15404,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # g1 comp1 + ConstOffset(1,0) -> base iu+1, iv:
             #   o.z=pt0'.G=(iu+1,iv+1), o.w=pt2'.G=(iu+2,iv).
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             def _g(i, j, c):        # gather channel c of clamped texel
                 _ci = 0 if i < 0 else (TEX_W - 1 if i >= TEX_W else i)
                 _cj = 0 if j < 0 else (TEX_H - 1 if j >= TEX_H else j)
                 return (TEX_TEXELS[_cj * TEX_W + _ci] >> (8 * c)) & 0xFF
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexgath_fw(_v):
                 _su = int(math.floor(_f32(_v[0] * TEX_W * 256 - 128)))
                 _sv = int(math.floor(_f32(_v[1] * TEX_H * 256 - 128)))
                 _iu, _iv = _su >> 8, _sv >> 8
-                exp_img.append(_g(_iu, _iv + 1, 0) |
-                               (_g(_iu, _iv, 0) << 8) |
-                               (_g(_iu + 1, _iv + 1, 1) << 16) |
-                               (_g(_iu + 2, _iv, 1) << 24))
+                return (_g(_iu, _iv + 1, 0)
+                        | (_g(_iu, _iv, 0) << 8)
+                        | (_g(_iu + 1, _iv + 1, 1) << 16)
+                        | (_g(_iu + 2, _iv, 1) << 24))
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexgath_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexgath_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexh:
             # NEAREST + RGBA16F (W_TX* fp16 arm): same floor(u*w) integer
             # coord + CLAMP_TO_EDGE as ftexs.  Each texel is 4 fp16
@@ -15414,14 +15446,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # (f_f16_f32), then the UNORM8 store runs f_f32_u8.  Oracle:
             # fp16 bits -> exact fp32 -> cl_f32_u8 per channel.
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexh_fw(_v):
                 _iu = int(_f32(_v[0] * TEX_W))
                 _iv = int(_f32(_v[1] * TEX_H))
                 _iu = 0 if _iu < 0 else (TEX_W - 1 if _iu >= TEX_W
@@ -15429,10 +15454,33 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _iv = 0 if _iv < 0 else (TEX_H - 1 if _iv >= TEX_H
                                          else _iv)
                 _w0, _w1 = TEX16[_iv * TEX_W + _iu]
-                exp_img.append(f16u8(_w0 & 0xFFFF) |
-                               (f16u8((_w0 >> 16) & 0xFFFF) << 8) |
-                               (f16u8(_w1 & 0xFFFF) << 16) |
-                               (f16u8((_w1 >> 16) & 0xFFFF) << 24))
+                return (f16u8(_w0 & 0xFFFF)
+                        | (f16u8((_w0 >> 16) & 0xFFFF) << 8)
+                        | (f16u8(_w1 & 0xFFFF) << 16)
+                        | (f16u8((_w1 >> 16) & 0xFFFF) << 24))
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexh_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexh_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexlod:
             # explicit textureLod lod=1.5 -> le=24 q4.4; mipmapMode LINEAR
             # -> m0=1 (2x2), m1=2 (1x1), fw=(24&15)<<4=128.  Each mip runs
