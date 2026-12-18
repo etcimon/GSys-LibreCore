@@ -614,6 +614,13 @@ package config_pkg;
     // Post-ACK L1 fixup queue depth (0 = disabled)
     int unsigned WtDcacheFixupDepth;
     bit          WtDcacheFixupVoidKeepEn;
+    // WT dcache read-miss MSHR depth (outstanding read fills). 0/1 = legacy
+    // single outstanding read TX; >1 enables the in-order FIFO MSHR.
+    int unsigned WtDcacheMshrDepth;
+    // WT dcache demand-load read ports (wt_dcache_ctrl instances sharing the
+    // single load_unit stream). 1 = legacy single load port; 2 = dual load
+    // ctrl (two outstanding load misses) behind the in-dcache splitter.
+    int unsigned WtDcacheLoadPorts;
     // User field on fetch bus enable
     int unsigned FetchUserEn;
     // Width of fetch user field
@@ -1117,6 +1124,8 @@ package config_pkg;
     int unsigned WtDcacheWbufDepth;
     int unsigned WtDcacheFixupDepth;
     bit WtDcacheFixupVoidKeepEn;
+    int unsigned WtDcacheMshrDepth;
+    int unsigned WtDcacheLoadPorts;
     int unsigned FETCH_USER_WIDTH;
     int unsigned FETCH_USER_EN;
     // Match TB `parameter int unsigned AXI_USER_EN` (was bit; width mismatch
@@ -1371,6 +1380,13 @@ package config_pkg;
     assert (Cfg.WtDcacheFixupDepth <= Cfg.WtDcacheWbufDepth);
     assert (Cfg.WtDcacheFixupDepth == 0 ||
             (2 ** $clog2(Cfg.WtDcacheFixupDepth) == Cfg.WtDcacheFixupDepth));
+    // WT read-miss MSHR depth must be a power of two when widened past the
+    // legacy single outstanding read TX (the FIFO uses head/tail pointers).
+    assert (Cfg.WtDcacheMshrDepth <= 1 ||
+            (2 ** $clog2(Cfg.WtDcacheMshrDepth) == Cfg.WtDcacheMshrDepth));
+    // WT dual load port is the only widened read-port option implemented.
+    // 0/1 = legacy single load port; 2 = dual load ctrl.
+    assert (Cfg.WtDcacheLoadPorts inside {0, 1, 2});
     // Multi-core needs supervisor + MMU for SMP Linux (same gate as multi-hart).
     assert (!(Cfg.NrCores > 1 && !Cfg.RVS));
     assert (!(Cfg.NrCores > 1 && !Cfg.MmuPresent));

@@ -33,6 +33,9 @@ module wt_dcache
     parameter type dcache_req_t = logic,
     parameter type dcache_rtrn_t = logic,
     parameter int unsigned NumPorts = 4,  // number of miss ports
+    // Internal miss/read port count: NumPorts plus one appended slot when the
+    // load stream is split across two controllers (WtDcacheLoadPorts==2).
+    parameter int unsigned DCACHE_PORTS = NumPorts + ((G6LCCfg.WtDcacheLoadPorts == 2) ? 1 : 0),
     // ID to be used for read and AMO transactions.
     // note that the write buffer uses all IDs up to DCACHE_MAX_TX-1 for write transactions
     parameter logic [G6LCCfg.MEM_TID_WIDTH-1:0] RdAmoTxId = 1
@@ -80,11 +83,30 @@ module wt_dcache
     input  logic         mem_data_ack_i,
     output dcache_req_t  mem_data_o,
 
-    // debug: per-port controller FSM state (hang dumps, sim observability)
-    output logic [NumPorts-1:0][3:0] dbg_ctrl_st_o
+    // debug: per-port controller FSM state (hang dumps, sim observability).
+    // DCACHE_PORTS-wide so the second load controller is visible too.
+    output logic [DCACHE_PORTS-1:0][3:0] dbg_ctrl_st_o
 );
 
   localparam DCACHE_CL_IDX_WIDTH = $clog2(G6LCCfg.DCACHE_NUM_WORDS);
+  // Outstanding read-fill MSHR entries; mirrors wt_dcache_missunit's MshrDepth
+  // resolution (0/1 -> single legacy read TX).
+  localparam int unsigned DCACHE_MSHR_DEPTH = (G6LCCfg.WtDcacheMshrDepth <= 1) ? 1
+                                                                            : G6LCCfg.WtDcacheMshrDepth;
+  // WtDcacheLoadPorts==2 splits the single load stream (req_ports_i[1]) across
+  // two wt_dcache_ctrl instances so two load misses can be outstanding at
+  // once. The extra controller occupies an appended miss/read port slot; the
+  // external request/response interface is unchanged. 1 keeps the legacy
+  // single-controller load port (bit-identical).
+  localparam bit DCACHE_DUAL_LD = (G6LCCfg.WtDcacheLoadPorts == 2);
+  // Slot map required by wt_dcache_missunit: read ports occupy the low
+  // indices 0..DCACHE_PORTS-2 and the single write-buffer port sits at the
+  // highest index DCACHE_PORTS-1 (its store_pending/LZC convention).  With
+  // WtDcacheLoadPorts==2 the second load controller therefore takes the read
+  // slot DCACHE_PORTS-2 and the wbuffer shifts up to DCACHE_PORTS-1; with
+  // ==1 both collapse onto the legacy NumPorts-1 store slot (bit-identical).
+  localparam int unsigned LD_PORT_B = DCACHE_PORTS - 2;
+  localparam int unsigned STORE_PORT = DCACHE_PORTS - 1;
 
   localparam type wbuffer_t = struct packed {
     logic [G6LCCfg.DCACHE_TAG_WIDTH+(G6LCCfg.DCACHE_INDEX_WIDTH-G6LCCfg.XLEN_ALIGN_BYTES)-1:0] wtag;
@@ -112,9 +134,10 @@ module wt_dcache
   logic     [   G6LCCfg.DCACHE_LINE_WIDTH/8-1:0]                                  wr_cl_data_be;
   logic     [      G6LCCfg.DCACHE_SET_ASSOC-1:0]                                  wr_vld_bits;
   logic                                                                           wr_cl_inv;
-  // In-flight MSHR refill for the wbuffer fixup tag-miss contract
-  logic                                                                           mshr_vld;
-  logic     [           DCACHE_CL_IDX_WIDTH-1:0]                                  mshr_cl_idx;
+  // In-flight MSHR refill for the wbuffer fixup tag-miss contract — one
+  // (valid,index) pair per outstanding read-fill entry.
+  logic     [DCACHE_MSHR_DEPTH-1:0]                                          mshr_vld;
+  logic     [DCACHE_MSHR_DEPTH-1:0][DCACHE_CL_IDX_WIDTH-1:0]                  mshr_cl_idx;
   logic     [      G6LCCfg.DCACHE_SET_ASSOC-1:0]                                  wr_req;
   logic                                                                           wr_ack;
   logic     [           DCACHE_CL_IDX_WIDTH-1:0]                                  wr_idx;
@@ -135,29 +158,33 @@ module wt_dcache
   logic                                                                           pm_fixup_inval;
   logic                                                                           pm_fixup_full;
 
-  // miss unit <-> controllers/wbuffer
-  logic     [                      NumPorts-1:0]                                  miss_req;
-  logic     [                      NumPorts-1:0]                                  miss_ack;
-  logic     [                      NumPorts-1:0]                                  miss_nc;
-  logic     [                      NumPorts-1:0]                                  miss_we;
-  logic     [                      NumPorts-1:0][               G6LCCfg.XLEN-1:0] miss_wdata;
-  logic     [                      NumPorts-1:0][  G6LCCfg.DCACHE_USER_WIDTH-1:0] miss_wuser;
-  logic     [                      NumPorts-1:0][               G6LCCfg.PLEN-1:0] miss_paddr;
-  logic     [                      NumPorts-1:0][                            2:0] miss_size;
-  logic     [                      NumPorts-1:0][      G6LCCfg.MEM_TID_WIDTH-1:0] miss_id;
-  logic     [                      NumPorts-1:0][                            2:0] miss_prot;
-  logic     [                      NumPorts-1:0]                                  miss_replay;
-  logic     [                      NumPorts-1:0]                                  miss_rtrn_vld;
+  // miss unit <-> controllers/wbuffer.  Sized DCACHE_PORTS so the second
+  // load controller (WtDcacheLoadPorts==2) gets its own miss/read slot.
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_req;
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_ack;
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_nc;
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_we;
+  logic     [                  DCACHE_PORTS-1:0][               G6LCCfg.XLEN-1:0] miss_wdata;
+  logic     [                  DCACHE_PORTS-1:0][  G6LCCfg.DCACHE_USER_WIDTH-1:0] miss_wuser;
+  logic     [                  DCACHE_PORTS-1:0][               G6LCCfg.PLEN-1:0] miss_paddr;
+  logic     [                  DCACHE_PORTS-1:0][                            2:0] miss_size;
+  logic     [                  DCACHE_PORTS-1:0][      G6LCCfg.MEM_TID_WIDTH-1:0] miss_id;
+  logic     [                  DCACHE_PORTS-1:0][                            2:0] miss_prot;
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_replay;
+  logic     [                  DCACHE_PORTS-1:0]                                  miss_rtrn_vld;
   logic     [         G6LCCfg.MEM_TID_WIDTH-1:0]                                  miss_rtrn_id;
+  // per-controller valid-bits at the missed index (feeds the miss unit);
+  // exported to the PMU on the narrower miss_vld_bits_o port below.
+  logic     [                  DCACHE_PORTS-1:0][G6LCCfg.DCACHE_SET_ASSOC-1:0] miss_vld_bits;
 
   // memory <-> read controllers/miss unit
-  logic     [                      NumPorts-1:0]                                  rd_prio;
-  logic     [                      NumPorts-1:0]                                  rd_tag_only;
-  logic     [                      NumPorts-1:0]                                  rd_req;
-  logic     [                      NumPorts-1:0]                                  rd_ack;
-  logic     [                      NumPorts-1:0][   G6LCCfg.DCACHE_TAG_WIDTH-1:0] rd_tag;
-  logic     [                      NumPorts-1:0][        DCACHE_CL_IDX_WIDTH-1:0] rd_idx;
-  logic     [                      NumPorts-1:0][G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] rd_off;
+  logic     [                  DCACHE_PORTS-1:0]                                  rd_prio;
+  logic     [                  DCACHE_PORTS-1:0]                                  rd_tag_only;
+  logic     [                  DCACHE_PORTS-1:0]                                  rd_req;
+  logic     [                  DCACHE_PORTS-1:0]                                  rd_ack;
+  logic     [                  DCACHE_PORTS-1:0][   G6LCCfg.DCACHE_TAG_WIDTH-1:0] rd_tag;
+  logic     [                  DCACHE_PORTS-1:0][        DCACHE_CL_IDX_WIDTH-1:0] rd_idx;
+  logic     [                  DCACHE_PORTS-1:0][G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] rd_off;
   logic     [                  G6LCCfg.XLEN-1:0]                                  rd_data;
   logic     [     G6LCCfg.DCACHE_USER_WIDTH-1:0]                                  rd_user;
   logic     [      G6LCCfg.DCACHE_SET_ASSOC-1:0]                                  rd_vld_bits;
@@ -185,7 +212,8 @@ module wt_dcache
       .dcache_req_t(dcache_req_t),
       .dcache_rtrn_t(dcache_rtrn_t),
       .AmoTxId(RdAmoTxId),
-      .NumPorts(NumPorts)
+      .NumPorts(DCACHE_PORTS),
+      .MshrDepth(DCACHE_MSHR_DEPTH)
   ) i_wt_dcache_missunit (
       .clk_i          (clk_i),
       .rst_ni         (rst_ni),
@@ -207,7 +235,7 @@ module wt_dcache
       .miss_wdata_i   (miss_wdata),
       .miss_wuser_i   (miss_wuser),
       .miss_paddr_i   (miss_paddr),
-      .miss_vld_bits_i(miss_vld_bits_o),
+      .miss_vld_bits_i(miss_vld_bits),
       .miss_size_i    (miss_size),
       .miss_id_i      (miss_id),
       .miss_prot_i    (miss_prot),
@@ -242,6 +270,19 @@ module wt_dcache
   ///////////////////////////////////////////////////////
   // read controllers (LD unit and PTW/MMU)
   ///////////////////////////////////////////////////////
+
+  // Per-read-port request/response cross-connect.  Port 1 carries the load
+  // stream; with WtDcacheLoadPorts==2 it is split across two controllers
+  // (index 0 = the port-1 ctrl, index 1 = the appended ctrl) by the splitter
+  // below, so its req_port_i/o are driven from splitter wires rather than
+  // req_ports_i[1]/req_ports_o[1] directly.  All other read ports pass
+  // straight through.
+  dcache_req_i_t rdp_req_i [NumPorts-1:0];
+  dcache_req_o_t rdp_req_o [NumPorts-1:0];
+  // [0] = port-1 load ctrl (ctrlA), [1] = appended load ctrl (ctrlB)
+  dcache_req_i_t ld_req_i [1:0];
+  dcache_req_o_t ld_req_o [1:0];
+  dcache_req_o_t ld_rsp_o;
 
   // 0 is used by MMU or implicit read by zcmt, 1 by READ access requests
   for (genvar k = 0; k < NumPorts - 1; k++) begin : gen_rd_ports
@@ -300,15 +341,15 @@ assign rd_prio[k] = 1'b1;
           .rst_ni         (rst_ni),
           .cache_en_i     (cache_en),
           // reqs from core
-          .req_port_i     (req_ports_i[k]),
-          .req_port_o     (req_ports_o[k]),
+          .req_port_i     (rdp_req_i[k]),
+          .req_port_o     (rdp_req_o[k]),
           // miss interface
           .miss_req_o     (miss_req[k]),
           .miss_ack_i     (miss_ack[k]),
           .miss_we_o      (miss_we[k]),
           .miss_wdata_o   (miss_wdata[k]),
           .miss_wuser_o   (miss_wuser[k]),
-          .miss_vld_bits_o(miss_vld_bits_o[k]),
+          .miss_vld_bits_o(miss_vld_bits[k]),
           .miss_paddr_o   (miss_paddr[k]),
           .miss_nc_o      (miss_nc[k]),
           .miss_size_o    (miss_size[k]),
@@ -334,12 +375,12 @@ assign rd_prio[k] = 1'b1;
       );
     end else begin
       assign rd_prio[k] = 1'b0;
-      assign req_ports_o[k] = '0;
+      assign rdp_req_o[k] = '0;
       assign miss_req[k] = 1'b0;
       assign miss_we[k] = 1'b0;
       assign miss_wdata[k] = {{G6LCCfg.XLEN} {1'b0}};
       assign miss_wuser[k] = {{G6LCCfg.DCACHE_USER_WIDTH} {1'b0}};
-      assign miss_vld_bits_o[k] = {{G6LCCfg.DCACHE_SET_ASSOC} {1'b0}};
+      assign miss_vld_bits[k] = {{G6LCCfg.DCACHE_SET_ASSOC} {1'b0}};
       assign miss_paddr[k] = {{G6LCCfg.PLEN} {1'b0}};
       assign miss_nc[k] = 1'b0;
       assign miss_size[k] = 3'b0;
@@ -355,13 +396,253 @@ assign rd_prio[k] = 1'b1;
   end
 
   ///////////////////////////////////////////////////////
+  // load-port request/response cross-connect + optional split
+  ///////////////////////////////////////////////////////
+
+  // Every read controller's req_port_i comes from rdp_req_i[k] and its
+  // req_port_o lands on rdp_req_o[k]; port 1 (the load stream) is the only
+  // one whose endpoints are steered by the splitter.
+  always_comb begin
+    for (int unsigned k = 0; k < NumPorts - 1; k++) begin
+      rdp_req_i[k] = (k == 1) ? ld_req_i[0] : req_ports_i[k];
+      req_ports_o[k] = (k == 1) ? ld_rsp_o : rdp_req_o[k];
+    end
+  end
+  // ctrlA (the port-1 controller) response feeds splitter index 0
+  assign ld_req_o[0] = rdp_req_o[1];
+
+  if (DCACHE_DUAL_LD) begin : gen_ld_split
+    // Second load controller on the appended miss/read slot.  It is a
+    // bit-identical wt_dcache_ctrl; the splitter below decides which of the
+    // two owns the live req_ports_i[1] stream.
+    assign rd_prio[LD_PORT_B] = 1'b1;
+
+    wt_dcache_ctrl #(
+        .G6LCCfg(G6LCCfg),
+        .HypCfg(HypCfg),
+        .DCACHE_CL_IDX_WIDTH(DCACHE_CL_IDX_WIDTH),
+        .dcache_req_i_t(dcache_req_i_t),
+        .dcache_req_o_t(dcache_req_o_t),
+        .RdTxId(RdAmoTxId)
+    ) i_wt_dcache_ctrl_b (
+        .clk_i          (clk_i),
+        .rst_ni         (rst_ni),
+        .cache_en_i     (cache_en),
+        .req_port_i     (ld_req_i[1]),
+        .req_port_o     (ld_req_o[1]),
+        .miss_req_o     (miss_req[LD_PORT_B]),
+        .miss_ack_i     (miss_ack[LD_PORT_B]),
+        .miss_we_o      (miss_we[LD_PORT_B]),
+        .miss_wdata_o   (miss_wdata[LD_PORT_B]),
+        .miss_wuser_o   (miss_wuser[LD_PORT_B]),
+        .miss_vld_bits_o(miss_vld_bits[LD_PORT_B]),
+        .miss_paddr_o   (miss_paddr[LD_PORT_B]),
+        .miss_nc_o      (miss_nc[LD_PORT_B]),
+        .miss_size_o    (miss_size[LD_PORT_B]),
+        .miss_id_o      (miss_id[LD_PORT_B]),
+        .miss_prot_o    (miss_prot[LD_PORT_B]),
+        .miss_replay_i  (miss_replay[LD_PORT_B]),
+        .miss_rtrn_vld_i(miss_rtrn_vld[LD_PORT_B]),
+        .wr_cl_vld_i    (wr_cl_vld),
+        .rd_tag_o       (rd_tag[LD_PORT_B]),
+        .rd_idx_o       (rd_idx[LD_PORT_B]),
+        .rd_off_o       (rd_off[LD_PORT_B]),
+        .rd_req_o       (rd_req[LD_PORT_B]),
+        .rd_tag_only_o  (rd_tag_only[LD_PORT_B]),
+        .rd_ack_i       (rd_ack[LD_PORT_B]),
+        .rd_data_i      (rd_data),
+        .rd_user_i      (rd_user),
+        .rd_vld_bits_i  (rd_vld_bits),
+        .rd_hit_oh_i    (rd_hit_oh),
+        .wbuffer_fwd_hit_i(wbuffer_fwd_hit),
+        .dbg_st_o       (dbg_ctrl_st_o[LD_PORT_B])
+    );
+
+    // ------------------------------------------------------------------
+    // Load-stream splitter.
+    //
+    // load_unit presents requests serially on req_ports_i[1] (it holds
+    // data_req until data_gnt, then advances).  The splitter hands the live
+    // stream to ONE free controller at a time and keeps it until that
+    // controller has captured the translated tag (left the READ state) —
+    // the only window in which req_port_i.address_tag/tag_valid are needed.
+    // It is then parked (data_req=0) while it drains the hit/miss, freeing
+    // the stream for the other controller.  Up to two load misses are then
+    // outstanding, which is what the multi-entry MSHR is for.
+    //
+    // kill_req is a single unqualified bit aimed at ldbuf_last_id_q (the
+    // most recent grant).  It is routed to whichever controller still holds
+    // that data_id; dead loads are also covered by the load_unit tombstone
+    // path, so an ambiguous kill degrades to a natural drain, never a wrong
+    // kill of a live request.
+    // ------------------------------------------------------------------
+
+    // offer / handshake tracking
+    logic        ld_feed_v_q;   // live feed assigned, awaiting commit
+    logic        ld_feed_q;     // feed target: 0=ctrlA(port1), 1=ctrlB(append)
+    logic        ld_gnt_q;      // fed ctrl has granted this offer
+    logic        ld_busy_q [1:0];              // ctrl holds a committed request
+    logic [G6LCCfg.DcacheIdWidth-1:0] ld_out_id_q [1:0];  // its data_id
+    logic        ld_rr_q;                      // offer round-robin
+    logic        ld_head_v_q;                  // a grant has occurred
+    logic        ld_head_q;                    // ctrl of most recent grant
+    logic [G6LCCfg.DcacheIdWidth-1:0] ld_head_id_q;
+
+    // per-controller pending responses (order-free; load_unit demuxes by rid)
+    logic        ld_rp_v_q [1:0];
+    logic [G6LCCfg.DcacheIdWidth-1:0] ld_rp_rid_q [1:0];
+    logic [G6LCCfg.XLEN-1:0] ld_rp_rdata_q [1:0];
+    logic [G6LCCfg.DCACHE_USER_WIDTH-1:0] ld_rp_ruser_q [1:0];
+
+    // fed controller's dcache slot + FSM state.  wt_dcache_ctrl::state_e has
+    // IDLE=0, READ=1; once granted, leaving READ means the tag is captured.
+    wire  [3:0] ld_dbg = dbg_ctrl_st_o[ld_feed_q ? LD_PORT_B : 1];
+    wire        ld_committed = ld_gnt_q && (ld_dbg != 4'd1);
+
+    // a controller can take a new request while it holds no committed one
+    wire ld_free [1:0];
+    assign ld_free[0] = !ld_busy_q[0];
+    assign ld_free[1] = !ld_busy_q[1];
+    // presentable request: data_req up, tag not yet driven (WAIT_GNT/IDLE
+    // window).  req_port_o.data_id is ldbuf_free_index — a *reused* load-buffer
+    // slot index, not a unique per-load id — so it must NOT be used to detect a
+    // "new" request: consecutive loads can legally present the same free_index
+    // after a slot is recycled, and comparing against the last grant starves
+    // offers.  feed_v_q (one-shot until commit) + busy_q (ctrl occupied) already
+    // prevent double-offering; a granted load's slot stays occupied so its
+    // data_req is never re-presented.
+    wire ld_new_req = req_ports_i[1].data_req && !req_ports_i[1].tag_valid;
+    wire ld_pick = (ld_free[0] & ld_free[1]) ? ld_rr_q : (ld_free[1] ? 1'b1 : 1'b0);
+    wire ld_can_offer = !ld_feed_v_q && ld_new_req && (ld_free[0] | ld_free[1]);
+
+    // routed kill: only the controller still holding the head data_id sees it
+    wire ld_kill [1:0];
+    for (genvar kk = 0; kk < 2; kk++) begin : gen_ld_kill
+      assign ld_kill[kk] = req_ports_i[1].kill_req && ld_busy_q[kk] && ld_head_v_q &&
+                           (ld_out_id_q[kk] == ld_head_id_q);
+    end
+
+    // per-controller request drive: live stream to the feed target, parked
+    // (data_req=0, kill routed) to the other
+    always_comb begin
+      for (int kk = 0; kk < 2; kk++) begin
+        if (ld_feed_v_q && (ld_feed_q == kk)) begin
+          ld_req_i[kk] = req_ports_i[1];
+        end else begin
+          ld_req_i[kk] = '0;
+        end
+        ld_req_i[kk].kill_req = ld_kill[kk];
+      end
+    end
+
+    // merged load-port response: grant is the fed controller's (only it can
+    // see data_req), returns drain one pending response per cycle
+    always_comb begin
+      ld_rsp_o.data_gnt = ld_req_o[0].data_gnt | ld_req_o[1].data_gnt;
+      if (ld_rp_v_q[0]) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_rp_rid_q[0];
+        ld_rsp_o.data_rdata  = ld_rp_rdata_q[0];
+        ld_rsp_o.data_ruser  = ld_rp_ruser_q[0];
+      end else if (ld_rp_v_q[1]) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_rp_rid_q[1];
+        ld_rsp_o.data_rdata  = ld_rp_rdata_q[1];
+        ld_rsp_o.data_ruser  = ld_rp_ruser_q[1];
+      end else begin
+        ld_rsp_o.data_rvalid = 1'b0;
+        ld_rsp_o.data_rid    = '0;
+        ld_rsp_o.data_rdata  = '0;
+        ld_rsp_o.data_ruser  = '0;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        ld_feed_v_q  <= 1'b0;
+        ld_feed_q    <= 1'b0;
+        ld_gnt_q     <= 1'b0;
+        ld_rr_q      <= 1'b0;
+        ld_head_v_q  <= 1'b0;
+        ld_head_q    <= 1'b0;
+        ld_head_id_q <= '0;
+        for (int kk = 0; kk < 2; kk++) begin
+          ld_busy_q[kk]     <= 1'b0;
+          ld_out_id_q[kk]   <= '0;
+          ld_rp_v_q[kk]     <= 1'b0;
+          ld_rp_rid_q[kk]   <= '0;
+          ld_rp_rdata_q[kk] <= '0;
+          ld_rp_ruser_q[kk] <= '0;
+        end
+      end else begin
+        // defaults: hold
+        ld_feed_v_q  <= ld_feed_v_q;
+        ld_feed_q    <= ld_feed_q;
+        ld_gnt_q     <= ld_gnt_q;
+        ld_rr_q      <= ld_rr_q;
+        ld_head_v_q  <= ld_head_v_q;
+        ld_head_q    <= ld_head_q;
+        ld_head_id_q <= ld_head_id_q;
+        for (int kk = 0; kk < 2; kk++) begin
+          ld_busy_q[kk]   <= ld_busy_q[kk];
+          ld_out_id_q[kk] <= ld_out_id_q[kk];
+          ld_rp_v_q[kk]   <= ld_rp_v_q[kk];
+        end
+
+        // start a feed on a presentable request when a ctrl is free
+        if (ld_can_offer) begin
+          ld_feed_v_q <= 1'b1;
+          ld_feed_q   <= ld_pick;
+          ld_gnt_q    <= 1'b0;
+          ld_rr_q     <= ~ld_rr_q;
+        // release the feed once the ctrl is committed (tag captured) or the
+        // request was withdrawn before grant
+        end else if (ld_feed_v_q &&
+                     (ld_committed || (!ld_gnt_q && !req_ports_i[1].data_req))) begin
+          ld_feed_v_q <= 1'b0;
+        end
+
+        // fed controller granted: mark busy, record id, update kill head
+        if (ld_feed_v_q && ld_req_o[ld_feed_q].data_gnt) begin
+          ld_gnt_q              <= 1'b1;
+          ld_busy_q[ld_feed_q]  <= 1'b1;
+          ld_out_id_q[ld_feed_q]<= req_ports_i[1].data_id;
+          ld_head_v_q           <= 1'b1;
+          ld_head_q             <= ld_feed_q;
+          ld_head_id_q          <= req_ports_i[1].data_id;
+        end
+
+        // responses: capture into the per-ctrl pending slot, free the ctrl
+        for (int kk = 0; kk < 2; kk++) begin
+          if (ld_req_o[kk].data_rvalid) begin
+            ld_busy_q[kk]      <= 1'b0;
+            ld_rp_v_q[kk]      <= 1'b1;
+            ld_rp_rid_q[kk]    <= ld_req_o[kk].data_rid;
+            ld_rp_rdata_q[kk]  <= ld_req_o[kk].data_rdata;
+            ld_rp_ruser_q[kk]  <= ld_req_o[kk].data_ruser;
+          end
+        end
+        // drain the pending response being presented this cycle
+        if (ld_rp_v_q[0])      ld_rp_v_q[0] <= 1'b0;
+        else if (ld_rp_v_q[1]) ld_rp_v_q[1] <= 1'b0;
+      end
+    end
+  end else begin : gen_ld_single
+    // WtDcacheLoadPorts==1: bit-identical single load controller.
+    assign ld_req_i[0] = req_ports_i[1];
+    assign ld_req_i[1] = '0;
+    assign ld_req_o[1] = '0;
+    assign ld_rsp_o    = ld_req_o[0];
+  end
+
+  ///////////////////////////////////////////////////////
   // store unit controller
   ///////////////////////////////////////////////////////
 
-  // set read port to low priority
-  assign rd_prio[NumPorts-1] = 1'b0;
+  // set store read port to low priority (internal write-port slot)
+  assign rd_prio[STORE_PORT] = 1'b0;
   // store port is served by the wbuffer (no wt_dcache_ctrl) — tie off debug state
-  assign dbg_ctrl_st_o[NumPorts-1] = '0;
+  assign dbg_ctrl_st_o[STORE_PORT] = '0;
 
   // A cacheline write with way enables but no valid bits is an invalidation
   // (external/self/CAS invalidation or flush); a refill installs vld_bits.
@@ -489,27 +770,28 @@ assign rd_prio[k] = 1'b1;
       // interposes on this port; cache-block ops never reach the buffer
       .req_port_i     (wbuf_port_req),
       .req_port_o     (wbuf_port_rsp),
-      // miss unit interface
-      .miss_req_o     (miss_req[NumPorts-1]),
-      .miss_ack_i     (miss_ack[NumPorts-1]),
-      .miss_we_o      (miss_we[NumPorts-1]),
-      .miss_wdata_o   (miss_wdata[NumPorts-1]),
-      .miss_wuser_o   (miss_wuser[NumPorts-1]),
-      .miss_vld_bits_o(miss_vld_bits_o[NumPorts-1]),
-      .miss_paddr_o   (miss_paddr[NumPorts-1]),
-      .miss_nc_o      (miss_nc[NumPorts-1]),
-      .miss_size_o    (miss_size[NumPorts-1]),
-      .miss_id_o      (miss_id[NumPorts-1]),
-      .miss_prot_o    (miss_prot[NumPorts-1]),
-      .miss_rtrn_vld_i(miss_rtrn_vld[NumPorts-1]),
+      // miss unit interface — internal write-port slot (STORE_PORT, the
+      // highest index per wt_dcache_missunit's read/write convention)
+      .miss_req_o     (miss_req[STORE_PORT]),
+      .miss_ack_i     (miss_ack[STORE_PORT]),
+      .miss_we_o      (miss_we[STORE_PORT]),
+      .miss_wdata_o   (miss_wdata[STORE_PORT]),
+      .miss_wuser_o   (miss_wuser[STORE_PORT]),
+      .miss_vld_bits_o(miss_vld_bits[STORE_PORT]),
+      .miss_paddr_o   (miss_paddr[STORE_PORT]),
+      .miss_nc_o      (miss_nc[STORE_PORT]),
+      .miss_size_o    (miss_size[STORE_PORT]),
+      .miss_id_o      (miss_id[STORE_PORT]),
+      .miss_prot_o    (miss_prot[STORE_PORT]),
+      .miss_rtrn_vld_i(miss_rtrn_vld[STORE_PORT]),
       .miss_rtrn_id_i (miss_rtrn_id),
       // cache read interface
-      .rd_tag_o       (rd_tag[NumPorts-1]),
-      .rd_idx_o       (rd_idx[NumPorts-1]),
-      .rd_off_o       (rd_off[NumPorts-1]),
-      .rd_req_o       (rd_req[NumPorts-1]),
-      .rd_tag_only_o  (rd_tag_only[NumPorts-1]),
-      .rd_ack_i       (rd_ack[NumPorts-1]),
+      .rd_tag_o       (rd_tag[STORE_PORT]),
+      .rd_idx_o       (rd_idx[STORE_PORT]),
+      .rd_off_o       (rd_off[STORE_PORT]),
+      .rd_req_o       (rd_req[STORE_PORT]),
+      .rd_tag_only_o  (rd_tag_only[STORE_PORT]),
+      .rd_ack_i       (rd_ack[STORE_PORT]),
       .rd_data_i      (rd_data),
       .rd_vld_bits_i  (rd_vld_bits),
       .rd_hit_oh_i    (rd_hit_oh),
@@ -557,7 +839,7 @@ assign rd_prio[k] = 1'b1;
       .HypCfg(HypCfg),
       .DCACHE_CL_IDX_WIDTH(DCACHE_CL_IDX_WIDTH),
       .wbuffer_t(wbuffer_t),
-      .NumPorts(NumPorts)
+      .NumPorts(DCACHE_PORTS)
   ) i_wt_dcache_mem (
       .clk_i          (clk_i),
       .rst_ni         (rst_ni),
@@ -603,6 +885,21 @@ assign rd_prio[k] = 1'b1;
       .fixup_wbuffer_i(fixup_wbuffer),
       .wbuffer_fwd_hit_o(wbuffer_fwd_hit)
   );
+
+  // Export the per-port valid-bits on the legacy NumPorts-wide PMU port.  The
+  // internal slot map differs from the external one: read ports keep their
+  // index, the store port moves to STORE_PORT, and with a second load
+  // controller the two load slots fold into the load index so the PMU still
+  // sees a single load-port way-miss vector.
+  always_comb begin
+    for (int unsigned k = 0; k < NumPorts - 1; k++) begin
+      miss_vld_bits_o[k] = miss_vld_bits[k];
+    end
+    miss_vld_bits_o[NumPorts-1] = miss_vld_bits[STORE_PORT];
+    if (DCACHE_DUAL_LD) begin
+      miss_vld_bits_o[1] = miss_vld_bits[1] | miss_vld_bits[LD_PORT_B];
+    end
+  end
 
   // SL-W PMU event pass-through
   assign pm_void_ack_o    = pm_void_ack;

@@ -117,6 +117,12 @@ package g6lc_config_pkg;
   // the queue is the wbuffer depth so every in-flight write-through is fixed up.
   localparam G6LCConfigWtDcacheFixupDepth = 8;
   localparam G6LCConfigWtDcacheFixupVoidKeepEn = 1'b0;
+  // WtDcacheMshrDepth/WtDcacheLoadPorts are consumed only by the WT dcache
+  // (DCacheType==WT). This package runs HPDCACHE_WT, so both fields are inert
+  // here; they are initialized to keep the shared g6lc_user_cfg_t pattern
+  // complete.
+  localparam G6LCConfigWtDcacheMshrDepth = 1;
+  localparam G6LCConfigWtDcacheLoadPorts = 1;
 
   localparam G6LCConfigNrScoreboardEntries = 32;
 
@@ -294,6 +300,8 @@ package g6lc_config_pkg;
       WtDcacheWbufDepth: int'(G6LCConfigWtDcacheWbufDepth),
       WtDcacheFixupDepth: int'(G6LCConfigWtDcacheFixupDepth),
       WtDcacheFixupVoidKeepEn: bit'(G6LCConfigWtDcacheFixupVoidKeepEn),
+      WtDcacheMshrDepth: int'(G6LCConfigWtDcacheMshrDepth),
+      WtDcacheLoadPorts: int'(G6LCConfigWtDcacheLoadPorts),
       FetchUserWidth: unsigned'(G6LCConfigFetchUserWidth),
       FetchUserEn: unsigned'(G6LCConfigFetchUserEn),
       InstrTlbEntries: int'(16),

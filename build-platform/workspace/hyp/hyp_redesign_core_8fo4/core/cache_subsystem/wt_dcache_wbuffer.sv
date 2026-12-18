@@ -131,9 +131,10 @@ module wt_dcache_wbuffer
     input logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] wr_cl_tag_i,
     input logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] wr_cl_we_i,
     // in-flight MSHR refill (same-index wait contract for the fixup
-    // tag-miss retry — see FIXUP_CHECK below)
-    input logic mshr_vld_i,
-    input logic [DCACHE_CL_IDX_WIDTH-1:0] mshr_cl_idx_i,
+    // tag-miss retry — see FIXUP_CHECK below). One (valid,index) pair per
+    // outstanding read-fill entry; OR-matched across the FIFO.
+    input logic [DCACHE_MSHR_DEPTH-1:0] mshr_vld_i,
+    input logic [DCACHE_MSHR_DEPTH-1:0][DCACHE_CL_IDX_WIDTH-1:0] mshr_cl_idx_i,
     // cache word write interface
     output logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] wr_req_o,
     input logic wr_ack_i,
@@ -296,6 +297,10 @@ module wt_dcache_wbuffer
   // unaffected: it applies to tag-miss stores; this is the
   // resident-hit retire path.
   localparam int unsigned TXC_W = $clog2(G6LCCfg.DCACHE_MAX_TX + 1);
+  // Outstanding read-fill MSHR entries; mirrors wt_dcache_missunit's
+  // MshrDepth resolution (0/1 -> single legacy read TX).
+  localparam int unsigned DCACHE_MSHR_DEPTH = (G6LCCfg.WtDcacheMshrDepth <= 1) ? 1
+                                                                            : G6LCCfg.WtDcacheMshrDepth;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0][TXC_W-1:0] tx_cnt_d, tx_cnt_q;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0]            tx_inflight, entry_freed;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0] valid;
@@ -1081,6 +1086,17 @@ module wt_dcache_wbuffer
       assign fixup_wr_ack  = wr_ack_i && fixup_wr_pend && !check_wr;
       assign fixup_inv_ack = inv_ack_i && inv_req_o;
 
+      // True while any in-flight read-fill MSHR entry targets this fixup's
+      // cache index — the FIXUP_CHECK tag-miss retry waits on it.
+      logic mshr_refill_same_idx;
+      always_comb begin : p_mshr_same_idx
+        mshr_refill_same_idx = 1'b0;
+        for (int i = 0; i < DCACHE_MSHR_DEPTH; i++) begin
+          mshr_refill_same_idx |= mshr_vld_i[i] &&
+              (mshr_cl_idx_i[i] == paddr_cl_idx);
+        end
+      end
+
       // Controller: allocate, retire, and arbitrate the shared read/write ports.
       always_comb begin : p_fixup_ctrl
         fixup_d               = fixup_q;
@@ -1213,7 +1229,7 @@ module wt_dcache_wbuffer
             end else if (fixup_check_en_q1) begin
               if (|fixup_hit_oh_q) begin
                 fixup_state_d = FIXUP_RETIRE;
-              end else if (mshr_vld_i && (mshr_cl_idx_i == paddr_cl_idx)) begin
+              end else if (mshr_refill_same_idx) begin
                 // Tag miss while the missunit holds an in-flight refill for
                 // this index: the line may be installed this window, so
                 // retry the check after it lands.

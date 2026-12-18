@@ -2482,10 +2482,10 @@ assign irq_active = irq_i[smt_active_hart];
           ss_wt_seen = ss_dump_id;
           $display("[smt-stall] dmu st=%0d mvld=%0d mpaddr=%h mid=%0d mport=%0d mcnt=%0d | wbv=%h | adp rvld=%0d d1st=%0d sinv=%0d",
                    int'(gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.state_q),
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_vld_q,
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_q.paddr,
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_q.id,
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_q.miss_port_idx,
+                   int'(gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_cnt_q),
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_head.paddr,
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_head.id,
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_head.miss_port_idx,
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.cnt_q,
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_wbuffer.valid,
                    gen_cache_wt.i_cache_subsystem.i_adapter.dcache_rtrn_vld_q,
@@ -3003,8 +3003,8 @@ assign irq_active = irq_i[smt_active_hart];
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.rd_req[0],
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.miss_req[0],
                    int'(gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.state_q),
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_vld_q,
-                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_q.paddr,
+                   int'(gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_cnt_q),
+                   gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_head.paddr,
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.cnt_q,
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_wbuffer.valid,
                    gen_cache_wt.i_cache_subsystem.i_wt_dcache.wbuffer_empty_o,
@@ -3119,8 +3119,12 @@ assign irq_active = irq_i[smt_active_hart];
       // leaving wbuf_full/mshr_full/dmiss/dc_req/dc_gnt at 0 on all WT runs).
       always @(posedge clk_i) begin
         if (rst_ni && sc_en) begin
-          sc_mshr_hist[gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_vld_q ? 1 : 0]++;
-          if (gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_vld_q) sc_mshr_full++;
+          automatic int unsigned occ;
+          // Occupancy of the read-fill MSHR FIFO (was the single mshr_vld_q
+          // bit -> buckets 2+ were structurally 0; now real MLP depth).
+          occ = int'(gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_cnt_q);
+          sc_mshr_hist[occ == 0 ? 0 : occ == 1 ? 1 : occ < 4 ? 2 : occ < 8 ? 3 : occ < 16 ? 4 : 5]++;
+          if (gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mshr_full) sc_mshr_full++;
           if (&gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.tx_vld_i) sc_rtab_full++;
           if (gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_wbuffer.full) sc_wbuf_full++;
           if (gen_cache_wt.i_cache_subsystem.i_wt_dcache.i_wt_dcache_missunit.mem_data_req_o &&

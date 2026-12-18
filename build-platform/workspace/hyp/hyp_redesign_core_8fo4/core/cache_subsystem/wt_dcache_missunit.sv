@@ -26,7 +26,11 @@ module wt_dcache_missunit
     parameter type dcache_req_t = logic,
     parameter type dcache_rtrn_t = logic,
     parameter logic [G6LCCfg.MEM_TID_WIDTH-1:0] AmoTxId = 1,  // TX id to be used for AMOs
-    parameter int unsigned NumPorts = 4  // number of miss ports
+    parameter int unsigned NumPorts = 4,  // number of miss ports
+    // Outstanding read-fill MSHR entries (in-order FIFO). <=1 = legacy single
+    // read TX. Defaults from G6LCCfg.WtDcacheMshrDepth (0 -> 1).
+    parameter int unsigned MshrDepth = (G6LCCfg.WtDcacheMshrDepth <= 1) ? 1
+                                                                    : G6LCCfg.WtDcacheMshrDepth
 ) (
     input logic clk_i,  // Clock
     input logic rst_ni,  // Asynchronous reset active low
@@ -75,9 +79,10 @@ module wt_dcache_missunit
     output logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] wr_vld_bits_o,
     // MSHR occupancy for the wbuffer's fixup tag-miss contract: a fixup
     // entry whose tag check misses must retry only while a refill for the
-    // same index could still be in flight (see wt_dcache_wbuffer).
-    output logic mshr_vld_o,
-    output logic [DCACHE_CL_IDX_WIDTH-1:0] mshr_cl_idx_o,
+    // same index could still be in flight (see wt_dcache_wbuffer). One
+    // (valid,index) pair per outstanding read-fill MSHR entry.
+    output logic [(MshrDepth <= 1 ? 1 : MshrDepth)-1:0] mshr_vld_o,
+    output logic [(MshrDepth <= 1 ? 1 : MshrDepth)-1:0][DCACHE_CL_IDX_WIDTH-1:0] mshr_cl_idx_o,
     // memory interface
     input logic mem_rtrn_vld_i,
     input dcache_rtrn_t mem_rtrn_i,
@@ -85,6 +90,11 @@ module wt_dcache_missunit
     input logic mem_data_ack_i,
     output dcache_req_t mem_data_o
 );
+
+  // MSHR FIFO geometry (declared before first use by mshr_ptr_inc / ports).
+  // Depth==1 reproduces the legacy single outstanding read TX.
+  localparam int unsigned MSHR_DEPTH = (MshrDepth <= 1) ? 1 : MshrDepth;
+  localparam int unsigned MSHR_PTR_W  = (MSHR_DEPTH > 1) ? $clog2(MSHR_DEPTH) : 1;
 
   // A139 design proposal; vocabulary: architecture/RTL-PIPELINE-PLANS.md.
   // svt-plan: begin wt_dcache_missunit status=proposal target=10-adjusted-FO4
@@ -146,6 +156,12 @@ module wt_dcache_missunit
     return out;
   endfunction : paddrSizeAlign
 
+  // MSHR FIFO pointer increment with wrap at MSHR_DEPTH. Explicit compare so
+  // the DEPTH==1 degenerate (single slot) holds the pointer at 0.
+  function automatic logic [MSHR_PTR_W-1:0] mshr_ptr_inc(input logic [MSHR_PTR_W-1:0] p);
+    return (p == MSHR_PTR_W'(MSHR_DEPTH - 1)) ? '0 : (p + 1'b1);
+  endfunction : mshr_ptr_inc
+
   // controller FSM
   // AMO_CAS_* : local load-compare-store for AMOCAS.D (64b cmp||swap is 128b
   // on AXI AtomicCompare; axi_riscv_amos rejects multi-beat atomics).
@@ -180,7 +196,12 @@ module wt_dcache_missunit
   logic        cas_inv;
   logic [G6LCCfg.PLEN-1:0] amo_paddr_q;  // latched AMO paddr for line drop
 
-  // MSHR for reads
+  // MSHR for reads — an in-order FIFO of outstanding read fills. Read returns
+  // are matched by AR-acceptance order: every dcache read shares one AXI ID
+  // (arid=dcache) and the interconnect/DRAM return read bursts strictly in AR
+  // order, so the FIFO head is always the next LOAD_ACK to complete. No
+  // per-miss tid demux is required. Depth==1 reproduces the legacy single
+  // outstanding read TX exactly (WtDcacheMshrDepth<=1).
   typedef struct packed {
     logic [G6LCCfg.PLEN-1:0]                     paddr;
     logic [2:0]                                  size;
@@ -191,9 +212,18 @@ module wt_dcache_missunit
     logic [$clog2(NumPorts)-1:0]                 miss_port_idx;
   } mshr_t;
 
-  mshr_t mshr_d, mshr_q;
+  mshr_t mshr_q      [MSHR_DEPTH];  // FIFO storage: head=oldest(return), tail=next alloc
+  mshr_t mshr_alloc;                // comb capture written into tail on mshr_allocate
+  mshr_t mshr_head;                 // comb view = mshr_q[mshr_head_q] (entry being returned)
+  logic [MSHR_DEPTH-1:0] mshr_vld_q;   // per-slot occupied (registered)
+  logic [MSHR_DEPTH-1:0] mshr_vld_q1;  // per-slot delayed valid (collision window)
+  logic [MSHR_PTR_W-1:0] mshr_head_q, mshr_tail_q;
+  logic [MSHR_PTR_W:0]   mshr_cnt_q;
+  logic                 mshr_full, mshr_empty;
+  // Per-entry coherence kill: set when a DCACHE_INV_REQ lands on an in-flight
+  // fill's index during its window (data fetched pre-invalidate is stale).
+  logic [MSHR_DEPTH-1:0] mshr_kill_q;
   logic [$clog2(G6LCCfg.DCACHE_SET_ASSOC)-1:0] repl_way, inv_way, rnd_way;
-  logic mshr_vld_d, mshr_vld_q, mshr_vld_q1;
   logic mshr_allocate;
   logic update_lfsr, all_ways_valid;
 
@@ -315,17 +345,38 @@ module wt_dcache_missunit
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
+// Per-entry fill-kill: a coherence invalidate landing on an in-flight fill's
+// index during its window marks that entry so its stale return is not
+// installed. cl_write_en reads the head entry's kill (fill_killed_q below).
 always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) fill_killed_q <= 1'b0;
+      if (!rst_ni) mshr_kill_q <= '0;
       else begin
-        if (mshr_allocate || load_ack) fill_killed_q <= 1'b0;
-        if (inv_vld && (mshr_allocate || mshr_vld_q) &&
-            mshr_d.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
-            mem_rtrn_i.inv.idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
-          fill_killed_q <= 1'b1;
+        for (int i = 0; i < MSHR_DEPTH; i++) begin
+          // Slot being allocated this cycle carries the NEW entry's paddr
+          // (mshr_alloc), all others their stored paddr.
+          automatic logic        alloc_i   = mshr_allocate && (i == mshr_tail_q);
+          automatic logic        pop_i     = load_ack && (i == mshr_head_q);
+          automatic logic [G6LCCfg.PLEN-1:0] eff_paddr =
+              alloc_i ? mshr_alloc.paddr : mshr_q[i].paddr;
+          automatic logic        in_flight = mshr_vld_q[i] | alloc_i;
+          automatic logic        inv_hit   = inv_vld && in_flight &&
+              (eff_paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+               mem_rtrn_i.inv.idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH]);
+          if (alloc_i) begin
+            // fresh entry: killed only if this cycle's invalidate already hits it
+            mshr_kill_q[i] <= inv_hit;
+          end else if (!pop_i) begin
+            // sticky while in flight; cleared implicitly on the next allocate
+            mshr_kill_q[i] <= mshr_kill_q[i] | inv_hit;
+          end
+          // pop_i: entry leaves; leave kill unchanged (slot is freed/reused)
+        end
       end
     end
+  // Head entry's kill feeds cl_write_en (the entry being returned this cycle).
+  assign fill_killed_q = mshr_kill_q[mshr_head_q];
   end else begin : gen_no_fill_kill
+    assign mshr_kill_q  = '0;
     assign fill_killed_q = 1'b0;
   end
 
@@ -419,28 +470,58 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   assign repl_way             = (all_ways_valid) ? rnd_way : inv_way;
 
-  assign mshr_d.size          = (mshr_allocate) ? miss_size_i[miss_port_idx] : mshr_q.size;
-  assign mshr_d.paddr         = (mshr_allocate) ? miss_paddr_i[miss_port_idx] : mshr_q.paddr;
-  assign mshr_d.vld_bits      = (mshr_allocate) ? miss_vld_bits_i[miss_port_idx] : mshr_q.vld_bits;
-  assign mshr_d.id            = (mshr_allocate) ? miss_id_i[miss_port_idx] : mshr_q.id;
-  assign mshr_d.nc            = (mshr_allocate) ? miss_nc_i[miss_port_idx] : mshr_q.nc;
-  assign mshr_d.repl_way      = (mshr_allocate) ? repl_way : mshr_q.repl_way;
-  assign mshr_d.miss_port_idx = (mshr_allocate) ? miss_port_idx : mshr_q.miss_port_idx;
+  // Capture the arbitrated miss into the FIFO tail on mshr_allocate. Only
+  // consumed on the allocate edge, so the fields are the live arbitrated
+  // port's (miss_port_idx is held stable through the handshake by lock_reqs).
+  assign mshr_alloc.size          = miss_size_i[miss_port_idx];
+  assign mshr_alloc.paddr         = miss_paddr_i[miss_port_idx];
+  assign mshr_alloc.vld_bits      = miss_vld_bits_i[miss_port_idx];
+  assign mshr_alloc.id            = miss_id_i[miss_port_idx];
+  assign mshr_alloc.nc            = miss_nc_i[miss_port_idx];
+  assign mshr_alloc.repl_way      = repl_way;
+  assign mshr_alloc.miss_port_idx = miss_port_idx;
 
-  // currently we only have one outstanding read TX, hence an incoming load clears the MSHR
-  assign mshr_vld_d           = (mshr_allocate) ? 1'b1 : (load_ack) ? 1'b0 : mshr_vld_q;
+  // Head view = oldest outstanding entry (the next LOAD_ACK to complete);
+  // full/empty drive the read-miss gating below.
+  assign mshr_head  = mshr_q[mshr_head_q];
+  assign mshr_full  = (mshr_cnt_q == MSHR_DEPTH);
+  assign mshr_empty = (mshr_cnt_q == '0);
 
   assign miss_o               = (mshr_allocate) ? ~miss_nc_i[miss_port_idx] : 1'b0;
 
-
-  for (genvar k = 0; k < NumPorts; k++) begin : gen_rdrd_collision
-    assign mshr_rdrd_collision[k]   = (mshr_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == miss_paddr_i[k][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) && (mshr_vld_q | mshr_vld_q1);
+  // read-read collision: a new miss replays while its cache SET matches ANY
+  // in-flight fill. Set-granular (index field only, not the full line) is
+  // required for correctness: repl_way is captured at allocate time, so two
+  // concurrent fills to the same set could pick the same way and one fill
+  // would overwrite the other. Same-line misses are a subset of same-set, so
+  // this also preserves the "wait for the in-flight fill, then hit" behaviour.
+  // vld_q|vld_q1 preserves the original 2-cycle write->read visibility window.
+  always_comb begin : p_rdrd_coll
+    mshr_rdrd_collision = '0;
+    for (int k = 0; k < NumPorts; k++) begin
+      for (int i = 0; i < MSHR_DEPTH; i++) begin
+        mshr_rdrd_collision[k] |=
+            (mshr_q[i].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+             miss_paddr_i[k][G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
+            && (mshr_vld_q[i] | mshr_vld_q1[i]);
+      end
+    end
+  end
+  for (genvar k = 0; k < NumPorts; k++) begin : gen_rdrd_collision_d
     assign mshr_rdrd_collision_d[k] = (!miss_req_i[k]) ? 1'b0 : mshr_rdrd_collision_q[k] | mshr_rdrd_collision[k];
   end
 
-  // read/write collision, stalls the corresponding request
-  // write port[NumPorts-1] collides with MSHR_Q
-  assign mshr_rdwr_collision = (mshr_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) && mshr_vld_q;
+  // read/write collision, stalls the corresponding request: the write port
+  // [NumPorts-1] waits while its cacheline matches ANY in-flight read fill.
+  always_comb begin : p_rdwr_coll
+    mshr_rdwr_collision = 1'b0;
+    for (int i = 0; i < MSHR_DEPTH; i++) begin
+      mshr_rdwr_collision |=
+          (mshr_q[i].paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+           miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
+          && mshr_vld_q[i];
+    end
+  end
 
   // read collides with inflight TX
   always_comb begin : p_tx_coll
@@ -716,9 +797,10 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     if (mem_rtrn_vld_i) begin
       unique case (mem_rtrn_i.rtype)
         DCACHE_LOAD_ACK: begin
-          if (mshr_vld_q) begin
+          // in-order returns: the oldest outstanding fill (FIFO head) completes
+          if (!mshr_empty) begin
             load_ack = 1'b1;
-            miss_rtrn_vld_o[mshr_q.miss_port_idx] = 1'b1;
+            miss_rtrn_vld_o[mshr_head.miss_port_idx] = 1'b1;
           end else if (G6LCCfg.RVA && (state_q inside {AMO_CAS_LD, AMO_CAS_LD_WAIT})) begin
             // Local AMOCAS.D load completed (no MSHR)
             cas_ld_ack = 1'b1;
@@ -760,35 +842,39 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // writes to cache memory
   ///////////////////////////////////////////////////////
 
-  // cacheline write port
-  assign wr_cl_nc_o = mshr_q.nc;
+  // cacheline write port — refill fields come from the FIFO head (the entry
+  // being returned this cycle); flush/inv index/way come from their own arms.
+  assign wr_cl_nc_o = mshr_head.nc;
   assign wr_cl_vld_o = load_ack | (|wr_cl_we_o);
 
   assign wr_cl_we_o = (flush_en || cas_inv || inv_vld_all) ? '1 :
                       (inv_vld) ? dcache_way_bin2oh(mem_rtrn_i.inv.way) :
-                      (cl_write_en) ? dcache_way_bin2oh(mshr_q.repl_way) : '0;
+                      (cl_write_en) ? dcache_way_bin2oh(mshr_head.repl_way) : '0;
 
   assign wr_vld_bits_o = (flush_en || cas_inv || inv_vld) ? '0 :
-                         (cl_write_en) ? dcache_way_bin2oh(mshr_q.repl_way) : '0;
+                         (cl_write_en) ? dcache_way_bin2oh(mshr_head.repl_way) : '0;
 
   assign wr_cl_idx_o =
       (COH_VALIDATE && inv_vld) ? mem_rtrn_i.inv.idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] :
       (flush_en) ? cnt_q :
       (cas_inv)  ? amo_paddr_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] :
       (inv_vld)  ? mem_rtrn_i.inv.idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] :
-                   mshr_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+                   mshr_head.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
 
-  assign wr_cl_tag_o = mshr_q.paddr[G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
-  assign wr_cl_off_o = mshr_q.paddr[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
-  // In-flight refill export (same index slice as wr_cl_idx_o's MSHR arm).
-  assign mshr_vld_o    = mshr_vld_q;
-  assign mshr_cl_idx_o = mshr_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+  assign wr_cl_tag_o = mshr_head.paddr[G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
+  assign wr_cl_off_o = mshr_head.paddr[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
+  // In-flight refill export: one (valid,index) pair per occupied MSHR entry so
+  // the wbuffer can tell whether a fixup's index still has a fill coming.
+  for (genvar mi = 0; mi < MSHR_DEPTH; mi++) begin : gen_mshr_occ
+    assign mshr_vld_o[mi]    = mshr_vld_q[mi];
+    assign mshr_cl_idx_o[mi] = mshr_q[mi].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+  end
   assign wr_cl_data_o = mem_rtrn_i.data;
   assign wr_cl_user_o = mem_rtrn_i.user;
   assign wr_cl_data_be_o = (cl_write_en) ? '1 : '0;// we only write complete cachelines into the memory
 
   // only non-NC responses write to the cache
-  assign cl_write_en = load_ack & ~mshr_q.nc & ~fill_killed_q;
+  assign cl_write_en = load_ack & ~mshr_head.nc & ~fill_killed_q;
 
   ///////////////////////////////////////////////////////
   // main control logic for generating tx
@@ -797,7 +883,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // Bare idents so the load-miss arm is not a compound guard.
   logic miss_can_take, miss_replay_hit;
   assign miss_replay_hit = mshr_rdrd_collision_d[miss_port_idx] || tx_rdwr_collision;
-  assign miss_can_take   = !miss_is_write && (!mshr_vld_q || load_ack);
+  // a read miss may allocate while a FIFO slot is free, or on the cycle a
+  // load_ack pops the head (the freed slot is refilled by this allocate).
+  assign miss_can_take   = !miss_is_write && (!mshr_full || load_ack);
   // Load-miss memory request. Kept out of the IDLE priority nest so the
   // valid bit is not charged for every preceding guard.
   // CAS match is two half compares. They read the same return dword
@@ -861,7 +949,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     update_lfsr      = 1'b0;
     mshr_allocate    = 1'b0;
     lock_reqs        = 1'b0;
-    mask_reads       = mshr_vld_q;
+    mask_reads       = mshr_full;
 
     // interfaces
     unique case (state_q)
@@ -869,14 +957,14 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       // wait for misses / amo ops
       IDLE: begin
         if (flush_i || (enable_i && !enable_q)) begin
-          if (wbuffer_empty_i && !mshr_vld_q) begin
+          if (wbuffer_empty_i && mshr_empty) begin
             flush_ack_d = flush_i;
             state_d     = FLUSH;
           end else begin
             state_d = DRAIN;
           end
         end else if (G6LCCfg.RVA && amo_req_i.req) begin
-          if (wbuffer_empty_i && !mshr_vld_q) begin
+          if (wbuffer_empty_i && mshr_empty) begin
             state_d = AMO;
           end else begin
             state_d = DRAIN;
@@ -949,7 +1037,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
           mem_req_c.rtype = DCACHE_STORE_REQ;
         end
 
-        if (wbuffer_empty_i && !mshr_vld_q) begin
+        if (wbuffer_empty_i && mshr_empty) begin
           state_d = IDLE;
         end
       end
@@ -1108,9 +1196,9 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // rto bit k = miss_rtrn_vld_o[k]. A LOAD_ACK with mv=0 or rto=0 is a lost return.
   always_ff @(posedge clk_i) begin : dbg_murtrn
     if (mem_rtrn_vld_i)
-      $display("[murtrn] t=%0t rt=%0d mv=%b mpi=%0d mnc=%b mpaddr=%h rto=%b",
-               $time, int'(mem_rtrn_i.rtype), mshr_vld_q, mshr_q.miss_port_idx,
-               mshr_q.nc, mshr_q.paddr, miss_rtrn_vld_o);
+      $display("[murtrn] t=%0t rt=%0d cnt=%0d mpi=%0d mnc=%b mpaddr=%h rto=%b",
+               $time, int'(mem_rtrn_i.rtype), mshr_cnt_q, mshr_head.miss_port_idx,
+               mshr_head.nc, mshr_head.paddr, miss_rtrn_vld_o);
     // Lost-return detectors for the MISS_WAIT livelock:
     //  [mshra]  MSHR allocation — the fill now in flight (paddr/port/nc).
     //  [lostret] LOAD_ACK arrived with no live MSHR and not AMO-CAS — the
@@ -1121,8 +1209,8 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     //            [murtrn] mpaddr is a return lost below the missunit.
     if (mshr_allocate)
       $display("[mshra] t=%0t mpaddr=%h mpi=%0d mnc=%b st=%0d",
-               $time, mshr_d.paddr, mshr_d.miss_port_idx, mshr_d.nc, state_q);
-    if (mem_rtrn_vld_i && mem_rtrn_i.rtype == DCACHE_LOAD_ACK && !mshr_vld_q &&
+               $time, mshr_alloc.paddr, mshr_alloc.miss_port_idx, mshr_alloc.nc, state_q);
+    if (mem_rtrn_vld_i && mem_rtrn_i.rtype == DCACHE_LOAD_ACK && mshr_empty &&
         !(G6LCCfg.RVA && (state_q inside {AMO_CAS_LD, AMO_CAS_LD_WAIT})))
       $display("[lostret] t=%0t tid=%0d rt=LOAD_ACK mv=0 st=%0d",
                $time, mem_rtrn_i.tid, state_q);
@@ -1135,9 +1223,6 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       cnt_q                 <= '0;
       enable_q              <= '0;
       flush_ack_q           <= '0;
-      mshr_vld_q            <= '0;
-      mshr_vld_q1           <= '0;
-      mshr_q                <= '0;
       mshr_rdrd_collision_q <= '0;
       miss_req_masked_q     <= '0;
       amo_req_q             <= '0;
@@ -1153,9 +1238,6 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       cnt_q                 <= cnt_d;
       enable_q              <= enable_d;
       flush_ack_q           <= flush_ack_d;
-      mshr_vld_q            <= mshr_vld_d;
-      mshr_vld_q1           <= mshr_vld_q;
-      mshr_q                <= mshr_d;
       mshr_rdrd_collision_q <= mshr_rdrd_collision_d;
       miss_req_masked_q     <= miss_req_masked_d;
       amo_req_q             <= amo_req_d;
@@ -1177,6 +1259,42 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
         if      (amo_req_i.amo_op == AMO_LR) lr_pending_q <= 1'b1;
         else if (amo_req_i.amo_op == AMO_SC) lr_pending_q <= 1'b0;
       end
+    end
+  end
+
+  ///////////////////////////////////////////////////////
+  // MSHR FIFO: allocate pushes the captured entry at tail, each in-order
+  // LOAD_ACK pops the head. head/tail wrap at MSHR_DEPTH; cnt tracks occupancy
+  // so full (cnt==DEPTH, head==tail) is distinguished from empty (cnt==0).
+  ///////////////////////////////////////////////////////
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mshr_ff
+    if (!rst_ni) begin
+      for (int i = 0; i < MSHR_DEPTH; i++) mshr_q[i] <= '0;
+      mshr_vld_q  <= '0;
+      mshr_vld_q1 <= '0;
+      mshr_head_q <= '0;
+      mshr_tail_q <= '0;
+      mshr_cnt_q  <= '0;
+    end else begin
+      mshr_vld_q1 <= mshr_vld_q;
+      // push: capture the arbitrated miss into the tail slot
+      if (mshr_allocate) begin
+        mshr_q[mshr_tail_q]     <= mshr_alloc;
+        mshr_vld_q[mshr_tail_q] <= 1'b1;
+        mshr_tail_q             <= mshr_ptr_inc(mshr_tail_q);
+      end
+      // pop: the oldest fill returns; free its slot unless this same cycle's
+      // allocate refills it (full FIFO: tail==head, the popped slot becomes
+      // the new tail entry — keep it valid and let alloc's data stand).
+      if (load_ack) begin
+        if (!(mshr_allocate && (mshr_head_q == mshr_tail_q)))
+          mshr_vld_q[mshr_head_q] <= 1'b0;
+        mshr_head_q <= mshr_ptr_inc(mshr_head_q);
+      end
+      // occupancy: +1 on allocate, -1 on pop (same-cycle alloc+pop nets 0,
+      // which is correct only when the FIFO was full — gated by miss_can_take)
+      mshr_cnt_q <= mshr_cnt_q + (mshr_allocate ? 1'b1 : 1'b0)
+                              - (load_ack      ? 1'b1 : 1'b0);
     end
   end
 
@@ -1218,17 +1336,17 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
         $display("[smt-flow] wt_inv cycle=%0d idx=%h all=%b way=%0d ways=%h state=%0d",
                  smt_mu_cycle, wr_cl_idx_o, inv_vld_all, mem_rtrn_i.inv.way, wr_cl_we_o, state_q);
       if (cl_write_en && (!smt_mu_watch ||
-          mshr_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+          mshr_head.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
           smt_mu_address[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH]))
         $display("[smt-flow] wt_refill cycle=%0d idx=%h tag=%h way=%0d nc=%b data=%h",
-                 smt_mu_cycle, wr_cl_idx_o, wr_cl_tag_o, mshr_q.repl_way, mshr_q.nc, wr_cl_data_o);
+                 smt_mu_cycle, wr_cl_idx_o, wr_cl_tag_o, mshr_head.repl_way, mshr_head.nc, wr_cl_data_o);
       // Return-channel ledger: every memory return the adapter presents, the
       // demux verdict, and the in-flight store count that gates the write
       // port's miss_rtrn_vld. Unfiltered — returns are rare.
       if (mem_rtrn_vld_i)
-        $display("[smt-flow] wt_rtrn cycle=%0d rtype=%0d tid=%0d sinf=%0d mshrv=%b mpi=%0d st=%0d sack=%b lack=%b",
+        $display("[smt-flow] wt_rtrn cycle=%0d rtype=%0d tid=%0d sinf=%0d mshrc=%0d mpi=%0d st=%0d sack=%b lack=%b",
                  smt_mu_cycle, mem_rtrn_i.rtype, mem_rtrn_i.tid, stores_inflight_q,
-                 mshr_vld_q, mshr_q.miss_port_idx, state_q, store_ack, load_ack);
+                 mshr_cnt_q, mshr_head.miss_port_idx, state_q, store_ack, load_ack);
       if (store_sent)
         $display("[smt-flow] wt_ssent cycle=%0d tid=%0d pa=%h sinf=%0d",
                  smt_mu_cycle, mem_req_c.tid, mem_req_c.paddr, stores_inflight_q);
@@ -1256,7 +1374,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   read_tid :
   assert property (
-    @(posedge clk_i) disable iff (!rst_ni) mshr_vld_q |-> mem_rtrn_vld_i |-> load_ack |-> mem_rtrn_i.tid == mshr_q.id)
+    @(posedge clk_i) disable iff (!rst_ni) !mshr_empty |-> mem_rtrn_vld_i |-> load_ack |-> mem_rtrn_i.tid == mshr_head.id)
   else $fatal(1, "[l1 dcache missunit] TID of load response doesn't match");
 
   read_ports :

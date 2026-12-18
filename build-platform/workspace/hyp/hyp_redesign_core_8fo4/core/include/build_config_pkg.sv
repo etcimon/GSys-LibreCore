@@ -329,6 +329,8 @@ package build_config_pkg;
     cfg.WtDcacheWbufDepth = G6LCCfg.WtDcacheWbufDepth;
     cfg.WtDcacheFixupDepth = G6LCCfg.WtDcacheFixupDepth;
     cfg.WtDcacheFixupVoidKeepEn = G6LCCfg.WtDcacheFixupVoidKeepEn;
+    cfg.WtDcacheMshrDepth = G6LCCfg.WtDcacheMshrDepth;
+    cfg.WtDcacheLoadPorts = G6LCCfg.WtDcacheLoadPorts;
     cfg.FETCH_USER_WIDTH = G6LCCfg.FetchUserWidth;
     cfg.FETCH_USER_EN = G6LCCfg.FetchUserEn;
     // Non-zero enables (DataUserEn/FetchUserEn are int unsigned enables).

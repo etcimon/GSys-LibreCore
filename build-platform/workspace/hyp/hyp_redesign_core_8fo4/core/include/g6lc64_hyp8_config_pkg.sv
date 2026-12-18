@@ -81,7 +81,21 @@ package g6lc_config_pkg;
   // truncated"); it was never propagated to the OoO packages, which
   // could not reach simulation to expose it.
   localparam G6LCConfigDcacheIdWidth = 4;
-  localparam G6LCConfigMemTidWidth = 2;
+  // G6LC run-13653 C3 (VALIDATED): widen the D$<->memory transaction-ID space
+  // so the WT write buffer keeps more write bursts in flight.
+  // DCACHE_MAX_TX = 2^MemTidWidth (build_config_pkg.sv): 2->4 tx, 3->8 tx.
+  // Boot census showed rtab_full (= &tx_vld_i, all write-tx slots busy) for
+  // 55.5M cycles (2.77%) + a pathological dc_gnt=0 window @cyc 78-96M.
+  // AxiIdWidth=4 leaves 16 AXI IDs so 8 write tx fit with headroom for the
+  // read path (dedicated RdTxId) and icache; reads are unaffected.
+  // Measured @DramLatency=80, st_stream (400K-cyc budget, both reps identical):
+  //   MemTidWidth=2: ipc=0.188 rtab_full=379710 wbuf_full=360925 dmiss=18776
+  //   MemTidWidth=3: ipc=0.359 rtab_full=250656 wbuf_full=326751 dmiss=35856
+  //   -> +91% store IPC, -34% tx saturation. Correctness: spo_st_fwd/amocas_d/
+  //      boot_sanity/l2_write_read/ldstale_sv39 all PASS, zero regression.
+  //      (lat=0 benches show no delta: tx_vld only saturates at real DRAM
+  //      latency; this is a latency-dependent write-MLP fix.)
+  localparam G6LCConfigMemTidWidth = 3;
 
   localparam G6LCConfigWtDcacheWbufDepth = 8;
   // T28 (2026-10-14): the SL-W post-ACK fixup queue is ON here as on smt2.
@@ -95,6 +109,15 @@ package g6lc_config_pkg;
   // the queue is the wbuffer depth so every in-flight write-through is fixed up.
   localparam G6LCConfigWtDcacheFixupDepth = 8;
   localparam G6LCConfigWtDcacheFixupVoidKeepEn = 1'b0;
+  // WT read-miss MSHR depth: outstanding read fills the missunit tracks in an
+  // in-order FIFO (returns matched by AR-acceptance order — all dcache reads
+  // share arid=1 and the DRAM model returns bursts in AR order). Was 1
+  // (serial single read TX); raised to overlap DRAM-latency read misses.
+  localparam G6LCConfigWtDcacheMshrDepth = 4;
+  // Dual demand-load read port: two wt_dcache_ctrl instances share the single
+  // load_unit stream so two load misses can be outstanding (the missunit MSHR
+  // above already tracks the fills). 1 = legacy single load port.
+  localparam G6LCConfigWtDcacheLoadPorts = 2;
 
   localparam G6LCConfigNrScoreboardEntries = 64;
 
@@ -261,6 +284,8 @@ package g6lc_config_pkg;
       WtDcacheWbufDepth: int'(G6LCConfigWtDcacheWbufDepth),
       WtDcacheFixupDepth: int'(G6LCConfigWtDcacheFixupDepth),
       WtDcacheFixupVoidKeepEn: bit'(G6LCConfigWtDcacheFixupVoidKeepEn),
+      WtDcacheMshrDepth: int'(G6LCConfigWtDcacheMshrDepth),
+      WtDcacheLoadPorts: int'(G6LCConfigWtDcacheLoadPorts),
       FetchUserWidth: unsigned'(G6LCConfigFetchUserWidth),
       FetchUserEn: unsigned'(G6LCConfigFetchUserEn),
       InstrTlbEntries: int'(16),
