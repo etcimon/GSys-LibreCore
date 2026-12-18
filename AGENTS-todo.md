@@ -314,7 +314,11 @@
   + `i2i_msaa`; the `XImgNxt` exhaustion branch re-enters `XImgGo` —
   NOT `XImgRd`, which would re-read payload from a stale `pay_adr_q`;
   `ue_gpos_msaa{,4_}i2i_1` PASS, 47-vec xfer/msaa regression clean).
-  Still sample-0-only: xfer B2I/I2B (buffer↔image plane packing) and
+  B2I/I2B need no work — VUID-vkCmdCopyImageToBuffer-srcImage-07973
+  (and the B2I twin) require sample count == 1, so buffer<->image
+  copies are spec-invalid on MSAA images; vkCmdBlitImage likewise.
+  CLEARI + RESOLVE + I2I are the only MSAA-capable xfer image ops and
+  all three now sweep every sample plane.  Remaining sample-0-only:
   raster ROP (items 3-5).  Memory-safe throughout: all addressing
   stays inside the layers*samples*plane aperture.  Also `state[18:0]` is 19 bits so `samples*plane`≤32 MiB
   (4x ⇒ plane≤8 MiB) — oversized ms images truncate silently, same
@@ -437,12 +441,26 @@
   `fs_msaa_q[pend_bank_q][r_q] & dr_q.sample_mask[3:0]` (fs_msaa_q
   already folds coverage∩early-Z-depth-pass; sample_mask currently a
   0xFFFFFFFF stub).  `S_ROP_WS` loops `t_wq` per covered sample via
-  `f_mscov_nx`; `ms_c_s_q` cursor.  **Blend/logic-op still single-
-  sample** — they read dst per-sample (`S_ROP_DI`/`S_ROP_LOP`) and need
-  the dst-read+re-blend loop (Stage D-blend, the hard remainder).
-  samples=1 ⇒ passthrough→`S_ROP_WR` unchanged ⇒ bit-identical
-  (38 gpos PASS).  `ln_q` fragments take `fs_msaa_q=4'hF` placeholder
-  → MSAA line/point colour over-writes all samples (documented gap).
+  `f_mscov_nx`; `ms_c_s_q` cursor.  samples=1 ⇒ passthrough→`S_ROP_WR`
+  unchanged ⇒ bit-identical (38 gpos PASS).  `ln_q` fragments take
+  `fs_msaa_q=4'hF` placeholder → MSAA line/point colour over-writes
+  all samples (documented gap).
+  **Stage D-blend LANDED (this commit):** the plain-blend branch of
+  `S_ROP_R2` (`blend.en && !logic_op_en && !dual-src`, msaa!=1) now
+  runs a per-sample read→decode→blend→write loop — each covered sample
+  reads its OWN dst texel (samples diverge once earlier fragments
+  wrote them) via new `S_ROP_BN` (issues mp read at `ms_ca_addr_w`,
+  re-enters `S_ROP_DI`), `S_ROP_WR` writes `res_q` to `ms_ca_addr_w`
+  then advances `ms_c_s_q`/`ms_cnxt_w` until exhausted.  `ms_blend_q`
+  marks the loop (set at R2, cleared at `S_ROP_NX`) so `S_ROP_WR`
+  distinguishes it from the single-sample/logic-op/dual-src paths that
+  share it.  `c_q`/`dd_q` reset per sample; `dst_q`/`dcv_q`/`res_q`
+  fully rewritten by the chain.  Verified `ue_gpos_msaa{,4_}blend_1`
+  PASS (uniform-dst single draw — per-sample write+blend+resolve
+  proven; divergent-dst per-sample *read* discrimination needs a
+  2-draw oracle follow-up).  **Still single-sample:** logic-op
+  (`S_ROP_LOP`) and dual-src blend (`S_ROP_D1`/`D2`→`S_ROP_DI`) on
+  MSAA — both read dst once and write plane-0 only.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
