@@ -55,6 +55,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -730,34 +731,133 @@ class Remote:
             i += 1
         return clean
 
+    # -- tar fallback sync ---------------------------------------------------
+    #
+    # Windows tar.exe (bsdtar) crashes with rc=3221225477 walking this monorepo
+    # when asked to archive ``.`` — scratch trees contain unreadable reparse
+    # points and reserved names. The fallback therefore streams an explicit
+    # member list through Python's tarfile instead of letting tar walk the
+    # tree, and prunes bulk that is never a remote build input.
+
+    # Directory names pruned everywhere: VCS metadata, interpreter caches,
+    # simulator output and agent scratch (multi-GB under the hyp workspace).
+    _SYNC_TAR_PRUNE_NAMES = frozenset({
+        ".git", "__pycache__", "node_modules", "obj_dir",
+        ".devin-tmp", "remote-runs",
+    })
+
+    # Repo-relative prefixes for bulk local data inside synced source trees
+    # (checked-out compliance suites, local analysis output) that no remote
+    # build or run flow consumes.
+    _SYNC_TAR_PRUNE_RELPREFIX = (
+        "verif/tests/riscv-arch-test/",
+        "verif/tests/riscv-compliance/",
+    )
+
+    def _sync_keep_dir(self, rel: str, name: str) -> bool:
+        """Prune decision for one directory during the fallback walk."""
+        if os.environ.get("TH_SYNC_FULL"):
+            return True
+        if name in self._SYNC_TAR_PRUNE_NAMES:
+            return False
+        relp = rel.replace(os.sep, "/")
+        for pre in self._SYNC_TAR_PRUNE_RELPREFIX:
+            if (relp + "/").startswith(pre):
+                return False
+        # Multi-GB local analysis scratch under the hyp workspace trees.
+        if name == "analysis" and relp.startswith("build-platform/workspace/hyp/"):
+            return False
+        return True
+
+    def _sync_archive_members(self, srcdir: Path) -> tuple[list[str], list[str]]:
+        """Return ``(members, skipped)`` replicating the rsync whitelist.
+
+        Every file under each ``SYNC_INCLUDE`` directory plus the explicitly
+        listed files. ``SYNC_EXCLUDE`` never wins inside included trees under
+        rsync first-match rules, so it is not re-applied here; the prune sets
+        above remove only bulk that cannot be a remote build input.
+        """
+        members: list[str] = []
+        skipped: list[str] = []
+        for inc in SYNC_INCLUDE:
+            cand = srcdir / inc
+            if inc.endswith("/"):
+                if not cand.is_dir():
+                    continue
+                for root_s, dirs, files in os.walk(cand, followlinks=False):
+                    root_p = Path(root_s)
+                    rel_root = root_p.relative_to(srcdir).as_posix()
+                    kept: list[str] = []
+                    for d in dirs:
+                        drel = f"{rel_root}/{d}" if rel_root != "." else d
+                        if not self._sync_keep_dir(drel, d):
+                            continue
+                        if (root_p / d).is_symlink():
+                            members.append(drel)
+                            continue
+                        kept.append(d)
+                    dirs[:] = kept
+                    for fn in files:
+                        fp = root_p / fn
+                        frel = f"{rel_root}/{fn}" if rel_root != "." else fn
+                        if fp.is_symlink() or fp.is_file():
+                            members.append(frel)
+                        elif os.path.lexists(fp):
+                            skipped.append(frel)
+            elif cand.is_symlink() or cand.is_file():
+                members.append(inc)
+            elif os.path.lexists(cand):
+                skipped.append(inc)
+        seen: set[str] = set()
+        out: list[str] = []
+        for m in members:
+            if m not in seen:
+                seen.add(m)
+                out.append(m)
+        return sorted(out), skipped
+
     def _rsync_tar_fallback(self, src: str, dst: str) -> None:
         t0 = time.time()
         host, _, rpath = dst.partition(":")
         if not rpath:
             die(f"tar fallback cannot parse rsync destination {dst}")
-        srcdir = src.rstrip("/\\") or "."
-        # Windows tar.exe crashes (rc=3221225477) walking the monorepo's
-        # artifact/scratch trees; the rsync whitelist never needed them, so
-        # exclude the same non-source bulk here. Everything else still streams.
-        tar_cmd = ["tar", "czf", "-",
-                   "--exclude=.git", "--exclude=.devin-tmp",
-                   "--exclude=remote-runs*", "--exclude=node_modules",
-                   "--exclude=work-ver*", "--exclude=*.sock",
-                   "-C", srcdir, "."]
-        self.vlog("tar fallback: " + " ".join(shlex.quote(c) for c in tar_cmd))
-        tar_proc = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE)
-        ssh_cmdline = [*SSH_BIN, *self._muxless_opts(), "-T", host,
-                       f"mkdir -p {shlex.quote(rpath)} && tar xzf - -C {shlex.quote(rpath)}"]
-        ssh_proc = subprocess.run(ssh_cmdline, stdin=tar_proc.stdout,
-                                  capture_output=True, timeout=900)
-        if tar_proc.stdout is not None:
-            tar_proc.stdout.close()
-        tar_rc = tar_proc.wait()
-        if tar_rc != 0:
-            die(f"tar fallback: local tar failed rc={tar_rc}")
-        if ssh_proc.returncode != 0:
-            die(f"tar fallback: ssh extract failed rc={ssh_proc.returncode}: "
-                f"{ssh_proc.stderr[-200:]}")
+        srcdir = Path(src.rstrip("/\\"))
+        members, skipped = self._sync_archive_members(srcdir)
+        log(f"tar fallback: {len(members)} files"
+            + (f" ({len(skipped)} skipped)" if skipped else "")
+            + f" -> {host}:{rpath}")
+        for s in skipped[:10]:
+            log(f"tar fallback: skipping unreadable {s}")
+
+        ssh_cmd = [*SSH_BIN, *self._muxless_opts(), "-T", host,
+                   f"mkdir -p {shlex.quote(rpath)} && tar xzf - -C {shlex.quote(rpath)}"]
+        self.vlog("tar fallback ssh: " + " ".join(shlex.quote(c) for c in ssh_cmd))
+        ssh_proc = subprocess.Popen(
+            ssh_cmd, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            # Stream mode keeps memory flat; dereference=False stores links as
+            # links instead of following them into the target's content.
+            with tarfile.open(fileobj=ssh_proc.stdin, mode="w|gz",
+                              dereference=False) as tf:
+                for rel in members:
+                    tf.add(srcdir / rel, arcname=rel, recursive=False)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            try:
+                if ssh_proc.stdin is not None:
+                    ssh_proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        err = ssh_proc.stderr.read() if ssh_proc.stderr else b""
+        try:
+            rc = ssh_proc.wait(timeout=1800)
+        except subprocess.TimeoutExpired:
+            ssh_proc.kill()
+            die("tar fallback: remote extract timed out after 1800s")
+        if rc != 0:
+            die(f"tar fallback: ssh extract failed rc={rc}: {err[-300:]!r}")
         log(f"rsync tar fallback done in {time.time()-t0:.3f}s")
 
     def push(self, local: Path, remote_path: str, partial: bool = False) -> None:

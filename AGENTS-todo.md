@@ -1057,12 +1057,29 @@
     value. User code kept executing to ~2 G cycles (last `ldprobe`
     user loads at 1 999 972 k reading ASCII config strings) → kernel/CPU
     stayed functional; this was a **single child-process (`init[47]`,
-    not PID 1) pointer dereference**, not a panic. **Assessment: most
-    consistent with a software bug in the netvalidate/busybox image**
-    (a bad pointer = mmap-base-ish value dereferenced); an RTL
-    store-data corruption is not excluded but less likely (stable value,
-    one clean fault). To settle RTL-vs-SW: traced rerun (`+mmu_trace`/
-    RVFI near cycle 1.98 G) or A/B vs a known-good netvalidate image.
+    not PID 1) pointer dereference**, not a panic.
+  - **nobc-boot crash forensics round 2 — SW bug confirmed (high
+    confidence):** `ldprobe` shows `rdata=0000003f00000000` returned from
+    **199 loads across ~20 distinct addresses** — user VA `0x10d1c` (55×)
+    plus kernel physmap lines AND live user mmap VAs (`0x3fd54187f8`,
+    `0x3fca011900`, `0x3fe498ec70`) → the value is a **pervasive
+    legitimate constant** (user mmap-region base), not poison. Exactly
+    **one** load ever targeted badaddr `0x3f00000000` itself (t=1 983
+    492 536, `C … 0000003f00000000 0e 0 0000000000000000`) → single
+    bad-pointer deref. Write-side provenance: `axiprobe` shows only two
+    AXI writes near PA `0x89adfd1c`/`0x89adfd20` (t≈1.663 G, 4 B each,
+    `strb=0f/f0` decoded byte-exact — verified against `dcprobe` reading
+    `0x42` back at `0x89adfd20`); the D$ content later read at
+    `0x89adfd1c` (`0x0000003f00000000`) was refined by **L1D-hit stores
+    invisible to axiprobe** — normal caching, no corruption signature.
+    For RTL corruption to yield this it would have to write *exactly*
+    the mmap-base constant that legitimately exists at dozens of
+    addresses → **RTL store bug effectively excluded; verdict =
+    software bug in the netvalidate/busybox image** (pointer holding the
+    mmap-base sentinel dereferenced, plausibly a no-interface fallback
+    path). Optional confirmation: A/B vs a known-good netvalidate
+    initramfs, or `addr2line` `epc=0x4d1c4`/`ra=0x2fdce` against the
+    busybox inside the OpenWrt image.
   - **`G6LC-DBG` probe flood FIXED (disk exhaustion):** the four
     unconditional `*_rvfi.txt` forensic probes — `ldprobe` (`load_unit.sv`),
     `memprobe` (`wt_dcache_mem.sv`), `dcprobe` (`wt_dcache_ctrl.sv`),
@@ -1071,9 +1088,13 @@
     `ifdef VERILATOR`/`translate_off`, filling the 90 %-full remote disk.
     Now opt-in: each opens only with `+G6LC_DBG_PROBES` (all) or its own
     `+G6LC_DBG_{LD,MEM,DC,AXI}`; `axiprobe` gained the missing `fd!=-1`
-    guards. Forensic runs that need them must pass the plusarg. ~7 kcyc/s
-    sim-rate wall partly from these `$fdisplay`s — re-measure after a
-    gated rebuild.
+    guards. Forensic runs that need them must pass the plusarg. Committed
+    `e1ed2ec37`, pushed to `origin`+`gitlab` (with a 30-commit APU/MSAA/lgpt
+    backlog). `work-ver-hyp8-wfix13` rebuilt gated (`BUILD OK`,
+    warnings=191 errors=0, PGO 463 profiles, ~8 min via ccache) and
+    `mcobun5-wfix13` **relaunched clean** — see below. ~7 kcyc/s
+    sim-rate wall partly from these `$fdisplay`s — re-measure on the
+    gated run.
   - **`mcobun5-wfix13` output MISSING:** the 1.5 G-cycle
     `fw_payload_mcobun5.elf` sim (was PID 2311940) is gone from `ps` and
     `/opt/testharness/runs/hyp8-mcobun5-hyp8-wfix13/` **does not exist** —
@@ -1081,8 +1102,30 @@
     ran via that script, ran with a different CWD, or the dir was reaped
     by disk cleanup (90 % full). `watch_mcobun5_wfix13.sh` `SIM_EXITED`
     @20:34 was a **false positive** (`pgrep -f mcobun5-hyp8-wfix13`
-    never matches sim args `fw_payload_mcobun5.elf`). **Needs relaunch**;
-    no `hyp8-mcobun5-*` output dirs exist under `runs/` at all.
+    never matches sim args `fw_payload_mcobun5.elf`). **Relaunched** on
+    the gated rebuild: `launch_mcobun5_wfix13.py` →
+    `/opt/testharness/runs/hyp8-mcobun5-hyp8-wfix13/` pid 2451360,
+    budget 1.5 G cycles, ~5 kcyc/s and climbing past boot; outdir has
+    **no `*_rvfi.txt` probe files** (gating verified live). ETA ~days —
+    monitor `output/run-hyp8.log` `[cycprog]` lines; the dir must not be
+    reaped (disk still 90 %). No `hyp8-mcobun5-*` dirs existed under
+    `runs/` before this relaunch.
+  - **`testharness_proxy.py sync` tar-fallback REWRITE (Windows host has
+    no rsync):** the old fallback ran `tar czf - .` over the whole
+    monorepo → bsdtar `rc=3221225477` on scratch trees, and ignored the
+    `SYNC_INCLUDE` whitelist entirely. Now streams an explicit member
+    list via Python `tarfile` (`w|gz`, `dereference=False`) built by
+    `_sync_archive_members()` — same include set as rsync, with
+    `_SYNC_TAR_PRUNE_NAMES` (`.git`, `__pycache__`, `node_modules`,
+    `obj_dir`, `.devin-tmp`, `remote-runs`) + `_SYNC_TAR_PRUNE_RELPREFIX`
+    (`verif/tests/riscv-{arch-test,compliance}/`) + `analysis/` under
+    `build-platform/workspace/hyp/` pruned (multi-GB non-build-input
+    bulk; `TH_SYNC_FULL=1` disables pruning). Unreadable reparse points
+    (e.g. `core/include/cva6_config_pkg.sv`, `hyp_core_ws/tools/nul`)
+    are skipped with a log line. No remote deletions (stale files linger
+    harmlessly; avoids touching remote-generated files). Sync verified:
+    all five gated RTL files + the patched proxy landed on
+    `/opt/testharness/repo`.
   - `hyp8-owrt256-rate` (media model) exited clean `rc=0` at its 80M
     budget inside U-Boot (`domain_finalize`), 0 errors — `incomplete`
     verdict is honest budget-exhaustion, not a bug.
