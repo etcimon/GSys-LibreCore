@@ -572,8 +572,14 @@
   texels CLAMP_TO_EDGE unfiltered, comp0/comp1 picks); ftexh
   (RGBA16F→UNORM8) extracted to `_ftexh_fw` (`TEX16` fp16→`f16u8`
   per channel).  Both `ue_msaa{,4_}_{ftex_gath,ftexh}_1` PASS,
-  `.exp` differs single-sample AND 2x vs 4x.  9 features done:
-  persp, ftexn/l/r/mir/c/s/gath/h.
+  `.exp` differs single-sample AND 2x vs 4x.  **ftexlod/ftexpj/
+  ftexary MSAA DONE:** explicit-lod/no-derivative family — frag
+  word extracted to `_ftexlod_fw`/`_ftexpj_fw`/`_ftexary_fw` keyed
+  on the `gfx_interp_map` 4-tuple (projective `xy/z` divide for pj,
+  `RNE(vcol.w)` layer + `_atel` for ary); `ue_msaa{,4_}_{ftex_lod,
+  ftexpj,ftex_ary}_1` PASS, `.exp` differs single-sample AND 2x vs
+  4x; single-sample refs unchanged.  12 features done: persp,
+  ftexn/l/r/mir/c/s/gath/h/lod/pj/ary.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on

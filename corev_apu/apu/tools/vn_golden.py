@@ -15491,15 +15491,8 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             _K = struct.unpack('<f', struct.pack('<I', 0x37800080))[0]
             _fw = (24 & 0xF) << 4
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _mips = [(1, 2, 2), (2, 1, 1)]      # (level, w, h): m0=1,m1=2
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexlod_fw(_v):
                 _acc = [[0] * 4, [0] * 4]
                 for _mi, (_ml, _wm, _hm) in enumerate(_mips):
                     _su = int(math.floor(_f32(_v[0] * _wm * 256 - 128)))
@@ -15528,7 +15521,30 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                            else (_acc[1][_c] + 0x8000) >> 16)
                     _rr = (_r0 * (256 - _fw) + _r1 * _fw + 128) >> 8
                     _wb.append(_f32(float(_rr) * _K))
-                exp_img.append(_u8pack(_wb))
+                return _u8pack(_wb)
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw2 = _ftexlod_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw2 if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexlod_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexi:
             # fs_mip implicit-LOD: uv=(FragCoord.x^2/128, vcol.y) ->
             # OpImageSampleImplicitLod.  ilod_v quad finite-differences
@@ -15835,17 +15851,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                                 _sm.f2b(_v))))
                 return _zu, _wv
             _uv4 = [(u, v, *_zw(u, v)) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _cst = 0xC3000000                    # -128.0 (linear 8.8)
             _K16 = 0x37800080                    # 1/65535 (UNORM finish)
             _w8 = _sm.i2f(4 << 8, True)          # mip0 w=h=4 -> 1024.0
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                if (_px, _py) not in _gp:
-                    exp_img.append(clr_w)
-                    continue
-                _u, _v, _z, _w2 = _gp[(_px, _py)]
+            def _ftexpj_fw(_g):
+                _u, _v, _z, _w2 = _g
                 _du = _sm.fdiv(_sm.f2b(_u), _sm.f2b(_z))
                 _dv = _sm.fdiv(_sm.f2b(_v), _sm.f2b(_z))
                 # mip0 4x4: 8.8 coord floor(d*w*256-128)
@@ -15874,7 +15884,30 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                            else (_acc[_c] + 0x8000) >> 16)
                     _wbb = _sm.fmul(_sm.i2f(_rr, True), _K16)
                     _wb |= cl_f32_u8(_wbb) << (8 * _c)
-                exp_img.append(_wb)
+                return _wb
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _g = _gm.get((_px, _py))
+                    _fw2 = _ftexpj_fw(_g) if _g is not None else clr_w
+                    _sw = [_fw2 if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _g = _gp.get((_px, _py))
+                    exp_img.append(_ftexpj_fw(_g)
+                                   if _g is not None else clr_w)
         elif is_ftexary:
             # fs_tex_ary OpImageSampleExplicitLod lod=0: coord =
             # vec3(vcol.xy, vcol.w) -> W_TXJ layer=RNE(coord.z)=RNE(vcol.w)
@@ -15894,17 +15927,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                                 _sm.f2b(_v))))
                 return _zu, _wv
             _uv4 = [(u, v, *_zw(u, v)) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _cst = 0xC3000000                    # -128.0 (linear 8.8)
             _K16 = 0x37800080                    # 1/65535 (UNORM finish)
             _w8 = _sm.i2f(4 << 8, True)          # mip0 w=h=4 -> 1024.0
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                if (_px, _py) not in _gp:
-                    exp_img.append(clr_w)
-                    continue
-                _u, _v, _z, _lw = _gp[(_px, _py)]
+            def _ftexary_fw(_g):
+                _u, _v, _z, _lw = _g
                 _ly = _sm.s32(_sm.f2i(_sm.f2b(_lw),
                                      False, 'RNE')) & 0xFFFF
                 # coord.xy = vcol.xy directly; mip0 4x4: 8.8 coord
@@ -15938,7 +15965,30 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                            else (_acc[_c] + 0x8000) >> 16)
                     _wbb = _sm.fmul(_sm.i2f(_rr, True), _K16)
                     _wb |= cl_f32_u8(_wbb) << (8 * _c)
-                exp_img.append(_wb)
+                return _wb
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _g = _gm.get((_px, _py))
+                    _fw2 = _ftexary_fw(_g) if _g is not None else clr_w
+                    _sw = [_fw2 if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _g = _gp.get((_px, _py))
+                    exp_img.append(_ftexary_fw(_g)
+                                   if _g is not None else clr_w)
         elif is_ftexdpi or is_ftexdpe:
             # fs_texshpi/fs_texshpe OpImageSampleProjDref{Implicit,
             # Explicit}Lod(93/94): Coordinate=vec4(u,v,q,q), Dref=dref
