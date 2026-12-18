@@ -185,8 +185,8 @@
   `apiVersion=1.4.0` feature floor (see `*2`-transfer entry, "feature
   floor" finding — resolution is completing the feature set or a
   deliberate feature-floor decision, NOT flag flips). Confirmed gaps:
-  **`largePoints`** — **SUBSTANTIALLY LANDED 2026-12-17** across four
-  commits (design option 1, record-grow, was picked):
+  **`largePoints`** — **LANDED 2026-12-18** across five commits
+  (design option 1, record-grow, was picked):
   `cb1d833fa` Stage-1a grew `VARY_STRIDE` 144→160 with PointSize at
   record byte 144/slot 9 (ATTR_STRIDE stays 144, FSIN stays 168);
   `a728047e8` Stage-1b un-dropped PointSize in `g6lc_apu_shmod.sv`
@@ -224,8 +224,27 @@
   (`corpus/vs_pos3_lgpt.spv`, `gl_PointSize=4`, `is_lgpnt` oracle =
   per-vertex `f_pt_lo` squares) — **PASS, 3 verts × 4×4 = 48 px
   bit-exact**; 30-vector geometry/FS regression all PASS.
-  Verified overall: vgtop build clean, lgpt_1 + polypnt_lgpt_1 PASS,
-  22 geometry/FS vectors PASS, run-apu-shmod 118 cases PASS.
+  `2d6606157` PointCoord (the last residual) landed **Stage A+B+C**:
+  `APU_SH_BI_POINTCOORD=16` + `APU_SH_FSIN_POINTCOORD=168` +
+  `APU_SH_FSIN_STRIDE` 168→176 (144 B record + 24 B bary + 8 B vec2)
+  across `sh_pkg`/`spirv_scan`/`shmod`/`vnfront`/`cmdexec`/`rast_pkg`,
+  with `shwave` `f_mul_rstr` retuned to the 176-B shift-add and
+  `entry.fs_pcoord` flowing spirv_scan→shmod→`gp_pcoord_q`→pipeline
+  **w61[25]**→`rd_q.fs_pcoord`→`dr_q.fs_pcoord`; `shmod.is_bi_ok`
+  gained builtin 16 (the only gate rejecting `OpDecorate PointCoord`).
+  `g6lc_apu_rast.sv` gained `S_PC_K/X0/Y0/S0/T0/T1`: `S_LN_INIT` tails
+  a fp DIV `1.0/psz` (numerator `0x3B800000`=1/256 → K=1/(256·size))
+  when `dr_q.vs_ptsz`, else latches K for size-1; `S_LN_PIX` detours
+  accepted point fragments (`point_w||poly_pt_q`) through two I2F + two
+  FMADD `t_fpgo` jobs and one `t_wq` writing `{t,s}` at FS-in record
+  +168, rejoining `S_F_LSET`.  `corpus/fs_pcoord.frag`+`.spv` (outputs
+  `vec4(gl_PointCoord,..)`), `vn_golden.gfx_pcoord_pixels` oracle +
+  `is_pcoord`, vector **`ue_gpos_ptsrg8_lgpt_pcoord_1`** (registered in
+  `run-apu-vgsys.sh`) — **PASS, 18 points × 4×4 = 288 px bit-exact**;
+  38-vector geometry/FS regression all PASS (stride growth is
+  behavior-neutral for shaders not declaring PointCoord).
+  Verified overall: vgtop build clean, lgpt_1 + polypnt_lgpt_1 +
+  pcoord_1 PASS, 22 geometry/FS vectors PASS, run-apu-shmod 118 cases PASS.
   Original recon/design note follows. `PointSize`/`Clip`/`CullDistance`
   were unconditionally dropped via `APU_SH_VF_DROP`/`APU_SH_MF_DROP`;
   `point_w` was topology-only with no size field; `vn_golden.py`
@@ -233,8 +252,10 @@
   (a) ~~`poly_pt_q`~~ **DONE (Stage-2c)** — POLYGON_MODE_POINT now walks
   each vertex as its own PointSize square when the VS writes
   gl_PointSize, verified by `ue_gpos_polypnt_lgpt_1`;
-  (b) `PointCoord` per-fragment FS-in builtin needs an
-  FSIN_STRIDE growth (deferred).
+  (b) ~~`PointCoord` per-fragment FS-in builtin~~ **DONE
+  (`2d6606157`)** — `APU_SH_FSIN_STRIDE` grew 168→176 with the
+  `{s,t}` vec2 at record +168, emitted per point fragment via the
+  `S_PC_*` fp sequence, verified by `ue_gpos_ptsrg8_lgpt_pcoord_1`.
   **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
   `VkPipelineMultisampleStateCreateInfo` decode path is now wired:
   profile KEEP markers (`vn_device_profile.toml` ~L971) → regen
