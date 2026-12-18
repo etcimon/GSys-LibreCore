@@ -1901,8 +1901,14 @@ def img_i2i_words(model, dst_words, src_words, im, regions):
     (x,y) offset; pitch padding and untouched texels are unchanged."""
     _v, bpp = img_fmt_tables(model)
     bpp_ = bpp[im['fmt']]
+    # MSAA: im['smp']=log2(samples); src and dst share the sample-planar
+    # layout so each sample plane copies the rect independently at
+    # layer*(layb<<smp) + sample*layb + mip_off (see img_clear_words).
+    smp = im.get('smp', 0)
+    ns = 1 << smp
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
+    lstride = layb << smp
     db = bytearray(b''.join(struct.pack('<I', w) for w in dst_words))
     sb = bytearray(b''.join(struct.pack('<I', w) for w in src_words))
     for sx, sy, dx, dy, ew, eh in regions:
@@ -1910,13 +1916,15 @@ def img_i2i_words(model, dst_words, src_words, im, regions):
             for m in range(im['mips']):
                 wm, hm = img_mdim(im['w'], m), img_mdim(im['h'], m)
                 pt = img_mpitch(model, im['w'], im['fmt'], m)
-                off = l * layb + img_mip_off(model, im['w'], im['h'],
-                                             im['fmt'], m)
-                for y in range(eh):
-                    for x in range(ew):
-                        s = off + (sy + y) * pt + (sx + x) * bpp_
-                        d = off + (dy + y) * pt + (dx + x) * bpp_
-                        db[d:d + bpp_] = sb[s:s + bpp_]
+                moff = img_mip_off(model, im['w'], im['h'],
+                                   im['fmt'], m)
+                for sm in range(ns):
+                    off = l * lstride + sm * layb + moff
+                    for y in range(eh):
+                        for x in range(ew):
+                            s = off + (sy + y) * pt + (sx + x) * bpp_
+                            d = off + (dy + y) * pt + (dx + x) * bpp_
+                            db[d:d + bpp_] = sb[s:s + bpp_]
     return [struct.unpack('<I', bytes(db[4 * i:4 * i + 4]))[0]
             for i in range(len(dst_words))]
 
