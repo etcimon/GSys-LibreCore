@@ -1283,9 +1283,22 @@
     matches) — census/sample-derived stall metric (max 744 k cumulative),
     steady ~60–80 k/200 M baseline, not an issue. `pc_sample` 100 % priv1
     after boot = thin user layer doing syscalls, kernel does the work.
-    **Net: run 13653 is clean — all 86 k events are known wrong-path
-    (RFIX-131a-02/-03/-04), architectural demand paging, or benign
-    bookkeeping; zero new/unresolved classes.**
+    **census stall counters (1,000 rows, ~2 M-cyc cumulative samples,
+    per-100 M deltas checked for spikes):** `ret` steady ~13–16 M/100 M
+    then uptick 18.4 M @1.7 G (userspace doing real work, no collapse);
+    `flush_cyc` flat ~0.5–0.9 % (no branch-miss storm); `mem_viol`
+    ~28–70 k/100 M tracks memory traffic; **`lu_replay` spikes 24.9 k +
+    37.7 k @1.8–1.9 G (~15× baseline)** = demand-paging load replays in
+    the userspace window (correlates w/ the 9.7 k `ptw.*.user` events —
+    each minor fault replays the load; ret kept climbing → resolved, no
+    livelock); **`ldbuf_full` spikes 334 k @1.7 G (~10× baseline)** =
+    load-queue saturation during peak netvalidate load traffic — same
+    1.7 G window had the HIGHEST retirement rate (18.4 M), i.e. throughput
+    limit not a stall bug. `rvfi`=0 (`+rvfi_notrace`, expected — no
+    per-instruction oracle). **Net: run 13653 is clean — all 86 k events
+    are known wrong-path (RFIX-131a-02/-03/-04), architectural demand
+    paging, or benign bookkeeping; every populated table examined, zero
+    new/unresolved classes.**
   - **`mcobun5-wfix13` HUNG — instruction-fetch deadlock (NEW finding,
     separate from the 2 B ingest):** relaunched gated build (pid
     2451360, no `*_rvfi.txt` flood, outdir 384 K) wedged in early
