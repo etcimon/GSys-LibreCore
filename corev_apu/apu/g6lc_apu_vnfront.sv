@@ -815,6 +815,12 @@ module g6lc_apu_vnfront
     logic [15:0]         imw_w_q, imw_h_q;
     logic [7:0]          imw_fmt_q;    // APU_IMG_FMT_* id
     logic [31:0]         imw_lay_q;    // layer_bytes at walk end
+    // MSAA: log2(sampleCount) captured at walk seed — from imm[8] for
+    // create/device-image ops, from the image entry's state[25:24] for
+    // entry-based ops.  imw_lstride_w = imw_lay_q<<imw_smp_q is the true
+    // per-array-layer stride (samples*plane); imw_lay_q stays the
+    // per-sample plane for mip/slice offsets.
+    logic [1:0]          imw_smp_q;
     logic [31:0]         imw_off_q, imw_pit_q;  // off/pitch at tgt
     logic [15:0]         imw_wm_q, imw_hm_q;    // dims at tgt
     state_e              imw_ret_q;
@@ -1674,6 +1680,20 @@ module g6lc_apu_vnfront
     wire [31:0] imgck_em0_w   = (op_q.imm[4] > op_q.imm[3]) ? op_q.imm[4] : op_q.imm[3];
     wire [31:0] imgck_emax_w  = (op_q.imm[5] > imgck_em0_w) ? op_q.imm[5] : imgck_em0_w;
     wire [4:0]  imgck_mcap_w  = f_mipcap(imgck_emax_w);
+    // MSAA: imm[8] is the raw VkSampleCountFlagBits {1,2,4,8,...}.  The
+    // rasterizer supports 1x/2x/4x -> log2 count {0,1,2}; anything else
+    // (8x+, or a non-power-of-two) is rejected.  img_smp_ok_w gates the
+    // create; img_smp_w carries log2(samples) into the image record.
+    wire [1:0]  img_smp_w     = (op_q.imm[8] == 32'd4) ? 2'd2 :
+                                (op_q.imm[8] == 32'd2) ? 2'd1 :
+                                (op_q.imm[8] == 32'd1) ? 2'd0 : 2'd3;
+    wire        img_smp_ok_w  = (op_q.imm[8] == 32'd1) ||
+                                (op_q.imm[8] == 32'd2) ||
+                                (op_q.imm[8] == 32'd4);
+    // Multisampled images are single-mip (Vulkan: samples>1 => mipLevels
+    // must be 1) and cannot be 3D.  img_smp_dimok_w enforces both.
+    wire        img_smp_dimok_w = (img_smp_w == 2'd0) ||
+        ((op_q.imm[6] == 32'd1) && (op_q.imm[1] != 32'd2));
     wire        imgck_dimok_w =
         (op_q.imm[1] == 32'd0) ? ((op_q.imm[4] == 32'd1) && (op_q.imm[5] == 32'd1) &&
                                   (op_q.imm[3] >= 32'd1) && (op_q.imm[3] <= 32'd4096) &&
@@ -1699,6 +1719,9 @@ module g6lc_apu_vnfront
                             (imw_hm_w[10] ? (imw_pt_w << 10): 32'h0) + (imw_hm_w[11] ? (imw_pt_w << 11) : 32'h0);
     wire [31:0] imw_pl3_w = (imw_hm_w[12] ? (imw_pt_w << 12): 32'h0) + (imw_hm_w[13] ? (imw_pt_w << 13) : 32'h0);
     wire [31:0] imw_plane_w = (imw_pl0_w + imw_pl1_w) + (imw_pl2_w + imw_pl3_w);
+    // MSAA per-array-layer stride = samples * plane_bytes.  For
+    // samples=1 (imw_smp_q==0) this is identical to imw_lay_q.
+    wire [31:0] imw_lstride_w = imw_lay_q << imw_smp_q;
 
     wire [4:0]  ivw_imips_w = 5'(ent_q.aux[44:40]);
     wire [11:0] ivw_ilays_w = img_ly_w;
@@ -1751,9 +1774,11 @@ module g6lc_apu_vnfront
       p5 = (b[10]? {a[21:0], 10'b0}: 32'h0) + (b[11]? {a[20:0], 11'b0}: 32'h0);
       return (((p0 + p1) + (p2 + p3)) + p4) + p5;
     endfunction
-    wire [31:0] imw_lay_off_w = f_mul12_32(imw_lay_q, {1'b0, op_q.imm[2][10:0]});
-    wire [31:0] upd_bl_off_w  = f_mul12_32(imw_lay_q, {1'b0, upd_vw_q[61], upd_vw_q[45:36]});
-    wire [31:0] upd_ac_sz_w   = f_mul12_32(imw_lay_q, {upd_vw_q[63:62], upd_vw_q[55:46]});
+    // MSAA: array-layer offsets/sizes stride by samples*plane
+    // (imw_lstride_w), not the per-sample plane (imw_lay_q).
+    wire [31:0] imw_lay_off_w = f_mul12_32(imw_lstride_w, {1'b0, op_q.imm[2][10:0]});
+    wire [31:0] upd_bl_off_w  = f_mul12_32(imw_lstride_w, {1'b0, upd_vw_q[61], upd_vw_q[45:36]});
+    wire [31:0] upd_ac_sz_w   = f_mul12_32(imw_lstride_w, {upd_vw_q[63:62], upd_vw_q[55:46]});
 
     // ---- sequential ---------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1866,7 +1891,7 @@ module g6lc_apu_vnfront
         imw_acc_q <= '0; imw_w_q <= '0; imw_h_q <= '0;
         imw_fmt_q <= '0; imw_lay_q <= '0;
         imw_off_q <= '0; imw_pit_q <= '0;
-        imw_wm_q <= '0; imw_hm_q <= '0;
+        imw_wm_q <= '0; imw_hm_q <= '0; imw_smp_q <= '0;
         imw_ret_q <= StIdle;
         gq_first_q <= '0; gq_count_q <= '0; gq_flags_q <= '0;
         gq_dsize_q <= '0; gq_stride_q <= '0;
@@ -2152,6 +2177,7 @@ module g6lc_apu_vnfront
                     imw_w_q   <= ent_q.aux[15:0];
                     imw_h_q   <= ent_q.aux[31:16];
                     imw_fmt_q <= ent_q.aux[39:32];
+                    imw_smp_q <= ent_q.state[25:24];
                     imw_ret_q <= StImgSubRep;
                     state_q   <= StImgMip;
                   end
@@ -2352,6 +2378,7 @@ module g6lc_apu_vnfront
                     imw_h_q   <= (op_q.imm[4] == 32'd0) ? 16'd1 : 16'(op_q.imm[4]);
                     imw_fmt_q <= (f_img_fmt(op_q.imm[2]) == APU_IMG_FMT_NONE)
                                  ? 8'd2 : f_img_fmt(op_q.imm[2]);
+                    imw_smp_q <= img_smp_w;
                     imw_ret_q <= StDevImgReqRep;
                     state_q   <= StImgMip;
                   end
@@ -2951,7 +2978,10 @@ module g6lc_apu_vnfront
                               // use arrayLayers.
                               ? 64'(op_q.imm[1] == 32'd2
                                     ? op_q.imm[5] : op_q.imm[7]) *
-                                64'(imw_lay_q)
+                                // MSAA: imw_lay_q is the per-sample
+                                // plane; the bound size is
+                                // layers*samples*plane.
+                                64'(imw_lay_q << img_smp_w)
                               : act_q.obj_kind ==
                                 6'(APU_VN_KIND_VK_QUERY_POOL)
                               // bounded profile: entry.size = queryCount
@@ -6003,6 +6033,7 @@ module g6lc_apu_vnfront
               imw_w_q   <= ot_cpl_i.entry.aux[15:0];
               imw_h_q   <= ot_cpl_i.entry.aux[31:16];
               imw_fmt_q <= ot_cpl_i.entry.aux[39:32];
+              imw_smp_q <= ot_cpl_i.entry.state[25:24];
               // partial base: bind_offset; layer/mip offsets at MW
               upd_eb_q  <= ot_cpl_i.entry.bind_offset[31:0];
               imw_ret_q <= StUpdImgMW;
@@ -8120,7 +8151,7 @@ module g6lc_apu_vnfront
               result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
               state_q  <= StRep;
             end else if (!imgck_dimok_w ||
-                         op_q.imm[8] != 32'd1 ||
+                         !img_smp_ok_w || !img_smp_dimok_w ||
                          op_q.imm[6] < 32'd1 ||
                          op_q.imm[6] > 32'(imgck_mcap_w) ||
                          !f_vn_usage_ok(op_q.imm[2], op_q.imm[9], op_q.imm[10])
@@ -8137,6 +8168,7 @@ module g6lc_apu_vnfront
               imw_w_q   <= 16'(op_q.imm[3]);
               imw_h_q   <= 16'(op_q.imm[4]);
               imw_fmt_q <= f_img_fmt(op_q.imm[2]);
+              imw_smp_q <= img_smp_w;
               imw_ret_q <= StAllocGo;
               state_q   <= StImgMip;
             end
@@ -8170,9 +8202,16 @@ module g6lc_apu_vnfront
             state_q     <= StAuxSet;
           end
           StImgState: begin
-            stv_val_q  <= {8'h0, iml_ly_w[11:9], op_q.imm[1][1:0],
-                           19'(imw_lay_q >> 6)};
-            stv_mask_q <= 32'h00FF_FFFF;
+            // state[25:24] = log2(samples); state[18:0] = layer_bytes>>6
+            // where layer_bytes = samples * plane_bytes (the true
+            // per-array-layer stride).  samples=0 collapses to the
+            // single-sample packing.
+            stv_val_q  <= {6'h0, img_smp_w, iml_ly_w[11:9],
+                           op_q.imm[1][1:0],
+                           19'((imw_lay_q << img_smp_w) >> 6)};
+            // mask covers state[25:0]: samples[25:24] + layers[23:21]
+            // + itype[20:19] + layer_bytes[18:0]; [31:26] stay 0.
+            stv_mask_q <= 32'h03FF_FFFF;
             stv_ret_q  <= StRep;
             state_q    <= StStSet;
           end
@@ -8330,13 +8369,18 @@ module g6lc_apu_vnfront
               state_q  <= StRep;
             end else begin
               exec_w_q[0*32 +: 32] <= imw_lay_off_w + imw_off_q;
-              exec_w_q[2*32 +: 32] <= imw_plane_w;
+              // size = this mip's bytes across all samples
+              // (imw_plane_w<<samples); samples=0 -> single-sample.
+              exec_w_q[2*32 +: 32] <= imw_plane_w << imw_smp_q;
               exec_w_q[4*32 +: 32] <= imw_pit_q;
-              exec_w_q[6*32 +: 32] <= imw_lay_q;
+              // arrayPitch/depthPitch are per-array-layer strides, so
+              // they include the MSAA sample count (imw_lstride_w).
+              exec_w_q[6*32 +: 32] <= imw_lstride_w;
               // 3D slices are stored as layers of a full mip chain, so
-              // the slice stride is layer_bytes.  1D/2D keep the plane.
+              // the slice stride is the layer stride.  1D/2D keep the
+              // per-sample plane.
               exec_w_q[8*32 +: 32] <= ent_q.state[20:19] == 2'd2
-                  ? imw_lay_q : imw_plane_w;
+                  ? imw_lstride_w : imw_plane_w;
               result_q <= APU_VK_SUCCESS;
               state_q  <= StRep;
             end
@@ -8528,7 +8572,7 @@ module g6lc_apu_vnfront
           end
           // vkGetDeviceImageMemoryRequirements reply after StImgMip
           StDevImgReqRep: begin
-            exec_w_q[0*32 +: 32] <= f_mul12_32(imw_lay_q, dimg_lays_w[11:0]);
+            exec_w_q[0*32 +: 32] <= f_mul12_32(imw_lstride_w, dimg_lays_w[11:0]);
             exec_w_q[1*32 +: 32] <= 32'h0;
             exec_w_q[2*32 +: 32] <= 32'd64;
             exec_w_q[3*32 +: 32] <= 32'h0;

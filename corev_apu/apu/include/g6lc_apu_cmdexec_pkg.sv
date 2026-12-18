@@ -103,7 +103,15 @@ package g6lc_apu_cmdexec_pkg;
     logic [4:0]  mips;         // mipLevels
     logic [11:0] layers;       // arrayLayers, or depth for a 3D image
     logic [1:0]  itype;        // VkImageType: 0=1D 1=2D 2=3D
-    logic [31:0] layer_bytes;  // Σ_m pitch_m*h_m per layer
+    // MSAA: log2(sampleCount) {0=1x,1=2x,2=4x}.  layer_bytes is the
+    // true per-ARRAY-LAYER stride = samples * plane_bytes, where
+    // plane_bytes = Σ_m pitch_m*h_m (pitch=align(w*bpp,64), unchanged).
+    // So layer*layer_bytes and layers*layer_bytes stay correct, and the
+    // per-sample plane stride is recovered as layer_bytes>>samples.
+    // samples=0 makes every addressing expression collapse to the
+    // single-sample form.
+    logic [1:0]  samples;
+    logic [31:0] layer_bytes;  // samples * Σ_m pitch_m*h_m per array layer
   } apu_xfer_img_t;
 
   // CLEARI doubles as vkCmdClearDepthStencilImage: dst_size[0]=1 marks

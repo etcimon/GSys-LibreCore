@@ -4170,6 +4170,8 @@ module g6lc_apu_cmdexec
                     {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                 att_img_q[brp_ak_q].itype       <=
                     ot_cpl_i.entry.state[20:19];
+                att_img_q[brp_ak_q].samples     <=
+                    ot_cpl_i.entry.state[25:24];
                 att_img_q[brp_ak_q].layer_bytes <=
                     {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};
               end else if (xf_op_img) begin
@@ -4180,6 +4182,7 @@ module g6lc_apu_cmdexec
                   xf_img1_q.mips        <= ot_cpl_i.entry.aux[44:40];
                   xf_img1_q.layers      <= {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                   xf_img1_q.itype       <= ot_cpl_i.entry.state[20:19];
+                  xf_img1_q.samples     <= ot_cpl_i.entry.state[25:24];
                   xf_img1_q.layer_bytes <=
                       {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};
                 end else begin
@@ -4189,6 +4192,7 @@ module g6lc_apu_cmdexec
                   xf_img0_q.mips        <= ot_cpl_i.entry.aux[44:40];
                   xf_img0_q.layers      <= {ot_cpl_i.entry.state[23:21], ot_cpl_i.entry.aux[53:45]};
                   xf_img0_q.itype       <= ot_cpl_i.entry.state[20:19];
+                  xf_img0_q.samples     <= ot_cpl_i.entry.state[25:24];
                   xf_img0_q.layer_bytes <=
                       {7'h0, ot_cpl_i.entry.state[18:0], 6'h0};
                 end
