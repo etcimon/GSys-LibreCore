@@ -14375,6 +14375,10 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # (sampleShading / per-sample varyings) is a later stage.
         is_msaa  = 'msaa' in gfx
         msaa_ns  = 2 if 'msaa4' in gfx else 1
+        # 'xclr' token: after EndRenderPass, vkCmdClearColorImage rewrites
+        # every sample plane of the MSAA attachment before vkCmdResolveImage
+        # averages them — the xfer CLEARI per-sample sweep under test.
+        is_xclr  = is_msaa and 'xclr' in gfx
         if is_inst:
             # union of the INST_N instance triangles; vs_inst shifts
             # clip-x by 0.4*i-0.6 for gl_InstanceIndex i (firstInstance
@@ -16086,13 +16090,24 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # the resolve-to-1x readback model; per-sample shading /
             # interpolation is a later stage (Stage E).
             _ns = 1 << msaa_ns
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _mk = mcov.get((_px, _py), 0)
-                _sw = [out_w if (_mk >> _s) & 1 else clr_w
-                       for _s in range(_ns)]
-                exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            if is_xclr:
+                # vkCmdClearColorImage (xfer CLEARI) runs after
+                # EndRenderPass and rewrites EVERY sample plane to the
+                # same packed texel; the resolve box-average of N
+                # identical samples is that texel — a uniform readback
+                # that fails if any sample plane was left behind.
+                _tb = img_clear_texel(model, img_fmt_id(model, 37),
+                                      [F32_H, F32_Q, F32_TQ, F32_ONE])
+                _xw = int.from_bytes(_tb, 'little')
+                exp_img = [_xw] * (CW * CH)
+            else:
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    _sw = [out_w if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
         else:
             # is_stdf/is_stf: a depth-NEVER or stencil-compare fail sets
             # help_q -> the fragment is discarded before the colour write
@@ -17806,9 +17821,22 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # msaa: the primary colour attachment resolves into the 1x
         # rimg, and the readback copies rimg; otherwise it copies img.
         rbimg = X['rimg'] if is_msaa else X['img']
+        # msaa xfer clear: vkCmdClearColorImage rewrites every sample
+        # plane of the MSAA attachment (xfer CLEARI per-sample sweep)
+        # before the resolve averages them into rimg.
+        xclr_rec = []
+        if is_xclr:
+            xclr_rec = [('vkCmdClearColorImage', dict(
+                commandBuffer=X['cb'], image=X['img'], imageLayout=5,
+                pColor=st('VkClearColorValue',
+                          uint32=[F32_H, F32_Q, F32_TQ, F32_ONE]),
+                rangeCount=1,
+                pRanges=[st('VkImageSubresourceRange', aspectMask=1,
+                            baseMipLevel=0, levelCount=1,
+                            baseArrayLayer=0, layerCount=1)]))]
         post_recs = [
             ('vkCmdEndRenderPass', dict(commandBuffer=X['cb'])),
-        ] + ([
+        ] + xclr_rec + ([
             # msaa resolve: average the MSAA sample planes of img into
             # the 1x rimg (same extent/format).  The readback below then
             # copies rimg, yielding the resolved image the oracle models.

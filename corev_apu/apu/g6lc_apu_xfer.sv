@@ -309,6 +309,14 @@ module g6lc_apu_xfer
     logic [63:0]    res_plane_q;       // res_s_q * plane_bytes (read-only add)
     logic [15:0]    res_acc [0:7];     // per-byte sums, bpp <= 8 texels
     logic           res_wrp_q;         // averaged frag already pushed
+    // ---- MSAA clear sample-plane sweep (is_clr && samples!=0) ---------
+    // CLEARI writes one pattern; a multisampled image needs the same
+    // sweep repeated per sample plane.  xs_q/xs_plane_q track the
+    // current plane exactly like res_s_q/res_plane_q, but the plane
+    // offset rides the WRITE request (do_q stays in plane-0 space and
+    // d_ladj keeps advancing layers/mips unchanged).
+    logic [1:0]     xs_q;              // current sample index (0..N-1)
+    logic [63:0]    xs_plane_q;        // xs_q * plane_bytes (write add)
     // ---- §12.3 C/5b-r2: shared address-gen micro-engine --------------
     // Every image-state product runs on one iterative 32x32->64
     // multiplier: a micro-program ({op,dst,a,b} steps) is walked one
@@ -388,6 +396,13 @@ module g6lc_apu_xfer
       end
       return d;
     endfunction
+
+    // ---- MSAA clear sample-plane helpers -------------------------------
+    // clr_msaa gates the per-sample-plane sweep; samples=0 (1x) leaves
+    // xs_plane_q at 0 so the write offset is bit-identical to before.
+    wire        clr_msaa         = is_clr && xf_q.img0.samples != 2'd0;
+    wire [31:0] clr_plane_bytes_w = xf_q.img0.layer_bytes >> xf_q.img0.samples;
+    wire [31:0] clr_n_w          = 32'd1 << xf_q.img0.samples;
 
     // ---- §12.3 C/5b: device image-layout helpers ----------------------
     // off(layer, mip) = layer*layer_bytes + Σ_{i<m} pitch_i*h_i,
@@ -778,7 +793,9 @@ module g6lc_apu_xfer
                      bytes: sblit_q ? sb_srclen_q : csz_q,
                      tag: {48'h0, ei_q}};
     assign wr_req = '{resource_id: 32'h1, context_id: 32'h0, epoch: 32'h0,
-                     offset: (is_copy || is_img) ? (do_q + coff_q)
+                     offset: (is_copy || is_img) ?
+                                 (do_q + coff_q +
+                                  (clr_msaa ? xs_plane_q : 64'h0))
                                                  : (hoff_q + coff_q),
                      bytes: sblit_q ? sb_dstlen_q : csz_q,
                      tag: {48'h0, ei_q}};
@@ -1143,6 +1160,8 @@ module g6lc_apu_xfer
         res_plane_q<= '0;
         res_wrp_q  <= 1'b0;
         for (int i = 0; i < 8; i++) res_acc[i] <= '0;
+        xs_q       <= '0;
+        xs_plane_q <= '0;
         rg_ret_q   <= XIdle;
         ri_q       <= '0;
         im_acc_q   <= '0;
@@ -1244,6 +1263,9 @@ module g6lc_apu_xfer
               res_q      <= xf_i.op == APU_XFER_OP_RESOLVE &&
                             xf_i.img0.samples != 2'd0 &&
                             APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] <= 8'd8;
+              // MSAA clear: the per-mip sweep restarts at sample plane 0
+              xs_q       <= '0;
+              xs_plane_q <= '0;
               if (poison_q) begin
                 // a DMA leg is halted: fail fast rather than hang
                 xf_fault_q <= 1'b1;
@@ -2012,17 +2034,28 @@ module g6lc_apu_xfer
             end else begin
               // region/range exhausted
               if (is_clr) begin
-                if (32'(c_mip_q) + 32'd1 < rg_q[2]) begin
-                  c_mip_q <= c_mip_q + 4'd1;
-                  state_q <= XClrMip;
-                end else if (ri_q + 16'd1 >= xf_q.regions) begin
-                  state_q <= XDone;
+                if (clr_msaa && 32'(xs_q) + 32'd1 < clr_n_w) begin
+                  // MSAA clear: same mip, next sample plane — re-run the
+                  // row/layer sweep; do_q stays in plane-0 space and
+                  // xs_plane_q shifts every write request instead.
+                  xs_q       <= xs_q + 2'd1;
+                  xs_plane_q <= xs_plane_q + 64'(clr_plane_bytes_w);
+                  state_q    <= XClrMip;
                 end else begin
-                  ri_q     <= ri_q + 16'd1;
-                  c_mip_q  <= '0;
-                  rw_i_q   <= '0;
-                  rg_ret_q <= XClrMip;
-                  state_q  <= XImgRd;
+                  xs_q       <= '0;
+                  xs_plane_q <= '0;
+                  if (32'(c_mip_q) + 32'd1 < rg_q[2]) begin
+                    c_mip_q <= c_mip_q + 4'd1;
+                    state_q <= XClrMip;
+                  end else if (ri_q + 16'd1 >= xf_q.regions) begin
+                    state_q <= XDone;
+                  end else begin
+                    ri_q     <= ri_q + 16'd1;
+                    c_mip_q  <= '0;
+                    rw_i_q   <= '0;
+                    rg_ret_q <= XClrMip;
+                    state_q  <= XImgRd;
+                  end
                 end
               end else if (ri_q + 16'd1 >= xf_q.regions) begin
                 state_q <= XDone;
