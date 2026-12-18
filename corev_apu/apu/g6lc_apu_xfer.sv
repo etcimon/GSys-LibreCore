@@ -181,7 +181,7 @@ module g6lc_apu_xfer
     end
     `endif
 
-    typedef enum logic [4:0] {
+    typedef enum logic [5:0] {
       XIdle,
       XPay,                          // u64 arena fetch (2 x PAYREAD)
       XHdrA, XHdrB, XHdrChk,         // FILL/UPDATE {dstOffset, size}
@@ -206,6 +206,17 @@ module g6lc_apu_xfer
       XClrMip,                       // clear: mip walk per range
       XSbRow,                        // scaled blit: arm one dst row
       XSbNxt,                        // scaled blit: advance row/layer
+      // MSAA resolve averaging: reuse the I2I row/layer/region walk but
+      // replace per-row streaming with a per-texel gather.  For each dst
+      // texel, read the same texel from each of the N sample planes
+      // (plane_bytes = layer_bytes>>samples apart), sum per byte into
+      // res_acc, then write (sum + N/2) >> log2(N).  coff_q is the texel
+      // byte cursor; res_plane_q is the per-sample read-only stride.
+      XResRow,                       // begin a dst row's texel loop
+      XResRd,                        // issue one sample-plane texel read
+      XResRun,                       // stream read frags -> res_acc
+      XResWr,                        // average + push/write the texel
+      XResWrD,                       // wait write completion, next texel
       XDone, XAbort
     } xf_state_e;
     xf_state_e state_q;
@@ -288,6 +299,16 @@ module g6lc_apu_xfer
     apu_dma_read_data_t sb_frag_q;     // latched src fragment
     logic [1:0]     sb_ntex_q, sb_k_q; // texels in / next texel of frag
     logic           sb_have_q;         // a src frag is being expanded
+    // ---- MSAA resolve averaging (res_q) --------------------------------
+    // Gated on op==RESOLVE && img0.samples!=0 && bpp<=8.  Reuses the I2I
+    // region/mip/row walk; the per-row stream is replaced by a per-texel
+    // N-sample gather.  res_acc[i] sums byte i of the current texel over
+    // all N sample planes (each <= N*255, fits 16 bits for N<=4).
+    logic           res_q;             // resolve-averaging mode this record
+    logic [1:0]     res_s_q;           // current sample index (0..N-1)
+    logic [63:0]    res_plane_q;       // res_s_q * plane_bytes (read-only add)
+    logic [15:0]    res_acc [0:7];     // per-byte sums, bpp <= 8 texels
+    logic           res_wrp_q;         // averaged frag already pushed
     // ---- §12.3 C/5b-r2: shared address-gen micro-engine --------------
     // Every image-state product runs on one iterative 32x32->64
     // multiplier: a micro-program ({op,dst,a,b} steps) is walked one
@@ -338,6 +359,35 @@ module g6lc_apu_xfer
     // every op except CLEAR streams read-leg fragments; B2I reads the
     // buffer operand, I2B/I2I the source image
     assign is_rd   = is_copy || is_b2i || is_i2b || is_i2i;
+
+    // ---- MSAA resolve averaging helpers --------------------------------
+    // plane_bytes = layer_bytes >> samples is the per-sample-plane stride
+    // inside one array layer (sample-planar layout).  N = 1<<samples.
+    // res_bpp_w = src bytes/texel (== dst, checked upstream); res_q is
+    // only set for bpp<=8 so a texel is at most one 8-byte fragment.
+    wire [31:0] res_plane_bytes_w = xf_q.img0.layer_bytes >> xf_q.img0.samples;
+    wire [31:0] res_n_w      = 32'd1 << xf_q.img0.samples;
+    wire [15:0] res_round_w  = 16'((32'd1 << xf_q.img0.samples) >> 1);
+    wire [31:0] res_bpp_w    = 32'(APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]]);
+    wire [7:0]  res_keep_w   = 8'hFF >> (8'(8) -
+                                        8'(APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]]));
+    // per-byte box average, round-half-up, matching the oracle's
+    // msaa_resolve_px: (sum + N/2) >> log2(N), clamped to 8 bits.  Byte i
+    // of the packed texel is channel i; bpp<=8 so only the low bpp bytes
+    // of the 64-bit fragment carry data (res_keep_w masks the rest).
+    function automatic logic [63:0] f_res_avg();
+      logic [63:0] d;
+      logic [15:0] s, a;
+      d = '0;
+      for (int i = 0; i < 8; i++) begin
+        if (32'(i) < res_bpp_w) begin
+          s = res_acc[i];
+          a = (s + res_round_w) >> xf_q.img0.samples;
+          d[8*i +: 8] = (a > 16'hFF) ? 8'hFF : 8'(a);
+        end
+      end
+      return d;
+    endfunction
 
     // ---- §12.3 C/5b: device image-layout helpers ----------------------
     // off(layer, mip) = layer*layer_bytes + Σ_{i<m} pitch_i*h_i,
@@ -722,7 +772,9 @@ module g6lc_apu_xfer
     apu_dma_axi_req_t   rd_axi, wr_axi;
 
     assign rd_req = '{resource_id: 32'h1, context_id: 32'h0, epoch: 32'h0,
-                     offset: so_q + coff_q,
+                     // MSAA resolve: res_plane_q strides the read into the
+                     // current sample plane; 0 for every other op/mode.
+                     offset: so_q + coff_q + (res_q ? res_plane_q : 64'h0),
                      bytes: sblit_q ? sb_srclen_q : csz_q,
                      tag: {48'h0, ei_q}};
     assign wr_req = '{resource_id: 32'h1, context_id: 32'h0, epoch: 32'h0,
@@ -797,10 +849,12 @@ module g6lc_apu_xfer
     assign sb_tx = sb_k_q[0] ? sb_frag_q.data[63:32]
                              : sb_frag_q.data[31:0];
 
-    assign fifo_push = state_q == XRun && !discard &&
+    assign fifo_push = (state_q == XRun && !discard &&
         (((is_rd && !sblit_q) && rd_dv && fifo_space) || sb_go ||
          fill_go || clr_go ||
-         (is_upd && up_v_q && fifo_space));
+         (is_upd && up_v_q && fifo_space))) ||
+        // MSAA resolve: push the averaged texel fragment once per texel.
+        (res_q && state_q == XResWr && !res_wrp_q && fifo_space);
 
     // CLEAR fragment: the packed-texel pattern at the fragment's byte
     // offset — rows start 64 B-aligned so the pattern phase within a
@@ -829,7 +883,14 @@ module g6lc_apu_xfer
 
     always_comb begin
       push_frag = '0;
-      if (sblit_q) begin
+      if (res_q && state_q == XResWr) begin
+        // MSAA resolve: the averaged texel.  offset is relative to the
+        // bpp-byte write request (single fragment, always last).
+        push_frag.data   = f_res_avg();
+        push_frag.keep   = res_keep_w;
+        push_frag.offset = 32'h0;
+        push_frag.last   = 1'b1;
+      end else if (sblit_q) begin
         // dst frag = current src texel duplicated into both 32-bit halves;
         // offset/last are dst-row-relative for the write request
         push_frag.data   = {sb_tx, sb_tx};
@@ -861,9 +922,12 @@ module g6lc_apu_xfer
     // beats (into /dev/null) so an in-flight burst always retires.  The
     // scaled expander holds one src fragment, so it only accepts the next
     // when the current one is fully expanded (!sb_have_q).
-    assign rd_dr = (state_q == XRun || state_q == XAbort) &&
-                   (sblit_q ? (!sb_have_q || discard)
-                            : (fifo_space || discard));
+    assign rd_dr = ((state_q == XRun || state_q == XAbort) &&
+                    (sblit_q ? (!sb_have_q || discard)
+                             : (fifo_space || discard))) ||
+                   // MSAA resolve: drain every sample-plane fragment into
+                   // res_acc (XAbort above still covers fault/flush drain).
+                   (res_q && state_q == XResRun);
     assign wr_dv    = fn_q != '0;
     assign wr_data  = ff_q[frd_q];
     assign fifo_pop = wr_dv && wr_dr;
@@ -899,6 +963,11 @@ module g6lc_apu_xfer
         rd_req_v = is_rd && !rd_iss_q;
         wr_req_v = !wr_iss_q;
       end
+      // MSAA resolve: one read per sample plane, one write per texel.
+      if (res_q && state_q == XResRd && !rd_iss_q && !discard)
+        rd_req_v = 1'b1;
+      if (res_q && state_q == XResWr && !wr_iss_q && !discard)
+        wr_req_v = 1'b1;
     end
 
     // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
@@ -1069,6 +1138,11 @@ module g6lc_apu_xfer
         sb_have_q  <= 1'b0;
         sb_k_q     <= '0;
         sb_ntex_q  <= '0;
+        res_q      <= 1'b0;
+        res_s_q    <= '0;
+        res_plane_q<= '0;
+        res_wrp_q  <= 1'b0;
+        for (int i = 0; i < 8; i++) res_acc[i] <= '0;
         rg_ret_q   <= XIdle;
         ri_q       <= '0;
         im_acc_q   <= '0;
@@ -1164,6 +1238,12 @@ module g6lc_apu_xfer
               seed_q     <= 1'b0;
               clr_ci_q   <= '0;
               c_mip_q    <= '0;
+              // MSAA resolve averaging engages only for a multisampled
+              // src whose texel fits one fragment (bpp<=8); bpp>8 or a
+              // 1x src falls back to the verified 1:1 I2I copy path.
+              res_q      <= xf_i.op == APU_XFER_OP_RESOLVE &&
+                            xf_i.img0.samples != 2'd0 &&
+                            APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] <= 8'd8;
               if (poison_q) begin
                 // a DMA leg is halted: fail fast rather than hang
                 xf_fault_q <= 1'b1;
@@ -1884,7 +1964,8 @@ module g6lc_apu_xfer
           XSeedR: begin
             csz_q   <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax)
                                               : r_sz_q;
-            state_q <= XReq;
+            // MSAA resolve takes the per-texel gather path for row 0
+            state_q <= res_q ? XResRow : XReq;
           end
 
           // seed row 0 after the mip walk, or advance row/layer/region
@@ -1925,7 +2006,8 @@ module g6lc_apu_xfer
                 rd_iss_q  <= 1'b0; rd_done_q <= 1'b0;
                 wr_iss_q  <= 1'b0; wr_done_q <= 1'b0;
                 csz_q     <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax) : r_sz_q;
-                state_q   <= XReq;
+                // MSAA resolve: next row runs the per-texel gather path
+                state_q   <= res_q ? XResRow : XReq;
               end
             end else begin
               // region/range exhausted
@@ -2060,6 +2142,86 @@ module g6lc_apu_xfer
             end
           end
 
+          // ---- MSAA resolve averaging ----------------------------------
+          // so_q/do_q hold the current dst row's plane-0 src base and dst
+          // base (set by the shared I2I row walk); coff_q is the texel byte
+          // cursor within the row.  Each texel gathers res_n_w sample-plane
+          // reads res_plane_bytes_w apart, sums per byte into res_acc, then
+          // writes the (sum+N/2)>>log2(N) average back through the FIFO.
+          XResRow: begin
+            // arm the row's texel loop: texel 0, sample 0
+            coff_q      <= '0;
+            res_s_q     <= '0;
+            res_plane_q <= '0;
+            res_wrp_q   <= 1'b0;
+            csz_q       <= res_bpp_w;          // one texel per request
+            rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
+            wr_iss_q    <= 1'b0; wr_done_q <= 1'b0;
+            state_q     <= XResRd;
+          end
+
+          // issue the read for (texel=coff_q, sample=res_s_q) at
+          // so_q + coff_q + res_plane_q, res_bpp_w bytes.  Sample 0 of a
+          // texel clears the per-byte accumulators first.
+          XResRd: begin
+            if (res_s_q == 2'd0)
+              for (int i = 0; i < 8; i++) res_acc[i] <= '0;
+            if (rd_req_v && rd_req_rdy) rd_iss_q <= 1'b1;
+            if (rd_iss_q) state_q <= XResRun;
+          end
+
+          // consume the sample-plane fragments into res_acc; when the read
+          // retires advance to the next sample, or after the last sample
+          // to the averaging write.
+          XResRun: begin
+            if (rd_dv && rd_dr) begin
+              for (int l = 0; l < 8; l++) begin
+                if (rd_data.keep[l] &&
+                    (rd_data.offset + 32'(l)) < res_bpp_w)
+                  res_acc[rd_data.offset + 32'(l)] <=
+                      res_acc[rd_data.offset + 32'(l)] +
+                      {8'h0, rd_data.data[8*l +: 8]};
+              end
+            end
+            if (rd_done_q) begin
+              if (res_s_q + 32'd1 >= res_n_w) begin
+                state_q <= XResWr;             // all N samples summed
+              end else begin
+                res_s_q     <= res_s_q + 2'd1;
+                res_plane_q <= res_plane_q + 64'(res_plane_bytes_w);
+                // re-arm the read leg for the next sample plane
+                rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
+                state_q     <= XResRd;
+              end
+            end
+          end
+
+          // push the averaged texel fragment once and issue the bpp-byte
+          // write at do_q + coff_q; leave once the request is accepted and
+          // the fragment is queued in the FIFO.
+          XResWr: begin
+            if (!res_wrp_q && fifo_space) res_wrp_q <= 1'b1;
+            if (wr_req_v && wr_req_rdy) wr_iss_q <= 1'b1;
+            if (wr_iss_q && res_wrp_q) state_q <= XResWrD;
+          end
+
+          // write retired: advance to the next texel, or finish the row —
+          // XImgNxt then walks row/layer/region exactly as the 1:1 path.
+          XResWrD: begin
+            if (wr_done_q) begin
+              coff_q      <= coff_q + 64'(res_bpp_w);
+              res_s_q     <= '0;
+              res_plane_q <= '0;
+              res_wrp_q   <= 1'b0;
+              rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
+              wr_iss_q    <= 1'b0; wr_done_q <= 1'b0;
+              if (coff_q + 64'(res_bpp_w) >= 64'(r_sz_q))
+                state_q <= XImgNxt;            // row done -> next row/region
+              else
+                state_q <= XResRd;              // next texel, sample 0
+            end
+          end
+
           // done pulse; cmdexec sees work_done_i for one cycle
           XDone: state_q <= XIdle;
 
@@ -2080,6 +2242,12 @@ module g6lc_apu_xfer
         if (flush_i && state_q != XRun && state_q != XPay &&
             state_q != XAbort && state_q != XIdle)
           state_q <= XAbort;
+
+        // MSAA resolve sub-FSM: bail out on a DMA fault like XRun does,
+        // since its issue-states would otherwise stall on !discard reqs
+        if (xf_fault_q && (state_q == XResRow || state_q == XResRd ||
+            state_q == XResRun || state_q == XResWr || state_q == XResWrD))
+          state_q <= XDone;
       end
     end
 

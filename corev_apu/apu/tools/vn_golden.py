@@ -8111,7 +8111,8 @@ def gfx_tri_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
 def _msaa_xy(ns, s):
     """MSAA sample sub-pixel offsets, bit-exact mirror of g6lc_apu_rast
     f_msaa_x/f_msaa_y: 8-bit fractions of a pixel ([0..255], 128 = centre).
-    ns = log2(sampleCount) in {0,1,2} (1/2/4 samples)."""
+    ns = sampleCount in {1,2,4} (matching f_msaa_x's dr_q.msaa_samples);
+    callers pass 1<<log2(samples).  s indexes the sample."""
     if ns == 2:                       # 2x: diagonal (0.75,0.75)/(0.25,0.25)
         return (192, 192) if s == 0 else (64, 64)
     if ns == 4:                       # 4x rotated grid
@@ -8169,7 +8170,7 @@ def gfx_msaa_coverage(verts, vp, sc, cw, ch, front_ccw, cull, ns):
                 continue
             mask = 0
             for s in range(nsamp):
-                fx, fy = _msaa_xy(ns, s)
+                fx, fy = _msaa_xy(nsamp, s)
                 cpx = px * 256 + fx
                 cpy = py * 256 + fy
                 inside = True

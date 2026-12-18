@@ -433,44 +433,40 @@
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
-  (7) **Resolve** — ROUTING FIXED `40c9a16f9`; **averaging still open.**
-  `APU_XFER_OP_RESOLVE` (`vkCmdResolveImage{,2}`) was double-broken:
-  (a) **cmdexec operand routing** — `xf_i2i_rec` gated the two-operand
-  image walk / `xf_op_img` / `xf_img_sel` / the `rg_q` region-count mux
-  on COPY_IMAGE+BLIT_IMAGE only, so RESOLVE fell to the single-operand
-  path: dstImage never looked up, region count garbage → rimg stayed 0
-  (ue_gpos_msaa4_1 readback all-zero, 8192 errors).  `VkImageResolve`
-  shares the 17-word `{srcSubresource,srcOffset,dstSubresource,
-  dstOffset,extent}` layout with this `VkImageCopy` and the command arg
-  lists are identical, so adding RESOLVE to `xf_i2i_rec` fixed decode
-  for free (verified: errors 8192→64, i2i_copy/blit/gpos_tri still
-  PASS).  (b) **semantics** — xfer still runs resolve as the `is_i2i`
-  1:1 copy (`g6lc_apu_xfer.sv` L332/1183-1200, `CP_I2I` program): it
-  copies the src's **sample-0 plane** into rimg (src `layer_bytes` is
-  N×plane so `so_q` addressing stays inside plane 0).  Result: every
-  fully-covered pixel resolves correctly; only the 64 partial-coverage
-  edge pixels differ (plane0 vs the true N-sample mean — got
-  `ff996633` vs exp `ff734d26`, one px/row marching the triangle edge).
-  **Remaining = the averaging dataflow** (~300-line new mode in the
-  streaming xfer): for each dst pixel read N samples at
-  `src_base + s*plane_bytes + y*pitch + x*bpp` (`plane_bytes =
-  img0.layer_bytes>>img0.samples`, sample-planar), accumulate per
-  channel, divide by N (UNORM round-half-up; `msaa_resolve_px` is the
-  oracle contract).  Architectural constraints mapped this session:
-  the engine is a 1:1 fragment stream (`rd_data`→`ff_q`→`wr_data`,
-  `so_q`/`do_q` row bases + `s_rstep`/`d_rstep`, `coff_q` byte cursor,
-  `r_sz_q`=w*bpp row bytes, `ChunkMax` chunking) — there is NO
-  accumulate/read-modify-write mode; `FifoDepth`=32 frags (~512B) is
-  too small to buffer a full dst row's N planes (64-wide RGBA8×4 =
-  64 frags); `g6lc_apu_tile_buf`'s 2×2 box-average port (`res_en_i`/
-  `res_rgba_o`) is **orphaned** — module never instantiated, and it
-  serves a tiled architecture our direct-to-apmem raster doesn't use.
-  Candidate shape: a `res_*` sub-FSM gated on `op==RESOLVE &&
-  img0.samples>1` that, per dst row, issues N plane-row reads
-  (`src_row + s*plane_bytes`, each `r_sz_q` contiguous — sample planes
-  ARE contiguous WxH images), accumulates byte-lane sums into a
-  per-row line buffer, then averages+emits dst frags; samples=1
-  resolve must keep the existing 1:1 path bit-identical.
+  (7) **Resolve** — **DONE & VERIFIED** (`ue_gpos_msaa_1`/`ue_gpos_msaa4_1`
+  PASS, 32-vector xfer/img/clear regression clean).  `APU_XFER_OP_RESOLVE`
+  (`vkCmdResolveImage{,2}`) needed three fixes:
+  (a) **cmdexec routing** `40c9a16f9` — `xf_i2i_rec` gated the two-operand
+  image walk on COPY_IMAGE+BLIT_IMAGE only, so RESOLVE fell to the
+  single-operand path: dstImage never looked up → rimg stayed 0
+  (8192 errors).  `VkImageResolve` shares the 17-word `{srcSubresource,
+  srcOffset,dstSubresource,dstOffset,extent}` layout with `VkImageCopy`,
+  so adding RESOLVE to `xf_i2i_rec` fixed decode for free.
+  (b) **is_xfer predicate** — `apu_cmdexec_is_xfer` excluded both
+  RESOLVE_IMAGE ctypes, so `vkCmdResolveImage` generated **no xfer work
+  at all** (complete no-op; rimg kept whatever stale/aliased bytes).
+  Adding both ctypes routes resolve through `StXfBufReq` operand
+  resolution AND vnfront payload streaming — resolve now reaches xfer
+  as `op=APU_XFER_OP_RESOLVE`.
+  (c) **averaging dataflow** — new `res_*` sub-FSM in
+  `g6lc_apu_xfer.sv` gated on `op==RESOLVE && img0.samples!=0 &&
+  APU_VN_IMG_BPP[fmt]<=8` (bpp>8 or 1× src falls back to the verified
+  1:1 I2I copy bit-identical).  Reuses the I2I row/layer/region walk
+  (`so_q`/`do_q`/`r_rows_q`/`r_sz_q`); per dst row it runs a per-texel
+  loop `XResRow→XResRd→XResRun→XResWr→XResWrD`: N strided reads
+  (`so_q+coff_q+res_plane_q`, `res_plane_q=s*plane_bytes`,
+  `plane_bytes=layer_bytes>>samples` — sample-planar layout), per-byte
+  sums into `res_acc[0:7]`, then writes `(sum+N/2)>>log2(N)` clamped
+  — bit-exact `msaa_resolve_px`.  `xf_state_e` widened [4:0]→[5:0];
+  `csz_q=res_bpp_w` gives one-texel requests; `rd_req.offset` adds
+  `res_plane_q` (0 for all other ops); fault-escape override for the
+  XRes* states.  Debugging proved gather+average bit-exact (`avg=
+  ff734d26` at edge px) before the real residual bug surfaced:
+  **oracle `_msaa_xy` unit bug** — `gfx_msaa_coverage` passed
+  log2(count)∈{0,1,2} where `_msaa_xy` mirrors RTL `f_msaa_x` and
+  expects the count {1,2,4}; 2× collapsed samples to pixel-centre,
+  4× used a 2-sample diagonal.  Fixed call→`nsamp` (`vn_golden.py`
+  ~L8173); RTL coverage was correct all along.
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.  **Image-object metadata
@@ -504,11 +500,11 @@
   and pipeline `rasterizationSamples` now match the MSAA attachment
   (`1<<msaa_ns`) — before this every msaa session failed at
   `vkCreateRenderPass`/`vkCreateGraphicsPipelines` (FEATURE_NOT_PRESENT
-  cascade).  **Still needed:**
+  cascade).  **Vectors committed** (`ue_gpos_msaa_1`/`ue_gpos_msaa4_1` `.exp`/`.json`
+  in `vn_vectors`; `.hex` gitignored scratch).  **Still needed:**
   MSAA `exp_depth`/`exp_ds` per-sample resolve, `img_dev_foot` MSAA,
   per-sample *varying* interpolation (Stage E — currently flat-colour
-  only), committing the msaa vectors to `vn_vectors` (held until RTL
-  resolve lands — they'd be a red test today).
+  only).
   **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
   +sample-planar layout+create sizing, samples=1 identical); **B RTL
   landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated
