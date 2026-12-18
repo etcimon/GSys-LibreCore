@@ -1295,10 +1295,20 @@
     load-queue saturation during peak netvalidate load traffic — same
     1.7 G window had the HIGHEST retirement rate (18.4 M), i.e. throughput
     limit not a stall bug. `rvfi`=0 (`+rvfi_notrace`, expected — no
-    per-instruction oracle). **Net: run 13653 is clean — all 86 k events
-    are known wrong-path (RFIX-131a-02/-03/-04), architectural demand
-    paging, or benign bookkeeping; every populated table examined, zero
-    new/unresolved classes.**
+    per-instruction oracle). **event_analysis completeness:** class
+    distribution is `ptw` 58,591 + `ife` 27,290 + `progress` 399 +
+    `verdict` 3 + `storamic` 2 = 86,285 — the issue-bearing classes
+    (`hang`/`assert`/`stall`/`wbuf`/`axi`/`seqgap`/`tlb`) have **zero
+    events**; `since_ack`/`series_*`/`note` are NULL for all rows because
+    ingest.py only populates them for `cls='hang'` (ingest.py:761-766) —
+    correct for a hang-free run, not an enrichment gap. `event_analysis`
+    bucketing is class-level triage (ptw/ife→context-noise by default);
+    the wrong-path-vs-architectural resolution above came from the
+    etype/VA/pairing/census analysis on top of it. **Net: run 13653 is
+    clean — all 86 k events are known wrong-path (RFIX-131a-02/-03/-04),
+    architectural demand paging, or benign bookkeeping; every populated
+    tracedb table examined, every event class + stall counter resolved,
+    zero new/unresolved issue types.**
   - **`mcobun5-wfix13` HUNG — instruction-fetch deadlock (NEW finding,
     separate from the 2 B ingest):** relaunched gated build (pid
     2451360, no `*_rvfi.txt` flood, outdir 384 K) wedged in early
