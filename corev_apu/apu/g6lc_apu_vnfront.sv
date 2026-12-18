@@ -757,6 +757,7 @@ module g6lc_apu_vnfront
     logic [7:0]          gp_sbm_q, gp_sbw_q, gp_sbr_q;
     logic                gp_dbe_q;    // depthBiasEnable
     logic [31:0]         gp_dbc_q, gp_dbk_q, gp_dbs_q;
+    logic [31:0]         gp_lw_q;     // lineWidth f32 bits (static create-info)
     logic [1:0]          gp_cull_q;   // VkCullModeFlags
     logic                gp_ff_q;     // VK_FRONT_FACE_COUNTER_CLOCKWISE
     logic [15:0][21:0]   gp_bnd_q;    // {rate[21], valid[20], binding[19:16], stride[15:0]}
@@ -1245,6 +1246,11 @@ module g6lc_apu_vnfront
         return {8'h0, gp_dynmask_q};
       if (i >= 7'd62 && i <= 7'd69)
         return gp_atr_q[4'(i - 7'd54)];
+      // w70 = static VkPipelineRasterizationStateCreateInfo.lineWidth
+      // f32 bits — cmdexec seeds rd_q.line_width from it (dynamic
+      // VK_DYNAMIC_STATE_LINE_WIDTH still overrides via dyn_lw_q)
+      if (i == 7'd70)
+        return gp_lw_q;
       return '0;
     endfunction
     // wire format -> device id, or 8'hFF unsupported
@@ -3948,7 +3954,7 @@ module g6lc_apu_vnfront
                 // a graphics pipeline's second handle follows.
                 ret_gp_q   <= ot_cpl_i.entry.aux[6];
                 ret_payb_q <= 32'(ot_cpl_i.entry.aux[31:16]) << 6;
-                ret_pw_q   <= ot_cpl_i.entry.aux[6] ? 16'd70 : 16'd2;
+                ret_pw_q   <= ot_cpl_i.entry.aux[6] ? 16'd71 : 16'd2;
                 opr_q      <= '{op: APU_OBJPAY_OP_READ,
                                addr: (32'(ot_cpl_i.entry.aux[31:16])
                                       << 6) +
@@ -7113,6 +7119,10 @@ module g6lc_apu_vnfront
               end
               7'd67: begin // depthBiasSlopeFactor
                 gp_dbs_q <= stg_word_q;
+                gp_ph_q  <= 7'd97; state_q <= StGpRd;
+              end
+              7'd97: begin // lineWidth (last VkPipelineRasterizationStateCreateInfo member)
+                gp_lw_q  <= stg_word_q;
                 gp_ph_q  <= 7'd92; state_q <= StGpRd;
               end
               7'd92: begin // pMultisampleState presence (optional)
@@ -7463,9 +7473,9 @@ module g6lc_apu_vnfront
               // w48..56 depth bias / stencil / depth bounds, and the
               // 8-colour-attachment extension appends blend states
               // for colour attachments 4..7 at w57..60 (w26..29 carry
-              // attachments 0..3); StGpPayWd writes and cmdexec reads
-              // all 61
-              opr_q    <= '{op: APU_OBJPAY_OP_ALLOC, words: 32'd70,
+              // attachments 0..3); w61 = dynamic mask, w62..69 = vertex
+              // attributes 8..15, w70 = static lineWidth f32
+              opr_q    <= '{op: APU_OBJPAY_OP_ALLOC, words: 32'd71,
                            default: '0};
               op_ret_q <= StGpAlcC;
               state_q  <= StOpReq;
@@ -7496,7 +7506,7 @@ module g6lc_apu_vnfront
             state_q  <= StOpReq;
           end
           StGpPayWd: begin
-            if (pay_i_q + 16'd1 >= 16'd70) begin
+            if (pay_i_q + 16'd1 >= 16'd71) begin
               // ObjTab ALLOC the pipeline object (id = this element's
               // out id); aux writes follow on the completion
               otr_q <= '{op: APU_OBJTAB_OP_ALLOC,
@@ -7521,7 +7531,7 @@ module g6lc_apu_vnfront
               // unwind at StGpUnr
               opr_q    <= '{op: APU_OBJPAY_OP_FREE,
                            addr: op_base_q,
-                           words: 32'd70, default: '0};
+                           words: 32'd71, default: '0};
               op_ret_q <= StGpUnr;
               state_q  <= StOpReq;
             end else begin

@@ -1468,8 +1468,8 @@ VK_ERR_FEATURE = 0xFFFFFFF8
 VK_ERR_UNKNOWN = 0xFFFFFFF3
 VK_ERR_VALIDATION_FAILED = 0xC4650B08   # VK_ERROR_VALIDATION_FAILED
 VK_ERR_FEATURE_NOT_PRESENT = 0xFFFFFFF8     # -8
-# graphics-pipeline ObjPay state block (vnfront gp_pay_w w0..w69)
-GP_PAY_WORDS = 70
+# graphics-pipeline ObjPay state block (vnfront gp_pay_w w0..w70)
+GP_PAY_WORDS = 71
 # vertex-attribute formats vnfront f_vattr_ok / rast gather accept
 VATTR_OK = frozenset((9, 10, 13, 14, 16, 17, 20, 21, 23, 24, 27, 28,
                       37, 38, 41, 42, 70, 71, 74, 75, 76, 77, 78, 81,
@@ -2430,6 +2430,7 @@ class FrontModel(ObjectTable, PayloadMemory):
             return fail()
         dbe = 1 if nx() else 0               # depthBiasEnable
         dbc, dbk, dbs = nx(), nx(), nx()     # constant, clamp, slope
+        lw = nx()                            # lineWidth f32 bits
         # optional multisample state; absent -> every field 0.  The kept
         # staged words are {rasterizationSamples, sampleShadingEnable,
         # alphaToCoverageEnable, alphaToOneEnable} in vk.xml order —
@@ -2636,6 +2637,10 @@ class FrontModel(ObjectTable, PayloadMemory):
                              (fmt << 12) | (off & 0xFFF))
             else:
                 words.append(0)
+        # w70: static VkPipelineRasterizationStateCreateInfo.lineWidth
+        # f32 bits — seeds rd_q.line_width at pipeline bind (dynamic
+        # VK_DYNAMIC_STATE_LINE_WIDTH overrides via dyn_lw_q)
+        words.append(lw)
         assert len(words) == GP_PAY_WORDS
         for i, w in enumerate(words):
             self.pay[pbase + i] = w
@@ -13527,6 +13532,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # perpendicular band (f_line_w clamps to [1,64]).  'wline' contains
         # 'line' so the same name also selects LINE_LIST.
         is_wline = 'wline' in gfx
+        # sline: STATIC create-info lineWidth>1 — the same wide-line band
+        # as wline but carried on VkPipelineRasterizationStateCreateInfo
+        # .lineWidth (ObjPay w70) instead of a dynamic override, so no
+        # VK_DYNAMIC_STATE_LINE_WIDTH is declared and no vkCmdSetLineWidth
+        # is emitted.  'sline' contains 'line' -> LINE_LIST topology too.
+        is_sline = 'sline' in gfx
         is_tex = is_vtex or is_ftex
         # vs_pos3/fs_vcol forward the vertex alpha into FS out; the
         # passthru/flat pair forces a=1 and cannot see a blend
@@ -14123,10 +14134,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
               (24, 16, 24, 32) if is_scio else (0, 0, 64, 64))
         # frontFace = CCW(0) -> the ObjPay word carries front_ccw = 1;
         # cull BACK (2).  Only coverage matters — the FS colour is flat.
-        # wline: the vkCmdSetLineWidth fp32 bits (5.0 -> f_line_w 5px) the
-        # coverage oracles expand into a perpendicular band; None keeps
-        # the single-pixel path for every non-wline session.
-        lw_bits = f32b(5.0) if is_wline else None
+        # wline/sline: the effective fp32 lineWidth (5.0 -> f_line_w 5px)
+        # the coverage oracle expands into a perpendicular band — dynamic
+        # vkCmdSetLineWidth for wline, create-info lineWidth for sline;
+        # None keeps the single-pixel path for every non-line session.
+        lw_bits = f32b(5.0) if (is_wline or is_sline) else None
         if is_inst:
             # union of the INST_N instance triangles; vs_inst shifts
             # clip-x by 0.4*i-0.6 for gl_InstanceIndex i (firstInstance
@@ -16520,7 +16532,10 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                                      else 0.0),
                         depthBiasClamp=f32b(1.0 if is_dbias else 0.0),
                         depthBiasSlopeFactor=f32b(0.0),
-                        lineWidth=f32b(1.0)),
+                        # sline carries the wide-line width statically on
+                        # the create-info (ObjPay w70 -> rd_q.line_width);
+                        # every other session keeps the bounded 1.0
+                        lineWidth=f32b(5.0) if is_sline else f32b(1.0)),
                     # alphaToOneEnable — emitted only for the a2o session so
                     # every other vector keeps pMultisampleState=None
                     # (presence=0). rasterizationSamples=1 keeps the draw

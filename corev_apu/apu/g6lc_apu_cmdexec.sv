@@ -675,7 +675,7 @@ module g6lc_apu_cmdexec
     logic [31:0]         xf_xoff_q;       // operand extra offset
     logic [4:0]          dr_bq;           // vb binding resolve cursor
     logic [15:0]         dr_vbmask_q;     // valid binding bits (pipe w1..16)
-    logic [6:0]          dr_pi_q;         // pipeline ObjPay read cursor (0..69)
+    logic [6:0]          dr_pi_q;         // pipeline ObjPay read cursor (0..70)
     logic                dr_bcdyn_q;      // w25: BLEND_CONSTANTS dynamic
     logic [23:0]         dr_dynmask_q;    // w61: Vulkan 1.0/1.3/1.4 dynamic mask
     // Vulkan 1.0/1.3/1.4 command-buffer dynamic state shadows
@@ -1567,9 +1567,9 @@ module g6lc_apu_cmdexec
                              kind: 6'(APU_VN_KIND_VK_IMAGE_VIEW),
                              default: '0};
         end
-        // G1c: graphics-pipeline ObjPay — 70-word state block fetched
+        // G1c: graphics-pipeline ObjPay — 71-word state block fetched
         // as six READN bursts {0..15},{16..31},{32..43},{48..60},
-        // {61..63},{64..69}; the w44..47 stage descriptors are read
+        // {61..63},{64..70}; the w44..47 stage descriptors are read
         // separately via pbr.  Each burst stays inside one 16-word
         // ObjPay line (n<=16, addr[3:0]+n<=16) — the P4 tail is split
         // at the w63/w64 line boundary.  dr_pi_q is the segment base
@@ -1602,10 +1602,10 @@ module g6lc_apu_cmdexec
                          addr: rd_gpay_q + 32'd61, words: 32'd3,
                          default: '0};
           else
-            // P4 tail w64..69: line-4 head (offset 0..5) — split from
+            // P4 tail w64..70: line-4 head (offset 0..6) — split from
             // w61..63 so every READN stays inside one 16-word line
             op_req_o = '{op: APU_OBJPAY_OP_READN,
-                         addr: rd_gpay_q + 32'd64, words: 32'd6,
+                         addr: rd_gpay_q + 32'd64, words: 32'd7,
                          default: '0};
         end
         // the internal render-pass CLEAR rides the work port with the
@@ -4769,6 +4769,11 @@ module g6lc_apu_cmdexec
                   rd_q.attr[4'(dr_pi_q - 7'd54)].fmt     <= op_cpl_i.rdata[19:12];
                   rd_q.attr[4'(dr_pi_q - 7'd54)].offset  <= op_cpl_i.rdata[11:0];
                 end
+                7'd70:
+                  // w70: static VkPipelineRasterizationStateCreateInfo
+                  // .lineWidth f32 — overrides the w25 1.0f default; the
+                  // dynmask[2] LINE_WIDTH dynamic overlay still wins.
+                  rd_q.line_width <= op_cpl_i.rdata;
                 default:
                   // w40..43: baked static VkRect2D i32[4]
                   dr_sc_q[2'(dr_pi_q - 7'd40)] <= op_cpl_i.rdata;
@@ -4791,7 +4796,7 @@ module g6lc_apu_cmdexec
               end else if (dr_pi_q == 7'd60) begin
                 dr_pi_q <= 7'd61;
                 state_q <= StDrPay;
-              end else if (dr_pi_q == 7'd69) begin
+              end else if (dr_pi_q == 7'd70) begin
                 // P4 dynamic-state shadow overlay per dr_dynmask_q
                 if (dr_dynmask_q[3]) begin
                   rd_q.depth_bias_const <= dyn_dbc_q;
@@ -4859,7 +4864,7 @@ module g6lc_apu_cmdexec
                            dr_pi_q == 7'd63) begin
                 // line-boundary: issue the next READN burst.  w63 ends
                 // the {61..63} burst so dr_pi_q 63->64 re-arms StDrPay
-                // for the {64..69} line-4 head.
+                // for the {64..70} line-4 head.
                 dr_pi_q <= dr_pi_q + 7'd1;
                 state_q <= StDrPay;
               end else begin

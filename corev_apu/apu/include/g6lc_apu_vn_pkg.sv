@@ -2328,7 +2328,7 @@ package g6lc_apu_vn_pkg;
     48'h01FF00000000, // U32 a=127 b=0x0 depthBiasConstantFactor KEEP
     48'h01FF00000000, // U32 a=127 b=0x0 depthBiasClamp KEEP
     48'h01FF00000000, // U32 a=127 b=0x0 depthBiasSlopeFactor KEEP
-    48'h017F00000000, // U32 a=127 b=0x0 lineWidth
+    48'h01FF00000000, // U32 a=127 b=0x0 lineWidth KEEP
     48'h048700000009, // PTR a=7 b=0x9 pMultisampleState KEEP
     48'h050000000042, // STYPE a=0 b=0x42 sType
     48'h060000000235, // PNEXT a=0 b=0x235 pNext

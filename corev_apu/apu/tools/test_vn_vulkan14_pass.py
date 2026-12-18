@@ -146,7 +146,7 @@ class Vulkan14LargePassTests(unittest.TestCase):
         self.assertEqual(spirv_model.twrap(-2, 8, 4), (0, 1))
         self.assertEqual(spirv_model.twrap(-99, 8, 4), (0, 7))
         self.assertEqual(spirv_model.twrap(99, 8, 4), (0, 7))
-        self.assertEqual(vn_golden.GP_PAY_WORDS, 70)
+        self.assertEqual(vn_golden.GP_PAY_WORDS, 71)
 
 
 if __name__ == '__main__':
