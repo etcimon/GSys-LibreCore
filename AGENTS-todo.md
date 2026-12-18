@@ -191,9 +191,35 @@
   unconditionally dropped in `g6lc_apu_shwave.sv` via `APU_SH_VF_DROP`
   (~L7369-7373, L7547-7550); `g6lc_apu_rast.sv` has **no point-size
   field** (`point_w` is topology-only, `topology==8'd0` ~L1272);
-  `vn_golden.py` hardcodes `gl_PointSize=1`. Plan per
-  `cts-rasterization.md`/performance-area-scalability.md: points+wide
-  lines as two-triangle quads (FP5/FP6) — LARGE raster feature.
+  `vn_golden.py` hardcodes `gl_PointSize=1`. **Recon 2026-12-17**
+  (dataflow map for the next session): `PointSize` is builtin
+  `APU_SH_BI_POINTSIZE=1` (`sh_pkg.sv` L89) and is dropped on TWO
+  paths — (a) direct builtin output var → `vfl_q<=APU_SH_VF_DROP` at
+  `g6lc_apu_shmod.sv` L2633-2636, (b) `gl_PerVertex` struct member →
+  `APU_SH_MF_DROP` member flag (`is_mbi_drop` L498-503 marks builtins
+  {1,3,4}) → `shwave` W_CHM1 L7372-7373 + store/load drop L7546-7551.
+  **Record-slot blocker:** VS-out/clip_out/clip_tmp/vertex-cache
+  records are all fixed `VSTR=APU_SH_VARY_STRIDE=144` B (Position@0 +
+  Location0-7 @16*(1+l), `sh_pkg.sv` L143-148); the 152 B
+  `VTXC_STR=VSTR+8` cache entry is record+8 B tag, NOT spare — there
+  is **no free slot** for a scalar PointSize. `clip_out`/`clip_tmp`
+  rings (`rast` OFF_CLP/OFF_CTP, `9*VSTR` each) re-emit VS-out-format
+  records so PointSize must survive the S-H clipper or be re-fetched.
+  `point_w` path: `S_OC_G1` outcode→`S_T0R`→single-pixel emit (~L3009,
+  L3528, L4418); no size field reaches it. **FS side:** `PointCoord`
+  builtin input also absent (needed for non-vacuous oracle). **Design
+  decision needed** (pick before coding): (1) grow VSTR 144→160 +
+  `f_mul144`→new stride (invasive — touches shader record writes,
+  clipper, all record consumers, FS-in 168 B); (2) parallel PointSize
+  sideband f32[vertex] in the record carve + a rast fetch path for
+  point prims (no record growth; needs a new aperture region +
+  per-vertex index); (3) expand points→two-tri quads at the
+  VS-out→clip boundary consuming PointSize once (matches the FP5/FP6
+  quad plan, avoids carrying size through clip/rast records but needs
+  the size at that boundary anyway). All three still need the shader
+  un-drop + a record/sideband home first — that is the shared Stage-1
+  blocker. LARGE multi-module feature (shmod+shwave+sh_pkg record
+  layout+rast clipper+point emit+FS PointCoord+model oracle).
   **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
   `VkPipelineMultisampleStateCreateInfo` decode path is now wired:
   profile KEEP markers (`vn_device_profile.toml` ~L971) → regen
