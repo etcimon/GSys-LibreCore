@@ -640,11 +640,35 @@
   (only att0 gets `samples=(1<<msaa_ns)` at ~L17010; img2..8 hardcode
   `samples=1` at ~L17181/17232/17282/17342+), so att1+ have no sample
   planes for the ROP's per-sample writes and stay at clear.  Vulkan
-  requires all subpass attachments share the sample count — fixing
-  needs multisampled img2..8 + renderpass `samples=` + per-attachment
-  EndRenderPass resolve + multisampled readback (att0 already resolves
-  to `rimg`; att1+ copy the image directly).  The `_grad_words` MSAA
-  path is spec-correct and will verify once that lands; no
+  requires all subpass attachments share the sample count.  **Recon
+  2026-12-16 — the RTL side is largely READY; this is mostly a
+  session-side feature.**  `dr_q.ca[at_q]` already carries a per-
+  attachment `apu_xfer_img_t` (with its own `samples`/`layer_bytes`)
+  for all 8 colour attachments — cmdexec builds `ca_q[7:0]` from the
+  subpass attachment images (~L666 `apu_xfer_img_t ca_q`), so making
+  img2..8 multisampled flows through automatically.  The ROP colour
+  write already computes the per-sample address PER ATTACHMENT:
+  `ms_ca_addr_w = rop_ca_addr_w + s*(ca[at_q].layer_bytes>>
+  ca[at_q].samples)` (~L1892) inside the `at_q` cursor loop — no RTL
+  change expected for the write path.  MSAA-ness is decided off
+  `ca[0].samples` (`clr_smp_l2`, `msaa_dpath`) so att0 drives it and
+  att1+ just need consistent `samples`.  **Session work:** (a) the
+  `VkAttachmentDescription.samples` for att1..7 are ALSO hardcoded
+  `samples=1` in `pAttachments` (~L17342/17348/17354/17360/17365/
+  17370/17375, comment L17335 "mrt/depth attachments stay 1x") — each
+  must become `samples=(1<<msaa_ns) if is_msaa else 1` to match its
+  image; (b) each multisampled attachment image needs a 1x resolve
+  target (mirror the rimg/rimem/rview block ~L17034-17080) + a
+  `vkCmdResolveImage` after EndRenderPass (mirror ~L18553) since
+  resolve is EXPLICIT per-image (`APU_XFER_OP_RESOLVE`), NOT a
+  renderpass `pResolveAttachments` (currently `[]` ~L17417/17436);
+  (c) readback must copy the resolved 1x image→buffer instead of the
+  multisampled image (att1 img2→rb3 ~L18619, att2+ analogous); (d)
+  RES_BLOB0 slots are TIGHT — +0..+15,+18..+23,+25 allocated,
+  +16/+17/+24 reserved (RES_EVICT/RES_F/RES_FILL), so per-attachment
+  resolve memories need fresh slots ≥+26 or reuse.  Depth attachment
+  (is_ds) samples likewise for mrt+depth combos.  The `_grad_words`
+  MSAA path is spec-correct and will verify once that lands; no
   `ue_msaa_mrt*` vectors are committed (they would fail).  **44
   features done:** persp + full ftex* + deriv/deriv2/demdrv +
   bfac*/bop* + grad/fcolor (+pcoord verified invariant); mrt
