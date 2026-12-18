@@ -379,19 +379,19 @@ module g6lc_apu_rast
       // MSAA Stage D: per-sample colour write for the shareable (no
       // blend / no logic-op) passthrough — rop_data/rop_strb are
       // sample-invariant so only the write ADDRESS differs per sample.
-      // Logic-op keeps the single-sample S_ROP_WR (per-sample logic-op
-      // dst-read is a later remainder).
       S_ROP_WI,      // latch colour mask, find first covered sample
       S_ROP_WS,      // t_wq colour to sample ms_c_s_q -> next/NX
-      // MSAA Stage D remainder: per-sample blend.  Blend needs each
-      // covered sample's OWN dst texel (samples diverge once any
-      // earlier fragment wrote them), so the whole dst-read -> decode
-      // -> blend -> write sequence re-runs per sample.  S_ROP_BN
-      // issues the dst read at ms_ca_addr_w (sample-plane offset) and
-      // re-enters S_ROP_DI; S_ROP_WR writes res_q to the same per-
-      // sample address then loops back through S_ROP_BN until the
-      // coverage cursor (ms_cnxt_w) is exhausted.
-      S_ROP_BN       // issue per-sample dst read -> S_MPW/S_ROP_DI
+      // MSAA Stage D remainder: per-sample blend + logic-op.  Both need
+      // each covered sample's OWN dst texel (samples diverge once any
+      // earlier fragment wrote them), so the whole dst-read -> op ->
+      // write sequence re-runs per sample.  S_ROP_BN issues the dst
+      // read at ms_ca_addr_w (sample-plane offset) and re-enters
+      // S_ROP_DI (blend) or S_ROP_LOP (logic-op, selected by ms_lop_q);
+      // S_ROP_WR writes the result to the same per-sample address then
+      // loops back through S_ROP_BN until the coverage cursor
+      // (ms_cnxt_w) is exhausted.  Dual-src blend (S_ROP_D1/D2) is the
+      // remaining single-sample dst-read path.
+      S_ROP_BN       // issue per-sample dst read -> S_MPW/S_ROP_DI|LOP
     } st_e;
     st_e st_q;
 
@@ -1014,6 +1014,12 @@ module g6lc_apu_rast
     // single-sample/logic-op/dual-src paths that also reach S_ROP_WR.
     // Cleared by S_ROP_NX at the end of every attachment's ROP drain.
     logic         ms_blend_q;
+    // MSAA Stage D remainder: logic-op twin of ms_blend_q — set by
+    // S_ROP_R2's lop_on_w branch for multisampled fragments so the same
+    // S_ROP_BN->S_ROP_LOP->S_ROP_WR per-sample dst-read+op+write loop
+    // runs (logic-op is byte-wise f_lop, no f32 decode).  Mutually
+    // exclusive with ms_blend_q; cleared by S_ROP_NX alongside it.
+    logic         ms_lop_q;
     logic [1:0]   i_q;                      // window word cursor
     logic [1:0]   t_q;                      // triangle vertex cursor
     logic signed [31:0] ib_i;               // current vertex index
@@ -2391,7 +2397,7 @@ module g6lc_apu_rast
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
         ms_dpass_q <= 4'h0; ms_dran_q <= 1'b0; ms_c_s_q <= 2'd0;
-        ms_blend_q <= 1'b0;
+        ms_blend_q <= 1'b0; ms_lop_q <= 1'b0;
         i_q <= '0; t_q <= '0; ib_i <= '0; win_q <= '0; wn_q <= '0;
         caddr_q <= '0; gbase_q <= '0; gsize_q <= '0; csz_q <= '0;
         gret_q <= S_IDLE;
@@ -5221,12 +5227,27 @@ module g6lc_apu_rast
             if (lop_on_w) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
-              mp_we_q <= 1'b0;
-              mp_addr_q <= rop_ca_addr_w;
-              mp_data_q <= '0; mp_strb_q <= '0;
-              mp_ret_q <= S_ROP_LOP;
-              mp_acked_q <= 1'b0;
-              st_q <= S_MPW;
+              if (dr_q.msaa_samples != 3'd1) begin
+                // MSAA logic-op: per-sample dst read + f_lop + write via
+                // the shared S_ROP_BN loop (ms_lop_q selects S_ROP_LOP as
+                // the read return).  res_q (the src operand) is latched
+                // above and stays stable across the whole sample loop.
+                if (ms_cfirst_w == 3'd4)
+                  st_q <= S_ROP_NX;
+                else begin
+                  ms_lop_q  <= 1'b1;
+                  ms_c_s_q  <= ms_cfirst_w[1:0];
+                  st_q       <= S_ROP_BN;
+                end
+              end else begin
+                ms_lop_q <= 1'b0;
+                mp_we_q <= 1'b0;
+                mp_addr_q <= rop_ca_addr_w;
+                mp_data_q <= '0; mp_strb_q <= '0;
+                mp_ret_q <= S_ROP_LOP;
+                mp_acked_q <= 1'b0;
+                st_q <= S_MPW;
+              end
             end else if (!dr_q.blend[at_q].en || dr_q.logic_op_en) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
@@ -5591,15 +5612,16 @@ module g6lc_apu_rast
           end
           S_ROP_WR: begin
             if (wq_ok) begin
-              // MSAA Stage D remainder: inside the per-sample blend loop
-              // (ms_blend_q) the write must land on the CURRENT sample's
-              // plane (ms_ca_addr_w) and then advance the coverage cursor
-              // for the next sample's dst-read+re-blend, rather than
-              // finishing the attachment after a single plane-0 write.
-              t_wq(ms_blend_q ? ms_ca_addr_w : rop_ca_addr_w,
+              // MSAA Stage D remainder: inside a per-sample loop
+              // (ms_blend_q blend / ms_lop_q logic-op) the write must
+              // land on the CURRENT sample's plane (ms_ca_addr_w) and
+              // then advance the coverage cursor for the next sample's
+              // dst-read+op, rather than finishing the attachment after
+              // a single plane-0 write.
+              t_wq((ms_blend_q || ms_lop_q) ? ms_ca_addr_w : rop_ca_addr_w,
                    rop_data,
                    rop_strb);
-              if (ms_blend_q) begin
+              if (ms_blend_q || ms_lop_q) begin
                 if (ms_cnxt_w == 3'd4)
                   st_q <= S_ROP_NX;
                 else begin
@@ -5611,7 +5633,7 @@ module g6lc_apu_rast
             end
           end
           S_ROP_NX: begin
-            ms_blend_q <= 1'b0;
+            ms_blend_q <= 1'b0; ms_lop_q <= 1'b0;
             if (at_q == 3'd7) begin
               at_q <= '0; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
@@ -5666,7 +5688,9 @@ module g6lc_apu_rast
             mp_we_q    <= 1'b0;
             mp_addr_q  <= ms_ca_addr_w;
             mp_data_q  <= '0; mp_strb_q <= '0;
-            mp_ret_q   <= S_ROP_DI;
+            // blend re-enters the dst decode chain; logic-op consumes the
+            // raw dst bytes directly in S_ROP_LOP (no decode needed).
+            mp_ret_q   <= ms_lop_q ? S_ROP_LOP : S_ROP_DI;
             mp_acked_q <= 1'b0;
             st_q <= S_MPW;
           end

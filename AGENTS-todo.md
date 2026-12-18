@@ -458,9 +458,17 @@
   fully rewritten by the chain.  Verified `ue_gpos_msaa{,4_}blend_1`
   PASS (uniform-dst single draw — per-sample write+blend+resolve
   proven; divergent-dst per-sample *read* discrimination needs a
-  2-draw oracle follow-up).  **Still single-sample:** logic-op
-  (`S_ROP_LOP`) and dual-src blend (`S_ROP_D1`/`D2`→`S_ROP_DI`) on
-  MSAA — both read dst once and write plane-0 only.
+  2-draw oracle follow-up).
+  **Stage D-logic-op LANDED (this commit):** the `lop_on_w` branch of
+  `S_ROP_R2` routes MSAA fragments through the SAME `S_ROP_BN` loop —
+  `ms_lop_q` (mutually exclusive with `ms_blend_q`) makes `S_ROP_BN`
+  return to `S_ROP_LOP` (byte-wise `f_lop`, no f32 decode) instead of
+  `S_ROP_DI`; `S_ROP_WR` writes the lop result to `ms_ca_addr_w` and
+  advances the coverage cursor identically.  `res_q` (src operand)
+  latched in R2 stays stable across the loop.  Verified
+  `ue_gpos_msaa{,4_}lopxor_1` PASS; all 15 single-sample lop vectors
+  unchanged.  **Still single-sample:** dual-src blend only
+  (`S_ROP_D1`/`D2`→`S_ROP_DI`) — reads dst once, writes plane-0.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
