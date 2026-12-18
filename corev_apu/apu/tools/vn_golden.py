@@ -14521,6 +14521,19 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 # per-sample line coverage is a later refinement.
                 _fm = (1 << (1 << msaa_ns)) - 1
                 mcov = {px: _fm for px in cov}
+            elif is_inst:
+                # instanced draw: cov unions INST_N clip-x-shifted triangles;
+                # mirror with the same per-instance shift, OR-ing the sample
+                # masks (a sample is covered when ANY instance covers it —
+                # flat frag colour makes the resolve colour-invariant).
+                mcov = {}
+                for _ii in range(INST_N):
+                    _dx = 0.4 * _ii - 0.6
+                    _im = gfx_msaa_coverage(
+                        [(x + _dx, y, z, w) for (x, y, z, w) in TRI],
+                        VP, SC, CW, CH, 1, 2, msaa_ns)
+                    for _pk, _mk in _im.items():
+                        mcov[_pk] = mcov.get(_pk, 0) | _mk
             else:
                 _mv = (DCLAMP_CLIP if is_dclamplike else
                        PERSP_CLIP if is_persp else

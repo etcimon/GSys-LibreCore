@@ -1,5 +1,6 @@
 # AGENTS workflow todo / pending-log
 
+
 - [ ] **Canonical `core/` & `corev_apu/` deferred backport of `hyp` Waves 1–4 IPC/contention upgrades
   (2026-12-17, `hyp/` implemented & verified, canonical backport deferred).** Full module-by-module
   backport map, stage-difference notes, and remaining multi-module canonical redesigns (split Load/Store
@@ -505,12 +506,13 @@
   (POINT_LIST, `PTS`-derived cov finalizes later ~L14680) gets the same
   full-mask `mcov` in its own block.  Verified 8 vectors PASS —
   `ue_gpos_msaa{,4_}line_1`, `msaa_lstrip_1`, `msaa_polyln_1`,
-  `msaa_polypnt{,_lgpt}_1`, `msaa_ptsrg8{,_lgpt}_1` — plus 13-vector MSAA
-  + 6-vector single-sample line/point regression clean.  **Remaining:**
-  diamond-exit per-sample line coverage (spec-accurate anti-aliased
-  lines — RTL `4'hF` over-covers, self-consistent but not conformant);
-  `is_inst`+MSAA (instanced triangles — `mcov` still single-TRI vs the
-  INST_N cov union).
+  `msaa_polypnt{,_lgpt}_1`, `msaa_ptsrg8{,_lgpt}_1`, and (per-instance
+  `gfx_msaa_coverage` union, OR-ing sample masks) `msaa{,4_}inst_1` —
+  plus 13-vector MSAA + 6-vector single-sample line/point regression
+  clean.  `mcov` is now primitive-correct for every generatable session.
+  **Remaining:** diamond-exit per-sample line coverage (spec-accurate
+  anti-aliased lines — RTL `4'hF` over-covers, self-consistent but not
+  conformant).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
