@@ -293,17 +293,28 @@
   `g6lc_apu_tile_buf` 4-bank 2x2 box colour resolve +
   `vkCmdResolveImage{,2}`; `ms∈{0,1}` accepted at image create.
   **GAP — the real work, in dependency order:**
-  (1) **Image memory layout** — `apu_xfer_img_t`
-  (`cmdexec_pkg` L98-107) has NO `samples` field; `layer_bytes`/pitch
-  are `align(w_m*bpp,64)` single-sample (`vnfront` L809, `f_mpitch`
-  L1094, mip-walk L8144+).  MSAA needs a samples-aware layout
-  (per-sample texels — interleaved `w*samples` row or planar), a
-  `samples` field, `vkCreateImage samples=2/4` acceptance +
-  `layers*layer_bytes` memory sizing (`vnfront` L2134/2932/3067), and
-  every consumer updated: raster ROP addr (`rop_ca_addr_w` L1688 =
-  base+layer*layer_bytes+y*pitch+x*bpp — needs +sample offset), xfer
-  copies/clears (`g6lc_apu_xfer` img walks), sampling, and the
-  `APU_VN_IMG_BPP`-equal rule for resolve src(ms)→dst(1x).
+  (1) **Image memory layout** — **Stage A LANDED `5d1f801e5`.**
+  `apu_xfer_img_t.samples[1:0]`=log2(count){0,1,2} added; `layer_bytes`
+  redefined as the true per-array-layer stride `samples*plane_bytes`
+  (plane=Σ_m pitch_m*h_m, pitch `align(w*bpp,64)` unchanged) so
+  `layer*layer_bytes`/`layers*layer_bytes` stay correct and the
+  per-sample plane stride is `layer_bytes>>samples`.  Layout =
+  **sample-planar within each array layer** (sample s at
+  `s*plane_bytes`; sample 0 at the layer base).  `vkCreateImage`
+  accepts samples∈{1,2,4} (was ==1), enforcing samples>1⇒mipLevels==1
+  ∧ non-3D; log2(samples)→entry `state[25:24]`, `state[18:0]`=
+  `(samples*plane)>>6`; `imw_smp_q`/`imw_lstride_w` thread every
+  vnfront stride/size consumer; cmdexec decodes `.samples` into
+  xf_img{0,1}/att_img→ca_q/da_q→rd_q.ca/da (raster/xfer already see
+  it).  71 img + 10 gfx vectors PASS bit-exact (samples=1 identical).
+  **Remaining for (1):** per-sample *operations* — xfer clear/copy/
+  fill and raster ROP currently resolve an ms image to sample 0 only
+  (memory-safe: all addressing stays inside the layers*samples*plane
+  aperture).  Also `state[18:0]` is 19 bits so `samples*plane`≤32 MiB
+  (4x ⇒ plane≤8 MiB) — oversized ms images truncate silently, same
+  pre-existing cap class as single-sample; a create-time size guard is
+  a possible hardening follow-up.  Format-vs-samples compatibility
+  (Vulkan restricts ms to certain formats) is not yet validated.
   (2) **Coverage** — `f_lcov(l)`/`in_tri`/`cin_q` evaluate edge
   functions at the pixel centre (`cpx/cpy`=sx*256+128, `ec[k]` L1571-
   1613) and 2x2 helper quadrants.  MSAA needs the same edge eval at
@@ -325,14 +336,15 @@
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.
-  **Suggested stages:** A=image `samples` field+layout+create sizing
-  (behavior-neutral, samples=1 identical); B=per-sample coverage mask
-  (`msaa_cov_q`, gated `msaa_samples>1`, unused downstream);
+  **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
+  +sample-planar layout+create sizing, samples=1 identical); B=per-sample
+  coverage mask (`msaa_cov_q`, gated `msaa_samples>1`, unused downstream);
   C=per-sample depth+stencil; D=per-sample colour write; E=sampleShading
   +alphaToCoverage; F=resolve e2e + vectors.  Verify each stage
   bit-exact vs a lavapipe-msaa oracle before advancing.  **Risk:** the
   image-layout change (stage A) has the widest blast radius (xfer,
-  clears, sampling, barriers) — land it alone, regression-swept.
+  clears, sampling, barriers) — landed alone, regression-swept
+  (71 img + 10 gfx vectors PASS).
 
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
