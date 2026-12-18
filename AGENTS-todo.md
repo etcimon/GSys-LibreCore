@@ -446,17 +446,25 @@
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.  **Image-object metadata
-  LANDED:** `vkCreateImage` now accepts `samples∈{1,2,4}` (mirrors
-  `img_smp_ok_w`/`img_smp_dimok_w`: MSAA⇒mipLevels==1 ∧ non-3D), packs
-  `state[25:24]=log2(samples)`, scales `e['size']`/`IMGREQ`/`IMGSUB`
-  (arrayPitch·size·offset) by the sample count, and `_img_bound`/`img_layb`
-  carry `smp` for the per-layer stride `lay<<smp`.  Verified: 6 diverse
-  graphics sessions regen **byte-identical** (samples=1 ⇒ `smp=0`,
-  `<<0`/`×1` everywhere).  **Still single-sample (pixel-data phase):**
-  `img_clear_words`/`img_dclear_words`/`img_i2i_words`/`img_dev_foot`
-  address `l*layb+mip_off+y*pt+x*bpp` (one plane); the raster `exp_img`
-  model is one colour word/px; per-sample coverage/depth/colour/resolve
-  + MSAA vector scenes are the remaining oracle work.
+  LANDED `90e580152`:** `vkCreateImage` accepts `samples∈{1,2,4}`
+  (mirrors `img_smp_ok_w`/`img_smp_dimok_w`: MSAA⇒mipLevels==1 ∧
+  non-3D), packs `state[25:24]=log2(samples)`, scales
+  `e['size']`/`IMGREQ`/`IMGSUB`/`img_layb` by sample count; `_img_bound`
+  carries `smp`.  **Transfer pixel-data LANDED:** `img_clear_words`
+  `df3180c49` + `img_i2i_words` `a687deabb` walk the per-sample planes
+  (`l*(layb<<smp)+s*layb+mip_off`); `img_dev_foot` still single-plane
+  (MSAA upload is an edge case — real MSAA images are rendered).  Both
+  verified byte-identical at samples=1.  **Coverage model LANDED
+  `e7b1e7c0a`:** `gfx_msaa_coverage` is a bit-exact `f_mscov` mirror —
+  same vertex transform/edge/top-left/cull, inside-test at each sample
+  position `px*256+_msaa_xy(ns,s)` (replicates `f_msaa_x`/`f_msaa_y`,
+  8-bit fractions, 128=centre); returns `{(px,py):mask}`.  Verified
+  ns=0≡`gfx_tri_coverage` (512px), ns=2 catches 16 edge px centre
+  misses + 32 partial masks.  **Still needed:** `exp_img` per-sample
+  depth/colour + resolve (one word/px today), `img_dev_foot` MSAA,
+  MSAA `vkCmdCopyImageToBuffer` readback model (xfer I2B has no
+  `samples` handling — needed for ANY MSAA output, resolve or raw
+  copy), and MSAA vector scenes.
   **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
   +sample-planar layout+create sizing, samples=1 identical); **B RTL
   landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated
