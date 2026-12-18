@@ -375,7 +375,14 @@ module g6lc_apu_rast
       S_MSD_C,       // stencil test + depth compare -> pass bit, ->WR/NX
       S_MSD_WR,      // t_wq depth(+stencil) for this sample -> S_MSD_NX
       S_MSD_NX,      // advance sample cursor -> S_MSD_RD or S_MSD_DONE
-      S_MSD_DONE     // all samples done -> help_q if none passed -> S_F_W0
+      S_MSD_DONE,    // all samples done -> help_q if none passed -> S_F_W0
+      // MSAA Stage D: per-sample colour write for the shareable (no
+      // blend / no logic-op) passthrough — rop_data/rop_strb are
+      // sample-invariant so only the write ADDRESS differs per sample.
+      // Blend/logic-op keep the single-sample S_ROP_WR until the
+      // per-sample dst-read+re-blend path lands.
+      S_ROP_WI,      // latch colour mask, find first covered sample
+      S_ROP_WS       // t_wq colour to sample ms_c_s_q -> next/NX
     } st_e;
     st_e st_q;
 
@@ -985,6 +992,12 @@ module g6lc_apu_rast
     // currently in flight so S_F_LSET can fold it into fs_msaa_q.
     logic [3:0]   ms_dpass_q;
     logic         ms_dran_q;
+    // MSAA Stage D: per-sample colour-write cursor for the shareable
+    // passthrough path (S_ROP_WI/S_ROP_WS).  ms_c_s_q is the sample
+    // currently being written; the coverage mask is read live from
+    // fs_msaa_q[pend_bank_q][r_q] & dr_q.sample_mask (stable across the
+    // whole attachment loop for this fragment).
+    logic [1:0]   ms_c_s_q;
     logic [1:0]   i_q;                      // window word cursor
     logic [1:0]   t_q;                      // triangle vertex cursor
     logic signed [31:0] ib_i;               // current vertex index
@@ -1807,6 +1820,22 @@ module g6lc_apu_rast
     wire        msaa_dpath  = (dr_q.msaa_samples != 3'd1) && dr_q.da_valid &&
                               !help_q && !dr_q.fs_late &&
                               (dr_q.depth_test || dr_q.depth_write);
+    // ---- MSAA Stage D: per-sample colour addressing (shareable path) --
+    // ca_plane_w = per-sample plane stride of the CURRENT colour
+    // attachment (layer_bytes>>samples, same formula as depth).  The
+    // sample s texel sits plane*s past the single-sample address; the
+    // plane stride is >=64-aligned so rop_lane/rop_strb (px-derived byte
+    // lanes) are unchanged per sample.
+    wire [31:0] ca_plane_w  = dr_q.ca[at_q].layer_bytes >> dr_q.ca[at_q].samples;
+    wire [63:0] ms_ca_addr_w = rop_ca_addr_w +
+                               64'(ca_plane_w) * {62'h0, ms_c_s_q};
+    // colour-eligible sample mask for the fragment under ROP drain:
+    // fs_msaa_q already folds coverage (and early-Z depth-pass) — AND
+    // the draw's sample_mask.  Read live; stable while r_q/pend_bank_q
+    // hold for this fragment's attachment loop.
+    wire [3:0]  ms_cmask_w  = fs_msaa_q[pend_bank_q][r_q] & dr_q.sample_mask[3:0];
+    wire [2:0]  ms_cfirst_w = f_mscov_nx(ms_cmask_w, 3'd0);
+    wire [2:0]  ms_cnxt_w   = f_mscov_nx(ms_cmask_w, {1'b0, ms_c_s_q} + 3'd1);
     // scissor ∩ attachment clamp
     wire signed [31:0] slo_x = 32'({16'h0, act_sc_x});
     wire signed [31:0] slo_y = 32'({16'h0, act_sc_y});
@@ -2128,7 +2157,8 @@ module g6lc_apu_rast
                       S_ROP_DI, S_ROP_DM, S_ROP_DS,
                       S_BL_SAT, S_BL_MM, S_BL_F1, S_BL_F1B,
                       S_BL_F2B, S_BL_M2, S_BL_OP, S_BL_ST,
-                      S_ROP_WR, S_ROP_NX, S_ROP_LOP}) return CL_MERGE;
+                      S_ROP_WR, S_ROP_NX, S_ROP_LOP,
+                      S_ROP_WI, S_ROP_WS}) return CL_MERGE;
         return CL_CTL;
       endfunction
       cls_e                  cls_q, cls_w;
@@ -2335,7 +2365,7 @@ module g6lc_apu_rast
         lw_px_q <= 7'd1; lw_off_q <= '0; lw_lo_q <= '0; lw_hi_q <= '0;
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
-        ms_dpass_q <= 4'h0; ms_dran_q <= 1'b0;
+        ms_dpass_q <= 4'h0; ms_dran_q <= 1'b0; ms_c_s_q <= 2'd0;
         i_q <= '0; t_q <= '0; ib_i <= '0; win_q <= '0; wn_q <= '0;
         caddr_q <= '0; gbase_q <= '0; gsize_q <= '0; csz_q <= '0;
         gret_q <= S_IDLE;
@@ -5166,7 +5196,9 @@ module g6lc_apu_rast
             end else if (!dr_q.blend[at_q].en || dr_q.logic_op_en) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
-              st_q <= S_ROP_WR;
+              // MSAA Stage D: shareable colour (no dst read) — loop the
+              // write over covered samples.  samples=1 keeps S_ROP_WR.
+              st_q <= (dr_q.msaa_samples != 3'd1) ? S_ROP_WI : S_ROP_WR;
             end else if ((at_q == 3'd0) &&
                          ((dr_q.blend[0].src_c >= 5'd15) || (dr_q.blend[0].dst_c >= 5'd15) ||
                           (dr_q.blend[0].src_a >= 5'd15) || (dr_q.blend[0].dst_a >= 5'd15))) begin
@@ -5526,6 +5558,34 @@ module g6lc_apu_rast
               st_q <= S_ROP_R0;
             end
           end
+          // ---- MSAA Stage D: per-sample shareable colour write ---------
+          // Entered from S_ROP_R2's no-blend/no-logic-op passthrough when
+          // dr_q.msaa_samples!=1.  rop_data/rop_strb are sample-invariant
+          // (res_q is the shared FS colour); only the destination address
+          // differs per covered+passing+sample_mask'd sample.  The mask
+          // fs_msaa_q[pend_bank_q][r_q] is stable for the whole attachment
+          // loop of this fragment.
+          S_ROP_WI: begin
+            if (ms_cfirst_w == 3'd4) begin
+              // no covered sample survived (defensive — a live fragment
+              // normally has >=1) -> nothing to write this attachment
+              st_q <= S_ROP_NX;
+            end else begin
+              ms_c_s_q <= ms_cfirst_w[1:0];
+              st_q    <= S_ROP_WS;
+            end
+          end
+          S_ROP_WS: begin
+            if (wq_ok) begin
+              t_wq(ms_ca_addr_w, rop_data, rop_strb);
+              if (ms_cnxt_w == 3'd4)
+                st_q <= S_ROP_NX;
+              else begin
+                ms_c_s_q <= ms_cnxt_w[1:0];
+                st_q    <= S_ROP_WS;
+              end
+            end
+          end
           // ---- batch / instance advance ------------------------------------
           S_BATNEXT: begin
             if (bat_q + {26'h0, nv_q} >= dr_q.vertex_count) begin
@@ -5811,13 +5871,13 @@ module g6lc_apu_rast
     assign wq_push = wq_ok && (st_q inside {
         S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
         S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
-        S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1});
+        S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1});
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         wq_push |-> wq_ok);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q inside {S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
                       S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
-                      S_ROP_WR, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1} && !wq_ok)
+                      S_ROP_WR, S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1} && !wq_ok)
         |=> (st_q == $past(st_q)));
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the
     //    merged interpolation chains S_F_LE0 / S_F_V0 (RP2); in_valid

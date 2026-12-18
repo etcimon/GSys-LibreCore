@@ -394,6 +394,22 @@
   plane-offset formula as depth; `ca_layer_off_w` already uses
   `layer_bytes`.  The ROP colour-write states (`S_ROP_WR`/`S_ROP_C*`)
   need the same sample-cursor loop as depth.
+  **Stage D no-blend LANDED (this commit):** `S_ROP_WI`/`S_ROP_WS`
+  per-sample write loop for the *shareable* passthrough — the
+  `!blend.en||logic_op_en` branch of `S_ROP_R2` (lop_on_w=0, no dst
+  read) routes to `S_ROP_WI` when `msaa_samples!=1`.  There `res_q`=src
+  so `rop_data`/`rop_strb`/`rop_lane` are sample-invariant; only the
+  write address differs: `ms_ca_addr_w = rop_ca_addr_w +
+  s*(ca[at_q].layer_bytes>>ca[at_q].samples)`.  Mask =
+  `fs_msaa_q[pend_bank_q][r_q] & dr_q.sample_mask[3:0]` (fs_msaa_q
+  already folds coverage∩early-Z-depth-pass; sample_mask currently a
+  0xFFFFFFFF stub).  `S_ROP_WS` loops `t_wq` per covered sample via
+  `f_mscov_nx`; `ms_c_s_q` cursor.  **Blend/logic-op still single-
+  sample** — they read dst per-sample (`S_ROP_DI`/`S_ROP_LOP`) and need
+  the dst-read+re-blend loop (Stage D-blend, the hard remainder).
+  samples=1 ⇒ passthrough→`S_ROP_WR` unchanged ⇒ bit-identical
+  (38 gpos PASS).  `ln_q` fragments take `fs_msaa_q=4'hF` placeholder
+  → MSAA line/point colour over-writes all samples (documented gap).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
