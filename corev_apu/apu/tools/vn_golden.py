@@ -16640,7 +16640,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         100 if is_r32f else 98 if is_r32u else
                         ((50 if is_bgra else 43) if is_srgb
                         else (44 if is_bgra else 37))),
-                        samples=1,
+                        # msaa: the primary colour attachment is the only
+                        # multisampled one; mrt/depth attachments stay 1x.
+                        samples=(1 << msaa_ns) if is_msaa else 1,
                         loadOp=1, storeOp=0,
                         stencilLoadOp=2, stencilStoreOp=2,
                         initialLayout=0, finalLayout=5)] + ([
@@ -16914,18 +16916,23 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         # the create-info (ObjPay w70 -> rd_q.line_width);
                         # every other session keeps the bounded 1.0
                         lineWidth=f32b(5.0) if is_sline else f32b(1.0)),
-                    # alphaToOneEnable — emitted only for the a2o session so
-                    # every other vector keeps pMultisampleState=None
-                    # (presence=0). rasterizationSamples=1 keeps the draw
-                    # single-sample; sampleShading/minSampleShading/
-                    # pSampleMask/alphaToCoverage stay off.
+                    # multisample state — emitted for the a2o session
+                    # (alphaToOneEnable) and for msaa (rasterizationSamples
+                    # must match the multisampled attachment, else
+                    # vkCreateGraphicsPipelines fails compatibility).  Every
+                    # other vector keeps pMultisampleState=None (presence=0);
+                    # sampleShading/minSampleShading/pSampleMask/
+                    # alphaToCoverage stay off.
                     pMultisampleState=(
                         st('VkPipelineMultisampleStateCreateInfo',
-                           flags=0, rasterizationSamples=1,
+                           flags=0,
+                           rasterizationSamples=(1 << msaa_ns) if is_msaa
+                                                else 1,
                            sampleShadingEnable=0,
                            minSampleShading=f32b(0.0), pSampleMask=None,
-                           alphaToCoverageEnable=0, alphaToOneEnable=1)
-                        if is_a2o else None),
+                           alphaToCoverageEnable=0,
+                           alphaToOneEnable=1 if is_a2o else 0)
+                        if (is_a2o or is_msaa) else None),
                     # stencil op select across the session variants — every
                     # field reduces to the original zeros / compareOp=ALWAYS /
                     # reference=0 for non-stencil sessions (byte-identical).
