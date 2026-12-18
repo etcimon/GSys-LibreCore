@@ -200,17 +200,29 @@
   `is_lgpt` oracle path in `vn_golden.py`, `corpus/vs_cts_lgpt.spv`
   (`gl_PointSize=4`), and vector **`ue_gpos_ptsrg8_lgpt_1`** (registered
   in `run-apu-vgsys.sh`) — **PASS, 18 points × 4×4 = 288 px bit-exact**.
+  `5c7dd8da4` Stage-2b added the **`vs_ptsz`** draw flag end-to-end:
+  `apu_sh_entry_t.vs_ptsz` ← shmod detects an actual gl_PerVertex OUTPUT
+  `OpAccessChain`+`OpStore` to the PointSize member (member decor alone
+  is a false positive — glslang emits it for every VS; detection reads
+  the member-index const via a new `S_PTS` state and matches the store
+  pointer against a small result-id CAM) → vnfront `gp_pts_q` → pipeline
+  **w61[24]** (w25 was full; w61's spare byte beside the 24-bit dynmask)
+  → cmdexec `rd_q.vs_ptsz` → `dr_q.vs_ptsz` → `pt_sz_w = vs_ptsz ?
+  f_line_w(psz_q) : 1`.  This **closes residual (c)**: point shaders
+  that never write gl_PointSize now fall back to a safe 1 px instead of
+  reading a stale slot 9.  Verified: vgtop build clean, lgpt_1 PASS,
+  22 geometry/FS vectors PASS, run-apu-shmod 118 cases PASS.
   Original recon/design note follows. `PointSize`/`Clip`/`CullDistance`
   were unconditionally dropped via `APU_SH_VF_DROP`/`APU_SH_MF_DROP`;
   `point_w` was topology-only with no size field; `vn_golden.py`
   hardcoded `gl_PointSize=1`. **Residual (not yet done):**
-  (a) `poly_pt_q` (POLYGON_MODE_POINT on triangles) still reads a stale
-  record slot 9 — needs a "VS writes PointSize" flag plumbed
-  spirv-entry→vnfront pipeline word→cmdexec→`dr_q` before coverage can
-  extend to it; (b) `PointCoord` per-fragment FS-in builtin needs an
-  FSIN_STRIDE growth (deferred); (c) point shaders that do not declare
-  `gl_PointSize` rely on slot-9 being fresh — safe for POINT_LIST
-  (always declares it) but the flag closes the general case.
+  (a) `poly_pt_q` (POLYGON_MODE_POINT on triangles) still plots 1 px per
+  vertex — `dr_q.vs_ptsz`/`pt_sz_w` now exist, but coverage needs a
+  **per-vertex** PointSize fetch inside the `le_q` vertex loop (each
+  triangle vertex's own record slot 9 @ `f_pi(le_q)`+144) plus
+  per-vertex square bounds/width rewiring — deferred as a separate
+  sub-project; (b) `PointCoord` per-fragment FS-in builtin needs an
+  FSIN_STRIDE growth (deferred).
   **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
   `VkPipelineMultisampleStateCreateInfo` decode path is now wired:
   profile KEEP markers (`vn_device_profile.toml` ~L971) → regen
