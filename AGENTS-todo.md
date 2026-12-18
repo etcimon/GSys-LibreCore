@@ -524,11 +524,25 @@
   reach `is_msaa` and verify correctly: colour-write paths (blend/lop/
   a2c/xclr/i2i) + coverage-transform `dclamplike`/`scis`/`scio`
   (`ue_gpos_msaa_{dclamp,scis,scio}_1` PASS, `.exp` differs ⇒ resolve
-  active).  `persp`/`deriv` have branches yet PASS — coincidental on
-  their (full-coverage) geometry; they do NOT discriminate partial
-  samples.  True per-pixel-colour MSAA (grad/ftex/mrt/persp/deriv with
-  edge pixels) needs a per-feature frag-colour-per-pixel → resolve
-  variant of each `exp_img` branch (~30 wide).
+  active).  **NAMING GOTCHA:** feature flags are substring tests on the
+  session name — `is_persp='gpos_persp_1' in gfx`, `is_deriv=
+  'gpos_deriv_1' in gfx`, but `is_grad='grad' in gfx`.  So
+  `ue_gpos_msaa_persp_1` is NOT a persp session (no `gpos_persp_1`
+  substring — it was a plain-MPAA duplicate of `ue_gpos_msaa_1`, since
+  deleted); a real combo needs both tokens, e.g. `ue_msaa_gpos_persp_1`
+  (`msaa`+`gpos_persp_1`).  **is_persp MSAA DONE (this commit):** the
+  `is_persp` branch gained an `is_msaa` sub-path — frag colour =
+  `gfx_interp_map(PERSP_CLIP,…)` centre-interpolated vcol at EVERY
+  mcov-covered pixel (no coverage early-out ⇒ centre-outside pixels
+  extrapolate, matching RTL's `frag*256+128` pixel-centre interp),
+  `_u8pack` per pixel, per-covered-sample→frag / uncovered→clr_w,
+  `msaa_resolve_px`; a2c uses per-pixel frag alpha `_fv[3]`.  Verified
+  `ue_msaa{,4_}_gpos_persp_1` PASS (`.exp` differs from single-sample
+  persp AND 2x vs 4x differ ⇒ genuinely discriminating).  This is the
+  reusable pattern for the remaining per-pixel-colour branches
+  (grad/ftex/mrt/deriv): evaluate frag colour at pixel centre over the
+  mcov footprint with the coverage-free `gfx_*_map` evaluator, pack per
+  feature, resolve per sample (~25 branches still open).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on

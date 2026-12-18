@@ -14763,11 +14763,39 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # perspective-correct interpolation: vs_clip gives clip w=-z
             # varying per vertex; gfx_grad_pixels does the full
             # x/w,y/w divide + vrw=1/w + pv=lam*rcpa*vrw + rs=1/sum.
-            _gp = gfx_grad_pixels(PERSP_CLIP, GRAD_COLS, VP, SC, CW, CH,
-                                  1, 2)
-            exp_img = [_u8pack(_gp[(w % CW, w // CW)])
-                       if (w % CW, w // CW) in _gp else clr_w
-                       for w in range(CW * CH)]
+            if is_msaa:
+                # MSAA resolve: the frag colour is the centre-
+                # interpolated vcol evaluated at EVERY mcov-covered
+                # pixel's centre (frag*256+128).  gfx_interp_map has no
+                # coverage early-out, so centre-outside pixels that still
+                # own covered samples get the same extrapolated value the
+                # RTL interpolates; uncovered samples hold clr_w and
+                # msaa_resolve_px box-averages.  Culling needs no check
+                # here — a culled triangle yields empty mcov -> all clr_w.
+                _gm = gfx_interp_map(PERSP_CLIP, GRAD_COLS, VP, SC,
+                                     list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _fv = _gm.get((_px, _py))
+                    _fw = _u8pack(_fv) if _fv is not None else clr_w
+                    if is_a2c and _fv is not None:
+                        # frag alpha = interpolated vcol.a = _fv[3]
+                        _mk &= _a2c_mask(_fv[3], _ns)
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(PERSP_CLIP, GRAD_COLS, VP, SC, CW, CH,
+                                      1, 2)
+                exp_img = [_u8pack(_gp[(w % CW, w // CW)])
+                           if (w % CW, w // CW) in _gp else clr_w
+                           for w in range(CW * CH)]
         elif is_bop:
             # blendOp ONE/ONE per pixel.  dst operand = the UNORM8
             # roundtrip: clear quantized to u8 then dequantized as
