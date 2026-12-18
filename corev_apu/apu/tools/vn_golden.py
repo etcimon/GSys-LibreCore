@@ -13894,7 +13894,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
              'img5', 'view5', 'imem5', 'rb6', 'rb6mem',
              'img6', 'view6', 'imem6', 'rb7', 'rb7mem',
              'img7', 'view7', 'imem7', 'rb8', 'rb8mem',
-             'img8', 'view8', 'imem8', 'rb9', 'rb9mem'))}
+             'img8', 'view8', 'imem8', 'rb9', 'rb9mem',
+             # msaa resolve target (appended last so every existing
+             # key's index-derived handle is unchanged): a 1x colour
+             # image vkCmdResolveImage writes the MSAA attachment into,
+             # then the readback copies it instead of the MSAA source.
+             'rimg', 'rview', 'rimem'))}
         RES_BLOB0 = 200
 
         CW = CH = 64                     # color attachment extent
@@ -16368,6 +16373,53 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                         layerCount=1)),
                 pView=X['view'])),
         ] + ([
+            # msaa resolve target: a 1x colour image, same format and
+            # extent as the MSAA attachment.  vkCmdResolveImage averages
+            # the MSAA sample planes into it; the readback then copies
+            # this image instead of the MSAA source.
+            ('vkAllocateMemory', dict(
+                device=X['dev'],
+                pAllocateInfo=st('VkMemoryAllocateInfo',
+                                 allocationSize=0x10000,
+                                 memoryTypeIndex=0, pNext=[]),
+                pMemory=X['rimem'])),
+            ('vkCreateImage', dict(
+                device=X['dev'],
+                pCreateInfo=st('VkImageCreateInfo',
+                    flags=0, imageType=1,
+                    format=(9 if is_r8un else 16 if is_rg8un else
+                        97 if is_rgba16f else
+                        41 if is_rgba8uint else
+                        100 if is_r32f else 98 if is_r32u else
+                        ((50 if is_bgra else 43) if is_srgb
+                        else (44 if is_bgra else 37))),
+                    extent=st('VkExtent3D', width=CW, height=CH,
+                              depth=1),
+                    mipLevels=1, arrayLayers=1, samples=1, tiling=0,
+                    usage=0x3, sharingMode=0, queueFamilyIndexCount=0,
+                    pQueueFamilyIndices=[], initialLayout=0),
+                pImage=X['rimg'])),
+            ('vkBindImageMemory', dict(
+                device=X['dev'], image=X['rimg'], memory=X['rimem'],
+                memoryOffset=0)),
+            ('vkCreateImageView', dict(
+                device=X['dev'],
+                pCreateInfo=st('VkImageViewCreateInfo',
+                    flags=0, image=X['rimg'], viewType=1,
+                    format=(9 if is_r8un else 16 if is_rg8un else
+                        97 if is_rgba16f else
+                        41 if is_rgba8uint else
+                        100 if is_r32f else 98 if is_r32u else
+                        ((50 if is_bgra else 43) if is_srgb
+                        else (44 if is_bgra else 37))),
+                    components=st('VkComponentMapping',
+                                  r=0, g=0, b=0, a=0),
+                    subresourceRange=st('VkImageSubresourceRange',
+                                        aspectMask=1, baseMipLevel=0,
+                                        levelCount=1, baseArrayLayer=0,
+                                        layerCount=1)),
+                pView=X['rview'])),
+        ] if is_msaa else []) + ([
             ('vkAllocateMemory', dict(
                 device=X['dev'],
                 pAllocateInfo=st('VkMemoryAllocateInfo',
@@ -17743,8 +17795,31 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         ]
         # render-pass tail: EndRenderPass + readback barriers/copies +
         # EndCommandBuffer — always recorded on the primary cb.
+        # msaa: the primary colour attachment resolves into the 1x
+        # rimg, and the readback copies rimg; otherwise it copies img.
+        rbimg = X['rimg'] if is_msaa else X['img']
         post_recs = [
             ('vkCmdEndRenderPass', dict(commandBuffer=X['cb'])),
+        ] + ([
+            # msaa resolve: average the MSAA sample planes of img into
+            # the 1x rimg (same extent/format).  The readback below then
+            # copies rimg, yielding the resolved image the oracle models.
+            ('vkCmdResolveImage', dict(
+                commandBuffer=X['cb'],
+                srcImage=X['img'], srcImageLayout=5,
+                dstImage=X['rimg'], dstImageLayout=5,
+                regionCount=1, pRegions=[st('VkImageResolve',
+                    srcSubresource=st('VkImageSubresourceLayers',
+                        aspectMask=1, mipLevel=0, baseArrayLayer=0,
+                        layerCount=1),
+                    srcOffset=st('VkOffset3D', x=0, y=0, z=0),
+                    dstSubresource=st('VkImageSubresourceLayers',
+                        aspectMask=1, mipLevel=0, baseArrayLayer=0,
+                        layerCount=1),
+                    dstOffset=st('VkOffset3D', x=0, y=0, z=0),
+                    extent=st('VkExtent3D', width=CW, height=CH,
+                              depth=1))])),
+        ] if is_msaa else []) + ([
             ('vkCmdPipelineBarrier', dict(
                 commandBuffer=X['cb'],
                 srcStageMask=0x400, dstStageMask=0x1000,
@@ -17757,14 +17832,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     oldLayout=5, newLayout=5,
                     srcQueueFamilyIndex=0xFFFFFFFF,
                     dstQueueFamilyIndex=0xFFFFFFFF,
-                    image=X['img'],
+                    image=rbimg,
                     subresourceRange=st('VkImageSubresourceRange',
                                         aspectMask=1, baseMipLevel=0,
                                         levelCount=1, baseArrayLayer=0,
                                         layerCount=1))])),
             ('vkCmdCopyImageToBuffer', dict(
                 commandBuffer=X['cb'],
-                srcImage=X['img'], srcImageLayout=5,
+                srcImage=rbimg, srcImageLayout=5,
                 dstBuffer=X['rb'], regionCount=1,
                 pRegions=[st('VkBufferImageCopy',
                     bufferOffset=0, bufferRowLength=0,
@@ -17775,7 +17850,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     imageOffset=st('VkOffset3D', x=0, y=0, z=0),
                     imageExtent=st('VkExtent3D', width=CW, height=CH,
                                    depth=1))])),
-        ] + ([
+        ]) + ([
             # mrt attachment-1 readback: img2 (colour aspectMask=1) -> rb3,
             # same barrier+copy shape as the primary colour image.
             ('vkCmdPipelineBarrier', dict(
