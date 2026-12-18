@@ -8108,6 +8108,84 @@ def gfx_tri_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
     return cov
 
 
+def _msaa_xy(ns, s):
+    """MSAA sample sub-pixel offsets, bit-exact mirror of g6lc_apu_rast
+    f_msaa_x/f_msaa_y: 8-bit fractions of a pixel ([0..255], 128 = centre).
+    ns = log2(sampleCount) in {0,1,2} (1/2/4 samples)."""
+    if ns == 2:                       # 2x: diagonal (0.75,0.75)/(0.25,0.25)
+        return (192, 192) if s == 0 else (64, 64)
+    if ns == 4:                       # 4x rotated grid
+        return ((96, 32), (224, 96), (32, 160), (160, 224))[s]
+    return (128, 128)                 # 1x: pixel centre
+
+
+def gfx_msaa_coverage(verts, vp, sc, cw, ch, front_ccw, cull, ns):
+    """MSAA per-sample coverage oracle — mirrors g6lc_apu_rast f_mscov:
+    identical vertex transform / edge setup / top-left rule / cull as
+    gfx_tri_coverage, but the inside-test runs at each sample's sub-pixel
+    position (px*256 + fx, py*256 + fy) rather than the pixel centre
+    (px*256+128).  ns = log2(sampleCount); ns==0 reduces to
+    gfx_tri_coverage with every covered pixel reporting mask bit0.
+
+    -> {(px,py): mask} where mask bit s = sample s covered (s < 2**ns)."""
+    vphw = _f32(_f32(vp[2]) * 0.5)
+    vphh = _f32(_f32(vp[3]) * 0.5)
+    fma = getattr(math, 'fma', lambda a, b, c: a * b + c)
+    vx, vy = [], []
+    for (x, y, _z, w) in verts:
+        rcp = _f32(1.0 / _f32(w))
+        nx = _f32(_f32(x) * rcp)
+        ny = _f32(_f32(y) * rcp)
+        sx = _f32(fma(_f32(nx + 1.0), vphw, _f32(vp[0])))
+        sy = _f32(fma(_f32(ny + 1.0), vphh, _f32(vp[1])))
+        vx.append(_f2i_rne(_f32(sx * 256.0)))
+        vy.append(_f2i_rne(_f32(sy * 256.0)))
+    area = ((vx[1] - vx[0]) * (vy[2] - vy[0])
+            - (vx[2] - vx[0]) * (vy[1] - vy[0]))
+    if area == 0:
+        return {}
+    front = (area < 0) == front_ccw
+    if (front and cull & 1) or (not front and cull & 2):
+        return {}
+    if area < 0:
+        vx[1], vx[2] = vx[2], vx[1]
+        vy[1], vy[2] = vy[2], vy[1]
+    ex, ey, edx, edy, tl = [], [], [], [], []
+    for k in range(3):
+        a, b = (k + 1) % 3, (k + 2) % 3
+        ex.append(vx[a])
+        ey.append(vy[a])
+        edx.append(vx[b] - vx[a])
+        edy.append(vy[b] - vy[a])
+        tl.append(vy[a] > vy[b] or (vy[a] == vy[b] and vx[a] < vx[b]))
+    nsamp = 1 << ns
+    cov = {}
+    scx, scy, scw, sch = sc
+    for py in range(ch):
+        if py < scy or py >= scy + sch:
+            continue
+        for px in range(cw):
+            if px < scx or px >= scx + scw:
+                continue
+            mask = 0
+            for s in range(nsamp):
+                fx, fy = _msaa_xy(ns, s)
+                cpx = px * 256 + fx
+                cpy = py * 256 + fy
+                inside = True
+                for k in range(3):
+                    e = (edx[k] * (cpy - ey[k])
+                         - edy[k] * (cpx - ex[k]))
+                    if e < 0 or (e == 0 and not tl[k]):
+                        inside = False
+                        break
+                if inside:
+                    mask |= 1 << s
+            if mask:
+                cov[(px, py)] = mask
+    return cov
+
+
 def gfx_strip_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
     """TRIANGLE_STRIP coverage: decompose the sliding vertex window into
     per-primitive triangles and union gfx_tri_coverage.  Even primitives
