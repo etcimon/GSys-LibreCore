@@ -14510,10 +14510,22 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # below see the MSAA footprint; exp_img resolves per sample.
         mcov = {}
         if is_msaa:
-            _mv = (DCLAMP_CLIP if is_dclamplike else
-                   PERSP_CLIP if is_persp else
-                   DERIV_POS if is_deriv or is_deriv2 or is_demdrv else TRI)
-            mcov = gfx_msaa_coverage(_mv, VP, SC, CW, CH, 1, 2, msaa_ns)
+            if is_line or is_lstrip or is_polyln or is_polypnt:
+                # line / polygon-mode-line / polygon-mode-point primitives:
+                # the rasterizer marks every line/point fragment
+                # fs_msaa_q=4'hF (a covered pixel writes all its samples —
+                # exact for the pixel-aligned point squares, a conservative
+                # full-coverage approximation for the thin line band).
+                # Mirror that with a full per-sample mask on each cov pixel
+                # so the resolve and the per-sample ROP agree; diamond-exit
+                # per-sample line coverage is a later refinement.
+                _fm = (1 << (1 << msaa_ns)) - 1
+                mcov = {px: _fm for px in cov}
+            else:
+                _mv = (DCLAMP_CLIP if is_dclamplike else
+                       PERSP_CLIP if is_persp else
+                       DERIV_POS if is_deriv or is_deriv2 or is_demdrv else TRI)
+                mcov = gfx_msaa_coverage(_mv, VP, SC, CW, CH, 1, 2, msaa_ns)
             cov = set(mcov)
         # §multi-draw-indirect Count: an effective draw count of zero
         # (stored count clamped by maxDrawCount) retires the record with
@@ -14659,6 +14671,15 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                 cov.add((px, py))
             else:
                 cov = {(fbpix(x), fbpix(y)) for x, y in PTS}
+            if is_msaa:
+                # POINT_LIST MSAA: the rasterizer marks every point
+                # fragment fs_msaa_q=4'hF (ln_q) — a covered pixel writes
+                # all its samples (exact for the pixel-aligned point
+                # squares).  cov is only final here (PTS-derived), so the
+                # full-mask mcov is built now, overwriting the temporary
+                # triangle mcov from above.
+                _fm = (1 << (1 << msaa_ns)) - 1
+                mcov = {px: _fm for px in cov}
             tri_w = 0xFFFF_FFFF                       # white RGBA8
             note('%s: %d points, %d px covered'
                  % ('lgpt' if is_lgpt else 'ptsrg8', PTS_N, len(cov)))

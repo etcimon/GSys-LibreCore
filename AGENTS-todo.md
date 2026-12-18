@@ -493,6 +493,24 @@
   no-blend fractional-alpha path is `is_bloff`, which routes through the
   single-sample `is_bop` exp branch (no MSAA coverage model), so
   no-blend+α<1+MSAA+a2c can't be vector-generated yet.
+  **Non-triangle MSAA coverage LANDED (this commit):** the oracle's
+  `is_msaa` branch built `mcov` via `gfx_msaa_coverage(TRI)` for EVERY
+  primitive — line/point/polygon-mode sessions silently got triangle
+  coverage (misrouted; `ue_gpos_msaa_line_1` rendered a triangle).  RTL
+  marks every line/point fragment `fs_msaa_q=4'hF` (`ln_q`, L4665) — a
+  full-coverage approximation, exact for the pixel-aligned point squares
+  (`f_pt_lo`/`pt_sq_w`), conservative for the thin line band.  Oracle now
+  mirrors it: `is_line`/`is_lstrip`/`is_polyln`/`is_polypnt` get
+  `mcov={px:(1<<nsamp)-1 ∀px∈cov}` at the cov-final point; `is_pts`
+  (POINT_LIST, `PTS`-derived cov finalizes later ~L14680) gets the same
+  full-mask `mcov` in its own block.  Verified 8 vectors PASS —
+  `ue_gpos_msaa{,4_}line_1`, `msaa_lstrip_1`, `msaa_polyln_1`,
+  `msaa_polypnt{,_lgpt}_1`, `msaa_ptsrg8{,_lgpt}_1` — plus 13-vector MSAA
+  + 6-vector single-sample line/point regression clean.  **Remaining:**
+  diamond-exit per-sample line coverage (spec-accurate anti-aliased
+  lines — RTL `4'hF` over-covers, self-consistent but not conformant);
+  `is_inst`+MSAA (instanced triangles — `mcov` still single-TRI vs the
+  INST_N cov union).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
