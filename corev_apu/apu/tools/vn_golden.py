@@ -15172,14 +15172,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # spirv_model img_op lin path + tx_finish_pts UNORM arm.
             _K = struct.unpack('<f', struct.pack('<I', 0x37800080))[0]
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexl_fw(_v):
                 _su = int(math.floor(_f32(_v[0] * TEX_W * 256 - 128)))
                 _sv = int(math.floor(_f32(_v[1] * TEX_H * 256 - 128)))
                 _iu, _fu = _su >> 8, _su & 0xFF
@@ -15200,15 +15193,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         _tb = (_tw >> (8 * _c)) & 0xFF
                         # sRGB (ftexls): RGB decode via TO_LIN16 before the
                         # weight accumulate; alpha stays UNORM *0x101.
-                        _ch = (srgb_lut.TO_LIN16[_tb] if (_c < 3 and is_ftexls)
-                               else _tb * 0x101)
+                        _ch = (srgb_lut.TO_LIN16[_tb]
+                               if (_c < 3 and is_ftexls) else _tb * 0x101)
                         _acc[_c] += _gw * _ch
                 _wb = []
                 for _c in range(4):
                     _rr = (0xFFFF if _acc[_c] + 0x8000 >= 0x100000000
                            else (_acc[_c] + 0x8000) >> 16)
                     _wb.append(_f32(float(_rr) * _K))
-                exp_img.append(_u8pack(_wb))
+                return _u8pack(_wb)
+            if is_msaa:
+                # MSAA resolve: uv at every mcov-covered pixel centre
+                # (centre-outside extrapolates), bilinear fetch once per
+                # pixel, covered->frag / uncovered->clr_w box-average.
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexl_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexl_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexr:
             # NEAREST + REPEAT (W_TX* f_twrap m=0): same floor(u*w)
             # integer coord as ftexn but the coord wraps mod dim instead

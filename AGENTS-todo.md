@@ -552,6 +552,11 @@
   Remaining ftex variants (ftexl/r/mir/c/s/gath/h/lod/i/bias/q/pj/ary/
   dpi/dpe/dg/d/fetch/u32/rgba32/pi ≈ 20) each need the same
   coverage-free-eval + resolve treatment of their own fetch path.
+  **is_ftexl MSAA DONE:** LINEAR bilinear extracted to `_ftexl_fw`
+  (shared single/msaa), `gfx_interp_map` centre uv + resolve.
+  Verified `ue_msaa{,4_}_ftexl_1` PASS (`.exp` differs single-sample,
+  2x vs 4x); `ftexl`/`ftexls` single-sample clean.  3 features done:
+  persp, ftexn, ftexl.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
