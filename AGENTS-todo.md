@@ -372,15 +372,28 @@
   the sample's colour-eligibility).  Writes via `t_wq` (same as `S_DZ_WR`);
   `wq_push`/`f_cls`/`ms_dpass_q`/`ms_dran_q` registered.  samples=1 ⇒
   `msaa_dpath`=0 ⇒ `S_DZ_*` untouched ⇒ bit-identical (38 gpos PASS).
-  **Still OPEN for Stage C:** (a) **late-Z** `S_ROP_LRD/LDI/LDM/LC/LWR`
+  **C-clear IMPLEMENTED (this commit):** `S_CLR_X`/`S_CLR_N` now sweep the
+  clear target's `samples` planes — new `clr_s_q[1:0]` sample-plane cursor,
+  `clr_smp_l2`/`clr_ns`/`clr_plane`/`clr_more` wires select the target
+  (`clr_is_d ? da : ca[0]`) `.samples`/`.layer_bytes`; each plane-finish in
+  `S_CLR_N` advances `clr_s_q` and restarts the `cy_q`/`cx_q` sweep at
+  `clr_base + s*(layer_bytes>>samples)` until `clr_more`=0.  samples=1 ⇒
+  `clr_ns`=1 ⇒ single plane, offset 0 ⇒ bit-identical.  Depth-stencil
+  clear writes the same `{depth,stencil}` `clr_pix_q` beat to every sample
+  (D24S8 per-sample texel carries its own S8 byte).  **Still OPEN for
+  Stage C:** (a) **late-Z** `S_ROP_LRD/LDI/LDM/LC/LWR`
   (~L5233) — `fs_late` draws (FragDepth write / discard-kill) bypass
   `msaa_dpath` and still do single-sample depth on the plane-0 address
   `rop_da_addr_w` via direct `mp` write (`S_ROP_LWR`, `mp_we_q=1`→`S_MPW`);
   needs the same per-sample loop over `fs_msaa_q` coverage updating the
   stored mask, depth `lz_q`/`lzc_w` (fs_fdepth or fsz_q), and it has NO
-  stencil path (pre-existing D24S8 limitation).  (b) **depth/stencil
-  CLEAR** `vkCmdClearDepthStencilImage` (`S_CLR_*`) — check per-sample.
-  (c) line/point (`ln_q`) fragments bypass `S_F_PY2` entirely
+  stencil path (pre-existing D24S8 limitation).  ~~(b) depth/stencil
+  CLEAR~~ — **DONE this commit** (per-sample `S_CLR_*` plane sweep above;
+  note it is the render-pass `loadOp=CLEAR` path — `vkCmdClear*Image`
+  xfer clears (`APU_XFER_OP_CLEARI` in `g6lc_apu_xfer.sv`) are a SEPARATE
+  engine and still single-sample → per-sample xfer clear is an open MSAA
+  gap).  (c) line/point
+  (`ln_q`) fragments bypass `S_F_PY2` entirely
   (`S_LN_PIX`→`S_F_LSET`) so `S_MSD_*` only ever sees filled triangles —
   but ln_q fragments also skip depth; MSAA line/point depth+colour is a
   separate gap.  MSAA correctness unverifiable until Stage F oracle —

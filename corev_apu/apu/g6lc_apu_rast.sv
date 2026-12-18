@@ -960,6 +960,7 @@ module g6lc_apu_rast
     // CLEAR
     logic [63:0]  clr_pix_q;
     logic [15:0]  cy_q, cx_q;
+    logic [1:0]   clr_s_q;                  // MSAA: sample-plane cursor
     // DRAW setup
     logic [31:0]  vphw_q, vphh_q, vpdz_q;   // vp.w/2, vp.h/2, maxz-minz
     logic [31:0]  inst_q, bat_q;
@@ -1563,6 +1564,15 @@ module g6lc_apu_rast
                            : f_cbpp(dr_q.ca[0].fmt);
     wire [31:0] clr_pitch = f_pitch2(clr_w, clr_bpp);
     wire [31:0] clr_rowb = 32'(clr_w) * 32'(clr_bpp);
+    // MSAA: the clear target's log2(sampleCount) and per-sample plane
+    // stride (layer_bytes>>samples, same formula as the depth/colour
+    // ROP paths).  clr_s_q sweeps the sample planes; samples=0 gives
+    // clr_ns=1 and clr_plane=layer_bytes so the sweep is unchanged.
+    wire [1:0]  clr_smp_l2 = clr_is_d ? dr_q.da.samples   : dr_q.ca[0].samples;
+    wire [2:0]  clr_ns      = 3'd1 << clr_smp_l2;
+    wire [31:0] clr_plane   = (clr_is_d ? dr_q.da.layer_bytes
+                                       : dr_q.ca[0].layer_bytes) >> clr_smp_l2;
+    wire        clr_more    = ({1'b0, clr_s_q} != clr_ns - 3'd1);
     // 32-bit clear pattern: an encoded color for 4 B formats, the
     // replicated sub-word channel bytes for R8/RG8, the raw word for
     // raw32, {u16,u16} for D16, {depth,stencil} for D24S8.  Every
@@ -2357,7 +2367,7 @@ module g6lc_apu_rast
         fp2_a_q <= '0; fp2_b_q <= '0; fp2_c_q <= '0; fp2_iss_q <= 1'b0;
         fp_ret_q <= S_IDLE; fp_iss_q <= 1'b0;
         ik_q <= '0; rsd_q <= 1'b0; rdiv_q <= 1'b0;
-        clr_pix_q <= '0; cy_q <= '0; cx_q <= '0;
+        clr_pix_q <= '0; cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
         vphw_q <= '0; vphh_q <= '0; vpdz_q <= '0;
         inst_q <= '0; bat_q <= '0; nv_q <= '0; j_q <= '0; a_q <= '0;
         lstip_q <= '0; lstip_sub_q <= '0; lstip_bit_q <= '0;
@@ -2533,7 +2543,7 @@ module g6lc_apu_rast
                        f_f32_f16(dr_q.clear_color[1]),
                        f_f32_f16(dr_q.clear_color[0])}
                     : {clr_p32, clr_p32};
-                  cy_q <= '0; cx_q <= '0;
+                  cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
                   $display("[DBG] rast clear base=%08x wh=%0dx%0d pix=%016x daval=%b t=%0t",
@@ -2582,6 +2592,7 @@ module g6lc_apu_rast
           S_CLR_X: begin
             if (wq_ok) begin
               t_wq({32'h0, clr_base} +
+                   64'(clr_s_q) * 64'(clr_plane) +
                    64'(cy_q) * 64'(clr_pitch) +
                    {29'h0, cx_q, 3'h0},
                    clr_pix_q,
@@ -2595,8 +2606,15 @@ module g6lc_apu_rast
           S_CLR_N: begin
             if ({16'h0, cx_q, 3'h0} + 32'd8 >= clr_rowb) begin
               cx_q <= '0;
-              if (cy_q + 16'd1 >= clr_h) st_q <= S_FIN_OK;
-              else begin
+              if (cy_q + 16'd1 >= clr_h) begin
+                // plane finished — sweep the next sample plane, or
+                // finish once every covered sample plane is cleared
+                if (clr_more) begin
+                  clr_s_q <= clr_s_q + 2'd1;
+                  cy_q     <= '0;
+                  st_q     <= S_CLR_X;
+                end else st_q <= S_FIN_OK;
+              end else begin
                 cy_q <= cy_q + 16'd1;
                 st_q <= S_CLR_X;
               end
