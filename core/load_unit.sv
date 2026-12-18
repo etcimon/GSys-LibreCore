@@ -289,7 +289,15 @@ module load_unit
   // it cannot affect synthesis; $fopen failure is non-fatal.
 `ifdef VERILATOR
   integer ldp_fd;
-  initial ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+  // Opt-in like the hyp-workspace G6LC-DBG probes: +G6LC_DBG_PROBES or
+  // +G6LC_DBG_LD, else ldprobe_rvfi.txt is not opened.
+  // ($fopen is a system task, not a ternary operand -- gate procedurally.)
+  initial begin
+    if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_LD"))
+      ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+    else
+      ldp_fd = -1;
+  end
   always_ff @(posedge clk_i) begin : ldprobe_dump
     if (ldp_fd != -1 && req_port_i.data_rvalid &&
         ldbuf_valid_q[ldbuf_rindex] && !ldbuf_flushed_q[ldbuf_rindex]) begin

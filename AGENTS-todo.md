@@ -1007,14 +1007,52 @@
     aperture but past `dram_base+mem_size` at load time, instead of a
     multi-million-cycle fault storm. Effective on next model build.
   - **Boot progress:** `hyp8-owrt256-nobc-boot` (`NO_BOOT_CLEAR`, no
-    media, 256 MiB window) is the furthest OpenWrt boot yet — 242M+
-    cycles, `ipc≈0.23`, 0 hang/assert/bus-error events, UART through
-    late kernel init (`audit`/`pinctrl`/`devtmpfs`/`crng`,
-    `Initmem 0x80000000-0x8fffffff`, `maxcpus=1 nokaslr`). Still short
-    of userspace; ~7 kcyc/s sim rate is the wall (~73-file unconditional
-    `$display` debug-probe flood in `hyp_redesign_core_8fo4`, dedicated
-    `dbg_*` always-blocks identified as strip candidates — unverified
-    payoff, compute-bound at 199 % CPU).
+    media, 256 MiB window) is the furthest OpenWrt boot yet — ran the full
+    2 G-cycle budget (`verdict=incomplete`, timeout not clean exit),
+    `ipc≈0.155`, 0 hang/assert/bus-error events. **Reached userspace:**
+    Linux 6.6.93 on `GSys LibreCore hyp8-mc` DT → full kernel init →
+    `Run /init as init process` → `NETVAL_INIT_START` (netvalidate
+    initramfs `netvalidate_init.sh`/`netvalidate.ts`/`periphcheck.ts`),
+    then **`init[47]: unhandled signal 11` SIGSEGV** — `epc=0x4d1c4
+    ra=0x2fdce badaddr=0000003f00000000 cause=0xd` (load page fault) at
+    ~36.6 s kernel time / PTW cycle 1 983 492 566.
+  - **nobc-boot crash forensics (tracedb `event`/`ldprobe`/`dcprobe`,
+    run_id 13651):** `0x3f00000000` is the **user mmap-region base**
+    (other user VAs `0x3fa44fd…`/`0x3fe168b…` all in `0x3f…`). It sits as
+    a **stable qword at user VA `0x10d1c`** (PA `0x89adfd1c`) — read
+    **identically 55×** from cycle 1.840 G→1.999 G (`ldprobe` `C`
+    records, `dcprobe` `S … 89adfd1c … 0000003f00000000 000`), i.e. fixed
+    stored data not transient corruption; the same value is loaded
+    pervasively from kernel physmap lines all run → normal kernel data
+    value. User code kept executing to ~2 G cycles (last `ldprobe`
+    user loads at 1 999 972 k reading ASCII config strings) → kernel/CPU
+    stayed functional; this was a **single child-process (`init[47]`,
+    not PID 1) pointer dereference**, not a panic. **Assessment: most
+    consistent with a software bug in the netvalidate/busybox image**
+    (a bad pointer = mmap-base-ish value dereferenced); an RTL
+    store-data corruption is not excluded but less likely (stable value,
+    one clean fault). To settle RTL-vs-SW: traced rerun (`+mmu_trace`/
+    RVFI near cycle 1.98 G) or A/B vs a known-good netvalidate image.
+  - **`G6LC-DBG` probe flood FIXED (disk exhaustion):** the four
+    unconditional `*_rvfi.txt` forensic probes — `ldprobe` (`load_unit.sv`),
+    `memprobe` (`wt_dcache_mem.sv`), `dcprobe` (`wt_dcache_ctrl.sv`),
+    `axiprobe` (`g6lc_hart.sv`, canonical `core/load_unit.sv` `ldprobe`
+    too) — wrote ~41 GB per 2 G-cycle run unconditionally under
+    `ifdef VERILATOR`/`translate_off`, filling the 90 %-full remote disk.
+    Now opt-in: each opens only with `+G6LC_DBG_PROBES` (all) or its own
+    `+G6LC_DBG_{LD,MEM,DC,AXI}`; `axiprobe` gained the missing `fd!=-1`
+    guards. Forensic runs that need them must pass the plusarg. ~7 kcyc/s
+    sim-rate wall partly from these `$fdisplay`s — re-measure after a
+    gated rebuild.
+  - **`mcobun5-wfix13` output MISSING:** the 1.5 G-cycle
+    `fw_payload_mcobun5.elf` sim (was PID 2311940) is gone from `ps` and
+    `/opt/testharness/runs/hyp8-mcobun5-hyp8-wfix13/` **does not exist** —
+    `rexec__launchwfix13.py` does `makedirs(outdir)`, so either it never
+    ran via that script, ran with a different CWD, or the dir was reaped
+    by disk cleanup (90 % full). `watch_mcobun5_wfix13.sh` `SIM_EXITED`
+    @20:34 was a **false positive** (`pgrep -f mcobun5-hyp8-wfix13`
+    never matches sim args `fw_payload_mcobun5.elf`). **Needs relaunch**;
+    no `hyp8-mcobun5-*` output dirs exist under `runs/` at all.
   - `hyp8-owrt256-rate` (media model) exited clean `rc=0` at its 80M
     budget inside U-Boot (`domain_finalize`), 0 errors — `incomplete`
     verdict is honest budget-exhaustion, not a bug.
@@ -1055,7 +1093,7 @@
     Board worst `reg->reg` **34.0 → 27.8 FO4 (-18.2%)**: `g6lc_storamic_axi_memory` 34.0 → 27.7 (`H-PT1`/`H-PT3`/`H-RL3`/Boolean absorption), `g6lc_storamic_checkpoint_ctrl` 32.3 → 26.8 (`H-RL1` late abort override + `H-PT1` timer split), `g6lc_storamic_virtio_segchk` 29.0 → 19.9 (`H-RL3` 33b/35b narrow sums + `H-PT6` thermometer LUT), `g6lc_storamic_virtio_ring` 28.0 → 22.2 (`H-PT1` `gen_seg_row` split + `H-PT4`), `g6lc_storamic_checkpoint_io` 24.1 → 12.5 (-48.1%, `H-PT1`/`H-PT3`), `g6lc_storamic_checkpoint_media` 28.3 → 27.8; cross-module `port_bridged` stitches `native_providers.i_disc` **59.9 → 42.1 FO4 (-17.8)** (`H-RL7` constant descriptor LUT) and `checkpoint_media.i_io` **52.4 → 40.3 FO4 (-12.1)**.
   - **Verified (`ovh_calltorch` + local):** canonical + hyp8 `tb_g6lc_storamic_checkpoint_{model,endpoint,ctrl,media}` and `tb_g6lc_storamic_virtio_{blk,ring}` all PASS; `check_media.py` (`hyp8-media-64b-qual-02`) PASS; full 4-profile lint (`scalar`, `smt2`, `storamic-scalar`, `mc` with `STORAMIC_CKPT+MEDIA+SNAPSHOT`) PASS; `hyp8-skipboot-ckptsuite-fixed02` (`boot`, `flow`, `skip-boot-cold`) 3/3 PASS (`rc=0`); end-to-end `snap-skipboot-01` (Model A `hyp8-skipboot-prod-02` `01be0b29…`) → `media-from-snap-01` → `fixedrtl-resume-01` (rebuilt FO4-optimized `g6lc64_hyp8_arb1` Model B `ea2e69d0…`) **PASS**: raw `snapshot.bin` rejected on Model B (`rc=255`), while `media-restore --require-skip-boot` recovered gen=1 with 0 ELF preloads, skipped `cold_boot_only()`, printed `G6LC_SKIP_BOOT_RESUMED gen=1` + `G6LC_RESUME_EXEC:RUN_BUN_RESUME_CHECK`, and exited `tohost=0`. Full 8-hart OpenWrt userspace hibernation/device-rebind qualification remains open.
 - [ ] Linux/OpenWrt checkpoint-resume on fixed RTL + multi-peripheral Bun validation (2026-12-14):
-  - **Recon of OpenWrt boot state:** all OpenWrt/netboot runs in tracedb are single-hart (`cores=1,harts=1`, `work-ver-hyp8-wfix*`/`mcfix` models). Furthest progress: `hyp8-netwitness-wfix2-rng5b` 718M cycles reached `mount_root` → VFS `unknown-block(0,0)` panic (full driver init done, rootfs config wrong); `hyp8-mcobun5*`/`mcowrt*` initramfs runs reached late driver init (~2.9s kernel time, NFS/9p/io-sched) at 300–492M cycles when stopped — they use `initramfs-mcobun5.cpio` (busybox+musl+bun+`netvalidate`) + `fw_payload_mcobun5*.elf`. No run has reached userspace yet. The `g6lc-hyp8-*.dts` platform exposes only UART + virtio-mmio net + CLINT/PLIC/L2/L3 — PCIe/USB/CAN exist in `corev_apu/{pcie,usb,can}` RTL but are NOT in the Linux device tree.
+  - **Recon of OpenWrt boot state:** all OpenWrt/netboot runs in tracedb are single-hart (`cores=1,harts=1`, `work-ver-hyp8-wfix*`/`mcfix` models). Furthest progress: `hyp8-netwitness-wfix2-rng5b` 718M cycles reached `mount_root` → VFS `unknown-block(0,0)` panic (full driver init done, rootfs config wrong); `hyp8-mcobun5*`/`mcowrt*` initramfs runs reached late driver init (~2.9s kernel time, NFS/9p/io-sched) at 300–492M cycles when stopped — they use `initramfs-mcobun5.cpio` (busybox+musl+bun+`netvalidate`) + `fw_payload_mcobun5*.elf`. `hyp8-owrt256-nobc-boot` later reached initramfs userspace (`NETVAL_INIT_START`) but a busybox child SIGSEGV'd on `0x3f00000000` before `G6LC_OPENWRT_READY` — no run has completed userspace validation yet. The `g6lc-hyp8-*.dts` platform exposes only UART + virtio-mmio net + CLINT/PLIC/L2/L3 — PCIe/USB/CAN exist in `corev_apu/{pcie,usb,can}` RTL but are NOT in the Linux device tree.
   - **Bun validators:** added `verif/net/periphcheck.ts` — broad sysfs sweep (net/PCIe/USB/CAN/MMC/GPIO/I2C/SPI/WDT/TTY/hwmon-thermal) emitting `PERIPH_<CLASS>_<NAME> PASS|FAIL|SKIP` (absent subsystems SKIP, present-but-broken FAIL). `netvalidate_init.sh` now runs `netvalidate.ts` then `periphcheck.ts` (optional) before `G6LC_OPENWRT_READY`; `resumecheck.ts` stays a resume-time `--bun-script` injection. All three bundle clean under `bun build --target=bun`.
   - **Architecture doc:** `g6lc_storamic/architecture/linux-resume.md` — scopes the "RAM restore ≠ CPU hibernation" contract for a booted Linux guest. Two gaps: (1) per-hart architectural state (GPRs/FPRs/M+S CSRs) must be captured into DRAM before `R_SAVE` — recommended path is a `dtm_t` abstract-command agent inside `hyp8_tb.cpp` (halt→`save_reg`/`read_csr`/progbuf-FPR-dump→write per-hart record→`R_SAVE`; reverse on `media-restore`), or an OpenSBI/SBI-extension self-capture; single-hart `g6lc64_hyp8` first, MC `maxcpus=8` later. `dtm_t` is HTIF/ucontext-driven, not a synchronous loop call. (2) Device state (VirtIO cursors, PCIe/USB/CAN) needs rescan/re-probe or driver reinit on resume — `checkpoint-coordination.md` already flags queue-index/driver-state exclusion.
   - **Enabling build:** merge OpenWrt-boot target + `HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1 HYP8_BUILD_SNAPSHOT=1 HYP8_STORAMIC_MODEL=1`. `work-ver-hyp8-wfix*` have Storamic RTL but no snapshot/media; skip-boot models have snapshot+media but tiny firmware. Ordered packages L1–L6 in the doc; L3 (hart-state capture) is critical-path, gated on L2 (a live userspace hart to verify abstract-command CSR/FPR coverage + privilege-mode resume).

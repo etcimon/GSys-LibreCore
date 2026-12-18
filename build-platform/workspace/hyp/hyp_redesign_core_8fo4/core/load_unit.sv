@@ -2908,7 +2908,17 @@ assign ldbuf_full = &ldbuf_valid_q;
   // translate_off so it cannot affect synthesis; $fopen failure is non-fatal.
 `ifdef VERILATOR
   integer ldp_fd;
-  initial ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+  // G6LC-DBG probes are opt-in: each *_rvfi.txt writer is off unless
+  // +G6LC_DBG_PROBES (all) or its own +G6LC_DBG_<name> is passed. Unconditional
+  // fopen+fdisplay produced ~6.5 GB ldprobe per 2G-cycle boot and, with the
+  // other three probes, ~41 GB/run -- enough to fill the remote disk.
+  // ($fopen is a system task, not a ternary operand -- gate procedurally.)
+  initial begin
+    if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_LD"))
+      ldp_fd = $fopen("ldprobe_rvfi.txt", "w");
+    else
+      ldp_fd = -1;
+  end
   always_ff @(posedge clk_i) begin : ldprobe_dump
     if (ldp_fd != -1 && req_port_i.data_rvalid &&
         ldbuf_valid_q[rresp_idx] && !ldbuf_flushed_q[rresp_idx]) begin

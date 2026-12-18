@@ -692,7 +692,15 @@ module wt_dcache_ctrl
   // srcflags = {wbuffer_fwd_hit_i, |rd_hit_oh_i, miss_rtrn_vld_i}.
 `ifdef VERILATOR
   integer dcp_fd;
-  initial dcp_fd = $fopen("dcprobe_rvfi.txt", "w");
+  // Opt-in like the other G6LC-DBG probes (see load_unit.sv): +G6LC_DBG_PROBES
+  // or +G6LC_DBG_DC, else dcprobe_rvfi.txt is not opened (~4.2 GB/run).
+  // ($fopen is a system task, not a ternary operand -- gate procedurally.)
+  initial begin
+    if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_DC"))
+      dcp_fd = $fopen("dcprobe_rvfi.txt", "w");
+    else
+      dcp_fd = -1;
+  end
   always_ff @(posedge clk_i) begin : dcp_dump
     if (dcp_fd != -1 && req_port_o.data_rvalid) begin
       $fdisplay(dcp_fd, "S %0d %h %h %h %h %b", $time, id_q,

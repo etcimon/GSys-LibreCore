@@ -630,10 +630,18 @@ module g6lc_hart import g6lc_core_pkg::*; #(
   // to its request address offline. Sim-only; translate_off fenced.
   //pragma translate_off
   int axip_fd;
-  initial axip_fd = $fopen((hart_id_i == '0) ? "axiprobe_rvfi.txt"
+  // Opt-in like the other G6LC-DBG probes (see load_unit.sv): +G6LC_DBG_PROBES
+  // or +G6LC_DBG_AXI, else axiprobe*.txt is not opened (~9.2 GB/run on hart0).
+  // ($fopen is a system task, not a ternary operand -- gate procedurally.)
+  initial begin
+    if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_AXI"))
+      axip_fd = $fopen((hart_id_i == '0) ? "axiprobe_rvfi.txt"
                                              : $sformatf("axiprobe_hart_%02d.txt", hart_id_i), "w");
+    else
+      axip_fd = -1;
+  end
   always_ff @(posedge clk_uncore_i) begin : axiprobe_dump
-    if (rst_ni) begin
+    if (rst_ni && axip_fd != -1) begin
       if (noc_req_o.ar_valid && noc_resp_i.ar_ready) begin
         $fdisplay(axip_fd, "A %0d %h %h %h %h p%h c%h", $time,
                   noc_req_o.ar.addr, noc_req_o.ar.id, noc_req_o.ar.len,
@@ -671,7 +679,7 @@ module g6lc_hart import g6lc_core_pkg::*; #(
   always_ff @(posedge clk_uncore_i) begin : axiprobe_stuck
     if (!rst_ni) begin
       awstuck_q <= '0; arstuck_q <= '0; wstuck_q <= '0;
-    end else begin
+    end else if (axip_fd != -1) begin
       if (noc_req_o.aw_valid && !noc_resp_i.aw_ready) begin
         awstuck_q <= awstuck_q + 1'b1;
         if (awstuck_q[12] && awstuck_q[9:0] == 10'h0)

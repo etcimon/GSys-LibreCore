@@ -763,7 +763,15 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
     // different request's tag than the address the LSU believes it read.
 `ifdef VERILATOR
     integer memp_fd;
-    initial memp_fd = $fopen("memprobe_rvfi.txt", "w");
+    // Opt-in like the other G6LC-DBG probes (see load_unit.sv): +G6LC_DBG_PROBES
+    // or +G6LC_DBG_MEM, else memprobe_rvfi.txt is not opened (~10.9 GB/run).
+    // ($fopen is a system task, not a ternary operand -- gate procedurally.)
+    initial begin
+      if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_MEM"))
+        memp_fd = $fopen("memprobe_rvfi.txt", "w");
+      else
+        memp_fd = -1;
+    end
     always_ff @(posedge clk_i) begin : memp_dump
       if (memp_fd != -1 && (hit_t2_q != '0)) begin
         $fdisplay(memp_fd, "M %0d %h %h %h %h %h", $time,
