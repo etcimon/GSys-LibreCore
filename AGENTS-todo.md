@@ -307,12 +307,16 @@
   vnfront stride/size consumer; cmdexec decodes `.samples` into
   xf_img{0,1}/att_img→ca_q/da_q→rd_q.ca/da (raster/xfer already see
   it).  71 img + 10 gfx vectors PASS bit-exact (samples=1 identical).
-  **Remaining for (1):** per-sample *operations* — xfer CLEARI now
-  sweeps all sample planes (`xs_q`/`xs_plane_q` + `clr_msaa` in
-  `g6lc_apu_xfer.sv`; `ue_gpos_msaa{,4_}xclr_1` PASS, 29-vec clear
-  regression clean); xfer copy/fill and raster ROP still resolve an ms
-  image to sample 0 only (memory-safe: all addressing stays inside the
-  layers*samples*plane aperture).  Also `state[18:0]` is 19 bits so `samples*plane`≤32 MiB
+  **Remaining for (1):** per-sample *operations* — xfer CLEARI sweeps
+  all sample planes (`xs_q`/`xs_plane_q` + `clr_msaa`;
+  `ue_gpos_msaa{,4_}xclr_1` PASS, 29-vec clear regression clean) and
+  xfer I2I copy sweeps them on BOTH legs (`xs_s_plane_q`/`xs_d_plane_q`
+  + `i2i_msaa`; the `XImgNxt` exhaustion branch re-enters `XImgGo` —
+  NOT `XImgRd`, which would re-read payload from a stale `pay_adr_q`;
+  `ue_gpos_msaa{,4_}i2i_1` PASS, 47-vec xfer/msaa regression clean).
+  Still sample-0-only: xfer B2I/I2B (buffer↔image plane packing) and
+  raster ROP (items 3-5).  Memory-safe throughout: all addressing
+  stays inside the layers*samples*plane aperture.  Also `state[18:0]` is 19 bits so `samples*plane`≤32 MiB
   (4x ⇒ plane≤8 MiB) — oversized ms images truncate silently, same
   pre-existing cap class as single-sample; a create-time size guard is
   a possible hardening follow-up.  Format-vs-samples compatibility

@@ -13900,7 +13900,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
              # key's index-derived handle is unchanged): a 1x colour
              # image vkCmdResolveImage writes the MSAA attachment into,
              # then the readback copies it instead of the MSAA source.
-             'rimg', 'rview', 'rimem'))}
+             'rimg', 'rview', 'rimem',
+             # msaa i2i copy destination (appended last): a second
+             # multisampled image vkCmdCopyImage fills from the
+             # attachment; the resolve then reads it instead.
+             'ximg', 'ximem'))}
         RES_BLOB0 = 200
 
         CW = CH = 64                     # color attachment extent
@@ -14379,6 +14383,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # every sample plane of the MSAA attachment before vkCmdResolveImage
         # averages them — the xfer CLEARI per-sample sweep under test.
         is_xclr  = is_msaa and 'xclr' in gfx
+        # 'i2i' token: vkCmdCopyImage copies the MSAA attachment into a
+        # second multisampled image (ximg) before the resolve reads it —
+        # the xfer I2I per-sample-plane sweep under test.  A full-image
+        # 1:1 copy is the identity on every sample plane, so the exp
+        # image is unchanged; a plane-0-only RTL copy leaves ximg's
+        # other planes at their zero init and the resolve mismatches.
+        is_xcpy  = is_msaa and 'i2i' in gfx
         if is_inst:
             # union of the INST_N instance triangles; vs_inst shifts
             # clip-x by 0.4*i-0.6 for gl_InstanceIndex i (firstInstance
@@ -16436,6 +16447,39 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                         layerCount=1)),
                 pView=X['rview'])),
         ] if is_msaa else []) + ([
+            # msaa i2i copy destination: a second multisampled image,
+            # same format/extent/samples as the attachment, TRANSFER
+            # src+dst usage (copy writes it, resolve reads it).  No
+            # image view — it is never sampled.  Memory is zero-init
+            # like rimem: an incomplete copy leaves stale planes that
+            # the resolve exposes.
+            ('vkAllocateMemory', dict(
+                device=X['dev'],
+                pAllocateInfo=st('VkMemoryAllocateInfo',
+                                 allocationSize=0x10000,
+                                 memoryTypeIndex=0, pNext=[]),
+                pMemory=X['ximem'])),
+            ('vkCreateImage', dict(
+                device=X['dev'],
+                pCreateInfo=st('VkImageCreateInfo',
+                    flags=0, imageType=1,
+                    format=(9 if is_r8un else 16 if is_rg8un else
+                        97 if is_rgba16f else
+                        41 if is_rgba8uint else
+                        100 if is_r32f else 98 if is_r32u else
+                        ((50 if is_bgra else 43) if is_srgb
+                        else (44 if is_bgra else 37))),
+                    extent=st('VkExtent3D', width=CW, height=CH,
+                              depth=1),
+                    mipLevels=1, arrayLayers=1,
+                    samples=(1 << msaa_ns), tiling=0,
+                    usage=0x3, sharingMode=0, queueFamilyIndexCount=0,
+                    pQueueFamilyIndices=[], initialLayout=0),
+                pImage=X['ximg'])),
+            ('vkBindImageMemory', dict(
+                device=X['dev'], image=X['ximg'], memory=X['ximem'],
+                memoryOffset=0)),
+        ] if is_xcpy else []) + ([
             ('vkAllocateMemory', dict(
                 device=X['dev'],
                 pAllocateInfo=st('VkMemoryAllocateInfo',
@@ -17479,6 +17523,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 base_m8 = create_blob_mem(rid, sz, mem)
                 assert base_m8 is not None, 'mrt8 memory blob refused'
                 map_blob(rid)
+        if is_xcpy:
+            # msaa i2i copy destination image memory — zero-init like
+            # rimem (an incomplete per-sample copy leaves stale planes
+            # the resolve then exposes).  RES_BLOB0+25 is clear of the
+            # +0..+15/+18..+23 image slots and the +16/+17/+24 spec ids.
+            base_x = create_blob_mem(RES_BLOB0 + 25, 0x10000, X['ximem'])
+            assert base_x is not None, 'ximg memory blob refused'
+            map_blob(RES_BLOB0 + 25)
         if is_tex:
             # 1x1 RGBA8 texel at tmem+0 — the sampled colour (tri_w)
             base_t = create_blob_mem(RES_BLOB0 + 3, 0x1000, X['tmem'])
@@ -17834,15 +17886,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 pRanges=[st('VkImageSubresourceRange', aspectMask=1,
                             baseMipLevel=0, levelCount=1,
                             baseArrayLayer=0, layerCount=1)]))]
-        post_recs = [
-            ('vkCmdEndRenderPass', dict(commandBuffer=X['cb'])),
-        ] + xclr_rec + ([
-            # msaa resolve: average the MSAA sample planes of img into
-            # the 1x rimg (same extent/format).  The readback below then
-            # copies rimg, yielding the resolved image the oracle models.
-            ('vkCmdResolveImage', dict(
+        # msaa i2i copy: vkCmdCopyImage replicates every sample plane of
+        # the attachment into ximg (the xfer I2I per-sample sweep); the
+        # resolve below then averages ximg instead of img.  A 1:1
+        # full-image copy is the per-plane identity, so the oracle's
+        # resolved exp is unchanged.
+        xcpy_rec = []
+        xcpy_src = X['img']
+        if is_xcpy:
+            xcpy_rec = [('vkCmdCopyImage', dict(
                 commandBuffer=X['cb'],
                 srcImage=X['img'], srcImageLayout=5,
+                dstImage=X['ximg'], dstImageLayout=5,
+                regionCount=1, pRegions=[st('VkImageCopy',
+                    srcSubresource=st('VkImageSubresourceLayers',
+                        aspectMask=1, mipLevel=0, baseArrayLayer=0,
+                        layerCount=1),
+                    srcOffset=st('VkOffset3D', x=0, y=0, z=0),
+                    dstSubresource=st('VkImageSubresourceLayers',
+                        aspectMask=1, mipLevel=0, baseArrayLayer=0,
+                        layerCount=1),
+                    dstOffset=st('VkOffset3D', x=0, y=0, z=0),
+                    extent=st('VkExtent3D', width=CW, height=CH,
+                              depth=1))]))]
+            xcpy_src = X['ximg']
+        post_recs = [
+            ('vkCmdEndRenderPass', dict(commandBuffer=X['cb'])),
+        ] + xclr_rec + xcpy_rec + ([
+            # msaa resolve: average the MSAA sample planes of the
+            # resolve source (img, or ximg after the i2i copy) into
+            # the 1x rimg (same extent/format).  The readback below
+            # then copies rimg, yielding the resolved image the oracle
+            # models.
+            ('vkCmdResolveImage', dict(
+                commandBuffer=X['cb'],
+                srcImage=xcpy_src, srcImageLayout=5,
                 dstImage=X['rimg'], dstImageLayout=5,
                 regionCount=1, pRegions=[st('VkImageResolve',
                     srcSubresource=st('VkImageSubresourceLayers',

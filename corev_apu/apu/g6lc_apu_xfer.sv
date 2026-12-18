@@ -317,6 +317,10 @@ module g6lc_apu_xfer
     // d_ladj keeps advancing layers/mips unchanged).
     logic [1:0]     xs_q;              // current sample index (0..N-1)
     logic [63:0]    xs_plane_q;        // xs_q * plane_bytes (write add)
+    // I2I copies shift BOTH legs: xs_s_plane_q strides the src read,
+    // xs_d_plane_q the dst write (the two images may have different
+    // plane strides).  xs_q is the shared sample cursor.
+    logic [63:0]    xs_s_plane_q, xs_d_plane_q;
     // ---- §12.3 C/5b-r2: shared address-gen micro-engine --------------
     // Every image-state product runs on one iterative 32x32->64
     // multiplier: a micro-program ({op,dst,a,b} steps) is walked one
@@ -403,6 +407,18 @@ module g6lc_apu_xfer
     wire        clr_msaa         = is_clr && xf_q.img0.samples != 2'd0;
     wire [31:0] clr_plane_bytes_w = xf_q.img0.layer_bytes >> xf_q.img0.samples;
     wire [31:0] clr_n_w          = 32'd1 << xf_q.img0.samples;
+
+    // ---- MSAA image-copy sample-plane sweep --------------------------
+    // vkCmdCopyImage on a multisampled image copies every sample plane
+    // (src/dst sample counts must match).  The region row/layer/mip
+    // sweep re-runs once per plane; xs_s_plane_q/xs_d_plane_q carry the
+    // per-side plane strides on the read/write request offsets.
+    // res_q keeps its own per-texel gather; a 1x src takes the
+    // bit-identical single sweep.
+    wire        i2i_msaa      = is_i2i && !res_q && xf_q.img0.samples != 2'd0;
+    wire [31:0] i2i_s_plane_w = xf_q.img0.layer_bytes >> xf_q.img0.samples;
+    wire [31:0] i2i_d_plane_w = xf_q.img1.layer_bytes >> xf_q.img1.samples;
+    wire [31:0] i2i_ns_w      = 32'd1 << xf_q.img0.samples;
 
     // ---- §12.3 C/5b: device image-layout helpers ----------------------
     // off(layer, mip) = layer*layer_bytes + Σ_{i<m} pitch_i*h_i,
@@ -788,14 +804,18 @@ module g6lc_apu_xfer
 
     assign rd_req = '{resource_id: 32'h1, context_id: 32'h0, epoch: 32'h0,
                      // MSAA resolve: res_plane_q strides the read into the
-                     // current sample plane; 0 for every other op/mode.
-                     offset: so_q + coff_q + (res_q ? res_plane_q : 64'h0),
+                     // current sample plane; i2i_msaa does the same for a
+                     // plain image copy.  0 for every other op/mode.
+                     offset: so_q + coff_q + (res_q ? res_plane_q : 64'h0)
+                                          + (i2i_msaa ? xs_s_plane_q
+                                                      : 64'h0),
                      bytes: sblit_q ? sb_srclen_q : csz_q,
                      tag: {48'h0, ei_q}};
     assign wr_req = '{resource_id: 32'h1, context_id: 32'h0, epoch: 32'h0,
                      offset: (is_copy || is_img) ?
                                  (do_q + coff_q +
-                                  (clr_msaa ? xs_plane_q : 64'h0))
+                                  (clr_msaa ? xs_plane_q : 64'h0) +
+                                  (i2i_msaa ? xs_d_plane_q : 64'h0))
                                                  : (hoff_q + coff_q),
                      bytes: sblit_q ? sb_dstlen_q : csz_q,
                      tag: {48'h0, ei_q}};
@@ -1162,6 +1182,8 @@ module g6lc_apu_xfer
         for (int i = 0; i < 8; i++) res_acc[i] <= '0;
         xs_q       <= '0;
         xs_plane_q <= '0;
+        xs_s_plane_q <= '0;
+        xs_d_plane_q <= '0;
         rg_ret_q   <= XIdle;
         ri_q       <= '0;
         im_acc_q   <= '0;
@@ -1263,9 +1285,12 @@ module g6lc_apu_xfer
               res_q      <= xf_i.op == APU_XFER_OP_RESOLVE &&
                             xf_i.img0.samples != 2'd0 &&
                             APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] <= 8'd8;
-              // MSAA clear: the per-mip sweep restarts at sample plane 0
+              // MSAA clear/copy: the per-plane sweep restarts at
+              // sample plane 0 on both legs
               xs_q       <= '0;
               xs_plane_q <= '0;
+              xs_s_plane_q <= '0;
+              xs_d_plane_q <= '0;
               if (poison_q) begin
                 // a DMA leg is halted: fail fast rather than hang
                 xf_fault_q <= 1'b1;
@@ -2057,13 +2082,30 @@ module g6lc_apu_xfer
                     state_q  <= XImgRd;
                   end
                 end
-              end else if (ri_q + 16'd1 >= xf_q.regions) begin
-                state_q <= XDone;
+              end else if (i2i_msaa && 32'(xs_q) + 32'd1 < i2i_ns_w) begin
+                // MSAA copy: same region, next sample plane — rg_q still
+                // holds the region words, so re-enter XImgGo directly
+                // (the mip walk + CP_I2I seed regenerate the whole
+                // plane-0 sweep); xs_s/d_plane_q shift the src read /
+                // dst write offsets.  pay_adr_q is untouched — no
+                // payload re-read.
+                xs_q         <= xs_q + 2'd1;
+                xs_s_plane_q <= xs_s_plane_q + 64'(i2i_s_plane_w);
+                xs_d_plane_q <= xs_d_plane_q + 64'(i2i_d_plane_w);
+                state_q      <= XImgGo;
               end else begin
-                ri_q     <= ri_q + 16'd1;
-                rw_i_q   <= '0;
-                rg_ret_q <= XImgGo;
-                state_q  <= XImgRd;
+                xs_q         <= '0;
+                xs_plane_q   <= '0;
+                xs_s_plane_q <= '0;
+                xs_d_plane_q <= '0;
+                if (ri_q + 16'd1 >= xf_q.regions) begin
+                  state_q <= XDone;
+                end else begin
+                  ri_q     <= ri_q + 16'd1;
+                  rw_i_q   <= '0;
+                  rg_ret_q <= XImgGo;
+                  state_q  <= XImgRd;
+                end
               end
             end
           end
