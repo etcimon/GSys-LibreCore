@@ -15560,7 +15560,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # covered lanes render, uncovered lanes are helper invocations
             # that still supply derivative coords.
             _pos = set()
-            for (_px, _py) in _gp:
+            _covkeys = (_gp.keys() if not is_msaa else
+                        [p for p, _m in mcov.items() if _m])
+            for (_px, _py) in _covkeys:
                 _qx, _qy = _px & ~1, _py & ~1
                 for _k in range(4):
                     _pos.add((_qx + (_k & 1), _qy + (_k >> 1)))
@@ -15572,6 +15574,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _fcu[_x] = _sm.fdiv(_sm.fmul(_fxb, _fxb), _sm.f2b(128.0))
             # vcol.y interp bits per needed position
             _ivb = {p: _sm.f2b(_interp[p][1]) for p in _pos}
+            _ns = 1 << msaa_ns
             _wf = _sm.i2f(4, True)              # mip0 w=h=4 -> 4.0
             _hf = _sm.i2f(4, True)
             _cst = 0xC3000000                    # -128.0 (linear 8.8)
@@ -15579,7 +15582,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             exp_img = []
             for w in range(CW * CH):
                 _px, _py = w % CW, w // CW
-                if (_px, _py) not in _gp:
+                if is_msaa:
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                elif (_px, _py) not in _gp:
                     exp_img.append(clr_w)
                     continue
                 # quad base + this pixel's lane position
@@ -15656,7 +15664,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         _rr = _r0
                     _wbb = _sm.fmul(_sm.i2f(_rr, True), _K16)
                     _wb |= cl_f32_u8(_wbb) << (8 * _c)
-                exp_img.append(_wb)
+                if is_msaa:
+                    _sw = [_wb if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+                else:
+                    exp_img.append(_wb)
         elif is_ftexbias:
             # fs_tex_bias OpImageSampleImplicitLod(87) Bias %vcol.z:
             # coord=vcol.xy (SAME smooth-interp coord family as ftexq,
@@ -15674,7 +15687,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             _uv4 = [(u, v, _bz(v), 1.0) for (u, v) in TEX_UV]
             _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _pos = set()
-            for (_px, _py) in _gp:
+            _covkeys = (_gp.keys() if not is_msaa else
+                        [p for p, _m in mcov.items() if _m])
+            for (_px, _py) in _covkeys:
                 _qx, _qy = _px & ~1, _py & ~1
                 for _k in range(4):
                     _pos.add((_qx + (_k & 1), _qy + (_k >> 1)))
@@ -15683,6 +15698,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             _iu_b = {p: _sm.f2b(_interp[p][0]) for p in _pos}
             _iv_b = {p: _sm.f2b(_interp[p][1]) for p in _pos}
             _ib_b = {p: _sm.f2b(_interp[p][2]) for p in _pos}
+            _ns = 1 << msaa_ns
             _wf = _sm.i2f(4, True)              # mip0 w=h=4 -> 4.0
             _hf = _sm.i2f(4, True)
             _cst = 0xC3000000                    # -128.0 (linear 8.8)
@@ -15690,7 +15706,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             exp_img = []
             for w in range(CW * CH):
                 _px, _py = w % CW, w // CW
-                if (_px, _py) not in _gp:
+                if is_msaa:
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                elif (_px, _py) not in _gp:
                     exp_img.append(clr_w)
                     continue
                 _qx, _qy = _px & ~1, _py & ~1
@@ -15768,7 +15789,12 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         _rr = _r0
                     _wbb = _sm.fmul(_sm.i2f(_rr, True), _K16)
                     _wb |= cl_f32_u8(_wbb) << (8 * _c)
-                exp_img.append(_wb)
+                if is_msaa:
+                    _sw = [_wb if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+                else:
+                    exp_img.append(_wb)
         elif is_ftexq:
             # fs_tex_qlod OpImageQueryLod(105): SAME ilod_v quad-
             # derivative lambda as ftexi but the coord is vcol.xy — the
@@ -15783,7 +15809,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
             _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _pos = set()
-            for (_px, _py) in _gp:
+            _covkeys = (_gp.keys() if not is_msaa else
+                        [p for p, _m in mcov.items() if _m])
+            for (_px, _py) in _covkeys:
                 _qx, _qy = _px & ~1, _py & ~1
                 for _k in range(4):
                     _pos.add((_qx + (_k & 1), _qy + (_k >> 1)))
@@ -15791,12 +15819,18 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # per-lane coord = (vcol.x, vcol.y) interp -> fp32 bits
             _ic = {p: (_sm.f2b(_interp[p][0]), _sm.f2b(_interp[p][1]))
                    for p in _pos}
+            _ns = 1 << msaa_ns
             _wf = _sm.i2f(4, True)              # mip0 w=h=4 -> 4.0
             _hf = _sm.i2f(4, True)
             exp_img = []
             for w in range(CW * CH):
                 _px, _py = w % CW, w // CW
-                if (_px, _py) not in _gp:
+                if is_msaa:
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                elif (_px, _py) not in _gp:
                     exp_img.append(clr_w)
                     continue
                 _qx, _qy = _px & ~1, _py & ~1
@@ -15831,7 +15865,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _r = cl_f32_u8(_sm.fmul(_wb0, 0x3E800000))
                 _g = cl_f32_u8(_sm.fadd(_sm.fmul(_lam, 0x3E000000),
                                         0x3F000000))
-                exp_img.append(_r | (_g << 8) | (0xFF << 24))
+                _wb = _r | (_g << 8) | (0xFF << 24)
+                if is_msaa:
+                    _sw = [_wb if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+                else:
+                    exp_img.append(_wb)
         elif is_ftexpj:
             # fs_texprojl OpImageSampleProjExplicitLod lod=0: coord =
             # (vcol.xy, vcol.z) -> W_TXJ divides xy/z wave-wide ->

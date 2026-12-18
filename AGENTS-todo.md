@@ -578,8 +578,16 @@
   on the `gfx_interp_map` 4-tuple (projective `xy/z` divide for pj,
   `RNE(vcol.w)` layer + `_atel` for ary); `ue_msaa{,4_}_{ftex_lod,
   ftexpj,ftex_ary}_1` PASS, `.exp` differs single-sample AND 2x vs
-  4x; single-sample refs unchanged.  12 features done: persp,
-  ftexn/l/r/mir/c/s/gath/h/lod/pj/ary.
+  4x; single-sample refs unchanged.  **ilod_v derivative family
+  MSAA DONE (ftexi/ftex_bias/ftexq):** implicit-LOD quad
+  finite-difference branches — `_pos` (the 2x2 lane set feeding
+  ilod_v) is rebuilt over `mcov`-nonzero quads for MSAA so
+  centre-outside covered pixels still get helper-lane derivative
+  coords via `gfx_interp_map` extrapolation; per-pixel frag word
+  resolved per covered sample.  Verified
+  `ue_msaa{,4_}_{ftexi,ftex_bias,ftexq}_1` PASS, `.exp` differs
+  single-sample AND 2x vs 4x.  15 features done: persp,
+  ftexn/l/r/mir/c/s/gath/h/lod/pj/ary/i/bias/q.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
