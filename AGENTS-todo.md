@@ -1,6 +1,7 @@
 # AGENTS workflow todo / pending-log
 
 
+
 - [ ] **Canonical `core/` & `corev_apu/` deferred backport of `hyp` Waves 1–4 IPC/contention upgrades
   (2026-12-17, `hyp/` implemented & verified, canonical backport deferred).** Full module-by-module
   backport map, stage-difference notes, and remaining multi-module canonical redesigns (split Load/Store
@@ -513,6 +514,16 @@
   **Remaining:** diamond-exit per-sample line coverage (spec-accurate
   anti-aliased lines — RTL `4'hF` over-covers, self-consistent but not
   conformant).
+  **MSAA×feature exp_img matrix (OPEN, large):** `is_msaa` sits near the
+  END of the `exp_img` elif chain (~L16132); every feature with its own
+  earlier branch bypasses the MSAA resolve and emits single-sample
+  expected output → `ue_gpos_msaa_{grad,mrt,bfac,bop,persp,deriv,
+  ftex*,pcoord,dne,...}` are invalid vectors (RTL resolves, oracle
+  doesn't — confirmed `msaa_grad` FAIL `got=ad4d3201 exp=5a996402`).
+  Only colour-write-path features reach `is_msaa` (blend/lop/a2c/xclr/
+  i2i + plain primitives — all verified).  Fixing needs a per-feature
+  MSAA-resolve variant of each `exp_img` branch (frag colour is uniform
+  per pixel pre-Stage-E, so it's mechanical but ~30 branches wide).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
