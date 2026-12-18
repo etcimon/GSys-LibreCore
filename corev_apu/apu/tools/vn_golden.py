@@ -14361,6 +14361,14 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # vkCmdSetLineWidth for wline, create-info lineWidth for sline;
         # None keeps the single-pixel path for every non-line session.
         lw_bits = f32b(5.0) if (is_wline or is_sline) else None
+        # MSAA: 'msaa' token selects a multisampled colour attachment.
+        # msaa4 -> 4x (ns=2); plain 'msaa' -> 2x (ns=1).  The resolved
+        # exp_img is the per-pixel box average of the N stored samples
+        # (covered->frag colour, uncovered->clear) via msaa_resolve_px.
+        # Flat-colour sessions only for now — per-sample interpolation
+        # (sampleShading / per-sample varyings) is a later stage.
+        is_msaa  = 'msaa' in gfx
+        msaa_ns  = 2 if 'msaa4' in gfx else 1
         if is_inst:
             # union of the INST_N instance triangles; vs_inst shifts
             # clip-x by 0.4*i-0.6 for gl_InstanceIndex i (firstInstance
@@ -14439,6 +14447,17 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 PERSP_CLIP if is_persp else
                 DERIV_POS if is_deriv or is_deriv2 or is_demdrv else TRI,
                 VP, SC, CW, CH, front_ccw=1, cull=2)
+        # MSAA per-sample coverage: mcov[(px,py)] = bit s covered, built
+        # with the same vertex selection as cov.  cov becomes the
+        # any-sample-covered set so the depth/stencil/kill consumers
+        # below see the MSAA footprint; exp_img resolves per sample.
+        mcov = {}
+        if is_msaa:
+            _mv = (DCLAMP_CLIP if is_dclamplike else
+                   PERSP_CLIP if is_persp else
+                   DERIV_POS if is_deriv or is_deriv2 or is_demdrv else TRI)
+            mcov = gfx_msaa_coverage(_mv, VP, SC, CW, CH, 1, 2, msaa_ns)
+            cov = set(mcov)
         # §multi-draw-indirect Count: an effective draw count of zero
         # (stored count clamped by maxDrawCount) retires the record with
         # no draw work in cmdexec — the coverage oracle must likewise
@@ -16053,6 +16072,21 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             _gp = gfx_pcoord_pixels(PTS, LGP_S, SC, CW, CH)
             exp_img = [_gp.get((w % CW, w // CW), clr_w)
                        for w in range(CW * CH)]
+        elif is_msaa:
+            # MSAA resolved colour: per dst pixel, box-average the N
+            # stored samples — a covered sample holds the flat frag
+            # colour out_w, an uncovered one the clear clr_w (render-
+            # pass loadOp=CLEAR leaves clr_w in every sample).  This is
+            # the resolve-to-1x readback model; per-sample shading /
+            # interpolation is a later stage (Stage E).
+            _ns = 1 << msaa_ns
+            exp_img = []
+            for w in range(CW * CH):
+                _px, _py = w % CW, w // CW
+                _mk = mcov.get((_px, _py), 0)
+                _sw = [out_w if (_mk >> _s) & 1 else clr_w
+                       for _s in range(_ns)]
+                exp_img.append(msaa_resolve_px(_sw, msaa_ns))
         else:
             # is_stdf/is_stf: a depth-NEVER or stencil-compare fail sets
             # help_q -> the fragment is discarded before the colour write
@@ -16308,7 +16342,8 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         else (44 if is_bgra else 37))),
                     extent=st('VkExtent3D', width=CW, height=CH,
                               depth=1),
-                    mipLevels=1, arrayLayers=1, samples=1, tiling=0,
+                    mipLevels=1, arrayLayers=1,
+                    samples=(1 << msaa_ns) if is_msaa else 1, tiling=0,
                     usage=0x11, sharingMode=0, queueFamilyIndexCount=0,
                     pQueueFamilyIndices=[], initialLayout=0),
                 pImage=X['img'])),
