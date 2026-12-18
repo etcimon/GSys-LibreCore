@@ -460,11 +460,22 @@
   position `px*256+_msaa_xy(ns,s)` (replicates `f_msaa_x`/`f_msaa_y`,
   8-bit fractions, 128=centre); returns `{(px,py):mask}`.  Verified
   ns=0≡`gfx_tri_coverage` (512px), ns=2 catches 16 edge px centre
-  misses + 32 partial masks.  **Still needed:** `exp_img` per-sample
-  depth/colour + resolve (one word/px today), `img_dev_foot` MSAA,
-  MSAA `vkCmdCopyImageToBuffer` readback model (xfer I2B has no
-  `samples` handling — needed for ANY MSAA output, resolve or raw
-  copy), and MSAA vector scenes.
+  misses + 32 partial masks.  **Resolve model LANDED `9544700fc` +
+  `c1669f74e`:** `msaa_resolve_px` is the per-pixel UNORM8-RGBA
+  box-average (round-half-up/channel); the `exp_img` `is_msaa` branch
+  builds per-sample colour (covered→frag, uncovered→clear) then resolves
+  to the 1× expectation.  **Session plumbing LANDED `71d739997`:**
+  `is_msaa` (`'msaa'`/`'msaa4'` token ⇒ ns=1/2 ⇒ samples 2×/4×) creates
+  the MSAA attachment (`samples=1<<msaa_ns`), a 1× resolve-target `rimg`,
+  emits `vkCmdResolveImage(img→rimg)` after `EndRenderPass`, and the
+  readback barrier+copy sources `rbimg`(=rimg).  `ue_gpos_msaa_1`/
+  `ue_gpos_msaa4_1` generate complete resolve vectors (scratch-verified:
+  2× vs 4× and vs single-sample differ only at partial-coverage edges);
+  6 non-MSAA sessions regenerate byte-identical.  **Still needed:**
+  MSAA `exp_depth`/`exp_ds` per-sample resolve, `img_dev_foot` MSAA,
+  per-sample *varying* interpolation (Stage E — currently flat-colour
+  only), committing the msaa vectors to `vn_vectors` (held until RTL
+  resolve lands — they'd be a red test today).
   **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
   +sample-planar layout+create sizing, samples=1 identical); **B RTL
   landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated
