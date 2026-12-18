@@ -167,9 +167,18 @@
   `tb_g6lc_apu_vgtop` PASS `cases=26 checks=17016 pixwr=205` — RTL
   rasterizer wrote exactly the oracle's 205-px band, pixel-exact; all
   line/point/tri vectors re-PASS with identical counts (no regression);
-  graphics suite 291+64 green. **Residual:** static create-info
-  `lineWidth>1` is unimplemented in RTL too (hardwired 1.0) — only the
-  dynamic path is live, matching hardware.
+  graphics suite 291+64 green. **Static create-info `lineWidth>1`
+  LANDED 2026-12-17** (`68e36337c`) — the residual below is closed:
+  `lineWidth` is the last `VkPipelineRasterizationStateCreateInfo`
+  member, KEEP-marked in the profile → regen decoder → vnfront
+  `gp_lw_q`@phase `7'd97` → ObjPay `w70` (block 70→71 words) → cmdexec
+  last READN burst `{64..70}` + `7'd70` case seeds `rd_q.line_width`
+  (dynamic `dynmask[2]` overlay still wins). Model `_gpipe_build` +
+  `GP_PAY_WORDS=71` + `is_sline` flag emits `lineWidth=5.0` on the
+  create-info (no `VK_DYNAMIC_STATE_LINE_WIDTH`). Vector
+  `ue_gpos_sline_1` registered in all three suites; PASS
+  `cases=26 checks=17016` with `ue_gpos_wline_1`/`ue_gpos_line_1` +
+  20-vector graphics sweep all PASS.
 
 - [ ] Advertised-but-unimplemented raster features — RTL evidence
   (2026-12-17 audit). Part of the documented aspirational
