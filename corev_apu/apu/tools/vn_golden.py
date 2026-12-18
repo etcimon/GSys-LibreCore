@@ -8186,6 +8186,34 @@ def gfx_msaa_coverage(verts, vp, sc, cw, ch, front_ccw, cull, ns):
     return cov
 
 
+def msaa_resolve_px(sw, ns):
+    """Box-average resolve of ONE dst pixel's stored MSAA samples -> the
+    packed resolved texel.  sw = [w_s0..w_s{N-1}] packed u32 words in
+    sample order; ns = log2(sampleCount) so N = 1<<ns.
+
+    UNORM8 RGBA model (byte c = channel c, the common resolve target):
+    each channel averages its N stored bytes round-half-up —
+    (sum + N/2) >> log2(N).  This is the contract the RTL resolve must
+    match; covered samples carry the fragment colour, uncovered carry
+    the clear/prior sample value, so the caller supplies the actual
+    per-sample stored words (not a coverage-weighted shortcut).
+
+    -> packed u32 resolved word.  N==1 returns sw[0] unchanged."""
+    n = 1 << ns
+    if n <= 1 or not sw:
+        return sw[0] if sw else 0
+    out = 0
+    for c in range(4):
+        s = 0
+        for w in sw:
+            s += (w >> (8 * c)) & 0xFF
+        v = (s + (n >> 1)) >> ns
+        if v > 0xFF:
+            v = 0xFF
+        out |= v << (8 * c)
+    return out
+
+
 def gfx_strip_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
     """TRIANGLE_STRIP coverage: decompose the sliding vertex window into
     per-primitive triangles and union gfx_tri_coverage.  Even primitives
