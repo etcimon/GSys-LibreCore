@@ -360,7 +360,22 @@ module g6lc_apu_rast
       S_PC_Y0,       // capture num_x_f; issue I2F(num_y); ret S_PC_S0
       S_PC_S0,       // capture num_y_f; issue FMADD(num_x_f*K+0.5); ret S_PC_T0
       S_PC_T0,       // capture s; issue FMADD(num_y_f*K+0.5); ret S_PC_T1
-      S_PC_T1        // capture t -> t_wq FSIN@168 {t,s} -> S_F_LSET
+      S_PC_T1,       // capture t -> t_wq FSIN@168 {t,s} -> S_F_LSET
+      // MSAA Stage C: per-sample early-Z depth+stencil.  Appended so all
+      // earlier state numbers hold.  Entered from S_F_PY2 (and the
+      // depth-bias return db_ret_q) only when dr_q.msaa_samples!=1; the
+      // single-sample S_DZ_* path is untouched.  The fragment's centre
+      // depth zc_w is shared by every sample (sampleShading off); each
+      // covered sample gets its own plane-offset read/decode/compare/
+      // stencil/write on the serial mp port, accumulating ms_dpass_q.
+      S_MSD0,        // latch coverage, clear pass mask, find first sample
+      S_MSD_RD,      // issue mp read at ms_daddr_w -> S_MPW
+      S_MSD_DI,      // decode depth texel (+stencil byte) like S_DZ_DI
+      S_MSD_DM,      // fp normalize like S_DZ_DM -> S_MSD_C
+      S_MSD_C,       // stencil test + depth compare -> pass bit, ->WR/NX
+      S_MSD_WR,      // t_wq depth(+stencil) for this sample -> S_MSD_NX
+      S_MSD_NX,      // advance sample cursor -> S_MSD_RD or S_MSD_DONE
+      S_MSD_DONE     // all samples done -> help_q if none passed -> S_F_W0
     } st_e;
     st_e st_q;
 
@@ -964,6 +979,12 @@ module g6lc_apu_rast
     logic [3:0]   prim_vp_q;                // active primitive ViewportIndex (0..15)
     logic [3:0]   msaa_cov_q;               // per-sample MSAA coverage mask [3:0]
     logic [1:0]   msaa_s_q;                 // active MSAA sample index (0..3)
+    // MSAA Stage C: per-sample early-Z depth+stencil result.  ms_dpass_q
+    // bit s = covered sample s passed depth+stencil (colour-eligible);
+    // ms_dran_q marks that the S_MSD_* sequence ran for the fragment
+    // currently in flight so S_F_LSET can fold it into fs_msaa_q.
+    logic [3:0]   ms_dpass_q;
+    logic         ms_dran_q;
     logic [1:0]   i_q;                      // window word cursor
     logic [1:0]   t_q;                      // triangle vertex cursor
     logic signed [31:0] ib_i;               // current vertex index
@@ -1628,13 +1649,16 @@ module g6lc_apu_rast
     // giving  E_s[k] = ec[k] + edx[k]*ddy - edy[k]*ddx.  The same
     // interior-positive + top-left rule as in_tri applies; conserv_bias
     // is intentionally NOT folded (MSAA coverage is exact, not
-    // conservative).  For ns=1, s=0 this reduces to f_le(k,lane_q).
-    function automatic logic f_mscov(input logic [1:0] s);
+    // conservative).  For ns=1, s=0 this reduces to f_le(k,l).
+    // l is the 2x2 lane (pixel) and s the sample index — both explicit
+    // so the same helper serves the per-fragment mask (l=lane_q) and
+    // the whole-block any-sample hit test (blk_hit_msaa below).
+    function automatic logic f_mscov(input logic [1:0] l, input logic [1:0] s);
       logic signed [31:0] ddx, ddy;
       logic signed [63:0] e0, e1, e2;
-      ddx = (lane_q[0] ? 32'sd256 : 32'sd0) +
+      ddx = (l[0] ? 32'sd256 : 32'sd0) +
             ($signed({23'h0, f_msaa_x(dr_q.msaa_samples, s)}) - 32'sd128);
-      ddy = (lane_q[1] ? 32'sd256 : 32'sd0) +
+      ddy = (l[1] ? 32'sd256 : 32'sd0) +
             ($signed({23'h0, f_msaa_y(dr_q.msaa_samples, s)}) - 32'sd128);
       e0 = ec[0] + (edx_q[0] * ddy) - (edy_q[0] * ddx);
       e1 = ec[1] + (edx_q[1] * ddy) - (edy_q[1] * ddx);
@@ -1643,12 +1667,45 @@ module g6lc_apu_rast
                ((e1 > 64'sd0) || (e1 == 64'sd0 && tl_q[1])) &&
                ((e2 > 64'sd0) || (e2 == 64'sd0 && tl_q[2]));
     endfunction
-    // bit s = sample s covered AND s < msaa_samples (count {1,2,4}).
+    // bit s = sample s covered AND s < msaa_samples (count {1,2,4}) for
+    // the lane under construction (lane_q).
     wire [3:0] msaa_cov_w =
-        { (f_mscov(2'd3) & (3'd3 < dr_q.msaa_samples)),
-          (f_mscov(2'd2) & (3'd2 < dr_q.msaa_samples)),
-          (f_mscov(2'd1) & (3'd1 < dr_q.msaa_samples)),
-          (f_mscov(2'd0) & (3'd0 < dr_q.msaa_samples)) };
+        { (f_mscov(lane_q, 2'd3) & (3'd3 < dr_q.msaa_samples)),
+          (f_mscov(lane_q, 2'd2) & (3'd2 < dr_q.msaa_samples)),
+          (f_mscov(lane_q, 2'd1) & (3'd1 < dr_q.msaa_samples)),
+          (f_mscov(lane_q, 2'd0) & (3'd0 < dr_q.msaa_samples)) };
+    // f_mlany(l): lane l has >=1 covered sample — the MSAA analogue of
+    // f_lcov(l).  Same per-pixel bbox reject as f_lcov (all samples of
+    // a pixel share its integer coords); conserv_bias is NOT applied
+    // (MSAA coverage is exact).  Used only when dr_q.msaa_samples!=1.
+    function automatic logic f_mlany(input logic [1:0] l);
+      logic [15:0] lx, ly;
+      lx = sx_q + {15'h0, l[0]};
+      ly = sy_q + {15'h0, l[1]};
+      f_mlany = lx >= bx0_q && lx <= bx1_q &&
+                ly >= by0_q && ly <= by1_q &&
+                ( (f_mscov(l, 2'd0) && (3'd0 < dr_q.msaa_samples)) ||
+                  (f_mscov(l, 2'd1) && (3'd1 < dr_q.msaa_samples)) ||
+                  (f_mscov(l, 2'd2) && (3'd2 < dr_q.msaa_samples)) ||
+                  (f_mscov(l, 2'd3) && (3'd3 < dr_q.msaa_samples)) );
+    endfunction
+    // MSAA block hit: any lane of the 2x2 block has any covered sample.
+    // Centre-only blk_hit would miss pixels whose sole coverage is at an
+    // off-centre sample, so the scan must test sample resolution.
+    wire blk_hit_msaa = f_mlany(2'd0) || f_mlany(2'd1) ||
+                        f_mlany(2'd2) || f_mlany(2'd3);
+    wire blk_hit_eff = (dr_q.msaa_samples != 3'd1) ? blk_hit_msaa : blk_hit;
+    // f_mscov_nx(cov, from): lowest set-bit index >= `from`, or 4 when
+    // none — the S_MSD_* sample cursor advance.  cov already has the
+    // s < msaa_samples mask applied, so uncovered/extra samples read 0.
+    function automatic logic [2:0] f_mscov_nx(input logic [3:0] cov,
+                                            input logic [2:0] from);
+      logic [2:0] r;
+      r = 3'd4;
+      for (int i = 0; i < 4; i++)
+        if (3'(i) >= from && cov[i] && (r == 3'd4)) r = 3'(i);
+      return r;
+    endfunction
     // signed area of the current vertex set (standard shoelace in
     // framebuffer coordinates)
     wire signed [63:0] area_w =
@@ -1725,6 +1782,31 @@ module g6lc_apu_rast
                                   ((dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ? {15'h0, fr_px, 1'b0} : {14'h0, fr_px, 2'b0}) & ~32'd7)};
     wire [63:0] rop_ca_addr_w  = {32'h0, dr_q.ca[at_q].base + ca_layer_off_w + f_mul13_sa(fr_py[12:0], cpitch_w) +
                                   (f_x_bpp(fr_px, f_cbpp(dr_q.ca[at_q].fmt)) & ~32'd7)};
+    // ---- MSAA Stage C: per-sample depth addressing --------------------
+    // Sample-planar layout (Stage A): within an array layer the samples
+    // are contiguous planes, plane_bytes = layer_bytes >> samples
+    // (layer_bytes already = count*plane_bytes).  Sample s of the pixel
+    // under test sits plane_bytes*s past the single-sample address.
+    wire [31:0] ms_plane_w  = dr_q.da.layer_bytes >> dr_q.da.samples;
+    wire [63:0] ms_daddr_w  = dz_da_addr_w +
+                              64'(ms_plane_w) * {62'h0, msaa_s_q};
+    // depth value used by the per-sample compare: D16/D24 normalize
+    // through fp_res_q, D32_SFLOAT is the raw f32 texel in dz_q.
+    wire [31:0] ms_dval_w   = (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ||
+                               dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
+                              ? fp_res_q : dz_q;
+    // first / next covered sample for the S_MSD_* cursor.  msaa_cov_q is
+    // the coverage latched at S_MSD0; ms_nx_w searches strictly past the
+    // in-flight msaa_s_q, ms_first_w from index 0.
+    wire [2:0]  ms_first_w  = f_mscov_nx(msaa_cov_w, 3'd0);
+    wire [2:0]  ms_nx_w     = f_mscov_nx(msaa_cov_q, {1'b0, msaa_s_q} + 3'd1);
+    // MSAA early-Z depth is taken when the draw is multisampled, has a
+    // depth attachment, is not a helper/fs_late fragment, and does any
+    // depth work (test or write).  stencil-only (no depth test/write)
+    // keeps the single-sample S_F_W0 skip, matching S_DZ_* gating.
+    wire        msaa_dpath  = (dr_q.msaa_samples != 3'd1) && dr_q.da_valid &&
+                              !help_q && !dr_q.fs_late &&
+                              (dr_q.depth_test || dr_q.depth_write);
     // scissor ∩ attachment clamp
     wire signed [31:0] slo_x = 32'({16'h0, act_sc_x});
     wire signed [31:0] slo_y = 32'({16'h0, act_sc_y});
@@ -1907,6 +1989,16 @@ module g6lc_apu_rast
     endfunction
     wire [31:0] zc_w = f_zcl(fz_q);
     wire [31:0] lzc_w = f_zcl(lz_q);
+    // per-sample compare helpers (meaningful only inside S_MSD_C, where
+    // stn_q/std_q/dz_q/fp_res_q hold the in-flight sample's values):
+    //   ms_st_act  - stencil ops apply (stencil_en on a D24S8 attachment)
+    //   ms_st_fail - this sample's stencil compare fails
+    //   ms_dcmp    - this sample's depth passes (auto-pass w/o depth_test)
+    wire        ms_st_act   = dr_q.stencil_en &&
+                              (dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT));
+    wire        ms_st_fail  = !f_scmp(st_cmp_w, stn_q, st_ref_w, st_cmask_w);
+    wire        ms_dcmp     = !dr_q.depth_test ||
+                              f_dcmp(dr_q.depth_op, zc_w, ms_dval_w);
     // blend-state field selects for the comp under the blend cursor
     wire [4:0] bsf_w = (c_q[1:0] == 2'd3) ? dr_q.blend[at_q].src_a
                                         : dr_q.blend[at_q].src_c;
@@ -2025,6 +2117,8 @@ module g6lc_apu_rast
                       S_F_V0, S_F_V1, S_F_V2, S_F_VS, S_F_VN,
                       S_F_VW0, S_F_VW1, S_F_LNEXT}) return CL_INTERP;
         if (s inside {S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_WR,
+                      S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C,
+                      S_MSD_WR, S_MSD_NX, S_MSD_DONE,
                       S_DB0, S_DBCR, S_DB1, S_DB2,
                       S_DS0, S_DS1, S_DS2, S_DS3, S_DS4, S_DS5, S_DS6,
                       S_ROP_F8, S_ROP_LRD, S_ROP_LDI, S_ROP_LDM,
@@ -2241,6 +2335,7 @@ module g6lc_apu_rast
         lw_px_q <= 7'd1; lw_off_q <= '0; lw_lo_q <= '0; lw_hi_q <= '0;
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
+        ms_dpass_q <= 4'h0; ms_dran_q <= 1'b0;
         i_q <= '0; t_q <= '0; ib_i <= '0; win_q <= '0; wn_q <= '0;
         caddr_q <= '0; gbase_q <= '0; gsize_q <= '0; csz_q <= '0;
         gret_q <= S_IDLE;
@@ -3994,9 +4089,12 @@ module g6lc_apu_rast
                 st_q <= S_PR_I0;
               end else
                 sy_q <= sy_q + 16'd2;
-            end else if (blk_hit) begin
+            end else if (blk_hit_eff) begin
               lane_q <= 2'd0;
-              help_q <= !f_lcov(2'd0);
+              // MSAA: a lane is a helper only when NONE of its samples
+              // are covered (off-centre coverage still shades).
+              help_q <= (dr_q.msaa_samples != 3'd1) ? !f_mlany(2'd0)
+                                                     : !f_lcov(2'd0);
               px_q   <= sx_q;
               py_q   <= sy_q;
               e_q[0] <= f_le(0, 2'd0);
@@ -4009,7 +4107,8 @@ module g6lc_apu_rast
           // next lane of the block: reload its edge functions and
           // helper flag, then rerun the interpolation sequence
           S_F_LNEXT: begin
-            help_q <= !f_lcov(lane_q);
+            help_q <= (dr_q.msaa_samples != 3'd1) ? !f_mlany(lane_q)
+                                                  : !f_lcov(lane_q);
             px_q   <= sx_q + {15'h0, lane_q[0]};
             py_q   <= sy_q + {15'h0, lane_q[1]};
             e_q[0] <= f_le(0, lane_q);
@@ -4139,6 +4238,7 @@ module g6lc_apu_rast
             st_q <= (!dr_q.da_valid || help_q || dr_q.fs_late) ? S_F_W0
                     : (dr_q.depth_bias_en &&
                        (dr_q.depth_test || dr_q.depth_write)) ? S_DB0
+                    : msaa_dpath ? S_MSD0
                     : dr_q.depth_test ? S_DZ_RD
                     : dr_q.depth_write ? S_DZ_WR
                     : S_F_W0;
@@ -4146,7 +4246,8 @@ module g6lc_apu_rast
                 !dr_q.fs_late &&
                 (dr_q.depth_test || dr_q.depth_write)) begin
               db_late_q <= 1'b0;
-              db_ret_q  <= dr_q.depth_test ? S_DZ_RD : S_DZ_WR;
+              db_ret_q  <= msaa_dpath ? S_MSD0
+                            : dr_q.depth_test ? S_DZ_RD : S_DZ_WR;
             end
             end
           end
@@ -4240,6 +4341,126 @@ module g6lc_apu_rast
               st_q <= S_F_W0;
             end
           end
+          // ---- MSAA Stage C: per-sample early-Z depth+stencil ---------
+          // zc_w (the centre depth) is shared by every sample; only the
+          // attachment address (+msaa_s_q*plane), the texel, and the
+          // stencil byte differ per sample.  A failed sample clears only
+          // its own ms_dpass_q bit — the fragment survives while any
+          // covered sample still passes, and S_F_LSET folds the mask
+          // into fs_msaa_q for the Stage D colour write.
+          S_MSD0: begin
+            // latch this fragment's coverage (lane_q/edge coeffs hold
+            // for the whole loop) and arm the ran flag + clear mask.
+            msaa_cov_q <= msaa_cov_w;
+            ms_dpass_q <= 4'h0;
+            ms_dran_q  <= 1'b1;
+            if (ms_first_w == 3'd4) begin
+              help_q <= 1'b1;                 // no covered sample (guard)
+              st_q   <= S_F_W0;
+            end else begin
+              msaa_s_q <= ms_first_w[1:0];
+              st_q    <= S_MSD_RD;
+            end
+          end
+          S_MSD_RD: begin
+            mp_we_q    <= 1'b0;
+            mp_addr_q  <= ms_daddr_w;
+            mp_data_q  <= '0; mp_strb_q <= '0;
+            mp_ret_q   <= S_MSD_DI;
+            mp_acked_q <= 1'b0;
+            st_q       <= S_MPW;
+          end
+          S_MSD_DI: begin
+            // decode this sample's texel exactly like S_DZ_DI — the
+            // byte lanes are per-pixel (px_q) so they are sample-invariant.
+            if (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)) begin
+              fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+              fp_a_q <= {16'h0, mp_res_q[16*px_q[1:0] +: 16]};
+              fp_ret_q <= S_MSD_DM;
+              t_fpgo();
+            end else if (dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT)) begin
+              stn_q <= mp_res_q[32*px_q[0] + 24 +: 8];
+              std_q <= mp_res_q[32*px_q[0] +: 24];
+              fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+              fp_a_q <= {8'h0, mp_res_q[32*px_q[0] +: 24]};
+              fp_ret_q <= S_MSD_DM;
+              t_fpgo();
+            end else begin
+              dz_q <= mp_res_q[32*px_q[0] +: 32];
+              st_q <= S_MSD_C;
+            end
+          end
+          S_MSD_DM: begin
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+            fp_a_q <= fp_res_q;
+            fp_b_q <= (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM))
+                    ? 32'h37800080 : 32'h33800001;
+            fp_ret_q <= S_MSD_C;
+            t_fpgo();
+          end
+          S_MSD_C: begin
+            // stencil compare fail: sfail op, depth held, sample fails —
+            // but the stencil byte still writes (D24S8+stencil_en).
+            if (ms_st_act && ms_st_fail) begin
+              stn_q               <= f_sop(st_fail_w, stn_q, st_ref_w, st_wmask_w);
+              st_hold_q           <= 1'b1;
+              ms_dpass_q[msaa_s_q] <= 1'b0;
+              st_q <= S_MSD_WR;
+            // stencil pass but depth fail: dfail op, depth held.
+            end else if (ms_st_act && !ms_dcmp) begin
+              stn_q               <= f_sop(st_dfail_w, stn_q, st_ref_w, st_wmask_w);
+              st_hold_q           <= 1'b1;
+              ms_dpass_q[msaa_s_q] <= 1'b0;
+              st_q <= S_MSD_WR;
+            end else begin
+              st_hold_q <= 1'b0;
+              if (ms_st_act)
+                stn_q <= f_sop(st_pass_w, stn_q, st_ref_w, st_wmask_w);
+              if (!ms_dcmp) begin
+                // depth fail with nothing to update -> sample fails,
+                // no write (stencil already handled above when active).
+                ms_dpass_q[msaa_s_q] <= 1'b0;
+                st_q <= S_MSD_NX;
+              end else begin
+                ms_dpass_q[msaa_s_q] <= 1'b1;
+                // write this sample's depth(+stencil): always for
+                // D24S8+stencil_en (stencil updates on every outcome),
+                // else only a passing depth_write.
+                st_q <= (dr_q.depth_write || ms_st_act) ? S_MSD_WR
+                                                       : S_MSD_NX;
+              end
+            end
+          end
+          S_MSD_WR: begin
+            if (wq_ok) begin
+              t_wq(ms_daddr_w,
+                   dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
+                   ? {4{f_f32_u16(zc_w)}}
+                   : dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT)
+                   ? {2{stn_q, st_hold_q ? std_q : f_f32_u24(zc_w)}}
+                   : {2{zc_w}},
+                   dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
+                   ? 8'h03 << {px_q[1:0], 1'b0}
+                   : 8'h0F << {px_q[0], 2'b00});
+              st_q <= S_MSD_NX;
+            end
+          end
+          S_MSD_NX: begin
+            if (ms_nx_w == 3'd4)
+              st_q <= S_MSD_DONE;
+            else begin
+              msaa_s_q <= ms_nx_w[1:0];
+              st_q    <= S_MSD_RD;
+            end
+          end
+          S_MSD_DONE: begin
+            // no covered sample passed depth+stencil -> the whole
+            // fragment is a helper; per-sample depth/stencil writes
+            // already landed.  Any pass leaves help_q clear so Stage D
+            // can colour the surviving samples.
+            if (ms_dpass_q == 4'h0) help_q <= 1'b1;
+            st_q <= S_F_W0;
+          end
           // write fs_in slot0 {px+.5, py+.5, z, inverse clip W}
           S_F_W0: begin
             if (wq_ok) begin
@@ -4330,11 +4551,18 @@ module g6lc_apu_rast
               fsxy_q[wr_bank_q][f_q]   <= {py_q, px_q};
               fs_help_q[wr_bank_q][f_q] <= help_q;
               fsz_q[wr_bank_q][f_q]    <= fz_q;
-              // MSAA Stage B: per-sample coverage.  Triangles carry the
-              // real geometric mask (edge coeffs live for !ln_q); line/
-              // point fragments take a full-coverage placeholder pending
-              // the Stage C/D per-sample line/point path.
-              fs_msaa_q[wr_bank_q][f_q] <= ln_q ? 4'hF : msaa_cov_w;
+              // MSAA Stage B/C: per-sample coverage, folded with the
+              // Stage C early-Z depth+stencil result when that sequence
+              // ran (ms_dran_q) — bit s then means "sample s is covered
+              // AND passed depth/stencil", i.e. colour-eligible for the
+              // Stage D write.  Without early-Z depth the mask stays the
+              // pure geometric coverage.  Triangles carry the real mask
+              // (edge coeffs live for !ln_q); line/point fragments take
+              // a full-coverage placeholder pending the per-sample
+              // line/point path.
+              fs_msaa_q[wr_bank_q][f_q] <= ln_q ? 4'hF :
+                  (ms_dran_q ? ms_dpass_q : msaa_cov_w);
+              ms_dran_q <= 1'b0;
               // A1.3: the first fragment of a fresh batch adopts the
               // accepting primitive's facing — a mid-draw flush
               // (facing change) keeps emitting the OLD batch's bit
@@ -5582,13 +5810,13 @@ module g6lc_apu_rast
     logic wq_push;
     assign wq_push = wq_ok && (st_q inside {
         S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
-        S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
+        S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
         S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1});
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         wq_push |-> wq_ok);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q inside {S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
-                      S_DZ_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
+                      S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
                       S_ROP_WR, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1} && !wq_ok)
         |=> (st_q == $past(st_q)));
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the

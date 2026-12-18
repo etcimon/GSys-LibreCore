@@ -315,20 +315,27 @@
   pre-existing cap class as single-sample; a create-time size guard is
   a possible hardening follow-up.  Format-vs-samples compatibility
   (Vulkan restricts ms to certain formats) is not yet validated.
-  (2) **Coverage** — **Stage B RTL landed (this session, pending commit).**
-  `f_lcov(l)`/`in_tri`/`cin_q` evaluate edge functions at the pixel centre
+  (2) **Coverage** — **Stage B RTL landed `db01eb2c9` + off-centre
+  coverage fix landed (this commit).**  `f_lcov(l)`/`in_tri`/`cin_q`
+  evaluate edge functions at the pixel centre
   (`cpx/cpy`=sx*256+128, `ec[k]` L1571-1613) and 2x2 helper quadrants.
   MSAA needs the same edge eval at each `f_msaa_x/y` sample offset.
-  Implemented: `f_mscov(s)` reuses `ec[]` via the edge-function linearity
-  delta `E_s[k]=ec[k]+edx[k]*ddy_s-edy[k]*ddx_s` where
-  `ddx=lane_q[0]*256+f_msaa_x(ns,s)-128`, `ddy=lane_q[1]*256+f_msaa_y(ns,s)-128`
-  (edge fns linear in eval point; reduces exactly to `f_le(k,lane_q)` for
+  Implemented: `f_mscov(l,s)` (lane- AND sample-parameterised) reuses
+  `ec[]` via the edge-function linearity delta
+  `E_s[k]=ec[k]+edx[k]*ddy_s-edy[k]*ddx_s` where
+  `ddx=l[0]*256+f_msaa_x(ns,s)-128`, `ddy=l[1]*256+f_msaa_y(ns,s)-128`
+  (edge fns linear in eval point; reduces exactly to `f_le(k,l)` for
   ns=1,s=0).  Same interior-positive+top-left rule; conserv_bias NOT folded
-  (MSAA coverage is exact).  `msaa_cov_w[3:0]`=bit s covered ∧ s<ns; stored
-  per-fragment into new `fs_msaa_q[2][FSB]` at S_F_LSET alongside
-  fsxy_q/fsz_q (triangles = real mask; `ln_q` line/point = `4'hF` placeholder
-  pending Stage C/D).  **Unused downstream** — mask correctness awaits the
-  Stage F oracle; samples=1 regression must stay bit-identical.
+  (MSAA coverage is exact).  `msaa_cov_w[3:0]`=bit s covered ∧ s<ns;
+  `f_mmany(l)`=lane has ≥1 covered sample; `blk_hit_eff` selects
+  `blk_hit_msaa`(any lane any sample) when ns!=1 — **the fix:** the
+  original `blk_hit`/`f_lcov` tested pixel-CENTRE only, so pixels covered
+  solely at off-centre samples were skipped/mislabelled helpers.
+  `help_q` now uses `f_mmany`/`f_mscov` for ns!=1 (S_SCAN + S_F_LNEXT).
+  Stored per-fragment into `fs_msaa_q[2][FSB]` at S_F_LSET alongside
+  fsxy_q/fsz_q (triangles = real mask; `ln_q` line/point = `4'hF`
+  placeholder pending Stage C/D).  `fs_msaa_q` only consumed by MSAA
+  paths → ns=1 value irrelevant.  38 gpos vectors PASS bit-exact.
   (3) **Depth** — early-Z `S_DZ_RD/DI/DM/C2/WR` reads ONE `dz_q`
   texel/px (L4154-4242); late-Z defers to `S_ROP_LRD/LDI/LDM/LC/LW`
   (L5005+).  **Stage C design (recon complete, semantics confirmed vs
@@ -347,14 +354,37 @@
   same per-sample D24S8 texel ({S8,D24} per sample).  **Constraint:**
   `mp_*` port = one 8B access/cycle ⇒ ns reads + ≤ns writes per fragment,
   serialized; D32/D24S8=4B/px (2px/word), D16=2B/px (4px/word), same
-  byte-lane decode per sample at a different plane base.  **Approach:**
-  add `ms_s_q` sample cursor + `ms_dpass_q[3:0]` per-sample pass
-  accumulator; when `msaa_samples>1 && !fs_late` loop samples through the
-  existing RD→DI→DM→C2 decode/compare (reused per sample), accumulate
-  pass bits, then coverage-after-depth = `fs_msaa_q & ms_dpass_q` gates
-  colour (Stage D).  Mirror the same loop in the `S_ROP_L*` late-Z path
-  for `fs_late`.  samples=1 must stay bit-identical (cursor stays 0).
-  MSAA correctness unverifiable until Stage F oracle — groundwork only.
+  byte-lane decode per sample at a different plane base.
+  **Stage C early-Z IMPLEMENTED (this commit):** new states
+  `S_MSD0/RD/DI/DM/C/WR/NX/DONE` appended after `S_PC_T1`; entered from
+  `S_F_PY2` (and `db_ret_q` bias return) only when `msaa_dpath` =
+  `msaa_samples!=1 && da_valid && !help_q && !fs_late &&
+  (depth_test||depth_write)`.  `S_MSD0` latches `msaa_cov_q<=msaa_cov_w`,
+  clears `ms_dpass_q`, arms `ms_dran_q`, finds first covered sample via
+  `f_mscov_nx`; each covered sample runs the SAME RD→DI→DM decode/compare
+  as `S_DZ_*` at `ms_daddr_w = dz_da_addr_w + s*(da.layer_bytes>>da.samples)`
+  (plane_bytes is 64-aligned ⇒ byte-lane `px_q[0]/[1:0]` decode preserved).
+  `S_MSD_C` mirrors `S_DZ_C2`'s 3-case stencil/depth via `ms_st_act`/
+  `ms_st_fail`/`ms_dcmp`/`ms_dval_w` (D16/D24 normalise through fp_res_q,
+  D32 raw `dz_q`; `ms_dcmp` auto-passes when `!depth_test` for write-only
+  draws).  Per-sample `ms_dpass_q[s]` = covered∩passed; `S_F_LSET` folds
+  `ms_dran_q ? ms_dpass_q : msaa_cov_w` into `fs_msaa_q` (depth-fail clears
+  the sample's colour-eligibility).  Writes via `t_wq` (same as `S_DZ_WR`);
+  `wq_push`/`f_cls`/`ms_dpass_q`/`ms_dran_q` registered.  samples=1 ⇒
+  `msaa_dpath`=0 ⇒ `S_DZ_*` untouched ⇒ bit-identical (38 gpos PASS).
+  **Still OPEN for Stage C:** (a) **late-Z** `S_ROP_LRD/LDI/LDM/LC/LWR`
+  (~L5233) — `fs_late` draws (FragDepth write / discard-kill) bypass
+  `msaa_dpath` and still do single-sample depth on the plane-0 address
+  `rop_da_addr_w` via direct `mp` write (`S_ROP_LWR`, `mp_we_q=1`→`S_MPW`);
+  needs the same per-sample loop over `fs_msaa_q` coverage updating the
+  stored mask, depth `lz_q`/`lzc_w` (fs_fdepth or fsz_q), and it has NO
+  stencil path (pre-existing D24S8 limitation).  (b) **depth/stencil
+  CLEAR** `vkCmdClearDepthStencilImage` (`S_CLR_*`) — check per-sample.
+  (c) line/point (`ln_q`) fragments bypass `S_F_PY2` entirely
+  (`S_LN_PIX`→`S_F_LSET`) so `S_MSD_*` only ever sees filled triangles —
+  but ln_q fragments also skip depth; MSAA line/point depth+colour is a
+  separate gap.  MSAA correctness unverifiable until Stage F oracle —
+  groundwork only.
   (4) **Stencil** — per-sample (currently D24S8 high-byte front-only).
   (5) **Color** — ROP writes one texel/px/attachment (`at_q` cursor,
   `rop_ca_addr_w`); MSAA writes the shaded colour to each
