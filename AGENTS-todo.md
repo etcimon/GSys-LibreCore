@@ -437,7 +437,18 @@
   ms→1x but need real ms sources (stage 1).
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
-  resolve, else vectors can't be generated.
+  resolve, else vectors can't be generated.  **Image-object metadata
+  LANDED:** `vkCreateImage` now accepts `samples∈{1,2,4}` (mirrors
+  `img_smp_ok_w`/`img_smp_dimok_w`: MSAA⇒mipLevels==1 ∧ non-3D), packs
+  `state[25:24]=log2(samples)`, scales `e['size']`/`IMGREQ`/`IMGSUB`
+  (arrayPitch·size·offset) by the sample count, and `_img_bound`/`img_layb`
+  carry `smp` for the per-layer stride `lay<<smp`.  Verified: 6 diverse
+  graphics sessions regen **byte-identical** (samples=1 ⇒ `smp=0`,
+  `<<0`/`×1` everywhere).  **Still single-sample (pixel-data phase):**
+  `img_clear_words`/`img_dclear_words`/`img_i2i_words`/`img_dev_foot`
+  address `l*layb+mip_off+y*pt+x*bpp` (one plane); the raster `exp_img`
+  model is one colour word/px; per-sample coverage/depth/colour/resolve
+  + MSAA vector scenes are the remaining oracle work.
   **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
   +sample-planar layout+create sizing, samples=1 identical); **B RTL
   landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated

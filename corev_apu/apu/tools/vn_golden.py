@@ -3042,7 +3042,11 @@ class FrontModel(ObjectTable, PayloadMemory):
                 'layers': (((ie['state'] >> 21) & 7) << 9) |
                           ((ie['aux'] >> 45) & 0x1FF),
                 'itype': (ie['state'] >> 19) & 3,
-                'layb': (ie['state'] & 0x7FFFF) << 6}
+                'layb': (ie['state'] & 0x7FFFF) << 6,
+                # MSAA: state[25:24] = log2(samples); the per-array-layer
+                # stride is layb<<smp (vnfront imw_lstride_w).  Pixel-data
+                # paths still model one sample — see AGENTS-todo MSAA.
+                'smp': (ie['state'] >> 24) & 3}
 
     def _buf_bound_size(self, be):
         """vkCreateBufferView extent: min(buf.size, mem.size - bind_off)
@@ -4177,11 +4181,15 @@ class FrontModel(ObjectTable, PayloadMemory):
                 ew[2], ew[3], ew[4] = 256, 0, 3
             elif ek == 'IMGREQ':
                 # §12.3 C/5b: size = layers * layer_bytes (aux[53:45]
-                # x state[18:0]<<6), alignment 64, both heaps
+                # x state[18:0]<<6), alignment 64, both heaps.  MSAA:
+                # state[25:24]=log2(samples) scales layer_bytes to the
+                # per-array-layer stride samples*plane (mirrors vnfront
+                # imw_lstride_w = imw_lay_q << imw_smp_q).
                 e = ent_of(lu[1] if len(lu) > 1 else lu[0])
                 sz = ((((e['state'] >> 21) & 7) << 9) |
                       ((e['aux'] >> 45) & 0x1FF)) * \
-                    ((e['state'] & 0x7FFFF) << 6)
+                    (((e['state'] & 0x7FFFF) << 6) <<
+                     ((e['state'] >> 24) & 3))
                 ew[0], ew[1] = sz & 0xFFFFFFFF, (sz >> 32) & 0xFFFFFFFF
                 ew[2], ew[3], ew[4] = 64, 0, 3
             elif ek == 'IMGSUB':
@@ -4195,6 +4203,14 @@ class FrontModel(ObjectTable, PayloadMemory):
                 lays = (((e['state'] >> 21) & 7) << 9) | \
                     ((e['aux'] >> 45) & 0x1FF)
                 lay = (e['state'] & 0x7FFFF) << 6
+                # MSAA: state[25:24]=log2(samples).  Mirror vnfront
+                # StImgSubRep: size = this-mip bytes across all samples
+                # (plane<<smp), arrayPitch = per-layer stride
+                # (lay<<smp = imw_lstride_w), offset strides by the same.
+                # rowPitch and non-3D depthPitch stay per-sample; MSAA is
+                # never 3D (img_smp_dimok_w), so the 3D branch is inert.
+                smp_ = (e['state'] >> 24) & 3
+                lst = lay << smp_
                 asp, mip, arr = (rec['imm'][0] & 0xFFFFFFFF,
                                  rec['imm'][1] & 0xFFFFFFFF,
                                  rec['imm'][2] & 0xFFFFFFFF)
@@ -4207,9 +4223,9 @@ class FrontModel(ObjectTable, PayloadMemory):
                             off, pit = acc, pt
                             w1, h1 = img_mdim(w, mm), img_mdim(hh, mm)
                         acc += pt * img_mdim(hh, mm)
-                    depth_pitch = lay if ((e['state'] >> 19) & 3) == 2 \
+                    depth_pitch = lst if ((e['state'] >> 19) & 3) == 2 \
                         else pit * h1
-                    vals = [arr * lay + off, pit * h1, pit, lay,
+                    vals = [arr * lst + off, (pit * h1) << smp_, pit, lst,
                             depth_pitch]
                     for i, v in enumerate(vals):
                         ew[2 * i] = v & 0xFFFFFFFF
@@ -4670,10 +4686,20 @@ class FrontModel(ObjectTable, PayloadMemory):
                     nlay = depth if ity == 2 else lays
                     usage = rec['imm'][10]
                     ilay = rec['imm'][13]
+                    # MSAA: imm[8] is raw VkSampleCountFlagBits {1,2,4};
+                    # smp = log2(count) is what vnfront packs into
+                    # state[25:24].  img_smp_ok_w accepts only {1,2,4};
+                    # img_smp_dimok_w additionally requires samples>1 =>
+                    # mipLevels==1 and non-3D.  lay stays the per-sample
+                    # plane (state[18:0]); the per-layer stride is
+                    # lay<<smp and MemReq size is layers*lay<<smp.
+                    smp = {1: 0, 2: 1, 4: 2}.get(rec['imm'][8], 3)
                     if did == 0xFF:
                         out['result'] = VK_ERR_FMTNS
                     elif (not dim_ok or
-                          rec['imm'][8] != 1 or
+                          smp == 3 or
+                          (smp != 0 and
+                           (rec['imm'][6] != 1 or ity == 2)) or
                           rec['imm'][9] > 1 or
                           not 1 <= mips <= img_mipcap(extmax) or
                           usage == 0 or
@@ -4698,7 +4724,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                             out['result'] = self._err(st)
                         else:
                             e = self.ent[slot]
-                            e['size'] = (nlay & 0xFFF) * lay
+                            e['size'] = (nlay & 0xFFF) * (lay << smp)
                             self.setaux(h, 0xFFFFFFFF,
                                         (hh << 16) | w)
                             # aux[53:45]=layers[8:0]; state[23:21]=layers[11:9]
@@ -4707,7 +4733,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                                           ((usage & 0x3FF) << 22)
                                           | ((nlay & 0x1FF) << 13)
                                           | (mips << 8) | did)
-                            self.setstate(h, 0xFFFFFF,
+                            self.setstate(h, 0x3FFFFFF,
+                                          (smp << 24) |
                                           ((ity & 3) << 19) |
                                           ((lay >> 6) & 0x7FFFF) |
                                           (((nlay >> 9) & 0x7) << 21))
@@ -9407,8 +9434,15 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                             if 'img' in b), -1)
 
         def img_layb(im):
+            # MSAA: im['smp']=log2(samples) (absent => single-sample).
+            # The per-array-layer stride is samples*plane = plane<<smp,
+            # matching vnfront imw_lstride_w = imw_lay_q<<imw_smp_q.
+            # Per-sample row addressing inside a layer is the MSAA
+            # pixel-data phase (AGENTS-todo); footprint/layer offsets
+            # are correct here.
             return img_layer_bytes(model, im['w'], im['h'],
-                                   im['fmt'], im['mips'])
+                                   im['fmt'], im['mips']) << \
+                im.get('smp', 0)
 
         def img_foot(b):
             return img_layb(b['img']) * b['img']['layers']
