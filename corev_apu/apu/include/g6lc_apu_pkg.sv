@@ -108,13 +108,14 @@ package g6lc_apu_pkg;
   // by the rasteriser (window address generation) and apmem (isvtx_w
   // window sizing + tc_sram bank count).  One entry packs on an 8-byte
   // beat boundary as APU_VTX_ENTRY_WORDS 64-bit words: word0 = the
-  // {valid, tag} bookkeeping word, words 1..18 = the 144 B
-  // post-transform record (9 x 16 B slots).  The window holds
+  // {valid, tag} bookkeeping word, words 1..20 = the 160 B
+  // post-transform record (10 x 16 B slots — the largePoints PointSize
+  // slot 9 rides along).  The window holds
   // VtxCacheEntries entries => VtxCacheEntries*APU_VTX_ENTRY_BYTES bytes.
   // apmem's vertex store is two 4096x64b banks = 8192 words, capping
-  // VtxCacheEntries at 8192/APU_VTX_ENTRY_WORDS = 431.
-  localparam int unsigned      APU_VTX_ENTRY_WORDS = 19;      // 1 tag + 18 rec
-  localparam logic [63:0]      APU_VTX_ENTRY_BYTES  = 64'(APU_VTX_ENTRY_WORDS) * 64'd8; // 152 B
+  // VtxCacheEntries at 8192/APU_VTX_ENTRY_WORDS = 390.
+  localparam int unsigned      APU_VTX_ENTRY_WORDS = 21;      // 1 tag + 20 rec
+  localparam logic [63:0]      APU_VTX_ENTRY_BYTES  = 64'(APU_VTX_ENTRY_WORDS) * 64'd8; // 168 B
   localparam logic [31:0] APU_BLOB_MEM_HOST3D     = 32'h0000_0002;
   localparam logic [31:0] APU_BLOB_FLAG_MAPPABLE  = 32'h0000_0001;
   localparam logic [31:0] APU_VGPU_CAPSET_VENUS   = 32'd4;

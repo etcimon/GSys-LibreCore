@@ -216,9 +216,10 @@ module g6lc_apu_rast
     localparam int unsigned VSB  = APU_RAST_VS_BATCH;   // 63
     localparam int unsigned FSB  = APU_RAST_FS_BATCH;   // 64
     localparam int unsigned ASTR = APU_SH_ATTR_STRIDE;  // 144
-    localparam int unsigned VSTR = APU_SH_VARY_STRIDE;  // 144
+    localparam int unsigned VSTR = APU_SH_VARY_STRIDE;  // 160 (largePoints slot 9)
     // FS-in records are 168 B (144 B FragCoord+varyings + 24 B
-    // barycentric payload); every other record type keeps 144 B.
+    // barycentric payload); VS-out/clip/vertex-cache records are 160 B
+    // (the VSTR largePoints slot); VS-in/FS-out attribute records stay 144 B.
     localparam int unsigned FSISTR = APU_SH_FSIN_STRIDE;  // 168
     // scratch carve order (pkg): vs_in, vs_out, fs_in, fs_out,
     // clip_out, clip_tmp — each base 64 B aligned.  The two 9-record
@@ -226,32 +227,32 @@ module g6lc_apu_rast
     // holds the final polygon (the fan-triangulated records the
     // setup path then reads through the selectable record base).
     localparam int unsigned OFF_VSI = 0;
-    localparam int unsigned OFF_VSO = VSB * ASTR;                          // 8064
-    localparam int unsigned OFF_FSI = (OFF_VSO + VSB * VSTR + 63) & ~63;   // 17152
-    localparam int unsigned OFF_FSO = OFF_FSI + FSB * FSISTR;              // 27904
+    localparam int unsigned OFF_VSO = VSB * ASTR;                          // 9072
+    localparam int unsigned OFF_FSI = (OFF_VSO + VSB * VSTR + 63) & ~63;   // 19200
+    localparam int unsigned OFF_FSO = OFF_FSI + FSB * FSISTR;              // 29952
     localparam int unsigned OFF_CLP = (OFF_FSO + FSB * ASTR + 63) & ~63;
     localparam int unsigned OFF_CTP = OFF_CLP + ((9 * VSTR + 63) & ~63);
     // TP5 vertex reuse (scatter-v1).  The six rings above end at
-    // CTP_END = 39840, leaving ~25 KiB of carve slack to 64 KiB —
+    // CTP_END = 42112, leaving ~23 KiB of carve slack to 64 KiB —
     // OFF_VTXC parks the compacted VS-output ring (vso_c, VSB*VSTR)
     // there so it is served by the existing isrec_w window.  The
     // post-transform cache entries do NOT fit the carve; they live in
     // apmem's parallel isvtx_w window appended at scratch_base+128 KiB
     // (VTX_WIN_B bytes), which is why the ALLOC_PRIV request below grows
     // by exactly that amount.  Cache entry stride = one tag word (8 B)
-    // + the VSTR post-transform record = VSTR+8 = 152 B, mirroring
+    // + the VSTR post-transform record = VSTR+8 = 168 B, mirroring
     // g6lc_apu_pkg::APU_VTX_ENTRY_WORDS/BYTES on the apmem side.
     localparam int unsigned CTP_END  = OFF_CTP + ((9 * VSTR + 63) & ~63);
-    localparam int unsigned OFF_VTXC = CTP_END;                    // 39296
-    localparam int unsigned VTXC_STR = VSTR + 8;                  // 152 B/entry
+    localparam int unsigned OFF_VTXC = CTP_END;                    // 42112
+    localparam int unsigned VTXC_STR = VSTR + 8;                  // 168 B/entry
     localparam int unsigned VTX_WIN_B = VtxCacheEntries * VTXC_STR;
     // FP6 frag-pipeline overlap: bank-1 frag-in (FSI) records park in the
     // carve slack right after the vso_c ring (OFF_VTXC + VSB*VSTR ends at
-    // 48912).  FSI bank-1 = FSB*FSISTR = 10752 B -> OFF_FSI1+10752 = 59712,
+    // 52224).  FSI bank-1 = FSB*FSISTR = 10752 B -> OFF_FSI1+10752 = 62976,
     // still < 64 KiB, so NO record-SRAM growth is needed (unlike a full
     // FSI+FSO pair).  FSO stays single: its writer (shader) and reader
     // (ROP) are ordered by the deferred drain before each wave launch.
-    localparam int unsigned OFF_FSI1 = (OFF_VTXC + VSB * VSTR + 63) & ~63; // 48960
+    localparam int unsigned OFF_FSI1 = (OFF_VTXC + VSB * VSTR + 63) & ~63; // 52224
 
     typedef enum logic [7:0] {
       S_IDLE,
@@ -327,7 +328,7 @@ module g6lc_apu_rast
       // TP5 vertex-cache reuse (VtxCacheEntries>0, indexed, instance==1,
       // !xfb, !vs_sidefx).  Appended so all earlier state numbers hold.
       S_VT_TAG,      // classify the probed cache tag (hit vs miss)
-      S_VT_HIT,      // hit: arm the 18-word cache->vso[j_q] copy burst
+      S_VT_HIT,      // hit: arm the 20-word cache->vso[j_q] copy burst
       S_VT_CP,       // copy burst: read cache word -> queue vso write
       S_VT_MISS,     // miss: record out_slot, enter packed-miss gather
       S_VT_SC,       // post-VS scatter: vso_c[m] -> vso[out_slot[m]]
@@ -1028,7 +1029,7 @@ module g6lc_apu_rast
     // latches the resolved index for the post-VS cache tag/fill so the
     // fill loop needs no second index-buffer read.
     logic [5:0]   mi_q;                     // packed miss record index
-    logic [4:0]   vt_w;                     // word cursor 0..18
+    logic [4:0]   vt_w;                     // word cursor 0..19
     logic [5:0]   vt_m;                     // scatter/fill miss cursor
     logic [5:0]   vt_j;                     // hit-copy target assembly pos
     logic [5:0]   vt_os;                    // current miss's out_slot
@@ -1067,25 +1068,22 @@ module g6lc_apu_rast
          : dr_q.ib_type == 2'd1
            ? {16'h0, win_q[8*caddr_q[2:0] +: 16]}
            : win_q[8*caddr_q[2:0] +: 32]);
-    // Cache byte addresses (8 B aligned).  Entry stride VTXC_STR=152 B:
-    // word0 = tag, words1..18 = the VSTR post-transform record.  The
-    // entry*152 product is kept in a 48-bit self-determined width (entry
-    // <=430 -> <=65360) so nothing truncates before the 64-bit add.
-    // Exact shift-add constant-stride helpers: VTXC_STR=152 (128+16+8), VSTR=144 (128+16) -> 0 Mul!
-    function automatic logic [63:0] f_mul152(input logic [15:0] e);
-      return ({41'h0, e, 7'h0} + {44'h0, e, 4'h0}) + {45'h0, e, 3'h0};
-    endfunction
-    function automatic logic [63:0] f_mul144(input logic [15:0] e);
-      return {41'h0, e, 7'h0} + {44'h0, e, 4'h0};
+    // Cache byte addresses (8 B aligned).  Entry stride VTXC_STR=168 B:
+    // word0 = tag, words1..20 = the VSTR post-transform record.  The
+    // entry*168 product is kept in a 48-bit self-determined width (entry
+    // <=390 -> <=65520) so nothing truncates before the 64-bit add.
+    // Exact shift-add constant-stride helpers: VTXC_STR=168 (VSTR 160 + 8 tag), VSTR=160 (128+32), FSIN=168 -> 0 Mul!
+    function automatic logic [63:0] f_mul160(input logic [15:0] e);
+      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0};
     endfunction
     // FS-in stride 168 = 128+32+8 (record 144 B + 24 B barycentric
     // payload at +144): exact shift-add, still 0 Mul!
     function automatic logic [63:0] f_mul168(input logic [15:0] e);
       return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {45'h0, e, 3'h0};
     endfunction
-    wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul152(f_vt_ent(vt_cur_ib));
+    wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul168(f_vt_ent(vt_cur_ib));
     wire [63:0]  vt_rec_addr_w  = vt_tag_addr_w + 64'd8;   // record word0
-    wire [63:0]  vt_e_tag_w     = vtx_base_w + f_mul152(vt_e);
+    wire [63:0]  vt_e_tag_w     = vtx_base_w + f_mul168(vt_e);
     wire [63:0]  vt_e_rec_w     = vt_e_tag_w + 64'd8;
     // Scatter/fill record + word byte addresses (all exact 64-bit).
     //   vt_src_rec = vso_c[vt_m] record base;  vt_woff* = vt_w*8 / +1*8
@@ -1097,7 +1095,7 @@ module g6lc_apu_rast
     wire [63:0]  vt_woff     = {56'h0, vt_w, 3'h0};
     wire [63:0]  vt_woff_n   = {56'h0, vt_w + 5'd1, 3'h0};
     wire [63:0]  vt_cch_w    = vt_e_rec_w + vt_woff;         // cache rec wrd
-    wire [63:0]  vt_fill_tag = vtx_base_w + f_mul152(f_vt_ent(m_idx_q[vt_m]));
+    wire [63:0]  vt_fill_tag = vtx_base_w + f_mul168(f_vt_ent(m_idx_q[vt_m]));
     // Packed miss-record index for the dense vsi ring: when reuse is on,
     // only misses reach S_GA_ATTR..S_GA_S8B and they index vsi by mi_q;
     // when off, every vertex indexes by j_q (bit-identical).
@@ -1410,7 +1408,7 @@ module g6lc_apu_rast
     // plane reads the VS-out ring through the topology map; later
     // planes read the contiguous clip rings
     function automatic logic [63:0] f_crec(input logic [3:0] i);
-      f_crec = {32'h0, cib_q} + f_mul144({12'h0, cmap_q ? f_pi(i[1:0]) : {2'b0, i}});
+      f_crec = {32'h0, cib_q} + f_mul160({12'h0, cmap_q ? f_pi(i[1:0]) : {2'b0, i}});
     endfunction
 
     // next violated plane after cpl_q (7 = none — mask bits above)
@@ -2718,7 +2716,7 @@ module g6lc_apu_rast
             a_q <= '0;
             st_q <= S_GA_ATTR;
           end
-          // S_VT_HIT: arm the 18-word cache->vso[j_q] copy burst.
+          // S_VT_HIT: arm the 20-word cache->vso[j_q] copy burst.
           S_VT_HIT: begin
             vt_w <= 5'd0;
             vt_j <= j_q;
@@ -2737,7 +2735,7 @@ module g6lc_apu_rast
           S_VT_CP: begin
             if (wq_ok) begin
               t_wq(vt_vso_j + vt_woff, mp_res_q, 8'hFF);
-              if (vt_w == 5'd17) begin
+              if (vt_w == 5'd19) begin
                 j_q <= j_q + 6'd1;
                 st_q <= S_GA_ISET;
               end else begin
@@ -2754,11 +2752,11 @@ module g6lc_apu_rast
           end
           // S_VT_SC: post-VS scatter.  mp_res_q = vso_c[vt_m][vt_w]; copy it
           // to the dense vso record at out_sl_q[vt_m] (held in vt_os).
-          // Self-loops over the 18 record words then the mi_q misses.
+          // Self-loops over the 20 record words then the mi_q misses.
           S_VT_SC: begin
             if (wq_ok) begin
               t_wq(vt_vso_os + vt_woff, mp_res_q, 8'hFF);
-              if (vt_w != 5'd17) begin
+              if (vt_w != 5'd19) begin
                 vt_w <= vt_w + 5'd1;
                 mp_addr_q  <= vt_src_rec + vt_woff_n;
                 mp_we_q    <= 1'b0;
@@ -2803,12 +2801,12 @@ module g6lc_apu_rast
           end
           // S_VT_FL: post-VS cache fill.  mp_res_q = vso_c[vt_m][vt_w];
           // write it into cache[vt_e].record[vt_w].  Self-loops over the
-          // 18 record words then the mi_q misses (each miss re-enters
+          // 20 record words then the mi_q misses (each miss re-enters
           // S_VT_F0 for its tag + entry).
           S_VT_FL: begin
             if (wq_ok) begin
               t_wq(vt_cch_w, mp_res_q, 8'hFF);
-              if (vt_w != 5'd17) begin
+              if (vt_w != 5'd19) begin
                 vt_w <= vt_w + 5'd1;
                 mp_addr_q  <= vt_src_rec + vt_woff_n;
                 mp_we_q    <= 1'b0;
@@ -2949,7 +2947,7 @@ module g6lc_apu_rast
             mp_we_q <= 1'b0;
             // clip fan tris read the clip_out ring, plain prims vso_q
             mp_addr_q <= {32'h0, clip_q ? clp_q : vso_q} +
-                         f_mul144({12'h0, f_pi(t_q)});
+                         f_mul160({12'h0, f_pi(t_q)});
             mp_data_q <= '0; mp_strb_q <= '0;
             mp_ret_q <= S_PR_I1;
             mp_acked_q <= 1'b0;
@@ -3291,7 +3289,7 @@ module g6lc_apu_rast
             conv_q[c_q[1:0]] <= fp_res_q;
             if (c_q[1:0] == 2'd3) begin
               mp_we_q <= 1'b1;
-              mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
+              mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
                            (cslot_q ? 64'd0
                                     : 64'd16 + {28'h0, lc_q[2:0], 4'h0});
               mp_data_q <= {conv_q[1], conv_q[0]};
@@ -3325,7 +3323,7 @@ module g6lc_apu_rast
           // ---- emit an unmodified inside vertex b --------------------
           S_CP_CB0: begin
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q});
+            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q});
             mp_data_q <= {cpos_q[ceb_q][1], cpos_q[ceb_q][0]};
             mp_strb_q <= 8'hFF;
             mp_ret_q <= S_CP_CB1;
@@ -3360,7 +3358,7 @@ module g6lc_apu_rast
           end
           S_CP_CBR: begin                 // write loc lo, then read hi
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
+            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
                          64'd16 + {28'h0, lc_q[2:0], 4'h0};
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
@@ -3379,7 +3377,7 @@ module g6lc_apu_rast
           end
           S_CP_CBW: begin                 // write loc hi
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul144({10'h0, co_q}) +
+            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
                          64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8;
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
@@ -3535,7 +3533,7 @@ module g6lc_apu_rast
               end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
+                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3606,7 +3604,7 @@ module g6lc_apu_rast
               end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
+                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3683,7 +3681,7 @@ module g6lc_apu_rast
               if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             f_mul144({12'h0, f_pi(2'd0)}) + 64'd16;
+                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -3841,7 +3839,7 @@ module g6lc_apu_rast
               // vsw_q: slots 1/2 swapped at S_PR_AREA, so the record for
               // post-swap vertex t lives at f_pi of the mirrored index
               mp_addr_q <= {32'h0, clip_q ? clp_q : vso_q} +
-                           f_mul144({10'h0, f_pi(vsw_q && t_q != 2'd0 ? 2'd3 - t_q : t_q)}) +
+                           f_mul160({10'h0, f_pi(vsw_q && t_q != 2'd0 ? 2'd3 - t_q : t_q)}) +
                            64'd16 + {28'h0, lc_q[2:0], 4'h0};
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_PR_VF;
@@ -4420,7 +4418,7 @@ module g6lc_apu_rast
                 if (poly_pt_q && dr_q.fs_in_mask[0]) begin
                   mp_we_q <= 1'b0;
                   mp_addr_q <= {32'h0, vso_q} +
-                               f_mul144({10'h0, f_pi(le_q + 2'd1)}) + 64'd16;
+                               f_mul160({10'h0, f_pi(le_q + 2'd1)}) + 64'd16;
                   mp_data_q <= '0; mp_strb_q <= '0;
                   mp_ret_q <= S_LN_VF2;
                   mp_acked_q <= 1'b0;

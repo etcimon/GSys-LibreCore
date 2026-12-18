@@ -10,6 +10,7 @@ from test_vn_graphics_pshade import fs_program
 from test_vn_graphics_shade import vs_program
 from vn_graphics_drawexec import DrawExec, DrawExecRuntime
 from vn_graphics_fetch import Fetch, FetchVertex
+from vn_graphics_shade import VARY_STRIDE
 from vn_vertex_operands import BufferOperand
 
 
@@ -79,7 +80,7 @@ class DrawExecTests(unittest.TestCase):
         stats = job.drawexec_stats[0]
         self.assertGreater(stats['records'], 0)
         self.assertEqual(stats['triangles'], 1)
-        self.assertEqual(stats['vary'], 3 * 144)
+        self.assertEqual(stats['vary'], 3 * VARY_STRIDE)
         self.assertEqual(stats['color'], stats['records'] * 144)
         # pixel (0,0): lam=(0.875,0.0625,0.0625); col.rgb constant,
         # vcol.a = interpolated VertexIndex = 0.875*0+0.0625*1+0.0625*2

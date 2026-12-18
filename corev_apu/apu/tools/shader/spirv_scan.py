@@ -117,14 +117,15 @@ MBR_BI_OK = {BI_GFX['POSITION'], BI_GFX['POINTSIZE'],
              BI_GFX['LAYER'], BI_GFX['VIEWPORTINDEX']}
 # varying/attribute records, 16 B per location, fixed stride:
 #   VS-in:  Location l at 16*l          stride ATTR (144)
-#   VS-out: Position at 0, loc l 16*(1+l) stride VARY (144)
+#   VS-out: Position at 0, loc l 16*(1+l), PointSize at 144 (slot 9)
+#           stride VARY (160)
 #   FS-in:  FragCoord at 0, loc l 16*(1+l), BaryCoordKHR payload at
 #           +144 (3 f32), BaryCoordNoPerspKHR at +156 (3 f32)
 #           stride FSIN (168)
 #   FS-out: Location l at 16*l          stride ATTR (144)
 VARY_LOCS = 8
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)  # 144 (VS-in slot 8 = VertexIndex/InstanceIndex)
-VARY_STRIDE = 16 * (1 + VARY_LOCS)  # 144
+VARY_STRIDE = 16 * (2 + VARY_LOCS)  # 160 (VS-out PointSize slot 9)
 FSIN_STRIDE = 168                   # 144 + 24 B barycentric payload
 FSIN_BARY_OFF = 144                 # BaryCoordKHR {p0,p1,p2} f32 x3
 FSIN_BARYNP_OFF = 156               # BaryCoordNoPerspKHR {l0,l1,l2} f32 x3

@@ -16,7 +16,7 @@ from vn_compute import ShaderBinding, ShaderRuntime
 from vn_graphics_fetch import ATTR_STRIDE, Fetch, FetchRuntime, MAX_RECORDS
 from vn_image_operands import ImageBinding
 
-VARY_STRIDE = 144           # VS-out records share the 9-slot stride
+VARY_STRIDE = 160           # VS-out records: 10 slots (Position + 8 locs + PointSize)
 BATCH_MAX = 256             # invocations per Model wave batch
 STEP_QUANTUM = 512          # instructions per cooperative advance
 MAX_STEPS = 1 << 20

@@ -74,7 +74,7 @@ module g6lc_apu_apmem
   // TP5 vertex reuse: aperture (dom=1) byte offset of the vertex-cache
   // window + valid strobe, parallel to rec_base_i/rec_en_i.  While
   // vtx_en_i is high, dom=1 requests inside
-  // [vtx_base_i, vtx_base_i + VtxCacheEntries*19*8) are served from the
+  // [vtx_base_i, vtx_base_i + VtxCacheEntries*21*8) are served from the
   // vertex-cache tc_sram banks.  Tied off (vtx_en_i=0) until the
   // rasteriser allocates the region; 0 entries = window never matches.
   input  logic [63:0]             vtx_base_i,
@@ -170,7 +170,7 @@ module g6lc_apu_apmem
     localparam int unsigned VTX_WORDS    = VtxCacheEntries * VTX_ENTRY_W;
     localparam logic [63:0] VTX_BYTES    = g6lc_apu_pkg::APU_VTX_ENTRY_BYTES *
                                            64'(VtxCacheEntries);
-    // two 4096-word banks = 8192 words max -> VtxCacheEntries <= 431
+    // two 4096-word banks = 8192 words max -> VtxCacheEntries <= 390
     localparam int unsigned VTX_BANKS    = (VTX_WORDS + 4095) / 4096;
     logic        isvtx_w;
     logic [12:0] vtx_idx_d;

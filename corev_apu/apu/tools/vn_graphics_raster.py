@@ -6,8 +6,8 @@ import math
 import struct
 from dataclasses import dataclass
 
-from shader.spirv_scan import EM, FSIN_STRIDE, Scanner
-from vn_graphics_fetch import ATTR_STRIDE, MAX_RECORDS
+from shader.spirv_scan import EM, FSIN_STRIDE, Scanner, VARY_STRIDE
+from vn_graphics_fetch import MAX_RECORDS
 from vn_graphics_pshade import BATCH_MAX, FragmentShade, FragmentShadeRuntime
 
 RECORD_STRIDE = FSIN_STRIDE       # FS-in records: 144 B + 24 B bary payload
@@ -50,8 +50,8 @@ def _line_w_px(lw):
 class Raster:
     """One bounded raster stage over VS-out records.
 
-    `vary` is the immutable 144-byte-per-vertex VS-out image (Position at
-    slot 0, varyings at 16*(1+loc)).  `count` is the vertex record count;
+    `vary` is the immutable VARY_STRIDE-byte-per-vertex VS-out image
+    (Position at slot 0, varyings at 16*(1+loc), PointSize at byte 144).  `count` is the vertex record count;
     primitives are consecutive `vpp`-tuples in record order (3 for
     TRIANGLE_LIST, 2 for LINE_LIST; LINE_STRIP chains consecutive pairs
     and POINT_LIST emits per-vertex; indexed draws are already expanded by
@@ -136,10 +136,10 @@ class RasterRuntime:
     def __init__(self, executor, context, operation):
         if (not isinstance(operation, Raster) or
                 type(operation.vary) is not bytes or
-                len(operation.vary) % ATTR_STRIDE or
+                len(operation.vary) % VARY_STRIDE or
                 type(operation.count) is not int or
                 not 1 <= operation.count <= MAX_RECORDS or
-                operation.count * ATTR_STRIDE != len(operation.vary) or
+                operation.count * VARY_STRIDE != len(operation.vary) or
                 type(operation.viewport) is not tuple or
                 len(operation.viewport) != 6 or
                 any(type(v) is not float or not math.isfinite(v)
@@ -311,7 +311,7 @@ class RasterRuntime:
         to hold winding; TRIANGLE_FAN anchors slot 0 at vertex 0 and
         slides the (t+1, t+2) pair — mirroring the g6lc_apu_rast f_pi
         topology map."""
-        rs = ATTR_STRIDE
+        rs = VARY_STRIDE
         if self.prim_records is not None:
             recs = self.prim_records[t]
             idx = list(recs) + [recs[-1]] * (3 - len(recs))
@@ -339,7 +339,7 @@ class RasterRuntime:
         verts, clip = [], []
         vo = self._vert_offsets(t)
         for k in range(3):
-            rec = op.vary[vo[k]:vo[k] + ATTR_STRIDE]
+            rec = op.vary[vo[k]:vo[k] + VARY_STRIDE]
             x, y, z, w = struct.unpack_from('<4f', rec, 0)
             if not (math.isfinite(x) and math.isfinite(y) and
                     math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
@@ -394,7 +394,7 @@ class RasterRuntime:
         verts, clip = [], []
         vo = self._vert_offsets(t)
         for k in range(2):
-            rec = op.vary[vo[k]:vo[k] + ATTR_STRIDE]
+            rec = op.vary[vo[k]:vo[k] + VARY_STRIDE]
             x, y, z, w = struct.unpack_from('<4f', rec, 0)
             if not (math.isfinite(x) and math.isfinite(y) and
                     math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
@@ -429,7 +429,7 @@ class RasterRuntime:
         vphw, vphh = _f32(vp[2] * 0.5), _f32(vp[3] * 0.5)
         fma = getattr(math, 'fma', lambda a, b, c: a * b + c)
         vo = self._vert_offsets(t)
-        rec = op.vary[vo[0]:vo[0] + ATTR_STRIDE]
+        rec = op.vary[vo[0]:vo[0] + VARY_STRIDE]
         x, y, z, w = struct.unpack_from('<4f', rec, 0)
         if not (math.isfinite(x) and math.isfinite(y) and
                 math.isfinite(z) and math.isfinite(w)) or w <= 0.0:

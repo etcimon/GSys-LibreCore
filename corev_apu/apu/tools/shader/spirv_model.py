@@ -110,7 +110,9 @@ VARY_LOCS = 8
 # VS-in records carry a ninth slot (8) = {VertexIndex, InstanceIndex,
 # 0, 0}; FS-out records share the stride
 ATTR_STRIDE = 16 * (1 + VARY_LOCS)
-VARY_STRIDE = 16 * (1 + VARY_LOCS)
+# VS-out records grew a tenth slot (9) = gl_PointSize (largePoints);
+# FS-in keeps its own FSIN_STRIDE and never sees PointSize
+VARY_STRIDE = 16 * (2 + VARY_LOCS)
 # FS-in records carry a 24 B barycentric payload past the 144 B
 # FragCoord+varyings area (BaryCoordKHR @144, BaryCoordNoPerspKHR @156)
 FSIN_STRIDE = 168

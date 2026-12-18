@@ -134,7 +134,9 @@ package g6lc_apu_sh_pkg;
   localparam logic [31:0] APU_SH_FSO_DISCARD   = 32'h0000_0001;
   // varying/attribute records, 16 B per location, fixed stride:
   //   VS-in  record (per vertex):   attribute Location l at 16*l            stride APU_SH_ATTR_STRIDE = 16*APU_SH_VARY_LOCS
-  //   VS-out record (per vertex):   Position at 0, Location l at 16*(1+l)  stride APU_SH_VARY_STRIDE = 16*(1+APU_SH_VARY_LOCS)
+  //   VS-out record (per vertex):   Position at 0, Location l at 16*(1+l),
+  //                                 PointSize f32 at APU_SH_VARY_PTSZ (slot 9)
+  //                                 stride APU_SH_VARY_STRIDE = 16*(2+APU_SH_VARY_LOCS)
   //   FS-in  record (per fragment): FragCoord at 0, Location l at 16*(1+l),
   //                                 BaryCoordKHR payload {p0,p1,p2} at +144,
   //                                 BaryCoordNoPerspKHR {l0,l1,l2} at +156
@@ -145,7 +147,14 @@ package g6lc_apu_sh_pkg;
   // InstanceIndex, 0, 0} — the shader builtins read it; FS-out records
   // share the stride (loc l at 16*l).
   localparam int unsigned APU_SH_ATTR_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
-  localparam int unsigned APU_SH_VARY_STRIDE = 16 * (1 + APU_SH_VARY_LOCS);  // 144
+  // largePoints: the VS-out record grows a tenth slot (9) holding the
+  // gl_PointSize builtin at byte APU_SH_VARY_PTSZ.  The slot is written
+  // only when the VS declares PointSize; it rides the whole-record
+  // scatter/vertex-cache/S-H clipper copies like every other slot, so it
+  // reaches the rasterizer's point emit without a sideband.  FS-in keeps
+  // its own stride (no PointSize reaches fragment input).
+  localparam int unsigned APU_SH_VARY_PTSZ   = 144;  // PointSize slot byte offset
+  localparam int unsigned APU_SH_VARY_STRIDE = 16 * (2 + APU_SH_VARY_LOCS);  // 160
   // fragmentShaderBarycentric: the FS-in record grows a 24 B payload —
   // {BaryCoordKHR.x/y/z, BaryCoordNoPerspKHR.x/y/z} f32 at byte offsets
   // 144..167 (perspective-corrected pv_i*rs first, linear lambda_i

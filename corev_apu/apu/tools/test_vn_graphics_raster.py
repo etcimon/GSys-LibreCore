@@ -8,14 +8,14 @@ import test_vn_transfers as transfer_fixture
 import vn_golden
 from shader.spirv_scan import Scanner
 from test_vn_graphics_pshade import fs_program
-from shader.spirv_scan import FSIN_STRIDE
+from shader.spirv_scan import FSIN_STRIDE, VARY_STRIDE
 from vn_graphics_fetch import ATTR_STRIDE
 from vn_graphics_raster import (MAX_FRAGMENTS, Raster, RasterRuntime,
                                  RasterShade, RasterShadeRuntime)
 
 
 def vary_record(position, vcol=None):
-    rec = bytearray(ATTR_STRIDE)
+    rec = bytearray(VARY_STRIDE)
     struct.pack_into('<4f', rec, 0, *position)
     if vcol is not None:
         struct.pack_into('<4f', rec, 16, *vcol)
@@ -622,7 +622,7 @@ class RasterTests(unittest.TestCase):
         for pos, col in [((-1.0, -1.0, 0.0, 1.0), marker),
                          ((1.0, -1.0, 0.0, 1.0), (1.0, 2.0, 3.0, 4.0)),
                          ((-1.0, 1.0, 0.0, 1.0), (5.0, 6.0, 7.0, 8.0))]:
-            rec = bytearray(ATTR_STRIDE)
+            rec = bytearray(VARY_STRIDE)
             struct.pack_into('<4f', rec, 0, *pos)
             if col is marker:
                 struct.pack_into('<4I', rec, 16, *col)

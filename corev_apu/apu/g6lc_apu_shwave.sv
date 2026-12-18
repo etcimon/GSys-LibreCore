@@ -542,11 +542,16 @@ module g6lc_apu_shwave
     wire ordered_bad = !OrderedQuadsEn || disp_pl_i.imm[31:0] == 0 ||
                        disp_pl_i.imm[31:0] > 64 || |disp_pl_i.imm[1:0] ||
                        // input batch extent: FS-in records are 168 B
-                       // (barycentric payload), VS-in stays 144 B
+                       // (barycentric payload), VS-in stays ATTR 144 B
                        disp_pl_i.imm[63:32] > 32'hffff_ffff -
                          (64*(disp_pl_i.work_id == APU_SH_WORK_FS
-                               ? APU_SH_FSIN_STRIDE : APU_SH_VARY_STRIDE)-1) ||
-                       disp_pl_i.imm[95:64] > 32'hffff_ffff - (64*APU_SH_ATTR_STRIDE-1);
+                               ? APU_SH_FSIN_STRIDE : APU_SH_ATTR_STRIDE)-1) ||
+                       // output batch extent: VS-out records grew to
+                       // VARY_STRIDE 160 B (largePoints slot 9), FS-out
+                       // stays ATTR 144 B
+                       disp_pl_i.imm[95:64] > 32'hffff_ffff -
+                         (64*(disp_pl_i.work_id == APU_SH_WORK_VS
+                               ? APU_SH_VARY_STRIDE : APU_SH_ATTR_STRIDE)-1);
     logic [31:0]  in_base_q;          // imm[1]: input-record base (aperture byte addr)
     logic [31:0]  out_base_q;         // imm[2]: output-record base
     logic [31:0]  vbase_q;            // imm[3]: first vertex index
@@ -570,13 +575,23 @@ module g6lc_apu_shwave
                            ? 32'(APU_SH_FSIN_STRIDE) : 32'(APU_SH_VARY_STRIDE);
     wire  [31:0]  gfx_ostr = (gfx_q == APU_SH_GFX_VS)
                            ? 32'(APU_SH_VARY_STRIDE) : 32'(APU_SH_ATTR_STRIDE);
-    // Low-FO4 exact 144B stride helper (APU_SH_ATTR_STRIDE == APU_SH_VARY_STRIDE == 144 = 128 + 16; 0 Mul!)
+    // Low-FO4 exact 144B stride helper (APU_SH_ATTR_STRIDE = 144 = 128 + 16; 0 Mul!)
+    // Used for the attribute-stride records: VS-in, FS-out, and the VS-in
+    // builtin slot-8 read.  (VS-out grew to VARY_STRIDE=160 — see f_mul_ostr.)
     function automatic logic [31:0] f_mul_gstr(input logic [31:0] x);
       return (x << 7) + (x << 4);
     endfunction
+    // Output-record stride select: VS-out records are VARY_STRIDE = 160 B
+    // (128 + 32, the largePoints PointSize slot 9), every other output is
+    // ATTR_STRIDE = 144 B.  Exact shift-add, 0 Mul!
+    function automatic logic [31:0] f_mul_ostr(input logic [31:0] x);
+      return (gfx_q == APU_SH_GFX_VS) ? ((x << 7) + (x << 5))
+                                      : ((x << 7) + (x << 4));
+    endfunction
     // Record-classify stride select: FS-in records are 168 B
     // (144 B + 24 B barycentric payload, exact shift-add 0 Mul!),
-    // every other record access keeps the 144 B stride.
+    // VS-in stays ATTR 144 B; the non-FS/non-VS VARY branch is dead
+    // (only VS/FS gfx stages exist).
     function automatic logic [31:0] f_mul_rstr(input logic [31:0] x,
                                              input logic is_in,
                                              input logic is_fs);
@@ -7562,14 +7577,15 @@ module g6lc_apu_shwave
               if (ls_tg_w[3:0] == APU_SH_SC_INPUT) begin
                 ls_bind_q <= {32'h0, in_base_q};
                 // FS-in records are 168 B (barycentric payload);
-                // VS-in and both output directions stay 144 B
+                // VS-in stays ATTR 144 B, outputs pick VS=VARY 160 /
+                // FS=ATTR 144 via f_mul_ostr below
                 ls_off_q  <= f_mul_rstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q},
                                         1'b1, gfx_q == APU_SH_GFX_FS) + ls_o32_w;
                 ls_bsz_q  <= f_mul_rstr(gcnt_q, 1'b1, gfx_q == APU_SH_GFX_FS);
               end else begin
                 ls_bind_q <= {32'h0, out_base_q};
-                ls_off_q  <= f_mul_gstr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q}) + ls_o32_w;
-                ls_bsz_q  <= f_mul_gstr(gcnt_q);
+                ls_off_q  <= f_mul_ostr({21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q}) + ls_o32_w;
+                ls_bsz_q  <= f_mul_ostr(gcnt_q);
               end
               st_q <= W_LSC;
             end else if (ls_tg_w[3:0] == APU_SH_SC_INPUT &&

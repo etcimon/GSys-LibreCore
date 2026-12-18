@@ -6,9 +6,9 @@ import unittest
 
 import test_vn_transfers as transfer_fixture
 from vn_compute import ShaderBinding
-from vn_graphics_fetch import ATTR_STRIDE, Fetch
+from vn_graphics_fetch import Fetch
 from vn_image_operands import ImageBinding
-from vn_graphics_shade import Shade
+from vn_graphics_shade import Shade, VARY_STRIDE
 from vn_transfer_executor import Transfer
 from vn_vertex_operands import BufferOperand
 
@@ -348,11 +348,11 @@ class ShadeTests(unittest.TestCase):
         self.drain()
         self.assertEqual(job.state, 'done')
         vary = bytes(runtime.vary)
-        self.assertEqual(len(vary), 3 * ATTR_STRIDE)
+        self.assertEqual(len(vary), 3 * VARY_STRIDE)
         # firstVertex=5 -> fetch rows 5,6,7 -> pos=(105,205),(106,206),(107,207)
         pos = [(105.0, 205.0), (106.0, 206.0), (107.0, 207.0)]
         for i in range(3):
-            words = struct.unpack_from('<36I', vary, i * ATTR_STRIDE)
+            words = struct.unpack_from('<40I', vary, i * VARY_STRIDE)
             flat = set(words)
             self.assertIn(f32bits(pos[i][0]), flat)
             self.assertIn(f32bits(pos[i][1]), flat)
@@ -374,9 +374,9 @@ class ShadeTests(unittest.TestCase):
         self.drain()
         self.assertEqual(job.state, 'done')
         vary = bytes(runtime.vary)
-        self.assertEqual(len(vary), 3 * ATTR_STRIDE)
+        self.assertEqual(len(vary), 3 * VARY_STRIDE)
         for i in range(3):
-            words = struct.unpack_from('<36I', vary, i * ATTR_STRIDE)
+            words = struct.unpack_from('<40I', vary, i * VARY_STRIDE)
             self.assertIn(f32bits(float(ubo)), set(words))
 
     def test_ubo_descriptor_requires_matching_binding(self):
@@ -410,10 +410,10 @@ class ShadeTests(unittest.TestCase):
         self.drain()
         self.assertEqual(job.state, 'done')
         vary = bytes(runtime.vary)
-        self.assertEqual(len(vary), 3 * ATTR_STRIDE)
+        self.assertEqual(len(vary), 3 * VARY_STRIDE)
         want = f32bits(200.0 / 255.0)
         for i in range(3):
-            words = struct.unpack_from('<36I', vary, i * ATTR_STRIDE)
+            words = struct.unpack_from('<40I', vary, i * VARY_STRIDE)
             self.assertIn(want, set(words))
 
     def test_indexed_fetch_feeds_vertex_index_builtin(self):
@@ -425,7 +425,7 @@ class ShadeTests(unittest.TestCase):
         self.assertEqual(job.state, 'done')
         vary = bytes(runtime.vary)
         for i in range(3):
-            words = struct.unpack_from('<36I', vary, i * ATTR_STRIDE)
+            words = struct.unpack_from('<40I', vary, i * VARY_STRIDE)
             self.assertIn(f32bits(float(i)), set(words))
 
     def test_batch_split_preserves_record_order(self):
@@ -438,9 +438,9 @@ class ShadeTests(unittest.TestCase):
         stats = job.shade_stats[0]
         self.assertEqual((stats['records'], stats['batches']), (5, 3))
         vary = bytes(runtime.vary)
-        self.assertEqual(len(vary), 5 * ATTR_STRIDE)
+        self.assertEqual(len(vary), 5 * VARY_STRIDE)
         for i in range(5):
-            words = struct.unpack_from('<36I', vary, i * ATTR_STRIDE)
+            words = struct.unpack_from('<40I', vary, i * VARY_STRIDE)
             self.assertIn(f32bits(5.0 + i), set(words))
 
     def test_wrong_stage_and_descriptor_are_refused(self):
