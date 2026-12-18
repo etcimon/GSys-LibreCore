@@ -1812,15 +1812,21 @@ def img_dev_foot(model, words, im):
 
 def img_clear_words(model, words, im, cw, ranges):
     """apply vkCmdClearColorImage to a device-layout word image.
-    im = {w,h,fmt,mips,layers}; cw = four colour words;
+    im = {w,h,fmt,mips,layers[,smp]}; cw = four colour words;
     ranges = [(aspect, baseMip, levelCount, baseLayer, layerCount)] —
     every (layer, mip) in every aspect==COLOR range gets the packed
-    texel per texel; untouched subresources keep their words."""
+    texel per texel; untouched subresources keep their words.
+    MSAA: im['smp']=log2(samples); the clear writes the SAME texel to
+    every sample plane — sample-planar addressing is
+    layer*(layb<<smp) + sample*layb + mip_off + row*pitch + x*bpp."""
     _v, bpp = img_fmt_tables(model)
     bpp_ = bpp[im['fmt']]
     tb = img_clear_texel(model, im['fmt'], cw)
+    smp = im.get('smp', 0)
+    ns = 1 << smp
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
+    lstride = layb << smp
     ba = bytearray(b''.join(struct.pack('<I', w) for w in words))
     for asp, bm, lc, bl, nl in ranges:
         if asp != 1:
@@ -1829,12 +1835,14 @@ def img_clear_words(model, words, im, cw, ranges):
             for m in range(bm, bm + lc):
                 wm, hm = img_mdim(im['w'], m), img_mdim(im['h'], m)
                 pt = img_mpitch(model, im['w'], im['fmt'], m)
-                off = l * layb + img_mip_off(model, im['w'], im['h'],
-                                             im['fmt'], m)
-                for y in range(hm):
-                    for x in range(wm):
-                        s = off + y * pt + x * bpp_
-                        ba[s:s + bpp_] = tb
+                moff = img_mip_off(model, im['w'], im['h'],
+                                   im['fmt'], m)
+                for sm in range(ns):
+                    off = l * lstride + sm * layb + moff
+                    for y in range(hm):
+                        for x in range(wm):
+                            s = off + y * pt + x * bpp_
+                            ba[s:s + bpp_] = tb
     return [struct.unpack('<I', bytes(ba[4 * i:4 * i + 4]))[0]
             for i in range(len(words))]
 
@@ -1853,12 +1861,17 @@ def img_dclear_words(model, words, im, depth, ranges):
     """apply vkCmdClearDepthStencilImage to a device-layout word
     image — img_clear_words' depth twin: aspect==DEPTH ranges only,
     every (layer, mip) texel of every range gets img_dclear_texel;
-    pitch padding is not written."""
+    pitch padding is not written.  MSAA: im['smp']=log2(samples); the
+    clear writes the SAME depth texel to every sample plane
+    (sample-planar addressing, see img_clear_words)."""
     _v, bpp = img_fmt_tables(model)
     bpp_ = bpp[im['fmt']]
     tb = img_dclear_texel(model, im['fmt'], depth)
+    smp = im.get('smp', 0)
+    ns = 1 << smp
     layb = img_layer_bytes(model, im['w'], im['h'], im['fmt'],
                            im['mips'])
+    lstride = layb << smp
     ba = bytearray(b''.join(struct.pack('<I', w) for w in words))
     for asp, bm, lc, bl, nl in ranges:
         if asp != 2:
@@ -1867,12 +1880,14 @@ def img_dclear_words(model, words, im, depth, ranges):
             for m in range(bm, bm + lc):
                 wm, hm = img_mdim(im['w'], m), img_mdim(im['h'], m)
                 pt = img_mpitch(model, im['w'], im['fmt'], m)
-                off = l * layb + img_mip_off(model, im['w'], im['h'],
-                                             im['fmt'], m)
-                for y in range(hm):
-                    for x in range(wm):
-                        s = off + y * pt + x * bpp_
-                        ba[s:s + bpp_] = tb
+                moff = img_mip_off(model, im['w'], im['h'],
+                                   im['fmt'], m)
+                for sm in range(ns):
+                    off = l * lstride + sm * layb + moff
+                    for y in range(hm):
+                        for x in range(wm):
+                            s = off + y * pt + x * bpp_
+                            ba[s:s + bpp_] = tb
     return [struct.unpack('<I', bytes(ba[4 * i:4 * i + 4]))[0]
             for i in range(len(words))]
 
