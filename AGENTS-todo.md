@@ -315,11 +315,20 @@
   pre-existing cap class as single-sample; a create-time size guard is
   a possible hardening follow-up.  Format-vs-samples compatibility
   (Vulkan restricts ms to certain formats) is not yet validated.
-  (2) **Coverage** — `f_lcov(l)`/`in_tri`/`cin_q` evaluate edge
-  functions at the pixel centre (`cpx/cpy`=sx*256+128, `ec[k]` L1571-
-  1613) and 2x2 helper quadrants.  MSAA needs the same edge eval at
-  each `f_msaa_x/y` sample offset → `msaa_cov_q[3:0]` per-sample
-  inside mask (sampleShading off still shades once/px at centre).
+  (2) **Coverage** — **Stage B RTL landed (this session, pending commit).**
+  `f_lcov(l)`/`in_tri`/`cin_q` evaluate edge functions at the pixel centre
+  (`cpx/cpy`=sx*256+128, `ec[k]` L1571-1613) and 2x2 helper quadrants.
+  MSAA needs the same edge eval at each `f_msaa_x/y` sample offset.
+  Implemented: `f_mscov(s)` reuses `ec[]` via the edge-function linearity
+  delta `E_s[k]=ec[k]+edx[k]*ddy_s-edy[k]*ddx_s` where
+  `ddx=lane_q[0]*256+f_msaa_x(ns,s)-128`, `ddy=lane_q[1]*256+f_msaa_y(ns,s)-128`
+  (edge fns linear in eval point; reduces exactly to `f_le(k,lane_q)` for
+  ns=1,s=0).  Same interior-positive+top-left rule; conserv_bias NOT folded
+  (MSAA coverage is exact).  `msaa_cov_w[3:0]`=bit s covered ∧ s<ns; stored
+  per-fragment into new `fs_msaa_q[2][FSB]` at S_F_LSET alongside
+  fsxy_q/fsz_q (triangles = real mask; `ln_q` line/point = `4'hF` placeholder
+  pending Stage C/D).  **Unused downstream** — mask correctness awaits the
+  Stage F oracle; samples=1 regression must stay bit-identical.
   (3) **Depth** — early-Z `S_DZ_RD/DI/DM/C2/WR` reads ONE `dz_q`
   texel/px (L4115-4190); late-Z defers to `S_ROP_D*`.  MSAA needs
   per-sample depth read/test/write (4× storage + 4× compare; the
@@ -337,11 +346,12 @@
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.
   **Suggested stages:** **A DONE `5d1f801e5`** (image `samples` field
-  +sample-planar layout+create sizing, samples=1 identical); B=per-sample
-  coverage mask (`msaa_cov_q`, gated `msaa_samples>1`, unused downstream);
-  C=per-sample depth+stencil; D=per-sample colour write; E=sampleShading
-  +alphaToCoverage; F=resolve e2e + vectors.  Verify each stage
-  bit-exact vs a lavapipe-msaa oracle before advancing.  **Risk:** the
+  +sample-planar layout+create sizing, samples=1 identical); **B RTL
+  landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated
+  `msaa_samples`, unused downstream); C=per-sample depth+stencil;
+  D=per-sample colour write; E=sampleShading +alphaToCoverage;
+  F=resolve e2e + vectors.  Verify each stage bit-exact vs a
+  lavapipe-msaa oracle before advancing.  **Risk:** the
   image-layout change (stage A) has the widest blast radius (xfer,
   clears, sampling, barriers) — landed alone, regression-swept
   (71 img + 10 gfx vectors PASS).

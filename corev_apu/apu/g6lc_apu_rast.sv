@@ -1172,6 +1172,11 @@ module g6lc_apu_rast
     logic [31:0]  fsxy_q  [2][FSB];         // {py[15:0], px[15:0]}
     logic         fs_help_q [2][FSB];       // G2b helper-lane flags
     logic [31:0]  fsz_q   [2][FSB];         // interpolated z (late-Z source)
+    // MSAA Stage B: per-fragment per-sample coverage mask [3:0] (bit s =
+    // sample s inside).  Written at frag-complete alongside fsxy_q, gated
+    // on dr_q.msaa_samples>1; consumed by the Stage C/D depth+colour
+    // per-sample paths (unused until then).
+    logic [3:0]   fs_msaa_q [2][FSB];
     logic [31:0]  lz_q;                     // late-Z candidate (slot8 word0 or fsz)
     logic         lzdone_q;                 // current fragment's late step ran
     logic [31:0]  var_q [3][8][4];          // [vert][loc][comp] cache
@@ -1611,6 +1616,39 @@ module g6lc_apu_rast
     // uncovered lanes of a hit block emit helper invocations
     wire blk_hit = f_lcov(2'd0) || f_lcov(2'd1) ||
                    f_lcov(2'd2) || f_lcov(2'd3);
+
+    // ---- MSAA Stage B: per-sample coverage mask -----------------------
+    // f_mscov(s) is the inside-test for sample s of the pixel under
+    // construction (px_q,py_q = block base + lane offset).  ec[] is the
+    // edge eval at the BLOCK-BASE centre (sx_q*256+128, sy_q*256+128);
+    // edge functions are linear in the eval point, so evaluating at the
+    // sample position only needs the delta
+    //   ddx = lane_x*256 + f_msaa_x(ns,s) - 128   (x, 1/256 px units)
+    //   ddy = lane_y*256 + f_msaa_y(ns,s) - 128   (y)
+    // giving  E_s[k] = ec[k] + edx[k]*ddy - edy[k]*ddx.  The same
+    // interior-positive + top-left rule as in_tri applies; conserv_bias
+    // is intentionally NOT folded (MSAA coverage is exact, not
+    // conservative).  For ns=1, s=0 this reduces to f_le(k,lane_q).
+    function automatic logic f_mscov(input logic [1:0] s);
+      logic signed [31:0] ddx, ddy;
+      logic signed [63:0] e0, e1, e2;
+      ddx = (lane_q[0] ? 32'sd256 : 32'sd0) +
+            ($signed({23'h0, f_msaa_x(dr_q.msaa_samples, s)}) - 32'sd128);
+      ddy = (lane_q[1] ? 32'sd256 : 32'sd0) +
+            ($signed({23'h0, f_msaa_y(dr_q.msaa_samples, s)}) - 32'sd128);
+      e0 = ec[0] + (edx_q[0] * ddy) - (edy_q[0] * ddx);
+      e1 = ec[1] + (edx_q[1] * ddy) - (edy_q[1] * ddx);
+      e2 = ec[2] + (edx_q[2] * ddy) - (edy_q[2] * ddx);
+      f_mscov = ((e0 > 64'sd0) || (e0 == 64'sd0 && tl_q[0])) &&
+               ((e1 > 64'sd0) || (e1 == 64'sd0 && tl_q[1])) &&
+               ((e2 > 64'sd0) || (e2 == 64'sd0 && tl_q[2]));
+    endfunction
+    // bit s = sample s covered AND s < msaa_samples (count {1,2,4}).
+    wire [3:0] msaa_cov_w =
+        { (f_mscov(2'd3) & (3'd3 < dr_q.msaa_samples)),
+          (f_mscov(2'd2) & (3'd2 < dr_q.msaa_samples)),
+          (f_mscov(2'd1) & (3'd1 < dr_q.msaa_samples)),
+          (f_mscov(2'd0) & (3'd0 < dr_q.msaa_samples)) };
     // signed area of the current vertex set (standard shoelace in
     // framebuffer coordinates)
     wire signed [63:0] area_w =
@@ -2236,6 +2274,7 @@ module g6lc_apu_rast
         for (int i = 0; i < FSB; i++) begin
           for (int b = 0; b < 2; b++) begin
             fsxy_q[b][i] <= '0; fs_help_q[b][i] <= 1'b0; fsz_q[b][i] <= '0;
+            fs_msaa_q[b][i] <= '0;
           end
         end
         for (int v = 0; v < 3; v++)
@@ -4291,6 +4330,11 @@ module g6lc_apu_rast
               fsxy_q[wr_bank_q][f_q]   <= {py_q, px_q};
               fs_help_q[wr_bank_q][f_q] <= help_q;
               fsz_q[wr_bank_q][f_q]    <= fz_q;
+              // MSAA Stage B: per-sample coverage.  Triangles carry the
+              // real geometric mask (edge coeffs live for !ln_q); line/
+              // point fragments take a full-coverage placeholder pending
+              // the Stage C/D per-sample line/point path.
+              fs_msaa_q[wr_bank_q][f_q] <= ln_q ? 4'hF : msaa_cov_w;
               // A1.3: the first fragment of a fresh batch adopts the
               // accepting primitive's facing — a mid-draw flush
               // (facing change) keeps emitting the OLD batch's bit
