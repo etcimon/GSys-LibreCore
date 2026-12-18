@@ -1193,6 +1193,81 @@
   - `hyp8-owrt256-rate` (media model) exited clean `rc=0` at its 80M
     budget inside U-Boot (`domain_finalize`), 0 errors — `incomplete`
     verdict is honest budget-exhaustion, not a bug.
+  - **nobc-boot 2 G-cycle tracedb issue sweep (re-ingested as id 13653;
+    the `--force` rebuild retired 13651 → new rowid, old rows fully
+    deleted, 0 orphans):** complete `event`/`etype`/`event_analysis`/
+    `uart`/`pc_sample`/`census`/`thread`/`kv` census — **every present
+    etype classified, zero primary-candidate events** (85,881
+    context-noise/boot-baseline + 399 progress + 3 verdict + 2
+    unknown[=storamic.preload]). `cores=1,harts=1`, 310.69 M retired,
+    final `ipc=0.155` (cumulative incl. post-SIGSEGV idle tail),
+    `thread.max_gap=3091` → **no hang**.
+    - `ife.priv1.cause12` ×26,969 (all c0h0, 60.2 M→1999.6 M, `pc=None`):
+      S-mode ifetch page faults. fetch_va splits **near-null/wild**
+      (`0x0/0x8/0x10/0x18/0x20/0x28` ≈13.4 k + `0xffffffffffffffXX` ≈2.4 k)
+      + **canonical kernel** (`0xffffffd8…`/`0xffffffc8…` ≈9.6 k) + early
+      phys `0x80201048`. aux `ptw_err=1 ptw_act=1 walk_instr=1` on 25.3 k
+      → real PTW walks hitting null PTE. 100 M-bucket histogram ramps
+      5→~3.0 k peak @1.2–1.5 G then decays — tracks active userspace/trap
+      traffic, not uniform. = **RFIX-131a-04 wrong-path/stale-context
+      ifetch class** (the kernel takes no architectural ifetch page
+      faults); volume scales with retired count + OS trap rate. Not new.
+    - `ptw.fetch.null` ×19,819 + `ptw.data.null` ×19,042: walks hitting
+      null PTE at the SAME near-null VAs (`0x10`/`0x18`/`0x0`/`0x28`) →
+      **RFIX-131a-03/-04 wrong-path walk records** paired w/ the ife set.
+    - `ptw.fetch.kernel` ×9,609 + `ptw.data.kernel` ×381: kernel-canonical
+      VAs + `0xffffffffffffffff`-family garbage → wrong-path kernel
+      accesses (RFIX-131a-03).
+    - `ptw.data.user` ×5,760 + `ptw.fetch.user` ×3,965 ≈9.7 k: genuine
+      user VAs (`0x3fac…`/`0x3f92…` stacks+heap, `0x42460`/`0x200000020`
+      text) → **demand paging = architectural**, expected under Linux.
+    - `ptw.*.phys-alias` ×15: lvl=0 walks reading all-zero PTEs
+      (`v=0 r=0 w=0 x=0…`), satp `0x8170e/f010` → **RFIX-131a-02
+      stale-context**, negligible.
+    - `storamic.preload` @cyc16 (`bytes=0x10000000`) + `storamic.ckpt.
+      state` @2 G: checkpoint boot bookkeeping, benign. `progress.
+      cycprog` ×399 informational. census finals: flush_cyc max=12.5 M,
+      mem_viol max=744 k, ldbuf_full max=1.14 M — cumulative stall sums
+      over a memory/IO-bound boot, no anomaly.
+    - `pc_sample` (399): kernel/priv1 ×379 + firmware/priv3 ×19 +
+      payload-phys/priv3 ×1; **0 U-mode (priv0) samples** — sparse 5 M-
+      cycle sampling caught only S/M fetches; last-third 100 % kernel
+      (netvalidate ran in S-mode). Observation only, not a fault.
+    - UART post-fix: **249 rows** (was degenerate 1) — full timeline
+      OpenSBI→Linux 6.6.93→`Run /init`→`NETVAL_INIT_START` @kt=34.7→
+      SIGSEGV @kt=36.6→register dump→**silence** to 2 G cycles (init[47]
+      died, box idled). `uart.cycle` is NULL for this build: probe-gated
+      models emit only the `uart_bytes=` summary into run-hyp8.log (no
+      per-char `[uart]` records) so uart.txt is the sole source — it
+      carries guest `ktime` but no sim-cycle stamp. Inherent, not a bug.
+  - **UART-degeneracy fix VALIDATED + deployed:** `tracedb/ingest.py`
+    uart fallback now replaces the model-log scan whenever it holds
+    <¼ of uart.txt's lines (was `if not run.uart` — a 1-row degenerate
+    scan suppressed the authoritative capture). Verified live:
+    `hyp8-owrt256-nobc-boot` 1→249 rows, `hyp8-owrt256-rate` 1→20 rows.
+    Only surviving run dirs benefit; deleted-dir runs unrecoverable.
+  - **`mcobun5-wfix13` HUNG — instruction-fetch deadlock (NEW finding,
+    separate from the 2 B ingest):** relaunched gated build (pid
+    2451360, no `*_rvfi.txt` flood, outdir 384 K) wedged in early
+    OpenSBI — `uart.txt` frozen at `QRSABC` (6 chars), core0
+    `retired=1,024,191` flat from ~cyc 1.84 M through ≥46.5 M, **57
+    `[hang]` dumps** since `cyc=1842206`. Only `gen_core[0]` emits
+    `cycprog` (932 lines, no gen_core[1..7]) → effectively single-hart
+    progress reporting. Hang signature: `IQF empty=11111111` (IQ
+    drained), `FE head v=1 pc=0x80009f4e ftq_full=1 iq_rdy=1`,
+    `I$ dreq req=1 ready=0 valid=0` + `areq fetch_req=1 fetch_valid=1`
+    but `mem_req=0` (fetch never reaches memory), `mmu itlb_hit=0
+    ptw_active=0 walking_instr=0` — **ITLB miss with no PTW walk
+    servicing it → fetch starvation deadlock**, consistent with the
+    RFIX-131a-04 killed-fetch/dropped-translation class (or a
+    trap-redirect fetch whose walk was dropped). Not the RC4
+    zicclsm-TID-swallow signature (that was an LSU grant stall). Run
+    will idle-burn ~38 h to the 1.5 G budget unless killed — diagnostics
+    fully captured in `output/run-hyp8.log`; recommend stop + a
+    directed ifetch/PTW repro. `fail(tohost=126)` on the `hyp8-ifp-mc-*`
+    bench family is a separate, likely false-positive hang verdict on
+    the rejected `IFetchPfEn` experiment (`g6lc64_hyp8_mc_config_pkg.sv
+    :359`, OFF in production).
 - [ ] Hyp8 process snapshots: `runs/snapshot-3Bs7MbsX` on ovh_calltorch.
   Check `mc.log` and `compare.log` for the fresh MC build and i64 post-cut
   RVFI test. Then qualify a genuine OpenWrt prompt and two independent

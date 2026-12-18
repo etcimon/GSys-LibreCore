@@ -884,14 +884,21 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                    [(rid, s, k, v) for s, k, v in run.kvs] +
                    [(rid, 'count', k, str(v)) for k, v in run.counts.items()])
     # UART text comes from the model log (cycle-attributed); uart.txt only
-    # decides the boot verdict
+    # decides the boot verdict. uart.txt is the authoritative capture: the
+    # model-log '[uart] <char>' scan is preferred for its cycle attribution,
+    # but a degenerate scan (a stray match in a probe-dominated log, e.g. the
+    # 11 GiB nobc-boot log yielding a single 'u') must not suppress it —
+    # fall back whenever the scan holds under a quarter of uart.txt's lines.
     uart_txt = out_dir / 'uart.txt'
     if uart_txt.is_file() and kind == 'witness':
-        if not run.uart:
-            for t in (l.strip() for l in uart_txt.read_text(errors='replace').splitlines()):
-                if t:
-                    m = RE_KTIME.match(t)
-                    run.uart.append((len(run.uart) + 1, None, float(m.group(1)) if m else None, t))
+        txt_rows = []
+        for t in (l.strip() for l in uart_txt.read_text(errors='replace').splitlines()):
+            if t:
+                m = RE_KTIME.match(t)
+                txt_rows.append((len(txt_rows) + 1, None,
+                                 float(m.group(1)) if m else None, t))
+        if len(run.uart) * 4 < len(txt_rows):
+            run.uart = txt_rows
         storamic_witness = ('storamic' in tag.lower() or
                             any('storamic' in str(a).lower() for a in (meta.get('argv') or [])))
         storamic_error = any(r[5] == 'storamic' and r[6] == 'storamic.ckpt.error'
