@@ -392,7 +392,14 @@
   note it is the render-pass `loadOp=CLEAR` path — `vkCmdClear*Image`
   xfer clears (`APU_XFER_OP_CLEARI` in `g6lc_apu_xfer.sv`) are a SEPARATE
   engine and still single-sample → per-sample xfer clear is an open MSAA
-  gap).  (c) line/point
+  gap.  **xfer CLEARI recon (this session):** `APU_XFER_OP_CLEARI` runs a
+  nested subresource sweep — `XClrPat` packs `clr_pat_q`, `XClrMip` walks
+  mips, `XImgMip`/`XImgNxt` iterate `r_lay_q`/`r_row_q`, `XCalc`/`XReq`/
+  `XRun` stream `f_clr_frag(csent_q)` write fragments; the write base is
+  distributed across `im_off_q`/`dm_off_q`/`so_q`/`do_q`/`csent_q`.  MSAA
+  needs a sample-plane loop dimension (s*plane_bytes) woven through that
+  addressing — dedicated effort, NOT a clean bounded change like the rast
+  `S_CLR_*` sweep.  (c) line/point
   (`ln_q`) fragments bypass `S_F_PY2` entirely
   (`S_LN_PIX`→`S_F_LSET`) so `S_MSD_*` only ever sees filled triangles —
   but ln_q fragments also skip depth; MSAA line/point depth+colour is a
