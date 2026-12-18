@@ -15037,6 +15037,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         exp_img.append(clr_w)
                         continue
                     _v = _gm.get((_px, _py))
+                    if is_a2c and _v is not None:
+                        # alphaToCoverage: frag alpha = interpolated
+                        # vcol.a = _v[3]; effective coverage =
+                        # geometric mcov AND the a2c sample mask — an
+                        # a2c-excluded sample keeps dst=clear, matching
+                        # the S_ROP_WS/S_ROP_BN t_wq gate on ms_a2c_q.
+                        _mk &= _a2c_mask(_v[3], _ns)
                     _fw = _bop_word(_v) if _v is not None else clr_w
                     _sw = [_fw if (_mk >> _s) & 1 else clr_w
                            for _s in range(_ns)]

@@ -491,11 +491,14 @@
   `is_a2c`+`alphaToCoverageEnable`+`_a2c_mask` (bit-exact `f_a2c`
   mirror) ANDed into the is_msaa `exp_img` `_mk`.  Verified
   `ue_gpos_msaa{,4_}{blend,lopxor}_a2c_1` PASS (blend α=0.75→1/2·3/4
-  samples, lop α=0.75) + 41-vector regression clean.  **Latent gap:**
-  `S_ROP_WS` (no-blend) a2c gate is unreachable in the oracle — the only
-  no-blend fractional-alpha path is `is_bloff`, which routes through the
-  single-sample `is_bop` exp branch (no MSAA coverage model), so
-  no-blend+α<1+MSAA+a2c can't be vector-generated yet.
+  samples, lop α=0.75) + 41-vector regression clean.  ~~**Latent gap:**
+  `S_ROP_WS` (no-blend) a2c gate is unreachable in the oracle~~ —
+  **CLOSED this commit:** the is_bop MSAA path (which is_bloff rides)
+  gained the same `_a2c_mask(frag_alpha)` AND into `_mk` the is_persp
+  branch uses; `ue_gpos_msaa{,4_}_bloff_a2c_1` (α=0.625 → ns=2 mask
+  0b01 / ns=4 mask 0b0011) PASS and `.exp` differs from the non-a2c
+  `ue_gpos_msaa{,4_}_bloff_1` ⇒ the S_ROP_WS no-blend a2c gate is now
+  vector-verified.
   **Non-triangle MSAA coverage LANDED (this commit):** the oracle's
   `is_msaa` branch built `mcov` via `gfx_msaa_coverage(TRI)` for EVERY
   primitive — line/point/polygon-mode sessions silently got triangle
