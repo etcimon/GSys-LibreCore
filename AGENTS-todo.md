@@ -596,9 +596,16 @@
   family (divided coord).  Verified `ue_msaa{,4_}_{ftex_dref,
   ftex_dri,ftex_dpi,ftex_dpe,ftex_dg,ftexfetch,ftex_u32,
   ftex_rgba32,ftexpi}_1` all PASS, `.exp` differs single-sample AND
-  2x vs 4x; single-sample refs unchanged.  **24 features done:**
-  persp + the complete ftex* family (n/l/r/mir/c/s/gath/h/lod/i/
-  bias/q/pj/ary/dref/dri/dpi/dpe/dg/fetch/u32/rgba32/pi).
+  2x vs 4x; single-sample refs unchanged.  **deriv family MSAA DONE:**
+  added coverage-free `gfx_{deriv,deriv2,demdrv}_map` helpers —
+  `_deriv_quad_pos` expands each mcov pixel to its 2x2 quad lanes,
+  `gfx_interp_map` extrapolates centre-outside neighbour coords, and
+  the same coarse/fine/fwidth frag formulas produce a sample-invariant
+  per-pixel word resolved over `mcov`.  `ue_msaa{,4_}_gpos_{deriv,
+  deriv2,demdrv}_1` PASS (`cases=27`); single-sample refs unchanged.
+  (deriv `.exp` 2x==4x is expected — fullscreen gradient fully covers
+  every pixel so resolve==frag.)  **27 features done:** persp + full
+  ftex* + deriv/deriv2/demdrv.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on

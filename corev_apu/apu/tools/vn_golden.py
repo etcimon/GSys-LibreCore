@@ -8774,6 +8774,121 @@ def gfx_demdrv_pixels(verts, cols, vp, sc, cw, ch, front_ccw, cull):
     return out
 
 
+def _deriv_quad_pos(positions):
+    """Expand a set of pixel positions to include every 2x2-quad lane —
+    the positions a quad-derivative frag needs as neighbour inputs."""
+    _pos = set()
+    for (px, py) in positions:
+        qx, qy = px & ~1, py & ~1
+        for _k in range(4):
+            _pos.add((qx + (_k & 1), qy + (_k >> 1)))
+    return _pos
+
+
+def gfx_deriv_map(verts, cols, vp, sc, positions):
+    """coverage-free fs_deriv: same quad-lane derivative frag word as
+    gfx_deriv_pixels but evaluated at arbitrary `positions` via
+    gfx_interp_map (extrapolates centre-outside positions, matching the
+    RTL helper-lane varying interp at frag*256+128).  Every requested
+    position's 2x2 quad is added so derivative neighbours resolve.
+    -> {(px,py): packed RGBA8 word} for each requested position."""
+    vc = gfx_interp_map(verts, cols, vp, sc, _deriv_quad_pos(positions))
+    out = {}
+    for (px, py) in positions:
+        qx, qy = px & ~1, py & ~1
+        vTL = vc[(qx, qy)];     vTR = vc[(qx + 1, qy)]
+        vBL = vc[(qx, qy + 1)]; vBR = vc[(qx + 1, qy + 1)]
+
+        def dxC(c):
+            return _f32(vTR[c] - vTL[c])
+
+        def dyC(c):
+            return _f32(vBL[c] - vTL[c])
+
+        def dxF(c):
+            return (_f32(vTR[c] - vTL[c]) if (py & 1) == 0
+                    else _f32(vBR[c] - vBL[c]))
+
+        def dyF(c):
+            return (_f32(vBL[c] - vTL[c]) if (px & 1) == 0
+                    else _f32(vBR[c] - vTR[c]))
+
+        def fwC(c):
+            return _f32(abs(dxC(c)) + abs(dyC(c)))
+
+        def fwF(c):
+            return _f32(abs(dxF(c)) + abs(dyF(c)))
+
+        o_r = dxC(0)
+        o_g = dyC(1)
+        o_b = fwC(2)
+        _dxf = dxF(3); _dyc = dyC(3)
+        o_a = _f32(_f32(_dxf + _dyc) + fwF(3))
+        out[(px, py)] = _u8pack((o_r, o_g, o_b, o_a))
+    return out
+
+
+def gfx_demdrv_map(verts, cols, vp, sc, positions):
+    """coverage-free fs_demote_deriv: frag word at even-x `positions`
+    via gfx_interp_map.  Odd-x lanes are demoted helpers — they emit
+    nothing but still feed dFdxFine, so each position's x-neighbour
+    (px+1) vcol is interpolated too.  v = fragterm + vcol.b exactly as
+    gfx_demdrv_pixels; only even-x positions appear in the result.
+    -> {(px,py): packed RGBA8 word}."""
+    _need = set()
+    for (px, py) in positions:
+        _need.add((px, py))
+        _need.add((px + 1, py))
+    iv = gfx_interp_map(verts, cols, vp, sc, _need)
+    vmap = {}
+    for (px, py) in _need:
+        fx = _f32(px + 0.5)
+        fy = _f32(py + 0.5)
+        _t = _f32(_f32(fx * 0.5) + _f32(fy * 0.25))
+        vmap[(px, py)] = _f32(_t + iv[(px, py)][2])
+    out = {}
+    for (px, py) in positions:
+        if (px & 1):
+            continue                                # demoted helper
+        _nx = vmap.get((px + 1, py))
+        if _nx is None:
+            continue
+        v = vmap[(px, py)]
+        _dxf = _f32(_nx - v)                        # dFdxFine x-pair
+        _col = iv[(px, py)]
+        out[(px, py)] = _u8pack((_dxf, v, _col[1], 1.0))
+    return out
+
+
+def gfx_deriv2_map(verts, uvs, cols4, vp, sc, positions):
+    """coverage-free fs_deriv2: two-varying coarse-derivative frag word
+    at arbitrary `positions` (uvs->uv4 + cols4 interp maps over the
+    quad-expanded set).  Mirrors gfx_deriv2_pixels formulas."""
+    _pos = _deriv_quad_pos(positions)
+    uv4 = [(u, v, 0.0, 0.0) for (u, v) in uvs]
+    vu = gfx_interp_map(verts, uv4, vp, sc, _pos)
+    vc = gfx_interp_map(verts, cols4, vp, sc, _pos)
+    out = {}
+    for (px, py) in positions:
+        qx, qy = px & ~1, py & ~1
+        uTL = vu[(qx, qy)];     uTR = vu[(qx + 1, qy)]
+        uBL = vu[(qx, qy + 1)]; uBR = vu[(qx + 1, qy + 1)]
+        cTL = vc[(qx, qy)];     cTR = vc[(qx + 1, qy)]
+        cBL = vc[(qx, qy + 1)]; cBR = vc[(qx + 1, qy + 1)]
+
+        def _fw(mapT, mapB, comp):
+            dx = _f32(mapT[1][comp] - mapT[0][comp])
+            dy = _f32(mapB[0][comp] - mapT[0][comp])
+            return _f32(abs(dx) + abs(dy))
+
+        o_r = _f32(_fw((uTL, uTR), (uBL, uBR), 0) * 8.0)
+        o_g = _f32(_fw((uTL, uTR), (uBL, uBR), 1) * 8.0)
+        _dxr = _f32(cTR[0] - cTL[0])
+        o_b = _f32(_f32(_dxr * 4.0) + 0.5)
+        out[(px, py)] = _u8pack((o_r, o_g, o_b, 1.0))
+    return out
+
+
 def gfx_pcoord_pixels(PTS, size, sc, cw, ch):
     """lgpt largePoints PointCoord oracle — per covered fragment pixel the
     FS reads gl_PointCoord {s,t} = 0.5 + (fragCenter - pointCenter)/size
@@ -14739,26 +14854,81 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # quad-lane derivative oracle over the fullscreen gradient:
             # per-pixel bit-exact vcol neighbours -> dFdx/dFdy/fwidth
             # (coarse + fine) -> fs_deriv expression -> packed word.
-            _gp = gfx_deriv_pixels(DERIV_POS, DERIV_COLS, VP, SC, CW, CH,
-                                   1, 2)
-            exp_img = [_gp.get((w % CW, w // CW), clr_w)
-                       for w in range(CW * CH)]
+            if is_msaa:
+                # frag word is sample-invariant per pixel (derivatives
+                # are per-quad); evaluate it at every mcov-covered pixel
+                # via the coverage-free gfx_deriv_map (quad mates added
+                # for neighbour coords), resolve per covered sample.
+                _mc = [p for p, _m in mcov.items() if _m]
+                _gm = gfx_deriv_map(DERIV_POS, DERIV_COLS, VP, SC, _mc)
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _fw = _gm.get((_px, _py), clr_w)
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_deriv_pixels(DERIV_POS, DERIV_COLS, VP, SC,
+                                       CW, CH, 1, 2)
+                exp_img = [_gp.get((w % CW, w // CW), clr_w)
+                           for w in range(CW * CH)]
         elif is_deriv2:
             # two-varying coarse-derivative oracle: vuv (uv attr) and vc
             # (c attr) interpolated over the fullscreen tri, then
             # fwidth(vuv)*8 / dFdx(vc.r)*4+0.5 -> packed word.
-            _gp = gfx_deriv2_pixels(DERIV_POS, DERIV2_UV, DERIV2_C,
-                                     VP, SC, CW, CH, 1, 2)
-            exp_img = [_gp.get((w % CW, w // CW), clr_w)
-                       for w in range(CW * CH)]
+            if is_msaa:
+                _mc = [p for p, _m in mcov.items() if _m]
+                _gm = gfx_deriv2_map(DERIV_POS, DERIV2_UV, DERIV2_C,
+                                     VP, SC, _mc)
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _fw = _gm.get((_px, _py), clr_w)
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_deriv2_pixels(DERIV_POS, DERIV2_UV, DERIV2_C,
+                                        VP, SC, CW, CH, 1, 2)
+                exp_img = [_gp.get((w % CW, w // CW), clr_w)
+                           for w in range(CW * CH)]
         elif is_demdrv:
             # demote-derivative oracle: odd-x lanes are helpers (no
             # write -> clr_w) but feed dFdxFine; even-x lanes emit
             # (dFdxFine(v), v, vcol.g, 1).
-            _gp = gfx_demdrv_pixels(DERIV_POS, DERIV_COLS, VP, SC, CW, CH,
-                                    1, 2)
-            exp_img = [_gp.get((w % CW, w // CW), clr_w)
-                       for w in range(CW * CH)]
+            if is_msaa:
+                # frag word is sample-invariant; even-x mcov pixels emit,
+                # odd-x helpers fall back to clr_w via _gm.get default.
+                _mc = [p for p, _m in mcov.items() if _m]
+                _gm = gfx_demdrv_map(DERIV_POS, DERIV_COLS, VP, SC, _mc)
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _fw = _gm.get((_px, _py), clr_w)
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_demdrv_pixels(DERIV_POS, DERIV_COLS, VP, SC,
+                                        CW, CH, 1, 2)
+                exp_img = [_gp.get((w % CW, w // CW), clr_w)
+                           for w in range(CW * CH)]
         elif is_persp:
             # perspective-correct interpolation: vs_clip gives clip w=-z
             # varying per vertex; gfx_grad_pixels does the full
