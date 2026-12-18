@@ -433,16 +433,44 @@
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
-  (7) **Resolve** — NOT implemented.  `APU_XFER_OP_RESOLVE`
-  (`vkCmdResolveImage{,2}`) is routed through the xfer I2I path
-  (`is_i2i`, `g6lc_apu_xfer.sv` L332/1183-1200) which does a 1:1 texel
-  copy with only a bytes-per-texel equality check — it does NOT average
-  the `samples` planes nor account for the ms→1× footprint change.
-  `g6lc_apu_tile_buf`'s 2×2 box-average resolve port (`res_en_i`/
-  `res_rgba_o`) is **orphaned** — the module is never instantiated, so
-  that path is dead RTL.  Real resolve needs a dedicated xfer mode (or
-  tile_buf integration) that reads `samples` planes per dst pixel,
-  averages (box/RGBA8 at minimum), and writes the 1× image.
+  (7) **Resolve** — ROUTING FIXED `40c9a16f9`; **averaging still open.**
+  `APU_XFER_OP_RESOLVE` (`vkCmdResolveImage{,2}`) was double-broken:
+  (a) **cmdexec operand routing** — `xf_i2i_rec` gated the two-operand
+  image walk / `xf_op_img` / `xf_img_sel` / the `rg_q` region-count mux
+  on COPY_IMAGE+BLIT_IMAGE only, so RESOLVE fell to the single-operand
+  path: dstImage never looked up, region count garbage → rimg stayed 0
+  (ue_gpos_msaa4_1 readback all-zero, 8192 errors).  `VkImageResolve`
+  shares the 17-word `{srcSubresource,srcOffset,dstSubresource,
+  dstOffset,extent}` layout with this `VkImageCopy` and the command arg
+  lists are identical, so adding RESOLVE to `xf_i2i_rec` fixed decode
+  for free (verified: errors 8192→64, i2i_copy/blit/gpos_tri still
+  PASS).  (b) **semantics** — xfer still runs resolve as the `is_i2i`
+  1:1 copy (`g6lc_apu_xfer.sv` L332/1183-1200, `CP_I2I` program): it
+  copies the src's **sample-0 plane** into rimg (src `layer_bytes` is
+  N×plane so `so_q` addressing stays inside plane 0).  Result: every
+  fully-covered pixel resolves correctly; only the 64 partial-coverage
+  edge pixels differ (plane0 vs the true N-sample mean — got
+  `ff996633` vs exp `ff734d26`, one px/row marching the triangle edge).
+  **Remaining = the averaging dataflow** (~300-line new mode in the
+  streaming xfer): for each dst pixel read N samples at
+  `src_base + s*plane_bytes + y*pitch + x*bpp` (`plane_bytes =
+  img0.layer_bytes>>img0.samples`, sample-planar), accumulate per
+  channel, divide by N (UNORM round-half-up; `msaa_resolve_px` is the
+  oracle contract).  Architectural constraints mapped this session:
+  the engine is a 1:1 fragment stream (`rd_data`→`ff_q`→`wr_data`,
+  `so_q`/`do_q` row bases + `s_rstep`/`d_rstep`, `coff_q` byte cursor,
+  `r_sz_q`=w*bpp row bytes, `ChunkMax` chunking) — there is NO
+  accumulate/read-modify-write mode; `FifoDepth`=32 frags (~512B) is
+  too small to buffer a full dst row's N planes (64-wide RGBA8×4 =
+  64 frags); `g6lc_apu_tile_buf`'s 2×2 box-average port (`res_en_i`/
+  `res_rgba_o`) is **orphaned** — module never instantiated, and it
+  serves a tiled architecture our direct-to-apmem raster doesn't use.
+  Candidate shape: a `res_*` sub-FSM gated on `op==RESOLVE &&
+  img0.samples>1` that, per dst row, issues N plane-row reads
+  (`src_row + s*plane_bytes`, each `r_sz_q` contiguous — sample planes
+  ARE contiguous WxH images), accumulates byte-lane sums into a
+  per-row line buffer, then averages+emits dst frags; samples=1
+  resolve must keep the existing 1:1 path bit-identical.
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.  **Image-object metadata
@@ -471,7 +499,12 @@
   readback barrier+copy sources `rbimg`(=rimg).  `ue_gpos_msaa_1`/
   `ue_gpos_msaa4_1` generate complete resolve vectors (scratch-verified:
   2× vs 4× and vs single-sample differ only at partial-coverage edges);
-  6 non-MSAA sessions regenerate byte-identical.  **Still needed:**
+  6 non-MSAA sessions regenerate byte-identical.  **Samples-compat fixes
+  `088deb0ec`:** render-pass primary `VkAttachmentDescription.samples`
+  and pipeline `rasterizationSamples` now match the MSAA attachment
+  (`1<<msaa_ns`) — before this every msaa session failed at
+  `vkCreateRenderPass`/`vkCreateGraphicsPipelines` (FEATURE_NOT_PRESENT
+  cascade).  **Still needed:**
   MSAA `exp_depth`/`exp_ds` per-sample resolve, `img_dev_foot` MSAA,
   per-sample *varying* interpolation (Stage E — currently flat-colour
   only), committing the msaa vectors to `vn_vectors` (held until RTL
