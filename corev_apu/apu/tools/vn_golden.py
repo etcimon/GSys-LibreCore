@@ -13532,6 +13532,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # Bresenham per vertex (l0_w==l1_w) plus the per-vertex FS-input
         # re-fetch; coverage is the 3 vertex pixels
         is_polypnt = 'polypnt' in gfx
+        # lgpnt: POLYGON_MODE_POINT + largePoints — 'polypnt' selects the
+        # triangle topology + polygonMode=POINT and 'lgpt' the PointSize-
+        # writing VS (vs_pos3_lgpt.spv), so each of the 3 vertices
+        # rasterizes as its own s x s square read from record slot 9.
+        is_lgpnt = is_polypnt and is_lgpt
         # wline: VK_DYNAMIC_STATE_LINE_WIDTH — vkCmdSetLineWidth drives a
         # >1px lineWidth (wideLines); the create-info stays at the bounded
         # 1.0 and the raster expands each Bresenham step into a
@@ -13549,6 +13554,7 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # passthru/flat pair forces a=1 and cannot see a blend
         vs_spv = [w[0] for w in struct.iter_unpack(
             '<I', (spvd / ('vs_cts_vidx.spv' if is_vidx else
+                          'vs_pos3_lgpt.spv' if is_lgpnt else
                           'vs_cts_lgpt.spv' if is_lgpt else
                           'vs_cts_pbvb.spv' if is_pts else
                           'vs_inst.spv' if is_inst else
@@ -14183,11 +14189,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         elif is_polypnt:
             # POLYGON_MODE_POINT: l0_w==l1_w so each vertex is a
             # degenerate point->itself Bresenham = its single pixel;
-            # union the three vertex pixels
-            cov = set()
-            for _i in range(3):
-                cov |= gfx_line_coverage(
-                    [TRI[_i], TRI[_i]], VP, SC, CW, CH)
+            # union the three vertex pixels.  lgpnt (largePoints) makes
+            # each vertex an LGP_S x LGP_S square read from its own
+            # VS-out record slot 9 — mirror g6lc_apu_rast f_pt_lo on the
+            # signed 16.8 window coord exactly as the is_lgpt POINT_LIST
+            # oracle does, one square per TRI vertex.
+            if is_lgpnt:
+                LGP_S = 4
+                scx, scy, scw, sch = SC
+                x_lo, x_hi = max(scx, 0), min(scx + scw, CW)
+                y_lo, y_hi = max(scy, 0), min(scy + sch, CH)
+                vphw = _f32(_f32(VP[2]) * 0.5)
+                vphh = _f32(_f32(VP[3]) * 0.5)
+                _fma = getattr(math, 'fma', lambda a, b, c: a * b + c)
+                cov = set()
+                for _vx, _vy, _vz, _vw in TRI:
+                    _rcp = _f32(1.0 / _f32(_vw))
+                    _nx = _f32(_f32(_vx) * _rcp)
+                    _ny = _f32(_f32(_vy) * _rcp)
+                    _sx = _f32(_fma(_f32(_nx + 1.0), vphw, _f32(VP[0])))
+                    _sy = _f32(_fma(_f32(_ny + 1.0), vphh, _f32(VP[1])))
+                    _wx = _f2i_rne(_f32(_sx * 256.0))
+                    _wy = _f2i_rne(_f32(_sy * 256.0))
+                    _px0 = (_wx - 128 * LGP_S + 128) >> 8
+                    _py0 = (_wy - 128 * LGP_S + 128) >> 8
+                    for _px in range(_px0, _px0 + LGP_S):
+                        if not (x_lo <= _px < x_hi):
+                            continue
+                        for _py in range(_py0, _py0 + LGP_S):
+                            if y_lo <= _py < y_hi:
+                                cov.add((_px, _py))
+            else:
+                cov = set()
+                for _i in range(3):
+                    cov |= gfx_line_coverage(
+                        [TRI[_i], TRI[_i]], VP, SC, CW, CH)
         else:
             cov = gfx_tri_coverage(
                 DCLAMP_CLIP if is_dclamplike else

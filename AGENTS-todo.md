@@ -210,18 +210,30 @@
   → cmdexec `rd_q.vs_ptsz` → `dr_q.vs_ptsz` → `pt_sz_w = vs_ptsz ?
   f_line_w(psz_q) : 1`.  This **closes residual (c)**: point shaders
   that never write gl_PointSize now fall back to a safe 1 px instead of
-  reading a stale slot 9.  Verified: vgtop build clean, lgpt_1 PASS,
+  reading a stale slot 9.  Stage-2c then extended the square coverage
+  to **`poly_pt_q`** (POLYGON_MODE_POINT on triangles): `pt_sq_w =
+  point_w || (poly_pt_q && dr_q.vs_ptsz)` selects the square walk, the
+  bounds/width wires key off `l0_w`(=le_q) so each of the 3 vertices
+  centres on its own `vxi_q[le_q]`/`vyi_q[le_q]`, a per-vertex PointSize
+  fetch (`f_pi(le_q)`+144) is sequenced into the `le_q` loop ahead of
+  the varying fetch via the shared `S_PT_PSZ` return (its varying index
+  is now `f_pi(l0_w)`), and the `S_LN_STEP` `lw_off` perpendicular-span
+  gate was widened from `!poly_pt_q` to `(!poly_pt_q || pt_sq_w)` so the
+  s rows actually expand (a legacy poly_pt vertex keeps `lw_hi_q==0`,
+  so the span stays a no-op).  New vector **`ue_gpos_polypnt_lgpt_1`**
+  (`corpus/vs_pos3_lgpt.spv`, `gl_PointSize=4`, `is_lgpnt` oracle =
+  per-vertex `f_pt_lo` squares) — **PASS, 3 verts × 4×4 = 48 px
+  bit-exact**; 30-vector geometry/FS regression all PASS.
+  Verified overall: vgtop build clean, lgpt_1 + polypnt_lgpt_1 PASS,
   22 geometry/FS vectors PASS, run-apu-shmod 118 cases PASS.
   Original recon/design note follows. `PointSize`/`Clip`/`CullDistance`
   were unconditionally dropped via `APU_SH_VF_DROP`/`APU_SH_MF_DROP`;
   `point_w` was topology-only with no size field; `vn_golden.py`
   hardcoded `gl_PointSize=1`. **Residual (not yet done):**
-  (a) `poly_pt_q` (POLYGON_MODE_POINT on triangles) still plots 1 px per
-  vertex — `dr_q.vs_ptsz`/`pt_sz_w` now exist, but coverage needs a
-  **per-vertex** PointSize fetch inside the `le_q` vertex loop (each
-  triangle vertex's own record slot 9 @ `f_pi(le_q)`+144) plus
-  per-vertex square bounds/width rewiring — deferred as a separate
-  sub-project; (b) `PointCoord` per-fragment FS-in builtin needs an
+  (a) ~~`poly_pt_q`~~ **DONE (Stage-2c)** — POLYGON_MODE_POINT now walks
+  each vertex as its own PointSize square when the VS writes
+  gl_PointSize, verified by `ue_gpos_polypnt_lgpt_1`;
+  (b) `PointCoord` per-fragment FS-in builtin needs an
   FSIN_STRIDE growth (deferred).
   **`alphaToOne`** — **LANDED 2026-12-17** (`293150273`). The whole
   `VkPipelineMultisampleStateCreateInfo` decode path is now wired:

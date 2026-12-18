@@ -2098,29 +2098,33 @@ module g6lc_apu_rast
     wire signed [15:0] ln_lxe_w = lw_xmaj_q ? lx_q : lx_q + signed'({{8{lw_off_q[7]}}, lw_off_q});
     wire signed [15:0] ln_lye_w = lw_xmaj_q ? ly_q + signed'({{8{lw_off_q[7]}}, lw_off_q}) : ly_q;
     wire [7:0]  stip_fac_eff_w  = (dr_q.stip_fac == 8'd0) ? 8'd1 : dr_q.stip_fac;
-    // lgpt largePoints: square bounds for a POINT_LIST primitive.  The
-    // point vertex is always record index f_pi(0) == p_q (l0_w == 0), so
-    // the square centres on vxi_q[0]/vyi_q[0].  pt_sz_w is the integer
-    // point size in pixels [1..64] (f_line_w clamps + rounds); each axis
-    // covers exactly pt_sz_w consecutive pixels from the lo bound.
-    // dr_q.vs_ptsz gates the read: when the VS did not write a
+    // lgpt largePoints: square bounds for a point primitive.  The point
+    // vertex index is l0_w — 0 for POINT_LIST, le_q for POLYGON_MODE_POINT
+    // — so the square centres on vxi_q[l0_w]/vyi_q[l0_w].  pt_sz_w is the
+    // integer point size in pixels [1..64] (f_line_w clamps + rounds);
+    // each axis covers exactly pt_sz_w consecutive pixels from the lo
+    // bound.  dr_q.vs_ptsz gates the read: when the VS did not write a
     // gl_PointSize output, record slot 9 is stale and the point falls
     // back to the 1 px default (s==1 collapses to the legacy pixel).
-    wire [6:0]         pt_sz_w  = dr_q.vs_ptsz ? f_line_w(psz_q) : 7'd1;
-    wire signed [15:0] pt_px0_w = f_pt_lo(vxi_q[0], pt_sz_w);
+    // pt_sq_w selects the square walk: POINT_LIST always, and
+    // POLYGON_MODE_POINT only when the VS writes PointSize (else the
+    // legacy degenerate 1 px vertex point is kept).
+    wire        pt_sq_w   = point_w || (poly_pt_q && dr_q.vs_ptsz);
+    wire [6:0]  pt_sz_w   = dr_q.vs_ptsz ? f_line_w(psz_q) : 7'd1;
+    wire signed [15:0] pt_px0_w = f_pt_lo(vxi_q[l0_w], pt_sz_w);
     wire signed [15:0] pt_px1_w = pt_px0_w + signed'({1'b0, pt_sz_w}) - 16'sd1;
-    wire signed [15:0] pt_py0_w = f_pt_lo(vyi_q[0], pt_sz_w);
+    wire signed [15:0] pt_py0_w = f_pt_lo(vyi_q[l0_w], pt_sz_w);
     // Effective Bresenham endpoints (signed 16.8 -> integer pixel, kept at
     // 32 bits so the delta comparisons match the legacy vxi_q>>>8 width).
-    // For a POINT_LIST primitive the point square is walked as a
+    // For a point primitive the point square is walked as a
     // degenerate horizontal "line": start at the square's top-left
     // (px0,py0), end at (px1,py0) — the y extent is supplied by the
     // lw_off perpendicular expansion below, not by the endpoint.  For
     // lines/segments the real vertex endpoints are used.
-    wire signed [31:0] ln_x0_w = point_w ? 32'(pt_px0_w) : (vxi_q[l0_w] >>> 8);
-    wire signed [31:0] ln_y0_w = point_w ? 32'(pt_py0_w) : (vyi_q[l0_w] >>> 8);
-    wire signed [31:0] ln_x1_w = point_w ? 32'(pt_px1_w) : (vxi_q[l1_w] >>> 8);
-    wire signed [31:0] ln_y1_w = point_w ? 32'(pt_py0_w) : (vyi_q[l1_w] >>> 8);
+    wire signed [31:0] ln_x0_w = pt_sq_w ? 32'(pt_px0_w) : (vxi_q[l0_w] >>> 8);
+    wire signed [31:0] ln_y0_w = pt_sq_w ? 32'(pt_py0_w) : (vyi_q[l0_w] >>> 8);
+    wire signed [31:0] ln_x1_w = pt_sq_w ? 32'(pt_px1_w) : (vxi_q[l1_w] >>> 8);
+    wire signed [31:0] ln_y1_w = pt_sq_w ? 32'(pt_py0_w) : (vyi_q[l1_w] >>> 8);
 
     // Low-FO4 16-bit stride shift-add (eliminates 32x16 Mul on S_GA_ATTR!)
     function automatic logic [31:0] f_mul_stride_sa(input logic [31:0] idx, input logic [15:0] str);
@@ -3724,7 +3728,19 @@ module g6lc_apu_rast
               poly_pt_q <= (dr_q.poly_mode == 2'd2);
               ln_q <= 1'b1;
               varm_q <= dr_q.fs_in_mask;
-              if (dr_q.fs_in_mask[0]) begin
+              if (dr_q.poly_mode == 2'd2 && dr_q.vs_ptsz) begin
+                // lgpt: POLYGON_MODE_POINT with a PointSize-writing VS —
+                // fetch vertex0 gl_PointSize (record slot 9 @ byte 144)
+                // first; S_PT_PSZ then chains to the varying/init path so
+                // S_LN_INIT sizes this vertex's point square.
+                mp_we_q <= 1'b0;
+                mp_addr_q <= {32'h0, vso_q} +
+                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd144;
+                mp_data_q <= '0; mp_strb_q <= '0;
+                mp_ret_q <= S_PT_PSZ;
+                mp_acked_q <= 1'b0;
+                st_q <= S_MPW;
+              end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
                              f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
@@ -4379,13 +4395,15 @@ module g6lc_apu_rast
           // ---- 1 px line list / strip (Bresenham) ----------------------
           // lgpt: PointSize fetch returned — latch the f32 (low 32 of the
           // 8-byte read at record byte 144) then resume the normal
-          // varying-fetch (loc0 @ +16) or straight to S_LN_INIT.
+          // varying-fetch (loc0 @ +16) or straight to S_LN_INIT.  The
+          // record index is f_pi(l0_w): 0 for POINT_LIST, le_q for
+          // POLYGON_MODE_POINT so each polygon vertex gets its own size.
           S_PT_PSZ: begin
             psz_q <= mp_res_q[31:0];
             if (dr_q.fs_in_mask[0]) begin
               mp_we_q <= 1'b0;
               mp_addr_q <= {32'h0, vso_q} +
-                           f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
+                           f_mul160({12'h0, f_pi(l0_w)}) + 64'd16;
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_LN_VF2;
               mp_acked_q <= 1'b0;
@@ -4442,12 +4460,13 @@ module g6lc_apu_rast
             lstip_bit_q <= 4'd0;
             // lgpt: a point's "line width" is its PointSize square side;
             // lw_off walks [0, s-1] expanding the perpendicular (y) axis
-            // to cover the s rows of the square.
-            lw_px_q     <= point_w ? pt_sz_w : ln_lw_w;
-            lw_lo_q     <= point_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
-            lw_hi_q     <= point_w ? 8'(pt_sz_w - 7'd1) : signed'({1'b0, ln_lw_w >> 1});
-            lw_off_q    <= point_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
-            lw_xmaj_q   <= point_w ? 1'b1 : (ln_adx_w >= ln_ady_w);
+            // to cover the s rows of the square.  pt_sq_w covers both
+            // POINT_LIST and a PointSize-writing POLYGON_MODE_POINT.
+            lw_px_q     <= pt_sq_w ? pt_sz_w : ln_lw_w;
+            lw_lo_q     <= pt_sq_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_hi_q     <= pt_sq_w ? 8'(pt_sz_w - 7'd1) : signed'({1'b0, ln_lw_w >> 1});
+            lw_off_q    <= pt_sq_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_xmaj_q   <= pt_sq_w ? 1'b1 : (ln_adx_w >= ln_ady_w);
             st_q        <= S_LN_PIX;
           end
           S_LN_PIX: begin
@@ -4466,7 +4485,11 @@ module g6lc_apu_rast
             end
           end
           S_LN_STEP: begin
-            if (!poly_pt_q && lw_off_q < lw_hi_q) begin
+            // lgpt: the perpendicular (lw_off) expansion draws the s rows
+            // of a point square.  A legacy POLYGON_MODE_POINT vertex is a
+            // degenerate 1 px point (lw_hi_q==0) so the span is a no-op;
+            // pt_sq_w (poly_pt + PointSize VS) must run it for real.
+            if ((!poly_pt_q || pt_sq_w) && lw_off_q < lw_hi_q) begin
               lw_off_q <= lw_off_q + 8'sd1;
               st_q     <= S_LN_PIX;
             end else begin
@@ -4482,7 +4505,21 @@ module g6lc_apu_rast
               if ((poly_ln_q || poly_pt_q) && le_q != 2'd2) begin
                 // A polygon point takes that vertex's attributes.
                 // The line edges stay flat from vertex 0.
-                if (poly_pt_q && dr_q.fs_in_mask[0]) begin
+                if (poly_pt_q && dr_q.vs_ptsz) begin
+                  // lgpt: POLYGON_MODE_POINT with a PointSize-writing VS —
+                  // fetch the next vertex's gl_PointSize (record slot 9
+                  // @ byte 144) first; S_PT_PSZ chains to that vertex's
+                  // varying fetch or S_LN_INIT, so S_LN_INIT sizes each
+                  // vertex's own point square.
+                  mp_we_q <= 1'b0;
+                  mp_addr_q <= {32'h0, vso_q} +
+                               f_mul160({10'h0, f_pi(le_q + 2'd1)}) + 64'd144;
+                  mp_data_q <= '0; mp_strb_q <= '0;
+                  mp_ret_q <= S_PT_PSZ;
+                  mp_acked_q <= 1'b0;
+                  le_q <= le_q + 2'd1;
+                  st_q <= S_MPW;
+                end else if (poly_pt_q && dr_q.fs_in_mask[0]) begin
                   mp_we_q <= 1'b0;
                   mp_addr_q <= {32'h0, vso_q} +
                                f_mul160({10'h0, f_pi(le_q + 2'd1)}) + 64'd16;
