@@ -542,7 +542,16 @@
   reusable pattern for the remaining per-pixel-colour branches
   (grad/ftex/mrt/deriv): evaluate frag colour at pixel centre over the
   mcov footprint with the coverage-free `gfx_*_map` evaluator, pack per
-  feature, resolve per sample (~25 branches still open).
+  feature, resolve per sample.  **is_ftexn MSAA DONE (same commit
+  pattern):** the NEAREST-fetch branch shares the identical structure —
+  `gfx_interp_map(TRI,_uv4,…)` gives centre uv (extrapolated
+  centre-outside), `_ftexn_fw` floor+clamp+texel-fetch per pixel,
+  covered→frag/uncovered→clr_w resolve.  Verified
+  `ue_msaa{,4_}_ftexn_1` PASS (`.exp` differs from single-sample ftexn
+  AND 2x vs 4x).  Single-sample `ue_gpos_ftexn_1`/`ftexl_1` unchanged.
+  Remaining ftex variants (ftexl/r/mir/c/s/gath/h/lod/i/bias/q/pj/ary/
+  dpi/dpe/dg/d/fetch/u32/rgba32/pi ≈ 20) each need the same
+  coverage-free-eval + resolve treatment of their own fetch path.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on

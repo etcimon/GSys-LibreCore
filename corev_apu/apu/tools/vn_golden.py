@@ -15128,21 +15128,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # RGBA8 texel; UNORM8 writeback is the identity so the packed
             # word is the texel bytes verbatim.
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexn_fw(_v):
                 _iu = int(_f32(_v[0] * TEX_W))
                 _iv = int(_f32(_v[1] * TEX_H))
                 _iu = 0 if _iu < 0 else (TEX_W - 1 if _iu >= TEX_W
                                          else _iu)
                 _iv = 0 if _iv < 0 else (TEX_H - 1 if _iv >= TEX_H
                                          else _iv)
-                exp_img.append(TEX_TEXELS[_iv * TEX_W + _iu])
+                return TEX_TEXELS[_iv * TEX_W + _iu]
+            if is_msaa:
+                # MSAA resolve: uv interpolated at every mcov-covered
+                # pixel's centre (centre-outside pixels extrapolate,
+                # matching RTL pixel-centre interp), NEAREST fetch, then
+                # covered->frag / uncovered->clr_w box-average.
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexn_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexn_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexl:
             # LINEAR bilinear (W_TX*): 8.8 coord su=floor(u*w*256-128)
             # gives texel index su>>8 + 8-bit fraction su&0xFF; four
