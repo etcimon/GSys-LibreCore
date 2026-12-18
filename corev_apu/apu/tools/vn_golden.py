@@ -15235,18 +15235,34 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # and >= dim; Python % matches the hardware i%n two's-
             # complement wrap for negative i.
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexr_fw(_v):
                 _iu = math.floor(_f32(_v[0] * TEX_W))
                 _iv = math.floor(_f32(_v[1] * TEX_H))
-                exp_img.append(TEX_TEXELS[(_iv % TEX_H) * TEX_W
-                                          + (_iu % TEX_W)])
+                return TEX_TEXELS[(_iv % TEX_H) * TEX_W
+                                  + (_iu % TEX_W)]
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexr_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexr_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexmir:
             # NEAREST + MIRRORED_REPEAT (W_TX* f_twrap m=1): same
             # floor(u*w) integer coord as ftexr but the coord mirror-
@@ -15257,18 +15273,34 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 r = mm % (2 * n)
                 return (2 * n - 1 - r) if r >= n else r
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexmir_fw(_v):
                 _iu = math.floor(_f32(_v[0] * TEX_W))
                 _iv = math.floor(_f32(_v[1] * TEX_H))
-                exp_img.append(TEX_TEXELS[_mir(_iv, TEX_H) * TEX_W
-                                          + _mir(_iu, TEX_W)])
+                return TEX_TEXELS[_mir(_iv, TEX_H) * TEX_W
+                                  + _mir(_iu, TEX_W)]
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexmir_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexmir_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexc:
             # NEAREST + CLAMP_TO_BORDER (W_TX* f_twrap m=3): same
             # floor(u*w) integer coord; a coord outside [0,dim) sets the
@@ -15277,23 +15309,38 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
             # VkBorderColor; oracle maps {4,5}->opaque white, {2,3}->opaque
             # black, {0,1}->transparent (the real Vulkan enum order).
             _uv4 = [(u, v, 0.0, 1.0) for (u, v) in TEX_UV]
-            _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
             _bord = (0xFFFFFFFF if ftex_bc in (4, 5)
                      else 0xFF000000 if ftex_bc in (2, 3)
                      else 0x00000000)
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    continue
+            def _ftexc_fw(_v):
                 _iu = math.floor(_f32(_v[0] * TEX_W))
                 _iv = math.floor(_f32(_v[1] * TEX_H))
                 if _iu < 0 or _iu >= TEX_W or _iv < 0 or _iv >= TEX_H:
-                    exp_img.append(_bord)
-                else:
-                    exp_img.append(TEX_TEXELS[_iv * TEX_W + _iu])
+                    return _bord
+                return TEX_TEXELS[_iv * TEX_W + _iu]
+            if is_msaa:
+                _gm = gfx_interp_map(TRI, _uv4, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _ftexc_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                _gp = gfx_grad_pixels(TRI, _uv4, VP, SC, CW, CH, 1, 2)
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_ftexc_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_ftexs:
             # NEAREST + RGBA8_SRGB + CLAMP_TO_EDGE: same floor(u*w)
             # integer coord + clamp as ftexn.  W_TXD decodes RGB through

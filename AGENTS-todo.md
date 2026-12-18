@@ -555,8 +555,14 @@
   **is_ftexl MSAA DONE:** LINEAR bilinear extracted to `_ftexl_fw`
   (shared single/msaa), `gfx_interp_map` centre uv + resolve.
   Verified `ue_msaa{,4_}_ftexl_1` PASS (`.exp` differs single-sample,
-  2x vs 4x); `ftexl`/`ftexls` single-sample clean.  3 features done:
-  persp, ftexn, ftexl.
+  2x vs 4x); `ftexl`/`ftexls` single-sample clean.  **ftexr/ftexmir/
+  ftexc MSAA DONE (same pattern):** NEAREST+REPEAT (`% dim`),
+  NEAREST+MIRRORED (`_mir` fold), NEAREST+CLAMP_TO_BORDER (`_bord`
+  substitute) — each extracted to a `_fw` helper + `gfx_interp_map`
+  centre uv + resolve.  Verified `ue_msaa{,4_}_{ftexr,ftexmir,ftexc}_1`
+  PASS (`.exp` differs single-sample, 2x vs 4x; note: a stale pre-edit
+  `.exp` correctly FAILed, proving discrimination).  6 features done:
+  persp, ftexn/l/r/mir/c.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
