@@ -276,6 +276,64 @@
   single-sample (`ordered_bad` skips the opt-in interlock) — real
   multisample rasterization remains unimplemented.
 
+- [ ] **MSAA real multisample rasterization (2026-12-18 recon — LARGE,
+  multi-session; the last advertised-but-unimplemented raster feature).**
+  The device advertises `apiVersion=1.4.0` + `*SampleCounts=7`
+  (1x/2x/4x) on every framebuffer/image sample-count limit and
+  `sampleRateShading`/`alphaToCoverage` in `[features]`, but the
+  rasterizer is single-sample (`g6lc_apu_rast.sv` header "no MSAA";
+  `dr_q.msaa_samples!=1` only trips the `ordered_bad` opt-in skip).
+  **DONE (plumbing/scaffolding — do NOT redo):** pipeline decode
+  `vnfront gp_msaa_q{0,1,2}/gp_ssh_q/gp_a2c_q`+`sample_mask` →
+  ObjPay/cmdexec `rd_q.{msaa_samples[2:0],sample_shading_en,
+  sample_mask,alpha_to_cov}` (`rast_pkg` L149-153) → `dr_q`; sample
+  position LUT `f_msaa_x/y(ns,s)` (correct Vulkan 1x/2x/4x standard
+  positions, `rast.sv` L1424-1447); unused regs `msaa_cov_q[3:0]` +
+  `msaa_s_q`; `OpImageQuerySamples`; `APU_XFER_OP_RESOLVE` +
+  `g6lc_apu_tile_buf` 4-bank 2x2 box colour resolve +
+  `vkCmdResolveImage{,2}`; `ms∈{0,1}` accepted at image create.
+  **GAP — the real work, in dependency order:**
+  (1) **Image memory layout** — `apu_xfer_img_t`
+  (`cmdexec_pkg` L98-107) has NO `samples` field; `layer_bytes`/pitch
+  are `align(w_m*bpp,64)` single-sample (`vnfront` L809, `f_mpitch`
+  L1094, mip-walk L8144+).  MSAA needs a samples-aware layout
+  (per-sample texels — interleaved `w*samples` row or planar), a
+  `samples` field, `vkCreateImage samples=2/4` acceptance +
+  `layers*layer_bytes` memory sizing (`vnfront` L2134/2932/3067), and
+  every consumer updated: raster ROP addr (`rop_ca_addr_w` L1688 =
+  base+layer*layer_bytes+y*pitch+x*bpp — needs +sample offset), xfer
+  copies/clears (`g6lc_apu_xfer` img walks), sampling, and the
+  `APU_VN_IMG_BPP`-equal rule for resolve src(ms)→dst(1x).
+  (2) **Coverage** — `f_lcov(l)`/`in_tri`/`cin_q` evaluate edge
+  functions at the pixel centre (`cpx/cpy`=sx*256+128, `ec[k]` L1571-
+  1613) and 2x2 helper quadrants.  MSAA needs the same edge eval at
+  each `f_msaa_x/y` sample offset → `msaa_cov_q[3:0]` per-sample
+  inside mask (sampleShading off still shades once/px at centre).
+  (3) **Depth** — early-Z `S_DZ_RD/DI/DM/C2/WR` reads ONE `dz_q`
+  texel/px (L4115-4190); late-Z defers to `S_ROP_D*`.  MSAA needs
+  per-sample depth read/test/write (4× storage + 4× compare; the
+  interpolated z differs per sample position on sloped triangles).
+  (4) **Stencil** — per-sample (currently D24S8 high-byte front-only).
+  (5) **Color** — ROP writes one texel/px/attachment (`at_q` cursor,
+  `rop_ca_addr_w`); MSAA writes the shaded colour to each covered+
+  depth/stencil-passing sample (sample mask `dr_q.sample_mask`).
+  (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
+  (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
+  `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
+  (7) **Resolve** — `APU_XFER_OP_RESOLVE`/tile_buf already box-average
+  ms→1x but need real ms sources (stage 1).
+  (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
+  (L6902+); needs ms image model + per-sample coverage oracle +
+  resolve, else vectors can't be generated.
+  **Suggested stages:** A=image `samples` field+layout+create sizing
+  (behavior-neutral, samples=1 identical); B=per-sample coverage mask
+  (`msaa_cov_q`, gated `msaa_samples>1`, unused downstream);
+  C=per-sample depth+stencil; D=per-sample colour write; E=sampleShading
+  +alphaToCoverage; F=resolve e2e + vectors.  Verify each stage
+  bit-exact vs a lavapipe-msaa oracle before advancing.  **Risk:** the
+  image-layout change (stage A) has the widest blast radius (xfer,
+  clears, sampling, barriers) — land it alone, regression-swept.
+
 - [ ] APU §23 D-PUSH scoping (2026-12-15) — next contract, LARGE, design
   gated: **push descriptors are advertised (`pushDescriptor=true`) but
   device-side `vkCmdPushDescriptorSet{,2}` is a no-op** — grouped with
