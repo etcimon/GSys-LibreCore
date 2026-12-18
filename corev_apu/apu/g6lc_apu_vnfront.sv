@@ -5218,9 +5218,13 @@ module g6lc_apu_vnfront
             end
           end
           // DI-H2: this set's actual variable count, staged at
-          // pay[1+blob_i_q]; lands in StDSetSize for the shrink.
+          // pay[1+blob_i_q]; lands in StDSetSize for the shrink.  Clamp
+          // to the binding max here (VUID-09380) so the directory
+          // bindrow count and the extent shrink both see the clamped
+          // value — the model writes min(count, max) into drow['count'].
           StDSetCntC: begin
-            ds_vact_q <= stg_word_q;
+            ds_vact_q <= (stg_word_q > {16'h0, ds_lvb_max_q})
+                         ? {16'h0, ds_lvb_max_q} : stg_word_q;
             state_q   <= StDSetSize;
           end
           // DI-H2: apply the (max - actual) shrink to the set's record
@@ -5230,9 +5234,9 @@ module g6lc_apu_vnfront
             automatic logic [15:0] vdiff;
             automatic logic [20:0] vbytes;
             automatic logic [31:0] vmin;
-            // shrink by (max - actual); actual is clamped to max so a
-            // VUID-09380 over-count can never grow the extent.  Compare
-            // in 32 bits — ds_vact_q is a raw u32 count word.
+            // shrink by (max - actual); ds_vact_q was already clamped to
+            // max at StDSetCntC so a VUID-09380 over-count can never grow
+            // the extent.  The min() is kept for clarity/safety.
             vmin  = (ds_vact_q > 32'(ds_lvb_max_q))
                     ? 32'(ds_lvb_max_q) : ds_vact_q;
             vdiff = ds_lvb_max_q - 16'(vmin);

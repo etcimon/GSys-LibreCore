@@ -7,6 +7,42 @@
   `g6lc_l2_top`, `tc_sram` TAGE) are recorded in `architecture/hyp-ipc-deferred-backport-notes.md`
   and `architecture/AGENTS-ipc-speed-reasoning-principles.md`.
 
+- [x] **`ue_cpos_xfer_big_1` vn descriptor-bindrow regression — ROOT-CAUSED
+  to an RTL `ds_vact_q` that skipped the VUID-09380 clamp; FIXED
+  (2026-12-17).** The vector passed 2026-11-04 and began failing after
+  `549e5cce2` (2026-12-16) landed the variable-descriptor-count path
+  (`ds_vdsc_q`/`dsl_varm_q`/`ds_vact_q`). Only 2 words mismatched at
+  `0x4000008`/`0x400000c` — the second bindrow of the bufcopy descriptor
+  set — where RTL wrote count `0x5D5` vs expected `1`. **Root cause:** the
+  tape's `vkAllocateDescriptorSets` carries a *phantom*
+  `VkDescriptorSetVariableDescriptorCountAllocateInfo` pNext chain (and
+  `vkCreateDescriptorSetLayout` a `BINDING_FLAGS`, `vkUpdateDescriptorSets`
+  an `INLINE_UNIFORM_BLOCK`) — randomly emitted by `vn_golden.py`
+  `gen_member`'s 20% `is_p_next` roll under the deterministic
+  `random.Random(1)` compute-session seed. `xfer_big`'s extra big-buffer
+  commands shift the RNG stream so its three descriptor commands roll
+  chains; siblings roll empty. These chains are semantically invalid
+  (`bindingCount=4` vs 2 real bindings, count `0x42a305d5` >> max 1), and
+  the model correctly rejects them (`varbind=None` → fixed count 1) while
+  RTL's liberal `dsl_varm_q`/`ds_lvb_v_q` accepts them. **The actual RTL
+  bug:** `StDSetSize` computed `vmin=min(ds_vact_q,ds_lvb_max_q)` for the
+  extent shrink but `StDiRow0C` wrote the bindrow count from **raw**
+  `ds_vact_q[15:0]` — the clamp was applied to sizing but not the count
+  field. **Fix:** clamp `ds_vact_q` to `ds_lvb_max_q` at load in
+  `StDSetCntC`, so `vmin`/`vdiff`/`di_count_q` all see `min(count,max)` —
+  matching the model's `vactual`. Provably regression-free: the model
+  always writes `min(count,max)` into `drow['count']`, and `vdiff`/shrink
+  already used the clamped `vmin`, so only the `count>max` (previously
+  failing) case changes; valid counts ≤ max are a no-op. **Verification:**
+  `tb_g6lc_apu_vgtop +vec=ue_cpos_xfer_big_1` **PASS** `cases=49
+  checks=1677` `g1=g2=161` bit-exact (was `errors=4`); all xfer/bufcopy
+  siblings, every `VARIABLE_COUNT`-carrying `clear_*` vector, and
+  `descarr`/`multiset` still PASS. Residual note: RTL's variable-binding
+  *detection* (`dsl_varm_q` marks any flagged binding) is more liberal
+  than the model's strict `varbind` (highest-numbered binding + valid
+  parse) — harmless here because the phantom count clamps to the same
+  value, but a latent divergence on other invalid chains.
+
 - [x] **`ue_cpos_imgarr_st_1` vn readback defect — ROOT-CAUSED to a
   vn_golden expected-generation gap, NOT RTL; FIXED + regression-enabled
   (2026-12-17).** The 4-element STORAGE_IMAGE (kind=3, rgba32f)
