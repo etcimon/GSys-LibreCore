@@ -15159,163 +15159,160 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _K255 = struct.unpack('<f', struct.pack('<I', 0x3B808081))[0]
                 _df1 = [_f32(cl_f32_u8(f32b(0.0 if c < 2 else 1.0))
                             * _K255) for c in range(4)]
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                    if is_mrt:
-                        # att1 has its OWN clear (0,0,1,1)->0xFFFF0000 —
-                        # uncovered att1 px take it, NOT the att0 clr_w.
-                        # Verifies cmdexec's per-attachment clearv_q[att*4]
-                        # indexing (identical clears would leave it dark).
-                        exp_img2.append(0xFFFF0000)
-                        if is_mrt3:
-                            # att2 has its OWN clear (0,1,0,1)->0xFF00FF00.
-                            exp_img3.append(0xFF00FF00)
-                            if is_mrt4:
-                                # att3 has its OWN clear (1,1,0,1)
-                                # ->0xFF00FFFF.
-                                exp_img4.append(0xFF00FFFF)
-                                if is_mrt8:
-                                    # att4..7 each have their OWN clear:
-                                    # (1,0,0,1)->0xFF0000FF (0,1,1,1)->0xFFFFFF00
-                                    # (1,0,1,1)->0xFFFF00FF (1,1,1,1)->0xFFFFFFFF
-                                    exp_img5.append(0xFF0000FF)
-                                    exp_img6.append(0xFFFFFF00)
-                                    exp_img7.append(0xFFFF00FF)
-                                    exp_img8.append(0xFFFFFFFF)
-                elif is_fcolor or is_mrt:
-                    # fs_color/fs_mrt o0: o = vcol*0.5 + splat(
-                    # FragCoord.x*0.001); fragx = px+0.5.  VectorTimesScalar
-                    # /FMUL/FAdd f32.  (fs_mrt o0 is the identical expr.)
-                    _fx = _f32((_px + 0.5) * _f32(0.001))
-                    _cv = tuple(_f32(_f32(_v[c] * 0.5) + _fx)
-                                for c in range(4))
-                    _w0 = _u8pack(_cv)
-                    if is_mrtlop:
-                        # logicOp XOR (VkLogicOp 6) on EVERY attachment:
-                        # per-channel s^d on the UNORM8 src bytes vs the
-                        # attachment's OWN clear dst.  att0 src=_w0 bytes,
-                        # dst=att0 clear (0,0,0,1)->[0,0,0,255].
-                        _b0 = [_w0 & 0xFF, (_w0 >> 8) & 0xFF,
-                               (_w0 >> 16) & 0xFF, (_w0 >> 24) & 0xFF]
-                        _d0 = [0, 0, 0, 255]
-                        _r0 = [_b0[c] ^ _d0[c] for c in range(4)]
-                        exp_img.append(_r0[0] | (_r0[1] << 8)
-                                       | (_r0[2] << 16)
-                                       | (_r0[3] << 24))
-                    else:
-                        exp_img.append(_w0)
-                    if is_mrt:
-                        if is_mrtblend:
-                            # att1: o1 = vec4(c.b,c.g,c.r,c.a) = permute
-                            # of the fp32 _cv, then per-attachment BLEND
-                            # SRC_ALPHA(6)/1-SRC_ALPHA(7) ADD vs the att1
-                            # clear dst _df1 — dr_q.blend[1] path.
-                            # bm1=src*sf, bm2=dst*df, ADD -> u8 (is_bfac
-                            # order).  src_alpha = o1.w = _cv[3].
-                            _o1 = (_cv[2], _cv[1], _cv[0], _cv[3])
-                            _sa = _o1[3]
-                            _dfac = _f32(1.0 - _sa)
-                            _rb = []
-                            for c in range(4):
-                                _bm1 = _f32(_o1[c] * _sa)
-                                _bm2 = _f32(_df1[c] * _dfac)
-                                _rb.append(cl_f32_u8(f32b(_f32(_bm1 + _bm2))))
-                            exp_img2.append(_rb[0] | (_rb[1] << 8)
-                                            | (_rb[2] << 16)
-                                            | (_rb[3] << 24))
-                        elif is_mrtlop:
-                            # att1: o1 permute bytes [b2,b1,b0,b3] then
-                            # logicOp XOR vs att1's OWN clear dst
-                            # (0,0,1,1)->[0,0,255,255]: per-channel s^d.
-                            #   R: b2^0=b2  G: b1^0=b1
-                            #   B: b0^255=~b0  A: b3^255=~b3
-                            _p1 = [((_w0 >> 16) & 0xFF),
-                                   ((_w0 >> 8) & 0xFF),
-                                   (_w0 & 0xFF),
-                                   ((_w0 >> 24) & 0xFF)]
-                            _d1 = [0, 0, 255, 255]
-                            _r1 = [_p1[c] ^ _d1[c] for c in range(4)]
-                            exp_img2.append(_r1[0] | (_r1[1] << 8)
-                                            | (_r1[2] << 16)
-                                            | (_r1[3] << 24))
-                        else:
-                            # fs_mrt o1 = vec4(c.b,c.g,c.r,c.a): pure R<->B
-                            # channel permutation in fp32 BEFORE the
-                            # per-channel UNORM8 encode -> commutes ->
-                            # att1's covered word is att0's R/B swapped.
-                            exp_img2.append(
-                                (((_w0 >> 16) & 0xFF)
-                                 | (((_w0 >> 8) & 0xFF) << 8)
-                                 | ((_w0 & 0xFF) << 16)
-                                 | (_w0 & 0xFF000000)))
-                        if is_mrt3:
-                            # fs_mrt3 o2 = vec4(c.g,c.b,c.r,c.a): RGB
-                            # left-rotation -> bytes [G,B,R,A]=[b1,b2,b0,b3],
-                            # a DIFFERENT permutation than o1's [b2,b1,b0,b3]
-                            # so att2 is independently observable.
-                            _pw2 = (((_w0 >> 8) & 0xFF)
-                                    | (((_w0 >> 16) & 0xFF) << 8)
-                                    | ((_w0 & 0xFF) << 16)
-                                    | (_w0 & 0xFF000000))
-                            if is_mrtlop:
-                                # att2 logicOp XOR vs its OWN clear
-                                # (0,1,0,1)->u8 [0,255,0,255]: per-byte s^d.
-                                _cb2 = [0, 255, 0, 255]
-                                _pw2 = (_lopw(_pw2, _cb2))
-                            exp_img3.append(_pw2)
-                            if is_mrt4:
-                                # fs_mrt4 o3 = vec4(c.a,c.b,c.g,c.r): FULL
-                                # channel reversal -> bytes [A,B,G,R]=
-                                # [b3,b2,b1,b0], the most distinct
-                                # permutation so att3 is observable.
-                                _pw3 = (((_w0 >> 24) & 0xFF)
-                                        | (((_w0 >> 16) & 0xFF) << 8)
-                                        | (((_w0 >> 8) & 0xFF) << 16)
-                                        | ((_w0 & 0xFF) << 24))
-                                if is_mrtlop:
-                                    # att3 logicOp XOR vs its OWN clear
-                                    # (1,1,0,1)->u8 [255,255,0,255].
-                                    _cb3 = [255, 255, 0, 255]
-                                    _pw3 = (_lopw(_pw3, _cb3))
-                                exp_img4.append(_pw3)
-                                if is_mrt8:
-                                    # fs_mrt8 o4..o7 -> attachments 4..7:
-                                    # further distinct channel permutations
-                                    # of the same base colour c (packed byte
-                                    # indices into _w0 are [R,G,B,A]=[0,1,2,3]):
-                                    #   o4=(c.r,c.b,c.g,c.a)->[0,2,1,3] att4
-                                    #   o5=(c.g,c.r,c.b,c.a)->[1,0,2,3] att5
-                                    #   o6=(c.b,c.a,c.g,c.r)->[2,3,1,0] att6
-                                    #   o7=(c.a,c.r,c.g,c.b)->[3,0,1,2] att7
-                                    # is_mrtlop: logicOp XOR vs each att's OWN
-                                    # clear — the same _lopw per-byte s^d path
-                                    # att0..3 use (att4-7 clears are the is_mrt8
-                                    # distinct (r,g,b,1) tuples).
-                                    exp_img5.append(
-                                        _lopw(_bperm(_w0, (0, 2, 1, 3)),
-                                              [255, 0, 0, 255])
-                                        if is_mrtlop else
-                                        _bperm(_w0, (0, 2, 1, 3)))
-                                    exp_img6.append(
-                                        _lopw(_bperm(_w0, (1, 0, 2, 3)),
-                                              [0, 255, 255, 255])
-                                        if is_mrtlop else
-                                        _bperm(_w0, (1, 0, 2, 3)))
-                                    exp_img7.append(
-                                        _lopw(_bperm(_w0, (2, 3, 1, 0)),
-                                              [255, 0, 255, 255])
-                                        if is_mrtlop else
-                                        _bperm(_w0, (2, 3, 1, 0)))
-                                    exp_img8.append(
-                                        _lopw(_bperm(_w0, (3, 0, 1, 2)),
-                                              [255, 255, 255, 255])
-                                        if is_mrtlop else
-                                        _bperm(_w0, (3, 0, 1, 2)))
+            # per-attachment clear words: an uncovered pixel (single-
+            # sample) or uncovered sample (MSAA resolve) keeps the
+            # attachment's OWN clear — att0 is clr_w, att1..7 the
+            # distinct mrt clears verified by the uncovered-px path.
+            _ACL = (clr_w, 0xFFFF0000, 0xFF00FF00, 0xFF00FFFF,
+                    0xFF0000FF, 0xFFFFFF00, 0xFFFF00FF, 0xFFFFFFFF)
+            _imgs = [exp_img, exp_img2, exp_img3, exp_img4,
+                     exp_img5, exp_img6, exp_img7, exp_img8][:n_col]
+            def _grad_words(_v, _px):
+                # covered-pixel packed words, one per active attachment
+                # (att0..att{n_col-1}); the frag word is sample-invariant
+                # (vcol interpolated at the pixel centre + the
+                # FragCoord.x term) so MSAA resolves it per sample.
+                if not (is_fcolor or is_mrt):
+                    # is_grad: o = vcol -> UNORM8, single attachment.
+                    return [_u8pack(_v)]
+                # fs_color/fs_mrt o0: o = vcol*0.5 + splat(
+                # FragCoord.x*0.001); fragx = px+0.5.  VectorTimesScalar
+                # /FMUL/FAdd f32.  (fs_mrt o0 is the identical expr.)
+                _fx = _f32((_px + 0.5) * _f32(0.001))
+                _cv = tuple(_f32(_f32(_v[c] * 0.5) + _fx)
+                            for c in range(4))
+                _w0 = _u8pack(_cv)
+                if is_mrtlop:
+                    # logicOp XOR (VkLogicOp 6) on EVERY attachment:
+                    # per-channel s^d on the UNORM8 src bytes vs the
+                    # attachment's OWN clear dst.  att0 src=_w0 bytes,
+                    # dst=att0 clear (0,0,0,1)->[0,0,0,255].
+                    ws = [_lopw(_w0, (0, 0, 0, 255))]
                 else:
-                    exp_img.append(_u8pack(_v))
+                    ws = [_w0]
+                if is_mrt:
+                    if is_mrtblend:
+                        # att1: o1 = vec4(c.b,c.g,c.r,c.a) = permute
+                        # of the fp32 _cv, then per-attachment BLEND
+                        # SRC_ALPHA(6)/1-SRC_ALPHA(7) ADD vs the att1
+                        # clear dst _df1 — dr_q.blend[1] path.
+                        # bm1=src*sf, bm2=dst*df, ADD -> u8 (is_bfac
+                        # order).  src_alpha = o1.w = _cv[3].
+                        _o1 = (_cv[2], _cv[1], _cv[0], _cv[3])
+                        _sa = _o1[3]
+                        _dfac = _f32(1.0 - _sa)
+                        _rb = []
+                        for c in range(4):
+                            _bm1 = _f32(_o1[c] * _sa)
+                            _bm2 = _f32(_df1[c] * _dfac)
+                            _rb.append(cl_f32_u8(f32b(_f32(_bm1 + _bm2))))
+                        ws.append(_rb[0] | (_rb[1] << 8)
+                                  | (_rb[2] << 16) | (_rb[3] << 24))
+                    elif is_mrtlop:
+                        # att1: o1 permute bytes [b2,b1,b0,b3] then
+                        # logicOp XOR vs att1's OWN clear dst
+                        # (0,0,1,1)->[0,0,255,255]: per-channel s^d.
+                        #   R: b2^0=b2  G: b1^0=b1
+                        #   B: b0^255=~b0  A: b3^255=~b3
+                        ws.append(_lopw(_bperm(_w0, (2, 1, 0, 3)),
+                                        (0, 0, 255, 255)))
+                    else:
+                        # fs_mrt o1 = vec4(c.b,c.g,c.r,c.a): pure R<->B
+                        # channel permutation in fp32 BEFORE the
+                        # per-channel UNORM8 encode -> commutes ->
+                        # att1's covered word is att0's R/B swapped.
+                        ws.append(((_w0 >> 16) & 0xFF)
+                                  | (((_w0 >> 8) & 0xFF) << 8)
+                                  | ((_w0 & 0xFF) << 16)
+                                  | (_w0 & 0xFF000000))
+                    if is_mrt3:
+                        # fs_mrt3 o2 = vec4(c.g,c.b,c.r,c.a): RGB
+                        # left-rotation -> bytes [G,B,R,A]=[b1,b2,b0,b3],
+                        # a DIFFERENT permutation than o1's [b2,b1,b0,b3]
+                        # so att2 is independently observable.
+                        _pw2 = (((_w0 >> 8) & 0xFF)
+                                | (((_w0 >> 16) & 0xFF) << 8)
+                                | ((_w0 & 0xFF) << 16)
+                                | (_w0 & 0xFF000000))
+                        ws.append(_lopw(_pw2, (0, 255, 0, 255))
+                                  if is_mrtlop else _pw2)
+                        if is_mrt4:
+                            # fs_mrt4 o3 = vec4(c.a,c.b,c.g,c.r): FULL
+                            # channel reversal -> bytes [A,B,G,R]=
+                            # [b3,b2,b1,b0], the most distinct
+                            # permutation so att3 is observable.
+                            _pw3 = (((_w0 >> 24) & 0xFF)
+                                    | (((_w0 >> 16) & 0xFF) << 8)
+                                    | (((_w0 >> 8) & 0xFF) << 16)
+                                    | ((_w0 & 0xFF) << 24))
+                            ws.append(_lopw(_pw3, (255, 255, 0, 255))
+                                      if is_mrtlop else _pw3)
+                            if is_mrt8:
+                                # fs_mrt8 o4..o7 -> attachments 4..7:
+                                # further distinct channel permutations
+                                # of the same base colour c (packed byte
+                                # indices into _w0 are [R,G,B,A]=[0,1,2,3]):
+                                #   o4=(c.r,c.b,c.g,c.a)->[0,2,1,3] att4
+                                #   o5=(c.g,c.r,c.b,c.a)->[1,0,2,3] att5
+                                #   o6=(c.b,c.a,c.g,c.r)->[2,3,1,0] att6
+                                #   o7=(c.a,c.r,c.g,c.b)->[3,0,1,2] att7
+                                # is_mrtlop: logicOp XOR vs each att's OWN
+                                # clear — the same _lopw per-byte s^d path
+                                # att0..3 use (att4-7 clears are the is_mrt8
+                                # distinct (r,g,b,1) tuples).
+                                ws.append(
+                                    _lopw(_bperm(_w0, (0, 2, 1, 3)),
+                                          (255, 0, 0, 255))
+                                    if is_mrtlop else
+                                    _bperm(_w0, (0, 2, 1, 3)))
+                                ws.append(
+                                    _lopw(_bperm(_w0, (1, 0, 2, 3)),
+                                          (0, 255, 255, 255))
+                                    if is_mrtlop else
+                                    _bperm(_w0, (1, 0, 2, 3)))
+                                ws.append(
+                                    _lopw(_bperm(_w0, (2, 3, 1, 0)),
+                                          (255, 0, 255, 255))
+                                    if is_mrtlop else
+                                    _bperm(_w0, (2, 3, 1, 0)))
+                                ws.append(
+                                    _lopw(_bperm(_w0, (3, 0, 1, 2)),
+                                          (255, 255, 255, 255))
+                                    if is_mrtlop else
+                                    _bperm(_w0, (3, 0, 1, 2)))
+                return ws
+            if is_msaa:
+                # MSAA resolve per attachment: the frag word is
+                # sample-invariant, so each attachment's covered samples
+                # hold its packed word and uncovered samples its OWN
+                # clear -> box-average resolve over mcov.
+                _gm = gfx_interp_map(TRI, GRAD_COLS, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        for _im, _cw in zip(_imgs, _ACL):
+                            _im.append(_cw)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _ws = _grad_words(_v, _px) if _v is not None else None
+                    for _k, _im in enumerate(_imgs):
+                        _fw = (_ws[_k] if _ws is not None else _ACL[_k])
+                        _sw = [_fw if (_mk >> _s) & 1 else _ACL[_k]
+                               for _s in range(_ns)]
+                        _im.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    if _v is None:
+                        for _im, _cw in zip(_imgs, _ACL):
+                            _im.append(_cw)
+                    else:
+                        _ws = _grad_words(_v, _px)
+                        for _im, _wk in zip(_imgs, _ws):
+                            _im.append(_wk)
         elif is_dne or is_dnever:
             # NOTEQUAL/NEVER test-on rejects every fragment (NOTEQUAL:
             # both tris sit at z==clear; NEVER: unconditional) ->

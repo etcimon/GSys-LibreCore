@@ -617,8 +617,38 @@
   differs single-sample AND 2x vs 4x — except `bfzero` whose
   ZERO·src+ONE·dst collapses to dst=clear for every sample so 2x==4x
   is expected (still differs single-sample, still exercises resolve).
-  Single-sample refs unchanged.  **42 features done:** persp + full
-  ftex* + deriv/deriv2/demdrv + bfac*/bop* blend family.
+  Single-sample refs unchanged.  **grad/fcolor/mrt MSAA DONE
+  (single-attachment verified):** the `is_grad or is_fcolor or is_mrt`
+  branch now extracts the covered-pixel packed words into a
+  `_grad_words(_v,_px)` closure returning one word per active
+  attachment (att0..att{n_col-1}: grad `_u8pack(_v)`, fcolor/mrt
+  `_u8pack(vcol*0.5+FragCoord.x*0.001)` + the att1..7 channel-permute/
+  blend/logicOp chain verbatim); under `is_msaa` `gfx_interp_map` over
+  `mcov` centres feeds `_grad_words` and each attachment resolves
+  independently over its OWN clear `_ACL=(clr_w,0xFFFF0000,0xFF00FF00,
+  0xFF00FFFF,0xFF0000FF,0xFFFFFF00,0xFFFF00FF,0xFFFFFFFF)`.  12
+  single-sample refs (grad/fcolor/mrt{,b,lop,3,3lop,4,4lop,8,8lop,
+  4depth}) PASS unchanged — `_grad_words` is a faithful transcription.
+  `ue_msaa{,4_}_{grad,fcolor}_1` PASS, `.exp` differs single-sample
+  AND 2x vs 4x.  **`is_pcoord` verified MSAA-invariant (no conversion
+  needed):** point primitives get full-mask `mcov` (covered px writes
+  all samples, exact for pixel-aligned squares) so resolve==frag;
+  `ue_msaa{,4_}_ptsrg8_lgpt_pcoord_1` PASS with the unmodified branch
+  (2x==4x as expected).  **OPEN — MSAA multi-attachment (mrt att1+):**
+  `ue_msaa_mrt{,b,lop}_1` FAIL `got=0xFFFF0000` (att1 clear) at every
+  px — the vn session creates img2..8 `samples=1` even under `is_msaa`
+  (only att0 gets `samples=(1<<msaa_ns)` at ~L17010; img2..8 hardcode
+  `samples=1` at ~L17181/17232/17282/17342+), so att1+ have no sample
+  planes for the ROP's per-sample writes and stay at clear.  Vulkan
+  requires all subpass attachments share the sample count — fixing
+  needs multisampled img2..8 + renderpass `samples=` + per-attachment
+  EndRenderPass resolve + multisampled readback (att0 already resolves
+  to `rimg`; att1+ copy the image directly).  The `_grad_words` MSAA
+  path is spec-correct and will verify once that lands; no
+  `ue_msaa_mrt*` vectors are committed (they would fail).  **44
+  features done:** persp + full ftex* + deriv/deriv2/demdrv +
+  bfac*/bop* + grad/fcolor (+pcoord verified invariant); mrt
+  single-attachment-equivalent done, multi-att blocked above.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
