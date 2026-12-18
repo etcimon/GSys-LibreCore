@@ -140,6 +140,7 @@ module g6lc_apu_shmod
     localparam int unsigned INW = $clog2(ShaderInit);
     localparam int unsigned OPB = 32;   // operand staging words
     localparam int unsigned MDN = 64;   // pending member-decor window
+    localparam int unsigned PTSN = 8;   // lgpt PointSize access-chain CAM
     localparam int unsigned BRN = 128;  // queued branch targets
     localparam int unsigned CFD = 8;    // commit loop-nesting bound (CfDepth)
     localparam int unsigned PTW = $clog2(MaxFuncs * MaxParams);
@@ -190,7 +191,8 @@ module g6lc_apu_shmod
     // ---- FSM state ------------------------------------------------------
     typedef enum logic [4:0] {
       S_IDLE, S_CLR, S_HDR, S_IW, S_W0, S_LD, S_OP,
-      S_DRC, S_MDC, S_TYC, S_CON, S_VRB, S_RES, S_BRC, S_ENT, S_DONE
+      S_DRC, S_MDC, S_TYC, S_CON, S_VRB, S_RES, S_BRC, S_ENT, S_DONE,
+      S_PTS
     } st_e;
     st_e st_q;
     logic [2:0]  slot_q;
@@ -230,6 +232,22 @@ module g6lc_apu_shmod
     // unsafe; an OpStore (62) is unsafe only when it can reach an SSBO,
     // i.e. the module also declares an SBUF storage-class variable.
     logic        vs_sidefx_q, vs_store_q, vs_sbuf_q;
+    // lgpt largePoints: detect whether this module's VS writes
+    // gl_PointSize (VS-out record slot 9 fresh).  ptsz_base_q is the
+    // gl_PerVertex OUTPUT block variable id; ptsz_midx_q is the member
+    // ordinal whose BuiltIn is PointSize; ptsz_ptr_q[] is a small CAM of
+    // OpAccessChain result-ids proven to address that member, checked
+    // against each OpStore pointer.  vs_ptsz_q latches on the first hit.
+    logic        vs_ptsz_q;
+    logic [9:0]  ptsz_base_q;
+    logic        ptsz_base_v_q;
+    logic [4:0]  ptsz_midx_q;
+    logic        ptsz_midx_v_q;
+    logic [9:0]  ptsz_ptr_q [PTSN];
+    logic [3:0]  ptsz_np_q;
+    // pending single access-chain->const-index check (compile-time only):
+    // the result-id to record and the index const-id to read back.
+    logic [9:0]  ptsi_res_q, ptsi_cid_q;
     // queued OpFunctionCall targets — existence-checked at S_BRC
     // (a call's target may be defined later in the module)
     logic [15:0] cl_at_q [CLN];
@@ -1051,6 +1069,13 @@ module g6lc_apu_shmod
                         8'(n_init_q), ent_lz, ent_ly, ent_lx,
                         n_regs_q, entry_off_q};
           end
+          S_PTS: begin
+            // lgpt: read the access-chain member-index const (scalar int
+            // literal lands at co_rdata[31:0]); one-cycle registered read
+            if (ph_q == 0) begin
+              co_req = 1'b1; co_addr = {slot_q, ptsi_cid_q};
+            end
+          end
           default: ;
         endcase
       end
@@ -1474,6 +1499,8 @@ module g6lc_apu_shmod
         fn_head_q <= 1'b0; is_par_q <= 1'b0;
         fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
+        vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
+        ptsz_np_q <= '0;
         cl_n_q <= '0;
         md_n_q <= '0; br_n_q <= '0; mp_q <= 1'b0; lp_n_q <= '0;
         for (int t = 0; t < OPB; t++) ops_q[t] <= '0;
@@ -1540,6 +1567,8 @@ module g6lc_apu_shmod
               fn_pb_q <= '0; fn_head_q <= 1'b0; is_par_q <= 1'b0;
               fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; il_q <= IlOff;
               vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
+              vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
+              ptsz_np_q <= '0;
               cl_n_q <= '0;
               in_mask_q <= '0; out_mask_q <= '0; sbi_q <= 1'b0;
               live_q[commit_pl_i.slot] <= 1'b0;
@@ -2088,6 +2117,40 @@ module g6lc_apu_shmod
                   ph_q <= '0; st_q <= S_RES;
                 end
               end
+              62: begin
+                // lgpt: OpStore %ptr %val — if %ptr names a tracked
+                // PointSize access-chain result, this VS writes
+                // gl_PointSize.  ops_q[0] is the pointer operand (OpStore
+                // carries no result type/id).
+                for (int t = 0; t < PTSN; t++) begin
+                  if ((4'(t) < ptsz_np_q) &&
+                      (ops_q[0][9:0] == ptsz_ptr_q[t]))
+                    vs_ptsz_q <= 1'b1;
+                end
+                at_q <= at_q + wc_q; st_q <= S_IW;
+              end
+              65,66: begin
+                // lgpt: OpAccessChain / OpInBoundsAccessChain — a
+                // single-index chain off the gl_PerVertex OUTPUT block
+                // whose index const resolves to the PointSize member
+                // ordinal yields a PointSize pointer.  The const read
+                // runs in S_PTS, which then falls through to S_RES so
+                // the result is still register-allocated.
+                if (!id_ok1) begin
+                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
+                  fail_q <= 1'b1; st_q <= S_DONE;
+                end else if (ptsz_base_v_q && ptsz_midx_v_q &&
+                           (ops_q[2][9:0] == ptsz_base_q) &&
+                           (wc_q == 5)) begin
+                  // ops_q: [0]=result type, [1]=result id, [2]=base,
+                  //       [3]=member-index const id (single index)
+                  ptsi_res_q <= ops_q[1][9:0];
+                  ptsi_cid_q <= ops_q[3][9:0];
+                  ph_q <= '0; st_q <= S_PTS;
+                end else begin
+                  ph_q <= '0; st_q <= S_RES;
+                end
+              end
               default: begin
                 if (is_type_op(opc_q)) begin
                   if (!id_ok0) begin
@@ -2337,6 +2400,12 @@ module g6lc_apu_shmod
                   end else begin
                     if ((ph_q >> 1) == 0)
                       sbi_q <= (mdv_bi != 7'h7F);
+                    // lgpt: remember which member ordinal is PointSize so
+                    // an OpAccessChain index can be matched to it later.
+                    if (mdv_bi == 7'(APU_SH_BI_POINTSIZE)) begin
+                      ptsz_midx_q  <= ph_q[5:1];
+                      ptsz_midx_v_q <= 1'b1;
+                    end
                     if (moff_w + ty_size > sz_q)
                       sz_q <= moff_w + ty_size;
                     nat_off_q <= moff_w + ty_size;
@@ -2670,6 +2739,12 @@ module g6lc_apu_shmod
                             end
                           end else if (vrb_pvx) begin
                             vfl_q <= APU_SH_VF_REC;
+                            // lgpt: this is the gl_PerVertex OUTPUT block —
+                            // remember its variable id so a later
+                            // OpAccessChain into it can be matched against
+                            // the PointSize member ordinal.
+                            ptsz_base_q  <= ops_q[1][9:0];
+                            ptsz_base_v_q <= 1'b1;
                           end else begin
                             fl_code_q <= APU_SH_FAULT_VAR;
                             fl_opc_q <= opc_q; fl_word_q <= at_q;
@@ -2838,6 +2913,23 @@ module g6lc_apu_shmod
               at_q <= at_q + wc_q; st_q <= S_IW;
             end
           end
+          // lgpt: resolve an OpAccessChain member-index const.  ph_q==0
+          // issues the co read (port mux); ph_q==1 sees co_rdata[31:0]
+          // (scalar int literal).  A match with the PointSize member
+          // ordinal means this chain's result-id is a PointSize pointer.
+          // Always falls through to S_RES so the result still allocates.
+          S_PTS: begin
+            if (ph_q == 0) begin
+              ph_q <= 1;
+            end else begin
+              if (co_rdata[31:0] == 32'(ptsz_midx_q) &&
+                  ptsz_np_q < 4'(PTSN)) begin
+                ptsz_ptr_q[ptsz_np_q] <= ptsi_res_q;
+                ptsz_np_q <= ptsz_np_q + 1;
+              end
+              ph_q <= '0; st_q <= S_RES;
+            end
+          end
           // ---- queued branch-target + call-target existence check ----
           // (targets may be backward edges to a loop continue block, so
           // only the label-existence bit is verified; a call target is
@@ -2890,6 +2982,10 @@ module g6lc_apu_shmod
             // was seen, or both an OpStore and an SBUF variable exist
             done_pl_o.entry.vs_sidefx <=
                 vs_sidefx_q | (vs_store_q & vs_sbuf_q);
+            // lgpt largePoints: the VS wrote gl_PointSize through a
+            // gl_PerVertex OUTPUT access chain — slot 9 of its out record
+            // is fresh, so the rasterizer may honour pointSize>1.
+            done_pl_o.entry.vs_ptsz <= vs_ptsz_q;
             done_pl_o.n_regs <= n_regs_q;
             done_pl_o.n_vars <= n_init_q;
             st_q <= S_IDLE;

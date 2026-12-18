@@ -2103,7 +2103,10 @@ module g6lc_apu_rast
     // the square centres on vxi_q[0]/vyi_q[0].  pt_sz_w is the integer
     // point size in pixels [1..64] (f_line_w clamps + rounds); each axis
     // covers exactly pt_sz_w consecutive pixels from the lo bound.
-    wire [6:0]         pt_sz_w  = f_line_w(psz_q);
+    // dr_q.vs_ptsz gates the read: when the VS did not write a
+    // gl_PointSize output, record slot 9 is stale and the point falls
+    // back to the 1 px default (s==1 collapses to the legacy pixel).
+    wire [6:0]         pt_sz_w  = dr_q.vs_ptsz ? f_line_w(psz_q) : 7'd1;
     wire signed [15:0] pt_px0_w = f_pt_lo(vxi_q[0], pt_sz_w);
     wire signed [15:0] pt_px1_w = pt_px0_w + signed'({1'b0, pt_sz_w}) - 16'sd1;
     wire signed [15:0] pt_py0_w = f_pt_lo(vyi_q[0], pt_sz_w);

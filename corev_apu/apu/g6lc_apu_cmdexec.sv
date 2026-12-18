@@ -4760,6 +4760,9 @@ module g6lc_apu_cmdexec
                 7'd61: begin
                   // P4 Vulkan 1.0/1.3/1.4 per-field dynamic state mask
                   dr_dynmask_q <= op_cpl_i.rdata[23:0];
+                  // lgpt: VS writes gl_PointSize -> VS-out record slot 9
+                  // is fresh; the rasteriser may size points from it
+                  rd_q.vs_ptsz <= op_cpl_i.rdata[24];
                 end
                 7'd62, 7'd63, 7'd64, 7'd65,
                 7'd66, 7'd67, 7'd68, 7'd69: begin

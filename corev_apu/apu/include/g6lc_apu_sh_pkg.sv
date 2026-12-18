@@ -391,6 +391,12 @@ package g6lc_apu_sh_pkg;
     // Computed at module commit from the opcode/variable scan; the
     // rasteriser ANDs !vs_sidefx into the vertex-reuse enable.
     logic        vs_sidefx;
+    // lgpt largePoints: the VS module writes gl_PointSize (a
+    // gl_PerVertex OUTPUT access-chain store) → its VS-out record
+    // slot 9 (byte 144) is freshly written each vertex, so the
+    // rasteriser may size point primitives from it.  0 → slot 9 is
+    // stale and points must fall back to the 1 px default.
+    logic        vs_ptsz;
   } apu_sh_entry_t;
 
   // ---- commit request/completion ------------------------------------

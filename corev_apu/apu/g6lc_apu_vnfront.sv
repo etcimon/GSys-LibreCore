@@ -732,6 +732,7 @@ module g6lc_apu_vnfront
     logic                gp_fdep_q;   // FS entry.fs_fdepth (writes FragDepth)
     logic                gp_bary_q;   // FS entry.fs_bary (BaryCoord payload)
     logic                gp_vsf_q;    // VS entry.vs_sidefx (TP5 vertex reuse)
+    logic                gp_pts_q;    // VS entry.vs_ptsz (lgpt: VS writes gl_PointSize)
     logic [4:0]          gp_nbind_q;
     logic [4:0]          gp_nattr_q;
     logic [4:0]          gp_i_q;      // binding/attr/attach/dyn cursor
@@ -1241,9 +1242,10 @@ module g6lc_apu_vnfront
       if (i >= 7'd57 && i <= 7'd60)
         return gp_blend_q[3'(i - 7'd53)];
       // P4 Vulkan 1.4 draw-state extension: w61 = 24-bit per-field
-      // dynamic state mask; w62..69 = vertex attributes 8..15.
+      // dynamic state mask + lgpt vs_ptsz at [24]; w62..69 = vertex
+      // attributes 8..15.
       if (i == 7'd61)
-        return {8'h0, gp_dynmask_q};
+        return {7'h0, gp_pts_q, gp_dynmask_q};
       if (i >= 7'd62 && i <= 7'd69)
         return gp_atr_q[4'(i - 7'd54)];
       // w70 = static VkPipelineRasterizationStateCreateInfo.lineWidth
@@ -1884,6 +1886,7 @@ module g6lc_apu_vnfront
         gp_mh0_q <= '0; gp_mh1_q <= '0;
         gp_mc0_q <= '0; gp_mc1_q <= '0; gp_fsm_q <= '0;
         gp_late_q <= 1'b0; gp_fdep_q <= 1'b0; gp_vsf_q <= 1'b0;
+        gp_pts_q <= 1'b0;
         pl_modh_q <= '0; pl_modc_q <= '0; pl_pin_q <= 1'b0;
         gp_nbind_q <= '0; gp_nattr_q <= '0; gp_i_q <= '0;
         gp_sp_q <= '0;
@@ -7432,6 +7435,10 @@ module g6lc_apu_vnfront
                 // flag; the draw record carries it to the rasteriser's
                 // vertex-reuse enable
                 gp_vsf_q  <= sm_entry_q.vs_sidefx;
+                // lgpt: VS writes gl_PointSize -> VS-out record slot 9 is
+                // fresh; the draw record carries it so the rasteriser may
+                // size point primitives from it (else falls back to 1 px)
+                gp_pts_q  <= sm_entry_q.vs_ptsz;
               end
               // keep the module materialized for the pipeline's
               // lifetime: an ObjTab pin makes a later module destroy
