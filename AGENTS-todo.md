@@ -586,8 +586,19 @@
   coords via `gfx_interp_map` extrapolation; per-pixel frag word
   resolved per covered sample.  Verified
   `ue_msaa{,4_}_{ftexi,ftex_bias,ftexq}_1` PASS, `.exp` differs
-  single-sample AND 2x vs 4x.  15 features done: persp,
-  ftexn/l/r/mir/c/s/gath/h/lod/pj/ary/i/bias/q.
+  single-sample AND 2x vs 4x.  **ftex DEPTH/FETCH/RAW family MSAA
+  DONE — the whole `ftex*` elif family is now converted:**
+  dref+dri→`_ftexd_fw` (single-mip PCF, implicit lambda moot),
+  dpi+dpe→`_ftexdp_fw` (proj `xy/q` divide PCF), dg→`_ftexdg_fw`
+  (OpImageDrefGather 4-pt compare), fetch/u32/rgba32→FragCoord
+  `px&3,py&3` integer texel on `gfx_tri_coverage`→`mcov` (uniform
+  per-pixel frag, no varying), pi→`_covkeys`/`_pos` ilod_v derivative
+  family (divided coord).  Verified `ue_msaa{,4_}_{ftex_dref,
+  ftex_dri,ftex_dpi,ftex_dpe,ftex_dg,ftexfetch,ftex_u32,
+  ftex_rgba32,ftexpi}_1` all PASS, `.exp` differs single-sample AND
+  2x vs 4x; single-sample refs unchanged.  **24 features done:**
+  persp + the complete ftex* family (n/l/r/mir/c/s/gath/h/lod/i/
+  bias/q/pj/ary/dref/dri/dpi/dpe/dg/fetch/u32/rgba32/pi).
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
