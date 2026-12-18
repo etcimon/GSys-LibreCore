@@ -433,8 +433,16 @@
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
-  (7) **Resolve** — `APU_XFER_OP_RESOLVE`/tile_buf already box-average
-  ms→1x but need real ms sources (stage 1).
+  (7) **Resolve** — NOT implemented.  `APU_XFER_OP_RESOLVE`
+  (`vkCmdResolveImage{,2}`) is routed through the xfer I2I path
+  (`is_i2i`, `g6lc_apu_xfer.sv` L332/1183-1200) which does a 1:1 texel
+  copy with only a bytes-per-texel equality check — it does NOT average
+  the `samples` planes nor account for the ms→1× footprint change.
+  `g6lc_apu_tile_buf`'s 2×2 box-average resolve port (`res_en_i`/
+  `res_rgba_o`) is **orphaned** — the module is never instantiated, so
+  that path is dead RTL.  Real resolve needs a dedicated xfer mode (or
+  tile_buf integration) that reads `samples` planes per dst pixel,
+  averages (box/RGBA8 at minimum), and writes the 1× image.
   (8) **Model/oracle** — `vn_golden.py` creates all images `samples=1`
   (L6902+); needs ms image model + per-sample coverage oracle +
   resolve, else vectors can't be generated.  **Image-object metadata
@@ -454,7 +462,8 @@
   landed** (per-sample coverage mask `msaa_cov_w`→`fs_msaa_q`, gated
   `msaa_samples`, unused downstream); C=per-sample depth+stencil;
   D=per-sample colour write; E=sampleShading +alphaToCoverage;
-  F=resolve e2e + vectors.  Verify each stage bit-exact vs a
+  F=**resolve RTL** (xfer averaging or tile_buf) + oracle pixel-data +
+  vectors.  Verify each stage bit-exact vs a
   lavapipe-msaa oracle before advancing.  **Risk:** the
   image-layout change (stage A) has the widest blast radius (xfer,
   clears, sampling, barriers) — landed alone, regression-swept
