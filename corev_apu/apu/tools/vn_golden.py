@@ -14995,65 +14995,86 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         _f32(d - s) if bop_op == 2 else
                         (s if s < d else d) if bop_op == 3 else
                         (s if d < s else d))
-            exp_img = []
-            # rgba16f stores four fp16 channels per 8 B pixel; the
-            # readback gate emits two 32-bit words per pixel.  exp_img
-            # therefore holds one 64-bit value per pixel on this path:
-            # {A16,B16,G16,R16} with the low word {G,R} first in memory.
-            _clr64 = None
-            if is_rgba16f:
-                _hc = [cl_f32_f16(f32b(_d))
-                       for _d in (0.25, 0.5, 0.125, 0.375)]
-                _clr64 = ((_hc[3] << 48) | (_hc[2] << 32) |
-                          (_hc[1] << 16) | _hc[0])
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(_clr64 if is_rgba16f else clr_w)
-                elif is_r32f or is_r32u:
-                    # raw32 (is_bloff only): the stored pixel is res_q[0]
-                    # = the interpolated channel-0 f32 written raw — no
-                    # UNORM encode, no clamp, channels 1..3 ignored.  On
-                    # r32u the FS bitcasts vcol.r to uint, so the stored
-                    # bits are the same f32b(_v[0]) word.
-                    exp_img.append(f32b(_v[0]))
-                elif is_rgba16f:
-                    # rgba16f (is_bloff only): f32->f16 per channel, RNE,
-                    # saturate to inf — the same conversion the raster
-                    # f_f32_f16 performs.  No UNORM scale, no clamp.
-                    _h = [cl_f32_f16(f32b(_v[c])) for c in range(4)]
-                    exp_img.append((_h[3] << 48) | (_h[2] << 32) |
-                                   (_h[1] << 16) | _h[0])
-                else:
-                    # is_gpush: fs_push emits o.rgb = vcol.rgb + pc.rgb,
-                    # o.a = 1.0 (pc = the vkCmdPushConstants vec4
-                    # (0.1,0.2,0.3,1.0), only .rgb consumed).  Model the
-                    # fp32 add exactly: fp32(vcol)+fp32(pc) correctly-
-                    # rounded, then _enc8 store-encodes; alpha is the
-                    # forced 1.0, not vcol.a.  Checked before is_bloff
-                    # (is_bloff forces is_bop, so gpush rides that branch).
-                    _PC = (0.1, 0.2, 0.3)
-                    _rb = ([(_enc8(c, _f32(_v[c] + _f32(_PC[c])))
-                             if c < 3 else _enc8(3, 1.0))
-                            for c in range(4)]
-                           if is_gpush else
-                           # alphaToOne replaces the post-blend alpha with
-                           # 1.0 at writeback (rast rop_b3); blend is off on
-                           # the bloff base so _v is already post-blend.
-                           [_enc8(c, 1.0 if (is_a2o and c == 3) else _v[c])
-                            for c in range(4)]
-                           if is_bloff else
-                           [_enc8(c, _bopv(_v[c], _df[c]))
-                            for c in range(4)])
-                    if is_cwm:
-                        # colourWriteMask: channels whose mask bit is clear
-                        # keep the dst (clear) byte instead of the blend.
-                        _rb = [_rb[c] if (cwm_mask >> c) & 1
-                               else (clr_w >> (8 * c)) & 0xFF
-                               for c in range(4)]
-                    exp_img.append(_rb[0] | (_rb[1] << 8) |
-                                   (_rb[2] << 16) | (_rb[3] << 24))
+            def _bop_word(_v):
+                # UNORM8 blend word for interpolated src _v over the
+                # clear-derived dst _df — the is_gpush/is_bloff/is_a2o/
+                # is_cwm/_bopv sub-case chain, shared by both paths.
+                _PC = (0.1, 0.2, 0.3)
+                _rb = ([(_enc8(c, _f32(_v[c] + _f32(_PC[c])))
+                         if c < 3 else _enc8(3, 1.0))
+                        for c in range(4)]
+                       if is_gpush else
+                       # alphaToOne replaces the post-blend alpha with
+                       # 1.0 at writeback (rast rop_b3); blend is off on
+                       # the bloff base so _v is already post-blend.
+                       [_enc8(c, 1.0 if (is_a2o and c == 3) else _v[c])
+                        for c in range(4)]
+                       if is_bloff else
+                       [_enc8(c, _bopv(_v[c], _df[c]))
+                        for c in range(4)])
+                if is_cwm:
+                    # colourWriteMask: channels whose mask bit is clear
+                    # keep the dst (clear) byte instead of the blend.
+                    _rb = [_rb[c] if (cwm_mask >> c) & 1
+                           else (clr_w >> (8 * c)) & 0xFF
+                           for c in range(4)]
+                return _rb[0] | (_rb[1] << 8) | (_rb[2] << 16) | \
+                    (_rb[3] << 24)
+            if is_msaa and not (is_rgba16f or is_r32f or is_r32u):
+                # UNORM8 blend resolve: dst==clear for every sample of a
+                # fresh draw, so the blended word is sample-invariant per
+                # pixel — evaluate src vcol at each mcov centre, blend,
+                # resolve per covered sample.  (rgba16f/r32f/r32u MSAA
+                # resolve is not UNORM8-modelled; those combos stay on
+                # the single-sample path.)
+                _gm = gfx_interp_map(TRI, [COL] * 3, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _bop_word(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                exp_img = []
+                # rgba16f stores four fp16 channels per 8 B pixel; the
+                # readback gate emits two 32-bit words per pixel.
+                # exp_img therefore holds one 64-bit value per pixel on
+                # this path: {A16,B16,G16,R16} with the low word {G,R}
+                # first in memory.
+                _clr64 = None
+                if is_rgba16f:
+                    _hc = [cl_f32_f16(f32b(_d))
+                           for _d in (0.25, 0.5, 0.125, 0.375)]
+                    _clr64 = ((_hc[3] << 48) | (_hc[2] << 32) |
+                              (_hc[1] << 16) | _hc[0])
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    if _v is None:
+                        exp_img.append(_clr64 if is_rgba16f else clr_w)
+                    elif is_r32f or is_r32u:
+                        # raw32 (is_bloff only): the stored pixel is
+                        # res_q[0] = the interpolated channel-0 f32 written
+                        # raw — no UNORM encode, no clamp, channels 1..3
+                        # ignored.  On r32u the FS bitcasts vcol.r to
+                        # uint, so the stored bits are the same f32b word.
+                        exp_img.append(f32b(_v[0]))
+                    elif is_rgba16f:
+                        # rgba16f (is_bloff only): f32->f16 per channel,
+                        # RNE, saturate to inf — the same conversion the
+                        # raster f_f32_f16 performs.  No UNORM scale/clamp.
+                        _h = [cl_f32_f16(f32b(_v[c])) for c in range(4)]
+                        exp_img.append((_h[3] << 48) | (_h[2] << 32) |
+                                       (_h[1] << 16) | _h[0])
+                    else:
+                        exp_img.append(_bop_word(_v))
         elif is_bfac:
             # blendFactor ADD: sf/df operand values via f_fbase mirror
             # (src/dst colour/alpha per component, constants unused),
@@ -15087,26 +15108,45 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     # blendConstants[c] (c==3 -> the alpha constant).
                     b = _f32(_BLC[c])
                 return _f32(1.0 - b) if f in (3, 5, 7, 9, 12, 14) else b
-            exp_img = []
-            for w in range(CW * CH):
-                _px, _py = w % CW, w // CW
-                _v = _gp.get((_px, _py))
-                if _v is None:
-                    exp_img.append(clr_w)
-                else:
-                    _rb = []
-                    for c in range(4):
-                        # channels 0..2 blend with the colour factors,
-                        # channel 3 (alpha) with the alpha factors.
-                        _sf = _sfc if c < 3 else _sfa
-                        _dfac = _dfc if c < 3 else _dfa
-                        _sfv = _fbv(_sf, c, _v, _df)
-                        _dfv = _fbv(_dfac, c, _v, _df)
-                        _bm1 = _f32(_v[c] * _sfv)
-                        _bm2 = _f32(_df[c] * _dfv)
-                        _rb.append(cl_f32_u8(f32b(_f32(_bm1 + _bm2))))
-                    exp_img.append(_rb[0] | (_rb[1] << 8) |
-                                   (_rb[2] << 16) | (_rb[3] << 24))
+            def _bfac_fw(_v):
+                _rb = []
+                for c in range(4):
+                    # channels 0..2 blend with the colour factors,
+                    # channel 3 (alpha) with the alpha factors.
+                    _sf = _sfc if c < 3 else _sfa
+                    _dfac = _dfc if c < 3 else _dfa
+                    _sfv = _fbv(_sf, c, _v, _df)
+                    _dfv = _fbv(_dfac, c, _v, _df)
+                    _bm1 = _f32(_v[c] * _sfv)
+                    _bm2 = _f32(_df[c] * _dfv)
+                    _rb.append(cl_f32_u8(f32b(_f32(_bm1 + _bm2))))
+                return _rb[0] | (_rb[1] << 8) | (_rb[2] << 16) | \
+                    (_rb[3] << 24)
+            if is_msaa:
+                # blend is per-sample but dst==clear for every sample of a
+                # fresh draw, so the blended word is sample-invariant;
+                # evaluate src vcol at each mcov pixel centre and resolve.
+                _gm = gfx_interp_map(TRI, [COL] * 3, VP, SC, list(mcov))
+                _ns = 1 << msaa_ns
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _mk = mcov.get((_px, _py), 0)
+                    if not _mk:
+                        exp_img.append(clr_w)
+                        continue
+                    _v = _gm.get((_px, _py))
+                    _fw = _bfac_fw(_v) if _v is not None else clr_w
+                    _sw = [_fw if (_mk >> _s) & 1 else clr_w
+                           for _s in range(_ns)]
+                    exp_img.append(msaa_resolve_px(_sw, msaa_ns))
+            else:
+                exp_img = []
+                for w in range(CW * CH):
+                    _px, _py = w % CW, w // CW
+                    _v = _gp.get((_px, _py))
+                    exp_img.append(_bfac_fw(_v)
+                                   if _v is not None else clr_w)
         elif is_grad or is_fcolor or is_mrt:
             # smooth-varying interpolation: per-pixel bit-exact fpnew
             # oracle -> interpolated f32 vcol vec4; pack per the FS.

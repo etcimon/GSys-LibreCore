@@ -604,8 +604,21 @@
   per-pixel word resolved over `mcov`.  `ue_msaa{,4_}_gpos_{deriv,
   deriv2,demdrv}_1` PASS (`cases=27`); single-sample refs unchanged.
   (deriv `.exp` 2x==4x is expected — fullscreen gradient fully covers
-  every pixel so resolve==frag.)  **27 features done:** persp + full
-  ftex* + deriv/deriv2/demdrv.
+  every pixel so resolve==frag.)  **blend-factor/op MSAA DONE:**
+  `is_bfac`/`is_bop` extract the per-pixel UNORM8 blend word into
+  `_bfac_fw`/`_bop_word` closures (gpush/bloff/a2o/cwm/_bopv chain
+  shared); under `is_msaa` dst==clear per sample so the blended word
+  is sample-invariant — `gfx_interp_map(TRI,[COL]*3,…)` over `mcov`
+  centres → blend → `msaa_resolve_px`.  `is_bop` MSAA covers the
+  UNORM8 path only; rgba16f/r32f/r32u sub-cases stay single-sample
+  (`msaa_resolve_px` is UNORM8-only).  `ue_msaa{,4_}_{bfacdst,bfacsrc,
+  bfacsat,bfaccc,bfac1mcc,bfomsc,bfomsa,bfomda,bfacal,bfzero,bopadd,
+  bopsub,bopmin,bopmax,boprsub}_1` all PASS (`cases=27`), `.exp`
+  differs single-sample AND 2x vs 4x — except `bfzero` whose
+  ZERO·src+ONE·dst collapses to dst=clear for every sample so 2x==4x
+  is expected (still differs single-sample, still exercises resolve).
+  Single-sample refs unchanged.  **42 features done:** persp + full
+  ftex* + deriv/deriv2/demdrv + bfac*/bop* blend family.
   (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
