@@ -469,7 +469,11 @@
   `ue_gpos_msaa{,4_}lopxor_1` PASS; all 15 single-sample lop vectors
   unchanged.  **Still single-sample:** dual-src blend only
   (`S_ROP_D1`/`D2`→`S_ROP_DI`) — reads dst once, writes plane-0.
-  (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
+  **Blocked:** the oracle has NO dual-src support (no 2-output FS /
+  blend-factor≥15 / src1 model — `vn_golden.py` has no `src1`/`dualsrc`
+  handling), so dual-src is untested even single-sample; an MSAA
+  per-sample dual-src loop can't be verified until oracle dual-src
+  lands.  (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
   `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
   (7) **Resolve** — **DONE & VERIFIED** (`ue_gpos_msaa_1`/`ue_gpos_msaa4_1`

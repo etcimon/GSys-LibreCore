@@ -390,7 +390,8 @@ module g6lc_apu_rast
       // S_ROP_WR writes the result to the same per-sample address then
       // loops back through S_ROP_BN until the coverage cursor
       // (ms_cnxt_w) is exhausted.  Dual-src blend (S_ROP_D1/D2) is the
-      // remaining single-sample dst-read path.
+      // remaining single-sample dst-read path — the oracle has no
+      // dual-src support, so it cannot be verified yet.
       S_ROP_BN       // issue per-sample dst read -> S_MPW/S_ROP_DI|LOP
     } st_e;
     st_e st_q;
