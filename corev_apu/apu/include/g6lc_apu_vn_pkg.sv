@@ -2329,16 +2329,16 @@ package g6lc_apu_vn_pkg;
     48'h01FF00000000, // U32 a=127 b=0x0 depthBiasClamp KEEP
     48'h01FF00000000, // U32 a=127 b=0x0 depthBiasSlopeFactor KEEP
     48'h017F00000000, // U32 a=127 b=0x0 lineWidth
-    48'h040700000009, // PTR a=7 b=0x9 pMultisampleState
+    48'h048700000009, // PTR a=7 b=0x9 pMultisampleState KEEP
     48'h050000000042, // STYPE a=0 b=0x42 sType
     48'h060000000235, // PNEXT a=0 b=0x235 pNext
     48'h017F00000000, // U32 a=127 b=0x0 flags
-    48'h017F00000000, // U32 a=127 b=0x0 rasterizationSamples
-    48'h017F00000000, // U32 a=127 b=0x0 sampleShadingEnable
+    48'h01FF00000000, // U32 a=127 b=0x0 rasterizationSamples KEEP
+    48'h01FF00000000, // U32 a=127 b=0x0 sampleShadingEnable KEEP
     48'h017F00000000, // U32 a=127 b=0x0 minSampleShading
     48'h090000000003, // BLOB a=0 b=0x3 pSampleMask
-    48'h017F00000000, // U32 a=127 b=0x0 alphaToCoverageEnable
-    48'h017F00000000, // U32 a=127 b=0x0 alphaToOneEnable
+    48'h01FF00000000, // U32 a=127 b=0x0 alphaToCoverageEnable KEEP
+    48'h01FF00000000, // U32 a=127 b=0x0 alphaToOneEnable KEEP
     48'h048700000018, // PTR a=7 b=0x18 pDepthStencilState KEEP
     48'h050000000043, // STYPE a=0 b=0x43 sType
     48'h060000000236, // PNEXT a=0 b=0x236 pNext

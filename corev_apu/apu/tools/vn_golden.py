@@ -2430,6 +2430,19 @@ class FrontModel(ObjectTable, PayloadMemory):
             return fail()
         dbe = 1 if nx() else 0               # depthBiasEnable
         dbc, dbk, dbs = nx(), nx(), nx()     # constant, clamp, slope
+        # optional multisample state; absent -> every field 0.  The kept
+        # staged words are {rasterizationSamples, sampleShadingEnable,
+        # alphaToCoverageEnable, alphaToOneEnable} in vk.xml order —
+        # minSampleShading and pSampleMask are wire-consumed, not staged.
+        msaa = ssh = a2c = a2o = 0
+        if nx() != 0:                        # pMultisampleState pres
+            ms = nx()                        # rasterizationSamples
+            if ms not in (1, 2, 4):          # VK_SAMPLE_COUNT_*_BIT
+                return fail()
+            ssh = 1 if nx() else 0           # sampleShadingEnable
+            a2c = 1 if nx() else 0           # alphaToCoverageEnable
+            a2o = 1 if nx() else 0           # alphaToOneEnable
+            msaa = {1: 0, 2: 1, 4: 2}[ms]
         # optional depth/stencil state; absent -> every field 0
         dte = dwr = dcmp = dbn = sten = 0
         sfo = [0, 0, 0, 0]                   # front fail/pass/dfail/cmp
@@ -2574,10 +2587,13 @@ class FrontModel(ObjectTable, PayloadMemory):
                              (fmt << 12) | (off & 0xFFF))
             else:
                 words.append(0)
-        # w25 (vnfront gp_pay_w): {lop[22:19], loe[18], sc_static[17],
+        # w25 (vnfront gp_pay_w): {bary[31], a2o[30], a2c[29], ssh[28],
+        #   msaa[27:26], lop[22:19], loe[18], sc_static[17],
         #   vp_static[16], dcl[15], natt[14:12], rsd[11], poly[10:9],
         #   sten[8], dbe[7], dcmp[6:4], dbn[3], bcdyn[2], dwr[1], dte[0]}
-        words.append(((lop & 0xF) << 19) | (loe << 18) |
+        words.append((a2o << 30) | (a2c << 29) | (ssh << 28) |
+                     (msaa << 26) |
+                     ((lop & 0xF) << 19) | (loe << 18) |
                      ((spa and not scdyn) << 17) |
                      ((vpa and not vpdyn) << 16) | (dcl << 15) |
                      ((natt & 7) << 12) | (rsd << 11) | ((poly & 3) << 9) |
@@ -12680,6 +12696,13 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # still emitted (state transports) but blending is bypassed, so
         # the covered pixel is the src vcol packed UNORM8, not src OP dst.
         is_bloff = 'bloff' in gfx
+        # a2o: alphaToOneEnable — VkPipelineMultisampleStateCreateInfo is
+        # emitted (rasterizationSamples=1, the rest off) so the fragment
+        # writeback stores alpha=1.0 regardless of the FS output alpha.
+        # Rides the is_bloff base so blending stays off and the covered
+        # pixel is the raw FS colour — the alpha channel is the only
+        # observable delta.
+        is_a2o = 'a2o' in gfx
         # r32f: R32_SFLOAT colour attachment (vkfmt 100, device fmt 7) —
         # the raw32 single-word store of res_q[0], no UNORM, no clamp.
         # Only the blend-disabled is_bloff path is adapted (covered px =
@@ -12886,6 +12909,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         if is_vattr8u1 and not is_bloff:
             raise ValueError('vattr8u1 vertex attribute only adapted on '
                              'the is_bloff path')
+        if is_a2o and not is_bloff:
+            raise ValueError('alphaToOne only adapted on the is_bloff '
+                             'path (blend-off keeps _v post-blend)')
         # _enc8: store encode for one f32 channel on attachment 0 — on an
         # sRGB attachment RGB goes linear-u12 -> sRGB8 while alpha (and
         # every channel on a non-sRGB attachment) stays UNORM8.  Mirrors
@@ -14409,7 +14435,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                              if c < 3 else _enc8(3, 1.0))
                             for c in range(4)]
                            if is_gpush else
-                           [_enc8(c, _v[c]) for c in range(4)]
+                           # alphaToOne replaces the post-blend alpha with
+                           # 1.0 at writeback (rast rop_b3); blend is off on
+                           # the bloff base so _v is already post-blend.
+                           [_enc8(c, 1.0 if (is_a2o and c == 3) else _v[c])
+                            for c in range(4)]
                            if is_bloff else
                            [_enc8(c, _bopv(_v[c], _df[c]))
                             for c in range(4)])
@@ -16491,7 +16521,18 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         depthBiasClamp=f32b(1.0 if is_dbias else 0.0),
                         depthBiasSlopeFactor=f32b(0.0),
                         lineWidth=f32b(1.0)),
-                    pMultisampleState=None,
+                    # alphaToOneEnable — emitted only for the a2o session so
+                    # every other vector keeps pMultisampleState=None
+                    # (presence=0). rasterizationSamples=1 keeps the draw
+                    # single-sample; sampleShading/minSampleShading/
+                    # pSampleMask/alphaToCoverage stay off.
+                    pMultisampleState=(
+                        st('VkPipelineMultisampleStateCreateInfo',
+                           flags=0, rasterizationSamples=1,
+                           sampleShadingEnable=0,
+                           minSampleShading=f32b(0.0), pSampleMask=None,
+                           alphaToCoverageEnable=0, alphaToOneEnable=1)
+                        if is_a2o else None),
                     # stencil op select across the session variants — every
                     # field reduces to the original zeros / compareOp=ALWAYS /
                     # reference=0 for non-stencil sessions (byte-identical).

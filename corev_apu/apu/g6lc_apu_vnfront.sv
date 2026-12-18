@@ -6846,6 +6846,12 @@ module g6lc_apu_vnfront
               gp_sbf_q <= '0; gp_sbp_q <= '0; gp_sbd_q <= '0; gp_sbc_q <= '0;
               gp_sfm_q <= '0; gp_sfw_q <= '0; gp_sfr_q <= '0;
               gp_sbm_q <= '0; gp_sbw_q <= '0; gp_sbr_q <= '0;
+              // G-MSAA: fields of the optional pMultisampleState are not
+              // staged when the struct is absent — clear them so a
+              // pipeline never inherits the previous pipeline's
+              // multisample/alpha state
+              gp_msaa_q <= 2'd0; gp_ssh_q <= 1'b0;
+              gp_a2c_q <= 1'b0; gp_a2o_q <= 1'b0;
               state_q  <= StGpRd;
             end else begin
               stg_i_q   <= StgBits'({2'b0, blob_i_q} * 3'd5);
@@ -6866,6 +6872,8 @@ module g6lc_apu_vnfront
           //   scissorCount; pScissors array count; the four VkRect2D
           //   ints;
           //   pRasterizationState pres; cullMode; frontFace;
+          //   pMultisampleState pres; when present {rasterizationSamples,
+          //   sampleShadingEnable, alphaToCoverageEnable, alphaToOneEnable};
           //   pDepthStencilState pres; {depthTest, depthWrite,
           //   compareOp, stencilTest} when present;
           //   pColorBlendState pres; attachmentCount; the eight
@@ -7105,6 +7113,31 @@ module g6lc_apu_vnfront
               end
               7'd67: begin // depthBiasSlopeFactor
                 gp_dbs_q <= stg_word_q;
+                gp_ph_q  <= 7'd92; state_q <= StGpRd;
+              end
+              7'd92: begin // pMultisampleState presence (optional)
+                gp_ph_q <= (stg_word_q == 32'h0) ? 6'd22 : 7'd93;
+                state_q <= StGpRd;
+              end
+              7'd93: begin // rasterizationSamples (VK_SAMPLE_COUNT_*_BIT)
+                if (stg_word_q == 32'd1) begin
+                  gp_msaa_q <= 2'd0; gp_ph_q <= 7'd94; state_q <= StGpRd;
+                end else if (stg_word_q == 32'd2) begin
+                  gp_msaa_q <= 2'd1; gp_ph_q <= 7'd94; state_q <= StGpRd;
+                end else if (stg_word_q == 32'd4) begin
+                  gp_msaa_q <= 2'd2; gp_ph_q <= 7'd94; state_q <= StGpRd;
+                end else state_q <= StPipeFail;
+              end
+              7'd94: begin // sampleShadingEnable
+                gp_ssh_q <= (stg_word_q != 32'h0);
+                gp_ph_q  <= 7'd95; state_q <= StGpRd;
+              end
+              7'd95: begin // alphaToCoverageEnable
+                gp_a2c_q <= (stg_word_q != 32'h0);
+                gp_ph_q  <= 7'd96; state_q <= StGpRd;
+              end
+              7'd96: begin // alphaToOneEnable
+                gp_a2o_q <= (stg_word_q != 32'h0);
                 gp_ph_q  <= 6'd22; state_q <= StGpRd;
               end
               6'd22: begin // pDepthStencilState presence (optional)
