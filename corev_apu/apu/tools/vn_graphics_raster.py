@@ -46,6 +46,13 @@ def _line_w_px(lw):
     return 64 if val > 64 else (val & 0x7F)
 
 
+def _pt_lo(v, s):
+    """Mirror g6lc_apu_rast f_pt_lo: left/top pixel index of the point
+    square — floor((v - 128*s + 128)/256) on the signed 16.8 window
+    coord v.  Python >> is arithmetic (floor), matching RTL >>>."""
+    return (v - 128 * s + 128) >> 8
+
+
 @dataclass(frozen=True)
 class Raster:
     """One bounded raster stage over VS-out records.
@@ -482,14 +489,23 @@ class RasterRuntime:
         dbias = (self._depth_bias(vx, vy, clip)
                  if self.operation.depth_bias is not None else 0.0)
         if self.operation.topology == 0:
-            # POINT_LIST: one fragment at the vertex's pixel; a=b=0, t=0
-            # makes _poly_pixel yield the vertex's own attributes.
-            px, py = vx[0] >> 8, vy[0] >> 8
-            items = ([(px, py, 0, 0, 0.0)]
-                     if x_lo <= px < x_hi and y_lo <= py < y_hi else [])
+            # lgpt largePoints: a POINT_LIST vertex rasterizes as an
+            # s x s square (s = pointSize px, record byte 144) centred on
+            # its window coord; s == 1 collapses to the legacy single
+            # pixel.  a=b=0, t=0 makes _poly_pixel yield the vertex's own
+            # attributes for every covered fragment.
+            vo = self._vert_offsets(t)
+            rec = self.operation.vary[vo[0]:vo[0] + VARY_STRIDE]
+            psz = struct.unpack_from('<I', rec, 144)[0]
+            s = _line_w_px(psz)
+            px0, py0 = _pt_lo(vx[0], s), _pt_lo(vy[0], s)
+            items = [(px, py, 0, 0, 0.0)
+                     for px in range(px0, px0 + s)
+                     for py in range(py0, py0 + s)
+                     if x_lo <= px < x_hi and y_lo <= py < y_hi]
             return {'poly': items, 'pidx': 0, 'clip': clip, 't': t,
                     'vpp': self.vpp, 'dbias': dbias,
-                    'voffs': self._vert_offsets(t)}
+                    'voffs': vo}
         if self.operation.topology in (1, 2):
             # LINE_LIST/LINE_STRIP: the segment v0->v1 rasterizes as one
             # Bresenham; polygonMode does not apply to line primitives.

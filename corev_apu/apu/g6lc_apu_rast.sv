@@ -344,7 +344,11 @@ module g6lc_apu_rast
       S_F_WB2,       // capture pv2*rs -> conv_q[2]
       S_F_WB3,       // t_wq @+144 {persp.y, persp.x}
       S_F_WB4,       // t_wq @+152 {nopersp.x, persp.z}
-      S_F_WB5        // t_wq @+160 {nopersp.z, nopersp.y} -> S_F_LSET
+      S_F_WB5,       // t_wq @+160 {nopersp.z, nopersp.y} -> S_F_LSET
+      // lgpt largePoints: POINT_LIST fetches gl_PointSize (VS-out record
+      // slot 9, byte 144) before varying/init so S_LN_INIT can size the
+      // point square.  Appended so all earlier state numbers hold.
+      S_PT_PSZ       // capture PointSize f32 -> continue varying/init
     } st_e;
     st_e st_q;
 
@@ -938,6 +942,9 @@ module g6lc_apu_rast
     logic [6:0]   lw_px_q;                  // clamped integer line width [1..64]
     logic signed [7:0] lw_off_q, lw_lo_q, lw_hi_q;
     logic         lw_xmaj_q;                // 1 = X-major (expand Y), 0 = Y-major (expand X)
+    // lgpt largePoints: raw f32 gl_PointSize latched from VS-out record
+    // slot 9 (byte 144) at S_PT_PSZ; integer size derives via f_line_w.
+    logic [31:0]  psz_q;
     logic [15:0]  prim_layer_q;             // active primitive Layer (0..2047)
     logic [3:0]   prim_vp_q;                // active primitive ViewportIndex (0..15)
     logic [3:0]   msaa_cov_q;               // per-sample MSAA coverage mask [3:0]
@@ -1376,6 +1383,20 @@ module g6lc_apu_rast
       if (exp >= 8'd133) return 7'd64;                        // >= 64.0 -> clamp 64
       val = ({9'h1, lw[22:0]} + (32'h1 << (8'd149 - exp))) >> (8'd150 - exp);
       return (val == 32'd0) ? 7'd1 : (val > 32'd64) ? 7'd64 : val[6:0];
+    endfunction
+
+    // lgpt largePoints: left/top pixel index of the point square.  The
+    // square has side s = pointSize pixels centred on the window coord
+    // v/256; the covered run is the s consecutive pixels beginning at
+    // floor(v/256 - s/2 + 0.5).  This yields exactly s pixels per axis
+    // (s == 1 collapses to the single pixel floor(v/256), matching the
+    // legacy 1-px point path) and centres the block on the point.
+    function automatic logic signed [15:0] f_pt_lo(
+        input logic signed [31:0] v, input logic [6:0] s);
+      logic signed [31:0] sv, n;
+      sv = s;
+      n  = v - (sv * 32'sd128) + 32'sd128;   // v - 128*s + 128
+      return n >>> 8;                          // floor(n/256)
     endfunction
 
     // Standard Vulkan MSAA sub-pixel sample offsets (8-bit fixed [0..255])
@@ -2077,6 +2098,26 @@ module g6lc_apu_rast
     wire signed [15:0] ln_lxe_w = lw_xmaj_q ? lx_q : lx_q + signed'({{8{lw_off_q[7]}}, lw_off_q});
     wire signed [15:0] ln_lye_w = lw_xmaj_q ? ly_q + signed'({{8{lw_off_q[7]}}, lw_off_q}) : ly_q;
     wire [7:0]  stip_fac_eff_w  = (dr_q.stip_fac == 8'd0) ? 8'd1 : dr_q.stip_fac;
+    // lgpt largePoints: square bounds for a POINT_LIST primitive.  The
+    // point vertex is always record index f_pi(0) == p_q (l0_w == 0), so
+    // the square centres on vxi_q[0]/vyi_q[0].  pt_sz_w is the integer
+    // point size in pixels [1..64] (f_line_w clamps + rounds); each axis
+    // covers exactly pt_sz_w consecutive pixels from the lo bound.
+    wire [6:0]         pt_sz_w  = f_line_w(psz_q);
+    wire signed [15:0] pt_px0_w = f_pt_lo(vxi_q[0], pt_sz_w);
+    wire signed [15:0] pt_px1_w = pt_px0_w + signed'({1'b0, pt_sz_w}) - 16'sd1;
+    wire signed [15:0] pt_py0_w = f_pt_lo(vyi_q[0], pt_sz_w);
+    // Effective Bresenham endpoints (signed 16.8 -> integer pixel, kept at
+    // 32 bits so the delta comparisons match the legacy vxi_q>>>8 width).
+    // For a POINT_LIST primitive the point square is walked as a
+    // degenerate horizontal "line": start at the square's top-left
+    // (px0,py0), end at (px1,py0) — the y extent is supplied by the
+    // lw_off perpendicular expansion below, not by the endpoint.  For
+    // lines/segments the real vertex endpoints are used.
+    wire signed [31:0] ln_x0_w = point_w ? 32'(pt_px0_w) : (vxi_q[l0_w] >>> 8);
+    wire signed [31:0] ln_y0_w = point_w ? 32'(pt_py0_w) : (vyi_q[l0_w] >>> 8);
+    wire signed [31:0] ln_x1_w = point_w ? 32'(pt_px1_w) : (vxi_q[l1_w] >>> 8);
+    wire signed [31:0] ln_y1_w = point_w ? 32'(pt_py0_w) : (vyi_q[l1_w] >>> 8);
 
     // Low-FO4 16-bit stride shift-add (eliminates 32x16 Mul on S_GA_ATTR!)
     function automatic logic [31:0] f_mul_stride_sa(input logic [31:0] idx, input logic [15:0] str);
@@ -3530,16 +3571,18 @@ module g6lc_apu_rast
                 ln_q <= 1'b0;
                 t_pd();
                 st_q <= S_PR_I0;
-              end else if (dr_q.fs_in_mask[0]) begin
+              end else begin
+                // lgpt: fetch gl_PointSize (VS-out record slot 9 @ byte
+                // 144) before the varying/init path so S_LN_INIT can size
+                // the point square.
                 mp_we_q <= 1'b0;
                 mp_addr_q <= {32'h0, vso_q} +
-                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
+                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd144;
                 mp_data_q <= '0; mp_strb_q <= '0;
-                mp_ret_q <= S_LN_VF2;
+                mp_ret_q <= S_PT_PSZ;
                 mp_acked_q <= 1'b0;
                 st_q <= S_MPW;
-              end else
-                st_q <= S_LN_INIT;
+              end
             end else begin
               fp_a_q <= '0;
               fp_b_q <= vnd_q[1][0]; fp_c_q <= 32'h3F800000;
@@ -4331,6 +4374,22 @@ module g6lc_apu_rast
             end
           end
           // ---- 1 px line list / strip (Bresenham) ----------------------
+          // lgpt: PointSize fetch returned — latch the f32 (low 32 of the
+          // 8-byte read at record byte 144) then resume the normal
+          // varying-fetch (loc0 @ +16) or straight to S_LN_INIT.
+          S_PT_PSZ: begin
+            psz_q <= mp_res_q[31:0];
+            if (dr_q.fs_in_mask[0]) begin
+              mp_we_q <= 1'b0;
+              mp_addr_q <= {32'h0, vso_q} +
+                           f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
+              mp_data_q <= '0; mp_strb_q <= '0;
+              mp_ret_q <= S_LN_VF2;
+              mp_acked_q <= 1'b0;
+              st_q <= S_MPW;
+            end else
+              st_q <= S_LN_INIT;
+          end
           S_LN_VF2: begin
             var_q[0][0][0] <= mp_res_q[31:0];
             var_q[0][0][1] <= mp_res_q[63:32];
@@ -4346,26 +4405,28 @@ module g6lc_apu_rast
             st_q <= S_LN_INIT;
           end
           S_LN_INIT: begin
-            lx_q  <= 16'(vxi_q[l0_w] >>> 8);
-            ly_q  <= 16'(vyi_q[l0_w] >>> 8);
-            lxe_q <= 16'(vxi_q[l1_w] >>> 8);
-            lye_q <= 16'(vyi_q[l1_w] >>> 8);
-            ldx_q <= (vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
-                     ? 16'((vxi_q[l0_w] >>> 8) - (vxi_q[l1_w] >>> 8))
-                     : 16'((vxi_q[l1_w] >>> 8) - (vxi_q[l0_w] >>> 8));
-            ldy_q <= (vyi_q[l0_w] >>> 8) >= (vyi_q[l1_w] >>> 8)
-                     ? 16'((vyi_q[l0_w] >>> 8) - (vyi_q[l1_w] >>> 8))
-                     : 16'((vyi_q[l1_w] >>> 8) - (vyi_q[l0_w] >>> 8));
-            lxs_q <= ((vxi_q[l0_w] >>> 8) < (vxi_q[l1_w] >>> 8))
-                     ? 16'sd1 : -16'sd1;
-            lys_q <= ((vyi_q[l0_w] >>> 8) < (vyi_q[l1_w] >>> 8))
-                     ? 16'sd1 : -16'sd1;
-            lerr_q <= 17'((vxi_q[l0_w] >>> 8) >= (vxi_q[l1_w] >>> 8)
-                          ? (vxi_q[l0_w] >>> 8) - (vxi_q[l1_w] >>> 8)
-                          : (vxi_q[l1_w] >>> 8) - (vxi_q[l0_w] >>> 8))
-                      - 17'((vyi_q[l0_w] >>> 8) >= (vyi_q[l1_w] >>> 8)
-                            ? (vyi_q[l0_w] >>> 8) - (vyi_q[l1_w] >>> 8)
-                            : (vyi_q[l1_w] >>> 8) - (vyi_q[l0_w] >>> 8));
+            // lgpt: ln_*_w mux the point-square bounds (point_w) against
+            // the real line endpoints; the Bresenham/width setup below is
+            // shared so a point walks an s x s block through the verified
+            // line machinery.
+            lx_q  <= 16'(ln_x0_w);
+            ly_q  <= 16'(ln_y0_w);
+            lxe_q <= 16'(ln_x1_w);
+            lye_q <= 16'(ln_y1_w);
+            ldx_q <= (ln_x0_w >= ln_x1_w)
+                     ? 16'(ln_x0_w - ln_x1_w)
+                     : 16'(ln_x1_w - ln_x0_w);
+            ldy_q <= (ln_y0_w >= ln_y1_w)
+                     ? 16'(ln_y0_w - ln_y1_w)
+                     : 16'(ln_y1_w - ln_y0_w);
+            lxs_q <= (ln_x0_w < ln_x1_w) ? 16'sd1 : -16'sd1;
+            lys_q <= (ln_y0_w < ln_y1_w) ? 16'sd1 : -16'sd1;
+            lerr_q <= 17'((ln_x0_w >= ln_x1_w)
+                          ? (ln_x0_w - ln_x1_w)
+                          : (ln_x1_w - ln_x0_w))
+                      - 17'((ln_y0_w >= ln_y1_w)
+                            ? (ln_y0_w - ln_y1_w)
+                            : (ln_y1_w - ln_y0_w));
             pv_q[0] <= 32'h3F800000;
             pv_q[1] <= '0;
             pv_q[2] <= '0;
@@ -4376,11 +4437,14 @@ module g6lc_apu_rast
             lstip_q     <= 16'd0;
             lstip_sub_q <= 8'd0;
             lstip_bit_q <= 4'd0;
-            lw_px_q     <= ln_lw_w;
-            lw_lo_q     <= -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
-            lw_hi_q     <= signed'({1'b0, ln_lw_w >> 1});
-            lw_off_q    <= -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
-            lw_xmaj_q   <= (ln_adx_w >= ln_ady_w);
+            // lgpt: a point's "line width" is its PointSize square side;
+            // lw_off walks [0, s-1] expanding the perpendicular (y) axis
+            // to cover the s rows of the square.
+            lw_px_q     <= point_w ? pt_sz_w : ln_lw_w;
+            lw_lo_q     <= point_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_hi_q     <= point_w ? 8'(pt_sz_w - 7'd1) : signed'({1'b0, ln_lw_w >> 1});
+            lw_off_q    <= point_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
+            lw_xmaj_q   <= point_w ? 1'b1 : (ln_adx_w >= ln_ady_w);
             st_q        <= S_LN_PIX;
           end
           S_LN_PIX: begin
