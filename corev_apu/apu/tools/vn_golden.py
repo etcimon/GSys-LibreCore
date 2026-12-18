@@ -8215,6 +8215,37 @@ def msaa_resolve_px(sw, ns):
     return out
 
 
+def _f32_lt_bits(a, b):
+    """f32-less-than on raw bit patterns — bit-exact mirror of
+    g6lc_apu_rast f_f32_lt (both-zero -> false; sign-differ -> a's sign;
+    same-sign -> unsigned compare, inverted for negatives)."""
+    if (a & 0x7FFFFFFF) == 0 and (b & 0x7FFFFFFF) == 0:
+        return False
+    if (a >> 31) != (b >> 31):
+        return bool(a >> 31)
+    return (a > b) if (a >> 31) else (a < b)
+
+
+def _a2c_mask(alpha_f, ns):
+    """alphaToCoverage sample mask — bit-exact mirror of g6lc_apu_rast
+    f_a2c.  alpha_f = fragment alpha as an f32 value; ns = sample COUNT
+    {1,2,4}.  Sample s covered iff alpha >= (s+1)/ns (fixed thresholds,
+    low indices first) -> popcount = floor(alpha*ns).  ns not in {2,4}
+    -> 4'hF (single-sample a2c is degenerate)."""
+    ab = struct.unpack('<I', struct.pack('<f', _f32(alpha_f)))[0]
+    if ns == 4:
+        thr = (0x3E800000, 0x3F000000, 0x3F400000, 0x3F800000)
+    elif ns == 2:
+        thr = (0x3F000000, 0x3F800000)
+    else:
+        return 0xF
+    m = 0
+    for s in range(ns):
+        if not _f32_lt_bits(ab, thr[s]):
+            m |= 1 << s
+    return m
+
+
 def gfx_strip_coverage(verts, vp, sc, cw, ch, front_ccw, cull):
     """TRIANGLE_STRIP coverage: decompose the sliding vertex window into
     per-primitive triangles and union gfx_tri_coverage.  Even primitives
@@ -12911,6 +12942,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         # pixel is the raw FS colour — the alpha channel is the only
         # observable delta.
         is_a2o = 'a2o' in gfx
+        # a2c: alphaToCoverageEnable — VkPipelineMultisampleStateCreateInfo
+        # alphaToCoverageEnable=1.  Only meaningful on a multisampled
+        # attachment (is_msaa); the oracle ANDs the frag-alpha sample mask
+        # into the per-sample coverage before the resolve box-average.
+        is_a2c = 'a2c' in gfx
         # r32f: R32_SFLOAT colour attachment (vkfmt 100, device fmt 7) —
         # the raw32 single-word store of res_q[0], no UNORM, no clamp.
         # Only the blend-disabled is_bloff path is adapted (covered px =
@@ -16112,10 +16148,16 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                 _xw = int.from_bytes(_tb, 'little')
                 exp_img = [_xw] * (CW * CH)
             else:
+                # alphaToCoverage: AND the frag-alpha sample mask into
+                # coverage.  frag alpha = COL[3] — the FS-output alpha
+                # (for is_blend the src colour's alpha), matching RTL's
+                # res_q[3]/mp_res_q[63:32] latched at S_ROP_R2.  _a2cm is
+                # 0xF (no-op) when a2c is off.
+                _a2cm = _a2c_mask(COL[3], _ns) if is_a2c else 0xF
                 exp_img = []
                 for w in range(CW * CH):
                     _px, _py = w % CW, w // CW
-                    _mk = mcov.get((_px, _py), 0)
+                    _mk = mcov.get((_px, _py), 0) & _a2cm
                     _sw = [out_w if (_mk >> _s) & 1 else clr_w
                            for _s in range(_ns)]
                     exp_img.append(msaa_resolve_px(_sw, msaa_ns))
@@ -16981,8 +17023,8 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     # must match the multisampled attachment, else
                     # vkCreateGraphicsPipelines fails compatibility).  Every
                     # other vector keeps pMultisampleState=None (presence=0);
-                    # sampleShading/minSampleShading/pSampleMask/
-                    # alphaToCoverage stay off.
+                    # sampleShading/minSampleShading/pSampleMask stay off.
+                    # alphaToCoverage rides the a2c session token.
                     pMultisampleState=(
                         st('VkPipelineMultisampleStateCreateInfo',
                            flags=0,
@@ -16990,9 +17032,9 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                                                 else 1,
                            sampleShadingEnable=0,
                            minSampleShading=f32b(0.0), pSampleMask=None,
-                           alphaToCoverageEnable=0,
+                           alphaToCoverageEnable=1 if is_a2c else 0,
                            alphaToOneEnable=1 if is_a2o else 0)
-                        if (is_a2o or is_msaa) else None),
+                        if (is_a2o or is_a2c or is_msaa) else None),
                     # stencil op select across the session variants — every
                     # field reduces to the original zeros / compareOp=ALWAYS /
                     # reference=0 for non-stencil sessions (byte-identical).

@@ -271,10 +271,10 @@
   `ue_gpos_a2obloff_1` (COL α=0.625 → stores 0xFF) registered in
   vgtop/vgtop_lf/vgsys; a2o + 14 graphics siblings PASS bit-exact,
   graphics unit tests OK. **Residual MSAA gap (still open):**
-  `sampleShadingEnable`, `alphaToCoverageEnable`, per-sample resolve
-  and `rasterizationSamples>1` are decoded but raster treats non-1 as
-  single-sample (`ordered_bad` skips the opt-in interlock) — real
-  multisample rasterization remains unimplemented.
+  `sampleShadingEnable` and per-sample resolve are decoded but raster
+  treats non-1 as single-sample (`ordered_bad` skips the opt-in
+  interlock) — real multisample rasterization remains unimplemented.
+  (`alphaToCoverageEnable` since landed — see MSAA item below.)
 
 - [ ] **MSAA real multisample rasterization (2026-12-18 recon — LARGE,
   multi-session; the last advertised-but-unimplemented raster feature).**
@@ -473,9 +473,31 @@
   blend-factor≥15 / src1 model — `vn_golden.py` has no `src1`/`dualsrc`
   handling), so dual-src is untested even single-sample; an MSAA
   per-sample dual-src loop can't be verified until oracle dual-src
-  lands.  (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
+  lands.  **alphaToCoverage LANDED (this commit):** `dr_q.alpha_to_cov`
+  was plumbed end-to-end (`gp_a2c_q`→`rd_q`→`dr_q`) but never consumed.
+  Deterministic scheme (spec leaves the alpha→mask map
+  implementation-defined): `f_a2c(alpha,ns)` sets sample-s bit iff
+  `alpha >= (s+1)/ns` via `!f_f32_lt` — popcount=`floor(alpha*ns)`, low
+  indices first; ns∉{2,4}⇒`4'hF`.  `S_ROP_R2` latches `ms_a2c_q` from
+  `mp_res_q[63:32]` (frag alpha = `src_q[3]`, stable for every colour
+  path reaching R2; dual-src leaves R2 earlier and stays 1×).  Both
+  per-sample write states gate `t_wq` on `ms_a2c_q[ms_c_s_q]` — an
+  a2c-excluded sample keeps its dst, observationally identical to
+  coverage-masking for colour; iteration still walks full geometric
+  coverage (`geometric ∩ a2c`).  `4'hF` when a2c off ⇒ inert.  Oracle:
+  `is_a2c`+`alphaToCoverageEnable`+`_a2c_mask` (bit-exact `f_a2c`
+  mirror) ANDed into the is_msaa `exp_img` `_mk`.  Verified
+  `ue_gpos_msaa{,4_}{blend,lopxor}_a2c_1` PASS (blend α=0.75→1/2·3/4
+  samples, lop α=0.75) + 41-vector regression clean.  **Latent gap:**
+  `S_ROP_WS` (no-blend) a2c gate is unreachable in the oracle — the only
+  no-blend fractional-alpha path is `is_bloff`, which routes through the
+  single-sample `is_bop` exp branch (no MSAA coverage model), so
+  no-blend+α<1+MSAA+a2c can't be vector-generated yet.
+  (6) **FS** — `sampleShadingEnable` ⇒ per-sample FS invocations
   (4× FSIN records/px, `gl_SampleID`/`gl_SamplePosition` builtins);
-  `alphaToCoverageEnable` ⇒ modulate `msaa_cov_q` by alpha→mask.
+  `alphaToCoverageEnable` ⇒ **DONE above** (per-sample write-gate on
+  `ms_a2c_q`, not `msaa_cov_q` modulation — coverage mask stays
+  geometric, excluded samples keep dst).
   (7) **Resolve** — **DONE & VERIFIED** (`ue_gpos_msaa_1`/`ue_gpos_msaa4_1`
   PASS, 32-vector xfer/img/clear regression clean).  `APU_XFER_OP_RESOLVE`
   (`vkCmdResolveImage{,2}`) needed three fixes:

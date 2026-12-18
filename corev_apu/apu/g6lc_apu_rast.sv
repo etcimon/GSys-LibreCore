@@ -1021,6 +1021,16 @@ module g6lc_apu_rast
     // runs (logic-op is byte-wise f_lop, no f32 decode).  Mutually
     // exclusive with ms_blend_q; cleared by S_ROP_NX alongside it.
     logic         ms_lop_q;
+    // MSAA alphaToCoverage: per-sample coverage-modulation mask latched
+    // by S_ROP_R2 from the fragment alpha (mp_res_q[63:32] = the src
+    // colour's alpha channel, the same value res_q[3] takes).  bit s is
+    // the a2c pass for sample s; the per-sample write states AND it into
+    // each t_wq so an a2c-excluded sample keeps its dst texel.  4'hF when
+    // alphaToCoverage is off or the draw is single-sample (ms_c_s_q is
+    // only ever nonzero under MSAA).  Iteration still walks the full
+    // geometric coverage — excluded samples are visited but not written,
+    // which is observationally identical to masking coverage for colour.
+    logic [3:0]   ms_a2c_q;
     logic [1:0]   i_q;                      // window word cursor
     logic [1:0]   t_q;                      // triangle vertex cursor
     logic signed [31:0] ib_i;               // current vertex index
@@ -1712,6 +1722,27 @@ module g6lc_apu_rast
                ((e1 > 64'sd0) || (e1 == 64'sd0 && tl_q[1])) &&
                ((e2 > 64'sd0) || (e2 == 64'sd0 && tl_q[2]));
     endfunction
+    // alphaToCoverage sample mask (implementation-defined per spec —
+    // this picks the fixed-threshold scheme so RTL and oracle agree
+    // bit-exact).  Sample s is covered iff alpha >= (s+1)/ns, giving
+    // popcount = floor(alpha*ns) covered samples filled low-index first:
+    // ns=4 thresholds {0.25,0.5,0.75,1.0}, ns=2 {0.5,1.0}.  ns==1 and
+    // any non-{2,4} count return full coverage (single-sample a2c is
+    // degenerate).  >= is !f_f32_lt so an alpha exactly on a threshold
+    // still covers that sample.
+    function automatic logic [3:0] f_a2c(input logic [31:0] a,
+                                         input logic [2:0] ns);
+      unique case (ns)
+        3'd4: f_a2c = { !f_f32_lt(a, 32'h3F800000),  // s3: a >= 1.0
+                       !f_f32_lt(a, 32'h3F400000),  // s2: a >= 0.75
+                       !f_f32_lt(a, 32'h3F000000),  // s1: a >= 0.5
+                       !f_f32_lt(a, 32'h3E800000) };// s0: a >= 0.25
+        3'd2: f_a2c = { 2'b00,
+                       !f_f32_lt(a, 32'h3F800000),  // s1: a >= 1.0
+                       !f_f32_lt(a, 32'h3F000000) };// s0: a >= 0.5
+        default: f_a2c = 4'hF;
+      endcase
+    endfunction
     // bit s = sample s covered AND s < msaa_samples (count {1,2,4}) for
     // the lane under construction (lane_q).
     wire [3:0] msaa_cov_w =
@@ -2398,7 +2429,7 @@ module g6lc_apu_rast
         lw_xmaj_q <= 1'b1; prim_layer_q <= '0; prim_vp_q <= '0;
         msaa_cov_q <= 4'hF; msaa_s_q <= 2'd0;
         ms_dpass_q <= 4'h0; ms_dran_q <= 1'b0; ms_c_s_q <= 2'd0;
-        ms_blend_q <= 1'b0; ms_lop_q <= 1'b0;
+        ms_blend_q <= 1'b0; ms_lop_q <= 1'b0; ms_a2c_q <= 4'hF;
         i_q <= '0; t_q <= '0; ib_i <= '0; win_q <= '0; wn_q <= '0;
         caddr_q <= '0; gbase_q <= '0; gsize_q <= '0; csz_q <= '0;
         gret_q <= S_IDLE;
@@ -5225,6 +5256,13 @@ module g6lc_apu_rast
           S_ROP_R2: begin
             src_q[2] <= mp_res_q[31:0];
             src_q[3] <= mp_res_q[63:32];
+            // alphaToCoverage: latch this attachment's src-alpha sample
+            // mask now — mp_res_q[63:32] is the frag alpha (src_q[3]) for
+            // every colour path that reaches R2 (lop/no-blend/blend; the
+            // dual-src path leaves R2 for S_ROP_D1 and stays single-
+            // sample).  4'hF when a2c is off or ns is not 2/4.
+            ms_a2c_q <= dr_q.alpha_to_cov ?
+                        f_a2c(mp_res_q[63:32], dr_q.msaa_samples) : 4'hF;
             if (lop_on_w) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
@@ -5618,10 +5656,12 @@ module g6lc_apu_rast
               // land on the CURRENT sample's plane (ms_ca_addr_w) and
               // then advance the coverage cursor for the next sample's
               // dst-read+op, rather than finishing the attachment after
-              // a single plane-0 write.
-              t_wq((ms_blend_q || ms_lop_q) ? ms_ca_addr_w : rop_ca_addr_w,
-                   rop_data,
-                   rop_strb);
+              // a single plane-0 write.  alphaToCoverage gates each
+              // sample's write: an a2c-excluded sample keeps its dst.
+              if (ms_a2c_q[ms_c_s_q])
+                t_wq((ms_blend_q || ms_lop_q) ? ms_ca_addr_w : rop_ca_addr_w,
+                     rop_data,
+                     rop_strb);
               if (ms_blend_q || ms_lop_q) begin
                 if (ms_cnxt_w == 3'd4)
                   st_q <= S_ROP_NX;
@@ -5666,7 +5706,11 @@ module g6lc_apu_rast
           end
           S_ROP_WS: begin
             if (wq_ok) begin
-              t_wq(ms_ca_addr_w, rop_data, rop_strb);
+              // alphaToCoverage: skip the write for a2c-excluded samples
+              // (dst keeps the clear/previous value); iteration still
+              // advances over the full geometric coverage.
+              if (ms_a2c_q[ms_c_s_q])
+                t_wq(ms_ca_addr_w, rop_data, rop_strb);
               if (ms_cnxt_w == 3'd4)
                 st_q <= S_ROP_NX;
               else begin
