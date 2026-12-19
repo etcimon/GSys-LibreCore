@@ -50,7 +50,7 @@ module tb_g6lc_apu_vndec_rep;
   logic [31:0] r_wdata;
   logic [15:0] r_words;
   logic [APU_VN_EXEC_WORDS*32-1:0] exec_w;
-  logic [7:0]  exec_n;
+  logic [15:0] exec_n;
   logic [31:0] rep_null_mask_r = '0; // 5a-ii: null echo exercised via
                                    // vnfront sessions, not this TB
   logic [31:0] result_r;
@@ -180,7 +180,7 @@ module tb_g6lc_apu_vndec_rep;
       check("decode fault-free", op.fault == APU_VN_FAULT_NONE);
       // ---- phase 2: build the reply ----
       result_r   = ev(rec, 2);
-      exec_n     = 8'(ev(rec, 3));
+      exec_n     = 16'(ev(rec, 3));
       for (int i = 0; i < EW; i++) exec_w[32*i +: 32] = ev(rec, 4 + i);
       rep_base_r = 16'(ev(rec, 4 + EW));
       rep_len_r  = 16'(ev(rec, 5 + EW));
@@ -229,7 +229,7 @@ module tb_g6lc_apu_vndec_rep;
       op2.cmd_flags = op.cmd_flags & ~32'h1;
       repm[16'(ev(0, 4 + EW))] = sentinel;
       result_r   = ev(0, 2);
-      exec_n     = 8'(ev(0, 3));
+      exec_n     = 16'(ev(0, 3));
       rep_base_r = 16'(ev(0, 4 + EW));
       rep_len_r  = 16'(ev(0, 5 + EW));
       op_r       = op2;

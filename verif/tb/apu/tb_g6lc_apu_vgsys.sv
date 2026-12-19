@@ -1747,10 +1747,11 @@ module tb_g6lc_apu_vgsys
   task automatic neg_worksink0();
     int unsigned pubs0;
     pubs0 = u_count;
-    // worksink variant: the submit's CB records a vkCmdResolveImage
-    // — a non-dispatch CLS_WORK record the WorkSink=0 backend refuses.
-    // §7b exception contract: an engine-completion fault (UNSUPPORTED)
-    // is execution-time — the submission completes, the fence signals
+    // worksink variant: the submit's CB records a vkCmdCopyImage
+    // between different-bytes-per-texel images — a CLS_WORK record
+    // that assembles in cmdexec but faults in the xfer engine.
+    // §7b exception contract: an engine-completion fault is
+    // execution-time — the submission completes, the fence signals
     // (not lost), and the sticky fault register records the event.
     $readmemh("vn_vectors/ue_ws0_texfetch_1.hex", tape, 0);
     $readmemh("vn_vectors/ue_ws0_texfetch_1.exp", expm, 0);

@@ -227,7 +227,9 @@ def main():
 
     t0 = time.time()
     os.makedirs(SOCKDIR, exist_ok=True)
-    server = subprocess.Popen([server_bin, "--stats", "--sock", SOCK],
+    srv_args = [server_bin, "--stats", "--sock", SOCK]
+    srv_args += os.environ.get("G6LC_SERVER_PLUSARGS", "").split()
+    server = subprocess.Popen(srv_args,
                               stdout=server_log, stderr=server_log)
     for _ in range(200):
         if os.path.exists(SOCK):
@@ -537,7 +539,8 @@ def main():
 
             if not only or "vkcompute" in only:
                 rc = con.run("cd /root && gcc -O2 -o vkcompute vkcompute.c "
-                             "-lvulkan && ./vkcompute bufcopy.spv",
+                             "-lvulkan && MESA_VK_DEBUG=warn,error,startup "
+                             "./vkcompute bufcopy.spv",
                              timeout=1200)
                 print(f"[drive] vkcompute rc={rc}", flush=True)
                 fail |= (rc != 0)

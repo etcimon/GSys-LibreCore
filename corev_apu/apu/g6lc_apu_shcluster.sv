@@ -34,7 +34,7 @@ module g6lc_apu_shcluster
   parameter int unsigned ShaderLanes     = 8,
   parameter int unsigned ShaderVec       = 4,
   parameter int unsigned ShaderRegs      = 1024,
-  parameter int unsigned MaxWaves        = 16,
+  parameter int unsigned MaxWaves        = 32,
   parameter int unsigned ShaderIds       = 1024,
   parameter int unsigned ShaderSlots     = 8,
   parameter int unsigned ShaderWords     = 8192,

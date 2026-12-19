@@ -372,7 +372,10 @@ package g6lc_apu_sh_pkg;
 
   typedef struct packed {
     logic [15:0] entry_off;   // word offset of OpFunction
-    logic [7:0]  lx, ly, lz;  // OpExecutionMode LocalSize (1,1,1 for gfx)
+    // OpExecutionMode LocalSize stored value-1 so 256 fits 8 bits
+    // (0..255 <-> true 1..256; gfx stages store 0 -> decode 1).
+    // shwave's W_ENT1 decode adds 1 back.
+    logic [7:0]  lx, ly, lz;
     logic [15:0] scratch;     // Function/Private bytes per invocation
     logic [15:0] slab;        // Workgroup slab bytes
     // graphics stages (first-pixel increment): execution model

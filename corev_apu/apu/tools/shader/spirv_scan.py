@@ -1398,6 +1398,11 @@ class Scanner:
         # spare half-words (w2[31:16] = {out,in}_mask, w3[31:28] = em)
         lx, ly, lz = self.localsize if self.em == EM['GLCOMPUTE'] \
             else (1, 1, 1)
+        # entry local-size bytes store value-1 so a legal 256 fits in
+        # 8 bits (shmod packs lx-1, shwave decodes +1); graphics
+        # stages store 0 which decodes back to the (1,1,1) they mean.
+        slx, sly, slz = ((lx - 1, ly - 1, lz - 1)
+                         if self.em == EM['GLCOMPUTE'] else (0, 0, 0))
         # G3a-i FS sideband: w3[27] = fs_late (kills or FragDepth → the
         # rasterizer defers the depth test), w3[26] = writes FragDepth
         # (shmod en_wdata packs {em[31:28], late[27], fdepth[26],
@@ -1406,7 +1411,7 @@ class Scanner:
         # barycentric payload at FS-in record +144)
         fs_late = 1 if (self.wr_fdepth or self.has_kill) else 0
         return [w32((self.entry_off & 0xFFFF) | (self.n_regs << 16)),
-                w32(lx | (ly << 8) | (lz << 16) |
+                w32(slx | (sly << 8) | (slz << 16) |
                     (len(self.init) << 24)),
                 w32(self.scratch | (self.in_mask << 16) |
                     (self.out_mask << 24)),

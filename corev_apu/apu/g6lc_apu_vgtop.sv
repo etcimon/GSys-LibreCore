@@ -72,7 +72,7 @@ module g6lc_apu_vgtop
   // [VgGuestPages, VgPages) is the device-private arena
   parameter int unsigned VgGuestPages = APU_VG_GUEST_PAGES,
   parameter int unsigned ShaderRegs    = 1024,
-  parameter int unsigned MaxWaves      = 16,
+  parameter int unsigned MaxWaves      = 32,
   parameter int unsigned ShaderIds     = 1024,
   parameter int unsigned ShaderSlots   = 8,
   parameter int unsigned ShaderWords   = 8192,
@@ -1145,7 +1145,7 @@ module g6lc_apu_vgtop_fixture
   parameter int unsigned VgPageBytes  = APU_VG_PAGE_BYTES,
   parameter int unsigned VgGuestPages = APU_VG_GUEST_PAGES,
   parameter int unsigned ShaderRegs    = 1024,
-  parameter int unsigned MaxWaves      = 16,
+  parameter int unsigned MaxWaves      = 32,
   parameter int unsigned ShaderIds     = 1024,
   parameter int unsigned ShaderSlots   = 8,
   parameter int unsigned ShaderWords   = 8192,

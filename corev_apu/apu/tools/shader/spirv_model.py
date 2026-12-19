@@ -115,9 +115,12 @@ ATTR_STRIDE = 16 * (1 + VARY_LOCS)
 VARY_STRIDE = 16 * (2 + VARY_LOCS)
 # FS-in records carry a 24 B barycentric payload past the 144 B
 # FragCoord+varyings area (BaryCoordKHR @144, BaryCoordNoPerspKHR @156)
-FSIN_STRIDE = 168
+# plus an 8 B PointCoord vec2 @168 (largePoints; written by the
+# rasterizer only when the FS declares it — reserved unconditionally)
+FSIN_STRIDE = 176
 FSIN_BARY_OFF = 144
 FSIN_BARYNP_OFF = 156
+FSIN_POINTCOORD_OFF = 168
 VF_REC = 0x1
 VF_DROP = 0x2
 # graphics stage codes mirror APU_SH_GFX_* (0 = compute dispatch) —

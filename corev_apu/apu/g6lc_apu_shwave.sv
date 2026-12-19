@@ -171,7 +171,10 @@ module g6lc_apu_shwave
   parameter int unsigned ShaderLanes   = 8,
   parameter int unsigned ShaderVec     = 4,
   parameter int unsigned ShaderRegs    = 1024,
-  parameter int unsigned MaxWaves      = 16,
+  // 32 waves x 8 lanes = 256 resident invocations — the Vulkan 1.4
+  // required maxComputeWorkGroupInvocations (device_properties
+  // validateLimits14); 16 waves silently dropped invocations 128..255.
+  parameter int unsigned MaxWaves      = 32,
   parameter int unsigned ShaderIds     = 1024,
   parameter int unsigned ShaderSlots   = 8,
   parameter int unsigned ShaderWords   = 8192,
@@ -742,7 +745,10 @@ module g6lc_apu_shwave
     logic [31:0]  tx_qraw_q;          // unclamped λ (QueryLod)
     // entry record
     logic [15:0]  eoff_q, escratch_q, eslab_q;
-    logic [7:0]   lx_q, ly_q, lz_q, ninit_q;
+    // lx/ly reach 256 (Vulkan 1.4 workgroup limits); entry bytes carry
+    // value-1 so the 8-bit fields still fit — decoded +1 at latch.
+    logic [8:0]   lx_q, ly_q, lz_q;
+    logic [7:0]   ninit_q;
     // workgroup/wave iteration
     logic [15:0]  wgx_q, wgy_q, wgz_q;
     // §5a G3b-iii: vkCmdDispatchBase base group — WorkgroupId =
@@ -800,7 +806,11 @@ module g6lc_apu_shwave
     // record r of the batch is a helper iff ghelp_q[r]
     logic [63:0]  ghelp_q;
     wire  [LAN-1:0] hlp_w;             // helper bit per current lane
-    assign hlp_w = ghelp_q[RL'(wave_q)*LAN +: LAN];
+    // the 64-bit mask covers records 0..63 only; at LAN=8 that is waves
+    // 0..7 — waves past that (reachable now that MaxWaves=32 admits
+    // 256-invocation workgroups) must read as non-helpers, not X
+    assign hlp_w = (32'(wave_q) * LAN < 64)
+                   ? ghelp_q[RL'(wave_q)*LAN +: LAN] : {LAN{1'b0}};
     // OpFunctionCall cursor state
     logic [31:0]  frow_q;              // latched func table row
     logic [3:0]   fpk_q;               // param cursor
@@ -1472,29 +1482,32 @@ module g6lc_apu_shwave
     end
 
     // Low-FO4 8-bit shift-add multiply: a * b[7:0] (0 Mul!)
-    function automatic logic [31:0] f_mul8_32(input logic [31:0] a, input logic [7:0] b);
-      logic [31:0] s0, s1, s2, s3;
+    // 9-bit multiplicand: workgroup local size reaches 256
+    function automatic logic [31:0] f_mul9_32(input logic [31:0] a, input logic [8:0] b);
+      logic [31:0] s0, s1, s2, s3, s4;
       s0 = (b[0] ? a : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
       s1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
       s2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
       s3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
-      return (s0 + s1) + (s2 + s3);
+      s4 = (b[8] ? {a[23:0], 8'b0} : 32'h0);
+      return ((s0 + s1) + (s2 + s3)) + s4;
     endfunction
 
     // Sequential restoring divider state for rare non-power-of-two workgroup LocalSize
     logic [10:0] bid_q_q, bid_r_q;
-    logic [7:0]  bid_d_q;
+    logic [8:0]  bid_d_q;              // divisor: local size reaches 256
     logic [3:0]  bid_i_q;
     logic        bid_ph_q;     // 0=div by lx_q, 1=div by ly_q
     logic [10:0] bid_lix_q, bid_liy_q, bid_liz_q;
     logic        bid_rdy_q;
-    wire         bi_lx_p2_w = (lx_q != 8'd0) && ((lx_q & (lx_q - 8'd1)) == 8'd0);
-    wire         bi_ly_p2_w = (ly_q != 8'd0) && ((ly_q & (ly_q - 8'd1)) == 8'd0);
+    wire         bi_lx_p2_w = (lx_q != 9'd0) && ((lx_q & (lx_q - 9'd1)) == 9'd0);
+    wire         bi_ly_p2_w = (ly_q != 9'd0) && ((ly_q & (ly_q - 9'd1)) == 9'd0);
     wire         bi_p2_w    = bi_lx_p2_w && bi_ly_p2_w;
-    wire [6:0]   bi_lx_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({56'h0, lx_q});
-    wire [6:0]   bi_ly_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({56'h0, ly_q});
-    wire [2:0]   bi_lx_sh_w  = bi_lx_ctz_w[2:0];
-    wire [2:0]   bi_ly_sh_w  = bi_ly_ctz_w[2:0];
+    wire [6:0]   bi_lx_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({55'h0, lx_q});
+    wire [6:0]   bi_ly_ctz_w = g6lc_apu_bitops_pkg::f_ctz64({55'h0, ly_q});
+    // ctz reaches 8 for local size 256 — needs bit 3, not just [2:0]
+    wire [3:0]   bi_lx_sh_w  = bi_lx_ctz_w[3:0];
+    wire [3:0]   bi_ly_sh_w  = bi_ly_ctz_w[3:0];
 
     // Divider-free & multiplier-free builtin evaluator (pow2 fast path + W_BIDIV fallback!)
     function automatic logic [31:0] f_bi(
@@ -1503,9 +1516,9 @@ module g6lc_apu_shwave
       begin
         inv = {21'h0, wave_q, 3'b0} + {28'h0, l};
         if (bi_p2_w) begin
-          lix = inv & {24'h0, (lx_q - 8'd1)};
+          lix = inv & {23'h0, (lx_q - 9'd1)};
           q0  = inv >> bi_lx_sh_w;
-          liy = q0 & {24'h0, (ly_q - 8'd1)};
+          liy = q0 & {23'h0, (ly_q - 9'd1)};
           liz = q0 >> bi_ly_sh_w;
         end else begin
           lix = {21'h0, bid_lix_q};
@@ -1514,9 +1527,9 @@ module g6lc_apu_shwave
         end
         unique case (bi)
           APU_SH_BI_GID: unique case (c)
-            0: f_bi = f_mul8_32(32'(wgx_q) + wbx_q, lx_q) + lix;
-            1: f_bi = f_mul8_32(32'(wgy_q) + wby_q, ly_q) + liy;
-            2: f_bi = f_mul8_32(32'(wgz_q) + wbz_q, lz_q) + liz;
+            0: f_bi = f_mul9_32(32'(wgx_q) + wbx_q, lx_q) + lix;
+            1: f_bi = f_mul9_32(32'(wgy_q) + wby_q, ly_q) + liy;
+            2: f_bi = f_mul9_32(32'(wgz_q) + wbz_q, lz_q) + liz;
             default: f_bi = 0; endcase
           APU_SH_BI_LID: unique case (c)
             0: f_bi = lix; 1: f_bi = liy; 2: f_bi = liz;
@@ -1530,8 +1543,8 @@ module g6lc_apu_shwave
             0: f_bi = {16'h0, gx_q}; 1: f_bi = {16'h0, gy_q};
             2: f_bi = {16'h0, gz_q}; default: f_bi = 0; endcase
           APU_SH_BI_WGSIZE: unique case (c)
-            0: f_bi = {24'h0, lx_q}; 1: f_bi = {24'h0, ly_q};
-            2: f_bi = {24'h0, lz_q}; default: f_bi = 0; endcase
+            0: f_bi = {23'h0, lx_q}; 1: f_bi = {23'h0, ly_q};
+            2: f_bi = {23'h0, lz_q}; default: f_bi = 0; endcase
           APU_SH_BI_LINDEX: f_bi = (c == 0) ? inv : 0;
           // graphics builtins — VS Input VertexIndex/InstanceIndex are
           // read from record slot 8 at the LSU (G2a); the f_bi arms
@@ -2716,8 +2729,8 @@ module g6lc_apu_shwave
     end
 
     // TP3a: register file re-banked into the SRAM macro envelope.  The
-    // flat MaxWaves*ShaderRegs x (LAN*VEC*32) file (16,384 x 1,024 =
-    // 2 MiB across two 512-bit tc_sram) exceeds the envelope
+    // flat MaxWaves*ShaderRegs x (LAN*VEC*32) file (32,768 x 1,024 =
+    // 4 MiB across two 512-bit tc_sram) exceeds the envelope
     // (depth <= 4096, width <= 128).  It is now LAN per-lane banks of
     // VEC*32 = 128 bits — lane l's vec slice, the same bank-l-owns-
     // lane-l split SP3 used for scratch — by RF_NT depth tiles of
@@ -2793,8 +2806,8 @@ module g6lc_apu_shwave
     // SP3: one 32-bit bank per lane — bank l holds lane l's scratch
     // at in-bank address wave*SCW + word.  TP3a: each lane bank is now
     // depth-tiled into <=4096-word macros (SC_NT tiles) to satisfy the
-    // SRAM envelope — SCBN reaches MaxWaves*SCW = 16384 at the shipping
-    // 16-wave/4KiB-scratch geometry.  scb_rdt_q[l] registers the
+    // SRAM envelope — SCBN reaches MaxWaves*SCW = 32768 at the shipping
+    // 32-wave/4KiB-scratch geometry.  scb_rdt_q[l] registers the
     // in-flight read's tile because tc_sram rdata_o is registered and
     // scb_addr may advance before the data is gathered.  The serial
     // sc_* view and the W_SC0/W_LS0-vector drives are unchanged.
@@ -4786,27 +4799,33 @@ module g6lc_apu_shwave
     // Low-FO4 shift-add local-size product + power-of-two >> $clog2(LAN)
     // (eliminates 4x 32x32 '*' and '/ LAN' dividers in W_ENT1!)
     localparam int unsigned LANW = $clog2(LAN);
-    wire [7:0]  ent_lx_w = entry_data_i[39:32];
-    wire [7:0]  ent_ly_w = entry_data_i[47:40];
-    wire [7:0]  ent_lz_w = entry_data_i[55:48];
-    wire [15:0] ent_xy_w =
-        (ent_ly_w[0] ? {8'h0, ent_lx_w}       : 16'h0) +
-        (ent_ly_w[1] ? {7'h0, ent_lx_w, 1'b0} : 16'h0) +
-        (ent_ly_w[2] ? {6'h0, ent_lx_w, 2'b0} : 16'h0) +
-        (ent_ly_w[3] ? {5'h0, ent_lx_w, 3'b0} : 16'h0) +
-        (ent_ly_w[4] ? {4'h0, ent_lx_w, 4'b0} : 16'h0) +
-        (ent_ly_w[5] ? {3'h0, ent_lx_w, 5'b0} : 16'h0) +
-        (ent_ly_w[6] ? {2'h0, ent_lx_w, 6'b0} : 16'h0) +
-        (ent_ly_w[7] ? {1'h0, ent_lx_w, 7'b0} : 16'h0);
+    // entry local-size bytes store value-1 (256 fits); decode +1 here
+    // too — the combinational product must see true values in W_ENT1.
+    wire [8:0]  ent_lx_w = {1'b0, entry_data_i[39:32]} + 9'd1;
+    wire [8:0]  ent_ly_w = {1'b0, entry_data_i[47:40]} + 9'd1;
+    wire [8:0]  ent_lz_w = {1'b0, entry_data_i[55:48]} + 9'd1;
+    // ent_lx_w/ly_w are 9 bits (local size reaches 256); ly bit 8 is
+    // the lx<<8 term — required for local_size_y=256 (lx=lz=1 forced
+    // by the <=256 total).  ent_xy_w widened to 17 bits for that term.
+    wire [16:0] ent_xy_w =
+        (ent_ly_w[0] ? {8'h0, ent_lx_w}       : 17'h0) +
+        (ent_ly_w[1] ? {7'h0, ent_lx_w, 1'b0} : 17'h0) +
+        (ent_ly_w[2] ? {6'h0, ent_lx_w, 2'b0} : 17'h0) +
+        (ent_ly_w[3] ? {5'h0, ent_lx_w, 3'b0} : 17'h0) +
+        (ent_ly_w[4] ? {4'h0, ent_lx_w, 4'b0} : 17'h0) +
+        (ent_ly_w[5] ? {3'h0, ent_lx_w, 5'b0} : 17'h0) +
+        (ent_ly_w[6] ? {2'h0, ent_lx_w, 6'b0} : 17'h0) +
+        (ent_ly_w[7] ? {1'h0, ent_lx_w, 7'b0} : 17'h0) +
+        (ent_ly_w[8] ? {ent_lx_w, 8'b0}       : 17'h0);
     wire [23:0] ent_xyz_w =
-        (ent_lz_w[0] ? {8'h0, ent_xy_w}       : 24'h0) +
-        (ent_lz_w[1] ? {7'h0, ent_xy_w, 1'b0} : 24'h0) +
-        (ent_lz_w[2] ? {6'h0, ent_xy_w, 2'b0} : 24'h0) +
-        (ent_lz_w[3] ? {5'h0, ent_xy_w, 3'b0} : 24'h0) +
-        (ent_lz_w[4] ? {4'h0, ent_xy_w, 4'b0} : 24'h0) +
-        (ent_lz_w[5] ? {3'h0, ent_xy_w, 5'b0} : 24'h0) +
-        (ent_lz_w[6] ? {2'h0, ent_xy_w, 6'b0} : 24'h0) +
-        (ent_lz_w[7] ? {1'h0, ent_xy_w, 7'b0} : 24'h0);
+        (ent_lz_w[0] ? {7'h0, ent_xy_w}       : 24'h0) +
+        (ent_lz_w[1] ? {6'h0, ent_xy_w, 1'b0} : 24'h0) +
+        (ent_lz_w[2] ? {5'h0, ent_xy_w, 2'b0} : 24'h0) +
+        (ent_lz_w[3] ? {4'h0, ent_xy_w, 3'b0} : 24'h0) +
+        (ent_lz_w[4] ? {3'h0, ent_xy_w, 4'b0} : 24'h0) +
+        (ent_lz_w[5] ? {2'h0, ent_xy_w, 5'b0} : 24'h0) +
+        (ent_lz_w[6] ? {1'h0, ent_xy_w, 6'b0} : 24'h0) +
+        (ent_lz_w[7] ? {ent_xy_w, 7'b0}       : 24'h0);
     wire [31:0] ent_tot_w = (gfx_q != APU_SH_GFX_NONE) ? gcnt_q : {8'h0, ent_xyz_w};
     wire [31:0] ent_nw_raw_w = (ent_tot_w + 32'(LAN - 1)) >> LANW;
     wire [7:0]  ent_nwaves_w = (ent_nw_raw_w > 32'(MaxWaves)) ? 8'(MaxWaves) : ent_nw_raw_w[7:0];
@@ -5337,8 +5356,12 @@ module g6lc_apu_shwave
           W_ENT0: st_q <= W_ENT1;       // entry read issued
           W_ENT1: begin
             eoff_q <= entry_data_i[15:0];
-            lx_q <= entry_data_i[39:32]; ly_q <= entry_data_i[47:40];
-            lz_q <= entry_data_i[55:48]; ninit_q <= entry_data_i[63:56];
+            // local-size bytes store value-1: +1 restores the true
+            // 1..256 range (graphics stages store 0 -> decode 1)
+            lx_q <= {1'b0, entry_data_i[39:32]} + 9'd1;
+            ly_q <= {1'b0, entry_data_i[47:40]} + 9'd1;
+            lz_q <= {1'b0, entry_data_i[55:48]} + 9'd1;
+            ninit_q <= entry_data_i[63:56];
             escratch_q <= entry_data_i[79:64];
             eslab_q   <= entry_data_i[111:96];
             fslate_q  <= entry_data_i[123];
@@ -7279,8 +7302,8 @@ module g6lc_apu_shwave
           // 11-bit sequential restoring divider for rare non-pow2 workgroup LocalSize
           W_BIDIV: begin
             if (bid_i_q < 4'd11) begin
-              if ({bid_r_q[9:0], bid_q_q[10]} >= {3'b0, bid_d_q}) begin
-                bid_r_q <= {bid_r_q[9:0], bid_q_q[10]} - {3'b0, bid_d_q};
+              if ({bid_r_q[9:0], bid_q_q[10]} >= {2'b0, bid_d_q}) begin
+                bid_r_q <= {bid_r_q[9:0], bid_q_q[10]} - {2'b0, bid_d_q};
                 bid_q_q <= {bid_q_q[9:0], 1'b1};
               end else begin
                 bid_r_q <= {bid_r_q[9:0], bid_q_q[10]};
@@ -7289,7 +7312,7 @@ module g6lc_apu_shwave
               bid_i_q <= bid_i_q + 4'd1;
             end else if (!bid_ph_q) begin
               bid_lix_q <= bid_r_q;
-              if (ly_q == 8'd0) begin
+              if (ly_q == 9'd0) begin
                 bid_liy_q <= '0; bid_liz_q <= '0; bid_rdy_q <= 1'b1; st_q <= W_LS0;
               end else begin
                 bid_ph_q <= 1'b1; bid_r_q <= '0; bid_d_q <= ly_q; bid_i_q <= 4'd0;
@@ -7605,7 +7628,7 @@ module g6lc_apu_shwave
             end else if (ls_tg_w[3:0] == APU_SH_SC_INPUT) begin
               if (!bi_p2_w && !bid_rdy_q &&
                   (ls_tg_w[11:4] == 8'(APU_SH_BI_GID) || ls_tg_w[11:4] == 8'(APU_SH_BI_LID))) begin
-                if (lx_q == 8'd0) begin
+                if (lx_q == 9'd0) begin
                   bid_lix_q <= '0; bid_liy_q <= '0; bid_liz_q <= '0; bid_rdy_q <= 1'b1;
                 end else begin
                   bid_q_q  <= 11'({wave_q, 3'b0} + {7'h0, ls_lane_q});
@@ -10355,7 +10378,7 @@ module g6lc_apu_shwave_fixture
   parameter int unsigned ShaderLanes   = 8,
   parameter int unsigned ShaderVec     = 4,
   parameter int unsigned ShaderRegs    = 1024,
-  parameter int unsigned MaxWaves      = 16,
+  parameter int unsigned MaxWaves      = 32,
   parameter int unsigned ShaderIds     = 1024,
   parameter int unsigned ShaderSlots   = 8,
   parameter int unsigned ShaderWords   = 8192,

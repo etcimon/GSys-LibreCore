@@ -1,0 +1,15 @@
+# pbarrier vertex_buffer size-scaling probe.
+# host_write_vertex_buffer.65536_vertex_buffer_stride_2 aborted deqp-vk
+# (MESA-VIRTIO fence wait iter 16384) in apu-leaf-20261126T021418-1067e55c52d8,
+# killing every later pipeline_barrier case. Ordered small->large with the
+# crasher last; run under VN_DEBUG=no_abort so a merely-slow fence wait is
+# observable instead of aborting. transfer_dst_65536_s2 is the same
+# 32768-vertex POINT_LIST draw populated by vkCmdCopyBuffer — the control
+# for "draw too slow" vs "host-write sync path".
+dEQP-VK.memory.pipeline_barrier.host_write_vertex_buffer.1024_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.host_write_vertex_buffer.8192_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.host_write_vertex_buffer.65536_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.transfer_dst_vertex_buffer.1024_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.transfer_dst_vertex_buffer.8192_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.transfer_dst_vertex_buffer.65536_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.host_write_vertex_buffer.65536_vertex_buffer_stride_2

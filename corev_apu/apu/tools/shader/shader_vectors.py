@@ -471,11 +471,29 @@ DESC = {
                          bindings=[(0, 0, 64, 0), (0, 1, 64, 1)]),
     'localsize64':  dict(groups=(1, 1, 1), fmt='i', push=0,
                          bindings=[(0, 0, 64, 0), (0, 1, 64, 1)]),
-    # COMPUTE-H3: local_size_x=128 = 16 waves x 8 lanes — the Vulkan
-    # 1.0 minimum maxComputeWorkGroupInvocations; exercises the full
-    # MaxWaves=16 residency plus per-lane GlobalInvocationID fan-out.
+    # COMPUTE-H3: local_size_x=128 = 16 waves x 8 lanes — half of the
+    # Vulkan 1.4 required maxComputeWorkGroupInvocations (256 = 32
+    # waves); exercises deep residency plus per-lane GlobalInvocationID
+    # fan-out.
     'localsize128': dict(groups=(1, 1, 1), fmt='i', push=0,
                          bindings=[(0, 0, 128, 0), (0, 1, 128, 1)]),
+    # Vulkan 1.4 required maxComputeWorkGroupInvocations: local_size_x
+    # =256 = 32 waves x 8 lanes — the full MaxWaves=32 residency.
+    'localsize256': dict(groups=(1, 1, 1), fmt='i', push=0,
+                         bindings=[(0, 0, 256, 0), (0, 1, 256, 1)]),
+    # same 256 budget on the y axis: local_size_y=256 exercises the
+    # entry ly bit-8 decode + ent_ly_w[8] product term (lx=lz=1).
+    'localsize256y': dict(groups=(1, 1, 1), fmt='i', push=0,
+                          bindings=[(0, 0, 256, 0), (0, 1, 256, 1)]),
+    # same budget split two ways: local_size 16x16 exercises the
+    # ent_xy_w product with both dims >1 and per-axis GID/LID decode.
+    'localsize16x16': dict(groups=(1, 1, 1), fmt='i', push=0,
+                           bindings=[(0, 0, 256, 0), (0, 1, 256, 1)]),
+    # non-power-of-two local size: 100 invocations = 13 waves with a
+    # 4-lane tail — the W_BIDIV sequential-divider GID/LID path that
+    # every pow2 vector skips.
+    'localsize100': dict(groups=(1, 1, 1), fmt='i', push=0,
+                         bindings=[(0, 0, 100, 0), (0, 1, 100, 1)]),
     # CTS probe corpus (compute.pipeline.basic): the exact guest
     # shaders.  cts_atomic1 = empty_workgroup's atomicAdd block.
     # cts_shared1 = shared_var_single_invocation (SPIR-V 1.0: SSBO
@@ -660,10 +678,14 @@ DESC = {
     'barrier_reduce': dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
                            bindings=[(0, 0, 64, 0), (0, 1, 128, 1)]),
     # COMPUTE-H3 cross-wave barrier: local_size_x=128 tree-reduces 128
-    # shared words through OpControlBarrier across all 16 waves —
+    # shared words through OpControlBarrier across 16 of the 32 waves —
     # the branch_past_barrier / max_local_size CTS shape.
     'barrier_reduce128': dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
                               bindings=[(0, 0, 128, 0), (0, 1, 256, 1)]),
+    # Vulkan 1.4 shape: local_size_x=256 tree-reduces 256 shared words
+    # through OpControlBarrier across all 32 waves (1 KiB slab).
+    'barrier_reduce256': dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
+                              bindings=[(0, 0, 256, 0), (0, 1, 512, 1)]),
     # Subgroup Reduce, 8 lanes.  f16 inputs are half encodings in the
     # low 16 bits; i8/i16 inputs are the sign-extended 32-bit form.
     'sg_f32_add': dict(groups=(1, 1, 1), fmt='f', push=0, cf=False, mut=False,
@@ -2152,8 +2174,9 @@ def gfx_inputs(name, g, seed):
             rec[33] = g['inst']
             w += rec
     else:
-        # FS input (FSIN_STRIDE 168 B): FragCoord @0, vcol @loc0(+16),
-        # barycentric payload @+144 (words 36..41; unused -> zero)
+        # FS input (FSIN_STRIDE 176 B): FragCoord @0, vcol @loc0(+16),
+        # barycentric payload @+144 (words 36..41), PointCoord @+168
+        # (words 42..43; unused in unit vectors -> zero)
         for i in range(g['count']):
             rec = [0] * (spirv_model.FSIN_STRIDE // 4)
             rec[0] = f2b_w(i + 0.5)          # pixel-center x

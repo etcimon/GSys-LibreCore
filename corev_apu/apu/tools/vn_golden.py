@@ -10597,6 +10597,41 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
         if variant == 'modgone':
             seg_a1.append(('vkDestroyShaderModule', dict(
                 device=V['dev'], shaderModule=V['sm'])))
+        if variant == 'worksink':
+            # §7b worksink arm: a second transfer-only image whose
+            # device format has a different bytes-per-texel than the
+            # session texture (fmt=2 RGBA8 bpp=4 -> device fmt 0 R8
+            # bpp=1).  The vkCmdCopyImage below passes cmdexec operand
+            # assembly (bounds only — no format-compat check there)
+            # but the xfer engine refuses the BPP mismatch at execute
+            # -> APU_SH_DONE_FAULT -> sticky fault_q, fence signals.
+            ws_im2 = 0x5100_0000_9200
+            ws_mm2 = 0x6000_0000_9200
+            seg_a1 += [
+                ('vkCreateImage', dict(
+                    device=V['dev'],
+                    pCreateInfo=st('VkImageCreateInfo',
+                        flags=0, imageType=1, format=d2vk[0],
+                        extent=st('VkExtent3D', width=4,
+                                  height=4, depth=1),
+                        mipLevels=1, arrayLayers=1,
+                        samples=1, tiling=0, usage=0x3,
+                        sharingMode=0, queueFamilyIndexCount=0,
+                        pQueueFamilyIndices=[], initialLayout=0),
+                    pImage=ws_im2)),
+                ('vkGetImageMemoryRequirements', dict(
+                    device=V['dev'], image=ws_im2,
+                    pMemoryRequirements=st('VkMemoryRequirements'))),
+                ('vkAllocateMemory', dict(
+                    device=V['dev'],
+                    pAllocateInfo=st('VkMemoryAllocateInfo',
+                                     allocationSize=4096,
+                                     memoryTypeIndex=0, pNext=[]),
+                    pMemory=ws_mm2)),
+                ('vkBindImageMemory', dict(
+                    device=V['dev'], image=ws_im2, memory=ws_mm2,
+                    memoryOffset=0)),
+            ]
         note("B' segment A1: device, %d buffers+mems, module, layouts, "
              'pipeline' % n_bind)
         run_batches(compile_cmds(seg_a1))
@@ -11350,30 +11385,35 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                     dstOffset=0, size=0xFFFFFFFFFFFFFFFF,
                     data=RB_FILL_W)))
             if variant == 'worksink':
-                # WORK-class record no engine owns: it issues on the
-                # cmdexec generic work port and a WorkSink=0 backend
-                # answers it UNSUPPORTED one cycle later.  (This arm used
-                # vkCmdDispatchIndirect until G3b-iii routed it to the
-                # shader engine.)  vkCmdBlitImage LOOKUPs its images at
-                # record time, so the arm needs an image session.
-                assert first_img_i >= 0, 'worksink needs an image bind'
-                ws_im = imgs[first_img_i]
-                ws_lay = dict(aspectMask=1, mipLevel=0, baseArrayLayer=0,
-                              layerCount=1)
-                # (vkCmdBlitImage filled this role until T1 routed blit to
-                # the xfer engine; vkCmdResolveImage is still unrouted)
-                seg_a2.append(('vkCmdResolveImage', dict(
-                    commandBuffer=V['cb'], srcImage=ws_im,
-                    srcImageLayout=6, dstImage=ws_im, dstImageLayout=7,
-                    regionCount=1, pRegions=[st('VkImageResolve',
+                # §7b worksink arm: a CLS_WORK record that reaches an
+                # engine and faults at execute.  vkCmdCopyImage between
+                # the session texture (device fmt 2, bpp 4) and the
+                # worksink image (device fmt 0, bpp 1) assembles clean
+                # in cmdexec — operand resolution checks bounds, not
+                # texel size — then the xfer engine's I2I pre-pass sees
+                # APU_VN_IMG_BPP[fmt0] != APU_VN_IMG_BPP[fmt1] and
+                # returns APU_SH_DONE_FAULT.  That is an execution-time
+                # fault: the submission still completes, the fence
+                # signals (not lost), and fault_q records the event.
+                # (Dispatch/resolve/blit all route to shcore/xfer and
+                # complete OK now; the only surviving generic-port
+                # ctypes are control-flow records that carry no work.)
+                seg_a2.append(('vkCmdCopyImage', dict(
+                    commandBuffer=V['cb'],
+                    srcImage=imgs[first_img_i],
+                    srcImageLayout=5, dstImage=0x5100_0000_9200,
+                    dstImageLayout=5, regionCount=1,
+                    pRegions=[st('VkImageCopy',
                         srcSubresource=st('VkImageSubresourceLayers',
-                                          **ws_lay),
+                            aspectMask=1, mipLevel=0,
+                            baseArrayLayer=0, layerCount=1),
                         srcOffset=st('VkOffset3D', x=0, y=0, z=0),
                         dstSubresource=st('VkImageSubresourceLayers',
-                                          **ws_lay),
+                            aspectMask=1, mipLevel=0,
+                            baseArrayLayer=0, layerCount=1),
                         dstOffset=st('VkOffset3D', x=0, y=0, z=0),
-                        extent=st('VkExtent3D', width=1, height=1,
-                                  depth=1))])))
+                        extent=st('VkExtent3D', width=4,
+                                  height=4, depth=1))])))
             elif variant == 'modres':
                 # G3b-ii: dispatch all 12 pipelines in order, twice —
                 # pass 1 fills the 8 residency slots then evicts for
@@ -15143,6 +15183,11 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                         exp_img.append(clr_w)
                         continue
                     _v = _gm.get((_px, _py))
+                    if is_a2c and _v is not None:
+                        # alphaToCoverage: frag alpha = interpolated
+                        # vcol.a = _v[3]; a2c-excluded samples keep
+                        # dst=clear (same S_ROP_BN t_wq gate as is_bop).
+                        _mk &= _a2c_mask(_v[3], _ns)
                     _fw = _bfac_fw(_v) if _v is not None else clr_w
                     _sw = [_fw if (_mk >> _s) & 1 else clr_w
                            for _s in range(_ns)]

@@ -1014,7 +1014,7 @@ module g6lc_apu_vnfront
     g6lc_apu_vnrep #(.Enable(1'b1)) i_rep (
       .clk_i(clk_i), .rst_ni(rst_ni),
       .start_i(rep_start), .op_i(op_q), .result_i(result_q),
-      .exec_w_i(exec_w_q), .exec_n_i(8'(APU_VN_EXEC_WORDS)),
+      .exec_w_i(exec_w_q), .exec_n_i(16'(APU_VN_EXEC_WORDS)),
       .rep_null_mask_i(rep_null_mask_q),
       .rep_base_i(rep_base_q), .rep_len_i(rep_len_q),
       .cs_base_i(cs_base_q),

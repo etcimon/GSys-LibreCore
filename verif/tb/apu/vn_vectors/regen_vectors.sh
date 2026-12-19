@@ -373,7 +373,7 @@ for s in \
     persp rdiscard scio scis; do
   python3 $G --graphics-session ue_gpos_${s}_1 1
 done
-for v in barrier_reduce128 localsize128; do
+for v in barrier_reduce128 barrier_reduce256 localsize128 localsize256 localsize256y localsize16x16 localsize100; do
   for n in 1 2 3; do
     python3 $G --compute-session ue_cpos_${v}_${n} ${v}_${n}
   done

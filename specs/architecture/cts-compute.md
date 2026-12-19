@@ -153,7 +153,7 @@ EXCEPTION COMPUTE-X2 · Specialization constants (current refusal)
 |---|---|---:|---|---|
 | COMPUTE-H1 Spec constants | CTS-1 | high | per-pipeline SpecId override table consulted by shmod at commit; local-size specialization | — |
 | COMPUTE-H2 Indirect | CTS-1 | high | 3-word operand fetch in cmdexec (shared with indirect draws) | — |
-| COMPUTE-H3 128/256 invocations | 1.0 minimum | high | `MaxWaves` ≥ 16 (8 lanes) or wider waves; measure RF area | the RF banking (W3.3) is not yet parameterized — do it there |
+| COMPUTE-H3 128/256 invocations | 1.0 minimum / 1.4 floor | high | `MaxWaves` ≥ 16 for 128 (done), ≥ 32 for the 1.4-required 256; measure RF area | the RF banking (W3.3) is not yet parameterized — do it there |
 | COMPUTE-H4 Zero-init | 1.3 ladder | medium | capability-gated slab clear | — |
 
 ## Segment card (current)
@@ -236,6 +236,41 @@ SEGMENT G3b-ii/compute
                   PASS-COMPUTE under zero-jitter AND randomized
                   memory latency; `maxComputeWorkGroupInvocations=128`
                   was already advertised (e1a3e3c4e).
+                  ~~COMPUTE-H3 256-inv groups (Vulkan 1.4)~~ RTL done
+                  2026-12-18 — `MaxWaves` 16→32 across
+                  shwave/shcore/shcluster/vgsys/vgtop (8 lanes × 32
+                  waves = 256 = the 1.4-required
+                  `maxComputeWorkGroupInvocations`; the advertised 256
+                  was previously a silent drop of invocations 128..255
+                  — `ent_nwaves_w` clamped at 16 waves with no
+                  chunking).  `ghelp_q` helper-mask read bounded to
+                  the 64 records it encodes (waves ≥8 now read
+                  non-helper instead of out-of-bounds).  New corpus:
+                  `localsize256` + `barrier_reduce256` (32-wave
+                  `OpControlBarrier` tree-reduce, 1 KiB slab) with
+                  `ue_cpos_*_{1,2,3}` sessions wired into
+                  regen_vectors.sh + run-apu-{vgtop,vgtop_lf,vgsys}.sh.
+                  Entry local-size bytes re-based to value-1
+                  (`spirv_scan` emits lx-1, `shmod` packs lx-1,
+                  `shwave` W_ENT1/comb decode +1) so 256 fits the
+                  8-bit record byte; `lx_q/ly_q/lz_q`, `bid_d_q`,
+                  `f_mul8_32`→`f_mul9_32`, `ent_xy_w` all widened.
+                  Leaf `apu-leaf-20261218T235550-2f4a25f6d87b`:
+                  vgtop COMPUTE ARM OK — all 284 sessions incl.
+                  `ue_cpos_{localsize256,barrier_reduce256}_1`
+                  PASS-COMPUTE g1=g2 bit-exact under both memory
+                  latencies (the pre-fix leaf 231710 failed the
+                  same sessions at t=40193); shwave unit suite
+                  pending only the `_opt` twin regen (added
+                  post-snapshot).  Coverage widened past the
+                  pow2-x-only shape: `localsize256y` (ly=256 —
+                  the entry ly bit-8 decode + ent_ly_w[8] product
+                  term), `localsize16x16` (16×16=256 — ent_xy_w
+                  with both dims >1), `localsize100` (non-pow2 —
+                  the W_BIDIV sequential-divider GID/LID path no
+                  pow2 vector reaches); all wired names[]/sessions/
+                  regen + `_opt` corpus, shwave _opt invariant
+                  154 names clean.
 ```
 
 Mechanism note (2026-11-07, image texel-pointer + atomics — the last

@@ -203,7 +203,9 @@ module g6lc_apu_shmod
     logic [7:0]  ph_q;
     logic [IW-1:0] clr_q;
     logic [15:0] n_regs_q, n_init_q, n_memb_q, scratch_q, slab_q;
-    logic [7:0]  lx_q, ly_q, lz_q;
+    // 9 bits: maxComputeWorkGroupSize.x/y reach 256 (Vulkan 1.4
+    // maxComputeWorkGroupInvocations); z stays <=64 but shares the width.
+    logic [8:0]  lx_q, ly_q, lz_q;
     logic [15:0] entry_off_q;
     logic [9:0]  glsl_id_q, elem_q;
     logic        entry_seen_q, in_func_q;
@@ -617,10 +619,12 @@ module g6lc_apu_shmod
                               (ops_q[2][3:0] == APU_SH_SC_INPUT ||
                                ops_q[2][3:0] == APU_SH_SC_OUTPUT);
 
-    // entry record local size: graphics stages carry (1,1,1)
-    wire [7:0]  ent_lx = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd1 : lx_q;
-    wire [7:0]  ent_ly = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd1 : ly_q;
-    wire [7:0]  ent_lz = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd1 : lz_q;
+    // entry record local size: graphics stages carry (1,1,1).  The
+    // entry bytes store value-1 so a legal 256 still fits 8 bits
+    // (stored 0..255 <-> true 1..256); shwave decodes +1.
+    wire [7:0]  ent_lx = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd0 : 8'(lx_q - 9'd1);
+    wire [7:0]  ent_ly = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd0 : 8'(ly_q - 9'd1);
+    wire [7:0]  ent_lz = (em_q != APU_SH_EM_GLCOMPUTE) ? 8'd0 : 8'(lz_q - 9'd1);
 
     // var/init row assembly (from the ph2 captures)
     logic [31:0] var_w0, var_w1, init_w0, init_w1;
@@ -1765,8 +1769,8 @@ module g6lc_apu_shmod
                   fl_opc_q <= opc_q; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  lx_q <= ops_q[2][7:0]; ly_q <= ops_q[3][7:0];
-                  lz_q <= ops_q[4][7:0];
+                  lx_q <= ops_q[2][8:0]; ly_q <= ops_q[3][8:0];
+                  lz_q <= ops_q[4][8:0];
                   at_q <= at_q + wc_q; st_q <= S_IW;
                 end
               end
@@ -2576,9 +2580,9 @@ module g6lc_apu_shmod
                       fl_opc_q <= opc_q; fl_word_q <= at_q;
                       fail_q <= 1'b1; st_q <= S_DONE;
                     end else begin
-                      lx_q <= crow_q[7:0];
-                      ly_q <= crow_q[39:32];
-                      lz_q <= crow_q[71:64];
+                      lx_q <= crow_q[8:0];
+                      ly_q <= crow_q[40:32];
+                      lz_q <= crow_q[72:64];
                       at_q <= at_q + wc_q; st_q <= S_IW;
                     end
                   end else begin

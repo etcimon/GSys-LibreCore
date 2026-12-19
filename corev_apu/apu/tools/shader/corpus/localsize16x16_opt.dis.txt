@@ -1,0 +1,74 @@
+; SPIR-V
+; Version: 1.3
+; Generator: Khronos Glslang Reference Front End; 11
+; Bound: 44
+; Schema: 0
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID %gl_LocalInvocationIndex
+               OpExecutionMode %main LocalSize 16 16 1
+               OpSource GLSL 460
+               OpName %main "main"
+               OpName %gl_GlobalInvocationID "gl_GlobalInvocationID"
+               OpName %Dst "Dst"
+               OpMemberName %Dst 0 "dst"
+               OpName %_ ""
+               OpName %Src "Src"
+               OpMemberName %Src 0 "src"
+               OpName %__0 ""
+               OpName %gl_LocalInvocationIndex "gl_LocalInvocationIndex"
+               OpDecorate %gl_GlobalInvocationID BuiltIn GlobalInvocationId
+               OpDecorate %_runtimearr_uint ArrayStride 4
+               OpDecorate %Dst Block
+               OpMemberDecorate %Dst 0 Offset 0
+               OpDecorate %_ Binding 1
+               OpDecorate %_ DescriptorSet 0
+               OpDecorate %_runtimearr_uint_0 ArrayStride 4
+               OpDecorate %Src Block
+               OpMemberDecorate %Src 0 Offset 0
+               OpDecorate %__0 Binding 0
+               OpDecorate %__0 DescriptorSet 0
+               OpDecorate %gl_LocalInvocationIndex BuiltIn LocalInvocationIndex
+               OpDecorate %gl_WorkGroupSize BuiltIn WorkgroupSize
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%gl_GlobalInvocationID = OpVariable %_ptr_Input_v3uint Input
+     %uint_0 = OpConstant %uint 0
+%_ptr_Input_uint = OpTypePointer Input %uint
+     %uint_1 = OpConstant %uint 1
+    %uint_16 = OpConstant %uint 16
+%_runtimearr_uint = OpTypeRuntimeArray %uint
+        %Dst = OpTypeStruct %_runtimearr_uint
+%_ptr_StorageBuffer_Dst = OpTypePointer StorageBuffer %Dst
+          %_ = OpVariable %_ptr_StorageBuffer_Dst StorageBuffer
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+%_runtimearr_uint_0 = OpTypeRuntimeArray %uint
+        %Src = OpTypeStruct %_runtimearr_uint_0
+%_ptr_StorageBuffer_Src = OpTypePointer StorageBuffer %Src
+        %__0 = OpVariable %_ptr_StorageBuffer_Src StorageBuffer
+%_ptr_StorageBuffer_uint = OpTypePointer StorageBuffer %uint
+     %uint_7 = OpConstant %uint 7
+%gl_LocalInvocationIndex = OpVariable %_ptr_Input_uint Input
+%gl_WorkGroupSize = OpConstantComposite %v3uint %uint_16 %uint_16 %uint_1
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+         %14 = OpAccessChain %_ptr_Input_uint %gl_GlobalInvocationID %uint_0
+         %15 = OpLoad %uint %14
+         %17 = OpAccessChain %_ptr_Input_uint %gl_GlobalInvocationID %uint_1
+         %18 = OpLoad %uint %17
+         %20 = OpIMul %uint %18 %uint_16
+         %21 = OpIAdd %uint %15 %20
+         %35 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %21
+         %36 = OpLoad %uint %35
+         %38 = OpIMul %uint %36 %uint_7
+         %40 = OpLoad %uint %gl_LocalInvocationIndex
+         %41 = OpIAdd %uint %38 %40
+         %42 = OpAccessChain %_ptr_StorageBuffer_uint %_ %int_0 %21
+               OpStore %42 %41
+               OpReturn
+               OpFunctionEnd

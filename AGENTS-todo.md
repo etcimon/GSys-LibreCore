@@ -494,11 +494,12 @@
   samples, lop α=0.75) + 41-vector regression clean.  ~~**Latent gap:**
   `S_ROP_WS` (no-blend) a2c gate is unreachable in the oracle~~ —
   **CLOSED this commit:** the is_bop MSAA path (which is_bloff rides)
-  gained the same `_a2c_mask(frag_alpha)` AND into `_mk` the is_persp
-  branch uses; `ue_gpos_msaa{,4_}_bloff_a2c_1` (α=0.625 → ns=2 mask
-  0b01 / ns=4 mask 0b0011) PASS and `.exp` differs from the non-a2c
-  `ue_gpos_msaa{,4_}_bloff_1` ⇒ the S_ROP_WS no-blend a2c gate is now
-  vector-verified.
+  AND the is_bfac path gained the same `_a2c_mask(frag_alpha)` AND into
+  `_mk` the is_persp branch uses; `ue_gpos_msaa{,4_}_bloff_a2c_1` (α=
+  0.625 → ns=2 mask 0b01 / ns=4 mask 0b0011) and
+  `ue_gpos_msaa{,4_}_bfac{dst,src}_a2c_1` PASS and `.exp` differs from
+  the non-a2c counterparts ⇒ the S_ROP_WS/S_ROP_BN a2c gates are now
+  vector-verified on both blend paths.
   **Non-triangle MSAA coverage LANDED (this commit):** the oracle's
   `is_msaa` branch built `mcov` via `gfx_msaa_coverage(TRI)` for EVERY
   primitive — line/point/polygon-mode sessions silently got triangle
@@ -30150,3 +30151,115 @@ build.log shows `SIM TUNING overlay=…/rules.mk plugin=apu_vgsys_perf.lua
 READY mode=profile-use`; receipt request args carry `--unroll-count 256
 --unroll-stmts 131072 --stats --x-initial fast --inline-mult 500
 --output-split-cfuncs 2000` + `OPT_FAST=-O3` on gcc-16.2.0-znver4.
+
+### WT-dcache read-miss MLP — mechanism proven, DISABLED pending speculation fix (2026-12-18, tdb_13653)
+
+Investigation `.devin-tmp/tdb_13653_fixlog.md`. Root cause: `wt_dcache_ctrl`
+is a strict single-miss FSM and the LSU funnels **all** demand loads through
+one read port (`req_ports[1]` ← `i_load_unit`), so only one load miss is ever
+outstanding — the multi-entry missunit MSHR (`WtDcacheMshrDepth=4`) was
+correct but dormant (occupancy never exceeded 1, proven on `mc_readmlp`).
+
+**Fix:** `WtDcacheLoadPorts` config-gated (`g6lc_user_cfg_t`/`cva6_cfg_t`,
+`check_cfg` assert `{0,1,2}`; hyp8=2, mc=1 inert). `wt_dcache` grows an
+internal `DCACHE_PORTS = NumPorts + (LoadPorts==2)` slot, appends a bit-identical
+second `wt_dcache_ctrl` at read slot `LD_PORT_B=DCACHE_PORTS-2` (wbuffer stays
+the write port `STORE_PORT=DCACHE_PORTS-1`, honouring missunit's
+read-low/write-high convention), and splits the single load stream behind an
+offer/commit/kill/response-merge splitter. `WtDcacheLoadPorts!=2` collapses to
+the legacy layout (bit-identical). External `req_ports`/`miss_vld_bits_o` stay
+`NumPorts`-wide (PMU folds the two load slots).
+
+**Measured (`hyp8-dualld2-wt-lat80`, scalar `g6lc64_hyp8` WT, `DramLatency=80`,
+lint 0 errors):** `mc_readmlp` vs D1 `cyc 1959130→1683713` (**−14.1 %**),
+`succ=True`, `memviol=0`, `mshr_occ` 2–3 bucket = 71 % of run (was max-1),
+`mshr_full` 320591→0 on `st_newline`. 9-bench regression `succ` parity +
+`memviol` clean (`st_newline`/`multi_write` nonzero `mem_viol` is the
+`lu_replay` counter — architectural speculative-store replay, timing-window
+noise; `multi_write` matched exactly 1497=1497). Dependency-bound benches
+(`chase`/`depchain`/`l2_hot`/`ifpf_d`) bit-identical as expected.
+
+**Bug found+fixed in validation:** first build `hyp8-dualld-wt-lat80` starved
+grants (succ=False, cyc −93 %) — the offer guard `data_id != head_id` reused
+`req_port_o.data_id = ldbuf_free_index`, a *recycled* load-buffer slot index,
+so consecutive loads collided and offers never fired. Dropped the id compare;
+`feed_v_q`+`busy_q` already give one-shot/mutual-exclusion. Also verified:
+every ctrl state returns `data_rvalid` on kill (busy always clears),
+`REPLAY_READ` reuses latched tag (no live `tag_valid` needed post-READ), and
+the commit-release parks the ctrl before the `READ_V` pipelined hit-grant can
+fire.
+
+**⚠ REGRESSION (extended soak) → disabled:** the 9-bench regression never
+covered speculation. The 32-ELF firmware smoke A/B (`dualld2_smoke_ab.py`)
+deterministically fails `hyp8_spec_bus_clean` and `hyp8_spec_walk_clean` on
+dualld2 — a wrong-path store behind a mispredicted branch commits a store/AMO
+page fault (`ex.valid=1 cause=15`, `[ptw-err]`), exactly what those tests
+guard. Refined root cause (store-side, not load_unit): the store *data* path is
+liveness-gated (`phys_valid_o` checks `!cancelled_mask_i[trans_id_q]`) but the
+*exception* path is a bare passthrough `ex_o = ex_i` with no trans_id-liveness
+gate — a wrong-path store that issues+PTW-walks before the squash lands returns
+`cause=15` and can commit. Faster dual-ctrl load return lets `t0` reach the
+`sd` sooner, widening that window. Latent speculative-exception-suppression gap
+exposed (not introduced) by the MLP speedup; T40 comment already flags the class.
+Not a `wt_dcache` splitter bug (failing access is on the unchanged store path).
+**Definitive root cause (2026-12-18):** `lsu_no_walk_i` (`load_store_unit.sv`
+~line 461) suppresses PTW walks for speculative **loads** only
+(`!st_translation_req && fu==LOAD && trans_id != commit_tran_id`) — stores are
+excluded by construction, so a speculative store's DTLB miss always walks.
+A `store_exception_ex_id` liveness gate in `g6lc_core` was tried and **reverted**
+(`hyp8-stexgate` build): both `*_clean` still fail identically — the store is
+still "live" when its fast fault reaches the gate, and the `[ptw-err]` print
+fires on the walk reaching PROPAGATE_ERROR regardless of commit. The real fix is
+to extend speculative-walk suppression (or equivalent stall/replay) to stores —
+a dedicated microarchitecture change with store-parallelism/deadlock
+implications, not a bounded edit.
+**Action:** `G6LCConfigWtDcacheLoadPorts` 2→**1** — `DCACHE_DUAL_LD=false`
+collapses to `gen_ld_single` (bit-identical single ctrl, `DCACHE_PORTS=4`);
+`WtDcacheMshrDepth=4` stays dormant. Dual-ctrl RTL + MSHR FIFO remain in-tree
+but inert. Re-enable only after speculative-store walk/exception suppression is
+hardened (extend `lsu_no_walk_i` semantics to stores, or gate the PTW-return
+exception on speculation depth). **Verified:** `hyp8-dualldoff-wt-lat80` smoke
+A/B → `D1 pass=29/31 DL pass=29/31 REGRESSIONS: NONE`; both `*_clean` smokes
+pass bit-identical to D1. Disable committed `f69107945` (feature was `88e8c1c73`).
+
+### APU Vulkan 1.4 — maxComputeWorkGroupInvocations=256 landed + coverage widened (2026-12-19)
+
+`MaxWaves` 16→32 across shwave/shcore/shcluster/vgsys/vgtop (main+fixture):
+8 lanes × 32 waves = 256 = the 1.4-required limit the profile already
+advertised (was a silent drop of invocations 128..255 — `ent_nwaves_w`
+clamped at 16).  Entry local-size bytes re-based to **value-1** so 256
+fits the 8-bit record byte: `spirv_scan` emits lx-1 for GLCOMPUTE
+(gfx→0), `shmod` packs `lx_q-1`/`ent_l*`, `shwave` W_ENT1 + comb decode
++1; `lx_q/ly_q/lz_q`, `bid_d_q`, `f_mul8_32`→`f_mul9_32`, `ent_xy_w`
+(17b, `ent_ly_w[8]` term), `ent_xyz_w`, divider `{3'b0}`→`{2'b0}`,
+`bi_*_sh_w` [2:0]→[3:0] (ctz=8 for 256), zero-compares all widened.
+`ghelp_q` 64-bit helper mask bounded to waves 0..7 — waves ≥8 read
+non-helper explicitly (was already OOB at MaxWaves=16; Verilator
+returns 0, now guarded).
+
+**Verified:** leaf `apu-leaf-20261218T235550-2f4a25f6d87b` vgtop COMPUTE
+ARM OK — 284+284 sessions bit-exact incl `ue_cpos_{localsize256,
+barrier_reduce256}_1` (pre-fix leaf 231710 failed same sessions t=40193).
+shwave `_opt` corpus gap fixed post-snapshot (929→953 cases, invariant
+154 names clean).  **Coverage widened past pow2-x-only:** `localsize256y`
+(ly=256 → ent_ly_w[8]), `localsize16x16` (ent_xy_w both dims >1),
+`localsize100` (non-pow2 → W_BIDIV sequential divider, 13 waves + 4-lane
+tail — path no pow2 vector reaches).  FSIN stride desync fixed
+(`spirv_model.py` 168→176 +PointCoord @168, commit 2d6606157 layout);
+`vn_golden.py` is_bfac a2c mask (no-blend MSAA); vn_vectors regen —
+11 tracked .exp drifted (stale pre-MSAN oracle), compute sessions
+byte-identical.
+
+**Also repaired (committed `206424d58`):** `g6lc_ara_lint_top` missing
+`.ai_sb_enq_ticket_i` (PINMISSING broke diag-ara-lint +
+diag-ooo-int2-l3-v-ai-lint); MSAA Stage A `apu_xfer_img_t.samples`
+missing from 55 `'{...}` patterns in tb_g6lc_apu_{rast,xfer} — verilate
+%Error on every leaf since 5d1f801e5; `samples:2'd0` (single-sample
+collapse per pkg contract).  xfer sim PASS 285 cases locally.
+
+**Pending:** leaf `apu-leaf-20261219T010507-387a58a1a5e7` (unit,top,
+APU_SIM_TRAIN_TIMEOUT=600) verifying shwave incl `_opt`+sg_*_n cohort;
+guest leaf `apu-leaf-20261219T012552-b2c3b32ae916` probing
+memory.pipeline_barrier vb64k caselist (host_write 64k crasher was
+MESA-VIRTIO fence iter 16384 in 021418).  New localsize* vectors postdate
+010507's snapshot — confirmation leaf owed.

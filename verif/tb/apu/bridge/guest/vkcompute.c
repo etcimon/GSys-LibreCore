@@ -13,6 +13,8 @@
 #include <stdint.h>
 #include <vulkan/vulkan.h>
 
+#define VKC_STEP(n) do { fprintf(stderr, "VKC step %d\n", n); } while (0)
+
 static void chk(VkResult r, const char *what)
 {
     if (r != VK_SUCCESS) {
@@ -51,10 +53,13 @@ int main(int argc, char **argv)
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                 NULL, 0, &ai, 0, NULL, 0, NULL};
     VkInstance inst;
+    VKC_STEP(1);
     chk(vkCreateInstance(&ici, NULL, &inst), "vkCreateInstance");
 
     uint32_t npdev = 0;
+    VKC_STEP(2);
     chk(vkEnumeratePhysicalDevices(inst, &npdev, NULL), "enum phys");
+    fprintf(stderr, "VKC npdev=%u\n", npdev);
     if (!npdev) { printf("FAIL: no physical devices\n"); return 1; }
     VkPhysicalDevice pdevs[8];
     if (npdev > 8) npdev = 8;
@@ -64,6 +69,7 @@ int main(int argc, char **argv)
     VkPhysicalDevice pdev = pdevs[0];
     for (uint32_t i = 0; i < npdev; i++) {
         VkPhysicalDeviceProperties pp;
+        fprintf(stderr, "VKC pd%u props\n", i);
         vkGetPhysicalDeviceProperties(pdevs[i], &pp);
         printf("pd%u: %s (api %u.%u.%u driver %u)\n", i, pp.deviceName,
                VK_API_VERSION_MAJOR(pp.apiVersion),
@@ -73,6 +79,7 @@ int main(int argc, char **argv)
             strstr(pp.deviceName, "LibreCore"))
             pdev = pdevs[i];
     }
+    VKC_STEP(3);
 
     VkPhysicalDeviceMemoryProperties mprops;
     vkGetPhysicalDeviceMemoryProperties(pdev, &mprops);
@@ -90,6 +97,7 @@ int main(int argc, char **argv)
                 mt = t;
     if (mt == UINT32_MAX) { printf("FAIL: no host-visible memory\n"); return 1; }
     printf("memory type %u of %u\n", mt, mprops.memoryTypeCount);
+    VKC_STEP(4);
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {
@@ -99,9 +107,11 @@ int main(int argc, char **argv)
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL,
                               0, 1, &qci, 0, NULL, 0, NULL, &en};
     VkDevice dev;
+    VKC_STEP(5);
     chk(vkCreateDevice(pdev, &dci, NULL, &dev), "vkCreateDevice");
     VkQueue q;
     vkGetDeviceQueue(dev, 0, 0, &q);
+    VKC_STEP(6);
 
     /* two 128 B SSBOs: src (binding 0) and dst (binding 1) */
     VkBuffer bufs[2];
@@ -130,6 +140,7 @@ int main(int argc, char **argv)
     chk(vkMapMemory(dev, mems[1], 0, 128, 0, &p), "map dst");
     memset(p, 0, 128);
     vkUnmapMemory(dev, mems[1]);
+    VKC_STEP(7);
 
     VkDescriptorSetLayoutBinding lb[2] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
@@ -184,6 +195,7 @@ int main(int argc, char **argv)
     VkPipeline pipe;
     chk(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe),
         "pipeline");
+    VKC_STEP(8);
 
     VkCommandPoolCreateInfo cpci2 = {
         VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, 0};
@@ -211,7 +223,9 @@ int main(int argc, char **argv)
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL,
                        0, NULL, NULL, 1, &cb, 0, NULL};
     chk(vkQueueSubmit(q, 1, &si, fence), "submit");
+    VKC_STEP(9);
     chk(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX), "fence wait");
+    VKC_STEP(10);
 
     uint32_t out[32];
     chk(vkMapMemory(dev, mems[1], 0, 128, 0, &p), "map out");

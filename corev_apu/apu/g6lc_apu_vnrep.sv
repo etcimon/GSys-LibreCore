@@ -67,7 +67,7 @@ module g6lc_apu_vnrep
   input  apu_vn_op_t  op_i,
   input  logic [31:0] result_i,
   input  logic [APU_VN_EXEC_WORDS*32-1:0] exec_w_i,
-  input  logic [7:0]  exec_n_i,
+  input  logic [15:0] exec_n_i,
   // §7b/5a-ii: per-element null-echo mask for the RBLOB out-id echo
   // of a multi-create (vkCreateComputePipelines).  Element i masked
   // -> its two id payload words echo 0 (VK_NULL_HANDLE).  Driven by
@@ -150,7 +150,7 @@ module g6lc_apu_vnrep
     logic [15:0]   rep_base_q, rep_len_q;
     logic [15:0]   mpc_q;
     logic [15:0]   wpos_q;        // words emitted so far
-    logic [7:0]    ecur_q;        // exec_w cursor
+    logic [15:0]   ecur_q;        // exec_w cursor
     logic [3:0]    cpos_q;        // op.chain[] cursor
     logic [15:0]   cs_base_q;     // command base for RBLOB echo
     logic [31:0]   tmp_q;         // staged second/third emit word
@@ -233,9 +233,9 @@ module g6lc_apu_vnrep
     always_comb begin
       case (rom_a)
         S_Q:     src_hi = op_q.q[rom_b[2:0]][63:32];
-        default: src_hi = (ecur_q + 8'd1) < exec_n_i &&
+        default: src_hi = (ecur_q + 16'd1) < exec_n_i &&
                           rom_a == S_EXEC
-                          ? exec_w_i[32*(ecur_q + 8'd1) +: 32]
+                          ? exec_w_i[32*(ecur_q + 16'd1) +: 32]
                           : 32'h0;
       endcase
     end
@@ -352,12 +352,17 @@ module g6lc_apu_vnrep
     assign fault_o     = fault_q;
     assign rep_words_o = done_words_q;
 
-    // Low-FO4 8-bit shift-add ceil(xbuf_cnt_q * aux_q / 4) (eliminates 34x34 Mul!)
-    wire [33:0] xb_p0_w = (aux_q[0] ? {2'b0, xbuf_cnt_q}       : 34'h0) + (aux_q[1] ? {1'b0, xbuf_cnt_q, 1'b0} : 34'h0);
-    wire [33:0] xb_p1_w = (aux_q[2] ? (34'(xbuf_cnt_q) << 2)   : 34'h0) + (aux_q[3] ? (34'(xbuf_cnt_q) << 3)  : 34'h0);
-    wire [33:0] xb_p2_w = (aux_q[4] ? (34'(xbuf_cnt_q) << 4)   : 34'h0) + (aux_q[5] ? (34'(xbuf_cnt_q) << 5)  : 34'h0);
-    wire [33:0] xb_p3_w = (aux_q[6] ? (34'(xbuf_cnt_q) << 6)   : 34'h0) + (aux_q[7] ? (34'(xbuf_cnt_q) << 7)  : 34'h0);
-    wire [33:0] xbuf_wn_w = (((xb_p0_w + xb_p1_w) + (xb_p2_w + xb_p3_w)) + 34'd3) >> 2;
+    // Low-FO4 16-bit shift-add ceil(xbuf_cnt_q * aux_q / 4) (eliminates 34x34 Mul!)
+    wire [33:0] xb_p0_w = (aux_q[0]  ? {2'b0, xbuf_cnt_q}       : 34'h0) + (aux_q[1]  ? {1'b0, xbuf_cnt_q, 1'b0} : 34'h0);
+    wire [33:0] xb_p1_w = (aux_q[2]  ? (34'(xbuf_cnt_q) << 2)   : 34'h0) + (aux_q[3]  ? (34'(xbuf_cnt_q) << 3)  : 34'h0);
+    wire [33:0] xb_p2_w = (aux_q[4]  ? (34'(xbuf_cnt_q) << 4)   : 34'h0) + (aux_q[5]  ? (34'(xbuf_cnt_q) << 5)  : 34'h0);
+    wire [33:0] xb_p3_w = (aux_q[6]  ? (34'(xbuf_cnt_q) << 6)   : 34'h0) + (aux_q[7]  ? (34'(xbuf_cnt_q) << 7)  : 34'h0);
+    wire [33:0] xb_p4_w = (aux_q[8]  ? (34'(xbuf_cnt_q) << 8)   : 34'h0) + (aux_q[9]  ? (34'(xbuf_cnt_q) << 9)  : 34'h0);
+    wire [33:0] xb_p5_w = (aux_q[10] ? (34'(xbuf_cnt_q) << 10)  : 34'h0) + (aux_q[11] ? (34'(xbuf_cnt_q) << 11) : 34'h0);
+    wire [33:0] xb_p6_w = (aux_q[12] ? (34'(xbuf_cnt_q) << 12)  : 34'h0) + (aux_q[13] ? (34'(xbuf_cnt_q) << 13) : 34'h0);
+    wire [33:0] xb_p7_w = (aux_q[14] ? (34'(xbuf_cnt_q) << 14)  : 34'h0) + (aux_q[15] ? (34'(xbuf_cnt_q) << 15) : 34'h0);
+    wire [33:0] xbuf_wn_w = (((((xb_p0_w + xb_p1_w) + (xb_p2_w + xb_p3_w)) +
+                              ((xb_p4_w + xb_p5_w) + (xb_p6_w + xb_p7_w)))) + 34'd3) >> 2;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -469,7 +474,7 @@ module g6lc_apu_vnrep
                       mpc_q   <= mpc_q + 16'd1;
                       state_q <= StOpF;
                       if (rom_op == R_RU32 && rom_a == S_EXEC)
-                        ecur_q <= ecur_q + 8'd1;
+                        ecur_q <= ecur_q + 16'd1;
                     end
                   end
                 end
@@ -484,7 +489,7 @@ module g6lc_apu_vnrep
                       tmp_q   <= src_hi;
                       state_q <= StEmit2;
                       if (rom_a == S_EXEC)
-                        ecur_q <= ecur_q + 8'd2;
+                        ecur_q <= ecur_q + 16'd2;
                     end
                   end
                 end
@@ -590,7 +595,7 @@ module g6lc_apu_vnrep
                       xbuf_cnt_q <= exec_w;
                       aux_q      <= rom_b[15:0];
                       wpos_q     <= wpos_q + 16'd1;
-                      ecur_q     <= ecur_q + 8'd1;
+                      ecur_q     <= ecur_q + 16'd1;
                       state_q    <= StEmit2;
                     end
                   end
@@ -606,12 +611,12 @@ module g6lc_apu_vnrep
                       state_q      <= StDone;
                     end else if (rom_b == 32'd1) begin
                       wpos_q  <= wpos_q + 16'd1;
-                      ecur_q  <= ecur_q + 8'd1;
+                      ecur_q  <= ecur_q + 16'd1;
                       mpc_q   <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else begin
                       wpos_q  <= wpos_q + 16'd1;
-                      ecur_q  <= ecur_q + 8'd1;
+                      ecur_q  <= ecur_q + 16'd1;
                       cnt_q   <= 16'(rom_b) - 16'd1;
                       state_q <= StXbuf;
                     end
@@ -789,7 +794,7 @@ module g6lc_apu_vnrep
                 state_q      <= StDone;
               end else begin
                 wpos_q <= wpos_q + 16'd1;
-                ecur_q <= ecur_q + 8'd1;
+                ecur_q <= ecur_q + 16'd1;
                 if (cnt_q <= 16'd1) begin
                   mpc_q   <= mpc_q + 16'd1;
                   state_q <= StOpF;
@@ -874,7 +879,7 @@ module g6lc_apu_vnrep_fixture
   input  apu_vn_op_t  op_i,
   input  logic [31:0] result_i,
   input  logic [APU_VN_EXEC_WORDS*32-1:0] exec_w_i,
-  input  logic [7:0]  exec_n_i,
+  input  logic [15:0] exec_n_i,
   input  logic [31:0] rep_null_mask_i,
   input  logic [15:0] rep_base_i,
   input  logic [15:0] rep_len_i,

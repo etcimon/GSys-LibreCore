@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 147;
+  localparam int UoNames = 154;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1671,11 +1671,14 @@ module tb_g6lc_apu_shwave
 
   string names [UoNames] = '{"arrlen", "bufcopy", "bufscale", "builtin_gid",
       "builtin_lid", "builtin_lindex", "compare", "composite",
-      "intmix", "localsize32", "localsize64", "math450", "oob",
+      "intmix", "localsize32", "localsize64", "localsize128",
+      "localsize256", "localsize256y", "localsize16x16", "localsize100",
+      "math450", "oob",
       "pushscale", "pushwide", "vec4arith",
       // §7c 4b corpus
       "ifelse", "loopfor", "loopwhile", "switchcase", "shortcircuit",
       "earlyret", "phiflow", "barrier_prefix", "barrier_reduce",
+      "barrier_reduce128", "barrier_reduce256",
       "matvec", "matmat", "precise_dot",
       // §12.3 F5 memory-resident descriptor corpus
       "descarr", "descarr_vc", "descarr_rt", "multiset", "arroob",
