@@ -425,6 +425,19 @@ SFU_OPS = {
 }
 
 
+def narrow_in(seed, bi, w):
+    """i16-packed input stream for the narrow-storage vectors: each
+    32-bit word carries two int16 lanes (lo = element 2k, hi = element
+    2k+1) so a scalar-i16 SSBO sees byte offsets 0 and 2 in turn.  The
+    pool spans the sign bit, both extremes and zero so sign-extension
+    and sub-word packing are both exercised."""
+    rng = random.Random(seed * 104729 + bi * 31)
+    pool = (0x0000, 0x0001, 0x7FFF, 0x8000, 0xFFFF, 0x1234, 0xFEDC,
+            0x00FF, 0xFF00, 0x5A5A, 0xA5A5, 0x8001, 0x7FFE)
+    return [((rng.choice(pool) & 0xFFFF) << 16) |
+            (rng.choice(pool) & 0xFFFF) for _ in range(w)]
+
+
 # per-shader case description:
 #   groups: (gx,gy,gz)   push: n push words   oob: expected-robust fn
 #   fmt: 'f' float / 'i' uint init stream   sz: words per binding
@@ -1332,6 +1345,22 @@ DESC = {
     's64mem':       dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          mut=False,
                          bindings=[(0, 0, 1, 0), (0, 1, 312, 1)]),
+    # ---- TP2 narrow storage (8/16-bit SSBO) --------------------------
+    # narrowssbo: scalar-i16 SSBO load -> OpSConvert sign-extend -> i32
+    # store, plus i16 store round-trip.  Exercises the packed-element
+    # LSU byte-lane extract/place + element strobes at byte offsets 0/2
+    # (inb/outb are int16_t[]; outw is int[] widened).  8 invocations x
+    # 2 i16 lanes = 16 elements per buffer.
+    'narrowssbo':   dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=narrow_in,
+                         bindings=[(0, 0, 8, 0), (0, 1, 16, 1),
+                                   (0, 2, 8, 1)]),
+    # narrowssbo_v: i16vec2 SSBO round-trip — comp*esz stride puts comp1
+    # at +2 bytes (not +4); load and store must agree on the packed
+    # layout.  8 invocations x 1 i16vec2 = 8 elements per buffer.
+    'narrowssbo_v': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=narrow_in,
+                         bindings=[(0, 0, 8, 0), (0, 1, 8, 1)]),
     # ---- G3a-ii §7d SFU corpus --------------------------------------
     # One shader per op family; sfu_in feeds domain-spanning inputs
     # incl. specials and SFU_OPS maps every output word to its op

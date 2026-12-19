@@ -219,6 +219,14 @@ int main(int argc, char **argv) {
     vkGetPhysicalDeviceFeatures(pd, &feat);
     if (!feat.robustBufferAccess)
         fprintf(stderr, "oracle: robustBufferAccess not supported\n");
+    /* narrow (8/16-bit) SSBO/UBO/push-constant storage needs the
+     * VK_KHR_16bit_storage device feature; query what lavapipe exposes
+     * and enable it so the narrow-storage vectors get a real oracle. */
+    VkPhysicalDevice16BitStorageFeatures f16 =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    VkPhysicalDeviceFeatures2 feat2 =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f16};
+    vkGetPhysicalDeviceFeatures2(pd, &feat2);
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {
@@ -230,8 +238,19 @@ int main(int argc, char **argv) {
      * unaffected. */
     en.shaderStorageImageExtendedFormats =
         feat.shaderStorageImageExtendedFormats;
-    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL,
-                              0, 1, &qci, 0, NULL, 0, NULL, &en};
+    /* chain the base features plus whatever 16-bit storage lavapipe
+     * supports through VkPhysicalDeviceFeatures2 */
+    VkPhysicalDevice16BitStorageFeatures en16 =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    en16.storageBuffer16BitAccess = f16.storageBuffer16BitAccess;
+    en16.uniformAndStorageBuffer16BitAccess =
+        f16.uniformAndStorageBuffer16BitAccess;
+    en16.storagePushConstant16 = f16.storagePushConstant16;
+    en16.storageInputOutput16 = f16.storageInputOutput16;
+    VkPhysicalDeviceFeatures2 en2 =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &en16, en};
+    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en2,
+                              0, 1, &qci, 0, NULL, 0, NULL, NULL};
     VkDevice dev;
     if ((r = vkCreateDevice(pd, &dci, NULL, &dev)) != VK_SUCCESS)
         die("vkCreateDevice", r);

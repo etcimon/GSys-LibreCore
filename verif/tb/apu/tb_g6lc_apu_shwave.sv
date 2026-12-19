@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 156;
+  localparam int UoNames = 158;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1830,7 +1830,11 @@ module tb_g6lc_apu_shwave
       "sg_i8_shuf_n", "sg_i8_shufxor_n", "sg_i8_shup_n", "sg_i8_shdown_n",
       "sg_i16_shuf_n", "sg_i16_shufxor_n", "sg_i16_shup_n", "sg_i16_shdown_n",
       // lane 0 inactive; lanes 1 and 2 fold 2.0+3.0
-      "sg_f32_add_mask"};
+      "sg_f32_add_mask",
+      // TP2 narrow-element storage (i16 SSBO): narrowssbo = scalar
+      // int16 load(sign-ext)/store packing; narrowssbo_v = i16vec2
+      // load/store exercising the comp*esz packed stride
+      "narrowssbo", "narrowssbo_v"};
 
   int n_names, n_fault, n_gfx, n_seeds;
 
@@ -1940,6 +1944,9 @@ module tb_g6lc_apu_shwave
           names[i] == "sg_i16_shuf_n" || names[i] == "sg_i16_shufxor_n" ||
           names[i] == "sg_i16_shup_n" || names[i] == "sg_i16_shdown_n" ||
           names[i] == "sg_f32_add_mask" ||
+          // narrow i16 SSBO: mutate() found no oracle-observable op
+          // flip (mut arm skipped in generation)
+          names[i] == "narrowssbo" || names[i] == "narrowssbo_v" ||
           names[i] == "descarr_vc" || names[i] == "descarr_rt")
         continue;
       cases++;
