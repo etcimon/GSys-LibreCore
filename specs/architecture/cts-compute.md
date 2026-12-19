@@ -41,11 +41,12 @@ LOGIC COMPUTE-L1 · Core compute semantics
               copy_ssbo_*, shared_var_*, atomic_op_*, image_*, ssbo_rw_*, write_to_
               multiple_*, concurrent_compute, empty_workgroup_*, max_local_size_*,
               zero/max dispatch counts, …); vktComputeBasicComputeShaderTests.cpp.
-  MECHANISM   shmod/shwave/shcore (§7) + cmdexec dispatch assembly. Known gaps from the
-              corpus: specialization constants are refused (`pSpecializationInfo` →
-              VK_ERROR_UNKNOWN, 5a-ii) — required here; maxComputeWorkGroupInvocations is
-              64 against the 1.0 minimum 128 (and 256 at 1.4) — the wave count per
-              workgroup (`MaxWaves`) must cover the advertised value; image load/store
+  MECHANISM   shmod/shwave/shcore (§7) + cmdexec dispatch assembly.  Known gaps from the
+              corpus: specialization constants are still refused (`pSpecializationInfo` →
+              VK_ERROR_UNKNOWN, 5a-ii) — required here.  maxComputeWorkGroupInvocations
+              is now 256 (Vulkan 1.4-required): `MaxWaves` 16→32 across
+              shwave/shcore/shcluster/vgsys/vgtop with 9-bit workgroup dims end-to-end —
+              the earlier 64/128 values were below the 1.0 minimum 128.  Image load/store
               in compute (5b) present; atomics (G3a-i) present.
   REQUIRES    Specialization: shmod resolves OpSpecConstant* from VkSpecializationInfo at
               commit (a per-pipeline constant override table keyed by SpecId — the module

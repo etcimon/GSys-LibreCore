@@ -31,8 +31,8 @@ differ because the release profile must meet them.
 | `maxFragmentInputComponents` | 32 | 64 | 64 | same record | mechanism |
 | `maxFragmentCombinedOutputResources` | 0 | 4 | 16 | profile-only: colour attachments + storage buffers/images per FS already ≥ 4 | profile-only (verify) |
 | `maxComputeWorkGroupCount[0..2]` | 0 | 65535 | 65535 | cmdexec dispatch count field width — profile-only if the fields are ≥ 16 bits (they carry the 32-bit Venus words; verify the wave scheduler's counters) | verify |
-| `maxComputeWorkGroupInvocations` | 64 | 128 | 256 | `MaxWaves`/lanes per workgroup (COMPUTE-H3, W3.3 RF banking) | mechanism |
-| `maxComputeWorkGroupSize[0]/[1]` | 64 | 128 | 256 | same | mechanism |
+| `maxComputeWorkGroupInvocations` | 64 → **256** (MaxWaves 16→32 + 9-bit dims, 2026-12-19; CTS pending) | 128 | 256 | `MaxWaves`/lanes per workgroup (COMPUTE-H3, W3.3 RF banking) | mechanism |
+| `maxComputeWorkGroupSize[0]/[1]` | 64 → **256** (same pass; [2] stays 64) | 128 | 256 | same | mechanism |
 | `minTexelBufferOffsetAlignment` | 0 | ≤ 256 (power of two ≥ 1) | same | profile-only with texel buffers (16 or 256) | profile-only |
 | `minTexelOffset` / `maxTexelOffset` | 0 / 0 | ≤ −8 / ≥ 7 | same | ConstOffset in the sampler (G3a-ii gather offsets, G3d) — mechanism then profile | mechanism |
 | `framebufferColorSampleCounts` | 1 | 1\|4 | 1\|4 | MSAA 4× (RAST-L4/PIPE-L4, G3c) | mechanism |
