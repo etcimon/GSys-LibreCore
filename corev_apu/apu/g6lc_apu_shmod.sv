@@ -818,9 +818,20 @@ module g6lc_apu_shmod
                   ty_req = 1'b1; ty_we = 1'b1;
                   ty_addr = {slot_q, ops_q[0][9:0]};
                   unique case (opc_q)
-                    23: ty_wdata = mk_type(APU_SH_TK_VEC, 0,
-                                   ops_q[2][2:0], 0, 0, ops_q[1][9:0],
-                                   0, 0, 0, 16'(ops_q[2] * 4), 0);
+                    23: begin
+                      // element-packed byte size + sign: narrow
+                      // (i8/i16/f16) elements report their true external
+                      // size and carry the element's sign so the LSU can
+                      // sign-extend signed-INT narrow loads.  >=4-byte
+                      // elements keep the historical word-granular size
+                      // and a clear sign — identical rows for every
+                      // existing vector (none use narrow/64-bit elems).
+                      ty_wdata = mk_type(APU_SH_TK_VEC,
+                        (ty_rdata[79:64] < 16'd4) ? ty_rdata[4] : 1'b0,
+                        ops_q[2][2:0], 0, 0, ops_q[1][9:0],
+                        0, 0, 0,
+                        16'(32'(ops_q[2][2:0]) * 32'(ty_rdata[79:64])), 0);
+                    end
                     24: ty_wdata = mk_type(APU_SH_TK_MAT, 0, ty_comps,
                                    ops_q[2][2:0], 0, ops_q[1][9:0],
                                    0, 0, 0,

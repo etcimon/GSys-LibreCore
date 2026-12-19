@@ -1171,9 +1171,18 @@ module g6lc_apu_shwave
     wire [15:0] ty_len    = type_data_i[63:48];   // array length
     wire [3:0]  ty_nmemb  = type_data_i[28:25];
     // logical words of a value of this type: struct rows carry it in the
-    // length slot, array rows in the member-base slot (g6lc_apu_shmod)
+    // length slot, array rows in the member-base slot (g6lc_apu_shmod).
+    // A vector's register footprint is one 32-bit word per component for
+    // <=32-bit elements (narrow i8/i16/f16 still occupy a full sign/zero-
+    // extended slot) and two per component for 64-bit elements — packed
+    // ty_size (= comps*elem_bytes) only exceeds 4*comps in the 64-bit
+    // case, so it cannot be used directly as the word count.
     wire [15:0] ty_lw     = (ty_kind == APU_SH_TK_STRUCT) ? type_data_i[63:48]
                           : (ty_kind == APU_SH_TK_ARRAY)  ? type_data_i[47:32]
+                          : (ty_kind == APU_SH_TK_VEC)
+                            ? 16'(ty_comps) *
+                              ((ty_size > 16'(ty_comps) * 16'd4) ? 16'd2
+                                                                   : 16'd1)
                           : 16'(ty_size >> 2);
     function automatic logic f_isagg(input logic [3:0] k);
       return k == APU_SH_TK_STRUCT || k == APU_SH_TK_ARRAY;
