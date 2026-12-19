@@ -112,14 +112,33 @@ shaderStorageImageReadWithoutFormat = true
 shaderFloat64 = true
 shaderFloat16 = true
 shaderInt64 = true
+# shaderInt8/shaderInt16/shaderFloat16 stay advertised: they gate narrow
+# *arithmetic/type* use, which the width-agnostic operand path and the
+# qualified sg_*_{i8,i16,f16}_n subgroup corpus cohort support (results are
+# observed through i32/f32 SSBO storage, not narrow storage).  The broken
+# half — narrow *storage* below — is gated by the separate
+# VkPhysicalDevice16/8BitStorageFeatures bits.
 shaderInt16 = true
 shaderInt8 = true
 dualSrcBlend = true
 # Vulkan 1.1 core features
-storageBuffer16BitAccess = true
-uniformAndStorageBuffer16BitAccess = true
-storagePushConstant16 = true
-storageInputOutput16 = true
+# All sub-word (8/16-bit) *storage* access is NOT implemented: the wave
+# engine's load/store datapath is 32-bit-word granular end-to-end —
+# comp*4 component stride, full-word wdata, and only 0x0F/0xF0/0xFF
+# half-beat strobes — so narrow elements cannot be packed into or unpacked
+# from external memory.  This covers UNIFORM/SBUF buffers (the LSU), push
+# constants (push_q holds byte-packed 32-bit words read word-granular with
+# no element extraction), and vertex/fragment IO.  Advertising these made
+# CTS tests that store int8/int16/float16 narrow members fail
+# (e.g. pkadd_immediate).  De-advertised until the deferred TP2
+# narrow-strobe lane-vector load/store and TP1 predecode type rows land
+# (performance-area-scalability §8).  The arithmetic features
+# shaderInt8/16/Float16 stay advertised — they are independent capabilities
+# gated on the register/ALU path, not this storage path.
+storageBuffer16BitAccess = false
+uniformAndStorageBuffer16BitAccess = false
+storagePushConstant16 = false
+storageInputOutput16 = false
 multiview = true
 variablePointersStorageBuffer = true
 variablePointers = true
@@ -128,9 +147,11 @@ shaderDrawParameters = true
 # Vulkan 1.2 core features
 samplerMirrorClampToEdge = true
 drawIndirectCount = true
-storageBuffer8BitAccess = true
-uniformAndStorageBuffer8BitAccess = true
-storagePushConstant8 = true
+# 8-bit storage shares the same unimplemented sub-word datapath as the
+# 16-bit features above -> de-advertised pending TP2 narrow strobes.
+storageBuffer8BitAccess = false
+uniformAndStorageBuffer8BitAccess = false
+storagePushConstant8 = false
 scalarBlockLayout = true
 imagelessFramebuffer = true
 uniformBufferStandardLayout = true

@@ -612,10 +612,10 @@ package g6lc_apu_vn_pkg;
     48'h017F00000000, // U32 a=127 b=0x0 physicalDeviceCount
     48'h090100000001, // BLOB a=1 b=0x1 pPhysicalDevices
     48'h0F0000000000, // RET a=0 b=0x0 
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageBuffer16BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 uniformAndStorageBuffer16BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storagePushConstant16
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageInputOutput16
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageBuffer16BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 uniformAndStorageBuffer16BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storagePushConstant16
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageInputOutput16
     48'h0F0000000000, // RET a=0 b=0x0 
     48'h0AFF00000000, // FLAGS a=255 b=0x0 shaderSubgroupExtendedTypes
     48'h0F0000000000, // RET a=0 b=0x0 
@@ -670,9 +670,9 @@ package g6lc_apu_vn_pkg;
     48'h0F0000000000, // RET a=0 b=0x0 
     48'h0AFF00000000, // FLAGS a=255 b=0x0 timelineSemaphore
     48'h0F0000000000, // RET a=0 b=0x0 
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageBuffer8BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 uniformAndStorageBuffer8BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storagePushConstant8
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageBuffer8BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 uniformAndStorageBuffer8BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storagePushConstant8
     48'h0F0000000000, // RET a=0 b=0x0 
     48'h0AFF00000000, // FLAGS a=255 b=0x0 conditionalRendering
     48'h0AFF00000001, // FLAGS a=255 b=0x1 inheritedConditionalRendering
@@ -794,10 +794,10 @@ package g6lc_apu_vn_pkg;
     48'h0F0000000000, // RET a=0 b=0x0 
     48'h0AFF00000000, // FLAGS a=255 b=0x0 pipelineCreationCacheControl
     48'h0F0000000000, // RET a=0 b=0x0 
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageBuffer16BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 uniformAndStorageBuffer16BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storagePushConstant16
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageInputOutput16
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageBuffer16BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 uniformAndStorageBuffer16BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storagePushConstant16
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageInputOutput16
     48'h0AFF00000000, // FLAGS a=255 b=0x0 multiview
     48'h0AFF00000001, // FLAGS a=255 b=0x1 multiviewGeometryShader
     48'h0AFF00000001, // FLAGS a=255 b=0x1 multiviewTessellationShader
@@ -809,9 +809,9 @@ package g6lc_apu_vn_pkg;
     48'h0F0000000000, // RET a=0 b=0x0 
     48'h0AFF00000000, // FLAGS a=255 b=0x0 samplerMirrorClampToEdge
     48'h0AFF00000000, // FLAGS a=255 b=0x0 drawIndirectCount
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storageBuffer8BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 uniformAndStorageBuffer8BitAccess
-    48'h0AFF00000000, // FLAGS a=255 b=0x0 storagePushConstant8
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storageBuffer8BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 uniformAndStorageBuffer8BitAccess
+    48'h0AFF00000001, // FLAGS a=255 b=0x1 storagePushConstant8
     48'h0AFF00000000, // FLAGS a=255 b=0x0 shaderBufferInt64Atomics
     48'h0AFF00000000, // FLAGS a=255 b=0x0 shaderSharedInt64Atomics
     48'h0AFF00000000, // FLAGS a=255 b=0x0 shaderFloat16
@@ -4324,7 +4324,7 @@ package g6lc_apu_vn_pkg;
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceIndexTypeUint8Features
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures
@@ -4342,22 +4342,22 @@ package g6lc_apu_vn_pkg;
     48'h070000020350, // RCONST a=0 b=0x20350 VkPhysicalDeviceSubgroupSizeControlFeatures
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceLineRasterizationFeatures
-    48'h070000060389, // RCONST a=0 b=0x60389 VkPhysicalDeviceLineRasterizationFeatures
+    48'h070000060386, // RCONST a=0 b=0x60386 VkPhysicalDeviceLineRasterizationFeatures
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDevicePipelineCreationCacheControlFeatures
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDevicePipelineCreationCacheControlFeatures
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceVulkan11Features
-    48'h0700000C038F, // RCONST a=0 b=0xC038F VkPhysicalDeviceVulkan11Features
+    48'h0700000C038C, // RCONST a=0 b=0xC038C VkPhysicalDeviceVulkan11Features
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceVulkan12Features
-    48'h0700002F039B, // RCONST a=0 b=0x2F039B VkPhysicalDeviceVulkan12Features
+    48'h0700002F0398, // RCONST a=0 b=0x2F0398 VkPhysicalDeviceVulkan12Features
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceVulkan13Features
-    48'h0700000F03CA, // RCONST a=0 b=0xF03CA VkPhysicalDeviceVulkan13Features
+    48'h0700000F03C7, // RCONST a=0 b=0xF03C7 VkPhysicalDeviceVulkan13Features
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceVulkan14Features
-    48'h0700001503D9, // RCONST a=0 b=0x1503D9 VkPhysicalDeviceVulkan14Features
+    48'h0700001503D6, // RCONST a=0 b=0x1503D6 VkPhysicalDeviceVulkan14Features
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceCustomBorderColorFeaturesEXT
     48'h07000002017C, // RCONST a=0 b=0x2017C VkPhysicalDeviceCustomBorderColorFeaturesEXT
@@ -4369,10 +4369,10 @@ package g6lc_apu_vn_pkg;
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
-    48'h0700001F03EE, // RCONST a=0 b=0x1F03EE VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
+    48'h0700001F03EB, // RCONST a=0 b=0x1F03EB VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
@@ -4381,13 +4381,13 @@ package g6lc_apu_vn_pkg;
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceRobustness2FeaturesKHR
-    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceRobustness2FeaturesKHR
+    48'h07000003040A, // RCONST a=0 b=0x3040A VkPhysicalDeviceRobustness2FeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceImageRobustnessFeatures
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceImageRobustnessFeatures
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR
-    48'h07000004040D, // RCONST a=0 b=0x4040D VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR
+    48'h070000040355, // RCONST a=0 b=0x40355 VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDevice4444FormatsFeaturesEXT
     48'h07000002017C, // RCONST a=0 b=0x2017C VkPhysicalDevice4444FormatsFeaturesEXT
@@ -4396,7 +4396,7 @@ package g6lc_apu_vn_pkg;
     48'h07000002017C, // RCONST a=0 b=0x2017C VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceFragmentShadingRateFeaturesKHR
-    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceFragmentShadingRateFeaturesKHR
+    48'h07000003040A, // RCONST a=0 b=0x3040A VkPhysicalDeviceFragmentShadingRateFeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceShaderTerminateInvocationFeatures
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceShaderTerminateInvocationFeatures
@@ -4438,7 +4438,7 @@ package g6lc_apu_vn_pkg;
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceHostImageCopyFeatures
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceLegacyDitheringFeaturesEXT
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceLegacyDitheringFeaturesEXT
@@ -4465,13 +4465,13 @@ package g6lc_apu_vn_pkg;
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceImageViewMinLodFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceNestedCommandBufferFeaturesEXT
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDeviceNestedCommandBufferFeaturesEXT
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceNestedCommandBufferFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT
@@ -4492,7 +4492,7 @@ package g6lc_apu_vn_pkg;
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceDepthBiasControlFeaturesEXT
-    48'h07000004040D, // RCONST a=0 b=0x4040D VkPhysicalDeviceDepthBiasControlFeaturesEXT
+    48'h070000040355, // RCONST a=0 b=0x40355 VkPhysicalDeviceDepthBiasControlFeaturesEXT
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR
@@ -4519,7 +4519,7 @@ package g6lc_apu_vn_pkg;
     48'h07000001034F, // RCONST a=0 b=0x1034F VkPhysicalDeviceShaderQuadControlFeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceShaderBfloat16FeaturesKHR
-    48'h070000030386, // RCONST a=0 b=0x30386 VkPhysicalDeviceShaderBfloat16FeaturesKHR
+    48'h07000003036F, // RCONST a=0 b=0x3036F VkPhysicalDeviceShaderBfloat16FeaturesKHR
     48'h0C0000000000, // RRET a=0 b=0x0 
     48'h0800000000BD, // RCHAIN a=0 b=0xBD VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT
     48'h07000001017B, // RCONST a=0 b=0x1017B VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT
@@ -4541,13 +4541,13 @@ package g6lc_apu_vn_pkg;
     48'h0B0000000000, // REND a=0 b=0x0 
     48'h010000000000, // RTYPE a=0 b=0x0 vkGetPhysicalDeviceMemoryProperties
     48'h060000000001, // RPTR a=0 b=0x1 pMemoryProperties
-    48'h070000760411, // RCONST a=0 b=0x760411 VkPhysicalDeviceMemoryProperties
+    48'h07000076040D, // RCONST a=0 b=0x76040D VkPhysicalDeviceMemoryProperties
     48'h0B0000000000, // REND a=0 b=0x0 
     48'h010000000000, // RTYPE a=0 b=0x0 vkGetPhysicalDeviceMemoryProperties2
     48'h060000000003, // RPTR a=0 b=0x3 pMemoryProperties
     48'h030300000005, // RU32 a=3 b=0x5 sType
     48'h080000000132, // RCHAIN a=0 b=0x132 pMemoryProperties
-    48'h070000760411, // RCONST a=0 b=0x760411 VkPhysicalDeviceMemoryProperties2
+    48'h07000076040D, // RCONST a=0 b=0x76040D VkPhysicalDeviceMemoryProperties2
     48'h0B0000000000, // REND a=0 b=0x0 
     48'h010000000000, // RTYPE a=0 b=0x0 vkGetPhysicalDeviceQueueFamilyProperties
     48'h060000000001, // RPTR a=0 b=0x1 pQueueFamilyPropertyCount
@@ -5689,7 +5689,7 @@ package g6lc_apu_vn_pkg;
     32'h00004001
   };
 
-  localparam int APU_VN_PROFILE_WORDS = 1159;
+  localparam int APU_VN_PROFILE_WORDS = 1155;
   localparam logic [31:0] APU_VN_PROFILE [0:APU_VN_PROFILE_WORDS-1] = '{
     32'h00404000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000100, 32'h00000000, 32'h7262694C,
@@ -5904,45 +5904,44 @@ package g6lc_apu_vn_pkg;
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000001,
     32'h00000001, 32'h00000001, 32'h00000001, 32'h00000000,
-    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000000,
     32'h00000000, 32'h00000001, 32'h00000000, 32'h00000001,
     32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000001, 32'h00000001,
-    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000000, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000000,
-    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000000, 32'h00000001, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000001, 32'h00000001,
     32'h00000000, 32'h00000000, 32'h00000001, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
+    32'h00000001, 32'h00000000, 32'h00000000, 32'h00000001,
+    32'h00000001, 32'h00000000, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000000,
+    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
     32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
     32'h00000001, 32'h00000001, 32'h00000000, 32'h00000001,
-    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000000,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000000,
+    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000000,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000000, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000000, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000000, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000000, 32'h00000000, 32'h00000001,
+    32'h00000000, 32'h00000001, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000000,
+    32'h00000001, 32'h00000001, 32'h00000001, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
@@ -5950,8 +5949,8 @@ package g6lc_apu_vn_pkg;
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
-    32'h00000000, 32'h00000002, 32'h00000020, 32'h00000000,
+    32'h00000000, 32'h00000000, 32'h00000001, 32'h00000001,
+    32'h00000001, 32'h00000002, 32'h00000020, 32'h00000000,
     32'h00000001, 32'h00000000, 32'h00000007, 32'h00000001,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
