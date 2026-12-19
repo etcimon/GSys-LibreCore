@@ -1644,8 +1644,15 @@ class Model:
                 self.rf[r[1] + j // 4][j % 4] = vec[j] & 0xFFFFFFFF
             return
         dst = self.rf[r[1]]
-        for c in range(min(ncomp, 4)):
-            dst[c] = vec[c] & 0xFFFFFFFF
+        # scalar/vector word count: a 64-bit scalar (f64/i64/u64) occupies
+        # words 0-1 of its row — mirror the RTL wbm_res flat count so the
+        # high word is committed, not dropped.
+        nw = ncomp
+        if t.get('kind') in (TK['INT'], TK['FLOAT'], TK['BOOL']) and \
+                t.get('size', 4) == 8:
+            nw = max(nw, 2)
+        for c in range(min(nw, 4)):
+            dst[c] = (vec[c] if c < len(vec) else 0) & 0xFFFFFFFF
 
     def flatv(self, iid):
         """flat word image of id's register value (multi-row aware —
@@ -3350,10 +3357,28 @@ class Model:
             elif opc == 155:                  # All
                 out[c] = int(all(bool(a[j])
                                  for j in range(self.ncomps(vt[0]))))
-            elif opc == 156:                  # IsNan
-                out[c] = int((x & 0x7FFFFFFF) > 0x7F800000)
-            elif opc == 157:                  # IsInf
-                out[c] = int((x & 0x7FFFFFFF) == 0x7F800000)
+            elif opc in (156, 157):            # IsNan / IsInf — operand-width aware
+                # scalar FLOAT dispatches on element size (f64 = {lo,hi}
+                # word pair, f16 in w[15:0], f32 whole word); vectors and
+                # anything else take the f32 path, matching shwave where
+                # ty_size=4*comps can never satisfy the 8*comps/2*comps
+                # scalar detections.
+                _t = self.sc.types.get(vt[0], {})
+                _esz = _t.get('size', 4) if _t.get('kind') == TK['FLOAT'] else 4
+                if _esz == 8:
+                    if c == 0:
+                        hi, lo = a[1], a[0]
+                        mant = ((hi & 0xFFFFF) << 32) | lo
+                        out[c] = int(((hi >> 20) & 0x7FF) == 0x7FF and
+                                     (mant != 0 if opc == 156 else mant == 0))
+                elif _esz == 2:
+                    h = x & 0xFFFF
+                    out[c] = int(((h >> 10) & 0x1F) == 0x1F and
+                                 ((h & 0x3FF) != 0 if opc == 156
+                                  else (h & 0x3FF) == 0))
+                else:
+                    out[c] = int((x & 0x7FFFFFFF) > 0x7F800000) if opc == 156 \
+                        else int((x & 0x7FFFFFFF) == 0x7F800000)
             elif opc == 170:
                 out[c] = int(x == y)
             elif opc == 171:

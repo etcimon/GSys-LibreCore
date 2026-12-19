@@ -1311,6 +1311,16 @@ DESC = {
     # non-kill variant of the all-dead callee unwind.
     'fn_divret':    dict(groups=(1, 1, 1), fmt='i', push=0,
                          bindings=[(0, 0, 64, 0), (0, 1, 32, 1)]),
+    # isnan_isinf: hand-assembled — OpIsNan/OpIsInf operand-width
+    # coverage.  9 IEEE special patterns (qNaN/sNaN/±Inf/maxN/minN/±0/
+    # min-subnormal) x {f16,f64,f32} x {IsNan,IsInf} = 54 result words
+    # per lane x 8 lanes = 432.  Operands arrive as OpBitcast of int
+    # constants so each width's raw encoding reaches the opcode
+    # unconverted (glslang folds these through arithmetic intrinsics).
+    # mut=False: the only flippable sites are SSBO offset/index math.
+    'isnan_isinf':  dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False,
+                         bindings=[(0, 0, 1, 0), (0, 1, 432, 1)]),
     # ---- G3a-ii §7d SFU corpus --------------------------------------
     # One shader per op family; sfu_in feeds domain-spanning inputs
     # incl. specials and SFU_OPS maps every output word to its op

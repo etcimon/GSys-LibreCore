@@ -3427,6 +3427,14 @@ module g6lc_apu_shwave
     // ---- integer combinational ALU ------------------------------------------
     vt_t int_alu;
     vt_t int_alu2;                   // G3a-i: second result row
+    // Result RF-row word count for int_alu writebacks: a 64-bit scalar
+    // (f64/i64/u64) result occupies words 0-1 of its row — the component
+    // count alone would drop the high word, so floor at rsz_q/4 flat words.
+    // (vecN<f64> still exceeds the 4-word row and is unsupported end-to-end.)
+    logic [3:0] wbm_res;
+    always_comb
+      wbm_res = (rsz_q > 16'(ncomp_q) * 16'd4) ? 4'(rsz_q >> 2)
+                                                  : 4'(ncomp_q);
     always_comb begin
       int_alu = '0;
       unique case (opc_q)
@@ -3830,12 +3838,53 @@ module g6lc_apu_shwave
                    (ot_comps_q < 3 || |va_q[0][l][2]) &
                    (ot_comps_q < 4 || |va_q[0][l][3])};
                end
-        156:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-                 int_alu[l][c] = {31'h0, f_nan(va_q[0][l][c])};
-        157:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-                 int_alu[l][c] = {31'h0,
-                   va_q[0][l][c][30:23] == 8'hFF &&
-                   va_q[0][l][c][22:0] == 0};
+        // OpIsNan/OpIsInf: operand-width aware — f64 comps are {lo,hi}
+        // word pairs (comp r -> va[2r],va[2r+1]), f16 comps sit in
+        // va[c][15:0], f32 comps are whole words.  ot_sz_q is the total
+        // operand byte size so 8*comps / 2*comps identify f64/f16.
+        156: begin
+          for (int l = 0; l < LAN; l++) begin
+            if (ot_sz_q[15:3] == {10'h0, ot_comps_q}) begin
+              for (int r = 0; r < VEC; r++) begin
+                if (4'(r) < {1'b0, ot_comps_q} && 2*r + 1 < VEC)
+                  int_alu[l][r] = {31'h0,
+                    va_q[0][l][2*r+1][30:20] == 11'h7FF &&
+                    ({va_q[0][l][2*r+1][19:0], va_q[0][l][2*r]} != 52'h0)};
+              end
+            end else if (ot_sz_q[15:1] == {12'h0, ot_comps_q}) begin
+              for (int c = 0; c < VEC; c++)
+                int_alu[l][c] = {31'h0,
+                  va_q[0][l][c][14:10] == 5'h1F &&
+                  va_q[0][l][c][9:0] != 10'h0};
+            end else begin
+              for (int c = 0; c < VEC; c++)
+                int_alu[l][c] = {31'h0, f_nan(va_q[0][l][c])};
+            end
+          end
+        end
+        157: begin
+          for (int l = 0; l < LAN; l++) begin
+            if (ot_sz_q[15:3] == {10'h0, ot_comps_q}) begin
+              for (int r = 0; r < VEC; r++) begin
+                if (4'(r) < {1'b0, ot_comps_q} && 2*r + 1 < VEC)
+                  int_alu[l][r] = {31'h0,
+                    va_q[0][l][2*r+1][30:20] == 11'h7FF &&
+                    va_q[0][l][2*r+1][19:0] == 20'h0 &&
+                    va_q[0][l][2*r] == 32'h0};
+              end
+            end else if (ot_sz_q[15:1] == {12'h0, ot_comps_q}) begin
+              for (int c = 0; c < VEC; c++)
+                int_alu[l][c] = {31'h0,
+                  va_q[0][l][c][14:10] == 5'h1F &&
+                  va_q[0][l][c][9:0] == 10'h0};
+            end else begin
+              for (int c = 0; c < VEC; c++)
+                int_alu[l][c] = {31'h0,
+                  va_q[0][l][c][30:23] == 8'hFF &&
+                  va_q[0][l][c][22:0] == 0};
+            end
+          end
+        end
         // OpBitFieldInsert(base,ins,off,cnt): off/cnt are scalars,
         // base/insert per-comp
         201:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
@@ -5923,6 +5972,7 @@ module g6lc_apu_shwave
               16'd4450,16'd4451,16'd4452,16'd4453,16'd4454,16'd4455,
               16'd5110,16'd5111,16'd5631: begin
                 wb_q <= int_alu;
+                wbm_q <= 4'((4'b1 << wbm_res) - 1);
                 st_q <= W_WB;
               end
               // Geometry shader emission + AssumeTrueKHR
@@ -6255,7 +6305,9 @@ module g6lc_apu_shwave
               end
               // Any/All/IsNan/IsInf + the bitfield family — int_alu
               154,155,156,157,201,202,203,204,205:
-                   begin wb_q <= int_alu; st_q <= W_WB; end
+                   begin wb_q <= int_alu;
+                          wbm_q <= 4'((4'b1 << wbm_res) - 1);
+                          st_q <= W_WB; end
               // {lo,hi} struct results pack flat-interleaved word
               // pairs (4/row): a 2-word scalar result needs comps 0-1
               // of row 0 — wbm must cover rsz/4 flat words, and the

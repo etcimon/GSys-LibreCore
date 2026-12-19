@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 154;
+  localparam int UoNames = 155;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1781,7 +1781,7 @@ module tb_g6lc_apu_shwave
       // G3a-i: function calls, atomics, integer/bit ops, pack/unpack
       // + Modf/Frexp/Ldexp, dynamic vector ops
       "fn_call", "atomic_hist", "atomic_cas", "bitops", "packops",
-      "dynvec", "fn_divret", "nclamp",
+      "dynvec", "fn_divret", "nclamp", "isnan_isinf",
       // G3a-ii §7d SFU corpus (class-4 Gate-2 op bounds from
       // g6lc_apu_sfu_pkg)
       "sfu_exp", "sfu_log", "sfu_pow", "sfu_trig", "sfu_atrig",
@@ -1897,6 +1897,7 @@ module tb_g6lc_apu_shwave
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
           names[i] == "expect_assume" || names[i] == "intdot" ||
+          names[i] == "isnan_isinf" ||
           // pushwide mut arm ENABLED for the constant-access-chain-index
           // probe: pushwide_mut_0.hex/.exp generated; verifies whether
           // shwave resolves a bare OpConstant index operand (elem -> 0).
@@ -2009,7 +2010,7 @@ module tb_g6lc_apu_shwave
           names[i] == "cl_arr" || names[i] == "cl_mix" || names[i] == "agg_arr" ||
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
-          names[i] == "expect_assume" ||
+          names[i] == "expect_assume" || names[i] == "isnan_isinf" ||
           names[i] == "texbuf" || names[i] == "texbuf_img" ||
           names[i] == "texbuf_wr" || names[i] == "texbuf_atom" ||
           names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" ||

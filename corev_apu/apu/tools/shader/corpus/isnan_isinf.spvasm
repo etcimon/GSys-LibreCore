@@ -1,0 +1,431 @@
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability Float64
+               OpCapability Int16
+               OpCapability Int64
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID %_ %__0
+               OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %gl_GlobalInvocationID BuiltIn LocalInvocationIndex
+OpDecorate %rtarr_in ArrayStride 4
+OpDecorate %In Block
+OpMemberDecorate %In 0 NonWritable
+OpMemberDecorate %In 0 Offset 0
+OpDecorate %_ NonWritable
+OpDecorate %_ DescriptorSet 0
+OpDecorate %_ Binding 0
+OpDecorate %rtarr_out ArrayStride 4
+OpDecorate %Out Block
+OpMemberDecorate %Out 0 NonReadable
+OpMemberDecorate %Out 0 Offset 0
+OpDecorate %__0 NonReadable
+OpDecorate %__0 DescriptorSet 0
+OpDecorate %__0 Binding 1
+          %1 = OpTypeVoid
+          %2 = OpTypeFunction %1
+       %uint = OpTypeInt 32 0
+       %int = OpTypeInt 32 1
+       %bool = OpTypeBool
+      %half = OpTypeFloat 16
+     %float = OpTypeFloat 32
+    %double = OpTypeFloat 64
+    %uint16 = OpTypeInt 16 0
+    %uint64 = OpTypeInt 64 0
+%101 = OpConstant %uint16 0x7E00
+%102 = OpConstant %uint64 0x7FF8000000000000
+%103 = OpConstant %uint 0x7FC00000
+%104 = OpConstant %uint16 0x7C01
+%105 = OpConstant %uint64 0x7FF0000000000001
+%106 = OpConstant %uint 0x7F800001
+%107 = OpConstant %uint16 0x7C00
+%108 = OpConstant %uint64 0x7FF0000000000000
+%109 = OpConstant %uint 0x7F800000
+%110 = OpConstant %uint16 0xFC00
+%111 = OpConstant %uint64 0xFFF0000000000000
+%112 = OpConstant %uint 0xFF800000
+%113 = OpConstant %uint16 0x7BFF
+%114 = OpConstant %uint64 0x7FEFFFFFFFFFFFFF
+%115 = OpConstant %uint 0x7F7FFFFF
+%116 = OpConstant %uint16 0x0400
+%117 = OpConstant %uint64 0x0010000000000000
+%118 = OpConstant %uint 0x00800000
+%119 = OpConstant %uint16 0x0000
+%120 = OpConstant %uint64 0x0000000000000000
+%121 = OpConstant %uint 0x00000000
+%122 = OpConstant %uint16 0x8000
+%123 = OpConstant %uint64 0x8000000000000000
+%124 = OpConstant %uint 0x80000000
+%125 = OpConstant %uint16 0x0001
+%126 = OpConstant %uint64 0x0000000000000001
+%127 = OpConstant %uint 0x00000001
+   %uint_0 = OpConstant %uint 0
+   %uint_1 = OpConstant %uint 1
+   %uint_2 = OpConstant %uint 2
+   %uint_3 = OpConstant %uint 3
+   %uint_4 = OpConstant %uint 4
+   %uint_5 = OpConstant %uint 5
+   %uint_6 = OpConstant %uint 6
+   %uint_7 = OpConstant %uint 7
+   %uint_8 = OpConstant %uint 8
+   %uint_9 = OpConstant %uint 9
+   %uint_10 = OpConstant %uint 10
+   %uint_11 = OpConstant %uint 11
+   %uint_12 = OpConstant %uint 12
+   %uint_13 = OpConstant %uint 13
+   %uint_14 = OpConstant %uint 14
+   %uint_15 = OpConstant %uint 15
+   %uint_16 = OpConstant %uint 16
+   %uint_17 = OpConstant %uint 17
+   %uint_18 = OpConstant %uint 18
+   %uint_19 = OpConstant %uint 19
+   %uint_20 = OpConstant %uint 20
+   %uint_21 = OpConstant %uint 21
+   %uint_22 = OpConstant %uint 22
+   %uint_23 = OpConstant %uint 23
+   %uint_24 = OpConstant %uint 24
+   %uint_25 = OpConstant %uint 25
+   %uint_26 = OpConstant %uint 26
+   %uint_27 = OpConstant %uint 27
+   %uint_28 = OpConstant %uint 28
+   %uint_29 = OpConstant %uint 29
+   %uint_30 = OpConstant %uint 30
+   %uint_31 = OpConstant %uint 31
+   %uint_32 = OpConstant %uint 32
+   %uint_33 = OpConstant %uint 33
+   %uint_34 = OpConstant %uint 34
+   %uint_35 = OpConstant %uint 35
+   %uint_36 = OpConstant %uint 36
+   %uint_37 = OpConstant %uint 37
+   %uint_38 = OpConstant %uint 38
+   %uint_39 = OpConstant %uint 39
+   %uint_40 = OpConstant %uint 40
+   %uint_41 = OpConstant %uint 41
+   %uint_42 = OpConstant %uint 42
+   %uint_43 = OpConstant %uint 43
+   %uint_44 = OpConstant %uint 44
+   %uint_45 = OpConstant %uint 45
+   %uint_46 = OpConstant %uint 46
+   %uint_47 = OpConstant %uint 47
+   %uint_48 = OpConstant %uint 48
+   %uint_49 = OpConstant %uint 49
+   %uint_50 = OpConstant %uint 50
+   %uint_51 = OpConstant %uint 51
+   %uint_52 = OpConstant %uint 52
+   %uint_53 = OpConstant %uint 53
+   %uint_54 = OpConstant %uint 54
+     %int_0 = OpConstant %int 0
+ %rtarr_in = OpTypeRuntimeArray %uint
+        %In = OpTypeStruct %rtarr_in
+ %ptr_stor_in = OpTypePointer StorageBuffer %In
+          %_ = OpVariable %ptr_stor_in StorageBuffer
+ %rtarr_out = OpTypeRuntimeArray %uint
+       %Out = OpTypeStruct %rtarr_out
+ %ptr_stor_out = OpTypePointer StorageBuffer %Out
+        %__0 = OpVariable %ptr_stor_out StorageBuffer
+ %ptr_out_uint = OpTypePointer StorageBuffer %uint
+ %ptr_func_uint = OpTypePointer Function %uint
+ %ptr_input_uint = OpTypePointer Input %uint
+%gl_GlobalInvocationID = OpVariable %ptr_input_uint Input
+      %main = OpFunction %1 None %2
+      %lbl  = OpLabel
+         %iv = OpLoad %uint %gl_GlobalInvocationID
+       %128 = OpIMul %uint %iv %uint_54
+       %129 = OpBitcast %half %101
+       %130 = OpBitcast %double %102
+       %131 = OpBitcast %float %103
+       %132 = OpBitcast %half %104
+       %133 = OpBitcast %double %105
+       %134 = OpBitcast %float %106
+       %135 = OpBitcast %half %107
+       %136 = OpBitcast %double %108
+       %137 = OpBitcast %float %109
+       %138 = OpBitcast %half %110
+       %139 = OpBitcast %double %111
+       %140 = OpBitcast %float %112
+       %141 = OpBitcast %half %113
+       %142 = OpBitcast %double %114
+       %143 = OpBitcast %float %115
+       %144 = OpBitcast %half %116
+       %145 = OpBitcast %double %117
+       %146 = OpBitcast %float %118
+       %147 = OpBitcast %half %119
+       %148 = OpBitcast %double %120
+       %149 = OpBitcast %float %121
+       %150 = OpBitcast %half %122
+       %151 = OpBitcast %double %123
+       %152 = OpBitcast %float %124
+       %153 = OpBitcast %half %125
+       %154 = OpBitcast %double %126
+       %155 = OpBitcast %float %127
+       %156 = OpIsNan %bool %129
+       %157 = OpSelect %uint %156 %uint_1 %uint_0
+       %158 = OpIAdd %uint %128 %uint_0
+       %159 = OpAccessChain %ptr_out_uint %__0 %int_0 %158
+               OpStore %159 %157
+       %160 = OpIsInf %bool %129
+       %161 = OpSelect %uint %160 %uint_1 %uint_0
+       %162 = OpIAdd %uint %128 %uint_1
+       %163 = OpAccessChain %ptr_out_uint %__0 %int_0 %162
+               OpStore %163 %161
+       %164 = OpIsNan %bool %130
+       %165 = OpSelect %uint %164 %uint_1 %uint_0
+       %166 = OpIAdd %uint %128 %uint_2
+       %167 = OpAccessChain %ptr_out_uint %__0 %int_0 %166
+               OpStore %167 %165
+       %168 = OpIsInf %bool %130
+       %169 = OpSelect %uint %168 %uint_1 %uint_0
+       %170 = OpIAdd %uint %128 %uint_3
+       %171 = OpAccessChain %ptr_out_uint %__0 %int_0 %170
+               OpStore %171 %169
+       %172 = OpIsNan %bool %131
+       %173 = OpSelect %uint %172 %uint_1 %uint_0
+       %174 = OpIAdd %uint %128 %uint_4
+       %175 = OpAccessChain %ptr_out_uint %__0 %int_0 %174
+               OpStore %175 %173
+       %176 = OpIsInf %bool %131
+       %177 = OpSelect %uint %176 %uint_1 %uint_0
+       %178 = OpIAdd %uint %128 %uint_5
+       %179 = OpAccessChain %ptr_out_uint %__0 %int_0 %178
+               OpStore %179 %177
+       %180 = OpIsNan %bool %132
+       %181 = OpSelect %uint %180 %uint_1 %uint_0
+       %182 = OpIAdd %uint %128 %uint_6
+       %183 = OpAccessChain %ptr_out_uint %__0 %int_0 %182
+               OpStore %183 %181
+       %184 = OpIsInf %bool %132
+       %185 = OpSelect %uint %184 %uint_1 %uint_0
+       %186 = OpIAdd %uint %128 %uint_7
+       %187 = OpAccessChain %ptr_out_uint %__0 %int_0 %186
+               OpStore %187 %185
+       %188 = OpIsNan %bool %133
+       %189 = OpSelect %uint %188 %uint_1 %uint_0
+       %190 = OpIAdd %uint %128 %uint_8
+       %191 = OpAccessChain %ptr_out_uint %__0 %int_0 %190
+               OpStore %191 %189
+       %192 = OpIsInf %bool %133
+       %193 = OpSelect %uint %192 %uint_1 %uint_0
+       %194 = OpIAdd %uint %128 %uint_9
+       %195 = OpAccessChain %ptr_out_uint %__0 %int_0 %194
+               OpStore %195 %193
+       %196 = OpIsNan %bool %134
+       %197 = OpSelect %uint %196 %uint_1 %uint_0
+       %198 = OpIAdd %uint %128 %uint_10
+       %199 = OpAccessChain %ptr_out_uint %__0 %int_0 %198
+               OpStore %199 %197
+       %200 = OpIsInf %bool %134
+       %201 = OpSelect %uint %200 %uint_1 %uint_0
+       %202 = OpIAdd %uint %128 %uint_11
+       %203 = OpAccessChain %ptr_out_uint %__0 %int_0 %202
+               OpStore %203 %201
+       %204 = OpIsNan %bool %135
+       %205 = OpSelect %uint %204 %uint_1 %uint_0
+       %206 = OpIAdd %uint %128 %uint_12
+       %207 = OpAccessChain %ptr_out_uint %__0 %int_0 %206
+               OpStore %207 %205
+       %208 = OpIsInf %bool %135
+       %209 = OpSelect %uint %208 %uint_1 %uint_0
+       %210 = OpIAdd %uint %128 %uint_13
+       %211 = OpAccessChain %ptr_out_uint %__0 %int_0 %210
+               OpStore %211 %209
+       %212 = OpIsNan %bool %136
+       %213 = OpSelect %uint %212 %uint_1 %uint_0
+       %214 = OpIAdd %uint %128 %uint_14
+       %215 = OpAccessChain %ptr_out_uint %__0 %int_0 %214
+               OpStore %215 %213
+       %216 = OpIsInf %bool %136
+       %217 = OpSelect %uint %216 %uint_1 %uint_0
+       %218 = OpIAdd %uint %128 %uint_15
+       %219 = OpAccessChain %ptr_out_uint %__0 %int_0 %218
+               OpStore %219 %217
+       %220 = OpIsNan %bool %137
+       %221 = OpSelect %uint %220 %uint_1 %uint_0
+       %222 = OpIAdd %uint %128 %uint_16
+       %223 = OpAccessChain %ptr_out_uint %__0 %int_0 %222
+               OpStore %223 %221
+       %224 = OpIsInf %bool %137
+       %225 = OpSelect %uint %224 %uint_1 %uint_0
+       %226 = OpIAdd %uint %128 %uint_17
+       %227 = OpAccessChain %ptr_out_uint %__0 %int_0 %226
+               OpStore %227 %225
+       %228 = OpIsNan %bool %138
+       %229 = OpSelect %uint %228 %uint_1 %uint_0
+       %230 = OpIAdd %uint %128 %uint_18
+       %231 = OpAccessChain %ptr_out_uint %__0 %int_0 %230
+               OpStore %231 %229
+       %232 = OpIsInf %bool %138
+       %233 = OpSelect %uint %232 %uint_1 %uint_0
+       %234 = OpIAdd %uint %128 %uint_19
+       %235 = OpAccessChain %ptr_out_uint %__0 %int_0 %234
+               OpStore %235 %233
+       %236 = OpIsNan %bool %139
+       %237 = OpSelect %uint %236 %uint_1 %uint_0
+       %238 = OpIAdd %uint %128 %uint_20
+       %239 = OpAccessChain %ptr_out_uint %__0 %int_0 %238
+               OpStore %239 %237
+       %240 = OpIsInf %bool %139
+       %241 = OpSelect %uint %240 %uint_1 %uint_0
+       %242 = OpIAdd %uint %128 %uint_21
+       %243 = OpAccessChain %ptr_out_uint %__0 %int_0 %242
+               OpStore %243 %241
+       %244 = OpIsNan %bool %140
+       %245 = OpSelect %uint %244 %uint_1 %uint_0
+       %246 = OpIAdd %uint %128 %uint_22
+       %247 = OpAccessChain %ptr_out_uint %__0 %int_0 %246
+               OpStore %247 %245
+       %248 = OpIsInf %bool %140
+       %249 = OpSelect %uint %248 %uint_1 %uint_0
+       %250 = OpIAdd %uint %128 %uint_23
+       %251 = OpAccessChain %ptr_out_uint %__0 %int_0 %250
+               OpStore %251 %249
+       %252 = OpIsNan %bool %141
+       %253 = OpSelect %uint %252 %uint_1 %uint_0
+       %254 = OpIAdd %uint %128 %uint_24
+       %255 = OpAccessChain %ptr_out_uint %__0 %int_0 %254
+               OpStore %255 %253
+       %256 = OpIsInf %bool %141
+       %257 = OpSelect %uint %256 %uint_1 %uint_0
+       %258 = OpIAdd %uint %128 %uint_25
+       %259 = OpAccessChain %ptr_out_uint %__0 %int_0 %258
+               OpStore %259 %257
+       %260 = OpIsNan %bool %142
+       %261 = OpSelect %uint %260 %uint_1 %uint_0
+       %262 = OpIAdd %uint %128 %uint_26
+       %263 = OpAccessChain %ptr_out_uint %__0 %int_0 %262
+               OpStore %263 %261
+       %264 = OpIsInf %bool %142
+       %265 = OpSelect %uint %264 %uint_1 %uint_0
+       %266 = OpIAdd %uint %128 %uint_27
+       %267 = OpAccessChain %ptr_out_uint %__0 %int_0 %266
+               OpStore %267 %265
+       %268 = OpIsNan %bool %143
+       %269 = OpSelect %uint %268 %uint_1 %uint_0
+       %270 = OpIAdd %uint %128 %uint_28
+       %271 = OpAccessChain %ptr_out_uint %__0 %int_0 %270
+               OpStore %271 %269
+       %272 = OpIsInf %bool %143
+       %273 = OpSelect %uint %272 %uint_1 %uint_0
+       %274 = OpIAdd %uint %128 %uint_29
+       %275 = OpAccessChain %ptr_out_uint %__0 %int_0 %274
+               OpStore %275 %273
+       %276 = OpIsNan %bool %144
+       %277 = OpSelect %uint %276 %uint_1 %uint_0
+       %278 = OpIAdd %uint %128 %uint_30
+       %279 = OpAccessChain %ptr_out_uint %__0 %int_0 %278
+               OpStore %279 %277
+       %280 = OpIsInf %bool %144
+       %281 = OpSelect %uint %280 %uint_1 %uint_0
+       %282 = OpIAdd %uint %128 %uint_31
+       %283 = OpAccessChain %ptr_out_uint %__0 %int_0 %282
+               OpStore %283 %281
+       %284 = OpIsNan %bool %145
+       %285 = OpSelect %uint %284 %uint_1 %uint_0
+       %286 = OpIAdd %uint %128 %uint_32
+       %287 = OpAccessChain %ptr_out_uint %__0 %int_0 %286
+               OpStore %287 %285
+       %288 = OpIsInf %bool %145
+       %289 = OpSelect %uint %288 %uint_1 %uint_0
+       %290 = OpIAdd %uint %128 %uint_33
+       %291 = OpAccessChain %ptr_out_uint %__0 %int_0 %290
+               OpStore %291 %289
+       %292 = OpIsNan %bool %146
+       %293 = OpSelect %uint %292 %uint_1 %uint_0
+       %294 = OpIAdd %uint %128 %uint_34
+       %295 = OpAccessChain %ptr_out_uint %__0 %int_0 %294
+               OpStore %295 %293
+       %296 = OpIsInf %bool %146
+       %297 = OpSelect %uint %296 %uint_1 %uint_0
+       %298 = OpIAdd %uint %128 %uint_35
+       %299 = OpAccessChain %ptr_out_uint %__0 %int_0 %298
+               OpStore %299 %297
+       %300 = OpIsNan %bool %147
+       %301 = OpSelect %uint %300 %uint_1 %uint_0
+       %302 = OpIAdd %uint %128 %uint_36
+       %303 = OpAccessChain %ptr_out_uint %__0 %int_0 %302
+               OpStore %303 %301
+       %304 = OpIsInf %bool %147
+       %305 = OpSelect %uint %304 %uint_1 %uint_0
+       %306 = OpIAdd %uint %128 %uint_37
+       %307 = OpAccessChain %ptr_out_uint %__0 %int_0 %306
+               OpStore %307 %305
+       %308 = OpIsNan %bool %148
+       %309 = OpSelect %uint %308 %uint_1 %uint_0
+       %310 = OpIAdd %uint %128 %uint_38
+       %311 = OpAccessChain %ptr_out_uint %__0 %int_0 %310
+               OpStore %311 %309
+       %312 = OpIsInf %bool %148
+       %313 = OpSelect %uint %312 %uint_1 %uint_0
+       %314 = OpIAdd %uint %128 %uint_39
+       %315 = OpAccessChain %ptr_out_uint %__0 %int_0 %314
+               OpStore %315 %313
+       %316 = OpIsNan %bool %149
+       %317 = OpSelect %uint %316 %uint_1 %uint_0
+       %318 = OpIAdd %uint %128 %uint_40
+       %319 = OpAccessChain %ptr_out_uint %__0 %int_0 %318
+               OpStore %319 %317
+       %320 = OpIsInf %bool %149
+       %321 = OpSelect %uint %320 %uint_1 %uint_0
+       %322 = OpIAdd %uint %128 %uint_41
+       %323 = OpAccessChain %ptr_out_uint %__0 %int_0 %322
+               OpStore %323 %321
+       %324 = OpIsNan %bool %150
+       %325 = OpSelect %uint %324 %uint_1 %uint_0
+       %326 = OpIAdd %uint %128 %uint_42
+       %327 = OpAccessChain %ptr_out_uint %__0 %int_0 %326
+               OpStore %327 %325
+       %328 = OpIsInf %bool %150
+       %329 = OpSelect %uint %328 %uint_1 %uint_0
+       %330 = OpIAdd %uint %128 %uint_43
+       %331 = OpAccessChain %ptr_out_uint %__0 %int_0 %330
+               OpStore %331 %329
+       %332 = OpIsNan %bool %151
+       %333 = OpSelect %uint %332 %uint_1 %uint_0
+       %334 = OpIAdd %uint %128 %uint_44
+       %335 = OpAccessChain %ptr_out_uint %__0 %int_0 %334
+               OpStore %335 %333
+       %336 = OpIsInf %bool %151
+       %337 = OpSelect %uint %336 %uint_1 %uint_0
+       %338 = OpIAdd %uint %128 %uint_45
+       %339 = OpAccessChain %ptr_out_uint %__0 %int_0 %338
+               OpStore %339 %337
+       %340 = OpIsNan %bool %152
+       %341 = OpSelect %uint %340 %uint_1 %uint_0
+       %342 = OpIAdd %uint %128 %uint_46
+       %343 = OpAccessChain %ptr_out_uint %__0 %int_0 %342
+               OpStore %343 %341
+       %344 = OpIsInf %bool %152
+       %345 = OpSelect %uint %344 %uint_1 %uint_0
+       %346 = OpIAdd %uint %128 %uint_47
+       %347 = OpAccessChain %ptr_out_uint %__0 %int_0 %346
+               OpStore %347 %345
+       %348 = OpIsNan %bool %153
+       %349 = OpSelect %uint %348 %uint_1 %uint_0
+       %350 = OpIAdd %uint %128 %uint_48
+       %351 = OpAccessChain %ptr_out_uint %__0 %int_0 %350
+               OpStore %351 %349
+       %352 = OpIsInf %bool %153
+       %353 = OpSelect %uint %352 %uint_1 %uint_0
+       %354 = OpIAdd %uint %128 %uint_49
+       %355 = OpAccessChain %ptr_out_uint %__0 %int_0 %354
+               OpStore %355 %353
+       %356 = OpIsNan %bool %154
+       %357 = OpSelect %uint %356 %uint_1 %uint_0
+       %358 = OpIAdd %uint %128 %uint_50
+       %359 = OpAccessChain %ptr_out_uint %__0 %int_0 %358
+               OpStore %359 %357
+       %360 = OpIsInf %bool %154
+       %361 = OpSelect %uint %360 %uint_1 %uint_0
+       %362 = OpIAdd %uint %128 %uint_51
+       %363 = OpAccessChain %ptr_out_uint %__0 %int_0 %362
+               OpStore %363 %361
+       %364 = OpIsNan %bool %155
+       %365 = OpSelect %uint %364 %uint_1 %uint_0
+       %366 = OpIAdd %uint %128 %uint_52
+       %367 = OpAccessChain %ptr_out_uint %__0 %int_0 %366
+               OpStore %367 %365
+       %368 = OpIsInf %bool %155
+       %369 = OpSelect %uint %368 %uint_1 %uint_0
+       %370 = OpIAdd %uint %128 %uint_53
+       %371 = OpAccessChain %ptr_out_uint %__0 %int_0 %370
+               OpStore %371 %369
+               OpReturn
+               OpFunctionEnd
