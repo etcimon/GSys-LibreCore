@@ -13,12 +13,11 @@
 // image with a float colour, CopyImageToBuffer of mip 1, exact
 // UNORM8 round-to-nearest compare.
 //
-// Also checks format-properties truthfulness: D32_SFLOAT reports
-// exactly the generated table's set (DEPTH_STENCIL_ATTACHMENT |
-// TRANSFER_SRC | TRANSFER_DST — G2a added depth attachments), and
-// R8G8B8A8_UNORM exactly its set (SAMPLED_IMAGE | FILTER_LINEAR |
-// STORAGE_IMAGE | TRANSFER_SRC | TRANSFER_DST); a vkCreateImage with
-// the still-unsupported D24_UNORM_S8_UINT must fail.
+// Also checks format-properties truthfulness against the generated
+// table's three independent columns (fl/f/fb): D32_SFLOAT is
+// optimal-only (linear = buffer = 0), R8G8B8A8_UNORM reports its full
+// optimal set, transfer-only linear features and VERTEX_BUFFER, and a
+// vkCreateImage with the still-unsupported D24_UNORM_S8_UINT must fail.
 //
 //   gcc -O2 -o vkimage vkimage.c -lvulkan && ./vkimage vkimage.spv
 //
@@ -113,16 +112,19 @@ int main(int argc, char **argv)
     vkGetPhysicalDeviceFormatProperties(pdev, VK_FORMAT_D32_SFLOAT, &fp);
     printf("D32_SFLOAT features %x %x %x\n", fp.linearTilingFeatures,
            fp.optimalTilingFeatures, fp.bufferFeatures);
+    /* D32_SFLOAT is an optimal-only format: the fl column is absent in
+       vn_device_profile.toml, so linear and buffer features are 0. */
     const VkFormatFeatureFlags want_d32 =
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
         VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    if (fp.linearTilingFeatures != want_d32 ||
+    if (fp.linearTilingFeatures != 0 ||
         fp.optimalTilingFeatures != want_d32 ||
         fp.bufferFeatures) {
-        printf("FAIL: D32_SFLOAT features != %x\n", want_d32);
+        printf("FAIL: D32_SFLOAT features != opt %x lin 0 buf 0\n",
+               want_d32);
         return 1;
     }
     vkGetPhysicalDeviceFormatProperties(pdev, VK_FORMAT_R8G8B8A8_UNORM,
@@ -133,11 +135,18 @@ int main(int argc, char **argv)
         VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
         VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    /* R8G8B8A8_UNORM: optimal carries the full feature set; linear is
+       byte-channel transfer-only (fl column); buffer is VERTEX_BUFFER. */
+    const VkFormatFeatureFlags want_lin =
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     printf("R8G8B8A8_UNORM features lin=%x opt=%x want=%x\n",
            fp.linearTilingFeatures, fp.optimalTilingFeatures, want);
-    if ((fp.linearTilingFeatures & want) != want ||
-        (fp.optimalTilingFeatures & want) != want) {
-        printf("FAIL: R8G8B8A8_UNORM missing advertised features\n");
+    if ((fp.optimalTilingFeatures & want) != want ||
+        fp.linearTilingFeatures != want_lin ||
+        (fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) !=
+            VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) {
+        printf("FAIL: R8G8B8A8_UNORM features not truthful\n");
         return 1;
     }
 
