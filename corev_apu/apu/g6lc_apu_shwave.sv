@@ -6213,12 +6213,12 @@ module g6lc_apu_shwave
                   // the MatrixStride the pointer carries
                   ls_vs_q  <= va_q[0][0][3][17] && va_q[0][0][3][15:0] != 0;
                   ls_mstr_q <= va_q[0][0][3][17] ? va_q[0][0][3][15:0] : '0;
-                  // scalar-64 loads return two register words — floor the
-                  // wb mask at rsz/4 like wbm_res so the high word commits
-                  // (identical to the ncomp mask for every <=32-bit result;
-                  // stores have no result row and ignore wbm_q).
+                  // scalar-64 loads return two register words — commit the
+                  // same word count the LSU cursor reads (ls_mw) so the
+                  // high word lands and vectors/<=32-bit scalars keep the
+                  // ncomp mask (stores have no result row and ignore wbm_q).
                   if (opc_q == 61)
-                    wbm_q <= 4'((4'b1 << wbm_res) - 1);
+                    wbm_q <= 4'((4'b1 << ls_mw) - 1);
                 end
                 if ((opc_q == 61 && f_isagg(rkind_q)) ||
                     (opc_q == 62 && f_isagg(ot_kind_q)))
