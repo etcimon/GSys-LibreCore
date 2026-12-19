@@ -1622,6 +1622,18 @@ class Model:
             return t['cols'] * self.sc.types[t['elem']]['comps']
         return 1
 
+    def lsu_nw(self, tid):
+        """plain-mode memory word count for a scalar/vector type: each
+        component is one 32-bit word, except a >32-bit scalar (f64/i64/u64)
+        which spans two — mirrors the RTL ls_mw rsz/4 floor on the
+        accessed byte size.  Vectors/matrices keep their component count."""
+        t = self.sc.types.get(tid, {})
+        nc = self.ncomps(tid)
+        if t.get('kind') in (TK['INT'], TK['FLOAT'], TK['BOOL']):
+            sz = self.sc.size_of(tid)
+            return (sz >> 2) if sz > nc * 4 else nc
+        return nc
+
     def setres(self, rid, vec, ncomp):
         r = self.sc.regmap.get(rid)
         if r is None or r[0] == 1:
@@ -2683,8 +2695,9 @@ class Model:
                 self.setres(rid, wb, len(wb))
                 return pc + wc
             mcomps = self.matshape(rty)[1] if tk == TK['MAT'] else 1
-            wb = [0] * ncomp
-            for c in range(ncomp):
+            lnw = self.lsu_nw(rty)
+            wb = [0] * lnw
+            for c in range(lnw):
                 vo = None if tk == TK['MAT'] else self.vec_comp_off(va[0], c)
                 if tk == TK['MAT']:
                     off = self.mat_comp_off(va[0], c, mcomps)
@@ -2744,7 +2757,7 @@ class Model:
                     self.lsu(off, va[0][1], va[0][2], 0, True,
                              src[i] if i < len(src) else 0, lc)
                 return pc + wc
-            ncs = self.ncomps(vt[1])          # stored value words
+            ncs = self.lsu_nw(vt[1])          # stored value words
             cls = self.classof(vt[1])
             is_mat = self.sc.types.get(vt[1], {}).get('kind') == \
                 TK['MAT']

@@ -2081,6 +2081,14 @@ module g6lc_apu_shwave
     //  stay with the matrix-address block below)
     wire [2:0]  ls_ccn;
     wire [2:0]  ls_ccl;
+    // plain-mode word bound: a >32-bit scalar (f64/i64/u64) occupies two
+    // register/scratch words though ncomp_q==1 — the component*4 stride
+    // would drop the high word.  Restricted to OpLoad/OpStore scalar
+    // results so OpCopyMemory/atomics/ExtInst (which share ls_adv but
+    // carry no fresh 64-bit type) keep ncomp_q.  Mirrors the model's
+    // lsu_nw and wbm_res's rsz/4 floor; equals ncomp_q otherwise.
+    // assign stays with the ls_ccn block below.
+    wire [4:0]  ls_mw;
     // unit job descriptor: jmode 0=fma-vec,1=dsq,2=cvt,3=nc;
     // ac/bc/cc2 = per-slot comp for cmode==3 operands (G3a-i)
     // Load/store cursor advance: next word, next lane, or the exit of
@@ -2100,7 +2108,7 @@ module g6lc_apu_shwave
                 st_q <= ls_store_q ? W_AGR : W_AGF;
               end
             end else if (!ls_mat_q) begin
-              if (ls_comp_q + 1 < ncomp_q) begin
+              if (ls_comp_q + 1 < ls_mw) begin
                 ls_comp_q <= ls_comp_q + 1; st_q <= W_LS0;
               end else if (ls_lane_q + 1 < LAN) begin
                 ls_comp_q <= '0; ls_lane_q <= ls_lane_q + 1;
@@ -4187,6 +4195,17 @@ module g6lc_apu_shwave
     // (nets declared above, before ls_adv)
     assign ls_ccn = ls_store_q ? ot_comps_q : 3'(f_nc(rcomps_q));
     assign ls_ccl = ls_store_q ? ot_cols_q  : rcols_q;
+    // OpLoad/OpStore scalar-64 word count: 2 when the accessed type is a
+    // >32-bit scalar, else ncomp_q.  The size is the load result (rsz_q)
+    // or the stored value (ot_sz_q); both are fresh for opcodes 61/62.
+    // ncomp_q==1 gates out vectors/matrices (wide-element vectors are
+    // outside the word-per-component model) and every other LSU opcode.
+    assign ls_mw = ((opc_q == 16'd61 || opc_q == 16'd62) &&
+                    (ncomp_q == 5'd1))
+                 ? (ls_store_q
+                    ? ((ot_sz_q > 16'd4) ? 5'(ot_sz_q >> 2) : 5'd1)
+                    : ((rsz_q  > 16'd4) ? 5'(rsz_q  >> 2) : 5'd1))
+                 : ncomp_q;
     // flat word index inside one lane's matrix extent (column-major)
     // = column * comps-per-column + comp-in-column.  Used for a
     // tightly packed constant matrix.  A memory matrix uses
@@ -4313,7 +4332,7 @@ module g6lc_apu_shwave
                      (ls_rec_q || ls_sc_q == APU_SH_SC_UNIFORM ||
                       ls_sc_q == APU_SH_SC_SBUF) &&
                      ls_bok_q && (lb_addr[2:0] == 3'b000) &&
-                     ({1'b0, ls_comp_q} + 1 < ncomp_q) &&
+                     ({1'b0, ls_comp_q} + 1 < ls_mw) &&
                      ({32'h0, ls_off_q} + 8 <= {32'h0, ls_bsz_q});
     // store data of the paired (next) component, same lane — the
     // plain-mode half of ls_wd with comp+1
@@ -6194,6 +6213,12 @@ module g6lc_apu_shwave
                   // the MatrixStride the pointer carries
                   ls_vs_q  <= va_q[0][0][3][17] && va_q[0][0][3][15:0] != 0;
                   ls_mstr_q <= va_q[0][0][3][17] ? va_q[0][0][3][15:0] : '0;
+                  // scalar-64 loads return two register words — floor the
+                  // wb mask at rsz/4 like wbm_res so the high word commits
+                  // (identical to the ncomp mask for every <=32-bit result;
+                  // stores have no result row and ignore wbm_q).
+                  if (opc_q == 61)
+                    wbm_q <= 4'((4'b1 << wbm_res) - 1);
                 end
                 if ((opc_q == 61 && f_isagg(rkind_q)) ||
                     (opc_q == 62 && f_isagg(ot_kind_q)))
@@ -8945,7 +8970,7 @@ module g6lc_apu_shwave
                   wb_q[ls_lane_q[2:0]][ls_wc + 1] <=
                     mem_err_i ? 32'h0 : mem_rdata_i[63:32];
                 end
-                if ({1'b0, ls_comp_q} + 2 < ncomp_q) begin
+                if ({1'b0, ls_comp_q} + 2 < ls_mw) begin
                   ls_comp_q <= ls_comp_q + 2;
                   st_q <= W_LS0;
                 end else if (ls_lane_q + 1 < LAN) begin
@@ -8991,7 +9016,7 @@ module g6lc_apu_shwave
                 end
               end
               robust_q <= robust_q + {28'h0, vrob_cnt_w};
-              if (ls_comp_q + 1 < ncomp_q) begin
+              if (ls_comp_q + 1 < ls_mw) begin
                 ls_comp_q <= ls_comp_q + 1;
                 st_q <= W_LS0;
               end else begin
