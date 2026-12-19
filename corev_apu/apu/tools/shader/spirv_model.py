@@ -719,6 +719,57 @@ class Model:
         self.mem[byte_addr >> 2] = val & 0xFFFFFFFF
         self.wclass[byte_addr >> 2] = cls
 
+    # -- narrow (sub-word) element access --------------------------------
+    # External buffer layouts (Uniform/StorageBuffer/PushConstant) pack
+    # 8/16-bit elements at their byte size; the internal record/scratch
+    # layouts stay word-granular (type_size = 4/component).  These helpers
+    # read/write n in {1,2,4} bytes at a byte address inside the word-
+    # indexed containers (mem dict, push tuple, slab/scratch lists).
+    @staticmethod
+    def _wget(c, i):
+        return c.get(i, 0) if isinstance(c, dict) else c[i]
+
+    def _wput(self, c, i, w, cls=None):
+        w &= 0xFFFFFFFF
+        if isinstance(c, dict):
+            c[i] = w
+            if cls is not None:
+                self.wclass[i] = cls
+        else:
+            c[i] = w
+
+    def _nread(self, c, a, n):
+        """n (1/2/4) bytes at byte addr a, little-endian -> value.
+        n>=4 reads the whole containing word (the common case)."""
+        if n >= 4:
+            return self._wget(c, a >> 2) & 0xFFFFFFFF
+        v = 0
+        for k in range(n):
+            b = a + k
+            v |= ((self._wget(c, b >> 2) >> (8 * (b & 3))) & 0xFF) << (8 * k)
+        return v
+
+    def _nwrite(self, c, a, val, n, cls=None):
+        """write the low n bytes of val at byte addr a (RMW in words)."""
+        if n >= 4:
+            self._wput(c, a >> 2, val, cls)
+            return
+        for k in range(n):
+            b = a + k
+            i = b >> 2
+            w = self._wget(c, i)
+            sh = 8 * (b & 3)
+            self._wput(c, i, (w & ~(0xFF << sh)) |
+                       (((val >> (8 * k)) & 0xFF) << sh), cls)
+
+    @staticmethod
+    def _sext(v, nbytes):
+        """sign-extend an nbytes-wide value to 32 bits."""
+        bits = nbytes * 8
+        if v & (1 << (bits - 1)):
+            v |= (0xFFFFFFFF << bits) & 0xFFFFFFFF
+        return v & 0xFFFFFFFF
+
     def desc_rec(self, st, bd, idx):
         """§12.1 F5 resolve: (set,binding,idx) -> (base,size,ok) or
         None when no such binding row / idx >= count (RTL null desc).
@@ -1390,12 +1441,19 @@ class Model:
         return 0
 
     # -- LSU -----------------------------------------------------------
-    def lsu(self, ptr_off, ptr_tag, didx, comp, is_store, val, cls):
+    def lsu(self, ptr_off, ptr_tag, didx, comp, is_store, val, cls,
+            esz=4, sext=False):
         """One (lane,comp) access; returns loaded word (loads) or
         None.  didx = the descriptor-array element index carried by
-        the pointer (ptr[2])."""
-        o32 = u32(ptr_off + comp * 4)
+        the pointer (ptr[2]).  esz is the element byte width for packed-
+        narrow external-buffer elements (1/2); it applies only to the
+        Uniform/StorageBuffer/PushConstant classes — record/scratch
+        layouts stay word-granular (type_size = 4/component).  sext
+        sign-extends narrow signed-INT loads into the 32-bit word."""
         sc = ptr_tag & 0xF
+        e = esz if sc in (SC_UNIFORM, SC_SBUF, SC_PUSHCONST) else 4
+        sx = sext and e < 4
+        o32 = u32(ptr_off + comp * e)
         bi = (ptr_tag >> 4) & 0xFF
         st = (ptr_tag >> 12) & 0xFF
         bd = (ptr_tag >> 20) & 0xFF
@@ -1439,13 +1497,16 @@ class Model:
                 return self.mread(u32(self.in_base + aoff))
             return self.builtin(bi, o32 >> 2)
         if sc == SC_PUSHCONST:
-            if (o32 >> 2) >= self.np:
+            if o32 + e > (self.np << 2):
                 self.robust += 1
                 return 0 if not is_store else None
-            return None if is_store else self.push[o32 >> 2]
+            if is_store:
+                return None
+            v = self._nread(self.push, o32, e)
+            return self._sext(v, e) if sx else v
         if sc in (SC_UNIFORM, SC_SBUF):
             b = self.desc_rec(st, bd, didx)
-            if b is None or not b[2] or o32 + 4 > b[1]:
+            if b is None or not b[2] or o32 + e > b[1]:
                 self.robust += 1
                 return 0 if not is_store else None
             # A readonly descriptor cannot borrow write permission from an alias.
@@ -1453,9 +1514,10 @@ class Model:
                 self.fault = 'DESCKIND'
                 return None
             if is_store:
-                self.mwrite(b[0] + o32, val, cls)
+                self._nwrite(self.mem, b[0] + o32, val, e, cls)
                 return None
-            return self.mread(b[0] + o32)
+            v = self._nread(self.mem, b[0] + o32, e)
+            return self._sext(v, e) if sx else v
         if sc == SC_WORKGROUP:
             # declared-footprint bound (like sc.scratch): the RTL now
             # only guarantees slab contents within the module's
@@ -1633,6 +1695,21 @@ class Model:
             sz = self.sc.size_of(tid)
             return (sz >> 2) if sz > nc * 4 else nc
         return nc
+
+    def ls_ext(self, tid):
+        """(esz, sext) for the plain LSU path.  esz is the per-component
+        byte width used as the comp stride and access size in external
+        buffer layouts (capped at 4 = word-granular; >32-bit scalars and
+        normal vectors stay word-indexed).  sext marks a narrow signed-INT
+        element whose loads sign-extend into the 32-bit register word —
+        i8/i16 inputs are the sign-extended form (sg_*_n cohort)."""
+        t = self.sc.types.get(tid, {})
+        et = self.sc.types.get(t['elem'], {}) \
+            if t.get('kind') == TK['VEC'] else t
+        esz = min(et.get('size', 4), 4)
+        sext = esz < 4 and et.get('kind') == TK['INT'] and \
+            bool(et.get('sign'))
+        return esz, sext
 
     def setres(self, rid, vec, ncomp):
         r = self.sc.regmap.get(rid)
@@ -1967,8 +2044,15 @@ class Model:
                 else:
                     st_ = cmstride if cmstride else 4 * et['comps']
             elif k == TK['VEC']:
-                # a row-major column's components are MatrixStride apart
-                st_ = cmstride if (vs and cmstride) else 4
+                if vs and cmstride:
+                    # a row-major column's components are MatrixStride apart
+                    st_ = cmstride
+                else:
+                    # packed element stride: narrow (i8/i16/f16) components
+                    # sit esz bytes apart in external buffer layouts;
+                    # >=4-byte elements stay word-granular (capped at 4).
+                    _et = self.sc.types.get(t.get('elem'), {})
+                    st_ = min(_et.get('size', 4), 4)
                 vs = False
             else:
                 st_ = 4
@@ -2696,6 +2780,7 @@ class Model:
                 return pc + wc
             mcomps = self.matshape(rty)[1] if tk == TK['MAT'] else 1
             lnw = self.lsu_nw(rty)
+            esz, sext = self.ls_ext(rty)
             wb = [0] * lnw
             for c in range(lnw):
                 vo = None if tk == TK['MAT'] else self.vec_comp_off(va[0], c)
@@ -2705,10 +2790,10 @@ class Model:
                                  False, 0, 'i')
                 elif vo is not None:
                     r = self.lsu(vo, va[0][1], va[0][2], 0,
-                                 False, 0, 'i')
+                                 False, 0, 'i', esz, sext)
                 else:
                     r = self.lsu(va[0][0], va[0][1], va[0][2], c,
-                                 False, 0, 'i')
+                                 False, 0, 'i', esz, sext)
                 wb[c] = r if r is not None else 0
             self.setres(rid, wb, ncomp)
             return pc + wc
@@ -2767,6 +2852,7 @@ class Model:
             else:
                 src = va[1]
                 mcomps = 1
+            esz, sext = self.ls_ext(vt[1])
             for c in range(ncs):
                 vo = None if is_mat else self.vec_comp_off(va[0], c)
                 if is_mat:
@@ -2774,10 +2860,11 @@ class Model:
                     self.lsu(off, va[0][1], va[0][2], 0,
                              True, src[c], cls)
                 elif vo is not None:
-                    self.lsu(vo, va[0][1], va[0][2], 0, True, src[c], cls)
+                    self.lsu(vo, va[0][1], va[0][2], 0, True, src[c], cls,
+                             esz, sext)
                 else:
                     self.lsu(va[0][0], va[0][1], va[0][2], c,
-                             True, src[c], cls)
+                             True, src[c], cls, esz, sext)
             return pc + wc
         if opc in (65, 66):                   # (InBounds)AccessChain
             wb = self.chain(ops[2], ops[3:]) if len(ops) > 3 \

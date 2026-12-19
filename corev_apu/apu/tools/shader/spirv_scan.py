@@ -431,9 +431,14 @@ class Scanner:
                 raise Fault(FAULT['FWDREF'], opc, at)
             if not (1 <= n <= 4):
                 raise Fault(FAULT['TYPE'], opc, at)
+            # byte size = element bytes * components: scalar elements carry
+            # their real width (i8/i16/f16 = 1/2/2) so packed-narrow
+            # vectors report the true external size; 32/64-bit-element
+            # vectors are unchanged (elem size 4/8 -> was 4*n only for 4).
+            esz = self.types[elem].get('size', 4)
             t = dict(kind=TK['VEC'], sign=0, comps=n, cols=0,
                      storage=0, elem=elem, nmemb=0, length=0,
-                     size=4 * n, stride=0)
+                     size=esz * n, stride=0)
         elif opc == OP['TypeMatrix']:
             elem, n = ops
             if elem not in self.types:
