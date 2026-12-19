@@ -1321,6 +1321,17 @@ DESC = {
     'isnan_isinf':  dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          mut=False,
                          bindings=[(0, 0, 1, 0), (0, 1, 432, 1)]),
+    # s64mem: hand-assembled — scalar-64 (f64/i64/u64) Function-variable
+    # round-trip.  Each pattern is OpStore'd into a Function-scope
+    # variable then OpLoad'd back: the plain-LSU path that dropped the
+    # high word before ls_mw/lsu_nw (CTS float64_isnan_isinf root cause).
+    # f64 arms add OpIsNan/OpIsInf; every arm ends in an OpIEqual
+    # bit-compare of the loaded bits vs the source uint64 pattern.
+    # 9 f64 x3 + 6 i64 + 6 u64 = 39 words/lane x 8 lanes = 312.
+    # mut=False: flippable sites are the constant words / index math.
+    's64mem':       dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False,
+                         bindings=[(0, 0, 1, 0), (0, 1, 312, 1)]),
     # ---- G3a-ii §7d SFU corpus --------------------------------------
     # One shader per op family; sfu_in feeds domain-spanning inputs
     # incl. specials and SFU_OPS maps every output word to its op
