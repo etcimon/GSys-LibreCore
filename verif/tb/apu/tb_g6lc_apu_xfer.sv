@@ -1092,7 +1092,7 @@ module tb_g6lc_apu_xfer;
       automatic apu_xfer_img_t im;
       automatic logic [31:0] rg [];
       im = '{base: IMGB, size: 1536, w: 16'd12, h: 16'd8, fmt: 8'd2,
-             mips: 5'd2, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd768};
+             mips: 5'd2, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd768};
       // B2I: one region per mip covering both layers, packed rows
       // region {bo u64, rl, ih, asp, mip, bl, lc, x, y, z, w, h, d}
       rg = new[28];
@@ -1143,17 +1143,17 @@ module tb_g6lc_apu_xfer;
       automatic apu_xfer_img_t is8, id8, id16, is5, id10;
       automatic logic [31:0] rg [];
       is8  = '{base: IMGB,         size: 512,  w: 8,  h: 8,  fmt: 8'd2,
-               mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd512};
+               mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd512};
       id8  = '{base: IMGB + 32'h1000, size: 512,  w: 8,  h: 8,  fmt: 8'd2,
-               mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd512};
+               mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd512};
       id16 = '{base: IMGB + 32'h2000, size: 1024, w: 16, h: 16, fmt: 8'd2,
-               mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd1024};
+               mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
       // odd-width pair for the 2x path's 4-byte tail fragment: src 5x4
       // (pitch64, 20 B used/row -> 8,8,4 B read beats) -> dst 10x8
       is5  = '{base: IMGB + 32'h3000, size: 256, w: 5,  h: 4,  fmt: 8'd2,
-               mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd256};
+               mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd256};
       id10 = '{base: IMGB + 32'h4000, size: 512, w: 10, h: 8,  fmt: 8'd2,
-               mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd512};
+               mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd512};
 
       // ---- I2I full 8x8 copy -------------------------------------------
       cases++;
@@ -1260,7 +1260,7 @@ module tb_g6lc_apu_xfer;
       automatic logic [31:0] rg [];
       automatic int unsigned fp;
       im = '{base: IMGB, size: 3584, w: 16'd16, h: 16'd16, fmt: 8'd2,
-             mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1792};
+             mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1792};
       fp = 3584;
       cases++;
       poison(IMGB, fp);
@@ -1290,7 +1290,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im2;
         im2 = '{base: IMGB, size: 7168, w: 16'd16, h: 16'd16, fmt: 8'd6,
-                mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd3584};
+                mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd3584};
         cases++;
         fp = 7168;
         poison(IMGB, fp); fill_src(IMGB, fp, 79);
@@ -1310,7 +1310,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im3;
         im3 = '{base: IMGB, size: 1024, w: 16'd16, h: 16'd16, fmt: 8'd7,
-                mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd1024};
+                mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
         cases++;
         fp = 1024;
         poison(IMGB, fp); fill_src(IMGB, fp, 80);
@@ -1327,7 +1327,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im4;
         im4 = '{base: IMGB, size: 1024, w: 16'd16, h: 16'd16, fmt: 8'd10,
-                mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd1024};
+                mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
         cases++;
         fp = 1024;
         poison(IMGB, fp); fill_src(IMGB, fp, 81);
@@ -1346,7 +1346,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im5;
         im5 = '{base: IMGB, size: 1024, w: 16'd16, h: 16'd16, fmt: 8'd15,
-                mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd1024};
+                mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
         cases++;
         fp = 1024;
         poison(IMGB, fp); fill_src(IMGB, fp, 83);
@@ -1376,7 +1376,7 @@ module tb_g6lc_apu_xfer;
       // (a) aspect != COLOR
       cases++;
       im = '{base: IMGB, size: 3584, w: 16'd16, h: 16'd16, fmt: 8'd2,
-             mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1792};
+             mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1792};
       fp = 3584;
       poison(IMGB, fp); fill_src(IMGB, fp, 82);
       rg = new[5]; rg[0]=4; rg[1]=0; rg[2]=1; rg[3]=0; rg[4]=1;
@@ -1424,7 +1424,7 @@ module tb_g6lc_apu_xfer;
       // D1: D32_SFLOAT, depth 0.75 raw; one range over mips 1-2 of
       // layer 1 of a two-layer image
       im = '{base: IMGB, size: 3584, w: 16'd16, h: 16'd16, fmt: 8'd12,
-             mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1792};
+             mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1792};
       fp = 3584;
       cases++;
       poison(IMGB, fp); fill_src(IMGB, fp, 83);
@@ -1440,7 +1440,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im2;
         im2 = '{base: IMGB, size: 1024, w: 16'd16, h: 16'd16, fmt: 8'd13,
-                mips: 5'd1, layers: 10'd1, itype: 2'd1, layer_bytes: 32'd1024};
+                mips: 5'd1, layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
         cases++;
         fp = 1024;
         poison(IMGB, fp); fill_src(IMGB, fp, 84);
@@ -1465,7 +1465,7 @@ module tb_g6lc_apu_xfer;
       begin
         automatic apu_xfer_img_t im3;
         im3 = '{base: IMGB, size: 2048, w: 16'd16, h: 16'd16, fmt: 8'd13,
-                mips: 5'd1, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1024};
+                mips: 5'd1, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1024};
         cases++;
         fp = 2048;
         poison(IMGB, fp); fill_src(IMGB, fp, 85);
@@ -1482,7 +1482,7 @@ module tb_g6lc_apu_xfer;
       // ---- negatives: flag/format/aspect faults write nothing --------
       // N1: depth flag on a colour image (fmt 2)
       im = '{base: IMGB, size: 3584, w: 16'd16, h: 16'd16, fmt: 8'd2,
-             mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1792};
+             mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1792};
       fp = 3584;
       cases++;
       poison(IMGB, fp); fill_src(IMGB, fp, 86);
@@ -1495,7 +1495,7 @@ module tb_g6lc_apu_xfer;
 
       // N2: colour clear (flag clear) aimed at a D32 image
       im = '{base: IMGB, size: 3584, w: 16'd16, h: 16'd16, fmt: 8'd12,
-             mips: 5'd3, layers: 10'd2, itype: 2'd1, layer_bytes: 32'd1792};
+             mips: 5'd3, layers: 10'd2, itype: 2'd1, samples: 2'd0, layer_bytes: 32'd1792};
       cases++;
       poison(IMGB, fp); fill_src(IMGB, fp, 87);
       begin
@@ -1559,7 +1559,7 @@ module tb_g6lc_apu_xfer;
       // pitches 1024+512+256+128+64*5 = 2240
       im1 = '{base: IMGB, size: 2240, w: 16'd256, h: 16'd1, fmt: 8'd10,
               mips: 5'd9, layers: 10'd1, itype: 2'd0,
-              layer_bytes: 32'd2240};
+              samples: 2'd0, layer_bytes: 32'd2240};
       cases++;
       poison(IMGB, 2240);
       fill_src(IMGB, 2240, 90);
@@ -1611,7 +1611,7 @@ module tb_g6lc_apu_xfer;
       automatic logic [31:0] rge [];
       automatic int unsigned lb, boff, bsz, wm, hm, dm;
       im3 = '{base: IMGB, size: 0, w: 16'd32, h: 16'd29, fmt: 8'd10,
-              mips: 5'd6, layers: 10'd3, itype: 2'd2, layer_bytes: 0};
+              mips: 5'd6, layers: 10'd3, itype: 2'd2, samples: 2'd0, layer_bytes: 0};
       lb = m_mip_off(im3, 6);
       im3.layer_bytes = lb;
       im3.size = lb * 3;

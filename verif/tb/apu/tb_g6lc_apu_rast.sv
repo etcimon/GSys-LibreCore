@@ -739,7 +739,7 @@ module tb_g6lc_apu_rast;
     d.sc_x = 0; d.sc_y = 0; d.sc_w = 16'd32; d.sc_h = 16'd32;
     d.ca[0] = '{base: FB, size: 32'h1000, w: 16'd32, h: 16'd32,
                 fmt: 8'(APU_IMG_FMT_R8G8B8A8_UNORM), mips: 5'd1,
-                layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+                layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca_valid = 4'h1;
     for (int i = 0; i < 4; i++) d.blend[i].mask = 4'hF;
     d.vertex_count = 3; d.instance_count = 1;
@@ -751,7 +751,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.ca[0] = '{base: FB, size: 32'h1000, w: 16'd32, h: 16'd32,
                 fmt: 8'(APU_IMG_FMT_R8G8B8A8_UNORM), mips: 5'd1,
-                layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+                layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca_valid = 4'h1;
     return d;
   endfunction
@@ -1599,7 +1599,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -1615,7 +1615,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1; // LESS
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
@@ -1951,7 +1951,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -1966,7 +1966,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
@@ -2018,7 +2018,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -2031,7 +2031,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
@@ -2323,7 +2323,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -2337,7 +2337,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.depth_bias_en = 1'b1;
@@ -2354,14 +2354,14 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.depth_bias_en = 1'b1;
@@ -2382,7 +2382,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -2395,7 +2395,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.depth_bias_en = 1'b1;
@@ -2422,7 +2422,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -2437,7 +2437,7 @@ module tb_g6lc_apu_rast;
     d.vp.maxz = 32'h3F4CCCCD; // 0.8
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.depth_clamp = 1'b1;
@@ -2465,7 +2465,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D24_UNORM_S8_UINT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -2482,7 +2482,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D24_UNORM_S8_UINT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.stencil_en = 1'b1;
@@ -3012,7 +3012,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_bounds_en = 1'b1;
     d.depth_bounds_min = 32'h3E800000;   // 0.25
@@ -3034,7 +3034,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_bounds_en = 1'b1;
     d.depth_bounds_min = 32'h3F666666;   // 0.9
@@ -3306,7 +3306,7 @@ module tb_g6lc_apu_rast;
     d = mk_clear();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;   // depth clear 1.0
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -3328,7 +3328,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     d.depth_bias_en = 1'b1;
@@ -3558,7 +3558,7 @@ module tb_g6lc_apu_rast;
     d.ca_valid = 4'h3;                          // ca[0] + ca[1]
     d.ca[1] = '{base: FB2, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case47 code=%0d", w_dpl.code));
@@ -3623,7 +3623,7 @@ module tb_g6lc_apu_rast;
     d.ca_valid = 4'h3;
     d.ca[1] = '{base: FB2, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     // blend[1]: MIN on colour and alpha (S_BL_MM ignores factors, so
     // src/dst factor fields are don't-care but left at legal 0=ZERO).
     d.blend[1].en = 1'b1;
@@ -3687,7 +3687,7 @@ module tb_g6lc_apu_rast;
     d.ca_valid = 4'b0010;                        // ca[1] only
     d.ca[1] = '{base: FB2, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case49 code=%0d", w_dpl.code));
@@ -3931,7 +3931,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D16_UNORM), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -3947,7 +3947,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D16_UNORM), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1; // LESS
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
@@ -4002,7 +4002,7 @@ module tb_g6lc_apu_rast;
     d.op = APU_RAST_OP_CLEAR;
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D16_UNORM), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.clear_color[0] = 32'h3F800000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
@@ -4016,7 +4016,7 @@ module tb_g6lc_apu_rast;
     d = mk_draw();
     d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
              fmt: 8'(APU_IMG_FMT_D16_UNORM), mips: 5'd1,
-             layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.da_valid = 1'b1;
     d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
@@ -4733,25 +4733,25 @@ module tb_g6lc_apu_rast;
     // attachments 1..7: B8G8R8A8, one per FS-out location 1..7
     d.ca[1] = '{base: FB2, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[2] = '{base: FB3, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[3] = '{base: FB4, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[4] = '{base: FB5, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[5] = '{base: FB6, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[6] = '{base: FB7, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     d.ca[7] = '{base: FB8, size: 32'h1000, w: 16'd32, h: 16'd32,
                fmt: 8'(APU_IMG_FMT_B8G8R8A8_UNORM), mips: 5'd1,
-               layers: 10'd1, itype: 2'd1, layer_bytes: 32'h1000};
+               layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
     // blend mask must cover all eight slots — mk_draw only presets 0..3.
     for (int i = 0; i < 8; i++) d.blend[i].mask = 4'hF;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
