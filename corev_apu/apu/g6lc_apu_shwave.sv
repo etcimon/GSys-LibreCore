@@ -388,6 +388,7 @@ module g6lc_apu_shwave
       logic [18-RCIDXW:0]  tag;      // {slot_q, pc[15:RCIDXW]}
       logic               has_rty;
       logic [3:0]         rkind;
+      logic               rsign;     // type-row sign bit (narrow sext)
       logic [2:0]         rcomps;
       logic [2:0]         rcols;
       logic [9:0]         relem;
@@ -862,6 +863,7 @@ module g6lc_apu_shwave
     logic [15:0]  opc_q, wc_q;
     logic [31:0]  ops_q [OPB];
     logic [3:0]   rkind_q;
+    logic         rsign_q;             // result/operand type sign bit (narrow sext)
     logic [2:0]   rcomps_q;
     logic [2:0]   rcols_q;
     logic [9:0]   relem_q;
@@ -1186,6 +1188,22 @@ module g6lc_apu_shwave
                           : 16'(ty_size >> 2);
     function automatic logic f_isagg(input logic [3:0] k);
       return k == APU_SH_TK_STRUCT || k == APU_SH_TK_ARRAY;
+    endfunction
+    // TP2: extract esz (1 or 2) bytes at byte-lane `lane` (0..7) inside a
+    // 64-bit memory beat, sign/zero-extended into the 32-bit slot.  A
+    // narrow element never straddles a beat (natural alignment keeps it
+    // inside one 8-byte beat and one 32-bit word), so one variable shift
+    // plus a byte mask suffices.  Only called under ls_narrow (esz<4).
+    function automatic logic [31:0] f_nx(
+        input logic [63:0] beat, input logic [2:0] lane,
+        input logic [2:0] esz,   input logic sext);
+      logic [31:0] v;
+      v = 32'(beat >> {lane, 3'b000});
+      v = (esz == 3'd1) ? {24'h0, v[7:0]} : {16'h0, v[15:0]};
+      if (sext)
+        v = (esz == 3'd1) ? {{24{v[7]}},  v[7:0]}
+                          : {{16{v[15]}}, v[15:0]};
+      return v;
     endfunction
     // top walk frame (valid while ag_sp_q != 0)
     wire [2:0]  ag_top    = 3'(ag_sp_q - 4'd1);
@@ -2946,6 +2964,7 @@ module g6lc_apu_shwave
         row_w.tag     = {slot_q, pc_q[wave_q][15:RCIDXW]};
         row_w.has_rty = f_has_rty(opc_q);
         row_w.rkind   = rkind_q;
+        row_w.rsign   = rsign_q;
         row_w.rcomps  = rcomps_q;
         row_w.rcols   = rcols_q;
         row_w.relem   = relem_q;
@@ -3097,6 +3116,7 @@ module g6lc_apu_shwave
     logic [2:0]       nva_l;
     logic [RI-1:0]    wreg_l;
     logic [3:0]       rkind_l;
+    logic             rsign_l;
     logic [2:0]       rcomps_l, rcols_l;
     logic [9:0]       relem_l, rty_id_l;
     logic [15:0]      rsz_l, rlw_l;
@@ -4215,6 +4235,20 @@ module g6lc_apu_shwave
                     ? ((ot_sz_q > 16'd4) ? 5'(ot_sz_q >> 2) : 5'd1)
                     : ((rsz_q  > 16'd4) ? 5'(rsz_q  >> 2) : 5'd1))
                  : ncomp_q;
+    // TP2 narrow storage: per-component element byte width for the plain
+    // LSU access.  tsz is the accessed type's packed byte size (rsz_q for
+    // a load result, ot_sz_q for a stored value) and tnc its component
+    // count, so tsz==tnc*K means K bytes per element.  Only K in {1,2}
+    // is narrow; everything else (incl. >32-bit scalars at K>=4) stays
+    // word-granular.  Compared rather than divided — esz is a tiny exact
+    // set, and ncomp_q==0 (void/degenerate) safely yields 4.
+    wire [15:0] ls_tsz = ls_store_q ? ot_sz_q : rsz_q;
+    wire [4:0]  ls_tnc = ncomp_q;
+    wire [15:0] ls_e1  = {14'h0, ls_tnc};
+    wire [15:0] ls_e2  = {13'h0, ls_tnc, 1'b0};
+    wire [2:0]  ls_esz = (ls_tnc != 5'd0 && ls_tsz == ls_e1) ? 3'd1
+                      : (ls_tnc != 5'd0 && ls_tsz == ls_e2) ? 3'd2
+                      : 3'd4;
     // flat word index inside one lane's matrix extent (column-major)
     // = column * comps-per-column + comp-in-column.  Used for a
     // tightly packed constant matrix.  A memory matrix uses
@@ -4250,9 +4284,26 @@ module g6lc_apu_shwave
     // itself (ls_ps_q puts the pointer word in operand slot 1).
     wire [31:0] ls_o32_w = va_q[ls_ps_q][ls_lane_q[2:0]][0] +
                   (ls_agg_q ? ag_o_q[lcc_q[1:0]] :
+                   ls_narrow ? (32'(ls_comp_q) * 32'(ls_esz)) :
                    {21'h0, (ls_mat_q ? ls_mad :
                             ls_vs_q ? ls_vsi : 9'(ls_comp_q)), 2'b00});
     wire [31:0] ls_tg_w  = va_q[ls_ps_q][ls_lane_q[2:0]][1];
+    // TP2 narrow packed-element access: elements sit esz bytes apart only
+    // for a plain scalar/vector in a buffer storage class (Uniform /
+    // StorageBuffer / PushConstant).  Aggregates, matrices, strided
+    // vectors, atomics and every record/scratch class stay word-granular.
+    wire        ls_narrow = (ls_esz < 3'd4) && !ls_agg_q && !ls_mat_q &&
+                            !ls_vs_q && !ls_atom_q &&
+                            (ls_tg_w[3:0] == APU_SH_SC_UNIFORM ||
+                             ls_tg_w[3:0] == APU_SH_SC_SBUF ||
+                             ls_tg_w[3:0] == APU_SH_SC_PUSHCONST);
+    // byte width of one access for the bounds check: esz when narrow,
+    // else a full word.
+    wire [31:0] ls_asz   = ls_narrow ? {29'h0, ls_esz} : 32'd4;
+    // narrow signed-INT loads sign-extend into the 32-bit slot; the type
+    // row's sign bit is only set for signed integers (floats and unsigned
+    // stay 0 -> zero-extend).  Stores take the low esz bytes regardless.
+    wire        ls_sext  = ls_narrow && !ls_store_q && rsign_q;
     // ls_fast_w is the exact W_LS0 else-if priority chain reduced to
     // "the scratch/slab non-atomic branch is taken": the sequential
     // body and the comb port arm share this one wire so they cannot
@@ -4340,6 +4391,7 @@ module g6lc_apu_shwave
     wire ls_pair_w = !ls_atom_q && !ls_agg_q && !ls_mat_q && !ls_vs_q &&
                      (ls_rec_q || ls_sc_q == APU_SH_SC_UNIFORM ||
                       ls_sc_q == APU_SH_SC_SBUF) &&
+                     (ls_esz == 3'd4) &&   // TP2: narrow packs sub-word
                      ls_bok_q && (lb_addr[2:0] == 3'b000) &&
                      ({1'b0, ls_comp_q} + 1 < ls_mw) &&
                      ({32'h0, ls_off_q} + 8 <= {32'h0, ls_bsz_q});
@@ -4758,11 +4810,20 @@ module g6lc_apu_shwave
     // still capture the same values so W_LS1 can re-issue an
     // unaccepted request and W_LS2 keeps its bookkeeping.
     wire        ls_iss_w = (st_q == W_LSC) && ls_bok_q &&
-                           ({32'h0, ls_off_q} + 4 <= {32'h0, ls_bsz_q}) &&
+                           ({32'h0, ls_off_q} + ls_asz <= {32'h0, ls_bsz_q}) &&
                            !(!ls_store_q && lb_v_q &&
                              lb_a_q == lb_addr[63:3]) && !ls_atom_q;
     wire [63:0] ls_addr_d = ls_iss_w ? lb_addr : ls_addr_q;
     wire        ls_addr2  = ls_iss_w ? lb_addr[2] : ls_addr_q[2];
+    // TP2 narrow packed-element store: the low esz bytes of ls_wd are
+    // placed at the byte lane inside the 64-bit beat and only those esz
+    // byte-strobes are enabled.  ls_addr_d[2:0] is the lane (mem_addr_o
+    // clears the low three bits).  Higher ls_wd bytes shift past the
+    // strobed lanes and are ignored by the memory.
+    wire        ls_nst    = ls_narrow && ls_store_q && ls_mem;
+    wire [63:0] ls_nd     = {32'h0, ls_wd} << {ls_addr_d[2:0], 3'b000};
+    wire [7:0]  ls_ns     = ((ls_esz == 3'd1) ? 8'h01 : 8'h03)
+                            << ls_addr_d[2:0];
     wire        ls_pair_d = ls_iss_w ? ls_pair_w : ls_pair_q;
     // request-valid for the issue cycle, mirroring the mem_re_o /
     // mem_we_o LSU terms so the FSM can take W_LS2 on a same-cycle
@@ -4801,12 +4862,18 @@ module g6lc_apu_shwave
                          // the beat — lo = this word, hi = comp+1's
                          (((st_q == W_LS1) || ls_iss_w) && ls_pair_d)
                            ? {ls_wd_p, ls_wd} :
+                         // TP2: a narrow store places esz bytes at the
+                         // element's byte lane inside the beat
+                         (((st_q == W_LS1) || ls_iss_w) && ls_nst)
+                           ? ls_nd :
                          ls_addr2 ? {ls_wd, 32'h0}
                                   : {32'h0, ls_wd};
     assign mem_wstrb_o = f8_mem ? (f8a_w[2] ? 8'hF0 : 8'h0F) :
                          txw_mem ? tx_wbe_q :
                          (((st_q == W_LS1) || ls_iss_w) && ls_pair_d)
                            ? 8'hFF :
+                         (((st_q == W_LS1) || ls_iss_w) && ls_nst)
+                           ? ls_ns :
                          ls_addr2 ? 8'hF0 : 8'h0F;
 
     // =========================================================================
@@ -5234,7 +5301,7 @@ module g6lc_apu_shwave
         wsw_q <= '0; nbar_q <= '0; nmem_q <= '0;
         opc_q <= '0; wc_q <= '0;
         for (int i = 0; i < OPB; i++) ops_q[i] <= '0;
-        rkind_q <= '0; rcomps_q <= '0; rcols_q <= '0; relem_q <= '0;
+        rkind_q <= '0; rsign_q <= 1'b0; rcomps_q <= '0; rcols_q <= '0; relem_q <= '0;
         ncomp_q <= '0; ot_comps_q <= '0; ot_kind_q <= '0;
         ot_cols_q <= '0;
         for (int i = 0; i < 4; i++) begin
@@ -5565,6 +5632,7 @@ module g6lc_apu_shwave
                 rkind_q <= rkind_l; rcomps_q <= rcomps_l;
                 rcols_q <= rcols_l; relem_q <= relem_l;
                 rsz_q   <= rsz_l;   rlw_q   <= rlw_l;
+                rsign_q <= rsign_l;
                 rty_v_q <= 1'b1;    rty_id_q <= rty_id_l;
                 ncomp_q <= ncomp_l;
               end else begin
@@ -5649,6 +5717,7 @@ module g6lc_apu_shwave
                   rcols_q <= rc_row.rcols;
                   relem_q <= rc_row.relem; rsz_q <= rc_row.rsz;
                   rlw_q   <= rc_row.rlw;
+                  rsign_q <= rc_row.rsign;
                   rty_v_q <= 1'b1; rty_id_q <= rc_row.rty_id;
                   ncomp_q <= 4'(f_nc(rc_row.rcomps));
                 end else begin
@@ -5726,6 +5795,7 @@ module g6lc_apu_shwave
             relem_q <= ty_elem;
             rsz_q   <= ty_size;
             rlw_q   <= ty_lw;
+            rsign_q <= type_data_i[4];
             rty_v_q <= 1'b1; rty_id_q <= ops_q[0][9:0];
             ncomp_q <= 4'(f_nc(ty_comps));
             vk_q <= '0;
@@ -7743,8 +7813,15 @@ module g6lc_apu_shwave
                 if (!ls_store_q)
                   wb_q[ls_lane_q[2:0]][ls_wc] <= '0;
               end else if (!ls_store_q) begin
+                // TP2: a narrow element sits esz bytes at byte lane
+                // ls_o32_w[1:0] inside the push word — extract and
+                // sign/zero-extend exactly like the device-memory beat.
                 wb_q[ls_lane_q[2:0]][ls_wc] <=
-                  push_q[ls_o32_w[31:2] > 63 ? 6'd63 : ls_o32_w[7:2]];
+                  ls_narrow
+                    ? f_nx({32'h0, push_q[ls_o32_w[31:2] > 63 ? 6'd63
+                                                      : ls_o32_w[7:2]]},
+                           {1'b0, ls_o32_w[1:0]}, ls_esz, ls_sext)
+                    : push_q[ls_o32_w[31:2] > 63 ? 6'd63 : ls_o32_w[7:2]];
               end
               ls_adv();
             end else if (ls_tg_w[3:0] == APU_SH_SC_IMAGE) begin
@@ -8916,7 +8993,7 @@ module g6lc_apu_shwave
           end
           // post-resolve bounds check for the resource access
           W_LSC: begin
-            if (!ls_bok_q || {32'h0, ls_off_q} + 4 > {32'h0, ls_bsz_q})
+            if (!ls_bok_q || {32'h0, ls_off_q} + ls_asz > {32'h0, ls_bsz_q})
             begin
               // pragma translate_off
 `ifndef SYNTHESIS
@@ -8933,8 +9010,9 @@ module g6lc_apu_shwave
             end else if (!ls_store_q && !ls_atom_q && lb_v_q &&
                          lb_a_q == lb_addr[63:3]) begin
               // the beat is already here
-              wb_q[ls_lane_q[2:0]][ls_wc] <= lb_addr[2] ? lb_d_q[63:32]
-                                                        : lb_d_q[31:0];
+              wb_q[ls_lane_q[2:0]][ls_wc] <= ls_narrow
+                  ? f_nx(lb_d_q, lb_addr[2:0], ls_esz, ls_sext)
+                  : (lb_addr[2] ? lb_d_q[63:32] : lb_d_q[31:0]);
               ls_pair_q <= 1'b0;
               ls_adv();
             end else begin
@@ -9000,8 +9078,10 @@ module g6lc_apu_shwave
               if (!ls_store_q && !ls_atom_q)
                 wb_q[ls_lane_q[2:0]][ls_wc] <=
                   mem_err_i ? 32'h0 :
-                  ls_addr_q[2] ? mem_rdata_i[63:32]
-                               : mem_rdata_i[31:0];
+                  ls_narrow ? f_nx(mem_rdata_i, ls_addr_q[2:0],
+                                   ls_esz, ls_sext)
+                            : (ls_addr_q[2] ? mem_rdata_i[63:32]
+                                            : mem_rdata_i[31:0]);
               ls_adv();
               end
             end
@@ -10133,7 +10213,7 @@ module g6lc_apu_shwave
         la_blk_wave_q <= '0; la_blk_pc_q <= '0;
         la_blk_swn_q <= '0; la_blk_sov_q <= '0;
         fast_l <= 1'b0; nva_l <= '0; wreg_l <= '0;
-        rkind_l <= '0; rcomps_l <= '0; rcols_l <= '0;
+        rkind_l <= '0; rsign_l <= 1'b0; rcomps_l <= '0; rcols_l <= '0;
         relem_l <= '0; rsz_l <= '0; rlw_l <= '0;
         rty_v_l <= 1'b0; rty_id_l <= '0; ncomp_l <= '0;
         for (int k = 0; k < 3; k++) begin
@@ -10314,6 +10394,7 @@ module g6lc_apu_shwave
                 rcols_l <= rc_row_l.rcols;
                 relem_l <= rc_row_l.relem; rsz_l <= rc_row_l.rsz;
                 rlw_l   <= rc_row_l.rlw;
+                rsign_l <= rc_row_l.rsign;
                 rty_v_l <= 1'b1; rty_id_l <= rc_row_l.rty_id;
                 ncomp_l <= 4'(f_nc(rc_row_l.rcomps));
               end else begin
