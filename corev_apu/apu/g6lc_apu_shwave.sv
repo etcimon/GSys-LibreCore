@@ -5848,6 +5848,12 @@ module g6lc_apu_shwave
               16'd336,113,114,115,
               142,148:
                    begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
+              // OpIsNan/OpIsInf dispatch on the operand's element width
+              // (f16 in va[c][15:0], f64 as a {lo,hi} word pair, else
+              // f32) — resolve operand-0's type so ot_sz_q/ot_comps_q
+              // are live rather than stale from a prior instruction.
+              156,157:
+                   begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               // G3a-ii: proj-sample ops need the coordinate operand's
               // vector width — the divisor is its last component
               91,92,93,94:
