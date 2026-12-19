@@ -4242,11 +4242,17 @@ module g6lc_apu_shwave
     // is narrow; everything else (incl. >32-bit scalars at K>=4) stays
     // word-granular.  Compared rather than divided — esz is a tiny exact
     // set, and ncomp_q==0 (void/degenerate) safely yields 4.
+    // Restricted to OpLoad(61)/OpStore(62): bulk/untyped memory ops that
+    // share the LSU — OpCopyMemory(63), OpCopyLogical, atomics, ExtInst —
+    // resolve an operand type for sizing but iterate word-granular, so a
+    // coincidentally narrow tsz/tnc must not pack their accesses.
+    wire        ls_etyp = (opc_q == 16'd61 || opc_q == 16'd62);
     wire [15:0] ls_tsz = ls_store_q ? ot_sz_q : rsz_q;
     wire [4:0]  ls_tnc = ncomp_q;
     wire [15:0] ls_e1  = {14'h0, ls_tnc};
     wire [15:0] ls_e2  = {13'h0, ls_tnc, 1'b0};
-    wire [2:0]  ls_esz = (ls_tnc != 5'd0 && ls_tsz == ls_e1) ? 3'd1
+    wire [2:0]  ls_esz = !ls_etyp ? 3'd4
+                      : (ls_tnc != 5'd0 && ls_tsz == ls_e1) ? 3'd1
                       : (ls_tnc != 5'd0 && ls_tsz == ls_e2) ? 3'd2
                       : 3'd4;
     // flat word index inside one lane's matrix extent (column-major)
