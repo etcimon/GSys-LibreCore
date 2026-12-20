@@ -389,6 +389,61 @@ def u32(x):
     return x & 0xFFFFFFFF
 
 
+M64 = 0xFFFFFFFFFFFFFFFF
+QNAN64 = 0x7FF8000000000000        # fpnew_fma canonical binary64 qNaN
+
+
+def s64(w):
+    return w - 0x10000000000000000 if w & 0x8000000000000000 else w
+
+
+def u64(x):
+    return x & M64
+
+
+def b2d(lo, hi):
+    """{lo,hi} word pair -> Python float (exact binary64)."""
+    return struct.unpack('<d', struct.pack('<II',
+        lo & 0xFFFFFFFF, hi & 0xFFFFFFFF))[0]
+
+
+def d2b(x):
+    """Python float -> {lo,hi} binary64 bits; NaN -> canonical qNaN."""
+    if math.isnan(x):
+        return [QNAN64 & 0xFFFFFFFF, QNAN64 >> 32]
+    lo, hi = struct.unpack('<II', struct.pack('<d', x))
+    return [lo, hi]
+
+
+def f64_cmp_bits(a64, b64):
+    """(feq, flt, fgt) for two packed binary64 patterns — bit-for-bit
+    mirror of g6lc_apu_alu64's f64_isnan/f64_iszero/eq64/mag/flt/fgt."""
+    def _nan(x):
+        return (x >> 52) & 0x7FF == 0x7FF and (x & ((1 << 52) - 1)) != 0
+
+    def _zero(x):
+        return (x & 0x7FFFFFFFFFFFFFFF) == 0
+
+    any_nan = _nan(a64) or _nan(b64)
+    both_z = _zero(a64) and _zero(b64)
+    feq = (not any_nan) and (both_z or a64 == b64)
+    amag = a64 & 0x7FFFFFFFFFFFFFFF
+    bmag = b64 & 0x7FFFFFFFFFFFFFFF
+    mag_lt = amag < bmag
+    mag_gt = amag > bmag
+    sa = (a64 >> 63) & 1
+    sb = (b64 >> 63) & 1
+    if sa != sb:
+        flt_b, fgt_b = sa, sb
+    elif sa:
+        flt_b, fgt_b = mag_gt, mag_lt
+    else:
+        flt_b, fgt_b = mag_lt, mag_gt
+    flt = (not any_nan) and (not both_z) and flt_b
+    fgt = (not any_nan) and (not both_z) and fgt_b
+    return feq, flt, fgt, any_nan
+
+
 # ---------------------------------------------------------------------
 # §12.3 C/5b image helpers — every one mirrors a g6lc_apu_shwave
 # function (f_*) bit-exactly
@@ -3277,10 +3332,20 @@ class Model:
         elif opc in self.INTOPS:
             wb = self.intop(opc, va, vt)
         elif opc in (129, 131, 133):          # FAdd FSub FMul
-            for c in range(4):
-                a, b = va[0][c], va[1][c]
-                wb[c] = fadd(a, b) if opc == 129 else \
-                    fsub(a, b) if opc == 131 else fmul(a, b)
+            _t0 = self.sc.types.get(vt[0], {})
+            if (_t0.get('kind') == TK['FLOAT'] and
+                    _t0.get('size', 4) == 8):
+                # scalar f64 -> shared g6lc_apu_alu64 fpnew_fma FP64
+                # (RNE, canonical qNaN); operand is a {lo,hi} word pair
+                fa, fb = b2d(va[0][0], va[0][1]), b2d(va[1][0], va[1][1])
+                r = fa + fb if opc == 129 else \
+                    fa - fb if opc == 131 else fa * fb
+                wb = d2b(r) + [0, 0]
+            else:
+                for c in range(4):
+                    a, b = va[0][c], va[1][c]
+                    wb[c] = fadd(a, b) if opc == 129 else \
+                        fsub(a, b) if opc == 131 else fmul(a, b)
         elif opc == 136:                      # FDiv
             wb = [fdiv(va[0][c], va[1][c]) for c in range(4)]
         elif opc == 142:                      # VectorTimesScalar
@@ -3306,15 +3371,35 @@ class Model:
                 wb = [i2f(v, True) for v in va[0]]
         elif opc in (180, 181, 182, 183, 184, 185, 186, 187,
                      188, 189, 190, 191):     # fp compares
-            FCMP = {180: ('RDN', 0, (0, 1)), 181: ('RDN', 0, (0, 1)),
-                    182: ('RDN', 1, (0, 1)), 183: ('RDN', 1, (0, 1)),
-                    184: ('RTZ', 0, (0, 1)), 185: ('RTZ', 0, (0, 1)),
-                    186: ('RTZ', 0, (1, 0)), 187: ('RTZ', 0, (1, 0)),
-                    188: ('RNE', 0, (0, 1)), 189: ('RNE', 0, (0, 1)),
-                    190: ('RNE', 0, (1, 0)), 191: ('RNE', 0, (1, 0))}
-            rnd, mod, sw = FCMP[opc]
-            wb = [fp_cmp(va[sw[0]][c], va[sw[1]][c], rnd, mod)
-                  for c in range(4)]
+            _t0 = self.sc.types.get(vt[0], {})
+            if (_t0.get('kind') == TK['FLOAT'] and
+                    _t0.get('size', 4) == 8):
+                # scalar f64 -> g6lc_apu_alu64 comb compares (feq/flt/
+                # fgt + per-opcode unordered/mod rules); operands are
+                # {lo,hi} word pairs, result is {63'h0,bit}
+                a64 = u64((va[0][1] << 32) | va[0][0])
+                b64 = u64((va[1][1] << 32) | va[1][0])
+                feq, flt, fgt, any_nan = f64_cmp_bits(a64, b64)
+                FCMP64 = {180: feq, 181: feq or any_nan,
+                          182: (not feq) and not any_nan,
+                          183: not feq, 184: flt,
+                          185: flt or any_nan, 186: fgt,
+                          187: fgt or any_nan,
+                          188: flt or feq,
+                          189: flt or feq or any_nan,
+                          190: fgt or feq,
+                          191: fgt or feq or any_nan}
+                wb = [int(FCMP64[opc]), 0, 0, 0]
+            else:
+                FCMP = {180: ('RDN', 0, (0, 1)), 181: ('RDN', 0, (0, 1)),
+                        182: ('RDN', 1, (0, 1)), 183: ('RDN', 1, (0, 1)),
+                        184: ('RTZ', 0, (0, 1)), 185: ('RTZ', 0, (0, 1)),
+                        186: ('RTZ', 0, (1, 0)), 187: ('RTZ', 0, (1, 0)),
+                        188: ('RNE', 0, (0, 1)), 189: ('RNE', 0, (0, 1)),
+                        190: ('RNE', 0, (1, 0)), 191: ('RNE', 0, (1, 0))}
+                rnd, mod, sw = FCMP[opc]
+                wb = [fp_cmp(va[sw[0]][c], va[sw[1]][c], rnd, mod)
+                      for c in range(4)]
         elif opc in (134, 135, 137, 138, 139):  # int div/rem/mod
             sg = opc in (135, 138, 139)
             md = opc not in (134, 135)
@@ -3458,6 +3543,66 @@ class Model:
     def intop(self, opc, va, vt):
         """combinational integer/bool ALU (the W_EX int_alu block)."""
         a, b = va[0], va[1]
+        # scalar-64 (i64/u64 + f64-negate): the shared g6lc_apu_alu64
+        # lane-serial path — operand-0 is a {lo,hi} word pair.  Only the
+        # unit's opcodes take this branch; result is {lo,hi,0,0} (the
+        # compares yield {63'h0,bit} -> [bit,0,0,0]).
+        _t0 = self.sc.types.get(vt[0], {})
+        if (_t0.get('kind') in (TK['INT'], TK['FLOAT']) and
+                _t0.get('size', 4) == 8 and
+                opc in (126, 127, 128, 130, 132,
+                        170, 171, 172, 173, 174, 175, 176, 177, 178,
+                        179, 194, 195, 196, 197, 198, 199, 200)):
+            a64 = u64((a[1] << 32) | a[0])
+            b64 = u64((b[1] << 32) | b[0])
+            if opc == 126:
+                r = u64(-a64)
+            elif opc == 127:
+                r = a64 ^ 0x8000000000000000
+            elif opc == 128:
+                r = u64(a64 + b64)
+            elif opc == 130:
+                r = u64(a64 - b64)
+            elif opc == 132:
+                r = u64(a64 * b64)
+            elif opc == 194:
+                r = a64 >> (b64 & 63)
+            elif opc == 195:
+                r = u64(s64(a64) >> (b64 & 63))
+            elif opc == 196:
+                r = u64(a64 << (b64 & 63))
+            elif opc == 197:
+                r = a64 | b64
+            elif opc == 198:
+                r = a64 ^ b64
+            elif opc == 199:
+                r = a64 & b64
+            elif opc == 200:
+                r = u64(~a64)
+            else:                              # 170..179 compares
+                sa, sb = s64(a64), s64(b64)
+                if opc == 170:
+                    bit = a64 == b64
+                elif opc == 171:
+                    bit = a64 != b64
+                elif opc == 172:
+                    bit = a64 > b64
+                elif opc == 173:
+                    bit = sa > sb
+                elif opc == 174:
+                    bit = a64 >= b64
+                elif opc == 175:
+                    bit = sa >= sb
+                elif opc == 176:
+                    bit = a64 < b64
+                elif opc == 177:
+                    bit = sa < sb
+                elif opc == 178:
+                    bit = a64 <= b64
+                else:                          # 179
+                    bit = sa <= sb
+                r = 1 if bit else 0
+            return [r & 0xFFFFFFFF, (r >> 32) & 0xFFFFFFFF, 0, 0]
         out = [0, 0, 0, 0]
         for c in range(4):
             x, y = a[c], b[c]

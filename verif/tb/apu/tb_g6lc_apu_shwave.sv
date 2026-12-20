@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 162;
+  localparam int UoNames = 163;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1792,6 +1792,12 @@ module tb_g6lc_apu_shwave
       // CTS float64_isnan_isinf leaf: OpFConvert f32->f64 -> Function-var
       // -> OpIsNan/OpIsInf.  Isolates the convert+predicate path.
       "f64conv",
+      // scalar-64 ALU: every g6lc_apu_alu64 opcode — i64/u64/f64 arith,
+      // all int+fp compares (incl. unordered), shifts, bitwise — plus a
+      // 64-bit loop-carried OpPhi and OpSelect.  Hand-assembled
+      // .spvasm; operands are SSBO uint64 edge patterns (NaN/Inf/
+      // INT64_MIN/hi32-only diffs) so spirv-opt cannot fold them.
+      "alu64",
       // G3a-ii §7d SFU corpus (class-4 Gate-2 op bounds from
       // g6lc_apu_sfu_pkg)
       "sfu_exp", "sfu_log", "sfu_pow", "sfu_trig", "sfu_atrig",
@@ -1917,7 +1923,7 @@ module tb_g6lc_apu_shwave
           names[i] == "agg_con" || names[i] == "agg_sel" ||
           names[i] == "expect_assume" || names[i] == "intdot" ||
           names[i] == "isnan_isinf" || names[i] == "s64mem" ||
-          names[i] == "f64conv" ||
+          names[i] == "f64conv" || names[i] == "alu64" ||
           // pushwide mut arm ENABLED for the constant-access-chain-index
           // probe: pushwide_mut_0.hex/.exp generated; verifies whether
           // shwave resolves a bare OpConstant index operand (elem -> 0).

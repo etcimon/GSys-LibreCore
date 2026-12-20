@@ -55,6 +55,13 @@ module g6lc_apu_alu64 #(
     wire is_fp64_fma = (opc_i == 16'd129 || opc_i == 16'd131 || opc_i == 16'd133);
     wire is_imul64   = (opc_i == 16'd132);
 
+    // multiplier state — declared before the fpnew_fma instance and the
+    // comb capture below reference mul_busy_q (slang requires decl-first)
+    logic        mul_busy_q, mul_fold_q, mul_done_q, mul_cy_q;
+    logic [1:0]  mul_fidx_q;
+    logic [4:0]  mul_step_q;
+    logic [63:0] mul_sum_q, mul_cry_q, mul_a_q, mul_b_q;
+
     logic [63:0] comb_res;
     fpnew_pkg::operation_e fma_op;
     logic                  fma_mod;
@@ -136,10 +143,6 @@ module g6lc_apu_alu64 #(
     end
 
     // H-RL2 + 4-cycle 16-bit split carry-save fold (each 16-bit add <= 7.0 FO4 -> R2R CLOSED <= 8.0!)
-    logic        mul_busy_q, mul_fold_q, mul_done_q, mul_cy_q;
-    logic [1:0]  mul_fidx_q;
-    logic [4:0]  mul_step_q;
-    logic [63:0] mul_sum_q, mul_cry_q, mul_a_q, mul_b_q;
     wire  [63:0] pp0    = mul_b_q[0] ? mul_a_q               : 64'h0;
     wire  [63:0] pp1    = mul_b_q[1] ? {mul_a_q[62:0], 1'b0} : 64'h0;
     wire  [63:0] csa1_s = mul_sum_q ^ mul_cry_q ^ pp0;

@@ -526,7 +526,10 @@ module g6lc_apu_shwave
       // aggregate OpPhi row write; aggregate OpSelect (two row reads,
       // merge, row write)
       W_PHW, W_SL0, W_SL1, W_SL2, W_SLW,
-      W_COPY_STORE, W_OPERAND_FAULT
+      W_COPY_STORE, W_OPERAND_FAULT,
+      // scalar-64 ALU (g6lc_apu_alu64): lane-serial issue/collect pair —
+      // W_A640 presents valid_i for the active lane, W_A641 collects
+      W_A640, W_A641
     } st_e;
     st_e st_q, ret_q;
 
@@ -1064,6 +1067,25 @@ module g6lc_apu_shwave
     logic [2:0]   mv_sw_q, mv_dw_q;      // wraps (1..4)
     logic [LAN-1:0][31:0] mv_w_q;        // the word in flight, per lane
     st_e          mv_ret_q;
+    // ---- scalar-64 ALU handshake (g6lc_apu_alu64) -------------------------
+    // Module-level so the a64_go task and the W_EX/W_A640/W_A641 arms can
+    // reach them.  is_a64_val keys on the RESULT type (rsz/ncomp/rkind)
+    // for the value ops 126-133/194-200; is_a64_cmp keys on operand-0's
+    // type (ot_sz/ot_comps/ot_kind — resolved by the W_OT0 walk W_PRE
+    // runs for 170..191) for the compares.  Both require a scalar
+    // (ncomp/ot_comps == 1) 8-byte INT/FLOAT — vectors keep their path.
+    logic        a64_iv, a64_ir, a64_ov;
+    logic [63:0] a64_a, a64_b, a64_res;
+    logic [2:0]  a64_lane_q;
+    wire is_a64_val = (rsz_q == 16'd8) && (ncomp_q == 5'd1) &&
+                      (rkind_q == APU_SH_TK_INT ||
+                       rkind_q == APU_SH_TK_FLOAT);
+    wire is_a64_cmp = (ot_sz_q == 16'd8) && (ot_comps_q == 3'd1) &&
+                      (ot_kind_q == APU_SH_TK_INT ||
+                       ot_kind_q == APU_SH_TK_FLOAT);
+    assign a64_iv = (st_q == W_A640) && act_w[a64_lane_q];
+    assign a64_a  = {va_q[0][a64_lane_q][1], va_q[0][a64_lane_q][0]};
+    assign a64_b  = {va_q[1][a64_lane_q][1], va_q[1][a64_lane_q][0]};
     // literal walk over a value's type: flat word offset of the part
     logic [9:0]   aw_ty_q;
     logic [15:0]  aw_off_q;
@@ -1095,8 +1117,19 @@ module g6lc_apu_shwave
     logic [60:0]  lb_a_q;
     logic [63:0]  lb_d_q;
     wire  [63:0]  lb_addr = ls_bind_q + {32'h0, ls_off_q};
+    // Result RF-row word count for int_alu writebacks: a 64-bit scalar
+    // (f64/i64/u64) result occupies words 0-1 of its row — the component
+    // count alone would drop the high word, so floor at rsz_q/4 flat
+    // words.  Declared above ph_nc: scalar-64 OpPhi masks need it too
+    // (read_slang requires declaration before use).
+    // (vecN<f64> still exceeds the 4-word row and is unsupported
+    // end-to-end.)
+    logic [3:0] wbm_res;
+    always_comb
+      wbm_res = (rsz_q > 16'(ncomp_q) * 16'd4) ? 4'(rsz_q >> 2)
+                                                  : 4'(ncomp_q);
     wire  [15:0]  ph_rem = rlw_q - {ph_row_q, 2'b00};
-    wire  [3:0]   ph_nc  = !f_isagg(rkind_q) ? 4'(ncomp_q)
+    wire  [3:0]   ph_nc  = !f_isagg(rkind_q) ? wbm_res
                          : (ph_rem >= 16'd4) ? 4'd4 : ph_rem[3:0];
 
     // The watchdog reports a fault promptly, but an accepted memory
@@ -1122,7 +1155,7 @@ module g6lc_apu_shwave
                              W_AGF, W_AGR, W_ATR, W_ATC, W_ATW, W_ATS0,
                              W_ATS1};
         s_fpu = st_q inside {W_FU0, W_FU1, W_DQ0, W_DQ1, W_CVT0, W_CVT1,
-                             W_NC0, W_NC1, W_IDIV};
+                             W_NC0, W_NC1, W_IDIV, W_A640, W_A641};
         s_tex = st_q inside {W_TX0, W_TX1, W_TX2, W_TX3, W_TX4, W_TXM,
                              W_TXL0, W_TXL1, W_TXL2, W_TXL3, W_TXL4,
                              W_TXL5, W_TXL6, W_TXL7, W_TXL8, W_TXL9,
@@ -2244,6 +2277,18 @@ module g6lc_apu_shwave
               : (jm == 2) ? W_CVT0 : W_NC0;
     endtask
 
+    // scalar-64 ALU dispatch (g6lc_apu_alu64): wb_q is cleared — the
+    // lane-serial W_A640/W_A641 pair fills words 0-1 per active lane;
+    // `mask` is 4'b0011 for value ops (i64/u64/f64) and 4'b0001 for the
+    // bool-result compares.  wb2_q is cleared: the result is one row.
+    task automatic a64_go(input logic [3:0] mask);
+      wb_q <= '0;
+      wbm_q <= mask;
+      wb2_q <= 1'b0;
+      a64_lane_q <= 3'd0;
+      st_q <= W_A640;
+    endtask
+
     wire [2:0] sg_mask_w = va_q[1][0][0][2:0] - 3'd1;
     function automatic logic sg_accept(input logic [2:0] lane);
       case (ops_q[3][1:0])
@@ -2786,6 +2831,20 @@ module g6lc_apu_shwave
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
     end
+
+    // ---- scalar-64 ALU (g6lc_apu_alu64) ------------------------------------
+    // One shared unit walks the active lanes serially (W_A640 issues,
+    // W_A641 collects) — 8x FP64-FMA + imul64 area saved vs per-lane
+    // instances while staying 8-FO4 clean.  Operands are the packed
+    // {hi,lo} word pair of va_q slots 0/1 for the current lane; the
+    // a64_* nets and the is_a64_* detects are module-level (the a64_go
+    // task and W_EX live outside this generate scope's naming reach).
+    g6lc_apu_alu64 #(.Enable(1'b1)) u_alu64 (
+      .clk_i, .rst_ni,
+      .valid_i(a64_iv), .opc_i(opc_q),
+      .a_i(a64_a), .b_i(a64_b), .c_i(64'h0),
+      .ready_o(a64_ir), .out_valid_o(a64_ov), .res_o(a64_res)
+    );
 
     // TP3a: register file re-banked into the SRAM macro envelope.  The
     // flat MaxWaves*ShaderRegs x (LAN*VEC*32) file (32,768 x 1,024 =
@@ -3488,14 +3547,8 @@ module g6lc_apu_shwave
     // ---- integer combinational ALU ------------------------------------------
     vt_t int_alu;
     vt_t int_alu2;                   // G3a-i: second result row
-    // Result RF-row word count for int_alu writebacks: a 64-bit scalar
-    // (f64/i64/u64) result occupies words 0-1 of its row — the component
-    // count alone would drop the high word, so floor at rsz_q/4 flat words.
-    // (vecN<f64> still exceeds the 4-word row and is unsupported end-to-end.)
-    logic [3:0] wbm_res;
-    always_comb
-      wbm_res = (rsz_q > 16'(ncomp_q) * 16'd4) ? 4'(rsz_q >> 2)
-                                                  : 4'(ncomp_q);
+    // wbm_res (the int_alu writeback word count) is declared above
+    // ph_nc — scalar-64 OpPhi masks share it.
     always_comb begin
       int_alu = '0;
       unique case (opc_q)
@@ -5380,6 +5433,7 @@ module g6lc_apu_shwave
         cty_q <= '0; poff_q <= '0; ctag_q <= '0; ck_q <= '0;
         cmstride_q <= '0; cty2_q <= '0;
         wb_q <= '0; wbm_q <= '0; wreg_q <= '0;
+        a64_lane_q <= '0;
         xq_q <= '0; xop_q <= '0; jmode_q <= '0;
         sg_fold_q <= 1'b0; sg_lane_q <= '0; sg_src_q <= '0;
         xsub_q <= '0; xcall_q <= '0; xret_q <= '0; xret_st_q <= W_EX;
@@ -5481,7 +5535,8 @@ module g6lc_apu_shwave
         if (st_q == W_FU0 || st_q == W_FU1 || st_q == W_DQ0 ||
             st_q == W_DQ1 || st_q == W_CVT0 || st_q == W_CVT1 ||
             st_q == W_NC0 || st_q == W_NC1 || st_q == W_LS1 ||
-            st_q == W_LS2 || st_q == W_SSB1 || st_q == W_F8A || st_q == W_F8B)
+            st_q == W_LS2 || st_q == W_SSB1 || st_q == W_F8A || st_q == W_F8B ||
+            st_q == W_A640 || st_q == W_A641)
           wait_q <= (wait_q != 16'hFFFF) ? wait_q + 1 : wait_q;
         else wait_q <= '0;
         if (wait_q > 16'(WaitBound)) begin
@@ -6008,6 +6063,13 @@ module g6lc_apu_shwave
               // are live rather than stale from a prior instruction.
               156,157:
                    begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
+              // int + fp compares (170..179, 180..191): resolve
+              // operand-0's type so ot_sz_q/ot_comps_q/ot_kind_q feed
+              // is_a64_cmp — the scalar-64 detect for the W_EX alu64
+              // dispatch (32-bit compares take the unchanged path).
+              170,171,172,173,174,175,176,177,178,179,
+              180,181,182,183,184,185,186,187,188,189,190,191:
+                   begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               // G3a-ii: proj-sample ops need the coordinate operand's
               // vector width — the divisor is its last component
               91,92,93,94:
@@ -6131,9 +6193,23 @@ module g6lc_apu_shwave
               16'd401,16'd402,16'd4431,
               16'd4450,16'd4451,16'd4452,16'd4453,16'd4454,16'd4455,
               16'd5110,16'd5111,16'd5631: begin
-                wb_q <= int_alu;
-                wbm_q <= 4'((4'b1 << wbm_res) - 1);
-                st_q <= W_WB;
+                // scalar-64 int/bool ops (i64/u64 compares + arith +
+                // shifts + bitwise) take the shared g6lc_apu_alu64;
+                // everything else keeps the 32-bit int_alu path.
+                if (((opc_q == 16'd126 || opc_q == 16'd127 ||
+                      opc_q == 16'd128 || opc_q == 16'd130 ||
+                      opc_q == 16'd132 ||
+                      (opc_q >= 16'd194 && opc_q <= 16'd200)) &&
+                     is_a64_val) ||
+                    ((opc_q >= 16'd170 && opc_q <= 16'd179) &&
+                     is_a64_cmp))
+                  a64_go((opc_q >= 16'd170 && opc_q <= 16'd179)
+                         ? 4'b0001 : 4'b0011);
+                else begin
+                  wb_q <= int_alu;
+                  wbm_q <= 4'((4'b1 << wbm_res) - 1);
+                  st_q <= W_WB;
+                end
               end
               // Geometry shader emission + AssumeTrueKHR
               16'd218, 16'd219, 16'd220, 16'd221, 16'd5630: st_q <= W_NEXT;
@@ -6149,12 +6225,21 @@ module g6lc_apu_shwave
               // fpnew fma ops
               // fpnew_fma ADD = ops[1]+ops[2], SUB = ops[1]-ops[2]
               // (operand A is forced to +1.0 internally)
-              129: jset(0, 5'd0, {2'd0, S_ZERO}, {2'd0, S_V0},
-                        {2'd0, S_V1}, 0, 0, W_WB);            // FAdd
-              131: jset(0, 5'd1, {2'd0, S_ZERO}, {2'd0, S_V0},
-                        {2'd0, S_V1}, 0, 0, W_WB);            // FSub
-              133: jset(0, 5'd2, {2'd0, S_V0}, {2'd0, S_V1},
-                        {2'd0, S_ZERO}, 0, 0, W_WB);          // FMul
+              129: begin
+                if (is_a64_val) a64_go(4'b0011);         // FAdd f64
+                else jset(0, 5'd0, {2'd0, S_ZERO}, {2'd0, S_V0},
+                          {2'd0, S_V1}, 0, 0, W_WB);      // FAdd
+              end
+              131: begin
+                if (is_a64_val) a64_go(4'b0011);         // FSub f64
+                else jset(0, 5'd1, {2'd0, S_ZERO}, {2'd0, S_V0},
+                          {2'd0, S_V1}, 0, 0, W_WB);      // FSub
+              end
+              133: begin
+                if (is_a64_val) a64_go(4'b0011);         // FMul f64
+                else jset(0, 5'd2, {2'd0, S_V0}, {2'd0, S_V1},
+                          {2'd0, S_ZERO}, 0, 0, W_WB);    // FMul
+              end
               142: jset(0, 5'd2, {2'd0, S_V0}, {2'd1, S_V1},
                         {2'd0, S_ZERO}, 0, 0, W_WB);        // Vec*Scalar
               148: unique case (xq_q)                          // OpDot
@@ -6190,42 +6275,78 @@ module g6lc_apu_shwave
               // rnd selects predicate (RNE=LE, RTZ=LT, RDN=EQ),
               // mod inverts; FUnord* map to the same predicates
               // (EQ's NaN→mod rule gives FUNE's NaN→true for free)
-              180: jset(3, {1'b0, fpnew_pkg::RDN[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FOE
-              181: jset(3, {1'b0, fpnew_pkg::RDN[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FUE
-              182: jset(3, {1'b1, fpnew_pkg::RDN[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FONE
-              183: jset(3, {1'b1, fpnew_pkg::RDN[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FUNE
-              184: jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FOLT
-              185: jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FULT
-              186: jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
-                        W_WB);                                // FOGT
-              187: jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
-                        W_WB);                                // FUGT
-              188: jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FOLE
-              189: jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
-                        {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
-                        W_WB);                                // FULE
-              190: jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
-                        {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
-                        W_WB);                                // FOGE
-              191: jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
-                        {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
-                        W_WB);                                // FUGE
+              180: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FOE f64
+                else jset(3, {1'b0, fpnew_pkg::RDN[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FOE
+              end
+              181: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FUE f64
+                else jset(3, {1'b0, fpnew_pkg::RDN[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FUE
+              end
+              182: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FONE f64
+                else jset(3, {1'b1, fpnew_pkg::RDN[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FONE
+              end
+              183: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FUNE f64
+                else jset(3, {1'b1, fpnew_pkg::RDN[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FUNE
+              end
+              184: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FOLT f64
+                else jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FOLT
+              end
+              185: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FULT f64
+                else jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FULT
+              end
+              186: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FOGT f64
+                else jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
+                          W_WB);                        // FOGT
+              end
+              187: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FUGT f64
+                else jset(3, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
+                          W_WB);                        // FUGT
+              end
+              188: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FOLE f64
+                else jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FOLE
+              end
+              189: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FULE f64
+                else jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
+                          {2'd0, S_V0}, {2'd0, S_V1}, 7'h0, 0, 0,
+                          W_WB);                        // FULE
+              end
+              190: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FOGE f64
+                else jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
+                          {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
+                          W_WB);                        // FOGE
+              end
+              191: begin
+                if (is_a64_cmp) a64_go(4'b0001);        // FUGE f64
+                else jset(3, {1'b0, fpnew_pkg::RNE[2:0], 1'b0},
+                          {2'd0, S_V1}, {2'd0, S_V0}, 7'h0, 0, 0,
+                          W_WB);                        // FUGE
+              end
               // integer div/rem/mod (shared per-lane divider)
               134,135,137,138,139: begin
                 dv_i_q <= '0; dv_init_q <= 1'b1;
@@ -7487,6 +7608,27 @@ module g6lc_apu_shwave
                 tc_q <= tc_q + 1;
                 nc_got_q <= '0; nc_dn_q <= '0;
                 st_q <= W_NC0;
+              end
+            end
+          end
+          // scalar-64 ALU (g6lc_apu_alu64): lane-serial — one shared
+          // unit walks active lanes 0..LAN-1.  W_A640 issues
+          // (valid_i = state && act_w[lane]); W_A641 collects res_o
+          // into the lane's {hi,lo} word pair once out_valid_o fires.
+          W_A640: begin
+            if (!act_w[a64_lane_q]) begin
+              if (a64_lane_q == 3'(LAN - 1)) st_q <= W_WB;
+              else a64_lane_q <= a64_lane_q + 3'd1;
+            end else if (a64_ir) st_q <= W_A641;
+          end
+          W_A641: begin
+            if (a64_ov) begin
+              wb_q[a64_lane_q][0] <= a64_res[31:0];
+              wb_q[a64_lane_q][1] <= a64_res[63:32];
+              if (a64_lane_q == 3'(LAN - 1)) st_q <= W_WB;
+              else begin
+                a64_lane_q <= a64_lane_q + 3'd1;
+                st_q <= W_A640;
               end
             end
           end
@@ -9717,7 +9859,7 @@ module g6lc_apu_shwave
             phr_q <= phi_data_i;                 // row for ops_q[1]
             pi_q <= '0; phhit_q <= '0;
             wb_q <= '0;
-            wbm_q <= 4'((4'b1 << ncomp_q) - 1);
+            wbm_q <= 4'((4'b1 << wbm_res) - 1);
             ph_row_q <= '0;
             st_q <= W_PH1;                       // result rm read issued
           end

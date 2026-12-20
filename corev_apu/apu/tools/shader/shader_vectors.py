@@ -448,6 +448,46 @@ def f64conv_in(seed, bi, w):
     return [0] * w
 
 
+# alu64 input pool — 36 uint64 edge patterns shared with
+# corpus/_gen_alu64.py (which documents the same table; the .spv reads
+# them from the SSBO, so this is the authoritative test data).  Mixes
+# int edge patterns (hi32-only diffs, INT64_MIN/MAX, -1) with fp64
+# specials (qNaN/sNaN/+-Inf/+-0/min-normal/subnormal/>24b significand)
+# and shift counts {33,40,5,63}.  Lane iv reads POOL[(k+iv)%36] so the
+# 8 lanes see rotated operand pairs — catches lane-serial indexing bugs
+# that identical-per-lane inputs would mask.
+ALU64_POOL = [
+    0x0000000000000000, 0x8000000000000000, 0x0000000000000001,
+    0xFFFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0x8000000000000001,
+    0x0123456789ABCDEF, 0xFEDCBA9876543210, 0x3FF0000000000000,
+    0x4000000000000000, 0x4008000000000000, 0x7FF0000000000000,
+    0xFFF0000000000000, 0x7FF8000000000000, 0x7FF0000000000001,
+    0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x3FD0000000000000,
+    0x4340000000000000, 0xBFF0000000000000, 0x0000000100000000,
+    0x00000000FFFFFFFF, 0x00000000FFFFFFFE, 0xFFFFFFFF00000000,
+    0x0000000100000001, 0x5555555555555555, 0xAAAAAAAAAAAAAAAA,
+    0x3FF8000000000000, 0x4000000000000001, 0xC008000000000000,
+    0x000000007FFFFFFF, 0xFFFFFFFF80000000, 0x0000000000000021,
+    0x0000000000000028, 0x0000000000000005, 0x000000000000003F,
+]
+ALU64_NELEM = len(ALU64_POOL)
+
+
+def alu64_in(seed, bi, w):
+    """alu64 input hook — binding 0 is 8 lanes x 36 uint64 = 576 words;
+    element (iv,k) = POOL[(k+iv)%36] laid out lo32,hi32 per uint64.
+    Binding 1 (output) init words are don't-care."""
+    if bi != 0:
+        return [0] * w
+    out = []
+    for e in range(w // 2):
+        iv, k = divmod(e, ALU64_NELEM)
+        v = ALU64_POOL[(k + iv) % ALU64_NELEM]
+        out.append(v & 0xFFFFFFFF)
+        out.append((v >> 32) & 0xFFFFFFFF)
+    return out
+
+
 # per-shader case description:
 #   groups: (gx,gy,gz)   push: n push words   oob: expected-robust fn
 #   fmt: 'f' float / 'i' uint init stream   sz: words per binding
@@ -1363,6 +1403,19 @@ DESC = {
     'f64conv':      dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          mut=False, infn=f64conv_in,
                          bindings=[(0, 0, 4, 0), (0, 1, 4, 1)]),
+    # alu64: hand-assembled (corpus/alu64.spvasm via _gen_alu64.py) —
+    # scalar-64 i64/u64/f64 coverage of every g6lc_apu_alu64 opcode:
+    # 126/127/128-133 arith, 170-179 int compares, 180-191 fp compares
+    # (incl. all 6 unordered), 194-196 shifts (counts <32 and >=32),
+    # 197-200 bitwise, plus a 64-bit loop-carried OpPhi and OpSelect.
+    # Operands are SSBO uint64 edge patterns (ALU64_POOL) so spirv-opt
+    # cannot fold them; lane iv reads POOL[(k+iv)%36].  8 lanes x
+    # {36 in, 99 out} uint64 = {576, 1584} words.  cf=True: the loop
+    # gives inject_bad_cf a real OpLoopMerge to strip.  mut=False:
+    # opcode-flip sites are 32-bit index math, not the 64-bit ALU.
+    'alu64':        dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
+                         mut=False, infn=alu64_in,
+                         bindings=[(0, 0, 576, 0), (0, 1, 1584, 1)]),
     # ---- TP2 narrow storage (8/16-bit SSBO) --------------------------
     # narrowssbo: scalar-i16 SSBO load -> OpSConvert sign-extend -> i32
     # store, plus i16 store round-trip.  Exercises the packed-element

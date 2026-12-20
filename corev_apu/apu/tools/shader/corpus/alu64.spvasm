@@ -1,0 +1,1088 @@
+               OpCapability Shader
+               OpCapability Float64
+               OpCapability Int64
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID %_ %__0
+               OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %gl_GlobalInvocationID BuiltIn LocalInvocationIndex
+OpDecorate %rtarr_in ArrayStride 8
+OpDecorate %In Block
+OpMemberDecorate %In 0 NonWritable
+OpMemberDecorate %In 0 Offset 0
+OpDecorate %_ NonWritable
+OpDecorate %_ DescriptorSet 0
+OpDecorate %_ Binding 0
+OpDecorate %rtarr_out ArrayStride 8
+OpDecorate %Out Block
+OpMemberDecorate %Out 0 NonReadable
+OpMemberDecorate %Out 0 Offset 0
+OpDecorate %__0 NonReadable
+OpDecorate %__0 DescriptorSet 0
+OpDecorate %__0 Binding 1
+          %1 = OpTypeVoid
+          %2 = OpTypeFunction %1
+       %uint = OpTypeInt 32 0
+       %int = OpTypeInt 32 1
+       %bool = OpTypeBool
+     %double = OpTypeFloat 64
+      %int64 = OpTypeInt 64 1
+     %uint64 = OpTypeInt 64 0
+%rtarr_in = OpTypeRuntimeArray %uint64
+        %In = OpTypeStruct %rtarr_in
+%ptr_stor_in = OpTypePointer StorageBuffer %In
+          %_ = OpVariable %ptr_stor_in StorageBuffer
+%rtarr_out = OpTypeRuntimeArray %uint64
+       %Out = OpTypeStruct %rtarr_out
+%ptr_stor_out = OpTypePointer StorageBuffer %Out
+        %__0 = OpVariable %ptr_stor_out StorageBuffer
+%ptr_in_u64 = OpTypePointer StorageBuffer %uint64
+%ptr_out_u64 = OpTypePointer StorageBuffer %uint64
+%ptr_func_u64 = OpTypePointer Function %uint64
+%ptr_input_uint = OpTypePointer Input %uint
+%gl_GlobalInvocationID = OpVariable %ptr_input_uint Input
+        %u0 = OpConstant %uint 0
+        %u1 = OpConstant %uint 1
+      %uNELEM = OpConstant %uint 36
+       %uNR = OpConstant %uint 99
+        %z64 = OpConstant %uint64 0
+        %o64 = OpConstant %uint64 1
+     %qnan64 = OpConstant %uint64 0x7FF8000000000000
+      %int_0 = OpConstant %int 0
+       %main = OpFunction %1 None %2
+          %5 = OpLabel
+%p0 = OpVariable %ptr_func_u64 Function
+%p1 = OpVariable %ptr_func_u64 Function
+%p2 = OpVariable %ptr_func_u64 Function
+%p3 = OpVariable %ptr_func_u64 Function
+%p4 = OpVariable %ptr_func_u64 Function
+%p5 = OpVariable %ptr_func_u64 Function
+%p6 = OpVariable %ptr_func_u64 Function
+%p7 = OpVariable %ptr_func_u64 Function
+%p8 = OpVariable %ptr_func_u64 Function
+%p9 = OpVariable %ptr_func_u64 Function
+%p10 = OpVariable %ptr_func_u64 Function
+%p11 = OpVariable %ptr_func_u64 Function
+%p12 = OpVariable %ptr_func_u64 Function
+%p13 = OpVariable %ptr_func_u64 Function
+%p14 = OpVariable %ptr_func_u64 Function
+%p15 = OpVariable %ptr_func_u64 Function
+%p16 = OpVariable %ptr_func_u64 Function
+%p17 = OpVariable %ptr_func_u64 Function
+%p18 = OpVariable %ptr_func_u64 Function
+%p19 = OpVariable %ptr_func_u64 Function
+%p20 = OpVariable %ptr_func_u64 Function
+%p21 = OpVariable %ptr_func_u64 Function
+%p22 = OpVariable %ptr_func_u64 Function
+%p23 = OpVariable %ptr_func_u64 Function
+%p24 = OpVariable %ptr_func_u64 Function
+%p25 = OpVariable %ptr_func_u64 Function
+%p26 = OpVariable %ptr_func_u64 Function
+%p27 = OpVariable %ptr_func_u64 Function
+%p28 = OpVariable %ptr_func_u64 Function
+%p29 = OpVariable %ptr_func_u64 Function
+%p30 = OpVariable %ptr_func_u64 Function
+%p31 = OpVariable %ptr_func_u64 Function
+%p32 = OpVariable %ptr_func_u64 Function
+%p33 = OpVariable %ptr_func_u64 Function
+%p34 = OpVariable %ptr_func_u64 Function
+%p35 = OpVariable %ptr_func_u64 Function
+ %iv = OpLoad %uint %gl_GlobalInvocationID
+ %inb = OpIMul %uint %iv %uNELEM
+ %orb = OpIMul %uint %iv %uNR
+ %101 = OpAccessChain %ptr_in_u64 %_ %int_0 %inb
+ %102 = OpLoad %uint64 %101
+               OpStore %p0 %102
+ %103 = OpIAdd %uint %inb %u1
+ %104 = OpAccessChain %ptr_in_u64 %_ %int_0 %103
+ %105 = OpLoad %uint64 %104
+               OpStore %p1 %105
+ %106 = OpIAdd %uint %103 %u1
+ %107 = OpAccessChain %ptr_in_u64 %_ %int_0 %106
+ %108 = OpLoad %uint64 %107
+               OpStore %p2 %108
+ %109 = OpIAdd %uint %106 %u1
+ %110 = OpAccessChain %ptr_in_u64 %_ %int_0 %109
+ %111 = OpLoad %uint64 %110
+               OpStore %p3 %111
+ %112 = OpIAdd %uint %109 %u1
+ %113 = OpAccessChain %ptr_in_u64 %_ %int_0 %112
+ %114 = OpLoad %uint64 %113
+               OpStore %p4 %114
+ %115 = OpIAdd %uint %112 %u1
+ %116 = OpAccessChain %ptr_in_u64 %_ %int_0 %115
+ %117 = OpLoad %uint64 %116
+               OpStore %p5 %117
+ %118 = OpIAdd %uint %115 %u1
+ %119 = OpAccessChain %ptr_in_u64 %_ %int_0 %118
+ %120 = OpLoad %uint64 %119
+               OpStore %p6 %120
+ %121 = OpIAdd %uint %118 %u1
+ %122 = OpAccessChain %ptr_in_u64 %_ %int_0 %121
+ %123 = OpLoad %uint64 %122
+               OpStore %p7 %123
+ %124 = OpIAdd %uint %121 %u1
+ %125 = OpAccessChain %ptr_in_u64 %_ %int_0 %124
+ %126 = OpLoad %uint64 %125
+               OpStore %p8 %126
+ %127 = OpIAdd %uint %124 %u1
+ %128 = OpAccessChain %ptr_in_u64 %_ %int_0 %127
+ %129 = OpLoad %uint64 %128
+               OpStore %p9 %129
+ %130 = OpIAdd %uint %127 %u1
+ %131 = OpAccessChain %ptr_in_u64 %_ %int_0 %130
+ %132 = OpLoad %uint64 %131
+               OpStore %p10 %132
+ %133 = OpIAdd %uint %130 %u1
+ %134 = OpAccessChain %ptr_in_u64 %_ %int_0 %133
+ %135 = OpLoad %uint64 %134
+               OpStore %p11 %135
+ %136 = OpIAdd %uint %133 %u1
+ %137 = OpAccessChain %ptr_in_u64 %_ %int_0 %136
+ %138 = OpLoad %uint64 %137
+               OpStore %p12 %138
+ %139 = OpIAdd %uint %136 %u1
+ %140 = OpAccessChain %ptr_in_u64 %_ %int_0 %139
+ %141 = OpLoad %uint64 %140
+               OpStore %p13 %141
+ %142 = OpIAdd %uint %139 %u1
+ %143 = OpAccessChain %ptr_in_u64 %_ %int_0 %142
+ %144 = OpLoad %uint64 %143
+               OpStore %p14 %144
+ %145 = OpIAdd %uint %142 %u1
+ %146 = OpAccessChain %ptr_in_u64 %_ %int_0 %145
+ %147 = OpLoad %uint64 %146
+               OpStore %p15 %147
+ %148 = OpIAdd %uint %145 %u1
+ %149 = OpAccessChain %ptr_in_u64 %_ %int_0 %148
+ %150 = OpLoad %uint64 %149
+               OpStore %p16 %150
+ %151 = OpIAdd %uint %148 %u1
+ %152 = OpAccessChain %ptr_in_u64 %_ %int_0 %151
+ %153 = OpLoad %uint64 %152
+               OpStore %p17 %153
+ %154 = OpIAdd %uint %151 %u1
+ %155 = OpAccessChain %ptr_in_u64 %_ %int_0 %154
+ %156 = OpLoad %uint64 %155
+               OpStore %p18 %156
+ %157 = OpIAdd %uint %154 %u1
+ %158 = OpAccessChain %ptr_in_u64 %_ %int_0 %157
+ %159 = OpLoad %uint64 %158
+               OpStore %p19 %159
+ %160 = OpIAdd %uint %157 %u1
+ %161 = OpAccessChain %ptr_in_u64 %_ %int_0 %160
+ %162 = OpLoad %uint64 %161
+               OpStore %p20 %162
+ %163 = OpIAdd %uint %160 %u1
+ %164 = OpAccessChain %ptr_in_u64 %_ %int_0 %163
+ %165 = OpLoad %uint64 %164
+               OpStore %p21 %165
+ %166 = OpIAdd %uint %163 %u1
+ %167 = OpAccessChain %ptr_in_u64 %_ %int_0 %166
+ %168 = OpLoad %uint64 %167
+               OpStore %p22 %168
+ %169 = OpIAdd %uint %166 %u1
+ %170 = OpAccessChain %ptr_in_u64 %_ %int_0 %169
+ %171 = OpLoad %uint64 %170
+               OpStore %p23 %171
+ %172 = OpIAdd %uint %169 %u1
+ %173 = OpAccessChain %ptr_in_u64 %_ %int_0 %172
+ %174 = OpLoad %uint64 %173
+               OpStore %p24 %174
+ %175 = OpIAdd %uint %172 %u1
+ %176 = OpAccessChain %ptr_in_u64 %_ %int_0 %175
+ %177 = OpLoad %uint64 %176
+               OpStore %p25 %177
+ %178 = OpIAdd %uint %175 %u1
+ %179 = OpAccessChain %ptr_in_u64 %_ %int_0 %178
+ %180 = OpLoad %uint64 %179
+               OpStore %p26 %180
+ %181 = OpIAdd %uint %178 %u1
+ %182 = OpAccessChain %ptr_in_u64 %_ %int_0 %181
+ %183 = OpLoad %uint64 %182
+               OpStore %p27 %183
+ %184 = OpIAdd %uint %181 %u1
+ %185 = OpAccessChain %ptr_in_u64 %_ %int_0 %184
+ %186 = OpLoad %uint64 %185
+               OpStore %p28 %186
+ %187 = OpIAdd %uint %184 %u1
+ %188 = OpAccessChain %ptr_in_u64 %_ %int_0 %187
+ %189 = OpLoad %uint64 %188
+               OpStore %p29 %189
+ %190 = OpIAdd %uint %187 %u1
+ %191 = OpAccessChain %ptr_in_u64 %_ %int_0 %190
+ %192 = OpLoad %uint64 %191
+               OpStore %p30 %192
+ %193 = OpIAdd %uint %190 %u1
+ %194 = OpAccessChain %ptr_in_u64 %_ %int_0 %193
+ %195 = OpLoad %uint64 %194
+               OpStore %p31 %195
+ %196 = OpIAdd %uint %193 %u1
+ %197 = OpAccessChain %ptr_in_u64 %_ %int_0 %196
+ %198 = OpLoad %uint64 %197
+               OpStore %p32 %198
+ %199 = OpIAdd %uint %196 %u1
+ %200 = OpAccessChain %ptr_in_u64 %_ %int_0 %199
+ %201 = OpLoad %uint64 %200
+               OpStore %p33 %201
+ %202 = OpIAdd %uint %199 %u1
+ %203 = OpAccessChain %ptr_in_u64 %_ %int_0 %202
+ %204 = OpLoad %uint64 %203
+               OpStore %p34 %204
+ %205 = OpIAdd %uint %202 %u1
+ %206 = OpAccessChain %ptr_in_u64 %_ %int_0 %205
+ %207 = OpLoad %uint64 %206
+               OpStore %p35 %207
+ %208 = OpLoad %uint64 %p6
+ %209 = OpBitcast %int64 %208
+ %210 = OpLoad %uint64 %p20
+ %211 = OpBitcast %int64 %210
+ %212 = OpIAdd %int64 %209 %211
+ %213 = OpBitcast %uint64 %212
+ %214 = OpAccessChain %ptr_out_u64 %__0 %int_0 %orb
+               OpStore %214 %213
+ %215 = OpIAdd %uint %orb %u1
+ %216 = OpLoad %uint64 %p21
+ %217 = OpBitcast %int64 %216
+ %218 = OpLoad %uint64 %p24
+ %219 = OpBitcast %int64 %218
+ %220 = OpIAdd %int64 %217 %219
+ %221 = OpBitcast %uint64 %220
+ %222 = OpAccessChain %ptr_out_u64 %__0 %int_0 %215
+               OpStore %222 %221
+ %223 = OpIAdd %uint %215 %u1
+ %224 = OpLoad %uint64 %p7
+ %225 = OpBitcast %int64 %224
+ %226 = OpLoad %uint64 %p6
+ %227 = OpBitcast %int64 %226
+ %228 = OpISub %int64 %225 %227
+ %229 = OpBitcast %uint64 %228
+ %230 = OpAccessChain %ptr_out_u64 %__0 %int_0 %223
+               OpStore %230 %229
+ %231 = OpIAdd %uint %223 %u1
+ %232 = OpLoad %uint64 %p0
+ %233 = OpBitcast %int64 %232
+ %234 = OpLoad %uint64 %p1
+ %235 = OpBitcast %int64 %234
+ %236 = OpISub %int64 %233 %235
+ %237 = OpBitcast %uint64 %236
+ %238 = OpAccessChain %ptr_out_u64 %__0 %int_0 %231
+               OpStore %238 %237
+ %239 = OpIAdd %uint %231 %u1
+ %240 = OpLoad %uint64 %p6
+ %241 = OpBitcast %int64 %240
+ %242 = OpLoad %uint64 %p20
+ %243 = OpBitcast %int64 %242
+ %244 = OpIMul %int64 %241 %243
+ %245 = OpBitcast %uint64 %244
+ %246 = OpAccessChain %ptr_out_u64 %__0 %int_0 %239
+               OpStore %246 %245
+ %247 = OpIAdd %uint %239 %u1
+ %248 = OpLoad %uint64 %p3
+ %249 = OpBitcast %int64 %248
+ %250 = OpLoad %uint64 %p2
+ %251 = OpBitcast %int64 %250
+ %252 = OpIMul %int64 %249 %251
+ %253 = OpBitcast %uint64 %252
+ %254 = OpAccessChain %ptr_out_u64 %__0 %int_0 %247
+               OpStore %254 %253
+ %255 = OpIAdd %uint %247 %u1
+ %256 = OpLoad %uint64 %p25
+ %257 = OpBitcast %int64 %256
+ %258 = OpLoad %uint64 %p26
+ %259 = OpBitcast %int64 %258
+ %260 = OpIMul %int64 %257 %259
+ %261 = OpBitcast %uint64 %260
+ %262 = OpAccessChain %ptr_out_u64 %__0 %int_0 %255
+               OpStore %262 %261
+ %263 = OpIAdd %uint %255 %u1
+ %264 = OpLoad %uint64 %p6
+ %265 = OpBitcast %int64 %264
+ %266 = OpSNegate %int64 %265
+ %267 = OpBitcast %uint64 %266
+ %268 = OpAccessChain %ptr_out_u64 %__0 %int_0 %263
+               OpStore %268 %267
+ %269 = OpIAdd %uint %263 %u1
+ %270 = OpLoad %uint64 %p1
+ %271 = OpBitcast %int64 %270
+ %272 = OpSNegate %int64 %271
+ %273 = OpBitcast %uint64 %272
+ %274 = OpAccessChain %ptr_out_u64 %__0 %int_0 %269
+               OpStore %274 %273
+ %275 = OpIAdd %uint %269 %u1
+ %276 = OpLoad %uint64 %p7
+ %277 = OpNot %uint64 %276
+ %278 = OpAccessChain %ptr_out_u64 %__0 %int_0 %275
+               OpStore %278 %277
+ %279 = OpIAdd %uint %275 %u1
+ %280 = OpLoad %uint64 %p26
+ %281 = OpNot %uint64 %280
+ %282 = OpAccessChain %ptr_out_u64 %__0 %int_0 %279
+               OpStore %282 %281
+ %283 = OpIAdd %uint %279 %u1
+ %284 = OpLoad %uint64 %p8
+ %285 = OpBitcast %double %284
+ %286 = OpLoad %uint64 %p9
+ %287 = OpBitcast %double %286
+ %288 = OpFAdd %double %285 %287
+ %289 = OpBitcast %uint64 %288
+ %290 = OpIsNan %bool %288
+ %291 = OpSelect %uint64 %290 %qnan64 %289
+ %292 = OpAccessChain %ptr_out_u64 %__0 %int_0 %283
+               OpStore %292 %291
+ %293 = OpIAdd %uint %283 %u1
+ %294 = OpLoad %uint64 %p16
+ %295 = OpBitcast %double %294
+ %296 = OpLoad %uint64 %p17
+ %297 = OpBitcast %double %296
+ %298 = OpFAdd %double %295 %297
+ %299 = OpBitcast %uint64 %298
+ %300 = OpIsNan %bool %298
+ %301 = OpSelect %uint64 %300 %qnan64 %299
+ %302 = OpAccessChain %ptr_out_u64 %__0 %int_0 %293
+               OpStore %302 %301
+ %303 = OpIAdd %uint %293 %u1
+ %304 = OpLoad %uint64 %p13
+ %305 = OpBitcast %double %304
+ %306 = OpLoad %uint64 %p8
+ %307 = OpBitcast %double %306
+ %308 = OpFAdd %double %305 %307
+ %309 = OpBitcast %uint64 %308
+ %310 = OpIsNan %bool %308
+ %311 = OpSelect %uint64 %310 %qnan64 %309
+ %312 = OpAccessChain %ptr_out_u64 %__0 %int_0 %303
+               OpStore %312 %311
+ %313 = OpIAdd %uint %303 %u1
+ %314 = OpLoad %uint64 %p9
+ %315 = OpBitcast %double %314
+ %316 = OpLoad %uint64 %p8
+ %317 = OpBitcast %double %316
+ %318 = OpFSub %double %315 %317
+ %319 = OpBitcast %uint64 %318
+ %320 = OpIsNan %bool %318
+ %321 = OpSelect %uint64 %320 %qnan64 %319
+ %322 = OpAccessChain %ptr_out_u64 %__0 %int_0 %313
+               OpStore %322 %321
+ %323 = OpIAdd %uint %313 %u1
+ %324 = OpLoad %uint64 %p19
+ %325 = OpBitcast %double %324
+ %326 = OpLoad %uint64 %p8
+ %327 = OpBitcast %double %326
+ %328 = OpFSub %double %325 %327
+ %329 = OpBitcast %uint64 %328
+ %330 = OpIsNan %bool %328
+ %331 = OpSelect %uint64 %330 %qnan64 %329
+ %332 = OpAccessChain %ptr_out_u64 %__0 %int_0 %323
+               OpStore %332 %331
+ %333 = OpIAdd %uint %323 %u1
+ %334 = OpLoad %uint64 %p8
+ %335 = OpBitcast %double %334
+ %336 = OpLoad %uint64 %p9
+ %337 = OpBitcast %double %336
+ %338 = OpFMul %double %335 %337
+ %339 = OpBitcast %uint64 %338
+ %340 = OpIsNan %bool %338
+ %341 = OpSelect %uint64 %340 %qnan64 %339
+ %342 = OpAccessChain %ptr_out_u64 %__0 %int_0 %333
+               OpStore %342 %341
+ %343 = OpIAdd %uint %333 %u1
+ %344 = OpLoad %uint64 %p18
+ %345 = OpBitcast %double %344
+ %346 = OpLoad %uint64 %p9
+ %347 = OpBitcast %double %346
+ %348 = OpFMul %double %345 %347
+ %349 = OpBitcast %uint64 %348
+ %350 = OpIsNan %bool %348
+ %351 = OpSelect %uint64 %350 %qnan64 %349
+ %352 = OpAccessChain %ptr_out_u64 %__0 %int_0 %343
+               OpStore %352 %351
+ %353 = OpIAdd %uint %343 %u1
+ %354 = OpLoad %uint64 %p19
+ %355 = OpBitcast %double %354
+ %356 = OpFNegate %double %355
+ %357 = OpBitcast %uint64 %356
+ %358 = OpIsNan %bool %356
+ %359 = OpSelect %uint64 %358 %qnan64 %357
+ %360 = OpAccessChain %ptr_out_u64 %__0 %int_0 %353
+               OpStore %360 %359
+ %361 = OpIAdd %uint %353 %u1
+ %362 = OpLoad %uint64 %p20
+ %363 = OpBitcast %int64 %362
+ %364 = OpLoad %uint64 %p21
+ %365 = OpBitcast %int64 %364
+ %366 = OpIEqual %bool %363 %365
+ %367 = OpSelect %uint64 %366 %o64 %z64
+ %368 = OpAccessChain %ptr_out_u64 %__0 %int_0 %361
+               OpStore %368 %367
+ %369 = OpIAdd %uint %361 %u1
+ %370 = OpLoad %uint64 %p1
+ %371 = OpBitcast %int64 %370
+ %372 = OpLoad %uint64 %p8
+ %373 = OpBitcast %int64 %372
+ %374 = OpIEqual %bool %371 %373
+ %375 = OpSelect %uint64 %374 %o64 %z64
+ %376 = OpAccessChain %ptr_out_u64 %__0 %int_0 %369
+               OpStore %376 %375
+ %377 = OpIAdd %uint %369 %u1
+ %378 = OpLoad %uint64 %p6
+ %379 = OpBitcast %int64 %378
+ %380 = OpLoad %uint64 %p6
+ %381 = OpBitcast %int64 %380
+ %382 = OpIEqual %bool %379 %381
+ %383 = OpSelect %uint64 %382 %o64 %z64
+ %384 = OpAccessChain %ptr_out_u64 %__0 %int_0 %377
+               OpStore %384 %383
+ %385 = OpIAdd %uint %377 %u1
+ %386 = OpLoad %uint64 %p20
+ %387 = OpBitcast %int64 %386
+ %388 = OpLoad %uint64 %p21
+ %389 = OpBitcast %int64 %388
+ %390 = OpINotEqual %bool %387 %389
+ %391 = OpSelect %uint64 %390 %o64 %z64
+ %392 = OpAccessChain %ptr_out_u64 %__0 %int_0 %385
+               OpStore %392 %391
+ %393 = OpIAdd %uint %385 %u1
+ %394 = OpLoad %uint64 %p1
+ %395 = OpBitcast %int64 %394
+ %396 = OpLoad %uint64 %p8
+ %397 = OpBitcast %int64 %396
+ %398 = OpINotEqual %bool %395 %397
+ %399 = OpSelect %uint64 %398 %o64 %z64
+ %400 = OpAccessChain %ptr_out_u64 %__0 %int_0 %393
+               OpStore %400 %399
+ %401 = OpIAdd %uint %393 %u1
+ %402 = OpLoad %uint64 %p6
+ %403 = OpBitcast %int64 %402
+ %404 = OpLoad %uint64 %p6
+ %405 = OpBitcast %int64 %404
+ %406 = OpINotEqual %bool %403 %405
+ %407 = OpSelect %uint64 %406 %o64 %z64
+ %408 = OpAccessChain %ptr_out_u64 %__0 %int_0 %401
+               OpStore %408 %407
+ %409 = OpIAdd %uint %401 %u1
+ %410 = OpLoad %uint64 %p20
+ %411 = OpLoad %uint64 %p21
+ %412 = OpUGreaterThan %bool %410 %411
+ %413 = OpSelect %uint64 %412 %o64 %z64
+ %414 = OpAccessChain %ptr_out_u64 %__0 %int_0 %409
+               OpStore %414 %413
+ %415 = OpIAdd %uint %409 %u1
+ %416 = OpLoad %uint64 %p1
+ %417 = OpLoad %uint64 %p8
+ %418 = OpUGreaterThan %bool %416 %417
+ %419 = OpSelect %uint64 %418 %o64 %z64
+ %420 = OpAccessChain %ptr_out_u64 %__0 %int_0 %415
+               OpStore %420 %419
+ %421 = OpIAdd %uint %415 %u1
+ %422 = OpLoad %uint64 %p6
+ %423 = OpLoad %uint64 %p6
+ %424 = OpUGreaterThan %bool %422 %423
+ %425 = OpSelect %uint64 %424 %o64 %z64
+ %426 = OpAccessChain %ptr_out_u64 %__0 %int_0 %421
+               OpStore %426 %425
+ %427 = OpIAdd %uint %421 %u1
+ %428 = OpLoad %uint64 %p20
+ %429 = OpBitcast %int64 %428
+ %430 = OpLoad %uint64 %p21
+ %431 = OpBitcast %int64 %430
+ %432 = OpSGreaterThan %bool %429 %431
+ %433 = OpSelect %uint64 %432 %o64 %z64
+ %434 = OpAccessChain %ptr_out_u64 %__0 %int_0 %427
+               OpStore %434 %433
+ %435 = OpIAdd %uint %427 %u1
+ %436 = OpLoad %uint64 %p1
+ %437 = OpBitcast %int64 %436
+ %438 = OpLoad %uint64 %p8
+ %439 = OpBitcast %int64 %438
+ %440 = OpSGreaterThan %bool %437 %439
+ %441 = OpSelect %uint64 %440 %o64 %z64
+ %442 = OpAccessChain %ptr_out_u64 %__0 %int_0 %435
+               OpStore %442 %441
+ %443 = OpIAdd %uint %435 %u1
+ %444 = OpLoad %uint64 %p6
+ %445 = OpBitcast %int64 %444
+ %446 = OpLoad %uint64 %p6
+ %447 = OpBitcast %int64 %446
+ %448 = OpSGreaterThan %bool %445 %447
+ %449 = OpSelect %uint64 %448 %o64 %z64
+ %450 = OpAccessChain %ptr_out_u64 %__0 %int_0 %443
+               OpStore %450 %449
+ %451 = OpIAdd %uint %443 %u1
+ %452 = OpLoad %uint64 %p20
+ %453 = OpLoad %uint64 %p21
+ %454 = OpUGreaterThanEqual %bool %452 %453
+ %455 = OpSelect %uint64 %454 %o64 %z64
+ %456 = OpAccessChain %ptr_out_u64 %__0 %int_0 %451
+               OpStore %456 %455
+ %457 = OpIAdd %uint %451 %u1
+ %458 = OpLoad %uint64 %p1
+ %459 = OpLoad %uint64 %p8
+ %460 = OpUGreaterThanEqual %bool %458 %459
+ %461 = OpSelect %uint64 %460 %o64 %z64
+ %462 = OpAccessChain %ptr_out_u64 %__0 %int_0 %457
+               OpStore %462 %461
+ %463 = OpIAdd %uint %457 %u1
+ %464 = OpLoad %uint64 %p6
+ %465 = OpLoad %uint64 %p6
+ %466 = OpUGreaterThanEqual %bool %464 %465
+ %467 = OpSelect %uint64 %466 %o64 %z64
+ %468 = OpAccessChain %ptr_out_u64 %__0 %int_0 %463
+               OpStore %468 %467
+ %469 = OpIAdd %uint %463 %u1
+ %470 = OpLoad %uint64 %p20
+ %471 = OpBitcast %int64 %470
+ %472 = OpLoad %uint64 %p21
+ %473 = OpBitcast %int64 %472
+ %474 = OpSGreaterThanEqual %bool %471 %473
+ %475 = OpSelect %uint64 %474 %o64 %z64
+ %476 = OpAccessChain %ptr_out_u64 %__0 %int_0 %469
+               OpStore %476 %475
+ %477 = OpIAdd %uint %469 %u1
+ %478 = OpLoad %uint64 %p1
+ %479 = OpBitcast %int64 %478
+ %480 = OpLoad %uint64 %p8
+ %481 = OpBitcast %int64 %480
+ %482 = OpSGreaterThanEqual %bool %479 %481
+ %483 = OpSelect %uint64 %482 %o64 %z64
+ %484 = OpAccessChain %ptr_out_u64 %__0 %int_0 %477
+               OpStore %484 %483
+ %485 = OpIAdd %uint %477 %u1
+ %486 = OpLoad %uint64 %p6
+ %487 = OpBitcast %int64 %486
+ %488 = OpLoad %uint64 %p6
+ %489 = OpBitcast %int64 %488
+ %490 = OpSGreaterThanEqual %bool %487 %489
+ %491 = OpSelect %uint64 %490 %o64 %z64
+ %492 = OpAccessChain %ptr_out_u64 %__0 %int_0 %485
+               OpStore %492 %491
+ %493 = OpIAdd %uint %485 %u1
+ %494 = OpLoad %uint64 %p20
+ %495 = OpLoad %uint64 %p21
+ %496 = OpULessThan %bool %494 %495
+ %497 = OpSelect %uint64 %496 %o64 %z64
+ %498 = OpAccessChain %ptr_out_u64 %__0 %int_0 %493
+               OpStore %498 %497
+ %499 = OpIAdd %uint %493 %u1
+ %500 = OpLoad %uint64 %p1
+ %501 = OpLoad %uint64 %p8
+ %502 = OpULessThan %bool %500 %501
+ %503 = OpSelect %uint64 %502 %o64 %z64
+ %504 = OpAccessChain %ptr_out_u64 %__0 %int_0 %499
+               OpStore %504 %503
+ %505 = OpIAdd %uint %499 %u1
+ %506 = OpLoad %uint64 %p6
+ %507 = OpLoad %uint64 %p6
+ %508 = OpULessThan %bool %506 %507
+ %509 = OpSelect %uint64 %508 %o64 %z64
+ %510 = OpAccessChain %ptr_out_u64 %__0 %int_0 %505
+               OpStore %510 %509
+ %511 = OpIAdd %uint %505 %u1
+ %512 = OpLoad %uint64 %p20
+ %513 = OpBitcast %int64 %512
+ %514 = OpLoad %uint64 %p21
+ %515 = OpBitcast %int64 %514
+ %516 = OpSLessThan %bool %513 %515
+ %517 = OpSelect %uint64 %516 %o64 %z64
+ %518 = OpAccessChain %ptr_out_u64 %__0 %int_0 %511
+               OpStore %518 %517
+ %519 = OpIAdd %uint %511 %u1
+ %520 = OpLoad %uint64 %p1
+ %521 = OpBitcast %int64 %520
+ %522 = OpLoad %uint64 %p8
+ %523 = OpBitcast %int64 %522
+ %524 = OpSLessThan %bool %521 %523
+ %525 = OpSelect %uint64 %524 %o64 %z64
+ %526 = OpAccessChain %ptr_out_u64 %__0 %int_0 %519
+               OpStore %526 %525
+ %527 = OpIAdd %uint %519 %u1
+ %528 = OpLoad %uint64 %p6
+ %529 = OpBitcast %int64 %528
+ %530 = OpLoad %uint64 %p6
+ %531 = OpBitcast %int64 %530
+ %532 = OpSLessThan %bool %529 %531
+ %533 = OpSelect %uint64 %532 %o64 %z64
+ %534 = OpAccessChain %ptr_out_u64 %__0 %int_0 %527
+               OpStore %534 %533
+ %535 = OpIAdd %uint %527 %u1
+ %536 = OpLoad %uint64 %p20
+ %537 = OpLoad %uint64 %p21
+ %538 = OpULessThanEqual %bool %536 %537
+ %539 = OpSelect %uint64 %538 %o64 %z64
+ %540 = OpAccessChain %ptr_out_u64 %__0 %int_0 %535
+               OpStore %540 %539
+ %541 = OpIAdd %uint %535 %u1
+ %542 = OpLoad %uint64 %p1
+ %543 = OpLoad %uint64 %p8
+ %544 = OpULessThanEqual %bool %542 %543
+ %545 = OpSelect %uint64 %544 %o64 %z64
+ %546 = OpAccessChain %ptr_out_u64 %__0 %int_0 %541
+               OpStore %546 %545
+ %547 = OpIAdd %uint %541 %u1
+ %548 = OpLoad %uint64 %p6
+ %549 = OpLoad %uint64 %p6
+ %550 = OpULessThanEqual %bool %548 %549
+ %551 = OpSelect %uint64 %550 %o64 %z64
+ %552 = OpAccessChain %ptr_out_u64 %__0 %int_0 %547
+               OpStore %552 %551
+ %553 = OpIAdd %uint %547 %u1
+ %554 = OpLoad %uint64 %p20
+ %555 = OpBitcast %int64 %554
+ %556 = OpLoad %uint64 %p21
+ %557 = OpBitcast %int64 %556
+ %558 = OpSLessThanEqual %bool %555 %557
+ %559 = OpSelect %uint64 %558 %o64 %z64
+ %560 = OpAccessChain %ptr_out_u64 %__0 %int_0 %553
+               OpStore %560 %559
+ %561 = OpIAdd %uint %553 %u1
+ %562 = OpLoad %uint64 %p1
+ %563 = OpBitcast %int64 %562
+ %564 = OpLoad %uint64 %p8
+ %565 = OpBitcast %int64 %564
+ %566 = OpSLessThanEqual %bool %563 %565
+ %567 = OpSelect %uint64 %566 %o64 %z64
+ %568 = OpAccessChain %ptr_out_u64 %__0 %int_0 %561
+               OpStore %568 %567
+ %569 = OpIAdd %uint %561 %u1
+ %570 = OpLoad %uint64 %p6
+ %571 = OpBitcast %int64 %570
+ %572 = OpLoad %uint64 %p6
+ %573 = OpBitcast %int64 %572
+ %574 = OpSLessThanEqual %bool %571 %573
+ %575 = OpSelect %uint64 %574 %o64 %z64
+ %576 = OpAccessChain %ptr_out_u64 %__0 %int_0 %569
+               OpStore %576 %575
+ %577 = OpIAdd %uint %569 %u1
+ %578 = OpLoad %uint64 %p8
+ %579 = OpBitcast %double %578
+ %580 = OpLoad %uint64 %p9
+ %581 = OpBitcast %double %580
+ %582 = OpFOrdEqual %bool %579 %581
+ %583 = OpSelect %uint64 %582 %o64 %z64
+ %584 = OpAccessChain %ptr_out_u64 %__0 %int_0 %577
+               OpStore %584 %583
+ %585 = OpIAdd %uint %577 %u1
+ %586 = OpLoad %uint64 %p0
+ %587 = OpBitcast %double %586
+ %588 = OpLoad %uint64 %p1
+ %589 = OpBitcast %double %588
+ %590 = OpFOrdEqual %bool %587 %589
+ %591 = OpSelect %uint64 %590 %o64 %z64
+ %592 = OpAccessChain %ptr_out_u64 %__0 %int_0 %585
+               OpStore %592 %591
+ %593 = OpIAdd %uint %585 %u1
+ %594 = OpLoad %uint64 %p13
+ %595 = OpBitcast %double %594
+ %596 = OpLoad %uint64 %p8
+ %597 = OpBitcast %double %596
+ %598 = OpFOrdEqual %bool %595 %597
+ %599 = OpSelect %uint64 %598 %o64 %z64
+ %600 = OpAccessChain %ptr_out_u64 %__0 %int_0 %593
+               OpStore %600 %599
+ %601 = OpIAdd %uint %593 %u1
+ %602 = OpLoad %uint64 %p8
+ %603 = OpBitcast %double %602
+ %604 = OpLoad %uint64 %p9
+ %605 = OpBitcast %double %604
+ %606 = OpFUnordEqual %bool %603 %605
+ %607 = OpSelect %uint64 %606 %o64 %z64
+ %608 = OpAccessChain %ptr_out_u64 %__0 %int_0 %601
+               OpStore %608 %607
+ %609 = OpIAdd %uint %601 %u1
+ %610 = OpLoad %uint64 %p0
+ %611 = OpBitcast %double %610
+ %612 = OpLoad %uint64 %p1
+ %613 = OpBitcast %double %612
+ %614 = OpFUnordEqual %bool %611 %613
+ %615 = OpSelect %uint64 %614 %o64 %z64
+ %616 = OpAccessChain %ptr_out_u64 %__0 %int_0 %609
+               OpStore %616 %615
+ %617 = OpIAdd %uint %609 %u1
+ %618 = OpLoad %uint64 %p13
+ %619 = OpBitcast %double %618
+ %620 = OpLoad %uint64 %p8
+ %621 = OpBitcast %double %620
+ %622 = OpFUnordEqual %bool %619 %621
+ %623 = OpSelect %uint64 %622 %o64 %z64
+ %624 = OpAccessChain %ptr_out_u64 %__0 %int_0 %617
+               OpStore %624 %623
+ %625 = OpIAdd %uint %617 %u1
+ %626 = OpLoad %uint64 %p8
+ %627 = OpBitcast %double %626
+ %628 = OpLoad %uint64 %p9
+ %629 = OpBitcast %double %628
+ %630 = OpFOrdNotEqual %bool %627 %629
+ %631 = OpSelect %uint64 %630 %o64 %z64
+ %632 = OpAccessChain %ptr_out_u64 %__0 %int_0 %625
+               OpStore %632 %631
+ %633 = OpIAdd %uint %625 %u1
+ %634 = OpLoad %uint64 %p0
+ %635 = OpBitcast %double %634
+ %636 = OpLoad %uint64 %p1
+ %637 = OpBitcast %double %636
+ %638 = OpFOrdNotEqual %bool %635 %637
+ %639 = OpSelect %uint64 %638 %o64 %z64
+ %640 = OpAccessChain %ptr_out_u64 %__0 %int_0 %633
+               OpStore %640 %639
+ %641 = OpIAdd %uint %633 %u1
+ %642 = OpLoad %uint64 %p13
+ %643 = OpBitcast %double %642
+ %644 = OpLoad %uint64 %p8
+ %645 = OpBitcast %double %644
+ %646 = OpFOrdNotEqual %bool %643 %645
+ %647 = OpSelect %uint64 %646 %o64 %z64
+ %648 = OpAccessChain %ptr_out_u64 %__0 %int_0 %641
+               OpStore %648 %647
+ %649 = OpIAdd %uint %641 %u1
+ %650 = OpLoad %uint64 %p8
+ %651 = OpBitcast %double %650
+ %652 = OpLoad %uint64 %p9
+ %653 = OpBitcast %double %652
+ %654 = OpFUnordNotEqual %bool %651 %653
+ %655 = OpSelect %uint64 %654 %o64 %z64
+ %656 = OpAccessChain %ptr_out_u64 %__0 %int_0 %649
+               OpStore %656 %655
+ %657 = OpIAdd %uint %649 %u1
+ %658 = OpLoad %uint64 %p0
+ %659 = OpBitcast %double %658
+ %660 = OpLoad %uint64 %p1
+ %661 = OpBitcast %double %660
+ %662 = OpFUnordNotEqual %bool %659 %661
+ %663 = OpSelect %uint64 %662 %o64 %z64
+ %664 = OpAccessChain %ptr_out_u64 %__0 %int_0 %657
+               OpStore %664 %663
+ %665 = OpIAdd %uint %657 %u1
+ %666 = OpLoad %uint64 %p13
+ %667 = OpBitcast %double %666
+ %668 = OpLoad %uint64 %p8
+ %669 = OpBitcast %double %668
+ %670 = OpFUnordNotEqual %bool %667 %669
+ %671 = OpSelect %uint64 %670 %o64 %z64
+ %672 = OpAccessChain %ptr_out_u64 %__0 %int_0 %665
+               OpStore %672 %671
+ %673 = OpIAdd %uint %665 %u1
+ %674 = OpLoad %uint64 %p8
+ %675 = OpBitcast %double %674
+ %676 = OpLoad %uint64 %p9
+ %677 = OpBitcast %double %676
+ %678 = OpFOrdLessThan %bool %675 %677
+ %679 = OpSelect %uint64 %678 %o64 %z64
+ %680 = OpAccessChain %ptr_out_u64 %__0 %int_0 %673
+               OpStore %680 %679
+ %681 = OpIAdd %uint %673 %u1
+ %682 = OpLoad %uint64 %p0
+ %683 = OpBitcast %double %682
+ %684 = OpLoad %uint64 %p1
+ %685 = OpBitcast %double %684
+ %686 = OpFOrdLessThan %bool %683 %685
+ %687 = OpSelect %uint64 %686 %o64 %z64
+ %688 = OpAccessChain %ptr_out_u64 %__0 %int_0 %681
+               OpStore %688 %687
+ %689 = OpIAdd %uint %681 %u1
+ %690 = OpLoad %uint64 %p13
+ %691 = OpBitcast %double %690
+ %692 = OpLoad %uint64 %p8
+ %693 = OpBitcast %double %692
+ %694 = OpFOrdLessThan %bool %691 %693
+ %695 = OpSelect %uint64 %694 %o64 %z64
+ %696 = OpAccessChain %ptr_out_u64 %__0 %int_0 %689
+               OpStore %696 %695
+ %697 = OpIAdd %uint %689 %u1
+ %698 = OpLoad %uint64 %p8
+ %699 = OpBitcast %double %698
+ %700 = OpLoad %uint64 %p9
+ %701 = OpBitcast %double %700
+ %702 = OpFUnordLessThan %bool %699 %701
+ %703 = OpSelect %uint64 %702 %o64 %z64
+ %704 = OpAccessChain %ptr_out_u64 %__0 %int_0 %697
+               OpStore %704 %703
+ %705 = OpIAdd %uint %697 %u1
+ %706 = OpLoad %uint64 %p0
+ %707 = OpBitcast %double %706
+ %708 = OpLoad %uint64 %p1
+ %709 = OpBitcast %double %708
+ %710 = OpFUnordLessThan %bool %707 %709
+ %711 = OpSelect %uint64 %710 %o64 %z64
+ %712 = OpAccessChain %ptr_out_u64 %__0 %int_0 %705
+               OpStore %712 %711
+ %713 = OpIAdd %uint %705 %u1
+ %714 = OpLoad %uint64 %p13
+ %715 = OpBitcast %double %714
+ %716 = OpLoad %uint64 %p8
+ %717 = OpBitcast %double %716
+ %718 = OpFUnordLessThan %bool %715 %717
+ %719 = OpSelect %uint64 %718 %o64 %z64
+ %720 = OpAccessChain %ptr_out_u64 %__0 %int_0 %713
+               OpStore %720 %719
+ %721 = OpIAdd %uint %713 %u1
+ %722 = OpLoad %uint64 %p8
+ %723 = OpBitcast %double %722
+ %724 = OpLoad %uint64 %p9
+ %725 = OpBitcast %double %724
+ %726 = OpFOrdGreaterThan %bool %723 %725
+ %727 = OpSelect %uint64 %726 %o64 %z64
+ %728 = OpAccessChain %ptr_out_u64 %__0 %int_0 %721
+               OpStore %728 %727
+ %729 = OpIAdd %uint %721 %u1
+ %730 = OpLoad %uint64 %p0
+ %731 = OpBitcast %double %730
+ %732 = OpLoad %uint64 %p1
+ %733 = OpBitcast %double %732
+ %734 = OpFOrdGreaterThan %bool %731 %733
+ %735 = OpSelect %uint64 %734 %o64 %z64
+ %736 = OpAccessChain %ptr_out_u64 %__0 %int_0 %729
+               OpStore %736 %735
+ %737 = OpIAdd %uint %729 %u1
+ %738 = OpLoad %uint64 %p13
+ %739 = OpBitcast %double %738
+ %740 = OpLoad %uint64 %p8
+ %741 = OpBitcast %double %740
+ %742 = OpFOrdGreaterThan %bool %739 %741
+ %743 = OpSelect %uint64 %742 %o64 %z64
+ %744 = OpAccessChain %ptr_out_u64 %__0 %int_0 %737
+               OpStore %744 %743
+ %745 = OpIAdd %uint %737 %u1
+ %746 = OpLoad %uint64 %p8
+ %747 = OpBitcast %double %746
+ %748 = OpLoad %uint64 %p9
+ %749 = OpBitcast %double %748
+ %750 = OpFUnordGreaterThan %bool %747 %749
+ %751 = OpSelect %uint64 %750 %o64 %z64
+ %752 = OpAccessChain %ptr_out_u64 %__0 %int_0 %745
+               OpStore %752 %751
+ %753 = OpIAdd %uint %745 %u1
+ %754 = OpLoad %uint64 %p0
+ %755 = OpBitcast %double %754
+ %756 = OpLoad %uint64 %p1
+ %757 = OpBitcast %double %756
+ %758 = OpFUnordGreaterThan %bool %755 %757
+ %759 = OpSelect %uint64 %758 %o64 %z64
+ %760 = OpAccessChain %ptr_out_u64 %__0 %int_0 %753
+               OpStore %760 %759
+ %761 = OpIAdd %uint %753 %u1
+ %762 = OpLoad %uint64 %p13
+ %763 = OpBitcast %double %762
+ %764 = OpLoad %uint64 %p8
+ %765 = OpBitcast %double %764
+ %766 = OpFUnordGreaterThan %bool %763 %765
+ %767 = OpSelect %uint64 %766 %o64 %z64
+ %768 = OpAccessChain %ptr_out_u64 %__0 %int_0 %761
+               OpStore %768 %767
+ %769 = OpIAdd %uint %761 %u1
+ %770 = OpLoad %uint64 %p8
+ %771 = OpBitcast %double %770
+ %772 = OpLoad %uint64 %p9
+ %773 = OpBitcast %double %772
+ %774 = OpFOrdLessThanEqual %bool %771 %773
+ %775 = OpSelect %uint64 %774 %o64 %z64
+ %776 = OpAccessChain %ptr_out_u64 %__0 %int_0 %769
+               OpStore %776 %775
+ %777 = OpIAdd %uint %769 %u1
+ %778 = OpLoad %uint64 %p0
+ %779 = OpBitcast %double %778
+ %780 = OpLoad %uint64 %p1
+ %781 = OpBitcast %double %780
+ %782 = OpFOrdLessThanEqual %bool %779 %781
+ %783 = OpSelect %uint64 %782 %o64 %z64
+ %784 = OpAccessChain %ptr_out_u64 %__0 %int_0 %777
+               OpStore %784 %783
+ %785 = OpIAdd %uint %777 %u1
+ %786 = OpLoad %uint64 %p13
+ %787 = OpBitcast %double %786
+ %788 = OpLoad %uint64 %p8
+ %789 = OpBitcast %double %788
+ %790 = OpFOrdLessThanEqual %bool %787 %789
+ %791 = OpSelect %uint64 %790 %o64 %z64
+ %792 = OpAccessChain %ptr_out_u64 %__0 %int_0 %785
+               OpStore %792 %791
+ %793 = OpIAdd %uint %785 %u1
+ %794 = OpLoad %uint64 %p8
+ %795 = OpBitcast %double %794
+ %796 = OpLoad %uint64 %p9
+ %797 = OpBitcast %double %796
+ %798 = OpFUnordLessThanEqual %bool %795 %797
+ %799 = OpSelect %uint64 %798 %o64 %z64
+ %800 = OpAccessChain %ptr_out_u64 %__0 %int_0 %793
+               OpStore %800 %799
+ %801 = OpIAdd %uint %793 %u1
+ %802 = OpLoad %uint64 %p0
+ %803 = OpBitcast %double %802
+ %804 = OpLoad %uint64 %p1
+ %805 = OpBitcast %double %804
+ %806 = OpFUnordLessThanEqual %bool %803 %805
+ %807 = OpSelect %uint64 %806 %o64 %z64
+ %808 = OpAccessChain %ptr_out_u64 %__0 %int_0 %801
+               OpStore %808 %807
+ %809 = OpIAdd %uint %801 %u1
+ %810 = OpLoad %uint64 %p13
+ %811 = OpBitcast %double %810
+ %812 = OpLoad %uint64 %p8
+ %813 = OpBitcast %double %812
+ %814 = OpFUnordLessThanEqual %bool %811 %813
+ %815 = OpSelect %uint64 %814 %o64 %z64
+ %816 = OpAccessChain %ptr_out_u64 %__0 %int_0 %809
+               OpStore %816 %815
+ %817 = OpIAdd %uint %809 %u1
+ %818 = OpLoad %uint64 %p8
+ %819 = OpBitcast %double %818
+ %820 = OpLoad %uint64 %p9
+ %821 = OpBitcast %double %820
+ %822 = OpFOrdGreaterThanEqual %bool %819 %821
+ %823 = OpSelect %uint64 %822 %o64 %z64
+ %824 = OpAccessChain %ptr_out_u64 %__0 %int_0 %817
+               OpStore %824 %823
+ %825 = OpIAdd %uint %817 %u1
+ %826 = OpLoad %uint64 %p0
+ %827 = OpBitcast %double %826
+ %828 = OpLoad %uint64 %p1
+ %829 = OpBitcast %double %828
+ %830 = OpFOrdGreaterThanEqual %bool %827 %829
+ %831 = OpSelect %uint64 %830 %o64 %z64
+ %832 = OpAccessChain %ptr_out_u64 %__0 %int_0 %825
+               OpStore %832 %831
+ %833 = OpIAdd %uint %825 %u1
+ %834 = OpLoad %uint64 %p13
+ %835 = OpBitcast %double %834
+ %836 = OpLoad %uint64 %p8
+ %837 = OpBitcast %double %836
+ %838 = OpFOrdGreaterThanEqual %bool %835 %837
+ %839 = OpSelect %uint64 %838 %o64 %z64
+ %840 = OpAccessChain %ptr_out_u64 %__0 %int_0 %833
+               OpStore %840 %839
+ %841 = OpIAdd %uint %833 %u1
+ %842 = OpLoad %uint64 %p8
+ %843 = OpBitcast %double %842
+ %844 = OpLoad %uint64 %p9
+ %845 = OpBitcast %double %844
+ %846 = OpFUnordGreaterThanEqual %bool %843 %845
+ %847 = OpSelect %uint64 %846 %o64 %z64
+ %848 = OpAccessChain %ptr_out_u64 %__0 %int_0 %841
+               OpStore %848 %847
+ %849 = OpIAdd %uint %841 %u1
+ %850 = OpLoad %uint64 %p0
+ %851 = OpBitcast %double %850
+ %852 = OpLoad %uint64 %p1
+ %853 = OpBitcast %double %852
+ %854 = OpFUnordGreaterThanEqual %bool %851 %853
+ %855 = OpSelect %uint64 %854 %o64 %z64
+ %856 = OpAccessChain %ptr_out_u64 %__0 %int_0 %849
+               OpStore %856 %855
+ %857 = OpIAdd %uint %849 %u1
+ %858 = OpLoad %uint64 %p13
+ %859 = OpBitcast %double %858
+ %860 = OpLoad %uint64 %p8
+ %861 = OpBitcast %double %860
+ %862 = OpFUnordGreaterThanEqual %bool %859 %861
+ %863 = OpSelect %uint64 %862 %o64 %z64
+ %864 = OpAccessChain %ptr_out_u64 %__0 %int_0 %857
+               OpStore %864 %863
+ %865 = OpIAdd %uint %857 %u1
+ %866 = OpLoad %uint64 %p23
+ %867 = OpLoad %uint64 %p32
+ %868 = OpShiftRightLogical %uint64 %866 %867
+ %869 = OpAccessChain %ptr_out_u64 %__0 %int_0 %865
+               OpStore %869 %868
+ %870 = OpIAdd %uint %865 %u1
+ %871 = OpLoad %uint64 %p24
+ %872 = OpLoad %uint64 %p34
+ %873 = OpShiftRightLogical %uint64 %871 %872
+ %874 = OpAccessChain %ptr_out_u64 %__0 %int_0 %870
+               OpStore %874 %873
+ %875 = OpIAdd %uint %870 %u1
+ %876 = OpLoad %uint64 %p26
+ %877 = OpBitcast %int64 %876
+ %878 = OpLoad %uint64 %p34
+ %879 = OpBitcast %int64 %878
+ %880 = OpShiftRightArithmetic %int64 %877 %879
+ %881 = OpBitcast %uint64 %880
+ %882 = OpAccessChain %ptr_out_u64 %__0 %int_0 %875
+               OpStore %882 %881
+ %883 = OpIAdd %uint %875 %u1
+ %884 = OpLoad %uint64 %p1
+ %885 = OpBitcast %int64 %884
+ %886 = OpLoad %uint64 %p32
+ %887 = OpBitcast %int64 %886
+ %888 = OpShiftRightArithmetic %int64 %885 %887
+ %889 = OpBitcast %uint64 %888
+ %890 = OpAccessChain %ptr_out_u64 %__0 %int_0 %883
+               OpStore %890 %889
+ %891 = OpIAdd %uint %883 %u1
+ %892 = OpLoad %uint64 %p20
+ %893 = OpLoad %uint64 %p33
+ %894 = OpShiftLeftLogical %uint64 %892 %893
+ %895 = OpAccessChain %ptr_out_u64 %__0 %int_0 %891
+               OpStore %895 %894
+ %896 = OpIAdd %uint %891 %u1
+ %897 = OpLoad %uint64 %p30
+ %898 = OpLoad %uint64 %p5
+ %899 = OpShiftLeftLogical %uint64 %897 %898
+ %900 = OpAccessChain %ptr_out_u64 %__0 %int_0 %896
+               OpStore %900 %899
+ %901 = OpIAdd %uint %896 %u1
+ %902 = OpLoad %uint64 %p25
+ %903 = OpLoad %uint64 %p26
+ %904 = OpBitwiseOr %uint64 %902 %903
+ %905 = OpAccessChain %ptr_out_u64 %__0 %int_0 %901
+               OpStore %905 %904
+ %906 = OpIAdd %uint %901 %u1
+ %907 = OpLoad %uint64 %p25
+ %908 = OpLoad %uint64 %p26
+ %909 = OpBitwiseXor %uint64 %907 %908
+ %910 = OpAccessChain %ptr_out_u64 %__0 %int_0 %906
+               OpStore %910 %909
+ %911 = OpIAdd %uint %906 %u1
+ %912 = OpLoad %uint64 %p25
+ %913 = OpLoad %uint64 %p26
+ %914 = OpBitwiseAnd %uint64 %912 %913
+ %915 = OpAccessChain %ptr_out_u64 %__0 %int_0 %911
+               OpStore %915 %914
+ %916 = OpIAdd %uint %911 %u1
+ %917 = OpLoad %uint64 %p6
+ %918 = OpLoad %uint64 %p22
+ %919 = OpBitwiseOr %uint64 %917 %918
+ %920 = OpAccessChain %ptr_out_u64 %__0 %int_0 %916
+               OpStore %920 %919
+ %921 = OpIAdd %uint %916 %u1
+ %922 = OpLoad %uint64 %p6
+ %923 = OpLoad %uint64 %p22
+ %924 = OpBitwiseXor %uint64 %922 %923
+ %925 = OpAccessChain %ptr_out_u64 %__0 %int_0 %921
+               OpStore %925 %924
+ %926 = OpIAdd %uint %921 %u1
+ %927 = OpLoad %uint64 %p6
+ %928 = OpLoad %uint64 %p22
+ %929 = OpBitwiseAnd %uint64 %927 %928
+ %930 = OpAccessChain %ptr_out_u64 %__0 %int_0 %926
+               OpStore %930 %929
+ %931 = OpIAdd %uint %926 %u1
+ ; --- OpPhi uint64 (loop accumulator) ---
+               OpBranch %lbl_pre
+      %lbl_pre = OpLabel
+               OpBranch %lbl_loop
+     %lbl_loop = OpLabel
+ %sphi = OpPhi %uint64 %z64 %lbl_pre %snext %lbl_body
+ %iphi = OpPhi %uint %u0 %lbl_pre %inext %lbl_body
+ %lcond = OpULessThan %bool %iphi %uNELEM
+               OpLoopMerge %lbl_exit %lbl_body None
+               OpBranchConditional %lcond %lbl_body %lbl_exit
+      %lbl_body = OpLabel
+ %eidx = OpIAdd %uint %inb %iphi
+ %eac = OpAccessChain %ptr_in_u64 %_ %int_0 %eidx
+ %se = OpLoad %uint64 %eac
+ %snext = OpIAdd %uint64 %sphi %se
+ %inext = OpIAdd %uint %iphi %u1
+               OpBranch %lbl_loop
+     %lbl_exit = OpLabel
+ %932 = OpAccessChain %ptr_out_u64 %__0 %int_0 %931
+               OpStore %932 %sphi
+ %933 = OpIAdd %uint %931 %u1
+ ; --- OpSelect uint64 ---
+ %sela = OpLoad %uint64 %p20
+ %selb = OpLoad %uint64 %p21
+ %selai = OpBitcast %int64 %sela
+ %selbi = OpBitcast %int64 %selb
+ %selc = OpSGreaterThan %bool %selai %selbi
+ %selr = OpSelect %uint64 %selc %sela %selb
+ %934 = OpAccessChain %ptr_out_u64 %__0 %int_0 %933
+               OpStore %934 %selr
+ %935 = OpIAdd %uint %933 %u1
+               OpReturn
+               OpFunctionEnd
