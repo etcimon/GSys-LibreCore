@@ -1626,7 +1626,11 @@ module tb_g6lc_apu_shwave
   endtask
 
   // G1a graphics wave work — no mut/bad/opt arms (single vector each)
-  string gfx_names [23] = '{"vs_passthru",
+  string gfx_names [24] = '{"vs_passthru",
+                          // storageInputOutput16: f16/i16/u16 vertex
+                          // inputs -> f16 out + f32 dbg (LSU lane-edge
+                          // f32<->fp16 / truncate+extend conversion)
+                          "io16",
                           // G3a-ii: vertex-stage ExplicitLod sample
                           "vs_texlod", "fs_color",
                           // fragmentShaderBarycentric: BaryCoordKHR +

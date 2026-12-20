@@ -864,6 +864,8 @@ module g6lc_apu_shwave
     logic [31:0]  ops_q [OPB];
     logic [3:0]   rkind_q;
     logic         rsign_q;             // result/operand type sign bit (narrow sext)
+    logic [1:0]   reky_q;              // result type leaf element class (EC_*)
+    logic [1:0]   oteky_q;             // operand type leaf element class
     logic [2:0]   rcomps_q;
     logic [2:0]   rcols_q;
     logic [9:0]   relem_q;
@@ -1164,6 +1166,7 @@ module g6lc_apu_shwave
 
     // ---- table read decodes -------------------------------------------------
     wire [3:0]  ty_kind   = type_data_i[3:0];
+    wire [1:0]  ty_ecls   = type_data_i[31:30];   // leaf element class
     wire [2:0]  ty_comps  = type_data_i[7:5];
     wire [2:0]  ty_cols   = type_data_i[10:8];
     wire [9:0]  ty_elem   = type_data_i[24:15];
@@ -1204,6 +1207,23 @@ module g6lc_apu_shwave
         v = (esz == 3'd1) ? {{24{v[7]}},  v[7:0]}
                           : {{16{v[15]}}, v[15:0]};
       return v;
+    endfunction
+    // LSU load-result resolver: picks the record f16 lane conversion
+    // (iof), the record narrow-int extension (ioi), the packed-buffer
+    // narrow extract (nr) or the plain 32-bit word, in that priority.
+    // iof/ioi are storageInputOutput16 record accesses (word-aligned,
+    // one f32 lane per component); ioi reuses f_nx at the word's byte
+    // lane {alane[2],2'b00} so esz/sign match the buffer path.
+    function automatic logic [31:0] f_lres(
+        input logic [63:0] beat, input logic [2:0] alane,
+        input logic nr, input logic iof, input logic ioi,
+        input logic [2:0] esz, input logic sx, input logic sn);
+      logic [31:0] w;
+      w = alane[2] ? beat[63:32] : beat[31:0];
+      if (iof)      f_lres = {16'h0, f_f32_f16(w)};
+      else if (ioi) f_lres = f_nx(beat, {alane[2], 2'b00}, esz, sn);
+      else if (nr)  f_lres = f_nx(beat, alane, esz, sx);
+      else          f_lres = w;
     endfunction
     // top walk frame (valid while ag_sp_q != 0)
     wire [2:0]  ag_top    = 3'(ag_sp_q - 4'd1);
@@ -4310,6 +4330,24 @@ module g6lc_apu_shwave
     // row's sign bit is only set for signed integers (floats and unsigned
     // stay 0 -> zero-extend).  Stores take the low esz bytes regardless.
     wire        ls_sext  = ls_narrow && !ls_store_q && rsign_q;
+    // storageInputOutput16: a graphics record lane always carries one
+    // f32 word per component, but a 16/8-bit interface element packs to
+    // esz<4 — convert at the lane edge instead of the buffer's byte
+    // lanes.  ls_ek is the accessed type's leaf element class: FLOAT
+    // selects f32<->fp16, INT selects truncate+sign/zero-extend.  Only
+    // OpLoad/OpStore reach here (ls_etyp), records are never
+    // aggregate/matrix/strided, and esz<4 excludes the i32 builtins.
+    wire [1:0]  ls_ek    = ls_store_q ? oteky_q : reky_q;
+    wire        ls_io16  = ls_rec_q && !ls_agg_q && !ls_mat_q && !ls_vs_q &&
+                           (ls_ek != APU_SH_EC_NONE) &&
+                           (ls_esz == 3'd1 || ls_esz == 3'd2);
+    wire        ls_iof   = ls_io16 && (ls_ek == APU_SH_EC_FLOAT);
+    wire        ls_ioi   = ls_io16 && (ls_ek == APU_SH_EC_INT);
+    // f16 record store: the register holds fp16 bits in [15:0]; widen
+    // to the f32 lane the record/rasterizer expects.  Narrow-int stores
+    // can't occur (interface outputs are float-only) and keep ls_wd.
+    wire [31:0] ls_wd_c  = (ls_iof && ls_store_q)
+                         ? f_f16_f32(ls_wd[15:0]) : ls_wd;
     // ls_fast_w is the exact W_LS0 else-if priority chain reduced to
     // "the scratch/slab non-atomic branch is taken": the sequential
     // body and the comb port arm share this one wire so they cannot
@@ -4872,8 +4910,8 @@ module g6lc_apu_shwave
                          // element's byte lane inside the beat
                          (((st_q == W_LS1) || ls_iss_w) && ls_nst)
                            ? ls_nd :
-                         ls_addr2 ? {ls_wd, 32'h0}
-                                  : {32'h0, ls_wd};
+                         ls_addr2 ? {ls_wd_c, 32'h0}
+                                  : {32'h0, ls_wd_c};
     assign mem_wstrb_o = f8_mem ? (f8a_w[2] ? 8'hF0 : 8'h0F) :
                          txw_mem ? tx_wbe_q :
                          (((st_q == W_LS1) || ls_iss_w) && ls_pair_d)
@@ -5307,7 +5345,8 @@ module g6lc_apu_shwave
         wsw_q <= '0; nbar_q <= '0; nmem_q <= '0;
         opc_q <= '0; wc_q <= '0;
         for (int i = 0; i < OPB; i++) ops_q[i] <= '0;
-        rkind_q <= '0; rsign_q <= 1'b0; rcomps_q <= '0; rcols_q <= '0; relem_q <= '0;
+        rkind_q <= '0; rsign_q <= 1'b0; reky_q <= '0; oteky_q <= '0;
+        rcomps_q <= '0; rcols_q <= '0; relem_q <= '0;
         ncomp_q <= '0; ot_comps_q <= '0; ot_kind_q <= '0;
         ot_cols_q <= '0;
         for (int i = 0; i < 4; i++) begin
@@ -5802,6 +5841,7 @@ module g6lc_apu_shwave
             rsz_q   <= ty_size;
             rlw_q   <= ty_lw;
             rsign_q <= type_data_i[4];
+            reky_q  <= ty_ecls;
             rty_v_q <= 1'b1; rty_id_q <= ops_q[0][9:0];
             ncomp_q <= 4'(f_nc(ty_comps));
             vk_q <= '0;
@@ -5815,6 +5855,7 @@ module g6lc_apu_shwave
             ot_elem_q <= ty_elem;
             ot_lw_q   <= ty_lw;
             ot_sz_q   <= ty_size;
+            oteky_q   <= ty_ecls;
             if (opc_q == 62)
               ncomp_q <= (ty_kind == APU_SH_TK_MAT)
                          ? 5'(ty_cols) * {2'b0, f_nc(ty_comps)}
@@ -9016,9 +9057,8 @@ module g6lc_apu_shwave
             end else if (!ls_store_q && !ls_atom_q && lb_v_q &&
                          lb_a_q == lb_addr[63:3]) begin
               // the beat is already here
-              wb_q[ls_lane_q[2:0]][ls_wc] <= ls_narrow
-                  ? f_nx(lb_d_q, lb_addr[2:0], ls_esz, ls_sext)
-                  : (lb_addr[2] ? lb_d_q[63:32] : lb_d_q[31:0]);
+              wb_q[ls_lane_q[2:0]][ls_wc] <= f_lres(lb_d_q, lb_addr[2:0],
+                  ls_narrow, ls_iof, ls_ioi, ls_esz, ls_sext, rsign_q);
               ls_pair_q <= 1'b0;
               ls_adv();
             end else begin
@@ -9084,10 +9124,9 @@ module g6lc_apu_shwave
               if (!ls_store_q && !ls_atom_q)
                 wb_q[ls_lane_q[2:0]][ls_wc] <=
                   mem_err_i ? 32'h0 :
-                  ls_narrow ? f_nx(mem_rdata_i, ls_addr_q[2:0],
-                                   ls_esz, ls_sext)
-                            : (ls_addr_q[2] ? mem_rdata_i[63:32]
-                                            : mem_rdata_i[31:0]);
+                  f_lres(mem_rdata_i, ls_addr_q[2:0],
+                         ls_narrow, ls_iof, ls_ioi, ls_esz, ls_sext,
+                         rsign_q);
               ls_adv();
               end
             end

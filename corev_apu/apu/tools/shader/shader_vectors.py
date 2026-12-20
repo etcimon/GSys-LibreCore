@@ -1903,6 +1903,10 @@ GFXBIND = 0x60000      # texture binding base (gfx vectors)
 GFX = {
     # 8 vertices: pos@loc0, col@loc1 -> vcol(loc0) + gl_Position
     'vs_passthru': dict(stage=0, count=8, vbase=3, inst=0),
+    # io16: storageInputOutput16 — f16/i16/u16 vertex inputs at
+    # loc0/1/2 -> f16 output loc0 (roundtrip) + f32 dbg loc1.  The
+    # record lanes carry f32/int words; the LSU edge converts.
+    'io16':        dict(stage=0, count=8, vbase=3, inst=0),
     # vs_texlod: G3a-ii vertex-stage texture — OpImageSampleExplicitLod
     # Lod=0 (the dEQP texture.*_vertex shape); set0/binding0 combined
     # sampler on a 4x4 colour map, NEAREST/CLAMP.
@@ -2227,6 +2231,20 @@ def gfx_inputs(name, g, seed):
             rec[3] = f2b_w(1.0)
             rec[4] = f2b_w(0.25 + lx * du)
             rec[5] = f2b_w(0.25 + ly * dv + (0.25 if q == 2 else 0.0))
+            w += rec
+        return w
+    if name == 'io16':
+        # VS input (ATTR_STRIDE): a@loc0=f16 word0, b@loc1=i16 word4,
+        # c@loc2=u16 word8 (16B slots).  a gets fp16-exact f32 values so
+        # the f16 load+store roundtrip is clean; b/c get signed/unsigned
+        # 16-bit values already widened to i32 lanes (the fetch form).
+        for i in range(g['count']):
+            rec = [0] * (spirv_model.ATTR_STRIDE // 4)
+            rec[0] = f2b_w(0.5 + 0.125 * i)          # a: f16
+            rec[4] = (i * 700 - 2450) & 0xFFFFFFFF  # b: i16 sext-i32
+            rec[8] = (i * 5000 + 100) & 0xFFFF      # c: u16 zext-u32
+            rec[32] = g['vbase'] + i
+            rec[33] = g['inst']
             w += rec
         return w
     if g['stage'] == 0:

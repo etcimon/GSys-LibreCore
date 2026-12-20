@@ -1478,10 +1478,23 @@ class Model:
             if aoff + 4 > self.gcnt * stride:
                 self.robust += 1
                 return 0 if not is_store else None
+            # storageInputOutput16: record lanes always carry f32; a
+            # 16/8-bit interface element converts at the lane edge —
+            # f16<->f32 for float, truncate+extend for int (cls/esz/sext
+            # mirror the LSU's element class, byte width and sign).
             if is_store:
-                self.mwrite(u32(base + aoff), val, cls)
+                v = val
+                if cls == 'f' and esz == 2:
+                    v = f16_f32(v & 0xFFFF)
+                self.mwrite(u32(base + aoff), v, cls)
                 return None
-            return self.mread(u32(base + aoff))
+            w = self.mread(u32(base + aoff))
+            if cls == 'f' and esz == 2:
+                w = f32_f16(w)
+            elif cls == 'i' and esz < 4:
+                w &= (1 << (esz * 8)) - 1
+                w = self._sext(w, esz) if sext else w
+            return w
         if sc == SC_INPUT:
             if is_store:
                 return None                    # stores to input: nothing
@@ -2781,19 +2794,20 @@ class Model:
             mcomps = self.matshape(rty)[1] if tk == TK['MAT'] else 1
             lnw = self.lsu_nw(rty)
             esz, sext = self.ls_ext(rty)
+            lcls = self.classof(rty)
             wb = [0] * lnw
             for c in range(lnw):
                 vo = None if tk == TK['MAT'] else self.vec_comp_off(va[0], c)
                 if tk == TK['MAT']:
                     off = self.mat_comp_off(va[0], c, mcomps)
                     r = self.lsu(off, va[0][1], va[0][2], 0,
-                                 False, 0, 'i')
+                                 False, 0, lcls)
                 elif vo is not None:
                     r = self.lsu(vo, va[0][1], va[0][2], 0,
-                                 False, 0, 'i', esz, sext)
+                                 False, 0, lcls, esz, sext)
                 else:
                     r = self.lsu(va[0][0], va[0][1], va[0][2], c,
-                                 False, 0, 'i', esz, sext)
+                                 False, 0, lcls, esz, sext)
                 wb[c] = r if r is not None else 0
             self.setres(rid, wb, ncomp)
             return pc + wc

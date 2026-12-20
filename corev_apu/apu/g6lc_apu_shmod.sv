@@ -554,13 +554,17 @@ module g6lc_apu_shmod
         default:            ops_need = n;
       endcase
     endfunction
-    // {st, sz, ln, mb, 0, nmemb, elem, sc, cols, comps, sign, kind}
+    // {st, sz, ln, mb, ec, 0, nmemb, elem, sc, cols, comps, sign, kind}
+    // ec[1:0] -> row bits [31:30]: leaf element class (APU_SH_EC_*) so
+    // the LSU can select the 16/8-bit record conversion without a second
+    // type-table read; bit29 stays clear here (STRUCT ORs the
+    // gl_PerVertex flag in separately).
     function automatic logic [95:0] mk_type(
       input logic [3:0] kind, input logic sgn, input logic [2:0] comps,
       input logic [2:0] cols, input logic [3:0] sc, input logic [9:0] el,
       input logic [3:0] nm, input logic [15:0] mb, input logic [15:0] ln,
-      input logic [15:0] sz, input logic [15:0] st);
-      mk_type = {st, sz, ln, mb, 3'h0, nm, el, sc, cols, comps, sgn,
+      input logic [15:0] sz, input logic [15:0] st, input logic [1:0] ec);
+      mk_type = {st, sz, ln, mb, ec, 1'b0, nm, el, sc, cols, comps, sgn,
                  kind};
     endfunction
     // target == innermost open loop merge or continue label (the
@@ -794,10 +798,10 @@ module g6lc_apu_shmod
                       ? mk_type(APU_SH_TK_IMG, ops_q[3][0],
                                 {2'b0, ops_q[4][0]}, ops_q[6][2:0],
                                 4'h0, ops_q[1][9:0], ops_q[2][3:0], 16'h0,
-                                16'h0, 16'd4, 16'h0)
+                                16'h0, 16'd4, 16'h0, APU_SH_EC_NONE)
                       : mk_type(APU_SH_TK_SIMG, 1'b0, 3'h0, 3'h0,
                                 4'h0, ops_q[1][9:0], 4'h0, 16'h0,
-                                16'h0, 16'd4, 16'h0);
+                                16'h0, 16'd4, 16'h0, APU_SH_EC_NONE);
                 end
               end
               26: begin
@@ -806,7 +810,7 @@ module g6lc_apu_shmod
                   ty_addr = {slot_q, ops_q[0][9:0]};
                   ty_wdata = mk_type(APU_SH_TK_SAMP, 1'b0, 3'h0, 3'h0,
                                      4'h0, 10'h0, 4'h0, 16'h0, 16'h0,
-                                     16'd4, 16'h0);
+                                     16'd4, 16'h0, APU_SH_EC_NONE);
                 end
               end
               23,24,32: begin
@@ -830,16 +834,17 @@ module g6lc_apu_shmod
                         (ty_rdata[79:64] < 16'd4) ? ty_rdata[4] : 1'b0,
                         ops_q[2][2:0], 0, 0, ops_q[1][9:0],
                         0, 0, 0,
-                        16'(32'(ops_q[2][2:0]) * 32'(ty_rdata[79:64])), 0);
+                        16'(32'(ops_q[2][2:0]) * 32'(ty_rdata[79:64])), 0,
+                        ty_rdata[31:30]);
                     end
                     24: ty_wdata = mk_type(APU_SH_TK_MAT, 0, ty_comps,
                                    ops_q[2][2:0], 0, ops_q[1][9:0],
                                    0, 0, 0,
                                    16'(ops_q[2] * 4 * 32'(ty_comps)),
-                                   0);
+                                   0, ty_rdata[31:30]);
                     default: ty_wdata = mk_type(APU_SH_TK_PTR, 0, 0, 0,
                                    ops_q[1][3:0], ops_q[2][9:0],
-                                   0, 0, 0, 16, 0);
+                                   0, 0, 0, 16, 0, APU_SH_EC_NONE);
                   endcase
                 end
               end
@@ -857,7 +862,7 @@ module g6lc_apu_shmod
                        ty_addr = {slot_q, ops_q[0][9:0]};
                        ty_wdata = mk_type(APU_SH_TK_ARRAY, 0, 0, 0, 0,
                                    ops_q[1][9:0], 0, lw_q, sz_q,
-                                   esize_q, stride_q); end
+                                   esize_q, stride_q, APU_SH_EC_NONE); end
                   default: ;
                 endcase
               end
@@ -871,7 +876,7 @@ module g6lc_apu_shmod
                        ty_addr = {slot_q, ops_q[0][9:0]};
                        ty_wdata = mk_type(APU_SH_TK_RARRAY, 0, 0, 0, 0,
                                    ops_q[1][9:0], 0, 0, 0, 0,
-                                   stride_q); end
+                                   stride_q, APU_SH_EC_NONE); end
                   default: ;
                 endcase
               end
@@ -899,7 +904,7 @@ module g6lc_apu_shmod
                   // Location-less plain struct
                   ty_wdata = mk_type(APU_SH_TK_STRUCT, 0, 0, 0, 0, 0,
                                      4'(wc_q - 2), n_memb_q, lw_q,
-                                     sz_q, 0) |
+                                     sz_q, 0, APU_SH_EC_NONE) |
                              (sbi_q ? (96'h1 << 29) : 96'h0);
                 end
               end
@@ -915,7 +920,7 @@ module g6lc_apu_shmod
                   ty_req = 1'b1; ty_we = 1'b1;
                   ty_addr = {slot_q, ops_q[0][9:0]};
                   ty_wdata = mk_type(APU_SH_TK_FUNC, 0, 0, 0, 0, 0,
-                                     0, 0, 0, 0, 0);
+                                     0, 0, 0, 0, 0, APU_SH_EC_NONE);
                 end
               end
               default: begin
@@ -924,32 +929,37 @@ module g6lc_apu_shmod
                   ty_addr = {slot_q, ops_q[0][9:0]};
                   unique case (opc_q)
                     19: ty_wdata = mk_type(APU_SH_TK_VOID, 0, 0, 0, 0,
-                                           0, 0, 0, 0, 0, 0);
+                                           0, 0, 0, 0, 0, 0, APU_SH_EC_NONE);
                     20: ty_wdata = mk_type(APU_SH_TK_BOOL, 0, 1, 0, 0,
-                                           0, 0, 0, 0, 4, 0);
+                                           0, 0, 0, 0, 4, 0, APU_SH_EC_NONE);
                     21: begin
                       // OpTypeInt: 8/16/32/64-bit integer (64-bit records size 8)
                       ty_wdata = mk_type(APU_SH_TK_INT, ops_q[2][0], 1, 0, 0,
                                          0, 0, 0, 0,
                                          (ops_q[1] == 32'd64) ? 16'd8 :
                                          (ops_q[1] == 32'd16) ? 16'd2 :
-                                         (ops_q[1] == 32'd8)  ? 16'd1 : 16'd4, 0);
+                                         (ops_q[1] == 32'd8)  ? 16'd1 : 16'd4,
+                                         0, APU_SH_EC_INT);
                     end
                     22: begin
                       // OpTypeFloat: 16/32/64-bit IEEE float (size 2/4/8)
                       if (ops_q[1] == 32'd16)
                         ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
-                                           0, 0, 0, 0, 0, 0, 16'd2, 0);
+                                           0, 0, 0, 0, 0, 0, 16'd2, 0,
+                                           APU_SH_EC_FLOAT);
                       else if (ops_q[1] == 32'd32)
                         ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
-                                           0, 0, 0, 0, 0, 0, 16'd4, 0);
+                                           0, 0, 0, 0, 0, 0, 16'd4, 0,
+                                           APU_SH_EC_FLOAT);
                       else if (ops_q[1] == 32'd64)
                         ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
-                                           0, 0, 0, 0, 0, 0, 16'd8, 0);
+                                           0, 0, 0, 0, 0, 0, 16'd8, 0,
+                                           APU_SH_EC_FLOAT);
                       else ty_we = 1'b0;
                     end
                     default: ty_wdata = mk_type(APU_SH_TK_FLOAT, 0, 1,
-                                           0, 0, 0, 0, 0, 0, 4, 0);
+                                           0, 0, 0, 0, 0, 0, 4, 0,
+                                           APU_SH_EC_FLOAT);
                   endcase
                 end
               end

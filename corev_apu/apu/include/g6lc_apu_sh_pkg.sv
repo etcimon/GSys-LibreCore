@@ -57,6 +57,14 @@ package g6lc_apu_sh_pkg;
   localparam logic [3:0] APU_SH_TK_SAMP   = 4'd13;
   localparam logic [3:0] APU_SH_TK_SIMG   = 4'd14;
 
+  // element class carried in type-row bits [31:30] (the two spare bits
+  // above bit29's gl_PerVertex flag): the leaf scalar's numeric class so
+  // the LSU can pick the 16/8-bit record conversion without a second
+  // type-table read.  VEC/MAT propagate their element's class.
+  localparam logic [1:0] APU_SH_EC_NONE  = 2'd0;
+  localparam logic [1:0] APU_SH_EC_INT   = 2'd1;
+  localparam logic [1:0] APU_SH_EC_FLOAT = 2'd2;
+
   // ---- storage classes ----------------------------------------------
   localparam logic [3:0] APU_SH_SC_UNIFORMCONST = 4'd0;
   localparam logic [3:0] APU_SH_SC_INPUT        = 4'd1;
