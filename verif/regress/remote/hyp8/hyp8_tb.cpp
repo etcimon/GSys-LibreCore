@@ -589,10 +589,14 @@ namespace {
 // the top root under g6lc_testharness__DOT__ (no __PVT__ split).
 #if defined(G6LC_TB_PARTITIONED)
 #define G6LC_SNAP_DM_P __PVT__i_dm_top__DOT__
+#define G6LC_SNAP_TOP_P __PVT__
 #define G6LC_SNAP_DM(m, leaf) ((m).g6lc_testharness->G6LC_SNAP_CAT(G6LC_SNAP_DM_P, leaf))
+#define G6LC_SNAP_TOP(m, leaf) ((m).g6lc_testharness->G6LC_SNAP_CAT(G6LC_SNAP_TOP_P, leaf))
 #else
 #define G6LC_SNAP_DM_P g6lc_testharness__DOT__i_dm_top__DOT__
+#define G6LC_SNAP_TOP_P g6lc_testharness__DOT__
 #define G6LC_SNAP_DM(m, leaf) ((m).rootp->G6LC_SNAP_CAT(G6LC_SNAP_DM_P, leaf))
+#define G6LC_SNAP_TOP(m, leaf) ((m).rootp->G6LC_SNAP_CAT(G6LC_SNAP_TOP_P, leaf))
 #endif
 #define G6LC_SNAP_CAT_I(a, b) a##b
 #define G6LC_SNAP_CAT(a, b) G6LC_SNAP_CAT_I(a, b)
@@ -602,6 +606,7 @@ static void g6lc_snapshot_reset_dmi(Vg6lc_testharness& m) {
   // Pending accepted request and its decode (also stops resp_queue_push).
   G6LC_SNAP_DM(m, i_dm_csrs__DOT__req_v_q) = 0;
   G6LC_SNAP_DM(m, i_dm_csrs__DOT__req_q) = 0;
+  G6LC_SNAP_DM(m, dmi_req_valid_c) = 0;
   // Pending abstract command (would otherwise execute post-restore).
   G6LC_SNAP_DM(m, i_dm_csrs__DOT__command_q) = 0;
   G6LC_SNAP_DM(m, i_dm_csrs__DOT__cmd_valid_q) = 0;
@@ -630,6 +635,18 @@ static void g6lc_snapshot_reset_dmi(Vg6lc_testharness& m) {
   G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_data_q) = 0;
   G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_full_q) = 0;
   G6LC_SNAP_DM(m, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_full_q) = 0;
+  // Also clear top-level serialized combinational DMI wires and SimDTM DPI
+  // holding regs: clearing `a_full_q`/`b_full_q` in C++ does not trigger an
+  // NBA recompute of `debug_resp_valid` before the first resumed `posedge clk`
+  // calls `SimDTM::debug_tick`, which otherwise hands a stale `resp_valid=1`
+  // to a fresh `dtm_t` with `resp_wait == false` (`fesvr/dtm.cc:627` assert).
+  G6LC_SNAP_TOP(m, debug_resp_valid) = 0;
+  G6LC_SNAP_TOP(m, debug_resp_ready) = 0;
+  G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_valid) = 0;
+  G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_resp_ready) = 0;
+  G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_addr) = 0;
+  G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_op) = 0;
+  G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_data) = 0;
 }
 #endif
 

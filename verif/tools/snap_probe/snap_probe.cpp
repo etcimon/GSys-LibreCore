@@ -231,6 +231,15 @@ static void reset_dmi_transport(SNAP_MODEL* top) {
   DM(&r, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_full_q) = 0;
   DM(&r, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__a_data_q) = 0;
   DM(&r, i_dmi_resp_spill__DOT__spill_register_flushable_i__DOT__gen_spill_reg__DOT__b_data_q) = 0;
+  DM(&r, dmi_req_valid_c) = 0;
+  // Top-level serialized comb DMI wires + SimDTM DPI holding regs.
+  TOP(&r, debug_resp_valid) = 0;
+  TOP(&r, debug_resp_ready) = 0;
+  TOP(&r, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_valid) = 0;
+  TOP(&r, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_resp_ready) = 0;
+  TOP(&r, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_addr) = 0;
+  TOP(&r, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_op) = 0;
+  TOP(&r, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_data) = 0;
   // dm_top registered system-bus slave side (defensive; idle without an
   // abstract command, but a stale entry would issue a bogus bus transaction).
   DM(&r, slave_req_q) = 0;

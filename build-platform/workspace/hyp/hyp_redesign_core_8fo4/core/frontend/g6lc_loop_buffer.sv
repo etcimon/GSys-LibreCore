@@ -441,7 +441,7 @@ assign span_bytes = cf_pc_i - cf_target_i;
   // precomputed off flops before consume_o arrives.
   always_comb begin
     if (flush_i) begin
-      pc_cur_d = '0;
+      pc_cur_d = base_q;
     end else if (!enable_i) begin
       pc_cur_d = pc_cur_hold_c;
     end else if (arm_start_c) begin
