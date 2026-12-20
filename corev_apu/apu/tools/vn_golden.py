@@ -5261,6 +5261,12 @@ class FrontModel(ObjectTable, PayloadMemory):
                                 continue
                             gp_err = not self._gpipe_build(
                                 idv, rec['pay'], par, out)
+                            if gp_err:
+                                # element-0 _gpipe_build failure must
+                                # echo VK_NULL_HANDLE like the compute
+                                # path (RBLOB rep_null_mask zeroes the
+                                # output handle words)
+                                out['null_mask'].add(ei)
                     # G3b-ii: the staged payload is consumed per
                     # element {module id(2), spec presence(1), layout
                     # id(2)}; spec/module/layout miss -> VK_NULL_HANDLE
@@ -6715,6 +6721,160 @@ def build_session(model, asm, sim, rep_sim, enc, gen, rng,
             descriptorPool=P['pool'])
         cmd('vkDestroyDescriptorSetLayout', device=P['dev'],
             descriptorSetLayout=P['dsl'])
+        cmd('vkDestroyDevice', device=P['dev'])
+        cmd('vkDestroyInstance', instance=P['inst'])
+        return cmds, fm
+
+    if kind == 'mvp':
+        # multiViewport/multi-scissor ObjPay coverage.  Four
+        # vkCreateGraphicsPipelines elements drive the vnfront StGpRd
+        # 47..60 static-array parse + gp_pay_w w71/w80..239 emit and the
+        # aux[7]-gated 72/240-word ObjPay alloc/free at destroy:
+        #   dyn  — viewportCount/scissorCount=4 with NULL pViewports/
+        #          pScissors + VK_DYNAMIC_STATE_VIEWPORT/SCISSOR ->
+        #          aux[7]=0, 72-word block, w71=0;
+        #   s4   — 4 static viewports + 4 static scissors, no dynamic
+        #          vp/sc -> aux[7]=1, 240-word block, w71={0,4,4};
+        #   s16  — 16+16 (exercises the gp_stg_q>255 StgBits widen)
+        #          -> aux[7]=1, 240-word block, w71={0,16,16};
+        #   bad  — viewportCount=17 -> StPipeFail / VK_ERROR_UNKNOWN.
+        import struct as _struct
+
+        def f32b(f):
+            return _struct.unpack('<I', _struct.pack('<f', f))[0]
+
+        P = {k: newid() for k in
+             ('inst', 'pd', 'dev', 'dsl', 'pl', 'rp',
+              'sm_vs', 'sm_fs',
+              'gp_dyn', 'gp_s4', 'gp_s16', 'gp_bad')}
+        cmd('vkCreateInstance', pInstance=P['inst'])
+        cmd('vkEnumeratePhysicalDevices', instance=P['inst'],
+            pPhysicalDeviceCount=1, pPhysicalDevices=[P['pd']])
+        cmd('vkCreateDevice', physicalDevice=P['pd'],
+            pCreateInfo=struct('VkDeviceCreateInfo'), pDevice=P['dev'])
+        vs_spv = spv_words('vs_pos3')
+        fs_spv = spv_words('fs_flat')
+        cmd('vkCreateShaderModule', device=P['dev'],
+            pCreateInfo=struct('VkShaderModuleCreateInfo',
+                               codeSize=len(vs_spv) * 4, pCode=vs_spv),
+            pShaderModule=P['sm_vs'])
+        cmd('vkCreateShaderModule', device=P['dev'],
+            pCreateInfo=struct('VkShaderModuleCreateInfo',
+                               codeSize=len(fs_spv) * 4, pCode=fs_spv),
+            pShaderModule=P['sm_fs'])
+        cmd('vkCreateDescriptorSetLayout', device=P['dev'],
+            pCreateInfo=struct(
+                'VkDescriptorSetLayoutCreateInfo', flags=0, bindingCount=1,
+                pBindings=[struct('VkDescriptorSetLayoutBinding',
+                    binding=0, descriptorType=6, descriptorCount=1,
+                    stageFlags=0x20, pImmutableSamplers=[])]),
+            pSetLayout=P['dsl'])
+        cmd('vkCreatePipelineLayout', device=P['dev'],
+            pCreateInfo=struct('VkPipelineLayoutCreateInfo',
+                flags=0, setLayoutCount=1, pSetLayouts=[P['dsl']],
+                pushConstantRangeCount=0, pPushConstantRanges=[]),
+            pPipelineLayout=P['pl'])
+        cmd('vkCreateRenderPass', device=P['dev'],
+            pCreateInfo=struct('VkRenderPassCreateInfo',
+                flags=0, attachmentCount=1,
+                pAttachments=[struct('VkAttachmentDescription',
+                    flags=0, format=37, samples=1,
+                    loadOp=1, storeOp=0,
+                    stencilLoadOp=2, stencilStoreOp=2,
+                    initialLayout=0, finalLayout=5)],
+                subpassCount=1,
+                pSubpasses=[struct('VkSubpassDescription',
+                    flags=0, pipelineBindPoint=0,
+                    inputAttachmentCount=0, pInputAttachments=[],
+                    colorAttachmentCount=1,
+                    pColorAttachments=[struct('VkAttachmentReference',
+                        attachment=0, layout=5)],
+                    pResolveAttachments=[],
+                    pDepthStencilAttachment=None,
+                    preserveAttachmentCount=0,
+                    pPreserveAttachments=[])],
+                dependencyCount=0, pDependencies=[]),
+            pRenderPass=P['rp'])
+
+        def vp(i):
+            # distinct per-element VkViewport (all f32 fields)
+            return struct('VkViewport',
+                x=f32b(0.0), y=f32b(float(i)),
+                width=f32b(32.0 + i), height=f32b(16.0 + 2 * i),
+                minDepth=f32b(0.0), maxDepth=f32b(1.0))
+
+        def sc(i):
+            # distinct per-element VkRect2D (i32 offset, u32 extent)
+            return struct('VkRect2D',
+                offset=struct('VkOffset2D', x=i * 2, y=i * 3),
+                extent=struct('VkExtent2D', width=16 + i, height=8 + i))
+
+        def gci(vpn, vplist, scn, sclist, dyn):
+            return struct('VkGraphicsPipelineCreateInfo',
+                flags=0, stageCount=2,
+                pStages=[
+                    struct('VkPipelineShaderStageCreateInfo',
+                        flags=0, stage=1, module=P['sm_vs'],
+                        pName='main', pSpecializationInfo=None),
+                    struct('VkPipelineShaderStageCreateInfo',
+                        flags=0, stage=0x10, module=P['sm_fs'],
+                        pName='main', pSpecializationInfo=None)],
+                pVertexInputState=struct(
+                    'VkPipelineVertexInputStateCreateInfo',
+                    flags=0, vertexBindingDescriptionCount=0,
+                    pVertexBindingDescriptions=[],
+                    vertexAttributeDescriptionCount=0,
+                    pVertexAttributeDescriptions=[]),
+                pInputAssemblyState=struct(
+                    'VkPipelineInputAssemblyStateCreateInfo',
+                    flags=0, topology=3, primitiveRestartEnable=0),
+                pTessellationState=None,
+                pViewportState=struct(
+                    'VkPipelineViewportStateCreateInfo',
+                    flags=0, viewportCount=vpn, pViewports=vplist,
+                    scissorCount=scn, pScissors=sclist),
+                pRasterizationState=struct(
+                    'VkPipelineRasterizationStateCreateInfo',
+                    flags=0, depthClampEnable=0, rasterizerDiscardEnable=0,
+                    polygonMode=0, cullMode=0, frontFace=0,
+                    depthBiasEnable=0,
+                    depthBiasConstantFactor=f32b(0.0),
+                    depthBiasClamp=f32b(0.0),
+                    depthBiasSlopeFactor=f32b(0.0), lineWidth=f32b(1.0)),
+                pMultisampleState=None, pDepthStencilState=None,
+                pColorBlendState=None,
+                pDynamicState=(struct('VkPipelineDynamicStateCreateInfo',
+                    flags=0, dynamicStateCount=len(dyn),
+                    pDynamicStates=dyn) if dyn else None),
+                layout=P['pl'], renderPass=P['rp'],
+                subpass=0, basePipelineHandle=0, basePipelineIndex=0)
+
+        def gpipe(out, vpn, vplist, scn, sclist, dyn):
+            cmd('vkCreateGraphicsPipelines', device=P['dev'],
+                pipelineCache=0, createInfoCount=1,
+                pCreateInfos=[gci(vpn, vplist, scn, sclist, dyn)],
+                pPipelines=[out])
+
+        gpipe(P['gp_dyn'], 4, None, 4, None, [0, 1])
+        gpipe(P['gp_s4'], 4, [vp(i) for i in range(4)],
+              4, [sc(i) for i in range(4)], None)
+        gpipe(P['gp_s16'], 16, [vp(i) for i in range(16)],
+              16, [sc(i) for i in range(16)], None)
+        gpipe(P['gp_bad'], 17, None, 1, [sc(0)], None)
+        # destroys in reverse creation order; gp_bad produced a null
+        # handle so it is not destroyed
+        cmd('vkDestroyPipeline', device=P['dev'], pipeline=P['gp_s16'])
+        cmd('vkDestroyPipeline', device=P['dev'], pipeline=P['gp_s4'])
+        cmd('vkDestroyPipeline', device=P['dev'], pipeline=P['gp_dyn'])
+        cmd('vkDestroyRenderPass', device=P['dev'], renderPass=P['rp'])
+        cmd('vkDestroyPipelineLayout', device=P['dev'],
+            pipelineLayout=P['pl'])
+        cmd('vkDestroyDescriptorSetLayout', device=P['dev'],
+            descriptorSetLayout=P['dsl'])
+        cmd('vkDestroyShaderModule', device=P['dev'],
+            shaderModule=P['sm_fs'])
+        cmd('vkDestroyShaderModule', device=P['dev'],
+            shaderModule=P['sm_vs'])
         cmd('vkDestroyDevice', device=P['dev'])
         cmd('vkDestroyInstance', instance=P['inst'])
         return cmds, fm
@@ -19742,6 +19902,12 @@ def main():
                     help='DI-H2 variableDescriptorCount session: '
                          'layout binding-flags pNext + per-set actual '
                          'descriptor counts at allocate')
+    ap.add_argument('--mvp-session', nargs=2,
+                    metavar=('NAME', 'SEED'),
+                    help='multiViewport/multi-scissor session: '
+                         'dynamic + static 4/16-element viewport & '
+                         'scissor ObjPay blocks (aux[7] 72/240-word) '
+                         'plus a viewportCount=17 refusal')
     ap.add_argument('--objslots', type=int, default=None,
                     help='FrontModel ObjTab capacity (default 256); '
                          'raise to the RTL ObjEntries parameter for '
@@ -20127,6 +20293,20 @@ def main():
         insts = write_session(name, cmds, fm)
         nerr = sum(1 for c in cmds if c['out']['result'] != VK_OK)
         print('wrote %s varcount session to %s: %d commands, '
+              '%d non-OK' % (name, VEC_DIR, len(cmds), nerr))
+        return 0
+
+    if args.mvp_session:
+        name, seed = args.mvp_session
+        rng = random.Random(int(seed))
+        gen = ArgGen(model, rng)
+        rep_sim = ReplySim(model, asm)
+        VEC_DIR.mkdir(parents=True, exist_ok=True)
+        cmds, fm = build_session(model, asm, sim, rep_sim, enc, gen,
+                                 rng, kind='mvp')
+        insts = write_session(name, cmds, fm)
+        nerr = sum(1 for c in cmds if c['out']['result'] != VK_OK)
+        print('wrote %s mvp session to %s: %d commands, '
               '%d non-OK' % (name, VEC_DIR, len(cmds), nerr))
         return 0
 

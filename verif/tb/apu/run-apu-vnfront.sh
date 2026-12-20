@@ -230,6 +230,28 @@ if [ "$rc" -ne 0 ]; then
   echo "SIM-VARCOUNT rc=$rc despite PASS"
   exit 1
 fi
+# multiViewport/multi-scissor arm: StGpRd 47..60 static-array parse +
+# gp_pay_w w71/w80..239 emit, aux[7]-gated 72/240-word ObjPay alloc/free.
+# dyn (NULL arrays + dynamic state -> 72w/w71=0), stat4 + stat16 (static
+# arrays -> 240w/w71={0,n,n}, stat16 exercises gp_stg_q>255), viewport-
+# Count=17 refusal.  Regenerate with vn_golden.py --mvp-session
+# ue_sm5_mvp 1.  Reuses the default-geometry sim binary.
+set +e
+(cd "$ROOT/verif/tb/apu" && stdbuf -o0 -e0 \
+  "$OUT/sim/tb_g6lc_apu_vnfront" +ses=ue_sm5_mvp) \
+  > "$OUT/sim-mvp.log" 2>&1
+rc=$?
+set -e
+echo "SIM-MVP rc=$rc"
+cat "$OUT/sim-mvp.log"
+if ! grep -q '^PASS tb_g6lc_apu_vnfront ' "$OUT/sim-mvp.log"; then
+  echo "SIM-MVP FAILED"
+  exit 1
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "SIM-MVP rc=$rc despite PASS"
+  exit 1
+fi
 if [ "${VNFRONT_SYNTH:-0}" != 1 ]; then
   exit 0
 fi
