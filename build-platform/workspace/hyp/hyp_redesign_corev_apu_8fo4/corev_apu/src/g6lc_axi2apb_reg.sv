@@ -96,6 +96,19 @@ module g6lc_axi2apb_reg #(
     return next_addr(cnt_q + 1);
   endfunction
 
+  // Pre-register `step_addr_q` one cycle ahead (IDLE / WR_WCAP / APB_SETUP
+  // always precede APB_ACCESS / RD_SEND by >=1 cycle while ax_addr_q/cnt_q/
+  // upper_wrap_q are stable!), eliminating the 64-bit step_addr() adder + wrap
+  // comparator off the pready_i / r_ready critical capture edges.
+  logic [AXI_ADDR_WIDTH-1:0] step_addr_c, step_addr_q;
+  logic [7:0]                cnt_p1_c;
+  assign cnt_p1_c    = cnt_q + 8'd1;
+  assign step_addr_c = step_addr();
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_step_addr_pre
+    if (!rst_ni) step_addr_q <= '0;
+    else         step_addr_q <= step_addr_c;
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_axi2apb_reg
     if (!rst_ni) begin
       state_q      <= IDLE;
@@ -118,8 +131,6 @@ module g6lc_axi2apb_reg #(
       paddr_q      <= '0;
       pwdata_q     <= '0;
     end else begin
-      // APB bus defaults: penable follows psel by one cycle (protocol shape);
-      // cleared in the cycle after an access completes.
       psel_q    <= 1'b0;
       penable_q <= 1'b0;
 
@@ -135,12 +146,11 @@ module g6lc_axi2apb_reg #(
                                               slv_req_i.ar.len);
             req_addr_q   <= slv_req_i.ar.addr;
             wr_q         <= 1'b0;
-            // APB setup cycle (registered drive)
-            psel_q   <= 1'b1;
-            penable_q <= 1'b0;
-            pwrite_q <= 1'b0;
-            paddr_q  <= APB_ADDR_WIDTH'(slv_req_i.ar.addr);
-            state_q  <= APB_SETUP;
+            psel_q       <= 1'b1;
+            penable_q    <= 1'b0;
+            pwrite_q     <= 1'b0;
+            paddr_q      <= APB_ADDR_WIDTH'(slv_req_i.ar.addr);
+            state_q      <= APB_SETUP;
           end else if (slv_req_i.aw_valid) begin
             id_q         <= slv_req_i.aw.id;
             ax_addr_q    <= slv_req_i.aw.addr;
@@ -155,7 +165,6 @@ module g6lc_axi2apb_reg #(
           end
         end
 
-        // wait for a W beat before driving the write access
         WR_WCAP: begin
           if (slv_req_i.w_valid) begin
             w_data_q <= slv_req_i.w.data;
@@ -179,7 +188,6 @@ module g6lc_axi2apb_reg #(
         end
 
         APB_ACCESS: begin
-          // hold the access phase until a captured pready
           psel_q    <= 1'b1;
           penable_q <= 1'b1;
           if (pready_i) begin
@@ -191,12 +199,11 @@ module g6lc_axi2apb_reg #(
               if (w_last_q || (cnt_q == ax_len_q)) begin
                 state_q <= SEND_B;
               end else begin
-                cnt_q      <= cnt_q + 1;
-                req_addr_q <= step_addr();
+                cnt_q      <= cnt_p1_c;
+                req_addr_q <= step_addr_q;
                 state_q    <= WR_WCAP;
               end
             end else begin
-              // every read beat is sent before the next APB access starts
               state_q <= RD_SEND;
             end
           end
@@ -207,12 +214,12 @@ module g6lc_axi2apb_reg #(
             if (cnt_q == ax_len_q) begin
               state_q <= IDLE;
             end else begin
-              cnt_q      <= cnt_q + 1;
-              req_addr_q <= step_addr();
+              cnt_q      <= cnt_p1_c;
+              req_addr_q <= step_addr_q;
               psel_q     <= 1'b1;
               penable_q  <= 1'b0;
               pwrite_q   <= 1'b0;
-              paddr_q    <= APB_ADDR_WIDTH'(step_addr());
+              paddr_q    <= APB_ADDR_WIDTH'(step_addr_q);
               state_q    <= APB_SETUP;
             end
           end

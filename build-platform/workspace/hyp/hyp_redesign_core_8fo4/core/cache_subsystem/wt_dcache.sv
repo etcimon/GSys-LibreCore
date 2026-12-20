@@ -185,15 +185,18 @@ module wt_dcache
   logic     [                  DCACHE_PORTS-1:0][   G6LCCfg.DCACHE_TAG_WIDTH-1:0] rd_tag;
   logic     [                  DCACHE_PORTS-1:0][        DCACHE_CL_IDX_WIDTH-1:0] rd_idx;
   logic     [                  DCACHE_PORTS-1:0][G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] rd_off;
-  logic     [                  G6LCCfg.XLEN-1:0]                                  rd_data;
-  logic     [     G6LCCfg.DCACHE_USER_WIDTH-1:0]                                  rd_user;
-  logic     [      G6LCCfg.DCACHE_SET_ASSOC-1:0]                                  rd_vld_bits;
-  logic     [      G6LCCfg.DCACHE_SET_ASSOC-1:0]                                  rd_hit_oh;
+  // Per-port registered read responses from wt_dcache_mem: index k is the
+  // response belonging to read port k, so each controller/wbuffer samples
+  // only its own lookup or fill result.
+  logic     [                  DCACHE_PORTS-1:0][   G6LCCfg.XLEN-1:0]      rd_data;
+  logic     [                  DCACHE_PORTS-1:0][G6LCCfg.DCACHE_USER_WIDTH-1:0] rd_user;
+  logic     [                  DCACHE_PORTS-1:0][ G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_vld_bits;
+  logic     [                  DCACHE_PORTS-1:0][ G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_hit_oh;
 
   // miss unit <-> wbuffer
   logic     [         G6LCCfg.DCACHE_MAX_TX-1:0][               G6LCCfg.PLEN-1:0] tx_paddr;
   logic     [         G6LCCfg.DCACHE_MAX_TX-1:0]                                  tx_vld;
-  logic                                                                           wbuffer_fwd_hit;
+  logic     [                  DCACHE_PORTS-1:0]                                  wbuffer_fwd_hit;
 
   // wbuffer <-> memory
   // hyp8: export bundle carries WbufDepth+1 words (in-flight pending record).
@@ -366,11 +369,11 @@ assign rd_prio[k] = 1'b1;
           .rd_req_o       (rd_req[k]),
           .rd_tag_only_o  (rd_tag_only[k]),
           .rd_ack_i       (rd_ack[k]),
-          .rd_data_i      (rd_data),
-          .rd_user_i      (rd_user),
-          .rd_vld_bits_i  (rd_vld_bits),
-          .rd_hit_oh_i    (rd_hit_oh),
-          .wbuffer_fwd_hit_i(wbuffer_fwd_hit),
+          .rd_data_i      (rd_data[k]),
+          .rd_user_i      (rd_user[k]),
+          .rd_vld_bits_i  (rd_vld_bits[k]),
+          .rd_hit_oh_i    (rd_hit_oh[k]),
+          .wbuffer_fwd_hit_i(wbuffer_fwd_hit[k]),
           .dbg_st_o       (dbg_ctrl_st_o[k])
       );
     end else begin
@@ -450,11 +453,11 @@ assign rd_prio[k] = 1'b1;
         .rd_req_o       (rd_req[LD_PORT_B]),
         .rd_tag_only_o  (rd_tag_only[LD_PORT_B]),
         .rd_ack_i       (rd_ack[LD_PORT_B]),
-        .rd_data_i      (rd_data),
-        .rd_user_i      (rd_user),
-        .rd_vld_bits_i  (rd_vld_bits),
-        .rd_hit_oh_i    (rd_hit_oh),
-        .wbuffer_fwd_hit_i(wbuffer_fwd_hit),
+        .rd_data_i      (rd_data[LD_PORT_B]),
+        .rd_user_i      (rd_user[LD_PORT_B]),
+        .rd_vld_bits_i  (rd_vld_bits[LD_PORT_B]),
+        .rd_hit_oh_i    (rd_hit_oh[LD_PORT_B]),
+        .wbuffer_fwd_hit_i(wbuffer_fwd_hit[LD_PORT_B]),
         .dbg_st_o       (dbg_ctrl_st_o[LD_PORT_B])
     );
 
@@ -494,15 +497,22 @@ assign rd_prio[k] = 1'b1;
     logic [G6LCCfg.XLEN-1:0] ld_rp_rdata_q [1:0];
     logic [G6LCCfg.DCACHE_USER_WIDTH-1:0] ld_rp_ruser_q [1:0];
 
-    // fed controller's dcache slot + FSM state.  wt_dcache_ctrl::state_e has
-    // IDLE=0, READ=1; once granted, leaving READ means the tag is captured.
-    wire  [3:0] ld_dbg = dbg_ctrl_st_o[ld_feed_q ? LD_PORT_B : 1];
-    wire        ld_committed = ld_gnt_q && (ld_dbg != 4'd1);
+    // per-controller FSM state + fed controller's state.  wt_dcache_ctrl::state_e
+    // has IDLE=0, READ=1; once granted, leaving READ (or presenting tag_valid /
+    // a same-cycle kill/rvalid) means the tag phase is finished.
+    wire  [3:0] ld_ctrl_st [1:0];
+    assign ld_ctrl_st[0] = dbg_ctrl_st_o[1];
+    assign ld_ctrl_st[1] = dbg_ctrl_st_o[LD_PORT_B];
+    wire  [3:0] ld_dbg = ld_ctrl_st[ld_feed_q];
+    wire        ld_committed = ld_gnt_q &&
+                               ((ld_dbg != 4'd1) || req_ports_i[1].tag_valid ||
+                                ld_req_o[ld_feed_q].data_rvalid);
 
-    // a controller can take a new request while it holds no committed one
+    // a controller can take a new request only while IDLE, holding no
+    // committed request, and with its pending response slot drained
     wire ld_free [1:0];
-    assign ld_free[0] = !ld_busy_q[0];
-    assign ld_free[1] = !ld_busy_q[1];
+    assign ld_free[0] = !ld_busy_q[0] && !ld_rp_v_q[0] && (ld_ctrl_st[0] == 4'd0);
+    assign ld_free[1] = !ld_busy_q[1] && !ld_rp_v_q[1] && (ld_ctrl_st[1] == 4'd0);
     // presentable request: data_req up, tag not yet driven (WAIT_GNT/IDLE
     // window).  req_port_o.data_id is ldbuf_free_index — a *reused* load-buffer
     // slot index, not a unique per-load id — so it must NOT be used to detect a
@@ -515,19 +525,25 @@ assign rd_prio[k] = 1'b1;
     wire ld_pick = (ld_free[0] & ld_free[1]) ? ld_rr_q : (ld_free[1] ? 1'b1 : 1'b0);
     wire ld_can_offer = !ld_feed_v_q && ld_new_req && (ld_free[0] | ld_free[1]);
 
-    // routed kill: only the controller still holding the head data_id sees it
+    // routed kill: only the controller still holding the head data_id sees it.
+    // Qualified with ld_head_q so [0] and [1] are mutually exclusive.
     wire ld_kill [1:0];
+    wire ld_kill_rv [1:0];
     for (genvar kk = 0; kk < 2; kk++) begin : gen_ld_kill
       assign ld_kill[kk] = req_ports_i[1].kill_req && ld_busy_q[kk] && ld_head_v_q &&
-                           (ld_out_id_q[kk] == ld_head_id_q);
+                           (ld_head_q == 1'(kk)) && (ld_out_id_q[kk] == ld_head_id_q);
+      assign ld_kill_rv[kk] = ld_kill[kk] && ld_req_o[kk].data_rvalid;
     end
+    wire ld_kill_any = ld_kill_rv[0] | ld_kill_rv[1];
 
-    // per-controller request drive: live stream to the feed target, parked
-    // (data_req=0, kill routed) to the other
+    // per-controller request drive: live stream to the feed target (data_req
+    // masked once granted so READ/READ_V cannot re-grant behind the splitter),
+    // parked (data_req=0, kill routed) to the other
     always_comb begin
       for (int kk = 0; kk < 2; kk++) begin
-        if (ld_feed_v_q && (ld_feed_q == kk)) begin
-          ld_req_i[kk] = req_ports_i[1];
+        if (ld_feed_v_q && (ld_feed_q == 1'(kk))) begin
+          ld_req_i[kk]          = req_ports_i[1];
+          ld_req_i[kk].data_req = req_ports_i[1].data_req && !ld_gnt_q;
         end else begin
           ld_req_i[kk] = '0;
         end
@@ -536,10 +552,22 @@ assign rd_prio[k] = 1'b1;
     end
 
     // merged load-port response: grant is the fed controller's (only it can
-    // see data_req), returns drain one pending response per cycle
+    // see data_req). A killed request's dummy data_rvalid bypasses ld_rp_v_q
+    // in the same cycle so load_unit's rkill_q / ex_pub observe data_rvalid
+    // while kill_req is high; normal completions drain one per cycle.
     always_comb begin
       ld_rsp_o.data_gnt = ld_req_o[0].data_gnt | ld_req_o[1].data_gnt;
-      if (ld_rp_v_q[0]) begin
+      if (ld_kill_rv[0]) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_req_o[0].data_rid;
+        ld_rsp_o.data_rdata  = ld_req_o[0].data_rdata;
+        ld_rsp_o.data_ruser  = ld_req_o[0].data_ruser;
+      end else if (ld_kill_rv[1]) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_req_o[1].data_rid;
+        ld_rsp_o.data_rdata  = ld_req_o[1].data_rdata;
+        ld_rsp_o.data_ruser  = ld_req_o[1].data_ruser;
+      end else if (ld_rp_v_q[0]) begin
         ld_rsp_o.data_rvalid = 1'b1;
         ld_rsp_o.data_rid    = ld_rp_rid_q[0];
         ld_rsp_o.data_rdata  = ld_rp_rdata_q[0];
@@ -589,21 +617,51 @@ assign rd_prio[k] = 1'b1;
           ld_rp_v_q[kk]   <= ld_rp_v_q[kk];
         end
 
+        // drain the pending response being presented this cycle (held when a
+        // same-cycle kill response preempted ld_rsp_o)
+        if (!ld_kill_any) begin
+          if (ld_rp_v_q[0])      ld_rp_v_q[0] <= 1'b0;
+          else if (ld_rp_v_q[1]) ld_rp_v_q[1] <= 1'b0;
+        end
+
+        // responses: free the ctrl; capture non-killed completions into the
+        // per-ctrl pending slot (killed dummy responses already bypassed
+        // combinatorially onto ld_rsp_o this cycle)
+        for (int kk = 0; kk < 2; kk++) begin
+          if (ld_req_o[kk].data_rvalid) begin
+            ld_busy_q[kk] <= 1'b0;
+            if (ld_head_v_q && (ld_head_q == 1'(kk))) begin
+              ld_head_v_q <= 1'b0;
+            end
+            if (!ld_kill[kk]) begin
+              ld_rp_v_q[kk]     <= 1'b1;
+              ld_rp_rid_q[kk]   <= ld_req_o[kk].data_rid;
+              ld_rp_rdata_q[kk] <= ld_req_o[kk].data_rdata;
+              ld_rp_ruser_q[kk] <= ld_req_o[kk].data_ruser;
+            end
+          end
+        end
+
         // start a feed on a presentable request when a ctrl is free
         if (ld_can_offer) begin
           ld_feed_v_q <= 1'b1;
           ld_feed_q   <= ld_pick;
           ld_gnt_q    <= 1'b0;
           ld_rr_q     <= ~ld_rr_q;
-        // release the feed once the ctrl is committed (tag captured) or the
-        // request was withdrawn before grant
+        // release the feed once the ctrl is committed (tag captured / killed)
+        // or the request was withdrawn before grant
         end else if (ld_feed_v_q &&
-                     (ld_committed || (!ld_gnt_q && !req_ports_i[1].data_req))) begin
+                     (ld_committed ||
+                      (!ld_gnt_q && !ld_req_o[ld_feed_q].data_gnt &&
+                       (!req_ports_i[1].data_req || req_ports_i[1].kill_req)))) begin
           ld_feed_v_q <= 1'b0;
+          ld_gnt_q    <= 1'b0;
         end
 
         // fed controller granted: mark busy, record id, update kill head
-        if (ld_feed_v_q && ld_req_o[ld_feed_q].data_gnt) begin
+        // (placed after response handling so a simultaneous return on the
+        // other ctrl does not clear the newly-installed ld_head_v_q)
+        if (ld_feed_v_q && !ld_gnt_q && ld_req_o[ld_feed_q].data_gnt) begin
           ld_gnt_q              <= 1'b1;
           ld_busy_q[ld_feed_q]  <= 1'b1;
           ld_out_id_q[ld_feed_q]<= req_ports_i[1].data_id;
@@ -611,20 +669,6 @@ assign rd_prio[k] = 1'b1;
           ld_head_q             <= ld_feed_q;
           ld_head_id_q          <= req_ports_i[1].data_id;
         end
-
-        // responses: capture into the per-ctrl pending slot, free the ctrl
-        for (int kk = 0; kk < 2; kk++) begin
-          if (ld_req_o[kk].data_rvalid) begin
-            ld_busy_q[kk]      <= 1'b0;
-            ld_rp_v_q[kk]      <= 1'b1;
-            ld_rp_rid_q[kk]    <= ld_req_o[kk].data_rid;
-            ld_rp_rdata_q[kk]  <= ld_req_o[kk].data_rdata;
-            ld_rp_ruser_q[kk]  <= ld_req_o[kk].data_ruser;
-          end
-        end
-        // drain the pending response being presented this cycle
-        if (ld_rp_v_q[0])      ld_rp_v_q[0] <= 1'b0;
-        else if (ld_rp_v_q[1]) ld_rp_v_q[1] <= 1'b0;
       end
     end
   end else begin : gen_ld_single
@@ -792,9 +836,9 @@ assign rd_prio[k] = 1'b1;
       .rd_req_o       (rd_req[STORE_PORT]),
       .rd_tag_only_o  (rd_tag_only[STORE_PORT]),
       .rd_ack_i       (rd_ack[STORE_PORT]),
-      .rd_data_i      (rd_data),
-      .rd_vld_bits_i  (rd_vld_bits),
-      .rd_hit_oh_i    (rd_hit_oh),
+      .rd_data_i      (rd_data[STORE_PORT]),
+      .rd_vld_bits_i  (rd_vld_bits[STORE_PORT]),
+      .rd_hit_oh_i    (rd_hit_oh[STORE_PORT]),
       // incoming invalidations/cache refills
       .wr_cl_vld_i    (wr_cl_vld),
       .wr_cl_idx_i    (wr_cl_idx),
@@ -834,6 +878,23 @@ assign rd_prio[k] = 1'b1;
   // memory arrays, arbitration and tag comparison
   ///////////////////////////////////////////////////////
 
+  // Port of the read fill currently being written back. miss_rtrn_vld is
+  // per-port and the MSHR returns one fill per cycle, so the read-port bits
+  // are one-hot; the lowest set bit wins for determinism. STORE_PORT (the
+  // write-buffer slot) is masked out: store fills do not feed a load's
+  // MISS_RTRN_V readback, so they must not claim a response slot.
+  logic [$clog2(DCACHE_PORTS)-1:0] rd_fill_port;
+  logic                          rd_fill_port_v;
+  logic [DCACHE_PORTS-1:0]       rd_fill_mask;
+  assign rd_fill_mask = {1'b0, {(DCACHE_PORTS-1){1'b1}}};
+  always_comb begin
+    rd_fill_port_v = |(miss_rtrn_vld & rd_fill_mask);
+    rd_fill_port  = '0;
+    for (int p = DCACHE_PORTS-1; p >= 0; p--)
+      if (miss_rtrn_vld[p] && rd_fill_mask[p])
+        rd_fill_port = p;
+  end
+
   wt_dcache_mem #(
       .G6LCCfg(G6LCCfg),
       .HypCfg(HypCfg),
@@ -845,6 +906,8 @@ assign rd_prio[k] = 1'b1;
       .rst_ni         (rst_ni),
       // read ports
       .rd_prio_i      (rd_prio),
+      .rd_fill_port_i (rd_fill_port),
+      .rd_fill_port_v_i(rd_fill_port_v),
       .rd_tag_i       (rd_tag),
       .rd_idx_i       (rd_idx),
       .rd_off_i       (rd_off),

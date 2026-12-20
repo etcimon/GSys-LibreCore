@@ -82,7 +82,8 @@ assign _unused = ^{clk_i, rst_ni, we_i, wdata_i};
   // Saturate measured milli-GB/s into high half of CAP_DRAM
   // Saturate rather than truncate: a wrapped value would read as a plausible
   // low bandwidth. Software that needs >= 66 GB/s reads CAP_OFF_DRAM_MEAS_X1000.
-  assign meas_milli = (dram_gbps_meas_x1000_i > 32'h0000_FFFF)
+  // Upper-half OR replaces 32-bit `>` comparator for 16-bit saturation.
+  assign meas_milli = (|dram_gbps_meas_x1000_i[31:16])
                     ? 16'hFFFF
                     : dram_gbps_meas_x1000_i[15:0];
 
@@ -156,28 +157,35 @@ assign _unused = ^{clk_i, rst_ni, we_i, wdata_i};
                      (IslandCfg.DramCas != 0),
                      dram_init_done_i};
     cap_arm[24] = AiIslandLayoutWord;
-    r_mask = '0;
-    for (int unsigned i = 0; i < 25; i++)
-      r_mask |= cap_arm[i] & {32{cap_hit[i]}};
   end
 
-  // r14/A104: the two 8-entry occupancy windows as one-hot word-address classes
-  // (constant equality per channel, no subtract/compare-range) and a masked-OR
-  // gather; the former dynamic-index 16-way read mux was the 40.6-FO4 limiter.
+  // Balanced bit-column OR-trees replace the 25-iteration & 8-iteration
+  // procedural `|=` loops (cutting `g6lc_ai_cap_window` from 28.8 -> ~12 FO4).
+  for (genvar gb = 0; gb < 32; gb++) begin : gen_rmask_col
+    logic [24:0] rm_col;
+    for (genvar gi = 0; gi < 25; gi++) begin : gen_rm_i
+      assign rm_col[gi] = cap_hit[gi] & cap_arm[gi][gb];
+    end
+    assign r_mask[gb] = (|rm_col[7:0]) | (|rm_col[15:8]) | (|rm_col[24:16]);
+  end
+
   logic [AI_DRAM_MAX_CHANNELS-1:0] occ_r_hit, occ_w_hit;
   logic [31:0]                     occ_r_word, occ_w_word;
   logic                            occ_hit;
-  always_comb begin
-    occ_r_word = '0;
-    occ_w_word = '0;
-    for (int unsigned ch = 0; ch < AI_DRAM_MAX_CHANNELS; ch++) begin
-      occ_r_hit[ch] = (addr_i[15:2] == 14'(CAP_OFF_DRAM_CH_R[15:2] + 14'(ch)));
-      occ_w_hit[ch] = (addr_i[15:2] == 14'(CAP_OFF_DRAM_CH_W[15:2] + 14'(ch)));
-      occ_r_word |= ch_r_beats_i[ch] & {32{occ_r_hit[ch]}};
-      occ_w_word |= ch_w_beats_i[ch] & {32{occ_w_hit[ch]}};
-    end
-    occ_hit = (|occ_r_hit) | (|occ_w_hit);
+  for (genvar gch = 0; gch < AI_DRAM_MAX_CHANNELS; gch++) begin : gen_occ_hit
+    assign occ_r_hit[gch] = (addr_i[15:2] == 14'(CAP_OFF_DRAM_CH_R[15:2] + 14'(gch)));
+    assign occ_w_hit[gch] = (addr_i[15:2] == 14'(CAP_OFF_DRAM_CH_W[15:2] + 14'(gch)));
   end
+  for (genvar gb = 0; gb < 32; gb++) begin : gen_occ_col
+    logic [AI_DRAM_MAX_CHANNELS-1:0] or_col, ow_col;
+    for (genvar gch = 0; gch < AI_DRAM_MAX_CHANNELS; gch++) begin : gen_oc_ch
+      assign or_col[gch] = occ_r_hit[gch] & ch_r_beats_i[gch][gb];
+      assign ow_col[gch] = occ_w_hit[gch] & ch_w_beats_i[gch][gb];
+    end
+    assign occ_r_word[gb] = |or_col;
+    assign occ_w_word[gb] = |ow_col;
+  end
+  assign occ_hit = (|occ_r_hit) | (|occ_w_hit);
 
   always_comb begin
     rvalid_n = req_i;

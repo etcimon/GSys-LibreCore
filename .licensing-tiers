@@ -180,6 +180,7 @@ T   verif/tb/**
 T   verif/tests/**
 T   verif/sv-timing-tests/**
 T   verif/sim/**
+T   verif/devtools/**
 # Linux / OpenSBI reference software and payload (not-quite-RTL).
 T   software/**
 # quantum_ai: the cycle-function research package. Sole-authorship (Case A)

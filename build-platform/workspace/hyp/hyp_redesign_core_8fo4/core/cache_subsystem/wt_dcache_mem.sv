@@ -50,11 +50,22 @@ module wt_dcache_mem
     input logic [NumPorts-1:0] rd_req_i,  // read the word at offset off_i[:3] in all ways
     input  logic  [NumPorts-1:0]                              rd_tag_only_i,      // only do a tag/valid lookup, no access to data arrays
     input logic [NumPorts-1:0] rd_prio_i,  // 0: low prio, 1: high prio
+    // Index + valid of the read port whose cacheline-fill word is being
+    // written this cycle (missunit miss_rtrn_vld qualified to read ports).
+    // Routes the refill response to that port's slot rather than the last
+    // read grant, so a MISS_RTRN_V sample never reads a neighbour's word.
+    input logic [$clog2(NumPorts)-1:0] rd_fill_port_i,
+    input logic                        rd_fill_port_v_i,
     output logic [NumPorts-1:0] rd_ack_o,
-    output logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_vld_bits_o,
-    output logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_hit_oh_o,
-    output logic [G6LCCfg.XLEN-1:0] rd_data_o,
-    output logic [G6LCCfg.DCACHE_USER_WIDTH-1:0] rd_user_o,
+    // Per-port registered read responses (piped arm). Each slot holds that
+    // port's most recent completed lookup/fill result, so a controller
+    // always samples its own response and is immune to a neighbour port's
+    // interleaved grant -- the shared single-server readout could otherwise
+    // hand one port's verdict/data to another controller's READ_V sample.
+    output logic [NumPorts-1:0][G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_vld_bits_o,
+    output logic [NumPorts-1:0][G6LCCfg.DCACHE_SET_ASSOC-1:0] rd_hit_oh_o,
+    output logic [NumPorts-1:0][G6LCCfg.XLEN-1:0] rd_data_o,
+    output logic [NumPorts-1:0][G6LCCfg.DCACHE_USER_WIDTH-1:0] rd_user_o,
 
     // only available on port 0, uses address signals of port 0
     input logic                                      wr_cl_vld_i,
@@ -92,7 +103,7 @@ module wt_dcache_mem
     input wbuffer_t [G6LCCfg.WtDcacheFixupDepth:0] fixup_wbuffer_i,
     // Full XLEN word present in wbuffer/fixup: load can complete without a
     // miss refill (store still buffered, not yet a TX). Not a miss-unit mask.
-    output logic wbuffer_fwd_hit_o
+    output logic [NumPorts-1:0] wbuffer_fwd_hit_o
 );
 
   // A139 design proposal; vocabulary: architecture/RTL-PIPELINE-PLANS.md.
@@ -649,6 +660,23 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
     logic [DCACHE_CL_IDX_WIDTH-1:0]                   pidx_t1_q, pidx_t2_q;
     logic [G6LCCfg.DCACHE_OFFSET_WIDTH-1:0]           poff_t1_q, poff_t2_q;
 
+    // Per-port response attribution. psel_t1_q/pval_t1_q describe the granted
+    // read port whose operands the T1 stage captured: vld_sel_q delayed one
+    // stage names that port, and rd_acked delayed into this stage qualifies
+    // it as a serviced grant (an inv/wr_cl-blocked grant produces no result).
+    // pfill_t1_q/pfill_v_t1_q name the miss port a cacheline-fill word
+    // belongs to, so a refill lands in that port's slot, not the last grant's.
+    logic [$clog2(NumPorts)-1:0] psel_t1_q, pfill_t1_q;
+    logic                        pval_t1_q, pfill_v_t1_q, rd_acked_q1;
+    // Holding registers: each port's latest completed response. Written at
+    // the same T2 edge as rd_data_q so presentation timing is unchanged, but
+    // persistent per port so a controller can never sample a neighbour's
+    // interleaved result.
+    logic [NumPorts-1:0][G6LCCfg.DCACHE_SET_ASSOC-1:0] pp_hit_q,  pp_vld_q;
+    logic [NumPorts-1:0][G6LCCfg.XLEN-1:0]             pp_data_q;
+    logic [NumPorts-1:0][G6LCCfg.DCACHE_USER_WIDTH-1:0] pp_user_q;
+    logic [NumPorts-1:0]                               pp_fwd_q;
+
     assign hit_sel         = hit_t1_q;
 `ifdef G6LC_MUT_WBUF_FWD_LIVE_T2
     // Review mutation: the pre-fix T2 readout -- the hit one-hot and the
@@ -690,11 +718,13 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
     assign rd_refill_user  = refill_user_q;
     assign fwd_hit_c       = (|wbuf_hit_oh_q) && (&wbuffer_be);
 
-    assign rd_hit_oh_o      = hit_t2_q;
-    assign rd_vld_bits_o    = vld_t2_q;
-    assign rd_data_o        = rd_data_q;
-    assign rd_user_o        = rd_user_q;
-    assign wbuffer_fwd_hit_o = fwd_hit_q;
+    for (genvar p = 0; p < NumPorts; p++) begin : gen_pp_rsp
+      assign rd_hit_oh_o[p]       = pp_hit_q[p];
+      assign rd_vld_bits_o[p]     = pp_vld_q[p];
+      assign rd_data_o[p]         = pp_data_q[p];
+      assign rd_user_o[p]         = pp_user_q[p];
+      assign wbuffer_fwd_hit_o[p] = pp_fwd_q[p];
+    end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_rsp_t1
       if (!rst_ni) begin
@@ -712,6 +742,11 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         ptag_t1_q      <= '0;
         pidx_t1_q      <= '0;
         poff_t1_q      <= '0;
+        rd_acked_q1    <= 1'b0;
+        psel_t1_q      <= '0;
+        pval_t1_q      <= 1'b0;
+        pfill_t1_q     <= '0;
+        pfill_v_t1_q   <= 1'b0;
       end else begin
         hit_t1_q      <= rd_hit_oh_c;
         vld_t1_q      <= rd_vld_bits_c;
@@ -730,6 +765,15 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         refill_vld_q  <= wr_cl_vld_i;
         refill_word_q <= wr_cl_data_i[wr_cl_off*G6LCCfg.XLEN+:G6LCCfg.XLEN];
         refill_user_q <= wr_cl_user_i[wr_cl_off*G6LCCfg.DCACHE_USER_WIDTH+:G6LCCfg.DCACHE_USER_WIDTH];
+        // Attribution for the T2 result this stage feeds: the port whose
+        // operands are being captured (vld_sel_q) qualified by the serviced
+        // grant one cycle earlier (rd_acked_q1 = rd_acked delayed), and the
+        // miss port a simultaneous cacheline fill belongs to.
+        rd_acked_q1    <= rd_acked;
+        psel_t1_q      <= vld_sel_q;
+        pval_t1_q      <= rd_acked_q1;
+        pfill_t1_q     <= rd_fill_port_i;
+        pfill_v_t1_q   <= rd_fill_port_v_i;
       end
     end
 
@@ -743,6 +787,13 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         ptag_t2_q <= '0;
         pidx_t2_q <= '0;
         poff_t2_q <= '0;
+        for (int p = 0; p < NumPorts; p++) begin
+          pp_hit_q[p]  <= '0;
+          pp_vld_q[p]  <= '0;
+          pp_data_q[p] <= '0;
+          pp_user_q[p] <= '0;
+          pp_fwd_q[p]  <= 1'b0;
+        end
       end else begin
         hit_t2_q  <= hit_t1_q;
         vld_t2_q  <= vld_t1_q;
@@ -752,6 +803,27 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         ptag_t2_q <= ptag_t1_q;
         pidx_t2_q <= pidx_t1_q;
         poff_t2_q <= poff_t1_q;
+        // Route this T2 result into the owning port's holding slot at the
+        // same edge rd_data_q latches, so presentation timing is unchanged.
+        // A serviced lookup's verdict+data belong to the granted port (psel);
+        // when a cacheline fill is also in flight its word belongs to the
+        // miss port (pfill) -- the lookup port keeps only its verdict because
+        // the fill overrode rd_data_c and its ctrl replays on wr_cl_vld_i.
+        for (int p = 0; p < NumPorts; p++) begin : gen_pp_cap
+          if (pval_t1_q && (psel_t1_q == p)) begin
+            pp_hit_q[p]  <= hit_t1_q;
+            pp_vld_q[p]  <= vld_t1_q;
+            pp_fwd_q[p]  <= fwd_hit_c;
+            if (!refill_vld_q) begin
+              pp_data_q[p] <= rd_data_c;
+              pp_user_q[p] <= rd_user_c;
+            end
+          end
+          if (refill_vld_q && pfill_v_t1_q && (pfill_t1_q == p)) begin
+            pp_data_q[p] <= rd_data_c;
+            pp_user_q[p] <= rd_user_c;
+          end
+        end
       end
     end
 
@@ -857,11 +929,16 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
     assign wbuffer_ruser   = fwd_user_c;
     assign fwd_hit_c       = (|wbuffer_hit_oh) && (&wbuffer_be);
 
-    assign rd_hit_oh_o      = rd_hit_oh_c;
-    assign rd_vld_bits_o    = rd_vld_bits_c;
-    assign rd_data_o        = rd_data_c;
-    assign rd_user_o        = rd_user_c;
-    assign wbuffer_fwd_hit_o = fwd_hit_c;
+    // Single-cycle arm keeps the shared broadcast on every port: with no
+    // registered response there is no holding register to attribute a result
+    // to, matching the pre-per-port behaviour exactly.
+    for (genvar p = 0; p < NumPorts; p++) begin : gen_pp_rsp_live
+      assign rd_hit_oh_o[p]       = rd_hit_oh_c;
+      assign rd_vld_bits_o[p]     = rd_vld_bits_c;
+      assign rd_data_o[p]         = rd_data_c;
+      assign rd_user_o[p]         = rd_user_c;
+      assign wbuffer_fwd_hit_o[p] = fwd_hit_c;
+    end
   end
 
   ///////////////////////////////////////////////////////

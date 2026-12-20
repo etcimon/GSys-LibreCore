@@ -365,6 +365,20 @@ module load_store_unit
   logic ld_valid_i;
   logic ld_translation_req;
   logic st_translation_req, g6lc_st_translation_req, acc_st_translation_req;
+  // tdb_13653: speculative-walk suppression for BOTH loads and stores. A
+  // non-commit-head load/store probes the staged DTLB for hits but never
+  // launches a PTW walk on a miss (rfix131a-03 load side; the store side is
+  // what WtDcacheLoadPorts=2's faster load return exposed on the *_clean
+  // smokes). While a store waits in WAIT_TRANSLATION the LSU head stays on
+  // it (pop_st_o=0), so lsu_ctrl.fu==STORE and lsu_ctrl.trans_id is the
+  // store's own tid. Both sides additionally suppress their walk when the
+  // head tid is already cancelled / no longer live — the ghosted-branch edge
+  // where a wrong-path access can sit at the commit head for a cycle before
+  // the scoreboard's cancel lands (walk_clean's faulting vaddr=0 load did
+  // exactly this: cancelled_mask set, trans_id==commit, yet it walked).
+  // A surviving correct-path access simply waits until it becomes the commit
+  // head, at which point the walk proceeds normally.
+  logic lsu_no_walk;
   logic [G6LCCfg.VLEN-1:0] ld_vaddr;
   logic [            31:0] ld_tinst;
   logic                    ld_hs_ld_st_inst;
@@ -423,6 +437,15 @@ module load_store_unit
   // MMU e.g.: TLBs/PTW
   // -------------------
 
+  always_comb begin
+    lsu_no_walk = G6LCCfg.OoOEn && G6LCCfg.SpeculativeSb && lsu_ctrl.valid &&
+                  (((lsu_ctrl.fu == LOAD && !st_translation_req) ||
+                    (lsu_ctrl.fu == STORE)) &&
+                   (lsu_ctrl.trans_id != commit_tran_id_i ||
+                    cancelled_mask_i[lsu_ctrl.trans_id] ||
+                    !sb_live_i[lsu_ctrl.trans_id]));
+  end
+
   if (G6LCCfg.MmuPresent) begin : gen_mmu
     localparam HYP_EXT = G6LCCfg.RVH ? 1 : 0;
 
@@ -455,12 +478,12 @@ module load_store_unit
         .lsu_vaddr_i(mmu_vaddr),
         .lsu_tinst_i(mmu_tinst),
         .lsu_is_store_i(st_translation_req),
-        // Speculative OoO loads probe the staged DTLB for hits (avoiding the
-        // TlbStages>=2 IDLE<->WAIT_SPEC_LOAD replay storm) without ever
-        // launching a PTW walk on a miss (preserves rfix131a-03).
-        .lsu_no_walk_i(G6LCCfg.OoOEn && G6LCCfg.SpeculativeSb &&
-                       !st_translation_req && (lsu_ctrl.fu == LOAD) && lsu_ctrl.valid &&
-                       (lsu_ctrl.trans_id != commit_tran_id_i)),
+        // Speculative OoO loads AND stores probe the staged DTLB for hits
+        // (avoiding the TlbStages>=2 IDLE<->WAIT_SPEC_LOAD replay storm)
+        // without ever launching a PTW walk on a miss (preserves rfix131a-03;
+        // the store side is the WtDcacheLoadPorts=2 hardening, tdb_13653).
+        // See the lsu_no_walk assign above for the commit-head test.
+        .lsu_no_walk_i(lsu_no_walk),
         .csr_hs_ld_st_inst_o(csr_hs_ld_st_inst_o),
         .lsu_dtlb_hit_o(dtlb_hit),  // send in the same cycle as the request
         .lsu_dtlb_ppn_o(dtlb_ppn),  // send in the same cycle as the request

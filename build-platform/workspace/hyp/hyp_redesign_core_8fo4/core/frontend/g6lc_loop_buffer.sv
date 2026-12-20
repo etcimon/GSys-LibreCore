@@ -105,6 +105,7 @@ module g6lc_loop_buffer
   // select -> compare. No new latency: the register input, not the fetch
   // path, carries the reconstruction adder.
   logic [G6LCCfg.VLEN-1:0] pc_cur_q, pc_cur_d;
+  logic [G6LCCfg.VLEN-1:0] fill_cur_q, fill_cur_d;
   localparam int unsigned EW = (HypCfg.FeEpochBits > 0) ? HypCfg.FeEpochBits : 1;
   // hyp8: epoch the body was captured under; a hit is only offered while that
   // epoch is still the live fetch epoch
@@ -225,23 +226,34 @@ assign span_bytes = cf_pc_i - cf_target_i;
   endfunction
 
   // Lookup hit compare. r49: the expected head PC is the registered pc_cur_q
-  // (base_q + replay_q<<ALIGN by invariant), so the hit is one VLEN equality.
-  logic seq_in_body, seq_epoch;
+  // (base_q + replay_q<<ALIGN by invariant), so the hit is one chunked equality.
+  logic seq_in_body, seq_epoch, lookup_eq_cur, lookup_eq_hit, fill_eq_cur;
+  if (G6LCCfg.VLEN == 64) begin : gen_eq64
+    assign lookup_eq_cur = (lookup_vaddr_i[15:0]  == pc_cur_q[15:0])  &&
+                           (lookup_vaddr_i[31:16] == pc_cur_q[31:16]) &&
+                           (lookup_vaddr_i[47:32] == pc_cur_q[47:32]) &&
+                           (lookup_vaddr_i[63:48] == pc_cur_q[63:48]);
+    assign lookup_eq_hit = (lookup_vaddr_i[15:0]  == hit_vaddr_q[15:0])  &&
+                           (lookup_vaddr_i[31:16] == hit_vaddr_q[31:16]) &&
+                           (lookup_vaddr_i[47:32] == hit_vaddr_q[47:32]) &&
+                           (lookup_vaddr_i[63:48] == hit_vaddr_q[63:48]);
+    assign fill_eq_cur   = (fill_vaddr_i[15:0]  == fill_cur_q[15:0])  &&
+                           (fill_vaddr_i[31:16] == fill_cur_q[31:16]) &&
+                           (fill_vaddr_i[47:32] == fill_cur_q[47:32]) &&
+                           (fill_vaddr_i[63:48] == fill_cur_q[63:48]);
+  end else begin : gen_eqn
+    assign lookup_eq_cur = (lookup_vaddr_i == pc_cur_q);
+    assign lookup_eq_hit = (lookup_vaddr_i == hit_vaddr_q);
+    assign fill_eq_cur   = (fill_vaddr_i == fill_cur_q);
+  end
   assign seq_epoch   = arm_epoch_q == epoch_i;
   assign seq_in_body = {1'b0, replay_q} < body_len_q;
   logic seq_hit;
   assign seq_hit = enable_i && armed_q && lookup_valid_i && seq_epoch &&
-                   (lookup_vaddr_i == pc_cur_q) && seq_in_body;
+                   lookup_eq_cur && seq_in_body;
 
-  // hyp8: the hit and its payload are registered; the frontend suppresses the
-  // demand request on hold_o while the hit lands, then lbuf_inject takes the
-  // response port the next cycle. The registered hit survives a not-ready
-  // lookup cycle until consume — but only while the head it was detected for
-  // is still presented under the same epoch (hit_live). A reseed/redirect that
-  // re-pushes the FTQ under a held hit would otherwise inject the OLD block's
-  // bytes under the NEW head address (the inject uses ftq_head_vaddr).
   logic hit_live;
-  assign hit_live  = hit_q && lookup_valid_i && (lookup_vaddr_i == hit_vaddr_q) &&
+  assign hit_live  = hit_q && lookup_valid_i && lookup_eq_hit &&
                      (hit_epoch_q == epoch_i);
   assign hold_o    = seq_hit;
   assign data_o    = hit_data_q;
@@ -268,14 +280,13 @@ assign span_bytes = cf_pc_i - cf_target_i;
       // flush dominates: a coincident detection does not re-arm the hit
       hit_q <= 1'b0;
     end else if (consume_o && HypCfg.FeNextlineTagged) begin
-      // 1-cycle sequential/wrapped preload: next expected block is pc_cur_d
-      // (base_d + replay_d<<ALIGN) with payload data_d[replay_d]. hit_live
-      // re-verifies lookup_vaddr_i == hit_vaddr_q && epoch_i == hit_epoch_q
-      // at the next edge, so any non-loop FTQ head or redirect stands down.
+      // During consume_o, armed_q is 1 and capturing_q is 0 (unless a new arm
+      // arrives, in which case armed_d is 0 so hit_q clears); data_q holds the
+      // complete loop body without needing a combinational data_d bypass.
       hit_q       <= armed_d && (body_len_d != '0);
       hit_vaddr_q <= pc_cur_d;
       hit_epoch_q <= epoch_i;
-      hit_data_q  <= data_d[replay_d];
+      hit_data_q  <= data_q[replay_d];
     end else if (consume_o ||
                  (hit_q && !hit_live &&
                   !(HypCfg.FeNextlineTagged && !lookup_valid_i && (hit_epoch_q == epoch_i)))) begin
@@ -291,18 +302,13 @@ assign span_bytes = cf_pc_i - cf_target_i;
     end
   end
 
-  // Sequential fill accept (one EQ, no range cone)
+  // Sequential fill accept: fill_cur_q maintains base_q + fill_ptr_q<<ALIGN
+  // across every arm/fill/flush edge (exact counterpart of r49 pc_cur_q).
   logic fill_accept;
-  assign fill_accept = capturing_q && fill_valid_i && addr_eq(fill_vaddr_i, fill_low_sum) &&
+  assign fill_accept = capturing_q && fill_valid_i && fill_eq_cur &&
                        (body_len_q < NR_EXT) &&
                        (!HypCfg.FeNextlineTagged || (arm_epoch_q == epoch_i));
 
-  // r127: capture data write. Same next state as the former
-  // `if (fill_accept) data_d[fill_ptr_q] = fill_data_i` under the
-  // flush/enable skeleton, written as an explicit enable fan-out: the
-  // accept strobe feeds one decode per slot, and each slot enable feeds
-  // one select copy per byte lane, so the address-compare result is not
-  // the direct select of the whole capture array.
   if (DATA_W % 8 != 0) begin : gen_bad_data_w
     $error("g6lc_loop_buffer: DATA_W must be a whole number of bytes (capture byte lanes)");
   end
@@ -311,12 +317,12 @@ assign span_bytes = cf_pc_i - cf_target_i;
   assign fill_wr = !flush_i && enable_i && fill_accept;
   for (genvar k = 0; k < NR_ENTRIES; k++) begin : gen_fill_slot
     assign fill_we_slot[k] = fill_wr && (fill_ptr_q == IDX_W'(k));
-    for (genvar l = 0; l < DATA_W / 8; l++) begin : gen_lane
-      logic we;
-      assign we = fill_we_slot[k];
-      assign data_d[k][8*l +: 8] = we ? fill_data_i[8*l +: 8] : data_q[k][8*l +: 8];
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) data_q[k] <= '0;
+      else if (fill_we_slot[k]) data_q[k] <= fill_data_i;
     end
   end
+  assign data_d = data_q;
 
   // r115-E115-F3: the next-state bundle was one ~35-statement always_comb;
   // the timing model prices always_comb program order, so every output paid
@@ -406,27 +412,62 @@ assign span_bytes = cf_pc_i - cf_target_i;
 
       // ---- Sequential replay advance (wrap for next iteration) ----
       if (consume_o) begin
-        if ({1'b0, replay_q} + (IDX_W+1)'(1) >= body_len_q)
-          replay_d = '0;
-        else
-          replay_d = replay_q + IDX_W'(1);
+        replay_d = replay_next_c;
       end
     end
   end
 
-  // Expected head PC of the NEXT state, derived from the final base_d/
-  // replay_d (unconditional, so every arm/fill/consume/flush priority case
-  // is covered identically). Own always_comb: the reconstruction adder is a
-  // register input, off the fetch path and off the next-state bundle.
+  logic [IDX_W-1:0]        replay_next_c;
+  logic [G6LCCfg.VLEN-1:0] pc_cur_hold_c, pc_cur_next_c;
+  logic                    arm_start_c, fill_close_c;
+  assign replay_next_c = ({1'b0, replay_q} + (IDX_W+1)'(1) >= body_len_q)
+                       ? '0 : (replay_q + IDX_W'(1));
+  assign pc_cur_hold_c = (replay_q == '0)
+      ? base_q
+      : ({base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_q) << ALIGN));
+  assign pc_cur_next_c = (replay_next_c == '0)
+      ? base_q
+      : ({base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_next_c) << ALIGN));
+  assign arm_start_c = !flush_i && enable_i && short_back &&
+      (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
+      (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i));
+  assign fill_close_c = !flush_i && enable_i && fill_accept &&
+      ((HypCfg.FeNextlineTagged
+        ? (fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN] == end_q[G6LCCfg.VLEN-1:ALIGN])
+        : (fill_vaddr_i == end_q)) ||
+       (body_len_q == NR_EXT - (IDX_W+1)'(1)));
+
+  // Expected head PC of the NEXT state, with replay_next_c + pc_cur_next_c
+  // precomputed off flops before consume_o arrives.
   always_comb begin
-    pc_cur_d = (replay_d == '0)
+    if (flush_i) begin
+      pc_cur_d = '0;
+    end else if (!enable_i) begin
+      pc_cur_d = pc_cur_hold_c;
+    end else if (arm_start_c) begin
+      // When arm_start_c && consume_o coincide, body_len_d would have been '0
+      // before consume_o, but consume_o reads old body_len_q: preserve exact
+      // base_d (= cf_target_i) + replay_d<<ALIGN.
+      pc_cur_d = (!consume_o || (replay_next_c == '0))
+          ? cf_target_i
+          : ({cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_next_c) << ALIGN));
+    end else if (consume_o) begin
+      pc_cur_d = pc_cur_next_c;
+    end else if (fill_close_c) begin
+      pc_cur_d = base_q;
+    end else begin
+      pc_cur_d = pc_cur_hold_c;
+    end
+  end
+
+  always_comb begin
+    fill_cur_d = (fill_ptr_d == '0)
         ? base_d
-        : ({base_d[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_d) << ALIGN));
+        : ({base_d[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(fill_ptr_d) << ALIGN));
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      data_q      <= '0;
       body_len_q  <= '0;
       fill_ptr_q  <= '0;
       replay_q    <= '0;
@@ -437,8 +478,8 @@ assign span_bytes = cf_pc_i - cf_target_i;
       end_q       <= '0;
       arm_epoch_q <= '0;
       pc_cur_q    <= '0;
+      fill_cur_q  <= '0;
     end else begin
-      data_q      <= data_d;
       body_len_q  <= body_len_d;
       fill_ptr_q  <= fill_ptr_d;
       replay_q    <= replay_d;
@@ -449,6 +490,7 @@ assign span_bytes = cf_pc_i - cf_target_i;
       end_q       <= end_d;
       arm_epoch_q <= arm_epoch_d;
       pc_cur_q    <= pc_cur_d;
+      fill_cur_q  <= fill_cur_d;
     end
   end
 

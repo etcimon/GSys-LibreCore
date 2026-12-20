@@ -287,6 +287,52 @@ module g6lc_fe_override
   // target. The lowest slot that writes a prediction wins, which is the
   // same result as the old high-to-low overwrite, without a serial chain
   // of target muxes. The three-operand address adds stay per slot.
+  // Candidate target and fetchability per slot evaluated with flat one-hot
+  // selection and per-arm parallel fetchability (removes the 4-level priority
+  // ternary mux and post-mux predict_fetchable from the Stage-S cone).
+  logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] slot_pred_cand;
+  logic [NrInstr-1:0]                   slot_fetch;
+  logic                                 fetch_ras;
+  assign fetch_ras = g6lc_fetch_pkg::predict_fetchable(
+      G6LCCfg, 64'(l_ras_q.ra), fetch_translation_en_i);
+
+  for (genvar i = 0; i < NrInstr; i++) begin : gen_slot_cand
+    logic raw_lo_j, raw_ret, raw_jalr, raw_rvc_dir;
+    logic sel_lo_j, sel_ret, sel_jalr, sel_rvc, sel_rvi;
+    logic fetch_rvi, fetch_rvc, fetch_btb;
+
+    assign raw_lo_j    = (i == 0) && l_unaligned_q && rvi_jump_i[0];
+    assign raw_ret     = rvi_return_i[i] | rvc_return_i[i];
+    assign raw_jalr    = (G6LCCfg.BTBEntries != 0) && ~raw_ret
+                         && (rvi_jalr_i[i] | rvc_jalr_i[i] | rvc_jr_i[i]);
+    assign raw_rvc_dir = rvc_branch_i[i] | rvc_jump_i[i];
+
+    assign sel_lo_j = raw_lo_j;
+    assign sel_ret  = ~sel_lo_j & raw_ret;
+    assign sel_jalr = ~sel_lo_j & raw_jalr;
+    assign sel_rvc  = ~sel_lo_j & ~raw_ret & ~raw_jalr & raw_rvc_dir;
+    assign sel_rvi  = ~sel_lo_j & ~raw_ret & ~raw_jalr & ~raw_rvc_dir;
+
+    assign slot_pred_cand[i] =
+        (({G6LCCfg.VLEN{sel_lo_j | sel_rvi}} & direct_rvi_target[i]) |
+         ({G6LCCfg.VLEN{sel_rvc}}            & direct_rvc_target[i])) |
+        (({G6LCCfg.VLEN{sel_ret}}            & l_ras_q.ra)           |
+         ({G6LCCfg.VLEN{sel_jalr}}           & btb_shifted[i].target_address));
+
+    assign fetch_rvi = g6lc_fetch_pkg::predict_fetchable(
+        G6LCCfg, 64'(direct_rvi_target[i]), fetch_translation_en_i);
+    assign fetch_rvc = g6lc_fetch_pkg::predict_fetchable(
+        G6LCCfg, 64'(direct_rvc_target[i]), fetch_translation_en_i);
+    assign fetch_btb = g6lc_fetch_pkg::predict_fetchable(
+        G6LCCfg, 64'(btb_shifted[i].target_address), fetch_translation_en_i);
+
+    assign slot_fetch[i] =
+        ((sel_lo_j | sel_rvi) & fetch_rvi) |
+        (sel_rvc              & fetch_rvc) |
+        (sel_ret              & fetch_ras) |
+        (sel_jalr             & fetch_btb);
+  end
+
   cf_t [NrInstr-1:0] cf_type;
   logic [NrInstr-1:0] taken_rvi_cf, taken_rvc_cf;
   logic [NrInstr-1:0] slot_pred_v, slot_cf_v, slot_call_v;
@@ -304,7 +350,6 @@ module g6lc_fe_override
       taken_rvi_cf[i] = 1'b0;
       taken_rvc_cf[i] = 1'b0;
       slot_pred_v[i]  = 1'b0;
-      slot_pred[i]    = '0;
       slot_ras_pop[i] = 1'b0;
       slot_ras_upd[i] = '0;
       unique case ({
@@ -313,7 +358,6 @@ module g6lc_fe_override
         4'b0000: ;
         4'b0001: begin
           if (G6LCCfg.BTBEntries != 0 && btb_shifted[i].valid) begin
-            slot_pred[i]   = btb_shifted[i].target_address;
             slot_pred_v[i] = 1'b1;
             cf_type[i]     = JumpR;
           end
@@ -326,7 +370,6 @@ module g6lc_fe_override
         4'b0100: begin
           if (l_ras_q.valid) begin
             slot_ras_pop[i] = consumed_i[i];
-            slot_pred[i]    = l_ras_q.ra;
             slot_pred_v[i]  = 1'b1;
             cf_type[i]      = Return;
           end
@@ -344,7 +387,6 @@ module g6lc_fe_override
         default: ;
       endcase
       if (taken_rvc_cf[i] || taken_rvi_cf[i]) begin
-        slot_pred[i]   = taken_rvc_cf[i] ? direct_rvc_target[i] : direct_rvi_target[i];
         slot_pred_v[i] = 1'b1;
       end
       if (is_call[i]) begin
@@ -359,13 +401,13 @@ module g6lc_fe_override
       if (i == 0 && l_unaligned_q && instruction_valid[0] && rvi_jump_i[0]) begin
         cf_type[0]      = Jump;
         taken_rvi_cf[0] = 1'b1;
-        slot_pred[0]    = direct_rvi_target[0];
         slot_pred_v[0]  = 1'b1;
         if (rvi_call_i[0]) begin
           slot_ras_upd[0] = ras_upd4_c[0];
         end
       end
     end
+    assign slot_pred[i]   = slot_pred_v[i] ? slot_pred_cand[i] : '0;
     assign slot_cf_v[i]   = (cf_type[i] != NoCF);
     assign slot_call_v[i] = is_call[i];
   end
@@ -389,61 +431,43 @@ module g6lc_fe_override
   end
 
   logic pred_uncond;
+  logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] pred_addr_t, cf_pc_t, ras_upd_t;
+  logic [NrInstr-1:0]                   pred_tagdom_t, pred_uncond_t, ras_push_t;
+  for (genvar i = 0; i < NrInstr; i++) begin : gen_cf_terms
+    assign pred_addr_t[i]   = {G6LCCfg.VLEN{pred_win[i]}} & slot_pred_cand[i];
+    assign pred_tagdom_t[i] = pred_win[i]
+                              && (HypCfg.FeNextlineTagged
+                                  || (cf_type[i] == JumpR && CHK_TAGGED_BTB)
+                                  || (cf_type[i] == Return));
+    assign pred_uncond_t[i] = pred_win[i] && (cf_type[i] != Branch) && (cf_type[i] != NoCF);
+    assign cf_pc_t[i]       = {G6LCCfg.VLEN{cf_win[i]}} & l_addr_q[i];
+    assign ras_push_t[i]    = call_win[i] && consumed_i[i];
+    assign ras_upd_t[i]     = {G6LCCfg.VLEN{call_win[i]}} & slot_ras_upd[i];
+  end
+
   always_comb begin : cf_reduce
     predict_address = '0;
-    pred_tagdom     = 1'b0;
-    pred_uncond     = 1'b0;
     sel_cf_pc       = '0;
     ras_update_d    = '0;
-    ras_push_d      = 1'b0;
     for (int i = 0; i < NrInstr; i++) begin
-      // pred_win / cf_win / call_win are one-hot, so this is an OR tree.
-      predict_address |= pred_win[i] ? slot_pred[i] : '0;
-      pred_tagdom     |= pred_win[i]
-                         && (HypCfg.FeNextlineTagged
-                             || (cf_type[i] == JumpR && CHK_TAGGED_BTB)
-                             || (cf_type[i] == Return));
-      pred_uncond     |= pred_win[i] && (cf_type[i] != Branch) && (cf_type[i] != NoCF);
-      sel_cf_pc       |= cf_win[i]   ? l_addr_q[i]  : '0;
-      ras_push_d      |= call_win[i] && consumed_i[i];
-      ras_update_d    |= call_win[i] ? slot_ras_upd[i] : '0;
+      predict_address |= pred_addr_t[i];
+      sel_cf_pc       |= cf_pc_t[i];
+      ras_update_d    |= ras_upd_t[i];
     end
-    // A return slot sets ras_pop and a lower non-return does not clear it.
-    ras_pop_d = |slot_ras_pop;
   end
+  assign pred_tagdom = |pred_tagdom_t;
+  assign pred_uncond = |pred_uncond_t;
+  assign ras_push_d  = |ras_push_t;
+  assign ras_pop_d   = |slot_ras_pop;
 
   logic bp_valid;
-  always_comb begin : bp_valid_reduce
-    bp_valid = 1'b0;
-    for (int i = 0; i < NrInstr; i++) bp_valid |= (cf_type[i] != NoCF);
-  end
+  assign bp_valid = |slot_cf_v;
 
-  // fetchable + actually consumed (reference I19/L4 gates)
-  logic [7:0] cf_v8, cf_t8, cf_c8;
-  always_comb begin
-    cf_v8 = '0; cf_t8 = '0; cf_c8 = '0;
-    cf_v8[NrInstr-1:0] = instruction_valid;
-    cf_c8[NrInstr-1:0] = consumed_i;
-    for (int i = 0; i < NrInstr; i++) cf_t8[i] = (cf_type[i] != NoCF);
-  end
-
-  // r52-B3: fetchability evaluated per slot before the pred_win gather
-  // instead of after it. pred_win is one-hot, so
-  // |(pred_win & slot_fetch) == predict_fetchable(slot_pred[win]) ==
-  // predict_fetchable(predict_address) whenever bp_valid (every arm
-  // that sets cf_type!=NoCF also sets slot_pred_v — asserted below);
-  // !bp_valid makes both forms 0.
-  logic [NrInstr-1:0] slot_fetch;
-  for (genvar i = 0; i < NrInstr; i++) begin : gen_slot_fetch
-    assign slot_fetch[i] = g6lc_fetch_pkg::predict_fetchable(
-        G6LCCfg, 64'(slot_pred[i]), fetch_translation_en_i);
-  end
   logic pred_fetchable;
   assign pred_fetchable = |(pred_win & slot_fetch);
 
   logic bp_fire_live;
-  assign bp_fire_live = s_live && bp_valid && pred_fetchable
-      && g6lc_fetch_pkg::cf_consumed(cf_v8, cf_t8, cf_c8);
+  assign bp_fire_live = s_live && bp_valid && pred_fetchable && (|(slot_cf_v & consumed_i));
 
   // ------------------------------------------------------------------
   // Queue presentation (stage-S comb) — the window must be live and its
@@ -488,16 +512,11 @@ module g6lc_fe_override
   // The recorded stream guess for the block after this window came from the
   // request-time accept (want_*_line regs / FTQ entry). Agreement = the
   // fetch stream is already headed to the predicted target.
-  logic guess_ok;
-  logic fallthrough_override;
+  logic guess_ok, ft_arm, fallthrough_override;
   assign guess_ok = bp_valid &&
       ((l_line_taken_q && (l_line_target_q == predict_address)));
-  // When the tagged next-line table steered fetch to a taken target, a live
-  // Stage-S verdict with no taken CF (e.g. loop exit or prefix-filtered CF)
-  // whose window was consumed into instr_queue redirects to the queue frontier
-  // (resume_pc_i) and clears the line-table entry.
-  assign fallthrough_override = HypCfg.FeNextlineTagged && s_live &&
-      !bp_fire_live && l_line_taken_q && (|consumed_i);
+  assign ft_arm   = HypCfg.FeNextlineTagged && s_live && l_line_taken_q && (|consumed_i);
+  assign fallthrough_override = ft_arm && !bp_fire_live;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

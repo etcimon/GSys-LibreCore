@@ -1060,12 +1060,18 @@ module g6lc_iq_bank
     // broadcast share lo and tid, so the masked OR is that producer.
     // The tag compare is the previous cycle (h*_q, lo_q). spec, low,
     // count, and ptid all update on this cycle, with the tid OR.
-    assign fast1 = e_q[e].valid && (|(h1_q[e] & lo_q)) && !(|(h1_q[e] & ~lo_q));
-    assign fast2 = e_q[e].valid && (|(h2_q[e] & lo_q)) && !(|(h2_q[e] & ~lo_q));
-    // Non-low resolve is the registered hit from the previous cycle.
-    // Capturing one count earlier puts rdy on the original publish cycle.
-    assign pipe1 = e_q[e].valid && (|h1_q[e]) && !fast1;
-    assign pipe2 = e_q[e].valid && (|h2_q[e]) && !fast2;
+    // Exact identity: (|h_q) && !((|(h_q & lo_q)) && !(|(h_q & ~lo_q)))
+    // === |(h_q & ~lo_q). Computing pipe1/pipe2 directly from |(h_q & ~lo_q)
+    // eliminates both !fast1/!fast2 and |h1_q/|h2_q off the pipe arm.
+    logic has_lo1, has_hi1, has_lo2, has_hi2;
+    assign has_lo1 = |(h1_q[e] & lo_q);
+    assign has_hi1 = |(h1_q[e] & ~lo_q);
+    assign has_lo2 = |(h2_q[e] & lo_q);
+    assign has_hi2 = |(h2_q[e] & ~lo_q);
+    assign fast1   = e_q[e].valid && has_lo1 && !has_hi1;
+    assign fast2   = e_q[e].valid && has_lo2 && !has_hi2;
+    assign pipe1   = e_q[e].valid && has_hi1;
+    assign pipe2   = e_q[e].valid && has_hi2;
     assign pipe3 = e_q[e].valid && (|h3_q[e]);
     assign z1 = pipe1 && (wk_c1[e] == '0);
     assign z2 = pipe2 && (wk_c2[e] == '0);
@@ -1294,16 +1300,17 @@ module g6lc_iq_bank
         default: r2p = e_q[e].rs2_ptid;
       endcase
     end
+    logic hold_l1, hold_l2;
+    assign hold_l1 = e_q[e].rs1_low && e_q[e].rs1_spec &&
+                     !(e_q[e].valid && rs1_hit[e]) &&
+                     !(replay_i && e_q[e].valid);
+    assign hold_l2 = e_q[e].rs2_low && e_q[e].rs2_spec &&
+                     !(e_q[e].valid && rs2_hit[e]) &&
+                     !(replay_i && e_q[e].valid);
     assign r1l = !flush_i && !alloc_hit[e] &&
-        (fast1 || (pipe1 ? wk_l1[e]
-                         : (e_q[e].rs1_low && e_q[e].rs1_spec &&
-                            !(e_q[e].valid && rs1_hit[e]) &&
-                            !(replay_i && e_q[e].valid))));
+        (pipe1 ? wk_l1[e] : (fast1 || hold_l1));
     assign r2l = !flush_i && !alloc_hit[e] &&
-        (fast2 || (pipe2 ? wk_l2[e]
-                         : (e_q[e].rs2_low && e_q[e].rs2_spec &&
-                            !(e_q[e].valid && rs2_hit[e]) &&
-                            !(replay_i && e_q[e].valid))));
+        (pipe2 ? wk_l2[e] : (fast2 || hold_l2));
 
     // -- per-field continuous assigns (independent LHS cones)
     assign e_d[e].valid  = !flush_i &&

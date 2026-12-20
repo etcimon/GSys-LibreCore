@@ -117,16 +117,13 @@ package g6lc_config_pkg;
   // Dual demand-load read port: two wt_dcache_ctrl instances share the single
   // load_unit stream so two load misses can be outstanding (the missunit MSHR
   // above already tracks the fills). 1 = legacy single load port.
-  // DISABLED (2026-12-18): LoadPorts=2 gave real read MLP (mc_readmlp -14%
-  // cyc, sustained mshr_occ 2-3, 9-bench regression clean) BUT deterministically
-  // fails the speculation-clean smokes hyp8_spec_bus_clean / hyp8_spec_walk_clean
-  // — a wrong-path store behind a mispredicted branch commits a page-fault
-  // (cause=15, ptw-err) because faster/parallel load return lets the store issue
-  // its walk before the squash propagates. That is a core speculative-store
-  // suppression/timing weakness the MLP speedup exposes, not a wt_dcache logic
-  // bug; re-enable only after the speculation path is hardened. Kept at 1 so the
-  // dual-ctrl RTL + MSHR FIFO stay in-tree but inert.
-  localparam G6LCConfigWtDcacheLoadPorts = 1;
+  // Re-enabled (2026-12-19, hyp8-kfix1-wt-lat80): wt_dcache gen_ld_split now
+  // bypasses kill_req's dummy data_rvalid combinatorially (preserving same-cycle
+  // load_unit rkill_q / ex_pub timing) and gates offers on IDLE + drained rp_v_q,
+  // alongside per-port wt_dcache_mem responses and store-side lsu_no_walk
+  // hardening. Verified: 29/29 hyp8 smokes pass clean (0 ptw-err/bus-err),
+  // mc_readmlp -14.28% cyc (mshr_occ 2-3 = 71%), 10/10 benches pass.
+  localparam G6LCConfigWtDcacheLoadPorts = 2;
 
   localparam G6LCConfigNrScoreboardEntries = 64;
 

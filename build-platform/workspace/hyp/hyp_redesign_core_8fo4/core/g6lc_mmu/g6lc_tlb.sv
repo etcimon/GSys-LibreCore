@@ -736,79 +736,70 @@ module g6lc_tlb
     G6LCCfg.SvnapotEn ? update_i.is_napot_64k : 1'b0
   };
 
-  always_comb begin : update_flush
-    tags_n    = tags_q;
-    content_n = content_q;
+  // Row-local per-entry elaboration + lifecycle isolation:
+  // SFENCE/HFENCE/overlap evictions only clear 1-bit `tags_n[i].valid`, never
+  // touching the ~140-bit tag/PTE payload (`tags_n[i]` upper fields + `content_n[i]`),
+  // removing ~2,200 bits of flush select-broadcast off the TLB update cone.
+  logic flush_any_mode;
+  assign flush_any_mode = flush_i || (G6LCCfg.RVH && (flush_vvma_i || flush_gvma_i));
 
-    for (int unsigned i = 0; i < TLB_ENTRIES; i++) begin
-      gppn[i] = '0;
+  for (genvar gi = 0; gi < TLB_ENTRIES; gi++) begin : gen_tlb_row
+    logic do_fill_gi, evict_sfence, evict_vvma, evict_gvma, valid_next_gi;
 
-
+    always_comb begin : p_gppn_gi
+      gppn[gi] = '0;
       if (G6LCCfg.RVH) begin
-
-        if (tags_q[i].v_st_enbl[0]) begin
-          gppn[i] = content_q[i].pte.ppn[(G6LCCfg.GPPNW-1):0];
-          // Mega Page
-          if (tags_q[i].is_page[1][0])
-            gppn[i][G6LCCfg.VpnLen/G6LCCfg.PtLevels-1:0] = tags_q[i].vpn[0];
-          // Giga Page
-          if (tags_q[i].is_page[0][0])
-            gppn[i][2*(G6LCCfg.VpnLen/G6LCCfg.PtLevels)-1:0] = {tags_q[i].vpn[1], tags_q[i].vpn[0]};
+        if (tags_q[gi].v_st_enbl[0]) begin
+          gppn[gi] = content_q[gi].pte.ppn[(G6LCCfg.GPPNW-1):0];
+          if (tags_q[gi].is_page[1][0])
+            gppn[gi][G6LCCfg.VpnLen/G6LCCfg.PtLevels-1:0] = tags_q[gi].vpn[0];
+          if (tags_q[gi].is_page[0][0])
+            gppn[gi][2*(G6LCCfg.VpnLen/G6LCCfg.PtLevels)-1:0] = {tags_q[gi].vpn[1], tags_q[gi].vpn[0]};
         end else begin
-          gppn[i][G6LCCfg.VpnLen-1:0] = G6LCCfg.VpnLen'(tags_q[i].vpn);
+          gppn[gi][G6LCCfg.VpnLen-1:0] = G6LCCfg.VpnLen'(tags_q[gi].vpn);
         end
       end
+    end
 
-      if (flush_i) begin
 `ifdef G6LC_MUT_TLB_FILL_BEATS_FLUSH
-        // Review mutation: a coincident fill suppresses the SFENCE eviction.
-        // The mmu leaf's TLB_FF_* checks must catch the surviving stale entry.
-        if (!fill_fire && row_sfence_match[i]) tags_n[i].valid = 1'b0;
+    assign evict_sfence = !fill_fire && row_sfence_match[gi];
 `else
-        if (row_sfence_match[i]) tags_n[i].valid = 1'b0;
+    assign evict_sfence = row_sfence_match[gi];
 `endif
+    assign evict_vvma = G6LCCfg.RVH && tags_q[gi].v_st_enbl[HYP_EXT*2] && tags_q[gi].v_st_enbl[0] &&
+        tl_vmid_ok[gi] &&
+        ((asid_to_be_flushed_is0 && (vaddr_to_be_flushed_is0 || row_flush_addr_match[gi])) ||
+         (!asid_to_be_flushed_is0 && !content_q[gi].pte.g && tl_asid_ok[gi] &&
+          (vaddr_to_be_flushed_is0 || row_flush_addr_match[gi])));
+    assign evict_gvma = G6LCCfg.RVH && tags_q[gi].v_st_enbl[HYP_EXT] &&
+        ((vmid_to_be_flushed_is0 && (gpaddr_to_be_flushed_is0 || (|vaddr_level_match[gi][HYP_EXT]))) ||
+         (!vmid_to_be_flushed_is0 && tl_gvmid_ok[gi] &&
+          (gpaddr_to_be_flushed_is0 || (|vaddr_level_match[gi][HYP_EXT]))));
+
+    assign do_fill_gi = !flush_any_mode && fill_fire && fill_we[gi];
+
+    always_comb begin : p_valid_gi
+      valid_next_gi = tags_q[gi].valid;
+      if (flush_i) begin
+        if (evict_sfence) valid_next_gi = 1'b0;
       end else if (flush_vvma_i && G6LCCfg.RVH) begin
-        if (tags_q[i].v_st_enbl[HYP_EXT*2] && tags_q[i].v_st_enbl[0]) begin
-          // invalidate logic
-          // r78 A135: the VMID/ASID entry-match terms are shared by
-          // every flush rule below — hoisted once per entry.
-          // flush everything if current VMID matches and ASID is 0 and vaddr is 0 ("SFENCE.VMA/HFENCE.VVMA x0 x0" case)
-          if (asid_to_be_flushed_is0 && vaddr_to_be_flushed_is0 && tl_vmid_ok[i])
-            tags_n[i].valid = 1'b0;
-          // flush vaddr in all addressing space if current VMID matches ("SFENCE.VMA/HFENCE.VVMA vaddr x0" case), it should happen only for leaf pages
-          else if (asid_to_be_flushed_is0 && (row_flush_addr_match[i]) && (~vaddr_to_be_flushed_is0) && tl_vmid_ok[i])
-            tags_n[i].valid = 1'b0;
-          // the entry is flushed if it's not global and asid and vaddr and current VMID matches with the entry to be flushed ("SFENCE.VMA/HFENCE.VVMA vaddr asid" case)
-          else if ((!content_q[i].pte.g) && (row_flush_addr_match[i]) && (tl_asid_ok[i] && tl_vmid_ok[i]) && (!vaddr_to_be_flushed_is0) && (!asid_to_be_flushed_is0))
-            tags_n[i].valid = 1'b0;
-          // the entry is flushed if it's not global, and the asid and the current VMID matches and vaddr is 0. ("SFENCE.VMA/HFENCE.VVMA 0 asid" case)
-          else if ((!content_q[i].pte.g) && (vaddr_to_be_flushed_is0) && (tl_asid_ok[i] && tl_vmid_ok[i]) && (!asid_to_be_flushed_is0))
-            tags_n[i].valid = 1'b0;
-        end
+        if (evict_vvma) valid_next_gi = 1'b0;
       end else if (flush_gvma_i && G6LCCfg.RVH) begin
-        if (tags_q[i].v_st_enbl[HYP_EXT]) begin
-          // r78 A135: shared gvma entry-VMID match.
-          // invalidate logic
-          // flush everything if vmid is 0 and addr is 0 ("HFENCE.GVMA x0 x0" case)
-          if (vmid_to_be_flushed_is0 && gpaddr_to_be_flushed_is0) tags_n[i].valid = 1'b0;
-          // flush gpaddr in all addressing space ("HFENCE.GVMA gpaddr x0" case), it should happen only for leaf pages
-          else if (vmid_to_be_flushed_is0 && (|vaddr_level_match[i][HYP_EXT]) && (~gpaddr_to_be_flushed_is0))
-            tags_n[i].valid = 1'b0;
-          // the entry vmid and gpaddr both match with the entry to be flushed ("HFENCE.GVMA gpaddr vmid" case)
-          else if ((|vaddr_level_match[i][HYP_EXT]) && tl_gvmid_ok[i] && (~gpaddr_to_be_flushed_is0) && (~vmid_to_be_flushed_is0))
-            tags_n[i].valid = 1'b0;
-          // the entry is flushed if the vmid matches and gpaddr is 0. ("HFENCE.GVMA 0 vmid" case)
-          else if ((gpaddr_to_be_flushed_is0) && tl_gvmid_ok[i] && (!vmid_to_be_flushed_is0))
-            tags_n[i].valid = 1'b0;
-        end
-        // normal replacement
-      end else if (fill_fire && fill_ovl[i] && !fill_we[i]) begin
-        // overlapped by the translation being filled: evicted
-        tags_n[i].valid = 1'b0;
-      end else if (fill_fire && fill_we[i]) begin
-        tags_n[i]        = fill_tag_bits;
-        content_n[i].pte = update_i.content;
-        if (G6LCCfg.RVH) content_n[i].gpte = update_i.g_content;
+        if (evict_gvma) valid_next_gi = 1'b0;
+      end else if (fill_fire && fill_ovl[gi] && !fill_we[gi]) begin
+        valid_next_gi = 1'b0;
+      end else if (fill_fire && fill_we[gi]) begin
+        valid_next_gi = 1'b1;
+      end
+    end
+
+    always_comb begin : p_row_next_gi
+      tags_n[gi]       = do_fill_gi ? fill_tag_bits : tags_q[gi];
+      tags_n[gi].valid = valid_next_gi;
+      content_n[gi]    = content_q[gi];
+      if (do_fill_gi) begin
+        content_n[gi].pte = update_i.content;
+        if (G6LCCfg.RVH) content_n[gi].gpte = update_i.g_content;
       end
     end
   end

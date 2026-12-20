@@ -792,40 +792,44 @@ module g6lc_ooo_dispatch
   logic [CFW-1:0]      cf_wr_z1_q;
   logic                cap_z1_q;
 
+  logic cf_kill, ren_cap_cf;
+  assign cf_kill    = mispredict_i || flush_i || flush_unissued_i;
+  assign ren_cap_cf = can_go && (|dispatch_valid_i);
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       cf_wr_q    <= '0;
       cf_pub_q   <= '0;
       cf_wr_z1_q <= '0;
       cap_z1_q   <= 1'b0;
+    end else if (cf_kill) begin
+      cf_wr_q  <= '0;
+      cf_pub_q <= '0;
+      cap_z1_q <= 1'b0;
     end else begin
-      if (mispredict_i || flush_i || flush_unissued_i) begin
-        cf_wr_q  <= '0;
-        cf_pub_q <= '0;
-        cap_z1_q <= 1'b0;
-      end else begin
-        if (ren_capture) begin
-          // per-lane writes: pinned Verilator rejects a variable-select
-          // assignment whose target is an unpacked array slice
-          for (int unsigned p = 0; p < NP; p++) begin
-            cf_sbe_q[cf_wr_q][p]  <= dispatch_sbe_i[p];
-            cf_orig_q[cf_wr_q][p] <= dispatch_orig_i[p];
-          end
-          cf_valid_q[cf_wr_q] <= dispatch_valid_i;
-          cf_wr_q             <= cf_wr_q + CFW'(1);
+      if (ren_capture) cf_wr_q <= cf_wr_q + CFW'(1);
+      cap_z1_q   <= ren_capture;
+      cf_wr_z1_q <= cf_wr_q;
+      if (ren_pub) cf_pub_q <= cf_pub_q + CFW'(1);
+    end
+  end
+
+  // Row-local per-slot capture flops eliminate the 8-entry dynamic-LHS demux
+  // and keep wide cf_sbe_q/cf_orig_q payload fanout off ren_capture.
+  for (genvar idx = 0; idx < CF_DEPTH; idx++) begin : gen_cf_slot
+    logic slot_cap_we, slot_byp_we;
+    assign slot_cap_we = !cf_kill && ren_cap_cf && (cf_wr_q == CFW'(idx));
+    assign slot_byp_we = !cf_kill && cap_z1_q   && (cf_wr_z1_q == CFW'(idx));
+    always_ff @(posedge clk_i) begin
+      if (slot_cap_we) begin
+        for (int unsigned p = 0; p < NP; p++) begin
+          cf_sbe_q[idx][p]  <= dispatch_sbe_i[p];
+          cf_orig_q[idx][p] <= dispatch_orig_i[p];
         end
-        // Verdict side-write one cycle after its capture. The registered
-        // predict_o is valid only two cycles after the query, so the write
-        // taps the combinational early verdict -- the same value one cycle
-        // ahead -- landing before even a minimum-latency publish can read
-        // the entry. Kill edges clear cap_z1 so a verdict never lands in an
-        // entry the kill recycled.
-        if (cap_z1_q)
-          cf_bypass_q[cf_wr_z1_q] <= md_predict_early;
-        cap_z1_q   <= ren_capture;
-        cf_wr_z1_q <= cf_wr_q;
-        if (ren_pub)
-          cf_pub_q <= cf_pub_q + CFW'(1);
+        cf_valid_q[idx] <= dispatch_valid_i;
+      end
+      if (slot_byp_we) begin
+        cf_bypass_q[idx] <= md_predict_early;
       end
     end
   end
@@ -1679,21 +1683,23 @@ module g6lc_ooo_dispatch
                                (iss_sbe_q[p].fu == AES)));
       assign early_wb_prd[p] = iss_prd_q[p];
     end
-    // hyp8: a take under flush/cancel is not an accepted transfer — the
-    // candidate's read/capture must not launch on dead work.
+    // Pre-evaluate static ALU-low eligibility in parallel with iqi_take[p] so
+    // iqi_early_wake[p] adds only one 2-input AND gate after iqi_take[p].
+    logic ewk_static_ok;
+    assign ewk_static_ok = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
+                           G6LCCfg.MultiAluWbEn && (p < 3) &&
+                           !iqi_sbe[p].ex.valid && iqi_sbe[p].ooo_renamed &&
+                           !tid_is_fpr_q[iqi_sbe[p].trans_id] &&
+                           (iqi_prd[p] != '0) &&
+                           (iqi_sbe[p].fu == ALU) &&
+                           (ooo_lat_class(iqi_sbe[p].fu, iqi_sbe[p].op) ==
+                            g6lc_hyp_pkg::LAT_ALU_LOW);
     assign iqi_take[p] = iqi_valid[p] && !fp_blocked[p] &&
                          !flush_i && !flush_unissued_i &&
                          !cancelled_mask_i[iqi_sbe[p].trans_id] &&
                          (!iss_v_q[p] || iss_pop[p]) &&
                          !(fp_need[p] && fp_pending_hold);
-    assign iqi_early_wake[p] = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
-                               G6LCCfg.MultiAluWbEn && (p < 3) && iqi_take[p] &&
-                               !iqi_sbe[p].ex.valid && iqi_sbe[p].ooo_renamed &&
-                               !tid_is_fpr_q[iqi_sbe[p].trans_id] &&
-                               (iqi_prd[p] != '0) &&
-                               (iqi_sbe[p].fu == ALU) &&
-                               (ooo_lat_class(iqi_sbe[p].fu, iqi_sbe[p].op) ==
-                                g6lc_hyp_pkg::LAT_ALU_LOW);
+    assign iqi_early_wake[p] = iqi_take[p] && ewk_static_ok;
   end
   if (HypCfg.IqEarlyWake) begin : gen_ewb_extra
     for (genvar t = 0; t < TAKE_EWB_NR; t++) begin : gen_ewb_take

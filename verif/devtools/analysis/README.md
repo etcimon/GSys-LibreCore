@@ -24,6 +24,9 @@ census/verdict extraction, hit-ratio analysis, initcall cost measurement.
   across remote benchmark logs.
 - `aggregate_ckpt_shards.py` — aggregates per-case verdicts across sharded
   Storamic checkpoint suite runs (`storamic-ckpt-results.json`).
+- `tdb_stall_census.py` — extracts per-window `[stall-census]` attribution
+  (`empty`/`notissued`/`inflight`/`held` + WT D$ `mshr_occ`/`rtab_full`/`wbuf_full`)
+  from `hyp8-trace.sqlite` for any ingested `run_id`.
 
 ## testdb pattern
 

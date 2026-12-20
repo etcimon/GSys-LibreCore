@@ -121,24 +121,8 @@ module g6lc_rob #(
     assign ret_fire_w[r]     = |free_hit[r];
 `endif
   end
-  if (NR_ALLOC == 2) begin : gen_ac2
-    assign alloc_cnt_w = (ROB_W+1)'({alloc_fire_w[0] & alloc_fire_w[1],
-                                     alloc_fire_w[0] ^ alloc_fire_w[1]});
-  end else begin : gen_acn
-    always_comb begin
-      alloc_cnt_w = '0;
-      for (int unsigned a = 0; a < NR_ALLOC; a++) alloc_cnt_w += (ROB_W+1)'(alloc_fire_w[a]);
-    end
-  end
-  if (NR_RETIRE == 2) begin : gen_rc2
-    assign ret_cnt_w = (ROB_W+1)'({ret_fire_w[0] & ret_fire_w[1],
-                                   ret_fire_w[0] ^ ret_fire_w[1]});
-  end else begin : gen_rcn
-    always_comb begin
-      ret_cnt_w = '0;
-      for (int unsigned r = 0; r < NR_RETIRE; r++) ret_cnt_w += (ROB_W+1)'(ret_fire_w[r]);
-    end
-  end
+  assign alloc_cnt_w = (ROB_W+1)'($countones(alloc_fire_w));
+  assign ret_cnt_w   = (ROB_W+1)'($countones(ret_fire_w));
   assign tail_d  = flush_i ? '0 : (tail_q + alloc_cnt_w[ROB_W-1:0]);
   assign count_d = flush_i ? '0 : (count_q + alloc_cnt_w - ret_cnt_w);
 `ifdef G6LC_MUT_ROB_POSITIONAL_FREE
@@ -323,31 +307,42 @@ module g6lc_rob #(
   // zero count_sync fires). Positional-prefix counting keeps the fast path
   // exact; anything uncertain falls back to the sound hole-aware re-anchor,
   // which corrects drift inside the head-stop tolerance window.
-  logic [NR_RETIRE-1:0] posfire_w;
+  // Direct positional head match avoids indexing 32-bit free_hit[r][head_q + r]
+  // (ret_fire_w[r] && free_hit[r][idx] === free_hit[r][idx] by construction).
+  logic [NR_RETIRE-1:0] posfire_w, pos_pref;
   for (genvar r = 0; r < NR_RETIRE; r++) begin : gen_posfire
-    assign posfire_w[r] = ret_fire_w[r] && free_hit[r][head_q + ROB_W'(r)];
-  end
-  logic [ROB_W:0] pos_cnt_w;
-  if (NR_RETIRE == 2) begin : gen_pc2
-    assign pos_cnt_w = posfire_w[0] ? (posfire_w[1] ? (ROB_W+1)'(2) : (ROB_W+1)'(1))
-                                    : (ROB_W+1)'(0);
-  end else begin : gen_pcn
-    logic [NR_RETIRE-1:0] pos_pref;
-    for (genvar r = 0; r < NR_RETIRE; r++) begin : gen_ppref
-      if (r == 0) begin : gen_r0
-        assign pos_pref[0] = posfire_w[0];
-      end else begin : gen_rn
-        assign pos_pref[r] = pos_pref[r-1] & posfire_w[r];
-      end
+    logic [ROB_W-1:0] rhid_p;
+    logic [r:0]       dup_prev;
+    assign rhid_p = head_q + ROB_W'(r);
+    assign dup_prev[0] = 1'b0;
+    for (genvar q = 0; q < r; q++) begin : gen_dp
+      assign dup_prev[q+1] = retire_ack_i[q] && (retire_tid_i[q] == retire_tid_i[r]);
     end
-    assign pos_cnt_w = (ROB_W+1)'($countones(pos_pref));
+    assign posfire_w[r] = retire_ack_i[r] && rob_q[rhid_p].valid &&
+                          (rob_q[rhid_p].tid == retire_tid_i[r]) && !(|dup_prev);
+    if (r == 0) assign pos_pref[0] = posfire_w[0];
+    else        assign pos_pref[r] = pos_pref[r-1] & posfire_w[r];
+  end
+
+  // Precompute candidate head_q + (r+1) increments off registered head_q.
+  logic [NR_RETIRE-1:0][ROB_W-1:0] head_step_cand, head_step_term;
+  logic [NR_RETIRE-1:0]            pos_win;
+  for (genvar r = 0; r < NR_RETIRE; r++) begin : gen_hstep
+    assign head_step_cand[r] = head_q + ROB_W'(r + 1);
+    if (r == NR_RETIRE - 1) assign pos_win[r] = pos_pref[r];
+    else                    assign pos_win[r] = pos_pref[r] & ~pos_pref[r+1];
+    assign head_step_term[r] = {ROB_W{pos_win[r]}} & head_step_cand[r];
   end
   logic [ROB_W-1:0] head_incr;
-  assign head_incr = head_q + pos_cnt_w[ROB_W-1:0];
+  always_comb begin
+    head_incr = '0;
+    for (int unsigned r = 0; r < NR_RETIRE; r++)
+      head_incr |= head_step_term[r];
+  end
   always_comb begin
     if (flush_i) begin
       head_d = '0;
-    end else if (|posfire_w) begin
+    end else if (posfire_w[0]) begin
       head_d = head_incr;
     end else begin
       unique case (have_ge)

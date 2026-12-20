@@ -179,12 +179,22 @@ module g6lc_net_native_regs #(
   wire is_global_win = (offset[11:8] == 4'h0);
   wire wr_illegal    = we_i && !is_ctrl_addr;
   wire rd_illegal    = !we_i && !is_global_win && !counter_range;
-  assign error_o = req_i && (!in_window || wr_illegal || rd_illegal);
-  // completion_range implies is_global_win (offset[11:7]==0 forces
-  // offset[11:8]==0), so the priority chain flattens to a 4-way select.
-  assign rdata_o = (!req_i || error_o) ? 32'h0 :
-                   completion_range    ? comp_rdata :
-                   is_global_win       ? global_rdata : port_rdata;
+  assign error_o     = req_i && (!in_window || wr_illegal || rd_illegal);
+
+  // Per-byte flat one-hot masked-OR replaces the 3-level 32-bit priority
+  // ternary chain (`!req_i || error_o ? 0 : completion_range ? ...`), cutting
+  // completion_range's 32-bit select-broadcast load down to 4 bits.
+  wire rd_allow = req_i && !error_o;
+  for (genvar gb = 0; gb < 4; gb++) begin : gen_rdata_byte
+    logic sc_b, sg_b, sp_b;
+    assign sc_b = rd_allow && completion_range;
+    assign sg_b = rd_allow && is_global_win && !completion_range;
+    assign sp_b = rd_allow && !is_global_win;
+    assign rdata_o[gb*8 +: 8] =
+        (({8{sc_b}} & comp_rdata[gb*8 +: 8]) |
+         ({8{sg_b}} & global_rdata[gb*8 +: 8])) |
+        ({8{sp_b}}  & port_rdata[gb*8 +: 8]);
+  end
 
   // Parallel per-port 32-bit low/high byte counters (genvar avoids procedural
   // loop serialization; hi+1 runs in parallel with lo+bytes, continuation ¶15).

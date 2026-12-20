@@ -81,7 +81,11 @@ module wt_dcache_wbuffer
     parameter DCACHE_CL_IDX_WIDTH = 0,
     parameter type dcache_req_i_t = logic,
     parameter type dcache_req_o_t = logic,
-    parameter type wbuffer_t = logic
+    parameter type wbuffer_t = logic,
+    // Outstanding read-fill MSHR entries; mirrors wt_dcache_missunit's
+    // MshrDepth resolution (0/1 -> single legacy read TX).
+    localparam int unsigned DCACHE_MSHR_DEPTH = (G6LCCfg.WtDcacheMshrDepth <= 1)
+                                                    ? 1 : G6LCCfg.WtDcacheMshrDepth
 ) (
     input logic clk_i,  // Clock
     input logic rst_ni, // Asynchronous reset active low
@@ -297,10 +301,6 @@ module wt_dcache_wbuffer
   // unaffected: it applies to tag-miss stores; this is the
   // resident-hit retire path.
   localparam int unsigned TXC_W = $clog2(G6LCCfg.DCACHE_MAX_TX + 1);
-  // Outstanding read-fill MSHR entries; mirrors wt_dcache_missunit's
-  // MshrDepth resolution (0/1 -> single legacy read TX).
-  localparam int unsigned DCACHE_MSHR_DEPTH = (G6LCCfg.WtDcacheMshrDepth <= 1) ? 1
-                                                                            : G6LCCfg.WtDcacheMshrDepth;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0][TXC_W-1:0] tx_cnt_d, tx_cnt_q;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0]            tx_inflight, entry_freed;
   logic [G6LCCfg.WtDcacheWbufDepth-1:0] valid;
@@ -846,12 +846,11 @@ module wt_dcache_wbuffer
       // stale array slot at fixup_head after the queue drained, writing an old
       // copy over newer L1 data and wrapping the count below zero.
       assign fixup_active_valid = fixup_bypass_valid_q || (fixup_cnt != '0);
-      // Same condition as the FIXUP_RETIRE write arm, read from
-      // registers so the ACK grant does not sit on the controller.
+      // Direct boolean reduction under !fixup_bypass_valid_q eliminates the
+      // fixup_dead -> fixup_active_dead mux hop off fixup_wr_pend.
       assign fixup_wr_pend = (fixup_state_q == FIXUP_RETIRE) &&
-                             fixup_active_valid && !fixup_active_dead &&
-                             (fixup_bypass_valid_q == fixup_sel_bypass_q) &&
-                             !fixup_bypass_valid_q;
+                             !fixup_bypass_valid_q && !fixup_sel_bypass_q &&
+                             (fixup_cnt != '0) && (fixup_q[fixup_head].be != '0);
       assign fixup_pop         = !fixup_bypass_valid_q && (fixup_cnt != '0) && !fixup_active_coalesced &&
                                  ((fixup_state_q == FIXUP_RETIRE && fixup_wr_ack) ||
                                   (fixup_state_q == FIXUP_PEND && fixup_dead));
@@ -976,13 +975,17 @@ module wt_dcache_wbuffer
       // writable. On a hit p_fixup_ctrl dead-marks the entry and p_wr_data
       // masks wr_req_o, so no ack returns and the slot pops through the
       // dead path — the array write is correctly skipped.
-      assign fixup_stale_wr = fixup_wr_pend &&
-          (((wr_cl_vld_i && !wr_cl_inv_i) &&
-            (wr_cl_idx_i == paddr_cl_idx) && (|(wr_cl_we_i & fixup_hit_oh_q)) &&
-            (wr_cl_tag_i != paddr_tag)) ||
-           (wr_cl_refill_q &&
-            (wr_cl_idx_q == paddr_cl_idx) && (|(wr_cl_we_q & fixup_hit_oh_q)) &&
-            (wr_cl_tag_q != paddr_tag)));
+      // Pre-evaluate live/refill tag-eviction hits in parallel with fixup_wr_pend.
+      logic raw_stale_live, raw_stale_refill;
+      assign raw_stale_live   = wr_cl_vld_i && !wr_cl_inv_i &&
+                                (wr_cl_idx_i == paddr_cl_idx) &&
+                                (|(wr_cl_we_i & fixup_hit_oh_q)) &&
+                                (wr_cl_tag_i != paddr_tag);
+      assign raw_stale_refill = wr_cl_refill_q &&
+                                (wr_cl_idx_q == paddr_cl_idx) &&
+                                (|(wr_cl_we_q & fixup_hit_oh_q)) &&
+                                (wr_cl_tag_q != paddr_tag);
+      assign fixup_stale_wr   = fixup_wr_pend && (raw_stale_live || raw_stale_refill);
 
       // Tag-read interface.  The queue reads only when the wbuffer has no tag
       // check of its own in flight and the current entry is not blocked by a
@@ -1175,32 +1178,23 @@ module wt_dcache_wbuffer
         // RETIRE drops it without touching the write port and PEND pops
         // it. fixup_stale_wr already requires fixup_wr_pend, so only the
         // entry offering the write is killed.
-        if (fixup_stale_wr) begin
-          if (fixup_sel_bypass_q) fixup_bypass_d.be = '0;
-          else                    fixup_d[fixup_head].be = '0;
-        end
-
-        // T47: a younger store accepted into the wbuffer for a word that still
-        // has a fixup entry pending supersedes that entry's bytes. The fixup's
-        // deferred array write would otherwise land AFTER the younger store's
-        // own write and put the older bytes back (the L3 boot's
-        // ret_from_exception restore of s7 reading the previous trap frame's
-        // value, 36.3 s on every WT model since the fixup queue). The bytes the
-        // new store covers are dropped from every entry holding the word; an
-        // entry whose bytes are all superseded becomes dead and is skipped.
+        // Constant-slot stale-kill + T47 supersede combined in one per-slot pass
+        // (eliminates dynamic `fixup_d[fixup_head].be = '0` ahead of `& ~e_be`).
+        for (int unsigned k = 0; k < FixupDepth; k++) begin
+          if (fixup_stale_wr && !fixup_sel_bypass_q && (fixup_head == k[$bits(fixup_head)-1:0]))
+            fixup_d[k].be = '0;
 `ifndef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
-        // (compared on the post-push state so a word ACKed and re-written in
-        // the same cycle is masked too)
-        if (wbuffer_wren) begin
-          for (int unsigned k = 0; k < FixupDepth; k++) begin
-            if (fixup_word_hit[k]) begin
-              fixup_d[k].be = fixup_d[k].be & ~e_be;
-              fixup_ver_d[k] = fixup_ver_q[k] + 2'd1;  // hyp8: supersede epoch
-            end
+          if (wbuffer_wren && fixup_word_hit[k]) begin
+            fixup_d[k].be  = fixup_d[k].be & ~e_be;
+            fixup_ver_d[k] = fixup_ver_q[k] + 2'd1;
           end
-          if (fixup_bypass_word_hit)
-            fixup_bypass_d.be = fixup_bypass_d.be & ~e_be;
+`endif
         end
+        if (fixup_stale_wr && fixup_sel_bypass_q)
+          fixup_bypass_d.be = '0;
+`ifndef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
+        if (wbuffer_wren && fixup_bypass_word_hit)
+          fixup_bypass_d.be = fixup_bypass_d.be & ~e_be;
 `endif
 
         // State machine for the active (head or bypass) entry.

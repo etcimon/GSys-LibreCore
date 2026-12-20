@@ -82,18 +82,20 @@ module g6lc_storamic_regs #(
   logic [31:0] wr_data;
   logic [3:0] wr_strb;
   logic wr_go; // both sides latched or arriving this cycle
-  always_comb begin
-    wr_addr = aw_v ? aw_a : ctrl_req_i.aw.addr[11:0];
-    wr_data = w_v ? w_d : ctrl_req_i.w.data;
-    wr_strb = w_v ? w_s : ctrl_req_i.w.strb;
-    wr_go = (aw_v || ctrl_req_i.aw_valid) && (w_v || ctrl_req_i.w_valid) &&
-            !b_v;
-  end
+  // Split wr_addr / wr_data / wr_strb / wr_go into independent assigns and
+  // compute s_mask per byte off dedicated `w_v` copies (eliminates shared
+  // 48-bit select-broadcast load on w_v -> wr_strb -> s_mask).
+  assign wr_addr = aw_v ? aw_a : ctrl_req_i.aw.addr[11:0];
+  assign wr_data = w_v  ? w_d  : ctrl_req_i.w.data;
+  assign wr_strb = w_v  ? w_s  : ctrl_req_i.w.strb;
+  assign wr_go   = (aw_v || ctrl_req_i.aw_valid) && (w_v || ctrl_req_i.w_valid) && !b_v;
 
-  // Decode helpers. W1C clear mask comes only from strobed bytes.
   logic [31:0] s_mask;
-  assign s_mask = {{8{wr_strb[3]}}, {8{wr_strb[2]}}, {8{wr_strb[1]}},
-                   {8{wr_strb[0]}}};
+  for (genvar sb = 0; sb < 4; sb++) begin : gen_smask
+    logic strb_sb;
+    assign strb_sb = w_v ? w_s[sb] : ctrl_req_i.w.strb[sb];
+    assign s_mask[sb*8 +: 8] = {8{strb_sb}};
+  end
   logic [5:0] fault_set;
   logic [3:0] pend_set;
   logic drain_done_ev;

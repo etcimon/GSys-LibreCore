@@ -266,19 +266,32 @@ module instr_queue
     assign full_rot[r] = instr_queue_full[(idx_is_q + fifo_idx_t'(r)) & IdxMask];
   end
 
+  logic [ShamtW-1:0] valid_count;
+  always_comb begin : gen_valid_count
+    valid_count = '0;
+    for (int unsigned i = 0; i < NrSlot; i++) valid_count = valid_count + ShamtW'(valid[i]);
+  end
+
   logic [NrSlot-1:0] slot_ovf;
   for (genvar s = 0; s < NrSlot; s++) begin : gen_slot_fifo
     if (s == 0) begin : gen_sf0
       assign slot_fifo[0] = idx_is_q & IdxMask;
       assign slot_ovf[0]  = valid[0] && full_rot[0];
+    end else if (s == 1) begin : gen_sf1
+      assign slot_fifo[1] = (idx_is_q + fifo_idx_t'(valid[0])) & IdxMask;
+      assign slot_ovf[1]  = valid[1] && (valid[0] ? full_rot[1 % NrFifo] : full_rot[0]);
     end else begin : gen_sfn
       fifo_idx_t rank_s;
+      logic [NrFifo-1:0] r_hit;
       always_comb begin
         rank_s = '0;
         for (int unsigned k = 0; k < s; k++) rank_s = rank_s + fifo_idx_t'(valid[k]);
       end
+      for (genvar r = 0; r < NrFifo; r++) begin : gen_rh
+        assign r_hit[r] = (rank_s == fifo_idx_t'(r)) & full_rot[r];
+      end
       assign slot_fifo[s] = (idx_is_q + rank_s) & IdxMask;
-      assign slot_ovf[s]  = valid[s] && full_rot[rank_s];
+      assign slot_ovf[s]  = valid[s] && (|r_hit);
     end
   end
   for (genvar f = 0; f < NrFifo; f++) begin : gen_fifo_pos
@@ -289,24 +302,18 @@ module instr_queue
     assign fifo_pos[f] = |fhit;
   end
   assign instr_overflow = |slot_ovf;
+
   // I7: if any needed slot cannot enqueue, push none (then replay).
   // Leftover-complete slot0 is the previous window's carry: if it fits
-  // and later slots overflow, push slot0 and replay the rest
-  // (s4-v-lorepl-kill t=2452203). Not pipe_keep (osbi 129b8).
+  // and later slots overflow, push slot0 and replay the rest.
   assign slot0_pos = rotate_left({{(NrFifo - 1) {1'b0}}, valid[0]}, idx_is_q);
-  assign slot0_full = |(instr_queue_full & slot0_pos);
+  assign slot0_full = full_rot[0];
   assign lo_partial = g6lc_fetch_pkg::leftover_slot0_push(
       leftover_complete_i, valid[0], slot0_full, instr_overflow);
   assign push_instr = lo_partial ? slot0_pos
       : (fifo_pos & {NrFifo{g6lc_fetch_pkg::packet_accept(instr_overflow)}});
   assign push_instr_fifo = push_instr
       & {NrFifo{g6lc_fetch_pkg::packet_accept(address_overflow)}};
-  // A118 exact boolean identities for consumed_o[s]:
-  //   - under !instr_overflow, lo_partial==0 and push_address == |(valid & taken),
-  //     so !address_overflow === !(full_address && |(valid & taken));
-  //   - under lo_partial, push_address == taken[0],
-  //     so !address_overflow === !(full_address && taken[0]).
-  // Eliminates push_address (5.5) + address_overflow (3.8) off consumed_o.
   logic any_taken_valid, pkt_addr_ok, lo_addr_ok;
   assign any_taken_valid = |(valid & taken);
   assign pkt_addr_ok     = !(full_address && any_taken_valid);
@@ -322,34 +329,18 @@ module instr_queue
     end
   end
 
-  // First unpushed slot after a leftover-complete slot0 push. Replay must resume
-  // there, not at the completing window, or the carry would be dropped again.
+  // First unpushed slot after a leftover-complete slot0 push.
   always_comb begin : gen_rest_addr
     rest_addr = exception_addr_i;
     rest_found = 1'b0;
     for (int unsigned i = 1; i < NrSlot; i++) begin
-      if (valid[i] && !rest_found) begin
+      if (valid_i[i] && branch_mask[i] && win_live && !rest_found) begin
         rest_addr = addr_i[i];
         rest_found = 1'b1;
       end
     end
   end
 
-  // The push count is decided before admission, not read off its result:
-  // fifo_pos sets one distinct bit per valid slot (ranks are distinct modulo
-  // NrFifo), slot0_pos is one-hot exactly when valid[0] holds, and lo_partial
-  // implies valid[0] (leftover_slot0_push). So popcount(push_instr_fifo) ==
-  // address_overflow ? 0 : lo_partial ? 1 : instr_overflow ? 0 : popcount(valid),
-  // and popcount(valid) starts at the head of the cone instead of its tail
-  // (18 → 10 structural FO4 into push_seq_d / idx_is_d). Exhaustively proved
-  // equal with Yosys SAT for NrFifo = 2, 4, 8:
-  // sv-timing/fixtures/auto_correct/instr_queue_shamt_equiv.sv.
-  // Count of post-mask valids, before admission.
-  logic [ShamtW-1:0] valid_count;
-  always_comb begin : gen_valid_count
-    valid_count = '0;
-    for (int unsigned i = 0; i < NrSlot; i++) valid_count = valid_count + ShamtW'(valid[i]);
-  end
   logic [1:0] sh_sel;
   always_comb begin
     if (address_overflow) sh_sel = 2'd0;
@@ -365,8 +356,29 @@ module instr_queue
     endcase
   end
 
-  assign idx_is_d = (idx_is_q + fifo_idx_t'(shamt)) & IdxMask;
-  assign push_seq_d = push_seq_q + 16'(valid_count);
+  // Precomputed step increments off registered pointers, selected via explicit
+  // one-hot AND-OR masks (avoids 4*W dynamic-index load on valid_count/shamt).
+  fifo_idx_t              idx_is_cand   [0:NrSlot];
+  logic [NrSlot:0][15:0]  push_seq_cand;
+  logic [NrSlot:0]        vc_oh, sh_oh;
+  logic [NrSlot:0][IdxW-1:0] idx_terms;
+  logic [NrSlot:0][15:0]     seq_terms;
+  for (genvar k = 0; k <= NrSlot; k++) begin : gen_ptr_cand
+    assign idx_is_cand[k]   = (idx_is_q + fifo_idx_t'(k)) & IdxMask;
+    assign push_seq_cand[k] = push_seq_q + 16'(k);
+    assign vc_oh[k]         = (valid_count == ShamtW'(k));
+    assign sh_oh[k]         = (shamt == ShamtW'(k));
+    assign idx_terms[k]     = {IdxW{sh_oh[k]}} & idx_is_cand[k];
+    assign seq_terms[k]     = {16{vc_oh[k]}}   & push_seq_cand[k];
+  end
+  always_comb begin
+    idx_is_d   = '0;
+    push_seq_d = '0;
+    for (int unsigned k = 0; k <= NrSlot; k++) begin
+      idx_is_d   |= idx_terms[k];
+      push_seq_d |= seq_terms[k];
+    end
+  end
 
   // hyp8 r3: the fifo-source pick was a serial last-writer loop feeding
   // dynamic-index reads, and rank a serial popcount. Same picks written

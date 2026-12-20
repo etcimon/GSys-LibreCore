@@ -751,20 +751,28 @@ module g6lc_iq
   );
 
   // ----------------------------------------------------------------------
-  // Occupancy
+  // Occupancy (narrow balanced binary sum instead of 32-bit int loop)
   // ----------------------------------------------------------------------
-  always_comb begin
-    automatic int unsigned tot;
-    tot = 0;
-    for (int unsigned b = 0; b < BANKS; b++) tot += int'(bank_free[b]);
-    // can_go's all-or-nothing check uses only the registered counts, exactly
-    // as the flat queue's count register did; the actual placement is the
-    // first-fit above, gated into disp_ack_o.
-    full_o = (tot < NP);
-    empty_o = (tot == int'(BANKS) * int'(ENTRIES));
-    // hyp8 g10: flat-occupancy mirror read by the top-level sim windows.
-    dbg_occ = int'(BANKS) * int'(ENTRIES) - tot;
+  localparam int unsigned TOT_CAP = BANKS * ENTRIES;
+  localparam int unsigned TOT_W   = $clog2(TOT_CAP + 1);
+  localparam int unsigned BPAD    = (BANKS <= 2) ? 2 : ((BANKS <= 4) ? 4 : 8);
+  logic [BPAD-1:0][TOT_W-1:0] bfree_pad;
+  logic [TOT_W-1:0]           tot_free;
+  for (genvar b = 0; b < BPAD; b++) begin : gen_bfree_pad
+    if (b < BANKS) assign bfree_pad[b] = TOT_W'(bank_free[b]);
+    else           assign bfree_pad[b] = '0;
   end
+  if (BPAD == 2) begin : gen_tot2
+    assign tot_free = bfree_pad[0] + bfree_pad[1];
+  end else if (BPAD == 4) begin : gen_tot4
+    assign tot_free = (bfree_pad[0] + bfree_pad[1]) + (bfree_pad[2] + bfree_pad[3]);
+  end else begin : gen_tot8
+    assign tot_free = ((bfree_pad[0] + bfree_pad[1]) + (bfree_pad[2] + bfree_pad[3])) +
+                      ((bfree_pad[4] + bfree_pad[5]) + (bfree_pad[6] + bfree_pad[7]));
+  end
+  assign full_o  = (tot_free < TOT_W'(NP));
+  assign empty_o = (tot_free == TOT_W'(TOT_CAP));
+  assign dbg_occ = int'(TOT_W'(TOT_CAP) - tot_free);
 
   // st_live_mask_i remains an observability-only input carried over from the
   // unbanked queue. sb_live_i is part of the IQ kill identity through

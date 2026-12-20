@@ -285,14 +285,31 @@ always_ff @(posedge clk_i) begin
     logic [7:0][63:0] bank_rdata_q;
     logic [BankSelW-1:0] bank_sel_q;
 
-    always_ff @(posedge clk_i) begin
-        for (int unsigned b = 0; b < 8; b++) begin
-            if ((32 * b + addr_q[4:0]) < RomSize) begin
-                bank_rdata_q[b] <= mem[32 * b + addr_q[4:0]];
-            end else begin
-                bank_rdata_q[b] <= '0;
+    // Pad partial tail bank (`gb == 6`, entries 192..220 + 3 zero words) into a
+    // full 32-entry constant table so every live bank is a pure 32:1 ROM read
+    // with zero runtime `< RomSize` 64-bit mux broadcast (35.8 -> 12.3 FO4).
+    for (genvar gb = 0; gb < 8; gb++) begin : gen_rom_bank
+        if (32 * gb + 31 < RomSize) begin : gen_full_bank
+            always_ff @(posedge clk_i) begin
+                bank_rdata_q[gb] <= mem[32 * gb + addr_q[4:0]];
+            end
+        end else if (32 * gb >= RomSize) begin : gen_empty_bank
+            assign bank_rdata_q[gb] = '0;
+        end else begin : gen_tail_bank
+            wire [31:0][63:0] tail_mem;
+            for (genvar ge = 0; ge < 32; ge++) begin : gen_tail_ent
+                if (32 * gb + ge < RomSize) begin : gen_te_live
+                    assign tail_mem[ge] = mem[32 * gb + ge];
+                end else begin : gen_te_zero
+                    assign tail_mem[ge] = 64'h0;
+                end
+            end
+            always_ff @(posedge clk_i) begin
+                bank_rdata_q[gb] <= tail_mem[addr_q[4:0]];
             end
         end
+    end
+    always_ff @(posedge clk_i) begin
         bank_sel_q <= (addr_q < RomSize) ? addr_q[$clog2(RomSize)-1:5]
                                          : '0;
     end

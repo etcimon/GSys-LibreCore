@@ -909,9 +909,10 @@ module sb_lifecycle
                    decoded_instr_i[p].rs1, decoded_instr_i[p].rs2);
         end
       if (smt_flow_win && (flush_i || flush_unissued_instr_i || resolved_branch_i.valid))
-        $display("[smt-flow] control cycle=%0d flush=%b flush_unissued=%b resolve=%b mispredict=%b target=%h",
+        $display("[smt-flow] control cycle=%0d flush=%b flush_unissued=%b resolve=%b mispredict=%b target=%h btid=%0d ip=%0d cp=%0d",
                  smt_flow_cycle, flush_i, flush_unissued_instr_i, resolved_branch_i.valid,
-                 resolved_branch_i.is_mispredict, resolved_branch_i.target_address);
+                 resolved_branch_i.is_mispredict, resolved_branch_i.target_address,
+                 resolved_branch_i.trans_id, issue_pointer_q, commit_pointer_q[0]);
       if (smt_flow_win && smt_flow_idle != 0 && smt_flow_idle % 1024 == 0 && smt_flow_snapshots < 4) begin
         smt_flow_snapshots++;
         $display("[smt-flow] stalled cycle=%0d idle=%0d issue_ptr=%0d commit_ptr=%0d full=%b decoded=%b ack=%b",

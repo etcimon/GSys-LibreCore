@@ -1038,18 +1038,20 @@ module alu
 `ifndef VERILATOR
     if (A3EN) begin : g_a3_ref
       logic [G6LCCfg.XLEN:0] ref_srr, ref_srr32;
-      logic [G6LCCfg.XLEN-1:0] ref_slr, ref_shift;
-      logic [          31:0] ref_slr32, ref_shift32;
+      logic [G6LCCfg.XLEN-1:0] ref_slr, ref_shift, a_rev_w;
+      logic [          31:0] ref_slr32, ref_shift32, a_rev32_w;
+      assign a_rev_w   = {<<{a_q}};
+      assign a_rev32_w = {<<{a_q[31:0]}};
       always_comb begin
         ref_srr = {((op_q == SRA) | (G6LCCfg.IS_XLEN64 && op_q == SRAW)) & a_q[G6LCCfg.XLEN-1],
-                   shl_q ? {<<{a_q}} : a_q};
+                   shl_q ? a_rev_w : a_q};
         if (shamt_hi_q[2]) ref_srr = $unsigned($signed(ref_srr) >>> 32);
         if (shamt_hi_q[1]) ref_srr = $unsigned($signed(ref_srr) >>> 16);
         if (shamt_hi_q[0]) ref_srr = $unsigned($signed(ref_srr) >>> 8);
         for (int l = 2; l >= 0; l--)
           if (shamt_q[l]) ref_srr = $unsigned($signed(ref_srr) >>> (1 << l));
         ref_srr32 = {((op_q == SRA) | (G6LCCfg.IS_XLEN64 && op_q == SRAW)) & a_q[31],
-                     shl_q ? {<<{a_q[31:0]}} : a_q[31:0]};
+                     shl_q ? a_rev32_w : a_q[31:0]};
         if (shamt_hi_q[1]) ref_srr32 = $unsigned($signed(ref_srr32) >>> 16);
         if (shamt_hi_q[0]) ref_srr32 = $unsigned($signed(ref_srr32) >>> 8);
         for (int l = 2; l >= 0; l--)

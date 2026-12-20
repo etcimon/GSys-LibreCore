@@ -23,6 +23,9 @@ branch-path isolation benches.
   state from `[socw]` SoC write-trace logs (multi-beat `BURST_INCR` aware).
 - `ab_st_stream_compare.py` — parallel 150k-cycle `st_stream` A/B runner across
   two Verilator model builds (`[stall-census]`, `[mc_hub]`, `[mc_cache]`).
+- `dualld_mlp_ab.py`, `dualld_bench_ab.py`, `c3tx8_ab_benches.py` — WT D$
+  dual-load-controller read-MLP (`mc_readmlp`), 9-bench MSHR occupancy/regression,
+  and `MemTidWidth` store-TX A/B harness suites.
 
 Coherence note: `run_l1line_coh.sh` and the `coh` scripts encode the
 cache-coherence validation flow used with the tohost signaller.

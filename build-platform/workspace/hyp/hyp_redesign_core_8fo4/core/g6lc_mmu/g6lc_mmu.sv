@@ -1181,8 +1181,15 @@ module g6lc_mmu
 `ifdef G6LC_MUT_MMU_PTW_FOREIGN
       if (ptw_active && !walking_instr) begin   // review mutation: the pre-fix shape (any walk's fault)
 `else
+      // tdb_13653: match the walk's full vaddr, not just its page. Two
+      // speculative wrong-path accesses to the same unmapped page (e.g. a
+      // load at vaddr=0 and a store at vaddr=8 behind a late-resolving branch)
+      // share a page number, so the page-granular test above let the orphaned
+      // load walk's fault land on the live store requester. Requiring the
+      // exact vaddr drops a walk whose originator is no longer the registered
+      // requester; that requester's own walk reports its own fault if any.
       if (ptw_active && !walking_instr && lsu_req_q &&
-          (update_vaddr[G6LCCfg.VLEN-1:12] == lsu_vaddr_q[G6LCCfg.VLEN-1:12])) begin
+          (update_vaddr == lsu_vaddr_q)) begin
 `endif
         // The PTW broadcast is not bound to the registered requester: the walk
         // may belong to another LSU client whose request lost the port mux, so

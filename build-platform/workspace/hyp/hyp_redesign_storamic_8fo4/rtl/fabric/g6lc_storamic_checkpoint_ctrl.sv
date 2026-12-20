@@ -385,8 +385,22 @@ module g6lc_storamic_checkpoint_ctrl #(
     end
   end
 
-  assign timer_d = ((state_q == CIdle) && command_valid_i && command_ready_o) ? '0
-                 : (active && !abort_now) ? (timer_q + 1'b1) : timer_q;
+  // Precompute `timer_q + 1` off flops and slice `timer_d` per byte so
+  // `abort_now` does not drive a full-width mux + incrementer in series.
+  logic [$bits(timer_q)-1:0] timer_p1;
+  logic timer_clr;
+  assign timer_p1  = timer_q + 1'b1;
+  assign timer_clr = (state_q == CIdle) && command_valid_i && command_ready_o;
+  for (genvar tb = 0; tb < ($bits(timer_q) + 7) / 8; tb++) begin : gen_timer_b
+    localparam int unsigned LO = tb * 8;
+    localparam int unsigned HI = ((LO + 7) < $bits(timer_q)) ? (LO + 7) : ($bits(timer_q) - 1);
+    logic t_clr_b, t_inc_b;
+    assign t_clr_b = timer_clr;
+    assign t_inc_b = !timer_clr && active && !abort_now;
+    assign timer_d[HI:LO] = t_clr_b ? '0
+                          : t_inc_b ? timer_p1[HI:LO]
+                          :           timer_q[HI:LO];
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_timer
     if (!rst_ni) timer_q <= '0;
     else         timer_q <= timer_d;

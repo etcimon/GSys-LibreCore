@@ -756,54 +756,54 @@ module frontend
 
   assign icache_accept = icache_dreq_o.req & icache_dreq_i.ready;
   assign icache_dreq_o.token = req_token_q;
+  logic want_match;
+  assign want_match = want_valid_q && (icache_dreq_i.token == want_token_q) && !want_pf_q
+      && (want_hart_q == smt_hart_i)
+      && g6lc_fetch_pkg::same_win(G6LCCfg, 64'(icache_dreq_i.vaddr), 64'(want_addr_q));
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      req_token_q         <= '0;
-      want_token_q        <= '0;
-      want_valid_q        <= 1'b0;
-      want_pf_q           <= 1'b0;
-      want_hart_q         <= '0;
-      want_addr_q         <= '0;
-      want_epoch_q        <= '0;
-      want_line_taken_q   <= 1'b0;
-      want_line_target_q  <= '0;
+      req_token_q  <= '0;
+      want_valid_q <= 1'b0;
     end else begin
       if (icache_accept) req_token_q <= req_token_q + 1'b1;
       if (kill_s2) begin
         want_valid_q <= 1'b0;
-        if (icache_accept) begin
-          want_token_q        <= req_token_q;
-          want_pf_q           <= FtqEn && pf_req && !demand_req;
-          want_hart_q         <= smt_hart_i;
-          want_addr_q         <= icache_dreq_o.vaddr;
-          want_epoch_q        <= fe_epoch;
-          want_line_taken_q   <= FtqEn ? ftq_head_taken : line_taken;
-          want_line_target_q  <= FtqEn ? ftq_head_target : line_target;
-        end
       end else if (icache_accept) begin
-        want_valid_q        <= 1'b1;
-        want_token_q        <= req_token_q;
-        want_pf_q           <= FtqEn && pf_req && !demand_req;
-        want_hart_q         <= smt_hart_i;
-        want_addr_q         <= icache_dreq_o.vaddr;
-        want_epoch_q        <= fe_epoch;
-        want_line_taken_q   <= FtqEn ? ftq_head_taken : line_taken;
-        want_line_target_q  <= FtqEn ? ftq_head_target : line_target;
-      end else if (icache_dreq_i.valid && icache_dreq_i.token == want_token_q
-          && want_hart_q == smt_hart_i
+        want_valid_q <= 1'b1;
+      end else if (icache_dreq_i.valid && (icache_dreq_i.token == want_token_q)
+          && (want_hart_q == smt_hart_i)
           && g6lc_fetch_pkg::same_win(G6LCCfg,
               64'(icache_dreq_i.vaddr), 64'(want_addr_q))) begin
-        // Only the truly-owned response discharges the want: an aliased stale
-        // response must not retire the token the wanted response still needs.
         want_valid_q <= 1'b0;
       end
     end
   end
-  assign kill_drop = icache_dreq_i.valid
-      && !(want_valid_q && icache_dreq_i.token == want_token_q && !want_pf_q
-           && want_hart_q == smt_hart_i
-           && g6lc_fetch_pkg::same_win(G6LCCfg,
-               64'(icache_dreq_i.vaddr), 64'(want_addr_q)));
+
+  // Isolate 140+ bits of cold request-context payload from kill_s2's fanout cone:
+  // in the original if/else, both kill_s2=1 and kill_s2=0 wrote identical
+  // want_* payload fields whenever icache_accept asserted.
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      want_token_q       <= '0;
+      want_pf_q          <= 1'b0;
+      want_hart_q        <= '0;
+      want_addr_q        <= '0;
+      want_epoch_q       <= '0;
+      want_line_taken_q  <= 1'b0;
+      want_line_target_q <= '0;
+    end else if (icache_accept) begin
+      want_token_q       <= req_token_q;
+      want_pf_q          <= FtqEn && pf_req && !demand_req;
+      want_hart_q        <= smt_hart_i;
+      want_addr_q        <= icache_dreq_o.vaddr;
+      want_epoch_q       <= fe_epoch;
+      want_line_taken_q  <= FtqEn ? ftq_head_taken : line_taken;
+      want_line_target_q <= FtqEn ? ftq_head_target : line_target;
+    end
+  end
+
+  assign kill_drop = icache_dreq_i.valid && !want_match;
 
   // I10: bank the accepted I$ address when switch kills it, not next_block.
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1063,21 +1063,20 @@ module frontend
       .instr_o            (rl_instr)
   );
 
-  // I$ response accept (token- and window- and hart-qualified, pending-target
-  // and leftover-retake filters — all carried over from the reference)
-  assign icache_take = (icache_dreq_i.valid | lbuf_inject)
-      && !kill_drop
-      // pend armed under a dead epoch filters nothing: the redirect it came
-      // from already restarted the stream
-      && g6lc_fetch_pkg::bp_ret_ok(bp_pend_q && (bp_pend_epoch_q == fe_epoch),
-          g6lc_fetch_pkg::same_win(G6LCCfg,
-              64'(icache_dreq_i.valid ? icache_dreq_i.vaddr : ftq_head_vaddr),
-              64'(bp_tgt_q)))
-      && g6lc_fetch_pkg::leftover_retake(
-          replay_q, rl_bank_valid,
-          g6lc_fetch_pkg::leftover_next(
-              64'(icache_dreq_i.valid ? icache_dreq_i.vaddr : ftq_head_vaddr),
-              64'(rl_bank_pc)));
+  // Compare both candidate vaddrs in parallel before selecting on icache_dreq_i.valid
+  // and fuse `(valid | lbuf_inject) && !kill_drop` into `(valid && want_match) || (!valid && lbuf_inject)`.
+  logic bp_pend_act, same_win_ic, same_win_ftq, lo_next_ic, lo_next_ftq;
+  logic bp_ret_ok_w, lo_retake_w, src_take_ok;
+  assign bp_pend_act  = bp_pend_q && (bp_pend_epoch_q == fe_epoch);
+  assign same_win_ic  = g6lc_fetch_pkg::same_win(G6LCCfg, 64'(icache_dreq_i.vaddr), 64'(bp_tgt_q));
+  assign same_win_ftq = g6lc_fetch_pkg::same_win(G6LCCfg, 64'(ftq_head_vaddr),      64'(bp_tgt_q));
+  assign lo_next_ic   = g6lc_fetch_pkg::leftover_next(64'(icache_dreq_i.vaddr), 64'(rl_bank_pc));
+  assign lo_next_ftq  = g6lc_fetch_pkg::leftover_next(64'(ftq_head_vaddr),      64'(rl_bank_pc));
+  assign bp_ret_ok_w  = !bp_pend_act || (icache_dreq_i.valid ? same_win_ic : same_win_ftq);
+  assign lo_retake_w  = g6lc_fetch_pkg::leftover_retake(
+      replay_q, rl_bank_valid, icache_dreq_i.valid ? lo_next_ic : lo_next_ftq);
+  assign src_take_ok  = icache_dreq_i.valid ? want_match : lbuf_inject;
+  assign icache_take  = src_take_ok && bp_ret_ok_w && lo_retake_w;
 
   // re-align the cache line (reference shifter position, at accept)
   assign icache_data = icache_dreq_i.data >> {shamt, 4'b0};

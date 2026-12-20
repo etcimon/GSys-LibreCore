@@ -2123,21 +2123,25 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
     end
   end
 
-  // E2: the completion-room check is computed once at CplCntW+3 bits
-  // (the four boolean terms need at most +3 above the counter width);
-  // the two fire terms share it instead of two separate 32-bit sums.
-  logic [CplCntW+2:0] cpl_room_free;
-  assign cpl_room_free = (CplCntW+3)'(cpl_count) + (CplCntW+3)'(busy_engine)
-      + (CplCntW+3)'(!fetch_ready) + (CplCntW+3)'(fetch_start_q)
-      + (CplCntW+3)'(fetch_submit_pending_q);
-  // E2b L1: flat leaf conjunctions on l_cpl_room; since !done_valid and
-  // l_cpl_room are already conjucted, excluding fetch_error_fire reduces to
-  // !(EnableDmaFetch && fetch_err_complete_q).
-  assign fetch_error_fire = EnableDmaFetch && fetch_err_complete_q && !done_valid &&
-      l_cpl_room;
-  assign fetch_refuse_fire = fetch_refuse_q && !done_valid && l_cpl_room
-      && !(EnableDmaFetch && fetch_err_complete_q)
-      && !(EnableDmaFetch && fetch_done && fetch_err);
+  // Precompute both `!fetch_ready` cases of cpl_room_free off registered counts
+  // so `fetch_ready` drives a single 1-bit mux instead of a 5-input adder.
+  logic [CplCntW+2:0] cpl_room_base, cpl_room_p1, cpl_room_free;
+  logic               cpl_room_ok0, cpl_room_ok1, cpl_room_fast;
+  assign cpl_room_base = ((CplCntW+3)'(cpl_count) + (CplCntW+3)'(busy_engine)) +
+                         ((CplCntW+3)'(fetch_start_q) + (CplCntW+3)'(fetch_submit_pending_q));
+  assign cpl_room_p1   = cpl_room_base + (CplCntW+3)'(1);
+  assign cpl_room_free = fetch_ready ? cpl_room_base : cpl_room_p1;
+  assign cpl_room_ok0  = (cpl_room_base < (CplCntW+3)'(CplFifoDepth));
+  assign cpl_room_ok1  = (cpl_room_p1   < (CplCntW+3)'(CplFifoDepth));
+  assign cpl_room_fast = fetch_ready ? cpl_room_ok0 : cpl_room_ok1;
+
+  logic refuse_base_ok;
+  assign refuse_base_ok    = fetch_refuse_q && !done_valid &&
+                             !(EnableDmaFetch && fetch_err_complete_q) &&
+                             !(EnableDmaFetch && fetch_done && fetch_err);
+  assign fetch_error_fire  = EnableDmaFetch && fetch_err_complete_q && !done_valid &&
+                             cpl_room_fast;
+  assign fetch_refuse_fire = refuse_base_ok && cpl_room_fast;
 
   // Completion FIFO push/pop split by output family with per-byte ticket mux (A38/A146).
   assign cpl_push        = done_valid || fetch_error_fire || fetch_refuse_fire;
@@ -2468,52 +2472,64 @@ module g6lc_ai_pmu_rate #(
   end
   // pragma translate_on
 
+  // Replace 64-bit `quotient_next > 32'hffff_ffff` magnitude compare with
+  // upper-bit OR reduction and isolate `rate_o` into its own 32-bit register.
+  logic [31:0] rate_sat_next;
+  assign rate_sat_next = (|quotient_next[Width-1:32]) ? 32'hffff_ffff : quotient_next[31:0];
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      state_q <= IDLE;
-      numerator_q <= '0;
-      numerator_term_q <= '0;
-      denominator_q <= '0;
-      denominator_term_q <= '0;
-      quotient_q <= '0;
-      remainder_q <= '0;
-      iteration_q <= '0;
       rate_o <= '0;
+    end else if ((state_q == IDLE) && start_i && ((cycles_i == 0) || (ClockKhz == 0))) begin
+      rate_o <= '0;
+    end else if ((state_q == DIVIDE) && (iteration_q == IterW'(1))) begin
+      rate_o <= rate_sat_next;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      state_q            <= IDLE;
+      numerator_q        <= '0;
+      numerator_term_q   <= '0;
+      denominator_q      <= '0;
+      denominator_term_q <= '0;
+      quotient_q         <= '0;
+      remainder_q        <= '0;
+      iteration_q        <= '0;
     end else begin
       case (state_q)
         IDLE: if (start_i) begin
           if (cycles_i == 0 || ClockKhz == 0) begin
-            rate_o <= '0;
             state_q <= REPORT;
           end else begin
-            numerator_q <= '0;
-            numerator_term_q <= (word_t'(reads_i) << $clog2(ReadBytes)) +
-                                (word_t'(writes_i) << $clog2(WriteBytes));
-            denominator_q <= '0;
+            numerator_q        <= '0;
+            numerator_term_q   <= (word_t'(reads_i) << $clog2(ReadBytes)) +
+                                  (word_t'(writes_i) << $clog2(WriteBytes));
+            denominator_q      <= '0;
             denominator_term_q <= word_t'(cycles_i);
-            iteration_q <= '0;
-            state_q <= SCALE;
+            iteration_q        <= '0;
+            state_q            <= SCALE;
           end
         end
         SCALE: begin
-          numerator_q <= numerator_next;
-          denominator_q <= denominator_next;
-          numerator_term_q <= numerator_term_q << 1;
+          numerator_q        <= numerator_next;
+          denominator_q      <= denominator_next;
+          numerator_term_q   <= numerator_term_q << 1;
           denominator_term_q <= denominator_term_q << 1;
-          iteration_q <= iteration_q + IterW'(1);
+          iteration_q        <= iteration_q + IterW'(1);
           if (iteration_q == IterW'(ScaleSteps - 1)) begin
-            quotient_q <= numerator_next;
+            quotient_q  <= numerator_next;
             remainder_q <= '0;
             iteration_q <= IterW'(Width);
-            state_q <= DIVIDE;
+            state_q     <= DIVIDE;
           end
         end
         DIVIDE: begin
-          quotient_q <= quotient_next;
+          quotient_q  <= quotient_next;
           remainder_q <= difference[Width] ? trial[Width-1:0] : difference[Width-1:0];
           iteration_q <= iteration_q - IterW'(1);
           if (iteration_q == IterW'(1)) begin
-            rate_o <= quotient_next > word_t'(32'hffff_ffff) ? 32'hffff_ffff : 32'(quotient_next);
             state_q <= REPORT;
           end
         end

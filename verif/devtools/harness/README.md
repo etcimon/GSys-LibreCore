@@ -40,6 +40,8 @@ per-char records, `[cycprog]` progress records (with `last_pc`), and
   completion orchestrator.
 - `remote_procs_status.py` — lightweight harness process & `/proc/loadavg`
   inspector for active builds/simulations.
+- `smoke_generic.py` — standalone hyp8 smoke + log-cleanliness census runner for
+  any built `<run_tag>`.
 
 ## Key lessons encoded here
 

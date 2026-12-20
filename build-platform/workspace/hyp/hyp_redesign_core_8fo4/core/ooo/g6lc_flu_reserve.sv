@@ -161,35 +161,38 @@ module g6lc_flu_reserve #(
     end
     assign div_accept = |(accept_i & lane_div);
 
-    always_comb begin
+    // Parallel genvar WB match + one-hot divider tid gather + partitioned
+    // `reserved_q` vs `div_live_q`/`div_tid_q` flops eliminate procedural loops.
+    logic [G6LCCfg.NrWbPorts-1:0] wb_div_hit_v;
+    for (genvar gw = 0; gw < G6LCCfg.NrWbPorts; gw++) begin : gen_wb_div_hit
+      assign wb_div_hit_v[gw] = wb_valid_i[gw] && (wb_tid_i[gw] == div_tid_q);
+    end
+    assign wb_div_match = |wb_div_hit_v;
+    assign div_release  = wb_div_match || !sb_live_i[div_tid_q];
 
-      // Divider release: its matching writeback, or the scoreboard slot
-      // dying underneath it (cancel/reclaim). No mult_ready term -- a
-      // pre-acceptance ready flag never ends ownership.
-      wb_div_match = 1'b0;
-      for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++)
-        if (wb_valid_i[w] && (wb_tid_i[w] == div_tid_q))
-          wb_div_match = 1'b1;
-      div_release = wb_div_match || !sb_live_i[div_tid_q];
+    logic [G6LCCfg.TRANS_ID_BITS-1:0] div_tid_pick;
+    for (genvar gb = 0; gb < G6LCCfg.TRANS_ID_BITS; gb++) begin : gen_div_tid_b
+      logic [NIP-1:0] dt_col;
+      for (genvar gp = 0; gp < NIP; gp++) begin : gen_dt_p
+        assign dt_col[gp] = accept_i[gp] && lane_div[gp] && tid_i[gp][gb];
+      end
+      assign div_tid_pick[gb] = |dt_col;
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_res_win_ff
+      if (!rst_ni) reserved_q <= '0;
+      else         reserved_q <= RES_WIN'(reserved_next >> 1);
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_div_own_ff
       if (!rst_ni) begin
-        reserved_q <= '0;
         div_live_q <= 1'b0;
         div_tid_q  <= '0;
-      end else begin
-        reserved_q <= RES_WIN'(reserved_next >> 1);
-        if (div_accept) begin
-          // Admission already excluded a live claim, so this can only
-          // fire when div_live_q is clear or releasing this edge.
-          div_live_q <= 1'b1;
-          div_tid_q  <= '0;
-          for (int unsigned p = 0; p < NIP; p++)
-            if (accept_i[p] && lane_div[p]) div_tid_q <= tid_i[p];
-        end else if (div_live_q && div_release) begin
-          div_live_q <= 1'b0;
-        end
+      end else if (div_accept) begin
+        div_live_q <= 1'b1;
+        div_tid_q  <= div_tid_pick;
+      end else if (div_live_q && div_release) begin
+        div_live_q <= 1'b0;
       end
     end
 

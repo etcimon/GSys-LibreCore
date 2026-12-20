@@ -531,17 +531,22 @@ module g6lc_ai_policy_subcode
       inputs_per_group = (6'd1 << r) + (6'd1 << c);
     end
     // Independent byte and service cones; preserve the original truncations.
+    // Narrow (17-bit) service arithmetic + parallel floor test:
+    // ((bytes + B - 1) >> S) < step_cycles  <==>  (bytes + B - 1) < (step_cycles << S)
+    // (for non-overflowing 16-bit full_service_raw), evaluated in parallel with the shift.
     logic [15:0] full_service_raw, tail_service_raw;
-    assign full_bytes = (16'(rb_full_q) << r_q) + (16'(rb_full_q) << c_q);
-    assign tail_bytes = (16'(rb_tail_q) << r_q) + (16'(rb_tail_q) << c_q);
-    assign step_cycles = FormatStepCycles[int'(fmt_q)*4 +: 4];
-    assign full_service_raw = 16'((32'(full_bytes) + ReadBytesPerCycle - 1) >> ReadShift);
-    assign tail_service_raw = 16'((32'(tail_bytes) + ReadBytesPerCycle - 1) >> ReadShift);
-    assign full_service = full_service_raw < {12'd0, step_cycles} ?
-                          {12'd0, step_cycles} : full_service_raw;
-    assign tail_service = tail_q == 0 ? 16'd0 :
-                          (tail_service_raw < {12'd0, step_cycles} ?
-                           {12'd0, step_cycles} : tail_service_raw);
+    logic [16:0] full_pad, tail_pad, step_scaled;
+    assign full_bytes       = (16'(rb_full_q) << r_q) + (16'(rb_full_q) << c_q);
+    assign tail_bytes       = (16'(rb_tail_q) << r_q) + (16'(rb_tail_q) << c_q);
+    assign step_cycles      = FormatStepCycles[int'(fmt_q)*4 +: 4];
+    assign full_pad         = 17'(full_bytes) + 17'(ReadBytesPerCycle - 1);
+    assign tail_pad         = 17'(tail_bytes) + 17'(ReadBytesPerCycle - 1);
+    assign step_scaled      = 17'(step_cycles) << ReadShift;
+    assign full_service_raw = 16'(full_pad >> ReadShift);
+    assign tail_service_raw = 16'(tail_pad >> ReadShift);
+    assign full_service     = (full_pad < step_scaled) ? {12'd0, step_cycles} : full_service_raw;
+    assign tail_service     = (tail_q == 0) ? 16'd0 :
+                              ((tail_pad < step_scaled) ? {12'd0, step_cycles} : tail_service_raw);
 
     // Family 3: better/winner/choose (reads registered cost/candidate_ok).
     logic candidate_choose_q, best_choose_q;

@@ -103,47 +103,36 @@ module g6lc_ai_pe_dot_float #(
     end
   end
 
-  // Reductions over the per-lane vectors.
-  always_comb begin
-    any_nan    = 1'b0;
-    any_inf    = 1'b0;
-    any_finite = 1'b0;
-    for (int unsigned l = 0; l < P2; l++) begin
-      any_nan    = any_nan    | is_nan_arr[l];
-      any_inf    = any_inf    | is_inf_arr[l];
-      any_finite = any_finite | valid_arr[l];
-    end
+  // Parallel packed-vector OR reductions + generate min-tree (replaces
+  // procedural P2 loops that billed O(P2) serial chains in sv-timing).
+  logic [P2-1:0] nan_vec, inf_vec, fin_vec, pos_inf_vec, neg_inf_vec;
+  for (genvar gl = 0; gl < P2; gl++) begin : gen_lane_vecs
+    assign nan_vec[gl]     = is_nan_arr[gl];
+    assign inf_vec[gl]     = is_inf_arr[gl];
+    assign fin_vec[gl]     = valid_arr[gl];
+    assign neg_inf_vec[gl] = is_inf_arr[gl] &  sign_arr[gl];
+    assign pos_inf_vec[gl] = is_inf_arr[gl] & ~sign_arr[gl];
   end
-
+  assign any_nan     = |nan_vec;
+  assign any_inf     = |inf_vec;
+  assign any_finite  = |fin_vec;
   logic has_pos_inf, has_neg_inf;
-  always_comb begin
-    has_pos_inf = 1'b0;
-    has_neg_inf = 1'b0;
-    for (int unsigned l = 0; l < P2; l++) begin
-      if (is_inf_arr[l]) begin
-        if (sign_arr[l]) has_neg_inf = 1'b1;
-        else             has_pos_inf = 1'b1;
-      end
-    end
-  end
+  assign has_pos_inf = |pos_inf_vec;
+  assign has_neg_inf = |neg_inf_vec;
 
   assign same_inf_sign = !(has_neg_inf && has_pos_inf);
   assign inf_sign      = has_neg_inf;  // irrelevant when both signs present (NaN)
 
   // Block exponent = minimum exponent over all valid, finite, non-zero lanes.
-  // The MINIMUM, so every alignment shift is non-negative and no product is
-  // ever right-shifted out of the window; NO_EXP keeps invalid lanes from
-  // pulling the block down and wasting the 640-bit budget on nothing.
   logic signed [15:0] exp_min [0:LEVELS][0:P2-1];
-  always_comb begin
-    for (int unsigned l = 0; l < P2; l++) begin
-      exp_min[0][l] = valid_arr[l] ? exp_arr[l] : NO_EXP;
-    end
-    for (int unsigned level = 1; level <= LEVELS; level++) begin
-      for (int unsigned i = 0; i < (P2 >> level); i++) begin
-        exp_min[level][i] = (exp_min[level-1][2*i] < exp_min[level-1][2*i+1]) ?
-                            exp_min[level-1][2*i] : exp_min[level-1][2*i+1];
-      end
+  for (genvar gl = 0; gl < P2; gl++) begin : gen_exp_l0
+    assign exp_min[0][gl] = valid_arr[gl] ? exp_arr[gl] : NO_EXP;
+  end
+  for (genvar glev = 1; glev <= LEVELS; glev++) begin : gen_exp_tree
+    for (genvar gi = 0; gi < (P2 >> glev); gi++) begin : gen_exp_node
+      assign exp_min[glev][gi] =
+          (exp_min[glev-1][2*gi] < exp_min[glev-1][2*gi+1])
+            ? exp_min[glev-1][2*gi] : exp_min[glev-1][2*gi+1];
     end
   end
   assign block_exp = exp_min[LEVELS][0];

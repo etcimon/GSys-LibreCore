@@ -335,21 +335,29 @@ module instr_realign
     // written when a stage-B window leaves a carry, keyed by its stage-A hart.
     logic [NH-1:0][63:0] carry_next_bank_q;
     logic [63:0] window_next_pc;
+    logic [NH-1:0] carry_next_eq_h;
+    logic [63:0] a_addr64;
+    assign a_addr64 = 64'(a_addr_q);
     assign window_last_pc =
         {a_addr_q[G6LCCfg.VLEN-1:CurW], {(CurW-1){1'b1}}, a_addr_q[0]};
     assign window_next_pc = 64'(window_last_pc) + 64'd2;
-    assign carry_next_match = 64'(a_addr_q) == carry_next_bank_q[a_hart_q];
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        carry_next_bank_q <= '0;
-      end else begin
-        if (bank_update && carry_valid_d)
-          carry_next_bank_q[a_hart_q] <= window_next_pc;
-        // restore has write priority for its hart (mirrors the bank write)
-        if (restore_i)
-          carry_next_bank_q[restore_hart_i] <= restore_next_i;
+    for (genvar h = 0; h < NH; h++) begin : gen_cnext_bank
+      assign carry_next_eq_h[h] =
+          (a_addr64[15:0]  == carry_next_bank_q[h][15:0])  &&
+          (a_addr64[31:16] == carry_next_bank_q[h][31:16]) &&
+          (a_addr64[47:32] == carry_next_bank_q[h][47:32]) &&
+          (a_addr64[63:48] == carry_next_bank_q[h][63:48]);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          carry_next_bank_q[h] <= '0;
+        end else if (restore_i && (restore_hart_i == h)) begin
+          carry_next_bank_q[h] <= restore_next_i;
+        end else if (bank_update && carry_valid_d && (a_hart_q == h)) begin
+          carry_next_bank_q[h] <= window_next_pc;
+        end
       end
     end
+    assign carry_next_match = carry_next_eq_h[a_hart_q];
     // pragma translate_off
     always_ff @(posedge clk_i) if (rst_ni) begin
       for (int unsigned h = 0; h < NH; h++)
@@ -499,10 +507,16 @@ module instr_realign
 
   for (genvar side = 0; side < 2; side++) begin : gen_side
     for (genvar h = 0; h < NrHalfWords; h++) begin : gen_vis
-      assign idx[side][h] = IdxW'($countones(vis[side] & NrHalfWords'((NrHalfWords'(1) << h) - 1'b1)));
-      assign split[side][h] = vis[side][h] && !cprime[side][h] && !a_lt1_q[h];
-      assign rl_csel[side][h] = vis[side][h] && (int'(idx[side][h]) < int'(G6LCCfg.INSTR_PER_FETCH)) &&
-                          split[side][h];
+      logic raw_split_h, idx_in_ipf;
+      assign idx[side][h]    = IdxW'($countones(vis[side] & NrHalfWords'((NrHalfWords'(1) << h) - 1'b1)));
+      assign raw_split_h     = !cprime[side][h] && !a_lt1_q[h];
+      assign split[side][h]  = vis[side][h] && raw_split_h;
+      if (G6LCCfg.INSTR_PER_FETCH >= NrHalfWords) begin : gen_ipf_all
+        assign idx_in_ipf = 1'b1;
+      end else begin : gen_ipf_cmp
+        assign idx_in_ipf = (idx[side][h] < IdxW'(G6LCCfg.INSTR_PER_FETCH));
+      end
+      assign rl_csel[side][h] = split[side][h] && idx_in_ipf;
       if (h == NrHalfWords - 1) begin : gen_col
         assign rl_coh[side][h] = rl_csel[side][h];
       end else begin : gen_con
@@ -590,19 +604,28 @@ module instr_realign
     assign ca_fin[side] = cv_s[side] ? window_last_pc : carry_addr_q;
   end
 
-  // Separate assigns: a concatenation LHS is not a driver the timing
-  // walk can follow back into the prefix. b_carry_ok is only the select.
-  // Result and the carry bank still land in this cycle.
+  // Separate per-field/per-slot companion selectors keep b_carry_ok from
+  // accumulating a ~900-bit bare ternary select broadcast load.
   for (genvar k = 0; k < G6LCCfg.INSTR_PER_FETCH; k++) begin : gen_slot_mux
-    assign b_slot_valid[k] = b_carry_ok ? (b_valid & sv_s[1][k]) : (b_valid & sv_s[0][k]);
-    assign b_slot_instr[k] = b_carry_ok ? si_s[1][k] : si_s[0][k];
-    assign b_slot_addr[k]  = b_carry_ok ? sa_s[1][k] : sa_s[0][k];
-    assign b_slot_base[k]  = b_carry_ok ? sb_s[1][k] : sb_s[0][k];
-    assign b_slot_off[k]   = b_carry_ok ? so_s[1][k] : so_s[0][k];
+    logic cok_v, cok_i, cok_a, cok_b, cok_o;
+    assign cok_v = carry_ok & a_valid_q;
+    assign cok_i = carry_ok & a_valid_q;
+    assign cok_a = carry_ok & a_valid_q;
+    assign cok_b = carry_ok & a_valid_q;
+    assign cok_o = carry_ok & a_valid_q;
+    assign b_slot_valid[k] = cok_v ? (b_valid & sv_s[1][k]) : (b_valid & sv_s[0][k]);
+    assign b_slot_instr[k] = ({32{cok_i}} & si_s[1][k]) | ({32{~cok_i}} & si_s[0][k]);
+    assign b_slot_addr[k]  = ({G6LCCfg.VLEN{cok_a}} & sa_s[1][k]) | ({G6LCCfg.VLEN{~cok_a}} & sa_s[0][k]);
+    assign b_slot_base[k]  = ({G6LCCfg.VLEN{cok_b}} & sb_s[1][k]) | ({G6LCCfg.VLEN{~cok_b}} & sb_s[0][k]);
+    assign b_slot_off[k]   = ({G6LCCfg.VLEN{cok_o}} & so_s[1][k]) | ({G6LCCfg.VLEN{~cok_o}} & so_s[0][k]);
   end
-  assign carry_valid_d = b_carry_ok ? cv_s[1] : cv_s[0];
-  assign carry_instr_d = b_carry_ok ? ci_fin[1] : ci_fin[0];
-  assign carry_addr_d  = b_carry_ok ? ca_fin[1] : ca_fin[0];
+  logic cok_cv, cok_ci, cok_ca;
+  assign cok_cv = carry_ok & a_valid_q;
+  assign cok_ci = carry_ok & a_valid_q;
+  assign cok_ca = carry_ok & a_valid_q;
+  assign carry_valid_d = cok_cv ? cv_s[1] : cv_s[0];
+  assign carry_instr_d = cok_ci ? ci_fin[1] : ci_fin[0];
+  assign carry_addr_d  = cok_ca ? ca_fin[1] : ca_fin[0];
 
   // ------------------------------------------------------------------
   // Stage-B registers — all module outputs are registered
@@ -647,24 +670,23 @@ module instr_realign
   // its hart: a refused/protected verdict re-installs the OLD prefix the
   // eager write consumed, replaying the stream's carry state as if the
   // completing window had never published its tail.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      carry_valid_bank_q <= '0;
-      carry_instr_bank_q <= '0;
-      carry_addr_bank_q  <= '0;
-      carry_epoch_bank_q <= '0;
-    end else begin
-      if (bank_update) begin
-        carry_valid_bank_q[a_hart_q] <= carry_valid_d;
-        carry_instr_bank_q[a_hart_q] <= carry_instr_d;
-        carry_addr_bank_q[a_hart_q]  <= carry_addr_d;
-        carry_epoch_bank_q[a_hart_q] <= a_epoch_q;
-      end
-      if (restore_i) begin
-        carry_valid_bank_q[restore_hart_i] <= 1'b1;
-        carry_instr_bank_q[restore_hart_i] <= restore_instr_i;
-        carry_addr_bank_q[restore_hart_i]  <= restore_pc_i;
-        carry_epoch_bank_q[restore_hart_i] <= restore_epoch_i;
+  for (genvar h = 0; h < NH; h++) begin : gen_carry_bank
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        carry_valid_bank_q[h] <= 1'b0;
+        carry_instr_bank_q[h] <= '0;
+        carry_addr_bank_q[h]  <= '0;
+        carry_epoch_bank_q[h] <= '0;
+      end else if (restore_i && (restore_hart_i == h)) begin
+        carry_valid_bank_q[h] <= 1'b1;
+        carry_instr_bank_q[h] <= restore_instr_i;
+        carry_addr_bank_q[h]  <= restore_pc_i;
+        carry_epoch_bank_q[h] <= restore_epoch_i;
+      end else if (bank_update && (a_hart_q == h)) begin
+        carry_valid_bank_q[h] <= carry_valid_d;
+        carry_instr_bank_q[h] <= carry_instr_d;
+        carry_addr_bank_q[h]  <= carry_addr_d;
+        carry_epoch_bank_q[h] <= a_epoch_q;
       end
     end
   end

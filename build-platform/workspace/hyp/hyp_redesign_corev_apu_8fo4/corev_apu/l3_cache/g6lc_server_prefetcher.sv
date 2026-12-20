@@ -174,18 +174,27 @@ assign dn_req_o  = up_req_i;
     logic [AXI_ADDR_WIDTH-1:0] rt_line_q [NR_STREAMS];
     logic signed [AXI_ADDR_WIDTH-1:0] rt_pf_str_s [NR_STREAMS];
     logic [AXI_ADDR_WIDTH-1:0] rt_exp_s [NR_STREAMS];
+    localparam int unsigned ACHUNKS = (AXI_ADDR_WIDTH + 15) / 16;
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_match_eval
       logic signed [31:0]               d_s;
       logic signed [AXI_ADDR_WIDTH-1:0] str_ext;
-      assign d_s          = signed'(tr_line_q[31:0] - st_q[s].addr[31:0]);
-      assign delta_s[s]   = d_s;
-      assign match_s[s]   = st_q[s].valid && !rt_pend_q[s] && (tr_line_q == st_q[s].exp_addr);
-      // A118: (tr_line_q[31:0] != st_q[s].addr[31:0]) is exact for (d_s != 0)
-      // without waiting on the 32-bit subtractor carry chain.
-      assign retrain_s[s] = st_q[s].valid && !match_s[s] &&
-                            (tr_line_q[31:0] != st_q[s].addr[31:0]) &&
-                            (st_q[s].conf < 3'd2);
-      assign hit_stream[s] = match_s[s] | retrain_s[s];
+      logic [ACHUNKS-1:0]               exp_eq_c;
+      logic                             addr32_ne, raw_retrain_s;
+      for (genvar gc = 0; gc < ACHUNKS; gc++) begin : gen_exp_eq
+        localparam int unsigned LO = gc * 16;
+        localparam int unsigned HI = ((LO + 15) < AXI_ADDR_WIDTH) ? (LO + 15) : (AXI_ADDR_WIDTH - 1);
+        assign exp_eq_c[gc] = (tr_line_q[HI:LO] == st_q[s].exp_addr[HI:LO]);
+      end
+      assign addr32_ne     = (tr_line_q[15:0]  != st_q[s].addr[15:0]) ||
+                             (tr_line_q[31:16] != st_q[s].addr[31:16]);
+      assign d_s           = signed'(tr_line_q[31:0] - st_q[s].addr[31:0]);
+      assign delta_s[s]    = d_s;
+      assign match_s[s]    = st_q[s].valid && !rt_pend_q[s] && (&exp_eq_c);
+      assign raw_retrain_s = st_q[s].valid && addr32_ne && (st_q[s].conf < 3'd2);
+      assign retrain_s[s]  = !match_s[s] && raw_retrain_s;
+      // Boolean absorption: match_s | (!match_s & raw_retrain_s) === match_s | raw_retrain_s
+      // (removes !match_s -> retrain_s hop off hit_stream / any_hit / issue).
+      assign hit_stream[s] = match_s[s] | raw_retrain_s;
       assign hit_issue_s[s] = match_s[s] && (st_q[s].conf >= 3'd2);
       assign str_ext      = {{(AXI_ADDR_WIDTH-32){st_q[s].stride[31]}}, st_q[s].stride};
       if (PF_DIST_POW2) begin : gen_dist_sh
@@ -312,25 +321,30 @@ assign dn_req_o  = up_req_i;
     assign pf_beat       = pf_ot_q && dn_resp_i.r_valid &&
                            (dn_resp_i.r.id == PF_ID);
 
+    // Isolate 64-bit pf_addr_d per byte lane off a dedicated low-fanout strobe
+    // so pf_pending_d / pf_ot_d / up_pfid_ot_d never pay a 64-bit mux broadcast.
+    for (genvar bi = 0; bi < (AXI_ADDR_WIDTH + 7) / 8; bi++) begin : gen_pf_addr_d
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+      logic pf_addr_we_b;
+      assign pf_addr_we_b = issue && !pf_ot_q;
+      assign pf_addr_d[HI:LO] = pf_addr_we_b ? pf_addr[HI:LO] : pf_addr_q[HI:LO];
+    end
+
     always_comb begin
       pf_pending_d = pf_pending_q;
-      pf_addr_d    = pf_addr_q;
       pf_ot_d      = pf_ot_q;
       up_pfid_ot_d = up_pfid_ot_q;
       if (issue && !pf_ot_q) begin
         pf_pending_d = 1'b1;
-        pf_addr_d    = pf_addr;
       end
-      // PF AR accepted by downstream
       if (pf_inject && dn_resp_i.ar_ready) begin
         pf_pending_d = 1'b0;
         pf_ot_d      = 1'b1;
       end
-      // PF R completed (absorb last beat) — only the reserved id retires it
       if (pf_beat && dn_resp_i.r.last) begin
         pf_ot_d = 1'b0;
       end
-      // Upstream reserved-id reads: accepted downstream, retired upstream
       if (!pf_inject && dn_req_o.ar_valid && dn_resp_i.ar_ready &&
           dn_req_o.ar.id == PF_ID) begin
         up_pfid_ot_d = up_pfid_ot_q + 1'b1;
@@ -345,14 +359,17 @@ assign dn_req_o  = up_req_i;
       if (!rst_ni) begin
         pf_pending_q <= 1'b0;
         pf_ot_q      <= 1'b0;
-        pf_addr_q    <= '0;
         up_pfid_ot_q <= '0;
       end else begin
         pf_pending_q <= pf_pending_d;
         pf_ot_q      <= pf_ot_d;
-        pf_addr_q    <= pf_addr_d;
         up_pfid_ot_q <= up_pfid_ot_d;
       end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) pf_addr_q <= '0;
+      else         pf_addr_q <= pf_addr_d;
     end
 
     // Default: pass through demand. Hold demand AR while a PF is outstanding

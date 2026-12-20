@@ -5048,11 +5048,11 @@ module tb_g6lc_hyp8_dcache;
     km_fx <= km_fx_r;
   end
   logic [NumPorts-1:0]                            km_ack;
-  logic [C.DCACHE_SET_ASSOC-1:0]                  km_vld;
-  logic [C.DCACHE_SET_ASSOC-1:0]                  km_hitoh;
-  logic [C.XLEN-1:0]                              km_rdata;
-  logic [C.DCACHE_USER_WIDTH-1:0]                 km_ruser;
-  logic                                           km_fwd_hit;
+  logic [NumPorts-1:0][C.DCACHE_SET_ASSOC-1:0]    km_vld;
+  logic [NumPorts-1:0][C.DCACHE_SET_ASSOC-1:0]    km_hitoh;
+  logic [NumPorts-1:0][C.XLEN-1:0]                km_rdata;
+  logic [NumPorts-1:0][C.DCACHE_USER_WIDTH-1:0]   km_ruser;
+  logic [NumPorts-1:0]                            km_fwd_hit;
 
   wt_dcache_mem #(
     .G6LCCfg  (C),
@@ -5064,6 +5064,7 @@ module tb_g6lc_hyp8_dcache;
     .clk_i(clk), .rst_ni(rst_n),
     .rd_prio_i(km_prio), .rd_tag_i(km_tag), .rd_idx_i(km_idx),
     .rd_off_i(km_off), .rd_req_i(km_req), .rd_tag_only_i(km_tagonly),
+    .rd_fill_port_i('0), .rd_fill_port_v_i(1'b0),
     .rd_ack_o(km_ack), .rd_vld_bits_o(km_vld), .rd_hit_oh_o(km_hitoh),
     .rd_data_o(km_rdata), .rd_user_o(km_ruser),
     .wr_cl_vld_i(1'b0), .wr_cl_nc_i(1'b0), .wr_cl_we_i('0),
@@ -5836,17 +5837,17 @@ module tb_g6lc_hyp8_dcache;
     // wbuffer entry wins every byte; all covered -> fwd_hit.
     km_req_send(KTAG, KIDX, KOFF);
     tick(); tick();
-    check(km_rdata == KD1, "K1_G0_WINS_DATA");
-    check(km_ruser == C.DCACHE_USER_WIDTH'(KU1), "K1_G0_WINS_USER");
-    check(km_fwd_hit, "K1_FWD_HIT");
+    check(km_rdata[P_LD] == KD1, "K1_G0_WINS_DATA");
+    check(km_ruser[P_LD] == C.DCACHE_USER_WIDTH'(KU1), "K1_G0_WINS_USER");
+    check(km_fwd_hit[P_LD], "K1_FWD_HIT");
     // K2: no wbuffer source — fixup group1 slot covers bytes 0..3, fixup
     // group2 slot covers all bytes -> partial overlay across groups.
     km_wbuf_r = '{default: '0}; km_fx_r[0].valid = 8'h0f;
     km_req_send(KTAG, KIDX, KOFF);
     tick(); tick();
-    check(km_rdata == {KD3[63:32], KD2[31:0]}, "K2_XGROUP_OVERLAY_DATA");
-    check(km_ruser == km_uexp(KU2, KU3, 4), "K2_XGROUP_OVERLAY_USER");
-    check(km_fwd_hit, "K2_FWD_HIT");
+    check(km_rdata[P_LD] == {KD3[63:32], KD2[31:0]}, "K2_XGROUP_OVERLAY_DATA");
+    check(km_ruser[P_LD] == km_uexp(KU2, KU3, 4), "K2_XGROUP_OVERLAY_USER");
+    check(km_fwd_hit[P_LD], "K2_FWD_HIT");
     // K3: T1 captures the frontier; the fixup export is popped and reused
     // before T2 — the response must carry the T1-snapshot tuple, never
     // the reused slot contents.  The staged write lands at the T1 edge so
@@ -5856,13 +5857,13 @@ module tb_g6lc_hyp8_dcache;
     km_req_send(KTAG, KIDX, KOFF);
     km_fx_r[0] = km_ent(KTAG, KIDX, KOFF, KD4, KU4, 8'hff); // pop+reuse
     tick(); tick();
-    check(km_rdata == KD1, "K3_T1_SNAPSHOT_DATA");
-    check(km_ruser == C.DCACHE_USER_WIDTH'(KU1), "K3_T1_SNAPSHOT_USER");
+    check(km_rdata[P_LD] == KD1, "K3_T1_SNAPSHOT_DATA");
+    check(km_ruser[P_LD] == C.DCACHE_USER_WIDTH'(KU1), "K3_T1_SNAPSHOT_USER");
     // K4: no matching source — no forward hit.
     km_wbuf_r = '{default: '0}; km_fx_r = '{default: '0};
     km_req_send(KTAG, KIDX, KOFF);
     tick(); tick();
-    check(!km_fwd_hit, "K4_NO_FWD_HIT");
+    check(!km_fwd_hit[P_LD], "K4_NO_FWD_HIT");
 
     // ---- every store drained out of the wbuffer -------------------------
     // The store port completes at data_gnt (wbuffer data_rvalid is '0 by

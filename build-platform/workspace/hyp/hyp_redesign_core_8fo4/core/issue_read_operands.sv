@@ -1012,33 +1012,35 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // matching writeback port wins, same as the ascending overwrite. AMO still
   // clears valid after that forward. hyp8 has four writeback ports.
   for (genvar s = 0; s < G6LCCfg.NR_SB_ENTRIES; s++) begin : gen_fwd_slot
-    logic [G6LCCfg.NrWbPorts-1:0] wb_hit;
-    logic [2:0] fwd_src;
-    logic [31:0] fwd_hi, fwd_lo;
-    logic v_raw;
+    logic [G6LCCfg.NrWbPorts-1:0] wb_hit, wb_win;
+    logic [G6LCCfg.NrWbPorts-1:0][63:0] wb_term;
+    logic [63:0] wb_gather, sbe_fb;
+    logic any_wb_hit, v_raw;
     for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_hit
       assign wb_hit[w] = fwd_i.wb[w].valid && !fwd_i.wb[w].ex_valid &&
                          (fwd_i.wb[w].trans_id == s);
     end
-    always_comb begin
-      fwd_src = 3'd7;
-      for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++)
-        if (wb_hit[w]) fwd_src = 3'(w);
+    for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_win
+      if (w == G6LCCfg.NrWbPorts - 1) begin : gen_top
+        assign wb_win[w] = wb_hit[w];
+      end else begin : gen_lo
+        assign wb_win[w] = wb_hit[w] && !(|wb_hit[G6LCCfg.NrWbPorts-1:w+1]);
+      end
+      assign wb_term[w] = {64{wb_win[w]}} & fwd_i.wb[w].data[63:0];
     end
-    always_comb begin
-      fwd_hi = fwd_i.sbe[s].result[63:32];
-      fwd_lo = fwd_i.sbe[s].result[31:0];
-      for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++) begin
-        if (fwd_src == 3'(w)) begin
-          fwd_hi = fwd_i.wb[w].data[63:32];
-          fwd_lo = fwd_i.wb[w].data[31:0];
-        end
+    assign any_wb_hit = |wb_hit;
+    assign sbe_fb     = {64{~any_wb_hit}} & fwd_i.sbe[s].result[63:0];
+    if (G6LCCfg.NrWbPorts == 4) begin : gen_wb_or4
+      assign wb_gather = (wb_term[0] | wb_term[1]) | (wb_term[2] | wb_term[3]);
+    end else begin : gen_wb_orn
+      always_comb begin
+        wb_gather = '0;
+        for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++)
+          wb_gather |= wb_term[w];
       end
     end
-    assign fwd_res[s] = {fwd_hi, fwd_lo};
-    // A118: (fwd_src != 3'd7) is exact-equivalent to (|wb_hit), removing the
-    // serial 4-port fwd_src priority encode off the valid/stall critical cone.
-    assign v_raw = (|wb_hit) ||
+    assign fwd_res[s] = wb_gather | sbe_fb;
+    assign v_raw = any_wb_hit ||
                    (fwd_i.sbe[s].valid & ~fwd_i.sbe[s].ex.valid);
     assign fwd_res_valid[s] = v_raw &&
         !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[s].op));
@@ -1280,20 +1282,17 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // term was the 17 FO4 field on the operand-forward cone.
   logic [G6LCCfg.NrIssuePorts-1:0] stall_raw_w;
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_sraw
-    logic st2_i, rs_bad, st_bad, ld_bad, cs_bad;
-    assign st2_i  = issue_instr_i[i].fu == g6lc_core_pkg::STORE &&
-                    issue_instr_i[i].rs2[4:0] == 5'd1;
-    assign rs_bad = (rs1_has_raw[i] && !rs1_valid[i]) ||
-                    (rs2_has_raw[i] && !rs2_valid[i]) ||
-                    (rs3_has_raw[i] && !rs3_valid[i]);
-    assign st_bad = st2_i && (k_jal[i] || k_asp[i] || e_asp[i]);
-    assign ld_bad = k_ld1[i] || e_ld1[i] || k_ld2[i] || e_ld2[i];
-    assign cs_bad = k_cs1[i] || e_cs1[i] || k_cs2[i] || e_cs2[i];
-    // Renamed OoO instructions already resolved register dependencies in the
-    // physical-register IQ; unrenamed architectural rs==rd across ports is a
-    // false WAW/WAR alias and must only stall in-order / non-renamed lanes.
-    assign stall_raw_w[i] = stall_i || (oa_en[i] && (rs_bad || st_bad || ld_bad ||
-                              cs_bad || j_stall[i] || ss_raw[i]));
+    logic st2_i, rs_bad, st_bad, ld_bad, cs_bad, other_bad;
+    assign st2_i     = issue_instr_i[i].fu == g6lc_core_pkg::STORE &&
+                       issue_instr_i[i].rs2[4:0] == 5'd1;
+    assign rs_bad    = (rs1_has_raw[i] && !rs1_valid[i]) ||
+                       (rs2_has_raw[i] && !rs2_valid[i]) ||
+                       (rs3_has_raw[i] && !rs3_valid[i]);
+    assign st_bad    = st2_i && (k_jal[i] || k_asp[i] || e_asp[i]);
+    assign ld_bad    = (k_ld1[i] || e_ld1[i]) || (k_ld2[i] || e_ld2[i]);
+    assign cs_bad    = (k_cs1[i] || e_cs1[i]) || (k_cs2[i] || e_cs2[i]);
+    assign other_bad = (st_bad || ld_bad) || (cs_bad || j_stall[i] || ss_raw[i]);
+    assign stall_raw_w[i] = stall_i || (oa_en[i] && (rs_bad || other_bad));
   end
 
   always_comb begin : operands_available
@@ -1696,12 +1695,14 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // cycle; losers stay in the IQ and retry next cycle. Exception lanes
   // (ex.valid) trap and never reach the LSU, so they are not candidates.
   // A119/A136: flat genvar prefix-OR replaces serial mem_seen loop carry.
-  logic [G6LCCfg.NrIssuePorts-1:0] lsu_mem_cand, lsu_mem_grant;
+  // Pre-evaluate `lsu_static_cand` & `ack_static_ok` in parallel with `stall_raw`.
+  logic [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand, lsu_mem_grant;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_lsu_mem_arb
-    assign lsu_mem_cand[p] = issue_instr_valid_i[p] && !fu_busy[p] &&
-                             !issue_instr_i[p].ex.valid && !stall_raw[p] &&
-                             (issue_instr_i[p].fu == LOAD ||
-                              issue_instr_i[p].fu == STORE);
+    assign lsu_static_cand[p] = (issue_instr_valid_i[p] && !fu_busy[p]) &&
+                                (!issue_instr_i[p].ex.valid &&
+                                 (issue_instr_i[p].fu == LOAD ||
+                                  issue_instr_i[p].fu == STORE));
+    assign lsu_mem_cand[p]    = lsu_static_cand[p] && !stall_raw[p];
     if (p == 0) begin : gen_p0
       assign lsu_mem_grant[0] = lsu_mem_cand[0];
     end else begin : gen_pn
@@ -1709,7 +1710,9 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_ackpre
-    assign issue_ack_pre[i] = issue_instr_valid_i[i] && !fu_busy[i] &&
+    logic ack_static_ok;
+    assign ack_static_ok    = issue_instr_valid_i[i] && !fu_busy[i];
+    assign issue_ack_pre[i] = ack_static_ok &&
                                (!stall_raw[i] || issue_instr_i[i].ex.valid) &&
                                (!lsu_mem_cand[i] || lsu_mem_grant[i]);
   end
@@ -2256,41 +2259,74 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
 
   assign alu_bypass_n = &issue_ack_o ? alu_bypass : '0;
 
+  // Hoist ZKN AES instruction-bit select out of always_ff and partition
+  // independent register families so blocking temporaries never serialize
+  // unrelated sequential captures.
+  if (G6LCCfg.ZKN) begin : gen_zkn_aes_bits
+    logic [5:0] aes_bits_n;
+    if (G6LCCfg.SuperscalarEn && (G6LCCfg.NrIssuePorts > 1)) begin : gen_ss_aes
+      logic [G6LCCfg.NrIssuePorts-1:0] aes_win;
+      logic [G6LCCfg.NrIssuePorts-1:0][5:0] aes_term;
+      logic any_hi_aes;
+      assign any_hi_aes = |aes_valid_n[G6LCCfg.NrIssuePorts-1:1];
+      // Original priority: port 0 wins if aes_valid_n[0], else highest port p>=1
+      // with aes_valid_n[p], else fallback orig_instr_i[0].
+      assign aes_win[0] = aes_valid_n[0] || !any_hi_aes;
+      for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_aw
+        if (p == G6LCCfg.NrIssuePorts - 1) begin : gen_top
+          assign aes_win[p] = !aes_valid_n[0] && aes_valid_n[p];
+        end else begin : gen_mid
+          assign aes_win[p] = !aes_valid_n[0] && aes_valid_n[p] &&
+                              !(|aes_valid_n[G6LCCfg.NrIssuePorts-1:p+1]);
+        end
+      end
+      for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_at
+        assign aes_term[p] = {6{aes_win[p]}} & {orig_instr_i[p][31:30], orig_instr_i[p][23:20]};
+      end
+      always_comb begin
+        aes_bits_n = '0;
+        for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++)
+          aes_bits_n |= aes_term[p];
+      end
+    end else begin : gen_sc_aes
+      assign aes_bits_n = {orig_instr_i[0][31:30], orig_instr_i[0][23:20]};
+    end
+    always_ff @(posedge clk_i) begin
+      orig_instr_aes_bits <= aes_bits_n;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      fu_data_q <= '0;
-      if (G6LCCfg.RVH) begin
-        tinst_q <= '0;
-      end
+      fu_data_q    <= '0;
+      alu_bypass_q <= '0;
+    end else begin
+      fu_data_q    <= fu_data_n;
+      alu_bypass_q <= alu_bypass_n;
+    end
+  end
+
+  if (G6LCCfg.RVH) begin : gen_rvh_tinst_reg
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) tinst_q <= '0;
+      else         tinst_q <= tinst_n;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
       pc_o                     <= '0;
       branch_hart_o            <= '0;
       is_zcmt_o                <= '0;
       is_compressed_instr_o    <= 1'b0;
       branch_predict_o         <= {cf_t'(0), {G6LCCfg.VLEN{1'b0}}};
       x_transaction_rejected_o <= 1'b0;
-      alu_bypass_q             <= '0;
     end else begin
-      fu_data_q <= fu_data_n;
-      alu_bypass_q <= alu_bypass_n;
-      if (G6LCCfg.ZKN) begin
-        automatic logic [31:0] aes_orig;
-        aes_orig = orig_instr_i[0];
-        if (G6LCCfg.SuperscalarEn) begin
-          for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
-            if (aes_valid_n[p]) aes_orig = orig_instr_i[p];
-          end
-          if (aes_valid_n[0]) aes_orig = orig_instr_i[0];
-        end
-        orig_instr_aes_bits <= {aes_orig[31:30], aes_orig[23:20]};
-      end
-      if (G6LCCfg.RVH) begin
-        tinst_q <= tinst_n;
-      end
-      pc_o <= pc_n;
-      branch_hart_o <= branch_hart_n;
-      is_compressed_instr_o <= is_compressed_instr_n;
-      branch_predict_o <= branch_predict_n;
-      is_zcmt_o <= (G6LCCfg.RVZCMT) ? is_zcmt_n : 1'b0;
+      pc_o                     <= pc_n;
+      branch_hart_o            <= branch_hart_n;
+      is_compressed_instr_o    <= is_compressed_instr_n;
+      branch_predict_o         <= branch_predict_n;
+      is_zcmt_o                <= (G6LCCfg.RVZCMT) ? is_zcmt_n : 1'b0;
       x_transaction_rejected_o <= x_transaction_rejected_n;
     end
   end

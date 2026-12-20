@@ -1083,11 +1083,12 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   // FP CSR write/read is legal only when FS is not Off. The nested compare
   // was one node on the dirty-state sideband. mstatus.fs and vsstatus.fs
   // compare in parallel.
-  logic fp_fs_off, fp_vs_off, fp_off, fp_live;
-  assign fp_fs_off = mstatus_q.fs == riscv::Off;
-  assign fp_vs_off = vsstatus_q.fs == riscv::Off;
-  assign fp_off    = fp_fs_off | (G6LCCfg.RVH && v_q && fp_vs_off);
-  assign fp_live   = G6LCCfg.FpPresent && !fp_off;
+  logic fp_fs_off, fp_vs_off, fp_off, fp_live, fp_live_wr;
+  assign fp_fs_off  = mstatus_q.fs == riscv::Off;
+  assign fp_vs_off  = vsstatus_q.fs == riscv::Off;
+  assign fp_off     = fp_fs_off | (G6LCCfg.RVH && v_q && fp_vs_off);
+  assign fp_live    = G6LCCfg.FpPresent && !fp_off;
+  assign fp_live_wr = G6LCCfg.FpPresent && !fp_off;
   assign fs_o = mstatus_q.fs;
   assign vfs_o = (G6LCCfg.RVH) ? vsstatus_q.fs : riscv::Off;
   assign vs_o = mstatus_q.vs;
@@ -1937,55 +1938,25 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   // translate_off as csr_update_ref with per-signal equality assertions.
   // --------------------------------------------------------------------------
 
+  logic is_fp_csr_wr;
+  assign is_fp_csr_wr = csr_we &&
+      ((conv_csr_addr.address == riscv::CSR_FFLAGS) ||
+       (conv_csr_addr.address == riscv::CSR_FRM)    ||
+       (conv_csr_addr.address == riscv::CSR_FCSR)   ||
+       (conv_csr_addr.address == riscv::CSR_FTRAN));
+  assign bk_wr_fp_dfsc  = is_fp_csr_wr &  fp_live_wr;
+  assign bk_wr_fp_flush = is_fp_csr_wr &  fp_live_wr;
+  assign bk_wr_fp_uae   = is_fp_csr_wr & ~fp_live_wr;
+  assign bk_wr_fp_vuae  = 1'b0;
+
   always_comb begin : csr_wr_fp
       fcsr_w = fcsr_q;
-      bk_wr_fp_uae   = 1'b0;
-      bk_wr_fp_vuae  = 1'b0;
-      bk_wr_fp_flush = 1'b0;
-      bk_wr_fp_dfsc  = 1'b0;
-      if (csr_we) begin
+      if (csr_we && fp_live_wr) begin
         unique case (conv_csr_addr.address)
-        riscv::CSR_FFLAGS: begin
-          if (fp_live) begin
-            bk_wr_fp_dfsc = 1'b1;
-            fcsr_w.fflags = csr_wdata[4:0];
-            // this instruction has side-effects
-            bk_wr_fp_flush = 1'b1;
-          end else begin
-            bk_wr_fp_uae = 1'b1;
-          end
-        end
-        riscv::CSR_FRM: begin
-          if (fp_live) begin
-            bk_wr_fp_dfsc = 1'b1;
-            fcsr_w.frm    = csr_wdata[2:0];
-            // this instruction has side-effects
-            bk_wr_fp_flush = 1'b1;
-          end else begin
-            bk_wr_fp_uae = 1'b1;
-          end
-        end
-        riscv::CSR_FCSR: begin
-          if (fp_live) begin
-            bk_wr_fp_dfsc = 1'b1;
-            fcsr_w[7:0] = csr_wdata[7:0];  // ignore writes to reserved space
-            // this instruction has side-effects
-            bk_wr_fp_flush = 1'b1;
-          end else begin
-            bk_wr_fp_uae = 1'b1;
-          end
-        end
-        riscv::CSR_FTRAN: begin
-          if (fp_live) begin
-            bk_wr_fp_dfsc = 1'b1;
-            fcsr_w.fprec = csr_wdata[6:0];  // ignore writes to reserved space
-            // this instruction has side-effects
-            bk_wr_fp_flush = 1'b1;
-          end else begin
-            bk_wr_fp_uae = 1'b1;
-          end
-        end
-        // debug CSR
+          riscv::CSR_FFLAGS: fcsr_w.fflags = csr_wdata[4:0];
+          riscv::CSR_FRM:    fcsr_w.frm    = csr_wdata[2:0];
+          riscv::CSR_FCSR:   fcsr_w[7:0]   = csr_wdata[7:0];
+          riscv::CSR_FTRAN:  fcsr_w.fprec  = csr_wdata[6:0];
           default: ;
         endcase
       end
@@ -3582,7 +3553,7 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       hgeie_d = hgeie_q;
       en_ld_st_g_translation_d = en_ld_st_g_translation_q;
     end
-    eret_o         = 1'b0;
+    // eret_o is driven by its standalone continuous assign below.
     set_debug_pc_o = 1'b0;
     // merged write-path sidebands. Flush/dirty candidates are architectural
     // effects: only the applying transaction raises them. The decoded
@@ -3859,10 +3830,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
           // exception valid
         end else if (ex_i.valid) begin
           dpc_s = {EPC_NB{3'd3}};
-          // return from environment
-        end else if (eret_o) begin
-          dpc_s = {EPC_NB{3'd4}};
-          // consecutive PC
         end else begin
           dpc_s = {EPC_NB{3'd5}};
         end
@@ -3933,8 +3900,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     // When executing an xRET instruction, supposing xPP holds the value y, xIE is set to xPIE; the privilege
     // mode is changed to y; xPIE is set to 1; and xPP is set to U
     if (mret) begin
-      // return from exception, IF doesn't care from where we are returning
-      eret_o        = 1'b1;
       // return to the previous privilege level and restore all enable flags
       // get the previous machine interrupt enable flag
       mstatus_d.mie = mstatus_q.mpie;
@@ -3957,8 +3922,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     end
 
     if (G6LCCfg.RVS && sret && ((G6LCCfg.RVH && !v_q) || !G6LCCfg.RVH)) begin
-      // return from exception, IF doesn't care from where we are returning
-      eret_o         = 1'b1;
       // return the previous supervisor interrupt enable flag
       mstatus_d.sie  = mstatus_q.spie;
       // restore the previous privilege level
@@ -3978,8 +3941,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
 
     if (G6LCCfg.RVH) begin
       if (sret && v_q) begin
-        // return from exception, IF doesn't care from where we are returning
-        eret_o          = 1'b1;
         // return the previous supervisor interrupt enable flag
         vsstatus_d.sie  = vsstatus_q.spie;
         // restore the previous privilege level
@@ -3994,8 +3955,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     // return from debug mode
     if (G6LCCfg.DebugEn) begin
       if (dret) begin
-        // return from exception, IF doesn't care from where we are returning
-        eret_o     = 1'b1;
         // restore the previous privilege level
         priv_lvl_d = riscv::priv_lvl_t'(dcsr_q.prv);
         if (G6LCCfg.RVH) begin
@@ -4007,6 +3966,11 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       end
     end
   end
+
+  assign eret_o = mret
+      || (G6LCCfg.RVS && sret && ((G6LCCfg.RVH && !v_q) || !G6LCCfg.RVH))
+      || (G6LCCfg.RVH && sret && v_q)
+      || (G6LCCfg.DebugEn && dret);
 
   //pragma translate_off
   // hyp8: verbatim pre-split csr_update as the equivalence reference; every

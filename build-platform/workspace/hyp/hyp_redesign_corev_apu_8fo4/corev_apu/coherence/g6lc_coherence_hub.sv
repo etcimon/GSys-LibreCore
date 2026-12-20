@@ -650,26 +650,15 @@ assign mem_req_o            = core_req_i[0];
     // split by blocker — slot table exhausted vs everything else. The
     // same-line collide above is *not* in aw_grant, so a collide alone
     // never produces a hold.
-    always_comb begin
-      hub_aw_hold_slot_o  = 1'b0;
-      hub_aw_hold_other_o = 1'b0;
-      for (int unsigned c = 0; c < NC; c++) begin
-        if (core_req_i[c].aw_valid && !(aw_fire && aw_win_oh[c])) begin
-          if (aw_ot_full || !aw_have_free) hub_aw_hold_slot_o  = 1'b1;
-          else                             hub_aw_hold_other_o = 1'b1;
-        end
-      end
+    // Vectorized PMU hold indicators replace the NC-deep procedural loop.
+    logic [NC-1:0] aw_held_vec, ar_wr_held_vec;
+    for (genvar c = 0; c < NC; c++) begin : gen_hold_vecs
+      assign aw_held_vec[c]    = core_req_i[c].aw_valid && !(aw_fire && aw_win_oh[c]);
+      assign ar_wr_held_vec[c] = core_req_i[c].ar_valid && ar_wr_line_live[c];
     end
-
-    // T9e/M1d: an offered AR held ineligible by the same-line AW rule —
-    // the hub-side read-behind-write cost. Level counts hold cycles;
-    // nc=1 folds to the gen_identity tie-off.
-    always_comb begin
-      hub_ar_wr_hold_o = 1'b0;
-      for (int unsigned c = 0; c < NC; c++)
-        if (core_req_i[c].ar_valid && ar_wr_line_live[c])
-          hub_ar_wr_hold_o = 1'b1;
-    end
+    assign hub_aw_hold_slot_o  = (|aw_held_vec) && (aw_ot_full || !aw_have_free);
+    assign hub_aw_hold_other_o = (|aw_held_vec) && !(aw_ot_full || !aw_have_free);
+    assign hub_ar_wr_hold_o    = |ar_wr_held_vec;
 
     // The hold suppresses both pop and presentation: a suppressed head is not
     // visible to the core at all, so no ready edge can be mistaken for a
@@ -687,6 +676,7 @@ assign mem_req_o            = core_req_i[0];
     // slot occupancy at the clock edge so aw_have_free/ar_have_free/free_slot
     // arrive at t=0 without waiting on slot_used -> two_free_row -> enc.
     logic [OT_MAX-1:0] slot_used_next, free_vec_next;
+    logic              aw_grant_ot;
     logic [OT_MAX-1:0] ar_free_oh_next, aw_free_oh_next, two_free_row_next;
     logic [OT_W-1:0]   ar_free_enc_next, aw_free_enc_next;
     logic              any_free_next, two_free_next;
@@ -695,28 +685,33 @@ assign mem_req_o            = core_req_i[0];
     logic              any_free_slot_q, two_free_slots_q;
     // A118/H-PT1/H-PT2: standalone per-slot 1-bit event strobes & next-valid
     // equations for AR and AW OT tables (shared by slot_used_next and gen_aw_ot_ff).
+    // Forward one-hot `held_b_oh` / `held_r_oh` directly from `gen_held_pick`
+    // (eliminates `b_oh -> held_slot -> (held_slot == s)` encode/decode round-trip).
+    logic [NC-1:0][OT_MAX-1:0] held_b_oh, held_r_oh;
     logic [OT_MAX-1:0] aw_b_held_fire_v, aw_r_held_fire_v, aw_r_held_last_v;
     logic [OT_MAX-1:0] aw_b_done_next_v, aw_free_now_v;
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_used_next
       logic ar_slot_is_s, ar_free_now, ar_v_next, aw_v_next;
       logic [NC-1:0] bh_hit_c, rh_hit_c, rhl_hit_c;
       for (genvar c = 0; c < NC; c++) begin : gen_hfree
-        assign bh_hit_c[c]  = held_found[c] && (held_slot[c] == OT_W'(s)) && core_req_i[c].b_ready;
-        assign rh_hit_c[c]  = r_held_found[c] && (r_held_slot[c] == OT_W'(s)) && core_req_i[c].r_ready;
+        assign bh_hit_c[c]  = held_b_oh[c][s] && core_req_i[c].b_ready;
+        assign rh_hit_c[c]  = held_r_oh[c][s] && core_req_i[c].r_ready;
         assign rhl_hit_c[c] = rh_hit_c[c] && aw_ot_q[s].r_last;
       end
+      logic r_done_now_s, aw_bfire_any_s, free_if_bfire_s, free_if_nobfire_s;
       assign ar_slot_is_s        = (ar_free_slot == OT_W'(s));
       assign ar_free_now         = mem_resp_i.r_valid && r_ar_fire_p[s] && mem_resp_i.r.last;
       assign ar_v_next           = (ar_ot_q[s].valid && !ar_free_now) || (ar_grant && ar_slot_is_s);
       assign aw_b_held_fire_v[s] = |bh_hit_c;
       assign aw_r_held_fire_v[s] = |rh_hit_c;
       assign aw_r_held_last_v[s] = |rhl_hit_c;
-      assign aw_b_done_next_v[s] = aw_ot_q[s].b_done ||
-                                   ((aw_b_held_fire_v[s] || b_fire_p[s]) && aw_ot_q[s].expect_r);
-      assign aw_free_now_v[s]    = ((aw_b_held_fire_v[s] || b_fire_p[s]) && !aw_ot_q[s].expect_r) ||
-                                   ((aw_r_held_last_v[s] || (mem_resp_i.r_valid && r_aw_fire_p[s])) &&
-                                    aw_b_done_next_v[s]);
-      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant && aw_slot_oh[s]);
+      assign r_done_now_s        = aw_r_held_last_v[s] || (mem_resp_i.r_valid && r_aw_fire_p[s]);
+      assign aw_bfire_any_s      = aw_b_held_fire_v[s] || b_fire_p[s];
+      assign aw_b_done_next_v[s] = aw_ot_q[s].b_done || (aw_bfire_any_s && aw_ot_q[s].expect_r);
+      assign free_if_bfire_s     = !aw_ot_q[s].expect_r || (r_done_now_s && (aw_ot_q[s].b_done || aw_ot_q[s].expect_r));
+      assign free_if_nobfire_s   = r_done_now_s && aw_ot_q[s].b_done;
+      assign aw_free_now_v[s]    = aw_bfire_any_s ? free_if_bfire_s : free_if_nobfire_s;
+      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant_ot && aw_slot_oh[s]);
       assign slot_used_next[s]   = ar_v_next | aw_v_next;
     end
     assign free_vec_next = ~slot_used_next;
@@ -852,6 +847,8 @@ assign mem_req_o            = core_req_i[0];
           assign r_oh[s] = r_elig[s] & ~(|r_elig[s-1:0]);
         end
       end
+      assign held_b_oh[c]    = b_oh;
+      assign held_r_oh[c]    = r_oh;
       assign held_found[c]   = |b_elig;
       assign r_held_found[c] = |r_elig;
       for (genvar b = 0; b < OT_W; b++) begin : gen_henc
@@ -898,12 +895,14 @@ assign mem_req_o            = core_req_i[0];
       assign r_ar_hit_p[s] = r_id_hit && ar_ot_q[s].valid;
       assign r_aw_hit_p[s] = r_id_hit && !ar_ot_q[s].valid && aw_ot_q[s].valid && aw_ot_q[s].expect_r;
       for (genvar c = 0; c < NC; c++) begin : gen_sc
-        assign b_fast_sc[s][c] = b_hit_p[s] && (aw_ot_q[s].core == CID_W'(c)) &&
-            (b_predecessors_q[s] == '0) && slot_app[s] && !held_found[c] &&
-            (!b_offer_locked_q[c] || (b_offer_slot_q[c] == OT_W'(s)));
-        assign r_ar_fwd_sc[s][c] = r_ar_hit_p[s] && (ar_ot_q[s].core == CID_W'(c)) && !r_held_found[c];
-        assign r_aw_fwd_sc[s][c] = r_aw_hit_p[s] && (aw_ot_q[s].core == CID_W'(c)) &&
-            slot_app[s] && !r_held_found[c];
+        logic b_fast_base_sc, r_aw_base_sc;
+        assign b_fast_base_sc = (b_hit_p[s] && (aw_ot_q[s].core == CID_W'(c))) &&
+                                ((b_predecessors_q[s] == '0) && slot_app[s] &&
+                                 (!b_offer_locked_q[c] || (b_offer_slot_q[c] == OT_W'(s))));
+        assign b_fast_sc[s][c]   = b_fast_base_sc && !held_found[c];
+        assign r_ar_fwd_sc[s][c] = (r_ar_hit_p[s] && (ar_ot_q[s].core == CID_W'(c))) && !r_held_found[c];
+        assign r_aw_base_sc      = r_aw_hit_p[s] && (aw_ot_q[s].core == CID_W'(c)) && slot_app[s];
+        assign r_aw_fwd_sc[s][c] = r_aw_base_sc && !r_held_found[c];
       end
       assign b_fire_p[s]   = |(b_fast_sc[s] & core_b_rdy_v);
       assign b_park_p[s]   = b_hit_p[s] && !(|b_fast_sc[s]);
@@ -955,17 +954,35 @@ assign mem_req_o            = core_req_i[0];
       assign core_aw_may_inv[c] = core_req_i[c].aw.cache[1] ||
           (|core_req_i[c].aw.atop) || core_req_i[c].aw.lock;
     end
-    logic aw_may_invalidate;
-    assign aw_may_invalidate = |(aw_win_oh & core_aw_may_inv);
+    // Dedicated low-fanout `aw_win_minv_oh` + `aw_grant_ot` decouple the
+    // 250-bit winner mux and OT-slot fanout from `aw_grant` / `aw_fire`.
+    logic [NC-1:0] aw_win_minv_oh;
+    for (genvar c = 0; c < NC; c++) begin : gen_aw_minv_oh
+      assign aw_win_minv_oh[c] = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
+                                 aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) :
+                                                             aw_pick_oh[c];
+    end
+    logic aw_may_invalidate, aw_grant_may_inv;
+    assign aw_may_invalidate = |(aw_win_minv_oh & core_aw_may_inv);
+    if (OOO_SF) begin : gen_aw_gminv_sf
+      logic [NC-1:0] sig_own_oh;
+      for (genvar c = 0; c < NC; c++) begin : gen_so
+        assign sig_own_oh[c] = (sig_owner_q == CID_W'(c));
+      end
+      assign aw_grant_may_inv = |(sig_own_oh & core_aw_may_inv);
+    end else begin : gen_aw_gminv_nosf
+      assign aw_grant_may_inv = aw_may_invalidate;
+    end
 `ifdef G6LC_MUT_HUB_SINGLE_W_OWNER
-    assign aw_grant = (aw_hold_q || (|aw_req && aw_have_free && !w_busy_q &&
-                                     !(aw_may_invalidate && inv_pend_valid_q))) &&
-                      (!OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid)));
+    wire aw_base_req = |aw_req && aw_have_free && !w_busy_q;
 `else
-    assign aw_grant = (aw_hold_q || (|aw_req && aw_have_free && !wq_full &&
-                                     !(aw_may_invalidate && inv_pend_valid_q))) &&
-                      (!OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid)));
+    wire aw_base_req = |aw_req && aw_have_free && !wq_full;
 `endif
+    wire aw_sf_ok      = !OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid));
+    wire aw_gnt_noinv  = (aw_hold_q || aw_base_req) && aw_sf_ok;
+    wire aw_gnt_ifinv  = (aw_hold_q || (aw_base_req && !aw_grant_may_inv)) && aw_sf_ok;
+    assign aw_grant    = inv_pend_valid_q ? aw_gnt_ifinv : aw_gnt_noinv;
+    assign aw_grant_ot = inv_pend_valid_q ? aw_gnt_ifinv : aw_gnt_noinv;
     assign ar_grant = ar_hold_q || (|ar_req && ar_have_free &&
                                    (!OOO_SF || (sig_initialized && sig_alloc_ready && !coh_block_ar)));
     assign aw_fire  = aw_grant && mem_resp_i.aw_ready;
@@ -1588,13 +1605,14 @@ assign mem_req_o            = core_req_i[0];
     // and inv_cap_en); only 1-bit inv_pend_valid_d depends on aw_fire.
     // Note: lr_kill_v is driven by i_lrsc(.store_valid_i(aw_fire && aw_may_invalidate)),
     // so whenever inv_cap_en fires, aw_inv_evt is guaranteed 1.
-    logic aw_inv_evt;
-    assign aw_inv_evt = aw_fire && aw_may_invalidate;
+    logic aw_inv_evt, inv_has_cand;
+    assign inv_has_cand     = (|inv_wr_cand) || (lr_kill_v && (|lr_kill_cores));
+    assign aw_inv_evt       = aw_fire && aw_grant_may_inv;
     logic [NC-1:0] inv_tgt_cand;
     assign inv_tgt_cand     = inv_wr_cand | ({NC{lr_kill_v}} & lr_kill_cores);
     assign inv_pend_valid_d = inv_pend_valid_q
         ? !inv_ready
-        : (aw_inv_evt && (|inv_wr_cand || (lr_kill_v && (|lr_kill_cores))));
+        : (aw_fire && aw_grant_may_inv && inv_has_cand);
     assign inv_pend_tgt_d   = inv_pend_valid_q ? inv_pend_tgt_q  : inv_tgt_cand;
     assign inv_pend_slot_d  = inv_pend_valid_q ? inv_pend_slot_q : aw_free_slot;
     always_comb begin

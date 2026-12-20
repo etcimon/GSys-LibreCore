@@ -5718,11 +5718,24 @@ assign irq_active = irq_i[smt_active_hart];
                  ex_stage_i.lsu_i.i_load_unit.ldbuf_last_id_q, flush_ctrl_ex);
         for (int i = 0; i < G6LCCfg.NrLoadBufEntries; i++)
           if (ex_stage_i.lsu_i.i_load_unit.ldbuf_valid_q[i])
-            $display("[ld-trace] c=%0d h=%0d LDBUF[%0d] tid=%0d off=%h op=%0d flushed=%b", ld_cycle,
+            $display("[ld-trace] c=%0d h=%0d LDBUF[%0d] tid=%0d off=%h op=%0d flushed=%b rpend=%b rkill=%b rdata=%h",
+                     ld_cycle,
                      hart_id_i[7:0], i, ex_stage_i.lsu_i.i_load_unit.ldbuf_q[i].trans_id,
                      ex_stage_i.lsu_i.i_load_unit.ldbuf_q[i].address_offset,
                      ex_stage_i.lsu_i.i_load_unit.ldbuf_q[i].operation,
-                     ex_stage_i.lsu_i.i_load_unit.ldbuf_flushed_q[i]);
+                     ex_stage_i.lsu_i.i_load_unit.ldbuf_flushed_q[i],
+                     ex_stage_i.lsu_i.i_load_unit.rpend_q[i],
+                     ex_stage_i.lsu_i.i_load_unit.rkill_q[i],
+                     ex_stage_i.lsu_i.i_load_unit.rdata_q[i]);
+        // publish decision: does the load_unit present a result this cycle,
+        // and is its LSQ checked bit the gate?
+        if (ex_stage_i.lsu_i.i_load_unit.valid_o)
+          $display("[ld-trace] c=%0d h=%0d LU-PUB tid=%0d res=%h chk=%b ex=%b",
+                   ld_cycle, hart_id_i[7:0],
+                   ex_stage_i.lsu_i.i_load_unit.trans_id_o,
+                   ex_stage_i.lsu_i.i_load_unit.result_o,
+                   ex_stage_i.lsu_i.i_load_unit.ld_checked_i[ex_stage_i.lsu_i.i_load_unit.trans_id_o],
+                   ex_stage_i.lsu_i.i_load_unit.ex_o.valid);
         // scoreboard commit head (port 0) + issue pointer
         $display("[ld-trace] c=%0d h=%0d SB head=%0d pc=%h issued=%b valid=%b fu=%0d op=%0d ex=%b cancelled=%b replay=%b phys_pending=%b phys_replay=%b issue_ptr=%0d ack=%b flush_id=%b",
                  ld_cycle, hart_id_i[7:0], issue_stage_i.i_scoreboard.commit_pointer_q[0],
@@ -5773,6 +5786,44 @@ assign irq_active = irq_i[smt_active_hart];
                    ex_stage_i.lsu_i.i_load_unit.lsu_ctrl_i.vaddr, ex_stage_i.lsu_i.i_load_unit.valid_o,
                    ex_stage_i.lsu_i.i_load_unit.ex_o.valid,
                    ex_stage_i.lsu_i.i_store_unit.state_q);
+          // tdb_13653: speculation signals for the head LSU op — which
+          // no_walk term failed when a wrong-path access still walks.
+          $display("[spec-trace] c=%0d nw=%b ct=%0d tid=%0d fu=%0d v=%b cncl=%b live=%b issp=%b isspm=%b",
+                   mmu_cycle,
+                   ex_stage_i.lsu_i.lsu_no_walk, ex_stage_i.lsu_i.commit_tran_id_i,
+                   ex_stage_i.lsu_i.lsu_ctrl.trans_id, ex_stage_i.lsu_i.lsu_ctrl.fu,
+                   ex_stage_i.lsu_i.lsu_ctrl.valid,
+                   ex_stage_i.lsu_i.cancelled_mask_i[ex_stage_i.lsu_i.lsu_ctrl.trans_id],
+                   ex_stage_i.lsu_i.sb_live_i[ex_stage_i.lsu_i.lsu_ctrl.trans_id],
+                   ex_stage_i.lsu_i.lsu_ctrl.is_speculative_load,
+                   ex_stage_i.lsu_i.lsu_ctrl.is_speculative_load_miss);
+          // tdb_13653: per-slot scoreboard liveness for the wrong-path
+          // load/store tids — when each was issued vs cancelled vs the
+          // commit pointer, to locate the cancel-window escape.
+          $display("[sb-dbg] c=%0d ip=%0d cp=%0d | s0 i=%b c=%b | s1 i=%b c=%b | s2 i=%b c=%b | s3 i=%b c=%b",
+                   mmu_cycle,
+                   issue_stage_i.i_scoreboard.issue_pointer_q,
+                   issue_stage_i.i_scoreboard.commit_pointer_q[0],
+                   issue_stage_i.i_scoreboard.mem_q[0].issued, issue_stage_i.i_scoreboard.mem_q[0].cancelled,
+                   issue_stage_i.i_scoreboard.mem_q[1].issued, issue_stage_i.i_scoreboard.mem_q[1].cancelled,
+                   issue_stage_i.i_scoreboard.mem_q[2].issued, issue_stage_i.i_scoreboard.mem_q[2].cancelled,
+                   issue_stage_i.i_scoreboard.mem_q[3].issued, issue_stage_i.i_scoreboard.mem_q[3].cancelled);
+          // tdb_13653: dump every CTRL_FLOW scoreboard slot (issued or not)
+          // — locates the blocking branch (beqz) incl. dispatched-but-
+          // waiting-for-operands entries (issued=0) invisible to commit.
+          for (int unsigned s = 0; s < G6LCCfg.NR_SB_ENTRIES; s++)
+            if ((issue_stage_i.i_scoreboard.mem_q[s].sbe.fu == g6lc_core_pkg::CTRL_FLOW) &&
+                !issue_stage_i.i_scoreboard.mem_q[s].cancelled &&
+                issue_stage_i.i_scoreboard.mem_q[s].sbe.pc != '0)
+              $display("[sb-br] c=%0d cp=%0d ip=%0d slot=%0d pc=%h tid=%0d issued=%b valid=%b replay=%b",
+                       mmu_cycle,
+                       issue_stage_i.i_scoreboard.commit_pointer_q[0],
+                       issue_stage_i.i_scoreboard.issue_pointer_q,
+                       s, issue_stage_i.i_scoreboard.mem_q[s].sbe.pc,
+                       issue_stage_i.i_scoreboard.mem_q[s].sbe.trans_id,
+                       issue_stage_i.i_scoreboard.mem_q[s].issued,
+                       issue_stage_i.i_scoreboard.mem_q[s].sbe.valid,
+                       issue_stage_i.i_scoreboard.mem_q[s].replay);
         end
       end
     end

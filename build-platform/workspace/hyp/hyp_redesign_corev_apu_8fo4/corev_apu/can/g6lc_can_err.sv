@@ -53,29 +53,34 @@ module g6lc_can_err (
   wire rec_sat1     = &rec;
   wire enter_busoff = err_start && tx_err_i && tec_ge248;
 
-  // Domain 1: TEC counter (0 bus-off comparators)
+  // Precompute flop-only candidate step values outside the priority-enable chain
+  wire [8:0] tec_p8_sat = tec_sat8 ? 9'd511 : (tec + 9'd8);
+  wire [8:0] tec_m1     = tec - 9'd1;
+  wire [8:0] rec_p1_sat = rec_sat1 ? 9'd511 : (rec + 9'd1);
+  wire [8:0] rec_m1     = rec - 9'd1;
+  wire       tec_nz     = |tec;
+  wire       rec_nz     = |rec;
+  wire       tec_clr    = !enable_i || bo_recover;
+  wire       tec_inc    = !tec_clr && err_start && tx_err_i;
+  wire       tec_dec    = !tec_clr && !tec_inc && tx_done_i && tec_nz;
+  wire       rec_inc    = !tec_clr && err_start && !tx_err_i;
+  wire       rec_dec    = !tec_clr && !rec_inc && rx_done_i && rec_nz;
+
+  // Domain 1: TEC counter (flat one-hot next-value select)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_tec
     if (!rst_ni) begin
       tec <= 9'd0;
-    end else if (!enable_i || bo_recover) begin
-      tec <= 9'd0;
-    end else if (err_start && tx_err_i) begin
-      tec <= tec_sat8 ? 9'd511 : (tec + 9'd8);
-    end else if (tx_done_i && (|tec)) begin
-      tec <= tec - 9'd1;
+    end else if (tec_clr || tec_inc || tec_dec) begin
+      tec <= ({9{tec_inc}} & tec_p8_sat) | ({9{tec_dec}} & tec_m1);
     end
   end
 
-  // Domain 2: REC counter (0 bus-off comparators)
+  // Domain 2: REC counter (flat one-hot next-value select)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_rec
     if (!rst_ni) begin
       rec <= 9'd0;
-    end else if (!enable_i || bo_recover) begin
-      rec <= 9'd0;
-    end else if (err_start && !tx_err_i) begin
-      rec <= rec_sat1 ? 9'd511 : (rec + 9'd1);
-    end else if (rx_done_i && (|rec)) begin
-      rec <= rec - 9'd1;
+    end else if (tec_clr || rec_inc || rec_dec) begin
+      rec <= ({9{rec_inc}} & rec_p1_sat) | ({9{rec_dec}} & rec_m1);
     end
   end
 

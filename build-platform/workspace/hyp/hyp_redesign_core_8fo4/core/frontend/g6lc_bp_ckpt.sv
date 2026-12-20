@@ -379,41 +379,84 @@ assign pop_slot  = pop_idx_i[IDX_W-1:0];
                           ? (head_q[h] + pop_dist) : alloc_q[h];
   end
 
-  // ---- oldest live entry per bank (on the post-free valid vector). valid
-  // bits only ever exist inside [head, alloc_free), so the first set bit of
-  // the head-rotated vector is the oldest live entry.
-  logic [NH-1:0][DEPTH-1:0]  valid_rot;
+  // ---- oldest live entry per bank, evaluated directly off registered
+  // (valid_q, head_q) in parallel with pop_live:
+  //   - rot_q1 = valid_q rotated right by head_q; i_lzc1 finds oldest (off_base, none_base)
+  //   - rot_q2 = rot_q1 & (rot_q1 - 1); i_lzc2 finds 2nd-oldest (off_sec, none_sec)
+  //   - On restore_i && pop_live: [pop_dist, span) is cleared; if off_base == pop_dist,
+  //     the bank empties (live_none = 1), else off_base (< pop_dist) survives unchanged.
+  //   - On !restore_i && pop_i && pop_live: only pop_dist is cleared; if off_base == pop_dist,
+  //     oldest advances to off_sec, else off_base survives unchanged.
   logic [NH-1:0][IDX_W-1:0]  live_off;
   logic [NH-1:0]             live_none;
+  logic [NH-1:0][SPAN_W-1:0] head_reclaim_cand;
   for (genvar h = 0; h < NH; h++) begin : gen_oldest_live
-    logic [2*DEPTH-1:0] rot_ext;
-    assign rot_ext      = {valid_free[h], valid_free[h]} >> idx_of(head_q[h]);
-    assign valid_rot[h] = rot_ext[DEPTH-1:0];
+    logic [2*DEPTH-1:0] rot_ext_q;
+    logic [DEPTH-1:0]   rot_q1, rot_q2;
+    logic [IDX_W-1:0]   off_base, off_sec;
+    logic               none_base, none_sec;
+    logic [SPAN_W-1:0]  head_plus_base, head_plus_sec, head_plus_pop;
+    logic [SPAN_W-1:0]  cand_hold, cand_rest, cand_pop, cand_active;
+    logic [IDX_W-1:0]   slot_active;
+    logic               any_active, hit_head, pop_act_h, pop_any_h, pop_slt_h;
+
+    assign rot_ext_q = {valid_q[h], valid_q[h]} >> idx_of(head_q[h]);
+    assign rot_q1    = rot_ext_q[DEPTH-1:0];
+    assign rot_q2    = rot_q1 & (rot_q1 - DEPTH'(1));
+
     if (DEPTH > 1) begin : gen_lzc
-      g6lc_hyp_lzc #(.WIDTH(DEPTH), .MODE(1'b0)) i_lzc (
-          .in_i   (valid_rot[h]),
-          .cnt_o  (live_off[h]),
-          .empty_o(live_none[h])
+      g6lc_hyp_lzc #(.WIDTH(DEPTH), .MODE(1'b0)) i_lzc_base (
+          .in_i   (rot_q1),
+          .cnt_o  (off_base),
+          .empty_o(none_base)
+      );
+      g6lc_hyp_lzc #(.WIDTH(DEPTH), .MODE(1'b0)) i_lzc_sec (
+          .in_i   (rot_q2),
+          .cnt_o  (off_sec),
+          .empty_o(none_sec)
       );
     end else begin : gen_lzc1
-      assign live_off[h]  = '0;
-      assign live_none[h] = !valid_rot[h][0];
+      assign off_base  = '0;
+      assign none_base = !rot_q1[0];
+      assign off_sec   = '0;
+      assign none_sec  = 1'b1;
     end
-    assign live_any[h]  = !live_none[h];
-    assign live_slot[h] = idx_of(head_q[h] + SPAN_W'(live_off[h]));
+
+    assign head_plus_base = head_q[h] + SPAN_W'(off_base);
+    assign head_plus_sec  = head_q[h] + SPAN_W'(off_sec);
+    assign head_plus_pop  = head_q[h] + pop_dist;
+    assign hit_head       = (SPAN_W'(off_base) == pop_dist);
+
+    // Precompute active vs idle outcomes BEFORE pop_live arrives so pop_live
+    // drives only one final 2:1 select per consumer.
+    assign cand_hold   = none_base ? alloc_q[h] : head_plus_base;
+    assign cand_rest   = hit_head  ? head_plus_pop : cand_hold;
+    assign cand_pop    = hit_head  ? (none_sec ? alloc_q[h] : head_plus_sec) : cand_hold;
+    assign cand_active = restore_i ? cand_rest : (pop_i ? cand_pop : cand_hold);
+    assign any_active  = restore_i ? (!hit_head && !none_base)
+                       : pop_i     ? (hit_head ? !none_sec : !none_base)
+                       :             !none_base;
+    assign slot_active = (!restore_i && pop_i && hit_head)
+                       ? idx_of(head_plus_sec) : idx_of(head_plus_base);
+
+    assign pop_act_h = bank_hit[h] & pop_live;
+    assign pop_any_h = bank_hit[h] & pop_live;
+    assign pop_slt_h = bank_hit[h] & pop_live;
+
+    assign head_reclaim_cand[h] = pop_act_h ? cand_active : cand_hold;
+    assign live_any[h]          = pop_any_h ? any_active  : !none_base;
+    assign live_none[h]         = !live_any[h];
+    assign live_slot[h]         = pop_slt_h ? slot_active : idx_of(head_plus_base);
+    assign live_off[h]          = (pop_slt_h && !restore_i && pop_i && hit_head) ? off_sec : off_base;
   end
 
-  // ---- next state (a separate block from the post-free view: it consumes
-  // the lzc result, the post-free block feeds it -- one block for both would
-  // read its own output through the search)
+  // ---- next state
   always_comb begin
     valid_d = valid_free;
     alloc_d = alloc_free;
     epoch_d = epoch_q;
     if (restore_i && pop_live) epoch_d[csel] = epoch_q[csel] + EP_W'(1);
 
-    // allocation bank (after the reclaim, so a same-bank restore + allocate
-    // cannot coexist -- alloc_en already excludes it)
     if (alloc_en) begin
       for (int unsigned k = 0; k < NR_PUSH; k++) begin
         if (push_i[k]) valid_d[psel][idx_of(alloc_q[psel] + SPAN_W'(push_rank[k]))] = 1'b1;
@@ -421,13 +464,8 @@ assign pop_slot  = pop_idx_i[IDX_W-1:0];
       alloc_d[psel] = alloc_q[psel] + SPAN_W'(push_cnt);
     end
 
-    // head reclaim: the head moves to the oldest live entry (holes left by
-    // out-of-order frees are reclaimed at once); an all-free span collapses
-    // onto the post-free allocation pointer -- NOT onto alloc_d, which already
-    // counts this cycle's allocations: those sit at [alloc_free, alloc_d) and
-    // are the live entries the head must stop at.
     for (int unsigned h = 0; h < NH; h++) begin
-      head_d[h] = live_none[h] ? alloc_free[h] : head_q[h] + SPAN_W'(live_off[h]);
+      head_d[h] = head_reclaim_cand[h];
     end
 
     // fetch-hart bank drop: exception/fence flush, or an IF flush that is not

@@ -145,71 +145,189 @@ module g6lc_fe_nextline
 
     // Read one cycle ahead: the lookup of npc_d registers as the guess that
     // steers the address AFTER next — the index add/mux is off the kernel.
+    localparam int unsigned GRP_SHIFT = (LIDX_W >= 4) ? 4 : LIDX_W;
+    localparam int unsigned GRP_SIZE  = 1 << GRP_SHIFT;
+    localparam int unsigned NR_GRPS   = (NENT + GRP_SIZE - 1) / GRP_SIZE;
+
+    logic [NR_GRPS-1:0]                    rd_grp_taken;
+    logic [NR_GRPS-1:0][LTAG_W-1:0]        rd_grp_tag;
+    logic [NR_GRPS-1:0][G6LCCfg.VLEN-1:0]  rd_grp_target;
+
+    // Decode low 4 index bits once into 4 sub-copies (4 groups per copy = 16
+    // loads instead of 256 loads on rd_idx[3:0]).
+    localparam int unsigned NR_SUB = (NR_GRPS + 3) / 4;
+    logic [NR_SUB-1:0][GRP_SIZE-1:0] lo_dec_sub;
+    for (genvar sb = 0; sb < NR_SUB; sb++) begin : gen_lo_sub
+      logic [GRP_SHIFT-1:0] lo_idx_sb;
+      assign lo_idx_sb = rd_idx[GRP_SHIFT-1:0];
+      for (genvar m = 0; m < GRP_SIZE; m++) begin : gen_lo_m
+        assign lo_dec_sub[sb][m] = (lo_idx_sb == GRP_SHIFT'(m));
+      end
+    end
+
+    for (genvar g = 0; g < NR_GRPS; g++) begin : gen_rd_grp
+      logic [15:0]                   m_taken16;
+      logic [15:0][LTAG_W-1:0]       m_tag16;
+      logic [15:0][G6LCCfg.VLEN-1:0] m_tgt16;
+      logic [3:0]                    t4;
+      logic [3:0][LTAG_W-1:0]        g4;
+      logic [3:0][G6LCCfg.VLEN-1:0]  p4;
+      for (genvar m = 0; m < 16; m++) begin : gen_m16
+        if ((m < GRP_SIZE) && (g * GRP_SIZE + m < NENT)) begin : gen_live
+          logic msel_tk, msel_tg, msel_tp;
+          assign msel_tk      = lo_dec_sub[g / 4][m];
+          assign msel_tg      = lo_dec_sub[g / 4][m];
+          assign msel_tp      = lo_dec_sub[g / 4][m];
+          assign m_taken16[m] = msel_tk & (HypCfg.FeNextlineTagged ? lconf_q[g*GRP_SIZE+m][1]
+                                                                   : ltaken_q[g*GRP_SIZE+m]);
+          assign m_tag16[m]   = {LTAG_W{msel_tg}} & ltag_q[g*GRP_SIZE+m];
+          assign m_tgt16[m]   = {G6LCCfg.VLEN{msel_tp}} & ltarget_q[g*GRP_SIZE+m];
+        end else begin : gen_pad
+          assign m_taken16[m] = 1'b0;
+          assign m_tag16[m]   = '0;
+          assign m_tgt16[m]   = '0;
+        end
+      end
+      for (genvar q = 0; q < 4; q++) begin : gen_q
+        assign t4[q] = (m_taken16[4*q] | m_taken16[4*q+1]) | (m_taken16[4*q+2] | m_taken16[4*q+3]);
+        assign g4[q] = (m_tag16[4*q]   | m_tag16[4*q+1])   | (m_tag16[4*q+2]   | m_tag16[4*q+3]);
+        assign p4[q] = (m_tgt16[4*q]   | m_tgt16[4*q+1])   | (m_tgt16[4*q+2]   | m_tgt16[4*q+3]);
+      end
+      assign rd_grp_taken[g]  = (t4[0] | t4[1]) | (t4[2] | t4[3]);
+      assign rd_grp_tag[g]    = (g4[0] | g4[1]) | (g4[2] | g4[3]);
+      assign rd_grp_target[g] = (p4[0] | p4[1]) | (p4[2] | p4[3]);
+    end
+
+    logic                    rd_sel_taken;
+    logic [LTAG_W-1:0]       rd_sel_tag;
+    logic [G6LCCfg.VLEN-1:0] rd_sel_target;
+    if (NR_GRPS > 1) begin : gen_rd_hi
+      localparam int unsigned HI_W   = LIDX_W - GRP_SHIFT;
+      localparam int unsigned HI_PAD = 1 << HI_W;
+      localparam int unsigned HTREE  = (HI_PAD <= 16) ? 16 : HI_PAD;
+      logic [HI_W-1:0]                     hi_idx;
+      logic [HTREE-1:0]                    h_taken;
+      logic [HTREE-1:0][LTAG_W-1:0]        h_tag;
+      logic [HTREE-1:0][G6LCCfg.VLEN-1:0]  h_tgt;
+      assign hi_idx = rd_idx[LIDX_W-1:GRP_SHIFT];
+      for (genvar g = 0; g < HTREE; g++) begin : gen_hg
+        if (g < NR_GRPS) begin : gen_hlive
+          logic hsel_tk, hsel_tg, hsel_tp;
+          assign hsel_tk    = (hi_idx == HI_W'(g));
+          assign hsel_tg    = (hi_idx == HI_W'(g));
+          assign hsel_tp    = (hi_idx == HI_W'(g));
+          assign h_taken[g] = hsel_tk & rd_grp_taken[g];
+          assign h_tag[g]   = {LTAG_W{hsel_tg}} & rd_grp_tag[g];
+          assign h_tgt[g]   = {G6LCCfg.VLEN{hsel_tp}} & rd_grp_target[g];
+        end else begin : gen_hpad
+          assign h_taken[g] = 1'b0;
+          assign h_tag[g]   = '0;
+          assign h_tgt[g]   = '0;
+        end
+      end
+      logic [3:0]                   ht4;
+      logic [3:0][LTAG_W-1:0]       hg4;
+      logic [3:0][G6LCCfg.VLEN-1:0] hp4;
+      for (genvar q = 0; q < 4; q++) begin : gen_hq
+        assign ht4[q] = (h_taken[4*q] | h_taken[4*q+1]) | (h_taken[4*q+2] | h_taken[4*q+3]);
+        assign hg4[q] = (h_tag[4*q]   | h_tag[4*q+1])   | (h_tag[4*q+2]   | h_tag[4*q+3]);
+        assign hp4[q] = (h_tgt[4*q]   | h_tgt[4*q+1])   | (h_tgt[4*q+2]   | h_tgt[4*q+3]);
+      end
+      assign rd_sel_taken  = (ht4[0] | ht4[1]) | (ht4[2] | ht4[3]);
+      assign rd_sel_tag    = (hg4[0] | hg4[1]) | (hg4[2] | hg4[3]);
+      assign rd_sel_target = (hp4[0] | hp4[1]) | (hp4[2] | hp4[3]);
+    end else begin : gen_rd_hi1
+      assign rd_sel_taken  = rd_grp_taken[0];
+      assign rd_sel_tag    = rd_grp_tag[0];
+      assign rd_sel_target = rd_grp_target[0];
+    end
+
+    logic rd_tag_eq;
+    assign rd_tag_eq = (rd_sel_tag[11:0]  == rd_tag[11:0]) &&
+                       (rd_sel_tag[23:12] == rd_tag[23:12]);
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         line_taken_q  <= 1'b0;
         line_target_q <= '0;
       end else if (flush_i || red_valid_i) begin
-        // a redirect/override invalidates the guess in flight
         line_taken_q  <= 1'b0;
       end else begin
-        line_taken_q  <= (HypCfg.FeNextlineTagged ? lconf_q[rd_idx][1] : ltaken_q[rd_idx]) &&
-                         (!HypCfg.FeNextlineTagged || (ltag_q[rd_idx] == rd_tag));
-        line_target_q <= ltarget_q[rd_idx];
+        line_taken_q  <= rd_sel_taken && (!HypCfg.FeNextlineTagged || rd_tag_eq);
+        line_target_q <= rd_sel_target;
       end
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        ltaken_q  <= '0;
-        lconf_q   <= '0;
-        ltarget_q <= '0;
-        ltag_q    <= '0;
+    logic clear_line_tbl;
 `ifdef G6LC_MUT_FE_NL_FLUSH_WIPE
-      end else if (flush_i) begin
-        ltaken_q <= '0;
-        lconf_q  <= '0;
+    assign clear_line_tbl = flush_i;
 `else
-      end else if (flush_bp_i) begin
-        ltaken_q <= '0;
-        lconf_q  <= '0;
+    assign clear_line_tbl = flush_bp_i;
 `endif
-      end else if (train_valid_i) begin
-        if (!HypCfg.FeNextlineTagged) begin
-          // the taken flag doubles as the valid bit — masking it with
-          // train_tagdom_i both refuses non-adjudicable taken guesses and
-          // clears a stale entry on any not-taken/unqualified write
-          ltaken_q[wr_idx]  <= train_taken_i & train_tagdom_i;
-          ltarget_q[wr_idx] <= train_target_i;
-          ltag_q[wr_idx]    <= wr_tag;
-        end else if (train_taken_i && train_tagdom_i) begin
-          if (train_uncond_i) begin
-            lconf_q[wr_idx]   <= 2'b11;
-            ltaken_q[wr_idx]  <= 1'b1;
-            ltarget_q[wr_idx] <= train_target_i;
-            ltag_q[wr_idx]    <= wr_tag;
-          end else if ((ltag_q[wr_idx] == wr_tag) && (ltarget_q[wr_idx] == train_target_i)) begin
-            automatic logic [1:0] c_inc;
-            c_inc = (lconf_q[wr_idx] == 2'b11) ? 2'b11 : (lconf_q[wr_idx] + 2'd1);
-            lconf_q[wr_idx]  <= c_inc;
-            ltaken_q[wr_idx] <= c_inc[1];
-          end else if (!lconf_q[wr_idx][1]) begin
-            lconf_q[wr_idx]   <= 2'b01;
-            ltaken_q[wr_idx]  <= 1'b0;
-            ltarget_q[wr_idx] <= train_target_i;
-            ltag_q[wr_idx]    <= wr_tag;
-          end else begin
-            automatic logic [1:0] c_dec;
-            c_dec = lconf_q[wr_idx] - 2'd1;
-            lconf_q[wr_idx]  <= c_dec;
-            ltaken_q[wr_idx] <= c_dec[1];
-          end
-        end else if (ltag_q[wr_idx] == wr_tag) begin
-          automatic logic [1:0] c_nt;
-          c_nt = (train_uncond_i || (lconf_q[wr_idx] == 2'b00))
-                 ? 2'b00 : (lconf_q[wr_idx] - 2'd1);
-          lconf_q[wr_idx]  <= c_nt;
-          ltaken_q[wr_idx] <= c_nt[1];
+
+    logic train_qual_taken;
+    assign train_qual_taken = train_taken_i & train_tagdom_i;
+
+    for (genvar e = 0; e < NENT; e++) begin : gen_line_row
+      logic        row_sel, tag_eq, tgt_eq;
+      logic        ctrl_we, pay_we;
+      logic [1:0]  conf_inc, conf_dec, conf_nt, conf_next;
+      logic        taken_next;
+
+      assign row_sel = train_valid_i && (wr_idx == LIDX_W'(e));
+      assign tag_eq  = (ltag_q[e][11:0]  == wr_tag[11:0]) &&
+                       (ltag_q[e][23:12] == wr_tag[23:12]);
+      if (G6LCCfg.VLEN == 64) begin : gen_tgt64
+        assign tgt_eq = (ltarget_q[e][15:0]  == train_target_i[15:0])  &&
+                        (ltarget_q[e][31:16] == train_target_i[31:16]) &&
+                        (ltarget_q[e][47:32] == train_target_i[47:32]) &&
+                        (ltarget_q[e][63:48] == train_target_i[63:48]);
+      end else begin : gen_tgtn
+        assign tgt_eq = (ltarget_q[e] == train_target_i);
+      end
+
+      assign conf_inc = {(lconf_q[e][1] | lconf_q[e][0]), (lconf_q[e][1] | ~lconf_q[e][0])};
+      assign conf_dec = {(lconf_q[e][1] & lconf_q[e][0]), (~lconf_q[e][0])};
+      assign conf_nt  = (train_uncond_i || (lconf_q[e] == 2'b00)) ? 2'b00 : conf_dec;
+
+      if (!HypCfg.FeNextlineTagged) begin : gen_untagged_row
+        assign ctrl_we    = row_sel;
+        assign pay_we     = row_sel;
+        assign conf_next  = lconf_q[e];
+        assign taken_next = train_qual_taken;
+      end else begin : gen_tagged_row
+        assign ctrl_we = row_sel && (train_qual_taken || tag_eq);
+        assign pay_we  = row_sel && train_qual_taken &&
+                         (train_uncond_i || (!(tag_eq && tgt_eq) && !lconf_q[e][1]));
+        assign conf_next = train_qual_taken
+                         ? (train_uncond_i    ? 2'b11
+                            : (tag_eq & tgt_eq) ? conf_inc
+                            : !lconf_q[e][1]    ? 2'b01
+                            :                     conf_dec)
+                         : conf_nt;
+        assign taken_next = conf_next[1];
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ltaken_q[e] <= 1'b0;
+          lconf_q[e]  <= 2'b00;
+        end else if (clear_line_tbl) begin
+          ltaken_q[e] <= 1'b0;
+          lconf_q[e]  <= 2'b00;
+        end else if (ctrl_we) begin
+          ltaken_q[e] <= taken_next;
+          lconf_q[e]  <= conf_next;
+        end
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ltarget_q[e] <= '0;
+          ltag_q[e]    <= '0;
+        end else if (pay_we) begin
+          ltarget_q[e] <= train_target_i;
+          ltag_q[e]    <= wr_tag;
         end
       end
     end
