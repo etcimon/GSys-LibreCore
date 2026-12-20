@@ -721,7 +721,9 @@ module g6lc_apu_vnfront
     // (layout below at gp_pay_w; w44..47 = per-stage {handle,park}).
     logic                pre_gp_q;    // elements are graphics pipes
     logic [6:0]          gp_ph_q;     // parse phase
-    logic [7:0]          gp_stg_q;    // staged-word cursor
+    // staged-word cursor — StgBits wide: a 16-viewport + 16-scissor KEEP
+    // stream exceeds 255 words and would wrap an 8-bit cursor
+    logic [StgBits-1:0]  gp_stg_q;    // staged-word cursor
     logic [63:0]         gp_mod0_q, gp_mod1_q; // VS/FS module ids
     logic                gp_st_q;     // module loop: 0 VS, 1 FS
     logic [1:0]          gp_refs_q;   // ObjTab module pins held
@@ -788,6 +790,18 @@ module g6lc_apu_vnfront
     logic                gp_sca_q;    // pScissors element present
     logic                gp_vpdyn_q;  // VIEWPORT in pDynamicStates
     logic                gp_scdyn_q;  // SCISSOR in pDynamicStates
+    // static multi-viewport/scissor (multiViewport, maxViewports=16):
+    // the staged pViewports/pScissors keep arrays (up to 16 elements each)
+    // bake into ObjPay w80..239; w71 carries the static element counts
+    // that gate the draw-side fetch.  gp_vp_q/gp_sc_q keep element 0 so
+    // the single-viewport w34..43 words stay bit-identical.
+    logic [4:0]          gp_vp_cnt_q, gp_sc_cnt_q; // declared viewportCount/scissorCount
+    logic [4:0]          gp_vp_n_q,   gp_sc_n_q;   // staged array element counts
+    logic [3:0]          gp_vp_i_q,   gp_sc_i_q;   // element cursor while reading StGpRd
+    logic [15:0][5:0][31:0] gp_vp_arr_q;            // VkViewport[16] f32[6]
+    logic [15:0][3:0][31:0] gp_sc_arr_q;            // VkRect2D[16] i32[4]
+    logic [3:0]          gp_pv_q;     // ObjPay viewport stream: element index
+    logic [2:0]          gp_ps_q;     // ObjPay viewport stream: field 0..5
     logic                ret_gp_q;    // pipeline retire: aux[6] graphics
     logic [31:0]         auxhi_val_q;  // generic SETAUXHI value
 
@@ -1200,7 +1214,19 @@ module g6lc_apu_vnfront
     //   w44/46 = VS/FS module ObjTab handle {gen,slot} (G3b-ii)
     //   w45/47 = VS/FS module parked pCode extent {chunk[31:16],
     //            words[15:0]} — cmdexec re-FILLs residency from it
-    function automatic logic [31:0] gp_pay_w(input logic [6:0] i);
+    //   w71 = {22'h0, sc_static_n[9:5], vp_static_n[4:0]} — nonzero only
+    //         when the matching array was staged AND the field is not
+    //         dynamic; >1 gates the w80..239 multi-viewport fetch
+    //   w72..79 = pad to the 16-word line boundary at w80
+    //   w80..175 = static VkViewport[16] f32[6] (multiViewport)
+    //   w176..239 = static VkRect2D[16] i32[4] (multiViewport)
+    // static counts are nonzero only when the array was staged AND the
+    // field is not dynamic; >1 element marks the multi-viewport ObjPay
+    wire [4:0]  gp_vp_sta_n = (gp_vpa_q && !gp_vpdyn_q) ? gp_vp_n_q : 5'd0;
+    wire [4:0]  gp_sc_sta_n = (gp_sca_q && !gp_scdyn_q) ? gp_sc_n_q : 5'd0;
+    wire        gp_mvp_w    = (gp_vp_sta_n > 5'd1) || (gp_sc_sta_n > 5'd1);
+    wire [15:0] gp_pay_words_w = gp_mvp_w ? 16'd240 : 16'd72;
+    function automatic logic [31:0] gp_pay_w(input logic [7:0] i);
       if (i == 7'd0)
         return {gp_fsm_q, gp_top_q, gp_nattr_q[3:0], gp_nbind_q,
                 gp_re_q, gp_fdep_q, gp_late_q, gp_cull_q, gp_ff_q, 1'b1};
@@ -1261,8 +1287,24 @@ module g6lc_apu_vnfront
       // w70 = static VkPipelineRasterizationStateCreateInfo.lineWidth
       // f32 bits — cmdexec seeds rd_q.line_width from it (dynamic
       // VK_DYNAMIC_STATE_LINE_WIDTH still overrides via dyn_lw_q)
-      if (i == 7'd70)
+      if (i == 8'd70)
         return gp_lw_q;
+      // w71 = {22'h0, sc_static_n[9:5], vp_static_n[4:0]} — the static
+      // element counts cmdexec uses to gate the multi-viewport fetch
+      if (i == 8'd71)
+        return {22'h0, gp_sc_sta_n, gp_vp_sta_n};
+      // w72..79 pad to the 16-word ObjPay line boundary at w80
+      if (i >= 8'd72 && i < 8'd80)
+        return 32'h0;
+      // w80..175 = static VkViewport[16] f32[6] — streamed through the
+      // {gp_pv_q,gp_ps_q} counters (avoids a combinational /6 %6); the
+      // counters step once per written word in StGpPayWd
+      if (i >= 8'd80 && i < 8'd176)
+        return gp_vp_arr_q[gp_pv_q][gp_ps_q];
+      // w176..239 = static VkRect2D[16] i32[4] — pure function of i:
+      // element = (i-176)>>2, field = (i-176)[1:0] (shifts, no divide)
+      if (i >= 8'd176 && i <= 8'd239)
+        return gp_sc_arr_q[4'((i - 8'd176) >> 2)][2'(i - 8'd176)];
       return '0;
     endfunction
     // wire format -> device id, or 8'hFF unsupported
@@ -1929,6 +1971,11 @@ module g6lc_apu_vnfront
         gp_dbc_q <= '0; gp_dbk_q <= '0; gp_dbs_q <= '0;
         gp_cull_q <= '0; gp_ff_q <= 1'b0;
         gp_bnd_q <= '0; gp_atr_q <= '0;
+        gp_vp_cnt_q <= '0; gp_sc_cnt_q <= '0;
+        gp_vp_n_q <= '0; gp_sc_n_q <= '0;
+        gp_vp_i_q <= '0; gp_sc_i_q <= '0;
+        gp_vp_arr_q <= '0; gp_sc_arr_q <= '0;
+        gp_pv_q <= '0; gp_ps_q <= '0;
         ret_gp_q <= 1'b0;
         blob_i_q <= '0; blob_n_q <= '0; blob_sel_q <= 1'b0;
         brp_i_q  <= 1'b0;
@@ -3991,7 +4038,12 @@ module g6lc_apu_vnfront
                 // a graphics pipeline's second handle follows.
                 ret_gp_q   <= ot_cpl_i.entry.aux[6];
                 ret_payb_q <= 32'(ot_cpl_i.entry.aux[31:16]) << 6;
-                ret_pw_q   <= ot_cpl_i.entry.aux[6] ? 16'd71 : 16'd2;
+                // aux[7] = multi-viewport: the ObjPay block is 240 words
+                // (w80..239 viewport/scissor arrays) not the 72-word
+                // single-viewport layout
+                ret_pw_q   <= ot_cpl_i.entry.aux[6]
+                              ? (ot_cpl_i.entry.aux[7] ? 16'd240 : 16'd72)
+                              : 16'd2;
                 opr_q      <= '{op: APU_OBJPAY_OP_READ,
                                addr: (32'(ot_cpl_i.entry.aux[31:16])
                                       << 6) +
@@ -6874,6 +6926,11 @@ module g6lc_apu_vnfront
               gp_vp_q <= '0; gp_sc_q <= '0;
               gp_vpp_q <= 1'b0; gp_vpa_q <= 1'b0; gp_sca_q <= 1'b0;
               gp_vpdyn_q <= 1'b0; gp_scdyn_q <= 1'b0;
+              gp_vp_cnt_q <= '0; gp_sc_cnt_q <= '0;
+              gp_vp_n_q <= '0; gp_sc_n_q <= '0;
+              gp_vp_i_q <= '0; gp_sc_i_q <= '0;
+              gp_vp_arr_q <= '0; gp_sc_arr_q <= '0;
+              gp_pv_q <= '0; gp_ps_q <= '0;
               gp_dynmask_q <= '0;
               gp_bnd_q <= '0; gp_atr_q <= '0;
               // G2a: absent per-attachment blend state defaults to
@@ -6931,7 +6988,7 @@ module g6lc_apu_vnfront
             state_q   <= StStgRd;
           end
           StGpCap: begin
-            gp_stg_q <= gp_stg_q + 8'd1;
+            gp_stg_q <= gp_stg_q + StgBits'(1);
             case (gp_ph_q)
               5'd0: begin  // stageCount: exactly {VS, FS}
                 if (stg_word_q != 32'd2) state_q <= StPipeFail;
@@ -7071,42 +7128,81 @@ module g6lc_apu_vnfront
                 gp_ph_q  <= (stg_word_q == 32'h0) ? 6'd19 : 6'd47;
                 state_q  <= StGpRd;
               end
-              6'd47: begin // viewportCount == maxViewports (1)
-                if (stg_word_q != 32'd1) state_q <= StPipeFail;
-                else begin gp_ph_q <= 6'd48; state_q <= StGpRd; end
-              end
-              6'd48: begin // pViewports array count: absent -> dynamic
-                if (stg_word_q == 32'h0) begin
-                  gp_ph_q <= 6'd55; state_q <= StGpRd;
-                end else if (stg_word_q != 32'd1) begin
-                  state_q <= StPipeFail;
-                end else begin
-                  gp_vpa_q <= 1'b1;
-                  gp_ph_q  <= 6'd49; state_q <= StGpRd;
+              6'd47: begin // viewportCount (<= maxViewports = 16)
+                if (stg_word_q > 32'd16) state_q <= StPipeFail;
+                else begin
+                  gp_vp_cnt_q <= stg_word_q[4:0];
+                  gp_ph_q <= 6'd48; state_q <= StGpRd;
                 end
               end
+              6'd48: begin // pViewports element count: 0 -> dynamic
+                if (stg_word_q == 32'h0) begin
+                  gp_vp_n_q <= 5'd0;
+                  gp_ph_q  <= 6'd55; state_q <= StGpRd;
+                end else if (stg_word_q > 32'd16) begin
+                  state_q <= StPipeFail;
+                end else begin
+                  gp_vpa_q  <= 1'b1;
+                  gp_vp_n_q <= stg_word_q[4:0];
+                  gp_vp_i_q <= 4'd0;
+                  gp_ph_q   <= 6'd49; state_q <= StGpRd;
+                end
+              end
+              // VkViewport[6] per element: gp_vp_i_q walks the array and
+              // gp_ph_q-49 the field.  Element 0 also lands in gp_vp_q so
+              // the single-viewport w34..39 words stay bit-identical.
               6'd49, 6'd50, 6'd51, 6'd52, 6'd53, 6'd54: begin
-                gp_vp_q[3'(gp_ph_q - 6'd49)] <= stg_word_q;
-                gp_ph_q <= (gp_ph_q == 6'd54) ? 6'd55 : gp_ph_q + 6'd1;
+                gp_vp_arr_q[gp_vp_i_q][3'(gp_ph_q - 6'd49)] <= stg_word_q;
+                if (gp_vp_i_q == 4'd0)
+                  gp_vp_q[3'(gp_ph_q - 6'd49)] <= stg_word_q;
+                if (gp_ph_q == 6'd54) begin
+                  if ({1'b0, gp_vp_i_q} + 5'd1 < gp_vp_n_q) begin
+                    gp_vp_i_q <= gp_vp_i_q + 4'd1;
+                    gp_ph_q   <= 6'd49;
+                  end else begin
+                    gp_ph_q <= 6'd55;
+                  end
+                end else begin
+                  gp_ph_q <= gp_ph_q + 6'd1;
+                end
                 state_q <= StGpRd;
               end
-              6'd55: begin // scissorCount == maxViewports (1)
-                if (stg_word_q != 32'd1) state_q <= StPipeFail;
-                else begin gp_ph_q <= 6'd56; state_q <= StGpRd; end
-              end
-              6'd56: begin // pScissors array count: absent -> dynamic
-                if (stg_word_q == 32'h0) begin
-                  gp_ph_q <= 6'd19; state_q <= StGpRd;
-                end else if (stg_word_q != 32'd1) begin
-                  state_q <= StPipeFail;
-                end else begin
-                  gp_sca_q <= 1'b1;
-                  gp_ph_q  <= 6'd57; state_q <= StGpRd;
+              6'd55: begin // scissorCount (<= maxViewports = 16)
+                if (stg_word_q > 32'd16) state_q <= StPipeFail;
+                else begin
+                  gp_sc_cnt_q <= stg_word_q[4:0];
+                  gp_ph_q <= 6'd56; state_q <= StGpRd;
                 end
               end
+              6'd56: begin // pScissors element count: 0 -> dynamic
+                if (stg_word_q == 32'h0) begin
+                  gp_sc_n_q <= 5'd0;
+                  gp_ph_q  <= 6'd19; state_q <= StGpRd;
+                end else if (stg_word_q > 32'd16) begin
+                  state_q <= StPipeFail;
+                end else begin
+                  gp_sca_q  <= 1'b1;
+                  gp_sc_n_q <= stg_word_q[4:0];
+                  gp_sc_i_q <= 4'd0;
+                  gp_ph_q   <= 6'd57; state_q <= StGpRd;
+                end
+              end
+              // VkRect2D[4] per element: gp_sc_i_q walks the array.
+              // Element 0 also lands in gp_sc_q for the w40..43 words.
               6'd57, 6'd58, 6'd59, 6'd60: begin
-                gp_sc_q[2'(gp_ph_q - 6'd57)] <= stg_word_q;
-                gp_ph_q <= (gp_ph_q == 6'd60) ? 6'd19 : gp_ph_q + 6'd1;
+                gp_sc_arr_q[gp_sc_i_q][2'(gp_ph_q - 6'd57)] <= stg_word_q;
+                if (gp_sc_i_q == 4'd0)
+                  gp_sc_q[2'(gp_ph_q - 6'd57)] <= stg_word_q;
+                if (gp_ph_q == 6'd60) begin
+                  if ({1'b0, gp_sc_i_q} + 5'd1 < gp_sc_n_q) begin
+                    gp_sc_i_q <= gp_sc_i_q + 4'd1;
+                    gp_ph_q   <= 6'd57;
+                  end else begin
+                    gp_ph_q <= 6'd19;
+                  end
+                end else begin
+                  gp_ph_q <= gp_ph_q + 6'd1;
+                end
                 state_q <= StGpRd;
               end
               5'd19: begin // pRasterizationState presence
@@ -7518,9 +7614,11 @@ module g6lc_apu_vnfront
               // 8-colour-attachment extension appends blend states
               // for colour attachments 4..7 at w57..60 (w26..29 carry
               // attachments 0..3); w61 = dynamic mask, w62..69 = vertex
-              // attributes 8..15, w70 = static lineWidth f32
-              opr_q    <= '{op: APU_OBJPAY_OP_ALLOC, words: 32'd71,
-                           default: '0};
+              // attributes 8..15, w70 = static lineWidth f32, w71 =
+              // static vp/sc counts; a multi-viewport pipeline extends
+              // the block to 240 words (w80..239 viewport/scissor arrays)
+              opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                           words: {16'h0, gp_pay_words_w}, default: '0};
               op_ret_q <= StGpAlcC;
               state_q  <= StOpReq;
             end
@@ -7531,17 +7629,19 @@ module g6lc_apu_vnfront
             end else begin
               op_base_q <= op_cpl_i.base;
               pay_i_q   <= '0;
+              gp_pv_q   <= '0;
+              gp_ps_q   <= '0;
               state_q   <= StGpPayW;
             end
           end
           StGpPayW: begin
             opr_q    <= '{op: APU_OBJPAY_OP_WRITE,
                          addr: op_base_q + 32'(pay_i_q),
-                         wdata: gp_pay_w(pay_i_q[6:0]), default: '0};
+                         wdata: gp_pay_w(pay_i_q[7:0]), default: '0};
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
             $display("[DBG] vnf gpayw[%0d] @%04x = %08x (fsm=%02x top=%02x na=%0d nb=%0d cull=%0d ff=%0d) t=%0t",
-                     pay_i_q, op_base_q + pay_i_q, gp_pay_w(pay_i_q[6:0]),
+                     pay_i_q, op_base_q + pay_i_q, gp_pay_w(pay_i_q[7:0]),
                      gp_fsm_q, gp_top_q, gp_nattr_q, gp_nbind_q,
                      gp_cull_q, gp_ff_q, $time);
 `endif
@@ -7550,7 +7650,18 @@ module g6lc_apu_vnfront
             state_q  <= StOpReq;
           end
           StGpPayWd: begin
-            if (pay_i_q + 16'd1 >= 16'd71) begin
+            // step the multi-viewport stream cursor for the word just
+            // written (w80..175 = 16 viewports x 6 fields) so the next
+            // StGpPayW emits gp_vp_arr_q[gp_pv_q][gp_ps_q]
+            if (pay_i_q >= 16'd80 && pay_i_q < 16'd176) begin
+              if (gp_ps_q == 3'd5) begin
+                gp_ps_q <= 3'd0;
+                gp_pv_q <= gp_pv_q + 4'd1;
+              end else begin
+                gp_ps_q <= gp_ps_q + 3'd1;
+              end
+            end
+            if (pay_i_q + 16'd1 >= gp_pay_words_w) begin
               // ObjTab ALLOC the pipeline object (id = this element's
               // out id); aux writes follow on the completion
               otr_q <= '{op: APU_OBJTAB_OP_ALLOC,
@@ -7575,16 +7686,18 @@ module g6lc_apu_vnfront
               // unwind at StGpUnr
               opr_q    <= '{op: APU_OBJPAY_OP_FREE,
                            addr: op_base_q,
-                           words: 32'd71, default: '0};
+                           words: {16'h0, gp_pay_words_w}, default: '0};
               op_ret_q <= StGpUnr;
               state_q  <= StOpReq;
             end else begin
               hnd_pay_q    <= ot_cpl_i.handle;
               // aux[31:0] = {ObjPay block chunk[15:0], 6'h0, subpass[1:0],
-              //              1'h0, gfx=1[6], 6'h0} — the stage module
+              //              mvp[7], gfx=1[6], 6'h0} — aux[7] marks a
+              //              multi-viewport block so vkDestroyPipeline
+              //              frees all 240 words; the stage module
               // {handle,park} pairs live in block words 44..47
               auxlo_val_q  <= {16'(op_base_q[31:6]), 6'h0, gp_sp_q,
-                               1'h0, 1'b1, 6'h0};
+                               gp_mvp_w, 1'b1, 6'h0};
               auxlo_mask_q <= 32'hFFFF_FFFF;
               auxlo_ret_q  <= StGpAuxH;
               state_q      <= StAuxLo;

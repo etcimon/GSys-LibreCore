@@ -52,12 +52,15 @@ BM-X2, `cts-compute.md`): `maxBoundDescriptorSets` 4 → 7 (1.4 min; UE RT wants
 `maxPushConstantsSize` 128 → 256 (1.4), `maxPerStageDescriptorSamplers/UniformBuffers/
 StorageBuffers/SampledImages/StorageImages` (16/12/4/16/4 minima — ours are 16-row tables,
 verify each), `maxColorAttachments` (advertised 8; `at_q`/`blend[]` are 8-wide), `maxViewports` 1 → 16 with `multiViewport` (Zink GL 4.1) — advertised 16
-since the 1.4 pass and the dynamic `vkCmdSetViewport/Scissor` path honours
-firstViewport+count over the full `vp_arr_q[16]`/`sc_arr_q[16]` tables, but the
-**static** pipeline path still refuses `viewportCount != 1`/`scissorCount != 1`
-(`vnfront` StGpRd phases 47/55, baked into ObjPay w34..43 for a single
-viewport): legal static multi-viewport pipelines fail creation until the W8
-viewport-array ObjPay lands, `maxFramebufferLayers`
+since the 1.4 pass; **static & dynamic multi-viewport/scissor (1..16) is
+now implemented and verified**: the dynamic `vkCmdSetViewport/Scissor`
+path honours firstViewport+count over the full `vp_arr_q[16]`/`sc_arr_q[16]`
+tables, and the static pipeline path stages `viewportCount`/`scissorCount`
+≤ 16 (`vnfront` StGpRd phases 47..60, `>16` → `StPipeFail`) into a 240-word
+ObjPay — w71 carries the {scissor,viewport} element counts and w80..239 the
+VkViewport[16]/VkRect2D[16] element-major arrays (aux[7] marks the extended
+block so destroy frees 240 vs the 72-word single-state layout),
+`maxFramebufferLayers`
 1 → 256 (multiview/layered, MV-L1), `maxImageArrayLayers` ≥ 256, `maxSamplerAnisotropy`,
 `timestampPeriod` (audit finding; QP-L2), `maxDrawIndirectCount` (advertised 1 but
 unexecuted — DRAW-L1).

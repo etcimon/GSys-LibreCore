@@ -2578,6 +2578,96 @@ module tb_g6lc_apu_cmdexec;
     check("pdsc ssi no lost", flost[10] === 1'b0);
     cases++;
 
+    // ---- case 18: static multi-viewport/scissor ObjPay decode (MVP) ------
+    // 240-word graphics ObjPay block: w71={22'h0,sc_sta_n=3,vp_sta_n=3},
+    // w80..175 = VkViewport[16] f32[6], w176..239 = VkRect2D[16] i32[4].
+    // A clean draw must populate rd_q.vp_cnt=2 (count-1) plus the exact
+    // vp_arr[0..2]/sc_*_arr[0..2] tables from the static array words;
+    // elements 3..15 carry the (zeroed) static tail.  aux[7]=1 marks the
+    // 240-word block for the destroy free-size path.
+    tb_drv = 1'b1;
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h1000_0000_0000_0080,
+          APU_VN_KIND_VK_PIPELINE);
+    gpipe_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h1000_0000_0000_0080,
+          APU_VN_KIND_VK_PIPELINE,
+          .mask(32'hFFFF_FFFF), .value(lay_h));
+    // aux = {chunk 300[31:16], subpass 0[9:8], mvp[7]=1, gfx[6]=1}
+    ot_op(APU_OBJTAB_OP_SETAUX, 64'h1000_0000_0000_0080,
+          APU_VN_KIND_VK_PIPELINE,
+          .mask(32'hFFFF_FFFF), .value({16'd300, 9'h1, 1'b1, 6'h0}));
+    // 240-word ObjPay block @ word 300<<6 = 19200
+    begin
+      int mb = 300 << 6;
+      for (int w = 0; w < 240; w++) paymem[mb + w] = 32'h0;
+      paymem[mb + 0]  = 32'h0003_0003;    // TRIANGLE_LIST, front_ccw
+      for (int w = 26; w <= 29; w++)  paymem[mb + w] = 32'h7800_0000;
+      for (int w = 57; w <= 60; w++)  paymem[mb + w] = 32'h7800_0000;
+      // w34..43 element-0 viewport/scissor mirror
+      for (int f = 0; f < 6; f++) paymem[mb + 34 + f] = 32'h4000_0000 + f;
+      for (int s = 0; s < 4; s++)
+        paymem[mb + 40 + s] = 32'h0000_A000 + s;
+      // w44..47 module handles + parked pCode extents
+      paymem[mb + 44] = 32'h0001_00A1;
+      paymem[mb + 45] = {16'd61, 16'd96};
+      paymem[mb + 46] = 32'h0001_00B2;
+      paymem[mb + 47] = {16'd62, 16'd96};
+      paymem[mb + 70] = 32'h3F80_0000;     // lineWidth = 1.0f
+      paymem[mb + 71] = 32'h0000_0063;     // {0, sc_sta_n=3, vp_sta_n=3}
+      // w80..175: viewport[e][f] f32, elements 0..2 populated, rest 0
+      for (int e = 0; e < 16; e++)
+        for (int f = 0; f < 6; f++)
+          paymem[mb + 80 + e * 6 + f] =
+              (e < 3) ? (32'h4000_0000 + (e << 20) + f) : 32'h0;
+      // w176..239: scissor[e][s] i32 (decode uses low 16 bits)
+      for (int e = 0; e < 16; e++)
+        for (int s = 0; s < 4; s++)
+          paymem[mb + 176 + e * 4 + s] =
+              (e < 3) ? (32'h0000_A000 + (e << 8) + s) : 32'h0;
+    end
+    // reuse case-11 render scaffolding (img/view/rp/fb still live)
+    cr_op(APU_CMDREC_OP_BEGIN, cbd[11], 0, '0);
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_BIND_PIPELINE_EXT, gpipe_h,
+                APU_VN_KIND_VK_PIPELINE, 0));
+    begin
+      apu_cmdrec_rec_t rr = mkrec(
+          APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT, rp_h,
+          APU_VN_KIND_VK_RENDER_PASS, 0);
+      rr.handle[1] = fb_h; rr.kind[1] = APU_VN_KIND_VK_FRAMEBUFFER;
+      cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0, rr, 16'd1);
+    end
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_DRAW_EXT, 0, 0, 32'd3));
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_END_RENDER_PASS_EXT, 0, 0, 0));
+    cr_op(APU_CMDREC_OP_END, cbd[11], 0, '0);
+    tb_drv = 1'b0;
+    begin
+      // fence 10 was last used by case 17 — clear its sticky signaled/
+      // lost flags so wait_fence genuinely waits for THIS submission
+      fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+      submit(5'd10, 1, cbd[11], cb_h, 32'h0, 32'h0);
+      // the 240-word ObjPay decode is ~4x a normal pipeline's — give the
+      // submission room (still far below a true hang)
+      wait_fence(10, 60000);
+      // rd_q retains the last assembled draw record (not cleared on issue)
+      check("mvp vp_cnt",   i_dut.gen_on.rd_q.vp_cnt  === 4'd2);
+      check("mvp vp0.x",    i_dut.gen_on.rd_q.vp_arr[0].x    === 32'h4000_0000);
+      check("mvp vp0.maxz", i_dut.gen_on.rd_q.vp_arr[0].maxz === 32'h4000_0005);
+      check("mvp vp1.w",    i_dut.gen_on.rd_q.vp_arr[1].w    === 32'h4010_0002);
+      check("mvp vp2.h",    i_dut.gen_on.rd_q.vp_arr[2].h    === 32'h4020_0003);
+      check("mvp vp3.x",    i_dut.gen_on.rd_q.vp_arr[3].x    === 32'h0);
+      check("mvp vp15.z",   i_dut.gen_on.rd_q.vp_arr[15].maxz=== 32'h0);
+      check("mvp sc0.x",    i_dut.gen_on.rd_q.sc_x_arr[0]    === 16'hA000);
+      check("mvp sc0.h",    i_dut.gen_on.rd_q.sc_h_arr[0]    === 16'hA003);
+      check("mvp sc1.y",    i_dut.gen_on.rd_q.sc_y_arr[1]    === 16'hA101);
+      check("mvp sc2.w",    i_dut.gen_on.rd_q.sc_w_arr[2]    === 16'hA202);
+      check("mvp sc3.x",    i_dut.gen_on.rd_q.sc_x_arr[3]    === 16'h0);
+      check("mvp no lost",  flost[10] === 1'b0);
+      cases++;
+    end
+
     // ---- case 13: watchdog expiry = true device loss ----------------------
     // The engine never returns: pend_hold starves the done model, the
     // work-budget watchdog expires, the submission retires lost,

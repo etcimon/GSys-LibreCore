@@ -675,7 +675,13 @@ module g6lc_apu_cmdexec
     logic [31:0]         xf_xoff_q;       // operand extra offset
     logic [4:0]          dr_bq;           // vb binding resolve cursor
     logic [15:0]         dr_vbmask_q;     // valid binding bits (pipe w1..16)
-    logic [6:0]          dr_pi_q;         // pipeline ObjPay read cursor (0..70)
+    logic [7:0]          dr_pi_q;         // pipeline ObjPay read cursor (0..239)
+    // multi-viewport/scissor ObjPay fetch state: w71 carries the static
+    // element counts; dr_vpv_q/dr_vps_q walk the w80..175 viewport array
+    // (16 viewports x 6 fields) without a combinational /6 %6
+    logic [4:0]          dr_vp_sta_n_q, dr_sc_sta_n_q;
+    logic [3:0]          dr_vpv_q;
+    logic [2:0]          dr_vps_q;
     logic                dr_bcdyn_q;      // w25: BLEND_CONSTANTS dynamic
     logic [23:0]         dr_dynmask_q;    // w61: Vulkan 1.0/1.3/1.4 dynamic mask
     // Vulkan 1.0/1.3/1.4 command-buffer dynamic state shadows
@@ -1582,33 +1588,39 @@ module g6lc_apu_cmdexec
         // w61 dynmask + w62..69 vertex attrs 8..15.
         StDrPay: begin
           op_req_valid_o = 1'b1;
-          if      (dr_pi_q == 7'd0)
+          if      (dr_pi_q == 8'd0)
             op_req_o = '{op: APU_OBJPAY_OP_READN,
                          addr: rd_gpay_q + 32'd0,  words: 32'd16,
                          default: '0};
-          else if (dr_pi_q == 7'd16)
+          else if (dr_pi_q == 8'd16)
             op_req_o = '{op: APU_OBJPAY_OP_READN,
                          addr: rd_gpay_q + 32'd16, words: 32'd16,
                          default: '0};
-          else if (dr_pi_q == 7'd32)
+          else if (dr_pi_q == 8'd32)
             op_req_o = '{op: APU_OBJPAY_OP_READN,
                          addr: rd_gpay_q + 32'd32, words: 32'd12,
                          default: '0};
-          else if (dr_pi_q == 7'd48)
+          else if (dr_pi_q == 8'd48)
             op_req_o = '{op: APU_OBJPAY_OP_READN,
                          addr: rd_gpay_q + 32'd48, words: 32'd13,
                          default: '0};
-          else if (dr_pi_q == 7'd61)
+          else if (dr_pi_q == 8'd61)
             // P4 tail w61..63: line-3 remainder (offset 13..15)
             op_req_o = '{op: APU_OBJPAY_OP_READN,
                          addr: rd_gpay_q + 32'd61, words: 32'd3,
                          default: '0};
-          else
-            // P4 tail w64..70: line-4 head (offset 0..6) — split from
-            // w61..63 so every READN stays inside one 16-word line
+          else if (dr_pi_q == 8'd64)
+            // line-4 head w64..71 (offset 0..7) — w71 carries the static
+            // multi-viewport/scissor element counts
             op_req_o = '{op: APU_OBJPAY_OP_READN,
-                         addr: rd_gpay_q + 32'd64, words: 32'd7,
+                         addr: rd_gpay_q + 32'd64, words: 32'd8,
                          default: '0};
+          else
+            // multi-viewport ObjPay: w80..239 in 16-word-aligned READN
+            // bursts (dr_pi_q is the segment base: 80,96,...,224)
+            op_req_o = '{op: APU_OBJPAY_OP_READN,
+                         addr: rd_gpay_q + {24'h0, dr_pi_q},
+                         words: 32'd16, default: '0};
         end
         // the internal render-pass CLEAR rides the work port with the
         // CLEAR_ATTACHMENTS carrier so vgtop routes it to the raster
@@ -1996,6 +2008,8 @@ module g6lc_apu_cmdexec
         rd_q        <= '{op: APU_RAST_OP_NONE, default: '0};
         xf_for_q    <= '0; xf_xoff_q <= '0;
         dr_bq       <= '0; dr_vbmask_q <= '0; dr_pi_q <= '0;
+        dr_vp_sta_n_q <= '0; dr_sc_sta_n_q <= '0;
+        dr_vpv_q     <= '0; dr_vps_q <= '0;
         dr_bcdyn_q  <= 1'b0; dr_dynmask_q <= '0;
         dyn_cull_q  <= '0; dyn_ff_q <= 1'b0; dyn_top_q <= 8'd3;
         dyn_dte_q   <= 1'b0; dyn_dwr_q <= 1'b0; dyn_dbn_q <= 1'b0;
@@ -3431,6 +3445,8 @@ module g6lc_apu_cmdexec
               rd_gpay_q   <= 32'(ot_cpl_i.entry.aux[31:16]) << 6;
               dr_vbmask_q <= '0;
               dr_pi_q     <= '0;
+              dr_vp_sta_n_q <= '0; dr_sc_sta_n_q <= '0;
+              dr_vpv_q     <= '0; dr_vps_q <= '0;
               desc_q      <= '{default: '0};
               rs_fault_q  <= 1'b0;
               rs_spec_q   <= '0;
@@ -4636,7 +4652,7 @@ module g6lc_apu_cmdexec
               state_q <= StUnpReq;
             end else begin
               case (dr_pi_q)
-                7'd0: begin
+                8'd0: begin
                   rd_q.fs_in_mask <= op_cpl_i.rdata[31:24];
                   rd_q.topology   <= op_cpl_i.rdata[23:16];
                   rd_q.restart    <= op_cpl_i.rdata[6];
@@ -4645,9 +4661,9 @@ module g6lc_apu_cmdexec
                   rd_q.fs_fdepth  <= op_cpl_i.rdata[5];
                   rd_q.fs_late    <= op_cpl_i.rdata[4];
                 end
-                7'd1, 7'd2, 7'd3, 7'd4, 7'd5, 7'd6, 7'd7, 7'd8,
-                7'd9, 7'd10, 7'd11, 7'd12, 7'd13, 7'd14, 7'd15,
-                7'd16: begin
+                8'd1, 8'd2, 8'd3, 8'd4, 8'd5, 8'd6, 8'd7, 8'd8,
+                8'd9, 8'd10, 8'd11, 8'd12, 8'd13, 8'd14, 8'd15,
+                8'd16: begin
                   // key by the description's Vk binding number — rast
                   // selects vb_* with attr.binding, not the table index.
                   // Invalid entries carry binding 0 — they must not
@@ -4668,20 +4684,20 @@ module g6lc_apu_cmdexec
 `endif
 // pragma translate_on
                 end
-                7'd17, 7'd18, 7'd19, 7'd20,
-                7'd21, 7'd22, 7'd23, 7'd24: begin
-                  rd_q.attr[4'(dr_pi_q - 7'd17)].valid   <=
+                8'd17, 8'd18, 8'd19, 8'd20,
+                8'd21, 8'd22, 8'd23, 8'd24: begin
+                  rd_q.attr[4'(dr_pi_q - 8'd17)].valid   <=
                       op_cpl_i.rdata[31];
-                  rd_q.attr[4'(dr_pi_q - 7'd17)].loc     <=
+                  rd_q.attr[4'(dr_pi_q - 8'd17)].loc     <=
                       op_cpl_i.rdata[27:24];
-                  rd_q.attr[4'(dr_pi_q - 7'd17)].binding <=
+                  rd_q.attr[4'(dr_pi_q - 8'd17)].binding <=
                       op_cpl_i.rdata[23:20];
-                  rd_q.attr[4'(dr_pi_q - 7'd17)].fmt     <=
+                  rd_q.attr[4'(dr_pi_q - 8'd17)].fmt     <=
                       op_cpl_i.rdata[19:12];
-                  rd_q.attr[4'(dr_pi_q - 7'd17)].offset  <=
+                  rd_q.attr[4'(dr_pi_q - 8'd17)].offset  <=
                       op_cpl_i.rdata[11:0];
                 end
-                7'd25: begin
+                8'd25: begin
                   // G2a: depth state + dynamic-blend-constants flag +
                   // w25[17:16] static-viewport/scissor flags
                   rd_q.depth_test  <= op_cpl_i.rdata[0];
@@ -4717,53 +4733,53 @@ module g6lc_apu_cmdexec
                   dr_vpsta_q       <= op_cpl_i.rdata[16];
                   dr_scsta_q       <= op_cpl_i.rdata[17];
                 end
-                7'd26, 7'd27, 7'd28, 7'd29: begin
+                8'd26, 8'd27, 8'd28, 8'd29: begin
                   // per-attachment blend state, apu_rast_blend_t layout
-                  rd_q.blend[2'(dr_pi_q - 7'd26)] <=
+                  rd_q.blend[2'(dr_pi_q - 8'd26)] <=
                       apu_rast_blend_t'(op_cpl_i.rdata);
                 end
-                7'd30, 7'd31, 7'd32, 7'd33: begin
+                8'd30, 8'd31, 8'd32, 8'd33: begin
                   // w30..33: static blendConstants (dynamic ones are
                   // overlaid from bconst_q at the walk's end)
                   if (!dr_bcdyn_q)
-                    rd_q.blend_const[2'(dr_pi_q - 7'd30)] <=
+                    rd_q.blend_const[2'(dr_pi_q - 8'd30)] <=
                         op_cpl_i.rdata;
                 end
-                7'd34, 7'd35, 7'd36, 7'd37, 7'd38, 7'd39:
+                8'd34, 8'd35, 8'd36, 8'd37, 8'd38, 8'd39:
                   // w34..39: baked static VkViewport f32[6]
-                  dr_vp_q[3'(dr_pi_q - 7'd34)] <= op_cpl_i.rdata;
-                7'd48: rd_q.depth_bias_const <= op_cpl_i.rdata;
-                7'd49: rd_q.depth_bias_clamp <= op_cpl_i.rdata;
-                7'd50: rd_q.depth_bias_slope <= op_cpl_i.rdata;
-                7'd51: begin
+                  dr_vp_q[3'(dr_pi_q - 8'd34)] <= op_cpl_i.rdata;
+                8'd48: rd_q.depth_bias_const <= op_cpl_i.rdata;
+                8'd49: rd_q.depth_bias_clamp <= op_cpl_i.rdata;
+                8'd50: rd_q.depth_bias_slope <= op_cpl_i.rdata;
+                8'd51: begin
                   rd_q.stencil_cmp_mask <= op_cpl_i.rdata[7:0];
                   rd_q.stencil_wr_mask  <= op_cpl_i.rdata[15:8];
                   rd_q.stencil_ref      <= op_cpl_i.rdata[23:16];
                 end
-                7'd52: begin
+                8'd52: begin
                   rd_q.stencil_fail  <= op_cpl_i.rdata[2:0];
                   rd_q.stencil_dfail <= op_cpl_i.rdata[5:3];
                   rd_q.stencil_pass  <= op_cpl_i.rdata[8:6];
                   rd_q.stencil_cmp   <= op_cpl_i.rdata[11:9];
                 end
-                7'd53: begin
+                8'd53: begin
                   rd_q.stencil_cmp_mask_b <= op_cpl_i.rdata[7:0];
                   rd_q.stencil_wr_mask_b  <= op_cpl_i.rdata[15:8];
                   rd_q.stencil_ref_b      <= op_cpl_i.rdata[23:16];
                 end
-                7'd54: begin
+                8'd54: begin
                   rd_q.stencil_fail_b  <= op_cpl_i.rdata[2:0];
                   rd_q.stencil_dfail_b <= op_cpl_i.rdata[5:3];
                   rd_q.stencil_pass_b  <= op_cpl_i.rdata[8:6];
                   rd_q.stencil_cmp_b   <= op_cpl_i.rdata[11:9];
                 end
-                7'd55: rd_q.depth_bounds_min <= op_cpl_i.rdata;
-                7'd56: rd_q.depth_bounds_max <= op_cpl_i.rdata;
-                7'd57, 7'd58, 7'd59, 7'd60: begin
-                  rd_q.blend[3'(dr_pi_q - 7'd53)] <=
+                8'd55: rd_q.depth_bounds_min <= op_cpl_i.rdata;
+                8'd56: rd_q.depth_bounds_max <= op_cpl_i.rdata;
+                8'd57, 8'd58, 8'd59, 8'd60: begin
+                  rd_q.blend[3'(dr_pi_q - 8'd53)] <=
                       apu_rast_blend_t'(op_cpl_i.rdata);
                 end
-                7'd61: begin
+                8'd61: begin
                   // P4 Vulkan 1.0/1.3/1.4 per-field dynamic state mask
                   dr_dynmask_q <= op_cpl_i.rdata[23:0];
                   // lgpt: VS writes gl_PointSize -> VS-out record slot 9
@@ -4773,24 +4789,56 @@ module g6lc_apu_cmdexec
                   // emits the {s,t} vec2 at FS-in record +168
                   rd_q.fs_pcoord <= op_cpl_i.rdata[25];
                 end
-                7'd62, 7'd63, 7'd64, 7'd65,
-                7'd66, 7'd67, 7'd68, 7'd69: begin
-                  rd_q.attr[4'(dr_pi_q - 7'd54)].valid   <= op_cpl_i.rdata[31];
-                  rd_q.attr[4'(dr_pi_q - 7'd54)].loc     <= op_cpl_i.rdata[27:24];
-                  rd_q.attr[4'(dr_pi_q - 7'd54)].binding <= op_cpl_i.rdata[23:20];
-                  rd_q.attr[4'(dr_pi_q - 7'd54)].fmt     <= op_cpl_i.rdata[19:12];
-                  rd_q.attr[4'(dr_pi_q - 7'd54)].offset  <= op_cpl_i.rdata[11:0];
+                8'd62, 8'd63, 8'd64, 8'd65,
+                8'd66, 8'd67, 8'd68, 8'd69: begin
+                  rd_q.attr[4'(dr_pi_q - 8'd54)].valid   <= op_cpl_i.rdata[31];
+                  rd_q.attr[4'(dr_pi_q - 8'd54)].loc     <= op_cpl_i.rdata[27:24];
+                  rd_q.attr[4'(dr_pi_q - 8'd54)].binding <= op_cpl_i.rdata[23:20];
+                  rd_q.attr[4'(dr_pi_q - 8'd54)].fmt     <= op_cpl_i.rdata[19:12];
+                  rd_q.attr[4'(dr_pi_q - 8'd54)].offset  <= op_cpl_i.rdata[11:0];
                 end
-                7'd70:
+                8'd70:
                   // w70: static VkPipelineRasterizationStateCreateInfo
                   // .lineWidth f32 — overrides the w25 1.0f default; the
                   // dynmask[2] LINE_WIDTH dynamic overlay still wins.
                   rd_q.line_width <= op_cpl_i.rdata;
-                default:
-                  // w40..43: baked static VkRect2D i32[4]
-                  dr_sc_q[2'(dr_pi_q - 7'd40)] <= op_cpl_i.rdata;
+                // w40..43: baked static VkRect2D i32[4] — explicit so the
+                // multi-viewport words (dr_pi_q >= 80) never alias here
+                8'd40, 8'd41, 8'd42, 8'd43:
+                  dr_sc_q[2'(dr_pi_q - 8'd40)] <= op_cpl_i.rdata;
+                default: begin
+                  // dr_pi_q >= 80: multi-viewport ObjPay fetch.
+                  //   w80..175 = static VkViewport[16] f32[6], element
+                  //     dr_vpv_q field dr_vps_q (0=x,1=y,2=w,3=h,4=minz,
+                  //     5=maxz) — the counters step once per word.
+                  //   w176..239 = static VkRect2D[16] i32[4], element
+                  //     (dr_pi_q-176)>>2 field dr_pi_q[1:0] (pure shifts).
+                  // w44..47 (module handles), w71 (counts) and w72..79
+                  // (pad) never reach a field decode here.
+                  if (dr_pi_q >= 8'd80 && dr_pi_q <= 8'd175) begin
+                    case (dr_vps_q)
+                      3'd0: rd_q.vp_arr[dr_vpv_q].x    <= op_cpl_i.rdata;
+                      3'd1: rd_q.vp_arr[dr_vpv_q].y    <= op_cpl_i.rdata;
+                      3'd2: rd_q.vp_arr[dr_vpv_q].w    <= op_cpl_i.rdata;
+                      3'd3: rd_q.vp_arr[dr_vpv_q].h    <= op_cpl_i.rdata;
+                      3'd4: rd_q.vp_arr[dr_vpv_q].minz <= op_cpl_i.rdata;
+                      default: rd_q.vp_arr[dr_vpv_q].maxz <= op_cpl_i.rdata;
+                    endcase
+                  end else if (dr_pi_q >= 8'd176 && dr_pi_q <= 8'd239) begin
+                    case (dr_pi_q[1:0])
+                      2'd0: rd_q.sc_x_arr[4'((dr_pi_q - 8'd176) >> 2)] <=
+                             op_cpl_i.rdata[15:0];
+                      2'd1: rd_q.sc_y_arr[4'((dr_pi_q - 8'd176) >> 2)] <=
+                             op_cpl_i.rdata[15:0];
+                      2'd2: rd_q.sc_w_arr[4'((dr_pi_q - 8'd176) >> 2)] <=
+                             op_cpl_i.rdata[15:0];
+                      default: rd_q.sc_h_arr[4'((dr_pi_q - 8'd176) >> 2)] <=
+                               op_cpl_i.rdata[15:0];
+                    endcase
+                  end
+                end
               endcase
-              if (dr_pi_q == 7'd43) begin
+              if (dr_pi_q == 8'd43) begin
                 if (dr_bcdyn_q) rd_q.blend_const <= bconst_q;
                 if (dr_vpsta_q)
                   rd_q.vp <= '{x: dr_vp_q[0], y: dr_vp_q[1],
@@ -4803,12 +4851,19 @@ module g6lc_apu_cmdexec
                   rd_q.sc_h <= op_cpl_i.rdata[15:0];
                 end
                 dr_bq   <= '0;
-                dr_pi_q <= 7'd48;
+                dr_pi_q <= 8'd48;
                 state_q <= StDrPay;
-              end else if (dr_pi_q == 7'd60) begin
-                dr_pi_q <= 7'd61;
+              end else if (dr_pi_q == 8'd60) begin
+                dr_pi_q <= 8'd61;
                 state_q <= StDrPay;
-              end else if (dr_pi_q == 7'd70) begin
+              end else if (dr_pi_q == 8'd71) begin
+                // w71: {22'h0, sc_static_n[9:5], vp_static_n[4:0]} — the
+                // static multi-viewport/scissor element counts staged by
+                // vnfront (0 = dynamic/absent).  w70 only carried the
+                // static lineWidth; the dynamic-state overlay, array seed
+                // and draw-record finalisation all move here.
+                dr_vp_sta_n_q <= op_cpl_i.rdata[4:0];
+                dr_sc_sta_n_q <= op_cpl_i.rdata[9:5];
                 // P4 dynamic-state shadow overlay per dr_dynmask_q
                 if (dr_dynmask_q[3]) begin
                   rd_q.depth_bias_const <= dyn_dbc_q;
@@ -4858,7 +4913,10 @@ module g6lc_apu_cmdexec
                   rd_q.stip_fac <= dyn_stip_fac_q;
                   rd_q.stip_pat <= dyn_stip_pat_q;
                 end
-                rd_q.vp_cnt <= vp_cnt_q;
+                // static element counts override the streamed shadows;
+                // vp_cnt is count-1 (0 when the field is dynamic)
+                rd_q.vp_cnt <= (op_cpl_i.rdata[4:0] != 5'd0)
+                               ? 4'(op_cpl_i.rdata[4:0] - 5'd1) : vp_cnt_q;
                 for (int v = 0; v < 16; v++) begin
                   rd_q.vp_arr[v]   <= '{x: vp_arr_q[v][0], y: vp_arr_q[v][1],
                                         w: vp_arr_q[v][2], h: vp_arr_q[v][3],
@@ -4868,20 +4926,74 @@ module g6lc_apu_cmdexec
                   rd_q.sc_w_arr[v] <= sc_arr_q[v][2][15:0];
                   rd_q.sc_h_arr[v] <= sc_arr_q[v][3][15:0];
                 end
+                // a single static element overrides shadow slot 0 —
+                // fixes the static viewport/scissor clobbering the
+                // streamed dynamic value at index 0
+                if (op_cpl_i.rdata[4:0] == 5'd1)
+                  rd_q.vp_arr[0] <= rd_q.vp;
+                if (op_cpl_i.rdata[9:5] == 5'd1) begin
+                  rd_q.sc_x_arr[0] <= rd_q.sc_x;
+                  rd_q.sc_y_arr[0] <= rd_q.sc_y;
+                  rd_q.sc_w_arr[0] <= rd_q.sc_w;
+                  rd_q.sc_h_arr[0] <= rd_q.sc_h;
+                end
                 rd_q.view_idx <= view_cur_q;
                 rd_q.draw_idx <= draw_idx_q;
+                if (op_cpl_i.rdata[4:0] > 5'd1) begin
+                  // static viewport array -> fetch w80..175 next
+                  dr_pi_q  <= 8'd80;
+                  dr_vpv_q <= 4'd0;
+                  dr_vps_q <= 3'd0;
+                  state_q  <= StDrPay;
+                end else if (op_cpl_i.rdata[9:5] > 5'd1) begin
+                  // static scissor array only -> fetch w176..239 next
+                  dr_pi_q <= 8'd176;
+                  state_q <= StDrPay;
+                end else begin
+                  state_q <= StDrVbN;
+                end
+              end else if (dr_pi_q == 8'd175) begin
+                // last static viewport word: pull the scissor array when
+                // the pipeline staged >1 static scissor, else finish
+                if (dr_sc_sta_n_q > 5'd1) begin
+                  dr_pi_q <= 8'd176;
+                  state_q <= StDrPay;
+                end else begin
+                  state_q <= StDrVbN;
+                end
+              end else if (dr_pi_q == 8'd239) begin
+                // last static scissor word -> draw assembly done
                 state_q <= StDrVbN;
-              end else if (dr_pi_q == 7'd15 ||
-                           dr_pi_q == 7'd31 ||
-                           dr_pi_q == 7'd63) begin
+              end else if (dr_pi_q >= 8'd80 &&
+                           dr_pi_q[3:0] == 4'hF) begin
+                // multi-viewport 16-word line boundary (w95,111,...,223;
+                // the w175/w239 terminals are handled above) -> next
+                // READN burst base
+                dr_pi_q <= dr_pi_q + 8'd1;
+                state_q <= StDrPay;
+              end else if (dr_pi_q == 8'd15 ||
+                           dr_pi_q == 8'd31 ||
+                           dr_pi_q == 8'd63) begin
                 // line-boundary: issue the next READN burst.  w63 ends
                 // the {61..63} burst so dr_pi_q 63->64 re-arms StDrPay
-                // for the {64..70} line-4 head.
-                dr_pi_q <= dr_pi_q + 7'd1;
+                // for the {64..71} line-4 head.
+                dr_pi_q <= dr_pi_q + 8'd1;
                 state_q <= StDrPay;
               end else begin
-                dr_pi_q <= dr_pi_q + 7'd1;
+                dr_pi_q <= dr_pi_q + 8'd1;
                 state_q <= StDrPayCpl;
+              end
+              // step the multi-viewport stream cursor for every
+              // continuing viewport word (w80..174); w175 branches away
+              // above so it is excluded, and the scissor region (>=176)
+              // indexes straight off dr_pi_q
+              if (dr_pi_q >= 8'd80 && dr_pi_q < 8'd175) begin
+                if (dr_vps_q == 3'd5) begin
+                  dr_vps_q <= 3'd0;
+                  dr_vpv_q <= dr_vpv_q + 4'd1;
+                end else begin
+                  dr_vps_q <= dr_vps_q + 3'd1;
+                end
               end
             end
           end

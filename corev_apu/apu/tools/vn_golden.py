@@ -1468,8 +1468,11 @@ VK_ERR_FEATURE = 0xFFFFFFF8
 VK_ERR_UNKNOWN = 0xFFFFFFF3
 VK_ERR_VALIDATION_FAILED = 0xC4650B08   # VK_ERROR_VALIDATION_FAILED
 VK_ERR_FEATURE_NOT_PRESENT = 0xFFFFFFF8     # -8
-# graphics-pipeline ObjPay state block (vnfront gp_pay_w w0..w70)
-GP_PAY_WORDS = 71
+# graphics-pipeline ObjPay state block (vnfront gp_pay_w w0..w71): w71 is the
+# {sc_static_n, vp_static_n} counts word, so the minimum block is 72 words.
+# aux[7] selects the 240-word multi-viewport/scissor extension (w72..w239).
+GP_PAY_WORDS = 72
+GP_PAY_WORDS_MVP = 240
 # vertex-attribute formats vnfront f_vattr_ok / rast gather accept
 VATTR_OK = frozenset((9, 10, 13, 14, 16, 17, 20, 21, 23, 24, 27, 28,
                       37, 38, 41, 42, 70, 71, 74, 75, 76, 77, 78, 81,
@@ -2421,23 +2424,40 @@ class FrontModel(ObjectTable, PayloadMemory):
         vp = [0] * 6
         scw = [0] * 4
         vpa = spa = 0
+        nv = nsc = 0
+        # static multi-viewport/scissor: pViewports/pScissors are vk.xml
+        # ARRAYs of up to maxViewports=16 elements — an element-count
+        # word then the per-element fields (VkViewport f32[6], VkRect2D
+        # i32[4]) in element-major order, matching vnfront StGpRd
+        # phases 49..60.  vp_all/sc_all hold the full 16-slot bake that
+        # ObjPay w80..239 carries; w34..43 keep the element-0 mirror and
+        # viewportCount/scissorCount are validated but storage-only
+        # (the ARRAY counts drive the static element totals).
+        vp_all = [0] * (16 * 6)
+        sc_all = [0] * (16 * 4)
         if nx() != 0:                        # pViewportState pres
-            if nx() != 1:                    # viewportCount (maxVps=1)
+            if nx() > 16:                    # viewportCount (maxVps=16)
                 return fail()
             nv = nx()
-            if nv > 1:
+            if nv > 16:
                 return fail()
             if nv:
                 vpa = 1
-                vp = [nx() for _ in range(6)]
-            if nx() != 1:                    # scissorCount
+                for e in range(nv):
+                    for f in range(6):
+                        vp_all[e * 6 + f] = nx()
+                vp = vp_all[0:6]
+            if nx() > 16:                    # scissorCount
                 return fail()
             nsc = nx()
-            if nsc > 1:
+            if nsc > 16:
                 return fail()
             if nsc:
                 spa = 1
-                scw = [nx() for _ in range(4)]
+                for e in range(nsc):
+                    for f in range(4):
+                        sc_all[e * 4 + f] = nx()
+                scw = sc_all[0:4]
         if nx() == 0:                        # pRasterizationState
             return fail()
         dcl = 1 if nx() else 0               # depthClampEnable
@@ -2581,13 +2601,20 @@ class FrontModel(ObjectTable, PayloadMemory):
             for rh in reversed(refs):
                 self.unpin(rh)
             return fail()
-        pbase = self.pay_alloc(GP_PAY_WORDS)
+        # static element counts -> ObjPay w71 + the w80..239 array bake;
+        # >1 static viewport or scissor selects the 240-word layout
+        # (mirrors vnfront gp_vp_sta_n/gp_sc_sta_n/gp_mvp_w/gp_pay_words_w)
+        vp_sta_n = nv if (vpa and not vpdyn) else 0
+        sc_sta_n = nsc if (spa and not scdyn) else 0
+        mvp = (vp_sta_n > 1) or (sc_sta_n > 1)
+        pay_words = 240 if mvp else 72
+        pbase = self.pay_alloc(pay_words)
         st, h, s = (0, 0, 0)
         if pbase is not None:
             st, h, s = self.alloc(idv, KIND['VkPipeline'], par)
         if pbase is None or st != 'OK':
             if pbase is not None:
-                self.pay_free(pbase, GP_PAY_WORDS)
+                self.pay_free(pbase, pay_words)
             for rh in reversed(refs):
                 self.unpin(rh)
             return fail()
@@ -2664,17 +2691,26 @@ class FrontModel(ObjectTable, PayloadMemory):
         # f32 bits — seeds rd_q.line_width at pipeline bind (dynamic
         # VK_DYNAMIC_STATE_LINE_WIDTH overrides via dyn_lw_q)
         words.append(lw)
-        assert len(words) == GP_PAY_WORDS
+        # w71: {22'h0, sc_static_n[9:5], vp_static_n[4:0]} — the static
+        # multi-viewport/scissor element counts (0 when dynamic/absent);
+        # always emitted so the block is 72 words minimum
+        words.append(((sc_sta_n & 0x1F) << 5) | (vp_sta_n & 0x1F))
+        if mvp:
+            words += [0] * 8              # w72..79 pad to the w80 line
+            words += vp_all               # w80..175 VkViewport[16] f32[6]
+            words += sc_all               # w176..239 VkRect2D[16] i32[4]
+        assert len(words) == pay_words
         for i, w in enumerate(words):
             self.pay[pbase + i] = w
             out['payw'].append((pbase + i, w))
         # aux[31:0] = {ObjPay block chunk[15:0], 6'h0, subpass[1:0]@9:8,
-        #              1'h0, gfx=1[6], 6'h0} — mirrors vnfront's
+        #              mvp=1[7], gfx=1[6], 6'h0} — mirrors vnfront's
         # auxlo_val_q; cmdexec matches aux[9:8] against the active
-        # subpass at draw assembly (StDsPipeCpl)
+        # subpass at draw assembly (StDsPipeCpl) and aux[7] selects the
+        # 240-vs-72-word ObjPay free at destroy
         self.setaux(h, 0xFFFF_FFFF,
                     (((pbase >> 6) & 0xFFFF) << 16) | ((sp & 3) << 8) |
-                    0x40)
+                    0x40 | (0x80 if mvp else 0))
         self.setauxhi(h, (le['gen'] << 16) | ls)
         return True
 
@@ -3947,7 +3983,10 @@ class FrontModel(ObjectTable, PayloadMemory):
                         self.pay_free(((ze['aux'] >> 48) & 0xFFFF) << 6,
                                       (ze['aux'] >> 32) & 0xFFFF)
                         self.sh_code.pop(mh, None)
-                self.pay_free(pblk, GP_PAY_WORDS if gfx else 2)
+                # aux[7] marks the 240-word multi-viewport ObjPay block
+                self.pay_free(pblk,
+                              (240 if ((e['aux'] >> 7) & 1) else 72)
+                              if gfx else 2)
                 self.pipe_spec.pop((e['gen'] << 16) | s, None)
             elif e['kind'] == KIND['VkDeviceMemory']:
                 # §12.3 C: an unbacked extent frees nothing
@@ -5592,7 +5631,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                     if (aux_full >> 6) & 1:      # graphics pipeline
                         hs = [self.pay.get(pblk + 44, 0),
                               self.pay.get(pblk + 46, 0)]
-                        pbw = 48
+                        # aux[7] marks the 240-word multi-viewport block
+                        pbw = 240 if ((aux_full >> 7) & 1) else 72
                     else:
                         hs = [self.pay.get(pblk, 0)]
                         pbw = 2

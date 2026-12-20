@@ -190,6 +190,12 @@ def capture(engine, current, name, words, record):
     return (identifier,), (snapshot,), tuple(allocation)
 
 
+def _objpay_words(golden, aux):
+    # aux[7] marks the 240-word multi-viewport/scissor ObjPay block; every
+    # other graphics pipeline parks the standard 72-word block.
+    return golden.GP_PAY_WORDS_MVP if (aux >> 7) & 1 else golden.GP_PAY_WORDS
+
+
 def attach(engine, current, out, captured):
     if captured is None or out['fault'] or out['result'] or 0 in out['null_mask']:
         return
@@ -197,7 +203,8 @@ def attach(engine, current, out, captured):
     if status != 'OK':
         raise KeyError('created graphics pipeline is unavailable')
     base = ((entry['aux'] >> 16) & 0xFFFF) << 6
-    state = tuple(current.frontend.pay.get(base + i) for i in range(engine.golden.GP_PAY_WORDS))
+    state = tuple(current.frontend.pay.get(base + i)
+                  for i in range(_objpay_words(engine.golden, entry['aux'])))
     entry['native_graphics_pipeline'] = replace(captured[1][0], state=state)
 
 
@@ -214,7 +221,8 @@ def operand(engine, context_id, handle):
             front.resolve(snapshot.device, kinds['VkDevice'])[0] != 'OK'):
         raise ValueError('pipeline has no live native graphics identity')
     base = ((entry['aux'] >> 16) & 0xFFFF) << 6
-    if tuple(front.pay.get(base + i) for i in range(engine.golden.GP_PAY_WORDS)) != snapshot.state:
+    if tuple(front.pay.get(base + i)
+             for i in range(_objpay_words(engine.golden, entry['aux']))) != snapshot.state:
         raise KeyError('graphics pipeline parked state changed')
     refs = [(entry['gen'] << 16 | slot, kinds['VkPipeline']), (snapshot.device, kinds['VkDevice'])]
     for stage, offset in ((snapshot.vertex, 44), (snapshot.fragment, 46)):
