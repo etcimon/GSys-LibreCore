@@ -6360,18 +6360,20 @@ class FrontModel(ObjectTable, PayloadMemory):
         if (pool_type not in (0, 1, 2) or type(pool_size) is not int or
                 not isinstance(slots, list) or len(slots) != pool_size):
             return VK_ERR_UNKNOWN, []
-        # VK_QUERY_RESULT_64_BIT (0x1) is required; WAIT (0x2) and
-        # WITH_AVAILABILITY (0x8) are admitted; PARTIAL/unknown refuse
-        if flags & ~0xB or not flags & 0x1:
+        # flags 0xF admitted (64_BIT|WAIT|PARTIAL|AVAIL); unknown bits
+        # and PARTIAL on timestamp pools refuse FEATURE
+        if flags & ~0xF or (pool_type == 2 and flags & 0x4):
             return VK_ERR_FEATURE, []
-        # statistics pools return one u64 per spec-bit counter (mask
-        # restricted to {0,1,2,7} at create); other types one u64
+        is64 = bool(flags & 0x1)
+        ew = 8 if is64 else 4
+        # statistics pools return one value per spec-bit counter (mask
+        # restricted to {0,1,2,7} at create); other types one value
         smask = (pe['aux'] & 0xFFFFFFFF) >> 8
         counters = (sum(1 for b in range(11) if (smask >> b) & 1)
                     if pool_type == 1 else 1)
-        record_bytes = counters * 8 + (8 if flags & 0x8 else 0)
+        record_bytes = (counters + (1 if flags & 0x8 else 0)) * ew
         packed = stride if stride else record_bytes
-        if packed < record_bytes or (count > 1 and packed % 8):
+        if packed < record_bytes or (count > 1 and packed % ew):
             return VK_ERR_VALIDATION_FAILED, []
         needed = count * packed
         if first + count > pool_size or size < needed:
@@ -6382,18 +6384,27 @@ class FrontModel(ObjectTable, PayloadMemory):
         for i in range(count):
             slot = slots[first + i]
             present = slot is not None
-            if pool_type == 1:
-                values = slot if present else [0] * counters
-                for value in values:
+            values = ((slot if present else [0] * counters)
+                      if pool_type == 1 else [slot if present else 0])
+            for value in values:
+                if is64:
                     out += [value & 0xFFFFFFFF, (value >> 32) & 0xFFFFFFFF]
-            else:
-                value = slot if present else 0
-                out += [value & 0xFFFFFFFF, (value >> 32) & 0xFFFFFFFF]
+                else:
+                    out += [value & 0xFFFFFFFF]
             if flags & 0x8:
-                # u64 availability: low word 0/1, high word 0
-                out += [1 if present else 0, 0]
+                if is64:
+                    # u64 availability: low word 0/1, high word 0
+                    out += [1 if present else 0, 0]
+                else:
+                    out += [1 if present else 0]
             out += [0] * ((packed - record_bytes) // 4)
-        return (VK_NOT_READY if unavailable else VK_OK), out
+        # WAIT cannot block a single-shot session, so unpublished slots
+        # still report NOT_READY even under WAIT; PARTIAL returns
+        # SUCCESS with zeros for them only when WAIT is not also set
+        # (WAIT wins, matching the RTL StQryEnd re-poll).
+        return (VK_OK if (not unavailable or
+                          (flags & 0x4 and not flags & 0x2))
+                else VK_NOT_READY), out
 
     def exec_kind(self, ct):
         T = self.m.cmd_info
@@ -6973,22 +6984,30 @@ def build_session(model, asm, sim, rep_sim, enc, gen, rng,
         return cmds, fm
 
     if kind == 'qry':
-        # vkGetQueryPoolResults (ctype 49) directed arm.  The pool's
-        # qslots stay unpublished on this host-only path, so every
-        # read reports unavailable: a plain 64-bit GET replies
-        # VK_NOT_READY with a zeroed REXBUF record payload, and a
-        # WITH_AVAILABILITY variant adds the u64 availability words.
-        Q = {k: newid() for k in ('qp',)}
+        # vkGetQueryPoolResults (ctype 49) directed arm.  The pools'
+        # qslots stay unpublished on this host-only path, so reads
+        # report unavailable: plain 64-bit/32-bit GETs reply
+        # VK_NOT_READY with zeroed REXBUF record payloads, PARTIAL
+        # returns VK_SUCCESS with zeros, and the flag-geometry
+        # validation arms refuse cleanly.
+        Q = {k: newid() for k in ('qp', 'qt')}
         cmd('vkCreateInstance', pInstance=I['inst'])
         cmd('vkEnumeratePhysicalDevices', instance=I['inst'],
             pPhysicalDeviceCount=1, pPhysicalDevices=[I['pd']])
         cmd('vkCreateDevice', physicalDevice=I['pd'],
             pCreateInfo=struct('VkDeviceCreateInfo'), pDevice=I['dev'])
+        # occlusion pool (type 0): PARTIAL is admitted on this type
         cmd('vkCreateQueryPool', device=I['dev'],
             pCreateInfo=struct('VkQueryPoolCreateInfo', flags=0,
                                queryType=0, queryCount=4,
                                pipelineStatistics=0),
             pQueryPool=Q['qp'])
+        # timestamp pool (type 2): PARTIAL refuses FEATURE_NOT_PRESENT
+        cmd('vkCreateQueryPool', device=I['dev'],
+            pCreateInfo=struct('VkQueryPoolCreateInfo', flags=0,
+                               queryType=2, queryCount=4,
+                               pipelineStatistics=0),
+            pQueryPool=Q['qt'])
         # flags=0x1 (64_BIT only): record = one u64 per query
         cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
             firstQuery=0, queryCount=4, flags=0x1, dataSize=32,
@@ -6998,17 +7017,29 @@ def build_session(model, asm, sim, rep_sim, enc, gen, rng,
         cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
             firstQuery=0, queryCount=4, flags=0x9, dataSize=64,
             stride=0, pData=bytes(64))
-        # validation arms (refuse before the slot walk, so unpublished
-        # slots are irrelevant): flags=0x5 sets 64_BIT plus the
-        # unsupported PARTIAL bit -> FEATURE_NOT_PRESENT via the mask;
-        # flags=0x0 clears the mandatory 64_BIT -> FEATURE_NOT_PRESENT
+        # flags=0x0 (32-bit): record = one u32 per query
         cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
-            firstQuery=0, queryCount=4, flags=0x5, dataSize=64,
-            stride=0, pData=bytes(64))
+            firstQuery=0, queryCount=4, flags=0x0, dataSize=16,
+            stride=0, pData=bytes(16))
+        # flags=0x8 (32-bit|WITH_AVAILABILITY): u32 value + u32 avail
         cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
-            firstQuery=0, queryCount=4, flags=0x0, dataSize=32,
+            firstQuery=0, queryCount=4, flags=0x8, dataSize=32,
+            stride=0, pData=bytes(32))
+        # flags=0x5 (64_BIT|PARTIAL) on the occlusion pool: unpublished
+        # slots return VK_SUCCESS with zeroed records
+        cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
+            firstQuery=0, queryCount=4, flags=0x5, dataSize=32,
+            stride=0, pData=bytes(32))
+        # validation arms (refuse before the slot walk): PARTIAL on a
+        # timestamp pool and an unknown flag bit -> FEATURE_NOT_PRESENT
+        cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qt'],
+            firstQuery=0, queryCount=4, flags=0x5, dataSize=32,
+            stride=0, pData=bytes(32))
+        cmd('vkGetQueryPoolResults', device=I['dev'], queryPool=Q['qp'],
+            firstQuery=0, queryCount=4, flags=0x10, dataSize=32,
             stride=0, pData=bytes(32))
         cmd('vkDestroyQueryPool', device=I['dev'], queryPool=Q['qp'])
+        cmd('vkDestroyQueryPool', device=I['dev'], queryPool=Q['qt'])
         cmd('vkDestroyDevice', device=I['dev'])
         cmd('vkDestroyInstance', instance=I['inst'])
         return cmds, fm

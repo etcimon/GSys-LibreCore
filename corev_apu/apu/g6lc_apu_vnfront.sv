@@ -1801,7 +1801,11 @@ module g6lc_apu_vnfront
     wire [31:0] gq_ncv_w    = (gq_ptype_q == 8'd1)
                               ? (32'(gq_mask_q[0]) + 32'(gq_mask_q[1]) +
                                  32'(gq_mask_q[2]) + 32'(gq_mask_q[7])) : 32'd1;
-    wire [31:0] gq_recb_w   = {gq_ncv_w[28:0], 3'b0} + (gq_flags_q[3] ? 32'd8 : 32'd0);
+    wire [31:0] gq_recb_w   = gq_flags_q[0]
+                              ? ({gq_ncv_w[28:0], 3'b0} +
+                                 (gq_flags_q[3] ? 32'd8 : 32'd0))
+                              : ({gq_ncv_w[29:0], 2'b0} +
+                                 (gq_flags_q[3] ? 32'd4 : 32'd0));
     wire [63:0] gq_psz_w    = (gq_stride_q != 64'h0) ? gq_stride_q : {32'h0, gq_recb_w};
     wire [63:0] gq_need_w   = 64'(gq_count_q) * gq_psz_w;
     wire [31:0] gq_recw_w   = (32'(gq_packed_q) + 32'd3) >> 2;
@@ -8567,12 +8571,15 @@ module g6lc_apu_vnfront
             // words[1..nc]; occlusion/timestamp return a single u64.
             gq_nc_q     <= 8'(gq_ncv_w);
             gq_packed_q <= 32'(gq_psz_w[31:0]);
-            if ((gq_flags_q & ~32'hB) != 32'h0 || gq_flags_q[0] == 1'b0) begin
+            if ((gq_flags_q & ~32'hF) != 32'h0 ||
+                (gq_ptype_q == 8'd2 && gq_flags_q[2])) begin
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               exec_w_q[0*32 +: 32] <= 32'h0;
               state_q  <= StRep;
             end else if (gq_ptype_q > 8'd2 || gq_psz_w < {32'h0, gq_recb_w} ||
-                         (gq_count_q > 32'd1 && gq_psz_w[2:0] != 3'h0) ||
+                         (gq_count_q > 32'd1 &&
+                          (gq_flags_q[0] ? (gq_psz_w[2:0] != 3'h0)
+                                         : (gq_psz_w[1:0] != 2'h0))) ||
                          64'({32'h0, gq_first_q}) + 64'(gq_count_q) >
                              64'(gq_pool_q) ||
                          gq_dsize_q < gq_need_w ||
@@ -8620,23 +8627,37 @@ module g6lc_apu_vnfront
             end
           end
           // emit the current query's record at exec_w_q[gq_ew_q..+recw):
-          // nc counter u64s (lo = u32 delta zero-extended, hi = 0), the
-          // availability u64 [avail,0] when flags&8, then zero pad to
-          // the packed stride.  Unavailable slots emit zeros.
+          // nc counter values — u64 lo/hi pairs when 64_BIT (flags&1),
+          // else u32 — plus the availability word (u64 [avail,0] or u32
+          // [avail]) when flags&8, then zero pad to the packed stride.
+          // Unavailable slots emit zeros.
           StQryFmt: begin
-            for (int k = 0; k < 4; k++) begin
-              if (k < int'(gq_nc_q)) begin
-                exec_w_q[(gq_ew_q + 32'(2*k))*32 +: 32] <=
-                    gq_av_q ? gq_ct_q[k] : 32'h0;
-                exec_w_q[(gq_ew_q + 32'(2*k) + 32'd1)*32 +: 32] <=
-                    32'h0;
+            if (gq_flags_q[0]) begin
+              for (int k = 0; k < 4; k++) begin
+                if (k < int'(gq_nc_q)) begin
+                  exec_w_q[(gq_ew_q + 32'(2*k))*32 +: 32] <=
+                      gq_av_q ? gq_ct_q[k] : 32'h0;
+                  exec_w_q[(gq_ew_q + 32'(2*k) + 32'd1)*32 +: 32] <=
+                      32'h0;
+                end
               end
-            end
-            if (gq_flags_q[3]) begin
-              exec_w_q[(gq_ew_q + 32'(2)*32'(gq_nc_q))*32 +: 32] <=
-                  gq_av_q ? 32'd1 : 32'd0;
-              exec_w_q[(gq_ew_q + 32'(2)*32'(gq_nc_q) + 32'd1)*32 +: 32]
-                  <= 32'h0;
+              if (gq_flags_q[3]) begin
+                exec_w_q[(gq_ew_q + 32'(2)*32'(gq_nc_q))*32 +: 32] <=
+                    gq_av_q ? 32'd1 : 32'd0;
+                exec_w_q[(gq_ew_q + 32'(2)*32'(gq_nc_q) + 32'd1)*32 +: 32]
+                    <= 32'h0;
+              end
+            end else begin
+              for (int k = 0; k < 4; k++) begin
+                if (k < int'(gq_nc_q)) begin
+                  exec_w_q[(gq_ew_q + 32'(k))*32 +: 32] <=
+                      gq_av_q ? gq_ct_q[k] : 32'h0;
+                end
+              end
+              if (gq_flags_q[3]) begin
+                exec_w_q[(gq_ew_q + 32'(gq_nc_q))*32 +: 32] <=
+                    gq_av_q ? 32'd1 : 32'd0;
+              end
             end
             // Stride padding needs no writes: StQryGo pre-zeroed the
             // arena, so [dataw,recw) of every record is already 0.
@@ -8649,7 +8670,9 @@ module g6lc_apu_vnfront
                         ? StQryEnd : StQryRd;
           end
           // all slots walked: WAIT re-polls while any is unavailable,
-          // else report OK / NOT_READY per the availability seen
+          // else report OK / NOT_READY per the availability seen —
+          // PARTIAL (flags&4) reports SUCCESS with zeros for the
+          // unpublished slots instead of NOT_READY.
           StQryEnd: begin
             if (gq_flags_q[1] && gq_notready_q) begin
               gq_qi_q       <= '0;
@@ -8660,8 +8683,8 @@ module g6lc_apu_vnfront
               gq_notready_q <= 1'b0;
               state_q       <= StQryRd;
             end else begin
-              result_q <= gq_notready_q ? APU_VK_NOT_READY
-                                       : APU_VK_SUCCESS;
+              result_q <= (gq_notready_q && !gq_flags_q[2])
+                          ? APU_VK_NOT_READY : APU_VK_SUCCESS;
               state_q  <= StRep;
             end
           end

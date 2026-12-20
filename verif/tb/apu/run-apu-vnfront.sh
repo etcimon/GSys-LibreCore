@@ -145,9 +145,10 @@ if [ "$rc" -ne 0 ]; then
 fi
 # §6 query arm A: vkGetQueryPoolResults on unpublished pools returns
 # VK_NOT_READY / per-query availability=0 (regenerate with
-#   vn_golden.py --qry-session ue_sm5_qry 1) plus the validation arms
-# (unsupported flag bits -> FEATURE_NOT_PRESENT, missing 64_BIT ->
-# FEATURE_NOT_PRESENT).  Reuses the default-geometry sim binary.
+#   vn_golden.py --qry-session ue_sm5_qry 1) plus the 32-bit/PARTIAL
+# record-width arms and the validation arms (unknown flag bits and
+# PARTIAL on a timestamp pool -> FEATURE_NOT_PRESENT).  Reuses the
+# default-geometry sim binary.
 set +e
 (cd "$ROOT/verif/tb/apu" && stdbuf -o0 -e0 \
   "$OUT/sim/tb_g6lc_apu_vnfront" +ses=ue_sm5_qry) \

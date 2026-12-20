@@ -298,21 +298,94 @@ class QueryTests(unittest.TestCase):
 
     def test_results_validation_and_profile_refusals(self):
         self.create()
-        # 32-bit results and unknown flag bits are outside the profile
-        for flags in (0x0, 0x2, 0x4, 0x10):
+        # PARTIAL on a timestamp pool and unknown flag bits refuse
+        # FEATURE_NOT_PRESENT (32-bit results are admitted now)
+        for flags in (0x4, 0x5, 0x10):
             self.f.command('vkSeekReplyCommandStreamMESA', position=0)
             self.results(count=1, flags=flags)
             _rtype, result, _count, _payload = self.read_reply()
             self.assertEqual(result, 0xFFFFFFF8, msg=hex(flags))
-        # out-of-range, undersized dataSize and bad stride validate-fail
+        # out-of-range, undersized dataSize and bad stride validate-fail;
+        # stride=4 still fails 8B alignment/< record_bytes under the
+        # default flags=0x1, and the two stride=12/6 cases exercise the
+        # element-width-aware alignment (8B for 64_BIT, 4B otherwise)
         for kwargs in (dict(first=3, count=2),
                        dict(count=1, data_size=4),
                        dict(count=1, stride=3),
-                       dict(count=1, stride=4)):
+                       dict(count=1, stride=4),
+                       dict(count=2, stride=12),
+                       dict(count=2, stride=6, flags=0x0)):
             self.f.command('vkSeekReplyCommandStreamMESA', position=0)
             self.results(**kwargs)
             _rtype, result, _count, _payload = self.read_reply()
             self.assertEqual(result, 0xC4650B08, msg=str(kwargs))
+
+    def test_results_32bit_and_partial(self):
+        # timestamp pools admit 32-bit results (64_BIT clear): one u32
+        # per value, plus a u32 availability word under AVAILABILITY
+        self.create()  # qtype=2, count=4
+        self.f.begin()
+        self.stamp(0)
+        self.stamp(1)
+        self.f.end()
+        self.f.enqueue()
+        self.f.drain()
+        self.assertEqual(self.slots()[:2], [1, 2])
+        # flags=0x0: u32 values only -> VK_OK, two u32 = 8 bytes
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0x0)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 8))
+        self.assertEqual(payload, struct.pack('<II', 1, 2))
+        # flags=0x8: u32 value + u32 availability per record -> 16 bytes
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0x8)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 16))
+        self.assertEqual(payload, struct.pack('<IIII', 1, 1, 2, 1))
+        # flags=0x2: 32-bit + WAIT on published slots returns VK_OK
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0x2)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 8))
+        self.assertEqual(payload, struct.pack('<II', 1, 2))
+        # PARTIAL refuses on timestamp pools -> FEATURE_NOT_PRESENT
+        for flags in (0x4, 0x5):
+            self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+            self.results(count=1, flags=flags)
+            _rtype, result, _count, _payload = self.read_reply()
+            self.assertEqual(result, 0xFFFFFFF8, msg=hex(flags))
+        # occlusion pools admit PARTIAL: VK_SUCCESS with zeros on the
+        # unpublished slot (availability still distinguishes them)
+        self.POOL = self.POOL + 0x10000
+        self.create(qtype=0, count=2)
+        self.f.begin()
+        self.begin(0)
+        self.end(0)
+        self.f.end()
+        self.f.enqueue()
+        self.f.drain()
+        self.assertEqual(self.slots(), [0, None])
+        # flags=0x4 (32-bit PARTIAL): VK_SUCCESS, zeroed records
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0x4)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 8))
+        self.assertEqual(payload, b'\0' * 8)
+        # flags=0x5 (64_BIT|PARTIAL): u64 records, VK_SUCCESS
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0x5)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 16))
+        self.assertEqual(payload, b'\0' * 16)
+        # flags=0xC (32-bit AVAIL|PARTIAL): avail marks written vs not
+        self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+        self.results(count=2, flags=0xC)
+        _rtype, result, count, payload = self.read_reply()
+        self.assertEqual((result, count), (0, 16))
+        # per record: u32 value + u32 availability; slot0 written
+        # (avail 1), slot1 unpublished (avail 0)
+        self.assertEqual(payload, struct.pack('<IIII', 0, 1, 0, 0))
 
     def test_results_report_device_lost_after_context_fault(self):
         self.create()
