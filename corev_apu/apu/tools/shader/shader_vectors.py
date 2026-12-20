@@ -488,6 +488,38 @@ def alu64_in(seed, bi, w):
     return out
 
 
+# atom64 pools — u64 edge values shared with corpus/_gen_atom64.py (the
+# .spvasm documents the operand-slot map; this is the authoritative init
+# data).  Mixes carry-across-bit31->32 patterns, INT64_MIN/MAX, -1,
+# sign-bit boundaries and dense bit patterns so every atomic opcode sees
+# signed/unsigned and carry edge cases.  binding0 = the 8-lane x 16 u64
+# operand bank (256 words); binding1 = the 280-u64 SSBO atomic workspace
+# + result log (560 words) whose slots are pre-filled with the same edge
+# stream so every implementation starts from identical slot contents.
+ATOM64_POOL = [
+    0x0000000000000000, 0x0000000000000001, 0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0x00000000FFFFFFFF,
+    0x0000000100000000, 0xFFFFFFFF00000000, 0x0000000100000001,
+    0x0000000080000000, 0xFFFFFFFF80000000, 0x000000007FFFFFFF,
+    0x0123456789ABCDEF, 0xFEDCBA9876543210, 0x5555555555555555,
+    0xAAAAAAAAAAAAAAAA, 0x0000000000000002, 0x0000000000010000,
+    0x8000000000000001, 0x7FFFFFFFFFFFFFFE, 0x00000000FFFFFFFE,
+    0xFFFFFFFFFFFFFFFE, 0x00000000000000FF, 0xFF00000000000000,
+]
+
+
+def atom64_in(seed, bi, w):
+    """atom64 input hook — deterministic edge-u64 stream for both the
+    operand bank (bi=0) and the SSBO atomic workspace (bi=1); the two
+    bindings get different rotations so slot init != operand values."""
+    out = []
+    for e in range(w // 2):
+        v = ATOM64_POOL[(e + seed * 7 + bi * 13) % len(ATOM64_POOL)]
+        out.append(v & 0xFFFFFFFF)
+        out.append((v >> 32) & 0xFFFFFFFF)
+    return out
+
+
 # per-shader case description:
 #   groups: (gx,gy,gz)   push: n push words   oob: expected-robust fn
 #   fmt: 'f' float / 'i' uint init stream   sz: words per binding
@@ -1416,6 +1448,22 @@ DESC = {
     'alu64':        dict(groups=(1, 1, 1), fmt='i', push=0, cf=True,
                          mut=False, infn=alu64_in,
                          bindings=[(0, 0, 576, 0), (0, 1, 1584, 1)]),
+    # atom64: hand-assembled (corpus/atom64.spvasm via _gen_atom64.py) —
+    # all fifteen 64-bit integer atomics (OpCapability Int64 +
+    # Int64Atomics) on StorageBuffer and Workgroup u64 storage.  The 11
+    # commutative ops contend on one shared slot per op per storage
+    # class (only the deterministic accumulated value is observed —
+    # per-lane returns are arbitration-order dependent); the 4
+    # non-commutative ops (Load/Store/Exchange/CAS) use per-lane
+    # dedicated slots capturing both old and new.  CAS derives its
+    # comparator from the live slot value XOR lane parity -> deterministic
+    # hit/miss.  Two OpControlBarriers order the Workgroup init->atomic
+    # and atomic->readback phases.  mut=False: the flippable sites are
+    # 32-bit index/operand math, not the 64-bit RMW datapath; cf=False:
+    # no branches (OpSelect + barriers only).
+    'atom64':       dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=atom64_in,
+                         bindings=[(0, 0, 256, 0), (0, 1, 560, 1)]),
     # ---- TP2 narrow storage (8/16-bit SSBO) --------------------------
     # narrowssbo: scalar-i16 SSBO load -> OpSConvert sign-extend -> i32
     # store, plus i16 store round-trip.  Exercises the packed-element

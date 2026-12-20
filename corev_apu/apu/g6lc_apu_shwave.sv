@@ -505,8 +505,9 @@ module g6lc_apu_shwave
       // FS-out record slot 8 tail write (flags/SampleMask words)
       W_F8A, W_F8B,
       // atomic RMW (sbuf: W_LSC -> W_ATR -> W_ATC -> W_ATW; WG:
-      // W_ATS0 -> W_ATS1); both resume at W_LSA
-      W_ATR, W_ATC, W_ATW, W_ATS0, W_ATS1,
+      // W_ATS0 -> [W_ATS0H] -> W_ATS1 -> [W_ATSW0 -> W_ATSW1]);
+      // both resume at W_LSA
+      W_ATR, W_ATC, W_ATW, W_ATS0, W_ATS1, W_ATS0H, W_ATSW0, W_ATSW1,
       W_WB2,                           // second result row (149-152)
       // Determinant/MatrixInverse micro-program (DM_PROG): operand
       // column staging, step issue, step retire, result-row flush
@@ -837,7 +838,15 @@ module g6lc_apu_shwave
     // read can otherwise observe the pre-instruction word.
     logic         at_fwd_v_q;
     logic [61:0]  at_fwd_a_q;
-    logic [31:0]  at_fwd_d_q;
+    logic [63:0]  at_fwd_d_q;
+    // 64-bit (i64/u64) atomic RMW: a parallel old/new/forward datapath so
+    // the 32-bit atomic_alu is untouched.  at_64_q latches the access
+    // width at W_EX — the result-type size for result atomics, the
+    // value-operand type size for AtomicStore (which has no result).
+    logic         at_64_q;
+    logic [63:0]  at_old64_q;
+    logic [63:0]  at_new64_q;
+    logic         at_fwd_64_q;
     // call result shape (latched at W_TY1 — the frame records it so
     // OpReturnValue copies the right row count into the caller's reg)
     logic [15:0]  rsz_q;               // result type byte size
@@ -1153,7 +1162,7 @@ module g6lc_apu_shwave
                              W_SMR0, W_SMR1, W_AG0, W_AG1, W_AGE0, W_AGE1,
                              W_AGM0, W_AGM1, W_AGN, W_AGL, W_AGS0, W_AGS1,
                              W_AGF, W_AGR, W_ATR, W_ATC, W_ATW, W_ATS0,
-                             W_ATS1};
+                             W_ATS1, W_ATS0H, W_ATSW0, W_ATSW1};
         s_fpu = st_q inside {W_FU0, W_FU1, W_DQ0, W_DQ1, W_CVT0, W_CVT1,
                              W_NC0, W_NC1, W_IDIV, W_A640, W_A641};
         s_tex = st_q inside {W_TX0, W_TX1, W_TX2, W_TX3, W_TX4, W_TXM,
@@ -1389,10 +1398,10 @@ module g6lc_apu_shwave
         // GEN-BEGIN sh_opcodes:nva1
         61,65,66,68,81,83,84,109,110,111,112,113,114,115,116,117,120,124,
         126,127,154,155,156,157,168,200,204,205,207,208,209,210,211,212,213,
-        214,215,227,250,251,16'd334,16'd335,16'd336,16'd338,16'd339,16'd340,
-        16'd342,16'd343,16'd344,16'd349,16'd350,16'd351,16'd352,16'd353,
-        16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,16'd361,
-        16'd362,16'd363,16'd364,16'd400,16'd5110,16'd5111:
+        214,215,227,232,233,250,251,16'd334,16'd335,16'd336,16'd338,16'd339,
+        16'd340,16'd342,16'd343,16'd344,16'd349,16'd350,16'd351,16'd352,
+        16'd353,16'd354,16'd355,16'd356,16'd357,16'd358,16'd359,16'd360,
+        16'd361,16'd362,16'd363,16'd364,16'd400,16'd5110,16'd5111:
         // GEN-END
                  f_nva = 3'd1;
         // GEN-BEGIN sh_opcodes:nva3
@@ -4196,8 +4205,39 @@ module g6lc_apu_shwave
         default: f_atomic = a;
       endcase
     endfunction
+    // 64-bit (i64/u64) atomic RMW — the Int64Atomics counterpart of
+    // f_atomic.  Operands a=old, b=value, c=comparator; min/max signed
+    // compares use $signed so INT64_MIN/MAX/-1 discriminate correctly.
+    function automatic logic [63:0] f_atomic64(
+        input logic [15:0] op, input logic [63:0] a,
+        input logic [63:0] b, input logic [63:0] c);
+      unique case (op)
+        16'd227: f_atomic64 = a;                      // Load
+        16'd228: f_atomic64 = b;                      // Store
+        16'd229: f_atomic64 = b;                      // Exchange
+        16'd230: f_atomic64 = (a == c) ? b : a;       // CompareExchange
+        16'd232: f_atomic64 = a + 64'd1;              // IIncrement
+        16'd233: f_atomic64 = a - 64'd1;              // IDecrement
+        16'd234: f_atomic64 = a + b;                  // IAdd
+        16'd235: f_atomic64 = a - b;                  // ISub
+        16'd236: f_atomic64 = ($signed(a) < $signed(b)) ? a : b;
+        16'd237: f_atomic64 = (a < b) ? a : b;
+        16'd238: f_atomic64 = ($signed(a) < $signed(b)) ? b : a;
+        16'd239: f_atomic64 = (a < b) ? b : a;
+        16'd240: f_atomic64 = a & b;
+        16'd241: f_atomic64 = a | b;
+        16'd242: f_atomic64 = a ^ b;
+        default: f_atomic64 = a;
+      endcase
+    endfunction
     wire [31:0] atb_w = va_q[1][ls_lane_q[2:0]][0];
     wire [31:0] atc_w = va_q[2][ls_lane_q[2:0]][0];
+    // 64-bit atomic operands: the value (slot 1) and comparator (slot 2)
+    // RF rows carry the i64/u64 as {hi32,lo32} in words [1:0].
+    wire [63:0] atb64_w = {va_q[1][ls_lane_q[2:0]][1],
+                           va_q[1][ls_lane_q[2:0]][0]};
+    wire [63:0] atc64_w = {va_q[2][ls_lane_q[2:0]][1],
+                           va_q[2][ls_lane_q[2:0]][0]};
     wire [31:0] atomic_alu = (st_q == W_ATC)
         ? f_atomic(at_op_q,
                    mem_rdata_i[32'(ls_addr_q[2]) * 32 +: 32],
@@ -4381,8 +4421,10 @@ module g6lc_apu_shwave
                    {21'h0, (ls_mat_q ? ls_mad :
                             ls_vs_q ? ls_vsi : 9'(ls_comp_q)), 2'b00});
     // byte width of one access for the bounds check: esz when narrow,
-    // else a full word.
-    wire [31:0] ls_asz   = ls_narrow ? {29'h0, ls_esz} : 32'd4;
+    // else a full word — except an indivisible 64-bit atomic RMW, which
+    // spans two words in a single access.
+    wire [31:0] ls_asz   = (ls_atom_q && at_64_q) ? 32'd8 :
+                           ls_narrow ? {29'h0, ls_esz} : 32'd4;
     // narrow signed-INT loads sign-extend into the 32-bit slot; the type
     // row's sign bit is only set for signed integers (floats and unsigned
     // stay 0 -> zero-extend).  Stores take the low esz bytes regardless.
@@ -4506,6 +4548,23 @@ module g6lc_apu_shwave
     // CopyMemory has no result register: hold the wave until stores retire.
     assign ls_ret_w = (ls_store_q && !ls_wbb_q) ? W_NEXT :
                          (opc_q == 16'd63) ? W_COPY_STORE : W_WB;
+
+    // WG/scratch atomic out-of-bounds: a 64-bit RMW spans two words, so
+    // both halves must fit the declared slab/scratch footprint.
+    wire ats_oob_w =
+        (ls_sc_q == APU_SH_SC_WORKGROUP)
+            ? (at_64_q
+                ? (ls_off_q >= 32'(SlabBytes) ||
+                   (ls_off_q + 32'd4) >= 32'(SlabBytes) ||
+                   (ls_off_q + 32'd4) >= {16'h0, eslab_q})
+                : (ls_off_q >= 32'(SlabBytes) ||
+                   ls_off_q >= {16'h0, eslab_q}))
+            : (at_64_q
+                ? ((ls_off_q >> 2) >= SCW ||
+                   ((ls_off_q >> 2) + 32'd1) >= SCW ||
+                   (ls_off_q + 32'd4) >= {16'h0, escratch_q})
+                : ((ls_off_q >> 2) >= SCW ||
+                   ls_off_q >= {16'h0, escratch_q}));
 
     // ---- SRAM port drive ------------------------------------------------------
     always_comb begin
@@ -4740,36 +4799,79 @@ module g6lc_apu_shwave
           for (int l = 0; l < LAN; l++)
             if (act_w[l]) rf_be[l*16 +: 16] = '1;
         end
-        W_ATS0: begin                      // WG/scratch atomic read
+        W_ATS0: begin                      // WG/scratch atomic read (lo)
           if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
-            if (ls_off_q < 32'(SlabBytes) &&
-                ls_off_q < {16'h0, eslab_q}) sb_req = 1'b1;
+            if (!ats_oob_w) sb_req = 1'b1;
             sb_addr = SLWA'(ls_off_q >> 2);
           end else begin
-            if ((ls_off_q >> 2) < SCW &&
-                ls_off_q < {16'h0, escratch_q}) sc_req = 1'b1;
+            if (!ats_oob_w) sc_req = 1'b1;
             sc_addr = SBA'(32'(wave_q) * SCW +
                            (ls_off_q >> 2));
           end
         end
-        W_ATS1: begin                      // WG/scratch atomic write
+        W_ATS0H: begin                     // WG/scratch atomic read (hi)
           if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
-            if (ls_off_q < 32'(SlabBytes) &&
-                ls_off_q < {16'h0, eslab_q}) begin
-              sb_req = 1'b1;
-              sb_we  = (at_op_q != 16'd227);   // AtomicLoad: no write
+            if (!ats_oob_w) sb_req = 1'b1;
+            sb_addr = SLWA'((ls_off_q + 32'd4) >> 2);
+          end else begin
+            if (!ats_oob_w) sc_req = 1'b1;
+            sc_addr = SBA'(32'(wave_q) * SCW +
+                           ((ls_off_q + 32'd4) >> 2));
+          end
+        end
+        W_ATS1: begin                      // WG/scratch atomic write
+          // 64-bit RMW issues no SRAM request here — W_ATSW0/W_ATSW1
+          // commit the two words on separate cycles (8-FO4: never a
+          // SRAM-to-SRAM same-cycle read+write).
+          if (!at_64_q) begin
+            if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
+              if (!ats_oob_w) begin
+                sb_req = 1'b1;
+                sb_we  = (at_op_q != 16'd227);   // AtomicLoad: no write
+              end
+              sb_addr = SLWA'(ls_off_q >> 2);
+              sb_wdata = atomic_alu; sb_be = 4'hF;
+            end else begin
+              if (!ats_oob_w) begin
+                sc_req = 1'b1;
+                sc_we  = (at_op_q != 16'd227);
+              end
+              sc_addr = SBA'(32'(wave_q) * SCW +
+                             (ls_off_q >> 2));
+              sc_wdata = atomic_alu; sc_be = 4'hF;
+            end
+          end
+        end
+        W_ATSW0: begin                     // WG/scratch atomic write lo
+          if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
+            if (!ats_oob_w) begin
+              sb_req = 1'b1; sb_we = 1'b1;
             end
             sb_addr = SLWA'(ls_off_q >> 2);
-            sb_wdata = atomic_alu; sb_be = 4'hF;
+            sb_wdata = at_new64_q[31:0]; sb_be = 4'hF;
           end else begin
-            if ((ls_off_q >> 2) < SCW &&
-                ls_off_q < {16'h0, escratch_q}) begin
-              sc_req = 1'b1;
-              sc_we  = (at_op_q != 16'd227);
+            if (!ats_oob_w) begin
+              sc_req = 1'b1; sc_we = 1'b1;
             end
             sc_addr = SBA'(32'(wave_q) * SCW +
                            (ls_off_q >> 2));
-            sc_wdata = atomic_alu; sc_be = 4'hF;
+            sc_wdata = at_new64_q[31:0]; sc_be = 4'hF;
+          end
+        end
+        W_ATSW1: begin                     // WG/scratch atomic write hi
+          if (ls_sc_q == APU_SH_SC_WORKGROUP) begin
+            if (!ats_oob_w) begin
+              sb_req = 1'b1; sb_we = 1'b1;
+            end
+            sb_addr = SLWA'((ls_off_q + 32'd4) >> 2);
+            sb_wdata = at_new64_q[63:32]; sb_be = 4'hF;
+          end else begin
+            if (!ats_oob_w) begin
+              sc_req = 1'b1; sc_we = 1'b1;
+            end
+            sc_addr = SBA'(32'(wave_q) * SCW +
+                           ((ls_off_q + 32'd4) >> 2));
+            sc_wdata = at_new64_q[63:32]; sc_be = 4'hF;
           end
         end
         W_DM0: begin                       // DM: operand column stage
@@ -4957,8 +5059,9 @@ module g6lc_apu_shwave
                          txw_mem ? (tx_stb_q[63:0] <<
                                     {tx_ta_q[2:0], 3'b000}) :
                          (st_q == W_ATW)
-                           ? (ls_addr_q[2] ? {at_new_q, 32'h0}
-                                           : {32'h0, at_new_q}) :
+                           ? (at_64_q ? at_new64_q
+                                      : (ls_addr_q[2] ? {at_new_q, 32'h0}
+                                                      : {32'h0, at_new_q})) :
                          // SP4: a paired request writes both halves of
                          // the beat — lo = this word, hi = comp+1's
                          (((st_q == W_LS1) || ls_iss_w) && ls_pair_d)
@@ -4975,6 +5078,7 @@ module g6lc_apu_shwave
                            ? 8'hFF :
                          (((st_q == W_LS1) || ls_iss_w) && ls_nst)
                            ? ls_ns :
+                         (st_q == W_ATW && at_64_q) ? 8'hFF :
                          ls_addr2 ? 8'hF0 : 8'h0F;
 
     // =========================================================================
@@ -5320,9 +5424,25 @@ module g6lc_apu_shwave
                              : (ot_comps_q == 3'd3) ? ({1'b0, dmcol_q[1:0], 1'b0} + {2'b0, dmcol_q[1:0]})
                              : {dmcol_q[1:0], 2'b0};
 
-    wire [31:0] at_oldw_w = (at_fwd_v_q && at_fwd_a_q == ls_addr_q[63:2])
-                            ? at_fwd_d_q
-                            : (ls_addr_q[2] ? mem_rdata_i[63:32] : mem_rdata_i[31:0]);
+    // SSBO atomic old-value selects.  at_oldw_w is the 32-bit view; a
+    // same-address 64-bit forward still supplies one half (picked by the
+    // access's word lane), and a 32-bit forward never matches a 64-bit
+    // block tag.  at_old64_w is the 64-bit view; a 32-bit forward that
+    // landed inside the 8-byte window splices its word against the live
+    // memory read.
+    wire [31:0] at_oldw_w =
+        (at_fwd_v_q && !at_fwd_64_q && at_fwd_a_q == ls_addr_q[63:2])
+            ? at_fwd_d_q[31:0]
+        : (at_fwd_v_q && at_fwd_64_q && at_fwd_a_q[61:1] == ls_addr_q[63:3])
+            ? (ls_addr_q[2] ? at_fwd_d_q[63:32] : at_fwd_d_q[31:0])
+        : mem_rdata_i[32'(ls_addr_q[2]) * 32 +: 32];
+    wire [63:0] at_old64_w =
+        (at_fwd_v_q && at_fwd_64_q && at_fwd_a_q[61:1] == ls_addr_q[63:3])
+            ? at_fwd_d_q
+        : (at_fwd_v_q && !at_fwd_64_q && at_fwd_a_q[61:1] == ls_addr_q[63:3])
+            ? (at_fwd_a_q[0] ? {at_fwd_d_q[31:0], mem_rdata_i[31:0]}
+                             : {mem_rdata_i[63:32], at_fwd_d_q[31:0]})
+        : mem_rdata_i;
 
     // =========================================================================
     // main FSM
@@ -5478,6 +5598,8 @@ module g6lc_apu_shwave
         f8l_q <= '0; f8b_q <= '0; f8d_q <= '0; fslate_q <= 1'b0;
         at_old_q <= '0; at_new_q <= '0; at_op_q <= '0;
         at_fwd_v_q <= 1'b0; at_fwd_a_q <= '0; at_fwd_d_q <= '0;
+        at_64_q <= 1'b0; at_old64_q <= '0; at_new64_q <= '0;
+        at_fwd_64_q <= 1'b0;
         dmph_q <= '0; dmcol_q <= '0; dmp_q <= '0;
         for (int k = 0; k < 4; k++) begin
           dtm_q[k] <= '0; dres_q[k] <= '0;
@@ -6111,6 +6233,10 @@ module g6lc_apu_shwave
                   oty_id_q <= vty_q[0]; st_q <= W_OT0;
                 end else st_q <= W_EX;
               end
+              // OpAtomicStore has no result type — resolve the stored
+              // value operand's type so ot_sz_q feeds the W_EX 64-bit
+              // detect (rsz_q is meaningless for a store).
+              16'd228: begin oty_id_q <= vty_q[1]; st_q <= W_OT0; end
               default: st_q <= W_EX;
             endcase
           end
@@ -6649,6 +6775,14 @@ module g6lc_apu_shwave
                 ls_ps_q <= 1'b0; ls_tsrc_q <= 1'b0; ls_wbb_q <= 1'b0;
                 ls_mat_q <= 1'b0; ls_dyn_q <= 1'b0;
                 lcc_q <= '0; lrc_q <= '0;
+                // 64-bit detect: result-type size for result atomics,
+                // stored-value type size for AtomicStore (no result).
+                at_64_q <= (opc_q == 16'd228) ? (ot_sz_q == 16'd8)
+                                            : (rsz_q == 16'd8);
+                // a 64-bit result commits two RF words; ncomp stays 1 so
+                // each lane runs one indivisible RMW pass.
+                if (opc_q != 16'd228 && rsz_q == 16'd8)
+                  wbm_q <= 4'b0011;
                 ncomp_q <= 5'd1;                    // one word/lane
                 ls_comp_q <= '0; ls_lane_q <= '0;
                 st_q <= W_LS0;
@@ -7931,7 +8065,10 @@ module g6lc_apu_shwave
             else if (ls_atom_q && (dead_q[wave_q][ls_lane_q[2:0]] ||
                                    hlp_w[ls_lane_q[2:0]])) begin
               // dead/helper lanes do no atomic writes; result ops get 0
-              if (!ls_store_q) wb_q[ls_lane_q[2:0]][0] <= '0;
+              if (!ls_store_q) begin
+                wb_q[ls_lane_q[2:0]][0] <= '0;
+                if (at_64_q) wb_q[ls_lane_q[2:0]][1] <= '0;
+              end
               ls_adv();
             end else if ((dead_q[wave_q][ls_lane_q[2:0]] ||
                           hlp_w[ls_lane_q[2:0]]) && ls_store_q &&
@@ -9201,8 +9338,10 @@ module g6lc_apu_shwave
 `endif
               // pragma translate_on
               robust_q <= robust_q + 1;
-              if (!ls_store_q)
+              if (!ls_store_q) begin
                 wb_q[ls_lane_q[2:0]][ls_wc] <= '0;
+                if (at_64_q) wb_q[ls_lane_q[2:0]][1] <= '0;
+              end
               ls_pair_q <= 1'b0;
               st_q <= W_LSA;
             end else if (!ls_store_q && !ls_atom_q && lb_v_q &&
@@ -9721,8 +9860,22 @@ module g6lc_apu_shwave
             if (mem_rvalid_i) begin
               if (mem_err_i) begin
                 robust_q <= robust_q + 1;
-                if (!ls_store_q) wb_q[ls_lane_q[2:0]][0] <= '0;
+                if (!ls_store_q) begin
+                  wb_q[ls_lane_q[2:0]][0] <= '0;
+                  if (at_64_q) wb_q[ls_lane_q[2:0]][1] <= '0;
+                end
                 st_q <= W_LSA;
+              end else if (at_64_q) begin
+                // 64-bit RMW: at_old64_w is the forwarded/live 8-byte
+                // old value; the result commits words 0+1 via wbm 0011.
+                at_new64_q <= f_atomic64(at_op_q, at_old64_w,
+                                         atb64_w, atc64_w);
+                if (!ls_store_q) begin
+                  wb_q[ls_lane_q[2:0]][0] <= at_old64_w[31:0];
+                  wb_q[ls_lane_q[2:0]][1] <= at_old64_w[63:32];
+                end
+                // AtomicLoad is read-only — skip the RMW write
+                st_q <= (at_op_q == 16'd227) ? W_LSA : W_ATW;
               end else begin
                 at_old_q <= at_oldw_w;
                 at_new_q <= f_atomic(at_op_q, at_oldw_w, atb_w, atc_w);
@@ -9734,29 +9887,58 @@ module g6lc_apu_shwave
           end
           W_ATW: begin                    // RMW write issued (port)
             if (mem_ready_i) begin
-              at_fwd_v_q <= 1'b1;
-              at_fwd_a_q <= ls_addr_q[63:2];
-              at_fwd_d_q <= at_new_q;
+              at_fwd_v_q  <= 1'b1;
+              at_fwd_64_q <= at_64_q;
+              at_fwd_a_q <= at_64_q ? {ls_addr_q[63:3], 1'b0}
+                                    : ls_addr_q[63:2];
+              at_fwd_d_q <= at_64_q ? at_new64_q : {32'h0, at_new_q};
               st_q <= W_LS2;                     // write response wait
             end
           end
-          // workgroup/scratch atomic: slab read in W_ATS0, RMW write
-          // + old-word capture in W_ATS1 (no response handshake)
-          W_ATS0: st_q <= W_ATS1;
-          W_ATS1: begin
-            if ((ls_sc_q == APU_SH_SC_WORKGROUP &&
-                 (ls_off_q >= 32'(SlabBytes) ||
-                  ls_off_q >= {16'h0, eslab_q})) ||
-                (ls_sc_q != APU_SH_SC_WORKGROUP &&
-                 ((ls_off_q >> 2) >= SCW ||
-                  ls_off_q >= {16'h0, escratch_q}))) begin
-              robust_q <= robust_q + 1;
-              if (!ls_store_q) wb_q[ls_lane_q[2:0]][0] <= '0;
-            end else if (!ls_store_q)
-              wb_q[ls_lane_q[2:0]][0] <=
-                (ls_sc_q == APU_SH_SC_WORKGROUP) ? sb_rdata : sc_rdata;
-            st_q <= W_LSA;
+          // workgroup/scratch atomic: slab reads in W_ATS0 (lo) and
+          // W_ATS0H (hi, 64-bit only); the RMW + old-word capture lands
+          // in W_ATS1, which for 64-bit computes at_new64_q and defers
+          // the two word writes to W_ATSW0/W_ATSW1 (no response
+          // handshake on the slab port).
+          W_ATS0: st_q <= at_64_q ? W_ATS0H : W_ATS1;
+          W_ATS0H: begin
+            // W_ATS0's read data is on the slab port now; issue the hi
+            // read and hold the lo word for the W_ATS1 combine.
+            at_old64_q[31:0] <=
+              (ls_sc_q == APU_SH_SC_WORKGROUP) ? sb_rdata : sc_rdata;
+            st_q <= W_ATS1;
           end
+          W_ATS1: begin
+            if (ats_oob_w) begin
+              robust_q <= robust_q + 1;
+              if (!ls_store_q) begin
+                wb_q[ls_lane_q[2:0]][0] <= '0;
+                if (at_64_q) wb_q[ls_lane_q[2:0]][1] <= '0;
+              end
+              st_q <= W_LSA;
+            end else if (!at_64_q) begin
+              if (!ls_store_q)
+                wb_q[ls_lane_q[2:0]][0] <=
+                  (ls_sc_q == APU_SH_SC_WORKGROUP) ? sb_rdata : sc_rdata;
+              st_q <= W_LSA;
+            end else begin
+              // sb_rdata/sc_rdata = hi word (W_ATS0H read);
+              // at_old64_q[31:0] = lo word (captured in W_ATS0H).
+              at_new64_q <= f_atomic64(at_op_q,
+                  {(ls_sc_q == APU_SH_SC_WORKGROUP) ? sb_rdata
+                                                  : sc_rdata,
+                   at_old64_q[31:0]}, atb64_w, atc64_w);
+              if (!ls_store_q) begin
+                wb_q[ls_lane_q[2:0]][0] <= at_old64_q[31:0];
+                wb_q[ls_lane_q[2:0]][1] <=
+                  (ls_sc_q == APU_SH_SC_WORKGROUP) ? sb_rdata : sc_rdata;
+              end
+              // AtomicLoad is read-only — skip the RMW writes
+              st_q <= (at_op_q == 16'd227) ? W_LSA : W_ATSW0;
+            end
+          end
+          W_ATSW0: st_q <= W_ATSW1;
+          W_ATSW1: st_q <= W_LSA;
           // ----------------- G3a-i: FS-out slot 8 tail ----------------
           // Every started lane writes flags/SampleMask/zero words of
           // the builtin-output slot (word0 FragDepth is written by the

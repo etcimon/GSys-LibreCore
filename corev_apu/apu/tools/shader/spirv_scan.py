@@ -378,7 +378,10 @@ class Scanner:
             raise Fault(FAULT['FWDREF'], 0, 0)
         k = t['kind']
         if k in (TK['BOOL'], TK['INT'], TK['FLOAT'], TK['VOID']):
-            return 4
+            # scalars occupy at least one 32-bit word in the
+            # word-granular memory model; 64-bit scalars take two
+            # (size field = true byte width, e.g. 8 for Int64/Float64)
+            return max(4, t.get('size', 4))
         if k == TK['VEC']:
             return 4 * t['comps']
         if k == TK['MAT']:

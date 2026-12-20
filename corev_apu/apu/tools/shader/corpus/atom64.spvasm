@@ -1,0 +1,379 @@
+               OpCapability Shader
+               OpCapability Int64
+               OpCapability Int64Atomics
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %ivar
+               OpExecutionMode %main LocalSize 8 1 1
+        OpDecorate %ivar BuiltIn LocalInvocationIndex
+        OpDecorate %in_arr ArrayStride 8
+        OpDecorate %In BufferBlock
+        OpMemberDecorate %In 0 Offset 0
+        OpMemberDecorate %In 0 NonWritable
+        OpDecorate %in_var DescriptorSet 0
+        OpDecorate %in_var Binding 0
+        OpDecorate %out_arr ArrayStride 8
+        OpDecorate %Out BufferBlock
+        OpMemberDecorate %Out 0 Offset 0
+        OpDecorate %out_var DescriptorSet 0
+        OpDecorate %out_var Binding 1
+        OpDecorate %wg_arr ArrayStride 8
+          %1 = OpTypeVoid
+          %2 = OpTypeFunction %1
+        %uint = OpTypeInt 32 0
+      %uint64 = OpTypeInt 64 0
+      %bool = OpTypeBool
+ %ptr_in_u64 = OpTypePointer Uniform %uint64
+ %ptr_out_u64 = OpTypePointer Uniform %uint64
+  %ptr_wg_u64 = OpTypePointer Workgroup %uint64
+%ptr_input_uint = OpTypePointer Input %uint
+ %201 = OpConstant %uint 0
+ %202 = OpConstant %uint 1
+ %203 = OpConstant %uint 2
+ %204 = OpConstant %uint 264
+ %205 = OpConstant %uint 16
+ %206 = OpConstant %uint 19
+ %207 = OpConstant %uint 64
+%in_arr = OpTypeRuntimeArray %uint64
+        %In = OpTypeStruct %in_arr
+%out_arr = OpTypeRuntimeArray %uint64
+        %Out = OpTypeStruct %out_arr
+  %wg_arr = OpTypeArray %uint64 %207
+%ptr_in_struct = OpTypePointer Uniform %In
+%ptr_out_struct = OpTypePointer Uniform %Out
+  %ptr_wg_arr = OpTypePointer Workgroup %wg_arr
+ %208 = OpConstant %uint 3
+ %209 = OpConstant %uint 4
+ %210 = OpConstant %uint 5
+ %211 = OpConstant %uint 6
+ %212 = OpConstant %uint 7
+ %213 = OpConstant %uint 8
+ %214 = OpConstant %uint 9
+ %215 = OpConstant %uint 10
+ %216 = OpConstant %uint 11
+ %217 = OpConstant %uint 12
+ %218 = OpConstant %uint 13
+ %219 = OpConstant %uint 14
+ %220 = OpConstant %uint 15
+ %221 = OpConstant %uint 17
+ %222 = OpConstant %uint 18
+ %223 = OpConstant %uint 20
+ %224 = OpConstant %uint 21
+ %225 = OpConstant %uint 22
+ %226 = OpConstant %uint 23
+ %227 = OpConstant %uint 24
+ %228 = OpConstant %uint 25
+ %229 = OpConstant %uint 26
+ %230 = OpConstant %uint 27
+ %231 = OpConstant %uint 28
+ %232 = OpConstant %uint 29
+ %233 = OpConstant %uint 30
+ %234 = OpConstant %uint 31
+ %235 = OpConstant %uint 32
+ %236 = OpConstant %uint 33
+ %237 = OpConstant %uint 34
+ %238 = OpConstant %uint 35
+ %239 = OpConstant %uint 36
+ %240 = OpConstant %uint 37
+ %241 = OpConstant %uint 38
+ %242 = OpConstant %uint 39
+ %243 = OpConstant %uint 40
+ %244 = OpConstant %uint 72
+ %245 = OpConstant %uint 80
+ %246 = OpConstant %uint 128
+ %247 = OpConstant %uint 88
+ %248 = OpConstant %uint64 0x0000000100000000
+ %249 = OpConstant %uint64 0x0000000000000000
+ %250 = OpConstant %uint64 0x0000000000000001
+ %251 = OpConstant %uint64 0x7FFFFFFFFFFFFFFF
+ %252 = OpConstant %uint64 0x8000000000000000
+ %253 = OpConstant %uint64 0xFFFFFFFFFFFFFFFF
+   %in_var = OpVariable %ptr_in_struct Uniform
+  %out_var = OpVariable %ptr_out_struct Uniform
+   %wg_var = OpVariable %ptr_wg_arr Workgroup
+     %ivar = OpVariable %ptr_input_uint Input
+       %main = OpFunction %1 None %2
+          %5 = OpLabel
+   %lane = OpLoad %uint %ivar
+ %254 = OpIMul %uint %lane %205
+ %255 = OpAccessChain %ptr_in_u64 %in_var %201 %254
+ %256 = OpLoad %uint64 %255
+ %257 = OpIAdd %uint %254 %202
+ %258 = OpAccessChain %ptr_in_u64 %in_var %201 %257
+ %259 = OpLoad %uint64 %258
+ %260 = OpIAdd %uint %254 %203
+ %261 = OpAccessChain %ptr_in_u64 %in_var %201 %260
+ %262 = OpLoad %uint64 %261
+ %263 = OpIAdd %uint %254 %208
+ %264 = OpAccessChain %ptr_in_u64 %in_var %201 %263
+ %265 = OpLoad %uint64 %264
+ %266 = OpIAdd %uint %254 %209
+ %267 = OpAccessChain %ptr_in_u64 %in_var %201 %266
+ %268 = OpLoad %uint64 %267
+ %269 = OpIAdd %uint %254 %210
+ %270 = OpAccessChain %ptr_in_u64 %in_var %201 %269
+ %271 = OpLoad %uint64 %270
+ %272 = OpIAdd %uint %254 %211
+ %273 = OpAccessChain %ptr_in_u64 %in_var %201 %272
+ %274 = OpLoad %uint64 %273
+ %275 = OpIAdd %uint %254 %212
+ %276 = OpAccessChain %ptr_in_u64 %in_var %201 %275
+ %277 = OpLoad %uint64 %276
+ %278 = OpIAdd %uint %254 %213
+ %279 = OpAccessChain %ptr_in_u64 %in_var %201 %278
+ %280 = OpLoad %uint64 %279
+ %281 = OpIAdd %uint %254 %214
+ %282 = OpAccessChain %ptr_in_u64 %in_var %201 %281
+ %283 = OpLoad %uint64 %282
+ %284 = OpIAdd %uint %254 %215
+ %285 = OpAccessChain %ptr_in_u64 %in_var %201 %284
+ %286 = OpLoad %uint64 %285
+ %287 = OpIAdd %uint %254 %216
+ %288 = OpAccessChain %ptr_in_u64 %in_var %201 %287
+ %289 = OpLoad %uint64 %288
+ %290 = OpIAdd %uint %254 %217
+ %291 = OpAccessChain %ptr_in_u64 %in_var %201 %290
+ %292 = OpLoad %uint64 %291
+ %293 = OpIAdd %uint %254 %218
+ %294 = OpAccessChain %ptr_in_u64 %in_var %201 %293
+ %295 = OpLoad %uint64 %294
+ %296 = OpIAdd %uint %254 %219
+ %297 = OpAccessChain %ptr_in_u64 %in_var %201 %296
+ %298 = OpLoad %uint64 %297
+ %299 = OpIAdd %uint %254 %220
+ %300 = OpAccessChain %ptr_in_u64 %in_var %201 %299
+ %301 = OpLoad %uint64 %300
+ %302 = OpAccessChain %ptr_out_u64 %out_var %201 %201
+ %303 = OpAtomicIIncrement %uint64 %302 %202 %201
+ %304 = OpAccessChain %ptr_out_u64 %out_var %201 %202
+ %305 = OpAtomicIDecrement %uint64 %304 %202 %201
+ %306 = OpAccessChain %ptr_out_u64 %out_var %201 %203
+ %307 = OpAtomicIAdd %uint64 %306 %202 %201 %256
+ %308 = OpAccessChain %ptr_out_u64 %out_var %201 %208
+ %309 = OpAtomicISub %uint64 %308 %202 %201 %259
+ %310 = OpAccessChain %ptr_out_u64 %out_var %201 %209
+ %311 = OpAtomicSMin %uint64 %310 %202 %201 %262
+ %312 = OpAccessChain %ptr_out_u64 %out_var %201 %210
+ %313 = OpAtomicUMin %uint64 %312 %202 %201 %265
+ %314 = OpAccessChain %ptr_out_u64 %out_var %201 %211
+ %315 = OpAtomicSMax %uint64 %314 %202 %201 %268
+ %316 = OpAccessChain %ptr_out_u64 %out_var %201 %212
+ %317 = OpAtomicUMax %uint64 %316 %202 %201 %271
+ %318 = OpAccessChain %ptr_out_u64 %out_var %201 %213
+ %319 = OpAtomicAnd %uint64 %318 %202 %201 %274
+ %320 = OpAccessChain %ptr_out_u64 %out_var %201 %214
+ %321 = OpAtomicOr %uint64 %320 %202 %201 %277
+ %322 = OpAccessChain %ptr_out_u64 %out_var %201 %215
+ %323 = OpAtomicXor %uint64 %322 %202 %201 %280
+ %324 = OpIAdd %uint %lane %205
+ %325 = OpAccessChain %ptr_out_u64 %out_var %201 %324
+ %326 = OpAtomicLoad %uint64 %325 %202 %201
+ %327 = OpIAdd %uint %lane %207
+ %328 = OpAccessChain %ptr_out_u64 %out_var %201 %327
+               OpStore %328 %326
+ %329 = OpIAdd %uint %lane %227
+ %330 = OpAccessChain %ptr_out_u64 %out_var %201 %329
+               OpAtomicStore %330 %202 %201 %283
+ %331 = OpIAdd %uint %lane %235
+ %332 = OpAccessChain %ptr_out_u64 %out_var %201 %331
+ %333 = OpAtomicExchange %uint64 %332 %202 %201 %286
+ %334 = OpIAdd %uint %lane %245
+ %335 = OpAccessChain %ptr_out_u64 %out_var %201 %334
+               OpStore %335 %333
+ %336 = OpIAdd %uint %lane %243
+ %337 = OpAccessChain %ptr_out_u64 %out_var %201 %336
+ %338 = OpLoad %uint64 %337
+ %339 = OpBitwiseXor %uint64 %338 %250
+ %340 = OpBitwiseAnd %uint %lane %202
+ %341 = OpINotEqual %bool %340 %201
+ %342 = OpSelect %uint64 %341 %339 %338
+ %343 = OpAtomicCompareExchange %uint64 %337 %202 %201 %201 %289 %342
+ %344 = OpIAdd %uint %lane %247
+ %345 = OpAccessChain %ptr_out_u64 %out_var %201 %344
+               OpStore %345 %343
+ %346 = OpAccessChain %ptr_wg_u64 %wg_var %201
+               OpStore %346 %248
+ %347 = OpAccessChain %ptr_wg_u64 %wg_var %202
+               OpStore %347 %248
+ %348 = OpAccessChain %ptr_wg_u64 %wg_var %203
+               OpStore %348 %251
+ %349 = OpAccessChain %ptr_wg_u64 %wg_var %208
+               OpStore %349 %252
+ %350 = OpAccessChain %ptr_wg_u64 %wg_var %209
+               OpStore %350 %252
+ %351 = OpAccessChain %ptr_wg_u64 %wg_var %210
+               OpStore %351 %253
+ %352 = OpAccessChain %ptr_wg_u64 %wg_var %211
+               OpStore %352 %252
+ %353 = OpAccessChain %ptr_wg_u64 %wg_var %212
+               OpStore %353 %249
+ %354 = OpAccessChain %ptr_wg_u64 %wg_var %213
+               OpStore %354 %253
+ %355 = OpAccessChain %ptr_wg_u64 %wg_var %214
+               OpStore %355 %249
+ %356 = OpAccessChain %ptr_wg_u64 %wg_var %215
+               OpStore %356 %253
+ %357 = OpIAdd %uint %lane %205
+ %358 = OpAccessChain %ptr_wg_u64 %wg_var %357
+               OpStore %358 %292
+ %359 = OpIAdd %uint %lane %227
+ %360 = OpAccessChain %ptr_wg_u64 %wg_var %359
+               OpStore %360 %295
+ %361 = OpIAdd %uint %lane %235
+ %362 = OpAccessChain %ptr_wg_u64 %wg_var %361
+               OpStore %362 %298
+ %363 = OpIAdd %uint %lane %243
+ %364 = OpAccessChain %ptr_wg_u64 %wg_var %363
+               OpStore %364 %301
+               OpControlBarrier %203 %203 %204
+ %365 = OpAccessChain %ptr_wg_u64 %wg_var %201
+ %366 = OpAtomicIIncrement %uint64 %365 %202 %201
+ %367 = OpAccessChain %ptr_wg_u64 %wg_var %202
+ %368 = OpAtomicIDecrement %uint64 %367 %202 %201
+ %369 = OpAccessChain %ptr_wg_u64 %wg_var %203
+ %370 = OpAtomicIAdd %uint64 %369 %202 %201 %256
+ %371 = OpAccessChain %ptr_wg_u64 %wg_var %208
+ %372 = OpAtomicISub %uint64 %371 %202 %201 %259
+ %373 = OpAccessChain %ptr_wg_u64 %wg_var %209
+ %374 = OpAtomicSMin %uint64 %373 %202 %201 %262
+ %375 = OpAccessChain %ptr_wg_u64 %wg_var %210
+ %376 = OpAtomicUMin %uint64 %375 %202 %201 %265
+ %377 = OpAccessChain %ptr_wg_u64 %wg_var %211
+ %378 = OpAtomicSMax %uint64 %377 %202 %201 %268
+ %379 = OpAccessChain %ptr_wg_u64 %wg_var %212
+ %380 = OpAtomicUMax %uint64 %379 %202 %201 %271
+ %381 = OpAccessChain %ptr_wg_u64 %wg_var %213
+ %382 = OpAtomicAnd %uint64 %381 %202 %201 %274
+ %383 = OpAccessChain %ptr_wg_u64 %wg_var %214
+ %384 = OpAtomicOr %uint64 %383 %202 %201 %277
+ %385 = OpAccessChain %ptr_wg_u64 %wg_var %215
+ %386 = OpAtomicXor %uint64 %385 %202 %201 %280
+ %387 = OpIAdd %uint %lane %205
+ %388 = OpAccessChain %ptr_wg_u64 %wg_var %387
+ %389 = OpAtomicLoad %uint64 %388 %202 %201
+ %390 = OpIMul %uint %lane %206
+ %391 = OpIAdd %uint %390 %246
+ %392 = OpIAdd %uint %391 %201
+ %393 = OpAccessChain %ptr_out_u64 %out_var %201 %392
+               OpStore %393 %389
+ %394 = OpIAdd %uint %391 %202
+ %395 = OpAccessChain %ptr_out_u64 %out_var %201 %394
+ %396 = OpLoad %uint64 %388
+               OpStore %395 %396
+ %397 = OpIAdd %uint %lane %227
+ %398 = OpAccessChain %ptr_wg_u64 %wg_var %397
+               OpAtomicStore %398 %202 %201 %283
+ %399 = OpIMul %uint %lane %206
+ %400 = OpIAdd %uint %399 %246
+ %401 = OpIAdd %uint %400 %208
+ %402 = OpAccessChain %ptr_out_u64 %out_var %201 %401
+ %403 = OpLoad %uint64 %398
+               OpStore %402 %403
+ %404 = OpIAdd %uint %lane %235
+ %405 = OpAccessChain %ptr_wg_u64 %wg_var %404
+ %406 = OpAtomicExchange %uint64 %405 %202 %201 %286
+ %407 = OpIMul %uint %lane %206
+ %408 = OpIAdd %uint %407 %246
+ %409 = OpIAdd %uint %408 %209
+ %410 = OpAccessChain %ptr_out_u64 %out_var %201 %409
+               OpStore %410 %406
+ %411 = OpIAdd %uint %408 %210
+ %412 = OpAccessChain %ptr_out_u64 %out_var %201 %411
+ %413 = OpLoad %uint64 %405
+               OpStore %412 %413
+ %414 = OpIAdd %uint %lane %243
+ %415 = OpAccessChain %ptr_wg_u64 %wg_var %414
+ %416 = OpLoad %uint64 %415
+ %417 = OpBitwiseXor %uint64 %416 %250
+ %418 = OpBitwiseAnd %uint %lane %202
+ %419 = OpINotEqual %bool %418 %201
+ %420 = OpSelect %uint64 %419 %417 %416
+ %421 = OpAtomicCompareExchange %uint64 %415 %202 %201 %201 %289 %420
+ %422 = OpIMul %uint %lane %206
+ %423 = OpIAdd %uint %422 %246
+ %424 = OpIAdd %uint %423 %211
+ %425 = OpAccessChain %ptr_out_u64 %out_var %201 %424
+               OpStore %425 %421
+ %426 = OpIAdd %uint %423 %212
+ %427 = OpAccessChain %ptr_out_u64 %out_var %201 %426
+ %428 = OpLoad %uint64 %415
+               OpStore %427 %428
+               OpControlBarrier %203 %203 %204
+ %429 = OpAccessChain %ptr_wg_u64 %wg_var %201
+ %430 = OpLoad %uint64 %429
+ %431 = OpIMul %uint %lane %206
+ %432 = OpIAdd %uint %431 %246
+ %433 = OpIAdd %uint %432 %213
+ %434 = OpAccessChain %ptr_out_u64 %out_var %201 %433
+               OpStore %434 %430
+ %435 = OpAccessChain %ptr_wg_u64 %wg_var %202
+ %436 = OpLoad %uint64 %435
+ %437 = OpIMul %uint %lane %206
+ %438 = OpIAdd %uint %437 %246
+ %439 = OpIAdd %uint %438 %214
+ %440 = OpAccessChain %ptr_out_u64 %out_var %201 %439
+               OpStore %440 %436
+ %441 = OpAccessChain %ptr_wg_u64 %wg_var %203
+ %442 = OpLoad %uint64 %441
+ %443 = OpIMul %uint %lane %206
+ %444 = OpIAdd %uint %443 %246
+ %445 = OpIAdd %uint %444 %215
+ %446 = OpAccessChain %ptr_out_u64 %out_var %201 %445
+               OpStore %446 %442
+ %447 = OpAccessChain %ptr_wg_u64 %wg_var %208
+ %448 = OpLoad %uint64 %447
+ %449 = OpIMul %uint %lane %206
+ %450 = OpIAdd %uint %449 %246
+ %451 = OpIAdd %uint %450 %216
+ %452 = OpAccessChain %ptr_out_u64 %out_var %201 %451
+               OpStore %452 %448
+ %453 = OpAccessChain %ptr_wg_u64 %wg_var %209
+ %454 = OpLoad %uint64 %453
+ %455 = OpIMul %uint %lane %206
+ %456 = OpIAdd %uint %455 %246
+ %457 = OpIAdd %uint %456 %217
+ %458 = OpAccessChain %ptr_out_u64 %out_var %201 %457
+               OpStore %458 %454
+ %459 = OpAccessChain %ptr_wg_u64 %wg_var %210
+ %460 = OpLoad %uint64 %459
+ %461 = OpIMul %uint %lane %206
+ %462 = OpIAdd %uint %461 %246
+ %463 = OpIAdd %uint %462 %218
+ %464 = OpAccessChain %ptr_out_u64 %out_var %201 %463
+               OpStore %464 %460
+ %465 = OpAccessChain %ptr_wg_u64 %wg_var %211
+ %466 = OpLoad %uint64 %465
+ %467 = OpIMul %uint %lane %206
+ %468 = OpIAdd %uint %467 %246
+ %469 = OpIAdd %uint %468 %219
+ %470 = OpAccessChain %ptr_out_u64 %out_var %201 %469
+               OpStore %470 %466
+ %471 = OpAccessChain %ptr_wg_u64 %wg_var %212
+ %472 = OpLoad %uint64 %471
+ %473 = OpIMul %uint %lane %206
+ %474 = OpIAdd %uint %473 %246
+ %475 = OpIAdd %uint %474 %220
+ %476 = OpAccessChain %ptr_out_u64 %out_var %201 %475
+               OpStore %476 %472
+ %477 = OpAccessChain %ptr_wg_u64 %wg_var %213
+ %478 = OpLoad %uint64 %477
+ %479 = OpIMul %uint %lane %206
+ %480 = OpIAdd %uint %479 %246
+ %481 = OpIAdd %uint %480 %205
+ %482 = OpAccessChain %ptr_out_u64 %out_var %201 %481
+               OpStore %482 %478
+ %483 = OpAccessChain %ptr_wg_u64 %wg_var %214
+ %484 = OpLoad %uint64 %483
+ %485 = OpIMul %uint %lane %206
+ %486 = OpIAdd %uint %485 %246
+ %487 = OpIAdd %uint %486 %221
+ %488 = OpAccessChain %ptr_out_u64 %out_var %201 %487
+               OpStore %488 %484
+ %489 = OpAccessChain %ptr_wg_u64 %wg_var %215
+ %490 = OpLoad %uint64 %489
+ %491 = OpIMul %uint %lane %206
+ %492 = OpIAdd %uint %491 %246
+ %493 = OpIAdd %uint %492 %222
+ %494 = OpAccessChain %ptr_out_u64 %out_var %201 %493
+               OpStore %494 %490
+               OpReturn
+               OpFunctionEnd

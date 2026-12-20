@@ -3259,6 +3259,11 @@ class Model:
             return pc + wc
         # ---- G3a-i atomics: lane-serial RMW through the LSU ---------
         if opc == 228 or opc in self.ATOMOPS:
+            # 64-bit detect: the result type's byte size for result
+            # atomics, the stored value's type for AtomicStore (no
+            # result).  Mirrors RTL at_64_q (rsz_q / ot_sz_q).
+            _aty = vt[1] if opc == 228 else rty
+            is64 = self.sc.types.get(_aty, {}).get('size', 4) == 8
             if self.dead or self.helper():
                 # dead/helper lane: the RMW is a side effect — result
                 # register still written (0), memory untouched
@@ -3266,6 +3271,39 @@ class Model:
                     self.setres(rid, [0, 0, 0, 0], 1)
                 return pc + wc
             ptr = va[0]
+            if is64:
+                # two-word RMW: comp0 = low word at ptr_off, comp1 =
+                # high word at ptr_off+4.  Each lsu call bounds-checks
+                # its own word; bailing on the first OOB keeps the
+                # robust count at +1 like the RTL's single 8-byte check.
+                r0 = self.robust
+                lo = self.lsu(ptr[0], ptr[1], ptr[2], 0, False, 0, 'i')
+                if self.robust != r0:
+                    if opc != 228:
+                        self.setres(rid, [0, 0, 0, 0], 1)
+                    return pc + wc
+                lo = 0 if lo is None else lo
+                r0 = self.robust
+                hi = self.lsu(ptr[0], ptr[1], ptr[2], 1, False, 0, 'i')
+                if self.robust != r0:
+                    if opc != 228:
+                        self.setres(rid, [0, 0, 0, 0], 1)
+                    return pc + wc
+                hi = 0 if hi is None else hi
+                old = (hi << 32) | lo
+                val = ((va[1][1] << 32) | va[1][0]) \
+                    if opc not in (227, 232, 233) else 0
+                new = self.atomic_op64(opc, old, val,
+                                       ((va[2][1] << 32) | va[2][0])
+                                       if opc == 230 else 0)
+                if opc != 227:                # AtomicLoad never writes
+                    self.lsu(ptr[0], ptr[1], ptr[2], 0, True,
+                             new & 0xFFFFFFFF, 'i')
+                    self.lsu(ptr[0], ptr[1], ptr[2], 1, True,
+                             (new >> 32) & 0xFFFFFFFF, 'i')
+                if opc != 228:
+                    self.setres(rid, [lo, hi, 0, 0], 1)
+                return pc + wc
             r0 = self.robust
             old = self.lsu(ptr[0], ptr[1], ptr[2], 0, False, 0, 'i')
             if self.robust != r0:             # OOB: returns 0, no write
@@ -3452,6 +3490,37 @@ class Model:
         if opc == 242:
             return old ^ val
         return u32(old)
+
+    @staticmethod
+    def atomic_op64(opc, old, val, cmpv):
+        """RMW function — 64-bit; mirrored in shwave's f_atomic64."""
+        if opc == 227 or opc == 228 or opc == 229:
+            return u64(val)                        # load/xchg/store
+        if opc == 230:
+            return u64(val) if old == cmpv else u64(old)
+        if opc == 232:
+            return u64(old + 1)
+        if opc == 233:
+            return u64(old - 1)
+        if opc == 234:
+            return u64(old + val)
+        if opc == 235:
+            return u64(old - val)
+        if opc == 236:
+            return u64(min(s64(old), s64(val)))
+        if opc == 237:
+            return u64(min(old, val))
+        if opc == 238:
+            return u64(max(s64(old), s64(val)))
+        if opc == 239:
+            return u64(max(old, val))
+        if opc == 240:
+            return u64(old & val)
+        if opc == 241:
+            return u64(old | val)
+        if opc == 242:
+            return u64(old ^ val)
+        return u64(old)
 
     @staticmethod
     def nva(opc, wc, ops):

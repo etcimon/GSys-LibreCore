@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
     VkResult r;
     VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL,
                             "sh_oracle", 0, "sh", 0,
-                            VK_API_VERSION_1_1};
+                            VK_API_VERSION_1_2};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                 NULL, 0, &ai, 0, NULL, 0, NULL};
     VkInstance inst;
@@ -224,6 +224,12 @@ int main(int argc, char **argv) {
      * and enable it so the narrow-storage vectors get a real oracle. */
     VkPhysicalDevice16BitStorageFeatures f16 =
         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    /* 64-bit SSBO/Workgroup integer atomics need the
+     * VK_KHR_shader_atomic_int64 features (core in Vulkan 1.2); chain
+     * the query after the 16-bit-storage one. */
+    VkPhysicalDeviceShaderAtomicInt64Features f64a =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES};
+    f16.pNext = &f64a;
     VkPhysicalDeviceFeatures2 feat2 =
         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f16};
     vkGetPhysicalDeviceFeatures2(pd, &feat2);
@@ -247,6 +253,15 @@ int main(int argc, char **argv) {
         f16.uniformAndStorageBuffer16BitAccess;
     en16.storagePushConstant16 = f16.storagePushConstant16;
     en16.storageInputOutput16 = f16.storageInputOutput16;
+    /* chain the int64-atomics enable after 16-bit storage, and enable
+     * the base 64-bit-int/float shader features lavapipe exposes. */
+    VkPhysicalDeviceShaderAtomicInt64Features en64a =
+        {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES};
+    en64a.shaderBufferInt64Atomics = f64a.shaderBufferInt64Atomics;
+    en64a.shaderSharedInt64Atomics = f64a.shaderSharedInt64Atomics;
+    en16.pNext = &en64a;
+    en.shaderInt64 = feat.shaderInt64;
+    en.shaderFloat64 = feat.shaderFloat64;
     VkPhysicalDeviceFeatures2 en2 =
         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &en16, en};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en2,
