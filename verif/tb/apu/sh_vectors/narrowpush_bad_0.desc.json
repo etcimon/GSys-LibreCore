@@ -1,0 +1,1 @@
+{"gx": 1, "gy": 1, "gz": 1, "bindings": [{"set": 0, "binding": 0, "size": 64, "init": "/mnt/e/cva6/verif/tb/apu/sh_vectors/narrowpush_bad_0_in0.bin", "idx": 0, "dyn": 0, "kind": 7}], "push": [0, 16843009, 33686018, 50529027]}

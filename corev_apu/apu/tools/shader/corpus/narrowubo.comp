@@ -1,0 +1,16 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+layout(local_size_x = 8) in;
+// b0: uniform buffer (read-only) holding packed i16 then i8 members —
+// narrow LOAD from UNIFORM storage, widened to i32 for observation.
+layout(set = 0, binding = 0) uniform UBO { int16_t h[8]; int8_t b[8]; } u;
+// b1: widened i32 output
+layout(set = 0, binding = 1) buffer Out { int o[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    o[i]    = int(u.h[i]);   // i16 at UBO byte offset i*2
+    o[8+i]  = int(u.b[i]);   // i8 at UBO byte offset 16+i
+}

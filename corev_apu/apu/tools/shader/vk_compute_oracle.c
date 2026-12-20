@@ -539,7 +539,8 @@ int main(int argc, char **argv) {
         }
         VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                   NULL, 0, binds[i].size,
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                   VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
         if ((r = vkCreateBuffer(dev, &bci, NULL, &buf[i])) != VK_SUCCESS)
             die("vkCreateBuffer", r);

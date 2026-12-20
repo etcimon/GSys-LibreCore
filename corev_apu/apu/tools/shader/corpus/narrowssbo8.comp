@@ -1,0 +1,25 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+layout(local_size_x = 8) in;
+// b0: packed scalar-i8 input (1 byte/element, four per 32-bit word)
+layout(set = 0, binding = 0) buffer InB  { int8_t inb[]; };
+// b1: widened i32 output — outw[4i+c]=sext(inb[4i+c])
+layout(set = 0, binding = 1) buffer OutW { int outw[]; };
+// b2: narrow scalar-i8 output — round-trip pack check
+layout(set = 0, binding = 2) buffer OutB { int8_t outb[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    int8_t a = inb[4u * i];
+    int8_t b = inb[4u * i + 1u];
+    int8_t c = inb[4u * i + 2u];
+    int8_t d = inb[4u * i + 3u];
+    outw[4u * i]      = int(a);
+    outw[4u * i + 1u] = int(b);
+    outw[4u * i + 2u] = int(c);
+    outw[4u * i + 3u] = int(d);
+    outb[4u * i]      = a;
+    outb[4u * i + 1u] = b;
+    outb[4u * i + 2u] = c;
+    outb[4u * i + 3u] = d;
+}

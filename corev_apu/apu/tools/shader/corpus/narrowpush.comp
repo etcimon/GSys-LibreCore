@@ -1,0 +1,16 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+layout(local_size_x = 8) in;
+// push-constant block (read-only): i16 then i8 members — narrow LOAD
+// from PUSHCONST storage via the inline push_q path, widened to i32.
+layout(push_constant) uniform PC { int16_t h[4]; int8_t b[8]; } pc;
+// b0: widened i32 output
+layout(set = 0, binding = 0) buffer Out { int o[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    o[i]    = int(pc.h[i & 3]);   // i16 at push byte offset (i&3)*2
+    o[8+i]  = int(pc.b[i & 7]);   // i8 at push byte offset 8+(i&7)
+}

@@ -1361,6 +1361,28 @@ DESC = {
     'narrowssbo_v': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          mut=False, infn=narrow_in,
                          bindings=[(0, 0, 8, 0), (0, 1, 8, 1)]),
+    # narrowubo: i16/i8 members of a read-only UNIFORM buffer — narrow
+    # LOAD from SC_UNIFORM widened to i32.  std140 pads both arrays to
+    # stride 16, so h[i] sits at byte i*16 and b[i] at 128+i*16; the
+    # block is 256B = 64 words (kind 6 = UNIFORM_BUFFER).
+    'narrowubo':    dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=narrow_in,
+                         bindings=[(0, 0, 64, 0, 6 << 16),
+                                   (0, 1, 16, 1)]),
+    # narrowpush: i16/i8 members of a push-constant block — narrow LOAD
+    # from SC_PUSHCONST through the inline push_q path, widened to i32.
+    # Push constants pack tightly (h[4]i16 @0..7, b[8]i8 @8..15) = 4
+    # push words; only the Out SSBO is a real binding.
+    'narrowpush':   dict(groups=(1, 1, 1), fmt='i', push=4, cf=False,
+                         mut=False,
+                         bindings=[(0, 0, 16, 1)]),
+    # narrowssbo8: scalar-i8 SSBO round-trip — 4 i8 elements per
+    # invocation (byte offsets 0..3 of each word lane), esign-extended
+    # load + packed store strobes at byte granularity 1.
+    'narrowssbo8':  dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=narrow_in,
+                         bindings=[(0, 0, 8, 0), (0, 1, 32, 1),
+                                   (0, 2, 8, 1)]),
     # ---- G3a-ii §7d SFU corpus --------------------------------------
     # One shader per op family; sfu_in feeds domain-spanning inputs
     # incl. specials and SFU_OPS maps every output word to its op
