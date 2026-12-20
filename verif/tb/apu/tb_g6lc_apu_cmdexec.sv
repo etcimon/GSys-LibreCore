@@ -742,11 +742,13 @@ module tb_g6lc_apu_cmdexec;
 
     // ---- case 5: two buffers in one submit -------------------------------
     // (DRAW_EXT would now gate on a bound graphics pipeline + active
-    // attachment; RESOLVE_IMAGE stays a plain work record)
+    // attachment; CLEAR_ATTACHMENTS stays a plain work record —
+    // RESOLVE_IMAGE routes through the Xfer operand resolver since
+    // 3f161b20c and needs real image operands)
     tb_drv = 1'b1;
     cr_op(APU_CMDREC_OP_BEGIN, cbd[3], 0, '0);
     cr_op(APU_CMDREC_OP_APPEND, cbd[3], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 4));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 4));
     cr_op(APU_CMDREC_OP_END, cbd[3], 0, '0);
     cr_op(APU_CMDREC_OP_BEGIN, cbd[4], 0, '0);
     // bound state is per primary command buffer (the executor clears
@@ -765,7 +767,7 @@ module tb_g6lc_apu_cmdexec;
       wait_fence(3, 4000);
       check("two-buf work", work_i == w0 + 2);
       check("buf order0",
-            got_work[w0] == APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT);
+            got_work[w0] == APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT);
       check("buf order1",
             got_work[w0 + 1] == APU_VN_TYPE_VK_CMD_DISPATCH_EXT);
       check("two-buf ok", flost[3] === 1'b0);
@@ -808,11 +810,12 @@ module tb_g6lc_apu_cmdexec;
     // §7b/5a-ii: a DISPATCH here would enter the full descriptor
     // assembly (the CAFE dset handles resolve to nothing) and a DRAW
     // now loses the submission without a bound graphics pipeline +
-    // attachment; probe the snap through a plain work record instead.
-    // Dispatch assembly itself is covered end-to-end in
-    // tb_g6lc_apu_vgtop.
+    // attachment; probe the snap through a plain work record instead
+    // (CLEAR_ATTACHMENTS — RESOLVE_IMAGE is Xfer-routed since
+    // 3f161b20c and would lose on operand resolution).  Dispatch
+    // assembly itself is covered end-to-end in tb_g6lc_apu_vgtop.
     cr_op(APU_CMDREC_OP_APPEND, cbd[5], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'h4));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'h4));
     cr_op(APU_CMDREC_OP_END, cbd[5], 0, '0);
     tb_drv = 1'b0;
     begin
@@ -863,11 +866,11 @@ module tb_g6lc_apu_cmdexec;
     tb_drv = 1'b1;
     cr_op(APU_CMDREC_OP_BEGIN, cbd[6], 0, '0);
     cr_op(APU_CMDREC_OP_APPEND, cbd[6], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'h8));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'h8));
     cr_op(APU_CMDREC_OP_END, cbd[6], 0, '0);
     cr_op(APU_CMDREC_OP_BEGIN, cbd[7], 0, '0);
     cr_op(APU_CMDREC_OP_APPEND, cbd[7], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'h9));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'h9));
     cr_op(APU_CMDREC_OP_END, cbd[7], 0, '0);
     tb_drv = 1'b0;
     begin
@@ -2278,7 +2281,7 @@ module tb_g6lc_apu_cmdexec;
       pay_magic = 32'hCAFE_0000;
     end
     cr_op(APU_CMDREC_OP_APPEND, cbd[18], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'hC));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'hC));
     cr_op(APU_CMDREC_OP_END, cbd[18], 0, '0);
     tb_drv = 1'b0;
     begin
@@ -2583,11 +2586,11 @@ module tb_g6lc_apu_cmdexec;
     tb_drv = 1'b1;
     cr_op(APU_CMDREC_OP_BEGIN, cbd[8], 0, '0);
     cr_op(APU_CMDREC_OP_APPEND, cbd[8], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'hA));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'hA));
     cr_op(APU_CMDREC_OP_END, cbd[8], 0, '0);
     cr_op(APU_CMDREC_OP_BEGIN, cbd[9], 0, '0);
     cr_op(APU_CMDREC_OP_APPEND, cbd[9], 0,
-          mkrec(APU_VN_TYPE_VK_CMD_RESOLVE_IMAGE_EXT, 0, 0, 32'hB));
+          mkrec(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT, 0, 0, 32'hB));
     cr_op(APU_CMDREC_OP_END, cbd[9], 0, '0);
     tb_drv = 1'b0;
     begin

@@ -139,8 +139,8 @@ package g6lc_apu_cmdexec_pkg;
   } apu_cmdexec_fence_e;
 
   // XFER-class record types: shared by cmdexec operand resolution and
-  // vgtop routing.  ResolveImage(_2) is deliberately excluded — a
-  // multisample resolve is not an I2I copy.
+  // vgtop routing.  ResolveImage(_2) is Xfer-routed (3f161b20c) — the
+  // xfer engine's RESOLVE op performs the multisample average.
   function automatic logic apu_cmdexec_is_xfer(input logic [31:0] ctype);
     case (ctype)
       32'(g6lc_apu_vn_pkg::APU_VN_TYPE_VK_CMD_COPY_BUFFER_EXT),
