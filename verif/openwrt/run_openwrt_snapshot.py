@@ -41,6 +41,11 @@ RESUMECHECK_TS = ROOT / "verif/net/resumecheck.ts"
 DEFAULT_VLT_DIR = "/opt/testharness/toolchains/verilator-v5.008-g6lc-clkskip"
 DEFAULT_RUNTIME_DIGEST = "1248bcd5fbaec2640ef0ef0422a54d948618bb154c0f16a881b78b09b47786a4"
 DEFAULT_GCC_DIR = "/opt/testharness/toolchains/gcc-16.2.0-znver4"
+DEFAULT_DIAG_FLAGS = (
+    "+smt_cyc_progress=500000",
+    "+stall_census",
+    "+hang_dump=8000",
+)
 DEFAULT_RESUME_LINE = "cat /etc/openwrt_release 2>/dev/null || true; uname -a; cat /proc/uptime"
 
 
@@ -72,6 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--cycle", type=int, help="optional diagnostic cycle boundary instead of --marker")
     sv.add_argument("--cap", type=int, default=400000000, help="absolute cycle cap")
     sv.add_argument("--tohost", type=lambda x: int(x, 0), default=0)
+    sv.add_argument("--no-diag", action="store_true",
+                    help="omit default +smt_cyc_progress/+stall_census/+hang_dump tracedb flags")
+    sv.add_argument("--extra-flag", dest="extra_flags", action="append", default=[],
+                    help="additional simulator +plusarg passed to hyp8_snapshot.py save")
 
     rs = sub.add_parser("resume", help="resume a saved OpenWrt snapshot and inject shell or Bun commands")
     rs.add_argument("tag", help="new resume run tag under /opt/testharness/runs/hyp8-snapshots/<tag>")
@@ -137,6 +146,9 @@ def build_command(args: argparse.Namespace, py: str = sys.executable) -> list[li
                "--model", resolve_remote_model(args.model),
                "--firmware", resolve_remote_firmware(args.firmware),
                "--cap", str(args.cap), "--tohost", hex(args.tohost)]
+        diag_flags = [] if getattr(args, "no_diag", False) else list(DEFAULT_DIAG_FLAGS)
+        for fl in [*diag_flags, *(getattr(args, "extra_flags", None) or [])]:
+            cmd.extend(["--extra-flag", fl])
         if args.cycle is not None:
             cmd.extend(["--cycle", str(args.cycle)])
         else:

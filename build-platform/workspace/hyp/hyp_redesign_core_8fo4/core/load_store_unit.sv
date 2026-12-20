@@ -760,12 +760,12 @@ module load_store_unit
     assign lsu_ctrl_pre          = lsu_ctrl_byp;
   end
 
-  logic                                  zic_ld_replay, lu_replay_fu, lu_iq_replay_fu;
-  logic [G6LCCfg.TRANS_ID_BITS-1:0]      zic_ld_replay_id, lu_replay_id_fu, lu_iq_replay_tid_fu;
-  assign lu_replay_o    = zic_ld_replay | lu_replay_fu;
-  assign lu_replay_id_o = zic_ld_replay ? zic_ld_replay_id : lu_replay_id_fu;
-  assign replay_o       = zic_ld_replay | lu_iq_replay_fu;
-  assign replay_tid_o   = zic_ld_replay ? zic_ld_replay_id : lu_iq_replay_tid_fu;
+  logic                                  zic_ld_replay, lu_replay_fu, lu_iq_replay_fu, st_replay_fu;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0]      zic_ld_replay_id, lu_replay_id_fu, lu_iq_replay_tid_fu, st_replay_id_fu;
+  assign lu_replay_o    = zic_ld_replay | st_replay_fu | lu_replay_fu;
+  assign lu_replay_id_o = zic_ld_replay ? zic_ld_replay_id : (st_replay_fu ? st_replay_id_fu : lu_replay_id_fu);
+  assign replay_o       = zic_ld_replay | st_replay_fu | lu_iq_replay_fu;
+  assign replay_tid_o   = zic_ld_replay ? zic_ld_replay_id : (st_replay_fu ? st_replay_id_fu : lu_iq_replay_tid_fu);
 
   g6lc_zicclsm #(
       .G6LCCfg   (G6LCCfg),
@@ -897,6 +897,8 @@ module load_store_unit
       // to memory arbiter
       .req_port_i           (dcache_req_ports_i[2]),
       .req_port_o           (dcache_req_ports_o[2]),
+      .st_replay_o          (st_replay_fu),
+      .st_replay_id_o       (st_replay_id_fu),
       .storamic_resync_i    (storamic_resync_i)
   );
 

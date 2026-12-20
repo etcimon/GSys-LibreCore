@@ -74,6 +74,8 @@ module g6lc_fe_btb_check
 
   localparam g6lc_fetch_pkg::fetch_geo_t Geo = g6lc_fetch_pkg::geo(G6LCCfg);
   localparam int unsigned NrPos = G6LCCfg.INSTR_PER_FETCH;
+  localparam int unsigned BLOCK_W = G6LCCfg.FETCH_ALIGN_BITS;
+  localparam int unsigned SUB_W = (BLOCK_W > 1) ? (BLOCK_W - 1) : 1;
   localparam int unsigned EW = (HypCfg.FeEpochBits > 0) ? HypCfg.FeEpochBits : 1;
 
   // ------------------------------------------------------------------
@@ -131,13 +133,16 @@ module g6lc_fe_btb_check
   // Lowest-position hit wins (cf_select iterates high-to-low and the lowest
   // keeps precedence through the final write).
   logic                    btb_hit;
+  logic [SUB_W-1:0]        btb_slot;
   logic [G6LCCfg.VLEN-1:0] btb_target;
   always_comb begin
     btb_hit    = 1'b0;
+    btb_slot   = '0;
     btb_target = '0;
     for (int unsigned i = 0; i < NrPos; i++) begin
       if (chk_pred[i].valid && !btb_hit) begin
         btb_hit    = 1'b1;
+        btb_slot   = SUB_W'(i);
         btb_target = chk_pred[i].target_address;
       end
     end
@@ -221,7 +226,9 @@ module g6lc_fe_btb_check
   // the hit target on a hit, not-taken on a miss. A RAS-agreed taken guess is
   // already right and is left alone.
   assign train_valid_o  = live && HypCfg.FeNextlineUntagged && ov1;
-  assign train_pc_o     = chk_vaddr_q;
+  assign train_pc_o     = (btb_hit && (BLOCK_W > 1))
+                          ? {chk_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W], btb_slot, 1'b0}
+                          : chk_vaddr_q;
   assign train_taken_o  = btb_hit;
   assign train_target_o = btb_target;
 

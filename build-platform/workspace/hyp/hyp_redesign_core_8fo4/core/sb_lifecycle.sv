@@ -449,7 +449,8 @@ module sb_lifecycle
                           G6LCCfg.TRANS_ID_BITS'(s)) && mem_q[s].issued;
     assign lur_fcol[s] = (lu_replay_id_i ==
                           G6LCCfg.TRANS_ID_BITS'(s)) &&
-                         (mem_q[s].sbe.fu == g6lc_core_pkg::LOAD);
+                         ((mem_q[s].sbe.fu == g6lc_core_pkg::LOAD) ||
+                          (mem_q[s].sbe.fu == g6lc_core_pkg::STORE));
   end
   assign vio_issued_c = |vio_col;
   assign lur_issued_c = |lur_vcol;
@@ -585,7 +586,8 @@ module sb_lifecycle
     assign l_hit = G6LCCfg.OoOEn && lu_replay_i &&
 `ifdef G6LC_MUT_T1_SBLC
                    mem_q[lu_replay_id_i].issued &&
-                   (mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::LOAD) &&
+                   ((mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::LOAD) ||
+                    (mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::STORE)) &&
 `else
                    lur_issued_c && lur_load_c &&
 `endif
@@ -1072,7 +1074,8 @@ module sb_lifecycle
         else $error("sb_lifecycle: equiv vio_issued");
       g6lc_t1_sblc_l: assert ({lur_issued_c, lur_load_c} ===
           {mem_q[lu_replay_id_i].issued,
-           (mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::LOAD)})
+           ((mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::LOAD) ||
+            (mem_q[lu_replay_id_i].sbe.fu == g6lc_core_pkg::STORE))})
         else $error("sb_lifecycle: equiv lu_replay");
 `endif
     end

@@ -22,10 +22,19 @@ MEDIA_FORMAT = "g6lc-storamic-flash-hex64-v1"
 SAFE_DEST_RE = re.compile(r"/[A-Za-z0-9_./-]{1,120}")
 
 
-def make_flags(tohost=0):
-    if not tohost:
-        return list(FLAGS)
-    return [f"+tohost_addr={tohost:#x}", "+debug_disable", "+rvfi_notrace", "+core_notrace"]
+SAFE_FLAG_RE = re.compile(r"\+[A-Za-z0-9_.-]{1,64}(?:=[A-Za-z0-9_./:-]{1,120})?")
+
+
+def make_flags(tohost=0, extra_flags=None):
+    base = list(FLAGS) if not tohost else [
+        f"+tohost_addr={tohost:#x}", "+debug_disable", "+rvfi_notrace", "+core_notrace"
+    ]
+    for fl in extra_flags or ():
+        if not SAFE_FLAG_RE.fullmatch(fl):
+            raise ValueError(f"invalid simulator plusarg: {fl}")
+        if fl not in base:
+            base.append(fl)
+    return base
 
 
 def format_bun_script(script_text, dest="/tmp/g6lc_resume_script.ts"):
@@ -221,7 +230,7 @@ def worker(job):
         model = pin(job["model"], run / "model", executable=True)
         firmware = pin(job["firmware"], run / "firmware.elf")
         cap = job["cap"]
-        flags = make_flags(job.get("tohost", 0))
+        flags = make_flags(job.get("tohost", 0), job.get("extra_flags"))
     identity = dict(format=FORMAT, model=model, firmware=firmware, cap=cap,
                     model_sha256=digest(Path(model)), firmware_sha256=digest(Path(firmware)),
                     flags=flags, threads=2)
@@ -384,6 +393,8 @@ def main():
     save.add_argument("--tohost", type=lambda x: int(x, 0), default=0,
                       help="optional HTIF tohost address armed inside the saved model")
     save.add_argument("--cap", type=int, default=2000000000)
+    save.add_argument("--extra-flag", dest="extra_flags", action="append", default=[],
+                      help="additional allowlisted +plusarg recorded in snapshot identity (repeatable)")
     mode = save.add_mutually_exclusive_group(required=True)
     mode.add_argument("--marker")
     mode.add_argument("--cycle", type=int)
@@ -421,6 +432,10 @@ def main():
     if args.action == "save" and not 0 <= args.tohost < 2**64:
         parser.error("invalid tohost address")
     if args.action == "save":
+        try:
+            make_flags(args.tohost, args.extra_flags)
+        except ValueError as exc:
+            parser.error(str(exc))
         if args.cycle is not None:
             if not 10 < args.cycle < args.cap:
                 parser.error("cycle must follow reset and precede cap")

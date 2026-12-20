@@ -17,8 +17,9 @@ checkpoint. A compatible model must reach the prompt once.
 
 | Path | Role |
 | --- | --- |
-| `verif/regress/remote/hyp8_snapshot.py` | Remote worker & CLI (`save`, `resume`, `send`, `status`, `media-save`, `snap-to-media`, `media-restore`). |
-| `verif/openwrt/run_openwrt_snapshot.py` | End-to-end OpenWrt `--savable` orchestrator (`build-model`, `build-asset`, `save`, `resume`, `status`). |
+| `verif/regress/remote/hyp8_snapshot.py` | Remote worker & CLI (`save`, `resume`, `send`, `status`, `media-save`, `snap-to-media`, `media-restore`; repeatable `--extra-flag` pinned into `checkpoint.json` `identity.flags`). |
+| `verif/openwrt/run_openwrt_snapshot.py` | End-to-end OpenWrt `--savable` orchestrator (`build-model`, `build-asset`, `save`, `resume`, `status`; injects `+smt_cyc_progress=500000`, `+stall_census`, `+hang_dump=8000` by default unless `--no-diag`). |
+| `verif/regress/remote/hyp8/tracedb/ingest.py` | SQLite trace/telemetry ingester supporting `hyp8-snapshots/<tag>` directly (`run.log`, `uart.txt`, `state.json`, `checkpoint.json`, `[snapshot] saved/restored`, `[pubc]`/`[relstall]`, and `G6LC_OPENWRT_READY` / `RESVAL_*` verdicts). |
 | `verif/openwrt/snapready_init.sh` | Console-primed OpenWrt `/init` that opens `/dev/ttyS0` **before** emitting `G6LC_OPENWRT_READY\n`, then `exec /bin/sh -i`. |
 | `verif/openwrt/build_netboot_asset.py` | OpenWrt `fw_payload.elf` builder with `/init` injection (`inject_initramfs_init.py`), fast rootfs pruning, and initcall table patching. |
 | `verif/net/build_bun_rootfs.py` | Packages `riscv64-musl` `/usr/bin/bun`, musl runtime libs, and `netvalidate.ts` / `periphcheck.ts` / `resumecheck.ts` into `bun-rootfs.cpio`. |
@@ -54,24 +55,60 @@ export MSYS_NO_PATHCONV=1  # only needed from Windows Git Bash
 o=verif/openwrt/run_openwrt_snapshot.py
 
 # 1. Build a --savable scalar hyp8 model (add --mc for g6lc64_hyp8_mc):
-python "$o" build-model --tag hyp8-save-r132-01
+python "$o" build-model --tag hyp8-save-r132-04
 
 # 2. Build the console-primed OpenWrt firmware asset (snapready_init.sh):
 python "$o" build-asset --tag snapready01
 
-# 3. Boot once to G6LC_OPENWRT_READY and seal snapshot.bin:
-python "$o" save owrt-r132-ready01 --model hyp8-save-r132-01 --firmware snapready01
-python "$o" status owrt-r132-ready01
+# 3. Boot once to G6LC_OPENWRT_READY and seal snapshot.bin
+#    (automatically passes +smt_cyc_progress=500000, +stall_census, +hang_dump=8000):
+python "$o" save owrt-r132-ready04 --model hyp8-save-r132-04 --firmware snapready01
+python "$o" status owrt-r132-ready04
 
 # 4a. Resume into the live OpenWrt /bin/sh session with shell commands:
-python "$o" resume owrt-r132-shell01 --from owrt-r132-ready01 \
+python "$o" resume owrt-r132-shell01 --from owrt-r132-ready04 \
   --line 'cat /etc/openwrt_release; uname -a; cat /proc/uptime'
 python "$o" status owrt-r132-shell01
 
 # 4b. Or resume and inject the Bun post-resumption validation suite (requires /usr/bin/bun in rootfs):
-python "$o" resume owrt-r132-bun01 --from owrt-r132-ready01 --bun-resumecheck
+python "$o" resume owrt-r132-bun01 --from owrt-r132-ready04 --bun-resumecheck
 python "$o" status owrt-r132-bun01
 ```
+
+> **Windows host note:** Native Windows `ssh.exe` does not support OpenSSH `-M`
+> `ControlMaster` multiplexing used by `testharness_proxy.py`. From Windows,
+> invoke remote snapshot commands inside WSL (`wsl -e bash -lc "cd /mnt/e/cva6 && ..."`)
+> or route proxy calls through `MSYS_NO_PATHCONV=1 bun build-platform/src/cli/index.ts remote -- ...`.
+
+### Live telemetry and `tracedb` ingestion (`ingest.py`)
+
+`hyp8_snapshot.py save` accepts repeatable `--extra-flag +<plusarg>` options
+(allowlisted in `hyp8_tb.cpp`), records them inside `checkpoint.json`
+`identity["flags"]`, and automatically re-applies the identical flag list on
+`resume` so `verify()` enforces flag parity alongside `model_sha256`,
+`firmware_sha256`, and `cap`. `run_openwrt_snapshot.py save` enables
+`+smt_cyc_progress=500000`, `+stall_census`, and `+hang_dump=8000` by default
+(pass `--no-diag` to omit) so detached runs emit queryable retirement heartbeats
+and hang diagnostics instead of spinning silently if a core stalls before the
+UART marker.
+
+`verif/regress/remote/hyp8/tracedb/ingest.py` discovers `hyp8-snapshots/<tag>`
+directly (accepting either `<tag>` or `hyp8-snapshots/<tag>` under `--runs-root`):
+
+```bash
+python3 /opt/testharness/tracedb/ingest.py \
+  --db /opt/testharness/tracedb/hyp8-trace.sqlite \
+  --runs-root /opt/testharness/runs \
+  --force owrt-r132-ready04 owrt-r132-bun01
+```
+
+- **Events extracted:** `snapshot.saved` and `snapshot.restored` (`[snapshot] ...`),
+  `progress.cycprog` (`[cycprog]`), `hang.*` (`[hang]`), `stall.lu_pub` (`[pubc]`),
+  and `stall.lsq_rel` (`[relstall]`), plus symbol loading from pinned `firmware.elf`.
+- **Snapshot verdicts:** `saved` (sealed live checkpoint), `pass` (`RESVAL_ALL_PASS`,
+  `RESVAL_SUMMARY: ... fail=0`, or Storamic `recovered`), `shell`
+  (`G6LC_OPENWRT_READY` / `G6LC_LINUX_SHELL`), `wedged` (non-idle `hang` or RTL
+  `assert`), `stopped` (`SIGTERM` / timeout exit `124`/`143`), or `running`.
 
 ### Direct manual workflow (`build_closure.py` + `hyp8_snapshot.py`)
 
@@ -247,8 +284,38 @@ execution of `resumecheck.ts` / `periphcheck.ts`:
 ```bash
 bun test verif/net/snapshot_bun.test.ts
 (cd build-platform && bun test test/snapshot-verif.test.ts)
-PYTHONPATH=verif/regress/remote python verif/regress/remote/test_hyp8_snapshot.py
+PYTHONPATH=verif/regress/remote:verif/regress/remote/hyp8 python verif/regress/remote/test_hyp8_snapshot.py
 ```
+*(On Windows PowerShell/CMD, separate `PYTHONPATH` entries with `;` instead of `:`.)*
+
+## Core RTL forward-progress invariants for OpenWrt boot & snapshot
+
+- **`FeNextlineTagged` sub-block CF offset & split-window override (`g6lc_fe_nextline.sv`, `g6lc_fe_override.sv`, `g6lc_fe_btb_check.sv`, `frontend.sv`):**
+  Under 128-bit fetch (`BLOCK_W = 4`) + `FeNextlineTagged`, an intra-block forward
+  jump (e.g. OpenSBI `printi` `0x80008aea: c.j 0x80008aee` landing on a 32-bit
+  split instruction at `+14`) shares the same block index and tag as its target.
+  `g6lc_fe_nextline` therefore stores each cached CF's start halfword offset
+  `lsub_q` (`SUB_W = BLOCK_W - 1` bits) and requires `rd_sub <= rd_sel_sub` on
+  tagged read-ahead hits so mid-block entries past an earlier CF fall through to
+  `next_block` instead of self-looping (while backward intra-block loops with
+  `rd_sub <= lsub_q` continue predicting taken). As defense in depth,
+  `g6lc_fe_override` also arms `fallthrough_override` (with immediate
+  `train_uncond_o` unlearn) when `l_line_taken_q` steers a zero-instruction
+  split/prefix-filtered window (`!(|instruction_valid)`), while preserving
+  backpressure immunity when `|instruction_valid && !(|consumed_i)`.
+- **Speculative store `WAIT_TRANSLATION` / `WAIT_STORE_READY` bounded replay (`store_unit.sv`, `load_store_unit.sv`, `g6lc_zicclsm.sv`, `sb_lifecycle.sv`):**
+  With `lsu_no_walk` suppressing wrong-path PTW walks on non-commit-head loads
+  and stores (`trans_id != commit_tran_id_i`), a surviving speculative store that
+  misses in the DTLB (or stalls in `WAIT_STORE_READY`) cannot wait indefinitely
+  at the `lsu_bypass` head: four younger loads in `iss_q` (`iss_v_q = '1`) stall
+  on `lsu_ready = 0` and block `pres_q[0]` (the older commit-head branch/op) from
+  issuing (`tracedb` `run 13662`). `store_unit` mirrors `load_unit`'s
+  `WSL_REPLAY_AFTER` contract via `swt_cnt_q` (`SWT_REPLAY_AFTER = 32`), popping
+  the speculative store and asserting `st_replay_o` → `lu_replay_o` / `replay_o`
+  (`sb_lifecycle` accepts `LOAD` or `STORE` on `lu_replay_i`, and `g6lc_zicclsm`
+  likewise hands back unchecked cross-word split stores before beat 0 enters the
+  store buffer) so the store refetches cleanly once it becomes the commit head
+  (`hyp8-save-r132-04`, `tracedb` `run 13673`: 0 hangs/asserts, 0 `ptw_err`).
 
 ## State boundary and post-restore DMI quiesce
 

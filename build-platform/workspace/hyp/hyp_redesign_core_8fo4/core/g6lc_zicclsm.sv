@@ -218,7 +218,7 @@ module g6lc_zicclsm
     // ~160-bit `orig_d` and ~160-bit `ctrl_o` mux loads from the FSM/completion cone.
     logic split_orig_go, split_ctrl_go, split_ctrl_rep, split_fsm_go, split_fsm_rep;
 `ifndef G6LC_MUT_ZICCLSM_UNCHECKED_SPLIT
-    wire unchk_ld_blk = G6LCCfg.OoOEn && (ctrl_i.fu == LOAD) && !ld_head_checked_i;
+    wire unchk_ld_blk = G6LCCfg.OoOEn && fu_ls && !ld_head_checked_i;
 `else
     wire unchk_ld_blk = 1'b0;
 `endif
@@ -297,8 +297,8 @@ module g6lc_zicclsm
             pop_st_byp_o = 1'b0;
           end else if (split_fsm_rep) begin
             state_d        = IDLE;
-            pop_ld_byp_o   = 1'b1;
-            pop_st_byp_o   = 1'b0;
+            pop_ld_byp_o   = (ctrl_i.fu == LOAD);
+            pop_st_byp_o   = (ctrl_i.fu == STORE);
             ld_replay_o    = 1'b1;
             ld_replay_id_o = ctrl_i.trans_id;
           end else if (split_fsm_go) begin

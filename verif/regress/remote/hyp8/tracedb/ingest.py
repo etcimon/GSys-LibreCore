@@ -146,7 +146,11 @@ ETYPES = {
     'stall.coh': ('liveness', '', '+smt_stats coherence-hub AR/AW slot or invalidation live past the gap / at final'),
     'stall.xbar': ('liveness', '', 'xbar demux AR/AW offered and refused (id counter full / foreign select / slave)'),
     'stall.dcache': ('liveness', '', 'L1 D-cache read requests pending with no grant'),
+    'stall.lu_pub': ('liveness', '', 'load_unit [pubc] periodic publish-gate stall census'),
+    'stall.lsq_rel': ('liveness', '', 'g6lc_lsq_release [relstall] periodic unresolved-store stall probe'),
     'progress.cycprog': ('progress', '', '+smt_cyc_progress per-hart retire/last-pc heartbeat'),
+    'snapshot.saved': ('checkpoint', '', 'Verilator --savable live snapshot completed and sealed'),
+    'snapshot.restored': ('checkpoint', '', 'Verilator --savable live snapshot restored cleanly'),
     'storamic.ckpt.state': ('checkpoint', '', 'native Storamic checkpoint controller state transition/final census'),
     'storamic.ckpt.error': ('checkpoint', '', 'native Storamic checkpoint error/locked recovery evidence'),
     'storamic.preload': ('checkpoint', '', 'testbench preload into checkpoint boot memory after boot_ready'),
@@ -468,6 +472,29 @@ def parse_log(run):
                 run.ev('seqgap', 'seqgap', core=core_of(s),
                        addr=hx(kv['front']) if 'front' in kv else None,
                        pc=hx(kv['redpc']) if 'redpc' in kv else None, aux=f"src={kv.get('src')}", raw=s)
+            elif s.startswith('[pubc] t='):
+                kv = dict(RE_KV.findall(s))
+                run.set_cyc(_kvi(kv, 't', run.cycle))
+                run.ev('stall', 'stall.lu_pub', core=core_of(s),
+                       aux=f"st={kv.get('st')} lsu_rdy={kv.get('lsu_rdy')}",
+                       detail=kv, raw=s)
+            elif s.startswith('[relstall] t='):
+                kv = dict(RE_KV.findall(s))
+                cyc = _kvi(kv, 't', run.cycle)
+                run.set_cyc(cyc)
+                if not run.rows or run.rows[-1][1] != cyc or run.rows[-1][6] != 'stall.lsq_rel':
+                    run.ev('stall', 'stall.lsq_rel', core=core_of(s),
+                           aux=f"ldid={kv.get('ldid')} unres={kv.get('unres')}",
+                           detail=kv, raw=s)
+            elif s.startswith('[snapshot] '):
+                kv = dict(RE_KV.findall(s))
+                cyc = _kvi(kv, 'cycle', run.cycle)
+                run.set_cyc(cyc)
+                kind_s = 'saved' if ' saved ' in s else ('restored' if ' restored ' in s else 'other')
+                run.ev('snapshot', f'snapshot.{kind_s}',
+                       aux=f"cycle={cyc}", detail=kv, raw=s)
+                if kind_s == 'saved' and run.verdict is None:
+                    run.verdict = 'saved'
             elif s.startswith('[tlb]'):
                 kv = dict(RE_KV.findall(s))
                 mk = re.search(r' c=\d+ (\w+)', s)
@@ -801,6 +828,11 @@ def analyze_run_events(db, run_id):
             bucket, evidence = 'primary-candidate', 'model-assert'
         elif cls == 'progress':
             bucket, evidence = 'progress', 'progress'
+        elif cls == 'snapshot':
+            bucket, evidence = 'progress', et
+        elif cls == 'storamic':
+            bucket, evidence = (('primary-candidate', 'storamic-error')
+                                if et == 'storamic.ckpt.error' else ('progress', et))
         elif cls == 'verdict':
             bucket, evidence = 'verdict', 'verdict'
         elif cls == 'tlb':
@@ -862,7 +894,7 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         run.verdict = f'fail(storamic-{why or "failed"})'
     elif meta.get('ckpt_pass') is True and run.verdict in (None, 'pass'):
         run.verdict = 'pass'
-    if run.verdict is None and kind != 'witness':
+    if run.verdict is None and kind not in ('witness', 'snapshot'):
         # no harness end-of-test line: a runner wall-clock kill ('timeout') or
         # a log still being written. Never a pass.
         run.verdict = {'timeout': 'killed(wall)', 'build_fail': 'build_fail',
@@ -890,26 +922,39 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     # 11 GiB nobc-boot log yielding a single 'u') must not suppress it —
     # fall back whenever the scan holds under a quarter of uart.txt's lines.
     uart_txt = out_dir / 'uart.txt'
-    if uart_txt.is_file() and kind == 'witness':
-        txt_rows = []
-        for t in (l.strip() for l in uart_txt.read_text(errors='replace').splitlines()):
-            if t:
-                m = RE_KTIME.match(t)
-                txt_rows.append((len(txt_rows) + 1, None,
-                                 float(m.group(1)) if m else None, t))
-        if len(run.uart) * 4 < len(txt_rows):
-            run.uart = txt_rows
+    if kind in ('witness', 'snapshot'):
+        if uart_txt.is_file():
+            txt_rows = []
+            for t in (l.strip() for l in uart_txt.read_text(errors='replace').splitlines()):
+                if t:
+                    m = RE_KTIME.match(t)
+                    txt_rows.append((len(txt_rows) + 1, None,
+                                     float(m.group(1)) if m else None, t))
+            if len(run.uart) * 4 < len(txt_rows):
+                run.uart = txt_rows
         storamic_witness = ('storamic' in tag.lower() or
                             any('storamic' in str(a).lower() for a in (meta.get('argv') or [])))
         storamic_error = any(r[5] == 'storamic' and r[6] == 'storamic.ckpt.error'
                              for r in run.rows)
         storamic_preload = any(r[5] == 'storamic' and r[6] == 'storamic.preload'
                                for r in run.rows)
+        has_wedge = any((r[5] == 'hang' and not r[6].startswith('idle.')) or
+                        r[5] == 'assert' for r in run.rows)
+        if meta.get('snap_cycle') and meta['snap_cycle'] > run.max_cycle:
+            run.set_cyc(int(meta['snap_cycle']))
         if storamic_witness and storamic_error:
             run.verdict = 'fail(storamic-checkpoint-error)'
         elif any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
             run.verdict = 'kernel-error'
+        elif any('RESVAL_ALL_PASS' in u[3] or
+                 ('RESVAL_SUMMARY:' in u[3] and 'fail=0' in u[3]) for u in run.uart):
+            run.verdict = 'pass'
+        elif meta.get('snap_state') == 'saved' or run.verdict == 'saved':
+            run.verdict = 'saved'
+        elif meta.get('snap_state') == 'recovered':
+            run.verdict = 'pass'
         elif any('G6LC_LINUX_SHELL' in u[3] or
+                 'G6LC_OPENWRT_READY' in u[3] or
                  'Please press Enter to activate this console' in u[3] or
                  "can't access tty" in u[3] for u in run.uart):
             run.verdict = 'shell'
@@ -932,6 +977,14 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         elif (storamic_witness and not storamic_preload and
               run.max_cycle is not None and run.max_cycle >= 100000):
             run.verdict = 'fail(storamic-boot-not-ready)'
+        elif kind == 'snapshot' and meta.get('snap_state') == 'error':
+            err_msg = str(meta.get('snap_error') or '')
+            if has_wedge:
+                run.verdict = 'wedged'
+            elif 'exited 124' in err_msg or 'exited 143' in err_msg or 'exited -15' in err_msg:
+                run.verdict = 'stopped'
+            else:
+                run.verdict = 'fail(snapshot-error)'
         elif run.verdict is None:
             # No terminal marker and no shell/userspace milestone. If the
             # log is still being written the run is live — 'running' until
@@ -940,8 +993,14 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                 log_age = time.time() - log.stat().st_mtime
             except OSError:
                 log_age = float('inf')
-            run.verdict = 'running' if log_age < LIVE_LOG_FRESH_S else 'no-shell'
+            if meta.get('snap_state') == 'running' or log_age < LIVE_LOG_FRESH_S:
+                run.verdict = 'running'
+            elif has_wedge:
+                run.verdict = 'wedged'
+            else:
+                run.verdict = 'no-shell'
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
+        db.execute('UPDATE run SET last_cycle=? WHERE id=?', (run.max_cycle, rid))
     db.executemany('INSERT INTO uart VALUES(?,?,?,?,?)', [(rid,) + u for u in run.uart])
     files = rvfi_files(out_dir, test)
     harts = sorted({h for (_, h) in run.threads if h is not None}) or [0]
@@ -1021,6 +1080,37 @@ def load_symbols(db, elf):
 
 def discover(root, tag):
     """(test, kind, log, meta) for every model log of a run directory."""
+    # Snapshot runs live directly at `<root>/hyp8-snapshots/<snap_tag>/run.log`
+    # (or `<root>/<tag>/run.log` when `tag` already starts with `hyp8-snapshots/`).
+    for snap_dir in (root / tag, root / 'hyp8-snapshots' / tag):
+        snap_log = snap_dir / 'run.log'
+        if snap_log.is_file() and ((snap_dir / 'state.json').is_file() or
+                                   (snap_dir / 'worker.py').is_file()):
+            st_meta = {}
+            if (snap_dir / 'state.json').is_file():
+                try:
+                    st_meta = json.loads((snap_dir / 'state.json').read_text())
+                except ValueError:
+                    st_meta = {}
+            ck_meta = {}
+            if (snap_dir / 'checkpoint.json').is_file():
+                try:
+                    ck_meta = json.loads((snap_dir / 'checkpoint.json').read_text())
+                except ValueError:
+                    ck_meta = {}
+            ident = st_meta.get('identity') or ck_meta.get('identity') or {}
+            snap_cycle = ck_meta.get('cycle') or st_meta.get('cycle') or st_meta.get('restored_cycle')
+            test_name = 'resume' if st_meta.get('restored_cycle') is not None else 'snapshot'
+            meta = {
+                'modelSha256': ident.get('model_sha256') or st_meta.get('model_sha256'),
+                'elf': ident.get('firmware'),
+                'argv': ident.get('flags'),
+                'budget': ident.get('cap') or st_meta.get('cap') or 0,
+                'snap_state': st_meta.get('state'),
+                'snap_error': st_meta.get('error'),
+                'snap_cycle': snap_cycle,
+            }
+            return snap_dir, [(test_name, 'snapshot', snap_log, meta)]
     out = root / tag / 'output'
     found = []
     wit = out / 'run-hyp8.log'
@@ -1111,7 +1201,10 @@ def main():
                    [(k, k.split('.')[0], v[0], v[1], v[2]) for k, v in ETYPES.items()])
     tags = []
     for t in args.tags:
-        tags += sorted(p.name for p in root.glob(t)) if any(c in t for c in '*?[') else [t]
+        if any(c in t for c in '*?['):
+            tags += sorted(str(p.relative_to(root)).replace('\\', '/') for p in root.glob(t))
+        else:
+            tags.append(t)
     for tag in tags:
         out, found = discover(root, tag)
         if not found:
@@ -1119,7 +1212,7 @@ def main():
             continue
         for test, kind, log, meta in found:
             ingest_run(db, tag, test, kind, log, out, meta, args)
-            if meta.get('elf') and kind == 'witness':
+            if meta.get('elf') and kind in ('witness', 'snapshot'):
                 load_symbols(db, meta['elf'])
     # register every observed error type under its longest known prefix
     for (e,) in db.execute('SELECT DISTINCT etype FROM event').fetchall():

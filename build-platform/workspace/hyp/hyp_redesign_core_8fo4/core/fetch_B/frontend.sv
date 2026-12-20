@@ -846,17 +846,26 @@ module frontend
       (G6LCCfg.BTBEntries != 0) && HypCfg.FeOverridePred
       && !(G6LCCfg.BPType == config_pkg::TAGE_LITE && G6LCCfg.BPIndirectEn);
 
-  logic resolve_train;
-  assign resolve_train = resolution_for_active && resolved_branch_i.valid
-                         && (resolved_branch_i.cf_type != g6lc_core_pkg::NoCF);
+  localparam int unsigned FE_BLOCK_W = G6LCCfg.FETCH_ALIGN_BITS;
+  logic                    resolve_train;
+  logic [G6LCCfg.VLEN-1:0] resolve_comp_pc, resolve_nl_pc;
+  assign resolve_train   = resolution_for_active && resolved_branch_i.valid
+                           && (resolved_branch_i.cf_type != g6lc_core_pkg::NoCF);
+  assign resolve_comp_pc = resolved_branch_i.next_pc - G6LCCfg.VLEN'(2);
+  assign resolve_nl_pc   = {
+      resolve_comp_pc[G6LCCfg.VLEN-1:FE_BLOCK_W],
+      (resolved_branch_i.pc[FE_BLOCK_W] != resolve_comp_pc[FE_BLOCK_W])
+          ? {(FE_BLOCK_W-1){1'b0}}
+          : resolved_branch_i.pc[FE_BLOCK_W-1:1],
+      1'b0};
   always_comb begin
     if (resolve_train) begin
       nl_train_valid  = 1'b1;
-      // Use (next_pc - 2) under FeNextlineTagged so a 32-bit CF straddling an
-      // 8-byte block boundary (pc[2:1]==2'b11, next_pc=pc+4) trains/clears its
-      // completing block (0x...8 == l_vaddr_q) rather than the first half.
+      // Under FeNextlineTagged, index/tag the CF's completing block while
+      // recording its start halfword offset inside that block (`0` when a
+      // 32-bit CF straddled across the block boundary).
       nl_train_pc     = HypCfg.FeNextlineTagged
-                        ? (resolved_branch_i.next_pc - G6LCCfg.VLEN'(2))
+                        ? resolve_nl_pc
                         : resolved_branch_i.pc;
       nl_train_taken  = resolved_branch_i.is_taken;
       nl_train_target = resolved_branch_i.target_address;
@@ -1291,7 +1300,7 @@ module frontend
       .ras_predict_i       (ras_predict),
       // same-cycle queue handshake
       .consumed_i          (instr_queue_consumed),
-      .resume_pc_i         (resume_d),
+      .resume_pc_i         (resume_v_q[meta_d_q.hart] ? resume_d : s_vaddr),
       // stage-S products
       .s_valid_o           (s_live),
       .s_win_o             (s_win),

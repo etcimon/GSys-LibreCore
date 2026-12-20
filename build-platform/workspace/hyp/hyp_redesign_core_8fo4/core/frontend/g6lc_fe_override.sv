@@ -136,6 +136,7 @@ module g6lc_fe_override
 
   localparam int unsigned NrInstr = G6LCCfg.INSTR_PER_FETCH;
   localparam int unsigned IdxW = (NrInstr > 1) ? $clog2(NrInstr) : 1;
+  localparam int unsigned BLOCK_W = G6LCCfg.FETCH_ALIGN_BITS;
   localparam int unsigned EW = (HypCfg.FeEpochBits > 0) ? HypCfg.FeEpochBits : 1;
   // Mirrors gen_no_chk_btb in g6lc_fe_btb_check: the tagged check can only
   // back a JumpR guess where its tagged BTB instance is live. Under
@@ -512,10 +513,15 @@ module g6lc_fe_override
   // The recorded stream guess for the block after this window came from the
   // request-time accept (want_*_line regs / FTQ entry). Agreement = the
   // fetch stream is already headed to the predicted target.
-  logic guess_ok, ft_arm, fallthrough_override;
+  logic guess_ok, no_live_instr, ft_arm, fallthrough_override;
   assign guess_ok = bp_valid &&
       ((l_line_taken_q && (l_line_target_q == predict_address)));
-  assign ft_arm   = HypCfg.FeNextlineTagged && s_live && l_line_taken_q && (|consumed_i);
+  assign no_live_instr = !(|instruction_valid);
+  // A split-only or prefix-filtered window (`no_live_instr`) offered nothing to
+  // `instr_queue` (not queue backpressure), so a taken line-table guess on it
+  // must still fall through and unlearn instead of stranding the carry bank.
+  assign ft_arm   = HypCfg.FeNextlineTagged && s_live && l_line_taken_q &&
+                    ((|consumed_i) || no_live_instr);
   assign fallthrough_override = ft_arm && !bp_fire_live;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -543,11 +549,16 @@ module g6lc_fe_override
       train_valid_o  <= s_live && (HypCfg.FeNextlineTagged
                         ? (bp_fire_live || fallthrough_override)
                         : ((|consumed_i) || !bp_valid));
-      train_pc_o     <= l_vaddr_q;
+      train_pc_o     <= {l_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W],
+                         bp_fire_live
+                           ? ((l_unaligned_q && pred_win[0]) ? {(BLOCK_W-1){1'b0}}
+                                                             : sel_cf_pc[BLOCK_W-1:1])
+                           : l_vaddr_q[BLOCK_W-1:1],
+                         1'b0};
       train_taken_o  <= bp_fire_live;
       train_target_o <= predict_address;
       train_tagdom_o <= pred_tagdom;
-      train_uncond_o <= pred_uncond;
+      train_uncond_o <= pred_uncond || (fallthrough_override && no_live_instr);
     end
   end
   // svt-stage: end S

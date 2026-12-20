@@ -150,6 +150,9 @@ module store_unit
     input dcache_req_o_t req_port_i,
     // Data cache response - CACHES
     output dcache_req_i_t req_port_o,
+    // Speculative store DTLB-miss / STQ-wait replay hand-back (matches load_unit r124)
+    output logic                             st_replay_o,
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] st_replay_id_o,
     // Storamic W2/W4 resync: evict every speculative store
     input logic storamic_resync_i
 );
@@ -439,6 +442,30 @@ assign result_o = lsu_ctrl_i.data;
   logic amo_dup_q;
   assign amo_dup = G6LCCfg.RVA && valid_i && instr_is_amo && !amo_buffer_ready &&
                    (amo_tid_q == lsu_ctrl_i.trans_id);
+
+  // Speculative store hand-back (mirrors load_unit WSL_REPLAY_AFTER): under
+  // lsu_no_walk, a non-commit-head store that misses in the DTLB (or stalls in
+  // WAIT_STORE_READY) cannot launch a PTW walk until it reaches commit_tran_id_i,
+  // yet holding the LSU bypass head blocks younger/older loads in iss_q and
+  // prevents the older commit-head op from ever issuing. After SWT_REPLAY_AFTER
+  // cycles, pop and replay the speculative store for clean commit-time refetch.
+  localparam int unsigned SWT_REPLAY_AFTER = 32;
+  logic [5:0] swt_cnt_q;
+  logic       st_spec_wait, swt_replay_fire;
+  assign st_spec_wait = G6LCCfg.OoOEn && G6LCCfg.SpeculativeSb && valid_i &&
+                        ((state_q == WAIT_TRANSLATION) || (state_q == WAIT_STORE_READY)) &&
+                        (lsu_ctrl_i.trans_id != commit_tran_id_i);
+  assign swt_replay_fire = st_spec_wait && !amo_dup && (swt_cnt_q >= 6'(SWT_REPLAY_AFTER));
+  assign st_replay_id_o  = lsu_ctrl_i.trans_id;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      swt_cnt_q <= '0;
+    end else if (!st_spec_wait || flush_i || st_cancelled) begin
+      swt_cnt_q <= '0;
+    end else if (swt_cnt_q != 6'h3F) begin
+      swt_cnt_q <= swt_cnt_q + 6'd1;
+    end
+  end
   //pragma translate_off
   longint unsigned amo_dup_n = 0;
   always_ff @(posedge clk_i) begin
@@ -461,6 +488,7 @@ assign result_o = lsu_ctrl_i.data;
     st_valid               = 1'b0;
     st_valid_without_flush = 1'b0;
     pop_st_o               = 1'b0;
+    st_replay_o            = 1'b0;
     ex_o                   = ex_i;
     trans_id_n             = lsu_ctrl_i.trans_id;
     st_hart_n              = lsu_ctrl_i.hart;
@@ -539,6 +567,11 @@ assign result_o = lsu_ctrl_i.data;
           // r62: amo_dup -- the buffer is "ready" for this request because
           // the resident entry IS this request; IDLE consumes it next.
           state_d = IDLE;
+        end else if (swt_replay_fire) begin
+          translation_req_o = 1'b0;
+          pop_st_o          = 1'b1;
+          st_replay_o       = 1'b1;
+          state_d           = IDLE;
         end
       end
 
@@ -556,6 +589,11 @@ assign result_o = lsu_ctrl_i.data;
             state_d           = IDLE;
           end else if (dtlb_hit_i) begin
             state_d = IDLE;
+          end else if (swt_replay_fire) begin
+            translation_req_o = 1'b0;
+            pop_st_o          = 1'b1;
+            st_replay_o       = 1'b1;
+            state_d           = IDLE;
           end
         end
       end
@@ -581,6 +619,7 @@ assign result_o = lsu_ctrl_i.data;
 `else
       pop_st_o = (state_q == WAIT_TRANSLATION) || (state_q == WAIT_STORE_READY);
 `endif
+      st_replay_o = 1'b0;
       st_valid = 1'b0;
       // A translation exception is not a store completion and must not seed
       // RVFI's non-mutating paddr-capture seam either.
@@ -590,6 +629,7 @@ assign result_o = lsu_ctrl_i.data;
     end
 
     if (flush_i) begin
+      st_replay_o = 1'b0;
       state_d     = IDLE;
     end
   end

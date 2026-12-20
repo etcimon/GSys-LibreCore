@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import hyp8_snapshot as snap
 from hyp8_snapshot import (
     check_uart_assertions,
     firmware_succeeded,
@@ -154,6 +155,12 @@ class SnapshotTest(unittest.TestCase):
         self.assertIn("/opt/testharness/runs/hyp8-save-r132-01/output/model/Variane_testharness", save_cmd)
         self.assertIn("/opt/testharness/runs/fw1cpu-snapready01/output/fw_payload.elf", save_cmd)
         self.assertIn("G6LC_OPENWRT_READY\n", save_cmd)
+        self.assertIn("+hang_dump=8000", save_cmd)
+        self.assertIn("+smt_cyc_progress=500000", save_cmd)
+        self.assertEqual(
+            snap.make_flags(0, ["+hang_dump=8000", "+stall_census"]),
+            [*snap.FLAGS, "+hang_dump=8000", "+stall_census"],
+        )
 
         res_args = parser.parse_args(["resume", "owrt-res-01", "--from", "owrt-snap-01", "--bun-resumecheck"])
         res_cmd = owrt_snap.build_command(res_args, py="python3")[0]
@@ -171,6 +178,68 @@ class SnapshotTest(unittest.TestCase):
         )
         self.assertTrue(all_ok)
         self.assertEqual(len(rows["flow"]), 1)
+
+    def test_tracedb_ingest_discovers_saved_and_resumed_snapshots(self):
+        import sqlite3
+        from tracedb import ingest as tdb_ingest
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_dir = Path(td)
+            runs_root = tmp_dir / "runs"
+            s1 = runs_root / "hyp8-snapshots/owrt-save-ok"
+            s1.mkdir(parents=True)
+            (s1 / "state.json").write_text(json.dumps({
+                "state": "saved",
+                "cycle": 123456,
+                "identity": {
+                    "model_sha256": "aa" * 32,
+                    "firmware": "/opt/testharness/runs/fw1cpu-snapready01/output/fw_payload.elf",
+                    "flags": ["+tohost_addr=0", "+hang_dump=8000"],
+                    "cap": 400000000,
+                },
+            }), encoding="utf-8")
+            (s1 / "run.log").write_text(
+                "[cycprog] cyc=50000 hart=0 retired=12000 last_pc=800045fc\n"
+                "[snapshot] saved cycle=123456\n",
+                encoding="utf-8",
+            )
+            (s1 / "uart.txt").write_text("G6LC_OPENWRT_READY\n", encoding="utf-8")
+
+            s2 = runs_root / "hyp8-snapshots/owrt-res-ok"
+            s2.mkdir(parents=True)
+            (s2 / "state.json").write_text(json.dumps({
+                "state": "exited",
+                "restored_cycle": 123456,
+                "rc": 120,
+                "identity": {"model_sha256": "aa" * 32, "cap": 400000000},
+            }), encoding="utf-8")
+            (s2 / "run.log").write_text(
+                "[snapshot] restored cycle=123456\n"
+                "[pubc] t=131071 st=1 stall_ni=0 ins=1 nct=1 pni=0 wbn=1 nsp=0 sbe=0 lsu_rdy=0\n",
+                encoding="utf-8",
+            )
+            (s2 / "uart.txt").write_text("RESVAL_SUMMARY: pass=5 fail=0\nRESVAL_ALL_PASS\n", encoding="utf-8")
+
+            db_path = tmp_dir / "snap.sqlite"
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "ingest.py", "--db", str(db_path), "--runs-root", str(runs_root),
+                    "--force", "owrt-save-ok", "hyp8-snapshots/owrt-res-ok",
+                ]
+                self.assertEqual(tdb_ingest.main(), 0)
+            finally:
+                sys.argv = old_argv
+
+            con = sqlite3.connect(db_path)
+            verdicts = dict(con.execute("SELECT tag, verdict FROM run").fetchall())
+            self.assertEqual(verdicts["owrt-save-ok"], "saved")
+            self.assertEqual(verdicts["hyp8-snapshots/owrt-res-ok"], "pass")
+            etypes = {r[0] for r in con.execute("SELECT etype FROM event").fetchall()}
+            self.assertIn("snapshot.saved", etypes)
+            self.assertIn("snapshot.restored", etypes)
+            self.assertIn("stall.lu_pub", etypes)
+            con.close()
 
 
 if __name__ == "__main__":
