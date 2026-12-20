@@ -354,23 +354,54 @@ def _round_int(x, rnd):
     return f + (f & 1)
 
 
-def f2i(w, unsigned, rnd='RTZ'):
-    """fpnew_cast_multi F2I (32-bit).  Returns a u32 pattern."""
-    x = b2f(w)
+def f2i_any(x, unsigned, rnd, int_bits):
+    """fpnew_cast_multi F2I on a Python float -> int_bits-wide pattern.
+    NaN -> all-ones (unsigned) / INT_MAX (signed); inf & out-of-range
+    saturate to the same extremes with the operand's sign."""
+    mask = (1 << int_bits) - 1
     if math.isnan(x):
-        return 0xFFFFFFFF if unsigned else 0x7FFFFFFF
+        return mask if unsigned else (mask >> 1)
     r = _round_int(x, rnd) if math.isfinite(x) else None
+    hi = mask if unsigned else (mask >> 1)
     special = (not math.isfinite(x)) or \
         (unsigned and (x < 0 and r != 0)) or \
         (r is not None and
-         (r > (0xFFFFFFFF if unsigned else 0x7FFFFFFF) or
-          r < (0 if unsigned else -0x80000000)))
+         (r > hi or r < (0 if unsigned else -(1 << (int_bits - 1)))))
     if special:
-        res = 0xFFFFFFFF if unsigned else 0x7FFFFFFF
+        res = hi
         if math.copysign(1.0, x) < 0:
-            res = (~res) & 0xFFFFFFFF
+            res = (~res) & mask
         return res
-    return r & 0xFFFFFFFF
+    return r & mask
+
+
+def f2i(w, unsigned, rnd='RTZ'):
+    """fpnew_cast_multi F2I (32-bit).  Returns a u32 pattern."""
+    return f2i_any(b2f(w), unsigned, rnd, 32)
+
+
+def i2f32(v):
+    """signed Python int -> fp32 bits, RNE single-rounded (fpnew I2F
+    int->fp32).  Integer-magnitude path avoids the double rounding of
+    float(v)->f2b; int64 inputs stay inside fp32's normal exponent range."""
+    if v == 0:
+        return 0
+    sign = 0x80000000 if v < 0 else 0
+    a = -v if v < 0 else v
+    e = a.bit_length() - 1
+    sh = e - 23
+    if sh > 0:
+        keep = a >> sh
+        rem = a & ((1 << sh) - 1)
+        half = 1 << (sh - 1)
+        if rem > half or (rem == half and (keep & 1)):
+            keep += 1
+    else:
+        keep = a << (-sh)
+    if keep >> 24:                       # rounding carried into 2^24
+        keep >>= 1
+        e += 1
+    return sign | ((e + 127) << 23) | (keep & 0x7FFFFF)
 
 
 def i2f(w, unsigned):
@@ -378,7 +409,7 @@ def i2f(w, unsigned):
     v = w & 0xFFFFFFFF
     if not unsigned and v & 0x80000000:
         v -= 0x100000000
-    return f2b(float(v))
+    return i2f32(v)
 
 
 def s32(w):
@@ -442,6 +473,59 @@ def f64_cmp_bits(a64, b64):
     flt = (not any_nan) and (not both_z) and flt_b
     fgt = (not any_nan) and (not both_z) and fgt_b
     return feq, flt, fgt, any_nan
+
+
+def f64_div64(a64, b64):
+    """binary64 division -> packed u64 pattern; mirrors the
+    g6lc_apu_alu64 fpnew_divsqrt_multi DIV unit (RNE, canonical qNaN).
+    Same edge-case structure as the 32-bit fdiv above (Python '/' raises
+    on a zero divisor, so +-0/+-Inf/NaN are handled explicitly)."""
+    fa = b2d(a64 & 0xFFFFFFFF, (a64 >> 32) & 0xFFFFFFFF)
+    fb = b2d(b64 & 0xFFFFFFFF, (b64 >> 32) & 0xFFFFFFFF)
+
+    def pack(x):
+        lo, hi = d2b(x)                    # d2b canonicalizes any NaN
+        return u64((hi << 32) | lo)
+
+    if math.isnan(fa) or math.isnan(fb):
+        return QNAN64
+    if fb == 0.0:
+        if fa == 0.0:
+            return QNAN64                  # 0/0
+        return pack(math.copysign(math.inf, fa) *
+                    math.copysign(1.0, fb))
+    if math.isinf(fb):
+        if math.isinf(fa):
+            return QNAN64                  # inf/inf
+        return pack(math.copysign(0.0, fa) * math.copysign(1.0, fb))
+    if math.isinf(fa):
+        return pack(math.copysign(math.inf, fa) * math.copysign(1.0, fb))
+    return pack(fa / fb)
+
+
+def cvt64(opc, v, t0, tr):
+    """scalar 64-bit float<->int convert -> word list; mirrors the
+    g6lc_apu_alu64 fpnew_cast_multi instance (FToU/FToS RTZ,
+    SToF/UToF RNE).  t0 = operand-0 (source) type dict, tr = result type
+    dict, v = va[0] word list.  c_i[0]=float64 / c_i[1]=int64 select the
+    operand widths exactly like the RTL a64_c decode."""
+    if opc in (109, 110):                 # FToU / FToS : float -> int
+        x = b2d(v[0], v[1]) if t0.get('size', 4) == 8 else b2f(v[0])
+        i64 = tr.get('size', 4) == 8
+        r = f2i_any(x, opc == 109, 'RTZ', 64 if i64 else 32)
+        return [r & 0xFFFFFFFF, (r >> 32) & 0xFFFFFFFF, 0, 0] if i64 \
+            else [r & 0xFFFFFFFF, 0, 0, 0]
+    # 111 SToF / 112 UToF : int -> float
+    if t0.get('size', 4) == 8:
+        raw = u64((v[1] << 32) | v[0])
+        ival = raw if opc == 112 else s64(raw)
+    else:
+        raw = v[0] & 0xFFFFFFFF
+        ival = raw if opc == 112 else s32(raw)
+    if tr.get('size', 4) == 8:            # -> fp64
+        lo, hi = d2b(float(ival))         # int->f64 is single-rounded
+        return [lo, hi, 0, 0]
+    return [i2f32(ival) & 0xFFFFFFFF, 0, 0, 0]   # -> fp32
 
 
 # ---------------------------------------------------------------------
@@ -2437,6 +2521,35 @@ class Model:
                 r = u32(-r)
         return r if want_rem else q
 
+    @staticmethod
+    def idiv64(a, b, signed, want_rem, smod):
+        """64-bit scalar int div/rem/mod — bit-for-bit mirror of the
+        g6lc_apu_alu64 idiv64 restoring divider (div-by-zero -> 0,
+        |a|/|b| magnitudes, SDiv sign of q, SRem sign of a, SMod sign of
+        the divisor).  a/b are packed u64 patterns."""
+        if signed:
+            mag_a = u64(-s64(a)) if a & 0x8000000000000000 else a
+            mag_b = u64(-s64(b)) if b & 0x8000000000000000 else b
+        else:
+            mag_a, mag_b = a, b
+        if mag_b == 0:
+            q = r = 0
+        else:
+            q, r = divmod(mag_a, mag_b)
+        if smod:
+            if r == 0:
+                return 0
+            if ((a >> 63) & 1) == ((b >> 63) & 1):
+                return u64(-r) if (b >> 63) & 1 else r
+            res = u64(mag_b - r)
+            return u64(-res) if (b >> 63) & 1 else res
+        if signed:
+            if ((a >> 63) & 1) != ((b >> 63) & 1):
+                q = u64(-q)
+            if (a >> 63) & 1:
+                r = u64(-r)
+        return r if want_rem else q
+
     def _sg_half(self, rty):
         t = self.sc.types.get(rty, {})
         return t.get('kind') == TK['FLOAT'] and t.get('size') == 2
@@ -3108,25 +3221,44 @@ class Model:
             return pc + wc
         if opc in (113, 114):
             # U/SConvert: value-preserving width change — keep the low
-            # min(opw,rw) bits, then zero- (U) or sign- (S) extend into
-            # the 32-bit register.  Without this the narrow subgroup
-            # types (i8/i16/u8/u16) leave 32-bit residue: e.g. an i8
-            # UMax result must store 0x000000FF, not the sign-extended
-            # 0xFFFFFFFF the operand arrived as.
+            # min(opw,rw) bits, then zero- (U) or sign- (S) extend.  The
+            # <=32-bit path extends into the 32-bit register word (the
+            # narrow subgroup cohort: an i8 UMax must store 0x000000FF,
+            # not the sign-extended 0xFFFFFFFF the operand arrived as).
+            # A scalar 64-bit side produces the {lo,hi} word pair that
+            # setres commits for an 8-byte type — mirrors the RTL
+            # int_alu rsz_q==8 && ot_sz_q<=4 arm (high word = the S/U
+            # extension, never dropped).
             ot = self.sc.types.get(self.regt(ops[2]), {})
             rt = self.sc.types.get(rty, {})
             if ot.get('kind') == TK['INT'] and rt.get('kind') == TK['INT']:
-                bits = min(ot.get('size', 4) * 8,
-                           rt.get('size', 4) * 8, 32)
-                mask = (1 << bits) - 1 if bits < 32 else 0xFFFFFFFF
+                osz = ot.get('size', 4) * 8
+                rsz = rt.get('size', 4) * 8
                 sgn = (opc == 114)
-                out = []
-                for c in range(ncomp):
-                    v = (va[0][c] if c < len(va[0]) else 0) & mask
-                    if sgn and bits < 32 and (v >> (bits - 1)) & 1:
-                        v |= (~mask) & 0xFFFFFFFF
-                    out.append(v & 0xFFFFFFFF)
-                self.setres(rid, out, ncomp)
+                if ncomp == 1 and (osz > 32 or rsz > 32):
+                    keep = min(osz, rsz)
+                    raw = 0
+                    for c in range((keep + 31) // 32):
+                        raw |= ((va[0][c] if c < len(va[0]) else 0)
+                                & 0xFFFFFFFF) << (32 * c)
+                    kmask = (1 << keep) - 1
+                    raw &= kmask
+                    if sgn and keep < rsz and (raw >> (keep - 1)) & 1:
+                        raw |= ((1 << rsz) - 1) ^ kmask
+                    nw = (rsz + 31) // 32
+                    out = [(raw >> (32 * c)) & 0xFFFFFFFF
+                           for c in range(nw)]
+                    self.setres(rid, out, ncomp)
+                else:
+                    bits = min(osz, rsz, 32)
+                    mask = (1 << bits) - 1 if bits < 32 else 0xFFFFFFFF
+                    out = []
+                    for c in range(ncomp):
+                        v = (va[0][c] if c < len(va[0]) else 0) & mask
+                        if sgn and bits < 32 and (v >> (bits - 1)) & 1:
+                            v |= (~mask) & 0xFFFFFFFF
+                        out.append(v & 0xFFFFFFFF)
+                    self.setres(rid, out, ncomp)
             else:
                 self.setres(rid, va[0], ncomp)
             return pc + wc
@@ -3385,7 +3517,17 @@ class Model:
                     wb[c] = fadd(a, b) if opc == 129 else \
                         fsub(a, b) if opc == 131 else fmul(a, b)
         elif opc == 136:                      # FDiv
-            wb = [fdiv(va[0][c], va[1][c]) for c in range(4)]
+            _t0 = self.sc.types.get(vt[0], {})
+            if (_t0.get('kind') == TK['FLOAT'] and
+                    _t0.get('size', 4) == 8 and self.ncomps(vt[0]) == 1):
+                # scalar f64 -> g6lc_apu_alu64 fpnew_divsqrt_multi DIV
+                # (RNE, canonical qNaN); operand is a {lo,hi} word pair
+                a64 = u64((va[0][1] << 32) | va[0][0])
+                b64 = u64((va[1][1] << 32) | va[1][0])
+                r64 = f64_div64(a64, b64)
+                wb = [r64 & 0xFFFFFFFF, (r64 >> 32) & 0xFFFFFFFF, 0, 0]
+            else:
+                wb = [fdiv(va[0][c], va[1][c]) for c in range(4)]
         elif opc == 142:                      # VectorTimesScalar
             wb = [fmul(va[0][c], va[1][0]) for c in range(4)]
         elif opc == 148:                      # Dot
@@ -3399,7 +3541,15 @@ class Model:
                 t = ffma(m[c], 0x3F800000, t)
             wb = [t, 0, 0, 0]
         elif opc in (109, 110, 111, 112):     # converts
-            if opc == 109:
+            _t0 = self.sc.types.get(vt[0], {})
+            _tr = self.sc.types.get(rty, {})
+            if (self.ncomps(vt[0]) == 1 and self.ncomps(rty) == 1 and
+                    (_t0.get('size', 4) == 8 or _tr.get('size', 4) == 8)):
+                # scalar 64-bit convert (either side 8 bytes) ->
+                # g6lc_apu_alu64 fpnew_cast_multi; vector/narrow keeps
+                # the per-word fp32 path.
+                wb = cvt64(opc, va[0], _t0, _tr)
+            elif opc == 109:
                 wb = [f2i(v, True, 'RTZ') for v in va[0]]
             elif opc == 110:
                 wb = [f2i(v, False, 'RTZ') for v in va[0]]
@@ -3442,8 +3592,18 @@ class Model:
             sg = opc in (135, 138, 139)
             md = opc not in (134, 135)
             sm = opc == 139
-            wb = [self.idiv(va[0][c], va[1][c], sg, md, sm)
-                  for c in range(4)]
+            _t0 = self.sc.types.get(vt[0], {})
+            if (_t0.get('kind') == TK['INT'] and
+                    _t0.get('size', 4) == 8 and self.ncomps(vt[0]) == 1):
+                # scalar i64/u64 -> g6lc_apu_alu64 idiv64 restoring divider;
+                # operand is a {lo,hi} word pair, result {lo,hi,0,0}
+                a64 = u64((va[0][1] << 32) | va[0][0])
+                b64 = u64((va[1][1] << 32) | va[1][0])
+                r64 = self.idiv64(a64, b64, sg, md, sm)
+                wb = [r64 & 0xFFFFFFFF, (r64 >> 32) & 0xFFFFFFFF, 0, 0]
+            else:
+                wb = [self.idiv(va[0][c], va[1][c], sg, md, sm)
+                      for c in range(4)]
         else:
             raise self.FaultX(opc)
         self.setres(rid, wb, ncomp)

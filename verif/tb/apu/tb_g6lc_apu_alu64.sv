@@ -42,14 +42,14 @@ module tb_g6lc_apu_alu64;
   // negedge so exactly one posedge samples them settled (a posedge-aligned
   // drive races the DUT's always_ff and can be seen as valid_i=0). Capture
   // res_o at negedge while out_valid_o is high (stable mid-cycle).
-  task automatic issue(input [15:0] op, input [63:0] a, input [63:0] b,
-                       input [63:0] exp, input string tag);
+  task automatic issue_c(input [15:0] op, input [63:0] a, input [63:0] b,
+                         input [63:0] c, input [63:0] exp, input string tag);
     integer i;
     logic [63:0] got;
     bit done;
     @(negedge clk);
     while (!ready_o) @(negedge clk);
-    opc_i = op; a_i = a; b_i = b; c_i = 64'hDEAD_CAFE_F00D_1234;
+    opc_i = op; a_i = a; b_i = b; c_i = c;
     valid_i = 1'b1;
     @(negedge clk);
     valid_i = 1'b0;
@@ -70,6 +70,11 @@ module tb_g6lc_apu_alu64;
     end
   endtask
 
+  task automatic issue(input [15:0] op, input [63:0] a, input [63:0] b,
+                       input [63:0] exp, input string tag);
+    issue_c(op, a, b, 64'hDEAD_CAFE_F00D_1234, exp, tag);
+  endtask
+
   // FP64 bit patterns (all exactly representable).
   localparam logic [63:0] F_ONE   = 64'h3FF0_0000_0000_0000;
   localparam logic [63:0] F_TWO   = 64'h4000_0000_0000_0000;
@@ -83,6 +88,13 @@ module tb_g6lc_apu_alu64;
   localparam logic [63:0] F_PZ    = 64'h0000_0000_0000_0000;
   localparam logic [63:0] F_NZ    = 64'h8000_0000_0000_0000;
   localparam logic [63:0] F_MTHREE= 64'hC008_0000_0000_0000;
+  // extra f64 patterns for the div/cvt vectors
+  localparam logic [63:0] F_M7_5  = 64'hC01E_0000_0000_0000;
+  localparam logic [63:0] F_T2_5  = 64'h4004_0000_0000_0000;
+  localparam logic [63:0] F_M355  = 64'hC076_3000_0000_0000;
+  localparam logic [63:0] F_355   = 64'h4076_3000_0000_0000;
+  localparam logic [63:0] F_113   = 64'h405C_4000_0000_0000;
+  localparam logic [63:0] F_INF   = 64'h7FF0_0000_0000_0000;
 
   initial begin
     repeat (4) @(posedge clk);
@@ -192,6 +204,62 @@ module tb_g6lc_apu_alu64;
     issue(16'd133, 64'h3FF8_0000_0000_0000, F_TWO, F_THREE, "fp mul 1.5*2");
     issue(16'd133, 64'h4004_0000_0000_0000, F_FOUR, F_TEN,  "fp mul 2.5*4");
     issue(16'd129, F_NAN,   F_ONE,   F_NAN,   "fp add NaN+1");
+
+    // ---- 64-bit integer div/rem/mod (opc 134-139): iterative restoring
+    // divider; div-by-zero -> 0, |a|/|b| magnitudes + opcode sign fixup ----
+    issue(16'd134, 64'd100, 64'd7, 64'd14, "udiv 100/7");
+    issue(16'd134, 64'hFFFF_FFFF_FFFF_FFFF, 64'd3, 64'h5555_5555_5555_5555, "udiv max/3");
+    issue(16'd134, 64'd5, 64'd0, 64'h0, "udiv /0");
+    issue(16'd134, 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF, 64'd1, "udiv max/max");
+    issue(16'd135, 64'hFFFF_FFFF_FFFF_FFF9, 64'd3, 64'hFFFF_FFFF_FFFF_FFFE, "sdiv -7/3");
+    issue(16'd135, 64'd7, 64'hFFFF_FFFF_FFFF_FFFD, 64'hFFFF_FFFF_FFFF_FFFE, "sdiv 7/-3");
+    issue(16'd135, 64'h8000_0000_0000_0000, 64'hFFFF_FFFF_FFFF_FFFF, 64'h8000_0000_0000_0000, "sdiv MIN/-1");
+    issue(16'd135, 64'hFFFF_FFFF_FFFF_FFFF, 64'hFFFF_FFFF_FFFF_FFFF, 64'd1, "sdiv -1/-1");
+    issue(16'd135, 64'h8000_0000_0000_0001, 64'hFFFF_FFFF_FFFF_FFFF, 64'h7FFF_FFFF_FFFF_FFFF, "sdiv -MAX/-1");
+    issue(16'd137, 64'd100, 64'd7, 64'd2, "umod 100%7");
+    issue(16'd137, 64'hFFFF_FFFF_FFFF_FFFF, 64'd7, 64'd1, "umod max%7");
+    issue(16'd137, 64'hAB54_A98C_EB1F_0AD2, 64'h3B9A_CA07, 64'h3091_1BC0, "umod wide");
+    issue(16'd138, 64'hFFFF_FFFF_FFFF_FFF9, 64'd3, 64'hFFFF_FFFF_FFFF_FFFF, "srem -7%3");
+    issue(16'd138, 64'd7, 64'hFFFF_FFFF_FFFF_FFFD, 64'd1, "srem 7%-3");
+    issue(16'd138, 64'h8000_0000_0000_0000, 64'd3, 64'hFFFF_FFFF_FFFF_FFFE, "srem MIN%3");
+    issue(16'd139, 64'hFFFF_FFFF_FFFF_FFF9, 64'd3, 64'd2, "smod -7%3");
+    issue(16'd139, 64'd7, 64'hFFFF_FFFF_FFFF_FFFD, 64'hFFFF_FFFF_FFFF_FFFE, "smod 7%-3");
+    issue(16'd139, 64'h8000_0000_0000_0000, 64'hFFFF_FFFF_FFFF_FFFF, 64'h0, "smod MIN%-1");
+    issue(16'd139, 64'd100, 64'd0, 64'h0, "smod /0");
+
+    // ---- FP64 division (opc 136): fpnew_divsqrt_multi DIV, RNE ----
+    issue(16'd136, F_ONE,   F_THREE, 64'h3FD5_5555_5555_5555, "fdiv 1/3");
+    issue(16'd136, F_TEN,   F_FOUR,  F_T2_5, "fdiv 10/4=2.5");
+    issue(16'd136, F_M7_5,  F_T2_5,  F_MTHREE, "fdiv -7.5/2.5=-3");
+    issue(16'd136, F_ONE,   F_PZ,    F_INF,  "fdiv 1/+0=inf");
+    issue(16'd136, F_MONE,  F_NZ,    F_INF,  "fdiv -1/-0=+inf");
+    issue(16'd136, F_PZ,    F_PZ,    F_NAN,  "fdiv 0/0=NaN");
+    issue(16'd136, F_INF,   F_INF,   F_NAN,  "fdiv inf/inf=NaN");
+    issue(16'd136, F_ONE,   F_INF,   F_PZ,   "fdiv 1/inf=+0");
+    issue(16'd136, F_INF,   F_TWO,   F_INF,  "fdiv inf/2=inf");
+    issue(16'd136, F_FIVE,  F_INF,   F_PZ,   "fdiv 5/inf=+0");
+    issue(16'd136, F_355,   F_113,   64'h4009_21FB_7812_1FB8, "fdiv 355/113");
+    issue(16'd136, F_M355,  F_113,   64'hC009_21FB_7812_1FB8, "fdiv -355/113");
+    issue(16'd136, F_NAN,   F_ONE,   F_NAN,  "fdiv NaN/1=NaN");
+
+    // ---- 64-bit float<->int converts (opc 109-112): fpnew_cast_multi.
+    // c_i[0] = float side is FP64, c_i[1] = int side is INT64.  32-bit
+    // int results are sign-extended (bit31 replicated) and 32-bit float
+    // results are NaN-boxed ([63:32]=0xFFFFFFFF) by fpnew_cast_multi;
+    // shwave only commits the low word for those, so the boxing is inert.
+    // c = {62'h0, c_i[1], c_i[0]}
+    issue_c(16'd109, 64'h419D_6F34_56CC_CCCD, 64'h0, 64'h3, 64'h0000_0000_075B_CD15, "FToU f64->u64");
+    issue_c(16'd110, 64'hC19D_6F34_56CC_CCCD, 64'h0, 64'h3, 64'hFFFF_FFFF_F8A4_32EB, "FToS f64->s64");
+    issue_c(16'd109, 64'h41E6_5A0B_C01C_CCCD, 64'h0, 64'h1, 64'hFFFF_FFFF_B2D0_5E00, "FToU f64->u32");
+    issue_c(16'd110, 64'hC1DD_CD65_0020_0000, 64'h0, 64'h1, 64'hFFFF_FFFF_88CA_6C00, "FToS f64->s32");
+    issue_c(16'd109, 64'h0000_0000_4E6B_79A3, 64'h0, 64'h2, 64'h0000_0000_3ADE_68C0, "FToU f32->u64");
+    issue_c(16'd110, 64'h0000_0000_CE6B_79A3, 64'h0, 64'h2, 64'hFFFF_FFFF_C521_9740, "FToS f32->s64");
+    issue_c(16'd111, 64'h0000_7048_860D_DF79, 64'h0, 64'h3, 64'h42DC_1221_8377_DE40, "SToF s64->f64");
+    issue_c(16'd112, 64'hFFFF_FFFF_FFFF_FFFF, 64'h0, 64'h3, 64'h43F0_0000_0000_0000, "UToF u64->f64");
+    issue_c(16'd111, 64'h0000_0000_0100_0001, 64'h0, 64'h2, 64'hFFFF_FFFF_4B80_0000, "SToF s64->f32");
+    issue_c(16'd112, 64'hFFFF_FFFF_FFFF_FFFF, 64'h0, 64'h2, 64'hFFFF_FFFF_5F80_0000, "UToF u64->f32");
+    issue_c(16'd111, 64'h0000_0000_F8A4_32EB, 64'h0, 64'h1, 64'hC19D_6F34_5400_0000, "SToF s32->f64");
+    issue_c(16'd112, 64'h0000_0000_EE6B_2800, 64'h0, 64'h1, 64'h41ED_CD65_0000_0000, "UToF u32->f64");
 
     // ---- c_i must be ignored ----
     issue(16'd128, 64'h1, 64'h2, 64'h3, "add ignores c_i");

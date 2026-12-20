@@ -1092,6 +1092,22 @@ module g6lc_apu_shwave
     wire is_a64_cmp = (ot_sz_q == 16'd8) && (ot_comps_q == 3'd1) &&
                       (ot_kind_q == APU_SH_TK_INT ||
                        ot_kind_q == APU_SH_TK_FLOAT);
+    // scalar-64 float<->int convert: scalar result AND scalar operand-0,
+    // with at least one side 8 bytes (the other may be 4).  rsz_q is the
+    // result element size, ot_sz_q operand-0's — for FToU/FToS operand-0
+    // is the float source, for SToF/UToF it is the int source.
+    wire is_a64_cvt = (ncomp_q == 5'd1) && (ot_comps_q == 3'd1) &&
+                      ((rsz_q == 16'd8) || (ot_sz_q == 16'd8));
+    // format select into u_alu64.c_i for the cast_multi instance:
+    // c_i[0] = float side is FP64, c_i[1] = int side is INT64.  For the
+    // float->int ops (109/110) the float is operand-0 (ot_sz_q) and the
+    // int is the result (rsz_q); for int->float (111/112) it is swapped.
+    wire cvt_f2i = (opc_q == 16'd109 || opc_q == 16'd110);
+    wire [63:0] a64_c = ((opc_q >= 16'd109 && opc_q <= 16'd112)) ?
+                        {62'h0,
+                         cvt_f2i ? (rsz_q == 16'd8)  : (ot_sz_q == 16'd8),
+                         cvt_f2i ? (ot_sz_q == 16'd8) : (rsz_q == 16'd8)}
+                        : 64'h0;
     assign a64_iv = (st_q == W_A640) && act_w[a64_lane_q];
     assign a64_a  = {va_q[0][a64_lane_q][1], va_q[0][a64_lane_q][0]};
     assign a64_b  = {va_q[1][a64_lane_q][1], va_q[1][a64_lane_q][0]};
@@ -2851,7 +2867,7 @@ module g6lc_apu_shwave
     g6lc_apu_alu64 #(.Enable(1'b1)) u_alu64 (
       .clk_i, .rst_ni,
       .valid_i(a64_iv), .opc_i(opc_q),
-      .a_i(a64_a), .b_i(a64_b), .c_i(64'h0),
+      .a_i(a64_a), .b_i(a64_b), .c_i(a64_c),
       .ready_o(a64_ir), .out_valid_o(a64_ov), .res_o(a64_res)
     );
 
@@ -4346,9 +4362,15 @@ module g6lc_apu_shwave
     // or the stored value (ot_sz_q); both are fresh for opcodes 61/62.
     // ncomp_q==1 gates out vectors/matrices (wide-element vectors are
     // outside the word-per-component model) and every other LSU opcode.
+    // Store-ness uses (opc_q==62) not ls_store_q: ls_store_q is only
+    // registered at W_EX (nonblocking), so a combinational read here in
+    // the same W_EX that latches wbm_q would see the PREVIOUS op's flag
+    // — an OpLoad right after an OpStore would take the store branch and
+    // drop the high word of a 64-bit result.  opc_q is stable through the
+    // whole instruction, so it is correct in every ls_mw consumer.
     assign ls_mw = ((opc_q == 16'd61 || opc_q == 16'd62) &&
                     (ncomp_q == 5'd1))
-                 ? (ls_store_q
+                 ? ((opc_q == 16'd62)
                     ? ((ot_sz_q > 16'd4) ? 5'(ot_sz_q >> 2) : 5'd1)
                     : ((rsz_q  > 16'd4) ? 5'(rsz_q  >> 2) : 5'd1))
                  : ncomp_q;
@@ -6192,6 +6214,12 @@ module g6lc_apu_shwave
               170,171,172,173,174,175,176,177,178,179,
               180,181,182,183,184,185,186,187,188,189,190,191:
                    begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
+              // 64-bit float<->int converts (109..112): resolve operand-0's
+              // type so ot_sz_q/ot_comps_q feed is_a64_cvt — the scalar-64
+              // detect for the W_EX alu64 cvt dispatch (32-bit converts
+              // keep the unchanged fpnew_cast path).
+              109,110,111,112:
+                   begin oty_id_q <= vty_q[0]; st_q <= W_OT0; end
               // G3a-ii: proj-sample ops need the coordinate operand's
               // vector width — the divisor is its last component
               91,92,93,94:
@@ -6384,19 +6412,34 @@ module g6lc_apu_shwave
                   jset(0, 5'd3, {2'd2, S_T1}, {2'd0, S_ONE},
                        {2'd0, S_T0}, 0, 1, W_WB, 1'b0, 1'b1);
               endcase
-              136: jset(1, 5'd0, {2'd0, S_V0}, {2'd0, S_V1}, 7'h0,
-                        0, 0, W_WB);                          // FDiv
+              136: begin
+                if (is_a64_val) a64_go(4'b0011);         // FDiv f64
+                else jset(1, 5'd0, {2'd0, S_V0}, {2'd0, S_V1}, 7'h0,
+                          0, 0, W_WB);                    // FDiv
+              end
               // converts: {mod,rnd,i2f}; F2I uses RTZ, I2F RNE,
               // mod=1 selects the UNSIGNED int side (fpnew_cast
               // convention: int_sign = msb & ~op_mod)
-              109: jset(2, {1'b1, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // FToU
-              110: jset(2, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
-                        {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // FToS
-              111: jset(2, {1'b0, fpnew_pkg::RNE[2:0], 1'b1},
-                        {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // SToF
-              112: jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
-                        {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // UToF
+              109: begin
+                if (is_a64_cvt) a64_go((rsz_q == 16'd8) ? 4'b0011 : 4'b0001);
+                else jset(2, {1'b1, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // FToU
+              end
+              110: begin
+                if (is_a64_cvt) a64_go((rsz_q == 16'd8) ? 4'b0011 : 4'b0001);
+                else jset(2, {1'b0, fpnew_pkg::RTZ[2:0], 1'b0},
+                          {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // FToS
+              end
+              111: begin
+                if (is_a64_cvt) a64_go((rsz_q == 16'd8) ? 4'b0011 : 4'b0001);
+                else jset(2, {1'b0, fpnew_pkg::RNE[2:0], 1'b1},
+                          {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // SToF
+              end
+              112: begin
+                if (is_a64_cvt) a64_go((rsz_q == 16'd8) ? 4'b0011 : 4'b0001);
+                else jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
+                          {2'd0, S_V0}, 7'h0, 7'h0, 0, 0, W_WB);  // UToF
+              end
               // fp compares via noncomp CMP (180..191);
               // rnd selects predicate (RNE=LE, RTZ=LT, RDN=EQ),
               // mod inverts; FUnord* map to the same predicates
@@ -6475,12 +6518,17 @@ module g6lc_apu_shwave
               end
               // integer div/rem/mod (shared per-lane divider)
               134,135,137,138,139: begin
-                dv_i_q <= '0; dv_init_q <= 1'b1;
-                dv_sg_q <= (opc_q == 135 || opc_q == 138 ||
-                            opc_q == 139);
-                dv_md_q <= (opc_q != 134 && opc_q != 135);
-                dv_sm_q <= (opc_q == 139);
-                tc_q <= '0; ret_q <= W_WB; st_q <= W_IDIV;
+                // scalar-64 int div/rem/mod take the shared g6lc_apu_alu64
+                // restoring divider; narrower operands keep W_IDIV.
+                if (is_a64_val) a64_go(4'b0011);
+                else begin
+                  dv_i_q <= '0; dv_init_q <= 1'b1;
+                  dv_sg_q <= (opc_q == 135 || opc_q == 138 ||
+                              opc_q == 139);
+                  dv_md_q <= (opc_q != 134 && opc_q != 135);
+                  dv_sm_q <= (opc_q == 139);
+                  tc_q <= '0; ret_q <= W_WB; st_q <= W_IDIV;
+                end
               end
               // §12.3 C/5b: image/sampler ops — SampledImage (86),
               // SampleImplicitLod (87, G2b), SampleExplicitLod (88),
@@ -6599,8 +6647,9 @@ module g6lc_apu_shwave
                   // same word count the LSU cursor reads (ls_mw) so the
                   // high word lands and vectors/<=32-bit scalars keep the
                   // ncomp mask (stores have no result row and ignore wbm_q).
-                  if (opc_q == 61)
+                  if (opc_q == 61) begin
                     wbm_q <= 4'((4'b1 << ls_mw) - 1);
+                  end
                 end
                 if ((opc_q == 61 && f_isagg(rkind_q)) ||
                     (opc_q == 62 && f_isagg(ot_kind_q)))

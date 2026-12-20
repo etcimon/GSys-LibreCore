@@ -54,6 +54,17 @@ module g6lc_apu_alu64 #(
 
     wire is_fp64_fma = (opc_i == 16'd129 || opc_i == 16'd131 || opc_i == 16'd133);
     wire is_imul64   = (opc_i == 16'd132);
+    // remaining advertised scalar-64 ops: integer div/rem/mod (restoring
+    // divider), FP64 division (fpnew_divsqrt_multi) and the float<->int
+    // converts (fpnew_cast_multi).  is_comb64 is everything the single-cycle
+    // registered stage below owns.
+    wire is_idiv64   = (opc_i == 16'd134 || opc_i == 16'd135 ||
+                        opc_i == 16'd137 || opc_i == 16'd138 ||
+                        opc_i == 16'd139);
+    wire is_fdiv64   = (opc_i == 16'd136);
+    wire is_cvt64    = (opc_i >= 16'd109 && opc_i <= 16'd112);
+    wire is_comb64   = !(is_fp64_fma || is_imul64 || is_idiv64 ||
+                         is_fdiv64 || is_cvt64);
 
     // multiplier state — declared before the fpnew_fma instance and the
     // comb capture below reference mul_busy_q (slang requires decl-first)
@@ -129,6 +140,166 @@ module g6lc_apu_alu64 #(
       .busy_o(), .reg_ena_i('0), .early_out_valid_o()
     );
 
+    // ---- FP64 division (OpFDiv, opc 136): one shared fpnew_divsqrt_multi
+    // (PULP mvp).  operands_i[0]=dividend(a_i), [1]=divisor(b_i).  Scalar
+    // issue (vectorial_op_i=0) so the SIMD lane-sync ports are tied off.
+    // Scalar issue (vectorial_op_i=0): the SIMD lane-sync inputs are NOT
+    // don't-care — simd_synch_done_i is OR'd into the BUSY-state done
+    // condition, so it must be 0 or every op would complete instantly.
+    // simd_synch_rdy_i is genuinely unused for scalar (result_vec_op_q=0
+    // selects in_ready instead) and is tied 0 for clarity.
+    logic        ds_in_rdy, ds_out_v;
+    logic [63:0] ds_res;
+    logic        ds_done, ds_rdy;
+    assign ds_done = 1'b0;
+    assign ds_rdy  = 1'b0;
+    fpnew_divsqrt_multi #(
+      .FpFmtConfig(5'b01000),               // FP64 only (fmt index 1)
+      .NumPipeRegs(2), .PipeConfig(fpnew_pkg::DISTRIBUTED),
+      .TagType(logic), .AuxType(logic)
+    ) i_div64 (
+      .clk_i, .rst_ni,
+      .operands_i('{b_i, a_i}), .is_boxed_i('1),
+      .rnd_mode_i(fpnew_pkg::RNE), .op_i(fpnew_pkg::DIV),
+      .dst_fmt_i(fpnew_pkg::FP64),
+      .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0), .vectorial_op_i(1'b0),
+      .in_valid_i(valid_i && is_fdiv64), .in_ready_o(ds_in_rdy),
+      .divsqrt_done_o(), .simd_synch_done_i(ds_done), .divsqrt_ready_o(),
+      .simd_synch_rdy_i(ds_rdy), .flush_i(1'b0),
+      .result_o(ds_res), .status_o(), .extension_bit_o(),
+      .tag_o(), .mask_o(), .aux_o(),
+      .out_valid_o(ds_out_v), .out_ready_i(1'b1),
+      .busy_o(), .reg_ena_i('0), .early_out_valid_o()
+    );
+
+    // ---- 64-bit float<->int converts (109 FToU, 110 FToS, 111 SToF,
+    // 112 UToF): one shared fpnew_cast_multi over {FP32,FP64} x
+    // {INT32,INT64}.  c_i[0] selects the float side (FP64 when set),
+    // c_i[1] the int side (INT64 when set); the unused src/dst float
+    // format input is tied to FP64 (cast_multi ignores it for that
+    // direction). ----
+    logic        cv_in_rdy, cv_out_v;
+    logic [63:0] cv_res;
+    logic        cv_is_f2i, cv_mod;
+    fpnew_pkg::operation_e cv_op;
+    fpnew_pkg::roundmode_e cv_rnd;
+    fpnew_pkg::fp_format_e cv_src_fmt, cv_dst_fmt;
+    fpnew_pkg::int_format_e cv_int_fmt;
+    always_comb begin
+      cv_is_f2i  = (opc_i == 16'd109 || opc_i == 16'd110);
+      cv_op      = cv_is_f2i ? fpnew_pkg::F2I : fpnew_pkg::I2F;
+      cv_mod     = (opc_i == 16'd109 || opc_i == 16'd112); // unsigned side
+      cv_rnd     = cv_is_f2i ? fpnew_pkg::RTZ : fpnew_pkg::RNE;
+      cv_src_fmt = cv_is_f2i ? (c_i[0] ? fpnew_pkg::FP64 : fpnew_pkg::FP32)
+                             : fpnew_pkg::FP64;
+      cv_dst_fmt = cv_is_f2i ? fpnew_pkg::FP64
+                             : (c_i[0] ? fpnew_pkg::FP64 : fpnew_pkg::FP32);
+      cv_int_fmt = c_i[1] ? fpnew_pkg::INT64 : fpnew_pkg::INT32;
+    end
+    fpnew_cast_multi #(
+      .FpFmtConfig(5'b11000),               // FP32 + FP64 (fmt indices 0,1)
+      .IntFmtConfig(4'b0011),               // INT32 + INT64 (indices 2,3)
+      .NumPipeRegs(2), .PipeConfig(fpnew_pkg::DISTRIBUTED),
+      .TagType(logic), .AuxType(logic)
+    ) i_cvt64 (
+      .clk_i, .rst_ni,
+      .operands_i(a_i), .is_boxed_i('1),
+      .rnd_mode_i(cv_rnd), .op_i(cv_op), .op_mod_i(cv_mod),
+      .src_fmt_i(cv_src_fmt), .dst_fmt_i(cv_dst_fmt), .int_fmt_i(cv_int_fmt),
+      .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
+      .in_valid_i(valid_i && is_cvt64), .in_ready_o(cv_in_rdy),
+      .flush_i(1'b0),
+      .result_o(cv_res), .status_o(), .extension_bit_o(),
+      .tag_o(), .mask_o(), .aux_o(),
+      .out_valid_o(cv_out_v), .out_ready_i(1'b1),
+      .busy_o(), .reg_ena_i('0), .early_out_valid_o()
+    );
+
+    // ---- 64-bit restoring integer divider (134 UDiv, 135 SDiv,
+    // 137 UMod, 138 SRem, 139 SMod): 64-cycle 1-bit/cycle, mirroring
+    // shwave's 32-bit W_IDIV.  {rem,quo} is a 128-bit shift register;
+    // one 65-bit subtract per cycle keeps it 8-FO4 clean. ----
+    typedef enum logic [1:0] {IDV_IDLE, IDV_RUN, IDV_DONE} idiv_st_e;
+    idiv_st_e    idiv_st_q;
+    logic [6:0]  idiv_i_q;
+    logic [63:0] idiv_r_q, idiv_q_q, idiv_d_q;
+    logic        idiv_as_q, idiv_bs_q, idiv_sg_q, idiv_md_q, idiv_sm_q;
+    logic [127:0] idiv_sh;
+    logic [64:0]  idiv_dif;
+    logic         idiv_sub;
+    logic [63:0]  idiv_r_nx, idiv_q_nx;
+    assign idiv_sh   = {idiv_r_q, idiv_q_q} << 1;
+    assign idiv_dif  = {1'b0, idiv_sh[127:64]} - {1'b0, idiv_d_q};
+    assign idiv_sub  = ~idiv_dif[64];
+    assign idiv_r_nx = idiv_sub ? idiv_dif[63:0] : idiv_sh[127:64];
+    assign idiv_q_nx = idiv_sh[63:0] | {63'h0, idiv_sub};
+    // |a| / |b| are formed at issue (two's-complement negate on the sign
+    // bit for the signed ops); the quotient/remainder then get the
+    // opcode's sign fixup below, exactly like dv_fin_res_w.
+    wire is_idiv64_sg = (opc_i == 16'd135 || opc_i == 16'd138 ||
+                         opc_i == 16'd139);
+    wire is_idiv64_md = (opc_i != 16'd134 && opc_i != 16'd135);
+    wire is_idiv64_sm = (opc_i == 16'd139);
+    wire [63:0] idiv_qf = (idiv_d_q == 64'h0) ? 64'h0 : idiv_q_q;
+    wire [63:0] idiv_rf = (idiv_d_q == 64'h0) ? 64'h0 : idiv_r_q;
+    logic [63:0] idiv_res;
+    always_comb begin
+      // qq/rr are the quotient/remainder with the signed fixups applied;
+      // assigned unconditionally so no path leaves them undriven (a
+      // block-scoped temp assigned only on the else arm infers a latch).
+      logic [63:0] qq, rr;
+      qq = idiv_qf; rr = idiv_rf;
+      if (idiv_sg_q && (idiv_as_q != idiv_bs_q)) qq = ~qq + 64'd1;
+      if (idiv_sg_q && idiv_as_q)             rr = ~rr + 64'd1;
+      if (idiv_sm_q) begin
+        if (idiv_rf == 64'h0) idiv_res = 64'h0;
+        else if (idiv_as_q == idiv_bs_q)
+          idiv_res = idiv_bs_q ? (~idiv_rf + 64'd1) : idiv_rf;
+        else begin
+          idiv_res = idiv_d_q - idiv_rf;
+          if (idiv_bs_q) idiv_res = ~idiv_res + 64'd1;
+        end
+      end else begin
+        idiv_res = idiv_md_q ? rr : qq;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        idiv_st_q <= IDV_IDLE; idiv_i_q <= 7'd0;
+        idiv_r_q  <= 64'h0; idiv_q_q <= 64'h0; idiv_d_q <= 64'h0;
+        idiv_as_q <= 1'b0; idiv_bs_q <= 1'b0;
+        idiv_sg_q <= 1'b0; idiv_md_q <= 1'b0; idiv_sm_q <= 1'b0;
+      end else begin
+        unique case (idiv_st_q)
+          IDV_IDLE: begin
+            if (valid_i && is_idiv64) begin
+              idiv_st_q <= IDV_RUN; idiv_i_q <= 7'd0;
+              idiv_q_q <= (is_idiv64_sg && a_i[63]) ? ~a_i + 64'd1 : a_i;
+              idiv_d_q <= (is_idiv64_sg && b_i[63]) ? ~b_i + 64'd1 : b_i;
+              idiv_r_q <= 64'h0;
+              idiv_as_q <= a_i[63]; idiv_bs_q <= b_i[63];
+              idiv_sg_q <= is_idiv64_sg; idiv_md_q <= is_idiv64_md;
+              idiv_sm_q <= is_idiv64_sm;
+            end
+          end
+          IDV_RUN: begin
+            idiv_r_q <= idiv_r_nx; idiv_q_q <= idiv_q_nx;
+            if (idiv_i_q == 7'd63) idiv_st_q <= IDV_DONE;
+            else idiv_i_q <= idiv_i_q + 7'd1;
+          end
+          IDV_DONE: idiv_st_q <= IDV_IDLE;
+          default:  idiv_st_q <= IDV_IDLE;
+        endcase
+      end
+    end
+
+    // Multi-cycle self-latching sub-units in flight — the fpnew units
+    // (fma/divsqrt/cast) are excluded: their busy_o combinationally
+    // includes in_valid_i, so gating issue/ready on it would oscillate.
+    // They handshake through their own in_ready_o/out_valid_o instead.
+    wire any_slow_busy = mul_busy_q || mul_fold_q ||
+                        (idiv_st_q != IDV_IDLE);
+
     // H-PT1 Domain 1: 1-cycle combinational result capture
     logic        comb_v_q;
     logic [63:0] comb_res_q;
@@ -137,7 +308,7 @@ module g6lc_apu_alu64 #(
         comb_v_q   <= 1'b0;
         comb_res_q <= 64'h0;
       end else begin
-        comb_v_q   <= valid_i && !is_fp64_fma && !is_imul64 && !mul_busy_q;
+        comb_v_q   <= valid_i && is_comb64 && !any_slow_busy;
         comb_res_q <= comb_res;
       end
     end
@@ -189,10 +360,22 @@ module g6lc_apu_alu64 #(
       end
     end
 
-    assign ready_o     = (mul_busy_q || mul_fold_q) ? 1'b0 : (is_fp64_fma ? fma_in_rdy : 1'b1);
-    assign out_valid_o = fma_out_v || mul_done_q || comb_v_q;
-    assign res_o       = fma_out_v ? fma_out_res : (mul_done_q ? mul_sum_q : comb_res_q);
-    logic unused_c;
-    assign unused_c = |c_i;
+    // Arbitration: shwave serializes alu64 ops (one in flight at a time),
+    // so at most one sub-unit produces a result per issue.  ready_o reports
+    // whether the presented opcode's unit can accept it this cycle; the
+    // fpnew units answer through their input-handshake in_ready_o while the
+    // self-latching comb/imul64/idiv64 units accept whenever they are idle.
+    assign ready_o     = any_slow_busy ? 1'b0 :
+                         is_fp64_fma ? fma_in_rdy :
+                         is_fdiv64   ? ds_in_rdy  :
+                         is_cvt64    ? cv_in_rdy  : 1'b1;
+    assign out_valid_o = fma_out_v || mul_done_q ||
+                         (idiv_st_q == IDV_DONE) || ds_out_v ||
+                         cv_out_v || comb_v_q;
+    assign res_o       = fma_out_v          ? fma_out_res :
+                         mul_done_q         ? mul_sum_q   :
+                         (idiv_st_q == IDV_DONE) ? idiv_res :
+                         ds_out_v           ? ds_res      :
+                         cv_out_v           ? cv_res      : comb_res_q;
   end
 endmodule

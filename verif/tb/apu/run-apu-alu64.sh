@@ -23,6 +23,15 @@ apu_record_verilator
   "$ROOT/core/cvfpu/src/fpnew_classifier.sv" \
   "$ROOT/core/cvfpu/src/fpnew_rounding.sv" \
   "$ROOT/core/cvfpu/src/fpnew_fma.sv" \
+  "$ROOT/core/cvfpu/src/fpnew_divsqrt_multi.sv" \
+  "$ROOT/core/cvfpu/src/fpnew_cast_multi.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/defs_div_sqrt_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/control_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/div_sqrt_top_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/iteration_div_sqrt_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/norm_div_sqrt_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/nrbd_nrsc_mvp.sv" \
+  "$ROOT/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/preprocess_mvp.sv" \
   "$ROOT/corev_apu/apu/g6lc_apu_alu64.sv" \
   "$ROOT/verif/tb/apu/tb_g6lc_apu_alu64.sv" \
   --top-module tb_g6lc_apu_alu64 \

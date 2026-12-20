@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 164;
+  localparam int UoNames = 165;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1804,6 +1804,12 @@ module tb_g6lc_apu_shwave
       // dedicated slots -> deterministic.  Hand-assembled .spvasm;
       // needs the ShaderAtomicInt64 lavapipe features (oracle api 1.2).
       "atom64",
+      // scalar-64 multi-cycle ALU: g6lc_apu_alu64 idiv64 (134/135/137/
+      // 138/139 int div/rem/mod), fpnew_divsqrt f64 div (136), and
+      // fpnew_cast 64-bit float<->int converts (109-112) across every
+      // 64-bit combo.  Hand-assembled .spvasm; operands are SSBO edge
+      // patterns (non-zero divisors, in-range converts, IEEE specials).
+      "alu64x",
       // G3a-ii §7d SFU corpus (class-4 Gate-2 op bounds from
       // g6lc_apu_sfu_pkg)
       "sfu_exp", "sfu_log", "sfu_pow", "sfu_trig", "sfu_atrig",
@@ -1930,6 +1936,9 @@ module tb_g6lc_apu_shwave
           names[i] == "expect_assume" || names[i] == "intdot" ||
           names[i] == "isnan_isinf" || names[i] == "s64mem" ||
           names[i] == "f64conv" || names[i] == "alu64" ||
+          // alu64x: flippable sites are 32-bit pool-index/operand math,
+          // not the 64-bit div/cvt datapath (mut=False)
+          names[i] == "alu64x" ||
           // atom64: the flippable sites are 32-bit slot/operand index
           // math, not the 64-bit RMW datapath; a flipped index moves an
           // atomic onto another lane's cell -> order-dependent (mut=False)
