@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 161;
+  localparam int UoNames = 162;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1789,6 +1789,9 @@ module tb_g6lc_apu_shwave
       // scalar-64 (f64/i64/u64) Function-variable memory round-trip —
       // the plain-LSU hi-word path (CTS float64_isnan_isinf root cause)
       "s64mem",
+      // CTS float64_isnan_isinf leaf: OpFConvert f32->f64 -> Function-var
+      // -> OpIsNan/OpIsInf.  Isolates the convert+predicate path.
+      "f64conv",
       // G3a-ii §7d SFU corpus (class-4 Gate-2 op bounds from
       // g6lc_apu_sfu_pkg)
       "sfu_exp", "sfu_log", "sfu_pow", "sfu_trig", "sfu_atrig",
@@ -1914,6 +1917,7 @@ module tb_g6lc_apu_shwave
           names[i] == "agg_con" || names[i] == "agg_sel" ||
           names[i] == "expect_assume" || names[i] == "intdot" ||
           names[i] == "isnan_isinf" || names[i] == "s64mem" ||
+          names[i] == "f64conv" ||
           // pushwide mut arm ENABLED for the constant-access-chain-index
           // probe: pushwide_mut_0.hex/.exp generated; verifies whether
           // shwave resolves a bare OpConstant index operand (elem -> 0).
@@ -2032,7 +2036,7 @@ module tb_g6lc_apu_shwave
           names[i] == "agg_local" || names[i] == "agg_ins" ||
           names[i] == "agg_con" || names[i] == "agg_sel" ||
           names[i] == "expect_assume" || names[i] == "isnan_isinf" ||
-          names[i] == "s64mem" ||
+          names[i] == "s64mem" || names[i] == "f64conv" ||
           names[i] == "texbuf" || names[i] == "texbuf_img" ||
           names[i] == "texbuf_wr" || names[i] == "texbuf_atom" ||
           names[i] == "imgarr" || names[i] == "imgarr_st" || names[i] == "imgarr_smp" || names[i] == "texbuf_arr" || names[i] == "texbuf_arr_st" ||

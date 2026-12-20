@@ -2982,7 +2982,47 @@ class Model:
             self.setres(rid, [1, 0, 0, 0], ncomp)
             return pc + wc
         if opc == 115:                         # OpFConvert (fp16 <-> fp32 <-> fp64)
-            self.setres(rid, va[0], ncomp)
+            # Per-component widen/narrow through a Python float (native
+            # f64).  Element byte width comes from the leaf type (VEC
+            # unwraps to elem); f64 scalars carry a {lo,hi} word pair,
+            # f16 lives in the low 16 bits of one word.
+            def _esz(tid):
+                t = self.sc.types.get(tid, {})
+                et = self.sc.types.get(t['elem'], {}) \
+                    if t.get('kind') == TK['VEC'] else t
+                return et.get('size', 4)
+            ssz, dsz = _esz(vt[0]), _esz(rty)
+            nc = max(1, self.ncomps(rty))
+            src = va[0]
+            vals = []
+            for c in range(nc):
+                if ssz == 8:                   # f64: interleaved {lo,hi}
+                    lo = src[2 * c] if 2 * c < len(src) else 0
+                    hi = src[2 * c + 1] if 2 * c + 1 < len(src) else 0
+                    vals.append(struct.unpack(
+                        '<d', struct.pack('<II', lo & 0xFFFFFFFF,
+                                          hi & 0xFFFFFFFF))[0])
+                elif ssz == 4:                 # f32
+                    w = src[c] if c < len(src) else 0
+                    vals.append(struct.unpack(
+                        '<f', struct.pack('<I', w & 0xFFFFFFFF))[0])
+                else:                          # f16 in w[15:0]
+                    w = src[c] if c < len(src) else 0
+                    vals.append(struct.unpack(
+                        '<f', struct.pack('<I',
+                                          f16_f32(w & 0xFFFF)))[0])
+            out = []
+            for v in vals:
+                if dsz == 8:
+                    lo, hi = struct.unpack('<II', struct.pack('<d', v))
+                    out += [lo & 0xFFFFFFFF, hi & 0xFFFFFFFF]
+                elif dsz == 4:
+                    out.append(struct.unpack(
+                        '<I', struct.pack('<f', v))[0])
+                else:
+                    out.append(f32_f16(struct.unpack(
+                        '<I', struct.pack('<f', v))[0]) & 0xFFFF)
+            self.setres(rid, out, ncomp)
             return pc + wc
         if opc == 116:                         # OpQuantizeToF16
             self.setres(rid, [f16_f32(f32_f16(x)) for x in va[0]], ncomp)

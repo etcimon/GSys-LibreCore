@@ -438,6 +438,16 @@ def narrow_in(seed, bi, w):
             (rng.choice(pool) & 0xFFFF) for _ in range(w)]
 
 
+def f64conv_in(seed, bi, w):
+    """f64conv input hook — invalue[4] holds raw f32 bit patterns
+    {qNaN, +Inf, 0.0, 1.5}; the shader widens each to f64 and writes
+    isnan+isinf into result[4] (expected {1,1,0,0}).  The output
+    binding's init words are don't-care."""
+    if bi == 0:
+        return [0x7FC00000, 0x7F800000, 0x00000000, 0x3FC00000][:w]
+    return [0] * w
+
+
 # per-shader case description:
 #   groups: (gx,gy,gz)   push: n push words   oob: expected-robust fn
 #   fmt: 'f' float / 'i' uint init stream   sz: words per binding
@@ -1345,6 +1355,14 @@ DESC = {
     's64mem':       dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          mut=False,
                          bindings=[(0, 0, 1, 0), (0, 1, 312, 1)]),
+    # f64conv: CTS float64_isnan_isinf leaf — OpFConvert f32->f64 into a
+    # Function variable, OpLoad back, OpIsNan/OpIsInf.  invalue[4] =
+    # {qNaN,+Inf,0.0,1.5} f32 bit patterns -> result[4] = {1,1,0,0}.
+    # Isolates the FConvert->Function-var->predicate path the s64mem
+    # bitcast arms don't cover (CTS reported result=0 on the +Inf arm).
+    'f64conv':      dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         mut=False, infn=f64conv_in,
+                         bindings=[(0, 0, 4, 0), (0, 1, 4, 1)]),
     # ---- TP2 narrow storage (8/16-bit SSBO) --------------------------
     # narrowssbo: scalar-i16 SSBO load -> OpSConvert sign-extend -> i32
     # store, plus i16 store round-trip.  Exercises the packed-element
