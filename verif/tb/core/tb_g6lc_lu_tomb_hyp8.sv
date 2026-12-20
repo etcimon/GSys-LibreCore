@@ -162,6 +162,7 @@ module tb_g6lc_lu_tomb_hyp8;
       .lu_replay_id_o         (),
       .store_buffer_empty_i   (1'b1),
       .no_st_pending_i        (1'b1),
+      .sb_live_i              ('1),
       .st_fwd_valid_i         (1'b0),
       .st_fwd_data_i          ('0),
       .st_fwd_be_i            ('0),

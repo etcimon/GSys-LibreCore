@@ -1454,6 +1454,10 @@ module tb_g6lc_hyp8_dispatch;
   logic [NSB-1:0]             phys_pending, phys_replay;
   logic                       flush = 0, flush_un = 0;
   logic [NSB-1:0]             cancel = '0, sb_live = '0;
+  // sb_lifecycle's free-slot credit: NSB minus the entries the IQ owns.
+  // Pre-ack in-flight lanes are accounted inside the DUT (inflight_lanes_q).
+  logic [$clog2(NSB+1)-1:0]   sb_free_cnt;
+  assign sb_free_cnt = $clog2(NSB+1)'(NSB - $countones(sb_live));
   sbe_t [NP-1:0]              dsbe;
   logic [NP-1:0][31:0]        dorig = '0;
   logic [NP-1:0]              dvalid = '0, dack;
@@ -1524,6 +1528,13 @@ module tb_g6lc_hyp8_dispatch;
       .phys_pending_o(phys_pending), .phys_replay_o(phys_replay),
       .flush_i(flush), .flush_unissued_i(flush_un),
       .cancelled_mask_i(cancel), .sb_live_i(sb_live),
+      .cancel_kill_mask_i(cnc_kill),
+      // dispatch_valid_pub_i only feeds the G6LC_MUT_OOO_DISP_SERIAL
+      // mutant's publish-valid mux; this bench builds the DISPPIPE
+      // capture-FIFO contract, so the scoreboard publish view is dead.
+      .dispatch_valid_pub_i('0), .rvfi_issue_pointer_i('0),
+      .load_early_valid_i(1'b0), .load_early_tid_i('0),
+      .sb_free_cnt_i(sb_free_cnt),
       .dispatch_sbe_i(dsbe), .dispatch_orig_i(dorig),
       .dispatch_valid_i(dvalid), .dispatch_ack_o(dack),
       .issue_sbe_o(isbe), .issue_orig_o(iorig),
@@ -1704,6 +1715,10 @@ module tb_g6lc_hyp8_dispatch;
     wb_drive_data = '0; wb_drive_exc = '0;
     cwe = '0; cack = '0; misp = 0;
     flush = 0; flush_un = 0; cancel = '0; sb_live = '0;
+    // Quiesce the sb_cancel model: section L leaves a resolved mispredict
+    // pending, and cancel_kill_mask_i is now wired into i_dispatch — a
+    // stale kill window must not leak squash masks into later sections.
+    cnc_res = '0; cnc_mem = '{default:'0}; cnc_iptr = '0;
     dsbe = '{default:'0}; cinstr = '{default:'0};
     for (int i = 0; i < NSB; i++) begin
       issue_cnt[i] = 0;
@@ -2642,9 +2657,9 @@ module tb_g6lc_hyp8_realign;
   import g6lc_core_pkg::*;
   `include "g6lc_core_types.svh"
 
-  // The built g6lc64_hyp8 geometry (RVC + two issue ports derives
-  // FETCH_WIDTH=64 / INSTR_PER_FETCH=4, VLEN=XLEN=64) with a second
-  // hart so the per-hart carry bank is exercised.
+  // The built g6lc64_hyp8 geometry (RVC + two issue ports) with a second
+  // hart so the per-hart carry bank is exercised. Fetch width is
+  // parameterized: FB bytes per fetch block, FH halfwords per block.
   function automatic config_pkg::g6lc_cfg_t configuration();
     config_pkg::g6lc_cfg_t c =
         build_config_pkg::build_config(g6lc_config_pkg::g6lc_cfg);
@@ -2657,6 +2672,15 @@ module tb_g6lc_hyp8_realign;
   localparam int NI = C.INSTR_PER_FETCH;
   localparam int EW = (H.FeEpochBits > 0) ? H.FeEpochBits : 1;
   localparam int HW = (C.NrHarts > 1) ? $clog2(C.NrHarts) : 1;
+  // Fetch-block geometry. PO is the mid-block offset that leaves exactly
+  // four meaningful halfwords at any fetch width (the legacy 64-bit
+  // window): avail = FH - (PO>>1) = 4 for both FB=8 and FB=16.
+  localparam int FB  = C.FETCH_WIDTH / 8;
+  localparam int FH  = C.FETCH_WIDTH / 16;
+  localparam int PO  = FB - 8;
+  // Slots emitted by a completing window that also re-splits: the
+  // completed pair plus the RVI pair plus the c.nop fill = FH-2.
+  localparam int BMASK = (FH > 2) ? ((1 << (FH - 2)) - 1) : 0;
 
   logic clk = 0, rst_n = 0;
   int checked = 0;
@@ -2724,8 +2748,33 @@ module tb_g6lc_hyp8_realign;
     checked++;
   endtask
 
+  // Completing-window image, width-generic: the legacy four-halfword
+  // pattern's first three halfwords lead (slot0 completes the carry, the
+  // next pair is the RVI), c.nop fills the middle, and the pattern's last
+  // halfword — the split source — sits at the window's last halfword so
+  // the carry tail re-forms at any fetch width. For FH=4 this reproduces
+  // pat bit-for-bit.
+  function automatic logic [C.FETCH_WIDTH-1:0] wcont(input logic [63:0] pat);
+    logic [C.FETCH_WIDTH-1:0] w = '0;
+    for (int unsigned i = 0; i < FH; i++) begin
+      if (i < 3) begin
+        w[16*i +: 16] = pat[16*i +: 16];
+      end else if (i == FH - 1) begin
+        w[16*i +: 16] = pat[48 +: 16];
+      end else begin
+        w[16*i +: 16] = 16'h0001;
+      end
+    end
+    return w;
+  endfunction
+
   // One fetch window at the accept edge; cleared on the low phase after.
-  task automatic feed(input logic [63:0] pc, input logic [63:0] data,
+  // Producer/inert windows are fed at base+PO so exactly four halfwords
+  // are meaningful (the legacy 64-bit pattern zero-extends into the
+  // unused upper halfwords). Completing windows must start at the
+  // aligned successor (base+FB) and carry FH meaningful halfwords via
+  // wcont().
+  task automatic feed(input logic [63:0] pc, input logic [C.FETCH_WIDTH-1:0] data,
                       input int h, input int rep, input bit k);
     win_addr = pc; win_data = data; hart = HW'(h);
     rsp_epoch = EW'(rep); win_valid = 1'b1; kill = k;
@@ -2744,148 +2793,152 @@ module tb_g6lc_hyp8_realign;
     repeat (2) tick();
 
     // ---- A/B/C: three consecutive windows on hart 0, epoch 0 --------
-    feed(64'h1000, 64'h0093_0001_0001_0001, 0, 0, 0);  // A accepted
-    feed(64'h1008, 64'h0193_0020_0113_0010, 0, 0, 0);  // B accepted; A out
+    // Producers sit at base+PO (four meaningful halfwords); completers at
+    // the aligned successor base+FB. carry pc = base+FB-2, next = base+FB.
+    feed(64'h1000 + PO, 64'h0093_0001_0001_0001, 0, 0, 0);  // A accepted
+    feed(64'h1000 + FB, wcont(64'h0193_0020_0113_0010), 0, 0, 0);  // B; A out
     // A: three C.NOPs, then the RVI lower half goes to the carry bank
     check(out_valid == NI'(4'b0111), "A_VALID");
-    check(out_addr[0] == 64'h1000 && out_instr[0][15:0] == 16'h0001, "A_S0");
-    check(out_addr[1] == 64'h1002 && out_instr[1][15:0] == 16'h0001, "A_S1");
-    check(out_addr[2] == 64'h1004 && out_instr[2][15:0] == 16'h0001, "A_S2");
+    check(out_addr[0] == 64'h1000 + PO && out_instr[0][15:0] == 16'h0001, "A_S0");
+    check(out_addr[1] == 64'h1000 + PO + 2 && out_instr[1][15:0] == 16'h0001, "A_S1");
+    check(out_addr[2] == 64'h1000 + PO + 4 && out_instr[2][15:0] == 16'h0001, "A_S2");
     check(!carry_done, "A_NO_DONE");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h1006, "A_TAIL_1006");
+    check(bank_valid && bank_pc == 64'h1000 + FB - 2, "A_TAIL");
 
-    feed(64'h1010, 64'h0001_0001_0001_0030, 0, 0, 0);  // C accepted; B out
-    // B: consumed the 1006 prefix AND left a new tail at 100e -- both
-    // must land in the same bank write
-    check(out_valid == NI'(4'b0011), "B_VALID");
-    check(out_addr[0] == 64'h1006 && out_instr[0] == 32'h0010_0093, "B_S0");
-    check(out_addr[1] == 64'h100a && out_instr[1] == 32'h0020_0113, "B_S1");
+    feed(64'h1000 + 2*FB, wcont(64'h0001_0001_0001_0030), 0, 0, 0);  // C; B out
+    // B: completed A's carry at slot0, consumed the RVI pair, left a new
+    // tail at the window's last halfword -- both must land in the bank.
+    check(out_valid == NI'(BMASK), "B_VALID");
+    check(out_addr[0] == 64'h1000 + FB - 2 && out_instr[0] == 32'h0010_0093, "B_S0");
+    check(out_addr[1] == 64'h1000 + FB + 2 && out_instr[1] == 32'h0020_0113, "B_S1");
     check(carry_done, "B_DONE");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h100e, "B_TAIL_100E");
+    check(bank_valid && bank_pc == 64'h1000 + 2*FB - 2, "B_TAIL");
 
     tick();                                           // C out
-    check(out_valid == NI'(4'b1111), "C_VALID");
-    check(out_addr[0] == 64'h100e && out_instr[0] == 32'h0030_0193, "C_S0");
-    check(out_addr[1] == 64'h1012 && out_instr[1][15:0] == 16'h0001, "C_S1");
-    check(out_addr[2] == 64'h1014 && out_instr[2][15:0] == 16'h0001, "C_S2");
-    check(out_addr[3] == 64'h1016 && out_instr[3][15:0] == 16'h0001, "C_S3");
+    check(out_valid == '1, "C_VALID");
+    check(out_addr[0] == 64'h1000 + 2*FB - 2 && out_instr[0] == 32'h0030_0193, "C_S0");
+    check(out_addr[1] == 64'h1000 + 2*FB + 2 && out_instr[1][15:0] == 16'h0001, "C_S1");
+    check(out_addr[2] == 64'h1000 + 2*FB + 4 && out_instr[2][15:0] == 16'h0001, "C_S2");
+    check(out_addr[3] == 64'h1000 + 2*FB + 6 && out_instr[3][15:0] == 16'h0001, "C_S3");
     check(carry_done, "C_DONE");
     hart = 0; #1;
     check(!bank_valid, "C_CARRY_DROPPED");
 
     // ---- D + restore: hart-1 tail coexists with hart-0 restore -----
-    feed(64'h2000, 64'h00b3_0001_0001_0001, 1, 0, 0);  // D accepted (h1)
+    feed(64'h2000 + PO, 64'h00b3_0001_0001_0001, 1, 0, 0);  // D accepted (h1)
     // D's stage-B bank write lands at the same edge as B's delayed
-    // verdict restoring hart 0's consumed prefix (0093 @ 1006, next 1008)
+    // verdict restoring hart 0's consumed prefix (0093 @ carry pc, next
+    // = the completing window's start)
     restore = 1'b1; restore_hart = '0;
-    restore_pc = 64'h1006; restore_instr = 16'h0093;
-    restore_next = 64'h1008;
+    restore_pc = 64'h1000 + FB - 2; restore_instr = 16'h0093;
+    restore_next = 64'h1000 + FB;
     // the replayed stream (B2) arrives under the record-bumped epoch 1
     restore_epoch = EW'(1);
     tick();
     restore = 1'b0; restore_epoch = '0;
     check(out_valid == NI'(4'b0111), "D_VALID");
-    check(out_addr[0] == 64'h2000 && out_instr[0][15:0] == 16'h0001, "D_S0");
-    check(out_addr[1] == 64'h2002 && out_instr[1][15:0] == 16'h0001, "D_S1");
-    check(out_addr[2] == 64'h2004 && out_instr[2][15:0] == 16'h0001, "D_S2");
+    check(out_addr[0] == 64'h2000 + PO && out_instr[0][15:0] == 16'h0001, "D_S0");
+    check(out_addr[1] == 64'h2000 + PO + 2 && out_instr[1][15:0] == 16'h0001, "D_S1");
+    check(out_addr[2] == 64'h2000 + PO + 4 && out_instr[2][15:0] == 16'h0001, "D_S2");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h1006, "R_H0_RESTORED");
+    check(bank_valid && bank_pc == 64'h1000 + FB - 2, "R_H0_RESTORED");
     hart = 1; #1;
-    check(bank_valid && bank_pc == 64'h2006, "D_H1_TAIL");
+    check(bank_valid && bank_pc == 64'h2000 + FB - 2, "D_H1_TAIL");
 
     // ---- B2: resend B under a fresh response epoch ------------------
     epoch = 1;
-    feed(64'h1008, 64'h0193_0020_0113_0010, 0, 1, 0);
+    feed(64'h1000 + FB, wcont(64'h0193_0020_0113_0010), 0, 1, 0);
     tick();
-    check(out_valid == NI'(4'b0011), "B2_VALID");
-    check(out_addr[0] == 64'h1006 && out_instr[0] == 32'h0010_0093, "B2_S0");
-    check(out_addr[1] == 64'h100a && out_instr[1] == 32'h0020_0113, "B2_S1");
+    check(out_valid == NI'(BMASK), "B2_VALID");
+    check(out_addr[0] == 64'h1000 + FB - 2 && out_instr[0] == 32'h0010_0093, "B2_S0");
+    check(out_addr[1] == 64'h1000 + FB + 2 && out_instr[1] == 32'h0020_0113, "B2_S1");
     check(carry_done, "B2_DONE");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h100e, "B2_TAIL_100E");
+    check(bank_valid && bank_pc == 64'h1000 + 2*FB - 2, "B2_TAIL");
     hart = 1; #1;
-    check(bank_valid && bank_pc == 64'h2006, "B2_H1_SURVIVES");
+    check(bank_valid && bank_pc == 64'h2000 + FB - 2, "B2_H1_SURVIVES");
 
     // ---- K: a killed accepted window is inert on the carry bank -----
-    feed(64'h1010, 64'h0001_0001_0001_0030, 0, 1, 1);
+    feed(64'h1000 + 2*FB + PO, 64'h0001_0001_0001_0030, 0, 1, 1);
     tick();
     check(!carry_done, "K_NO_DONE");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h100e, "K_CARRY_KEPT");
+    check(bank_valid && bank_pc == 64'h1000 + 2*FB - 2, "K_CARRY_KEPT");
 
     // ---- S: a stale-epoch window is inert and not presented ---------
     epoch = 2;
-    feed(64'h1010, 64'h0001_0001_0001_0030, 0, 1, 0);   // epoch-1 rsp, stale
+    feed(64'h1000 + 2*FB + PO, 64'h0001_0001_0001_0030, 0, 1, 0);   // ep-1 rsp, stale
     tick();
     check(out_valid == '0, "S_NOT_PRESENTED");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h100e, "S_CARRY_KEPT");
+    check(bank_valid && bank_pc == 64'h1000 + 2*FB - 2, "S_CARRY_KEPT");
 
     // ---- F: a normal window with no carry drops it; hart 1 survives --
-    feed(64'h3000, 64'h0001_0001_0001_0001, 0, 2, 0);
+    feed(64'h3000 + PO, 64'h0001_0001_0001_0001, 0, 2, 0);
     tick();
     check(out_valid == NI'(4'b1111), "F_VALID");
-    check(out_addr[0] == 64'h3000 && out_instr[0][15:0] == 16'h0001, "F_S0");
+    check(out_addr[0] == 64'h3000 + PO && out_instr[0][15:0] == 16'h0001, "F_S0");
     check(!carry_done, "F_NO_DONE");
     hart = 0; #1;
     check(!bank_valid, "F_CARRY_DROPPED");
     hart = 1; #1;
-    check(bank_valid && bank_pc == 64'h2006, "F_H1_SURVIVES");
+    check(bank_valid && bank_pc == 64'h2000 + FB - 2, "F_H1_SURVIVES");
 
     // ---- G: redirect re-keys the carry — a different-epoch record must
     //         never stitch, even when the replayed window IS the leftover
     //         successor. Kill/flush are inert on the bank (SPEC L1), so the
     //         epoch term is the stitch-time identity check.
     epoch = 3;
-    feed(64'h5000, 64'h0093_0001_0001_0001, 0, 3, 0);  // tail carry @ 5006
+    feed(64'h5000 + PO, 64'h0093_0001_0001_0001, 0, 3, 0);  // tail carry
     tick();
     check(out_valid == NI'(4'b0111), "G_VALID");
-    check(out_addr[0] == 64'h5000 && out_instr[0][15:0] == 16'h0001, "G_S0");
+    check(out_addr[0] == 64'h5000 + PO && out_instr[0][15:0] == 16'h0001, "G_S0");
     check(!carry_done, "G_NO_DONE");
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h5006, "G_TAIL_5006");
+    check(bank_valid && bank_pc == 64'h5000 + FB - 2, "G_TAIL");
     // bpf-kill: the killed window is inert, the bank keeps its ep-3 record
-    feed(64'h5008, 64'h0001_0001_0001_0030, 0, 3, 1);
+    feed(64'h5000 + FB + PO, 64'h0001_0001_0001_0030, 0, 3, 1);
     tick();
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h5006, "G_KILL_KEEP");
+    check(bank_valid && bank_pc == 64'h5000 + FB - 2, "G_KILL_KEEP");
     // redirect applies: epoch bumps; the replayed successor returns under
     // epoch 4 — address is carry_pc+2 but the epoch is not, so no stitch:
-    // the window decodes at its own start, slot0 at 5008.
+    // the window decodes at its own start, slot0 at the window base.
     epoch = 4;
-    feed(64'h5008, 64'h0001_0001_0001_0030, 0, 4, 0);
+    feed(64'h5000 + FB, wcont(64'h0001_0001_0001_0030), 0, 4, 0);
     tick();
-    check(out_valid == NI'(4'b1111), "G_EPOCH_NO_STITCH");
-    check(out_addr[0] == 64'h5008 && out_instr[0][15:0] == 16'h0030, "G_EPOCH_S0");
-    check(out_addr[1] == 64'h500a && out_instr[1][15:0] == 16'h0001, "G_EPOCH_S1");
+    check(out_valid == '1, "G_EPOCH_NO_STITCH");
+    check(out_addr[0] == 64'h5000 + FB && out_instr[0][15:0] == 16'h0030, "G_EPOCH_S0");
+    check(out_addr[1] == 64'h5000 + FB + 2 && out_instr[1][15:0] == 16'h0001, "G_EPOCH_S1");
     check(!carry_done, "G_EPOCH_NO_DONE");
     // a new-epoch window that is not the leftover successor likewise
     // decodes at its own start — no consume, no stitch
-    feed(64'h6000, 64'h0001_0001_0001_0001, 0, 4, 0);
+    feed(64'h6000 + PO, 64'h0001_0001_0001_0001, 0, 4, 0);
     tick();
     check(out_valid == NI'(4'b1111), "G_NS_VALID");
-    check(out_addr[0] == 64'h6000 && out_instr[0][15:0] == 16'h0001, "G_NS_S0");
+    check(out_addr[0] == 64'h6000 + PO && out_instr[0][15:0] == 16'h0001, "G_NS_S0");
     check(!carry_done, "G_NS_NO_DONE");
 
     // ---- H: same-epoch successor still stitches (positive control) ----
-    feed(64'h7000, 64'h0093_0001_0001_0001, 0, 4, 0);  // tail carry @ 7006
+    feed(64'h7000 + PO, 64'h0093_0001_0001_0001, 0, 4, 0);  // tail carry
     tick();
     hart = 0; #1;
-    check(bank_valid && bank_pc == 64'h7006, "H_TAIL_7006");
-    feed(64'h7008, 64'h0001_0001_0001_0030, 0, 4, 0);
+    check(bank_valid && bank_pc == 64'h7000 + FB - 2, "H_TAIL");
+    feed(64'h7000 + FB, wcont(64'h0001_0001_0001_0030), 0, 4, 0);
     tick();
-    // side-1 stitch: the completed 32-bit @7006 then the successor's three
-    // own compressed instructions — four valid slots, carry consumed.
-    check(out_valid == NI'(4'b1111), "H_STITCH");
-    check(out_addr[0] == 64'h7006 && out_instr[0] == 32'h0030_0093, "H_S0");
-    check(out_addr[1] == 64'h700a && out_instr[1][15:0] == 16'h0001, "H_S1");
-    check(out_addr[2] == 64'h700c && out_instr[2][15:0] == 16'h0001, "H_S2");
-    check(out_addr[3] == 64'h700e && out_instr[3][15:0] == 16'h0001, "H_S3");
+    // side-1 stitch: the completed 32-bit at the carry PC then the
+    // successor's own compressed instructions — all slots valid, carry
+    // consumed.
+    check(out_valid == '1, "H_STITCH");
+    check(out_addr[0] == 64'h7000 + FB - 2 && out_instr[0] == 32'h0030_0093, "H_S0");
+    check(out_addr[1] == 64'h7000 + FB + 2 && out_instr[1][15:0] == 16'h0001, "H_S1");
+    check(out_addr[2] == 64'h7000 + FB + 4 && out_instr[2][15:0] == 16'h0001, "H_S2");
+    check(out_addr[3] == 64'h7000 + FB + 6 && out_instr[3][15:0] == 16'h0001, "H_S3");
     check(carry_done, "H_DONE");
     hart = 1; #1;
-    check(bank_valid && bank_pc == 64'h2006, "H_H1_SURVIVES");
+    check(bank_valid && bank_pc == 64'h2000 + FB - 2, "H_H1_SURVIVES");
 
     $display("HYP8_REALIGN_PASS checked=%0d", checked);
     $finish;
@@ -2932,6 +2985,14 @@ module tb_g6lc_hyp8_linecheck;
   localparam config_pkg::g6lc_cfg_t C = configuration();
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = g6lc_hyp_pkg::Hyp8;
   localparam int EW = (H.FeEpochBits > 0) ? H.FeEpochBits : 1;
+  // Fetch-block geometry: the cursor advances FETCH_WIDTH/8 per block.
+  // BS scales the legacy 8-byte-block address offsets so the scenario
+  // layout is identical at any fetch width (1 for 64-bit, 2 for 128-bit).
+  localparam int FB = C.FETCH_WIDTH / 8;
+  localparam int BS = FB / 8;
+  function automatic logic [63:0] ba(input logic [63:0] off);
+    return 64'h10000 + off * BS;
+  endfunction
 
   localparam type btb_prediction_t = struct packed {
     logic                    valid;
@@ -2991,6 +3052,13 @@ module tb_g6lc_hyp8_linecheck;
       .train_taken_i   (train_taken),
       .train_target_i  (train_target),
       .train_tagdom_i  (train_tagdom),
+      // Every scenario train models a tag-domain (JumpR/Return/JAL)
+      // verdict: the real frontend drives nl_train_uncond=1 for those
+      // (cf_type != Branch), which is what lets a single train reach the
+      // taken confidence state. Left unconnected it reads 0 and the
+      // tagged line table needs two agreeing trains — no scenario ever
+      // sees line_taken.
+      .train_uncond_i  (1'b1),
       .npc_o           (npc),
       .npc_d_o         (npc_d),
       .fetch_address_o (fetch_address),
@@ -3064,7 +3132,7 @@ module tb_g6lc_hyp8_linecheck;
     // fires on the following cycle, by which time the register holds this
     // value (resume_d). Driving it after the edge would race Verilator's
     // comb settle inside this process.
-    if (push && adv_resume) resume_pc = pushed + 64'h8;
+    if (push && adv_resume) resume_pc = pushed + 64'(FB);
     push_valid      = push;
     push_vaddr      = fetch_address;
     advance         = 1'b1;
@@ -3098,8 +3166,8 @@ module tb_g6lc_hyp8_linecheck;
                                    input string tag);
     frontier_mode = 1'b0;
     ras_predict = '0;
-    train(64'h10050, 1'b1, 64'h1004c, 1'b1);
-    reseed(64'h10048);
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b1);
+    reseed(ba(64'h48));
     step(1);
     check(line_taken, {tag, "_GUESS"});
     frontier_base = 64'hffffffff8011edd8;
@@ -3114,7 +3182,13 @@ module tb_g6lc_hyp8_linecheck;
     frontier_target = 64'hffffffff8011ed20;
     frontier_mode = 1'b1;
     step(1, 1'b0);
-    check(ov1_valid && ov1_pc == 64'hffffffff8011ed20, {tag, "_OV1_TARGET"});
+    // leg2 (untagged "no backing" squelch) is gated off under
+    // FeNextlineTagged — a taken guess there always carries tagged
+    // backing, so the check must stay quiet rather than override.
+    if (H.FeNextlineTagged)
+      check(!ov1_valid, {tag, "_OV1_TAGGED_QUIET"});
+    else
+      check(ov1_valid && ov1_pc == 64'hffffffff8011ed20, {tag, "_OV1_TARGET"});
     // Accepted branch has left the input bundle; saved successor still
     // owns the prediction-only restart until another instruction arrives.
     frontier_base = frontier_next;
@@ -3145,28 +3219,28 @@ module tb_g6lc_hyp8_linecheck;
     repeat (2) tick();
     check(fetch_address == 64'h10000, "BOOT_10000");
 
-    // ---- A: untrained table — walk 0x10000 .. 0x10060 pushing each block;
+    // ---- A: untrained table — walk block 0 .. block 11 pushing each;
     //    an untrained entry reads untaken, the check never fires.
-    while (fetch_address < 64'h10058 && lim < 64) begin
+    while (fetch_address < ba(64'h58) && lim < 64) begin
       step(1); check(!ov1_valid, "A_OV1"); lim++;
     end
-    check(fetch_address == 64'h10058, "A_REACHED");
+    check(fetch_address == ba(64'h58), "A_REACHED");
     step(1); check(!ov1_valid, "A_TAIL");
 
     // ---- B: the park-loop mechanism — a direct `j` verdict predicts
-    //    0x1004c taken for the 0x10050 block, but with tagdom=0 the guess
+    //    ba(4c) taken for the ba(50) block, but with tagdom=0 the guess
     //    must NOT be cached. Re-entering the block pushes an untaken guess;
-    //    no override, and the cursor continues sequentially to 0x10058 —
+    //    no override, and the cursor continues sequentially to ba(58) —
     //    never a redirect into the middle of the stream.
-    train(64'h10050, 1'b1, 64'h1004c, 1'b0);   // the j -4 verdict, direct CF
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b0);   // the j -4 verdict, direct CF
     check(!ov1_valid, "B_TRAIN_QUIET");
-    reseed(64'h10048);                        // verdict redirect to the loop
+    reseed(ba(64'h48));                        // verdict redirect to the loop
     check(!ov1_valid, "B_RED_QUIET");
-    step(1); check(!ov1_valid, "B_P48");      // push 0x10048
-    check(fetch_address == 64'h10050, "B_CURSOR");
-    check(!line_taken, "B_GUESS_UNTAKEN");    // tagdom-masked: no taken guess
-    step(1); check(!ov1_valid, "B_P50");      // push 0x10050 — no ov1
-    check(fetch_address == 64'h10058, "B_SEQ"); // sequential, not 0x4c, not
+    step(1); check(!ov1_valid, "B_P48");       // push ba(48)
+    check(fetch_address == ba(64'h50), "B_CURSOR");
+    check(!line_taken, "B_GUESS_UNTAKEN");     // tagdom-masked: no taken guess
+    step(1); check(!ov1_valid, "B_P50");       // push ba(50) — no ov1
+    check(fetch_address == ba(64'h58), "B_SEQ"); // sequential, not ba(4c), not
                                                 // an interior redirect
     step(1); check(!ov1_valid, "B_P58");
     step(1); check(!ov1_valid, "B_P60");
@@ -3175,124 +3249,142 @@ module tb_g6lc_hyp8_linecheck;
     //    with no tagged backing the check still fires — but the squelch
     //    restarts at the queue frontier (successor of the pushed block),
     //    so the epoch-killed windows are refetched rather than skipped.
-    train(64'h10050, 1'b1, 64'h1004c, 1'b1);  // tagdom=1: guess is cached
-    reseed(64'h10048);
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b1);  // tagdom=1: guess is cached
+    reseed(ba(64'h48));
     step(1); check(!ov1_valid, "C_P48");
-    check(fetch_address == 64'h10050, "C_CURSOR");
-    check(line_taken && line_target == 64'h1004c, "C_GUESS_TAKEN");
-    step(1);                                   // push 0x10050, steer to 0x4c
-    check(ov1_valid && ov1_pc == 64'h10058, "C_OV1_RESUME");
-    reseed(64'h10058);                         // apply the override redirect
+    check(fetch_address == ba(64'h50), "C_CURSOR");
+    check(line_taken && line_target == ba(64'h4c), "C_GUESS_TAKEN");
+    step(1);                                   // push ba(50), steer to ba(4c)
+    if (H.FeNextlineTagged)
+      check(!ov1_valid, "C_OV1_TAGGED_QUIET");
+    else
+      check(ov1_valid && ov1_pc == ba(64'h58), "C_OV1_RESUME");
+    reseed(ba(64'h58));                        // apply the override redirect
     step(1);                                   // drain: the check evaluates
-                                               // the 0x58 push, quiet again
+                                               // the ba(58) push, quiet again
     check(!ov1_valid, "C_DRAIN");
 
     // ---- C2: the restart is the queue frontier even when it lags the
     //    checked block — the same disagreement must resume at the last
     //    accepted tail so nothing the backend still needs is skipped.
     ras_predict = '0;
-    train(64'h10050, 1'b1, 64'h1004c, 1'b1);
-    reseed(64'h10048);
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b1);
+    reseed(ba(64'h48));
     step(1); check(!ov1_valid, "C2_P48");
-    check(line_taken && line_target == 64'h1004c, "C2_GUESS_TAKEN");
-    resume_pc = 64'h10010;                     // queue tail lags two blocks
-    step(1, 1'b0);                             // push 0x10050, frontier held
-    check(ov1_valid && ov1_pc == 64'h10010, "C2_OV1_LAG_RESUME");
-    reseed(64'h10010);
+    check(line_taken && line_target == ba(64'h4c), "C2_GUESS_TAKEN");
+    resume_pc = ba(64'h10);                    // queue tail lags two blocks
+    step(1, 1'b0);                             // push ba(50), frontier held
+    if (H.FeNextlineTagged)
+      check(!ov1_valid, "C2_OV1_TAGGED_QUIET");
+    else
+      check(ov1_valid && ov1_pc == ba(64'h10), "C2_OV1_LAG_RESUME");
+    reseed(ba(64'h10));
     step(1); check(!ov1_valid, "C2_DRAIN");
 
     // ---- D: same taken guess with the RAS top agreeing with the target —
     //    the adjudicated (Return) path stays silent.
-    ras_predict.valid = 1'b1; ras_predict.ra = 64'h1004c;
-    reseed(64'h10048);
+    ras_predict.valid = 1'b1; ras_predict.ra = ba(64'h4c);
+    reseed(ba(64'h48));
     step(1); check(!ov1_valid, "D_P48");
-    check(line_taken && line_target == 64'h1004c, "D_GUESS_TAKEN");
+    check(line_taken && line_target == ba(64'h4c), "D_GUESS_TAKEN");
     step(1); check(!ov1_valid, "D_P50_RAS");
     ras_predict = '0;
 
     // ---- E: unlearn — a not-taken write clears the entry regardless of
     //    tagdom; the block reads untaken and the walk is quiet.
-    train(64'h10050, 1'b0, 64'h0, 1'b0);
-    reseed(64'h10048);
+    train(ba(64'h50), 1'b0, 64'h0, 1'b0);
+    reseed(ba(64'h48));
     step(1); check(!ov1_valid, "E_P48");
-    check(fetch_address == 64'h10050, "E_CURSOR");
+    check(fetch_address == ba(64'h50), "E_CURSOR");
     check(!line_taken, "E_GUESS_CLEARED");
     step(1); check(!ov1_valid, "E_P50");
     step(1); check(!ov1_valid, "E_DRAIN");
 
     // ---- F (r36): the straddle wedge — an untagged taken guess for block
-    //    0x10050 with the queue frontier frozen at 0x10044 (the straddled
-    //    CF's own address: its high half is inside 0x10050, the very block
+    //    ba(50) with the queue frontier frozen at ba(44) (the straddled
+    //    CF's own address: its high half is inside ba(50), the very block
     //    the squelch kills, so the frontier can never advance). Leg 2 must
     //    fire exactly once; an identical {block, frontier} re-presentation
     //    is suppressed (the guess is left to architectural resolution).
     //    The unlearn emitted with the fire must clear the cached guess.
-    //    Fetch blocks are 8 bytes: a mid-block reseed walks +8 per push.
-    train(64'h10050, 1'b1, 64'h1004c, 1'b1);  // tagdom=1: cached taken guess
-    reseed(64'h10044);                        // frontier = the straddled CF
-    step(1, 1'b0);                            // push 0x10044 — quiet
+    //    Fetch blocks are FB bytes: a mid-block reseed walks to the next
+    //    block boundary per push.
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b1);  // tagdom=1: cached taken guess
+    reseed(ba(64'h44));                        // frontier = the straddled CF
+    step(1, 1'b0);                            // push ba(44) — quiet
     check(!ov1_valid, "F_P44");
-    step(1, 1'b0);                            // push 0x10048 — quiet
+    step(1, 1'b0);                            // push ba(48) — quiet
     check(!ov1_valid, "F_P48");
-    step(1, 1'b0);                            // push 0x10050, lt=1, res held
-    check(ov1_valid && ov1_pc == 64'h10044, "LINECHECK_OV1_FIRE");
-    // the same cycle the fire emits an unlearn for the checked block
-    check(otr_v && !otr_taken && otr_pc == 64'h10050,
-          "LINECHECK_UNLEARN_EMIT");
+    step(1, 1'b0);                            // push ba(50), lt=1, res held
+    if (H.FeNextlineTagged) begin
+      check(!ov1_valid, "LINECHECK_OV1_TAGGED_QUIET");
+      check(!otr_v, "LINECHECK_NO_UNLEARN_TAGGED");
+    end else begin
+      check(ov1_valid && ov1_pc == ba(64'h44), "LINECHECK_OV1_FIRE");
+      // the same cycle the fire emits an unlearn for the checked block
+      check(otr_v && !otr_taken && otr_pc == ba(64'h50),
+            "LINECHECK_UNLEARN_EMIT");
+    end
     // apply it the way the frontend arbiter delivers an uncontested
     // ov1 train — the cached guess must be gone
-    train(64'h10050, 1'b0, 64'h0, 1'b1);
-    reseed(64'h10044);                        // ov1 redirect, frontier held
-    step(1, 1'b0);                            // push 0x10044 — quiet
-    step(1, 1'b0);                            // push 0x10048 — quiet; the
-                                            // rd-ahead now covers 0x10050
+    train(ba(64'h50), 1'b0, 64'h0, 1'b1);
+    reseed(ba(64'h44));                        // ov1 redirect, frontier held
+    step(1, 1'b0);                            // push ba(44) — quiet
+    step(1, 1'b0);                            // push ba(48) — quiet; the
+                                            // rd-ahead now covers ba(50)
     check(!line_taken, "LINECHECK_UNLEARN_LANDS");
-    step(1, 1'b0);                            // push 0x10050, now untaken
+    step(1, 1'b0);                            // push ba(50), now untaken
     check(!ov1_valid, "F_CLEAN");
 
     // ---- F2: the identical-state suppress with the unlearn LOST (the r35
     //    wedge condition — the guess is still cached when the block is
-    //    re-pushed). Frontier frozen at 0x10040 so {0x10050,0x10040} is a
-    //    fresh state vs the F1 record {0x10050,0x10044}: leg 2 fires once,
+    //    re-pushed). Frontier frozen at ba(40) so {ba(50),ba(40)} is a
+    //    fresh state vs the F1 record {ba(50),ba(44)}: leg 2 fires once,
     //    then the identical re-presentation must NOT refire.
-    train(64'h10050, 1'b1, 64'h1004c, 1'b1);  // guess re-armed, never cleared
-    reseed(64'h10040);                        // frozen frontier, new state
-    step(1, 1'b0);                            // push 0x10040 — quiet
+    train(ba(64'h50), 1'b1, ba(64'h4c), 1'b1);  // guess re-armed, never cleared
+    reseed(ba(64'h40));                        // frozen frontier, new state
+    step(1, 1'b0);                            // push ba(40) — quiet
     check(!ov1_valid, "F2_P40");
-    step(1, 1'b0);                            // push 0x10048 — quiet
+    step(1, 1'b0);                            // push ba(48) — quiet
     check(!ov1_valid, "F2_P48");
-    step(1, 1'b0);                            // push 0x10050, lt=1 — fires
-    check(ov1_valid && ov1_pc == 64'h10040, "F2_FIRE");
-    reseed(64'h10040);                        // identical restart (frontier
+    step(1, 1'b0);                            // push ba(50), lt=1 — fires
+    if (H.FeNextlineTagged)
+      check(!ov1_valid, "F2_TAGGED_QUIET");
+    else
+      check(ov1_valid && ov1_pc == ba(64'h40), "F2_FIRE");
+    reseed(ba(64'h40));                        // identical restart (frontier
                                             // still frozen — the wedge's
                                             // refetch with the guess intact)
-    step(1, 1'b0);                            // push 0x10040 — quiet
+    step(1, 1'b0);                            // push ba(40) — quiet
     check(!ov1_valid, "F2_R40");
-    step(1, 1'b0);                            // push 0x10048 — quiet
+    step(1, 1'b0);                            // push ba(48) — quiet
     check(!ov1_valid, "F2_R48");
-    step(1, 1'b0);                            // push 0x10050 — identical
+    step(1, 1'b0);                            // push ba(50) — identical
     check(!ov1_valid, "LINECHECK_OV1_ONCE");  // state: suppressed
 
     // a genuinely new state (the frontier advanced) must be allowed: same
     // block, different resume → the suppress retires, leg 2 fires again
-    reseed(64'h10040);
-    resume_pc = 64'h10058;                    // frontier moved past the CF
-    step(1, 1'b0);                            // push 0x10040 — quiet
-    step(1, 1'b0);                            // push 0x10048 — quiet
-    step(1, 1'b0);                            // push 0x10050, new frontier
-    check(ov1_valid && ov1_pc == 64'h10058, "LINECHECK_OV1_NEW_STATE");
+    reseed(ba(64'h40));
+    resume_pc = ba(64'h58);                    // frontier moved past the CF
+    step(1, 1'b0);                            // push ba(40) — quiet
+    step(1, 1'b0);                            // push ba(48) — quiet
+    step(1, 1'b0);                            // push ba(50), new frontier
+    if (H.FeNextlineTagged)
+      check(!ov1_valid, "LINECHECK_TAGGED_QUIET");
+    else
+      check(ov1_valid && ov1_pc == ba(64'h58), "LINECHECK_OV1_NEW_STATE");
     resume_pc = '0;
 
     // ---- F3: pipeline flush_i preserves trained ltaken_q (only kills
     //    in-flight line_taken_q); architectural flush_bp_i clears ltaken_q.
-    train(64'h10060, 1'b1, 64'h10070, 1'b1);
+    train(ba(64'h60), 1'b1, ba(64'h70), 1'b1);
     flush = 1'b1; tick(); flush = 1'b0;        // ordinary trap/replay flush
-    reseed(64'h10058);
+    reseed(ba(64'h58));
     step(1);
-    check(fetch_address == 64'h10060, "F3_CURSOR");
-    check(line_taken && line_target == 64'h10070, "F3_FLUSH_PRESERVES_NL");
+    check(fetch_address == ba(64'h60), "F3_CURSOR");
+    check(line_taken && line_target == ba(64'h70), "F3_FLUSH_PRESERVES_NL");
     flush_bp = 1'b1; tick(); flush_bp = 1'b0;  // architectural BP flush
-    reseed(64'h10058);
+    reseed(ba(64'h58));
     step(1);
     check(!line_taken, "F3_FLUSH_BP_CLEARS_NL");
 
@@ -4794,7 +4886,7 @@ module tb_g6lc_hyp8_dcache;
     return int'(dut.i_wt_dcache_wbuffer.gen_fixup_queue.fixup_state_q);
   endfunction
   function automatic logic mshr_busy();
-    return dut.i_wt_dcache_missunit.mshr_vld_q;
+    return |dut.i_wt_dcache_missunit.mshr_vld_q;
   endfunction
 
   int unsigned mshr_cnt = 0;
@@ -6918,7 +7010,9 @@ endmodule
 
 // ---------------------------------------------------------------------------
 // r31 loop-buffer hit-identity leaf — PASS token: HYP8_LBUF_PASS
-// The REAL g6lc_loop_buffer (NR_ENTRIES=8, DATA_W=64 = hyp8 FETCH_WIDTH).
+// The REAL g6lc_loop_buffer (NR_ENTRIES=8, DATA_W=C.FETCH_WIDTH; the RTL
+// reconstructs entry addresses as base + i<<ALIGN with ALIGN=clog2(DATA_W/8),
+// i.e. a FB=C.FETCH_WIDTH/8-byte stride at any fetch width).
 // Defect class: a hit registered for FTQ head H must not inject H's block
 // under a different head after a reseed/redirect that re-pushes the FTQ
 // without flushing the buffer (consume_o is the lbuf_inject handshake; the
@@ -6943,6 +7037,8 @@ module tb_g6lc_hyp8_lbuf;
   localparam config_pkg::g6lc_cfg_t C = configuration();
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HC = g6lc_hyp_pkg::Hyp8;
   localparam int unsigned EW = (HC.FeEpochBits > 0) ? HC.FeEpochBits : 1;
+  // Entry stride in bytes: the RTL's ALIGN = clog2(DATA_W/8).
+  localparam int FB = C.FETCH_WIDTH / 8;
 
   logic                    clk = 0, rst_n = 0;
   always #5 clk = ~clk;
@@ -7005,14 +7101,14 @@ module tb_g6lc_hyp8_lbuf;
                           input logic [C.FETCH_WIDTH-1:0] d1,
                           input logic [C.FETCH_WIDTH-1:0] d2,
                           input logic [C.FETCH_WIDTH-1:0] d3);
-    cf_v = 1; cf_t = 1; cf_pc = B + 64'h18; cf_tgt = B;
+    cf_v = 1; cf_t = 1; cf_pc = B + 3*FB; cf_tgt = B;
     step();
     cf_v = 0; cf_t = 0; cf_pc = '0; cf_tgt = '0; settle();
     check(dut.capturing_q, "LBUF_ARM_CAPTURE");
     f_v = 1; f_addr = B;        f_data = d0; step();
-    f_v = 1; f_addr = B + 64'h8;  f_data = d1; step();
-    f_v = 1; f_addr = B + 64'h10; f_data = d2; step();
-    f_v = 1; f_addr = B + 64'h18; f_data = d3; step();
+    f_v = 1; f_addr = B + FB;     f_data = d1; step();
+    f_v = 1; f_addr = B + 2*FB;   f_data = d2; step();
+    f_v = 1; f_addr = B + 3*FB;   f_data = d3; step();
     f_v = 0; f_addr = '0; f_data = '0; settle();
     check(dut.armed_q && dut.body_len_q == 4'd4 && !dut.capturing_q,
           "LBUF_ARMED_LEN4");
@@ -7033,34 +7129,35 @@ module tb_g6lc_hyp8_lbuf;
     check(o_hold && !o_consume, "LBUF_HOLD_B");
     step();   // hit registers for head B
     check(o_consume && o_data == D0, "LBUF_HIT_D0");
-    step();   // consume -> replay 0->1
-    l_addr = B + 64'h8; settle();
-    check(o_hold && !o_consume, "LBUF_HOLD_B8");
-    step();   // hit registers for head B+8
+    step();   // consume D0 -> replay 0->1. The consume edge pre-registers
+              // the next hit (hit_q <= pc_cur_d/data_q[replay_d]), so the
+              // B+FB head is already live: one block per cycle, no hold
+              // bubble — unlike the first hit which needed a detect cycle.
+    l_addr = B + FB; settle();
     check(o_consume && o_data == D1, "LBUF_HIT_D1");
-    step();   // consume -> replay 1->2
+    step();   // consume D1 -> replay 1->2
 
     // ---- 3) reseed-without-flush: head changes under a held hit ----
-    l_addr = B + 64'h10; l_ready = 0; settle();
+    l_addr = B + 2*FB; l_ready = 0; settle();
     check(o_hold, "LBUF_HOLD_B10");
-    step();   // hit arms for head B+0x10 (cursor 2, payload D2)
+    step();   // hit arms for head B+2*FB (cursor 2, payload D2)
     l_addr = 64'h0000_0000_8000_9000; l_ready = 1; settle();
     check(!o_consume, "LBUF_STALE_NO_INJECT");
     check(!o_active, "LBUF_DEMAND_RESUMES");
     step();   // the stale hit retires (identity mismatch)
     settle();
     check(!o_consume && !o_active, "LBUF_STALE_QUIET");
-    // the body is still armed: re-present B+0x10 (cursor is at 2)
-    l_addr = B + 64'h10; settle();
+    // the body is still armed: re-present B+2*FB (cursor is at 2)
+    l_addr = B + 2*FB; settle();
     check(o_hold && !o_consume, "LBUF_REHOLD_B10");
     step();
     check(o_consume && o_data == D2, "LBUF_REHIT_D2");
     step();   // consume -> replay 2->3
 
     // ---- 4) epoch bump under a held hit: no inject, hit retires ----
-    l_addr = B + 64'h18; l_ready = 0; settle();
+    l_addr = B + 3*FB; l_ready = 0; settle();
     check(o_hold, "LBUF_HOLD_B18");
-    step();   // hit arms for head B+0x18 under epoch 0
+    step();   // hit arms for head B+3*FB under epoch 0
     epoch = EW'(1); l_ready = 1; settle();
     check(!o_consume, "LBUF_EPOCH_NO_INJECT");
     step();   // stale-epoch hit retires

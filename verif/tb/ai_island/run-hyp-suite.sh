@@ -183,7 +183,7 @@ run_one policy              tb_g6lc_ai_policy             cpp 0 "g6lc_ai_policy_
 run_one policy_subcode_cpp  tb_g6lc_ai_policy_subcode     cpp 0 "g6lc_ai_policy_subcode.sv g6lc_ai_policy_steer.sv g6lc_ai_policy_topology.sv g6lc_ai_policy_codec.sv g6lc_ai_mul_seq.sv @cpp:policy_subcode_main.cpp"
 # policy_efficiency.cpp drives tb_g6lc_ai_policy_steer directly: directed codec
 # probes + timed resource validation + a seeded efficiency sweep (returns 0/1).
-run_one policy_steer_cpp    tb_g6lc_ai_policy_steer       cpp 0 "g6lc_ai_policy_steer.sv g6lc_ai_policy_subcode.sv g6lc_ai_policy_topology.sv g6lc_ai_policy_publish.sv g6lc_ai_policy_codec.sv g6lc_ai_mul_seq.sv @cpp:policy_efficiency.cpp"
+run_one policy_steer_cpp    tb_g6lc_ai_policy_steer       cpp 0 "tb_g6lc_ai_policy_resource.sv g6lc_ai_policy_steer.sv g6lc_ai_policy_subcode.sv g6lc_ai_policy_topology.sv g6lc_ai_policy_publish.sv g6lc_ai_policy_codec.sv g6lc_ai_mul_seq.sv @cpp:policy_efficiency.cpp"
 run_one desc_formats        tb_g6lc_ai_desc_formats       cpp 0 "g6lc_ai_desc_engine.sv g6lc_ai_desc_fetch.sv g6lc_ai_mul_seq.sv @cpp:desc_formats_main.cpp"
 run_one island_sim          g6lc_ai_island_top            cpp 1 "@cpp:sim_main.cpp"
 run_one island_dma_cpp      tb_g6lc_ai_island_dma         cpp 1 "@cpp:ai_island_dma_main.cpp"

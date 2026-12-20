@@ -193,8 +193,15 @@ module tb_g6lc_l2_hitprot_hyp8;
     slv_req.ar.cache = 4'b1111;
     slv_req.r_ready  = 1'b1;
     slv_req.b_ready  = 1'b1;
-    while (!slv_resp.ar_ready) tick();
-    tick();
+    // Wait for the posedge where ar_ready was high during the cycle just
+    // ended: that edge commits the accept. Dropping ar_valid one delta later
+    // (#1) keeps it through the handshake but clears it before the next
+    // posedge, so the still-driven AR cannot be re-accepted as a second
+    // transfer when the FSM returns to S_IDLE (vv_l2_hitprot S1_INIT_DATA
+    // k=2: a duplicate accept became a phantom MSHR waiter that was served
+    // the previous fill's stale data).
+    do @(posedge clk); while (!slv_resp.ar_ready);
+    #1;
     slv_req.ar_valid = 1'b0;
     while (!slv_resp.r_valid) tick();
     rdata   = slv_resp.r.data;
@@ -213,15 +220,19 @@ module tb_g6lc_l2_hitprot_hyp8;
     slv_req.aw.cache = 4'b1111;
     slv_req.r_ready  = 1'b1;
     slv_req.b_ready  = 1'b1;
-    while (!slv_resp.aw_ready) tick();
-    tick();
+    // Same accept-edge handshake as do_read: sample *_ready at the posedge
+    // (value of the cycle just ended = the accept commits at that edge),
+    // then drop valid at #1 so no duplicate accept can occur on the next
+    // posedge if the FSM returns to its ready state quickly.
+    do @(posedge clk); while (!slv_resp.aw_ready);
+    #1;
     slv_req.aw_valid = 1'b0;
     slv_req.w_valid  = 1'b1;
     slv_req.w.data   = wdata;
     slv_req.w.strb   = 8'hff;
     slv_req.w.last   = 1'b1;
-    while (!slv_resp.w_ready) tick();
-    tick();
+    do @(posedge clk); while (!slv_resp.w_ready);
+    #1;
     slv_req.w_valid  = 1'b0;
     while (!slv_resp.b_valid) tick();
     tick();

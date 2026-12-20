@@ -74,6 +74,7 @@ module tb_g6lc_hyp8_memory;
     logic [C.XLEN-1:0]       data;
     logic [(C.XLEN/8)-1:0]   be;
     logic [1:0]              data_size;
+    logic [2:0]              data_prot;
     cbo_t                    cbo_op;
     logic [TID-1:0]          trans_id;
     logic                    hart;
@@ -151,7 +152,8 @@ module tb_g6lc_hyp8_memory;
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
       .cancelled_mask_i(cancel),
       .valid_i(st_valid), .paddr_i(st_pa), .data_i(st_data), .be_i(st_be),
-      .data_size_i(st_size), .cbo_op_i(st_cbo), .trans_id_i(st_tid),
+      .data_size_i(st_size), .cbo_op_i(st_cbo), .data_prot_i('0),
+      .trans_id_i(st_tid),
       .st_hart_i('0), .fwd_keep_i(1'b0),
       .spec_valid_i(spec_v), .spec_tid_i(spec_tids),
       .live_after_i(live_after), .oldest_live_tid_i(oldest),
@@ -261,6 +263,7 @@ module tb_g6lc_hyp8_memory;
       .spec_older_i(older_q),
       .cmt_entries_i(cmt_q), .cmt_valid_i(cmt_v), .cmt_rd_ptr_i(cmt_rd),
       .cmt_pending_valid_i(pend_v_q), .cmt_pending_entry_i(pend_entry_q),
+      .cmt_pend2_valid_i(1'b0), .cmt_pend2_entry_i('0),
       .ins_valid_i(ins_v), .ins_tid_i(ins_tid), .ins_hart_i(ins_hart),
       .ins_pa_i(ins_pa), .ins_data_i(ins_data), .ins_be_i(ins_be),
       .ins_cbo_i(ins_cbo), .oldest_live_tid_i(oldest),
@@ -284,6 +287,7 @@ module tb_g6lc_hyp8_memory;
     logic                            kill_req;
     logic                            tag_valid;
     cbo_t                            cbo_op;
+    logic [2:0]                      data_prot;
   };
   localparam type dcache_req_o_t = struct packed {
     logic                            data_gnt;
@@ -332,7 +336,7 @@ module tb_g6lc_hyp8_memory;
       .paddr_i(st_pa), .trans_id_i(st_tid), .st_hart_i('0),
       .rvfi_mem_paddr_o(sb_rvfi_pa),
       .data_i(st_data), .be_i(st_be), .data_size_i(st_size),
-      .cbo_op_i(st_cbo),
+      .cbo_op_i(st_cbo), .data_prot_i('0),
       .req_port_i(sb_rpi), .req_port_o(sb_rpo), .storamic_resync_i(1'b0));
 
   always @(posedge clk)
@@ -371,6 +375,7 @@ module tb_g6lc_hyp8_memory;
     logic                  hart;
     logic                  is_speculative_load;
     logic                  is_speculative_load_miss;
+    logic [2:0]            data_prot;
   } lu_ctrl_t;
 
   lu_ctrl_t       lu_ctrl = '0;
@@ -433,6 +438,7 @@ module tb_g6lc_hyp8_memory;
       .page_offset_matches_i(lu_pom), .page_offset_spec_only_i(1'b0),
       .lu_replay_o(lu_d_repl), .lu_replay_id_o(lu_d_rid1),
       .store_buffer_empty_i(1'b1), .no_st_pending_i(1'b1),
+      .sb_live_i('1),
       .st_fwd_valid_i(lu_sfv), .st_fwd_data_i(lu_sfd),
       .st_fwd_be_i(lu_sfbe),
       .commit_tran_id_i(lu_ctid),
@@ -495,8 +501,8 @@ module tb_g6lc_hyp8_memory;
   task automatic slot_install(input int i, input logic [C.PLEN-1:0] pa,
                               input logic [C.XLEN-1:0] data, input int id);
     spec_q[i] = '{address: pa, data: data, be: 8'hFF, data_size: 2'b11,
-                  cbo_op: CBO_NONE_V, trans_id: TID'(id), hart: 1'b0,
-                  valid: 1'b1, wait_rvalid: 1'b0, fwd_keep: 1'b0};
+                  data_prot: 3'b000, cbo_op: CBO_NONE_V, trans_id: TID'(id),
+                  hart: 1'b0, valid: 1'b1, wait_rvalid: 1'b0, fwd_keep: 1'b0};
   endtask
 
   // Modeled like commit_stage: commit_i asserted ONLY on a cycle where

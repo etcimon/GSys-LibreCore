@@ -1390,7 +1390,8 @@ assign mst_req_o  = slv_req_i;
   // first invalid way else RR/0, falling back to first non-pending way if
   // primary pick is pending).
   logic [SET_ASSOC-1:0] pend_way, inv_way_vec, inv_way_oh, nonpend_vec, nonpend_oh;
-  logic [WAY_W-1:0]     inv_way_enc, nonpend_enc, victim_primary;
+  logic [SET_ASSOC-1:0] npinv_vec, npinv_oh;
+  logic [WAY_W-1:0]     inv_way_enc, nonpend_enc, npinv_enc, victim_primary;
   logic                 found_inv, primary_ok, way_ok;
   logic [WAY_W-1:0]     victim_way;
   for (genvar w = 0; w < int'(SET_ASSOC); w++) begin : gen_vic_way
@@ -1407,35 +1408,50 @@ assign mst_req_o  = slv_req_i;
     assign pend_way[w]    = |pw_e;
     assign inv_way_vec[w] = !tag_way_valid[w];
     assign nonpend_vec[w] = !pend_way[w];
+    // Invalid AND non-pending: a free slot no in-flight fill is writing.
+    // The S_TAG fallback must prefer these over any non-pending way --
+    // nonpend_vec alone also matches VALID occupied ways, so a pending
+    // invalid victim used to fall through to way 0 and evict a live line.
+    assign npinv_vec[w]   = !pend_way[w] && !tag_way_valid[w];
     if (w == 0) begin : gen_vw0
       assign inv_way_oh[0] = inv_way_vec[0];
       assign nonpend_oh[0] = nonpend_vec[0];
+      assign npinv_oh[0]   = npinv_vec[0];
     end else begin : gen_vwn
       assign inv_way_oh[w] = inv_way_vec[w] && !(|inv_way_vec[w-1:0]);
       assign nonpend_oh[w] = nonpend_vec[w] && !(|nonpend_vec[w-1:0]);
+      assign npinv_oh[w]   = npinv_vec[w]   && !(|npinv_vec[w-1:0]);
     end
   end
   for (genvar b = 0; b < WAY_W; b++) begin : gen_vic_enc
-    logic [SET_ASSOC-1:0] iv_bm, np_bm;
+    logic [SET_ASSOC-1:0] iv_bm, np_bm, ninv_bm;
     for (genvar w = 0; w < int'(SET_ASSOC); w++) begin : gen_vbm
-      assign iv_bm[w] = ((w >> b) & 1) ? inv_way_oh[w] : 1'b0;
-      assign np_bm[w] = ((w >> b) & 1) ? nonpend_oh[w] : 1'b0;
+      assign iv_bm[w]   = ((w >> b) & 1) ? inv_way_oh[w]   : 1'b0;
+      assign np_bm[w]   = ((w >> b) & 1) ? nonpend_oh[w]  : 1'b0;
+      assign ninv_bm[w] = ((w >> b) & 1) ? npinv_oh[w]    : 1'b0;
     end
     assign inv_way_enc[b] = |iv_bm;
     assign nonpend_enc[b] = |np_bm;
+    assign npinv_enc[b]   = |ninv_bm;
   end
   assign found_inv      = |inv_way_vec;
   assign victim_primary = found_inv ? inv_way_enc : (RR_EN ? rr_victim_way : '0);
   assign primary_ok     = !pend_way[victim_primary];
   assign way_ok         = |nonpend_vec;
-  assign victim_way     = primary_ok ? victim_primary : (way_ok ? nonpend_enc : victim_primary);
+  assign victim_way     = primary_ok ? victim_primary
+                        : (|npinv_vec ? npinv_enc
+                           : (way_ok ? nonpend_enc : victim_primary));
   // Separate `victim_valid` (1-load S_TAG mshr_alloc gate under `way_ok == 1`)
   // from `victim_evict_valid` (eviction notify, bypasses `nonpend_enc -> victim_way`).
   logic vp_valid, np_valid, victim_valid, victim_evict_valid;
   assign vp_valid           = tag_way_valid[victim_primary];
   assign np_valid           = |(nonpend_oh & tag_way_valid);
-  assign victim_valid       = primary_ok ? vp_valid : np_valid;
-  assign victim_evict_valid = (primary_ok || !way_ok) ? vp_valid : np_valid;
+  assign victim_valid       = primary_ok ? vp_valid
+                            : (|npinv_vec ? 1'b0
+                               : (way_ok ? np_valid : vp_valid));
+  assign victim_evict_valid = primary_ok ? vp_valid
+                            : (|npinv_vec ? 1'b0
+                               : (way_ok ? np_valid : vp_valid));
   assign tag_probe_way      = victim_way;
 
   // PF way pick (A122 flat one-hot + prefix-OR): invalid non-pending way first;

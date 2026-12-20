@@ -268,6 +268,9 @@ module g6lc_zicclsm
           ctrl_i.is_speculative_load_miss) begin
         ctrl_o.valid = 1'b0;
       end
+      if (flush_i) begin
+        ctrl_o.valid = 1'b0;
+      end
     end
 
     always_comb begin

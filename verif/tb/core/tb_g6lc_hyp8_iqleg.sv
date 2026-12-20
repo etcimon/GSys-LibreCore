@@ -49,16 +49,16 @@ module tb_g6lc_hyp8_iqleg;
   localparam int unsigned BANKS = 2, ENTRIES = 4, TID_W = 5, HID_W = 1, NH = 1;
   localparam int unsigned C_LD = 0, C_ST = 1, C_CSR = 2, C_CSYS = 3,
                           C_AMO = 4, C_CVXI = 5, C_FP = 6;
-  localparam logic [6:0] CLS_NONE = 7'b0000000;
-  localparam logic [6:0] CLS_LD   = 7'b0000001;
-  localparam logic [6:0] CLS_AMO  = 7'b0010010;   // store class + AMO (LR/SC/AMO)
-  localparam logic [6:0] CLS_ST   = 7'b0000010;
+  localparam logic [7:0] CLS_NONE = 8'b00000000;
+  localparam logic [7:0] CLS_LD   = 8'b00000001;
+  localparam logic [7:0] CLS_AMO  = 8'b00010010;   // store class + AMO (LR/SC/AMO)
+  localparam logic [7:0] CLS_ST   = 8'b00000010;
 
   logic clk = 1'b0, rst_n = 1'b0, flush = 1'b0;
   logic [BANKS-1:0][ENTRIES-1:0]            info_v;
   logic [BANKS-1:0][ENTRIES-1:0][TID_W-1:0] info_tid, info_tid_d;
   logic [BANKS-1:0][ENTRIES-1:0][HID_W-1:0] info_hart;
-  logic [BANKS-1:0][ENTRIES-1:0][6:0]       info_cls;
+  logic [BANKS-1:0][ENTRIES-1:0][7:0]       info_cls;
   logic [BANKS-1:0][ENTRIES-1:0]            info_bypass;
   logic [BANKS-1:0]                         csr_oldest_v, st_oldest_v;
   logic [BANKS-1:0][TID_W-1:0]              csr_oldest_tid, st_oldest_tid;
@@ -89,7 +89,7 @@ module tb_g6lc_hyp8_iqleg;
   typedef struct packed {
     logic             v;
     logic [TID_W-1:0] tid;
-    logic [6:0]       cls;
+    logic [7:0]       cls;
   } rec_t;
   rec_t [BANKS-1:0][ENTRIES-1:0] rec;      // live record
   rec_t [BANKS-1:0][ENTRIES-1:0] pend;     // lands next edge when pend.v
@@ -140,7 +140,7 @@ module tb_g6lc_hyp8_iqleg;
   // alloc at this cycle: pend is visible to info_tid_d from the next
   // low phase (the bank's pend_slot_q), live two edges later.
   task automatic alloc(input int b, input int e, input logic [TID_W-1:0] tid,
-                       input logic [6:0] cls);
+                       input logic [7:0] cls);
     tick();                       // A: accept (bank scans free_mask)
     pend[b][e] = '{v: 1'b1, tid: tid, cls: cls};   // A+1: pend_slot_q
   endtask
