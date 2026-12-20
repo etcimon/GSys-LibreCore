@@ -10,7 +10,7 @@
 set -euo pipefail
 # VGSYS_SPLIT=1 builds a normal model and a dedicated neg_worksink0
 # model. Use VGSYS_NONEG=1 to build only the normal arm for development.
-case "${VGSYS_SPLIT:=0}:${APU_MP_BURST:=0}:${VGSYS_OBSERVE:=0}" in
+case "${VGSYS_SPLIT:=0}:${APU_MP_BURST:=1}:${VGSYS_OBSERVE:=0}" in
   [01]:[01]:[01]) ;;
   *) echo "VGSYS_SPLIT, APU_MP_BURST and VGSYS_OBSERVE must be 0 or 1" >&2; exit 2 ;;
 esac
@@ -52,7 +52,7 @@ build_vgsys() {
   shift 2
   local -a params=()
   if [[ "$fixture" != 0 ]]; then params+=("-GFixture=$fixture"); fi
-  if [[ "$APU_MP_BURST" == 1 ]]; then params+=("-GMpBurstEn=1"); fi
+  params+=("-GMpBurstEn=$APU_MP_BURST")
   if [[ "$VGSYS_OBSERVE" == 1 && "$fixture" == 1 ]]; then
     params+=(-DG6LC_VGSYS_OBSERVE -LDFLAGS -Wl,--build-id)
   fi

@@ -82,7 +82,7 @@ module g6lc_apu_vgsys
   // issues apu_mp read bursts (MpBurstEn through vgtop).  One switch
   // keeps the pair coherent — bursts into gen_single would hang.
   // 0 = single-beat gen_single (bit-identical to before).
-  parameter bit          MpBurstEn = 1'b0,
+  parameter bit          MpBurstEn = 1'b1,
   // §12.3 C/5a: the Xfer engine derives its internal DMA view from this
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus
 ) (
@@ -502,7 +502,7 @@ module g6lc_apu_vgsys_fixture
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   parameter int unsigned VtxCacheEntries = 0,
   parameter bit          WorkSink = 1'b1,
-  parameter bit          MpBurstEn = 1'b0
+  parameter bit          MpBurstEn = 1'b1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,

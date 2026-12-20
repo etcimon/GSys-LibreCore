@@ -27,7 +27,7 @@ module tb_g6lc_apu_vgsys
   parameter int unsigned Fixture = 0,
   // §14.1 NR1 burst mode: -GMpBurstEn=1 runs apmem gen_slots + objmem
   // read bursts end-to-end through the real memory port.  0 = single.
-  parameter bit MpBurstEn = 1'b0);
+  parameter bit MpBurstEn = 1'b1);
   import g6lc_apu_bus_pkg::*;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_vn_pkg::*;

@@ -243,6 +243,7 @@ module tb_g6lc_apu_sys_venus;
   logic [63:0] r_addr;
   logic [2:0]  r_size;
   int unsigned r_rem;
+  logic [3:0]  r_id;
   apu_dma_axi_r_chan_t  rch;
   apu_dma_axi_aw_chan_t waw;
   apu_dma_axi_w_chan_t  ww;
@@ -295,12 +296,12 @@ module tb_g6lc_apu_sys_venus;
     arsp.w_ready  = !w_s && !b_vld;
     arsp.b_valid  = b_vld;
     // dma_write drives aw.id=1 and checks b.id==1; echo that id
-    arsp.b        = '{id: 4'd1, resp: axi_pkg::RESP_OKAY, user: '0};
+    arsp.b        = '{id: waw.id, resp: axi_pkg::RESP_OKAY, user: '0};
   end
 
   always @(posedge clk or negedge rst_ni) begin
     if (!rst_ni) begin
-      r_act <= 0; r_vld <= 0; r_addr <= '0; rch <= '0;
+      r_act <= 0; r_vld <= 0; r_addr <= '0; rch <= '0; r_id <= '0;
       aw_s <= 0; w_s <= 0; b_vld <= 0; waw <= '0; ww <= '0;
       wr_pend <= 0; rd_pend <= 0;
     end else begin
@@ -314,6 +315,7 @@ module tb_g6lc_apu_sys_venus;
         r_act  <= 1;
         r_addr <= areq.ar.addr;
         r_size <= areq.ar.size;
+        r_id   <= areq.ar.id;
         r_rem  <= int'(areq.ar.len) + 1;
         outst++;
         if (outst > 3)
@@ -323,6 +325,7 @@ module tb_g6lc_apu_sys_venus;
       if (r_act && !r_vld) begin
         r_vld <= 1;
         rch   <= '0;
+        rch.id <= r_id;
         rch.last <= r_rem == 1;
         for (int b = 0; b < 8; b++)
           rch.data[8*b +: 8] <= rd8((r_addr & ~64'h7) + 64'(b));

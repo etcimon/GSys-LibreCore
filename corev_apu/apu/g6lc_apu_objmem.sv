@@ -74,7 +74,7 @@ module g6lc_apu_objmem
   // apu_mp read burst; 0 = the legacy eight single-beat fills.  Must
   // match the backing apmem burst capability (gen_slots SlotsEn=1);
   // gen_single ignores req.beats and would return only the head beat.
-  parameter bit          MpBurstEn     = 1'b0
+  parameter bit          MpBurstEn     = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          rst_ni,
