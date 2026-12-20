@@ -122,22 +122,20 @@ shaderInt16 = true
 shaderInt8 = true
 dualSrcBlend = true
 # Vulkan 1.1 core features
-# All sub-word (8/16-bit) *storage* access is NOT implemented: the wave
-# engine's load/store datapath is 32-bit-word granular end-to-end —
-# comp*4 component stride, full-word wdata, and only 0x0F/0xF0/0xFF
-# half-beat strobes — so narrow elements cannot be packed into or unpacked
-# from external memory.  This covers UNIFORM/SBUF buffers (the LSU), push
-# constants (push_q holds byte-packed 32-bit words read word-granular with
-# no element extraction), and vertex/fragment IO.  Advertising these made
-# CTS tests that store int8/int16/float16 narrow members fail
-# (e.g. pkadd_immediate).  De-advertised until the deferred TP2
-# narrow-strobe lane-vector load/store and TP1 predecode type rows land
-# (performance-area-scalability §8).  The arithmetic features
-# shaderInt8/16/Float16 stay advertised — they are independent capabilities
-# gated on the register/ALU path, not this storage path.
-storageBuffer16BitAccess = false
-uniformAndStorageBuffer16BitAccess = false
-storagePushConstant16 = false
+# Sub-word (8/16-bit) *buffer/push-constant* storage IS implemented: the
+# TP2 narrow-element LSU packs esz in {1,2}-byte elements into the
+# 32-bit-word external datapath — byte-granular component offsets
+# (comp*esz stride), per-byte write strobes, and sign-extension of
+# signed-INT loads — across UNIFORM/SBUF buffers and push constants.
+# Verified bit-exact against the lavapipe oracle on the narrowssbo{,_v},
+# narrowubo, narrowpush and narrowssbo8 shwave corpus vectors.  The
+# arithmetic features shaderInt8/16/Float16 stay advertised — they are
+# independent capabilities gated on the register/ALU path, not this
+# storage path.  Only vertex/fragment IO narrow records stay
+# de-advertised: that is a separate IO-record datapath outside the LSU.
+storageBuffer16BitAccess = true
+uniformAndStorageBuffer16BitAccess = true
+storagePushConstant16 = true
 storageInputOutput16 = false
 multiview = true
 variablePointersStorageBuffer = true
@@ -147,11 +145,12 @@ shaderDrawParameters = true
 # Vulkan 1.2 core features
 samplerMirrorClampToEdge = true
 drawIndirectCount = true
-# 8-bit storage shares the same unimplemented sub-word datapath as the
-# 16-bit features above -> de-advertised pending TP2 narrow strobes.
-storageBuffer8BitAccess = false
-uniformAndStorageBuffer8BitAccess = false
-storagePushConstant8 = false
+# 8-bit buffer/push-constant storage shares the same narrow-element LSU
+# (esz=1 byte lanes) -> advertised together with the 16-bit buffer
+# features above.
+storageBuffer8BitAccess = true
+uniformAndStorageBuffer8BitAccess = true
+storagePushConstant8 = true
 scalarBlockLayout = true
 imagelessFramebuffer = true
 uniformBufferStandardLayout = true
