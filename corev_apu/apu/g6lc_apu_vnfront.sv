@@ -4933,7 +4933,8 @@ module g6lc_apu_vnfront
             // DI-H2: dsl_scan_q is this binding's pBindings[] index; a set
             // pBindingFlags[i] VARIABLE bit marks the variable binding
             // (VUID-03004 makes it the highest-numbered = last emitted).
-            if (dsl_scan_q < 16'(APU_DESC_BND) && dsl_varm_q[dsl_scan_q]) begin
+            if (dsl_scan_q < 16'(APU_DESC_BND) &&
+                dsl_varm_q[dsl_scan_q[$clog2(APU_DESC_BND)-1:0]]) begin
               dsl_vb_v_q   <= 1'b1;
               dsl_vb_num_q <= dsl_b_q;
               dsl_vb_max_q <= dsl_c_q;
@@ -4982,7 +4983,7 @@ module g6lc_apu_vnfront
           StDslVfC: begin
             // stg_word_q = pBindingFlags[dsl_fi_q], stg_i_q = 1+fi
             if (stg_word_q[3] && dsl_fi_q < 16'(APU_DESC_BND))
-              dsl_varm_q[dsl_fi_q] <= 1'b1;
+              dsl_varm_q[dsl_fi_q[$clog2(APU_DESC_BND)-1:0]] <= 1'b1;
             dsl_fi_q <= dsl_fi_q + 16'd1;
             stg_i_q  <= stg_i_q + 1'b1;
             if (dsl_fi_q + 16'd1 >= dsl_fcnt_q) begin

@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 import argparse
+import copy
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -555,17 +557,28 @@ class ApuProfileAuditTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('apu_tables_audit_test', path)
         cls.tables = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.tables)
+        cls.shipped = tomllib.loads(
+            (cls.root / 'corev_apu/apu/tools/vn_device_profile.toml').read_text())
 
     def profile(self):
+        limits = copy.deepcopy(self.shipped['limits'])
+        limits.update({
+            'timestampPeriod': 0.0,
+            'maxBoundDescriptorSets': 4, 'maxPushConstantsSize': 128,
+            'maxPerStageResources': 128, 'maxDescriptorSetUniformBuffers': 72,
+            'maxDescriptorSetStorageBuffers': 24, 'maxDescriptorSetStorageImages': 24,
+            'maxComputeWorkGroupInvocations': 128,
+            'maxComputeWorkGroupSize': [128, 128, 64],
+            'maxImageDimension2D': 4096, 'maxImageArrayLayers': 256,
+            'subTexelPrecisionBits': 4, 'mipmapPrecisionBits': 4,
+        })
         return {'device': {'apiVersion': '1.1.0'}, 'features': {},
                 'queue_family0': {'queueFlags': 'COMPUTE|TRANSFER', 'timestampValidBits': 0},
-                'limits': {'maxBoundDescriptorSets': 4, 'maxPushConstantsSize': 128,
-                           'maxPerStageResources': 128, 'maxDescriptorSetUniformBuffers': 72,
-                           'maxDescriptorSetStorageBuffers': 24, 'maxDescriptorSetStorageImages': 24,
-                           'maxComputeWorkGroupInvocations': 128,
-                           'maxComputeWorkGroupSize': [128, 128, 64],
-                           'maxImageDimension2D': 4096, 'maxImageArrayLayers': 256,
-                           'subTexelPrecisionBits': 4, 'mipmapPrecisionBits': 4},
+                'memory': copy.deepcopy(self.shipped['memory']),
+                'properties': copy.deepcopy(self.shipped['properties']),
+                'maintenance3': copy.deepcopy(self.shipped['maintenance3']),
+                'image_format_props': copy.deepcopy(self.shipped['image_format_props']),
+                'limits': limits,
                 'formats': {'R8_UNORM': {'f': ''}}}
 
     def test_bounded_audit_never_claims_conformance(self):

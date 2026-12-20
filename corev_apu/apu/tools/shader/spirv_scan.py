@@ -67,6 +67,7 @@ MAX_PARAMS = 8                 # OpFunctionParameter per function
 TK = dict(NONE=0, VOID=1, BOOL=2, INT=3, FLOAT=4, VEC=5, MAT=6,
           ARRAY=7, RARRAY=8, STRUCT=9, PTR=10, FUNC=11,
           IMG=12, SAMP=13, SIMG=14)          # §12.3 C/5b
+EC = dict(NONE=0, INT=1, FLOAT=2)
 
 # ---- storage classes (must match APU_SH_SC_*) ----------------------
 SC = dict(UNIFORMCONST=0, INPUT=1, UNIFORM=2, OUTPUT=3, WORKGROUP=4,
@@ -416,7 +417,7 @@ class Scanner:
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['INT'], sign=sign, comps=1, cols=0,
                      storage=0, elem=0, nmemb=0, length=0,
-                     size=max(1, width // 8), stride=0)
+                     size=max(1, width // 8), stride=0, ec=EC['INT'])
         elif opc == OP['TypeFloat']:
             # 16-bit floats (size 2), 32-bit floats (size 4), and 64-bit
             # doubles (size 8, paired lo/hi words in register file)
@@ -424,7 +425,7 @@ class Scanner:
                 raise Fault(FAULT['TYPE'], opc, at)
             t = dict(kind=TK['FLOAT'], sign=0, comps=1, cols=0,
                      storage=0, elem=0, nmemb=0, length=0,
-                     size=ops[0] // 8, stride=0)
+                     size=ops[0] // 8, stride=0, ec=EC['FLOAT'])
         elif opc == OP['TypeVector']:
             elem, n = ops
             if elem not in self.types:
@@ -435,10 +436,12 @@ class Scanner:
             # their real width (i8/i16/f16 = 1/2/2) so packed-narrow
             # vectors report the true external size; 32/64-bit-element
             # vectors are unchanged (elem size 4/8 -> was 4*n only for 4).
-            esz = self.types[elem].get('size', 4)
-            t = dict(kind=TK['VEC'], sign=0, comps=n, cols=0,
-                     storage=0, elem=elem, nmemb=0, length=0,
-                     size=esz * n, stride=0)
+            et = self.types[elem]
+            esz = et.get('size', 4)
+            t = dict(kind=TK['VEC'], sign=et['sign'] if esz < 4 else 0,
+                     comps=n, cols=0, storage=0, elem=elem, nmemb=0,
+                     length=0, size=esz * n, stride=0,
+                     ec=et.get('ec', EC['NONE']))
         elif opc == OP['TypeMatrix']:
             elem, n = ops
             if elem not in self.types:
@@ -448,7 +451,8 @@ class Scanner:
             et = self.types[elem]
             t = dict(kind=TK['MAT'], sign=0, comps=et['comps'], cols=n,
                      storage=0, elem=elem, nmemb=0, length=0,
-                     size=4 * n * et['comps'], stride=0)
+                     size=4 * n * et['comps'], stride=0,
+                     ec=et.get('ec', EC['NONE']))
         elif opc == OP['TypeImage']:
             # §12.3 C/5b: {sampled_type, dim, depth, arrayed, ms,
             # sampled, format, [aq]} — 2D images only, no MSAA, format
@@ -1304,7 +1308,8 @@ class Scanner:
         w0 = (t['kind'] | (t['sign'] << 4) | (t['comps'] << 5) |
               (t['cols'] << 8) | (t['storage'] << 11) | (t['elem'] << 15) |
               (t['nmemb'] << 25) |
-              (TY_HAS_MBI if t.get('has_bi') else 0))
+              (TY_HAS_MBI if t.get('has_bi') else 0) |
+              (t.get('ec', 0) << 30))
         w1 = (self.member_base.get(tid, 0) & 0xFFFF) | \
              ((t['length'] & 0xFFFF) << 16)
         # logical word count of a value of this type, in the slot the

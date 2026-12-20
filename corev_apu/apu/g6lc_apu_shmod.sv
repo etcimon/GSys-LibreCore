@@ -322,6 +322,14 @@ module g6lc_apu_shmod
     // size/4.
     wire [15:0] ty_lw      = (ty_kind == APU_SH_TK_STRUCT) ? ty_rdata[63:48]
                            : (ty_kind == APU_SH_TK_ARRAY)  ? ty_rdata[47:32]
+                           : (ty_kind == APU_SH_TK_VEC)
+                             ? 16'(ty_comps) *
+                               ((ty_size > 16'(ty_comps) * 16'd4) ? 16'd2
+                                                                    : 16'd1)
+                           : ((ty_kind == APU_SH_TK_INT ||
+                               ty_kind == APU_SH_TK_FLOAT) &&
+                              ty_size < 16'd4)
+                             ? 16'd1
                            : 16'(ty_size >> 2);
 
     // ---- mdecor window lookups (combinational) ------------------------

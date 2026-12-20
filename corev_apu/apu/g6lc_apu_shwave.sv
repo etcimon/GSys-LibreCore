@@ -1188,6 +1188,10 @@ module g6lc_apu_shwave
                             ? 16'(ty_comps) *
                               ((ty_size > 16'(ty_comps) * 16'd4) ? 16'd2
                                                                    : 16'd1)
+                          : ((ty_kind == APU_SH_TK_INT ||
+                              ty_kind == APU_SH_TK_FLOAT) &&
+                             ty_size < 16'd4)
+                            ? 16'd1
                           : 16'(ty_size >> 2);
     function automatic logic f_isagg(input logic [3:0] k);
       return k == APU_SH_TK_STRUCT || k == APU_SH_TK_ARRAY;
@@ -4304,15 +4308,6 @@ module g6lc_apu_shwave
                         ? ocst_q[1][32*({23'h0, ls_flw}) +: 32]
                         : ma_q[ls_lane_q[2:0]][lcc_q];
 
-    // SP2: W_LS0's decode of the current (lane,comp) access word,
-    // visible to both the sequential body and the port comb block so
-    // a non-atomic scratch/slab access can issue in the decode cycle
-    // itself (ls_ps_q puts the pointer word in operand slot 1).
-    wire [31:0] ls_o32_w = va_q[ls_ps_q][ls_lane_q[2:0]][0] +
-                  (ls_agg_q ? ag_o_q[lcc_q[1:0]] :
-                   ls_narrow ? (32'(ls_comp_q) * 32'(ls_esz)) :
-                   {21'h0, (ls_mat_q ? ls_mad :
-                            ls_vs_q ? ls_vsi : 9'(ls_comp_q)), 2'b00});
     wire [31:0] ls_tg_w  = va_q[ls_ps_q][ls_lane_q[2:0]][1];
     // TP2 narrow packed-element access: elements sit esz bytes apart only
     // for a plain scalar/vector in a buffer storage class (Uniform /
@@ -4323,6 +4318,15 @@ module g6lc_apu_shwave
                             (ls_tg_w[3:0] == APU_SH_SC_UNIFORM ||
                              ls_tg_w[3:0] == APU_SH_SC_SBUF ||
                              ls_tg_w[3:0] == APU_SH_SC_PUSHCONST);
+    // SP2: W_LS0's decode of the current (lane,comp) access word,
+    // visible to both the sequential body and the port comb block so
+    // a non-atomic scratch/slab access can issue in the decode cycle
+    // itself (ls_ps_q puts the pointer word in operand slot 1).
+    wire [31:0] ls_o32_w = va_q[ls_ps_q][ls_lane_q[2:0]][0] +
+                  (ls_agg_q ? ag_o_q[lcc_q[1:0]] :
+                   ls_narrow ? (32'(ls_comp_q) * 32'(ls_esz)) :
+                   {21'h0, (ls_mat_q ? ls_mad :
+                            ls_vs_q ? ls_vsi : 9'(ls_comp_q)), 2'b00});
     // byte width of one access for the bounds check: esz when narrow,
     // else a full word.
     wire [31:0] ls_asz   = ls_narrow ? {29'h0, ls_esz} : 32'd4;
@@ -5333,14 +5337,19 @@ module g6lc_apu_shwave
         for (int w = 0; w < MaxWaves; w++) begin
           pc_q[w] <= '0; cmask_q[w] <= '0; clbl_q[w] <= '0;
           cfn_q[w] <= '0; wselm_q[w] <= '0;
+        end
+        for (int w = 0; w < MaxWaves; w++)
           for (int l = 0; l < LAN; l++) begin
             cprev_q[w][l] <= '0; ctgt_q[w][l] <= '0;
           end
+        for (int w = 0; w < MaxWaves; w++)
           for (int e = 0; e < CFD; e++) begin
             cfk_q[w][e] <= '0; cfm_q[w][e] <= '0; cfc_q[w][e] <= '0;
+          end
+        for (int w = 0; w < MaxWaves; w++)
+          for (int e = 0; e < CFD; e++) begin
             cfr_q[w][e] <= '0; cfp_q[w][e] <= '0; cfx_q[w][e] <= '0;
           end
-        end
         wfin_q <= '0; wbar_q <= '0; wsel_q <= '0;
         wsw_q <= '0; nbar_q <= '0; nmem_q <= '0;
         opc_q <= '0; wc_q <= '0;
