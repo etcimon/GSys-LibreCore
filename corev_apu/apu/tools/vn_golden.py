@@ -2381,14 +2381,33 @@ class FrontModel(ObjectTable, PayloadMemory):
             cur[0] += 1
             return w & 0xFFFFFFFF
 
-        if nx() != 2:                        # stageCount: {VS, FS}
+        scnt = nx()                          # stageCount: 1 VS-only or 2 {VS,FS}
+        if scnt not in (1, 2):
             return fail()
-        if nx() != 1:                        # stage 0 = VERTEX
+        # stages arrive in wire order; each is {stage, module lo, module
+        # hi}.  VERTEX(1) is required; FRAGMENT(0x10) is optional and at
+        # most one of each — the module id lands in the VS(m0)/FS(m1)
+        # slot by stage type so [FS,VS] and [VS,FS] build identically
+        m0 = m1 = 0
+        seen = 0
+        has_fs = False
+        for _i in range(scnt):
+            st = nx()
+            if st == 1:
+                if seen & 1:
+                    return fail()
+                seen |= 1
+                m0 = nx() | (nx() << 32)
+            elif st == 0x10:
+                if seen & 2:
+                    return fail()
+                seen |= 2
+                has_fs = True
+                m1 = nx() | (nx() << 32)
+            else:
+                return fail()
+        if not (seen & 1):                  # VERTEX stage is required
             return fail()
-        m0 = nx() | (nx() << 32)
-        if nx() != 0x10:                     # stage 1 = FRAGMENT
-            return fail()
-        m1 = nx() | (nx() << 32)
         if nx() == 0:                        # pVertexInputState
             return fail()
         nb = nx()
@@ -2571,13 +2590,18 @@ class FrontModel(ObjectTable, PayloadMemory):
             return fail()
         # G3b-ii StGpModL/C: VS then FS — ObjTab LOOKUP the module,
         # FILL residency (the commit scan re-runs on the parked
-        # pCode), then ObjTab PIN for the pipeline's lifetime
+        # pCode), then ObjTab PIN for the pipeline's lifetime.  A
+        # VS-only pipeline (has_fs clear) pins just the vertex stage;
+        # mh[1]/mc[1] stay 0 so ObjPay w46/w47 read as "no FS".
         refs = []
-        mh = [None, None]
+        mh = [0, 0]
         mc = [0, 0]
         fsm = 0
         fdep = flate = 0
-        for si, (em, mod) in enumerate(((0, m0), (4, m1))):
+        stage_mods = [(0, m0)]
+        if has_fs:
+            stage_mods.append((4, m1))
+        for si, (em, mod) in enumerate(stage_mods):
             mst, ms, me = self.resolve(mod, KIND['VkShaderModule'])
             mhnd = ((me['gen'] << 16) | ms) if mst == 'OK' else None
             sc = self.sh_scan_h(mhnd) if mhnd is not None else None
@@ -3978,6 +4002,9 @@ class FrontModel(ObjectTable, PayloadMemory):
                 for mh in ([self.pay.get(pblk + 44, 0),
                             self.pay.get(pblk + 46, 0)] if gfx
                            else [self.pay.get(pblk, 0)]):
+                    if mh == 0:
+                        # VS-only pipeline parks no FS module handle
+                        continue
                     st2, ze = self.unpin(mh)
                     if st2 == 'ZDONE':
                         self.pay_free(((ze['aux'] >> 48) & 0xFFFF) << 6,
@@ -5643,6 +5670,9 @@ class FrontModel(ObjectTable, PayloadMemory):
                         hs = [self.pay.get(pblk, 0)]
                         pbw = 2
                     for mh in hs:
+                        if mh == 0:
+                            # VS-only pipeline parks no FS module handle
+                            continue
                         st2, ze = self.unpin(mh)
                         if st2 == 'ZDONE':
                             self.pay_free(

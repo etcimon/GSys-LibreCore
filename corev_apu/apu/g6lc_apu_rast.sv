@@ -5129,7 +5129,11 @@ module g6lc_apu_rast
           S_FLUSH: begin
             // RP4: hold the FS wave launch while record writes are
             // still queued — same drain rule as S_VS_ISS.
-            if (!wq_v_q[0]) begin
+            if (dr_q.no_fs) begin
+              // VS-only pipeline: no fragment stage — early-Z already
+              // committed depth; skip the FS wave launch and frag drain
+              st_q <= flr_q;
+            end else if (!wq_v_q[0]) begin
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
               if (!shv_q)

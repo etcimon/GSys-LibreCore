@@ -61,6 +61,9 @@ def _push_words(scan, tid, blocks):
 def validate(scans, layout):
     result = []
     for stage, execution_model in ((1, 0), (0x10, 4)):
+        if stage not in scans:
+            # VS-only pipeline: no fragment stage to validate
+            continue
         scan = scans[stage]
         if scan.em != execution_model:
             raise ValueError('graphics resource stage differs from selected shader')

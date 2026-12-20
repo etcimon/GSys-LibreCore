@@ -71,6 +71,7 @@ package g6lc_apu_rast_pkg;
     logic              fs_late;              // FS writes FragDepth or may kill/demote -> late-Z in the ROP
     logic              fs_fdepth;            // FS declares FragDepth out -> slot8 word0 is the depth source
     logic              fs_ordered;           // pinned FS requires ordered, complete pixel quads
+    logic              no_fs;                // VS-only pipeline: no fragment stage (depth-only draw)
     logic              vs_sidefx;            // TP5: VS module may side-effect globally -> vertex reuse unsafe
     logic              vs_ptsz;              // lgpt: VS writes gl_PointSize -> VS-out record slot 9 is fresh
     logic              fs_pcoord;            // lgpt PointCoord: FS declares builtin -> emit {s,t} vec2 at FS-in record +168

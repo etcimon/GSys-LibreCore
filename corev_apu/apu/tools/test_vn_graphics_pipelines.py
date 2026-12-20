@@ -1,6 +1,7 @@
 # Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Immutable VS/FS pipeline identity without native draw admission."""
+import struct
 import unittest
 
 from shader.spirv_scan import Scanner
@@ -42,7 +43,7 @@ def stage_program(em, value=0x3F800000, spec=False):
 
 
 class GraphicsPipelineTests(unittest.TestCase):
-    PL, VS, FS, PIPE = (0x740000001000 + i for i in range(4))
+    PL, VS, FS, PIPE, PIPE2 = (0x740000001000 + i for i in range(5))
 
     def setUp(self):
         self.r = rendering_fixture.RenderingTests()
@@ -71,17 +72,15 @@ class GraphicsPipelineTests(unittest.TestCase):
             pMapEntries=[self.w.structure('VkSpecializationMapEntry', constantID=7, offset=0, size=4)],
             dataSize=4, pData=value.to_bytes(4, 'little'))
 
-    def pipeline(self, *, reverse=False, fs_name='main', vs_module=None, vs_spec=None, fs_spec=None):
+    def _create(self, stages, handle):
         s = self.w.structure
-        stages = [s('VkPipelineShaderStageCreateInfo', pNext=[], flags=0, stage=stage,
-            module=module, pName=name, pSpecializationInfo=spec)
-            for stage, module, name, spec in (
-                (1, vs_module or self.VS, 'main', vs_spec), (0x10, self.FS, fs_name, fs_spec))]
-        if reverse:
-            stages.reverse()
+        stage_infos = [s('VkPipelineShaderStageCreateInfo', pNext=[], flags=0, stage=stage,
+                         module=module, pName=name, pSpecializationInfo=spec)
+                       for stage, module, name, spec in stages]
         self.f.command('vkCreateGraphicsPipelines', device=self.w.DEVICE, pipelineCache=0,
-            createInfoCount=1, pPipelines=[self.PIPE], pCreateInfos=[s('VkGraphicsPipelineCreateInfo',
-                pNext=[], flags=0, stageCount=2, pStages=stages,
+            createInfoCount=1, pPipelines=[handle],
+            pCreateInfos=[s('VkGraphicsPipelineCreateInfo',
+                pNext=[], flags=0, stageCount=len(stage_infos), pStages=stage_infos,
                 pVertexInputState=s('VkPipelineVertexInputStateCreateInfo', pNext=[], flags=0,
                     vertexBindingDescriptionCount=0, pVertexBindingDescriptions=[],
                     vertexAttributeDescriptionCount=0, pVertexAttributeDescriptions=[]),
@@ -106,7 +105,17 @@ class GraphicsPipelineTests(unittest.TestCase):
                 pDynamicState=s('VkPipelineDynamicStateCreateInfo', pNext=[], flags=0,
                     dynamicStateCount=2, pDynamicStates=[0, 1]), layout=self.PL,
                 renderPass=self.r.RP, subpass=0, basePipelineHandle=0, basePipelineIndex=-1)])
-        return operand(self.e, 1, self.PIPE)[0]
+
+    def pipeline(self, *, reverse=False, fs_name='main', vs_module=None, vs_spec=None,
+                 fs_spec=None, stages=None, handle=None):
+        if stages is None:
+            stages = [(1, vs_module or self.VS, 'main', vs_spec),
+                      (0x10, self.FS, fs_name, fs_spec)]
+            if reverse:
+                stages = list(reversed(stages))
+        handle = self.PIPE if handle is None else handle
+        self._create(stages, handle)
+        return operand(self.e, 1, handle)[0]
 
     def test_selected_stages_and_parked_state_are_immutable_snapshots(self):
         snapshot = self.pipeline()
@@ -185,6 +194,54 @@ class GraphicsPipelineTests(unittest.TestCase):
         self.assertNotEqual(snapshot.fragment.code, snapshot.fragment.module_code)
         self.assertEqual(Scanner(list(snapshot.vertex.code)).scan().consts[8], [0x40000000])
         self.assertEqual(Scanner(list(snapshot.fragment.code)).scan().consts[8], [0x3F000000])
+
+    def test_vs_only_pipeline_parks_vertex_state_without_fragment(self):
+        snapshot = self.pipeline(stages=[(1, self.VS, 'main', None)], handle=self.PIPE)
+        self.assertIsNone(snapshot.fragment)
+        self.assertEqual(snapshot.vertex.code, stage_program(0))
+        # ObjPay w44/w45 carry the VS module handle + parked pCode;
+        # w46/w47 stay 0 (no FS) and word0's FS-derived fields clear
+        self.assertEqual(snapshot.state[44], snapshot.vertex.module)
+        self.assertEqual(snapshot.state[46], 0)
+        self.assertEqual(snapshot.state[47], 0)
+        self.assertEqual((snapshot.state[0] >> 24) & 0xFF, 0)   # fsm
+        self.assertEqual((snapshot.state[0] >> 5) & 1, 0)      # fdep
+        self.assertEqual((snapshot.state[0] >> 4) & 1, 0)      # flate
+        self.assertEqual((self.f.entry(self.VS)['pins'],
+                          self.f.entry(self.FS)['pins']), (1, 0))
+        # destroy unpins only the VS module and frees the ObjPay block
+        self.f.command('vkDestroyPipeline', device=self.w.DEVICE, pipeline=self.PIPE)
+        self.assertNotIn(self.PIPE, self.f.front.idmap)
+        self.assertEqual((self.f.entry(self.VS)['pins'],
+                          self.f.entry(self.FS)['pins']), (0, 0))
+
+    def test_unordered_stage_wire_order_normalizes_objpay(self):
+        fwd = self.pipeline(stages=[(1, self.VS, 'main', None),
+                                    (0x10, self.FS, 'main', None)], handle=self.PIPE)
+        rev = self.pipeline(stages=[(0x10, self.FS, 'main', None),
+                                    (1, self.VS, 'main', None)], handle=self.PIPE2)
+        # [FS,VS] and [VS,FS] route module ids to the same m0/m1 slots,
+        # so the parked ObjPay state is bit-identical
+        self.assertEqual(fwd.state, rev.state)
+        self.assertEqual(fwd.vertex.code, rev.vertex.code)
+        self.assertEqual(fwd.fragment.code, rev.fragment.code)
+
+    def test_invalid_stage_combinations_are_refused(self):
+        for name, stages in (
+                ('fs_only', [(0x10, self.FS, 'main', None)]),
+                ('dup_vertex', [(1, self.VS, 'main', None),
+                                (1, self.VS, 'main', None)]),
+                ('empty', []),
+                ('three_stages', [(1, self.VS, 'main', None),
+                                  (0x10, self.FS, 'main', None),
+                                  (1, self.VS, 'main', None)])):
+            with self.subTest(stages=name):
+                self.f.command('vkSeekReplyCommandStreamMESA', position=0)
+                self._create(stages, self.PIPE)
+                self.assertNotIn(self.PIPE, self.f.front.idmap)
+                reply = self.f.blobs.read(self.f.blobs.mapping(7), 0, 8)
+                self.assertEqual(struct.unpack('<II', reply)[1],
+                                 self.e.golden.VK_ERR_UNKNOWN)
 
 
 if __name__ == '__main__':

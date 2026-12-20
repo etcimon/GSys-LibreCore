@@ -2668,6 +2668,75 @@ module tb_g6lc_apu_cmdexec;
       cases++;
     end
 
+    // ---- case 19: VS-only graphics pipeline (no_fs depth-only draw) ------
+    // 72-word graphics ObjPay block with w46/w47 = 0 (no FS module handle
+    // or parked pCode).  cmdexec must take the no_fs branch at StDrModRC0:
+    // rd_q.no_fs=1, fs_slot/fs_ordered cleared, no fragment residency is
+    // requested, and the draw still issues cleanly (early-Z depth only).
+    tb_drv = 1'b1;
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h1000_0000_0000_0081,
+          APU_VN_KIND_VK_PIPELINE);
+    gpipe_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h1000_0000_0000_0081,
+          APU_VN_KIND_VK_PIPELINE,
+          .mask(32'hFFFF_FFFF), .value(lay_h));
+    // aux = {chunk 320[31:16], subpass 0[9:8], mvp[7]=0, gfx[6]=1}
+    ot_op(APU_OBJTAB_OP_SETAUX, 64'h1000_0000_0000_0081,
+          APU_VN_KIND_VK_PIPELINE,
+          .mask(32'hFFFF_FFFF), .value({16'd320, 9'h0, 1'b1, 6'h0}));
+    // 72-word ObjPay block @ word 320<<6 = 20480
+    begin
+      int mb = 320 << 6;
+      for (int w = 0; w < 72; w++) paymem[mb + w] = 32'h0;
+      paymem[mb + 0]  = 32'h0003_0003;    // TRIANGLE_LIST, front_ccw
+      for (int w = 26; w <= 29; w++)  paymem[mb + w] = 32'h7800_0000;
+      for (int w = 57; w <= 60; w++)  paymem[mb + w] = 32'h7800_0000;
+      // w34..43 element-0 viewport/scissor (single static element)
+      for (int f = 0; f < 6; f++) paymem[mb + 34 + f] = 32'h4000_0000 + f;
+      for (int s = 0; s < 4; s++)
+        paymem[mb + 40 + s] = 32'h0000_A000 + s;
+      // w44..47: VS module handle + parked pCode; the FS pair stays 0
+      paymem[mb + 44] = 32'h0001_00A1;
+      paymem[mb + 45] = {16'd61, 16'd96};
+      paymem[mb + 46] = 32'h0;
+      paymem[mb + 47] = 32'h0;
+      paymem[mb + 70] = 32'h3F80_0000;     // lineWidth = 1.0f
+      paymem[mb + 71] = 32'h0000_0021;     // {0, sc_sta_n=1, vp_sta_n=1}
+    end
+    // reuse case-11/18 render scaffolding (img/view/rp/fb still live)
+    cr_op(APU_CMDREC_OP_BEGIN, cbd[11], 0, '0);
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_BIND_PIPELINE_EXT, gpipe_h,
+                APU_VN_KIND_VK_PIPELINE, 0));
+    begin
+      apu_cmdrec_rec_t rr = mkrec(
+          APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT, rp_h,
+          APU_VN_KIND_VK_RENDER_PASS, 0);
+      rr.handle[1] = fb_h; rr.kind[1] = APU_VN_KIND_VK_FRAMEBUFFER;
+      cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0, rr, 16'd1);
+    end
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_DRAW_EXT, 0, 0, 32'd3));
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_END_RENDER_PASS_EXT, 0, 0, 0));
+    cr_op(APU_CMDREC_OP_END, cbd[11], 0, '0);
+    tb_drv = 1'b0;
+    begin
+      // fence 10 was last used by case 18 — clear its sticky signaled/
+      // lost flags so wait_fence genuinely waits for THIS submission
+      fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+      submit(5'd10, 1, cbd[11], cb_h, 32'h0, 32'h0);
+      wait_fence(10, 60000);
+      // rd_q retains the last assembled draw record: the VS-only ObjPay
+      // must have taken the no_fs branch — no fragment slot/order and
+      // the draw still issued cleanly (early-Z depth only, no FS wave)
+      check("vsonly no_fs",   i_dut.gen_on.rd_q.no_fs      === 1'b1);
+      check("vsonly fs_slot", i_dut.gen_on.rd_q.fs_slot    === 3'd0);
+      check("vsonly fs_ord",  i_dut.gen_on.rd_q.fs_ordered === 1'b0);
+      check("vsonly no lost", flost[10] === 1'b0);
+      cases++;
+    end
+
     // ---- case 13: watchdog expiry = true device loss ----------------------
     // The engine never returns: pend_hold starves the done model, the
     // work-budget watchdog expires, the submission retires lost,

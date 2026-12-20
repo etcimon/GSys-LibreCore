@@ -99,7 +99,11 @@ def _collect(scan):
 
 def validate(vertex, fragment, fixed, render_pass, subpass=0):
     vin, vout, vbi = _collect(vertex)
-    fin, fout, fbi = _collect(fragment)
+    # VS-only pipeline: no fragment stage — there are no FS inputs to
+    # match against the VS outputs and no FS colours to bound, so the
+    # fragment-side collections stay empty and every FS check no-ops.
+    fin, fout, fbi = (_collect(fragment) if fragment is not None
+                      else ({}, {}, {}))
     if (SC['OUTPUT'], BI_GFX['POSITION']) not in vbi:
         raise ValueError('graphics interface requires one vec4 Position output')
     attributes = {location: fmt for location, _, fmt, _ in fixed.attributes}

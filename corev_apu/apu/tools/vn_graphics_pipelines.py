@@ -87,10 +87,22 @@ def capture(engine, current, name, words, record):
     _RENDERING_STYPE = 1000044002
     dynamic = (fields.get('renderPass') == [0] and
                {st for st, _ in decoded.get('chain', ())} == {_RENDERING_STYPE})
-    if (fields.get('createInfoCount') != [1] or fields.get('stageCount') != [2] or
-            sorted(fields.get('stage', ())) != [1, 0x10] or
-            any(len(fields.get(key, ())) != 2 for key in ('module', 'pName')) or
-            len(specs) != 2 or pending is not None or
+    # Stage set: VERTEX(1) is required, FRAGMENT(0x10) optional, at most
+    # one of each and stageCount in {1,2} — an out-of-profile stage set
+    # returns None so _gpipe_build answers VK_NULL_HANDLE/error itself
+    # (mirroring RTL StPipeFail); the remaining profile checks stay hard.
+    _scnt = fields.get('stageCount', [])
+    _wst = fields.get('stage', ())
+    if (len(_scnt) != 1 or _scnt[0] not in (1, 2) or
+            len(_wst) != _scnt[0] or
+            any(s not in (1, 0x10) for s in _wst) or
+            len(set(_wst)) != len(_wst) or
+            1 not in _wst or
+            any(len(fields.get(key, ())) != _scnt[0]
+                for key in ('module', 'pName')) or
+            len(specs) != _scnt[0] or pending is not None):
+        return None
+    if (fields.get('createInfoCount') != [1] or
             any(fields.get('flags', ())) or
             (any(fields.get('pNext', ())) and not dynamic) or
             fields.get('pipelineCache') != [0] or
@@ -147,7 +159,7 @@ def capture(engine, current, name, words, record):
     pipeline_subpass = one('subpass')
     if not 0 <= pipeline_subpass < render_pass.subpass_count:
         raise ValueError('graphics pipeline subpass exceeds render pass profile')
-    stages, scans, allocation = {}, {}, [2]
+    stages, scans = {}, {}
     for i, stage in enumerate(fields['stage']):
         module, entry = resolve(fields['module'][i], 'VkShaderModule')
         original = tuple(front.sh_code.get(module, ()))
@@ -164,29 +176,31 @@ def capture(engine, current, name, words, record):
             raise ValueError('graphics shader stage/selected entry does not match module')
         stages[stage] = ShaderStage(module, code, selected, original)
         scans[stage] = scan
-    # Legacy allocation expects VS then FS; retain the original wire separately.
-    for stage in (1, 0x10):
-        raw = fields['module'][fields['stage'].index(stage)]
-        allocation.extend((stage, raw & 0xFFFFFFFF, raw >> 32))
-    if len(record['pay']) < 7 or record['pay'][:7] != [
-            2, *[value for stage, raw in zip(fields['stage'], fields['module'])
-                 for value in (stage, raw & 0xFFFFFFFF, raw >> 32)]]:
+    # Staged allocation preserves wire stage order — _gpipe_build routes
+    # each {stage,module} triple into the VS(m0)/FS(m1) slot by stage
+    # type, so [FS,VS] and [VS,FS] build identical ObjPay.  A VS-only
+    # pipeline stages just the vertex triple.
+    allocation = [len(fields['stage'])]
+    for stage, raw in zip(fields['stage'], fields['module']):
+        allocation += [stage, raw & 0xFFFFFFFF, raw >> 32]
+    if (len(record['pay']) < len(allocation) or
+            record['pay'][:len(allocation)] != allocation):
         raise ValueError('graphics stage allocation payload differs from wire')
-    allocation.extend(record['pay'][7:])
+    allocation += record['pay'][len(allocation):]
     slot = (engine.model.cmd_info[name]['act']['flags'] >> 1) & 1
     base, length = record['blob'][slot]
     if length != 2:
         raise ValueError('graphics pipeline output count exceeds profile')
     identifier = words[base] | words[base + 1] << 32
     fixed = validate_state(engine, state_fields, blobs, render_pass, pipeline_subpass)
-    interfaces = validate_interfaces(scans[1], scans[0x10], fixed, render_pass,
+    interfaces = validate_interfaces(scans[1], scans.get(0x10), fixed, render_pass,
                                      pipeline_subpass)
     resources = validate_resources(scans, layout)
     snapshot = GraphicsPipeline(owner, device, layout_handle, layout, render_pass,
-                                pipeline_subpass, stages[1], stages[0x10], tuple(words),
-                                fixed, interfaces, resources,
-                                flat=scans[0x10].flat_mask,
-                                nopersp=scans[0x10].nopersp_mask)
+                                pipeline_subpass, stages[1], stages.get(0x10),
+                                tuple(words), fixed, interfaces, resources,
+                                flat=scans[0x10].flat_mask if 0x10 in scans else 0,
+                                nopersp=scans[0x10].nopersp_mask if 0x10 in scans else 0)
     return (identifier,), (snapshot,), tuple(allocation)
 
 
@@ -225,7 +239,10 @@ def operand(engine, context_id, handle):
              for i in range(_objpay_words(engine.golden, entry['aux']))) != snapshot.state:
         raise KeyError('graphics pipeline parked state changed')
     refs = [(entry['gen'] << 16 | slot, kinds['VkPipeline']), (snapshot.device, kinds['VkDevice'])]
-    for stage, offset in ((snapshot.vertex, 44), (snapshot.fragment, 46)):
+    stage_offsets = [(snapshot.vertex, 44)]
+    if snapshot.fragment is not None:
+        stage_offsets.append((snapshot.fragment, 46))
+    for stage, offset in stage_offsets:
         status, _, module = front.resolve(stage.module, kinds['VkShaderModule'], allow_zomb=True)
         if (status != 'OK' or not module['pins'] or module['ctx'] != context_id or
                 module['parent'] != entry['parent'] or snapshot.state[offset] != stage.module or

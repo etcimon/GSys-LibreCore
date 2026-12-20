@@ -3550,10 +3550,21 @@ module g6lc_apu_cmdexec
             end else begin
               rd_q.vs_slot      <= rs_slot_q;
               rec_pin_q[3:0]    <= {1'b1, rs_slot_q};
-              rs_hnd_q          <= gp_mh_q[1];
-              rs_cw_q           <= gp_mc_q[1];
-              rs_ret_q          <= StDrModRC1;
-              state_q           <= StRsReq;
+              if (gp_mc_q[1] == 32'h0) begin
+                // VS-only pipeline (ObjPay w47 == 0): no FS module park
+                // -> depth-only draw; skip the fragment residency
+                // resolve and mark the record no_fs for the rasterizer
+                rd_q.no_fs      <= 1'b1;
+                rd_q.fs_slot    <= 3'd0;
+                rd_q.fs_ordered <= 1'b0;
+                state_q         <= StDsLayReq;
+              end else begin
+                rd_q.no_fs      <= 1'b0;
+                rs_hnd_q        <= gp_mh_q[1];
+                rs_cw_q         <= gp_mc_q[1];
+                rs_ret_q        <= StDrModRC1;
+                state_q         <= StRsReq;
+              end
             end
           end
           StDrModRC1: begin

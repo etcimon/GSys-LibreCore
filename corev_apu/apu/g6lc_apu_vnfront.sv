@@ -734,6 +734,10 @@ module g6lc_apu_vnfront
     logic                gp_fdep_q;   // FS entry.fs_fdepth (writes FragDepth)
     logic                gp_bary_q;   // FS entry.fs_bary (BaryCoord payload)
     logic                gp_pcoord_q; // FS entry.fs_pcoord (PointCoord vec2)
+    logic [1:0]          gp_scnt_q;   // stageCount: 1 VS-only, 2 VS+FS
+    logic                gp_has_vs_q; // a VERTEX stage was captured
+    logic                gp_has_fs_q; // a FRAGMENT stage was captured
+    logic                gp_cur_fs_q; // stage word being read is FRAGMENT
     logic                gp_vsf_q;    // VS entry.vs_sidefx (TP5 vertex reuse)
     logic                gp_pts_q;    // VS entry.vs_ptsz (lgpt: VS writes gl_PointSize)
     logic [4:0]          gp_nbind_q;
@@ -1958,6 +1962,8 @@ module g6lc_apu_vnfront
         gp_mc0_q <= '0; gp_mc1_q <= '0; gp_fsm_q <= '0;
         gp_late_q <= 1'b0; gp_fdep_q <= 1'b0; gp_vsf_q <= 1'b0;
         gp_pts_q <= 1'b0; gp_pcoord_q <= 1'b0;
+        gp_scnt_q <= 2'd0; gp_has_vs_q <= 1'b0;
+        gp_has_fs_q <= 1'b0; gp_cur_fs_q <= 1'b0;
         pl_modh_q <= '0; pl_modc_q <= '0; pl_pin_q <= 1'b0;
         gp_nbind_q <= '0; gp_nattr_q <= '0; gp_i_q <= '0;
         gp_sp_q <= '0;
@@ -2030,6 +2036,11 @@ module g6lc_apu_vnfront
             pl_layh_q  <= '0; pl_errv_q <= 1'b0;
             pre_gp_q   <= 1'b0;
             gp_refs_q  <= '0; gp_mh0_q <= '0;   gp_mh1_q <= '0;
+            gp_mc0_q <= '0; gp_mc1_q <= '0; gp_fsm_q <= '0;
+            gp_late_q <= 1'b0; gp_fdep_q <= 1'b0;
+            gp_bary_q <= 1'b0; gp_pcoord_q <= 1'b0;
+            gp_scnt_q <= 2'd0; gp_has_vs_q <= 1'b0;
+            gp_has_fs_q <= 1'b0; gp_cur_fs_q <= 1'b0;
             state_q <= StDec;
           end
 
@@ -6963,8 +6974,11 @@ module g6lc_apu_vnfront
           end
           // ---- vkCreateGraphicsPipelines element ----------------
           // staged words (keep order = vk.xml decode order):
-          //   0 stageCount; 1 stage0; 2-3 module0 id; 4 stage1;
-          //   5-6 module1 id; 7 pVertexInputState pres; 8 nbind;
+          //   0 stageCount (1 = VS-only, 2 = {VS,FS} in wire order);
+          //   per stage {stage, module lo, module hi} — the module id
+          //   lands in the VS (mod0) or FS (mod1) slot by stage type,
+          //   so [FS,VS] and [VS,FS] produce identical state;
+          //   pVertexInputState pres; nbind;
           //   per binding {binding, stride, inputRate};
           //   nattr; per attr {location, binding, format, offset};
           //   pInputAssemblyState pres; topology;
@@ -6990,32 +7004,65 @@ module g6lc_apu_vnfront
           StGpCap: begin
             gp_stg_q <= gp_stg_q + StgBits'(1);
             case (gp_ph_q)
-              5'd0: begin  // stageCount: exactly {VS, FS}
-                if (stg_word_q != 32'd2) state_q <= StPipeFail;
-                else begin gp_ph_q <= 5'd1; state_q <= StGpRd; end
+              5'd0: begin  // stageCount: 1 (VS-only) or 2 ({VS,FS} any order)
+                if (stg_word_q != 32'd1 && stg_word_q != 32'd2)
+                  state_q <= StPipeFail;
+                else begin
+                  // clear the stage/module state so a VS-only pipeline
+                  // never inherits stale FS flags or handles
+                  gp_scnt_q    <= stg_word_q[1:0];
+                  gp_mh0_q     <= '0; gp_mh1_q <= '0;
+                  gp_mc0_q     <= '0; gp_mc1_q <= '0;
+                  gp_fsm_q     <= '0; gp_late_q <= 1'b0;
+                  gp_fdep_q    <= 1'b0; gp_bary_q <= 1'b0;
+                  gp_pcoord_q  <= 1'b0;
+                  gp_has_vs_q  <= 1'b0; gp_has_fs_q <= 1'b0;
+                  gp_cur_fs_q  <= 1'b0;
+                  gp_ph_q      <= 5'd1; state_q <= StGpRd;
+                end
               end
-              5'd1: begin  // stage0 = VERTEX (0x01)
-                if (stg_word_q != 32'd1) state_q <= StPipeFail;
-                else begin gp_ph_q <= 5'd2; state_q <= StGpRd; end
+              5'd1: begin  // stage0: VERTEX, or FRAGMENT when stageCount==2
+                if (stg_word_q == 32'd1) begin
+                  gp_has_vs_q <= 1'b1; gp_cur_fs_q <= 1'b0;
+                  gp_ph_q <= 5'd2; state_q <= StGpRd;
+                end else if ((stg_word_q == 32'h10) &&
+                             (gp_scnt_q == 2'd2)) begin
+                  gp_has_fs_q <= 1'b1; gp_cur_fs_q <= 1'b1;
+                  gp_ph_q <= 5'd2; state_q <= StGpRd;
+                end else begin
+                  state_q <= StPipeFail;
+                end
               end
-              5'd2: begin
-                gp_mod0_q[31:0] <= stg_word_q;
+              5'd2: begin  // stage0.module[31:0] -> VS or FS slot by type
+                if (gp_cur_fs_q) gp_mod1_q[31:0] <= stg_word_q;
+                else             gp_mod0_q[31:0] <= stg_word_q;
                 gp_ph_q <= 5'd3; state_q <= StGpRd;
               end
-              5'd3: begin
-                gp_mod0_q[63:32] <= stg_word_q;
-                gp_ph_q <= 5'd4; state_q <= StGpRd;
+              5'd3: begin  // stage0.module[63:32]
+                if (gp_cur_fs_q) gp_mod1_q[63:32] <= stg_word_q;
+                else             gp_mod0_q[63:32] <= stg_word_q;
+                gp_ph_q <= (gp_scnt_q == 2'd1) ? 5'd7 : 5'd4;
+                state_q <= StGpRd;
               end
-              5'd4: begin  // stage1 = FRAGMENT (0x10)
-                if (stg_word_q != 32'h10) state_q <= StPipeFail;
-                else begin gp_ph_q <= 5'd5; state_q <= StGpRd; end
+              5'd4: begin  // stage1: the stage type not yet seen
+                if ((stg_word_q == 32'd1) && !gp_has_vs_q) begin
+                  gp_has_vs_q <= 1'b1; gp_cur_fs_q <= 1'b0;
+                  gp_ph_q <= 5'd5; state_q <= StGpRd;
+                end else if ((stg_word_q == 32'h10) && !gp_has_fs_q) begin
+                  gp_has_fs_q <= 1'b1; gp_cur_fs_q <= 1'b1;
+                  gp_ph_q <= 5'd5; state_q <= StGpRd;
+                end else begin
+                  state_q <= StPipeFail;
+                end
               end
-              5'd5: begin
-                gp_mod1_q[31:0] <= stg_word_q;
+              5'd5: begin  // stage1.module[31:0] -> VS or FS slot by type
+                if (gp_cur_fs_q) gp_mod1_q[31:0] <= stg_word_q;
+                else             gp_mod0_q[31:0] <= stg_word_q;
                 gp_ph_q <= 5'd6; state_q <= StGpRd;
               end
-              5'd6: begin
-                gp_mod1_q[63:32] <= stg_word_q;
+              5'd6: begin  // stage1.module[63:32]
+                if (gp_cur_fs_q) gp_mod1_q[63:32] <= stg_word_q;
+                else             gp_mod0_q[63:32] <= stg_word_q;
                 gp_ph_q <= 5'd7; state_q <= StGpRd;
               end
               5'd7: begin  // pVertexInputState presence
@@ -7590,7 +7637,7 @@ module g6lc_apu_vnfront
               state_q <= StPipeFail;
             end else begin
               gp_refs_q <= gp_refs_q + 2'd1;
-              if (!gp_st_q) begin
+              if (!gp_st_q && gp_has_fs_q) begin
                 gp_st_q <= 1'b1;
                 state_q <= StGpModL;
               end else begin
@@ -8215,9 +8262,14 @@ module g6lc_apu_vnfront
 // pragma translate_on
 `endif
             if (ret_gp_q) begin
-              ret_mh_q  <= ret_mh1_q;
-              unp_ret_q <= StRetPFree;
-              state_q   <= StRetUnp;
+              if (ret_mh1_q != 32'h0) begin
+                ret_mh_q  <= ret_mh1_q;
+                unp_ret_q <= StRetPFree;
+                state_q   <= StRetUnp;
+              end else begin
+                // VS-only pipeline: no fragment module was pinned
+                state_q <= StRetPFree;
+              end
             end else begin
               state_q <= StRetPSChk;
             end
