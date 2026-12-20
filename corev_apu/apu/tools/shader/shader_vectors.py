@@ -95,7 +95,8 @@ def smp_words(s):
     w0 = (s.get('mag', 0) | s.get('min', 0) << 2 | s.get('mm', 0) << 4 |
           s.get('au', 0) << 5 | s.get('av', 0) << 8 |
           s.get('aw', 0) << 11 | s.get('bc', 0) << 14 |
-          s.get('cmo', 0) << 17 | s.get('cen', 0) << 20)
+          s.get('cmo', 0) << 17 | s.get('cen', 0) << 20 |
+          s.get('unn', 0) << 21)
     w1 = (q44(s.get('minl', 0.0)) | q44(s.get('maxl', 0.0)) << 8 |
           ((q44(abs(s.get('bias', 0.0))) |
             (0x100 if s.get('bias', 0.0) < 0 else 0)) << 16))
@@ -1267,6 +1268,20 @@ DESC = {
                  smp=dict(mag=1, min=1, mm=1, au=2, av=2,
                           maxl=2.0)),
         (0, 1, 32, 1, 7 << 16)]),
+    # tex_unnorm: unnormalizedCoordinates=VK_TRUE on a 4x4 RGBA8 image —
+    # texel-space coords, mip0 only.  texN = NEAREST+CLAMP_TO_EDGE,
+    # texL = LINEAR+CLAMP_TO_BORDER (both unn=1 -> sampler word0[21] and
+    # oracle smpunn); o[0..7]=texN, o[8..15]=texL (64 words).
+    'tex_unnorm':   dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         ucls=True,
+                         bindings=[
+        img_bind(0, 0, dict(w=4, h=4, fmt=2), kind=1,
+                 smp=dict(mag=0, min=0, mm=0, au=2, av=2, aw=2,
+                          unn=1)),
+        img_bind(0, 1, dict(w=4, h=4, fmt=2), kind=1,
+                 smp=dict(mag=1, min=1, mm=0, au=3, av=3, aw=2,
+                          bc=2, unn=1)),
+        (0, 2, 64, 1, 7 << 16)]),
     'imgloadstore': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          bindings=[
         img_bind(0, 0, dict(w=4, h=2, fmt=9), kind=3),
@@ -1979,6 +1994,11 @@ def emit(name, seed, spv_words, desc, inputs, expect_fault=(0, 0),
                 bd_j['swz%d' % c] = (swz >> (3 * c)) & 7
             for k in ('mag', 'min', 'mm', 'au', 'av', 'aw', 'bc'):
                 bd_j['smp' + k] = smp.get(k, 0)
+            # smpunn only rides the desc when set — keeps every
+            # normalized sampler's .desc.json byte-identical (the
+            # oracle's permissive scanner defaults it to 0).
+            if smp.get('unn', 0):
+                bd_j['smpunn'] = smp['unn']
             bd_j['smpminl'] = int(round(smp.get('minl', 0.0) * 16))
             bd_j['smpmaxl'] = int(round(smp.get('maxl', 0.0) * 16))
             bd_j['smpbias'] = int(round(smp.get('bias', 0.0) * 16))

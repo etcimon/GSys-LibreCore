@@ -64,7 +64,7 @@ struct bind {
     int img;
     unsigned imgfmt, imgw, imgh, imgmips, imglayers, imgarr;
     unsigned swz[4];
-    unsigned smpmag, smpmin, smpmm, smpau, smpav, smpaw, smpbc;
+    unsigned smpmag, smpmin, smpmm, smpau, smpav, smpaw, smpbc, smpunn;
     int smpminl, smpmaxl, smpbias;          /* q4.4 fixed */
     char init[512];
 };
@@ -171,6 +171,7 @@ static void parse_desc(const char *txt) {
         bd->smpminl = (int)jnum(o, e, "smpminl", 0);
         bd->smpmaxl = (int)jnum(o, e, "smpmaxl", 0);
         bd->smpbias = (int)jnum(o, e, "smpbias", 0);
+        bd->smpunn = jnum(o, e, "smpunn", 0);
         const char *s = strstr(o, "\"init\"");
         if (s && s < e) {
             const char *c = strchr(s + 6, ':');
@@ -532,10 +533,12 @@ int main(int argc, char **argv) {
                     binds[i].smpbias / 16.0f,
                     VK_FALSE, 1.0f,
                     VK_FALSE, VK_COMPARE_OP_ALWAYS,
-                    binds[i].smpminl / 16.0f,
-                    binds[i].smpmaxl / 16.0f,
+                    // unnormalizedCoordinates (Vulkan 1.0 VUID) pins the
+                    // lod window to mip0: minLod == maxLod == 0
+                    binds[i].smpunn ? 0.0f : binds[i].smpminl / 16.0f,
+                    binds[i].smpunn ? 0.0f : binds[i].smpmaxl / 16.0f,
                     (VkBorderColor)binds[i].smpbc,
-                    VK_FALSE};
+                    binds[i].smpunn ? VK_TRUE : VK_FALSE};
                 if ((r = vkCreateSampler(dev, &sci, NULL, &smp[i]))
                     != VK_SUCCESS)
                     die("vkCreateSampler", r);

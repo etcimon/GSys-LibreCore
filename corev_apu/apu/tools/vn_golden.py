@@ -4903,11 +4903,18 @@ class FrontModel(ObjectTable, PayloadMemory):
                 elif obj_kind == KIND['VkSampler']:
                     # §12.3 C/5b sampler — mirrors StSamCk; the record's
                     # +20..+27 words are parked in aux
+                    unnorm = rec['imm'][15] != 0
+                    unnorm_bad = unnorm and not (
+                        rec['imm'][1] == rec['imm'][2] and
+                        rec['imm'][3] == 0 and rec['imm'][8] == 0 and
+                        rec['imm'][10] == 0 and
+                        rec['imm'][4] in (2, 3) and
+                        rec['imm'][5] in (2, 3))
                     if (rec['imm'][1] > 1 or rec['imm'][2] > 1 or
-                            rec['imm'][3] > 1 or rec['imm'][8] != 0 or
+                            rec['imm'][3] > 1 or rec['imm'][8] > 1 or
                             rec['imm'][11] > 7 or rec['imm'][14] > 5 or
-                            rec['imm'][4] > 3 or rec['imm'][5] > 3 or
-                            rec['imm'][6] > 3 or rec['imm'][15] != 0):
+                            rec['imm'][4] > 4 or rec['imm'][5] > 4 or
+                            rec['imm'][6] > 4 or unnorm_bad):
                         out['result'] = VK_ERR_FEATURE
                     else:
                         st, h, slot = self.alloc(rec['q'][new],
@@ -4926,7 +4933,8 @@ class FrontModel(ObjectTable, PayloadMemory):
                                         | (rec['imm'][4] & 7) << 5
                                         | (rec['imm'][3] & 1) << 4
                                         | (rec['imm'][2] & 3) << 2
-                                        | (rec['imm'][1] & 3))
+                                        | (rec['imm'][1] & 3)
+                                        | ((1 if unnorm else 0) << 21))
                             self.setauxhi(h,
                                           (bias << 16)
                                           | (f32_q44(rec['imm'][13])

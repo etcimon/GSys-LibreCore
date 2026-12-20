@@ -1191,6 +1191,7 @@ class Model:
         bias = (smp >> 48) & 0xFF
         cen = (smp >> 20) & 1                     # compareEnable
         cmo = (smp >> 17) & 7                     # compareOp
+        unnorm = (smp >> 21) & 1                  # unnormalizedCoordinates
         gath = opc in (96, 97)
         dref = opc in (89, 90, 93, 94, 97)
         lodbit = gath and wc > 6 and (ops[5] & 0x2)
@@ -1244,6 +1245,11 @@ class Model:
         m0 = min(m0, lvl - 1)
         m1 = min(m1, lvl - 1)
         tril = m1 != m0
+        if unnorm:                              # unnorm: mip0, mag filter
+            m0 = m1 = 0
+            fw = 0
+            tril = False
+            lin = True if gath else ((smp & 3) != 0)
         ly = (s32(f2i(va[1][2], False, 'RNE')) & 0xFFFF) if dim == 1 \
             else 0
         wk, layb = self.img_walk(meta, m0, m1 if tril else -1)
@@ -1254,9 +1260,9 @@ class Model:
         # coords: linear -> 8.8 (u*w<<8 - 128), nearest -> pixels
         sc8 = 8 if lin else 0
         cst = 0xC3000000 if lin else 0
-        su0 = s32(f2i(ffma(va[1][0], i2f(w0 << sc8, True), cst),
+        su0 = s32(f2i(ffma(va[1][0], i2f((1 if unnorm else w0) << sc8, True), cst),
                       False, 'RDN'))
-        sv0 = s32(f2i(ffma(va[1][1], i2f(h0 << sc8, True), cst),
+        sv0 = s32(f2i(ffma(va[1][1], i2f((1 if unnorm else h0) << sc8, True), cst),
                       False, 'RDN'))
         su1 = sv1 = 0
         if tril:

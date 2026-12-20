@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 165;
+  localparam int UoNames = 166;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1720,6 +1720,10 @@ module tb_g6lc_apu_shwave
       // §12.3 C/5b image corpus (texelFetch/imageLoad/imageStore/
       // textureLod bilinear+mip/address modes, sRGB, 2D-array, query)
       "texfetch", "texfetch_mip", "texlod_lin", "texlod_mip",
+      // §12.3 C/5b unnormalizedCoordinates=VK_TRUE: texel-space coords on
+      // a 4x4 RGBA8 image, mip0 only — texN NEAREST+CLAMP_TO_EDGE and
+      // texL LINEAR+CLAMP_TO_BORDER (sampler word0[21]=unnorm)
+      "tex_unnorm",
       // T3+: texfetch on an R16G16B16A16_SFLOAT sampled image — the
       // fp16->fp32 OpImageFetch texel decode (same format-agnostic
       // sampler2D shader as texfetch, fmt=6 descriptor)

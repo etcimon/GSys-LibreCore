@@ -8446,16 +8446,24 @@ module g6lc_apu_vnfront
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               state_q  <= StRep;
             end else if (op_q.imm[4] > 32'd4 || op_q.imm[5] > 32'd4 ||
-                         op_q.imm[6] > 32'd4 || op_q.imm[15] != 32'h0) begin
-              // unnormalized coords refused; MIRROR_CLAMP_TO_EDGE (4) admitted
+                         op_q.imm[6] > 32'd4 ||
+                         (op_q.imm[15] != 32'h0 &&
+                          (op_q.imm[1] != op_q.imm[2] ||
+                           op_q.imm[3] != 32'h0 || op_q.imm[8] != 32'h0 ||
+                           op_q.imm[10] != 32'h0 ||
+                           (op_q.imm[4] != 32'd2 && op_q.imm[4] != 32'd3) ||
+                           (op_q.imm[5] != 32'd2 && op_q.imm[5] != 32'd3)))) begin
+              // unnormalized coords need mag==min, NEAREST mipmap, no
+              // aniso/compare and CLAMP_TO_EDGE/BORDER U+V (Vulkan 1.0
+              // VUIDs); MIRROR_CLAMP_TO_EDGE (4) stays admitted
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               state_q  <= StRep;
             end else begin
               // record +20..+27: word0 {mag[1:0],min[3:2],mm[4],
               // addrU[7:5],addrV[10:8],addrW[13:11],border[16:14],
-              // {cmpEn,cmpOp}[20:17]}; word1 {minLod[7:0](q4.4),
+              // {cmpEn,cmpOp}[20:17],unnorm[21]}; word1 {minLod[7:0](q4.4),
               // maxLod[15:8](q4.4),bias[24:16](sign+4.4)}
-              sam_w0_q <= {11'h0,
+              sam_w0_q <= {10'h0, (op_q.imm[15] != 32'h0),
                            4'({op_q.imm[10][0], op_q.imm[11][2:0]}),
                            3'(op_q.imm[14]), 3'(op_q.imm[6]),
                            3'(op_q.imm[5]), 3'(op_q.imm[4]),

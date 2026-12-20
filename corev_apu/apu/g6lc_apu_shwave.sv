@@ -8887,10 +8887,13 @@ module g6lc_apu_shwave
               st_q <= W_TXQ0;
             end else begin
             tx_lin_q <= tx_gath_q ? 1'b1 :
-                        (txc2_le_w > 12'sd0) ? (tx_smp_q[3:2] != 2'd0) : (tx_smp_q[1:0] != 2'd0);
-            tx_fw_q  <= (tx_smp_q[4] && !tx_gath_q) ? {1'b0, txc2_le_w[3:0], 4'h0} : '0;
-            tx_mt_q  <= txc2_m0_w;
-            tx_mt1_q <= (txc2_m1_w == txc2_m0_w) ? 5'h1F : txc2_m1_w;
+                        tx_smp_q[21] ? (tx_smp_q[1:0] != 2'd0)
+                        : (txc2_le_w > 12'sd0) ? (tx_smp_q[3:2] != 2'd0) : (tx_smp_q[1:0] != 2'd0);
+            tx_fw_q  <= tx_smp_q[21] ? '0
+                        : (tx_smp_q[4] && !tx_gath_q) ? {1'b0, txc2_le_w[3:0], 4'h0} : '0;
+            tx_mt_q  <= tx_smp_q[21] ? 5'd0 : txc2_m0_w;
+            tx_mt1_q <= tx_smp_q[21] ? 5'h1F
+                        : (txc2_m1_w == txc2_m0_w) ? 5'h1F : txc2_m1_w;
             tx_mcur_q <= '0; tx_macc_q <= '0;
             tx_wm_q <= tx_rec_q[95:80];
             tx_hm_q <= tx_rec_q[111:96];
@@ -8901,10 +8904,10 @@ module g6lc_apu_shwave
           W_TXC3: begin
             // dims -> fp scale: LINEAR uses 8.8 fixed (w<<8),
             // NEAREST keeps plain pixel scale
-            txfa_q[0] <= {16'h0, tx_w0_q} << (tx_lin_q ? 8 : 0);
-            txfa_q[1] <= {16'h0, tx_h0_q} << (tx_lin_q ? 8 : 0);
-            txfa_q[2] <= {16'h0, tx_w1_q} << (tx_lin_q ? 8 : 0);
-            txfa_q[3] <= {16'h0, tx_h1_q} << (tx_lin_q ? 8 : 0);
+            txfa_q[0] <= (tx_smp_q[21] ? 32'd1 : {16'h0, tx_w0_q}) << (tx_lin_q ? 8 : 0);
+            txfa_q[1] <= (tx_smp_q[21] ? 32'd1 : {16'h0, tx_h0_q}) << (tx_lin_q ? 8 : 0);
+            txfa_q[2] <= (tx_smp_q[21] ? 32'd1 : {16'h0, tx_w1_q}) << (tx_lin_q ? 8 : 0);
+            txfa_q[3] <= (tx_smp_q[21] ? 32'd1 : {16'h0, tx_h1_q}) << (tx_lin_q ? 8 : 0);
             for (int c = 0; c < VEC; c++)
               t2_q[ls_lane_q[2:0]][c] <= tx_lin_q ? 32'hC300_0000
                                                   : 32'h0; // -128|0
