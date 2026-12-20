@@ -128,15 +128,17 @@ dualSrcBlend = true
 # (comp*esz stride), per-byte write strobes, and sign-extension of
 # signed-INT loads — across UNIFORM/SBUF buffers and push constants.
 # Verified bit-exact against the lavapipe oracle on the narrowssbo{,_v},
-# narrowubo, narrowpush and narrowssbo8 shwave corpus vectors.  The
-# arithmetic features shaderInt8/16/Float16 stay advertised — they are
-# independent capabilities gated on the register/ALU path, not this
-# storage path.  Only vertex/fragment IO narrow records stay
-# de-advertised: that is a separate IO-record datapath outside the LSU.
+# narrowubo, narrowpush and narrowssbo8 shwave corpus vectors, and
+# against the spirv_model oracle on the io16 vertex-IO vector
+# (storageInputOutput16's f16/i16/u16 record lanes convert at the LSU
+# lane edge; fragment IO shares the same record datapath via FSIN/VARY
+# strides).  The arithmetic features shaderInt8/16/Float16 stay
+# advertised — they are independent capabilities gated on the
+# register/ALU path, not this storage path.
 storageBuffer16BitAccess = true
 uniformAndStorageBuffer16BitAccess = true
 storagePushConstant16 = true
-storageInputOutput16 = false
+storageInputOutput16 = true
 multiview = true
 variablePointersStorageBuffer = true
 variablePointers = true
