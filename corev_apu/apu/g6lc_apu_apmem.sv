@@ -595,7 +595,7 @@ module g6lc_apu_apmem
       // settle under Verilator (dom reads 1 in always_ff, 0 in comb logic),
       // so the accept path decodes rq_v bit-slices in-process instead.
       logic        cl_clsok, cl_isrec, cl_isvtx;
-      logic [63:0] cl_phys;
+      logic [63:0] cl_phys, cl_addr;
       logic [31:0] cl_roff, cl_voff;
       logic [12:0] cl_cidx;
       logic [1:0]  cl_carve;
@@ -713,23 +713,24 @@ module g6lc_apu_apmem
         end else begin
           cf_q <= 1'b0;
           if (st_q[p] == S_IDLE && req_valid_i[p] && !flush_i) begin
+            cl_addr  = rq_v[RQ_ADDR -: 64];
             cl_phys  = rq_v[RQ_DOM]
-                         ? (ap_base_i + rq_v[RQ_ADDR -: 64])
-                         : rq_v[RQ_ADDR -: 64];
-            cl_clsok = (rq_v[RQ_ADDR -: 64][1:0] == 2'b00) &&
+                         ? (ap_base_i + cl_addr)
+                         : cl_addr;
+            cl_clsok = (cl_addr[1:0] == 2'b00) &&
                 (rq_v[RQ_DOM]
-                   ? (rq_v[RQ_ADDR -: 64] < ap_bytes_i)
-                   : ((rq_v[RQ_ADDR -: 64] >= guest_base_i) &&
-                      (rq_v[RQ_ADDR -: 64] - guest_base_i < guest_bytes_i)));
-            cl_roff  = rq_v[RQ_ADDR -: 64][31:0] - rec_base_i[31:0];
-            cl_voff  = rq_v[RQ_ADDR -: 64][31:0] - vtx_base_i[31:0];
+                   ? (cl_addr < ap_bytes_i)
+                   : ((cl_addr >= guest_base_i) &&
+                      (cl_addr - guest_base_i < guest_bytes_i)));
+            cl_roff  = cl_addr[31:0] - rec_base_i[31:0];
+            cl_voff  = cl_addr[31:0] - vtx_base_i[31:0];
             cl_isrec = rec_en_i && rq_v[RQ_DOM] &&
-                (rq_v[RQ_ADDR -: 64][63:32] == rec_base_i[63:32]) &&
-                (rq_v[RQ_ADDR -: 64][31:0] >= rec_base_i[31:0]) &&
+                (cl_addr[63:32] == rec_base_i[63:32]) &&
+                (cl_addr[31:0] >= rec_base_i[31:0]) &&
                 (cl_roff < 32'(g6lc_apu_pkg::APU_REC_CARVE_BYTES));
             cl_isvtx = vtx_en_i && (VtxCacheEntries != 0) && rq_v[RQ_DOM] &&
-                (rq_v[RQ_ADDR -: 64][63:32] == vtx_base_i[63:32]) &&
-                (rq_v[RQ_ADDR -: 64][31:0] >= vtx_base_i[31:0]) &&
+                (cl_addr[63:32] == vtx_base_i[63:32]) &&
+                (cl_addr[31:0] >= vtx_base_i[31:0]) &&
                 (cl_voff < VTX_BYTES[31:0]);
             cl_carve = cl_isrec ? 2'd1 : (cl_isvtx ? 2'd2 : 2'd0);
             cl_cidx  = cl_isvtx ? cl_voff[15:3] : cl_roff[15:3];
