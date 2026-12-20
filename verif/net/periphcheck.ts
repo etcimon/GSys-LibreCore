@@ -32,15 +32,25 @@
 //   HWM   - hwmon/thermal zone presence
 
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 
 const VERSION = "1";
+const GUEST_ROOT = process.env.G6LC_GUEST_ROOT || "";
 let passCount = 0;
 let failCount = 0;
 let skipCount = 0;
 
+function guestPath(path: string): string {
+  return GUEST_ROOT ? join(GUEST_ROOT, path.replace(/^\/+/, "")) : path;
+}
+
+function guestExists(path: string): boolean {
+  return existsSync(guestPath(path));
+}
+
 function kmsg(line: string) {
   try {
-    writeFileSync("/dev/kmsg", `<2>${line}\n`);
+    writeFileSync(guestPath("/dev/kmsg"), `<2>${line}\n`);
   } catch {
     console.log(line);
   }
@@ -59,7 +69,7 @@ function skip(cls: string, name: string, detail: string) {
 
 function readSys(path: string): string {
   try {
-    return readFileSync(path, "utf8").trim();
+    return readFileSync(guestPath(path), "utf8").trim();
   } catch {
     return "";
   }
@@ -67,7 +77,7 @@ function readSys(path: string): string {
 
 function readDir(path: string): string[] {
   try {
-    return readdirSync(path).sort();
+    return readdirSync(guestPath(path)).sort();
   } catch {
     return [];
   }
@@ -75,7 +85,7 @@ function readDir(path: string): string[] {
 
 function listFiles(dir: string): string[] {
   try {
-    return readdirSync(dir, { withFileTypes: true })
+    return readdirSync(guestPath(dir), { withFileTypes: true })
       .filter((d) => d.isFile() || d.isSymbolicLink())
       .map((d) => d.name)
       .sort();
@@ -143,7 +153,7 @@ function validateNet() {
     verdict("NET", `LINK_${tag}`, speed >= 0 && mtu > 0,
       `speed=${speed} duplex=${duplex} mtu=${mtu}`);
     const driver = readSys(`/sys/class/net/${iface}/device/driver/uevent`);
-    verdict("NET", `DRV_${tag}`, driver.length > 0 || existsSync(`/sys/class/net/${iface}/device/driver`),
+    verdict("NET", `DRV_${tag}`, driver.length > 0 || guestExists(`/sys/class/net/${iface}/device/driver`),
       `driver=${driver.split("\n")[0] || "bound"}`);
   }
 }
@@ -164,7 +174,7 @@ function validatePci() {
     const dev = readSys(`/sys/bus/pci/devices/${slot}/device`);
     const cls = readSys(`/sys/bus/pci/devices/${slot}/class`);
     const driverLink = `/sys/bus/pci/devices/${slot}/driver`;
-    const bound = existsSync(driverLink);
+    const bound = guestExists(driverLink);
     const drvName = bound ? readSys(`${driverLink}/uevent`).split("\n")[0] : "";
     verdict("PCI", `ID_${tag}`, /^0x[0-9a-f]{4}$/i.test(ven) && /^0x[0-9a-f]{4}$/i.test(dev),
       `ven=${ven} dev=${dev} class=${cls}`);
@@ -207,7 +217,7 @@ function validateUsb() {
     const spd = readSys(`/sys/bus/usb/devices/${d}/speed`);
     const cls = readSys(`/sys/bus/usb/devices/${d}/bDeviceClass`);
     const driverLink = `/sys/bus/usb/devices/${d}/driver`;
-    const isBound = existsSync(driverLink);
+    const isBound = guestExists(driverLink);
     if (isBound) bound++;
     verdict("USB", `ID_${tag}`, ven.length > 0 && prod.length > 0,
       `vid=${ven} pid=${prod} class=${cls} speed=${spd}`);
@@ -332,7 +342,7 @@ function validateSpi() {
     const tag = d.toUpperCase().replace(/[^A-Z0-9]/g, "_");
     const modalias = readSys(`/sys/bus/spi/devices/${d}/modalias`);
     const driverLink = `/sys/bus/spi/devices/${d}/driver`;
-    const bound = existsSync(driverLink);
+    const bound = guestExists(driverLink);
     verdict("SPI", `DEV_${tag}`, modalias.length > 0, `modalias=${modalias} bound=${bound}`);
   }
 }

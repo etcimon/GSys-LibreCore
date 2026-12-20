@@ -13,7 +13,24 @@ hibernation, a Storamic media image, a QEMU migration stream, or a way to
 attach to an old unsavable process. A UART log cannot be turned into a
 checkpoint. A compatible model must reach the prompt once.
 
-## Remote workflow
+## Promoted entry points and test suites
+
+| Path | Role |
+| --- | --- |
+| `verif/regress/remote/hyp8_snapshot.py` | Remote worker & CLI (`save`, `resume`, `send`, `status`, `media-save`, `snap-to-media`, `media-restore`). |
+| `verif/openwrt/run_openwrt_snapshot.py` | End-to-end OpenWrt `--savable` orchestrator (`build-model`, `build-asset`, `save`, `resume`, `status`). |
+| `verif/openwrt/snapready_init.sh` | Console-primed OpenWrt `/init` that opens `/dev/ttyS0` **before** emitting `G6LC_OPENWRT_READY\n`, then `exec /bin/sh -i`. |
+| `verif/openwrt/build_netboot_asset.py` | OpenWrt `fw_payload.elf` builder with `/init` injection (`inject_initramfs_init.py`), fast rootfs pruning, and initcall table patching. |
+| `verif/net/build_bun_rootfs.py` | Packages `riscv64-musl` `/usr/bin/bun`, musl runtime libs, and `netvalidate.ts` / `periphcheck.ts` / `resumecheck.ts` into `bun-rootfs.cpio`. |
+| `verif/net/resumecheck.ts` | Post-resumption in-guest Bun validation suite (`RESVAL_*` markers: uptime continuity, online CPUs, `BigUint64Array` XOR, prior netdevs, UDP loopback). |
+| `verif/net/periphcheck.ts` | Broad in-guest Bun peripheral sweep (`PERIPH_*` markers across net, PCIe, USB, CAN, MMC, GPIO, I2C, SPI, WDT, TTY, hwmon). |
+| `verif/net/netvalidate.ts` | Multi-port / multi-speed virtio-net UDP & throughput validation suite (`NETVAL_*` markers). |
+| `verif/net/snapshot_bun.test.ts` | Host-runnable Bun unit/integration suite (`bun test verif/net/snapshot_bun.test.ts`, re-exported in `build-platform/test/snapshot-verif.test.ts`). |
+| `verif/regress/remote/hyp8/storamic_ckpt_shards.py` | Detached `setsid -f` shard launcher and 12-case verdict aggregator for `run_hyp8_storamic_ckpt.py`. |
+| `verif/regress/remote/hyp8/refresh_closure.py` | In-place closure source sync and `manifest.json` SHA-256 refresher. |
+| `verif/regress/remote/hyp8/fix_savable_checkvals.py` | Normalizes mismatched Verilator `__Vdeserialize` checkvals against `__Vserialize` in `*__Slow.cpp`. |
+
+## Remote workflow (`--savable` live save / resume)
 
 Snapshot support is **on by default for every MC target**
 (`g6lc64_hyp8_mc`, `_mc_arb1`, `_mc_grpslow`, `_mc_sleep`): the harness adds
@@ -23,10 +40,44 @@ MC default is likewise `HYP8_BUILD_TUNING=lua` with
 `hyp8_mc_sentinel.lua` plus the sentinel DFG observer; any explicit
 `HYP8_BUILD_TUNING`/`_PLUGIN`/`_SENTINEL` overrides win.
 
-Use a new MC build tag. Generate a new closure directory (the closure tool
+For transparent Linux/OpenWrt `save` / `resume`, keep `HYP8_STORAMIC_CKPT=0`
+(the default `axi2mem` 256 MiB DRAM backend): enabling 256 MiB Storamic
+(`HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_CKPT_WORDS=33554432`) instantiates two
+256 MiB flash banks alongside RAM, doubling `snapshot.bin` from ~512.5 MiB to
+~1,024.5 MiB (`HYP8_STORAMIC_MEDIA=1` also rejects `HYP8_STORAMIC_CKPT_NO_BOOT_CLEAR=1`
+in `hyp8-build-harness.sh`).
+
+### Orchestrated OpenWrt save / resume (`run_openwrt_snapshot.py`)
+
+```bash
+export MSYS_NO_PATHCONV=1  # only needed from Windows Git Bash
+o=verif/openwrt/run_openwrt_snapshot.py
+
+# 1. Build a --savable scalar hyp8 model (add --mc for g6lc64_hyp8_mc):
+python "$o" build-model --tag hyp8-save-r132-01
+
+# 2. Build the console-primed OpenWrt firmware asset (snapready_init.sh):
+python "$o" build-asset --tag snapready01
+
+# 3. Boot once to G6LC_OPENWRT_READY and seal snapshot.bin:
+python "$o" save owrt-r132-ready01 --model hyp8-save-r132-01 --firmware snapready01
+python "$o" status owrt-r132-ready01
+
+# 4a. Resume into the live OpenWrt /bin/sh session with shell commands:
+python "$o" resume owrt-r132-shell01 --from owrt-r132-ready01 \
+  --line 'cat /etc/openwrt_release; uname -a; cat /proc/uptime'
+python "$o" status owrt-r132-shell01
+
+# 4b. Or resume and inject the Bun post-resumption validation suite (requires /usr/bin/bun in rootfs):
+python "$o" resume owrt-r132-bun01 --from owrt-r132-ready01 --bun-resumecheck
+python "$o" status owrt-r132-bun01
+```
+
+### Direct manual workflow (`build_closure.py` + `hyp8_snapshot.py`)
+
+Use a new build tag and generate a fresh closure directory (the closure tool
 replaces an existing destination). Example for the pinned `ovh_calltorch`
 toolchain; use the matching runtime digest if the installation changes.
-The normal integration overlap guard still applies.
 
 ```bash
 export MSYS_NO_PATHCONV=1  # only needed from Windows Git Bash
@@ -55,30 +106,34 @@ python "$r/testharness_proxy.py" py "$r/hyp8/check_snapshot.py" \
 ```
 
 Use absolute **remote** ELF paths. The OpenWrt firmware must include the
-matching MC DTB, kernel and rootfs, with a working ttyS0 console and a
-guest shell. `OPENWRT_ELF` below is that payload, not the i64 test program.
-Use the actual UART marker emitted by that image. A generic `# ` could
-match unrelated text; prefer `root@OpenWrt:/# ` or a unique guest sentinel.
+matching DTB, kernel and rootfs, with a working `ttyS0` console and a
+guest shell.
+
+**Mandatory `/dev/ttyS0`-before-marker rule (`mock_uart.sv`):** When Linux
+opens `/dev/ttyS0` (`serial8250_do_startup`), it writes `FCR[1] = 1`
+(`UART_FCR_CLEAR_RCVR`), which clears `rx_valid_q` in `mock_uart.sv`. Do **not**
+arm `--marker` on a kernel print emitted *before* `/dev/ttyS0` is opened (such
+as `Run /bin/sh as init process`), or `serial8250_do_startup` will drop the
+first byte of `console.in` after restore. Always save on a marker printed
+**after** userspace has opened `/dev/ttyS0` — e.g. `G6LC_OPENWRT_READY\n` from
+`verif/openwrt/snapready_init.sh` or `verif/net/netvalidate_init.sh`, or
+`Please press Enter to activate this console` from OpenWrt `askfirst`.
 
 ```bash
 s=verif/regress/remote/hyp8_snapshot.py
 python "$s" save owrt01 --model "$m" --firmware "$OPENWRT_ELF" \
-  --marker 'Please press Enter to activate this console' --cap 2000000000
+  --marker $'G6LC_OPENWRT_READY\n' --cap 400000000
 python "$s" status owrt01
-# Wait for "saved". An empty first line activates an askfirst console.
-python "$s" resume shell01 --from owrt01 --line ''
+# Wait for "saved", then resume and inject shell commands or a Bun suite:
+python "$s" resume shell01 --from owrt01 \
+  --line 'cat /etc/openwrt_release; cat /proc/uptime'
 python "$s" status shell01
-# Wait for "restored" and confirm that the console is ready.
-python "$s" send shell01 'cat /etc/openwrt_release; cat /proc/uptime'
-python "$s" status shell01
-# Or inject and execute a post-resumption Bun TypeScript suite (companion to verif/net/netvalidate.ts):
 python "$s" resume shell02 --from owrt01 --bun-script verif/net/resumecheck.ts
 ```
 
-When booting the `verif/net/netvalidate_init.sh` image, `G6LC_OPENWRT_READY` is
-emitted immediately after `NETVAL_RUN_RC` right before `exec /bin/sh`, giving a
-deterministic `--marker G6LC_OPENWRT_READY` boundary ready to accept
-`--bun-script` payloads on `resume` or `send`.
+When booting the `verif/net/netvalidate_init.sh` or `verif/openwrt/snapready_init.sh`
+image, `G6LC_OPENWRT_READY\n` is emitted right before `exec /bin/sh`, giving a
+deterministic boundary with `/dev/ttyS0` already open and `UART_IER_RDI` armed.
 
 `--cycle N` replaces `--marker` for a diagnostic checkpoint, not proof
 of userspace. The absolute cap includes the pre-save cycles. A save
@@ -99,7 +154,7 @@ untrusted files. Never feed a Verilated stream to a different executable.
 
 ## Native Storamic across builds (and live snapshot → Storamic → fixed-RTL boot-skip)
 
-`HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1` now co-exists with
+`HYP8_STORAMIC_CKPT=1 HYP8_STORAMIC_MEDIA=1` co-exists with
 `HYP8_BUILD_SNAPSHOT=1` (enabled by default on MC targets; pass
 `HYP8_BUILD_SNAPSHOT=1` on scalar targets): `hyp8_tb.cpp`'s `post_restore`
 hook resynchronizes `ckpt_boot_ready_q` and `ckpt_preload_count` from the
@@ -121,7 +176,9 @@ Two cross-build workflows are supported:
    `_start` at `0x80000000` detects `(R_STATUS & ST_CP_VALID)` +
    `G6LC_CKPT_RESUME_MAGIC`, skips `cold_boot_only()` completely, restores M/S
    CSRs, FPRs, GPRs, and stack, and `mret`s straight into the post-boot
-   continuation.
+   continuation. Always pass `--line` (or `--bun-script`) when the resumed
+   firmware waits on UART input; omitting it leaves `console.in` empty so the
+   guest polls UART LSR until its cycle cap expires.
 
 ```bash
 # 1. Boot once on OLD_MODEL and pause into a live snapshot:
@@ -133,6 +190,20 @@ python "$s" snap-to-media media01 --from snap01 --tohost 0x80001000 --line SAVE
 python "$s" media-restore fixed01 --from media01 --model "$NEW_FIXED_MODEL" \
   --require-skip-boot --line RUN_BUN_RESUME_CHECK
 python "$s" status fixed01
+```
+
+For the 12-case native Storamic checkpoint qualification matrix across parallel
+remote shards (`boot`, `flow`, `oracle-expect-b`, `presence-drop`,
+`power-good-drop`, `hot-swap`, `cold-recovery`, `cold-oracle-expect-b`,
+`mh-dual-active`, `mh-oracle-peer-b`, `skip-boot-cold`, `skip-boot-oracle-b`),
+use `verif/regress/remote/hyp8/storamic_ckpt_shards.py`:
+
+```bash
+python verif/regress/remote/hyp8/storamic_ckpt_shards.py launch \
+  --int-tag hyp8-mc-ckpt-05 \
+  --ckpt-src /opt/testharness/runs/hyp8-mc-ckpt-05/data/mc-ckpt-closure-04/verif/tests/custom \
+  --all-default-shards
+python verif/regress/remote/hyp8/storamic_ckpt_shards.py aggregate --int-tag hyp8-mc-ckpt-05
 ```
 
 `media.json` identifies `g6lc-storamic-flash-hex64-v1`. `media.hex` is
@@ -167,7 +238,19 @@ four response-delay cycles instead of zero must recover A and both user
 block sentinels. The wrong-size control must reject; a one-bit image
 mutation must not recover (current bench reaches its timeout).
 
-## State boundary
+## Local Bun and Python verification
+
+Run the host-side unit tests for snapshot framing, `bun-rootfs.cpio` packing,
+OpenWrt snapshot command generation, Storamic shard aggregation, and live
+execution of `resumecheck.ts` / `periphcheck.ts`:
+
+```bash
+bun test verif/net/snapshot_bun.test.ts
+(cd build-platform && bun test test/snapshot-verif.test.ts)
+PYTHONPATH=verif/regress/remote python verif/regress/remote/test_hyp8_snapshot.py
+```
+
+## State boundary and post-restore DMI quiesce
 
 - `docs/03_cva6_design/storamic_checkpoint_model.md` describes protected RAM,
   alternating media and commit markers. That does not capture the active
@@ -184,6 +267,18 @@ mutation must not recover (current bench reaches its timeout).
   including the external `main_time` that drives the PHY clocks and RTC.
   On restore normal startup initializes host resources, then deserialization
   replaces the reset/preload state before the first guest cycle.
+- **Post-restore DMI & `SimDTM` quiesce (`hyp8_tb.cpp:g6lc_snapshot_reset_dmi`):**
+  `fesvr::dtm_t` lives in the host process and is newly constructed on restore.
+  In addition to clearing `i_dm_csrs` (`req_v_q`, `req_q`, `dmi_req_valid_c`,
+  `command_q`, `cmd_valid_q`, response `fifo_v3` `_q`/`_n`/`mem`) and both
+  `i_dmi_req_spill` / `i_dmi_resp_spill` halves, `g6lc_snapshot_reset_dmi` must
+  explicitly zero the top-level serialized combinational wires
+  `debug_resp_valid` / `debug_resp_ready` and `SimDTM` DPI holding registers
+  (`genblk3__DOT__i_SimDTM__DOT_____05Fdebug_*`). Mutating `a_full_q`/`b_full_q`
+  directly in C++ does not schedule an NBA recomputation of `debug_resp_valid`
+  ahead of the first restored `posedge clk`, which otherwise passes a stale
+  `resp_valid = 1` into `dtm_t::tick` while `resp_wait == false` and aborts on
+  `fesvr/dtm.cc:627: Assertion 'resp_wait' failed`.
 - Only the isolated debug-disabled, no-trace, no-external-I/O boot profile
   is supported. No live JTAG, host packets, disk backends, pending memory
   pokes or host probe counters are migrated. The mock UART uses a fresh

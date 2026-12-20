@@ -37,6 +37,12 @@ layers:
 | `netprobe_packet_init.sh` | initramfs | Optional probe `/init` that brings up `eth0`, transmits ping-triggered traffic, and requires TX/RX packet-counter growth. |
 | `launch_netprobe.sh` | testharness | Start one long-running Linux probe simulation. |
 | `analyze_netprobe_log.py` | any | Reconstruct serial output, correlate evidence with cycles, and enforce probe gates. |
+| `build_bun_rootfs.py` | testharness/any | Package `riscv64-musl` `/usr/bin/bun`, musl libs, and `netvalidate.ts` / `periphcheck.ts` / `resumecheck.ts` into `bun-rootfs.cpio`. |
+| `netvalidate_init.sh` | initramfs | Configure isolated per-port `/24` subnets + static self-MAC ARP, run `netvalidate.ts` + `periphcheck.ts`, emit `G6LC_OPENWRT_READY`, and `exec /bin/sh`. |
+| `netvalidate.ts` | guest Bun | Multi-port / multi-speed virtio-net UDP & throughput validation suite (`NETVAL_*` markers). |
+| `periphcheck.ts` | guest/host Bun | Broad SoC peripheral presence + driver-binding sweep (`PERIPH_*` markers; supports `G6LC_GUEST_ROOT` for host `bun test`). |
+| `resumecheck.ts` | guest/host Bun | Post-snapshot-resume validation suite (`RESVAL_*` markers; injected via `hyp8_snapshot.py resume --bun-script` and tested locally via `snapshot_bun.test.ts`). |
+| `snapshot_bun.test.ts` | host Bun | Host `bun test` verification for `resumecheck.ts`, `periphcheck.ts`, and `--savable` console/DMI invariants. |
 
 Scripts use `python3` by default; set `PYTHON` where the interpreter has a
 different name. Remote execution uses the same host and pinned toolchain

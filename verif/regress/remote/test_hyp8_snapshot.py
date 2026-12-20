@@ -2,6 +2,7 @@
 # Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Receipt, Bun script framing, and Storamic skip-boot checks for hyp8_snapshot."""
+import importlib.util
 import json
 import sys
 import tempfile
@@ -17,6 +18,17 @@ from hyp8_snapshot import (
     seal_media_export,
     verify,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load_module(name: str, rel_path: str):
+    path = REPO_ROOT / rel_path
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class SnapshotTest(unittest.TestCase):
@@ -107,6 +119,58 @@ class SnapshotTest(unittest.TestCase):
         receipt = json.loads((self.run_dir / "media.json").read_text(encoding="utf-8"))
         self.assertEqual(receipt["generation"], 1)
         self.assertTrue((self.run_dir / "media.hex").is_file())
+
+    def test_promoted_bun_rootfs_and_openwrt_snapshot_orchestrators(self):
+        bun_rootfs = _load_module("build_bun_rootfs", "verif/net/build_bun_rootfs.py")
+        inj = _load_module("inject_initramfs_init", "verif/openwrt/inject_initramfs_init.py")
+        owrt_snap = _load_module("run_openwrt_snapshot", "verif/openwrt/run_openwrt_snapshot.py")
+        ckpt_shards = _load_module("storamic_ckpt_shards", "verif/regress/remote/hyp8/storamic_ckpt_shards.py")
+
+        fake_bun = self.run_dir / "bun-stripped"
+        fake_bun.write_bytes(b"\x7fELF-fake-riscv64-bun")
+        out_cpio = self.run_dir / "bun-rootfs.cpio"
+        summary = bun_rootfs.build_bun_rootfs(
+            sysroot=self.run_dir / "no-sysroot",
+            bun_bin=fake_bun,
+            stage=self.run_dir / "stage",
+            out_cpio=out_cpio,
+            suites=bun_rootfs.DEFAULT_SUITES,
+        )
+        self.assertGreater(summary["_cpio_bytes"], 0)
+        entries, _ = inj.parse_newc(out_cpio.read_bytes())
+        names = {e["name"] for e in entries}
+        for expected in (
+            "usr/bin/bun",
+            "etc/netvalidate/netvalidate.ts",
+            "etc/netvalidate/periphcheck.ts",
+            "etc/netvalidate/resumecheck.ts",
+            "TRAILER!!!",
+        ):
+            self.assertIn(expected, names)
+
+        parser = owrt_snap.build_parser()
+        save_args = parser.parse_args(["save", "owrt-snap-01", "--model", "hyp8-save-r132-01", "--firmware", "snapready01"])
+        save_cmd = owrt_snap.build_command(save_args, py="python3")[0]
+        self.assertIn("/opt/testharness/runs/hyp8-save-r132-01/output/model/Variane_testharness", save_cmd)
+        self.assertIn("/opt/testharness/runs/fw1cpu-snapready01/output/fw_payload.elf", save_cmd)
+        self.assertIn("G6LC_OPENWRT_READY\n", save_cmd)
+
+        res_args = parser.parse_args(["resume", "owrt-res-01", "--from", "owrt-snap-01", "--bun-resumecheck"])
+        res_cmd = owrt_snap.build_command(res_args, py="python3")[0]
+        self.assertIn("--bun-script", res_cmd)
+        self.assertTrue(any(arg.endswith("resumecheck.ts") for arg in res_cmd))
+
+        self.assertEqual(
+            ckpt_shards.sanitize_remote_path("C:/Program Files/Git/opt/testharness/runs/x"),
+            "/opt/testharness/runs/x",
+        )
+        all_ok, rows = ckpt_shards.aggregate_result_docs(
+            [("s1", {"intTag": "hyp8-mc-ckpt-05", "cases": {"flow": {"pass": True}, "boot": {"pass": True}}})],
+            "hyp8-mc-ckpt-05",
+            expected_cases=["flow", "boot"],
+        )
+        self.assertTrue(all_ok)
+        self.assertEqual(len(rows["flow"]), 1)
 
 
 if __name__ == "__main__":

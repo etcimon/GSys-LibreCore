@@ -13,11 +13,17 @@
 //   RESVAL_END pass=<n> fail=<n>
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import dgram from "node:dgram";
 
 const VERSION = "1";
+const GUEST_ROOT = process.env.G6LC_GUEST_ROOT || "";
 let passCount = 0;
 let failCount = 0;
+
+function guestPath(path: string): string {
+  return GUEST_ROOT ? join(GUEST_ROOT, path.replace(/^\/+/, "")) : path;
+}
 
 interface IfaceCfg {
   idx: number;
@@ -28,7 +34,7 @@ interface IfaceCfg {
 
 function kmsg(line: string) {
   try {
-    writeFileSync("/dev/kmsg", `<2>${line}\n`);
+    writeFileSync(guestPath("/dev/kmsg"), `<2>${line}\n`);
   } catch {
     // Fallback to stdout when /dev/kmsg is unavailable.
   }
@@ -43,39 +49,41 @@ function verdict(category: string, name: string, ok: boolean, detail: string) {
 
 function readText(path: string): string {
   try {
-    return readFileSync(path, "utf8").trim();
+    return readFileSync(guestPath(path), "utf8").trim();
   } catch {
     return "";
   }
 }
 
-async function udpProbe(ip: string, port: number): Promise<boolean> {
+async function udpProbe(ip: string, port = 0): Promise<number> {
   return new Promise((resolve) => {
-    const payload = Buffer.from(`G6LC_RESUME_PING_${port}`);
+    const payload = Buffer.from(`G6LC_RESUME_PING_${process.pid}`);
     const sock = dgram.createSocket("udp4");
     const timer = setTimeout(() => {
       try {
         sock.close();
       } catch {}
-      resolve(false);
+      resolve(0);
     }, 2000);
     sock.on("error", () => {
       clearTimeout(timer);
       try {
         sock.close();
       } catch {}
-      resolve(false);
+      resolve(0);
     });
     sock.on("message", (msg) => {
       clearTimeout(timer);
+      const actualPort = sock.address().port;
       const ok = msg.equals(payload);
       try {
         sock.close();
       } catch {}
-      resolve(ok);
+      resolve(ok ? actualPort : 0);
     });
     sock.bind(port, ip, () => {
-      sock.send(payload, port, ip);
+      const boundPort = sock.address().port;
+      sock.send(payload, boundPort, ip);
     });
   });
 }
@@ -83,8 +91,9 @@ async function udpProbe(ip: string, port: number): Promise<boolean> {
 async function main() {
   const cpuinfo = readText("/proc/cpuinfo");
   const cpus = (cpuinfo.match(/^processor\s*:/gm) || []).length;
-  const ifaces = existsSync("/sys/class/net")
-    ? readdirSync("/sys/class/net").filter((x) => x !== "lo").sort()
+  const netDir = guestPath("/sys/class/net");
+  const ifaces = existsSync(netDir)
+    ? readdirSync(netDir).filter((x) => x !== "lo").sort()
     : [];
 
   kmsg(`RESVAL_BEGIN ${VERSION} cpus=${cpus} ifaces=${ifaces.join(",") || "none"}`);
@@ -97,15 +106,20 @@ async function main() {
   // 2. Verify online hart topology and Bun runtime arithmetic/JIT integrity post-resume.
   verdict("SYS", "ONLINE_CPUS", cpus >= 1, `cpus=${cpus}`);
   const scratch = new BigUint64Array(64);
-  let acc = 0n;
+  let acc = 0xcbf29ce484222325n;
   for (let i = 0; i < scratch.length; i++) {
     scratch[i] = 0xa5a50000a5a50000n ^ (BigInt(i) * 0x0101010101010101n);
-    acc ^= scratch[i];
+    acc = ((acc ^ scratch[i]) * 0x100000001b3n) & 0xffffffffffffffffn;
   }
-  verdict("MEM", "TYPEDARRAY_XOR", acc !== 0n && scratch[63] === (0xa5a50000a5a50000n ^ (63n * 0x0101010101010101n)), `xor=0x${acc.toString(16)}`);
+  verdict(
+    "MEM",
+    "TYPEDARRAY_XOR",
+    acc === 0xca51181e60a9bce5n && scratch[63] === (0xa5a50000a5a50000n ^ (63n * 0x0101010101010101n)),
+    `fnv64=0x${acc.toString(16)}`,
+  );
 
   // 3. Check previously primed netvalidate state if present, plus live UDP socket round-trip.
-  if (existsSync("/etc/netvalidate/ifaces.json")) {
+  if (existsSync(guestPath("/etc/netvalidate/ifaces.json"))) {
     const parsed = JSON.parse(readText("/etc/netvalidate/ifaces.json")) as Record<string, IfaceCfg>;
     const names = Object.keys(parsed).sort();
     verdict("NET", "PRIOR_IFACE_STATE", names.length >= 1, `primed=${names.join(",")}`);
@@ -115,8 +129,8 @@ async function main() {
     }
   }
 
-  const loOk = await udpProbe("127.0.0.1", 41987);
-  verdict("HL", "UDP_RESUME_ROUNDTRIP", loOk, "127.0.0.1:41987");
+  const boundPort = await udpProbe("127.0.0.1", 0);
+  verdict("HL", "UDP_RESUME_ROUNDTRIP", boundPort > 0, `127.0.0.1:${boundPort}`);
 
   kmsg(`RESVAL_END pass=${passCount} fail=${failCount}`);
   process.exit(failCount === 0 ? 0 : 1);

@@ -21,15 +21,19 @@ one entry so the HARTINFO read returned another register's payload
 
 Resolution: `g6lc_snapshot::begin()` gained a `post_restore` hook and
 `hyp8_tb.cpp` passes `g6lc_snapshot_reset_dmi`, which empties the DMI
-transport (accepted request, pending abstract command, response FIFO
-`_q`/`_n`/`mem`, `gate_clock`, `resp_queue_*`, both spill halves) before
-the first resumed eval — the same empty-transport state a cold boot
-presents. CSR storage (`dmcontrol_q`, `progbuf_q`, `data_q`, `sb*`) and
-hart halt state are preserved; the dm_top system-bus side is left to
-drain. Verified: probe A/B (assert vs 60 clean cycles, correct hartinfo
-`0x00212380`) and full `check_snapshot.py` compare — resume leg
-`SUCCESS after 12188 cycles`, all four `trace_rvfi_hart_*.dasm`
-byte-identical to control.
+transport (accepted request, `dmi_req_valid_c`, pending abstract command,
+response FIFO `_q`/`_n`/`mem`, `gate_clock`, `resp_queue_*`, both spill
+halves, plus the top-level serialized combinational `debug_resp_valid` /
+`debug_resp_ready` wires and `SimDTM` `___05Fdebug_*` DPI holding regs so the
+first resumed `posedge clk` cannot hand a stale `resp_valid=1` to a fresh
+`dtm_t` with `resp_wait == false` at `fesvr/dtm.cc:627`) before the first
+resumed eval — the same empty-transport state a cold boot presents. CSR
+storage (`dmcontrol_q`, `progbuf_q`, `data_q`, `sb*`) and hart halt state are
+preserved; the dm_top system-bus side is left to drain. Verified: probe A/B
+(assert vs 60 clean cycles, correct hartinfo `0x00212380`), full
+`check_snapshot.py` compare — resume leg `SUCCESS after 12188 cycles` with all
+four `trace_rvfi_hart_*.dasm` byte-identical to control — and OpenWrt
+`hyp8_snapshot.py save` → `resume` on `hyp8-save-r132-01`.
 
 ## Persistence architecture (what is actually saved where)
 

@@ -141,7 +141,8 @@ if fast_witness:
         preserve_exec = {
             "bin/busybox", "bin/opkg", "bin/uclient-fetch",
             "bin/sh", "bin/cat", "bin/ls", "bin/mount", "bin/dmesg", "bin/tr",
-            "sbin/ip", "usr/bin/awk", "usr/bin/wget", "usr/bin/head",
+            "bin/echo", "bin/uname", "sbin/ip", "usr/bin/awk", "usr/bin/wget",
+            "usr/bin/head", "usr/bin/bun",
         }
         exec_roots = ("bin/", "sbin/", "usr/bin/", "usr/sbin/")
         filtered = []
@@ -587,7 +588,15 @@ set -euo pipefail
 WORK=%s
 TAG=%s
 BASE=/opt/testharness/smt2pkg
-SRCMASTER=/opt/testharness/runs/hyp8-net-netprobe-packetfw16min37devmac/opensbi-src
+SRCMASTER="${OPENSBI_SRCMASTER:-/opt/testharness/runs/hyp8-net-netprobe-packetfw16min37devmac/opensbi-src}"
+if [ ! -f "$SRCMASTER/Makefile" ]; then
+  for cand in "$BASE"/netboot-*/opensbi-src "$BASE"/out/opensbi-fastmemcpy "$BASE"/out/opensbi; do
+    if [ -f "$cand/Makefile" ]; then
+      SRCMASTER="$cand"
+      break
+    fi
+  done
+fi
 SRC=$WORK/opensbi-src
 OUT=$BASE/out-$TAG
 BUILD=$OUT/opensbi-build
