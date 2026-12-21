@@ -597,24 +597,38 @@ int main(int argc, char **argv) {
     uint32_t img_bpp[MAXBIND], img_pit[MAXBIND][16],
         img_off[MAXBIND][16], img_w[MAXBIND][16], img_h[MAXBIND][16],
         img_layb[MAXBIND];
+    int img_isbc[MAXBIND];
     for (int i = 0; i < nbind; i++) {
         if (!binds[i].img || is_texbuf(&binds[i])) continue;
         /* bpp by VkFormat family */
         unsigned f = binds[i].imgfmt;
+        /* NR6: BC1..BC7 block-compressed formats (VkFormat 131..146)
+         * store 4x4-block data — the device layout pitches block
+         * columns and planes block rows, not texels.  BC1/BC4 blocks
+         * are 8B, the rest 16B. */
+        img_isbc[i] = (f >= 131 && f <= 146);
+        unsigned bbpp = (((f >= 131 && f <= 134) || f == 139 ||
+                          f == 140) ? 8 : 16);
         unsigned bpp =
             (f == 9) ? 1 : (f == 16) ? 2 :
             (f >= 37 && f <= 50) ? 4 :
             (f == 97) ? 8 :
             (f == 100 || f == 98) ? 4 :
             (f == 103) ? 8 : 16;
-        img_bpp[i] = bpp;
+        img_bpp[i] = img_isbc[i] ? bbpp : bpp;
         unsigned wm = binds[i].imgw, hm = binds[i].imgh, acc = 0;
         for (unsigned m = 0; m < binds[i].imgmips && m < 16; m++) {
             unsigned wd = wm ? wm : 1, hd = hm ? hm : 1;
             img_off[i][m] = acc;
-            img_pit[i][m] = (wd * bpp + 63) & ~63u;
             img_w[i][m] = wd; img_h[i][m] = hd;
-            acc += img_pit[i][m] * hd;
+            if (img_isbc[i]) {
+                unsigned bw = (wd + 3) >> 2, bh = (hd + 3) >> 2;
+                img_pit[i][m] = (bw * bbpp + 63) & ~63u;
+                acc += img_pit[i][m] * bh;
+            } else {
+                img_pit[i][m] = (wd * bpp + 63) & ~63u;
+                acc += img_pit[i][m] * hd;
+            }
             wm >>= 1; hm >>= 1;
         }
         img_layb[i] = acc;
@@ -656,7 +670,10 @@ int main(int argc, char **argv) {
                  m++) {
                 reg[nr++] = (VkBufferImageCopy){
                     l * img_layb[i] + img_off[i][m],
-                    img_pit[i][m] / img_bpp[i], 0,
+                    /* BC device rows are unpadded (64B-aligned pitch ==
+                     * natural block row), so tight-pack (0) reproduces
+                     * the block pitch exactly. */
+                    img_isbc[i] ? 0 : img_pit[i][m] / img_bpp[i], 0,
                     {VK_IMAGE_ASPECT_COLOR_BIT, m, l, 1},
                     {0, 0, 0}, {img_w[i][m], img_h[i][m], 1}};
             }
@@ -703,7 +720,7 @@ int main(int argc, char **argv) {
                  m++) {
                 reg[nr++] = (VkBufferImageCopy){
                     l * img_layb[i] + img_off[i][m],
-                    img_pit[i][m] / img_bpp[i], 0,
+                    img_isbc[i] ? 0 : img_pit[i][m] / img_bpp[i], 0,
                     {VK_IMAGE_ASPECT_COLOR_BIT, m, l, 1},
                     {0, 0, 0}, {img_w[i][m], img_h[i][m], 1}};
             }

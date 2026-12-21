@@ -436,6 +436,10 @@ module g6lc_apu_xfer
       logic [15:0] dw;
       logic [31:0] rb;
       dw = f_mdim(w, m);
+      // NR6/BC: a compressed row is block-columns * block-bytes, so the
+      // pitch counts ceil(texels/4) blocks rather than texels.
+      if (f_vn_img_is_bc(fmt))
+        dw = 16'(({16'h0, dw} + 32'd3) >> 2);
       unique case (APU_VN_IMG_BPP[fmt[5:0]])
         8'd1:    rb = {16'h0, dw};
         8'd2:    rb = {15'h0, dw, 1'b0};
@@ -526,11 +530,15 @@ module g6lc_apu_xfer
                            CP_I2B = 4'd2, CP_I2I = 4'd3,
                            CP_CLR = 4'd4, CP_MIP = 4'd5;
     // derived micro-engine sources (image operand geometry)
-    logic [15:0] cwl_iw, cwl_ih, cwl_hm;
+    logic [15:0] cwl_iw, cwl_ih, cwl_hm, cwl_hb;
     logic [31:0] crl, cih, cbpp;
     assign cwl_iw = im_dst_q ? xf_q.img1.w : xf_q.img0.w;
     assign cwl_ih = im_dst_q ? xf_q.img1.h : xf_q.img0.h;
     assign cwl_hm = f_mdim(cwl_ih, im_m_q);
+    // NR6/BC: mip plane height counts block-rows ceil(h/4); cwl_hm stays
+    // texel-height for the row/bounds walkers that consume im_hm_q.
+    assign cwl_hb = f_vn_img_is_bc(im_dst_q ? xf_q.img1.fmt : xf_q.img0.fmt)
+                  ? 16'(({16'h0, cwl_hm} + 32'd3) >> 2) : cwl_hm;
     assign crl = rg_q[2] != 32'h0 ? rg_q[2] : rg_q[11];
     assign cih = rg_q[3] != 32'h0 ? rg_q[3] : rg_q[12];
     assign cbpp = 32'(APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]]);
@@ -559,7 +567,7 @@ module g6lc_apu_xfer
         CO_PT:     return f_mpitch(cwl_iw,
                                    im_dst_q ? xf_q.img1.fmt
                                             : xf_q.img0.fmt, im_m_q);
-        CO_HM2:    return 32'(cwl_hm);
+        CO_HM2:    return 32'(cwl_hb);
         CO_ACC:    return acc_q;
         CO_T0:     return t0_q;
         CO_T1:     return t1_q;

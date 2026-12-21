@@ -68,6 +68,7 @@ SENT = [0xFFFFFFFF, 0xFFFFFFFF]
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))   # tools/ — vn_specialization
 import img_fmts  # noqa: E402
+import bc_dec   # noqa: E402  NR6 — mirrors g6lc_apu_bc_dec
 from vn_specialization import specialize  # noqa: E402
 
 # ---- §12.3 C/5b image binds -------------------------------------------
@@ -78,11 +79,18 @@ def img_mdim(v, m):
 def img_words(spec):
     """device layout byte size in u32 words (layer-major, per-mip
     64B-aligned pitch) — mirrors vnfront/vn_golden img_layer_bytes."""
-    bpp = img_fmts.BPP[spec['fmt'] & 15]
+    fmt = spec['fmt'] & 63
+    bpp = img_fmts.BPP[fmt]
+    isbc = bc_dec.is_bc(fmt)
     wm, hm, acc = spec['w'], spec['h'], 0
     for _m in range(spec.get('mips', 1)):
         wd, hd = img_mdim(wm, 0), img_mdim(hm, 0)
-        acc += ((wd * bpp + 63) & ~63) * hd
+        # NR6/BC: pitch spans the 4x4 block columns, plane the block
+        # rows — matching shwave's W_TXM block walk and vnfront's
+        # img_layer_bytes.
+        aw = ((wd + 3) >> 2) if isbc else wd
+        ah = ((hd + 3) >> 2) if isbc else hd
+        acc += ((aw * bpp + 63) & ~63) * ah
         wm, hm = wd >> 1, hd >> 1
     return acc * spec.get('layers', 1) // 4
 
@@ -132,12 +140,71 @@ def img_bind(st, bd, spec, kind, out=0, idx=0, smp=None):
     return (st, bd, size, out, (kind << 16) | idx | (1 << 24), spec)
 
 
+def _bc1_sub(c0, c1):
+    """8-byte BC1 block: RGB565 endpoints c0/c1 + a 2-bit index field
+    cycling all four palette entries so interpolation is exercised."""
+    idx = 0
+    for p in range(16):
+        idx |= ((p * 5 + 1) & 3) << (p * 2)
+    return [c0 & 0xFF, (c0 >> 8) & 0xFF, c1 & 0xFF, (c1 >> 8) & 0xFF,
+            idx & 0xFF, (idx >> 8) & 0xFF, (idx >> 16) & 0xFF,
+            (idx >> 24) & 0xFF]
+
+
+def _bc4_sub(a0, a1):
+    """8-byte BC4 block: u8 endpoints + a 3-bit index field cycling all
+    eight weights."""
+    idx = 0
+    for p in range(16):
+        idx |= ((p * 3 + 1) & 7) << (p * 3)
+    return [a0 & 0xFF, a1 & 0xFF] + \
+        [(idx >> (8 * i)) & 0xFF for i in range(6)]
+
+
+def _bc_fill(fmt, bpp, bx, by_, m, ly, seed):
+    """deterministic BC block bytes for device fmt — endpoints/weights
+    vary per block and the index fields hit every palette entry, so
+    BC1 interpolation, BC1 3-colour+alpha, and the BC4 6/8-alpha modes
+    are all exercised.  Unused high bytes stay zero (8-byte blocks)."""
+    codec = bc_dec.BC_CODEC[fmt & 0x3F]
+    h = (seed * 0x9E3779B1) ^ (fmt * 0x85EBCA6B) ^ (bx * 0xC2B2AE35) ^ \
+        (by_ * 0x27D4EB2F) ^ (m * 0x165667B1) ^ (ly * 0xD3A2646C)
+    # saturated, position-varying RGB565 endpoints
+    c0 = (((bx * 37 + by_ * 11 + m * 5 + ly * 3 + (h & 0xFF)) & 0x1F)
+          << 11) | (((by_ * 29 + m * 7 + (h >> 8)) & 0x3F) << 5) | \
+         ((bx * 13 + ly * 17 + m + (h >> 16)) & 0x1F)
+    c1 = (((by_ * 41 + bx * 7 + m * 3 + (h >> 20)) & 0x1F) << 11) | \
+         (((bx * 19 + m * 11 + (h >> 24)) & 0x3F) << 5) | \
+         ((by_ * 23 + ly * 5 + (h >> 28)) & 0x1F)
+    a0 = (h >> 4) & 0xFF
+    a1 = (h >> 12) & 0xFF
+    blk = [0] * 16
+    if codec in (0, 1):                          # BC1 (8 bytes)
+        blk[:8] = _bc1_sub(c0, c1)
+    elif codec == 2:                             # BC2: nibble alpha + BC1
+        blk[:8] = [(0xA5 if (h >> i) & 1 else 0x5A) for i in range(8)]
+        blk[8:] = _bc1_sub(c0, c1)
+    elif codec == 3:                             # BC3: BC4 alpha + BC1
+        blk[:8] = _bc4_sub(a0, a1)
+        blk[8:] = _bc1_sub(c0, c1)
+    elif codec in (4, 5):                        # BC4 (8 bytes)
+        blk[:8] = _bc4_sub(a0, a1)
+    elif codec in (6, 7):                        # BC5: 2x BC4 (16 bytes)
+        blk[:8] = _bc4_sub(a0, a1)
+        blk[8:] = _bc4_sub((h >> 20) & 0xFF, (h >> 28) & 0xFF)
+    else:                                        # BC6H / BC7: raw fill
+        r = random.Random(h & 0xFFFFFFFF)
+        blk = [r.getrandbits(8) for _ in range(bpp)] + [0] * (16 - bpp)
+    return blk[:bpp]
+
+
 def img_init(spec, seed):
     """init words in device layout (layer-major, 64B-aligned rows)."""
     rng = random.Random(seed * 7919 + spec['w'] + spec['fmt'] * 131)
-    fmt = spec['fmt'] & 15
+    fmt = spec['fmt'] & 63
     bpp = img_fmts.BPP[fmt]
     attr = img_fmts.ATTR[fmt]
+    isbc = bc_dec.is_bc(fmt)
     isint = (attr >> 3) & 1
     ish16 = (attr >> 5) & 1
     isflt = ((attr >> 4) | ish16) & 1
@@ -147,37 +214,52 @@ def img_init(spec, seed):
     acc = 0
     for _m in range(spec.get('mips', 1)):
         wd, hd = img_mdim(wm, 0), img_mdim(hm, 0)
-        pit = (wd * bpp + 63) & ~63
+        # NR6/BC: pitch spans block columns, plane height block rows.
+        aw = ((wd + 3) >> 2) if isbc else wd
+        ah = ((hd + 3) >> 2) if isbc else hd
+        pit = (aw * bpp + 63) & ~63
         mofs.append((acc, pit, wd, hd))
-        acc += pit * hd
+        acc += pit * ah
         wm, hm = wd >> 1, hd >> 1
     layb = acc
-    for ly in range(spec.get('layers', 1)):
-        for m, (mo, pit, wd, hd) in enumerate(mofs):
-            for y in range(hd):
-                for x in range(wd):
-                    off = ly * layb + mo + y * pit + x * bpp
-                    if isint:
-                        for c in range(bpp // 4):
-                            v = (x * 1009 + y * 101 + c * 11 +
-                                 ly * 13 + m * 17 + seed) & 0xFFFFFFFF
-                            struct.pack_into('<I', buf, off + c * 4, v)
-                    elif isflt and not ish16:
-                        for c in range(bpp // 4):
-                            f = (x * 0.5 + y * 0.25 + c * 0.125 +
-                                 ly * 0.75 + m * 0.375 +
-                                 rng.uniform(-0.1, 0.1))
-                            struct.pack_into('<f', buf, off + c * 4, f)
-                    elif ish16:
-                        for c in range(bpp // 2):
-                            f = (x * 0.25 + y * 0.125 + c * 0.0625 +
-                                 ly * 0.5 + m * 0.25)
-                            struct.pack_into('<e', buf, off + c * 2, f)
-                    else:
-                        for c in range(bpp):
-                            buf[off + c] = (x * 53 + y * 31 + c * 17 +
-                                            ly * 29 + m * 23 +
-                                            seed * 7) & 0xFF
+    if isbc:
+        for ly in range(spec.get('layers', 1)):
+            for m, (mo, pit, wd, hd) in enumerate(mofs):
+                aw = (wd + 3) >> 2
+                ah = (hd + 3) >> 2
+                for by_ in range(ah):
+                    for bx in range(aw):
+                        off = ly * layb + mo + by_ * pit + bx * bpp
+                        for i, byte in enumerate(
+                                _bc_fill(fmt, bpp, bx, by_, m, ly, seed)):
+                            buf[off + i] = byte
+    else:
+        for ly in range(spec.get('layers', 1)):
+            for m, (mo, pit, wd, hd) in enumerate(mofs):
+                for y in range(hd):
+                    for x in range(wd):
+                        off = ly * layb + mo + y * pit + x * bpp
+                        if isint:
+                            for c in range(bpp // 4):
+                                v = (x * 1009 + y * 101 + c * 11 +
+                                     ly * 13 + m * 17 + seed) & 0xFFFFFFFF
+                                struct.pack_into('<I', buf, off + c * 4, v)
+                        elif isflt and not ish16:
+                            for c in range(bpp // 4):
+                                f = (x * 0.5 + y * 0.25 + c * 0.125 +
+                                     ly * 0.75 + m * 0.375 +
+                                     rng.uniform(-0.1, 0.1))
+                                struct.pack_into('<f', buf, off + c * 4, f)
+                        elif ish16:
+                            for c in range(bpp // 2):
+                                f = (x * 0.25 + y * 0.125 + c * 0.0625 +
+                                     ly * 0.5 + m * 0.25)
+                                struct.pack_into('<e', buf, off + c * 2, f)
+                        else:
+                            for c in range(bpp):
+                                buf[off + c] = (x * 53 + y * 31 + c * 17 +
+                                                ly * 29 + m * 23 +
+                                                seed * 7) & 0xFF
     return [struct.unpack_from('<I', buf, i)[0]
             for i in range(0, len(buf), 4)]
 
@@ -228,9 +310,11 @@ def texel_init(spec, seed):
             for i in range(0, len(buf), 4)]
 
 
-# VkFormat enum for each device format id (img_fmts.VK2D inverted).
-IMG_VKFMT = (9, 16, 37, 43, 44, 50, 97, 100, 103, 109, 98, 107,
-             126, 124, 129, 41)
+# VkFormat enum for each device format id (img_fmts.VK2D inverted,
+# covering all 64 device ids — incl. the BC1..BC7 block formats 44..59
+# which map to VkFormat 131..146).  255 = no sampled VkFormat.
+_DF2VK = {did: vk for vk, did in enumerate(img_fmts.VK2D) if did != 255}
+IMG_VKFMT = tuple(_DF2VK.get(i, 255) for i in range(64))
 
 
 def _lin(a, b, n=32):
@@ -1282,6 +1366,32 @@ DESC = {
                  smp=dict(mag=1, min=1, mm=0, au=3, av=3, aw=2,
                           bc=2, unn=1)),
         (0, 2, 64, 1, 7 << 16)]),
+    # tex_bc: NR6 textureCompressionBC — combined image-samplers bound to
+    # BC1_RGBA_UNORM(46), BC3_UNORM(50), BC4_UNORM(52), BC5_UNORM(54)
+    # and BC1_RGB_SRGB(45) 32x16 (8x4 block) images under NEAREST and
+    # LINEAR, plus one texelFetch.  w=32 -> blockcols=8 -> 64B-aligned
+    # block pitch equals the natural row (no pad), so the oracle's
+    # tight-pack copy reproduces the device layout.  img_init emits the
+    # 4x4 BC blocks (_bc_fill) at block pitch; coordinates straddle
+    # block edges so LINEAR gathers texels from two blocks.
+    'tex_bc':       dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         ucls=True,
+                         bindings=[
+        img_bind(0, 0, dict(w=32, h=16, fmt=46), kind=1,
+                 smp=dict(mag=0, min=0, au=2, av=2)),
+        img_bind(0, 1, dict(w=32, h=16, fmt=46), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 2, dict(w=32, h=16, fmt=50), kind=1,
+                 smp=dict(mag=0, min=0, au=2, av=2)),
+        img_bind(0, 3, dict(w=32, h=16, fmt=50), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 4, dict(w=32, h=16, fmt=52), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 5, dict(w=32, h=16, fmt=54), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 6, dict(w=32, h=16, fmt=45), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        (0, 7, 256, 1, 7 << 16)]),
     'imgloadstore': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
                          bindings=[
         img_bind(0, 0, dict(w=4, h=2, fmt=9), kind=3),
@@ -1983,7 +2093,7 @@ def emit(name, seed, spv_words, desc, inputs, expect_fault=(0, 0),
             sp = img_spec(b[5], seed)
             smp = sp.get('smp') or {}
             bd_j['img'] = 1
-            bd_j['imgfmt'] = IMG_VKFMT[sp['fmt'] & 15]
+            bd_j['imgfmt'] = IMG_VKFMT[sp['fmt'] & 63]
             bd_j['imgw'] = sp['w']
             bd_j['imgh'] = sp['h']
             bd_j['imgmips'] = sp.get('mips', 1)

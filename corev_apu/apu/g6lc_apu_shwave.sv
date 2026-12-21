@@ -5334,10 +5334,17 @@ module g6lc_apu_shwave
     wire [4:0]  tx4_qlod_w = va_q[1][ls_l_w][0][4:0];
     wire [4:0]  tx4_flod_w = (opc_q == 16'd95 && wc_q > 16'd6) ? va_q[2][ls_l_w][0][4:0] : 5'h0;
 
+    // NR6/BC: block-compressed formats lay texels out on a 4x4-block grid —
+    // mip pitch counts block-columns * block-bytes and the plane counts
+    // block-rows, while tx_w0_q/tx_h0_q keep the texel dims for UV/bounds.
+    wire        txd_isbc_w = f_vn_img_is_bc(tx_rec_q[119:112]);
+    wire        txd_srgb_w = f_vn_img_is_srgb(tx_rec_q[119:112]);
     wire [15:0] txm_wd_w  = (tx_wm_q == 16'd0) ? 16'd1 : tx_wm_q;
     wire [15:0] txm_hd_w  = (tx_hm_q == 16'd0) ? 16'd1 : tx_hm_q;
-    wire [31:0] txm_pit_w = ({16'h0, txm_wd_w} * {27'h0, tx_bpp_q} + 32'd63) & ~32'd63;
-    wire [31:0] txm_plane_w = f_mul16_32_sa(txm_pit_w, txm_hd_w);
+    wire [15:0] txm_bw_w  = txd_isbc_w ? 16'(({16'h0, txm_wd_w} + 32'd3) >> 2) : txm_wd_w;
+    wire [15:0] txm_bh_w  = txd_isbc_w ? 16'(({16'h0, txm_hd_w} + 32'd3) >> 2) : txm_hd_w;
+    wire [31:0] txm_pit_w = ({16'h0, txm_bw_w} * {27'h0, tx_bpp_q} + 32'd63) & ~32'd63;
+    wire [31:0] txm_plane_w = f_mul16_32_sa(txm_pit_w, txm_bh_w);
     wire [31:0] txm_next_w  = tx_macc_q + txm_plane_w;
 
     logic signed [11:0] txc2_le_w;
@@ -5388,13 +5395,20 @@ module g6lc_apu_shwave
     wire [16:0] txc6_wv0_m1_w  = 17'(9'd256 - {1'b0, txc6_sv1_w[7:0]});
     wire [16:0] txc6_wv1_m1_w  = 17'({1'b0, txc6_sv1_w[7:0]});
 
+    // BC samples address the 4x4 block grid: row = v>>2, col = u>>2; the
+    // in-block texel (u[1:0],v[1:0]) is decoded by u_bc_dec, not the address.
     wire [31:0] txb_ta_w  = tx_rec_q[31:0] + {16'h0, tx_ly_q} * tx_laysz_q + tx_mof0_q +
-                            {16'h0, tx_iv_q[15:0]} * tx_pit0_q + {16'h0, tx_iu_q[15:0]} * {27'h0, tx_bpp_q};
+        (txd_isbc_w
+           ? {18'h0, tx_iv_q[15:2]} * tx_pit0_q + {18'h0, tx_iu_q[15:2]} * {27'h0, tx_bpp_q}
+           : {16'h0, tx_iv_q[15:0]} * tx_pit0_q + {16'h0, tx_iu_q[15:0]} * {27'h0, tx_bpp_q});
     wire [31:0] txt0_mof_w = (tx_gm_q[tx_gi_q[2:0]] == 5'd1) ? tx_mof1_q : tx_mof0_q;
     wire [31:0] txt0_pit_w = (tx_gm_q[tx_gi_q[2:0]] == 5'd1) ? tx_pit1_q : tx_pit0_q;
     wire [31:0] txt0_ta_w  = tx_rec_q[31:0] + {16'h0, tx_ly_q} * tx_laysz_q + txt0_mof_w +
-                             {16'h0, tx_gv_q[tx_gi_q[2:0]][15:0]} * txt0_pit_w +
-                             {16'h0, tx_gu_q[tx_gi_q[2:0]][15:0]} * {27'h0, tx_bpp_q};
+        (txd_isbc_w
+           ? {18'h0, tx_gv_q[tx_gi_q[2:0]][15:2]} * txt0_pit_w +
+             {18'h0, tx_gu_q[tx_gi_q[2:0]][15:2]} * {27'h0, tx_bpp_q}
+           : {16'h0, tx_gv_q[tx_gi_q[2:0]][15:0]} * txt0_pit_w +
+             {16'h0, tx_gu_q[tx_gi_q[2:0]][15:0]} * {27'h0, tx_bpp_q});
 
     wire [7:0]   txd_fmt_w = tx_rec_q[119:112];
     wire         txd_bgr_w = g6lc_apu_vn_pkg::APU_VN_IMG_ATTR[txd_fmt_w][6];
@@ -5405,6 +5419,21 @@ module g6lc_apu_shwave
                            : !tx_isint_q ? f_dcmp(tx_r16_q,
                                            tx_brd_q ? f_bord16(tx_bcol_q[2:0], 3'd0) : txd_tdw_w[15:0], tx_cmp_q)
                            : 1'b1;
+
+    // NR6/BC: one shared 4x4-block decoder — blk_i is the fetched 16B block
+    // (tx_ta_q[2:0]==0 on the block grid), and the in-block texel rides the
+    // gather-point index (coord[1:0] = u,v mod 4).  W_TXD turns rgba_o into
+    // the linear u16 or fp32 channels exactly like the uncompressed path.
+    wire [3:0][15:0] tx_bc_rgba_w;
+    wire             tx_bc_fp16_w;
+    g6lc_apu_bc_dec #(.Enable(1'b1)) u_bc_dec (
+      .fmt_i     (g6lc_apu_vn_pkg::APU_VN_IMG_BC_CODEC[txd_fmt_w[5:0]]),
+      .blk_i     (txd_tdw_w),
+      .tx_i      (tx_gu_q[tx_gi_q[2:0]][1:0]),
+      .ty_i      (tx_gv_q[tx_gi_q[2:0]][1:0]),
+      .rgba_o    (tx_bc_rgba_w),
+      .is_fp16_o (tx_bc_fp16_w)
+    );
 
     wire [2:0]  txa_gs_w  = f_swz(tx_swz_eff, 2'(va_q[2][ls_l_w][0]));
     wire [3:0][2:0] txa_s_w = {f_swz(tx_swz_eff, 2'd3), f_swz(tx_swz_eff, 2'd2),
@@ -9100,6 +9129,21 @@ module g6lc_apu_shwave
                 tx_fc_q[c] <= tx_isint_q
                     ? (tx_bcol_q[2:0] >= 3'd4 ? 32'd1 : (tx_bcol_q[2:0] == 3'd3 && c == 3) ? 32'd1 : 32'h0)
                     : f_bord32(tx_bcol_q[2:0], 3'(c));
+              end
+            end else if (txd_isbc_w) begin
+              // NR6/BC: u_bc_dec already selected the texel inside the 4x4
+              // block; expand its u8/fp16 channels like the uncompressed
+              // UNORM/sRGB/SFLOAT paths (alpha stays linear under sRGB).
+              if (tx_bc_fp16_w) begin
+                for (int c = 0; c < 4; c++) tx_fc_q[c] <= f_f16_f32(tx_bc_rgba_w[c]);
+              end else if (txd_srgb_w) begin
+                tx_ch_q[0] <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[tx_bc_rgba_w[0][7:0]];
+                tx_ch_q[1] <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[tx_bc_rgba_w[1][7:0]];
+                tx_ch_q[2] <= g6lc_apu_srgb_pkg::APU_SRGB_TO_LIN[tx_bc_rgba_w[2][7:0]];
+                tx_ch_q[3] <= {tx_bc_rgba_w[3][7:0], tx_bc_rgba_w[3][7:0]};
+              end else begin
+                for (int c = 0; c < 4; c++)
+                  tx_ch_q[c] <= {tx_bc_rgba_w[c][7:0], tx_bc_rgba_w[c][7:0]};
               end
             end else unique case (txd_fmt_w)
               8'd0: begin tx_ch_q[0] <= {txd_tdw_w[7:0], txd_tdw_w[7:0]}; tx_ch_q[3] <= 16'hFFFF; end

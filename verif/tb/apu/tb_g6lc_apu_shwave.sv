@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 166;
+  localparam int UoNames = 167;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1756,6 +1756,11 @@ module tb_g6lc_apu_shwave
       // carries a VkComponentMapping swizzle (out = B,0,R,1.0) — the
       // only session exercising the swz component-swizzle decode
       "texfetch_swz",
+      // NR6 / textureCompressionBC: combined image-samplers bound to
+      // BC1_RGBA_UNORM/BC3_UNORM/BC4_UNORM/BC5_UNORM/BC1_RGB_SRGB
+      // 16x16 (4x4 block) images under NEAREST + LINEAR, plus one
+      // texelFetch — exercises g6lc_apu_bc_dec + block addressing
+      "tex_bc",
       "imgloadstore", "texarr", "texsrgb", "texquery",
       // §12.3 texel-buffer corpus (Dim=Buffer): OpImageFetch on
       // textureBuffer (kind 4) + OpImageRead/OpImageWrite/OpImageTexelPointer

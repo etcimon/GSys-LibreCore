@@ -69,7 +69,12 @@ module g6lc_apu_bc_dec #(
       endcase
     endfunction
 
-    function automatic logic [31:0] dec_bc1(input logic [63:0] b, input logic [3:0] p, input logic has_alpha);
+    // mode_i[0] = has_alpha (the c0<=c1 "black" texel is transparent),
+    // mode_i[1] = force4 (BC2/BC3 colour always uses the non-transparent
+    // 4-colour encoding).  The 3-vs-4 colour choice is colour0>colour1
+    // for the plain BC1 formats — Vulkan decodes BC1_RGB and BC1_RGBA
+    // identically except the black texel's alpha.
+    function automatic logic [31:0] dec_bc1(input logic [63:0] b, input logic [3:0] p, input logic [1:0] mode_i);
       logic [15:0] c0, c1;
       logic [7:0]  r0, g0, b0, r1, g1, b1, r, g, bl, a;
       logic [1:0]  sel;
@@ -78,7 +83,7 @@ module g6lc_apu_bc_dec #(
       r1  = exp5(c1[15:11]); g1 = exp6(c1[10:5]); b1 = exp5(c1[4:0]);
       sel = b[32 + int'(p)*2 +: 2];
       a   = 8'hFF;
-      if (c0 > c1 || !has_alpha) begin
+      if ((c0 > c1) || mode_i[1]) begin
         unique case (sel)
           2'd0: begin r = r0; g = g0; bl = b0; end
           2'd1: begin r = r1; g = g1; bl = b1; end
@@ -102,7 +107,8 @@ module g6lc_apu_bc_dec #(
             g  = 8'((9'({1'b0, g0}) + 9'({1'b0, g1})) >> 1);
             bl = 8'((9'({1'b0, b0}) + 9'({1'b0, b1})) >> 1);
           end
-          default: begin r = 8'h00; g = 8'h00; bl = 8'h00; a = 8'h00; end
+          default: begin r = 8'h00; g = 8'h00; bl = 8'h00;
+                     a = mode_i[0] ? 8'h00 : 8'hFF; end
         endcase
       end
       return {a, bl, g, r};
@@ -182,11 +188,14 @@ module g6lc_apu_bc_dec #(
     endfunction
 
     // Parallel pre-decode of each family (exclusive 1-hot select at output)
-    wire [31:0] px_bc1_rgb  = dec_bc1(blk_i[63:0],   pidx, 1'b0);
-    wire [31:0] px_bc1_rgba = dec_bc1(blk_i[63:0],   pidx, 1'b1);
-    wire [31:0] px_bc23_rgb = dec_bc1(blk_i[127:64], pidx, 1'b0);
-    wire [7:0]  bc4_lo      = dec_bc4(blk_i[63:0],   pidx, fmt_i[0]);
-    wire [7:0]  bc4_hi      = dec_bc4(blk_i[127:64], pidx, fmt_i[0]);
+    // bc4_sgn: only the paired snorm families (BC4_SNORM=5, BC5_SNORM=7)
+    // are signed — BC3's alpha (codec 3, odd) is always UNORM.
+    wire bc4_sgn_w = (fmt_i == 4'd5) || (fmt_i == 4'd7);
+    wire [31:0] px_bc1_rgb  = dec_bc1(blk_i[63:0],   pidx, 2'b00);
+    wire [31:0] px_bc1_rgba = dec_bc1(blk_i[63:0],   pidx, 2'b01);
+    wire [31:0] px_bc23_rgb = dec_bc1(blk_i[127:64], pidx, 2'b10);
+    wire [7:0]  bc4_lo      = dec_bc4(blk_i[63:0],   pidx, bc4_sgn_w);
+    wire [7:0]  bc4_hi      = dec_bc4(blk_i[127:64], pidx, bc4_sgn_w);
     wire [3:0]  bc2_a4      = blk_i[int'(pidx)*4 +: 4];
     wire [31:0] px_bc7      = dec_bc7(blk_i, pidx);
     wire [63:0] hf_bc6h     = dec_bc6h(blk_i, pidx, fmt_i[0]);

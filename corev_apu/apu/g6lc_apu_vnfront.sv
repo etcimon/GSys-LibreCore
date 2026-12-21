@@ -1127,6 +1127,10 @@ module g6lc_apu_vnfront
       logic [15:0] dw;
       logic [31:0] rb;
       dw = f_mdim(w, m);
+      // NR6/BC: a compressed row is block-columns * block-bytes, so the
+      // pitch counts ceil(texels/4) blocks rather than texels.
+      if (f_vn_img_is_bc(fmt))
+        dw = 16'(({16'h0, dw} + 32'd3) >> 2);
       unique case (APU_VN_IMG_BPP[fmt[5:0]])
         8'd1:    rb = {16'h0, dw};
         8'd2:    rb = {15'h0, dw, 1'b0};
@@ -1796,14 +1800,18 @@ module g6lc_apu_vnfront
     wire [15:0] imw_wm_w = f_mdim(imw_w_q, imw_m_q);
     wire [15:0] imw_hm_w = f_mdim(imw_h_q, imw_m_q);
     wire [31:0] imw_pt_w = f_mpitch(imw_w_q, imw_fmt_q, imw_m_q);
-    // Low-FO4 14-bit shift-add plane bytes imw_pt_w * imw_hm_w (0 Mul!)
-    wire [31:0] imw_pl0_w = (imw_hm_w[0]  ? imw_pt_w        : 32'h0) + (imw_hm_w[1]  ? (imw_pt_w << 1)  : 32'h0) +
-                            (imw_hm_w[2]  ? (imw_pt_w << 2) : 32'h0) + (imw_hm_w[3]  ? (imw_pt_w << 3)  : 32'h0);
-    wire [31:0] imw_pl1_w = (imw_hm_w[4]  ? (imw_pt_w << 4) : 32'h0) + (imw_hm_w[5]  ? (imw_pt_w << 5)  : 32'h0) +
-                            (imw_hm_w[6]  ? (imw_pt_w << 6) : 32'h0) + (imw_hm_w[7]  ? (imw_pt_w << 7)  : 32'h0);
-    wire [31:0] imw_pl2_w = (imw_hm_w[8]  ? (imw_pt_w << 8) : 32'h0) + (imw_hm_w[9]  ? (imw_pt_w << 9)  : 32'h0) +
-                            (imw_hm_w[10] ? (imw_pt_w << 10): 32'h0) + (imw_hm_w[11] ? (imw_pt_w << 11) : 32'h0);
-    wire [31:0] imw_pl3_w = (imw_hm_w[12] ? (imw_pt_w << 12): 32'h0) + (imw_hm_w[13] ? (imw_pt_w << 13) : 32'h0);
+    // NR6/BC: the plane row-count is block-rows ceil(h/4) (pitch already
+    // counts block-columns); texel dims still feed the mip walk below.
+    wire [15:0] imw_hb_w = f_vn_img_is_bc(imw_fmt_q)
+                         ? 16'(({16'h0, imw_hm_w} + 32'd3) >> 2) : imw_hm_w;
+    // Low-FO4 14-bit shift-add plane bytes imw_pt_w * imw_hb_w (0 Mul!)
+    wire [31:0] imw_pl0_w = (imw_hb_w[0]  ? imw_pt_w        : 32'h0) + (imw_hb_w[1]  ? (imw_pt_w << 1)  : 32'h0) +
+                            (imw_hb_w[2]  ? (imw_pt_w << 2) : 32'h0) + (imw_hb_w[3]  ? (imw_pt_w << 3)  : 32'h0);
+    wire [31:0] imw_pl1_w = (imw_hb_w[4]  ? (imw_pt_w << 4) : 32'h0) + (imw_hb_w[5]  ? (imw_pt_w << 5)  : 32'h0) +
+                            (imw_hb_w[6]  ? (imw_pt_w << 6) : 32'h0) + (imw_hb_w[7]  ? (imw_pt_w << 7)  : 32'h0);
+    wire [31:0] imw_pl2_w = (imw_hb_w[8]  ? (imw_pt_w << 8) : 32'h0) + (imw_hb_w[9]  ? (imw_pt_w << 9)  : 32'h0) +
+                            (imw_hb_w[10] ? (imw_pt_w << 10): 32'h0) + (imw_hb_w[11] ? (imw_pt_w << 11) : 32'h0);
+    wire [31:0] imw_pl3_w = (imw_hb_w[12] ? (imw_pt_w << 12): 32'h0) + (imw_hb_w[13] ? (imw_pt_w << 13) : 32'h0);
     wire [31:0] imw_plane_w = (imw_pl0_w + imw_pl1_w) + (imw_pl2_w + imw_pl3_w);
     // MSAA per-array-layer stride = samples * plane_bytes.  For
     // samples=1 (imw_smp_q==0) this is identical to imw_lay_q.

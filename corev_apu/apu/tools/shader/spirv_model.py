@@ -72,6 +72,7 @@ import sh_opcodes  # noqa: E402  the opcode table
 import srgb_lut    # noqa: E402  generated — mirrors g6lc_apu_srgb_pkg
 import sfu_tables  # noqa: E402  generated — mirrors g6lc_apu_sfu_pkg
 import img_fmts    # noqa: E402  generated — mirrors APU_VN_IMG_*
+import bc_dec      # noqa: E402  NR6 — mirrors g6lc_apu_bc_dec
 
 SC = spirv_scan.SC
 TK = spirv_scan.TK
@@ -954,23 +955,33 @@ class Model:
 
     def img_walk(self, meta, m0, m1=-1):
         """W_TXM — {level: (mof,pit,w,h)} for m0/m1 + layer_bytes."""
-        bpp = img_fmts.BPP[meta['fmt'] & 15]
+        fmt = meta['fmt'] & 63
+        bpp = img_fmts.BPP[fmt]
+        isbc = bc_dec.is_bc(fmt)
         wm, hm, macc = meta['w'], meta['h'], 0
         out = {}
         for m in range(meta['mdim'] & 0xF):
             wd, hd = (wm if wm else 1), (hm if hm else 1)
-            pit = (wd * bpp + 63) & ~63
+            # NR6/BC: pitch spans the 4x4 block columns and each mip
+            # plane the block rows; the returned w/h stay texel dims
+            # (UV scaling + bounds), matching shwave's txm block walk.
+            aw = ((wd + 3) >> 2) if isbc else wd
+            ah = ((hd + 3) >> 2) if isbc else hd
+            pit = (aw * bpp + 63) & ~63
             if m == m0:
                 out[m0] = (macc, pit, wd, hd)
             if m == m1:
                 out[m1] = (macc, pit, wd, hd)
-            macc += pit * hd
+            macc += pit * ah
             wm, hm = wd >> 1, hd >> 1
         return out, macc
 
-    def tx_decode(self, meta, bcol, brd, by):
-        """W_TXD — by = texel byte list -> (ch16[4], fc32[4])."""
-        attr = img_fmts.ATTR[meta['fmt'] & 15]
+    def tx_decode(self, meta, bcol, brd, by, gu=0, gv=0):
+        """W_TXD — by = texel byte list -> (ch16[4], fc32[4]).
+        gu/gv are the texel coords; for BC formats they pick the texel
+        inside the fetched 4x4 block ((gu&3, gv&3))."""
+        fmt = meta['fmt'] & 63
+        attr = img_fmts.ATTR[fmt]
         bgr = (attr >> 6) & 1
         ch = [0, 0, 0, 0]
         fc = [0, 0, 0, 0]
@@ -981,7 +992,25 @@ class Model:
                 fc = [bord32(bcol, c) for c in range(4)]
             ch = [bord16(bcol, c) for c in range(4)]
             return ch, fc
-        fmt = meta['fmt']
+        if bc_dec.is_bc(fmt):
+            # NR6/BC: by[] is the whole compressed block (bpp = 8/16
+            # bytes); u_bc_dec selected this texel.  fp16 (BC6H) goes to
+            # fc32; sRGB applies the decode LUT to RGB only (alpha is
+            # linear); UNORM/SNORM replicate the u8 channel.
+            blk = 0
+            for i, byte in enumerate(by):
+                blk |= (byte & 0xFF) << (8 * i)
+            rgba, isf16 = bc_dec.decode(fmt, blk, gu & 3, gv & 3)
+            if isf16:
+                fc = [f16_f32(rgba[c]) for c in range(4)]
+            elif (attr >> 7) & 1:                 # sRGB
+                ch[0] = srgb_lut.TO_LIN16[rgba[0] & 0xFF]
+                ch[1] = srgb_lut.TO_LIN16[rgba[1] & 0xFF]
+                ch[2] = srgb_lut.TO_LIN16[rgba[2] & 0xFF]
+                ch[3] = (rgba[3] & 0xFF) * 0x101
+            else:
+                ch = [(rgba[c] & 0xFF) * 0x101 for c in range(4)]
+            return ch, fc
         if fmt == 0:                              # R8_UNORM
             ch[0] = by[0] * 0x101
             ch[3] = 0xFFFF
@@ -1106,7 +1135,7 @@ class Model:
             if opc != 99:
                 self.setres(rid, wb, ncomp)
             return nxt
-        fmt = meta['fmt'] & 15
+        fmt = meta['fmt'] & 63
         attr = img_fmts.ATTR[fmt]
         bpp = img_fmts.BPP[fmt]
         nch = (attr & 7) + 1
@@ -1171,7 +1200,14 @@ class Model:
                 if opc != 99:
                     self.setres(rid, wb, ncomp)
                 return nxt
-            ta = base + ly * layb + mof + iv * pit + iu * bpp
+            # NR6/BC: integer texel coords index the containing 4x4
+            # block; bpp is the whole block and tx_decode picks the
+            # in-block texel from (iu&3, iv&3).
+            if bc_dec.is_bc(fmt):
+                ta = base + ly * layb + mof + (iv >> 2) * pit + \
+                    (iu >> 2) * bpp
+            else:
+                ta = base + ly * layb + mof + iv * pit + iu * bpp
             if opc == 99:
                 self.tx_store(va[2], fmt, attr, bpp, nch,
                               isint, isflt, isf16, issr, ta)
@@ -1345,8 +1381,10 @@ class Model:
         dref = (cen, cmo, ref_fp, ref16) replaces each decoded texel by
         the compare result — PCF = per-texel compare, then the same
         bilinear/trilinear weighting as colour sampling."""
-        attr = img_fmts.ATTR[meta['fmt'] & 15]
-        bpp = img_fmts.BPP[meta['fmt'] & 15]
+        fmt = meta['fmt'] & 63
+        attr = img_fmts.ATTR[fmt]
+        bpp = img_fmts.BPP[fmt]
+        isbc = bc_dec.is_bc(fmt)
         isint = (attr >> 3) & 1
         isflt = ((attr >> 4) | (attr >> 5)) & 1
         acc = [0, 0, 0, 0]
@@ -1354,7 +1392,15 @@ class Model:
         facc = [0, 0, 0, 0]
         base, size = rec[0], rec[1]
         for (gu, gv, gw, gm, gb) in pts:
-            ta = base + ly * layb + mofs[gm] + gv * pits[gm] + gu * bpp
+            # NR6/BC: gu/gv are texel coords; the fetch lands on the
+            # containing 4x4 block ((gu>>2),(gv>>2)) and u_bc_dec picks
+            # the in-block texel — bpp is the whole block (8/16 bytes).
+            if isbc:
+                ta = base + ly * layb + mofs[gm] + \
+                    (gv >> 2) * pits[gm] + (gu >> 2) * bpp
+            else:
+                ta = base + ly * layb + mofs[gm] + gv * pits[gm] + \
+                    gu * bpp
             brd = gb
             if not brd and ta + bpp > base + size:
                 self.robust += 1
@@ -1380,7 +1426,7 @@ class Model:
                     cm = 1                    # int fmts: no compare
                 ch, fc = [0] * 4, [0x3F800000 if cm else 0, 0, 0, 0]
             else:
-                ch, fc = self.tx_decode(meta, bcol, brd, by)
+                ch, fc = self.tx_decode(meta, bcol, brd, by, gu, gv)
             if isint:
                 for c in range(4):
                     s = swz_sel(meta['swz'], c)
@@ -1428,13 +1474,20 @@ class Model:
         (the spec order was built into pts); `comp` picks the channel
         through the view swizzle — for dref-gather each point is the
         per-texel compare result.  No filtering."""
-        attr = img_fmts.ATTR[meta['fmt'] & 15]
-        bpp = img_fmts.BPP[meta['fmt'] & 15]
+        fmt = meta['fmt'] & 63
+        attr = img_fmts.ATTR[fmt]
+        bpp = img_fmts.BPP[fmt]
+        isbc = bc_dec.is_bc(fmt)
         isint = (attr >> 3) & 1
         isflt = ((attr >> 4) | (attr >> 5)) & 1
         base, size = rec[0], rec[1]
         for gi, (gu, gv, gw, gm, gb) in enumerate(pts):
-            ta = base + ly * layb + mofs[gm] + gv * pits[gm] + gu * bpp
+            if isbc:
+                ta = base + ly * layb + mofs[gm] + \
+                    (gv >> 2) * pits[gm] + (gu >> 2) * bpp
+            else:
+                ta = base + ly * layb + mofs[gm] + gv * pits[gm] + \
+                    gu * bpp
             brd = gb
             if not brd and ta + bpp > base + size:
                 self.robust += 1
@@ -1458,7 +1511,7 @@ class Model:
                     cm = 1
                 wb[gi] = 0x3F800000 if cm else 0
                 continue
-            ch, fc = self.tx_decode(meta, bcol, brd, by)
+            ch, fc = self.tx_decode(meta, bcol, brd, by, gu, gv)
             s = swz_sel(meta['swz'], comp)
             if isint:
                 wb[gi] = 0 if s == 1 else \
@@ -1476,15 +1529,19 @@ class Model:
     def tx_finish(self, pts, ta, meta, rec, bcol, isint, isflt, issr,
                   swz, rid, ncomp, wb, nxt, lvl):
         """fetch/read tail — the single-point gather (W_TXB)."""
-        attr = img_fmts.ATTR[meta['fmt'] & 15]
-        bpp = img_fmts.BPP[meta['fmt'] & 15]
+        fmt = meta['fmt'] & 63
+        attr = img_fmts.ATTR[fmt]
+        bpp = img_fmts.BPP[fmt]
         base, size = rec[0], rec[1]
         brd = ta + bpp > base + size
         if brd:
             self.robust += 1
         by = [0] * 16 if brd else \
             [self.bread8(ta + i) for i in range(bpp)]
-        ch, fc = self.tx_decode(meta, bcol, brd, by)
+        # pts[0] carries the (iu,iv) texel coords — the in-block select
+        # for BC decodes.
+        gu, gv = (pts[0][0], pts[0][1]) if pts else (0, 0)
+        ch, fc = self.tx_decode(meta, bcol, brd, by, gu, gv)
         if isint:
             for c in range(4):
                 s = swz_sel(swz, c)
@@ -2938,7 +2995,7 @@ class Model:
                 self.robust += 1
                 self.setres(rid, [0, 0, 0, 0], 4)
                 return pc + wc
-            bpp = img_fmts.BPP[meta['fmt'] & 15]
+            bpp = img_fmts.BPP[meta['fmt'] & 63]
             ta = u32(rec[0] + ly * layb + mof + iv * pit + iu * bpp)
             itag = va[0][1]
             tag = (((itag >> 12) & 0xFF) << 12) | \
