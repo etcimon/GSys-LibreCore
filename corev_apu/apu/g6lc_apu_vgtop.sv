@@ -1214,7 +1214,13 @@ module g6lc_apu_vgtop_fixture
   input  apu_objtab_req_t dbg_ot_req_i,
   output logic            dbg_ot_cpl_valid_o,
   input  logic            dbg_ot_cpl_ready_i,
-  output apu_objtab_cpl_t dbg_ot_cpl_o
+  output apu_objtab_cpl_t dbg_ot_cpl_o,
+  // R3 record store: rasteriser record/clip carve aperture (dom=1)
+  output logic [31:0]     scratch_base_o,
+  output logic            scratch_valid_o,
+  // Display / windowing scanout separation-of-concerns outputs
+  output apu_vg_scanout_t scanout_o,
+  output logic            scanout_flush_o
 );
   g6lc_apu_vgtop #(
     .Enable(Enable), .Rings(Rings), .Fences(Fences),
