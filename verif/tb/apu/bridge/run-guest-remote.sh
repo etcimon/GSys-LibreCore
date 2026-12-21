@@ -39,12 +39,14 @@ QLIB=/opt/testharness/cache/qemu-stream8/share/qemu
 args=(
   apu-leaf "$ROOT"
   --stages guest
-  --sync-guest "$GUEST_CACHE"
   --env "G6LC_QEMU=$QEMU"
   --env "G6LC_QLIB=$QLIB"
   --env "G6LC_GUEST_CACHE=$REMOTE_GUEST"
   --env G6LC_VENUS_ONLY=1
 )
+if [ -d "$GUEST_CACHE" ]; then
+  args+=(--sync-guest "$GUEST_CACHE")
+fi
 if [ -n "${G6LC_CTS:-}" ]; then
   if [ ! -f "$CTS_IMG" ]; then
     echo "G6LC_CTS=1 but $CTS_IMG is missing" >&2

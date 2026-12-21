@@ -647,7 +647,7 @@ def main():
             # Reads back to scene3d.ppm and dumps it base64 so the
             # host saves the screenshot.  Only runs when explicitly
             # selected via G6LC_ONLY=vkscene3d.
-            if not only or "vkscene3d" in only:
+            if "vkscene3d" in only:
                 rc = con.run("cd /root && gcc -O2 -ffp-contract=off "
                              "-fexcess-precision=standard -o vkscene3d "
                              "vkscene3d.c -lvulkan -lm && ./vkscene3d "
@@ -660,12 +660,14 @@ def main():
                     con.run("cd /root && echo B64DUMP:scene3d.ppm && "
                             "base64 scene3d.ppm && echo B64END",
                             timeout=300)
-                    m = re.search(rb"B64DUMP:scene3d\.ppm\r?\n(.*?)\r?\n"
-                                  rb"B64END", con.buf, re.S)
-                    if m:
+                    ms = re.findall(
+                        rb"\r?\nB64DUMP:scene3d\.ppm\r?\n"
+                        rb"([A-Za-z0-9+/=\r\n]+?)\r?\nB64END",
+                        con.buf)
+                    if ms:
                         try:
                             import base64 as _b64
-                            ppm = _b64.b64decode(m.group(1))
+                            ppm = _b64.b64decode(ms[-1])
                             with open(os.path.join(args.out,
                                                    "scene3d.ppm"),
                                       "wb") as f:
