@@ -111,6 +111,14 @@ module load_store_unit
     output logic commit_ready_o,
     // Commit transaction ID - TO_BE_COMPLETED
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_i,
+    // hyp8 any-port store commit: tid of the store commit_i retires on a
+    // port other than 0. commit_store_tid_valid_i==0 falls back to
+    // commit_tran_id_i. Forwarded to the store unit only — the load unit and
+    // the lsu_no_walk / ld_head_checked anchors keep the port-0 head tid.
+    // No port default (Verilator UNSUPPORTED on input defaults): standalone
+    // TBs leave it unconnected -> reads 0 -> valid_i==0 -> tran_id fallback.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
+    input logic commit_store_tid_valid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -346,7 +354,7 @@ module load_store_unit
       };
     end else begin : gen_agu_live
       assign fu_data_sel   = fu_data_i;
-      assign lsu_valid_sel = lsu_valid_i;
+      assign lsu_valid_sel = lsu_valid_i && !flush_i;
       assign spec_load_sel = speculative_load_i;
       assign tinst_sel     = tinst_i;
       assign vaddr_xlen = $unsigned($signed(fu_data_i.imm) + $signed(fu_data_i.operand_a));
@@ -881,6 +889,8 @@ module load_store_unit
       .load_trans_id_i      (load_trans_id),
       .load_hart_i          (load_hart),
       .commit_tran_id_i,
+      .commit_store_tid_i,
+      .commit_store_tid_valid_i,
       .oldest_live_tid_i,
       .head_phys_pending_i,
       .dcache_wbuffer_empty_i,

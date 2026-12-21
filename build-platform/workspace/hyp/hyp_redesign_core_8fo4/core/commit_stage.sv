@@ -97,6 +97,13 @@ module commit_stage
     input logic commit_lsu_ready_i,
     // Transaction id of first commit port - ID_STAGE
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_o,
+    // hyp8 any-port store commit: trans_id of the store commit_lsu_o retires
+    // this cycle. A store may now retire on any commit port, so the LSU needs
+    // the committing store's own tid — commit_tran_id_o stays the port-0 head
+    // tid for the age anchors (lsu_no_walk, zicclsm, swt_replay). Computed
+    // without commit_lsu_ready_i so the tid cone cannot close a comb loop
+    // through commit_ready_o -> commit_lsu_ready_i.
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_o,
     // Valid AMO in commit stage - EX_STAGE
     output logic amo_valid_commit_o,
     // No store is pending - EX_STAGE
@@ -262,6 +269,62 @@ module commit_stage
   // The final AND used to sit at the tail of the commit block, so it
   // inherited that block. Same cycle: the pulse still tracks commit_dec[0].
   assign commit_csr_o = commit_csr_raw && commit_dec[0];
+
+  // hyp8 any-port store commit candidates. st_cand[p] marks a store on commit
+  // port p that may retire through commit_lsu_o this cycle. Ports >=1 take
+  // only plain non-AMO non-CBO stores — AMO and every CBO op stay port-0-only
+  // (the port-0 arm below is CBO-inclusive). Port 0's entry keeps the CBO
+  // inclusion so commit_store_tid_o still names a CBO head when a CBO store
+  // wins port 0 ahead of a younger plain store on p>=1; it is never consumed
+  // by a p>=1 commit arm. Purely a function of the presented bundle — no
+  // commit_lsu_ready_i term, so this cone cannot close a comb loop through
+  // commit_ready_o -> commit_lsu_ready_i.
+  logic [G6LCCfg.NrCommitPorts-1:0] st_cand;
+  for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_st_cand
+    assign st_cand[p] = !commit_drop_i[p] &&
+                       commit_bundle_valid_i[p] &&
+                       commit_instr_i[p].valid &&
+                       !commit_instr_i[p].ex.valid &&
+                       (commit_instr_i[p].fu == STORE) &&
+                       !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(commit_instr_i[p].op)) &&
+                       ((p == 0) ||
+                        !(commit_instr_i[p].op inside {CBO_CLEAN, CBO_FLUSH,
+                                                       CBO_INVAL, CBO_ZERO,
+                                                       CBO_NONE}));
+  end
+
+  // lowest_st[p] marks the lowest-indexed store candidate — the only port
+  // whose store arm may fire this cycle (at most one store drains the
+  // single-beat LSU commit queue). Computed as a parallel prefix-NOR, NOT a
+  // serial store_committed flag threaded through the commit if/else chain:
+  // the serial version put port0->p1->p2->p3 store decodes on one
+  // dependency chain and blew commit_stage past the FO4 budget. Equivalent
+  // firing: a higher st_cand port can never commit while a lower st_cand
+  // port is pending, because the in-order commit_dec prefix already blocks
+  // it. lowest_st[0]=st_cand[0] lets a port-0 store (incl. CBO) suppress all
+  // p>=1 store arms.
+  logic [G6LCCfg.NrCommitPorts-1:0] lowest_st;
+  for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_lowest_st
+    if (p == 0) begin : gen_ls_head
+      assign lowest_st[p] = st_cand[p];
+    end else begin : gen_ls_tail
+      assign lowest_st[p] = st_cand[p] && !(|st_cand[p-1:0]);
+    end
+  end
+
+  // The committing store is always the lowest-port candidate: commit is an
+  // in-order contiguous prefix and lowest_st admits one store/cycle, so the
+  // lowest st_cand port is exactly the store the LSU drains — the
+  // store_buffer head (ooo_commit_is_oldest). lowest_st is one-hot, so the
+  // loop below has a single writer; it defaults to the port-0 head tid and is
+  // only consumed while commit_lsu_o is high. (No p-- form: Verilator rejects
+  // post-decrement in the for header.)
+  always_comb begin
+    commit_store_tid_o = commit_instr_i[0].trans_id;
+    for (int unsigned p = 0; p < G6LCCfg.NrCommitPorts; p++) begin
+      if (lowest_st[p]) commit_store_tid_o = commit_instr_i[p].trans_id;
+    end
+  end
 
   // write register file or commit instruction in LSU or CSR Buffer
   always_comb begin : commit
@@ -571,6 +634,23 @@ module commit_stage
               end
             end
           end
+        // hyp8 any-port store commit: the lowest plain (non-AMO, non-CBO)
+        // store candidate anywhere in the bundle retires through commit_lsu_o
+        // on its own port, alongside the older port-0 commit and younger
+        // non-store commits. Single-hart only (!MixedSmt); lowest_st[1] is the
+        // one-hot lowest store candidate so at most one store/cycle drains the
+        // single-beat LSU queue (parallel prefix-NOR — no serial store_committed
+        // chain). commit_lsu_ready_i qualifies the fire, never the candidate, so
+        // commit_store_tid_o stays loop-free.
+        end else if (!MixedSmt && lowest_st[1] &&
+                   !(csr_head && !commit_drop_i[0]) && commit_lsu_ready_i) begin
+          if (G6LCCfg.RVZCMP && commit_instr_i[1].is_macro_instr &&
+              commit_instr_i[1].is_last_macro_instr)
+            commit_macro_ack[1] = 1'b1;
+          else commit_macro_ack[1] = 1'b0;
+          commit_dec[1]   = 1'b1;
+          commit_lsu_o    = 1'b1;
+          we_gpr_o[1]     = 1'b0;
         end
       end else if (p1_cross && commit_instr_i[1].valid
                                 && commit_bundle_valid_i[1]
@@ -644,6 +724,17 @@ module commit_stage
                 csr_wdata_dec = {{G6LCCfg.XLEN - 5{1'b0}}, commit_instr_i[p].ex.cause[4:0]};
               csr_write_fflags_o = 1'b1;
             end
+          // hyp8 any-port store commit (ports >=2): same single-store rule as
+          // port 1 — lowest_st[p] one-hot plain non-AMO non-CBO store, one per
+          // cycle, single-hart.
+          end else if (!MixedSmt && lowest_st[p] &&
+                     !(csr_head && !commit_drop_i[0]) && commit_lsu_ready_i) begin
+            if (G6LCCfg.RVZCMP && commit_instr_i[p].is_macro_instr &&
+                commit_instr_i[p].is_last_macro_instr)
+              commit_macro_ack[p] = 1'b1;
+            commit_dec[p]   = 1'b1;
+            commit_lsu_o    = 1'b1;
+            we_gpr_o[p]     = 1'b0;
           end
         end
       end

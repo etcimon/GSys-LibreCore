@@ -1134,8 +1134,34 @@ module g6lc_lsq #(
   );
 
   // ---------------- Release / checked ----------------
-  // Store resolution events, per store tid: address resolves (staged
-  // addr/phys event), commit frees it, or the tid is cancelled.
+  // Store resolution events, per store tid: address resolves (at Stage V
+  // alongside v_viol/phys_viol so unres_q cannot clear before mem_violation_o
+  // cancels a violating younger load), commit frees it, or the tid is cancelled.
+  logic [NR_UPDATE-1:0]          v_st_res_v;
+  logic [NR_UPDATE-1:0][IDW-1:0] v_st_res_id;
+  logic                          pv_st_res_v;
+  logic [IDW-1:0]                pv_st_res_id;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      v_st_res_v   <= '0;
+      v_st_res_id  <= '0;
+      pv_st_res_v  <= 1'b0;
+      pv_st_res_id <= '0;
+    end else if (flush_i) begin
+      v_st_res_v   <= '0;
+      pv_st_res_v  <= 1'b0;
+    end else begin
+      for (int unsigned u = 0; u < NR_UPDATE; u++) begin
+        v_st_res_v[u]  <= !PHYS_VALIDATE && uctxV_v[u] && uctxV_is_st[u] &&
+                          !cancelled_mask_i[uctxV_id[u]];
+        v_st_res_id[u] <= uctxV_id[u];
+      end
+      pv_st_res_v  <= PHYS_VALIDATE && ev_phys_valid[1] &&
+                      !cancelled_mask_i[ev_phys_id[1]];
+      pv_st_res_id <= ev_phys_id[1];
+    end
+  end
+
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] st_resolved, st_data_res;
   // hyp8: per-tid compare/OR gathers — the emit's dynamic-index OR-sets
   // serialize into one chain; each mask bit is an independent cone here.
@@ -1143,14 +1169,13 @@ module g6lc_lsq #(
     logic [NR_UPDATE-1:0]          ra, rd;
     logic [G6LCCfg.NrCommitPorts-1:0] rc;
     for (genvar u = 0; u < NR_UPDATE; u++) begin
-      assign ra[u] = ev_addr_valid[u] && ev_addr_is_st[u] &&
-                     (ev_addr_id[u] == IDW'(t));
+      assign ra[u] = v_st_res_v[u] && (v_st_res_id[u] == IDW'(t));
       assign rd[u] = ev_data_valid[u] && (ev_data_id[u] == IDW'(t));
     end
     for (genvar c = 0; c < G6LCCfg.NrCommitPorts; c++)
       assign rc[c] = ev_commit_st[c] && (ev_commit_id[c] == IDW'(t));
     assign st_resolved[t] = cancelled_mask_i[t] || (|ra) ||
-                            (ev_phys_valid[1] && ev_phys_id[1] == IDW'(t)) ||
+                            (pv_st_res_v && pv_st_res_id == IDW'(t)) ||
                             (|rc);
     assign st_data_res[t] = cancelled_mask_i[t] || (|rd) || (|rc);
   end
@@ -1226,22 +1251,26 @@ module g6lc_lsq #(
   // ld_checked_o[tid]: the load's verdict is final AND no older store can
   // still resolve or deliver data — the publish gate (checked bit).
   // Sticky until the tid is re-allocated, cancelled, or flushed so a
-  // freed entry cannot retract it.
-  logic [G6LCCfg.NR_SB_ENTRIES-1:0] checked_q;
+  // freed entry cannot retract it; clear dominates set on tid reuse/cancel.
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] checked_q, checked_set, checked_clr;
+  for (genvar t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin : gen_chk_upd
+    logic [NR_ALLOC-1:0]   aclr;
+    logic [LD_ENTRIES-1:0] lset;
+    for (genvar p = 0; p < NR_ALLOC; p++)
+      assign aclr[p] = ld_alloc_i[p] && (alloc_id_i[p] == IDW'(t));
+    for (genvar i = 0; i < LD_ENTRIES; i++)
+      assign lset[i] = ld_q[i].valid && (ld_q[i].id == IDW'(t)) &&
+                       final_mask[t] && unres_empty[i] && dwait_empty[i];
+    assign checked_clr[t] = cancelled_mask_i[t] || (|aclr);
+    assign checked_set[t] = |lset;
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       checked_q <= '0;
     end else if (flush_i) begin
       checked_q <= '0;
     end else begin
-      for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++)
-        if (cancelled_mask_i[t]) checked_q[t] <= 1'b0;
-      for (int unsigned p = 0; p < NR_ALLOC; p++)
-        if (ld_alloc_i[p]) checked_q[alloc_id_i[p]] <= 1'b0;
-      for (int unsigned i = 0; i < LD_ENTRIES; i++)
-        if (ld_q[i].valid && final_mask[ld_q[i].id] &&
-            unres_empty[i] && dwait_empty[i])
-          checked_q[ld_q[i].id] <= 1'b1;
+      checked_q <= (checked_q | checked_set) & ~checked_clr;
     end
   end
   assign ld_checked_o = checked_q;

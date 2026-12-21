@@ -769,6 +769,9 @@ module g6lc_core
   logic lsu_commit_commit_ex;
   logic lsu_commit_ready_ex_commit;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] lsu_commit_trans_id;
+  // hyp8 any-port store commit: tid of the store commit_lsu_o retires (may be
+  // on a commit port other than 0). commit_tran_id stays the port-0 head.
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] lsu_commit_store_tid;
   // T6b-4b: scoreboard reclaim pointer (oldest live slot) — the program-age
   // anchor for dispatch/IQ/LSQ (inside issue_stage) and the store buffer.
   logic [G6LCCfg.TRANS_ID_BITS-1:0] sb_reclaim;
@@ -3760,6 +3763,8 @@ assign irq_active = irq_i[smt_active_hart];
       .lsu_commit_i            (lsu_commit_commit_ex),           // from commit
       .lsu_commit_ready_o      (lsu_commit_ready_ex_commit),     // to commit
       .commit_tran_id_i        (lsu_commit_trans_id),            // from commit
+      .commit_store_tid_i      (lsu_commit_store_tid),           // any-port store tid
+      .commit_store_tid_valid_i(1'b1),                           // commit_stage drives it
       .oldest_live_tid_i       (sb_reclaim),
       .head_phys_pending_i     (ooo_head_phys_pending),
       .stall_st_pending_i      (stall_st_pending_ex),
@@ -3919,6 +3924,7 @@ assign irq_active = irq_i[smt_active_hart];
       .commit_lsu_o           (lsu_commit_commit_ex),
       .commit_lsu_ready_i     (lsu_commit_ready_ex_commit),
       .commit_tran_id_o       (lsu_commit_trans_id),
+      .commit_store_tid_o     (lsu_commit_store_tid),
       .amo_valid_commit_o     (amo_valid_commit),
       .no_st_pending_i        (no_st_pending_commit),
       .shared_tlb_flush_busy_i(shared_tlb_flush_busy_ex),

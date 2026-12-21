@@ -204,20 +204,26 @@ module g6lc_lsq_verdict #(
   // (vld -> dwait_q), so final becoming visible one edge earlier lets
   // ld_checked_o publish while the store data the load must still wait
   // on is in flight (dwait_q reads '0 for one cycle).
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] final_set, final_clr;
+  for (genvar t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin : gen_final_upd
+    logic [NR_ALLOC-1:0] aclr;
+    logic [NLD-1:0]      vset;
+    for (genvar p = 0; p < NR_ALLOC; p++)
+      assign aclr[p] = ld_alloc_i[p] &&
+                       (alloc_id_i[p] == G6LCCfg.TRANS_ID_BITS'(t));
+    for (genvar l = 0; l < NLD; l++)
+      assign vset[l] = ld_verdict_valid_o[l] &&
+                       (ld_verdict_id_o[l] == G6LCCfg.TRANS_ID_BITS'(t));
+    assign final_clr[t] = cancelled_mask_i[t] || (|aclr);
+    assign final_set[t] = |vset;
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       final_q <= '0;
     end else if (flush_i) begin
       final_q <= '0;
     end else begin
-      for (int unsigned t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++)
-        if (cancelled_mask_i[t]) final_q[t] <= 1'b0;
-      for (int unsigned p = 0; p < NR_ALLOC; p++)
-        if (ld_alloc_i[p]) final_q[alloc_id_i[p]] <= 1'b0;
-      for (int unsigned l = 0; l < NLD; l++)
-        if (ld_verdict_valid_o[l] &&
-            !cancelled_mask_i[ld_verdict_id_o[l]])
-          final_q[ld_verdict_id_o[l]] <= 1'b1;
+      final_q <= (final_q | final_set) & ~final_clr;
     end
   end
 

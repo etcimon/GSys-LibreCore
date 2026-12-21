@@ -1175,12 +1175,13 @@ module tb_g6lc_hyp8_issue;
 
     // ============ E: IRO-acceptance reservation distances ============
     // CSR/AES complete in 1 -> offset 2; ALU-low + branch in 2 -> 3;
-    // ALU-full in AluStages=3 -> 4; MUL in MultStages=8 -> 9.
+    // ALU-full completes in AluStages -> offset 1+AluStages (3 under the
+    // tier-C.3 AluStages==2 profile); MUL in MultStages=8 -> 9.
     res_probe(CSR,       CSR_READ,  1, 2, "RES_CSR");
     res_probe(AES,       ADD,       2, 2, "RES_AES");
     res_probe(CTRL_FLOW, JALR,      3, 3, "RES_BRANCH");
     res_probe(ALU,       ADD,       4, 3, "RES_ALULOW");
-    res_probe(ALU,       SLL,       5, 4, "RES_ALUFULL");
+    res_probe(ALU,       SLL,       5, 1 + int'(H.AluStages), "RES_ALUFULL");
     res_probe(MULT,      MUL,       6, 9, "RES_MUL");
 
     // consecutive CSRs complete on consecutive cycles: the next-cycle
@@ -3728,11 +3729,21 @@ module tb_g6lc_hyp8_alu;
     return build_config_pkg::build_config(g6lc_config_pkg::g6lc_cfg);
   endfunction
   localparam config_pkg::g6lc_cfg_t C = configuration();
-  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = g6lc_hyp_pkg::Hyp8;
   localparam int TID = C.TRANS_ID_BITS;
 
-  // The bench pins the activated three-stage profile (Hyp8.AluStages==3
-  // per g6lc_hyp_pkg; AluStaggered==1).
+  // The leaf exercises the three-stage staggered ALU explicitly. Production
+  // Hyp8 moved to AluStages==2 (tier C.3 right-sizing); the ==3 arm stays
+  // legal, so this bench pins it rather than inheriting Hyp8.
+  function automatic g6lc_hyp_pkg::g6lc_hyp_cfg_t hyp_alu3();
+    g6lc_hyp_pkg::g6lc_hyp_cfg_t c;
+    c = g6lc_hyp_pkg::Hyp8;
+    c.AluStages = 3;
+    return c;
+  endfunction
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = hyp_alu3();
+
+  // The bench pins the activated three-stage profile (AluStages==3,
+  // AluStaggered==1).
   initial begin
     if (!(H.AluStages == 3 && H.AluStaggered)) $fatal(1, "ALU_CFG");
   end
@@ -6484,6 +6495,7 @@ module tb_g6lc_hyp8_lsq;
     begin
       bit v = 1'b0;
       for (int c = 0; c < 16 && !v; c++) begin
+        check(!lsq_checked[21], "G1_CHECKED_BEFORE_VIOLATION");
         tick();
         v = (vio_cnt == 1);
       end

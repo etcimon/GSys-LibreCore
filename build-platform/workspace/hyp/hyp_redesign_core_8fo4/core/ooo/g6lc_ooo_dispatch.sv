@@ -900,18 +900,22 @@ module g6lc_ooo_dispatch
   assign slot_credit_ok =
       ({4'b0, inflight_lanes_q} + {4'b0, cap_lanes}) <= {1'b0, sb_free_cnt_i};
 
-  logic head_empty, head_avail, select_tail, head_reload, grp_consume, pub_tail;
-  logic [CFW-1:0] cf_load_idx;
+  logic head_empty, head_avail, pq_rdy_sel, select_tail, head_reload, grp_consume, pub_tail;
+  logic [CFW-1:0] cf_alloc_p1, cf_load_idx;
   logic [3:0]     grp_lane_cnt_q;
   assign grp_consume   = grp_go && grp_done;
   assign head_empty    = grp_v_q == '0;
-  assign cf_load_idx   = head_empty ? cf_alloc_q : (cf_alloc_q + CFW'(1));
+  // A88/A122: precompute cf_alloc_q + 1 and both pq_ready_q taps directly off
+  // registered flops in parallel with head_empty (`grp_v_q == '0`).
+  assign cf_alloc_p1   = cf_alloc_q + CFW'(1);
+  assign cf_load_idx   = head_empty ? cf_alloc_q : cf_alloc_p1;
+  assign pq_rdy_sel    = head_empty ? pq_ready_q[cf_alloc_q] : pq_ready_q[cf_alloc_p1];
   assign head_avail    = head_empty || (HypCfg.IqEarlyWake && grp_consume);
   // The payload can select the oldest source before the head is available.
   // Only head_load writes it; a coincident publish then queues behind it.
-  assign select_tail   = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
+  assign select_tail   = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
   assign head_reload   = head_avail && select_tail;
-  assign pub_tail      = ren_pub && (!head_avail || pq_ready_q[cf_load_idx]) &&
+  assign pub_tail      = ren_pub && (!head_avail || pq_rdy_sel) &&
                          !(mispredict_i || flush_i || flush_unissued_i);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1016,40 +1020,45 @@ module g6lc_ooo_dispatch
       localparam int unsigned LO = bi * 8;
       localparam int unsigned HI = ((LO + 7) < DISP_SBE_BITS) ? (LO + 7) : (DISP_SBE_BITS - 1);
       logic st_b;
-      assign st_b = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign st_b = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
       assign ld_sbe_b[HI:LO] = st_b ? pq_sbe_b[HI:LO] : pub_sbe_b[HI:LO];
     end
     assign ld_sbe_raw = scoreboard_entry_t'(ld_sbe_b);
     for (genvar bi = 0; bi < 4; bi++) begin : gen_ldorig_b
       logic st_o;
-      assign st_o = pq_ready_q[cf_load_idx] && !(mispredict_i || flush_i || flush_unissued_i);
+      assign st_o = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
       assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_q[cf_load_idx][p][bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
     end
+    // Tree 5 #4 / A146: per-lane int/fp select companions prevent 8-lane (~520b)
+    // select-broadcast load from stacking on top of scalar select_tail.
+    logic st_int_p, st_fp_p;
+    assign st_int_p = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
+    assign st_fp_p  = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
     always_comb begin
       ld_sbe[p]          = ld_sbe_raw;
       ld_sbe[p].trans_id = head_empty
           ? rvfi_issue_pointer_i[p]
           : (rvfi_issue_pointer_i[p] + G6LCCfg.TRANS_ID_BITS'(grp_lane_cnt_q));
-      ld_vmask[p]     = select_tail ? pq_vmask_q[cf_load_idx][p] : grp_v_pre[p];
-      ld_bypass[p]    = select_tail ? pq_bypass_q[cf_load_idx][p]
-                                    : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
-      ld_prs1[p]      = select_tail ? pq_prs1_q[cf_load_idx][p] : prs1[p];
-      ld_prs2[p]      = select_tail ? pq_prs2_q[cf_load_idx][p] : prs2[p];
-      ld_prd[p]       = select_tail ? pq_prd_q[cf_load_idx][p]  : prd[p];
-      ld_prd_old[p]   = select_tail ? pq_prd_old_q[cf_load_idx][p] : prd_old[p];
-      ld_fprs1[p]     = select_tail ? pq_fprs1_q[cf_load_idx][p] : fprs1[p];
-      ld_fprs2[p]     = select_tail ? pq_fprs2_q[cf_load_idx][p] : fprs2[p];
-      ld_fprs3[p]     = select_tail ? pq_fprs3_q[cf_load_idx][p] : fprs3[p];
-      ld_fprd[p]      = select_tail ? pq_fprd_q[cf_load_idx][p]  : fprd[p];
-      ld_fprd_old[p]  = select_tail ? pq_fprd_old_q[cf_load_idx][p] : fprd_old[p];
-      ld_is_fpr_rs1[p] = select_tail ? pq_is_fpr_rs1_q[cf_load_idx][p] : is_fpr_rs1_p[p];
-      ld_is_fpr_rs2[p] = select_tail ? pq_is_fpr_rs2_q[cf_load_idx][p] : is_fpr_rs2_p[p];
-      ld_is_fpr_rs3[p] = select_tail ? pq_is_fpr_rs3_q[cf_load_idx][p] : is_fpr_rs3_p[p];
-      ld_is_st[p]     = select_tail ? pq_is_st_q[cf_load_idx][p] : is_st_p[p];
-      ld_is_ld[p]     = select_tail ? pq_is_ld_q[cf_load_idx][p] : is_ld_p[p];
-      ld_is_br[p]     = select_tail ? pq_is_br_q[cf_load_idx][p] : is_br_p[p];
-      ld_is_fpr_rd[p] = select_tail ? pq_is_fpr_rd_q[cf_load_idx][p] : is_fpr_rd_p[p];
-      ld_ckpt[p]      = select_tail ? pq_ckpt_q[cf_load_idx][p] : ren_ckpt_id[p];
+      ld_vmask[p]     = st_int_p ? pq_vmask_q[cf_load_idx][p] : grp_v_pre[p];
+      ld_bypass[p]    = st_int_p ? pq_bypass_q[cf_load_idx][p]
+                                 : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
+      ld_prs1[p]      = st_int_p ? pq_prs1_q[cf_load_idx][p] : prs1[p];
+      ld_prs2[p]      = st_int_p ? pq_prs2_q[cf_load_idx][p] : prs2[p];
+      ld_prd[p]       = st_int_p ? pq_prd_q[cf_load_idx][p]  : prd[p];
+      ld_prd_old[p]   = st_int_p ? pq_prd_old_q[cf_load_idx][p] : prd_old[p];
+      ld_fprs1[p]     = st_fp_p  ? pq_fprs1_q[cf_load_idx][p] : fprs1[p];
+      ld_fprs2[p]     = st_fp_p  ? pq_fprs2_q[cf_load_idx][p] : fprs2[p];
+      ld_fprs3[p]     = st_fp_p  ? pq_fprs3_q[cf_load_idx][p] : fprs3[p];
+      ld_fprd[p]      = st_fp_p  ? pq_fprd_q[cf_load_idx][p]  : fprd[p];
+      ld_fprd_old[p]  = st_fp_p  ? pq_fprd_old_q[cf_load_idx][p] : fprd_old[p];
+      ld_is_fpr_rs1[p] = st_fp_p  ? pq_is_fpr_rs1_q[cf_load_idx][p] : is_fpr_rs1_p[p];
+      ld_is_fpr_rs2[p] = st_fp_p  ? pq_is_fpr_rs2_q[cf_load_idx][p] : is_fpr_rs2_p[p];
+      ld_is_fpr_rs3[p] = st_fp_p  ? pq_is_fpr_rs3_q[cf_load_idx][p] : is_fpr_rs3_p[p];
+      ld_is_st[p]     = st_int_p ? pq_is_st_q[cf_load_idx][p] : is_st_p[p];
+      ld_is_ld[p]     = st_int_p ? pq_is_ld_q[cf_load_idx][p] : is_ld_p[p];
+      ld_is_br[p]     = st_int_p ? pq_is_br_q[cf_load_idx][p] : is_br_p[p];
+      ld_is_fpr_rd[p] = st_fp_p  ? pq_is_fpr_rd_q[cf_load_idx][p] : is_fpr_rd_p[p];
+      ld_ckpt[p]      = st_int_p ? pq_ckpt_q[cf_load_idx][p] : ren_ckpt_id[p];
     end
   end
   assign ld_steer    = select_tail ? pq_steer_q[cf_load_idx] : (steer_q + BW'(NP));

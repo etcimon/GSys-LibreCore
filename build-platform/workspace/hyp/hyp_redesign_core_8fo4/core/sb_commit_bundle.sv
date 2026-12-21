@@ -341,32 +341,35 @@ module sb_commit_bundle
     for (genvar w = 0; w < NWBP; w++) begin : gen_wh
       assign wh[w] = wt_valid_i[w] && (trans_id_i[w] == slot);
     end
-    assign whi = wb_hi(wh);
-    // masked-OR pairwise trees over wb lanes (one-hot or zero)
-    logic [WLV:0][NWBP-1:0][G6LCCfg.XLEN-1:0] rt;
-    logic [WLV:0][NWBP-1:0][$bits(exception_t)-1:0] et;
-    for (genvar w = 0; w < NWBP; w++) begin : gen_wt0
-      assign rt[0][w] = {G6LCCfg.XLEN{whi[w]}} & wbdata_i[w];
-      assign et[0][w] = {$bits(exception_t){whi[w]}} & $bits(exception_t)'(ex_i[w]);
-    end
-    for (genvar l = 0; l < WLV; l++) begin : gen_lvl
-      for (genvar t = 0; t < NWBP; t++) begin : gen_or
-        if (t < ((NWBP + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * t + 1) < ((NWBP + (1 << l) - 1) >> l)) begin : gen_pair
-            assign rt[l+1][t] = rt[l][2*t] | rt[l][2*t+1];
-            assign et[l+1][t] = et[l][2*t] | et[l][2*t+1];
-          end else begin : gen_odd
-            assign rt[l+1][t] = rt[l][2*t];
-            assign et[l+1][t] = et[l][2*t];
-          end
-        end else begin : gen_pad
-          assign rt[l+1][t] = '0;
-          assign et[l+1][t] = '0;
-        end
+    for (genvar w = 0; w < NWBP; w++) begin : gen_whi
+      if (w + 1 < NWBP) begin : gen_whi_lo
+        assign whi[w] = wh[w] && !(|wh[NWBP-1:w+1]);
+      end else begin : gen_whi_top
+        assign whi[w] = wh[w];
       end
     end
-    assign wbres = rt[WLV][0];
-    assign wbex  = exception_t'(et[WLV][0]);
+    // Per-bit column masked-OR gathers over wb lanes (one-hot or zero) —
+    // avoids 64-fanout replication + 2D-array serialization on rt/et.
+    for (genvar b = 0; b < G6LCCfg.XLEN; b++) begin : gen_wbres_bit
+      logic [NWBP-1:0] rcol;
+      for (genvar w = 0; w < NWBP; w++) begin : gen_rcol
+        assign rcol[w] = whi[w] & wbdata_i[w][b];
+      end
+      assign wbres[b] = |rcol;
+    end
+    logic [$bits(exception_t)-1:0] wbex_flat;
+    logic [NWBP-1:0][$bits(exception_t)-1:0] exf_w;
+    for (genvar w = 0; w < NWBP; w++) begin : gen_exf
+      assign exf_w[w] = $bits(exception_t)'(ex_i[w]);
+    end
+    for (genvar b = 0; b < $bits(exception_t); b++) begin : gen_wbex_bit
+      logic [NWBP-1:0] ecol;
+      for (genvar w = 0; w < NWBP; w++) begin : gen_ecol
+        assign ecol[w] = whi[w] & exf_w[w][b];
+      end
+      assign wbex_flat[b] = |ecol;
+    end
+    assign wbex  = exception_t'(wbex_flat);
     // hyp8 r3: the record read is a masked-OR gather off the select
     // one-hot, not an encoded-index NR:1 record mux.
     sb_mem_t sel_mem;

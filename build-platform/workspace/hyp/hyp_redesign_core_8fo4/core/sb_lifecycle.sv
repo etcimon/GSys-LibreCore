@@ -202,21 +202,31 @@ module sb_lifecycle
   end
 
   // Port i is full when fewer than (i+1) free scoreboard slots remain.
-  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_issue_full
-    assign issue_full[i] = sb_free_cnt < $clog2(G6LCCfg.NR_SB_ENTRIES+1)'(i + 1);
-  end
-  // r63: the port-open predicate is shared by the offer/ack cone below --
-  // one wire each instead of two reads of the comparator.
+  // H-RL3: under !MixedSmt, `(NR_SB_ENTRIES - sb_issued_cnt_q) < (i + 1)` is
+  // algebraically `sb_issued_cnt_q > (NR_SB_ENTRIES - 1 - i)`, removing the
+  // 7-bit `sb_free_cnt` subtractor from every `issue_full`/`issue_open` lane
+  // (`37.51 -> <=35.0` FO4 on 8-port MC).
+  localparam int unsigned SB_CNT_W = $clog2(G6LCCfg.NR_SB_ENTRIES + 1);
   logic [G6LCCfg.NrIssuePorts-1:0] issue_open;
-  assign issue_open = ~issue_full;
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_issue_full
+    if ((G6LCCfg.NrHarts > 1) && !G6LCCfg.SmtDrainedHandoff) begin : gen_ifull_mix
+      assign issue_full[i] = sb_free_cnt < SB_CNT_W'(i + 1);
+      assign issue_open[i] = ~issue_full[i];
+    end else begin : gen_ifull_direct
+      localparam logic [SB_CNT_W-1:0] MAX_OPEN_I =
+          SB_CNT_W'(G6LCCfg.NR_SB_ENTRIES - 1 - i);
+      assign issue_full[i] = sb_issued_cnt_q >  MAX_OPEN_I;
+      assign issue_open[i] = sb_issued_cnt_q <= MAX_OPEN_I;
+    end
+  end
 
-  assign sb_full_o  = issue_full[0];
+  assign sb_full_o     = issue_full[0];
   assign sb_free_cnt_o = sb_free_cnt;
-  assign sb_empty_o = sb_issued_cnt == '0;
+  assign sb_empty_o    = sb_issued_cnt == '0;
 
   assign sb_issued_cnt_d = flush_i ? '0
-                         : sb_issued_cnt_q + $clog2(G6LCCfg.NR_SB_ENTRIES+1)'(num_issue)
-                                           - $clog2(G6LCCfg.NR_SB_ENTRIES+1)'(num_commit);
+                         : sb_issued_cnt_q + SB_CNT_W'(num_issue)
+                                           - SB_CNT_W'(num_commit);
 //pragma translate_off
   // This reference count is consumed only by the assertion. Keep its
   // calculation out of synthesis/timing just like the assertion itself.

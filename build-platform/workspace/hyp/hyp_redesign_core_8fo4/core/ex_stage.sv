@@ -168,6 +168,14 @@ module ex_stage
     output logic lsu_commit_ready_o,
     // Commit transaction ID - COMMIT_STAGE
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_i,
+    // hyp8 any-port store commit: tid of the store lsu_commit_i retires on a
+    // port other than 0. commit_store_tid_valid_i==0 falls back to
+    // commit_tran_id_i. Forwarded to the LSU only — commit_tran_id_i stays
+    // the port-0 head for csr_commit_tid_i and the age anchors. No port
+    // default (Verilator UNSUPPORTED on input defaults): standalone TBs leave
+    // it unconnected, which reads 0 -> valid_i==0 -> commit_tran_id_i fallback.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
+    input logic commit_store_tid_valid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -1364,6 +1372,8 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .commit_i               (lsu_commit_i),
       .commit_ready_o         (lsu_commit_ready_o),
       .commit_tran_id_i,
+      .commit_store_tid_i,
+      .commit_store_tid_valid_i,
       .oldest_live_tid_i,
       .head_phys_pending_i,
       .resolved_branch_i      (resolved_branch),

@@ -244,6 +244,11 @@ module load_unit
   // r127: the same pop as a one-hot slot mask (formed beside ldbuf_rindex).
   logic [G6LCCfg.NrLoadBufEntries-1:0] ldbuf_pop_oh;
   ldbuf_id_t ldbuf_last_id_q;
+  // A33/A136: owner-invariant companion flops updated on the identical ldbuf_w
+  // enable as ldbuf_last_id_q / ldbuf_q[ldbuf_windex], severing the 8:1
+  // ldbuf_q[ldbuf_last_id_q].trans_id struct mux ahead of 64-entry cancelled_mask_i.
+  logic [G6LCCfg.TRANS_ID_BITS-1:0]    ldbuf_last_tid_q;
+  logic [G6LCCfg.NrLoadBufEntries-1:0] ldbuf_last_oh_q;
 
   // svt-stage: begin L3
   // hyp8 L3/L4/L5: response-wait, align and publish staging.
@@ -523,10 +528,12 @@ assign ldbuf_full = &ldbuf_valid_q;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : ldbuf_ff
     if (!rst_ni) begin
-      ldbuf_flushed_q <= '0;
-      ldbuf_valid_q   <= '0;
-      ldbuf_last_id_q <= '0;
-      ldbuf_q         <= '0;
+      ldbuf_flushed_q  <= '0;
+      ldbuf_valid_q    <= '0;
+      ldbuf_last_id_q  <= '0;
+      ldbuf_last_tid_q <= '0;
+      ldbuf_last_oh_q  <= G6LCCfg.NrLoadBufEntries'(1);
+      ldbuf_q          <= '0;
       rpend_q         <= '0;
       rkill_q         <= '0;
       rdata_q         <= '{default: '0};
@@ -541,6 +548,8 @@ assign ldbuf_full = &ldbuf_valid_q;
       ldbuf_valid_q   <= ldbuf_valid_d;
       if (ldbuf_w) begin
         ldbuf_last_id_q       <= ldbuf_windex;
+        ldbuf_last_tid_q      <= ldbuf_wdata.trans_id;
+        ldbuf_last_oh_q       <= G6LCCfg.NrLoadBufEntries'(1) << ldbuf_windex;
         ldbuf_q[ldbuf_windex] <= ldbuf_wdata;
         // fresh slot: no response captured, no forward outstanding
         rpend_q[ldbuf_windex]        <= 1'b0;
@@ -623,30 +632,35 @@ assign ldbuf_full = &ldbuf_valid_q;
   // is covered by !flushed_q, so only flush_i || old_hit must be
   // checked. LDBUF_FALLTHROUGH keeps the full next-cycle form.
   assign ex_pend_slot_live = LDBUF_FALLTHROUGH
-      ? (ldbuf_valid_q[ldbuf_last_id_q] &&
-         !ldbuf_flushed_d[ldbuf_last_id_q])
-      : (ldbuf_valid_q[ldbuf_last_id_q] &&
-         !ldbuf_flushed_q[ldbuf_last_id_q] && !flush_i &&
-         !cancelled_mask_i[ldbuf_q[ldbuf_last_id_q].trans_id]);
+      ? (|(ldbuf_last_oh_q & ldbuf_valid_q & ~ldbuf_flushed_d))
+      : ((|(ldbuf_last_oh_q & ldbuf_valid_q & ~ldbuf_flushed_q)) &&
+         !flush_i && !cancelled_mask_i[ldbuf_last_tid_q]);
 `ifdef G6LC_MUT_LSU_EXPEND
   assign ex_pend_set = 1'b0;
 `else
   // r100 (issue 4): under LoadExPubStages==1 a same-cycle ex_pub publishes
   // AND pops the slot this edge; the record must not be pushed as well.
-  // It was ("dead-on-arrival": its ex_pend_q bit is cleared by the pop),
-  // but the dead-head drop two cycles later still tombstoned the SLOT
-  // (`rkill_q |= slot_oh` when ldbuf_valid_q) — and the slot had already
-  // been re-allocated to a live load, which then drained on rkill without
-  // ever publishing (hyp8-osbi-scalar-r102 @32,048,298: slot 5, tid 10,
-  // misaligned_entry_excepts; a lost completion for an aligned load would
-  // have been silent). Under ==2 ex_pub is the push itself (unchanged).
+  // Tree 5 #5 Boolean absorption (`A && !(A && B) === A && !B`): when
+  // !LU_EXPEND && !LDBUF_FALLTHROUGH, every factor of ex_pub except
+  // `req_port_i.data_rvalid && (ldbuf_last_id_q == rresp_idx)` is already
+  // asserted in the outer conjunction, removing the double traversal of
+  // ex_pend_slot_live / cancelled_mask_i (40.85 -> <=35 FO4).
+  logic ex_same_cyc_pub;
+  assign ex_same_cyc_pub = LDBUF_FALLTHROUGH
+      ? ex_pub
+      : (req_port_i.data_rvalid && (ldbuf_last_id_q == rresp_idx));
   assign ex_pend_set = (state_q[LU_B_SEND_TAG] && ex_i.valid && !ex_ptw_i &&
-                        ex_pend_slot_live && !(!LU_EXPEND && ex_pub)) ||
+                        ex_pend_slot_live && !(!LU_EXPEND && ex_same_cyc_pub)) ||
                        (LU_EXPEND && ex_pub);
 `endif
 
 //pragma translate_off
   always_ff @(posedge clk_i) begin : lu_exp_slot_chk
+    if (rst_ni) begin
+      assert ((ldbuf_last_tid_q === ldbuf_q[ldbuf_last_id_q].trans_id) &&
+              (ldbuf_last_oh_q  === (G6LCCfg.NrLoadBufEntries'(1) << ldbuf_last_id_q)))
+        else $error("ldbuf_last companion invariant");
+    end
     if (rst_ni && ldbuf_valid_q[ldbuf_last_id_q] &&
         (ex_pend_slot_live !=
          (ldbuf_valid_q[ldbuf_last_id_q] &&
@@ -661,8 +675,8 @@ assign ldbuf_full = &ldbuf_valid_q;
   // this cycle — deferred publish must not read ex_i later).
   always_comb begin : ex_pend_new
     pend_new.slot    = ldbuf_last_id_q;
-    pend_new.slot_oh = G6LCCfg.NrLoadBufEntries'(1) << ldbuf_last_id_q;
-    pend_new.tid     = ldbuf_q[ldbuf_last_id_q].trans_id;
+    pend_new.slot_oh = ldbuf_last_oh_q;
+    pend_new.tid     = ldbuf_last_tid_q;
     pend_new.ex      = ex_i;
   end
 
@@ -710,20 +724,18 @@ assign ldbuf_full = &ldbuf_valid_q;
       pend_rdy_q  <= pend_rdy_d;
       pend_dead_q <= pend_dead_d;
 `ifndef G6LC_MUT_LSU_EXPEND
-      // Pending record popped (published or dead-head drop): the slot's
-      // pending bit clears; the tombstone rkill_q write is in ldbuf_ff.
-      // The vector clear precedes the index set — a SEND_TAG arm can
-      // coincide with a head publish (both fire in a safe state), and
-      // the armed slot is never the popped one.
-      if (pend_pop)
-        ex_pend_q <= ex_pend_q & ~pend_q[0].slot_oh;
-      if (ex_pend_set)
-        ex_pend_q[ldbuf_last_id_q] <= 1'b1;
-`endif
+      // Vectorized per-slot ex_pend_q update: clear popped head, set newly
+      // armed ldbuf_last_oh_q, and mask by ldbuf_valid_d & ~ldbuf_flushed_d
+      // (replaces dynamic ex_pend_q[ldbuf_last_id_q] + procedural loop).
+      ex_pend_q <= (((ex_pend_q & ~(pend_pop ? pend_q[0].slot_oh : '0)) |
+                     (ex_pend_set ? ldbuf_last_oh_q : '0)) &
+                    ldbuf_valid_d & ~ldbuf_flushed_d);
+`else
       for (int i = 0; i < G6LCCfg.NrLoadBufEntries; i++) begin
         if (!ldbuf_valid_d[i] || ldbuf_flushed_d[i])
           ex_pend_q[i] <= 1'b0;
       end
+`endif
     end
   end
 
@@ -1133,7 +1145,7 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign kill_send = state_q[LU_B_SEND_TAG] && ex_i.valid;
 `else
   assign kill_send = state_q[LU_B_SEND_TAG] && ex_i.valid &&
-      (!ex_ptw_i || flush_i || cancelled_mask_i[ldbuf_q[ldbuf_last_id_q].trans_id]);
+      (!ex_ptw_i || flush_i || cancelled_mask_i[ldbuf_last_tid_q]);
 `endif
   assign kill_flush    = state_q[LU_B_WAIT_FLUSH];
   assign kill_abort    = state_q[LU_B_ABORT_TRANSACTION] && G6LCCfg.MmuPresent;
@@ -1755,20 +1767,20 @@ assign ldbuf_full = &ldbuf_valid_q;
   // `ex_ctx_ok` asserts `ldbuf_last_id_q == rresp_idx`, so inside `ex_pub`
   // indexing by flopped `ldbuf_last_id_q` is tautologically identical to
   // indexing by `rresp_idx` while eliminating 3 runtime `data_rid` muxes.
-  logic ex_slot_ok, ex_ctx_ok, ex_pub_slot_ok, last_slot_live;
+  logic ex_ctx_ok, ex_pub_slot_ok, last_slot_live;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] last_slot_tid;
-  assign last_slot_live = ldbuf_valid_q[ldbuf_last_id_q] && !ldbuf_flushed_q[ldbuf_last_id_q];
-  assign last_slot_tid  = ldbuf_q[ldbuf_last_id_q].trans_id;
-  assign ex_slot_ok     = req_port_i.data_rvalid && ldbuf_valid_q[rresp_idx] &&
-                          !ldbuf_flushed_q[rresp_idx] &&
-                          !flush_i &&
-                          !cancelled_mask_i[ldbuf_q[rresp_idx].trans_id];
+  assign last_slot_live = |(ldbuf_last_oh_q & ldbuf_valid_q & ~ldbuf_flushed_q);
+  assign last_slot_tid  = ldbuf_last_tid_q;
   assign ex_pub_slot_ok = (req_port_i.data_rvalid && !flush_i) &&
                           (last_slot_live && !cancelled_mask_i[last_slot_tid]);
   assign ex_ctx_ok  = (ldbuf_last_id_q == rresp_idx) &&
                       ex_i.valid && !ex_ptw_i && state_q[LU_B_SEND_TAG];
   //pragma translate_off
-  logic rf_ex_ctx_ok;
+  logic ex_slot_ok, rf_ex_ctx_ok;
+  assign ex_slot_ok     = req_port_i.data_rvalid && ldbuf_valid_q[rresp_idx] &&
+                          !ldbuf_flushed_q[rresp_idx] &&
+                          !flush_i &&
+                          !cancelled_mask_i[ldbuf_q[rresp_idx].trans_id];
   assign rf_ex_ctx_ok = ((ldbuf_last_id_q == rresp_idx) || !kill_req_w) &&
                         ex_i.valid && !ex_ptw_i && state_q[LU_B_SEND_TAG];
   always_ff @(posedge clk_i) begin

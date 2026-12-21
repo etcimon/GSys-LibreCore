@@ -1441,17 +1441,31 @@ assign mst_req_o  = slv_req_i;
   assign victim_way     = primary_ok ? victim_primary
                         : (|npinv_vec ? npinv_enc
                            : (way_ok ? nonpend_enc : victim_primary));
-  // Separate `victim_valid` (1-load S_TAG mshr_alloc gate under `way_ok == 1`)
-  // from `victim_evict_valid` (eviction notify, bypasses `nonpend_enc -> victim_way`).
-  logic vp_valid, np_valid, victim_valid, victim_evict_valid;
+  // Separate `victim_valid` (1-load S_TAG mshr_alloc gate: under way_ok==1,
+  // victim_valid is algebraically !(|npinv_vec) because any non-pending
+  // invalid way makes either inv_way_enc non-pending & invalid or triggers
+  // the |npinv_vec fallback, whereas npinv_vec=='0 means every non-pending
+  // way is valid) from `victim_evict_valid`.
+  logic vp_valid, victim_valid, victim_evict_valid, stag_way_evict_ok;
   assign vp_valid           = tag_way_valid[victim_primary];
-  assign np_valid           = |(nonpend_oh & tag_way_valid);
-  assign victim_valid       = primary_ok ? vp_valid
-                            : (|npinv_vec ? 1'b0
-                               : (way_ok ? np_valid : vp_valid));
-  assign victim_evict_valid = primary_ok ? vp_valid
-                            : (|npinv_vec ? 1'b0
-                               : (way_ok ? np_valid : vp_valid));
+  assign victim_valid       = way_ok ? !(|npinv_vec) : vp_valid;
+  assign victim_evict_valid = way_ok ? !(|npinv_vec) : vp_valid;
+  assign stag_way_evict_ok  = (|npinv_vec) || (way_ok && l2_evict_ready_i);
+  //pragma translate_off
+  logic np_valid_ref, victim_valid_ref;
+  assign np_valid_ref     = |(nonpend_oh & tag_way_valid);
+  assign victim_valid_ref = primary_ok ? vp_valid
+                          : (|npinv_vec ? 1'b0
+                             : (way_ok ? np_valid_ref : vp_valid));
+  always_ff @(posedge clk_i) begin
+    if (rst_ni) begin
+      g6lc_l2_vic_valid_eq: assert (
+          (victim_valid === victim_valid_ref) &&
+          (stag_way_evict_ok === (way_ok && (!victim_valid_ref || l2_evict_ready_i))))
+        else $error("g6lc_l2_top: victim_valid / stag_way_evict_ok equivalence failed");
+    end
+  end
+  //pragma translate_on
   assign tag_probe_way      = victim_way;
 
   // PF way pick (A122 flat one-hot + prefix-OR): invalid non-pending way first;
@@ -1753,6 +1767,8 @@ assign mst_req_o  = slv_req_i;
   state_e stag_dlk_state;
   assign stag_dlk_state = (head_pf || fill_eserved_q[head_idx]) ? S_SERVE_POP : S_SERVE;
   wire stag_alloc_base  = !pf_retire_q && mshr_ready && !wtrk_line0_match;
+  wire stag_dlk_ok      = serve_pend && r_fsm_start_ok && !rdtrk_probe_match[1];
+  wire stag_alloc_ok    = stag_alloc_base && (mshr_lookup_hit || stag_way_evict_ok);
 
   // AXI slave defaults
   always_comb begin
@@ -2031,19 +2047,20 @@ assign mst_req_o  = slv_req_i;
             serve_beat_d  = '0;
             serve_intr_d  = 1'b1;
             serve_early_d = 1'b0;
-            if (stag_alloc_base &&
-                (mshr_lookup_hit ||
-                 (way_ok && (!victim_valid || l2_evict_ready_i)))) begin
+            if (stag_alloc_ok) begin
               mshr_alloc     = 1'b1;
               dem_mshr_alloc = 1'b1;
               if (!mshr_lookup_hit) begin
-                ev_fifo_push                 = 1'b1;
-                fill_act_d[mshr_alloc_idx]   = 1'b1;
-                fill_state_d[mshr_alloc_idx] = F_QUEUED;
+                ev_fifo_push = 1'b1;
+                for (int unsigned m = 0; m < MSHR_DEPTH; m++) begin
+                  if (mshr_alloc_idx == MSHR_W'(m)) begin
+                    fill_act_d[m]   = 1'b1;
+                    fill_state_d[m] = F_QUEUED;
+                  end
+                end
               end
               state_d = S_IDLE;
-            end else if (serve_pend && r_fsm_start_ok &&
-                         !rdtrk_probe_match[1]) begin
+            end else if (stag_dlk_ok) begin
               state_d = stag_dlk_state;
             end
             // else stall in S_TAG until MSHR free / evict accept / way frees

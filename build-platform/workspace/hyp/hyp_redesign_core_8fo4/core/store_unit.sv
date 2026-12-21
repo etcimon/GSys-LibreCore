@@ -106,6 +106,15 @@ module store_unit
     // instruction (age anchor). Both are inert when OoOEn is 0.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] load_trans_id_i,
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_i,
+    // hyp8 any-port store commit: tid of the store commit_lsu_o retires — it
+    // may sit on a commit port other than 0. commit_store_tid_valid_i==0
+    // falls back to commit_tran_id_i (the port-0 head) so standalone TBs keep
+    // legacy behaviour. Only store_buffer.commit_trans_id_i consumes it;
+    // commit_tran_id_i stays the port-0 head for swt_replay / age anchors.
+    // No port default (Verilator UNSUPPORTED on input defaults): standalone
+    // TBs leave it unconnected -> reads 0 -> valid_i==0 -> tran_id fallback.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
+    input logic commit_store_tid_valid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -837,7 +846,8 @@ assign result_o = lsu_ctrl_i.data;
       .load_paddr_i,
       .load_paddr_valid_i,
       .load_trans_id_i,
-      .commit_trans_id_i(commit_tran_id_i),
+      .commit_trans_id_i(commit_store_tid_valid_i ? commit_store_tid_i
+                                                  : commit_tran_id_i),
       .oldest_live_tid_i,
       .head_phys_pending_i,
       .load_hart_i,

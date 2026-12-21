@@ -837,6 +837,10 @@ module frontend
   logic [G6LCCfg.VLEN-1:0] nl_train_pc, nl_train_target;
   logic ov2_train_valid, ov2_train_taken, ov2_train_tagdom, ov2_train_uncond;
   logic [G6LCCfg.VLEN-1:0] ov2_train_pc, ov2_train_target;
+  logic                    nl_ex_track_v_q, nl_ex_unlearn_v_q;
+  logic [G6LCCfg.VLEN-1:0] nl_ex_track_pc_q, nl_ex_track_tgt_q;
+  logic [G6LCCfg.VLEN-1:0] nl_ex_unlearn_pc_q;
+  logic                    nl_pred_adv;
 
   // Mirrors gen_no_chk_btb in g6lc_fe_btb_check: a cached taken guess is
   // adjudicable only where a tagged predictor can back it — the check's
@@ -874,6 +878,38 @@ module frontend
           ? {(FE_BLOCK_W-1){1'b0}}
           : resolved_branch_i.pc[FE_BLOCK_W-1:1],
       1'b0};
+
+  assign nl_pred_adv = (FtqEn ? ftq_push : if_ready) && !reseed_now && line_taken;
+
+  // 1-entry shadow of the latest taken line guess: when the I$ answers that
+  // exact target block with a fetch exception, the guess was wrong-path —
+  // pulse a one-cycle unlearn so the poisoned entry cannot refire forever.
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_nl_ex_unlearn
+    if (!rst_ni) begin
+      nl_ex_track_v_q    <= 1'b0;
+      nl_ex_track_pc_q   <= '0;
+      nl_ex_track_tgt_q  <= '0;
+      nl_ex_unlearn_v_q  <= 1'b0;
+      nl_ex_unlearn_pc_q <= '0;
+    end else if (flush_bp_i) begin
+      nl_ex_track_v_q    <= 1'b0;
+      nl_ex_unlearn_v_q  <= 1'b0;
+    end else begin
+      nl_ex_unlearn_v_q <= 1'b0;
+      if (icache_dreq_i.valid && icache_dreq_i.ex.valid &&
+          nl_ex_track_v_q && (icache_dreq_i.vaddr == nl_ex_track_tgt_q)) begin
+        nl_ex_unlearn_v_q  <= 1'b1;
+        nl_ex_unlearn_pc_q <= nl_ex_track_pc_q;
+        nl_ex_track_v_q    <= 1'b0;
+      end
+      if (nl_pred_adv) begin
+        nl_ex_track_v_q   <= 1'b1;
+        nl_ex_track_pc_q  <= FtqEn ? ftq_push_vaddr : fetch_address;
+        nl_ex_track_tgt_q <= line_target;
+      end
+    end
+  end
+
   always_comb begin
     if (resolve_train) begin
       nl_train_valid  = 1'b1;
@@ -902,6 +938,13 @@ module frontend
       nl_train_pc     = ov1_train_pc;
       nl_train_taken  = ov1_train_taken;
       nl_train_target = ov1_train_target;
+      nl_train_tagdom = 1'b1;
+      nl_train_uncond = 1'b1;
+    end else if (nl_ex_unlearn_v_q) begin
+      nl_train_valid  = 1'b1;
+      nl_train_pc     = nl_ex_unlearn_pc_q;
+      nl_train_taken  = 1'b0;
+      nl_train_target = '0;
       nl_train_tagdom = 1'b1;
       nl_train_uncond = 1'b1;
     end else if (ov2_train_valid) begin

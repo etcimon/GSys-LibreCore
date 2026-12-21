@@ -185,12 +185,14 @@ package g6lc_hyp_pkg;
   };
 
   // The 8-FO4 operating point.
-  // hyp8 r5: AluStages==3 -- the LAT_ALU_FULL (shift/compare/full-op)
-  // result completes in the A3 stage three cycles after fu_data_i, while
-  // LAT_ALU_LOW add/logic results keep their A1-low forward at distance 1
-  // and their A2 writeback slot at distance 2.
+  // hyp8 r5: AluStages==3 split the LAT_ALU_FULL (shift/compare/full-op)
+  // result into an A3 stage three cycles after fu_data_i. Tier C.3
+  // right-sizing selects AluStages==2: the two-stage ALU publishes every
+  // op at distance 2 (ooo_flu_cycles returns AluStages for LAT_ALU_FULL),
+  // dropping one ALU result stage of dependence latency inside the <=35
+  // FO4 envelope (alu cone stays 26.9 FO4). ==3 remains legal.
   localparam g6lc_hyp_cfg_t Hyp8 = '{
-      AluStages: 3,
+      AluStages: 2,
       AluStaggered: 1'b1,
       RenameStages: 3,
       RenameResolveStages: 2,
@@ -210,7 +212,7 @@ package g6lc_hyp_pkg;
       FeEpochBits: 3,
       LoadUseExtra: 2,
       StoreFwdCycles: 3,
-      LsuAguStages: 2,
+      LsuAguStages: 1,
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
       // r42-T item 20 countercase: the gated implementation stays
@@ -265,7 +267,7 @@ package g6lc_hyp_pkg;
   // stage-count fields keep their Hyp8 value because the RTL arms they
   // would gate do not exist yet (see each field's comment).
   localparam g6lc_hyp_cfg_t Hyp8Deep = '{
-      AluStages: 3,
+      AluStages: 2,
       AluStaggered: 1'b1,
       RenameStages: 3,
       RenameResolveStages: 2,
@@ -280,7 +282,7 @@ package g6lc_hyp_pkg;
       FeEpochBits: 3,
       LoadUseExtra: 2,
       StoreFwdCycles: 3,
-      LsuAguStages: 2,
+      LsuAguStages: 1,
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
       WbCaptureStages: 0,
