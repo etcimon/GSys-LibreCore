@@ -40,7 +40,7 @@ case "$LEVEL" in quick) TIER=0;; standard) TIER=1;; full) TIER=2;;
 # `cts` is the isolated CTS-0..CTS-5 architectural suite (verif/apu): one
 # Verilator build covers 1,290 committed-vector cases — the highest coverage
 # density per build minute in the cohort.
-STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgctl shmod tile apmem priority tess}"
+STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgctl shmod tile apmem priority tess tex}"
 # alu64 sits in full, not standard: its FP64 FMA path pulls fpnew_fma,
 # whose mid-pipe arrays mix blocking/nonblocking assigns — %Error-BLKANDNBLK
 # on the CI pinned upstream v5.008 (+verilator-v5.patch). It needs the repo

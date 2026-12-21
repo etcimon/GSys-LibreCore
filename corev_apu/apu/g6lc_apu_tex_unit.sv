@@ -94,6 +94,15 @@ module g6lc_apu_tex_unit #(
     logic [3:0]                lane_hit;
     logic                      all_hit;
     logic [1:0]                first_miss;
+    // NR6/FP9: per-lane first-hit capture registers.  When >2 active lanes
+    // map to the same 2-way set, later fills evict earlier lanes' lines so
+    // all_hit could never reach 1 (TX_CHECK<->TX_FILL livelock).  Latching
+    // each lane's 128-bit block on its first hit keeps it satisfied even
+    // after its cache line is evicted by a sibling lane's fill.
+    logic [3:0]                cap_v_q;
+    logic [3:0][127:0]         cap_blk_q;
+    logic [3:0]                lane_hit_now;
+    logic [3:0][127:0]         lane_cache_blk;
 
     logic [31:0]               hits_q, misses_q;
     logic                      rsp_v_q;
@@ -105,12 +114,18 @@ module g6lc_apu_tex_unit #(
       all_hit    = 1'b1;
       first_miss = 2'd0;
       for (int l = 3; l >= 0; l--) begin
-        logic [SETW-1:0] s = addr_q[l][4 +: SETW];
-        logic [TAGW-1:0] t = addr_q[l][4 + SETW +: TAGW];
-        logic h0 = v0_q[s] && (tag0_q[s] == t);
-        logic h1 = v1_q[s] && (tag1_q[s] == t);
-        lane_hit[l] = !mask_q[l] || h0 || h1;
-        lane_blk[l] = h0 ? dat0_q[s] : dat1_q[s];
+        logic [SETW-1:0] s;
+        logic [TAGW-1:0] t;
+        logic            h0;
+        logic            h1;
+        s  = addr_q[l][4 +: SETW];
+        t  = addr_q[l][4 + SETW +: TAGW];
+        h0 = v0_q[s] && (tag0_q[s] == t);
+        h1 = v1_q[s] && (tag1_q[s] == t);
+        lane_hit_now[l]   = h0 || h1;
+        lane_cache_blk[l] = h0 ? dat0_q[s] : dat1_q[s];
+        lane_hit[l] = !mask_q[l] || cap_v_q[l] || lane_hit_now[l];
+        lane_blk[l] = cap_v_q[l] ? cap_blk_q[l] : lane_cache_blk[l];
         if (!lane_hit[l]) begin
           all_hit    = 1'b0;
           first_miss = 2'(l);
@@ -136,7 +151,8 @@ module g6lc_apu_tex_unit #(
     logic [3:0][3:0][15:0] raw_rgba;
     always_comb begin
       for (int l = 0; l < 4; l++) begin
-        logic [31:0] px = lane_blk[l][int'(tx_q[l])*32 +: 32];
+        logic [31:0] px;
+        px = lane_blk[l][int'(tx_q[l])*32 +: 32];
         raw_rgba[l][0] = {8'h0, px[7:0]};
         raw_rgba[l][1] = {8'h0, px[15:8]};
         raw_rgba[l][2] = {8'h0, px[23:16]};
@@ -160,6 +176,9 @@ module g6lc_apu_tex_unit #(
     logic       tap_last_q;
     wire chk_miss  = (st_q == TX_CHECK) && !all_hit;
     wire fill_done = (st_q == TX_FILL_WAIT) && fill_rsp_valid_i;
+    // In-flight invalidation must drop captured blocks so a quad re-reads
+    // post-inval memory contents instead of stale captured lines.
+    wire inval_cap = inval_i && (st_q inside {TX_CHECK, TX_FILL_REQ, TX_FILL_WAIT});
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) st_q <= TX_IDLE;
@@ -181,6 +200,27 @@ module g6lc_apu_tex_unit #(
           addr_q[l] <= blk_addr_i[l]; tx_q[l] <= tx_i[l]; ty_q[l] <= ty_i[l];
         end else if (hit_more) begin
           tx_q[l] <= tx_q[l] + 2'd1;
+        end
+      end
+    end
+
+    // NR6/FP9: per-lane first-hit block capture (see cap_v_q/cap_blk_q above).
+    // req_acc pre-satisfies inactive lanes; inval_cap re-arms active lanes so
+    // an in-flight invalidation stays coherent; TX_CHECK latches a lane's line
+    // the first cycle it is resident, before a sibling fill can evict it.
+    for (genvar l = 0; l < 4; l++) begin : g_cap
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          cap_v_q[l]   <= 1'b0;
+          cap_blk_q[l] <= '0;
+        end else if (req_acc) begin
+          cap_v_q[l]   <= !lane_mask_i[l];
+          cap_blk_q[l] <= '0;
+        end else if (inval_cap) begin
+          cap_v_q[l]   <= !mask_q[l];
+        end else if ((st_q == TX_CHECK) && !cap_v_q[l] && mask_q[l] && lane_hit_now[l]) begin
+          cap_v_q[l]   <= 1'b1;
+          cap_blk_q[l] <= lane_cache_blk[l];
         end
       end
     end
