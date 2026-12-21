@@ -31,7 +31,8 @@ module lsu_bypass
 #(
     parameter config_pkg::g6lc_cfg_t G6LCCfg = config_pkg::g6lc_cfg_empty,
     parameter type lsu_ctrl_t = logic,
-    parameter type bp_resolve_t = logic
+    parameter type bp_resolve_t = logic,
+    parameter int unsigned DEPTH = 8
 ) (
     // Subsystem Clock - SUBSYSTEM
     input logic clk_i,
@@ -64,7 +65,7 @@ module lsu_bypass
     output logic      ready_o,
     // Posts captured in the queue (0..DEPTH). Issue adds the two grants
     // still in the AGU shadow and stops at DEPTH.
-    output logic [2:0] count_o
+    output logic [$clog2(DEPTH+1)-1:0] count_o
 );
 
   // A139 design proposal; vocabulary: architecture/RTL-PIPELINE-PLANS.md.
@@ -91,14 +92,14 @@ module lsu_bypass
   // svt-pipe: no-cut on=mem_n
   // svt-pipe: cycle lsu q=mem_n d=ready_o hold=lsu_req_valid_i steps=1
 
-  // Depth 4 covers the two-cycle AGU shadow plus a head waiting on
-  // the load or store unit. A depth-2 queue forced a grant, then a skip,
-  // because three back-to-back posts overflowed it.
-  localparam int unsigned DEPTH = 4;
+  // Depth 8 covers the two-cycle AGU shadow plus a deeper stream of
+  // back-to-back memory ops before the head drains. A depth-4 queue forced
+  // grants, then skips, once three-plus posts queued faster than the head
+  // popped (the notissued.ld / held-st_sb pressure seen on the witness).
   lsu_ctrl_t [DEPTH-1:0] mem_n, mem_q;
-  logic [1:0] read_pointer_n, read_pointer_q;
-  logic [1:0] write_pointer_n, write_pointer_q;
-  logic [2:0] status_cnt_n, status_cnt_q;
+  logic [$clog2(DEPTH)-1:0]   read_pointer_n, read_pointer_q;
+  logic [$clog2(DEPTH)-1:0]   write_pointer_n, write_pointer_q;
+  logic [$clog2(DEPTH+1)-1:0] status_cnt_n, status_cnt_q;
 
   logic empty;
   
@@ -154,9 +155,9 @@ module lsu_bypass
   // Pointers and the count. Payload slots are sibling generates so a
   // variable index of the wide record is not on this cone.
   always_comb begin
-    automatic logic [2:0] status_cnt;
-    automatic logic [1:0] write_pointer;
-    automatic logic [1:0] read_pointer;
+    automatic logic [$clog2(DEPTH+1)-1:0] status_cnt;
+    automatic logic [$clog2(DEPTH)-1:0]   write_pointer;
+    automatic logic [$clog2(DEPTH)-1:0]   read_pointer;
 
     status_cnt    = status_cnt_q;
     write_pointer = write_pointer_q;
@@ -192,9 +193,9 @@ module lsu_bypass
     always_comb begin
       logic do_flush, wr_s, pop_s, mx_cncl;
       do_flush = flush_i || (pop_ld_i && pop_st_i);
-      wr_s     = !do_flush && lsu_req_valid_i && (write_pointer_q == 2'(s));
+      wr_s     = !do_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
       pop_s    = !do_flush && (pop_ld_i || pop_st_i) &&
-                 (read_pointer_q == 2'(s));
+                 (read_pointer_q == $clog2(DEPTH)'(s));
 `ifdef G6LC_MUT_T2_LBYP_MEMN
       mem_n[s] = mem_q[s];
       if (do_flush) begin
@@ -236,10 +237,14 @@ module lsu_bypass
   // Constant slot arms. A variable index of this record is a per-bit select.
   always_comb begin
     unique case (read_pointer_n)
-      2'd0: head_d = mem_n[0];
-      2'd1: head_d = mem_n[1];
-      2'd2: head_d = mem_n[2];
-      default: head_d = mem_n[3];
+      3'd0: head_d = mem_n[0];
+      3'd1: head_d = mem_n[1];
+      3'd2: head_d = mem_n[2];
+      3'd3: head_d = mem_n[3];
+      3'd4: head_d = mem_n[4];
+      3'd5: head_d = mem_n[5];
+      3'd6: head_d = mem_n[6];
+      default: head_d = mem_n[7];
     endcase
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_head
@@ -308,7 +313,7 @@ module lsu_bypass
           $display("[lsqb-evt] c=%0d insert tid=%0d fu=%0d wp=%b cnt=%0d %s",
                    lsqb_cyc, lsu_req_i.trans_id, lsu_req_i.fu,
                    write_pointer_q, status_cnt_q,
-                   (status_cnt_q >= 4) ? "OVERWRITE-FULL" :
+                   (status_cnt_q >= DEPTH) ? "OVERWRITE-FULL" :
                    (write_pointer_q == read_pointer_q &&
                     status_cnt_q != 0) ? "WP-EQ-RD" : "ok");
         if (pop_ld_i)
@@ -322,7 +327,7 @@ module lsu_bypass
         if (flush_i)
           $display("[lsqb-evt] c=%0d flush", lsqb_cyc);
         if (G6LCCfg.OoOEn) begin
-          for (int unsigned i = 0; i < 4; i++) begin
+          for (int unsigned i = 0; i < DEPTH; i++) begin
             if (mem_q[i].valid && !mem_q[i].is_speculative_load_miss &&
                 (mem_q[i].fu == LOAD || mem_q[i].fu == STORE) &&
                 (cancelled_mask_i[mem_q[i].trans_id] || !sb_live_i[mem_q[i].trans_id]))
@@ -345,9 +350,9 @@ module lsu_bypass
       ref_flush = flush_i || (pop_ld_i && pop_st_i);
       for (int unsigned s = 0; s < DEPTH; s++) begin
         ref_n   = mem_q[s];
-        ref_wr  = !ref_flush && lsu_req_valid_i && (write_pointer_q == 2'(s));
+        ref_wr  = !ref_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
         ref_pop = !ref_flush && (pop_ld_i || pop_st_i) &&
-                  (read_pointer_q == 2'(s));
+                  (read_pointer_q == $clog2(DEPTH)'(s));
         if (ref_flush) ref_n = '0;
         else if (ref_wr) ref_n = req_wr;
         if (ref_pop) ref_n.valid = 1'b0;

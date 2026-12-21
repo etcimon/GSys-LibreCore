@@ -78,8 +78,8 @@ module load_store_unit
     // Load Store Unit is ready - ISSUE_STAGE
     output logic lsu_ready_o,
     // Queued posts, not including the two-cycle AGU shadow. Issue
-    // treats lsu_ready_o as "count < 4". This is the count itself.
-    output logic [2:0] lsu_count_o,
+    // treats lsu_ready_o as "count < 8". This is the count itself.
+    output logic [3:0] lsu_count_o,
     // Load Store Unit instruction is valid - ISSUE_STAGE
     input logic lsu_valid_i,
     // Signals speculative loads for non-idempotent load handling - EX_STAGE
@@ -696,7 +696,7 @@ module load_store_unit
       unique case (mmu_state_q)
         G6LC: begin
           // Only the accelerator is requesting, and the lsu bypass queue is empty.
-          if (acc_mmu_req_i.acc_mmu_req && !lsu_valid_i && (lsu_count_o == 3'd0)) begin
+          if (acc_mmu_req_i.acc_mmu_req && !lsu_valid_i && (lsu_count_o == 4'd0)) begin
             // Lock the MMU to the accelerator.
             // If the issue stage is firing a mem op in this cycle,
             // the bypass queue will buffer it.
@@ -1281,7 +1281,7 @@ module load_store_unit
   );
   // Issue credit: one free queue slot. Empty stays inside the bypass
   // for the accelerator MMU (lsu_count_o == 0).
-  assign lsu_ready_o = (lsu_count_o < 3'd4);
+  assign lsu_ready_o = (lsu_count_o < 4'd8);
 
   assign rvfi_lsu_ctrl_o = lsu_ctrl;
 

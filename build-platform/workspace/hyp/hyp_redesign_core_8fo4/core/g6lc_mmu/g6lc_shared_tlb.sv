@@ -242,12 +242,13 @@ module g6lc_shared_tlb #(
 
   logic shared_tlb_access_q, shared_tlb_access_d;
   logic shared_tlb_hit_d;
+  // =0 bypass arm produces these combinationally; the =1 arm is pipelined
+  tlb_update_g6lc_t itlb_update_d0, dtlb_update_d0;
   logic [G6LCCfg.VLEN-1:0] shared_tlb_vaddr_q, shared_tlb_vaddr_d;
 
   logic      [ G6LCCfg.VpnLen-1:0] lu_vpn;
   logic      [SHARED_TLB_WAYS-1:0] vpn0_napot_match;
   logic      [SHARED_TLB_WAYS-1:0] napot_tag_match;
-  pte_g6lc_t                       patched_pte;
 
   logic itlb_req_d, itlb_req_q;
   logic dtlb_req_d, dtlb_req_q;
@@ -358,10 +359,9 @@ module g6lc_shared_tlb #(
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-assign shared_tlb_access_o = shared_tlb_access_q;
-  assign shared_tlb_hit_o = shared_tlb_hit_d;
-  assign shared_tlb_vaddr_o = shared_tlb_vaddr_q;
-  assign itlb_req_o = itlb_req_q;
+  // shared_tlb_access_o / hit_o / vaddr_o / itlb_req_o / itlb|dtlb_update_o
+  // are driven by gen_stlb_lookup_pipe (=1, T+3 registered) or
+  // gen_stlb_lookup_comb (=0, legacy combinational) below.
   assign v_st_enbl = {{v_i, g_st_enbl_i, s_st_enbl_i}, {ld_st_v_i, g_ld_st_enbl_i, s_ld_st_enbl_i}};
   assign lu_vpn = itlb_req_q ? itlb_vpn_q : dtlb_vpn_q;
 
@@ -553,10 +553,8 @@ assign shared_tlb_access_o = shared_tlb_access_q;
 
   always_comb begin : tag_comparison
     shared_tlb_hit_d = 1'b0;
-    dtlb_update_o    = '0;
-    itlb_update_o    = '0;
-    // r63: default so a non-hit path never infers a latch on patched_pte
-    patched_pte      = '0;
+    dtlb_update_d0   = '0;
+    itlb_update_d0   = '0;
     match_asid       = '{default: 0};
     match_vmid       = G6LCCfg.RVH ? '{default: 0} : '{default: 1};
     match_hart       = HART_TAG ? '{default: 0} : '{default: 1};
@@ -566,28 +564,28 @@ assign shared_tlb_access_o = shared_tlb_access_q;
       if (shared_tlb_update_i.valid) begin
         shared_tlb_hit_d = 1'b1;
         if (itlb_req_q) begin
-          itlb_update_o.valid = 1'b1;
-          itlb_update_o.vpn = shared_tlb_update_i.vpn;
-          itlb_update_o.is_page = shared_tlb_update_i.is_page;
-          itlb_update_o.content = shared_tlb_update_i.content;
-          itlb_update_o.g_content = shared_tlb_update_i.g_content;
-          itlb_update_o.v_st_enbl = v_st_enbl[i_req_q][HYP_EXT*2:0];
-          itlb_update_o.asid = shared_tlb_update_i.asid;
-          itlb_update_o.vmid = shared_tlb_update_i.vmid;
-          itlb_update_o.hart = shared_tlb_update_i.hart;
-          itlb_update_o.is_napot_64k = shared_tlb_update_i.is_napot_64k;
+          itlb_update_d0.valid = 1'b1;
+          itlb_update_d0.vpn = shared_tlb_update_i.vpn;
+          itlb_update_d0.is_page = shared_tlb_update_i.is_page;
+          itlb_update_d0.content = shared_tlb_update_i.content;
+          itlb_update_d0.g_content = shared_tlb_update_i.g_content;
+          itlb_update_d0.v_st_enbl = v_st_enbl[i_req_q][HYP_EXT*2:0];
+          itlb_update_d0.asid = shared_tlb_update_i.asid;
+          itlb_update_d0.vmid = shared_tlb_update_i.vmid;
+          itlb_update_d0.hart = shared_tlb_update_i.hart;
+          itlb_update_d0.is_napot_64k = shared_tlb_update_i.is_napot_64k;
 
         end else if (dtlb_req_q) begin
-          dtlb_update_o.valid = 1'b1;
-          dtlb_update_o.vpn = shared_tlb_update_i.vpn;
-          dtlb_update_o.is_page = shared_tlb_update_i.is_page;
-          dtlb_update_o.content = shared_tlb_update_i.content;
-          dtlb_update_o.g_content = shared_tlb_update_i.g_content;
-          dtlb_update_o.v_st_enbl = v_st_enbl[i_req_q][HYP_EXT*2:0];
-          dtlb_update_o.asid = shared_tlb_update_i.asid;
-          dtlb_update_o.vmid = shared_tlb_update_i.vmid;
-          dtlb_update_o.hart = shared_tlb_update_i.hart;
-          dtlb_update_o.is_napot_64k = shared_tlb_update_i.is_napot_64k;
+          dtlb_update_d0.valid = 1'b1;
+          dtlb_update_d0.vpn = shared_tlb_update_i.vpn;
+          dtlb_update_d0.is_page = shared_tlb_update_i.is_page;
+          dtlb_update_d0.content = shared_tlb_update_i.content;
+          dtlb_update_d0.g_content = shared_tlb_update_i.g_content;
+          dtlb_update_d0.v_st_enbl = v_st_enbl[i_req_q][HYP_EXT*2:0];
+          dtlb_update_d0.asid = shared_tlb_update_i.asid;
+          dtlb_update_d0.vmid = shared_tlb_update_i.vmid;
+          dtlb_update_d0.hart = shared_tlb_update_i.hart;
+          dtlb_update_d0.is_napot_64k = shared_tlb_update_i.is_napot_64k;
         end
       end
     end else begin
@@ -613,44 +611,194 @@ assign shared_tlb_access_o = shared_tlb_access_q;
 
         // check if translation is a: S-Stage and G-Stage, S-Stage only or G-Stage only translation and virtualization mode is on/off
         match_stage[i] = shared_tag_rd[i].v_st_enbl == v_st_enbl[i_req_q][HYP_EXT*2:0];
-
-        if (shared_tlb_access_q && shared_tag_valid[i] && match_asid[i] && match_vmid[i] && match_hart[i] && match_stage[i]) begin
-          if (|level_match[i] || napot_tag_match[i]) begin
-            shared_tlb_hit_d = 1'b1;
-            // Prepare PTE with NAPOT patching if needed
-            patched_pte      = pte[i][0];  // take the S‑stage PTE only
-            if (shared_tag_rd[i].is_napot_64k && G6LCCfg.SvnapotEn) begin
-              // replace PPN[3:0] with vaddr[15:12] (equiv. lu_vpn[3:0])
-              patched_pte.ppn[3:0] = lu_vpn[3:0];
-            end
-            if (itlb_req_q) begin
-              itlb_update_o.valid = 1'b1;
-              itlb_update_o.vpn = itlb_vpn_q;
-              itlb_update_o.is_page = shared_tag_rd[i].is_page;
-              itlb_update_o.content = patched_pte;
-              itlb_update_o.g_content = pte[i][HYP_EXT];
-              itlb_update_o.v_st_enbl = shared_tag_rd[i].v_st_enbl;
-              itlb_update_o.asid = tlb_update_asid_q;
-              itlb_update_o.vmid = tlb_update_vmid_q;
-              itlb_update_o.hart = tlb_update_hart_q;
-              itlb_update_o.is_napot_64k = G6LCCfg.SvnapotEn ? shared_tag_rd[i].is_napot_64k : 1'b0;
-            end else if (dtlb_req_q) begin
-              dtlb_update_o.valid = 1'b1;
-              dtlb_update_o.vpn = dtlb_vpn_q;
-              dtlb_update_o.is_page = shared_tag_rd[i].is_page;
-              dtlb_update_o.content = patched_pte;
-              dtlb_update_o.g_content = pte[i][HYP_EXT];
-              dtlb_update_o.v_st_enbl = shared_tag_rd[i].v_st_enbl;
-              dtlb_update_o.asid = tlb_update_asid_q;
-              dtlb_update_o.vmid = tlb_update_vmid_q;
-              dtlb_update_o.hart = tlb_update_hart_q;
-              dtlb_update_o.is_napot_64k = G6LCCfg.SvnapotEn ? shared_tag_rd[i].is_napot_64k : 1'b0;
-            end
-          end
-        end
       end
     end
   end  //tag_comparison
+
+  // Tier B.2: two-stage lookup-compare pipeline (UseSharedTlb=1 only).
+  // The tag/PTE SRAM read is registered (Latency=1); during the following
+  // cycle the per-way match leaves, level/napot results, tag/PTE payload and
+  // the registered request context are all stable. Stage P1 registers that
+  // whole bundle so the deep tag_rd -> match -> patched_pte cone ends at
+  // flops; stage P2 re-assembles the hit/update outputs (way priority =
+  // highest matching index, same as the legacy loop's last-write-wins) and
+  // registers every module output so access/hit/vaddr/req stay cycle-aligned
+  // for the PTW. Both stages are cleared on any flush input so an in-flight
+  // lookup can never leak a stale translation past a fence.
+  if (G6LCCfg.UseSharedTlb) begin : gen_stlb_lookup_pipe
+    // ---- stage P1: match results + payload + context ----
+    logic [SHARED_TLB_WAYS-1:0] mctx_p1;
+    logic [SHARED_TLB_WAYS-1:0] lvl_any_p1, napot_m_p1, svalid_p1, napot64_p1;
+    pte_g6lc_t [SHARED_TLB_WAYS-1:0] pte0_p1, gpte_p1;
+    logic [SHARED_TLB_WAYS-1:0][G6LCCfg.PtLevels-2:0][HYP_EXT:0] ispage_p1;
+    logic [SHARED_TLB_WAYS-1:0][HYP_EXT*2:0] vst_p1;
+    logic acc_p1, ireq_p1, dreq_p1;
+    logic [G6LCCfg.VLEN-1:0] vaddr_p1;
+    logic [G6LCCfg.VLEN-1-12:0] vpn_itlb_p1, vpn_dtlb_p1;
+    logic [G6LCCfg.ASID_WIDTH-1:0] asid_p1;
+    logic [G6LCCfg.VMID_WIDTH-1:0] vmid_p1;
+    logic [$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0] hart_p1;
+
+    // ---- stage P2: assembled + registered outputs ----
+    logic [SHARED_TLB_WAYS-1:0] cand_p2;
+    logic hit_d2;
+    logic [$clog2(SHARED_TLB_WAYS)-1:0] win_way_p2;
+    tlb_update_g6lc_t [0:0] itlb_update_d2, dtlb_update_d2;
+    logic shared_tlb_access_p2_q, shared_tlb_hit_p2_q, itlb_req_p2_q;
+    logic [G6LCCfg.VLEN-1:0] shared_tlb_vaddr_p2_q;
+    // Packed [0:0] keeps the parameter struct type visible to the timing
+    // view (scalar parameter-type decls collapse to an unresolved net and
+    // the P2 flop boundary would be lost).
+    tlb_update_g6lc_t [0:0] itlb_update_p2_q, dtlb_update_p2_q;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p1_regs
+      if (!rst_ni) begin
+        mctx_p1    <= '0;
+        lvl_any_p1 <= '0;
+        {napot_m_p1, svalid_p1, napot64_p1} <= '0;
+        pte0_p1    <= '0;
+        gpte_p1    <= '0;
+        ispage_p1  <= '0;
+        vst_p1     <= '0;
+        {acc_p1, ireq_p1, dreq_p1} <= '0;
+        vaddr_p1   <= '0;
+        vpn_itlb_p1 <= '0;
+        vpn_dtlb_p1 <= '0;
+        asid_p1    <= '0;
+        vmid_p1    <= '0;
+        hart_p1    <= '0;
+      end else if (flush_i | flush_vvma_i | flush_gvma_i) begin
+        mctx_p1    <= '0;
+        lvl_any_p1 <= '0;
+        {napot_m_p1, svalid_p1, napot64_p1} <= '0;
+        pte0_p1    <= '0;
+        gpte_p1    <= '0;
+        ispage_p1  <= '0;
+        vst_p1     <= '0;
+        {acc_p1, ireq_p1, dreq_p1} <= '0;
+        vaddr_p1   <= '0;
+        vpn_itlb_p1 <= '0;
+        vpn_dtlb_p1 <= '0;
+        asid_p1    <= '0;
+        vmid_p1    <= '0;
+        hart_p1    <= '0;
+      end else begin
+        mctx_p1     <= match_asid & match_vmid & match_hart & match_stage;
+        napot_m_p1  <= napot_tag_match;
+        svalid_p1  <= shared_tag_valid;
+        for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
+          // per-way level match: OR over this way's level bits only (the
+          // legacy comb path used |level_match[i]); collapsing the whole
+          // 2-D array would alias every way onto way 0.
+          lvl_any_p1[i] <= |level_match[i];
+          napot64_p1[i] <= shared_tag_rd[i].is_napot_64k;
+          pte0_p1[i]    <= pte[i][0];
+          gpte_p1[i]    <= pte[i][HYP_EXT];
+          ispage_p1[i]  <= shared_tag_rd[i].is_page;
+          vst_p1[i]     <= shared_tag_rd[i].v_st_enbl;
+        end
+        acc_p1       <= shared_tlb_access_q;
+        ireq_p1      <= itlb_req_q;
+        dreq_p1      <= dtlb_req_q;
+        vaddr_p1     <= shared_tlb_vaddr_q;
+        vpn_itlb_p1  <= itlb_vpn_q;
+        vpn_dtlb_p1  <= dtlb_vpn_q;
+        asid_p1      <= tlb_update_asid_q;
+        vmid_p1      <= tlb_update_vmid_q;
+        hart_p1      <= tlb_update_hart_q;
+      end
+    end
+
+    always_comb begin : stlb_p2_asm
+      hit_d2         = 1'b0;
+      itlb_update_d2[0] = '0;
+      dtlb_update_d2[0] = '0;
+      cand_p2        = '0;
+      win_way_p2     = '0;
+      for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
+        cand_p2[i] = acc_p1 && svalid_p1[i] && mctx_p1[i] &&
+                     (lvl_any_p1[i] || napot_m_p1[i]);
+      end
+      // Highest-index candidate wins (legacy last-write-wins). The common
+      // 2-way case collapses to a wire (way0 maps to the '0 default, so the
+      // winner is simply cand_p2[1]); wider configurations keep the scan.
+      if (SHARED_TLB_WAYS == 2) begin
+        win_way_p2 = cand_p2[1];
+      end else begin
+        for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
+          if (cand_p2[i]) win_way_p2 = i[$clog2(SHARED_TLB_WAYS)-1:0];
+        end
+      end
+      hit_d2 = |cand_p2;
+      if (hit_d2 && ireq_p1) begin
+        itlb_update_d2[0].valid = 1'b1;
+        itlb_update_d2[0].vpn = vpn_itlb_p1;
+        itlb_update_d2[0].is_page = ispage_p1[win_way_p2];
+        itlb_update_d2[0].content = pte0_p1[win_way_p2];
+        if (G6LCCfg.SvnapotEn && napot64_p1[win_way_p2])
+          itlb_update_d2[0].content.ppn[3:0] = vpn_itlb_p1[3:0];
+        itlb_update_d2[0].g_content = gpte_p1[win_way_p2];
+        itlb_update_d2[0].v_st_enbl = vst_p1[win_way_p2];
+        itlb_update_d2[0].asid = asid_p1;
+        itlb_update_d2[0].vmid = vmid_p1;
+        itlb_update_d2[0].hart = hart_p1;
+        itlb_update_d2[0].is_napot_64k = G6LCCfg.SvnapotEn ? napot64_p1[win_way_p2] : 1'b0;
+      end
+      if (hit_d2 && dreq_p1) begin
+        dtlb_update_d2[0].valid = 1'b1;
+        dtlb_update_d2[0].vpn = vpn_dtlb_p1;
+        dtlb_update_d2[0].is_page = ispage_p1[win_way_p2];
+        dtlb_update_d2[0].content = pte0_p1[win_way_p2];
+        if (G6LCCfg.SvnapotEn && napot64_p1[win_way_p2])
+          dtlb_update_d2[0].content.ppn[3:0] = vpn_dtlb_p1[3:0];
+        dtlb_update_d2[0].g_content = gpte_p1[win_way_p2];
+        dtlb_update_d2[0].v_st_enbl = vst_p1[win_way_p2];
+        dtlb_update_d2[0].asid = asid_p1;
+        dtlb_update_d2[0].vmid = vmid_p1;
+        dtlb_update_d2[0].hart = hart_p1;
+        dtlb_update_d2[0].is_napot_64k = G6LCCfg.SvnapotEn ? napot64_p1[win_way_p2] : 1'b0;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p2_regs
+      if (!rst_ni) begin
+        shared_tlb_access_p2_q <= 1'b0;
+        shared_tlb_hit_p2_q    <= 1'b0;
+        shared_tlb_vaddr_p2_q  <= '0;
+        itlb_req_p2_q          <= 1'b0;
+        itlb_update_p2_q       <= '0;
+        dtlb_update_p2_q       <= '0;
+      end else if (flush_i | flush_vvma_i | flush_gvma_i) begin
+        shared_tlb_access_p2_q <= 1'b0;
+        shared_tlb_hit_p2_q    <= 1'b0;
+        shared_tlb_vaddr_p2_q  <= '0;
+        itlb_req_p2_q          <= 1'b0;
+        itlb_update_p2_q       <= '0;
+        dtlb_update_p2_q       <= '0;
+      end else begin
+        shared_tlb_access_p2_q <= acc_p1;
+        shared_tlb_hit_p2_q    <= hit_d2;
+        shared_tlb_vaddr_p2_q  <= vaddr_p1;
+        itlb_req_p2_q          <= ireq_p1;
+        itlb_update_p2_q       <= itlb_update_d2;
+        dtlb_update_p2_q       <= dtlb_update_d2;
+      end
+    end
+
+    assign shared_tlb_access_o = shared_tlb_access_p2_q;
+    assign shared_tlb_hit_o    = shared_tlb_hit_p2_q;
+    assign shared_tlb_vaddr_o  = shared_tlb_vaddr_p2_q;
+    assign itlb_req_o          = itlb_req_p2_q;
+    assign itlb_update_o       = itlb_update_p2_q;
+    assign dtlb_update_o       = dtlb_update_p2_q;
+  end else begin : gen_stlb_lookup_comb
+    assign shared_tlb_access_o = shared_tlb_access_q;
+    assign shared_tlb_hit_o    = shared_tlb_hit_d;
+    assign shared_tlb_vaddr_o  = shared_tlb_vaddr_q;
+    assign itlb_req_o          = itlb_req_q;
+    assign itlb_update_o       = itlb_update_d0;
+    assign dtlb_update_o       = dtlb_update_d0;
+  end
 
   // sequential process
   always_ff @(posedge clk_i or negedge rst_ni) begin

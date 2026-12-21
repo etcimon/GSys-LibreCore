@@ -776,9 +776,53 @@ class Remote:
         listed files. ``SYNC_EXCLUDE`` never wins inside included trees under
         rsync first-match rules, so it is not re-applied here; the prune sets
         above remove only bulk that cannot be a remote build input.
+
+        A curated source closure (``build_closure.py`` output, marked by a
+        top-level ``manifest.json``) is self-contained and hash-pinned, so it
+        is shipped whole: the repo-relative ``SYNC_INCLUDE`` whitelist only
+        makes sense for the live monorepo sync and would silently drop closure
+        members living outside those prefixes (e.g. ``verif/net/``, the root
+        ``manifest.json`` itself), which the remote hash check then rejects.
         """
         members: list[str] = []
         skipped: list[str] = []
+
+        # A curated source closure (``build_closure.py`` output, marked by a
+        # top-level ``manifest.json``) is self-contained and hash-pinned, so it
+        # is shipped whole. The repo-relative ``SYNC_INCLUDE`` whitelist and
+        # the repo-layout prune prefixes only make sense for the live monorepo
+        # sync; applying them here would silently drop closure members (the
+        # root ``manifest.json``, ``verif/net/``, …) that the remote hash
+        # check then rejects. Only the generic bulk dir names are pruned.
+        if (srcdir / "manifest.json").is_file():
+            for root_s, dirs, files in os.walk(srcdir, followlinks=False):
+                root_p = Path(root_s)
+                rel_root = root_p.relative_to(srcdir).as_posix()
+                kept: list[str] = []
+                for d in dirs:
+                    if d in self._SYNC_TAR_PRUNE_NAMES:
+                        continue
+                    drel = f"{rel_root}/{d}" if rel_root != "." else d
+                    if (root_p / d).is_symlink():
+                        members.append(drel)
+                        continue
+                    kept.append(d)
+                dirs[:] = kept
+                for fn in files:
+                    fp = root_p / fn
+                    frel = f"{rel_root}/{fn}" if rel_root != "." else fn
+                    if fp.is_symlink() or fp.is_file():
+                        members.append(frel)
+                    elif os.path.lexists(fp):
+                        skipped.append(frel)
+            seen: set[str] = set()
+            out: list[str] = []
+            for m in members:
+                if m not in seen:
+                    seen.add(m)
+                    out.append(m)
+            return sorted(out), skipped
+
         for inc in SYNC_INCLUDE:
             cand = srcdir / inc
             if inc.endswith("/"):

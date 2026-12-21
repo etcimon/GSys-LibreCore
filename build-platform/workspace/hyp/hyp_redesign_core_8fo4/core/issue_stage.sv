@@ -153,7 +153,7 @@ module issue_stage
     // Load store unit FU is ready - EX_STAGE
     input logic lsu_ready_i,
     // Queued LSU posts - EX_STAGE
-    input logic [2:0] lsu_count_i,
+    input logic [3:0] lsu_count_i,
     // Load store unit FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_o,
     input  logic load_early_valid_i,

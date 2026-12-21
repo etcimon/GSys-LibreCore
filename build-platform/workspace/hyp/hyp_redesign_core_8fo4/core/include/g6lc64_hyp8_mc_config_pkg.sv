@@ -76,8 +76,8 @@ package g6lc_config_pkg;
   localparam G6LCConfigDataUserEn = 0;
   localparam G6LCConfigDataUserWidth = G6LCConfigXlen;
 
-  localparam G6LCConfigIcacheByteSize = 16384;
-  localparam G6LCConfigIcacheSetAssoc = 4;
+  localparam G6LCConfigIcacheByteSize = 32768;
+  localparam G6LCConfigIcacheSetAssoc = 8;
   localparam G6LCConfigIcacheLineWidth = 128;
   localparam G6LCConfigDcacheByteSize = 32768;
   localparam G6LCConfigDcacheSetAssoc = 8;
@@ -130,8 +130,8 @@ package g6lc_config_pkg;
   localparam G6LCConfigNrStorePipeRegs = 0;
   localparam G6LCConfigNrLoadBufEntries = 8;
 
-  localparam G6LCConfigRASDepth = 2;
-  localparam G6LCConfigBTBEntries = 32;
+  localparam G6LCConfigRASDepth = 16;
+  localparam G6LCConfigBTBEntries = 128;
   localparam G6LCConfigBHTEntries = 128;
 
   localparam G6LCConfigTvalEn = 1;
@@ -306,7 +306,7 @@ package g6lc_config_pkg;
       FetchUserEn: unsigned'(G6LCConfigFetchUserEn),
       InstrTlbEntries: int'(16),
       DataTlbEntries: int'(16),
-      UseSharedTlb: bit'(0),
+      UseSharedTlb: bit'(1),
       SvnapotEn: bit'(1),
       SstcEn: bit'(1),
       SscofpmfEn: bit'(1),

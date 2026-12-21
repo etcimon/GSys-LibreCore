@@ -697,8 +697,20 @@ def build_registry(root: Path) -> list:
         flist("vf_" + tag, "core", tier, top, CONTROL, CORE_FLIST,
               late_extras=extras, extradefines=defs, expect=tok,
               need_stub=stub, sim_timeout=1200,
+              # tb_g6lc_hyp8_issue's cycle-exact LSU-valid pulse checks need
+              # unoptimized public flops in the full cone too (same flag
+              # lf_issue carries; IRO_LSU_VQ_PULSE1 eval-order).
               # ctrl_dispatch's full-core cone is the fleet's longest
-              # verilate+C++ build (~2 h on ovh_calltorch).
+              # verilate+C++ build (~2 h monolithic on ovh_calltorch).
+              # --output-split 5000 shards the generated C++; the
+              # OPT_*=-O0 overrides drop the giant root TU from -Os to
+              # -O0 (~5.5 min wall observed, vs ~40 min even split).
+              extra_flags=((["--public-flat-rw"] if tag == "ctrl_issue"
+                            else []) +
+                           (["--output-split", "5000",
+                             "-MAKEFLAGS",
+                             "OPT_FAST=-O0 OPT_GLOBAL=-O0 OPT_SLOW=-O0"]
+                            if tag == "ctrl_dispatch" else [])),
               build_timeout=10800 if tag == "ctrl_dispatch" else 2400)
 
     CORE_STANDALONE = [
@@ -768,12 +780,8 @@ def build_registry(root: Path) -> list:
         ("ckpt_ctrl", "tb_g6lc_storamic_checkpoint_ctrl",
          "CHECKPOINT_CTRL_PASS"),
         ("regs", "tb_g6lc_storamic_regs", "STORAMIC_REGS_PASS"),
-        ("origin_q", "tb_g6lc_storamic_origin_queue_hyp8",
-         "ORIGIN_QUEUE_PASS"),
         ("origin_p", "tb_g6lc_storamic_origin_profile_hyp8",
          "ORIGIN_PROFILE_PASS"),
-        ("stq_flush", "tb_g6lc_stq_commit_flush_hyp8",
-         "PASS tb_g6lc_stq_commit_flush"),
         ("ctrl_bridge", "tb_g6lc_storamic_ctrl_bridge",
          "STORAMIC_CTRL_PASS"),
     ]
@@ -785,6 +793,16 @@ def build_registry(root: Path) -> list:
                             "-DG6LC_STORAMIC_MODEL"],
               expect=tok, sim_timeout=1200, hypapu=A(""),
               build_timeout=2400)
+    # These two TBs live in verif/tb/storamic/ but hierarchically probe the
+    # CORE store_unit/store_buffer (dut.store_buffer_i.*, dut.commit_queue_q)
+    # — they need the core cone, not the storamic flists.  BUILD-FAIL under
+    # vf_* since w7; real coverage is the vv_stor_* twins below.
+    skip("vf_stor_origin_q", "storamic", 1, "TB-STALE",
+         "tb_g6lc_storamic_origin_queue_hyp8 probes core store_buffer "
+         "hierarchy; covered by vv_stor_origin_q")
+    skip("vf_stor_stq_flush", "storamic", 1, "TB-STALE",
+         "tb_g6lc_stq_commit_flush_hyp8 probes core commit_queue "
+         "hierarchy; covered by vv_stor_stq_flush")
     skip("vf_stor_route", "storamic", 1, "TB-STALE",
          "tb_g6lc_storamic_checkpoint_route.sv `include \"route-axi-types.svh\" "
          "+ \"route-local-types.svh\" — headers absent from the repo")
@@ -1027,16 +1045,18 @@ def run_vlt(spec: BenchSpec, out: Path, tc: Toolchain) -> dict:
     return _record(out, spec, verdict, time.time() - t0, note)
 
 
-def _expand_flist(path: str, mapping: dict):
+def _expand_flist(path: str, mapping: dict, seen: set = None):
     """Recursively expand a repo flist into (srcs, incs, defs)."""
     srcs, incs, defs = [], [], []
     stack = [path]
-    seen = set()
+    if seen is None:
+        seen = set()
     while stack:
         fl = stack.pop(0)
-        if fl in seen:
+        fl_key = os.path.normpath(fl)  # '/' vs '\\' across hosts/Path str()
+        if fl_key in seen:
             continue
-        seen.add(fl)
+        seen.add(fl_key)
         try:
             fh = open(fl)
         except OSError:
@@ -1072,8 +1092,11 @@ def run_flist(spec: BenchSpec, out: Path, tc: Toolchain) -> dict:
         "__repo__": str(tc.repo),
     }
     srcs, incs, defs = [], [], []
+    fl_seen = set()  # shared across flists: Flist.storamic_soc_hyp8 -f-includes
+    # Flist.storamic_hyp8 — a fresh `seen` per call would expand it twice and
+    # duplicate every storamic source (MODDUP -> pkg wildcard-import ICE).
     for fl in spec.flists:
-        s, i, d = _expand_flist(fl, mapping)
+        s, i, d = _expand_flist(fl, mapping, fl_seen)
         srcs += s
         incs += i
         defs += d
@@ -1096,7 +1119,7 @@ def run_flist(spec: BenchSpec, out: Path, tc: Toolchain) -> dict:
     cmd = [tc.vlt + "/bin/verilator", "--cc", "--main", "--exe", "--build",
            "-j", "4", "--timing", "--assert"] + VLT_WARN_FLAGS + [
            "--top-module", spec.top, "--Mdir", str(obj), "-o", "sim"] \
-        + defs + incs + srcs
+        + spec.extra_flags + defs + incs + srcs
     rc, timed_out = _run_logged(cmd, out, _tool_env(tc), out / "build.log",
                                 spec.build_timeout)
     if rc != 0:

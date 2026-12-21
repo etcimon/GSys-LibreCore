@@ -196,7 +196,7 @@ package g6lc_hyp_pkg;
       RenameResolveStages: 2,
       FreelistBanks: 2,
       IqBanks: 8,
-      IqBankEntries: 4,
+      IqBankEntries: 8,
       // Stalled-IRO WbReserve profile: speculative wakeup is OFF -- the
       // consumer wakes on the registered real-WB capture only. Retained
       // speculation (IqSpecWakeup!=0) is not falsely qualified: the
@@ -271,7 +271,7 @@ package g6lc_hyp_pkg;
       RenameResolveStages: 2,
       FreelistBanks: 2,
       IqBanks: 8,
-      IqBankEntries: 4,
+      IqBankEntries: 8,
       IqSpecWakeup: 0,
       IqSteer: 1'b1,
       FeNextlineUntagged: 1'b1,

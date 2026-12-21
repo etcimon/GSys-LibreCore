@@ -63,8 +63,8 @@ package g6lc_config_pkg;
   localparam G6LCConfigDataUserEn = 0;
   localparam G6LCConfigDataUserWidth = G6LCConfigXlen;
 
-  localparam G6LCConfigIcacheByteSize = 16384;
-  localparam G6LCConfigIcacheSetAssoc = 4;
+  localparam G6LCConfigIcacheByteSize = 32768;
+  localparam G6LCConfigIcacheSetAssoc = 8;
   localparam G6LCConfigIcacheLineWidth = 128;
   localparam G6LCConfigDcacheByteSize = 32768;
   localparam G6LCConfigDcacheSetAssoc = 8;
@@ -131,8 +131,8 @@ package g6lc_config_pkg;
   localparam G6LCConfigNrStorePipeRegs = 0;
   localparam G6LCConfigNrLoadBufEntries = 8;
 
-  localparam G6LCConfigRASDepth = 2;
-  localparam G6LCConfigBTBEntries = 32;
+  localparam G6LCConfigRASDepth = 16;
+  localparam G6LCConfigBTBEntries = 128;
   localparam G6LCConfigBHTEntries = 128;
 
   localparam G6LCConfigTvalEn = 1;
@@ -296,7 +296,7 @@ package g6lc_config_pkg;
       FetchUserEn: unsigned'(G6LCConfigFetchUserEn),
       InstrTlbEntries: int'(16),
       DataTlbEntries: int'(16),
-      UseSharedTlb: bit'(0),
+      UseSharedTlb: bit'(1),
       SvnapotEn: bit'(1),
       SstcEn: bit'(1),
       SscofpmfEn: bit'(1),
@@ -313,7 +313,7 @@ package g6lc_config_pkg;
       L2ByteSize: unsigned'(262144),
       L2SetAssoc: unsigned'(8),
       L2LineWidth: unsigned'(512),
-      L2MshrDepth: unsigned'(2),
+      L2MshrDepth: unsigned'(8),
       L2DataBanks: unsigned'(4),
       L2RoundRobinEn: bit'(1),  // LLC (L2 + L3) round-robin victim: WT data traffic is cacheable here (WtAxiAllocEn)
 `else
@@ -374,7 +374,7 @@ package g6lc_config_pkg;
       L3ByteSize: unsigned'(1048576),
       L3SetAssoc: unsigned'(16),
       L3LineWidth: unsigned'(512),
-      L3MshrDepth: unsigned'(4),
+      L3MshrDepth: unsigned'(8),
       L3DataBanks: unsigned'(4),
 `else
       L3En: bit'(0),
@@ -405,11 +405,41 @@ package g6lc_config_pkg;
       L2CmoEn: bit'(0),
       L2PostedWriteEn: bit'(0),
 `endif
-      L2EarlyBEn: bit'(0),  // lever#1a early store-drain; needs L2PostedWriteEn; default 0 (matches g6lc64_hyp8_mc)
+`ifdef G6LC_HYP8_L3
+      L2EarlyBEn: bit'(1),  // lever#1a early store-drain; needs L2PostedWriteEn (config_pkg.sv:1572)
+`else
+      L2EarlyBEn: bit'(0),
+`endif
       IcacheLineBufEn: bit'(0),
       MultiAluWbEn: bit'(1),
       WriteCombineEn: bit'(1),
+`ifdef G6LC_HYP8_L3
+      L2WriteTrackDepth: unsigned'(32),
+`else
       L2WriteTrackDepth: unsigned'(4),
+`endif
+`ifdef G6LC_HYP8_L3
+      // Scalar-L3 memory-hierarchy unbundling (Tier C.1): adopt the hyp8-mc
+      // validated operating point verbatim (g6lc64_hyp8_mc_config_pkg.sv) —
+      // L2 4-stream/distance-4/stride/quiet-2/warm-evict plus independent deep
+      // L3 8/8/quiet-0 lookahead (mc comment: directed SQL confirmed 82% L2 +
+      // 48.4% L3 hit conversion). L2PfMshrReserve=1 stays below both
+      // L2MshrDepth=8 and L3MshrDepth=8 (config_pkg.sv:1590-1595 legality).
+      L2ReadTrackDepth: unsigned'(8),
+      L2PrefetchEn: bit'(1),
+      L2PfStreams: unsigned'(4),
+      L2PfDistance: unsigned'(4),
+      L2PfStrideEn: bit'(1),
+      L2PfMshrReserve: unsigned'(1),
+      L2PfMaxOutstanding: unsigned'(4),
+      L2PfQuiet: unsigned'(2),
+      L2PfEvictEn: bit'(1),
+      L3PfGeometryEn: bit'(1),
+      L3PfDistance: unsigned'(8),
+      L3PfMaxOutstanding: unsigned'(8),
+      L3PfQuiet: unsigned'(0),
+      L3PrefetchEn: bit'(1),
+`else
       L2ReadTrackDepth: unsigned'(4),
       L2PrefetchEn: bit'(0),
       L2PfStreams: unsigned'(0),
@@ -424,6 +454,7 @@ package g6lc_config_pkg;
       L3PfMaxOutstanding: unsigned'(0),
       L3PfQuiet: unsigned'(0),
       L3PrefetchEn: bit'(0),
+`endif
       SharedTlbDepth: int'(64),
 
       NrLoadPipeRegs: int'(G6LCConfigNrLoadPipeRegs),

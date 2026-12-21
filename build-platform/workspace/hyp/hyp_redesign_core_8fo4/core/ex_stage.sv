@@ -141,7 +141,7 @@ module ex_stage
     // LSU is ready - ISSUE_STAGE (queue has a free slot, not "empty")
     output logic lsu_ready_o,
     // Queued LSU posts - ISSUE_STAGE
-    output logic [2:0] lsu_count_o,
+    output logic [3:0] lsu_count_o,
     // LSU instruction is valid - ISSUE_STAGE
     input logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_i,
     // Load result is valid - ISSUE_STAGE

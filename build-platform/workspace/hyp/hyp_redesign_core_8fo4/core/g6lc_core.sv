@@ -702,7 +702,7 @@ module g6lc_core
   // LSU
   logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_id_ex;
   logic lsu_ready_ex_id;
-  logic [2:0] lsu_count_ex_id;
+  logic [3:0] lsu_count_ex_id;
 
   logic [G6LCCfg.TRANS_ID_BITS-1:0] load_trans_id_ex_id;
   logic [G6LCCfg.XLEN-1:0] load_result_ex_id;

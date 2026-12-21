@@ -849,8 +849,24 @@ module frontend
   localparam int unsigned FE_BLOCK_W = G6LCCfg.FETCH_ALIGN_BITS;
   logic                    resolve_train;
   logic [G6LCCfg.VLEN-1:0] resolve_comp_pc, resolve_nl_pc;
+
+  // Guard predictor tables (next-line, BTB/ITTAGE) against wrong-path
+  // speculative JALR targets carrying non-canonical Sv39 VAs or NULL (0x0).
+  // Architectural mispredict redirects (bp_tgt_q) remain untouched so precise
+  // INSTR_PAGE_FAULT exceptions still fire on real non-canonical/NULL jumps.
+  logic resolve_tgt_sane;
+  if (G6LCCfg.MmuPresent && (G6LCCfg.VLEN > G6LCCfg.SV)) begin : gen_res_tgt_sane
+    assign resolve_tgt_sane =
+        ((&resolved_branch_i.target_address[G6LCCfg.VLEN-1:G6LCCfg.SV-1]) ||
+         !(|resolved_branch_i.target_address[G6LCCfg.VLEN-1:G6LCCfg.SV-1])) &&
+        (|resolved_branch_i.target_address);
+  end else begin : gen_res_tgt_sane_plain
+    assign resolve_tgt_sane = |resolved_branch_i.target_address;
+  end
+
   assign resolve_train   = resolution_for_active && resolved_branch_i.valid
-                           && (resolved_branch_i.cf_type != g6lc_core_pkg::NoCF);
+                           && (resolved_branch_i.cf_type != g6lc_core_pkg::NoCF)
+                           && (!resolved_branch_i.is_taken || resolve_tgt_sane);
   assign resolve_comp_pc = resolved_branch_i.next_pc - G6LCCfg.VLEN'(2);
   assign resolve_nl_pc   = {
       resolve_comp_pc[G6LCCfg.VLEN-1:FE_BLOCK_W],
@@ -1453,7 +1469,8 @@ module frontend
   // only update mispredicted branches e.g. no returns from the RAS
   assign btb_update.valid = resolved_branch_i.valid
                                 & resolved_branch_i.is_mispredict
-                                & (resolved_branch_i.cf_type == g6lc_core_pkg::JumpR);
+                                & (resolved_branch_i.cf_type == g6lc_core_pkg::JumpR)
+                                & resolve_tgt_sane;
   assign btb_update.pc = resolved_branch_i.pc;
   assign btb_update.target_address = resolved_branch_i.target_address;
 

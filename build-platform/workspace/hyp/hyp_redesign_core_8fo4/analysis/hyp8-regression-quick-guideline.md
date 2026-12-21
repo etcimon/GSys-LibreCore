@@ -294,6 +294,21 @@ PASS highlights: `core_stq_zicclsm` 221 s, `ctrl_flu` 238 s, `ctrl_lsq` 113 s,
    instantiate core `store_unit`/`store_buffer` — emitted as `vv_stor_*`
    against the core store cone, both PASS.
 6. **clkskip root**: `VERILATOR_ROOT=…/verilator-v5.008-g6lc-clkskip/runtime`.
+7. **flist `seen` scope** (fixed 2026-12-20, unified runner):
+   `_expand_flist` kept its dedup `seen` per call, so the second storamic
+   flist (`Flist.storamic_soc_hyp8`, which `-f`-includes
+   `Flist.storamic_hyp8`) re-expanded every storamic source → duplicate
+   module decls (MODDUP) → Verilator removed the dup `g6lc_storamic_pkg`
+   → `import g6lc_storamic_pkg::*` Internal Error (V3LinkDot.cpp:792).
+   Fix: share one `seen` (normpath-keyed) across all `spec.flists`.
+   `vf_stor_origin_q`/`vf_stor_stq_flush` reclassified TB-STALE — their
+   TBs probe core `store_unit`/`store_buffer` hierarchy (covered by the
+   `vv_stor_*` twins); they BUILD-FAIL'd under the flist cone since w7.
+8. **Core `t0`/`t1` 55/55 ACTIVE closure + `frontend.sv` predictor-poisoning fix (2026-12-20)**:
+   - **`frontend.sv`** (`15.85` FO4): `tracedb` ingest of `owrt-r132-ready04` (`run_id=13674`) uncovered `14,326` non-canonical Sv39 `ife.priv1.cause12` faults (`122/Mcyc`, ~40× baseline) and `2,481` `ptw.fetch.null` walks caused by speculative wrong-path `JumpR` targets training `g6lc_fe_nextline` and `i_btb`/`i_bp_top`. Added parameterized `resolve_tgt_sane` gating only predictor training (`resolve_train` when taken, `btb_update.valid`); architectural `bp_tgt_q` redirects remain untouched.
+   - **`vf_ctrl_issue`** (`PASS`, `3.3 s`, `checked=99`): added `--public-flat-rw` in `run_hyp8_regress.py` (parity with `lf_issue`).
+   - **`vf_ctrl_dispatch`** (`PASS`, `242 s`, `checked=125`): wired `rvfi_issue_pointer_i(rvfi_iptr)` and `capture_pop_o(dcappop)`, fixed 4-lane `dvalid='1` ghost injection in `drive2`/`drive2_watch`, used `MULT`/`DIV` (`LAT_NONSPEC`) producer + unique `ld21.pc` in Section E, and prefix-legal fill in Section J; added `--output-split 5000` + `-MAKEFLAGS "OPT_FAST=-O0 OPT_GLOBAL=-O0 OPT_SLOW=-O0"` (build time `2460 s -> 242 s`).
+   - All **55/55 ACTIVE core `t0`/`t1` benches** now PASS on `ovh_calltorch` (`unexpected_failures: []`).
 
 ### TB defects found & fixed during the fix waves (all in `verif/tb/`, no RTL)
 

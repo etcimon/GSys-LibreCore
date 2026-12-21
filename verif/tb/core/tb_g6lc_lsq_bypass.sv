@@ -4,7 +4,7 @@
 // Isolated leaf TB for the hyp8 (build-tree) `lsu_bypass` FIFO.
 //
 // rfix131a wedge context: the [smt-stall] hang dump showed `lsu_rdy=0`.
-// In the DEPTH=4 build variant `lsu_ready_o = (count_o < 4)` where
+// In the DEPTH=8 build variant `lsu_ready_o = (count_o < 8)` where
 // `count_o = status_cnt_q`, so lsu_rdy=0 means the bypass occupancy count
 // is >= DEPTH and never drains -> the whole LSU issue path freezes.
 //
@@ -65,7 +65,7 @@ module tb_g6lc_lsq_bypass;
 
   lsu_ctrl_t                 lsu_ctrl_o;
   logic                      ready_o;
-  logic [2:0]                count_o;
+  logic [3:0]                count_o;
 
   lsu_bypass #(
     .G6LCCfg        (CFG),
@@ -91,11 +91,11 @@ module tb_g6lc_lsq_bypass;
   // invariant checks (negedge to avoid racing the posedge capture)
   always @(negedge clk_i) begin
     if (rst_ni) begin
-      // count_o is 3-bit; values 5..7 are impossible for a DEPTH=4 FIFO and
-      // indicate over-count/underflow corruption. count_o==4 (full) is legal
+      // count_o is 4-bit; values 9..15 are impossible for a DEPTH=8 FIFO and
+      // indicate over-count/underflow corruption. count_o==8 (full) is legal
       // but must recover once pops arrive.
-      if (count_o >= 3'd5) begin
-        $display("[byp-wrap] count_o=%0d (>=5) impossible for DEPTH=4 pushes=%0d pops=%0d flushes=%0d",
+      if (count_o >= 4'd9) begin
+        $display("[byp-wrap] count_o=%0d (>=9) impossible for DEPTH=8 pushes=%0d pops=%0d flushes=%0d",
                  count_o, pushes, pops, flushes);
         saw_desync = 1;
       end
@@ -118,18 +118,18 @@ module tb_g6lc_lsq_bypass;
     repeat (4) @(posedge clk_i); rst_ni = 1; @(posedge clk_i); #1;
 
     // ---- scenario A: fill to DEPTH then observe full ----------------------
-    for (int i = 0; i < 4; i++) begin
+    for (int i = 0; i < 8; i++) begin
       push(i[0] ? LOAD : STORE, 6'(i*3+1));
       @(posedge clk_i); #1; pop_ld_i=0; pop_st_i=0; idle();
     end
     @(posedge clk_i); #1;
-    $display("[byp] after 4 pushes: count_o=%0d ready_o=%b (expect cnt=4)", count_o, ready_o);
+    $display("[byp] after 8 pushes: count_o=%0d ready_o=%b (expect cnt=8)", count_o, ready_o);
 
     // ---- scenario B/C: legal drain with correctly typed pops --------------
     // Popping an empty queue or double-popping is outside the producer
     // contract and is not a meaningful occupancy check. Drain exactly the
-    // four live posts with the type selected by the presented head.
-    for (int i = 0; i < 4; i++) begin
+    // eight live posts with the type selected by the presented head.
+    for (int i = 0; i < 8; i++) begin
       if (!lsu_ctrl_o.valid)
         $display("[byp] drain head missing at step %0d count_o=%0d", i, count_o);
       if (lsu_ctrl_o.fu == LOAD) pop_ld_i = 1;
@@ -155,7 +155,7 @@ module tb_g6lc_lsq_bypass;
     for (int i = 0; i < 200; i++) begin
       case (i % 7)
         0,1,2: begin
-          if (count_o < 3'd4)
+          if (count_o < 4'd8)
             push((i%2)?LOAD:STORE, 6'(i));
         end
         3: begin

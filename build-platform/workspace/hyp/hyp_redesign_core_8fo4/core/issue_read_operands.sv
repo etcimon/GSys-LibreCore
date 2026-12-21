@@ -116,8 +116,8 @@ module issue_read_operands
     // Load store unit FU is ready - EX_STAGE
     input logic lsu_ready_i,
     // Posts already in the LSU queue. The two AGU-shadow grants are
-    // counted here; a new grant is refused at 4.
-    input logic [2:0] lsu_count_i,
+    // counted here; a new grant is refused at 8.
+    input logic [3:0] lsu_count_i,
     // Load store unit FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_o,
     // Mult FU is valid - EX_STAGE
@@ -275,7 +275,7 @@ module issue_read_operands
   logic lsu_pipe_q;
   logic lsu_full;
   assign lsu_full = !lsu_ready_i ||
-      ((lsu_count_i + {2'b0, |lsu_valid_q} + {2'b0, lsu_pipe_q}) >= 3'd4);
+      ((lsu_count_i + {3'b0, |lsu_valid_q} + {3'b0, lsu_pipe_q}) >= 4'd8);
   logic [G6LCCfg.NrIssuePorts-1:0] csr_valid_n, csr_valid_q;
   logic [G6LCCfg.NrIssuePorts-1:0] branch_valid_n, branch_valid_q;
   logic [G6LCCfg.NrIssuePorts-1:0] cvxif_valid_n, cvxif_valid_q;

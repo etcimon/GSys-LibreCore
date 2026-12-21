@@ -150,17 +150,19 @@ module tb_g6lc_stlb_rw_hyp8;
     iacc     = 1'b1;
     ihit     = 1'b0;
     iva      = {25'd0, 27'h001_001, 12'd0};
-    tick();
-    stlb_upd = '0;
-    iacc     = 1'b0;
-    #1;
+    tick();                 // collision cycle: fill commits, lookup req regs capture
+    stlb_upd = '0;          // fill is a single-cycle pulse (re-holding rewrites ways)
+    // gen_stlb_lookup_pipe registers the lookup outputs (~T+3); hold iacc until
+    // the registered hit/update outputs have landed.
+    repeat (3) tick();
     check(stlb_hit === 1'b0 && iupd.valid === 1'b0, "S2_NO_RW_ALIAS_FALSE_HIT");
+    iacc     = 1'b0;
     tick();
 
     // S3: Normal lookup of set 0 (VPN=0x001_000) when no write is active MUST hit!
     iacc = 1'b1; ihit = 1'b0;
     iva  = {25'd0, 27'h001_000, 12'd0};
-    tick();
+    repeat (4) tick();
     #1;
     if (!(stlb_hit === 1'b1 && iupd.valid === 1'b1 && iupd.content.ppn === 44'h81000))
       $display("DBG S3 hit=%b iupd_v=%b ppn=%h vld=%b ma=%b ms=%b lm0=%b lm1=%b vpnq=%h tag0=%h",

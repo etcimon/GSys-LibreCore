@@ -838,7 +838,7 @@ module tb_g6lc_hyp8_issue;
   logic     [NPORTS-1:0]          iro_v = '0, iro_ack;
   iro_fwd_t                       iro_fwd = '0;
   logic                           iro_lsu_ready = 1'b1;
-  logic [2:0]                     iro_lsu_count = '0;
+  logic [3:0]                     iro_lsu_count = '0;
   logic     [NPORTS-1:0]          iro_lsu_valid;
 
   issue_read_operands #(
@@ -1000,9 +1000,9 @@ module tb_g6lc_hyp8_issue;
     #2; tick(); tick(); rst_n = 1; #2;
 
     // ============ LSU grant/queue credit (lost-load regression) ============
-    // Depth is 4. lsu_count_i is posts already in the queue. lsu_valid_q
+    // Depth is 8. lsu_count_i is posts already in the queue. lsu_valid_q
     // and the cycle before it are the AGU shadow, not yet in the count.
-    // A new grant is refused only when count + shadow >= 4, or when
+    // A new grant is refused only when count + shadow >= 8, or when
     // lsu_ready_i is low. One strobe no longer skips the next grant
     // (that skip held a stream to one memory op every other cycle).
     // The depth-2 overwrite (hyp8-osbi-ld-diag-r1, tid 5) is the case
@@ -1027,7 +1027,7 @@ module tb_g6lc_hyp8_issue;
     #2;
     check(iro_ack[0], "IRO_LSU_PIPE3_ACK");
     // Queue reports full. The next load waits even though ready was 1.
-    iro_lsu_count = 3'd4; #2;
+    iro_lsu_count = 4'd8; #2;
     check(!iro_ack[0], "IRO_LSU_FULL_BLOCK");
     iro_lsu_count = '0;
     iro_lsu_ready = 1'b0; #2;
@@ -1460,7 +1460,13 @@ module tb_g6lc_hyp8_dispatch;
   assign sb_free_cnt = $clog2(NSB+1)'(NSB - $countones(sb_live));
   sbe_t [NP-1:0]              dsbe;
   logic [NP-1:0][31:0]        dorig = '0;
-  logic [NP-1:0]              dvalid = '0, dack;
+  logic [NP-1:0]              dvalid = '0, dack, dcappop, dpop;
+  // rvfi_issue_pointer_i carries each lane's final trans_id: the head
+  // group's ld_sbe trans_ids are overridden with these live pointers at
+  // head-load, so they must track the presented dsbe ids (tied '0 they
+  // would rewrite every group's trans_id to 0).
+  logic [NP-1:0][TID-1:0]     rvfi_iptr;
+  for (genvar p = 0; p < NP; p++) assign rvfi_iptr[p] = dsbe[p].trans_id;
   // r33: CSR table credit + allocation strobes (driven/observed here —
   // csr_buffer itself is instantiated in the CSR leaf section).
   logic [1:0]                dcsr_credit = '0;
@@ -1532,11 +1538,12 @@ module tb_g6lc_hyp8_dispatch;
       // dispatch_valid_pub_i only feeds the G6LC_MUT_OOO_DISP_SERIAL
       // mutant's publish-valid mux; this bench builds the DISPPIPE
       // capture-FIFO contract, so the scoreboard publish view is dead.
-      .dispatch_valid_pub_i('0), .rvfi_issue_pointer_i('0),
+      .dispatch_valid_pub_i('0), .rvfi_issue_pointer_i(rvfi_iptr),
       .load_early_valid_i(1'b0), .load_early_tid_i('0),
       .sb_free_cnt_i(sb_free_cnt),
       .dispatch_sbe_i(dsbe), .dispatch_orig_i(dorig),
       .dispatch_valid_i(dvalid), .dispatch_ack_o(dack),
+      .capture_pop_o(dcappop), .alloc_valid_o(), .alloc_sbe_o(),
       .issue_sbe_o(isbe), .issue_orig_o(iorig),
       .issue_valid_o(ivalid), .issue_ack_i(iack),
       .issue_spec_ab_o(ispec_ab), .issue_ptid_o(iptid),
@@ -1649,6 +1656,9 @@ module tb_g6lc_hyp8_dispatch;
   // them just before the edge while the offers still stand.
   task automatic tick;
     #1;
+    // DISPPIPE: capture_pop_o strobes the lanes entering the rename pipe at
+    // this edge; pop them from the presentation so they cannot re-capture.
+    dpop = dcappop;
     if (trace_en) begin
       $display("HYP8_DISPATCH_BOUNDARY cyc=%0d dvalid=%02b dack=%02b can_go=%0b ren_stall=%0b rob_full=%0b iq_full=%0b lsq_disp_block=%0b lsq_grp_block=%0b grp_pend=%0b ren_capture=%0b ren_pub=%0b grp_v_q=%02b grp_go=%0b iqdisp_ack=%02b grp_done=%0b ld_free=%0d st_free=%0d ld_full=%0b st_full=%0b is_ld=%02b is_st=%02b ld_alloc=%02b st_alloc=%02b ldv=%08b stv=%08b grp_sbe0_tid=%0d grp_prs1_0=%0d grp_prs2_0=%0d grp_rs1_ready_0=%0b grp_rs2_ready_0=%0b grp_rs3_ready_0=%0b tid_prd_1=%0d ren_int_busy_prd1=%0b wb_v=%04b data_wb_valid=%b data_wb_prd_0=%0d ivalid=%02b iack=%02b",
         cycles, dvalid, dack,
@@ -1663,8 +1673,6 @@ module tb_g6lc_hyp8_dispatch;
         i_dispatch.is_ld, i_dispatch.is_st,
         i_dispatch.ld_alloc, i_dispatch.st_alloc,
         ~i_dispatch.i_lsq.i_slot.ld_inv, ~i_dispatch.i_lsq.i_slot.st_inv,
-        i_dispatch.ren_capture, i_dispatch.ren_pub, i_dispatch.grp_v_q,
-        i_dispatch.grp_go, i_dispatch.iqdisp_ack, i_dispatch.grp_done,
         i_dispatch.grp_sbe_q[0].trans_id,
         i_dispatch.grp_prs1_q[0], i_dispatch.grp_prs2_q[0],
         i_dispatch.grp_rs1_ready[0], i_dispatch.grp_rs2_ready[0],
@@ -1698,6 +1706,7 @@ module tb_g6lc_hyp8_dispatch;
       end
     end
     clk = 1; #2; clk = 0; #2;
+    dvalid &= ~dpop;
     cycles++;
     if (cycles > 2000) $fatal(1, "tb_g6lc_hyp8_dispatch watchdog");
   endtask
@@ -1743,14 +1752,16 @@ module tb_g6lc_hyp8_dispatch;
     $fatal(1, "DISP_GROUP_NEVER_ACKED %s", tag);
   endtask
 
-  // Both lanes of one group.
+  // Both lanes of one group. dvalid must name exactly lanes 0-1: the
+  // dispatch captures every asserted lane, so '1 would inject the stale
+  // dsbe[2:3] entries as ghost ops (NP=4 here, not 2).
   task automatic drive2(input sbe_t e0, input sbe_t e1);
     dack_seen = '0;
     dsbe[0] = e0; dsbe[1] = e1; dorig[0] = 0; dorig[1] = 1;
-    dvalid = '1;
+    dvalid = '0; dvalid[0] = 1'b1; dvalid[1] = 1'b1;
     for (int c = 0; c < 40; c++) begin
       tick();
-      if (&dack_seen) begin dvalid = '0; return; end
+      if (dack_seen[0] && dack_seen[1]) begin dvalid = '0; return; end
     end
     $fatal(1, "DISP_GROUP2_NEVER_ACKED");
   endtask
@@ -1762,17 +1773,14 @@ module tb_g6lc_hyp8_dispatch;
     dsbe[1] = e; dorig[1] = orig; dvalid = 2'b10;
     for (int c = 0; c < 40; c++) begin
       #1;
-      $display("D1 cyc=%0d grpv=%b go=%b iqdack=%b asgn=%0d,%0d dack=%b cap=%b pub=%b",
-        cycles, i_dispatch.grp_v_q, i_dispatch.grp_go,
-        i_dispatch.iqdisp_ack, i_dispatch.i_iq.asgn[0],
-        i_dispatch.i_iq.asgn[1], dack, i_dispatch.ren_capture,
-        i_dispatch.ren_pub);
+      dpop = dcappop;
       for (int p = 0; p < NP; p++)
         if (dack[p]) begin
           dack_seen[p] = 1'b1;
           sb_live[i_dispatch.grp_sbe_q[p].trans_id] = 1'b1;
         end
       clk = 1; #2; clk = 0; #2; cycles++;
+      dvalid &= ~dpop;
       if (dack_seen[1]) begin dvalid = '0; return; end
     end
     $fatal(1, "DISP_LANE1_NEVER_ACKED");
@@ -1783,7 +1791,7 @@ module tb_g6lc_hyp8_dispatch;
   function automatic int iq_occ();
     int n = 0;
     for (int b = 0; b < 8; b++)
-      n += 4 - int'(i_dispatch.i_iq.bank_free[b]);
+      n += int'(H.IqBankEntries) - int'(i_dispatch.i_iq.bank_free[b]);
     return n;
   endfunction
 
@@ -1797,9 +1805,10 @@ module tb_g6lc_hyp8_dispatch;
     occ0 = iq_occ();
     dack_seen = '0;
     dsbe[0] = e0; dsbe[1] = e1; dorig[0] = 0; dorig[1] = 1;
-    dvalid = '1;
+    dvalid = '0; dvalid[0] = 1'b1; dvalid[1] = 1'b1;
     for (int c = 0; c < 40; c++) begin
       #1;
+      dpop = dcappop;
       if ((i_dispatch.iqdisp_ack & i_dispatch.grp_v_q) != '0 &&
           (i_dispatch.iqdisp_ack & i_dispatch.grp_v_q) != i_dispatch.grp_v_q)
         partial = 1;
@@ -1809,10 +1818,11 @@ module tb_g6lc_hyp8_dispatch;
           sb_live[i_dispatch.grp_sbe_q[p].trans_id] = 1'b1;
         end
       clk = 1; #2; clk = 0; #2; cycles++;
-      if (&dack_seen) break;
+      dvalid &= ~dpop;
+      if (dack_seen[0] && dack_seen[1]) break;
     end
     check(!partial, "J_IQDACK_PARTIAL");
-    check(&dack_seen, "J_GROUP_NEVER_ACKED");
+    check(dack_seen[0] && dack_seen[1], "J_GROUP_NEVER_ACKED");
     dvalid = '0;
     repeat (2) tick();
     check(iq_occ() - occ0 == 2, "J_ALLOC_COUNT");
@@ -2038,10 +2048,27 @@ module tb_g6lc_hyp8_dispatch;
     // arbitration order cannot let it stage ahead of the load.
     reset_all();
     vio_cnt = 0; vio_id_last = '0;
-    drive0(alu_sbe(19, 5, 6, 7), 32'hE000_0019, "E_PROD");
+    // LAT_NONSPEC producer (MULT/DIV): never eligible for early_wb_v, so
+    // the store's rs1=5 stays strictly unready until wb_once(19) below —
+    // an ALU producer's fixed-latency speculative wakeup released the
+    // store before the load issued, inverting the AGU event order.
+    begin
+      sbe_t div_prod = alu_sbe(19, 5, 6, 7);
+      div_prod.fu = MULT;
+      div_prod.op = DIV;
+      drive0(div_prod, 32'hE000_0019, "E_PROD");
+    end
     wait_issue(19, 30, "E_PRODUCER_NO_ISSUE");
     drive0(store_sbe(20, 64'h3000, 5), 32'hE000_0020, "E_STORE"); // rs1=5: unready
-    drive0(load_sbe(21, 9, 64'h3000), 32'hE000_0021, "E_LOAD");   // rs1=0: ready
+    begin
+      sbe_t ld21 = load_sbe(21, 9, 64'h3000);
+      // Unique PC: every sbe here defaults pc=0, and earlier sections'
+      // violations trained the memdep wait-table at idx(pc=0).  A pc=0
+      // load would query-hit, lose may_bypass, and deadlock behind the
+      // older-unresolved-store gate instead of speculating past it.
+      ld21.pc = 64'hE000_0021;
+      drive0(ld21, 32'hE000_0021, "E_LOAD");                      // rs1=0: ready
+    end
     // Only the load can present — the store waits on its operand.
     wait_issue(21, 40, "E_LOAD_NO_ISSUE");
     // The load evented while the store was unresolved; no violation may
@@ -2104,11 +2131,13 @@ module tb_g6lc_hyp8_dispatch;
       bit g_pub = 1'b0;
       for (int c = 0; c < 40 && !g_pub; c++) begin
         #1;
+        dpop = dcappop;
         if (i_dispatch.ren_pub) begin
           g_pub    = 1'b1;
           flush_un = 1'b1;      // kill lands at the same posedge as publish
         end
         clk = 1; #2; clk = 0; #2; cycles++;
+        dvalid &= ~dpop;
       end
       check(g_pub, "G_PUBLISH_NEVER");
     end
@@ -2138,11 +2167,13 @@ module tb_g6lc_hyp8_dispatch;
       bit g2_pub = 1'b0;
       for (int c = 0; c < 40 && !g2_pub; c++) begin
         #1;
+        dpop = dcappop;
         if (i_dispatch.ren_pub) begin
           g2_pub  = 1'b1;
           misp    = 1'b1; misp_id = TID'(10);
         end
         clk = 1; #2; clk = 0; #2; cycles++;
+        dvalid &= ~dpop;
       end
       check(g2_pub, "G2_PUBLISH_NEVER");
     end
@@ -2176,8 +2207,10 @@ module tb_g6lc_hyp8_dispatch;
       bit h_cap = 1'b0;
       for (int c = 0; c < 40 && !h_cap; c++) begin
         #1;
+        dpop = dcappop;
         if (i_dispatch.ren_capture) h_cap = 1'b1;
         clk = 1; #2; clk = 0; #2; cycles++;
+        dvalid &= ~dpop;
       end
       check(h_cap, "H_NO_CAPTURE");
     end
@@ -2190,8 +2223,10 @@ module tb_g6lc_hyp8_dispatch;
       bit h_pub = 1'b0;
       for (int c = 0; c < 10; c++) begin
         #1;
+        dpop = dcappop;
         if (i_dispatch.ren_pub) h_pub = 1'b1;
         clk = 1; #2; clk = 0; #2; cycles++;
+        dvalid &= ~dpop;
       end
       check(!h_pub, "H_ORPHAN_PUBLISHED");
     end
@@ -2212,57 +2247,31 @@ module tb_g6lc_hyp8_dispatch;
     // witness's scoreboard.sv:283). Bank targeting: the group captured
     // into grp_v_q at the publish edge meets the IQ one cycle later,
     // when steer_q has already advanced +NP -- a publish at steer s is
-    // dispatched at s+2. A lane-1-only group at publish-steer 0 lands in
-    // bank 3, so three of them leave bank 3 at exactly one free entry;
-    // the closing two-lane group at dispatch-steer 2 sends lane 0 to
-    // bank 2 and lane 1 alone to bank 3. The ack must cover both lanes
-    // in the same cycle and allocate exactly two entries.
+    // dispatched at s+2. steer_q only ever takes {0,4} (+NP mod 8 per
+    // publish), so the four groups of each k dispatch at steers 0,4,0,4
+    // and first-fit from hint steer+lane spreads them over the low
+    // banks; once banks 0/1/4 fill, the steer-4 singles spill onto bank
+    // 5. The ack must cover both lanes in the same cycle and allocate
+    // exactly two entries.
     reset_all();
-    iack = '0;                       // nothing issues: occupancy persists
-    // ROB_N = NSB = 16 live entries at most: three iterations of four
-    // single-lane publishes keep 12 in flight and self-align the steer
-    // (four publishes wrap it), leaving bank 3 at exactly one free for
-    // the closing two-lane group (dispatch-steer 2: lane0 -> bank 2,
-    // lane 1 alone -> bank 3). The poison producer first renames rd=5:
-    // it issues and leaves the IQ, but with iack='0 no writeback ever
-    // retires its prd, so every following alloc with rs1=5 stays
-    // operand-unready and persists in its bank (a ready filler would be
-    // taken by the arbiter and free its slot, as tid1 showed).
-    // Poison producer (bank 2): renames rd=5, issues, leaves the IQ, and
-    // -- with iack='0 -- never writes back, so prd(rs5) stays busy and
-    // every following alloc with rs1=5 stays operand-unready in its bank
-    // (a ready filler is taken by the arbiter and frees its slot).
-    // Its publish shifts the steer by one step: lane-1-only groups then
-    // land on bank 5, and the closing two-lane group (dispatch-steer 4)
-    // sends lane 0 to bank 4 and lane 1 alone to bank 5.
+    iack = '0;                       // no WB: prds stay busy, fillers persist
+    // Poison producer: renames rd=5, issues, leaves the IQ, and -- with
+    // iack='0 -- never writes back, so prd(rs5) stays busy and every
+    // following rs1=5 alloc stays operand-unready in its bank (a ready
+    // filler is taken by the arbiter and frees its slot, as tid1 showed).
     drive0(alu_sbe(0, 5, 3, 3), 32'h6A00_FF00);
-    for (int k = 0; k < 3; k++) begin
-      drive1(alu_sbe(1 + 4*k, 5, 5, 6), 32'h6A00_0000 + k);    // bank 5
-      drive0(alu_sbe(2 + 4*k, 5, 5, 6), 32'h6A00_0100 + k);    // bank 6
-      drive0(alu_sbe(3 + 4*k, 5, 5, 6), 32'h6A00_0200 + k);    // bank 0
-      drive0(alu_sbe(4 + 4*k, 5, 5, 6), 32'h6A00_0300 + k);    // bank 2
-      $display("JDBG k=%0d bf=%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d steer=%0d b5v=%b%b%b%b b5tid=%0d,%0d,%0d,%0d b5iss=%b%b%b%b",
-        k,
-        i_dispatch.i_iq.bank_free[0], i_dispatch.i_iq.bank_free[1],
-        i_dispatch.i_iq.bank_free[2], i_dispatch.i_iq.bank_free[3],
-        i_dispatch.i_iq.bank_free[4], i_dispatch.i_iq.bank_free[5],
-        i_dispatch.i_iq.bank_free[6], i_dispatch.i_iq.bank_free[7],
-        i_dispatch.steer_q,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[0].valid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[1].valid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[2].valid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[3].valid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[0].tid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[1].tid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[2].tid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[3].tid,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[0].issued,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[1].issued,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[2].issued,
-        i_dispatch.i_iq.gen_bank[5].i_bank.e_q[3].issued);
+    // Fill until bank 5 is left with exactly one free entry. Each
+    // single-lane filler is operand-unready (rs1=5 held by the poison
+    // producer) so it persists in its bank; the rotating steer spreads
+    // them and first-fit fills banks 0/4 then 1/5, spilling onto bank 5
+    // once 0/1/4 are full. drive0 adds exactly one entry, so bank_free[5]
+    // cannot skip past 1 -- the loop self-adjusts to IqBankEntries.
+    for (int f = 0; f < 44; f++) begin
+      if (i_dispatch.i_iq.bank_free[5] == 1) break;
+      drive0(alu_sbe(20 + f, 5, 5, 6), 32'h6A00_2000 + f, "J_FILL");
     end
     check(i_dispatch.i_iq.bank_free[5] == 1, "J_FILL_B5");
-    drive2_watch(alu_sbe(13, 0, 5, 6), alu_sbe(14, 0, 5, 6));
+    drive2_watch(alu_sbe(16, 0, 5, 6), alu_sbe(17, 0, 5, 6));
     iack = '1;
 
     // ------------- K: void mispredict on an empty ckpt ring ------------
@@ -7226,6 +7235,10 @@ module tb_g6lc_hyp8_mmu;
     config_pkg::g6lc_user_cfg_t raw = g6lc_config_pkg::g6lc_cfg;
     raw.RVH = rvh;
     raw.SharedTlbDepth = depth;
+    // The depth-0/1 g6lc_tlb_miss_router instances in this miter are the
+    // UseSharedTlb=0 path; force it off so router vs shared_tlb-bypass stay
+    // cycle-comparable (the pipelined shared_tlb adds lookup latency).
+    raw.UseSharedTlb = 1'b0;
     return build_config_pkg::build_config(raw);
   endfunction
   function automatic config_pkg::g6lc_cfg_t g6lc_shared_probe_cfg();

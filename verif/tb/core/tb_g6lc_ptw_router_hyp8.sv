@@ -23,9 +23,12 @@ module tb_g6lc_ptw_router_hyp8;
   import g6lc_core_pkg::*;
 
   function automatic config_pkg::g6lc_cfg_t mk_cfg();
-    config_pkg::g6lc_cfg_t c = g6lc_config_pkg::g6lc_cfg;
-    c.SvpbmtEn  = 1'b1;
-    c.SvnapotEn = 1'b1;
+    // g6lc_tlb_miss_router is the UseSharedTlb=0 path; force it off so the
+    // router-vs-shared_tlb-bypass miter stays cycle-comparable.
+    config_pkg::g6lc_user_cfg_t c = g6lc_config_pkg::g6lc_cfg;
+    c.SvpbmtEn      = 1'b1;
+    c.SvnapotEn     = 1'b1;
+    c.UseSharedTlb  = 1'b0;
     return build_config_pkg::build_config(c);
   endfunction
   localparam config_pkg::g6lc_cfg_t C = mk_cfg();
