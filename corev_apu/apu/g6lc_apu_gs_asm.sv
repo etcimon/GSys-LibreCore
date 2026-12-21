@@ -156,7 +156,9 @@ module g6lc_apu_gs_asm #(
 
     // H-RL6 Domain 3: decoupled 2x8-bit pipelined query counters (pure flop -> +1 <= 6.0 FO4!)
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || qry_clr_i) begin
+      if (!rst_ni) begin
+        pt_lo_q <= 8'h0; pt_cy_q <= 1'b0;
+      end else if (qry_clr_i) begin
         pt_lo_q <= 8'h0; pt_cy_q <= 1'b0;
       end else begin
         if (pv_q) pt_lo_q <= pt_lo_q + 8'd1;
@@ -164,11 +166,14 @@ module g6lc_apu_gs_asm #(
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || qry_clr_i) pt_hi_q <= 8'h0;
+      if (!rst_ni)              pt_hi_q <= 8'h0;
+      else if (qry_clr_i)       pt_hi_q <= 8'h0;
       else if (pt_cy_q)         pt_hi_q <= pt_hi_q + 8'd1;
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || qry_clr_i) begin
+      if (!rst_ni) begin
+        vt_lo_q <= 8'h0; vt_cy_q <= 1'b0;
+      end else if (qry_clr_i) begin
         vt_lo_q <= 8'h0; vt_cy_q <= 1'b0;
       end else begin
         if (emit_ev_q) vt_lo_q <= vt_lo_q + 8'd1;
@@ -176,7 +181,8 @@ module g6lc_apu_gs_asm #(
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || qry_clr_i) vt_hi_q <= 8'h0;
+      if (!rst_ni)              vt_hi_q <= 8'h0;
+      else if (qry_clr_i)       vt_hi_q <= 8'h0;
       else if (vt_cy_q)         vt_hi_q <= vt_hi_q + 8'd1;
     end
 

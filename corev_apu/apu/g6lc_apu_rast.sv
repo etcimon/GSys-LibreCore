@@ -128,7 +128,10 @@ module g6lc_apu_rast
   // TP5 vertex reuse: post-transform cache entries; 0 = reuse off
   parameter int unsigned VtxCacheEntries = 0,
   // FP10-B: on-chip 16x16 tile buffer + 4x4 HiZ early-reject; 0 = off
-  parameter bit TileBufEn = 1'b0
+  parameter bit TileBufEn = 1'b0,
+  // W8: post-VS TES primitive generator + GS primitive assembler between
+  // the VS batch and primitive assembly; 0 = bit-identical legacy path
+  parameter bit TessGsEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -394,7 +397,17 @@ module g6lc_apu_rast
       // (ms_cnxt_w) is exhausted.  Dual-src blend (S_ROP_D1/D2) is the
       // remaining single-sample dst-read path — the oracle has no
       // dual-src support, so it cannot be verified yet.
-      S_ROP_BN       // issue per-sample dst read -> S_MPW/S_ROP_DI|LOP
+      S_ROP_BN,      // issue per-sample dst read -> S_MPW/S_ROP_DI|LOP
+      // W8 TES/GS vertex stages (TessGsEn).  Appended so all earlier state
+      // numbers hold.  Entered from the three post-VS handoffs when the
+      // draw record enables TES or GS; each runs its unit's full
+      // generate/assemble sequence and rejoins primitive assembly on the
+      // original VS records (S_PR_I0).
+      S_TESS_GO,     // pulse u_tess.start_i -> S_TESS_RUN
+      S_TESS_RUN,    // free-run tessellation; latch prim_count on done
+      S_GS_GO,       // pulse u_gs_asm.inv_start_i, clear vertex cursor
+      S_GS_RUN,      // one emit_vtx_i strobe per VS vertex (tag=gs_idx_q)
+      S_GS_END       // wait for the 2-cycle counter pipeline, then join
     } st_e;
     st_e st_q;
 
@@ -446,6 +459,35 @@ module g6lc_apu_rast
     logic        tb_valid_q;
     logic [11:0] tb_tx_q, tb_ty_q;
     logic [31:0] perf_hiz_rej_q;
+
+    // ---- W8 tess_unit + gs_asm (TessGsEn) -------------------------------
+    // Post-VS TES/GS vertex stages inserted between the VS batch and
+    // primitive assembly.  Counters/pulses are observable FSM state; the
+    // units' vertex/primitive payloads are not fed back into
+    // rasterization — S_PR_I0 still consumes the original VS records.
+    logic [31:0] perf_tess_prims_q;
+    logic [31:0] perf_gs_prims_q;
+    logic [31:0] perf_gs_verts_q;
+    logic        perf_gs_clamped_q;
+    logic [6:0]  gs_idx_q;
+    logic [1:0]  gs_wait_q;
+    logic        tess_start_q, gs_start_q, gs_emit_q, gs_endp_q;
+    // registered unit-output taps (driven by the instances below)
+    wire         tess_done_w, gs_clamped_w;
+    wire [15:0]  tess_pcnt_w, gs_prims_w, gs_verts_w;
+    // TES outer levels ride the draw-unused clear_color slots so tests
+    // pass exact FP32 levels with no struct bloat (0 -> default 2.0f);
+    // inner = {outer[0], outer[1]}.
+    wire [3:0][31:0] tess_outer_w = {
+        (dr_q.clear_color[3] != 32'h0) ? dr_q.clear_color[3] : 32'h4000_0000,
+        (dr_q.clear_color[2] != 32'h0) ? dr_q.clear_color[2] : 32'h4000_0000,
+        (dr_q.clear_color[1] != 32'h0) ? dr_q.clear_color[1] : 32'h4000_0000,
+        (dr_q.clear_color[0] != 32'h0) ? dr_q.clear_color[0] : 32'h4000_0000 };
+    // GS max output verts clamped to the assembler's 128-vertex cap.
+    wire [7:0]  gs_maxv_w   = (dr_q.gs_max_verts > 9'd128)
+                              ? 8'd128 : dr_q.gs_max_verts[7:0];
+    // u_tess free-runs while the FSM waits in S_TESS_RUN.
+    wire         tess_vrdy_w = (st_q == S_TESS_RUN);
 
     // ---- fpnew sequencer --------------------------------------------------
     // fp_kind_q 0=fma 1=dsq 2=cvt; fp_o_q: fma 0=FMADD 1=ADD 2=MUL,
@@ -2288,7 +2330,8 @@ module g6lc_apu_rast
                       S_T2YM, S_T2YC, S_T2ZF,
                       S_PR_AREA, S_PR_SHF, S_PR_BBX, S_PR_RCI, S_PR_RCD,
                       S_PR_VF, S_PR_VF2,
-                      S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT})
+                      S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT,
+                      S_TESS_GO, S_TESS_RUN, S_GS_GO, S_GS_RUN, S_GS_END})
           return CL_SETUP;
         if (s inside {S_OC_G1, S_OC_G2, S_OC_G3, S_OC,
                       S_CP_RP0, S_CP_RP1, S_CP_RP2, S_CP_DD, S_CP_DG,
@@ -2598,6 +2641,11 @@ module g6lc_apu_rast
         fshd_q <= 1'b0; fsdp_q <= '0;
         tb_valid_q <= 1'b0; tb_tx_q <= '0; tb_ty_q <= '0;
         perf_hiz_rej_q <= '0;
+        perf_tess_prims_q <= '0; perf_gs_prims_q <= '0;
+        perf_gs_verts_q <= '0; perf_gs_clamped_q <= 1'b0;
+        gs_idx_q <= '0; gs_wait_q <= '0;
+        tess_start_q <= 1'b0; gs_start_q <= 1'b0;
+        gs_emit_q <= 1'b0; gs_endp_q <= 1'b0;
         done_o <= 1'b0; done_pl_o <= '0;
       end else begin
         done_o <= 1'b0;
@@ -3256,8 +3304,12 @@ module g6lc_apu_rast
                 vt_w  <= 5'd0;
                 st_q <= S_VT_F0;
               end else begin
-                // fill complete -> primitive assembly
-                if (dr_q.rast_discard)
+                // fill complete -> W8 TES/GS dispatch or primitive assembly
+                if (TessGsEn && dr_q.tes_en)
+                  st_q <= S_TESS_GO;
+                else if (TessGsEn && dr_q.gs_en)
+                  st_q <= S_GS_GO;
+                else if (dr_q.rast_discard)
                   st_q <= S_BATNEXT;
                 else begin
                   p_q <= '0; base_q <= '0; f_q <= '0;
@@ -3277,7 +3329,11 @@ module g6lc_apu_rast
             // vso is already complete, so skip the wave and the
             // (empty) scatter/fill entirely.
             if (reuse_en && mi_q == 6'd0) begin
-              if (dr_q.rast_discard)
+              if (TessGsEn && dr_q.tes_en)
+                st_q <= S_TESS_GO;
+              else if (TessGsEn && dr_q.gs_en)
+                st_q <= S_GS_GO;
+              else if (dr_q.rast_discard)
                 st_q <= S_BATNEXT;
               else begin
                 p_q <= '0; base_q <= '0; f_q <= '0;
@@ -3330,7 +3386,11 @@ module g6lc_apu_rast
                   mp_ret_q   <= S_VT_SC;
                   mp_acked_q <= 1'b0;
                   st_q <= S_MPW;
-                end else if (dr_q.rast_discard)
+                end else if (TessGsEn && dr_q.tes_en)
+                  st_q <= S_TESS_GO;
+                else if (TessGsEn && dr_q.gs_en)
+                  st_q <= S_GS_GO;
+                else if (dr_q.rast_discard)
                   st_q <= S_BATNEXT;
                 else begin
                   p_q <= '0; base_q <= '0; f_q <= '0;
@@ -3338,6 +3398,75 @@ module g6lc_apu_rast
                 end
               end
             end
+          // ---- W8 TES/GS vertex stages (TessGsEn) -------------------------
+          // Entered from the three post-VS handoffs when the draw record
+          // enables TES or GS.  Each unit free-runs its full
+          // generate/assemble sequence; the rasterizer only consumes the
+          // exact Vulkan query counters, then rejoins primitive assembly
+          // on the original VS records — TES/GS payloads are not
+          // re-rasterized.
+          S_TESS_GO: begin
+            tess_start_q <= 1'b1;
+            st_q <= S_TESS_RUN;
+          end
+          S_TESS_RUN: begin
+            tess_start_q <= 1'b0;
+            if (tess_done_w) begin
+              perf_tess_prims_q <= perf_tess_prims_q +
+                                   {16'h0, tess_pcnt_w};
+              if (TessGsEn && dr_q.gs_en)
+                st_q <= S_GS_GO;
+              else if (dr_q.rast_discard)
+                st_q <= S_BATNEXT;
+              else begin
+                p_q <= '0; base_q <= '0; f_q <= '0;
+                st_q <= S_PR_I0;
+              end
+            end
+          end
+          S_GS_GO: begin
+            gs_start_q <= 1'b1;
+            gs_idx_q   <= '0;
+            gs_emit_q  <= 1'b0;
+            gs_endp_q  <= 1'b0;
+            st_q <= S_GS_RUN;
+          end
+          S_GS_RUN: begin
+            gs_start_q <= 1'b0;
+            if (gs_emit_q) begin
+              // this cycle strobed vertex gs_idx_q; advance the cursor
+              gs_emit_q <= 1'b0;
+              gs_idx_q  <= gs_idx_q + 7'd1;
+            end else if (gs_idx_q < {1'b0, nv_q}) begin
+              // arm the emit strobe for the next cycle (tag = gs_idx_q)
+              gs_emit_q <= 1'b1;
+            end else begin
+              gs_endp_q <= 1'b1;
+              gs_wait_q <= 2'd2;
+              st_q <= S_GS_END;
+            end
+          end
+          S_GS_END: begin
+            gs_endp_q <= 1'b0;
+            // u_gs_asm's prims_total/verts_total/clamped counters sit
+            // behind a 2-cycle emit_ev_q/pv_q pipeline, so dwell until
+            // they have settled before latching the draw's deltas.
+            if (gs_wait_q != 2'd0)
+              gs_wait_q <= gs_wait_q - 2'd1;
+            else begin
+              perf_gs_prims_q   <= perf_gs_prims_q + {16'h0, gs_prims_w};
+              perf_gs_verts_q   <= perf_gs_verts_q + {16'h0, gs_verts_w};
+              perf_gs_clamped_q <= gs_clamped_w;
+              if (dr_q.rast_discard || (gs_prims_w == 16'd0))
+                // zero-output GS invocation draws nothing — retire the
+                // batch without entering the primitive loop (no deadlock)
+                st_q <= S_BATNEXT;
+              else begin
+                p_q <= '0; base_q <= '0; f_q <= '0;
+                st_q <= S_PR_I0;
+              end
+            end
+          end
           // ---- primitive loop ---------------------------------------------
           // Position fetch: two words per vertex, t_q = 0..2
           S_PR_I0: begin
@@ -6270,6 +6399,44 @@ module g6lc_apu_rast
       .res_qx_i(3'h0), .res_qy_i(3'h0),
       .res_valid_o(), .res_rgba_o(),
       .tile_dirty_o());
+
+    // ---- W8: TES primitive generator + GS primitive assembler ----------
+    // TessGsEn gates both units (Enable=0 -> empty gen_off).  The FSM
+    // drives the registered start/emit strobes from S_TESS_*/S_GS_* and
+    // only consumes the query counters; generated vertices/primitives
+    // are not fed back into rasterization.
+    g6lc_apu_tess_unit #(.Enable(TessGsEn)) u_tess (
+      .clk_i(clk_i), .rst_ni(rst_ni),
+      .start_i(tess_start_q),
+      .domain_i(dr_q.tess_domain),
+      .spacing_i(dr_q.tess_spacing),
+      .ccw_i(dr_q.tess_ccw),
+      .point_mode_i(dr_q.tess_point_mode),
+      .outer_i(tess_outer_w),
+      .inner_i({tess_outer_w[1], tess_outer_w[0]}),
+      .busy_o(),
+      .done_o(tess_done_w),
+      .vtx_valid_o(),
+      .vtx_ready_i(tess_vrdy_w),
+      .vtx_u_o(), .vtx_v_o(), .vtx_w_o(),
+      .prim_end_o(),
+      .prim_count_o(tess_pcnt_w));
+    g6lc_apu_gs_asm #(.Enable(TessGsEn), .Streams(4), .MaxVerts(128)) u_gs_asm (
+      .clk_i(clk_i), .rst_ni(rst_ni),
+      .inv_start_i(gs_start_q),
+      .out_topo_i(dr_q.gs_out_prim),
+      .max_verts_i(gs_maxv_w),
+      .emit_vtx_i(gs_emit_q),
+      .end_prim_i(gs_endp_q),
+      .stream_i(2'd0),
+      .vtx_tag_i({25'h0, gs_idx_q}),
+      .prim_valid_o(), .prim_stream_o(), .prim_odd_o(),
+      .prim_v0_o(), .prim_v1_o(), .prim_v2_o(),
+      .qry_clr_i(gs_start_q),
+      .inv_verts_o(),
+      .prims_total_o(gs_prims_w),
+      .verts_total_o(gs_verts_w),
+      .clamped_o(gs_clamped_w));
   end
 endmodule
 
@@ -6283,7 +6450,8 @@ module g6lc_apu_rast_fixture
 #(
   parameter bit Enable = 1'b0,
   parameter int unsigned VtxCacheEntries = 0,
-  parameter bit TileBufEn = 1'b0
+  parameter bit TileBufEn = 1'b0,
+  parameter bit TessGsEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -6330,5 +6498,6 @@ module g6lc_apu_rast_fixture
   logic        scratch_valid_o;
   g6lc_apu_rast #(.Enable(Enable),
                   .VtxCacheEntries(VtxCacheEntries),
-                  .TileBufEn(TileBufEn)) i_dut (.*);
+                  .TileBufEn(TileBufEn),
+                  .TessGsEn(TessGsEn)) i_dut (.*);
 endmodule

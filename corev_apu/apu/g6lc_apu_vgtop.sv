@@ -96,7 +96,9 @@ module g6lc_apu_vgtop
   // drives both from one switch.  0 = single-beat (bit-identical).
   parameter bit          MpBurstEn = 1'b1,
   // FP10-B: on-chip tile buffer + 4x4 HiZ early-reject in the rasterizer
-  parameter bit          TileBufEn = 1'b0
+  parameter bit          TileBufEn = 1'b0,
+  // W8: post-VS TES/GS vertex stages in the rasterizer
+  parameter bit          TessGsEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -847,7 +849,8 @@ module g6lc_apu_vgtop
     g6lc_apu_rast #(.Enable(1'b1), .PerfCountersEn(1'b1),
                     .PerfClassEn(PerfCountersEn),
                     .VtxCacheEntries(VtxCacheEntries),
-                    .TileBufEn(TileBufEn)) i_rast (
+                    .TileBufEn(TileBufEn),
+                    .TessGsEn(TessGsEn)) i_rast (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .work_valid_i(ex_work_v && work_is_draw),
       .work_ready_o(rs_work_rdy),
@@ -1166,7 +1169,8 @@ module g6lc_apu_vgtop_fixture
   parameter int unsigned ShaderCores   = 1,
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
   parameter bit          MpBurstEn = 1'b1,
-  parameter bit          TileBufEn = 1'b0
+  parameter bit          TileBufEn = 1'b0,
+  parameter bit          TessGsEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1229,5 +1233,6 @@ module g6lc_apu_vgtop_fixture
     .ShaderCores(ShaderCores),
     .MpBurstEn(MpBurstEn),
     .TileBufEn(TileBufEn),
+    .TessGsEn(TessGsEn),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule

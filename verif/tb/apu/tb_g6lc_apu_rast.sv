@@ -43,6 +43,9 @@ module tb_g6lc_apu_rast;
   // FP10-B: -GTileBufEn=1 enables the on-chip tile buffer + 4x4 HiZ
   // early-reject in the DUT; default 0 is the dormant bit-identical path.
   parameter bit TileBufEn = 1'b0;
+  // W8: -GTessGsEn=1 enables the post-VS TES/GS vertex stages; default 0
+  // is the dormant bit-identical path.
+  parameter bit TessGsEn = 1'b0;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
@@ -104,7 +107,8 @@ module tb_g6lc_apu_rast;
   g6lc_apu_rast #(.Enable(1'b1), .PerfCountersEn(1'b1),
                   .PerfClassEn(1'b1),
                   .VtxCacheEntries(VtxCacheEntries),
-                  .TileBufEn(TileBufEn)) dut (
+                  .TileBufEn(TileBufEn),
+                  .TessGsEn(TessGsEn)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .work_valid_i(w_v), .work_ready_o(w_r),
     .work_i(w_o), .rd_i(rd),
@@ -963,6 +967,9 @@ module tb_g6lc_apu_rast;
   int c2_cyc;
   int occ0;
   int hiz0;
+  // W8 TES/GS counter snapshots (free-running, diffed across each draw)
+  int tess0, gsp0, gsv0;
+  bit gsc0;
 
   initial begin
     rd = '{op: APU_RAST_OP_NONE, default: '0}; w_o = '0; w_v = 1'b0;
@@ -5209,6 +5216,175 @@ module tb_g6lc_apu_rast;
                dut.gen_on.perf_hiz_rej_q - 32'(hiz0));
       if (dut.gen_on.perf_hiz_rej_q <= 32'(hiz0))
         fail("case95 HiZ early-reject did not fire");
+    end
+
+    // ================= case 96: W8 TES primitive generator ==============
+    // A TES-enabled draw (quad domain, equal spacing, CCW) runs u_tess
+    // through its full generate sequence and must retire DONE_OK; with
+    // TessGsEn=1 the cumulative primitive counter must advance (a quad
+    // patch at outer=4.0 -> a 4x4 grid = 32 triangles).
+    cases++;
+    d = mk_clear();
+    d.clear_color[0] = 32'h00000000;
+    d.clear_color[1] = 32'h00000000;
+    d.clear_color[2] = 32'h00000000;
+    d.clear_color[3] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    // opaque-red right triangle screen (4,4),(28,4),(4,28); hypotenuse
+    // x+y<=32 covers pixel (8,8) well inside the 32x32 target
+    put_vert(0, 32'hBF400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(1, 32'h3F400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(2, 32'hBF400000, 32'h3F400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    d = mk_draw();
+    d.tes_en        = 1'b1;
+    d.tess_domain   = 2'd1;        // quads
+    d.tess_spacing  = 2'd0;        // equal
+    d.tess_ccw      = 1'b1;
+    // clear_color doubles as the TES outer/inner level slots (unused on
+    // a DRAW record): all four = 4.0f -> outer=4.0, inner={4.0,4.0}
+    d.clear_color[0] = 32'h40800000;
+    d.clear_color[1] = 32'h40800000;
+    d.clear_color[2] = 32'h40800000;
+    d.clear_color[3] = 32'h40800000;
+    tess0 = int'(dut.gen_on.perf_tess_prims_q);
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case96 code=%0d", w_dpl.code));
+    if (TessGsEn) begin
+      checks++;
+      $display("RAST_INFO case96 tess_prims=%0d",
+               dut.gen_on.perf_tess_prims_q - 32'(tess0));
+      if (dut.gen_on.perf_tess_prims_q <= 32'(tess0))
+        fail("case96 TES primitive counter did not advance");
+    end
+
+    // ================= case 97: W8 GS primitive assembler ===============
+    // 97a: TRI_STRIP, max_verts=6 (> the 3 emitted verts) -> 1 prim,
+    //      3 verts accepted, no clamp; the triangle still rasterizes.
+    // 97b: max_verts=0 -> zero-output invocation: DONE_OK without
+    //      deadlock, counters do not advance, clamped=1, fb stays black.
+    // 97c: 6-vertex draw, max_verts=3 -> verts clamp to 3 (1 TRI_STRIP
+    //      prim), clamped=1.
+    cases++;
+    // ---- 97a ---------------------------------------------------------
+    d = mk_clear();
+    d.clear_color[0] = 32'h00000000;
+    d.clear_color[1] = 32'h00000000;
+    d.clear_color[2] = 32'h00000000;
+    d.clear_color[3] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    put_vert(0, 32'hBF400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(1, 32'h3F400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(2, 32'hBF400000, 32'h3F400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    d = mk_draw();
+    d.gs_en        = 1'b1;
+    d.gs_out_prim  = 2'd2;          // TRIANGLE_STRIP
+    d.gs_max_verts = 9'd6;
+    gsp0 = int'(dut.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.perf_gs_verts_q);
+    gsc0 = dut.gen_on.perf_gs_clamped_q;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case97a code=%0d", w_dpl.code));
+    if (TessGsEn) begin
+      checks += 3;
+      $display("RAST_INFO case97a gs_prims=%0d gs_verts=%0d clamped=%0d",
+               dut.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
+        fail("case97a GS prim counter != +1");
+      if ((dut.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
+        fail("case97a GS vert counter != +3");
+      if (dut.gen_on.perf_gs_clamped_q !== 1'b0)
+        fail("case97a GS unexpectedly clamped");
+    end
+    // the original triangle still rasterizes (GS does not re-feed)
+    checks++;
+    if (px_bad(fbpx(8, 8), 32'hFF0000FF, 2))
+      fail($sformatf("case97a px(8,8)=%08x exp~FF0000FF", fbpx(8, 8)));
+
+    // ---- 97b ---------------------------------------------------------
+    d = mk_clear();
+    d.clear_color[0] = 32'h00000000;
+    d.clear_color[1] = 32'h00000000;
+    d.clear_color[2] = 32'h00000000;
+    d.clear_color[3] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    put_vert(0, 32'hBF400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(1, 32'h3F400000, 32'hBF400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(2, 32'hBF400000, 32'h3F400000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    d = mk_draw();
+    d.gs_en        = 1'b1;
+    d.gs_out_prim  = 2'd2;
+    d.gs_max_verts = 9'd0;          // zero-output GS invocation
+    gsp0 = int'(dut.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.perf_gs_verts_q);
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case97b code=%0d (zero-output GS deadlock?)",
+                     w_dpl.code));
+    if (TessGsEn) begin
+      checks += 3;
+      $display("RAST_INFO case97b gs_prims=%0d gs_verts=%0d clamped=%0d",
+               dut.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd0)
+        fail("case97b GS prim counter advanced on zero-output");
+      if ((dut.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd0)
+        fail("case97b GS vert counter advanced on zero-output");
+      if (dut.gen_on.perf_gs_clamped_q !== 1'b1)
+        fail("case97b GS clamp flag not set");
+      // zero-output GS draws nothing -> the covered pixel stays black.
+      // (Only when TessGsEn=1: with the stage dormant the draw rasterizes
+      // normally and (8,8) is the red triangle, verified in 97a.)
+      checks++;
+      if (px_bad(fbpx(8, 8), 32'hFF000000, 2))
+        fail($sformatf("case97b px(8,8)=%08x exp~FF000000 (not black)",
+                       fbpx(8, 8)));
+    end
+
+    // ---- 97c ---------------------------------------------------------
+    // 6-vertex TRIANGLE_LIST (two triangles) but max_verts=3: only the
+    // first 3 emits are accepted -> verts +3 (clamped), TRI_STRIP -> +1.
+    put_vert(3, 32'h3F400000, 32'h3F400000,
+                32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
+    put_vert(4, 32'hBE800000, 32'h3F400000,
+                32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
+    put_vert(5, 32'h3F400000, 32'hBE800000,
+                32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
+    d = mk_draw();
+    d.gs_en        = 1'b1;
+    d.gs_out_prim  = 2'd2;
+    d.gs_max_verts = 9'd3;
+    d.vertex_count = 6;              // two triangles, one draw/batch
+    gsp0 = int'(dut.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.perf_gs_verts_q);
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case97c code=%0d", w_dpl.code));
+    if (TessGsEn) begin
+      checks += 3;
+      $display("RAST_INFO case97c gs_prims=%0d gs_verts=%0d clamped=%0d",
+               dut.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
+        fail("case97c GS prim counter != +1");
+      if ((dut.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
+        fail("case97c GS vert counter != +3 (clamped)");
+      if (dut.gen_on.perf_gs_clamped_q !== 1'b1)
+        fail("case97c GS clamp flag not set");
     end
 
     // ---- report ---------------------------------------------------------
