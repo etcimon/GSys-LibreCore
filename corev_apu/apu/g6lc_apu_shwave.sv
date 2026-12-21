@@ -17,8 +17,9 @@
 // runs the waves round-robin at instruction granularity so
 // OpControlBarrier is a rendezvous (finished waves count arrived).
 // OpPhi reads a per-phi {parent,value} table written by shmod.
-// Matrix ops are lane micro-sequences over the OpDot fold
-// (MatHelperEn exists for §8 but instantiates nothing in 4b).
+// Matrix ops are lane micro-sequences over the OpDot fold; the §8
+// cooperative-matrix MAC tile (g6lc_apu_mathelper) is instantiated below
+// under MatHelperEn but stays dormant until a cooperative path drives it.
 //
 // FP32 arithmetic uses the proven IEEE units: fpnew_fma ×32
 // (lane × component), fpnew_divsqrt_multi ×8 iterated per component,
@@ -190,7 +191,7 @@ module g6lc_apu_shwave
   parameter int unsigned WaitBound     = 32'd4096,
   parameter int unsigned CfDepth       = 8,
   parameter int unsigned CallDepth     = 8,     // G3a-i call-stack bound
-  parameter bit          MatHelperEn   = 1'b0,  // §8 — unused in 4b
+  parameter bit          MatHelperEn   = 1'b0,  // §8 cooperative-matrix MAC tile
   // W1.5 counters: where the dispatch spent its cycles.  0 = no cells.
   parameter bit          PerfCountersEn = 1'b0,
   // SP1 decoded-row cache: pcs of a committed module resolve their
@@ -11025,6 +11026,34 @@ module g6lc_apu_shwave
                  lsu_wg_q, lsu_dev_q, lsu_scr_q, lsu_oth_q);
     end
     // pragma translate_on
+    // §8 VK_KHR_cooperative_matrix MatHelper MAC tile unit (W6).  Streams
+    // A[m,k]*B[k,n]+C[m,n] over its element read port; dormant until a
+    // cooperative-matrix shader path drives start_i.  Enable=MatHelperEn
+    // keeps the MatHelperEn=0 arm bit-identical (all outputs tied 0).
+    g6lc_apu_mathelper #(.Enable(MatHelperEn), .MatM(8), .MatN(8), .MatK(8))
+    u_mathelper (
+      .clk_i      (clk_i),
+      .rst_ni     (rst_ni),
+      .start_i    (1'b0),
+      .mode_i     (3'd0),
+      .sat_i      (1'b0),
+      .a_data_i   (32'h0),
+      .b_data_i   (32'h0),
+      .c_data_i   (32'h0),
+      // read/result/status outputs have no consumer until a cooperative-
+      // matrix shader path drives start_i; explicitly left open.
+      .rd_en_o    (),
+      .rd_m_o     (),
+      .rd_n_o     (),
+      .rd_k_o     (),
+      .out_valid_o(),
+      .out_m_o    (),
+      .out_n_o    (),
+      .out_data_o (),
+      .busy_o     (),
+      .done_o     (),
+      .perf_ops_o ()
+    );
   end
 endmodule
 
@@ -11050,6 +11079,7 @@ module g6lc_apu_shwave_fixture
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   parameter int unsigned WaitBound     = 32'd4096,
   parameter int unsigned CallDepth     = 8,
+  parameter bit          MatHelperEn   = 1'b0,
   parameter bit          PerfCountersEn = 1'b0,
   parameter int unsigned RowCacheEntries = 1024
 ) (
@@ -11123,7 +11153,8 @@ module g6lc_apu_shwave_fixture
       .ShaderInit(ShaderInit), .ShaderMembers(ShaderMembers),
       .ScratchBytes(ScratchBytes), .SlabBytes(SlabBytes),
       .ShaderBudget(ShaderBudget), .WaitBound(WaitBound),
-      .CallDepth(CallDepth), .PerfCountersEn(PerfCountersEn),
+      .CallDepth(CallDepth), .MatHelperEn(MatHelperEn),
+      .PerfCountersEn(PerfCountersEn),
       .RowCacheEntries(RowCacheEntries)
     ) i_dut (.*);
 endmodule
