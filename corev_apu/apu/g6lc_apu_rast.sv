@@ -756,12 +756,12 @@ module g6lc_apu_rast
       if (f == 8'(APU_IMG_FMT_R16G16B16A16_SFLOAT)) return 4'd8;
       return 4'd4;
     endfunction
-    // colour formats that carry no blending: integer RGBA8, the raw32
-    // single-word formats, and the sub-word formats (their dst decode
-    // is not implemented — blendEnable on them is refused UNSUPPORTED)
+    // colour formats that carry no blending: integer RGBA8 and the raw32
+    // single-word formats.  R8_UNORM, R8G8_UNORM and R16G16B16A16_SFLOAT
+    // are blendable — f_dec_i2f decodes the sub-word dst lanes and
+    // S_ROP_DI decodes the fp16 dst beat directly.
     function automatic logic f_noblend(input logic [7:0] f);
-      return f == 8'(APU_IMG_FMT_R8G8B8A8_UINT) || f_is_raw32(f) ||
-             f_cbpp(f) != 4'd4;
+      return f == 8'(APU_IMG_FMT_R8G8B8A8_UINT) || f_is_raw32(f);
     endfunction
     // color-attachment format legality
     function automatic logic f_cfmt_ok(input logic [7:0] f);
@@ -1986,12 +1986,30 @@ module g6lc_apu_rast
     // RP3 dst decode: the per-channel I2F operand and scale factor,
     // identical to the values the serial S_ROP_DI/S_ROP_DM states used.
     function automatic logic [31:0] f_dec_i2f(input logic [1:0] ch);
-      f_dec_i2f = (f_is_srgb(dr_q.ca[at_q].fmt) && ch != 2'd3)
-        ? {16'h0, APU_SRGB_TO_LIN[
-            mp_res_q[32*fr_px[0] +
-                     8*f_cbyte(dr_q.ca[at_q].fmt, ch) +: 8]]}
-        : {24'h0, mp_res_q[32*fr_px[0] +
-                          8*f_cbyte(dr_q.ca[at_q].fmt, ch) +: 8]};
+      logic [3:0] bpp;
+      logic [2:0] lane;
+      bpp  = f_cbpp(dr_q.ca[at_q].fmt);
+      lane = 3'((32'(fr_px) * 32'(bpp)) & 7);
+      if (bpp == 4'd1) begin
+        // R8_UNORM: one byte per pixel at lane; absent G/B read 0 and
+        // the synthesized alpha reads 255 (x1/255 = 1.0f)
+        f_dec_i2f = (ch == 2'd0) ? {24'h0, mp_res_q[8*lane +: 8]}
+                  : (ch == 2'd3) ? 32'd255
+                  : 32'd0;
+      end else if (bpp == 4'd2) begin
+        // R8G8_UNORM: R at lane, G at lane+1; absent B reads 0, alpha 1.0
+        f_dec_i2f = (ch == 2'd0) ? {24'h0, mp_res_q[8*lane +: 8]}
+                  : (ch == 2'd1) ? {24'h0, mp_res_q[8*(lane + 3'd1) +: 8]}
+                  : (ch == 2'd3) ? 32'd255
+                  : 32'd0;
+      end else begin
+        f_dec_i2f = (f_is_srgb(dr_q.ca[at_q].fmt) && ch != 2'd3)
+          ? {16'h0, APU_SRGB_TO_LIN[
+              mp_res_q[32*fr_px[0] +
+                       8*f_cbyte(dr_q.ca[at_q].fmt, ch) +: 8]]}
+          : {24'h0, mp_res_q[32*fr_px[0] +
+                            8*f_cbyte(dr_q.ca[at_q].fmt, ch) +: 8]};
+      end
     endfunction
     function automatic logic [31:0] f_dec_scale(input logic [1:0] ch);
       f_dec_scale = (f_is_srgb(dr_q.ca[at_q].fmt) && ch != 2'd3)
@@ -5499,7 +5517,24 @@ module g6lc_apu_rast
           // lands the last MUL, then runs 1-dst.a through the normal
           // fp wait so S_BL_SAT captures it and picks the blend op.
           S_ROP_DI: begin
-            if (dd_q != 4'd8) begin
+            if (f_cbpp(dr_q.ca[at_q].fmt) == 4'd8) begin
+              // RGBA16F dst decode: the whole 8 B beat is four fp16
+              // channels (little-endian R,G,B,A, matching rop_pix64's
+              // store packing).  Decode all four to f32 in one cycle —
+              // the UNORM i2f+scale pipeline below does not apply —
+              // then run the usual 1-dst.a precompute for
+              // SRC_ALPHA_SATURATE before the blend states.
+              dst_q[0] <= f_f16_f32(mp_res_q[15:0]);
+              dst_q[1] <= f_f16_f32(mp_res_q[31:16]);
+              dst_q[2] <= f_f16_f32(mp_res_q[47:32]);
+              dst_q[3] <= f_f16_f32(mp_res_q[63:48]);
+              fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
+              fp_a_q <= '0;
+              fp_b_q <= 32'h3F800000;
+              fp_c_q <= f_f16_f32(mp_res_q[63:48]);
+              fp_ret_q <= S_BL_SAT;
+              t_fpgo();
+            end else if (dd_q != 4'd8) begin
               fp_iss_q <= 1'b1;
               unique case (dd_q)
                 4'd0: begin fp_kind_q <= 2'd2; fp_o_q <= 2'd0;

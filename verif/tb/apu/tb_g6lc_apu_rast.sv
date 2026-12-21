@@ -4498,20 +4498,92 @@ module tb_g6lc_apu_rast;
     checks++;
     if (mism != 0) fail($sformatf("case75 mism=%0d", mism));
 
-    // ============ case 76: refuse blending, XOR encoded R8/RG8 =====
+    // ============ case 76: R8/RG8 blend + XOR logic-op =============
+    // Mandatory COLOR_ATTACHMENT_BLEND for the two sub-word UNORM
+    // formats.  Flat src (alpha 0.25) over a known clear with
+    // SRC_ALPHA/ONE_MINUS_SRC_ALPHA/ADD gives res = src*0.25 + dst*0.75
+    // per present channel; R8 stores only R, RG8 stores R and G.  The
+    // whole-32x32 per-pixel byte check also proves the sub-word write
+    // strobes touch only each pixel's own beat lanes.
     cases++;
+    ref_xi = '{512, 7168, 1536}; ref_yi = '{512, 1536, 7680};
+    // ---- R8_UNORM blend: clear R=0.5->byte 128, src R=1.0 A=0.25 ----
     d = mk_clear();
     d.ca[0].fmt = 8'(APU_IMG_FMT_R8_UNORM);
-    d.clear_color[0] = 32'h3E800000;
+    d.clear_color[0] = 32'h3F000000;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    put_vert(0, 32'hBF600000, 32'hBF600000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
+    put_vert(1, 32'h3F400000, 32'hBF200000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
+    put_vert(2, 32'hBF200000, 32'h3F600000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
     d = mk_draw();
     d.ca[0].fmt = 8'(APU_IMG_FMT_R8_UNORM);
-    d.blend[0].en = 1'b1;
+    d.blend[0] = '{en: 1'b1,
+                  src_c: APU_RAST_BF_SRC_ALPHA,
+                  dst_c: APU_RAST_BF_OM_SRC_ALPHA,
+                  op_c:  APU_RAST_BO_ADD,
+                  src_a: APU_RAST_BF_ONE,
+                  dst_a: APU_RAST_BF_ZERO,
+                  op_a:  APU_RAST_BO_ADD,
+                  mask:  4'hF,
+                  pad:   '0};
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     checks++;
-    if (w_dpl.code != APU_SH_DONE_UNSUPPORTED)
-      fail($sformatf("case76 r8+blend code=%0d exp UNSUPPORTED",
-                     w_dpl.code));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case76 r8+blend code=%0d", w_dpl.code));
+    // covered: 1.0*0.25 + (128/255)*0.75 = 0.6265 -> byte 160 (0xa0)
+    for (int y = 0; y < 32; y++)
+      for (int x = 0; x < 32; x++) begin
+        checks++;
+        if (ref_px(x, y) == 32'hFFFF_FFFF) begin
+          if (r8px(x, y) != 8'h80)
+            fail($sformatf("case76 r8 out px(%0d,%0d)=%02x exp 80",
+                           x, y, r8px(x, y)));
+        end else if (r8px(x, y) != 8'hA0)
+          fail($sformatf("case76 r8 px(%0d,%0d)=%02x exp a0",
+                         x, y, r8px(x, y)));
+      end
+    // ---- R8G8_UNORM blend: clear {R=0.5->128,G=0.25->64}, src G=0.5 --
+    d = mk_clear();
+    d.ca[0].fmt = 8'(APU_IMG_FMT_R8G8_UNORM);
+    d.clear_color[0] = 32'h3F000000;
+    d.clear_color[1] = 32'h3E800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    put_vert(0, 32'hBF600000, 32'hBF600000,
+                32'h3F800000, 32'h3F000000, 32'h00000000, 32'h3E800000);
+    put_vert(1, 32'h3F400000, 32'hBF200000,
+                32'h3F800000, 32'h3F000000, 32'h00000000, 32'h3E800000);
+    put_vert(2, 32'hBF200000, 32'h3F600000,
+                32'h3F800000, 32'h3F000000, 32'h00000000, 32'h3E800000);
+    d = mk_draw();
+    d.ca[0].fmt = 8'(APU_IMG_FMT_R8G8_UNORM);
+    d.blend[0] = '{en: 1'b1,
+                  src_c: APU_RAST_BF_SRC_ALPHA,
+                  dst_c: APU_RAST_BF_OM_SRC_ALPHA,
+                  op_c:  APU_RAST_BO_ADD,
+                  src_a: APU_RAST_BF_ONE,
+                  dst_a: APU_RAST_BF_ZERO,
+                  op_a:  APU_RAST_BO_ADD,
+                  mask:  4'hF,
+                  pad:   '0};
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    checks++;
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case76 rg8+blend code=%0d", w_dpl.code));
+    // covered: R->160, G=0.5*0.25+(64/255)*0.75=0.3132 -> 80 ({g,r}=50a0)
+    for (int y = 0; y < 32; y++)
+      for (int x = 0; x < 32; x++) begin
+        checks++;
+        if (ref_px(x, y) == 32'hFFFF_FFFF) begin
+          if (rg8px(x, y) != 16'h4080)
+            fail($sformatf("case76 rg8 out px(%0d,%0d)=%04x exp 4080",
+                           x, y, rg8px(x, y)));
+        end else if (rg8px(x, y) != 16'h50A0)
+          fail($sformatf("case76 rg8 px(%0d,%0d)=%04x exp 50a0",
+                         x, y, rg8px(x, y)));
+      end
     // Distinct bytes in both halves of a beat expose destination aliasing.
     for (int i = 0; i < 3; i++) begin
       apwr(VB + i*24 + 8, f2s(0.25));
@@ -4635,31 +4707,52 @@ module tb_g6lc_apu_rast;
       if (mism != 0) fail($sformatf("case78 mism=%0d cov=%0d", mism, ncov));
     end
 
-    // ============ case 79: RGBA16F blend refused ===================
-    // No fp16 dst decode exists, so blendEnable is refused at record
-    // legality (UNSUPPORTED, nothing drawn) exactly like the sub-word
-    // formats; the attachment keeps its clear.
+    // ============ case 79: RGBA16F blend ===========================
+    // fp16 dst decode (S_ROP_DI cbpp==8) feeds the same fp32 blend
+    // states, and rop_pix64 stores the result back to fp16.  Flat HDR
+    // src (1.5,0.25,-1.0,0.5) over clear (0.5,1.0,0.0,1.0) with
+    // ONE/ONE/ADD on colour and alpha gives src+dst per channel —
+    // every result >1.0 stays exactly fp16-representable.
     cases++;
     d = mk_clear();
     d.ca[0].fmt = 8'(APU_IMG_FMT_R16G16B16A16_SFLOAT);
-    d.clear_color[0] = 32'h3F000000;
-    d.clear_color[1] = 32'h3F800000;
-    d.clear_color[2] = 32'h00000000;
-    d.clear_color[3] = 32'h3F800000;
+    d.clear_color[0] = 32'h3F000000;   // R 0.5 -> f16 3800
+    d.clear_color[1] = 32'h3F800000;   // G 1.0 -> f16 3C00
+    d.clear_color[2] = 32'h00000000;   // B 0.0 -> f16 0000
+    d.clear_color[3] = 32'h3F800000;   // A 1.0 -> f16 3C00
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    put_vert(0, 32'hBF600000, 32'hBF600000,
+                32'h3FC00000, 32'h3E800000, 32'hBF800000, 32'h3F000000);
+    put_vert(1, 32'h3F400000, 32'hBF200000,
+                32'h3FC00000, 32'h3E800000, 32'hBF800000, 32'h3F000000);
+    put_vert(2, 32'hBF200000, 32'h3F600000,
+                32'h3FC00000, 32'h3E800000, 32'hBF800000, 32'h3F000000);
+    ref_xi = '{512, 7168, 1536}; ref_yi = '{512, 1536, 7680};
     d = mk_draw();
     d.ca[0].fmt = 8'(APU_IMG_FMT_R16G16B16A16_SFLOAT);
-    d.blend[0].en = 1'b1;
+    d.blend[0] = '{en: 1'b1,
+                  src_c: APU_RAST_BF_ONE,
+                  dst_c: APU_RAST_BF_ONE,
+                  op_c:  APU_RAST_BO_ADD,
+                  src_a: APU_RAST_BF_ONE,
+                  dst_a: APU_RAST_BF_ONE,
+                  op_a:  APU_RAST_BO_ADD,
+                  mask:  4'hF,
+                  pad:   '0};
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     checks++;
-    if (w_dpl.code != APU_SH_DONE_UNSUPPORTED)
-      fail($sformatf("case79 rgba16f+blend code=%0d exp UNSUPPORTED",
-                     w_dpl.code));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case79 rgba16f+blend code=%0d", w_dpl.code));
+    // src+dst -> {A,B,G,R} fp16 = {1.5,-1.0,1.25,2.0} = 3e00bc003d004000
     for (int y = 0; y < 32; y++)
       for (int x = 0; x < 32; x++) begin
         checks++;
-        if (px16f(x, y) != 64'h3C00_0000_3C00_3800)
-          fail($sformatf("case79 px(%0d,%0d)=%016x exp clear",
+        if (ref_px(x, y) == 32'hFFFF_FFFF) begin
+          if (px16f(x, y) != 64'h3C00_0000_3C00_3800)
+            fail($sformatf("case79 out px(%0d,%0d)=%016x exp clear",
+                           x, y, px16f(x, y)));
+        end else if (px16f(x, y) != 64'h3E00_BC00_3D00_4000)
+          fail($sformatf("case79 px(%0d,%0d)=%016x exp 3e00bc003d004000",
                          x, y, px16f(x, y)));
       end
 
