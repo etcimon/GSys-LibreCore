@@ -2726,6 +2726,10 @@ module g6lc_testharness #(
   int unsigned mc_gap_max   [NR_CORES];
   logic        mc_last_wfi  [NR_CORES];
   logic [NR_CORES-1:0] mc_retire_is_wfi;
+  logic [NR_CORES-1:0] mc_core_wfi;
+  for (genvar c = 0; c < NR_CORES; c++) begin : gen_mc_wfi
+    assign mc_core_wfi[c] = mc_last_wfi[c] || (!mc_hang_frozen[c] && i_cluster.core_wfi_all[c]);
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : mc_gap_track
     if (!rst_ni) begin
@@ -2742,7 +2746,7 @@ module g6lc_testharness #(
             if (mc_gap_cur[c] > mc_gap_max[c]) mc_gap_max[c] <= mc_gap_cur[c];
             mc_gap_cur[c]  <= 0;
             mc_last_wfi[c] <= mc_retire_is_wfi[c];
-          end else if (!ckpt_core_pause) begin
+          end else if (!ckpt_core_pause && !mc_core_wfi[c]) begin
             mc_gap_cur[c] <= mc_gap_cur[c] + 1;
           end
         end
@@ -2761,7 +2765,7 @@ module g6lc_testharness #(
   always_comb begin
     mc_any_hung = 1'b0;
     for (int unsigned c = 0; c < NR_CORES; c++)
-      if (core_retired[c] && !mc_last_wfi[c] && mc_gap_cur[c] >= MC_GAP_LIMIT)
+      if (core_retired[c] && !mc_core_wfi[c] && mc_gap_cur[c] >= MC_GAP_LIMIT)
         mc_any_hung = 1'b1;
   end
 
@@ -3350,7 +3354,7 @@ module g6lc_testharness #(
     $display("*** [mc_verdict] program exit code %0d", tracer_exit[31:1]);
     for (int unsigned c = 0; c < NR_CORES; c++)
       $display("*** [mc_gap] core %0d max retirement gap %0d cycles (limit %0d, wfi=%0b)",
-               c, mc_gap_max[c], MC_GAP_LIMIT, mc_last_wfi[c]);
+               c, mc_gap_max[c], MC_GAP_LIMIT, mc_core_wfi[c]);
     if (mc_any_hung)
       $display("*** [mc_verdict] FAIL: a core ran and then stopped retiring (exit code 126)");
     $display("*** [mc_cache] l2_hit=%0d l2_miss=%0d l2_bypass=%0d l3_hit=%0d l3_miss=%0d l2_selfinv=%0d l3_selfinv=%0d l2_wupd=%0d l3_wupd=%0d l2_wtrk_full=%0d l2_line_hold=%0d l2_posted=%0d l2_rdtrk=%0d l2_hold_r1=%0d l2_hold_r1_wu=%0d l2_hold_r2=%0d hub_aw_sc_collide=%0d hub_ar_hold=%0d hub_aw_hold_slot=%0d hub_aw_hold_other=%0d dram_latency=%0d l2_pf_issue=%0d l2_pf_useful=%0d l2_pf_drop=%0d l3_pf_issue=%0d l3_pf_useful=%0d l3_pf_drop=%0d l3_pf_cand=%0d l3_pf_wait=%0d l3_pf_noport=%0d l3_pf_probebusy=%0d l3_pf_dtag=%0d l3_pf_dinflt=%0d l3_pf_dwtrk=%0d l3_pf_dway=%0d l3_pf_dmshr=%0d l3_pf_usehit=%0d l3_pf_usemerge=%0d l2_mshr_full=%0d l3_pf_quietblk=%0d l2_pf_dtag=%0d l2_pf_dinflt=%0d l2_pf_dwtrk=%0d l2_pf_dway=%0d l2_pf_dmshr=%0d l1_acc=%0d l1_miss=%0d net_inv_req=%0d net_inv_done=%0d",
