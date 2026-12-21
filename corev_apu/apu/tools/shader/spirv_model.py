@@ -564,7 +564,7 @@ def f16_f32(h):
             if m & (1 << i):
                 sh = 9 - i
                 break
-        ae = 113 - sh
+        ae = 112 - sh
         return s | (ae << 23) | (((m << (sh + 1)) & 0x3FF) << 13)
     return s | ((e + 112) << 23) | (m << 13)
 

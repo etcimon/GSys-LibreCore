@@ -16,9 +16,9 @@
 #     lavapipe.  Test operands are all finite (no NaN/Inf), so correctly-
 #     rounded fp32 FMA is unambiguous.
 #   * fp16<->fp32 widening/narrowing replicate g6lc_apu_mathelper's own
-#     f16_f32 (ae base 112) / f32_f16 (RNE) exactly — NOT spirv_model's
-#     f16_f32, which carries a known ae=113 subnormal exponent bug that is
-#     out of scope here.
+#     f16_f32 (ae base 112) / f32_f16 (RNE) exactly — matching
+#     spirv_model.f16_f32/f32_f16 now that both carry the exact IEEE-754
+#     ae=112 subnormal exponent base (the prior ae=113 was off by 2x).
 #   * Integer modes replicate the DUT's per-step 64-bit product +
 #     signed/unsigned accumulate with per-k saturating or wrapping clamp.
 #
@@ -40,7 +40,7 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(_ROOT, "corev_apu", "apu", "tools", "shader"))
-import spirv_model as sm  # noqa: E402  (ffma only; its f16_f32 is NOT used)
+import spirv_model as sm  # noqa: E402  (ffma only; local f16_f32/f32_f16 mirror it)
 
 MM = NN = KK = 8
 

@@ -1999,7 +1999,7 @@ module g6lc_apu_shwave
           if (m == 0) f_f16_f32 = {h[15], 31'h0};
           else begin
             // subnormal: normalize into fp32 (exact)
-            ae = 8'd113;                    // 127 - 15 + 1 bias walk
+            ae = 8'd112;                    // 127 - 15 bias walk (m[9]=1 -> 2^-15 -> exp=112)
             sh = 0;
             found = 1'b0;
             for (int i = 9; i >= 0; i--)
