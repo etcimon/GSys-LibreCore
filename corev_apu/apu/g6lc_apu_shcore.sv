@@ -285,17 +285,26 @@ module g6lc_apu_shcore
     logic [31:0] f_spec_q;
     logic [5:0]  f_specn_q;
     logic [6:0]  f_spi_q;
+    // spec-blob entries are {id, lo, hi} triples: f_spe_q is the entry
+    // index, f_spw_q the {id,lo,hi} phase and f_spi_q the word offset
+    logic [1:0]  f_spw_q;
+    logic [4:0]  f_spe_q;
     logic [31:0] f_spid_q [32];
     logic [31:0] f_spv_q [32];
-    logic [1023:0] f_spid_p, f_spv_p;
+    logic [31:0] f_spvh_q [32];
+    logic [1023:0] f_spid_p, f_spv_p, f_spvh_p;
     always_comb begin
       f_spid_p = '0;
       f_spv_p  = '0;
+      f_spvh_p = '0;
       for (int i = 0; i < 32; i++) begin
-        f_spid_p[32*i +: 32] = f_spid_q[i];
-        f_spv_p[32*i +: 32]  = f_spv_q[i];
+        f_spid_p[32*i +: 32]  = f_spid_q[i];
+        f_spv_p[32*i +: 32]   = f_spv_q[i];
+        f_spvh_p[32*i +: 32]  = f_spvh_q[i];
       end
     end
+    // spec-blob words past the count word: 3 per entry
+    wire [6:0] f_spt_w = {1'b0, f_specn_q} * 7'd3;
 
     assign sm_busy_o      = fstate_q != F_IDLE;
     assign op_req_valid_o = (fstate_q == F_READ || fstate_q == F_SP0 ||
@@ -334,6 +343,7 @@ module g6lc_apu_shcore
         f_base_q <= '0; f_idx_q <= '0; f_words_q <= '0;
         f_pin_q <= 1'b0; f_reqd_q <= 1'b0;
         f_spec_q <= '0; f_specn_q <= '0; f_spi_q <= '0;
+        f_spw_q <= '0; f_spe_q <= '0;
       end else begin
         sm_cpl_v_q <= 1'b0;
         // external retire drops residency alongside the shmod mark
@@ -452,7 +462,9 @@ module g6lc_apu_shcore
                 fstate_q  <= F_READ;
               end else begin
                 f_specn_q <= op_cpl_i.rdata[5:0];
-                f_spi_q   <= 7'd1;   // first id word
+                f_spi_q   <= 7'd1;   // first entry word (id)
+                f_spe_q   <= '0;     // entry index
+                f_spw_q   <= '0;     // {id,lo,hi} phase
                 fstate_q  <= F_SP1;
               end
             end
@@ -470,15 +482,24 @@ module g6lc_apu_shcore
                                        opcode: '0, word: 16'(f_spi_q)}};
                 fstate_q <= F_IDLE;
               end else begin
-                if (f_spi_q[0] == 1'b1)
-                  f_spid_q[f_spi_q[6:1]] <= op_cpl_i.rdata;
-                else
-                  f_spv_q[f_spi_q[6:1] - 6'd1] <= op_cpl_i.rdata;
-                if (f_spi_q + 7'd1 == {f_specn_q, 1'b0} + 7'd1) begin
-                  // spi was the last value word (2*count)
+                // {id, lo, hi} per entry: f_spw_q picks the array and
+                // f_spe_q the entry; f_spi_q is the blob word offset
+                unique case (f_spw_q)
+                  2'd0:    f_spid_q[f_spe_q] <= op_cpl_i.rdata;
+                  2'd1:    f_spv_q[f_spe_q]  <= op_cpl_i.rdata;
+                  default: f_spvh_q[f_spe_q] <= op_cpl_i.rdata;
+                endcase
+                if (f_spi_q == f_spt_w) begin
+                  // spi was the last hi word (3*count)
                   fstate_q <= F_READ;
                 end else begin
                   f_spi_q <= f_spi_q + 7'd1;
+                  if (f_spw_q == 2'd2) begin
+                    f_spe_q <= f_spe_q + 5'd1;
+                    f_spw_q <= 2'd0;
+                  end else begin
+                    f_spw_q <= f_spw_q + 2'd1;
+                  end
                 end
               end
             end
@@ -602,6 +623,7 @@ module g6lc_apu_shcore
       .spec_n_i(f_specn_q),
       .spec_id_i(f_spid_p),
       .spec_val_i(f_spv_p),
+      .spec_val_hi_i(f_spvh_p),
       .commit_i(commit_i | fill_commit),
       .commit_pl_i(fill_commit
                    ? '{slot: f_slot_q, nwords: f_words_q}

@@ -5325,11 +5325,10 @@ class FrontModel(ObjectTable, PayloadMemory):
                         if spec:
                             # COMPUTE-H1 mirror of vnfront StPipeH4/Sp*:
                             # count <= 32; entry {constantID, offset,
-                            # size} with size 1/2/4 (8 ->
-                            # FEATURE_NOT_PRESENT) and the size_t hi word
-                            # 0; then dataSize <= 64, the data blob, and
-                            # the layout id.  Element 0 only, like the
-                            # RTL's staged cursor.  `offset` is a byte
+                            # size} with size 1/2/4/8 and the size_t hi
+                            # word 0; then dataSize <= 64, the data blob,
+                            # and the layout id.  Element 0 only, like
+                            # the RTL's staged cursor.  `offset` is a byte
                             # offset into the blob; specialize() wants
                             # (constantID, value-bytes) so the bytes are
                             # sliced here exactly as read_specialization
@@ -5349,10 +5348,7 @@ class FrontModel(ObjectTable, PayloadMemory):
                                 cid, off = w(cur), w(cur + 1)
                                 sz, szh = w(cur + 2), w(cur + 3)
                                 cur += 4
-                                if sz == 8:
-                                    bad = VK_ERR_FEATURE_NOT_PRESENT
-                                    break
-                                if sz not in (1, 2, 4) or szh:
+                                if sz not in (1, 2, 4, 8) or szh:
                                     bad = VK_ERR_UNKNOWN
                                     break
                                 raw_entries.append((cid, off, sz))

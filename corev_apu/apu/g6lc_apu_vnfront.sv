@@ -702,10 +702,16 @@ module g6lc_apu_vnfront
     logic [5:0]          pl_sn_q, pl_si_q;
     logic [31:0]         pl_sid_q [32];
     logic [31:0]         pl_soff_q [32];
-    logic [2:0]          pl_ssz_q [32];
+    logic [3:0]          pl_ssz_q [32];
     logic [31:0]         pl_sval_q [32];
+    logic [31:0]         pl_sval_hi_q [32];
     logic [31:0]         pl_data_q [16];
     logic [5:0]          pl_dn_q, pl_di_q;
+    // spec-blob ObjPay writer: {count, then id/lo/hi per entry};
+    // pl_si_q[4:0] is the entry index, pl_spw_q the {id,lo,hi} phase and
+    // pl_spo_q the 1-based word offset past the count word
+    logic [1:0]          pl_spw_q;
+    logic [6:0]          pl_spo_q;
     logic [31:0]         pl_specb_q;   // spec-blob key (bit 31 set)
     logic [31:0]         pl_layh_q;    // layout {gen,slot}
     logic                pl_errv_q;    // first error latched
@@ -1707,21 +1713,55 @@ module g6lc_apu_vnfront
                                 cp_sa_q + cp_n_q > {16'h0, cp_scnt_q} ||
                                 cp_da_q + cp_n_q > {16'h0, rw_cnt_q};
 
-    logic [31:0] pl_sval_next_w [8];
+    logic [31:0] pl_sval_next_w [32];
+    logic [31:0] pl_sval_hi_next_w [32];
     always_comb begin
-      for (int i = 0; i < 8; i++) begin
-        automatic logic [5:0]  wi  = pl_soff_q[i][7:2];
+      for (int i = 0; i < 32; i++) begin
+        automatic logic [6:0]  wi  = {1'b0, pl_soff_q[i][7:2]};
         automatic logic [1:0]  shb = pl_soff_q[i][1:0];
-        automatic logic [31:0] raw = (wi >= 6'd16) ? 32'h0 :
-                           (wi == pl_di_q) ? stg_word_q : pl_data_q[wi[3:0]];
-        automatic logic [31:0] sh  = raw >> {shb, 3'b0};
+        automatic logic [6:0]  w0i = wi;
+        automatic logic [6:0]  w1i = wi + 7'd1;
+        automatic logic [6:0]  w2i = wi + 7'd2;
+        automatic logic [31:0] w0, w1, w2;
+        automatic logic [95:0] sh96;
+        automatic logic [63:0] val64;
+        // an 8-byte entry reads a 3-word window so an unaligned offset
+        // still yields all eight bytes; the in-flight staged word
+        // substitutes its slot and out-of-range words read as zero
+        w0 = (w0i >= 7'd16) ? 32'h0 :
+             (w0i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w0i[3:0]];
+        w1 = (w1i >= 7'd16) ? 32'h0 :
+             (w1i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w1i[3:0]];
+        w2 = (w2i >= 7'd16) ? 32'h0 :
+             (w2i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w2i[3:0]];
+        sh96  = {w2, w1, w0} >> {shb, 3'b0};
+        val64 = sh96[63:0];
         unique case (pl_ssz_q[i])
-          3'd1:    pl_sval_next_w[i] = {24'h0, sh[7:0]};
-          3'd2:    pl_sval_next_w[i] = {16'h0, sh[15:0]};
-          default: pl_sval_next_w[i] = raw;
+          4'd1: begin
+            pl_sval_next_w[i]    = {24'h0, val64[7:0]};
+            pl_sval_hi_next_w[i] = 32'h0;
+          end
+          4'd2: begin
+            pl_sval_next_w[i]    = {16'h0, val64[15:0]};
+            pl_sval_hi_next_w[i] = 32'h0;
+          end
+          4'd4: begin
+            pl_sval_next_w[i]    = val64[31:0];
+            pl_sval_hi_next_w[i] = 32'h0;
+          end
+          4'd8: begin
+            pl_sval_next_w[i]    = val64[31:0];
+            pl_sval_hi_next_w[i] = val64[63:32];
+          end
+          default: begin
+            pl_sval_next_w[i]    = 32'h0;
+            pl_sval_hi_next_w[i] = 32'h0;
+          end
         endcase
       end
     end
+    // spec-blob word count past the count word: 3 per entry
+    wire [6:0] pl_spt_w = {1'b0, pl_sn_q} * 7'd3;
 
     wire [31:0] imgck_em0_w   = (op_q.imm[4] > op_q.imm[3]) ? op_q.imm[4] : op_q.imm[3];
     wire [31:0] imgck_emax_w  = (op_q.imm[5] > imgck_em0_w) ? op_q.imm[5] : imgck_em0_w;
@@ -7837,15 +7877,10 @@ module g6lc_apu_vnfront
             state_q   <= StStgRd;
           end
           StPipeSpSz0: begin
-            if (stg_word_q != 32'd1 && stg_word_q != 32'd2 &&
-                stg_word_q != 32'd4) begin
-              if (stg_word_q == 32'd8) begin
-                pl_errv_q <= 1'b1;
-                result_q  <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-              end
+            if (!(stg_word_q inside {32'd1, 32'd2, 32'd4, 32'd8})) begin
               state_q <= StPipeFail;
             end else begin
-              pl_ssz_q[pl_si_q[4:0]] <= stg_word_q[2:0];
+              pl_ssz_q[pl_si_q[4:0]] <= stg_word_q[3:0];
               stg_i_q   <= stg_i_q + 1'b1;
               stg_ret_q <= StPipeSpSz1;
               state_q   <= StStgRd;
@@ -7887,7 +7922,10 @@ module g6lc_apu_vnfront
             pl_data_q[pl_di_q[3:0]] <= stg_word_q;
             if (pl_di_q + 6'd1 == pl_dn_q) begin
               for (int i = 0; i < 32; i++) begin
-                if (i < 32'(pl_sn_q)) pl_sval_q[i] <= pl_sval_next_w[i];
+                if (i < 32'(pl_sn_q)) begin
+                  pl_sval_q[i]    <= pl_sval_next_w[i];
+                  pl_sval_hi_q[i] <= pl_sval_hi_next_w[i];
+                end
               end
               stg_i_q   <= stg_i_q + 1'b1;
               stg_ret_q <= StPipeSpLay;
@@ -7954,8 +7992,10 @@ module g6lc_apu_vnfront
             end else begin
               pl_layh_q <= ot_cpl_i.handle;
               if (pl_sn_q != 6'd0) begin
+                // {count, then id/lo/hi per entry}: 1 + 3*count words
                 opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                             words: 32'd1 + {25'h0, pl_sn_q, 1'b0},
+                             words: 32'd1 + {25'h0, pl_sn_q, 1'b0}
+                                    + {26'h0, pl_sn_q},
                              default: '0};
                 op_ret_q <= StPipeSpAlc;
                 state_q  <= StOpReq;
@@ -7983,27 +8023,36 @@ module g6lc_apu_vnfront
             end
           end
           StPipeSpWn: begin
-            opr_q    <= '{op: APU_OBJPAY_OP_WRITE,
-                         addr: op_base_q + 32'd1,
-                         wdata: pl_sid_q[0], default: '0};
-            pl_si_q  <= 6'd1;
-            op_ret_q <= StPipeSpWp;
-            state_q  <= StOpReq;
+            // seed the {id,lo,hi} writer: entry 0, id phase, offset 1
+            pl_si_q  <= '0;
+            pl_spw_q <= 2'd0;
+            pl_spo_q <= 7'd1;
+            state_q  <= StPipeSpWp;
           end
           StPipeSpWp: begin
-            if (pl_si_q[0] == 1'b1) begin
-              opr_q <= '{op: APU_OBJPAY_OP_WRITE,
-                        addr: op_base_q + 32'd1 + 32'(pl_si_q),
-                        wdata: pl_sval_q[pl_si_q[5:1]], default: '0};
+            // one ObjPay word per visit: id / lo / hi of entry pl_si_q
+            unique case (pl_spw_q)
+              2'd0: opr_q <= '{op: APU_OBJPAY_OP_WRITE,
+                               addr: op_base_q + {25'h0, pl_spo_q},
+                               wdata: pl_sid_q[pl_si_q[4:0]], default: '0};
+              2'd1: opr_q <= '{op: APU_OBJPAY_OP_WRITE,
+                               addr: op_base_q + {25'h0, pl_spo_q},
+                               wdata: pl_sval_q[pl_si_q[4:0]], default: '0};
+              default: opr_q <= '{op: APU_OBJPAY_OP_WRITE,
+                                  addr: op_base_q + {25'h0, pl_spo_q},
+                                  wdata: pl_sval_hi_q[pl_si_q[4:0]],
+                                  default: '0};
+            endcase
+            if (pl_spo_q == pl_spt_w) begin
+              op_ret_q <= StPipeSpEnd;      // wrote hi of the last entry
             end else begin
-              opr_q <= '{op: APU_OBJPAY_OP_WRITE,
-                        addr: op_base_q + 32'd1 + 32'(pl_si_q),
-                        wdata: pl_sid_q[pl_si_q[5:1]], default: '0};
-            end
-            if (pl_si_q + 6'd1 == {pl_sn_q, 1'b0}) begin
-              op_ret_q <= StPipeSpEnd;
-            end else begin
-              pl_si_q  <= pl_si_q + 6'd1;
+              pl_spo_q <= pl_spo_q + 7'd1;
+              if (pl_spw_q == 2'd2) begin
+                pl_si_q  <= pl_si_q + 6'd1;
+                pl_spw_q <= 2'd0;
+              end else begin
+                pl_spw_q <= pl_spw_q + 2'd1;
+              end
               op_ret_q <= StPipeSpWp;
             end
             state_q <= StOpReq;
@@ -8281,7 +8330,7 @@ module g6lc_apu_vnfront
           // compute pipeline: free the specialization extent before
           // the pipeline block.  word[2] bit31 marks a parked spec
           // block; its word[0] holds the entry count, so the free
-          // covers 1+2*count words
+          // covers 1+3*count words ({count, id/lo/hi per entry})
           StRetPSChk: begin
             if (ret_specb_q[31]) begin
               opr_q    <= '{op: APU_OBJPAY_OP_READ,
@@ -8297,7 +8346,8 @@ module g6lc_apu_vnfront
             opr_q    <= '{op: APU_OBJPAY_OP_FREE,
                            addr: ret_specb_q & 32'h7FFF_FFFF,
                            words: 32'd1 + {25'h0, op_cpl_i.rdata[5:0],
-                                          1'b0},
+                                          1'b0}
+                                  + {26'h0, op_cpl_i.rdata[5:0]},
                            default: '0};
             op_ret_q <= StRetPFree;
             state_q  <= StOpReq;

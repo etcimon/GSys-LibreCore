@@ -72,6 +72,7 @@ module g6lc_apu_shmod
   input  logic [5:0]    spec_n_i,
   input  logic [1023:0] spec_id_i,
   input  logic [1023:0] spec_val_i,
+  input  logic [1023:0] spec_val_hi_i,
   // wave/TB read ports (1-cycle SRAM latency; !busy_o only)
   input  logic [2:0]   rd_slot_i,
   input  logic [15:0]  prog_addr_i,
@@ -449,6 +450,18 @@ module g6lc_apu_shmod
           if (i < 32'(spec_n_i) &&
               spec_id_i[32*i +: 32] == id)
             f_spec = spec_val_i[32*i +: 32];
+        end
+      end
+    endfunction
+    // 64-bit specialization: the high word of the same {id,lo,hi} entry.
+    function automatic logic [31:0] f_spec_hi(
+        input logic [31:0] id, input logic [31:0] dflt, input logic hit);
+      f_spec_hi = dflt;
+      if (hit) begin
+        for (int i = 0; i < 32; i++) begin
+          if (i < 32'(spec_n_i) &&
+              spec_id_i[32*i +: 32] == id)
+            f_spec_hi = spec_val_hi_i[32*i +: 32];
         end
       end
     endfunction
@@ -1023,7 +1036,15 @@ module g6lc_apu_shmod
                      end
                   1: begin co_req = 1'b1; co_we = 1'b1;
                        co_addr = {slot_q, ops_q[1][9:0]};
-                       co_wdata = {crow_q[511:32],
+                       // cn_q==2 is a 64-bit constant: both the low and
+                       // high literal words take the specialization
+                       co_wdata = {crow_q[511:64],
+                                   (cn_q == 5'd2)
+                                     ? f_spec_hi(de_rdata[63:32],
+                                                 crow_q[63:32],
+                                                 opc_q == 16'd50 &&
+                                                 de_rdata[25])
+                                     : crow_q[63:32],
                                    f_spec(de_rdata[63:32], crow_q[31:0],
                                           opc_q == 16'd50 &&
                                           de_rdata[25])}; end
@@ -3127,5 +3148,6 @@ module g6lc_apu_shmod_fixture
                    .ShaderMembers(ShaderMembers),
                    .ShaderInit(ShaderInit)) i_dut (
     .spec_n_i('0), .spec_id_i('0), .spec_val_i('0),
+    .spec_val_hi_i('0),
     .*);
 endmodule

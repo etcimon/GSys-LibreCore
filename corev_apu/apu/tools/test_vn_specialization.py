@@ -70,6 +70,35 @@ def composite_program():
          1 << 16 | 56])
 
 
+def spec64_program(kind='int', deflo=0xAAAA0001, defhi=0xBBBB0002,
+                   cid=4, specid=7):
+    """GLCompute module declaring one 64-bit OpSpecConstant (OpTypeInt64
+    or OpTypeFloat64) with a two-word default literal.  The constant is
+    declared but unused, like the scalar cases above."""
+    words = [0x07230203, 0x00010300, 0, 16, 0]
+
+    def op(code, *args):
+        words.extend(((len(args) + 1) << 16 | code, *args))
+
+    op(17, 1)                              # Shader capability
+    op(14, 0, 1)                           # Logical/GLSL450
+    op(15, 5, 10, 0x6E69616D, 0)           # GLCompute main -> func 10
+    op(16, 10, 17, 1, 1, 1)                # LocalSize 1,1,1
+    op(19, 1)                              # TypeVoid
+    op(33, 2, 1)                           # TypeFunction -> void
+    if kind == 'float':
+        op(22, 3, 64)                      # TypeFloat f64
+    else:
+        op(21, 3, 64, 0)                   # TypeInt i64
+    op(71, cid, 1, specid)                 # DecorateSpecId cid -> specid
+    op(50, 3, cid, deflo, defhi)           # SpecConstant {type,id,lo,hi}
+    op(54, 1, 10, 0, 2)                    # Function void -> void
+    op(248, 11)                            # Label
+    op(253)                                # Return
+    op(56)                                 # FunctionEnd
+    return tuple(words)
+
+
 def encoded(entries=((7, 1, 4),), data=b'x\x63\0\0\0'):
     words = [1, 0, len(entries), len(entries), 0]
     for identifier, offset, size in entries:
@@ -109,7 +138,6 @@ class SpecializationTests(unittest.TestCase):
         good = encoded()
         bad = [good[:-1], good + (0,), encoded(((7, 2, 4),)),
                encoded(((7, 0, 4), (7, 0, 4)), b'abcd'),
-               encoded(((7, 0, 8),), b'abcdefgh'),
                encoded(tuple((i, 0, 4) for i in range(33)), b'abcd'),
                encoded((), b'x' * 65)]
         mismatch = list(good)
@@ -126,6 +154,47 @@ class SpecializationTests(unittest.TestCase):
                                (spec_program() + (4 << 16 | 50, 3), ())):
             with self.assertRaises(ValueError):
                 specialize(words, entries)
+
+    def test_spec_constant_int64_and_float64_default_and_override(self):
+        for kind in ('int', 'float'):
+            with self.subTest(kind=kind):
+                source = spec64_program(kind)
+                # no override: the SPIR-V two-word default literal stays
+                scan = Scanner(list(specialize(source))).scan()
+                self.assertEqual(scan.consts[4], [0xAAAA0001, 0xBBBB0002])
+                # an 8-byte override folds into the OpConstant lo/hi words
+                value = (0x9ABCDEF012345678).to_bytes(8, 'little')
+                folded = specialize(source, ((7, value),))
+                scan = Scanner(list(folded)).scan()
+                self.assertEqual(scan.consts[4], [0x12345678, 0x9ABCDEF0])
+                # the shared source module is never mutated
+                self.assertEqual(source, spec64_program(kind))
+
+    def test_spec_constant_int64_unaligned_record_offset(self):
+        # an 8-byte override at a non-word-aligned blob offset still
+        # slices to the full little-endian value
+        value = (0xDEADBEEFCAFEBABE).to_bytes(8, 'little')
+        words = encoded(((7, 1, 8),), b'\x00' + value)
+        entries = read_specialization(words, 0, len(words))
+        self.assertEqual(entries, ((7, value),))
+        folded = specialize(spec64_program(), entries)
+        self.assertEqual(Scanner(list(folded)).scan().consts[4],
+                         [0xCAFEBABE, 0xDEADBEEF])
+
+    def test_spec_constant_64bit_size_and_width_must_agree(self):
+        # a 4-byte override cannot feed a 64-bit scalar ...
+        with self.assertRaises(ValueError):
+            specialize(spec64_program(), ((7, b'\x01\x02\x03\x04'),))
+        # ... and an 8-byte override cannot feed a 32-bit scalar
+        with self.assertRaises(ValueError):
+            specialize(spec_program(),
+                       ((7, b'\x01\x02\x03\x04\x05\x06\x07\x08'),))
+        # a scalar64 type carrying only one value word is malformed
+        bad = list(spec64_program())
+        index = bad.index(5 << 16 | 50)
+        bad[index:index + 5] = [4 << 16 | 50, 3, 4, 0xAAAA0001]
+        with self.assertRaises(ValueError):
+            specialize(tuple(bad), ((7, b'\x00' * 8),))
 
     def test_bool_nonzero_float_bits_and_composite_defaults(self):
         source = list(spec_program())

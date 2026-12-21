@@ -33,7 +33,7 @@ def read_specialization(words, start, end):
         for _ in range(count):
             identifier, offset = take(2)
             size = u64()
-            if identifier in seen or size not in (1, 2, 4):
+            if identifier in seen or size not in (1, 2, 4, 8):
                 raise ValueError('specialization duplicate ID or unsupported size')
             seen.add(identifier)
             entries.append((identifier, offset, size))
@@ -59,7 +59,7 @@ def specialize(words, entries=()):
     if len(entries) > 32 or len(values) != len(entries):
         raise ValueError('specialization entry count/IDs')
     if any(type(key) is not int or not 0 <= key <= 0xFFFFFFFF or
-           not isinstance(value, bytes) or len(value) not in (1, 2, 4)
+           not isinstance(value, bytes) or len(value) not in (1, 2, 4, 8)
            for key, value in entries):
         raise ValueError('specialization value encoding')
     instructions, types, decorations, targets = [], {}, {}, set()
@@ -72,16 +72,18 @@ def specialize(words, entries=()):
         instructions.append((opcode, operands))
         if opcode == 20 and len(operands) == 1:
             types[operands[0]] = 'bool'
-        elif opcode == 21 and len(operands) == 3 and operands[1] == 32:
-            types[operands[0]] = 'scalar'
-        elif opcode == 22 and len(operands) == 2 and operands[1] == 32:
-            types[operands[0]] = 'scalar'
+        elif opcode == 21 and len(operands) == 3 and operands[1] in (32, 64):
+            types[operands[0]] = 'scalar' if operands[1] == 32 else 'scalar64'
+        elif opcode == 22 and len(operands) == 2 and operands[1] in (32, 64):
+            types[operands[0]] = 'scalar' if operands[1] == 32 else 'scalar64'
         elif opcode == 71 and len(operands) >= 2 and operands[1] == 1:
             if len(operands) != 3 or operands[0] in decorations:
                 raise ValueError('specialization malformed SpecId decoration')
             decorations[operands[0]] = operands[2]
         elif opcode in (48, 49, 50):
-            if len(operands) != (3 if opcode == 50 else 2):
+            # OpSpecConstant: 3 operands {type,id,value} for a 32-bit
+            # scalar, 4 {type,id,lo,hi} for a 64-bit one
+            if len(operands) not in ((3, 4) if opcode == 50 else (2,)):
                 raise ValueError('specialization malformed scalar constant')
             targets.add(operands[1])
         position += count
@@ -93,15 +95,28 @@ def specialize(words, entries=()):
             continue
         if opcode in (48, 49, 50):
             kind = types.get(operands[0])
-            if kind != ('scalar' if opcode == 50 else 'bool'):
+            if opcode == 50:
+                # the operand count must agree with the scalar width:
+                # 32-bit -> {type,id,value}, 64-bit -> {type,id,lo,hi}
+                if (kind not in ('scalar', 'scalar64') or
+                        (kind == 'scalar64') != (len(operands) == 4)):
+                    raise ValueError('specialization scalar type exceeds profile')
+            elif kind != 'bool':
                 raise ValueError('specialization scalar type exceeds profile')
             value = values.get(decorations.get(operands[1]))
-            if value is not None and len(value) != 4:
+            need = 8 if kind == 'scalar64' else 4
+            if value is not None and len(value) != need:
                 raise ValueError('specialization value size does not match scalar type')
             if opcode == 50:
                 opcode = 43
                 if value is not None:
-                    operands = (*operands[:2], int.from_bytes(value, 'little'))
+                    if kind == 'scalar64':
+                        wide = int.from_bytes(value, 'little')
+                        operands = (*operands[:2], wide & 0xFFFFFFFF,
+                                    (wide >> 32) & 0xFFFFFFFF)
+                    else:
+                        operands = (*operands[:2],
+                                    int.from_bytes(value, 'little'))
             else:
                 truth = opcode == 48 if value is None else bool(int.from_bytes(value, 'little'))
                 opcode = 41 if truth else 42
