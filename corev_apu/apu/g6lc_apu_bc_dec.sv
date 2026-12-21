@@ -34,14 +34,6 @@ module g6lc_apu_bc_dec #(
     endfunction
 
     // Bit-exact division-free shift-add reciprocals (0 errors across all 65536 pairs)
-    function automatic logic [7:0] div3_exact(input logic [9:0] x);
-      logic [19:0] t5, t85, s;
-      t5  = {8'h0, x, 2'b0} + {10'h0, x};                // 5*x
-      t85 = (t5 << 4) + t5;                              // 85*x
-      s   = (t85 << 3) + {9'h0, x, 1'b0} + {10'h0, x} + 20'd1024; // 683*x + 1024
-      return s[18:11];
-    endfunction
-
     function automatic logic [7:0] div7_exact(input logic [11:0] x);
       logic [21:0] t9, s;
       t9 = {7'h0, x, 3'b0} + {10'h0, x};                 // 9*x
@@ -54,6 +46,22 @@ module g6lc_apu_bc_dec #(
       t3 = {9'h0, x, 1'b0} + {10'h0, x};                 // 3*x
       s  = (t3 << 8) + (t3 << 4) + t3 + 22'd2048;        // 819*x + 2048
       return s[19:12];
+    endfunction
+
+    // lavapipe lp_build_lerp23 — BC1-family 4-colour interpolation on the
+    // expanded u8 endpoints.  mul = 85*(v1-v0) kept as a 16-bit value
+    // (85 == 255/3); colour2 takes bits[15:8] of that product and colour3
+    // bits[14:7], each added to v0 modulo 256.  sel_hi=1 -> colour2,
+    // sel_hi=0 -> colour3.  Bit-exact vs lavapipe's JIT sampler — NOT a
+    // plain /3 division.
+    function automatic logic [7:0] lerp23(input logic [7:0] v0, input logic [7:0] v1, input logic sel_hi);
+      logic signed [8:0]  d;
+      logic signed [15:0] smul;
+      logic [7:0]        t;
+      d    = $signed({1'b0, v1}) - $signed({1'b0, v0});
+      smul = 16'sd85 * d;
+      t    = sel_hi ? smul[15:8] : smul[14:7];
+      return v0 + t;
     endfunction
 
     // Constant-weight narrow shift-add for BC4 weights w in 1..6 (0 multipliers)
@@ -88,14 +96,14 @@ module g6lc_apu_bc_dec #(
           2'd0: begin r = r0; g = g0; bl = b0; end
           2'd1: begin r = r1; g = g1; bl = b1; end
           2'd2: begin
-            r  = div3_exact({1'b0, r0, 1'b0} + {2'b0, r1});
-            g  = div3_exact({1'b0, g0, 1'b0} + {2'b0, g1});
-            bl = div3_exact({1'b0, b0, 1'b0} + {2'b0, b1});
+            r  = lerp23(r0, r1, 1'b1);
+            g  = lerp23(g0, g1, 1'b1);
+            bl = lerp23(b0, b1, 1'b1);
           end
           default: begin
-            r  = div3_exact({2'b0, r0} + {1'b0, r1, 1'b0});
-            g  = div3_exact({2'b0, g0} + {1'b0, g1, 1'b0});
-            bl = div3_exact({2'b0, b0} + {1'b0, b1, 1'b0});
+            r  = lerp23(r0, r1, 1'b0);
+            g  = lerp23(g0, g1, 1'b0);
+            bl = lerp23(b0, b1, 1'b0);
           end
         endcase
       end else begin
@@ -103,9 +111,10 @@ module g6lc_apu_bc_dec #(
           2'd0: begin r = r0; g = g0; bl = b0; end
           2'd1: begin r = r1; g = g1; bl = b1; end
           2'd2: begin
-            r  = 8'((9'({1'b0, r0}) + 9'({1'b0, r1})) >> 1);
-            g  = 8'((9'({1'b0, g0}) + 9'({1'b0, g1})) >> 1);
-            bl = 8'((9'({1'b0, b0}) + 9'({1'b0, b1})) >> 1);
+            // lavapipe lp_build_pavgb — (a+b+1)>>1, always rounds up.
+            r  = 8'((9'({1'b0, r0}) + 9'({1'b0, r1}) + 9'd1) >> 1);
+            g  = 8'((9'({1'b0, g0}) + 9'({1'b0, g1}) + 9'd1) >> 1);
+            bl = 8'((9'({1'b0, b0}) + 9'({1'b0, b1}) + 9'd1) >> 1);
           end
           default: begin r = 8'h00; g = 8'h00; bl = 8'h00;
                      a = mode_i[0] ? 8'h00 : 8'hFF; end
@@ -138,19 +147,107 @@ module g6lc_apu_bc_dec #(
       return is_snorm ? (ures ^ 8'h80) : ures;
     endfunction
 
-    // BC7 shift-add weight interpolation (4-bit w_idx -> 6-bit w in 0..64, zero Mul!)
-    function automatic logic [7:0] bc7_lerp4(input logic [7:0] e0, input logic [7:0] e1, input logic [3:0] wi);
-      logic [12:0] acc;
-      logic [11:0] d;
-      // e0 + (((e1 - e0) * wi + 8) >> 4) via 4-bit shift-add
-      logic [11:0] a0, a1;
-      a0 = (wi[0] ? {4'h0, e1} : 12'h0) + (wi[1] ? {3'h0, e1, 1'b0} : 12'h0) +
-           (wi[2] ? {2'h0, e1, 2'b0} : 12'h0) + (wi[3] ? {1'h0, e1, 3'b0} : 12'h0);
-      d  = 12'd15 - {8'h0, wi};
-      a1 = (d[0] ? {4'h0, e0} : 12'h0) + (d[1] ? {3'h0, e0, 1'b0} : 12'h0) +
-           (d[2] ? {2'h0, e0, 2'b0} : 12'h0) + (d[3] ? {1'h0, e0, 3'b0} : 12'h0);
-      acc = {1'b0, a0} + {1'b0, a1} + 13'd8;
-      return acc[11:4];
+    // ---- BPTC helpers (BC6H + BC7 share the Khronos Table-132 weight and
+    //      the ((64-w)*E0 + w*E1 + 32) >> 6 endpoint lerp) ----
+
+    // BPTC 4-bit index -> 6-bit interpolation weight:
+    //   w = (i<<2) + (i>>2) + ((i>>1)&1)  ->  {0,4,9,13,...,60,64}
+    function automatic logic [6:0] bptc_w4(input logic [3:0] i);
+      logic [6:0] iw;
+      iw = {3'b0, i};
+      return (iw << 2) + {5'b0, i[3:2]} + {6'b0, i[1]};
+    endfunction
+
+    // _bptc_lerp on unsigned 8-bit endpoints (BC7 UNORM), Eq.2 lerp.
+    function automatic logic [7:0] bptc_lerp8(input logic [7:0] e0, input logic [7:0] e1, input logic [3:0] wi);
+      logic [6:0]  w;
+      logic [31:0] acc;
+      w   = bptc_w4(wi);
+      acc = ((32'd64 - {25'b0, w}) * {24'b0, e0}) +
+            ({25'b0, w} * {24'b0, e1}) + 32'd32;
+      return acc[13:6];
+    endfunction
+
+    // BC6H endpoint unquantize (EPB=10) -> signed interpolation domain.
+    // Unsigned: 0->0, max->0xFFFF, else ((x<<15)+0x4000)>>9.
+    // Signed: sign-magnitude, |x|>=511 -> 0x7FFF magnitude.
+    function automatic logic signed [16:0] bc6h_unq(input logic [9:0] x, input logic is_signed);
+      logic [24:0] t;
+      logic [9:0]  xa;
+      logic        s;
+      logic [15:0] m;
+      if (!is_signed) begin
+        if (x == 10'd0)   return 17'sd0;
+        if (x == 10'h3FF) return 17'h0FFFF;
+        t = ({15'b0, x} << 15) + 25'h4000;
+        return {{1'b0}, t[24:9]};
+      end else begin
+        s  = x[9];
+        xa = s ? (10'd0 - x) : x;                            // (-x)&0x3FF or x
+        if (xa >= 10'd511)    m = 16'h7FFF;
+        else if (xa == 10'd0) m = 16'h0000;
+        else begin
+          t = ({15'b0, xa} << 15) + 25'h4000;
+          m = t[24:9];
+        end
+        return s ? -$signed({1'b0, m}) : $signed({1'b0, m});
+      end
+    endfunction
+
+    // _bptc_lerp on signed endpoints (BC6H): ((64-w)*E0 + w*E1 + 32) >> 6
+    // with an arithmetic (floor) shift matching Python's >> on negatives.
+    function automatic logic signed [16:0] bptc_lerp_bc6h(
+        input logic signed [16:0] e0, input logic signed [16:0] e1, input logic [3:0] wi);
+      logic [6:0]         w;
+      logic signed [24:0] wx, cwx, acc, res;
+      w   = bptc_w4(wi);
+      wx  = {18'b0, w};                                     // zero-extend -> +w
+      cwx = 25'sd64 - wx;                                   // 64 - w (>=0)
+      acc = cwx * e0 + wx * e1 + 25'sd32;
+      res = acc >>> 6;
+      return res[16:0];
+    endfunction
+
+    // BC6H final unquantize -> fp16 bits.  unsigned: (i*31)>>6;
+    // signed: sign-magnitude, negative -> (((-i)*31)>>5) | 0x8000.
+    function automatic logic [15:0] bc6h_fp16(input logic signed [16:0] i, input logic is_signed);
+      logic signed [22:0] ip, r;
+      if (is_signed) begin
+        if (i < 0) begin
+          ip = (-i) * 23'sd31;
+          r  = ip >>> 5;
+          return {1'b1, r[14:0]};
+        end else begin
+          ip = i * 23'sd31;
+          r  = ip >>> 5;
+          return r[15:0];
+        end
+      end else begin
+        ip = i * 23'sd31;
+        r  = ip >>> 6;
+        return r[15:0];
+      end
+    endfunction
+
+    // BC6H mode 3 (single subset, 10-bit endpoints, no transform):
+    // M[4:0]=00011, endpoints at b[14:5]..b[64:55], 4-bit indices at
+    // b[65..127] (anchor texel stores 3 bits).  Pipeline: unquantize ->
+    // Table-132 lerp -> final fp16 unquantize.
+    function automatic logic [63:0] dec_bc6h(input logic [127:0] b, input logic [3:0] p, input logic is_signed);
+      logic signed [16:0] r0, g0, b0, r1, g1, b1;
+      logic [3:0]        idx;
+      r0 = bc6h_unq(b[14:5],  is_signed);
+      g0 = bc6h_unq(b[24:15], is_signed);
+      b0 = bc6h_unq(b[34:25], is_signed);
+      r1 = bc6h_unq(b[44:35], is_signed);
+      g1 = bc6h_unq(b[54:45], is_signed);
+      b1 = bc6h_unq(b[64:55], is_signed);
+      if (p == 4'd0) idx = {1'b0, b[67:65]};
+      else          idx = b[64 + int'(p) * 4 +: 4];
+      return {16'h3C00,
+              bc6h_fp16(bptc_lerp_bc6h(b0, b1, idx), is_signed),
+              bc6h_fp16(bptc_lerp_bc6h(g0, g1, idx), is_signed),
+              bc6h_fp16(bptc_lerp_bc6h(r0, r1, idx), is_signed)};
     endfunction
 
     function automatic logic [31:0] dec_bc7(input logic [127:0] b, input logic [3:0] p);
@@ -161,30 +258,17 @@ module g6lc_apu_bc_dec #(
         g0 = {b[27:21], b[63]}; g1 = {b[34:28], b[64]};
         b0 = {b[41:35], b[63]}; b1 = {b[48:42], b[64]};
         a0 = {b[55:49], b[63]}; a1 = {b[62:56], b[64]};
+        // anchor texel (0,0) stores 3 index bits; the rest store 4 bits at 64+p*4.
         widx = (p == 4'd0) ? {1'b0, b[67:65]} : b[64 + int'(p)*4 +: 4];
       end else begin
         r0 = b[15:8];  r1 = b[23:16];
         g0 = b[31:24]; g1 = b[39:32];
         b0 = b[47:40]; b1 = b[55:48];
-        a0 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000) ? b[63:56] : 8'hFF;
-        a1 = (b[4:0] == 5'b10000 || b[5:0] == 6'b100000 || b[7:0] == 8'b1000_0000) ? b[71:64] : 8'hFF;
+        a0 = b[63:56]; a1 = b[71:64];
         widx = {b[80 + int'(p)*3 +: 3], 1'b0};
       end
-      return {bc7_lerp4(a0, a1, widx), bc7_lerp4(b0, b1, widx),
-              bc7_lerp4(g0, g1, widx), bc7_lerp4(r0, r1, widx)};
-    endfunction
-
-    function automatic logic [63:0] dec_bc6h(input logic [127:0] b, input logic [3:0] p, input logic is_signed);
-      logic [15:0] r0, g0, b0, r1, g1, b1;
-      logic [3:0]  idx;
-      r0  = {is_signed ? b[14] : 1'b0, b[14:5], 5'b0};
-      g0  = {is_signed ? b[24] : 1'b0, b[24:15], 5'b0};
-      b0  = {is_signed ? b[34] : 1'b0, b[34:25], 5'b0};
-      r1  = {is_signed ? b[44] : 1'b0, b[44:35], 5'b0};
-      g1  = {is_signed ? b[54] : 1'b0, b[54:45], 5'b0};
-      b1  = {is_signed ? b[64] : 1'b0, b[64:55], 5'b0};
-      idx = b[64 + int'(p)*4 +: 4];
-      return {16'h3C00, idx[3] ? b1 : b0, idx[3] ? g1 : g0, idx[3] ? r1 : r0};
+      return {bptc_lerp8(a0, a1, widx), bptc_lerp8(b0, b1, widx),
+              bptc_lerp8(g0, g1, widx), bptc_lerp8(r0, r1, widx)};
     endfunction
 
     // Parallel pre-decode of each family (exclusive 1-hot select at output)

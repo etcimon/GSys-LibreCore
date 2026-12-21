@@ -192,7 +192,51 @@ def _bc_fill(fmt, bpp, bx, by_, m, ly, seed):
     elif codec in (6, 7):                        # BC5: 2x BC4 (16 bytes)
         blk[:8] = _bc4_sub(a0, a1)
         blk[8:] = _bc4_sub((h >> 20) & 0xFF, (h >> 28) & 0xFF)
-    else:                                        # BC6H / BC7: raw fill
+    elif codec in (8, 9):                        # BC6H mode 3 (16 bytes)
+        # M[4:0]=3, six 10-bit endpoints at b[5:64], 4-bit indices at
+        # b[65..127] (anchor texel stores 3 bits, IB^3 implicit).
+        # Endpoint fields span a moderate band so unquantize lands on
+        # finite fp16; signed (codec 9) fields use the full 10-bit
+        # range so both positive and negative endpoints appear.
+        blk128 = 3
+        if codec == 8:
+            eps = [(0x100 + ((h >> (i * 3)) & 0xFF) * 2 + bx + by_ + m +
+                    ly + i * 37) & 0x3FF for i in range(6)]
+        else:
+            eps = [((h >> (i * 4)) ^ (bx * 13 + by_ * 7 + m * 3 +
+                    ly * 5 + i * 97)) & 0x3FF for i in range(6)]
+        for val, lo in zip(eps, (5, 15, 25, 35, 45, 55)):
+            blk128 |= (val & 0x3FF) << lo
+        for p in range(16):
+            idx = ((h >> (p * 3)) ^ (p * 5) ^ (bx + by_ + m + ly)) & 0xF
+            if p == 0:
+                blk128 |= (idx & 7) << 65
+            else:
+                blk128 |= (idx & 0xF) << (64 + p * 4)
+        blk = [(blk128 >> (8 * i)) & 0xFF for i in range(16)]
+    elif codec == 10:                            # BC7 mode 6 (16 bytes)
+        # b[6:0]=0x40 -> mode 6: RGBAP 7.7.7.7.1, one subset, P-bit per
+        # endpoint (E0->b63, E1->b64) shared across its RGBA channels.
+        blk128 = 1 << 6
+        # 7-bit endpoint fields at lo = 7,14,21,28,35,42,49,56 (R0,R1,
+        # G0,G1,B0,B1,A0,A1).  Channel value = (field<<1)|P.
+        p0 = (h >> 8) & 1
+        p1 = (h >> 9) & 1
+        fld = [(0x10 + ((h >> (i * 4)) & 0x3F) * 2 + bx + by_ + m + ly)
+               & 0x7F for i in range(8)]
+        for val, lo in zip(fld, (7, 14, 21, 28, 35, 42, 49, 56)):
+            blk128 |= (val & 0x7F) << lo
+        blk128 |= p0 << 63
+        blk128 |= p1 << 64
+        for p in range(16):
+            idx = ((h >> (p * 2)) ^ (p * 7) ^ (bx * 3 + by_ + m * 5 + ly)) \
+                & 0xF
+            if p == 0:
+                blk128 |= (idx & 7) << 65
+            else:
+                blk128 |= (idx & 0xF) << (64 + p * 4)
+        blk = [(blk128 >> (8 * i)) & 0xFF for i in range(16)]
+    else:                                        # fallback: raw fill
         r = random.Random(h & 0xFFFFFFFF)
         blk = [r.getrandbits(8) for _ in range(bpp)] + [0] * (16 - bpp)
     return blk[:bpp]
@@ -1390,6 +1434,29 @@ DESC = {
         img_bind(0, 5, dict(w=32, h=16, fmt=54), kind=1,
                  smp=dict(mag=1, min=1, au=2, av=2)),
         img_bind(0, 6, dict(w=32, h=16, fmt=45), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        (0, 7, 256, 1, 7 << 16)]),
+    # tex_bc267: BC2_UNORM(48), BC4_SNORM(53), BC5_SNORM(55),
+    # BC6H_UFLOAT(56), BC6H_SFLOAT(57), BC7_UNORM(58) — same 32x16
+    # (8x4 block) layout and NEAREST/LINEAR mix as tex_bc, plus one
+    # texelFetch on the BC7 LINEAR image.  _bc_fill emits spec-valid
+    # mode-3 BC6H and mode-6 BC7 blocks.
+    'tex_bc267':    dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,
+                         ucls=True,
+                         bindings=[
+        img_bind(0, 0, dict(w=32, h=16, fmt=48), kind=1,
+                 smp=dict(mag=0, min=0, au=2, av=2)),
+        img_bind(0, 1, dict(w=32, h=16, fmt=48), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 2, dict(w=32, h=16, fmt=53), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 3, dict(w=32, h=16, fmt=55), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 4, dict(w=32, h=16, fmt=56), kind=1,
+                 smp=dict(mag=0, min=0, au=2, av=2)),
+        img_bind(0, 5, dict(w=32, h=16, fmt=57), kind=1,
+                 smp=dict(mag=1, min=1, au=2, av=2)),
+        img_bind(0, 6, dict(w=32, h=16, fmt=58), kind=1,
                  smp=dict(mag=1, min=1, au=2, av=2)),
         (0, 7, 256, 1, 7 << 16)]),
     'imgloadstore': dict(groups=(1, 1, 1), fmt='i', push=0, cf=False,

@@ -945,7 +945,7 @@ module tb_g6lc_apu_shwave
   // check — uout[name idx][seed][word pos over out bindings].
   // First dim must cover names[] (indices are position-based):
   // overflow drops the stash silently and opt reads zeros.
-  localparam int UoNames = 167;
+  localparam int UoNames = 168;
   logic [31:0] uout [UoNames][4][2048];
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
@@ -1761,6 +1761,11 @@ module tb_g6lc_apu_shwave
       // 16x16 (4x4 block) images under NEAREST + LINEAR, plus one
       // texelFetch — exercises g6lc_apu_bc_dec + block addressing
       "tex_bc",
+      // BC2_UNORM/BC4_SNORM/BC5_SNORM/BC6H_UFLOAT/BC6H_SFLOAT/BC7_UNORM
+      // 16x16 (4x4 block) images under NEAREST + LINEAR, plus one
+      // texelFetch — exercises the BC6H/BC7 decode paths in
+      // g6lc_apu_bc_dec + spirv_model.bc_dec vs lavapipe.
+      "tex_bc267",
       "imgloadstore", "texarr", "texsrgb", "texquery",
       // §12.3 texel-buffer corpus (Dim=Buffer): OpImageFetch on
       // textureBuffer (kind 4) + OpImageRead/OpImageWrite/OpImageTexelPointer

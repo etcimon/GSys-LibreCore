@@ -41,6 +41,17 @@ def _div3(x):
     return ((683 * x + 1024) >> 11) & 0xFF
 
 
+def _lerp23(v0, v1):
+    """lavapipe lp_build_lerp23 — BC1-family 4-colour interpolation on the
+    expanded u8 endpoints.  mul = 85*(v1-v0) is kept as a 16-bit value
+    (85 == 255/3); colour2 takes bits[15:8] of that product and colour3
+    bits[14:7], each added to v0 modulo 256.  Bit-exact vs lavapipe's
+    JIT sampler (lp_bld_format_s3tc.c) — NOT a plain /3 division."""
+    mul = (85 * (v1 - v0)) & 0xFFFF
+    return ((v0 + ((mul >> 8) & 0xFF)) & 0xFF,
+            (v0 + ((mul >> 7) & 0xFF)) & 0xFF)
+
+
 def _div7(x):
     """div7_exact — (1170*x + 4096) >> 13, exact /7 over [0..1785]."""
     return ((1170 * x + 4096) >> 13) & 0xFF
@@ -77,18 +88,22 @@ def _bc1(b, p, mode):
         elif sel == 1:
             r, g, bl = r1, g1, b1
         elif sel == 2:
-            r, g, bl = _div3(2 * r0 + r1), _div3(2 * g0 + g1), \
-                _div3(2 * b0 + b1)
+            r = _lerp23(r0, r1)[0]
+            g = _lerp23(g0, g1)[0]
+            bl = _lerp23(b0, b1)[0]
         else:
-            r, g, bl = _div3(r0 + 2 * r1), _div3(g0 + 2 * g1), \
-                _div3(b0 + 2 * b1)
+            r = _lerp23(r0, r1)[1]
+            g = _lerp23(g0, g1)[1]
+            bl = _lerp23(b0, b1)[1]
     else:
         if sel == 0:
             r, g, bl = r0, g0, b0
         elif sel == 1:
             r, g, bl = r1, g1, b1
         elif sel == 2:
-            r, g, bl = (r0 + r1) >> 1, (g0 + g1) >> 1, (b0 + b1) >> 1
+            # lavapipe lp_build_pavgb — (a+b+1)>>1, always rounds up.
+            r, g, bl = (r0 + r1 + 1) >> 1, (g0 + g1 + 1) >> 1, \
+                (b0 + b1 + 1) >> 1
         else:
             r, g, bl = 0, 0, 0
             a = 0 if (mode & 1) else 0xFF
@@ -121,14 +136,24 @@ def _bc4(b, p, is_snorm):
     return (ures ^ 0x80) if is_snorm else ures
 
 
-def _bc7_lerp4(e0, e1, wi):
-    """bc7_lerp4 — e0 + (((e1-e0)*wi + 8) >> 4) via shift-add."""
-    return ((e1 * wi + e0 * (15 - wi) + 8) >> 4) & 0xFF
+# BPTC 4-bit index -> interpolation weight (Khronos Table 132):
+#   w = (i<<2) + (i>>2) + ((i>>1)&1)  ->  {0,4,9,13,...,60,64}
+_BC_W4 = tuple((i << 2) + (i >> 2) + ((i >> 1) & 1) for i in range(16))
+
+
+def _bptc_lerp(e0, e1, idx):
+    """Equation 2 — ((64-w)*E0 + w*E1 + 32) >> 6 on integer endpoints."""
+    w = _BC_W4[idx & 0xF]
+    return (((64 - w) * e0 + w * e1 + 32) >> 6)
 
 
 def _bc7(b, p):
-    """dec_bc7 — full 128-bit BC7 block, texel p -> (r,g,b,a) bytes."""
-    if (b & 0x7F) == 0x40:                    # b[6:0] == 7'b100_0000
+    """dec_bc7 — full 128-bit BC7 block, texel p -> (r,g,b,a) bytes.
+    Mode 6 (b[6:0]==0x40) is the single-subset RGBAP 7.7.7.7.1 form:
+    seven-bit endpoint fields at b[7..62] with one shared P-bit per
+    endpoint (b[63] for E0, b[64] for E1) as each channel's LSB, and
+    4-bit indices at b[65..127] (anchor index 0 stores only 3 bits)."""
+    if (b & 0x7F) == 0x40:                    # b[6:0] == 7'b100_0000 -> mode 6
         r0 = (((b >> 7) & 0x7F) << 1) | ((b >> 63) & 1)
         r1 = (((b >> 14) & 0x7F) << 1) | ((b >> 64) & 1)
         g0 = (((b >> 21) & 0x7F) << 1) | ((b >> 63) & 1)
@@ -137,37 +162,71 @@ def _bc7(b, p):
         b1 = (((b >> 42) & 0x7F) << 1) | ((b >> 64) & 1)
         a0 = (((b >> 49) & 0x7F) << 1) | ((b >> 63) & 1)
         a1 = (((b >> 56) & 0x7F) << 1) | ((b >> 64) & 1)
-        # widx = (p==0) ? {1'b0, b[67:65]} : b[64+p*4 +: 4]
-        widx = (((b >> 65) & 7) << 1) if p == 0 else \
-            (b >> (64 + p * 4)) & 0xF
+        # anchor texel (0,0) stores 3 index bits (IB^3 implicit 0);
+        # the rest store 4 bits each at 64 + p*4.
+        widx = ((b >> 65) & 7) if p == 0 else (b >> (64 + p * 4)) & 0xF
+        return (_bptc_lerp(r0, r1, widx) & 0xFF,
+                _bptc_lerp(g0, g1, widx) & 0xFF,
+                _bptc_lerp(b0, b1, widx) & 0xFF,
+                _bptc_lerp(a0, a1, widx) & 0xFF)
+    # Non-mode-6 blocks are not emitted by _bc_fill; decode as a flat
+    # endpoint-select so the path stays defined (matches prior stub).
+    r0, r1 = (b >> 8) & 0xFF, (b >> 16) & 0xFF
+    g0, g1 = (b >> 24) & 0xFF, (b >> 32) & 0xFF
+    b0, b1 = (b >> 40) & 0xFF, (b >> 48) & 0xFF
+    a0 = (b >> 56) & 0xFF
+    a1 = (b >> 64) & 0xFF
+    widx = (b >> (80 + p * 3)) & 7
+    return (_bptc_lerp(r0, r1, widx << 1) & 0xFF,
+            _bptc_lerp(g0, g1, widx << 1) & 0xFF,
+            _bptc_lerp(b0, b1, widx << 1) & 0xFF,
+            _bptc_lerp(a0, a1, widx << 1) & 0xFF)
+
+
+def _bc6h_unq(x, is_signed):
+    """Endpoint unquantize (EPB=10) to the 16-bit interpolation domain.
+    Unsigned: 0->0, max->0xFFFF, else ((x<<15)+0x4000)>>9.
+    Signed: sign-magnitude, |x|>=511 -> 0x7FFF magnitude."""
+    if not is_signed:
+        if x == 0:
+            return 0
+        if x == 0x3FF:
+            return 0xFFFF
+        return ((x << 15) + 0x4000) >> 9
+    s = x & 0x200                          # 10-bit sign (bit 9)
+    xa = (-x) & 0x3FF if s else x          # |x| in 10-bit magnitude
+    if xa >= 0x1FF:                        # (1<<(EPB-1))-1 = 511
+        m = 0x7FFF
+    elif xa == 0:
+        m = 0
     else:
-        r0, r1 = (b >> 8) & 0xFF, (b >> 16) & 0xFF
-        g0, g1 = (b >> 24) & 0xFF, (b >> 32) & 0xFF
-        b0, b1 = (b >> 40) & 0xFF, (b >> 48) & 0xFF
-        has_a = ((b & 0x1F) == 0x10 or (b & 0x3F) == 0x20 or
-                 (b & 0xFF) == 0x80)
-        a0 = (b >> 56) & 0xFF if has_a else 0xFF
-        a1 = (b >> 64) & 0xFF if has_a else 0xFF
-        widx = ((b >> (80 + p * 3)) & 7) << 1
-    return (_bc7_lerp4(r0, r1, widx & 0xF),
-            _bc7_lerp4(g0, g1, widx & 0xF),
-            _bc7_lerp4(b0, b1, widx & 0xF),
-            _bc7_lerp4(a0, a1, widx & 0xF))
+        m = ((xa << 15) + 0x4000) >> 9
+    return -m if s else m
 
 
 def _bc6h(b, p, is_signed):
-    """dec_bc6h — 128-bit BC6H block, texel p -> (r,g,b,a) fp16 u16s."""
-    def ep(hi, lo, sign_bit):
-        return (((b >> sign_bit) & 1) << 15 if is_signed else 0) | \
-               (((b >> lo) & 0x3FF) << 5)
-    r0 = ep(0, 5, 14);  g0 = ep(0, 15, 24); b0 = ep(0, 25, 34)
-    r1 = ep(0, 35, 44); g1 = ep(0, 45, 54); b1 = ep(0, 55, 64)
-    idx = (b >> (64 + p * 4)) & 0xF
-    sel = idx >> 3
-    r = r1 if sel else r0
-    g = g1 if sel else g0
-    bl = b1 if sel else b0
-    return r & 0xFFFF, g & 0xFFFF, bl & 0xFFFF, 0x3C00
+    """dec_bc6h — BC6H mode 3 (single subset, 10-bit endpoints, no
+    transform/partition): M[4:0]=00011, endpoints at b[5:64], 4-bit
+    indices at b[65..127] (anchor stores 3 bits).  Pipeline: sign-extend
+    -> endpoint unquantize -> Table-132 lerp -> final fp16 unquantize."""
+    r0 = _bc6h_unq((b >> 5) & 0x3FF, is_signed)
+    g0 = _bc6h_unq((b >> 15) & 0x3FF, is_signed)
+    b0 = _bc6h_unq((b >> 25) & 0x3FF, is_signed)
+    r1 = _bc6h_unq((b >> 35) & 0x3FF, is_signed)
+    g1 = _bc6h_unq((b >> 45) & 0x3FF, is_signed)
+    b1 = _bc6h_unq((b >> 55) & 0x3FF, is_signed)
+    # anchor index (0,0): 3 stored bits at b[65:67], IB^3 implicit 0.
+    idx = ((b >> 65) & 7) if p == 0 else (b >> (64 + p * 4)) & 0xF
+    out = []
+    for e0, e1 in ((r0, r1), (g0, g1), (b0, b1)):
+        i = _bptc_lerp(e0, e1, idx)
+        if is_signed:
+            out.append((((-i) * 31) >> 5) | 0x8000 if i < 0
+                       else (i * 31) >> 5)
+        else:
+            out.append((i * 31) >> 6)
+    out.append(0x3C00)                       # alpha = fp16 1.0
+    return tuple(o & 0xFFFF for o in out)
 
 
 def decode(fmt, blk, tx_i, ty_i):

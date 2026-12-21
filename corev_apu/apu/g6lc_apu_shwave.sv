@@ -1989,6 +1989,7 @@ module g6lc_apu_shwave
       logic [9:0]  m;
       logic [7:0]  ae;
       logic [4:0]  sh;
+      logic        found;
       begin
         e = h[14:10]; m = h[9:0];
         if (e == 5'h1F)
@@ -1999,10 +2000,11 @@ module g6lc_apu_shwave
             // subnormal: normalize into fp32 (exact)
             ae = 8'd113;                    // 127 - 15 + 1 bias walk
             sh = 0;
+            found = 1'b0;
             for (int i = 9; i >= 0; i--)
-              if (m[i] && sh == 0) sh = 5'(9 - i);
+              if (m[i] && !found) begin sh = 5'(9 - i); found = 1'b1; end
             ae = ae - {3'h0, sh};
-            f_f16_f32 = {h[15], ae, (10'(m << (sh + 1)) << 13) & 23'h7FFFFF};
+            f_f16_f32 = {h[15], ae, 10'(m << (sh + 1)), 13'h0};
           end
         end else
           f_f16_f32 = {h[15], 8'(e + 8'd112), m, 13'h0};
