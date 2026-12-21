@@ -3005,6 +3005,11 @@ module g6lc_apu_cmdexec
                     // rendering pass with viewMask from VkRenderingInfo
                     snap_q.rp_active <= 1'b1;
                     snap_q.subpass   <= '0;
+                    // a fresh pass instance starts with no attachments —
+                    // clear any left over from an earlier pass so a
+                    // 0-attachment dynamic pass cannot inherit them
+                    ca_valid_q       <= '0;
+                    da_valid_q       <= 1'b0;
                     dyn_rend_q       <= 1'b1;
                     view_mask_q      <= rec_q.imm[6];
                     view_cur_q       <= '0;
@@ -3265,8 +3270,10 @@ module g6lc_apu_cmdexec
                     32'(APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT) ||
                     rec_q.ctype ==
                     32'(APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_COUNT_EXT)) begin
-                  if (snap_q.pipeline == 32'h0 ||
-                      (ca_valid_q == 8'h0 && !da_valid_q)) begin
+                  // a draw is legal only inside an active render-pass
+                  // instance — attachment count is irrelevant (a
+                  // no-attachment pass still rasterizes for queries)
+                  if (snap_q.pipeline == 32'h0 || !snap_q.rp_active) begin
                     lost_q  <= 1'b1;
                     state_q <= StUnpReq;
                   end else if (rec_q.imm[0] == 32'h0) begin
@@ -3311,12 +3318,12 @@ module g6lc_apu_cmdexec
                   end
                 end else if (rec_is_draw) begin
                   // G1c/G2a: draw needs a bound graphics pipeline (the
-                  // aux[6] check lands at StDsPipeCpl), at least one
-                  // active attachment (colour or depth), and a pipeline
+                  // aux[6] check lands at StDsPipeCpl), an active
+                  // render-pass instance (no-attachment passes are
+                  // legal — ca/da may both be empty), and a pipeline
                   // whose declared subpass (aux[9:8]) matches the
                   // active subpass — also checked at StDsPipeCpl
-                  if (snap_q.pipeline == 32'h0 ||
-                      (ca_valid_q == 8'h0 && !da_valid_q)) begin
+                  if (snap_q.pipeline == 32'h0 || !snap_q.rp_active) begin
                     lost_q  <= 1'b1;
                     state_q <= StUnpReq;
                   end else begin
@@ -4393,16 +4400,19 @@ module g6lc_apu_cmdexec
               state_q  <= StBrpPayReq;
               unique case (brp_ph_q)
                 3'd0: begin
-                  // attachmentCount — v2: 1..10 (8 colour + depth + stencil)
-                  if (op_cpl_i.rdata == 32'd0 ||
-                      op_cpl_i.rdata > 32'd10) begin
+                  // attachmentCount — v2: 0..10 (8 colour + depth +
+                  // stencil); 0 is a legal no-attachment render pass
+                  // (framebufferNoAttachmentsSampleCounts)
+                  if (op_cpl_i.rdata > 32'd10) begin
                     lost_q  <= 1'b1;
                     state_q <= StUnpReq;
                   end else begin
                     brp_att_q <= 4'(op_cpl_i.rdata);
                     brp_ak_q  <= '0;
                     brp_ai_q  <= '0;
-                    brp_ph_q  <= 3'd1;
+                    // 0 attachments skips the per-attachment
+                    // format/loadOp/storeOp walk straight to subpassCount
+                    brp_ph_q  <= (op_cpl_i.rdata == 32'd0) ? 3'd2 : 3'd1;
                   end
                 end
                 3'd1: begin
@@ -4526,7 +4536,9 @@ module g6lc_apu_cmdexec
               // §5a: parked payload base is a 64-word chunk index
               brp_fpay_q <= 32'(ot_cpl_i.entry.aux[63:48]) << 6;
               brp_ak_q   <= '0;
-              state_q    <= StBrpVwLo;
+              // a 0-attachment framebuffer has no view ids to fetch —
+              // skip the per-attachment view walk straight to the clear
+              state_q    <= (brp_att_q == 4'd0) ? StBrpClrN : StBrpVwLo;
             end
           end
           StBrpVwLo:  if (op_req_ready_i) state_q <= StBrpVwLoC;

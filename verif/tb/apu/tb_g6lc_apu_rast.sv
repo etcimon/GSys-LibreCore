@@ -239,23 +239,23 @@ module tb_g6lc_apu_rast;
               automatic int unsigned v  = sh_i;
               if (sh_pos4) begin
                 for (int c = 0; c < 4; c++)
-                  i_mem.apm[apix((ob + v*144 + 4*c) >> 2)] =
-                    i_mem.apm[apix((ib + v*144 + 4*c) >> 2)];
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4*c) >> 2)] =
+                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4*c) >> 2)];
               end else begin
-                i_mem.apm[apix((ob + v*144 + 0) >> 2)] =
-                  i_mem.apm[apix((ib + v*144 + 0) >> 2)];
-                i_mem.apm[apix((ob + v*144 + 4) >> 2)] =
-                  i_mem.apm[apix((ib + v*144 + 4) >> 2)];
+                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 0) >> 2)] =
+                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 0) >> 2)];
+                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4) >> 2)] =
+                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4) >> 2)];
                 // Position.z = attr1.w (lets a case steer early-Z
                 // through the per-vertex colour alpha); w = 1.0
-                i_mem.apm[apix((ob + v*144 + 8) >> 2)] =
-                  i_mem.apm[apix((ib + v*144 + 28) >> 2)];
-                i_mem.apm[apix((ob + v*144 + 12) >> 2)] =
+                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 8) >> 2)] =
+                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 28) >> 2)];
+                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 12) >> 2)] =
                   32'h3F800000;
               end
               for (int c = 0; c < 4; c++)
-                i_mem.apm[apix((ob + v*144 + 16 + 4*c) >> 2)] =
-                  i_mem.apm[apix((ib + v*144 + 16 + 4*c) >> 2)];
+                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 16 + 4*c) >> 2)] =
+                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 16 + 4*c) >> 2)];
               if (sh_i + 1 >= sh_n) shst <= SH_DONE;
               else begin sh_i <= sh_i + 1; sh_vd <= sh_vcost; end
             end else begin
@@ -270,22 +270,22 @@ module tb_g6lc_apu_rast;
               automatic int prim = (ordered_records - sh_n + f) / 4;
               automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
               if (helpers[f] != (f%4 != 0) ||
-                  i_mem.apm[apix((ib + f*168) >> 2)] != f2s(0.5 + (f%2)) ||
-                  i_mem.apm[apix((ib + f*168 + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
-                  i_mem.apm[apix((ib + f*168 + 16) >> 2)] != f2s((prim+1)/32.0))
+                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE) >> 2)] != f2s(0.5 + (f%2)) ||
+                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
+                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16) >> 2)] != f2s((prim+1)/32.0))
                 $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
             end
             for (int c = 0; c < 4; c++)
-              i_mem.apm[apix((ob + f*144 + 4*c) >> 2)] =
-                i_mem.apm[apix((ib + f*168 + 16 + 4*c) >> 2)];
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
+                i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16 + 4*c) >> 2)];
             // MRT loc1 (case 47): constant marker colour, written
             // unconditionally — dead when ca_valid bit1 is clear.  Cyan
             // {r,g,b,a}={0,1,1,1} stays distinct from the interpolated
             // loc0 vertex colours so a wrong-location read is caught.
-            i_mem.apm[apix((ob + f*144 + 16) >> 2)] = 32'h00000000;
-            i_mem.apm[apix((ob + f*144 + 20) >> 2)] = 32'h3F800000;
-            i_mem.apm[apix((ob + f*144 + 24) >> 2)] = 32'h3F800000;
-            i_mem.apm[apix((ob + f*144 + 28) >> 2)] = 32'h3F800000;
+            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16) >> 2)] = 32'h00000000;
+            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 20) >> 2)] = 32'h3F800000;
+            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 24) >> 2)] = 32'h3F800000;
+            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 28) >> 2)] = 32'h3F800000;
             // MRT loc2..7 (case 81): constant marker colours for the six
             // upper attachments, likewise unconditional — dead when
             // ca_valid bits 2..7 are clear.  Each location is a distinct
@@ -310,10 +310,10 @@ module tb_g6lc_apu_rast;
                 default: begin m0=32'h0; m1=32'h0; m2=32'h0;
                                m3=32'h3F800000; end         // {0,0,0,1}
               endcase
-              i_mem.apm[apix((ob + f*144 + 16*l + 0) >> 2)]  = m0;
-              i_mem.apm[apix((ob + f*144 + 16*l + 4) >> 2)]  = m1;
-              i_mem.apm[apix((ob + f*144 + 16*l + 8) >> 2)]  = m2;
-              i_mem.apm[apix((ob + f*144 + 16*l + 12) >> 2)] = m3;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 0) >> 2)]  = m0;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 4) >> 2)]  = m1;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 8) >> 2)]  = m2;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 12) >> 2)] = m3;
             end
             // G3a-i slot-8 tail: word0 FragDepth, word1 discard flag,
             // word2 sample mask (all-ones), word3 = 0 — same layout
@@ -323,8 +323,8 @@ module tb_g6lc_apu_rast;
             if (sh_f8 != 0) begin
               automatic int pxi, pyi;
               automatic logic [31:0] fx, fy, fl;
-              fx = i_mem.apm[apix((ib + f*168 + 0) >> 2)];
-              fy = i_mem.apm[apix((ib + f*168 + 4) >> 2)];
+              fx = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)];
+              fy = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)];
               pxi = f32f(fx); pyi = f32f(fy);
               fl = (sh_f8 == 1 &&
                     (((pxi >> 3) + (pyi >> 3)) & 1) != 0)
@@ -332,14 +332,14 @@ module tb_g6lc_apu_rast;
               if (dbg_f8 && sh_f8 != 0)
                 $display("[F8] f=%0d fx=%08x fy=%08x px=%0d py=%0d fl=%0d",
                          f, fx, fy, pxi, pyi, fl[0]);
-              i_mem.apm[apix((ob + f*144 + 128) >> 2)] = sh_f8z;
-              i_mem.apm[apix((ob + f*144 + 132) >> 2)] = fl;
-              i_mem.apm[apix((ob + f*144 + 136) >> 2)] =
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 128) >> 2)] = sh_f8z;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 132) >> 2)] = fl;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 136) >> 2)] =
                 32'hFFFFFFFF;
-              i_mem.apm[apix((ob + f*144 + 140) >> 2)] = 32'h0;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 140) >> 2)] = 32'h0;
             end
             // fragmentShaderBarycentric: FS-in +144 = persp {x,y,z},
-            // +156 = nopersp {x,y,z} (24 B payload, 168 B stride).
+            // +156 = nopersp {x,y,z} (24 B payload, 176 B stride).
             // sh_bary=1: all clip w = 1 so both halves must equal the
             // reference lambda; sh_bary=2: nopersp = lambda, persp =
             // (lambda_i/w_i)/sum_j(lambda_j/w_j) with bv_w[] vertex w's.
@@ -352,11 +352,11 @@ module tb_g6lc_apu_rast;
               // are coverage-checked.  ref_lam fills lw[] either way.
               automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
               automatic bit is_help = helpers[f];
-              fpx = f32f(i_mem.apm[apix((ib + f*168 + 0) >> 2)]);
-              fpy = f32f(i_mem.apm[apix((ib + f*168 + 4) >> 2)]);
+              fpx = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)]);
+              fpy = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)]);
               cov = ref_lam(fpx, fpy, lw);
               for (int c = 0; c < 6; c++)
-                bw[c] = i_mem.apm[apix((ib + f*168 + 144 + 4*c) >> 2)];
+                bw[c] = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 144 + 4*c) >> 2)];
               checks++;
               // one-shot per-case dump of the DUT's per-primitive vertex
               // state + this fragment's raw payload — diagnoses whether
@@ -957,6 +957,7 @@ module tb_g6lc_apu_rast;
   logic [31:0] ex, got;
   int mism;
   int c2_cyc;
+  int occ0;
 
   initial begin
     rd = '{op: APU_RAST_OP_NONE, default: '0}; w_o = '0; w_v = 1'b0;
@@ -4854,7 +4855,7 @@ module tb_g6lc_apu_rast;
         automatic real x = 30.5 + (l%2);
         automatic real y = 0.5 + (l/2);
         automatic real invw = 1.0 - x/64.0;
-        automatic int addr = int'(sh_imm_q[1]) + l*168;
+        automatic int addr = int'(sh_imm_q[1]) + l*APU_SH_FSIN_STRIDE;
         for (int c = 0; c < 6; c++) begin
           automatic logic [31:0] value = i_mem.apm[apw_i(addr + c*4)];
           automatic logic [31:0] want;
@@ -4982,6 +4983,39 @@ module tb_g6lc_apu_rast;
     sh_bary = 0; sh_pos4 = 1'b0;
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("baryB code=%0d", w_dpl.code));
+
+    // ================= no-attachment draw (RP-L1) ======================
+    // ca_valid=0 / da_valid=0 with ca[0] dims zeroed — the Vulkan 1.0
+    // framebufferNoAttachmentsSampleCounts shape cmdexec emits for a
+    // 0-attachment render pass.  whi_x/whi_y must fall back to the
+    // unclamped bound (not ca[0].w-1 == -1, which would drop every
+    // fragment), so covered samples still count for occlusion, and the
+    // ROP retires each fragment in one cycle instead of stepping all
+    // eight attachment slots.  The default 32x32 scissor/viewport and
+    // the case-2 triangle give real coverage, so fragments must
+    // rasterize and be counted.
+    cases++;
+    put_vert(0, 32'hBF600000, 32'hBF600000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3F800000);
+    put_vert(1, 32'h3F400000, 32'hBF200000,
+                32'h00000000, 32'h3F800000, 32'h00000000, 32'h3F800000);
+    put_vert(2, 32'hBF200000, 32'h3F600000,
+                32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
+    d = mk_draw();
+    d.ca_valid      = 8'h0;
+    d.da_valid      = 1'b0;
+    d.ca[0].w       = 16'd0;
+    d.ca[0].h       = 16'd0;
+    occ0 = int'(qstat[95:64]);
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    checks++;
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("noatt code=%0d", w_dpl.code));
+    // occlusion samples (q_occ_q, qstat[95:64]) must have advanced —
+    // fragments rasterized and were counted, not dropped by whi==-1
+    checks++;
+    if (int'(qstat[95:64]) <= occ0)
+      fail("noatt occlusion did not advance");
 
     // ---- report ---------------------------------------------------------
     // draw-path counters: the suite draws and writes pixels, so both

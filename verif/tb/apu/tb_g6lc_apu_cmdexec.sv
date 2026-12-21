@@ -18,6 +18,7 @@ module tb_g6lc_apu_cmdexec;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
   import g6lc_apu_mp_pkg::*;
+  import g6lc_apu_rast_pkg::APU_RAST_OP_DRAW;
 
   localparam int Fences = 16;
   localparam int unsigned ObjEntries = 256;
@@ -2734,6 +2735,87 @@ module tb_g6lc_apu_cmdexec;
       check("vsonly fs_slot", i_dut.gen_on.rd_q.fs_slot    === 3'd0);
       check("vsonly fs_ord",  i_dut.gen_on.rd_q.fs_ordered === 1'b0);
       check("vsonly no lost", flost[10] === 1'b0);
+      cases++;
+    end
+
+    // ---- case 20: 0-attachment render pass (RP-L1) ----------------------
+    // attachmentCount=0 / subpassCount=1 / colorAttachmentCount=0 render
+    // pass + a 0-attachment framebuffer (Vulkan 1.0
+    // framebufferNoAttachmentsSampleCounts).  cmdexec must skip the
+    // per-attachment view walk, snapshot ca_valid=0/da_valid=0, and still
+    // issue the draw inside the active pass (rd_q.op=DRAW).  A draw
+    // outside any render pass must keep losing the submission.
+    tb_drv = 1'b1;
+    // rp ObjPay @ chunk 56: {attachmentCount, subpassCount,
+    //   subpass0.colorAttachmentCount} — 3 words, depth-free, no dref word
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h1000_0000_0000_0082,
+          APU_VN_KIND_VK_RENDER_PASS);
+    rp_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h1000_0000_0000_0082,
+          APU_VN_KIND_VK_RENDER_PASS,
+          .mask(32'hFFFF_FFFF), .value({16'd56, 16'd3}));
+    paymem[(56 << 6) + 0] = 32'd0;   // attachmentCount = 0
+    paymem[(56 << 6) + 1] = 32'd1;   // subpassCount = 1
+    paymem[(56 << 6) + 2] = 32'd0;   // subpass0.colorAttachmentCount = 0
+    // fb ObjPay @ chunk 57: {rp id 2w, attachmentCount, w, h, layers}
+    // — no view ids because there are no attachments (6 words)
+    ot_op(APU_OBJTAB_OP_ALLOC, 64'h1000_0000_0000_0083,
+          APU_VN_KIND_VK_FRAMEBUFFER);
+    fb_h = ot_cpl.handle;
+    ot_op(APU_OBJTAB_OP_SETAUXHI, 64'h1000_0000_0000_0083,
+          APU_VN_KIND_VK_FRAMEBUFFER,
+          .mask(32'hFFFF_FFFF), .value({16'd57, 16'd6}));
+    paymem[(57 << 6) + 0] = 32'h0000_0082;   // rp id lo
+    paymem[(57 << 6) + 1] = 32'h1000_0000;   // rp id hi
+    paymem[(57 << 6) + 2] = 32'd0;           // attachmentCount = 0
+    paymem[(57 << 6) + 3] = 32'd64;          // w
+    paymem[(57 << 6) + 4] = 32'd64;          // h
+    paymem[(57 << 6) + 5] = 32'd1;           // layers
+    // submission A: VS-only pipeline (case 19's gpipe_h, subpass 0) +
+    // 0-attachment render pass + draw — must issue cleanly
+    cr_op(APU_CMDREC_OP_BEGIN, cbd[11], 0, '0);
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_BIND_PIPELINE_EXT, gpipe_h,
+                APU_VN_KIND_VK_PIPELINE, 0));
+    begin
+      apu_cmdrec_rec_t rr = mkrec(
+          APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT, rp_h,
+          APU_VN_KIND_VK_RENDER_PASS, 0);
+      rr.handle[1] = fb_h; rr.kind[1] = APU_VN_KIND_VK_FRAMEBUFFER;
+      cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0, rr, 16'd1);
+    end
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_DRAW_EXT, 0, 0, 32'd3));
+    cr_op(APU_CMDREC_OP_APPEND, cbd[11], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_END_RENDER_PASS_EXT, 0, 0, 0));
+    cr_op(APU_CMDREC_OP_END, cbd[11], 0, '0);
+    tb_drv = 1'b0;
+    begin
+      fclr[10] = 1'b1; @(negedge clk); fclr[10] = 1'b0; @(negedge clk);
+      submit(5'd10, 1, cbd[11], cb_h, 32'h0, 32'h0);
+      wait_fence(10, 60000);
+      // rd_q retains the last assembled draw: inside the 0-attachment
+      // pass it issued with no colour or depth attachment bound
+      check("rpl1 no lost",  flost[10] === 1'b0);
+      check("rpl1 op draw",  i_dut.gen_on.rd_q.op        == APU_RAST_OP_DRAW);
+      check("rpl1 ca_valid", i_dut.gen_on.rd_q.ca_valid  == 8'h0);
+      check("rpl1 da_valid", i_dut.gen_on.rd_q.da_valid  === 1'b0);
+    end
+    // submission B: draw outside any render pass still loses
+    tb_drv = 1'b1;
+    cr_op(APU_CMDREC_OP_BEGIN, cbd[12], 0, '0);
+    cr_op(APU_CMDREC_OP_APPEND, cbd[12], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_BIND_PIPELINE_EXT, gpipe_h,
+                APU_VN_KIND_VK_PIPELINE, 0));
+    cr_op(APU_CMDREC_OP_APPEND, cbd[12], 0,
+          mkrec(APU_VN_TYPE_VK_CMD_DRAW_EXT, 0, 0, 32'd3));
+    cr_op(APU_CMDREC_OP_END, cbd[12], 0, '0);
+    tb_drv = 1'b0;
+    begin
+      fclr[11] = 1'b1; @(negedge clk); fclr[11] = 1'b0; @(negedge clk);
+      submit(5'd11, 1, cbd[12], cb_h, 32'h0, 32'h0);
+      wait_fence(11, 60000);
+      check("rpl1 outrp lost", flost[11] === 1'b1);
       cases++;
     end
 

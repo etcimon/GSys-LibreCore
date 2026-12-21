@@ -1372,7 +1372,7 @@ module g6lc_apu_rast
     // Do not let early depth/stencil suppress ordered shader side effects.
     wire ordered_bad = dr_q.fs_ordered &&
                        (dr_q.topology < 8'd3 || dr_q.topology > 8'd5 ||
-                        dr_q.poly_mode != 0 || dr_q.msaa_samples != 1 ||
+                        dr_q.poly_mode != 0 || dr_q.msaa_samples > 3'd1 ||
                         dr_q.sample_shading_en || dr_q.da_valid ||
                         dr_q.conserv_mode != 0 || FSB % 4 != 0);
     // Non-carrying list topologies may span multiple vertex batches
@@ -1770,7 +1770,7 @@ module g6lc_apu_rast
     // off-centre sample, so the scan must test sample resolution.
     wire blk_hit_msaa = f_mlany(2'd0) || f_mlany(2'd1) ||
                         f_mlany(2'd2) || f_mlany(2'd3);
-    wire blk_hit_eff = (dr_q.msaa_samples != 3'd1) ? blk_hit_msaa : blk_hit;
+    wire blk_hit_eff = (dr_q.msaa_samples > 3'd1) ? blk_hit_msaa : blk_hit;
     // f_mscov_nx(cov, from): lowest set-bit index >= `from`, or 4 when
     // none — the S_MSD_* sample cursor advance.  cov already has the
     // s < msaa_samples mask applied, so uncovered/extra samples read 0.
@@ -1880,7 +1880,7 @@ module g6lc_apu_rast
     // depth attachment, is not a helper/fs_late fragment, and does any
     // depth work (test or write).  stencil-only (no depth test/write)
     // keeps the single-sample S_F_W0 skip, matching S_DZ_* gating.
-    wire        msaa_dpath  = (dr_q.msaa_samples != 3'd1) && dr_q.da_valid &&
+    wire        msaa_dpath  = (dr_q.msaa_samples > 3'd1) && dr_q.da_valid &&
                               !help_q && !dr_q.fs_late &&
                               (dr_q.depth_test || dr_q.depth_write);
     // ---- MSAA Stage D: per-sample colour addressing (shareable path) --
@@ -1899,13 +1899,41 @@ module g6lc_apu_rast
     wire [3:0]  ms_cmask_w  = fs_msaa_q[pend_bank_q][r_q] & dr_q.sample_mask[3:0];
     wire [2:0]  ms_cfirst_w = f_mscov_nx(ms_cmask_w, 3'd0);
     wire [2:0]  ms_cnxt_w   = f_mscov_nx(ms_cmask_w, {1'b0, ms_c_s_q} + 3'd1);
+    // attachment extent for the scissor∩attachment clamp: the
+    // lowest-index valid colour attachment, else the depth attachment,
+    // else unclamped.  ca[0] is not guaranteed present — depth-only,
+    // sparse-MRT and no-attachment draws all leave ca_valid[0]=0 — so
+    // reading dr_q.ca[0].{w,h} unconditionally yields -1 and silently
+    // drops every fragment.
+    logic [15:0] att_w_w, att_h_w;
+    logic        att_dim_v;
+    always_comb begin
+      att_dim_v = 1'b0;
+      att_w_w   = 16'h0;
+      att_h_w   = 16'h0;
+      for (int i = 0; i < 8; i++)
+        if (!att_dim_v && dr_q.ca_valid[i]) begin
+          att_dim_v = 1'b1;
+          att_w_w   = dr_q.ca[i].w;
+          att_h_w   = dr_q.ca[i].h;
+        end
+      if (!att_dim_v && dr_q.da_valid) begin
+        att_dim_v = 1'b1;
+        att_w_w   = dr_q.da.w;
+        att_h_w   = dr_q.da.h;
+      end
+      if (!att_dim_v) begin
+        att_w_w = 16'hFFFF;
+        att_h_w = 16'hFFFF;
+      end
+    end
     // scissor ∩ attachment clamp
     wire signed [31:0] slo_x = 32'({16'h0, act_sc_x});
     wire signed [31:0] slo_y = 32'({16'h0, act_sc_y});
     wire signed [31:0] shi_x = slo_x + 32'({16'h0, act_sc_w}) - 32'sd1;
     wire signed [31:0] shi_y = slo_y + 32'({16'h0, act_sc_h}) - 32'sd1;
-    wire signed [31:0] whi_x = 32'({16'h0, dr_q.ca[0].w}) - 32'sd1;
-    wire signed [31:0] whi_y = 32'({16'h0, dr_q.ca[0].h}) - 32'sd1;
+    wire signed [31:0] whi_x = 32'({16'h0, att_w_w}) - 32'sd1;
+    wire signed [31:0] whi_y = 32'({16'h0, att_h_w}) - 32'sd1;
     wire signed [31:0] cov_pad = (dr_q.conserv_mode == 2'd1) ? 32'sd1 : 32'sd0;
     wire signed [31:0] mxlo_x = (vlo_x - cov_pad) > slo_x ? (vlo_x - cov_pad) : slo_x;
     wire signed [31:0] mxhi_x = (vhi_x + cov_pad) < shi_x ? (vhi_x + cov_pad) : shi_x;
@@ -2614,7 +2642,9 @@ module g6lc_apu_rast
                     (!topo_list_w &&
                      dr_q.vertex_count > 32'(VSB)) ||
                     (dr_q.ib_type != 2'd0 && dr_q.ib_size == 32'd0) ||
-                    (dr_q.ca_valid == 8'h0 && !dr_q.da_valid) ||
+                    // no-attachment draws are legal (RP-L1): fragments
+                    // still rasterize and count for occlusion queries —
+                    // there is simply no colour/depth target to write
                     ca_fmt_bad ||
                     (dr_q.da_valid && !f_dfmt_ok(dr_q.da.fmt)) ||
                     ca_noblend || ca_blend_bad ||
@@ -4195,7 +4225,7 @@ module g6lc_apu_rast
               lane_q <= 2'd0;
               // MSAA: a lane is a helper only when NONE of its samples
               // are covered (off-centre coverage still shades).
-              help_q <= (dr_q.msaa_samples != 3'd1) ? !f_mlany(2'd0)
+              help_q <= (dr_q.msaa_samples > 3'd1) ? !f_mlany(2'd0)
                                                      : !f_lcov(2'd0);
               px_q   <= sx_q;
               py_q   <= sy_q;
@@ -4209,7 +4239,7 @@ module g6lc_apu_rast
           // next lane of the block: reload its edge functions and
           // helper flag, then rerun the interpolation sequence
           S_F_LNEXT: begin
-            help_q <= (dr_q.msaa_samples != 3'd1) ? !f_mlany(lane_q)
+            help_q <= (dr_q.msaa_samples > 3'd1) ? !f_mlany(lane_q)
                                                   : !f_lcov(lane_q);
             px_q   <= sx_q + {15'h0, lane_q[0]};
             py_q   <= sy_q + {15'h0, lane_q[1]};
@@ -5226,6 +5256,18 @@ module g6lc_apu_rast
               mp_ret_q <= S_ROP_F8;
               mp_acked_q <= 1'b0;
               st_q <= S_MPW;
+            end else if (dr_q.ca_valid == 8'h0) begin
+              // no colour attachments at all (depth-only or
+              // no-attachment draw): nothing to blend/write, so the
+              // fragment is done in one step instead of stepping the
+              // at_q 0..7 skip loop.  Depth was already resolved in the
+              // early/deferred phase upstream of ROP.
+              at_q <= '0; lzdone_q <= 1'b0;
+              if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
+              else begin
+                r_q <= r_q + 6'd1;
+                st_q <= S_ROP_R0;
+              end
             end else if (!dr_q.ca_valid[at_q]) begin
               // skip an absent attachment; at 7 the fragment is done
               if (at_q == 3'd7) begin
@@ -5270,7 +5312,7 @@ module g6lc_apu_rast
             if (lop_on_w) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
-              if (dr_q.msaa_samples != 3'd1) begin
+              if (dr_q.msaa_samples > 3'd1) begin
                 // MSAA logic-op: per-sample dst read + f_lop + write via
                 // the shared S_ROP_BN loop (ms_lop_q selects S_ROP_LOP as
                 // the read return).  res_q (the src operand) is latched
@@ -5296,7 +5338,7 @@ module g6lc_apu_rast
                         src_q[1], src_q[0]};
               // MSAA Stage D: shareable colour (no dst read) — loop the
               // write over covered samples.  samples=1 keeps S_ROP_WR.
-              st_q <= (dr_q.msaa_samples != 3'd1) ? S_ROP_WI : S_ROP_WR;
+              st_q <= (dr_q.msaa_samples > 3'd1) ? S_ROP_WI : S_ROP_WR;
             end else if ((at_q == 3'd0) &&
                          ((dr_q.blend[0].src_c >= 5'd15) || (dr_q.blend[0].dst_c >= 5'd15) ||
                           (dr_q.blend[0].src_a >= 5'd15) || (dr_q.blend[0].dst_a >= 5'd15))) begin
@@ -5310,7 +5352,7 @@ module g6lc_apu_rast
             end else begin
               // blend needs the dst texel decoded to f32
               c_q <= '0; dd_q <= '0;
-              if (dr_q.msaa_samples != 3'd1) begin
+              if (dr_q.msaa_samples > 3'd1) begin
                 // MSAA Stage D remainder: per-sample blend loop.  Each
                 // covered sample reads its OWN dst texel (samples
                 // diverge once earlier fragments wrote them), so the
