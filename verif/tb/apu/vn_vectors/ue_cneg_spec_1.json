@@ -44,17 +44,17 @@
   "ring0 vkSetReplyCommandStreamMESA head=2752",
   "ring0 vkCreatePipelineLayout head=2848",
   "ring0 vkSetReplyCommandStreamMESA head=2884",
-  "ring0 vkCreateComputePipelines head=3084",
-  "ring0 vkDestroyPipelineLayout head=3116",
-  "ring0 vkDestroyDescriptorSetLayout head=3148",
-  "ring0 vkDestroyShaderModule head=3180",
-  "ring0 vkDestroyBuffer head=3212",
-  "ring0 vkFreeMemory head=3244",
-  "ring0 vkDestroyBuffer head=3276",
-  "ring0 vkFreeMemory head=3308",
-  "ring0 vkDestroyDevice head=3332",
-  "ring0 vkDestroyInstance head=3356"
+  "ring0 vkCreateComputePipelines head=3092",
+  "ring0 vkDestroyPipelineLayout head=3124",
+  "ring0 vkDestroyDescriptorSetLayout head=3156",
+  "ring0 vkDestroyShaderModule head=3188",
+  "ring0 vkDestroyBuffer head=3220",
+  "ring0 vkFreeMemory head=3252",
+  "ring0 vkDestroyBuffer head=3284",
+  "ring0 vkFreeMemory head=3316",
+  "ring0 vkDestroyDevice head=3340",
+  "ring0 vkDestroyInstance head=3364"
  ],
- "tape_words": 5124,
+ "tape_words": 5126,
  "exp_records": 185
 }

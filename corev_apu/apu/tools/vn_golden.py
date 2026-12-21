@@ -10824,17 +10824,18 @@ def build_transport(model, asm, sim, rep_sim, enc, gen, rng,
                              module=sm_h[pi],
                              pName='main',
                              pSpecializationInfo=(
-                                 # an 8-byte constant: the device has
-                                 # no 64-bit spec constants ->
-                                 # VK_ERROR_FEATURE_NOT_PRESENT (an
-                                 # empty spec info is legal and would
-                                 # create the pipeline)
+                                 # a 16-byte constant: spec entry sizes
+                                 # are {1,2,4,8} only (64-bit constants
+                                 # are legal since spec-64) -> 16 is an
+                                 # invalid size -> VK_ERROR_UNKNOWN
+                                 # clean refusal (an empty spec info is
+                                 # legal and would create the pipeline)
                                  st('VkSpecializationInfo',
                                     mapEntryCount=1, pMapEntries=[
                                         st('VkSpecializationMapEntry',
                                            constantID=0, offset=0,
-                                           size=8)],
-                                    dataSize=8, pData=bytes(8))
+                                           size=16)],
+                                    dataSize=16, pData=bytes(16))
                                  if variant == 'spec' else
                                  # specok: a live 4-byte override — the
                                  # spec-of-record exercises the
