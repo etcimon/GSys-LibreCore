@@ -94,7 +94,9 @@ module g6lc_apu_vgtop
   // §14.1 NR1 burst mode: objmem line fills issue apu_mp read bursts.
   // Requires the downstream apmem to run gen_slots (SlotsEn=1) — vgsys
   // drives both from one switch.  0 = single-beat (bit-identical).
-  parameter bit          MpBurstEn = 1'b1
+  parameter bit          MpBurstEn = 1'b1,
+  // FP10-B: on-chip tile buffer + 4x4 HiZ early-reject in the rasterizer
+  parameter bit          TileBufEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -844,7 +846,8 @@ module g6lc_apu_vgtop
     // Begin/End drain window
     g6lc_apu_rast #(.Enable(1'b1), .PerfCountersEn(1'b1),
                     .PerfClassEn(PerfCountersEn),
-                    .VtxCacheEntries(VtxCacheEntries)) i_rast (
+                    .VtxCacheEntries(VtxCacheEntries),
+                    .TileBufEn(TileBufEn)) i_rast (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .work_valid_i(ex_work_v && work_is_draw),
       .work_ready_o(rs_work_rdy),
@@ -1162,7 +1165,8 @@ module g6lc_apu_vgtop_fixture
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   parameter int unsigned ShaderCores   = 1,
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
-  parameter bit          MpBurstEn = 1'b1
+  parameter bit          MpBurstEn = 1'b1,
+  parameter bit          TileBufEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1224,5 +1228,6 @@ module g6lc_apu_vgtop_fixture
     .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
     .ShaderCores(ShaderCores),
     .MpBurstEn(MpBurstEn),
+    .TileBufEn(TileBufEn),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule

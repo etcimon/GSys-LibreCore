@@ -87,7 +87,9 @@ module g6lc_apu_vgsys
   // 0 = single-beat gen_single (bit-identical to before).
   parameter bit          MpBurstEn = 1'b1,
   // §12.3 C/5a: the Xfer engine derives its internal DMA view from this
-  parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus
+  parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
+  // FP10-B: on-chip tile buffer + 4x4 HiZ early-reject (via vgtop->rast)
+  parameter bit          TileBufEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -378,6 +380,7 @@ module g6lc_apu_vgsys
       .VtxCacheEntries(VtxCacheEntries),
       .ShaderCores(ShaderCores),
       .MpBurstEn(MpBurstEn),
+      .TileBufEn(TileBufEn),
       .ApuCfg(ApuCfg)) i_top (
       .clk_i(clk_i), .rst_ni(eng_rst_n), .testmode_i(testmode_i),
       .chain_valid_i(vw_chain_v), .chain_ready_o(vw_chain_rdy),
@@ -507,7 +510,8 @@ module g6lc_apu_vgsys_fixture
   parameter int unsigned VtxCacheEntries = 0,
   parameter int unsigned ShaderCores   = 1,
   parameter bit          WorkSink = 1'b1,
-  parameter bit          MpBurstEn = 1'b1
+  parameter bit          MpBurstEn = 1'b1,
+  parameter bit          TileBufEn = 1'b0
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -572,5 +576,6 @@ module g6lc_apu_vgsys_fixture
     .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
     .VtxCacheEntries(VtxCacheEntries),
     .ShaderCores(ShaderCores),
-    .WorkSink(WorkSink), .MpBurstEn(MpBurstEn)) i_dut (.*);
+    .WorkSink(WorkSink), .MpBurstEn(MpBurstEn),
+    .TileBufEn(TileBufEn)) i_dut (.*);
 endmodule

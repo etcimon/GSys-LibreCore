@@ -40,6 +40,9 @@ module tb_g6lc_apu_rast;
   // every case on the dormant bit-identical path; =256 runs case 15
   // (indexed+restart) through scatter-v1 and must still PASS.
   parameter int unsigned VtxCacheEntries = 0;
+  // FP10-B: -GTileBufEn=1 enables the on-chip tile buffer + 4x4 HiZ
+  // early-reject in the DUT; default 0 is the dormant bit-identical path.
+  parameter bit TileBufEn = 1'b0;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
@@ -100,7 +103,8 @@ module tb_g6lc_apu_rast;
   logic [127:0] qstat;
   g6lc_apu_rast #(.Enable(1'b1), .PerfCountersEn(1'b1),
                   .PerfClassEn(1'b1),
-                  .VtxCacheEntries(VtxCacheEntries)) dut (
+                  .VtxCacheEntries(VtxCacheEntries),
+                  .TileBufEn(TileBufEn)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .work_valid_i(w_v), .work_ready_o(w_r),
     .work_i(w_o), .rd_i(rd),
@@ -958,6 +962,7 @@ module tb_g6lc_apu_rast;
   int mism;
   int c2_cyc;
   int occ0;
+  int hiz0;
 
   initial begin
     rd = '{op: APU_RAST_OP_NONE, default: '0}; w_o = '0; w_v = 1'b0;
@@ -5109,6 +5114,102 @@ module tb_g6lc_apu_rast;
     checks++;
     if (int'(qstat[95:64]) <= occ0)
       fail("noatt occlusion did not advance");
+
+    // ================= case 95: FP10-B tile_buf HiZ early-reject ======
+    // One draw (D32_SFLOAT + R8G8B8A8) carrying two overlapping
+    // triangles over the same 16x16 tile: tri0 front z=0.25 red, tri1
+    // back z=0.75 green.  tile_buf is cleared per draw, so the HiZ can
+    // only cull tri1's fragments against tri0's depth *within* this
+    // draw — exactly the intra-draw occlusion case FP10-B targets.
+    // With TileBufEn=1 the fully-written 4x4 quads must reject tri1
+    // before its DRAM depth read (perf_hiz_rej_q advances) while the
+    // framebuffer and depth stay tri0's.
+    cases++;
+    // colour clear to opaque black
+    d = mk_clear();
+    d.clear_color[0] = 32'h00000000;
+    d.clear_color[1] = 32'h00000000;
+    d.clear_color[2] = 32'h00000000;
+    d.clear_color[3] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    // depth-only clear to 1.0
+    d = '{op: APU_RAST_OP_NONE, default: '0};
+    d.op = APU_RAST_OP_CLEAR;
+    d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
+             fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
+    d.da_valid = 1'b1;
+    d.clear_color[0] = 32'h3F800000;
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case95 dclear code=%0d", w_dpl.code));
+    // Both triangles share the same xy and must stay inside ONE 16x16
+    // tile: u_tile_buf is a single-tile buffer that clears + re-anchors
+    // on every tile crossing (tb_anchor_w -> tb_clear_w), so a draw
+    // spanning several tiles would wipe tri0's depth before tri1
+    // arrives.  Right triangle screen (3,3),(15,3),(3,15) -> hypotenuse
+    // x+y<=18, legs x>=3/y>=3, all inside tile (0,0) (px<=15 -> [15:4]=0).
+    // The 4x4 quad [4..7]^2 is strictly interior (farthest pixel corner
+    // (8,8) sums 16 < 18; nearest leg margin 1) so tri0 writes all 16 of
+    // its pixels -> hiz_full=1, hiz_max=0.25.  screen=(ndc+1)*16 in the
+    // 32x32 viewport: screen 3 -> ndc -0.8125=0xBF500000, screen 15 ->
+    // ndc -0.0625=0xBD800000.  Position.z = attr1.w = the per-vertex
+    // alpha word, so z and the colour alpha coincide.
+    //   tri0 verts 0..2: {r,g,b,a}={1,0,0,0.25} -> red,  z=0.25=0x3E800000
+    //   tri1 verts 3..5: {r,g,b,a}={0,1,0,0.75} -> green,z=0.75=0x3F400000
+    put_vert(0, 32'hBF500000, 32'hBF500000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
+    put_vert(1, 32'hBD800000, 32'hBF500000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
+    put_vert(2, 32'hBF500000, 32'hBD800000,
+                32'h3F800000, 32'h00000000, 32'h00000000, 32'h3E800000);
+    put_vert(3, 32'hBF500000, 32'hBF500000,
+                32'h00000000, 32'h3F800000, 32'h00000000, 32'h3F400000);
+    put_vert(4, 32'hBD800000, 32'hBF500000,
+                32'h00000000, 32'h3F800000, 32'h00000000, 32'h3F400000);
+    put_vert(5, 32'hBF500000, 32'hBD800000,
+                32'h00000000, 32'h3F800000, 32'h00000000, 32'h3F400000);
+    d = mk_draw();
+    d.da = '{base: DB, size: 32'h1000, w: 16'd32, h: 16'd32,
+             fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
+             layers: 10'd1, itype: 2'd1, samples: 2'd0, layer_bytes: 32'h1000};
+    d.da_valid = 1'b1;
+    d.depth_test = 1'b1; d.depth_write = 1'b1; d.depth_op = 3'd1; // LESS
+    d.vertex_count = 6;   // TRIANGLE_LIST -> tri0 (0..2) then tri1 (3..5)
+    hiz0 = int'(dut.gen_on.perf_hiz_rej_q);
+    do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+    if (w_dpl.code != APU_SH_DONE_OK)
+      fail($sformatf("case95 draw code=%0d", w_dpl.code));
+    // the [4..7]^2 quad (= HiZ quad {qy=1,qx=1}) is covered only by tri0
+    // (tri1 sits behind at z=0.75): every pixel stays tri0 red
+    // {A~0x40,B=0,G=0,R=0xFF} and depth stays 0.25 (0x3E800000).  R=0xFF/
+    // G=0/B=0 is what excludes tri1's green, so a missed depth reject
+    // would still fail here.
+    for (int yy = 4; yy <= 7; yy++)
+      for (int xx = 4; xx <= 7; xx++) begin
+        checks += 2;
+        got = fbpx(xx, yy);
+        if (px_bad(got, 32'h400000FF, 2))
+          fail($sformatf("case95 px(%0d,%0d)=%08x exp~400000FF",
+                         xx, yy, got));
+        got = dbpx(xx, yy);
+        begin
+          automatic int dv = int'(got) - int'(32'h3E800000);
+          if (dv < -2 || dv > 2)
+            fail($sformatf("case95 dep(%0d,%0d)=%08x exp~3E800000",
+                           xx, yy, got));
+        end
+      end
+    // FP10-B: with TileBufEn=1 this draw must have HiZ-rejected at least
+    // one of tri1's fragments in a fully-written 4x4 quad (the counter
+    // is free-running, so compare against the pre-draw snapshot).
+    if (TileBufEn) begin
+      checks++;
+      $display("RAST_INFO case95 hiz_rej=%0d",
+               dut.gen_on.perf_hiz_rej_q - 32'(hiz0));
+      if (dut.gen_on.perf_hiz_rej_q <= 32'(hiz0))
+        fail("case95 HiZ early-reject did not fire");
+    end
 
     // ---- report ---------------------------------------------------------
     // draw-path counters: the suite draws and writes pixels, so both

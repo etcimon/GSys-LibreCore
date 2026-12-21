@@ -126,7 +126,9 @@ module g6lc_apu_rast
   // FP0: per-stage busy-cycle classes (bench-read; 0 = no cells)
   parameter bit PerfClassEn = 1'b0,
   // TP5 vertex reuse: post-transform cache entries; 0 = reuse off
-  parameter int unsigned VtxCacheEntries = 0
+  parameter int unsigned VtxCacheEntries = 0,
+  // FP10-B: on-chip 16x16 tile buffer + 4x4 HiZ early-reject; 0 = off
+  parameter bit TileBufEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -435,6 +437,15 @@ module g6lc_apu_rast
     logic [63:0]        wq_data_q [2];
     logic [7:0]         wq_strb_q [2];
     logic               wq_pop, wq_ok;
+
+    // ---- FP10-B tile_buf + 4x4 HiZ early-reject -------------------------
+    // u_tile_buf shadows one 16x16 tile of D32 depth so a fully-covered
+    // 4x4 quad can early-reject an occluded fragment before its DRAM
+    // depth read (see g6lc_apu_tile_buf.sv).  TileBufEn=0 leaves the
+    // gen_off tie-offs and the gate below off — bit-identical.
+    logic        tb_valid_q;
+    logic [11:0] tb_tx_q, tb_ty_q;
+    logic [31:0] perf_hiz_rej_q;
 
     // ---- fpnew sequencer --------------------------------------------------
     // fp_kind_q 0=fma 1=dsq 2=cvt; fp_o_q: fma 0=FMADD 1=ADD 2=MUL,
@@ -2127,6 +2138,51 @@ module g6lc_apu_rast
     endfunction
     wire [31:0] zc_w = f_zcl(fz_q);
     wire [31:0] lzc_w = f_zcl(lz_q);
+
+    // ---- FP10-B tile_buf track/anchor/commit/HiZ view --------------------
+    // The early-Z depth path tracks px_q/py_q/zc_w; the deferred ROP
+    // (fs_late) depth write tracks fr_px/fr_py/lzc_w.  [15:4] of the
+    // absolute pixel coord is the 16x16 tile index, [3:0] the in-tile
+    // coord, [3:2] the 4x4 HiZ quad.  clear_depth_i is +Inf so
+    // ordered_z(clr_d_q)==0 and hiz_reject_o can never fire on a quad
+    // that has not been fully written this tile.
+    wire tb_early_w = (st_q == S_DZ_RD) || (st_q == S_DZ_WR);
+    wire tb_rop_w   = (st_q == S_ROP_LWR);
+    wire [11:0] tb_atx_w = tb_rop_w ? fr_px[15:4] : px_q[15:4];
+    wire [11:0] tb_aty_w = tb_rop_w ? fr_py[15:4] : py_q[15:4];
+    wire        tb_match_w  = ({tb_aty_w, tb_atx_w} == {tb_ty_q, tb_tx_q});
+    wire        tb_anchor_w = TileBufEn && (tb_early_w || tb_rop_w) &&
+                              (!tb_valid_q || !tb_match_w);
+    wire        tb_clear_w  = TileBufEn &&
+                              ((st_q == S_IDLE && work_valid_i) ||
+                               tb_anchor_w);
+    // Depth-write commit into the tile buffer: the early-Z path commits
+    // one pixel per S_DZ_WR/wq_ok beat (zc_w is the D32_SFLOAT word written
+    // to apmem); the ROP path commits one per S_ROP_LWR issue (lzc_w).
+    // Single-sample D32_SFLOAT only.  On a tile_clear cycle dep_we is
+    // suppressed — that pixel stays un-recorded, which only delays
+    // hiz_full (conservative), never causes a false cull.
+    wire tb_commit_early = (st_q == S_DZ_WR) && wq_ok;
+    wire tb_commit_rop   = (st_q == S_ROP_LWR);
+    wire tb_commit_w     = TileBufEn && (tb_commit_early || tb_commit_rop) &&
+                           tb_valid_q && tb_match_w &&
+                           (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT)) &&
+                           (dr_q.msaa_samples <= 3'd1) &&
+                           !tb_clear_w;
+    wire [3:0]  tb_px_w  = tb_rop_w ? fr_px[3:0] : px_q[3:0];
+    wire [3:0]  tb_py_w  = tb_rop_w ? fr_py[3:0] : py_q[3:0];
+    wire [31:0] tb_pz_w  = tb_rop_w ? lzc_w : zc_w;
+    wire        tb_hiz_rej_w;
+    // Vulkan-legal HiZ reject: single-sample D32_SFLOAT with no stencil or
+    // depth-bounds side effects, and a LESS/LEQUAL compare whose pass
+    // condition the per-quad max bound can decide before the DRAM read.
+    wire hiz_can_rej_w = TileBufEn && tb_valid_q && tb_match_w &&
+                         (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT)) &&
+                         (dr_q.msaa_samples <= 3'd1) &&
+                         !dr_q.stencil_en && !dr_q.depth_bounds_en &&
+                         (dr_q.depth_op == 3'd1 || dr_q.depth_op == 3'd3) &&
+                         tb_hiz_rej_w;
+
     // per-sample compare helpers (meaningful only inside S_MSD_C, where
     // stn_q/std_q/dz_q/fp_res_q hold the in-flight sample's values):
     //   ms_st_act  - stencil ops apply (stencil_en on a D24S8 attachment)
@@ -2540,6 +2596,8 @@ module g6lc_apu_rast
         flr_q <= S_IDLE;
         shd_q <= 1'b0; shdp_q <= '0; shv_q <= 1'b0;
         fshd_q <= 1'b0; fsdp_q <= '0;
+        tb_valid_q <= 1'b0; tb_tx_q <= '0; tb_ty_q <= '0;
+        perf_hiz_rej_q <= '0;
         done_o <= 1'b0; done_pl_o <= '0;
       end else begin
         done_o <= 1'b0;
@@ -2569,6 +2627,20 @@ module g6lc_apu_rast
           wq_acked_q <= 1'b0;
         end else if (wq_v_q[0] && !wq_acked_q && mp_req_ready_i)
           wq_acked_q <= 1'b1;
+        // FP10-B: invalidate tile tracking on each accepted work record,
+        // then (re)anchor the active 16x16 tile on the first depth-path
+        // state that sees a different tile.  tile_clear_i has priority
+        // over dep_we that cycle, so the anchor pixel is conservatively
+        // left un-recorded — it only delays hiz_full, never false-culls.
+        if (TileBufEn) begin
+          if (st_q == S_IDLE && work_valid_i)
+            tb_valid_q <= 1'b0;
+          if (tb_anchor_w) begin
+            tb_tx_q    <= tb_atx_w;
+            tb_ty_q    <= tb_aty_w;
+            tb_valid_q <= 1'b1;
+          end
+        end
         unique case (st_q)
           // ============================================================
           S_IDLE: begin
@@ -4403,12 +4475,22 @@ module g6lc_apu_rast
           end
           // ---- early-Z: read depth, compare, optionally write ----
           S_DZ_RD: begin
-            mp_we_q <= 1'b0;
-            mp_addr_q <= dz_da_addr_w;
-            mp_data_q <= '0; mp_strb_q <= '0;
-            mp_ret_q <= S_DZ_DI;
-            mp_acked_q <= 1'b0;
-            st_q <= S_MPW;
+            // FP10-B: 4x4 HiZ early-reject — the fragment is strictly
+            // behind every depth already written in its quad (LESS/
+            // LEQUAL only), so the DRAM depth read is skipped entirely.
+            // Mirrors the S_DZ_C2 depth-fail transition exactly.
+            if (hiz_can_rej_w) begin
+              help_q <= 1'b1;
+              perf_hiz_rej_q <= perf_hiz_rej_q + 32'd1;
+              st_q <= S_F_W0;
+            end else begin
+              mp_we_q <= 1'b0;
+              mp_addr_q <= dz_da_addr_w;
+              mp_data_q <= '0; mp_strb_q <= '0;
+              mp_ret_q <= S_DZ_DI;
+              mp_acked_q <= 1'b0;
+              st_q <= S_MPW;
+            end
           end
           S_DZ_DI: begin
             if (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)) begin
@@ -6158,6 +6240,36 @@ module g6lc_apu_rast
       end
     end
     // pragma translate_on
+
+    // ---- FP10-B: one-tile on-chip depth shadow + 4x4 HiZ --------------
+    // Only the depth-write port and the HiZ query are live; the colour,
+    // FSI and resolve ports are tied off.  TileBufEn=0 elaborates the
+    // empty gen_off (hiz_reject_o=0, all inputs sunk).
+    g6lc_apu_tile_buf #(.Enable(TileBufEn), .TileMrts(8)) u_tile_buf (
+      .clk_i(clk_i), .rst_ni(rst_ni),
+      .tile_clear_i(tb_clear_w),
+      .clear_color_i(32'h0),
+      .clear_depth_i(32'h7F80_0000),   // +Inf -> ordered_z 0, no false cull
+      .dont_care_wr_i(1'b0),
+      .px_valid_i(tb_commit_w),
+      .px_we_i(tb_commit_w),
+      .px_mrt_i(3'h0),
+      .px_is_depth_i(1'b1),
+      .px_x_i(tb_px_w),
+      .px_y_i(tb_py_w),
+      .vrs_rate_i(2'd0),
+      .px_wdata_i(tb_pz_w),
+      .px_rdata_o(),
+      .px_rvalid_o(),
+      .hiz_quad_i({py_q[3:2], px_q[3:2]}),
+      .hiz_z_min_i(zc_w),
+      .hiz_reject_o(tb_hiz_rej_w),
+      .fsi_acq_i(1'b0), .fsi_rel_i(1'b0), .fsi_px_i(8'h0),
+      .fsi_granted_o(),
+      .res_en_i(1'b0), .res_mrt_i(3'h0),
+      .res_qx_i(3'h0), .res_qy_i(3'h0),
+      .res_valid_o(), .res_rgba_o(),
+      .tile_dirty_o());
   end
 endmodule
 
@@ -6170,7 +6282,8 @@ module g6lc_apu_rast_fixture
   import g6lc_apu_vgpages_pkg::*;
 #(
   parameter bit Enable = 1'b0,
-  parameter int unsigned VtxCacheEntries = 0
+  parameter int unsigned VtxCacheEntries = 0,
+  parameter bit TileBufEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -6216,5 +6329,6 @@ module g6lc_apu_rast_fixture
   logic [31:0] scratch_base_o;
   logic        scratch_valid_o;
   g6lc_apu_rast #(.Enable(Enable),
-                  .VtxCacheEntries(VtxCacheEntries)) i_dut (.*);
+                  .VtxCacheEntries(VtxCacheEntries),
+                  .TileBufEn(TileBufEn)) i_dut (.*);
 endmodule
