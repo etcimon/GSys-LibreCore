@@ -14,7 +14,8 @@ module tb_g6lc_apu_bridge
   import g6lc_apu_cfg_pkg::*;
   import g6lc_apu_pkg::*;
   import g6lc_apu_bus_pkg::*;
-#(parameter bit VenusOff = 1'b0) (
+#(parameter bit VenusOff = 1'b0,
+   parameter bit DisplayEn = 1'b0) (
   input  logic        clk_i,
   input  logic        rst_ni,
   // guest AXI4-Lite slave port — C++ is the master
@@ -73,7 +74,19 @@ module tb_g6lc_apu_bridge
   // §7b exception contract: {dead, pad, fault aggregate} — the bridge
   // prints an edge-triggered device_faults line when it changes so a
   // guest run record can carry the count even between stats() ticks
-  output logic [63:0] dbg_faults_o
+  output logic [63:0] dbg_faults_o,
+  // §display scanout: flat view of the Venus scanout descriptor + RESOURCE_FLUSH
+  // for the QEMU bridge (T_SCANOUT_FLUSH).  Tied to zero under VenusOff and
+  // under DisplayEn=0 (ApuVenus has NumScanouts=0, disabling the scanout path).
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
 
   function automatic config_pkg::cva6_cfg_t venus_core();
@@ -92,7 +105,8 @@ module tb_g6lc_apu_bridge
     return cfg;
   endfunction
 
-  localparam apu_cfg_t Cfg = VenusOff ? venus_off_cfg() : ApuVenus;
+  localparam apu_cfg_t Cfg = VenusOff ? venus_off_cfg()
+                       : (DisplayEn ? ApuVenusDisplay : ApuVenus);
 
   apu_axi_req_t  g_req;
   apu_axi_resp_t g_rsp;
@@ -232,7 +246,16 @@ module tb_g6lc_apu_bridge
     .cfg_display_event_i(1'b0), .bus_fault_o(),
     .dma_req_o(d_req), .dma_rsp_i(d_rsp),
     .guest_hold_i(1'b0), .guest_epoch_i('0), .ctrl_hold_i(1'b0),
-    .ctrl_epoch_i('0), .epoch_o()
+    .ctrl_epoch_i('0), .epoch_o(),
+    .scanout_enabled_o(scanout_enabled_o),
+    .scanout_res_id_o(scanout_res_id_o),
+    .scanout_base_addr_o(scanout_base_addr_o),
+    .scanout_stride_o(scanout_stride_o),
+    .scanout_width_o(scanout_width_o),
+    .scanout_height_o(scanout_height_o),
+    .scanout_format_o(scanout_format_o),
+    .scanout_flush_seq_o(scanout_flush_seq_o),
+    .scanout_flush_o(scanout_flush_o)
   );
 
   // ---- debug taps ------------------------------------------------------
@@ -483,14 +506,14 @@ module tb_g6lc_apu_bridge
         i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_exec.gen_on.state_q,
         i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_exec.gen_on.outst_q};
     wire [7:0]  sh_hs   = {4'h0,
-        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_on.cast_q,
-        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_on.wbusy,
-        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_on.wdone,
-        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_on.disp_q_valid};
+        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.cast_q,
+        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.wbusy,
+        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.wdone,
+        i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.disp_q_valid};
     wire [7:0]  wv_st   = i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on
-                          .i_sh.gen_on.i_wave.gen_on.st_q;
+                          .i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q;
     wire [7:0]  wv_ret  = i_dut.gen_venus.i_vgsys.gen_on.i_top.gen_on
-                          .i_sh.gen_on.i_wave.gen_on.ret_q;
+                          .i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.ret_q;
     // drain/hold interlock + pump/apmem snapshot (sel 55..57): whether
     // vgctl parks on the relocation drain while an engine parks on its
     // own wait — the kernel D-state signature needs all four busy bits

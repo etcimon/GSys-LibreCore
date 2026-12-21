@@ -1780,3 +1780,16 @@ These fixes are now in the generator: `g6q-emit-qemu` emits `reg_shift` / `clock
   device, `vkcompute` → `G6LC_VKCOMPUTE_PASS words=32`, and `vkdescarr` →
   `G6LC_VKDESCARR_PASS words=32` with `ssboArrDyn=1 uboArrDyn=1` read back in-guest. Artifacts +
   logs persist under `.cache/f5-logs/` (guest/ + final/).
+- **Display scanout bridge (this pass):** end-to-end scanout path RTL → QEMU console so
+  `screendump` captures a rendered frame. `g6lc_apu_sys` exposes the flat `scanout_*_o` descriptor
+  (`enabled`/`res_id`/`base_addr`/`stride`/`width`/`height`/`format`/`flush_seq`/`flush`) with zero
+  `g6lc_apu_vg_pkg` dependency so `Flist.apu_mem` still elaborates; `tb_g6lc_apu_bridge` gains a
+  `DisplayEn` param (`ApuVenusDisplay` cfg) + `APU_BRIDGE_DISPLAY=1` build leg, and
+  `bridge_main.cpp` pushes a 32-byte `T_SCANOUT_FLUSH` (`0x14`) frame on every
+  `scanout_flush_o` level (detected via `flush_seq` change). `g6q-emit-qemu::apu_bridge` emits a
+  `QemuConsole` (`graphic_console_init` unconditional so `screendump` works even with a runtime
+  `-GDisplayEn=1` guest) plus a `gfx_update`/`dpy_gfx_replace_surface` path that reads each frame's
+  rows from `address_space_memory` at `SHM_BASE + base_addr` (formats 1/2=B8G8R8A8/X8,
+  67/134=R8G8B8A8/X8, else R8G8B8A8 → `0xFF000000|r<<16|g<<8|b` into a `PIXMAN_x8r8g8b8`
+  `DisplaySurface`), counted by `n_scanout_flush` and printed in `finalize`. Wire ABI documented in
+  `architecture/EMIT.md` §3.7; bridge wire frame `0x14` documented in the emitted C banner.

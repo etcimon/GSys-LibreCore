@@ -199,6 +199,14 @@ request/reply frames, the device's AXI bursts become `DMA_RD`/`DMA_WR` frames se
 `address_space_memory`, and IRQ frames drive `qemu_set_irq`. The MMIO wait loop services interleaved
 DMA/IRQ frames, so a burst in flight cannot deadlock the access that triggered it.
 
+Independent of guest traffic, the RTL pushes each display `RESOURCE_FLUSH` as a one-way
+`SCANOUT_FLUSH` frame (`0x14`, a 32-byte little-endian scanout descriptor: base/stride/width/
+height/format/res_id/flush_seq/enabled). The device reads that frame's rows from the shared
+aperture and installs them on an unconditional `QemuConsole` (`graphic_console_init` plus
+`dpy_gfx_replace_surface`/`dpy_gfx_update` into a `PIXMAN_x8r8g8b8` surface), so `screendump`
+reflects the latest flush even when the guest only enables the scanout path at runtime
+(`-GDisplayEn=1`).
+
 The window is *not* a new peripheral entry: the board tree already names the APU transport a
 `gpu@` node with `compatible = "virtio,mmio"`. With the flag set, `merged_peripherals()` retags that
 node's model to `g6lc,apu-bridge`, the machine creates the socket device in its place, and the FDT

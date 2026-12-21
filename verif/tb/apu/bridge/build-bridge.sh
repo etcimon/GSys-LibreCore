@@ -71,7 +71,13 @@ build_one() { # name, extra-verilator-args
 }
 
 rm -f "$OUT/venus-only-build"
-build_one venus    -GVenusOff=0
+# APU_BRIDGE_DISPLAY=1 builds the venus binary against ApuVenusDisplay
+# (NumScanouts=1 + EDID + 2 capsets) so the scanout -> T_SCANOUT_FLUSH ->
+# QEMU screendump path is live; default stays ApuVenus (NumScanouts=0)
+# for the existing CTS/guest runs.
+VENUSDISP=()
+if [ -n "${APU_BRIDGE_DISPLAY:-}" ]; then VENUSDISP=(-GDisplayEn=1); fi
+build_one venus    -GVenusOff=0 "${VENUSDISP[@]}"
 # APU_BRIDGE_VENUS_ONLY=1: a venus-only guest leaf never starts the
 # venusoff control server; the marker tells the regression verdict.
 if [ -n "${APU_BRIDGE_VENUS_ONLY:-}" ]; then

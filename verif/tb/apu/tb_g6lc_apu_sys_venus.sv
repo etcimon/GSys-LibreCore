@@ -65,7 +65,11 @@ module g6lc_apu_sys_venus_fixture
     .cfg_display_event_i(1'b0), .bus_fault_o,
     .dma_req_o, .dma_rsp_i,
     .guest_hold_i(1'b0), .guest_epoch_i('0), .ctrl_hold_i(1'b0),
-    .ctrl_epoch_i('0), .epoch_o()
+    .ctrl_epoch_i('0), .epoch_o(),
+    // §display scanout: observed by the QEMU bridge, not this TB
+    .scanout_enabled_o(), .scanout_res_id_o(), .scanout_base_addr_o(),
+    .scanout_stride_o(), .scanout_width_o(), .scanout_height_o(),
+    .scanout_format_o(), .scanout_flush_seq_o(), .scanout_flush_o()
  );
 endmodule
 

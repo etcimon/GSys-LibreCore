@@ -91,26 +91,7 @@ provision() {
       xorrisofs -quiet -V CIDATA -r -o "$GUEST_CACHE/cidata.img" \
         "$GUEST/cloud-init/user-data" "$GUEST/cloud-init/meta-data" \
         "$GUEST/vkcompute.c" "$GUEST/vkdescarr.c" "$GUEST/vkmem.c" "$GUEST/vkmembig.c" \
-        "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
-        "$GUEST/expected.json" \
-        "$CORPUS/bufcopy.spv" "$CORPUS/descarr.spv" "$CORPUS/vkimage.spv" \
-        "$CORPUS/vs_passthru.spv" "$CORPUS/fs_color.spv" \
-        "$CORPUS/vs_pc.spv" "$CORPUS/fs_vcol.spv" "$CORPUS/vs_pos3.spv" \
-        "$CORPUS/vs_inst.spv" "$CORPUS/vs_tex.spv" "$CORPUS/fs_mip.spv" \
-        "$CORPUS/vs_clip.spv" "$CORPUS/vs_uvc.spv" \
-        "$CORPUS/fs_deriv2.spv" \
-        "$CORPUS/fs_scene8.spv" \
-        "$CORPUS/vs_shadowfog.spv" "$CORPUS/fs_shadowfog.spv" \
-        "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv"
-    else
-      # NoCloud only requires a filesystem labelled CIDATA; on hosts
-      # without xorrisofs/genisoimage an ext image serves the same seed
-      # (mke2fs -d populates it without a loop mount).
-      echo "[guest] xorrisofs missing — building CIDATA ext image"
-      cidata_src="$(mktemp -d)"
-      cp "$GUEST/cloud-init/user-data" "$GUEST/cloud-init/meta-data" \
-        "$GUEST/vkcompute.c" "$GUEST/vkdescarr.c" "$GUEST/vkmem.c" "$GUEST/vkmembig.c" \
-        "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
+        "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkscene3d.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
         "$GUEST/expected.json" \
         "$CORPUS/bufcopy.spv" "$CORPUS/descarr.spv" "$CORPUS/vkimage.spv" \
         "$CORPUS/vs_passthru.spv" "$CORPUS/fs_color.spv" \
@@ -121,6 +102,27 @@ provision() {
         "$CORPUS/fs_scene8.spv" \
         "$CORPUS/vs_shadowfog.spv" "$CORPUS/fs_shadowfog.spv" \
         "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv" \
+        "$GUEST/shaders/vs_scene3d.spv" "$GUEST/shaders/fs_scene3d.spv"
+    else
+      # NoCloud only requires a filesystem labelled CIDATA; on hosts
+      # without xorrisofs/genisoimage an ext image serves the same seed
+      # (mke2fs -d populates it without a loop mount).
+      echo "[guest] xorrisofs missing — building CIDATA ext image"
+      cidata_src="$(mktemp -d)"
+      cp "$GUEST/cloud-init/user-data" "$GUEST/cloud-init/meta-data" \
+        "$GUEST/vkcompute.c" "$GUEST/vkdescarr.c" "$GUEST/vkmem.c" "$GUEST/vkmembig.c" \
+        "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkscene3d.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
+        "$GUEST/expected.json" \
+        "$CORPUS/bufcopy.spv" "$CORPUS/descarr.spv" "$CORPUS/vkimage.spv" \
+        "$CORPUS/vs_passthru.spv" "$CORPUS/fs_color.spv" \
+        "$CORPUS/vs_pc.spv" "$CORPUS/fs_vcol.spv" "$CORPUS/vs_pos3.spv" \
+        "$CORPUS/vs_inst.spv" "$CORPUS/vs_tex.spv" "$CORPUS/fs_mip.spv" \
+        "$CORPUS/vs_clip.spv" "$CORPUS/vs_uvc.spv" \
+        "$CORPUS/fs_deriv2.spv" \
+        "$CORPUS/fs_scene8.spv" \
+        "$CORPUS/vs_shadowfog.spv" "$CORPUS/fs_shadowfog.spv" \
+        "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv" \
+        "$GUEST/shaders/vs_scene3d.spv" "$GUEST/shaders/fs_scene3d.spv" \
         "$cidata_src/"
       truncate -s 16M "$GUEST_CACHE/cidata.img"
       mke2fs -q -t ext4 -L CIDATA -d "$cidata_src" \
@@ -150,7 +152,7 @@ build_cidata() {
     xorrisofs -quiet -V CIDATA -r -o "$GUEST_CACHE/cidata.img" \
       "$GUEST/cloud-init/user-data" "$GUEST/cloud-init/meta-data" \
       "$GUEST/vkcompute.c" "$GUEST/vkdescarr.c" "$GUEST/vkmem.c" "$GUEST/vkmembig.c" \
-      "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
+      "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkscene3d.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
       "$GUEST/expected.json" \
       "$CORPUS/bufcopy.spv" "$CORPUS/descarr.spv" "$CORPUS/vkimage.spv" \
       "$CORPUS/vs_passthru.spv" "$CORPUS/fs_color.spv" \
@@ -160,13 +162,14 @@ build_cidata() {
       "$CORPUS/fs_deriv2.spv" \
       "$CORPUS/fs_scene8.spv" \
       "$CORPUS/vs_shadowfog.spv" "$CORPUS/fs_shadowfog.spv" \
-      "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv"
+      "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv" \
+        "$GUEST/shaders/vs_scene3d.spv" "$GUEST/shaders/fs_scene3d.spv"
     return
   fi
   cidata_src="$(mktemp -d)"
   cp "$GUEST/cloud-init/user-data" "$GUEST/cloud-init/meta-data" \
     "$GUEST/vkcompute.c" "$GUEST/vkdescarr.c" "$GUEST/vkmem.c" "$GUEST/vkmembig.c" \
-    "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
+    "$GUEST/vkimage.c" "$GUEST/vktri.c" "$GUEST/vkscene3d.c" "$GUEST/vkcmp.c" "$GUEST/vkping.c" \
     "$GUEST/expected.json" \
     "$CORPUS/bufcopy.spv" "$CORPUS/descarr.spv" "$CORPUS/vkimage.spv" \
     "$CORPUS/vs_passthru.spv" "$CORPUS/fs_color.spv" \
@@ -177,6 +180,7 @@ build_cidata() {
     "$CORPUS/fs_scene8.spv" \
     "$CORPUS/vs_shadowfog.spv" "$CORPUS/fs_shadowfog.spv" \
     "$CORPUS/vs_texlod.spv" "$CORPUS/fs_sepsmp.spv" \
+        "$GUEST/shaders/vs_scene3d.spv" "$GUEST/shaders/fs_scene3d.spv" \
     "$cidata_src/"
   truncate -s 16M "$GUEST_CACHE/cidata.img"
   mke2fs -q -t ext4 -L CIDATA -d "$cidata_src" "$GUEST_CACHE/cidata.img"

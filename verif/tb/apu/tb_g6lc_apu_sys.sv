@@ -64,6 +64,20 @@ module g6lc_apu_sys_fixture
   assign ctrl_hold_i = 1'b0;
   assign guest_epoch_i = '0;
   assign ctrl_epoch_i = '0;
+  // §display scanout: i_dut(.*) needs a same-named net per g6lc_apu_sys
+  // port; this transport bench leaves Venus off so the scanout_*_o
+  // outputs are tied to '0 inside the DUT and never observed here.
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic        scanout_enabled_o;
+  logic [31:0] scanout_res_id_o;
+  logic [63:0] scanout_base_addr_o;
+  logic [31:0] scanout_stride_o;
+  logic [15:0] scanout_width_o;
+  logic [15:0] scanout_height_o;
+  logic [7:0]  scanout_format_o;
+  logic [15:0] scanout_flush_seq_o;
+  logic        scanout_flush_o;
+  /* verilator lint_on UNUSEDSIGNAL */
   g6lc_apu_sys #(
     .ApuCfg(g6lc_sys_test_pkg::sys_cfg(Enable)),
     .CoreCfg(g6lc_sys_test_pkg::sys_core())

@@ -506,7 +506,8 @@ def main():
                 "cp /mnt/cidata/vkcompute.c /mnt/cidata/vkdescarr.c "
                 "/mnt/cidata/vkmem.c /mnt/cidata/vkmembig.c "
                 "/mnt/cidata/vkimage.c "
-                "/mnt/cidata/vktri.c /mnt/cidata/vkcmp.c /mnt/cidata/vkping.c "
+                "/mnt/cidata/vktri.c /mnt/cidata/vkscene3d.c "
+                "/mnt/cidata/vkcmp.c /mnt/cidata/vkping.c "
                 "/mnt/cidata/bufcopy.spv /mnt/cidata/descarr.spv "
                 "/mnt/cidata/vkimage.spv "
                 "/mnt/cidata/vs_passthru.spv /mnt/cidata/fs_color.spv "
@@ -517,6 +518,7 @@ def main():
                 "/mnt/cidata/fs_deriv2.spv /mnt/cidata/fs_scene8.spv "
                 "/mnt/cidata/vs_shadowfog.spv /mnt/cidata/fs_shadowfog.spv "
                 "/mnt/cidata/vs_texlod.spv /mnt/cidata/fs_sepsmp.spv "
+                "/mnt/cidata/vs_scene3d.spv /mnt/cidata/fs_scene3d.spv "
                 "/mnt/cidata/expected.json /root/ && ls -la /root/",
                 timeout=60)
 
@@ -639,6 +641,43 @@ def main():
                              "fs_color.spv", timeout=1200)
                 print(f"[drive] vktri rc={rc}", flush=True)
                 fail |= (rc != 0)
+            # G5/H2: Vulkan 1.4 3D scene — vs_scene3d/fs_scene3d
+            # push-constant MVP through a real render pass (ground
+            # checkerboard + lit cube/pyramid/octahedron + fog/sky).
+            # Reads back to scene3d.ppm and dumps it base64 so the
+            # host saves the screenshot.  Only runs when explicitly
+            # selected via G6LC_ONLY=vkscene3d.
+            if not only or "vkscene3d" in only:
+                rc = con.run("cd /root && gcc -O2 -ffp-contract=off "
+                             "-fexcess-precision=standard -o vkscene3d "
+                             "vkscene3d.c -lvulkan -lm && ./vkscene3d "
+                             "vs_scene3d.spv fs_scene3d.spv --width 128 "
+                             "--height 128 --out scene3d.ppm "
+                             "--device venus", timeout=1200)
+                print(f"[drive] vkscene3d rc={rc}", flush=True)
+                fail |= (rc != 0)
+                if rc == 0:
+                    con.run("cd /root && echo B64DUMP:scene3d.ppm && "
+                            "base64 scene3d.ppm && echo B64END",
+                            timeout=300)
+                    m = re.search(rb"B64DUMP:scene3d\.ppm\r?\n(.*?)\r?\n"
+                                  rb"B64END", con.buf, re.S)
+                    if m:
+                        try:
+                            import base64 as _b64
+                            ppm = _b64.b64decode(m.group(1))
+                            with open(os.path.join(args.out,
+                                                   "scene3d.ppm"),
+                                      "wb") as f:
+                                f.write(ppm)
+                            print(f"[drive] vkscene3d ppm saved "
+                                  f"({len(ppm)} bytes)", flush=True)
+                        except Exception as e:
+                            print(f"[drive] vkscene3d ppm decode failed: "
+                                  f"{e}", flush=True)
+                    else:
+                        print("[drive] vkscene3d: B64DUMP marker not "
+                              "found", flush=True)
             # G2c: the broad oracle — the same 8 scenes rendered on
             # Venus and on Mesa llvmpipe (lavapipe ICD in the same
             # guest), readback compared per channel.  Venus can take

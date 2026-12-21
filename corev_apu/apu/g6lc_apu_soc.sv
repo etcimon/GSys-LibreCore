@@ -80,7 +80,12 @@ module g6lc_apu_soc
     .used_valid_i, .used_qid_i, .used_context_i, .used_fence_i, .used_len_i,
     .used_ready_o, .cfg_display_event_i, .bus_fault_o,
     .dma_req_o, .dma_rsp_i,
-    .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o
+    .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o,
+    // §display scanout is consumed by the QEMU bridge off g6lc_apu_sys
+    // directly; the SoC attach box drops it (not the display path).
+    .scanout_enabled_o(), .scanout_res_id_o(), .scanout_base_addr_o(),
+    .scanout_stride_o(), .scanout_width_o(), .scanout_height_o(),
+    .scanout_format_o(), .scanout_flush_seq_o(), .scanout_flush_o()
   );
 
   logic unused_fw;

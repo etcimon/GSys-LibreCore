@@ -96,12 +96,20 @@ pub fn emit_bridge_c(model: &TargetModel, version: &str, digest: &str) -> Option
 #include "exec/memory.h"
 #include "exec/address-spaces.h"
 #include "system/dma.h"
+#include "ui/console.h"
+#include "ui/surface.h"
 
 #define TYPE_{upper} "{type_name}"
 OBJECT_DECLARE_SIMPLE_TYPE({Upper}State, {upper})
 
 /* MMIO window length published by the APU configuration. */
 #define {upper}_MMIO_LEN {mmio_len}ULL
+
+/* Shared framebuffer aperture (SHM) bounds, from the model's soc.apu block.
+ * The scanout frame's base_addr is an absolute guest-physical address that
+ * must lie inside this window. */
+#define {upper}_SHM_BASE 0x{shm_base:x}ULL
+#define {upper}_SHM_LEN  0x{shm_len:x}ULL
 
 /* Maximum DMA frame payload (one AXI burst, per the bridge protocol). */
 #define {upper}_DMA_MAX 4096
@@ -121,6 +129,7 @@ enum {{
     {upper}_T_DMA_RD_R  = 0x91,
     {upper}_T_DMA_WR_R  = 0x92,
     {upper}_T_IRQ       = 0x13,
+    {upper}_T_SCANOUT_FLUSH = 0x14,
 }};
 
 struct {Upper}State {{
@@ -128,6 +137,7 @@ struct {Upper}State {{
 
     MemoryRegion mmio;
     qemu_irq irq;
+    QemuConsole *con;           /* display console for scanout frames */
     int fd;                     /* connected socket, or -1 */
     int dead_fd;                /* fd dropped by a vCPU-side kill; fd_read reaps it */
     char *sock;                 /* "sock" property; NULL -> env/default */
@@ -156,7 +166,7 @@ struct {Upper}State {{
 
     /* Run statistics, printed from finalize. */
     uint64_t n_mmio_rd, n_mmio_wr;
-    uint64_t n_dma_rd, n_dma_wr, dma_bytes, n_irq;
+    uint64_t n_dma_rd, n_dma_wr, dma_bytes, n_irq, n_scanout_flush;
 }};
 
 static uint32_t {id}_le32(const uint8_t *p)
@@ -208,6 +218,104 @@ static void {id}_kill_locked({Upper}State *s, const char *why)
     s->reply_ready = 1;
     error_report("%s: RTL socket dropped (%s); APU MMIO now returns bus errors",
                  TYPE_{upper}, why);
+}}
+
+/*
+ * Scanout is push-only: the RTL emits T_SCANOUT_FLUSH when the guest
+ * presents a frame and {id}_scanout_frame installs the decoded surface
+ * directly, so the console never needs to pull an update.
+ */
+static void {id}_gfx_update(void *opaque)
+{{
+    (void)opaque;
+}}
+
+static const GraphicHwOps {id}_gfx_ops = {{
+    .gfx_update = {id}_gfx_update,
+}};
+
+/*
+ * §display scanout: one T_SCANOUT_FLUSH frame carries the flat
+ * g6lc_apu_sys scanout descriptor (32-byte LE payload). base_addr is the
+ * absolute guest-physical address of the framebuffer inside the shared
+ * aperture at {upper}_SHM_BASE (the RTL scanout descriptor carries the
+ * resource bind_offset verbatim); each row is read back through
+ * address_space_memory and decoded into a PIXMAN_x8r8g8b8 console surface
+ * so `screendump` always reflects the latest flush.
+ * io_lock (and the BQL it implies for these callers) is held.
+ */
+static void {id}_scanout_frame({Upper}State *s, const uint8_t *pl,
+                               uint32_t len)
+{{
+    uint64_t base, row_bytes;
+    uint32_t  wid, hei, strd, fmt, src_row;
+    unsigned  ri, gi, bi;
+    DisplaySurface *surf;
+    uint8_t  *srow;
+    uint32_t *drow;
+    uint32_t  y, x;
+
+    if (len != 32) {{
+        error_report("%s: bad scanout frame len %u", TYPE_{upper}, len);
+        return;
+    }}
+    base = {id}_le64(pl);
+    wid  = {id}_le32(pl + 8);
+    hei  = {id}_le32(pl + 12);
+    strd = {id}_le32(pl + 16);
+    fmt  = {id}_le32(pl + 20);
+    /* res_id (pl+24), flush_seq (pl+28..29) and enabled (pl+30) ride along
+     * for the record; the presented frame needs only the fields above. */
+    s->n_scanout_flush++;
+
+    if (pl[30] == 0 || wid == 0 || hei == 0 || wid > 4096 || hei > 4096) {{
+        return;
+    }}
+    if (!s->con) {{
+        return;
+    }}
+    row_bytes = strd ? (uint64_t)strd : (uint64_t)wid * 4;
+    /* base is absolute guest-physical; the framebuffer must fit inside the
+     * shared aperture [SHM_BASE, SHM_BASE+SHM_LEN). */
+    if (base < {upper}_SHM_BASE ||
+        base - {upper}_SHM_BASE + row_bytes * hei > {upper}_SHM_LEN) {{
+        return;
+    }}
+    src_row = wid * 4;
+
+    /* Channel byte indices into each 4-byte source pixel: B8G8R8A8/X8 store
+     * B,G,R(,A/X); R8G8B8A8/X8 store R,G,B(,A/X); unknown -> R8G8B8A8. */
+    if (fmt == 1 || fmt == 2) {{
+        ri = 2; gi = 1; bi = 0;
+    }} else {{
+        ri = 0; gi = 1; bi = 2;
+    }}
+
+    surf = qemu_create_displaysurface((int)wid, (int)hei);
+    if (!surf) {{
+        return;
+    }}
+    /* Each row holds wid pixels of 4 source bytes; stride only spaces the
+     * row bases, so read wid*4 per row (bounded by the 4096 guard). */
+    srow = g_new(uint8_t, src_row);
+    for (y = 0; y < hei; y++) {{
+        uint64_t src = base + (uint64_t)y * row_bytes;
+        if (address_space_rw(&address_space_memory, src,
+                             MEMTXATTRS_UNSPECIFIED, srow, (int)src_row,
+                             false)) {{
+            memset(srow, 0, src_row);
+        }}
+        drow = (uint32_t *)((uint8_t *)surface_data(surf) +
+                            (size_t)y * surface_stride(surf));
+        for (x = 0; x < wid; x++) {{
+            const uint8_t *px = srow + (size_t)x * 4;
+            drow[x] = 0xff000000u | ((uint32_t)px[ri] << 16) |
+                      ((uint32_t)px[gi] << 8) | (uint32_t)px[bi];
+        }}
+    }}
+    g_free(srow);
+    dpy_gfx_replace_surface(s->con, surf);
+    dpy_gfx_update(s->con, 0, 0, (int)wid, (int)hei);
 }}
 
 /*
@@ -294,6 +402,9 @@ static void {id}_device_frame({Upper}State *s, uint8_t type, uint16_t seq,
         s->n_irq++;
         qemu_set_irq(s->irq, pl[0]);
         break;
+    case {upper}_T_SCANOUT_FLUSH:
+        {id}_scanout_frame(s, pl, len);
+        break;
     default:
         error_report("%s: unexpected frame type 0x%02x seq %u",
                      TYPE_{upper}, type, seq);
@@ -335,7 +446,8 @@ static void {id}_dispatch_locked({Upper}State *s)
             memcpy(s->reply, s->rx_buf + 8, s->reply_len);
             s->reply_ready = 1;
         }} else if (type == {upper}_T_DMA_RD || type == {upper}_T_DMA_WR ||
-                    type == {upper}_T_IRQ) {{
+                    type == {upper}_T_IRQ ||
+                    type == {upper}_T_SCANOUT_FLUSH) {{
             {id}_device_frame(s, type, seq, s->rx_buf + 8, pay);
             if (s->fd < 0) {{
                 s->rx_len = 0;
@@ -552,6 +664,11 @@ static void {id}_realize(DeviceState *dev, Error **errp)
                           "{type_name}", {upper}_MMIO_LEN);
     sysbus_init_mmio(sbd, &s->mmio);
 
+    /* Display console is unconditional: T_SCANOUT_FLUSH pushes surfaces to
+     * it whenever the guest scans out, so `screendump` works even when the
+     * RTL bridge socket is down or the display config is enabled later. */
+    s->con = graphic_console_init(dev, 0, &{id}_gfx_ops, s);
+
     s->fd = unix_connect(path, errp);
     if (s->fd < 0) {{
         return;
@@ -576,14 +693,15 @@ static void {id}_finalize(Object *obj)
     }}
     fprintf(stderr,
             "%s: mmio_rd=%llu mmio_wr=%llu dma_rd=%llu dma_wr=%llu"
-            " dma_bytes=%llu irq=%llu\n",
+            " dma_bytes=%llu irq=%llu scanout_flush=%llu\n",
             TYPE_{upper},
             (unsigned long long)s->n_mmio_rd,
             (unsigned long long)s->n_mmio_wr,
             (unsigned long long)s->n_dma_rd,
             (unsigned long long)s->n_dma_wr,
             (unsigned long long)s->dma_bytes,
-            (unsigned long long)s->n_irq);
+            (unsigned long long)s->n_irq,
+            (unsigned long long)s->n_scanout_flush);
 }}
 
 static const Property {id}_properties[] = {{
@@ -719,6 +837,31 @@ mod tests {
             "0x82000000",
             "qemu_mutex_trylock",
             "MSG_DONTWAIT",
+        ] {
+            assert!(f.contents.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn the_device_pushes_scanout_frames_to_the_console() {
+        let m = model_with_apu(true);
+        let f = emit_bridge_c(&m, "0.1.0", "sha256:x").expect("emits");
+        assert!(f.header_is_valid());
+        for needle in [
+            "#include \"ui/console.h\"",
+            "#include \"ui/surface.h\"",
+            "_T_SCANOUT_FLUSH = 0x14",
+            "_SHM_BASE 0x82000000ULL",
+            "_SHM_LEN  0x100000ULL",
+            "QemuConsole *con",
+            "n_scanout_flush",
+            "GraphicHwOps",
+            "graphic_console_init",
+            "qemu_create_displaysurface",
+            "dpy_gfx_replace_surface",
+            "dpy_gfx_update",
+            "surface_data",
+            "scanout_flush=%llu",
         ] {
             assert!(f.contents.contains(needle), "missing {needle}");
         }

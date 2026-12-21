@@ -57,6 +57,9 @@ static const uint8_t T_MMIO_RD = 0x01, T_MMIO_WR = 0x02;
 static const uint8_t T_MMIO_RD_R = 0x81, T_MMIO_WR_R = 0x82;
 static const uint8_t T_DMA_RD = 0x11, T_DMA_WR = 0x12, T_IRQ = 0x13;
 static const uint8_t T_DMA_RD_R = 0x91, T_DMA_WR_R = 0x92;
+// RTL->QEMU display scanout push (no reply): 32-byte LE frame carrying the
+// flat g6lc_apu_sys scanout_*_o descriptor + flush_seq on each RESOURCE_FLUSH.
+static const uint8_t T_SCANOUT_FLUSH = 0x14;
 
 static const uint64_t MMIO_BASE = VN_MMIO_BASE;
 static const uint64_t MMIO_LEN  = VN_MMIO_LEN;
@@ -77,6 +80,7 @@ static uint64_t st_mmio_r = 0, st_mmio_w = 0;
 static uint64_t st_dma_rd = 0, st_dma_wr = 0;
 static uint64_t st_dma_rd_bytes = 0, st_dma_wr_bytes = 0;
 static uint64_t st_irq = 0, st_oob = 0;
+static uint64_t st_scanout_flush = 0;
 
 // ---- socket --------------------------------------------------------------
 static int lfd = -1, cfd = -1;
@@ -533,14 +537,16 @@ static uint64_t last_faults = 0;
 static void stats() {
   fprintf(stderr,
     "[bridge] cycles=%lu mmio_r=%lu mmio_w=%lu dma_rd=%lu(%lu B) "
-    "dma_wr=%lu(%lu B) irq=%lu oob=%lu faults=%lu dead=%u\n",
+    "dma_wr=%lu(%lu B) irq=%lu oob=%lu faults=%lu dead=%u "
+    "scanout_flush=%lu\n",
     (unsigned long)cycles, (unsigned long)st_mmio_r,
     (unsigned long)st_mmio_w, (unsigned long)st_dma_rd,
     (unsigned long)st_dma_rd_bytes, (unsigned long)st_dma_wr,
     (unsigned long)st_dma_wr_bytes, (unsigned long)st_irq,
     (unsigned long)st_oob,
     (unsigned long)(top->dbg_faults_o & 0xffffffffULL),
-    (unsigned)((top->dbg_faults_o >> 32) & 1));
+    (unsigned)((top->dbg_faults_o >> 32) & 1),
+    (unsigned long)st_scanout_flush);
   if (dbg) {
     // wedge snapshot: ObjTab live count, {f_seen,rdone,vg_idle},
     // vgpages used, per-ring head + {live,fatal,idle} status, vnfront
@@ -642,6 +648,36 @@ static void stats() {
   }
 }
 
+// ---- §display scanout ----------------------------------------------------
+// scanout_flush_o is a LEVEL held from APU_VG_RESOURCE_FLUSH until the next
+// StDispatch (vgctl clears it there); scanout_flush_seq_o increments once per
+// matching flush.  Emit T_SCANOUT_FLUSH once per fresh flush — a new
+// flush_seq while flush is high, or the flush 0->1 edge — so back-to-back
+// flushes each produce exactly one 32-byte frame.
+static uint16_t sc_seq_seen = 0;
+static bool     sc_was_high  = false;
+
+static void check_scanout() {
+  bool     fl  = top->scanout_flush_o != 0;
+  uint16_t sq  = (uint16_t)top->scanout_flush_seq_o;
+  if (fl && (sq != sc_seq_seen || !sc_was_high)) {
+    st_scanout_flush++;
+    std::vector<uint8_t> pl;
+    put_u64(pl, (uint64_t)top->scanout_base_addr_o);
+    put_u32(pl, (uint32_t)top->scanout_width_o);
+    put_u32(pl, (uint32_t)top->scanout_height_o);
+    put_u32(pl, (uint32_t)top->scanout_stride_o);
+    put_u32(pl, (uint32_t)top->scanout_format_o);
+    put_u32(pl, (uint32_t)top->scanout_res_id_o);
+    put_u16(pl, sq);
+    put_u8 (pl, (uint8_t)(top->scanout_enabled_o ? 1 : 0));
+    put_u8 (pl, 0);                       // pad -> 32-byte aligned payload
+    send_frame(T_SCANOUT_FLUSH, 0, pl.data(), pl.size());
+    sc_seq_seen = sq;
+  }
+  sc_was_high = fl;
+}
+
 static void on_sig(int) { running = false; }
 
 int main(int argc, char** argv) {
@@ -719,6 +755,9 @@ int main(int argc, char** argv) {
               (unsigned)((flt >> 32) & 1), (unsigned long)cycles);
       last_faults = flt;
     }
+    // §display scanout: post-posedge scanout_flush_o/scanout_*_o are the
+    // freshly clocked descriptor — push T_SCANOUT_FLUSH on each new flush
+    check_scanout();
     if (bench && cycles - bench_start >= bench) break;
     if (maxcyc && cycles >= maxcyc) break;
     if ((do_stats || dbg) && (cycles & stats_mask) == 0) stats();

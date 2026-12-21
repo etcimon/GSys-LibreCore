@@ -35,6 +35,10 @@ T_MMIO_RD, T_MMIO_WR = 0x01, 0x02
 T_MMIO_RD_R, T_MMIO_WR_R = 0x81, 0x82
 T_DMA_RD, T_DMA_WR, T_IRQ = 0x11, 0x12, 0x13
 T_DMA_RD_R, T_DMA_WR_R = 0x91, 0x92
+# RTL->host display scanout push (Handoff-1 Layer 3, no reply): 32-byte LE
+# payload {base_addr u64, width u32, height u32, stride u32, format u32,
+# res_id u32, flush_seq u16, enabled u8, pad u8}.
+T_SCANOUT_FLUSH = 0x14
 
 VF_NEXT, VF_WRITE = 1, 2
 
@@ -115,6 +119,7 @@ class Client:
         self.n_dma_rd = 0
         self.n_dma_wr = 0
         self.dma_bytes = 0
+        self.scanout_frames = []   # parsed T_SCANOUT_FLUSH payloads
 
     def connect(self, path, tmo=60.0):
         t0 = time.time()
@@ -157,6 +162,13 @@ class Client:
                 self.irq_level = lv
                 if lv:
                     self.irq_edges += 1
+        elif typ == T_SCANOUT_FLUSH:
+            # 32-byte LE scanout descriptor pushed by bridge_main on each
+            # fresh RESOURCE_FLUSH; no reply expected.
+            if len(pl) >= 32:
+                # <Q base, <IIIII w/h/stride/fmt/res_id, <H seq, <BB en/pad
+                (self.scanout_frames.append(struct.unpack(
+                    "<QIIIIIHBB", pl[:32])))
         elif typ in (T_MMIO_RD_R, T_MMIO_WR_R):
             self.pending[seq] = (typ, pl)
         else:
@@ -575,10 +587,178 @@ class Player:
         self.check(self.cl.dbg(7) == 0, "objpay chunks drained")
 
 
+# ------------------------------------------------- virtio-gpu submitter
+#
+# Hand-driven control-queue submitter for the display scanout self-test.
+# Each command is a 2-descriptor split-vq chain: a device-READ descriptor
+# holding the virtio_gpu_ctrl_hdr + body, then a device-WRITE descriptor
+# receiving the response.  Mirrors Player's descriptor/avail/doorbell/used
+# flow but takes explicit word lists instead of replaying a tape.
+
+VG_GET_DISPLAY_INFO   = 0x0100
+VG_RESOURCE_CREATE_2D = 0x0101
+VG_SET_SCANOUT        = 0x0103
+VG_RESOURCE_FLUSH     = 0x0104
+VG_ATTACH_BACKING     = 0x0106
+VG_RESP_NODATA        = 0x1100
+VG_RESP_DISPLAY_INFO  = 0x1101
+VG_ERR_BASE           = 0x1200
+VG_FMT_R8G8B8A8       = 67      # APU_VG_FMT_R8G8B8A8_UNORM
+
+
+class GpuCmd:
+    VF_NEXT, VF_WRITE = 1, 2
+
+    def __init__(self, cl):
+        self.cl = cl
+        self.mem = cl.mem
+        self.dcur = 0
+        self.av_push = 0
+        self.uexp = 0
+        self.n = 0
+        # scratch command/response buffers inside the DMA window, clear of
+        # the queue rings (0x80000+) and the probe mailboxes (0xF00/0xE00)
+        self.cmd_base = VN["VN_DMA_BASE"] + 0x400000
+        self.resp_base = VN["VN_DMA_BASE"] + 0x408000
+
+    @staticmethod
+    def hdr(ty, flags=0, fence=0, ctx=0, ring=0):
+        # virtio_gpu_ctrl_hdr: type,flags,fence_id(u64),ctx_id,ring_idx
+        return [ty, flags, fence & 0xFFFFFFFF, (fence >> 32) & 0xFFFFFFFF,
+                ctx, ring]
+
+    def _put_desc(self, idx, addr, ln, flags, nxt):
+        self.mem.w(VN["VN_Q0_DESC"] + 16 * idx,
+                   struct.pack("<QIHH", addr, ln, flags, nxt))
+
+    def _push_avail(self, head):
+        num = VN["VN_Q0_NUM"]
+        self.mem.w16(VN["VN_Q0_AVAIL"] + 4 + 2 * (self.av_push % num), head)
+        self.mem.w16(VN["VN_Q0_AVAIL"] + 2, (self.av_push + 1) & 0xFFFF)
+        self.av_push += 1
+
+    def submit(self, words, resp_bytes=1024, tag="cmd"):
+        """Submit one command chain; return (resp_words, used_len, used_id)."""
+        n = self.n
+        cmd_addr = self.cmd_base + n * 0x1000
+        resp_addr = self.resp_base + n * 0x1000
+        self.mem.w(cmd_addr, b"".join(
+            struct.pack("<I", w_ & 0xFFFFFFFF) for w_ in words))
+        self.mem.w(resp_addr, b"\x00" * resp_bytes)
+        num = VN["VN_Q0_NUM"]
+        head = self.dcur % num
+        d1 = (self.dcur + 1) % num
+        self._put_desc(head, cmd_addr, len(words) * 4, self.VF_NEXT, d1)
+        self._put_desc(d1, resp_addr, resp_bytes, self.VF_WRITE, 0)
+        self.dcur += 2
+        self._push_avail(head)
+        self.cl.mmio_wr(VN["VREG_QUEUE_NOTIFY"], 0)
+        # wait used.idx publish
+        want = (self.uexp + 1) & 0xFFFF
+        u = VN["VN_Q0_USED"]
+        t0 = time.time()
+        while self.mem.r16(u + 2) != want:
+            self.cl.pump(0.01)
+            if time.time() - t0 > 120:
+                raise Fail(f"display {tag}: used.idx timeout")
+        pos = self.uexp % num
+        used_len = self.mem.r32(u + 8 + 8 * pos)
+        used_id = self.mem.r32(u + 4 + 8 * pos)
+        # wait + ack the used interrupt (same level protocol as Player)
+        t0 = time.time()
+        while True:
+            st = self.cl.mmio_rd(VN["VREG_INTERRUPT_STATUS"])
+            if st & 1:
+                break
+            self.cl.pump(0.01)
+            if time.time() - t0 > 60:
+                raise Fail(f"display {tag}: INTERRUPT_STATUS timeout")
+        self.cl.pump(0.01)
+        if self.cl.irq_level != 1:
+            raise Fail(f"display {tag}: irq line not high")
+        self.cl.mmio_wr(VN["VREG_INTERRUPT_ACK"], 1)
+        self.cl.pump(0.02)
+        self.uexp += 1
+        self.n += 1
+        nw = resp_bytes // 4
+        resp = [self.mem.r32(resp_addr + 4 * i) for i in range(nw)]
+        return resp, used_len, used_id
+
+
+# ------------------------------------------------------- framebuffer io
+
+
+def _ppm_data(path):
+    """Return (w, h, rgb_bytes) for a binary P6 PPM."""
+    d = Path(path).read_bytes()
+    i = 0
+
+    def tok():
+        nonlocal i
+        while i < len(d):
+            if d[i:i + 1].isspace():
+                i += 1
+                continue
+            if d[i:i + 1] == b"#":
+                while i < len(d) and d[i:i + 1] != b"\n":
+                    i += 1
+                continue
+            j = i
+            while j < len(d) and not d[j:j + 1].isspace() and \
+                    d[j:j + 1] != b"#":
+                j += 1
+            t = d[i:j]
+            i = j
+            return t
+        return None
+
+    magic = tok()
+    w, h, mx = int(tok()), int(tok()), int(tok())
+    # exactly one whitespace separator precedes the binary raster
+    if d[i:i + 2] == b"\r\n":
+        i += 2
+    elif i < len(d) and d[i:i + 1].isspace():
+        i += 1
+    assert magic == b"P6" and mx == 255, f"{path}: not a P6 PPM"
+    return w, h, d[i:i + w * h * 3]
+
+
+def read_ppm_rgba(path):
+    w, h, rgb = _ppm_data(path)
+    fb = bytearray()
+    for i in range(0, w * h * 3, 3):
+        fb += rgb[i:i + 3] + b"\xff"
+    return w, h, bytes(fb)
+
+
+def make_test_pattern(w, h):
+    """Deterministic 64x64-class RGBA8 pattern: diagonal gradient + a bright
+    rectangle + a disk, so a byte-exact scanout is visually obvious."""
+    fb = bytearray()
+    for y in range(h):
+        for x in range(w):
+            r = (x * 255) // max(w - 1, 1)
+            g = (y * 255) // max(h - 1, 1)
+            b = ((x + y) * 255) // max(w + h - 2, 1)
+            if 16 <= x < w - 16 and 16 <= y < h - 16:
+                r, g, b = 255, 220, 40          # bright rectangle
+            if (x - w // 2) ** 2 + (y - h // 2) ** 2 < (min(w, h) // 5) ** 2:
+                r, g, b = 40, 200, 120          # disk
+            fb += bytes((r, g, b, 255))
+    return bytes(fb)
+
+
+def write_ppm(path, w, h, rgba):
+    ppm = bytearray(f"P6\n{w} {h}\n255\n".encode())
+    for i in range(0, w * h * 4, 4):
+        ppm += rgba[i:i + 3]
+    Path(path).write_bytes(bytes(ppm))
+
+
 # ------------------------------------------------------------- probe
 
 
-def probe(cl, venus=True):
+def probe(cl, venus=True, scanouts=0, capsets=None):
     n = [0]
 
     def ck(c, m):
@@ -627,9 +807,10 @@ def probe(cl, venus=True):
     vwr(VN["VREG_SHM_SEL"], 0)
     ck(vrd(VN["VREG_SHM_LEN_LO"]) == 0xFFFFFFFF, "shm0 len")
     ck(vrd(VN["VREG_SHM_BASE_LO"]) == 0xFFFFFFFF, "shm0 base")
-    ck(vrd(VN["VCFG_NUM_CAPSETS"]) == (VN["VN_NUM_CAPSETS"] if venus else 0),
-       "num_capsets")
-    ck(vrd(VN["VCFG_NUM_SCANOUTS"]) == 0, "num_scanouts")
+    if capsets is None:
+        capsets = VN["VN_NUM_CAPSETS"] if venus else 0
+    ck(vrd(VN["VCFG_NUM_CAPSETS"]) == capsets, "num_capsets")
+    ck(vrd(VN["VCFG_NUM_SCANOUTS"]) == scanouts, "num_scanouts")
     for q, num, dd, aa, uu in ((0, VN["VN_Q0_NUM"], VN["VN_Q0_DESC"],
                                VN["VN_Q0_AVAIL"], VN["VN_Q0_USED"]),
                               (1, VN["VN_Q1_NUM"], VN["VN_Q1_DESC"],
@@ -651,6 +832,81 @@ def probe(cl, venus=True):
 
 
 # ------------------------------------------------------------- driver
+
+
+def display_selftest(cl, args):
+    """Drive a DisplayEn=1 (ApuVenusDisplay) bridge through the virtio-gpu
+    scanout path: GET_DISPLAY_INFO -> CREATE_2D -> ATTACH_BACKING ->
+    SET_SCANOUT -> RESOURCE_FLUSH, then verify the T_SCANOUT_FLUSH frame
+    carries the absolute framebuffer base and read the pixels back
+    byte-exact.  Returns a check count; raises Fail on mismatch."""
+    mem = cl.mem
+    n = [0]
+
+    def ck(c, m):
+        n[0] += 1
+        if not c:
+            raise Fail(f"display: {m}")
+
+    gpu = GpuCmd(cl)
+
+    # -- framebuffer into the SHM aperture ----------------------------
+    if args.ppm_in:
+        w, h, fb = read_ppm_rgba(args.ppm_in)
+    else:
+        w, h = 64, 64
+        fb = make_test_pattern(w, h)
+    fb_addr = VN["VN_SHM_BASE"] + 0x1000
+    mem.w(fb_addr, fb)
+    ck(len(fb) == w * h * 4, "framebuffer size")
+
+    # -- virtio-gpu command sequence -----------------------------------
+    resp, _, _ = gpu.submit(gpu.hdr(VG_GET_DISPLAY_INFO),
+                            tag="GET_DISPLAY_INFO")
+    ck(resp[0] == VG_RESP_DISPLAY_INFO,
+       f"GET_DISPLAY_INFO resp {resp[0]:#x}")
+    ck(resp[8] == 640 and resp[9] == 480, "display mode w/h")
+    ck(resp[10] == 1, "display mode enabled")
+
+    resp, _, _ = gpu.submit(gpu.hdr(VG_RESOURCE_CREATE_2D) +
+                            [1, VG_FMT_R8G8B8A8, w, h], tag="CREATE_2D")
+    ck(resp[0] == VG_RESP_NODATA, f"CREATE_2D resp {resp[0]:#x}")
+
+    resp, _, _ = gpu.submit(gpu.hdr(VG_ATTACH_BACKING) +
+                            [1, 1,
+                             fb_addr & 0xFFFFFFFF,
+                             (fb_addr >> 32) & 0xFFFFFFFF,
+                             len(fb), 0], tag="ATTACH_BACKING")
+    ck(resp[0] == VG_RESP_NODATA, f"ATTACH_BACKING resp {resp[0]:#x}")
+
+    resp, _, _ = gpu.submit(gpu.hdr(VG_SET_SCANOUT) +
+                            [0, 0, w, h, 0, 1], tag="SET_SCANOUT")
+    ck(resp[0] == VG_RESP_NODATA, f"SET_SCANOUT resp {resp[0]:#x}")
+
+    cl.scanout_frames.clear()
+    resp, _, _ = gpu.submit(gpu.hdr(VG_RESOURCE_FLUSH) +
+                            [0, 0, w, h, 1, 0], tag="RESOURCE_FLUSH")
+    ck(resp[0] == VG_RESP_NODATA, f"RESOURCE_FLUSH resp {resp[0]:#x}")
+    cl.pump(0.5)   # the T_SCANOUT_FLUSH push is asynchronous to used
+    ck(len(cl.scanout_frames) >= 1, "T_SCANOUT_FLUSH received")
+    base, fw, fh, fstride, ffmt, fres, fseq, fen, _fpad = \
+        cl.scanout_frames[-1]
+    ck(fw == w and fh == h, f"scanout w/h {fw}x{fh} != {w}x{h}")
+    ck(fstride == w * 4, f"scanout stride {fstride} != {w * 4}")
+    ck(ffmt == VG_FMT_R8G8B8A8, f"scanout format {ffmt:#x}")
+    ck(fres == 1, f"scanout res_id {fres}")
+    ck(fen == 1, "scanout enabled")
+    ck(fseq == 1, f"scanout flush_seq {fseq}")
+    ck(base == fb_addr, f"scanout base_addr {base:#x} != {fb_addr:#x}")
+
+    # -- readback: pixels at the published absolute base_addr ---------
+    got = mem.r(base, len(fb))
+    ck(got == fb, "framebuffer byte-exact readback")
+    write_ppm(args.ppm_out, w, h, fb)
+    print(f"[display] scanout {w}x{h} base={base:#x} stride={fstride} "
+          f"fmt={ffmt} res={fres} seq={fseq} enabled={fen} -> "
+          f"{args.ppm_out}", flush=True)
+    return n[0]
 
 
 def run_server(binary, sock, log):
@@ -680,9 +936,17 @@ def main():
                     default="/tmp/g6lc-apu-bridge/obj_venus/apu_bridge")
     ap.add_argument("--server-off",
                     default="/tmp/g6lc-apu-bridge/obj_venusoff/apu_bridge")
+    ap.add_argument("--server-disp",
+                    default="/tmp/g6lc-apu-bridge-disp/obj_venus/apu_bridge")
     ap.add_argument("--sock", default="/tmp/g6lc-apu-rtl.sock")
     ap.add_argument("--out", default="/tmp/g6lc-apu-bridge")
     ap.add_argument("--arms", default="venus,venusoff")
+    ap.add_argument("--display-selftest", action="store_true",
+                    help="run the DisplayEn=1 scanout self-test instead of "
+                         "the tape arms")
+    ap.add_argument("--ppm-in", default=None,
+                    help="optional P6 PPM to use as the scanout framebuffer")
+    ap.add_argument("--ppm-out", default="/tmp/g6lc_rtl_scanout.ppm")
     a = ap.parse_args()
     global VN
     VN = load_map(a.map)
@@ -691,7 +955,7 @@ def main():
     checks_total = 0
     ok = True
 
-    if "venus" in a.arms.split(","):
+    if not a.display_selftest and "venus" in a.arms.split(","):
         srv = run_server(a.server, a.sock, out / "server-venus.log")
         try:
             mem = Mem()
@@ -721,7 +985,7 @@ def main():
             srv.terminate()
             srv.wait(timeout=10)
 
-    if "venusoff" in a.arms.split(","):
+    if not a.display_selftest and "venusoff" in a.arms.split(","):
         srv = run_server(a.server_off, a.sock, out / "server-venusoff.log")
         try:
             mem = Mem()
@@ -740,6 +1004,27 @@ def main():
                   "no DMA, no IRQ")
         except Fail as e:
             print(f"FAIL venusoff: {e}")
+            ok = False
+        finally:
+            srv.terminate()
+            srv.wait(timeout=10)
+
+    if a.display_selftest:
+        srv = run_server(a.server_disp, a.sock, out / "server-disp.log")
+        try:
+            mem = Mem()
+            cl = Client(mem)
+            cl.connect(a.sock)
+            n = probe(cl, venus=True, scanouts=1, capsets=2)
+            checks_total += n
+            print(f"[display] probe: {n} checks OK "
+                  f"(num_scanouts=1 num_capsets=2)", flush=True)
+            n2 = display_selftest(cl, a)
+            checks_total += n2
+            print(f"[display] scanout self-test: {n2} checks OK",
+                  flush=True)
+        except Fail as e:
+            print(f"FAIL display: {e}")
             ok = False
         finally:
             srv.terminate()

@@ -62,13 +62,48 @@ module g6lc_apu_sys
   input  logic [31:0] guest_epoch_i,
   input  logic ctrl_hold_i,
   input  logic [31:0] ctrl_epoch_i,
-  output logic [31:0] epoch_o
+  output logic [31:0] epoch_o,
+  // §display scanout: flat view of the Venus scanout descriptor +
+  // RESOURCE_FLUSH pulse for the QEMU bridge (RTL -> bridge layer).
+  // g6lc_apu_sys stays free of g6lc_apu_vg_pkg — Flist.apu_mem compiles
+  // it without the Venus package — so gen_venus flattens i_vgsys'
+  // apu_vg_scanout_t through the layout-identical apu_scanout_flat_t
+  // mirror declared below.
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
   localparam bit VenusEn = ApuCfg.Enable && ApuCfg.VenusEn;
   localparam bit MemEn = ApuCfg.Enable &&
       (ApuCfg.MaxResources != 0 || ApuCfg.MaxCmdBytes != 0 ||
        ApuCfg.SgEn || ApuCfg.DmaReadEn || ApuCfg.DmaWriteEn);
   localparam bit ExecWant = ApuCfg.Enable && ApuCfg.ExecEn;
+
+  // Packed mirror of g6lc_apu_vg_pkg::apu_vg_scanout_t. Flist.apu_mem
+  // compiles this module WITHOUT g6lc_apu_vg_pkg, so the Venus scanout
+  // descriptor reaches the flat scanout_*_o ports through this
+  // layout-identical packed struct — packed-struct port connections are
+  // bit-compatible across identical member order/widths (checked under
+  // lint and slang synthesis). Keep member order and widths in lockstep
+  // with apu_vg_scanout_t in g6lc_apu_vg_pkg.sv.
+  typedef struct packed {
+    logic        enabled;
+    logic [31:0] res_id;
+    logic [63:0] base_addr;
+    logic [31:0] stride;
+    logic [15:0] width;
+    logic [15:0] height;
+    logic [15:0] rect_x;
+    logic [15:0] rect_y;
+    logic [7:0]  format;
+    logic [15:0] flush_seq;
+  } apu_scanout_flat_t;
 
   apu_reg_req_t mbox_req;
   apu_reg_rsp_t mbox_rsp;
@@ -122,6 +157,11 @@ module g6lc_apu_sys
     // exposed as SHM id 1. No firmware, no mailbox, no external work sink.
     logic [APU_NUM_QUEUES-1:0] vg_notify_clr;
     logic                    vg_reset_done, vg_idle;
+    // §display: i_vgsys' packed scanout descriptor, flattened to the
+    // scanout_*_o ports below (rect_x/rect_y stay internal to Venus).
+    /* verilator lint_off UNUSEDSIGNAL */
+    apu_scanout_flat_t       vg_scanout;
+    /* verilator lint_on UNUSEDSIGNAL */
 
     g6lc_apu_vgsys #(
       .Enable(1'b1), .WorkSink(1'b0), .ApuCfg(ApuCfg),
@@ -148,8 +188,16 @@ module g6lc_apu_sys
       .ring_extra_w_o(), .objtab_live_o(),
       .dbg_ot_valid_i(1'b0), .dbg_ot_ready_o(), .dbg_ot_req_i('0),
       .dbg_ot_cpl_valid_o(), .dbg_ot_cpl_ready_i(1'b0), .dbg_ot_cpl_o(),
-      .scanout_o(), .scanout_flush_o()
+      .scanout_o(vg_scanout), .scanout_flush_o(scanout_flush_o)
     );
+    assign scanout_enabled_o   = vg_scanout.enabled;
+    assign scanout_res_id_o    = vg_scanout.res_id;
+    assign scanout_base_addr_o = vg_scanout.base_addr;
+    assign scanout_stride_o    = vg_scanout.stride;
+    assign scanout_width_o     = vg_scanout.width;
+    assign scanout_height_o    = vg_scanout.height;
+    assign scanout_format_o    = vg_scanout.format;
+    assign scanout_flush_seq_o = vg_scanout.flush_seq;
     assign be_notify_clr = vg_notify_clr;
     assign be_reset_ack  = vg_reset_done;
     assign be_reset_done = vg_reset_done;
@@ -183,6 +231,10 @@ module g6lc_apu_sys
     assign be_stop_ack   = '0;
     assign be_reset_done = backend_reset_done_i;
     assign be_idle       = backend_idle_i;
+    // §display: no Venus scanout off the gen_venus path
+    assign {scanout_enabled_o, scanout_res_id_o, scanout_base_addr_o,
+            scanout_stride_o, scanout_width_o, scanout_height_o,
+            scanout_format_o, scanout_flush_seq_o, scanout_flush_o} = '0;
     g6lc_apu_sched #(
       .ApuCfg(ApuCfg), .Enable(1'b1),
       .dma_req_t(dma_req_t), .dma_rsp_t(dma_rsp_t)
@@ -205,6 +257,10 @@ module g6lc_apu_sys
     assign be_stop_ack   = '0;
     assign be_reset_done = backend_reset_done_i;
     assign be_idle       = backend_idle_i;
+    // §display: no Venus scanout off the gen_venus path
+    assign {scanout_enabled_o, scanout_res_id_o, scanout_base_addr_o,
+            scanout_stride_o, scanout_width_o, scanout_height_o,
+            scanout_format_o, scanout_flush_seq_o, scanout_flush_o} = '0;
     logic cmd_held;
     logic mem_idle;
     apu_mem_op_e op;
@@ -264,6 +320,10 @@ module g6lc_apu_sys
     assign be_stop_ack   = '0;
     assign be_reset_done = backend_reset_done_i;
     assign be_idle       = backend_idle_i;
+    // §display: no Venus scanout off the gen_venus path
+    assign {scanout_enabled_o, scanout_res_id_o, scanout_base_addr_o,
+            scanout_stride_o, scanout_width_o, scanout_height_o,
+            scanout_format_o, scanout_flush_seq_o, scanout_flush_o} = '0;
     apu_mem_op_e op;
     apu_exec_job_t job;
     apu_map_cpl_t cpl;
@@ -304,6 +364,10 @@ module g6lc_apu_sys
     assign be_stop_ack   = '0;
     assign be_reset_done = backend_reset_done_i;
     assign be_idle       = backend_idle_i;
+    // §display: no Venus scanout off the gen_venus path
+    assign {scanout_enabled_o, scanout_res_id_o, scanout_base_addr_o,
+            scanout_stride_o, scanout_width_o, scanout_height_o,
+            scanout_format_o, scanout_flush_seq_o, scanout_flush_o} = '0;
     assign svc_idle = 1'b1;
     assign bus_fault_o = 1'b0;
     assign dma_req_o = '0;
