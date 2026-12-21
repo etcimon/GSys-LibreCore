@@ -537,6 +537,9 @@ module g6lc_apu_shwave
     // dispatch latches
     logic [2:0]   slot_q;
     logic [15:0]  gx_q, gy_q, gz_q;
+    // TP7 multi-core: true global NumWorkgroups.x (0 => report gx_q);
+    // latched from disp_pl_i.nwgx at dispatch accept
+    logic [15:0]  nwgx_q;
     logic [31:0]  wid_q;
     // graphics wave work (G1a): WORK_VS/FS arrive as dispatches whose
     // work_id is the pseudo-ctype and whose imm words carry the record
@@ -1649,7 +1652,9 @@ module g6lc_apu_shwave
             2: f_bi = {16'h0, wgz_q + wbz_q};
             default: f_bi = 0; endcase
           APU_SH_BI_NUMWG: unique case (c)
-            0: f_bi = {16'h0, gx_q}; 1: f_bi = {16'h0, gy_q};
+            // TP7: x reports the global NumWorkgroups.x (nwgx_q), which
+            // equals gx_q for single-core / non-striped dispatches
+            0: f_bi = {16'h0, nwgx_q}; 1: f_bi = {16'h0, gy_q};
             2: f_bi = {16'h0, gz_q}; default: f_bi = 0; endcase
           APU_SH_BI_WGSIZE: unique case (c)
             0: f_bi = {23'h0, lx_q}; 1: f_bi = {23'h0, ly_q};
@@ -5474,6 +5479,7 @@ module g6lc_apu_shwave
         st_q <= W_IDLE; ret_q <= W_EX; cf_run_q <= 1'b0;
         drain_rsp_q <= 1'b0;
         slot_q <= '0; gx_q <= '0; gy_q <= '0; gz_q <= '0; wid_q <= '0;
+        nwgx_q <= '0;
         gfx_q <= APU_SH_GFX_NONE; gcnt_q <= '0; quads_left_q <= '0;
         ordered_bad_q <= 1'b0; pixel_ordered_q <= 1'b0; interlock_held_q <= 1'b0;
         in_base_q <= '0; out_base_q <= '0;
@@ -5697,6 +5703,10 @@ module g6lc_apu_shwave
             slot_q <= disp_pl_i.slot;
             gx_q <= disp_pl_i.gx; gy_q <= disp_pl_i.gy;
             gz_q <= disp_pl_i.gz; wid_q <= disp_pl_i.work_id;
+            // TP7: striped multi-core reports the global NumWorkgroups.x;
+            // 0 falls back to the per-core gx_q slice
+            nwgx_q <= (disp_pl_i.nwgx != 16'd0) ? disp_pl_i.nwgx
+                                                : disp_pl_i.gx;
             // graphics wave work: the pseudo-ctype rides in work_id
             gfx_q <= (disp_pl_i.work_id == APU_SH_WORK_VS) ? APU_SH_GFX_VS
                    : (disp_pl_i.work_id == APU_SH_WORK_FS) ? APU_SH_GFX_FS

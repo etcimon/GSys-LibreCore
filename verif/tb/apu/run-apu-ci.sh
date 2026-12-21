@@ -45,7 +45,7 @@ STANDARD_SUITES="${APU_CI_STANDARD_SUITES:-cts doneq gcs vndec vnrep cmdexec vgc
 # whose mid-pipe arrays mix blocking/nonblocking assigns — %Error-BLKANDNBLK
 # on the CI pinned upstream v5.008 (+verilator-v5.patch). It needs the repo
 # g6lc toolchain like vgtop/vgsys/shwave/rast (remote leaf / APU_SIM_PGO=0).
-FULL_SUITES="${APU_CI_FULL_SUITES:-objtab xfer vgpages vnpump rast vnfront shwave shcore vgtop vgsys sys-venus fwpre alu64}"
+FULL_SUITES="${APU_CI_FULL_SUITES:-objtab xfer vgpages vnpump rast vnfront shwave shcore shcluster vgtop vgsys sys-venus fwpre alu64}"
 
 command -v python3 >/dev/null 2>&1 || { echo "BLOCKED: python3 missing" >&2; exit 3; }
 python3 -c 'import mako, numpy' 2>/dev/null || {

@@ -494,7 +494,9 @@ module tb_g6lc_apu_vgtop
   // are positions in g6lc_apu_shwave's st_e).  Bench-only measurement.
   int unsigned st_hist [256];
   logic [7:0]  st_code;
-  assign st_code = i_dut.gen_on.i_sh.gen_on.i_wave.gen_on.st_q;
+  // TP7: i_sh is now g6lc_apu_shcluster; ShaderCores=1 reaches the shcore
+  // through gen_single.i_core0 (gen_multi is exercised by tb_g6lc_apu_shcluster).
+  assign st_code = i_dut.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q;
   always @(posedge clk) st_hist[st_code] = st_hist[st_code] + 1;
   always @(negedge clk) begin
     if (o_wv || o_dn || o_bsy || o_cpl || o_fp || o_dotcv || o_chr ||

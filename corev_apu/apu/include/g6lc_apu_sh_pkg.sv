@@ -453,6 +453,10 @@ package g6lc_apu_sh_pkg;
     // §5a G3b-iii: vkCmdDispatchBase base offsets — WorkgroupId =
     // wave coordinate + base (0 for Dispatch/DispatchIndirect)
     logic [15:0]     gbx, gby, gbz;
+    // TP7 multi-core: true global NumWorkgroups.x when the x-dimension
+    // is striped across ShaderCores (per-core gx is the local slice).
+    // 0 => report gx (single-core / non-striped callers leave it 0).
+    logic [15:0]     nwgx;
     logic [31:0]     work_id;
     // graphics wave work immediates (APU_SH_WORK_VS / APU_SH_WORK_FS;
     // work_id carries the pseudo-ctype there): count, in/out record

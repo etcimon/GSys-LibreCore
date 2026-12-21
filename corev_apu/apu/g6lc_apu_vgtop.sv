@@ -83,6 +83,9 @@ module g6lc_apu_vgtop
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   // TP5 vertex reuse: post-transform cache entries; 0 = reuse off
   parameter int unsigned VtxCacheEntries = 0,
+  // TP7 multi-core shader cluster: ShaderCores (1,2,4,...) g6lc_apu_shcore
+  // instances behind g6lc_apu_shcluster; 1 = zero-overhead pass-through
+  parameter int unsigned ShaderCores = 1,
   // §12.3 C/5a: the Xfer engine derives its internal DMA view from this
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
   // W1.5/FP0 bench counters: shader-core perf_o and raster stage
@@ -757,9 +760,12 @@ module g6lc_apu_vgtop
     logic [31:0]       rs_scratch_base;
     logic              rs_scratch_valid;
 
-    // G1c: rs_rd is driven by cmdexec's draw assembly (rd_o)
-    g6lc_apu_shcore #(
-      .Enable(1'b1), .ShaderRegs(ShaderRegs), .MaxWaves(MaxWaves),
+    // G1c: rs_rd is driven by cmdexec's draw assembly (rd_o).
+    // TP7: the multi-core shader cluster is a drop-in shcore replacement —
+    // ShaderCores=1 elaborates the zero-overhead single-core path.
+    g6lc_apu_shcluster #(
+      .Enable(1'b1), .ShaderCores(ShaderCores),
+      .ShaderRegs(ShaderRegs), .MaxWaves(MaxWaves),
       .ShaderIds(ShaderIds), .ShaderSlots(ShaderSlots),
       .ShaderWords(ShaderWords), .ShaderInit(ShaderInit),
       .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
@@ -1154,6 +1160,7 @@ module g6lc_apu_vgtop_fixture
   parameter int unsigned ScratchBytes  = 4096,
   parameter int unsigned SlabBytes     = 16384,
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
+  parameter int unsigned ShaderCores   = 1,
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
   parameter bit          MpBurstEn = 1'b1
 ) (
@@ -1215,6 +1222,7 @@ module g6lc_apu_vgtop_fixture
     .ShaderWords(ShaderWords), .ShaderInit(ShaderInit),
     .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
     .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
+    .ShaderCores(ShaderCores),
     .MpBurstEn(MpBurstEn),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule

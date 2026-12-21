@@ -585,6 +585,15 @@ module g6lc_apu_shcore
                                                   : work_imm_i[47:32];
             disp_q.gbz     <= is_gfx || !is_dbase ? '0
                                                   : work_imm_i[79:64];
+            // TP7 multi-core: a striped shcluster emits DispatchBase
+            // records carrying the true global NumWorkgroups.x in imm
+            // word 6 [207:192] (unused by stock vkCmdDispatchBase, which
+            // only fills words 0..5).  Fall back to the local count.
+            disp_q.nwgx    <= is_gfx ? '0 :
+                              is_dbase ? ((work_imm_i[207:192] != 16'd0)
+                                          ? work_imm_i[207:192]
+                                          : work_imm_i[111:96])
+                                       : work_imm_i[15:0];
             disp_q.imm     <= is_gfx ? work_imm_i : '0;
             disp_q.work_id <= is_gfx ? work_ctype_i : wid_q;
             disp_q_valid   <= 1'b1;

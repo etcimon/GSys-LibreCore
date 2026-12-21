@@ -498,7 +498,7 @@ module tb_g6lc_apu_vgsys
         // Delay only the accepted read, never a prior descriptor fetch.
         if (inject_watchdog && !inject_write && !delayed_history &&
             sm_areq.ar.addr == AB + 64'h1ae00 &&
-            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q) begin
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.interlock_held_q) begin
           rd_wait <= 4608;
           delayed_history <= 1;
         end else rd_wait <= axi_rd_dly;
@@ -557,7 +557,7 @@ module tb_g6lc_apu_vgsys
         // Commit once, then withhold only B for the accumulator store.
         if (inject_write && !delayed_history && waw.addr == AB + 64'h1ae00 &&
             ww.strb == 8'h0f &&
-            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q) begin
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.interlock_held_q) begin
           delayed_history <= 1;
           b_wait <= 4608;
         end else b_vld <= 1;
@@ -1853,23 +1853,23 @@ module tb_g6lc_apu_vgsys
   logic [7:0] txdbg_st;
   initial txdbg_st = 8'hFF;
   always @(posedge clk) begin
-    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.st_q !== txdbg_st) begin
-      txdbg_st = i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.st_q;
+    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q !== txdbg_st) begin
+      txdbg_st = i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q;
       $display("[txdbg t=%0d] st=%0d txrec79=%x gn=%0d gi=%0d opc=%0d",
                cycles, txdbg_st,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.tx_rec_q[79:0],
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.tx_gn_q,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.tx_gi_q,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.opc_q);
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.tx_rec_q[79:0],
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.tx_gn_q,
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.tx_gi_q,
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.opc_q);
     end
-    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_re_o &&
-        i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_ready_i)
+    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_re_o &&
+        i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_ready_i)
       $display("[txmem t=%0d] RE addr=%x", cycles,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_addr_o);
-    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_rvalid_i)
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_addr_o);
+    if (i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_rvalid_i)
       $display("[txmem t=%0d] RV data=%x err=%b", cycles,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_rdata_i,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.mem_err_i);
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_rdata_i,
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.mem_err_i);
   end
   // 5b debug: pump state trace + StFatal entry (which transition faulted)
   logic [7:0] pmdbg_st;
@@ -2143,7 +2143,7 @@ module tb_g6lc_apu_vgsys
         if (i_dut.gen_on.i_top.gen_on.sh_done_pl.code == APU_SH_DONE_FAULT) begin
           if (!delayed_history || (inject_write ? b_wait == 0 : (!r_act || rd_wait == 0)) ||
               !i_dut.gen_on.i_top.gen_on.sh_busy ||
-              i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.interlock_held_q)
+              i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.interlock_held_q)
             $fatal(1, "expected released region with response still pending");
           fault_location = {i_dut.gen_on.i_top.gen_on.sh_done_pl.pc,
                             i_dut.gen_on.i_top.gen_on.sh_done_pl.wave};
@@ -2155,17 +2155,17 @@ module tb_g6lc_apu_vgsys
           i_dut.gen_on.i_top.gen_on.rs_done_pl.code == APU_SH_DONE_FAULT)
         raster_faults++;
       if (fs_faults != 0 &&
-          i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.drain_rsp_q) begin
+          i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.drain_rsp_q) begin
         drain_cycles++;
         if (i_dut.gen_on.i_top.gen_on.sh_work_rdy ||
             i_dut.gen_on.i_top.gen_on.rs_done ||
-            !i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].valid ||
-            i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].pins == 0)
+            !i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.res_q[ordered_slot].valid ||
+            i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.res_q[ordered_slot].pins == 0)
           $fatal(1, "drain cycle=%0d ready=%b raster_done=%b slot=%0d valid=%b pins=%0d B_wait=%0d",
                  cycles, i_dut.gen_on.i_top.gen_on.sh_work_rdy,
                  i_dut.gen_on.i_top.gen_on.rs_done, ordered_slot,
-                 i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].valid,
-                 i_dut.gen_on.i_top.gen_on.i_sh.gen_on.res_q[ordered_slot].pins, b_wait);
+                 i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.res_q[ordered_slot].valid,
+                 i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.res_q[ordered_slot].pins, b_wait);
       end
     end
     if (replay_progress && rst_ni && cycles[14:0] == 0)
@@ -2175,7 +2175,7 @@ module tb_g6lc_apu_vgsys
                i_dut.gen_on.i_top.gen_on.i_pump.gen_on.i_fr.gen_on.state_q,
                i_dut.gen_on.i_top.gen_on.i_exec.gen_on.state_q,
                i_dut.gen_on.i_top.gen_on.i_rast.gen_on.st_q,
-               i_dut.gen_on.i_top.gen_on.i_sh.gen_on.i_wave.gen_on.st_q,
+               i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q,
                i_dut.gen_on.i_top.gen_on.i_xf.gen_on.state_q, ordered_batches);
     if (rst_ni && i_dut.gen_on.i_top.gen_on.rast_sh_v &&
         i_dut.gen_on.i_top.gen_on.sh_work_rdy &&

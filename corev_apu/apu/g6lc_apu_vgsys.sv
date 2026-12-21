@@ -73,6 +73,9 @@ module g6lc_apu_vgsys
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   // TP5 vertex reuse: post-transform cache entries; 0 = reuse off
   parameter int unsigned VtxCacheEntries = 0,
+  // TP7 multi-core shader cluster: passed through to g6lc_apu_vgtop;
+  // 1 = zero-overhead single-core shcore
+  parameter int unsigned ShaderCores = 1,
   // 1: non-dispatch cmdexec records go to the external work_* port (TB
   // sink).  0 (§6c F1 SoC seam): refuse them truthfully — answered
   // APU_SH_DONE_UNSUPPORTED one cycle after accept, so cmdexec marks
@@ -373,6 +376,7 @@ module g6lc_apu_vgsys
       .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
       .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
       .VtxCacheEntries(VtxCacheEntries),
+      .ShaderCores(ShaderCores),
       .MpBurstEn(MpBurstEn),
       .ApuCfg(ApuCfg)) i_top (
       .clk_i(clk_i), .rst_ni(eng_rst_n), .testmode_i(testmode_i),
@@ -501,6 +505,7 @@ module g6lc_apu_vgsys_fixture
   parameter int unsigned SlabBytes     = 16384,
   parameter int unsigned ShaderBudget  = 32'h0100_0000,
   parameter int unsigned VtxCacheEntries = 0,
+  parameter int unsigned ShaderCores   = 1,
   parameter bit          WorkSink = 1'b1,
   parameter bit          MpBurstEn = 1'b1
 ) (
@@ -566,5 +571,6 @@ module g6lc_apu_vgsys_fixture
     .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
     .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
     .VtxCacheEntries(VtxCacheEntries),
+    .ShaderCores(ShaderCores),
     .WorkSink(WorkSink), .MpBurstEn(MpBurstEn)) i_dut (.*);
 endmodule
