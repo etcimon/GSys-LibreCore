@@ -301,6 +301,11 @@ module g6lc_ptw
 
   // is this an instruction page table walk?
   logic is_instr_ptw_q, is_instr_ptw_n;
+  // load/store walk attributes, latched at IDLE->WAIT_GRANT launch so a
+  // store asserting st_translation_req mid-walk cannot flip the live
+  // lsu_is_store_i/hlvx_inst_i and corrupt the PTE permission verdict.
+  logic is_store_q, is_store_n;
+  logic hlvx_inst_q, hlvx_inst_n;
   logic global_mapping_q, global_mapping_n;
   // latched tag signal
   logic tag_valid_n, tag_valid_q;
@@ -527,11 +532,11 @@ module g6lc_ptw
         !pte.a ||
         (G6LCCfg.RVH && ptw_stage_q == G_INTERMED_STAGE && !pte.r);
     assign pte_perm_d_ok = pte.a &&
-        ((pte.r && !hlvx_inst_i) ||
-         (pte.x && (mxr_i || hlvx_inst_i ||
+        ((pte.r && !hlvx_inst_q) ||
+         (pte.x && (mxr_i || hlvx_inst_q ||
                     (ptw_stage_q == S_STAGE && vmxr_i && ld_st_v_i &&
                      G6LCCfg.RVH)))) &&
-        (!lsu_is_store_i || (pte.w && pte.d) ||
+        (!is_store_q || (pte.w && pte.d) ||
          (ptw_stage_q == G_INTERMED_STAGE && G6LCCfg.RVH));
     assign pte_ptr_last = (ptw_lvl_q[0] == G6LCCfg.PtLevels - 1);
     assign pte_g_tr     = (is_instr_ptw_q && enable_g_translation_i) ||
@@ -656,8 +661,8 @@ module g6lc_ptw
       .allow_access            (allow_access),
       .v_i                     (v_i),
       .ld_st_v_i               (ld_st_v_i),
-      .lsu_is_store_i          (lsu_is_store_i),
-      .hlvx_inst_i             (hlvx_inst_i),
+      .lsu_is_store_i          (is_store_q),
+      .hlvx_inst_i             (hlvx_inst_q),
       .mxr_i                   (mxr_i),
       .vmxr_i                  (vmxr_i),
       .state_q                 (state_q),
@@ -703,6 +708,8 @@ module g6lc_ptw
     ptw_err_at_g_int_st_o   = 1'b0;
     ptw_access_exception_o  = 1'b0;
     is_instr_ptw_n          = is_instr_ptw_q;
+    is_store_n              = is_store_q;
+    hlvx_inst_n             = hlvx_inst_q;
     ptw_lvl_n               = ptw_lvl_q;
     ptw_pptr_n              = ptw_pptr_q;
     state_d                 = state_q;
@@ -782,6 +789,12 @@ module g6lc_ptw
           end
 
           is_instr_ptw_n    = itlb_req_i;
+          // Latch the load/store walk attributes at launch: the live
+          // lsu_is_store_i/hlvx_inst_i inputs may toggle while the walk is
+          // in flight (a store asserting st_translation_req mid-walk) and
+          // must not change this walk's PTE permission verdict.
+          is_store_n        = lsu_is_store_i;
+          hlvx_inst_n       = hlvx_inst_i;
           vaddr_n           = shared_tlb_vaddr_i;
           state_d           = WAIT_GRANT;
           shared_tlb_miss_o = 1'b1;
@@ -1059,11 +1072,11 @@ module g6lc_ptw
           ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
                             !enable_g_translation_i)) || !G6LCCfg.RVH);
       ref_perm_d = dec_q.pte.a &&
-          ((dec_q.pte.r && !hlvx_inst_i) ||
-           (dec_q.pte.x && (mxr_i || hlvx_inst_i ||
+          ((dec_q.pte.r && !hlvx_inst_q) ||
+           (dec_q.pte.x && (mxr_i || hlvx_inst_q ||
                             (ptw_stage_q == S_STAGE && vmxr_i && ld_st_v_i &&
                              G6LCCfg.RVH)))) &&
-          (!lsu_is_store_i || (dec_q.pte.w && dec_q.pte.d) ||
+          (!is_store_q || (dec_q.pte.w && dec_q.pte.d) ||
            (ptw_stage_q == G_INTERMED_STAGE && G6LCCfg.RVH));
       ref_dtlb = ref_perm_d &&
           ((G6LCCfg.RVH && ((ptw_stage_q == G_FINAL_STAGE) ||
@@ -1136,6 +1149,8 @@ module g6lc_ptw
     if (~rst_ni) begin
       state_q           <= IDLE;
       is_instr_ptw_q    <= 1'b0;
+      is_store_q        <= 1'b0;
+      hlvx_inst_q       <= 1'b0;
       ptw_lvl_q         <= '0;
       tag_valid_q       <= 1'b0;
       kill_req_q        <= 1'b0;
@@ -1159,6 +1174,8 @@ module g6lc_ptw
       state_q           <= state_d;
       ptw_pptr_q        <= ptw_pptr_n;
       is_instr_ptw_q    <= is_instr_ptw_n;
+      is_store_q        <= is_store_n;
+      hlvx_inst_q       <= hlvx_inst_n;
       ptw_lvl_q         <= ptw_lvl_n;
       tag_valid_q       <= tag_valid_n;
       kill_req_q        <= kill_req_n;

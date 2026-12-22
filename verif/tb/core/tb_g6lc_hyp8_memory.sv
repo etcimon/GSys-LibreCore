@@ -343,6 +343,15 @@ module tb_g6lc_hyp8_memory;
     if (rst_n && sb_commit)
       check(i_stb.speculative_status_cnt_q != 0, "SB_EMPTY_COMMIT");
 
+  // StoreFwdCycles==3 (Hyp8): the legacy st_fwd_* pins are dead — the
+  // pipelined fwd_req/fwd_rsp path owns forwarding and the stale fwd_hold_*
+  // latch is removed. They must stay tied off for the whole run (a nonzero
+  // st_fwd_valid_o here would be the cross-address stale-forward bug).
+  always @(posedge clk) begin
+    if (rst_n && (sb_fwd_v !== 1'b0 || sb_fwd_d !== '0 || sb_fwd_be !== '0))
+      $fatal(1, "SB_FWD_TIEOFF: st_fwd_* not tied off under StoreFwdCycles==3");
+  end
+
   // ---------------- load_unit: kill-cycle exception publish ------------
   // Section F DUT. The misaligned exception belongs to the tag in flight:
   // it must publish on that tag's own dummy rvalid (rresp == last_id), the
@@ -1168,51 +1177,58 @@ module tb_g6lc_hyp8_memory;
     tick(); #2;
     check(!lu_rdy_v && !(|i_lu.ldbuf_valid_q), "I4_FREED");
 
-    // =============== F15: publish-port collision (L5) ===============
-    // r76 F15: under hyp8 L5 a data slot publishes >=1 cycle after its
-    // rvalid, so a publish pick can coincide with an FSM-head
-    // completion. Slot A (older) has its response captured and its
-    // verdict asserted at t; at the same t younger load B is at the FSM
-    // head in IDLE, fully covered by the STQ with its own verdict
-    // final: B publishes at t (st_fwd_done), A publishes at t+1 with
-    // its D$ data — both completions seen, no slot lost. Under
-    // G6LC_MUT_LU_PUB_COLLIDE (the ungated pick) A is popped at t and
-    // never presents: F15_SLOT_PUB fails by name (and the in-DUT
-    // lu_pop_is_presented assertion fires on the stolen cycle).
+    // =============== F15: stale store-forward rejection ===============
+    // Under StoreFwdCycles>1 the legacy st_fwd_* path is dead: store_buffer
+    // ties st_fwd_valid_o=0 and load_unit gates st_fwd_covers to
+    // StoreFwdCycles==1, so st_fwd_done/head_pub_fwd can never fire. A load
+    // whose page offset matches a pending store (page_offset_matches_i=1)
+    // must NOT complete from a stale st_fwd_* payload even when the pins
+    // are driven covering: it detours through WAIT_PAGE_OFFSET, re-issues
+    // to D$, and publishes the D$ data — never the stale forward word.
+    // (Pre-gate the ungated st_fwd_covers let fwd_final fire here and
+    // publish st_fwd_data_i. The head-publish publish-port collision this
+    // slot used to exercise is a StoreFwdCycles==1 / fault-path mechanism
+    // and is not reachable under the hyp8 ==3/OoO config.)
     lu_ctrl = '0; lu_vld = 0; lu_ex_i = '{default: '0}; lu_rpi = '{default: '0};
-    lu_dtlb_hit = 1'b1; lu_ppn = 44'h8_0045; lu_paddr = '0;
+    lu_dtlb_hit = 1'b1; lu_ppn = 44'h8_0046; lu_paddr = '0;
     lu_lchk = '1; cancel = '0;
     lu_pom = 1'b0; lu_sfv = 1'b0; lu_sfd = '0; lu_sfbe = '0;
     flush = 1; tick(); flush = 0; tick();
 
-    lu_grant(4, 64'h0000_0000_0000_9000, "F15A"); ridA = lu_rid;
-    lu_fresp(ridA, '0, '0, 1'b0);
-    lu_lchk[4] = 1'b0;
-    lu_rvalid(ridA, 64'hF150_0000_0000_00A4);
-    #2; check(!lu_rdy_v, "F15_HOLD");
-    // t: B at the head, STQ-covered with its verdict final; A's verdict
-    // lands this same cycle.
+    lu_ctrl = '0;
     lu_ctrl.valid = 1'b1; lu_ctrl.fu = LOAD; lu_ctrl.operation = LD;
-    lu_ctrl.vaddr = 64'h0000_0000_0000_A000; lu_ctrl.trans_id = TID'(6);
-    lu_ctrl.be = '1; lu_ctid = TID'(6); lu_paddr = 56'h0000_0000_00A000;
+    lu_ctrl.vaddr = 64'h0000_0000_0000_D000; lu_ctrl.trans_id = TID'(13);
+    lu_ctrl.be = '1;
+    lu_ctrl.is_speculative_load = 1'b0;
+    lu_ctrl.is_speculative_load_miss = 1'b0;
+    lu_ctrl.data = 64'hF15D_0000_0000_00E0;
+    lu_ctid = TID'(13); lu_paddr = 56'h0000_0000_00D000;
     lu_vld = 1'b1;
-    lu_lchk[4] = 1'b1;
-    lu_pom = 1'b1;
-    lu_sfv = 1'b1; lu_sfd = 64'hF15F_0000_0000_00B6; lu_sfbe = '1;
+    // stale forward pins: a fully-covering payload that must be ignored.
+    lu_pom = 1'b1; lu_sfv = 1'b1;
+    lu_sfd = 64'hDEAD_0000_0000_00F0; lu_sfbe = '1;
     #2;
-    check(lu_rdy_v && !lu_ex_o.valid && lu_tid_o == TID'(6),
-          "F15_HEAD_PUB");
-    check(lu_res == 64'hF15F_0000_0000_00B6, "F15_HEAD_DATA");
-    tick();                                  // B's completion consumed
-    lu_vld = 0; lu_ctrl = '0;
-    lu_pom = 1'b0; lu_sfv = 1'b0; lu_sfd = '0; lu_sfbe = '0;
+    check(i_lu.st_fwd_covers == 1'b0, "F15_NO_ST_FWD_COVERS");
+    check(i_lu.fwd_final == 1'b0, "F15_NO_FWD_FINAL");
+    tick();                                  // IDLE -> WAIT_PAGE_OFFSET
+    #2; check(i_lu.state_q[3], "F15_WPO");
+    tick();                                  // WAIT_PAGE_OFFSET -> WAIT_GNT
     #2;
-    check(lu_rdy_v && !lu_ex_o.valid && lu_tid_o == TID'(4),
-          "F15_SLOT_PUB");
-    check(lu_res == 64'hF150_0000_0000_00A4, "F15_SLOT_DATA");
+    check(i_lu.state_q[1], "F15_WAIT_GNT");
+    check(lu_rpo.data_req && !lu_rpo.kill_req, "F15_REQ");
+    ridD = lu_rpo.data_id;
+    lu_rpi.data_gnt = 1'b1;
+    tick();                                  // grant -> SEND_TAG, slot alloc
+    lu_vld = 0; lu_ctrl = '0; lu_pom = 1'b0; lu_sfv = 1'b0; lu_rpi.data_gnt = 1'b0;
+    #2;
+    lu_fresp(ridD, '0, '0, 1'b0);             // no forward: use D$ data
+    lu_rvalid(ridD, 64'hF15D_0000_0000_00E0);
+    #2;
+    check(lu_rdy_v && !lu_ex_o.valid && lu_tid_o == TID'(13) &&
+          lu_res == 64'hF15D_0000_0000_00E0, "F15_DDATA_NOT_STALE");
+    check(lu_res != 64'hDEAD_0000_0000_00F0, "F15_NOT_STALE_FWD");
     tick(); #2;
     check(!lu_rdy_v && !(|i_lu.ldbuf_valid_q), "F15_FREED");
-    check(i_lu.lu_f15_collide_n >= 1, "F15_COLLIDE_SEEN");
 
     $display("HYP8_MEMORY_PASS checked=%0d", checked);
     $finish;

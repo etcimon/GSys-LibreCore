@@ -978,7 +978,12 @@ assign ldbuf_full = &ldbuf_valid_q;
     assign fwd_byte_ok[b] = ~lsu_ctrl_i.be[b] | st_fwd_be_i[b];
   end
   assign st_fwd_bytes = &fwd_byte_ok;
-  assign st_fwd_covers = (G6LCCfg.CohPolicy != config_pkg::COH_OOO) &&
+  // The live st_fwd_* path only owns forwarding when StoreFwdCycles==1. With
+  // the pipelined (>1) store-buffer response the fwd_hold_* latch is stale and
+  // must never satisfy a cover; gate it off here so both the live FSM and the
+  // translate_off reference (which shares this wire) stay bit-exact.
+  assign st_fwd_covers = (HypCfg.StoreFwdCycles == 1) &&
+                         (G6LCCfg.CohPolicy != config_pkg::COH_OOO) &&
                          st_fwd_valid_i && (|lsu_ctrl_i.be) && st_fwd_bytes;
   // Bare enable for the page-offset forward. The compound guard was
   // the select on that state arm. Same cycle: covered and checked

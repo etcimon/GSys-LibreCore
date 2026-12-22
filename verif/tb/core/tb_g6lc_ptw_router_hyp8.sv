@@ -130,6 +130,7 @@ module tb_g6lc_ptw_router_hyp8;
 
   // ---- DUT 2: g6lc_ptw (PtwDecodeStage==1, SvpbmtEn=1, SvnapotEn=1) ----
   logic          p_flush = 0, p_stlb_acc = 0, p_ireq = 0;
+  logic          p_hlvx = 0, p_is_store = 0;
   logic          p_active, p_err, p_acc_ex;
   tlb_upd_t      p_upd;
   dcache_req_i_t p_req;
@@ -161,8 +162,8 @@ module tb_g6lc_ptw_router_hyp8;
       .en_ld_st_g_translation_i(1'b0),
       .v_i                     (1'b0),
       .ld_st_v_i               (1'b0),
-      .hlvx_inst_i             (1'b0),
-      .lsu_is_store_i          (1'b0),
+      .hlvx_inst_i             (p_hlvx),
+      .lsu_is_store_i          (p_is_store),
       .shared_tlb_access_i     (p_stlb_acc),
       .shared_tlb_hit_i        (1'b0),
       .shared_tlb_vaddr_i      (64'h0000_0000_8000_2000),
@@ -210,6 +211,40 @@ module tb_g6lc_ptw_router_hyp8;
     if (p_err) saw_err = 1;
     if (p_upd.valid) saw_upd = 1;
     repeat (4) tick();
+  endtask
+
+  // Helper: launch a DATA (load/store, itlb_req_i=0) PTW walk. When
+  // toggle_store is set, lsu_is_store_i is raised to 1 after the walk has
+  // launched (WAIT_GRANT) and held through decode — the tracedb scenario
+  // where a store asserts st_translation_req while a load PTW is in flight.
+  // is_store_q must stay latched at its launch value (0 = load) so the PTE
+  // permission verdict is unaffected by the live input.
+  task automatic feed_pte_data(input bit toggle_store,
+                               input logic [63:0] pte_word,
+                               output bit saw_err, output bit saw_upd,
+                               output bit saw_accx);
+    saw_err = 0; saw_upd = 0; saw_accx = 0;
+    p_is_store = 1'b0; p_hlvx = 1'b0;
+    p_stlb_acc = 1'b1; p_ireq = 1'b0;   // data walk, not instruction
+    tick();  // IDLE -> WAIT_GRANT ; is_store_q latches lsu_is_store_i=0
+    p_stlb_acc = 1'b0;
+    if (toggle_store) p_is_store = 1'b1;  // store asserts mid-walk
+    p_rsp = '{data_gnt: 1'b1, default: '0};
+    tick();  // WAIT_GRANT -> PTE_LOOKUP
+    p_rsp = '{data_rvalid: 1'b1, data_rdata: pte_word, default: '0};
+    tick();  // data_rvalid_q <= 1, pte_q <= pte_word
+    p_rsp = '0;
+    tick();  // PTE_LOOKUP (data_rvalid_q=1) -> PTE_DECODE
+    #1;
+    if (p_upd.valid) saw_upd = 1;
+    tick();  // PTE_DECODE -> PROPAGATE_* / LATENCY
+    p_is_store = 1'b0;
+    #1;
+    if (p_err) saw_err = 1;
+    if (p_acc_ex) saw_accx = 1;
+    if (p_upd.valid) saw_upd = 1;
+    repeat (4) tick();
+    p_ireq = 1'b1;
   endtask
 
   initial begin
@@ -260,6 +295,21 @@ module tb_g6lc_ptw_router_hyp8;
       // Without flush_i, the exact same legal leaf MUST install cleanly!
       feed_pte(64'h0000_0000_2000_004b, 1'b0, e, u);
       check(e === 1'b0 && u === 1'b1, "B5_LEGAL_LEAF_FILLS");
+    end
+
+    // ---- B6: lsu_is_store_i latched at walk launch (is_store_q) ----
+    // Data walk launched as a LOAD (lsu_is_store_i=0); a store then asserts
+    // st_translation_req mid-walk (live input -> 1). PTE 0x...004b is a
+    // read+execute leaf with w=0,d=0,a=1,v=1: a load fills the DTLB
+    // (perm_d_ok via !is_store_q), a store would fault on w=0. With the
+    // walk-start latch the update must still fire and no access exception
+    // may appear; reading the live input would suppress the update.
+    begin
+      bit e, u, ax;
+      feed_pte_data(1'b1, 64'h0000_0000_2000_004b, e, u, ax);
+      check(u === 1'b1, "B6_STORE_TOGGLE_LOAD_STILL_FILLS_DTLB");
+      check(e === 1'b0, "B6_NO_SPURIOUS_PTW_ERROR");
+      check(ax === 1'b0, "B6_NO_SPURIOUS_ACCESS_EXCEPTION");
     end
 
     $display("PASS tb_g6lc_ptw_router_hyp8 checked=%0d", checked);

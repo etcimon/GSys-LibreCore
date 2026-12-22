@@ -816,9 +816,6 @@ module store_buffer
   logic [G6LCCfg.XLEN-1:0]       f3_data;
   logic [(G6LCCfg.XLEN/8)-1:0]   f3_be;
   logic [FWD_TAG_W-1:0]          f3_tag;
-  logic                          fwd_hold_v_q;
-  logic [G6LCCfg.XLEN-1:0]       fwd_hold_data_q;
-  logic [(G6LCCfg.XLEN/8)-1:0]   fwd_hold_be_q;
 
   generate
     if (HypCfg.StoreFwdCycles > 1) begin : gen_fwd_pipe
@@ -900,24 +897,15 @@ module store_buffer
       assign fwd_rsp_o.forward_possible = f3_possible;
       assign fwd_rsp_o.tag              = f3_tag;
 
-      // legacy pins: the last completed F3 response (+3 vs the live query)
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fwd_hold
-        if (~rst_ni) begin
-          fwd_hold_v_q    <= 1'b0;
-          fwd_hold_data_q <= '0;
-          fwd_hold_be_q   <= '0;
-        end else if (flush_i) begin
-          fwd_hold_v_q <= 1'b0;
-        end else if (f3_valid) begin
-          fwd_hold_v_q    <= f3_possible;
-          fwd_hold_data_q <= f3_data;
-          fwd_hold_be_q   <= f3_be;
-        end
-      end
-      assign st_fwd_valid_o = fwd_hold_v_q;
-      assign st_fwd_data_o  = fwd_hold_data_q;
-      assign st_fwd_be_o    = fwd_hold_be_q;
-      assign st_fwd_live_be = fwd_hold_be_q;
+      // legacy pins: StoreFwdCycles>1 answers loads only through the tagged
+      // fwd_rsp_o F3 pipeline. The old fwd_hold_* latch kept the last
+      // completed response with no address/tid check, so load_unit could
+      // retire a previous unrelated load's data on any page_offset match.
+      // Tie the legacy pins off; forwarding correctness lives in fwd_rsp_o.
+      assign st_fwd_valid_o = 1'b0;
+      assign st_fwd_data_o  = '0;
+      assign st_fwd_be_o    = '0;
+      assign st_fwd_live_be = '0;
       assign g1ao_hold_hit  = 1'b0;
     end else begin : gen_fwd_live
       // StoreFwdCycles==1: the emit's same-cycle merge, verbatim.
