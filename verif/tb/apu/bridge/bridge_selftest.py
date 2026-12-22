@@ -76,15 +76,24 @@ class Mem:
         return pg, a % self.PAGE
 
     def w(self, a, bs):
-        for i, b in enumerate(bs):
-            pg, o = self._pg(a + i)
-            pg[o] = b
+        # Page-slice bulk copy: large framebuffers (multi-MiB scanout
+        # backing) would otherwise cost one Python iteration per byte.
+        end = a + len(bs)
+        pos = 0
+        while a + pos < end:
+            pg, o = self._pg(a + pos)
+            n = min(self.PAGE - o, end - (a + pos), len(bs) - pos)
+            pg[o:o + n] = bs[pos:pos + n]
+            pos += n
 
     def r(self, a, n):
-        out = bytearray()
-        for i in range(n):
-            pg, o = self._pg(a + i)
-            out.append(pg[o])
+        out = bytearray(n)
+        pos = 0
+        while pos < n:
+            pg, o = self._pg(a + pos)
+            k = min(self.PAGE - o, n - pos)
+            out[pos:pos + k] = pg[o:o + k]
+            pos += k
         return bytes(out)
 
     def w32(self, a, v):
@@ -600,8 +609,10 @@ VG_RESOURCE_CREATE_2D = 0x0101
 VG_SET_SCANOUT        = 0x0103
 VG_RESOURCE_FLUSH     = 0x0104
 VG_ATTACH_BACKING     = 0x0106
+VG_GET_EDID           = 0x010A
 VG_RESP_NODATA        = 0x1100
 VG_RESP_DISPLAY_INFO  = 0x1101
+VG_RESP_EDID          = 0x1104
 VG_ERR_BASE           = 0x1200
 VG_FMT_R8G8B8A8       = 67      # APU_VG_FMT_R8G8B8A8_UNORM
 
@@ -725,9 +736,18 @@ def _ppm_data(path):
 
 def read_ppm_rgba(path):
     w, h, rgb = _ppm_data(path)
-    fb = bytearray()
-    for i in range(0, w * h * 3, 3):
-        fb += rgb[i:i + 3] + b"\xff"
+    n = w * h
+    if len(rgb) < n * 3:
+        raise ValueError(f"{path}: truncated PPM raster "
+                         f"({len(rgb)} < {n * 3} bytes)")
+    rgb = rgb[:n * 3]
+    # RGBA8 = RGB triplets + 0xFF alpha; slice-assign at C speed so a
+    # 2560x1080 frame does not cost ~8M Python iterations.
+    fb = bytearray(n * 4)
+    fb[0::4] = rgb[0::3]
+    fb[1::4] = rgb[1::3]
+    fb[2::4] = rgb[2::3]
+    fb[3::4] = b"\xff" * n
     return w, h, bytes(fb)
 
 
@@ -749,10 +769,12 @@ def make_test_pattern(w, h):
 
 
 def write_ppm(path, w, h, rgba):
-    ppm = bytearray(f"P6\n{w} {h}\n255\n".encode())
-    for i in range(0, w * h * 4, 4):
-        ppm += rgba[i:i + 3]
-    Path(path).write_bytes(bytes(ppm))
+    n = w * h
+    rgb = bytearray(n * 3)
+    rgb[0::3] = rgba[0::4]
+    rgb[1::3] = rgba[1::4]
+    rgb[2::3] = rgba[2::4]
+    Path(path).write_bytes(b"P6\n%d %d\n255\n" % (w, h) + bytes(rgb))
 
 
 # ------------------------------------------------------------- probe
@@ -865,8 +887,41 @@ def display_selftest(cl, args):
                             tag="GET_DISPLAY_INFO")
     ck(resp[0] == VG_RESP_DISPLAY_INFO,
        f"GET_DISPLAY_INFO resp {resp[0]:#x}")
-    ck(resp[8] == 640 and resp[9] == 480, "display mode w/h")
+    # ApuVenusDisplay advertises a 1920x1080 (1080p) panel.
+    ck(resp[8] == 1920 and resp[9] == 1080, "display mode w/h")
     ck(resp[10] == 1, "display mode enabled")
+
+    # -- EDID: GET_EDID(scanout=0) -> 128-byte EDID 1.4 block ---------
+    # ApuVenusDisplay is the 1920x1080 panel: DTD0 = 1920x1080 CEA-861
+    # (148.50 MHz), DTD1 = 2560x1080 CVT-RB (185.58 MHz).
+    # virtio_gpu_get_edid = ctrl_hdr(6w) + scanout + padding = 8 words;
+    # req_words(GET_EDID)==8 so the full body must be staged.
+    resp, _, _ = gpu.submit(gpu.hdr(VG_GET_EDID) + [0, 0], tag="GET_EDID")
+    ck(resp[0] == VG_RESP_EDID, f"GET_EDID resp {resp[0]:#x}")
+    ck(resp[6] == 128, f"EDID size {resp[6]} != 128")
+    # resp_ram[8..39] = 32 LE words -> 128 EDID bytes in order.
+    edid = bytearray()
+    for i in range(32):
+        edid += struct.pack("<I", resp[8 + i] & 0xFFFFFFFF)
+    ck(len(edid) == 128, "EDID length")
+    ck(bytes(edid[0:8]) == b"\x00\xff\xff\xff\xff\xff\xff\x00",
+       "EDID header")
+    ck(sum(edid) % 256 == 0, "EDID checksum")
+
+    def _dtd(base):
+        pc = edid[base] | (edid[base + 1] << 8)
+        ha = edid[base + 2] | (((edid[base + 4] >> 4) & 0xF) << 8)
+        va = edid[base + 5] | (((edid[base + 7] >> 4) & 0xF) << 8)
+        return pc, ha, va
+
+    d0pc, d0ha, d0va = _dtd(54)
+    d1pc, d1ha, d1va = _dtd(72)
+    ck(d0ha == 1920 and d0va == 1080,
+       f"EDID DTD0 {d0ha}x{d0va} != 1920x1080")
+    ck(d1ha == 2560 and d1va == 1080,
+       f"EDID DTD1 {d1ha}x{d1va} != 2560x1080")
+    ck(d0pc == 14850 and d1pc == 18558,
+       f"EDID pixel clocks {d0pc}/{d1pc} != 14850/18558")
 
     resp, _, _ = gpu.submit(gpu.hdr(VG_RESOURCE_CREATE_2D) +
                             [1, VG_FMT_R8G8B8A8, w, h], tag="CREATE_2D")

@@ -8,7 +8,9 @@
 // flag echo/pulse.  The session-level tape covers the ring paths;
 // this TB exercises the request/response edge cases directly.
 
-module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0);
+module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0,
+                           parameter int unsigned DispWidth  = 640,
+                           parameter int unsigned DispHeight = 480);
   import g6lc_apu_vn_pkg::*;
   import g6lc_apu_vg_pkg::*;
   import g6lc_apu_objtab_pkg::*;
@@ -61,7 +63,8 @@ module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0);
     ck_count++; ck_seen <= ck_id;
   end
 
-  g6lc_apu_vgctl #(.Enable(1'b1), .NumScanouts(NumScanouts)) i_dut (
+  g6lc_apu_vgctl #(.Enable(1'b1), .NumScanouts(NumScanouts),
+                   .DispWidth(DispWidth), .DispHeight(DispHeight)) i_dut (
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .chain_valid_i(ch_v), .chain_ready_o(ch_r),
     .chain_n_i(ch_n), .chain_desc_i(ch_d),
@@ -349,6 +352,52 @@ module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0);
     return gmem[32'(GRESP >> 2) + i];
   endfunction
 
+  // EDID byte accessor: byte n (0..127) of the 128-byte block for panel
+  // mode (w,h) — the package function returns 32-bit LE words.
+  function automatic logic [7:0] edid_byte(
+      input int unsigned w, input int unsigned h, input int unsigned n);
+    logic [31:0] wd;
+    wd = apu_vg_edid_word_mode(n >> 2, w, h);
+    return wd[(n & 3) * 8 +: 8];
+  endfunction
+
+  // Decode the pixel clock + H/V active of the 18-byte detailed-timing
+  // descriptor at EDID byte `base` (54 = DTD0, 72 = DTD1).  Hact/Vact are
+  // 12-bit {msb[3:0]<<8 | lsb}; pc is the raw 10 kHz field (x100 = MHz).
+  task automatic dtd_decode(
+      input int unsigned w, input int unsigned h, input int unsigned base,
+      output int unsigned pc, output int unsigned ha, output int unsigned va);
+    pc = edid_byte(w, h, base) | (edid_byte(w, h, base + 1) << 8);
+    ha = edid_byte(w, h, base + 2) |
+         (((edid_byte(w, h, base + 4) >> 4) & 8'hF) << 8);
+    va = edid_byte(w, h, base + 5) |
+         (((edid_byte(w, h, base + 7) >> 4) & 8'hF) << 8);
+  endtask
+
+  // Verify one EDID mode at the package-function level: 8-byte header,
+  // exact byte-127 checksum (sum % 256 == 0), and DTD0/DTD1 timing fields.
+  task automatic check_edid_mode(
+      input int unsigned w, input int unsigned h,
+      input int unsigned d0pc, input int unsigned d0ha, input int unsigned d0va,
+      input int unsigned d1pc, input int unsigned d1ha, input int unsigned d1va);
+    int unsigned sum = 0, pc, ha, va;
+    check(edid_byte(w, h, 0) == 8'h00 && edid_byte(w, h, 1) == 8'hFF &&
+          edid_byte(w, h, 2) == 8'hFF && edid_byte(w, h, 3) == 8'hFF &&
+          edid_byte(w, h, 4) == 8'hFF && edid_byte(w, h, 5) == 8'hFF &&
+          edid_byte(w, h, 6) == 8'hFF && edid_byte(w, h, 7) == 8'h00,
+          $sformatf("edid %0dx%0d header", w, h));
+    for (int i = 0; i < 128; i++) sum += edid_byte(w, h, i);
+    check(sum % 256 == 0, $sformatf("edid %0dx%0d checksum", w, h));
+    dtd_decode(w, h, 54, pc, ha, va);
+    check(pc == d0pc && ha == d0ha && va == d0va,
+          $sformatf("edid %0dx%0d dtd0 pc=%0d ha=%0d va=%0d",
+                    w, h, pc, ha, va));
+    dtd_decode(w, h, 72, pc, ha, va);
+    check(pc == d1pc && ha == d1ha && va == d1va,
+          $sformatf("edid %0dx%0d dtd1 pc=%0d ha=%0d va=%0d",
+                    w, h, pc, ha, va));
+  endtask
+
   // fence-pulse observability: NBA-only writes (no mixed blocking/
   // nonblocking on the same variable in the TB)
   int unsigned f_count = 0;
@@ -496,13 +545,49 @@ module tb_g6lc_apu_vgctl #(parameter int unsigned NumScanouts = 0);
     for (int i = 6; i < 102; i++) begin
       automatic logic [31:0] expected = 0;
       if (NumScanouts != 0) begin
-        if (i == 8) expected = 640;
-        if (i == 9) expected = 480;
+        if (i == 8) expected = 32'(DispWidth);
+        if (i == 9) expected = 32'(DispHeight);
         if (i == 10) expected = 1;
       end
       check(resp(i) === expected, $sformatf("display-info word %0d", i));
     end
     check(resp(102) === 32'hdeadbeef, "display-info response overrun");
+
+    // ---- A2b: GET_EDID ----------------------------------------------------
+    // req_ram[6] = connector/mode index (0).  Success returns RESP_EDID
+    // with size=128 and 32 LE words at resp[8..39]; NumScanouts==0 -> ERR.
+    begin
+      for (int i = 40; i <= 47; i++)
+        gmem[32'(GRESP >> 2) + i] = 32'hdeadbeef;
+      wr(0, APU_VG_GET_EDID); wr(6, 0); wr(7, 0);
+      if (NumScanouts != 0) run_chain(8, 40 * 4);
+      else                 run_chain(8, 24);
+      if (NumScanouts != 0) begin
+        exp_resp(APU_VG_RESP_EDID);
+        check(resp(6) == 128, "edid size");
+        check(resp(7) == 0, "edid pad");
+        for (int i = 0; i < 32; i++)
+          check(resp(8 + i) === apu_vg_edid_word_mode(i, DispWidth, DispHeight),
+                $sformatf("edid dut word %0d", i));
+        check(resp(40) === 32'hdeadbeef, "edid response overrun");
+      end else begin
+        exp_resp(APU_VG_ERR_PARAM);
+      end
+    end
+
+    // ---- EDID package function: all three panel modes ---------------------
+    // Pure-function checks (no DUT): header, exact checksum and DTD0/DTD1
+    // timing for 640x480 (legacy preserved block), 1920x1080 and 2560x1080.
+    // Pixel clocks are the raw 10 kHz fields (x100 = MHz).
+    check_edid_mode(640, 480,
+                    32'd32768, 640, 480,   // DTD0 legacy (preserved fields)
+                    32'd0,     0,   0);    // DTD1 empty
+    check_edid_mode(1920, 1080,
+                    32'd14850, 1920, 1080, // DTD0 CEA-861 148.50 MHz
+                    32'd18558, 2560, 1080); // DTD1 CVT-RB 185.58 MHz
+    check_edid_mode(2560, 1080,
+                    32'd18558, 2560, 1080, // DTD0 CVT-RB 185.58 MHz
+                    32'd14850, 1920, 1080); // DTD1 CEA-861 148.50 MHz
 
     // ---- A3: CTX_CREATE ctx=4 context_init=4 ------------------------------
     wr(0, 32'h0200); wr(4, 4);

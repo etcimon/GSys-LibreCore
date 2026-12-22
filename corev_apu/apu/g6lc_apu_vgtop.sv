@@ -280,7 +280,10 @@ module g6lc_apu_vgtop
     g6lc_apu_vgctl #(
       .Enable(1'b1),
       .NumCapsets(ApuCfg.NumCapsets),
-      .NumScanouts(ApuCfg.NumScanouts)
+      .NumScanouts(ApuCfg.NumScanouts),
+      // 0x0 panel dims select the legacy 640x480 EDID/display mode.
+      .DispWidth (ApuCfg.DispWidth  != 0 ? ApuCfg.DispWidth  : unsigned'(640)),
+      .DispHeight(ApuCfg.DispHeight != 0 ? ApuCfg.DispHeight : unsigned'(480))
     ) i_ctl (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .chain_valid_i(chain_valid_i), .chain_ready_o(chain_ready_o),

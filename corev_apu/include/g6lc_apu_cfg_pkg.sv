@@ -77,6 +77,8 @@ package g6lc_apu_cfg_pkg;
     int unsigned SgMaxEntries;
     int unsigned SgMaxTransferBytes;
     int unsigned NumScanouts;
+    int unsigned DispWidth;
+    int unsigned DispHeight;
     int unsigned NumCapsets;
     int unsigned FirmwareHart;
     logic [63:0] FirmwareRamBase;
@@ -1278,6 +1280,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -1884,6 +1888,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -2494,6 +2500,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(1),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -3099,6 +3107,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(1),
       FirmwareRamBase:    64'h9000_0000,
@@ -3704,6 +3714,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(1),
       FirmwareRamBase:    64'h9000_0000,
@@ -4309,6 +4321,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(2),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -4887,15 +4901,29 @@ package g6lc_apu_cfg_pkg;
 
   // First integrated display + windowing preset: separates 2D/scanout/EDID
   // and Virgl/GLES capset 1 from Venus Vulkan capset 4 on the same hardware.
+  // Advertises a 1920x1080 (1080p) panel through GET_DISPLAY_INFO/GET_EDID.
   function automatic apu_cfg_t apu_venus_display_cfg();
     apu_cfg_t c;
     c             = ApuVenus;
     c.FeatureEdid = 1'b1;
     c.NumScanouts = unsigned'(1);
+    c.DispWidth   = unsigned'(1920);
+    c.DispHeight  = unsigned'(1080);
     c.NumCapsets  = unsigned'(2);
     return c;
   endfunction
   localparam apu_cfg_t ApuVenusDisplay = apu_venus_display_cfg();
+
+  // Wide variant: same display/windowing split but a 2560x1080 UW-FHD
+  // (21:9) panel — CVT-RB 185.58 MHz preferred timing in the EDID.
+  function automatic apu_cfg_t apu_venus_display_uwfhd_cfg();
+    apu_cfg_t c;
+    c             = apu_venus_display_cfg();
+    c.DispWidth   = unsigned'(2560);
+    c.DispHeight  = unsigned'(1080);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusDisplayUwfhd = apu_venus_display_uwfhd_cfg();
 
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
@@ -5022,6 +5050,13 @@ package g6lc_apu_cfg_pkg;
     if ((desired & ~apu_impl_features(cfg)) != 64'h0) return 1'b0;
     if (cfg.NumCapsets != 0 && !cfg.FeatureVirgl) return 1'b0;
     if (cfg.NumScanouts > 1 || (cfg.NumScanouts != 0 && !cfg.VenusEn)) return 1'b0;
+    // Panel mode: 0x0 selects the legacy 640x480 fallback; otherwise both
+    // dimensions must be a supported 64..4095 mode (1080p / UW-FHD / VGA).
+    if (cfg.NumScanouts != 0 &&
+        !((cfg.DispWidth == 0 && cfg.DispHeight == 0) ||
+          (cfg.DispWidth >= 64 && cfg.DispWidth <= 4095 &&
+           cfg.DispHeight >= 64 && cfg.DispHeight <= 4095)))
+      return 1'b0;
     if (cfg.VenusEn) begin
       // F1 Venus + Display/GLES backend: hardware walker/engines replace
       // the firmware mailbox — NumCapsets=1 (Venus-only) or 2 (Venus +

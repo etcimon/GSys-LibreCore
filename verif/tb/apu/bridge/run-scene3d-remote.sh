@@ -58,7 +58,8 @@ if [ "${1:-}" = "--collect" ]; then
   [ $# -ge 2 ] || { echo "usage: $0 --collect <apu-leaf-tag>" >&2; exit 2; }
   tag="$2"
   python3 "$PROXY" apu-leaf-collect "$tag"
-  run_dir="$ROOT/verif/regress/remote/remote-runs/$tag"
+  # testharness_proxy collects leaf output under <repo>/remote-runs/<tag>
+  run_dir="$ROOT/remote-runs/$tag"
   ppm="$(find "$run_dir" -name scene3d.ppm -print -quit 2>/dev/null || true)"
   if [ -n "$ppm" ]; then
     png="${ppm%.ppm}.png"
@@ -71,4 +72,9 @@ fi
 
 export G6LC_ONLY=vkscene3d
 export G6LC_SKIP_APT="${G6LC_SKIP_APT:-1}"
+# Optional HiDPI/ultrawide overrides for the guest vkscene3d render.
+# run-guest-remote.sh forwards these to the remote drive_guest.py.
+for key in G6LC_SCENE_W G6LC_SCENE_H G6LC_SCENE_SSAA; do
+  if [ -n "${!key:-}" ]; then export "$key"; fi
+done
 exec "$BRIDGE/run-guest-remote.sh" "$@"

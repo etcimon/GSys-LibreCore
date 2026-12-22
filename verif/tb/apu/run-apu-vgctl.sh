@@ -66,6 +66,39 @@ if [ "$rc" -ne 0 ]; then
   echo "SIM rc=$rc despite PASS"
   exit 1
 fi
+# Wide-panel variant: same directed suite elaborated at NumScanouts=1 with
+# a 2560x1080 (UW-FHD) DispWidth/DispHeight — exercises the parameterized
+# GET_DISPLAY_INFO mode and the 2560x1080 GET_EDID block end-to-end.
+if ! "$VERILATOR" --binary --timing --assert -Wall \
+  -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-BLKSEQ \
+  -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
+  "${VLTS[@]}" \
+  -f "$ROOT/corev_apu/apu/Flist.apu_vgctl" \
+  "$ROOT/verif/tb/apu/tb_apu_mp_mem.sv" \
+  "$ROOT/verif/tb/apu/tb_g6lc_apu_vgctl.sv" \
+  --top-module tb_g6lc_apu_vgctl \
+  -GNumScanouts=1 -GDispWidth=2560 -GDispHeight=1080 \
+  -Mdir "$OUT/sim-wfhd" -o tb_g6lc_apu_vgctl_wfhd \
+  > "$OUT/build-wfhd.log" 2>&1; then
+  echo "VERILATOR BUILD FAILED (wfhd)"
+  tail -n 80 "$OUT/build-wfhd.log"
+  exit 1
+fi
+echo "VERILATOR BUILD OK (wfhd 2560x1080)"
+set +e
+stdbuf -o0 -e0 "$OUT/sim-wfhd/tb_g6lc_apu_vgctl_wfhd" > "$OUT/sim-wfhd.log" 2>&1
+rc=$?
+set -e
+echo "SIM wfhd rc=$rc"
+cat "$OUT/sim-wfhd.log"
+if ! grep -q '^PASS tb_g6lc_apu_vgctl ' "$OUT/sim-wfhd.log"; then
+  echo "SIM FAILED (wfhd)"
+  exit 1
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "SIM wfhd rc=$rc despite PASS"
+  exit 1
+fi
 if [ "${VGCTL_SYNTH:-0}" != 1 ]; then
   exit 0
 fi

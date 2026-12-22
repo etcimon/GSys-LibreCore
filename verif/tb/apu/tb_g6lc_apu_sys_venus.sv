@@ -178,6 +178,8 @@ module tb_g6lc_apu_sys_venus;
       else $fatal(1, "APU Venus: ApuVenus must be legal");
     assert (apu_cfg_legal(ApuVenusDisplay))
       else $fatal(1, "APU Venus: ApuVenusDisplay must be legal");
+    assert (apu_cfg_legal(ApuVenusDisplayUwfhd))
+      else $fatal(1, "APU Venus: ApuVenusDisplayUwfhd must be legal");
     assert (!apu_cfg_legal(venus_patch(32'd1, 1, 64'h1000_0000)))
       else $fatal(1, "APU Venus: VenusEn+hart must be illegal");
     // Display/GLES separation legalized VenusEn+NumCapsets=2 (Venus +

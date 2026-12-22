@@ -26,8 +26,11 @@ typedef struct { float p[3], n[3], c[3], uv[2]; } Vert; /* 44 B */
 typedef struct { int first, count; mat4 model; } Obj;
 
 static int    W = 256, H = 256;
+static int    SSAA = 1;                    /* 1 = native, 2 = 2x2 SSAA */
 static const char *out_path = "scene3d.ppm";
 static const char *dev_want = "any";
+/* world->uv offset for the ground checker (floor spans x,z in [-14,..]). */
+static float  g_uv_off = 14.0f;
 
 static void chk(VkResult r, const char *what)
 {
@@ -133,7 +136,7 @@ static void emit_tri(const float p0[3],const float p1[3],const float p2[3],
     for (int i=0;i<3;i++) {
         const float *q=P[i];
         float u=-1.0f,v=-1.0f;
-        if (ground) { u=q[0]+6.0f; v=q[2]+6.0f; }
+        if (ground) { u=q[0]+g_uv_off; v=q[2]+g_uv_off; }
         pushv(q[0],q[1],q[2],fn[0],fn[1],fn[2],
               col[0],col[1],col[2],u,v);
     }
@@ -147,6 +150,60 @@ static void emit_quad(const float c0[3],const float c1[3],
     emit_tri(c0,c2,c3,interior,col,ground);
 }
 
+/* Emit an axis-aligned box centred at local (cx,cy,cz), full dims
+ * (dx,dy,dz).  col[f] is the albedo for face f in order
+ * {+Y,-Y,+Z,-Z,+X,-X}; the box centre is the interior point so winding
+ * auto-orients outward.  The -Y (bottom) face is omitted: every box in
+ * the scene sits on the y=0 terrace and is only ever viewed from above,
+ * so that down-facing quad is backface-culled regardless — dropping it
+ * keeps the vertex budget inside the ~200-400 target. */
+static void emit_box_local(float cx,float cy,float cz,
+                           float dx,float dy,float dz,
+                           const float col[6][3])
+{
+    float hx=dx*0.5f, hy=dy*0.5f, hz=dz*0.5f;
+    float ic[3]={cx,cy,cz};
+    float c[2][2][2][3];
+    for(int sx=0;sx<2;sx++)for(int sy=0;sy<2;sy++)for(int sz=0;sz<2;sz++){
+        c[sx][sy][sz][0]=cx+(sx?hx:-hx);
+        c[sx][sy][sz][1]=cy+(sy?hy:-hy);
+        c[sx][sy][sz][2]=cz+(sz?hz:-hz);
+    }
+    emit_quad(c[0][1][0],c[1][1][0],c[1][1][1],c[0][1][1],ic,col[0],0); /* +Y */
+    emit_quad(c[0][0][1],c[1][0][1],c[1][1][1],c[0][1][1],ic,col[2],0); /* +Z */
+    emit_quad(c[0][0][0],c[1][0][0],c[1][1][0],c[0][1][0],ic,col[3],0); /* -Z */
+    emit_quad(c[1][0][0],c[1][0][1],c[1][1][1],c[1][1][0],ic,col[4],0); /* +X */
+    emit_quad(c[0][0][0],c[0][0][1],c[0][1][1],c[0][1][0],ic,col[5],0); /* -X */
+}
+/* uniform-albedo box (stone pillars/monoliths): one colour, the face
+ * normals still give per-face Lambertian shading in the fragment stage. */
+static void emit_box_solid(float cx,float cy,float cz,
+                           float dx,float dy,float dz,const float col[3])
+{
+    float c6[6][3];
+    for(int i=0;i<6;i++){c6[i][0]=col[0];c6[i][1]=col[1];c6[i][2]=col[2];}
+    emit_box_local(cx,cy,cz,dx,dy,dz,c6);
+}
+/* regular octahedron centred on the local origin, radius r, 8 faces. */
+static void emit_octa_local(float r,const float col[8][3])
+{
+    float ic[3]={0,0,0};
+    float Xp[3]={r,0,0},Xm[3]={-r,0,0},Yp[3]={0,r,0},Ym[3]={0,-r,0},
+          Zp[3]={0,0,r},Zm[3]={0,0,-r};
+    float *xs[2]={Xm,Xp},*ys[2]={Ym,Yp},*zs[2]={Zm,Zp};
+    int k=0;
+    for(int xi=0;xi<2;xi++)for(int yi=0;yi<2;yi++)for(int zi=0;zi<2;zi++)
+        emit_tri(xs[xi],ys[yi],zs[zi],ic,col[k++],0);
+}
+/* square pyramid: base y=0 half-width hw, apex (0,hh,0), 4 sloped faces. */
+static void emit_pyramid_local(float hw,float hh,const float col[4][3])
+{
+    float ic[3]={0,hh*0.30f,0};
+    float ap[3]={0,hh,0};
+    float bs[4][3]={{-hw,0,hw},{hw,0,hw},{hw,0,-hw},{-hw,0,-hw}};
+    for(int i=0;i<4;i++) emit_tri(bs[i],bs[(i+1)&3],ap,ic,col[i],0);
+}
+
 static void obj_end(void) { objs[nobj-1].count = nv - objs[nobj-1].first; }
 
 /* ---------------- Vulkan plumbing ------------------------------ */
@@ -156,6 +213,7 @@ int main(int argc, char **argv)
     for (int i=1;i<argc;i++) {
         if (!strcmp(argv[i],"--width")  && i+1<argc) W=atoi(argv[++i]);
         else if (!strcmp(argv[i],"--height") && i+1<argc) H=atoi(argv[++i]);
+        else if (!strcmp(argv[i],"--ssaa")   && i+1<argc) SSAA=atoi(argv[++i]);
         else if (!strcmp(argv[i],"--out")    && i+1<argc) out_path=argv[++i];
         else if (!strcmp(argv[i],"--device") && i+1<argc) dev_want=argv[++i];
         else if (argv[i][0]!='-') {
@@ -163,8 +221,11 @@ int main(int argc, char **argv)
             else if (!fs_path) fs_path=argv[i];
         }
     }
+    if (SSAA!=1 && SSAA!=2){fprintf(stderr,"--ssaa must be 1 or 2\n");return 1;}
     if (!vs_path) vs_path="vs_scene3d.spv";
     if (!fs_path) fs_path="fs_scene3d.spv";
+    /* internal render resolution: SSAA x SSAA box-filtered down to W*H */
+    int RW=W*SSAA, RH=H*SSAA;
     long vs_n,fs_n;
     uint32_t *vs=spv_load(vs_path,&vs_n), *fs=spv_load(fs_path,&fs_n);
 
@@ -209,6 +270,7 @@ int main(int argc, char **argv)
     vcap=MAX_VERTS; verts=malloc(sizeof(Vert)*vcap); nv=0; nobj=0;
     /* object model matrices (T * Ry [* Rx]) — local coords, world via model */
     mat4 mm,cube_m,pyr_m,oct_m;
+    mat4 lp_m,rp_m,lc_m,rc_m,lm_m,rm_m;
     m4_translate(mm,-0.95f,0.65f,0.25f);
     { mat4 r; m4_rotY(r,28.0f*M_PI/180.0f); m4_mul(mm,r,cube_m); }
     m4_translate(mm, 1.15f,0.0f,-0.35f);
@@ -216,53 +278,85 @@ int main(int argc, char **argv)
     m4_translate(mm, 0.10f,1.75f,-1.10f);
     { mat4 ry,rx,r; m4_rotY(ry,35.0f*M_PI/180.0f); m4_rotX(rx,20.0f*M_PI/180.0f);
       m4_mul(ry,rx,r); m4_mul(mm,r,oct_m); }
-    /* emit objects with their real model matrices */
-    /* ground first (identity) */
+    /* wing pillars + outer monoliths are translate-only groups */
+    m4_translate(lp_m,-3.8f,0.0f,-1.2f);
+    m4_translate(rp_m, 3.8f,0.0f,-1.2f);
+    m4_translate(lm_m,-6.8f,0.0f,-3.5f);
+    m4_translate(rm_m, 6.8f,0.0f,-3.5f);
+    /* wing-top crystals: T * Ry * Rx */
+    m4_translate(mm,-3.8f,3.35f,-1.2f);
+    { mat4 ry,rx,r; m4_rotY(ry,30.0f*M_PI/180.0f); m4_rotX(rx,14.0f*M_PI/180.0f);
+      m4_mul(ry,rx,r); m4_mul(mm,r,lc_m); }
+    m4_translate(mm, 3.8f,3.35f,-1.2f);
+    { mat4 ry,rx,r; m4_rotY(ry,-24.0f*M_PI/180.0f); m4_rotX(rx,-10.0f*M_PI/180.0f);
+      m4_mul(ry,rx,r); m4_mul(mm,r,rc_m); }
+
+    /* ground first: wide checkerboard terrace x[-14,14] z[-14,10] */
     { static const float gi[3]={0,-1,0}; float gc[3]={0.80f,0.82f,0.85f};
-      float a[3]={-6,0,-6},b[3]={6,0,-6},c[3]={6,0,6},d[3]={-6,0,6};
+      float a[3]={-14,0,-14},b[3]={14,0,-14},c[3]={14,0,10},d[3]={-14,0,10};
       objs[nobj].first=nv; m4_ident(objs[nobj].model); nobj++;
       emit_quad(a,b,c,d,gi,gc,1); obj_end(); }
-    /* cube: 6 faces, corners only — emit_quad auto-orients winding */
-    { const float h=0.65f,ic[3]={0,0,0};
-      static const float cl[6][3]={
+    /* hero cube: amber/orange, 6 distinct face albedos */
+    { static const float cl[6][3]={
         {0.72f,0.30f,0.18f},{0.90f,0.45f,0.32f},{0.95f,0.62f,0.18f},
         {0.85f,0.68f,0.28f},{0.58f,0.26f,0.16f},{0.95f,0.58f,0.42f}};
-      float t0[3]={-h,h,-h},t1[3]={h,h,-h},t2[3]={h,h,h},t3[3]={-h,h,h};
-      float b0[3]={-h,-h,h},b1[3]={h,-h,h},b2[3]={h,-h,-h},b3[3]={-h,-h,-h};
-      float z0[3]={-h,-h,h},z1[3]={h,-h,h},z2[3]={h,h,h},z3[3]={-h,h,h};
-      float Z0[3]={h,-h,-h},Z1[3]={-h,-h,-h},Z2[3]={-h,h,-h},Z3[3]={h,h,-h};
-      float x0[3]={h,-h,-h},x1[3]={h,h,-h},x2[3]={h,h,h},x3[3]={h,-h,h};
-      float X0[3]={-h,-h,h},X1[3]={-h,h,h},X2[3]={-h,h,-h},X3[3]={-h,-h,-h};
       objs[nobj].first=nv; memcpy(objs[nobj].model,cube_m,64); nobj++;
-      emit_quad(t0,t1,t2,t3,ic,cl[0],0);   /* +Y top    */
-      emit_quad(b0,b1,b2,b3,ic,cl[1],0);   /* -Y bottom */
-      emit_quad(z0,z1,z2,z3,ic,cl[2],0);   /* +Z        */
-      emit_quad(Z0,Z1,Z2,Z3,ic,cl[3],0);   /* -Z        */
-      emit_quad(x0,x1,x2,x3,ic,cl[4],0);   /* +X        */
-      emit_quad(X0,X1,X2,X3,ic,cl[5],0);   /* -X        */
+      emit_box_local(0,0,0,1.3f,1.3f,1.3f,cl);
       obj_end(); }
-    /* pyramid */
-    { const float hw=0.65f,hh=1.55f,ic[3]={0,0.4f,0};
-      static const float pl[4][3]={
+    /* hero pyramid: blue/teal */
+    { static const float pl[4][3]={
         {0.20f,0.35f,0.75f},{0.15f,0.60f,0.60f},
         {0.30f,0.75f,0.80f},{0.25f,0.50f,0.85f}};
-      float ap[3]={0,hh,0};
-      float bs[4][3]={{-hw,0,hw},{hw,0,hw},{hw,0,-hw},{-hw,0,-hw}};
       objs[nobj].first=nv; memcpy(objs[nobj].model,pyr_m,64); nobj++;
-      for(int i=0;i<4;i++) emit_tri(bs[i],bs[(i+1)&3],ap,ic,pl[i],0);
+      emit_pyramid_local(0.65f,1.55f,pl);
       obj_end(); }
-    /* octahedron */
-    { const float r=0.55f,ic[3]={0,0,0};
-      static const float ol[8][3]={
-        {0.10f,0.70f,0.45f},{0.16f,0.80f,0.55f},{0.08f,0.60f,0.40f},{0.20f,0.85f,0.60f},
-        {0.12f,0.75f,0.50f},{0.18f,0.82f,0.58f},{0.09f,0.65f,0.42f},{0.22f,0.88f,0.62f}};
-      float Xp[3]={r,0,0},Xm[3]={-r,0,0},Yp[3]={0,r,0},Ym[3]={0,-r,0},
-            Zp[3]={0,0,r},Zm[3]={0,0,-r};
-      float *xs[2]={Xm,Xp},*ys[2]={Ym,Yp},*zs[2]={Zm,Zp};
+    /* hero floating octahedron: ruby */
+    { static const float ol[8][3]={
+        {0.72f,0.16f,0.24f},{0.85f,0.28f,0.36f},{0.62f,0.10f,0.20f},{0.92f,0.38f,0.30f},
+        {0.68f,0.20f,0.30f},{0.88f,0.32f,0.42f},{0.58f,0.12f,0.22f},{0.95f,0.45f,0.38f}};
       objs[nobj].first=nv; memcpy(objs[nobj].model,oct_m,64); nobj++;
-      int k=0;
-      for(int xi=0;xi<2;xi++)for(int yi=0;yi<2;yi++)for(int zi=0;zi<2;zi++)
-        emit_tri(xs[xi],ys[yi],zs[zi],ic,ol[k++],0);
+      emit_octa_local(0.55f,ol);
+      obj_end(); }
+    /* left wing: plinth + tall slate shaft pillar */
+    { static const float plinth[3]={0.30f,0.32f,0.38f};
+      static const float shaft[3]={0.46f,0.48f,0.56f};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,lp_m,64); nobj++;
+      emit_box_solid(0,0.15f,0, 1.0f,0.3f,1.0f, plinth);
+      emit_box_solid(0,1.60f,0, 0.6f,2.6f,0.6f, shaft);
+      obj_end(); }
+    /* left crystal: emerald octahedron */
+    { static const float ec[8][3]={
+        {0.10f,0.70f,0.40f},{0.18f,0.85f,0.50f},{0.06f,0.55f,0.32f},{0.24f,0.90f,0.60f},
+        {0.12f,0.78f,0.45f},{0.20f,0.88f,0.55f},{0.08f,0.62f,0.35f},{0.28f,0.92f,0.65f}};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,lc_m,64); nobj++;
+      emit_octa_local(0.50f,ec);
+      obj_end(); }
+    /* right wing: plinth + tall slate shaft pillar */
+    { static const float plinth[3]={0.30f,0.32f,0.38f};
+      static const float shaft[3]={0.46f,0.48f,0.56f};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,rp_m,64); nobj++;
+      emit_box_solid(0,0.15f,0, 1.0f,0.3f,1.0f, plinth);
+      emit_box_solid(0,1.60f,0, 0.6f,2.6f,0.6f, shaft);
+      obj_end(); }
+    /* right crystal: violet/magenta octahedron */
+    { static const float vc[8][3]={
+        {0.55f,0.15f,0.55f},{0.70f,0.28f,0.72f},{0.42f,0.10f,0.45f},{0.82f,0.40f,0.80f},
+        {0.60f,0.20f,0.62f},{0.75f,0.34f,0.78f},{0.48f,0.14f,0.52f},{0.88f,0.48f,0.86f}};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,rc_m,64); nobj++;
+      emit_octa_local(0.50f,vc);
+      obj_end(); }
+    /* outer ultrawide accents: stepped monoliths (2 shrinking tiers) */
+    { static const float m0[3]={0.36f,0.38f,0.44f};
+      static const float m1[3]={0.44f,0.40f,0.48f};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,lm_m,64); nobj++;
+      emit_box_solid(0,0.40f,0, 1.5f,0.8f,1.5f, m0);  /* y 0.0..0.8  */
+      emit_box_solid(0,1.15f,0, 0.9f,0.7f,0.9f,  m1);  /* y 0.8..1.5  */
+      obj_end(); }
+    { static const float m0[3]={0.36f,0.38f,0.44f};
+      static const float m1[3]={0.44f,0.40f,0.48f};
+      objs[nobj].first=nv; memcpy(objs[nobj].model,rm_m,64); nobj++;
+      emit_box_solid(0,0.40f,0, 1.5f,0.8f,1.5f, m0);
+      emit_box_solid(0,1.15f,0, 0.9f,0.7f,0.9f,  m1);
       obj_end(); }
     printf("geometry: %d verts, %d objects\n",nv,nobj);
 
@@ -290,7 +384,7 @@ int main(int argc, char **argv)
     /* ---- images: color + depth ----------------------------------- */
     VkImage cimg,dimg; VkImageView cview,dview;
     VkImageCreateInfo cii={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,NULL,0,
-        VK_IMAGE_TYPE_2D,VK_FORMAT_R8G8B8A8_UNORM,{W,H,1},1,1,
+        VK_IMAGE_TYPE_2D,VK_FORMAT_R8G8B8A8_UNORM,{RW,RH,1},1,1,
         VK_SAMPLE_COUNT_1_BIT,VK_IMAGE_TILING_OPTIMAL,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         VK_SHARING_MODE_EXCLUSIVE,0,NULL,VK_IMAGE_LAYOUT_UNDEFINED};
@@ -343,7 +437,7 @@ int main(int argc, char **argv)
     VkRenderPass rp; chk(vkCreateRenderPass(dev,&rpci,NULL,&rp),"render pass");
     VkImageView views[2]={cview,dview};
     VkFramebufferCreateInfo fbci={VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,NULL,0,
-        rp,2,views,W,H,1};
+        rp,2,views,RW,RH,1};
     VkFramebuffer fbh; chk(vkCreateFramebuffer(dev,&fbci,NULL,&fbh),"framebuffer");
 
     /* ---- pipeline layout: push constants {mvp,model} = 128 B ----- */
@@ -423,7 +517,7 @@ int main(int argc, char **argv)
     void *vp; chk(vkMapMemory(dev,vmem,0,vbi.size,0,&vp),"vmap");
     memcpy(vp,verts,vbi.size); vkUnmapMemory(dev,vmem);
 
-    VkDeviceSize rbsize=(VkDeviceSize)W*H*4;
+    VkDeviceSize rbsize=(VkDeviceSize)RW*RH*4;
     VkBufferCreateInfo rbi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,NULL,0,
         rbsize,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_SHARING_MODE_EXCLUSIVE,0,NULL};
     chk(vkCreateBuffer(dev,&rbi,NULL,&rbuf),"rbuf");
@@ -433,11 +527,13 @@ int main(int argc, char **argv)
     chk(vkAllocateMemory(dev,&mai,NULL,&rmem),"rmem");
     chk(vkBindBufferMemory(dev,rbuf,rmem,0),"rbind");
 
-    /* ---- camera: eye(2.8,2.3,4.2) -> target, up +Y --------------- */
-    float eye[3]={2.8f,2.3f,4.2f}, tgt[3]={0.0f,0.7f,-0.2f}, up[3]={0,1,0};
+    /* ---- camera: eye(0.6,2.7,8.5) -> courtyard centre, up +Y ---- */
+    /* wide-enough FOV to frame hero cluster + x=+-3.8 pillars + x=+-6.8
+     * monoliths across 16:9 (1920x1080) and 21:9 (2560x1080). */
+    float eye[3]={0.6f,2.7f,8.5f}, tgt[3]={0.0f,0.8f,-2.0f}, up[3]={0,1,0};
     mat4 V,P,mvp;
     m4_lookat(V,eye,tgt,up);
-    m4_persp(P,50.0f*M_PI/180.0f,(float)W/(float)H,0.1f,60.0f);
+    m4_persp(P,52.0f*M_PI/180.0f,(float)RW/(float)RH,0.1f,60.0f);
     m4_mul(P,V,mvp);
 
     /* ---- command buffer ------------------------------------------ */
@@ -453,24 +549,25 @@ int main(int argc, char **argv)
 
     VkClearValue clears[2]={{{{0.45f,0.68f,0.92f,1.0f}}},{{{1.0f}}}};
     VkRenderPassBeginInfo rpb={VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,NULL,
-        rp,fbh,{{0,0},{W,H}},2,clears};
+        rp,fbh,{{0,0},{RW,RH}},2,clears};
     vkCmdBeginRenderPass(cb,&rpb,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);
     VkDeviceSize voff=0; vkCmdBindVertexBuffers(cb,0,1,&vbuf,&voff);
-    VkViewport vport={0,0,(float)W,(float)H,0,1};
+    VkViewport vport={0,0,(float)RW,(float)RH,0,1};
     vkCmdSetViewport(cb,0,1,&vport);
-    VkRect2D sc={{0,0},{W,H}}; vkCmdSetScissor(cb,0,1,&sc);
+    VkRect2D sc={{0,0},{RW,RH}}; vkCmdSetScissor(cb,0,1,&sc);
 
     for (int i=0;i<nobj;i++) {
+        mat4 omvp; m4_mul(mvp,objs[i].model,omvp);
         uint8_t pc[128];
-        memcpy(pc,mvp,64); memcpy(pc+64,objs[i].model,64);
+        memcpy(pc,omvp,64); memcpy(pc+64,objs[i].model,64);
         vkCmdPushConstants(cb,playout,VK_SHADER_STAGE_VERTEX_BIT,0,128,pc);
         vkCmdDraw(cb,objs[i].count,1,objs[i].first,0);
     }
     vkCmdEndRenderPass(cb);
 
     VkBufferImageCopy bic={0,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
-                            {0,0,0},{W,H,1}};
+                            {0,0,0},{RW,RH,1}};
     vkCmdCopyImageToBuffer(cb,cimg,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            rbuf,1,&bic);
     VkMemoryBarrier mb={VK_STRUCTURE_TYPE_MEMORY_BARRIER,NULL,
@@ -485,26 +582,35 @@ int main(int argc, char **argv)
     chk(vkQueueSubmit(q,1,&si,fence),"submit");
     chk(vkWaitForFences(dev,1,&fence,VK_TRUE,UINT64_MAX),"fence wait");
 
-    /* ---- readback + PPM ------------------------------------------ */
+    /* ---- readback + SSAA box-filter downsample to W x H --------- */
     uint8_t *px; chk(vkMapMemory(dev,rmem,0,rbsize,0,(void**)&px),"rmap");
-    FILE *o=fopen(out_path,"wb");
-    if(!o){perror(out_path);return 1;}
-    fprintf(o,"P6\n%d %d\n255\n",W,H);
-    /* PPM wants RGB rows top-down; our fb row 0 is the top already. */
+    /* final RGB image at the requested output size (top-down rows). */
+    uint8_t *out=malloc((size_t)W*H*3);
     for(int y=0;y<H;y++) for(int x=0;x<W;x++){
-        uint8_t *p=px+((size_t)y*W+x)*4;
-        fputc(p[0],o); fputc(p[1],o); fputc(p[2],o);
+        uint32_t sr=0,sg=0,sb=0;
+        for(int dy=0;dy<SSAA;dy++) for(int dx=0;dx<SSAA;dx++){
+            uint8_t *p=px+((size_t)(y*SSAA+dy)*RW + (x*SSAA+dx))*4;
+            sr+=p[0]; sg+=p[1]; sb+=p[2];
+        }
+        uint32_t n=(uint32_t)(SSAA*SSAA);
+        uint8_t *o=out+((size_t)y*W+x)*3;
+        o[0]=(uint8_t)((sr+n/2)/n); o[1]=(uint8_t)((sg+n/2)/n);
+        o[2]=(uint8_t)((sb+n/2)/n);
     }
-    fclose(o);
+    FILE *of=fopen(out_path,"wb");
+    if(!of){perror(out_path);return 1;}
+    fprintf(of,"P6\n%d %d\n255\n",W,H);
+    fwrite(out,3,(size_t)W*H,of);
+    fclose(of);
 
-    /* ---- verification -------------------------------------------- */
+    /* ---- verification (on the downsampled W x H image) ---------- */
     int sky=0,lit=0,colorful=0;
     /* distinct RGB triples via a small open-address hash */
     #define HASHN (1<<20)
     static uint32_t seen[HASHN]; static int nseen;
     memset(seen,0,sizeof seen); nseen=0;
     for(int i=0;i<W*H;i++){
-        uint8_t *p=px+(size_t)i*4;
+        uint8_t *p=out+(size_t)i*3;
         int r=p[0],g=p[1],b=p[2];
         int is_sky = abs(r-115)<=3 && abs(g-173)<=3 && abs(b-235)<=3;
         if(is_sky) sky++; else lit++;
@@ -515,15 +621,16 @@ int main(int argc, char **argv)
         while(seen[h] && seen[h]!=key+1) h=(h+1)&(HASHN-1);
         if(!seen[h]){seen[h]=key+1;nseen++;}
     }
+    free(out);
     vkUnmapMemory(dev,rmem);
     printf("stats: sky=%d lit=%d colorful=%d unique_rgb=%d total=%d\n",
            sky,lit,colorful,nseen,W*H);
     int ok = sky>0 && lit>(W*H/20) && nseen>100 && colorful>0;
     if(!ok){printf("FAIL: verification asserts\n");return 1;}
     printf("G6LC_VKSCENE3D_PASS device=\"%s\" api=%u.%u.%u size=%dx%d "
-           "out=%s sky=%d lit=%d colorful=%d unique_rgb=%d\n",
+           "ssaa=%d out=%s sky=%d lit=%d colorful=%d unique_rgb=%d\n",
            pdp.deviceName,VK_VERSION_MAJOR(pdp.apiVersion),
            VK_VERSION_MINOR(pdp.apiVersion),VK_VERSION_PATCH(pdp.apiVersion),
-           W,H,out_path,sky,lit,colorful,nseen);
+           W,H,SSAA,out_path,sky,lit,colorful,nseen);
     return 0;
 }

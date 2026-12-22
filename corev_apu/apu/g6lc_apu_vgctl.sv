@@ -50,7 +50,11 @@ module g6lc_apu_vgctl
 #(
   parameter bit          Enable      = 1'b0,
   parameter int unsigned NumCapsets  = 1,
-  parameter int unsigned NumScanouts = 0
+  parameter int unsigned NumScanouts = 0,
+  // Advertised panel mode for GET_DISPLAY_INFO / GET_EDID.  640x480 is
+  // the legacy default; ApuVenusDisplay presets override via ApuCfg.
+  parameter int unsigned DispWidth   = 640,
+  parameter int unsigned DispHeight  = 480
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -741,8 +745,8 @@ module g6lc_apu_vgctl
                   if (NumScanouts != 0) begin
                     resp_ram[6]  <= 32'd0;   // pmodes[0].r.x
                     resp_ram[7]  <= 32'd0;   // pmodes[0].r.y
-                    resp_ram[8]  <= 32'd640; // pmodes[0].r.width
-                    resp_ram[9]  <= 32'd480; // pmodes[0].r.height
+                    resp_ram[8]  <= 32'(DispWidth);  // pmodes[0].r.width
+                    resp_ram[9]  <= 32'(DispHeight); // pmodes[0].r.height
                     resp_ram[10] <= 32'd1;   // pmodes[0].enabled
                     resp_ram[11] <= 32'd0;   // pmodes[0].flags
                   end else begin
@@ -757,7 +761,8 @@ module g6lc_apu_vgctl
                     resp_ram[6] <= 32'd128; // size
                     resp_ram[7] <= 32'd0;   // padding
                     for (int i = 0; i < 32; i++)
-                      resp_ram[8 + i] <= apu_vg_edid_word(i);
+                      resp_ram[8 + i] <= apu_vg_edid_word_mode(
+                          i, DispWidth, DispHeight);
                     resp_n_q <= 9'd40;
                   end else begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
@@ -1817,7 +1822,11 @@ module g6lc_apu_vgctl_fixture
   import g6lc_apu_cmdrec_pkg::*;
   import g6lc_apu_sh_pkg::*;
 #(
-  parameter bit          Enable   = 1'b0
+  parameter bit          Enable      = 1'b0,
+  parameter int unsigned NumCapsets  = 1,
+  parameter int unsigned NumScanouts = 0,
+  parameter int unsigned DispWidth   = 640,
+  parameter int unsigned DispHeight  = 480
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1888,5 +1897,8 @@ module g6lc_apu_vgctl_fixture
   output apu_vg_scanout_t scanout_o,
   output logic            scanout_flush_o
 );
-  g6lc_apu_vgctl #(.Enable(Enable)) i_dut (.*);
+  g6lc_apu_vgctl #(
+    .Enable(Enable), .NumCapsets(NumCapsets),
+    .NumScanouts(NumScanouts),
+    .DispWidth(DispWidth), .DispHeight(DispHeight)) i_dut (.*);
 endmodule

@@ -648,11 +648,24 @@ def main():
             # host saves the screenshot.  Only runs when explicitly
             # selected via G6LC_ONLY=vkscene3d.
             if "vkscene3d" in only:
+                # Optional env overrides for the guest render size / SSAA.
+                # Defaults stay tiny (128x128, ssaa=1) so the RTL Venus
+                # path renders fast; host proofs can raise them.
+                def _envint(n, d):
+                    try:
+                        return int(os.environ.get(n) or d)
+                    except (TypeError, ValueError):
+                        return d
+                sc_w = _envint("G6LC_SCENE_W", 128)
+                sc_h = _envint("G6LC_SCENE_H", 128)
+                sc_s = _envint("G6LC_SCENE_SSAA", 1)
                 rc = con.run("cd /root && gcc -O2 -ffp-contract=off "
                              "-fexcess-precision=standard -o vkscene3d "
                              "vkscene3d.c -lvulkan -lm && ./vkscene3d "
-                             "vs_scene3d.spv fs_scene3d.spv --width 128 "
-                             "--height 128 --out scene3d.ppm "
+                             "vs_scene3d.spv fs_scene3d.spv --width "
+                             + str(sc_w) + " --height " + str(sc_h) +
+                             " --ssaa " + str(sc_s) +
+                             " --out scene3d.ppm "
                              "--device venus", timeout=1200)
                 print(f"[drive] vkscene3d rc={rc}", flush=True)
                 fail |= (rc != 0)
@@ -660,8 +673,11 @@ def main():
                     con.run("cd /root && echo B64DUMP:scene3d.ppm && "
                             "base64 scene3d.ppm && echo B64END",
                             timeout=300)
+                    # PTY serial emits \r\n; the marker may sit at the
+                    # very start of con.buf (no preceding newline), so
+                    # only the newline *after* the tag is required.
                     ms = re.findall(
-                        rb"\r?\nB64DUMP:scene3d\.ppm\r?\n"
+                        rb"B64DUMP:scene3d\.ppm\r?\n"
                         rb"([A-Za-z0-9+/=\r\n]+?)\r?\nB64END",
                         con.buf)
                     if ms:
