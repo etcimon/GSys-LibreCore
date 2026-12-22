@@ -82,9 +82,8 @@ module tb_g6lc_apu_virtio_pci;
   // Enable=0 tie-off DUT (case 6)
   logic        e0_cfg_rvalid, e0_bar_rvalid, e0_irq, e0_msix_req, e0_reset_req;
   logic [31:0] e0_cfg_rdata, e0_bar_rdata;
-  logic [1:0]  e0_qen, e0_npend, e0_nclr;
-  logic        e0_usedv, e0_rdone, e0_flush;
-  logic [15:0] e0_usedqid, e0_msixvec;
+  logic [1:0]  e0_qen, e0_npend;
+  logic [15:0] e0_msixvec;
   apu_vg_scanout_t e0_scan;
   g6lc_apu_virtio_pci #(.Enable(1'b0), .NumQueues(2)) dut0 (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
@@ -95,9 +94,9 @@ module tb_g6lc_apu_virtio_pci;
     .bar_wdata_i(32'h0), .bar_wstrb_i(4'h0),
     .bar_rdata_o(e0_bar_rdata), .bar_rvalid_o(e0_bar_rvalid),
     .vq_state_o(), .queue_enable_o(e0_qen), .notify_pending_o(e0_npend),
-    .notify_clear_i(e0_nclr), .reset_req_o(e0_reset_req),
-    .reset_done_i(e0_rdone), .used_valid_i(e0_usedv), .used_qid_i(e0_usedqid),
-    .scanout_i(e0_scan), .scanout_flush_i(e0_flush),
+    .notify_clear_i(2'b00), .reset_req_o(e0_reset_req),
+    .reset_done_i(1'b0), .used_valid_i(1'b0), .used_qid_i(16'h0),
+    .scanout_i(e0_scan), .scanout_flush_i(1'b0),
     .irq_o(e0_irq), .msix_req_o(e0_msix_req), .msix_vec_o(e0_msixvec)
   );
 
@@ -108,13 +107,17 @@ module tb_g6lc_apu_virtio_pci;
   logic        irq_seen, msix_seen;
   logic [15:0] msix_vec_seen;
   logic [31:0] rd_data;
-  always @(negedge clk) begin
-    // blocking assigns: TB-only observability latches, written solely here
-    // (the initial block never writes them) to avoid cross-process races.
-    if (irq_o)      irq_seen     = 1'b1;
-    if (msix_req_o) begin
-      msix_seen     = 1'b1;
-      msix_vec_seen = msix_vec_o;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      irq_seen      <= 1'b0;
+      msix_seen     <= 1'b0;
+      msix_vec_seen <= 16'h0;
+    end else begin
+      if (irq_o) irq_seen <= 1'b1;
+      if (msix_req_o) begin
+        msix_seen     <= 1'b1;
+        msix_vec_seen <= msix_vec_o;
+      end
     end
   end
 
@@ -206,7 +209,6 @@ module tb_g6lc_apu_virtio_pci;
     repeat (4) @(posedge clk);
     rst_n = 1;
     repeat (4) @(posedge clk);
-    irq_seen<=0; msix_seen<=0; msix_vec_seen<=0;
 
     // ================================================================
     // CASE 1 — PCIe enumeration & capability walk
