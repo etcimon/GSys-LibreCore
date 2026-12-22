@@ -533,3 +533,6 @@ T   verif/tb/usb/**
 # First-party PCIe root-complex/endpoint subsystem and isolated verification.
 R   corev_apu/pcie/**
 T   verif/tb/pcie/**
+# First-party DisplayPort 1.2/1.4 SST transmitter subsystem and isolated verification.
+R   corev_apu/dp/**
+T   verif/tb/dp/**
