@@ -37,9 +37,11 @@ ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_dma_read.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_dma_write.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_xfer.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tile_buf.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rop_wc.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tess_unit.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_gs_asm.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rast.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rast_cluster.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_doneq.sv
 // TP7: vgtop instantiates the multi-core shader cluster (drop-in
 // shcore replacement); arrives through Flist.apu_shcore's package cone

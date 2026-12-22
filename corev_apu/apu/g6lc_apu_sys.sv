@@ -165,7 +165,24 @@ module g6lc_apu_sys
 
     g6lc_apu_vgsys #(
       .Enable(1'b1), .WorkSink(1'b0), .ApuCfg(ApuCfg),
-      .AliveTickLog2(AliveTickLog2), .WorkBudgetLog2(WorkBudgetLog2)
+      .AliveTickLog2(AliveTickLog2), .WorkBudgetLog2(WorkBudgetLog2),
+      // FP3/RP5/TP5 throughput knobs — the apu_eff_* helpers map a 0
+      // cfg field onto the legacy default, so every pre-existing preset
+      // elaborates to the identical single-issue shape it had before.
+      .ShaderCores(apu_eff_shader_cores(ApuCfg)),
+      .ShaderLanes(apu_eff_shader_lanes(ApuCfg)),
+      .MaxWaves(apu_eff_max_waves(ApuCfg)),
+      .VtxCacheEntries(ApuCfg.VtxCacheEntries),
+      .TileBufEn(ApuCfg.TileBufEn),
+      .TessGsEn(ApuCfg.TessGsEn),
+      .ClearBurstBeats(apu_eff_clear_burst(ApuCfg)),
+      .ScanQuadsPerClk(apu_eff_scan_quads(ApuCfg)),
+      .InterpFmaLanes(apu_eff_interp_fma_lanes(ApuCfg)),
+      .RopFastEn(ApuCfg.RopFastEn),
+      .InterpPipeEn(apu_eff_interp_pipe_en(ApuCfg)),
+      .RopWcEn(apu_eff_rop_wc_en(ApuCfg)),
+      .VtxBurstEn(apu_eff_vtx_burst_en(ApuCfg)),
+      .RastPipes(apu_eff_rast_pipes(ApuCfg))
     ) i_vgsys (
       .clk_i, .rst_ni, .testmode_i,
       .vq0_i(vq_state_o[0]), .vq1_i(vq_state_o[1]),

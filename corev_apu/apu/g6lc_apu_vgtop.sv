@@ -98,7 +98,22 @@ module g6lc_apu_vgtop
   // FP10-B: on-chip tile buffer + 4x4 HiZ early-reject in the rasterizer
   parameter bit          TileBufEn = 1'b0,
   // W8: post-VS TES/GS vertex stages in the rasterizer
-  parameter bit          TessGsEn = 1'b0
+  parameter bit          TessGsEn = 1'b0,
+  // FP3/RP5 throughput: shader lanes per core (forwarded to shcluster;
+  // shwave ls_lane_q is 3 bits so max is 8), rasterizer NR1 clear-burst
+  // beats and dual-quad scan quads.  Defaults keep the legacy shape.
+  parameter int unsigned ShaderLanes    = 8,
+  parameter int unsigned ClearBurstBeats = 1,
+  parameter int unsigned ScanQuadsPerClk = 1,
+  // FP6-B/RP6-C second throughput wave (forwarded to rast).
+  parameter int unsigned InterpFmaLanes = 2,
+  parameter bit          RopFastEn      = 1'b0,
+  // Wave-4 cycle-centric knobs (forwarded to rast).
+  parameter bit          InterpPipeEn   = 1'b0,
+  parameter bit          RopWcEn        = 1'b0,
+  parameter bit          VtxBurstEn     = 1'b0,
+  // Wave-6: parallel raster pipes (g6lc_apu_rast_cluster fan-out).
+  parameter int unsigned RastPipes      = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -772,6 +787,7 @@ module g6lc_apu_vgtop
     // ShaderCores=1 elaborates the zero-overhead single-core path.
     g6lc_apu_shcluster #(
       .Enable(1'b1), .ShaderCores(ShaderCores),
+      .ShaderLanes(ShaderLanes),
       .ShaderRegs(ShaderRegs), .MaxWaves(MaxWaves),
       .ShaderIds(ShaderIds), .ShaderSlots(ShaderSlots),
       .ShaderWords(ShaderWords), .ShaderInit(ShaderInit),
@@ -849,11 +865,19 @@ module g6lc_apu_vgtop
     // §3a query-stat bus {fs_inv,occ,ia_prim,ia_vtx} — PerfCountersEn
     // elaborates the monotonic counters cmdexec differences across a
     // Begin/End drain window
-    g6lc_apu_rast #(.Enable(1'b1), .PerfCountersEn(1'b1),
+    g6lc_apu_rast_cluster #(.Enable(1'b1), .PerfCountersEn(1'b1),
                     .PerfClassEn(PerfCountersEn),
                     .VtxCacheEntries(VtxCacheEntries),
                     .TileBufEn(TileBufEn),
-                    .TessGsEn(TessGsEn)) i_rast (
+                    .TessGsEn(TessGsEn),
+                    .ClearBurstBeats(ClearBurstBeats),
+                    .ScanQuadsPerClk(ScanQuadsPerClk),
+                    .InterpFmaLanes(InterpFmaLanes),
+                    .RopFastEn(RopFastEn),
+                    .InterpPipeEn(InterpPipeEn),
+                    .RopWcEn(RopWcEn),
+                    .VtxBurstEn(VtxBurstEn),
+                    .RastPipes(RastPipes)) i_rast (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .work_valid_i(ex_work_v && work_is_draw),
       .work_ready_o(rs_work_rdy),
@@ -1173,7 +1197,16 @@ module g6lc_apu_vgtop_fixture
   parameter g6lc_apu_cfg_pkg::apu_cfg_t ApuCfg = g6lc_apu_cfg_pkg::ApuVenus,
   parameter bit          MpBurstEn = 1'b1,
   parameter bit          TileBufEn = 1'b0,
-  parameter bit          TessGsEn = 1'b0
+  parameter bit          TessGsEn = 1'b0,
+  parameter int unsigned ShaderLanes    = 8,
+  parameter int unsigned ClearBurstBeats = 1,
+  parameter int unsigned ScanQuadsPerClk = 1,
+  parameter int unsigned InterpFmaLanes = 2,
+  parameter bit          RopFastEn      = 1'b0,
+  parameter bit          InterpPipeEn   = 1'b0,
+  parameter bit          RopWcEn        = 1'b0,
+  parameter bit          VtxBurstEn     = 1'b0,
+  parameter int unsigned RastPipes      = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1243,5 +1276,14 @@ module g6lc_apu_vgtop_fixture
     .MpBurstEn(MpBurstEn),
     .TileBufEn(TileBufEn),
     .TessGsEn(TessGsEn),
+    .ShaderLanes(ShaderLanes),
+    .ClearBurstBeats(ClearBurstBeats),
+    .ScanQuadsPerClk(ScanQuadsPerClk),
+    .InterpFmaLanes(InterpFmaLanes),
+    .RopFastEn(RopFastEn),
+    .InterpPipeEn(InterpPipeEn),
+    .RopWcEn(RopWcEn),
+    .VtxBurstEn(VtxBurstEn),
+    .RastPipes(RastPipes),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule

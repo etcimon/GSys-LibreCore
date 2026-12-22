@@ -1,0 +1,402 @@
+# Cycle-Centric Graphics Pipeline Analysis & FPS Scaling Architecture
+
+> **Status:** Active architectural analysis (2026-12-21). Companion to
+> `specs/architecture/performance-area-scalability.md` (§1–§23) and
+> `architecture/uncore/apu-perf-tuning.md`.
+>
+> **Methodological boundary:** This document uses `sv-timing` strictly as a
+> **structural execution-path and serialization-topology analyzer** (register-to-register
+> FSM bundling, cross-module port bridges, and `P10` valid/ready handshake locks).
+> **FO4 reduction, register relocation, and frequency-closure tuning are explicitly
+> excluded from the optimization objective.** Every design scheme here targets
+> **intrinsic cycle count reduction** (`C_frame`) so that `FPS = f_clk / C_frame`
+> rises from the logic of the pipeline's calculations and concurrency structure at a
+> fixed clock frequency. `sv-timing` outputs are structural IR observations, never
+> static timing analysis (STA) sign-off.
+
+---
+
+## 1. Evidence Provenance & Honesty Tags
+
+Every quantitative figure in this document carries one of four provenance tags so
+measured silicon-model numbers are never conflated with projections:
+
+| Tag | Meaning | Primary Source |
+|---|---|---|
+| `[MEASURED RTL]` | Cycle-exact Verilator simulation counters on bit-exact checked RTL | `verif/tb/apu/run-apu-rast.sh` (97 cases, 70,816–70,817 checks), `verif/tb/apu/run-apu-perf.sh` |
+| `[SV-TIMING STRUCTURAL]` | Read-only structural IR path, FSM bundle, cross-module bridge, and `P10` handshake-lock counts | `sv-timing analyze` (`ir-v6`, `delay-v51`, no `--correct` / no FO4 rewrite) |
+| `[ANALYTICAL MODEL]` | Calibrated frame-cycle equation parameterized to current RTL | `corev_apu/apu/tools/apu_fps_model.py` (`1920×1080` / `2560×1080`, 500k tris, 2.5× overdraw, 64 FS insts @ 1 GHz) |
+| `[PROJECTED SCHEME]` | Extrapolated cycle reduction from proposed architectural schemes (`CS-1`..`CS-7`) | Derived from intrinsic op-count & Little's Law bounds in §7 |
+
+---
+
+## 2. Structural Execution-Path Audit via `sv-timing` (Excluding FO4 Reduction)
+
+Running read-only `sv-timing analyze` across the 12 core graphics-pipeline RTL modules
+(`corev_apu/apu/g6lc_apu_{vgctl,vnfront,cmdexec,rast,shcluster,shcore,shwave,apmem,tex_unit,tile_buf,rop_wc,mmu}.sv`;
+`1,137` paths, `4` cross-module port-bridged paths) exposes a sharp structural divide
+between **four monolithic single-FSM sequencers** and **six lean streaming engines**.
+
+### 2.1 Module Execution-Topology Table `[SV-TIMING STRUCTURAL]`
+
+| Module | RTL Lines | FSM States (`S_`/`W_`*) | IR Nodes | IR Regions | Dominant Sequential Bundle (`independent_lhs_bundle` / `plain`) | `P10` Handshake Locks | Structural Role & Serialization Diagnosis |
+|---|---:|---:|---:|---:|---|---:|---|
+| `g6lc_apu_vgctl` | 1,933 | ctl-FSM | 662 | 83 | 560 nodes (`lhs=84`, `writes=560`) | **45** | VirtIO-GPU control queue, EDID, scanout flush; serialized per command |
+| `g6lc_apu_vnfront` | 9,179 | vn-FSM | 3,303 | 64 | **3,133 nodes** (`plain` reg→reg) | 9 | Venus wire decoder; single command-at-a-time decode FSM |
+| `g6lc_apu_cmdexec` | 5,707 | exec-FSM | 1,994 | 88 | **1,752 nodes** (`lhs=460`, `writes=1,752`) | **23** | Draw/dispatch record assembly; serializes ~57 memory reads per draw |
+| `g6lc_apu_rast` | 7,046 | **256** | 2,651 | 77 | **2,526 nodes** (`lhs=275`, `writes=2,526`) | **19** | **Primary FPS wall:** Clear, Vtx, Clip, Setup, Scan, Interp, Early-Z, FS launch, ROP all share **one `st_q`** |
+| `g6lc_apu_shcluster` | 568 | — | 92 | 69 | 8 nodes (`makespan=10`, `cycles=1`, `deps=0`) | 0 | Clean 1-cycle multi-core dispatcher; not a local bottleneck |
+| `g6lc_apu_shcore` | 788 | — | 190 | 41 | 96 nodes (`lhs=19`, `writes=96`) | 8 | Wave slot container + SRAM arbitration wrapper |
+| `g6lc_apu_shwave` | 11,160 | **275** | 3,373 | 138 | **2,476 nodes** (`lhs=454`, `writes=2,476`) + 119-arm `int_alu` | **207** | **Secondary FPS wall:** wave-serial SPIR-V FSM, lane-serial LSU/TX/SFU, 207 handshake-locked paths |
+| `g6lc_apu_apmem` | 1,118 | 17 | 328 | 77 | 93 nodes (`plain`) + 59-node bundle | **60** | 8-port NR1 burst arbiter; 1-outstanding-per-port `P10` lock caps multi-core scaling |
+| `g6lc_apu_tex_unit` | 297 | — | 95 | 28 | 14 nodes (`lhs=6`) | 20 | Lean 2-way texture cache + BC1–BC7 decoder (**not yet wired into `shwave` `W_TX*`**) |
+| `g6lc_apu_tile_buf` | 266 | — | 63 | 36 | 11 nodes (`lhs=4`) | 20 | Lean 16×16 tile SRAM + 4×4 HiZ reject (wired when `TileBufEn=1`) |
+| `g6lc_apu_rop_wc` | 262 | 5 | 59 | 7 | 32 nodes (`lhs=11`) | 4 | Lean 16× NR1 burst write-combiner (**not yet wired into `rast` `S_ROP_*`**) |
+| `g6lc_apu_mmu` | 425 | 8 | 146 | 7 | 95 nodes (`lhs=15`) | 0 | Lean 2-level TLB + page-table walker |
+
+### 2.2 Cross-Module Execution Boundaries (`sv-timing` `cross_module_paths[]`) `[SV-TIMING STRUCTURAL]`
+
+`sv-timing` identified 4 port-bridged cross-module feedback seams where cycle-level
+stalls propagate directly across module boundaries:
+
+1. **`g6lc_apu_rast.u_tile_buf → g6lc_apu_rast.reg1/D`** via `tb_hiz_rej_w`, `px_rdata_o`, `px_rvalid_o`, `fsi_granted_o`, `res_valid_o`: couples tile-buffer early-Z rejection directly into `rast`'s monolithic `st_q` next-state transition.
+2. **`g6lc_apu_shcore.i_wave → g6lc_apu_shcore.out0`** via `mem_re_o`/`mem_we_o`/`mem_addr_o`/`ot_req_valid_o`/`prog_addr_o`: every wave memory and texture request exits through a single handshake-locked port.
+3. **`g6lc_apu_shcluster.i_core{,0} → g6lc_apu_shcluster.out0`** via `core_wready`/`m_re`/`m_we`/`m_addr`: all `ShaderCores` arbitrate onto a single shared requester port into `g6lc_apu_apmem`.
+
+### 2.3 Key Structural Insight (Without FO4 Tuning)
+
+`sv-timing` proves **why** simple parameter widening hits a ceiling:
+- **Monolithic time-multiplexing:** `g6lc_apu_rast` (`256` states, `2,526` IR nodes in one `always_ff` bundle) cannot scan quad `N+1` while interpolating pixel `N` or retiring ROP pixel `N-1`. Every stage pays **additive serial cycles** instead of **pipelined max-stage makespan**.
+- **Pervasive `P10` single-outstanding handshake locks:** `g6lc_apu_shwave` (`207` locks) and `g6lc_apu_apmem` (`60` locks) expose memory round-trip latency directly in the execution CPI rather than hiding it under multi-outstanding credits or wave switching.
+- **Orphaned streaming accelerators:** `g6lc_apu_tex_unit` (`95` nodes) and `g6lc_apu_rop_wc` (`59` nodes) are already built, lean, and verified in isolation, yet the hot paths in `g6lc_apu_shwave` (`W_TX*`) and `g6lc_apu_rast` (`S_ROP_*`) still execute through their monolithic FSMs.
+
+---
+
+## 3. Adapted Call-Stack Cycle Notation (`G6LC cyc-stack`)
+
+To reason about graphics pipeline throughput with the precision of Linux `perf report --call-graph`
+while remaining faithful to RTL state machines and parameter scaling, we define
+**`G6LC cyc-stack`** notation.
+
+### 3.1 Grammar
+
+```text
+<incl_pct>% (<self_pct>%)  [cy=<incl_cy> | self=<self_cy> | ops=<N> | cpi=<cy/op> | lock=<tags>]
+  └─ <module>::<stage_or_fsm>(@<param_expr>)
+```
+
+- **`incl_pct%` / `cy=<incl_cy>`**: Inclusive fraction and cycle count of the parent frame (this stage plus all callees/wait loops it blocks on).
+- **`(self_pct%)` / `self=<self_cy>`**: Exclusive cycles spent inside this stage's own combinational/FSM transitions (excluding downstream waits).
+- **`ops=<N>` / `cpi=<cy/op>`**: Operation count (draws, triangles, quads, fragments, pixels, instructions, bursts) and intrinsic cycles per operation.
+- **`@<param_expr>`**: The `apu_cfg_t` parameter(s) governing this node's cycle denominator or skip factor (e.g., `@ClearBurstBeats=8`, `@ShaderCores=4*ShaderLanes=8`).
+- **`lock=<tags>`**: Structural serialization reason(s), mapped from `sv-timing` and RTL inspection:
+  - `FSM:mono` — serialized on a single shared state register (`st_q` / `wst_q`).
+  - `P10:lock` — 1-outstanding valid/ready handshake stall (no latency hiding).
+  - `MEM:rt` — memory/AXI round-trip latency exposed on critical path.
+  - `FP:div` — non-pipelined floating-point reciprocal/divider latency (~14–16 cy).
+  - `LANE:ser` — loops serially over `0..ShaderLanes-1` instead of SIMT-parallel.
+  - `ARB:Nto1` — `N` requesters contending on 1 downstream memory/arbiter port.
+
+### 3.2 Fundamental Cycle Equations
+
+1. **Frame Rate Identity (Fixed Clock):**
+   $$\mathrm{FPS} = \frac{f_{\text{clk}}}{C_{\text{frame}}}$$
+2. **Serial Monolithic Aggregation (Current `g6lc_apu_rast`):**
+   $$C_{\text{frame}}^{\text{serial}} = C_{\text{cmd}} + C_{\text{clr}} + C_{\text{vtx}} + C_{\text{setup}} + C_{\text{scan}} + C_{\text{interp}} + C_{\text{frag}} + C_{\text{rop}} + C_{\text{sync}}$$
+3. **Decoupled Pipelined Makespan (Target Architecture `CS-1..CS-7`):**
+   $$C_{\text{frame}}^{\text{pipe}} = C_{\text{cmd,ovh}} + \max\!\left(C_{\text{vtx}},\, C_{\text{setup}},\, C_{\text{scan}},\, C_{\text{interp}},\, C_{\text{frag}},\, C_{\text{rop}},\, C_{\text{mem,bw}}\right) + C_{\text{drain}}$$
+4. **Parallel Work Partitioning with Shared-Port Cap (Amdahl + Little's Law):**
+   $$C_{\text{stage}}(P) = \max\!\left(\frac{W_{\text{par}}}{P} + W_{\text{ser}},\; \frac{B_{\text{stage}}}{BW_{\text{port}}},\; \frac{N_{\text{req}} \cdot L_{\text{rt}}}{O_{\text{max}}}\right)$$
+   where $P$ is parallel width (`ShaderCores`, `RastPipes`, `InterpFmaLanes`), $B_{\text{stage}}$ is byte traffic, $BW_{\text{port}}$ is arbiter bandwidth (`8 B/clk` per AXI beat), $L_{\text{rt}}$ is memory round-trip latency, and $O_{\text{max}}$ is max outstanding requests per port (`1` today under `P10:lock`).
+5. **Burst Amortization:**
+   $$C_{\text{xfer}}(N_{\text{beats}}, K_{\text{burst}}) = \left\lceil\frac{N_{\text{beats}}}{K_{\text{burst}}}\right\rceil \cdot (L_{\text{setup}} + K_{\text{burst}})$$
+   (Explains why `ClearBurstBeats=8` cuts `S_CLR` by `−54%` measured RTL: `L_setup` is paid once per 8 beats instead of once per beat.)
+6. **Bottleneck Attribution:**
+   $$s^* = \arg\max_{s \in \text{stages}} \frac{\partial C_{\text{frame}}}{\partial C_s} \cdot C_s$$
+
+---
+
+## 4. High-Level Graphics Pipeline Coverage (End-to-End S0 → S13 + Compute)
+
+```text
+[S0 Host / Mesa Venus] ──► [S1 g6lc_apu_vgctl] ──► [S2 g6lc_apu_vnfront] ──► [S3 g6lc_apu_cmdexec]
+                                 │ (scanout/EDID)                                   │
+                                 ▼                                       ┌──────────┴──────────┐
+                       [S11 DisplayPort SST /                            │ Graphics            │ Compute
+                        QEMU T_SCANOUT_FLUSH]                            ▼                     ▼
+                                                              [S4–S8 g6lc_apu_rast]   [g6lc_apu_shcluster]
+                                                                ├─ S4 Vtx Gather/Cache  ├─ Workgroup-X stripe
+                                                                ├─ S5 TES/GS (TessGsEn) │  across ShaderCores
+                                                                ├─ S6 Setup/Clip/Pref   └─► g6lc_apu_shcore[0..N-1]
+                                                                ├─ S7 2×2 Scan (SQ)           └─► g6lc_apu_shwave
+                                                                ├─ S8 Early-Z / Interp               ├─ ALU/FMA/ALU64
+                                                                └─ S9 FS Batch ──────────────────────┘ (W_TX* → tex_unit)
+                                                                       │
+                                                                       ▼
+                                                              [S10 ROP / Blend / Merge] ──► (g6lc_apu_rop_wc)
+                                                                       │
+                                                                       ▼
+                                                              [S12 g6lc_apu_apmem (8→1 NR1)] ──► [g6lc_apu_mmu] ──► AXI/DRAM
+```
+
+### 4.1 Stage-by-Stage Intrinsic Cycle Decomposition
+
+| Stage | Module(s) | Intrinsic Operation Sequence | Current Cycle Cost | Bound Type | Primary Bottleneck Tag |
+|---|---|---|---:|---|---|
+| **S0/S1** Ingress & Display | `g6lc_apu_vgctl` | Virtqueue fetch, Venus cmd ring kick, `GET_DISPLAY_INFO`, `GET_EDID`, `RESOURCE_FLUSH` | ~150–400 cy/kick; <0.1% of frame | Latency | `P10:lock` (45) |
+| **S2** Venus Decode | `g6lc_apu_vnfront` | Decode Vulkan wire packets into internal record RAM | ~8–24 cy/cmd; <0.1% of frame | Latency | `FSM:mono` (3,133 nodes) |
+| **S3** Draw Assembly | `g6lc_apu_cmdexec` | Fetch pipeline, descriptors, bindings, push constants, render-pass recs (~57 mem reads) | **~400 cy/draw** (`~80k` cy @ 200 draws) | Latency | `FSM:mono` (1,752) + `P10:lock` (23) |
+| **S4** Vertex Fetch & VS | `g6lc_apu_rast` + `shcluster` | Index/attr gather (`S_DR_*`), TP5 vertex cache lookup (`VtxCacheEntries`), VS wave launch | **~105–316 cy/tri** (uncached → cached + 4–8 cores) | Latency (gather) + Throughput (VS) | `P10:lock` + `FSM:mono` |
+| **S5** Tess & Geometry | `g6lc_apu_rast` (`TessGsEn`) | Hardware TES patch subdivision + GS primitive emit | Capability-gated (`0` when unused) | Throughput | `FSM:mono` |
+| **S6** Clip, Setup, Prefetch | `g6lc_apu_rast` (`S_PR_*`, `S_PR_VB`) | Edge equations, area/cull, 1/area div, varying plane prefetch (2-beat NR1 burst when `RopFastEn=1`) | **~22–40 cy/tri** (`−2.8%` measured w/ `S_PR_VB`) | Latency | `FP:div` + `FSM:mono` |
+| **S7** Scan & Coverage | `g6lc_apu_rast` (`S_SCAN`) | 2×2 quad edge eval; dual-quad empty-span skip (`ec - (edy<<<9)`) when `ScanQuadsPerClk=2` | **1 cy / 2×2 quad** (or **1 cy / 4×2 empty** w/ `SQ=2`) | Throughput | `FSM:mono` (stalls during `S_F_*`) |
+| **S8** Early-Z & Interp | `g6lc_apu_rast` (`S_F_*`) + `tile_buf` | 4×4 HiZ reject (`TileBufEn`), D32 early-Z (`rdiv_q` overlap), `1/wsum` div, vec4 varying FMA (`InterpFmaLanes`) | **~36 cy/pix** (`IFMA=4`, down from `~96` legacy) | **Throughput (PRIMARY WALL @ Perf/Ultra)** | `FSM:mono` + `FP:div` |
+| **S9** Fragment Shading | `shcluster` → `shcore` → `shwave` | Round-robin 8-frag batch dispatch, SPIR-V exec (`ShaderCores × ShaderLanes`), texture `W_TX*` | **~4 cy/inst ÷ (`Cores × Lanes`)**; texture `~18–40 cy/sample` | **Throughput (PRIMARY WALL @ Baseline)** | `FSM:mono` (2,476) + `P10:lock` (207) + `LANE:ser` |
+| **S10** ROP & Merge | `g6lc_apu_rast` (`S_ROP_*`) | 2-beat FS-out read (`S_ROP_RB`), blend/depth write, fused `S_ROP_WR`+`S_ROP_NX`, active-attachment skip (`RopFastEn`) | **~12–24 cy/pix** (`−39.1%` measured vs. legacy) | Latency / BW | `FSM:mono` + `P10:lock` (no `rop_wc` yet) |
+| **S11** Clear, Present & Sync | `g6lc_apu_rast` (`S_CLR_*`), `vgctl`, `dp` | NR1 burst clear (`ClearBurstBeats=8` = 16 px/burst), fence drain, scanout flush / DP SST | **~0.5–1.2 cy/pix** clear (`−54%` measured); sync drain per barrier | Bandwidth (clear) / Latency (fence) | `MEM:rt` |
+| **S12** Memory & MMU | `g6lc_apu_apmem` + `g6lc_apu_mmu` | 8-port round-robin NR1 burst arbiter, SRAM record carve, 2-level TLB + PTW | **8 B/clk peak**; 1 outstanding/port (`P10:lock`) | Bandwidth + Latency | `ARB:8to1` + `P10:lock` (60) |
+| **Compute** Dispatch | `g6lc_apu_shcluster` | Stripes workgroup-X statically across all `ShaderCores`; bypasses `g6lc_apu_rast` completely | Linear in `ShaderCores` until `apmem` `ARB:8to1` saturates | Throughput → Memory BW | `ARB:8to1` + `P10:lock` |
+
+**Graphics vs. Compute scaling divergence:** Compute dispatches stripe workgroups directly across `ShaderCores` inside `g6lc_apu_shcluster` (`1-cycle` dispatch, `0` rasterizer involvement), so compute scales nearly linearly up to `apmem` port saturation. Graphics draws funnel every triangle and fragment through the single `g6lc_apu_rast` instance (`S4–S8`, `S10`), so scaling `ShaderCores` past `4` rapidly exposes `g6lc_apu_rast`'s serial `S_F_*` + `S_ROP_*` cycles.
+
+---
+
+## 5. `perf`-Style `cyc-stack` Profiles
+
+### 5.1 Profile A — Measured RTL Rasterizer Microbench (`tb_g6lc_apu_rast`, 97 Cases) `[MEASURED RTL]`
+
+```text
+LEGACY DEFAULT (CB=1, SQ=1, IFMA=2, RF=0, TB=0, VTX=0) — 70,816 checks PASS
+100.0% (  0.0%) [cy=3,131,832 | self=0 | lock=FSM:mono]  g6lc_apu_rast::frame_suite
+ ├─ 56.4% (56.4%) [cy=1,767,215 | lock=FSM:mono,FP:div]  g6lc_apu_rast::S_F_interp(@InterpFmaLanes=2)
+ ├─ 30.5% (30.5%) [cy=  956,694 | lock=FSM:mono,P10]     g6lc_apu_rast::S_ROP_merge(@RopFastEn=0)
+ ├─  5.1% ( 5.1%) [cy=  159,708 | lock=P10:lock,MEM:rt]  g6lc_apu_rast::S_CLR_single(@ClearBurstBeats=1)
+ ├─  2.4% ( 2.4%) [cy=   75,052 | lock=FSM:mono,FP:div]  g6lc_apu_rast::S_PR_setup_prefetch(@RopFastEn=0)
+ ├─  0.9% ( 0.9%) [cy=   27,583 | lock=FSM:mono]         g6lc_apu_rast::S_SCAN(@ScanQuadsPerClk=1)
+ └─  4.7% ( 4.7%) [cy=  145,580 | lock=FSM:mono]         g6lc_apu_rast::vtx_fs_ctrl_misc
+
+FAST-PIPE WAVE-3 (CB=8, SQ=2, IFMA=4, RF=1, TB=0, VTX=0) — 70,816 checks PASS (−32.6% / 1.48x)
+100.0% (  0.0%) [cy=2,112,037 | Δ=-1,019,795 (-32.6%)]   g6lc_apu_rast::frame_suite
+ ├─ 57.4% (57.4%) [cy=1,213,291 | Δ=-31.3% | lock=FSM:mono,FP:div] g6lc_apu_rast::S_F_interp(@InterpFmaLanes=4,rdiv_q)
+ ├─ 27.6% (27.6%) [cy=  582,303 | Δ=-39.1% | lock=FSM:mono,P10]    g6lc_apu_rast::S_ROP_merge(@RopFastEn=1,S_ROP_RB)
+ ├─  3.5% ( 3.5%) [cy=   73,536 | Δ=-54.0% | lock=MEM:rt]          g6lc_apu_rast::S_CLR_burst(@ClearBurstBeats=8)
+ ├─  3.5% ( 3.5%) [cy=   72,958 | Δ= -2.8% | lock=FSM:mono,FP:div] g6lc_apu_rast::S_PR_setup_prefetch(@S_PR_VB)
+ ├─  1.1% ( 1.1%) [cy=   22,435 | Δ=-18.7% | lock=FSM:mono]        g6lc_apu_rast::S_SCAN(@ScanQuadsPerClk=2)
+ └─  7.0% ( 7.0%) [cy=  147,514 | lock=FSM:mono]                   g6lc_apu_rast::vtx_fs_ctrl_misc
+```
+*(Full-perf `+ TB=1, VTX=32` measures `2,209,237` cycles / `−29.5%`, `70,817` checks PASS, Yosys `483,005` cells, `0` latches; on tiny stub-VS test cases `VtxCacheEntries=32` tag lookup adds slight overhead that amortizes strongly on real indexed 3D meshes.)*
+
+### 5.2 Profile B — Calibrated 1080p / 2560×1080 Reference Frame @ 1 GHz `[ANALYTICAL MODEL]`
+
+Reference workload: `500,000` triangles, `2.5×` overdraw, `64` FS instructions, `200` draws (`apu_fps_model.py --preset all`):
+
+```text
+1) ApuVenus BASELINE (1920x1080, 1c×8L, 32w, CB=1, SQ=1, IFMA=2, RF=0, TB=0, VTX=0) → 0.65 FPS
+100.0% ( 0.0%) [cy=1.53 G | FPS=0.65 | wall=FRAG]        apu_frame::1080p
+ ├─ 56.8% (56.8%) [cy=870.9 M | lock=FSM:mono,P10(207)]  g6lc_apu_shwave::fs_exec(@Cores=1,Lanes=8)
+ ├─ 32.4% (32.4%) [cy=497.7 M | lock=FSM:mono,FP:div]    g6lc_apu_rast::scan_and_interp(@SQ=1,IFMA=2)
+ ├─ 10.3% (10.3%) [cy=158.0 M | lock=FSM:mono,P10]       g6lc_apu_rast+shwave::vertex(@VTX=0,Cores=1)
+ ├─  0.3% ( 0.3%) [cy=  5.0 M | lock=P10:lock]           g6lc_apu_rast::S_CLR(@CB=1)
+ ├─  0.2% ( 0.2%) [cy=  3.0 M | lock=FSM:mono,P10]       g6lc_apu_rast::S_ROP(@RF=0)
+ └─  0.0% ( 0.0%) [cy= 80.0 k | lock=P10:lock(23)]       g6lc_apu_cmdexec::draw_setup
+
+2) ApuVenusPerf (1920x1080, 4c×8L, 32w, CB=8, SQ=2, IFMA=4, RF=1, TB=1, VTX=32) → 2.43 FPS (3.73x)
+100.0% ( 0.0%) [cy=411.2 M | FPS=2.43 | wall=BALANCED]   apu_frame::1080p
+ ├─ 42.4% (42.4%) [cy=174.2 M | lock=FSM:mono,P10(207)]  g6lc_apu_shwave::fs_exec(@Cores=4,Lanes=8,TB=1)
+ ├─ 41.9% (41.9%) [cy=172.1 M | lock=FSM:mono,FP:div]    g6lc_apu_rast::scan_and_interp(@SQ=2,IFMA=4,TB=1)
+ ├─ 14.9% (14.9%) [cy= 61.2 M | lock=FSM:mono,P10]       g6lc_apu_rast+shwave::vertex(@VTX=32,Cores=4)
+ ├─  0.6% ( 0.6%) [cy=  2.4 M | lock=MEM:rt]             g6lc_apu_rast::S_CLR(@CB=8)
+ ├─  0.3% ( 0.3%) [cy=  1.2 M | lock=FSM:mono,P10]       g6lc_apu_rast::S_ROP(@RF=1)
+ └─  0.0% ( 0.0%) [cy= 80.0 k | lock=P10:lock(23)]       g6lc_apu_cmdexec::draw_setup
+
+3) ApuVenusUltra (2560x1080, 8c×8L, 64w, CB=8, SQ=2, IFMA=4, RF=1, TB=1, VTX=64) → 2.78 FPS (4.27x / ~5.7x/px)
+100.0% ( 0.0%) [cy=359.3 M | FPS=2.78 | wall=SCAN+INTERP] apu_frame::2560x1080
+ ├─ 63.9% (63.9%) [cy=229.5 M | lock=FSM:mono,FP:div]    g6lc_apu_rast::scan_and_interp(@SQ=2,IFMA=4,TB=1) ◄── NEW WALL
+ ├─ 25.9% (25.9%) [cy= 92.9 M | lock=FSM:mono,P10(207)]  g6lc_apu_shwave::fs_exec(@Cores=8,Lanes=8,TB=1)
+ ├─  8.9% ( 8.9%) [cy= 32.0 M | lock=FSM:mono,P10]       g6lc_apu_rast+shwave::vertex(@VTX=64,Cores=8)
+ ├─  0.9% ( 0.9%) [cy=  3.2 M | lock=MEM:rt]             g6lc_apu_rast::S_CLR(@CB=8)
+ ├─  0.4% ( 0.4%) [cy=  1.6 M | lock=FSM:mono,P10]       g6lc_apu_rast::S_ROP(@RF=1)
+ └─  0.0% ( 0.0%) [cy= 80.0 k | lock=P10:lock(23)]       g6lc_apu_cmdexec::draw_setup
+```
+
+**What `cyc-stack` immediately exposes:** Going from `ApuVenus` → `ApuVenusPerf` → `ApuVenusUltra` shrinks fragment shading by **9.4×** (`870.9 M → 92.9 M` cycles), but **`g6lc_apu_rast::scan_and_interp` becomes 63.9% of the entire frame**. Adding more shader cores (`8 → 16`) without breaking `g6lc_apu_rast`'s serial `S_F_*` bottleneck can yield at most `1 / (1 - 0.13) = 1.15×` additional FPS.
+
+---
+
+## 6. Parameterization & Scaling Laws Across Every Code Path
+
+All 10 live `apu_cfg_t` throughput knobs (`corev_apu/include/g6lc_apu_cfg_pkg.sv`) default to `0` (preserving bit- and cycle-identical legacy RTL) and are legality-checked by `apu_cfg_legal` (`verif/tb/apu/tb_apu_cfg_throughput.sv`, 71 checks PASS).
+
+| `apu_cfg_t` Parameter | Legal Values (`0`=legacy) | Code Path(s) Governed | Scaling Law | Bound Class | Bottleneck-Migration Trap |
+|---|---|---|---|---|---|
+| `ShaderCores` | `{1, 2, 4, 8, 16}` (`0→1`) | `g6lc_apu_shcluster` → `shcore[0..N-1]` (VS, FS, Compute) | `~1/N` on ALU-heavy shaders & compute | Throughput | Past `4` cores, graphics stalls on single `g6lc_apu_rast` (`64%`) and `apmem` `8→1` port |
+| `ShaderLanes` | `{4, 8}` (`0→8`) | `g6lc_apu_shwave` SIMT width (`ls_lane_q[2:0]`) | `~1/L` on ALU; `1×` (no gain) on `LANE:ser` LSU/TX | Throughput | Widening beyond 8 requires widening `ls_lane_q` and RF ports; lane-serial ops do not scale |
+| `MaxWaves` | `{8, 16, 32, 64}` (`0→32`) | `g6lc_apu_shcore` wave pool occupancy | Hides `MEM:rt` only when waves can interleave | Latency-hiding | Limited today by `P10:lock` (1 outstanding per core port) |
+| `TileBufEn` | `{0, 1}` | `g6lc_apu_tile_buf` (16×16 tile SRAM + 4×4 HiZ) | Cuts overdrawn FS+ROP by `~(1 - rej_rate)` (`~35–50%` at 2.5× overdraw) | Overdraw / BW | Zero gain on `1.0×` overdraw or back-to-front transparent draws |
+| `VtxCacheEntries` | `{0, 16, 32, 64}` | `g6lc_apu_rast` TP5 post-transform vertex cache | Cuts VS work by `~2–4×` on indexed 3D meshes | Reuse / Latency | Adds small tag-lookup cycles on non-indexed or trivial stub-VS microbenches |
+| `ClearBurstBeats` | `{1, 2, 4, 8}` (`0→1`) | `g6lc_apu_rast` `S_CLR_B`/`S_CLR_BW` NR1 bursts | `~2.17×` at `8` (64 B / 16 RGBA8 px per burst, 4 KiB clamped) | Bandwidth | Frame clear is `<1%` of 3D frames; largest win on render-pass-heavy / clear-heavy workloads |
+| `ScanQuadsPerClk` | `{1, 2}` (`0→1`) | `g6lc_apu_rast` `S_SCAN` (`f_lcov_nx`, zero extra multipliers) | `−18.7%` measured scan; `2×` across empty bbox spans | Throughput | Only skips empty quads; covered quads still serialize into `S_F_*` |
+| `InterpFmaLanes` | `{2, 4}` (`0→2`) | `g6lc_apu_rast` `S_F_V0`, `S_F_LE0`, `rdiv_q` overlap | `−31.3%` measured interp (`9→5` cy/vec4 varying) | Throughput + FP Latency | Still bounded by `FSM:mono` + `FP:div` (`1/wsum` ~14 cy/pix) |
+| `RopFastEn` | `{0, 1}` | `g6lc_apu_rast` `S_ROP_WR`+`NX` fusion, `S_ROP_RB`, `S_PR_VB`, active-CA skip | `−39.1%` measured merge; `−2.8%` setup (`mpn −1,047`) | Latency / FSM | Still writes 1 pixel/txn to `apmem` until `g6lc_apu_rop_wc` is wired |
+| `TessGsEn` | `{0, 1}` | `g6lc_apu_rast` hardware TES + GS | Enables Vulkan TES/GS; amplifies triangle count | Capability | Does not raise raster FPS; can increase `S6–S8` load when active |
+
+---
+
+## 7. Cycle-Centric Design Schemes Toward 30–60+ FPS (Excluding FO4 Reduction)
+
+Extrapolating directly from the `sv-timing` topology (§2) and `cyc-stack` bottlenecks (§5),
+seven **purely cycle-centric** architectural schemes break the monolithic FSM and `P10`
+handshake walls while preserving `default=0` bit-exact legacy compatibility:
+
+| Scheme | Target Bottleneck (`cyc-stack`) | Intrinsic Logic / Architecture Change | New `apu_cfg_t` Parameter | Expected Stage Reduction `[PROJECTED SCHEME]` | Ordering / Correctness Invariant |
+|---|---|---|---|---|---|
+| **CS-1 (FP6-C)** | `g6lc_apu_rast::S_F_interp` (`42–64%` of frame, `FSM:mono` + `FP:div`) | Decouple `S_F_*` into a streaming 1-pixel/clk pipelined interpolator (pipelined Newton-Raphson `1/wsum` + 4-lane vec4 FMA pipeline + input/output skid FIFOs) | `InterpPipeEn` (`0/1`) | `~36 → 1–2 cy/pix` throughput (`~18×` interp speedup) | Exact IEEE-754 FMA ordering; identical pixel emission order to `S_SCAN` |
+| **CS-2 (FP10-A)** | `g6lc_apu_rast::S_ROP_merge` (`28%` microbench, `P10:lock`) | Wire existing `g6lc_apu_rop_wc` (59 nodes, already verified) between `S_ROP_WR` and `g6lc_apu_apmem` to coalesce 16 pixels into 8-beat NR1 bursts | `RopWcEn` (`0/1`) | `~4–8×` ROP memory-traffic reduction | Flush `rop_wc` on render-pass end, barrier, and `RESOURCE_FLUSH` |
+| **CS-3 (Multi-Pipe)** | `g6lc_apu_rast` single-instance ceiling (`S_SCAN`+`S_F`+`S_ROP`) | Instantiate `RastPipes ∈ {1, 2, 4}` screen-space 16×16 tile-partitioned rasterizers, each owning a disjoint `TileBuf` + `RopWc` slice | `RastPipes` (`{1,2,4}`) | `~P×` linear scaling of scan, interp, Early-Z, and ROP | Disjoint `(tile_x, tile_y) mod P` guarantees zero inter-pipe pixel hazards |
+| **CS-4 (FP9 Tex)** | `g6lc_apu_shwave::W_TX*` (`207` `P10` locks, `LANE:ser`) | Wire existing `g6lc_apu_tex_unit` (95 nodes, 2-way cache + BC1–BC7) to `shcore` so texture fetches stream across lanes with cache hit in `~2–4 cy` | `TexUnitEn` (`0/1`) | `~5–10×` texture-heavy shader speedup | Cache invalidate on image barrier / transfer write |
+| **CS-5 (TP3 Wave Pipe)** | `g6lc_apu_shwave::fs_exec` (`26–42%` of frame, `~4 cy/inst`) | Banked RF (`TP3a`) + pipelined decode-ahead / 1-inst/clk wave issue (`TP3`) across active waves | `WavePipeEn` (`0/1`) | `~4 → 1.2–1.5 cy/inst` (`~2.7–3.3×` shader IPC) | Scoreboard preserves RAW/WAW per-wave register hazards |
+| **CS-6 (FP4 Vtx Burst)** | `g6lc_apu_rast` vertex gather + `cmdexec` (`9–15%` of frame) | Multi-beat NR1 burst vertex-attribute gather (`S_DR_*`) + descriptor-record burst prefetch in `cmdexec` | `VtxBurstEn` (`0/1`) | `~2–3×` vertex fetch & draw-setup reduction | 4 KiB AXI boundary clamp; exact attribute alignment |
+| **CS-7 (NR1 Credits)** | `g6lc_apu_apmem` (`60` `P10` locks, `ARB:8to1`) | Allow `MemOutstPerPort ∈ {1, 2, 4}` outstanding tagged requests per requester port using existing NR1 slot table | `MemOutstPerPort` (`{1,2,4}`) | Hides `MEM:rt` under `ShaderCores ≥ 8` & `RastPipes ≥ 2` | Per-port address-hazard table + fence drain on all in-flight tags |
+
+### 7.1 Extrapolated Theoretical FPS Ladder (`1920×1080`, 500k tris, 2.5× overdraw, 64 FS insts @ 1 GHz)
+
+| Step | Configuration | Total Frame Cycles | Theoretical FPS @ 1 GHz | Dominant Remaining Wall | Provenance |
+|---|---|---:|---:|---|---|
+| **R0** | `ApuVenus` (legacy baseline) | `1,534 M` | `0.65 FPS` | Fragment shading (`57%`) | `[ANALYTICAL MODEL]` |
+| **R1** | `ApuVenusPerf` (current Wave-3 RTL) | `411.2 M` | `2.43 FPS` | Balanced FS (`42%`) / Scan+Interp (`42%`) | `[ANALYTICAL MODEL]` |
+| **R2** | `ApuVenusPerf` + **CS-1** (`InterpPipeEn=1`) + **CS-2** (`RopWcEn=1`) | `~245 M` | `~4.1 FPS` | Fragment shading (`~71%`) | `[PROJECTED SCHEME]` |
+| **R3** | R2 + `ShaderCores=8` + **CS-5** (`WavePipeEn=1`) + **CS-4** (`TexUnitEn=1`) | `~95 M` | `~10.5 FPS` | Vertex gather (`~34%`) + Scan (`~28%`) + FS (`~34%`) | `[PROJECTED SCHEME]` |
+| **R4** | R3 + **CS-3** (`RastPipes=4`) + **CS-6** (`VtxBurstEn=1`) + **CS-7** (`MemOutstPerPort=4`) | `~28–36 M` | **`~28–36 FPS`** | Pipelined makespan balanced across FS / Scan / DRAM BW | `[PROJECTED SCHEME]` |
+| **R5** | R4 + `ShaderCores=16` (`128` lanes) + dual-channel `apmem` (`16 B/clk`) | `~16–20 M` | **`~50–62 FPS`** | Memory bandwidth / scene geometry | `[PROJECTED SCHEME]` |
+
+---
+
+## 8. Implementation-Order Heuristics & Segment Card
+
+### 8.1 Implementation-Order Heuristics (Ordinal, Not Weights)
+
+| Trigger | Priority | Smallest Useful Action | Reject / Defer When |
+|---|---|---|---|
+| `scan_and_interp > 40%` of frame (`ApuVenusPerf` / `Ultra`) | **1 (Highest)** | **CS-1 (`InterpPipeEn`)**: decouple `S_F_*` into streaming 1-pix/clk pipe | Do not add `ShaderCores > 8` before CS-1 lands |
+| `S_ROP` memory transactions serialize `apmem` | **2** | **CS-2 (`RopWcEn`)**: wire existing `g6lc_apu_rop_wc` into `g6lc_apu_rast` | Defer multi-pipe ROP until single-pipe WC is verified bit-exact |
+| `W_TX*` stalls on textured 3D scenes | **3** | **CS-4 (`TexUnitEn`)**: wire existing `g6lc_apu_tex_unit` into `g6lc_apu_shcore` | Defer anisotropic/trilinear until bilinear+BC1–7 path closes |
+| `fs_exec > 50%` after CS-1/CS-2 | **4** | **CS-5 (`WavePipeEn`)**: banked RF + decode-ahead in `g6lc_apu_shwave` | Never drop RAW/WAW hazard checks; keep `default=0` bit-exact |
+| Single-rasterizer scan/setup caps FPS at `>10 FPS` | **5** | **CS-3 (`RastPipes=2/4`)** + **CS-6 (`VtxBurstEn`)** + **CS-7 (`MemOutstPerPort`)** | Do not partition tiles without per-tile flush/barrier proof |
+
+### 8.2 Segment Card (`CYC-FPS-2026-12-21`)
+
+- **Question:** Excluding FO4 reduction, which intrinsic cycle bottlenecks limit LibreCore APU graphics FPS today, how do all 10 current throughput knobs scale across the pipeline, and what cycle-centric architecture schemes reach 30–60 FPS?
+- **Envelope:** 12 core APU graphics RTL modules (`corev_apu/apu/g6lc_apu_*.sv`), `sv-timing` read-only structural analysis (`ir-v6`, `delay-v51`), measured `tb_g6lc_apu_rast` (97 cases), calibrated `apu_fps_model.py` (`1920×1080` / `2560×1080` @ 1 GHz).
+- **Observations:** `sv-timing` reveals 4 monolithic single-FSM sequencers (`vnfront` 3,133 nodes, `rast` 2,526 nodes / 256 states, `shwave` 2,476 nodes / 275 states / 207 `P10` locks, `cmdexec` 1,752 nodes) alongside 4 lean streaming blocks (`shcluster`, `tex_unit`, `tile_buf`, `rop_wc`), two of which (`tex_unit`, `rop_wc`) are not yet wired into the hot paths. Wave-3 measured RTL cuts rasterizer cycles by `−32.6%` (`3.13M → 2.11M`), lifting 1080p theoretical FPS from `0.65` to `2.43` (`ApuVenusPerf`) and `2.78` (`ApuVenusUltra` 2560×1080), where `scan+interp` becomes `63.9%` of the frame.
+- **Discriminator:** Any optimization must reduce `C_frame` on bit-exact checked Verilator runs (`run-apu-rast.sh` / `run-apu-perf.sh`) at constant clock frequency while keeping default `apu_cfg_t` (`0`) cycle- and bit-identical.
+- **Limits:** `sv-timing` provides structural path/lock visibility, not STA sign-off; projected `CS-1..CS-7` FPS figures are analytical bounds pending RTL implementation and synthesis area/timing verification.
+- **Next artifact:** Implement **CS-1 (`InterpPipeEn`)** and **CS-2 (`RopWcEn`)** behind `apu_cfg_t` knobs with A/B bit-exact `tb_g6lc_apu_rast` cycle verification.
+
+---
+
+## 9. Wave-4 Implementation & Measured RTL Validation (`InterpPipeEn`, `VtxBurstEn`, `RopWcEn`)
+
+Following the heuristics in §8.1, three Wave-4 cycle-centric knobs were implemented in
+`corev_apu/apu/g6lc_apu_rast.sv` and plumbed through `apu_cfg_t` (`g6lc_apu_cfg_pkg.sv` →
+`g6lc_apu_sys` → `g6lc_apu_vgsys` → `g6lc_apu_vgtop` → `g6lc_apu_rast`), with all knobs
+defaulting to `0` (exact legacy behavior) and legality-checked in
+`verif/tb/apu/tb_apu_cfg_throughput.sv` (**85/85 checks PASS**).
+
+### 9.1 Measured `tb_g6lc_apu_rast` A/B Results (97 Cases, Bit-Exact) `[MEASURED RTL]`
+
+| Configuration | Knobs (beyond `CB=8, SQ=2, IFMA=4, RF=1`) | Total Cycles | Delta vs Legacy | Delta vs Wave-3 | Checks |
+|---|---|---:|---:|---:|---:|
+| **Legacy default** | all `0` | **`3,131,832`** | `0.0%` | — | `70,816` PASS |
+| **Wave-3 Fast-pipe** | `IP=0, VB=0, RWC=0` | `2,112,037` | `−32.6%` (`1.48×`) | `0.0%` | `70,816` PASS |
+| **Wave-4 Optimal (`Perf`/`Ultra` rast pipe)** | **`IP=1, VB=1, RWC=0`** | **`2,009,851`** | **`−35.8%` (`1.56×`)** | **`−102,186` (`−4.8%`)** | **`70,816` PASS** |
+| **Wave-4 Diagnostic w/ `RopWcEn=1`** | `IP=1, VB=1, RWC=1` | `2,176,194` | `−30.5%` | `+166,343` vs `RWC=0` | `70,816` PASS |
+
+- **`InterpPipeEn=1` (CS-1a):** Fuses `S_F_V0` `ik_q==4` with `S_F_VW0`, overlaps `S_F_VW1` with next-varying `op0` pre-issue, pre-issues `op0` in `S_F_LSET`, and runs 3-lane `S_F_WB0` + `S_F_WB1/WB3` fusion — cutting **`interp` from `1,213,291 → 1,113,708` (`−99,583` cycles, `−8.2%`)** with zero extra FMA units and 100% IEEE-754 bit-exactness.
+- **`VtxBurstEn=1` (CS-6):** Converts multi-beat windowed vertex attribute gather (`S_GA_RD`, 4 KiB clamped) into single NR1 read bursts — cutting **`gather` from `59,891 → 57,227` (`−2,664` cycles, `−4.4%`)** on the microbench (larger wins on vertex-heavy 3D meshes).
+- **Measured Architectural Finding — `RopWcEn=1` Single-Port Read-Interleave Wall:**
+  Wiring `g6lc_apu_rop_wc` onto `g6lc_apu_rast`’s single shared `mp_req_o` port is 100% bit-exact (`70,816` checks PASS) and Yosys-clean, **but adds `+166,343` cycles** (`merge +93,819`, `mpw +133,804`) because every `S_MPW` read (`S_ROP_RB`, `S_PR_VB`, `S_GA_RD`) forces `wc_flush_w` to drain the write combiner synchronously before the read can issue.
+  - **Action taken:** `RopWcEn` remains a legal, verified opt-in knob (`default=0`) and is set to **`0` on `ApuVenusPerf` and `ApuVenusUltra`** (which enable `InterpPipeEn=1` and `VtxBurstEn=1`).
+  - **Structural lesson for CS-2:** `g6lc_apu_rop_wc` only unlocks its `4–8×` write-coalescing win once ROP writes have a **dedicated write port** (decoupled from `S_ROP_RB`/`S_PR_VB` reads) or **batched FS-out reads** so reads stop flushing the combiner every pixel.
+
+### 9.2 Synthesis & Regression Gate Summary `[MEASURED RTL]`
+- **Yosys `read_slang` + `synth -noabc` + `check -assert` + `select -assert-none t:$dlatch`** (`g6lc_apu_rast_fixture`, all Wave-4 knobs enabled): **`RC=0`, `0` problems, `0` latches, `493,353` cells** (`+10,348` vs Wave-3).
+- **Regressions:** `tb_apu_cfg_throughput` (`85` checks PASS), `run-apu-vgctl.sh` (`43` cases PASS), `run-apu-shcluster.sh` (`390` checks PASS), and `g6lc_apu_sys` (`ApuVenusPerf`) Verilator lint (`0` errors in modified files).
+
+---
+
+## 10. Wave-5 Cycle-Centric RTL Optimization (`1/wsum` Divider Skip & Overlap, `S_F_PXI+PY2` Fusion, `S_ROP_WR→S_MPW` Bypass)
+
+Building directly on Wave-4's `InterpPipeEn` and `RopFastEn` knobs (**zero new `apu_cfg_t` fields, zero extra FMA/divider units, exact legacy `default=0`**):
+
+- **5A (`need_rs_w` divider skip):** When `!((|fs_bary_mask) || (|(varm_q & ~fs_per_vtx_mask)))`, skips the unused 14-cycle `DIV(1.0, WSUM)` completely (`FragCoord.w` is already `wsum`).
+- **5B (`rdiv_q` ↔ `S_F_V0` `op0..op2` overlap + `S_F_LSET` skip):** `S_F_W1` dispatches directly into `S_F_V0` (`op0` pre-issued) without waiting for `rdiv_q`, overlapping 3–5 cycles of divider latency behind `op0..op2` and only checking `!rdiv_q` at `op3` (`ik_q == 3 / 5`), plus direct `S_F_W1 → S_F_WB1` pre-issue for barycentric draws.
+- **5C (`S_F_PXI + S_F_PY2` fusion):** Executes both `f_pxc(px_q)`/`f_pxc(py_q)` and depth-bounds/early-Z dispatch in 1 cycle (`−1 cy/fragment`).
+- **5E (`S_ROP_WR → S_MPW` bypass + dual-helper skip):** Directly launches the next `S_ROP_RB` read from `S_ROP_WR` when the next cursor is live, skipping `S_ROP_R0`, and skips 2 consecutive helper fragments/cycle in `S_ROP_R0`.
+
+### 10.1 Measured Wave-5 RTL & Calibrated FPS Summary `[MEASURED RTL]` / `[ANALYTICAL MODEL]`
+
+| Mode | Total Cycles (`tb_g6lc_apu_rast`, 97 cases) | vs Legacy (`3,131,832`) | vs Wave-4 (`2,009,851`) | Checks |
+|---|---:|---:|---:|---:|
+| **Legacy default** | **`3,131,832`** | `0.0%` | — | `70,816` PASS |
+| **Wave-5 Fast-pipe (`IP=1, VB=1, RWC=0`)** | **`1,869,920`** | **`−40.3%` (`1.67×`)** | **`−139,931` (`−7.0%`)** | **`70,816` PASS** |
+| **Wave-5 Full-perf (`+ TB=1, VTX=32`)** | **`1,968,260`** | **`−37.2%` (`1.59×`)** | — | **`70,817` PASS** |
+
+- **`interp`:** `1,767,215 (legacy) → 1,213,291 (W3) → 1,113,708 (W4) → 975,231 (W5)` (**`−44.8%` total, `−12.4%` in Wave-5 alone**).
+- **`merge`:** `956,694 (legacy) → 582,303 (W3) → 580,637 (W5)` (**`−39.3%` total**).
+- **Yosys `read_slang` + `synth -noabc` + `check -assert` + `select -assert-none t:$dlatch`** (`g6lc_apu_rast_fixture`, Wave-5 full-perf): **`RC=0`, `0` problems, `0` latches, `491,784` cells** (`−1,569` cells vs Wave-4); Verilator `--lint-only -Wall`: `0` diagnostics in `g6lc_apu_rast.sv`.
+- **Calibrated `apu_fps_model.py` (1 GHz, 500k tris, 2.5× overdraw, 64 FS insts):** `ApuVenusPerf` (1080p) **`2.53 FPS`** (`394.8 M` cy, **`3.89×`**); `ApuVenusUltra` (2560×1080) **`2.96 FPS`** (`337.4 M` cy, **`4.55×`**, `~6.1×`/px).
+
+---
+
+## 11. Wave-6 Separation of Concerns & Area-Proportional Multiplier Scaling (`g6lc_apu_rast_cluster`, `RastPipes ∈ {1, 2, 4}`)
+
+To evaluate how far replication scales performance proportionally with cell area, we
+implemented `corev_apu/apu/g6lc_apu_rast_cluster.sv` (drop-in cluster wrapper mirroring
+`g6lc_apu_shcluster`) with screen-space 16-row tile-strip partitioning (`f_pipe_owns_y` on
+`y[4]` / `y[5:4]`) inside `g6lc_apu_rast.sv`, plumbed `apu_cfg_t.RastPipes ∈ {0→1, 1, 2, 4}`
+across the SoC (`tb_apu_cfg_throughput`: **`94/94` checks PASS**), and measured both
+bit-exact cycles and Yosys cell area across `1`, `2`, and `4` pipes.
+
+### 11.1 Measured `tb_g6lc_apu_rast` Scaling & Area Proportionality `[MEASURED RTL]`
+
+| Mode | `RastPipes` | Total Cycles (97 cases) | vs 1-Pipe | vs Legacy (`3,131,832`) | Yosys Cells (`0` latches) | Area vs 1-Pipe | Checks (`QSTAT` exact) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Legacy default** | 1 (knobs `0`) | **`3,131,832`** | — | `1.00×` | — | — | `70,816` PASS |
+| **Wave-6 Fast** | `1` (`gen_single`) | `1,869,920` | `1.00×` | `1.67×` (`−40.3%`) | `493,243` (+0.3% wrap) | `1.00×` | `70,816` PASS |
+| **Wave-6 Cluster** | **`2`** | **`1,571,874`** | **`1.19×`** | **`1.99×` (`−49.8%`)** | **`996,194`** | **`2.02×`** | **`70,816` PASS** |
+| **Wave-6 Cluster** | `4` | `1,657,307` | `1.13×` | `1.89×` (`−47.1%`) | `~4.0×` | `~4.0×` | `70,816` PASS |
+
+### 11.2 Separation-of-Concerns Diagnosis (Why `2×` Area Gave `1.19×` and `4×` Regressed)
+
+`PERFR` stage counters across `1 → 2 → 4` pipes pinpoint the exact two remaining coupling walls:
+- **Duplicated Geometry Front-End:** `gather` (`57k → 140k → 516k`) and `setup` (`73k → 152k → 340k`) run redundantly on every pipe instead of once per primitive.
+- **Shared Single Memory Port (`mp_req_o[3]`):** `mpw` (`376k → 516k → 874k`) serializes all pipes' vertex gather, setup prefetch, FS-out reads, and ROP writes onto one arbitrated port.
+
+**Preset Decision & Next Separation Seam:**
+- Both **`ApuVenusPerf`** and **`ApuVenusUltra`** set **`RastPipes = 2`** (capturing the measured `1.99×` optimum without paying `4×` area for a regression; `RastPipes = 4` remains legal for huge-triangle fill-bound workloads). Calibrated `apu_fps_model.py` reaches **`2.89 FPS`** (`4.43×`) on `ApuVenusPerf` (1080p) and **`3.66 FPS`** (`5.62×` / `~7.5×`/px) on `ApuVenusUltra` (2560×1080).
+- **To unlock true linear `K×` performance for `K×` multiplier area**, the next architectural split must decouple:
+  1. **1 shared Geometry Front-End (`g6lc_apu_geom_fe`)** running `gather` + `VS` + `clip` + `setup` once per primitive and broadcasting compact post-setup triangle descriptors into per-pipe FIFOs, from
+  2. **`K` lightweight Pixel Back-Ends (`g6lc_apu_pix_be[0..K-1]`)**, each owning a disjoint 16-row tile strip, its own `TileBuf` + quad-FMA + ROP, and its **own dedicated `g6lc_apu_apmem` port** (halving per-pipe cell area while eliminating `mpw` contention).
+
+---
+
+## 12. Wave-7 Front-End/Back-End Separation & Dedicated-Port Scaling (`7A`, `7B`, `7C`)
+
+Implemented the next separation seam across `g6lc_apu_rast.sv` and `g6lc_apu_rast_cluster.sv`:
+- **7A (Shared Geometry Front-End Broadcast):** Pipe 0 executes `gather` + `VS` + `VtxCache` + `TessGs` once per batch and broadcasts `{vso_base, brk, nv, fault, discard}` to Pipes `1..N-1` (which skip `S_GA_*`/`S_VS_*` via `S_FE_WAIT`, synchronize at `S_BATSYNC`, and elaborate with `VtxCacheEntries=0, TessGsEn=0`).
+- **7B (Early Bbox-Strip Cull at `S_PR_BBX`):** `f_pipe_owns_bbox(blo_y, bhi_y)` culls non-intersecting triangles before `S_PR_RCI` (`1/area` DIV) and `S_PR_VF` varying prefetch.
+- **7C (Dedicated Per-Pipe Memory Ports, `MpPorts`):** Parameterized `g6lc_apu_rast_cluster` (`MpPorts=1` default for `vgtop`, `MpPorts=RastPipes` for dedicated per-pipe ports).
+
+### 12.1 Measured 6-Mode `tb_g6lc_apu_rast` & Yosys Verification `[MEASURED RTL]`
+
+| Mode (`run-apu-rast.sh`, 97 cases) | `RastPipes / MpPorts` | Total Cycles | vs 1-Pipe | vs Legacy | `gather` | `mpw` | Yosys Cells (`0` latches) | Checks (`QSTAT` exact) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **Legacy default** | `1 / 1` (knobs `0`) | **`3,131,832`** | — | `1.00×` | `59,891` | `350,722` | — | `70,816` PASS |
+| **W7 1-pipe fast** | `1 / 1` | `1,869,920` | `1.00×` | `1.68×` | `57,227` | `375,558` | `493,029` | `70,816` PASS |
+| **W7 2p shared-mp** | `2 / 1` | **`1,554,637`** | **`1.20×`** | **`2.01×`** | **`57,227`** | `465,327` | **`989,571`** (`−6,623` vs W6) | `70,816` PASS |
+| **W7 4p shared-mp** | `4 / 1` | `1,568,496` | `1.19×` | `2.00×` | **`57,227`** (`−89%` vs W6) | `545,766` | — | `70,816` PASS |
+| **W7 2p dedicated-mp** | **`2 / 2`** | **`1,424,070`** | **`1.31×`** | **`2.20×` (`−54.5%`)** | **`57,227`** | **`386,907`** | — | `70,816` PASS |
+| **W7 4p dedicated-mp** | `4 / 4` | `1,424,070` | `1.31×` | `2.20×` | **`57,227`** | `407,361` | — | `70,816` PASS |
+
+- **Regressions:** `tb_apu_cfg_throughput` (`94` checks), `run-apu-vgctl.sh` (`43` cases), `run-apu-shcluster.sh` (`390` checks), and `g6lc_apu_sys` (`ApuVenusPerf`) Verilator lint all **PASS**.
+- **Next architectural wall proved by `2pd == 4pd == 1,424,070`:** With `gather`/`VS` shared (`57,227` flat) and `mp` ports dedicated (`mpw` down `−78k..−138k`), the remaining serial ceiling is (1) SoC-side `vgtop` wiring `RastPipes` dedicated `apmem` ports (today `vgtop` uses `MpPorts=1`), and (2) the single `sh_work` dispatch port into `g6lc_apu_shcluster` (`work_ready_o = (inflight_q == 0)`), which accepts only one graphics wave batch at a time across all raster pipes. Allowing `g6lc_apu_shcluster` to accept concurrent graphics wave batches from multiple `RastPipes` onto idle `ShaderCores` is the next clean separation seam to unlock `4+` pipe scaling.

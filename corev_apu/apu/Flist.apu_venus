@@ -61,6 +61,8 @@ ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vnfront_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_vgpages_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_mp_pkg.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/include/g6lc_apu_rast_pkg.sv
+// g6lc_apu_rop_wc imports g6lc_apu_mp_pkg — must follow the package defs.
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rop_wc.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_vndec.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_vnrep.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_objmem.sv
@@ -76,6 +78,7 @@ ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_vnpump.sv
 // Flist.apu_axi earlier in the including flist
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_xfer.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rast.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_rast_cluster.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_doneq.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_vgtop.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_apmem.sv

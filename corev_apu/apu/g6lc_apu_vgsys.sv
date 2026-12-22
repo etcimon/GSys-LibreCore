@@ -91,7 +91,22 @@ module g6lc_apu_vgsys
   // FP10-B: on-chip tile buffer + 4x4 HiZ early-reject (via vgtop->rast)
   parameter bit          TileBufEn = 1'b0,
   // W8: post-VS TES/GS vertex stages (via vgtop->rast)
-  parameter bit          TessGsEn = 1'b0
+  parameter bit          TessGsEn = 1'b0,
+  // FP3/RP5 throughput (via vgtop): shader lanes per core (shcluster),
+  // rasterizer NR1 clear-burst beats and dual-quad scan quads (rast).
+  // Defaults keep the legacy single-issue shape.
+  parameter int unsigned ShaderLanes     = 8,
+  parameter int unsigned ClearBurstBeats = 1,
+  parameter int unsigned ScanQuadsPerClk = 1,
+  // FP6-B/RP6-C second throughput wave (via vgtop -> rast).
+  parameter int unsigned InterpFmaLanes  = 2,
+  parameter bit          RopFastEn       = 1'b0,
+  // Wave-4 cycle-centric knobs (via vgtop -> rast).
+  parameter bit          InterpPipeEn    = 1'b0,
+  parameter bit          RopWcEn         = 1'b0,
+  parameter bit          VtxBurstEn      = 1'b0,
+  // Wave-6: parallel raster pipes (via vgtop -> rast_cluster).
+  parameter int unsigned RastPipes       = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -384,6 +399,15 @@ module g6lc_apu_vgsys
       .MpBurstEn(MpBurstEn),
       .TileBufEn(TileBufEn),
       .TessGsEn(TessGsEn),
+      .ShaderLanes(ShaderLanes),
+      .ClearBurstBeats(ClearBurstBeats),
+      .ScanQuadsPerClk(ScanQuadsPerClk),
+      .InterpFmaLanes(InterpFmaLanes),
+      .RopFastEn(RopFastEn),
+      .InterpPipeEn(InterpPipeEn),
+      .RopWcEn(RopWcEn),
+      .VtxBurstEn(VtxBurstEn),
+      .RastPipes(RastPipes),
       .ApuCfg(ApuCfg)) i_top (
       .clk_i(clk_i), .rst_ni(eng_rst_n), .testmode_i(testmode_i),
       .chain_valid_i(vw_chain_v), .chain_ready_o(vw_chain_rdy),
@@ -515,7 +539,16 @@ module g6lc_apu_vgsys_fixture
   parameter bit          WorkSink = 1'b1,
   parameter bit          MpBurstEn = 1'b1,
   parameter bit          TileBufEn = 1'b0,
-  parameter bit          TessGsEn = 1'b0
+  parameter bit          TessGsEn = 1'b0,
+  parameter int unsigned ShaderLanes     = 8,
+  parameter int unsigned ClearBurstBeats = 1,
+  parameter int unsigned ScanQuadsPerClk = 1,
+  parameter int unsigned InterpFmaLanes  = 2,
+  parameter bit          RopFastEn       = 1'b0,
+  parameter bit          InterpPipeEn    = 1'b0,
+  parameter bit          RopWcEn         = 1'b0,
+  parameter bit          VtxBurstEn      = 1'b0,
+  parameter int unsigned RastPipes       = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -582,5 +615,14 @@ module g6lc_apu_vgsys_fixture
     .ShaderCores(ShaderCores),
     .WorkSink(WorkSink), .MpBurstEn(MpBurstEn),
     .TileBufEn(TileBufEn),
-    .TessGsEn(TessGsEn)) i_dut (.*);
+    .TessGsEn(TessGsEn),
+    .ShaderLanes(ShaderLanes),
+    .ClearBurstBeats(ClearBurstBeats),
+    .ScanQuadsPerClk(ScanQuadsPerClk),
+    .InterpFmaLanes(InterpFmaLanes),
+    .RopFastEn(RopFastEn),
+    .InterpPipeEn(InterpPipeEn),
+    .RopWcEn(RopWcEn),
+    .VtxBurstEn(VtxBurstEn),
+    .RastPipes(RastPipes)) i_dut (.*);
 endmodule

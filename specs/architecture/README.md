@@ -162,7 +162,10 @@ Verilator optimizations (`verif/apu/verilator/apu_cts_isolated_perf.lua`).
 throughput change (ledger diff empty incl. the fails-if-removed controls, Gate 1 across
 geometries, no `FORBIDS` crossed, identical checked work), the counters (W1.5), the frozen
 baseline on checked work (W1.6), the knob table per card, and the scaling order behind the
-CTS fence.
+CTS fence. `cycle-centric-fps-analysis.md` adds the `sv-timing` structural execution-path
+audit (excluding FO4 reduction), `G6LC cyc-stack` perf-like call-stack cycle profiles,
+end-to-end graphics pipeline parameterization/scaling laws, and cycle-centric FPS schemes
+(`CS-1`..`CS-7`).
 
 ## Cross-cutting pattern cards (apply to every file)
 

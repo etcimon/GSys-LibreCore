@@ -957,6 +957,31 @@ package g6lc_apu_cfg_pkg;
     logic        VenusEn;
     // Internal ordered pixel experiment; does not change device discovery.
     logic        OrderedQuadsEn;
+    // ---- APU throughput / performance group (FP3/RP5/TP5 scaling) ----
+    // Venus-only; every field defaults to 0 = legacy single-issue behaviour
+    // so all existing presets stay bit-identical. Legal ranges are enforced
+    // by apu_cfg_legal (rejected when !VenusEn).
+    int unsigned ShaderCores;      // 0->1, else pow2 in {1,2,4,8,16}
+    int unsigned ShaderLanes;      // 0->8, else {4,8} (shwave ls_lane_q[2:0])
+    int unsigned MaxWaves;         // 0->32, else pow2 in {8,16,32,64}
+    logic        TileBufEn;        // FP10-B 16x16 tile buffer + 4x4 HiZ
+    int unsigned VtxCacheEntries;  // 0=off, else {16,32,64} (TP5 cache)
+    int unsigned ClearBurstBeats;  // 0->1, else {1,2,4,8} (FP3 NR1 burst)
+    int unsigned ScanQuadsPerClk;  // 0->1, else {1,2}   (RP5 dual-quad)
+    logic        TessGsEn;         // hardware TES+GS
+    // FP6-B/RP6-C second throughput wave. 0 = legacy default so every
+    // existing preset stays bit-identical; legal ranges enforced by
+    // apu_cfg_legal (rejected when !VenusEn).
+    int unsigned InterpFmaLanes;   // 0->2, else {2,4} (FP6-B quad-FMA interp)
+    logic        RopFastEn;        // FP10-C ROP fast path (ca skip + read burst)
+    // Wave-4 cycle-centric knobs (CS-1/CS-2/CS-6). 0 = legacy bit- and
+    // cycle-identical; legal ranges enforced by apu_cfg_legal.
+    logic        InterpPipeEn;     // CS-1 interp state fusion (needs IFMA>=4)
+    logic        RopWcEn;          // CS-2 NR1 write-combiner on the wq
+    logic        VtxBurstEn;       // CS-6 multi-beat vertex gather burst
+    // Wave-6 separation-of-concerns: parallel raster pipes. 0->1, else
+    // {1,2,4} (g6lc_apu_rast_cluster fan-out over 16-row screen strips).
+    int unsigned RastPipes;        // 0->1, else {1,2,4}
     // HostVisible (hvis): RESOURCE_CREATE_BLOB map into that SHM and CTX_CREATE context_init Venus. Default-off. FeatureVirgl stays illegal.
     logic        HvisEn;
     // VenusCs (vncs): HOST_VISIBLE ring CREATE_MODULE/DISPATCH into SpirvSubset. Default-off. FeatureVirgl stays illegal.
@@ -1709,6 +1734,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b0,
       VenusEn:            1'b0,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2317,6 +2356,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b0,
       VenusEn:            1'b0,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2929,6 +2982,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b1,
       VenusEn:            1'b1,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -3536,6 +3603,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b0,
       VenusEn:            1'b0,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4143,6 +4224,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b0,
       VenusEn:            1'b0,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4750,6 +4845,20 @@ package g6lc_apu_cfg_pkg;
       ShmEn:              1'b0,
       VenusEn:            1'b0,
       OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4925,8 +5034,90 @@ package g6lc_apu_cfg_pkg;
   endfunction
   localparam apu_cfg_t ApuVenusDisplayUwfhd = apu_venus_display_uwfhd_cfg();
 
+  // FP3/RP5/TP5 throughput preset on the 1080p display panel: 4 shader
+  // cores x 8 lanes, 32 waves, 16x16 tile buffer + 4x4 HiZ, 32-entry
+  // post-transform vertex cache, 8-beat NR1 clear bursts, dual-quad
+  // empty-span scan skip. Hardware TES/GS stays off.
+  function automatic apu_cfg_t apu_venus_perf_cfg();
+    apu_cfg_t c;
+    c                 = ApuVenusDisplay;
+    c.ShaderCores     = unsigned'(4);
+    c.ShaderLanes     = unsigned'(8);
+    c.MaxWaves        = unsigned'(32);
+    c.TileBufEn       = 1'b1;
+    c.VtxCacheEntries = unsigned'(32);
+    c.ClearBurstBeats = unsigned'(8);
+    c.ScanQuadsPerClk = unsigned'(2);
+    c.TessGsEn        = 1'b0;
+    c.InterpFmaLanes  = unsigned'(4);
+    c.RopFastEn       = 1'b1;
+    c.InterpPipeEn    = 1'b1;
+    c.RopWcEn         = 1'b0;
+    c.VtxBurstEn      = 1'b1;
+    c.RastPipes       = unsigned'(2);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusPerf = apu_venus_perf_cfg();
+
+  // Ultra throughput preset on the 2560x1080 UW-FHD panel: 8 shader cores
+  // x 8 lanes, 64 waves, tile buffer + HiZ, 64-entry vertex cache,
+  // 8-beat clear bursts, dual-quad scan skip, hardware TES/GS enabled.
+  function automatic apu_cfg_t apu_venus_ultra_cfg();
+    apu_cfg_t c;
+    c                 = ApuVenusDisplayUwfhd;
+    c.ShaderCores     = unsigned'(8);
+    c.ShaderLanes     = unsigned'(8);
+    c.MaxWaves        = unsigned'(64);
+    c.TileBufEn       = 1'b1;
+    c.VtxCacheEntries = unsigned'(64);
+    c.ClearBurstBeats = unsigned'(8);
+    c.ScanQuadsPerClk = unsigned'(2);
+    c.TessGsEn        = 1'b1;
+    c.InterpFmaLanes  = unsigned'(4);
+    c.RopFastEn       = 1'b1;
+    c.InterpPipeEn    = 1'b1;
+    c.RopWcEn         = 1'b0;
+    c.VtxBurstEn      = 1'b1;
+    c.RastPipes       = unsigned'(2);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusUltra = apu_venus_ultra_cfg();
+
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
+  endfunction
+
+  // Effective throughput values: a 0 field selects the legacy default so
+  // every existing preset elaborates to its historical single-issue shape.
+  function automatic int unsigned apu_eff_shader_cores(input apu_cfg_t cfg);
+    return (cfg.ShaderCores == 0) ? 1 : cfg.ShaderCores;
+  endfunction
+  function automatic int unsigned apu_eff_shader_lanes(input apu_cfg_t cfg);
+    return (cfg.ShaderLanes == 0) ? 8 : cfg.ShaderLanes;
+  endfunction
+  function automatic int unsigned apu_eff_max_waves(input apu_cfg_t cfg);
+    return (cfg.MaxWaves == 0) ? 32 : cfg.MaxWaves;
+  endfunction
+  function automatic int unsigned apu_eff_clear_burst(input apu_cfg_t cfg);
+    return (cfg.ClearBurstBeats == 0) ? 1 : cfg.ClearBurstBeats;
+  endfunction
+  function automatic int unsigned apu_eff_scan_quads(input apu_cfg_t cfg);
+    return (cfg.ScanQuadsPerClk == 0) ? 1 : cfg.ScanQuadsPerClk;
+  endfunction
+  function automatic int unsigned apu_eff_interp_fma_lanes(input apu_cfg_t cfg);
+    return (cfg.InterpFmaLanes == 0) ? 2 : cfg.InterpFmaLanes;
+  endfunction
+  function automatic bit apu_eff_interp_pipe_en(input apu_cfg_t cfg);
+    return cfg.InterpPipeEn;
+  endfunction
+  function automatic bit apu_eff_rop_wc_en(input apu_cfg_t cfg);
+    return cfg.RopWcEn;
+  endfunction
+  function automatic bit apu_eff_vtx_burst_en(input apu_cfg_t cfg);
+    return cfg.VtxBurstEn;
+  endfunction
+  function automatic int unsigned apu_eff_rast_pipes(input apu_cfg_t cfg);
+    return (cfg.RastPipes == 0) ? 1 : cfg.RastPipes;
   endfunction
 
   function automatic bit addr_aligned(
@@ -5007,6 +5198,41 @@ package g6lc_apu_cfg_pkg;
     logic [63:0] desired;
     desired = apu_desired_features(cfg);
     if (cfg.OrderedQuadsEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    // Throughput group is Venus-only: any non-legacy value without VenusEn
+    // is illegal; with VenusEn each knob must be inside its legal range.
+    if (!cfg.VenusEn) begin
+      if (cfg.ShaderCores != 0 || cfg.ShaderLanes != 0 || cfg.MaxWaves != 0 ||
+          cfg.TileBufEn || cfg.VtxCacheEntries != 0 ||
+          cfg.ClearBurstBeats != 0 || cfg.ScanQuadsPerClk != 0 ||
+          cfg.TessGsEn || cfg.InterpFmaLanes != 0 || cfg.RopFastEn ||
+          cfg.InterpPipeEn || cfg.RopWcEn || cfg.VtxBurstEn ||
+          cfg.RastPipes != 0)
+        return 1'b0;
+    end else begin
+      if (cfg.ShaderCores != 0 && !(pow2(cfg.ShaderCores) &&
+          cfg.ShaderCores >= 1 && cfg.ShaderCores <= 16)) return 1'b0;
+      if (!(cfg.ShaderLanes == 0 || cfg.ShaderLanes == 4 ||
+            cfg.ShaderLanes == 8)) return 1'b0;
+      if (cfg.MaxWaves != 0 && !(pow2(cfg.MaxWaves) &&
+          cfg.MaxWaves >= 8 && cfg.MaxWaves <= 64)) return 1'b0;
+      if (!(cfg.VtxCacheEntries == 0 || cfg.VtxCacheEntries == 16 ||
+            cfg.VtxCacheEntries == 32 || cfg.VtxCacheEntries == 64))
+        return 1'b0;
+      if (!(cfg.ClearBurstBeats == 0 || cfg.ClearBurstBeats == 1 ||
+            cfg.ClearBurstBeats == 2 || cfg.ClearBurstBeats == 4 ||
+            cfg.ClearBurstBeats == 8)) return 1'b0;
+      if (!(cfg.ScanQuadsPerClk == 0 || cfg.ScanQuadsPerClk == 1 ||
+            cfg.ScanQuadsPerClk == 2)) return 1'b0;
+      if (!(cfg.InterpFmaLanes == 0 || cfg.InterpFmaLanes == 2 ||
+            cfg.InterpFmaLanes == 4)) return 1'b0;
+      // Wave-4: InterpPipeEn pipelines the quad-FMA interp chain, so it
+      // requires the 4-lane FMA array; RopWcEn/VtxBurstEn are free knobs.
+      if (cfg.InterpPipeEn && apu_eff_interp_fma_lanes(cfg) < 4)
+        return 1'b0;
+      // Wave-6: the raster cluster fans out over {1,2,4} parallel pipes.
+      if (!(cfg.RastPipes == 0 || cfg.RastPipes == 1 ||
+            cfg.RastPipes == 2 || cfg.RastPipes == 4)) return 1'b0;
+    end
     if (!cfg.Enable) return 1'b1;
     if (cfg.NumQueues != APU_NUM_QUEUES) return 1'b0;
     if (!pow2(cfg.QueueDepth) || cfg.QueueDepth < 8 || cfg.QueueDepth > 1024)
