@@ -23,6 +23,14 @@
 
 </div>
 
+> [!WARNING]
+> **Available for Contracts, Information Requests & On-Demand Consultation**
+>
+> The developer of GSys LibreCore is open for engineering contracts, information requests, and on-demand consultation work:
+> - **Contact:** Etienne Cimon (Engineering)
+> - **Email:** [etienne@cimons.com](mailto:etienne@cimons.com)
+> - **Phone (9:00 AM – 5:00 PM EST):** [418-431-0381](tel:+14184310381) or [418-261-4923](tel:+14182614923)
+
 ---
 
 **GSys LibreCore** (shorthand **LibreCore**, code prefix **`G6LC`**) is a 6-stage RISC-V core that
