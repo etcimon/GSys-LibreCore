@@ -180,7 +180,7 @@ module frontend
   // ==================================================================
   // Response accept (the I$ return or a loop-buffer inject), unregistered feed
   logic [G6LCCfg.FETCH_WIDTH-1:0] icache_data;
-  logic icache_take;
+  logic icache_take /*verilator public_flat_rd*/;
   logic [G6LCCfg.VLEN-1:0] ftq_head_vaddr;
   logic ftq_head_taken;
   logic [G6LCCfg.VLEN-1:0] ftq_head_target;
@@ -535,11 +535,29 @@ module frontend
   logic lbuf_hit, lbuf_hold, lbuf_active, lbuf_consume, lbuf_inject;
   logic pf_req;
   logic [G6LCCfg.VLEN-1:0] pf_vaddr;
-  logic demand_req, demand_fire;
+  logic demand_req /*verilator public_flat_rd*/;
+  logic demand_fire;
   logic cf_hold_q, ftq_empty;
 
+  // Post-fetch-exception fetch hold: a fetch that returns an I$ exception must
+  // not be followed by the sequential +0x10/+0x20/... cascade — the faulting
+  // reply is the last I$ transaction until a redirect (flush/trap/mispredict/
+  // replay/reseed) re-seeds the stream. Registered so the suppression is a
+  // clean flop, not a same-cycle comb gate on the response-accept cone.
+  logic fe_ex_hold_q /*verilator public_flat_rd*/;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fe_ex_hold
+    if (!rst_ni) begin
+      fe_ex_hold_q <= 1'b0;
+    end else if (flush_i || is_mispredict || reseed_now || replay || replay_q ||
+                 smt_restore_flush || flush_bp_i) begin
+      fe_ex_hold_q <= 1'b0;
+    end else if (icache_take && icache_dreq_i.valid && icache_dreq_i.ex.valid) begin
+      fe_ex_hold_q <= 1'b1;
+    end
+  end
+
   if (!FtqEn) begin : gen_no_ftq
-    assign icache_dreq_o.req = instr_queue_ready & ~halt_frontend_i;
+    assign icache_dreq_o.req = instr_queue_ready & ~halt_frontend_i & ~fe_ex_hold_q;
     assign if_ready = icache_dreq_i.ready & instr_queue_ready & ~halt_frontend_i;
     assign ftq_full = 1'b0;
     assign ftq_head_valid = 1'b0;
@@ -598,13 +616,15 @@ module frontend
     // free space even if the pre-flush queue was full or held. The replay
     // reseed of the reference now arrives as a redirect record too.
     assign if_ready = (~ftq_full | reseed_now) & instr_queue_ready
-                      & ~halt_frontend_i & (~cf_hold_q | reseed_now);
+                      & ~halt_frontend_i & (~cf_hold_q | reseed_now)
+                      & (~fe_ex_hold_q | reseed_now);
     // Demand the I$ only when the loop buffer cannot supply the queue head.
     // hold_o covers the registered-hit in-flight cycle (hit lands next
     // cycle); hit_o/active_o cover the held registered hit.
     assign demand_req = ftq_head_valid & instr_queue_ready & ~halt_frontend_i
                         & ~lbuf_active & ~lbuf_hold
-                        & ~reseed_now & ~flush_i & ~replay_q & ~is_mispredict;
+                        & ~reseed_now & ~flush_i & ~replay_q & ~is_mispredict
+                        & ~fe_ex_hold_q;
     assign demand_fire = demand_req & icache_dreq_i.ready;
     // Pop only when the I$ accepts a demand request that is not being killed:
     // a pop under kill_s2 drops the redirect target and discards the miss
@@ -719,7 +739,7 @@ module frontend
     end
 
     // demand wins; FDIP only when demand is idle; loop-buffer hits skip the I$
-    assign icache_dreq_o.req = demand_req | pf_req;
+    assign icache_dreq_o.req = (demand_req | pf_req) & ~fe_ex_hold_q;
   end
 
   // Three mutually exclusive suppliers, priority-encoded rather than OR'd:

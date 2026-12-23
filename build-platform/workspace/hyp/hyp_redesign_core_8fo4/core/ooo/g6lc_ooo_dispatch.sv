@@ -786,6 +786,7 @@ module g6lc_ooo_dispatch
   logic [31:0]         cf_orig_q [CF_DEPTH][NP];
   logic [NP-1:0]       cf_valid_q [CF_DEPTH];
   logic [NP-1:0]       cf_bypass_q [CF_DEPTH];
+  logic [CF_DEPTH-1:0] cf_has_st_q;
   logic [CFW-1:0]      cf_wr_q, cf_pub_q;
   // memdep verdict side-write: the query fired at the capture edge and the
   // registered verdict lands one cycle later — carry the write position.
@@ -827,6 +828,7 @@ module g6lc_ooo_dispatch
           cf_orig_q[idx][p] <= dispatch_orig_i[p];
         end
         cf_valid_q[idx] <= dispatch_valid_i;
+        cf_has_st_q[idx] <= (|is_st);
       end
       if (slot_byp_we) begin
         cf_bypass_q[idx] <= md_predict_early;
@@ -2281,6 +2283,27 @@ module g6lc_ooo_dispatch
     assign memdep_st_pc[p] = grp_sbe_q[p].pc;
   end
 
+  // i_lsq.store_pending_o (store_pend) only reflects stores already allocated
+  // to the LSQ. Under DISPPIPE a store captured into the cfifo is invisible to
+  // store_pending_i for the capture->alloc window, so a dependent load queried
+  // there would bypass. cf_has_st_q latches per-slot store presence at capture
+  // and cf_slot_live marks the in-flight ring residency (cf_alloc_q..+cf_cnt_q);
+  // both are registered state, off the can_go/grp_go/dispatch_ack_o cones.
+  logic cf_st_pend;
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
+  logic [CF_DEPTH-1:0] cf_slot_live;
+  for (genvar idx = 0; idx < CF_DEPTH; idx++) begin : gen_cf_live
+    assign cf_slot_live[idx] = ({1'b0, (CFW'(idx) - cf_alloc_q)} < cf_cnt_q);
+  end
+  assign cf_st_pend = |(cf_has_st_q & cf_slot_live);
+`else
+  assign cf_st_pend = 1'b0;
+`endif
+
+  logic memdep_store_pend;
+  assign memdep_store_pend = store_pend || (|is_st) ||
+                             (|(grp_v_q & grp_is_st_q)) || cf_st_pend;
+
   logic [NP-1:0] md_query;
   logic [NP-1:0][G6LCCfg.VLEN-1:0] md_pc;
   for (genvar p = 0; p < NP; p++) begin : gen_md_q
@@ -2306,7 +2329,7 @@ module g6lc_ooo_dispatch
       .ld_pc_i   (md_pc),
       .train_valid_i(mem_violation_o),
       .train_pc_i  (mem_violation_pc),
-      .store_pending_i(store_pend),
+      .store_pending_i(memdep_store_pend),
       .stall_o   (md_stall_v),
       .predict_o (md_predict_v),
       .predict_early_o (md_predict_early)

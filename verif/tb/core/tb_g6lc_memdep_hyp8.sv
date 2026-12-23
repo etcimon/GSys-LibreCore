@@ -35,7 +35,7 @@ module tb_g6lc_memdep_hyp8;
 
   logic                   flush = 0, store_pend = 1'b1, train_v = 0;
   logic [C.VLEN-1:0]      train_pc = '0;
-  logic [NP-1:0]          st_v = '0, ld_q = '0, stall_o, predict_o;
+  logic [NP-1:0]          st_v = '0, ld_q = '0, stall_o, predict_o, predict_early_o;
   logic [NP-1:0][C.VLEN-1:0] st_pc = '0, ld_pc = '0;
 
   g6lc_memdep #(
@@ -57,7 +57,8 @@ module tb_g6lc_memdep_hyp8;
       .train_pc_i     (train_pc),
       .store_pending_i(store_pend),
       .stall_o        (stall_o),
-      .predict_o      (predict_o)
+      .predict_o      (predict_o),
+      .predict_early_o(predict_early_o)
   );
 
   task automatic query_pc(input logic [C.VLEN-1:0] pc);
@@ -119,6 +120,29 @@ module tb_g6lc_memdep_hyp8;
     tick();
     flush = 1'b0;
     check(predict_o[0] === 1'b0 && stall_o[0] === 1'b0, "S3_INFLIGHT_QUERY_SQUASHED");
+
+    // ---- S5: predict_early_o is the combinational verdict one cycle after
+    // the query capture and must honor store_pending_i (the DISPPIPE
+    // capture-FIFO bypass source). 0x8000_2040 is still trained from S1 --
+    // flush_i does not wipe the table and S4's epoch clear has not run yet.
+    store_pend = 1'b1;
+    ld_q       = '0;
+    ld_q[0]    = 1'b1;
+    ld_pc[0]   = 64'h0000_0000_8000_2040;
+    tick();  // capture edge: ld_query_q / store_pending_q register
+    check(predict_early_o[0] === 1'b1, "S5_EARLY_STORE_PEND");
+    ld_q = '0;
+    tick();
+
+    store_pend = 1'b0;
+    ld_q       = '0;
+    ld_q[0]    = 1'b1;
+    ld_pc[0]   = 64'h0000_0000_8000_2040;
+    tick();
+    check(predict_early_o[0] === 1'b0, "S5_EARLY_NO_STORE_PEND");
+    ld_q       = '0;
+    store_pend = 1'b1;  // restore: S4 must still exercise the real clear
+    tick();
 
     // ---- S4: Periodic epoch clear (64 cycles) decays stale entries ----
     repeat (64) tick();

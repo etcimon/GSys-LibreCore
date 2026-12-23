@@ -751,6 +751,9 @@ def build_registry(root: Path) -> list:
         ("ptw_router", "tb_g6lc_ptw_router_hyp8",
          T("core/tb_g6lc_ptw_router_hyp8.sv"),
          "PASS tb_g6lc_ptw_router_hyp8"),
+        ("fe_ex_hold", "tb_g6lc_fe_ex_hold_hyp8",
+         T("core/tb_g6lc_fe_ex_hold_hyp8.sv"),
+         "PASS tb_g6lc_fe_ex_hold_hyp8"),
     ]
     for tag, top, tbfile, tok in CORE_STANDALONE:
         flist("vf_core_" + tag, "core", 1, top, tbfile, CORE_FLIST,

@@ -44,6 +44,12 @@ module g6lc_fetch_dbg
     input logic flush_i,
     input logic is_mispredict_i,
     input logic replay_i,
+    // Remaining legitimate kill_s1 qualifiers the driver ORs in beyond
+    // misp/flush/replay (frontend.sv kill_s1 = ... | smt_restore_flush |
+    // reseed_now). Without these the "kill_s1 outside misp|flush|replay" rule
+    // false-fires on every redirect-apply reseed and every SMT restore flush.
+    input logic reseed_i,
+    input logic smt_restore_flush_i,
     input logic redirect_hold_i,
     input logic redirect_hit_i,
     input logic [G6LCCfg.VLEN-1:0] redirect_pc_i,
@@ -254,8 +260,9 @@ module g6lc_fetch_dbg
       $error("g6lc_fetch_dbg: en.restore with NrHarts<2");
     if (rst_ni && snap.accept && !snap.same_win)
       $error("g6lc_fetch_dbg: accept without win_tag match");
-    if (rst_ni && kill_s1_i && !(is_mispredict_i || flush_i || replay_i))
-      $error("g6lc_fetch_dbg: kill_s1 outside misp|flush|replay");
+    if (rst_ni && kill_s1_i && !(is_mispredict_i || flush_i || replay_i ||
+                                reseed_i || smt_restore_flush_i))
+      $error("g6lc_fetch_dbg: kill_s1 outside misp|flush|replay|reseed|restore");
     if (rst_ni && En.redirect && ex_valid_i && smt_restore_i &&
         snap.arch_src != ((G6LCCfg.DebugEn && set_debug_pc_i) ? SRC_DEBUG : SRC_EX))
       $error("g6lc_fetch_dbg: restore outranked exception");
@@ -535,17 +542,18 @@ bind frontend g6lc_fetch_dbg #(
     .spec_i             (spec_req),
     .flush_i            (flush_i),
     .is_mispredict_i    (is_mispredict),
-    // replay_q, not replay. The checker's "kill_s1 outside misp|flush|replay"
-    // rule must observe the SAME term the driver uses:
-    //   frontend.sv:820  kill_s1 = kill_s1(is_mispredict, flush_i, replay_q)
-    //   frontend.sv:175  replay_q <= replay && !arch_valid
-    // Passing the combinational `replay` made the antecedent true one cycle late:
-    // in the cycle after replay drops, replay_q still holds kill_s1 high while
-    // replay_i reads 0, so a perfectly legal replay-kill tripped the assertion.
-    // That false failure is what the execute-region D$ exclusion in
-    // g6lc_hpdcache_if_adapter.sv was working around — see
-    // architecture/multi-core/README.md.
-    .replay_i           (replay_q),
+    // replay_i must observe the SAME term the driver ORs into kill_s1:
+    //   frontend.sv  kill_s1 = kill_s1(is_mispredict, flush_i, replay_q | replay)
+    //                        | smt_restore_flush | reseed_now
+    // The driver kills on BOTH the registered replay_q and the IQ's raw
+    // combinational refusal `replay`; binding replay_q alone left the
+    // combinational term uncovered, so a first-cycle replay kill (replay=1,
+    // replay_q still 0) tripped "kill_s1 outside misp|flush|replay". reseed_i
+    // and smt_restore_flush_i cover the remaining driver terms so the rule
+    // matches kill_s1 exactly.
+    .replay_i           (replay_q | replay),
+    .reseed_i           (reseed_now),
+    .smt_restore_flush_i(smt_restore_flush),
     .redirect_hold_i    (redirect_hold),
     .redirect_hit_i     (redirect_hit),
     .redirect_pc_i      (redirect_pc_q),
