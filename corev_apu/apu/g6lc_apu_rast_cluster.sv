@@ -67,7 +67,16 @@ module g6lc_apu_rast_cluster
   parameter bit               ShMultiInflight = 1'b1,
   // Wave-10B: opt-in post-setup triangle broadcast from Pipe 0 (default 0;
   // measured regression when Pipe 0 shares its FSM with pixel shading).
-  parameter bit               PrimBcastEn     = 1'b0
+  parameter bit               PrimBcastEn     = 1'b0,
+  // Wave-35 Cut-A1: decoupled geometry front-end.  When set (and PW>1) the
+  // cluster instantiates ONE standalone GeomFeOnly producer (i_geom_fe)
+  // that runs the gather/VS/TessGs front-end for EVERY draw and pushes
+  // post-setup apu_fe_prim_t descriptors into a 4-deep per-pipe FIFO, while
+  // all PW pipes become pure PixBeMode pixel consumers (they keep their
+  // PipeId for tile ownership but never run a front-end).  This removes
+  // the Wave-10B Pipe-0 producer/consumer FSM starvation AND the 8p8
+  // duplicated clip/setup.  Default 0 -> 100% legacy, cycle-identical.
+  parameter bit               GeomFeEn        = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -95,10 +104,11 @@ module g6lc_apu_rast_cluster
   // Wave-8 tagged multi-inflight: sh_work_tag_o carries the granted
   // pipe index with each dispatch; sh_done_tag_i returns it so the done
   // routes back to the originating pipe.  Single-pipe ties tag to 0.
-  // 3 bits: PipeCount==8 pipe indices run 0..7 (upper bits stay 0 for
-  // <=4 pipes; sh_done_pipe slices the low CIDW bits).
-  output logic [2:0]        sh_work_tag_o,
-  input  logic [2:0]        sh_done_tag_i,
+  // 4 bits: GeomFeEn grows the engine set to NE==PW+1 (up to 9 engines
+  // for PW==8, indices 0..8); legacy PW<=8 stays in the low 3 bits.
+  // sh_done_pipe slices the low CIDW bits on every consumer.
+  output logic [3:0]        sh_work_tag_o,
+  input  logic [3:0]        sh_done_tag_i,
   output logic [MpPorts-1:0]        mp_req_valid_o,
   input  logic [MpPorts-1:0]        mp_req_ready_i,
   output apu_mp_req_t [MpPorts-1:0] mp_req_o,
@@ -135,7 +145,7 @@ module g6lc_apu_rast_cluster
     assign sh_work_valid_o = 1'b0; assign sh_ctype_o = '0;
     assign sh_imm_o = '0; assign sh_slot_o = '0;
     assign sh_desc_o = '{default: '0}; assign sh_push_n_o = '0; assign sh_push_o = '0;
-    assign sh_work_tag_o = 3'd0;
+    assign sh_work_tag_o = 4'd0;
     assign mp_req_valid_o = 1'b0; assign mp_req_o = '0;
     assign rop_mp_req_valid_o = '0; assign rop_mp_req_o = '0;
     assign pg_req_valid_o = 1'b0; assign pg_req_o = '0;
@@ -160,63 +170,114 @@ module g6lc_apu_rast_cluster
     // per-pipe.  PW clamps RastPipes to >=1 so the generate loop and the
     // single-pipe path share one structure.
     localparam int unsigned PW   = (RastPipes <= 1) ? 1 : RastPipes;
-    localparam int unsigned CIDW = $clog2(PW);
+    // Wave-35: NE = number of raster engines.  GeomFeEn (PW>1) adds ONE
+    // standalone GeomFeOnly producer engine at index PW, so NE==PW+1; every
+    // other configuration keeps NE==PW (100% identical engine count).
+    localparam int unsigned NE   = (GeomFeEn && PW > 1) ? PW + 1 : PW;
+    localparam int unsigned CIDW = $clog2(NE);
 
-    logic [PW-1:0]            wv, wr, dn;
-    logic [PW-1:0]            shv, shr, shsl, shpn, shdn;
-    logic [PW-1:0]            mpv, mpr, mpsv, pgv, pgr, pgcv, pgcr;
-    logic [PW-1:0]            ropv, ropr, roprspv;
-    logic [PW-1:0]            bsy, scrv;
-    apu_sh_done_t             dpl    [PW];
-    logic [31:0]              shct   [PW];
-    logic [7:0][31:0]         shim   [PW];
-    apu_sh_desc_t             shde   [PW];
-    logic [2047:0]            shps   [PW];
-    apu_sh_done_t             shdpl  [PW];
-    apu_mp_req_t              mpre   [PW];
-    apu_mp_rsp_t              mpsp   [PW];
-    apu_mp_req_t              ropreq [PW];
-    apu_mp_rsp_t              roprsp [PW];
-    apu_vgpages_req_t         pgre   [PW];
-    apu_vgpages_cpl_t         pgcpl  [PW];
-    logic [95:0]              stt    [PW];
-    logic [127:0]             qst    [PW];
-    logic [31:0]              scr    [PW];
-    // Wave-7 front-end broadcast: only pipe 0's fe_*_o are meaningful
-    // (peers drive '0); every pipe's fe_bat_done_o feeds the barrier AND.
-    logic [PW-1:0]             febv, fefl, fedc, febd;
-    logic [31:0]              fevs   [PW];
-    logic [63:0]              febk   [PW];
-    logic [5:0]               fenv   [PW];
-    // AND of every pipe's fe_bat_done_o — the S_BATSYNC release.  Driven
+    logic [NE-1:0]            wv, wr, dn;
+    logic [NE-1:0]            shv, shr, shsl, shpn, shdn;
+    logic [NE-1:0]            mpv, mpr, mpsv, pgv, pgr, pgcv, pgcr;
+    logic [NE-1:0]            ropv, ropr, roprspv;
+    logic [NE-1:0]            bsy, scrv;
+    apu_sh_done_t             dpl    [NE];
+    logic [31:0]              shct   [NE];
+    logic [7:0][31:0]         shim   [NE];
+    apu_sh_desc_t             shde   [NE];
+    logic [2047:0]            shps   [NE];
+    apu_sh_done_t             shdpl  [NE];
+    apu_mp_req_t              mpre   [NE];
+    apu_mp_rsp_t              mpsp   [NE];
+    apu_mp_req_t              ropreq [NE];
+    apu_mp_rsp_t              roprsp [NE];
+    apu_vgpages_req_t         pgre   [NE];
+    apu_vgpages_cpl_t         pgcpl  [NE];
+    logic [95:0]              stt    [NE];
+    logic [127:0]             qst    [NE];
+    logic [31:0]              scr    [NE];
+    // Wave-7/35 front-end broadcast: only the producer engine's fe_*_o are
+    // meaningful (consumers drive '0); every engine's fe_bat_done_o feeds
+    // the barrier AND.
+    logic [NE-1:0]             febv, fefl, fedc, febd;
+    logic [31:0]              fevs   [NE];
+    logic [63:0]              febk   [NE];
+    logic [5:0]               fenv   [NE];
+    // AND of every engine's fe_bat_done_o — the S_BATSYNC release.  Driven
     // per generate branch (1'b1 for the single-pipe pass-through).
     logic                     fe_all_done;
-    // Wave-10B shared post-setup triangle broadcast: pipe 0 pushes one
-    // apu_fe_prim_t per output triangle (fe_prim_mask_o selects the peer
-    // pipes owning its bbox) plus one eob token per vertex batch into a
-    // per-peer 2-deep FIFO; peers pop in S_PR_WAIT.  fe_tri_bcast_o is a
-    // held level peers latch on fe_bat_valid_i.  Only pipe 0's fe_prim_*
-    // outputs are meaningful; every pipe's fe_bat_done_o still feeds the
-    // barrier AND.  Dead when RastPipes<=1.
-    logic [PW-1:0]            febcast;
-    logic [PW-1:0]            fepv, fepr, fepp, fepa, fecr, feps;
-    logic [PW-1:0][6:0]       fepm;
-    apu_fe_prim_t             fepo [PW], fepi [PW];
+    // Wave-10B/35 shared post-setup triangle broadcast: the producer pushes
+    // one apu_fe_prim_t per output triangle (fe_prim_mask_o selects the
+    // consumer pipes owning its bbox) plus one eob token per vertex batch
+    // into a per-consumer FIFO; consumers pop in S_PR_WAIT.
+    // fe_tri_bcast_o is a held level consumers latch on fe_bat_valid_i.
+    // Only the producer's fe_prim_* outputs are meaningful; every engine's
+    // fe_bat_done_o still feeds the barrier AND.  Dead when PW<=1.
+    logic [NE-1:0]            febcast;
+    logic [NE-1:0]            fepv, fepr, fepp, fepa, fecr, feps;
+    // Wave-35: fe_prim_mask_o is now pipe-indexed [7:0] — bit p targets
+    // pixel pipe p (0..PipeCount-1).  Legacy PrimBcastEn producers leave
+    // bit 0 clear (Pipe0 rasterizes its own share); a GeomFeOnly producer
+    // targets every owning pixel pipe incl. pipe 0.
+    logic [NE-1:0][7:0]       fepm;
+    apu_fe_prim_t             fepo [NE], fepi [NE];
 
-    for (genvar p = 0; p < PW; p++) begin : g_pipe
+    // ---- Wave-35 GeomFeEn unified engine model -------------------------
+    // NE = number of g6lc_apu_rast engines.  Legacy (!GeomFeEn): NE==PW,
+    // engine 0 is the front-end/descriptor producer AND a rasterizer, and
+    // engines 1..PW-1 are pixel consumers.  GeomFeEn (PW>1): NE==PW+1 —
+    // engines 0..PW-1 are ALL pure PixBeMode pixel consumers (PipeId=p,
+    // they keep tile ownership but never run a front-end) and engine PW is
+    // the standalone GeomFeOnly producer (PipeId=0, front-end for EVERY
+    // draw + descriptor push, never rasterizes).  fe_*_o/fe_*_i, the
+    // request/done/busy/stat/qry/scratch arrays and every arbiter are
+    // uniformly [NE]-indexed, so the SAME arbitration/aggregation logic
+    // covers both modes; only the producer index PROD and the consumer
+    // set differ.  bs_* are the broadcast-source wires every engine's
+    // fe_*_i binds to (= the producer's fe_*_o; a producer ignores them).
+    logic                     bs_bv, bs_fl, bs_dc, bs_tb;
+    logic [31:0]              bs_vso;
+    logic [63:0]              bs_brk;
+    logic [5:0]               bs_nv;
+    // broadcast producer engine index: legacy pipe 0, GeomFeEn engine PW.
+    localparam int unsigned PROD = (GeomFeEn && PW > 1) ? PW : 0;
+    assign bs_bv  = febv[PROD];  assign bs_vso = fevs[PROD];
+    assign bs_brk = febk[PROD];  assign bs_nv  = fenv[PROD];
+    assign bs_fl  = fefl[PROD];  assign bs_dc  = fedc[PROD];
+    assign bs_tb  = febcast[PROD];
+
+    for (genvar p = 0; p < NE; p++) begin : g_pipe
       g6lc_apu_rast #(
         .Enable(Enable), .PerfCountersEn(PerfCountersEn),
         .PerfClassEn(PerfClassEn),
-        // Wave-7: only pipe 0 runs the gather/VS/TessGs front-end, so the
-        // peers get VtxCacheEntries=0 / TessGsEn=0 — pure area saving,
-        // their front-end is unreachable via S_FE_WAIT anyway.
-        .VtxCacheEntries((p == 0) ? VtxCacheEntries : 0),
-        .TileBufEn(TileBufEn), .TessGsEn((p == 0) ? TessGsEn : 1'b0),
+        // Wave-7/35: front-end ownership.  Legacy: only engine 0 runs the
+        // gather/VS/TessGs front-end -> peers get VtxCacheEntries=0 /
+        // TessGsEn=0.  GeomFeEn: engine PW (i_geom_fe) is the ONLY front-end
+        // -> it gets the real VtxCacheEntries/TessGsEn and every pixel pipe
+        // (0..PW-1) gets 0.  PixBeMode makes each pixel pipe a broadcast
+        // consumer regardless of PipeId (pipe 0 included); GeomFeOnly marks
+        // engine PW as the never-rasterizing producer.
+        .VtxCacheEntries(GeomFeEn ? ((p == PW) ? VtxCacheEntries : 0)
+                                  : ((p == 0) ? VtxCacheEntries : 0)),
+        // i_geom_fe never rasterizes -> no tile buffer, no ROP write-combiner,
+        // no pixel interpolation pipe, no ROP fast path; InterpFmaLanes is
+        // fixed at the legacy 2 (its varying producers don't interpolate).
+        .TileBufEn(GeomFeEn && (p == PW) ? 1'b0 : TileBufEn),
+        .TessGsEn(GeomFeEn ? ((p == PW) ? TessGsEn : 1'b0)
+                          : ((p == 0) ? TessGsEn : 1'b0)),
         .ClearBurstBeats(ClearBurstBeats), .ScanQuadsPerClk(ScanQuadsPerClk),
-        .InterpFmaLanes(InterpFmaLanes), .RopFastEn(RopFastEn),
-        .InterpPipeEn(InterpPipeEn), .RopWcEn(RopWcEn),
+        .InterpFmaLanes(GeomFeEn && (p == PW) ? 2 : InterpFmaLanes),
+        .RopFastEn(GeomFeEn && (p == PW) ? 1'b0 : RopFastEn),
+        .InterpPipeEn(GeomFeEn && (p == PW) ? 1'b0 : InterpPipeEn),
+        .RopWcEn(GeomFeEn && (p == PW) ? 1'b0 : RopWcEn),
         .VtxBurstEn(VtxBurstEn),
-        .PipeCount(PW), .PipeId(p), .PrimBcastEn(PrimBcastEn)
+        // i_geom_fe (engine PW) keeps PipeId=0 so fe_prod_w resolves and it
+        // computes the peer mask over all PW pixel pipes; it never
+        // rasterizes so its own tile ownership is moot.
+        .PipeCount(PW), .PipeId((GeomFeEn && (p == PW)) ? 0 : p),
+        .PrimBcastEn(PrimBcastEn),
+        .PixBeMode(GeomFeEn && (p < PW)),
+        .GeomFeOnly(GeomFeEn && (p == PW))
       ) i_rast (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
         .work_valid_i(wv[p]), .work_ready_o(wr[p]),
@@ -236,23 +297,25 @@ module g6lc_apu_rast_cluster
         .pg_cpl_valid_i(pgcv[p]), .pg_cpl_ready_o(pgcr[p]), .pg_cpl_i(pgcpl[p]),
         .busy_o(bsy[p]), .stat_o(stt[p]), .qry_stat_o(qst[p]),
         .scratch_base_o(scr[p]), .scratch_valid_o(scrv[p]),
-        // Wave-7: Pipe 0's fe_*_o broadcast feeds every pipe's fe_*_i
-        // (PipeId==0 ignores its own inputs); fe_all_done is the barrier
-        // AND, assigned per generate branch below.
+        // Wave-7/35: the producer's fe_*_o broadcast feeds every pipe's
+        // fe_*_i through the bs_* source mux (pipe-0 outputs when !GeomFeEn,
+        // i_geom_fe outputs when GeomFeEn); a producer instance ignores its
+        // own inputs.  fe_all_done is the barrier AND, assigned per branch.
         .fe_bat_valid_o(febv[p]), .fe_vso_base_o(fevs[p]),
         .fe_brk_o(febk[p]), .fe_nv_o(fenv[p]),
         .fe_fault_o(fefl[p]), .fe_discard_o(fedc[p]),
         .fe_bat_done_o(febd[p]),
-        .fe_bat_valid_i(febv[0]), .fe_vso_base_i(fevs[0]),
-        .fe_brk_i(febk[0]), .fe_nv_i(fenv[0]),
-        .fe_fault_i(fefl[0]), .fe_discard_i(fedc[0]),
+        .fe_bat_valid_i(bs_bv), .fe_vso_base_i(bs_vso),
+        .fe_brk_i(bs_brk), .fe_nv_i(bs_nv),
+        .fe_fault_i(bs_fl), .fe_discard_i(bs_dc),
         .fe_all_bat_done_i(fe_all_done),
-        // Wave-10B: every pipe sees Pipe0's fe_tri_bcast_o level (PipeId==0
-        // ignores its own input — bcast0_w is internal).  fe_prim_rdy_i /
-        // fe_prim_avail_i / fe_prim_i / fe_peers_clp_safe_i are driven per
-        // generate branch below; peers' fe_prim_* outputs feed pipe 0's
-        // masked push / the clp gate.
-        .fe_tri_bcast_o(febcast[p]), .fe_tri_bcast_i(febcast[0]),
+        // Wave-10B/35: every pipe sees the producer's fe_tri_bcast_o level
+        // (a producer ignores its own input — bcast0_w is internal).
+        // fe_prim_rdy_i / fe_prim_avail_i / fe_prim_i /
+        // fe_peers_clp_safe_i are driven per generate branch below;
+        // consumers' fe_prim_* outputs feed the producer's masked push /
+        // the clp gate.
+        .fe_tri_bcast_o(febcast[p]), .fe_tri_bcast_i(bs_tb),
         .fe_prim_vld_o(fepv[p]),   .fe_prim_rdy_i(fepr[p]),
         .fe_prim_o(fepo[p]),       .fe_prim_mask_o(fepm[p]),
         .fe_prim_pop_o(fepp[p]),   .fe_prim_avail_i(fepa[p]),
@@ -269,8 +332,7 @@ module g6lc_apu_rast_cluster
       // Wave-7: single pipe -> front-end broadcast/barrier are dead;
       // release the (unreachable) S_BATSYNC unconditionally.
       assign fe_all_done = 1'b1;
-      // Wave-10B: no peers -> no descriptor FIFOs; pipe 0's push path is
-      // unreachable (bcast0_w folds to 0), so rdy/safe are don't-care.
+      // bs_* broadcast source is assigned once at gen_on (PROD==0 -> pipe 0).
       assign fepr[0] = 1'b1;  assign fepa[0] = 1'b0; assign fepi[0] = '0;
       assign feps[0] = 1'b1;
       assign wv[0] = work_valid_i;
@@ -285,9 +347,9 @@ module g6lc_apu_rast_cluster
       assign sh_push_n_o = shpn[0];
       assign sh_push_o  = shps[0];
       // single pipe: the only wave is always tag 0
-      assign sh_work_tag_o = 3'd0;
+      assign sh_work_tag_o = 4'd0;
       assign shr[0]   = sh_work_ready_i;
-      assign shdn[0]  = sh_done_i && (sh_done_tag_i == 3'd0);
+      assign shdn[0]  = sh_done_i && (sh_done_tag_i == 4'd0);
       assign shdpl[0] = shdn[0] ? sh_done_pl_i : '0;
       // Wave-7C: the lone pipe owns aperture port 0; ports 1..MpPorts-1
       // (only reachable if MpPorts>1 with a single pipe) stay idle.
@@ -326,10 +388,10 @@ module g6lc_apu_rast_cluster
     end
 
     // ------------------------------------------------------------------
-    // RastPipes > 1: broadcast work, arbitrate sh_work / mp_req / pg_req,
-    // aggregate done / busy / stat / qry_stat.
+    // RastPipes > 1 && !GeomFeEn: legacy broadcast — pipe 0 is the
+    // front-end/descriptor producer, pipes 1..PW-1 are pixel consumers.
     // ------------------------------------------------------------------
-    else begin : g_multi
+    else if (!GeomFeEn) begin : g_multi
       // ---- work broadcast: all pipes accept the same record together --
       wire all_wr = &wr;
       assign work_ready_o = all_wr;
@@ -339,6 +401,7 @@ module g6lc_apu_rast_cluster
       // new work item accepted this cycle -> reset completion tracking
       wire work_acc = work_valid_i && work_ready_o;
 
+      // bs_* broadcast source is assigned once at gen_on (PROD==0 -> pipe 0).
       // Wave-7: the batch-end barrier releases only once EVERY pipe is
       // parked at S_BATSYNC (fe_bat_done_o high).
       assign fe_all_done = &febd;
@@ -565,7 +628,7 @@ module g6lc_apu_rast_cluster
         wire  [CIDW-1:0] sh_sel  = disp_pend_q ? disp_owner_q : sh_gnt;
 
         assign sh_work_valid_o = disp_pend_q;
-        assign sh_work_tag_o   = 3'(sh_sel);
+        assign sh_work_tag_o   = {{(4-CIDW){1'b0}}, sh_sel};
         assign sh_ctype_o = shct[sh_sel];
         assign sh_imm_o   = shim[sh_sel];
         assign sh_slot_o  = shsl[sh_sel];
@@ -625,7 +688,7 @@ module g6lc_apu_rast_cluster
         wire  [CIDW-1:0] sh_done_pipe = sh_done_tag_i[CIDW-1:0];
 
         assign sh_work_valid_o = !sh_pend_q && |sh_req_v;
-        assign sh_work_tag_o   = 3'(sh_sel);
+        assign sh_work_tag_o   = {{(4-CIDW){1'b0}}, sh_sel};
         assign sh_ctype_o = shct[sh_sel];
         assign sh_imm_o   = shim[sh_sel];
         assign sh_slot_o  = shsl[sh_sel];
@@ -994,6 +1057,589 @@ module g6lc_apu_rast_cluster
 
       always_comb begin
         for (int p = 0; p < PW; p++) begin
+          pgr[p]  = (pg_req_ready_i && !pg_pend_q && pg_any &&
+                     (pg_gnt == CIDW'(p))) ? 1'b1 : 1'b0;
+          pgcv[p] = (pg_pend_q && (pg_owner_q == CIDW'(p)))
+                    ? pg_cpl_valid_i : 1'b0;
+          pgcpl[p] = (pg_pend_q && (pg_owner_q == CIDW'(p)))
+                     ? pg_cpl_i : '0;
+        end
+      end
+
+      wire pg_issue_w = !pg_pend_q && pg_any && pg_req_ready_i;
+      wire pg_done_w  = pg_pend_q && pg_cpl_valid_i && pg_cpl_ready_o;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          pg_pend_q  <= 1'b0;
+          pg_owner_q <= '0;
+        end else if (pg_issue_w) begin
+          pg_pend_q  <= 1'b1;
+          pg_owner_q <= pg_gnt;
+        end else if (pg_done_w) begin
+          pg_pend_q <= 1'b0;
+        end
+      end
+    end
+
+    // ==================================================================
+    // RastPipes > 1 && GeomFeEn: decoupled geometry front-end (Cut A1).
+    // NE==PW+1 engines: 0..PW-1 are PixBeMode pixel consumers (PipeId=p),
+    // engine PW is the GeomFeOnly producer (PipeId=0, front-end for EVERY
+    // draw + descriptor push, never rasterizes).  A 4-deep per-consumer
+    // apu_fe_prim_t FIFO lets the producer run up to 4 triangles ahead of
+    // the slowest pixel pipe; fe_all_done ANDs every engine's S_BATSYNC.
+    // ==================================================================
+    else begin : g_geomfe
+      // ---- work broadcast: all NE engines accept the same record -------
+      wire all_wr = &wr;
+      assign work_ready_o = all_wr;
+      for (genvar p = 0; p < NE; p++) begin : g_wv
+        assign wv[p] = work_valid_i && all_wr;
+      end
+      // new work item accepted this cycle -> reset completion tracking
+      wire work_acc = work_valid_i && work_ready_o;
+
+      // barrier AND over every engine's fe_bat_done_o (incl. i_geom_fe).
+      assign fe_all_done = &febd;
+
+      // ---- per-consumer 4-deep descriptor FIFOs ------------------------
+      // Consumers are pixel pipes 0..PW-1 (engine index == PipeId).  The
+      // producer is engine PW (i_geom_fe): fepv[PW]/fepo[PW]/fepm[PW] are
+      // its push stream, fepr[PW] its push-ready.  fq_n counts 0..4,
+      // fq_h the head pointer, entries circular in fq_d[*][0..3].  A push
+      // is accepted only when EVERY mask-targeted consumer has a free slot
+      // (fepr[PW] = AND of not-full), so the producer stalls in S_PR_PUSH —
+      // never drops or reorders.
+      logic [2:0]          fq_n  [PW];
+      apu_fe_prim_t        fq_d  [PW][3:0];
+      logic [1:0]          fq_h  [PW];
+      logic [PW-1:0]       fq_clip;
+      logic [PW-1:0]       push_blk;
+      always_comb begin
+        push_blk = '0;
+        for (int p = 0; p < PW; p++)
+          push_blk[p] = fepm[PW][p] & (fq_n[p] == 3'd4);
+      end
+      assign fepr[PW] = ~|push_blk;
+      // producer never pops -> its pop-side inputs are dead.
+      assign fepa[PW] = 1'b0;  assign fepi[PW] = '0;
+      // producer's clip-ring safety (its S_CLP_WAIT): unsafe while any
+      // consumer FIFO still holds a clip descriptor (fq_clip) or ANY engine
+      // is fetching clip varyings out of the shared clp page (fecr =
+      // fe_clp_rd_o).  Matches the legacy ~|(fq_clip | fecr) aggregate —
+      // i_geom_fe's own fecr[PW] is constant 0 (it writes, never reads,
+      // clip varyings) so folding it in is harmless.
+      assign feps[PW] = ~((|fq_clip) | (|fecr));
+      for (genvar p = 0; p < PW; p++) begin : g_fq
+        // consumers never push (fe_prim_rdy_i) nor clip-gate
+        // (fe_peers_clp_safe_i) — both inputs are dead on PixBeMode pipes.
+        assign fepr[p] = 1'b1;
+        assign feps[p] = 1'b1;
+        wire push_q = fepv[PW] & fepr[PW] & fepm[PW][p];
+        wire pop_q  = fepp[p];               // already gated by fepa[p]
+        // head valid + data
+        assign fepa[p] = (fq_n[p] != 3'd0);
+        assign fepi[p] = fq_d[p][fq_h[p]];
+        // clip-any over the valid circular entries: slot i is valid iff its
+        // forward distance from the head pointer is < fq_n.
+        logic [3:0] fq_val, fq_cl;
+        always_comb begin
+          fq_val = '0; fq_cl = '0;
+          for (int i = 0; i < 4; i++) begin
+            logic [1:0] fd;
+            fd       = 2'(i) - fq_h[p];
+            fq_val[i] = ({1'b0, fd} < fq_n[p]);
+            fq_cl[i]  = fq_d[p][i].clip;
+          end
+          fq_clip[p] = |(fq_val & fq_cl);
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            fq_n[p] <= 3'd0; fq_h[p] <= 2'd0; fq_d[p] <= '{default:'0};
+          end else begin
+            // Circular 4-deep FIFO.  pop_q needs fq_n!=0 (fe_prim_avail_i)
+            // and push_q needs fq_n!=4 (fepr[PW] blocks a full target), so a
+            // same-cycle pop+push is reachable ONLY at fq_n in 1..3: the
+            // head advances and the new entry lands at the (unchanged)
+            // tail slot, leaving the count steady.
+            unique case ({pop_q, push_q})
+              2'b00: ;                                     // hold
+              2'b01: begin                               // push only, n<4
+                // tail = (head+count) mod 4; the 2-bit add wraps for free
+                // (push is blocked at fq_n==4, so fq_n[1:0]==fq_n here).
+                fq_d[p][fq_h[p] + fq_n[p][1:0]] <= fepo[PW];
+                fq_n[p] <= fq_n[p] + 3'd1;
+              end
+              2'b10: begin                               // pop only, n>0
+                fq_h[p] <= fq_h[p] + 2'd1;
+                fq_n[p] <= fq_n[p] - 3'd1;
+              end
+              2'b11: begin                               // pop+push, n in 1..3
+                fq_d[p][fq_h[p] + fq_n[p][1:0]] <= fepo[PW];
+                fq_h[p] <= fq_h[p] + 2'd1;               // count unchanged
+              end
+            endcase
+          end
+        end
+      end
+
+      // ---- aggregated outputs -----------------------------------------
+      assign busy_o = |bsy;
+      // stat_o {pixwr,tris,busy} and qry_stat_o {fs_inv,occ,ia_prim,
+      // ia_vtx}: sum the per-engine 32-bit fields over all NE engines
+      // (i_geom_fe included).  ia_vtx/ia_prim stay counted on PipeId==0
+      // inside the engines — i_geom_fe counts every draw's vertex fetch and
+      // broadcastable ia_prim, pixel pipe 0 counts non-broadcastable
+      // ia_prim — so the sums equal the true draw totals exactly once.
+      logic [31:0] stat_b, stat_t, stat_p;
+      logic [31:0] qry_iv, qry_ip, qry_oc, qry_fi;
+      always_comb begin
+        stat_b = '0; stat_t = '0; stat_p = '0;
+        qry_iv = '0; qry_ip = '0; qry_oc = '0; qry_fi = '0;
+        for (int p = 0; p < NE; p++) begin
+          stat_b += stt[p][31:0];
+          stat_t += stt[p][63:32];
+          stat_p += stt[p][95:64];
+          qry_iv += qst[p][31:0];
+          qry_ip += qst[p][63:32];
+          qry_oc += qst[p][95:64];
+          qry_fi += qst[p][127:96];
+        end
+      end
+      assign stat_o = {stat_p, stat_t, stat_b};
+      assign qry_stat_o = {qry_fi, qry_oc, qry_ip, qry_iv};
+      // scratch: the producer engine's record carve base marks the shared
+      // on-chip window (it owns the front-end vertex/clip records every
+      // pixel pipe reads); the consumers' carves fall through to the
+      // normal aperture path.  PROD==PW for GeomFeEn, ==0 for legacy.
+      assign scratch_base_o = scr[PROD];
+      assign scratch_valid_o = scrv[PROD];
+
+      // ================= done aggregation =============================
+      // Each engine pulses done_o once; done_o pulses the cycle the last
+      // engine reports (all_done_w), done_pl_o carries the first fault
+      // payload seen across the whole set — including the completing
+      // cycle's dones, merged combinationally because the registered
+      // trackers reset on the same edge.  NE-wide (i_geom_fe included).
+      logic [NE-1:0]  seen_q;
+      logic           err_q, have_q;
+      apu_sh_done_t   acc_q;
+      logic [31:0]    wid_q, rob_q, rob_now;
+      wire  [NE-1:0]  seen_nxt = seen_q | dn;
+      wire            all_done_w = (seen_nxt == {NE{1'b1}});
+      assign done_o = all_done_w;
+
+      apu_sh_done_t   dn_err_pl;
+      logic           dn_err_v, dn_wid_v;
+      logic [31:0]    dn_wid;
+      always_comb begin
+        rob_now   = '0;
+        dn_err_v  = 1'b0; dn_err_pl = '0;
+        dn_wid_v  = 1'b0; dn_wid    = '0;
+        for (int p = 0; p < NE; p++) begin
+          if (dn[p]) begin
+            rob_now += dpl[p].robust;
+            if (!dn_wid_v) begin dn_wid = dpl[p].work_id; dn_wid_v = 1'b1; end
+            if (!dn_err_v && (dpl[p].code != APU_SH_DONE_OK)) begin
+              dn_err_pl = dpl[p]; dn_err_v = 1'b1;
+            end
+          end
+        end
+      end
+
+      wire            eff_err = err_q | dn_err_v;
+      wire  [31:0]    eff_rob = rob_q + rob_now;
+      wire  [31:0]    eff_wid = have_q ? wid_q : dn_wid;
+      assign done_pl_o = eff_err
+                        ? (err_q ? acc_q : dn_err_pl)
+                        : '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
+                           robust: eff_rob, work_id: eff_wid};
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          seen_q  <= '0;
+          err_q   <= 1'b0;
+          have_q  <= 1'b0;
+          acc_q   <= '0;
+          wid_q   <= '0;
+          rob_q   <= '0;
+        end else if (work_acc || all_done_w) begin
+          seen_q  <= '0;
+          err_q   <= 1'b0;
+          have_q  <= 1'b0;
+          acc_q   <= '0;
+          wid_q   <= '0;
+          rob_q   <= '0;
+        end else begin
+          if (|dn) begin
+            if (!err_q)
+              for (int p = 0; p < NE; p++)
+                if (dn[p] && (dpl[p].code != APU_SH_DONE_OK)) begin
+                  err_q <= 1'b1;
+                  acc_q <= dpl[p];
+                end
+            if (!have_q)
+              for (int p = 0; p < NE; p++)
+                if (dn[p]) begin
+                  wid_q  <= dpl[p].work_id;
+                  have_q <= 1'b1;
+                end
+            rob_q <= rob_q + rob_now;
+          end
+          seen_q <= seen_nxt;
+        end
+      end
+
+      // ================= sh_work arbitration ===========================
+      // NE requesters (PW pixel pipes' FS waves + i_geom_fe's VS waves).
+      // deferred round-robin mask LUT shared by both dispatch modes.
+      logic [NE-1:0] sh_hi_mask_lut [NE];
+      always_comb begin
+        for (int k = 0; k < NE; k++)
+          sh_hi_mask_lut[k] = (k == NE - 1) ? {NE{1'b1}}
+                                            : ({NE{1'b1}} << (k + 1));
+      end
+
+      if (ShMultiInflight) begin : g_sh_tag
+        // per-engine tagged multi-inflight (same discipline as g_multi,
+        // widened to NE engines / CIDW-bit tags).
+        logic [NE-1:0]   pipe_sh_inflight_q;
+        logic            disp_pend_q;
+        logic [CIDW-1:0] disp_owner_q;
+        logic [NE-1:0]   sh_hi_mask_q;
+        wire  [CIDW-1:0] sh_done_pipe = sh_done_tag_i[CIDW-1:0];
+
+        wire [NE-1:0] disp_own_m = disp_pend_q
+                                   ? (NE'(1) << disp_owner_q) : '0;
+        wire [NE-1:0] sh_elig_v  = shv & ~pipe_sh_inflight_q & ~disp_own_m;
+        wire [NE-1:0] sh_hi_v    = sh_elig_v & sh_hi_mask_q;
+        wire          sh_any_hi  = |sh_hi_v;
+        wire  [6:0]   sh_ctz_hi  = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_hi_v));
+        wire  [6:0]   sh_ctz_lo  = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_elig_v));
+        wire  [CIDW-1:0] sh_gnt  = sh_any_hi ? sh_ctz_hi[CIDW-1:0]
+                                            : sh_ctz_lo[CIDW-1:0];
+        wire  [CIDW-1:0] sh_sel  = disp_pend_q ? disp_owner_q : sh_gnt;
+
+        assign sh_work_valid_o = disp_pend_q;
+        assign sh_work_tag_o   = {{(4-CIDW){1'b0}}, sh_sel};
+        assign sh_ctype_o = shct[sh_sel];
+        assign sh_imm_o   = shim[sh_sel];
+        assign sh_slot_o  = shsl[sh_sel];
+        assign sh_desc_o  = shde[sh_sel];
+        assign sh_push_n_o = shpn[sh_sel];
+        assign sh_push_o  = shps[sh_sel];
+
+        always_comb begin
+          for (int p = 0; p < NE; p++) begin
+            shr[p]   = (disp_pend_q && (disp_owner_q == CIDW'(p)) &&
+                        sh_work_ready_i) ? 1'b1 : 1'b0;
+            shdn[p]  = sh_done_i && (sh_done_pipe == CIDW'(p));
+            shdpl[p] = shdn[p] ? sh_done_pl_i : '0;
+          end
+        end
+
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            disp_pend_q        <= 1'b0;
+            disp_owner_q       <= '0;
+            pipe_sh_inflight_q <= '0;
+            sh_hi_mask_q       <= '1;
+          end else begin
+            if (!disp_pend_q && |sh_elig_v) begin
+              disp_pend_q  <= 1'b1;
+              disp_owner_q <= sh_gnt;
+            end else if (disp_pend_q && sh_work_ready_i) begin
+              pipe_sh_inflight_q[disp_owner_q] <= 1'b1;
+              disp_pend_q  <= 1'b0;
+              sh_hi_mask_q <= sh_hi_mask_lut[disp_owner_q];
+            end
+            if (sh_done_i)
+              pipe_sh_inflight_q[sh_done_pipe] <= 1'b0;
+          end
+        end
+      end else begin : g_sh_lock
+        // single-owner lock (ShMultiInflight = 0 A/B), NE-wide.
+        logic [NE-1:0] sh_hi_mask_q;
+        wire  [NE-1:0] sh_req_v = shv;
+        wire  [NE-1:0] sh_hi_v  = sh_req_v & sh_hi_mask_q;
+        wire           sh_any_hi = |sh_hi_v;
+        wire  [6:0]    sh_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_hi_v));
+        wire  [6:0]    sh_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_req_v));
+        wire  [CIDW-1:0] sh_gnt  = sh_any_hi ? sh_ctz_hi[CIDW-1:0]
+                                            : sh_ctz_lo[CIDW-1:0];
+        logic          sh_pend_q;
+        logic [CIDW-1:0] sh_owner_q;
+        wire  [CIDW-1:0] sh_sel   = sh_pend_q ? sh_owner_q : sh_gnt;
+        wire  [CIDW-1:0] sh_done_pipe = sh_done_tag_i[CIDW-1:0];
+
+        assign sh_work_valid_o = !sh_pend_q && |sh_req_v;
+        assign sh_work_tag_o   = {{(4-CIDW){1'b0}}, sh_sel};
+        assign sh_ctype_o = shct[sh_sel];
+        assign sh_imm_o   = shim[sh_sel];
+        assign sh_slot_o  = shsl[sh_sel];
+        assign sh_desc_o  = shde[sh_sel];
+        assign sh_push_n_o = shpn[sh_sel];
+        assign sh_push_o  = shps[sh_sel];
+
+        always_comb begin
+          for (int p = 0; p < NE; p++) begin
+            shr[p]   = (!sh_pend_q && |sh_req_v && (sh_gnt == CIDW'(p)))
+                       ? sh_work_ready_i : 1'b0;
+            shdn[p]  = (sh_pend_q && (sh_owner_q == CIDW'(p)) &&
+                        (sh_done_pipe == CIDW'(p)))
+                       ? sh_done_i : 1'b0;
+            shdpl[p] = (sh_pend_q && (sh_owner_q == CIDW'(p)))
+                       ? sh_done_pl_i : '0;
+          end
+        end
+
+        wire sh_issue_w = !sh_pend_q && |sh_req_v && sh_work_ready_i;
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            sh_pend_q  <= 1'b0;
+            sh_owner_q <= '0;
+          end else if (sh_issue_w) begin
+            sh_pend_q  <= 1'b1;
+            sh_owner_q <= sh_gnt;
+          end else if (sh_pend_q && sh_done_i) begin
+            sh_pend_q <= 1'b0;
+          end
+        end
+
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)        sh_hi_mask_q <= '1;
+          else if (sh_pend_q) sh_hi_mask_q <= sh_hi_mask_lut[sh_owner_q];
+        end
+      end
+
+      // ================= mp_req aggregation ============================
+      // NE requesters (PW pixel pipes + i_geom_fe).  i_geom_fe only reads
+      // vertex/index buffers and writes VS output to vso — it shares mp
+      // aperture port 0 with pixel pipe 0 via a 2:1 burst-lock arbiter
+      // (spec: "lightweight 2:1 RR onto mp[0]").  When MpPorts==PW the
+      // remaining PW-1 ports are dedicated 1:1 to pixel pipes 1..PW-1;
+      // any other MpPorts falls back to a single NE-wide shared arbiter on
+      // port 0 (correct, just less parallel — GeomFeEn is opt-in).
+      if (MpPorts == PW) begin : g_mp_ded
+        // ports 1..PW-1: dedicated 1:1 to pixel engines 1..PW-1; port 0 is
+        // the 2:1 burst-lock {engine0, i_geom_fe(PW)} below.  One always_comb
+        // covers every NE engine's ready/response inputs so no bit is left
+        // unassigned.
+        for (genvar j = 1; j < PW; j++) begin : g_mpd
+          assign mp_req_valid_o[j] = mpv[j];
+          assign mp_req_o[j]       = mpre[j];
+        end
+        // ---- port 0: 2:1 burst-lock {pixel engine0, i_geom_fe(PW)} ------
+        // slot 0 = engine 0, slot 1 = engine PW.  Ownership is held from
+        // the first accepted beat until the last-flagged response, so a
+        // multi-beat burst is never interleaved; fair RR alternates.
+        logic        mp0_pend_q, mp0_own_q, mp0_rr_q;
+        wire         mp0_any    = mpv[0] | mpv[PW];
+        // combinational grant (only used while !mp0_pend_q)
+        wire         mp0_gnt_fe = mpv[PW] & (mp0_rr_q | ~mpv[0]);
+        wire         mp0_sel_fe = mp0_pend_q ? mp0_own_q : mp0_gnt_fe;
+        assign mp_req_valid_o[0] = mp0_pend_q
+                                ? (mp0_own_q ? mpv[PW] : mpv[0])
+                                : (mp0_any ? (mp0_gnt_fe ? mpv[PW] : mpv[0])
+                                           : 1'b0);
+        assign mp_req_o[0]       = mp0_sel_fe ? mpre[PW] : mpre[0];
+        always_comb begin
+          // dedicated ports 1..PW-1 -> engines 1..PW-1 (pure 1:1)
+          for (int j = 1; j < PW; j++) begin
+            mpr[j]  = mp_req_ready_i[j];
+            mpsv[j] = mp_rsp_valid_i[j];
+            mpsp[j] = mp_rsp_i[j];
+          end
+          // port 0 -> engine0 (sel_fe==0) / i_geom_fe (sel_fe==1)
+          mpr[0]   = mp_req_ready_i[0] && !mp0_sel_fe &&
+                     (mp0_pend_q || mp0_any);
+          mpr[PW]  = mp_req_ready_i[0] &&  mp0_sel_fe &&
+                     (mp0_pend_q || mp0_any);
+          mpsv[0]  = (mp0_pend_q && !mp0_own_q) ? mp_rsp_valid_i[0] : 1'b0;
+          mpsv[PW] = (mp0_pend_q &&  mp0_own_q) ? mp_rsp_valid_i[0] : 1'b0;
+          mpsp[0]  = (mp0_pend_q && !mp0_own_q) ? mp_rsp_i[0] : '0;
+          mpsp[PW] = (mp0_pend_q &&  mp0_own_q) ? mp_rsp_i[0] : '0;
+        end
+        wire mp0_issue = !mp0_pend_q && mp0_any && mp_req_ready_i[0];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            mp0_pend_q <= 1'b0; mp0_own_q <= 1'b0; mp0_rr_q <= 1'b0;
+          end else if (mp0_issue) begin
+            mp0_pend_q <= 1'b1; mp0_own_q <= mp0_gnt_fe;
+            mp0_rr_q   <= ~mp0_gnt_fe;
+          end else if (mp0_pend_q && mp_rsp_valid_i[0] &&
+                       mp_rsp_i[0].last) begin
+            mp0_pend_q <= 1'b0;
+          end
+        end
+      end else begin : g_mp_sh
+        // ---- fallback: all NE engines share aperture port 0 ------------
+        // Same fair round-robin NR1 burst-lock as g_multi's g_mp_sh, widened
+        // to NE requesters; ports 1..MpPorts-1 stay idle.
+        logic [NE-1:0] mp_hi_mask_q;
+        wire  [NE-1:0] mp_hi_v  = mpv & mp_hi_mask_q;
+        wire           mp_any_hi = |mp_hi_v;
+        wire  [6:0]    mp_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(mp_hi_v));
+        wire  [6:0]    mp_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(mpv));
+        wire  [CIDW-1:0] mp_gnt  = mp_any_hi ? mp_ctz_hi[CIDW-1:0]
+                                            : mp_ctz_lo[CIDW-1:0];
+        logic            mp_pend_q;
+        logic [CIDW-1:0] mp_owner_q;
+        wire  [CIDW-1:0] mp_sel   = mp_pend_q ? mp_owner_q : mp_gnt;
+        wire             mp_any   = |mpv;
+
+        assign mp_req_valid_o[0] = mp_pend_q ? mpv[mp_owner_q]
+                                          : (mp_any ? mpv[mp_gnt] : 1'b0);
+        assign mp_req_o[0]       = mpre[mp_sel];
+
+        always_comb begin
+          for (int p = 0; p < NE; p++) begin
+            mpr[p]  = (mp_req_ready_i[0] && (mp_sel == CIDW'(p)) &&
+                       (mp_pend_q || mp_any)) ? 1'b1 : 1'b0;
+            mpsv[p] = (mp_pend_q && (mp_owner_q == CIDW'(p)))
+                      ? mp_rsp_valid_i[0] : 1'b0;
+            mpsp[p] = (mp_pend_q && (mp_owner_q == CIDW'(p)))
+                      ? mp_rsp_i[0] : '0;
+          end
+        end
+
+        wire mp_issue_w = !mp_pend_q && mp_any && mp_req_ready_i[0];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            mp_pend_q  <= 1'b0;
+            mp_owner_q <= '0;
+          end else if (mp_issue_w) begin
+            mp_pend_q  <= 1'b1;
+            mp_owner_q <= mp_gnt;
+          end else if (mp_pend_q && mp_rsp_valid_i[0] &&
+                       mp_rsp_i[0].last) begin
+            mp_pend_q <= 1'b0;
+          end
+        end
+
+        logic [NE-1:0] mp_hi_mask_lut [NE];
+        always_comb begin
+          for (int k = 0; k < NE; k++)
+            mp_hi_mask_lut[k] = (k == NE - 1) ? {NE{1'b1}}
+                                              : ({NE{1'b1}} << (k + 1));
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)        mp_hi_mask_q <= '1;
+          else if (mp_pend_q) mp_hi_mask_q <= mp_hi_mask_lut[mp_owner_q];
+        end
+
+        for (genvar q = 1; q < MpPorts; q++) begin : g_mps_idle
+          assign mp_req_valid_o[q] = 1'b0;
+          assign mp_req_o[q]       = '0;
+        end
+      end
+
+      // ============ rop_mp_req aggregation (CS-2c) =====================
+      // Only the PW pixel engines rasterize -> only they have a ROP
+      // write-combiner (i_geom_fe's RopWcEn==0 -> ropv[PW] is constant 0).
+      // Mirror the mp map over the PW pixel engines.
+      if (MpPorts == PW) begin : g_rop_ded
+        always_comb begin
+          for (int p = 0; p < NE; p++) begin
+            if (p == PW) begin
+              // i_geom_fe: no ROP write-combiner -> dead inputs, tie
+              ropr[p]    = 1'b1;
+              roprspv[p] = 1'b0;
+              roprsp[p]  = '0;
+            end else begin
+              ropr[p]    = rop_mp_req_ready_i[p];
+              roprspv[p] = rop_mp_rsp_valid_i[p];
+              roprsp[p]  = rop_mp_rsp_i[p];
+            end
+          end
+        end
+        for (genvar p = 0; p < PW; p++) begin : g_ropd
+          assign rop_mp_req_valid_o[p] = ropv[p];
+          assign rop_mp_req_o[p]       = ropreq[p];
+        end
+      end else begin : g_rop_sh
+        // fallback: PW pixel engines share rop aperture port 0.
+        logic [PW-1:0] rop_hi_mask_q;
+        wire  [PW-1:0] rop_hi_v  = ropv[PW-1:0] & rop_hi_mask_q;
+        wire           rop_any_hi = |rop_hi_v;
+        wire  [6:0]    rop_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(rop_hi_v));
+        wire  [6:0]    rop_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(ropv[PW-1:0]));
+        wire  [CIDW-1:0] rop_gnt  = rop_any_hi ? rop_ctz_hi[CIDW-1:0]
+                                              : rop_ctz_lo[CIDW-1:0];
+        logic            rop_pend_q;
+        logic [CIDW-1:0] rop_owner_q;
+        wire  [CIDW-1:0] rop_sel   = rop_pend_q ? rop_owner_q : rop_gnt;
+        wire             rop_any   = |ropv[PW-1:0];
+
+        assign rop_mp_req_valid_o[0] = rop_pend_q ? ropv[rop_owner_q]
+                                          : (rop_any ? ropv[rop_gnt] : 1'b0);
+        assign rop_mp_req_o[0]       = ropreq[rop_sel];
+
+        always_comb begin
+          for (int p = 0; p < NE; p++) begin
+            if (p == PW) begin
+              // i_geom_fe: no ROP write-combiner -> dead inputs, tie
+              ropr[p]    = 1'b1;
+              roprspv[p] = 1'b0;
+              roprsp[p]  = '0;
+            end else begin
+              ropr[p]    = (rop_mp_req_ready_i[0] && (rop_sel == CIDW'(p)) &&
+                          (rop_pend_q || rop_any)) ? 1'b1 : 1'b0;
+              roprspv[p] = (rop_pend_q && (rop_owner_q == CIDW'(p)))
+                           ? rop_mp_rsp_valid_i[0] : 1'b0;
+              roprsp[p]  = (rop_pend_q && (rop_owner_q == CIDW'(p)))
+                           ? rop_mp_rsp_i[0] : '0;
+            end
+          end
+        end
+
+        wire rop_issue_w = !rop_pend_q && rop_any && rop_mp_req_ready_i[0];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            rop_pend_q  <= 1'b0;
+            rop_owner_q <= '0;
+          end else if (rop_issue_w) begin
+            rop_pend_q  <= 1'b1;
+            rop_owner_q <= rop_gnt;
+          end else if (rop_pend_q && rop_mp_rsp_valid_i[0] &&
+                       rop_mp_rsp_i[0].last) begin
+            rop_pend_q <= 1'b0;
+          end
+        end
+
+        logic [PW-1:0] rop_hi_mask_lut [PW];
+        always_comb begin
+          for (int k = 0; k < PW; k++)
+            rop_hi_mask_lut[k] = (k == PW - 1) ? {PW{1'b1}}
+                                              : ({PW{1'b1}} << (k + 1));
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)        rop_hi_mask_q <= '1;
+          else if (rop_pend_q) rop_hi_mask_q <= rop_hi_mask_lut[rop_owner_q];
+        end
+
+        for (genvar q = 1; q < MpPorts; q++) begin : g_rops_idle
+          assign rop_mp_req_valid_o[q] = 1'b0;
+          assign rop_mp_req_o[q]       = '0;
+        end
+      end
+
+      // ================= pg_req arbitration ============================
+      // One outstanding ALLOC_PRIV cluster-wide over all NE engines
+      // (i_geom_fe carves its vertex-cache window too).  Lowest-set
+      // priority pointer; hold until the completion is consumed.
+      logic            pg_pend_q;
+      logic [CIDW-1:0] pg_owner_q;
+      wire  [6:0]     pg_ctz = g6lc_apu_bitops_pkg::f_ctz64(64'(pgv));
+      wire  [CIDW-1:0] pg_gnt = pg_ctz[CIDW-1:0];
+      wire             pg_any = |pgv;
+      assign pg_req_valid_o = pg_pend_q ? pgv[pg_owner_q]
+                                       : (pg_any ? pgv[pg_gnt] : 1'b0);
+      assign pg_req_o       = pgre[pg_pend_q ? pg_owner_q : pg_gnt];
+      assign pg_cpl_ready_o = pg_pend_q ? pgcr[pg_owner_q] : 1'b0;
+
+      always_comb begin
+        for (int p = 0; p < NE; p++) begin
           pgr[p]  = (pg_req_ready_i && !pg_pend_q && pg_any &&
                      (pg_gnt == CIDW'(p))) ? 1'b1 : 1'b0;
           pgcv[p] = (pg_pend_q && (pg_owner_q == CIDW'(p)))

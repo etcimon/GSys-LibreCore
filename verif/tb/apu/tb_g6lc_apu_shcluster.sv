@@ -55,8 +55,10 @@ module tb_g6lc_apu_shcluster;
   logic [2047:0] push;
   // Wave-8B tagged multi-inflight graphics dispatch: work_tag_i tags each
   // accepted graphics wave; done_tag_o returns the completing wave's tag.
-  logic [2:0]   work_tag;
-  logic [2:0]   done_tag_a [NCONF];
+  // 4 bits since Wave 35: the raster cluster's GeomFeEn engine set tags
+  // waves with engine indices 0..8.
+  logic [3:0]   work_tag;
+  logic [3:0]   done_tag_a [NCONF];
 
   // ---- per-config DUT pins -------------------------------------------
   // outputs
@@ -520,7 +522,7 @@ module tb_g6lc_apu_shcluster;
     work_imm[127:96]  = vb[31:0];      // vertex-buffer base (B)
     work_imm[159:128] = inst[31:0];    // instance count
     disp_slot  = slot[2:0];
-    work_tag   = tg[2:0];
+    work_tag   = tg[3:0];
     work = 0;
     wt = 0;
     do begin @(negedge clk); wt = wt + 1; end
@@ -578,7 +580,7 @@ module tb_g6lc_apu_shcluster;
     // ---- issue nw tagged waves, gated only on the SC=4 config ready ----
     for (int k = 0; k < nw; k++) begin
       work_imm[95:64] = 32'(outb0 + k*4096);    // disjoint out per wave
-      work_tag = k[2:0];
+      work_tag = k[3:0];
       wt = 0;
       do begin @(negedge clk); wt = wt + 1; end
         while (!wrdy_a[2] && (wt < 60000));
@@ -735,7 +737,7 @@ module tb_g6lc_apu_shcluster;
       apu_sh_done_t gpl [NCONF];
       int          gtg [NCONF];
       do_gfx_all(APU_SH_WORK_VS, 4, 32'h40000, 32'h50000, 32'h0, 1,
-                 slot, 2'd1, gpl, gtg);
+                 slot, 4'd1, gpl, gtg);
       for (int g = 0; g < NEN; g++) begin
         $display("TB gfx c5 cfg=%0d code=%0d tag=%0d work_id=%08x",
                  g, gpl[g].code, gtg[g], gpl[g].work_id);

@@ -95,10 +95,11 @@ module g6lc_apu_shcluster
   // rides the accepted dispatch and is returned on done_tag_o so a
   // raster cluster can route each completion to its originating pipe.
   // Callers that do not tag (compute / single-inflight benches) tie
-  // work_tag_i to 3'd0; done_tag_o may be left open.  3 bits carry the
-  // RastPipes==8 pipe index 0..7 (upper bits 0 for <=4 pipes).
-  input  logic [2:0]      work_tag_i,
-  output logic [2:0]      done_tag_o,
+  // work_tag_i to 4'd0; done_tag_o may be left open.  4 bits carry the
+  // Wave-35 GeomFeEn engine index 0..8 (PW==8 producer + 8 consumers);
+  // legacy PW<=8 stays in the low 3 bits.
+  input  logic [3:0]      work_tag_i,
+  output logic [3:0]      done_tag_o,
   // shared 64-bit memory port
   output logic            mem_re_o,
   output logic            mem_we_o,
@@ -149,7 +150,7 @@ module g6lc_apu_shcluster
     assign mem_drain_o    = 1'b0;
     assign done_o         = 1'b0;
     assign done_pl_o      = '0;
-    assign done_tag_o     = 3'd0;
+    assign done_tag_o     = 4'd0;
     assign mem_re_o       = 1'b0;
     assign mem_we_o       = 1'b0;
     assign mem_addr_o     = '0;
@@ -174,9 +175,9 @@ module g6lc_apu_shcluster
   end else if (ShaderCores <= 1) begin : gen_single
     // Zero-overhead pass-through when ShaderCores == 1.  Single core =>
     // at most one wave in flight, so the tag is a plain accept latch.
-    logic [2:0] tag_q;
+    logic [3:0] tag_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) tag_q <= 3'd0;
+      if (!rst_ni) tag_q <= 4'd0;
       else if (work_i && work_ready_o) tag_q <= work_tag_i;
     end
     assign done_tag_o = tag_q;
@@ -270,7 +271,7 @@ module g6lc_apu_shcluster
     // the caller's work_tag_i and its completion drains back tagged.
     // Compute keeps the original all-inflight barrier contract.
     logic [ShaderCores-1:0]       core_is_gfx_q;
-    logic [2:0]                   core_tag_q    [ShaderCores];
+    logic [3:0]                   core_tag_q    [ShaderCores];
     logic [ShaderCores-1:0]       gfx_cpl_pend_q;
     apu_sh_done_t                 gfx_cpl_pl_q  [ShaderCores];
     logic [ShaderCores-1:0]       gfx_hi_mask_q;
@@ -500,7 +501,7 @@ module g6lc_apu_shcluster
     assign done_o     = done_q | cpl_fire;
     assign done_pl_o  = cpl_fire ? gfx_cpl_pl_q[cpl_idx_w[CIDW-1:0]]
                                  : done_pl_q;
-    assign done_tag_o = cpl_fire ? core_tag_q[cpl_idx_w[CIDW-1:0]] : 3'd0;
+    assign done_tag_o = cpl_fire ? core_tag_q[cpl_idx_w[CIDW-1:0]] : 4'd0;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -528,7 +529,7 @@ module g6lc_apu_shcluster
         gfx_cpl_pend_q <= '0;
         gfx_hi_mask_q  <= '1;
         for (int c = 0; c < ShaderCores; c++) begin
-          core_tag_q[c]   <= 3'd0;
+          core_tag_q[c]   <= 4'd0;
           gfx_cpl_pl_q[c] <= '0;
         end
       end else begin
@@ -769,8 +770,8 @@ module g6lc_apu_shcluster_fixture
   output logic            mem_drain_o,
   output logic            done_o,
   output apu_sh_done_t    done_pl_o,
-  input  logic [2:0]      work_tag_i,
-  output logic [2:0]      done_tag_o,
+  input  logic [3:0]      work_tag_i,
+  output logic [3:0]      done_tag_o,
   output logic            mem_re_o,
   output logic            mem_we_o,
   output logic [63:0]     mem_addr_o,

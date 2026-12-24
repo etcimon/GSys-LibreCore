@@ -270,15 +270,17 @@ module tb_g6lc_apu_apmem_cluster;
     check(r.err  === 1'b0, "write burst rsp err");
     check(r.last === 1'b1, "write burst single rsp last");
     // multi-channel DUTs have the 2-deep skid: an 8-beat burst must
-    // stream beats back-to-back.  Write bursts are drained by the
-    // slice's own 1-deep bw_v_q skid (S_BW_W accepts ~0.5 beat/cycle),
-    // so the cluster skid tops out at 2 consecutive accepts here —
-    // still double the 1-deep shadow's single accept.  The full-rate
-    // 1.0 beat/cycle proof lives on the read path (T1 rd_stream).
-    if (d != 0 && nb >= 4)
+    // stream beats back-to-back.  Wave-31 upgraded the slice's S_BW_W skid
+    // to 2-deep as well, so both the cluster skid and the slice skid now
+    // accept/stream at up to 1 beat/clk — the burst is bounded only by the
+    // AXI W drain rate, letting max_consec climb well past the old
+    // 1-deep-slice ceiling of 2.
+    if (d != 0 && nb >= 4) begin
+      $display("WC d=%0d p=%0d nb=%0d max_consec=%0d", d, p, nb, max_consec[d][p]);
       check(max_consec[d][p] >= 2,
             $sformatf("write burst consecutive accepts d=%0d p=%0d nb=%0d max=%0d",
                       d, p, nb, max_consec[d][p]));
+    end
   endtask
 
   // ---- pipelined multi-port read stream --------------------------------

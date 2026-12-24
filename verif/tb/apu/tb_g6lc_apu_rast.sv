@@ -83,6 +83,25 @@ module tb_g6lc_apu_rast;
   // (default) lets each raster pipe keep a concurrent tagged shader wave
   // in flight.  Ignored when RastPipes<=1.
   parameter bit ShMultiInflight = 1'b1;
+  // Wave-35 Cut-A1: -GGeomFeEn=1 swaps the PW>1 cluster to the decoupled
+  // geometry front-end (one standalone GeomFeOnly producer + PW PixBeMode
+  // consumers, NE==PW+1 engines).  Default 0 is the legacy bit-identical
+  // path.  Ignored when RastPipes<=1.
+  parameter bit GeomFeEn = 1'b0;
+  // Engine count the cluster actually instantiates: GeomFeEn adds the
+  // standalone producer as engine PW, so NE==RastPipes+1; every other
+  // configuration keeps NE==RastPipes.  Drives the shader-slot count and
+  // the PERFR class-counter summation range.
+  localparam int unsigned NE_TB =
+      (GeomFeEn && RastPipes > 1) ? RastPipes + 1 : RastPipes;
+  // Front-end engine index for the hierarchical state probes below: under
+  // GeomFeEn the gather/VS/TessGs/clip/setup front-end runs on the
+  // standalone producer (engine RastPipes == i_geom_fe), while every
+  // g_pipe[p<PW] is a pure PixBeMode consumer.  Legacy keeps it on pipe 0.
+  // Raster-side probes (perf_hiz_rej_q) stay on g_pipe[0] — HiZ runs on
+  // the consumers in both modes.
+  localparam int unsigned FEP =
+      (GeomFeEn && RastPipes > 1) ? RastPipes : 0;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
@@ -112,7 +131,9 @@ module tb_g6lc_apu_rast;
   // apart.  RastPipes==1 reduces to the legacy single carve.
   localparam int unsigned SCRW = 32'h08000 +
       ((VtxCacheEntries != 0) ? (VtxCacheEntries * 42 + 64) : 0);
-  localparam int unsigned PPW  = RastPipes * SCRW;
+  // Wave-35: GeomFeEn adds the standalone producer engine, so the private
+  // arena must hold NE_TB disjoint carves (every engine reaches S_ALLOC).
+  localparam int unsigned PPW  = NE_TB * SCRW;
   localparam int unsigned SCRB = SCRW * 4;   // per-pipe carve stride (B)
   localparam int unsigned FB   = 32'h0001000; // framebuffer byte base
   localparam int unsigned FB2  = 32'h0004000; // MRT attachment-1 byte base
@@ -183,7 +204,8 @@ module tb_g6lc_apu_rast;
                   // Wave-8B: -GShMultiInflight=0 restores the Wave-7
                   // single-owner sh_pend_q lock for A/B; =1 (default)
                   // allows per-pipe concurrent tagged shader waves.
-                  .ShMultiInflight(ShMultiInflight)) dut (
+                  .ShMultiInflight(ShMultiInflight),
+                  .GeomFeEn(GeomFeEn)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .work_valid_i(w_v), .work_ready_o(w_r),
     .work_i(w_o), .rd_i(rd),
@@ -242,12 +264,13 @@ module tb_g6lc_apu_rast;
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
   // gen_cls partitions ITS OWN busy cycles.  The final report sums every
-  // class counter across all RastPipes pipes and compares the total to
-  // the cluster's summed busy (rstat[31:0]).  Index map: [0..10]=cyc_q,
+  // class counter across all NE_TB engines (RastPipes pixel pipes plus the
+  // standalone GeomFeEn producer) and compares the total to the cluster's
+  // summed busy (rstat[31:0]).  Index map: [0..10]=cyc_q,
   // [11]=mpw_q, [12]=mpn_q, [13]=fpw_q, [14]=fpn_q.
-  logic [31:0] cls_cyc [RastPipes][15];
+  logic [31:0] cls_cyc [NE_TB][15];
   logic [31:0] cls_tot [15];
-  for (genvar p = 0; p < RastPipes; p++) begin : g_clsp
+  for (genvar p = 0; p < NE_TB; p++) begin : g_clsp
     for (genvar k = 0; k < 11; k++) begin : g_clsk
       assign cls_cyc[p][k] =
           dut.gen_on.g_pipe[p].i_rast.gen_on.gen_cls.cyc_q[k];
@@ -260,18 +283,19 @@ module tb_g6lc_apu_rast;
   always_comb begin
     for (int k = 0; k < 15; k++) begin
       cls_tot[k] = '0;
-      for (int p = 0; p < RastPipes; p++) cls_tot[k] += cls_cyc[p][k];
+      for (int p = 0; p < NE_TB; p++) cls_tot[k] += cls_cyc[p][k];
     end
   end
 
   // ---- vgpages stub: ALLOC_PRIV answers with distinct carve bases ------
   // The cluster serialises the pipes' ALLOC_PRIV requests; each accept
   // hands out the next SCRB-byte-strided base inside the private arena so
-  // every pipe gets a disjoint scratch.  The counter wraps at RastPipes —
-  // each pipe allocates exactly once per reset, so the live carves are
-  // always disjoint.  RastPipes==1 always returns PG_BASE (legacy).
+  // every pipe gets a disjoint scratch.  The counter wraps at NE_TB —
+  // each engine allocates exactly once per reset, so the live carves are
+  // always disjoint (NE_TB==RastPipes+1 under GeomFeEn, else ==RastPipes).
+  // RastPipes==1 always returns PG_BASE (legacy).
   assign pgr = 1'b1;
-  logic [2:0] alloc_rr;
+  logic [3:0] alloc_rr;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       pgcv <= 1'b0; pgcpl <= '0; alloc_rr <= '0;
@@ -280,8 +304,8 @@ module tb_g6lc_apu_rast;
         pgcv  <= 1'b1;
         pgcpl <= '{status: APU_VGPAGES_OK,
                   base: PG_BASE + alloc_rr * SCRB};
-        alloc_rr <= (alloc_rr + 3'd1 == RastPipes) ? 3'd0
-                                                 : alloc_rr + 3'd1;
+        alloc_rr <= (alloc_rr + 4'd1 == NE_TB) ? 4'd0
+                                               : alloc_rr + 4'd1;
       end else if (pgcv && pgcr)
         pgcv <= 1'b0;
     end
@@ -298,7 +322,9 @@ module tb_g6lc_apu_rast;
   // siblings and each completion drains back tagged (sh_done_tag_o) so
   // the cluster routes it to the originating pipe.  RastPipes==1 gives a
   // single slot and is bit/cycle-identical to the historical stub.
-  localparam int unsigned NSLOT = RastPipes;
+  // Wave-35: GeomFeEn adds the standalone producer engine (index PW), so
+  // NSLOT tracks NE_TB (RastPipes+1) to give its VS waves a slot too.
+  localparam int unsigned NSLOT = NE_TB;
   shst_e             shst_s [NSLOT];
   logic [31:0]       sctype_s [NSLOT];
   logic [7:0][31:0]  simm_s [NSLOT];
@@ -309,8 +335,8 @@ module tb_g6lc_apu_rast;
   // checks read the FS wave's ctype/imm after do_work returns.
   logic [31:0]       sh_ctype_q;
   logic [7:0][31:0]  sh_imm_q;
-  logic [2:0]        shwtag;      // cluster -> stub dispatch tag
-  logic [2:0]        shdone_tag;  // stub -> cluster completion tag
+  logic [3:0]        shwtag;      // cluster -> stub dispatch tag
+  logic [3:0]        shdone_tag;  // stub -> cluster completion tag
   logic [NSLOT-1:0]  done_pend;
   int unsigned       emit_slot;
   logic        sh_pos4 = 1'b0;   // 1: VS Position := loc0 verbatim
@@ -373,12 +399,12 @@ module tb_g6lc_apu_rast;
   always_comb begin
     shr_c = 1'b0;
     for (int s = 0; s < NSLOT; s++)
-      if ((3'(s) == shwtag) && (shst_s[s] == SH_IDLE)) shr_c = 1'b1;
+      if ((4'(s) == shwtag) && (shst_s[s] == SH_IDLE)) shr_c = 1'b1;
   end
   assign shr = shr_c;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 3'd0;
+      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 4'd0;
       sh_ctype_q <= '0; sh_imm_q <= '0;
       for (int s = 0; s < NSLOT; s++) begin
         shst_s[s]   <= SH_IDLE;
@@ -386,12 +412,12 @@ module tb_g6lc_apu_rast;
         si_s[s]     <= 0;   sn_s[s]   <= 0; svd_s[s] <= 0;
       end
     end else begin
-      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 3'd0;
+      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 4'd0;
       for (int s = 0; s < NSLOT; s++) begin
         unique case (shst_s[s])
           SH_IDLE: begin
             // accept the presented wave into its tagged slot
-            if (shv && shr && (3'(s) == shwtag)) begin
+            if (shv && shr && (4'(s) == shwtag)) begin
               sctype_s[s] = shc;
               simm_s[s]   = shim;
               sn_s[s]     = int'(shim[0]);
@@ -554,20 +580,20 @@ module tb_g6lc_apu_rast;
                   $display("BARYDBG mode=%0d f=%0d px(%0d,%0d) cov=%0d help=%0d",
                            sh_bary, f, fpx, fpy, cov, is_help);
                   $display("  vxi={%0d,%0d,%0d} vyi={%0d,%0d,%0d} vz={%0d,%0d,%0d}",
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[1],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[0],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[2],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[1],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[2]);
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vxi_q[0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.vxi_q[1],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vxi_q[2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.vyi_q[0],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vyi_q[1], dut.gen_on.g_pipe[FEP].i_rast.gen_on.vyi_q[2],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vz_q[0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.vz_q[1],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vz_q[2]);
                   $display("  ref_xi={%0d,%0d,%0d} ref_yi={%0d,%0d,%0d}",
                            ref_xi[0], ref_xi[1], ref_xi[2],
                            ref_yi[0], ref_yi[1], ref_yi[2]);
                   $display("  vrw={%h,%h,%h} lam={%h,%h,%h} pv={%h,%h,%h} rs=%h",
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[1],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[0],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[2],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[1],
-                           dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.rs_q);
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vrw_q[0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.vrw_q[1],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.vrw_q[2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.lam_q[0],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.lam_q[1], dut.gen_on.g_pipe[FEP].i_rast.gen_on.lam_q[2],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.pv_q[0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pv_q[1],
+                           dut.gen_on.g_pipe[FEP].i_rast.gen_on.pv_q[2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.rs_q);
                   $display("  bw={%h,%h,%h,%h,%h,%h} ref_lam={%g,%g,%g}",
                            bw[0], bw[1], bw[2], bw[3], bw[4], bw[5],
                            lw[0], lw[1], lw[2]);
@@ -607,7 +633,7 @@ module tb_g6lc_apu_rast;
               shdone     <= 1'b1;
               shdone_pl  <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
                               robust: '0, work_id: sctype_s[s]};
-              shdone_tag <= 3'(s);
+              shdone_tag <= 4'(s);
               sh_ctype_q <= sctype_s[s];
               sh_imm_q   <= simm_s[s];
               shst_s[s]  = SH_IDLE;
@@ -691,8 +717,20 @@ module tb_g6lc_apu_rast;
   endfunction
 
   // VS-input word.  Vertex 0, byte offset within the 144-byte record.
+  // Wave-35: the vs_in scratch base the gather writes through.  Legacy
+  // (GeomFeEn==0) every pipe gathers every draw redundantly, so slot-0's
+  // PG_BASE record is canonical.  Under GeomFeEn the dedicated producer
+  // (g_pipe index FEP) is the SOLE gatherer and lands in whatever ALLOC
+  // slot the cluster granted — not necessarily slot 0 — so read its live
+  // scratch base (vsi_q == carve base since OFF_VSI==0).
+  wire [31:0] vsin_base;
+  if (GeomFeEn) begin : g_vsinb_fe
+    assign vsin_base = dut.gen_on.g_pipe[FEP].i_rast.gen_on.vsi_q;
+  end else begin : g_vsinb_no
+    assign vsin_base = PG_BASE;
+  end
   function automatic logic [31:0] vsin(input int off);
-    return i_mem.apm[apw_i(PG_BASE + off)];
+    return i_mem.apm[apw_i(vsin_base + 32'(off))];
   endfunction
 
   // depth word (D32) at pixel
@@ -976,34 +1014,34 @@ module tb_g6lc_apu_rast;
   // stays up until the *targeted* unit is ready, which can be more
   // than one cycle for a busy divider
   always_ff @(posedge clk) begin
-    clip_iss_d <= dut.gen_on.g_pipe[0].i_rast.gen_on.fp_iss_q;
-    if (clip_arm && clip_iss_d && !dut.gen_on.g_pipe[0].i_rast.gen_on.fp_iss_q &&
-        dut.gen_on.g_pipe[0].i_rast.gen_on.fp_ret_q >= 8'd110 && dut.gen_on.g_pipe[0].i_rast.gen_on.fp_ret_q <= 8'd140)
+    clip_iss_d <= dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_iss_q;
+    if (clip_arm && clip_iss_d && !dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_iss_q &&
+        dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_ret_q >= 8'd110 && dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_ret_q <= 8'd140)
       clip_fpop <= clip_fpop + 1;
   end
 
 `ifdef RAST_TRC
   logic [7:0] lst = 8'hFF;
   always_ff @(posedge clk) begin
-    if (dut.gen_on.g_pipe[0].i_rast.gen_on.st_q != lst) begin
+    if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.st_q != lst) begin
       $display("[ST] %0d st=%0d fret=%0d iss=%0d ce=%0d cn=%0d co=%0d cpl=%0d ceb=%0d cfan=%0d cpn=%0d",
-               cyc, dut.gen_on.g_pipe[0].i_rast.gen_on.st_q, dut.gen_on.g_pipe[0].i_rast.gen_on.fp_ret_q,
-               dut.gen_on.g_pipe[0].i_rast.gen_on.fp_iss_q, dut.gen_on.g_pipe[0].i_rast.gen_on.ce_q, dut.gen_on.g_pipe[0].i_rast.gen_on.cn_q,
-               dut.gen_on.g_pipe[0].i_rast.gen_on.co_q, dut.gen_on.g_pipe[0].i_rast.gen_on.cpl_q, dut.gen_on.g_pipe[0].i_rast.gen_on.ceb_q,
-               dut.gen_on.g_pipe[0].i_rast.gen_on.cfan_q, dut.gen_on.g_pipe[0].i_rast.gen_on.cpn_q);
-      lst <= dut.gen_on.g_pipe[0].i_rast.gen_on.st_q;
+               cyc, dut.gen_on.g_pipe[FEP].i_rast.gen_on.st_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_ret_q,
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.fp_iss_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.ce_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.cn_q,
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.co_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.cpl_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.ceb_q,
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.cfan_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.cpn_q);
+      lst <= dut.gen_on.g_pipe[FEP].i_rast.gen_on.st_q;
     end
-    if (dut.gen_on.g_pipe[0].i_rast.gen_on.st_q == 8'd113)
+    if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.st_q == 8'd113)
       $display("[OC] %0d oc=%b%b%b p0=%08x %08x %08x %08x p1=%08x %08x %08x %08x p2=%08x %08x %08x %08x clip=%0d cpm=%b",
-               cyc, dut.gen_on.g_pipe[0].i_rast.gen_on.oc_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.oc_q[1],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.oc_q[2],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[0][0], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[0][1],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[0][2], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[0][3],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[1][0], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[1][1],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[1][2], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[1][3],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[2][0], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[2][1],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[2][2], dut.gen_on.g_pipe[0].i_rast.gen_on.pos_q[2][3],
-               dut.gen_on.g_pipe[0].i_rast.gen_on.clip_q, dut.gen_on.g_pipe[0].i_rast.gen_on.cpm_q);
+               cyc, dut.gen_on.g_pipe[FEP].i_rast.gen_on.oc_q[0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.oc_q[1],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.oc_q[2],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[0][0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[0][1],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[0][2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[0][3],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[1][0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[1][1],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[1][2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[1][3],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[2][0], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[2][1],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[2][2], dut.gen_on.g_pipe[FEP].i_rast.gen_on.pos_q[2][3],
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.clip_q, dut.gen_on.g_pipe[FEP].i_rast.gen_on.cpm_q);
   end
 `endif
 
@@ -1988,7 +2026,7 @@ module tb_g6lc_apu_rast;
       if (nedge > 32*32/50)
         fail($sformatf("case9 %0d clip-edge mismatches (>2%%)", nedge));
       $display("RAST_INFO case9 cov_got=%0d cov_ref=%0d clipverts=%0d edge_mism=%0d strict_mism=%0d clip_fpop=%0d",
-               ngot, nref, dut.gen_on.g_pipe[0].i_rast.gen_on.cpn_q, nedge, nstr, clip_fpop);
+               ngot, nref, dut.gen_on.g_pipe[FEP].i_rast.gen_on.cpn_q, nedge, nstr, clip_fpop);
     end
 
     // ================= case 10: thin tri (partial quads) ==========
@@ -5437,15 +5475,15 @@ module tb_g6lc_apu_rast;
     d.clear_color[1] = 32'h40800000;
     d.clear_color[2] = 32'h40800000;
     d.clear_color[3] = 32'h40800000;
-    tess0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_tess_prims_q);
+    tess0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_tess_prims_q);
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case96 code=%0d", w_dpl.code));
     if (TessGsEn) begin
       checks++;
       $display("RAST_INFO case96 tess_prims=%0d",
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_tess_prims_q - 32'(tess0));
-      if (dut.gen_on.g_pipe[0].i_rast.gen_on.perf_tess_prims_q <= 32'(tess0))
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_tess_prims_q - 32'(tess0));
+      if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_tess_prims_q <= 32'(tess0))
         fail("case96 TES primitive counter did not advance");
     end
 
@@ -5474,23 +5512,23 @@ module tb_g6lc_apu_rast;
     d.gs_en        = 1'b1;
     d.gs_out_prim  = 2'd2;          // TRIANGLE_STRIP
     d.gs_max_verts = 9'd6;
-    gsp0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q);
-    gsv0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q);
-    gsc0 = dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q;
+    gsp0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q);
+    gsc0 = dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case97a code=%0d", w_dpl.code));
     if (TessGsEn) begin
       checks += 3;
       $display("RAST_INFO case97a gs_prims=%0d gs_verts=%0d clamped=%0d",
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q);
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
         fail("case97a GS prim counter != +1");
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
         fail("case97a GS vert counter != +3");
-      if (dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q !== 1'b0)
+      if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q !== 1'b0)
         fail("case97a GS unexpectedly clamped");
     end
     // the original triangle still rasterizes (GS does not re-feed)
@@ -5515,8 +5553,8 @@ module tb_g6lc_apu_rast;
     d.gs_en        = 1'b1;
     d.gs_out_prim  = 2'd2;
     d.gs_max_verts = 9'd0;          // zero-output GS invocation
-    gsp0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q);
-    gsv0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q);
+    gsp0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q);
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case97b code=%0d (zero-output GS deadlock?)",
@@ -5524,14 +5562,14 @@ module tb_g6lc_apu_rast;
     if (TessGsEn) begin
       checks += 3;
       $display("RAST_INFO case97b gs_prims=%0d gs_verts=%0d clamped=%0d",
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q);
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd0)
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd0)
         fail("case97b GS prim counter advanced on zero-output");
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd0)
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd0)
         fail("case97b GS vert counter advanced on zero-output");
-      if (dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q !== 1'b1)
+      if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q !== 1'b1)
         fail("case97b GS clamp flag not set");
       // zero-output GS draws nothing -> the covered pixel stays black.
       // (Only when TessGsEn=1: with the stage dormant the draw rasterizes
@@ -5556,22 +5594,22 @@ module tb_g6lc_apu_rast;
     d.gs_out_prim  = 2'd2;
     d.gs_max_verts = 9'd3;
     d.vertex_count = 6;              // two triangles, one draw/batch
-    gsp0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q);
-    gsv0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q);
+    gsp0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q);
+    gsv0 = int'(dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q);
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case97c code=%0d", w_dpl.code));
     if (TessGsEn) begin
       checks += 3;
       $display("RAST_INFO case97c gs_prims=%0d gs_verts=%0d clamped=%0d",
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
-               dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q);
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0),
+               dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q);
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_prims_q - 32'(gsp0)) != 32'd1)
         fail("case97c GS prim counter != +1");
-      if ((dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
+      if ((dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_verts_q - 32'(gsv0)) != 32'd3)
         fail("case97c GS vert counter != +3 (clamped)");
-      if (dut.gen_on.g_pipe[0].i_rast.gen_on.perf_gs_clamped_q !== 1'b1)
+      if (dut.gen_on.g_pipe[FEP].i_rast.gen_on.perf_gs_clamped_q !== 1'b1)
         fail("case97c GS clamp flag not set");
     end
 

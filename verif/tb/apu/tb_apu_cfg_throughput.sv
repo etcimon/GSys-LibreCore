@@ -39,6 +39,7 @@ module tb_apu_cfg_throughput;
       "ropwc":      c.RopWcEn         = (val != 0);
       "vtxburst":   c.VtxBurstEn      = (val != 0);
       "rastpipes":  c.RastPipes       = int'(val);
+      "geofe":      c.GeomFeEn        = (val != 0);
       "memoutst":   c.MemOutstPerPort = int'(val);
       "memchannels": c.MemChannels    = int'(val);
       "texunit":    c.TexUnitEn       = (val != 0);
@@ -132,6 +133,16 @@ module tb_apu_cfg_throughput;
         !ApuVenusDisplayUwfhd.InterpPipeEn && !ApuVenusDisplayUwfhd.RopWcEn &&
         !ApuVenusDisplayUwfhd.VtxBurstEn && ApuVenusDisplayUwfhd.RastPipes==0,
         "display presets keep legacy throughput knobs");
+    // Wave-36 GeomFeEn: decoupled geometry front-end promoted on the three
+    // perf presets (Perf=2p, Ultra=4p, Max=8p); every legacy preset keeps 0.
+    chk(ApuVenusPerf.GeomFeEn && ApuVenusUltra.GeomFeEn &&
+        ApuVenusMax.GeomFeEn,
+        "GeomFeEn perf presets on");
+    chk(!ApuVenus.GeomFeEn && !ApuVenusDisplay.GeomFeEn &&
+        !ApuVenusDisplayUwfhd.GeomFeEn && !ApuHarness.GeomFeEn &&
+        !ApuSchedBoth.GeomFeEn && !ApuOff.GeomFeEn &&
+        !ApuP1Transport.GeomFeEn,
+        "GeomFeEn legacy presets off");
 
     // ---- effective helpers map 0 -> RTL default ----------------------------
     chk(apu_eff_shader_cores(ApuVenus)==1,   "eff cores 0->1");
@@ -234,6 +245,11 @@ module tb_apu_cfg_throughput;
     chk(!legal_with(ApuVenus,"rastpipes",3), "rastpipes 3 illegal");
     chk(!legal_with(ApuVenus,"rastpipes",5), "rastpipes 5 illegal");
     chk(!legal_with(ApuVenus,"rastpipes",16), "rastpipes 16 illegal");
+    // Wave-36 GeomFeEn: a single enable bit, legal on any VenusEn base
+    // (the cluster self-disables it when the effective pipe count <=1).
+    chk(legal_with(ApuVenus,"geofe",0), "geofe 0 ok");
+    chk(legal_with(ApuVenus,"geofe",1), "geofe 1 ok (venus)");
+    chk(legal_with(ApuVenusPerf,"geofe",1), "perf geofe ok");
     // CS-7 MemOutstPerPort: 0 (legacy->1) or {1,2,4}; 3/5/8/... illegal.
     chk(legal_with(ApuVenus,"memoutst",0), "memoutst 0 ok");
     chk(legal_with(ApuVenus,"memoutst",1), "memoutst 1 ok");
@@ -287,6 +303,18 @@ module tb_apu_cfg_throughput;
       c.InterpPipeEn = 1'b0; c.InterpFmaLanes = unsigned'(2);
       chk(apu_cfg_legal(c), "no-interpipe+ifma2 legal");
     end
+    begin
+      apu_cfg_t c;
+      // Wave-36: GeomFeEn is rejected when the APU is disabled
+      // (Enable=0) even on a VenusEn base, and accepted once enabled.
+      c = ApuVenus; c.GeomFeEn = 1'b1; c.Enable = 1'b0;
+      chk(!apu_cfg_legal(c), "geofe+!enable illegal");
+      c.Enable = 1'b1;
+      chk(apu_cfg_legal(c), "geofe+enable legal");
+      // ...and GeomFeEn=0 stays legal with Enable=0 (baseline).
+      c.GeomFeEn = 1'b0; c.Enable = 1'b0;
+      chk(apu_cfg_legal(c), "no-geofe+!enable legal");
+    end
     // TileBufEn / TessGsEn are single bits — any nonzero is the enable.
     chk(legal_with(ApuVenus,"tilebuf",1), "tilebuf 1 ok");
     chk(legal_with(ApuVenus,"tessgs",1),  "tessgs 1 ok");
@@ -303,6 +331,8 @@ module tb_apu_cfg_throughput;
     chk(!legal_with(ApuOff,"ropwc",1),      "off ropwc illegal");
     chk(!legal_with(ApuOff,"vtxburst",1),   "off vtxburst illegal");
     chk(!legal_with(ApuOff,"rastpipes",2),  "off rastpipes2 illegal");
+    chk(!legal_with(ApuOff,"geofe",1),      "off geofe1 illegal");
+    chk(!legal_with(ApuP1Transport,"geofe",1), "p1 geofe1 illegal");
     chk(!legal_with(ApuOff,"memoutst",2),   "off memoutst2 illegal");
     chk(!legal_with(ApuOff,"memchannels",1), "off memchannels1 illegal");
     chk(!legal_with(ApuOff,"memchannels",2), "off memchannels2 illegal");
@@ -318,6 +348,7 @@ module tb_apu_cfg_throughput;
         legal_with(ApuOff,"ifmalanes",0) && legal_with(ApuOff,"ropfast",0) &&
         legal_with(ApuOff,"interpipe",0) && legal_with(ApuOff,"ropwc",0) &&
         legal_with(ApuOff,"vtxburst",0) && legal_with(ApuOff,"rastpipes",0) &&
+        legal_with(ApuOff,"geofe",0) &&
         legal_with(ApuOff,"memoutst",0) && legal_with(ApuOff,"memchannels",0) &&
         legal_with(ApuOff,"texunit",0) &&
         legal_with(ApuOff,"wavepipe",0),

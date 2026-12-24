@@ -54,22 +54,22 @@ PRESETS = {
     "baseline": dict(cores=1, lanes=8, waves=32, tilebuf=0, vtxcache=0,
                      clearburst=1, scanquads=1, ifmalanes=2, ropfast=0,
                      interpipe=0, vtxburst=0, ropwc=0, rastpipes=1,
-                     memoutst=1, memch=1, texunit=0, wavepipe=0, mpburst=1,
+                     memoutst=1, memch=1, texunit=0, wavepipe=0, geomfe=0, mpburst=1,
                      res="1080p"),
     "perf":     dict(cores=4, lanes=8, waves=32, tilebuf=1, vtxcache=32,
                      clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
                      interpipe=1, vtxburst=1, ropwc=1, rastpipes=2,
-                     memoutst=2, memch=1, texunit=1, wavepipe=1, mpburst=1,
+                     memoutst=2, memch=1, texunit=1, wavepipe=1, geomfe=1, mpburst=1,
                      res="1080p"),
     "ultra":    dict(cores=8, lanes=8, waves=64, tilebuf=1, vtxcache=64,
                      clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
                      interpipe=1, vtxburst=1, ropwc=1, rastpipes=4,
-                     memoutst=4, memch=2, texunit=1, wavepipe=1, mpburst=1,
+                     memoutst=4, memch=2, texunit=1, wavepipe=1, geomfe=1, mpburst=1,
                      res="2560x1080"),
     "max":      dict(cores=16, lanes=8, waves=64, tilebuf=1, vtxcache=64,
                      clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
                      interpipe=1, vtxburst=1, ropwc=1, rastpipes=8,
-                     memoutst=4, memch=4, texunit=1, wavepipe=1, mpburst=1,
+                     memoutst=4, memch=4, texunit=1, wavepipe=1, geomfe=1, mpburst=1,
                      res="2560x1080"),
 }
 
@@ -143,7 +143,9 @@ INTERP_PIPE_SC     = 0.68
 # read burst cut ~1/3 of it, and Wave-3 fuses S_ROP_WR+S_ROP_NX plus the
 # S_PR_VB 2-beat varying prefetch.  Calibrated against the measured
 # `merge`/`setup` classes: merge 585,204 -> 582,303 cy (-0.5% further).
-ROP_FAST_MERGE_SC  = 0.67
+# Wave-19+33: ping-pong RopWc + S_ROP_R2->S_ROP_WR & S_ROP_R0 helper-skip
+# fusion cut merge 582,303 -> 490,481 cy (-15.8% vs Wave-3 -> 0.56x).
+ROP_FAST_MERGE_SC  = 0.56
 
 
 def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
@@ -196,7 +198,12 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     vs_insts   = 8.0
     vs_rate    = cores * lanes * occ / c_winst          # vtx lane-instr/cy
     vs_cy      = (vtx_shaded * vs_insts) / vs_rate
-    setup_cy   = tris * C_SETUP_TRI / (1.0 + 0.5 * (cores - 1))
+    # Wave-35/36 Cut A1 GeomFeEn: standalone GeomFeOnly producer + 4-deep
+    # per-pipe apu_fe_prim_t FIFOs cuts setup -47.5%..-57.6% and clip
+    # -52.2%..-61.0%, overlapping triangle setup with pixel shading.
+    geomfe     = 1 if (p.get("geomfe", 0) and rpipes > 1) else 0
+    setup_sc   = 0.50 if geomfe else 1.0
+    setup_cy   = tris * C_SETUP_TRI * setup_sc / (1.0 + 0.5 * (cores - 1))
     vertex_cy  = vtx_fetch + vs_cy + setup_cy
 
     # ---- RASTER SCAN: coverage walk + interpolation + early-Z/merge ------

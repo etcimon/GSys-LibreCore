@@ -508,7 +508,15 @@ module g6lc_apu_apmem
     localparam logic [63:0] VTX_BYTES   = g6lc_apu_pkg::APU_VTX_ENTRY_BYTES *
                                            64'(VtxCacheEntries);
     localparam int unsigned VTX_BANKS   = (VTX_WORDS + 4095) / 4096;
-    localparam logic [3:0] OWN_NONE = 4'(N);
+    // Wave-32 Seam B2: internal port-index width must represent 0..N
+    // (N+1 values incl. OWN_NONE).  PW==4 for N<=15 keeps every legacy
+    // 4'(p) comparison bit-identical; N in 16..31 widens to PW==5 so the
+    // slot can address all ports.  AXI IDs stay 4-bit: for N<=15 the id
+    // is the port index itself; for N>15 a 16-entry pool maps each
+    // port's outstanding read/write stream onto a shared 4-bit id.
+    localparam int unsigned PW         = $clog2(N + 1);
+    localparam bit          UseIdPool  = (N > 15);
+    localparam logic [PW-1:0] OWN_NONE = PW'(N);
 
     // CS-7 multi-outstanding: packed single-beat queue entry.  Layout
     // (MSB->LSB): we, phys[63:0], wdata[63:0], wstrb[7:0] = 137 bits,
@@ -555,6 +563,15 @@ module g6lc_apu_apmem
     logic [3:0]  bw_i_q  [N];   // skid beat index (for w.last)
     logic [3:0]  bw_n_q  [N];   // beats captured from the requester
     logic [3:0]  bw_m_q  [N];   // beats already sent on AXI W
+    // Wave-31 Seam B1: second skid stage (tail) behind the bw_* head so
+    // S_BW_W streams AXI W at a full 1 beat/clk — a simultaneous
+    // pop+push keeps the head fed every cycle and the tail absorbs
+    // w_ready/requester bubbles.  bw_*_q stays the W-facing head; only
+    // S_BW_W reads bw2_*_q (S_CBW keeps its own unconditional head drain).
+    logic        bw2_v_q [N];   // tail skid valid
+    logic [63:0] bw2_d_q [N];   // tail skid wdata
+    logic [7:0]  bw2_s_q [N];   // tail skid wstrb
+    logic [3:0]  bw2_i_q [N];   // tail skid beat index
 
     // ---- CS-7 multi-outstanding per-port single-beat path ------------
     // Active only when MemOutstPerPort > 1 (dead logic at 1).  Single-
@@ -604,39 +621,83 @@ module g6lc_apu_apmem
     logic [63:0] ar_addr;
     logic [7:0]  ar_len;
     logic        ar_drv_v;
+    logic [3:0]  ar_id;
     logic [11:0] sram_addr;
     logic [63:0] sram_wdata;
     logic [7:0]  sram_be;
     logic        sram_bank, sram_vtx;
     logic        sram_req, sram_we;
-    logic [3:0]  sram_own_q;
+    logic [PW-1:0] sram_own_q;
     logic        own_done_v;
     // AXI write-channel owner: W carries no ID, so AW-issue order must equal
     // W-beat order.  One slot owns the channel from AW accept through its
     // last W beat; singles hold it ~1 beat, bursts N.  B responses (which
     // do carry ID) trail independently in S_WR_B.
-    logic [3:0]  wr_own_q;
-    logic [N-1:0] wr_own_is;
+    logic [PW-1:0] wr_own_q;
+    logic [N-1:0]  wr_own_is;
     logic [63:0] sram_rdata, sram_rdata_b [1:0];
     logic [63:0] vtx_rdata_b [1:0];
     logic [31:0] fault_q;
 
-    function automatic logic [3:0] lowest_set(input logic [N-1:0] v);
-      logic [3:0] r;
+    // ---- Wave-32 B2: parameter-gated 16-entry AXI-ID pool -------------
+    // Active only when UseIdPool (N>15).  Each port holds at most ONE
+    // outstanding read id and ONE outstanding write id; a port reuses its
+    // id for every AR/AW it issues while that direction has work in
+    // flight, which preserves the same-id in-order response semantics the
+    // CS-7 queue and burst collectors rely on.  rd_id_busy_q/wr_id_busy_q
+    // mark which of the 16 4-bit ids are checked out; rd_port_id_q /
+    // wr_port_id_q record which id each port currently owns.  Response
+    // matching is per-port (r.id==rd_port_id_q[p] && has_id) so no
+    // ID->port reverse table is needed.  For N<=15 UseIdPool==0 folds
+    // this whole block away and the legacy id==port-index path is kept.
+    logic [15:0]   rd_id_busy_q, wr_id_busy_q;
+    logic          rd_port_has_id_q [N], wr_port_has_id_q [N];
+    logic [3:0]    rd_port_id_q    [N], wr_port_id_q    [N];
+    // pool status: any free id + lowest free id (16-entry space)
+    wire           rd_free_any = |(~rd_id_busy_q);
+    wire           wr_free_any = |(~wr_id_busy_q);
+    wire [3:0]     rd_low_id   = lowest_free_id(rd_id_busy_q);
+    wire [3:0]     wr_low_id   = lowest_free_id(wr_id_busy_q);
+    // AR eligibility: a port may win ar_win only if it already owns a
+    // read id (reuse) or a free id exists to allocate.  For !UseIdPool
+    // every port is eligible (its id is the fixed port index).
+    logic [N-1:0]  rd_elig_v;
+
+    function automatic logic [PW-1:0] lowest_set(input logic [N-1:0] v);
+      logic [PW-1:0] r;
       r = OWN_NONE;
       for (int unsigned i = 0; i < N; i++)
-        if (v[i] && (r == OWN_NONE)) r = 4'(i);
+        if (v[i] && (r == OWN_NONE)) r = PW'(i);
       return r;
     endfunction
+
+    // lowest free (busy==0) index in a 16-entry id-busy vector; returns
+    // 0 when none is free (callers gate on *_free_any so it is never used
+    // in that case).
+    function automatic logic [3:0] lowest_free_id(input logic [15:0] busy);
+      logic [4:0] r;
+      r = 5'd16;
+      for (int i = 0; i < 16; i++)
+        if (!busy[i] && (r == 5'd16)) r = 5'(i);
+      return r[3:0];
+    endfunction
+
+    always_comb begin
+      for (int p = 0; p < N; p++)
+        rd_elig_v[p] = UseIdPool ? (rd_port_has_id_q[p] | rd_free_any)
+                                 : 1'b1;
+    end
 
     // CS-7: the AR channel is shared between FSM burst reads (st_rdiss)
     // and queued single-beat reads (q_ar_pend); lowest index wins.  At
     // MemOutstPerPort==1, q_ar_pend is all-zero so this reduces to the
-    // legacy lowest_set(st_rdiss).
-    wire [3:0] ar_win    = lowest_set(st_rdiss | q_ar_pend);
+    // legacy lowest_set(st_rdiss).  Wave-32: the candidate set is masked
+    // by rd_elig_v so a port cannot win the AR channel for an id it has
+    // no way to obtain (no owned id and pool exhausted).
+    wire [PW-1:0] ar_win    = lowest_set((st_rdiss | q_ar_pend) & rd_elig_v);
     // carve bursts compete for the shared SRAM port alongside the singles
-    wire [3:0] carve_drv = lowest_set(st_swr | st_srd | st_cbr | st_cbw);
-    wire       carve_drv_v = |(st_swr | st_srd | st_cbr | st_cbw);
+    wire [PW-1:0] carve_drv = lowest_set(st_swr | st_srd | st_cbr | st_cbw);
+    wire          carve_drv_v = |(st_swr | st_srd | st_cbr | st_cbw);
 
     assign outstanding_o = |busy_v;
     assign idle_o        = ~|busy_v;
@@ -688,22 +749,40 @@ module g6lc_apu_apmem
       assign busy_v[p]   = (st_q[p] != S_IDLE) ||
                            (rq_cnt_q[p] != 0) || (rd_inf_q[p] != 0) ||
                            (wr_inf_q[p] != 0) || qw_act_q[p];
-      assign own_is[p]   = (sram_own_q == 4'(p));
-      assign wr_own_is[p]= (wr_own_q == 4'(p));
+      assign own_is[p]   = (sram_own_q == PW'(p));
+      assign wr_own_is[p]= (wr_own_q == PW'(p));
 
-      // §14.1 write-burst beat accept: the slot owns the write channel, the
-      // skid is empty and beats remain.  req_ready becomes a per-beat strobe.
+      // Wave-32 B2: per-port AXI response id match.  For N<=15 the id is
+      // the fixed port index (bit-identical to the legacy 4'(p) compare);
+      // for N>15 the port's allocated pool id must match AND the port must
+      // currently own it (has_id guards the stale id left after release).
+      // Constant genvar index into the per-port id regs keeps this free of
+      // the unpacked-variable-index elaboration hazard.
+      wire [3:0] rd_id_exp = UseIdPool ? rd_port_id_q[p] : 4'(p);
+      wire       rd_idok  = UseIdPool ? rd_port_has_id_q[p] : 1'b1;
+      wire [3:0] wr_id_exp = UseIdPool ? wr_port_id_q[p] : 4'(p);
+      wire       wr_idok  = UseIdPool ? wr_port_has_id_q[p] : 1'b1;
+      wire       rd_idm   = rd_idok && (axi_rsp_i.r.id == rd_id_exp);
+      wire       wr_idm   = wr_idok && (axi_rsp_i.b.id == wr_id_exp);
+
+      // §14.1 write-burst beat accept: the slot owns the write channel and
+      // a skid slot is free with beats remaining.  Wave-31 B1: the skid is
+      // 2-deep (head bw_*_q + tail bw2_*_q), so req_ready stays high while
+      // EITHER stage is empty — a full 1 beat/clk stream needs the tail to
+      // absorb the beat behind the one on the wire.  req_ready reads only
+      // registered skid/occupancy state — never axi_rsp_i.w_ready — so the
+      // pop side cannot create a comb path back to the requester.
       // bw_acc is a wire for the req_ready_o output; the S_BW_W capture below
       // recomputes the same condition in-process so it never samples a stale
       // comb value.
-      wire bw_acc = st_bww[p] && wr_own_is[p] && !bw_v_q[p] &&
+      wire bw_acc = st_bww[p] && wr_own_is[p] &&
+                    (!bw_v_q[p] || !bw2_v_q[p]) &&
                     (bw_n_q[p] < nb_q[p]);
 
       // Burst-read inline response: while S_B_R captures beat bc_q, the
       // matching AXI R beat (this cycle) is forwarded as one rsp_valid
       // pulse.  last tracks the final beat; err folds resp and last-flag.
-      wire b_rsp_now  = (st_q[p] == S_B_R) && axi_rsp_i.r_valid &&
-                        (axi_rsp_i.r.id == 4'(p));
+      wire b_rsp_now  = (st_q[p] == S_B_R) && axi_rsp_i.r_valid && rd_idm;
       wire b_last_exp = (bc_q[p] == (nb_q[p] - 4'd1));
       wire b_err_now  = b_rsp_now &&
                         ((axi_rsp_i.r.resp != axi_pkg::RESP_OKAY) ||
@@ -761,9 +840,9 @@ module g6lc_apu_apmem
       assign wr_pend_v[p] = q_infl_w;
       // queued single-beat responses: same AXI id as the port, in-order.
       wire q_rsp_rd = (MemOutstPerPort > 1) && q_infl_r &&
-                      axi_rsp_i.r_valid && (axi_rsp_i.r.id == 4'(p));
+                      axi_rsp_i.r_valid && (rd_idm);
       wire q_rsp_wr = (MemOutstPerPort > 1) && q_infl_w &&
-                      axi_rsp_i.b_valid && (axi_rsp_i.b.id == 4'(p));
+                      axi_rsp_i.b_valid && (wr_idm);
       wire q_rsp_err_rd = q_rsp_rd &&
                           (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY);
       wire q_rsp_err_wr = q_rsp_wr &&
@@ -805,10 +884,10 @@ module g6lc_apu_apmem
       assign fault_v[p] =
           cf_q || b_err_now || q_rsp_err_rd || q_rsp_err_wr ||
           (st_q[p] == S_WR_B && axi_rsp_i.b_valid &&
-           axi_rsp_i.b.id == 4'(p) &&
+           wr_idm &&
            axi_rsp_i.b.resp != axi_pkg::RESP_OKAY) ||
           (st_q[p] == S_RD_R && axi_rsp_i.r_valid &&
-           axi_rsp_i.r.id == 4'(p) &&
+           rd_idm &&
            (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY || !axi_rsp_i.r.last));
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -832,6 +911,10 @@ module g6lc_apu_apmem
           bw_i_q[p]  <= '0;
           bw_n_q[p]  <= '0;
           bw_m_q[p]  <= '0;
+          bw2_v_q[p] <= 1'b0;
+          bw2_d_q[p] <= '0;
+          bw2_s_q[p] <= '0;
+          bw2_i_q[p] <= '0;
         end else begin
           cf_q <= 1'b0;
           // CS-7: header accept is gated by the registered eligibility
@@ -902,6 +985,12 @@ module g6lc_apu_apmem
             bw_i_q[p]  <= '0;
             bw_n_q[p]  <= 4'd1;
             bw_m_q[p]  <= '0;
+            // Wave-31 B1: the tail starts empty — beat 0 is the only
+            // staged beat; beats 1..N-1 stream into head/tail via req_ready.
+            bw2_v_q[p] <= 1'b0;
+            bw2_d_q[p] <= '0;
+            bw2_s_q[p] <= '0;
+            bw2_i_q[p] <= '0;
             if (!cl_clsok || !cl_burstok) begin
               // classify fault, or a carve burst running past its window
               err_q[p] <= 1'b1;
@@ -926,22 +1015,22 @@ module g6lc_apu_apmem
                 // write-channel owner drives AW+W; W order = AW order
                 // because only one slot owns the channel at a time.
                 if (wr_own_is[p]) begin
-                  if (axi_rsp_i.aw_ready && !aw_d_q[p]) aw_d_q[p] <= 1'b1;
+                  if (aw_acc && !aw_d_q[p]) aw_d_q[p] <= 1'b1;
                   if (axi_rsp_i.w_ready  && !w_d_q[p])  w_d_q[p]  <= 1'b1;
                 end
                 // flush drops only while nothing reached the wire; an
                 // AW/W accepted this cycle vetoes the drop.
                 if (flush_i && !aw_d_q[p] && !w_d_q[p] &&
                     !(wr_own_is[p] &&
-                      (axi_rsp_i.aw_ready || axi_rsp_i.w_ready))) begin
+                      (aw_acc || axi_rsp_i.w_ready))) begin
                   st_q[p] <= S_IDLE;
-                end else if ((aw_d_q[p] || (wr_own_is[p] && axi_rsp_i.aw_ready)) &&
+                end else if ((aw_d_q[p] || (wr_own_is[p] && aw_acc)) &&
                              (w_d_q[p]  || (wr_own_is[p] && axi_rsp_i.w_ready))) begin
                   st_q[p] <= S_WR_B;
                 end
               end
               S_WR_B: begin
-                if (axi_rsp_i.b_valid && axi_rsp_i.b.id == 4'(p)) begin
+                if (axi_rsp_i.b_valid && wr_idm) begin
                   if (axi_rsp_i.b.resp != axi_pkg::RESP_OKAY)
                     err_q[p] <= 1'b1;
                   st_q[p] <= S_DONE;
@@ -951,17 +1040,17 @@ module g6lc_apu_apmem
                 // CS-7: proceed only when this port wins the shared AR
                 // channel (ar_win covers FSM burst reads AND queued
                 // single-beat reads; a lower-index queue port may win).
-                if (ar_win == 4'(p) && axi_rsp_i.ar_ready) begin
+                if (ar_win == PW'(p) && axi_rsp_i.ar_ready) begin
                   // AR carried len=nb_q-1: a burst read (nb>1) collects
                   // N R beats in S_B_R; a single beat uses S_RD_R.
                   st_q[p] <= (nb_q[p] > 4'd1) ? S_B_R : S_RD_R;
                 end else if (flush_i &&
-                             !(ar_win == 4'(p) && axi_rsp_i.ar_ready)) begin
+                             !(ar_win == PW'(p) && axi_rsp_i.ar_ready)) begin
                   st_q[p] <= S_IDLE;
                 end
               end
               S_RD_R: begin
-                if (axi_rsp_i.r_valid && axi_rsp_i.r.id == 4'(p)) begin
+                if (axi_rsp_i.r_valid && rd_idm) begin
                   rdata_q[p] <= axi_rsp_i.r.data;
                   if (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY || !axi_rsp_i.r.last)
                     err_q[p] <= 1'b1;
@@ -974,7 +1063,7 @@ module g6lc_apu_apmem
               // a protocol-violating early/late last cannot hang the slot;
               // resp/last faults are counted via fault_v (b_err_now).
               S_B_R: begin
-                if (axi_rsp_i.r_valid && axi_rsp_i.r.id == 4'(p)) begin
+                if (axi_rsp_i.r_valid && rd_idm) begin
                   if (axi_rsp_i.r.last || bc_q[p] == nb_q[p] - 4'd1)
                     st_q[p] <= S_IDLE;
                   else
@@ -987,38 +1076,80 @@ module g6lc_apu_apmem
               // is out) so flush is ignored — beats stream in on req_ready
               // and out on W until the last beat, then S_WR_B awaits B.
               S_BW_AW: begin
-                if (wr_own_is[p] && axi_rsp_i.aw_ready) begin
+                if (wr_own_is[p] && aw_acc) begin
                   st_q[p] <= S_BW_W;
                 end else if (flush_i) begin
                   st_q[p] <= S_IDLE;
                 end
               end
               S_BW_W: begin
-                // capture the next requester beat into the skid.  The accept
-                // condition is computed in-process off wr_own_q/bw_* regs —
-                // never the bw_acc wire — so no stale comb is sampled.
-                if (req_valid_i[p] && (wr_own_q == 4'(p)) &&
-                    !bw_v_q[p] && (bw_n_q[p] < nb_q[p])) begin
-                  bw_d_q[p] <= rq_v[RQ_WDATA -: 64];
-                  bw_s_q[p] <= rq_v[7:0];
-                  bw_i_q[p] <= bw_n_q[p];
-                  bw_v_q[p] <= 1'b1;
-                  bw_n_q[p] <= bw_n_q[p] + 4'd1;
-                end
-                // send the skid head on AXI W; last beat -> await B
-                if ((wr_own_q == 4'(p)) && bw_v_q[p] && axi_rsp_i.w_ready) begin
-                  bw_v_q[p] <= 1'b0;
+                // Wave-31 B1: 2-deep elastic skid.  bw_*_q is the W-facing
+                // head, bw2_*_q the tail.  A beat is captured only when the
+                // skid has a free slot at cycle start — the same room term
+                // bw_acc drives req_ready with — so a simultaneous pop does
+                // NOT create room for this cycle's capture (req_ready was
+                // already 0 on a full skid; the beat re-presents next
+                // cycle).  push and pop are therefore resolved as an
+                // explicit {pop,push} 4-way off the live regs — never the
+                // bw_acc wire — so no stale comb is sampled and head/tail
+                // never conflict.
+                if ((wr_own_q == PW'(p)) && bw_v_q[p] &&
+                    axi_rsp_i.w_ready) begin
+                  // pop: the head beat is consumed on AXI W this cycle.
                   bw_m_q[p] <= bw_m_q[p] + 4'd1;
                   if (bw_i_q[p] == nb_q[p] - 4'd1)
                     st_q[p] <= S_WR_B;
+                  if (req_valid_i[p] &&
+                      (!bw_v_q[p] || !bw2_v_q[p]) &&
+                      (bw_n_q[p] < nb_q[p])) begin
+                    // 2'b11 pop+push: bw_v_q==1 forces the room term to
+                    // !bw2_v_q, i.e. tail empty — the freed head slot takes
+                    // the new beat directly and the skid stays head-only.
+                    bw_d_q[p]  <= rq_v[RQ_WDATA -: 64];
+                    bw_s_q[p]  <= rq_v[7:0];
+                    bw_i_q[p]  <= bw_n_q[p];
+                    bw_v_q[p]  <= 1'b1;
+                    bw2_v_q[p] <= 1'b0;
+                    bw_n_q[p]  <= bw_n_q[p] + 4'd1;
+                  end else if (bw2_v_q[p]) begin
+                    // 2'b10 pop with tail present: shift tail up to head.
+                    bw_d_q[p]  <= bw2_d_q[p];
+                    bw_s_q[p]  <= bw2_s_q[p];
+                    bw_i_q[p]  <= bw2_i_q[p];
+                    bw_v_q[p]  <= 1'b1;
+                    bw2_v_q[p] <= 1'b0;
+                  end else begin
+                    // 2'b10 pop, skid drains empty.
+                    bw_v_q[p]  <= 1'b0;
+                    bw2_v_q[p] <= 1'b0;
+                  end
+                end else if (req_valid_i[p] && (wr_own_q == PW'(p)) &&
+                             (!bw_v_q[p] || !bw2_v_q[p]) &&
+                             (bw_n_q[p] < nb_q[p])) begin
+                  // 2'b01 push only (no W pop this cycle).  Head empty ->
+                  // stage head; head busy + tail free -> stage tail.
+                  bw_n_q[p] <= bw_n_q[p] + 4'd1;
+                  if (!bw_v_q[p]) begin
+                    bw_d_q[p]  <= rq_v[RQ_WDATA -: 64];
+                    bw_s_q[p]  <= rq_v[7:0];
+                    bw_i_q[p]  <= bw_n_q[p];
+                    bw_v_q[p]  <= 1'b1;
+                    bw2_v_q[p] <= 1'b0;
+                  end else begin
+                    bw2_d_q[p] <= rq_v[RQ_WDATA -: 64];
+                    bw2_s_q[p] <= rq_v[7:0];
+                    bw2_i_q[p] <= bw_n_q[p];
+                    bw2_v_q[p] <= 1'b1;
+                  end
                 end
+                // 2'b00: skid holds — no beat moves this cycle.
               end
               // carve fast-path: wait for the shared SRAM owner, then
               // run the same 1-cycle write / issue+capture read timing
               // as the single-FSM StSram* states.
-              S_SWR: if (sram_own_q == 4'(p)) st_q[p] <= S_DONE;
-              S_SRD: if (sram_own_q == 4'(p)) st_q[p] <= S_SCP;
-              S_SCP: if (sram_own_q == 4'(p)) begin
+              S_SWR: if (sram_own_q == PW'(p)) st_q[p] <= S_DONE;
+              S_SRD: if (sram_own_q == PW'(p)) st_q[p] <= S_SCP;
+              S_SCP: if (sram_own_q == PW'(p)) begin
                        rdata_q[p] <= vtxf_q[p]
                            ? ((VTX_BANKS <= 1) ? vtx_rdata_b[0]
                               : (cidx_q[p][12] ? vtx_rdata_b[1] : vtx_rdata_b[0]))
@@ -1170,7 +1301,7 @@ module g6lc_apu_apmem
           // AR issue: this port won the shared AR channel for a queued
           // read (q_ar_pend[p] already encodes head-is-read + RAW guard
           // + rd_inf cap + !flush).  Pop head, count the in-flight read.
-          if (q_ar_pend[p] && (ar_win == 4'(p)) && axi_rsp_i.ar_ready) begin
+          if (q_ar_pend[p] && (ar_win == PW'(p)) && axi_rsp_i.ar_ready) begin
             s_rd_issue = 1'b1;
             s_pop      = 1'b1;
           end
@@ -1198,17 +1329,17 @@ module g6lc_apu_apmem
               // wire; an AW/W accepted this cycle vetoes the drop
               // (mirrors the FSM S_WR_ISS rule).
               if (flush_i && !qw_aw_d_q[p] && !qw_w_d_q[p] &&
-                  !(axi_rsp_i.aw_ready || axi_rsp_i.w_ready)) begin
+                  !(aw_acc || axi_rsp_i.w_ready)) begin
                 qw_act_q[p]  <= 1'b0;
                 qw_aw_d_q[p] <= 1'b0;
                 qw_w_d_q[p]  <= 1'b0;
               end else begin
                 // track AW/W accepts; complete when both landed
-                if (axi_rsp_i.aw_ready && !qw_aw_d_q[p])
+                if (aw_acc && !qw_aw_d_q[p])
                   qw_aw_d_q[p] <= 1'b1;
                 if (axi_rsp_i.w_ready && !qw_w_d_q[p])
                   qw_w_d_q[p] <= 1'b1;
-                if ((qw_aw_d_q[p] || axi_rsp_i.aw_ready) &&
+                if ((qw_aw_d_q[p] || aw_acc) &&
                     (qw_w_d_q[p]  || axi_rsp_i.w_ready)) begin
                   // AW+W both on the wire -> transaction will B -> wr_inf++
                   s_wr_done = 1'b1;
@@ -1234,9 +1365,9 @@ module g6lc_apu_apmem
           // ---- in-flight counters (issue ++ , response --; both can
           // coincide when pipelined -> explicit 4-way delta) -----------
           s_rd_resp = (rd_inf_q[p] != 0) && axi_rsp_i.r_valid &&
-                      (axi_rsp_i.r.id == 4'(p));
+                      (rd_idm);
           s_wr_resp = (wr_inf_q[p] != 0) && axi_rsp_i.b_valid &&
-                      (axi_rsp_i.b.id == 4'(p));
+                      (wr_idm);
           if (s_rd_issue && s_rd_resp)      rd_inf_q[p] <= rd_inf_q[p];
           else if (s_rd_issue)              rd_inf_q[p] <= rd_inf_q[p] + 1;
           else if (s_rd_resp)               rd_inf_q[p] <= rd_inf_q[p] - 1;
@@ -1288,21 +1419,40 @@ module g6lc_apu_apmem
     // AW-issue order must equal W-beat order — one owner at a time).  AW is
     // issued by an owner in S_WR_ISS (single, len=0) or S_BW_AW (burst,
     // len=N-1); W carries the single beat's wdata_q or the burst skid head.
+    // Wave-32: aw_acc is the REAL AW handshake (aw_valid && aw_ready).  For
+    // N<=15 aw_drv_v is unconditionally 1 whenever the owner has AW work so
+    // aw_acc == aw_ready (bit-identical); for N>15 aw_drv_v is additionally
+    // gated on write-id availability, so aw_acc correctly reports 0 while
+    // the pool is exhausted even if aw_ready is high — every AW-accept
+    // site below must use aw_acc, never bare aw_ready, or a gated AW would
+    // be "accepted" without ever reaching the wire.
+    wire aw_acc = aw_drv_v && axi_rsp_i.aw_ready;
     always_comb begin
       aw_addr = '0; aw_len = 8'd0; aw_id = '0; aw_drv_v = 1'b0;
       w_data = '0; w_strb = '0; w_last = 1'b1; w_drv_v = 1'b0;
       for (int p = N-1; p >= 0; p--) begin
+        // Wave-32 B2: the AW id is the port's write-pool id when pooled
+        // (its owned id, else the lowest free id it will allocate on
+        // accept); for N<=15 it is the fixed port index.  aw_drv_v is
+        // additionally gated on id availability so a port with no owned
+        // id and an exhausted pool never presents an AW it cannot tag.
         if (wr_own_is[p] && (st_wriss[p] || st_bwa[p])) begin
           aw_addr  = phys_q[p] & ~64'h7;
           aw_len   = st_bwa[p] ? 8'(nb_q[p] - 4'd1) : 8'd0;
-          aw_id    = 4'(p);
-          aw_drv_v = 1'b1;
+          aw_id    = UseIdPool ? (wr_port_has_id_q[p] ? wr_port_id_q[p]
+                                                      : wr_low_id)
+                               : 4'(p);
+          aw_drv_v = UseIdPool ? (wr_port_has_id_q[p] | wr_free_any)
+                               : 1'b1;
         end else if (wr_own_is[p] && qw_act_q[p]) begin
           // CS-7 queued single-beat write mid-issue: len=0, last=1.
           aw_addr  = qw_addr_q[p] & ~64'h7;
           aw_len   = 8'd0;
-          aw_id    = 4'(p);
-          aw_drv_v = 1'b1;
+          aw_id    = UseIdPool ? (wr_port_has_id_q[p] ? wr_port_id_q[p]
+                                                      : wr_low_id)
+                               : 4'(p);
+          aw_drv_v = UseIdPool ? (wr_port_has_id_q[p] | wr_free_any)
+                               : 1'b1;
         end
         if (wr_own_is[p] && st_wriss[p]) begin
           w_data  = wdata_q[p];
@@ -1321,19 +1471,27 @@ module g6lc_apu_apmem
           w_drv_v = 1'b1;
         end
       end
-      ar_addr = '0; ar_len = 8'd0; ar_drv_v = 1'b0;
+      ar_addr = '0; ar_len = 8'd0; ar_drv_v = 1'b0; ar_id = '0;
       for (int p = N-1; p >= 0; p--) begin
         // Only the ar_win owner drives AR: an FSM burst read or a CS-7
-        // queued single-beat read (len=0, head entry's phys).
-        if ((ar_win == 4'(p)) && st_rdiss[p]) begin
+        // queued single-beat read (len=0, head entry's phys).  Wave-32:
+        // ar_win is already id-eligible (rd_elig_v), so the driven id is
+        // the port's owned read id or the lowest free id it allocates.
+        if ((ar_win == PW'(p)) && st_rdiss[p]) begin
           ar_addr  = phys_q[p] & ~64'h7;
           // len = beats-1: 0 for a single beat, N-1 for a burst read.
           ar_len   = 8'(nb_q[p] - 4'd1);
           ar_drv_v = 1'b1;
-        end else if ((ar_win == 4'(p)) && q_ar_pend[p]) begin
+          ar_id    = UseIdPool ? (rd_port_has_id_q[p] ? rd_port_id_q[p]
+                                                      : rd_low_id)
+                               : 4'(p);
+        end else if ((ar_win == PW'(p)) && q_ar_pend[p]) begin
           ar_addr  = rq_ent_q[p][0][QE_PHYS +: 64] & ~64'h7;
           ar_len   = 8'd0;
           ar_drv_v = 1'b1;
+          ar_id    = UseIdPool ? (rd_port_has_id_q[p] ? rd_port_id_q[p]
+                                                      : rd_low_id)
+                               : 4'(p);
         end
       end
     end
@@ -1356,7 +1514,7 @@ module g6lc_apu_apmem
       end
       if (ar_drv_v) begin
         axi_req_o.ar_valid = 1'b1;
-        axi_req_o.ar.id    = ar_win;
+        axi_req_o.ar.id    = ar_id;
         axi_req_o.ar.addr  = ar_addr;
         axi_req_o.ar.len   = ar_len;
         axi_req_o.ar.size  = 3'd3;
@@ -1394,11 +1552,70 @@ module g6lc_apu_apmem
                      (wr_inf_q[p] < QD) && !flush_i);
         own_pend = 1'b0;
         for (int p = 0; p < N; p++)
-          if (wr_own_q == 4'(p)) own_pend = pend[p];
+          if (wr_own_q == PW'(p)) own_pend = pend[p];
         if (wr_own_q == OWN_NONE) begin
           if (|pend) wr_own_q <= lowest_set(pend);
         end else if (!own_pend) begin
           wr_own_q <= OWN_NONE;
+        end
+      end
+    end
+
+    // ---- Wave-32 B2: AXI-ID pool alloc/release ------------------------
+    // A port checks out a read id on its read-AR accept and a write id on
+    // its write-AW accept, reusing that id for every further request while
+    // the direction still has work in flight — queued single-beats via
+    // rd_inf_q/wr_inf_q, CS-7 mid-issue via qw_act_q, FSM bursts via their
+    // collect/issue states.  The id is released only after a full cycle
+    // with no in-flight work AND no same-cycle AR/AW accept, so a request
+    // that retires the last beat and immediately re-arms the port keeps
+    // the id checked out.  Committed AXI work is never flushed (the FSM
+    // and CS-7 collectors ignore flush once on the wire), so every checked
+    // out id always drains back through its own R/B responses — flush_i
+    // needs no special pool handling and a late response can never be
+    // re-routed to a different port's id.
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        rd_id_busy_q <= '0;
+        wr_id_busy_q <= '0;
+        for (int p = 0; p < N; p++) begin
+          rd_port_has_id_q[p] <= 1'b0;
+          rd_port_id_q[p]     <= '0;
+          wr_port_has_id_q[p] <= 1'b0;
+          wr_port_id_q[p]     <= '0;
+        end
+      end else if (UseIdPool) begin
+        for (int p = 0; p < N; p++) begin
+          // ---- read id: alloc on AR accept, reuse while in flight ----
+          if ((ar_win == PW'(p)) && axi_rsp_i.ar_ready) begin
+            if (!rd_port_has_id_q[p]) begin
+              rd_id_busy_q[rd_low_id] <= 1'b1;
+              rd_port_id_q[p]         <= rd_low_id;
+            end
+            rd_port_has_id_q[p] <= 1'b1;
+          end else if (rd_port_has_id_q[p] &&
+                       (rd_inf_q[p] == 0) &&
+                       (st_q[p] != S_RD_ISS) && (st_q[p] != S_RD_R) &&
+                       (st_q[p] != S_B_R)) begin
+            rd_id_busy_q[rd_port_id_q[p]] <= 1'b0;
+            rd_port_has_id_q[p]          <= 1'b0;
+          end
+          // ---- write id: alloc on AW accept, reuse while in flight ---
+          // aw_acc is the real AW handshake (aw_valid && aw_ready) for
+          // the channel owner, so this fires only on a genuine accept.
+          if (wr_own_is[p] && aw_acc) begin
+            if (!wr_port_has_id_q[p]) begin
+              wr_id_busy_q[wr_low_id] <= 1'b1;
+              wr_port_id_q[p]         <= wr_low_id;
+            end
+            wr_port_has_id_q[p] <= 1'b1;
+          end else if (wr_port_has_id_q[p] &&
+                       (wr_inf_q[p] == 0) && !qw_act_q[p] &&
+                       (st_q[p] != S_WR_ISS) && (st_q[p] != S_BW_AW) &&
+                       (st_q[p] != S_BW_W) && (st_q[p] != S_WR_B)) begin
+            wr_id_busy_q[wr_port_id_q[p]] <= 1'b0;
+            wr_port_has_id_q[p]          <= 1'b0;
+          end
         end
       end
     end

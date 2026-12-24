@@ -163,7 +163,13 @@ module g6lc_apu_rast
   // draws because Pipe 0's monolithic FSM starves peers while shading its
   // own pixels; keep available for setup/clip-heavy workloads or future
   // decoupled Geometry Front-End).
-  parameter bit          PrimBcastEn = 1'b0
+  parameter bit          PrimBcastEn = 1'b0,
+  // Wave-35 Cut-A1: GeomFeOnly = dedicated geometry front-end + descriptor
+  // producer (never rasterizes); PixBeMode = pure pixel consumer that keeps
+  // its own PipeId for tile ownership (PipeId==0 is a valid consumer).
+  // Both default 0 -> legacy behaviour unchanged.
+  parameter bit          GeomFeOnly = 1'b0,
+  parameter bit          PixBeMode  = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -283,7 +289,11 @@ module g6lc_apu_rast
   output logic              fe_prim_vld_o,
   input  logic              fe_prim_rdy_i,
   output apu_fe_prim_t      fe_prim_o,
-  output logic [6:0]        fe_prim_mask_o,
+  // Wave-35: mask is now pipe-indexed [7:0] — bit p targets pixel pipe p
+  // (p = 0..PipeCount-1).  Legacy PrimBcastEn producers leave bit 0 clear
+  // (Pipe0 rasterizes its own share); a GeomFeOnly producer sets bit p for
+  // every pixel pipe p that owns a tile of the bbox (incl. pipe 0).
+  output logic [7:0]        fe_prim_mask_o,
   output logic              fe_prim_pop_o,
   input  logic              fe_prim_avail_i,
   input  apu_fe_prim_t      fe_prim_i,
@@ -1751,10 +1761,23 @@ module g6lc_apu_rast
          (dr_q.topology == 8'd9)) &&
         (dr_q.poly_mode == 2'd0) &&
         !(dr_q.tcs_en || dr_q.tes_en || dr_q.gs_en);
-    // Pipe0 drives this held level; peers latch it on fe_bat_valid_i.
-    wire bcast0_w = PrimBcastEn && (PipeCount > 1) && (PipeId == 0) && tri_bcast_topo_w;
-    // This pipe is a PipeId>0 peer consuming Pipe0's broadcast this batch.
-    wire bcastp_w = PrimBcastEn && (PipeCount > 1) && (PipeId > 0) && fe_tb_q;
+    // ---- Wave-35 broadcast role --------------------------------------
+    // fe_prod_w = this instance is the geometry/descriptor producer: a
+    // legacy PipeId==0 pipe, or a GeomFeOnly instance (which is always
+    // PipeId==0 and never PixBeMode).  fe_peer_w = this instance is a
+    // broadcast consumer: a legacy PipeId>0 peer, or ANY PixBeMode pixel
+    // pipe — including index 0, which is why the consumer test can no
+    // longer be "PipeId>0".  Exactly one of the two is high whenever
+    // PipeCount>1; both fold to 0 on the single-pipe path.
+    wire fe_prod_w = (PipeCount > 1) && (PipeId == 0) && !PixBeMode;
+    wire fe_peer_w = (PipeCount > 1) && (PixBeMode || (PipeId > 0));
+    // The producer drives this held level on every broadcastable triangle
+    // draw; consumers latch it on fe_bat_valid_i.  GeomFeOnly produces for
+    // tri_bcast_topo_w draws even though it rasterizes nothing itself.
+    wire bcast0_w = fe_prod_w && (GeomFeOnly || PrimBcastEn) && tri_bcast_topo_w;
+    // This pipe consumes the producer's broadcast this batch (fe_tb_q =
+    // "this batch is a broadcastable triangle draw").
+    wire bcastp_w = fe_peer_w && (PixBeMode || PrimBcastEn) && fe_tb_q;
     // Does peer pipe `pid` own any tile of bbox [x0,x1]x[y0,y1] under the
     // Wave-9 {y[4],x[4]} partition?  Mirrors f_pipe_owns_bbox but indexed by
     // an explicit pipe number so Pipe0 can compute the broadcast mask.
@@ -1772,20 +1795,27 @@ module g6lc_apu_rast
           (((y1[15:4] > y0[15:4]) || (y0[4] == pid[2])) &&
            f_xbbox8(x0, x1, pid[1:0]));
     endfunction
-    // peer_mask_w[i] = peer pipe (i+1) owns part of the current bbox.  Only
-    // Pipe0's S_PR_PUSH consumes it; peers leave it '0 (unused).  Widened to
-    // 7 bits for PipeCount==8 (peers 1..7); upper bits stay 0 for <=4 pipes.
-    logic [6:0] peer_mask_w;
+    // peer_mask_w[p] = pixel pipe p owns part of the current bbox — now
+    // PIPE-INDEXED [7:0] (bit p targets pipe p, p = 0..PipeCount-1).  A
+    // GeomFeOnly producer targets every pixel pipe p = 0..PipeCount-1
+    // (pipe 0 is a pure consumer with a FIFO slot); a legacy Pipe0
+    // producer targets only its peers p = 1..PipeCount-1, leaving bit 0
+    // clear because Pipe0 rasterizes its own share and has no FIFO.
+    // Only the producer's S_PR_PUSH consumes it; consumers leave it '0.
+    logic [7:0] peer_mask_w;
+    // eob targets every consumer pipe regardless of tile ownership: all
+    // pixel pipes for a GeomFeOnly producer, peers 1..PipeCount-1 for a
+    // legacy Pipe0.  Same consumer index range as peer_mask_w.
+    logic [7:0] all_peer_mask_w;
     always_comb begin
-      peer_mask_w = 7'b0;
-      for (int p = 1; p < PipeCount; p++)
+      peer_mask_w     = 8'b0;
+      all_peer_mask_w = 8'b0;
+      for (int p = (GeomFeOnly ? 0 : 1); p < PipeCount; p++) begin
+        all_peer_mask_w[p] = 1'b1;
         if (f_peer_owns_bbox(p, bx0_q, bx1_q, by0_q, by1_q))
-          peer_mask_w[p - 1] = 1'b1;
+          peer_mask_w[p] = 1'b1;
+      end
     end
-    // eob targets every peer regardless of tile ownership.
-    wire [6:0] all_peer_mask_w = (PipeCount == 8)  ? 7'b1111111 :
-                                 (PipeCount >= 4) ? 7'b0000111 :
-                                 (PipeCount == 2) ? 7'b0000001 : 7'b0;
     // conservative-raster edge bias, recomputed on pop from the descriptor's
     // edx/edy (identical to the S_PR_BBX pre-register; dr_q.conserv_mode is
     // shared draw state).  Saves carrying 3x64b in the descriptor.
@@ -2669,16 +2699,24 @@ module g6lc_apu_rast
                   ? 32'h37800080                    // *1/65535
                   : 32'h3B808081;                   // *1/255
     endfunction
-    wire [7:0] rop_b0 = f_enc8(dr_q.ca[at_q].fmt, 2'd0, res_q[0]);
-    wire [7:0] rop_b1 = f_enc8(dr_q.ca[at_q].fmt, 2'd1, res_q[1]);
-    wire [7:0] rop_b2 = f_enc8(dr_q.ca[at_q].fmt, 2'd2, res_q[2]);
+    // Wave-33 33A: a single-sample no-blend/no-logic-op write that
+    // RopFastEn completes inline at S_ROP_R2 feeds the would-be res_q
+    // value through this 128-bit select so the shared encode/pack below
+    // emits identical rop_data/rop_strb — one mux, zero extra
+    // UNORM/SRGB/FP16 conversion hardware.  r2_wr_fold_w is also the
+    // gen_stat pixel-count term (the write never enters S_ROP_WR).
+    wire        r2_wr_fold_w;
+    wire [3:0][31:0] rop_src_w;
+    wire [7:0] rop_b0 = f_enc8(dr_q.ca[at_q].fmt, 2'd0, rop_src_w[0]);
+    wire [7:0] rop_b1 = f_enc8(dr_q.ca[at_q].fmt, 2'd1, rop_src_w[1]);
+    wire [7:0] rop_b2 = f_enc8(dr_q.ca[at_q].fmt, 2'd2, rop_src_w[2]);
     // alphaToOne replaces output alpha with 1.0f before format encode
     wire [7:0] rop_b3 = f_enc8(dr_q.ca[at_q].fmt, 2'd3,
-                               dr_q.alpha_to_one ? 32'h3F800000 : res_q[3]);
+                               dr_q.alpha_to_one ? 32'h3F800000 : rop_src_w[3]);
     // sub-word pixels replicate their bytes across the 32-bit write
     // half so whichever 8 B lanes the strobes enable carry the pixel
     wire [31:0] rop_pix = f_is_raw32(dr_q.ca[at_q].fmt)
-        ? res_q[0]
+        ? rop_src_w[0]
         : f_cbpp(dr_q.ca[at_q].fmt) == 4'd1
         ? {4{rop_b0}}
         : f_cbpp(dr_q.ca[at_q].fmt) == 4'd2
@@ -2690,8 +2728,8 @@ module g6lc_apu_rast
     // channels, little-endian R,G,B,A.  f_f32_f16 converts each
     // interpolated f32 channel (no UNORM scale, no clamp — raw float
     // store, inf on overflow).
-    wire [63:0] rop_pix64 = {f_f32_f16(res_q[3]), f_f32_f16(res_q[2]),
-                             f_f32_f16(res_q[1]), f_f32_f16(res_q[0])};
+    wire [63:0] rop_pix64 = {f_f32_f16(rop_src_w[3]), f_f32_f16(rop_src_w[2]),
+                             f_f32_f16(rop_src_w[1]), f_f32_f16(rop_src_w[0])};
     // VkLogicOp on the encoded attachment bytes.  Blend is not used.
     function automatic logic [7:0] f_lop(input logic [3:0] op,
                                          input logic [7:0] s,
@@ -2751,6 +2789,22 @@ module g6lc_apu_rast
     wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[at_q].fmt) &&
                     dr_q.ca[at_q].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
                     (f_cbpp(dr_q.ca[at_q].fmt) <= 4'd4);
+    // Wave-33 33A fold predicate: at S_ROP_R2 the no-blend/no-logic-op
+    // single-sample write completes inline when RopFastEn has a write-queue
+    // slot — skips the S_ROP_WR visit.  Mirrors the S_ROP_R2 arm guards
+    // (!lop_on_w, !blend.en || logic_op_en) plus msaa<=1 and wq_ok.
+    assign r2_wr_fold_w = RopFastEn && (st_q == S_ROP_R2) && !lop_on_w &&
+                          (!dr_q.blend[at_q].en || dr_q.logic_op_en) &&
+                          (dr_q.msaa_samples <= 3'd1) && wq_ok;
+    // Would-be res_q one cycle early — identical to the S_ROP_R2
+    // assignment {mp_res_q[63:32], mp_res_q[31:0], src_q[1], src_q[0]}.
+    assign rop_src_w = r2_wr_fold_w ? {mp_res_q[63:32], mp_res_q[31:0],
+                                      src_q[1], src_q[0]} : res_q;
+    // alpha-to-coverage mask computed one cycle early (== ms_a2c_q's
+    // next value); f_a2c returns 4'hF for msaa<=1 so the write gate is
+    // always open in the fold, matching S_ROP_WR.
+    wire [3:0] a2c_r2_w = dr_q.alpha_to_cov
+        ? f_a2c(mp_res_q[63:32], dr_q.msaa_samples) : 4'hF;
     // 64-bit write-beat data: RGBA16F is the beat itself; every other
     // format replicates its 32-bit pixel (or logic-op result) so the
     // enabled byte lanes all carry the pixel.
@@ -2852,12 +2906,12 @@ module g6lc_apu_rast
     // drives the shared-vertex outputs; every pipe (incl. PipeId==0)
     // drives its own barrier-done strobe.  All constant-0/dead when
     // PipeCount<=1.
-    assign fe_bat_valid_o = (PipeCount > 1 && PipeId == 0) ? fe_bv_q : 1'b0;
-    assign fe_vso_base_o  = (PipeCount > 1 && PipeId == 0) ? vso_q  : '0;
-    assign fe_brk_o       = (PipeCount > 1 && PipeId == 0) ? {1'b0, brk_q} : '0;
-    assign fe_nv_o        = (PipeCount > 1 && PipeId == 0) ? nv_q   : 6'd0;
-    assign fe_fault_o     = (PipeCount > 1 && PipeId == 0) ? fe_fl_q : 1'b0;
-    assign fe_discard_o   = (PipeCount > 1 && PipeId == 0) ? fe_dc_q : 1'b0;
+    assign fe_bat_valid_o = fe_prod_w ? fe_bv_q : 1'b0;
+    assign fe_vso_base_o  = fe_prod_w ? vso_q  : '0;
+    assign fe_brk_o       = fe_prod_w ? {1'b0, brk_q} : '0;
+    assign fe_nv_o        = fe_prod_w ? nv_q   : 6'd0;
+    assign fe_fault_o     = fe_prod_w ? fe_fl_q : 1'b0;
+    assign fe_discard_o   = fe_prod_w ? fe_dc_q : 1'b0;
     assign fe_bat_done_o  = (PipeCount > 1) ? (st_q == S_BATSYNC) : 1'b0;
     // ---- Wave-10B post-setup triangle broadcast -------------------------
     // Descriptor snapshot of every register S_PR_VF/S_SCAN read that setup
@@ -2885,17 +2939,30 @@ module g6lc_apu_rast
       edy0: edy_q[0], edy1: edy_q[1], edy2: edy_q[2]
     };
     assign fe_tri_bcast_o = bcast0_w;
-    assign fe_prim_vld_o  = (PipeCount > 1 && PipeId == 0 &&
-                             st_q == S_PR_PUSH);
+    assign fe_prim_vld_o  = (fe_prod_w && st_q == S_PR_PUSH);
     assign fe_prim_o      = prim_desc_w;
     assign fe_prim_mask_o = push_eob_q ? all_peer_mask_w : peer_mask_w;
-    assign fe_prim_pop_o  = (PipeCount > 1 && PipeId > 0 &&
-                             st_q == S_PR_WAIT && fe_prim_avail_i);
+    assign fe_prim_pop_o  = (fe_peer_w && st_q == S_PR_WAIT &&
+                             fe_prim_avail_i);
     // fe_clp_rd_o is high from the pop cycle (comb term covers the gap
     // before clp_rd_q registers) until the peer's clip varying fetch ends.
-    assign fe_clp_rd_o    = (PipeCount > 1 && PipeId > 0) ?
+    assign fe_clp_rd_o    = fe_peer_w ?
                             (clp_rd_q | (fe_prim_pop_o & fe_prim_i.clip))
                           : 1'b0;
+    // ---- Wave-35 QSTAT (no extra gating needed) --------------------------
+    // ia_vtx/ia_prim stay counted on PipeId==0 exactly as before, and the
+    // GeomFeEn reach-pattern keeps the totals exact with ZERO changes:
+    //   * i_geom_fe (PipeId==0, GeomFeOnly) front-ends EVERY draw, so it
+    //     reaches S_VS_ISS on all draws -> counts ia_vtx once.  It reaches
+    //     S_PR_W (assembly) ONLY on broadcastable draws -> counts ia_prim
+    //     there; on non-broadcastable it skips assembly at S_PR_I0.
+    //   * pixel pipe 0 (PipeId==0, PixBeMode) consumes the broadcast: on
+    //     broadcastable draws it pops descriptors (S_PR_WAIT->S_PR_VF,
+    //     never S_VS_ISS/S_PR_W); on non-broadcastable it assembles on the
+    //     shared vso and reaches S_PR_W -> counts ia_prim there.
+    //   * pixel pipes p>0 have PipeId>0 -> never count.
+    // Net: every draw's ia_vtx/ia_prim is counted exactly once, matching
+    // the legacy PipeId==0 totals bit-for-bit.
     if (PerfCountersEn) begin : gen_stat
       logic [31:0] n_busy_q, n_prim_q, n_pix_q;
       logic [31:0] q_vtx_q, q_fs_q, q_occ_q;
@@ -2922,7 +2989,12 @@ module g6lc_apu_rast
           // on the single-pipe path).
           if (PipeId == 0 && st_q == S_PR_W && !clip_q)
             n_prim_q <= n_prim_q + 32'd1;
-          if (st_q == S_ROP_WR && !in_wr_q)
+          // Wave-33 33A: a folded single-sample write never enters
+          // S_ROP_WR, so count its pixel on the r2_wr_fold_w pulse
+          // instead.  The two terms are mutually exclusive (st_q is
+          // either S_ROP_R2 or S_ROP_WR) and r2_wr_fold_w is high for
+          // exactly the one write cycle, so each pixel counts once.
+          if ((st_q == S_ROP_WR && !in_wr_q) || r2_wr_fold_w)
             n_pix_q <= n_pix_q + 32'd1;
           // §3a query counters (model vn_transfer_executor.py:297):
           // IA-vertices and VS-invocations both equal the fetched
@@ -3121,6 +3193,17 @@ module g6lc_apu_rast
                         !(dr_q.fs_late && !nxt_lz_w) &&
                         (dr_q.ca_valid != 8'h0) &&
                         dr_q.ca_valid[nxt_at_w];
+    // Wave-33 33B: mirrors nxt_can_rb_w for the S_ROP_R0 helper-skip —
+    // after skipping frag r_q the cursor lands on (r_p1_w, ca_fst_w[2:0],
+    // lzdone=0), and when that fragment is a plain colour read its
+    // S_ROP_RB burst can be launched immediately instead of spending a
+    // cycle re-evaluating S_ROP_R0.  lzdone_next is 0 so the late-Z
+    // guard reduces to !dr_q.fs_late.
+    wire hp1_can_rb_w = RopFastEn &&
+                        !fs_help_q[pend_bank_q][r_p1_w] &&
+                        !dr_q.fs_late &&
+                        (dr_q.ca_valid != 8'h0) &&
+                        dr_q.ca_valid[ca_fst_w[2:0]];
     assign work_ready_o = st_q == S_IDLE;
     // RP4: the port serves the write-behind queue head whenever one
     // is valid — queue writes always take priority over the S_MPW
@@ -3624,7 +3707,7 @@ module g6lc_apu_rast
           tb_peer_q  <= (st_q == S_PR_I0) && bcast0_w;
           eob_sent_q <= 1'b0;
         end
-        if (PipeId > 0 && fe_bat_valid_i) begin
+        if (fe_peer_w && fe_bat_valid_i) begin
           fe_rdy_q <= 1'b1;
           fe_vso_q <= fe_vso_base_i;
           fe_brk_q <= fe_brk_i;
@@ -3937,13 +4020,15 @@ module g6lc_apu_rast
                      dr_q.attr[1].fmt, dr_q.attr[1].offset, $time);
 `endif
 // pragma translate_on
-            // Wave-7: a PipeId>0 peer skips the gather/VS/TessGs front-end
-            // entirely and parks in S_FE_WAIT for Pipe 0's broadcast; only
-            // the front-end pipe (PipeId==0) marks fe_src_q so it alone
-            // pulses fe_bat_valid_o.  PipeCount<=1 -> S_GA_ISET, fe_src_q
-            // tied 0 (dead logic, bit-identical).
-            st_q     <= (PipeCount > 1 && PipeId > 0) ? S_FE_WAIT : S_GA_ISET;
-            fe_src_q <= (PipeCount > 1 && PipeId == 0);
+            // Wave-7/35: a broadcast consumer parks in S_FE_WAIT for the
+            // producer's fe_bat_valid; only the producer (fe_prod_w) marks
+            // fe_src_q so it alone pulses fe_bat_valid_o.  The GeomFeOnly
+            // producer front-ends EVERY draw (broadcastable or not), so a
+            // PixBeMode pixel pipe always consumes — fe_tb_q then picks
+            // S_PR_WAIT (broadcastable) vs S_PR_I0 assembly (fallback).
+            // PipeCount<=1 -> S_GA_ISET, fe_src_q tied 0 (dead, identical).
+            st_q     <= fe_peer_w ? S_FE_WAIT : S_GA_ISET;
+            fe_src_q <= fe_prod_w;
           end
           // Wave-7: PipeId>0 waits here for Pipe 0's fe_bat_valid broadcast
           // (fe_rdy_q + fe_*_q were captured free-running, so any 1-cycle
@@ -4550,6 +4635,14 @@ module g6lc_apu_rast
             // an eob token into S_BATNEXT and a descriptor into S_PR_VF).
             if (bcastp_w) begin
               st_q <= S_PR_WAIT;
+            // Wave-35: a GeomFeOnly producer on a NON-broadcastable draw
+            // (bcast0_w==0: points/lines/clears/wireframe/tess-GS) has
+            // already committed its fe_bat_valid front-end broadcast at
+            // this S_PR_I0 entry — it now skips ALL primitive assembly and
+            // advances straight to the batch boundary (S_BATNEXT), leaving
+            // every pixel pipe to run its own full front-end + raster.
+            end else if (GeomFeOnly && !bcast0_w) begin
+              st_q <= S_BATNEXT;
             // clip mode: the fan cursor, not nv_q, bounds the loop —
             // exhaustion was already decided in the prim-done advance
             // A restart index ends the primitive.  The next index
@@ -5499,18 +5592,23 @@ module g6lc_apu_rast
             lc_q <= '0;
             t_q <= '0;                       // vertex cursor for fetch
             if (bcast0_w) begin
-              // Wave-10B: Pipe0 hands this post-setup triangle to every
-              // peer that owns a tile of its bbox, then either rasterizes
-              // its own share (S_PR_VF — its regs are already correct) or,
-              // when no peer AND no Pipe0 tile is owned, retires the prim.
-              // peer_mask_w==0 means no peer owns it: keep the legacy path.
+              // Wave-10B/35: the producer hands this post-setup triangle to
+              // every consumer pipe that owns a tile of its bbox.  A legacy
+              // Pipe0 then rasterizes its own share (S_PR_VF) or retires the
+              // prim; a GeomFeOnly producer NEVER rasterizes — it retires
+              // straight to S_PR_I0 (next primitive) right after the push,
+              // skipping S_PR_VF/S_SCAN/S_F_*/S_ROP_* entirely.
+              // peer_mask_w==0 means no consumer owns it: keep the legacy
+              // path (retire when this producer owns no tile either).
               if (|peer_mask_w) begin
                 push_eob_q <= 1'b0;
-                push_ret_q <= f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
-                                               16'(by0_q), 16'(by1_q))
-                              ? S_PR_VF : S_PR_I0;
+                push_ret_q <= GeomFeOnly ? S_PR_I0 :
+                    (f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
+                                      16'(by0_q), 16'(by1_q))
+                     ? S_PR_VF : S_PR_I0);
                 st_q <= S_PR_PUSH;
-              end else if (f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
+              end else if (!GeomFeOnly &&
+                           f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
                                             16'(by0_q), 16'(by1_q))) begin
                 st_q <= S_PR_VF;
               end else begin
@@ -7259,7 +7357,21 @@ module g6lc_apu_rast
                 st_q <= S_ROP_R0;
               end else begin
                 r_q <= r_q + 6'd1;
-                st_q <= S_ROP_R0;
+                if (hp1_can_rb_w) begin
+                  // Wave-33 33B: the helper-skip lands on frag r_p1_w
+                  // with at_q reset to ca_fst_w — when that fragment is
+                  // a plain colour read, launch its S_ROP_RB burst now
+                  // instead of spending a cycle re-evaluating S_ROP_R0.
+                  mp_we_q <= 1'b0;
+                  mp_addr_q <= {32'h0, fso_q} +
+                               {26'h0, r_p1_w} * 64'(ASTR) +
+                               {28'h0, ca_fst_w[2:0], 4'h0};
+                  mp_data_q <= '0; mp_strb_q <= '0;
+                  mp_ret_q <= S_ROP_RB;
+                  mp_acked_q <= 1'b0;
+                  st_q <= S_MPW;
+                end else
+                  st_q <= S_ROP_R0;
               end
             end else if (dr_q.fs_late && !lzdone_q) begin
               // G3a-i: read FS-out record slot 8 (word0 FragDepth,
@@ -7355,9 +7467,57 @@ module g6lc_apu_rast
             end else if (!dr_q.blend[at_q].en || dr_q.logic_op_en) begin
               res_q <= {mp_res_q[63:32], mp_res_q[31:0],
                         src_q[1], src_q[0]};
-              // MSAA Stage D: shareable colour (no dst read) — loop the
-              // write over covered samples.  samples=1 keeps S_ROP_WR.
-              st_q <= (dr_q.msaa_samples > 3'd1) ? S_ROP_WI : S_ROP_WR;
+              if (r2_wr_fold_w) begin
+                // Wave-33 33A: single-sample no-blend/no-logic-op write —
+                // run the S_ROP_WR write + RopFastEn advance inline and skip
+                // the S_ROP_WR visit.  rop_src_w already carries this
+                // fragment's colour so rop_data/rop_strb are the identical
+                // packed beat; a2c_r2_w is ms_a2c_q's value one cycle early
+                // (== 4'hF for msaa<=1, so the gate is open as in WR).
+                if (a2c_r2_w[ms_c_s_q])
+                  t_wq(rop_ca_addr_w, rop_data, rop_strb);
+                ms_blend_q <= 1'b0; ms_lop_q <= 1'b0;
+                if (ca_done_w) begin
+                  at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
+                  if ({1'b0, r_q} + 7'd1 >= dnf_q) begin
+                    pend_v_q <= 1'b0; st_q <= dret_q;
+                  end else begin
+                    r_q <= r_q + 6'd1;
+                    // Same nxt_can_rb_w prefetch as S_ROP_WR — launch the
+                    // next fragment's S_ROP_RB colour read now.
+                    if (nxt_can_rb_w) begin
+                      db_done_q <= 1'b0;
+                      mp_we_q <= 1'b0;
+                      mp_addr_q <= {32'h0, fso_q} +
+                                   {26'h0, nxt_r_w} * 64'(ASTR) +
+                                   {28'h0, nxt_at_w, 4'h0};
+                      mp_data_q <= '0; mp_strb_q <= '0;
+                      mp_ret_q <= S_ROP_RB;
+                      mp_acked_q <= 1'b0;
+                      st_q <= S_MPW;
+                    end else
+                      st_q <= S_ROP_R0;
+                  end
+                end else begin
+                  at_q <= ca_step_w;
+                  if (nxt_can_rb_w) begin
+                    db_done_q <= 1'b0;
+                    mp_we_q <= 1'b0;
+                    mp_addr_q <= {32'h0, fso_q} +
+                                 {26'h0, nxt_r_w} * 64'(ASTR) +
+                                 {28'h0, nxt_at_w, 4'h0};
+                    mp_data_q <= '0; mp_strb_q <= '0;
+                    mp_ret_q <= S_ROP_RB;
+                    mp_acked_q <= 1'b0;
+                    st_q <= S_MPW;
+                  end else
+                    st_q <= S_ROP_R0;
+                end
+              end else begin
+                // MSAA Stage D: shareable colour (no dst read) — loop the
+                // write over covered samples.  samples=1 keeps S_ROP_WR.
+                st_q <= (dr_q.msaa_samples > 3'd1) ? S_ROP_WI : S_ROP_WR;
+              end
             end else if ((at_q == 3'd0) &&
                          ((dr_q.blend[0].src_c >= 5'd15) || (dr_q.blend[0].dst_c >= 5'd15) ||
                           (dr_q.blend[0].src_a >= 5'd15) || (dr_q.blend[0].dst_a >= 5'd15))) begin
@@ -7871,7 +8031,7 @@ module g6lc_apu_rast
             // S_BATNEXT path.  eob_sent_q (cleared at each batch's fe_bv
             // commit) makes the push fire exactly once per batch.  Peers
             // (PipeId>0) arrive here via their own eob pop and skip this.
-            if (PipeCount > 1 && PipeId == 0 && tb_peer_q && !eob_sent_q) begin
+            if (fe_prod_w && tb_peer_q && !eob_sent_q) begin
               push_eob_q <= 1'b1;
               push_ret_q <= S_BATNEXT;
               st_q <= S_PR_PUSH;
@@ -8406,7 +8566,13 @@ module g6lc_apu_rast_fixture
   // draws because Pipe 0's monolithic FSM starves peers while shading its
   // own pixels; keep available for setup/clip-heavy workloads or future
   // decoupled Geometry Front-End).
-  parameter bit          PrimBcastEn = 1'b0
+  parameter bit          PrimBcastEn = 1'b0,
+  // Wave-35 Cut-A1: GeomFeOnly = dedicated geometry front-end + descriptor
+  // producer (never rasterizes); PixBeMode = pure pixel consumer that keeps
+  // its own PipeId for tile ownership (PipeId==0 is a valid consumer).
+  // Both default 0 -> legacy behaviour unchanged.
+  parameter bit          GeomFeOnly = 1'b0,
+  parameter bit          PixBeMode  = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -8456,7 +8622,11 @@ module g6lc_apu_rast_fixture
   output logic              fe_prim_vld_o,
   input  logic              fe_prim_rdy_i,
   output apu_fe_prim_t      fe_prim_o,
-  output logic [6:0]        fe_prim_mask_o,
+  // Wave-35: mask is now pipe-indexed [7:0] — bit p targets pixel pipe p
+  // (p = 0..PipeCount-1).  Legacy PrimBcastEn producers leave bit 0 clear
+  // (Pipe0 rasterizes its own share); a GeomFeOnly producer sets bit p for
+  // every pixel pipe p that owns a tile of the bbox (incl. pipe 0).
+  output logic [7:0]        fe_prim_mask_o,
   output logic              fe_prim_pop_o,
   input  logic              fe_prim_avail_i,
   input  apu_fe_prim_t      fe_prim_i,
@@ -8499,5 +8669,8 @@ module g6lc_apu_rast_fixture
                   .RopWcEn(RopWcEn),
                   .VtxBurstEn(VtxBurstEn),
                   .PipeCount(PipeCount),
-                  .PipeId(PipeId)) i_dut (.*);
+                  .PipeId(PipeId),
+                  .PrimBcastEn(PrimBcastEn),
+                  .GeomFeOnly(GeomFeOnly),
+                  .PixBeMode(PixBeMode)) i_dut (.*);
 endmodule

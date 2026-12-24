@@ -26,7 +26,18 @@ module tb_g6lc_apu_apmem;
   // the default 1 is the legacy one-outstanding regression.
   parameter int unsigned MEMOUTST = 1;
 
-  localparam int unsigned N   = APU_MP_N;
+  // Wave-32 B2 directed pool test: -GNP=<n> widens the slot array past
+  // the 4-bit AXI id space so the pooled-id path (UseIdPool) is exercised.
+  // Defaults keep the stock APU_MP_N regression bit-identical.  The slave
+  // depth/latency params are raised for the NP>15 run so >16 reads can be
+  // genuinely in flight at once (pool-full back-pressure) — the defaults
+  // are the stock regression values.
+  parameter int unsigned NP        = APU_MP_N;
+  parameter int unsigned SLV_DEPTH = 8;
+  parameter int unsigned SLV_RDLAT = 8;
+  parameter int unsigned SLV_WRLAT = 4;
+
+  localparam int unsigned N   = NP;
   localparam bit            SLOTS = 1'b1;   // exercise the per-port path
   localparam int unsigned MEMW  = 8192;     // 64 KiB AXI window, 8 B/word
 
@@ -74,7 +85,8 @@ module tb_g6lc_apu_apmem;
     .axi_req_o(areq), .axi_rsp_i(arsp),
     .outstanding_o(outstanding), .fault_cnt_o(fault_cnt), .idle_o(idle));
 
-  tb_apu_axi4_slv #(.MEMW(MEMW), .RD_LAT(8), .WR_LAT(4), .DEPTH(8)) slv (
+  tb_apu_axi4_slv #(.MEMW(MEMW), .RD_LAT(SLV_RDLAT), .WR_LAT(SLV_WRLAT),
+                    .DEPTH(SLV_DEPTH)) slv (
     .clk_i(clk), .rst_ni(rst_n),
     .ar_hold_i(ar_hold), .wr_hold_i(wr_hold),
     .areq(areq), .arsp(arsp));
@@ -186,17 +198,37 @@ module tb_g6lc_apu_apmem;
   task automatic wr_burst(input int p, input logic [63:0] base, input int nb,
                           input logic [63:0] d0);
     apu_mp_rsp_t r;
+    int i;
+    bit acc;
+    i = 0;
+    @(negedge clk);
     // whole-struct write every beat: under fork, member-assigns to the
     // unpacked req[] array can lose narrow fields on some schedulers.
-    for (int i = 0; i < nb; i++) begin
-      @(negedge clk);
-      req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base,
-                 wdata:d0 + 64'(i), wstrb:8'hff};
-      req_valid[p] = 1'b1;
+    req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base,
+               wdata:d0, wstrb:8'hff};
+    req_valid[p] = 1'b1;
+    // Wave-31: stream at full rate.  The 2-deep S_BW_W skid accepts on EVERY
+    // valid&&ready posedge, so req_i must carry a fresh beat at each accept —
+    // sampled at posedge, advanced at the following negedge (the
+    // wr_burst_pair / cluster-bench discipline).  The old while(!req_ready)
+    // per-beat loop only worked because the 1-deep skid dropped req_ready
+    // after each capture; with bw_acc staying high across consecutive
+    // accepts a held beat would be double-captured and a stale beat could be
+    // captured before the next wdata is presented.
+    while (i < nb) begin
       @(posedge clk);
-      while (!req_ready[p]) @(posedge clk);   // this beat's accept edge
+      acc = req_valid[p] && req_ready[p];
       @(negedge clk);
+      if (acc) begin
+        i = i + 1;
+        if (i < nb)
+          req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base,
+                     wdata:d0 + 64'(i), wstrb:8'hff};
+        else
+          req_valid[p] = 1'b0;
+      end
     end
+    @(negedge clk);
     req_valid[p] = 1'b0;
     wait_rsp(p, r);
     check(r.err  === 1'b0, "write burst rsp err");
@@ -683,6 +715,96 @@ module tb_g6lc_apu_apmem;
       $display("T13 MEMOUTST=%0d pipelined=%0dcy serialized=%0dcy speedup=%0.2fx",
                MEMOUTST, c_pipe1-c_pipe0, c_ser1-c_ser0,
                real'(c_ser1-c_ser0)/real'(c_pipe1-c_pipe0));
+    end
+
+    // T14 (Wave-32 B2): N>15 pooled AXI ids.  With NP>15 the slot array is
+    // wider than the 4-bit AXI id space, so apmem must check out ids from a
+    // 16-entry pool per direction.  Drive reads on EVERY port at once —
+    // more ports than pool entries forces alloc / pool-full back-pressure /
+    // id reuse / release — then writes likewise, then a MemOutstPerPort>1
+    // same-id pipelined burst on the highest port.  NP<=15 makes this a
+    // no-op: the legacy id==port-index path already covers every port.
+    if (NP > 15) begin
+      automatic apu_mp_rsp_t r;
+
+      // ---- T14a: all-port concurrent reads -> read-id pool stress ----
+      // Every port presents one single-beat read in the same cycle.  The
+      // per-port CS-7 queues accept all NP headers, then the shared AR
+      // channel issues them one accept/cycle; only 16 read ids exist, so
+      // ports past the first 16 must wait for an id to recycle — exactly
+      // the pool-full back-pressure the pool exists to provide.
+      @(negedge clk);
+      for (int p = 0; p < NP; p++) begin
+        req[p].dom   = 1'b1;
+        req[p].we    = 1'b0;
+        req[p].beats = 4'd0;
+        req[p].addr  = 64'h8000 + 64'(p) * 64'd8;
+        req[p].wdata = '0;
+        req[p].wstrb = '0;
+      end
+      req_valid = '1;
+      while ((req_ready & req_valid) != req_valid) @(negedge clk);
+      @(posedge clk);                 // all NP headers accepted at once
+      @(negedge clk);
+      req_valid = '0;
+      for (int p = 0; p < NP; p++) begin
+        wait_rsp(p, r);
+        check(r.err   === 1'b0, "T14a port read err");
+        check(r.last  === 1'b1, "T14a port read last");
+        check(r.rdata === expw(64'h8000 + 64'(p) * 64'd8),
+              "T14a port read data");
+      end
+
+      // ---- T14b: all-port concurrent writes -> write-id pool ---------
+      // Same shape on the write side.  The ID-less W channel serialises
+      // the beats at the slave, so write ids are checked out / reused /
+      // released over time rather than all at once — still exercising the
+      // pool's alloc/reuse/release across every port.
+      @(negedge clk);
+      for (int p = 0; p < NP; p++) begin
+        req[p].dom   = 1'b1;
+        req[p].we    = 1'b1;
+        req[p].beats = 4'd0;
+        req[p].addr  = 64'hA000 + 64'(p) * 64'd8;
+        req[p].wdata = 64'hD00D_0000_0000_0000 + 64'(p);
+        req[p].wstrb = 8'hff;
+      end
+      req_valid = '1;
+      while ((req_ready & req_valid) != req_valid) @(negedge clk);
+      @(posedge clk);
+      @(negedge clk);
+      req_valid = '0;
+      for (int p = 0; p < NP; p++) begin
+        wait_rsp(p, r);
+        check(r.err === 1'b0 && r.last === 1'b1, "T14b port write rsp");
+      end
+      // read every word back through the (now idle) read path to prove the
+      // pooled write ids routed each B and each beat to the right port.
+      for (int p = 0; p < NP; p++) begin
+        rdq(p, 64'hA000 + 64'(p) * 64'd8, r);
+        check(r.err   === 1'b0, "T14b readback err");
+        check(r.rdata === 64'hD00D_0000_0000_0000 + 64'(p),
+              "T14b write readback data");
+      end
+
+      // ---- T14c: MemOutstPerPort>1 same-id pipelined burst -----------
+      // Four back-to-back reads on the highest port share that port's
+      // single pooled read id (preserving AXI4 same-id ordering) and must
+      // return in order.  Sequential issue() calls pipeline them through
+      // the port's CS-7 queue — no cross-port fork needed.
+      if (MEMOUTST >= 2) begin
+        for (int k = 0; k < 4; k++) begin
+          issue(NP-1, 1'b1, 1'b0, 64'hC000 + 64'(k) * 64'd8, '0, '0);
+        end
+        for (int k = 0; k < 4; k++) begin
+          wait_rsp(NP-1, r);
+          check(r.err   === 1'b0, "T14c same-id read err");
+          check(r.rdata === expw(64'hC000 + 64'(k) * 64'd8),
+                "T14c same-id in-order rdata");
+          check(r.last  === 1'b1, "T14c same-id single last");
+        end
+      end
+      $display("T14 NP=%0d MEMOUTST=%0d pooled-id stress done", NP, MEMOUTST);
     end
 
     check(n_fail == 0, "all checks passed");

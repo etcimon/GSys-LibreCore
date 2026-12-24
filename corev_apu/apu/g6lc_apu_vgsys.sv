@@ -182,10 +182,11 @@ module g6lc_apu_vgsys
   // ROP write-combiner apertures after the raster extras (indices
   // 6+RastMpExtra+rp); apmem serves them at APU_MP_N+RastMpExtra+rp.  All
   // three counts fold to the legacy shape when RopWcEn==0.
-  // Seam-1b: RastPipes==8 caps the dedicated raster apertures at 4 — the
-  // rast_cluster groups 2 pipes per port (g_mp_grp/g_rop_grp), keeping
-  // TotalMpPorts = APU_MP_N+3+4 = 15 <= 15 for 4-bit apmem AXI IDs.
-  localparam int unsigned RastMpPorts  = (RastPipes > 4) ? 4 : RastPipes;
+  // Seam-1b/Wave-32-B2: the dedicated raster apertures now track
+  // RastPipes 1:1 — the apmem 16-entry AXI-id pool (UseIdPool, N>15)
+  // supports TotalMpPorts up to 31, so RastPipes==8 yields
+  // RastMpPorts==8 dedicated ports (no g_mp_grp 2:1 arbitration).
+  localparam int unsigned RastMpPorts  = RastPipes;
   localparam int unsigned RastMpExtra  = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0;
   localparam int unsigned RopMpExtra   = RopWcEn ? RastMpPorts : 0;
   localparam int unsigned VgtMpPortsN  = 6 + RastMpExtra + RopMpExtra;
@@ -491,6 +492,9 @@ module g6lc_apu_vgsys
       .RopWcEn(RopWcEn),
       .VtxBurstEn(VtxBurstEn),
       .RastPipes(RastPipes),
+      // Wave-36: decoupled geometry front-end config bit (rides ApuCfg;
+      // the cluster self-disables it when the effective pipe count <=1).
+      .GeomFeEn(ApuCfg.GeomFeEn),
       .ApuCfg(ApuCfg)) i_top (
       .clk_i(clk_i), .rst_ni(eng_rst_n), .testmode_i(testmode_i),
       .chain_valid_i(vw_chain_v), .chain_ready_o(vw_chain_rdy),

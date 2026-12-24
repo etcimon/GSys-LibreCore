@@ -983,6 +983,12 @@ package g6lc_apu_cfg_pkg;
     // 0->1, else {1,2,4,8} (g6lc_apu_rast_cluster fan-out; 8 = 2D
     // {y[4],x[5:4]} 16x16 tile partition).
     int unsigned RastPipes;        // 0->1, else {1,2,4,8}
+    // Wave-35/36 decoupled geometry front-end (g6lc_apu_rast_cluster):
+    // one standalone GeomFeOnly producer + per-pipe PixBeMode consumers
+    // over 4-deep apu_fe_prim_t FIFOs.  0 = legacy per-pipe front-end
+    // (bit- and cycle-identical); Venus-only, self-disables when the
+    // effective pipe count PW<=1.
+    logic        GeomFeEn;
     // CS-7 multi-outstanding per-port apmem: single-beat non-carve AXI
     // requests pipeline up to this many outstanding transactions per mp
     // port (same AXI id, AXI4 same-id in-order).  0->1, else {1,2,4}.
@@ -1774,6 +1780,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -2401,6 +2408,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -3032,6 +3040,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -3658,6 +3667,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -4284,6 +4294,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -4910,6 +4921,7 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -5111,6 +5123,7 @@ package g6lc_apu_cfg_pkg;
     c.RopWcEn         = 1'b1;
     c.VtxBurstEn      = 1'b1;
     c.RastPipes       = unsigned'(2);
+    c.GeomFeEn        = 1'b1;
     c.MemOutstPerPort = unsigned'(2);
     c.MemChannels     = unsigned'(1);
     c.TexUnitEn       = 1'b1;
@@ -5140,6 +5153,7 @@ package g6lc_apu_cfg_pkg;
     c.RopWcEn         = 1'b1;
     c.VtxBurstEn      = 1'b1;
     c.RastPipes       = unsigned'(4);
+    c.GeomFeEn        = 1'b1;
     c.MemOutstPerPort = unsigned'(4);
     c.MemChannels     = unsigned'(2);
     c.TexUnitEn       = 1'b1;
@@ -5159,6 +5173,7 @@ package g6lc_apu_cfg_pkg;
     c.ShaderCores = unsigned'(16);
     c.MemChannels = unsigned'(4);
     c.RastPipes   = unsigned'(8);
+    c.GeomFeEn    = 1'b1;
     c.TexUnits   = unsigned'(8);
     return c;
   endfunction
@@ -5292,6 +5307,9 @@ package g6lc_apu_cfg_pkg;
     logic [63:0] desired;
     desired = apu_desired_features(cfg);
     if (cfg.OrderedQuadsEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    // Wave-36: the decoupled geometry front-end needs the APU enabled;
+    // with effective RastPipes<=1 the cluster self-disables it (PW>1).
+    if (cfg.GeomFeEn && !cfg.Enable) return 1'b0;
     // Throughput group is Venus-only: any non-legacy value without VenusEn
     // is illegal; with VenusEn each knob must be inside its legal range.
     if (!cfg.VenusEn) begin
@@ -5300,7 +5318,8 @@ package g6lc_apu_cfg_pkg;
           cfg.ClearBurstBeats != 0 || cfg.ScanQuadsPerClk != 0 ||
           cfg.TessGsEn || cfg.InterpFmaLanes != 0 || cfg.RopFastEn ||
           cfg.InterpPipeEn || cfg.RopWcEn || cfg.VtxBurstEn ||
-          cfg.RastPipes != 0 || cfg.MemOutstPerPort != 0 || cfg.MemChannels != 0 ||
+          cfg.RastPipes != 0 || cfg.GeomFeEn ||
+          cfg.MemOutstPerPort != 0 || cfg.MemChannels != 0 ||
           cfg.TexUnitEn || cfg.TexUnits != 0 || cfg.WavePipeEn)
         return 1'b0;
     end else begin

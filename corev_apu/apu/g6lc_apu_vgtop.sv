@@ -114,17 +114,21 @@ module g6lc_apu_vgtop
   parameter bit          VtxBurstEn     = 1'b0,
   // Wave-6: parallel raster pipes (g6lc_apu_rast_cluster fan-out).
   parameter int unsigned RastPipes      = 1,
+  // Wave-36: decoupled geometry front-end (one GeomFeOnly producer +
+  // per-pipe PixBeMode consumers over 4-deep fe_prim FIFOs).  0 = legacy
+  // per-pipe front-end; forwarded to g6lc_apu_rast_cluster.
+  parameter bit          GeomFeEn       = 1'b0,
   // Wave-8A: dedicated per-pipe raster memory apertures.  Declared as
   // localparams inside the parameter list so read_slang accepts them in
   // the ANSI port ranges below (a body localparam is not visible there).
   // VgtMpPorts = the six engine apertures + (RastMpPorts-1) extra raster
   // apertures + (RopWcEn ? RastMpPorts : 0) dedicated ROP write-combiner
   // apertures (CS-2c); it collapses to 6/7 when RastPipes==1 (zero or
-  // one extra port only when RopWcEn==1).  Seam-1b: RastPipes==8 fans the
-  // rasterizer to 8 pipes but caps the dedicated aperture count at 4 —
-  // the rast_cluster groups 2 pipes per port (g_mp_grp/g_rop_grp) so
-  // TotalMpPorts stays <=15 for 4-bit apmem AXI IDs.
-  localparam int unsigned RastMpPorts = (RastPipes > 4) ? 4 : RastPipes,
+  // one extra port only when RopWcEn==1).  Seam-1b/Wave-32-B2: the
+  // dedicated raster apertures now track RastPipes 1:1 — the apmem
+  // 16-entry AXI-id pool (UseIdPool, N>15) supports TotalMpPorts up to
+  // 31, so RastPipes==8 yields RastMpPorts==8 (no g_mp_grp grouping).
+  localparam int unsigned RastMpPorts = RastPipes,
   localparam int unsigned RastMpExtra = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0,
   localparam int unsigned RopMpExtra  = RopWcEn ? RastMpPorts : 0,
   localparam int unsigned VgtMpPorts  = 6 + RastMpExtra + RopMpExtra
@@ -814,8 +818,9 @@ module g6lc_apu_vgtop
     apu_mp_rsp_t [RastMpPorts-1:0] rs_rop_rsp;
     // Wave-8B: tagged multi-inflight graphics wave dispatch.  The cluster
     // tags each wave with its pipe index; shcluster returns the tag on
-    // done so the completion routes back to the right pipe.
-    logic [2:0]                 rast_sh_tag, sh_done_tag;
+    // done so the completion routes back to the right pipe.  4 bits: the
+    // Wave-35 GeomFeEn engine set reaches index 8 (PW==8 producer).
+    logic [3:0]                 rast_sh_tag, sh_done_tag;
     logic [31:0]       rs_scratch_base;
     logic              rs_scratch_valid;
 
@@ -862,9 +867,9 @@ module g6lc_apu_vgtop
       .work_i(rast_sh_v | (ex_work_v && work_is_disp && !rast_sh_own)),
       .work_ready_o(sh_work_rdy),
       // Wave-8B: the tag rides whichever sideband source owns the port —
-      // the raster's pipe index for graphics waves, 2'd0 for cmdexec
+      // the raster's pipe index for graphics waves, 4'd0 for cmdexec
       // compute dispatches (which carry no graphics tag).
-      .work_tag_i(rast_sh_own ? rast_sh_tag : 3'd0),
+      .work_tag_i(rast_sh_own ? rast_sh_tag : 4'd0),
       .work_ctype_i(rast_sh_own ? rast_sh_ctype : work_o.ctype),
       .work_imm_i(rast_sh_own ? rast_sh_imm : work_o.rec.imm),
       .disp_slot_i(rast_sh_own ? rast_sh_slot : ex_disp_slot),
@@ -947,6 +952,7 @@ module g6lc_apu_vgtop
                     .RopWcEn(RopWcEn),
                     .VtxBurstEn(VtxBurstEn),
                     .RastPipes(RastPipes),
+                    .GeomFeEn(GeomFeEn),
                     // Wave-7C/8A + Seam-1b: dedicated apmem aperture per
                     // raster port group (==RastPipes for <=4; 4 for 8).
                     .MpPorts(RastMpPorts),
@@ -1312,11 +1318,12 @@ module g6lc_apu_vgtop_fixture
   parameter bit          RopWcEn        = 1'b0,
   parameter bit          VtxBurstEn     = 1'b0,
   parameter int unsigned RastPipes      = 1,
+  parameter bit          GeomFeEn       = 1'b0,
   // Wave-8A/Seam-1b: mirror g6lc_apu_vgtop's mp aperture count so the .*
   // port hookup below stays width-exact (6 engine ports + extra raster
   // ones + CS-2c dedicated ROP write-combiner ones when RopWcEn==1).
-  // RastMpPorts caps the dedicated raster apertures at 4 for 8 pipes.
-  localparam int unsigned RastMpPorts = (RastPipes > 4) ? 4 : RastPipes,
+  // Wave-32-B2: RastMpPorts tracks RastPipes 1:1 (apmem id pool, N>15).
+  localparam int unsigned RastMpPorts = RastPipes,
   localparam int unsigned RastMpExtra = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0,
   localparam int unsigned RopMpExtra  = RopWcEn ? RastMpPorts : 0,
   localparam int unsigned VgtMpPorts  = 6 + RastMpExtra + RopMpExtra
@@ -1398,5 +1405,6 @@ module g6lc_apu_vgtop_fixture
     .RopWcEn(RopWcEn),
     .VtxBurstEn(VtxBurstEn),
     .RastPipes(RastPipes),
+    .GeomFeEn(GeomFeEn),
     .ApuCfg(ApuCfg)) i_dut (.*);
 endmodule
