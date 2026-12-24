@@ -159,6 +159,12 @@ module g6lc_ooo_dispatch
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0]           lsu_replay_tid_i,
     input  logic                                       load_early_valid_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0]           load_early_tid_i,
+    // IqGrantWake: second early-load wake, fired by load_unit on the dcache
+    // data_rvalid pulse — one cycle before load_early_valid_i. Occupies its
+    // own early-WB slot so it can never collide with a same-cycle ld_valid
+    // for a different load.
+    input  logic                                       load_rvalid_early_valid_i,
+    input  logic [G6LCCfg.TRANS_ID_BITS-1:0]           load_rvalid_early_tid_i,
     // hyp8 H27: perf pulse — IQ arb take-gate declined a selected ready
     // candidate only for a WB/FLU reservation slot.
     output logic                                       hyp_wb_reserve_stall_o
@@ -203,8 +209,13 @@ module g6lc_ooo_dispatch
   localparam int unsigned CKPT_W = $clog2(CKPT+1);
   localparam int unsigned PRF_MIRROR =
       (G6LCCfg.RVZacas && G6LCCfg.NrCommitPorts > 1) ? 2 : 1;
-  localparam int unsigned TAKE_EWB_NR = (NP < 3) ? NP : 3;
-  localparam int unsigned EARLY_WB_NR = HypCfg.IqEarlyWake ? (NP + TAKE_EWB_NR + 1) : 0;
+  // All NP issue lanes are early-wake eligible: port NP-1 is a full ALU
+  // lane with a dedicated WB port under MultiAluWbEn/NrALUs>=4.
+  localparam int unsigned TAKE_EWB_NR = NP;
+  // Early-load WB slots: the ld_valid-tapped load_early (always, under
+  // IqEarlyWake) plus the IqGrantWake data_rvalid-tapped rvalid_early.
+  localparam int unsigned LOAD_EWB_NR = 1 + (HypCfg.IqGrantWake ? 1 : 0);
+  localparam int unsigned EARLY_WB_NR = HypCfg.IqEarlyWake ? (NP + TAKE_EWB_NR + LOAD_EWB_NR) : 0;
   localparam int unsigned DATA_WB_NR = G6LCCfg.NrWbPorts + PRF_MIRROR + EARLY_WB_NR;
   localparam int unsigned NB   = (HypCfg.IqBanks < 1) ? 1 : HypCfg.IqBanks;
   localparam int unsigned BW   = (NB > 1) ? $clog2(NB) : 1;
@@ -1513,6 +1524,13 @@ module g6lc_ooo_dispatch
   logic [NP-1:0]         iqi_spec;
   logic [NP-1:0][1:0]    iqi_spec_ab;
   logic [NP-1:0][1:0][G6LCCfg.TRANS_ID_BITS-1:0] iqi_ptid;
+  // IqGrantWake: grant-time early-wake from the IQ arbiter. grant_ewk_v_o[p]
+  // pulses in the take_grant cycle (T=0); grant_ewk_prd_o[p] carries the
+  // op's destination phys reg. grant_woke_q[p] (below) records whether that
+  // grant-cycle wake actually fired so the take/pop early-wake paths do not
+  // re-fire for a genuinely pre-woken op.
+  logic [NP-1:0]         grant_ewk_v;
+  logic [NP-1:0][PRF_W-1:0] grant_ewk_prd;
   logic [NP-1:0][BW-1:0] steer_hint;
 
   for (genvar p = 0; p < NP; p++) begin : gen_steer_hint
@@ -1617,7 +1635,9 @@ module g6lc_ooo_dispatch
       .st_hart_mask_i  (st_hart_mask),
       .commit_ptr_i    (commit_ptr_i),
       .sb_live_i       (sb_live_i),
-      .hyp_wb_reserve_stall_o
+      .hyp_wb_reserve_stall_o,
+      .grant_ewk_v_o   (grant_ewk_v),
+      .grant_ewk_prd_o (grant_ewk_prd)
   );
 
   // ----------------------------------------------------------------------
@@ -1666,6 +1686,17 @@ module g6lc_ooo_dispatch
   logic [NP-1:0] iss_pop;
   logic [NP-1:0] iss_early_woke_q;
   logic [NP-1:0] iqi_early_wake;
+  // IqGrantWake: the grant-cycle wake is only honored when the issue port is
+  // completely empty at T=0 (no staged iss_q record and no presented iqi
+  // candidate), which deterministically guarantees the op crosses iqi_take
+  // at T+1 and IRO at T+2 without stalling.
+  logic [NP-1:0] grant_ewk_safe;
+  // IqGrantWake: registered record that THIS port's grant-cycle early-wake
+  // (grant_ewk_safe) actually fired for the op now presented. Replaces the
+  // old win_ewk_woke_o heuristic, which asserted for ANY ewk op on the port
+  // and wrongly suppressed the take/pop wakes of back-to-back grants that
+  // could not fire grant_ewk_safe (iss_v_q/iqi_valid busy at T=0).
+  logic [NP-1:0] grant_woke_q;
   // hyp8: while an FP operation holds a lane's staged record the shared
   // FPRF's registered read addresses still belong to it; a new FP
   // candidate may launch its read only on the current holder's pop edge.
@@ -1696,7 +1727,7 @@ module g6lc_ooo_dispatch
     // iqi_early_wake[p] adds only one 2-input AND gate after iqi_take[p].
     logic ewk_static_ok;
     assign ewk_static_ok = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
-                           G6LCCfg.MultiAluWbEn && (p < 3) &&
+                           G6LCCfg.MultiAluWbEn &&
                            !iqi_sbe[p].ex.valid && iqi_sbe[p].ooo_renamed &&
                            !tid_is_fpr_q[iqi_sbe[p].trans_id] &&
                            (iqi_prd[p] != '0) &&
@@ -1708,12 +1739,30 @@ module g6lc_ooo_dispatch
                          !cancelled_mask_i[iqi_sbe[p].trans_id] &&
                          (!iss_v_q[p] || iss_pop[p]) &&
                          !(fp_need[p] && fp_pending_hold);
-    assign iqi_early_wake[p] = iqi_take[p] && ewk_static_ok;
+    // IqGrantWake: a clean grant (empty issue port at T=0) pre-arms the
+    // early writeback for the op's prd; grant_woke_q[p] then suppresses the
+    // duplicate take-time and pop-time wakes for the same op. A back-to-back
+    // grant that could not fire grant_ewk_safe leaves grant_woke_q[p]==0, so
+    // this take-time wake still fires for it.
+    // Pop-aware: a staged record that is popping this very cycle frees the
+    // port for the incoming grant, so the grant-cycle wake may still fire
+    // (matches iqi_take's own !iss_v_q || iss_pop eligibility). !iqi_valid
+    // is retained so grant_ewk_safe stays mutually exclusive with iqi_take.
+    assign grant_ewk_safe[p] = grant_ewk_v[p] &&
+                               (!iss_v_q[p] || iss_pop[p]) &&
+                               !iqi_valid[p] && !flush_i && !flush_unissued_i;
+    assign iqi_early_wake[p] = iqi_take[p] && ewk_static_ok &&
+                               !grant_woke_q[p];
   end
   if (HypCfg.IqEarlyWake) begin : gen_ewb_extra
     for (genvar t = 0; t < TAKE_EWB_NR; t++) begin : gen_ewb_take
-      assign early_wb_v[NP + t]   = iqi_early_wake[t];
-      assign early_wb_prd[NP + t] = iqi_prd[t];
+      // IqGrantWake: the grant-cycle safe wake ORs with the take-time wake;
+      // the two are mutually exclusive per port per cycle (grant_ewk_safe
+      // requires !iqi_valid, iqi_early_wake requires iqi_take), so the prd
+      // mux is unambiguous.
+      assign early_wb_v[NP + t]   = iqi_early_wake[t] || grant_ewk_safe[t];
+      assign early_wb_prd[NP + t] = grant_ewk_safe[t] ? grant_ewk_prd[t]
+                                                      : iqi_prd[t];
     end
     assign early_wb_v[NP + TAKE_EWB_NR] =
         load_early_valid_i && !flush_i && !flush_unissued_i &&
@@ -1723,6 +1772,21 @@ module g6lc_ooo_dispatch
         tid_dst_alloc_q[load_early_tid_i] &&
         (tid_prd_q[load_early_tid_i] != '0);
     assign early_wb_prd[NP + TAKE_EWB_NR] = tid_prd_q[load_early_tid_i];
+    // IqGrantWake: second early-load slot, fired by load_unit on the dcache
+    // data_rvalid pulse — one cycle before load_early_valid_i. Same tid
+    // eligibility guards; its own slot index so a same-cycle ld_valid for a
+    // different load can never collide with it. LOAD_EWB_NR reserves the
+    // slot only when IqGrantWake is set.
+    if (HypCfg.IqGrantWake) begin : gen_rve_wb
+      assign early_wb_v[NP + TAKE_EWB_NR + 1] =
+          load_rvalid_early_valid_i && !flush_i && !flush_unissued_i &&
+          !cancelled_mask_i[load_rvalid_early_tid_i] &&
+          !tid_is_fpr_q[load_rvalid_early_tid_i] &&
+          !tid_late_result_q[load_rvalid_early_tid_i] &&
+          tid_dst_alloc_q[load_rvalid_early_tid_i] &&
+          (tid_prd_q[load_rvalid_early_tid_i] != '0);
+      assign early_wb_prd[NP + TAKE_EWB_NR + 1] = tid_prd_q[load_rvalid_early_tid_i];
+    end
   end else begin : gen_no_ewb
     assign early_wb_v   = '0;
     assign early_wb_prd = '0;
@@ -1753,7 +1817,21 @@ module g6lc_ooo_dispatch
         iss_spec_q[p] <= '0;
         iss_spec_ab_q[p] <= '0;
         iss_ptid_q[p] <= '0;
+        grant_woke_q[p] <= 1'b0;
       end else begin
+        // IqGrantWake: grant_woke_q[p] records whether this port's grant-cycle
+        // early-wake actually fired (grant_ewk_safe). It is held across the
+        // take_grant->iqi_take window so a back-to-back grant that missed
+        // grant_ewk_safe still gets its normal take-time iqi_early_wake; a
+        // genuinely pre-woken op is cleared here once it crosses iqi_take
+        // (iss_early_woke_q takes over the pop-time suppression).
+        if (flush_i || flush_unissued_i)
+          grant_woke_q[p] <= 1'b0;
+        else if (grant_ewk_safe[p])
+          grant_woke_q[p] <= 1'b1;
+        else if (iqi_take[p])
+          grant_woke_q[p] <= 1'b0;
+
         // hyp8: the staged record survives flush_unissued_i — the partial
         // kill only masks issue_valid_o for that cycle; accepted work is
         // reoffered next cycle. A full flush or its own cancelled TID
@@ -1764,7 +1842,9 @@ module g6lc_ooo_dispatch
           iss_early_woke_q[p] <= 1'b0;
         end else if (iqi_take[p]) begin
           iss_v_q[p]   <= 1'b1;
-          iss_early_woke_q[p] <= iqi_early_wake[p];
+          // IqGrantWake: an op already woken at grant time counts as woken
+          // here too, so the iss_pop early_wb does not fire a second time.
+          iss_early_woke_q[p] <= iqi_early_wake[p] || grant_woke_q[p];
           iss_sbe_q[p] <= iqi_sbe[p];
           iss_orig_q[p]<= iqi_orig[p];
           iss_prd_q[p] <= iqi_prd[p];
@@ -1906,7 +1986,11 @@ module g6lc_ooo_dispatch
       .PRF_ENTRIES(PRF_N),
       .NR_READ    (PRF_NR),
       .NR_WRITE   (PRF_WR),
-      .PRF_W      (PRF_W)
+      .PRF_W      (PRF_W),
+      // IqGrantWake: also bypass the live (registered WB-flop) write inputs
+      // so a consumer reading a just-granted ALU-low op's prd sees the
+      // in-flight result one cycle before it commits to the array.
+      .LIVE_WB_BYP(HypCfg.IqGrantWake)
   ) i_prf (
       .clk_i,
       .rst_ni,

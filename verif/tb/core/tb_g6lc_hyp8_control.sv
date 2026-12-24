@@ -842,6 +842,7 @@ module tb_g6lc_hyp8_issue;
   logic                           iro_lsu_ready = 1'b1;
   logic [3:0]                     iro_lsu_count = '0;
   logic     [NPORTS-1:0]          iro_lsu_valid;
+  logic     [NPORTS-1:0]          iro_st_agu_valid;
 
   issue_read_operands #(
       .G6LCCfg(C), .HypCfg(H),
@@ -862,7 +863,9 @@ module tb_g6lc_hyp8_issue;
       .issue_instr_valid_i(iro_v), .issue_ack_o(iro_ack),
       .issue_spec_ab_i('0), .issue_ptid_i('0),
       .alu_fwd_tid_i('0), .alu_fwd_qtid_i('0), .alu_fwd_rtid_i('0),
+      .alu_x_v_i('0), .alu_x_ftid_i('0),
       .alu_fwd_a_o(), .alu_fwd_b_o(),
+      .alu_xfwd_a_o(), .alu_xfwd_b_o(),
       .fwd_i(iro_fwd),
       .ooo_op_a_i('0), .ooo_op_b_i('0), .ooo_op_c_i('0),
       .ooo_op_a_valid_i('1), .ooo_op_b_valid_i('1), .ooo_op_c_valid_i('1),
@@ -874,6 +877,7 @@ module tb_g6lc_hyp8_issue;
       .tinst_o(), .branch_predict_o(),
       .lsu_ready_i(iro_lsu_ready), .lsu_count_i(iro_lsu_count),
       .lsu_valid_o(iro_lsu_valid),
+      .st_agu_valid_o(iro_st_agu_valid),
       .mult_valid_o(),
       .fpu_ready_i(1'b1), .fpu_early_valid_i(1'b0), .fpu_valid_o(),
       .fpu_fmt_o(), .fpu_rm_o(), .fpu_hart_o(),
@@ -3744,6 +3748,24 @@ module tb_g6lc_hyp8_alu;
   endfunction
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = hyp_alu3();
 
+  // hyp8 CrossAluFwd directed surface: the production two-stage staggered
+  // ALU (Hyp8: AluStages==2, AluStaggered==1, CrossAluFwd==1) on a real
+  // NrALUs==4 wrapper, plus a CrossAluFwd==0 twin for the X4 disable case.
+  function automatic g6lc_hyp_pkg::g6lc_hyp_cfg_t hyp_alu2_xfwd();
+    g6lc_hyp_pkg::g6lc_hyp_cfg_t c;
+    c = g6lc_hyp_pkg::Hyp8;   // AluStages==2, CrossAluFwd==1
+    return c;
+  endfunction
+  function automatic g6lc_hyp_pkg::g6lc_hyp_cfg_t hyp_alu2_noxfwd();
+    g6lc_hyp_pkg::g6lc_hyp_cfg_t c;
+    c = g6lc_hyp_pkg::Hyp8;
+    c.CrossAluFwd = 1'b0;
+    return c;
+  endfunction
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HX = hyp_alu2_xfwd();
+  localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HN = hyp_alu2_noxfwd();
+  localparam int NA = C.NrALUs;
+
   // The bench pins the activated three-stage profile (AluStages==3,
   // AluStaggered==1).
   initial begin
@@ -3793,6 +3815,73 @@ module tb_g6lc_hyp8_alu;
       .fwd_a_i         ('0),
       .fwd_b_i         ('0));
 
+  // ---- hyp8 CrossAluFwd: production (HX) and disabled (HN) 4x4 wrappers --
+  fu_data_t [NA-1:0]        xfud, xfud0;
+  logic [NA-1:0]            xrv, xrv0;
+  logic [NA-1:0][C.XLEN-1:0] xres, xres0;
+  logic [NA-1:0][NA-1:0]    xfa, xfb, xfa0, xfb0;
+  logic [3:0]               xfwda, xfwdb;
+  alu_bypass_t              xaby, xaby0;
+  logic                     xbres, xbres0;
+  logic [31:0]              xflow, xflow0;
+  logic [TID-1:0]           xftid, xftid0, xfq0, xfr0, xfh0;
+  logic [NA-1:0][TID-1:0]   xxq, xxr;
+  logic [NA-1:0]            xxs3;
+
+  alu_wrapper #(
+      .G6LCCfg  (C),
+      .HypCfg   (HX),
+      .fu_data_t(fu_data_t)
+  ) i_xw (
+      .clk_i           (clk),
+      .rst_ni          (rst_n),
+      .alu_bypass_i    (xaby),
+      .fu_data_i       (xfud),
+      .fwd_a_i         (xfwda),
+      .fwd_b_i         (xfwdb),
+      .xfwd_a_i        (xfa),
+      .xfwd_b_i        (xfb),
+      .result_valid_i  (xrv),
+      .result_o        (xres),
+      .alu_branch_res_o(xbres),
+      .alu_fwd_low_o   (xflow),
+      .alu_fwd_tid_o   (xftid),
+      .alu_fwd_qtid_o  (xfq0),
+      .alu_fwd_rtid_o  (xfr0),
+      .alu_fwd_htid_o  (xfh0),
+      .alu_s2_a3_o     (),
+      .alu_s3_a3_o     (),
+      .alu_x_qtid_o    (xxq),
+      .alu_x_rtid_o    (xxr),
+      .alu_x_s3_o      (xxs3));
+
+  alu_wrapper #(
+      .G6LCCfg  (C),
+      .HypCfg   (HN),
+      .fu_data_t(fu_data_t)
+  ) i_xw0 (
+      .clk_i           (clk),
+      .rst_ni          (rst_n),
+      .alu_bypass_i    (xaby0),
+      .fu_data_i       (xfud0),
+      .fwd_a_i         ('0),
+      .fwd_b_i         ('0),
+      .xfwd_a_i        (xfa0),
+      .xfwd_b_i        (xfb0),
+      .result_valid_i  (xrv0),
+      .result_o        (xres0),
+      .alu_branch_res_o(xbres0),
+      .alu_fwd_low_o   (xflow0),
+      .alu_fwd_tid_o   (xftid0),
+      .alu_fwd_qtid_o  (),
+      .alu_fwd_rtid_o  (),
+      .alu_fwd_htid_o  (),
+      .alu_s2_a3_o     (),
+      .alu_s3_a3_o     (),
+      .alu_x_qtid_o    (),
+      .alu_x_rtid_o    (),
+      .alu_x_s3_o      ());
+
   task automatic tick();
     #1; clk = 1; #2; clk = 0; #2;
   endtask
@@ -3806,6 +3895,40 @@ module tb_g6lc_hyp8_alu;
                        input logic [63:0] b, input int tid, input bit v);
     fud.operation = op; fud.operand_a = a; fud.operand_b = b;
     fud.trans_id = TID'(tid); rv = v;
+  endtask
+
+  // ---- hyp8 CrossAluFwd helpers (i_xw / i_xw0) --------------------------
+  task automatic xdrive(input int lane, input fu_op op,
+                       input logic [63:0] a, input logic [63:0] b,
+                       input int tid);
+    xfud[lane].operation = op;
+    xfud[lane].operand_a = a;
+    xfud[lane].operand_b = b;
+    xfud[lane].trans_id = TID'(tid);
+    xrv[lane] = 1'b1;
+  endtask
+
+  task automatic xbubble(input int lane);
+    xfud[lane] = '0;
+    xrv[lane] = 1'b0;
+  endtask
+
+  // Held-stimulus steady state: each lane's packet is presented every
+  // cycle, so once the producer's result_q is published every dependent
+  // A1 capture picks it up and result_o settles on the expected value.
+  // Bounded so a broken forward fails instead of hanging the bench.
+  task automatic xwait(input int lane, input logic [63:0] exp,
+                       input string tg);
+    int n = 0;
+    while (xres[lane] != exp && n < 80) begin tick(); n++; end
+    check(xres[lane] == exp, tg);
+  endtask
+
+  task automatic xwait0(input int lane, input logic [63:0] exp,
+                        input string tg);
+    int n = 0;
+    while (xres0[lane] != exp && n < 80) begin tick(); n++; end
+    check(xres0[lane] == exp, tg);
   endtask
 
   // Invalid-owner predecessor at c0, valid ADD at c1, bubble at c2:
@@ -3987,6 +4110,70 @@ module tb_g6lc_hyp8_alu;
           tick();
         end
       end
+    end
+
+    // ================= hyp8 CrossAluFwd X1-X4 ============================
+    // 4x4 cross-ALU forwarding: a consumer lane's operand_{a,b} is sourced
+    // from a producer lane's registered result_o when xfwd_{a,b}_i[c][p]=1.
+    // Held-stimulus steady state: each lane's packet is presented every
+    // cycle, so once the producer's result_q publishes, every dependent
+    // A1 capture picks it up and result_o settles on the unique expected
+    // value (sentinel packet operands prove the forwarded value is used).
+    begin : xfwd_tests
+      if (NA != 4) $fatal(1, "XFWD_NA");
+      xfa = '0; xfb = '0; xfa0 = '0; xfb0 = '0;
+      xfwda = '0; xfwdb = '0; xaby = '0; xaby0 = '0;
+      for (int l = 0; l < NA; l++) begin xbubble(l); xfud0[l] = '0; xrv0[l] = 0; end
+      tick(); tick(); tick(); tick(); tick();
+
+      // ---- X1: producer lane1 -> consumers lanes 0,2,3 -----------------
+      // lane0 forwards operand_a (ADD), lane2 forwards operand_b (SUB),
+      // lane3 forwards both operands (ADD). Producer result is 3000.
+      xdrive(1, ADD, 64'd1000, 64'd2000, 11);          // res[1] -> 3000
+      xdrive(0, ADD, 64'd777777, 64'd5,      21);
+      xdrive(2, SUB, 64'd500,    64'd888888, 22);
+      xdrive(3, ADD, 64'd777777, 64'd888888, 23);
+      xfa[0][1] = 1'b1;                                // c0 <- p1 (op_a)
+      xfb[2][1] = 1'b1;                                // c2 <- p1 (op_b)
+      xfa[3][1] = 1'b1; xfb[3][1] = 1'b1;              // c3 <- p1 (both)
+      xwait(0, 64'd3005,  "X1_C0_A");   // 3000+5
+      xwait(2, 64'hFFFF_FFFF_FFFF_F63C, "X1_C2_B"); // 500-3000 = -2500
+      xwait(3, 64'd6000,  "X1_C3_AB");// 3000+3000
+      check(xxq[1] == TID'(11), "X1_PROD_QTID");
+      check(xxr[1] == TID'(11), "X1_PROD_RTID");
+      check(!xxs3[1], "X1_PROD_NOS3");
+
+      // ---- X2: producer lane2 -> consumers lanes 1,3 -------------------
+      xfa = '0; xfb = '0;
+      for (int l = 0; l < NA; l++) xbubble(l);
+      tick(); tick(); tick(); tick(); tick();
+      xdrive(2, ADD, 64'd5000, 64'd6000, 12);          // res[2] -> 11000
+      xdrive(1, ADD, 64'd777777, 64'd3,   31);
+      xdrive(3, ADD, 64'd777777, 64'd4,   32);
+      xfa[1][2] = 1'b1;                                // c1 <- p2 (op_a)
+      xfa[3][2] = 1'b1;                                // c3 <- p2 (op_a)
+      xwait(1, 64'd11003, "X2_C1_A");  // 11000+3
+      xwait(3, 64'd11004, "X2_C3_A");  // 11000+4
+      check(xxq[2] == TID'(12), "X2_PROD_QTID");
+
+      // ---- X4: CrossAluFwd==0 disables the network ---------------------
+      // Same producer/consumer shape on the HN wrapper with xfwd still
+      // asserted: operand_a must come from the packet (777777), giving
+      // 777777+5 = 777782 -- never the forwarded 3005.
+      xfa0 = '0; xfb0 = '0;
+      for (int l = 0; l < NA; l++) begin xfud0[l] = '0; xrv0[l] = 0; end
+      tick(); tick(); tick(); tick(); tick();
+      xfud0[1].operation = ADD; xfud0[1].operand_a = 64'd1000;
+      xfud0[1].operand_b = 64'd2000; xfud0[1].trans_id = TID'(11);
+      xrv0[1] = 1'b1;                                  // res0[1] -> 3000
+      xfud0[0].operation = ADD; xfud0[0].operand_a = 64'd777777;
+      xfud0[0].operand_b = 64'd5;    xfud0[0].trans_id = TID'(21);
+      xrv0[0] = 1'b1;
+      xfa0[0][1] = 1'b1;                               // asserted, disabled
+      xwait0(1, 64'd3000,   "X4_PROD");
+      xwait0(0, 64'd777782, "X4_CONS_NOFWD"); // packet operand_a used
+      tick(); tick(); tick();
+      check(xres0[0] != 64'd3005, "X4_NO_3005");
     end
     $display("HYP8_ALU_PASS checked=%0d", checked);
     $finish;

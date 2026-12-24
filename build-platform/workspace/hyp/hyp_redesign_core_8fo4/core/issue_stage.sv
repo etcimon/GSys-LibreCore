@@ -118,6 +118,10 @@ module issue_stage
     // producers.
     output logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_a_o,
     output logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_b_o,
+    // hyp8 CrossAluFwd: per-issue-port [producer_lane] cross-ALU forward
+    // selects - ISSUE_READ_OPERANDS -> EX_STAGE.
+    output logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_a_o,
+    output logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_b_o,
     // hyp8 g7: ALU0 pipe-stage tids for the forward-select compare -
     // EX_STAGE (A1 slot, then the registered A2/WB-record slot, then the
     // registered A3 slot).
@@ -125,6 +129,10 @@ module issue_stage
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_fwd_qtid_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_fwd_rtid_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_fwd_htid_i,
+    // hyp8 CrossAluFwd: per-ALU-lane registered-result valid + presented
+    // result_o tid - EX_STAGE -> ISSUE_READ_OPERANDS.
+    input  logic [G6LCCfg.NrALUs-1:0]                            alu_x_v_i,
+    input  logic [G6LCCfg.NrALUs-1:0][G6LCCfg.TRANS_ID_BITS-1:0] alu_x_ftid_i,
     // hyp8 g10: LSQ checked bits — generated in g6lc_ooo_dispatch (LSQ
     // verdict), consumed by i_scoreboard.ld_checked_i, exported to
     // load_store_unit.ld_checked_i. '1 in the non-OoO shapes.
@@ -156,8 +164,15 @@ module issue_stage
     input logic [3:0] lsu_count_i,
     // Load store unit FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_o,
+    // hyp8 SplitLsuAgu: store-AGU grant (one-hot, the store-class twin of
+    // lsu_valid_o). Tied '0 when SplitLsuAgu is off. No port default.
+    output logic [G6LCCfg.NrIssuePorts-1:0] st_agu_valid_o,
     input  logic load_early_valid_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_i,
+    // IqGrantWake: load_unit data_rvalid early-wake (one cycle before
+    // load_early_valid_i) — forwarded to the dispatch second early-WB slot.
+    input  logic load_rvalid_early_valid_i,
+    input  logic [G6LCCfg.TRANS_ID_BITS-1:0] load_rvalid_early_tid_i,
     // Mult FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] mult_valid_o,
     // FPU FU is ready - EX_STAGE
@@ -597,6 +612,8 @@ assign issue_instr_o    = issue_instr_iro[0];
         .lsu_replay_tid_i   (replay_tid_i),
         .load_early_valid_i (load_early_valid_i),
         .load_early_tid_i   (load_early_tid_i),
+        .load_rvalid_early_valid_i (load_rvalid_early_valid_i),
+        .load_rvalid_early_tid_i   (load_rvalid_early_tid_i),
         .hyp_wb_reserve_stall_o (hyp_wb_reserve_stall_ooo),
         .ooo_drained_o      (ooo_drained_o)
     );
@@ -748,8 +765,12 @@ assign issue_instr_o    = issue_instr_iro[0];
       .alu_fwd_qtid_i          (alu_fwd_qtid_i),
       .alu_fwd_rtid_i          (alu_fwd_rtid_i),
       .alu_fwd_htid_i          (alu_fwd_htid_i),
+      .alu_x_v_i               (alu_x_v_i),
+      .alu_x_ftid_i            (alu_x_ftid_i),
       .alu_fwd_a_o             (alu_fwd_a_o),
       .alu_fwd_b_o             (alu_fwd_b_o),
+      .alu_xfwd_a_o            (alu_xfwd_a_o),
+      .alu_xfwd_b_o            (alu_xfwd_b_o),
       .fwd_i                   (fwd),
       .ooo_op_a_i              (ooo_op_a),
       .ooo_op_b_i              (ooo_op_b),
@@ -775,6 +796,7 @@ assign issue_instr_o    = issue_instr_iro[0];
       .lsu_ready_i,
       .lsu_count_i,
       .lsu_valid_o,
+      .st_agu_valid_o,
       .mult_valid_o,
       .fpu_ready_i,
       .fpu_valid_o,

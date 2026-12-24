@@ -84,6 +84,12 @@ module load_store_unit
     input logic lsu_valid_i,
     // Signals speculative loads for non-idempotent load handling - EX_STAGE
     input logic speculative_load_i,
+    // hyp8 SplitLsuAgu: dedicated store-AGU operand, valid and tinst. When
+    // SplitLsuAgu is off these are tied 0 upstream and the store AGU is not
+    // generated. No port defaults.
+    input fu_data_t st_fu_data_i,
+    input logic     st_lsu_valid_i,
+    input logic [31:0] st_tinst_i,
 
     // Load transaction ID - ISSUE_STAGE
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_trans_id_o,
@@ -95,6 +101,10 @@ module load_store_unit
     output exception_t load_exception_o,
     output logic load_early_valid_o,
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_o,
+    // IqGrantWake: data_rvalid-time early load wake (one cycle before
+    // load_early_valid_o). See load_unit.load_rvalid_early_*_o.
+    output logic load_rvalid_early_v_o,
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_rvalid_early_tid_o,
 
     // Store transaction ID - ISSUE_STAGE
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] store_trans_id_o,
@@ -376,6 +386,148 @@ module load_store_unit
     assign g_overflow = 1'b0;
   end
 
+  // ------------------
+  // hyp8 SplitLsuAgu: dedicated Store AGU
+  // ------------------
+  // Mirrors the load AGU above but for the store operand. Its only output
+  // is the st_lsu_req_i bypass record, pushed on the lsu_req2 port so a
+  // load and a store can post in the same cycle. Address translation,
+  // misalignment and execute all stay on the shared lsu_ctrl stream.
+  // is_speculative_load is tied 0 — a store is never a speculative load.
+  fu_data_t                    st_fu_data_sel;
+  logic                        st_lsu_valid_sel;
+  logic [31:0]                 st_tinst_sel;
+  logic [    G6LCCfg.XLEN-1:0] st_vaddr_xlen;
+  logic [    G6LCCfg.VLEN-1:0] st_vaddr_i;
+  logic                        st_overflow;
+  logic                        st_g_overflow;
+  logic [(G6LCCfg.XLEN/8)-1:0] st_be_i;
+  // Request-side hs/hlvx for the store bypass record (distinct from the
+  // store_unit execute-side st_hs_ld_st_inst/st_hlvx_inst outputs below).
+  logic                        st_agu_hs_ld_st_inst;
+  logic                        st_agu_hlvx_inst;
+  lsu_ctrl_t                   st_lsu_req_i;
+
+  generate
+    if (HypCfg.SplitLsuAgu) begin : gen_st_agu
+      if (HypCfg.LsuAguStages == 2) begin : gen_st_agu_staged
+          logic [G6LCCfg.XLEN/2-1:0] st_agu_lo_q;
+          logic                      st_agu_carry_q;
+          fu_data_t                  st_fu_data_q;
+          logic [31:0]               st_tinst_q;
+          logic                      st_lsu_valid_q;
+          always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_agu_a1
+            if (~rst_ni) begin
+              st_agu_lo_q    <= '0;
+              st_agu_carry_q <= 1'b0;
+              st_fu_data_q   <= '0;
+              st_tinst_q     <= '0;
+              st_lsu_valid_q <= 1'b0;
+            end else begin
+              {st_agu_carry_q, st_agu_lo_q} <=
+                  (G6LCCfg.XLEN / 2 + 1)'(st_fu_data_i.operand_a[G6LCCfg.XLEN/2-1:0]) +
+                  (G6LCCfg.XLEN / 2 + 1)'(st_fu_data_i.imm[G6LCCfg.XLEN/2-1:0]);
+              st_fu_data_q   <= st_fu_data_i;
+              st_tinst_q     <= st_tinst_i;
+              st_lsu_valid_q <= st_lsu_valid_i && !flush_i;
+            end
+          end
+          assign st_fu_data_sel   = st_fu_data_q;
+          assign st_lsu_valid_sel = st_lsu_valid_q;
+          assign st_tinst_sel     = st_tinst_q;
+          assign st_vaddr_xlen = {
+            (G6LCCfg.XLEN / 2)'($signed(st_fu_data_q.operand_a[G6LCCfg.XLEN-1:G6LCCfg.XLEN/2]) +
+                               $signed(st_fu_data_q.imm[G6LCCfg.XLEN-1:G6LCCfg.XLEN/2]) +
+                               {{(G6LCCfg.XLEN / 2 - 1) {1'b0}}, st_agu_carry_q}),
+            st_agu_lo_q
+          };
+        end else begin : gen_st_agu_live
+          assign st_fu_data_sel   = st_fu_data_i;
+          assign st_lsu_valid_sel = st_lsu_valid_i && !flush_i;
+          assign st_tinst_sel     = st_tinst_i;
+          assign st_vaddr_xlen = $unsigned($signed(st_fu_data_i.imm) + $signed(st_fu_data_i.operand_a));
+        end
+
+      assign st_vaddr_i   = st_vaddr_xlen[G6LCCfg.VLEN-1:0];
+      assign st_overflow  = (G6LCCfg.IS_XLEN64 && (!((&st_vaddr_xlen[G6LCCfg.XLEN-1:G6LCCfg.SV-1]) == 1'b1 || (|st_vaddr_xlen[G6LCCfg.XLEN-1:G6LCCfg.SV-1]) == 1'b0)));
+      if (G6LCCfg.RVH) begin : gen_st_g_overflow_hyp
+        assign st_g_overflow = (G6LCCfg.IS_XLEN64 && (!((|st_vaddr_xlen[G6LCCfg.XLEN-1:G6LCCfg.SVX]) == 1'b0)));
+      end else begin : gen_st_g_overflow_no_hyp
+        assign st_g_overflow = 1'b0;
+      end
+
+      if (G6LCCfg.IS_XLEN64) begin : gen_st_8b_be
+        assign st_be_i = be_gen(st_vaddr_i[2:0], extract_transfer_size(st_fu_data_sel.operation));
+      end else begin : gen_st_4b_be
+        assign st_be_i = be_gen_32(st_vaddr_i[1:0], extract_transfer_size(st_fu_data_sel.operation));
+      end
+
+      // hyp8 is RVH=0 so these are constant 0; kept generate-gated for parity
+      // with the load path in case a hypervisor config is ever enabled.
+      if (G6LCCfg.RVH) begin : gen_st_hyp_ld_st
+        always_comb begin
+          st_agu_hs_ld_st_inst = 1'b0;
+          st_agu_hlvx_inst     = 1'b0;
+          case (st_fu_data_sel.operation)
+            HLV_B, HLV_BU, HLV_H, HLV_HU, HLV_W, HSV_B, HSV_H, HSV_W, HLV_WU, HLV_D, HSV_D: begin
+              st_agu_hs_ld_st_inst = 1'b1;
+            end
+            HLVX_WU, HLVX_HU: begin
+              st_agu_hs_ld_st_inst = 1'b1;
+              st_agu_hlvx_inst     = 1'b1;
+            end
+            default: ;
+          endcase
+        end
+      end else begin : gen_st_hyp_ld_st_off
+        assign st_agu_hs_ld_st_inst = 1'b0;
+        assign st_agu_hlvx_inst     = 1'b0;
+      end
+
+      // Pack the store bypass record. Field order mirrors lsu_req_i; the
+      // store never sets is_speculative_load / is_speculative_load_miss.
+      assign st_lsu_req_i = {
+        st_lsu_valid_sel,
+        st_vaddr_i,
+        st_tinst_sel,
+        st_agu_hs_ld_st_inst,
+        st_agu_hlvx_inst,
+        st_overflow,
+        st_g_overflow,
+        st_fu_data_sel.operand_b,
+        (G6LCCfg.RVZacas && g6lc_core_pkg::is_amo_cas(st_fu_data_sel.operation)) ? st_fu_data_sel.operand_c
+                                                                                 : '0,
+        (G6LCCfg.RVZacas && st_fu_data_sel.operation == g6lc_core_pkg::AMO_CASQ) ? st_fu_data_sel.operand_b_hi : '0,
+        (G6LCCfg.RVZacas && st_fu_data_sel.operation == g6lc_core_pkg::AMO_CASQ) ? st_fu_data_sel.operand_c_hi : '0,
+        st_be_i,
+        st_fu_data_sel.fu,
+        st_fu_data_sel.operation,
+        st_fu_data_sel.trans_id,
+        st_fu_data_sel.hart,
+        1'b0,
+        1'b0,
+        (config_pkg::g6lc_storamic_origin_supported(G6LCCfg) &&
+         !g6lc_core_pkg::is_amo(st_fu_data_sel.operation))
+            ? config_pkg::g6lc_storamic_data_prot(ld_st_priv_lvl_i, ld_st_v_i, debug_mode_i)
+            : 3'b000
+      };
+    end else begin : gen_st_agu_off
+      // SplitLsuAgu off: present an all-zero second request so the bypass
+      // sees lsu_req2_valid_i == 0 and the queue degenerates to single push.
+      assign st_fu_data_sel   = '0;
+      assign st_lsu_valid_sel = 1'b0;
+      assign st_tinst_sel     = '0;
+      assign st_vaddr_xlen    = '0;
+      assign st_vaddr_i       = '0;
+      assign st_overflow      = 1'b0;
+      assign st_g_overflow    = 1'b0;
+      assign st_be_i          = '0;
+      assign st_agu_hs_ld_st_inst = 1'b0;
+      assign st_agu_hlvx_inst     = 1'b0;
+      assign st_lsu_req_i     = '0;
+    end
+  endgenerate
+
   logic st_valid_i;
   logic ld_valid_i;
   logic ld_translation_req;
@@ -420,6 +572,10 @@ module load_store_unit
   logic                             ld_valid, ld_valid_fu;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] ld_trans_id, ld_tid_fu;
   logic [         G6LCCfg.XLEN-1:0] ld_result, ld_result_fu;
+  // IqGrantWake: load_unit data_rvalid early-wake (one cycle ahead of
+  // ld_valid), forwarded verbatim to the dispatch early-WB slot.
+  logic                             lu_rvalid_early_v;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] lu_rvalid_early_tid;
   logic                             st_valid, st_valid_fu;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] st_trans_id, st_tid_fu;
   logic [         G6LCCfg.XLEN-1:0] st_result, st_result_fu;
@@ -980,6 +1136,8 @@ module load_store_unit
       .fwd_rsp_i            (fwd_rsp),
       .replay_o             (lu_iq_replay_fu),
       .replay_tid_o         (lu_iq_replay_tid_fu),
+      .load_rvalid_early_v_o   (lu_rvalid_early_v),
+      .load_rvalid_early_tid_o (lu_rvalid_early_tid),
       .commit_tran_id_i,
       // to memory arbiter
       .req_port_i           (dcache_req_ports_i[1]),
@@ -998,6 +1156,11 @@ module load_store_unit
   assign load_early_valid_o = (G6LCCfg.NrLoadPipeRegs >= 1) && ld_valid && !ld_ex.valid &&
                               !flush_i && !cancelled_mask_i[ld_trans_id];
   assign load_early_tid_o   = ld_trans_id;
+  // IqGrantWake: the load_unit already gates this on HypCfg.IqGrantWake and
+  // the clean-publish predicate; pass it through unchanged (no extra pipe
+  // reg — the whole point is firing one cycle before ld_valid).
+  assign load_rvalid_early_v_o   = lu_rvalid_early_v;
+  assign load_rvalid_early_tid_o = lu_rvalid_early_tid;
 
   shift_reg #(
       .dtype(logic [$bits(ld_valid) + $bits(ld_trans_id) + $bits(ld_result) + $bits(ld_ex) - 1:0]),
@@ -1291,6 +1454,8 @@ module load_store_unit
       .flush_i,
       .lsu_req_i      (lsu_req_i),
       .lsu_req_valid_i(lsu_valid_sel),
+      .lsu_req2_i     (st_lsu_req_i),
+      .lsu_req2_valid_i(st_lsu_valid_sel),
       .pop_ld_i       (pop_ld),
       .pop_st_i       (pop_st),
       .resolved_branch_i,

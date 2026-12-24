@@ -119,7 +119,13 @@ module g6lc_iq
     input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]              sb_live_i,
     // hyp8 H27: perf pulse from the arb take-gate — a selected ready
     // candidate declined only by a WB/FLU reservation slot.
-    output logic                                          hyp_wb_reserve_stall_o
+    output logic                                          hyp_wb_reserve_stall_o,
+    // IqGrantWake: grant-time early-wake export. grant_ewk_v_o[p] pulses in
+    // the take_grant cycle (T=0) for an ewk-eligible op on port p; the op's
+    // prd rides grant_ewk_prd_o[p]. Dispatch tracks per-port grant_woke_q
+    // to suppress the duplicate take/pop early-wake for a pre-woken op.
+    output logic [NP-1:0]                                 grant_ewk_v_o,
+    output logic [NP-1:0][PRF_W-1:0]                      grant_ewk_prd_o
 );
 
   localparam int unsigned NP    = G6LCCfg.NrIssuePorts;
@@ -400,6 +406,10 @@ module g6lc_iq
   logic [BANKS-1:0][1:0][3:0]       cand_gate;
   logic [BANKS-1:0][1:0]            cand_div;
   logic [BANKS-1:0][1:0]            cand_port0;
+  // IqGrantWake: static early-wake eligibility + destination phys reg per
+  // candidate, carried bank -> arb on the same select record.
+  logic [BANKS-1:0][1:0]            cand_ewk;
+  logic [BANKS-1:0][1:0][PRF_W-1:0] cand_prd;
   logic [BANKS-1:0][NP-1:0]         take_v;
   logic [BANKS-1:0][NP-1:0]         take_cand;
   logic [BANKS-1:0][NP-1:0][EW-1:0] take_idx;
@@ -457,6 +467,11 @@ module g6lc_iq
   logic [NP-1:0][TID_W-1:0]  disp_tid;
   logic [NP-1:0][FPRF_W-1:0] disp_fprd;
   logic [NP-1:0]             disp_is_fprd;
+  // IqGrantWake: static early-wake eligibility captured at alloc -- the
+  // same predicate the dispatch recomputes at take time (ALU +
+  // LAT_ALU_LOW + renamed + int-file + prd!=0 + !ex.valid), stored as a
+  // pure entry field so the arb candidate select gains zero delay.
+  logic [NP-1:0]             alloc_ewk;
   always_comb begin
     for (int unsigned p = 0; p < NP; p++) begin
       disp_tid[p]     = disp_sbe_i[p].trans_id;
@@ -466,6 +481,12 @@ module g6lc_iq
       disp_fprd[p]    = FPRF_W'(disp_sbe_i[p].p_frd);
       disp_is_fprd[p] = G6LCCfg.FpPresent &&
                         g6lc_core_pkg::is_rd_fpr(disp_sbe_i[p].op);
+      alloc_ewk[p]    = (disp_sbe_i[p].fu == g6lc_core_pkg::ALU) &&
+                        (alloc_lat[p] == g6lc_hyp_pkg::LAT_ALU_LOW) &&
+                        !disp_sbe_i[p].ex.valid &&
+                        disp_sbe_i[p].ooo_renamed &&
+                        !disp_is_fprd[p] &&
+                        (disp_prd_i[p] != '0);
     end
   end
 
@@ -524,6 +545,7 @@ module g6lc_iq
         .alloc_rs1_rdy_i  (disp_rs1_ready_i),
         .alloc_rs2_rdy_i  (disp_rs2_ready_i),
         .alloc_rs3_rdy_i  (disp_rs3_ready_i),
+        .alloc_ewk_i      (alloc_ewk),
         .alloc_ack_o      (back[b]),
         .alloc_slot_o     (bslot[b]),
         .free_cnt_o       (bank_free[b]),
@@ -559,6 +581,8 @@ module g6lc_iq
         .cand_gate_o (cand_gate[b]),
         .cand_div_o  (cand_div[b]),
         .cand_port0_o(cand_port0[b]),
+        .cand_ewk_o  (cand_ewk[b]),
+        .cand_prd_o  (cand_prd[b]),
         .take_v_i    (take_v[b]),
         .take_cand_i (take_cand[b]),
         .take_idx_i  (take_idx[b]),
@@ -732,6 +756,8 @@ module g6lc_iq
       .cand_gate_i(cand_gate),
       .cand_div_i (cand_div),
       .cand_port0_i(cand_port0),
+      .cand_ewk_i (cand_ewk),
+      .cand_prd_i (cand_prd),
       .lsu_ready_i, .fpu_ready_i, .csr_ready_i, .mult_ready_i,
       .pay_bank_o (pay_bank),
       .pay_entry_o(pay_entry),
@@ -747,7 +773,9 @@ module g6lc_iq
       .take_cand_o(take_cand),
       .take_idx_o (take_idx),
       .ack_v_o    (aack),
-      .ack_idx_o  (aack_idx)
+      .ack_idx_o  (aack_idx),
+      .grant_ewk_v_o   (grant_ewk_v_o),
+      .grant_ewk_prd_o (grant_ewk_prd_o)
   );
 
   // ----------------------------------------------------------------------

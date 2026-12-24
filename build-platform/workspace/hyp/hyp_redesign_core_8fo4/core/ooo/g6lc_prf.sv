@@ -23,7 +23,12 @@ module g6lc_prf #(
     parameter int unsigned NR_READ     = 4,
     parameter int unsigned NR_WRITE    = 2,
     parameter int unsigned PRF_W       = 6,
-    parameter bit ZERO_REG_ZERO = 1'b1
+    parameter bit ZERO_REG_ZERO = 1'b1,
+    // IqGrantWake: also bypass the LIVE write inputs (we_i/waddr_i/wdata_i,
+    // registered ex_stage WB flops upstream -- zero comb loop) ahead of the
+    // pending write record and the array, so an operand read racing an
+    // in-flight writeback sees the fresh data one cycle early.
+    parameter bit LIVE_WB_BYP = 1'b0
 ) (
     input  logic clk_i,
     input  logic rst_ni,
@@ -50,14 +55,21 @@ module g6lc_prf #(
   // parallel with the array read; the array word is taken only when no port
   // hits. Same value as the last-writer loop (highest w wins).
   logic [NR_READ-1:0][NR_WRITE-1:0] byp_hit, byp_pri;
+  // LIVE_WB_BYP: whole-word live-write bypass for the reference path.
+  logic [NR_READ-1:0][NR_WRITE-1:0] lbyp_hit, lbyp_pri;
   for (genvar r = 0; r < NR_READ; r++) begin : gen_byp
     for (genvar w = 0; w < NR_WRITE; w++) begin : gen_byp_w
       assign byp_hit[r][w] = we_q[w] && (waddr_q[w] == raddr_q[r]) &&
                              (!ZERO_REG_ZERO || waddr_q[w] != '0);
+      assign lbyp_hit[r][w] = LIVE_WB_BYP && we_i[w] &&
+                              (waddr_i[w] == raddr_q[r]) &&
+                              (!ZERO_REG_ZERO || waddr_i[w] != '0);
       if (w == NR_WRITE - 1) begin : gen_top
         assign byp_pri[r][w] = byp_hit[r][w];
+        assign lbyp_pri[r][w] = lbyp_hit[r][w];
       end else begin : gen_lower
         assign byp_pri[r][w] = byp_hit[r][w] && !(|byp_hit[r][NR_WRITE-1:w+1]);
+        assign lbyp_pri[r][w] = lbyp_hit[r][w] && !(|lbyp_hit[r][NR_WRITE-1:w+1]);
       end
     end
   end
@@ -74,7 +86,8 @@ module g6lc_prf #(
     assign arr_w = mem_q[raddr_q[r]];
     for (genvar l = 0; l < DATA_WIDTH / 8; l++) begin : gen_lane
       logic [NR_WRITE-1:0] h, pri;
-      logic                z, any;
+      logic [NR_WRITE-1:0] lh, lpri;
+      logic                z, any, live_any;
       assign z = ZERO_REG_ZERO && (raddr_q[r] == '0);
       for (genvar w = 0; w < NR_WRITE; w++) begin : gen_h
         assign h[w] = we_q[w] && (waddr_q[w] == raddr_q[r]) &&
@@ -84,12 +97,29 @@ module g6lc_prf #(
         end else begin : gen_lower
           assign pri[w] = h[w] && !(|h[NR_WRITE-1:w+1]);
         end
+        // LIVE_WB_BYP: live write inputs (registered WB flops) take
+        // highest-port-wins priority ahead of the pending record and array.
+        if (LIVE_WB_BYP) begin : gen_lh
+          assign lh[w] = we_i[w] && (waddr_i[w] == raddr_q[r]) &&
+                        (!ZERO_REG_ZERO || waddr_i[w] != '0);
+        end else begin : gen_lh0
+          assign lh[w] = 1'b0;
+        end
+        if (w == NR_WRITE - 1) begin : gen_ltop
+          assign lpri[w] = lh[w];
+        end else begin : gen_llow
+          assign lpri[w] = lh[w] && !(|lh[NR_WRITE-1:w+1]);
+        end
       end
       assign any = |h;
+      assign live_any = |lh;
       always_comb begin : p_lane
         rdata_o[r][8*l +: 8] = '0;
         if (!z) begin
-          if (any) begin
+          if (live_any) begin
+            for (int unsigned w = 0; w < NR_WRITE; w++)
+              rdata_o[r][8*l +: 8] |= {8{lpri[w]}} & wdata_i[w][8*l +: 8];
+          end else if (any) begin
             for (int unsigned w = 0; w < NR_WRITE; w++)
               rdata_o[r][8*l +: 8] |= {8{pri[w]}} & wdata_q[w][8*l +: 8];
           end else begin
@@ -104,12 +134,15 @@ module g6lc_prf #(
   always_comb begin : p_rf_rdata
     for (int unsigned r = 0; r < NR_READ; r++) begin
       rf_rdata[r] = '0;
-      if (ZERO_REG_ZERO && raddr_q[r] == '0) begin
-        rf_rdata[r] = '0;
-      end else begin
-        for (int unsigned w = 0; w < NR_WRITE; w++)
-          rf_rdata[r] |= {DATA_WIDTH{byp_pri[r][w]}} & wdata_q[w];
-        if (!(|byp_hit[r])) rf_rdata[r] = mem_q[raddr_q[r]];
+      if (!(ZERO_REG_ZERO && raddr_q[r] == '0)) begin
+        if (|lbyp_hit[r]) begin
+          for (int unsigned w = 0; w < NR_WRITE; w++)
+            rf_rdata[r] |= {DATA_WIDTH{lbyp_pri[r][w]}} & wdata_i[w];
+        end else begin
+          for (int unsigned w = 0; w < NR_WRITE; w++)
+            rf_rdata[r] |= {DATA_WIDTH{byp_pri[r][w]}} & wdata_q[w];
+          if (!(|byp_hit[r])) rf_rdata[r] = mem_q[raddr_q[r]];
+        end
       end
     end
   end

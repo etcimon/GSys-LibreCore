@@ -455,7 +455,8 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // whole hit/miss priority landed on that 1-bit. Same cycle as before.
   logic fetch_ok, hit_arm, read_miss_arm, nc_hi_req_arm;
   assign fetch_ok = areq_i.fetch_valid &&
-      (!dreq_i.spec || ((G6LCCfg.NonIdemPotenceEn && !addr_ni) || !G6LCCfg.NonIdemPotenceEn));
+      (areq_i.fetch_exception.valid || !dreq_i.spec ||
+       ((G6LCCfg.NonIdemPotenceEn && !addr_ni) || !G6LCCfg.NonIdemPotenceEn));
   assign hit_arm = (((|cl_hit) && cache_en_q) || areq_i.fetch_exception.valid) && !inv_q;
   assign read_miss_arm = (state_q == READ) && fetch_ok && !(flush_q | flush_i) && !hit_arm &&
                          !dreq_i.kill_s2 && !inv_q;
@@ -552,7 +553,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
         // readout speculatively
         cache_rden  = cache_en_q;
 
-        if (areq_i.fetch_valid && (!dreq_i.spec || ((G6LCCfg.NonIdemPotenceEn && !addr_ni) || (!G6LCCfg.NonIdemPotenceEn)))) begin
+        if (fetch_ok) begin
           // check if we have to flush
           if (flush_pend) begin
             state_d = IDLE;

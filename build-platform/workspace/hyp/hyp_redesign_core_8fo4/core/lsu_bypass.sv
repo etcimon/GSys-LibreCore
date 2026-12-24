@@ -51,6 +51,11 @@ module lsu_bypass
     input lsu_ctrl_t lsu_req_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic      lsu_req_valid_i,
+    // hyp8 SplitLsuAgu: second push port — the store AGU record. It fills
+    // the slot after lsu_req_i so one cycle can post a load AND a store.
+    // Tied to '0 / 1'b0 when SplitLsuAgu is off. No port defaults.
+    input lsu_ctrl_t lsu_req2_i,
+    input logic      lsu_req2_valid_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic      pop_ld_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
@@ -139,7 +144,7 @@ module lsu_bypass
   assign ready_o = empty;
   assign count_o = status_cnt_q;
 
-  lsu_ctrl_t req_wr;
+  lsu_ctrl_t req_wr, req2_wr;
   always_comb begin
     req_wr = lsu_req_i;
     if (lsu_req_valid_i && lsu_req_i.is_speculative_load &&
@@ -151,6 +156,20 @@ module lsu_bypass
         req_wr.is_speculative_load = 1'b0;
     end
   end
+  // The store AGU record is never a speculative load (is_speculative_load
+  // is tied 0 at the AGU), so this resolves identically to req_wr but is a
+  // no-op in practice — kept symmetric for clarity.
+  always_comb begin
+    req2_wr = lsu_req2_i;
+    if (lsu_req2_valid_i && lsu_req2_i.is_speculative_load &&
+        resolved_branch_i.valid &&
+        (!G6LCCfg.OoOEn || !resolved_branch_i.is_mispredict)) begin
+      if (resolved_branch_i.is_mispredict)
+        req2_wr.is_speculative_load_miss = 1'b1;
+      else
+        req2_wr.is_speculative_load = 1'b0;
+    end
+  end
 
   // Pointers and the count. Payload slots are sibling generates so a
   // variable index of the wide record is not on this cone.
@@ -158,15 +177,17 @@ module lsu_bypass
     automatic logic [$clog2(DEPTH+1)-1:0] status_cnt;
     automatic logic [$clog2(DEPTH)-1:0]   write_pointer;
     automatic logic [$clog2(DEPTH)-1:0]   read_pointer;
+    automatic logic [1:0]                 push_cnt;
 
-    status_cnt    = status_cnt_q;
-    write_pointer = write_pointer_q;
+    // SplitLsuAgu dual push: lsu_req fills slot write_pointer_q and
+    // lsu_req2 fills the following slot, so push_cnt is 0, 1 or 2. The
+    // write pointer wraps mod DEPTH; issue credit (lsu_full) reserves two
+    // slots so status_cnt never exceeds DEPTH.
+    push_cnt      = {1'b0, lsu_req_valid_i} + {1'b0, lsu_req2_valid_i};
+    status_cnt    = status_cnt_q + $clog2(DEPTH+1)'(push_cnt);
+    write_pointer = write_pointer_q + $clog2(DEPTH)'(push_cnt);
     read_pointer  = read_pointer_q;
 
-    if (lsu_req_valid_i) begin
-      write_pointer++;
-      status_cnt++;
-    end
     if (pop_ld_i) begin
       read_pointer++;
       status_cnt--;
@@ -191,17 +212,27 @@ module lsu_bypass
     // the wr/q merge select happens BEFORE the trans_id -> cancelled
     // mask dynamic read instead of after it.
     always_comb begin
-      logic do_flush, wr_s, pop_s, mx_cncl;
+      logic do_flush, wr1_s, wr2_s, pop_s, mx_cncl;
+      logic [$clog2(DEPTH)-1:0] wr2_ptr;
+      lsu_ctrl_t src_rec;
       do_flush = flush_i || (pop_ld_i && pop_st_i);
-      wr_s     = !do_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
-      pop_s    = !do_flush && (pop_ld_i || pop_st_i) &&
+      wr1_s     = !do_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
+      // SplitLsuAgu: the second push lands one slot past the first; when
+      // the first is absent the second takes the write pointer itself.
+      wr2_ptr   = lsu_req_valid_i ? (write_pointer_q + 1'b1) : write_pointer_q;
+      wr2_s     = !do_flush && lsu_req2_valid_i && (wr2_ptr == $clog2(DEPTH)'(s));
+      pop_s     = !do_flush && (pop_ld_i || pop_st_i) &&
                  (read_pointer_q == $clog2(DEPTH)'(s));
+      // The record landing in slot s this cycle: req1, else req2, else hold.
+      src_rec   = wr1_s ? req_wr : (wr2_s ? req2_wr : mem_q[s]);
 `ifdef G6LC_MUT_T2_LBYP_MEMN
       mem_n[s] = mem_q[s];
       if (do_flush) begin
         mem_n[s] = '0;
-      end else if (wr_s) begin
+      end else if (wr1_s) begin
         mem_n[s] = req_wr;
+      end else if (wr2_s) begin
+        mem_n[s] = req2_wr;
       end
       if (pop_s)
         mem_n[s].valid = 1'b0;
@@ -211,11 +242,9 @@ module lsu_bypass
         mem_n[s].is_speculative_load_miss = 1'b1;
 `else
       mx_cncl = G6LCCfg.OoOEn &&
-          (wr_s ? (req_wr.fu == LOAD || req_wr.fu == STORE) &&
-                  (cancelled_mask_i[req_wr.trans_id] || !sb_live_i[req_wr.trans_id])
-                : (mem_q[s].fu == LOAD || mem_q[s].fu == STORE) &&
-                  (cancelled_mask_i[mem_q[s].trans_id] || !sb_live_i[mem_q[s].trans_id]));
-      mem_n[s] = do_flush ? '0 : (wr_s ? req_wr : mem_q[s]);
+          (src_rec.fu == LOAD || src_rec.fu == STORE) &&
+          (cancelled_mask_i[src_rec.trans_id] || !sb_live_i[src_rec.trans_id]);
+      mem_n[s] = do_flush ? '0 : src_rec;
       if (pop_s)
         mem_n[s].valid = 1'b0;
       // T35: sticky cancel. The mask names a tid only until the entry
@@ -343,18 +372,22 @@ module lsu_bypass
   // serial override chain every cycle.
   int unsigned t2_lbyp_n = 0;
   lsu_ctrl_t ref_n;
-  bit ref_flush, ref_wr, ref_pop;
+  bit ref_flush, ref_wr1, ref_wr2, ref_pop;
   always_ff @(posedge clk_i) begin
     if (rst_ni) begin
+      automatic logic [$clog2(DEPTH)-1:0] ref_wr2_ptr;
       t2_lbyp_n <= t2_lbyp_n + 1;
       ref_flush = flush_i || (pop_ld_i && pop_st_i);
+      ref_wr2_ptr = lsu_req_valid_i ? (write_pointer_q + 1'b1) : write_pointer_q;
       for (int unsigned s = 0; s < DEPTH; s++) begin
-        ref_n   = mem_q[s];
-        ref_wr  = !ref_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
-        ref_pop = !ref_flush && (pop_ld_i || pop_st_i) &&
+        ref_n    = mem_q[s];
+        ref_wr1  = !ref_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
+        ref_wr2  = !ref_flush && lsu_req2_valid_i && (ref_wr2_ptr == $clog2(DEPTH)'(s));
+        ref_pop  = !ref_flush && (pop_ld_i || pop_st_i) &&
                   (read_pointer_q == $clog2(DEPTH)'(s));
         if (ref_flush) ref_n = '0;
-        else if (ref_wr) ref_n = req_wr;
+        else if (ref_wr1) ref_n = req_wr;
+        else if (ref_wr2) ref_n = req2_wr;
         if (ref_pop) ref_n.valid = 1'b0;
         if (G6LCCfg.OoOEn && ref_n.valid &&
             (ref_n.fu == LOAD || ref_n.fu == STORE) &&
@@ -363,6 +396,10 @@ module lsu_bypass
         g6lc_t2_lbyp_eq: assert (mem_n[s] === ref_n)
           else $error("lsu_bypass: equiv mem_n slot=%0d", s);
       end
+      // Occupancy can never exceed the physical depth; the issue credit
+      // (lsu_full) reserves two slots for the dual push.
+      g6lc_t2_lbyp_cnt: assert (status_cnt_q <= DEPTH)
+        else $error("lsu_bypass: status_cnt_q=%0d > DEPTH=%0d", status_cnt_q, DEPTH);
     end
   end
   final begin

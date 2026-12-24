@@ -70,6 +70,15 @@ module g6lc_l2_top
     // lock writes on WR_ID stay legal (they keep their original id on the
     // blocking path). Has no netlist effect — assertion gating only.
     parameter bit          SLV_WRID_OK   = 1'b0,
+    // Back-to-back cacheable-AR pipelining: on the S_HIT_RESP closing beat
+    // (r_ready && beat_q==len_q) accept the next cacheable AR inline and go
+    // straight to S_TAG, eliminating the dead S_IDLE bubble between two L2
+    // hits. The accept mirrors the S_IDLE read-accept guards exactly — no
+    // pending write self-invalidation, no slave accept block, read priority
+    // over a pending serve, no competing untracked bypass/ATOP R beat — and
+    // only fires for cacheable non-locked ARs (which always route to S_TAG).
+    // Under 0 the closing beat returns to S_IDLE bit-for-bit as before.
+    parameter bit          PIPE_HIT_AR   = 1'b1,
     // T9h/M5 stream/stride prefetcher (tier R): trained on committed demand
     // misses, next-line + fixed-stride detection, at most one prefetched
     // line in flight as a PF-flagged MSHR fill that never takes the last
@@ -1770,6 +1779,21 @@ assign mst_req_o  = slv_req_i;
   wire stag_dlk_ok      = serve_pend && r_fsm_start_ok && !rdtrk_probe_match[1];
   wire stag_alloc_ok    = stag_alloc_base && (mshr_lookup_hit || stag_way_evict_ok);
 
+  // PIPE_HIT_AR accept gate for the S_HIT_RESP closing beat. Mirrors every
+  // guard on the S_IDLE cacheable-AR accept (slv_accept_block, serve
+  // alternation, prefer_write) plus the S_IDLE top-priority exclusions that
+  // must keep their slot: a pending write self-invalidation, a pending
+  // early-serve (early_pend has priority over AR accept in S_IDLE and is
+  // mutually exclusive with serve_pend, so serve_pend alone would not catch
+  // it), and an untracked bypass/ATOP R beat that only S_IDLE forwards to
+  // the slave. Cacheable && !lock is the S_TAG-routing subset, so the
+  // pipelined accept never produces a bypass.
+  wire hit_pipe_ar_ok = PIPE_HIT_AR && !wr_inval_pend_q && !slv_accept_block &&
+      !early_pend && slv_req_i.ar_valid && (serve_turn_q || !serve_pend) &&
+      !prefer_write &&
+      l2_is_cacheable(slv_req_i.ar.cache) && !slv_req_i.ar.lock &&
+      !(mst_resp_i.r_valid && !is_fill_beat && !rdtrk_head_match);
+
   // AXI slave defaults
   always_comb begin
     // Slave response
@@ -2091,7 +2115,30 @@ assign mst_req_o  = slv_req_i;
         if (slv_req_i.r_ready) begin
           if (beat_q == len_q) begin
             beat_d  = '0;
-            state_d = S_IDLE;
+            if (hit_pipe_ar_ok) begin
+              // PIPE_HIT_AR: the hit burst closes on this beat, so accept the
+              // next cacheable AR on the AR channel in the same cycle and go
+              // straight to S_TAG — the same _d capture the S_IDLE read-accept
+              // performs, minus the dead S_IDLE bubble. r_valid stays high for
+              // this last beat; ar_ready is an independent channel.
+              slv_resp_o.ar_ready = 1'b1;
+              addr_d      = slv_req_i.ar.addr;
+              id_d        = slv_req_i.ar.id;
+              len_d       = slv_req_i.ar.len;
+              size_d      = slv_req_i.ar.size;
+              cache_d     = slv_req_i.ar.cache;
+              prot_d      = slv_req_i.ar.prot;
+              user_d      = slv_req_i.ar.user;
+              atop_d      = '0;
+              lock_d      = slv_req_i.ar.lock;
+              burst_incr_d = (slv_req_i.ar.burst == axi_pkg::BURST_INCR);
+              is_write_d  = 1'b0;
+              cacheable_d = l2_is_cacheable(slv_req_i.ar.cache);
+              serve_turn_d = 1'b0;
+              state_d     = S_TAG;
+            end else begin
+              state_d = S_IDLE;
+            end
           end else begin
             beat_d = beat_q + 1'b1;
           end

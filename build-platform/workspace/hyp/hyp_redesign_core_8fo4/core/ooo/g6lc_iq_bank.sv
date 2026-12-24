@@ -79,6 +79,10 @@ module g6lc_iq_bank
     input  logic [NLANES-1:0]                 alloc_rs1_rdy_i,
     input  logic [NLANES-1:0]                 alloc_rs2_rdy_i,
     input  logic [NLANES-1:0]                 alloc_rs3_rdy_i,
+    // IqGrantWake: static early-wake eligibility captured at alloc
+    // (ALU + LAT_ALU_LOW + renamed + int-file + prd!=0 + !ex.valid). Purely
+    // a stored entry field -- zero added delay on the candidate select.
+    input  logic [NLANES-1:0]                 alloc_ewk_i,
     output logic [NLANES-1:0]                 alloc_ack_o,
     // Entry index each accepted lane landed in (drives the payload write).
     output logic [NLANES-1:0][$clog2(ENTRIES > 1 ? ENTRIES : 2)-1:0] alloc_slot_o,
@@ -132,6 +136,11 @@ module g6lc_iq_bank
     output logic [1:0]                        cand_div_o,
     // Serial FU classes (CSR/AMO/CVXIF) may only occupy issue port 0.
     output logic [1:0]                        cand_port0_o,
+    // IqGrantWake: static early-wake eligibility + destination phys reg of
+    // each candidate (rides the same select record -- registered, no new
+    // delay on the ready->candidate cone).
+    output logic [1:0]                        cand_ewk_o,
+    output logic [1:0][PRF_W-1:0]             cand_prd_o,
     // Arb take: take_v_i[p] means port p took candidate take_cand_i[p].
     input  logic [NTAKE-1:0]                  take_v_i,
     input  logic [NTAKE-1:0]                  take_cand_i,
@@ -211,6 +220,9 @@ module g6lc_iq_bank
     // distance-1/2 in-ALU operand forward.
     logic [TID_W-1:0]    rs1_ptid, rs2_ptid;
     logic [3:0]          fu;   // fu_t of the op (arb resource gating)
+    // IqGrantWake: static grant-time early-wake eligibility (captured at
+    // alloc; the op's own prd rides the existing prd field).
+    logic                ewk_ok;
     // r68: the op belongs to a class with an ordering rule in
     // g6lc_iq_legal (|cls[5:0]: ld/st/csr/csys/amo/cvxif). Only such
     // entries read legal_i; the others are legal by construction, so a
@@ -462,6 +474,9 @@ module g6lc_iq_bank
     logic [3:0]            gate;
     logic                  div;
     logic                  port0;
+    // IqGrantWake: static early-wake flag + destination phys reg.
+    logic                  ewk;
+    logic [PRF_W-1:0]      prd;
   } crec_t;
   localparam int unsigned ELV = (ENTRIES > 1) ? $clog2(ENTRIES) : 1;
 
@@ -484,7 +499,8 @@ module g6lc_iq_bank
       div: div_of(e_q[e].fu, e_q[e].lat),
       // serial classes share the single port-0 operand/result path
       port0: e_q[e].cls[C_CSR] | e_q[e].cls[C_AMO] | e_q[e].cls[C_CVXI] |
-             e_q[e].cls[C_ACCL]};
+             e_q[e].cls[C_ACCL],
+      ewk: e_q[e].ewk_ok, prd: e_q[e].prd};
     assign cterm1[e] = cterm0[e];
     assign cr0[0][e] = {$bits(crec_t){cand0_oh[e]}} & cterm0[e];
     assign cr1[0][e] = {$bits(crec_t){cand1_oh[e]}} & cterm1[e];
@@ -525,6 +541,8 @@ module g6lc_iq_bank
   assign cand_gate_o[0]  = crec0.gate;  assign cand_gate_o[1]  = crec1.gate;
   assign cand_div_o[0]   = crec0.div;   assign cand_div_o[1]   = crec1.div;
   assign cand_port0_o[0] = crec0.port0; assign cand_port0_o[1] = crec1.port0;
+  assign cand_ewk_o[0]   = crec0.ewk;   assign cand_ewk_o[1]   = crec1.ewk;
+  assign cand_prd_o[0]   = crec0.prd;   assign cand_prd_o[1]   = crec1.prd;
 
   // ----------------------------------------------------------------------
   // Producer broadcast at take (local same-cycle + into the xbar): the taken
@@ -956,6 +974,7 @@ module g6lc_iq_bank
       rs1_cntz: 1'b1, rs2_cntz: 1'b1, rs3_cntz: 1'b1,
       rs1_ptid: '0, rs2_ptid: '0,
       fu: alloc_fu_i[p],
+      ewk_ok: alloc_ewk_i[p],
       // ord routes the entry through g6lc_iq_legal. C_ACCL is head-only like
       // C_CVXI, so it must be ordered; C_FP(6) stays out (speculative-safe).
       ord: (|alloc_cls_i[p][5:0]) | alloc_cls_i[p][C_ACCL]};
@@ -1369,6 +1388,8 @@ module g6lc_iq_bank
     assign e_d[e].rs2_ptid = r2p;
     assign e_d[e].fu       = flush_i ? '0 : (alloc_hit[e] ? nrec_sel.fu
                                                         : e_q[e].fu);
+    assign e_d[e].ewk_ok   = !flush_i &&
+        (alloc_hit[e] ? nrec_sel.ewk_ok : e_q[e].ewk_ok);
     assign e_d[e].ord      = !flush_i &&
         (alloc_hit[e] ? nrec_sel.ord : e_q[e].ord);
   end

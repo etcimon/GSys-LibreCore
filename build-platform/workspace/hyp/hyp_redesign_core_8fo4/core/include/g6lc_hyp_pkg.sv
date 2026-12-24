@@ -61,6 +61,19 @@ package g6lc_hyp_pkg;
     // (second_st) drains the new commit_lsu2_o into a second commit-queue
     // push. Single-hart only (!MixedSmt is enforced in commit_stage).
     bit DualStoreCommit;
+    // LSU issue: split the single LSU issue port into a Load AGU and a
+    // Store AGU so issue_read_operands can grant one load and one plain
+    // (non-AMO) store in the same cycle. The extra in-flight store is
+    // charged against lsu_bypass credit (DEPTH 8 -> effective 7) and a
+    // second lsu_bypass push port drains it.
+    bit SplitLsuAgu;
+    // ALU issue: 4x4 cross-ALU forwarding network. Each ALU lane can source
+    // operand_a/operand_b from any other lane's registered WB result
+    // (result_o, flop outputs only -- zero comb loop) when the consumer's
+    // spec-arm producer-tid matches that lane's result-slot tid. ALU0's own
+    // deeper result_d forward keeps priority; alu2's rs1/rs2 bypass keeps
+    // priority on lane 1.
+    bit CrossAluFwd;
     // Writeback: capture stage on the scoreboard publish (scoreboard.md).
     int unsigned WbCaptureStages;
     // Writeback: result-lane reservation table (scoreboard.md).
@@ -133,6 +146,13 @@ package g6lc_hyp_pkg;
     int unsigned SmtCycleQuantum;
     bit FeNextlineTagged;
     bit IqEarlyWake;
+    // IQ issue: grant-time T+0 early ALU wakeup. The arbiter exports the
+    // granted candidate's static early-wake eligibility (ewk_ok) and
+    // producer physical reg id at the take, and ooo_dispatch fires the
+    // extra PRF writeback port at grant instead of waiting for iqi_take.
+    // Requires the staged arbiter (IqArbStages>=2) so the grant record is
+    // stable, and IqEarlyWake so the consumer-side wake path exists.
+    bit IqGrantWake;
   } g6lc_hyp_cfg_t;
 
   // Pre-redesign behaviour: single stages, no banking, no overrides.
@@ -156,6 +176,8 @@ package g6lc_hyp_pkg;
       DcacheHitExtra: 0,
       CommitBundleStages: 0,
       DualStoreCommit: 1'b0,
+      SplitLsuAgu: 1'b0,
+      CrossAluFwd: 1'b0,
       WbCaptureStages: 0,
       WbReserve: 1'b0,
       WbLanes: 0,
@@ -187,7 +209,8 @@ package g6lc_hyp_pkg;
       MissunitResultStages: 2,
       SmtCycleQuantum: 0,
       FeNextlineTagged: 1'b0,
-      IqEarlyWake: 1'b0
+      IqEarlyWake: 1'b0,
+      IqGrantWake: 1'b0
   };
 
   // The 8-FO4 operating point.
@@ -222,6 +245,8 @@ package g6lc_hyp_pkg;
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
       DualStoreCommit: 1'b1,
+      SplitLsuAgu: 1'b1,
+      CrossAluFwd: 1'b1,
       // r42-T item 20 countercase: the gated implementation stays
       // (registered FLU publication record in ex_stage, mutant
       // G6LC_MUT_T2_WBCAP, counter `ex_stage wbcapture`) but OFF in
@@ -261,7 +286,8 @@ package g6lc_hyp_pkg;
       MissunitResultStages: 2,
       SmtCycleQuantum: 16384,
       FeNextlineTagged: 1'b1,
-      IqEarlyWake: 1'b1
+      IqEarlyWake: 1'b1,
+      IqGrantWake: 1'b1
   };
 
   // r76 deep-publish profile: Hyp8 with LoadPubStages==2. The registered
@@ -293,6 +319,8 @@ package g6lc_hyp_pkg;
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
       DualStoreCommit: 1'b1,
+      SplitLsuAgu: 1'b1,
+      CrossAluFwd: 1'b1,
       WbCaptureStages: 0,
       WbReserve: 1'b1,
       WbLanes: 6,
@@ -321,7 +349,8 @@ package g6lc_hyp_pkg;
       MissunitResultStages: 2,
       SmtCycleQuantum: 16384,
       FeNextlineTagged: 1'b1,
-      IqEarlyWake: 1'b1
+      IqEarlyWake: 1'b1,
+      IqGrantWake: 1'b1
   };
 
   // r127: the profile the integrated core has actually run. Until r127
@@ -427,6 +456,10 @@ package g6lc_hyp_pkg;
     // (ALU/branch/CSR/AES write back at t+1) plus the T50 multiplier lag;
     // a staged ALU publishes past t+1 and needs the reservation model.
     ok &= h.WbReserve || (h.AluStages == 1);
+    // CrossAluFwd substitutes a consumer operand with another lane's
+    // result_o; that is only a flop (zero comb loop) under the staggered
+    // ALU, so the knob requires AluStages>=2 && AluStaggered.
+    ok &= !h.CrossAluFwd || (h.AluStages >= 2 && h.AluStaggered);
     ok &= h.StoreFwdCycles inside {1, 3};
     ok &= h.LsuAguStages inside {1, 2};
     // wt_dcache: the read ctrl/mems carry exactly the reference
@@ -445,6 +478,10 @@ package g6lc_hyp_pkg;
     ok &= h.PtwDecodeStage <= 1;
     ok &= h.LsqReduceStages inside {1, 2};
     ok &= h.IqArbStages inside {1, 2};
+    // IqGrantWake fires the grant-time early writeback one cycle earlier
+    // than the iqi_take path; it needs the staged arbiter record
+    // (IqArbStages>=2) and the consumer-side wake enable (IqEarlyWake).
+    ok &= !h.IqGrantWake || (h.IqEarlyWake && (h.IqArbStages >= 2));
     ok &= !h.FeOverridePred || (h.FeEpochBits >= 2);
     ok &= h.LsqCamBanks >= 1;
     ok &= h.LoadPubStages inside {1, 2};

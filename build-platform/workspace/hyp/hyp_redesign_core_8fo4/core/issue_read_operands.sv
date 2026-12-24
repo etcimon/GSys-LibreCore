@@ -65,6 +65,11 @@ module issue_read_operands
     // (LAT_ALU_FULL producers under AluStages==3).
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_fwd_rtid_i,
     input  logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_fwd_htid_i,
+    // hyp8 CrossAluFwd: per-ALU-lane registered-result valid + the tid of the
+    // result_o slot each lane presents (ex_stage). A spec-armed operand whose
+    // producer-tid matches lane k's presented tid forwards result_o[k].
+    input  logic [G6LCCfg.NrALUs-1:0]                            alu_x_v_i,
+    input  logic [G6LCCfg.NrALUs-1:0][G6LCCfg.TRANS_ID_BITS-1:0] alu_x_ftid_i,
     // hyp8 g7: per-operand in-ALU forward select for ALU0, in the fu_data_o
     // domain: bit 0 picks the live A2-comb result (producer in the A1
     // registers), bit 1 the registered A2 result (producer in the A2
@@ -72,6 +77,10 @@ module issue_read_operands
     // record). All zero for every non-spec-armed operand.
     output logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_a_o,
     output logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_b_o,
+    // hyp8 CrossAluFwd: per-issue-port [producer_lane] cross-ALU forward
+    // selects -- operand_{a,b} of port p sources result_o[k] when bit k set.
+    output logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_a_o,
+    output logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_b_o,
     // Forwarding - SCOREBOARD
     input forwarding_t fwd_i,
     // U5 OoO PRF operands (valid when OoOEn && issue_instr.ooo_renamed)
@@ -120,6 +129,9 @@ module issue_read_operands
     input logic [3:0] lsu_count_i,
     // Load store unit FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_o,
+    // Store AGU grant (SplitLsuAgu): plain non-AMO stores issue on a second
+    // LSU port so one load and one store can issue the same cycle - EX_STAGE
+    output logic [G6LCCfg.NrIssuePorts-1:0] st_agu_valid_o,
     // Mult FU is valid - EX_STAGE
     output logic [G6LCCfg.NrIssuePorts-1:0] mult_valid_o,
     // FPU FU is ready - EX_STAGE
@@ -272,11 +284,23 @@ module issue_read_operands
   logic [$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0] fpu_hart_n, fpu_hart_q;
   logic [G6LCCfg.NrIssuePorts-1:0] alu2_valid_n, alu2_valid_q;
   logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_n, lsu_valid_q;
-  logic lsu_pipe_q;
+  logic [G6LCCfg.NrIssuePorts-1:0] st_agu_valid_n, st_agu_valid_q;
+  logic lsu_pipe_q, st_agu_pipe_q;
+  // SplitLsuAgu load/store AGU issue class, decoded once off issue_instr_i:
+  // the load AGU takes LOAD plus AMO stores (they read memory); the store
+  // AGU takes plain non-AMO stores. The two classes partition LOAD|STORE.
+  logic [G6LCCfg.NrIssuePorts-1:0] lsu_ld_cls, lsu_st_cls;
+  logic [3:0] lsu_inflight;
   logic lsu_full;
+  assign lsu_inflight = lsu_count_i + {3'b0, |lsu_valid_q} +
+      {3'b0, (HypCfg.SplitLsuAgu ? |st_agu_valid_q : 1'b0)} +
+      {3'b0, (HypCfg.LsuAguStages == 2) ? lsu_pipe_q : 1'b0} +
+      {3'b0, (HypCfg.SplitLsuAgu && (HypCfg.LsuAguStages == 2)) ? st_agu_pipe_q : 1'b0};
+  // With SplitLsuAgu one cycle can push a load AND a store into the depth-8
+  // lsu_bypass, so the credit threshold drops to 7 to keep two bypass slots
+  // free for the paired push (zero overflow).
   assign lsu_full = !lsu_ready_i ||
-      ((lsu_count_i + {3'b0, |lsu_valid_q} +
-        {3'b0, (HypCfg.LsuAguStages == 2) ? lsu_pipe_q : 1'b0}) >= 4'd8);
+      (lsu_inflight >= (HypCfg.SplitLsuAgu ? 4'd7 : 4'd8));
   logic [G6LCCfg.NrIssuePorts-1:0] csr_valid_n, csr_valid_q;
   logic [G6LCCfg.NrIssuePorts-1:0] branch_valid_n, branch_valid_q;
   logic [G6LCCfg.NrIssuePorts-1:0] cvxif_valid_n, cvxif_valid_q;
@@ -585,6 +609,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   assign aes_valid_o = aes_valid_q;
   assign branch_valid_o = branch_valid_q;
   assign lsu_valid_o = lsu_valid_q;
+  assign st_agu_valid_o = st_agu_valid_q;
   assign csr_valid_o = csr_valid_q;
   assign mult_valid_o = mult_valid_q;
   assign fpu_valid_o = fpu_valid_q;
@@ -847,9 +872,11 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // ALU0 / branch / CSR / AES share the one-cycle pipe. ALU2 does not.
   // A multiply and an FP arithmetic op have their own pipes.
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fu_busy
-    logic lsu_hold, alu_pipe_hold, mul_hold, fp_hold;
+    logic lsu_hold, ld_hold, st_hold, alu_pipe_hold, mul_hold, fp_hold;
     if (i == 0) begin : gen_lsu0
       assign lsu_hold      = fus_busy[0].load;
+      assign ld_hold       = fus_busy[0].load;
+      assign st_hold       = fus_busy[0].load;
       assign alu_pipe_hold = fus_busy[0].alu;
       assign mul_hold      = fus_busy[0].mult;
       assign fp_hold       = fus_busy[0].fpu;
@@ -868,6 +895,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
            ((issue_instr_i[i-1].fu == LOAD) ||
             (issue_instr_i[i-1].fu == STORE) ||
             older_fp_mem));
+      // SplitLsuAgu: adjacent load and plain store use disjoint AGUs, so only
+      // an older op of the SAME AGU class (or FP mem) blocks port i.
+      assign ld_hold = HypCfg.SplitLsuAgu
+          ? (fus_busy[0].load ||
+             (issue_instr_valid_i[i-1] && (lsu_ld_cls[i-1] || older_fp_mem)))
+          : lsu_hold;
+      assign st_hold = HypCfg.SplitLsuAgu
+          ? (fus_busy[0].load ||
+             (issue_instr_valid_i[i-1] && (lsu_st_cls[i-1] || older_fp_mem)))
+          : lsu_hold;
       assign alu_pipe_hold = fus_busy[0].alu || fus_busy[0].ctrl_flow ||
                              older_one_cycle;
       assign mul_hold = fus_busy[0].mult ||
@@ -890,8 +927,8 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
                                          : alu_pipe_hold;
         CSR: fu_busy[i] = fus_busy[i].csr;
         MULT: fu_busy[i] = mul_hold;
-        LOAD:  fu_busy[i] = lsu_hold;
-        STORE: fu_busy[i] = lsu_hold;
+        LOAD:  fu_busy[i] = ld_hold;
+        STORE: fu_busy[i] = (HypCfg.SplitLsuAgu && lsu_st_cls[i]) ? st_hold : ld_hold;
         CVXIF: fu_busy[i] = fus_busy[i].cvxif;
         ACCEL: fu_busy[i] = fus_busy[i].accel;
         AES: fu_busy[i] = (i == 0) ? fus_busy[i].aes : alu_pipe_hold;
@@ -1537,6 +1574,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // issue_instr_i / orig_instr in parallel with issue_ack_o so the post-ack
   // path into *_valid_n / fpu_*_n is a single AND / 1-hot OR level.
   localparam int unsigned FPU_HART_W = $clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2);
+  // SplitLsuAgu load/store AGU class decode, shared by the static candidate
+  // vectors (gen_lsu_mem_arb) and the grant valids (gen_fuv) so the AMO
+  // decode is evaluated once per port.
+  for (genvar c = 0; c < G6LCCfg.NrIssuePorts; c++) begin : gen_lsu_cls
+    assign lsu_ld_cls[c] = (issue_instr_i[c].fu == LOAD) ||
+        (G6LCCfg.RVA && (issue_instr_i[c].fu == STORE) &&
+         g6lc_core_pkg::is_amo(issue_instr_i[c].op));
+    assign lsu_st_cls[c] = (issue_instr_i[c].fu == STORE) &&
+        !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(issue_instr_i[c].op));
+  end
   logic [G6LCCfg.NrIssuePorts-1:0] fuv_en, fuv_brkeep;
   logic [G6LCCfg.NrIssuePorts-1:0][1:0] fpu_fmt_pre;
   logic [G6LCCfg.NrIssuePorts-1:0][2:0] fpu_rm_pre;
@@ -1566,8 +1613,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
         (issue_instr_i[i].fu == CTRL_FLOW) && (!flush_i || fuv_brkeep[i]));
     assign mult_valid_n[i]   = issue_ack_o[i] && (v_noex_nofl &&
         (issue_instr_i[i].fu == MULT));
+    // SplitLsuAgu: the load AGU (lsu_valid) takes LOAD + AMO stores, the
+    // store AGU (st_agu_valid) takes plain non-AMO stores. With the knob
+    // off this reduces to the legacy single-port LOAD|STORE grant and
+    // st_agu_valid_n stays '0.
     assign lsu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == LOAD || issue_instr_i[i].fu == STORE));
+        (HypCfg.SplitLsuAgu ? lsu_ld_cls[i]
+                            : (issue_instr_i[i].fu == LOAD ||
+                               issue_instr_i[i].fu == STORE)));
+    assign st_agu_valid_n[i] = HypCfg.SplitLsuAgu && issue_ack_o[i] && (v_noex_nofl &&
+        lsu_st_cls[i]);
     assign csr_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
         (issue_instr_i[i].fu == CSR));
     assign aes_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
@@ -1611,7 +1666,9 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       alu_valid_q    <= '0;
       aes_valid_q    <= '0;
       lsu_valid_q    <= '0;
+      st_agu_valid_q <= '0;
       lsu_pipe_q     <= 1'b0;
+      st_agu_pipe_q  <= 1'b0;
       mult_valid_q   <= '0;
       fpu_valid_q    <= '0;
       fpu_fmt_q      <= '0;
@@ -1627,6 +1684,8 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       aes_valid_q    <= aes_valid_n;
       lsu_pipe_q     <= |lsu_valid_q;
       lsu_valid_q    <= lsu_valid_n;
+      st_agu_pipe_q  <= |st_agu_valid_q;
+      st_agu_valid_q <= st_agu_valid_n;
       mult_valid_q   <= mult_valid_n;
       fpu_valid_q    <= fpu_valid_n;
       fpu_fmt_q      <= fpu_fmt_n;
@@ -1659,6 +1718,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       alu_fwd_b_o[p][1] = spec_ab_q[p][1] && (ptid_q[p][1] == alu_fwd_qtid_i);
       alu_fwd_b_o[p][2] = spec_ab_q[p][1] && (ptid_q[p][1] == alu_fwd_rtid_i);
       alu_fwd_b_o[p][3] = spec_ab_q[p][1] && (ptid_q[p][1] == alu_fwd_htid_i);
+      // hyp8 CrossAluFwd: a spec-armed operand whose producer-tid equals a
+      // producer lane's presented result_o tid forwards that lane's result.
+      // alu_x_ftid_i already resolves the result_q/result3_q slot mux, so a
+      // match always names the op result_o[k] currently holds.
+      for (int unsigned k = 0; k < G6LCCfg.NrALUs; k++) begin
+        alu_xfwd_a_o[p][k] = HypCfg.CrossAluFwd && spec_ab_q[p][0] &&
+                             alu_x_v_i[k] && (ptid_q[p][0] == alu_x_ftid_i[k]);
+        alu_xfwd_b_o[p][k] = HypCfg.CrossAluFwd && spec_ab_q[p][1] &&
+                             alu_x_v_i[k] && (ptid_q[p][1] == alu_x_ftid_i[k]);
+      end
     end
   end
 
@@ -1722,12 +1791,24 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // identically `!(lsu_static_cand[i] && (|lsu_mem_cand[i-1:0]))`, eliminating
   // the intermediate `lsu_mem_grant` gate stage on `issue_ack_pre`.
   logic [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand;
+  logic [G6LCCfg.NrIssuePorts-1:0] ld_static_cand, st_static_cand;
+  logic [G6LCCfg.NrIssuePorts-1:0] ld_mem_cand, st_mem_cand;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_lsu_mem_arb
     assign lsu_static_cand[p] = (issue_instr_valid_i[p] && !fu_busy[p]) &&
                                 (!issue_instr_i[p].ex.valid &&
                                  (issue_instr_i[p].fu == LOAD ||
                                   issue_instr_i[p].fu == STORE));
     assign lsu_mem_cand[p]    = lsu_static_cand[p] && !stall_raw[p];
+    // SplitLsuAgu: partition the same memory candidates into the load AGU
+    // class (LOAD + AMO store) and the store AGU class (plain non-AMO
+    // store). lsu_ld_cls | lsu_st_cls == (LOAD | STORE), so the union is
+    // identical to lsu_static_cand; only the per-class prefix gate differs.
+    assign ld_static_cand[p]  = (issue_instr_valid_i[p] && !fu_busy[p]) &&
+                                (!issue_instr_i[p].ex.valid && lsu_ld_cls[p]);
+    assign st_static_cand[p]  = (issue_instr_valid_i[p] && !fu_busy[p]) &&
+                                (!issue_instr_i[p].ex.valid && lsu_st_cls[p]);
+    assign ld_mem_cand[p]     = ld_static_cand[p] && !stall_raw[p];
+    assign st_mem_cand[p]     = st_static_cand[p] && !stall_raw[p];
   end
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_ackpre
     logic ack_static_ok;
@@ -1736,9 +1817,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       assign issue_ack_pre[0] = ack_static_ok &&
                                 (!stall_raw[0] || issue_instr_i[0].ex.valid);
     end else begin : gen_apn
+      // SplitLsuAgu: a port is blocked only by an older candidate of the
+      // SAME AGU class, so one load and one store may issue together while
+      // same-class ops still serialize on the lowest port. With the knob
+      // off this reduces to the legacy any-memory-candidate gate.
       assign issue_ack_pre[i] = ack_static_ok &&
                                 (!stall_raw[i] || issue_instr_i[i].ex.valid) &&
-                                !(lsu_static_cand[i] && (|lsu_mem_cand[i-1:0]));
+                                !(HypCfg.SplitLsuAgu
+                                    ? ((ld_static_cand[i] && (|ld_mem_cand[i-1:0])) |
+                                       (st_static_cand[i] && (|st_mem_cand[i-1:0])))
+                                    : (lsu_static_cand[i] && (|lsu_mem_cand[i-1:0])));
     end
   end
 

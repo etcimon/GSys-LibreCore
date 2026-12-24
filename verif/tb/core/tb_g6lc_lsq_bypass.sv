@@ -59,6 +59,10 @@ module tb_g6lc_lsq_bypass;
   logic [CFG.NR_SB_ENTRIES-1:0] sb_live_i;
   lsu_ctrl_t                 lsu_req_i;
   logic                      lsu_req_valid_i;
+  // SplitLsuAgu second push port (store AGU). Tied idle in the legacy
+  // scenarios; exercised by the dual-push scenario G below.
+  lsu_ctrl_t                 lsu_req2_i;
+  logic                      lsu_req2_valid_i;
   logic                      pop_ld_i;
   logic                      pop_st_i;
   bp_resolve_t               resolved_branch_i;
@@ -84,8 +88,26 @@ module tb_g6lc_lsq_bypass;
     lsu_req_valid_i = 1'b1;
   endtask
 
+  // Second push port: the store-AGU record lands one slot after lsu_req_i.
+  task automatic push2(input fu_t f, input logic [5:0] tid);
+    lsu_req2_i   = '0;
+    lsu_req2_i.valid = 1'b1;
+    lsu_req2_i.fu    = f;
+    lsu_req2_i.trans_id = tid;
+    lsu_req2_valid_i = 1'b1;
+  endtask
+
+  // One cycle presenting BOTH push ports (load-class on req1, store-class
+  // on req2). req1 occupies write_pointer_q, req2 the following slot.
+  task automatic dual_push(input fu_t f1, input logic [5:0] t1,
+                           input fu_t f2, input logic [5:0] t2);
+    push(f1, t1);
+    push2(f2, t2);
+  endtask
+
   task automatic idle();
     lsu_req_valid_i = 0; lsu_req_i = '0;
+    lsu_req2_valid_i = 0; lsu_req2_i = '0;
   endtask
 
   // invariant checks (negedge to avoid racing the posedge capture)
@@ -114,6 +136,7 @@ module tb_g6lc_lsq_bypass;
   initial begin
     // reset
     rst_ni = 0; flush_i = 0; cancelled_mask_i = '0; sb_live_i = '1; resolved_branch_i = '0;
+    lsu_req2_i = '0; lsu_req2_valid_i = 0;
     idle(); pop_ld_i = 0; pop_st_i = 0;
     repeat (4) @(posedge clk_i); rst_ni = 1; @(posedge clk_i); #1;
 
@@ -226,6 +249,118 @@ module tb_g6lc_lsq_bypass;
     sb_live_i = '1;
     flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
     @(posedge clk_i); #1;
+
+    // ---- scenario G: SplitLsuAgu dual push --------------------------------
+    // lsu_req2 lands one slot after lsu_req, so a load-class req1 and a
+    // store-class req2 post two entries in one cycle and drain in order.
+
+    // G1: ordering + count — LOAD(60) on req1, STORE(61) on req2.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    dual_push(LOAD, 6'd60, STORE, 6'd61);
+    @(posedge clk_i); #1; idle();
+    repeat (2) @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.fu != LOAD || lsu_ctrl_o.trans_id != 6'd60) begin
+      $display("FAIL G1 dual head1 v=%b fu=%0d tid=%0d (exp LOAD/60)",
+               lsu_ctrl_o.valid, lsu_ctrl_o.fu, lsu_ctrl_o.trans_id);
+      saw_desync = 1;
+    end
+    if (count_o != 4'd2) begin
+      $display("FAIL G1 dual count=%0d (exp 2)", count_o); saw_desync = 1;
+    end
+    pop_ld_i = 1; @(posedge clk_i); #1; pop_ld_i = 0;
+    repeat (2) @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.fu != STORE || lsu_ctrl_o.trans_id != 6'd61) begin
+      $display("FAIL G1 dual head2 v=%b fu=%0d tid=%0d (exp STORE/61)",
+               lsu_ctrl_o.valid, lsu_ctrl_o.fu, lsu_ctrl_o.trans_id);
+      saw_desync = 1;
+    end
+    pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;
+    repeat (2) @(posedge clk_i); #1;
+
+    // G2: write-pointer wrap at DEPTH-1. Build cnt=6 with wp=7 (push 7,
+    // pop 1 -> rd=1), then dual-push so req1->slot7 and req2 wraps to
+    // slot0. Drain all 8 and check FIFO order: the six survivors, then
+    // LOAD(80), then STORE(81) — req2 must land at the tail, not overwrite.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    for (int i = 0; i < 7; i++) begin
+      push(STORE, 6'(70 + i));
+      @(posedge clk_i); #1; idle();
+    end
+    repeat (2) @(posedge clk_i); #1;
+    pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;   // pop head STORE(70)
+    @(posedge clk_i); #1;
+    dual_push(LOAD, 6'd80, STORE, 6'd81);
+    @(posedge clk_i); #1; idle();
+    repeat (2) @(posedge clk_i); #1;
+    begin : g2_drain
+      fu_t       obs_fu [8];
+      logic [5:0] obs_tid[8];
+      for (int i = 0; i < 8; i++) begin
+        obs_fu[i]  = lsu_ctrl_o.fu;
+        obs_tid[i] = lsu_ctrl_o.trans_id;
+        if (!lsu_ctrl_o.valid)
+          $display("[byp-dual] G2 drain head missing at %0d cnt=%0d", i, count_o);
+        if (lsu_ctrl_o.fu == LOAD) pop_ld_i = 1; else pop_st_i = 1;
+        @(posedge clk_i); #1;
+        pop_ld_i = 0; pop_st_i = 0;
+        @(posedge clk_i); #1;
+      end
+      for (int i = 0; i < 8; i++) begin
+        fu_t       exp_fu;
+        logic [5:0] exp_tid;
+        if      (i < 6) begin exp_fu = STORE; exp_tid = 6'(71 + i); end
+        else if (i == 6) begin exp_fu = LOAD;  exp_tid = 6'd80;      end
+        else             begin exp_fu = STORE; exp_tid = 6'd81;      end
+        if (obs_fu[i] != exp_fu || obs_tid[i] != exp_tid) begin
+          $display("FAIL G2 wrap order[%0d] fu=%0d tid=%0d exp fu=%0d tid=%0d",
+                   i, obs_fu[i], obs_tid[i], exp_fu, exp_tid);
+          saw_desync = 1;
+        end
+      end
+    end
+
+    // G3: dual push concurrent with a pop of the existing head. One store
+    // is resident; a dual push + pop in the same window nets cnt=2 with
+    // LOAD(91) then STORE(92) behind it.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    push(STORE, 6'd90);
+    @(posedge clk_i); #1; idle();
+    repeat (2) @(posedge clk_i); #1;
+    dual_push(LOAD, 6'd91, STORE, 6'd92);
+    pop_st_i = 1;                                     // pop STORE(90) head
+    @(posedge clk_i); #1; idle(); pop_st_i = 0;
+    repeat (2) @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.fu != LOAD || lsu_ctrl_o.trans_id != 6'd91) begin
+      $display("FAIL G3 dual+pop head1 v=%b fu=%0d tid=%0d (exp LOAD/91)",
+               lsu_ctrl_o.valid, lsu_ctrl_o.fu, lsu_ctrl_o.trans_id);
+      saw_desync = 1;
+    end
+    if (count_o != 4'd2) begin
+      $display("FAIL G3 dual+pop count=%0d (exp 2)", count_o); saw_desync = 1;
+    end
+    pop_ld_i = 1; @(posedge clk_i); #1; pop_ld_i = 0;
+    repeat (2) @(posedge clk_i); #1;
+    if (!lsu_ctrl_o.valid || lsu_ctrl_o.fu != STORE || lsu_ctrl_o.trans_id != 6'd92) begin
+      $display("FAIL G3 dual+pop head2 v=%b fu=%0d tid=%0d (exp STORE/92)",
+               lsu_ctrl_o.valid, lsu_ctrl_o.fu, lsu_ctrl_o.trans_id);
+      saw_desync = 1;
+    end
+    pop_st_i = 1; @(posedge clk_i); #1; pop_st_i = 0;
+    repeat (2) @(posedge clk_i); #1;
+
+    // G4: flush clears a just-posted dual pair before it drains.
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    dual_push(LOAD, 6'd95, STORE, 6'd96);
+    @(posedge clk_i); #1; idle();
+    flush_i = 1; @(posedge clk_i); #1; flush_i = 0;
+    @(posedge clk_i); #1;
+    if (count_o != 4'd0) begin
+      $display("FAIL G4 flush-after-dual count=%0d (exp 0)", count_o); saw_desync = 1;
+    end
 
     #20;
     if (saw_desync) begin

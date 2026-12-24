@@ -87,6 +87,10 @@ module g6lc_iq_arb
     input  logic [BANKS-1:0][1:0]             cand_div_i,
     // Serial FU classes (CSR/AMO/CVXIF): port-0-only candidates.
     input  logic [BANKS-1:0][1:0]             cand_port0_i,
+    // IqGrantWake: static early-wake flag + destination phys reg per
+    // candidate (carried through the same registered select path).
+    input  logic [BANKS-1:0][1:0]             cand_ewk_i,
+    input  logic [BANKS-1:0][1:0][PRF_W-1:0]  cand_prd_i,
     // FU ready status for the take-gate ({lsu,fpu,csr,mult} order).
     input  logic                            lsu_ready_i,
     input  logic                            fpu_ready_i,
@@ -120,7 +124,15 @@ module g6lc_iq_arb
     // slot it was; a one-cycle-late take must not follow a new cand one-hot.
     output logic [BANKS-1:0][NPORTS-1:0][$clog2(ENTRIES > 1 ? ENTRIES : 2)-1:0] take_idx_o,
     output logic [BANKS-1:0][NPORTS-1:0]      ack_v_o,
-    output logic [BANKS-1:0][NPORTS-1:0][$clog2(ENTRIES > 1 ? ENTRIES : 2)-1:0] ack_idx_o
+    output logic [BANKS-1:0][NPORTS-1:0][$clog2(ENTRIES > 1 ? ENTRIES : 2)-1:0] ack_idx_o,
+    // IqGrantWake: grant-time early-wake. grant_ewk_v_o[p] pulses in the
+    // cycle AFTER take_grant[p] (win_q registered, = consumer-flight T=0);
+    // it is gated in parallel off take_grant and does NOT feed back into
+    // the take cone, so the 32.91 FO4 critical path is untouched.
+    // grant_ewk_prd_o[p] carries the op's destination phys reg; dispatch
+    // tracks per-port grant_woke_q to suppress duplicate take/pop wakes.
+    output logic [NPORTS-1:0]                 grant_ewk_v_o,
+    output logic [NPORTS-1:0][PRF_W-1:0]      grant_ewk_prd_o
 );
 
 `ifdef G6LC_MUT_T3_IQ_ARB
@@ -150,6 +162,10 @@ module g6lc_iq_arb
     logic [3:0]         gate;     // {lsu,fpu,csr,mult} ready-gates
     logic               div;
     logic               port0;    // serial class: issue port 0 only
+    // IqGrantWake: static early-wake eligibility + destination phys reg,
+    // carried through the same registered select path as the other fields.
+    logic               ewk;
+    logic [PRF_W-1:0]   prd;
   } sel_t;
 
   // Pending presentation: the select record captured at T+1, presented at
@@ -184,6 +200,8 @@ module g6lc_iq_arb
   logic [BANKS-1:0][1:0][3:0]       cand_gate_q;
   logic [BANKS-1:0][1:0]            cand_div_q;
   logic [BANKS-1:0][1:0]            cand_port0_q;
+  logic [BANKS-1:0][1:0]            cand_ewk_q;
+  logic [BANKS-1:0][1:0][PRF_W-1:0] cand_prd_q;
   // r43-T T7: cancel-mask bit predecoded at candidate capture so CTL does
   // not index the live mask; the live mask stays authoritative at the
   // take gate and the issue presentation below.
@@ -205,6 +223,8 @@ module g6lc_iq_arb
   logic [BANKS-1:0][1:0][3:0]       cand_gate_h;
   logic [BANKS-1:0][1:0]            cand_div_h;
   logic [BANKS-1:0][1:0]            cand_port0_h;
+  logic [BANKS-1:0][1:0]            cand_ewk_h;
+  logic [BANKS-1:0][1:0][PRF_W-1:0] cand_prd_h;
 
   logic [NPAIR-1:0][3:0] pv_d;
   logic [NPAIR-1:0][3:0] pv_q;
@@ -405,7 +425,8 @@ module g6lc_iq_arb
         ptid: cand_ptid_h[B0][ci], flu_in: cand_fluin_h[B0][ci],
         wb_port: cand_wbport_h[B0][ci], wb_off: cand_wboff_h[B0][ci],
         gate: cand_gate_h[B0][ci], div: cand_div_h[B0][ci],
-        port0: cand_port0_h[B0][ci]};
+        port0: cand_port0_h[B0][ci],
+        ewk: cand_ewk_h[B0][ci], prd: cand_prd_h[B0][ci]};
     end
     for (genvar ci = 0; ci < 2; ci++) begin : gen_c
       logic vv;
@@ -418,7 +439,8 @@ module g6lc_iq_arb
         ptid: cand_ptid_h[B1][ci], flu_in: cand_fluin_h[B1][ci],
         wb_port: cand_wbport_h[B1][ci], wb_off: cand_wboff_h[B1][ci],
         gate: cand_gate_h[B1][ci], div: cand_div_h[B1][ci],
-        port0: cand_port0_h[B1][ci]};
+        port0: cand_port0_h[B1][ci],
+        ewk: cand_ewk_h[B1][ci], prd: cand_prd_h[B1][ci]};
     end
     assign m0 = a0_old ? pool[0] : pool[2];
     always_comb begin
@@ -675,6 +697,20 @@ module g6lc_iq_arb
   end
   assign hyp_wb_reserve_stall_o = |stall_p;
   assign div_take = |div_tk;
+
+  // IqGrantWake: grant-time early-wake. grant_ewk_v_o[p] pulses in the
+  // take_grant cycle itself (combinational off win_s, in parallel with the
+  // take cone -- it does NOT feed back into take_grant, so the 32.91 FO4
+  // critical path is untouched). The op's static ewk flag + prd ride the
+  // same registered select record; dispatch samples them at T=0 and arms
+  // the PRF live-WB bypass ~2 cycles before the normal iqi_early_wake.
+  // All NPORTS lanes are eligible (port 3 is a full ALU lane under
+  // MultiAluWbEn/NrALUs>=4 with its own dedicated WB port).
+  for (genvar p = 0; p < NPORTS; p++) begin : gen_grant_ewk
+    assign grant_ewk_v_o[p]   = HypCfg.IqGrantWake &&
+                               take_grant[p] && win_s[p].ewk;
+    assign grant_ewk_prd_o[p] = win_s[p].prd;
+  end
   // Next window images: q register contents OR every taken reservation
   // (each port contributes at most one decoded bit; disjoint masks ORed).
   logic [NPORTS-1:0][RES_WIN-1:0] in_mk, flu_mk, fpu_mk;
@@ -889,6 +925,7 @@ module g6lc_iq_arb
         cand_spec_h <= '0; cand_spec_ab_h <= '0; cand_ptid_h <= '0;
         cand_fluin_h <= '0; cand_wbport_h <= '0; cand_wboff_h <= '0;
         cand_gate_h <= '0; cand_div_h <= '0; cand_port0_h <= '0;
+        cand_ewk_h <= '0; cand_prd_h <= '0;
         kill_h <= '0;
       end else if (flush_i) begin
         // Only the control bits gate a GRN pick; payload regs are dead
@@ -905,6 +942,7 @@ module g6lc_iq_arb
         cand_wbport_h <= cand_wbport_q; cand_wboff_h <= cand_wboff_q;
         cand_gate_h <= cand_gate_q; cand_div_h <= cand_div_q;
         cand_port0_h <= cand_port0_q;
+        cand_ewk_h <= cand_ewk_q; cand_prd_h <= cand_prd_q;
         // r47: the C+1 sticky sample -- the live mask indexed by the
         // candidate tids, a register-indexed read landing in a register.
         for (int unsigned b = 0; b < BANKS; b++)
@@ -933,6 +971,8 @@ module g6lc_iq_arb
     assign cand_gate_h   = cand_gate_q;
     assign cand_div_h    = cand_div_q;
     assign cand_port0_h  = cand_port0_q;
+    assign cand_ewk_h    = cand_ewk_q;
+    assign cand_prd_h    = cand_prd_q;
     assign aq_h   = aq_q;
     // r47: ARB_STG==1 has no C+1 register stage; mask_q at the take
     // covers the only unsampled middle cycle, so kill_h stays 0.
@@ -957,6 +997,8 @@ module g6lc_iq_arb
       cand_gate_q <= '0;
       cand_div_q <= '0;
       cand_port0_q <= '0;
+      cand_ewk_q <= '0;
+      cand_prd_q <= '0;
       cand_cancl_q <= '0;
       mask_q <= '0;
       aq_q <= '0;
@@ -987,6 +1029,8 @@ module g6lc_iq_arb
       cand_gate_q <= cand_gate_i;
       cand_div_q <= cand_div_i;
       cand_port0_q <= cand_port0_i;
+      cand_ewk_q <= cand_ewk_i;
+      cand_prd_q <= cand_prd_i;
       for (int unsigned b = 0; b < BANKS; b++)
         for (int unsigned ci = 0; ci < 2; ci++)
           cand_cancl_q[b][ci] <= cancelled_mask_i[cand_tid_i[b][ci]];

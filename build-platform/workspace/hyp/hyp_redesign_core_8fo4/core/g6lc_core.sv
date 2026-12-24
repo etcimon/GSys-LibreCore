@@ -592,6 +592,11 @@ module g6lc_core
   logic [G6LCCfg.TRANS_ID_BITS-1:0]                 alu_fwd_tid, alu_fwd_qtid;
   logic [G6LCCfg.TRANS_ID_BITS-1:0]                 alu_fwd_rtid, alu_fwd_htid;
   logic [31:0]                                    alu_fwd_low;
+  // hyp8 CrossAluFwd: per-ALU-lane result valid + presented tid (ex_stage ->
+  // issue) and per-issue-port [producer_lane] forward selects (issue -> ex).
+  logic [G6LCCfg.NrALUs-1:0]                            alu_x_v;
+  logic [G6LCCfg.NrALUs-1:0][G6LCCfg.TRANS_ID_BITS-1:0] alu_x_ftid;
+  logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0]  alu_xfwd_a, alu_xfwd_b;
   logic [G6LCCfg.NR_SB_ENTRIES-1:0]               ld_checked;
   logic [G6LCCfg.NrCommitPorts-1:0]               commit_bundle_valid;
   logic                                         csr_rdata_valid;
@@ -701,6 +706,8 @@ module g6lc_core
   logic resolve_branch_ex_id;
   // LSU
   logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_id_ex;
+  // hyp8 SplitLsuAgu: store-AGU grant from issue to execute (one-hot).
+  logic [G6LCCfg.NrIssuePorts-1:0] st_agu_valid_id_ex;
   logic lsu_ready_ex_id;
   logic [3:0] lsu_count_ex_id;
 
@@ -715,6 +722,10 @@ module g6lc_core
   exception_t store_exception_ex_id;
   logic load_early_valid_ex_id;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_ex_id;
+  // IqGrantWake: load_unit data_rvalid early-wake (one cycle before
+  // load_early_valid_ex_id) — second early-WB slot into the dispatch.
+  logic load_rvalid_early_v_ex_id;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] load_rvalid_early_tid_ex_id;
   // MULT
   logic [G6LCCfg.NrIssuePorts-1:0] mult_valid_id_ex;
   // FPU
@@ -3495,6 +3506,10 @@ assign irq_active = irq_i[smt_active_hart];
       // commit-bundle validity, LSU replay to the IQ re-arm.
       .alu_fwd_a_o          (alu_fwd_a),
       .alu_fwd_b_o          (alu_fwd_b),
+      .alu_xfwd_a_o         (alu_xfwd_a),
+      .alu_xfwd_b_o         (alu_xfwd_b),
+      .alu_x_v_i            (alu_x_v),
+      .alu_x_ftid_i         (alu_x_ftid),
       .alu_fwd_tid_i        (alu_fwd_tid),
       .alu_fwd_qtid_i       (alu_fwd_qtid),
       .alu_fwd_rtid_i       (alu_fwd_rtid),
@@ -3575,8 +3590,11 @@ assign irq_active = irq_i[smt_active_hart];
       .lsu_ready_i             (lsu_ready_ex_id),
       .lsu_count_i             (lsu_count_ex_id),
       .lsu_valid_o             (lsu_valid_id_ex),
+      .st_agu_valid_o          (st_agu_valid_id_ex),
       .load_early_valid_i      (load_early_valid_ex_id),
       .load_early_tid_i        (load_early_tid_ex_id),
+      .load_rvalid_early_valid_i(load_rvalid_early_v_ex_id),
+      .load_rvalid_early_tid_i  (load_rvalid_early_tid_ex_id),
       // Multiplier
       .mult_valid_o            (mult_valid_id_ex),
       // FPU
@@ -3696,6 +3714,10 @@ assign irq_active = irq_i[smt_active_hart];
       // into the load unit's publish gate, LSU replay out to the IQ.
       .alu_fwd_a_i   (alu_fwd_a),
       .alu_fwd_b_i   (alu_fwd_b),
+      .alu_xfwd_a_i  (alu_xfwd_a),
+      .alu_xfwd_b_i  (alu_xfwd_b),
+      .alu_x_v_o     (alu_x_v),
+      .alu_x_ftid_o  (alu_x_ftid),
       .alu_fwd_tid_o (alu_fwd_tid),
       .alu_fwd_qtid_o(alu_fwd_qtid),
       .alu_fwd_rtid_o(alu_fwd_rtid),
@@ -3752,6 +3774,7 @@ assign irq_active = irq_i[smt_active_hart];
       .lsu_ready_o(lsu_ready_ex_id),
       .lsu_count_o(lsu_count_ex_id),
       .lsu_valid_i(lsu_valid_id_ex),
+      .st_agu_valid_i(st_agu_valid_id_ex),
 
       .load_result_o   (load_result_ex_id),
       .load_trans_id_o (load_trans_id_ex_id),
@@ -3759,6 +3782,8 @@ assign irq_active = irq_i[smt_active_hart];
       .load_exception_o(load_exception_ex_id),
       .load_early_valid_o(load_early_valid_ex_id),
       .load_early_tid_o  (load_early_tid_ex_id),
+      .load_rvalid_early_v_o  (load_rvalid_early_v_ex_id),
+      .load_rvalid_early_tid_o(load_rvalid_early_tid_ex_id),
 
       .store_result_o   (store_result_ex_id),
       .store_trans_id_o (store_trans_id_ex_id),

@@ -155,7 +155,17 @@ module load_unit
     // separately so the scoreboard/commit path and the IQ can consume
     // the pulse without sharing the legacy name.
     output logic                             replay_o,
-    output logic [G6LCCfg.TRANS_ID_BITS-1:0] replay_tid_o
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] replay_tid_o,
+    // IqGrantWake: one-cycle-earlier load wake. Fires on the dcache
+    // data_rvalid pulse (before rpend_q captures and pub_ok can first
+    // publish) when the responding slot is certain to publish a clean
+    // data result next cycle — valid, not killed/flushed, no pending or
+    // same-cycle exception, forward resolved, LSQ verdict final
+    // (ld_checked_i), SB slot live, not cancelled. The dispatch-side
+    // early-WB consumer reaches IRO ~5 cycles later, by which time the
+    // publish -> NrLoadPipeRegs -> WB -> g6lc_prf write has landed.
+    output logic                             load_rvalid_early_v_o,
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_rvalid_early_tid_o
 );
   // A139 design proposal; vocabulary: architecture/RTL-PIPELINE-PLANS.md.
   // svt-plan: begin load_unit status=proposal target=10-adjusted-FO4
@@ -1513,15 +1523,40 @@ assign ldbuf_full = &ldbuf_valid_q;
   localparam int unsigned LD_IDX_W = (NLD <= 1) ? 1 : $clog2(NLD);
   // Precompute flop-only per-slot readiness (`pub_slot_rdy[i]`) ahead of
   // `ld_checked_i` / `sb_dead`, and separate debug `lublk_d` fanout off `pub_ok`.
+  // slot_rdy_nr is pub_slot_rdy with the rpend term factored out: the
+  // publish pick ANDs rpend back on, while the IqGrantWake data_rvalid
+  // early-wake predictor uses it directly (the response pulse itself is
+  // what sets rpend next cycle). chk_live_ok is hoisted to module scope so
+  // both consumers share the same ld_checked/sb_dead per-slot cone.
   logic [NLD-1:0] pub_ok, pub_slot_rdy, pub_ok_dbg;
+  logic [NLD-1:0] slot_rdy_nr, chk_live_ok;
   for (genvar i = 0; i < NLD; i++) begin : gen_pub_ok
-    logic chk_live_ok;
-    assign pub_slot_rdy[i] = (rpend_q[i] & ldbuf_valid_q[i] & ~ldbuf_flushed_q[i]) &
+    assign slot_rdy_nr[i]  = (ldbuf_valid_q[i] & ~ldbuf_flushed_q[i]) &
                              (~rkill_q[i] & ~ex_pend_q[i] & (~fwd_reqed_q[i] | fwd_seen_q[i]));
-    assign chk_live_ok     = ld_checked_i[ldbuf_q[i].trans_id] & ~sb_dead[ldbuf_q[i].trans_id];
-    assign pub_ok[i]       = pub_slot_rdy[i] & chk_live_ok;
-    assign pub_ok_dbg[i]   = pub_slot_rdy[i] & chk_live_ok;
+    assign pub_slot_rdy[i] = rpend_q[i] & slot_rdy_nr[i];
+    assign chk_live_ok[i]  = ld_checked_i[ldbuf_q[i].trans_id] & ~sb_dead[ldbuf_q[i].trans_id];
+    assign pub_ok[i]       = pub_slot_rdy[i] & chk_live_ok[i];
+    assign pub_ok_dbg[i]   = pub_slot_rdy[i] & chk_live_ok[i];
   end
+  // IqGrantWake: rve_ok[i] predicts slot i publishes clean data next cycle
+  // — every pub_ok term except rpend (implied by the incoming data_rvalid)
+  // plus the cancelled-mask the publish arm applies at presentation. The
+  // kill/exception same-cycle guards live in rve_fire below (they key on
+  // rresp_idx == ldbuf_last_id_q, the only slot a same-cycle kill_req or
+  // SEND_TAG exception can land on).
+  logic [NLD-1:0] rve_ok;
+  for (genvar i = 0; i < NLD; i++) begin : gen_rve_ok
+    assign rve_ok[i] = slot_rdy_nr[i] & chk_live_ok[i] &
+                       !cancelled_mask_i[ldbuf_q[i].trans_id];
+  end
+  logic rve_fire;
+  assign rve_fire = HypCfg.IqGrantWake && req_port_i.data_rvalid && !flush_i &&
+                    rve_ok[rresp_idx] &&
+                    !((rresp_idx == ldbuf_last_id_q) && req_port_o.kill_req) &&
+                    !((rresp_idx == ldbuf_last_id_q) && ex_i.valid && !ex_ptw_i &&
+                      state_q[LU_B_SEND_TAG]);
+  assign load_rvalid_early_v_o   = rve_fire;
+  assign load_rvalid_early_tid_o = ldbuf_q[rresp_idx].trans_id;
   logic [NLD-1:0] lublk_d;
 `ifdef G6LC_SIM_VERBOSE
   logic [NLD-1:0] lublk_q;

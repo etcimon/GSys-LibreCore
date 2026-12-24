@@ -78,6 +78,11 @@ module ex_stage
     // the registered A3 (result3_q) slot for LAT_ALU_FULL producers.
     input  logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_a_i,
     input  logic [G6LCCfg.NrIssuePorts-1:0][3:0] alu_fwd_b_i,
+    // hyp8 CrossAluFwd: per-issue-port cross-ALU operand forward selects
+    // from the IRO -- [issue_port][producer_lane]; routed below onto the ALU
+    // lane each port occupies (mirroring the alu_data / alu0_fwd port picks).
+    input  logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_a_i,
+    input  logic [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.NrALUs-1:0] alu_xfwd_b_i,
     // hyp8 g7: the ALU0 pipe-stage tids back to the IRO's forward-select
     // compare (A1 slot, then the registered A2/WB-record slot, then the
     // registered A3 slot).
@@ -88,6 +93,10 @@ module ex_stage
     // hyp8 g7: A1 low-32 forward tap (observability; the forward itself
     // is selected inside the ALU by fwd_a/fwd_b).
     output logic [31:0]                          alu_fwd_low_o,
+    // hyp8 CrossAluFwd: per-ALU-lane registered-result valid + the tid of the
+    // result_o slot it presents, back to the IRO for producer matching.
+    output logic [G6LCCfg.NrALUs-1:0]                            alu_x_v_o,
+    output logic [G6LCCfg.NrALUs-1:0][G6LCCfg.TRANS_ID_BITS-1:0] alu_x_ftid_o,
     // PC of the current instruction - ISSUE_STAGE
     input logic [G6LCCfg.VLEN-1:0] pc_i,
     // FSE S5: SMT hart of CTRL_FLOW instruction - ISSUE_STAGE
@@ -144,6 +153,9 @@ module ex_stage
     output logic [3:0] lsu_count_o,
     // LSU instruction is valid - ISSUE_STAGE
     input logic [G6LCCfg.NrIssuePorts-1:0] lsu_valid_i,
+    // hyp8 SplitLsuAgu: store-AGU grant (one-hot, the store-class twin of
+    // lsu_valid_i). Tied '0 when SplitLsuAgu is off. No port default.
+    input logic [G6LCCfg.NrIssuePorts-1:0] st_agu_valid_i,
     // Load result is valid - ISSUE_STAGE
     output logic load_valid_o,
     // Load result valid - ISSUE_STAGE
@@ -154,6 +166,10 @@ module ex_stage
     output exception_t load_exception_o,
     output logic load_early_valid_o,
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_early_tid_o,
+    // IqGrantWake: load_unit data_rvalid early-wake (one cycle before
+    // load_early_valid_o) — forwarded to the dispatch second early-WB slot.
+    output logic load_rvalid_early_v_o,
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] load_rvalid_early_tid_o,
     // Store result is valid - ISSUe_STAGE
     output logic store_valid_o,
     // Store result - ISSUE_STAGE
@@ -685,6 +701,133 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
     end
   end
 
+  // hyp8 CrossAluFwd: route each issue port's cross-forward vector onto the
+  // ALU lane that port occupies. Lane 0 mirrors the alu0_fwd_a/b port pick;
+  // lanes 1+k mirror the xalu_sel / alu2 / direct port picks of alu_data so
+  // the operand packet and its forward selects always come from the same
+  // issue port. When CrossAluFwd is off every lane sees '0 (bit-identical).
+  logic [G6LCCfg.NrALUs-1:0][G6LCCfg.NrALUs-1:0] xfwd_a, xfwd_b;
+  // Per-lane result-slot tid / A3-slot taps from alu_wrapper.
+  logic [G6LCCfg.NrALUs-1:0][G6LCCfg.TRANS_ID_BITS-1:0] x_qtid_w, x_rtid_w;
+  logic [G6LCCfg.NrALUs-1:0]                            x_s3_w;
+  if (HypCfg.CrossAluFwd) begin : gen_xfwd_route
+    // Lane 0: identical priority to alu0_fwd_a/b (one-cycle, then port0 ALU,
+    // then branch) so the forwarded vector tracks the actual ALU0 occupant.
+    always_comb begin : xfwd_lane0
+      xfwd_a[0] = '0;
+      xfwd_b[0] = '0;
+      if (one_cycle_select[0]) begin
+        xfwd_a[0] = alu_xfwd_a_i[0];
+        xfwd_b[0] = alu_xfwd_b_i[0];
+      end
+      if (G6LCCfg.SuperscalarEn) begin
+        for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
+          if (one_cycle_select[p]) begin
+            xfwd_a[0] = alu_xfwd_a_i[p];
+            xfwd_b[0] = alu_xfwd_b_i[p];
+          end
+        end
+      end
+      if (alu_valid_i[0]) begin
+        xfwd_a[0] = alu_xfwd_a_i[0];
+        xfwd_b[0] = alu_xfwd_b_i[0];
+      end
+      if (|branch_valid_i) begin
+        xfwd_a[0] = '0;
+        xfwd_b[0] = '0;
+        for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
+          if (branch_valid_i[p]) begin
+            xfwd_a[0] = alu_xfwd_a_i[p];
+            xfwd_b[0] = alu_xfwd_b_i[p];
+          end
+        end
+        if (branch_valid_i[0]) begin
+          xfwd_a[0] = alu_xfwd_a_i[0];
+          xfwd_b[0] = alu_xfwd_b_i[0];
+        end
+      end
+    end
+    if (G6LCCfg.MultiAluWbEn && G6LCCfg.NrALUs >= 4) begin : gen_xfwd_xalu
+      for (genvar k = 0; k < 3; k++) begin : gen_xfwd_xlane
+        always_comb begin : xfwd_xlane
+          xfwd_a[1+k] = '0;
+          xfwd_b[1+k] = '0;
+          for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
+            if (xalu_sel[k][p]) begin
+              xfwd_a[1+k] = alu_xfwd_a_i[p];
+              xfwd_b[1+k] = alu_xfwd_b_i[p];
+            end
+          end
+        end
+      end
+      for (genvar a = 4; a < G6LCCfg.NrALUs; a++) begin : gen_xfwd_rem
+        assign xfwd_a[a] = '0;
+        assign xfwd_b[a] = '0;
+      end
+    end else begin : gen_xfwd_legacy
+      if (G6LCCfg.NrALUs >= 2) begin : gen_xfwd_alu2
+        always_comb begin : xfwd_lane1
+          xfwd_a[1] = '0;
+          xfwd_b[1] = '0;
+          for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
+            if (alu2_valid_i[p]) begin
+              xfwd_a[1] = alu_xfwd_a_i[p];
+              xfwd_b[1] = alu_xfwd_b_i[p];
+            end
+          end
+        end
+      end
+      for (genvar a = 2; a < G6LCCfg.NrALUs; a++) begin : gen_xfwd_laneA
+        always_comb begin : xfwd_laneA
+          xfwd_a[a] = '0;
+          xfwd_b[a] = '0;
+          if (a < G6LCCfg.NrIssuePorts && alu_valid_i[a]) begin
+            xfwd_a[a] = alu_xfwd_a_i[a];
+            xfwd_b[a] = alu_xfwd_b_i[a];
+          end
+        end
+      end
+    end
+  end else begin : gen_no_xfwd
+    assign xfwd_a = '0;
+    assign xfwd_b = '0;
+  end
+
+  // hyp8 CrossAluFwd: the tid of the result each lane's result_o presents
+  // (result3_q when the A3 slot is due, else result_q) plus a per-lane
+  // registered-result valid, exported to the IRO for producer matching.
+  // Lane 0 reuses the ALU0 result_q/result3_q valids; lanes 1+k reuse the
+  // dedicated extra-ALU WB-record valids (same result_q timing).
+  always_comb begin
+    for (int unsigned k = 0; k < G6LCCfg.NrALUs; k++) begin
+      alu_x_ftid_o[k] = x_s3_w[k] ? x_rtid_w[k] : x_qtid_w[k];
+    end
+  end
+  if (HypCfg.CrossAluFwd) begin : gen_xv
+    assign alu_x_v_o[0] = ALU_STAG
+        ? (alu_s3_a3 ? alu_vld_q3 : (alu_vld_q2 & ~alu_s2_a3))
+        : alu_res_vld_q;
+    if (G6LCCfg.MultiAluWbEn && G6LCCfg.NrALUs >= 4) begin : gen_xv_xalu
+      for (genvar k = 0; k < 3; k++) begin : gen_xv_lane
+        assign alu_x_v_o[1+k] = xalu_valid_o[k];
+      end
+      for (genvar a = 4; a < G6LCCfg.NrALUs; a++) begin : gen_xv_rem
+        assign alu_x_v_o[a] = 1'b0;
+      end
+    end else begin : gen_xv_legacy
+      if (G6LCCfg.NrALUs >= 2) begin : gen_xv_alu2
+        assign alu_x_v_o[1] = alu2_lane_v;
+      end
+      for (genvar a = 2; a < G6LCCfg.NrALUs; a++) begin : gen_xv_laneA
+        assign alu_x_v_o[a] = 1'b0;
+      end
+    end
+  end else begin : gen_no_xv
+    // alu_x_ftid_o stays driven by the ftid always_comb above (harmless --
+    // alu_x_v_o == '0 gates every producer match when CrossAluFwd is off).
+    assign alu_x_v_o = '0;
+  end
+
   logic alu_s2_a3, alu_s3_a3;
   // hyp8: per-ALU result ownership of the packet on each fu_data port --
   // an issued ALU result (alu_in / the actual per-port ALU valids), not
@@ -701,6 +844,8 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .fu_data_i       (alu_data),
       .fwd_a_i         (alu0_fwd_a),
       .fwd_b_i         (alu0_fwd_b),
+      .xfwd_a_i        (xfwd_a),
+      .xfwd_b_i        (xfwd_b),
       .result_valid_i  (alu_result_owner),
       .result_o        (alu_result),
       .alu_branch_res_o(alu_branch_res),
@@ -710,7 +855,10 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .alu_fwd_rtid_o  (alu_fwd_rtid_o),
       .alu_fwd_htid_o  (alu_fwd_htid_o),
       .alu_s2_a3_o     (alu_s2_a3),
-      .alu_s3_a3_o     (alu_s3_a3)
+      .alu_s3_a3_o     (alu_s3_a3),
+      .alu_x_qtid_o    (x_qtid_w),
+      .alu_x_rtid_o    (x_rtid_w),
+      .alu_x_s3_o      (x_s3_w)
   );
 
   // 2. Branch Unit (combinatorial)
@@ -1332,6 +1480,25 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
     end
   end
 
+  // hyp8 SplitLsuAgu: the store-AGU operand is the same fu_data_i/tinst_i
+  // arrays, selected by the store-class grant st_agu_valid_i — a different
+  // issue port than the load grant lsu_valid_i. At most one store grants
+  // per cycle, so the reduction is a one-hot mux just like lsu_data.
+  fu_data_t st_agu_data;
+  logic [31:0] st_tinst;
+  always_comb begin
+    st_agu_data = st_agu_valid_i[0] ? fu_data_i[0] : '0;
+    st_tinst     = tinst_i[0];
+    if (G6LCCfg.SuperscalarEn) begin
+      for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
+        if (st_agu_valid_i[p]) begin
+          st_agu_data = fu_data_i[p];
+          st_tinst    = tinst_i[p];
+        end
+      end
+    end
+  end
+
   load_store_unit #(
       .G6LCCfg   (G6LCCfg),
       .dcache_req_i_t(dcache_req_i_t),
@@ -1366,12 +1533,17 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .lsu_count_o,
       .lsu_valid_i            (|lsu_valid_i),
       .speculative_load_i     (speculative_load),
+      .st_fu_data_i           (st_agu_data),
+      .st_lsu_valid_i         (|st_agu_valid_i),
+      .st_tinst_i             (st_tinst),
       .load_trans_id_o,
       .load_result_o,
       .load_valid_o,
       .load_exception_o,
       .load_early_valid_o,
       .load_early_tid_o,
+      .load_rvalid_early_v_o,
+      .load_rvalid_early_tid_o,
       .store_trans_id_o,
       .store_result_o,
       .store_valid_o,
