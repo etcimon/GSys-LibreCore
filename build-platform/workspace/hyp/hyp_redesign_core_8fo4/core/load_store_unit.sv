@@ -109,6 +109,10 @@ module load_store_unit
     input logic commit_i,
     // Commit queue is ready to accept another commit request - TO_BE_COMPLETED
     output logic commit_ready_o,
+    // hyp8 DualStoreCommit: second simultaneous store commit — forwarded to
+    // the store unit only. No port defaults (Verilator UNSUPPORTED).
+    input logic commit2_i,
+    output logic commit_ready2_o,
     // Commit transaction ID - TO_BE_COMPLETED
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_i,
     // hyp8 any-port store commit: tid of the store commit_i retires on a
@@ -119,6 +123,9 @@ module load_store_unit
     // TBs leave it unconnected -> reads 0 -> valid_i==0 -> tran_id fallback.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
     input logic commit_store_tid_valid_i,
+    // hyp8 DualStoreCommit: trans_id of the second committing store —
+    // forwarded to the store unit's ordered second pop.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store2_tid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -859,6 +866,9 @@ module load_store_unit
       .pop_st_o  (pop_st_fu),
       .commit_i,
       .commit_ready_o,
+      .commit2_i,
+      .commit_ready2_o,
+      .commit_store2_tid_i,
       .amo_valid_commit_i,
       .mbe_i     (mbe_i),
 

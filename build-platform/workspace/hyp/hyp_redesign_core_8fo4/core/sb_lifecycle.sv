@@ -405,12 +405,12 @@ module sb_lifecycle
   // is non-prefix. This is the hole/double-alloc trigger for the
   // sb_issued_cnt desync. Dumps full per-port context once per event.
   logic alloc_np;
+  logic [G6LCCfg.NrIssuePorts-1:0] alloc_gap;
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_alloc_gap
+    assign alloc_gap[i] = |(~alloc_fire[i:0]);
+  end
   always_comb begin : gen_alloc_np
-    logic [G6LCCfg.NrIssuePorts-1:0] gap;
-    gap[0] = ~alloc_fire[0];
-    for (int unsigned i = 1; i < G6LCCfg.NrIssuePorts; i++)
-      gap[i] = gap[i-1] | ~alloc_fire[i];
-    alloc_np = |(alloc_fire & gap);
+    alloc_np = |(alloc_fire & alloc_gap);
   end
   always_ff @(posedge clk_i) begin
     if (rst_ni && alloc_np) begin

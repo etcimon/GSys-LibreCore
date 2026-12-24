@@ -116,6 +116,13 @@ module store_buffer
     output logic commit_ready_o,  // commit queue ready AND (OoO) the committing
                                  // tid is installed in the speculative queue —
                                  // a staged S1/S2 arrival is not yet committable
+    // hyp8 DualStoreCommit: second simultaneous store commit — retires the
+    // second-oldest speculative entry (head2) alongside the head. commit2_i
+    // and commit_i fire together; commit_ready2_o is the stricter two-slot
+    // readiness plus head2's tid-match. No port defaults (Verilator).
+    input logic commit2_i,
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit2_trans_id_i,
+    output logic commit_ready2_o,
     output logic ready_o,  // the store queue is ready to accept a new request
                            // it is only ready if it can unconditionally commit the instruction, e.g.:
                            // the commit buffer needs to be empty
@@ -354,14 +361,24 @@ module store_buffer
   // stb_commit records
   logic [DEPTH_SPEC-1:0]   commit_pop_oh;
   entry_t                  spec_head;
+  // hyp8 DualStoreCommit: the second-oldest speculative entry + qualifiers
+  logic [DEPTH_SPEC-1:0]   spec_head2_oh;
+  entry_t                  spec_head2;
+  logic                    spec_head2_valid;
+  logic                    spec_head_is_2beat, spec_head2_is_2beat;
+  logic                    spec_head2_mismatch;
   logic                    commit_push_valid;
   entry_t                  commit_push_entry;
+  // hyp8 DualStoreCommit: the second committed store's staged push
+  logic                    commit_push2_valid;
+  entry_t                  commit_push2_entry;
   logic                    commit_pend_v;
   logic                    commit_pend2_v;
   entry_t                  commit_pend2_entry;
   // stb_drain records
   entry_t [DEPTH_COMMIT-1:0] cmt_queue_n;
-  logic                    drain_commit_ready, drain_no_st_pending, drain_gnt;
+  logic                    drain_commit_ready, drain_commit_ready2;
+  logic                    drain_no_st_pending, drain_gnt;
 
   // ----------------------------------------
   // Speculative Queue - Core Interface
@@ -540,14 +557,24 @@ module store_buffer
       .spec_entries_i (speculative_queue_q),
       .commit_i,
       .commit_trans_id_i,
+      .commit2_i,
+      .commit2_trans_id_i,
       .drain_ready_i  (commit_status_cnt_q < $bits(commit_status_cnt_q)'(DEPTH_COMMIT)),
       .head_oh_o      (spec_head_oh),
       .head_entry_o   (spec_head),
       .head_valid_o   (spec_head_valid),
       .head_mismatch_o(spec_head_mismatch),
+      .head2_oh_o     (spec_head2_oh),
+      .head2_entry_o  (spec_head2),
+      .head2_valid_o  (spec_head2_valid),
+      .head_is_2beat_o(spec_head_is_2beat),
+      .head2_is_2beat_o(spec_head2_is_2beat),
+      .head2_mismatch_o(spec_head2_mismatch),
       .pop_oh_o       (commit_pop_oh),
       .push_valid_o   (commit_push_valid),
       .push_entry_o   (commit_push_entry),
+      .push2_valid_o  (commit_push2_valid),
+      .push2_entry_o  (commit_push2_entry),
       .pend_v_o       (commit_pend_v),
       .pend2_v_o      (commit_pend2_v),
       .pend2_entry_o  (commit_pend2_entry)
@@ -618,6 +645,30 @@ module store_buffer
                           (!G6LCCfg.OoOEn || (commit_tid_present && !commit_tid_in_s1));
 `endif
 
+  // hyp8 DualStoreCommit: the second committing store must be installed in
+  // the speculative queue and be the head2 (second-oldest) entry — the
+  // store_buffer's ordered second pop. Mirrors commit_tid_present/in_s1.
+  logic [DEPTH_SPEC-1:0] commit2_tid_match;
+  logic commit2_tid_present, commit2_tid_in_s1;
+  for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_commit2_tid_match
+    assign commit2_tid_match[i] = spec_valid_q[i] &&
+        (speculative_queue_q[i].trans_id == commit2_trans_id_i);
+  end
+  assign commit2_tid_present = |commit2_tid_match;
+  assign commit2_tid_in_s1 = G6LCCfg.RVZicclsm &&
+      ((s1_v && (s1_tid == commit2_trans_id_i)) ||
+       (valid_without_flush_i && (trans_id_i == commit2_trans_id_i)));
+  // Dual commit needs: the feature on, the single-store ready (which already
+  // carries drain head-match + !pend2 + store1 tid presence), the stricter
+  // two-slot drain ready, both heads single-beat, a live head2, and — under
+  // OoO — head2 to be exactly the second committing tid (the ordered pop).
+  assign commit_ready2_o = HypCfg.DualStoreCommit && commit_ready_o &&
+      drain_commit_ready2 && !spec_head_is_2beat && !spec_head2_is_2beat &&
+      spec_head2_valid &&
+      (!G6LCCfg.OoOEn ||
+       (commit2_tid_present && !commit2_tid_in_s1 &&
+        (spec_head2.trans_id == commit2_trans_id_i)));
+
   assign rvfi_mem_paddr_o = spec_head.address;
 
   // r76 F14 / N2: emit every store-completion fact, including one that
@@ -668,7 +719,10 @@ module store_buffer
       .cboz_beat_i     (cboz_beat_q),
       .push_valid_i    (commit_push_valid),
       .push_entry_i    (commit_push_entry),
+      .push2_valid_i   (commit_push2_valid),
+      .push2_entry_i   (commit_push2_entry),
       .head_mismatch_i (spec_head_mismatch),
+      .head2_mismatch_i(spec_head2_mismatch),
       .stall_st_pending_i,
       .req_port_i,
       .req_port_o,
@@ -678,6 +732,7 @@ module store_buffer
       .cmt_cnt_o       (commit_status_cnt_n),
       .cboz_beat_o     (cboz_beat_n),
       .commit_ready_o  (drain_commit_ready),
+      .commit_ready2_o (drain_commit_ready2),
       .no_st_pending_o (drain_no_st_pending),
       .drain_gnt_o     (drain_gnt)
   );
@@ -769,6 +824,14 @@ module store_buffer
     end
     if (commit_pend2_v &&
         po_eq(commit_pend2_entry.address[11:0], page_offset_i)) begin
+      page_offset_matches_now = 1'b1;
+      po_commit_match = 1'b1;
+    end
+    // hyp8 DualStoreCommit: the second committed store is architectural the
+    // same way — a load aliasing it must stall/forward, never read stale.
+    // head2 is never a CBO (st_cand[p>=1] excludes CBO ops), so po_eq suffices.
+    if (commit_push2_valid &&
+        po_eq(commit_push2_entry.address[11:0], page_offset_i)) begin
       page_offset_matches_now = 1'b1;
       po_commit_match = 1'b1;
     end
@@ -874,8 +937,16 @@ module store_buffer
           .cmt_rd_ptr_i   (commit_read_pointer_q),
           .cmt_pending_valid_i (commit_push_valid),
           .cmt_pending_entry_i (commit_push_entry),
-          .cmt_pend2_valid_i   (commit_pend2_v),
-          .cmt_pend2_entry_i   (commit_pend2_entry),
+          // hyp8 DualStoreCommit: the second committed store shares the
+          // pend2 forwarding slot. pend2_q (Zicclsm beat1) and pend_dual_q
+          // (the dual head2) are mutually exclusive — a dual commit needs
+          // !head_is_2beat so no beat1 stages, and !commit_pend2_v gates the
+          // commit that would set pend_dual — and head2 is younger than the
+          // head (pend), exactly the priority the pend2 slot already gives:
+          // newer than commit_queue/pend, older than the speculative queue.
+          .cmt_pend2_valid_i   (commit_pend2_v || commit_push2_valid),
+          .cmt_pend2_entry_i   (commit_push2_valid ? commit_push2_entry
+                                                  : commit_pend2_entry),
           .ins_valid_i (ins_valid),
           .ins_tid_i   (ins_tid),
           .ins_hart_i  (ins_hart),
@@ -998,6 +1069,17 @@ module store_buffer
               end
             end
 `endif
+            // hyp8 DualStoreCommit: the second committed store (head2) is
+            // younger than the head/beat1 yet older than the speculative
+            // queue — the same slot commit_push2 occupies in the staged path.
+            if (commit_push2_valid && pa_eq(commit_push2_entry.address, load_paddr_i)) begin
+              for (int unsigned b = 0; b < (G6LCCfg.XLEN / 8); b++) begin
+                if (commit_push2_entry.be[b]) begin
+                  data_m[8*b+:8] = commit_push2_entry.data[8*b+:8];
+                  be_m[b]        = 1'b1;
+                end
+              end
+            end
           end
           // A141: the speculative sources in program order without walking a
           // ring: every entry is a candidate per byte (older than the load, same
@@ -1273,12 +1355,26 @@ module store_buffer
     cf_head_q    <= spec_head;
     flush_seen_q <= flush_i && !LEGACY_SMT_KEEP;
   end
+  // hyp8 DualStoreCommit: the second committed store survives a same-cycle
+  // flush exactly like the head — it rides pend_dual into push2.
+  logic    cf2_pending_q;
+  entry_t  cf2_head_q;
+  always_ff @(posedge clk_i) begin
+    cf2_pending_q <= flush_i && commit2_i && spec_head2_valid;
+    cf2_head_q    <= spec_head2;
+  end
 
   commit_and_flush_keeps_head :
   assert property (@(posedge clk_i) disable iff (!rst_ni)
                    cf_pending_q |->
                    (commit_push_valid && commit_push_entry == cf_head_q))
   else $error("[Commit Queue] a store retired with a flush did not reach the commit queue");
+
+  commit2_and_flush_keeps_head2 :
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+                   cf2_pending_q |->
+                   (commit_push2_valid && commit_push2_entry == cf2_head_q))
+  else $error("[Commit Queue] a dual store2 retired with a flush did not reach the commit queue");
 
   // A full flush (without the legacy SMT forward-keep) leaves no speculative store.
   flush_empties_speculative :
@@ -1311,6 +1407,23 @@ module store_buffer
     commit_shadow_head_tid_q <= spec_head.trans_id;
   end
 
+  // hyp8 DualStoreCommit commit-edge facts, shadowed for the same reason as
+  // commit_shadow_*: a same-edge spec_head2/spec_head2_valid read already
+  // reflects the dual pop under this simulator (post-pop head2 is gone), so
+  // the ordered-second check below reads the captured facts one edge later.
+  logic                             c2_shadow_v_q;
+  logic                             c2_shadow_commit_q;
+  logic                             c2_shadow_h2valid_q;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] c2_shadow_h2tid_q;
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] c2_shadow_ctid2_q;
+  always_ff @(posedge clk_i) begin
+    c2_shadow_v_q       <= commit2_i;
+    c2_shadow_commit_q  <= commit2_i && commit_i;
+    c2_shadow_h2valid_q <= spec_head2_valid;
+    c2_shadow_h2tid_q   <= spec_head2.trans_id;
+    c2_shadow_ctid2_q   <= commit2_trans_id_i;
+  end
+
   speculative_buffer_underflow :
   assert property (@(posedge clk_i) disable iff (!rst_ni)
                    commit_shadow_v_q |-> !commit_shadow_empty_q)
@@ -1319,6 +1432,26 @@ module store_buffer
   commit_buffer_overflow :
   assert property (@(posedge clk_i) rst_ni && (commit_status_cnt_q == $bits(commit_status_cnt_q)'(DEPTH_COMMIT)) |-> !commit_i)
   else $error("[Commit Queue] You are trying to commit a store although the buffer is full");
+
+  // hyp8 DualStoreCommit: the commit-queue occupancy never exceeds its
+  // depth — two pushes/cycle are pre-charged through commit_ready2_o.
+  commit_status_cnt_in_range :
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+                   (commit_status_cnt_q <= DEPTH_COMMIT))
+  else $error("[Commit Queue] commit_status_cnt %0d exceeds DEPTH_COMMIT %0d",
+              commit_status_cnt_q, DEPTH_COMMIT);
+
+  // hyp8 DualStoreCommit: a second store commit is always a genuine dual —
+  // it rides the head commit, pops the live head2, and names head2's tid.
+  // Reads the shadowed commit-edge facts (see c2_shadow_* above): the live
+  // spec_head2/spec_head2_valid already reflect the dual pop at this edge.
+  commit2_is_ordered_second :
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+                   c2_shadow_v_q |->
+                   (c2_shadow_commit_q && c2_shadow_h2valid_q &&
+                    (c2_shadow_h2tid_q == c2_shadow_ctid2_q)))
+  else $error("[Speculative Queue] dual commit2 tid %0d without ordered head2 (commit %b valid %b head2 tid %0d)",
+              c2_shadow_ctid2_q, c2_shadow_commit_q, c2_shadow_h2valid_q, c2_shadow_h2tid_q);
 
   // U5.4 OoO: the store handed to memory must be the one commit is retiring.
   // Commit is in program order, so the committing store is the oldest live

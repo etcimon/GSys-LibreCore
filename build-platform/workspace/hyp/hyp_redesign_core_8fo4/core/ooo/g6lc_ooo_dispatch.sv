@@ -1144,10 +1144,8 @@ module g6lc_ooo_dispatch
 `else
   assign grp_v_raw = ren_group_valid & dispatch_valid_pub_i;
 `endif
-  always_comb begin
-    grp_v_pre[0] = grp_v_raw[0];
-    for (int unsigned p = 1; p < NP; p++)
-      grp_v_pre[p] = grp_v_pre[p-1] & grp_v_raw[p];
+  for (genvar p = 0; p < NP; p++) begin : gen_grp_v_pre
+    assign grp_v_pre[p] = &grp_v_raw[p:0];
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

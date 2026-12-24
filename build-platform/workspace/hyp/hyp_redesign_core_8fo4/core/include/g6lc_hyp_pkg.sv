@@ -56,6 +56,11 @@ package g6lc_hyp_pkg;
     // Commit: bundle staging registers before writeback
     // (tier2_tier3.md commit_stage).
     int unsigned CommitBundleStages;
+    // Commit: retire two stores in one cycle across NrCommitPorts — the
+    // lowest store candidate drains commit_lsu_o as today and the next
+    // (second_st) drains the new commit_lsu2_o into a second commit-queue
+    // push. Single-hart only (!MixedSmt is enforced in commit_stage).
+    bit DualStoreCommit;
     // Writeback: capture stage on the scoreboard publish (scoreboard.md).
     int unsigned WbCaptureStages;
     // Writeback: result-lane reservation table (scoreboard.md).
@@ -150,6 +155,7 @@ package g6lc_hyp_pkg;
       LsuAguStages: 1,
       DcacheHitExtra: 0,
       CommitBundleStages: 0,
+      DualStoreCommit: 1'b0,
       WbCaptureStages: 0,
       WbReserve: 1'b0,
       WbLanes: 0,
@@ -215,6 +221,7 @@ package g6lc_hyp_pkg;
       LsuAguStages: 1,
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
+      DualStoreCommit: 1'b1,
       // r42-T item 20 countercase: the gated implementation stays
       // (registered FLU publication record in ex_stage, mutant
       // G6LC_MUT_T2_WBCAP, counter `ex_stage wbcapture`) but OFF in
@@ -232,7 +239,7 @@ package g6lc_hyp_pkg;
       CsrReadStages: 2,
       TlbStages: 3,
       PtwDecodeStage: 1,
-      LsqReduceStages: 2,
+      LsqReduceStages: 1,
       IqArbStages: 2,
       FpuLatOverride: 1'b1,
       LsqCamBanks: 2,
@@ -285,6 +292,7 @@ package g6lc_hyp_pkg;
       LsuAguStages: 1,
       DcacheHitExtra: 2,
       CommitBundleStages: 1,
+      DualStoreCommit: 1'b1,
       WbCaptureStages: 0,
       WbReserve: 1'b1,
       WbLanes: 6,

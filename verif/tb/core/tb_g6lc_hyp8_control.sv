@@ -158,6 +158,8 @@ module tb_g6lc_hyp8_csr;
       .csr_exception_i(csr_ex), .csr_rdata_valid_i(csr_rv),
       .commit_bundle_valid_i(bundle_v),
       .commit_lsu_o(), .commit_lsu_ready_i(1'b1),
+      .commit_lsu2_o(), .commit_lsu_ready2_i(1'b0),
+      .commit_store2_tid_o(),
       .commit_tran_id_o(buf_commit_tid), .amo_valid_commit_o(),
       .no_st_pending_i(1'b1), .commit_csr_o(buf_commit),
       .fence_i_o(), .fence_o(), .flush_commit_o(flush_commit),

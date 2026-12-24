@@ -500,16 +500,10 @@ assign issue_instr_o    = issue_instr_iro[0];
   logic [G6LCCfg.NrIssuePorts-1:0] disp_valid_ctx_pub;
   logic [G6LCCfg.NrIssuePorts-1:0] disp_valid_ctx_pub_pre;
   assign disp_valid_ctx_pub = issue_instr_valid_sb & ctx_keep;
-  always_comb begin
-    dispatch_valid_sb_pre[0] = dispatch_valid_raw[0];
-    for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++)
-      dispatch_valid_sb_pre[p] = dispatch_valid_sb_pre[p-1] & dispatch_valid_raw[p];
-    disp_valid_ctx_pre[0] = disp_valid_ctx[0];
-    for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++)
-      disp_valid_ctx_pre[p] = disp_valid_ctx_pre[p-1] & disp_valid_ctx[p];
-    disp_valid_ctx_pub_pre[0] = disp_valid_ctx_pub[0];
-    for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++)
-      disp_valid_ctx_pub_pre[p] = disp_valid_ctx_pub_pre[p-1] & disp_valid_ctx_pub[p];
+  for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_disp_pre
+    assign dispatch_valid_sb_pre[p]  = &dispatch_valid_raw[p:0];
+    assign disp_valid_ctx_pre[p]     = &disp_valid_ctx[p:0];
+    assign disp_valid_ctx_pub_pre[p] = &disp_valid_ctx_pub[p:0];
   end
 
   // Only full OoO has a captured allocation record. Both other dispatchers

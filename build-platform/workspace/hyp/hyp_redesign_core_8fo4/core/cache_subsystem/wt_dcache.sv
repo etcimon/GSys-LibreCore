@@ -405,11 +405,9 @@ assign rd_prio[k] = 1'b1;
   // Every read controller's req_port_i comes from rdp_req_i[k] and its
   // req_port_o lands on rdp_req_o[k]; port 1 (the load stream) is the only
   // one whose endpoints are steered by the splitter.
-  always_comb begin
-    for (int unsigned k = 0; k < NumPorts - 1; k++) begin
-      rdp_req_i[k] = (k == 1) ? ld_req_i[0] : req_ports_i[k];
-      req_ports_o[k] = (k == 1) ? ld_rsp_o : rdp_req_o[k];
-    end
+  for (genvar k = 0; k < NumPorts - 1; k++) begin : gen_rd_xbar
+    assign rdp_req_i[k]   = (k == 1) ? ld_req_i[0] : req_ports_i[k];
+    assign req_ports_o[k] = (k == 1) ? ld_rsp_o    : rdp_req_o[k];
   end
   // ctrlA (the port-1 controller) response feeds splitter index 0
   assign ld_req_o[0] = rdp_req_o[1];
@@ -735,15 +733,17 @@ assign rd_prio[k] = 1'b1;
     // drain below restores ordering relative to the hart's earlier stores.
     wire cmo_gnt = cmo_req && (cmo_fsm_q == CMO_S_IDLE);
 
+    dcache_req_o_t wbuf_port_rsp_cmo;
     always_comb begin
       wbuf_port_req = req_ports_i[NumPorts-1];
       wbuf_port_req.data_req = req_ports_i[NumPorts-1].data_req && !cmo_req;
       wbuf_port_req.data_we = req_ports_i[NumPorts-1].data_we && !cmo_req;
-      req_ports_o[NumPorts-1] = wbuf_port_rsp;
-      req_ports_o[NumPorts-1].data_gnt = cmo_req ? cmo_gnt : wbuf_port_rsp.data_gnt;
-      req_ports_o[NumPorts-1].data_rvalid = wbuf_port_rsp.data_rvalid |
-                                            cmo_rvalid_q | zero_rvalid_q;
+      wbuf_port_rsp_cmo = wbuf_port_rsp;
+      wbuf_port_rsp_cmo.data_gnt = cmo_req ? cmo_gnt : wbuf_port_rsp.data_gnt;
+      wbuf_port_rsp_cmo.data_rvalid = wbuf_port_rsp.data_rvalid |
+                                      cmo_rvalid_q | zero_rvalid_q;
     end
+    assign req_ports_o[NumPorts-1] = wbuf_port_rsp_cmo;
 
     always_comb begin
       cmo_fsm_d   = cmo_fsm_q;

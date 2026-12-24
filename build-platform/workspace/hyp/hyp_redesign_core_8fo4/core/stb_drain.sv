@@ -32,7 +32,13 @@ module stb_drain
     // staged commit push (stb_commit pend record)
     input  logic                           push_valid_i,
     input  entry_t                         push_entry_i,
+    // hyp8 DualStoreCommit: the second committed store's staged push —
+    // written to commit_queue[wr_ptr+1] in the same cycle as push_entry.
+    input  logic                           push2_valid_i,
+    input  entry_t                         push2_entry_i,
     input  logic                           head_mismatch_i,
+    // hyp8 DualStoreCommit: head2's tid-match gate (second commit port)
+    input  logic                           head2_mismatch_i,
     input  logic                           stall_st_pending_i,
     // D$ request port
     input  dcache_req_o_t                  req_port_i,
@@ -44,6 +50,9 @@ module stb_drain
     output logic [$clog2(DEPTH_COMMIT):0]  cmt_cnt_o,
     output logic [CBOZ_BEAT_W-1:0]         cboz_beat_o,
     output logic                           commit_ready_o,
+    // hyp8 DualStoreCommit: room for a SECOND simultaneous commit push —
+    // stricter than commit_ready_o (reserves two commit_queue slots).
+    output logic                           commit_ready2_o,
     output logic                           no_st_pending_o,
     output logic                           drain_gnt_o   // head grant this cycle (sticky arm)
 );
@@ -69,15 +78,27 @@ module stb_drain
 
   always_comb begin : store_if
     automatic logic [$clog2(DEPTH_COMMIT):0] commit_status_cnt;
+    automatic logic [$clog2(DEPTH_COMMIT):0] push_cnt;
+    automatic logic [$clog2(DEPTH_COMMIT)-1:0] wr_ptr2;
     commit_status_cnt      = cmt_cnt_i;
+    // second push wraps the write pointer modulo DEPTH_COMMIT — wr_ptr_i+1
+    // reaches DEPTH_COMMIT (out of bounds) at the top slot, so keep the
+    // index at pointer width. Assigned unconditionally: no latch.
+    wr_ptr2                = wr_ptr_i + 1'b1;
 
-    // Reserve 1 slot when push_valid_i (stb_commit's pend_q) is pushing this
-    // cycle so a back-to-back single-beat commit_i can pipeline into pend_q
-    // without overflowing commit_queue on the following edge.
-    commit_ready_o         = (cmt_cnt_i < (push_valid_i
-                                ? $bits(cmt_cnt_i)'(DEPTH_COMMIT - 1)
-                                : $bits(cmt_cnt_i)'(DEPTH_COMMIT))) &&
+    // Reserve slots for the staged pushes this cycle so a back-to-back
+    // commit can pipeline into pend_q/pend_dual_q without overflowing
+    // commit_queue on the following edge. push_cnt is 0/1/2 (a dual commit
+    // stages two entries).
+    push_cnt = push_valid_i ? (push2_valid_i ? 2 : 1) : 0;
+    commit_ready_o         = ((cmt_cnt_i + push_cnt) <=
+                              $bits(cmt_cnt_i)'(DEPTH_COMMIT - 1)) &&
                              !head_mismatch_i;
+    // The second simultaneous commit needs one more free slot than the
+    // first, and additionally requires head2's own tid-match to hold.
+    commit_ready2_o        = ((cmt_cnt_i + push_cnt) <=
+                              $bits(cmt_cnt_i)'(DEPTH_COMMIT - 2)) &&
+                             !head_mismatch_i && !head2_mismatch_i;
     no_st_pending_o        = (cmt_cnt_i == 0);
 
     rd_ptr_o               = rd_ptr_i;
@@ -132,11 +153,18 @@ module stb_drain
     end
 
     // hyp8: the staged commit push (one cycle after commit_i) appends at
-    // the write pointer — program-order store drain preserved.
+    // the write pointer — program-order store drain preserved. A dual
+    // commit appends the second store at wr_ptr+1 in the same cycle.
     if (push_valid_i) begin
       commit_queue_o[wr_ptr_i] = push_entry_i;
-      wr_ptr_o = wr_ptr_i + 1'b1;
-      commit_status_cnt++;
+      if (push2_valid_i) begin
+        commit_queue_o[wr_ptr2] = push2_entry_i;
+        wr_ptr_o = wr_ptr_i + 2'd2;
+        commit_status_cnt = commit_status_cnt + 2;
+      end else begin
+        wr_ptr_o = wr_ptr_i + 1'b1;
+        commit_status_cnt++;
+      end
     end
 
     cmt_cnt_o = commit_status_cnt;

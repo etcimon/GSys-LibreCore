@@ -166,6 +166,10 @@ module ex_stage
     input logic lsu_commit_i,
     // Commit queue ready to accept another commit request - COMMIT_STAGE
     output logic lsu_commit_ready_o,
+    // hyp8 DualStoreCommit: second simultaneous store commit — forwarded to
+    // the LSU only. No port defaults (Verilator UNSUPPORTED).
+    input logic lsu_commit2_i,
+    output logic lsu_commit_ready2_o,
     // Commit transaction ID - COMMIT_STAGE
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_tran_id_i,
     // hyp8 any-port store commit: tid of the store lsu_commit_i retires on a
@@ -176,6 +180,9 @@ module ex_stage
     // it unconnected, which reads 0 -> valid_i==0 -> commit_tran_id_i fallback.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
     input logic commit_store_tid_valid_i,
+    // hyp8 DualStoreCommit: trans_id of the second committing store —
+    // forwarded to the LSU's ordered second pop.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store2_tid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -1371,9 +1378,12 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .store_exception_o,
       .commit_i               (lsu_commit_i),
       .commit_ready_o         (lsu_commit_ready_o),
+      .commit2_i              (lsu_commit2_i),
+      .commit_ready2_o        (lsu_commit_ready2_o),
       .commit_tran_id_i,
       .commit_store_tid_i,
       .commit_store_tid_valid_i,
+      .commit_store2_tid_i,
       .oldest_live_tid_i,
       .head_phys_pending_i,
       .resolved_branch_i      (resolved_branch),

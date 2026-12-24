@@ -104,6 +104,18 @@ module commit_stage
     // without commit_lsu_ready_i so the tid cone cannot close a comb loop
     // through commit_ready_o -> commit_lsu_ready_i.
     output logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_o,
+    // hyp8 DualStoreCommit: second simultaneous store commit. When the
+    // bundle holds two plain stores and the LSU commit queue has room for
+    // both, commit_lsu_o retires the lowest candidate and commit_lsu2_o
+    // retires the next (second_st). commit_store2_tid_o names that store's
+    // trans_id for the store_buffer's ordered second pop; it is loop-free
+    // like commit_store_tid_o (no commit_lsu_ready*_i term). No port
+    // defaults (Verilator UNSUPPORTED on input defaults).
+    output logic commit_lsu2_o,
+    // Commit buffer of LSU has room for the second store this cycle - EX_STAGE
+    input logic commit_lsu_ready2_i,
+    // trans_id of the second committing store - ID_STAGE
+    output logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store2_tid_o,
     // Valid AMO in commit stage - EX_STAGE
     output logic amo_valid_commit_o,
     // No store is pending - EX_STAGE
@@ -312,6 +324,38 @@ module commit_stage
     end
   end
 
+  // hyp8 DualStoreCommit: port0_is_cbo flags a CBO store on port 0 — such a
+  // head retires through commit_lsu_o alone and suppresses any second store
+  // (CBO drains are single-entry). second_st[p] marks the SECOND store
+  // candidate in port order: exactly one lower st_cand. Pure function of
+  // st_cand/port0_is_cbo — no commit_lsu_ready*_i term, so it stays
+  // loop-free. One-hot by construction (only the 2nd store has exactly one
+  // lower candidate).
+  logic port0_is_cbo;
+  assign port0_is_cbo = commit_instr_i[0].op inside
+      {CBO_CLEAN, CBO_FLUSH, CBO_INVAL, CBO_ZERO, CBO_NONE};
+  logic [G6LCCfg.NrCommitPorts-1:0] second_st;
+  for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_second_st
+    if (p == 0) begin : gen_ss_head
+      assign second_st[p] = 1'b0;
+    end else begin : gen_ss_tail
+      // Suppression is conservative: any valid CBO op presented on port 0
+      // vetoes the second store, even if that CBO head would not retire this
+      // cycle (exception/drop). That only forgoes a dual commit — it can never
+      // admit an illegal one — and keeps st_cand[0]'s deep cone off second_st.
+      // Explicit Boolean one-hot check over st_cand[p-1:0] avoids $countones'
+      // 32-bit popcount+compare cone in synthesis/sv-timing.
+      logic [p-1:0] only_q;
+      for (genvar q = 0; q < p; q++) begin : gen_only_q
+        assign only_q[q] = st_cand[q] && !(|(st_cand[p-1:0] & ~(p'(1) << q)));
+      end
+      assign second_st[p] = HypCfg.DualStoreCommit && !MixedSmt &&
+                           st_cand[p] &&
+                           !(commit_instr_i[0].valid && port0_is_cbo) &&
+                           (|only_q);
+    end
+  end
+
   // The committing store is always the lowest-port candidate: commit is an
   // in-order contiguous prefix and lowest_st admits one store/cycle, so the
   // lowest st_cand port is exactly the store the LSU drains — the
@@ -326,6 +370,15 @@ module commit_stage
     end
   end
 
+  // The second committing store is the second_st candidate; same one-hot
+  // default/mux form as commit_store_tid_o.
+  always_comb begin
+    commit_store2_tid_o = commit_instr_i[0].trans_id;
+    for (int unsigned p = 0; p < G6LCCfg.NrCommitPorts; p++) begin
+      if (second_st[p]) commit_store2_tid_o = commit_instr_i[p].trans_id;
+    end
+  end
+
   // write register file or commit instruction in LSU or CSR Buffer
   always_comb begin : commit
     // default assignments
@@ -337,6 +390,7 @@ module commit_stage
     we_gpr_o[0] = 1'b0;
     we_fpr_o = '{default: 1'b0};
     commit_lsu_o = 1'b0;
+    commit_lsu2_o = 1'b0;
     commit_csr_raw = 1'b0;
     // amos will commit on port 0
     // I4ar: leftover amo_resp.ack must not substitute amo result on a
@@ -651,6 +705,17 @@ module commit_stage
           commit_dec[1]   = 1'b1;
           commit_lsu_o    = 1'b1;
           we_gpr_o[1]     = 1'b0;
+        // hyp8 DualStoreCommit: the second store candidate retires through
+        // commit_lsu2_o the same cycle, once the LSU has room for both.
+        end else if (HypCfg.DualStoreCommit && !MixedSmt && second_st[1] &&
+                   !(csr_head && !commit_drop_i[0]) &&
+                   commit_lsu_ready_i && commit_lsu_ready2_i) begin
+          if (G6LCCfg.RVZCMP && commit_instr_i[1].is_macro_instr &&
+              commit_instr_i[1].is_last_macro_instr)
+            commit_macro_ack[1] = 1'b1;
+          commit_dec[1]   = 1'b1;
+          commit_lsu2_o   = 1'b1;
+          we_gpr_o[1]     = 1'b0;
         end
       end else if (p1_cross && commit_instr_i[1].valid
                                 && commit_bundle_valid_i[1]
@@ -734,6 +799,17 @@ module commit_stage
               commit_macro_ack[p] = 1'b1;
             commit_dec[p]   = 1'b1;
             commit_lsu_o    = 1'b1;
+            we_gpr_o[p]     = 1'b0;
+          // hyp8 DualStoreCommit (ports >=2): second store candidate ->
+          // commit_lsu2_o, same single-store one-hot rule extended to two.
+          end else if (HypCfg.DualStoreCommit && !MixedSmt && second_st[p] &&
+                     !(csr_head && !commit_drop_i[0]) &&
+                     commit_lsu_ready_i && commit_lsu_ready2_i) begin
+            if (G6LCCfg.RVZCMP && commit_instr_i[p].is_macro_instr &&
+                commit_instr_i[p].is_last_macro_instr)
+              commit_macro_ack[p] = 1'b1;
+            commit_dec[p]   = 1'b1;
+            commit_lsu2_o   = 1'b1;
             we_gpr_o[p]     = 1'b0;
           end
         end

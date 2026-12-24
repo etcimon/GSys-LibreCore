@@ -59,6 +59,10 @@ module store_unit
     input logic commit_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     output logic commit_ready_o,
+    // hyp8 DualStoreCommit: second simultaneous store commit — forwarded to
+    // the store buffer only. No port defaults (Verilator UNSUPPORTED).
+    input logic commit2_i,
+    output logic commit_ready2_o,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic amo_valid_commit_i,
     // Data Endian mode - CSR_REGFILE
@@ -115,6 +119,9 @@ module store_unit
     // TBs leave it unconnected -> reads 0 -> valid_i==0 -> tran_id fallback.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store_tid_i,
     input logic commit_store_tid_valid_i,
+    // hyp8 DualStoreCommit: trans_id of the second committing store —
+    // forwarded to the store buffer's ordered second pop.
+    input logic [G6LCCfg.TRANS_ID_BITS-1:0] commit_store2_tid_i,
     // T6b-4b: reclaim pointer (oldest live slot) — the store buffer's age
     // anchor. commit_tran_id_i stays the committing (port-0) tid.
     input logic [G6LCCfg.TRANS_ID_BITS-1:0] oldest_live_tid_i,
@@ -862,6 +869,9 @@ assign result_o = lsu_ctrl_i.data;
       .fwd_rsp_o,
       .commit_i,
       .commit_ready_o,
+      .commit2_i,
+      .commit2_trans_id_i(commit_store2_tid_i),
+      .commit_ready2_o,
       .ready_o              (store_buffer_ready),
       .valid_i              (store_buffer_valid),
       // the flush signal can be critical and we need this valid
