@@ -106,7 +106,13 @@ module g6lc_apu_vgsys
   parameter bit          RopWcEn         = 1'b0,
   parameter bit          VtxBurstEn      = 1'b0,
   // Wave-6: parallel raster pipes (via vgtop -> rast_cluster).
-  parameter int unsigned RastPipes       = 1
+  parameter int unsigned RastPipes       = 1,
+  // CS-7: per-port apmem multi-outstanding depth {1,2,4}.  >1 also
+  // forces apmem SlotsEn (gen_slots) even if MpBurstEn were 0.
+  parameter int unsigned MemOutstPerPort = 1,
+  // Seam-3: address-interleaved memory channels behind apmem — 1 =
+  // single AXI master (legacy), 2 = dual 8B/clk slices (16 B/clk).
+  parameter int unsigned MemChannels = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -130,9 +136,10 @@ module g6lc_apu_vgsys
   output logic            bus_fault_o,     // walker ring fault or
                                            // engine write fault,
                                            // sticky until reset_req_i
-  // shared AXI4 master (single outstanding, single beat)
-  output apu_dma_axi_req_t dma_req_o,
-  input  apu_dma_axi_resp_t dma_rsp_i,
+  // shared AXI4 masters — one per memory channel (MemChannels==1 -> a
+  // single-element array, bit-identical to the legacy scalar port)
+  output apu_dma_axi_req_t  dma_req_o [MemChannels-1:0],
+  input  apu_dma_axi_resp_t dma_rsp_i [MemChannels-1:0],
   // window descriptors
   input  logic [63:0]     guest_base_i,
   input  logic [63:0]     guest_bytes_i,
@@ -167,6 +174,22 @@ module g6lc_apu_vgsys
   output apu_vg_scanout_t scanout_o,
   output logic            scanout_flush_o
 );
+  // Wave-8A: dedicated per-pipe raster memory apertures.  vgtop exposes
+  // its six engine ports plus (RastPipes-1) extra raster apertures; apmem
+  // serves the APU_MP_N base requesters plus the same extra count.  Both
+  // collapse to the legacy shape when RastPipes==1 (zero extra cells).
+  // CS-2c: when RopWcEn==1 vgtop additionally exposes dedicated
+  // ROP write-combiner apertures after the raster extras (indices
+  // 6+RastMpExtra+rp); apmem serves them at APU_MP_N+RastMpExtra+rp.  All
+  // three counts fold to the legacy shape when RopWcEn==0.
+  // Seam-1b: RastPipes==8 caps the dedicated raster apertures at 4 — the
+  // rast_cluster groups 2 pipes per port (g_mp_grp/g_rop_grp), keeping
+  // TotalMpPorts = APU_MP_N+3+4 = 15 <= 15 for 4-bit apmem AXI IDs.
+  localparam int unsigned RastMpPorts  = (RastPipes > 4) ? 4 : RastPipes;
+  localparam int unsigned RastMpExtra  = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0;
+  localparam int unsigned RopMpExtra   = RopWcEn ? RastMpPorts : 0;
+  localparam int unsigned VgtMpPortsN  = 6 + RastMpExtra + RopMpExtra;
+  localparam int unsigned TotalMpPorts = APU_MP_N + RastMpExtra + RopMpExtra;
   if (!Enable) begin : gen_off
     assign scanout_o       = '0;
     assign scanout_flush_o = 1'b0;
@@ -178,7 +201,9 @@ module g6lc_apu_vgsys
     assign reset_done_o   = 1'b0;
     assign idle_o         = 1'b1;
     assign bus_fault_o    = 1'b0;
-    assign dma_req_o      = '0;
+    for (genvar c = 0; c < MemChannels; c++) begin : g_off_dma
+      assign dma_req_o[c] = '0;
+    end
     assign fault_cnt_o    = '0;
     assign work_valid_o   = 1'b0;
     assign work_o         = '0;
@@ -196,10 +221,14 @@ module g6lc_apu_vgsys
     assign dbg_ot_ready_o = 1'b0;
     assign dbg_ot_cpl_valid_o = 1'b0;
     assign dbg_ot_cpl_o   = '0;
+    logic [MemChannels-1:0] dma_rsp_unused;
+    for (genvar c = 0; c < MemChannels; c++) begin : g_off_rsp
+      assign dma_rsp_unused[c] = (|dma_rsp_i[c]);
+    end
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | reset_req_i |
                     (|vq0_i) | (|vq1_i) | (|queue_enable_i) |
-                    (|notify_i) | used_ready_i | (|dma_rsp_i) |
+                    (|notify_i) | used_ready_i | (|dma_rsp_unused) |
                     (|guest_base_i) | (|guest_bytes_i) |
                     (|ap_base_i) | (|ap_bytes_i) |
                     work_ready_i | work_done_i | (|work_done_pl_i) |
@@ -218,17 +247,23 @@ module g6lc_apu_vgsys
     assign reset_done_o = rst_q == RDone;
 
     // ---- mp bus -----------------------------------------------------
-    logic [APU_MP_N-1:0]      mp_req_valid, mp_req_ready, mp_rsp_valid;
-    apu_mp_req_t [APU_MP_N-1:0] mp_req;
-    apu_mp_rsp_t [APU_MP_N-1:0] mp_rsp;
+    // Wave-8A/CS-2c: TotalMpPorts = APU_MP_N + RastMpExtra + RopMpExtra —
+    // the base requesters (PUB/VQ/CTL/OBJ/PUMP/SH/RAST/EXEC) plus one
+    // extra aperture per extra raster pipe (indices
+    // APU_MP_N..APU_MP_N+RastMpExtra-1) plus one dedicated ROP
+    // write-combiner aperture per raster pipe when RopWcEn==1 (indices
+    // APU_MP_N+RastMpExtra..+RopMpExtra-1).
+    logic [TotalMpPorts-1:0]      mp_req_valid, mp_req_ready, mp_rsp_valid;
+    apu_mp_req_t [TotalMpPorts-1:0] mp_req;
+    apu_mp_rsp_t [TotalMpPorts-1:0] mp_rsp;
     logic                     mem_outst, mem_idle;
     logic                     apflush;
     // xfer join signals are declared before first use (slang strict
     // ordering); see the tdma join below.
     logic                     xfer_busy;
     logic                     xf_flush;
-    apu_dma_axi_req_t         mem_axi_req, xf_axi_req;
-    apu_dma_axi_resp_t        mem_axi_rsp, xf_axi_rsp;
+    apu_dma_axi_req_t         mem_axi_req [MemChannels-1:0], xf_axi_req;
+    apu_dma_axi_resp_t        mem_axi_rsp [MemChannels-1:0], xf_axi_rsp;
     // R3 record store: rasteriser record/clip carve base + valid,
     // driven by vgtop (from rast's latched scratch base) into apmem's
     // tc_sram fast-path window inputs below.
@@ -239,12 +274,17 @@ module g6lc_apu_vgsys
     assign mp_req_valid[APU_MP_PUB] = 1'b0;
     assign mp_req[APU_MP_PUB]       = '0;
 
-    g6lc_apu_apmem #(.Enable(1'b1), .N(APU_MP_N),
+    g6lc_apu_apmem_cluster #(.Enable(1'b1), .N(TotalMpPorts),
                      .VtxCacheEntries(VtxCacheEntries),
                      // §14.1: gen_slots is required for mp bursts; MpBurstEn
                      // is the single coherent switch (requesters burst only
                      // when this is 1, so gen_single never sees beats>1).
-                     .SlotsEn(MpBurstEn)) i_mem (
+                     // CS-7: multi-outstanding singles also need gen_slots.
+                     .SlotsEn(MpBurstEn || (MemOutstPerPort > 1)),
+                     .MemOutstPerPort(MemOutstPerPort),
+                     // Seam-3: MemChannels==1 is a zero-overhead single
+                     // slice; ==2 interleaves two slices on addr[6].
+                     .MemChannels(MemChannels)) i_mem (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .flush_i(apflush),
       .req_valid_i(mp_req_valid), .req_ready_o(mp_req_ready),
@@ -274,16 +314,32 @@ module g6lc_apu_vgsys
 
     // ---- Xfer AXI join (§12.3 C/5a) -----------------------------------
     // xfer's checked-DMA pair presents one AXI master; g6lc_apu_tdma
-    // joins it with apmem's — apmem keeps the winning (a) port and xfer
-    // takes (b), waiting for an idle window.  tdma locks the granted
-    // port for the whole transaction, so ports serialize per burst
-    // while xfer's own read burst and write round trips still overlap
-    // inside port b.
-    g6lc_apu_tdma #(.Enable(1'b1)) i_tdma (
-      .clk_i(clk_i), .rst_ni(rst_ni),
-      .a_req_i(mem_axi_req), .a_rsp_o(mem_axi_rsp),
-      .b_req_i(xf_axi_req),  .b_rsp_o(xf_axi_rsp),
-      .mst_req_o(dma_req_o), .mst_rsp_i(dma_rsp_i));
+    // joins it with apmem channel 0's — apmem keeps the winning (a)
+    // port and xfer takes (b), waiting for an idle window.  tdma locks
+    // the granted port for the whole transaction, so ports serialize
+    // per burst while xfer's own read burst and write round trips still
+    // overlap inside port b.  Seam-3/3b: MemChannels>1 exposes one
+    // dedicated AXI master per extra channel (apmem slices 1..N-1) so a
+    // multi-channel SoC connects them all directly; the xfer engine
+    // stays on channel 0 (which keeps the tdma join with xfer).
+    if (MemChannels == 1) begin : g_tdma1
+      g6lc_apu_tdma #(.Enable(1'b1)) i_tdma (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(mem_axi_req[0]), .a_rsp_o(mem_axi_rsp[0]),
+        .b_req_i(xf_axi_req),  .b_rsp_o(xf_axi_rsp),
+        .mst_req_o(dma_req_o[0]), .mst_rsp_i(dma_rsp_i[0]));
+    end else begin : g_tdmaN
+      g6lc_apu_tdma #(.Enable(1'b1)) i_tdma0 (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(mem_axi_req[0]), .a_rsp_o(mem_axi_rsp[0]),
+        .b_req_i(xf_axi_req),  .b_rsp_o(xf_axi_rsp),
+        .mst_req_o(dma_req_o[0]), .mst_rsp_i(dma_rsp_i[0]));
+      // channels 1..MemChannels-1: dedicated pass-through masters.
+      for (genvar c = 1; c < MemChannels; c++) begin : g_passthru
+        assign dma_req_o[c]   = mem_axi_req[c];
+        assign mem_axi_rsp[c] = dma_rsp_i[c];
+      end
+    end
 
     // ---- virtqueue walker -------------------------------------------
     logic        vw_idle, vw_cpl_rdy, vw_fault;
@@ -351,14 +407,16 @@ module g6lc_apu_vgsys
     // vgtop mp[0..5] map onto apmem requesters {CTL=2, PUMP=4, SH=5,
     // RAST=6, OBJ=3, EXEC=7}: [0..3] are the engines (packed slice
     // RAST:PUMP), [4] is the objmem requester, [5] is cmdexec's
-    // indirect-operand port (§5a G3b-iii).
-    logic [5:0]        vgt_mp_req_v, vgt_mp_req_rdy, vgt_mp_rsp_v;
-    apu_mp_req_t [5:0] vgt_mp_req;
-    apu_mp_rsp_t [5:0] vgt_mp_rsp;
+    // indirect-operand port (§5a G3b-iii).  Wave-8A: vgtop mp[6..] are
+    // the extra dedicated raster apertures and map onto the appended
+    // apmem requesters APU_MP_N.. (g_vgt_xmp below).
+    logic [VgtMpPortsN-1:0]        vgt_mp_req_v, vgt_mp_req_rdy, vgt_mp_rsp_v;
+    apu_mp_req_t [VgtMpPortsN-1:0] vgt_mp_req;
+    apu_mp_rsp_t [VgtMpPortsN-1:0] vgt_mp_rsp;
     assign {mp_req_valid[APU_MP_EXEC],
             mp_req_valid[APU_MP_OBJ],
             mp_req_valid[APU_MP_RAST:APU_MP_PUMP],
-            mp_req_valid[APU_MP_CTL]} = vgt_mp_req_v;
+            mp_req_valid[APU_MP_CTL]} = vgt_mp_req_v[5:0];
     assign {vgt_mp_req_rdy[5],
             vgt_mp_req_rdy[4],
             vgt_mp_req_rdy[3:1],
@@ -368,7 +426,7 @@ module g6lc_apu_vgsys
                                   mp_req_ready[APU_MP_CTL]};
     assign {mp_req[APU_MP_EXEC],
             mp_req[APU_MP_OBJ], mp_req[APU_MP_RAST:APU_MP_PUMP],
-            mp_req[APU_MP_CTL]} = vgt_mp_req;
+            mp_req[APU_MP_CTL]} = vgt_mp_req[5:0];
     assign {vgt_mp_rsp_v[5],
             vgt_mp_rsp_v[4], vgt_mp_rsp_v[3:1], vgt_mp_rsp_v[0]} =
         {mp_rsp_valid[APU_MP_EXEC],
@@ -376,10 +434,35 @@ module g6lc_apu_vgsys
          mp_rsp_valid[APU_MP_RAST:APU_MP_PUMP],
          mp_rsp_valid[APU_MP_CTL]};
     assign {vgt_mp_rsp[5],
-            vgt_mp_rsp[4], vgt_mp_rsp[3:1], vgt_mp_rsp[0]} =
+            vgt_mp_rsp[4], vgt_mp_rsp[3:1],
+            vgt_mp_rsp[0]} =
         {mp_rsp[APU_MP_EXEC],
          mp_rsp[APU_MP_OBJ], mp_rsp[APU_MP_RAST:APU_MP_PUMP],
          mp_rsp[APU_MP_CTL]};
+    // Wave-8A extra raster apertures: vgtop mp[6+rp] <-> apmem
+    // APU_MP_N+rp for rp in 0..RastMpExtra-1 (empty when RastPipes==1).
+    for (genvar rp = 0; rp < RastMpExtra; rp++) begin : g_vgt_xmp
+      assign mp_req_valid[APU_MP_N + rp] = vgt_mp_req_v[6 + rp];
+      assign vgt_mp_req_rdy[6 + rp]      = mp_req_ready[APU_MP_N + rp];
+      assign mp_req[APU_MP_N + rp]       = vgt_mp_req[6 + rp];
+      assign vgt_mp_rsp_v[6 + rp]        = mp_rsp_valid[APU_MP_N + rp];
+      assign vgt_mp_rsp[6 + rp]          = mp_rsp[APU_MP_N + rp];
+    end
+    // CS-2c: dedicated ROP write-combiner apertures — vgtop mp
+    // [6+RastMpExtra+rp] <-> apmem [APU_MP_N+RastMpExtra+rp] for
+    // rp in 0..RopMpExtra-1 (empty when RopWcEn==0).
+    for (genvar rp = 0; rp < RopMpExtra; rp++) begin : g_vgt_xrop
+      assign mp_req_valid[APU_MP_N + RastMpExtra + rp] =
+          vgt_mp_req_v[6 + RastMpExtra + rp];
+      assign vgt_mp_req_rdy[6 + RastMpExtra + rp] =
+          mp_req_ready[APU_MP_N + RastMpExtra + rp];
+      assign mp_req[APU_MP_N + RastMpExtra + rp] =
+          vgt_mp_req[6 + RastMpExtra + rp];
+      assign vgt_mp_rsp_v[6 + RastMpExtra + rp] =
+          mp_rsp_valid[APU_MP_N + RastMpExtra + rp];
+      assign vgt_mp_rsp[6 + RastMpExtra + rp] =
+          mp_rsp[APU_MP_N + RastMpExtra + rp];
+    end
     g6lc_apu_vgtop #(
       .Enable(1'b1), .Rings(Rings), .Fences(Fences),
       .AliveTickLog2(AliveTickLog2), .WorkBudgetLog2(WorkBudgetLog2),
@@ -548,7 +631,8 @@ module g6lc_apu_vgsys_fixture
   parameter bit          InterpPipeEn    = 1'b0,
   parameter bit          RopWcEn         = 1'b0,
   parameter bit          VtxBurstEn      = 1'b0,
-  parameter int unsigned RastPipes       = 1
+  parameter int unsigned RastPipes       = 1,
+  parameter int unsigned MemChannels     = 1
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -567,8 +651,10 @@ module g6lc_apu_vgsys_fixture
   output logic            reset_done_o,
   output logic            idle_o,
   output logic            bus_fault_o,
-  output apu_dma_axi_req_t dma_req_o,
-  input  apu_dma_axi_resp_t dma_rsp_i,
+  // Seam-3: one AXI master per memory channel (MemChannels==1 -> a
+  // single-element array, bit-identical to the legacy scalar port).
+  output apu_dma_axi_req_t  dma_req_o [MemChannels-1:0],
+  input  apu_dma_axi_resp_t dma_rsp_i [MemChannels-1:0],
   input  logic [63:0]     guest_base_i,
   input  logic [63:0]     guest_bytes_i,
   input  logic [63:0]     ap_base_i,
@@ -624,5 +710,6 @@ module g6lc_apu_vgsys_fixture
     .InterpPipeEn(InterpPipeEn),
     .RopWcEn(RopWcEn),
     .VtxBurstEn(VtxBurstEn),
-    .RastPipes(RastPipes)) i_dut (.*);
+    .RastPipes(RastPipes),
+    .MemChannels(MemChannels)) i_dut (.*);
 endmodule

@@ -53,13 +53,24 @@ RES = {
 PRESETS = {
     "baseline": dict(cores=1, lanes=8, waves=32, tilebuf=0, vtxcache=0,
                      clearburst=1, scanquads=1, ifmalanes=2, ropfast=0,
-                     interpipe=0, vtxburst=0, rastpipes=1, mpburst=1, res="1080p"),
+                     interpipe=0, vtxburst=0, ropwc=0, rastpipes=1,
+                     memoutst=1, memch=1, texunit=0, wavepipe=0, mpburst=1,
+                     res="1080p"),
     "perf":     dict(cores=4, lanes=8, waves=32, tilebuf=1, vtxcache=32,
                      clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
-                     interpipe=1, vtxburst=1, rastpipes=2, mpburst=1, res="1080p"),
+                     interpipe=1, vtxburst=1, ropwc=1, rastpipes=2,
+                     memoutst=2, memch=1, texunit=1, wavepipe=1, mpburst=1,
+                     res="1080p"),
     "ultra":    dict(cores=8, lanes=8, waves=64, tilebuf=1, vtxcache=64,
                      clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
-                     interpipe=1, vtxburst=1, rastpipes=2, mpburst=1, res="2560x1080"),
+                     interpipe=1, vtxburst=1, ropwc=1, rastpipes=4,
+                     memoutst=4, memch=2, texunit=1, wavepipe=1, mpburst=1,
+                     res="2560x1080"),
+    "max":      dict(cores=16, lanes=8, waves=64, tilebuf=1, vtxcache=64,
+                     clearburst=8, scanquads=2, ifmalanes=4, ropfast=1,
+                     interpipe=1, vtxburst=1, ropwc=1, rastpipes=8,
+                     memoutst=4, memch=4, texunit=1, wavepipe=1, mpburst=1,
+                     res="2560x1080"),
 }
 
 # --------------------------------------------------------------------------
@@ -124,8 +135,9 @@ TILEBUF_HIZ_REJECT = 0.20
 # cy (-0.9% further, sub-resolution here so the factor is unchanged).
 C_INTERP_FRAC      = 0.55
 IFMA4_INTERP_SC    = 0.50
-# Wave-4/5 InterpPipeEn: measured interp 1,213,291 -> 975,231 (-19.6% on top of IFMA4)
-INTERP_PIPE_SC     = 0.80
+# Wave-4/5/18/29 InterpPipeEn: measured interp 1,213,291 -> 975,231 (W5)
+# -> 926,031 (W18) -> 818,404 (W29 S_F_LE0/PXI/W0/DONE folds, 0.675x IFMA4)
+INTERP_PIPE_SC     = 0.68
 # FP10-C RopFastEn: the merge share (active-attachment scan + per-attachment
 # FS-out record reads) is the other ~45%; the priority skip + 2-beat NR1
 # read burst cut ~1/3 of it, and Wave-3 fuses S_ROP_WR+S_ROP_NX plus the
@@ -152,8 +164,20 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     ropfast = 1 if p.get("ropfast", 0) else 0
     ipipe   = 1 if (p.get("interpipe", 0) and ifma >= 4) else 0
     rpipes  = max(1, p.get("rastpipes", 1))
-    mpb     = 1 if p["mpburst"] else 0
-    occ     = wave_occ(waves)
+    mpb      = 1 if p["mpburst"] else 0
+    memoutst = max(1, int(p.get("memoutst", 1)))
+    memch    = max(1, int(p.get("memch", 1)))
+    ropwc    = 1 if p.get("ropwc", 0) else 0
+    texunit  = 1 if p.get("texunit", 0) else 0
+    wavepipe = 1 if p.get("wavepipe", 0) else 0
+    occ      = wave_occ(waves)
+    # Wave-11 CS-7 MemOutstPerPort (2.00x @2, 2.43x @4) + Wave-20 Seam 3
+    # MemChannels=2 (1.52x dual-channel throughput): hides fetch latency & BW.
+    mem_sc   = (1.0 if memoutst <= 1 else (0.78 if memoutst == 2 else 0.65)) * \
+               (1.0 if memch <= 1 else (0.67 if memch == 2 else 0.48))
+    # Wave-12/13/17/21 CS-4+CS-5: WavePipeEn (W_WB->W_PRE + RAW fwd) +
+    # TexUnitEn (4-tap quad-batch HW BC1..7 decode).
+    c_winst  = C_WAVE_INST * (0.89 if wavepipe else 1.0) * (0.93 if texunit else 1.0)
 
     # ---- CLEAR: colour + depth, 8 B/px total -> `pixels` 8-byte beats ----
     clear_beats = pixels                      # 2 clears x 4 B/px / 8 B
@@ -166,11 +190,11 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     vtx_hit    = min(VTX_CACHE_MAX_HIT, (vtxc / VTX_CACHE_FULL)
                      * VTX_CACHE_MAX_HIT) if vtxc else 0.0
     vtx_shaded = vtx_refs * (1.0 - vtx_hit)
-    fetch_cy   = (C_VTX_FETCH_BURST if mpb else C_VTX_FETCH_SOLO)
+    fetch_cy   = (C_VTX_FETCH_BURST if mpb else C_VTX_FETCH_SOLO) * mem_sc
     vtx_fetch  = vtx_shaded * fetch_cy
     # VS shader: vs_insts ~ 8 (transform+mul); lane-instr throughput.
     vs_insts   = 8.0
-    vs_rate    = cores * lanes * occ / C_WAVE_INST      # vtx lane-instr/cy
+    vs_rate    = cores * lanes * occ / c_winst          # vtx lane-instr/cy
     vs_cy      = (vtx_shaded * vs_insts) / vs_rate
     setup_cy   = tris * C_SETUP_TRI / (1.0 + 0.5 * (cores - 1))
     vertex_cy  = vtx_fetch + vs_cy + setup_cy
@@ -187,7 +211,7 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     # share ~1/3 at RopFastEn=1.  The on-chip tile buffer keeps depth/colour
     # merges in SRAM rather than DRAM, worth ~25% on the covered term.
     interp_sc = (IFMA4_INTERP_SC * (INTERP_PIPE_SC if ipipe else 1.0)) if ifma >= 4 else 1.0
-    merge_sc  = ROP_FAST_MERGE_SC if ropfast else 1.0
+    merge_sc  = (ROP_FAST_MERGE_SC if ropfast else 1.0) * (0.91 if ropwc else 1.0)
     covered_cy   = (eff_fragments * C_SCAN_FRAG *
                     (C_INTERP_FRAC * interp_sc +
                      (1.0 - C_INTERP_FRAC) * merge_sc) *
@@ -199,14 +223,18 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     empty_quads   = max(0.0, scanned_quads - covered_quads)
     # RP5 dual-quad skip halves the empty-span walk when both quads empty.
     empty_walk    = empty_quads * C_SCAN_EMPTY_QUAD / squads
-    # Wave-6 RastPipes cluster: pixel scan/interp/merge partitions across
-    # disjoint 16-row tile strips, capped by shared mp port contention.
-    rpipe_sc      = 1.0 if rpipes == 1 else (1.45 if rpipes == 2 else 1.55)
+    # Wave-6/9/10 RastPipes cluster: pixel scan/interp/merge partitions
+    # across disjoint tiles.  Wave-9 2D {y[4],x[4]} 16x16 partitioning made
+    # 4 pipes genuinely scale (measured tb_g6lc_apu_rast 4p=1,062,126 cy,
+    # 1.34x over 2p and 1.76x over 1p) vs the old 1D strips where 4p==2p.
+    # Shared shader/mp/front-end still caps it sub-linearly, so 4p lands
+    # ~2.0x scan throughput (vs 1.45x @2p) rather than ideal 4x.
+    rpipe_sc      = 1.0 if rpipes == 1 else (1.45 if rpipes == 2 else (2.00 if rpipes == 4 else 2.65))
     scan_cy       = (covered_cy + empty_walk) / rpipe_sc
 
     # ---- FRAGMENT SHADE --------------------------------------------------
     frags    = eff_fragments
-    fs_rate  = cores * lanes * occ / C_WAVE_INST      # frag lane-instr/cy
+    fs_rate  = cores * lanes * occ / c_winst          # frag lane-instr/cy
     frag_cy  = (frags * fs_insts) / fs_rate
 
     # ---- ROP / WRITEBACK --------------------------------------------------
@@ -299,7 +327,7 @@ def main():
     ap.add_argument("--mpburst",    type=int, default=None)
     args = ap.parse_args()
 
-    order = ["baseline", "perf", "ultra"] if args.preset == "all" \
+    order = ["baseline", "perf", "ultra", "max"] if args.preset == "all" \
         else [args.preset]
     rows = []
     for name in order:

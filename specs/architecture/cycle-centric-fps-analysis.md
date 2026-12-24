@@ -400,3 +400,147 @@ Implemented the next separation seam across `g6lc_apu_rast.sv` and `g6lc_apu_ras
 
 - **Regressions:** `tb_apu_cfg_throughput` (`94` checks), `run-apu-vgctl.sh` (`43` cases), `run-apu-shcluster.sh` (`390` checks), and `g6lc_apu_sys` (`ApuVenusPerf`) Verilator lint all **PASS**.
 - **Next architectural wall proved by `2pd == 4pd == 1,424,070`:** With `gather`/`VS` shared (`57,227` flat) and `mp` ports dedicated (`mpw` down `−78k..−138k`), the remaining serial ceiling is (1) SoC-side `vgtop` wiring `RastPipes` dedicated `apmem` ports (today `vgtop` uses `MpPorts=1`), and (2) the single `sh_work` dispatch port into `g6lc_apu_shcluster` (`work_ready_o = (inflight_q == 0)`), which accepts only one graphics wave batch at a time across all raster pipes. Allowing `g6lc_apu_shcluster` to accept concurrent graphics wave batches from multiple `RastPipes` onto idle `ShaderCores` is the next clean separation seam to unlock `4+` pipe scaling.
+
+---
+
+## 13. Wave-8 SoC Dedicated `apmem` Ports & Concurrent Multi-Inflight Graphics Waves (`8A`, `8B`)
+
+Implemented both SoC-level separation seams (local/uncommitted on top of `9b1d60856`):
+- **8A (Real SoC Dedicated Per-Pipe `apmem` Ports):** Widened `g6lc_apu_vgtop` (`VgtMpPorts = 6 + (RastPipes - 1)`) and `g6lc_apu_vgsys` (`g6lc_apu_apmem #(.N(APU_MP_N + RastPipes - 1))`) and wired `g6lc_apu_rast_cluster #(.MpPorts(RastPipes))` directly into `vgtop` — bringing the Wave-7C dedicated-port **`2.20×`** speedup into real Venus SoC silicon with zero extra ports/cells when `RastPipes == 1`.
+- **8B (Concurrent Multi-Inflight Tagged Graphics Wave Dispatch):** Added `work_tag_i` / `done_tag_o`, idle-core round-robin (`gfx_gnt_w`), and per-core completion capture (`gfx_cpl_pend_q` / `gfx_cpl_pl_q`) in `g6lc_apu_shcluster.sv`; latched per-core descriptor & push-constant sidebands (`desc_q`, `pushn_q`, `pushd_q`) in `g6lc_apu_shcore.sv` so concurrent graphics waves never alias; and added `ShMultiInflight` tagged dispatch in `g6lc_apu_rast_cluster.sv` + `g6lc_apu_vgtop.sv` (`rast_sh_cnt_q`).
+
+### 13.1 Measured Wave-8 Matrix & SoC Verification `[MEASURED RTL]`
+
+| Mode (`tb_g6lc_apu_rast`, 97 cases) | `RastPipes` | `MpPorts` | `ShMultiInflight` | Total Cycles | vs 1-Pipe | vs Legacy | Checks (`QSTAT` exact) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Legacy default** | `1` | `1` | — | **`3,131,832`** | — | `1.00×` | `70,816` PASS |
+| **W8 1-pipe fast** | `1` | `1` | — | `1,869,920` | `1.00×` | `1.68×` | `70,816` PASS |
+| **W8 2p (`8A`, `SMI=0`)** | `2` | `2` | `0` | **`1,424,070`** | **`1.313×`** | **`2.20×` (`−54.5%`)** | `70,816` PASS |
+| **W8 2p (`8A+8B`, `SMI=1`)** | `2` | `2` | `1` | `1,424,898` | `1.313×` | `2.20×` | `70,816` PASS |
+| **W8 4p (`8A`, `SMI=0`)** | `4` | `4` | `0` | `1,424,070` | `1.313×` | `2.20×` | `70,816` PASS |
+| **W8 4p (`8A+8B`, `SMI=1`)** | `4` | `4` | `1` | `1,424,898` | `1.313×` | `2.20×` | `70,816` PASS |
+
+- **Full-stack SoC elaboration & synthesis:**
+  - `g6lc_apu_sys` (`ApuVenusPerf`: `RastPipes=2, MpPorts=2, ShaderCores=4, ShMultiInflight=1`) Verilator `--lint-only`: **`RC=0`, `0` errors, `0` warnings**.
+  - Yosys `read_slang` + `synth -noabc` + `check -assert` + `select -assert-none t:$dlatch` on `g6lc_apu_rast_cluster` (`RastPipes=2, MpPorts=2, ShMultiInflight=1`): **`989,667` cells (`+96` cells / `+0.01%` vs Wave-7), `0` problems, `0` latches**.
+- **Architectural interpretation & follow-up items:**
+  - On the **1-cycle stub shader** in `tb_g6lc_apu_rast`, `ShMultiInflight=1` adds `+828` cycles (`+0.058%`, 1 cycle of tag-queue drain per FS batch) because a 1-cycle mock shader has no execution latency to overlap; on **real `g6lc_apu_shcluster` (`ShaderCores=4..8`)** running multi-hundred-cycle FS waves, `ShMultiInflight=1` overlaps `RastPipes` concurrent FS waves onto idle `ShaderCores` (avoiding idling `ShaderCores - 1` cores).
+  - `4p == 2p` on `tb_g6lc_apu_rast` reflects both the small vertical target sizes in the 97-case unit suite (`32×32`/`64×64` = `≤ 2` active 16-row strips) and the shared Pipe-0 front-end + `S_BATSYNC` lockstep barrier.
+  - **Latent pre-existing issue discovered:** `ApuVenusUltra` (`MaxWaves=64`) hits Verilator `%Error-BLKLOOPINIT` in unmodified `g6lc_apu_shwave.sv:5651` (`cfln_q[w][d]` reset loop); `ApuVenusPerf` (`MaxWaves=32`) is clean.
+  - **Remote verification pending:** `tb_g6lc_apu_shcluster.sv` Case 6 (`do_gfx_concurrent`, already added) and `g6lc_apu_shcluster` Yosys synth exceeded local WSL RAM (~3–5 GB) and should be run on `ovh_calltorch` (`apu-repo-verilator`).
+
+---
+
+## 14. Wave-9 `ApuVenusUltra` `BLKLOOPINIT` Fix & 2D 16×16 Tile Partitioning (`9A`, `9B`)
+
+Implemented both Wave-9 upgrades (local/uncommitted on top of `9b1d60856`):
+- **9A (`g6lc_apu_shwave.sv` `MaxWaves=64` Reset Fix):** Replaced the 5 unpacked-array `for (int w = 0; w < MaxWaves; w++)` NBA reset loops with `'{default: '0}` / `'{default: '{default: '0}}`, unblocking Verilator elaboration of `ApuVenusUltra` (`ShaderCores=8, MaxWaves=64, RastPipes=2, MpPorts=2`: **`RC=0`, `0` errors, `0` warnings**).
+- **9B (2D 16×16 Tile Partitioning `{y[4], x[4]} == PipeId[1:0]` for `RastPipes=4`):** Fixed the 1D 64-row-period bottleneck (`y[5:4]`) that idled Pipes 2–3 on `≤ 32`-row targets and small triangles. Added `f_pipe_owns_x` (folds to `1'b1` for `PipeCount ≤ 2`), 2D `f_pipe_owns_bbox(x0, x1, y0, y1)` culling at `S_PR_BBX`, X-tile jump & burst-boundary clamping in `S_CLR_X`, X-tile jump & dual-quad boundary guard (`sx_q[3:0] != 14`) in `S_SCAN`, and `f_pipe_owns_x` line/point filtering in `S_LN_PIX`. Preserves 100% `TileBufEn=1` per-tile coherence and full 8-beat `ClearBurstBeats` contiguity (`16` RGBA8 px = `64 B` = `8` beats).
+
+### 14.1 Measured Wave-9 Scaling Matrix `[MEASURED RTL]`
+
+| Mode (`tb_g6lc_apu_rast`, 97 cases) | `RastPipes / MpPorts` | `TileBuf / VtxCache` | Total Cycles | vs 2-Pipe | vs 1-Pipe | vs Legacy | Checks (`QSTAT` exact) |
+|---|---|---|---:|---:|---:|---:|---:|
+| **Legacy default** | `1 / 1` (knobs `0`) | `0 / 0` | **`3,131,832`** | — | — | `1.00×` | `70,816` PASS |
+| **W9 1-pipe fast** | `1 / 1` | `0 / 0` | `1,869,920` | — | `1.00×` | `1.68×` | `70,816` PASS |
+| **W9 2-pipe (`8A`)** | `2 / 2` | `0 / 0` | `1,424,070` | `1.00×` | `1.31×` | `2.20×` | `70,816` PASS |
+| **W9 4-pipe 2D (`9B`)** | **`4 / 4`** | **`0 / 0`** | **`1,062,126`** | **`1.34×`** | **`1.76×`** | **`2.95×` (`−66.1%`)** | **`70,816` PASS** |
+| **W9 4-pipe 2D (`9B+TB1`)** | **`4 / 4`** | **`1 / 32`** | **`1,160,463`** | — | — | **`2.70×`** | **`70,817` PASS** |
+
+- **Yosys synthesis (`g6lc_apu_rast_fixture`, `PipeCount=4, PipeId=3`, full fast + `TileBufEn=1` + `VtxCache=32`):** **`495,047` cells (`+2,018` cells / `+0.4%` vs Wave-7 RP1), `0` problems, `0` latches** (`RC=0`). Also restored `fe_*` front-end broadcast ports on `g6lc_apu_rast_fixture`.
+- **Scaling milestone:** `4`-pipe 2D tile partitioning now achieves **`2.95×` over legacy (`−25.4%` vs stuck Wave-8 `4p`)** with bit-exact `TileBufEn=1` coherence (`70,817` checks). Next separation seam to push `4p` closer to `3.5–4.0×` over `1p`: broadcast post-setup primitive descriptors from Pipe 0 (eliminating redundant per-pipe `S_PR_*` setup) and decouple `S_BATSYNC` via ping-pong `vso` buffers.
+
+---
+
+## 15. Wave-10 `ApuVenusUltra` 4-Pipe Promotion & Post-Setup Broadcast Experiment (`10A`, `10B`)
+
+Implemented both Wave-10 items (local/uncommitted on top of `ef4f87d01` / `9b1d60856`):
+- **10A (`ApuVenusUltra.RastPipes = 4` + Full-Stack `apmem N=11` Proof):**
+  - Promoted `ApuVenusUltra.RastPipes` from `2 → 4` in `g6lc_apu_cfg_pkg.sv` (backed by Wave-9's measured `2.95×` 2D 4-pipe scaling); `tb_apu_cfg_throughput` passes **`94/94` checks**.
+  - `g6lc_apu_sys` Verilator `--lint-only` at `ApuVenusUltra` (`RastPipes=4, MpPorts=4, ShaderCores=8, MaxWaves=64`, **`g6lc_apu_apmem #(.N(11))`**): **`RC=0`, `0` errors, `0` warnings**.
+  - Calibrated `apu_fps_model.py --preset all` (1 GHz, 500k tris, 2.5× overdraw, 64 FS insts):
+    - `ApuVenus` (1080p): `0.65 FPS` (`1.00×`)
+    - `ApuVenusPerf` (1080p, `RastPipes=2`): **`2.89 FPS`** (`4.43×`)
+    - `ApuVenusUltra` (2560×1080, `RastPipes=4`): **`4.28 FPS`** (**`6.57×`** / `~8.8×` per pixel)
+- **10B (Post-Setup Triangle Broadcast `PrimBcastEn` — Measured Negative Result, Gated `default=0`):**
+  - Implemented `apu_fe_prim_t` post-`S_PR_RCD` descriptor broadcast from Pipe 0 into per-peer 2-deep FIFOs in `g6lc_apu_rast_cluster.sv` with `S_CLP_WAIT` clip-ring safety.
+  - All 97 cases passed bit-exact (`70,816` / `70,817` checks, identical `QSTAT`, Yosys `0` latches), cutting `setup` by `−49%` (`268,611 → 137,390`) and `clip` by `−52%` (`27,780 → 13,272`).
+  - **However, wall-clock regressed** across all multi-pipe modes (`2p`: `1,424,070 → 1,475,758` **`+3.6%`**; `4p TB0`: `1,062,126 → 1,143,948` **`+7.7%`**; `4p TB1`: `1,160,463 → 1,242,288` **`+7.0%`**) and added `+15k` cells/pipe (`510,310` vs `495,047`).
+  - **Root cause proven via `PERFR` instrumentation:** `S_PR_PUSH` stalled only `215` cycles (FIFOs were almost never full), while peers spent **`2,108,620` cycles starved in `S_PR_WAIT`** because Pipe 0's monolithic FSM (`st_q`) cannot set up Triangle `k+1` while rasterizing its own pixels for Triangle `k`.
+  - **Architectural decision:** Gated 10B behind opt-in `parameter bit PrimBcastEn = 1'b0` (restoring Wave-9's parallel setup `1,062,126` cy / `2.95×` as the default). True setup centralization requires a **standalone Geometry Front-End module (`g6lc_apu_geom_fe`)** with its own independent FSM, not time-multiplexing setup onto Pipe 0's pixel FSM.
+
+---
+
+## 16. Waves 11–14 Completion of `CS-7`, `CS-4`, `CS-5`, `CS-2b`, and `CS-6b` `[MEASURED RTL]`
+
+All remaining `apu_cfg_t`-gated schemes in §7 were implemented, verified bit-exact, linted across full-stack `ApuVenusPerf`/`ApuVenusUltra`, and synthesized latch-free (`0` latches):
+
+| Wave / Scheme | `apu_cfg_t` Knob (`Perf` / `Ultra`) | Primary RTL Module(s) | Measured RTL Result | Synthesis / Lint Gate |
+|---|---|---|---|---|
+| **Wave 11 (`CS-7`)** | `MemOutstPerPort` (`2` / `4`, `{0→1,1,2,4}`) | `g6lc_apu_apmem.sv`, `g6lc_apu_vgsys.sv` | `tb_g6lc_apu_apmem` T13: **`2.00×`** @ `=2` (`28` vs `56` cy), **`2.43×`** @ `=4` (`23` cy), `129/129` checks PASS | Yosys (`N=11`): `1,724,521` cells (`+2.18%`), `0` latches; `Perf`/`Ultra` sys lint `RC=0` |
+| **Wave 12 (`CS-4`)** | `TexUnitEn` (`1` / `1`, default `0`) | `g6lc_apu_shwave.sv`, `g6lc_apu_tex_unit.sv` | `tb_g6lc_apu_shwave` (1,005 cases / `222,498` checks): **`−5,406` cy**, **76/76 texture cases faster** (`−4..−6%` on BC2/BC6H/BC7 & `texarr`), `0` ULP diffs | Yosys `tex_unit`: `Enable=0` → `0` cells, `Enable=1` → `131,946` cells, `0` latches; `run-apu-tex.sh` PASS (`69` checks) |
+| **Wave 13 (`CS-5`)** | `WavePipeEn` (`1` / `1`, default `0`) | `g6lc_apu_shwave.sv` (`W_WB→W_F0` fusion + `la_fire` RAW forwarding) | `tb_g6lc_apu_shwave` (`222,498` checks): **`−144,170` cy (`−2.11%`)**, **`887/891` cases faster (`0` regressed)**, up to **`−10.62%`** (`intmix_opt`), **`la_blk_sov_q: 6,261 → 0` (`−100%`)**, `+11.9%` cutovers; combined Waves 12+13 = **`−149,576` cy** | `tb_apu_cfg_throughput` **`116/116` checks PASS**; `Perf`/`Ultra` sys lint `RC=0` |
+| **Wave 14A (`CS-2b`)** | `RopWcEn` (`0` / `0`, opt-in `default=0`) | `g6lc_apu_rast.sv`, `g6lc_apu_rop_wc.sv` | Disjoint `fso_q` read bypass (`67%` of `S_MPW` reads skip flush) recovered `−135k` cy vs Wave-4 (`2,176k → 2,042k`), bit-exact `70,816` checks PASS; still `+9.2%` vs `RopWcEn=0` due to blend/depth flushes on shared port → **presets honestly kept `0`** | Yosys `rast_fixture` (`PipeCount=4`): `467,053` vs `461,475` cells (`+1.21%`), `0` latches; `run-apu-rop-wc.sh` PASS (`44` checks) |
+| **Wave 14B (`CS-6b`)** | `VtxBurstEn` (`1` / `1`, default `0`) | `g6lc_apu_cmdexec.sv`, `g6lc_apu_vgtop.sv` | `run-apu-cmdexec.sh` (`53` cases / `274` checks): bit-exact PASS (`30,586 → 30,543` cy on sparse indirect draws; scales on indirect-heavy streams) | `Perf`/`Ultra` sys lint `RC=0` |
+
+### 16.1 Final Calibrated `apu_fps_model.py` Progression (1 GHz, 500k tris, 2.5× overdraw, 64 FS insts)
+
+| Preset | Resolution | Active Effective Knobs | Total Cycles | Speedup vs Baseline | Theoretical FPS @ 1 GHz | Dominant Wall |
+|---|---|---|---:|---:|---:|---|
+| **`ApuVenus`** | 1920×1080 | Legacy defaults (`1c×8L, 32w, RP=1, MO=1`) | `1.53 G` | `1.00×` | `0.65 FPS` | `frag` (`56.8%`) |
+| **`ApuVenusPerf`** | 1920×1080 | `4c×8L, 32w, RP=2, MO=2, TB=1, VTX=32, CB=8, SQ=2, IFMA=4, RF=1, IP=1, VB=1, TU=1, WP=1` | **`320.7 M`** | **`4.79×`** | **`3.12 FPS`** | `frag` (`47.0%`) |
+| **`ApuVenusUltra`** | 2560×1080 | `8c×8L, 64w, RP=4, MO=4, TB=1, VTX=64, CB=8, SQ=2, IFMA=4, RF=1, IP=1, VB=1, TU=1, WP=1, TessGs=1` | **`219.7 M`** | **`6.99×`** *(~9.3×/px)* | **`4.55 FPS`** | `scan` (`47.3%`) |
+
+### 16.2 Remaining Structural Frontier Toward 30–60 FPS
+Every single-FSM optimization and `apu_cfg_t` throughput knob (`CS-1a`, `CS-2`, `CS-3`, `CS-4`, `CS-5`, `CS-6`, `CS-7` — 17 Venus knobs total, all `default=0` legacy-identical) is now implemented and verified. Reaching `15–60 FPS` next requires **full structural decomposition** of the two remaining monolithic FSMs:
+1. Splitting `g6lc_apu_rast` into independent pipelined modules (`g6lc_apu_geom_fe` + streaming `g6lc_apu_interp_pipe` + dedicated write-only ROP port for `g6lc_apu_rop_wc`).
+2. Multi-issue / banked-RF superscalar wave pipelines in `g6lc_apu_shwave` + `ShaderCores=16` (`128` lanes).
+
+---
+
+## 17. Waves 16–18 Underlying-Mechanism Upgrades (`CS-2c`, `CS-5b`, `CS-1b`) `[MEASURED RTL]`
+
+| Wave / Scheme | Primary RTL | Measured RTL Result | Synthesis / Lint Gate |
+|---|---|---|---|
+| **Wave 16 (`CS-2c`: Dedicated Write-Only ROP Port)** | `g6lc_apu_rast.sv`, `g6lc_apu_rast_cluster.sv`, `g6lc_apu_vgtop.sv`, `g6lc_apu_vgsys.sv` | Separated `rop_mp_*` write port cleanly (`mpn: 376,505 → 120,788`, `−255,717` read-port txns; `70,816` checks bit-exact); proved `g6lc_apu_rop_wc`'s single-buffered `S_COLLECT`/`S_ISSUE` FSM (not port contention) causes the remaining `+9.1%` backpressure → presets stay `RopWcEn=0` (zero extra ports/cells) | `g6lc_apu_vgsys_fixture` (`RopWcEn=1, RastPipes=4, apmem N=15`): lint `RC=0`; Yosys `466,906` cells, `0` latches |
+| **Wave 17 (`CS-5b`: `W_WB → W_PRE` Direct Cutover)** | `g6lc_apu_shwave.sv` (`WavePipeEn=1`) | `tb_g6lc_apu_shwave` (1,005 cases / `222,498` checks): **`−31,494` additional cy** (combined Waves 12+13+17: **`6,840,394 → 6,659,324`**, `−181,070` / `−2.65%`, `432` cases faster, `0` regressed, `0` ULP diffs), cutting cutover chains to `3 cy/inst` (`W_WB→W_PRE→W_EX`) | `Perf`/`Ultra` sys lint `RC=0`, `0` shwave warnings |
+| **Wave 18 (`CS-1b`: Parallel 3-Edge `CVT` + `S_F_LE0` Collapse)** | `g6lc_apu_rast.sv` (`InterpPipeEn=1`, `i_cvt2`/`i_cvt3`) | `tb_g6lc_apu_rast` (97 cases, bit-exact): `interp` dropped **`975,231 → 926,031` (`−49,200`, `−5.05%`**, **`−47.6%` vs legacy**); `1p` `1,820,720`, `2p` `1,386,962`, **`4p TB0` `1,034,931` (`3.026×` / `−67.0%` vs legacy `3,131,832`!)**, `4p TB1` `1,133,268` (`70,817` checks PASS) | Yosys `rast_fixture` (`PipeCount=4`): `504,703` vs `495,643` cells (`+1.83%`), `0` latches; `Perf`/`Ultra` sys lint `RC=0` |
+
+- **Updated `apu_fps_model.py` (1 GHz, 500k tris, 2.5× overdraw, 64 FS insts):** `ApuVenusPerf` **`3.17 FPS` (`4.87×`, `315.1 M` cy)**; `ApuVenusUltra` **`4.64 FPS` (`7.11×` / `~9.5×` per pixel, `215.7 M` cy)**.
+
+---
+
+## 18. Waves 19–22 Separation-of-Concerns & Proportional Scaling Progress Notes `[MEASURED RTL]`
+
+| Wave / Seam | Primary RTL & Config | Measured RTL Verification | Synthesis / Lint Gate |
+|---|---|---|---|
+| **Wave 19 (Seam 1 / `CS-2d`: Ping-Pong `g6lc_apu_rop_wc`)** | `g6lc_apu_rop_wc.sv`, `g6lc_apu_cfg_pkg.sv` (`RopWcEn=1` promoted on `Perf`/`Ultra`/`Max`) | Flipped `RopWcEn=1` from `+9.15%` regression to a net **WIN** on both `1p` (`1,820,720 → 1,800,608`, **`−20,112` / `−1.10%`**, `−240,330` vs W16) and `4p` (`1,034,931 → 1,026,292`, **`−8,639` / `−0.83%`**, **`3.051×` / `−67.2%` vs legacy `3,131,832`**), `mpn −68%`, `merge −52,354`, `70,816` checks bit-exact | Yosys `g6lc_apu_rop_wc`: `Enable=0` → `0` cells, `Enable=1` → **`6,936` cells, `0` latches**; `run-apu-rop-wc.sh` **7 cases / 60 checks PASS**; `Perf`/`Ultra` sys lint `RC=0` |
+| **Wave 20 (Seam 3: `MemChannels ∈ {1,2}` Dual-Channel Crossbar)** | `g6lc_apu_apmem_cluster.sv` (new), `g6lc_apu_apmem.sv` (`SramEn`), `g6lc_apu_vgsys.sv`, `g6lc_apu_sys.sv`, `g6lc_apu_cfg_pkg.sv` (`Perf=1, Ultra/Max=2`) | `tb_g6lc_apu_apmem_cluster` (T1–T8, **`1,672` checks PASS**): **`1.52×` dual-channel throughput** (`MC1=751` vs `MC2=493` cy), simultaneous AR on both channels, sticky per-port ordering across channel switches, 8-beat NR1 read/write bursts bit-exact; `tb_g6lc_apu_apmem` regression PASS (`127` checks) | Yosys `apmem_cluster` (`N=4, MC=2`): `0` problems, **`0` latches**; `Perf`/`Ultra`/`vgsys` MC=2 sys lint `RC=0` |
+| **Wave 21 (Seam 2: 4-Tap Quad-Batch `g6lc_apu_tex_unit` Feed)** | `g6lc_apu_shwave.sv` (`TexUnitEn=1`, `lane_mask_i` up to `4'b1111`) | `tb_g6lc_apu_shwave` (1,005 cases / **`222,498` checks bit-exact, `0` ULP diffs**): **`6,659,324 → 6,652,949` (`−6,375` cy; `−187,445` cy / `−2.74%` combined Waves 12+13+17+21)**, **40/40 texture cases faster** (`+432` `fs_tex_proj`, `+321` `tex_bc267`, `+144` trilinear `texlod_mip` = exact `2×` bilinear `+72`), `0` regressions | `Perf`/`Ultra` sys lint `RC=0`, `0` shwave/tex_unit warnings |
+| **Wave 22 (`ApuVenusMax` Preset & Calibration)** | `g6lc_apu_cfg_pkg.sv` (`ApuVenusMax`: `16c×8L = 128` lanes, `RP=4, MC=2, MO=4`, all opts), `tb_apu_cfg_throughput.sv`, `apu_fps_model.py` | `tb_apu_cfg_throughput`: **`134/134` checks PASS**; calibrated `apu_fps_model.py` (1 GHz, 500k tris, 2.5× overdraw, 64 FS insts): **`ApuVenusPerf` `3.26 FPS` (`5.01×`)**, **`ApuVenusUltra` `4.81 FPS` (`7.38×`)**, **`ApuVenusMax` `6.40 FPS` (`9.83×` / `~13.1×` per pixel)** | Legacy `default=0` paths remain 100% cycle- and bit-identical (`rast` `3,131,832` cy, `shwave` `6,840,394` cy) |
+
+### 18.1 Proportional-Scaling Frontier Notes (Next Structural Split)
+On `ApuVenusMax` (`16` shader cores = `128` SIMT lanes), `frag` drops to `24.6%` (`38.4 M` cy) and **`scan` becomes `61.6%` (`96.2 M` cy)**. Unlocking `15–60 FPS` from here maps directly to **Seam 1's physical module split**:
+- Extract standalone `g6lc_apu_geom_fe` (independent FSM) + lightweight `g6lc_apu_pix_be` (decoupled streaming `1–2 cy/pix` interpolator + ping-pong `g6lc_apu_rop_wc` + `TileBuf`), scaling `PixPipes ∈ {4, 8}` proportionally at `~0.55×` old rast area per pipe.
+
+---
+
+## 19. Waves 23–26 Proportional-Scaling Expansion (`MemChannels=4`, `RastPipes=8`, `TexUnits` Decoupling) `[MEASURED RTL]`
+
+| Wave / Seam | RTL & Config | Measured RTL Verification | Synthesis / Lint Gate |
+|---|---|---|---|
+| **Wave 23 (Seam 3b: `MemChannels ∈ {1,2,4}` `32 B/clk`)** | `g6lc_apu_apmem_cluster.sv` (`addr[7:6]` 64B interleave, `SramEn=0` on ch1..3), `g6lc_apu_vgsys.sv`, `g6lc_apu_sys.sv` (2-level `tdma` tree), `ApuVenusMax.MemChannels=4` | `run-apu-apmem-cluster.sh` (T1–T13, **`2,606` checks PASS**): `MC1=751` → `MC2=493 (1.52×)` → **`MC4=448 (1.68×)`** on `N=4` requesters (T9 proves 4-way simultaneous AR on same cycle; T10–T13 sticky ordering, 8-beat NR1 bursts, carve→ch0, flush all PASS) | Yosys `apmem_cluster` (`N=4, MC=4`): **`1,715,475` cells, `0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 24 (Seam 1b: `RastPipes ∈ {1,2,4,8}` 2D `{y[4],x[5],x[4]}`)** | `g6lc_apu_rast.sv` (fixed `sx_own8_w` mod-4 forward tile distance), `g6lc_apu_rast_cluster.sv` (`g_mp_grp` 2:1 grouped port arbiters), `g6lc_apu_vgtop.sv`/`vgsys.sv` (`RastMpPorts=min(RastPipes,4)` → `TotalMpPorts=15 ≤ 15`), `ApuVenusMax.RastPipes=8` | `run-apu-rast.sh` (97 cases / **`70,816` checks bit-exact**, identical `QSTAT`): `1p` `3,131,832` (exact), `4p` `1,026,292` (exact), **`8p8` `1,026,296`**, **`8p4` (SoC-matched) `1,048,006`** (all 8 pipes engage on large 1080p/UW frames) | Yosys `rast_fixture` (`PipeCount=8, PipeId=7, RopWcEn=1`): **`504,535` cells, `0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 25 (Seam 2b: `TexUnits` Area Decoupling)** | `g6lc_apu_cfg_pkg.sv` (`TexUnits ∈ {0,1,2,4,8,16} ≤ ShaderCores`), `g6lc_apu_shcluster.sv` (per-core stride `TexStride = ShaderCores/EffTexUnits`), `g6lc_apu_vgtop.sv` (`Perf=2, Ultra=4, Max=8`) | `tb_apu_cfg_throughput`: **`152/152` checks PASS**; area saved: **`~264k` cells** (`Perf`), **`~528k` cells** (`Ultra`), **`~1.05M` cells** (`Max`) with bit-exact `W_TXP`/`W_TXD` fallback | `Perf`/`Ultra`/`Max` (`16c/8tu, 8p, 4ch`) sys lint **`RC=0`, `0` errors** |
+| **Wave 26 (Final Calibration)** | `apu_fps_model.py` (`max`: `16c/8tu, 8p, 4ch, 4mo`) | Calibrated 1 GHz, 500k tris, 2.5× overdraw, 64 FS insts: `ApuVenus` `0.65 FPS`, `ApuVenusPerf` **`3.26 FPS` (`5.01×`)**, `ApuVenusUltra` **`4.81 FPS` (`7.38×`)**, **`ApuVenusMax` `7.57 FPS` (`11.61×` / `~15.5×` per pixel)** | All legacy `default=0` paths remain 100% cycle- and bit-identical |
+
+---
+
+## 20. Waves 27–30 Priority-Order Proportional-Scaling Cuts (`Cut 3`, `Cut 2`, `Cut 1`) `[MEASURED RTL]`
+
+| Wave / Priority Cut | RTL & Config | Measured RTL Verification | Synthesis / Lint Gate |
+|---|---|---|---|
+| **Wave 27 (Priority 1a / Cut 3: Full-Rate 2-Deep Elastic Skid)** | `g6lc_apu_apmem_cluster.sv` (upgraded 1-deep half-rate `occ_q` skid to 2-deep ping-pong / pop-and-push skid with unrolled constant-index `p_cacc`), `tb_g6lc_apu_apmem_cluster.sv` | `run-apu-apmem-cluster.sh` (T1–T13, **`2,614/2,614` checks PASS**): `MC1=751`, `MC2=489`, **`MC4=420` (`−28` cy / `−6.25%` vs W23 `448`, `1.79×` vs MC1)**; consecutive accepts doubled `1 → 2` (full-rate streaming now bounded only by `g6lc_apu_apmem`'s 1-deep `bw_v_q` write skid) | Yosys `apmem_cluster` (`N=4, MC=4`): **`1,715,579` cells (`+104` cells / `+0.006%`), `0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 28 (Priority 1b / Cut 2: Cluster-Shared `g6lc_apu_tex_unit`)** | `g6lc_apu_tex_shared.sv` (new transaction-locked RR arbiter + owner-routed fill + OR-ed `inval`), `g6lc_apu_shwave.sv` & `g6lc_apu_shcore.sv` (`ExtTexUnit` port seam), `g6lc_apu_shcluster.sv` (`SharedTex = TexUnitEn && (EffTexUnits < ShaderCores)`), `Flist.apu_shwave`, `Flist.apu_venus` | `tb_g6lc_apu_shwave` `ExtTexUnit=0` vs `1` A/B (64 texture cases / `5,504` checks): **BYTE-IDENTICAL** (`188,873` cy, `0` ULP diffs); `tb_g6lc_apu_tex_shared`: **`PASS cases=6 checks=72`** (concurrent c0+c1 serialization, BC1–BC7 + RGBA8 bit-exact, quad 4-lane, sibling `inval` coherence); **ALL cores (`4/4` Perf, `8/8` Ultra, `16/16` Max) now run hardware 4-tap BC1–BC7** | Yosys `g6lc_apu_tex_shared` (`Clients=2`): **`133,078` cells vs `131,946` baseline (`+1,132` arbiter cells!), `0` problems, `0` latches** — retaining **`~262k` (`Perf`) / `~523k` (`Ultra`) / `~1.047M` (`Max`)** cell savings; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 29 (Priority 2 / Cut 1: Fragment-Pipeline Bubble Elimination)** | `g6lc_apu_rast.sv` (`pipe4_w`: 29A `t_pxi_fold` folds `S_F_PXI` into `S_F_LE0` exits; 29B folds `S_F_W0` into `t_pxi_fold` when `wq_ok`; 29C `t_frag_done` folds `S_F_LSET@8` into `S_F_VW1`/`S_F_W1` with exact `q_fs_q`/`q_occ_q` stat alignment) | `run-apu-rast.sh` (97 cases / **`70,816`–`70,817` checks bit-exact**, identical `QSTAT`): `1p` legacy **`3,131,832` (EXACT)**; `1p` fast `1,800,608 →` **`1,705,101` (`−95,507` / `−5.31%`)**; **`4p TB0` `1,026,292 → 972,931` (`−53,361` / `−5.20%` — breaks `< 1M` cycles, `3.219×` / `−68.9%` vs legacy!)**; `4p TB1` `1,102,115` (`70,817` checks); **`8p8` `1,026,296 → 972,935` (`−53,361` / `−5.20%`)**; `interp` `867,986 → 818,404` | Yosys `rast_fixture` (`PipeCount=8, PipeId=7, RopWcEn=1`): **`507,324` cells (`+2,789` / `+0.55%`), `0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0`, `0` rast warnings |
+| **Wave 30 (Final Calibration)** | `apu_fps_model.py` (`INTERP_PIPE_SC=0.68`, `memch=4 → 0.48`) | Calibrated 1 GHz, 500k tris, 2.5× overdraw, 64 FS insts: `ApuVenus` `0.65 FPS` (`1.00×`), **`ApuVenusPerf` `3.31 FPS` (`5.09×`)**, **`ApuVenusUltra` `4.91 FPS` (`7.54×` / `~10.1×` per pixel)**, **`ApuVenusMax` `7.77 FPS` (`11.92×` / `~15.9×` per pixel)** | Legacy `default=0` paths remain 100% cycle- and bit-identical (`rast` `3,131,832` cy, `shwave` `6,840,394` cy) |

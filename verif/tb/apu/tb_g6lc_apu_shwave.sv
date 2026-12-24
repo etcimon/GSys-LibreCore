@@ -39,7 +39,14 @@
 localparam int unsigned RECBASE = 32'hF0000;   // 960 KiB, 2 KiB/set
 
 module tb_g6lc_apu_shwave
-  #(parameter int unsigned RowCacheEntries = 1024);
+  #(parameter int unsigned RowCacheEntries = 1024,
+    parameter bit          TexUnitEn      = 1'b0,
+    parameter bit          WavePipeEn     = 1'b0,
+    // Wave-28 seam check: 1 = route the wave engine's tu_* client bundle to
+    // an external cluster-shared g6lc_apu_tex_shared (Clients=1) instead of
+    // the shwave-local i_tex_unit.  0 = legacy local unit (default, so all
+    // existing runs are unchanged).
+    parameter bit          ExtTexUnit     = 1'b0);
   import g6lc_apu_vn_pkg::*;
   import g6lc_apu_objtab_pkg::*;
   import g6lc_apu_sh_pkg::*;
@@ -142,7 +149,25 @@ module tb_g6lc_apu_shwave
   logic [7:0]   mem_wstrb;
   logic [63:0]  mem_rdata;
 
+  // Wave-28 ExtTexUnit seam: the wave engine's tu_* client bundle.  The
+  // *_o outputs feed the external shared unit (when ExtTexUnit=1) and the
+  // *_i inputs come back from it; when ExtTexUnit=0 the *_i inputs are tied
+  // to the same constants as before (the local i_tex_unit ignores them).
+  logic            tu_o_inval, tu_o_rv, tu_o_isbc;
+  logic [3:0]      tu_o_lm, tu_o_bcfmt;
+  logic [4:0]      tu_o_aniso;
+  logic [3:0][63:0] tu_o_blk;
+  logic [3:0][1:0] tu_o_tx, tu_o_ty;
+  logic            tu_o_frdy, tu_o_frspv;
+  logic [127:0]    tu_o_frspd;
+  logic            tu_i_rrdy, tu_i_rspv, tu_i_rspf16;
+  logic [3:0][3:0][15:0] tu_i_rsprgba;
+  logic            tu_i_freqv;
+  logic [63:0]     tu_i_faddr;
+
   g6lc_apu_shcore #(.Enable(1), .PerfCountersEn(1), .OrderedQuadsEn(1),
+                    .TexUnitEn(TexUnitEn), .WavePipeEn(WavePipeEn),
+                    .ExtTexUnit(ExtTexUnit),
                     .RowCacheEntries(RowCacheEntries)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .wr_en_i(wr_en), .wr_slot_i(wr_slot), .wr_addr_i(wr_addr),
@@ -166,7 +191,47 @@ module tb_g6lc_apu_shwave
     .ot_cpl_valid_i(otb_cv), .ot_cpl_ready_o(), .ot_cpl_i(otb_cpl),
     .op_req_valid_o(), .op_req_ready_i(1'b0), .op_req_o(),
     .op_cpl_valid_i(1'b0), .op_cpl_i('0),
+    .tu_inval_o(tu_o_inval), .tu_req_valid_o(tu_o_rv),
+    .tu_lane_mask_o(tu_o_lm), .tu_is_bc_o(tu_o_isbc),
+    .tu_bc_fmt_o(tu_o_bcfmt), .tu_aniso_taps_o(tu_o_aniso),
+    .tu_blk_addr_o(tu_o_blk), .tu_tx_o(tu_o_tx), .tu_ty_o(tu_o_ty),
+    .tu_fill_req_ready_o(tu_o_frdy), .tu_fill_rsp_valid_o(tu_o_frspv),
+    .tu_fill_rsp_data_o(tu_o_frspd),
+    .tu_req_ready_i(tu_i_rrdy), .tu_rsp_valid_i(tu_i_rspv),
+    .tu_rsp_rgba_i(tu_i_rsprgba), .tu_rsp_is_fp16_i(tu_i_rspf16),
+    .tu_fill_req_valid_i(tu_i_freqv), .tu_fill_addr_i(tu_i_faddr),
     .sm_busy_o());
+
+  // External cluster-shared texture unit for the ExtTexUnit=1 arm.  A
+  // Clients=1 g6lc_apu_tex_shared is exactly the module the cluster
+  // instantiates per core-group; wiring it here exercises the real shared
+  // request/fill/response path through the tu_* port bundle.  The fill side
+  // is serviced by the wave engine's own W_TUF* 128-bit line fetch (the same
+  // mem_rv/mem_rdata model), exactly as the local i_tex_unit's fill was.
+  if (ExtTexUnit) begin : g_ext_tu
+    g6lc_apu_tex_shared #(
+      .Enable(1'b1), .CacheSets(32), .MaxAniso(16), .Clients(1)
+    ) ext_tu (
+      .clk_i(clk), .rst_ni(rst_n),
+      .req_valid_i(tu_o_rv), .lane_mask_i(tu_o_lm), .is_bc_i(tu_o_isbc),
+      .bc_fmt_i(tu_o_bcfmt), .aniso_taps_i(tu_o_aniso),
+      .blk_addr_i(tu_o_blk), .tx_i(tu_o_tx), .ty_i(tu_o_ty),
+      .inval_i(tu_o_inval),
+      .fill_rdy_i(tu_o_frdy), .fill_rsp_valid_i(tu_o_frspv),
+      .fill_rsp_data_i(tu_o_frspd),
+      .req_ready_o(tu_i_rrdy), .rsp_valid_o(tu_i_rspv),
+      .rsp_rgba_o(tu_i_rsprgba), .rsp_is_fp16_o(tu_i_rspf16),
+      .fill_req_valid_o(tu_i_freqv), .fill_addr_o(tu_i_faddr),
+      .perf_hits_o(), .perf_misses_o()
+    );
+  end else begin : g_no_ext_tu
+    assign tu_i_rrdy    = 1'b0;
+    assign tu_i_rspv    = 1'b0;
+    assign tu_i_rsprgba = '0;
+    assign tu_i_rspf16  = 1'b0;
+    assign tu_i_freqv   = 1'b0;
+    assign tu_i_faddr   = '0;
+  end
 
   // §12.3 3d-d: ObjTab READSLOT stub for record memory-handle
   // resolve.  The record writer names handle {gen:1,slot:1} and puts
@@ -270,6 +335,13 @@ module tb_g6lc_apu_shwave
     .ot_cpl_valid_i(1'b0), .ot_cpl_ready_o(), .ot_cpl_i('0),
     .op_req_valid_o(), .op_req_ready_i(1'b0), .op_req_o(),
     .op_cpl_valid_i(1'b0), .op_cpl_i('0),
+    .tu_inval_o(), .tu_req_valid_o(), .tu_lane_mask_o(), .tu_is_bc_o(),
+    .tu_bc_fmt_o(), .tu_aniso_taps_o(), .tu_blk_addr_o(), .tu_tx_o(),
+    .tu_ty_o(), .tu_fill_req_ready_o(), .tu_fill_rsp_valid_o(),
+    .tu_fill_rsp_data_o(),
+    .tu_req_ready_i(1'b0), .tu_rsp_valid_i(1'b0), .tu_rsp_rgba_i('0),
+    .tu_rsp_is_fp16_i(1'b0), .tu_fill_req_valid_i(1'b0),
+    .tu_fill_addr_i('0),
     .sm_busy_o());
 
   // continuous Enable=0 quiet monitor — sticky flag; the failure is

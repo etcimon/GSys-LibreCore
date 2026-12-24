@@ -979,9 +979,35 @@ package g6lc_apu_cfg_pkg;
     logic        InterpPipeEn;     // CS-1 interp state fusion (needs IFMA>=4)
     logic        RopWcEn;          // CS-2 NR1 write-combiner on the wq
     logic        VtxBurstEn;       // CS-6 multi-beat vertex gather burst
-    // Wave-6 separation-of-concerns: parallel raster pipes. 0->1, else
-    // {1,2,4} (g6lc_apu_rast_cluster fan-out over 16-row screen strips).
-    int unsigned RastPipes;        // 0->1, else {1,2,4}
+    // Wave-6/Seam-1b separation-of-concerns: parallel raster pipes.
+    // 0->1, else {1,2,4,8} (g6lc_apu_rast_cluster fan-out; 8 = 2D
+    // {y[4],x[5:4]} 16x16 tile partition).
+    int unsigned RastPipes;        // 0->1, else {1,2,4,8}
+    // CS-7 multi-outstanding per-port apmem: single-beat non-carve AXI
+    // requests pipeline up to this many outstanding transactions per mp
+    // port (same AXI id, AXI4 same-id in-order).  0->1, else {1,2,4}.
+    int unsigned MemOutstPerPort;  // 0->1, else {1,2,4}
+    // Seam-3 dual-channel memory crossbar (g6lc_apu_apmem_cluster):
+    // independent g6lc_apu_apmem slices behind 64B-line-interleaved AXI
+    // channels.  0->1, else {1,2}; 2 doubles aggregate bandwidth to
+    // 16 B/clk and doubles the AXI id budget.  Venus-only.
+    int unsigned MemChannels;      // 0->1, else {1,2,4}
+    // CS-4 quad-parallel texture unit (g6lc_apu_tex_unit): decode-on-miss
+    // BC1..BC7 + uncompressed sampler cache wired into the shwave W_TX*
+    // texel fetch. 0 = legacy W_TXP/W_TXF*/W_TXT*/W_TXD path (bit- and
+    // cycle-identical); Venus-only.
+    logic        TexUnitEn;
+    // Seam-2b area-proportional texture-unit decoupling: number of
+    // g6lc_apu_tex_unit instances shared across ShaderCores (cores c with
+    // c % (ShaderCores/eff) == 0 own one).  0 = 1-per-core (legacy);
+    // else pow2 in [1, ShaderCores].  Requires TexUnitEn; Venus-only.
+    int unsigned TexUnits;
+    // CS-5 wave-pipe IPC: fuses the W_WB->W_NEXT retire bubble into W_WB
+    // (W_WB->W_F0 when the scheduler pick is known) and forwards the
+    // W_WB single-write result into the la_fire lookahead operand window
+    // (same-wave RAW bypass). 0 = legacy W_WB->W_NEXT->W_F0 + serial
+    // same-wave front-end (bit- and cycle-identical); Venus-only.
+    logic        WavePipeEn;
     // HostVisible (hvis): RESOURCE_CREATE_BLOB map into that SHM and CTX_CREATE context_init Venus. Default-off. FeatureVirgl stays illegal.
     logic        HvisEn;
     // VenusCs (vncs): HOST_VISIBLE ring CREATE_MODULE/DISPATCH into SpirvSubset. Default-off. FeatureVirgl stays illegal.
@@ -1748,6 +1774,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2370,6 +2401,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2996,6 +3032,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -3617,6 +3658,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4238,6 +4284,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4859,6 +4910,11 @@ package g6lc_apu_cfg_pkg;
       RopWcEn:            1'b0,
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -5052,9 +5108,14 @@ package g6lc_apu_cfg_pkg;
     c.InterpFmaLanes  = unsigned'(4);
     c.RopFastEn       = 1'b1;
     c.InterpPipeEn    = 1'b1;
-    c.RopWcEn         = 1'b0;
+    c.RopWcEn         = 1'b1;
     c.VtxBurstEn      = 1'b1;
     c.RastPipes       = unsigned'(2);
+    c.MemOutstPerPort = unsigned'(2);
+    c.MemChannels     = unsigned'(1);
+    c.TexUnitEn       = 1'b1;
+    c.TexUnits        = unsigned'(2);
+    c.WavePipeEn      = 1'b1;
     return c;
   endfunction
   localparam apu_cfg_t ApuVenusPerf = apu_venus_perf_cfg();
@@ -5076,12 +5137,32 @@ package g6lc_apu_cfg_pkg;
     c.InterpFmaLanes  = unsigned'(4);
     c.RopFastEn       = 1'b1;
     c.InterpPipeEn    = 1'b1;
-    c.RopWcEn         = 1'b0;
+    c.RopWcEn         = 1'b1;
     c.VtxBurstEn      = 1'b1;
-    c.RastPipes       = unsigned'(2);
+    c.RastPipes       = unsigned'(4);
+    c.MemOutstPerPort = unsigned'(4);
+    c.MemChannels     = unsigned'(2);
+    c.TexUnitEn       = 1'b1;
+    c.TexUnits        = unsigned'(4);
+    c.WavePipeEn      = 1'b1;
     return c;
   endfunction
   localparam apu_cfg_t ApuVenusUltra = apu_venus_ultra_cfg();
+
+  // Max throughput preset on 2560x1080 UW-FHD: 16 shader cores x 8 lanes
+  // (128 SIMT lanes), 64 waves, 4 raster pipes, 4 interleaved memory
+  // channels (32 B/clk), 4 outstanding/port, ping-pong ROP write
+  // combiner, quad tex unit, wave pipe.
+  function automatic apu_cfg_t apu_venus_max_cfg();
+    apu_cfg_t c;
+    c             = ApuVenusUltra;
+    c.ShaderCores = unsigned'(16);
+    c.MemChannels = unsigned'(4);
+    c.RastPipes   = unsigned'(8);
+    c.TexUnits   = unsigned'(8);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusMax = apu_venus_max_cfg();
 
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
@@ -5118,6 +5199,19 @@ package g6lc_apu_cfg_pkg;
   endfunction
   function automatic int unsigned apu_eff_rast_pipes(input apu_cfg_t cfg);
     return (cfg.RastPipes == 0) ? 1 : cfg.RastPipes;
+  endfunction
+  function automatic int unsigned apu_eff_mem_outst(input apu_cfg_t cfg);
+    return (cfg.MemOutstPerPort == 0) ? 1 : cfg.MemOutstPerPort;
+  endfunction
+  function automatic int unsigned apu_eff_mem_channels(input apu_cfg_t cfg);
+    return (cfg.MemChannels == 0) ? 1 : cfg.MemChannels;
+  endfunction
+  // Seam-2b: effective texture-unit count.  TexUnitEn off -> 0; a 0 TexUnits
+  // selects the legacy 1-per-core shape (ShaderCores units); otherwise the
+  // explicit pow2 count (already legality-capped at ShaderCores).
+  function automatic int unsigned apu_eff_tex_units(input apu_cfg_t cfg);
+    if (!cfg.TexUnitEn) return 0;
+    return (cfg.TexUnits == 0) ? apu_eff_shader_cores(cfg) : cfg.TexUnits;
   endfunction
 
   function automatic bit addr_aligned(
@@ -5206,7 +5300,8 @@ package g6lc_apu_cfg_pkg;
           cfg.ClearBurstBeats != 0 || cfg.ScanQuadsPerClk != 0 ||
           cfg.TessGsEn || cfg.InterpFmaLanes != 0 || cfg.RopFastEn ||
           cfg.InterpPipeEn || cfg.RopWcEn || cfg.VtxBurstEn ||
-          cfg.RastPipes != 0)
+          cfg.RastPipes != 0 || cfg.MemOutstPerPort != 0 || cfg.MemChannels != 0 ||
+          cfg.TexUnitEn || cfg.TexUnits != 0 || cfg.WavePipeEn)
         return 1'b0;
     end else begin
       if (cfg.ShaderCores != 0 && !(pow2(cfg.ShaderCores) &&
@@ -5229,9 +5324,26 @@ package g6lc_apu_cfg_pkg;
       // requires the 4-lane FMA array; RopWcEn/VtxBurstEn are free knobs.
       if (cfg.InterpPipeEn && apu_eff_interp_fma_lanes(cfg) < 4)
         return 1'b0;
-      // Wave-6: the raster cluster fans out over {1,2,4} parallel pipes.
+      // Seam-1b: the raster cluster fans out over {1,2,4,8} parallel
+      // pipes (8 = 2D {y[4],x[5:4]} 16x16 tile partition).
       if (!(cfg.RastPipes == 0 || cfg.RastPipes == 1 ||
-            cfg.RastPipes == 2 || cfg.RastPipes == 4)) return 1'b0;
+            cfg.RastPipes == 2 || cfg.RastPipes == 4 ||
+            cfg.RastPipes == 8)) return 1'b0;
+      // CS-7: per-port apmem multi-outstanding over {1,2,4}.
+      if (!(cfg.MemOutstPerPort == 0 || cfg.MemOutstPerPort == 1 ||
+            cfg.MemOutstPerPort == 2 || cfg.MemOutstPerPort == 4))
+        return 1'b0;
+      // Seam-3b: address-interleaved memory channels {1,2,4} (0->1).
+      if (!(cfg.MemChannels == 0 || cfg.MemChannels == 1 ||
+            cfg.MemChannels == 2 || cfg.MemChannels == 4)) return 1'b0;
+      // Seam-2b: texture-unit count decoupled from shader cores.  Requires
+      // TexUnitEn; 0 = 1-per-core, else pow2 in [1, ShaderCores].
+      if (cfg.TexUnitEn) begin
+        if (!(cfg.TexUnits == 0 ||
+              (pow2(cfg.TexUnits) && cfg.TexUnits >= 1 &&
+               cfg.TexUnits <= apu_eff_shader_cores(cfg))))
+          return 1'b0;
+      end else if (cfg.TexUnits != 0) return 1'b0;
     end
     if (!cfg.Enable) return 1'b1;
     if (cfg.NumQueues != APU_NUM_QUEUES) return 1'b0;

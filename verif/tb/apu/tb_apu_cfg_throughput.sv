@@ -39,6 +39,11 @@ module tb_apu_cfg_throughput;
       "ropwc":      c.RopWcEn         = (val != 0);
       "vtxburst":   c.VtxBurstEn      = (val != 0);
       "rastpipes":  c.RastPipes       = int'(val);
+      "memoutst":   c.MemOutstPerPort = int'(val);
+      "memchannels": c.MemChannels    = int'(val);
+      "texunit":    c.TexUnitEn       = (val != 0);
+      "texunits":   c.TexUnits        = int'(val);
+      "wavepipe":   c.WavePipeEn      = (val != 0);
       default:      return 1'bx;
     endcase
     return apu_cfg_legal(c);
@@ -56,6 +61,7 @@ module tb_apu_cfg_throughput;
     // ApuBadVirglGrant is an *illegal* preset by design (bad grant) — skip.
     chk(apu_cfg_legal(ApuVenusPerf),          "ApuVenusPerf legal");
     chk(apu_cfg_legal(ApuVenusUltra),         "ApuVenusUltra legal");
+    chk(apu_cfg_legal(ApuVenusMax),           "ApuVenusMax legal");
 
     // ---- preset knob values ------------------------------------------------
     chk(ApuVenusPerf.ShaderCores==4  && ApuVenusPerf.ShaderLanes==8 &&
@@ -70,12 +76,51 @@ module tb_apu_cfg_throughput;
         ApuVenusUltra.InterpFmaLanes==4 && ApuVenusUltra.RopFastEn,
         "ApuVenusUltra knobs");
     chk(ApuVenusPerf.InterpFmaLanes==4 && ApuVenusPerf.RopFastEn &&
-        ApuVenusPerf.InterpPipeEn && !ApuVenusPerf.RopWcEn &&
+        ApuVenusPerf.InterpPipeEn && ApuVenusPerf.RopWcEn &&
         ApuVenusPerf.VtxBurstEn && ApuVenusPerf.RastPipes==2,
-        "ApuVenusPerf FP6-B/FP10-C/Wave4/Wave6 knobs");
-    chk(ApuVenusUltra.InterpPipeEn && !ApuVenusUltra.RopWcEn &&
-        ApuVenusUltra.VtxBurstEn && ApuVenusUltra.RastPipes==2,
-        "ApuVenusUltra Wave4/Wave6 knobs");
+        "ApuVenusPerf FP6-B/FP10-C/Wave4/Wave6/CS-2d knobs");
+    chk(ApuVenusUltra.InterpPipeEn && ApuVenusUltra.RopWcEn &&
+        ApuVenusUltra.VtxBurstEn && ApuVenusUltra.RastPipes==4,
+        "ApuVenusUltra Wave4/Wave6/Wave10/CS-2d knobs");
+    // CS-7: per-port memory outstanding depth.  Legacy presets stay 0
+    // (effective 1); Perf=2, Ultra=4.
+    chk(ApuVenusPerf.MemOutstPerPort==2 && ApuVenusUltra.MemOutstPerPort==4 &&
+        ApuVenus.MemOutstPerPort==0 && ApuVenusDisplay.MemOutstPerPort==0 &&
+        ApuVenusDisplayUwfhd.MemOutstPerPort==0 && ApuHarness.MemOutstPerPort==0 &&
+        ApuSchedBoth.MemOutstPerPort==0 && ApuOff.MemOutstPerPort==0 &&
+        ApuP1Transport.MemOutstPerPort==0,
+        "MemOutstPerPort presets");
+    // Seam-3 MemChannels: Perf=1 (single), Ultra=2 (dual 16B/clk),
+    // every legacy preset 0 (effective 1).
+    chk(ApuVenusPerf.MemChannels==1 && ApuVenusUltra.MemChannels==2 &&
+        ApuVenus.MemChannels==0 && ApuVenusDisplay.MemChannels==0 &&
+        ApuVenusDisplayUwfhd.MemChannels==0 && ApuHarness.MemChannels==0 &&
+        ApuSchedBoth.MemChannels==0 && ApuOff.MemChannels==0 &&
+        ApuP1Transport.MemChannels==0,
+        "MemChannels presets");
+    // CS-4 TexUnitEn: 1 on Perf/Ultra, 0 on every legacy preset.
+    chk(ApuVenusPerf.TexUnitEn && ApuVenusUltra.TexUnitEn &&
+        !ApuVenus.TexUnitEn && !ApuVenusDisplay.TexUnitEn &&
+        !ApuVenusDisplayUwfhd.TexUnitEn && !ApuHarness.TexUnitEn &&
+        !ApuSchedBoth.TexUnitEn && !ApuOff.TexUnitEn &&
+        !ApuP1Transport.TexUnitEn,
+        "TexUnitEn presets");
+    // Seam-2b TexUnits: texture-unit count decoupled from shader cores —
+    // Perf=2 (4c), Ultra=4 (8c), Max=8 (16c); every legacy preset 0.
+    chk(ApuVenusPerf.TexUnits==2 && ApuVenusUltra.TexUnits==4 &&
+        ApuVenusMax.TexUnits==8 &&
+        ApuVenus.TexUnits==0 && ApuVenusDisplay.TexUnits==0 &&
+        ApuVenusDisplayUwfhd.TexUnits==0 && ApuHarness.TexUnits==0 &&
+        ApuSchedBoth.TexUnits==0 && ApuOff.TexUnits==0 &&
+        ApuP1Transport.TexUnits==0,
+        "TexUnits presets");
+    // CS-5 WavePipeEn: 1 on Perf/Ultra, 0 on every legacy preset.
+    chk(ApuVenusPerf.WavePipeEn && ApuVenusUltra.WavePipeEn &&
+        !ApuVenus.WavePipeEn && !ApuVenusDisplay.WavePipeEn &&
+        !ApuVenusDisplayUwfhd.WavePipeEn && !ApuHarness.WavePipeEn &&
+        !ApuSchedBoth.WavePipeEn && !ApuOff.WavePipeEn &&
+        !ApuP1Transport.WavePipeEn,
+        "WavePipeEn presets");
     // every other preset keeps the new knobs at legacy 0
     chk(ApuVenus.InterpFmaLanes==0 && !ApuVenus.RopFastEn &&
         !ApuVenus.InterpPipeEn && !ApuVenus.RopWcEn && !ApuVenus.VtxBurstEn &&
@@ -103,12 +148,30 @@ module tb_apu_cfg_throughput;
         apu_eff_rop_wc_en(ApuVenus)==0 &&
         apu_eff_vtx_burst_en(ApuVenus)==0, "eff wave4 0->off");
     chk(apu_eff_interp_pipe_en(ApuVenusUltra)==1 &&
-        apu_eff_rop_wc_en(ApuVenusPerf)==0 &&
+        apu_eff_rop_wc_en(ApuVenusPerf)==1 &&
+        apu_eff_rop_wc_en(ApuVenusUltra)==1 &&
         apu_eff_vtx_burst_en(ApuVenusPerf)==1, "eff wave4 perf/ultra=on");
     chk(apu_eff_rast_pipes(ApuVenus)==1 &&
         apu_eff_rast_pipes(ApuVenusDisplay)==1 &&
         apu_eff_rast_pipes(ApuVenusPerf)==2 &&
-        apu_eff_rast_pipes(ApuVenusUltra)==2, "eff rastpipes presets");
+        apu_eff_rast_pipes(ApuVenusUltra)==4 &&
+        apu_eff_rast_pipes(ApuVenusMax)==8, "eff rastpipes presets");
+    chk(apu_eff_mem_outst(ApuVenus)==1 &&
+        apu_eff_mem_outst(ApuVenusPerf)==2 &&
+        apu_eff_mem_outst(ApuVenusUltra)==4 &&
+        apu_eff_mem_outst(ApuOff)==1, "eff memoutst presets");
+    chk(apu_eff_mem_channels(ApuVenus)==1 &&
+        apu_eff_mem_channels(ApuVenusPerf)==1 &&
+        apu_eff_mem_channels(ApuVenusUltra)==2 &&
+        apu_eff_mem_channels(ApuVenusMax)==4 &&
+        apu_eff_mem_channels(ApuOff)==1, "eff memchannels presets");
+    // Seam-2b: eff tex units — TexUnitEn off -> 0; presets Perf=2/Ultra=4/
+    // Max=8; a 0 TexUnits would select ShaderCores (legacy 1-per-core).
+    chk(apu_eff_tex_units(ApuVenus)==0 &&
+        apu_eff_tex_units(ApuOff)==0 &&
+        apu_eff_tex_units(ApuVenusPerf)==2 &&
+        apu_eff_tex_units(ApuVenusUltra)==4 &&
+        apu_eff_tex_units(ApuVenusMax)==8, "eff texunits presets");
 
     // ---- VenusEn base: each knob's legal values ----------------------------
     // ShaderCores: 0 or pow2 in {1,2,4,8,16}
@@ -160,15 +223,54 @@ module tb_apu_cfg_throughput;
     // additionally requires the quad-FMA array (IFMA>=4).
     chk(legal_with(ApuVenus,"ropwc",1),     "ropwc 1 ok");
     chk(legal_with(ApuVenus,"vtxburst",1),  "vtxburst 1 ok");
-    // Wave-6: RastPipes fans the rasterizer out over {1,2,4} pipes;
-    // 0 selects the single-pipe default.  3/5/8/... are illegal.
+    // Seam-1b: RastPipes fans the rasterizer out over {1,2,4,8} pipes
+    // (8 = 2D 16x16 tile partition); 0 selects the single-pipe default.
+    // 3/5/6/7/16/... are illegal.
     chk(legal_with(ApuVenus,"rastpipes",0), "rastpipes 0 ok");
     chk(legal_with(ApuVenus,"rastpipes",1), "rastpipes 1 ok");
     chk(legal_with(ApuVenus,"rastpipes",2), "rastpipes 2 ok");
     chk(legal_with(ApuVenus,"rastpipes",4), "rastpipes 4 ok");
+    chk(legal_with(ApuVenus,"rastpipes",8), "rastpipes 8 ok");
     chk(!legal_with(ApuVenus,"rastpipes",3), "rastpipes 3 illegal");
     chk(!legal_with(ApuVenus,"rastpipes",5), "rastpipes 5 illegal");
-    chk(!legal_with(ApuVenus,"rastpipes",8), "rastpipes 8 illegal");
+    chk(!legal_with(ApuVenus,"rastpipes",16), "rastpipes 16 illegal");
+    // CS-7 MemOutstPerPort: 0 (legacy->1) or {1,2,4}; 3/5/8/... illegal.
+    chk(legal_with(ApuVenus,"memoutst",0), "memoutst 0 ok");
+    chk(legal_with(ApuVenus,"memoutst",1), "memoutst 1 ok");
+    chk(legal_with(ApuVenus,"memoutst",2), "memoutst 2 ok");
+    chk(legal_with(ApuVenus,"memoutst",4), "memoutst 4 ok");
+    chk(!legal_with(ApuVenus,"memoutst",3), "memoutst 3 illegal");
+    chk(!legal_with(ApuVenus,"memoutst",5), "memoutst 5 illegal");
+    chk(!legal_with(ApuVenus,"memoutst",8), "memoutst 8 illegal");
+    // Seam-3b MemChannels: 0 (legacy->1) or {1,2,4}; 3/8+ illegal.
+    chk(legal_with(ApuVenus,"memchannels",0), "memchannels 0 ok");
+    chk(legal_with(ApuVenus,"memchannels",1), "memchannels 1 ok");
+    chk(legal_with(ApuVenus,"memchannels",2), "memchannels 2 ok");
+    chk(legal_with(ApuVenus,"memchannels",4), "memchannels 4 ok");
+    chk(!legal_with(ApuVenus,"memchannels",3), "memchannels 3 illegal");
+    chk(!legal_with(ApuVenus,"memchannels",8), "memchannels 8 illegal");
+    // CS-4 TexUnitEn: a single bit, legal only under VenusEn.
+    chk(legal_with(ApuVenus,"texunit",0), "texunit 0 ok");
+    chk(legal_with(ApuVenus,"texunit",1), "texunit 1 ok (venus)");
+    chk(legal_with(ApuVenusPerf,"texunit",1), "perf texunit ok");
+    // CS-5 WavePipeEn: a single bit, legal only under VenusEn.
+    chk(legal_with(ApuVenus,"wavepipe",0), "wavepipe 0 ok");
+    chk(legal_with(ApuVenus,"wavepipe",1), "wavepipe 1 ok (venus)");
+    chk(legal_with(ApuVenusPerf,"wavepipe",1), "perf wavepipe ok");
+    // Seam-2b TexUnits: 0 = 1-per-core; else pow2 in [1, ShaderCores] and
+    // requires TexUnitEn.  ApuVenus has TexUnitEn=0 -> any nonzero illegal.
+    chk(legal_with(ApuVenus,"texunits",0),  "texunits 0 ok");
+    chk(!legal_with(ApuVenus,"texunits",2), "texunits needs TexUnitEn");
+    // Ultra base: TexUnitEn=1, ShaderCores=8 -> pow2 <= 8 legal.
+    chk(legal_with(ApuVenusUltra,"texunits",0), "texunits 0 ok (ultra)");
+    chk(legal_with(ApuVenusUltra,"texunits",1), "texunits 1 ok");
+    chk(legal_with(ApuVenusUltra,"texunits",2), "texunits 2 ok");
+    chk(legal_with(ApuVenusUltra,"texunits",8), "texunits 8 ok (==cores)");
+    chk(!legal_with(ApuVenusUltra,"texunits",3),  "texunits 3 illegal (non-pow2)");
+    chk(!legal_with(ApuVenusUltra,"texunits",5),  "texunits 5 illegal (non-pow2)");
+    chk(!legal_with(ApuVenusUltra,"texunits",16), "texunits 16 illegal (>cores)");
+    // Max base: ShaderCores=16 -> texunits 16 (=cores) is legal.
+    chk(legal_with(ApuVenusMax,"texunits",16), "texunits 16 ok (max cores)");
     // ApuVenus has InterpFmaLanes=0 (eff 2) -> InterpPipeEn=1 illegal.
     chk(!legal_with(ApuVenus,"interpipe",1), "interpipe needs ifma>=4");
     chk(legal_with(ApuVenusPerf,"interpipe",1), "perf interpipe ok");
@@ -201,14 +303,39 @@ module tb_apu_cfg_throughput;
     chk(!legal_with(ApuOff,"ropwc",1),      "off ropwc illegal");
     chk(!legal_with(ApuOff,"vtxburst",1),   "off vtxburst illegal");
     chk(!legal_with(ApuOff,"rastpipes",2),  "off rastpipes2 illegal");
+    chk(!legal_with(ApuOff,"memoutst",2),   "off memoutst2 illegal");
+    chk(!legal_with(ApuOff,"memchannels",1), "off memchannels1 illegal");
+    chk(!legal_with(ApuOff,"memchannels",2), "off memchannels2 illegal");
+    chk(!legal_with(ApuOff,"memchannels",4), "off memchannels4 illegal");
+    chk(!legal_with(ApuOff,"texunit",1),    "off texunit1 illegal");
+    chk(!legal_with(ApuP1Transport,"texunit",1), "p1 texunit1 illegal");
+    chk(!legal_with(ApuOff,"wavepipe",1),   "off wavepipe1 illegal");
+    chk(!legal_with(ApuP1Transport,"wavepipe",1), "p1 wavepipe1 illegal");
     chk(!legal_with(ApuP1Transport,"vtxcache",32), "p1 vtxcache32 illegal");
     // ...but all-zero throughput on a non-Venus base stays legal.
     chk(legal_with(ApuOff,"cores",0) && legal_with(ApuOff,"tilebuf",0) &&
         legal_with(ApuOff,"clearburst",0) && legal_with(ApuOff,"scanquads",0) &&
         legal_with(ApuOff,"ifmalanes",0) && legal_with(ApuOff,"ropfast",0) &&
         legal_with(ApuOff,"interpipe",0) && legal_with(ApuOff,"ropwc",0) &&
-        legal_with(ApuOff,"vtxburst",0) && legal_with(ApuOff,"rastpipes",0),
+        legal_with(ApuOff,"vtxburst",0) && legal_with(ApuOff,"rastpipes",0) &&
+        legal_with(ApuOff,"memoutst",0) && legal_with(ApuOff,"memchannels",0) &&
+        legal_with(ApuOff,"texunit",0) &&
+        legal_with(ApuOff,"wavepipe",0),
         "off all-zero throughput legal");
+
+    // ApuVenusMax (16 cores = 128 lanes, 8 rast pipes, 4 mem channels, all opts)
+    chk(apu_cfg_legal(ApuVenusMax), "ApuVenusMax legal");
+    chk(apu_eff_shader_cores(ApuVenusMax) == 16, "Max 16 cores");
+    chk(apu_eff_shader_lanes(ApuVenusMax) == 8, "Max 8 lanes");
+    chk(apu_eff_max_waves(ApuVenusMax) == 64, "Max 64 waves");
+    chk(apu_eff_rast_pipes(ApuVenusMax) == 8, "Max 8 rast pipes");
+    chk(ApuVenusMax.RastPipes == 8, "Max RastPipes field =8");
+    chk(apu_eff_mem_channels(ApuVenusMax) == 4, "Max 4 mem channels");
+    chk(ApuVenusMax.MemChannels == 4, "Max MemChannels field =4");
+    chk(apu_eff_mem_outst(ApuVenusMax) == 4, "Max 4 mem outst");
+    chk(apu_eff_rop_wc_en(ApuVenusMax) == 1'b1, "Max ropwc");
+    chk(ApuVenusMax.TexUnitEn == 1'b1 && ApuVenusMax.WavePipeEn == 1'b1,
+        "Max texunit+wavepipe");
 
     if (fails == 0)
       $display("PASS tb_apu_cfg_throughput checks=%0d", checks);

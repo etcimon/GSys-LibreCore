@@ -21,12 +21,19 @@ module tb_g6lc_apu_apmem;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_bus_pkg::*;
 
+  // CS-7: per-port multi-outstanding depth.  Override with
+  // -GMEMOUTST=<1|2|4> (APU_APMEM_VLFLAGS) to exercise the queue path;
+  // the default 1 is the legacy one-outstanding regression.
+  parameter int unsigned MEMOUTST = 1;
+
   localparam int unsigned N   = APU_MP_N;
   localparam bit            SLOTS = 1'b1;   // exercise the per-port path
   localparam int unsigned MEMW  = 8192;     // 64 KiB AXI window, 8 B/word
 
   bit clk = 0, rst_n = 0;
   always #5 clk = ~clk;
+  int unsigned cyc = 0;                 // free-running cycle counter (CS-7)
+  always @(posedge clk) cyc = cyc + 1;
 
   logic [N-1:0]        req_valid, req_ready, rsp_valid;
   apu_mp_req_t  [N-1:0] req;
@@ -56,7 +63,7 @@ module tb_g6lc_apu_apmem;
   assign vtx_en      = 1'b1;
 
   g6lc_apu_apmem #(.Enable(1'b1), .SlotsEn(SLOTS), .N(N),
-                   .VtxCacheEntries(8)) dut (
+                   .VtxCacheEntries(8), .MemOutstPerPort(MEMOUTST)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0), .flush_i(flush),
     .req_valid_i(req_valid), .req_ready_o(req_ready), .req_i(req),
     .rsp_valid_o(rsp_valid), .rsp_o(rsp),
@@ -200,12 +207,20 @@ module tb_g6lc_apu_apmem;
   // req[] array loses the narrow we/beats fields under some Verilator
   // schedulers, so concurrency is exercised by holding both req_valid lines
   // and advancing each port's wdata on its own req_ready strobe.
+  //
+  // Accepts are counted at POSEDGE: req_ready (bw_acc / cbw_acc / the
+  // header term) is exactly the DUT accept predicate and is high at
+  // precisely the posedge that captures a beat — header included — at
+  // both MemOutstPerPort==1 (immediate st_idle) and >1 (shadow-delayed),
+  // so each req_ready&&req_valid posedge is one captured beat.  req[] and
+  // req_valid are only mutated at NEGEDGE, so the just-accepted beat's
+  // wdata / the last beat's req_valid are never raced by a blocking write
+  // in the capture slot.  iX counts accepts; beat iX's wdata is dX+iX.
   task automatic wr_burst_pair(
       input int pA, input logic [63:0] baseA, input int nbA, input logic [63:0] dA,
       input int pB, input logic [63:0] baseB, input int nbB, input logic [63:0] dB);
     apu_mp_rsp_t rA, rB;
-    int cA, cB;
-    bit a_acc, b_acc;
+    int iA, iB;
     @(negedge clk);
     req[pA] = '{dom:1'b1, we:1'b1, beats:4'(nbA), addr:baseA,
                wdata:dA, wstrb:8'hff};
@@ -213,29 +228,18 @@ module tb_g6lc_apu_apmem;
                wdata:dB, wstrb:8'hff};
     req_valid[pA] = 1'b1;
     req_valid[pB] = 1'b1;
-    cA = 0; cB = 0;
-    // req_ready is sampled at negedge: it predicts the capture at the next
-    // posedge, and the beat's wdata must already be stable then.  Advance a
-    // port's wdata only AFTER that capture edge so the new value is never
-    // visible to the same posedge that consumed the previous one.
-    while ((cA < nbA) || (cB < nbB)) begin
-      @(negedge clk);
-      a_acc = req_ready[pA] && (cA < nbA);
-      b_acc = req_ready[pB] && (cB < nbB);
-      if (a_acc || b_acc) begin
-        @(posedge clk);              // the predicted captures land here
-        if (a_acc) begin
-          cA = cA + 1;
-          if (cA < nbA) req[pA].wdata = dA + 64'(cA);
-          else req_valid[pA] = 1'b0; // last beat accepted: drop valid now so
-        end                          // a slot returning to idle can't re-accept
-        if (b_acc) begin             // the stale burst header still on req[pB]
-          cB = cB + 1;
-          if (cB < nbB) req[pB].wdata = dB + 64'(cB);
-          else req_valid[pB] = 1'b0;
-        end
-      end
+    iA = 0; iB = 0;
+    while ((iA < nbA) || (iB < nbB)) begin
+      @(posedge clk);              // count this posedge's accept(s)
+      if (iA < nbA && req_valid[pA] && req_ready[pA]) iA = iA + 1;
+      if (iB < nbB && req_valid[pB] && req_ready[pB]) iB = iB + 1;
+      @(negedge clk);              // present next beat's wdata / drop valid
+      if (iA < nbA) req[pA].wdata = dA + 64'(iA);
+      else          req_valid[pA] = 1'b0;   // burst streamed: drop valid
+      if (iB < nbB) req[pB].wdata = dB + 64'(iB);
+      else          req_valid[pB] = 1'b0;   // before the slot can idle
     end
+    @(negedge clk);
     req_valid[pA] = 1'b0;
     req_valid[pB] = 1'b0;
     wait_rsp(pA, rA);
@@ -257,21 +261,21 @@ module tb_g6lc_apu_apmem;
                            input logic [63:0] d0);
     apu_mp_rsp_t r;
     int c;
-    bit acc;
     @(negedge clk);
     req[p] = '{dom:1'b1, we:1'b1, beats:4'(nb), addr:base, wdata:d0, wstrb:8'hff};
     req_valid[p] = 1'b1;
+    // Same accept discipline as wr_burst_pair: count each req_ready-high
+    // posedge (header + every cbw_acc beat) and present beat c's wdata at
+    // negedge only, so the captured data is never raced.  c counts accepts.
     c = 0;
     while (c < nb) begin
-      @(negedge clk);
-      acc = req_ready[p] && (c < nb);
-      if (acc) begin
-        @(posedge clk);              // this beat's capture edge
-        c = c + 1;
-        if (c < nb) req[p].wdata = d0 + 64'(c);
-        else        req_valid[p] = 1'b0;
-      end
+      @(posedge clk);              // this posedge's accept (header or beat)
+      if (c < nb && req_valid[p] && req_ready[p]) c = c + 1;
+      @(negedge clk);              // present next beat's wdata / drop valid
+      if (c < nb) req[p].wdata = d0 + 64'(c);
+      else        req_valid[p] = 1'b0;   // burst streamed: drop valid
     end
+    @(negedge clk);
     req_valid[p] = 1'b0;
     wait_rsp(p, r);
     check(r.err === 1'b0, "carve write burst rsp err");
@@ -297,6 +301,10 @@ module tb_g6lc_apu_apmem;
       req[5].dom=1'b1; req[5].we=1'b0; req[5].addr=64'h0080; req[5].wdata='0; req[5].wstrb='0;
       req[2].dom=1'b1; req[2].we=1'b0; req[2].addr=64'h0100; req[2].wdata='0; req[2].wstrb='0;
       req_valid = 8'h27;              // ports 0,1,2,5
+      // CS-7: req_ready now carries a 1-cycle eligibility-shadow latency,
+      // so hold req_valid until every port's req_ready has pulsed; the
+      // following posedge is the accept edge for all four slots at once.
+      while ((req_ready & 8'h27) != 8'h27) @(negedge clk);
       @(posedge clk);                // all four accept (slots idle)
       @(negedge clk);
       req_valid = 8'h00;
@@ -392,6 +400,9 @@ module tb_g6lc_apu_apmem;
       req[4].dom=1'b1; req[4].we=1'b1; req[4].addr=64'h0001_00e0; req[4].wdata=64'haaaa_bbbb_cccc_dddd; req[4].wstrb=8'hff;
       req[7].dom=1'b1; req[7].we=1'b1; req[7].addr=64'h0002_0050; req[7].wdata=64'h1234_5678_9abc_def0; req[7].wstrb=8'hff;
       req_valid = 8'hD4;                       // ports 2,4,6,7
+      // CS-7: hold req_valid until all four req_ready pulse (eligibility
+      // shadow latency); the next posedge accepts all four carve slots.
+      while ((req_ready & 8'hD4) != 8'hD4) @(negedge clk);
       @(posedge clk);                          // all four accept -> carve slots
       @(negedge clk);
       req_valid = 8'h00;
@@ -616,6 +627,64 @@ module tb_g6lc_apu_apmem;
       check(slv.ar_n == ar0 && slv.aw_n == aw0, "T12d vtx burst no AXI");
     end
 
+    // T13 (CS-7): per-port multi-outstanding single-beat reads.
+    // Pipelined: four back-to-back reads on port 0.  At MemOutstPerPort>=2
+    // every accept must land before the first R returns (proves >1 AXI
+    // transaction in flight on the same id) and the data returns in
+    // order; a serialized reference (one read fully retired before the
+    // next is issued) bounds the single-outstanding latency for the
+    // throughput comparison.  At MemOutstPerPort==1 the pipelined run is
+    // itself serialized, so only the in-order data checks apply.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic int unsigned acc_c [4], rsp_c [4];
+      automatic int unsigned c_pipe0, c_pipe1, c_ser0, c_ser1;
+      automatic int nacc;
+
+      // ---- pipelined burst: 4 reads back-to-back on port 0 ----
+      c_pipe0 = cyc;
+      nacc = 0;
+      for (int i = 0; i < 4; i++) begin
+        @(negedge clk);
+        req[0].dom=1'b1; req[0].we=1'b0; req[0].beats=4'd0;
+        req[0].addr=64'h5000 + 64'(i)*64'd8;
+        req[0].wdata='0; req[0].wstrb='0;
+        req_valid[0]=1'b1;
+        while (!req_ready[0]) @(negedge clk);
+        acc_c[i] = cyc; nacc++;
+        @(posedge clk); @(negedge clk);
+        req_valid[0]=1'b0;
+      end
+      for (int i = 0; i < 4; i++) begin
+        wait_rsp(0, r);
+        rsp_c[i] = cyc;
+        check(r.err===1'b0, "T13 pipelined read err");
+        check(r.rdata===expw(64'h5000 + 64'(i)*64'd8), "T13 in-order rdata");
+        check(r.last===1'b1, "T13 single last");
+      end
+      c_pipe1 = cyc;
+
+      // ---- serialized reference: retire each read before next issue ----
+      c_ser0 = cyc;
+      for (int i = 0; i < 4; i++) begin
+        rdq(0, 64'h6000 + 64'(i)*64'd8, r);
+        check(r.err===1'b0 && r.rdata===expw(64'h6000 + 64'(i)*64'd8),
+              "T13 serialized read");
+      end
+      c_ser1 = cyc;
+
+      if (MEMOUTST >= 2) begin
+        // all four accepts must precede the first response -> the queue
+        // held multiple same-id transactions in flight at once.
+        check(acc_c[3] < rsp_c[0],
+              "T13 all 4 accepts before first rsp (multi-outstanding)");
+        check(nacc == 4, "T13 four accepts");
+      end
+      $display("T13 MEMOUTST=%0d pipelined=%0dcy serialized=%0dcy speedup=%0.2fx",
+               MEMOUTST, c_pipe1-c_pipe0, c_ser1-c_ser0,
+               real'(c_ser1-c_ser0)/real'(c_pipe1-c_pipe0));
+    end
+
     check(n_fail == 0, "all checks passed");
     if (n_fail == 0)
       $display("PASS tb_g6lc_apu_apmem checks=%0d", n_checks);
@@ -689,6 +758,12 @@ module tb_apu_axi4_slv
   logic [7:0]       rd_len  [DEPTH];
   logic [7:0]       rd_beat [DEPTH];
   int               rd_tmr  [DEPTH];
+  // AR-accept order per slot: rd_seq = the ar_n value at accept.  The R
+  // channel drains the due slot with the smallest seq, i.e. global AR
+  // order — a superset of the AXI4 per-ID ordering the master relies on
+  // (lowest-slot-index arbitration could return same-id beats out of
+  // order once slots recycle).
+  int unsigned      rd_seq  [DEPTH];
   logic             r_vld;
   apu_dma_axi_r_chan_t rch;
   int               r_ch;
@@ -700,6 +775,7 @@ module tb_apu_axi4_slv
   logic [DEPTH-1:0] b_wpend;   // AW reserved, W beats still arriving
   logic [3:0]       b_id  [DEPTH];
   int               b_tmr [DEPTH];
+  int unsigned      b_seq [DEPTH];   // AW-accept order (AXI4 B ordering)
   logic             b_vld;
   apu_dma_axi_b_chan_t bch;
   int               b_ch;
@@ -770,8 +846,8 @@ module tb_apu_axi4_slv
       last_ar_addr <= '0; last_aw_addr <= '0;
       for (int i = 0; i < DEPTH; i++) begin
         rd_id[i] <= '0; rd_idx[i] <= '0; rd_tmr[i] <= 0;
-        rd_len[i] <= '0; rd_beat[i] <= '0;
-        b_id[i]  <= '0; b_tmr[i]  <= 0;
+        rd_len[i] <= '0; rd_beat[i] <= '0; rd_seq[i] <= 0;
+        b_id[i]  <= '0; b_tmr[i]  <= 0; b_seq[i] <= 0;
       end
     end else begin
       // ---- AR accept: allocate lowest free read slot ----
@@ -788,6 +864,7 @@ module tb_apu_axi4_slv
         rd_len[s_idx]  <= areq.ar.len;
         rd_beat[s_idx] <= '0;
         rd_tmr[s_idx]  <= RD_LAT;
+        rd_seq[s_idx]  <= ar_n;
         last_ar_addr   <= areq.ar.addr;
         ar_n <= ar_n + 1;
       end
@@ -812,6 +889,7 @@ module tb_apu_axi4_slv
           b_wpend[s_idx]<= 1'b1;               // B held until W completes
           b_id[s_idx]  <= areq.aw.id;
           b_tmr[s_idx]<= 0;                  // armed when last W beat lands
+          b_seq[s_idx] <= aw_n;
           last_aw_addr  <= areq.aw.addr;
           aw_n <= aw_n + 1;
           pw_act   <= 1'b1;
@@ -856,11 +934,14 @@ module tb_apu_axi4_slv
         if (b_act[i]  && b_tmr[i]  > 0) b_tmr[i]  <= b_tmr[i]  - 1;
       end
 
-      // ---- load next due R beat (lowest slot index) ----
+      // ---- load next due R beat: smallest AR-accept seq among due ----
+      // slots -> global AR order, which guarantees AXI4 per-ID ordering
+      // (same-id beats can never overtake an older same-id beat).
       if (!r_vld) begin
         s_idx = -1;
         for (int i = 0; i < DEPTH; i++)
-          if (s_idx < 0 && rd_act[i] && rd_tmr[i] == 0) s_idx = i;
+          if (rd_act[i] && rd_tmr[i] == 0 &&
+              (s_idx < 0 || rd_seq[i] < rd_seq[s_idx])) s_idx = i;
         if (s_idx >= 0) begin
           r_vld <= 1'b1;
           r_ch  <= s_idx;
@@ -885,11 +966,12 @@ module tb_apu_axi4_slv
         r_n <= r_n + 1;
       end
 
-      // ---- load next due B beat (skip slots still awaiting W beats) ----
+      // ---- load next due B beat: smallest AW-accept seq among due ----
       if (!b_vld) begin
         s_idx = -1;
         for (int i = 0; i < DEPTH; i++)
-          if (s_idx < 0 && b_act[i] && !b_wpend[i] && b_tmr[i] == 0) s_idx = i;
+          if (b_act[i] && !b_wpend[i] && b_tmr[i] == 0 &&
+              (s_idx < 0 || b_seq[i] < b_seq[s_idx])) s_idx = i;
         if (s_idx >= 0) begin
           b_vld <= 1'b1;
           b_ch  <= s_idx;

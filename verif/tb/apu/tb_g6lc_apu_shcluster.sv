@@ -53,6 +53,10 @@ module tb_g6lc_apu_shcluster;
   logic         pdsc_clr;
   logic [6:0]   push_n;
   logic [2047:0] push;
+  // Wave-8B tagged multi-inflight graphics dispatch: work_tag_i tags each
+  // accepted graphics wave; done_tag_o returns the completing wave's tag.
+  logic [2:0]   work_tag;
+  logic [2:0]   done_tag_a [NCONF];
 
   // ---- per-config DUT pins -------------------------------------------
   // outputs
@@ -112,6 +116,7 @@ module tb_g6lc_apu_shcluster;
       .disp_slot_i(disp_slot), .desc_i(desc),
       .pdsc_wr_i(pdsc_wr), .pdsc_clr_i(pdsc_clr),
       .push_n_i(push_n), .push_i(push),
+      .work_tag_i(work_tag), .done_tag_o(done_tag_a[g]),
       .busy_o(busy_a[g]), .mem_drain_o(drain_a[g]),
       .done_o(done_a[g]), .done_pl_o(dpl_a[g]),
       .mem_re_o(m_re_a[g]), .mem_we_o(m_we_a[g]),
@@ -497,6 +502,129 @@ module tb_g6lc_apu_shcluster;
              cyc, ctype, res_done[0], res_done[1], res_done[2]);
   endtask
 
+  // Wave-8B: issue one graphics (VS/FS pseudo-ctype) wave to every enabled
+  // config — same lockstep work-port discipline as do_work_all — but the
+  // sideband carries the graphics record immediates and a work_tag.  The
+  // per-config done payload + done_tag are captured into pl_out/tg_out.
+  task automatic do_gfx_all(input int ctype, input int cnt,
+                            input int inb, input int outb, input int vb,
+                            input int inst, input int slot, input int tg,
+                            output apu_sh_done_t pl_out [NCONF],
+                            output int tg_out [NCONF]);
+    int wt;
+    work_ctype = 32'(ctype);
+    work_imm   = '0;
+    work_imm[31:0]    = cnt[31:0];     // record/lane count
+    work_imm[63:32]   = inb[31:0];     // input-record base (B)
+    work_imm[95:64]   = outb[31:0];    // output-record base (B)
+    work_imm[127:96]  = vb[31:0];      // vertex-buffer base (B)
+    work_imm[159:128] = inst[31:0];    // instance count
+    disp_slot  = slot[2:0];
+    work_tag   = tg[2:0];
+    work = 0;
+    wt = 0;
+    do begin @(negedge clk); wt = wt + 1; end
+      while (!(wrdy_a[0] && wrdy_a[1] && wrdy_a[2]) && (wt < 60000));
+    if (!(wrdy_a[0] && wrdy_a[1] && wrdy_a[2])) begin
+      fails++;
+      $display("FAIL gfx.wrdy.timeout cyc=%0d wrdy=%b%b%b", cyc,
+               wrdy_a[0], wrdy_a[1], wrdy_a[2]);
+      return;
+    end
+    @(negedge clk);
+    work = 1;
+    begin
+      bit [NCONF-1:0] dseen;
+      dseen = '0;
+      for (int t = 0; t < 60000 && !(dseen[0] && dseen[1] && dseen[2]); t++) begin
+        @(negedge clk);
+        if (t == 1) work = 0;
+        for (int g = 0; g < NEN; g++)
+          if (!dseen[g] && done_a[g]) begin
+            dseen[g]    = 1'b1;
+            pl_out[g]   = dpl_a[g];
+            tg_out[g]   = done_tag_a[g];
+          end
+      end
+      for (int g = 0; g < NEN; g++)
+        if (!dseen[g]) begin
+          fails++; $display("FAIL gfx timeout cfg=%0d ctype=%0d", g, ctype);
+        end
+    end
+  endtask
+
+  // Wave-8B directed concurrent test: blast `nw` tagged graphics waves at
+  // the SC=4 config (gen_dut[2]) back-to-back, gating each accept only on
+  // ITS work_ready so up to ShaderCores waves stay in flight at once.  The
+  // SC=1/SC=2 configs see the same broadcast work but are not checked —
+  // they may drop or serialise the waves harmlessly.  Every done_o pulse on
+  // cfg 2 must carry the tag of a distinct in-flight wave; coincident or
+  // out-of-order finishes must all drain through done_tag_o exactly once.
+  task automatic do_gfx_concurrent(input int ctype, input int nw,
+                                   input int inb, input int outb0,
+                                   input int vb, input int inst,
+                                   input int slot);
+    bit [3:0] seen;
+    int ndone, wt;
+    seen = '0; ndone = 0;
+    work_ctype = 32'(ctype);
+    work_imm   = '0;
+    work_imm[31:0]    = 4;                 // lane/record count
+    work_imm[63:32]   = inb[31:0];         // shared read-only input base
+    work_imm[127:96]  = vb[31:0];          // shared vertex-buffer base
+    work_imm[159:128] = inst[31:0];        // instance count
+    disp_slot = slot[2:0];
+    work = 0;
+    // ---- issue nw tagged waves, gated only on the SC=4 config ready ----
+    for (int k = 0; k < nw; k++) begin
+      work_imm[95:64] = 32'(outb0 + k*4096);    // disjoint out per wave
+      work_tag = k[2:0];
+      wt = 0;
+      do begin @(negedge clk); wt = wt + 1; end
+        while (!wrdy_a[2] && (wt < 60000));
+      if (!wrdy_a[2]) begin
+        fails++; $display("FAIL gfxc.wrdy k=%0d cyc=%0d", k, cyc); return;
+      end
+      @(negedge clk);
+      work = 1;
+      @(negedge clk);
+      work = 0;
+    end
+    // after nw accepts on 4 cores, no idle core should remain -> the SC=4
+    // config must report not-ready until the first wave retires.
+    begin
+      int gw = 0;
+      do begin @(negedge clk); gw = gw + 1; end while (wrdy_a[2] && gw < 8);
+      cmp($sformatf("gfxc.saturated"), wrdy_a[2], 1'b0);
+    end
+    // ---- drain nw completions on the SC=4 config ----------------------
+    wt = 0;
+    while (ndone < nw && (wt < 200000)) begin
+      @(negedge clk); wt = wt + 1;
+      if (done_a[2]) begin
+        automatic int tg = done_tag_a[2];
+        automatic int cd = dpl_a[2].code;
+        $display("TB gfxc done tag=%0d code=%0d wid=%08x cyc=%0d",
+                 tg, cd, dpl_a[2].work_id, cyc);
+        if ((tg >= 0) && (tg < nw) && !seen[tg]) begin
+          seen[tg] = 1'b1; ndone++;
+        end else begin
+          fails++; $display("FAIL gfxc dup/bad tag=%0d cyc=%0d", tg, cyc);
+        end
+        cmp($sformatf("gfxc.code%0d", tg), {24'h0, cd}, APU_SH_DONE_OK);
+      end
+    end
+    if (ndone < nw) begin
+      fails++;
+      $display("FAIL gfxc timeout ndone=%0d/%0d cyc=%0d", ndone, nw, cyc);
+    end else begin
+      for (int k = 0; k < nw; k++)
+        cmp($sformatf("gfxc.seen%0d", k), seen[k], 1'b1);
+      $display("TB gfxc concurrent nw=%0d seen=%b%b%b%b ndone=%0d cyc=%0d",
+               nw, seen[3], seen[2], seen[1], seen[0], ndone, cyc);
+    end
+  endtask
+
   // verify dst[lo..hi) of config g encodes (WorkGroupId.x<<16)|
   // (NumWorkGroups.x<<8)|LocalInvocationId.x — gid>>3 = wgx, gid&7 = lidx
   task automatic check_dst(input int g, input int lo, input int hi,
@@ -598,6 +726,33 @@ module tb_g6lc_apu_shcluster;
     for (int g = 0; g < NEN; g++)
       cmp($sformatf("c4.unsup%0d", g), {24'h0, res_dpl[g].code},
           APU_SH_DONE_UNSUPPORTED);
+
+    // ======== case 5: single tagged graphics (VS) wave — probe =========
+    // Exercises the Wave-8B work_tag_i/done_tag_o path on the real
+    // shcluster: a VS pseudo-ctype wave must complete and return its tag.
+    cases++;
+    begin
+      apu_sh_done_t gpl [NCONF];
+      int          gtg [NCONF];
+      do_gfx_all(APU_SH_WORK_VS, 4, 32'h40000, 32'h50000, 32'h0, 1,
+                 slot, 2'd1, gpl, gtg);
+      for (int g = 0; g < NEN; g++) begin
+        $display("TB gfx c5 cfg=%0d code=%0d tag=%0d work_id=%08x",
+                 g, gpl[g].code, gtg[g], gpl[g].work_id);
+        cmp($sformatf("c5.tag%0d", g), gtg[g], 1);
+        cmp($sformatf("c5.wid%0d", g), {24'h0, gpl[g].work_id[7:0]},
+            8'h01);
+      end
+    end
+
+    // ======== case 6: 4 concurrent tagged graphics waves (SC=4) =========
+    // The Wave-8B headline: four VS waves with tags 0..3 must be accepted
+    // into four idle shader cores at once and each retire through
+    // done_tag_o with its own tag — proving multi-inflight tagged
+    // graphics dispatch (and the coincident/out-of-order drain).
+    cases++;
+    do_gfx_concurrent(APU_SH_WORK_VS, 4, 32'h40000, 32'h54000, 32'h0, 1,
+                      slot);
 
     // ---- summary -------------------------------------------------------
     checks++;

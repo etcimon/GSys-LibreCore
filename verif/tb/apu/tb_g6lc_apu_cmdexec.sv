@@ -11,6 +11,7 @@
 // pipeline-barrier drain, stale-record handle -> DEVICE_LOST, unsealed
 // buffer -> DEVICE_LOST, fence clear, Enable=0 quiet.
 module tb_g6lc_apu_cmdexec;
+  parameter bit VtxBurstEn = 1'b0;
   import g6lc_apu_vn_pkg::*;
   import g6lc_apu_cmdrec_pkg::*;
   import g6lc_apu_objtab_pkg::*;
@@ -104,7 +105,8 @@ module tb_g6lc_apu_cmdexec;
   g6lc_apu_cmdexec #(.Enable(1'b1), .Fences(Fences),
                      // small watchdog budget so the expiry vector is
                      // reachable in a directed run
-                     .WorkBudgetLog2(8), .PerfClassEn(1'b1)) i_dut (
+                     .WorkBudgetLog2(8), .PerfClassEn(1'b1),
+                     .VtxBurstEn(VtxBurstEn)) i_dut (
     .clk_i(clk), .rst_ni(rst_ni), .testmode_i(1'b0),
     .submit_valid_i(sub_v), .submit_ready_o(sub_r), .submit_i(sub),
     .cr_req_valid_o(xcr_v), .cr_req_ready_i(xcr_r), .cr_req_o(xcr_req),

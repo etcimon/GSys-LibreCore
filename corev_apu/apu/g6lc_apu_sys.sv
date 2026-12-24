@@ -162,6 +162,13 @@ module g6lc_apu_sys
     /* verilator lint_off UNUSEDSIGNAL */
     apu_scanout_flat_t       vg_scanout;
     /* verilator lint_on UNUSEDSIGNAL */
+    // Seam-3/3b: vgsys exposes one AXI master per memory channel; this
+    // module's dma_req_o/dma_rsp_i signature stays single-channel, so
+    // MemChannels==2/4 merge the streams through tdma joins (2:1, or a
+    // 2-level tree for 4).
+    localparam int unsigned MemCh = apu_eff_mem_channels(ApuCfg);
+    dma_req_t  vg_dma_req [MemCh-1:0];
+    dma_rsp_t  vg_dma_rsp [MemCh-1:0];
 
     g6lc_apu_vgsys #(
       .Enable(1'b1), .WorkSink(1'b0), .ApuCfg(ApuCfg),
@@ -182,7 +189,9 @@ module g6lc_apu_sys
       .InterpPipeEn(apu_eff_interp_pipe_en(ApuCfg)),
       .RopWcEn(apu_eff_rop_wc_en(ApuCfg)),
       .VtxBurstEn(apu_eff_vtx_burst_en(ApuCfg)),
-      .RastPipes(apu_eff_rast_pipes(ApuCfg))
+      .RastPipes(apu_eff_rast_pipes(ApuCfg)),
+      .MemOutstPerPort(apu_eff_mem_outst(ApuCfg)),
+      .MemChannels(MemCh)
     ) i_vgsys (
       .clk_i, .rst_ni, .testmode_i,
       .vq0_i(vq_state_o[0]), .vq1_i(vq_state_o[1]),
@@ -193,7 +202,7 @@ module g6lc_apu_sys
       .last_avail_o(),
       .reset_req_i(reset_req), .reset_done_o(vg_reset_done),
       .idle_o(vg_idle), .bus_fault_o(bus_fault_o),
-      .dma_req_o(dma_req_o), .dma_rsp_i(dma_rsp_i),
+      .dma_req_o(vg_dma_req), .dma_rsp_i(vg_dma_rsp),
       .guest_base_i(ApuCfg.DmaWindowBase),
       .guest_bytes_i(ApuCfg.DmaWindowBytes),
       .ap_base_i(APU_SHM_BASE), .ap_bytes_i(APU_SHM_BYTES),
@@ -207,6 +216,44 @@ module g6lc_apu_sys
       .dbg_ot_cpl_valid_o(), .dbg_ot_cpl_ready_i(1'b0), .dbg_ot_cpl_o(),
       .scanout_o(vg_scanout), .scanout_flush_o(scanout_flush_o)
     );
+    // Seam-3/3b channel merge onto the single sys DMA port: MemChannels==1
+    // is a zero-cost wire; ==2 joins the two vgsys AXI masters through
+    // the same transaction-locked 2:1 arbiter vgsys uses for xfer; ==4
+    // cascades a 2-level binary tree of three 2:1 arbiters ((ch0,ch1)->
+    // mid01, (ch2,ch3)->mid23, then (mid01,mid23)->dma_req_o) so the
+    // top-level single dma_req_o/dma_rsp_i signature is unchanged.
+    if (MemCh == 1) begin : g_vg_dma1
+      assign dma_req_o     = vg_dma_req[0];
+      assign vg_dma_rsp[0] = dma_rsp_i;
+    end else if (MemCh == 2) begin : g_vg_dma2
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(vg_dma_req[0]), .a_rsp_o(vg_dma_rsp[0]),
+        .b_req_i(vg_dma_req[1]), .b_rsp_o(vg_dma_rsp[1]),
+        .mst_req_o(dma_req_o), .mst_rsp_i(dma_rsp_i));
+    end else begin : g_vg_dma4
+      dma_req_t mid01_req, mid23_req;
+      dma_rsp_t mid01_rsp, mid23_rsp;
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma01 (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(vg_dma_req[0]), .a_rsp_o(vg_dma_rsp[0]),
+        .b_req_i(vg_dma_req[1]), .b_rsp_o(vg_dma_rsp[1]),
+        .mst_req_o(mid01_req), .mst_rsp_i(mid01_rsp));
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma23 (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(vg_dma_req[2]), .a_rsp_o(vg_dma_rsp[2]),
+        .b_req_i(vg_dma_req[3]), .b_rsp_o(vg_dma_rsp[3]),
+        .mst_req_o(mid23_req), .mst_rsp_i(mid23_rsp));
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma_top (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(mid01_req), .a_rsp_o(mid01_rsp),
+        .b_req_i(mid23_req), .b_rsp_o(mid23_rsp),
+        .mst_req_o(dma_req_o), .mst_rsp_i(dma_rsp_i));
+    end
     assign scanout_enabled_o   = vg_scanout.enabled;
     assign scanout_res_id_o    = vg_scanout.res_id;
     assign scanout_base_addr_o = vg_scanout.base_addr;

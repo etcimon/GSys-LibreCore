@@ -78,6 +78,11 @@ module tb_g6lc_apu_rast;
   // sharing one gmem/apm backing store, so cross-port traffic sees the
   // same memory.  Default 1 is backward compatible.
   parameter int unsigned MpPorts = 1;
+  // Wave-8B: -GShMultiInflight=0 restores the Wave-7 single-owner
+  // sh_pend_q lock inside the raster cluster for A/B comparison; =1
+  // (default) lets each raster pipe keep a concurrent tagged shader wave
+  // in flight.  Ignored when RastPipes<=1.
+  parameter bit ShMultiInflight = 1'b1;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_cmdexec_pkg::*;
   import g6lc_apu_sh_pkg::*;
@@ -142,6 +147,18 @@ module tb_g6lc_apu_rast;
   logic [MpPorts-1:0]  mpv, mpr, mpsv;
   apu_mp_req_t [MpPorts-1:0] mpreq;
   apu_mp_rsp_t [MpPorts-1:0] mprsp;
+  // CS-2c: the cluster's dedicated ROP write-combiner apertures — one
+  // per mp port (only port 0 is live when the pipes share a single
+  // arbitrated aperture; all are constant-0 while RopWcEn==0).  Served
+  // by extra tb_apu_mp_mem ports sharing the same backing store, so
+  // aliasing reads still observe combiner writes in cycle order.
+  logic [MpPorts-1:0]  ropv, ropr, roprspv;
+  apu_mp_req_t [MpPorts-1:0] ropreq;
+  apu_mp_rsp_t [MpPorts-1:0] roprsp;
+  localparam int unsigned MemPorts = MpPorts + (RopWcEn ? MpPorts : 0);
+  logic [MemPorts-1:0]        memv, memr, memsv;
+  apu_mp_req_t [MemPorts-1:0] memreq;
+  apu_mp_rsp_t [MemPorts-1:0] memrsp;
   logic               pgv, pgr, pgcv, pgcr;
   apu_vgpages_req_t   pgreq;
   apu_vgpages_cpl_t   pgcpl;
@@ -162,7 +179,11 @@ module tb_g6lc_apu_rast;
                   .RopWcEn(RopWcEn),
                   .VtxBurstEn(VtxBurstEn),
                   .RastPipes(RastPipes),
-                  .MpPorts(MpPorts)) dut (
+                  .MpPorts(MpPorts),
+                  // Wave-8B: -GShMultiInflight=0 restores the Wave-7
+                  // single-owner sh_pend_q lock for A/B; =1 (default)
+                  // allows per-pipe concurrent tagged shader waves.
+                  .ShMultiInflight(ShMultiInflight)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .work_valid_i(w_v), .work_ready_o(w_r),
     .work_i(w_o), .rd_i(rd),
@@ -171,11 +192,15 @@ module tb_g6lc_apu_rast;
     .sh_work_valid_o(shv), .sh_work_ready_i(shr),
     .sh_ctype_o(shc), .sh_imm_o(shim), .sh_slot_o(shslot),
     .sh_desc_o(shdesc), .sh_push_n_o(shpn), .sh_push_o(shpush),
-    .sh_done_i(shdone), .sh_done_pl_i(shdone_pl),
+    .sh_done_i(shdone), .sh_done_pl_i(shdone_pl), .sh_done_tag_i(shdone_tag),
+    .sh_work_tag_o(shwtag),
     .sh_drain_i(1'b0),
     .mp_req_valid_o(mpv), .mp_req_ready_i(mpr),
     .mp_req_o(mpreq),
     .mp_rsp_valid_i(mpsv), .mp_rsp_i(mprsp),
+    .rop_mp_req_valid_o(ropv), .rop_mp_req_ready_i(ropr),
+    .rop_mp_req_o(ropreq),
+    .rop_mp_rsp_valid_i(roprspv), .rop_mp_rsp_i(roprsp),
     .pg_req_valid_o(pgv), .pg_req_ready_i(pgr), .pg_req_o(pgreq),
     .pg_cpl_valid_i(pgcv), .pg_cpl_ready_o(pgcr), .pg_cpl_i(pgcpl),
     .busy_o(rbusy),
@@ -183,11 +208,36 @@ module tb_g6lc_apu_rast;
     .qry_stat_o(qstat),
     .scratch_base_o(), .scratch_valid_o());
 
-  tb_apu_mp_mem #(.N(MpPorts), .GMW(16), .APW(APW),
+  tb_apu_mp_mem #(.N(MemPorts), .GMW(16), .APW(APW),
                   .PWB(PWB), .PPW(PPW)) i_mem (
     .clk_i(clk), .rst_ni(rst_n),
-    .req_valid_i(mpv), .req_ready_o(mpr), .req_i(mpreq),
-    .rsp_valid_o(mpsv), .rsp_o(mprsp));
+    .req_valid_i(memv), .req_ready_o(memr), .req_i(memreq),
+    .rsp_valid_o(memsv), .rsp_o(memrsp));
+
+  // CS-2c: mp apertures occupy mem ports 0..MpPorts-1; the ROP
+  // write-combiner apertures occupy MpPorts..2*MpPorts-1 on the SAME
+  // backing store.  RopWcEn==0 -> MemPorts==MpPorts and the rop inputs
+  // are tied (the cluster's rop outputs are constant-0 anyway).
+  for (genvar p = 0; p < MpPorts; p++) begin : g_mpmem
+    assign memv[p]   = mpv[p];
+    assign memreq[p] = mpreq[p];
+    assign mpr[p]    = memr[p];
+    assign mpsv[p]   = memsv[p];
+    assign mprsp[p]  = memrsp[p];
+  end
+  if (RopWcEn) begin : g_ropmem
+    for (genvar p = 0; p < MpPorts; p++) begin : g_ropmemp
+      assign memv[MpPorts+p]   = ropv[p];
+      assign memreq[MpPorts+p] = ropreq[p];
+      assign ropr[p]           = memr[MpPorts+p];
+      assign roprspv[p]        = memsv[MpPorts+p];
+      assign roprsp[p]         = memrsp[MpPorts+p];
+    end
+  end else begin : g_ropidle
+    assign ropr     = '1;
+    assign roprspv  = '0;
+    assign roprsp   = '0;
+  end
 
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
@@ -242,11 +292,27 @@ module tb_g6lc_apu_rast;
   // records straight into the backing store (the DUT reads them back
   // over the mp port), then pulses done.
   typedef enum logic [1:0] { SH_IDLE, SH_RUN, SH_DONE } shst_e;
-  shst_e       shst = SH_IDLE;
-  logic [31:0] sh_ctype_q;
-  logic [7:0][31:0] sh_imm_q;
-  int unsigned sh_i;
-  int unsigned sh_n;
+  // Wave-8B: one independent execution slot per raster-pipe shader tag.
+  // The cluster tags each dispatch with its pipe index (sh_work_tag_o);
+  // slot[tag] runs the identical VS/FS stub concurrently with its
+  // siblings and each completion drains back tagged (sh_done_tag_o) so
+  // the cluster routes it to the originating pipe.  RastPipes==1 gives a
+  // single slot and is bit/cycle-identical to the historical stub.
+  localparam int unsigned NSLOT = RastPipes;
+  shst_e             shst_s [NSLOT];
+  logic [31:0]       sctype_s [NSLOT];
+  logic [7:0][31:0]  simm_s [NSLOT];
+  int unsigned       si_s [NSLOT];
+  int unsigned       sn_s [NSLOT];
+  int unsigned       svd_s [NSLOT];
+  // scalar shadows of the most recently completed wave — the edge-order
+  // checks read the FS wave's ctype/imm after do_work returns.
+  logic [31:0]       sh_ctype_q;
+  logic [7:0][31:0]  sh_imm_q;
+  logic [2:0]        shwtag;      // cluster -> stub dispatch tag
+  logic [2:0]        shdone_tag;  // stub -> cluster completion tag
+  logic [NSLOT-1:0]  done_pend;
+  int unsigned       emit_slot;
   logic        sh_pos4 = 1'b0;   // 1: VS Position := loc0 verbatim
   // case 41 sampled point indices: first, row end, both sides of each
   // 63-vertex batch boundary, last (third batch)
@@ -279,7 +345,8 @@ module tb_g6lc_apu_rast;
   // historical 1-vertex/cycle stub, bit-identical for every existing
   // case.  Used to measure the vertex-reuse break-even VS cost.
   int          sh_vcost = 0;
-  int          sh_vd    = 0;     // per-vertex delay countdown
+  // (per-vertex delay countdown svd_s[] is per-slot — see the Wave-8B
+  //  shader-slot block above)
   // A1.3: FS batch observability — count batches and accumulate the
   // per-batch FrontFacing bits (imm[3].0) the DUT emits
   int          fs_batches = 0;
@@ -289,233 +356,266 @@ module tb_g6lc_apu_rast;
   logic [31:0] fbsnap [1024];     // case-14 baseline framebuffer
   int          nb_a = 0, nb_b = 0; // case-14 per-draw batch counts
 
-  assign shr = shst == SH_IDLE;
+  // ---- Wave-8B tagged multi-slot shader stub -----------------------------
+  // done_pend[s] marks a slot that finished and awaits its tagged done
+  // pulse; emit_slot is the lowest pending slot so coincident finishes
+  // drain one per cycle (the cluster's sh_done_i is a single pulse).
+  // shr is high only when the presented tag's slot is free to accept.
+  for (genvar s = 0; s < NSLOT; s++) begin : g_done_pend
+    assign done_pend[s] = (shst_s[s] == SH_DONE);
+  end
+  always_comb begin
+    emit_slot = NSLOT;
+    for (int s = 0; s < NSLOT; s++)
+      if (done_pend[s] && (emit_slot == NSLOT)) emit_slot = s;
+  end
+  logic shr_c;
+  always_comb begin
+    shr_c = 1'b0;
+    for (int s = 0; s < NSLOT; s++)
+      if ((3'(s) == shwtag) && (shst_s[s] == SH_IDLE)) shr_c = 1'b1;
+  end
+  assign shr = shr_c;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      shst <= SH_IDLE; shdone <= 1'b0; shdone_pl <= '0;
-      sh_ctype_q <= '0; sh_imm_q <= '0; sh_i <= 0; sh_n <= 0;
-      sh_vd <= 0;
+      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 3'd0;
+      sh_ctype_q <= '0; sh_imm_q <= '0;
+      for (int s = 0; s < NSLOT; s++) begin
+        shst_s[s]   <= SH_IDLE;
+        sctype_s[s] <= '0; simm_s[s] <= '0;
+        si_s[s]     <= 0;   sn_s[s]   <= 0; svd_s[s] <= 0;
+      end
     end else begin
-      shdone <= 1'b0;
-      unique case (shst)
-        SH_IDLE: begin
-          if (shv && shr) begin
-            sh_ctype_q <= shc;
-            sh_imm_q <= shim;
-            sh_n <= int'(shim[0]);
-            sh_i <= 0;
-            sh_vd <= 0;
-            if (shc == APU_SH_WORK_FS) begin
-              if (shim[7] != 32'(check_order))
-                $fatal(1, "unexpected fragment ordering flag");
-              if (check_order) begin
-                if (shim[0] != (ordered_records == 0 ? 64 : 4) ||
-                    shim[5][3:0] != 4'he)
-                  $fatal(1, "ordered batch count=%0d mask=%x", shim[0], shim[5]);
-                ordered_records <= ordered_records + shim[0];
+      shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 3'd0;
+      for (int s = 0; s < NSLOT; s++) begin
+        unique case (shst_s[s])
+          SH_IDLE: begin
+            // accept the presented wave into its tagged slot
+            if (shv && shr && (3'(s) == shwtag)) begin
+              sctype_s[s] = shc;
+              simm_s[s]   = shim;
+              sn_s[s]     = int'(shim[0]);
+              si_s[s]     = 0;
+              svd_s[s]    = 0;
+              if (shc == APU_SH_WORK_FS) begin
+                if (shim[7] != 32'(check_order))
+                  $fatal(1, "unexpected fragment ordering flag");
+                if (check_order) begin
+                  if (shim[0] != (ordered_records == 0 ? 64 : 4) ||
+                      shim[5][3:0] != 4'he)
+                    $fatal(1, "ordered batch count=%0d mask=%x", shim[0], shim[5]);
+                  ordered_records <= ordered_records + shim[0];
+                end
+                fs_batches <= fs_batches + 1;
+                fs_frontm  <= fs_frontm | (2'b01 << shim[3][0]);
               end
-              fs_batches <= fs_batches + 1;
-              fs_frontm  <= fs_frontm | (2'b01 << shim[3][0]);
+              shst_s[s] = SH_RUN;
             end
-            shst <= SH_RUN;
           end
-        end
-        SH_RUN: begin
-          if (sh_ctype_q == APU_SH_WORK_VS) begin
-            // +vscost sensitivity: while sh_vd counts down the vertex is
-            // held (no re-write, no advance) — models per-vertex shader
-            // latency.  sh_vd==0 does the write then arms sh_vcost for
-            // the NEXT vertex, so a wave of sh_n costs ~sh_n*(vcost+1).
-            if (sh_vd == 0) begin
-              // Position = {attr0.x, attr0.y, 0.5, 1.0} — or the raw
-              // clip-space Position = loc0 when sh_pos4 (case 9);
-              // varying loc0 = attr1 (vec4 at in+16)
-              automatic int unsigned ib = int'(sh_imm_q[1]);
-              automatic int unsigned ob = int'(sh_imm_q[2]);
-              automatic int unsigned v  = sh_i;
-              if (sh_pos4) begin
+          SH_RUN: begin
+            if (sctype_s[s] == APU_SH_WORK_VS) begin
+              // +vscost sensitivity: while svd_s counts down the vertex is
+              // held (no re-write, no advance) — models per-vertex shader
+              // latency.  svd_s==0 does the write then arms sh_vcost for
+              // the NEXT vertex, so a wave of sn_s costs ~sn_s*(vcost+1).
+              if (svd_s[s] == 0) begin
+                // Position = {attr0.x, attr0.y, 0.5, 1.0} — or the raw
+                // clip-space Position = loc0 when sh_pos4 (case 9);
+                // varying loc0 = attr1 (vec4 at in+16)
+                automatic int unsigned ib = int'(simm_s[s][1]);
+                automatic int unsigned ob = int'(simm_s[s][2]);
+                automatic int unsigned v  = si_s[s];
+                if (sh_pos4) begin
+                  for (int c = 0; c < 4; c++)
+                    i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4*c) >> 2)] =
+                      i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4*c) >> 2)];
+                end else begin
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 0) >> 2)] =
+                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 0) >> 2)];
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4) >> 2)] =
+                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4) >> 2)];
+                  // Position.z = attr1.w (lets a case steer early-Z
+                  // through the per-vertex colour alpha); w = 1.0
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 8) >> 2)] =
+                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 28) >> 2)];
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 12) >> 2)] =
+                    32'h3F800000;
+                end
                 for (int c = 0; c < 4; c++)
-                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4*c) >> 2)] =
-                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4*c) >> 2)];
+                  i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 16 + 4*c) >> 2)] =
+                    i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 16 + 4*c) >> 2)];
+                if (si_s[s] + 1 >= sn_s[s]) shst_s[s] = SH_DONE;
+                else begin si_s[s] = si_s[s] + 1; svd_s[s] = sh_vcost; end
               end else begin
-                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 0) >> 2)] =
-                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 0) >> 2)];
-                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 4) >> 2)] =
-                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 4) >> 2)];
-                // Position.z = attr1.w (lets a case steer early-Z
-                // through the per-vertex colour alpha); w = 1.0
-                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 8) >> 2)] =
-                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 28) >> 2)];
-                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 12) >> 2)] =
-                  32'h3F800000;
+                svd_s[s] = svd_s[s] - 1;
+              end
+            end else begin
+              // FS: fs_out[f].loc0 = fs_in[f].loc0 (varying slot at +16)
+              automatic int unsigned ib = int'(simm_s[s][1]);
+              automatic int unsigned ob = int'(simm_s[s][2]);
+              automatic int unsigned f  = si_s[s];
+              if (check_order) begin
+                automatic int prim = (ordered_records - sn_s[s] + f) / 4;
+                automatic logic [63:0] helpers = {simm_s[s][6], simm_s[s][5]};
+                if (helpers[f] != (f%4 != 0) ||
+                    i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE) >> 2)] != f2s(0.5 + (f%2)) ||
+                    i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
+                    i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16) >> 2)] != f2s((prim+1)/32.0))
+                  $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
               end
               for (int c = 0; c < 4; c++)
-                i_mem.apm[apix((ob + v*APU_SH_VARY_STRIDE + 16 + 4*c) >> 2)] =
-                  i_mem.apm[apix((ib + v*APU_SH_ATTR_STRIDE + 16 + 4*c) >> 2)];
-              if (sh_i + 1 >= sh_n) shst <= SH_DONE;
-              else begin sh_i <= sh_i + 1; sh_vd <= sh_vcost; end
-            end else begin
-              sh_vd <= sh_vd - 1;
-            end
-          end else begin
-            // FS: fs_out[f].loc0 = fs_in[f].loc0 (varying slot at +16)
-            automatic int unsigned ib = int'(sh_imm_q[1]);
-            automatic int unsigned ob = int'(sh_imm_q[2]);
-            automatic int unsigned f  = sh_i;
-            if (check_order) begin
-              automatic int prim = (ordered_records - sh_n + f) / 4;
-              automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
-              if (helpers[f] != (f%4 != 0) ||
-                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE) >> 2)] != f2s(0.5 + (f%2)) ||
-                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)] != f2s(0.5 + ((f/2)%2)) ||
-                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16) >> 2)] != f2s((prim+1)/32.0))
-                $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
-            end
-            for (int c = 0; c < 4; c++)
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
-                i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16 + 4*c) >> 2)];
-            // MRT loc1 (case 47): constant marker colour, written
-            // unconditionally — dead when ca_valid bit1 is clear.  Cyan
-            // {r,g,b,a}={0,1,1,1} stays distinct from the interpolated
-            // loc0 vertex colours so a wrong-location read is caught.
-            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16) >> 2)] = 32'h00000000;
-            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 20) >> 2)] = 32'h3F800000;
-            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 24) >> 2)] = 32'h3F800000;
-            i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 28) >> 2)] = 32'h3F800000;
-            // MRT loc2..7 (case 81): constant marker colours for the six
-            // upper attachments, likewise unconditional — dead when
-            // ca_valid bits 2..7 are clear.  Each location is a distinct
-            // {r,g,b,a} so all eight attachments stay independently
-            // observable; on B8G8R8A8 the packed words are:
-            //   loc2 {1,0,0,1}->FFFF0000 loc3 {0,0,1,1}->FF0000FF
-            //   loc4 {1,1,0,1}->FFFFFF00 loc5 {0,1,0,1}->FF00FF00
-            //   loc6 {1,0,1,1}->FFFF00FF loc7 {0,0,0,1}->FF000000
-            for (int l = 2; l < 8; l++) begin
-              automatic logic [31:0] m0, m1, m2, m3;
-              case (l)
-                2: begin m0=32'h3F800000; m1=32'h0; m2=32'h0;
-                          m3=32'h3F800000; end              // {1,0,0,1}
-                3: begin m0=32'h0; m1=32'h0; m2=32'h3F800000;
-                          m3=32'h3F800000; end              // {0,0,1,1}
-                4: begin m0=32'h3F800000; m1=32'h3F800000; m2=32'h0;
-                          m3=32'h3F800000; end              // {1,1,0,1}
-                5: begin m0=32'h0; m1=32'h3F800000; m2=32'h0;
-                          m3=32'h3F800000; end              // {0,1,0,1}
-                6: begin m0=32'h3F800000; m1=32'h0; m2=32'h3F800000;
-                          m3=32'h3F800000; end              // {1,0,1,1}
-                default: begin m0=32'h0; m1=32'h0; m2=32'h0;
-                               m3=32'h3F800000; end         // {0,0,0,1}
-              endcase
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 0) >> 2)]  = m0;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 4) >> 2)]  = m1;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 8) >> 2)]  = m2;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 12) >> 2)] = m3;
-            end
-            // G3a-i slot-8 tail: word0 FragDepth, word1 discard flag,
-            // word2 sample mask (all-ones), word3 = 0 — same layout
-            // shwave's W_F8A/W_F8B emit.  FragCoord = fs_in slot0
-            // {px+.5, py+.5, z, w}: the mode-1 checkerboard discards
-            // ((px/8)+(py/8))&1 pixels like the vkcmp scene-8 FS.
-            if (sh_f8 != 0) begin
-              automatic int pxi, pyi;
-              automatic logic [31:0] fx, fy, fl;
-              fx = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)];
-              fy = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)];
-              pxi = f32f(fx); pyi = f32f(fy);
-              fl = (sh_f8 == 1 &&
-                    (((pxi >> 3) + (pyi >> 3)) & 1) != 0)
-                   ? 32'd1 : 32'd0;
-              if (dbg_f8 && sh_f8 != 0)
-                $display("[F8] f=%0d fx=%08x fy=%08x px=%0d py=%0d fl=%0d",
-                         f, fx, fy, pxi, pyi, fl[0]);
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 128) >> 2)] = sh_f8z;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 132) >> 2)] = fl;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 136) >> 2)] =
-                32'hFFFFFFFF;
-              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 140) >> 2)] = 32'h0;
-            end
-            // fragmentShaderBarycentric: FS-in +144 = persp {x,y,z},
-            // +156 = nopersp {x,y,z} (24 B payload, 176 B stride).
-            // sh_bary=1: all clip w = 1 so both halves must equal the
-            // reference lambda; sh_bary=2: nopersp = lambda, persp =
-            // (lambda_i/w_i)/sum_j(lambda_j/w_j) with bv_w[] vertex w's.
-            if (sh_bary != 0) begin
-              automatic int fpx, fpy, cov;
-              automatic real lw [3], pw [3], ws;
-              automatic logic [31:0] bw [6];
-              // helper lanes (uncovered members of a covered 2x2 block)
-              // carry a defined-but-outside lambda; only real fragments
-              // are coverage-checked.  ref_lam fills lw[] either way.
-              automatic logic [63:0] helpers = {sh_imm_q[6], sh_imm_q[5]};
-              automatic bit is_help = helpers[f];
-              fpx = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)]);
-              fpy = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)]);
-              cov = ref_lam(fpx, fpy, lw);
-              for (int c = 0; c < 6; c++)
-                bw[c] = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 144 + 4*c) >> 2)];
-              checks++;
-              // one-shot per-case dump of the DUT's per-primitive vertex
-              // state + this fragment's raw payload — diagnoses whether
-              // a payload mismatch is geometric (vxi/vyi) or lambda-path
-              if (sh_bary != 0 && !bary_seen) begin
-                bary_seen = 1'b1;
-                $display("BARYDBG mode=%0d f=%0d px(%0d,%0d) cov=%0d help=%0d",
-                         sh_bary, f, fpx, fpy, cov, is_help);
-                $display("  vxi={%0d,%0d,%0d} vyi={%0d,%0d,%0d} vz={%0d,%0d,%0d}",
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[1],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[0],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[2],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[1],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[2]);
-                $display("  ref_xi={%0d,%0d,%0d} ref_yi={%0d,%0d,%0d}",
-                         ref_xi[0], ref_xi[1], ref_xi[2],
-                         ref_yi[0], ref_yi[1], ref_yi[2]);
-                $display("  vrw={%h,%h,%h} lam={%h,%h,%h} pv={%h,%h,%h} rs=%h",
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[1],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[0],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[2],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[1],
-                         dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.rs_q);
-                $display("  bw={%h,%h,%h,%h,%h,%h} ref_lam={%g,%g,%g}",
-                         bw[0], bw[1], bw[2], bw[3], bw[4], bw[5],
-                         lw[0], lw[1], lw[2]);
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
+                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16 + 4*c) >> 2)];
+              // MRT loc1 (case 47): constant marker colour, written
+              // unconditionally — dead when ca_valid bit1 is clear.  Cyan
+              // {r,g,b,a}={0,1,1,1} stays distinct from the interpolated
+              // loc0 vertex colours so a wrong-location read is caught.
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16) >> 2)] = 32'h00000000;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 20) >> 2)] = 32'h3F800000;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 24) >> 2)] = 32'h3F800000;
+              i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 28) >> 2)] = 32'h3F800000;
+              // MRT loc2..7 (case 81): constant marker colours for the six
+              // upper attachments, likewise unconditional — dead when
+              // ca_valid bits 2..7 are clear.  Each location is a distinct
+              // {r,g,b,a} so all eight attachments stay independently
+              // observable; on B8G8R8A8 the packed words are:
+              //   loc2 {1,0,0,1}->FFFF0000 loc3 {0,0,1,1}->FF0000FF
+              //   loc4 {1,1,0,1}->FFFFFF00 loc5 {0,1,0,1}->FF00FF00
+              //   loc6 {1,0,1,1}->FFFF00FF loc7 {0,0,0,1}->FF000000
+              for (int l = 2; l < 8; l++) begin
+                automatic logic [31:0] m0, m1, m2, m3;
+                case (l)
+                  2: begin m0=32'h3F800000; m1=32'h0; m2=32'h0;
+                            m3=32'h3F800000; end              // {1,0,0,1}
+                  3: begin m0=32'h0; m1=32'h0; m2=32'h3F800000;
+                            m3=32'h3F800000; end              // {0,0,1,1}
+                  4: begin m0=32'h3F800000; m1=32'h3F800000; m2=32'h0;
+                            m3=32'h3F800000; end              // {1,1,0,1}
+                  5: begin m0=32'h0; m1=32'h3F800000; m2=32'h0;
+                            m3=32'h3F800000; end              // {0,1,0,1}
+                  6: begin m0=32'h3F800000; m1=32'h0; m2=32'h3F800000;
+                            m3=32'h3F800000; end              // {1,0,1,1}
+                  default: begin m0=32'h0; m1=32'h0; m2=32'h0;
+                                 m3=32'h3F800000; end         // {0,0,0,1}
+                endcase
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 0) >> 2)]  = m0;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 4) >> 2)]  = m1;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 8) >> 2)]  = m2;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 16*l + 12) >> 2)] = m3;
               end
-              if (!cov && !is_help) begin
-                fail($sformatf("bary frag %0d px(%0d,%0d) outside ref",
-                               f, fpx, fpy));
+              // G3a-i slot-8 tail: word0 FragDepth, word1 discard flag,
+              // word2 sample mask (all-ones), word3 = 0 — same layout
+              // shwave's W_F8A/W_F8B emit.  FragCoord = fs_in slot0
+              // {px+.5, py+.5, z, w}: the mode-1 checkerboard discards
+              // ((px/8)+(py/8))&1 pixels like the vkcmp scene-8 FS.
+              if (sh_f8 != 0) begin
+                automatic int pxi, pyi;
+                automatic logic [31:0] fx, fy, fl;
+                fx = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)];
+                fy = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)];
+                pxi = f32f(fx); pyi = f32f(fy);
+                fl = (sh_f8 == 1 &&
+                      (((pxi >> 3) + (pyi >> 3)) & 1) != 0)
+                     ? 32'd1 : 32'd0;
+                if (dbg_f8 && sh_f8 != 0)
+                  $display("[F8] f=%0d fx=%08x fy=%08x px=%0d py=%0d fl=%0d",
+                           f, fx, fy, pxi, pyi, fl[0]);
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 128) >> 2)] = sh_f8z;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 132) >> 2)] = fl;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 136) >> 2)] =
+                  32'hFFFFFFFF;
+                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 140) >> 2)] = 32'h0;
               end
-              if (cov || is_help) begin
-                ws = 0.0;
-                for (int k = 0; k < 3; k++)
-                  ws += lw[k] / bv_w[k];
-                for (int k = 0; k < 3; k++)
-                  pw[k] = (lw[k] / bv_w[k]) / ws;
-                for (int k = 0; k < 3; k++) begin
-                  automatic real gp = f2r(bw[k]);      // persp .xyz
-                  automatic real gn = f2r(bw[3 + k]);  // nopersp .xyz
-                  automatic real ep = (sh_bary == 1) ? lw[k] : pw[k];
-                  automatic real en = lw[k];
-                  checks += 2;
-                  if (gp < ep - 2e-3 || gp > ep + 2e-3 ||
-                      gn < en - 2e-3 || gn > en + 2e-3)
-                    fail($sformatf(
-                      "bary%s f=%0d px(%0d,%0d) k=%0d persp=%g exp=%g nopersp=%g exp=%g",
-                      is_help ? "H" : "", f, fpx, fpy, k, gp, ep, gn, en));
+              // fragmentShaderBarycentric: FS-in +144 = persp {x,y,z},
+              // +156 = nopersp {x,y,z} (24 B payload, 176 B stride).
+              // sh_bary=1: all clip w = 1 so both halves must equal the
+              // reference lambda; sh_bary=2: nopersp = lambda, persp =
+              // (lambda_i/w_i)/sum_j(lambda_j/w_j) with bv_w[] vertex w's.
+              if (sh_bary != 0) begin
+                automatic int fpx, fpy, cov;
+                automatic real lw [3], pw [3], ws;
+                automatic logic [31:0] bw [6];
+                // helper lanes (uncovered members of a covered 2x2 block)
+                // carry a defined-but-outside lambda; only real fragments
+                // are coverage-checked.  ref_lam fills lw[] either way.
+                automatic logic [63:0] helpers = {simm_s[s][6], simm_s[s][5]};
+                automatic bit is_help = helpers[f];
+                fpx = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 0) >> 2)]);
+                fpy = f32f(i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 4) >> 2)]);
+                cov = ref_lam(fpx, fpy, lw);
+                for (int c = 0; c < 6; c++)
+                  bw[c] = i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 144 + 4*c) >> 2)];
+                checks++;
+                // one-shot per-case dump of the DUT's per-primitive vertex
+                // state + this fragment's raw payload — diagnoses whether
+                // a payload mismatch is geometric (vxi/vyi) or lambda-path
+                if (sh_bary != 0 && !bary_seen) begin
+                  bary_seen = 1'b1;
+                  $display("BARYDBG mode=%0d f=%0d px(%0d,%0d) cov=%0d help=%0d",
+                           sh_bary, f, fpx, fpy, cov, is_help);
+                  $display("  vxi={%0d,%0d,%0d} vyi={%0d,%0d,%0d} vz={%0d,%0d,%0d}",
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[1],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vxi_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[0],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.vyi_q[2],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[1],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vz_q[2]);
+                  $display("  ref_xi={%0d,%0d,%0d} ref_yi={%0d,%0d,%0d}",
+                           ref_xi[0], ref_xi[1], ref_xi[2],
+                           ref_yi[0], ref_yi[1], ref_yi[2]);
+                  $display("  vrw={%h,%h,%h} lam={%h,%h,%h} pv={%h,%h,%h} rs=%h",
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[1],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.vrw_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[0],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[1], dut.gen_on.g_pipe[0].i_rast.gen_on.lam_q[2],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[0], dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[1],
+                           dut.gen_on.g_pipe[0].i_rast.gen_on.pv_q[2], dut.gen_on.g_pipe[0].i_rast.gen_on.rs_q);
+                  $display("  bw={%h,%h,%h,%h,%h,%h} ref_lam={%g,%g,%g}",
+                           bw[0], bw[1], bw[2], bw[3], bw[4], bw[5],
+                           lw[0], lw[1], lw[2]);
+                end
+                if (!cov && !is_help) begin
+                  fail($sformatf("bary frag %0d px(%0d,%0d) outside ref",
+                                 f, fpx, fpy));
+                end
+                if (cov || is_help) begin
+                  ws = 0.0;
+                  for (int k = 0; k < 3; k++)
+                    ws += lw[k] / bv_w[k];
+                  for (int k = 0; k < 3; k++)
+                    pw[k] = (lw[k] / bv_w[k]) / ws;
+                  for (int k = 0; k < 3; k++) begin
+                    automatic real gp = f2r(bw[k]);      // persp .xyz
+                    automatic real gn = f2r(bw[3 + k]);  // nopersp .xyz
+                    automatic real ep = (sh_bary == 1) ? lw[k] : pw[k];
+                    automatic real en = lw[k];
+                    checks += 2;
+                    if (gp < ep - 2e-3 || gp > ep + 2e-3 ||
+                        gn < en - 2e-3 || gn > en + 2e-3)
+                      fail($sformatf(
+                        "bary%s f=%0d px(%0d,%0d) k=%0d persp=%g exp=%g nopersp=%g exp=%g",
+                        is_help ? "H" : "", f, fpx, fpy, k, gp, ep, gn, en));
+                  end
                 end
               end
+              if (si_s[s] + 1 >= sn_s[s]) shst_s[s] = SH_DONE;
+              else si_s[s] = si_s[s] + 1;
             end
-            if (sh_i + 1 >= sh_n) shst <= SH_DONE;
-            else sh_i <= sh_i + 1;
           end
-        end
-        SH_DONE: begin
-          shdone <= 1'b1;
-          shdone_pl <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
-                         robust: '0, work_id: sh_ctype_q};
-          shst <= SH_IDLE;
-        end
-        default: shst <= SH_IDLE;
-      endcase
+          SH_DONE: begin
+            // emit this slot's tagged done only when it is the lowest
+            // pending slot; otherwise hold SH_DONE for a later cycle.
+            if (s == int'(emit_slot)) begin
+              shdone     <= 1'b1;
+              shdone_pl  <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
+                              robust: '0, work_id: sctype_s[s]};
+              shdone_tag <= 3'(s);
+              sh_ctype_q <= sctype_s[s];
+              sh_imm_q   <= simm_s[s];
+              shst_s[s]  = SH_IDLE;
+            end
+          end
+          default: shst_s[s] = SH_IDLE;
+        endcase
+      end
     end
   end
 

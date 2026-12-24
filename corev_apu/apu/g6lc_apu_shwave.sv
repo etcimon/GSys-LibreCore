@@ -206,7 +206,23 @@ module g6lc_apu_shwave
   // cycle-exact-correct on the full shwave suite (~1.3% cycle reduction).
   // 0 = observational only (serial front-end always).
   parameter bit          LaCutEn        = 1'b1,
-  parameter bit          OrderedQuadsEn = 1'b0
+  parameter bit          OrderedQuadsEn = 1'b0,
+  // CS-4: quad-parallel decode-on-miss texture unit (g6lc_apu_tex_unit).
+  // When set, supported BC / RGBA8_UNORM texel fetches bypass the
+  // W_TXP/W_TXF*/W_TXT*/W_TXD SRAM+decode path and are served by the
+  // tex_unit's own line cache + shared g6lc_apu_bc_dec. 0 = legacy.
+  parameter bit          TexUnitEn      = 1'b0,
+  // Wave-28 / Cut-2: cluster-shared texture unit.  When set together
+  // with TexUnitEn, no local g6lc_apu_tex_unit is instantiated — the
+  // W_TUQ/W_TUW/W_TUF0/W_TUF1 texture path drives the tu_* client port
+  // bundle for a cluster arbiter + shared unit.  0 = local unit.
+  parameter bit          ExtTexUnit     = 1'b0,
+  // CS-5: wave-pipe IPC.  Fuses the W_WB->W_NEXT retire bubble into W_WB
+  // (W_WB->W_F0 when the scheduler pick is known) and forwards the W_WB
+  // single-write result into the la_fire lookahead operand window
+  // (same-wave RAW bypass). 0 = legacy W_WB->W_NEXT->W_F0 + serial
+  // same-wave front-end.
+  parameter bit          WavePipeEn     = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -290,6 +306,28 @@ module g6lc_apu_shwave
   input  logic            ot_cpl_valid_i,
   output logic            ot_cpl_ready_o,
   input  apu_objtab_cpl_t ot_cpl_i,
+  // CS-4 / Wave-28: g6lc_apu_tex_unit client bundle.  With ExtTexUnit=1
+  // (and TexUnitEn) the W_TUQ/W_TUW/W_TUF0/W_TUF1 path drives these to a
+  // cluster-shared unit + arbiter; with ExtTexUnit=0 they are unused and
+  // the local i_tex_unit serves the request instead.
+  output logic            tu_inval_o,
+  output logic            tu_req_valid_o,
+  output logic [3:0]      tu_lane_mask_o,
+  output logic            tu_is_bc_o,
+  output logic [3:0]      tu_bc_fmt_o,
+  output logic [4:0]      tu_aniso_taps_o,
+  output logic [3:0][63:0] tu_blk_addr_o,
+  output logic [3:0][1:0]  tu_tx_o,
+  output logic [3:0][1:0]  tu_ty_o,
+  output logic            tu_fill_req_ready_o,
+  output logic            tu_fill_rsp_valid_o,
+  output logic [127:0]    tu_fill_rsp_data_o,
+  input  logic            tu_req_ready_i,
+  input  logic            tu_rsp_valid_i,
+  input  logic [3:0][3:0][15:0] tu_rsp_rgba_i,
+  input  logic            tu_rsp_is_fp16_i,
+  input  logic            tu_fill_req_valid_i,
+  input  logic [63:0]     tu_fill_addr_i,
   // PerfCountersEn: {rhit, tex, fpu, lsu, mem requests, instructions,
   // busy} cycle / event counts of the current or last dispatch
   output logic [7*32-1:0] perf_o
@@ -309,6 +347,12 @@ module g6lc_apu_shwave
     assign mem_wstrb_o = '0;
     assign ot_req_valid_o = 1'b0; assign ot_req_o = '0;
     assign ot_cpl_ready_o = 1'b0;
+    assign tu_inval_o = 1'b0; assign tu_req_valid_o = 1'b0;
+    assign tu_lane_mask_o = '0; assign tu_is_bc_o = 1'b0;
+    assign tu_bc_fmt_o = '0; assign tu_aniso_taps_o = '0;
+    assign tu_blk_addr_o = '0; assign tu_tx_o = '0; assign tu_ty_o = '0;
+    assign tu_fill_req_ready_o = 1'b0;
+    assign tu_fill_rsp_valid_o = 1'b0; assign tu_fill_rsp_data_o = '0;
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | disp_i |
                     (|disp_pl_i) | (|desc_i) | (|push_n_i) |
@@ -319,7 +363,9 @@ module g6lc_apu_shwave
                     (|entry_data_i) | (|mem_rdata_i) | mem_ready_i |
                     mem_rvalid_i | mem_err_i | rc_inval_i |
                     ot_req_ready_i | ot_cpl_valid_i | (|ot_cpl_i) |
-                    MatHelperEn;
+                    tu_req_ready_i | tu_rsp_valid_i | (|tu_rsp_rgba_i) |
+                    tu_rsp_is_fp16_i | tu_fill_req_valid_i |
+                    (|tu_fill_addr_i) | MatHelperEn;
   end else begin : gen_on
     localparam int unsigned LAN  = ShaderLanes;
     localparam int unsigned VEC  = ShaderVec;
@@ -491,6 +537,9 @@ module g6lc_apu_shwave
       W_TXB,                           // fetch/read/write bounds+addr
       W_TXT0, W_TXP, W_TXT1, W_TXT2,   // texel fetch: addr/probe/words
       W_TXF0, W_TXF1,                  // 64B cache line fill
+      // CS-4: tex_unit fast path — request hold, response/fill wait,
+      // and the 2-beat 128-bit line fill onto the shared mem port
+      W_TUQ, W_TUW, W_TUF0, W_TUF1,
       W_TXD,                           // decode texel -> channels
       W_TXA, W_TXA2, W_TXA3, W_TXA4,   // accumulate filtered weight
       W_TXR0, W_TXR1,                  // finalize lane result
@@ -730,6 +779,25 @@ module g6lc_apu_shwave
     logic [63:0]                     txc_wd;
     logic [7:0]                      txc_be;
     logic [63:0]                     txc_rd;
+    // CS-4 tex_unit fast path: latched quad request (lane0 only) + the
+    // 2-beat 128-bit fill service onto the shared 64-bit mem port
+    logic                            tu_req_v_q;    // request pending
+    logic                            tu_isbc_q;     // is_bc for the request
+    logic [3:0]                      tu_bcfmt_q;    // g6lc_apu_bc_dec codec
+    logic [3:0][63:0]                tu_blk_q;      // 16B line/block addr
+    logic [3:0][1:0]                 tu_tx_q;       // in-block texel X
+    logic [3:0][1:0]                 tu_ty_q;       // in-block texel Y
+    // Seam-2 quad batch: the tex_unit decodes all 4 lanes in parallel;
+    // latch every lane's result + which group taps they cover so taps
+    // 1..3 of a 4-tap group skip the serial fetch/decode entirely.
+    logic [3:0]                      tu_qmask_q;    // lane_mask for in-flight req
+    logic [3:0][3:0][15:0]           tu_qres_q;     // stashed per-lane rgba
+    logic                            tu_qf16_q;     // stashed rsp_is_fp16
+    logic [3:0]                      tu_qv_q;       // valid bypass lanes
+    logic [63:0]                     tuf_addr_q;    // fill line base
+    logic                            tuf_cnt_q;     // fill beat (0/1)
+    logic [63:0]                     tuf_data_q [2];// captured beats
+    logic                            tuf_frsp_v_q;  // fill_rsp_valid pulse
     logic [7:0]                      tx_wbe_q;     // store byte strobe
     // misc
     logic [3:0]   tx_gi2_q;           // second half cursor
@@ -1194,7 +1262,8 @@ module g6lc_apu_shwave
                              W_TXJ0, W_TXJ1, W_TXS0, W_TXS1, W_TXS2,
                              W_TXG0, W_TXG1, W_TXQ0, W_TXQ1,
                              W_TXB, W_TXT0, W_TXP, W_TXT1, W_TXT2,
-                             W_TXF0, W_TXF1, W_TXD,
+                             W_TXF0, W_TXF1, W_TUQ, W_TUW, W_TUF0, W_TUF1,
+                             W_TXD,
                              W_TXA, W_TXA2, W_TXA3, W_TXA4, W_TXR0,
                              W_TXR1, W_TXN, W_TXE0, W_TXE1, W_TXE2,
                              W_TXW0, W_TXW1, W_TXQ};
@@ -1444,7 +1513,7 @@ module g6lc_apu_shwave
     // live scheduler.
     // A136 flat split priority select for round-robin next wave (zero '%' modulo,
     // zero serial 16-iter loop -> drops 2,235 FO4 down to <= 8 FO4!)
-    function automatic int f_pick_nq();
+    function automatic int f_pick_nq(input logic [RL-1:0] wv);
       logic [MaxWaves-1:0] elig, hi_v;
       logic                any_hi, any_lo;
       logic [RL-1:0]       sel_hi, sel_lo;
@@ -1452,7 +1521,7 @@ module g6lc_apu_shwave
       sel_hi = '0;   sel_lo = '0;
       for (int w = 0; w < MaxWaves; w++) begin
         elig[w] = (w < 32'(nwaves_q)) && !wfin_q[w] && !wbar_q[w];
-        hi_v[w] = elig[w] && (w > int'(wave_q));
+        hi_v[w] = elig[w] && (w > int'(wv));
       end
       for (int w = MaxWaves - 1; w >= 0; w--) begin
         if (hi_v[w]) begin sel_hi = RL'(w); any_hi = 1'b1; end
@@ -3310,6 +3379,13 @@ module g6lc_apu_shwave
     // hit-path operands use base oidx (va_l already proved that).
     logic [RI-1:0]    la_wd0_q, la_wd1_q;
     logic [1:0]       la_wn_q;
+    // CS-5 5B: wb_fwd_v_q tags that the single la_wn_q==1 write dest was
+    // committed by a W_WB single-row writeback (st_q==W_WB && !wb2_q at the
+    // rf_we edge), so wb_q/act_w/wbm_q/wreg_q still describe its data/mask
+    // at the following W_F0 cutover.  Re-captured on every rf_we commit and
+    // only consulted when la_wn_q==1, so it can never forward a stale or
+    // multi-row/phi/scatter write.
+    logic             wb_fwd_v_q;
     // pick_nq: predicted next wave (f_pick_nq replica of t_sched); -1 when
     // no wave is eligible.  Drives la_base_q's wave-interleave target.
     int               pick_nq;
@@ -3342,7 +3418,7 @@ module g6lc_apu_shwave
     assign rc_l_oaux_l = rc_row_l.oaux[rc_l_slot_l*4 +: 4];
     // pick_nq is a pure combinational replica of the live scheduler pick —
     // it steers ONLY the observational la_base_q target, never wave_q/st_q.
-    always_comb pick_nq = f_pick_nq();
+    always_comb pick_nq = f_pick_nq(wave_q);
     // TP3a-3c: la_wave = the wave that will execute N+1 — pick_nq's wave for
     // a different-wave pick, else the same-wave fallback wave_q.  RF port-1
     // issues a read for operand la_rf_k this cycle when it is a register
@@ -3453,15 +3529,68 @@ module g6lc_apu_shwave
                   (((la_wn_q >= 2'd1) && (oidx_l[2] == la_wd0_q)) ||
                    ((la_wn_q >= 2'd2) && (oidx_l[2] == la_wd1_q)));
     wire la_sw_safe = (la_wn_q <= 2'd2) && !la_ov0 && !la_ov1 && !la_ov2;
+    // CS-5 5B: same-wave RAW bypass.  When N's ENTIRE write set is the
+    // single W_WB row (la_wn_q==1, la_wd0_q==wreg_q, wb_fwd_v_q) and N+1
+    // runs the SAME wave (wave_q==la_execw_q), the overlap la_ov* is not a
+    // hazard: wb_q still holds N's result and the cutover merges it over
+    // the act_w/wbm_q write mask into va_q[k].  Restricting to la_wn_q==1
+    // guarantees every overlap is with la_wd0_q==wreg_q (la_wd1_q is
+    // stale), and wave_q==la_execw_q guarantees act_w=cmask_q[N's wave]
+    // and the same RF row — so a wave-switch can never mis-forward.
+    wire wb_fwd_safe = WavePipeEn && wb_fwd_v_q && (la_wn_q == 2'd1) &&
+                       (la_wd0_q == wreg_q) && (wave_q == la_execw_q);
+    wire la_sw_safe_eff = la_sw_safe || wb_fwd_safe;
     // TP3a-3d cutover gate: LaCutEn is a module parameter (default 1 —
     // verified correct on the full suite).  -GLaCutEn=0 restores pure
     // observational behaviour for A/B cycle measurement.  The same-wave
     // RAW gate is relaxed to (diff-wave) OR (same-wave with proven
-    // disjoint write/read sets via la_sw_safe).
+    // disjoint write/read sets via la_sw_safe, or a single forwardable
+    // W_WB write via wb_fwd_safe).
     wire la_fire = LaCutEn && la_cut_ok && la_full_w &&
-                   ((wave_q != la_execw_q) || la_sw_safe) &&
+                   ((wave_q != la_execw_q) || la_sw_safe_eff) &&
                    (la_waveq_q == wave_q) &&
                    (32'(pc_q[wave_q]) + 32'(la_wc_l) <= 32'(ShaderWords));
+
+    // ---- CS-5b W_WB-time cutover ---------------------------------------
+    // The same la_fire commit evaluated one state earlier, while N's
+    // writeback (rf_we -> {wave_q,wreg_q}/wb_q) is still in flight.  N+1's
+    // wave is the fused path's pick_nq and its pc is wb_npc_w; pick2_w is
+    // the post-N+1 pick (f_pick_nq re-evaluated in N+1's wave context —
+    // wfin_q/wbar_q are stable across a non-terminator N/N+1 pair, so it
+    // equals the pick_nq the W_F0/W_F1 paths would see one cycle later)
+    // and re-arms la_base_q for N+2 exactly as the W_F0 cutover does.
+    int pick2_w;
+    always_comb pick2_w = (pick_nq >= 0) ? f_pick_nq(RL'(pick_nq)) : -1;
+    // N+1 continues N's wave iff the retire pick is wave_q itself.
+    wire wb_same_w = (pick_nq == int'(wave_q));
+    // N+1's pc: same-wave successor pc_q[wave_q]+wc_q, else the picked
+    // wave's pending pc — identical to la_base_q's W_F1 formula.
+    wire [15:0] wb_npc_w =
+        ((pick_nq >= 0) && !wb_same_w) ? pc_q[pick_nq[RL-1:0]]
+                                      : (pc_q[wave_q] + wc_q);
+    // Same-wave RAW: N's ENTIRE write set must be the single W_WB row —
+    // la_wn_q/la_wd* describe N's commits BEFORE this W_WB edge, so
+    // la_wn_q==0 means wreg_q is the only dest; la_wn_q==1&&la_wd0_q==
+    // wreg_q means an earlier commit already named the same dest (the
+    // W_WB write is still the last/only distinct target).  Anything
+    // else (>1 distinct dest, or one different dest plus wreg_q) blocks.
+    // Diff-wave N+1 reads another wave's RF row -> va_l is exact.
+    wire wb_raw_ok = !wb_same_w ||
+                     (la_wn_q == 2'd0) ||
+                     ((la_wn_q == 2'd1) && (la_wd0_q == wreg_q));
+    // st_q==W_WB is part of the predicate: the la always_ff consults this
+    // on every rf_we commit, and only the W_WB writeback may reset
+    // la_wn_q for the committed N+1.
+    wire wb_la_fire_w = WavePipeEn && LaCutEn && !wb2_q &&
+                        (st_q == W_WB) &&
+                        (pick_nq >= 0) &&
+                        !(insns_q + 1 > ShaderBudget) &&
+                        la_l_vld && la_l_hit && la_ops_rdy &&
+                        (nva_l <= 3'd3) && la_full_w &&
+                        (la_base_q == wb_npc_w) &&
+                        (la_waveq_q == pick_nq[RL-1:0]) &&
+                        (32'(wb_npc_w) + 32'(la_wc_l) <= 32'(ShaderWords)) &&
+                        wb_raw_ok;
 
     // ---- shmod read port addresses ------------------------------------------
     logic [15:0] pa_w;
@@ -5032,6 +5161,8 @@ module g6lc_apu_shwave
     // the image-store beats (wstrb narrows sub-8B texels)
     wire txr_mem = (st_q == W_TXF0);
     wire txw_mem = (st_q == W_TXW0);
+    // CS-4: tex_unit line fill — two 64-bit beats of the 128-bit line
+    wire tuf_mem = (st_q == W_TUF0);
     // G3a-i: SSBO atomic read-modify-write and the FS-out slot-8 tail beats
     wire atr_mem = (st_q == W_ATR) || (st_q == W_ATW);
     wire f8_mem  = st_q == W_F8A;
@@ -5068,7 +5199,7 @@ module g6lc_apu_shwave
                                 hlp_w[ls_lane_q[2:0]]) || ls_rec_q)));
     assign mem_re_o    = (((st_q == W_LS1) || ls_iss_w) && ls_mem &&
                           !ls_store_q && ls_bok_q) || (st_q == W_ATR) ||
-                         dsc_mem || txr_mem;
+                         dsc_mem || txr_mem || tuf_mem;
     // dead/helper lanes lose device-memory stores but keep Output
     // record stores (per-invocation stream; rast drops them via the
     // slot-8 discard flag for demoted, helpers are never drawn)
@@ -5081,6 +5212,7 @@ module g6lc_apu_shwave
     wire [63:0] f8a_w  = ls_addr_q + {59'h0, f8b_q};
     assign mem_addr_o  = dsc_mem ? dsc_addr_q :
                          txr_mem ? txc_addr_q :
+                         tuf_mem ? (tuf_addr_q + (tuf_cnt_q ? 64'd8 : 64'd0)) :
                          f8_mem  ? (f8a_w & ~64'h7) :
                          txw_mem ? ({32'h0, tx_ta_q} & ~64'h7) :
                                    (ls_addr_d & ~64'h7);
@@ -5438,6 +5570,149 @@ module g6lc_apu_shwave
       .is_fp16_o (tx_bc_fp16_w)
     );
 
+    // =========================================================================
+    // CS-4: g6lc_apu_tex_unit fast path.  Only formats the unit decodes
+    // bit-identically to W_TXD are intercepted; everything else falls
+    // through to the legacy W_TXP/W_TXF*/W_TXT*/W_TXD path.
+    //   - BC: any non-sRGB block format whose block base is 16B-aligned.
+    //     txt0_ta_w[3:0]==0 keeps the block in lane_blk[63:0] for the
+    //     8-byte BC1/BC4 families (offset-8 blocks stay on the legacy path)
+    //     and fills the line for the 16-byte BC2/3/5/6H/7 families.  The
+    //     shared g6lc_apu_bc_dec gives bit-identical texels; sRGB is
+    //     excluded because W_TXD applies APU_SRGB_TO_LIN which the unit
+    //     does not.
+    //   - Uncompressed: only R8G8B8A8_UNORM (fmt 2, bpp 4) — the sole 32bpp
+    //     UNORM case the unit's raw_rgba extracts.  Its {8'h0,u8} output is
+    //     re-replicated to the u16 {u8,u8} W_TXD produces below.
+    // =========================================================================
+    wire        tu_bc_ok  = txd_isbc_w && !txd_srgb_w && (txt0_ta_w[3:0] == 4'h0);
+    wire        tu_raw_ok = !txd_isbc_w && (tx_bpp_q == 5'd4) && (txd_fmt_w == 8'd2);
+    // tx_dref_q compare ops read the raw texel (txd_tdw_w) which the unit
+    // does not supply; tx_isint_q routes W_TXA through tx_fc_q which the
+    // UNORM expansion leaves zero — both stay on the legacy path.
+    wire        tu_fast_w = TexUnitEn && !tx_dref_q && !tx_isint_q &&
+                            (tu_bc_ok || tu_raw_ok);
+    // request fields for the CURRENT gather point: txt0_ta_w / tx_gu_q /
+    // tx_gv_q are stable from W_TXT0 through W_TUQ/W_TUW
+    wire [63:0] tu_blk_w   = ({32'h0, txt0_ta_w} & ~64'hF);
+    wire [1:0]  tu_txi_w   = txd_isbc_w ? tx_gu_q[tx_gi_q[2:0]][1:0]
+                                      : txt0_ta_w[3:2];
+    wire [1:0]  tu_tyi_w   = txd_isbc_w ? tx_gv_q[tx_gi_q[2:0]][1:0] : 2'b00;
+    wire [3:0]  tu_bcfmt_w = g6lc_apu_vn_pkg::APU_VN_IMG_BC_CODEC[txd_fmt_w[5:0]];
+    // ---- Seam-2 quad batch -------------------------------------------------
+    // For a 4-tap group starting at tx_gi_q (tx_gi_q[1:0]==0) precompute each
+    // lane's gather-point byte address / in-block texel / fast-path qualify.
+    // Lane g covers gather point {tx_gi_q[2],g} == tx_gi_q+g; ta replicates
+    // txt0_ta_w with that point's mip/coords so every lane decodes
+    // bit-identically to the serial path.  Only consumed at a group start.
+    logic [31:0] tu_qta   [4];    // per-lane texel byte address
+    logic [1:0]  tu_qtxi  [4];    // per-lane in-block X / raw word index
+    logic [1:0]  tu_qtyi  [4];    // per-lane in-block Y
+    logic [3:0]  tu_qmask_w;      // per-lane fast-path qualify -> lane_mask
+    always_comb begin
+      tu_qmask_w = 4'b0000;
+      for (int g = 0; g < 4; g++) begin : g_qm
+        logic [2:0]  gi;
+        logic [31:0] ta, mof, pit;
+        logic        ok;
+        gi  = {tx_gi_q[2], g[1:0]};
+        mof = (tx_gm_q[gi] == 5'd1) ? tx_mof1_q : tx_mof0_q;
+        pit = (tx_gm_q[gi] == 5'd1) ? tx_pit1_q : tx_pit0_q;
+        ta  = tx_rec_q[31:0] + {16'h0, tx_ly_q} * tx_laysz_q + mof +
+              (txd_isbc_w
+                 ? {18'h0, tx_gv_q[gi][15:2]} * pit +
+                   {18'h0, tx_gu_q[gi][15:2]} * {27'h0, tx_bpp_q}
+                 : {16'h0, tx_gv_q[gi][15:0]} * pit +
+                   {16'h0, tx_gu_q[gi][15:0]} * {27'h0, tx_bpp_q});
+        // qualify: point exists in this gather list, not border-clamped,
+        // in bounds, and fast-path eligible — identical to the serial
+        // W_TXT0 border/OOB/tu_fast_w checks for that gather point.
+        ok  = (tx_gi_q + 4'(g) < tx_gn_q) &&
+              !tx_gb_q[gi] &&
+              !(ta + {27'h0, tx_bpp_q} >
+                tx_rec_q[31:0] + tx_rec_q[63:32]) &&
+              !tx_dref_q && !tx_isint_q &&
+              ((txd_isbc_w && !txd_srgb_w && (ta[3:0] == 4'h0)) ||
+               (!txd_isbc_w && (tx_bpp_q == 5'd4) && (txd_fmt_w == 8'd2)));
+        tu_qta[g]     = ta;
+        tu_qtxi[g]    = txd_isbc_w ? tx_gu_q[gi][1:0] : ta[3:2];
+        tu_qtyi[g]    = txd_isbc_w ? tx_gv_q[gi][1:0] : 2'b00;
+        tu_qmask_w[g] = ok;
+      end
+    end
+    wire        tu_inval_w = disp_i || (st_q == W_TXW0);
+    wire        tu_fready  = (st_q == W_TUW);
+    wire [127:0] tu_frsp_d = {tuf_data_q[1], tuf_data_q[0]};
+
+    wire             tu_req_rdy;
+    wire             tu_rsp_v;
+    wire [3:0][3:0][15:0] tu_rsp_rgba;
+    wire             tu_rsp_f16;
+    wire             tu_freq_v;
+    wire [63:0]      tu_faddr;
+
+    // CS-4 / Wave-28: local quad texture unit only when TexUnitEn and not
+    // shared.  With ExtTexUnit the tu_* client ports below connect to the
+    // cluster arbiter + shared unit; the response side then selects the
+    // external tu_*_i inputs (TexUnitEn) or idles (!TexUnitEn).
+    if (TexUnitEn && !ExtTexUnit) begin : g_tu_local
+      g6lc_apu_tex_unit #(.Enable(1'b1)) i_tex_unit (
+        .clk_i            (clk_i),
+        .rst_ni           (rst_ni),
+        .inval_i          (tu_inval_w),
+        .req_valid_i      (tu_req_v_q),
+        .req_ready_o      (tu_req_rdy),
+        .lane_mask_i      (tu_qmask_q),
+        .is_bc_i          (tu_isbc_q),
+        .bc_fmt_i         (tu_bcfmt_q),
+        .aniso_taps_i     (5'd1),
+        .blk_addr_i       (tu_blk_q),
+        .tx_i             (tu_tx_q),
+        .ty_i             (tu_ty_q),
+        .rsp_valid_o      (tu_rsp_v),
+        .rsp_rgba_o       (tu_rsp_rgba),
+        .rsp_is_fp16_o    (tu_rsp_f16),
+        .fill_req_valid_o (tu_freq_v),
+        .fill_req_ready_i (tu_fready),
+        .fill_addr_o      (tu_faddr),
+        .fill_rsp_valid_i (tuf_frsp_v_q),
+        .fill_rsp_data_i  (tu_frsp_d),
+        .perf_hits_o      (),
+        .perf_misses_o    ()
+      );
+    end else begin : g_tu_ext
+      assign tu_req_rdy  = TexUnitEn ? tu_req_ready_i      : 1'b0;
+      assign tu_rsp_v    = TexUnitEn ? tu_rsp_valid_i      : 1'b0;
+      assign tu_rsp_rgba = TexUnitEn ? tu_rsp_rgba_i       : '0;
+      assign tu_rsp_f16  = TexUnitEn ? tu_rsp_is_fp16_i    : 1'b0;
+      assign tu_freq_v   = TexUnitEn ? tu_fill_req_valid_i : 1'b0;
+      assign tu_faddr    = TexUnitEn ? tu_fill_addr_i      : '0;
+    end
+
+    // CS-4 client bundle outputs — the request side is the wave engine's
+    // registered request (held 0 unless the fast path is armed), the fill
+    // side is the W_TUF* 128-bit line service.  Driven for every config;
+    // the parent only consumes them when this core is ExtTexUnit.
+    assign tu_inval_o          = tu_inval_w;
+    assign tu_req_valid_o      = tu_req_v_q;
+    assign tu_lane_mask_o      = tu_qmask_q;
+    assign tu_is_bc_o          = tu_isbc_q;
+    assign tu_bc_fmt_o         = tu_bcfmt_q;
+    assign tu_aniso_taps_o     = 5'd1;
+    assign tu_blk_addr_o       = tu_blk_q;
+    assign tu_tx_o             = tu_tx_q;
+    assign tu_ty_o             = tu_ty_q;
+    assign tu_fill_req_ready_o = tu_fready;
+    assign tu_fill_rsp_valid_o = tuf_frsp_v_q;
+    assign tu_fill_rsp_data_o  = tu_frsp_d;
+
+    // fill_rsp_valid_i: one-cycle pulse the cycle after the second 128-bit
+    // fill beat is captured (tex_unit sits in TX_FILL_WAIT until then)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) tuf_frsp_v_q <= 1'b0;
+      else         tuf_frsp_v_q <= (st_q == W_TUF1) && mem_rvalid_i && (tuf_cnt_q == 1'b1);
+    end
+
     wire [2:0]  txa_gs_w  = f_swz(tx_swz_eff, 2'(va_q[2][ls_l_w][0]));
     wire [3:0][2:0] txa_s_w = {f_swz(tx_swz_eff, 2'd3), f_swz(tx_swz_eff, 2'd2),
                                f_swz(tx_swz_eff, 2'd1), f_swz(tx_swz_eff, 2'd0)};
@@ -5559,6 +5834,15 @@ module g6lc_apu_shwave
         txc_v_q <= '0; txc_tag_q <= '0; txc_vic_q <= '0;
         txc_fi_q <= '0; txc_ln_q <= '0; txc_addr_q <= '0;
         tx_wbe_q <= '0;
+        // CS-4 tex_unit request/fill registers
+        tu_req_v_q <= 1'b0; tu_isbc_q <= 1'b0; tu_bcfmt_q <= '0;
+        for (int i = 0; i < 4; i++) begin
+          tu_blk_q[i] <= '0; tu_tx_q[i] <= '0; tu_ty_q[i] <= '0;
+        end
+        tu_qmask_q <= '0; tu_qf16_q <= 1'b0; tu_qv_q <= '0;
+        for (int i = 0; i < 4; i++) tu_qres_q[i] <= '0;
+        tuf_addr_q <= '0; tuf_cnt_q <= 1'b0; tuf_frsp_v_q <= 1'b0;
+        tuf_data_q[0] <= '0; tuf_data_q[1] <= '0;
         tx_samp_q <= '0; tx_isflt_q <= '0; tx_isint_q <= '0;
         tx_issr_q <= '0; tx_isf16_q <= '0; tx_nch_q <= '0;
         for (int i = 0; i < 64; i++) push_q[i] <= '0;
@@ -5567,22 +5851,19 @@ module g6lc_apu_shwave
         wgx_q <= '0; wgy_q <= '0; wgz_q <= '0;
         wbx_q <= '0; wby_q <= '0; wbz_q <= '0;
         wave_q <= '0; nwaves_q <= '0; tot_q <= '0;
-        for (int w = 0; w < MaxWaves; w++) begin
-          pc_q[w] <= '0; cmask_q[w] <= '0; clbl_q[w] <= '0;
-          cfn_q[w] <= '0; wselm_q[w] <= '0;
-        end
-        for (int w = 0; w < MaxWaves; w++)
-          for (int l = 0; l < LAN; l++) begin
-            cprev_q[w][l] <= '0; ctgt_q[w][l] <= '0;
-          end
-        for (int w = 0; w < MaxWaves; w++)
-          for (int e = 0; e < CFD; e++) begin
-            cfk_q[w][e] <= '0; cfm_q[w][e] <= '0; cfc_q[w][e] <= '0;
-          end
-        for (int w = 0; w < MaxWaves; w++)
-          for (int e = 0; e < CFD; e++) begin
-            cfr_q[w][e] <= '0; cfp_q[w][e] <= '0; cfx_q[w][e] <= '0;
-          end
+        pc_q    <= '{default: '0};
+        cmask_q <= '{default: '0};
+        clbl_q  <= '{default: '0};
+        cfn_q   <= '{default: '0};
+        wselm_q <= '{default: '0};
+        cprev_q <= '{default: '{default: '0}};
+        ctgt_q  <= '{default: '{default: '0}};
+        cfk_q <= '{default: '{default: '0}};
+        cfm_q <= '{default: '{default: '0}};
+        cfc_q <= '{default: '{default: '0}};
+        cfr_q <= '{default: '{default: '0}};
+        cfp_q <= '{default: '{default: '0}};
+        cfx_q <= '{default: '{default: '0}};
         wfin_q <= '0; wbar_q <= '0; wsel_q <= '0;
         wsw_q <= '0; nbar_q <= '0; nmem_q <= '0;
         opc_q <= '0; wc_q <= '0;
@@ -5643,15 +5924,15 @@ module g6lc_apu_shwave
         fuact_q <= '0; dqact_q <= '0; cvact_q <= '0; ncact_q <= '0;
         ot_elem_q <= '0; al_ty_q <= '0;
         // G3a-i: call stack / dead lanes / FS tail / DM microprogram
-        for (int w = 0; w < MaxWaves; w++) begin
-          csp_q[w] <= '0; dead_q[w] <= '0;
-          for (int d = 0; d < CLD; d++) begin
-            cfret_q[w][d] <= '0; cres_q[w][d] <= '0;
-            cresn_q[w][d] <= '0; cclbl_q[w][d] <= '0;
-            cfln_q[w][d] <= '0; cfdn_q[w][d] <= '0;
-            ccfn_q[w][d] <= '0;
-          end
-        end
+        csp_q   <= '{default: '0};
+        dead_q  <= '{default: '0};
+        cfret_q <= '{default: '{default: '0}};
+        cres_q  <= '{default: '{default: '0}};
+        cresn_q <= '{default: '{default: '0}};
+        cclbl_q <= '{default: '{default: '0}};
+        cfln_q  <= '{default: '{default: '0}};
+        cfdn_q  <= '{default: '{default: '0}};
+        ccfn_q  <= '{default: '{default: '0}};
         ghelp_q <= '0; frow_q <= '0; fpk_q <= '0; fkr_q <= '0;
         fpr_q <= '0; fatag_q <= '0; faidx_q <= '0;
         resn_q <= '0; rsz_q <= '0;
@@ -5960,6 +6241,18 @@ module g6lc_apu_shwave
                       for (int c = 0; c < VEC; c++)
                         va_q[k][l][c] <=
                           ocst_l[k][32 * ((c < oaux_l[k]) ? c : 0) +: 32];
+                  end else if (wb_fwd_safe && (oidx_l[k] == la_wd0_q)) begin
+                    // CS-5 5B same-wave RAW: operand k reads the register
+                    // N's W_WB just wrote (la_wd0_q==wreg_q).  va_l[k] is
+                    // the pre-writeback value; merge wb_q over the
+                    // act_w[l]&&wbm_q[c] write mask so covered
+                    // (lane,comp) take N's result and uncovered keep
+                    // va_l[k]'s untouched pre-write value — bit-identical
+                    // to a serial post-writeback RF re-read.
+                    for (int l = 0; l < LAN; l++)
+                      for (int c = 0; c < VEC; c++)
+                        va_q[k][l][c] <= (act_w[l] && wbm_q[c]) ?
+                                          wb_q[l][c] : va_l[k][l][c];
                   end else begin
                     va_q[k] <= va_l[k];
                   end
@@ -9066,16 +9359,111 @@ module g6lc_apu_shwave
           W_TXT0: begin
             tx_ta_q  <= txt0_ta_w;
             tx_brd_q <= tx_gb_q[tx_gi_q[2:0]];
-            if (tx_gb_q[tx_gi_q[2:0]]) begin
-              st_q <= W_TXD;
-            end else if (txt0_ta_w + {27'h0, tx_bpp_q} >
-                         tx_rec_q[31:0] + tx_rec_q[63:32]) begin
-              // past the view's bound extent: robust zero
-              robust_q <= robust_q + 1;
-              tx_brd_q <= 1'b1;
-              st_q <= W_TXD;
-            end else
-              st_q <= W_TXP;                 // probe with latched ta
+            // Seam-2: a tap whose quad lane was prefetched skips the whole
+            // fetch/decode — decode the stashed texel and go straight to W_TXA.
+            if (TexUnitEn && (tx_gi_q[1:0] != 2'd0) && tu_qv_q[tx_gi_q[1:0]]) begin
+              for (int c = 0; c < 4; c++) begin tx_ch_q[c] <= '0; tx_fc_q[c] <= '0; end
+              if (tu_qf16_q) begin
+                for (int c = 0; c < 4; c++)
+                  tx_fc_q[c] <= f_f16_f32(tu_qres_q[tx_gi_q[1:0]][c]);
+              end else begin
+                for (int c = 0; c < 4; c++)
+                  tx_ch_q[c] <= {tu_qres_q[tx_gi_q[1:0]][c][7:0],
+                                 tu_qres_q[tx_gi_q[1:0]][c][7:0]};
+              end
+              tu_qv_q[tx_gi_q[1:0]] <= 1'b0;
+              st_q <= W_TXA;
+            end else begin
+              // new 4-tap group: drop any stale prefetch tags (a quad
+              // request re-arms them at W_TUW; taps 1..3 consume per-lane)
+              if (tx_gi_q[1:0] == 2'd0) tu_qv_q <= 4'b0000;
+              if (tx_gb_q[tx_gi_q[2:0]]) begin
+                st_q <= W_TXD;
+              end else if (txt0_ta_w + {27'h0, tx_bpp_q} >
+                           tx_rec_q[31:0] + tx_rec_q[63:32]) begin
+                // past the view's bound extent: robust zero
+                robust_q <= robust_q + 1;
+                tx_brd_q <= 1'b1;
+                st_q <= W_TXD;
+              end else if (tu_fast_w) begin
+                // CS-4 / Seam-2: hand this gather point's texel/BC block to
+                // the quad texture unit — it owns the line cache + shared
+                // bc_dec and skips the W_TXP/W_TXF*/W_TXT*/W_TXD path.
+                tu_req_v_q <= 1'b1;
+                tu_isbc_q  <= txd_isbc_w;
+                tu_bcfmt_q <= tu_bcfmt_w;
+                if (tx_gi_q[1:0] == 2'd0) begin
+                  // quad boundary: ONE request covers the group's qualifying
+                  // taps {base..base+3}; lane_mask = tu_qmask_w
+                  for (int g = 0; g < 4; g++) begin
+                    tu_blk_q[g] <= ({32'h0, tu_qta[g]} & ~64'hF);
+                    tu_tx_q[g]  <= tu_qtxi[g];
+                    tu_ty_q[g]  <= tu_qtyi[g];
+                  end
+                  tu_qmask_q <= tu_qmask_w;
+                end else begin
+                  // continuation tap not covered by a quad: single lane0
+                  tu_blk_q    <= {64'h0, 64'h0, 64'h0, tu_blk_w};
+                  tu_tx_q     <= {2'b00, 2'b00, 2'b00, tu_txi_w};
+                  tu_ty_q     <= {2'b00, 2'b00, 2'b00, tu_tyi_w};
+                  tu_qmask_q  <= 4'b0001;
+                end
+                st_q <= W_TUQ;
+              end else
+                st_q <= W_TXP;                 // probe with latched ta
+            end
+          end
+          // W_TUQ holds the request until the unit is idle, then streams
+          // the response / fill service through W_TUW -> W_TXA
+          W_TUQ: begin
+            if (tu_req_rdy) begin
+              tu_req_v_q <= 1'b0;
+              st_q <= W_TUW;
+            end
+          end
+          W_TUW: begin
+            if (tu_rsp_v) begin
+              // decode response -> channels, exactly as W_TXD's isbc /
+              // RGBA8-UNORM arms: fp16 -> fp32, else u8 -> replicated u16
+              for (int c = 0; c < 4; c++) begin tx_ch_q[c] <= '0; tx_fc_q[c] <= '0; end
+              if (tu_rsp_f16) begin
+                for (int c = 0; c < 4; c++) tx_fc_q[c] <= f_f16_f32(tu_rsp_rgba[0][c]);
+              end else begin
+                for (int c = 0; c < 4; c++)
+                  tx_ch_q[c] <= {tu_rsp_rgba[0][c][7:0], tu_rsp_rgba[0][c][7:0]};
+              end
+              // Seam-2: stash every lane's result; taps 1..3 of the group
+              // bypass the fetch/decode and consume tu_qres_q via tu_qv_q.
+              // (single-lane requests leave tu_qmask_q==4'b0001 -> only the
+              // unused lane-0 tag is set, so no tap is ever bypassed.)
+              tu_qres_q[0] <= tu_rsp_rgba[0];
+              tu_qres_q[1] <= tu_rsp_rgba[1];
+              tu_qres_q[2] <= tu_rsp_rgba[2];
+              tu_qres_q[3] <= tu_rsp_rgba[3];
+              tu_qf16_q    <= tu_rsp_f16;
+              tu_qv_q      <= tu_qmask_q;
+              st_q <= W_TXA;
+            end else if (tu_freq_v) begin
+              // unit wants its 128-bit line: latch base, run 2 mem beats
+              tuf_addr_q <= tu_faddr;
+              tuf_cnt_q  <= 1'b0;
+              st_q <= W_TUF0;
+            end
+          end
+          W_TUF0: begin
+            if (mem_ready_i) st_q <= W_TUF1;
+          end
+          W_TUF1: begin
+            if (mem_rvalid_i) begin
+              if (mem_err_i) robust_q <= robust_q + 1;
+              tuf_data_q[tuf_cnt_q] <= mem_rdata_i;
+              if (tuf_cnt_q == 1'b0) begin
+                tuf_cnt_q <= 1'b1;
+                st_q <= W_TUF0;
+              end else begin
+                st_q <= W_TUW;             // fill_rsp_valid pulses next cycle
+              end
+            end
           end
           // W_TXP probes the cache tag against the LATCHED tx_ta_q —
           // doing it in W_TXT0 would compare the previous gather
@@ -10141,7 +10529,110 @@ module g6lc_apu_shwave
           end
           W_WB2: st_q <= W_NEXT;            // second row written (port)
           W_WB: begin
-            st_q <= wb2_q ? W_WB2 : W_NEXT;
+            // CS-5 5A: fold W_NEXT's retire/advance plus the t_sched
+            // pick>=0 branch into this cycle and go straight to W_F0,
+            // removing the W_NEXT bubble on every single-row writeback.
+            // pick_nq is the comb replica of t_sched's pick evaluated on
+            // the SAME (post-N, unchanged across W_WB->W_NEXT) wfin_q /
+            // wbar_q / wave_q, so it equals the pick t_sched would compute
+            // one cycle later.  Only the pick>=0 case fuses: wb2_q (struct
+            // second row), budget overflow (->W_DONE) and no-pick
+            // (W_EOW / barrier release) all keep the exact W_NEXT path.
+            // Skipping W_NEXT drops one la_ok lookahead-fetch window —
+            // perf only (la_fire may fire less often); the live pa_w
+            // fetch and the serial W_F0..W_WB correctness path are
+            // untouched.
+            if (!wb2_q && WavePipeEn && (pick_nq >= 0) &&
+                !(insns_q + 1 > ShaderBudget)) begin
+              pc_q[wave_q] <= pc_q[wave_q] + wc_q;
+              insns_q      <= insns_q + 1;
+              la_execw_q   <= wave_q;   // N's wave for the RAW gate —
+                                        // wave_q is still N's here; the
+                                        // wave_q<=pick_nq below lands at
+                                        // W_F0/W_PRE, matching W_NEXT+t_sched.
+              xq_q         <= '0;
+              sg_fold_q    <= 1'b0; sg_lane_q <= 1'b0;
+              xsub_q       <= '0; xcall_q    <= '0;
+              ls_agg_q     <= 1'b0;
+              ds_v_q       <= 1'b0;
+              lb_v_q       <= 1'b0;
+              at_fwd_v_q   <= 1'b0;      // t_sched's per-pick clear
+              if (pick_nq != int'(wave_q)) wsw_q <= wsw_q + 1'b1;
+              wave_q       <= RL'(pick_nq);
+              if (wb_la_fire_w) begin
+                // ---- CS-5b W_WB->W_PRE cutover: commit the N+1 shadow
+                // and skip W_F0 as well (W_WB->W_PRE->...->W_WB = 3
+                // cy/inst on cutover chains).  The *_q commit mirrors
+                // W_F0's la_fire block exactly; wb_same_w selects the
+                // same-wave wb_q/va_l operand merge in place of
+                // wb_fwd_safe (la_wd0_q has not yet captured wreg_q —
+                // that rf_we commits at this same edge).
+                if (la_fw_q != 16'hffff) la_fw_q <= la_fw_q + 16'd1;
+                wc_q  <= la_wc_l;  opc_q <= la_opc_l;
+                fast_q <= 1'b1;    nva_q <= nva_l;   wreg_q <= wreg_l;
+                vk_q  <= '0;
+                if (rc_row_l.has_rty) begin
+                  rkind_q <= rkind_l; rcomps_q <= rcomps_l;
+                  rcols_q <= rcols_l; relem_q <= relem_l;
+                  rsz_q   <= rsz_l;   rlw_q   <= rlw_l;
+                  rsign_q <= rsign_l;
+                  rty_v_q <= 1'b1;    rty_id_q <= rty_id_l;
+                  ncomp_q <= ncomp_l;
+                end else begin
+                  ncomp_q <= 4'd1;
+                end
+                for (int k = 0; k < 3; k++) begin
+                  if (rc_kv_l[k]) begin
+                    vty_q[k]  <= vty_l[k];  otag_q[k] <= otag_l[k];
+                    oidx_q[k] <= oidx_l[k];  oaux_q[k] <= oaux_l[k];
+                    oid_q[k]  <= oid_l[k];
+                  end
+                end
+                if (nva_l != 3'd0) begin
+                  res_id_q   <= res_id_l;   res_slot_q <= res_slot_l;
+                  ridx_q     <= ridx_l;     raux_q     <= raux_l;
+                end
+                for (int k = 0; k < OPB; k++)
+                  if (16'(k + 1) < la_wc_l) ops_q[k] <= ops_l[k];
+                for (int k = 0; k < 3; k++) begin
+                  if (k < 32'(nva_l)) begin
+                    if (otag_l[k] == APU_SH_RT_CONST) begin
+                      ocst_q[k] <= ocst_l[k];
+                      for (int l = 0; l < LAN; l++)
+                        for (int c = 0; c < VEC; c++)
+                          va_q[k][l][c] <=
+                            ocst_l[k][32 * ((c < oaux_l[k]) ? c : 0) +: 32];
+                    end else if (wb_same_w && (oidx_l[k] == wreg_q)) begin
+                      // same-wave RAW: operand k reads the register this
+                      // W_WB writes — merge wb_q over the act_w/wbm_q mask
+                      // onto the pre-writeback va_l[k] (same merge as the
+                      // W_F0 wb_fwd_safe path).
+                      for (int l = 0; l < LAN; l++)
+                        for (int c = 0; c < VEC; c++)
+                          va_q[k][l][c] <= (act_w[l] && wbm_q[c]) ?
+                                            wb_q[l][c] : va_l[k][l][c];
+                    end else begin
+                      va_q[k] <= va_l[k];
+                    end
+                  end
+                end
+                // re-arm the lookahead for N+2 exactly as W_F0's cutover
+                // does, with pick2_w standing in for the pick_nq that
+                // W_F0 would evaluate after wave_q moves to N+1's wave.
+                la_base_q <= ((pick2_w >= 0) && (pick2_w != pick_nq))
+                             ? pc_q[pick2_w[RL-1:0]]
+                             : (wb_npc_w + la_wc_l);
+                la_idx_q  <= '0;
+                la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
+                la_d_q   <= LA_D_REQ;
+                la_l_vld <= 1'b0;
+                st_q <= W_PRE;
+              end else begin
+                st_q <= W_F0;
+              end
+            end else begin
+              st_q <= wb2_q ? W_WB2 : W_NEXT;
+            end
           end
           // ---------------------------------------------------- φ ----
           // OpPhi: pick the pair whose parent == cprev (§7c).  The phi
@@ -10696,6 +11187,7 @@ module g6lc_apu_shwave
         la_l_vld <= 1'b0; la_l_hit <= 1'b0;
         la_execw_q <= '0; la_fw_q <= '0; la_waveq_q <= '0;
         la_wn_q <= 2'd0; la_wd0_q <= '0; la_wd1_q <= '0;
+        wb_fwd_v_q <= 1'b0;
         la_blk_full_q <= '0; la_blk_same_q <= '0;
         la_blk_wave_q <= '0; la_blk_pc_q <= '0;
         la_blk_swn_q <= '0; la_blk_sov_q <= '0;
@@ -10785,16 +11277,28 @@ module g6lc_apu_shwave
         // la_wn_q==3 latches ">2 distinct" so the same-wave check stays
         // conservative rather than tracking an unbounded write set.
         if (rf_req && rf_we) begin
-          if (la_wn_q == 2'd0) begin
-            la_wd0_q <= rf_addr[RI-1:0]; la_wn_q <= 2'd1;
-          end else if (la_wn_q == 2'd1) begin
-            if (rf_addr[RI-1:0] != la_wd0_q) begin
-              la_wd1_q <= rf_addr[RI-1:0]; la_wn_q <= 2'd2;
+          // CS-5 5B: tag whether THIS write commit is a W_WB single-row
+          // writeback (the only kind whose wb_q/act_w/wbm_q/wreg_q the
+          // cutover can safely forward).  Any other write state — W_WB2
+          // second row, phi/scatter/arg/const writes — clears it.
+          wb_fwd_v_q <= (st_q == W_WB) && !wb2_q;
+          if (wb_la_fire_w) begin
+            // CS-5b: the W_WB cutover commits N+1 — la_wd*/la_wn_q must
+            // describe only the instruction now entering execute (the
+            // same per-instruction reset the W_F0 cutover performs).
+            la_wn_q <= 2'd0;
+          end else begin
+            if (la_wn_q == 2'd0) begin
+              la_wd0_q <= rf_addr[RI-1:0]; la_wn_q <= 2'd1;
+            end else if (la_wn_q == 2'd1) begin
+              if (rf_addr[RI-1:0] != la_wd0_q) begin
+                la_wd1_q <= rf_addr[RI-1:0]; la_wn_q <= 2'd2;
+              end
+            end else if (la_wn_q == 2'd2) begin
+              if ((rf_addr[RI-1:0] != la_wd0_q) &&
+                  (rf_addr[RI-1:0] != la_wd1_q))
+                la_wn_q <= 2'd3;
             end
-          end else if (la_wn_q == 2'd2) begin
-            if ((rf_addr[RI-1:0] != la_wd0_q) &&
-                (rf_addr[RI-1:0] != la_wd1_q))
-              la_wn_q <= 2'd3;
           end
         end
         if (st_q == W_F1) begin
@@ -10830,6 +11334,7 @@ module g6lc_apu_shwave
           // only the instruction about to execute (its writes latch during
           // execute, consumed at the following W_F0 same-wave check).
           la_wn_q  <= 2'd0;
+          wb_fwd_v_q <= 1'b0;
         end else if (la_ok && (la_idx_q < ((1 << LA_SPAN) - 2))) begin
           // TP3a-3e: step the fetch pair base by 2 words — prog_data_i
           // (port 0) and prog_data2_i (port 1, la_addr+1) cover
@@ -11144,6 +11649,24 @@ module g6lc_apu_shwave_fixture
   output logic            ot_cpl_ready_o,
   input  apu_objtab_cpl_t ot_cpl_i,
   input  logic            rc_inval_i,
+  output logic            tu_inval_o,
+  output logic            tu_req_valid_o,
+  output logic [3:0]      tu_lane_mask_o,
+  output logic            tu_is_bc_o,
+  output logic [3:0]      tu_bc_fmt_o,
+  output logic [4:0]      tu_aniso_taps_o,
+  output logic [3:0][63:0] tu_blk_addr_o,
+  output logic [3:0][1:0]  tu_tx_o,
+  output logic [3:0][1:0]  tu_ty_o,
+  output logic            tu_fill_req_ready_o,
+  output logic            tu_fill_rsp_valid_o,
+  output logic [127:0]    tu_fill_rsp_data_o,
+  input  logic            tu_req_ready_i,
+  input  logic            tu_rsp_valid_i,
+  input  logic [3:0][3:0][15:0] tu_rsp_rgba_i,
+  input  logic            tu_rsp_is_fp16_i,
+  input  logic            tu_fill_req_valid_i,
+  input  logic [63:0]     tu_fill_addr_i,
   output logic [7*32-1:0] perf_o
 );
   g6lc_apu_shwave #(.Enable(Enable), .ShaderLanes(ShaderLanes),

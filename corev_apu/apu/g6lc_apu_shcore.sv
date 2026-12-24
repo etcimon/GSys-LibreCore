@@ -43,7 +43,12 @@ module g6lc_apu_shcore
   parameter bit          PerfCountersEn = 1'b0,
   // SP1 decoded-row cache entries in each wave engine; 0 = long decode
   parameter int unsigned RowCacheEntries = 1024,
-  parameter bit          OrderedQuadsEn = 1'b0
+  parameter bit          OrderedQuadsEn = 1'b0,
+  parameter bit          TexUnitEn      = 1'b0,
+  // Wave-28 / Cut-2: cluster-shared texture unit — pass-through to the
+  // wave engine's tu_* client bundle (see g6lc_apu_shwave.ExtTexUnit).
+  parameter bit          ExtTexUnit     = 1'b0,
+  parameter bit          WavePipeEn     = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         rst_ni,
@@ -113,6 +118,26 @@ module g6lc_apu_shcore
   output apu_objpay_req_t   op_req_o,
   input  logic              op_cpl_valid_i,
   input  apu_objpay_cpl_t   op_cpl_i,
+  // CS-4 / Wave-28: g6lc_apu_tex_unit client bundle, passed straight
+  // through to the wave engine (ExtTexUnit selects local vs shared).
+  output logic              tu_inval_o,
+  output logic              tu_req_valid_o,
+  output logic [3:0]        tu_lane_mask_o,
+  output logic              tu_is_bc_o,
+  output logic [3:0]        tu_bc_fmt_o,
+  output logic [4:0]        tu_aniso_taps_o,
+  output logic [3:0][63:0]  tu_blk_addr_o,
+  output logic [3:0][1:0]   tu_tx_o,
+  output logic [3:0][1:0]   tu_ty_o,
+  output logic              tu_fill_req_ready_o,
+  output logic              tu_fill_rsp_valid_o,
+  output logic [127:0]      tu_fill_rsp_data_o,
+  input  logic              tu_req_ready_i,
+  input  logic              tu_rsp_valid_i,
+  input  logic [3:0][3:0][15:0] tu_rsp_rgba_i,
+  input  logic              tu_rsp_is_fp16_i,
+  input  logic              tu_fill_req_valid_i,
+  input  logic [63:0]       tu_fill_addr_i,
   // residency manager busy (a FILL is streaming/committing) — sm
   // requesters must be gated off while high
   output logic              sm_busy_o
@@ -130,6 +155,12 @@ module g6lc_apu_shcore
     assign ot_req_valid_o = 1'b0; assign ot_req_o = '0;
     assign ot_cpl_ready_o = 1'b0;
     assign op_req_valid_o = 1'b0; assign op_req_o = '0;
+    assign tu_inval_o = 1'b0; assign tu_req_valid_o = 1'b0;
+    assign tu_lane_mask_o = '0; assign tu_is_bc_o = 1'b0;
+    assign tu_bc_fmt_o = '0; assign tu_aniso_taps_o = '0;
+    assign tu_blk_addr_o = '0; assign tu_tx_o = '0; assign tu_ty_o = '0;
+    assign tu_fill_req_ready_o = 1'b0;
+    assign tu_fill_rsp_valid_o = 1'b0; assign tu_fill_rsp_data_o = '0;
     assign sm_busy_o = 1'b0;
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | wr_en_i |
@@ -141,7 +172,10 @@ module g6lc_apu_shcore
                     (|push_n_i) | (|push_i) | (|mem_rdata_i) |
                     mem_ready_i | mem_rvalid_i | mem_err_i |
                     ot_req_ready_i | ot_cpl_valid_i | (|ot_cpl_i) |
-                    op_req_ready_i | op_cpl_valid_i | (|op_cpl_i);
+                    op_req_ready_i | op_cpl_valid_i | (|op_cpl_i) |
+                    tu_req_ready_i | tu_rsp_valid_i | (|tu_rsp_rgba_i) |
+                    tu_rsp_is_fp16_i | tu_fill_req_valid_i |
+                    (|tu_fill_addr_i);
   end else begin : gen_on
     typedef enum logic [0:0] { C_IDLE, C_SENT } cast_e;
     cast_e cast_q;
@@ -150,6 +184,13 @@ module g6lc_apu_shcore
     apu_sh_done_t     wdone_pl;
     logic             wdone, wbusy, wdrain;
     logic [31:0]      wid_q;
+    // Wave-8 multi-inflight: per-core copies of the broadcast live
+    // sidebands, latched at work-accept.  desc_i/push_* are shared across
+    // all cores and would otherwise alias the most-recent dispatch while
+    // a sibling core's wave still needs its own descriptor/push state.
+    apu_sh_desc_t     desc_q;
+    logic [2047:0]    pushd_q;
+    logic [6:0]       pushn_q;
 
     // shmod ↔ shwave read-port fabric
     logic [2:0]   rd_slot;
@@ -563,6 +604,7 @@ module g6lc_apu_shcore
       if (!rst_ni) begin
         cast_q <= C_IDLE; disp_q <= '0; disp_q_valid <= 1'b0;
         wid_q <= '0;
+        desc_q <= '0; pushd_q <= '0; pushn_q <= '0;
         done_o <= 1'b0; done_pl_o <= '0;
       end else begin
         done_o <= 1'b0;
@@ -598,6 +640,12 @@ module g6lc_apu_shcore
             disp_q.work_id <= is_gfx ? work_ctype_i : wid_q;
             disp_q_valid   <= 1'b1;
             cast_q <= C_SENT;
+            // capture this wave's live sidebands now — they stay
+            // stable for the whole wave even when a sibling core later
+            // accepts a different dispatch on the shared broadcast
+            desc_q  <= desc_i;
+            pushn_q <= push_n_i;
+            pushd_q <= push_i;
           end else begin
             // vkCmdDispatchIndirect and every unknown ctype:
             // unsupported in 4a — never silently succeed.
@@ -665,6 +713,9 @@ module g6lc_apu_shcore
       .ScratchBytes(ScratchBytes), .SlabBytes(SlabBytes),
       .ShaderBudget(ShaderBudget),
       .OrderedQuadsEn(OrderedQuadsEn),
+      .TexUnitEn(TexUnitEn),
+      .ExtTexUnit(ExtTexUnit),
+      .WavePipeEn(WavePipeEn),
       .PerfCountersEn(PerfCountersEn),
       .RowCacheEntries(RowCacheEntries)
     ) i_wave (
@@ -677,7 +728,8 @@ module g6lc_apu_shcore
                   retire_i | c_done_o),
       .clk_i, .rst_ni, .testmode_i,
       .disp_i(disp_q_valid && !wbusy), .disp_pl_i(disp_q),
-      .desc_i, .pdsc_wr_i, .pdsc_clr_i, .push_n_i, .push_i,
+      .desc_i(desc_q), .pdsc_wr_i, .pdsc_clr_i,
+      .push_n_i(pushn_q), .push_i(pushd_q),
       .busy_o(wbusy), .mem_drain_o(wdrain), .done_o(wdone),
       .done_pl_o(wdone_pl),
       .rd_slot_o(rd_slot), .prog_addr_o(prog_addr), .prog_addr2_o(prog_addr2),
@@ -696,7 +748,18 @@ module g6lc_apu_shcore
       .mem_wstrb_o, .mem_ready_i, .mem_rvalid_i, .mem_rdata_i,
       .mem_err_i,
       .ot_req_valid_o, .ot_req_ready_i, .ot_req_o,
-      .ot_cpl_valid_i, .ot_cpl_ready_o, .ot_cpl_i
+      .ot_cpl_valid_i, .ot_cpl_ready_o, .ot_cpl_i,
+      // CS-4 client bundle: straight pass-through to the cluster arbiter
+      .tu_inval_o(tu_inval_o), .tu_req_valid_o(tu_req_valid_o),
+      .tu_lane_mask_o(tu_lane_mask_o), .tu_is_bc_o(tu_is_bc_o),
+      .tu_bc_fmt_o(tu_bc_fmt_o), .tu_aniso_taps_o(tu_aniso_taps_o),
+      .tu_blk_addr_o(tu_blk_addr_o), .tu_tx_o(tu_tx_o), .tu_ty_o(tu_ty_o),
+      .tu_fill_req_ready_o(tu_fill_req_ready_o),
+      .tu_fill_rsp_valid_o(tu_fill_rsp_valid_o),
+      .tu_fill_rsp_data_o(tu_fill_rsp_data_o),
+      .tu_req_ready_i(tu_req_ready_i), .tu_rsp_valid_i(tu_rsp_valid_i),
+      .tu_rsp_rgba_i(tu_rsp_rgba_i), .tu_rsp_is_fp16_i(tu_rsp_is_fp16_i),
+      .tu_fill_req_valid_i(tu_fill_req_valid_i), .tu_fill_addr_i(tu_fill_addr_i)
     );
   end
 endmodule
@@ -774,6 +837,24 @@ module g6lc_apu_shcore_fixture
   output apu_objpay_req_t   op_req_o,
   input  logic              op_cpl_valid_i,
   input  apu_objpay_cpl_t   op_cpl_i,
+  output logic              tu_inval_o,
+  output logic              tu_req_valid_o,
+  output logic [3:0]        tu_lane_mask_o,
+  output logic              tu_is_bc_o,
+  output logic [3:0]        tu_bc_fmt_o,
+  output logic [4:0]        tu_aniso_taps_o,
+  output logic [3:0][63:0]  tu_blk_addr_o,
+  output logic [3:0][1:0]   tu_tx_o,
+  output logic [3:0][1:0]   tu_ty_o,
+  output logic              tu_fill_req_ready_o,
+  output logic              tu_fill_rsp_valid_o,
+  output logic [127:0]      tu_fill_rsp_data_o,
+  input  logic              tu_req_ready_i,
+  input  logic              tu_rsp_valid_i,
+  input  logic [3:0][3:0][15:0] tu_rsp_rgba_i,
+  input  logic              tu_rsp_is_fp16_i,
+  input  logic              tu_fill_req_valid_i,
+  input  logic [63:0]       tu_fill_addr_i,
   output logic              sm_busy_o
 );
   g6lc_apu_shcore #(.Enable(Enable), .ShaderLanes(ShaderLanes),

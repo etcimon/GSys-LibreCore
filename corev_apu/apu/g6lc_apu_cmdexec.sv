@@ -45,7 +45,11 @@ module g6lc_apu_cmdexec
   parameter int unsigned FaultCtxs = 32,
   // FP0 frame counters: assembly vs work-wait class breakdown, read
   // hierarchically by benches (no port; 0 = no cells)
-  parameter bit          PerfClassEn = 1'b0
+  parameter bit          PerfClassEn = 1'b0,
+  // CS-6b: multi-beat NR1 burst for the indirect-operand fetch
+  // (StIndRd) — one burst request streams all record beats instead of
+  // a single-beat round-trip per 64-bit word.  0 = legacy per-beat.
+  parameter bit          VtxBurstEn = 1'b0
 ) (
   input  logic               clk_i,
   input  logic               rst_ni,
@@ -324,6 +328,10 @@ module g6lc_apu_cmdexec
     logic [63:0]         ind_base_q;        // aperture byte base
     logic [2:0]          ind_i_q, ind_nb_q; // beat cursor / count
     logic [7:0][31:0]    ind_w_q;           // raw beat halves
+    // CS-6b: set when the in-flight StIndRd request was issued as an
+    // NR1 burst — StIndRdC then consumes the streamed beats back-to-
+    // back instead of returning to StIndRd for a fresh request.
+    logic                ind_burst_q;
     // Vulkan 1.x multi-draw-indirect: drawCount>1 re-arms the operand
     // fetch at ind_base + i*stride.  ind_left_q counts draws still to
     // issue after the in-flight one; ind_stride_q/ind_len_q carry the
@@ -1337,13 +1345,15 @@ module g6lc_apu_cmdexec
                              kind: 6'(APU_VN_KIND_VK_EVENT),
                              default: '0};
         end
-        // §5a G3b-iii: indirect operand fetch — one aligned 64-bit
-        // aperture beat per request (dom=1, byte address)
+        // §5a G3b-iii: indirect operand fetch — aligned 64-bit
+        // aperture beats (dom=1, byte address).  CS-6b: the first beat
+        // of a multi-beat record may issue one NR1 burst covering all
+        // ind_nb_q beats; StIndRdC then streams the responses.
         StIndRd: begin
           mp_req_valid_o = 1'b1;
-          mp_req_o       = '{beats: 4'd0, dom: 1'b1, we: 1'b0,
-                            addr: {ind_base_q[63:3], 3'b000} +
-                                  {58'h0, ind_i_q, 3'b000},
+          mp_req_o       = '{beats: ind_burst_go_w ? 4'(ind_nb_q) : 4'd0,
+                            dom: 1'b1, we: 1'b0,
+                            addr: ind_addr_w,
                             wdata: '0, wstrb: '0};
         end
         StDsPipeReq: begin
@@ -1751,6 +1761,19 @@ module g6lc_apu_cmdexec
     wire [31:0] ind_dr_w     = (ind_cnt0_w < rec_q.imm[0]) ? ind_cnt0_w : rec_q.imm[0];
     wire [63:0] ind_nb_cnt_w = ind_xb_q + {32'h0, rec_q.imm[2]};
 
+    // CS-6b: aligned aperture beat address for the StIndRd request and
+    // the burst-eligibility decode — a whole-record NR1 read is taken
+    // only on the first beat (ind_i_q==0), for 2..4 beats (the ind_w_q
+    // capture depth), and while the run cannot cross a 4 KiB AXI
+    // boundary (beat index addr[11:3] + count stays <= 512).  All three
+    // operands are stable while the request sits unaccepted, so the
+    // beats field cannot glitch.
+    wire [63:0] ind_addr_w = {ind_base_q[63:3], 3'b000} +
+                             {58'h0, ind_i_q, 3'b000};
+    wire        ind_burst_go_w = VtxBurstEn && (ind_i_q == 3'd0) &&
+        (ind_nb_q >= 3'd2) && (ind_nb_q <= 3'd4) &&
+        (({1'b0, ind_addr_w[11:3]} + {7'b0, ind_nb_q}) <= 10'd512);
+
     wire [63:0] xf_rem_m_w = ot_cpl_i.entry.size - xf_bo_q;
     wire [31:0] xf_xs_w    = (xf_bs_q < xf_rem_m_w) ? xf_bs_q[31:0] : xf_rem_m_w[31:0];
     wire [31:0] xf_xb_w    = ot_cpl_i.entry.aux[63:32] + xf_bo_q[31:0];
@@ -1848,6 +1871,7 @@ module g6lc_apu_cmdexec
         ind_i_q     <= '0;
         ind_nb_q    <= '0;
         ind_w_q     <= '0;
+        ind_burst_q <= 1'b0;
         ind_loop_q  <= 1'b0;
         ind_left_q  <= '0;
         ind_stride_q<= '0;
@@ -4013,14 +4037,19 @@ module g6lc_apu_cmdexec
               wv_cyc_q <= wv_cyc_q + 7'd1;
             end
           end
-          // indirect operand fetch: one aligned 64-bit aperture beat
-          // per request; the two halves land as flat stream words and
-          // f_iw extracts the command's word w
-          StIndRd:  if (mp_req_ready_i) state_q <= StIndRdC;
+          // indirect operand fetch: aligned 64-bit aperture beats —
+          // one request per beat, or (CS-6b) a single NR1 burst whose
+          // beats stream into StIndRdC; the two halves land as flat
+          // stream words and f_iw extracts the command's word w
+          StIndRd:  if (mp_req_ready_i) begin
+            ind_burst_q <= ind_burst_go_w;
+            state_q     <= StIndRdC;
+          end
           StIndRdC: if (mp_rsp_valid_i) begin
             if (mp_rsp_i.err) begin
               // out-of-window aperture read: submission lost, never a
               // silent fabricated operand
+              ind_burst_q <= 1'b0;
               lost_q  <= 1'b1;
               state_q <= StUnpReq;
             end else begin
@@ -4031,6 +4060,7 @@ module g6lc_apu_cmdexec
                        ind_base_q, ind_i_q, mp_rsp_i.rdata);
 `endif
               if (ind_i_q + 3'd1 >= ind_nb_q) begin
+                ind_burst_q <= 1'b0;
                 if (ind_cnt_q) begin
                   // countBuffer word fetched: it is the draw count,
                   // clamped to maxDrawCount (imm[0]); zero draws skip
@@ -4120,7 +4150,10 @@ module g6lc_apu_cmdexec
                 end
               end else begin
                 ind_i_q <= ind_i_q + 3'd1;
-                state_q <= StIndRd;
+                // CS-6b: a burst request already covers every record
+                // beat — keep consuming the stream in StIndRdC instead
+                // of issuing a fresh single-beat request per word.
+                state_q <= ind_burst_q ? StIndRdC : StIndRd;
               end
             end
           end
@@ -5640,7 +5673,8 @@ module g6lc_apu_cmdexec_fixture
 #(parameter bit Enable = 1'b0,
   parameter int unsigned Fences = 16,
   parameter int unsigned WorkBudgetLog2 = 30,
-  parameter int unsigned FaultCtxs = 32) (
+  parameter int unsigned FaultCtxs = 32,
+  parameter bit VtxBurstEn = 1'b0) (
   input  logic               clk_i,
   input  logic               rst_ni,
   input  logic               testmode_i,
@@ -5703,5 +5737,5 @@ module g6lc_apu_cmdexec_fixture
 );
   g6lc_apu_cmdexec #(.Enable(Enable), .Fences(Fences),
                      .WorkBudgetLog2(WorkBudgetLog2),
-                     .FaultCtxs(FaultCtxs)) i_dut (.*);
+                     .FaultCtxs(FaultCtxs), .VtxBurstEn(VtxBurstEn)) i_dut (.*);
 endmodule

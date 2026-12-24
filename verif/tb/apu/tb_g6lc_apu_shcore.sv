@@ -95,6 +95,13 @@ module tb_g6lc_apu_shcore;
     .op_req_valid_o(sop_v), .op_req_ready_i(1'b1),
     .op_req_o(sop_req),
     .op_cpl_valid_i(sop_cv), .op_cpl_i(sop_cpl),
+    .tu_inval_o(), .tu_req_valid_o(), .tu_lane_mask_o(), .tu_is_bc_o(),
+    .tu_bc_fmt_o(), .tu_aniso_taps_o(), .tu_blk_addr_o(), .tu_tx_o(),
+    .tu_ty_o(), .tu_fill_req_ready_o(), .tu_fill_rsp_valid_o(),
+    .tu_fill_rsp_data_o(),
+    .tu_req_ready_i(1'b0), .tu_rsp_valid_i(1'b0), .tu_rsp_rgba_i('0),
+    .tu_rsp_is_fp16_i(1'b0), .tu_fill_req_valid_i(1'b0),
+    .tu_fill_addr_i('0),
     .sm_busy_o(smb));
 
   // G3b-ii: one-cycle ObjPay model — a FILL's stream reads the parked
@@ -167,7 +174,15 @@ module tb_g6lc_apu_shcore;
     .ot_cpl_valid_i(1'b0), .ot_cpl_ready_o(), .ot_cpl_i('0),
     .op_req_valid_o(off_sop_v), .op_req_ready_i(1'b0),
     .op_req_o(),
-    .op_cpl_valid_i(1'b0), .op_cpl_i('0), .sm_busy_o());
+    .op_cpl_valid_i(1'b0), .op_cpl_i('0),
+    .tu_inval_o(), .tu_req_valid_o(), .tu_lane_mask_o(), .tu_is_bc_o(),
+    .tu_bc_fmt_o(), .tu_aniso_taps_o(), .tu_blk_addr_o(), .tu_tx_o(),
+    .tu_ty_o(), .tu_fill_req_ready_o(), .tu_fill_rsp_valid_o(),
+    .tu_fill_rsp_data_o(),
+    .tu_req_ready_i(1'b0), .tu_rsp_valid_i(1'b0), .tu_rsp_rgba_i('0),
+    .tu_rsp_is_fp16_i(1'b0), .tu_fill_req_valid_i(1'b0),
+    .tu_fill_addr_i('0),
+    .sm_busy_o());
 
   // continuous Enable=0 quiet monitor — sticky flag (fails is
   // written from the initial process; counted once at the end)

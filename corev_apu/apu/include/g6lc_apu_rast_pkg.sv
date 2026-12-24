@@ -175,4 +175,34 @@ package g6lc_apu_rast_pkg;
   //   vs_in  VS_BATCH*ATTR_STRIDE, vs_out VS_BATCH*VARY_STRIDE, fs_in FS_BATCH*VARY_STRIDE, fs_out FS_BATCH*ATTR_STRIDE,
   //   fs_bary FS_BATCH*32 (BaryCoordKHR/NoPerspKHR), fs_pervtx FS_BATCH*8*48 (PerVertexKHR), tess/gs rings
   localparam int unsigned APU_RAST_SCRATCH_BYTES = 131072;
+
+  // Wave-10B: shared post-setup triangle descriptor broadcast Pipe0->peers.
+  // Pipe 0 runs primitive assembly + clip + edge/area setup + the 1/area
+  // divide ONCE per output triangle, then pushes this snapshot of every
+  // register that S_PR_VF/S_SCAN read, so each peer rasterizes only the
+  // 16x16 tiles it owns (Wave-9 {y[4],x[4]} partition self-filters pixels).
+  // conserv_bias_q is NOT carried: it is a pure function of edx/edy and the
+  // shared dr_q.conserv_mode, so peers recompute it combinationally on pop.
+  // eob==1 marks the end-of-batch token (geometry fields are don't-care).
+  typedef struct packed {
+    logic        eob;
+    logic        front, vsw, clip;
+    logic [3:0]  cfan, cpn;
+    logic [5:0]  p, base;
+    logic [15:0] prim_layer;
+    logic [3:0]  prim_vp;
+    logic [15:0] bx0, bx1, by0, by1;
+    logic [5:0]  shf;
+    logic [2:0]  tl;
+    logic [31:0] rcpa, clp;
+    logic signed [63:0] area;
+    logic signed [31:0] vxi0, vxi1, vxi2;
+    logic signed [31:0] vyi0, vyi1, vyi2;
+    logic [31:0] vz0, vz1, vz2;
+    logic [31:0] vrw0, vrw1, vrw2;
+    logic signed [31:0] ex0, ex1, ex2;
+    logic signed [31:0] ey0, ey1, ey2;
+    logic signed [31:0] edx0, edx1, edx2;
+    logic signed [31:0] edy0, edy1, edy2;
+  } apu_fe_prim_t;
 endpackage

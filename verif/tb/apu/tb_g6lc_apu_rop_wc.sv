@@ -18,6 +18,8 @@
 //   4  64B-line cross + address jump + dom switch -> 4 bursts, all bytes
 //   5  mp_rsp.err -> sticky err_o
 //   6  Enable=0 tie-off (all outputs 0)
+//   7  CS-2d ping-pong: accept-while-drain + bounded stall on 2-bank
+//      occupancy (directed)
 
 `timescale 1ns/1ps
 
@@ -35,6 +37,7 @@ module tb_g6lc_apu_rop_wc;
   // DUT (Enable=1) ports
   // ------------------------------------------------------------------
   logic        pix_valid_i, pix_ready_o, pix_dom_i, flush_i, idle_o;
+  logic        mp_busy_o;
   logic [63:0] pix_addr_i, pix_wdata_i;
   logic [7:0]  pix_wstrb_i;
   logic        mp_req_valid_o, mp_req_ready_i;
@@ -51,7 +54,7 @@ module tb_g6lc_apu_rop_wc;
     .pix_valid_i(pix_valid_i), .pix_ready_o(pix_ready_o),
     .pix_addr_i(pix_addr_i), .pix_wdata_i(pix_wdata_i),
     .pix_wstrb_i(pix_wstrb_i), .pix_dom_i(pix_dom_i),
-    .flush_i(flush_i), .idle_o(idle_o),
+    .flush_i(flush_i), .idle_o(idle_o), .mp_busy_o(mp_busy_o),
     .mp_req_valid_o(mp_req_valid_o), .mp_req_ready_i(mp_req_ready_i),
     .mp_req_o(mp_req_o),
     .mp_rsp_valid_i(mp_rsp_valid_i), .mp_rsp_i(slv_rsp),
@@ -240,11 +243,16 @@ module tb_g6lc_apu_rop_wc;
     end
   endtask
 
-  // explicit batch/barrier flush: pulse flush_i across one posedge
+  // explicit batch/barrier flush: hold flush_i until both banks drain.
+  // CS-2d: flush_i is level-sensitive like the real wc_flush_w — a
+  // collect run buffered while the drain bank is busy can only hand off
+  // once the drain slot frees, so a single-cycle pulse could be missed
+  // and strand the collect bank (idle_o would never assert).
   task automatic do_flush;
     begin
       @(negedge clk); flush_i = 1'b1;
-      @(posedge clk); @(negedge clk); flush_i = 1'b0;
+      while (!idle_o) @(negedge clk);
+      flush_i = 1'b0;
     end
   endtask
 
@@ -407,6 +415,70 @@ module tb_g6lc_apu_rop_wc;
     end
 
     // ================================================================
+    // CASE 7 — CS-2d ping-pong accept-while-drain.
+    //   Fill the collect bank to MaxBurst, force a miss-handoff, then
+    //   prove pix_ready_o stays 1 and the pixel is accepted while the
+    //   drain bank is still streaming the previous burst; then prove a
+    //   genuine miss stalls only until the drain slot frees (bounded
+    //   2-bank occupancy) and is accepted afterwards.
+    //   Bursts: {0x8000 x8b}, {0x9000,0x9008 x2b}, {0xA000 x1b}.
+    // ================================================================
+    begin : case7
+      int unsigned p0,b0,br0,r0;
+      @(negedge clk);
+      p0=perf_pix_in_o; b0=perf_beats_out_o; br0=perf_bursts_out_o; r0=req_cnt;
+      // 8 consecutive beats -> collect bank full (MaxBurst=8), no drain
+      for (int i = 0; i < 8; i++)
+        send_pix(64'h8000 + (64'(i) << 3),
+                 64'hDDDD_DDDD_DDDD_DDDD, 8'hFF, 1'b1);
+      // jump -> collect miss: c(8 beats) hands off to d, c seeds @0x9000
+      send_pix(64'h9000, 64'h1111_1111_1111_1111, 8'hFF, 1'b1);
+      // d is now draining the 8-beat burst (~10+ cycles of D_ISSUE).
+      // Present an append-beat @0x9008: must be accepted WHILE d drains.
+      @(negedge clk); #1;   // settle comb before sampling ready/valid
+      pix_valid_i=1'b1; pix_addr_i=64'h9008;
+      pix_wdata_i=64'h2222_2222_2222_2222; pix_wstrb_i=8'hFF; pix_dom_i=1'b1;
+      #1;
+      chk_true("c7 pix_ready while drain active", pix_ready_o===1'b1);
+      chk_true("c7 mp_req streaming",          mp_req_valid_o===1'b1);
+      chk_true("c7 drain bank busy",           mp_busy_o===1'b1);
+      @(posedge clk); @(negedge clk);
+      chk_val("c7 append accepted during drain",
+              {32'd0,perf_pix_in_o-(p0+64'd9)}, 64'd1);
+      pix_valid_i=1'b0;
+      // golden reference for the manually-driven pixel
+      for (int b = 0; b < 8; b++)
+        gold_mem[midx(64'h9008)+b] = 8'h22;
+      // genuine miss @0xA000 while BOTH banks occupied -> bounded stall
+      @(negedge clk); #1;
+      pix_valid_i=1'b1; pix_addr_i=64'hA000;
+      pix_wdata_i=64'h3333_3333_3333_3333; pix_wstrb_i=8'hFF; pix_dom_i=1'b1;
+      #1;
+      chk_true("c7 miss stalls while both banks busy",
+               pix_ready_o===1'b0);
+      // hold until the drain frees, hands c->{0x9000,0x9008} to d, and
+      // seeds @0xA000 into the fresh collect bank
+      while (perf_pix_in_o != (p0+64'd11)) @(negedge clk);
+      chk_true("c7 stalled pixel accepted after drain",
+               perf_pix_in_o==(p0+64'd11));
+      pix_valid_i=1'b0;
+      for (int b = 0; b < 8; b++)
+        gold_mem[midx(64'hA000)+b] = 8'h33;
+      do_flush; wait_idle;
+      chk_val("c7 pix_in+11",  {32'd0,perf_pix_in_o-p0},    64'd11);
+      chk_val("c7 beats_out+11",{32'd0,perf_beats_out_o-b0},64'd11);
+      chk_val("c7 bursts_out+3",{32'd0,perf_bursts_out_o-br0},64'd3);
+      chk_val("c7 req_cnt+3",   {32'd0,req_cnt-r0},         64'd3);
+      chk_val("c7 b1 beats==8", {32'd0,beats_log[r0+0]},    64'd8);
+      chk_val("c7 b2 beats==2", {32'd0,beats_log[r0+1]},    64'd2);
+      chk_val("c7 b3 beats==1", {32'd0,beats_log[r0+2]},    64'd1);
+      chk_mem("c7 mem 8-beat", midx(64'h8000), 64);
+      chk_mem("c7 mem 2-beat", midx(64'h9000), 16);
+      chk_mem("c7 mem 1-beat", midx(64'hA000), 8);
+      $display("CASE 7 ping-pong accept-while-drain: ok");
+    end
+
+    // ================================================================
     // CASE 6 — Enable=0 tie-off: all outputs stay 0 despite active inputs.
     // ================================================================
     begin : case6
@@ -423,9 +495,9 @@ module tb_g6lc_apu_rop_wc;
     end
 
     if (errors == 0)
-      $display("PASS tb_g6lc_apu_rop_wc cases=6 checks=%0d errors=0", checks);
+      $display("PASS tb_g6lc_apu_rop_wc cases=7 checks=%0d errors=0", checks);
     else
-      $display("FAIL tb_g6lc_apu_rop_wc cases=6 checks=%0d errors=%0d", checks, errors);
+      $display("FAIL tb_g6lc_apu_rop_wc cases=7 checks=%0d errors=%0d", checks, errors);
     $finish;
   end
 

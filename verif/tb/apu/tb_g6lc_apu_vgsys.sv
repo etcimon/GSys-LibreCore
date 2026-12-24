@@ -134,8 +134,10 @@ module tb_g6lc_apu_vgsys
   assign r_head   = ws_arm_q ? w_rh : d_rh;
   assign r_extra  = ws_arm_q ? w_re : d_re;
   assign ot_live  = ws_arm_q ? w_liv : d_liv;
-  apu_dma_axi_req_t  areq;
-  apu_dma_axi_resp_t arsp;
+  // Seam-3: vgsys dma ports are [MemChannels-1:0] arrays; the bench
+  // elaborates MemChannels==1, so each is a single-element [0:0] array.
+  apu_dma_axi_req_t  areq [0:0];
+  apu_dma_axi_resp_t arsp [0:0];
   logic [63:0]     ap_bytes = APU_VG_SHM_BYTES;
   // debug ObjTab (unused; tied off)
   logic            dot_r;
@@ -223,7 +225,7 @@ module tb_g6lc_apu_vgsys
   logic [Rings-1:0][APU_VG_AP_WORD_W-1:0] w_re;
   logic [15:0]     w_liv;
   logic            w_dotr, w_dotcv;
-  apu_dma_axi_req_t w_areq;
+  apu_dma_axi_req_t w_areq [0:0];
   apu_cmdexec_work_t w_wo;
   apu_objtab_cpl_t w_dotcpl;
 
@@ -286,10 +288,14 @@ module tb_g6lc_apu_vgsys
   logic [Rings-1:0][APU_VG_AP_WORD_W-1:0] o_re;
   logic [15:0]     o_liv;
   logic            o_dotr, o_dotcv;
-  apu_dma_axi_req_t o_areq;
+  apu_dma_axi_req_t o_areq [0:0];
   apu_cmdexec_work_t o_wo;
   apu_objtab_cpl_t o_dotcpl;
   apu_dma_axi_resp_t arsp0 = '0;
+  // i_off's dma_rsp_i is an array port; arsp0 stays scalar for the
+  // scalar-port consumer below — alias element-wise.
+  apu_dma_axi_resp_t arsp0_a [0:0];
+  always_comb arsp0_a[0] = arsp0;
 
   apu_vg_scanout_t o_scanout;
   logic o_flush;
@@ -302,7 +308,7 @@ module tb_g6lc_apu_vgsys
     .used_ready_i(1'b1), .last_avail_o(o_lav),
     .reset_req_i(rreq), .reset_done_o(o_rdone),
     .idle_o(o_idle), .bus_fault_o(o_bf),
-    .dma_req_o(o_areq), .dma_rsp_i(arsp0),
+    .dma_req_o(o_areq), .dma_rsp_i(arsp0_a),
     .guest_base_i(GB), .guest_bytes_i(64'h100000),
     .ap_base_i(AB), .ap_bytes_i(ap_bytes),
     .fault_cnt_o(o_fcnt),
@@ -412,7 +418,7 @@ module tb_g6lc_apu_vgsys
   int unsigned b_wait = 0;
   bit delayed_history = 0;
   // slave request port mux: i_ws0 owns the bus only during the ws0 arm
-  wire apu_dma_axi_req_t sm_areq = ws_arm_q ? w_areq : areq;
+  wire apu_dma_axi_req_t sm_areq = ws_arm_q ? w_areq[0] : areq[0];
 
   function automatic logic [7:0] rd8(input logic [63:0] a);
     logic [63:0] o;
@@ -468,15 +474,15 @@ module tb_g6lc_apu_vgsys
 
   always_comb begin
     arsp = '0;
-    arsp.ar_ready = !r_act && !r_vld && !stall_ar;
-    arsp.r_valid  = r_vld;
-    arsp.r        = rch;
-    arsp.aw_ready = !aw_s && !stall_aw;
-    arsp.w_ready  = !w_s && !stall_w;
-    arsp.b_valid  = b_vld;
+    arsp[0].ar_ready = !r_act && !r_vld && !stall_ar;
+    arsp[0].r_valid  = r_vld;
+    arsp[0].r        = rch;
+    arsp[0].aw_ready = !aw_s && !stall_aw;
+    arsp[0].w_ready  = !w_s && !stall_w;
+    arsp[0].b_valid  = b_vld;
     // echo the write's AW id (AXI4: B carries the AW id) — gen_slots
     // demuxes B by slot id, so a constant id deadlocks non-zero writers
-    arsp.b        = '{id: waw.id, resp: axi_pkg::RESP_OKAY, user: '0};
+    arsp[0].b        = '{id: waw.id, resp: axi_pkg::RESP_OKAY, user: '0};
   end
 
   always @(posedge clk or negedge rst_ni) begin
@@ -486,7 +492,7 @@ module tb_g6lc_apu_vgsys
       aw_s <= 0; w_s <= 0; b_vld <= 0; waw <= '0; ww <= '0;
       rd_wait <= 0;
     end else begin
-      if (sm_areq.ar_valid && arsp.ar_ready) begin
+      if (sm_areq.ar_valid && arsp[0].ar_ready) begin
         win_check(sm_areq.ar.addr, "AR");
         if (sm_areq.ar.burst != axi_pkg::BURST_INCR)
           $fatal(1, "AXI: non-INCR read burst");
@@ -528,7 +534,7 @@ module tb_g6lc_apu_vgsys
         if (r_rem <= 1) begin r_act <= 0; outst--; end
         else r_rem <= r_rem - 1;
       end
-      if (sm_areq.aw_valid && arsp.aw_ready) begin
+      if (sm_areq.aw_valid && arsp[0].aw_ready) begin
         win_check(sm_areq.aw.addr, "AW");
         if (sm_areq.aw.len != 0)
           $fatal(1, "AXI: write burst len %0d (engines are narrow)",
@@ -540,7 +546,7 @@ module tb_g6lc_apu_vgsys
           $fatal(1, "AXI: outstanding bound %0d > 3", outst);
         if (rdone || w_rdone) post_rst_axi++;
       end
-      if (sm_areq.w_valid && arsp.w_ready) begin
+      if (sm_areq.w_valid && arsp[0].w_ready) begin
         if (!sm_areq.w.last)
           $fatal(1, "AXI: multi-beat write");
         w_n++;
@@ -751,7 +757,7 @@ module tb_g6lc_apu_vgsys
     if (o_uv || (|o_uqid) || (|o_ulen) || (|o_nclr) || o_wv || o_dn ||
         o_fp || o_dotcv || o_dotr || (|o_lav) || o_bf || o_rdone ||
         (|o_fcnt) || (|o_fid) || (|o_fring) || (|o_ra) || (|o_rs) ||
-        (|o_rh) || (|o_re) || o_liv !== '0 || (|o_areq) ||
+        (|o_rh) || (|o_re) || o_liv !== '0 || (|o_areq[0]) ||
         o_scanout !== '0 || o_flush !== 1'b0 || o_idle !== 1'b1)
       $fatal(1, "disabled vgsys active");
     // Enable=0 apmem / vqwalk fixtures: outputs continuously zero
@@ -1552,8 +1558,8 @@ module tb_g6lc_apu_vgsys
     push_avail(0, 0);
     do_notify(0);
     t = 0;
-    while (!areq.ar_valid && t < 100_000) begin @(posedge clk); t++; end
-    check(areq.ar_valid, "neg_flush: walker AR offered");
+    while (!areq[0].ar_valid && t < 100_000) begin @(posedge clk); t++; end
+    check(areq[0].ar_valid, "neg_flush: walker AR offered");
     rreq     = 1'b1;
     stall_ar = 1'b0;              // AR accepted this edge, under flush
     t = 0;
@@ -1573,8 +1579,8 @@ module tb_g6lc_apu_vgsys
     push_avail(0, 0);
     do_notify(0);
     t = 0;
-    while (!areq.aw_valid && t < 500_000) begin @(posedge clk); t++; end
-    check(areq.aw_valid, "neg_flush: write AW offered");
+    while (!areq[0].aw_valid && t < 500_000) begin @(posedge clk); t++; end
+    check(areq[0].aw_valid, "neg_flush: write AW offered");
     rreq     = 1'b1;
     stall_aw = 1'b0; stall_w = 1'b0;   // AW+W accepted under flush
     t = 0;

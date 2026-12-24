@@ -60,7 +60,14 @@ module g6lc_apu_rast_cluster
   // port (backward compatible — [0:0] connects to a scalar port); or
   // RastPipes = each pipe owns a dedicated aperture port (zero cluster
   // arbitration).  Any other value falls back to the shared single port.
-  parameter int unsigned      MpPorts         = 1
+  parameter int unsigned      MpPorts         = 1,
+  // Wave-8: when RastPipes>1, allow each pipe to keep a VS/FS wave
+  // in flight concurrently (tagged dispatch).  1'b0 restores the
+  // Wave-7 single-owner sh_pend_q lock for A/B measurement.
+  parameter bit               ShMultiInflight = 1'b1,
+  // Wave-10B: opt-in post-setup triangle broadcast from Pipe 0 (default 0;
+  // measured regression when Pipe 0 shares its FSM with pixel shading).
+  parameter bit               PrimBcastEn     = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -85,11 +92,28 @@ module g6lc_apu_rast_cluster
   input  logic              sh_done_i,
   input  apu_sh_done_t      sh_done_pl_i,
   input  logic              sh_drain_i,
+  // Wave-8 tagged multi-inflight: sh_work_tag_o carries the granted
+  // pipe index with each dispatch; sh_done_tag_i returns it so the done
+  // routes back to the originating pipe.  Single-pipe ties tag to 0.
+  // 3 bits: PipeCount==8 pipe indices run 0..7 (upper bits stay 0 for
+  // <=4 pipes; sh_done_pipe slices the low CIDW bits).
+  output logic [2:0]        sh_work_tag_o,
+  input  logic [2:0]        sh_done_tag_i,
   output logic [MpPorts-1:0]        mp_req_valid_o,
   input  logic [MpPorts-1:0]        mp_req_ready_i,
   output apu_mp_req_t [MpPorts-1:0] mp_req_o,
   input  logic [MpPorts-1:0]        mp_rsp_valid_i,
   input  apu_mp_rsp_t [MpPorts-1:0] mp_rsp_i,
+  // CS-2c: dedicated per-pipe ROP write-combiner apertures — the same
+  // {valid,ready,req,rsp_valid,rsp} shape as mp_req_*, carrying each
+  // pipe's g6lc_apu_rop_wc NR1 write stream on its own apmem port when
+  // MpPorts==RastPipes (production), or round-robin arbitrated onto
+  // port 0 otherwise.  Every output is constant-0 while RopWcEn==0.
+  output logic [MpPorts-1:0]        rop_mp_req_valid_o,
+  input  logic [MpPorts-1:0]        rop_mp_req_ready_i,
+  output apu_mp_req_t [MpPorts-1:0] rop_mp_req_o,
+  input  logic [MpPorts-1:0]        rop_mp_rsp_valid_i,
+  input  apu_mp_rsp_t [MpPorts-1:0] rop_mp_rsp_i,
   output logic              pg_req_valid_o,
   input  logic              pg_req_ready_i,
   output apu_vgpages_req_t  pg_req_o,
@@ -111,7 +135,9 @@ module g6lc_apu_rast_cluster
     assign sh_work_valid_o = 1'b0; assign sh_ctype_o = '0;
     assign sh_imm_o = '0; assign sh_slot_o = '0;
     assign sh_desc_o = '{default: '0}; assign sh_push_n_o = '0; assign sh_push_o = '0;
+    assign sh_work_tag_o = 3'd0;
     assign mp_req_valid_o = 1'b0; assign mp_req_o = '0;
+    assign rop_mp_req_valid_o = '0; assign rop_mp_req_o = '0;
     assign pg_req_valid_o = 1'b0; assign pg_req_o = '0;
     assign pg_cpl_ready_o = 1'b0;
     assign busy_o = 1'b0;
@@ -120,9 +146,11 @@ module g6lc_apu_rast_cluster
     assign unused = clk_i | rst_ni | testmode_i | work_valid_i |
                     (|work_i) | (|rd_i) | (|desc_i) | (|push_n_i) |
                     (|push_i) | sh_work_ready_i | sh_done_i |
-                    (|sh_done_pl_i) | sh_drain_i |
+                    (|sh_done_pl_i) | (|sh_done_tag_i) | sh_drain_i |
                     mp_req_ready_i | mp_rsp_valid_i |
-                    (|mp_rsp_i) | pg_req_ready_i | pg_cpl_valid_i |
+                    (|mp_rsp_i) | rop_mp_req_ready_i |
+                    rop_mp_rsp_valid_i | (|rop_mp_rsp_i) |
+                    pg_req_ready_i | pg_cpl_valid_i |
                     (|pg_cpl_i);
   end else begin : gen_on
 
@@ -137,6 +165,7 @@ module g6lc_apu_rast_cluster
     logic [PW-1:0]            wv, wr, dn;
     logic [PW-1:0]            shv, shr, shsl, shpn, shdn;
     logic [PW-1:0]            mpv, mpr, mpsv, pgv, pgr, pgcv, pgcr;
+    logic [PW-1:0]            ropv, ropr, roprspv;
     logic [PW-1:0]            bsy, scrv;
     apu_sh_done_t             dpl    [PW];
     logic [31:0]              shct   [PW];
@@ -146,6 +175,8 @@ module g6lc_apu_rast_cluster
     apu_sh_done_t             shdpl  [PW];
     apu_mp_req_t              mpre   [PW];
     apu_mp_rsp_t              mpsp   [PW];
+    apu_mp_req_t              ropreq [PW];
+    apu_mp_rsp_t              roprsp [PW];
     apu_vgpages_req_t         pgre   [PW];
     apu_vgpages_cpl_t         pgcpl  [PW];
     logic [95:0]              stt    [PW];
@@ -160,6 +191,17 @@ module g6lc_apu_rast_cluster
     // AND of every pipe's fe_bat_done_o — the S_BATSYNC release.  Driven
     // per generate branch (1'b1 for the single-pipe pass-through).
     logic                     fe_all_done;
+    // Wave-10B shared post-setup triangle broadcast: pipe 0 pushes one
+    // apu_fe_prim_t per output triangle (fe_prim_mask_o selects the peer
+    // pipes owning its bbox) plus one eob token per vertex batch into a
+    // per-peer 2-deep FIFO; peers pop in S_PR_WAIT.  fe_tri_bcast_o is a
+    // held level peers latch on fe_bat_valid_i.  Only pipe 0's fe_prim_*
+    // outputs are meaningful; every pipe's fe_bat_done_o still feeds the
+    // barrier AND.  Dead when RastPipes<=1.
+    logic [PW-1:0]            febcast;
+    logic [PW-1:0]            fepv, fepr, fepp, fepa, fecr, feps;
+    logic [PW-1:0][6:0]       fepm;
+    apu_fe_prim_t             fepo [PW], fepi [PW];
 
     for (genvar p = 0; p < PW; p++) begin : g_pipe
       g6lc_apu_rast #(
@@ -174,7 +216,7 @@ module g6lc_apu_rast_cluster
         .InterpFmaLanes(InterpFmaLanes), .RopFastEn(RopFastEn),
         .InterpPipeEn(InterpPipeEn), .RopWcEn(RopWcEn),
         .VtxBurstEn(VtxBurstEn),
-        .PipeCount(PW), .PipeId(p)
+        .PipeCount(PW), .PipeId(p), .PrimBcastEn(PrimBcastEn)
       ) i_rast (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
         .work_valid_i(wv[p]), .work_ready_o(wr[p]),
@@ -187,6 +229,9 @@ module g6lc_apu_rast_cluster
         .sh_done_i(shdn[p]), .sh_done_pl_i(shdpl[p]), .sh_drain_i(sh_drain_i),
         .mp_req_valid_o(mpv[p]), .mp_req_ready_i(mpr[p]), .mp_req_o(mpre[p]),
         .mp_rsp_valid_i(mpsv[p]), .mp_rsp_i(mpsp[p]),
+        .rop_mp_req_valid_o(ropv[p]), .rop_mp_req_ready_i(ropr[p]),
+        .rop_mp_req_o(ropreq[p]),
+        .rop_mp_rsp_valid_i(roprspv[p]), .rop_mp_rsp_i(roprsp[p]),
         .pg_req_valid_o(pgv[p]), .pg_req_ready_i(pgr[p]), .pg_req_o(pgre[p]),
         .pg_cpl_valid_i(pgcv[p]), .pg_cpl_ready_o(pgcr[p]), .pg_cpl_i(pgcpl[p]),
         .busy_o(bsy[p]), .stat_o(stt[p]), .qry_stat_o(qst[p]),
@@ -201,8 +246,20 @@ module g6lc_apu_rast_cluster
         .fe_bat_valid_i(febv[0]), .fe_vso_base_i(fevs[0]),
         .fe_brk_i(febk[0]), .fe_nv_i(fenv[0]),
         .fe_fault_i(fefl[0]), .fe_discard_i(fedc[0]),
-        .fe_all_bat_done_i(fe_all_done));
+        .fe_all_bat_done_i(fe_all_done),
+        // Wave-10B: every pipe sees Pipe0's fe_tri_bcast_o level (PipeId==0
+        // ignores its own input — bcast0_w is internal).  fe_prim_rdy_i /
+        // fe_prim_avail_i / fe_prim_i / fe_peers_clp_safe_i are driven per
+        // generate branch below; peers' fe_prim_* outputs feed pipe 0's
+        // masked push / the clp gate.
+        .fe_tri_bcast_o(febcast[p]), .fe_tri_bcast_i(febcast[0]),
+        .fe_prim_vld_o(fepv[p]),   .fe_prim_rdy_i(fepr[p]),
+        .fe_prim_o(fepo[p]),       .fe_prim_mask_o(fepm[p]),
+        .fe_prim_pop_o(fepp[p]),   .fe_prim_avail_i(fepa[p]),
+        .fe_prim_i(fepi[p]),
+        .fe_clp_rd_o(fecr[p]),     .fe_peers_clp_safe_i(feps[p]));
     end
+
 
     // ------------------------------------------------------------------
     // RastPipes <= 1: structural pass-through — every cluster port is a
@@ -212,6 +269,10 @@ module g6lc_apu_rast_cluster
       // Wave-7: single pipe -> front-end broadcast/barrier are dead;
       // release the (unreachable) S_BATSYNC unconditionally.
       assign fe_all_done = 1'b1;
+      // Wave-10B: no peers -> no descriptor FIFOs; pipe 0's push path is
+      // unreachable (bcast0_w folds to 0), so rdy/safe are don't-care.
+      assign fepr[0] = 1'b1;  assign fepa[0] = 1'b0; assign fepi[0] = '0;
+      assign feps[0] = 1'b1;
       assign wv[0] = work_valid_i;
       assign work_ready_o = wr[0];
       assign done_o  = dn[0];
@@ -223,9 +284,11 @@ module g6lc_apu_rast_cluster
       assign sh_desc_o  = shde[0];
       assign sh_push_n_o = shpn[0];
       assign sh_push_o  = shps[0];
+      // single pipe: the only wave is always tag 0
+      assign sh_work_tag_o = 3'd0;
       assign shr[0]   = sh_work_ready_i;
-      assign shdn[0]  = sh_done_i;
-      assign shdpl[0] = sh_done_pl_i;
+      assign shdn[0]  = sh_done_i && (sh_done_tag_i == 3'd0);
+      assign shdpl[0] = shdn[0] ? sh_done_pl_i : '0;
       // Wave-7C: the lone pipe owns aperture port 0; ports 1..MpPorts-1
       // (only reachable if MpPorts>1 with a single pipe) stay idle.
       assign mp_req_valid_o[0] = mpv[0];
@@ -236,6 +299,18 @@ module g6lc_apu_rast_cluster
       for (genvar q = 1; q < MpPorts; q++) begin : g_mp_idle
         assign mp_req_valid_o[q] = 1'b0;
         assign mp_req_o[q]       = '0;
+      end
+      // CS-2c: the lone pipe's ROP write-combiner port rides rop port 0;
+      // ports 1..MpPorts-1 (only reachable if MpPorts>1 with a single
+      // pipe) stay idle, exactly like the mp map above.
+      assign rop_mp_req_valid_o[0] = ropv[0];
+      assign rop_mp_req_o[0]       = ropreq[0];
+      assign ropr[0]     = rop_mp_req_ready_i[0];
+      assign roprspv[0]  = rop_mp_rsp_valid_i[0];
+      assign roprsp[0]   = rop_mp_rsp_i[0];
+      for (genvar q = 1; q < MpPorts; q++) begin : g_rop_idle
+        assign rop_mp_req_valid_o[q] = 1'b0;
+        assign rop_mp_req_o[q]       = '0;
       end
       assign pg_req_valid_o = pgv[0];
       assign pg_req_o       = pgre[0];
@@ -267,6 +342,79 @@ module g6lc_apu_rast_cluster
       // Wave-7: the batch-end barrier releases only once EVERY pipe is
       // parked at S_BATSYNC (fe_bat_done_o high).
       assign fe_all_done = &febd;
+
+      // ---- Wave-10B per-peer 2-deep descriptor FIFOs -------------------
+      // Indexed by pipe number; pipe 0's slots stay unused (it is the
+      // producer).  fq_n counts valid entries (0..2); fq_d0 is the head a
+      // peer pops, fq_d1 the tail.  fepr[0] (Pipe0's push-ready) is the AND
+      // over every mask-targeted peer of "not full" — a descriptor push is
+      // accepted only when ALL its targets have a free slot, so Pipe0
+      // stalls in S_PR_PUSH (never drops or reorders).
+      logic [1:0]          fq_n  [PW];
+      apu_fe_prim_t        fq_d0 [PW], fq_d1 [PW];
+      logic [PW-1:0]       fq_full, fq_clip;
+      // peers never push (fe_prim_rdy_i) or clip-gate (fe_peers_clp_safe_i)
+      // — both inputs are dead on PipeId>0, tie them ready/safe.
+      for (genvar q = 1; q < PW; q++) begin : g_peer_tie
+        assign fepr[q] = 1'b1;
+        assign feps[q] = 1'b1;
+      end
+      // push-blocked mask: bit p set when peer p is a push target AND full
+      logic [PW-1:0] push_blk;
+      always_comb begin
+        push_blk = '0;
+        for (int p = 1; p < PW; p++)
+          push_blk[p] = fepm[0][p-1] & (fq_n[p] == 2'd2);
+      end
+      assign fepr[0] = ~|push_blk;
+      // clp-ring safety for Pipe0's S_CLP_WAIT: unsafe while any peer has a
+      // clip descriptor still queued in its FIFO (fq_clip) or actively
+      // fetching varyings out of Pipe0's clp_q page (fecr = fe_clp_rd_o).
+      for (genvar q = 1; q < PW; q++) begin : g_fq
+        wire push_q = fepv[0] & fepr[0] & fepm[0][q-1];
+        wire pop_q  = fepp[q];               // already gated by fepa[q]
+        // head/tail valid + data
+        assign fepa[q] = (fq_n[q] != 2'd0);
+        assign fepi[q] = fq_d0[q];
+        assign fq_full[q] = (fq_n[q] == 2'd2);
+        assign fq_clip[q] = (fq_n[q] != 2'd0 && fq_d0[q].clip) ||
+                            (fq_n[q] == 2'd2 && fq_d1[q].clip);
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            fq_n[q]  <= 2'd0;
+            fq_d0[q] <= '0;
+            fq_d1[q] <= '0;
+          end else begin
+            // Standard 2-deep FIFO.  pop_q needs fq_n!=0 (fe_prim_avail_i)
+            // and push_q needs fq_n!=2 (fepr[0] blocks a full target), so a
+            // same-cycle pop+push is reachable ONLY at fq_n==1: [A] -A +B
+            // collapses to [B] with the pushed entry becoming the new head.
+            // (The naive d0<=d1 shift would promote stale tail data here.)
+            unique case ({pop_q, push_q})
+              2'b00: ;                                  // hold
+              2'b01: begin                              // push only, n<2
+                if (fq_n[q] == 2'd0) fq_d0[q] <= fepo[0];
+                else                 fq_d1[q] <= fepo[0];
+                fq_n[q] <= fq_n[q] + 2'd1;
+              end
+              2'b10: begin                              // pop only, n>0
+                if (fq_n[q] == 2'd2) fq_d0[q] <= fq_d1[q];
+                // n==1 drains to empty; d0 becomes don't-care.
+                fq_n[q] <= fq_n[q] - 2'd1;
+              end
+              2'b11: begin                              // pop+push == n==1
+                fq_d0[q] <= fepo[0];                    // [A]-A+B -> [B]
+                // fq_n stays 1.
+              end
+            endcase
+          end
+        end
+      end
+      // pipe0's own FIFO slots / push-side flags are unused; its pop-side
+      // inputs (fe_prim_avail_i/fe_prim_i) are dead — PipeId==0 never pops.
+      assign fq_full[0] = 1'b0; assign fq_clip[0] = 1'b0;
+      assign fepa[0] = 1'b0;    assign fepi[0] = '0;
+      assign feps[0] = ~|(fq_clip | fecr);
 
       // ---- aggregated outputs -----------------------------------------
       assign busy_o = |bsy;
@@ -381,63 +529,140 @@ module g6lc_apu_rast_cluster
       end
 
       // ================= sh_work arbitration ===========================
-      // Fair round-robin grant; once a wave is accepted the lock is held
-      // (sh_pend_q/sh_owner_q) until its sh_done_i returns, and that done
-      // is routed strictly to the owner.  sh_drain_i broadcasts to all.
-      logic [PW-1:0] sh_hi_mask_q;
-      wire  [PW-1:0] sh_req_v = shv;
-      wire  [PW-1:0] sh_hi_v  = sh_req_v & sh_hi_mask_q;
-      wire           sh_any_hi = |sh_hi_v;
-      wire  [6:0]    sh_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_hi_v));
-      wire  [6:0]    sh_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_req_v));
-      wire  [CIDW-1:0] sh_gnt  = sh_any_hi ? sh_ctz_hi[CIDW-1:0]
-                                          : sh_ctz_lo[CIDW-1:0];
-      logic          sh_pend_q;
-      logic [CIDW-1:0] sh_owner_q;
-      wire  [CIDW-1:0] sh_sel   = sh_pend_q ? sh_owner_q : sh_gnt;
-
-      assign sh_work_valid_o = !sh_pend_q && |sh_req_v;
-      assign sh_ctype_o = shct[sh_sel];
-      assign sh_imm_o   = shim[sh_sel];
-      assign sh_slot_o  = shsl[sh_sel];
-      assign sh_desc_o  = shde[sh_sel];
-      assign sh_push_n_o = shpn[sh_sel];
-      assign sh_push_o  = shps[sh_sel];
-
-      always_comb begin
-        for (int p = 0; p < PW; p++) begin
-          shr[p]   = (!sh_pend_q && |sh_req_v && (sh_gnt == CIDW'(p)))
-                     ? sh_work_ready_i : 1'b0;
-          shdn[p]  = (sh_pend_q && (sh_owner_q == CIDW'(p)))
-                     ? sh_done_i : 1'b0;
-          shdpl[p] = (sh_pend_q && (sh_owner_q == CIDW'(p)))
-                     ? sh_done_pl_i : '0;
-        end
-      end
-
-      wire sh_issue_w = !sh_pend_q && |sh_req_v && sh_work_ready_i;
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          sh_pend_q  <= 1'b0;
-          sh_owner_q <= '0;
-        end else if (sh_issue_w) begin
-          sh_pend_q  <= 1'b1;
-          sh_owner_q <= sh_gnt;
-        end else if (sh_pend_q && sh_done_i) begin
-          sh_pend_q <= 1'b0;
-        end
-      end
-
-      // deferred round-robin pointer: advance past the owner while held
+      // deferred round-robin mask LUT shared by both dispatch modes
       logic [PW-1:0] sh_hi_mask_lut [PW];
       always_comb begin
         for (int k = 0; k < PW; k++)
           sh_hi_mask_lut[k] = (k == PW - 1) ? {PW{1'b1}}
                                             : ({PW{1'b1}} << (k + 1));
       end
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)        sh_hi_mask_q <= '1;
-        else if (sh_pend_q) sh_hi_mask_q <= sh_hi_mask_lut[sh_owner_q];
+
+      if (ShMultiInflight) begin : g_sh_tag
+        // ---- Wave-8: per-pipe tagged multi-inflight ------------------
+        // Each pipe may keep one VS/FS wave in flight.  A registered
+        // presentation slot (disp_pend_q/disp_owner_q) holds the granted
+        // pipe's sideband stable until the shcluster accepts; the pipe is
+        // then marked inflight until its tagged sh_done_i returns, which
+        // frees it for the next wave the cycle AFTER (no same-cycle
+        // double-grant).  sh_done_i routes strictly by sh_done_tag_i.
+        logic [PW-1:0]   pipe_sh_inflight_q;
+        logic            disp_pend_q;
+        logic [CIDW-1:0] disp_owner_q;
+        logic [PW-1:0]   sh_hi_mask_q;
+        wire  [CIDW-1:0] sh_done_pipe = sh_done_tag_i[CIDW-1:0];
+
+        // eligible = wants a dispatch, has no wave in flight, and is not
+        // the pipe whose sideband is currently being presented
+        wire [PW-1:0] disp_own_m = disp_pend_q
+                                   ? (PW'(1) << disp_owner_q) : '0;
+        wire [PW-1:0] sh_elig_v  = shv & ~pipe_sh_inflight_q & ~disp_own_m;
+        wire [PW-1:0] sh_hi_v    = sh_elig_v & sh_hi_mask_q;
+        wire          sh_any_hi  = |sh_hi_v;
+        wire  [6:0]   sh_ctz_hi  = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_hi_v));
+        wire  [6:0]   sh_ctz_lo  = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_elig_v));
+        wire  [CIDW-1:0] sh_gnt  = sh_any_hi ? sh_ctz_hi[CIDW-1:0]
+                                            : sh_ctz_lo[CIDW-1:0];
+        wire  [CIDW-1:0] sh_sel  = disp_pend_q ? disp_owner_q : sh_gnt;
+
+        assign sh_work_valid_o = disp_pend_q;
+        assign sh_work_tag_o   = 3'(sh_sel);
+        assign sh_ctype_o = shct[sh_sel];
+        assign sh_imm_o   = shim[sh_sel];
+        assign sh_slot_o  = shsl[sh_sel];
+        assign sh_desc_o  = shde[sh_sel];
+        assign sh_push_n_o = shpn[sh_sel];
+        assign sh_push_o  = shps[sh_sel];
+
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            // the presented owner sees ready only while it is the grant
+            // and the shcluster accepts this cycle
+            shr[p]   = (disp_pend_q && (disp_owner_q == CIDW'(p)) &&
+                        sh_work_ready_i) ? 1'b1 : 1'b0;
+            // the done returns strictly to the pipe its tag names
+            shdn[p]  = sh_done_i && (sh_done_pipe == CIDW'(p));
+            shdpl[p] = shdn[p] ? sh_done_pl_i : '0;
+          end
+        end
+
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            disp_pend_q        <= 1'b0;
+            disp_owner_q       <= '0;
+            pipe_sh_inflight_q <= '0;
+            sh_hi_mask_q       <= '1;
+          end else begin
+            if (!disp_pend_q && |sh_elig_v) begin
+              disp_pend_q  <= 1'b1;
+              disp_owner_q <= sh_gnt;
+            end else if (disp_pend_q && sh_work_ready_i) begin
+              pipe_sh_inflight_q[disp_owner_q] <= 1'b1;
+              disp_pend_q  <= 1'b0;
+              sh_hi_mask_q <= sh_hi_mask_lut[disp_owner_q];
+            end
+            if (sh_done_i)
+              pipe_sh_inflight_q[sh_done_pipe] <= 1'b0;
+          end
+        end
+      end else begin : g_sh_lock
+        // ---- Wave-7: single-owner lock (ShMultiInflight = 0 A/B) ------
+        // Fair round-robin grant; once a wave is accepted the lock is
+        // held (sh_pend_q/sh_owner_q) until its sh_done_i returns, and
+        // that done is routed strictly to the owner.  sh_drain_i
+        // broadcasts to all.  The tag output still names the owner so a
+        // tagged shcluster routes the completion consistently.
+        logic [PW-1:0] sh_hi_mask_q;
+        wire  [PW-1:0] sh_req_v = shv;
+        wire  [PW-1:0] sh_hi_v  = sh_req_v & sh_hi_mask_q;
+        wire           sh_any_hi = |sh_hi_v;
+        wire  [6:0]    sh_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_hi_v));
+        wire  [6:0]    sh_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(sh_req_v));
+        wire  [CIDW-1:0] sh_gnt  = sh_any_hi ? sh_ctz_hi[CIDW-1:0]
+                                            : sh_ctz_lo[CIDW-1:0];
+        logic          sh_pend_q;
+        logic [CIDW-1:0] sh_owner_q;
+        wire  [CIDW-1:0] sh_sel   = sh_pend_q ? sh_owner_q : sh_gnt;
+        wire  [CIDW-1:0] sh_done_pipe = sh_done_tag_i[CIDW-1:0];
+
+        assign sh_work_valid_o = !sh_pend_q && |sh_req_v;
+        assign sh_work_tag_o   = 3'(sh_sel);
+        assign sh_ctype_o = shct[sh_sel];
+        assign sh_imm_o   = shim[sh_sel];
+        assign sh_slot_o  = shsl[sh_sel];
+        assign sh_desc_o  = shde[sh_sel];
+        assign sh_push_n_o = shpn[sh_sel];
+        assign sh_push_o  = shps[sh_sel];
+
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            shr[p]   = (!sh_pend_q && |sh_req_v && (sh_gnt == CIDW'(p)))
+                       ? sh_work_ready_i : 1'b0;
+            shdn[p]  = (sh_pend_q && (sh_owner_q == CIDW'(p)) &&
+                        (sh_done_pipe == CIDW'(p)))
+                       ? sh_done_i : 1'b0;
+            shdpl[p] = (sh_pend_q && (sh_owner_q == CIDW'(p)))
+                       ? sh_done_pl_i : '0;
+          end
+        end
+
+        wire sh_issue_w = !sh_pend_q && |sh_req_v && sh_work_ready_i;
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            sh_pend_q  <= 1'b0;
+            sh_owner_q <= '0;
+          end else if (sh_issue_w) begin
+            sh_pend_q  <= 1'b1;
+            sh_owner_q <= sh_gnt;
+          end else if (sh_pend_q && sh_done_i) begin
+            sh_pend_q <= 1'b0;
+          end
+        end
+
+        // deferred round-robin pointer: advance past the owner while held
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)        sh_hi_mask_q <= '1;
+          else if (sh_pend_q) sh_hi_mask_q <= sh_hi_mask_lut[sh_owner_q];
+        end
       end
 
       // ================= mp_req aggregation ============================
@@ -457,6 +682,84 @@ module g6lc_apu_rast_cluster
         for (genvar p = 0; p < PW; p++) begin : g_mpd
           assign mp_req_valid_o[p] = mpv[p];
           assign mp_req_o[p]       = mpre[p];
+        end
+      end else if (MpPorts > 1 && MpPorts < PW) begin : g_mp_grp
+        // ---- grouped dedicated: MpPorts ports, GroupSz pipes each -----
+        // GroupSz = PW/MpPorts (a power of two, e.g. RastPipes==8 on
+        // MpPorts==4 -> 2 pipes/port).  Port j arbitrates pipes
+        // j*GroupSz..j*GroupSz+GroupSz-1 with the identical fair
+        // round-robin NR1 burst-lock as g_mp_sh, so a pair of pipes sharing
+        // one aperture port never stalls while its sibling is idle, and
+        // pipes in different groups never contend.  Every port keeps strict
+        // per-pipe response ordering (ownership held to last rsp beat).
+        localparam int unsigned GSZ = PW / MpPorts;
+        localparam int unsigned LGW = $clog2(GSZ);
+        // per-port arbitration results; pipe indices are GLOBAL (0..PW-1)
+        logic [MpPorts-1:0]           mpg_pend;
+        logic [MpPorts-1:0]           mpg_any;
+        logic [MpPorts-1:0][CIDW-1:0] mpg_sel;    // = pend ? owner : gnt
+        logic [MpPorts-1:0][CIDW-1:0] mpg_owner;  // burst owner (global)
+        logic [MpPorts-1:0][LGW-1:0]  mpg_ownl;   // owner local idx (lut)
+        // round-robin priority table shared by all groups (depends only
+        // on GSZ): after owning pipe k, k+1..GSZ-1 then 0..k-1.
+        logic [GSZ-1:0] mpg_hilut [GSZ];
+        always_comb begin
+          for (int k = 0; k < GSZ; k++)
+            mpg_hilut[k] = (k == GSZ - 1) ? {GSZ{1'b1}}
+                                           : ({GSZ{1'b1}} << (k + 1));
+        end
+        for (genvar j = 0; j < MpPorts; j++) begin : g_mpg
+          localparam int unsigned GB = j * GSZ;
+          // group-local request-valid slice: bit k = pipe GB+k
+          wire [GSZ-1:0] mpv_g   = mpv[GB +: GSZ];
+          logic [GSZ-1:0] mp_hi_mask_q;
+          wire  [GSZ-1:0] mp_hi_v   = mpv_g & mp_hi_mask_q;
+          wire           mp_any_hi = |mp_hi_v;
+          wire  [6:0]    mp_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(mp_hi_v));
+          wire  [6:0]    mp_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(mpv_g));
+          wire  [LGW-1:0]  mp_gnt_l = mp_any_hi ? mp_ctz_hi[LGW-1:0]
+                                              : mp_ctz_lo[LGW-1:0];
+          // global pipe index of this cycle's grant (GB is GSZ-aligned so
+          // the low LGW bits of the global index equal the local index)
+          wire  [CIDW-1:0] mp_gnt_g = CIDW'(GB) + {{(CIDW-LGW){1'b0}}, mp_gnt_l};
+          assign mpg_any[j]  = |mpv_g;
+          assign mpg_sel[j]  = mpg_pend[j] ? mpg_owner[j] : mp_gnt_g;
+          assign mp_req_valid_o[j] = mpg_pend[j] ? mpv[mpg_owner[j]]
+                                  : (mpg_any[j] ? mpv[mpg_sel[j]] : 1'b0);
+          assign mp_req_o[j]       = mpre[mpg_sel[j]];
+          wire mpg_issue = !mpg_pend[j] && mpg_any[j] && mp_req_ready_i[j];
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) begin
+              mpg_pend[j]  <= 1'b0;
+              mpg_owner[j] <= '0;
+              mpg_ownl[j]  <= '0;
+              mp_hi_mask_q <= '1;
+            end else begin
+              if (mpg_issue) begin
+                mpg_pend[j]  <= 1'b1;
+                mpg_owner[j] <= mp_gnt_g;
+                mpg_ownl[j]  <= mp_gnt_l;
+              end else if (mpg_pend[j] && mp_rsp_valid_i[j] &&
+                           mp_rsp_i[j].last) begin
+                mpg_pend[j] <= 1'b0;
+              end
+              if (mpg_pend[j])
+                mp_hi_mask_q <= mpg_hilut[mpg_ownl[j]];
+            end
+          end
+        end
+        // fan the per-port selections back to the owning pipes: pipe p is
+        // served by port p/GSZ (GSZ is a power of two -> a shift).
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            int unsigned pj = p / GSZ;
+            mpr[p]    = (mp_req_ready_i[pj] && (mpg_sel[pj] == CIDW'(p)) &&
+                         (mpg_pend[pj] || mpg_any[pj])) ? 1'b1 : 1'b0;
+            mpsv[p]   = (mpg_pend[pj] && (mpg_owner[pj] == CIDW'(p)))
+                        ? mp_rsp_valid_i[pj] : 1'b0;
+            mpsp[p]   = (mpg_pend[pj] && (mpg_owner[pj] == CIDW'(p)))
+                        ? mp_rsp_i[pj] : '0;
+          end
         end
       end else begin : g_mp_sh
         // ---- shared: fair round-robin onto aperture port 0 ------------
@@ -520,6 +823,157 @@ module g6lc_apu_rast_cluster
         for (genvar q = 1; q < MpPorts; q++) begin : g_mps_idle
           assign mp_req_valid_o[q] = 1'b0;
           assign mp_req_o[q]       = '0;
+        end
+      end
+
+      // ============ rop_mp_req aggregation (CS-2c) =====================
+      // Mirrors the mp_req map exactly: MpPorts==PW gives every pipe a
+      // dedicated ROP write aperture (production shape — vgtop always
+      // passes MpPorts(RastPipes)); otherwise all pipes' combiner
+      // streams share rop port 0 through the same fair round-robin NR1
+      // burst-lock arbiter.  Every ropv[] is constant-0 while
+      // RopWcEn==0, so this logic is dead in the legacy configuration.
+      if (MpPorts == PW) begin : g_rop_ded
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            ropr[p]    = rop_mp_req_ready_i[p];
+            roprspv[p] = rop_mp_rsp_valid_i[p];
+            roprsp[p]  = rop_mp_rsp_i[p];
+          end
+        end
+        for (genvar p = 0; p < PW; p++) begin : g_ropd
+          assign rop_mp_req_valid_o[p] = ropv[p];
+          assign rop_mp_req_o[p]       = ropreq[p];
+        end
+      end else if (MpPorts > 1 && MpPorts < PW) begin : g_rop_grp
+        // ---- grouped dedicated: MpPorts rop ports, GroupSz pipes each --
+        // Identical structure to g_mp_grp: port j arbitrates pipes
+        // j*GroupSz..j*GroupSz+GroupSz-1 with the same fair round-robin
+        // NR1 burst-lock, so each pipe's ROP write-combiner stream keeps
+        // strict ordering on its own aperture port.  Dead when RopWcEn==0
+        // (every ropv[] is constant-0).
+        localparam int unsigned GSZ = PW / MpPorts;
+        localparam int unsigned LGW = $clog2(GSZ);
+        logic [MpPorts-1:0]           rpg_pend;
+        logic [MpPorts-1:0]           rpg_any;
+        logic [MpPorts-1:0][CIDW-1:0] rpg_sel;
+        logic [MpPorts-1:0][CIDW-1:0] rpg_owner;
+        logic [MpPorts-1:0][LGW-1:0]  rpg_ownl;
+        logic [GSZ-1:0] rpg_hilut [GSZ];
+        always_comb begin
+          for (int k = 0; k < GSZ; k++)
+            rpg_hilut[k] = (k == GSZ - 1) ? {GSZ{1'b1}}
+                                           : ({GSZ{1'b1}} << (k + 1));
+        end
+        for (genvar j = 0; j < MpPorts; j++) begin : g_ropg
+          localparam int unsigned GB = j * GSZ;
+          wire [GSZ-1:0] ropv_g  = ropv[GB +: GSZ];
+          logic [GSZ-1:0] rop_hi_mask_q;
+          wire  [GSZ-1:0] rop_hi_v   = ropv_g & rop_hi_mask_q;
+          wire           rop_any_hi = |rop_hi_v;
+          wire  [6:0]    rop_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(rop_hi_v));
+          wire  [6:0]    rop_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(ropv_g));
+          wire  [LGW-1:0]  rop_gnt_l = rop_any_hi ? rop_ctz_hi[LGW-1:0]
+                                              : rop_ctz_lo[LGW-1:0];
+          wire  [CIDW-1:0] rop_gnt_g = CIDW'(GB) + {{(CIDW-LGW){1'b0}}, rop_gnt_l};
+          assign rpg_any[j]  = |ropv_g;
+          assign rpg_sel[j]  = rpg_pend[j] ? rpg_owner[j] : rop_gnt_g;
+          assign rop_mp_req_valid_o[j] = rpg_pend[j] ? ropv[rpg_owner[j]]
+                                  : (rpg_any[j] ? ropv[rpg_sel[j]] : 1'b0);
+          assign rop_mp_req_o[j]       = ropreq[rpg_sel[j]];
+          wire rpg_issue = !rpg_pend[j] && rpg_any[j] && rop_mp_req_ready_i[j];
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) begin
+              rpg_pend[j]  <= 1'b0;
+              rpg_owner[j] <= '0;
+              rpg_ownl[j]  <= '0;
+              rop_hi_mask_q <= '1;
+            end else begin
+              if (rpg_issue) begin
+                rpg_pend[j]  <= 1'b1;
+                rpg_owner[j] <= rop_gnt_g;
+                rpg_ownl[j]  <= rop_gnt_l;
+              end else if (rpg_pend[j] && rop_mp_rsp_valid_i[j] &&
+                           rop_mp_rsp_i[j].last) begin
+                rpg_pend[j] <= 1'b0;
+              end
+              if (rpg_pend[j])
+                rop_hi_mask_q <= rpg_hilut[rpg_ownl[j]];
+            end
+          end
+        end
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            int unsigned pj = p / GSZ;
+            ropr[p]    = (rop_mp_req_ready_i[pj] && (rpg_sel[pj] == CIDW'(p)) &&
+                         (rpg_pend[pj] || rpg_any[pj])) ? 1'b1 : 1'b0;
+            roprspv[p] = (rpg_pend[pj] && (rpg_owner[pj] == CIDW'(p)))
+                         ? rop_mp_rsp_valid_i[pj] : 1'b0;
+            roprsp[p]  = (rpg_pend[pj] && (rpg_owner[pj] == CIDW'(p)))
+                         ? rop_mp_rsp_i[pj] : '0;
+          end
+        end
+      end else begin : g_rop_sh
+        // ---- shared: fair round-robin onto rop aperture port 0 --------
+        // Identical burst-lock discipline to g_mp_sh: ownership is held
+        // from the first accepted beat until the last-flagged response,
+        // so a combiner's multi-beat NR1 write burst is never interleaved.
+        logic [PW-1:0] rop_hi_mask_q;
+        wire  [PW-1:0] rop_hi_v  = ropv & rop_hi_mask_q;
+        wire           rop_any_hi = |rop_hi_v;
+        wire  [6:0]    rop_ctz_hi = g6lc_apu_bitops_pkg::f_ctz64(64'(rop_hi_v));
+        wire  [6:0]    rop_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(ropv));
+        wire  [CIDW-1:0] rop_gnt  = rop_any_hi ? rop_ctz_hi[CIDW-1:0]
+                                            : rop_ctz_lo[CIDW-1:0];
+        logic            rop_pend_q;
+        logic [CIDW-1:0] rop_owner_q;
+        wire  [CIDW-1:0] rop_sel   = rop_pend_q ? rop_owner_q : rop_gnt;
+        wire             rop_any   = |ropv;
+
+        assign rop_mp_req_valid_o[0] = rop_pend_q ? ropv[rop_owner_q]
+                                          : (rop_any ? ropv[rop_gnt] : 1'b0);
+        assign rop_mp_req_o[0]       = ropreq[rop_sel];
+
+        always_comb begin
+          for (int p = 0; p < PW; p++) begin
+            ropr[p]    = (rop_mp_req_ready_i[0] && (rop_sel == CIDW'(p)) &&
+                        (rop_pend_q || rop_any)) ? 1'b1 : 1'b0;
+            roprspv[p] = (rop_pend_q && (rop_owner_q == CIDW'(p)))
+                         ? rop_mp_rsp_valid_i[0] : 1'b0;
+            roprsp[p]  = (rop_pend_q && (rop_owner_q == CIDW'(p)))
+                         ? rop_mp_rsp_i[0] : '0;
+          end
+        end
+
+        wire rop_issue_w = !rop_pend_q && rop_any && rop_mp_req_ready_i[0];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            rop_pend_q  <= 1'b0;
+            rop_owner_q <= '0;
+          end else if (rop_issue_w) begin
+            rop_pend_q  <= 1'b1;
+            rop_owner_q <= rop_gnt;
+          end else if (rop_pend_q && rop_mp_rsp_valid_i[0] &&
+                       rop_mp_rsp_i[0].last) begin
+            rop_pend_q <= 1'b0;
+          end
+        end
+
+        logic [PW-1:0] rop_hi_mask_lut [PW];
+        always_comb begin
+          for (int k = 0; k < PW; k++)
+            rop_hi_mask_lut[k] = (k == PW - 1) ? {PW{1'b1}}
+                                              : ({PW{1'b1}} << (k + 1));
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)        rop_hi_mask_q <= '1;
+          else if (rop_pend_q) rop_hi_mask_q <= rop_hi_mask_lut[rop_owner_q];
+        end
+
+        // ports 1..MpPorts-1 (only when MpPorts is neither 1 nor PW)
+        for (genvar q = 1; q < MpPorts; q++) begin : g_rops_idle
+          assign rop_mp_req_valid_o[q] = 1'b0;
+          assign rop_mp_req_o[q]       = '0;
         end
       end
 

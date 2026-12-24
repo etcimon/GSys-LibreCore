@@ -113,7 +113,21 @@ module g6lc_apu_vgtop
   parameter bit          RopWcEn        = 1'b0,
   parameter bit          VtxBurstEn     = 1'b0,
   // Wave-6: parallel raster pipes (g6lc_apu_rast_cluster fan-out).
-  parameter int unsigned RastPipes      = 1
+  parameter int unsigned RastPipes      = 1,
+  // Wave-8A: dedicated per-pipe raster memory apertures.  Declared as
+  // localparams inside the parameter list so read_slang accepts them in
+  // the ANSI port ranges below (a body localparam is not visible there).
+  // VgtMpPorts = the six engine apertures + (RastMpPorts-1) extra raster
+  // apertures + (RopWcEn ? RastMpPorts : 0) dedicated ROP write-combiner
+  // apertures (CS-2c); it collapses to 6/7 when RastPipes==1 (zero or
+  // one extra port only when RopWcEn==1).  Seam-1b: RastPipes==8 fans the
+  // rasterizer to 8 pipes but caps the dedicated aperture count at 4 —
+  // the rast_cluster groups 2 pipes per port (g_mp_grp/g_rop_grp) so
+  // TotalMpPorts stays <=15 for 4-bit apmem AXI IDs.
+  localparam int unsigned RastMpPorts = (RastPipes > 4) ? 4 : RastPipes,
+  localparam int unsigned RastMpExtra = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0,
+  localparam int unsigned RopMpExtra  = RopWcEn ? RastMpPorts : 0,
+  localparam int unsigned VgtMpPorts  = 6 + RastMpExtra + RopMpExtra
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -139,11 +153,13 @@ module g6lc_apu_vgtop
   // vgsys.
   // Requests hold until mp_req_ready_i; one mp_rsp_valid_i
   // returns per accepted request, writes included.
-  output logic [5:0]         mp_req_valid_o,
-  input  logic [5:0]         mp_req_ready_i,
-  output apu_mp_req_t [5:0]  mp_req_o,
-  input  logic [5:0]         mp_rsp_valid_i,
-  input  apu_mp_rsp_t [5:0]  mp_rsp_i,
+  // Wave-8A: indices 6..VgtMpPorts-1 are the extra dedicated raster
+  // apertures (pipe 1..RastPipes-1); absent when RastPipes==1.
+  output logic [VgtMpPorts-1:0]        mp_req_valid_o,
+  input  logic [VgtMpPorts-1:0]        mp_req_ready_i,
+  output apu_mp_req_t [VgtMpPorts-1:0] mp_req_o,
+  input  logic [VgtMpPorts-1:0]        mp_rsp_valid_i,
+  input  apu_mp_rsp_t [VgtMpPorts-1:0] mp_rsp_i,
   // command-executor work port (TB work sink; dispatch-class records
   // are consumed internally by the ShaderCore, §7b/5a-ii; Xfer-class
   // records — CopyBuffer/FillBuffer/UpdateBuffer — go to the xfer
@@ -216,8 +232,7 @@ module g6lc_apu_vgtop
     assign unused = clk_i | rst_ni | testmode_i | chain_valid_i |
                     (|chain_id_i) | (|chain_n_i) | cpl_ready_i |
                     (|mp_req_ready_i) | (|mp_rsp_valid_i) |
-                    (|mp_rsp_i[0]) | (|mp_rsp_i[1]) | (|mp_rsp_i[2]) |
-                    (|mp_rsp_i[3]) | (|mp_rsp_i[4]) | (|mp_rsp_i[5]) |
+                    (|mp_rsp_i) |
                     work_ready_i | work_done_i | (|work_done_pl_i) |
                     (|xf_axi_rsp_i) | (|ap_base_i) | xf_flush_i |
                     dbg_ot_valid_i | dbg_ot_cpl_ready_i | (|dbg_ot_req_i) |
@@ -503,7 +518,8 @@ module g6lc_apu_vgtop
 
     g6lc_apu_cmdexec #(.Enable(1'b1), .Fences(Fences),
                        .WorkBudgetLog2(WorkBudgetLog2),
-                       .PerfClassEn(PerfCountersEn)) i_exec (
+                       .PerfClassEn(PerfCountersEn),
+                       .VtxBurstEn(VtxBurstEn)) i_exec (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .submit_valid_i(vp_ex_v), .submit_ready_o(vp_ex_rdy),
       .submit_i(vp_ex_submit),
@@ -723,7 +739,11 @@ module g6lc_apu_vgtop
     // (APU_SH_WORK_VS/FS) so it routes back here, never to cmdexec.
     logic              rs_done, rs_busy;
     apu_sh_done_t      rs_done_pl;
-    logic              rast_sh_v, rast_shown_q;
+    logic              rast_sh_v;
+    // Wave-8B: in-flight graphics-wave counter (was rast_shown_q).  Each
+    // accepted raster wave increments it, each tagged gfx_done decrements
+    // it; sized to RastPipes (one wave in flight per pipe max).
+    logic [$clog2(RastPipes+1)-1:0] rast_sh_cnt_q;
     logic [31:0]       rast_sh_ctype;
     logic [7:0][31:0]  rast_sh_imm;
     logic [2:0]        rast_sh_slot;
@@ -777,8 +797,25 @@ module g6lc_apu_vgtop
     end
 `endif
 // pragma translate_on
-    logic              rs_mp_v;
-    apu_mp_req_t       rs_mp_req;
+    // Wave-8A/Seam-1b: the raster cluster exposes RastMpPorts dedicated
+    // mp ports (==RastPipes for <=4 pipes; capped at 4 for 8 pipes, which
+    // the cluster groups 2:1).  Port 0 maps onto the legacy APU_MP_RAST
+    // slot (mp index 3); ports 1..RastMpPorts-1 map onto the extra
+    // apertures mp[6..6+RastMpExtra-1].
+    logic [RastMpPorts-1:0]      rs_mp_v, rs_mp_rdy, rs_mp_rsp_v;
+    apu_mp_req_t [RastMpPorts-1:0] rs_mp_req;
+    apu_mp_rsp_t [RastMpPorts-1:0] rs_mp_rsp;
+    // CS-2c: the cluster's per-pipe ROP write-combiner streams.  Port p
+    // rides widened mp tail index 6+RastMpExtra+p when RopWcEn==1; when
+    // RopWcEn==0 (RopMpExtra==0) the tail does not exist and the rop
+    // inputs are tied ready/empty — the combiner outputs are constant-0.
+    logic [RastMpPorts-1:0]      rs_rop_v, rs_rop_rdy, rs_rop_rsp_v;
+    apu_mp_req_t [RastMpPorts-1:0] rs_rop_req;
+    apu_mp_rsp_t [RastMpPorts-1:0] rs_rop_rsp;
+    // Wave-8B: tagged multi-inflight graphics wave dispatch.  The cluster
+    // tags each wave with its pipe index; shcluster returns the tag on
+    // done so the completion routes back to the right pipe.
+    logic [2:0]                 rast_sh_tag, sh_done_tag;
     logic [31:0]       rs_scratch_base;
     logic              rs_scratch_valid;
 
@@ -794,6 +831,9 @@ module g6lc_apu_vgtop
       .ShaderMembers(ShaderMembers), .ScratchBytes(ScratchBytes),
       .SlabBytes(SlabBytes), .ShaderBudget(ShaderBudget),
       .OrderedQuadsEn(ApuCfg.OrderedQuadsEn),
+      .TexUnitEn(ApuCfg.TexUnitEn),
+      .TexUnits(g6lc_apu_cfg_pkg::apu_eff_tex_units(ApuCfg)),
+      .WavePipeEn(ApuCfg.WavePipeEn),
       .PerfCountersEn(PerfCountersEn)) i_sh (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       // G3b-ii: module staging/commit is internal to the residency
@@ -821,6 +861,10 @@ module g6lc_apu_vgtop
       // dispatch) come from the raster's copies
       .work_i(rast_sh_v | (ex_work_v && work_is_disp && !rast_sh_own)),
       .work_ready_o(sh_work_rdy),
+      // Wave-8B: the tag rides whichever sideband source owns the port —
+      // the raster's pipe index for graphics waves, 2'd0 for cmdexec
+      // compute dispatches (which carry no graphics tag).
+      .work_tag_i(rast_sh_own ? rast_sh_tag : 3'd0),
       .work_ctype_i(rast_sh_own ? rast_sh_ctype : work_o.ctype),
       .work_imm_i(rast_sh_own ? rast_sh_imm : work_o.rec.imm),
       .disp_slot_i(rast_sh_own ? rast_sh_slot : ex_disp_slot),
@@ -829,7 +873,7 @@ module g6lc_apu_vgtop
       .push_n_i(rast_sh_own ? rast_sh_push_n : ex_push_n),
       .push_i(rast_sh_own ? rast_sh_push : ex_push),
       .busy_o(sh_busy), .mem_drain_o(sh_drain), .done_o(sh_done),
-      .done_pl_o(sh_done_pl),
+      .done_pl_o(sh_done_pl), .done_tag_o(sh_done_tag),
       .mem_re_o(sh_mem_req), .mem_we_o(sh_mem_we),
       .mem_addr_o(sh_mem_addr), .mem_wdata_o(sh_mem_wdata),
       .mem_wstrb_o(sh_mem_wstrb),
@@ -865,6 +909,31 @@ module g6lc_apu_vgtop
     // §3a query-stat bus {fs_inv,occ,ia_prim,ia_vtx} — PerfCountersEn
     // elaborates the monotonic counters cmdexec differences across a
     // Begin/End drain window
+    // Wave-8A: distribute the flat mp response/ready inputs onto the
+    // per-pipe cluster ports.  Pipe 0 rides the legacy APU_MP_RAST slot
+    // (mp index 3); pipes 1.. ride the extra apertures mp[6..].
+    assign rs_mp_rdy[0]   = mp_req_ready_i[3];
+    assign rs_mp_rsp_v[0] = mp_rsp_valid_i[3];
+    assign rs_mp_rsp[0]   = mp_rsp_i[3];
+    for (genvar rp = 1; rp < RastMpPorts; rp++) begin : g_rs_mp_x
+      assign rs_mp_rdy[rp]   = mp_req_ready_i[rp + 5];
+      assign rs_mp_rsp_v[rp] = mp_rsp_valid_i[rp + 5];
+      assign rs_mp_rsp[rp]   = mp_rsp_i[rp + 5];
+    end
+    // CS-2c rop response/ready distribution onto the widened tail.
+    // RopMpExtra is a localparam so the generate-if folds at elaboration:
+    // =0 leaves every pipe's rop inputs tied (dead logic, zero cells).
+    for (genvar rp = 0; rp < RastMpPorts; rp++) begin : g_rs_rop
+      if (RopMpExtra != 0) begin : g_on
+        assign rs_rop_rdy[rp]   = mp_req_ready_i[6 + RastMpExtra + rp];
+        assign rs_rop_rsp_v[rp] = mp_rsp_valid_i[6 + RastMpExtra + rp];
+        assign rs_rop_rsp[rp]   = mp_rsp_i[6 + RastMpExtra + rp];
+      end else begin : g_off
+        assign rs_rop_rdy[rp]   = 1'b1;
+        assign rs_rop_rsp_v[rp] = 1'b0;
+        assign rs_rop_rsp[rp]   = '0;
+      end
+    end
     g6lc_apu_rast_cluster #(.Enable(1'b1), .PerfCountersEn(1'b1),
                     .PerfClassEn(PerfCountersEn),
                     .VtxCacheEntries(VtxCacheEntries),
@@ -877,7 +946,12 @@ module g6lc_apu_vgtop
                     .InterpPipeEn(InterpPipeEn),
                     .RopWcEn(RopWcEn),
                     .VtxBurstEn(VtxBurstEn),
-                    .RastPipes(RastPipes)) i_rast (
+                    .RastPipes(RastPipes),
+                    // Wave-7C/8A + Seam-1b: dedicated apmem aperture per
+                    // raster port group (==RastPipes for <=4; 4 for 8).
+                    .MpPorts(RastMpPorts),
+                    // Wave-8B: concurrent tagged multi-inflight shader waves.
+                    .ShMultiInflight(1'b1)) i_rast (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .work_valid_i(ex_work_v && work_is_draw),
       .work_ready_o(rs_work_rdy),
@@ -889,11 +963,17 @@ module g6lc_apu_vgtop
       .sh_slot_o(rast_sh_slot), .sh_desc_o(rast_sh_desc),
       .sh_push_n_o(rast_sh_push_n), .sh_push_o(rast_sh_push),
       .sh_done_i(gfx_done), .sh_done_pl_i(sh_done_pl),
+      .sh_done_tag_i(sh_done_tag),
+      .sh_work_tag_o(rast_sh_tag),
       .sh_drain_i(sh_drain),
       .mp_req_valid_o(rs_mp_v),
-      .mp_req_ready_i(mp_req_ready_i[3]),
+      .mp_req_ready_i(rs_mp_rdy),
       .mp_req_o(rs_mp_req),
-      .mp_rsp_valid_i(mp_rsp_valid_i[3]), .mp_rsp_i(mp_rsp_i[3]),
+      .mp_rsp_valid_i(rs_mp_rsp_v), .mp_rsp_i(rs_mp_rsp),
+      .rop_mp_req_valid_o(rs_rop_v),
+      .rop_mp_req_ready_i(rs_rop_rdy),
+      .rop_mp_req_o(rs_rop_req),
+      .rop_mp_rsp_valid_i(rs_rop_rsp_v), .rop_mp_rsp_i(rs_rop_rsp),
       .pg_req_valid_o(rs_pg_v), .pg_req_ready_i(rs_pg_rdy),
       .pg_req_o(rs_pg_req),
       .pg_cpl_valid_i(pg_cpl_valid && pgg_q == PGG_RAST),
@@ -910,7 +990,7 @@ module g6lc_apu_vgtop
     // wave-in-flight latch (clocked with the grant owners below):
     // while set, the shcore sidebands carry the raster's copies —
     // shwave reads desc_i live during LSU descriptor resolution
-    assign rast_sh_own = rast_sh_v | rast_shown_q;
+    assign rast_sh_own = rast_sh_v | (rast_sh_cnt_q != '0);
 
     // §12.3 3d-d: relocation drain — nothing in flight anywhere the
     // aperture data could move under (cmdexec FSM+outstanding work,
@@ -1000,7 +1080,9 @@ module g6lc_apu_vgtop
     // [4] OBJ is driven by i_objmem above
     assign mp_req_valid_o[5]   = ex_mp_v;
     assign mp_req_o[5]         = ex_mp_req;
-    assign mp_req_valid_o[3:0] = {rs_mp_v,
+    // Wave-8A: bit 3 carries raster pipe 0 (the legacy APU_MP_RAST slot);
+    // pipes 1.. drive the extra apertures mp[6..] in g_rs_mp_out below.
+    assign mp_req_valid_o[3:0] = {rs_mp_v[0],
                                   sh_mem_req | sh_mem_we,
                                   vp_mp_req, vc_mem_req};
     assign mp_req_o[0] = '{beats: 4'd0, dom: vc_mem_dom, we: vc_mem_we,
@@ -1012,7 +1094,23 @@ module g6lc_apu_vgtop
     assign mp_req_o[2] = '{beats: 4'd0, dom: 1'b1, we: sh_mem_we,
                           addr: sh_mem_addr, wdata: sh_mem_wdata,
                           wstrb: sh_mem_wstrb};
-    assign mp_req_o[3] = rs_mp_req;
+    assign mp_req_o[3] = rs_mp_req[0];
+    // Wave-8A extra dedicated raster apertures: raster port rp
+    // (1..RastMpPorts-1) drives mp port rp+5 (=> 6,7,8 for 4 ports).
+    // Empty when RastPipes==1, leaving VgtMpPorts==6 and the legacy map
+    // intact; for RastPipes==8 the 4 cluster ports group 2 pipes each.
+    for (genvar rp = 1; rp < RastMpPorts; rp++) begin : g_rs_mp_out
+      assign mp_req_valid_o[rp + 5] = rs_mp_v[rp];
+      assign mp_req_o[rp + 5]       = rs_mp_req[rp];
+    end
+    // CS-2c: per-pipe ROP write-combiner streams onto the widened tail
+    // apertures mp[6+RastMpExtra+rp] (dead logic when RopMpExtra==0).
+    for (genvar rp = 0; rp < RastMpPorts; rp++) begin : g_rs_rop_out
+      if (RopMpExtra != 0) begin : g_on
+        assign mp_req_valid_o[6 + RastMpExtra + rp] = rs_rop_v[rp];
+        assign mp_req_o[6 + RastMpExtra + rp]       = rs_rop_req[rp];
+      end
+    end
 
     // H-PT1 split grant latches (independent single-flop domains -> CLOSED <= 8.0 FO4!)
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1042,11 +1140,18 @@ module g6lc_apu_vgtop
       else if (pg_req_valid && pg_req_ready)
         pgg_q <= vp_pg_v ? PGG_PUMP : vc_pg_v ? PGG_CTL : PGG_RAST;
     end
+    // Wave-8B: count accepted-but-undone graphics waves.  An accept
+    // (rast_sh_v && sh_work_rdy) and a tagged completion (gfx_done) may
+    // coincide — a done for one pipe while another is being dispatched —
+    // so they cancel out and the count only moves on a net change.
+    wire rast_sh_acc_w = rast_sh_v && sh_work_rdy;
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) rast_shown_q <= 1'b0;
-      else begin
-        if (rast_sh_v && sh_work_rdy) rast_shown_q <= 1'b1;
-        if (gfx_done)                 rast_shown_q <= 1'b0;
+      if (!rst_ni) begin
+        rast_sh_cnt_q <= '0;
+      end else if (rast_sh_acc_w && !gfx_done) begin
+        rast_sh_cnt_q <= rast_sh_cnt_q + $clog2(RastPipes+1)'(1);
+      end else if (!rast_sh_acc_w && gfx_done) begin
+        rast_sh_cnt_q <= rast_sh_cnt_q - $clog2(RastPipes+1)'(1);
       end
     end
 
@@ -1206,7 +1311,15 @@ module g6lc_apu_vgtop_fixture
   parameter bit          InterpPipeEn   = 1'b0,
   parameter bit          RopWcEn        = 1'b0,
   parameter bit          VtxBurstEn     = 1'b0,
-  parameter int unsigned RastPipes      = 1
+  parameter int unsigned RastPipes      = 1,
+  // Wave-8A/Seam-1b: mirror g6lc_apu_vgtop's mp aperture count so the .*
+  // port hookup below stays width-exact (6 engine ports + extra raster
+  // ones + CS-2c dedicated ROP write-combiner ones when RopWcEn==1).
+  // RastMpPorts caps the dedicated raster apertures at 4 for 8 pipes.
+  localparam int unsigned RastMpPorts = (RastPipes > 4) ? 4 : RastPipes,
+  localparam int unsigned RastMpExtra = (RastMpPorts > 1) ? (RastMpPorts - 1) : 0,
+  localparam int unsigned RopMpExtra  = RopWcEn ? RastMpPorts : 0,
+  localparam int unsigned VgtMpPorts  = 6 + RastMpExtra + RopMpExtra
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -1220,11 +1333,11 @@ module g6lc_apu_vgtop_fixture
   input  logic            cpl_ready_i,
   output logic [31:0]     cpl_len_o,
   output logic            mem_fault_o,
-  output logic [5:0]         mp_req_valid_o,
-  input  logic [5:0]         mp_req_ready_i,
-  output apu_mp_req_t [5:0]  mp_req_o,
-  input  logic [5:0]         mp_rsp_valid_i,
-  input  apu_mp_rsp_t [5:0]  mp_rsp_i,
+  output logic [VgtMpPorts-1:0]        mp_req_valid_o,
+  input  logic [VgtMpPorts-1:0]        mp_req_ready_i,
+  output apu_mp_req_t [VgtMpPorts-1:0] mp_req_o,
+  input  logic [VgtMpPorts-1:0]        mp_rsp_valid_i,
+  input  apu_mp_rsp_t [VgtMpPorts-1:0] mp_rsp_i,
   output logic               work_valid_o,
   input  logic               work_ready_i,
   output apu_cmdexec_work_t  work_o,
