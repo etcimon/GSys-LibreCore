@@ -2175,13 +2175,43 @@ assign mst_req_o  = slv_req_i;
             end else if (mshr_waiter_valid) begin
               state_d = S_SERVE_POP;
             end else begin
+              // The fill/MSHR entry retires on this closing beat regardless
+              // of whether a new request pipes in below.
               mshr_complete = 1'b1;
               fill_act_d[serve_idx_q] = 1'b0;
               ev_serve_pop  = 1'b1;
-              serve_turn_d  = 1'b1;
               serve_intr_d  = 1'b0;
-              // An interrupted S_TAG request retries its lookup next.
-              state_d       = serve_intr_q ? ((cacheable_q && !lock_q) ? S_TAG : S_BYPASS_AR) : S_IDLE;
+              if (serve_intr_q) begin
+                // An interrupted S_TAG request retries its lookup next.
+                serve_turn_d = 1'b1;
+                state_d      = (cacheable_q && !lock_q) ? S_TAG : S_BYPASS_AR;
+              end else if (hit_pipe_ar_ok) begin
+                // PIPE_HIT_AR: the serve burst closes on this beat, so accept
+                // the next cacheable AR on the AR channel in the same cycle
+                // and go straight to S_TAG — the same _d capture the S_IDLE
+                // read-accept performs, minus the dead S_IDLE bubble.
+                // serve_turn_d=0 marks the read turn consumed (as the S_IDLE
+                // read-accept does); r_valid stays high for this last beat.
+                slv_resp_o.ar_ready = 1'b1;
+                addr_d      = slv_req_i.ar.addr;
+                id_d        = slv_req_i.ar.id;
+                len_d       = slv_req_i.ar.len;
+                size_d      = slv_req_i.ar.size;
+                cache_d     = slv_req_i.ar.cache;
+                prot_d      = slv_req_i.ar.prot;
+                user_d      = slv_req_i.ar.user;
+                atop_d      = '0;
+                lock_d      = slv_req_i.ar.lock;
+                burst_incr_d = (slv_req_i.ar.burst == axi_pkg::BURST_INCR);
+                is_write_d  = 1'b0;
+                cacheable_d = l2_is_cacheable(slv_req_i.ar.cache);
+                beat_d      = '0;
+                serve_turn_d = 1'b0;
+                state_d      = S_TAG;
+              end else begin
+                serve_turn_d = 1'b1;
+                state_d      = S_IDLE;
+              end
             end
           end else begin
             serve_beat_d = serve_beat_q + 1'b1;

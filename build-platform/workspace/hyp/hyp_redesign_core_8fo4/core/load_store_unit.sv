@@ -1158,7 +1158,8 @@ module load_store_unit
   assign load_early_tid_o   = ld_trans_id;
   // IqGrantWake: the load_unit already gates this on HypCfg.IqGrantWake and
   // the clean-publish predicate; pass it through unchanged (no extra pipe
-  // reg — the whole point is firing one cycle before ld_valid).
+  // reg — the whole point is firing one cycle before ld_valid). rve_fire is
+  // tied low in load_unit (T+1 preemption unsafe), so this stays 0.
   assign load_rvalid_early_v_o   = lu_rvalid_early_v;
   assign load_rvalid_early_tid_o = lu_rvalid_early_tid;
 

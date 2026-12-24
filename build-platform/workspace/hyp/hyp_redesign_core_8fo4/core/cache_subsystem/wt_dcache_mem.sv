@@ -911,6 +911,218 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
         $display("[equiv] wt_dcache_mem fwd_snap: checked=%0d", fwd_snap_n);
     end
     //pragma translate_on
+  end else if (HypCfg.DcacheHitExtra == 1) begin : gen_rsp_pipe1
+    // hyp8: T1 tag-compare stage -> combinational broadcast response
+    // (DcacheHitExtra==1). The T1 capture below is identical to gen_rsp_pipe
+    // -- including the r38/r58-D1 wbuffer payload snapshot -- so the merge
+    // tree still never reads live wbuffer_all. What is dropped is only the T2
+    // register stage (hit_t2_q/vld_t2_q/rd_data_q/rd_user_q/fwd_hit_q and the
+    // per-port pp_*_q holding registers): the T2-domain way/data merge is
+    // evaluated combinationally on the T1 registers and broadcast to every
+    // port in the same cycle, so rd_*_o leave at grant+2 instead of grant+3.
+    //
+    // Multi-port safety: the readout is a single-server pipe, so only one
+    // lookup occupies the T1 registers at a time and the broadcast value is
+    // stable for the whole presentation cycle. A controller samples rd_*_i[p]
+    // only inside its own verdict window, which coincides exactly with the
+    // cycle that port's grant reaches the T1 pipe (READ_V for a hit,
+    // MISS_RTRN_V for a refill) -- never a neighbour's result. A concurrent
+    // cacheline fill overrides rd_data_c for that cycle while the affected
+    // lookup replays on wr_cl_vld_i, matching the ==0 single-cycle arm's
+    // broadcast contract and ==2's arbitration. Broadcasting also keeps the
+    // 64-bit per-port response mux off the timing path.
+    logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] hit_t1_q;
+    logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] vld_t1_q;
+    logic [G6LCCfg.DCACHE_SET_ASSOC-1:0][G6LCCfg.XLEN-1:0] rdata_cl_q;
+    logic [G6LCCfg.DCACHE_SET_ASSOC-1:0][G6LCCfg.DCACHE_USER_WIDTH-1:0] ruser_cl_q;
+    logic [WbufferAllDepth-1:0]                       wbuf_hit_oh_q;
+    logic [WbufferAllDepth-1:0][(G6LCCfg.XLEN/8)-1:0] wbuf_vld_q;
+    // r58-D1: per-entry {data,user} snapshot so the byte-lane merge tree
+    // runs on registers (never live wbuffer_all — r38 pop-race).
+    logic [WbufferAllRaw-1:0][G6LCCfg.XLEN-1:0]               wbuf_data_arr_q;
+    logic [WbufferAllRaw-1:0][G6LCCfg.DCACHE_USER_WIDTH-1:0]   wbuf_user_arr_q;
+    logic                                             refill_vld_q;
+    logic [G6LCCfg.XLEN-1:0]                          refill_word_q;
+    logic [G6LCCfg.DCACHE_USER_WIDTH-1:0]             refill_user_q;
+    // G6LC-DBG: compared-request address snapshot for the memprobe (T1 regs,
+    // reported combinationally one stage earlier than the ==2 probe).
+    logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0]              ptag_t1_q;
+    logic [DCACHE_CL_IDX_WIDTH-1:0]                   pidx_t1_q;
+    logic [G6LCCfg.DCACHE_OFFSET_WIDTH-1:0]           poff_t1_q;
+
+    assign hit_sel         = hit_t1_q;
+`ifdef G6LC_MUT_WBUF_FWD_LIVE_T2
+    // Review mutation: the pre-fix T2 readout -- the hit one-hot and the
+    // per-entry byte-valids are captured at T1 while the merge tree still
+    // re-reads the positional payload live at T2.
+    assign merge_hit       = wbuf_hit_oh_q;
+    assign merge_vld       = wbuf_vld_q;
+    for (genvar k = 0; k < WbufferAllDepth; k++) begin : gen_live_mut_src1
+      assign wbuf_dat_src[k] = wbuffer_all[k].data;
+      assign wbuf_usr_src[k] = wbuffer_all[k].user;
+    end
+    assign wbuffer_be      = fwd_be_c;
+    assign wbuffer_rdata   = fwd_data_c;
+    assign wbuffer_ruser   = fwd_user_c;
+`else
+    // r58-D1: hit one-hot and byte-valids are the T1 snapshot; the tree
+    // reads wbuf_data_arr_q/wbuf_user_arr_q (snapshot), so the whole
+    // merge — not just its inputs — is T2-domain. wbuffer_*_o alias the
+    // T2 combinational merge (rd_data_c merges them into the response).
+    assign merge_hit       = wbuf_hit_oh_q;
+    assign merge_vld       = wbuf_vld_q;
+    for (genvar e = 0; e < WbufferAllDepth; e++) begin : gen_snap_src1
+      if (e < WbufferAllRaw) begin : gen_snap_real1
+        assign wbuf_dat_src[e] = wbuf_data_arr_q[e];
+        assign wbuf_usr_src[e] = wbuf_user_arr_q[e];
+      end else begin : gen_snap_pad1
+        assign wbuf_dat_src[e] = '0;
+        assign wbuf_usr_src[e] = '0;
+      end
+    end
+    assign wbuffer_be      = fwd_be_c;
+    assign wbuffer_rdata   = fwd_data_c;
+    assign wbuffer_ruser   = fwd_user_c;
+`endif
+    assign rdata_arr       = rdata_cl_q;
+    assign ruser_arr       = ruser_cl_q;
+    assign rd_refill       = refill_vld_q;
+    assign rd_refill_word  = refill_word_q;
+    assign rd_refill_user  = refill_user_q;
+    assign fwd_hit_c       = (|wbuf_hit_oh_q) && (&wbuffer_be);
+
+    // Combinational broadcast response (DcacheHitExtra==1). Like the ==0
+    // single-cycle arm every port sees the same readout, but here every
+    // response field is built entirely on the T1 registers so it is stable
+    // for the whole presentation cycle. Only the serviced port's ctrl is in
+    // READ_V (hit) or MISS_RTRN_V (refill) on that cycle: the grant-to-
+    // verdict latency is fixed at two cycles, so the T1 pipe always holds
+    // exactly the result for the port now collecting it, and a concurrent
+    // cacheline fill overrides rd_data_c while the affected lookup replays
+    // on wr_cl_vld_i. Broadcasting keeps the 64-bit per-port response mux
+    // off the timing path (the ==2 pp_*_q holding registers are unnecessary
+    // at this latency).
+    for (genvar p = 0; p < NumPorts; p++) begin : gen_pp_rsp_c
+      assign rd_hit_oh_o[p]       = hit_t1_q;
+      assign rd_vld_bits_o[p]     = vld_t1_q;
+      assign rd_data_o[p]         = rd_data_c;
+      assign rd_user_o[p]         = rd_user_c;
+      assign wbuffer_fwd_hit_o[p] = fwd_hit_c;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rsp_t1
+      if (!rst_ni) begin
+        hit_t1_q       <= '0;
+        vld_t1_q       <= '0;
+        rdata_cl_q     <= '0;
+        ruser_cl_q     <= '0;
+        wbuf_hit_oh_q  <= '0;
+        wbuf_vld_q     <= '0;
+        wbuf_data_arr_q <= '0;
+        wbuf_user_arr_q <= '0;
+        refill_vld_q   <= 1'b0;
+        refill_word_q  <= '0;
+        refill_user_q  <= '0;
+        ptag_t1_q      <= '0;
+        pidx_t1_q      <= '0;
+        poff_t1_q      <= '0;
+      end else begin
+        hit_t1_q      <= rd_hit_oh_c;
+        vld_t1_q      <= rd_vld_bits_c;
+        rdata_cl_q    <= rdata_cl;
+        ruser_cl_q    <= ruser_cl;
+        ptag_t1_q     <= rd_tag;
+        pidx_t1_q     <= bank_idx_q;
+        poff_t1_q     <= bank_off_q;
+        wbuf_hit_oh_q <= wbuffer_hit_oh;
+        for (int k = 0; k < WbufferAllDepth; k++)
+          wbuf_vld_q[k]      <= wbuffer_all[k].valid;
+        for (int k = 0; k < WbufferAllRaw; k++) begin
+          wbuf_data_arr_q[k] <= wbuffer_all[k].data;
+          wbuf_user_arr_q[k] <= wbuffer_all[k].user;
+        end
+        refill_vld_q  <= wr_cl_vld_i;
+        refill_word_q <= wr_cl_data_i[wr_cl_off*G6LCCfg.XLEN+:G6LCCfg.XLEN];
+        refill_user_q <= wr_cl_user_i[wr_cl_off*G6LCCfg.DCACHE_USER_WIDTH+:G6LCCfg.DCACHE_USER_WIDTH];
+      end
+    end
+
+    // G6LC-DBG memprobe: ==1 analogue of the ==2 dump -- the response is
+    // combinational on the T1 capture, so fire whenever the presented T1
+    // result is a hit and report the same fields one stage earlier.
+`ifdef VERILATOR
+    integer memp_fd;
+    // Opt-in like the other G6LC-DBG probes (see load_unit.sv): +G6LC_DBG_PROBES
+    // or +G6LC_DBG_MEM, else memprobe_rvfi.txt is not opened.
+    initial begin
+      if ($test$plusargs("G6LC_DBG_PROBES") || $test$plusargs("G6LC_DBG_MEM"))
+        memp_fd = $fopen("memprobe_rvfi.txt", "w");
+      else
+        memp_fd = -1;
+    end
+    always_ff @(posedge clk_i) begin : memp_dump
+      if (memp_fd != -1 && (hit_t1_q != '0)) begin
+        $fdisplay(memp_fd, "M %0d %h %h %h %h %h", $time,
+                  ptag_t1_q, pidx_t1_q, poff_t1_q, hit_t1_q, rd_data_c);
+      end
+    end
+`endif
+
+    //pragma translate_off
+    // r38 forward-snapshot equivalence: whenever every wbuffer_all slot
+    // that contributed to the T1 capture is still present at the response
+    // cycle with an unchanged byte-valid mask and payload, the combinational
+    // forward word must equal the serial merge recomputed over the same hit
+    // set. Identical check to the ==2 arm (the merge runs on the same T1
+    // snapshot registers).
+    logic [WbufferAllDepth-1:0]                    fsnap_ok;
+    logic [(G6LCCfg.XLEN/8)-1:0]                   fsnap_be;
+    logic [G6LCCfg.XLEN-1:0]                       fsnap_dat;
+    logic [G6LCCfg.DCACHE_USER_WIDTH-1:0]          fsnap_usr;
+    logic                                          fsnap_chk, fsnap_err;
+    always_comb begin
+      for (int e = 0; e < WbufferAllDepth; e++)
+        fsnap_ok[e] = 1'b1;  // snapshot inputs — always self-consistent
+      fsnap_be  = '0;
+      fsnap_dat = '0;
+      fsnap_usr = '0;
+      for (int e = WbufferAllRaw - 1; e >= 0; e--)
+        for (int k = 0; k < G6LCCfg.XLEN / 8; k++)
+          if (wbuf_hit_oh_q[e] && wbuf_vld_q[e][k]) begin
+            fsnap_be[k]       = 1'b1;
+            fsnap_dat[8*k+:8] = wbuf_data_arr_q[e][8*k+:8];
+            if (k < ((G6LCCfg.DCACHE_USER_WIDTH / 8 <
+                      G6LCCfg.XLEN / 8) ? G6LCCfg.DCACHE_USER_WIDTH / 8
+                                       : G6LCCfg.XLEN / 8))
+              fsnap_usr[8*k+:8] = wbuf_user_arr_q[e][8*k+:8];
+          end
+      fsnap_err = (fsnap_be != fwd_be_c);
+      for (int k = 0; k < G6LCCfg.XLEN / 8; k++)
+        if (fsnap_be[k] && (fsnap_dat[8*k+:8] != fwd_data_c[8*k+:8]))
+          fsnap_err = 1'b1;
+      for (int k = 0; k < ((G6LCCfg.DCACHE_USER_WIDTH / 8 <
+                            G6LCCfg.XLEN / 8) ?
+                           G6LCCfg.DCACHE_USER_WIDTH / 8 :
+                           G6LCCfg.XLEN / 8); k++)
+        if (fsnap_be[k] && (fsnap_usr[8*k+:8] != fwd_user_c[8*k+:8]))
+          fsnap_err = 1'b1;
+    end
+    assign fsnap_chk = |wbuf_hit_oh_q && &(~wbuf_hit_oh_q | fsnap_ok);
+    int unsigned fwd_snap_n = 0;
+    always_ff @(posedge clk_i) begin : p_fwd_snap_eq
+      if (rst_ni && fsnap_chk) begin
+        fwd_snap_n <= fwd_snap_n + 1;
+`ifndef G6LC_MUT_WBUF_FWD_LIVE_T2
+        g6lc_fwd_snap_eq: assert (!fsnap_err)
+          else $error("wt_dcache_mem: fwd snapshot diverged from live merge");
+`endif
+      end
+    end
+    final begin
+      if ($test$plusargs("equiv_report"))
+        $display("[equiv] wt_dcache_mem fwd_snap: checked=%0d", fwd_snap_n);
+    end
+    //pragma translate_on
   end else begin : gen_rsp_live
     assign hit_sel         = rd_hit_oh_c;
     assign merge_hit       = wbuffer_hit_oh;

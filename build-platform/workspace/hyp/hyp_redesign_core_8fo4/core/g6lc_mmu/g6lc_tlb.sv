@@ -164,16 +164,19 @@ module g6lc_tlb
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
   // svt-stage: begin T1
-  // hyp8 (M1, TlbStages=3): T1 captures the lookup request (vaddr, ASID,
-  // VMID, hart tag, stage enables, access); the VPN/page-size/ASID/VMID
-  // compares and the hit/PTE select then run in the following cycle on the
-  // registered request; T2 registers the response (hit, PTEs, page size,
-  // gpaddr). The downstream PMP verdict is the T3 step inside g6lc_mmu.
-  // Any flush/context change kills the in-flight lookup — a killed request
-  // reports a miss (never a stale hit on a just-invalidated entry); a miss
-  // is always safe, it only costs a walk. With TlbStages==1 the lookup is
+  // hyp8 (M1, TlbStages): the request capture (T1) and the response
+  // register (T2) are now independent knobs. TlbStages>=2 registers the
+  // lookup request (vaddr, ASID, VMID, hart tag, stage enables, access);
+  // the VPN/page-size/ASID/VMID compares then run in the following cycle on
+  // the registered request. TlbStages>=3 additionally registers the response
+  // (hit, PTEs, page size, gpaddr); the downstream PMP verdict is the next
+  // step inside g6lc_mmu. With TlbStages==2 the T2 stage is removed and the
+  // compare outputs are presented combinationally in the capture+1 cycle,
+  // gated by the same valid+flush predicate the T2 register applies, so a
+  // flushed lookup still reports a miss. With TlbStages==1 the lookup is
   // the original single-cycle combinational path.
-  localparam bit TLB_STAGED = (HypCfg.TlbStages >= 2);
+  localparam bit TLB_REQ_REG = (HypCfg.TlbStages >= 2);
+  localparam bit TLB_RSP_REG = (HypCfg.TlbStages >= 3);
 
   logic [$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0] rq_hart;
   logic [G6LCCfg.VLEN-1:0] rq_vaddr;
@@ -228,14 +231,14 @@ module g6lc_tlb
     end
   end
 
-  assign rq_vaddr   = TLB_STAGED ? rq_vaddr_q  : lu_vaddr_i;
-  assign rq_asid    = TLB_STAGED ? rq_asid_q   : lu_asid_i;
-  assign rq_vmid    = TLB_STAGED ? rq_vmid_q   : lu_vmid_i;
-  assign rq_hart    = TLB_STAGED ? rq_hart_q   : lu_hart_i;
-  assign rq_st_enbl = TLB_STAGED ? rq_st_enbl_q : v_st_enbl_live;
-  assign rq_s_enbl  = TLB_STAGED ? rq_s_enbl_q : s_st_enbl_i;
-  assign rq_g_enbl  = TLB_STAGED ? rq_g_enbl_q : g_st_enbl_i;
-  assign rq_access  = TLB_STAGED ? rq_access_q : lu_access_i;
+  assign rq_vaddr   = TLB_REQ_REG ? rq_vaddr_q  : lu_vaddr_i;
+  assign rq_asid    = TLB_REQ_REG ? rq_asid_q   : lu_asid_i;
+  assign rq_vmid    = TLB_REQ_REG ? rq_vmid_q   : lu_vmid_i;
+  assign rq_hart    = TLB_REQ_REG ? rq_hart_q   : lu_hart_i;
+  assign rq_st_enbl = TLB_REQ_REG ? rq_st_enbl_q : v_st_enbl_live;
+  assign rq_s_enbl  = TLB_REQ_REG ? rq_s_enbl_q : s_st_enbl_i;
+  assign rq_g_enbl  = TLB_REQ_REG ? rq_g_enbl_q : g_st_enbl_i;
+  assign rq_access  = TLB_REQ_REG ? rq_access_q : lu_access_i;
   assign v_st_enbl  = rq_st_enbl;
   //-------------
   // Translation
@@ -511,19 +514,33 @@ module g6lc_tlb
     end
   end
 
-  assign lu_hit_o       = TLB_STAGED ? rsp_hit_q       : rsp_hit;
-  assign lu_gpaddr_o    = TLB_STAGED ? rsp_gpaddr_q    : rsp_gpaddr;
-  assign lu_content_o   = TLB_STAGED ? rsp_content_q   : rsp_content;
-  assign lu_g_content_o = TLB_STAGED ? rsp_g_content_q : rsp_g_content;
-  assign lu_is_page_o   = TLB_STAGED ? rsp_is_page_q   : rsp_is_page;
+  // TlbStages==2: the T2 response register is removed, so the compare
+  // outputs are presented combinationally in the capture+1 cycle. The hit
+  // verdicts carry the same valid+flush predicate the T2 stage registers
+  // for TlbStages==3 (t1_vld_q & ~any_tlb_flush), so a flushed or
+  // non-request cycle still reports a miss; the PTE/page-size/gpaddr data
+  // words are don't-care on a miss exactly as the ungated T2 data regs are.
+  logic t1_live;
+  assign t1_live = t1_vld_q & ~any_tlb_flush;
+  logic [TLB_ENTRIES-1:0] lu_hit_c;
+  assign lu_hit_c = lu_hit & {TLB_ENTRIES{t1_live}};
+
+  assign lu_hit_o       = TLB_RSP_REG ? rsp_hit_q
+                          : (TLB_REQ_REG ? (rsp_hit & t1_live) : rsp_hit);
+  assign lu_gpaddr_o    = TLB_RSP_REG ? rsp_gpaddr_q : rsp_gpaddr;
+  assign lu_content_o   = TLB_RSP_REG ? rsp_content_q : rsp_content;
+  assign lu_g_content_o = TLB_RSP_REG ? rsp_g_content_q : rsp_g_content;
+  assign lu_is_page_o   = TLB_RSP_REG ? rsp_is_page_q : rsp_is_page;
   // per-entry hit vector feeding PLRU (staged verdict when staged)
-  assign lu_hit_rsp     = TLB_STAGED ? lu_hit_q        : lu_hit;
+  assign lu_hit_rsp     = TLB_RSP_REG ? lu_hit_q
+                          : (TLB_REQ_REG ? lu_hit_c : lu_hit);
   // rfix131a-07: the entry an answered lookup hit -- what the PLRU records.
   // Staged, lu_hit_q already carries the access that produced it (t1_vld_q);
   // it was paired with rq_access, the request register of the NEXT lookup,
   // so a hit touched the tree only while the requester held its access.
-  assign lu_touch       = TLB_STAGED ? lu_hit_q
-                                     : (lu_hit & {TLB_ENTRIES{lu_access_i}});
+  assign lu_touch       = TLB_RSP_REG ? lu_hit_q
+                          : (TLB_REQ_REG ? lu_hit_c
+                                         : (lu_hit & {TLB_ENTRIES{lu_access_i}}));
 
   logic asid_to_be_flushed_is0;  // ASID from SFENCE.VMA (rs2) is 0, active high
   logic vaddr_to_be_flushed_is0;  // VADDR from SFENCE.VMA (rs1) is 0, active high

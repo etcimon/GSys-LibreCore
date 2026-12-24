@@ -242,7 +242,7 @@ package g6lc_hyp_pkg;
       LoadUseExtra: 2,
       StoreFwdCycles: 3,
       LsuAguStages: 1,
-      DcacheHitExtra: 2,
+      DcacheHitExtra: 1,
       CommitBundleStages: 1,
       DualStoreCommit: 1'b1,
       SplitLsuAgu: 1'b1,
@@ -262,7 +262,7 @@ package g6lc_hyp_pkg;
       MultStagesOverride: 0,
       DecodeStages: 3,
       CsrReadStages: 2,
-      TlbStages: 3,
+      TlbStages: 2,
       PtwDecodeStage: 1,
       LsqReduceStages: 1,
       IqArbStages: 2,
@@ -360,7 +360,7 @@ package g6lc_hyp_pkg;
   // build and every boot witness, whatever the profile said. The profile is
   // now threaded to the MMU; this function keeps that boot-qualified MMU
   // staging so threading it changes no netlist. The staged MMU the Hyp8
-  // literal declares (TlbStages=3, PtwDecodeStage=1) is selected with
+  // literal declares (TlbStages=2, PtwDecodeStage=1) is selected with
   // -DG6LC_HYP8_MMU_STAGED and needs its own smokes and boot witness.
   // Only the MMU subtree reads these two fields.
   function automatic g6lc_hyp_cfg_t hyp_mmu_unstaged(input g6lc_hyp_cfg_t h);
@@ -462,9 +462,10 @@ package g6lc_hyp_pkg;
     ok &= !h.CrossAluFwd || (h.AluStages >= 2 && h.AluStaggered);
     ok &= h.StoreFwdCycles inside {1, 3};
     ok &= h.LsuAguStages inside {1, 2};
-    // wt_dcache: the read ctrl/mems carry exactly the reference
-    // single-cycle arm (0) and the staged T1/T2 arm (2).
-    ok &= h.DcacheHitExtra inside {0, 2};
+    // wt_dcache: the read ctrl/mems carry the reference single-cycle arm
+    // (0), the T1-registered combinational-response arm (1) and the staged
+    // T1/T2 arm (2).
+    ok &= h.DcacheHitExtra inside {0, 1, 2};
     ok &= h.CommitBundleStages <= 1;
     // The publication record adds one cycle to every fixed FLU class; the
     // distance is carried only by the reservation model (the legacy
@@ -474,7 +475,7 @@ package g6lc_hyp_pkg;
     ok &= h.WbCaptureStages <= 1;
     ok &= h.DecodeStages inside {1, 3};
     ok &= h.CsrReadStages inside {1, 2};
-    ok &= h.TlbStages inside {1, 3};
+    ok &= h.TlbStages inside {1, 2, 3};
     ok &= h.PtwDecodeStage <= 1;
     ok &= h.LsqReduceStages inside {1, 2};
     ok &= h.IqArbStages inside {1, 2};

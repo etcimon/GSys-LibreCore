@@ -1538,23 +1538,16 @@ assign ldbuf_full = &ldbuf_valid_q;
     assign pub_ok[i]       = pub_slot_rdy[i] & chk_live_ok[i];
     assign pub_ok_dbg[i]   = pub_slot_rdy[i] & chk_live_ok[i];
   end
-  // IqGrantWake: rve_ok[i] predicts slot i publishes clean data next cycle
-  // — every pub_ok term except rpend (implied by the incoming data_rvalid)
-  // plus the cancelled-mask the publish arm applies at presentation. The
-  // kill/exception same-cycle guards live in rve_fire below (they key on
-  // rresp_idx == ldbuf_last_id_q, the only slot a same-cycle kill_req or
-  // SEND_TAG exception can land on).
-  logic [NLD-1:0] rve_ok;
-  for (genvar i = 0; i < NLD; i++) begin : gen_rve_ok
-    assign rve_ok[i] = slot_rdy_nr[i] & chk_live_ok[i] &
-                       !cancelled_mask_i[ldbuf_q[i].trans_id];
-  end
+  // IqGrantWake early-wake (load_rvalid_early_v_o / rve_fire) is disabled:
+  // it fires at T predicting the T+1 publish, but that publish can still be
+  // preempted at T+1 by head_pub_wt/head_pub_spec/head_pub_fwd (st_fwd_done),
+  // ex_pend_sel, or a lower-index pub_oh[j < rresp_idx] (F15). On OoO
+  // multi-load workloads the consumer woken at T then samples stale/zero PRF
+  // data — observed as ra=0 -> ret -> mepc=0x0 illegal-instruction hang in
+  // OpenWrt. DcacheHitExtra=1's load_early_valid_o already gives the exact
+  // -1 cycle L1-hit wakeup on real pub_fire, so rve_fire stays tied low.
   logic rve_fire;
-  assign rve_fire = HypCfg.IqGrantWake && req_port_i.data_rvalid && !flush_i &&
-                    rve_ok[rresp_idx] &&
-                    !((rresp_idx == ldbuf_last_id_q) && req_port_o.kill_req) &&
-                    !((rresp_idx == ldbuf_last_id_q) && ex_i.valid && !ex_ptw_i &&
-                      state_q[LU_B_SEND_TAG]);
+  assign rve_fire = 1'b0;
   assign load_rvalid_early_v_o   = rve_fire;
   assign load_rvalid_early_tid_o = ldbuf_q[rresp_idx].trans_id;
   logic [NLD-1:0] lublk_d;

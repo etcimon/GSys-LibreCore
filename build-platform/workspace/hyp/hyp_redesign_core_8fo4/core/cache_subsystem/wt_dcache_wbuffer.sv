@@ -316,10 +316,15 @@ module wt_dcache_wbuffer
 
   logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0]
       next_ptr, dirty_ptr, hit_ptr, wr_ptr, check_ptr_d, check_ptr_q, check_ptr_q1, rtrn_ptr;
-  // hyp8: tag-check consume chain extension. With DcacheHitExtra==2 the
-  // mem response arrives two cycles later, so the consume stage
-  // (check_*_q1 / fixup_check_en_q1) is tapped off p3 instead of q.
-  localparam bit WBCHK_PIPE = (HypCfg.DcacheHitExtra == 2);
+  // hyp8: tag-check consume chain extension. With DcacheHitExtra>=1 the mem
+  // response is pipelined, so the consume stage (check_*_q1 /
+  // fixup_check_en_q1) is tapped deeper into the {q,p2,p3} shift pipe.
+  // WBCHK_TAP selects the stage aligned to the response: ==0 -> q
+  // (issue+1 response), ==1 -> p2 (issue+2), ==2 -> p3 (issue+3).
+  localparam bit WBCHK_PIPE = (HypCfg.DcacheHitExtra != 0);
+  localparam int unsigned WBCHK_TAP =
+      (HypCfg.DcacheHitExtra == 0) ? 0 :
+      (HypCfg.DcacheHitExtra == 1) ? 1 : 2;
   logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0] check_ptr_p2, check_ptr_p3;
   logic [$bits(wbuffer_q[0].wtag)-1:0] check_wtag_p2, check_wtag_p3;
   logic check_en_p2, check_en_p3;
@@ -648,6 +653,8 @@ module wt_dcache_wbuffer
   logic [G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] fixup_rd_off;
   logic                                fixup_check_en_d, fixup_check_en_q, fixup_check_en_q1;
   logic                                fixup_check_en_p2, fixup_check_en_p3;
+  // WBCHK_TAP-selected consume stage (q/p2/p3) for the fixup tag check.
+  logic                                fixup_check_en_tap;
   logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] fixup_hit_oh_q;
   logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] fixup_vld_bits_q;
 
@@ -1018,9 +1025,12 @@ module wt_dcache_wbuffer
       // Capture tag-check result.  rd_hit_oh_i/rd_vld_bits_i are valid one
       // cycle after rd_ack_i (when fixup_check_en_q is high), and the queue
       // consumes them one cycle later (fixup_check_en_q1).
-      // hyp8: under DcacheHitExtra==2 the response is valid at issue+3 —
-      // the capture key is the p3 tap and the consume tap lands at issue+4.
+      // hyp8: under DcacheHitExtra>=1 the response is pipelined — valid at
+      // issue+DcacheHitExtra — so the capture key is the WBCHK_TAP stage
+      // (==0 q / ==1 p2 / ==2 p3) and the consume tap lands one cycle later.
       assign fixup_check_en_d = fixup_rd_req && rd_ack_i;
+      assign fixup_check_en_tap = (WBCHK_TAP == 0) ? fixup_check_en_q :
+                                  (WBCHK_TAP == 1) ? fixup_check_en_p2 : fixup_check_en_p3;
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_check_ff
         if (!rst_ni) begin
           fixup_check_en_q  <= 1'b0;
@@ -1033,8 +1043,8 @@ module wt_dcache_wbuffer
           fixup_check_en_q  <= fixup_check_en_d;
           fixup_check_en_p2 <= fixup_check_en_q;
           fixup_check_en_p3 <= fixup_check_en_p2;
-          fixup_check_en_q1 <= WBCHK_PIPE ? fixup_check_en_p3 : fixup_check_en_q;
-          if (WBCHK_PIPE ? fixup_check_en_p3 : fixup_check_en_q) begin
+          fixup_check_en_q1 <= fixup_check_en_tap;
+          if (fixup_check_en_tap) begin
             fixup_hit_oh_q   <= rd_hit_oh_i;
             fixup_vld_bits_q <= rd_vld_bits_i;
           end
@@ -2571,15 +2581,18 @@ module wt_dcache_wbuffer
       check_ptr_q  <= check_ptr_d;
       check_ptr_p2 <= check_ptr_q;
       check_ptr_p3 <= check_ptr_p2;
-      check_ptr_q1 <= WBCHK_PIPE ? check_ptr_p3 : check_ptr_q;
+      check_ptr_q1 <= (WBCHK_TAP == 0) ? check_ptr_q :
+                      (WBCHK_TAP == 1) ? check_ptr_p2 : check_ptr_p3;
       check_en_q   <= check_en_d;
       check_en_p2  <= check_en_q;
       check_en_p3  <= check_en_p2;
-      check_en_q1  <= WBCHK_PIPE ? check_en_p3 : check_en_q;
+      check_en_q1  <= (WBCHK_TAP == 0) ? check_en_q :
+                      (WBCHK_TAP == 1) ? check_en_p2 : check_en_p3;
       check_wtag_q <= check_wtag_d;
       check_wtag_p2 <= check_wtag_q;
       check_wtag_p3 <= check_wtag_p2;
-      check_wtag_q1 <= WBCHK_PIPE ? check_wtag_p3 : check_wtag_q;
+      check_wtag_q1 <= (WBCHK_TAP == 0) ? check_wtag_q :
+                       (WBCHK_TAP == 1) ? check_wtag_p2 : check_wtag_p3;
       rd_tag_q     <= rd_tag_d;
       rd_hit_oh_q  <= rd_hit_oh_d;
       wr_cl_vld_q  <= wr_cl_vld_d;

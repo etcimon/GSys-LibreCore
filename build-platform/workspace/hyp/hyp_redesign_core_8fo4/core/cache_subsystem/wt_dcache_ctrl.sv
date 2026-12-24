@@ -20,8 +20,9 @@ module wt_dcache_ctrl
   import wt_cache_pkg::*;
 #(
     parameter config_pkg::g6lc_cfg_t G6LCCfg = config_pkg::g6lc_cfg_empty,
-    // hyp8: DcacheHitExtra=2 readout staging (accepted rank-5 cut) — the
-    // FSM gains READ_WAIT/READ_V so the verdict runs on the +2 response.
+    // hyp8: DcacheHitExtra readout staging (accepted rank-5 cut) — the
+    // FSM gains READ_WAIT/READ_V so the verdict runs on the pipelined
+    // response (+2 registered under ==2, +1 combinational-on-T1 under ==1).
     parameter g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_hyp_pkg::Hyp8,
     parameter DCACHE_CL_IDX_WIDTH = 0,
     parameter type dcache_req_i_t = logic,
@@ -169,14 +170,15 @@ module wt_dcache_ctrl
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-  // hyp8 DcacheHitExtra is 2: the staged READ_WAIT/READ_V verdict.
-  // Valid bits at the missed index arrive with the verdict, not with
-  // rd_req_q. The single-cycle READ arm (DcacheHitExtra==0) stays in
-  // gen_fsm_hit0 and captures them at the SRAM-rdata cycle via rd_req_q,
-  // exactly as the reference upstream controller does.
+  // hyp8 DcacheHitExtra >= 1: the staged READ_WAIT/READ_V verdict (==1
+  // reaches READ_V straight from READ). Valid bits at the missed index
+  // arrive with the verdict, not with rd_req_q. The single-cycle READ arm
+  // (DcacheHitExtra==0) stays in gen_fsm_hit0 and captures them at the
+  // SRAM-rdata cycle via rd_req_q, exactly as the reference upstream
+  // controller does.
   localparam bit DCACHE_HIT0 = (HypCfg.DcacheHitExtra == 0);
-  if (!(HypCfg.DcacheHitExtra inside {0, 2})) begin : gen_bad_hit_extra
-    $error("wt_dcache_ctrl: HypCfg.DcacheHitExtra must be 0 or 2");
+  if (!(HypCfg.DcacheHitExtra inside {0, 1, 2})) begin : gen_bad_hit_extra
+    $error("wt_dcache_ctrl: HypCfg.DcacheHitExtra must be 0, 1 or 2");
   end
   assign vld_data_d = DCACHE_HIT0 ? ((rd_req_q) ? rd_vld_bits_i : vld_data_q)
                                   : ((state_q == READ_V) ? rd_vld_bits_i
@@ -366,14 +368,16 @@ module wt_dcache_ctrl
         end
       endcase  // state_q
     end
-  end else begin : gen_fsm_hit2
+  end else begin : gen_fsm_hitp
     // r42-T item 16 classify: the item's transform — tag-compare verdict
-    // staged T1/T2, miss/replay bookkeeping precomputed and consumed as
-    // bits — is already realized here. rd_hit_oh_i and
-    // wbuffer_fwd_hit_i arrive on the +2 registered mem pipe;
-    // mshr_rdrd_collision_q in wt_dcache_missunit is the T1-registered
-    // collide bit consumed as miss_replay_i in MISS_REQ; rv_sel is the
-    // narrow 2-bit preselect (kill → replay → hit → miss). No rewrite
+    // staged through the mem pipe, miss/replay bookkeeping precomputed and
+    // consumed as bits — is already realized here. rd_hit_oh_i and
+    // wbuffer_fwd_hit_i arrive on the registered (==2, grant+3) or
+    // combinational-on-T1 (==1, grant+2) mem response; mshr_rdrd_collision_q
+    // in wt_dcache_missunit is the T1-registered collide bit consumed as
+    // miss_replay_i in MISS_REQ; rv_sel is the narrow 2-bit preselect
+    // (kill → replay → hit → miss). ==1 skips READ_WAIT and collapses the
+    // MISS_RTRN_W/V refill pair to the single MISS_RTRN_V cycle. No rewrite
     // needed; the residual state_d depth is the enum-case floor itself.
     // 8-way hyp8 set. A reduction of the struct-width port does not fold.
     logic hit_any;
@@ -436,22 +440,24 @@ module wt_dcache_ctrl
       // reuse the miss mechanism to handle
       // the request
       READ, REPLAY_READ: begin
-        // hyp8 DcacheHitExtra == 2: the tag-presenting state only records
-        // the lookup and steps into READ_WAIT; the verdict waits for the
-        // +2 registered response. The single-cycle re-issue arm lives in
-        // gen_fsm_hit0 (DcacheHitExtra == 0).
+        // hyp8 DcacheHitExtra >= 1: the tag-presenting state only records
+        // the lookup and steps toward the verdict; ==2 inserts READ_WAIT to
+        // cover the two-stage mem response, ==1 goes straight to READ_V for
+        // the single-stage combinational response. The single-cycle
+        // re-issue arm lives in gen_fsm_hit0 (DcacheHitExtra == 0).
         if (req_port_i.kill_req) begin
           state_d = IDLE;
           req_port_o.data_rvalid = 1'b1;
         end else if (req_port_i.tag_valid | state_q == REPLAY_READ) begin
           save_tag = (state_q != REPLAY_READ);
           rd_ok_d  = rd_ack_q;
-          state_d  = READ_WAIT;
+          state_d  = (HypCfg.DcacheHitExtra == 1) ? READ_V : READ_WAIT;
         end
       end
       //////////////////////////////////
-      // hyp8: one wait state — the mem T1 (tag compare) register captures
-      // during READ; this cycle covers T2 (way/data merge).
+      // hyp8: one wait state (==2 only; ==1 reaches READ_V directly from
+      // READ) — the mem T1 (tag compare) register captures during READ; this
+      // cycle covers T2 (way/data merge).
       READ_WAIT: begin
         if (req_port_i.kill_req) begin
           state_d = IDLE;
@@ -461,9 +467,10 @@ module wt_dcache_ctrl
         end
       end
       //////////////////////////////////
-      // hyp8: verdict on the +2 registered response (rd_hit_oh_i,
-      // rd_data_i, wbuffer_fwd_hit_i). Hit/miss/replay criteria identical
-      // to the single-cycle READ evaluation.
+      // hyp8: verdict on the pipelined response — rd_hit_oh_i, rd_data_i,
+      // wbuffer_fwd_hit_i arrive registered at grant+3 under ==2 and
+      // combinationally on the T1 capture at grant+2 under ==1. Hit/miss/
+      // replay criteria identical to the single-cycle READ evaluation.
       READ_V: begin
         // Offer the read port only when a back-to-back demand load is waiting
         // (avoids stealing wt_dcache_mem read grants from wbuffer / PTW when idle).
@@ -523,18 +530,20 @@ module wt_dcache_ctrl
             state_d = IDLE;
             req_port_o.data_rvalid = 1'b1;
           end else begin
-            // hyp8 DcacheHitExtra==2: the refill word rides the mem T1/T2
-            // staging (refill_vld_q/refill_word_q -> rd_data_c -> rd_data_q),
-            // so it reaches rd_data_i DcacheHitExtra cycles after the
-            // miss_rtrn_vld_i edge. Emitting rvalid here would sample the
-            // stale verdict-path data instead of the refill.
-            state_d = MISS_RTRN_W;
+            // hyp8 DcacheHitExtra>=1: the refill word rides the mem staging
+            // (refill_vld_q/refill_word_q -> rd_data_c, then rd_data_q only
+            // under ==2), so it reaches rd_data_i DcacheHitExtra cycles after
+            // the miss_rtrn_vld_i edge. Emitting rvalid here would sample the
+            // stale verdict-path data instead of the refill. ==1 collapses
+            // the two staging states to the single MISS_RTRN_V cycle.
+            state_d = (HypCfg.DcacheHitExtra == 1) ? MISS_RTRN_V : MISS_RTRN_W;
           end
         end
       end
       //////////////////////////////////
-      // hyp8 DcacheHitExtra==2: first staging cycle after the refill write;
-      // refill_vld_q presents the word on rd_data_c this cycle.
+      // hyp8 DcacheHitExtra==2 only: first staging cycle after the refill
+      // write; refill_vld_q presents the word on rd_data_c this cycle. ==1
+      // reaches MISS_RTRN_V directly from MISS_WAIT (single-stage refill).
       MISS_RTRN_W: begin
         if (req_port_i.kill_req) begin
           state_d = IDLE;
@@ -544,8 +553,10 @@ module wt_dcache_ctrl
         end
       end
       //////////////////////////////////
-      // hyp8 DcacheHitExtra==2: second staging cycle; rd_data_q now holds
-      // the refill word (byte-merged with the wbuffer snapshot).
+      // hyp8 DcacheHitExtra>=1: final staging cycle; rd_data_i now holds the
+      // refill word (byte-merged with the wbuffer snapshot) — on the ==2
+      // registered rd_data_q, on the ==1 combinational rd_data_c. ==1 enters
+      // here straight from MISS_WAIT.
       MISS_RTRN_V: begin
         state_d = IDLE;
         req_port_o.data_rvalid = 1'b1;
