@@ -177,9 +177,10 @@ def stage_cycles(p, res, tris, overdraw, fs_insts, draws=2000,
     # MemChannels=2 (1.52x dual-channel throughput): hides fetch latency & BW.
     mem_sc   = (1.0 if memoutst <= 1 else (0.78 if memoutst == 2 else 0.65)) * \
                (1.0 if memch <= 1 else (0.67 if memch == 2 else 0.48))
-    # Wave-12/13/17/21 CS-4+CS-5: WavePipeEn (W_WB->W_PRE + RAW fwd) +
+    # Wave-12/13/17/21/40 CS-4+CS-5: WavePipeEn (W_WB->W_EX 2 cy/inst bypass
+    # + RAW fwd + W_WB2->W_F0 fold: -4.87% full 1,005-case suite) +
     # TexUnitEn (4-tap quad-batch HW BC1..7 decode).
-    c_winst  = C_WAVE_INST * (0.89 if wavepipe else 1.0) * (0.93 if texunit else 1.0)
+    c_winst  = C_WAVE_INST * (0.87 if wavepipe else 1.0) * (0.93 if texunit else 1.0)
 
     # ---- CLEAR: colour + depth, 8 B/px total -> `pixels` 8-byte beats ----
     clear_beats = pixels                      # 2 clears x 4 B/px / 8 B

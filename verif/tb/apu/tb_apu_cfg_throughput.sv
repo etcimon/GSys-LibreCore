@@ -40,6 +40,7 @@ module tb_apu_cfg_throughput;
       "vtxburst":   c.VtxBurstEn      = (val != 0);
       "rastpipes":  c.RastPipes       = int'(val);
       "geofe":      c.GeomFeEn        = (val != 0);
+      "drawqueue":  c.DrawQueueEn     = (val != 0);
       "memoutst":   c.MemOutstPerPort = int'(val);
       "memchannels": c.MemChannels    = int'(val);
       "texunit":    c.TexUnitEn       = (val != 0);
@@ -143,6 +144,17 @@ module tb_apu_cfg_throughput;
         !ApuSchedBoth.GeomFeEn && !ApuOff.GeomFeEn &&
         !ApuP1Transport.GeomFeEn,
         "GeomFeEn legacy presets off");
+    // Wave-39/40 DrawQueueEn: the 1-deep elastic draw queue stays
+    // implemented + legal but is OPT-IN — the perf presets keep 0 after
+    // the vgsys suite showed ~42K cells for zero measured cycle delta.
+    chk(!ApuVenusPerf.DrawQueueEn && !ApuVenusUltra.DrawQueueEn &&
+        !ApuVenusMax.DrawQueueEn,
+        "DrawQueueEn perf presets opt-in (off)");
+    chk(!ApuVenus.DrawQueueEn && !ApuVenusDisplay.DrawQueueEn &&
+        !ApuVenusDisplayUwfhd.DrawQueueEn && !ApuHarness.DrawQueueEn &&
+        !ApuSchedBoth.DrawQueueEn && !ApuOff.DrawQueueEn &&
+        !ApuP1Transport.DrawQueueEn,
+        "DrawQueueEn legacy presets off");
 
     // ---- effective helpers map 0 -> RTL default ----------------------------
     chk(apu_eff_shader_cores(ApuVenus)==1,   "eff cores 0->1");
@@ -250,6 +262,13 @@ module tb_apu_cfg_throughput;
     chk(legal_with(ApuVenus,"geofe",0), "geofe 0 ok");
     chk(legal_with(ApuVenus,"geofe",1), "geofe 1 ok (venus)");
     chk(legal_with(ApuVenusPerf,"geofe",1), "perf geofe ok");
+    // Wave-39 DrawQueueEn: a single enable bit gated only on Enable —
+    // it buffers the cmdexec->rast draw seam on any enabled APU, so it
+    // is NOT Venus-gated (unlike the throughput group).
+    chk(legal_with(ApuVenus,"drawqueue",0), "drawqueue 0 ok");
+    chk(legal_with(ApuVenus,"drawqueue",1), "drawqueue 1 ok (venus)");
+    chk(legal_with(ApuVenusPerf,"drawqueue",1), "perf drawqueue ok");
+    chk(legal_with(ApuP1Transport,"drawqueue",1), "p1 drawqueue ok (enable-gated)");
     // CS-7 MemOutstPerPort: 0 (legacy->1) or {1,2,4}; 3/5/8/... illegal.
     chk(legal_with(ApuVenus,"memoutst",0), "memoutst 0 ok");
     chk(legal_with(ApuVenus,"memoutst",1), "memoutst 1 ok");
@@ -314,6 +333,14 @@ module tb_apu_cfg_throughput;
       // ...and GeomFeEn=0 stays legal with Enable=0 (baseline).
       c.GeomFeEn = 1'b0; c.Enable = 1'b0;
       chk(apu_cfg_legal(c), "no-geofe+!enable legal");
+      // Wave-39: DrawQueueEn is likewise rejected with Enable=0 and
+      // accepted once the APU is enabled.
+      c = ApuVenus; c.DrawQueueEn = 1'b1; c.Enable = 1'b0;
+      chk(!apu_cfg_legal(c), "drawqueue+!enable illegal");
+      c.Enable = 1'b1;
+      chk(apu_cfg_legal(c), "drawqueue+enable legal");
+      c.DrawQueueEn = 1'b0; c.Enable = 1'b0;
+      chk(apu_cfg_legal(c), "no-drawqueue+!enable legal");
     end
     // TileBufEn / TessGsEn are single bits — any nonzero is the enable.
     chk(legal_with(ApuVenus,"tilebuf",1), "tilebuf 1 ok");
@@ -333,6 +360,11 @@ module tb_apu_cfg_throughput;
     chk(!legal_with(ApuOff,"rastpipes",2),  "off rastpipes2 illegal");
     chk(!legal_with(ApuOff,"geofe",1),      "off geofe1 illegal");
     chk(!legal_with(ApuP1Transport,"geofe",1), "p1 geofe1 illegal");
+    // DrawQueueEn is Enable-gated only: ApuOff (Enable=0) rejects it,
+    // but enabled non-Venus bases still accept it (see the VenusEn
+    // section above — it is deliberately not part of the throughput
+    // group that !VenusEn rejects).
+    chk(!legal_with(ApuOff,"drawqueue",1),  "off drawqueue1 illegal");
     chk(!legal_with(ApuOff,"memoutst",2),   "off memoutst2 illegal");
     chk(!legal_with(ApuOff,"memchannels",1), "off memchannels1 illegal");
     chk(!legal_with(ApuOff,"memchannels",2), "off memchannels2 illegal");
@@ -348,7 +380,7 @@ module tb_apu_cfg_throughput;
         legal_with(ApuOff,"ifmalanes",0) && legal_with(ApuOff,"ropfast",0) &&
         legal_with(ApuOff,"interpipe",0) && legal_with(ApuOff,"ropwc",0) &&
         legal_with(ApuOff,"vtxburst",0) && legal_with(ApuOff,"rastpipes",0) &&
-        legal_with(ApuOff,"geofe",0) &&
+        legal_with(ApuOff,"geofe",0) && legal_with(ApuOff,"drawqueue",0) &&
         legal_with(ApuOff,"memoutst",0) && legal_with(ApuOff,"memchannels",0) &&
         legal_with(ApuOff,"texunit",0) &&
         legal_with(ApuOff,"wavepipe",0),

@@ -335,6 +335,10 @@ module g6lc_apu_rast
                     (|fe_vso_base_i) | (|fe_brk_i) | (|fe_nv_i);
   end else begin : gen_on
 
+    // Wave-38 Cut-1A: pixel datapath present only when NOT a pure
+    // GeomFeOnly front-end.  Compile-time constant -> generate blocks and
+    // the st_eff FSM remap below fold it away per configuration.
+    localparam bit HasPixBe = !GeomFeOnly;
     localparam int unsigned VSB  = APU_RAST_VS_BATCH;   // 63
     localparam int unsigned FSB  = APU_RAST_FS_BATCH;   // 64
     localparam int unsigned ASTR = APU_SH_ATTR_STRIDE;  // 144
@@ -755,26 +759,36 @@ module g6lc_apu_rast
     // FP6-opt(i): dedicated second FMA lane, used only by the S_F_V0
     // component-pair issue.  Same parameters as i_fma so both lanes
     // produce bit-identical results for the same operands/op.
-    fpnew_fma #(
-      .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
-      .PipeConfig(fpnew_pkg::BEFORE),
-      .TagType(logic), .AuxType(logic)
-    ) i_fma2 (
-      .clk_i, .rst_ni,
-      .operands_i(fma2_ops), .is_boxed_i(3'b111),
-      .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma2_op),
-      .op_mod_i(fma2_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-      .in_valid_i(fma2_iv), .in_ready_o(fma2_ir),
-      .flush_i(1'b0),
-      .result_o(fma2_res), .status_o(),
-      .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
-      .out_valid_o(fma2_ov), .out_ready_i(1'b1),
-      .busy_o(), .reg_ena_i('0), .early_out_valid_o()
-    );
+    // Wave-38: i_fma2 is issued only from pixel fragment states
+    // (S_F_LE0/S_F_W*/S_F_V0/S_ROP_* via fp2_iss_q), never by the
+    // GeomFeOnly front-end -> generate-gate it off under GeomFeOnly.
+    if (HasPixBe) begin : gen_fma2
+      fpnew_fma #(
+        .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
+        .PipeConfig(fpnew_pkg::BEFORE),
+        .TagType(logic), .AuxType(logic)
+      ) i_fma2 (
+        .clk_i, .rst_ni,
+        .operands_i(fma2_ops), .is_boxed_i(3'b111),
+        .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma2_op),
+        .op_mod_i(fma2_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
+        .in_valid_i(fma2_iv), .in_ready_o(fma2_ir),
+        .flush_i(1'b0),
+        .result_o(fma2_res), .status_o(),
+        .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
+        .out_valid_o(fma2_ov), .out_ready_i(1'b1),
+        .busy_o(), .reg_ena_i('0), .early_out_valid_o()
+      );
+    end else begin : gen_no_fma2
+      assign fma2_res = 32'h0;
+      assign fma2_ov  = 1'b0;
+      assign fma2_ir  = 1'b1;
+    end
     // FP6-B: lanes C/D — two more single-cycle FMA units, instantiated
     // only when InterpFmaLanes==4 so the 2-lane build keeps zero extra
-    // cells.  Identical configuration to i_fma/i_fma2.
-    if (InterpFmaLanes >= 4) begin : gen_fma34
+    // cells.  Identical configuration to i_fma/i_fma2.  Wave-38: also
+    // gated on HasPixBe (pixel interpolation lanes only).
+    if (HasPixBe && (InterpFmaLanes >= 4)) begin : gen_fma34
       fpnew_fma #(
         .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
         .PipeConfig(fpnew_pkg::BEFORE),
@@ -1612,7 +1626,9 @@ module g6lc_apu_rast
     // declaration-before-use.)  Instantiated only when
     // InterpPipeEn&&InterpFmaLanes>=4 so the InterpPipeEn=0 build keeps
     // zero extra cells.
-    if (InterpPipeEn && (InterpFmaLanes >= 4)) begin : gen_cvt23
+    // Wave-38: i_cvt2/i_cvt3 are pixel-interpolation I2F lanes issued only
+    // from S_F_LE0 — gate them off under GeomFeOnly as well.
+    if (HasPixBe && InterpPipeEn && (InterpFmaLanes >= 4)) begin : gen_cvt23
       fpnew_cast_multi #(
         .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),
         .NumPipeRegs(0), .PipeConfig(fpnew_pkg::BEFORE),
@@ -3526,6 +3542,66 @@ module g6lc_apu_rast
       end
     endtask
 
+    // ---- Wave-38 Cut-1A: GeomFeOnly pixel-datapath dead-strip -----------
+    // A GeomFeOnly producer never rasterizes: it runs only the front-end
+    // (gather/VS/clip/primitive-setup) and descriptor push, retiring each
+    // broadcast triangle back to S_PR_I0 and each non-broadcast draw to
+    // S_BATNEXT->S_BATSYNC.  Its only excursions into the post-geometry
+    // region are the shared boundary states S_BATNEXT/S_BATSYNC/S_MPW/
+    // S_FPS/S_FPW and the draw-end S_DGATE->S_FIN_OK drain (pend_v_q is
+    // always 0 — no fragment wave is ever launched — so it never reaches
+    // S_FS_WAIT/S_ROP_*); every fragment-count-guarded drain (f_q!=0)
+    // bypasses because f_q/nf_q stay 0.  Every state in fe_pix_st_w is
+    // therefore unreachable while GeomFeOnly==1.  st_eff remaps those
+    // states to S_IDLE so synthesis proves the entire pixel
+    // raster/interp/depth/ROP/blend case-arm cone — and the fs_* fragment
+    // banks, ROP packer and pixel-only FP lanes they feed — dead and
+    // strips it.  Because st_q never actually enters a pixel state under
+    // GeomFeOnly, st_eff==st_q on every reachable cycle (zero functional
+    // change); when GeomFeOnly==0, st_eff==st_q identically.
+    // NOTE: S_CLR_* is NOT here — a GeomFeOnly front-end still executes
+    // APU_RAST_OP_CLEAR draws itself (S_OP -> S_CLR_X -> ... -> S_FIN_OK),
+    // so the clear states are reachable and must keep their real arms.
+    wire fe_pix_st_w = (st_q inside {
+        // scan + fragment interpolation
+        S_SCAN, S_F_LNEXT,
+        S_F_LE0, S_F_LE1, S_F_LE2, S_F_L0, S_F_L1, S_F_L2,
+        S_F_P0, S_F_P1, S_F_P2, S_F_S0, S_F_S1, S_F_RD,
+        S_F_Z1, S_F_Z2, S_F_Z3,
+        S_F_PXI, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2,
+        S_F_W0, S_F_W1, S_F_LSET,
+        S_F_WB0, S_F_WB1, S_F_WB2, S_F_WB3, S_F_WB4, S_F_WB5,
+        S_F_V0, S_F_V1, S_F_V2, S_F_VS, S_F_VN,
+        S_F_VW0, S_F_VW1,
+        // depth (single-sample + MSAA early-Z)
+        S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_WR,
+        S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C, S_MSD_WR,
+        S_MSD_NX, S_MSD_DONE,
+        // fragment batch flush/launch + FS-done wait (S_DGATE excluded —
+        // GeomFeOnly reaches it at draw-end; S_FIN_* excluded likewise)
+        S_FLUSH, S_FS_WAIT,
+        // point raster + point-coord payload
+        S_PT_PSZ, S_PC_K, S_PC_X0, S_PC_Y0, S_PC_S0, S_PC_T0, S_PC_T1,
+        // line raster
+        S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT, S_LN_PIX, S_LN_STEP,
+        // depth bias + stencil
+        S_DB0, S_DBCR, S_DB1, S_DB2,
+        S_DS0, S_DS1, S_DS2, S_DS3, S_DS4, S_DS5, S_DS6,
+        // ROP per-fragment colour/depth/logic-op drain
+        S_ROP_R0, S_ROP_R1, S_ROP_R2, S_ROP_D1, S_ROP_D2, S_ROP_F8,
+        S_ROP_LRD, S_ROP_LDI, S_ROP_LDM, S_ROP_LC, S_ROP_LWR,
+        S_ROP_DI, S_ROP_DM, S_ROP_DS, S_ROP_LOP, S_ROP_WR, S_ROP_NX,
+        S_ROP_WI, S_ROP_WS, S_ROP_BN,
+        // blend factor/pipe states
+        S_BL_SAT, S_BL_MM, S_BL_F1, S_BL_F1B, S_BL_F2B,
+        S_BL_M2, S_BL_OP, S_BL_ST,
+        // line clip
+        S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T1, S_LC_TL,
+        S_LC_C0, S_LC_C1, S_LC_C2, S_LC_N
+    });
+    st_e st_eff;
+    assign st_eff = (GeomFeOnly && fe_pix_st_w) ? S_IDLE : st_q;
+
     // ---- the FSM ---------------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -3716,7 +3792,7 @@ module g6lc_apu_rast
           fe_dsc_q <= fe_discard_i;
           fe_tb_q  <= fe_tri_bcast_i;
         end
-        unique case (st_q)
+        unique case (st_eff)
           // ============================================================
           S_IDLE: begin
             if (work_valid_i) begin
@@ -8447,7 +8523,7 @@ module g6lc_apu_rast
     // Only the depth-write port and the HiZ query are live; the colour,
     // FSI and resolve ports are tied off.  TileBufEn=0 elaborates the
     // empty gen_off (hiz_reject_o=0, all inputs sunk).
-    g6lc_apu_tile_buf #(.Enable(TileBufEn), .TileMrts(8)) u_tile_buf (
+    g6lc_apu_tile_buf #(.Enable(TileBufEn && HasPixBe), .TileMrts(8)) u_tile_buf (
       .clk_i(clk_i), .rst_ni(rst_ni),
       .tile_clear_i(tb_clear_w),
       .clear_color_i(32'h0),
@@ -8481,7 +8557,7 @@ module g6lc_apu_rast
     // combiner's NR1 stream owns the dedicated rop_mp_* port outright —
     // no arbitration against S_MPW reads on mp_req_o; ordering vs
     // aliasing reads is still enforced by the wq_empty_w drain gate.
-    g6lc_apu_rop_wc #(.Enable(RopWcEn), .MaxBurst(8)) u_rop_wc (
+    g6lc_apu_rop_wc #(.Enable(RopWcEn && HasPixBe), .MaxBurst(8)) u_rop_wc (
       .clk_i(clk_i), .rst_ni(rst_ni),
       .pix_valid_i(wq_v_q[0]),
       .pix_ready_o(wc_pix_ready),

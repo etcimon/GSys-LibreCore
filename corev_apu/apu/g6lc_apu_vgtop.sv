@@ -118,6 +118,11 @@ module g6lc_apu_vgtop
   // per-pipe PixBeMode consumers over 4-deep fe_prim FIFOs).  0 = legacy
   // per-pipe front-end; forwarded to g6lc_apu_rast_cluster.
   parameter bit          GeomFeEn       = 1'b0,
+  // Wave-39 Cut-3: 1-deep elastic draw-descriptor queue (g6lc_apu_drawq)
+  // on the cmdexec->rast_cluster draw seam — overlaps Draw D+1 decode /
+  // indirect-prefetch with Draw D rasterization.  0 = legacy
+  // zero-latency handshake (bit- and cycle-identical).
+  parameter bit          DrawQueueEn    = 1'b0,
   // Wave-8A: dedicated per-pipe raster memory apertures.  Declared as
   // localparams inside the parameter list so read_slang accepts them in
   // the ANSI port ranges below (a body localparam is not visible there).
@@ -514,11 +519,52 @@ module g6lc_apu_vgtop
     logic              xf_op_v, xf_op_rdy, xf_op_cpl_rdy;
     apu_objpay_req_t   xf_op_req;
 
+    // ---- Wave-39 Cut-3: elastic draw-descriptor queue ------------------
+    // g6lc_apu_drawq buffers one draw descriptor on the cmdexec->i_rast
+    // seam so cmdexec can run ahead decoding / indirect-prefetching the
+    // next draw while the raster is still busy.  DrawQueueEn=0 ties the
+    // outputs straight through (0 cells, legacy handshake).
+    logic              dq_occ;         // a draw descriptor is buffered
+    logic              draw_rdy_w;     // cmdexec draw-class accept
+    logic              rast_in_v;
+    apu_cmdexec_work_t rast_in_work;
+    apu_rast_draw_t    rast_in_rd;
+    apu_sh_desc_t      rast_in_desc;
+    logic [6:0]        rast_in_push_n;
+    logic [2047:0]     rast_in_push;
+
+    if (DrawQueueEn) begin : g_dq_en
+      g6lc_apu_drawq i_drawq (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .in_v_i(ex_work_v && work_is_draw),
+        .in_work_i(work_o), .in_rd_i(rs_rd), .in_desc_i(ex_desc),
+        .in_push_n_i(ex_push_n), .in_push_i(ex_push),
+        .sink_rdy_i(rs_work_rdy),
+        .in_rdy_o(draw_rdy_w),
+        .out_v_o(rast_in_v), .out_work_o(rast_in_work),
+        .out_rd_o(rast_in_rd), .out_desc_o(rast_in_desc),
+        .out_push_n_o(rast_in_push_n), .out_push_o(rast_in_push),
+        .occ_o(dq_occ));
+    end else begin : g_dq_dis
+      assign dq_occ        = 1'b0;
+      assign rast_in_v     = ex_work_v && work_is_draw;
+      assign rast_in_work  = work_o;
+      assign rast_in_rd    = rs_rd;
+      assign rast_in_desc  = ex_desc;
+      assign rast_in_push_n= ex_push_n;
+      assign rast_in_push  = ex_push;
+      assign draw_rdy_w    = rs_work_rdy;
+    end
+
+    // Non-draw engines wait while a draw sits buffered so draw ->
+    // compute / draw -> transfer ordering is preserved; the draw class
+    // itself accepts whenever the 1-deep slot is free.
     assign work_valid_o = ex_work_v && !work_is_disp && !work_is_xfer &&
-                          !work_is_draw;
-    assign ex_work_rdy  = work_is_disp ? (sh_work_rdy && !rast_sh_own) :
-                          work_is_xfer ? xf_work_rdy :
-                          work_is_draw ? rs_work_rdy : work_ready_i;
+                          !work_is_draw && ~dq_occ;
+    assign ex_work_rdy  = (work_is_disp ? (sh_work_rdy && !rast_sh_own) :
+                           work_is_xfer ? xf_work_rdy :
+                           work_is_draw ? draw_rdy_w : work_ready_i) &
+                          ~dq_occ;
 
     g6lc_apu_cmdexec #(.Enable(1'b1), .Fences(Fences),
                        .WorkBudgetLog2(WorkBudgetLog2),
@@ -743,6 +789,8 @@ module g6lc_apu_vgtop
     // (APU_SH_WORK_VS/FS) so it routes back here, never to cmdexec.
     logic              rs_done, rs_busy;
     apu_sh_done_t      rs_done_pl;
+    // raster busy incl. a buffered-but-not-yet-accepted draw descriptor
+    wire               rs_busy_eff = rs_busy | dq_occ;
     logic              rast_sh_v;
     // Wave-8B: in-flight graphics-wave counter (was rast_shown_q).  Each
     // accepted raster wave increments it, each tagged gfx_done decrements
@@ -864,7 +912,8 @@ module g6lc_apu_vgtop
       // cmdexec dispatches; while a raster wave is issued/in flight
       // the sidebands (desc live-read by the LSU; push latched at
       // dispatch) come from the raster's copies
-      .work_i(rast_sh_v | (ex_work_v && work_is_disp && !rast_sh_own)),
+      .work_i(rast_sh_v | (ex_work_v && work_is_disp && !rast_sh_own &&
+                           ~dq_occ)),
       .work_ready_o(sh_work_rdy),
       // Wave-8B: the tag rides whichever sideband source owns the port —
       // the raster's pipe index for graphics waves, 4'd0 for cmdexec
@@ -899,7 +948,7 @@ module g6lc_apu_vgtop
     g6lc_apu_xfer #(.Enable(1'b1), .ApuCfg(ApuCfg),
                     .PerfClassEn(PerfCountersEn)) i_xf (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
-      .work_valid_i(ex_work_v && work_is_xfer),
+      .work_valid_i(ex_work_v && work_is_xfer && ~dq_occ),
       .work_ready_o(xf_work_rdy),
       .work_i(work_o), .xf_i(ex_xfer),
       .done_o(xf_done), .done_pl_o(xf_done_pl),
@@ -959,10 +1008,11 @@ module g6lc_apu_vgtop
                     // Wave-8B: concurrent tagged multi-inflight shader waves.
                     .ShMultiInflight(1'b1)) i_rast (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
-      .work_valid_i(ex_work_v && work_is_draw),
+      .work_valid_i(rast_in_v),
       .work_ready_o(rs_work_rdy),
-      .work_i(work_o), .rd_i(rs_rd),
-      .desc_i(ex_desc), .push_n_i(ex_push_n), .push_i(ex_push),
+      .work_i(rast_in_work), .rd_i(rast_in_rd),
+      .desc_i(rast_in_desc), .push_n_i(rast_in_push_n),
+      .push_i(rast_in_push),
       .done_o(rs_done), .done_pl_o(rs_done_pl),
       .sh_work_valid_o(rast_sh_v), .sh_work_ready_i(sh_work_rdy),
       .sh_ctype_o(rast_sh_ctype), .sh_imm_o(rast_sh_imm),
@@ -1001,7 +1051,7 @@ module g6lc_apu_vgtop
     // §12.3 3d-d: relocation drain — nothing in flight anywhere the
     // aperture data could move under (cmdexec FSM+outstanding work,
     // a running dispatch, an in-flight DMA, a raster chain)
-    assign drain_idle = ex_idle & ~sh_busy & ~xfer_busy_o & ~rs_busy;
+    assign drain_idle = ex_idle & ~sh_busy & ~xfer_busy_o & ~rs_busy_eff;
 
     // ---- objtab -------------------------------------------------------------------
     g6lc_apu_objtab #(.Enable(1'b1), .ObjEntries(ObjEntries),
@@ -1184,7 +1234,7 @@ module g6lc_apu_vgtop
     assign done_o      = vc_done;
     assign mem_fault_o = vc_mem_fault;
     assign busy_o      = vc_busy | vp_busy | sh_busy | ex_busy |
-                         xfer_busy_o | rs_busy;
+                         xfer_busy_o | rs_busy_eff;
     // ---- W1.5/FP0 device-level counters (bench-read, no port) -----------
     // PerfCountersEn: busy cycles per engine in the order {ctl, pump,
     // exec, shader, raster, xfer}, cycles with any engine busy, and per
@@ -1200,7 +1250,7 @@ module g6lc_apu_vgtop
       logic [5:0]           mfl_q;
       logic [5:0][31:0]     eng_q, mpn_q, mpw_q;
       logic [31:0]          any_q;
-      wire  [5:0]           eng_w = {xfer_busy_o, rs_busy, sh_busy, ex_busy, vp_busy, vc_busy};
+      wire  [5:0]           eng_w = {xfer_busy_o, rs_busy_eff, sh_busy, ex_busy, vp_busy, vc_busy};
       wire                  any_en_w = |eng_w;
       assign any_q = {any_b_q[3], any_b_q[2], any_b_q[1], any_b_q[0]};
       for (genvar k = 0; k < 4; k++) begin : g_any_b

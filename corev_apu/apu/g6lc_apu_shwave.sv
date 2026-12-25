@@ -1531,6 +1531,34 @@ module g6lc_apu_shwave
       else if (any_lo) return int'(sel_lo);
       else             return -1;
     endfunction
+    // Wave-40 Cut-2A: W_PRE is a pure 1-cycle bubble (its default arm is
+    // only `st_q <= W_EX`) for every opcode NOT named by the explicit
+    // W_PRE case below.  Those named opcodes do real pre-exec work —
+    // operand-type lookups (W_OT0), operand-fault checks, ExtInst xnum
+    // setup, and the composite movers (W_AK0/W_CM0/W_CC0/W_SL0/W_AL0/
+    // W_NEXT).  f_pre_bypass returns 1 only for the bubble opcodes, so a
+    // WavePipeEn=1 entry site can land straight at W_EX with identical
+    // live state (W_PRE's default writes no register).
+    function automatic logic f_pre_bypass(input logic [15:0] opc);
+      case (opc)
+        12, 62, 63, 65, 66, 68, 80, 81, 82,
+        91, 92, 93, 94,
+        109, 110, 111, 112,
+        113, 114, 115,
+        142, 148,
+        156, 157,
+        169,
+        170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
+        180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+        228,
+        336, 342,
+        349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364,
+        16'd4431:
+          return 1'b0;
+        default:
+          return 1'b1;
+      endcase
+    endfunction
     function automatic logic [31:0] f_opid(input logic [15:0] o,
                                            input logic [2:0] k,
                                            input logic [31:0] oq [OPB]);
@@ -6277,7 +6305,8 @@ module g6lc_apu_shwave
               // instruction now entering execute (this one), not N's stale
               // set, or the next same-wave check over-counts/over-blocks.
               la_wn_q  <= 2'd0;
-              st_q <= W_PRE;
+              // Wave-40: skip the W_PRE bubble for bubble-only opcodes.
+              st_q <= (WavePipeEn && f_pre_bypass(la_opc_l)) ? W_EX : W_PRE;
             end else begin
               // SP1: the row read for this pc was issued this cycle; its
               // valid bit is registered alongside (invalidation wins).
@@ -6328,7 +6357,11 @@ module g6lc_apu_shwave
                   ridx_q     <= rc_l_oidx;
                   raux_q     <= rc_l_oaux;
                 end
-                st_q <= (prog_data_i[31:16] > 1) ? W_LD0 : W_PRE;
+                // Wave-40: prog_data_i[15:0] is the opcode opc_q is being
+                // latched with this cycle (opc_q itself is still stale).
+                st_q <= (prog_data_i[31:16] > 1) ? W_LD0 :
+                        ((WavePipeEn && f_pre_bypass(prog_data_i[15:0]))
+                         ? W_EX : W_PRE);
               end else begin
                 fast_q <= 1'b0;
                 st_q   <= (prog_data_i[31:16] > 1) ? W_LD0 : W_TY0A;
@@ -6353,7 +6386,10 @@ module g6lc_apu_shwave
               end
             end
             if (vk_q + 1 >= 16'(wc_q) - 1) begin
-              vk_q <= '0; st_q <= fast_q ? W_PRE : W_TY0A;
+              vk_q <= '0;
+              st_q <= fast_q ?
+                      ((WavePipeEn && f_pre_bypass(opc_q)) ? W_EX : W_PRE)
+                      : W_TY0A;
             end else begin
               vk_q <= vk_q + 1; st_q <= W_LD1;
             end
@@ -6450,7 +6486,7 @@ module g6lc_apu_shwave
           W_RW0: st_q <= W_RW1;
           W_RW1: begin
             wreg_q <= rm_idx[RI-1:0];
-            st_q <= W_PRE;
+            st_q <= (WavePipeEn && f_pre_bypass(opc_q)) ? W_EX : W_PRE;
           end
           W_RMC: begin
             vty_q[res_slot_q] <= rm_tid;
@@ -10527,7 +10563,33 @@ module g6lc_apu_shwave
               dmcol_q <= dmcol_q + 1; st_q <= W_DM0;
             end else st_q <= W_NEXT;
           end
-          W_WB2: st_q <= W_NEXT;            // second row written (port)
+          W_WB2: begin
+            // Wave-40 Cut-2A: fold W_NEXT's retire/advance + the
+            // pick>=0 scheduler pick straight to W_F0 on the 2-row
+            // (struct) writeback too — the row-1 rf_we already committed
+            // during this W_WB2 cycle, so only the retire moves one
+            // cycle earlier.  Same block as the W_WB single-row fold,
+            // minus the wb_la_fire_w cutover (N+1's shadow is re-tested
+            // at W_F0).  pick<0 / budget-overflow keep the W_NEXT path.
+            if (WavePipeEn && (pick_nq >= 0) &&
+                !(insns_q + 1 > ShaderBudget)) begin
+              pc_q[wave_q] <= pc_q[wave_q] + wc_q;
+              insns_q      <= insns_q + 1;
+              la_execw_q   <= wave_q;
+              xq_q         <= '0;
+              sg_fold_q    <= 1'b0; sg_lane_q <= 1'b0;
+              xsub_q       <= '0; xcall_q    <= '0;
+              ls_agg_q     <= 1'b0;
+              ds_v_q       <= 1'b0;
+              lb_v_q       <= 1'b0;
+              at_fwd_v_q   <= 1'b0;
+              if (pick_nq != int'(wave_q)) wsw_q <= wsw_q + 1'b1;
+              wave_q       <= RL'(pick_nq);
+              st_q         <= W_F0;
+            end else begin
+              st_q <= W_NEXT;
+            end
+          end
           W_WB: begin
             // CS-5 5A: fold W_NEXT's retire/advance plus the t_sched
             // pick>=0 branch into this cycle and go straight to W_F0,
@@ -10626,7 +10688,9 @@ module g6lc_apu_shwave
                 la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
                 la_d_q   <= LA_D_REQ;
                 la_l_vld <= 1'b0;
-                st_q <= W_PRE;
+                // Wave-40: wb_la_fire_w already implies WavePipeEn; skip
+                // the W_PRE bubble for bubble-only opcodes.
+                st_q <= f_pre_bypass(la_opc_l) ? W_EX : W_PRE;
               end else begin
                 st_q <= W_F0;
               end

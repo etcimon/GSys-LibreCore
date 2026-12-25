@@ -495,6 +495,8 @@ module g6lc_apu_vgsys
       // Wave-36: decoupled geometry front-end config bit (rides ApuCfg;
       // the cluster self-disables it when the effective pipe count <=1).
       .GeomFeEn(ApuCfg.GeomFeEn),
+      // Wave-39 Cut-3: elastic draw-descriptor queue config bit.
+      .DrawQueueEn(ApuCfg.DrawQueueEn),
       .ApuCfg(ApuCfg)) i_top (
       .clk_i(clk_i), .rst_ni(eng_rst_n), .testmode_i(testmode_i),
       .chain_valid_i(vw_chain_v), .chain_ready_o(vw_chain_rdy),

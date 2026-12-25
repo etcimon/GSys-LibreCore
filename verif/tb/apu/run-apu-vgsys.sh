@@ -60,7 +60,7 @@ build_vgsys() {
   "${APU_VERILATOR_FLAGS[@]}" "${VGSYS_INLINE[@]}" \
   -Wno-TIMESCALEMOD -Wno-UNUSED -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   -Wno-BLKSEQ \
-  -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
+  -Wno-SYNCASYNCNET -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY -Wno-UNSIGNED \
   "${VLTS[@]}" \
   -f "$ROOT/corev_apu/apu/Flist.apu_vgsys" \
   "$ROOT/verif/tb/apu/tb_g6lc_apu_vgsys.sv" \
@@ -77,6 +77,8 @@ build_vgsys() {
 full_params=()
 if [[ -n "${APU_VTX_ENTRIES:-}" ]]; then full_params+=("-GVtxCacheEntries=$APU_VTX_ENTRIES"); fi
 if [[ -n "${APU_ORDERED_QUADS:-}" ]]; then full_params+=("-GOrderedQuadsEn=$APU_ORDERED_QUADS"); fi
+# Wave-39: APU_DRAWQUEUE=1 enables the elastic draw-descriptor queue.
+if [[ -n "${APU_DRAWQUEUE:-}" ]]; then full_params+=("-GDrawQueueEn=$APU_DRAWQUEUE"); fi
 build_vgsys "" "$VGSYS_SPLIT" "${full_params[@]}"
 if [[ "$VGSYS_SPLIT" == 1 && "${VGSYS_NONEG:-0}" != 1 ]]; then
   build_vgsys "-ws0" 2 "${full_params[@]}"

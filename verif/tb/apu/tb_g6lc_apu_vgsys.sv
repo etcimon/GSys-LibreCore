@@ -27,7 +27,11 @@ module tb_g6lc_apu_vgsys
   parameter int unsigned Fixture = 0,
   // §14.1 NR1 burst mode: -GMpBurstEn=1 runs apmem gen_slots + objmem
   // read bursts end-to-end through the real memory port.  0 = single.
-  parameter bit MpBurstEn = 1'b1);
+  parameter bit MpBurstEn = 1'b1,
+  // Wave-39 Cut-3: -GDrawQueueEn=1 enables the 1-deep elastic
+  // draw-descriptor queue (g6lc_apu_drawq) on the cmdexec->rast seam
+  // end-to-end.  0 = legacy zero-latency handshake.
+  parameter bit DrawQueueEn = 1'b0);
   import g6lc_apu_bus_pkg::*;
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_vn_pkg::*;
@@ -41,6 +45,7 @@ module tb_g6lc_apu_vgsys
     g6lc_apu_cfg_pkg::apu_cfg_t cfg;
     cfg = g6lc_apu_cfg_pkg::ApuVenus;
     cfg.OrderedQuadsEn = OrderedQuadsEn;
+    cfg.DrawQueueEn    = DrawQueueEn;
     return cfg;
   endfunction
 
@@ -473,7 +478,7 @@ module tb_g6lc_apu_vgsys
   endtask
 
   always_comb begin
-    arsp = '0;
+    arsp[0] = '0;
     arsp[0].ar_ready = !r_act && !r_vld && !stall_ar;
     arsp[0].r_valid  = r_vld;
     arsp[0].r        = rch;
@@ -2180,7 +2185,7 @@ module tb_g6lc_apu_vgsys
                i_dut.gen_on.i_top.gen_on.i_pump.gen_on.state_q,
                i_dut.gen_on.i_top.gen_on.i_pump.gen_on.i_fr.gen_on.state_q,
                i_dut.gen_on.i_top.gen_on.i_exec.gen_on.state_q,
-               i_dut.gen_on.i_top.gen_on.i_rast.gen_on.st_q,
+               i_dut.gen_on.i_top.gen_on.i_rast.gen_on.g_pipe[0].i_rast.gen_on.st_q,
                i_dut.gen_on.i_top.gen_on.i_sh.gen_single.i_core0.gen_on.i_wave.gen_on.st_q,
                i_dut.gen_on.i_top.gen_on.i_xf.gen_on.state_q, ordered_batches);
     if (rst_ni && i_dut.gen_on.i_top.gen_on.rast_sh_v &&

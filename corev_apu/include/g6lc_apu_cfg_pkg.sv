@@ -989,6 +989,12 @@ package g6lc_apu_cfg_pkg;
     // (bit- and cycle-identical); Venus-only, self-disables when the
     // effective pipe count PW<=1.
     logic        GeomFeEn;
+    // Wave-39 Cut-3 elastic draw-descriptor queue (g6lc_apu_drawq in
+    // g6lc_apu_vgtop): a 1-deep buffer on the cmdexec->rast_cluster
+    // draw seam lets cmdexec decode/indirect-prefetch Draw D+1 while
+    // Draw D still rasterizes.  0 = legacy zero-latency handshake
+    // (bit- and cycle-identical); Enable-gated.
+    logic        DrawQueueEn;
     // CS-7 multi-outstanding per-port apmem: single-beat non-carve AXI
     // requests pipeline up to this many outstanding transactions per mp
     // port (same AXI id, AXI4 same-id in-order).  0->1, else {1,2,4}.
@@ -1781,6 +1787,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -2409,6 +2416,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -3041,6 +3049,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -3668,6 +3677,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -4295,6 +4305,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -4922,6 +4933,7 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
       TexUnitEn:          1'b0,
@@ -5124,6 +5136,11 @@ package g6lc_apu_cfg_pkg;
     c.VtxBurstEn      = 1'b1;
     c.RastPipes       = unsigned'(2);
     c.GeomFeEn        = 1'b1;
+    // Wave-40: keep the elastic draw queue opt-in — it cost ~42K cells for
+    // zero measured cycle delta on the vgsys suite (cmdexec is not the
+    // bottleneck).  DrawQueueEn stays legal and usable for draw-saturated
+    // workloads but is OFF on the shipped presets.
+    c.DrawQueueEn     = 1'b0;
     c.MemOutstPerPort = unsigned'(2);
     c.MemChannels     = unsigned'(1);
     c.TexUnitEn       = 1'b1;
@@ -5154,6 +5171,7 @@ package g6lc_apu_cfg_pkg;
     c.VtxBurstEn      = 1'b1;
     c.RastPipes       = unsigned'(4);
     c.GeomFeEn        = 1'b1;
+    c.DrawQueueEn     = 1'b0;   // opt-in only (see Perf note above)
     c.MemOutstPerPort = unsigned'(4);
     c.MemChannels     = unsigned'(2);
     c.TexUnitEn       = 1'b1;
@@ -5174,6 +5192,7 @@ package g6lc_apu_cfg_pkg;
     c.MemChannels = unsigned'(4);
     c.RastPipes   = unsigned'(8);
     c.GeomFeEn    = 1'b1;
+    c.DrawQueueEn = 1'b0;   // opt-in only (see Perf note above)
     c.TexUnits   = unsigned'(8);
     return c;
   endfunction
@@ -5310,6 +5329,9 @@ package g6lc_apu_cfg_pkg;
     // Wave-36: the decoupled geometry front-end needs the APU enabled;
     // with effective RastPipes<=1 the cluster self-disables it (PW>1).
     if (cfg.GeomFeEn && !cfg.Enable) return 1'b0;
+    // Wave-39: the elastic draw-descriptor queue sits on the enabled
+    // cmdexec->rast seam; with the APU off there is no draw stream.
+    if (cfg.DrawQueueEn && !cfg.Enable) return 1'b0;
     // Throughput group is Venus-only: any non-legacy value without VenusEn
     // is illegal; with VenusEn each knob must be inside its legal range.
     if (!cfg.VenusEn) begin
