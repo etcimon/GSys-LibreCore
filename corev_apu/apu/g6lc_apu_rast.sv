@@ -169,7 +169,24 @@ module g6lc_apu_rast
   // its own PipeId for tile ownership (PipeId==0 is a valid consumer).
   // Both default 0 -> legacy behaviour unchanged.
   parameter bit          GeomFeOnly = 1'b0,
-  parameter bit          PixBeMode  = 1'b0
+  parameter bit QuadPipeEn = 1'b0,
+  parameter bit InterpAheadEn = 1'b0,
+  parameter bit RopPipeEn = 1'b0,
+  parameter bit          PixBeMode  = 1'b0,
+  // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): overlaps a
+  // single-beat depth-attachment read with fragment interpolation so
+  // S_DZ_RD consumes a parked texel.  0 = legacy on-demand read.
+  parameter bit DepthPipeEn = 1'b0,
+  // Wave-N opt-in 8x8 fine tile distribution (TS=3) for >=4 pipes.
+  parameter bit TileFineEn = 1'b0,
+  // Cut-1 dedicated blend/RMW path: a blend-enabled UNORM8 colour
+  // attachment drains through a two-phase read-modify-write (FS-out read,
+  // packed-dst read, g6lc_apu_rop_blend) instead of the raw write.
+  parameter bit RopBlendEn = 1'b0,
+  // Cut-3 double-buffered VSO ring + async batch-header FIFO (GeomFeEn).
+  parameter bit BatPipeEn = 1'b0,
+  // Cut-4 coherent per-pipe 16-entry 64-bit tile read cache.
+  parameter bit TileRcacheEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -298,7 +315,10 @@ module g6lc_apu_rast
   input  logic              fe_prim_avail_i,
   input  apu_fe_prim_t      fe_prim_i,
   output logic              fe_clp_rd_o,
-  input  logic              fe_peers_clp_safe_i
+  input  logic              fe_peers_clp_safe_i,
+  // Cut-3 BatPipeEn consumer readiness: high while this consumer sits in
+  // S_FE_WAIT awaiting the next batch header from the cluster FIFO.
+  output logic              fe_need_bat_o
 );
   if (!Enable) begin : gen_off
     assign stat_o = '0;
@@ -321,6 +341,7 @@ module g6lc_apu_rast
     assign fe_tri_bcast_o = 1'b0; assign fe_prim_vld_o = 1'b0;
     assign fe_prim_o = '0; assign fe_prim_mask_o = '0;
     assign fe_prim_pop_o = 1'b0; assign fe_clp_rd_o = 1'b0;
+    assign fe_need_bat_o = 1'b0;
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | work_valid_i |
                     (|work_i) | (|rd_i) | (|desc_i) | (|push_n_i) |
@@ -380,6 +401,14 @@ module g6lc_apu_rast
     // FSI+FSO pair).  FSO stays single: its writer (shader) and reader
     // (ROP) are ordered by the deferred drain before each wave launch.
     localparam int unsigned OFF_FSI1 = (OFF_VTXC + VSB * VSTR + 63) & ~63; // 52224
+    // FP6 double-buffered FS-out: the deferred drain reads the frag bank
+    // the shader just wrote, so a second FSO window lets frag production
+    // run a full batch ahead without the single fso_q aliasing.  Bank 1
+    // reuses scratch the pixel pipe never touches: on PixBeMode the VSO
+    // record ring (9072..18287) is dead (vso_q is overwritten by the
+    // front-end peer's fe_vso_q); elsewhere 64 KiB..74 KiB sits inside
+    // the already-allocated 128 KiB APU_RAST_SCRATCH_BYTES window.
+    localparam int unsigned OFF_FSO1 = PixBeMode ? OFF_VSO : 32'h0001_0000;
 
     typedef enum logic [7:0] {
       S_IDLE,
@@ -576,7 +605,7 @@ module g6lc_apu_rast
 
     // ---- scratch ring bases (carved once) ------------------------------
     logic           scr_ok_q;
-    logic [31:0]    vsi_q, vso_q, fsi_q, fso_q, clp_q, ctp_q;
+    logic [31:0]    vsi_q, vso_q, vso0_q, fsi_q, fso_q, fso1_q, clp_q, ctp_q;
     logic [31:0]    fsi1_q;                 // FP6 frag-in bank-1 base
 
     // ---- memory-port sequencer ------------------------------------------
@@ -1028,6 +1057,96 @@ module g6lc_apu_rast
         3'd6:     f_dcmp = f_f32_lt(b, a) || (a == b); // GEQUAL
         default:  f_dcmp = 1'b1;                       // ALWAYS
       endcase
+    endfunction
+
+    // Wave-42 (Cut 1.2A): fast residual-Newton-Raphson 1/wsum.  For a
+    // normal finite FP32 x={s,exp,frac} the 256-entry LUT indexes the top-8
+    // fraction bits and returns round((2/m_mid - 1)*1024) with
+    // m_mid = 1+(idx+0.5)/256 the bucket-midpoint significand; the seed
+    // y0 = {sign, 253-exp, lut, 13'h0} is a ~9-bit-accurate reciprocal that
+    // three residual-NR steps on i_fma (y'=fma(y,fma(-x,y,1),y)) refine to
+    // full FP32 precision (2 steps leave rare 1-ULP double-rounding diffs).  rcp_fast_ok confines the fast path to the
+    // exponent range whose result stays normal (exp in [2,252]); every
+    // other exponent falls back to the i_dsq divider unchanged.
+    function automatic logic [9:0] f_rcp_lut(input logic [7:0] i);
+      case (i)
+        8'd0: f_rcp_lut = 10'd1020; 8'd1: f_rcp_lut = 10'd1012; 8'd2: f_rcp_lut = 10'd1004; 8'd3: f_rcp_lut = 10'd996;
+        8'd4: f_rcp_lut = 10'd989; 8'd5: f_rcp_lut = 10'd981; 8'd6: f_rcp_lut = 10'd973; 8'd7: f_rcp_lut = 10'd966;
+        8'd8: f_rcp_lut = 10'd958; 8'd9: f_rcp_lut = 10'd951; 8'd10: f_rcp_lut = 10'd943; 8'd11: f_rcp_lut = 10'd936;
+        8'd12: f_rcp_lut = 10'd929; 8'd13: f_rcp_lut = 10'd921; 8'd14: f_rcp_lut = 10'd914; 8'd15: f_rcp_lut = 10'd907;
+        8'd16: f_rcp_lut = 10'd900; 8'd17: f_rcp_lut = 10'd893; 8'd18: f_rcp_lut = 10'd886; 8'd19: f_rcp_lut = 10'd879;
+        8'd20: f_rcp_lut = 10'd872; 8'd21: f_rcp_lut = 10'd865; 8'd22: f_rcp_lut = 10'd859; 8'd23: f_rcp_lut = 10'd852;
+        8'd24: f_rcp_lut = 10'd845; 8'd25: f_rcp_lut = 10'd838; 8'd26: f_rcp_lut = 10'd832; 8'd27: f_rcp_lut = 10'd825;
+        8'd28: f_rcp_lut = 10'd819; 8'd29: f_rcp_lut = 10'd812; 8'd30: f_rcp_lut = 10'd806; 8'd31: f_rcp_lut = 10'd800;
+        8'd32: f_rcp_lut = 10'd793; 8'd33: f_rcp_lut = 10'd787; 8'd34: f_rcp_lut = 10'd781; 8'd35: f_rcp_lut = 10'd775;
+        8'd36: f_rcp_lut = 10'd768; 8'd37: f_rcp_lut = 10'd762; 8'd38: f_rcp_lut = 10'd756; 8'd39: f_rcp_lut = 10'd750;
+        8'd40: f_rcp_lut = 10'd744; 8'd41: f_rcp_lut = 10'd738; 8'd42: f_rcp_lut = 10'd732; 8'd43: f_rcp_lut = 10'd727;
+        8'd44: f_rcp_lut = 10'd721; 8'd45: f_rcp_lut = 10'd715; 8'd46: f_rcp_lut = 10'd709; 8'd47: f_rcp_lut = 10'd703;
+        8'd48: f_rcp_lut = 10'd698; 8'd49: f_rcp_lut = 10'd692; 8'd50: f_rcp_lut = 10'd687; 8'd51: f_rcp_lut = 10'd681;
+        8'd52: f_rcp_lut = 10'd675; 8'd53: f_rcp_lut = 10'd670; 8'd54: f_rcp_lut = 10'd665; 8'd55: f_rcp_lut = 10'd659;
+        8'd56: f_rcp_lut = 10'd654; 8'd57: f_rcp_lut = 10'd648; 8'd58: f_rcp_lut = 10'd643; 8'd59: f_rcp_lut = 10'd638;
+        8'd60: f_rcp_lut = 10'd633; 8'd61: f_rcp_lut = 10'd627; 8'd62: f_rcp_lut = 10'd622; 8'd63: f_rcp_lut = 10'd617;
+        8'd64: f_rcp_lut = 10'd612; 8'd65: f_rcp_lut = 10'd607; 8'd66: f_rcp_lut = 10'd602; 8'd67: f_rcp_lut = 10'd597;
+        8'd68: f_rcp_lut = 10'd592; 8'd69: f_rcp_lut = 10'd587; 8'd70: f_rcp_lut = 10'd582; 8'd71: f_rcp_lut = 10'd577;
+        8'd72: f_rcp_lut = 10'd572; 8'd73: f_rcp_lut = 10'd567; 8'd74: f_rcp_lut = 10'd562; 8'd75: f_rcp_lut = 10'd558;
+        8'd76: f_rcp_lut = 10'd553; 8'd77: f_rcp_lut = 10'd548; 8'd78: f_rcp_lut = 10'd543; 8'd79: f_rcp_lut = 10'd539;
+        8'd80: f_rcp_lut = 10'd534; 8'd81: f_rcp_lut = 10'd529; 8'd82: f_rcp_lut = 10'd525; 8'd83: f_rcp_lut = 10'd520;
+        8'd84: f_rcp_lut = 10'd516; 8'd85: f_rcp_lut = 10'd511; 8'd86: f_rcp_lut = 10'd507; 8'd87: f_rcp_lut = 10'd502;
+        8'd88: f_rcp_lut = 10'd498; 8'd89: f_rcp_lut = 10'd493; 8'd90: f_rcp_lut = 10'd489; 8'd91: f_rcp_lut = 10'd485;
+        8'd92: f_rcp_lut = 10'd480; 8'd93: f_rcp_lut = 10'd476; 8'd94: f_rcp_lut = 10'd472; 8'd95: f_rcp_lut = 10'd468;
+        8'd96: f_rcp_lut = 10'd463; 8'd97: f_rcp_lut = 10'd459; 8'd98: f_rcp_lut = 10'd455; 8'd99: f_rcp_lut = 10'd451;
+        8'd100: f_rcp_lut = 10'd447; 8'd101: f_rcp_lut = 10'd443; 8'd102: f_rcp_lut = 10'd438; 8'd103: f_rcp_lut = 10'd434;
+        8'd104: f_rcp_lut = 10'd430; 8'd105: f_rcp_lut = 10'd426; 8'd106: f_rcp_lut = 10'd422; 8'd107: f_rcp_lut = 10'd418;
+        8'd108: f_rcp_lut = 10'd414; 8'd109: f_rcp_lut = 10'd410; 8'd110: f_rcp_lut = 10'd407; 8'd111: f_rcp_lut = 10'd403;
+        8'd112: f_rcp_lut = 10'd399; 8'd113: f_rcp_lut = 10'd395; 8'd114: f_rcp_lut = 10'd391; 8'd115: f_rcp_lut = 10'd387;
+        8'd116: f_rcp_lut = 10'd383; 8'd117: f_rcp_lut = 10'd380; 8'd118: f_rcp_lut = 10'd376; 8'd119: f_rcp_lut = 10'd372;
+        8'd120: f_rcp_lut = 10'd369; 8'd121: f_rcp_lut = 10'd365; 8'd122: f_rcp_lut = 10'd361; 8'd123: f_rcp_lut = 10'd358;
+        8'd124: f_rcp_lut = 10'd354; 8'd125: f_rcp_lut = 10'd350; 8'd126: f_rcp_lut = 10'd347; 8'd127: f_rcp_lut = 10'd343;
+        8'd128: f_rcp_lut = 10'd340; 8'd129: f_rcp_lut = 10'd336; 8'd130: f_rcp_lut = 10'd333; 8'd131: f_rcp_lut = 10'd329;
+        8'd132: f_rcp_lut = 10'd326; 8'd133: f_rcp_lut = 10'd322; 8'd134: f_rcp_lut = 10'd319; 8'd135: f_rcp_lut = 10'd315;
+        8'd136: f_rcp_lut = 10'd312; 8'd137: f_rcp_lut = 10'd308; 8'd138: f_rcp_lut = 10'd305; 8'd139: f_rcp_lut = 10'd302;
+        8'd140: f_rcp_lut = 10'd298; 8'd141: f_rcp_lut = 10'd295; 8'd142: f_rcp_lut = 10'd292; 8'd143: f_rcp_lut = 10'd288;
+        8'd144: f_rcp_lut = 10'd285; 8'd145: f_rcp_lut = 10'd282; 8'd146: f_rcp_lut = 10'd279; 8'd147: f_rcp_lut = 10'd275;
+        8'd148: f_rcp_lut = 10'd272; 8'd149: f_rcp_lut = 10'd269; 8'd150: f_rcp_lut = 10'd266; 8'd151: f_rcp_lut = 10'd263;
+        8'd152: f_rcp_lut = 10'd259; 8'd153: f_rcp_lut = 10'd256; 8'd154: f_rcp_lut = 10'd253; 8'd155: f_rcp_lut = 10'd250;
+        8'd156: f_rcp_lut = 10'd247; 8'd157: f_rcp_lut = 10'd244; 8'd158: f_rcp_lut = 10'd241; 8'd159: f_rcp_lut = 10'd238;
+        8'd160: f_rcp_lut = 10'd235; 8'd161: f_rcp_lut = 10'd232; 8'd162: f_rcp_lut = 10'd229; 8'd163: f_rcp_lut = 10'd226;
+        8'd164: f_rcp_lut = 10'd223; 8'd165: f_rcp_lut = 10'd220; 8'd166: f_rcp_lut = 10'd217; 8'd167: f_rcp_lut = 10'd214;
+        8'd168: f_rcp_lut = 10'd211; 8'd169: f_rcp_lut = 10'd208; 8'd170: f_rcp_lut = 10'd205; 8'd171: f_rcp_lut = 10'd202;
+        8'd172: f_rcp_lut = 10'd200; 8'd173: f_rcp_lut = 10'd197; 8'd174: f_rcp_lut = 10'd194; 8'd175: f_rcp_lut = 10'd191;
+        8'd176: f_rcp_lut = 10'd188; 8'd177: f_rcp_lut = 10'd185; 8'd178: f_rcp_lut = 10'd183; 8'd179: f_rcp_lut = 10'd180;
+        8'd180: f_rcp_lut = 10'd177; 8'd181: f_rcp_lut = 10'd174; 8'd182: f_rcp_lut = 10'd172; 8'd183: f_rcp_lut = 10'd169;
+        8'd184: f_rcp_lut = 10'd166; 8'd185: f_rcp_lut = 10'd164; 8'd186: f_rcp_lut = 10'd161; 8'd187: f_rcp_lut = 10'd158;
+        8'd188: f_rcp_lut = 10'd156; 8'd189: f_rcp_lut = 10'd153; 8'd190: f_rcp_lut = 10'd150; 8'd191: f_rcp_lut = 10'd148;
+        8'd192: f_rcp_lut = 10'd145; 8'd193: f_rcp_lut = 10'd142; 8'd194: f_rcp_lut = 10'd140; 8'd195: f_rcp_lut = 10'd137;
+        8'd196: f_rcp_lut = 10'd135; 8'd197: f_rcp_lut = 10'd132; 8'd198: f_rcp_lut = 10'd130; 8'd199: f_rcp_lut = 10'd127;
+        8'd200: f_rcp_lut = 10'd124; 8'd201: f_rcp_lut = 10'd122; 8'd202: f_rcp_lut = 10'd119; 8'd203: f_rcp_lut = 10'd117;
+        8'd204: f_rcp_lut = 10'd115; 8'd205: f_rcp_lut = 10'd112; 8'd206: f_rcp_lut = 10'd110; 8'd207: f_rcp_lut = 10'd107;
+        8'd208: f_rcp_lut = 10'd105; 8'd209: f_rcp_lut = 10'd102; 8'd210: f_rcp_lut = 10'd100; 8'd211: f_rcp_lut = 10'd97;
+        8'd212: f_rcp_lut = 10'd95; 8'd213: f_rcp_lut = 10'd93; 8'd214: f_rcp_lut = 10'd90; 8'd215: f_rcp_lut = 10'd88;
+        8'd216: f_rcp_lut = 10'd86; 8'd217: f_rcp_lut = 10'd83; 8'd218: f_rcp_lut = 10'd81; 8'd219: f_rcp_lut = 10'd79;
+        8'd220: f_rcp_lut = 10'd76; 8'd221: f_rcp_lut = 10'd74; 8'd222: f_rcp_lut = 10'd72; 8'd223: f_rcp_lut = 10'd69;
+        8'd224: f_rcp_lut = 10'd67; 8'd225: f_rcp_lut = 10'd65; 8'd226: f_rcp_lut = 10'd63; 8'd227: f_rcp_lut = 10'd60;
+        8'd228: f_rcp_lut = 10'd58; 8'd229: f_rcp_lut = 10'd56; 8'd230: f_rcp_lut = 10'd54; 8'd231: f_rcp_lut = 10'd51;
+        8'd232: f_rcp_lut = 10'd49; 8'd233: f_rcp_lut = 10'd47; 8'd234: f_rcp_lut = 10'd45; 8'd235: f_rcp_lut = 10'd43;
+        8'd236: f_rcp_lut = 10'd41; 8'd237: f_rcp_lut = 10'd38; 8'd238: f_rcp_lut = 10'd36; 8'd239: f_rcp_lut = 10'd34;
+        8'd240: f_rcp_lut = 10'd32; 8'd241: f_rcp_lut = 10'd30; 8'd242: f_rcp_lut = 10'd28; 8'd243: f_rcp_lut = 10'd26;
+        8'd244: f_rcp_lut = 10'd24; 8'd245: f_rcp_lut = 10'd21; 8'd246: f_rcp_lut = 10'd19; 8'd247: f_rcp_lut = 10'd17;
+        8'd248: f_rcp_lut = 10'd15; 8'd249: f_rcp_lut = 10'd13; 8'd250: f_rcp_lut = 10'd11; 8'd251: f_rcp_lut = 10'd9;
+        8'd252: f_rcp_lut = 10'd7; 8'd253: f_rcp_lut = 10'd5; 8'd254: f_rcp_lut = 10'd3; 8'd255: f_rcp_lut = 10'd1;
+        default: f_rcp_lut = 10'd1;
+      endcase
+    endfunction
+
+    // y0 = sign | biased-exp (253-E) | {lut,13'h0}; the exponent field is
+    // only in normal range when f_rcp_fast_ok(x) — the result is ignored
+    // otherwise, so the seed need not clamp it.
+    function automatic logic [31:0] f_rcp_seed(input logic [31:0] x);
+      f_rcp_seed = {x[31], 8'(253 - x[30:23]), f_rcp_lut(x[22:15]), 13'h0};
+    endfunction
+
+    function automatic logic f_rcp_fast_ok(input logic [31:0] x);
+      f_rcp_fast_ok = (x[30:23] >= 8'd2) && (x[30:23] <= 8'd252);
     endfunction
 
     // attachment row pitch — the Xfer device-linear rule
@@ -1553,6 +1672,17 @@ module g6lc_apu_rast
     logic         wr_bank_q, pend_bank_q;
     logic         pend_v_q;                 // a launched wave awaits drain
     logic [6:0]   dnf_q;                    // pend batch frag count
+    logic [7:0]   pend_layer_q;             // FP6: pend batch primitive Layer[7:0]
+    // FP6 decoupled drain lifetime: once the pending wave's FS reports OK
+    // the frag batch is handed to i_drain and pend_* is released so frag
+    // production for the NEXT batch overlaps the read/write drain.
+    // drain_* owns the bank i_drain is actively reading; pend_* describes
+    // the wave still inside the shader — they may differ, which is the
+    // entire point of the decoupling (double-buffered frag banks).
+    logic         drain_v_q;                // i_drain owns a frag bank
+    logic         drain_bank_q;             // bank i_drain reads
+    logic [6:0]   drain_cnt_q;              // handed-off frag count
+    logic [7:0]   drain_layer_q;            // handed-off primitive Layer[7:0]
     st_e          dret_q;                   // drain return (S_FLUSH/S_FIN_OK)
     // ---- Wave-7 shared front-end broadcast + batch barrier ------------
     // PipeId==0: fe_src_q marks "this batch's gather/VS/TessGs front-end is
@@ -1617,17 +1747,33 @@ module g6lc_apu_rast
     // with the quad-FMA array (InterpFmaLanes>=4), so the fp3/fp4 lanes
     // it borrows always exist.  InterpPipeEn=0 or IFMA<4 -> legacy.
     wire          pipe4_w = InterpPipeEn && (InterpFmaLanes >= 4);
+    // Wave-42 (Cut 1.2A): fast residual-NR 1/wsum on i_fma under
+    // pipe4_w (6 FMAs over ik5,8..13 — still ~2x faster than i_dsq).  rcp_fast_w selects it at S_F_LE0 ik5 for normal finite
+    // WSUM (every other exponent keeps the i_dsq divider); rcp_y0_w is
+    // the combinational LUT seed = f_rcp_seed(WSUM), captured into rs_q
+    // and fed to NR-FMA#1 as y0.  rcp_fast_w is defined below (after
+    // help_q) once the defer predicate's inputs are in scope.
+    wire  [31:0]  rcp_y0_w   = f_rcp_seed(fma2_res);
     // CS-1b: two extra I2F converters let S_F_LE0 convert e1/e2 in
     // parallel with i_cvt's e0 at ik_q==0 instead of serializing three
     // CVT issues across ik0..ik2.  Identical fpnew_cast_multi
     // configuration to i_cvt; operands are the same
-    // 32'(e_q[i] >>> shf_q) edge values, stable for the whole state.
+    // 32'(e_q[i] >>> shf_q) edge values. With lookahead enabled, ik2/3
+    // reuse the converters for the following lane after ik1 consumes them.
     // (Placed below the e_q/shf_q declarations for slang
     // declaration-before-use.)  Instantiated only when
     // InterpPipeEn&&InterpFmaLanes>=4 so the InterpPipeEn=0 build keeps
     // zero extra cells.
     // Wave-38: i_cvt2/i_cvt3 are pixel-interpolation I2F lanes issued only
     // from S_F_LE0 — gate them off under GeomFeOnly as well.
+    // Interleave lane N+1 casts on the two otherwise idle side converters
+    // while N owns the FMA lanes. Only the next lane's results are buffered.
+    wire cast_pair, cast_last;
+    wire [31:0] ahead_edge [3];
+    logic [31:0] ahead_cv_q [3];
+    wire [31:0] side2_operand = cast_pair ? ahead_edge[0] :
+                               cast_last ? ahead_edge[2] : 32'(e_q[1] >>> shf_q);
+    wire [31:0] side3_operand = cast_pair ? ahead_edge[1] : 32'(e_q[2] >>> shf_q);
     if (HasPixBe && InterpPipeEn && (InterpFmaLanes >= 4)) begin : gen_cvt23
       fpnew_cast_multi #(
         .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),
@@ -1635,12 +1781,12 @@ module g6lc_apu_rast
         .TagType(logic), .AuxType(logic)
       ) i_cvt2 (
         .clk_i, .rst_ni,
-        .operands_i(32'(e_q[1] >>> shf_q)), .is_boxed_i(1'b1),
+        .operands_i(side2_operand), .is_boxed_i(1'b1),
         .rnd_mode_i(cv_rnd), .op_i(fpnew_pkg::I2F), .op_mod_i(1'b0),
         .src_fmt_i(fpnew_pkg::FP32), .dst_fmt_i(fpnew_pkg::FP32),
         .int_fmt_i(fpnew_pkg::INT32),
         .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-        .in_valid_i((st_q == S_F_LE0) && (ik_q == 5'd0)),
+        .in_valid_i((st_q == S_F_LE0 && ik_q <= 5'd1) || cast_pair || cast_last),
         .in_ready_o(), .flush_i(1'b0),
         .result_o(cv2_res), .status_o(),
         .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
@@ -1653,12 +1799,12 @@ module g6lc_apu_rast
         .TagType(logic), .AuxType(logic)
       ) i_cvt3 (
         .clk_i, .rst_ni,
-        .operands_i(32'(e_q[2] >>> shf_q)), .is_boxed_i(1'b1),
+        .operands_i(side3_operand), .is_boxed_i(1'b1),
         .rnd_mode_i(cv_rnd), .op_i(fpnew_pkg::I2F), .op_mod_i(1'b0),
         .src_fmt_i(fpnew_pkg::FP32), .dst_fmt_i(fpnew_pkg::FP32),
         .int_fmt_i(fpnew_pkg::INT32),
         .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-        .in_valid_i((st_q == S_F_LE0) && (ik_q == 5'd0)),
+        .in_valid_i((st_q == S_F_LE0 && ik_q <= 5'd1) || cast_pair || cast_last),
         .in_ready_o(), .flush_i(1'b0),
         .result_o(cv3_res), .status_o(),
         .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
@@ -1669,29 +1815,38 @@ module g6lc_apu_rast
       assign cv2_res = 32'h0;
       assign cv3_res = 32'h0;
     end
-    // Wave-6 pipe ownership: does this pipe rasterize the 16-row screen
-    // strip containing absolute pixel row y?  PipeCount==1 -> every row;
-    // PipeCount==2 -> strips alternate on y[4]; PipeCount==4 -> the SAME
-    // 16-row y[4] cadence as 2p (y[4]==PipeId[1]) so the X dimension can
-    // split each strip between two pipes (see f_pipe_owns_x).  Compile-
-    // time constant when PipeCount==1, so the partition logic
-    // synthesizes to nothing on the single-pipe path.
+    // Wave-N TileFineEn: opt-in 8x8 fine tile distribution.  TS is the
+    // tile-index LSB (pixel = 1<<TS): TS=3 -> 8-px tiles, TS=4 -> the
+    // legacy 16-px tiles.  Fine tiles engage only with >=4 pipes (the
+    // cfg legality already enforces !TileBufEn); PipeCount<4 or
+    // TileFineEn==0 folds TS back to 4 so every partition below is
+    // bit-identical to the legacy 16-px scheme.
+    localparam int unsigned TS      = (TileFineEn && PipeCount >= 4) ? 3 : 4;
+    localparam int unsigned TILE_PX = 1 << TS;
+    // Wave-6 pipe ownership: does this pipe rasterize the TILE_PX-row
+    // screen strip containing absolute pixel row y?  PipeCount==1 ->
+    // every row; PipeCount==2 -> strips alternate on y[TS]; PipeCount==4
+    // -> the SAME y[TS] cadence as 2p (y[TS]==PipeId[1]) so the X
+    // dimension can split each strip between two pipes (see
+    // f_pipe_owns_x).  Compile-time constant when PipeCount==1, so the
+    // partition logic synthesizes to nothing on the single-pipe path.
     function automatic logic f_pipe_owns_y(input logic [15:0] y);
       if (PipeCount <= 1)      f_pipe_owns_y = 1'b1;
-      else if (PipeCount == 2) f_pipe_owns_y = (y[4] == PipeId[0]);
-      else if (PipeCount == 4) f_pipe_owns_y = (y[4] == PipeId[1]);
-      else                     f_pipe_owns_y = (y[4] == PipeId[2]);
+      else if (PipeCount == 2) f_pipe_owns_y = (y[TS] == PipeId[0]);
+      else if (PipeCount == 4) f_pipe_owns_y = (y[TS] == PipeId[1]);
+      else                     f_pipe_owns_y = (y[TS] == PipeId[2]);
     endfunction
-    // Wave-9/Seam-1b: does this pipe rasterize the 16-px X tile containing
-    // absolute pixel column x?  PipeCount==4 partitions X on x[4] (the
-    // second dimension of the {y[4],x[4]} 16x16 grid); PipeCount==8 uses
-    // the finer x[5:4] field — four 16-px tiles per 64-px period, the
-    // pipe owning x[5:4]==PipeId[1:0].  PipeCount<=2 owns every column
-    // -> folds to constant 1'b1 (zero overhead).
+    // Wave-9/Seam-1b: does this pipe rasterize the TILE_PX-px X tile
+    // containing absolute pixel column x?  PipeCount==4 partitions X on
+    // x[TS] (the second dimension of the {y[TS],x[TS]} grid); PipeCount==8
+    // uses the finer x[TS+1:TS] field — four TILE_PX tiles per
+    // 4*TILE_PX-px period, the pipe owning x[TS+1:TS]==PipeId[1:0].
+    // PipeCount<=2 owns every column -> folds to constant 1'b1 (zero
+    // overhead).
     function automatic logic f_pipe_owns_x(input logic [15:0] x);
       if (PipeCount <= 2)      f_pipe_owns_x = 1'b1;
-      else if (PipeCount == 4) f_pipe_owns_x = (x[4] == PipeId[0]);
-      else                     f_pipe_owns_x = (x[5:4] == PipeId[1:0]);
+      else if (PipeCount == 4) f_pipe_owns_x = (x[TS] == PipeId[0]);
+      else                     f_pipe_owns_x = (x[TS+1:TS] == PipeId[1:0]);
     endfunction
     // Wave-7/9 early bbox cull: does this primitive's bbox [x0,x1]x[y0,y1]
     // intersect any 16-row strip (and, for PipeCount==4, any 16-px X tile)
@@ -1702,64 +1857,72 @@ module g6lc_apu_rast
     // others cull before the 14-cycle 1/area divide and the varying
     // reads.  Dead logic when PipeCount<=1 (always returns 1).
     // Seam-1b PipeCount==8 X-bbox ownership: does column range [x0,x1]
-    // intersect a 16-px tile whose within-64px tile index x[5:4] equals
-    // xid (the pipe's 2-bit X partition, PipeId[1:0] or pid[1:0])?
-    // Tile index t = x[15:4]; a tile is owned iff t[1:0]==xid.  The first
-    // owned tile at/after x0's tile is t0 + ((xid - t0[1:0]) mod 4) —
-    // exact, zero-division; owned iff that index <= x1's tile.
+    // intersect a TILE_PX-px tile whose within-period tile index
+    // x[TS+1:TS] equals xid (the pipe's 2-bit X partition,
+    // PipeId[1:0] or pid[1:0])?  Tile index t = x[15:TS]; a tile is owned
+    // iff t[1:0]==xid.  The first owned tile at/after x0's tile is
+    // t0 + ((xid - t0[1:0]) mod 4) — exact, zero-division; owned iff that
+    // index <= x1's tile.  t0/t1 are zero-extended to 16 bits so the same
+    // body covers TS=3 (13-bit index) and TS=4 (12-bit index).
     function automatic logic f_xbbox8(input logic [15:0] x0,
                                       input logic [15:0] x1,
                                       input logic [1:0]   xid);
-      logic [11:0] t0, t1;
+      logic [15:0] t0, t1;
       logic [1:0]  xd;
-      t0 = x0[15:4];
-      t1 = x1[15:4];
+      t0 = x0[15:TS];
+      t1 = x1[15:TS];
       xd = xid - t0[1:0];              // mod-4 tiles to next owned tile
-      f_xbbox8 = ({1'b0, t0} + {11'b0, xd}) <= {1'b0, t1};
+      f_xbbox8 = (t0 + {14'b0, xd}) <= t1;
     endfunction
     function automatic logic f_pipe_owns_bbox(input logic [15:0] x0,
                                               input logic [15:0] x1,
                                               input logic [15:0] y0,
                                               input logic [15:0] y1);
       if (PipeCount <= 1)      f_pipe_owns_bbox = 1'b1;
-      else if (PipeCount == 2) f_pipe_owns_bbox = (y1[15:4] > y0[15:4]) ||
-                                          (y0[4] == PipeId[0]);
+      else if (PipeCount == 2) f_pipe_owns_bbox = (y1[15:TS] > y0[15:TS]) ||
+                                          (y0[TS] == PipeId[0]);
       else if (PipeCount == 4) f_pipe_owns_bbox =
-          (((y1[15:4] > y0[15:4]) || (y0[4] == PipeId[1])) &&
-           ((x1[15:4] > x0[15:4]) || (x0[4] == PipeId[0])));
+          (((y1[15:TS] > y0[15:TS]) || (y0[TS] == PipeId[1])) &&
+           ((x1[15:TS] > x0[15:TS]) || (x0[TS] == PipeId[0])));
       else                     f_pipe_owns_bbox =
-          (((y1[15:4] > y0[15:4]) || (y0[4] == PipeId[2])) &&
+          (((y1[15:TS] > y0[15:TS]) || (y0[TS] == PipeId[2])) &&
            f_xbbox8(x0, x1, PipeId[1:0]));
     endfunction
-    // Wave-6: next 16-row strip boundary above the scan row sy_q (32-bit,
-    // overflow-safe); S_SCAN uses it to skip a non-owned strip wholesale.
-    wire [31:0] sy_strip_nxt_w = ({16'h0, sy_q} & ~32'hF) + 32'd16;
-    // Wave-9: next 16-px X-tile boundary above the scan column sx_q —
-    // S_SCAN uses it (PipeCount>2) to skip a non-owned X tile wholesale.
-    wire [31:0] sx_xtile_nxt_w = ({16'h0, sx_q} & ~32'hF) + 32'd16;
-    // Seam-1b PipeCount==8: jump straight to the next OWNED 16-px tile in
-    // one cycle (skips up to 3 non-owned tiles).  Owned X tiles sit at
-    // x[5:4]==PipeId[1:0] inside each 64-px period.  From a non-owned sx_q
-    // the forward tile distance (PipeId[1:0]-sx_q[5:4]) mod 4 is 1..3 —
-    // never 0, since this arm only runs when f_pipe_owns_x(sx_q) is false —
-    // and sx_q[5:4]+that distance is the owned tile's index within the
-    // period, wrapping to +4 (the next 64-px period) when it passes 3.
-    // Computed on the 64-aligned period base so the sum carries into the
-    // next period automatically; the result is a 16-px boundary, so S_SCAN
-    // resumes at pixel 0 of the owned tile and a target past bx1_q is
-    // caught by the >bx1_q row-exit.
-    wire [31:0] sx_pb8_w  = {16'h0, sx_q} & ~32'h3F;
+    // Wave-6: next TILE_PX-row strip boundary above the scan row sy_q
+    // (32-bit, overflow-safe); S_SCAN uses it to skip a non-owned strip
+    // wholesale.
+    wire [31:0] sy_strip_nxt_w = ({16'h0, sy_q} & ~32'(TILE_PX - 1)) +
+                                 32'(TILE_PX);
+    // Wave-9: next TILE_PX-px X-tile boundary above the scan column sx_q
+    // — S_SCAN uses it (PipeCount>2) to skip a non-owned X tile wholesale.
+    wire [31:0] sx_xtile_nxt_w = ({16'h0, sx_q} & ~32'(TILE_PX - 1)) +
+                                 32'(TILE_PX);
+    // Seam-1b PipeCount==8: jump straight to the next OWNED TILE_PX tile
+    // in one cycle (skips up to 3 non-owned tiles).  Owned X tiles sit at
+    // x[TS+1:TS]==PipeId[1:0] inside each 4*TILE_PX-px period (4 tiles of
+    // TILE_PX).  From a non-owned sx_q the forward tile distance
+    // (PipeId[1:0]-sx_q[TS+1:TS]) mod 4 is 1..3 — never 0, since this arm
+    // only runs when f_pipe_owns_x(sx_q) is false — and
+    // sx_q[TS+1:TS]+that distance is the owned tile's index within the
+    // period, wrapping to +4 (the next period) when it passes 3.  Computed
+    // on the period-aligned base so the sum carries into the next period
+    // automatically; the result is a TILE_PX boundary, so S_SCAN resumes
+    // at pixel 0 of the owned tile and a target past bx1_q is caught by
+    // the >bx1_q row-exit.
+    wire [31:0] sx_pb8_w  = {16'h0, sx_q} & ~32'(4 * TILE_PX - 1);
     // The mod-4 forward tile distance MUST be evaluated at 2 bits.  Wrapping
     // the raw subtract in the 3'() cast below sizes it to 3 bits, so a borrow
-    // (PipeId[1:0] < sx_q[5:4]) yields 7 not 3, overflowing sx_st_sum to 0 —
-    // sx_own8_w->0, sx_skip_w->0, sx_q<=0 and sy_q never advances (infinite
-    // re-scan).  Compute xd at [1:0] first (same pattern as f_xbbox8), then
-    // widen; st_sum stays in {0..7} so the 3-bit field never overflows.
-    wire [1:0]  sx_xd8    = PipeId[1:0] - sx_q[5:4];
-    wire [2:0]  sx_st_sum = 3'(sx_q[5:4]) + 3'(sx_xd8);
-    wire [31:0] sx_own8_w = sx_pb8_w + (32'(sx_st_sum) <<< 4);
-    // <=4 pipes keep the single-16px-tile step (x[4] alternates per tile);
-    // ==8 uses the multi-tile owned-tile jump.  Constant-folds per config.
+    // (PipeId[1:0] < sx_q[TS+1:TS]) yields 7 not 3, overflowing sx_st_sum to
+    // 0 — sx_own8_w->0, sx_skip_w->0, sx_q<=0 and sy_q never advances
+    // (infinite re-scan).  Compute xd at [1:0] first (same pattern as
+    // f_xbbox8), then widen; st_sum stays in {0..7} so the 3-bit field
+    // never overflows.
+    wire [1:0]  sx_xd8    = PipeId[1:0] - sx_q[TS+1:TS];
+    wire [2:0]  sx_st_sum = 3'(sx_q[TS+1:TS]) + 3'(sx_xd8);
+    wire [31:0] sx_own8_w = sx_pb8_w + (32'(sx_st_sum) <<< TS);
+    // <=4 pipes keep the single-TILE_PX-tile step (x[TS] alternates per
+    // tile); ==8 uses the multi-tile owned-tile jump.  Constant-folds per
+    // config.
     wire [31:0] sx_skip_w = (PipeCount == 8) ? sx_own8_w : sx_xtile_nxt_w;
     // ---- Wave-10B shared post-setup triangle broadcast --------------------
     // Broadcastable triangle topology: filled triangle list/strip/fan and
@@ -1802,13 +1965,13 @@ module g6lc_apu_rast
                                               input logic [15:0] x1,
                                               input logic [15:0] y0,
                                               input logic [15:0] y1);
-      if (PipeCount <= 2)      f_peer_owns_bbox = (y1[15:4] > y0[15:4]) ||
-                                          (y0[4] == pid[0]);
+      if (PipeCount <= 2)      f_peer_owns_bbox = (y1[15:TS] > y0[15:TS]) ||
+                                          (y0[TS] == pid[0]);
       else if (PipeCount == 4) f_peer_owns_bbox =
-          (((y1[15:4] > y0[15:4]) || (y0[4] == pid[1])) &&
-           ((x1[15:4] > x0[15:4]) || (x0[4] == pid[0])));
+          (((y1[15:TS] > y0[15:TS]) || (y0[TS] == pid[1])) &&
+           ((x1[15:TS] > x0[15:TS]) || (x0[TS] == pid[0])));
       else                     f_peer_owns_bbox =
-          (((y1[15:4] > y0[15:4]) || (y0[4] == pid[2])) &&
+          (((y1[15:TS] > y0[15:TS]) || (y0[TS] == pid[2])) &&
            f_xbbox8(x0, x1, pid[1:0]));
     endfunction
     // peer_mask_w[p] = pixel pipe p owns part of the current bbox — now
@@ -1865,6 +2028,20 @@ module g6lc_apu_rast
     // is the 0..3 lane cursor inside the block and help_q its flag
     logic [1:0]   lane_q;
     logic         help_q;
+    // Wave-42 (Cut 1.2A): NR-vs-divider select for S_F_LE0 ik5.  nr_defer_w
+    // mirrors the ik7 early-exit/defer predicate verbatim (dr_q/help_q are
+    // stable across the ik loop): fragments that would defer the divider
+    // wait to S_F_W1 keep i_dsq so their 1/wsum still overlaps downstream
+    // work; only fragments that would hard-stall on dq_ov at ik7 take the
+    // fixed-latency NR chain.  Declared here because help_q is only in
+    // scope from this point.
+    wire          nr_defer_w = !dr_q.da_valid || help_q || dr_q.fs_late ||
+                      (dr_q.da_valid && !help_q && !dr_q.fs_late &&
+                       (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT)) &&
+                       !dr_q.stencil_en && !dr_q.depth_bias_en &&
+                       (dr_q.msaa_samples <= 3'd1));
+    wire          rcp_fast_w = need_rs_w && f_rcp_fast_ok(fma2_res) &&
+                              !nr_defer_w;
     logic [15:0]  px_q, py_q;
     logic         front_q;                  // accepted prim's front bit
     // A1.3 (2026-10-16): front bit of the fragments currently in the
@@ -2238,12 +2415,14 @@ module g6lc_apu_rast
                                ? clr_rem_full : clr_to_4k;
     wire [31:0] clr_blen_w   = (clr_blen_a < 32'(ClearBurstBeats))
                                ? clr_blen_a : 32'(ClearBurstBeats);
-    // Wave-9: PipeCount>2 partitions each clear row into 16-px X tiles
-    // owned by x[4]==PipeId[0].  clr_bpp is in {1,2,4,8}, so a 16-px
-    // tile spans 2*clr_bpp 8-byte beats ({2,4,8,16}) — always a power of
-    // two, so beats never straddle a tile boundary and the beat index
-    // cx_q maps to pixel x = cx_q*(8/clr_bpp) (clr_ppb_w).
-    wire [4:0]  clr_tb_w    = 5'(2 * clr_bpp);          // beats / 16-px tile
+    // Wave-9/Wave-N: PipeCount>2 partitions each clear row into TILE_PX-px
+    // X tiles owned by x[TS+1:TS]==PipeId[1:0] (8p) / x[TS]==PipeId[0]
+    // (4p).  clr_bpp is in {1,2,4,8}, so a TILE_PX-px tile spans
+    // (TILE_PX/8)*clr_bpp 8-byte beats ({1,2,4,8} fine / {2,4,8,16}
+    // coarse) — always a power of two, so beats never straddle a tile
+    // boundary and the beat index cx_q maps to pixel x =
+    // cx_q*(8/clr_bpp) (clr_ppb_w).
+    wire [4:0]  clr_tb_w    = 5'((TILE_PX >> 3) * clr_bpp); // beats / tile
     wire [15:0] clr_tbmsk_w = 16'(clr_tb_w - 5'd1);      // low-bit tile mask
     wire [3:0]  clr_ppb_w   = (clr_bpp == 4'd1) ? 4'd8 :
                               (clr_bpp == 4'd2) ? 4'd4 :
@@ -2263,10 +2442,11 @@ module g6lc_apu_rast
                                ? (32'(clr_tb_w) - 32'(clr_bit_w))
                                : clr_blen_w;
     wire        clr_burst_go = (clr_blen_x_w >= 32'd2);
-    // Wave-6: next 16-row strip boundary above cy_q's strip (32-bit so a
-    // boundary past 65535 cannot wrap cy_q); used to skip a non-owned
-    // strip in one cycle.  Compile-time dead when PipeCount==1.
-    wire [31:0] clr_strip_nxt_w = ({16'h0, cy_q} & ~32'hF) + 32'd16;
+    // Wave-6: next TILE_PX-row strip boundary above cy_q's strip (32-bit
+    // so a boundary past 65535 cannot wrap cy_q); used to skip a
+    // non-owned strip in one cycle.  Compile-time dead when PipeCount==1.
+    wire [31:0] clr_strip_nxt_w = ({16'h0, cy_q} & ~32'(TILE_PX - 1)) +
+                                  32'(TILE_PX);
     // 32-bit clear pattern: an encoded color for 4 B formats, the
     // replicated sub-word channel bytes for R8/RG8, the raw word for
     // raw32, {u16,u16} for D16, {depth,stencil} for D24S8.  Every
@@ -2303,10 +2483,51 @@ module g6lc_apu_rast
     wire        fmt_ok   = clr_is_d
                            ? f_dfmt_ok(dr_q.da.fmt)
                            : f_cfmt_ok(dr_q.ca[0].fmt);
+    // ---- FP6 decoupled ROP drain cursor -------------------------------
+    // i_drain (g_drain below) walks the pending frag batch's FS-out
+    // records: index_o is the fragment under read/write, att_o the MRT
+    // attachment inside it.  The combiner write side (drain_write)
+    // selects that attachment's format/offset through pack_at; the
+    // normal S_ROP path keeps at_q.  pack_at collapses to at_q whenever
+    // the drain is not writing, so every ROP encode wire below is shared.
+    wire        drain_req, drain_read, drain_write, drain_busy, drain_done;
+    wire [5:0]  drain_index;
+    wire [2:0]  drain_att;
+    wire [127:0] drain_color;
+    // RopBlendEn dst read-modify-write sideband: drain_dst_req qualifies a
+    // drain_req as the packed-UNORM8 destination read (vs the FS-out
+    // colour record), drain_dst_data parks its single-beat response, and
+    // drain_dst_hazard_w stalls the DstWait issue while a same-coordinate
+    // combiner write is still in flight.  drain_blend_en_w marks the
+    // attachment currently being drained as blend-eligible.
+    wire        drain_dst_req, drain_dst_rsp, rcache_b_consume_w;
+    wire [63:0] drain_dst_data;
+    wire        drain_dst_hazard_w;
+    wire        xy_wr_hazard_w, xy_wr_full_w, xy_sb_empty_w;
+    // Skip the two-phase dst RMW read when all channels are masked off by
+    // colorWriteMask or VK_EXT_color_write_enable (rop_strb == 8'h00).
+    wire        drain_blend_en_w = RopBlendEn && dr_q.blend[drain_att].en &&
+                                   !dr_q.cwe_disable[drain_att] &&
+                                   (dr_q.blend[drain_att].mask != 4'h0);
+    wire [2:0]  pack_at = drain_write ? drain_att : at_q;
+    // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): a single
+    // outstanding single-beat depth-attachment read armed during fragment
+    // interpolation and consumed at S_DZ_RD.  dpipe_req/dpipe_read claim
+    // the shared mp aperture (below drain, above clear/wq/S_MPW);
+    // dpipe_hit_w/dpipe_rdata publish the parked texel; dpipe_busy marks
+    // an in-flight transaction for draw teardown.
+    wire        dpipe_req, dpipe_read, dpipe_hit_w, dpipe_busy, dpipe_fill_v;
+    wire [63:0] dpipe_rdata, dpipe_addr;
+    wire        dpipe_arm_w, dpipe_consume_w, dpipe_cancel_w;
+    wire        dpipe_port_free_w, dpipe_sel_w, dpipe_req_ready_w;
+    // Cut-4 coherent per-pipe tile read cache (g6lc_apu_tile_rcache):
+    wire        rcache_a_hit_w, rcache_b_hit_w;
+    wire [63:0] rcache_a_data_w, rcache_b_data_w;
+    wire        rcache_a_take_w, rcache_b_take_w;
     // pitch of the color attachment under the ROP cursor, and of the
     // depth attachment (early-Z)
-    wire [31:0] cpitch_w = f_pitch2(dr_q.ca[at_q].w,
-                                     f_cbpp(dr_q.ca[at_q].fmt));
+    wire [31:0] cpitch_w = f_pitch2(dr_q.ca[pack_at].w,
+                                     f_cbpp(dr_q.ca[pack_at].fmt));
     wire [31:0] dpitch_w = f_pitch2(
         dr_q.da.w, dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
                    ? 4'd2 : 4'd4);
@@ -2470,6 +2691,82 @@ module g6lc_apu_rast
     wire blk_hit_msaa = f_mlany(2'd0) || f_mlany(2'd1) ||
                         f_mlany(2'd2) || f_mlany(2'd3);
     wire blk_hit_eff = (dr_q.msaa_samples > 3'd1) ? blk_hit_msaa : blk_hit;
+
+    // One fall-through quad slot. Primitive coefficients cannot change until
+    // the walker and the queued and active contexts have all retired.
+    wire quad_mode = QuadPipeEn && HasPixBe && tri_bcast_topo_w && dr_q.msaa_samples <= 1;
+    typedef struct packed {
+      logic [15:0] x, y;
+      logic [3:0] mask;
+      logic [2:0][63:0] base;
+    } quad_t;
+    quad_t slot_q, active_q;
+    logic slot_valid_q, walk_q;
+    wire [3:0] quad_mask = {f_lcov(3), f_lcov(2), f_lcov(1), f_lcov(0)};
+    wire quad_t candidate = '{x:sx_q, y:sy_q, mask:quad_mask, base:{ec[2],ec[1],ec[0]}};
+    wire quad_t head_quad = slot_valid_q ? slot_q : candidate;
+    wire scan_skip_y = PipeCount > 1 && !f_pipe_owns_y(sy_q);
+    wire scan_skip_x = PipeCount > 2 && !f_pipe_owns_x(sx_q);
+    wire scan_wrap = sx_q > bx1_q || (scan_skip_x && sx_skip_w > {16'h0, bx1_q});
+    wire scan_end = scan_skip_y ? sy_strip_nxt_w > {16'h0, by1_q} :
+                    scan_wrap && sy_q >= by1_q;
+    wire scan_hit = !scan_skip_y && !scan_wrap && !scan_skip_x && blk_hit;
+    // Wave-N: the dual-quad pair may not straddle a TILE_PX boundary —
+    // sx_q[TS-1:0]==(TILE_PX-2) puts the +2 companion quad on the next
+    // tile (a different pipe's tile), so fall back to the +2 step and let
+    // the X-skip own the crossing.  TS=4 reproduces the legacy ==14 guard.
+    wire scan_pair = ScanQuadsPerClk >= 2 && !blk_hit && !blk_hit_nx &&
+                     sx_q + 16'd2 <= bx1_q &&
+                     !(PipeCount > 2 && sx_q[TS-1:0] == (TILE_PX - 2));
+    wire take_quad = quad_mode && st_q == S_SCAN && (slot_valid_q || scan_hit);
+    wire ahead_mode = quad_mode && InterpAheadEn && pipe4_w;
+    wire [1:0] next_lane = lane_q + 2'd1;
+    function automatic logic signed [63:0] f_active_edge(input int k, input logic [1:0] l);
+      return $signed(active_q.base[k]) + (l[0] ? -(64'(edy_q[k]) <<< 8) : 64'sd0)
+                                      + (l[1] ?  (64'(edx_q[k]) <<< 8) : 64'sd0);
+    endfunction
+    for (genvar k = 0; k < 3; k++) begin : g_ahead
+      assign ahead_edge[k] = 32'(f_active_edge(k, next_lane) >>> shf_q);
+    end
+    assign cast_pair = ahead_mode && st_q == S_F_LE0 && lane_q != 3 && ik_q == 2;
+    assign cast_last = ahead_mode && st_q == S_F_LE0 && lane_q != 3 && ik_q == 3;
+    logic ahead_valid_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        ahead_cv_q    <= '{default:'0};
+        ahead_valid_q <= 1'b0;
+        active_q      <= '0;
+        slot_q        <= '0;
+        slot_valid_q  <= 1'b0;
+        walk_q        <= 1'b0;
+      end else begin
+        if (cast_pair) begin
+          ahead_cv_q[0] <= cv2_res;
+          ahead_cv_q[1] <= cv3_res;
+        end
+        if (cast_last) begin
+          ahead_cv_q[2] <= cv2_res;
+          ahead_valid_q <= 1'b1;
+        end else if ((st_q inside {S_IDLE, S_FIN_BAD, S_PR_I0, S_PR_WAIT, S_F_LNEXT}) ||
+                     take_quad) begin
+          ahead_valid_q <= 1'b0;
+        end
+        if (st_q inside {S_IDLE, S_FIN_BAD, S_PR_I0, S_PR_WAIT}) begin
+          walk_q       <= 1'b0;
+          slot_valid_q <= 1'b0;
+        end else if (take_quad) begin
+          active_q     <= head_quad;
+          walk_q       <= !scan_end;
+          slot_valid_q <= 1'b0;
+        end else if (walk_q && scan_end) begin
+          walk_q <= 1'b0;
+        end else if (walk_q && scan_hit && !slot_valid_q) begin
+          slot_q       <= candidate;
+          slot_valid_q <= 1'b1;
+        end
+      end
+    end
+
     // f_mscov_nx(cov, from): lowest set-bit index >= `from`, or 4 when
     // none — the S_MSD_* sample cursor advance.  cov already has the
     // s < msaa_samples mask applied, so uncovered/extra samples read 0.
@@ -2547,16 +2844,219 @@ module g6lc_apu_rast
         default: return {14'h0, x, 2'b0};
       endcase
     endfunction
-    wire [15:0] fr_px = fsxy_q[pend_bank_q][r_q][15:0];
-    wire [15:0] fr_py = fsxy_q[pend_bank_q][r_q][31:16];
-    wire [31:0] ca_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.ca[at_q].layer_bytes);
+    // Keep one FSO allocation live until the final write has entered the
+    // combiner. No shader re-launch or bank reuse before S_FS_WAIT retires.
+    logic shv_q;
+    localparam bit HasDrain = HasPixBe && RopPipeEn && RopFastEn && RopWcEn;
+    // Wave-N Early-Z depth prefetch: only pixel pipes (HasPixBe) run the
+    // fragment/depth path, so the GeomFeOnly producer never instantiates it.
+    localparam bit HasDepthPipe = HasPixBe && DepthPipeEn;
+    localparam bit HasTileRcache = HasPixBe && TileRcacheEn;
+    // Per-attachment colour legality for the deferred drain.  With
+    // RopBlendEn==0 only blend-disabled attachments qualify — the drain
+    // issues raw FS-out -> combiner writes with no blend hardware — so
+    // ca_blend_ok_w folds to !blend.en and the drain_mode mask below is
+    // bit-identical to the legacy ca_blend_mask_w check.  With
+    // RopBlendEn==1 a blend-enabled attachment additionally qualifies when
+    // its format is a packed UNORM8 the dedicated g6lc_apu_rop_blend ALU
+    // handles and every factor/op stays inside the non-dual-source Vulkan
+    // set (factor <= 14 rejects the SRC1_* codes 15..18; op <= 4 bounds
+    // the five VkBlendOps).  Early-Z (da_valid) and multi-attachment
+    // (ca_valid != 1) draws qualify — i_drain walks each valid attachment
+    // via att_o.
+    logic [7:0] ca_blend_ok_w;
+    always_comb begin
+      ca_blend_ok_w = 8'h00;
+      for (int a = 0; a < 8; a++) begin
+        ca_blend_ok_w[a] = !dr_q.blend[a].en ||
+            (RopBlendEn &&
+             (dr_q.ca[a].fmt == 8'(APU_IMG_FMT_R8G8B8A8_UNORM) ||
+              dr_q.ca[a].fmt == 8'(APU_IMG_FMT_B8G8R8A8_UNORM)) &&
+             dr_q.blend[a].src_c <= 5'd14 && dr_q.blend[a].dst_c <= 5'd14 &&
+             dr_q.blend[a].src_a <= 5'd14 && dr_q.blend[a].dst_a <= 5'd14 &&
+             dr_q.blend[a].op_c <= 3'd4 && dr_q.blend[a].op_a <= 3'd4);
+      end
+    end
+    wire drain_mode = HasDrain && tri_bcast_topo_w && !dr_q.fs_ordered &&
+                      !dr_q.fs_late && !dr_q.logic_op_en &&
+                      dr_q.msaa_samples <= 1 && (dr_q.ca_valid != 8'h0) &&
+                      ((dr_q.ca_valid & ~ca_blend_ok_w) == 8'h0) && !dr_q.no_fs;
+    // Handoff fires the moment the pending batch's FS wave reports OK and
+    // no drain is active — frag production need not route through
+    // S_FS_WAIT to release pend_*, so the drain overlaps the next batch.
+    wire drain_handoff = drain_mode && pend_v_q && fshd_q &&
+                         fsdp_q.code == APU_SH_DONE_OK && !drain_v_q &&
+                         !(st_q inside {S_IDLE, S_FIN_BAD});
+    // Double-buffered FS-out: bank 1 writes/reads the alternate window
+    // (fso1_q) so the drain of one batch never aliases the shader's
+    // FS-out writes for the next.  Single-bank/legacy keeps fso_q.
+    wire [31:0] fso_wr_w    = (HasDrain && drain_mode && wr_bank_q)
+                              ? fso1_q : fso_q;
+    wire [31:0] fso_drain_w = drain_bank_q ? fso1_q : fso_q;
+    // frag coordinate of the record i_drain is currently reading — the
+    // (px,py) the xy scoreboard tracks for the ready-to-use hazard seam.
+    wire [15:0] dpx_w = fsxy_q[drain_bank_q][drain_index][15:0];
+    wire [15:0] dpy_w = fsxy_q[drain_bank_q][drain_index][31:16];
+    wire        xy_hazard_w;
+    if (HasDrain) begin : g_drain
+      // Decoupled drain lifetime: snapshot the handed-off pending batch
+      // into drain_*; release drain_v_q when i_drain reports done, on a
+      // fault (once the in-flight read has retired), or back at IDLE.
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          drain_v_q     <= 1'b0;
+          drain_bank_q  <= 1'b0;
+          drain_cnt_q   <= '0;
+          drain_layer_q <= '0;
+        end else begin
+          if (drain_handoff) begin
+            drain_v_q     <= 1'b1;
+            drain_bank_q  <= pend_bank_q;
+            drain_cnt_q   <= dnf_q;
+            drain_layer_q <= pend_layer_q;
+          end
+          if (drain_done || st_q == S_IDLE ||
+              (st_q == S_FIN_BAD && !drain_busy))
+            drain_v_q <= 1'b0;
+        end
+      end
+      g6lc_apu_rop_pipe i_drain (
+        .clk_i, .rst_ni, .start_i(drain_handoff),
+        // never drop drain_read mid-request: a fault/IDLE retires the
+        // pipe only once the outstanding FS-out read has completed.
+        // count_i must be the handing-off batch's frag count on the
+        // start_i cycle itself: drain_cnt_q is only latched <= dnf_q at
+        // this same edge, so sampling it here would read the PREVIOUS
+        // drain's count (0 on the first handoff -> i_drain sees
+        // count_i==0 and jumps straight to Done, dropping every pixel).
+        // dnf_q still holds the pending batch's count this cycle; once
+        // registered drain_cnt_q carries it for the rest of the drain.
+        .retire_i(drain_done || (st_q == S_FIN_BAD && !drain_read) ||
+                  st_q == S_IDLE),
+        .count_i(drain_handoff ? dnf_q : drain_cnt_q),
+        .ca_valid_i(dr_q.ca_valid),
+        .index_o(drain_index), .att_o(drain_att),
+        .helper_i(fs_help_q[drain_bank_q][drain_index]),
+        // the mp aperture is one-outstanding: the drain only requests
+        // while no depth prefetch holds it.  dpipe_busy (registered
+        // Request||Read) is used rather than the combinational
+        // dpipe_req&&dpipe_read so this port_free has no comb path back
+        // through dpipe_port_free_w->drain_req (UNOPTFLAT); the single
+        // Idle-arm transient resolves through the mux's drain priority.
+        // dpipe_busy ties to 0 when HasDepthPipe==0 (legacy no-op).
+        .port_free_i(st_q != S_MPW && !dpipe_busy),
+        .req_ready_i(mp_req_ready_i),
+        .req_valid_o(drain_req), .reading_o(drain_read),
+        .rsp_valid_i(mp_rsp_valid_i), .rsp_last_i(mp_rsp_i.last),
+        .rsp_data_i(mp_rsp_i.rdata), .color_o(drain_color),
+        .blend_en_i(drain_blend_en_w), .dst_hazard_i(drain_dst_hazard_w),
+        .dst_hit_i(rcache_b_take_w), .dst_hit_data_i(rcache_b_data_w),
+        .dst_req_o(drain_dst_req), .dst_rsp_o(drain_dst_rsp),
+        .dst_hit_take_o(rcache_b_consume_w),
+        .dst_data_o(drain_dst_data),
+        .write_valid_o(drain_write), .write_ready_i(wc_pix_ready),
+        .busy_o(drain_busy), .done_o(drain_done));
+      // In-flight drain coordinate scoreboard: pushed once per FSO record
+      // read (!drain_dst_req keeps 1:1 push/pop under RopBlendEn), popped
+      // when its combiner write retires, cleared at draw boundaries.
+      g6lc_apu_xy_scoreboard #(.Entries(4)) u_xy_sb (
+        .clk_i, .rst_ni,
+        .push_i(drain_req && !drain_dst_req && mp_req_ready_i),
+        .pop_i(drain_write && wc_pix_ready),
+        .clear_i(st_q inside {S_IDLE, S_FIN_BAD}),
+        .push_x_i(dpx_w), .push_y_i(dpy_w),
+        .push_tag_i(3'b0), .probe_tag_i(3'b0),
+        .probe_x_i(px_q),   .probe_y_i(py_q),
+        .hazard_o(xy_hazard_w), .full_o(), .empty_o(xy_sb_empty_w));
+      // Write-side colour hazard for the blend dst read (RAW): a
+      // drain_write accepted into the combiner can still be in flight on
+      // rop_mp_* when a later same-coordinate dst read issues on mp_req_o.
+      // u_xy_wr_sb tracks the (x,y) of every combiner-accepted colour
+      // write and is bulk-cleared once the combiner reports fully drained
+      // (or at draw boundaries), so only genuinely-overlapping reads
+      // stall.  The !wr_push_w guard on the idle clear keeps a just-
+      // accepted write from being dropped the same cycle the combiner
+      // still reports idle — u_xy_sb prioritises clear over push, so the
+      // clear must not fire concurrently with the push it would erase.
+      wire wr_push_w  = drain_write && wc_pix_ready;
+      wire wr_clear_w = (st_q inside {S_IDLE, S_FIN_BAD}) ||
+                        (wc_idle_raw && !wr_push_w);
+      // Keep-newest write scoreboard: on a push while full, pop the
+      // oldest entry the same cycle so the table always holds the most
+      // recent writes — exactly the ones still able to sit uncommitted
+      // in the combiner.  Entries=64 covers the combiner's worst-case
+      // in-flight window (collect+drain banks <=16 beats, <=2 merged
+      // pixels/beat -> <=32 writes) with margin, so xy_wr_hazard_w is a
+      // precise RAW check and no conservative full-table stall is needed.
+      g6lc_apu_xy_scoreboard #(.Entries(64)) u_xy_wr_sb (
+        .clk_i, .rst_ni,
+        .push_i(wr_push_w), .pop_i(wr_push_w && xy_wr_full_w),
+        .clear_i(wr_clear_w),
+        // Key by 64-bit beat X-pair ({x[15:1],1'b0}) + attachment tag so a
+        // DRAM dst-read miss never fetches an 8B beat whose companion pixel
+        // still sits uncommitted in u_rop_wc (preserving u_tile_rcache fill
+        // coherence).  Coherent rcache hits bypass dst_hazard_i in i_drain.
+        .push_x_i({dpx_w[15:1], 1'b0}), .push_y_i(dpy_w),
+        .push_tag_i(drain_att), .probe_tag_i(drain_att),
+        .probe_x_i({dpx_w[15:1], 1'b0}), .probe_y_i(dpy_w),
+        .hazard_o(xy_wr_hazard_w), .full_o(xy_wr_full_w), .empty_o());
+      // RAW hazard for the blend dst read: stall only when the probed
+      // fragment coordinate is itself among the still-recent writes.
+      // (!wq_empty_w && !RopWcEn) covers a legacy non-combiner write path.
+      assign drain_dst_hazard_w = xy_wr_hazard_w ||
+                                  (!wq_empty_w && !RopWcEn);
+    end else begin : g_no_drain
+      assign drain_req = 1'b0;
+      assign drain_read = 1'b0;
+      assign drain_write = 1'b0;
+      assign drain_busy = 1'b0;
+      assign drain_done = 1'b0;
+      assign drain_index = '0;
+      assign drain_att = '0;
+      assign drain_color = '0;
+      assign drain_dst_req = 1'b0;
+      assign drain_dst_rsp = 1'b0;
+      assign rcache_b_consume_w = 1'b0;
+      assign drain_dst_data = '0;
+      assign drain_dst_hazard_w = 1'b0;
+      assign drain_layer_q = '0;
+      assign drain_v_q = 1'b0;
+      assign drain_bank_q = 1'b0;
+      assign drain_cnt_q = '0;
+      assign xy_hazard_w = 1'b0;
+      assign xy_wr_hazard_w = 1'b0;
+      assign xy_wr_full_w = 1'b0;
+      assign xy_sb_empty_w = 1'b1;
+    end
+    wire [5:0] pack_index = drain_write ? drain_index : r_q;
+    // frag coordinate: the drain reads its OWN bank (drain_bank_q), the
+    // normal ROP drain reads the pending bank (pend_bank_q).
+    wire [15:0] fr_px = fsxy_q[drain_write ? drain_bank_q : pend_bank_q][pack_index][15:0];
+    wire [15:0] fr_py = fsxy_q[drain_write ? drain_bank_q : pend_bank_q][pack_index][31:16];
+    wire [31:0] ca_layer_off_w = f_mul8_sa(drain_write ? drain_layer_q : prim_layer_q[7:0],
+                                           dr_q.ca[pack_at].layer_bytes);
     wire [31:0] da_layer_off_w = f_mul8_sa(prim_layer_q[7:0], dr_q.da.layer_bytes);
     wire [63:0] dz_da_addr_w   = {32'h0, dr_q.da.base + da_layer_off_w + f_mul13_sa(py_q[12:0], dpitch_w) +
                                   ((dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ? {15'h0, px_q, 1'b0} : {14'h0, px_q, 2'b0}) & ~32'd7)};
     wire [63:0] rop_da_addr_w  = {32'h0, dr_q.da.base + da_layer_off_w + f_mul13_sa(fr_py[12:0], dpitch_w) +
                                   ((dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ? {15'h0, fr_px, 1'b0} : {14'h0, fr_px, 2'b0}) & ~32'd7)};
-    wire [63:0] rop_ca_addr_w  = {32'h0, dr_q.ca[at_q].base + ca_layer_off_w + f_mul13_sa(fr_py[12:0], cpitch_w) +
-                                  (f_x_bpp(fr_px, f_cbpp(dr_q.ca[at_q].fmt)) & ~32'd7)};
+    wire [63:0] rop_ca_addr_w  = {32'h0, dr_q.ca[pack_at].base + ca_layer_off_w + f_mul13_sa(fr_py[12:0], cpitch_w) +
+                                  (f_x_bpp(fr_px, f_cbpp(dr_q.ca[pack_at].fmt)) & ~32'd7)};
+    // Dedicated drain colour address for the blend dst read.  Unlike
+    // rop_ca_addr_w (which follows pack_at/pend_bank outside Write) this
+    // is pinned to the drain's own bank/layer/attachment and the current
+    // drain fragment coordinate, so it stays valid and stable through the
+    // whole Read->DstWait->DstRequest->DstRead->Write sequence.  Only a
+    // UNORM8 attachment reaches it (ca_blend_ok_w), so f_cbpp is 4 and the
+    // 8-byte alignment keeps the single-beat read on the pixel's beat.
+    wire [31:0] dcpitch_w  = f_pitch2(dr_q.ca[drain_att].w,
+                                      f_cbpp(dr_q.ca[drain_att].fmt));
+    wire [31:0] dclayer_off_w = f_mul8_sa(drain_layer_q,
+                                          dr_q.ca[drain_att].layer_bytes);
+    wire [63:0] drain_ca_addr_w = {32'h0,
+        dr_q.ca[drain_att].base + dclayer_off_w +
+        f_mul13_sa(dpy_w[12:0], dcpitch_w) +
+        (f_x_bpp(dpx_w, f_cbpp(dr_q.ca[drain_att].fmt)) & ~32'd7)};
     // ---- MSAA Stage C: per-sample depth addressing --------------------
     // Sample-planar layout (Stage A): within an array layer the samples
     // are contiguous planes, plane_bytes = layer_bytes >> samples
@@ -2723,21 +3223,21 @@ module g6lc_apu_rast
     // gen_stat pixel-count term (the write never enters S_ROP_WR).
     wire        r2_wr_fold_w;
     wire [3:0][31:0] rop_src_w;
-    wire [7:0] rop_b0 = f_enc8(dr_q.ca[at_q].fmt, 2'd0, rop_src_w[0]);
-    wire [7:0] rop_b1 = f_enc8(dr_q.ca[at_q].fmt, 2'd1, rop_src_w[1]);
-    wire [7:0] rop_b2 = f_enc8(dr_q.ca[at_q].fmt, 2'd2, rop_src_w[2]);
+    wire [7:0] rop_b0 = f_enc8(dr_q.ca[pack_at].fmt, 2'd0, rop_src_w[0]);
+    wire [7:0] rop_b1 = f_enc8(dr_q.ca[pack_at].fmt, 2'd1, rop_src_w[1]);
+    wire [7:0] rop_b2 = f_enc8(dr_q.ca[pack_at].fmt, 2'd2, rop_src_w[2]);
     // alphaToOne replaces output alpha with 1.0f before format encode
-    wire [7:0] rop_b3 = f_enc8(dr_q.ca[at_q].fmt, 2'd3,
+    wire [7:0] rop_b3 = f_enc8(dr_q.ca[pack_at].fmt, 2'd3,
                                dr_q.alpha_to_one ? 32'h3F800000 : rop_src_w[3]);
     // sub-word pixels replicate their bytes across the 32-bit write
     // half so whichever 8 B lanes the strobes enable carry the pixel
-    wire [31:0] rop_pix = f_is_raw32(dr_q.ca[at_q].fmt)
+    wire [31:0] rop_pix = f_is_raw32(dr_q.ca[pack_at].fmt)
         ? rop_src_w[0]
-        : f_cbpp(dr_q.ca[at_q].fmt) == 4'd1
+        : f_cbpp(dr_q.ca[pack_at].fmt) == 4'd1
         ? {4{rop_b0}}
-        : f_cbpp(dr_q.ca[at_q].fmt) == 4'd2
+        : f_cbpp(dr_q.ca[pack_at].fmt) == 4'd2
         ? {2{rop_b1, rop_b0}}
-        : f_is_bgr(dr_q.ca[at_q].fmt)
+        : f_is_bgr(dr_q.ca[pack_at].fmt)
         ? {rop_b3, rop_b0, rop_b1, rop_b2}
         : {rop_b3, rop_b2, rop_b1, rop_b0};
     // RGBA16F (bpp 8): the pixel is a whole 8 B beat — four fp16
@@ -2773,38 +3273,38 @@ module g6lc_apu_rast
     // byte strobes for the pixel under the ROP cursor.  colorWriteMask
     // names logical channels (R,G,B,A); f_cbyte gives each channel's
     // byte in the attachment's order, so BGRA swaps the R and B strobes.
-    wire [3:0] rop_msk = f_is_raw32(dr_q.ca[at_q].fmt)
-        ? {4{dr_q.blend[at_q].mask[0]}}
-        : f_is_bgr(dr_q.ca[at_q].fmt)
-        ? {dr_q.blend[at_q].mask[3], dr_q.blend[at_q].mask[0],
-           dr_q.blend[at_q].mask[1], dr_q.blend[at_q].mask[2]}
-        : dr_q.blend[at_q].mask;
+    wire [3:0] rop_msk = f_is_raw32(dr_q.ca[pack_at].fmt)
+        ? {4{dr_q.blend[pack_at].mask[0]}}
+        : f_is_bgr(dr_q.ca[pack_at].fmt)
+        ? {dr_q.blend[pack_at].mask[3], dr_q.blend[pack_at].mask[0],
+           dr_q.blend[pack_at].mask[1], dr_q.blend[pack_at].mask[2]}
+        : dr_q.blend[pack_at].mask;
     // rop_pmask: per-byte-lane write mask inside the pixel, in
     // attachment byte order.  For the sub-word formats only the
     // existing components' mask bits apply — R8 keeps mask[0], RG8
     // keeps mask[1:0]; B/A bits name components the format lacks.
     // RGBA16F channels are fp16 pairs: mask bit c enables both bytes
     // of channel c (the pixel is the whole beat, lane is always 0).
-    wire [7:0] rop_pmask_raw = f_cbpp(dr_q.ca[at_q].fmt) == 4'd1
-        ? {7'h0, dr_q.blend[at_q].mask[0]}
-        : f_cbpp(dr_q.ca[at_q].fmt) == 4'd2
-        ? {6'h0, dr_q.blend[at_q].mask[1:0]}
-        : f_cbpp(dr_q.ca[at_q].fmt) == 4'd8
-        ? {dr_q.blend[at_q].mask[3], dr_q.blend[at_q].mask[3],
-           dr_q.blend[at_q].mask[2], dr_q.blend[at_q].mask[2],
-           dr_q.blend[at_q].mask[1], dr_q.blend[at_q].mask[1],
-           dr_q.blend[at_q].mask[0], dr_q.blend[at_q].mask[0]}
+    wire [7:0] rop_pmask_raw = f_cbpp(dr_q.ca[pack_at].fmt) == 4'd1
+        ? {7'h0, dr_q.blend[pack_at].mask[0]}
+        : f_cbpp(dr_q.ca[pack_at].fmt) == 4'd2
+        ? {6'h0, dr_q.blend[pack_at].mask[1:0]}
+        : f_cbpp(dr_q.ca[pack_at].fmt) == 4'd8
+        ? {dr_q.blend[pack_at].mask[3], dr_q.blend[pack_at].mask[3],
+           dr_q.blend[pack_at].mask[2], dr_q.blend[pack_at].mask[2],
+           dr_q.blend[pack_at].mask[1], dr_q.blend[pack_at].mask[1],
+           dr_q.blend[pack_at].mask[0], dr_q.blend[pack_at].mask[0]}
         : {4'h0, rop_msk};
-    // VK_EXT_color_write_enable: cwe_disable[at_q]=1 gates all color byte writes to zero
-    wire [7:0] rop_pmask = dr_q.cwe_disable[at_q] ? 8'h00 : rop_pmask_raw;
+    // VK_EXT_color_write_enable: cwe_disable[pack_at]=1 gates all color byte writes to zero
+    wire [7:0] rop_pmask = dr_q.cwe_disable[pack_at] ? 8'h00 : rop_pmask_raw;
     // byte lane of the pixel inside its 8 B write word: (x*bpp) mod 8
     wire [2:0] rop_lane =
-        (32'(fr_px) * 32'(f_cbpp(dr_q.ca[at_q].fmt))) & 7;
+        (32'(fr_px) * 32'(f_cbpp(dr_q.ca[pack_at].fmt))) & 7;
     wire [7:0] rop_strb = ({1'b0, rop_pmask} << rop_lane);
     // VkLogicOp (1B/2B/4B integer and linear UNORM attachments)
-    wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[at_q].fmt) &&
-                    dr_q.ca[at_q].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
-                    (f_cbpp(dr_q.ca[at_q].fmt) <= 4'd4);
+    wire lop_on_w = dr_q.logic_op_en && !f_is_srgb(dr_q.ca[pack_at].fmt) &&
+                    dr_q.ca[pack_at].fmt != 8'(APU_IMG_FMT_R32_SFLOAT) &&
+                    (f_cbpp(dr_q.ca[pack_at].fmt) <= 4'd4);
     // Wave-33 33A fold predicate: at S_ROP_R2 the no-blend/no-logic-op
     // single-sample write completes inline when RopFastEn has a write-queue
     // slot — skips the S_ROP_WR visit.  Mirrors the S_ROP_R2 arm guards
@@ -2814,7 +3314,7 @@ module g6lc_apu_rast
                           (dr_q.msaa_samples <= 3'd1) && wq_ok;
     // Would-be res_q one cycle early — identical to the S_ROP_R2
     // assignment {mp_res_q[63:32], mp_res_q[31:0], src_q[1], src_q[0]}.
-    assign rop_src_w = r2_wr_fold_w ? {mp_res_q[63:32], mp_res_q[31:0],
+    assign rop_src_w = drain_write ? drain_color : r2_wr_fold_w ? {mp_res_q[63:32], mp_res_q[31:0],
                                       src_q[1], src_q[0]} : res_q;
     // alpha-to-coverage mask computed one cycle early (== ms_a2c_q's
     // next value); f_a2c returns 4'hF for msaa<=1 so the write gate is
@@ -2824,7 +3324,7 @@ module g6lc_apu_rast
     // 64-bit write-beat data: RGBA16F is the beat itself; every other
     // format replicates its 32-bit pixel (or logic-op result) so the
     // enabled byte lanes all carry the pixel.
-    wire [63:0] rop_data = f_cbpp(dr_q.ca[at_q].fmt) == 4'd8
+    wire [63:0] rop_data = f_cbpp(dr_q.ca[pack_at].fmt) == 4'd8
         ? rop_pix64 : {2{lop_on_w ? lop_pix_q : rop_pix}};
     // Window depth clamp (Vulkan 1.0 + depthClampZeroOne + EXT_depth_clamp_control).
     function automatic logic [31:0] f_zcl(input logic [31:0] z);
@@ -2929,6 +3429,7 @@ module g6lc_apu_rast
     assign fe_fault_o     = fe_prod_w ? fe_fl_q : 1'b0;
     assign fe_discard_o   = fe_prod_w ? fe_dc_q : 1'b0;
     assign fe_bat_done_o  = (PipeCount > 1) ? (st_q == S_BATSYNC) : 1'b0;
+    assign fe_need_bat_o  = fe_peer_w ? ((st_q == S_FE_WAIT) && !fe_rdy_q) : 1'b0;
     // ---- Wave-10B post-setup triangle broadcast -------------------------
     // Descriptor snapshot of every register S_PR_VF/S_SCAN read that setup
     // produced.  Only meaningful while Pipe0 is in S_PR_PUSH (fe_prim_vld_o);
@@ -3010,7 +3511,8 @@ module g6lc_apu_rast
           // instead.  The two terms are mutually exclusive (st_q is
           // either S_ROP_R2 or S_ROP_WR) and r2_wr_fold_w is high for
           // exactly the one write cycle, so each pixel counts once.
-          if ((st_q == S_ROP_WR && !in_wr_q) || r2_wr_fold_w)
+          if ((st_q == S_ROP_WR && !in_wr_q) || r2_wr_fold_w ||
+              (drain_write && wc_pix_ready))
             n_pix_q <= n_pix_q + 32'd1;
           // §3a query counters (model vn_transfer_executor.py:297):
           // IA-vertices and VS-invocations both equal the fetched
@@ -3247,12 +3749,37 @@ module g6lc_apu_rast
     // of an earlier (now combiner-buffered) write.  CS-2c: u_rop_wc's
     // NR1 stream moved to the dedicated rop_mp_* port, so mp_req_o now
     // carries only reads, clear bursts and (RopWcEn==0) legacy wq writes.
-    assign mp_req_valid_o = clr_burst_v ? 1'b1
+    // The secondary requester only starts on an idle aperture and holds
+    // ownership across backpressure and both response beats.
+    // Wave-N: the depth prefetch sits below the drain but above every
+    // other requester.  dpipe_read (response pending) masks the whole
+    // lower half to keep the shared aperture one-outstanding; the drain
+    // cannot collide because i_drain.port_free_i already yields to it.
+    assign mp_req_valid_o = drain_req ? 1'b1 : drain_read ? 1'b0 :
+                                    dpipe_req ? 1'b1 : dpipe_read ? 1'b0 :
+                                    clr_burst_v ? 1'b1
                                     : (!RopWcEn && wq_v_q[0]) ? !wq_acked_q
                                     : (st_q == S_MPW &&
                                        (wq_empty_w || wq_disjoint_ok_w) &&
                                        !mp_acked_q);
-    assign mp_req_o = clr_burst_v
+    // drain_req covers both the FS-out colour-record read (dst_req low,
+    // 2-beat FSO burst) and — under RopBlendEn — the single-beat packed
+    // UNORM8 destination read (dst_req high) the rop_pipe issues for its
+    // read-modify-write.  drain_dst_req is only ever high while blend_en_i
+    // selected the dst phase, so the legacy path keeps the 2-beat FSO
+    // read bit-identically.
+    assign mp_req_o = drain_req
+                     ? (drain_dst_req
+                        ? '{beats: 4'd0, dom: 1'b1, we: 1'b0,
+                           addr: {drain_ca_addr_w[63:3], 3'b0},
+                           wdata: '0, wstrb: '0}
+                        : '{beats: 4'd2, dom: 1'b1, we: 1'b0,
+                           addr: {32'h0, fso_drain_w} + 64'(drain_index) * 64'(ASTR) +
+                                 {28'h0, drain_att, 4'h0},
+                           wdata: '0, wstrb: '0})
+                     : dpipe_req
+                     ? '{beats: 4'd0, dom: 1'b1, we: 1'b0, addr: dpipe_addr,
+                        wdata: '0, wstrb: '0} : clr_burst_v
                      ? '{beats: clr_blen_q, dom: 1'b1, we: 1'b1,
                         addr: clr_baddr_q, wdata: clr_pix_q, wstrb: 8'hFF}
                      : (!RopWcEn && wq_v_q[0])
@@ -3266,7 +3793,7 @@ module g6lc_apu_rast
     // head pops on its write response (accepted => acked); under CS-2 it
     // instead pops into the combiner on pix_ready_o — a push is legal
     // while entry 1 is free or the head pops this same cycle
-    assign wc_pop_w = RopWcEn && wq_v_q[0] && wc_pix_ready;
+    assign wc_pop_w = RopWcEn && !drain_write && wq_v_q[0] && wc_pix_ready;
     assign wq_pop = RopWcEn ? wc_pop_w
                           : (wq_v_q[0] && wq_acked_q && mp_rsp_valid_i);
     assign wq_ok  = !wq_v_q[1] || wq_pop;
@@ -3286,13 +3813,69 @@ module g6lc_apu_rast
         (mp_ret_q inside {S_ROP_F8, S_ROP_RB, S_ROP_R1, S_ROP_R2,
                           S_ROP_D1, S_ROP_D2});
     assign wq_disjoint_ok_w = mp_disjoint_rd_w && !wq_v_q[0];
+    // ---- Wave-N Early-Z depth prefetch pipe ---------------------------
+    // Arm a single-beat depth-attachment read while the fragment is still
+    // interpolating (S_F_LE0, past the first issue step) so the texel
+    // overlaps the rest of the varying/depth setup instead of stalling
+    // S_DZ_RD on a cold mp round-trip.  Only simple single-sample
+    // depth-tested draws without bias/MSAA qualify; the write queue must
+    // be drained (no read may observe a pending write) and the fragment
+    // coordinate must not collide with an in-flight drain write.
+    assign dpipe_arm_w = HasDepthPipe && (st_q == S_F_LE0) &&
+                         (ik_q >= 5'd1) && !help_q && dr_q.da_valid &&
+                         !dr_q.fs_late && dr_q.depth_test &&
+                         !dr_q.depth_bias_en && !msaa_dpath &&
+                         wq_empty_w && !xy_hazard_w && !rcache_a_hit_w;
+    assign rcache_a_take_w = HasTileRcache && (st_q == S_DZ_RD) &&
+                             !hiz_can_rej_w && !wq_v_q[0] && !xy_hazard_w &&
+                             rcache_a_hit_w;
+    assign rcache_b_take_w = HasTileRcache && drain_blend_en_w &&
+                             rcache_b_hit_w;
+    // Consume the parked texel at S_DZ_RD only when it is not a HiZ
+    // early-reject (that path never reads memory) and the armed address
+    // still matches the live request (hit_o).
+    assign dpipe_consume_w = HasDepthPipe && (st_q == S_DZ_RD) &&
+                             !hiz_can_rej_w && dpipe_hit_w;
+    // Cancel on draw/fragment boundaries and on the HiZ/rcache bypass that
+    // skips the depth read entirely — any exit from the depth path.
+    assign dpipe_cancel_w = (st_q inside {S_IDLE, S_FIN_BAD, S_SCAN,
+                                          S_F_LNEXT, S_F_W0}) ||
+                            (st_q == S_DZ_RD &&
+                             (hiz_can_rej_w || (rcache_a_take_w && !dpipe_hit_w)));
+    // The prefetch only issues on a genuinely idle aperture: no S_MPW
+    // read, no drain or clear burst in flight, and (legacy wq) no
+    // buffered write that a depth read could observe ahead of.
+    assign dpipe_port_free_w = (st_q != S_MPW) && !drain_req && !drain_read &&
+                               !clr_burst_v && !(!RopWcEn && wq_v_q[0]);
+    // req_ready_i may only pulse when THIS pipe's request is the one the
+    // aperture accepted: the mux gives the drain priority, so a drain
+    // accept pulse would otherwise be mistaken for the prefetch's own
+    // handshake and publish the wrong read as depth data.
+    assign dpipe_sel_w       = dpipe_req && !drain_req && !drain_read;
+    assign dpipe_req_ready_w = mp_req_ready_i && dpipe_sel_w;
+    if (HasDepthPipe) begin : g_dpipe
+      g6lc_apu_depth_pipe u_dpipe (
+        .clk_i, .rst_ni,
+        .arm_i(dpipe_arm_w), .consume_i(dpipe_consume_w),
+        .cancel_i(dpipe_cancel_w), .addr_i(dz_da_addr_w),
+        .port_free_i(dpipe_port_free_w), .req_ready_i(dpipe_req_ready_w),
+        .req_valid_o(dpipe_req), .reading_o(dpipe_read),
+        .rsp_valid_i(mp_rsp_valid_i), .rsp_data_i(mp_rsp_i.rdata),
+        .hit_o(dpipe_hit_w), .rdata_o(dpipe_rdata), .busy_o(dpipe_busy),
+        .addr_o(dpipe_addr), .fill_valid_o(dpipe_fill_v));
+    end else begin : g_no_dpipe
+      assign dpipe_req = 1'b0;   assign dpipe_read = 1'b0;
+      assign dpipe_hit_w = 1'b0; assign dpipe_rdata = '0;
+      assign dpipe_busy = 1'b0;  assign dpipe_addr = '0;
+      assign dpipe_fill_v = 1'b0;
+    end
     // flush_i pushes any buffered combiner beats out at barrier states —
     // every state that waits on wq_empty_w (reads, clear bursts, wave
     // launches, draw finish) plus S_IDLE between works.  Mid-fragment
     // states are excluded so adjacent pixels keep coalescing.  CS-2b:
     // S_MPW only flushes for non-disjoint traffic; an fso_q read leaves
     // the combiner collecting so consecutive opaque pixels still merge.
-    assign wc_flush_w = RopWcEn && !wq_v_q[0] &&
+    assign wc_flush_w = RopWcEn && !drain_write && !wq_v_q[0] &&
         ((st_q inside {S_IDLE, S_CLR_X, S_CLR_B, S_CLR_BW,
                        S_VS_ISS, S_FLUSH, S_DGATE, S_FIN_OK, S_FIN_BAD}) ||
          (st_q == S_MPW && !mp_disjoint_rd_w));
@@ -3308,7 +3891,7 @@ module g6lc_apu_rast
     // shv_q: registered work-valid — the ctype/imm/slot payload is
     // written in the same state entry, so valid is delayed one cycle;
     // a peer that is ready on entry never latches a stale record.
-    logic           shv_q;
+
     assign sh_work_valid_o = shv_q;
     assign sh_desc_o = desc_q;
     assign sh_push_n_o = push_n_q;
@@ -3446,6 +4029,16 @@ module g6lc_apu_rast
                             : dr_q.depth_test ? S_DZ_RD
                             : dr_q.depth_write ? S_DZ_WR
                             : S_F_W0;
+    // FP6 bank-reuse hazard: frag production commits fsxy_q/fs_help_q/
+    // fsz_q/fs_msaa_q (and the ds_* late-Z snapshot) into the wr_bank_q
+    // slot inside t_frag_done, which every colour fragment reaches via
+    // S_F_W0 or the t_pxi_fold inline S_F_W1 jump.  While i_drain still
+    // owns that same frag bank (drain_v_q && drain_bank_q == wr_bank_q)
+    // those flops must not be overwritten — the drain reads them for the
+    // pixel coordinate, helper skip and depth.  frag_bank_hold_w gates
+    // BOTH write-path entry points so no fragment can reach t_frag_done
+    // on a bank the drain is reading.
+    wire        frag_bank_hold_w = drain_v_q && (drain_bank_q == wr_bank_q);
 
     // Latch the two FragCoord conversions and run S_F_PXI's depth-bounds /
     // early-Z select inline.  When the select resolves to S_F_W0 and the
@@ -3456,6 +4049,9 @@ module g6lc_apu_rast
     // to S_F_W0, which re-issues the identical push once the queue drains.
     // Early-Z resolutions (S_DB0/S_MSD0/S_DZ_*) keep conv_q[0]/[1] so the
     // later W0 still reads px/py exactly as the unfused path would.
+    // frag_bank_hold_w also falls back to S_F_W0 so the bank-reuse guard
+    // there (not this inline bypass) decides whether the frag may enter
+    // the FS-in write / frag-complete path on a draining bank.
     task automatic t_pxi_fold;
       conv_q[0] <= f_pxc(px_q);
       conv_q[1] <= f_pxc(py_q);
@@ -3466,7 +4062,7 @@ module g6lc_apu_rast
         db_late_q <= 1'b0;
         db_ret_q  <= pxi_dbret_w;
       end
-      if ((pxi_nxt_w == S_F_W0) && wq_ok) begin
+      if ((pxi_nxt_w == S_F_W0) && wq_ok && !frag_bank_hold_w) begin
         t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}),
              {f_pxc(py_q), f_pxc(px_q)}, 8'hFF);
         st_q <= S_F_W1;
@@ -3531,12 +4127,12 @@ module g6lc_apu_rast
       lane_q <= lane_q + 2'd1;
       if ({1'b0, f_q} + 7'd1 == 7'(FSB)) begin
         nf_q <= {1'b0, f_q} + 7'd1; f_q <= '0;
-        if (lane_q == 2'd3) sx_q <= sx_q + 16'd2;
+        if (!quad_mode && lane_q == 2'd3) sx_q <= sx_q + 16'd2;
         flr_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
         dret_q <= S_FLUSH; st_q <= S_DGATE;
       end else begin
         f_q <= f_q + 6'd1;
-        if (lane_q == 2'd3) sx_q <= sx_q + 16'd2;
+        if (!quad_mode && lane_q == 2'd3) sx_q <= sx_q + 16'd2;
         st_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
       end
       end
@@ -3599,8 +4195,38 @@ module g6lc_apu_rast
         S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T1, S_LC_TL,
         S_LC_C0, S_LC_C1, S_LC_C2, S_LC_N
     });
+    // ---- Wave-44 Cut-1.1b: PixBeMode front-end dead-strip ---------------
+    // Mirror of fe_pix_st_w for the pixel-beast split.  A PixBeMode pipe is
+    // a pure pixel consumer: at S_DR_BATCH it parks in S_FE_WAIT (fe_peer_w)
+    // and adopts i_geom_fe's vso/brk/nv broadcast, then runs only the
+    // shared post-geometry region (S_PR_*/S_CP_*/raster/depth/ROP).  It
+    // NEVER executes the gather/VS/vertex-cache/TessGs/GS front-end — the
+    // only entry into that contiguous block (S_GA_ISET..S_GS_END) is the
+    // S_DR_BATCH ternary, which fe_peer_w routes to S_FE_WAIT instead.
+    // Every state in pb_fe_st_w is therefore unreachable while
+    // PixBeMode&&fe_peer_w; st_eff remaps them to S_IDLE so synthesis
+    // strips the vertex-gather decoder + VS/TessGs launch cone from every
+    // pixel pipe (PW = 2x Perf / 4x Ultra / 8x Max!).  S_PR_*/S_CP_* are
+    // deliberately NOT here — non-broadcast lines/points/wireframe still
+    // run primitive setup + clip on PixBeMode after S_FE_WAIT.
+    // GATE NOTE: this is PixBeMode&&fe_peer_w, NOT bare PixBeMode — a
+    // degenerate GeomFeEn&&RastPipes==1 config yields a PixBeMode=1 pipe
+    // with PipeCount==1 (fe_peer_w==0) that DOES run its own front-end via
+    // S_GA_ISET, so the strip must stay off there.  Because st_q never
+    // actually enters a front-end state under PixBeMode&&fe_peer_w,
+    // st_eff==st_q on every reachable cycle (zero functional change);
+    // when the gate is false, st_eff==st_q identically.
+    wire pb_fe_st_w = (st_q inside {
+        S_GA_ISET, S_GA_IBX, S_GA_ATTR, S_GA_DIV, S_GA_RD, S_GA_CVT,
+        S_GA_U8I, S_GA_U8M, S_GA_U8S, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
+        S_VT_TAG, S_VT_HIT, S_VT_CP, S_VT_MISS, S_VT_SC, S_VT_F0, S_VT_FL,
+        S_VS_ISS, S_VS_WAIT,
+        S_TESS_GO, S_TESS_RUN,
+        S_GS_GO, S_GS_RUN, S_GS_END
+    });
     st_e st_eff;
-    assign st_eff = (GeomFeOnly && fe_pix_st_w) ? S_IDLE : st_q;
+    assign st_eff = ((GeomFeOnly && fe_pix_st_w) ||
+                    (PixBeMode && fe_peer_w && pb_fe_st_w)) ? S_IDLE : st_q;
 
     // ---- the FSM ---------------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -3609,7 +4235,7 @@ module g6lc_apu_rast
         dr_q <= '{op: APU_RAST_OP_NONE, default: '0}; desc_q <= '{default: '0}; push_n_q <= '0; push_q <= '0;
         wid_q <= '0; robust_q <= '0; code_q <= '0;
         scr_ok_q <= 1'b0;
-        vsi_q <= '0; vso_q <= '0; fsi_q <= '0; fso_q <= '0;
+        vsi_q <= '0; vso_q <= '0; vso0_q <= '0; fsi_q <= '0; fso_q <= '0; fso1_q <= '0;
         mp_acked_q <= 1'b0; mp_we_q <= 1'b0; mp_addr_q <= '0;
         mp_data_q <= '0; mp_strb_q <= '0; mp_res_q <= '0;
         mp_ret_q <= S_IDLE;
@@ -3718,6 +4344,18 @@ module g6lc_apu_rast
         push_eob_q <= 1'b0; push_ret_q <= S_PR_I0;
         done_o <= 1'b0; done_pl_o <= '0;
       end else begin
+        // The scanner advances independently up to one hit ahead. A full
+        // slot freezes the cursor, including on the dequeue edge.
+        if (quad_mode && (walk_q || st_q == S_SCAN) && !slot_valid_q && !scan_end) begin
+          if (scan_skip_y) begin
+            sy_q <= 16'(sy_strip_nxt_w);
+            sx_q <= bx0_q & ~16'd1;
+          end else if (scan_wrap) begin
+            sy_q <= sy_q + 16'd2;
+            sx_q <= bx0_q & ~16'd1;
+          end else if (scan_skip_x) sx_q <= 16'(sx_skip_w);
+          else sx_q <= sx_q + (scan_pair ? 16'd4 : 16'd2);
+        end
         done_o <= 1'b0;
         if (sh_done_i) begin
           // FP6: route graphics-wave dones by pseudo-ctype so a pending
@@ -3792,6 +4430,18 @@ module g6lc_apu_rast
           fe_dsc_q <= fe_discard_i;
           fe_tb_q  <= fe_tri_bcast_i;
         end
+        // FP6 decoupled drain handoff: the pending batch's FS wave has
+        // reported OK and no drain is active — snapshot it into the
+        // drain registers (g_drain) and release pend_v_q immediately so
+        // frag production for the NEXT batch overlaps the i_drain read/
+        // write drain.  Placed before the case so a same-cycle S_FLUSH
+        // re-pend (pend_v_q<=1) still wins; robust_q accumulates exactly
+        // once here (S_FS_WAIT no longer adds it on the drain path).
+        if (drain_handoff) begin
+          pend_v_q <= 1'b0;
+          fshd_q   <= 1'b0;
+          robust_q <= robust_q + fsdp_q.robust;
+        end
         unique case (st_eff)
           // ============================================================
           S_IDLE: begin
@@ -3813,6 +4463,8 @@ module g6lc_apu_rast
               // vertices; they harmlessly burn a generation value.
               if (rd_i.op == APU_RAST_OP_DRAW)
                 vt_gen <= vt_gen + 31'd1;
+              if (BatPipeEn && GeomFeOnly && scr_ok_q)
+                vso_q <= vso0_q;
               if (!scr_ok_q) st_q <= S_ALLOC;
               else           st_q <= S_OP;
             end
@@ -3834,9 +4486,11 @@ module g6lc_apu_rast
                 // afford).  See .cache/apu-perf/r3-brief.md.
                 vsi_q <= pg_cpl_i.base + 32'(OFF_VSI);
                 vso_q <= pg_cpl_i.base + 32'(OFF_VSO);
+                vso0_q <= pg_cpl_i.base + 32'(OFF_VSO);
                 fsi_q <= pg_cpl_i.base + 32'(OFF_FSI);
                 fsi1_q <= pg_cpl_i.base + 32'(OFF_FSI1);
                 fso_q <= pg_cpl_i.base + 32'(OFF_FSO);
+                fso1_q <= pg_cpl_i.base + 32'(OFF_FSO1);
                 clp_q <= pg_cpl_i.base + 32'(OFF_CLP);
                 ctp_q <= pg_cpl_i.base + 32'(OFF_CTP);
                 st_q <= S_OP;
@@ -3853,6 +4507,9 @@ module g6lc_apu_rast
                     !fmt_ok || clr_w == 16'd0 || clr_h == 16'd0)
                   begin code_q <= APU_SH_DONE_UNSUPPORTED;
                         st_q <= S_FIN_BAD; end
+                // The geometry producer shares PipeId 0, not its clear tiles.
+                // Still validate and retire once for the cluster barrier.
+                else if (GeomFeOnly) st_q <= S_FIN_OK;
                 else begin
                   // clr_pix_q is the 8 B write beat: {clr_p32,clr_p32}
                   // for every format but RGBA16F, whose pixel is the
@@ -4574,24 +5231,30 @@ module g6lc_apu_rast
                 p_q <= '0; base_q <= '0; f_q <= '0;
                 st_q <= S_PR_I0;
               end
-            end else if (wq_empty_w) begin
-              sh_ctype_o <= APU_SH_WORK_VS;
-              sh_slot_o <= dr_q.vs_slot;
-              sh_imm_o[0] <= {26'h0, reuse_en ? mi_q : nv_q};
-              sh_imm_o[1] <= vsi_q;
-              // sh_imm_o lanes are 32 b: the shader-side record base is
-              // truncated exactly like vsi_q/vso_q — the whole scratch
-              // aperture is 32 b-addressable by construction, so the
-              // low word of the 64 b vso_c_w is the true byte address.
-              sh_imm_o[2] <= reuse_en ? 32'(vso_c_w) : vso_q;
-              sh_imm_o[3] <= (dr_q.ib_type == 2'd0)
-                             ? dr_q.first_vertex + bat_q : '0;
-              sh_imm_o[4] <= inst_q;
-              sh_imm_o[5] <= {dr_q.draw_idx, dr_q.view_idx};
-              sh_imm_o[6] <= (dr_q.ib_type == 2'd0)
-                             ? dr_q.first_vertex : 32'(dr_q.vertex_offset);
-              sh_imm_o[7] <= dr_q.first_instance;
-              shv_q <= 1'b1;
+            end else begin
+              // Present only while the launch gate is open and no
+              // handshake is in flight; the commit below runs every cycle
+              // once shv_q is high so an accepted wave always retires —
+              // gating it would strand the handshake and re-dispatch.
+              if (!shv_q && wq_empty_w) begin
+                sh_ctype_o <= APU_SH_WORK_VS;
+                sh_slot_o <= dr_q.vs_slot;
+                sh_imm_o[0] <= {26'h0, reuse_en ? mi_q : nv_q};
+                sh_imm_o[1] <= vsi_q;
+                // sh_imm_o lanes are 32 b: the shader-side record base is
+                // truncated exactly like vsi_q/vso_q — the whole scratch
+                // aperture is 32 b-addressable by construction, so the
+                // low word of the 64 b vso_c_w is the true byte address.
+                sh_imm_o[2] <= reuse_en ? 32'(vso_c_w) : vso_q;
+                sh_imm_o[3] <= (dr_q.ib_type == 2'd0)
+                               ? dr_q.first_vertex + bat_q : '0;
+                sh_imm_o[4] <= inst_q;
+                sh_imm_o[5] <= {dr_q.draw_idx, dr_q.view_idx};
+                sh_imm_o[6] <= (dr_q.ib_type == 2'd0)
+                               ? dr_q.first_vertex : 32'(dr_q.vertex_offset);
+                sh_imm_o[7] <= dr_q.first_instance;
+                shv_q <= 1'b1;
+              end
               if (shv_q && sh_work_ready_i) begin
                 shv_q <= 1'b0;
                 shd_q <= 1'b0;
@@ -5840,7 +6503,25 @@ module g6lc_apu_rast
             // (the normal exit fires on the >= test at that row's wrap,
             // after it has been scanned).  PipeCount==1 folds this arm
             // to dead logic.
-            if (PipeCount > 1 && !f_pipe_owns_y(sy_q)) begin
+            if (quad_mode) begin
+              if (take_quad) begin
+                lane_q <= '0;
+                help_q <= !head_quad.mask[0];
+                px_q <= head_quad.x;
+                py_q <= head_quad.y;
+                for (int k = 0; k < 3; k++) e_q[k] <= head_quad.base[k];
+                if (pipe4_w && !fp_iss_q) begin
+                  fp_kind_q <= 2'd2; fp_o_q <= '0; fp_mod_q <= 1'b0;
+                  fp_a_q <= 32'($signed(head_quad.base[0]) >>> shf_q);
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd1;
+                end
+                st_q <= S_F_LE0;
+              end else if (scan_end) begin
+                t_pd();
+                st_q <= S_PR_I0;
+              end
+            end else if (PipeCount > 1 && !f_pipe_owns_y(sy_q)) begin
               if (sy_strip_nxt_w > {16'h0, by1_q}) begin
                 t_pd();
                 st_q <= S_PR_I0;
@@ -5894,6 +6575,19 @@ module g6lc_apu_rast
               e_q[0] <= f_le(0, 2'd0);
               e_q[1] <= f_le(1, 2'd0);
               e_q[2] <= f_le(2, 2'd0);
+              // Wave-43 (Cut 1.2B): pre-launch CVT(e0) on the shared fp
+              // port.  ik_q==0 would issue it next cycle anyway and the
+              // port is provably idle at fragment start (fp_iss_q==0),
+              // so fire it on this entry edge and let S_F_LE0 begin at
+              // ik_q==1 (N_c) — one full cycle saved per covered frag.
+              // cv_res/cv2_res/cv3_res are all NumPipeRegs=0 comb casts
+              // of stable e_q[]/fp_a_q, so operands are bit-identical.
+              if (pipe4_w && !fp_iss_q) begin
+                fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                fp_a_q    <= 32'(f_le(0, 2'd0) >>> shf_q);
+                fp_iss_q  <= 1'b1;
+                ik_q      <= 5'd1;
+              end
               st_q <= S_F_LE0;
             end else begin
               // RP5 dual-quad empty-span skip: the current 2x2 quad is
@@ -5903,14 +6597,15 @@ module g6lc_apu_rast
               // Skip both quads (4 px) in one step.  ScanQuadsPerClk==1
               // folds blk_hit_nx to 1 and this whole arm away, leaving
               // the legacy +2 advance bit-identical.
-              // Wave-9: for PipeCount>2 the adjacent quad at sx_q+2 is
-              // only skippable when it stays inside the SAME 16-px X
-              // tile — sx_q[3:0]==14 puts sx_q+2 on the next tile
-              // boundary (a different pipe's tile), so fall back to the
-              // +2 step and let the X-skip own the boundary crossing.
+              // Wave-9/Wave-N: for PipeCount>2 the adjacent quad at
+              // sx_q+2 is only skippable when it stays inside the SAME
+              // TILE_PX-px X tile — sx_q[TS-1:0]==(TILE_PX-2) puts sx_q+2
+              // on the next tile boundary (a different pipe's tile), so
+              // fall back to the +2 step and let the X-skip own the
+              // boundary crossing.  TS=4 reproduces the legacy ==14.
               if ((ScanQuadsPerClk >= 2) && (dr_q.msaa_samples <= 3'd1) &&
                   ((sx_q + 16'd2) <= bx1_q) && !blk_hit_nx &&
-                  !(PipeCount > 2 && sx_q[3:0] == 4'd14))
+                  !(PipeCount > 2 && sx_q[TS-1:0] == (TILE_PX - 2)))
                 sx_q <= sx_q + 16'd4;
               else
                 sx_q <= sx_q + 16'd2;
@@ -5919,13 +6614,26 @@ module g6lc_apu_rast
           // next lane of the block: reload its edge functions and
           // helper flag, then rerun the interpolation sequence
           S_F_LNEXT: begin
-            help_q <= (dr_q.msaa_samples > 3'd1) ? !f_mlany(lane_q)
-                                                  : !f_lcov(lane_q);
-            px_q   <= sx_q + {15'h0, lane_q[0]};
-            py_q   <= sy_q + {15'h0, lane_q[1]};
-            e_q[0] <= f_le(0, lane_q);
-            e_q[1] <= f_le(1, lane_q);
-            e_q[2] <= f_le(2, lane_q);
+            help_q <= quad_mode ? !active_q.mask[lane_q] :
+                      (dr_q.msaa_samples > 3'd1) ? !f_mlany(lane_q) : !f_lcov(lane_q);
+            px_q <= (quad_mode ? active_q.x : sx_q) + {15'h0, lane_q[0]};
+            py_q <= (quad_mode ? active_q.y : sy_q) + {15'h0, lane_q[1]};
+            for (int k = 0; k < 3; k++)
+              e_q[k] <= quad_mode ? f_active_edge(k, lane_q) : f_le(k, lane_q);
+            if (ahead_mode && ahead_valid_q && !fp_iss_q) begin
+              fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+              fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+              fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+              fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+              fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+              fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+              ik_q <= 5'd2;
+            end else if (pipe4_w && !fp_iss_q) begin
+              fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+              fp_a_q <= 32'((quad_mode ? f_active_edge(0, lane_q) : f_le(0, lane_q)) >>> shf_q);
+              fp_iss_q <= 1'b1;
+              ik_q <= 5'd1;
+            end
             st_q <= S_F_LE0;
           end
           // -- per-fragment fp sequence (RP2): jobs issue one per
@@ -6020,23 +6728,35 @@ module g6lc_apu_rast
                       fp2_c_q <= pv_q[2]; fp2_iss_q <= 1'b1;
                       fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
                     end
-                    default: begin // ik5: cap fz/frag_invw; DIV(1.0,WSUM) (A)
+                    default: begin // ik5: cap fz/frag_invw; 1/wsum on A
                       // FragCoord.w is sum(lambda_i / w_i), not the
                       // reciprocal used to normalize smooth varyings.
                       frag_invw_q <= fma2_res;
                       fz_q        <= fma_res;
-                      fp_kind_q <= 2'd1; fp_o_q <= 2'd0;
-                      fp_a_q <= 32'h3F800000; fp_b_q <= fma2_res;
-                      fp_iss_q <= 1'b1;
                       fp2_iss_q <= 1'b0; fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
+                      if (rcp_fast_w) begin
+                        // Wave-42: residual NR 1/wsum on i_fma — seed y0
+                        // into rs_q and issue r0=fma(-x,y0,1.0); the
+                        // ik8..ik13 arms finish y1..y3 = 1/wsum.
+                        rs_q      <= rcp_y0_w;
+                        fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                        fp_a_q <= {~fma2_res[31], fma2_res[30:0]}; // -x
+                        fp_b_q <= rcp_y0_w;                        // y0
+                        fp_c_q <= 32'h3F800000;                    // 1.0
+                        fp_iss_q <= 1'b1;
+                      end else begin
+                        fp_kind_q <= 2'd1; fp_o_q <= 2'd0;
+                        fp_a_q <= 32'h3F800000; fp_b_q <= fma2_res;
+                        fp_iss_q <= 1'b1;
+                      end
                     end
                   endcase
-                  ik_q <= ik_q + 5'd1;
+                  ik_q <= (ik_q == 5'd5 && rcp_fast_w) ? 5'd8 : (ik_q + 5'd1);
                 end else if (ik_q == 5'd6) begin
                   // divider holds its accepted operands in its input pipe
                   // register; free fp_*_q once dq_ir shows acceptance
                   if (dq_ir) begin fp_iss_q <= 1'b0; ik_q <= 5'd7; end
-                end else begin // ik_q == 7: wait divider result / defer
+                end else if (ik_q == 5'd7) begin // wait divider result / defer
                   if (dq_ov) begin
                     rs_q <= dq_res;                 // 1/wsum
                     // Wave-29 29A: fz_q was latched at ik5, so the folded
@@ -6068,6 +6788,49 @@ module g6lc_apu_rast
                     // inline (29B may then fold S_F_W0 straight to W1).
                     t_pxi_fold();
                   end
+                end else if (ik_q == 5'd8) begin
+                  // Wave-42 NR step1: y1 = fma(y0, r0, y0) — rs_q=y0,
+                  // fma_res=r0 (issued at ik5).  fp_kind_q stays 2'd0.
+                  fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                  fp_a_q <= rs_q; fp_b_q <= fma_res; fp_c_q <= rs_q;
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd9;
+                end else if (ik_q == 5'd9) begin
+                  // NR step2a: latch y1; r1 = fma(-x, y1, 1.0)
+                  rs_q <= fma_res;
+                  fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                  fp_a_q <= {~frag_invw_q[31], frag_invw_q[30:0]}; // -x
+                  fp_b_q <= fma_res;               // y1
+                  fp_c_q <= 32'h3F800000;          // 1.0
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd10;
+                end else if (ik_q == 5'd10) begin
+                  // NR step2b: y2 = fma(y1, r1, y1)
+                  fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                  fp_a_q <= rs_q; fp_b_q <= fma_res; fp_c_q <= rs_q;
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd11;
+                end else if (ik_q == 5'd11) begin
+                  // NR step3a: latch y2; r2 = fma(-x, y2, 1.0)
+                  rs_q <= fma_res;
+                  fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                  fp_a_q <= {~frag_invw_q[31], frag_invw_q[30:0]}; // -x
+                  fp_b_q <= fma_res;               // y2
+                  fp_c_q <= 32'h3F800000;          // 1.0
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd12;
+                end else if (ik_q == 5'd12) begin
+                  // NR step3b: y3 = fma(y2, r2, y2) = 1/wsum
+                  fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                  fp_a_q <= rs_q; fp_b_q <= fma_res; fp_c_q <= rs_q;
+                  fp_iss_q <= 1'b1;
+                  ik_q <= 5'd13;
+                end else begin // ik_q == 5'd13: capture y3 = 1/wsum
+                  rs_q <= fma_res;
+                  fp_iss_q <= 1'b0;
+                  ik_q <= '0;
+                  // fz_q latched at ik5 -> folded S_F_PXI sees correct z.
+                  t_pxi_fold();
                 end
               end else begin
               // FP6-B overlapped fragment chain: lane A (i_fma + i_cvt +
@@ -6377,6 +7140,19 @@ module g6lc_apu_rast
               help_q <= 1'b1;
               perf_hiz_rej_q <= perf_hiz_rej_q + 32'd1;
               st_q <= S_F_W0;
+            end else if ((HasDepthPipe && dpipe_hit_w) || rcache_a_take_w) begin
+              // Wave-N / Cut-4: consume the prefetched or tile-cached 8B
+              // depth beat without paying the S_MPW round-trip.
+              automatic logic [63:0] dz_fast_w =
+                  (HasDepthPipe && dpipe_hit_w) ? dpipe_rdata : rcache_a_data_w;
+              if (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT) &&
+                  !dr_q.stencil_en) begin
+                dz_q <= dz_fast_w[32*px_q[0] +: 32];
+                st_q <= S_DZ_C2;
+              end else begin
+                mp_res_q <= dz_fast_w;
+                st_q <= S_DZ_DI;
+              end
             end else begin
               mp_we_q <= 1'b0;
               mp_addr_q <= dz_da_addr_w;
@@ -6589,7 +7365,14 @@ module g6lc_apu_rast
           end
           // write fs_in slot0 {px+.5, py+.5, z, inverse clip W}
           S_F_W0: begin
-            if (wq_ok) begin
+            // FP6 bank-reuse guard: while i_drain still owns the bank
+            // frag production would write (frag_bank_hold_w), hold here —
+            // do NOT issue t_wq or reach t_frag_done, which would
+            // overwrite the fsxy_q/fs_help_q the drain is reading.  This
+            // is the single funnel every colour fragment passes through
+            // before frag-complete (t_pxi_fold routes here too when the
+            // bank is held), so no fs_*_q[wr_bank_q] write can slip past.
+            if (wq_ok && !frag_bank_hold_w) begin
               t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}),
                    {conv_q[1], conv_q[0]}, 8'hFF);
               st_q <= S_F_W1;
@@ -7346,7 +8129,16 @@ module g6lc_apu_rast
               // VS-only pipeline: no fragment stage — early-Z already
               // committed depth; skip the FS wave launch and frag drain
               st_q <= flr_q;
-            end else if (wq_empty_w) begin
+            end else begin
+            // Present the wave only while the launch gate is open and no
+            // handshake is already in flight.  The commit below is kept
+            // OUTSIDE that gate on purpose: once shv_q is high the wave is
+            // already presented to the shader arbiter, so the ready/commit
+            // must complete every cycle — otherwise the arbiter accepts the
+            // wave while the pipe never retires it and re-dispatches the
+            // same batch (observed as duplicate FS waves / inflated
+            // fs_batches under TileFineEn).
+            if (!shv_q && wq_empty_w && !(drain_v_q && drain_bank_q == wr_bank_q)) begin
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
               if (!shv_q)
@@ -7358,7 +8150,7 @@ module g6lc_apu_rast
               sh_slot_o <= dr_q.fs_slot;
               sh_imm_o[0] <= {25'h0, nf_q};
               sh_imm_o[1] <= fsi_wr_w;
-              sh_imm_o[2] <= fso_q;
+              sh_imm_o[2] <= fso_wr_w;
               // imm[3].0 = the batch's front-facing bit for the
               // FrontFacing builtin; uniform because a facing change
               // flushes the open batch before the new primitive scans
@@ -7374,20 +8166,24 @@ module g6lc_apu_rast
               end
               sh_imm_o[7] <= {31'h0, dr_q.fs_ordered};
               shv_q <= 1'b1;
-              if (shv_q && sh_work_ready_i) begin
-                shv_q <= 1'b0;
-                shd_q <= 1'b0; fshd_q <= 1'b0;
-                // FP6 overlap: the just-launched wave becomes the
-                // pending drain (pend_bank_q/dnf_q) the NEXT flush's
-                // S_DGATE->S_FS_WAIT->S_ROP consumes; frag production
-                // resumes immediately into the other bank (wr_bank_q
-                // toggles) so interp hides the shader+ROP drain.
-              pend_v_q    <= 1'b1;
-                pend_bank_q <= wr_bank_q;
-                dnf_q       <= nf_q;
-                wr_bank_q   <= ~wr_bank_q;
-                st_q <= flr_q;
-              end
+            end
+            if (shv_q && sh_work_ready_i) begin
+              shv_q <= 1'b0;
+              shd_q <= 1'b0; fshd_q <= 1'b0;
+              // FP6 overlap: the just-launched wave becomes the
+              // pending drain (pend_bank_q/dnf_q/pend_layer_q) the
+              // NEXT flush's S_DGATE->S_FS_WAIT consumes; frag
+              // production resumes immediately into the other bank
+              // (wr_bank_q toggles) so interp hides the shader+ROP
+              // drain.  Task-2 MRT: at_q is decoupled from the drain —
+              // i_drain walks attachments via att_o/pack_at instead.
+              pend_v_q     <= 1'b1;
+              pend_bank_q  <= wr_bank_q;
+              dnf_q        <= nf_q;
+              pend_layer_q <= prim_layer_q[7:0];
+              wr_bank_q    <= ~wr_bank_q;
+              st_q <= flr_q;
+            end
             end
           end
           // FP6: frag-batch flush gate — drain the previously launched
@@ -7400,8 +8196,27 @@ module g6lc_apu_rast
             if (pend_v_q) st_q <= S_FS_WAIT;
             else          st_q <= dret_q;
           end
-          S_FS_WAIT:
-            if (fshd_q) begin
+          S_FS_WAIT: begin
+            if (drain_mode) begin
+              // Decoupled drain: the pre-case handoff block already
+              // consumed pend_v_q/fshd_q and accumulated robust_q when
+              // it fired, so here the FSM only gates its return — exit
+              // as soon as the pending slot is released (handoff done)
+              // or fires this same cycle.  An FS fault abandons both
+              // the pending drain and any in-flight i_drain.
+              if (fshd_q && fsdp_q.code != APU_SH_DONE_OK) begin
+                fshd_q   <= 1'b0;
+                pend_v_q <= 1'b0;
+                code_q   <= fsdp_q.code;
+                done_pl_o.pc   <= fsdp_q.pc;
+                done_pl_o.wave <= fsdp_q.wave;
+                st_q <= S_FIN_BAD;
+              end else if (!pend_v_q || drain_handoff)
+                st_q <= dret_q;
+              // else: pend_v_q && !fshd_q -> FS wave still running
+            end else if (fshd_q) begin
+              // legacy coupled drain (!drain_mode): the S_ROP_R* walk
+              // retires the pending batch; behaviour unchanged.
               fshd_q <= 1'b0;
               if (fsdp_q.code != APU_SH_DONE_OK) begin
                 code_q <= fsdp_q.code;
@@ -7414,6 +8229,7 @@ module g6lc_apu_rast
                 st_q <= S_ROP_R0;
               end
             end
+          end
           // ---- ROP: per fragment × per valid attachment ---------------
           // FS-out location l -> ca[l]; dst read-back + f32 blend when
           // enabled, per-format encode, colorWriteMask strobes
@@ -8139,7 +8955,15 @@ module g6lc_apu_rast
           // S_BATNEXT's next-batch/next-instance arms, never the draw-end
           // S_DGATE arm.  Dead when PipeCount<=1.
           S_BATSYNC: begin
-            if (fe_all_bat_done_i) st_q <= S_DR_BATCH;
+            if (fe_all_bat_done_i) begin
+              // Cut-3 BatPipeEn: on the standalone geometry front-end,
+              // toggle vso_q between OFF_VSO (vso0_q) and the unused
+              // OFF_FSI (fsi_q) carve window so batch k+1 transforms into
+              // the alternate bank while pixel consumers still read batch k.
+              if (BatPipeEn && GeomFeOnly)
+                vso_q <= (vso_q == vso0_q) ? fsi_q : vso0_q;
+              st_q <= S_DR_BATCH;
+            end
           end
           // ---- shared sequencers ------------------------------------------
           S_MPW: begin
@@ -8152,7 +8976,15 @@ module g6lc_apu_rast
             // buffered beats and drains them on the dedicated rop_mp_*
             // port in parallel.  Aliasing traffic still waits on the
             // full wq_empty_w (combiner idle) drain.
-            if (wq_empty_w || wq_disjoint_ok_w) begin
+            // Once accepted, both beats belong to this reader even if a
+            // concurrent opaque write refills the combiner in the meantime.
+            // Wave-N: also yield the aperture while a depth prefetch
+            // holds a request or awaits its response — the shared mp
+            // port is one-outstanding, so S_MPW can neither issue nor
+            // consume until the prefetch retires.  dpipe_* tie to 0 when
+            // HasDepthPipe==0, leaving the legacy gate bit-identical.
+            if (!drain_req && !drain_read && !dpipe_req && !dpipe_read &&
+                ((HasDrain && mp_acked_q) || wq_empty_w || wq_disjoint_ok_w)) begin
               if (!mp_acked_q && mp_req_ready_i) begin
                 mp_acked_q <= 1'b1;
                 // CS-6: snapshot whether this accept was a gather burst
@@ -8374,8 +9206,12 @@ module g6lc_apu_rast
           S_FIN_OK: begin
             // RP4/CS-2: never report done while a queued or combiner-
             // buffered write is still awaiting its memory-port response,
-            // or while the shader wave still owns a post-fault drain.
-            if (wq_empty_w && !sh_drain_i) begin
+            // while the shader wave still owns a post-fault drain, or
+            // (FP6) while a handed-off frag batch still drains — both
+            // the i_drain pipe (drain_busy) and the frag bank it owns
+            // (drain_v_q) plus any not-yet-handed pending wave.
+            if (wq_empty_w && !sh_drain_i && !drain_v_q && !drain_busy &&
+                !dpipe_busy && !pend_v_q) begin
               pend_v_q <= 1'b0;             // FP6: last frag drain done
               done_o <= 1'b1;
               done_pl_o <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
@@ -8384,8 +9220,11 @@ module g6lc_apu_rast
             end
           end
           S_FIN_BAD: begin
-            // RP4/CS-2: same drain rule as S_FIN_OK.
-            if (wq_empty_w && !sh_drain_i) begin
+            // RP4/CS-2: same drain rule as S_FIN_OK — on a fault we do
+            // not wait on drain_v_q/pend_v_q; g_drain releases the frag
+            // bank once i_drain is no longer busy and pend_v_q clears
+            // here, then S_IDLE forces i_drain to retire.
+            if (wq_empty_w && !sh_drain_i && !drain_busy && !dpipe_busy) begin
               pend_v_q <= 1'b0;             // FP6
               done_o <= 1'b1;
               done_pl_o.code <= code_q;
@@ -8450,11 +9289,32 @@ module g6lc_apu_rast
     // no longer coincide with a combiner burst — those responses arrive
     // on rop_mp_rsp_valid_i, legal only while !wc_idle_raw.
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        mp_rsp_valid_i |-> (RopWcEn
-            ? (mp_acked_q || clr_mp_out_q)
-            : (wq_v_q[0] ? wq_acked_q : (mp_acked_q || clr_mp_out_q))));
+        // Wave-N: dpipe_read marks the depth prefetch's response window —
+        // while it is set the outstanding mp read is the prefetch's own.
+        mp_rsp_valid_i |-> (dpipe_read ||
+            (RopWcEn
+            ? (mp_acked_q || clr_mp_out_q || drain_read)
+            : (wq_v_q[0] ? wq_acked_q : (mp_acked_q || clr_mp_out_q)))));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         rop_mp_rsp_valid_i |-> (RopWcEn && !wc_idle_raw));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        st_q == S_MPW && mp_acked_q |-> !drain_req && !drain_read &&
+                          !dpipe_req && !dpipe_read);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        // FP6 decoupled drain: while i_drain is busy it owns drain_v_q's
+        // frag bank; the pending wave (if any) must be on the OTHER bank
+        // — pend_v_q may already be clear once the handoff fired, and
+        // pack_at (not at_q) now selects the MRT attachment.
+        drain_busy |-> drain_v_q && (!pend_v_q || drain_bank_q != pend_bank_q));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        slot_valid_q && !take_quad &&
+        !(st_q inside {S_IDLE, S_FIN_BAD, S_PR_I0, S_PR_WAIT}) |=> $stable(slot_q));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        quad_mode && (st_q inside {S_PR_I0, S_PR_WAIT}) |-> !walk_q && !slot_valid_q);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        ahead_mode && st_q == S_F_LNEXT |-> ahead_valid_q);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        drain_done |-> xy_sb_empty_w);
     // RP4: wq_push marks a cycle where a converted write state accepts
     // a queue entry (its wq_ok guard passed) — sim-only observability.
     // A converted site never pushes when !wq_ok: every push implies
@@ -8549,6 +9409,37 @@ module g6lc_apu_rast
       .res_valid_o(), .res_rgba_o(),
       .tile_dirty_o());
 
+    // ---- RopBlendEn: dedicated UNORM8 blend/RMW write data -------------
+    // When the drain writes a blend-enabled attachment the packed pixel
+    // is not rop_data (the raw FS-out encode) but the result of
+    // g6lc_apu_rop_blend over {drain_color src, drain_dst_data dst}.  The
+    // ALU is purely combinational and separate from the interpolation
+    // FMA array; RopBlendEn==0 removes it entirely and drain_blend_en_w
+    // stays 0 so pix_wdata falls back to rop_data bit-identically.
+    wire [31:0] blend_out_word;
+    wire [31:0] blend_word_w = dr_q.alpha_to_one
+                               ? {8'hFF, blend_out_word[23:0]}
+                               : blend_out_word;
+    wire [63:0] drain_wr_data_w = drain_blend_en_w ? {2{blend_word_w}} : rop_data;
+    if (RopBlendEn) begin : g_rop_blend
+      g6lc_apu_rop_blend u_rop_blend (
+        .src_rgba_i(drain_color),
+        .dst_word_i(drain_dst_data[32*dpx_w[0] +: 32]),
+        .is_bgra_i(f_is_bgr(dr_q.ca[drain_att].fmt)),
+        .src_rgb_i(dr_q.blend[drain_att].src_c),
+        .dst_rgb_i(dr_q.blend[drain_att].dst_c),
+        .op_rgb_i (dr_q.blend[drain_att].op_c),
+        .src_a_i  (dr_q.blend[drain_att].src_a),
+        .dst_a_i  (dr_q.blend[drain_att].dst_a),
+        .op_a_i   (dr_q.blend[drain_att].op_a),
+        .wmask_i  (dr_q.blend[drain_att].mask),
+        .bconst_i({dr_q.blend_const[3], dr_q.blend_const[2],
+                   dr_q.blend_const[1], dr_q.blend_const[0]}),
+        .out_word_o(blend_out_word));
+    end else begin : g_rop_blend_off
+      assign blend_out_word = 32'h0;
+    end
+
     // ---- CS-2/CS-2c: NR1 write-combiner on the wq head ----------------
     // Accepts each wq head beat (8B-aligned pixel_store write), merges
     // same-beat lanes and appends consecutive beats into <=8-beat NR1
@@ -8559,11 +9450,11 @@ module g6lc_apu_rast
     // aliasing reads is still enforced by the wq_empty_w drain gate.
     g6lc_apu_rop_wc #(.Enable(RopWcEn && HasPixBe), .MaxBurst(8)) u_rop_wc (
       .clk_i(clk_i), .rst_ni(rst_ni),
-      .pix_valid_i(wq_v_q[0]),
+      .pix_valid_i(drain_write || wq_v_q[0]),
       .pix_ready_o(wc_pix_ready),
-      .pix_addr_i(wq_addr_q[0]),
-      .pix_wdata_i(wq_data_q[0]),
-      .pix_wstrb_i(wq_strb_q[0]),
+      .pix_addr_i(drain_write ? rop_ca_addr_w : wq_addr_q[0]),
+      .pix_wdata_i(drain_write ? drain_wr_data_w : wq_data_q[0]),
+      .pix_wstrb_i(drain_write ? rop_strb : wq_strb_q[0]),
       .pix_dom_i(1'b1),
       .flush_i(wc_flush_w),
       .idle_o(wc_idle_raw),
@@ -8575,6 +9466,59 @@ module g6lc_apu_rast
       .mp_rsp_i(rop_mp_rsp_i),
       .err_o(),
       .perf_pix_in_o(), .perf_beats_out_o(), .perf_bursts_out_o());
+
+    if (HasTileRcache) begin : g_rcache
+      wire rcache_flush_w = (st_q == S_IDLE && work_valid_i) ||
+                            (st_q inside {S_CLR_X, S_CLR_B, S_CLR_N, S_FIN_BAD});
+      wire rcache_mpw_dz_fill = (st_q == S_MPW) && mp_acked_q && mp_rsp_valid_i &&
+                                (mp_ret_q == S_DZ_DI) && !mp_we_q &&
+                                !drain_req && !drain_read &&
+                                !dpipe_req && !dpipe_read;
+      wire        rcache_fill_v    = dpipe_fill_v || drain_dst_rsp || rcache_mpw_dz_fill;
+      wire [63:0] rcache_fill_addr = dpipe_fill_v  ? dpipe_addr :
+                                     drain_dst_rsp ? {drain_ca_addr_w[63:3], 3'b0} :
+                                                     mp_addr_q;
+      wire        rcache_wq0_wr    = !RopWcEn && wq_v_q[0] && !wq_acked_q &&
+                                     !clr_burst_v && !drain_busy && !dpipe_busy;
+      wire        rcache_mpw_wr    = (st_q == S_MPW) && mp_we_q && !mp_acked_q &&
+                                     (RopWcEn || !wq_v_q[0]) &&
+                                     (wq_empty_w || wq_disjoint_ok_w) &&
+                                     !clr_burst_v && !drain_busy && !dpipe_busy;
+      wire        rcache_s0_pend    = rcache_wq0_wr || rcache_mpw_wr;
+      wire        rcache_s0_v       = mp_req_ready_i && rcache_s0_pend;
+      wire [63:0] rcache_s0_addr    = rcache_wq0_wr ? wq_addr_q[0] : mp_addr_q;
+      wire [63:0] rcache_s0_data    = rcache_wq0_wr ? wq_data_q[0] : mp_data_q;
+      wire [7:0]  rcache_s0_strb    = rcache_wq0_wr ? wq_strb_q[0] : mp_strb_q;
+      wire        rcache_s1_pend    = RopWcEn && (drain_write || wq_v_q[0]);
+      wire        rcache_s1_v       = rcache_s1_pend && wc_pix_ready;
+      g6lc_apu_tile_rcache #(.Entries(16)) u_tile_rcache (
+        .clk_i, .rst_ni,
+        .flush_i(rcache_flush_w),
+        .rd_a_addr_i(dz_da_addr_w),
+        .rd_a_hit_o(rcache_a_hit_w),
+        .rd_a_data_o(rcache_a_data_w),
+        .rd_b_addr_i({drain_ca_addr_w[63:3], 3'b0}),
+        .rd_b_hit_o(rcache_b_hit_w),
+        .rd_b_data_o(rcache_b_data_w),
+        .fill_valid_i(rcache_fill_v),
+        .fill_addr_i(rcache_fill_addr),
+        .fill_data_i(mp_rsp_i.rdata),
+        .snoop0_pend_i(rcache_s0_pend),
+        .snoop0_valid_i(rcache_s0_v),
+        .snoop0_addr_i(rcache_s0_addr),
+        .snoop0_data_i(rcache_s0_data),
+        .snoop0_strb_i(rcache_s0_strb),
+        .snoop1_pend_i(rcache_s1_pend),
+        .snoop1_valid_i(rcache_s1_v),
+        .snoop1_addr_i(drain_write ? rop_ca_addr_w : wq_addr_q[0]),
+        .snoop1_data_i(drain_write ? drain_wr_data_w : wq_data_q[0]),
+        .snoop1_strb_i(drain_write ? rop_strb : wq_strb_q[0]));
+    end else begin : g_no_rcache
+      assign rcache_a_hit_w  = 1'b0;
+      assign rcache_a_data_w = '0;
+      assign rcache_b_hit_w  = 1'b0;
+      assign rcache_b_data_w = '0;
+    end
 
     // ---- W8: TES primitive generator + GS primitive assembler ----------
     // TessGsEn gates both units (Enable=0 -> empty gen_off).  The FSM
@@ -8648,7 +9592,24 @@ module g6lc_apu_rast_fixture
   // its own PipeId for tile ownership (PipeId==0 is a valid consumer).
   // Both default 0 -> legacy behaviour unchanged.
   parameter bit          GeomFeOnly = 1'b0,
-  parameter bit          PixBeMode  = 1'b0
+  parameter bit QuadPipeEn = 1'b0,
+  parameter bit InterpAheadEn = 1'b0,
+  parameter bit RopPipeEn = 1'b0,
+  parameter bit          PixBeMode  = 1'b0,
+  // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): overlaps a
+  // single-beat depth-attachment read with fragment interpolation so
+  // S_DZ_RD consumes a parked texel.  0 = legacy on-demand read.
+  parameter bit DepthPipeEn = 1'b0,
+  // Wave-N opt-in 8x8 fine tile distribution (TS=3) for >=4 pipes.
+  parameter bit TileFineEn = 1'b0,
+  // Cut-1 dedicated blend/RMW path: a blend-enabled UNORM8 colour
+  // attachment drains through a two-phase read-modify-write (FS-out read,
+  // packed-dst read, g6lc_apu_rop_blend) instead of the raw write.
+  parameter bit RopBlendEn = 1'b0,
+  // Cut-3 double-buffered VSO ring + async batch-header FIFO (GeomFeEn).
+  parameter bit BatPipeEn = 1'b0,
+  // Cut-4 coherent per-pipe 16-entry 64-bit tile read cache.
+  parameter bit TileRcacheEn = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -8708,6 +9669,7 @@ module g6lc_apu_rast_fixture
   input  apu_fe_prim_t      fe_prim_i,
   output logic              fe_clp_rd_o,
   input  logic              fe_peers_clp_safe_i,
+  output logic              fe_need_bat_o,
   output logic              mp_req_valid_o,
   input  logic              mp_req_ready_i,
   output apu_mp_req_t       mp_req_o,
@@ -8748,5 +9710,13 @@ module g6lc_apu_rast_fixture
                   .PipeId(PipeId),
                   .PrimBcastEn(PrimBcastEn),
                   .GeomFeOnly(GeomFeOnly),
-                  .PixBeMode(PixBeMode)) i_dut (.*);
+                  .QuadPipeEn(QuadPipeEn),
+                  .InterpAheadEn(InterpAheadEn),
+                  .RopPipeEn(RopPipeEn),
+                  .PixBeMode(PixBeMode),
+                  .DepthPipeEn(DepthPipeEn),
+                  .TileFineEn(TileFineEn),
+                  .RopBlendEn(RopBlendEn),
+                  .BatPipeEn(BatPipeEn),
+                  .TileRcacheEn(TileRcacheEn)) i_dut (.*);
 endmodule

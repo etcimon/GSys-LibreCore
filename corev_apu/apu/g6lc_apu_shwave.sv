@@ -5811,6 +5811,11 @@ module g6lc_apu_shwave
     // =========================================================================
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
+        la_co_q <= '0;
+        la_blk_full_q <= '0; la_blk_same_q <= '0;
+        la_blk_wave_q <= '0; la_blk_pc_q <= '0;
+        la_blk_swn_q <= '0; la_blk_sov_q <= '0;
+        la_execw_q <= '0; la_fw_q <= '0;
         st_q <= W_IDLE; ret_q <= W_EX; cf_run_q <= 1'b0;
         drain_rsp_q <= 1'b0;
         slot_q <= '0; gx_q <= '0; gy_q <= '0; gz_q <= '0; wid_q <= '0;
@@ -6286,25 +6291,6 @@ module g6lc_apu_shwave
                   end
                 end
               end
-              // re-arm the lookahead for N+2 exactly as W_F1 would have
-              // (W_F1 is skipped): retarget la_base_q via pick_nq, restart
-              // the word stream and shadow decode.  prog_data_i[31:16] is
-              // replaced by la_wc_l — the same wc W_F1 would have read.
-              la_base_q <= ((pick_nq >= 0) && (pick_nq != int'(wave_q)))
-                           ? pc_q[pick_nq[RL-1:0]]
-                           : (pc_q[wave_q] + la_wc_l);
-              la_idx_q  <= '0;
-              la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
-              if (la_l_vld && (la_base_q == pc_q[wave_q]) &&
-                  (la_agree_q != 16'hffff))
-                la_agree_q <= la_agree_q + 1'b1;
-              la_d_q   <= LA_D_REQ;
-              la_l_vld <= 1'b0;
-              // cutover skips W_F1's per-instruction write-dest reset, so
-              // do it here: la_wd*/la_wn_q must describe ONLY the
-              // instruction now entering execute (this one), not N's stale
-              // set, or the next same-wave check over-counts/over-blocks.
-              la_wn_q  <= 2'd0;
               // Wave-40: skip the W_PRE bubble for bubble-only opcodes.
               st_q <= (WavePipeEn && f_pre_bypass(la_opc_l)) ? W_EX : W_PRE;
             end else begin
@@ -10678,16 +10664,6 @@ module g6lc_apu_shwave
                     end
                   end
                 end
-                // re-arm the lookahead for N+2 exactly as W_F0's cutover
-                // does, with pick2_w standing in for the pick_nq that
-                // W_F0 would evaluate after wave_q moves to N+1's wave.
-                la_base_q <= ((pick2_w >= 0) && (pick2_w != pick_nq))
-                             ? pc_q[pick2_w[RL-1:0]]
-                             : (wb_npc_w + la_wc_l);
-                la_idx_q  <= '0;
-                la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
-                la_d_q   <= LA_D_REQ;
-                la_l_vld <= 1'b0;
                 // Wave-40: wb_la_fire_w already implies WavePipeEn; skip
                 // the W_PRE bubble for bubble-only opcodes.
                 st_q <= f_pre_bypass(la_opc_l) ? W_EX : W_PRE;
@@ -11229,14 +11205,10 @@ module g6lc_apu_shwave
     end
 
     // ---- TP3a-3a lookahead fetch/walk (observational) --------------------
-    // prog_addr_o carries la_addr while la_ok; prog_data_i returns that word
-    // one cycle later, so la_v_q (la_ok delayed) gates the FIFO push.  The
-    // window is exactly the complement of the live fetch/stream states, so
-    // a pushed word is never a needed live capture.  la_base_q latches the
-    // same-wave successor pc_q[wave_q]+wc_q at W_F1 (prog_data_i[31:16] is
-    // the incoming word count); la_idx_q walks la_base_q+0..63 across the
-    // instruction's idle cycles.  Decode is untouched — the FIFO is not
-    // consumed yet (3b/3c/3d).
+    // Only this controller writes the shadow window. Cutover consumes the
+    // old window at the edge; discard both returning and in-flight words.
+    wire la_f0_commit = (st_q == W_F0) && la_fire;
+    wire la_restart = (st_q == W_F1) || la_f0_commit || wb_la_fire_w;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         la_base_q <= '0; la_idx_q <= '0; la_v_q <= 1'b0; la_fe_v_q <= 1'b0;
@@ -11244,17 +11216,13 @@ module g6lc_apu_shwave
         la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
         la_full_p_q <= 1'b0; la_fc_q <= '0; la_mxwc_q <= '0;
         la_hc_q <= '0; la_agree_q <= '0; la_vc_q <= '0; la_dc_q <= '0;
-        la_co_q <= '0;
         // TP3a-3b shadow decode reset
         la_d_q <= LA_D_IDLE; la_rc_v_q <= 1'b0;
         rc_row_l <= '0; rc_vld_l <= 1'b0;
         la_l_vld <= 1'b0; la_l_hit <= 1'b0;
-        la_execw_q <= '0; la_fw_q <= '0; la_waveq_q <= '0;
+        la_waveq_q <= '0;
         la_wn_q <= 2'd0; la_wd0_q <= '0; la_wd1_q <= '0;
         wb_fwd_v_q <= 1'b0;
-        la_blk_full_q <= '0; la_blk_same_q <= '0;
-        la_blk_wave_q <= '0; la_blk_pc_q <= '0;
-        la_blk_swn_q <= '0; la_blk_sov_q <= '0;
         fast_l <= 1'b0; nva_l <= '0; wreg_l <= '0;
         rkind_l <= '0; rsign_l <= 1'b0; rcomps_l <= '0; rcols_l <= '0;
         relem_l <= '0; rsz_l <= '0; rlw_l <= '0;
@@ -11273,8 +11241,8 @@ module g6lc_apu_shwave
         for (int k = 0; k < 3; k++) ocst_l[k] <= '0;
         la_cc_q <= '0;
       end else begin
-        la_v_q   <= la_ok;
-        la_fe_v_q <= la_fe_ok;
+        la_v_q   <= la_ok && !la_restart;
+        la_fe_v_q <= la_fe_ok && !la_restart;
         // TP3a-3c operand prefetch: rf1_req/rf1_addr are COMBINATIONAL
         // (driven below) so the issue is stable during the cycle, matching
         // the live rc_is_v path; va_l capture is registered one cycle later.
@@ -11365,30 +11333,29 @@ module g6lc_apu_shwave
             end
           end
         end
-        if (st_q == W_F1) begin
-          // TP3a-3b pick_nq: aim la_base at the predicted-next instruction.
-          // Same-wave pick (or no eligible wave) keeps the same-wave
-          // successor pc_q[wave_q]+wc_q; a different-wave pick targets that
-          // wave's pending instruction pc_q[pick_nq] directly (its pc
-          // already names the next instr — no +wc).  pick_nq uses pre-N
-          // wfin/wbar, so terminator/barrier N is a stale prediction
-          // (observational only — agreement counters measure the residual).
-          la_base_q <= ((pick_nq >= 0) && (pick_nq != int'(wave_q)))
-                       ? pc_q[pick_nq[RL-1:0]]
-                       : (pc_q[wave_q] + prog_data_i[31:16]);
-          la_idx_q  <= '0;
-          // a new instruction's lookahead window opens: the next push is
-          // la_base+0 = the instruction word, so restart the word count and
-          // clear the parsed fields until that word lands.  Race-free:
-          // W_F1's only predecessor is W_F0 (la_ok=0 there), so la_v_q is
-          // always 0 at W_F1 and no push can override these resets.
+        if (la_restart) begin
+          // WB can skip both fetch states. If pick2 returns to the retiring
+          // wave, its PC write is not visible yet; forward the advanced PC.
+          if (wb_la_fire_w) begin
+            if (pick2_w < 0 || pick2_w == pick_nq)
+              la_base_q <= wb_npc_w + la_wc_l;
+            else if (pick2_w == int'(wave_q))
+              la_base_q <= pc_q[wave_q] + wc_q;
+            else
+              la_base_q <= pc_q[pick2_w[RL-1:0]];
+          end else begin
+            la_base_q <= ((pick_nq >= 0) && (pick_nq != int'(wave_q)))
+                         ? pc_q[pick_nq[RL-1:0]]
+                         : pc_q[wave_q] + (la_f0_commit ? la_wc_l : prog_data_i[31:16]);
+          end
+          la_idx_q <= '0;
           la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
           // TP3a-3b: la_base_q now names N+1 — (re)arm the shadow decode
           // for it and drop any stale *_l validity until the new eval.
           // Agreement probe (pre-update values): if the lookahead target
           // still equals the pc being decoded AND *_l held a valid decode,
           // the shadow decode described THIS live instruction.
-          if (la_l_vld && (la_base_q == pc_q[wave_q]) &&
+          if (!wb_la_fire_w && la_l_vld && (la_base_q == pc_q[wave_q]) &&
               (la_agree_q != 16'hffff))
             la_agree_q <= la_agree_q + 1'b1;
           la_d_q   <= LA_D_REQ;
@@ -11424,7 +11391,7 @@ module g6lc_apu_shwave
         // (CAP, la_rc_v_q) after rc_idx has already muxed back to live.
         if (la_rc_req) rc_vld_l <= rc_vld_w;
         if (la_rc_v_q) rc_row_l <= rc_row;
-        unique case (la_d_q)
+        if (!la_restart) unique case (la_d_q)
           LA_D_IDLE: ;
           LA_D_REQ:  if (la_rc_req) la_d_q <= LA_D_CAP;
           LA_D_CAP:  la_d_q <= LA_D_EVAL;
@@ -11474,7 +11441,9 @@ module g6lc_apu_shwave
             end
           end
         endcase
-        if (la_v_q) begin
+        if (la_restart) begin
+          // Ignore the last response from the previous PC window.
+        end else if (la_v_q) begin
           // TP3a-3e: prog_data_i/prog_data2_i are the 2-word pair at
           // la_addr = la_base+la_idx_q (la_idx_q steps by 2, so the pair
           // covers la_idx_q..la_idx_q+1).  prog_data_i is push-ordinal

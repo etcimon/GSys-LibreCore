@@ -985,10 +985,45 @@ package g6lc_apu_cfg_pkg;
     int unsigned RastPipes;        // 0->1, else {1,2,4,8}
     // Wave-35/36 decoupled geometry front-end (g6lc_apu_rast_cluster):
     // one standalone GeomFeOnly producer + per-pipe PixBeMode consumers
-    // over 4-deep apu_fe_prim_t FIFOs.  0 = legacy per-pipe front-end
+    // over apu_fe_prim_t FIFOs (default depth 4).  0 = legacy per-pipe front-end
     // (bit- and cycle-identical); Venus-only, self-disables when the
     // effective pipe count PW<=1.
     logic        GeomFeEn;
+    int unsigned PrimFifoDepth;    // 0 -> 4, or 2/4/8 descriptors per owner
+    logic        QuadPipeEn;       // one queued quad plus the active quad
+    logic        InterpAheadEn;    // convert next lane during current FMAs
+    logic        RopPipeEn;        // concurrent opaque FS-output drain
+    // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): arm a
+    // single-beat depth-attachment read while the fragment is still
+    // interpolating so S_DZ_RD consumes a parked texel instead of paying
+    // a cold mp round-trip.  0 = legacy on-demand S_DZ_RD->S_MPW read
+    // (bit- and cycle-identical); Venus-only.
+    logic        DepthPipeEn;
+    // Wave-N opt-in 8x8 fine tile distribution: with >=4 effective raster
+    // pipes each 16x16 tile is partitioned into 8x8 sub-tiles (TS=3)
+    // instead of the legacy 16px row strips / 16x16 tiles.  Coexists with
+    // TileBufEn (the tile buffer uses a fixed [15:4]/[3:0] indexing that is
+    // independent of the TS tile split); Venus-only.
+    logic        TileFineEn;
+    // Cut-1 dedicated blend/RMW path: a blend-enabled packed-UNORM8 colour
+    // attachment (R8G8B8A8_UNORM / B8G8B8A8_UNORM with non-dual-source
+    // factors and ops in range) drains through a two-phase read-modify-
+    // write — FS-out colour read, packed-dst read, g6lc_apu_rop_blend —
+    // instead of the raw write.  Requires RopPipeEn; Venus-only.
+    logic        RopBlendEn;
+    // Cut-3 double-buffered VSO ring + async batch-header FIFO: i_geom_fe
+    // alternates OFF_VSO/OFF_FSI per vertex batch so it can run 1 batch
+    // ahead while fast pixel consumers advance across batch boundaries
+    // without stalling on slow peers at S_BATSYNC.  Requires GeomFeEn and
+    // >=2 effective raster pipes; Venus-only.
+    logic        BatPipeEn;
+    // Cut-4 coherent per-pipe 16-entry 64-bit tile read cache for Early-Z
+    // depth and RopBlendEn dst colour reads.  Venus-only.
+    logic        TileRcacheEn;
+    // Cut-4 multi-channel external AXI DMA seam on g6lc_apu_sys_mc:
+    // 0->1, else {1,2,4} capped by effective MemChannels.  Venus-only.
+    int unsigned ExtDmaChannels;
+    logic        PrimEarlyEn;      // allow partial multicast before last credit
     // Wave-39 Cut-3 elastic draw-descriptor queue (g6lc_apu_drawq in
     // g6lc_apu_vgtop): a 1-deep buffer on the cmdexec->rast_cluster
     // draw seam lets cmdexec decode/indirect-prefetch Draw D+1 while
@@ -1787,6 +1822,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -2416,6 +2462,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -3049,6 +3106,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -3677,6 +3745,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -4305,6 +4384,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -4933,6 +5023,17 @@ package g6lc_apu_cfg_pkg;
       VtxBurstEn:         1'b0,
       RastPipes:          unsigned'(0),
       GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
       DrawQueueEn:        1'b0,
       MemOutstPerPort:    unsigned'(0),
       MemChannels:        unsigned'(0),
@@ -5182,8 +5283,8 @@ package g6lc_apu_cfg_pkg;
   localparam apu_cfg_t ApuVenusUltra = apu_venus_ultra_cfg();
 
   // Max throughput preset on 2560x1080 UW-FHD: 16 shader cores x 8 lanes
-  // (128 SIMT lanes), 64 waves, 4 raster pipes, 4 interleaved memory
-  // channels (32 B/clk), 4 outstanding/port, ping-pong ROP write
+  // (128 SIMT lanes), 64 waves, 8 raster pipes, 4 interleaved memory
+  // channels (shared external DMA), 4 outstanding/port, ping-pong ROP write
   // combiner, quad tex unit, wave pipe.
   function automatic apu_cfg_t apu_venus_max_cfg();
     apu_cfg_t c;
@@ -5239,6 +5340,15 @@ package g6lc_apu_cfg_pkg;
   endfunction
   function automatic int unsigned apu_eff_mem_channels(input apu_cfg_t cfg);
     return (cfg.MemChannels == 0) ? 1 : cfg.MemChannels;
+  endfunction
+  function automatic int unsigned apu_eff_ext_dma_channels(input apu_cfg_t cfg);
+    return (cfg.ExtDmaChannels == 0) ? 1 : cfg.ExtDmaChannels;
+  endfunction
+  function automatic apu_cfg_t apu_force_single_ext_dma(input apu_cfg_t cfg);
+    apu_cfg_t c;
+    c = cfg;
+    c.ExtDmaChannels = unsigned'(0);
+    return c;
   endfunction
   // Seam-2b: effective texture-unit count.  TexUnitEn off -> 0; a 0 TexUnits
   // selects the legacy 1-per-core shape (ShaderCores units); otherwise the
@@ -5329,6 +5439,39 @@ package g6lc_apu_cfg_pkg;
     // Wave-36: the decoupled geometry front-end needs the APU enabled;
     // with effective RastPipes<=1 the cluster self-disables it (PW>1).
     if (cfg.GeomFeEn && !cfg.Enable) return 1'b0;
+    if ((cfg.QuadPipeEn || cfg.InterpAheadEn || cfg.RopPipeEn) &&
+        !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    if (cfg.InterpAheadEn && !(cfg.QuadPipeEn && cfg.InterpPipeEn)) return 1'b0;
+    if (cfg.RopPipeEn && !(cfg.RopWcEn && cfg.RopFastEn)) return 1'b0;
+    // Cut-1: the dedicated blend/RMW drain path needs the concurrent
+    // ROP-pipe drain it extends plus the enabled Venus pixel path.
+    if (cfg.RopBlendEn && !(cfg.Enable && cfg.VenusEn && cfg.RopPipeEn))
+      return 1'b0;
+    // Cut-3: double-buffered VSO batch pipelining needs GeomFeEn and >=2
+    // effective raster pipes on the enabled Venus path.
+    if (cfg.BatPipeEn && !(cfg.Enable && cfg.VenusEn && cfg.GeomFeEn &&
+                           apu_eff_rast_pipes(cfg) >= 2))
+      return 1'b0;
+    // Cut-4: coherent per-pipe tile read cache needs the enabled Venus path.
+    if (cfg.TileRcacheEn && !(cfg.Enable && cfg.VenusEn))
+      return 1'b0;
+    // Cut-4: multi-channel external DMA requires VenusEn, {0,1,2,4}, and
+    // cannot exceed the internal MemChannels fan-out.
+    if (cfg.ExtDmaChannels != 0 &&
+        !(cfg.Enable && cfg.VenusEn &&
+          (cfg.ExtDmaChannels inside {1, 2, 4}) &&
+          cfg.ExtDmaChannels <= apu_eff_mem_channels(cfg)))
+      return 1'b0;
+    // Wave-N: the depth prefetch pipe needs the enabled Venus pixel path.
+    if (cfg.DepthPipeEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    // Wave-N: 8x8 fine tiles need >=4 effective pipes.  Coexists with
+    // TileBufEn — the tile buffer indexes a fixed [15:4]/[3:0] window
+    // independent of the TS tile split.
+    if (cfg.TileFineEn && !(cfg.Enable && cfg.VenusEn &&
+                            apu_eff_rast_pipes(cfg) >= 4)) return 1'b0;
+    if ((cfg.PrimEarlyEn || cfg.PrimFifoDepth != 0) &&
+        (!cfg.GeomFeEn || apu_eff_rast_pipes(cfg) < 2)) return 1'b0;
+    if (!(cfg.PrimFifoDepth inside {0, 2, 4, 8})) return 1'b0;
     // Wave-39: the elastic draw-descriptor queue sits on the enabled
     // cmdexec->rast seam; with the APU off there is no draw stream.
     if (cfg.DrawQueueEn && !cfg.Enable) return 1'b0;
@@ -5340,6 +5483,8 @@ package g6lc_apu_cfg_pkg;
           cfg.ClearBurstBeats != 0 || cfg.ScanQuadsPerClk != 0 ||
           cfg.TessGsEn || cfg.InterpFmaLanes != 0 || cfg.RopFastEn ||
           cfg.InterpPipeEn || cfg.RopWcEn || cfg.VtxBurstEn ||
+          cfg.DepthPipeEn || cfg.TileFineEn || cfg.RopBlendEn ||
+          cfg.BatPipeEn || cfg.TileRcacheEn || cfg.ExtDmaChannels != 0 ||
           cfg.RastPipes != 0 || cfg.GeomFeEn ||
           cfg.MemOutstPerPort != 0 || cfg.MemChannels != 0 ||
           cfg.TexUnitEn || cfg.TexUnits != 0 || cfg.WavePipeEn)

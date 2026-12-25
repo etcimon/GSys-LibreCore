@@ -576,3 +576,238 @@ On `ApuVenusMax` (`16` shader cores = `128` SIMT lanes), `frag` drops to `24.6%`
 | **Wave 39 (Cut 3: `DrawQueueEn` Elastic Draw-Descriptor Buffer)** | `g6lc_apu_drawq.sv` (new 1-deep pass-through elastic buffer on `cmdexec→rast` seam), `g6lc_apu_vgtop.sv` (`rs_busy_eff`, non-draw ordering gate), `g6lc_apu_vgsys.sv`, `g6lc_apu_cfg_pkg.sv`, `Flist.apu_vgtop`, `tb_g6lc_apu_vgsys.sv` (also repaired stale probe & build script) | `tb_g6lc_apu_vgsys` A/B (24 sessions, `28,837,652` cy): **100% bit-exact PASS**, engagement probe confirms `dq_occ` active (`mrt4_1 = 49,167` cy), **cycle delta = `0`** on pixel/mem-bounded suite → kept cleanly implemented and **opt-in (`DrawQueueEn=0`)** on `Perf`/`Ultra`/`Max` (saving `42,153` cells/SoC) | Yosys `g6lc_apu_drawq`: **`42,153` cells, `0` problems, `0` latches**; `tb_apu_cfg_throughput`: **`172/172` PASS**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
 | **Wave 40 (Cut 2A: `W_PRE→W_EX` Zero-Bubble ALU Bypass `3 → 2 cy/inst` + `W_WB2→W_F0` Fold)** | `g6lc_apu_shwave.sv` (`f_pre_bypass(opc)` bypassing pure no-op `W_PRE` `default:` arm straight to `W_EX` across all 5 `W_PRE` entry sites under `WavePipeEn=1` + `W_WB2→W_F0` retire fold) | `tb_g6lc_apu_shwave` (1,005 cases / **`222,498` bit-exact checks, `0` ULP2 diffs**): `WavePipeEn=0` **`6,840,394` (EXACT legacy)**; **`WavePipeEn=1` `6,650,917 → 6,507,521` (`−143,396` / `−2.16%` vs W17; `−332,873` / `−4.87%` vs legacy!)** | `Perf`/`Ultra`/`Max` sys lint **`RC=0`, `0` errors, `0` latch warnings**; Yosys `proc`/`PROC_DLATCH` clean (`0` latches) |
 | **Wave 41 (Final Calibration)** | `apu_fps_model.py` (`WavePipeEn` scalar `0.89 → 0.87`) | Calibrated 1 GHz, 500k tris, 2.5× overdraw, 64 FS insts: `ApuVenus` `0.65 FPS` (`1.00×`), **`ApuVenusPerf` `3.78 FPS` (`5.81×`)**, **`ApuVenusUltra` `5.59 FPS` (`8.58×` / `~11.4×` per pixel)**, **`ApuVenusMax` `8.79 FPS` (`13.49×` / `~18.0×` per pixel)** | Legacy `default=0` paths remain 100% cycle- and bit-identical |
+
+---
+
+## 24. Waves 42–45: Non-Defer Residual-NR `1/wsum`, `S_F_LE0` `ik0` Pre-Launch Fusion, & `PixBeMode` Front-End Dead-Strip `[MEASURED RTL]`
+
+| Wave / Priority Cut | RTL & Config | Measured RTL Verification | Synthesis / Lint Gate |
+|---|---|---|---|
+| **Wave 42 (Cut 1.2A: Non-Defer Residual-NR `1/wsum`)** | `g6lc_apu_rast.sv` (`f_rcp_lut`/`f_rcp_seed`/`f_rcp_fast_ok` + `nr_defer_w` gating so defer-eligible fragments keep overlapped `rdiv_q` DIV while hard-stalling non-defer fragments use 3-step residual NR `y + y*(1 - x*y)`) | `run-apu-rast.sh` (97 cases / **`70,816`–`70,817` bit-exact checks**, identical `QSTAT`): `1p` legacy **`3,131,832` (EXACT)**; `1p` fast `1,667,218 → 1,665,697` (`−1,521`); `4p TB0` `925,104 → 924,158` (`−946`); `4p TB1` `1,023,359 → 1,022,413` (`−946`); `8p8` `925,108 → 924,162` (`−946`); proves `i_dsq` is already mostly hidden by `rdiv_q` | Yosys `rast_fixture`: `510,161 → 512,300` cells (`+2,139` / `+0.42%`), **`0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 43 (Cut 1.2B: `S_F_LE0` `ik0` Pre-Launch Fusion)** | `g6lc_apu_rast.sv` (`S_SCAN` & `S_F_LNEXT`: under `pipe4_w && !fp_iss_q`, pre-issue `CVT(e0)` on entry edge and start `S_F_LE0` directly at `ik_q == 1`, zero FP rounding change) | `run-apu-rast.sh` (97 cases / **`70,816`–`70,817` bit-exact checks**, identical `QSTAT`): `1p` legacy **`3,131,832` (EXACT)**; **`1p` fast `1,665,697 → 1,616,497` (`−49,200` / `−2.95%`!)**; **`4p TB0` `924,158 → 896,976` (`−27,182` / `−2.94%`, breaks `< 900K` cycles, `3.492×` / `−71.4%` vs legacy!)**; **`4p TB1` `1,022,413 → 995,231` (`−27,182` / `−2.66%`, breaks `< 1M` cycles!)**; `8p8` `924,162 →` **`896,980`**; **`interp` `816,883 → 767,683` (`−49,200` / `−6.02%`)** | Yosys `rast_fixture`: `512,300 → 512,874` cells (**`+574` / `+0.11%`**), **`0` problems, `0` latches**; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 44 (Cut 1.1b: `PixBeMode` Front-End Dead-Strip)** | `g6lc_apu_rast.sv` (`pb_fe_st_w` 27 unreachable `S_GA_*`/`S_VS_*`/`S_VT_*`/`S_TESS_*`/`S_GS_*` states remapped in `st_eff` under `PixBeMode && fe_peer_w`) | All 5 `run-apu-rast.sh` configs **100% cycle- and bit-exact** vs Wave 43 (`3,131,832` / `1,616,497` / `896,976` / `995,231` / `896,980`), identical `QSTAT` | Yosys `PixBeMode=1` fixture: `513,302 → 513,146` (`−156` cells/pipe, **`0` latches**), proving `VtxCache=0`/`TessGsEn=0` already stripped the heavy front-end logic and remaining gather/VS cone is shared with pixel infrastructure; `Perf`/`Ultra`/`Max` sys lint `RC=0` |
+| **Wave 45 (Final Calibration)** | `apu_fps_model.py` (`INTERP_PIPE_SC 0.68 → 0.64`) | Calibrated 1 GHz, 500k tris, 2.5× overdraw, 64 FS insts: `ApuVenus` `0.65 FPS` (`1.00×`), **`ApuVenusPerf` `3.82 FPS` (`5.86×`)**, **`ApuVenusUltra` `5.66 FPS` (`8.68×` / `~11.6×` per pixel)**, **`ApuVenusMax` `8.92 FPS` (`13.69×` / `~18.3×` per pixel)** | Legacy `default=0` paths remain 100% cycle- and bit-identical |
+
+## 25. Post-Wave 45: ownership and measurement corrections
+
+The earlier 8.92 FPS Max estimate is historical, not an RTL observation.
+The old denominator scaled fixed-function setup with shader count and
+halved it again for aggregate work saved by a shared producer. Neither
+establishes an initiation interval. The new model separates setup from VS,
+uses `--setup-ii` (default 250 cycles/triangle from the legacy state-list
+estimate, **not** a measured II), and reports a serial sum and an idealized
+setup/pixel overlap sensitivity. At 500k triangles, 2560x1080, 1 GHz, Max:
+125M assumed setup cycles, 60.9M scan/interpolation/merge and 37.6M shader;
+4.35 FPS serial vs 7.62 FPS with ideal setup/pixel overlap. This is a model
+change, not a hardware regression. Measure setup intervals on consecutive
+primitive accepts before identifying a new bottleneck.
+
+Use `--preset all --res 2560x1080` for a like-for-like comparison. Override
+`--empty-quads` and `--raster-speedup` with workload observations; the
+historical multipliers are not evidence of proportionality. Channel factors
+only approximate fetch scheduling, not aggregate external DMA bandwidth.
+The system still joins channels to one DMA interface.
+
+The shader execution path now emits cutovers to one shadow-window owner.
+A cutover invalidates both the returning word and the delayed fetch enable;
+a return to the retiring wave uses its advanced PC. Review restart fanout
+and the predicted-PC mux in timing analysis. No new clock, reset domain,
+software feature, ISA or device-tree interface was introduced.
+
+The primitive FIFO can now admit ready owners before the final target has
+space. This does not remove the batch barrier or allow the producer to pass
+a blocked primitive. In particular, do not treat the existing pair of FSI
+banks as two independent FSO banks: the single `fso_q` allocation must be
+protected until ordered drain completes. An independent ROP consumer needs
+output lifetime tracking and memory arbitration before the next dispatch.
+
+### Spatial diagnostic: eight pixel engines, eight apertures
+
+`GeomFeEn=1`, `PrimEarlyEn=1`, `PrimFifoDepth=2`, `ShMultiInflight=0`,
+`VtxBurstEn=1`, `ClearBurstBeats=8`, `ScanQuadsPerClk=2`,
+`InterpFmaLanes=4`, `InterpPipeEn=1`, `RopFastEn=1`, `RopWcEn=1`.
+
+| Target | Active owners | Clear cycles | Draw cycles | Draw pixels/cycle |
+|---|---:|---:|---:|---:|
+| 32x32 | 4 | 209 | 6,004 | 0.171 |
+| 64x32 | 8 | 245 | 6,272 | 0.327 |
+| 128x32 | 8 | 469 | 11,693 | 0.350 |
+
+The first two draws use 3,776 interpolation and 1,536 merge cycles per
+active owner. Width 32 only exercises owners 0, 1, 4 and 5. Doubling width
+activates the other four, yielding 1.91x useful pixel throughput on the
+same hardware. This is **not** a matched-resolution four-vs-eight result.
+None of these draws blocked on primitive credits. The same binary passed
+97 corpus cases / 70,816 checks in 883,313 cycles, with QSTAT
+1350/576/41627/49582. Compared with Wave 44, aggregate clear work fell
+from 141,869 to 95,304 cycles. The combined wall delta also includes FIFO
+changes; do not attribute it to early delivery or to the clear fix alone.
+
+### Shader ownership diagnostic
+
+The four-wave reduced Yosys `WavePipeEn=1` fixture passed `check -assert`
+after process conversion, optimization and memory collection (zero problems).
+The two-pixel-pipe, depth-two early multicast fixture passed the structural
+check as well. These are not mapped-area or timing-closure results.
+The enabled shader diagnostic passed 1,005 cases, 222,498 checks, zero
+output-word mismatches and zero ULP2 differences. Total cycles were
+6,360,828 vs 6,507,521 in the retained Wave 40 run. Among 891 matching
+per-case CYC entries, 429 improved and 462 tied. This is a cross-run
+comparison, not a fixed-toolchain A/B or a frame-rate calibration.
+
+## 26. Streaming scan, next-lane casts and opaque writeback
+
+Local Verilator 5.020 diagnostic, four pixel engines with four apertures
+and the same switches as the eight-engine spatial diagnostic in section 25.
+Only `QuadPipeEn`, `InterpAheadEn` and `RopPipeEn` differ between arms.
+
+| Workload | Off (cycles) | On (cycles) | Cycles saved |
+|---|---:|---:|---:|
+| 32x32 draw | 6,004 | 4,685 | 22.0% |
+| 64x32 draw | 11,425 | 8,505 | 25.6% |
+| 128x32 draw | 22,265 | 16,145 | 27.5% |
+| 97-case corpus | 883,309 | 804,329 | 8.9% |
+
+Both arms pass 70,816 checks, write 43,335 pixels and report QSTAT
+1350/576/41627/49582. Clear cycles stay at 205/397/781. On the 64x32
+draw each owner consumes 127 queued quads, preconverts 384 lanes and
+submits 512 writes. Drain activity overlaps 2,275 interpolation cycles
+per owner. The mixed workload shifts some visible cost to the batch
+fence (`fswait` 31,685 -> 56,281 aggregate cycles). The next lane uses
+idle converters, not a second full FMA pipeline. There is still only one
+outstanding opaque batch per pipe. Do not apply this draw speedup to
+blending, external DMA throughput or the desktop FPS model.
+
+Backpressure check: eight streaming pipes sharing one primary aperture
+passed the same corpus (943,005 cycles) and the 128x32 draw (34,349 cycles).
+All eight submitted 512 writes each, with 3,717 to 8,777 blocked primary
+request cycles per owner. The dedicated combiner ports remain separate.
+This is a contention test, not an equal-bandwidth pipe-count comparison.
+
+## 27. Drain decoupling, early-Z prefetch and fine tiles
+
+Five opt-in changes on the ordered-quad raster path. All keep the 97-case
+corpus bit-exact with identical QSTAT 1350/576/41627/49582 unless noted.
+
+- **Double-buffered `OFF_FSO` + decoupled drain lifetime** (`g6lc_apu_rast`).
+  The ROP drain bank is tracked by `drain_v/bank/cnt/layer_q` independently
+  of the FS-pending `pend_*` bank, so frag production for batch N+1 overlaps
+  the read/write drain of batch N. A bank-reuse guard holds `S_F_W0` while
+  the drain still reads `wr_bank_q`, and `S_FIN_OK/BAD` wait on
+  `!drain_v_q && !drain_busy`. `i_drain.count_i` samples the combinational
+  `dnf_q` on the handoff edge (the registered `drain_cnt_q` lands one cycle
+  late) — getting this wrong zeroes the first drain's pixel count.
+- **Generalized `g6lc_apu_rop_pipe` (MRT + Early-Z opaque) +
+  `g6lc_apu_xy_scoreboard`.** `ca_valid_i`/`att_o` iterate enabled
+  attachments in ascending order so one opaque batch can write several
+  render targets; the scoreboard is a reusable `(x,y)` occupancy CAM that
+  feeds the drain-vs-frag coordinate hazard seam. Both default off.
+- **`DepthPipeEn` early-Z prefetch** (`g6lc_apu_depth_pipe`). Arms at
+  `S_F_LE0`/`ik_q>=1` for `da_valid && !fs_late && depth_test &&
+  !depth_bias && !msaa && wq_empty && !xy_hazard`, issues a depth read on
+  the shared MP port, and `S_DZ_RD` consumes the hit instead of a fresh
+  read. Strict arm conditions keep it correct but it engages rarely in the
+  shipped benches (`dpipe=0` on the streaming draw, which carries no depth
+  test); the 4-pipe corpus moved only 793,735 -> 793,495 cycles.
+- **`apu_fps_model.py --ext-dma-channels`.** External-DRAM-bound stage
+  terms (`clear`, `rop`, `vtx_fetch`) scale by `min(mem_channels,
+  ext_dma_channels)` while internal `mem_channels` stays visible
+  (`ext_dma={n}`, default `1`, choices `1/2/4`). At `--ext-dma-channels 4`
+  the `max` preset moves 231.0M -> 227.3M cycles (4.33 -> 4.40 FPS) and
+  `ultra` 288.6M -> 286.2M (3.46 -> 3.49 FPS); `1` is the conservative
+  single-`xf_axi_req_o` SoC boundary.
+- **`TileFineEn` 8x8 fine tiles + `S_FLUSH`/`S_VS_ISS` handshake commit fix.**
+  `TS=3`/`TILE_PX=8` for `PipeCount>=4` repartitions ownership so all eight
+  pipes stay busy on small frames. On the 32/64/128-wide streaming draws
+  (`RastPipes=8 MpPorts=8`) `active=8` and draw cycles fall 4,681/8,497/16,129
+  (4 pipes) to 3,041/4,949/8,765 (-35% to -46%). Enabling 8-pipe drain
+  pressure initially exposed a latent wave-handshake bug in `S_FLUSH` and
+  `S_VS_ISS` where `shv_q && sh_work_ready_i` commit was nested inside the
+  launch gate; decoupling presentation from commit restored 97/97 corpus
+  pass (`533,042` cycles vs `793,499` at `TileFineEn=0`, `-32.8%`,
+  `case2_cycles` `3,622 -> 2,053`, identical QSTAT).
+
+## 28. Closing the streaming gap: blend RMW, HiZ+fine tiles, async batches and tile rcache
+
+Four additional default-off cuts address the remaining serialization walls
+identified in the `max(Tscan, Tinterp, Tdepth, TFS, Tmerge, Tmemory)` gap
+analysis. All preserve bit-exact 97-case corpus output (`70,817` checks with
+`TileBufEn=1`, identical QSTAT `1350/576/41627/49582`).
+
+- **Cut 1 — Dedicated UNORM8 blend/RMW drain (`RopBlendEn`,
+  `g6lc_apu_rop_blend`, attachment-tagged `g6lc_apu_xy_scoreboard`).**
+  Extends `g6lc_apu_rop_pipe` with an optional two-phase destination read
+  (`DstWait -> DstRequest -> DstRead -> Write`) and a purely combinational
+  Q0.16 fixed-point blend ALU covering `R8G8B8A8_UNORM` / `B8G8R8A8_UNORM`,
+  all 15 non-dual-source Vulkan blend factors (`0..14`), and all 5 blend ops
+  (with `MIN`/`MAX` operating on raw un-factored channels per Vulkan). An
+  attachment-tagged 64-entry write scoreboard (`u_xy_wr_sb`, `tags_q =
+  drain_att`) stalls `DstWait` only on genuine same-`(x,y,att)` RAW hazards
+  in `u_rop_wc` without false-stalling cross-attachment MRT traffic.
+- **Cut 2 — `TileBufEn` + `TileFineEn` coexistence + `+scale_depth=1`
+  benchmark.** Because `u_tile_buf` indexes fixed `16x16` anchors (`[15:4]`)
+  and `4x4` HiZ quads (`[3:2]`), each pipe's `8x8` fine tiles touch strictly
+  disjoint `4x4` quads. Removing the artificial exclusion enables 8-pipe fine
+  tiles together with HiZ early-Z rejection; `8p` corpus cycles drop further
+  `533,042 -> 496,223` (with `PERFR merge` falling `295,438 -> 135,230`,
+  `-54.2%`).
+- **Cut 3 — Double-buffered VSO ring + async batch-header FIFOs (`BatPipeEn`).**
+  `i_geom_fe` (`GeomFeOnly`) toggles `vso_q` between `OFF_VSO` and its unused
+  `OFF_FSI` carve window at `S_BATSYNC` (zero SRAM growth), while
+  `g6lc_apu_rast_cluster` gives each pixel consumer a 2-deep batch-header
+  FIFO (`bfq`) and 2-batch credit counter (`bat_inflight`). Pixel consumers
+  exit `S_BATSYNC` in one cycle (`feabd[p]=1`) without waiting on slower
+  siblings, and `i_geom_fe` runs up to one full vertex batch ahead on
+  triangle-broadcast draws. On the 150-vertex (3-batch) `64x32` benchmark
+  (`+scale_batches=1 +vscost=4`), consumer/producer barrier stall cycles drop
+  `51,794 / 7,404 -> 0 / 0` (`57,192 -> 53,335` wall cycles).
+- **Cut 4 — Coherent per-pipe 16-entry 64-bit tile read cache (`TileRcacheEn`,
+  `g6lc_apu_tile_rcache`) + `g6lc_apu_sys_mc` (`ExtDmaChannels`).** Dual
+  combinational read ports serve Early-Z depth (port A) and `RopBlendEn`
+  destination reads (port B) with registered pending-snoop hit suppression
+  (zero combinational handshake loops / zero `UNOPTFLAT`) and byte-masked
+  write-updates from `mp_req_o` and `u_rop_wc`. `g6lc_apu_sys_mc` exposes
+  `ExtDmaPorts` (`1/2/4`) AXI4 DMA masters directly above `g6lc_apu_vgsys`
+  while keeping `g6lc_apu_sys` single-port backward-compatible.
+
+| Workload (8 pipes, 8 MP ports, `GeomFeEn=1`) | Pre-cuts (`TileFineEn=0`) | `TileFineEn=1` | + Cuts 1–4 (`w48-all`) | Net change |
+|---|---:|---:|---:|---:|
+| 97-case Vulkan raster corpus | 793,499 | 533,042 | **461,819** | **-41.8%** (-47.7% vs 883,309 4p base) |
+| `32x32` opaque draw | — | 3,041 | **2,589** | **-14.9%** (-56.9% vs 6,004 4p base) |
+| `64x32` opaque draw | — | 4,949 | **4,499** | **-9.1%** (-60.6% vs 11,425 4p base) |
+| `128x32` opaque draw | — | 8,765 | **8,319** | **-5.1%** (-62.6% vs 22,265 4p base) |
+| `64x32` alpha-blended overlap (`+scale_blend=1`) | — | 35,071 (`RopBlendEn=0`) | **8,596** (`rcache=2,048`) | **-75.5% (4.08x)** |
+| `64x32` Early-Z overlap (`+scale_depth=1`) | — | 15,811 (`TileRcacheEn=0`) | **13,471** (`dpipe=64, rcache=1,944`) | **-14.8%** |
+| `64x32` 3-batch draw (`+scale_batches=1 +vscost=4`) | — | 57,192 (`BatPipeEn=0`) | **53,335** (`barrier=0`) | **-6.7% (0 barrier stalls)** |
+
+Remaining limits: dual-source blend factors (`>=15`), non-UNORM8 blend targets,
+logic-op, `fs_late`, `fs_ordered`, and MSAA still retain the serial FSM ROP
+path; `Tinterp` (`interp=765,426` summed engine-cycles) and `Tsetup`
+(`setup=227,034`) remain the next compute ceilings once `Tmerge`/`Tdepth`/
+`S_BATSYNC` stalls are removed.
+
+### Post-wave review hardening
+
+A cross-wave audit across Waves 46–54 identified and fixed six correctness and
+protocol corner cases:
+
+1. **`u_xy_sb` 1:1 push/pop credit conservation:** gated `u_xy_sb.push_i` on
+   `!drain_dst_req` so two-phase `RopBlendEn` reads push once per `(fragment,
+   attachment)` instead of twice, enforced by `drain_done |-> xy_sb_empty_w`.
+2. **8-byte-beat write-hazard keying + coherent `dst_hit_i` bypass:** keyed
+   `u_xy_wr_sb` on `{dpx_w[15:1], 1'b0}` so a DRAM `DstRead` miss never fetches
+   an 8 B beat whose companion pixel still sits uncommitted in `u_rop_wc`
+   (protecting `u_tile_rcache` fill coherence), while `DstWait` takes coherent
+   `u_tile_rcache` hits immediately without waiting on `dst_hazard_i`.
+3. **Zero-write-mask blend skip:** `drain_blend_en_w` skips the `DstRead` RMW
+   phase when `cwe_disable[att]` or `blend[att].mask == 4'h0`.
+4. **`QuadPipeEn` / `InterpAheadEn` primitive-boundary hygiene:** added
+   `ahead_valid_q`, cleared `walk_q`/`slot_valid_q` at `S_PR_I0`/`S_PR_WAIT`,
+   gated `walk_q <= !scan_end` on `take_quad`, and added SVAs for both.
+5. **Multi-batch peer FS-fault drain recovery (`g6lc_apu_rast_cluster`):**
+   folded `seen_q` (already-retired/faulted engines) into `fe_all_done`,
+   `bat_pipe_ok`, `credit`, and `fq_d`/`bfq` clears so a mid-draw consumer FS
+   fault never deadlocks `i_geom_fe` in `S_PR_PUSH`, `S_CLP_WAIT`, or
+   `S_BATSYNC` (verified by `+scale_batches=1 +scale_fault=1`).
+6. **Shader front-end lookahead restart gate (`g6lc_apu_shwave`):** gated
+   `la_fe_v_q <= la_fe_ok && !la_restart` symmetrically with `la_v_q`.

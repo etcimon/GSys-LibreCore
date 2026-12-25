@@ -11,7 +11,7 @@
 // Timing impact: the Venus seam adds no combinational path — notify levels
 // and used/reset/stop handshakes are registered in both directions
 // (notify_pending_q/vqwalk clr_q, used_valid held, reset_done/idle FSMs).
-module g6lc_apu_sys
+module g6lc_apu_sys_mc
   import g6lc_apu_cfg_pkg::*;
   import g6lc_apu_pkg::*;
   import g6lc_apu_bus_pkg::*;
@@ -29,7 +29,8 @@ module g6lc_apu_sys
   parameter type axi_req_t = apu_axi_req_t,
   parameter type axi_rsp_t = apu_axi_resp_t,
   parameter type dma_req_t = apu_dma_axi_req_t,
-  parameter type dma_rsp_t = apu_dma_axi_resp_t
+  parameter type dma_rsp_t = apu_dma_axi_resp_t,
+  parameter int unsigned ExtDmaPorts = apu_eff_ext_dma_channels(ApuCfg)
 ) (
   input  logic clk_i,
   input  logic rst_ni,
@@ -56,8 +57,8 @@ module g6lc_apu_sys
   output logic used_ready_o,
   input  logic cfg_display_event_i,
   output logic bus_fault_o,
-  output dma_req_t dma_req_o,
-  input  dma_rsp_t dma_rsp_i,
+  output dma_req_t dma_req_o [ExtDmaPorts-1:0],
+  input  dma_rsp_t dma_rsp_i [ExtDmaPorts-1:0],
   input  logic guest_hold_i,
   input  logic [31:0] guest_epoch_i,
   input  logic ctrl_hold_i,
@@ -222,16 +223,38 @@ module g6lc_apu_sys
     // cascades a 2-level binary tree of three 2:1 arbiters ((ch0,ch1)->
     // mid01, (ch2,ch3)->mid23, then (mid01,mid23)->dma_req_o) so the
     // top-level single dma_req_o/dma_rsp_i signature is unchanged.
-    if (MemCh == 1) begin : g_vg_dma1
-      assign dma_req_o     = vg_dma_req[0];
-      assign vg_dma_rsp[0] = dma_rsp_i;
+    // Seam-3/3b + Cut-4 multi-channel external DMA mapping:
+    // - ExtDmaPorts == MemCh (1:1, 2:2, 4:4): direct zero-arbitration wires
+    // - ExtDmaPorts == 2 && MemCh == 4: two 2:1 tdma joins
+    // - ExtDmaPorts == 1 && MemCh == 2/4: legacy 2:1 or 4:1 tdma merge
+    if (ExtDmaPorts == MemCh) begin : g_vg_dma_direct
+      for (genvar c = 0; c < ExtDmaPorts; c++) begin : g_ch
+        assign dma_req_o[c]  = vg_dma_req[c];
+        assign vg_dma_rsp[c] = dma_rsp_i[c];
+      end
+    end else if (ExtDmaPorts == 2 && MemCh == 4) begin : g_vg_dma_4to2
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma01 (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(vg_dma_req[0]), .a_rsp_o(vg_dma_rsp[0]),
+        .b_req_i(vg_dma_req[1]), .b_rsp_o(vg_dma_rsp[1]),
+        .mst_req_o(dma_req_o[0]), .mst_rsp_i(dma_rsp_i[0]));
+      g6lc_apu_tdma #(.Enable(1'b1),
+                      .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma23 (
+        .clk_i(clk_i), .rst_ni(rst_ni),
+        .a_req_i(vg_dma_req[2]), .a_rsp_o(vg_dma_rsp[2]),
+        .b_req_i(vg_dma_req[3]), .b_rsp_o(vg_dma_rsp[3]),
+        .mst_req_o(dma_req_o[1]), .mst_rsp_i(dma_rsp_i[1]));
     end else if (MemCh == 2) begin : g_vg_dma2
       g6lc_apu_tdma #(.Enable(1'b1),
                       .axi_req_t(dma_req_t), .axi_rsp_t(dma_rsp_t)) i_vg_dma (
         .clk_i(clk_i), .rst_ni(rst_ni),
         .a_req_i(vg_dma_req[0]), .a_rsp_o(vg_dma_rsp[0]),
         .b_req_i(vg_dma_req[1]), .b_rsp_o(vg_dma_rsp[1]),
-        .mst_req_o(dma_req_o), .mst_rsp_i(dma_rsp_i));
+        .mst_req_o(dma_req_o[0]), .mst_rsp_i(dma_rsp_i[0]));
+      for (genvar c = 1; c < ExtDmaPorts; c++) begin : g_tie2
+        assign dma_req_o[c] = '0;
+      end
     end else begin : g_vg_dma4
       dma_req_t mid01_req, mid23_req;
       dma_rsp_t mid01_rsp, mid23_rsp;
@@ -252,7 +275,10 @@ module g6lc_apu_sys
         .clk_i(clk_i), .rst_ni(rst_ni),
         .a_req_i(mid01_req), .a_rsp_o(mid01_rsp),
         .b_req_i(mid23_req), .b_rsp_o(mid23_rsp),
-        .mst_req_o(dma_req_o), .mst_rsp_i(dma_rsp_i));
+        .mst_req_o(dma_req_o[0]), .mst_rsp_i(dma_rsp_i[0]));
+      for (genvar c = 1; c < ExtDmaPorts; c++) begin : g_tie4
+        assign dma_req_o[c] = '0;
+      end
     end
     assign scanout_enabled_o   = vg_scanout.enabled;
     assign scanout_res_id_o    = vg_scanout.res_id;
@@ -307,8 +333,11 @@ module g6lc_apu_sys
       .req_i(mbox_req), .rsp_o(mbox_rsp),
       .cancel_i(reset_req),
       .idle_o(svc_idle), .bus_fault_o,
-      .dma_req_o, .dma_rsp_i
+      .dma_req_o(dma_req_o[0]), .dma_rsp_i(dma_rsp_i[0])
     );
+    for (genvar c = 1; c < ExtDmaPorts; c++) begin : g_both_tie
+      assign dma_req_o[c] = '0;
+    end
   end else if (MemEn) begin : gen_mem
     assign be_used_v    = used_valid_i;
     assign be_used_qid  = used_qid_i;
@@ -370,8 +399,11 @@ module g6lc_apu_sys
       .cmd_rd_offset_i(croff), .cmd_rd_data_valid_o(crdv),
       .cmd_rd_data_ready_i(crdr), .cmd_rd_data_o(crdata),
       .idle_o(mem_idle), .cmd_held_o(cmd_held), .bus_fault_o,
-      .axi_req_o(dma_req_o), .axi_rsp_i(dma_rsp_i)
+      .axi_req_o(dma_req_o[0]), .axi_rsp_i(dma_rsp_i[0])
     );
+    for (genvar c = 1; c < ExtDmaPorts; c++) begin : g_mem_tie
+      assign dma_req_o[c] = '0;
+    end
   end else if (ExecWant) begin : gen_exec
     assign be_used_v    = used_valid_i;
     assign be_used_qid  = used_qid_i;
@@ -394,7 +426,9 @@ module g6lc_apu_sys
     logic op_v, op_r, cpl_v, cpl_r, exec_idle;
 
     assign bus_fault_o = 1'b0;
-    assign dma_req_o = '0;
+    for (genvar c = 0; c < ExtDmaPorts; c++) begin : g_exec_tie
+      assign dma_req_o[c] = '0;
+    end
     assign svc_idle = exec_idle;
     g6lc_apu_mbox #(.ApuCfg(ApuCfg)) i_mbox (
       .clk_i, .rst_ni, .testmode_i, .enable_i(1'b1), .cancel_i(reset_req),
@@ -434,7 +468,99 @@ module g6lc_apu_sys
             scanout_format_o, scanout_flush_seq_o, scanout_flush_o} = '0;
     assign svc_idle = 1'b1;
     assign bus_fault_o = 1'b0;
-    assign dma_req_o = '0;
+    for (genvar c = 0; c < ExtDmaPorts; c++) begin : g_off_tie
+      assign dma_req_o[c] = '0;
+    end
     assign mbox_rsp = '{rdata: '0, error: 1'b1, ready: mbox_req.valid};
   end
+endmodule
+
+// Single-DMA-port SoC wrapper (100% port-compatible with existing SoC / TB
+// callers; multi-channel external AXI4 callers instantiate g6lc_apu_sys_mc).
+module g6lc_apu_sys
+  import g6lc_apu_cfg_pkg::*;
+  import g6lc_apu_pkg::*;
+  import g6lc_apu_bus_pkg::*;
+#(
+  parameter apu_cfg_t ApuCfg = ApuOff,
+  parameter config_pkg::cva6_cfg_t CoreCfg = config_pkg::cva6_cfg_t'(0),
+  parameter int unsigned AliveTickLog2 = 20,
+  parameter int unsigned WorkBudgetLog2 = 30,
+  parameter type axi_req_t = apu_axi_req_t,
+  parameter type axi_rsp_t = apu_axi_resp_t,
+  parameter type dma_req_t = apu_dma_axi_req_t,
+  parameter type dma_rsp_t = apu_dma_axi_resp_t
+) (
+  input  logic clk_i,
+  input  logic rst_ni,
+  input  logic testmode_i,
+  input  axi_req_t guest_req_i,
+  output axi_rsp_t guest_rsp_o,
+  input  axi_req_t control_req_i,
+  output axi_rsp_t control_rsp_o,
+  input  logic control_aw_authorized_i,
+  input  logic control_ar_authorized_i,
+  output logic guest_irq_o,
+  output logic control_irq_o,
+  output apu_vq_state_t vq_state_o [APU_NUM_QUEUES],
+  output logic [APU_NUM_QUEUES-1:0] queue_enable_o,
+  output logic backend_reset_req_o,
+  output logic [APU_NUM_QUEUES-1:0] backend_queue_stop_req_o,
+  input  logic backend_reset_done_i,
+  input  logic [APU_NUM_QUEUES-1:0] backend_idle_i,
+  input  logic used_valid_i,
+  input  logic [31:0] used_qid_i,
+  input  logic [31:0] used_context_i,
+  input  logic [63:0] used_fence_i,
+  input  logic [31:0] used_len_i,
+  output logic used_ready_o,
+  input  logic cfg_display_event_i,
+  output logic bus_fault_o,
+  output dma_req_t dma_req_o,
+  input  dma_rsp_t dma_rsp_i,
+  input  logic guest_hold_i,
+  input  logic [31:0] guest_epoch_i,
+  input  logic ctrl_hold_i,
+  input  logic [31:0] ctrl_epoch_i,
+  output logic [31:0] epoch_o,
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
+);
+  dma_req_t mc_req [0:0];
+  dma_rsp_t mc_rsp [0:0];
+  assign dma_req_o = mc_req[0];
+  assign mc_rsp[0] = dma_rsp_i;
+
+  g6lc_apu_sys_mc #(
+    .ApuCfg(apu_force_single_ext_dma(ApuCfg)),
+    .CoreCfg(CoreCfg),
+    .AliveTickLog2(AliveTickLog2),
+    .WorkBudgetLog2(WorkBudgetLog2),
+    .axi_req_t(axi_req_t),
+    .axi_rsp_t(axi_rsp_t),
+    .dma_req_t(dma_req_t),
+    .dma_rsp_t(dma_rsp_t),
+    .ExtDmaPorts(1)
+  ) i_sys_mc (
+    .clk_i, .rst_ni, .testmode_i,
+    .guest_req_i, .guest_rsp_o, .control_req_i, .control_rsp_o,
+    .control_aw_authorized_i, .control_ar_authorized_i,
+    .guest_irq_o, .control_irq_o, .vq_state_o, .queue_enable_o,
+    .backend_reset_req_o, .backend_queue_stop_req_o,
+    .backend_reset_done_i, .backend_idle_i,
+    .used_valid_i, .used_qid_i, .used_context_i, .used_fence_i, .used_len_i,
+    .used_ready_o, .cfg_display_event_i, .bus_fault_o,
+    .dma_req_o(mc_req), .dma_rsp_i(mc_rsp),
+    .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o,
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
+  );
 endmodule

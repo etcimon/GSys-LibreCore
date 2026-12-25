@@ -13,6 +13,13 @@ and one delayed AXI read. Check the sticky PC/wave separately from fence
 success; do not infer that accepted stores can be rolled back.
 The DMA-only Xfer configuration must clear `OrderedQuadsEn`, scanouts and
 EDID along with Venus. Retain parent device grants and DMA bounds.
+For the raster depth-prefetch and fine-tile cuts, verify engagement before
+claiming benefit: `DepthPipeEn` arms only on clean early-Z fragments
+(`!fs_late`, no bias/MSAA, empty write queue, no coordinate hazard) so a
+depth-less streaming draw legitimately reports `dpipe=0`. `TileFineEn`
+repartitions ownership to 8 px tiles at `PipeCount>=4`; it keeps all eight
+pipes busy but makes per-pipe FS batch counts distribution-dependent, so a
+batch-count equality check is not a valid correctness gate under that mode.
 
 This is the detailed expansion of **`AGENTS.md` section 0**, the prime directive. Unlike the four
 domain guides (branch prediction, L2/L3, RAM, speculation), this guide is **cross-cutting**: it binds
@@ -300,3 +307,35 @@ additional memories, zero latch/SCC. Inactive status and illegal-model
 admission are explicitly refused. Full timing/power/scan/aggregate and native
 identity/cache/fabric obligations remain open. See
 `../../g6lc_storamic/architecture/policy-writer-model.md`.
+
+### APU primitive delivery checks
+
+Exercise `APU_RAST_SCALE=1` via `verif/tb/apu/run-apu-rast.sh` on the
+harness. Compare equal widths and report active owners as well as cycles.
+The 32x32 target only exercises four of eight owners. Use a separate
+multi-primitive backpressure case to validate `PrimEarlyEn`; a single
+covering triangle cannot certify retries. Check same-edge full pop/push,
+end-of-batch delivery, clip lifetime and faults before promoting any preset.
+
+For pixel streaming, run the indexed two-instance raster case as well as
+the spatial sweep. A new combiner write must not mask a previously accepted
+varying response. Check shared and dedicated apertures, held request and
+color payloads, helper suppression and final drain. Timing review points:
+queued edge selection into the casts, shared color pack into the combiner
+and request selection into the aperture. The contexts are local registers,
+not new SRAMs or clock domains. No ISA, device-tree or capability change.
+
+For `DepthPipeEn`, drive a dedicated early-Z draw (`+scale_depth=1`, plain
+`depth_test`, no `fs_late`/bias/MSAA) and read `dpipe=`/`rcache=` on
+`STREAM_PIPE`; the plain spatial sweep has no depth attachment and reports
+zero. Confirm `S_DZ_RD` consumes prefetched/cached hits and `S_FIN_OK/BAD`
+drain `!dpipe_busy`. For `TileFineEn`, run the spatial sweep at
+`RastPipes=8` (including `TileBufEn=1`) and require `active=8` on 32x32
+plus bit-exact 97-case corpus and `case14` batch-split parity (presentation
+and commit in `S_FLUSH`/`S_VS_ISS` must stay decoupled so a closing launch
+gate never strands `shv_q`). For `RopBlendEn`, `BatPipeEn`, `TileRcacheEn`
+and `ExtDmaChannels`, exercise `+scale_blend=1`, `+scale_batches=1`
+(`consumer_barrier_cyc=0`), `tb_apu_cfg_throughput`, `Flist.apu_soc` lint
+on `g6lc_apu_sys_mc`/`g6lc_apu_sys`, and Yosys `check -assert` + zero-latch
+checks (`snoop*_pend_i` on `g6lc_apu_tile_rcache` must stay purely
+registered so ready-to-hit cones never form combinational loops).

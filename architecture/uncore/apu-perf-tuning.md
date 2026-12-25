@@ -245,3 +245,50 @@ single-fragment serial micro-sequencer in `g6lc_apu_rast` (`interp` + `merge` st
 - **Wave 39 (Cut 3 — `DrawQueueEn` Elastic Draw Buffer):** Implemented `g6lc_apu_drawq.sv` (`42,153` cells, `0` latches) on the `cmdexec→rast` seam (`tb_apu_cfg_throughput` `172/172` PASS, 24 `tb_g6lc_apu_vgsys` sessions bit-exact, `dq_occ` engagement confirmed); cycle-neutral on pixel-bounded sessions so kept **opt-in (`DrawQueueEn=0`)** on `Perf`/`Ultra`/`Max`.
 - **Wave 40 (Cut 2A — `W_PRE→W_EX` Zero-Bubble ALU Bypass `3 → 2 cy/inst` + `W_WB2→W_F0` Fold):** Under `WavePipeEn=1`, `f_pre_bypass(opc)` skips no-op `W_PRE` straight to `W_EX` across all 5 entry sites and folds `W_WB2→W_F0`: `tb_g6lc_apu_shwave` (1,005 cases / `222,498` checks, `0` ULP2 diffs) **`WavePipeEn=0` `6,840,394` (EXACT)**, **`WavePipeEn=1` `6,650,917 → 6,507,521` (`−143,396` / `−2.16%`; `−4.87%` vs legacy)**; `Perf`/`Ultra`/`Max` sys lint `RC=0`, `0` latches.
 - **Wave 41 (Final Calibration):** `ApuVenusPerf` **`3.78 FPS` (`5.81×`)**, `ApuVenusUltra` **`5.59 FPS` (`8.58×`)**, **`ApuVenusMax` `8.79 FPS` (`13.49×` / `~18.0×` per pixel)**.
+
+## Waves 42–45: Non-Defer NR `1/wsum`, `S_F_LE0` `ik0` Pre-Launch Fusion, & `PixBeMode` Dead-Strip
+- **Wave 42 (Cut 1.2A — Non-Defer Residual-NR `1/wsum`):** Gating 3-step residual NR `1/wsum` on `!nr_defer_w` in `g6lc_apu_rast.sv` preserves overlapped `rdiv_q` DIV on defer-eligible fragments while accelerating hard-stalling non-defer fragments (`interp −1,521` cy, `4p TB0 −946` cy, `70,816`–`70,817` bit-exact checks, `+2,139` cells, `0` latches).
+- **Wave 43 (Cut 1.2B — `S_F_LE0` `ik0` Pre-Launch Fusion):** Pre-issuing `CVT(e0)` on `S_SCAN` / `S_F_LNEXT` entry into `S_F_LE0` (`ik_q <= 1`) eliminates 1 full cycle on every covered fragment at **`+574` cells (`+0.11%`, `0` latches)**: `interp` **`816,883 → 767,683` (`−49,200` / `−6.02%`)**, `1p` fast **`1,616,497` (`−2.95%`)**, **`4p TB0` `896,976` (`−2.94%`, `< 900K` cycles = `3.492×` vs legacy!)**, **`4p TB1` `995,231` (`−2.66%`, `< 1M` cycles!)**, `8p8` **`896,980`**.
+- **Wave 44 (Cut 1.1b — `PixBeMode` Front-End Dead-Strip):** `pb_fe_st_w` remaps 27 unreachable `S_GA_*`/`S_VS_*`/`S_VT_*`/`S_TESS_*`/`S_GS_*` states in `st_eff` (`−156` cells/pipe, `0` latches, 100% cycle- and bit-exact), proving remaining front-end area is shared with pixel infrastructure.
+- **Wave 45 (Final Calibration):** `ApuVenusPerf` **`3.82 FPS` (`5.86×`)**, `ApuVenusUltra` **`5.66 FPS` (`8.68×`)**, **`ApuVenusMax` `8.92 FPS` (`13.69×` / `~18.3×` per pixel)**.
+
+## Waves 46–50: Drain/ROP Decoupling, `DepthPipeEn`, ext-DMA Model & `TileFineEn`
+- **Wave 46 (Double-buffered `OFF_FSO` + decoupled drain lifetime):** `g6lc_apu_rast` tracks the draining batch in `drain_v/bank/cnt/layer_q` independently of `pend_*`, so frag production overlaps the read/write drain; `i_drain.count_i` must sample combinational `dnf_q` on the handoff edge. Bank-reuse guard holds `S_F_W0`/`S_FLUSH` while the drain reads `wr_bank_q`.
+- **Wave 47 (Generalized `g6lc_apu_rop_pipe` MRT/Early-Z + `g6lc_apu_xy_scoreboard`):** `ca_valid_i`/`att_o` iterate enabled attachments ascending for multi-target opaque batches; reusable `(x,y)` occupancy CAM feeds the drain-vs-frag hazard seam. Both default off, `0` latches.
+- **Wave 48 (`DepthPipeEn` early-Z prefetch):** `g6lc_apu_depth_pipe` arms at `S_F_LE0`/`ik_q>=1` under `da_valid && !fs_late && depth_test && !depth_bias && !msaa && wq_empty && !xy_hazard` and `S_DZ_RD` consumes the prefetched hit. Correct but rarely engaged in shipped benches (`dpipe=0` on the depth-less streaming draw); 4-pipe corpus `793,735 → 793,495` cy. Default `0`.
+- **Wave 49 (`apu_fps_model.py --ext-dma-channels`):** Caps external-DRAM-bound `clear`/`rop`/`vtx_fetch` terms at `min(mem_channels, ext_dma)`; `ext_dma={n}` (default `1`, choices `1/2/4`). `--ext-dma-channels 4`: `max` `231.0M→227.3M` cy (`4.33→4.40 FPS`), `ultra` `288.6M→286.2M` (`3.46→3.49 FPS`).
+- **Wave 50 (`TileFineEn` 8x8 fine tiles + `S_FLUSH`/`S_VS_ISS` handshake commit fix):** `TS=3`/`TILE_PX=8` for `PipeCount>=4` keeps all 8 pipes busy on small frames — `active=8`, 32/64/128-wide draw cycles `3,041/4,949/8,765` vs 4-pipe `4,681/8,497/16,129` (**−35/−42/−46%**). Decoupling wave presentation (`!shv_q && <gate>`) from commit (`shv_q && sh_work_ready_i`) in `S_FLUSH` and `S_VS_ISS` eliminated stranded-handshake phantom re-dispatches under 8-pipe drain pressure (`97/97` corpus PASS, `533,042` cy, `case2_cycles` `3,622→2,053`).
+- **Waves 51–54 (`RopBlendEn`, `TileBufEn+TileFineEn`, `BatPipeEn`, `TileRcacheEn`, `ExtDmaChannels`):**
+  - `RopBlendEn` (`g6lc_apu_rop_blend` + attachment-tagged `u_xy_wr_sb`) adds two-phase UNORM8 blend RMW to `g6lc_apu_rop_pipe`, cutting corpus `merge` cycles `295,438 → 135,230` (`−54.2%`) and accelerating `64x32` overlapped alpha-blending `35,071 → 8,596` cy (`4.08×` with `TileRcacheEn`).
+  - `TileFineEn` now coexists with `TileBufEn` (`8p` corpus `533,042 → 496,223` cy).
+  - `BatPipeEn` toggles `i_geom_fe`'s `vso_q` between `OFF_VSO` and unused `OFF_FSI` with 2-deep per-consumer batch-header FIFOs (`bfq`), eliminating all `51,794` consumer / `7,404` producer `S_BATSYNC` stall cycles on the 3-batch `+scale_batches=1 +vscost=4` draw (`57,192 → 53,335` cy).
+  - `TileRcacheEn` (`g6lc_apu_tile_rcache`, 16×64b coherent per-pipe beat cache with registered pending-snoop suppression) + `PrimEarlyEn` reduce the 8-pipe 97-case corpus to **`461,819` cycles (`−47.7%` vs 4p pre-streaming baseline, `70,817` checks, `0` latches)** and cut `64x32` Early-Z draw cycles `15,811 → 13,471` (`−14.8%`, `rcache_hits=1,944`). `g6lc_apu_sys_mc` (`ExtDmaChannels` `1/2/4`) exposes multi-channel AXI4 DMA above `g6lc_apu_vgsys`.
+- **Wave 55 (Cross-wave audit hardening):** Fixed `u_xy_sb` 1:1 push/pop credit conservation under `RopBlendEn` (`!drain_dst_req` + `drain_done |-> xy_sb_empty_w` SVA), keyed `u_xy_wr_sb` on 8-byte beat X-pairs (`{dpx_w[15:1], 1'b0}`) with immediate coherent `u_tile_rcache` hit bypass in `DstWait`, skipped `DstRead` when `cwe_disable`/`mask==0`, hardened `QuadPipeEn`/`InterpAheadEn` primitive-boundary resets (`ahead_valid_q` + SVAs), eliminated multi-batch peer FS-fault deadlocks in `g6lc_apu_rast_cluster` via `seen_q` (`+scale_batches=1 +scale_fault=1` verified), and gated `la_fe_v_q` on `!la_restart` in `g6lc_apu_shwave`. Full 97-case suite also verified with `VtxCacheEntries=64` + `TessGsEn=1` (`70,828` checks PASS).
+
+## Primitive credits and spatial scaling (post-Wave 45)
+
+`APU_RAST_SCALE=1` sweeps 1/2/4/8 pipes at widths 32/64/128 and height 32.
+Each build runs three fresh simulations; `+scale_width=64` selects one
+case directly. Each case clears, checks full-beat counts and all pixels,
+then checks a flat-red covering draw, occlusion and active interpolators.
+`SCALE_PIPE` reports engine-local scan/interpolation/merge cycles and
+memory, primitive and barrier waits. Wait counts include clear and draw;
+they overlap the class counters. `SCALE` separates clear and draw wall time.
+The shader and memory stubs do not model desktop execution.
+
+For a queue A/B use `-GGeomFeEn=1 -GRastPipes=4 -GMpPorts=4` with
+`-GPrimFifoDepth=2 -GPrimEarlyEn=1` through `APU_RAST_GFLAGS` in normal
+mode. Compare with early delivery off. Presets retain depth four and
+atomic delivery. Deeper FIFOs multiply descriptor storage and clip-valid
+reduction cost. Early credits add a pop-to-ready path and a per-owner
+acknowledgement bit; check timing and backpressure before promotion.
+
+For a matched streaming sweep compare `APU_RAST_SCALE=1` with and without
+`APU_RAST_STREAM=1`. For individual builds use `-GQuadPipeEn=1`,
+`-GInterpAheadEn=1` (requires the queue and four-lane `InterpPipeEn`),
+and `-GRopPipeEn=1` (requires `RopFastEn` and `RopWcEn`). All default off.
+`STREAM_PIPE` counts consumed buffered quads, next-lane cast groups,
+accepted opaque writes and concurrent drain/interpolation cycles. The
+last counter includes drain stalls. A zero `merge` class on opaque draws
+means the main FSM no longer executes those states, not free writeback.
+Use wall cycles, not the sum of concurrent counters, for speedup.

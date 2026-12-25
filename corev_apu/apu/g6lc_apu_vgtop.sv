@@ -1002,6 +1002,16 @@ module g6lc_apu_vgtop
                     .VtxBurstEn(VtxBurstEn),
                     .RastPipes(RastPipes),
                     .GeomFeEn(GeomFeEn),
+                    .PrimFifoDepth(ApuCfg.PrimFifoDepth),
+                    .QuadPipeEn(ApuCfg.QuadPipeEn),
+                    .InterpAheadEn(ApuCfg.InterpAheadEn),
+                    .RopPipeEn(ApuCfg.RopPipeEn),
+                    .DepthPipeEn(ApuCfg.DepthPipeEn),
+                    .TileFineEn(ApuCfg.TileFineEn),
+                    .RopBlendEn(ApuCfg.RopBlendEn),
+                    .BatPipeEn(ApuCfg.BatPipeEn),
+                    .TileRcacheEn(ApuCfg.TileRcacheEn),
+                    .PrimEarlyEn(ApuCfg.PrimEarlyEn),
                     // Wave-7C/8A + Seam-1b: dedicated apmem aperture per
                     // raster port group (==RastPipes for <=4; 4 for 8).
                     .MpPorts(RastMpPorts),

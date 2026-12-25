@@ -108,3 +108,77 @@ integrated path; a fabric that never responds still wedges by design. Do not
 expose fragment interlock until broader module legality and
 feature-specific requirements are covered. Sample and shading-rate
 interlock are separate.
+
+## Primitive delivery and completion
+
+The dedicated geometry engine is present only with `GeomFeEn` and at least
+two pixel pipes. It validates clears but does not own attachment writes.
+Only pixel engines own tiles; their completion still participates in the
+cluster-wide work fence. With one pipe the integrated engine keeps its
+configured vertex cache and tessellation path.
+
+`PrimFifoDepth` selects 2, 4 or 8 descriptor slots per consumer (0 selects
+4). `PrimEarlyEn=0` retains atomic broadcast. When enabled, the producer
+holds its descriptor, mask and end-of-batch bit until all targeted queues
+accept. Each accepted owner is masked out on retries. A full queue may reuse
+its retiring head slot on the same edge. This is not out-of-order issue:
+no later descriptor can pass a missing acknowledgement. Clip storage is
+protected by both queued references and active readers. The batch barrier,
+ordered shader work and final write drain are unchanged.
+
+### Overlapping pixel work
+
+`QuadPipeEn` queues a single covered 2x2 block while the active block
+interpolates. Each context keeps its origin, coverage and three unbiased
+edge values. The walker can skip empty tiles but cannot retire a primitive
+past a queued block. Helper lanes still occupy their original record slots.
+`InterpAheadEn` computes only the next lane's three edge casts; no later
+lane executes a depth test, shader side effect or store ahead of its turn.
+
+`RopPipeEn` never handles ordered shaders. The separate reader handles
+successful, single-sample, opaque attachment-zero batches without late
+tests, depth/stencil or logic operations. All three paths require filled
+triangle topology without tessellation or geometry shaders. Other draws
+retain the applicable serial stages. On a qualifying draw the reader
+skips helpers, locks each two-beat read until `last`, and submits colors
+in record order. A pending bank cannot be reused before the last color
+enters the combiner. Work completion additionally requires a drained
+combiner. This is local ordering, not a cross-work visibility proof.
+
+`DepthPipeEn` adds an early-Z depth prefetch on the same overlap idea. A
+small `g6lc_apu_depth_pipe` arms at `S_F_LE0` once interpolation is
+running and issues the depth read on the shared memory port ahead of the
+`S_DZ_RD` consume, gated by `da_valid`, non-late depth, no bias, no MSAA,
+an empty write queue and no pending coordinate hazard. The consumed hit
+is bit-identical to the serial read; the arm conditions are deliberately
+narrow, so it engages only on clean early-Z fragments and stays off by
+default.
+
+`TileFineEn` changes partition granularity rather than overlap: with
+`PipeCount>=4` the ownership tile drops from 16 px (`TS=4`) to 8 px
+(`TS=3`), which keeps all eight pipes busy on small frames where coarse
+tiles would leave half of them idle, and coexists cleanly with `TileBufEn`
+because each 8x8 sub-tile addresses disjoint 4x4 HiZ quads inside the
+16x16 tile anchor.
+
+`RopBlendEn` extends `g6lc_apu_rop_pipe` with a two-phase destination
+read (`DstWait -> DstRequest -> DstRead -> Write`) and a dedicated
+combinational Q0.16 UNORM8 blend ALU (`g6lc_apu_rop_blend`) for
+`R8G8B8A8_UNORM` and `B8G8R8A8_UNORM` attachments with non-dual-source
+Vulkan factors (`0..14`). An attachment-tagged 64-entry write scoreboard
+(`u_xy_wr_sb`) enforces same-`(x,y,att)` RAW ordering against in-flight
+combiner writes while allowing cross-attachment MRT traffic to proceed.
+Dual-source factors, non-UNORM8 blend formats, logic operations, `fs_late`,
+`fs_ordered`, and MSAA remain on the serial FSM path.
+
+`BatPipeEn` (`GeomFeEn` with `>=2` pipes) double-buffers the geometry
+producer's `vso_q` ring across `OFF_VSO` and its unused `OFF_FSI` carve
+window and inserts 2-deep per-consumer batch-header FIFOs (`bfq`), so
+pixel consumers cross batch boundaries without stalling on slower peers
+at `S_BATSYNC` and `i_geom_fe` can run one vertex batch ahead on
+triangle-broadcast draws. `TileRcacheEn` adds a 16-entry 64-bit per-pipe
+coherent tile read cache (`g6lc_apu_tile_rcache`) snooping single-beat
+`mp_req_o` and `u_rop_wc` writes to serve intra-quad and overlap Early-Z /
+blend-destination hits without combinational handshake loops. `g6lc_apu_sys_mc`
+(`ExtDmaChannels` in `{1,2,4}`) exposes multi-channel AXI4 DMA masters
+above `g6lc_apu_vgsys` while keeping `g6lc_apu_sys` single-port compatible.

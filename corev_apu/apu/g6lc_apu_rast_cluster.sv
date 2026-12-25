@@ -54,12 +54,12 @@ module g6lc_apu_rast_cluster
   parameter bit               InterpPipeEn    = 1'b0,
   parameter bit               RopWcEn         = 1'b0,
   parameter bit               VtxBurstEn      = 1'b0,
-  // number of parallel raster pipes: 1 (pass-through), 2 or 4.
+  // number of parallel raster pipes: 1 (pass-through), 2, 4 or 8.
   parameter int unsigned      RastPipes       = 1,
   // Wave-7C memory ports: 1 = all pipes share one arbitrated aperture
   // port (backward compatible — [0:0] connects to a scalar port); or
-  // RastPipes = each pipe owns a dedicated aperture port (zero cluster
-  // arbitration).  Any other value falls back to the shared single port.
+  // RastPipes = one aperture per pixel pipe (geometry shares port 0; no
+  // other pixel contention). Other values use the shared single port.
   parameter int unsigned      MpPorts         = 1,
   // Wave-8: when RastPipes>1, allow each pipe to keep a VS/FS wave
   // in flight concurrently (tagged dispatch).  1'b0 restores the
@@ -71,12 +71,22 @@ module g6lc_apu_rast_cluster
   // Wave-35 Cut-A1: decoupled geometry front-end.  When set (and PW>1) the
   // cluster instantiates ONE standalone GeomFeOnly producer (i_geom_fe)
   // that runs the gather/VS/TessGs front-end for EVERY draw and pushes
-  // post-setup apu_fe_prim_t descriptors into a 4-deep per-pipe FIFO, while
+  // post-setup apu_fe_prim_t descriptors into a per-pipe FIFO (default depth four), while
   // all PW pipes become pure PixBeMode pixel consumers (they keep their
   // PipeId for tile ownership but never run a front-end).  This removes
   // the Wave-10B Pipe-0 producer/consumer FSM starvation AND the 8p8
   // duplicated clip/setup.  Default 0 -> 100% legacy, cycle-identical.
-  parameter bit               GeomFeEn        = 1'b0
+  parameter bit               GeomFeEn        = 1'b0,
+  parameter int unsigned      PrimFifoDepth   = 0,
+  parameter bit QuadPipeEn = 1'b0,
+  parameter bit InterpAheadEn = 1'b0,
+  parameter bit RopPipeEn = 1'b0,
+  parameter bit DepthPipeEn = 1'b0,
+  parameter bit TileFineEn = 1'b0,
+  parameter bit RopBlendEn = 1'b0,
+  parameter bit BatPipeEn = 1'b0,
+  parameter bit TileRcacheEn = 1'b0,
+  parameter bit               PrimEarlyEn     = 1'b0
 ) (
   input  logic              clk_i,
   input  logic              rst_ni,
@@ -173,7 +183,8 @@ module g6lc_apu_rast_cluster
     // Wave-35: NE = number of raster engines.  GeomFeEn (PW>1) adds ONE
     // standalone GeomFeOnly producer engine at index PW, so NE==PW+1; every
     // other configuration keeps NE==PW (100% identical engine count).
-    localparam int unsigned NE   = (GeomFeEn && PW > 1) ? PW + 1 : PW;
+    localparam bit UseGeomFe = GeomFeEn && (PW > 1);
+    localparam int unsigned NE   = UseGeomFe ? PW + 1 : PW;
     localparam int unsigned CIDW = $clog2(NE);
 
     logic [NE-1:0]            wv, wr, dn;
@@ -199,12 +210,17 @@ module g6lc_apu_rast_cluster
     // Wave-7/35 front-end broadcast: only the producer engine's fe_*_o are
     // meaningful (consumers drive '0); every engine's fe_bat_done_o feeds
     // the barrier AND.
-    logic [NE-1:0]             febv, fefl, fedc, febd;
+    logic [NE-1:0]             febv, fefl, fedc, febd, fenb;
     logic [31:0]              fevs   [NE];
     logic [63:0]              febk   [NE];
     logic [5:0]               fenv   [NE];
-    // AND of every engine's fe_bat_done_o — the S_BATSYNC release.  Driven
-    // per generate branch (1'b1 for the single-pipe pass-through).
+    // Per-engine broadcast / barrier inputs (identical to bs_* / fe_all_done
+    // unless BatPipeEn decouples per-consumer batch headers in g_geomfe).
+    logic [NE-1:0]            febvi, fefli, fedci, fetbi, feabd;
+    logic [31:0]              fevsi  [NE];
+    logic [63:0]              febki  [NE];
+    logic [5:0]               fenvi  [NE];
+    // AND of every engine's fe_bat_done_o — the legacy S_BATSYNC release.
     logic                     fe_all_done;
     // Wave-10B/35 shared post-setup triangle broadcast: the producer pushes
     // one apu_fe_prim_t per output triangle (fe_prim_mask_o selects the
@@ -240,7 +256,7 @@ module g6lc_apu_rast_cluster
     logic [63:0]              bs_brk;
     logic [5:0]               bs_nv;
     // broadcast producer engine index: legacy pipe 0, GeomFeEn engine PW.
-    localparam int unsigned PROD = (GeomFeEn && PW > 1) ? PW : 0;
+    localparam int unsigned PROD = UseGeomFe ? PW : 0;
     assign bs_bv  = febv[PROD];  assign bs_vso = fevs[PROD];
     assign bs_brk = febk[PROD];  assign bs_nv  = fenv[PROD];
     assign bs_fl  = fefl[PROD];  assign bs_dc  = fedc[PROD];
@@ -257,27 +273,35 @@ module g6lc_apu_rast_cluster
         // (0..PW-1) gets 0.  PixBeMode makes each pixel pipe a broadcast
         // consumer regardless of PipeId (pipe 0 included); GeomFeOnly marks
         // engine PW as the never-rasterizing producer.
-        .VtxCacheEntries(GeomFeEn ? ((p == PW) ? VtxCacheEntries : 0)
+        .VtxCacheEntries(UseGeomFe ? ((p == PW) ? VtxCacheEntries : 0)
                                   : ((p == 0) ? VtxCacheEntries : 0)),
         // i_geom_fe never rasterizes -> no tile buffer, no ROP write-combiner,
         // no pixel interpolation pipe, no ROP fast path; InterpFmaLanes is
         // fixed at the legacy 2 (its varying producers don't interpolate).
-        .TileBufEn(GeomFeEn && (p == PW) ? 1'b0 : TileBufEn),
-        .TessGsEn(GeomFeEn ? ((p == PW) ? TessGsEn : 1'b0)
+        .TileBufEn(UseGeomFe && (p == PW) ? 1'b0 : TileBufEn),
+        .TessGsEn(UseGeomFe ? ((p == PW) ? TessGsEn : 1'b0)
                           : ((p == 0) ? TessGsEn : 1'b0)),
         .ClearBurstBeats(ClearBurstBeats), .ScanQuadsPerClk(ScanQuadsPerClk),
-        .InterpFmaLanes(GeomFeEn && (p == PW) ? 2 : InterpFmaLanes),
-        .RopFastEn(GeomFeEn && (p == PW) ? 1'b0 : RopFastEn),
-        .InterpPipeEn(GeomFeEn && (p == PW) ? 1'b0 : InterpPipeEn),
-        .RopWcEn(GeomFeEn && (p == PW) ? 1'b0 : RopWcEn),
+        .InterpFmaLanes(UseGeomFe && (p == PW) ? 2 : InterpFmaLanes),
+        .RopFastEn(UseGeomFe && (p == PW) ? 1'b0 : RopFastEn),
+        .InterpPipeEn(UseGeomFe && (p == PW) ? 1'b0 : InterpPipeEn),
+        .RopWcEn(UseGeomFe && (p == PW) ? 1'b0 : RopWcEn),
         .VtxBurstEn(VtxBurstEn),
         // i_geom_fe (engine PW) keeps PipeId=0 so fe_prod_w resolves and it
         // computes the peer mask over all PW pixel pipes; it never
         // rasterizes so its own tile ownership is moot.
-        .PipeCount(PW), .PipeId((GeomFeEn && (p == PW)) ? 0 : p),
+        .PipeCount(PW), .PipeId((UseGeomFe && (p == PW)) ? 0 : p),
+        .QuadPipeEn(QuadPipeEn),
+        .InterpAheadEn(InterpAheadEn),
+        .RopPipeEn(RopPipeEn),
+        .DepthPipeEn(DepthPipeEn),
+        .TileFineEn(TileFineEn),
+        .RopBlendEn(RopBlendEn),
+        .BatPipeEn(BatPipeEn),
+        .TileRcacheEn(TileRcacheEn),
         .PrimBcastEn(PrimBcastEn),
-        .PixBeMode(GeomFeEn && (p < PW)),
-        .GeomFeOnly(GeomFeEn && (p == PW))
+        .PixBeMode(UseGeomFe && (p < PW)),
+        .GeomFeOnly(UseGeomFe && (p == PW))
       ) i_rast (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
         .work_valid_i(wv[p]), .work_ready_o(wr[p]),
@@ -305,22 +329,17 @@ module g6lc_apu_rast_cluster
         .fe_brk_o(febk[p]), .fe_nv_o(fenv[p]),
         .fe_fault_o(fefl[p]), .fe_discard_o(fedc[p]),
         .fe_bat_done_o(febd[p]),
-        .fe_bat_valid_i(bs_bv), .fe_vso_base_i(bs_vso),
-        .fe_brk_i(bs_brk), .fe_nv_i(bs_nv),
-        .fe_fault_i(bs_fl), .fe_discard_i(bs_dc),
-        .fe_all_bat_done_i(fe_all_done),
-        // Wave-10B/35: every pipe sees the producer's fe_tri_bcast_o level
-        // (a producer ignores its own input — bcast0_w is internal).
-        // fe_prim_rdy_i / fe_prim_avail_i / fe_prim_i /
-        // fe_peers_clp_safe_i are driven per generate branch below;
-        // consumers' fe_prim_* outputs feed the producer's masked push /
-        // the clp gate.
-        .fe_tri_bcast_o(febcast[p]), .fe_tri_bcast_i(bs_tb),
+        .fe_bat_valid_i(febvi[p]), .fe_vso_base_i(fevsi[p]),
+        .fe_brk_i(febki[p]), .fe_nv_i(fenvi[p]),
+        .fe_fault_i(fefli[p]), .fe_discard_i(fedci[p]),
+        .fe_all_bat_done_i(feabd[p]),
+        .fe_tri_bcast_o(febcast[p]), .fe_tri_bcast_i(fetbi[p]),
         .fe_prim_vld_o(fepv[p]),   .fe_prim_rdy_i(fepr[p]),
         .fe_prim_o(fepo[p]),       .fe_prim_mask_o(fepm[p]),
         .fe_prim_pop_o(fepp[p]),   .fe_prim_avail_i(fepa[p]),
         .fe_prim_i(fepi[p]),
-        .fe_clp_rd_o(fecr[p]),     .fe_peers_clp_safe_i(feps[p]));
+        .fe_clp_rd_o(fecr[p]),     .fe_peers_clp_safe_i(feps[p]),
+        .fe_need_bat_o(fenb[p]));
     end
 
 
@@ -332,6 +351,10 @@ module g6lc_apu_rast_cluster
       // Wave-7: single pipe -> front-end broadcast/barrier are dead;
       // release the (unreachable) S_BATSYNC unconditionally.
       assign fe_all_done = 1'b1;
+      assign febvi[0] = bs_bv;  assign fevsi[0] = bs_vso;
+      assign febki[0] = bs_brk; assign fenvi[0] = bs_nv;
+      assign fefli[0] = bs_fl;  assign fedci[0] = bs_dc;
+      assign fetbi[0] = bs_tb;  assign feabd[0] = fe_all_done;
       // bs_* broadcast source is assigned once at gen_on (PROD==0 -> pipe 0).
       assign fepr[0] = 1'b1;  assign fepa[0] = 1'b0; assign fepi[0] = '0;
       assign feps[0] = 1'b1;
@@ -391,7 +414,7 @@ module g6lc_apu_rast_cluster
     // RastPipes > 1 && !GeomFeEn: legacy broadcast — pipe 0 is the
     // front-end/descriptor producer, pipes 1..PW-1 are pixel consumers.
     // ------------------------------------------------------------------
-    else if (!GeomFeEn) begin : g_multi
+    else if (!UseGeomFe) begin : g_multi
       // ---- work broadcast: all pipes accept the same record together --
       wire all_wr = &wr;
       assign work_ready_o = all_wr;
@@ -400,11 +423,20 @@ module g6lc_apu_rast_cluster
       end
       // new work item accepted this cycle -> reset completion tracking
       wire work_acc = work_valid_i && work_ready_o;
+      logic [PW-1:0]  seen_q;
+      wire  [PW-1:0]  seen_nxt   = seen_q | dn;
+      wire            all_done_w = (seen_nxt == {PW{1'b1}});
 
       // bs_* broadcast source is assigned once at gen_on (PROD==0 -> pipe 0).
-      // Wave-7: the batch-end barrier releases only once EVERY pipe is
-      // parked at S_BATSYNC (fe_bat_done_o high).
-      assign fe_all_done = &febd;
+      // Wave-7: the batch-end barrier releases once every still-running pipe
+      // is parked at S_BATSYNC (already-retired/faulted peers satisfy seen_q).
+      assign fe_all_done = &(febd | seen_q);
+      for (genvar p = 0; p < PW; p++) begin : g_multi_fe
+        assign febvi[p] = bs_bv;  assign fevsi[p] = bs_vso;
+        assign febki[p] = bs_brk; assign fenvi[p] = bs_nv;
+        assign fefli[p] = bs_fl;  assign fedci[p] = bs_dc;
+        assign fetbi[p] = bs_tb;  assign feabd[p] = fe_all_done;
+      end
 
       // ---- Wave-10B per-peer 2-deep descriptor FIFOs -------------------
       // Indexed by pipe number; pipe 0's slots stay unused (it is the
@@ -513,12 +545,9 @@ module g6lc_apu_rast_cluster
       // payload seen across the whole set — including the completing
       // cycle's dones, which are merged combinationally because the
       // registered trackers reset on the same edge.
-      logic [PW-1:0]  seen_q;
       logic           err_q, have_q;
       apu_sh_done_t   acc_q;
       logic [31:0]    wid_q, rob_q, rob_now;
-      wire  [PW-1:0]  seen_nxt = seen_q | dn;
-      wire            all_done_w = (seen_nxt == {PW{1'b1}});
       assign done_o = all_done_w;
 
       // this cycle's done contributions (combinational merge for the
@@ -1085,8 +1114,8 @@ module g6lc_apu_rast_cluster
     // RastPipes > 1 && GeomFeEn: decoupled geometry front-end (Cut A1).
     // NE==PW+1 engines: 0..PW-1 are PixBeMode pixel consumers (PipeId=p),
     // engine PW is the GeomFeOnly producer (PipeId=0, front-end for EVERY
-    // draw + descriptor push, never rasterizes).  A 4-deep per-consumer
-    // apu_fe_prim_t FIFO lets the producer run up to 4 triangles ahead of
+    // draw + descriptor push, never rasterizes).  A parameterized per-consumer
+    // apu_fe_prim_t FIFO lets the producer run up to Depth triangles ahead of
     // the slowest pixel pipe; fe_all_done ANDs every engine's S_BATSYNC.
     // ==================================================================
     else begin : g_geomfe
@@ -1098,29 +1127,136 @@ module g6lc_apu_rast_cluster
       end
       // new work item accepted this cycle -> reset completion tracking
       wire work_acc = work_valid_i && work_ready_o;
+      logic [NE-1:0]  seen_q;
+      wire  [NE-1:0]  seen_nxt   = seen_q | dn;
+      wire            all_done_w = (seen_nxt == {NE{1'b1}});
 
-      // barrier AND over every engine's fe_bat_done_o (incl. i_geom_fe).
-      assign fe_all_done = &febd;
+      // barrier AND over every still-running engine's fe_bat_done_o
+      // (already-retired/faulted engines satisfy seen_q so a consumer FS
+      // fault never deadlocks i_geom_fe or remaining peers at S_BATSYNC).
+      assign fe_all_done = &(febd | seen_q);
+      if (!BatPipeEn) begin : g_bat_sync
+        for (genvar p = 0; p < NE; p++) begin : g_sync_fe
+          assign febvi[p] = bs_bv;  assign fevsi[p] = bs_vso;
+          assign febki[p] = bs_brk; assign fenvi[p] = bs_nv;
+          assign fefli[p] = bs_fl;  assign fedci[p] = bs_dc;
+          assign fetbi[p] = bs_tb;  assign feabd[p] = fe_all_done;
+        end
+      end else begin : g_bat_pipe
+        // Cut-3 BatPipeEn: 2-deep per-consumer batch-header FIFO + 2-bank
+        // VSO credit tracking.  Pixel consumers exit S_BATSYNC immediately
+        // (feabd[p]=1) without stalling on slower siblings; i_geom_fe runs
+        // up to 1 vertex batch ahead into its alternate VSO bank, waiting
+        // at S_BATSYNC only if any consumer still holds 2 unretired batches
+        // (or until full drain on non-broadcast topologies).
+        typedef struct packed {
+          logic [31:0] vso;
+          logic [63:0] brk;
+          logic [5:0]  nv;
+          logic        fl;
+          logic        dc;
+          logic        tb;
+        } bfq_entry_t;
 
-      // ---- per-consumer 4-deep descriptor FIFOs ------------------------
-      // Consumers are pixel pipes 0..PW-1 (engine index == PipeId).  The
-      // producer is engine PW (i_geom_fe): fepv[PW]/fepo[PW]/fepm[PW] are
-      // its push stream, fepr[PW] its push-ready.  fq_n counts 0..4,
-      // fq_h the head pointer, entries circular in fq_d[*][0..3].  A push
-      // is accepted only when EVERY mask-targeted consumer has a free slot
-      // (fepr[PW] = AND of not-full), so the producer stalls in S_PR_PUSH —
-      // never drops or reorders.
-      logic [2:0]          fq_n  [PW];
-      apu_fe_prim_t        fq_d  [PW][3:0];
-      logic [1:0]          fq_h  [PW];
-      logic [PW-1:0]       fq_clip;
-      logic [PW-1:0]       push_blk;
-      always_comb begin
-        push_blk = '0;
-        for (int p = 0; p < PW; p++)
-          push_blk[p] = fepm[PW][p] & (fq_n[p] == 3'd4);
+        logic            last_tb_q;
+        logic [PW-1:0]   bat_pipe_ok;
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)                    last_tb_q <= 1'b0;
+          else if (work_acc || all_done_w) last_tb_q <= 1'b0;
+          else if (bs_bv)                 last_tb_q <= bs_tb;
+        end
+
+        // Producer (PW) ignores its own fe_*_i broadcast inputs; its
+        // S_BATSYNC releases as soon as the next VSO bank is free across
+        // all PW consumers.
+        assign febvi[PW] = 1'b0;  assign fevsi[PW] = '0;
+        assign febki[PW] = '0;    assign fenvi[PW] = '0;
+        assign fefli[PW] = 1'b0;  assign fedci[PW] = 1'b0;
+        assign fetbi[PW] = 1'b0;
+        assign feabd[PW] = &bat_pipe_ok;
+
+        for (genvar p = 0; p < PW; p++) begin : g_bfq
+          bfq_entry_t      bfq_d [2];
+          logic            bfq_h;
+          logic [1:0]      bfq_n;
+          logic [1:0]      bat_inflight;
+          wire bfq_push = bs_bv && !seen_q[p];
+          wire bfq_pop  = (bfq_n != 2'd0) && fenb[p];
+          wire bat_ret  = febd[p]; // feabd[p]==1 -> 1-cycle S_BATSYNC exit
+          wire bfq_tail = bfq_h ^ bfq_n[0];
+          wire bfq_entry_t bfq_head = bfq_d[bfq_h];
+
+          assign febvi[p] = bfq_pop;
+          assign fevsi[p] = bfq_head.vso;
+          assign febki[p] = bfq_head.brk;
+          assign fenvi[p] = bfq_head.nv;
+          assign fefli[p] = bfq_head.fl;
+          assign fedci[p] = bfq_head.dc;
+          assign fetbi[p] = bfq_head.tb;
+          assign feabd[p] = 1'b1;
+          assign bat_pipe_ok[p] = seen_q[p] ||
+                                  (last_tb_q
+                                   ? ((bat_inflight < 2'd2) && (bfq_n < 2'd2))
+                                   : (bat_inflight == 2'd0));
+
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) begin
+              bfq_h        <= 1'b0;
+              bfq_n        <= 2'd0;
+              bat_inflight <= 2'd0;
+              bfq_d[0]     <= '0;
+              bfq_d[1]     <= '0;
+            end else if (work_acc || all_done_w || dn[p]) begin
+              bfq_h        <= 1'b0;
+              bfq_n        <= 2'd0;
+              bat_inflight <= 2'd0;
+            end else begin
+              if (bfq_push)
+                bfq_d[bfq_tail] <= '{vso: bs_vso, brk: bs_brk, nv: bs_nv,
+                                     fl: bs_fl, dc: bs_dc, tb: bs_tb};
+              if (bfq_pop)
+                bfq_h <= ~bfq_h;
+              unique case ({bfq_push, bfq_pop})
+                2'b10:   bfq_n <= bfq_n + 2'd1;
+                2'b01:   bfq_n <= bfq_n - 2'd1;
+                default: ;
+              endcase
+              unique case ({bfq_push, bat_ret})
+                2'b10:   bat_inflight <= bat_inflight + 2'd1;
+                2'b01:   bat_inflight <= bat_inflight - 2'd1;
+                default: ;
+              endcase
+            end
+          end
+          // pragma translate_off
+          assert property (@(posedge clk_i) disable iff (!rst_ni)
+            bfq_push && !work_acc |-> (bfq_n < 2'd2 || bfq_pop));
+          assert property (@(posedge clk_i) disable iff (!rst_ni)
+            bat_inflight <= 2'd2);
+          // pragma translate_on
+        end
       end
-      assign fepr[PW] = ~|push_blk;
+
+      // S_PR_PUSH holds one immutable descriptor through the last ack.
+      // A faster peer can consume it early but never receives it twice.
+      localparam int unsigned Depth = PrimFifoDepth == 0 ? 4 : PrimFifoDepth;
+      localparam int unsigned PtrW = $clog2(Depth);
+      logic [PtrW:0] fq_n[PW];
+      logic [PtrW-1:0] fq_h[PW];
+      apu_fe_prim_t fq_d[PW][Depth-1:0];
+      logic [PW-1:0] fq_clip, credit, ack_q;
+      wire [PW-1:0] targets = fepm[PW][PW-1:0];
+      wire [PW-1:0] pending = targets & ~ack_q;
+      assign fepr[PW] = !(|(pending & ~credit));
+      if (PrimEarlyEn) begin : g_early
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) ack_q <= '0;
+          else if (work_acc || all_done_w || !fepv[PW] || fepr[PW]) ack_q <= '0;
+          else ack_q <= ack_q | (pending & credit);
+        end
+      end else begin : g_atomic
+        assign ack_q = '0;
+      end
       // producer never pops -> its pop-side inputs are dead.
       assign fepa[PW] = 1'b0;  assign fepi[PW] = '0;
       // producer's clip-ring safety (its S_CLP_WAIT): unsafe while any
@@ -1135,52 +1271,46 @@ module g6lc_apu_rast_cluster
         // (fe_peers_clp_safe_i) — both inputs are dead on PixBeMode pipes.
         assign fepr[p] = 1'b1;
         assign feps[p] = 1'b1;
-        wire push_q = fepv[PW] & fepr[PW] & fepm[PW][p];
-        wire pop_q  = fepp[p];               // already gated by fepa[p]
-        // head valid + data
-        assign fepa[p] = (fq_n[p] != 3'd0);
+        wire pop_q = fepp[p]; // derived from registered count, not ready
+        // An already-retired/faulted consumer (seen_q[p]) auto-grants credit
+        // and drops incoming pushes so i_geom_fe never deadlocks in S_PR_PUSH
+        // or S_CLP_WAIT after a peer FS fault.
+        assign credit[p] = seen_q[p] || (fq_n[p] != (PtrW+1)'(Depth)) ||
+                           (PrimEarlyEn && pop_q);
+        wire push_q = !seen_q[p] && fepv[PW] && pending[p] &&
+                      (PrimEarlyEn ? credit[p] : fepr[PW]);
+        wire [PtrW-1:0] tail = fq_h[p] + fq_n[p][PtrW-1:0];
+        assign fepa[p] = fq_n[p] != '0;
         assign fepi[p] = fq_d[p][fq_h[p]];
-        // clip-any over the valid circular entries: slot i is valid iff its
-        // forward distance from the head pointer is < fq_n.
-        logic [3:0] fq_val, fq_cl;
+        // Protect queued clip references; fecr covers the pop edge.
         always_comb begin
-          fq_val = '0; fq_cl = '0;
-          for (int i = 0; i < 4; i++) begin
-            logic [1:0] fd;
-            fd       = 2'(i) - fq_h[p];
-            fq_val[i] = ({1'b0, fd} < fq_n[p]);
-            fq_cl[i]  = fq_d[p][i].clip;
+          fq_clip[p] = 1'b0;
+          for (int i = 0; i < Depth; i++) begin
+            logic [PtrW-1:0] distance;
+            distance = PtrW'(i) - fq_h[p];
+            if ({1'b0, distance} < fq_n[p] && fq_d[p][i].clip) fq_clip[p] = 1'b1;
           end
-          fq_clip[p] = |(fq_val & fq_cl);
         end
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) begin
-            fq_n[p] <= 3'd0; fq_h[p] <= 2'd0; fq_d[p] <= '{default:'0};
+            fq_n[p] <= '0; fq_h[p] <= '0; fq_d[p] <= '{default:'0};
+          end else if (work_acc || all_done_w || dn[p]) begin
+            fq_n[p] <= '0; fq_h[p] <= '0;
           end else begin
-            // Circular 4-deep FIFO.  pop_q needs fq_n!=0 (fe_prim_avail_i)
-            // and push_q needs fq_n!=4 (fepr[PW] blocks a full target), so a
-            // same-cycle pop+push is reachable ONLY at fq_n in 1..3: the
-            // head advances and the new entry lands at the (unchanged)
-            // tail slot, leaving the count steady.
-            unique case ({pop_q, push_q})
-              2'b00: ;                                     // hold
-              2'b01: begin                               // push only, n<4
-                // tail = (head+count) mod 4; the 2-bit add wraps for free
-                // (push is blocked at fq_n==4, so fq_n[1:0]==fq_n here).
-                fq_d[p][fq_h[p] + fq_n[p][1:0]] <= fepo[PW];
-                fq_n[p] <= fq_n[p] + 3'd1;
-              end
-              2'b10: begin                               // pop only, n>0
-                fq_h[p] <= fq_h[p] + 2'd1;
-                fq_n[p] <= fq_n[p] - 3'd1;
-              end
-              2'b11: begin                               // pop+push, n in 1..3
-                fq_d[p][fq_h[p] + fq_n[p][1:0]] <= fepo[PW];
-                fq_h[p] <= fq_h[p] + 2'd1;               // count unchanged
-              end
-            endcase
+            // At full occupancy tail == head. Pop reads the old descriptor
+            // before the edge replaces it, leaving count unchanged.
+            if (push_q) fq_d[p][tail] <= fepo[PW];
+            if (pop_q) fq_h[p] <= fq_h[p] + 1'b1;
+            if (push_q && !pop_q) fq_n[p] <= fq_n[p] + 1'b1;
+            if (pop_q && !push_q) fq_n[p] <= fq_n[p] - 1'b1;
           end
         end
+        // pragma translate_off
+        assert property (@(posedge clk_i) disable iff (!rst_ni)
+          push_q |-> !ack_q[p] && (pop_q || fq_n[p] < (PtrW+1)'(Depth)));
+        assert property (@(posedge clk_i) disable iff (!rst_ni)
+          fepv[PW] && fepr[PW] && targets[p] && !seen_q[p] |-> (push_q ^ ack_q[p]));
+        // pragma translate_on
       end
 
       // ---- aggregated outputs -----------------------------------------
@@ -1221,12 +1351,9 @@ module g6lc_apu_rast_cluster
       // payload seen across the whole set — including the completing
       // cycle's dones, merged combinationally because the registered
       // trackers reset on the same edge.  NE-wide (i_geom_fe included).
-      logic [NE-1:0]  seen_q;
       logic           err_q, have_q;
       apu_sh_done_t   acc_q;
       logic [31:0]    wid_q, rob_q, rob_now;
-      wire  [NE-1:0]  seen_nxt = seen_q | dn;
-      wire            all_done_w = (seen_nxt == {NE{1'b1}});
       assign done_o = all_done_w;
 
       apu_sh_done_t   dn_err_pl;
@@ -1540,17 +1667,13 @@ module g6lc_apu_rast_cluster
       // Mirror the mp map over the PW pixel engines.
       if (MpPorts == PW) begin : g_rop_ded
         always_comb begin
-          for (int p = 0; p < NE; p++) begin
-            if (p == PW) begin
-              // i_geom_fe: no ROP write-combiner -> dead inputs, tie
-              ropr[p]    = 1'b1;
-              roprspv[p] = 1'b0;
-              roprsp[p]  = '0;
-            end else begin
-              ropr[p]    = rop_mp_req_ready_i[p];
-              roprspv[p] = rop_mp_rsp_valid_i[p];
-              roprsp[p]  = rop_mp_rsp_i[p];
-            end
+          ropr[PW] = 1'b1;
+          roprspv[PW] = 1'b0;
+          roprsp[PW] = '0;
+          for (int p = 0; p < PW; p++) begin
+            ropr[p]    = rop_mp_req_ready_i[p];
+            roprspv[p] = rop_mp_rsp_valid_i[p];
+            roprsp[p]  = rop_mp_rsp_i[p];
           end
         end
         for (genvar p = 0; p < PW; p++) begin : g_ropd

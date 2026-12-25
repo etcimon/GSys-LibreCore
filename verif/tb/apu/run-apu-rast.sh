@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 # Raster engine (g6lc_apu_rast: CLEAR/DRAW, fixed-point edge walk,
 # VS/FS waves through the ShaderCore work port, G1b) — Verilator sim;
@@ -19,6 +20,43 @@ if ! command -v "$YOSYS" >/dev/null 2>&1; then
   elif [ -x /opt/testharness/toolchains/formal/bin/yosys ]; then
     YOSYS=/opt/testharness/toolchains/formal/bin/yosys
   fi
+fi
+# Scaling mode builds each topology once, then reuses it across spatial
+# working sets. Keep the normal correctness runner and its log unchanged.
+if [[ "${APU_RAST_SCALE:-0}" == 1 ]]; then
+  sweep=$(mktemp -d "${TMPDIR:-/tmp}/apu-scale.XXXXXXXX")
+  echo "Raster scaling logs: $sweep"
+  declare -A baseline
+  for pipes in 1 2 4 8; do
+    out="$sweep/p$pipes"
+    flags="-GRastPipes=$pipes -GMpPorts=$pipes -GGeomFeEn=1 -GClearBurstBeats=8"
+    flags+=" -GInterpFmaLanes=4 -GInterpPipeEn=1 -GRopFastEn=1 -GRopWcEn=1 -GScanQuadsPerClk=2"
+    if [[ "${APU_RAST_STREAM:-0}" -ge 1 ]]; then
+      flags+=" -GQuadPipeEn=1 -GInterpAheadEn=1 -GRopPipeEn=1"
+    fi
+    if [[ "${APU_RAST_STREAM:-0}" -ge 2 ]]; then
+      flags+=" -GRopBlendEn=1 -GDepthPipeEn=1 -GTileRcacheEn=1"
+      if (( pipes >= 2 )); then flags+=" -GBatPipeEn=1 -GPrimEarlyEn=1"; fi
+      if (( pipes >= 4 )); then flags+=" -GTileFineEn=1 -GTileBufEn=1"; fi
+    fi
+    APU_RAST_SCALE=0 APU_RAST_GFLAGS="$flags" APU_RAST_OUT="$out" \
+      APU_RAST_PLUSARGS=+scale_width=32 RAST_SYNTH=0 bash "$ROOT/verif/tb/apu/run-apu-rast.sh"
+    for width in 32 64 128; do
+      log="$out/sim.log"
+      if (( width != 32 )); then
+        log="$out/width-$width.log"
+        "$out/sim/tb_g6lc_apu_rast" "+scale_width=$width" | tee "$log"
+      fi
+      grep -q '^PASS tb_g6lc_apu_rast spatial' "$log"
+      cycles=$(awk -F'draw_cycles=' '/^SCALE / {print $2}' "$log")
+      [[ $cycles =~ ^[1-9][0-9]*$ ]]
+      if (( pipes == 1 )); then baseline[$width]=$cycles; fi
+      awk -v w="$width" -v p="$pipes" -v b="${baseline[$width]}" -v c="$cycles" \
+        'BEGIN {printf "width=%d pipes=%d cycles=%d speedup=%.3f efficiency=%.3f\n", w,p,c,b/c,b/c/p}' \
+        | tee -a "$sweep/results.txt"
+    done
+  done
+  exit 0
 fi
 rm -rf "$OUT"
 mkdir -p "$OUT"

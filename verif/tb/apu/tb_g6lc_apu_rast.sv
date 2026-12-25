@@ -88,6 +88,16 @@ module tb_g6lc_apu_rast;
   // consumers, NE==PW+1 engines).  Default 0 is the legacy bit-identical
   // path.  Ignored when RastPipes<=1.
   parameter bit GeomFeEn = 1'b0;
+  parameter int unsigned PrimFifoDepth = 0;
+  parameter bit QuadPipeEn = 1'b0;
+  parameter bit InterpAheadEn = 1'b0;
+  parameter bit RopPipeEn = 1'b0;
+  parameter bit DepthPipeEn = 1'b0;
+  parameter bit TileFineEn = 1'b0;
+  parameter bit RopBlendEn = 1'b0;
+  parameter bit BatPipeEn = 1'b0;
+  parameter bit TileRcacheEn = 1'b0;
+  parameter bit PrimEarlyEn = 1'b0;
   // Engine count the cluster actually instantiates: GeomFeEn adds the
   // standalone producer as engine PW, so NE==RastPipes+1; every other
   // configuration keeps NE==RastPipes.  Drives the shader-slot count and
@@ -205,6 +215,15 @@ module tb_g6lc_apu_rast;
                   // single-owner sh_pend_q lock for A/B; =1 (default)
                   // allows per-pipe concurrent tagged shader waves.
                   .ShMultiInflight(ShMultiInflight),
+                  .QuadPipeEn(QuadPipeEn),
+                  .InterpAheadEn(InterpAheadEn),
+                  .RopPipeEn(RopPipeEn),
+                  .DepthPipeEn(DepthPipeEn),
+                  .TileFineEn(TileFineEn),
+                  .RopBlendEn(RopBlendEn),
+                  .BatPipeEn(BatPipeEn),
+                  .TileRcacheEn(TileRcacheEn),
+                  .PrimFifoDepth(PrimFifoDepth), .PrimEarlyEn(PrimEarlyEn),
                   .GeomFeEn(GeomFeEn)) dut (
     .clk_i(clk), .rst_ni(rst_n), .testmode_i(1'b0),
     .work_valid_i(w_v), .work_ready_o(w_r),
@@ -402,10 +421,13 @@ module tb_g6lc_apu_rast;
       if ((4'(s) == shwtag) && (shst_s[s] == SH_IDLE)) shr_c = 1'b1;
   end
   assign shr = shr_c;
+  bit inject_fs_fault_arm = 0;
+  logic inject_fs_fault_done_q;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 4'd0;
       sh_ctype_q <= '0; sh_imm_q <= '0;
+      inject_fs_fault_done_q <= 1'b0;
       for (int s = 0; s < NSLOT; s++) begin
         shst_s[s]   <= SH_IDLE;
         sctype_s[s] <= '0; simm_s[s] <= '0;
@@ -413,6 +435,7 @@ module tb_g6lc_apu_rast;
       end
     end else begin
       shdone <= 1'b0; shdone_pl <= '0; shdone_tag <= 4'd0;
+      if (!inject_fs_fault_arm) inject_fs_fault_done_q <= 1'b0;
       for (int s = 0; s < NSLOT; s++) begin
         unique case (shst_s[s])
           SH_IDLE: begin
@@ -630,8 +653,13 @@ module tb_g6lc_apu_rast;
             // emit this slot's tagged done only when it is the lowest
             // pending slot; otherwise hold SH_DONE for a later cycle.
             if (s == int'(emit_slot)) begin
+              automatic bit do_fs_flt = inject_fs_fault_arm &&
+                                        !inject_fs_fault_done_q &&
+                                        (sctype_s[s] == APU_SH_WORK_FS);
+              if (do_fs_flt) inject_fs_fault_done_q <= 1'b1;
               shdone     <= 1'b1;
-              shdone_pl  <= '{code: APU_SH_DONE_OK, wave: '0, pc: '0,
+              shdone_pl  <= '{code: do_fs_flt ? APU_SH_DONE_FAULT : APU_SH_DONE_OK,
+                              wave: '0, pc: do_fs_flt ? 16'h0042 : 16'h0,
                               robust: '0, work_id: sctype_s[s]};
               shdone_tag <= 4'(s);
               sh_ctype_q <= sctype_s[s];
@@ -1197,6 +1225,301 @@ module tb_g6lc_apu_rast;
   int tess0, gsp0, gsv0;
   bit gsc0;
 
+  // One fresh simulation per width. The normal 32x32 corpus cannot hit
+  // x[5], so it cannot distinguish four from eight active owners.
+  bit scale_clear;
+  int clear_beats, scale_width, scale_depth, scale_blend, scale_batches, scale_fault;
+  int mp_blocked[NE_TB], prim_blocked[NE_TB], barrier_wait[NE_TB];
+  int queued_hits[NE_TB], cast_ahead[NE_TB], drain_pixels[NE_TB], overlap[NE_TB];
+  int dpipe_hits[NE_TB], rcache_hits[NE_TB];
+  always @(posedge clk) begin
+    if (scale_clear) begin
+      for (int m = 0; m < MemPorts; m++)
+        if (memv[m] && memr[m] && memreq[m].we) begin
+          if (memreq[m].wstrb != 8'hff) $fatal(1, "partial clear beat");
+          clear_beats++;
+        end
+    end
+  end
+  for (genvar p = 0; p < NE_TB; p++) begin : g_scale
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        queued_hits[p] <= 0;
+        cast_ahead[p] <= 0;
+        drain_pixels[p] <= 0;
+        overlap[p] <= 0;
+        dpipe_hits[p] <= 0;
+        rcache_hits[p] <= 0;
+        mp_blocked[p] <= 0;
+        prim_blocked[p] <= 0;
+        barrier_wait[p] <= 0;
+      end else begin
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.take_quad &&
+            dut.gen_on.g_pipe[p].i_rast.gen_on.slot_valid_q) queued_hits[p] <= queued_hits[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.cast_last) cast_ahead[p] <= cast_ahead[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.drain_write &&
+            dut.gen_on.g_pipe[p].i_rast.gen_on.wc_pix_ready) drain_pixels[p] <= drain_pixels[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.drain_busy &&
+            dut.gen_on.g_pipe[p].i_rast.gen_on.gen_cls.cls_w == 4'd7) overlap[p] <= overlap[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.dpipe_consume_w)
+          dpipe_hits[p] <= dpipe_hits[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.rcache_a_take_w ||
+            dut.gen_on.g_pipe[p].i_rast.gen_on.rcache_b_consume_w)
+          rcache_hits[p] <= rcache_hits[p] + 1;
+        if (dut.gen_on.mpv[p] && !dut.gen_on.mpr[p]) mp_blocked[p] <= mp_blocked[p] + 1;
+        if (dut.gen_on.fepv[p] && !dut.gen_on.fepr[p]) prim_blocked[p] <= prim_blocked[p] + 1;
+        if (dut.gen_on.febd[p] && !dut.gen_on.feabd[p]) barrier_wait[p] <= barrier_wait[p] + 1;
+      end
+    end
+  end
+
+  task automatic run_scale(input int width);
+    apu_rast_draw_t job;
+    int bytes, active, pitch, dpipe_tot, hiz_rej_d;
+    longint start_cycle, clear_cycles;
+    if (!(width inside {32,64,128})) $fatal(1, "scale_width must be 32, 64 or 128");
+    bytes = width * 32 * 4;
+    // attachment row pitch = align(width*4,64); already 64-aligned for the
+    // 32/64/128 widths so it reduces to width*4, but keep the general form.
+    pitch = ((width * 4) + 63) & ~63;
+    job = mk_clear();
+    job.ca[0].w = 16'(width);
+    job.ca[0].size = bytes;
+    job.ca[0].layer_bytes = bytes;
+    job.clear_color[3] = 32'h3f800000;
+    clear_beats = 0;
+    scale_clear = 1;
+    start_cycle = cyc;
+    do_work(job, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+    clear_cycles = cyc - start_cycle;
+    scale_clear = 0;
+    if (fails || w_dpl.code != APU_SH_DONE_OK || clear_beats != bytes/8)
+      $fatal(1, "clear beats=%0d expected=%0d code=%0d", clear_beats, bytes/8, w_dpl.code);
+    for (int i = 0; i < bytes/4; i++)
+      if (i_mem.apm[apw_i(FB + 4*i)] !== 32'hff000000) $fatal(1, "clear pixel %0d", i);
+
+    if (scale_depth != 0) begin
+      // ---- depth-bound benchmark (+scale_depth=1) ----------------------
+      // Clear the D32_SFLOAT attachment to 1.0, then draw two overlapping
+      // full-viewport triangles: front z=0.25 red, then back z=0.75 blue
+      // with depth_test/write + LESS.  The nearer front triangle must win
+      // every pixel (the back one is depth-rejected); HiZ/early-Z reject
+      // counters and the depth-prefetch pipe hits are reported.
+      // put_vert's `a` doubles as clip-z (Position.z = attr1.w) and the
+      // colour alpha, so front alpha lands ~0.25 and back ~0.75 — the RGB
+      // check below masks alpha out and only requires pure red.
+      job = '{op: APU_RAST_OP_NONE, default: '0};
+      job.op = APU_RAST_OP_CLEAR;
+      job.da = '{base: DB, size: 32'(pitch*32), w: 16'(width), h: 16'd32,
+                 fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
+                 layers: 10'd1, itype: 2'd1, samples: 2'd0,
+                 layer_bytes: 32'(pitch*32)};
+      job.da_valid = 1'b1;
+      job.clear_color[0] = 32'h3F800000;         // depth clear = 1.0
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK)
+        $fatal(1, "dclear code=%0d", w_dpl.code);
+      // snapshot the HiZ rejection counter (lives on g_pipe[0])
+      hiz0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_hiz_rej_q);
+      // shared depth-test descriptor for both draws
+      job = mk_draw();
+      job.ca[0].w = 16'(width);
+      job.ca[0].size = bytes;
+      job.ca[0].layer_bytes = bytes;
+      job.sc_w = 16'(width);
+      job.vp.w = width == 32 ? 32'h42000000 : width == 64 ? 32'h42800000 : 32'h43000000;
+      job.da = '{base: DB, size: 32'(pitch*32), w: 16'(width), h: 16'd32,
+                 fmt: 8'(APU_IMG_FMT_D32_SFLOAT), mips: 5'd1,
+                 layers: 10'd1, itype: 2'd1, samples: 2'd0,
+                 layer_bytes: 32'(pitch*32)};
+      job.da_valid = 1'b1;
+      job.depth_test = 1'b1; job.depth_write = 1'b1; job.depth_op = 3'd1; // LESS
+      // front triangle z=0.25, red — covers the whole viewport
+      put_vert(0, 32'hbf800000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3e800000);
+      put_vert(1, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3e800000);
+      put_vert(2, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3e800000);
+      start_cycle = cyc;
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK)
+        $fatal(1, "front draw code=%0d", w_dpl.code);
+      // back triangle z=0.75, blue — every fragment loses the LESS test
+      put_vert(0, 32'hbf800000, 32'hbf800000, 0, 0, 32'h3f800000, 32'h3f400000);
+      put_vert(1, 32'h40400000, 32'hbf800000, 0, 0, 32'h3f800000, 32'h3f400000);
+      put_vert(2, 32'hbf800000, 32'h40400000, 0, 0, 32'h3f800000, 32'h3f400000);
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK)
+        $fatal(1, "back draw code=%0d", w_dpl.code);
+      // verify: every pixel kept the front red (RGB channels) and the
+      // stored depth is the nearer 0.25 (< 0.5), never the back 0.75.
+      for (int y = 0; y < 32; y++) begin
+        for (int x = 0; x < width; x++) begin
+          logic [31:0] pxw, dw;
+          pxw = i_mem.apm[apw_i(FB + y*pitch + x*4)];
+          if ((pxw & 32'h00FFFFFF) != 32'h000000FF)
+            $fatal(1, "depth px(%0d,%0d)=%08x not front-red", x, y, pxw);
+          dw = i_mem.apm[apw_i(DB + y*pitch + x*4)];
+          if (int'(dw) >= int'(32'h3F000000))
+            $fatal(1, "depth(%0d,%0d)=%08x not front(0.25)", x, y, dw);
+        end
+      end
+      dpipe_tot = 0;
+      for (int p = 0; p < NE_TB; p++) dpipe_tot += dpipe_hits[p];
+      hiz_rej_d = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_hiz_rej_q) - hiz0;
+      begin
+        int rcache_tot = 0;
+        for (int p = 0; p < NE_TB; p++) rcache_tot += rcache_hits[p];
+        $display("DEPTH width=%0d dpipe_hits=%0d rcache_hits=%0d hiz_rej=%0d draw_cycles=%0d",
+                 width, dpipe_tot, rcache_tot, hiz_rej_d, cyc - start_cycle);
+      end
+    end else if (scale_blend != 0) begin
+      // ---- blend-bound benchmark (+scale_blend=1) ----------------------
+      // Two overlapping alpha-blended full-viewport triangles:
+      // 1) red (1,0,0,0.5) over black (0,0,0,1) -> (0.5, 0, 0, 0.75)
+      // 2) green (0,1,0,0.5) over (0.5,0,0,0.75) -> (0.25, 0.5, 0, 0.875)
+      job = mk_draw();
+      job.ca[0].w = 16'(width);
+      job.ca[0].size = bytes;
+      job.ca[0].layer_bytes = bytes;
+      job.sc_w = 16'(width);
+      job.vp.w = width == 32 ? 32'h42000000 : width == 64 ? 32'h42800000 : 32'h43000000;
+      job.blend[0].en    = 1'b1;
+      job.blend[0].src_c = 5'd6; // SRC_ALPHA
+      job.blend[0].dst_c = 5'd7; // ONE_MINUS_SRC_ALPHA
+      job.blend[0].op_c  = 3'd0; // ADD
+      job.blend[0].src_a = 5'd1; // ONE
+      job.blend[0].dst_a = 5'd7; // ONE_MINUS_SRC_ALPHA
+      job.blend[0].op_a  = 3'd0; // ADD
+      job.blend[0].mask  = 4'hF;
+      // tri 0: red alpha 0.5 + tri 1: green alpha 0.5 in one 6-vertex draw
+      put_vert(0, 32'hbf800000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f000000);
+      put_vert(1, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f000000);
+      put_vert(2, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3f000000);
+      put_vert(3, 32'hbf800000, 32'hbf800000, 0, 32'h3f800000, 0, 32'h3f000000);
+      put_vert(4, 32'h40400000, 32'hbf800000, 0, 32'h3f800000, 0, 32'h3f000000);
+      put_vert(5, 32'hbf800000, 32'h40400000, 0, 32'h3f800000, 0, 32'h3f000000);
+      job.vertex_count = 6;
+      start_cycle = cyc;
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK)
+        $fatal(1, "blend draw code=%0d", w_dpl.code);
+      for (int i = 0; i < bytes/4; i++) begin
+        logic [31:0] pxw = i_mem.apm[apw_i(FB + 4*i)];
+        // R ~ 64 (0x3F..0x41), G ~ 128 (0x7F..0x81), B == 0
+        if (pxw[7:0] < 8'h3E || pxw[7:0] > 8'h42 ||
+            pxw[15:8] < 8'h7E || pxw[15:8] > 8'h82 ||
+            pxw[23:16] != 8'h00)
+          $fatal(1, "blend pixel %0d = %08x", i, pxw);
+      end
+      begin
+        int rcache_tot = 0;
+        for (int p = 0; p < NE_TB; p++) rcache_tot += rcache_hits[p];
+        $display("BLEND width=%0d rcache_hits=%0d draw_cycles=%0d",
+                 width, rcache_tot, cyc - start_cycle);
+      end
+    end else if (scale_batches != 0) begin
+      // ---- multi-batch benchmark (+scale_batches=1) --------------------
+      // 3 vertex batches (150 vertices = 50 triangles): batch 0 & 1 skew
+      // small/medium triangles plus one full-screen triangle in batch 2 so
+      // every pixel is covered and BatPipeEn overlaps batch setup/VS across
+      // batch boundaries without S_BATSYNC peer stalls.
+      for (int t = 0; t < 49; t++) begin
+        put_vert(3*t + 0, 32'hbf800000, 32'hbf800000, 0, 32'h3f800000, 0, 32'h3f800000);
+        put_vert(3*t + 1, 32'hbf000000, 32'hbf800000, 0, 32'h3f800000, 0, 32'h3f800000);
+        put_vert(3*t + 2, 32'hbf800000, 32'hbf000000, 0, 32'h3f800000, 0, 32'h3f800000);
+      end
+      put_vert(147, 32'hbf800000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
+      put_vert(148, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
+      put_vert(149, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3f800000);
+      job = mk_draw();
+      job.ca[0].w = 16'(width);
+      job.ca[0].size = bytes;
+      job.ca[0].layer_bytes = bytes;
+      job.sc_w = 16'(width);
+      job.vp.w = width == 32 ? 32'h42000000 : width == 64 ? 32'h42800000 : 32'h43000000;
+      job.vertex_count = 150;
+      start_cycle = cyc;
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK)
+        $fatal(1, "batches draw code=%0d", w_dpl.code);
+      for (int i = 0; i < bytes/4; i++)
+        if (i_mem.apm[apw_i(FB + 4*i)] !== 32'hff0000ff) $fatal(1, "batches pixel %0d", i);
+      begin
+        int bar_tot = 0;
+        for (int p = 0; p < RastPipes; p++) bar_tot += barrier_wait[p];
+        $display("BATCHES width=%0d consumer_barrier_cyc=%0d geom_barrier_cyc=%0d draw_cycles=%0d",
+                 width, bar_tot, barrier_wait[NE_TB-1], cyc - start_cycle);
+      end
+      if (scale_fault != 0) begin
+        // Directed multi-batch FS-fault drain + clean recovery check:
+        // arm one FS fault during a 3-batch draw, verify fault completion
+        // without cluster deadlock, clear FB, and re-run the 3-batch draw.
+        apu_rast_draw_t cjob;
+        inject_fs_fault_arm = 1'b1;
+        do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+        inject_fs_fault_arm = 1'b0;
+        if (w_dpl.code != APU_SH_DONE_FAULT)
+          $fatal(1, "expected multi-batch FS fault, got code=%0d", w_dpl.code);
+        cjob = mk_clear();
+        cjob.ca[0].w = 16'(width);
+        cjob.ca[0].size = bytes;
+        cjob.ca[0].layer_bytes = bytes;
+        cjob.clear_color[3] = 32'h3f800000;
+        do_work(cjob, 32'(APU_VN_TYPE_VK_CMD_CLEAR_ATTACHMENTS_EXT));
+        if (w_dpl.code != APU_SH_DONE_OK)
+          $fatal(1, "post-fault clear code=%0d", w_dpl.code);
+        do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+        if (w_dpl.code != APU_SH_DONE_OK)
+          $fatal(1, "post-fault recovery draw code=%0d", w_dpl.code);
+        for (int i = 0; i < bytes/4; i++)
+          if (i_mem.apm[apw_i(FB + 4*i)] !== 32'hff0000ff)
+            $fatal(1, "post-fault recovery pixel %0d", i);
+        $display("BATCHES_FAULT_RECOVERY PASS pc=%04x", w_dpl.pc);
+      end
+    end else begin
+      // One oversized triangle covers every pixel centre after clipping.
+      put_vert(0, 32'hbf800000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
+      put_vert(1, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
+      put_vert(2, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3f800000);
+      job = mk_draw();
+      job.ca[0].w = 16'(width);
+      job.ca[0].size = bytes;
+      job.ca[0].layer_bytes = bytes;
+      job.sc_w = 16'(width);
+      job.vp.w = width == 32 ? 32'h42000000 : width == 64 ? 32'h42800000 : 32'h43000000;
+      start_cycle = cyc;
+      do_work(job, 32'(APU_VN_TYPE_VK_CMD_DRAW_EXT));
+      if (fails || w_dpl.code != APU_SH_DONE_OK || qstat[95:64] != bytes/4)
+        $fatal(1, "draw code=%0d coverage=%0d expected=%0d", w_dpl.code, qstat[95:64], bytes/4);
+      for (int i = 0; i < bytes/4; i++)
+        if (i_mem.apm[apw_i(FB + 4*i)] !== 32'hff0000ff) $fatal(1, "draw pixel %0d", i);
+    end
+    active = 0;
+    for (int p = 0; p < NE_TB; p++) begin
+      if (cls_cyc[p][7] != 0) begin
+        active++;
+        if (QuadPipeEn && queued_hits[p] == 0) $fatal(1, "quad queue not engaged");
+        if (InterpAheadEn && cast_ahead[p] == 0) $fatal(1, "ahead casts not engaged");
+        if (RopPipeEn && (drain_pixels[p] == 0 || overlap[p] == 0))
+          $fatal(1, "no concurrent ROP service");
+        $display("STREAM_PIPE id=%0d queued=%0d ahead=%0d writes=%0d interp_overlap=%0d dpipe=%0d rcache=%0d",
+                 p, queued_hits[p], cast_ahead[p], drain_pixels[p], overlap[p],
+                 dpipe_hits[p], rcache_hits[p]);
+      end
+      $display("SCALE_PIPE id=%0d scan=%0d interp=%0d merge=%0d mp_block=%0d prim_block=%0d barrier=%0d",
+               p, cls_cyc[p][6], cls_cyc[p][7], cls_cyc[p][10], mp_blocked[p], prim_blocked[p], barrier_wait[p]);
+    end
+    // A 32px-wide screen spans only two 16px tile columns (4 owners), but
+    // four 8px columns under TileFineEn so every one of the 8 pipes owns work.
+    if (active != ((width == 32 && RastPipes == 8 && !TileFineEn) ? 4 : RastPipes))
+      $fatal(1, "unexpected number of pixel owners: %0d", active);
+    $display("SCALE width=%0d height=32 pipes=%0d active=%0d clear_cycles=%0d draw_cycles=%0d",
+             width, RastPipes, active, clear_cycles, cyc-start_cycle);
+    if (scale_depth != 0)
+      $display("PASS tb_g6lc_apu_rast depth checks=%0d", width*32*2);
+    else
+      $display("PASS tb_g6lc_apu_rast spatial checks=%0d", bytes/2);
+  endtask
+
   initial begin
     rd = '{op: APU_RAST_OP_NONE, default: '0}; w_o = '0; w_v = 1'b0;
     // TP5 perf probe: +vscost=N adds N cycles per VS vertex (0 = stock
@@ -1213,6 +1536,15 @@ module tb_g6lc_apu_rast;
     repeat (4) @(posedge clk);
     rst_n = 1'b1;
     repeat (4) @(posedge clk);
+
+    if ($value$plusargs("scale_width=%d", scale_width)) begin
+      if (!$value$plusargs("scale_depth=%d", scale_depth)) scale_depth = 0;
+      if (!$value$plusargs("scale_blend=%d", scale_blend)) scale_blend = 0;
+      if (!$value$plusargs("scale_batches=%d", scale_batches)) scale_batches = 0;
+      if (!$value$plusargs("scale_fault=%d", scale_fault)) scale_fault = 0;
+      run_scale(scale_width);
+      $finish;
+    end
 
     // ================= case 1: CLEAR =================
     cases++;

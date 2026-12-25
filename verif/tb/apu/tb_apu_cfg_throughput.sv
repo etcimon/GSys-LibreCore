@@ -39,6 +39,17 @@ module tb_apu_cfg_throughput;
       "ropwc":      c.RopWcEn         = (val != 0);
       "vtxburst":   c.VtxBurstEn      = (val != 0);
       "rastpipes":  c.RastPipes       = int'(val);
+      "quadpipe":   c.QuadPipeEn      = (val != 0);
+      "ahead":      c.InterpAheadEn   = (val != 0);
+      "roppipe":    c.RopPipeEn       = (val != 0);
+      "depthpipe":  c.DepthPipeEn     = (val != 0);
+      "tilefine":   c.TileFineEn      = (val != 0);
+      "ropblend":   c.RopBlendEn      = (val != 0);
+      "batpipe":    c.BatPipeEn       = (val != 0);
+      "tilercache": c.TileRcacheEn    = (val != 0);
+      "extdma":     c.ExtDmaChannels  = int'(val);
+      "primdepth":  c.PrimFifoDepth   = int'(val);
+      "primearly":  c.PrimEarlyEn     = (val != 0);
       "geofe":      c.GeomFeEn        = (val != 0);
       "drawqueue":  c.DrawQueueEn     = (val != 0);
       "memoutst":   c.MemOutstPerPort = int'(val);
@@ -262,6 +273,70 @@ module tb_apu_cfg_throughput;
     chk(legal_with(ApuVenus,"geofe",0), "geofe 0 ok");
     chk(legal_with(ApuVenus,"geofe",1), "geofe 1 ok (venus)");
     chk(legal_with(ApuVenusPerf,"geofe",1), "perf geofe ok");
+    chk(legal_with(ApuVenus,"quadpipe",1), "quad queue independent of arithmetic width");
+    chk(!legal_with(ApuVenusPerf,"ahead",1), "lookahead needs quad context");
+    chk(!legal_with(ApuVenus,"roppipe",1), "drain needs fast ROP and combiner");
+    chk(legal_with(ApuVenusMax,"roppipe",1), "opaque drain legal");
+    // Wave-N DepthPipeEn: Venus-only single-beat depth prefetch pipe.
+    chk(legal_with(ApuVenus,"depthpipe",1), "depthpipe venus ok");
+    chk(!legal_with(ApuOff,"depthpipe",1), "depthpipe off illegal");
+    // Wave-N TileFineEn: needs >=4 effective pipes; coexists with
+    // TileBufEn (the tile buffer uses a fixed [15:4]/[3:0] window that is
+    // independent of the TS tile split).
+    chk(!legal_with(ApuVenus,"tilefine",1), "tilefine needs >=4 pipes");
+    chk(legal_with(ApuVenusMax,"tilefine",1), "tilefine+tilebuf legal");
+    begin
+      apu_cfg_t tf;
+      tf = ApuVenusMax; tf.TileBufEn = 1'b0;
+      chk(legal_with(tf,"tilefine",1), "tilefine 8 pipes no tilebuf ok");
+      tf.RastPipes = unsigned'(2);
+      chk(!legal_with(tf,"tilefine",1), "tilefine 2 pipes illegal");
+    end
+    // Cut-1 RopBlendEn: the dedicated blend/RMW drain needs the
+    // concurrent ROP-pipe drain (RopPipeEn) plus the enabled Venus path.
+    chk(!legal_with(ApuVenusMax,"ropblend",1), "ropblend needs roppipe");
+    chk(!legal_with(ApuOff,"ropblend",1), "ropblend off illegal");
+    begin
+      apu_cfg_t rb;
+      rb = ApuVenusMax; rb.RopPipeEn = 1'b1;
+      chk(legal_with(rb,"ropblend",1), "ropblend+roppipe legal");
+      rb.RopPipeEn = 1'b0;
+      chk(!legal_with(rb,"ropblend",1), "ropblend without roppipe illegal");
+    end
+    // Cut-3 BatPipeEn: requires GeomFeEn and >=2 effective raster pipes.
+    chk(!legal_with(ApuVenus,"batpipe",1), "batpipe single-pipe illegal");
+    chk(!legal_with(ApuOff,"batpipe",1), "batpipe off illegal");
+    chk(legal_with(ApuVenusPerf,"batpipe",1), "batpipe perf 2p geofe ok");
+    chk(legal_with(ApuVenusMax,"batpipe",1), "batpipe max 8p geofe ok");
+    begin
+      apu_cfg_t bp;
+      bp = ApuVenusMax; bp.GeomFeEn = 1'b0;
+      chk(!legal_with(bp,"batpipe",1), "batpipe without geofe illegal");
+    end
+    // Cut-4 TileRcacheEn + ExtDmaChannels.
+    chk(legal_with(ApuVenus,"tilercache",1), "tilercache venus ok");
+    chk(!legal_with(ApuOff,"tilercache",1), "tilercache off illegal");
+    chk(apu_eff_ext_dma_channels(ApuVenus)==1 &&
+        apu_eff_ext_dma_channels(ApuVenusMax)==1, "eff extdma default 1");
+    chk(legal_with(ApuVenusMax,"extdma",0), "extdma 0 ok");
+    chk(legal_with(ApuVenusMax,"extdma",2), "extdma 2 on 4ch ok");
+    chk(legal_with(ApuVenusMax,"extdma",4), "extdma 4 on 4ch ok");
+    chk(!legal_with(ApuVenusUltra,"extdma",4), "extdma > memchannels illegal");
+    chk(!legal_with(ApuVenusMax,"extdma",3), "extdma 3 illegal");
+    chk(!legal_with(ApuOff,"extdma",2), "extdma off illegal");
+    begin
+      apu_cfg_t stream;
+      stream = ApuVenusPerf;
+      stream.QuadPipeEn = 1'b1;
+      chk(legal_with(stream,"ahead",1), "lookahead with four FMA lanes");
+    end
+    chk(!legal_with(ApuVenus,"primearly",1), "early multicast requires geometry producer");
+    chk(legal_with(ApuVenusPerf,"primearly",1), "early multicast on multi-pipe");
+    chk(!legal_with(ApuVenus,"primdepth",2), "no queues on legacy");
+    chk(!legal_with(ApuVenusPerf,"primdepth",3), "reject non-power-of-two depth");
+    chk(legal_with(ApuVenusPerf,"primdepth",2), "two primitive slots");
+    chk(legal_with(ApuVenusUltra,"primdepth",4), "four primitive slots");
+    chk(legal_with(ApuVenusMax,"primdepth",8), "eight primitive slots");
     // Wave-39 DrawQueueEn: a single enable bit gated only on Enable —
     // it buffers the cmdexec->rast draw seam on any enabled APU, so it
     // is NOT Venus-gated (unlike the throughput group).
