@@ -522,6 +522,11 @@ assign rd_prio[k] = 1'b1;
     wire ld_new_req = req_ports_i[1].data_req && !req_ports_i[1].tag_valid;
     wire ld_pick = (ld_free[0] & ld_free[1]) ? ld_rr_q : (ld_free[1] ? 1'b1 : 1'b0);
     wire ld_can_offer = !ld_feed_v_q && ld_new_req && (ld_free[0] | ld_free[1]);
+    // Zero-cycle offer: present the live stream to the picked controller
+    // combinationally on the offer cycle itself (ld_feed_v_q still 0), so a
+    // same-cycle data_gnt is captured instead of burning the offer cycle.
+    wire ld_active_v = ld_feed_v_q || ld_can_offer;
+    wire ld_active_q = ld_feed_v_q ? ld_feed_q : ld_pick;
 
     // routed kill: only the controller still holding the head data_id sees it.
     // Qualified with ld_head_q so [0] and [1] are mutually exclusive.
@@ -533,15 +538,21 @@ assign rd_prio[k] = 1'b1;
       assign ld_kill_rv[kk] = ld_kill[kk] && ld_req_o[kk].data_rvalid;
     end
     wire ld_kill_any = ld_kill_rv[0] | ld_kill_rv[1];
+    // Zero-cycle response pass-through: when no kill is in flight and both
+    // pending-response slots are empty, a fresh data_rvalid drives ld_rsp_o
+    // combinationally instead of parking one cycle in ld_rp_v_q.
+    wire ld_rp_empty = !ld_kill_any && !ld_rp_v_q[0] && !ld_rp_v_q[1];
+    wire ld_byp0 = ld_rp_empty && ld_req_o[0].data_rvalid && !ld_kill[0];
+    wire ld_byp1 = ld_rp_empty && !ld_byp0 && ld_req_o[1].data_rvalid && !ld_kill[1];
 
     // per-controller request drive: live stream to the feed target (data_req
     // masked once granted so READ/READ_V cannot re-grant behind the splitter),
     // parked (data_req=0, kill routed) to the other
     always_comb begin
       for (int kk = 0; kk < 2; kk++) begin
-        if (ld_feed_v_q && (ld_feed_q == 1'(kk))) begin
+        if (ld_active_v && (ld_active_q == 1'(kk))) begin
           ld_req_i[kk]          = req_ports_i[1];
-          ld_req_i[kk].data_req = req_ports_i[1].data_req && !ld_gnt_q;
+          ld_req_i[kk].data_req = req_ports_i[1].data_req && !(ld_feed_v_q && ld_gnt_q);
         end else begin
           ld_req_i[kk] = '0;
         end
@@ -575,6 +586,16 @@ assign rd_prio[k] = 1'b1;
         ld_rsp_o.data_rid    = ld_rp_rid_q[1];
         ld_rsp_o.data_rdata  = ld_rp_rdata_q[1];
         ld_rsp_o.data_ruser  = ld_rp_ruser_q[1];
+      end else if (ld_byp0) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_req_o[0].data_rid;
+        ld_rsp_o.data_rdata  = ld_req_o[0].data_rdata;
+        ld_rsp_o.data_ruser  = ld_req_o[0].data_ruser;
+      end else if (ld_byp1) begin
+        ld_rsp_o.data_rvalid = 1'b1;
+        ld_rsp_o.data_rid    = ld_req_o[1].data_rid;
+        ld_rsp_o.data_rdata  = ld_req_o[1].data_rdata;
+        ld_rsp_o.data_ruser  = ld_req_o[1].data_ruser;
       end else begin
         ld_rsp_o.data_rvalid = 1'b0;
         ld_rsp_o.data_rid    = '0;
@@ -631,7 +652,7 @@ assign rd_prio[k] = 1'b1;
             if (ld_head_v_q && (ld_head_q == 1'(kk))) begin
               ld_head_v_q <= 1'b0;
             end
-            if (!ld_kill[kk]) begin
+            if (!ld_kill[kk] && !((kk == 0) ? ld_byp0 : ld_byp1)) begin
               ld_rp_v_q[kk]     <= 1'b1;
               ld_rp_rid_q[kk]   <= ld_req_o[kk].data_rid;
               ld_rp_rdata_q[kk] <= ld_req_o[kk].data_rdata;
@@ -644,8 +665,20 @@ assign rd_prio[k] = 1'b1;
         if (ld_can_offer) begin
           ld_feed_v_q <= 1'b1;
           ld_feed_q   <= ld_pick;
-          ld_gnt_q    <= 1'b0;
           ld_rr_q     <= ~ld_rr_q;
+          // Zero-cycle offer: the picked ctrl already sees data_req
+          // combinationally this cycle (ld_active_q == ld_pick), so a
+          // same-cycle grant is recorded immediately rather than next cycle.
+          if (ld_req_o[ld_pick].data_gnt) begin
+            ld_gnt_q             <= 1'b1;
+            ld_busy_q[ld_pick]   <= 1'b1;
+            ld_out_id_q[ld_pick] <= req_ports_i[1].data_id;
+            ld_head_v_q          <= 1'b1;
+            ld_head_q            <= ld_pick;
+            ld_head_id_q         <= req_ports_i[1].data_id;
+          end else begin
+            ld_gnt_q <= 1'b0;
+          end
         // release the feed once the ctrl is committed (tag captured / killed)
         // or the request was withdrawn before grant
         end else if (ld_feed_v_q &&

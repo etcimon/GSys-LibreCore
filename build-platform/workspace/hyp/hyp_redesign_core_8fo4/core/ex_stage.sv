@@ -861,6 +861,49 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .alu_x_s3_o      (x_s3_w)
   );
 
+  // hyp8 CrossAluFwd: the branch unit is not an ALU lane, so it gets its own
+  // forward vector -- the alu_xfwd_{a,b} of whichever issue port carries the
+  // branch, selected with the same branch_valid_i priority as branch_data
+  // (port 0 wins, else the highest valid port). br_xfwd_*_val muxes that
+  // port's producer-lane selects onto the registered alu_result (the same
+  // result_o alu_wrapper exports), then branch_data_x substitutes
+  // operand_a/operand_b exactly like alu_wrapper's fu_data_x. With
+  // CrossAluFwd off every alu_xfwd bit is '0, so branch_data_x == branch_data.
+  logic [G6LCCfg.NrALUs-1:0] br_xfwd_a, br_xfwd_b;
+  logic [G6LCCfg.XLEN-1:0]    br_xfwd_a_val, br_xfwd_b_val;
+  fu_data_t                   branch_data_x;
+
+  always_comb begin
+    br_xfwd_a = alu_xfwd_a_i[0];
+    br_xfwd_b = alu_xfwd_b_i[0];
+    if (G6LCCfg.SuperscalarEn) begin
+      for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
+        if (branch_valid_i[p]) begin
+          br_xfwd_a = alu_xfwd_a_i[p];
+          br_xfwd_b = alu_xfwd_b_i[p];
+        end
+      end
+      if (branch_valid_i[0]) begin
+        br_xfwd_a = alu_xfwd_a_i[0];
+        br_xfwd_b = alu_xfwd_b_i[0];
+      end
+    end
+    br_xfwd_a_val = '0;
+    br_xfwd_b_val = '0;
+    for (int unsigned k = 0; k < G6LCCfg.NrALUs; k++) begin
+      if (br_xfwd_a[k]) br_xfwd_a_val = alu_result[k];
+      if (br_xfwd_b[k]) br_xfwd_b_val = alu_result[k];
+    end
+  end
+
+  always_comb begin
+    branch_data_x = branch_data;
+    if (HypCfg.CrossAluFwd) begin
+      if (|br_xfwd_a) branch_data_x.operand_a = br_xfwd_a_val;
+      if (|br_xfwd_b) branch_data_x.operand_b = br_xfwd_b_val;
+    end
+  end
+
   // 2. Branch Unit (combinatorial)
   // we don't silence the branch unit as this is already critical and we do
   // not want to add another layer of logic
@@ -877,7 +920,7 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       .flush_i,
       .v_i,
       .debug_mode_i,
-      .fu_data_i         (branch_data),
+      .fu_data_i         (branch_data_x),
       .pc_i,
       .hart_id_i         (branch_hart_i),
       .is_zcmt_i,

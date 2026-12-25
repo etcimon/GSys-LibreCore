@@ -201,7 +201,9 @@ module g6lc_icache
   logic [G6LCCfg.FETCH_USER_WIDTH-1:0] rsp_user_d, rsp_user_q;
   logic [$bits(dreq_o.ex)-1:0]         rsp_ex_d, rsp_ex_q;
   logic [G6LCCfg.FETCH_WIDTH-1:0]      dreq_data_sel;
+  logic [G6LCCfg.FETCH_WIDTH-1:0]      dreq_data_slice;
   logic [G6LCCfg.FETCH_USER_WIDTH-1:0] dreq_user_sel;
+  logic [G6LCCfg.FETCH_USER_WIDTH-1:0] dreq_user_miss;
 
   ///////////////////////////////////////////////////////
   // address -> cl_index mapping, interface plumbing
@@ -860,7 +862,13 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   for (genvar i = 0; i < G6LCCfg.ICACHE_SET_ASSOC; i++) begin : gen_tag_cmpsel
     assign cl_hit[i] = (cl_tag_rdata[i] == cl_tag_d) & vld_rdata[i];
     assign cl_sel[i] = cl_rdata[i][{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
-    assign cl_user[i] = (G6LCCfg.FETCH_USER_EN != 32'd0) ? cl_ruser[i][{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH] : '0;
+    // FETCH_USER_EN==0 ties cl_user to '0; generate-gate so the variable
+    // part-select on cl_ruser is elaborated away instead of timed.
+    if (G6LCCfg.FETCH_USER_EN != 32'd0) begin : gen_cl_user
+      assign cl_user[i] = cl_ruser[i][{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH];
+    end else begin : gen_cl_user_off
+      assign cl_user[i] = '0;
+    end
   end
 
 
@@ -916,26 +924,38 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // [1000]=51b1c001 no BANR. Do not
   // re-land (sticky yanked success-
   // cave addi). Not G1iv. Not G1jj.
+  // FETCH_USER_EN==0: the ifill-return user word is constant '0, so the
+  // variable part-select on mem_rtrn_i.user is elaborated away entirely.
+  if (G6LCCfg.FETCH_USER_EN != 32'd0) begin : gen_dreq_user_miss
+    assign dreq_user_miss = mem_rtrn_i.user[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH];
+  end else begin : gen_dreq_user_miss_off
+    assign dreq_user_miss = '0;
+  end
+  // FETCH_WIDTH==128 takes gen_axi_offset_128 which ties cl_offset_d='0, so
+  // cl_offset_q==0 and the variable part-select is the constant low word.
+  if (G6LCCfg.FETCH_WIDTH == 128) begin : gen_dreq_data_slice
+    assign dreq_data_slice = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data);
+  end else begin : gen_dreq_data_slice_var
+    assign dreq_data_slice = mem_rtrn_i.data[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
+  end
   always_comb begin
-    if (cmp_en_q) begin
-      dreq_data_sel = cl_sel[hit_idx];
-      dreq_user_sel = (G6LCCfg.FETCH_USER_EN != 32'd0) ? cl_user[hit_idx] : '0;
-    end else begin
-      if (NC_128 && paddr_is_nc) begin
-        if (nc_hi_q) begin
-          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], nc_lo_q});
-        end else if (vaddr_q[3]) begin
-          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], 64'h0});
-        end else begin
-          dreq_data_sel = G6LCCfg.FETCH_WIDTH'({64'h0, mem_rtrn_i.data[63:0]});
-        end
-      end else if ((G6LCCfg.FETCH_WIDTH == 128) && !miss_hi_allow_q && !vaddr_q[3]) begin
-        dreq_data_sel = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[63:0]);
+    // The cmp_en_q==1 hit arm was dead for dreq_o: dreq_o.valid is only high
+    // in READ_V/READ_LB (registered rsp_*) or MISS (where cmp_en_q==0), so the
+    // cl_sel[hit_idx]/cl_user[hit_idx] select was never consumed on this pin.
+    if (NC_128 && paddr_is_nc) begin
+      if (nc_hi_q) begin
+        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], nc_lo_q});
+      end else if (vaddr_q[3]) begin
+        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], 64'h0});
       end else begin
-        dreq_data_sel = mem_rtrn_i.data[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
+        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({64'h0, mem_rtrn_i.data[63:0]});
       end
-      dreq_user_sel = (G6LCCfg.FETCH_USER_EN != 32'd0) ? mem_rtrn_i.user[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH] : '0;
+    end else if ((G6LCCfg.FETCH_WIDTH == 128) && !miss_hi_allow_q && !vaddr_q[3]) begin
+      dreq_data_sel = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[63:0]);
+    end else begin
+      dreq_data_sel = dreq_data_slice;
     end
+    dreq_user_sel = dreq_user_miss;
     // I1 / SPEC §7: B never smuggles a sibling I$ half on user[]. A keeps G1iw/jl.
 `ifndef G6LC_FETCH_B
     if (g1iw_br)
@@ -962,13 +982,21 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   //   capture `lb_data_q` / `lb_user_q` / `'0`.
   logic [G6LCCfg.FETCH_WIDTH-1:0]      hit_rsp_data_c;
   logic [G6LCCfg.FETCH_USER_WIDTH-1:0] hit_rsp_user_c;
+  logic [G6LCCfg.FETCH_USER_WIDTH-1:0] hit_rsp_user_base;
+  // FETCH_USER_EN==0: cl_user[hit_idx] collapses to '0; generate-gate so the
+  // hit_idx index-mux cone is elaborated away instead of timed.
+  if (G6LCCfg.FETCH_USER_EN != 32'd0) begin : gen_hit_rsp_user_base
+    assign hit_rsp_user_base = cl_user[hit_idx];
+  end else begin : gen_hit_rsp_user_base_off
+    assign hit_rsp_user_base = '0;
+  end
   always_comb begin : p_rsp_stage_sel
     hit_rsp_data_c = cmp_en_q ? cl_sel[hit_idx] : '0;
     if ((G6LCCfg.FETCH_WIDTH == 128) && !areq_i.fetch_exception.valid &&
         !hi_allow && !vaddr_q[3]) begin
       hit_rsp_data_c = G6LCCfg.FETCH_WIDTH'(hit_rsp_data_c[63:0]);
     end
-    hit_rsp_user_c = (cmp_en_q && (G6LCCfg.FETCH_USER_EN != 32'd0)) ? cl_user[hit_idx] : '0;
+    hit_rsp_user_c = cmp_en_q ? hit_rsp_user_base : '0;
 `ifndef G6LC_FETCH_B
     if (g1iw_br)    hit_rsp_user_c[16:0]  = {1'b1, g1iw_other[15:0]};
     if (g1jl_cjalr) hit_rsp_user_c[33:17] = {1'b1, g1iw_other[31:16]};
