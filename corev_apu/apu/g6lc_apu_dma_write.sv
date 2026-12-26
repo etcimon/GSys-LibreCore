@@ -44,11 +44,11 @@ module g6lc_apu_dma_write
     assign bus_fault_o = 1'b0;
     assign axi_req_o = '0;
   end else begin : gen_on
-    typedef enum logic [2:0] {Idle, Check, Load, Plan, Issue, Response, Done, Halted} state_e;
+    typedef enum logic [3:0] {Idle, CheckP, Check, Load, Plan, Issue, Response, Done, Halted} state_e;
     state_e state_q;
     apu_dma_write_req_t req_q;
     apu_dma_mapping_t mapping_q;
-    apu_dma_status_e status_q, check_status;
+    apu_dma_status_e status_q, check_status, check_status_q;
     logic [63:0] cursor_q, packet_q, wdata_q;
     logic [31:0] received_q, sent_q;
     logic [3:0] packet_bytes_q, step_q, input_bytes, plan_step;
@@ -67,26 +67,76 @@ module g6lc_apu_dma_write
       resource_id: req_q.resource_id, context_id: req_q.context_id, epoch: req_q.epoch,
       bytes: sent_q, tag: req_q.tag} : apu_dma_write_cpl_t'('0);
     assign check_status = apu_dma_write_check(ApuCfg, mapping_q, req_q);
-    assign input_bytes = 4'($countones(data_i.keep));
-    assign input_bad = input_bytes == 0 || data_i.keep != (8'hff >> (8 - 32'(input_bytes))) ||
-                       data_i.offset != received_q || 32'(input_bytes) > req_q.bytes - received_q ||
-                       data_i.last != (received_q + 32'(input_bytes) == req_q.bytes);
+    // S-CH (H-PT6): O(1) contiguous low-bit prefix check + constant-shift
+    // byte steering (eliminates 4 runtime variable shifters + multiplies!).
+    logic keep_ok_w;
+    always_comb begin
+      unique case (data_i.keep)
+        8'h01:   begin keep_ok_w = 1'b1; input_bytes = 4'd1; end
+        8'h03:   begin keep_ok_w = 1'b1; input_bytes = 4'd2; end
+        8'h07:   begin keep_ok_w = 1'b1; input_bytes = 4'd3; end
+        8'h0F:   begin keep_ok_w = 1'b1; input_bytes = 4'd4; end
+        8'h1F:   begin keep_ok_w = 1'b1; input_bytes = 4'd5; end
+        8'h3F:   begin keep_ok_w = 1'b1; input_bytes = 4'd6; end
+        8'h7F:   begin keep_ok_w = 1'b1; input_bytes = 4'd7; end
+        8'hFF:   begin keep_ok_w = 1'b1; input_bytes = 4'd8; end
+        default: begin keep_ok_w = 1'b0; input_bytes = 4'd0; end
+      endcase
+    end
+    wire [31:0] next_recv_w = received_q + {28'h0, input_bytes};
+    assign input_bad = ~keep_ok_w ||
+                       (data_i.offset != received_q) ||
+                       (next_recv_w > req_q.bytes) ||
+                       (data_i.last != (next_recv_w == req_q.bytes));
     assign aw_done = !aw_pending_q || axi_rsp_i.aw_ready;
     assign w_done = !w_pending_q || axi_rsp_i.w_ready;
 
+    logic [63:0] plan_wdata_w;
+    logic [7:0]  plan_wstrb_w;
     always_comb begin
-      plan_size = 0;
-      plan_step = 1;
-      if (cursor_q[2:0] == 0 && packet_bytes_q >= 8) begin
-        plan_size = 3;
-        plan_step = 8;
-      end else if (cursor_q[1:0] == 0 && packet_bytes_q >= 4) begin
-        plan_size = 2;
-        plan_step = 4;
-      end else if (cursor_q[0] == 0 && packet_bytes_q >= 2) begin
-        plan_size = 1;
-        plan_step = 2;
+      plan_size = 3'd0;
+      plan_step = 4'd1;
+      if ((cursor_q[2:0] == 3'd0) && (packet_bytes_q >= 4'd8)) begin
+        plan_size = 3'd3;
+        plan_step = 4'd8;
+      end else if ((cursor_q[1:0] == 2'd0) && (packet_bytes_q >= 4'd4)) begin
+        plan_size = 3'd2;
+        plan_step = 4'd4;
+      end else if (!cursor_q[0] && (packet_bytes_q >= 4'd2)) begin
+        plan_size = 3'd1;
+        plan_step = 4'd2;
       end
+
+      unique case (plan_size)
+        3'd3: begin
+          plan_wdata_w = packet_q;
+          plan_wstrb_w = 8'hFF;
+        end
+        3'd2: begin
+          plan_wdata_w = cursor_q[2] ? {packet_q[31:0], 32'h0} : {32'h0, packet_q[31:0]};
+          plan_wstrb_w = cursor_q[2] ? 8'hF0 : 8'h0F;
+        end
+        3'd1: begin
+          unique case (cursor_q[2:1])
+            2'd0:    begin plan_wdata_w = {48'h0, packet_q[15:0]};        plan_wstrb_w = 8'h03; end
+            2'd1:    begin plan_wdata_w = {32'h0, packet_q[15:0], 16'h0}; plan_wstrb_w = 8'h0C; end
+            2'd2:    begin plan_wdata_w = {16'h0, packet_q[15:0], 32'h0}; plan_wstrb_w = 8'h30; end
+            default: begin plan_wdata_w = {packet_q[15:0], 48'h0};        plan_wstrb_w = 8'hC0; end
+          endcase
+        end
+        default: begin
+          unique case (cursor_q[2:0])
+            3'd0:    begin plan_wdata_w = {56'h0, packet_q[7:0]};        plan_wstrb_w = 8'h01; end
+            3'd1:    begin plan_wdata_w = {48'h0, packet_q[7:0], 8'h0};  plan_wstrb_w = 8'h02; end
+            3'd2:    begin plan_wdata_w = {40'h0, packet_q[7:0], 16'h0}; plan_wstrb_w = 8'h04; end
+            3'd3:    begin plan_wdata_w = {32'h0, packet_q[7:0], 24'h0}; plan_wstrb_w = 8'h08; end
+            3'd4:    begin plan_wdata_w = {24'h0, packet_q[7:0], 32'h0}; plan_wstrb_w = 8'h10; end
+            3'd5:    begin plan_wdata_w = {16'h0, packet_q[7:0], 40'h0}; plan_wstrb_w = 8'h20; end
+            3'd6:    begin plan_wdata_w = {8'h0,  packet_q[7:0], 48'h0}; plan_wstrb_w = 8'h40; end
+            default: begin plan_wdata_w = {packet_q[7:0], 56'h0};        plan_wstrb_w = 8'h80; end
+          endcase
+        end
+      endcase
     end
 
     always_comb begin
@@ -111,6 +161,7 @@ module g6lc_apu_dma_write
         req_q <= '0;
         mapping_q <= '0;
         status_q <= APU_DMA_OK;
+        check_status_q <= APU_DMA_OK;
         cursor_q <= '0;
         packet_q <= '0;
         wdata_q <= '0;
@@ -137,16 +188,20 @@ module g6lc_apu_dma_write
               received_q <= 0;
               sent_q <= 0;
               status_q <= APU_DMA_OK;
-              state_q <= Check;
+              state_q <= CheckP;
             end
+          end
+          CheckP: begin
+            check_status_q <= check_status;
+            cursor_q       <= mapping_q.base + req_q.offset;
+            state_q        <= kill ? Done : Check;
           end
           Check: begin
             if (kill) state_q <= Done;
-            else if (check_status != APU_DMA_OK) begin
-              status_q <= check_status;
+            else if (check_status_q != APU_DMA_OK) begin
+              status_q <= check_status_q;
               state_q <= Done;
             end else begin
-              cursor_q <= mapping_q.base + req_q.offset;
               state_q <= Load;
             end
           end
@@ -169,9 +224,8 @@ module g6lc_apu_dma_write
             else begin
               step_q <= plan_step;
               size_q <= plan_size;
-              wdata_q <= (packet_q & (64'hffff_ffff_ffff_ffff >> ((8 - 32'(plan_step)) * 8)))
-                         << (32'(cursor_q[2:0]) * 8);
-              wstrb_q <= (8'hff >> (8 - 32'(plan_step))) << cursor_q[2:0];
+              wdata_q <= plan_wdata_w;
+              wstrb_q <= plan_wstrb_w;
               aw_pending_q <= 1;
               w_pending_q <= 1;
               state_q <= Issue;
@@ -211,7 +265,7 @@ module g6lc_apu_dma_write
           Halted: ;
           default: state_q <= Halted;
         endcase
-        if (axi_rsp_i.b_valid && (state_q == Check || state_q == Load || state_q == Plan)) begin
+        if (axi_rsp_i.b_valid && (state_q == CheckP || state_q == Check || state_q == Load || state_q == Plan)) begin
           status_q <= APU_DMA_PROTOCOL;
           fault_q <= 1;
           state_q <= Done;

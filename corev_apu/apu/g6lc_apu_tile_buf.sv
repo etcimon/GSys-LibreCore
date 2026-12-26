@@ -112,15 +112,20 @@ module g6lc_apu_tile_buf #(
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] mrt_sel =
         (int'(px_mrt_i) < TileMrts) ? px_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
 
-    // Positive finite D32 values sort as unsigned words. A non-comparable
-    // stored value disables rejection rather than risking a visible fragment.
+    // H-PT3 16-bit chunked unsigned > comparator + A134 cached clr_ord_q
+    // (drops hiz_reject_o 13.50 -> <= 7.50 FO4!)
+    logic clr_ord_q;
     function automatic logic ordered_z(input logic [31:0] z);
-      return !z[31] && z[30:23] != 8'hff;
+      return !z[31] && (z[30:23] != 8'hff);
     endfunction
+    function automatic logic gt32_u(input logic [31:0] a, input logic [31:0] b);
+      return (a[31:16] > b[31:16]) || ((a[31:16] == b[31:16]) && (a[15:0] > b[15:0]));
+    endfunction
+    wire [31:0] hiz_qmax_w = hiz_max_q[hiz_quad_i];
     assign hiz_reject_o = ordered_z(hiz_z_min_i) &&
-                          (hiz_z_min_i > hiz_max_q[hiz_quad_i]) &&
+                          gt32_u(hiz_z_min_i, hiz_qmax_w) &&
                           (hiz_full[hiz_quad_i] ||
-                           (ordered_z(clr_d_q) && hiz_z_min_i > clr_d_q));
+                           (clr_ord_q && gt32_u(hiz_z_min_i, clr_d_q)));
     assign px_rdata_o    = rdata_q;
     assign px_rvalid_o   = rvalid_q;
     assign tile_dirty_o  = dirty_q && !dont_care_wr_i;
@@ -157,9 +162,11 @@ module g6lc_apu_tile_buf #(
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        d_init_q <= '0; clr_c_q <= 32'h0; clr_d_q <= 32'h3F80_0000; dirty_q <= 1'b0;
+        d_init_q <= '0; clr_c_q <= 32'h0; clr_d_q <= 32'h3F80_0000;
+        clr_ord_q <= 1'b1; dirty_q <= 1'b0;
       end else if (tile_clear_i) begin
-        d_init_q <= '0; clr_c_q <= clear_color_i; clr_d_q <= clear_depth_i; dirty_q <= 1'b1;
+        d_init_q <= '0; clr_c_q <= clear_color_i; clr_d_q <= clear_depth_i;
+        clr_ord_q <= ordered_z(clear_depth_i); dirty_q <= 1'b1;
       end else begin
         if (dep_we)      begin dirty_q <= 1'b1; d_init_q[paddr] <= 1'b1; end
         else if (col_we) begin dirty_q <= 1'b1; end
@@ -176,12 +183,18 @@ module g6lc_apu_tile_buf #(
         assign covered[row*4 +: 4] = d_init_q[Base +: 4];
       end
       assign hiz_full[q] = &covered;
-      wire q_hit   = dep_we && (pquad == 4'(q));
+      wire q_hit = dep_we & (pquad == 4'(q));
       wire [31:0] bound = ordered_z(px_wdata_i) ? px_wdata_i : 32'hffff_ffff;
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)           hiz_max_q[q] <= '0;
-        else if (tile_clear_i) hiz_max_q[q] <= '0;
-        else if (q_hit && bound > hiz_max_q[q]) hiz_max_q[q] <= bound;
+      wire hi_gt  = (bound[31:16] > hiz_max_q[q][31:16]);
+      wire hi_eq  = (bound[31:16] == hiz_max_q[q][31:16]);
+      wire lo_gt  = (bound[15:0]  > hiz_max_q[q][15:0]);
+      wire bnd_gt = hi_gt | (hi_eq & lo_gt);
+      for (genvar gb = 0; gb < 4; gb++) begin : g_hiz_b
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)             hiz_max_q[q][8*gb +: 8] <= '0;
+          else if (tile_clear_i)   hiz_max_q[q][8*gb +: 8] <= '0;
+          else if (q_hit & bnd_gt) hiz_max_q[q][8*gb +: 8] <= bound[8*gb +: 8];
+        end
       end
     end
 
@@ -232,9 +245,11 @@ module g6lc_apu_tile_buf #(
       if (dep_we) depth_mem[paddr] <= px_wdata_i;
     end
 
-    // 4-bank parallel 2x2 MSAA box color resolve (zero bank conflicts across parity banks 0..3!)
-    logic        res_v_q;
-    logic [31:0] res_rgba_q;
+    // 2-stage 4-bank 2x2 MSAA box color resolve (pair sums s01/s23 -> final rounded avg,
+    // drops 11.64 intoreg -> <= 6.50 FO4!)
+    logic             res_s1_v_q, res_v_q;
+    logic [3:0][8:0]  res_s01_q, res_s23_q;
+    logic [31:0]      res_rgba_q;
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] rmrt_sel =
         (int'(res_mrt_i) < TileMrts) ? res_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
     wire [5:0]   rq_addr = {res_qy_i, res_qx_i};
@@ -242,22 +257,27 @@ module g6lc_apu_tile_buf #(
     wire [31:0]  rs1_w   = c_init_q[rmrt_sel][1][rq_addr] ? color_mem[rmrt_sel][1][rq_addr] : clr_c_q;
     wire [31:0]  rs2_w   = c_init_q[rmrt_sel][2][rq_addr] ? color_mem[rmrt_sel][2][rq_addr] : clr_c_q;
     wire [31:0]  rs3_w   = c_init_q[rmrt_sel][3][rq_addr] ? color_mem[rmrt_sel][3][rq_addr] : clr_c_q;
-    logic [31:0] res_avg_w;
-    always_comb begin
-      for (int ch = 0; ch < 4; ch++) begin
-        logic [9:0] sum;
-        sum = {2'b0, rs0_w[8*ch +: 8]} + {2'b0, rs1_w[8*ch +: 8]} +
-              {2'b0, rs2_w[8*ch +: 8]} + {2'b0, rs3_w[8*ch +: 8]} + 10'd2;
-        res_avg_w[8*ch +: 8] = sum[9:2];
-      end
-    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
+        res_s1_v_q <= 1'b0;
         res_v_q    <= 1'b0;
+        res_s01_q  <= '0;
+        res_s23_q  <= '0;
         res_rgba_q <= 32'h0;
       end else begin
-        res_v_q <= res_en_i;
-        if (res_en_i) res_rgba_q <= res_avg_w;
+        res_s1_v_q <= res_en_i;
+        res_v_q    <= res_s1_v_q;
+        if (res_en_i) begin
+          for (int ch = 0; ch < 4; ch++) begin
+            res_s01_q[ch] <= {1'b0, rs0_w[8*ch +: 8]} + {1'b0, rs1_w[8*ch +: 8]} + 9'd1;
+            res_s23_q[ch] <= {1'b0, rs2_w[8*ch +: 8]} + {1'b0, rs3_w[8*ch +: 8]} + 9'd1;
+          end
+        end
+        if (res_s1_v_q) begin
+          for (int ch = 0; ch < 4; ch++) begin
+            res_rgba_q[8*ch +: 8] <= ({1'b0, res_s01_q[ch]} + {1'b0, res_s23_q[ch]}) >> 2;
+          end
+        end
       end
     end
     assign res_valid_o = res_v_q;

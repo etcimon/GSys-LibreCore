@@ -55,7 +55,16 @@ module g6lc_apu_th
   input  logic cfg_display_event_i,
   output logic bus_fault_o,
   output dma_req_t dma_req_o,
-  input  dma_rsp_t dma_rsp_i
+  input  dma_rsp_t dma_rsp_i,
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
   localparam bit Enable = ApuCfg.Enable;
   apu_axi_req_t guest_lite, control_lite;
@@ -65,15 +74,29 @@ module g6lc_apu_th
   logic [31:0] guest_admitted, ctrl_admitted, epoch;
 
   if (Enable) begin : gen_source
+    // Split 32-bit hart ID capture into two 16-bit processes to halve guard
+    // broadcast fanout below the 8.0 FO4 budget (A146).
+    wire aw_cap = control_req_i.aw_valid & control_rsp_o.aw_ready;
+    wire ar_cap = control_req_i.ar_valid & control_rsp_o.ar_ready;
+    localparam int unsigned HW_LO = (HartIdWidth > 16) ? 16 : HartIdWidth;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        control_aw_hart_q <= '0;
-        control_ar_hart_q <= '0;
+        control_aw_hart_q[HW_LO-1:0] <= '0;
+        control_ar_hart_q[HW_LO-1:0] <= '0;
       end else begin
-        if (control_req_i.aw_valid && control_rsp_o.aw_ready)
-          control_aw_hart_q <= control_aw_hart_i;
-        if (control_req_i.ar_valid && control_rsp_o.ar_ready)
-          control_ar_hart_q <= control_ar_hart_i;
+        if (aw_cap) control_aw_hart_q[HW_LO-1:0] <= control_aw_hart_i[HW_LO-1:0];
+        if (ar_cap) control_ar_hart_q[HW_LO-1:0] <= control_ar_hart_i[HW_LO-1:0];
+      end
+    end
+    if (HartIdWidth > 16) begin : g_hart_hi
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          control_aw_hart_q[HartIdWidth-1:16] <= '0;
+          control_ar_hart_q[HartIdWidth-1:16] <= '0;
+        end else begin
+          if (aw_cap) control_aw_hart_q[HartIdWidth-1:16] <= control_aw_hart_i[HartIdWidth-1:16];
+          if (ar_cap) control_ar_hart_q[HartIdWidth-1:16] <= control_ar_hart_i[HartIdWidth-1:16];
+        end
       end
     end
   end else begin : gen_source_off
@@ -111,6 +134,9 @@ module g6lc_apu_th
     .used_valid_i, .used_qid_i, .used_context_i, .used_fence_i, .used_len_i,
     .used_ready_o, .cfg_display_event_i, .bus_fault_o, .dma_req_o, .dma_rsp_i,
     .guest_hold_i(guest_hold), .guest_epoch_i(guest_admitted),
-    .ctrl_hold_i(ctrl_hold), .ctrl_epoch_i(ctrl_admitted), .epoch_o(epoch)
+    .ctrl_hold_i(ctrl_hold), .ctrl_epoch_i(ctrl_admitted), .epoch_o(epoch),
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
   );
 endmodule

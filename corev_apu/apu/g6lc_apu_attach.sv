@@ -62,11 +62,22 @@ module g6lc_apu_attach
   input  logic [31:0] guest_epoch_i,
   input  logic ctrl_hold_i,
   input  logic [31:0] ctrl_epoch_i,
-  output logic [31:0] epoch_o
+  output logic [31:0] epoch_o,
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
   localparam int unsigned PlicBit = ApuCfg.IrqSource - 1;
-  localparam logic [63:0] GpioBase = 64'h0000_0000_4000_0000;
-  localparam logic [63:0] GpioLen  = 64'h1000;
+  localparam logic [63:0] GpioBase  = 64'h0000_0000_4000_0000;
+  localparam logic [63:0] GpioLen   = 64'h1000;
+  localparam logic [63:0] GuestEnd  = ApuCfg.MmioBase + ApuCfg.MmioLength;
+  localparam logic [63:0] CtrlEnd   = ApuCfg.ControlBase + ApuCfg.ControlLength;
 
   `ifndef SYNTHESIS
   initial begin
@@ -85,9 +96,9 @@ module g6lc_apu_attach
   `endif
 
   assign guest_base_o    = ApuCfg.MmioBase;
-  assign guest_end_o     = ApuCfg.MmioBase + ApuCfg.MmioLength;
+  assign guest_end_o     = GuestEnd;
   assign control_base_o  = ApuCfg.ControlBase;
-  assign control_end_o   = ApuCfg.ControlBase + ApuCfg.ControlLength;
+  assign control_end_o   = CtrlEnd;
 
   g6lc_apu_soc #(
     .ApuCfg(ApuCfg), .CoreCfg(CoreCfg), .HartIdWidth(HartIdWidth),
@@ -102,7 +113,10 @@ module g6lc_apu_attach
     .backend_queue_stop_req_o, .backend_reset_done_i, .backend_idle_i,
     .used_valid_i, .used_qid_i, .used_context_i, .used_fence_i, .used_len_i,
     .used_ready_o, .cfg_display_event_i, .bus_fault_o, .dma_req_o, .dma_rsp_i,
-    .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o
+    .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o,
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
   );
 
   if (!ApuCfg.Enable) begin : gen_off

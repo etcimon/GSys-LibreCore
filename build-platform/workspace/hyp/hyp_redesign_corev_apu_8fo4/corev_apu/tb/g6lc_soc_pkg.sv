@@ -61,7 +61,7 @@ package g6lc_soc;
   localparam logic[63:0] AiIslandLength = GPIOLength;
   localparam logic[63:0] HPSLength      = 64'h800000;
   // USB xHCI window: 16 KiB stride per controller, up to 16 controllers.
-  // PCIe window: one contiguous 256 MiB region — ECAM in the first MiB,
+  // PCIe window: one contiguous 256 MiB region -- ECAM in the first MiB,
   // memory aperture above it, MSI doorbell in the top 4 KiB (leaf contract).
   localparam logic[63:0] USBLength      = 64'h40000;
   localparam logic[63:0] PCIeLength     = 64'h10000000;

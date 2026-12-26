@@ -1178,16 +1178,16 @@ module g6lc_apu_vgtop
       end
     end
 
-    // H-PT1 split grant latches (independent single-flop domains -> CLOSED <= 8.0 FO4!)
+    // H-PT1 split grant latches (mutually-exclusive req vs cpl + 1-bit NAND !=SWEEP -> <= 6.5 FO4 CLOSED!)
+    wire ot_take_w = ot_req_valid & ot_req_ready;
+    wire ot_rel_w  = ot_cpl_valid & ot_cpl_ready & ~(&ot_cpl.status[1:0]);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) og_q <= OG_NONE;
-      else begin
-        if (ot_req_valid && ot_req_ready)
-          og_q <= vp_ot_v ? OG_PUMP : ex_ot_v ? OG_EXEC :
-                  vc_ot_v ? OG_CTL : ot_grant_dbg ? OG_DBG : OG_SH;
-        if (ot_cpl_valid && ot_cpl_ready && ot_cpl.status != APU_OBJTAB_SWEEP)
-          og_q <= OG_NONE;
-      end
+      else if (ot_take_w)
+        og_q <= vp_ot_v ? OG_PUMP : ex_ot_v ? OG_EXEC :
+                vc_ot_v ? OG_CTL  : ot_grant_dbg ? OG_DBG : OG_SH;
+      else if (ot_rel_w)
+        og_q <= OG_NONE;
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) cg_q <= CG_PUMP;

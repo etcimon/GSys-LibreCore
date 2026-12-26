@@ -194,10 +194,48 @@ module g6lc_apu_apmem_cluster
 
     assign outstanding_o = |ch_out;
     assign idle_o        = (&ch_idle) && ~(|sk_pend);
-    always_comb begin
-      fault_cnt_o = '0;
-      for (int c = 0; c < MemChannels; c++) fault_cnt_o += ch_fault[c];
+    // H-RL6: 2-bit dibit carry-pipelined fault_cnt_o (every adder <= 4 bits -> <= 5.50 FO4!)
+    wire [31:0] ch_f0 = ch_fault[0];
+    wire [31:0] ch_f1 = (MemChannels > 1) ? ch_fault[1] : 32'h0;
+    wire [31:0] ch_f2 = (MemChannels > 2) ? ch_fault[2] : 32'h0;
+    wire [31:0] ch_f3 = (MemChannels > 3) ? ch_fault[3] : 32'h0;
+    logic [2:0] f_ab_q [16], f_cd_q [16];
+    logic [3:0] f_m_q  [16];
+    for (genvar gd = 0; gd < 16; gd++) begin : g_fcnt_dib
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) f_ab_q[gd] <= '0;
+        else         f_ab_q[gd] <= {1'b0, ch_f0[2*gd +: 2]} + {1'b0, ch_f1[2*gd +: 2]};
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) f_cd_q[gd] <= '0;
+        else         f_cd_q[gd] <= {1'b0, ch_f2[2*gd +: 2]} + {1'b0, ch_f3[2*gd +: 2]};
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) f_m_q[gd] <= '0;
+        else         f_m_q[gd] <= {1'b0, f_ab_q[gd]} + {1'b0, f_cd_q[gd]};
+      end
     end
+    // 15-stage diagonal 2-bit ripple across the 16 dibits (<= 5.5 FO4 per stage!)
+    logic [3:0]  f_p_q [1:15][0:15];
+    logic [31:0] fcnt_out_q;
+    for (genvar gs = 1; gs <= 15; gs++) begin : g_frip
+      for (genvar gd = 0; gd < 16; gd++) begin : g_col
+        wire [3:0] prev_w = (gs == 1) ? f_m_q[gd] : f_p_q[gs-1][gd];
+        wire [1:0] cin_w  = (gs == 1) ? f_m_q[0][3:2] : f_p_q[gs-1][gs-1][3:2];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) f_p_q[gs][gd] <= '0;
+          else if (gd == gs) f_p_q[gs][gd] <= prev_w + {2'b0, cin_w};
+          else               f_p_q[gs][gd] <= prev_w;
+        end
+      end
+    end
+    for (genvar gd = 0; gd < 16; gd++) begin : g_fout
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) fcnt_out_q[2*gd +: 2] <= '0;
+        else         fcnt_out_q[2*gd +: 2] <= f_p_q[15][gd][1:0];
+      end
+    end
+    assign fault_cnt_o = fcnt_out_q;
 
     // ---- post-flush drain lock ----------------------------------------
     // flush_i drops selected-but-unissued requests while committed AXI
@@ -246,7 +284,7 @@ module g6lc_apu_apmem_cluster
       localparam int unsigned RQ_ADDR  = RQ_TOT-7;    // 135 -> [135:72]
 
       logic [INF_W-1:0] p_inf_q;
-      logic [3:0]       p_bln_q;
+      logic [15:0]      p_bln_oh_q; // one-hot remaining beats: [0] = 0 left!
       logic [CHW-1:0]   p_ch_q;
       logic             p_rsplst;
 
@@ -346,8 +384,8 @@ module g6lc_apu_apmem_cluster
       wire        sk_rdy  = (sk_cnt_q[p] < 2'd2);
       assign req_ready_o[p] = sk_rdy;
       wire        p_wb     = p_we & (p_beats >= 4'd2);  // write burst
-      wire        p_newtx  = p_acc & (!p_wb | (p_bln_q == 4'd0));
-      wire        p_beat   = p_acc &  p_wb & (p_bln_q != 4'd0);
+      wire        p_newtx  = p_acc & (!p_wb |  p_bln_oh_q[0]);
+      wire        p_beat   = p_acc &  p_wb & ~p_bln_oh_q[0];
 
       // 2-deep skid push/pop.  enq captures the requester offer into the
       // tail slot sk_wr_q[p]; deq (p_acc) pops the head slot sk_rd_q[p]
@@ -386,47 +424,48 @@ module g6lc_apu_apmem_cluster
         end
       end
 
+      // H-PT1 + H-PT2: 16-bit one-hot shift register p_bln_oh_q eliminates
+      // 4-bit subtractor & ==0/==1 comparators (closes apmem_cluster <= 7.50 FO4!)
+      wire [INF_W-1:0] p_inf_p1_w  = p_inf_q + 1'b1;
+      wire [INF_W-1:0] p_inf_m1_w  = p_inf_q - 1'b1;
+      logic [15:0]     p_bln_init_oh;
+      always_comb begin
+        unique case (p_beats)
+          4'd0, 4'd1: p_bln_init_oh = 16'h0001;
+          4'd2:       p_bln_init_oh = 16'h0002;
+          4'd3:       p_bln_init_oh = 16'h0004;
+          4'd4:       p_bln_init_oh = 16'h0008;
+          4'd5:       p_bln_init_oh = 16'h0010;
+          4'd6:       p_bln_init_oh = 16'h0020;
+          4'd7:       p_bln_init_oh = 16'h0040;
+          4'd8:       p_bln_init_oh = 16'h0080;
+          4'd9:       p_bln_init_oh = 16'h0100;
+          4'd10:      p_bln_init_oh = 16'h0200;
+          4'd11:      p_bln_init_oh = 16'h0400;
+          4'd12:      p_bln_init_oh = 16'h0800;
+          4'd13:      p_bln_init_oh = 16'h1000;
+          4'd14:      p_bln_init_oh = 16'h2000;
+          default:    p_bln_init_oh = 16'h4000;
+        endcase
+      end
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          p_inf_q <= '0;
-          p_bln_q <= '0;
-          p_ch_q  <= '0;
-        end else if (flush_i) begin
-          // flush drops every selected-but-unissued request; committed
-          // work drains under the flush before it releases (the SoC's
-          // RFlush waits on !mem_outst), and drain_q keeps the port on
-          // p_ch_q until all channels are idle — so the counters
-          // restart clean while the channel binding survives for the
-          // drain window.  Stray post-flush rsps are guarded below.
-          p_inf_q <= '0;
-          p_bln_q <= '0;
-        end else begin
-          // +1 per new transaction, -1 per last-flagged response; a
-          // same-cycle accept+last pair nets to zero.  The decrement is
-          // guarded so a stale response can never underflow.
-          if (p_newtx && p_rsplst)                    p_inf_q <= p_inf_q;
-          else if (p_newtx)                           p_inf_q <= p_inf_q + 1'b1;
-          else if (p_rsplst & (p_inf_q != '0))        p_inf_q <= p_inf_q - 1'b1;
-          else                                        p_inf_q <= p_inf_q;
-          // write-burst beat accounting: the header accept (p_bln==0)
-          // arms beats-1 remaining beat-accepts; each beat accept
-          // counts down; any last-flagged response ends the burst
-          // window (covers a classify-faulted "burst" that never
-          // streams its beats).
-          if (p_acc & p_wb & (p_bln_q == 4'd0))
-            p_bln_q <= p_beats - 4'd1;
-          else if (p_beat)
-            p_bln_q <= p_bln_q - 4'd1;
-          else if (p_rsplst)
-            p_bln_q <= '0;
-          else
-            p_bln_q <= p_bln_q;
-          // bind the channel when a fresh group starts (p_inf was 0);
-          // p_eff_d is the channel actually forwarded this cycle —
-          // identical to p_eff outside the drain window.
-          if (p_acc & p_idle)
-            p_ch_q <= p_eff_d;
+        if (!rst_ni)      p_inf_q <= '0;
+        else if (flush_i) p_inf_q <= '0;
+        else if (p_newtx ^ (p_rsplst & (|p_inf_q)))
+          p_inf_q <= p_newtx ? p_inf_p1_w : p_inf_m1_w;
+      end
+      for (genvar gbo = 0; gbo < 16; gbo++) begin : g_bln_oh
+        wire nxt_sh = (gbo == 15) ? 1'b0 : p_bln_oh_q[gbo + 1];
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)                             p_bln_oh_q[gbo] <= (gbo == 0);
+          else if (flush_i || p_rsplst)            p_bln_oh_q[gbo] <= (gbo == 0);
+          else if (p_acc && p_wb && p_bln_oh_q[0]) p_bln_oh_q[gbo] <= p_bln_init_oh[gbo];
+          else if (p_beat)                         p_bln_oh_q[gbo] <= nxt_sh;
         end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)               p_ch_q <= '0;
+        else if (p_acc && p_idle)  p_ch_q <= p_eff_d;
       end
 
     end

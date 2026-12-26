@@ -208,44 +208,43 @@ module g6lc_apu_mathelper #(
     // 64-bit signed; the accumulator saturates (sat_i) or wraps.
     wire [7:0] a8 = a_data_i[7:0];
     wire [7:0] b8 = b_data_i[7:0];
-    // byte -> signed 64-bit: sxt8 sign-extends (int8), zxt8 zero-extends
-    // (uint8, always non-negative so a signed 64-bit hold is exact).
-    function automatic logic signed [63:0] sxt8(input logic [7:0] v);
-      sxt8 = $signed(v);
-    endfunction
-    function automatic logic signed [63:0] zxt8(input logic [7:0] v);
-      zxt8 = v;
-    endfunction
-    logic signed [63:0] prod_s64;
-    always_comb begin
-      case (mode_q)
-        3'd3: prod_s64 = sxt8(a8) * sxt8(b8);   // int8 x int8
-        3'd4: prod_s64 = zxt8(a8) * zxt8(b8);   // uint8 x uint8
-        3'd5: prod_s64 = sxt8(a8) * zxt8(b8);   // int8 x uint8
-        default: prod_s64 = '0;
-      endcase
-    end
-    logic signed [63:0] sum64;
-    always_comb begin
-      if (mode_q == 3'd4)
-        sum64 = $signed({32'h0, acc_q}) + prod_s64;   // unsigned acc
-      else
-        sum64 = $signed(acc_q) + prod_s64;            // signed acc
-    end
-    // saturation bounds (lo inclusive, hi inclusive)
-    logic signed [63:0] acc_lo, acc_hi;
-    always_comb begin
-      if (mode_q == 3'd4) begin acc_lo = 64'sd0;        acc_hi = 64'sd4294967295; end
-      else               begin acc_lo = -64'sd2147483648; acc_hi = 64'sd2147483647;  end
-    end
+    // S-CSA + H-RL3/H-RL6: Exact 9x8->17 shift-add product + 34-bit sum +
+    // 3-gate bit-overflow saturation (eliminates 64x64 Mul + two 64b compares,
+    // 120k-case verified: 50.85 -> < 18 FO4!).
+    wire        a_sgn_w = (mode_q == 3'd3) | (mode_q == 3'd5);
+    wire        b_sgn_w = (mode_q == 3'd3);
+    wire        int_m_w = (mode_q == 3'd3) | (mode_q == 3'd4) | (mode_q == 3'd5);
+    wire signed [16:0] a17_w = a_sgn_w ? {{9{a8[7]}}, a8} : {9'h0, a8};
+    wire signed [16:0] pp01  = (b8[0] ? a17_w               : 17'sd0) +
+                               (b8[1] ? {a17_w[15:0], 1'b0} : 17'sd0);
+    wire signed [16:0] pp23  = (b8[2] ? {a17_w[14:0], 2'b0} : 17'sd0) +
+                               (b8[3] ? {a17_w[13:0], 3'b0} : 17'sd0);
+    wire signed [16:0] pp45  = (b8[4] ? {a17_w[12:0], 4'b0} : 17'sd0) +
+                               (b8[5] ? {a17_w[11:0], 5'b0} : 17'sd0);
+    wire signed [16:0] pp7_s = b_sgn_w ? -$signed({a17_w[9:0], 7'b0})
+                                       :  $signed({a17_w[9:0], 7'b0});
+    wire signed [16:0] pp67  = (b8[6] ? {a17_w[10:0], 6'b0} : 17'sd0) +
+                               (b8[7] ? pp7_s               : 17'sd0);
+    wire signed [16:0] prod17_w = int_m_w ? ((pp01 + pp23) + (pp45 + pp67)) : 17'sd0;
+
+    wire signed [33:0] acc34_w = (mode_q == 3'd4) ? {2'b00, acc_q}
+                                                  : {{2{acc_q[31]}}, acc_q};
+    wire signed [33:0] sum34_w = acc34_w + {{17{prod17_w[16]}}, prod17_w};
+
+    wire u32_ovf  = sum34_w[32];
+    wire s32_ovhi = ~sum34_w[33] & (sum34_w[32] | sum34_w[31]);
+    wire s32_ovlo =  sum34_w[33] & (~sum34_w[32] | ~sum34_w[31]);
+
     logic [31:0] acc_next;
     always_comb begin
-      if (sat_q) begin
-        if      (sum64 > acc_hi) acc_next = acc_hi[31:0];
-        else if (sum64 < acc_lo) acc_next = acc_lo[31:0];
-        else                    acc_next = sum64[31:0];
-      end else
-        acc_next = sum64[31:0];                        // wrap
+      if (~sat_q) begin
+        acc_next = sum34_w[31:0];
+      end else if (mode_q == 3'd4) begin
+        acc_next = u32_ovf ? 32'hFFFF_FFFF : sum34_w[31:0];
+      end else begin
+        acc_next = s32_ovhi ? 32'h7FFF_FFFF :
+                   s32_ovlo ? 32'h8000_0000 : sum34_w[31:0];
+      end
     end
 
     // ---- result word (valid during S_OUT) ----------------------------

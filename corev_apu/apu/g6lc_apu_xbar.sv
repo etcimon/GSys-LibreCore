@@ -50,8 +50,20 @@ module g6lc_apu_xbar
   input  logic backend_reset_done_i,
   input  logic [APU_NUM_QUEUES-1:0] backend_idle_i,
   output dma_req_t dma_req_o,
-  input  dma_rsp_t dma_rsp_i
+  input  dma_rsp_t dma_rsp_i,
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
+  localparam logic [63:0] GuestEnd = ApuCfg.MmioBase + ApuCfg.MmioLength;
+  localparam logic [63:0] CtrlEnd  = ApuCfg.ControlBase + ApuCfg.ControlLength;
+
   `ifndef SYNTHESIS
   initial begin
     assert (ApuCfg.MmioBase == APU_MMIO_BASE && ApuCfg.ControlBase == APU_CONTROL_BASE)
@@ -64,12 +76,12 @@ module g6lc_apu_xbar
   assign guest_rule_o = '{
       idx: GuestIdx,
       start_addr: ApuCfg.MmioBase,
-      end_addr: ApuCfg.MmioBase + ApuCfg.MmioLength
+      end_addr: GuestEnd
   };
   assign control_rule_o = '{
       idx: CtrlIdx,
       start_addr: ApuCfg.ControlBase,
-      end_addr: ApuCfg.ControlBase + ApuCfg.ControlLength
+      end_addr: CtrlEnd
   };
 
   logic unused_girq, unused_cirq, unused_fault, unused_ready;
@@ -94,7 +106,10 @@ module g6lc_apu_xbar
     .used_valid_i(1'b0), .used_qid_i('0), .used_context_i('0),
     .used_fence_i('0), .used_len_i('0), .used_ready_o(unused_ready),
     .cfg_display_event_i(1'b0), .bus_fault_o(unused_fault),
-    .dma_req_o, .dma_rsp_i
+    .dma_req_o, .dma_rsp_i,
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
   );
 
   logic unused;

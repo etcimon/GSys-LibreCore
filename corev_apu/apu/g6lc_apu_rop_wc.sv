@@ -141,43 +141,39 @@ module g6lc_apu_rop_wc
   // combinational collect decode (read of the collect bank + live
   // pixel inputs)
   // ==================================================================
-  logic [63:0]        c_tail_addr, c_next_addr;
-  logic               c_same_tail, c_append, c_can_take;
-  logic               c_empty, d_idle, c_flush_handoff;
+  // S-CD (A136) + H-PT3: Registered 3-bit intra-64B-line beat cursors
+  // (c_tail_idx_q, c_next_idx_q, c_line_end_q) eliminate BOTH 64-bit adders
+  // (`c_base_q + (c_cnt_q<<3) - 8`) on the pixel-accept cone!
+  logic [2:0] c_tail_idx_q, c_next_idx_q;
+  logic       c_line_end_q;
+  logic       c_same_tail, c_append, c_can_take;
+  logic       c_empty, d_idle, c_flush_handoff;
 
-  // per-byte merge: for each enabled lane the incoming byte wins; the
-  // lane keeps its old value where the incoming strobe is clear.  This one
-  // function covers both the disjoint-lane union (merge) and the
-  // overlapping-lane overwrite (overdraw -> later pixel wins).
   function automatic logic [63:0] merge8(input logic [63:0] old_d,
-                                          input logic [63:0] new_d,
-                                          input logic [7:0]  strb);
+                                         input logic [63:0] new_d,
+                                         input logic [7:0]  strb);
     logic [63:0] r;
     for (int b = 0; b < 8; b++)
       r[b*8 +: 8] = strb[b] ? new_d[b*8 +: 8] : old_d[b*8 +: 8];
     return r;
   endfunction
 
-  always_comb begin
-    // tail = last buffered beat, next = where a new beat would append
-    c_tail_addr = c_base_q + (64'(c_cnt_q) << 3) - 64'd8;
-    c_next_addr = c_base_q + (64'(c_cnt_q) << 3);
+  // Chunked 16-bit cache-line match (H-PT3: avoids 58-bit monolithic ==).
+  wire line_match_w = (pix_addr_i[21:6]  == c_base_q[21:6])  &
+                      (pix_addr_i[37:22] == c_base_q[37:22]) &
+                      (pix_addr_i[53:38] == c_base_q[53:38]) &
+                      (pix_addr_i[63:54] == c_base_q[63:54]) &
+                      (pix_addr_i[2:0]   == c_base_q[2:0])   &
+                      (pix_dom_i         == c_dom_q);
 
-    c_same_tail = (c_cnt_q != 0) && (pix_addr_i == c_tail_addr) &&
-                  (pix_dom_i == c_dom_q);
-    // append needs: a following beat, room, same domain, and staying inside
-    // the burst's 64-byte cache line (keeps every NR1 burst 64B-contained
-    // and AXI-4K-safe).
-    c_append    = (c_cnt_q != 0) && (c_cnt_q < MaxBurst) &&
-                  (pix_addr_i == c_next_addr) && (pix_dom_i == c_dom_q) &&
-                  (pix_addr_i[63:6] == c_base_q[63:6]);
-    c_can_take  = c_same_tail || c_append;
+  always_comb begin
     c_empty     = (c_cnt_q == 0);
     d_idle      = (d_st_q == D_IDLE);
-    // explicit flush preempts pixel acceptance exactly like the legacy
-    // drain_now did: the collect run moves to the drain bank this edge
-    // and the incoming pixel (if any) waits for the fresh bank.
-    c_flush_handoff = (c_cnt_q != 0) && d_idle && flush_i;
+    c_same_tail = ~c_empty & line_match_w & (pix_addr_i[5:3] == c_tail_idx_q);
+    c_append    = ~c_empty & (c_cnt_q < MaxBurst) & ~c_line_end_q &
+                  line_match_w & (pix_addr_i[5:3] == c_next_idx_q);
+    c_can_take  = c_same_tail | c_append;
+    c_flush_handoff = ~c_empty & d_idle & flush_i;
   end
 
   // bank handoff this edge: collect -> drain.  Fires on flush (level,
@@ -234,6 +230,9 @@ module g6lc_apu_rop_wc
       c_base_q         <= '0;
       c_dom_q          <= 1'b0;
       c_cnt_q          <= 0;
+      c_tail_idx_q     <= 3'd0;
+      c_next_idx_q     <= 3'd0;
+      c_line_end_q     <= 1'b0;
       d_base_q         <= '0;
       d_dom_q          <= 1'b0;
       d_cnt_q          <= 0;
@@ -296,32 +295,36 @@ module g6lc_apu_rop_wc
       if (c_handoff) begin
         c_cnt_q <= 0;
         if (pix_valid_i && pix_ready_o) begin
-          // miss-handoff: the discontinuity seeds a fresh collect bank in
-          // the same cycle the old run moved to the drain bank
-          c_base_q    <= pix_addr_i;
-          c_dom_q     <= pix_dom_i;
-          c_data_q[0] <= pix_wdata_i;
-          c_strb_q[0] <= pix_wstrb_i;
-          c_cnt_q     <= 1;
+          c_base_q     <= pix_addr_i;
+          c_dom_q      <= pix_dom_i;
+          c_tail_idx_q <= pix_addr_i[5:3];
+          c_next_idx_q <= pix_addr_i[5:3] + 3'd1;
+          c_line_end_q <= (pix_addr_i[5:3] == 3'd7);
+          c_data_q[0]  <= pix_wdata_i;
+          c_strb_q[0]  <= pix_wstrb_i;
+          c_cnt_q      <= 1;
         end
       end else if (pix_valid_i && pix_ready_o) begin
         if (c_empty) begin
-          // seed the burst
-          c_base_q    <= pix_addr_i;
-          c_dom_q     <= pix_dom_i;
-          c_data_q[0] <= pix_wdata_i;
-          c_strb_q[0] <= pix_wstrb_i;
-          c_cnt_q     <= 1;
+          c_base_q     <= pix_addr_i;
+          c_dom_q      <= pix_dom_i;
+          c_tail_idx_q <= pix_addr_i[5:3];
+          c_next_idx_q <= pix_addr_i[5:3] + 3'd1;
+          c_line_end_q <= (pix_addr_i[5:3] == 3'd7);
+          c_data_q[0]  <= pix_wdata_i;
+          c_strb_q[0]  <= pix_wstrb_i;
+          c_cnt_q      <= 1;
         end else if (c_same_tail) begin
-          // same-beat merge / overdraw: later pixel wins per byte lane
           c_data_q[c_cnt_q-1] <= merge8(c_data_q[c_cnt_q-1],
                                         pix_wdata_i, pix_wstrb_i);
           c_strb_q[c_cnt_q-1] <= c_strb_q[c_cnt_q-1] | pix_wstrb_i;
         end else if (c_append) begin
-          // consecutive-beat append
           c_data_q[c_cnt_q] <= pix_wdata_i;
           c_strb_q[c_cnt_q] <= pix_wstrb_i;
-          c_cnt_q <= c_cnt_q + 1;
+          c_tail_idx_q      <= c_next_idx_q;
+          c_next_idx_q      <= c_next_idx_q + 3'd1;
+          c_line_end_q      <= (c_next_idx_q == 3'd7);
+          c_cnt_q           <= c_cnt_q + 1;
         end
       end
     end

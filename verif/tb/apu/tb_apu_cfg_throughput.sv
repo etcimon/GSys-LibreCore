@@ -475,6 +475,22 @@ module tb_apu_cfg_throughput;
     chk(ApuVenusMax.TexUnitEn == 1'b1 && ApuVenusMax.WavePipeEn == 1'b1,
         "Max texunit+wavepipe");
 
+    // ApuHyp8Venus: hartless hyp8 preset legal across 1x1, 1x2 SMT2, and 4x2 MC
+    begin
+      config_pkg::cva6_cfg_t c1x1, c1x2, c4x2;
+      c1x1 = '0; c1x1.NrCores = 1; c1x1.NrHarts = 1;
+      c1x2 = '0; c1x2.NrCores = 1; c1x2.NrHarts = 2;
+      c4x2 = '0; c4x2.NrCores = 4; c4x2.NrHarts = 2;
+      chk(apu_cfg_legal(ApuHyp8Venus), "ApuHyp8Venus legal");
+      chk(ApuHyp8Venus.FirmwareHart == APU_FW_HART_UNASSIGNED &&
+          ApuHyp8Venus.FirmwareRamBytes == 64'h0, "ApuHyp8Venus hartless");
+      chk(ApuHyp8Venus.RopBlendEn && ApuHyp8Venus.TileRcacheEn &&
+          ApuHyp8Venus.DepthPipeEn && ApuHyp8Venus.BatPipeEn, "ApuHyp8Venus stream stack");
+      chk(apu_soc_legal(ApuHyp8Venus, c1x1), "ApuHyp8Venus 1x1 hyp8 scalar legal");
+      chk(apu_soc_legal(ApuHyp8Venus, c1x2), "ApuHyp8Venus 1x2 hyp8 smt2 legal");
+      chk(apu_soc_legal(ApuHyp8Venus, c4x2), "ApuHyp8Venus 4x2 hyp8 mc legal");
+    end
+
     if (fails == 0)
       $display("PASS tb_apu_cfg_throughput checks=%0d", checks);
     else

@@ -22,6 +22,22 @@ ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_attach.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_axi4_lite.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_th.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_xbar.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_fw.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_fwram.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_th_load.sv
 ${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_tdma.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_fault_sup.sv
+// HDMI + DisplayPort 1.4 SST scanout & SoC attach bridge
+${CVA6_REPO_DIR}/corev_apu/hdmi/g6lc_hdmi_linebuf.sv
+${CVA6_REPO_DIR}/corev_apu/hdmi/g6lc_hdmi_scanout.sv
+${CVA6_REPO_DIR}/corev_apu/hdmi/g6lc_hdmi_tmds.sv
+${CVA6_REPO_DIR}/corev_apu/hdmi/g6lc_hdmi_ser.sv
+${CVA6_REPO_DIR}/corev_apu/hdmi/g6lc_hdmi_display_top.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_pkg.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_scrambler.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_8b10b.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_aux.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_link_train.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_stream.sv
+${CVA6_REPO_DIR}/corev_apu/dp/g6lc_dp_display_top.sv
+${CVA6_REPO_DIR}/corev_apu/apu/g6lc_apu_dp_attach.sv

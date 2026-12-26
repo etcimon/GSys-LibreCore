@@ -71,7 +71,7 @@ module g6lc_testharness #(
   output logic [31:0]                    exit_o
 );
 
-  // U6.2: physical cores; U6.1 SMT: software harts = cores × NrHarts
+  // U6.2: physical cores; U6.1 SMT: software harts = cores Ã-- NrHarts
   localparam int unsigned NR_CORES =
       (G6LCCfg.NrCores < 1) ? 1 :
       (G6LCCfg.NrCores > config_pkg::G6LC_MAX_CORES) ? config_pkg::G6LC_MAX_CORES :
@@ -1144,7 +1144,7 @@ module g6lc_testharness #(
 
   // Exclusive-monitor selection. HPDCACHE issues LR/SC as LDEX/STEX on split
   // AXI IDs (separate read/write id spaces), so the ID-keyed pulp axi_res_tbl
-  // cannot correlate a reservation to its SC — a reservation set under the LR's
+  // cannot correlate a reservation to its SC â a reservation set under the LR's
   // read id is invisible to the SC's write-id check, and coincidental id
   // collisions let SCs succeed on a stale base (lost updates; rfix131a
   // hyp8_smp_lrsc f_lrsc). g6lc_axi_lrsc keys reservations by address and needs
@@ -1791,7 +1791,7 @@ module g6lc_testharness #(
 
   // Multi-core + L2 miss-fill needs multi-outstanding on the xbar demux.
   // Max*=1 (legacy single-core) silently stalls AR when an ID is still
-  // occupied on another master port or the ID counter is full — seen as L2
+  // occupied on another master port or the ID counter is full â seen as L2
   // stuck in S_MISS_AR with axi2mem IDLE and demux ar_valid=0 (OpenSBI hang
   // at 0x80000080). Match hub OT depth (4) with headroom for L2 line fills.
   localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
@@ -1844,10 +1844,30 @@ module g6lc_testharness #(
   assign apu_irq_vec_in = '0;
   logic [31:0] apu_ram_aw_hart, apu_ram_ar_hart;
   logic [31:0] apu_ctrl_aw_hart, apu_ctrl_ar_hart;
+`ifdef G6LC_APU_VENUS
+  localparam g6lc_apu_cfg_pkg::apu_cfg_t ThApuCfg = g6lc_apu_cfg_pkg::ApuHyp8Venus;
+`else
+  localparam g6lc_apu_cfg_pkg::apu_cfg_t ThApuCfg = g6lc_apu_cfg_pkg::ApuHarness;
+`endif
+`ifdef G6LC_DP
+  localparam bit ThDpEn = 1'b1;
+`else
+  localparam bit ThDpEn = 1'b0;
+`endif
+  logic        apu_sc_en, apu_sc_flush, apu_dp_event;
+  logic [31:0] apu_sc_res_id, apu_sc_stride;
+  logic [63:0] apu_sc_base;
+  logic [15:0] apu_sc_w, apu_sc_h, apu_sc_seq;
+  logic [7:0]  apu_sc_fmt;
+  g6lc_axi::req_t  apu_dp_dma_req_unused;
+  g6lc_axi::resp_t apu_dp_dma_rsp_tie;
+  assign apu_dp_dma_rsp_tie = '0;
+  logic [3:0][9:0] apu_dp_lanes_unused;
+
   g6lc_apu_xbar_hart #(
       .IdxW($clog2(g6lc_soc::NrSlaves)),
       .IdW(g6lc_axi_soc::IdWidthSlave),
-      .FwHart(32'(g6lc_apu_cfg_pkg::ApuHarness.FirmwareHart)),
+      .FwHart(32'(ThApuCfg.FirmwareHart)),
       .ClusterPort(0)
   ) i_ram_hart (
       .aw_id_i(apu_ram_req.aw.id),
@@ -1858,7 +1878,7 @@ module g6lc_testharness #(
   g6lc_apu_xbar_hart #(
       .IdxW($clog2(g6lc_soc::NrSlaves)),
       .IdW(g6lc_axi_soc::IdWidthSlave),
-      .FwHart(32'(g6lc_apu_cfg_pkg::ApuHarness.FirmwareHart)),
+      .FwHart(32'(ThApuCfg.FirmwareHart)),
       .ClusterPort(0)
   ) i_ctrl_hart (
       .aw_id_i(apu_ctrl_req.aw.id),
@@ -1867,7 +1887,7 @@ module g6lc_testharness #(
       .ar_hart_o(apu_ctrl_ar_hart)
   );
   g6lc_apu_th_load #(
-    .ApuCfg(g6lc_apu_cfg_pkg::ApuHarness),
+    .ApuCfg(ThApuCfg),
     .CoreCfg(G6LCCfg),
     .AppBoot(g6lc_soc::ROMBase),
     .DramBase(g6lc_soc::DRAMBase),
@@ -1900,7 +1920,44 @@ module g6lc_testharness #(
     .ram_rule_o(apu_ram_rule),
     .dram_lo_rule_o(apu_dram_lo_rule), .dram_hi_rule_o(apu_dram_hi_rule),
     .dma_req_o(apu_dma_req), .dma_rsp_i(apu_dma_rsp),
-    .ram_fault_o(apu_ram_fault)
+    .ram_fault_o(apu_ram_fault),
+    .scanout_enabled_o(apu_sc_en),
+    .scanout_res_id_o(apu_sc_res_id),
+    .scanout_base_addr_o(apu_sc_base),
+    .scanout_stride_o(apu_sc_stride),
+    .scanout_width_o(apu_sc_w),
+    .scanout_height_o(apu_sc_h),
+    .scanout_format_o(apu_sc_fmt),
+    .scanout_flush_seq_o(apu_sc_seq),
+    .scanout_flush_o(apu_sc_flush)
+  );
+  g6lc_apu_dp_attach #(
+    .DpEn(ThDpEn),
+    .NumLanes(4),
+    .dma_req_t(g6lc_axi::req_t),
+    .dma_rsp_t(g6lc_axi::resp_t)
+  ) i_apu_dp_attach (
+    .clk_i(clk_i),
+    .rst_ni(ndmreset_n),
+    .scanout_enabled_i(apu_sc_en),
+    .scanout_res_id_i(apu_sc_res_id),
+    .scanout_base_addr_i(apu_sc_base),
+    .scanout_stride_i(apu_sc_stride),
+    .scanout_width_i(apu_sc_w),
+    .scanout_height_i(apu_sc_h),
+    .scanout_format_i(apu_sc_fmt),
+    .scanout_flush_seq_i(apu_sc_seq),
+    .scanout_flush_i(apu_sc_flush),
+    .display_event_o(apu_dp_event),
+    .dma_req_o(apu_dp_dma_req_unused),
+    .dma_rsp_i(apu_dp_dma_rsp_tie),
+    .hpd_i(1'b0),
+    .aux_tx_valid_o(), .aux_tx_data_o(), .aux_tx_last_o(),
+    .aux_tx_ready_i(1'b1),
+    .aux_rx_valid_i(1'b0), .aux_rx_data_i(8'h00), .aux_rx_last_i(1'b0),
+    .dp_sym_o(apu_dp_lanes_unused),
+    .dp_link_up_o(), .dp_hpd_connected_o(),
+    .dp_hpd_irq_o(), .dp_msa_sent_o()
   );
   // Pad reset, not ndmreset_n: this output gates ndmreset_n.
   g6lc_apu_fault_sup #(.Enable(1'b1)) i_apu_fault (
@@ -1912,7 +1969,7 @@ module g6lc_testharness #(
 `endif
 
   // ---------------
-  // CLINT (scaled to total software harts = NR_CORES × NrHarts)
+  // CLINT (scaled to total software harts = NR_CORES Ã-- NrHarts)
   // ---------------
   logic [NR_HARTS-1:0] ipi;
   logic [NR_HARTS-1:0] timer_irq;
@@ -1948,7 +2005,7 @@ module g6lc_testharness #(
   // Peripherals
   // ---------------
   logic tx, rx;
-  // Full PLIC target vector (2 × G6LC_MAX_CORES); fan-out slices NR_CORES below
+  // Full PLIC target vector (2 Ã-- G6LC_MAX_CORES); fan-out slices NR_CORES below
   logic [g6lc_soc::NumTargets-1:0] irqs;
 
   // ---------------------------------------------------------------------
@@ -1957,7 +2014,7 @@ module g6lc_testharness #(
   // USB window at USBBase, PCIe window at PCIeBase (contiguous 256 MiB:
   // ECAM low 16 MiB, aperture above, MSI doorbell top 4 KiB). xhci DMA
   // masters xbar slave port 4. Serial seams are simulation tie-offs: no
-  // USB devices, no PCIe endpoint � the host-visible contract (register
+  // USB devices, no PCIe endpoint -- the host-visible contract (register
   // file, DMA, interrupts, ECAM decode) is what xhci_hcd /
   // pci-host-ecam-generic exercise first.
   g6lc_axi_soc::req_slv_t  usb_slv_req, pcie_slv_req;
@@ -2154,7 +2211,7 @@ module g6lc_testharness #(
   rvfi_to_iti_t rvfi_to_iti;
   iti_to_encoder_t iti_to_encoder;
 
-  // Per-core × SMT-hart IRQ: PLIC context 2*global_hart + {0=MEIP,1=SEIP}
+  // Per-core Ã-- SMT-hart IRQ: PLIC context 2*global_hart + {0=MEIP,1=SEIP}
   // CLINT slots indexed by global mhartid = core*NrHarts + local_hart
   logic [NR_CORES-1:0][NR_HARTS_PER_CORE-1:0][1:0] core_irqs;
   logic [NR_CORES-1:0][NR_HARTS_PER_CORE-1:0]      core_ipi;
@@ -2193,18 +2250,18 @@ module g6lc_testharness #(
     .L2_ENABLE      ( G6LCCfg.L2En        ),
     .IDENTITY_FAST  ( 1'b1                ),
     .BootHoldCyc    ( BootHoldCyc         ),
-    // Inclusive L1 (+ L2 when L3En) back-inval on LLC victim — stream plane
-    // × multicore coherence for U6.2 / L3 hierarchy. The TB override is off;
+    // Inclusive L1 (+ L2 when L3En) back-inval on LLC victim â stream plane
+    // Ã-- multicore coherence for U6.2 / L3 hierarchy. The TB override is off;
     // policy comes from G6LCCfg.L3InclusiveEn.
     .INCLUSIVE_L3   ( 1'b0                ),
 `ifdef G6LC_APU
     .PerCoreBoot     ( 1'b1 ),
     .SrcGuard        ( 1'b1 ),
-    .FwHart          ( 32'(g6lc_apu_cfg_pkg::ApuHarness.FirmwareHart) ),
-    .GuardRamBase    ( g6lc_apu_cfg_pkg::ApuHarness.FirmwareRamBase ),
-    .GuardRamBytes   ( g6lc_apu_cfg_pkg::ApuHarness.FirmwareRamBytes ),
-    .GuardCtrlBase   ( g6lc_apu_cfg_pkg::ApuHarness.ControlBase ),
-    .GuardCtrlBytes  ( g6lc_apu_cfg_pkg::ApuHarness.ControlLength ),
+    .FwHart          ( 32'(ThApuCfg.FirmwareHart) ),
+    .GuardRamBase    ( ThApuCfg.FirmwareRamBase ),
+    .GuardRamBytes   ( ThApuCfg.FirmwareRamBytes ),
+    .GuardCtrlBase   ( ThApuCfg.ControlBase ),
+    .GuardCtrlBytes  ( ThApuCfg.ControlLength ),
 `endif
     .AXI_ADDR_WIDTH ( g6lc_axi::AddrWidth ),
     .AXI_DATA_WIDTH ( g6lc_axi::DataWidth ),
@@ -2541,9 +2598,9 @@ module g6lc_testharness #(
   //  Secondary-core trace visibility.
   //
   //  `g6lc_cluster` forwards only core 0's probes on its scalar `rvfi_probes_o`
-  //  (`assign rvfi_probes_o = core_rvfi[0];`), so every trace-based check above —
+  //  (`assign rvfi_probes_o = core_rvfi[0];`), so every trace-based check above â
   //  including the "Simulation terminated" marker the regression classifier treats
-  //  as proof a run really finished — is blind to cores 1..N-1. That is how a
+  //  as proof a run really finished â is blind to cores 1..N-1. That is how a
   //  secondary-core problem can hide indefinitely, and it is the observability
   //  requirement in AGENTS.md 0.1(6).
   //
@@ -2836,7 +2893,7 @@ module g6lc_testharness #(
     assign mc_l2_mshr_occ2_obs = (i_cluster.gen_l2.i_l2.gen_l2.fifo_cnt_q == 2);
     assign mc_l2_mshr_occ3p_obs = (i_cluster.gen_l2.i_l2.gen_l2.fifo_cnt_q >= 3);
     // l2_selfinv_hit_o: inval-match (WT write self-inval or L3 back-inval)
-    // actually cleared a live line — "lines purged by writes".
+    // actually cleared a live line â "lines purged by writes".
     assign mc_l2_selfinv_obs = i_cluster.gen_l2.i_l2.l2_selfinv_hit_o;
     // l2_wupdate_o: a forwarded write merged into a resident line
     // (WRITE_UPDATE) instead of purging it.
@@ -2902,7 +2959,7 @@ module g6lc_testharness #(
     assign mc_l2_pf_dmshr_obs = 1'b0;
   end
   // R2 same-core share: the L2 sees hub slot ids, so the core attribution
-  // lives at the hub (gen_hub exists iff NrCores > 1 — IDENTITY_FAST=1).
+  // lives at the hub (gen_hub exists iff NrCores > 1 â IDENTITY_FAST=1).
   if (G6LCCfg.NrCores > 1) begin : gen_mc_hub_sc
     assign mc_hub_aw_sc_obs = i_cluster.gen_hub.i_hub.hub_aw_sc_collide_o;
     // T9e/M1d: hub-side read-behind-write hold (ar_wr_line_live).
@@ -3188,7 +3245,7 @@ module g6lc_testharness #(
   //pragma translate_on
 
   //  +l2_trace: per-event trace of the L2 (and L3, iff enabled) tag/FSM
-  //  interface for cross-model divergence hunting — pure observer, one
+  //  interface for cross-model divergence hunting â pure observer, one
   //  $fwrite per event per instance into l2_trace.log (override the path
   //  with +l2_trace_file=<path>). Format "L<2|3> cyc=<n> <ev> ..." with a
   //  free-running cycle counter, so the traces of a flop-tag and an
@@ -3550,7 +3607,7 @@ module g6lc_testharness #(
         $display("[f14] dram_lat_aw t=%0t addr=%h lock=%b atop=%h id=%h size=%h len=%h",
                  $time, dram_lat.aw_addr, dram_lat.aw_lock, dram_lat.aw_atop,
                  dram_lat.aw_id, dram_lat.aw_size, dram_lat.aw_len);
-      // F14 (r76b): the debug-module SBA master — tohost is read through
+      // F14 (r76b): the debug-module SBA master â tohost is read through
       // i_dm_axi_master (hyp axi_adapter) -> slave[1]. Unfiltered (rare).
       if (dm_master_req && dm_master_gnt)
         $display("[f14] dm_req t=%0t addr=%h we=%b",

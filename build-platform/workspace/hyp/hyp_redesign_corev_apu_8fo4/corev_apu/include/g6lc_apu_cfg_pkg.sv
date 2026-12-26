@@ -77,6 +77,8 @@ package g6lc_apu_cfg_pkg;
     int unsigned SgMaxEntries;
     int unsigned SgMaxTransferBytes;
     int unsigned NumScanouts;
+    int unsigned DispWidth;
+    int unsigned DispHeight;
     int unsigned NumCapsets;
     int unsigned FirmwareHart;
     logic [63:0] FirmwareRamBase;
@@ -953,6 +955,106 @@ package g6lc_apu_cfg_pkg;
     logic        ShmEn;
     // VenusSystem (vgsys): generated-Venus hardware backend (vqwalk + engines + apmem) on the virtio-mmio seam. Default-off. Publishes FeatureVirgl with capset 1 refused.
     logic        VenusEn;
+    // Internal ordered pixel experiment; does not change device discovery.
+    logic        OrderedQuadsEn;
+    // ---- APU throughput / performance group (FP3/RP5/TP5 scaling) ----
+    // Venus-only; every field defaults to 0 = legacy single-issue behaviour
+    // so all existing presets stay bit-identical. Legal ranges are enforced
+    // by apu_cfg_legal (rejected when !VenusEn).
+    int unsigned ShaderCores;      // 0->1, else pow2 in {1,2,4,8,16}
+    int unsigned ShaderLanes;      // 0->8, else {4,8} (shwave ls_lane_q[2:0])
+    int unsigned MaxWaves;         // 0->32, else pow2 in {8,16,32,64}
+    logic        TileBufEn;        // FP10-B 16x16 tile buffer + 4x4 HiZ
+    int unsigned VtxCacheEntries;  // 0=off, else {16,32,64} (TP5 cache)
+    int unsigned ClearBurstBeats;  // 0->1, else {1,2,4,8} (FP3 NR1 burst)
+    int unsigned ScanQuadsPerClk;  // 0->1, else {1,2}   (RP5 dual-quad)
+    logic        TessGsEn;         // hardware TES+GS
+    // FP6-B/RP6-C second throughput wave. 0 = legacy default so every
+    // existing preset stays bit-identical; legal ranges enforced by
+    // apu_cfg_legal (rejected when !VenusEn).
+    int unsigned InterpFmaLanes;   // 0->2, else {2,4} (FP6-B quad-FMA interp)
+    logic        RopFastEn;        // FP10-C ROP fast path (ca skip + read burst)
+    // Wave-4 cycle-centric knobs (CS-1/CS-2/CS-6). 0 = legacy bit- and
+    // cycle-identical; legal ranges enforced by apu_cfg_legal.
+    logic        InterpPipeEn;     // CS-1 interp state fusion (needs IFMA>=4)
+    logic        RopWcEn;          // CS-2 NR1 write-combiner on the wq
+    logic        VtxBurstEn;       // CS-6 multi-beat vertex gather burst
+    // Wave-6/Seam-1b separation-of-concerns: parallel raster pipes.
+    // 0->1, else {1,2,4,8} (g6lc_apu_rast_cluster fan-out; 8 = 2D
+    // {y[4],x[5:4]} 16x16 tile partition).
+    int unsigned RastPipes;        // 0->1, else {1,2,4,8}
+    // Wave-35/36 decoupled geometry front-end (g6lc_apu_rast_cluster):
+    // one standalone GeomFeOnly producer + per-pipe PixBeMode consumers
+    // over apu_fe_prim_t FIFOs (default depth 4).  0 = legacy per-pipe front-end
+    // (bit- and cycle-identical); Venus-only, self-disables when the
+    // effective pipe count PW<=1.
+    logic        GeomFeEn;
+    int unsigned PrimFifoDepth;    // 0 -> 4, or 2/4/8 descriptors per owner
+    logic        QuadPipeEn;       // one queued quad plus the active quad
+    logic        InterpAheadEn;    // convert next lane during current FMAs
+    logic        RopPipeEn;        // concurrent opaque FS-output drain
+    // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): arm a
+    // single-beat depth-attachment read while the fragment is still
+    // interpolating so S_DZ_RD consumes a parked texel instead of paying
+    // a cold mp round-trip.  0 = legacy on-demand S_DZ_RD->S_MPW read
+    // (bit- and cycle-identical); Venus-only.
+    logic        DepthPipeEn;
+    // Wave-N opt-in 8x8 fine tile distribution: with >=4 effective raster
+    // pipes each 16x16 tile is partitioned into 8x8 sub-tiles (TS=3)
+    // instead of the legacy 16px row strips / 16x16 tiles.  Coexists with
+    // TileBufEn (the tile buffer uses a fixed [15:4]/[3:0] indexing that is
+    // independent of the TS tile split); Venus-only.
+    logic        TileFineEn;
+    // Cut-1 dedicated blend/RMW path: a blend-enabled packed-UNORM8 colour
+    // attachment (R8G8B8A8_UNORM / B8G8B8A8_UNORM with non-dual-source
+    // factors and ops in range) drains through a two-phase read-modify-
+    // write — FS-out colour read, packed-dst read, g6lc_apu_rop_blend —
+    // instead of the raw write.  Requires RopPipeEn; Venus-only.
+    logic        RopBlendEn;
+    // Cut-3 double-buffered VSO ring + async batch-header FIFO: i_geom_fe
+    // alternates OFF_VSO/OFF_FSI per vertex batch so it can run 1 batch
+    // ahead while fast pixel consumers advance across batch boundaries
+    // without stalling on slow peers at S_BATSYNC.  Requires GeomFeEn and
+    // >=2 effective raster pipes; Venus-only.
+    logic        BatPipeEn;
+    // Cut-4 coherent per-pipe 16-entry 64-bit tile read cache for Early-Z
+    // depth and RopBlendEn dst colour reads.  Venus-only.
+    logic        TileRcacheEn;
+    // Cut-4 multi-channel external AXI DMA seam on g6lc_apu_sys_mc:
+    // 0->1, else {1,2,4} capped by effective MemChannels.  Venus-only.
+    int unsigned ExtDmaChannels;
+    logic        PrimEarlyEn;      // allow partial multicast before last credit
+    // Wave-39 Cut-3 elastic draw-descriptor queue (g6lc_apu_drawq in
+    // g6lc_apu_vgtop): a 1-deep buffer on the cmdexec->rast_cluster
+    // draw seam lets cmdexec decode/indirect-prefetch Draw D+1 while
+    // Draw D still rasterizes.  0 = legacy zero-latency handshake
+    // (bit- and cycle-identical); Enable-gated.
+    logic        DrawQueueEn;
+    // CS-7 multi-outstanding per-port apmem: single-beat non-carve AXI
+    // requests pipeline up to this many outstanding transactions per mp
+    // port (same AXI id, AXI4 same-id in-order).  0->1, else {1,2,4}.
+    int unsigned MemOutstPerPort;  // 0->1, else {1,2,4}
+    // Seam-3 dual-channel memory crossbar (g6lc_apu_apmem_cluster):
+    // independent g6lc_apu_apmem slices behind 64B-line-interleaved AXI
+    // channels.  0->1, else {1,2}; 2 doubles aggregate bandwidth to
+    // 16 B/clk and doubles the AXI id budget.  Venus-only.
+    int unsigned MemChannels;      // 0->1, else {1,2,4}
+    // CS-4 quad-parallel texture unit (g6lc_apu_tex_unit): decode-on-miss
+    // BC1..BC7 + uncompressed sampler cache wired into the shwave W_TX*
+    // texel fetch. 0 = legacy W_TXP/W_TXF*/W_TXT*/W_TXD path (bit- and
+    // cycle-identical); Venus-only.
+    logic        TexUnitEn;
+    // Seam-2b area-proportional texture-unit decoupling: number of
+    // g6lc_apu_tex_unit instances shared across ShaderCores (cores c with
+    // c % (ShaderCores/eff) == 0 own one).  0 = 1-per-core (legacy);
+    // else pow2 in [1, ShaderCores].  Requires TexUnitEn; Venus-only.
+    int unsigned TexUnits;
+    // CS-5 wave-pipe IPC: fuses the W_WB->W_NEXT retire bubble into W_WB
+    // (W_WB->W_F0 when the scheduler pick is known) and forwards the
+    // W_WB single-write result into the la_fire lookahead operand window
+    // (same-wave RAW bypass). 0 = legacy W_WB->W_NEXT->W_F0 + serial
+    // same-wave front-end (bit- and cycle-identical); Venus-only.
+    logic        WavePipeEn;
     // HostVisible (hvis): RESOURCE_CREATE_BLOB map into that SHM and CTX_CREATE context_init Venus. Default-off. FeatureVirgl stays illegal.
     logic        HvisEn;
     // VenusCs (vncs): HOST_VISIBLE ring CREATE_MODULE/DISPATCH into SpirvSubset. Default-off. FeatureVirgl stays illegal.
@@ -1276,6 +1378,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -1702,6 +1806,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -1881,6 +2018,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -2307,6 +2446,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -2490,6 +2662,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(1),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -2916,6 +3090,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b1,
       VenusEn:            1'b1,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -3094,6 +3301,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(1),
       FirmwareRamBase:    64'h9000_0000,
@@ -3520,6 +3729,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -3698,6 +3940,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(0),
       FirmwareHart:       unsigned'(1),
       FirmwareRamBase:    64'h9000_0000,
@@ -4124,6 +4368,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4302,6 +4579,8 @@ package g6lc_apu_cfg_pkg;
       SgMaxEntries:       unsigned'(64),
       SgMaxTransferBytes: unsigned'(1048576),
       NumScanouts:        unsigned'(0),
+      DispWidth:          unsigned'(0),
+      DispHeight:         unsigned'(0),
       NumCapsets:         unsigned'(2),
       FirmwareHart:       unsigned'(APU_FW_HART_UNASSIGNED),
       FirmwareRamBase:    64'h0,
@@ -4728,6 +5007,39 @@ package g6lc_apu_cfg_pkg;
       CdmaEn:             1'b0,
       ShmEn:              1'b0,
       VenusEn:            1'b0,
+      OrderedQuadsEn:     1'b0,
+      ShaderCores:        unsigned'(0),
+      ShaderLanes:        unsigned'(0),
+      MaxWaves:           unsigned'(0),
+      TileBufEn:          1'b0,
+      VtxCacheEntries:    unsigned'(0),
+      ClearBurstBeats:    unsigned'(0),
+      ScanQuadsPerClk:    unsigned'(0),
+      TessGsEn:           1'b0,
+      InterpFmaLanes:     unsigned'(0),
+      RopFastEn:          1'b0,
+      InterpPipeEn:       1'b0,
+      RopWcEn:            1'b0,
+      VtxBurstEn:         1'b0,
+      RastPipes:          unsigned'(0),
+      GeomFeEn:           1'b0,
+      PrimFifoDepth:      0,
+      PrimEarlyEn:        1'b0,
+      QuadPipeEn:         1'b0,
+      InterpAheadEn:      1'b0,
+      RopPipeEn:          1'b0,
+      DepthPipeEn:        1'b0,
+      TileFineEn:         1'b0,
+      RopBlendEn:         1'b0,
+      BatPipeEn:          1'b0,
+      TileRcacheEn:       1'b0,
+      ExtDmaChannels:     unsigned'(0),
+      DrawQueueEn:        1'b0,
+      MemOutstPerPort:    unsigned'(0),
+      MemChannels:        unsigned'(0),
+      TexUnitEn:          1'b0,
+      TexUnits:           unsigned'(0),
+      WavePipeEn:         1'b0,
       HvisEn:             1'b0,
       VncsEn:             1'b0,
       VcapEn:             1'b0,
@@ -4877,8 +5189,193 @@ package g6lc_apu_cfg_pkg;
       VfnEn:              1'b0
   };
 
+  // First integrated display + windowing preset: separates 2D/scanout/EDID
+  // and Virgl/GLES capset 1 from Venus Vulkan capset 4 on the same hardware.
+  // Advertises a 1920x1080 (1080p) panel through GET_DISPLAY_INFO/GET_EDID.
+  function automatic apu_cfg_t apu_venus_display_cfg();
+    apu_cfg_t c;
+    c             = ApuVenus;
+    c.FeatureEdid = 1'b1;
+    c.NumScanouts = unsigned'(1);
+    c.DispWidth   = unsigned'(1920);
+    c.DispHeight  = unsigned'(1080);
+    c.NumCapsets  = unsigned'(2);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusDisplay = apu_venus_display_cfg();
+
+  // Wide variant: same display/windowing split but a 2560x1080 UW-FHD
+  // (21:9) panel — CVT-RB 185.58 MHz preferred timing in the EDID.
+  function automatic apu_cfg_t apu_venus_display_uwfhd_cfg();
+    apu_cfg_t c;
+    c             = apu_venus_display_cfg();
+    c.DispWidth   = unsigned'(2560);
+    c.DispHeight  = unsigned'(1080);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusDisplayUwfhd = apu_venus_display_uwfhd_cfg();
+
+  // FP3/RP5/TP5 throughput preset on the 1080p display panel: 4 shader
+  // cores x 8 lanes, 32 waves, 16x16 tile buffer + 4x4 HiZ, 32-entry
+  // post-transform vertex cache, 8-beat NR1 clear bursts, dual-quad
+  // empty-span scan skip. Hardware TES/GS stays off.
+  function automatic apu_cfg_t apu_venus_perf_cfg();
+    apu_cfg_t c;
+    c                 = ApuVenusDisplay;
+    c.ShaderCores     = unsigned'(4);
+    c.ShaderLanes     = unsigned'(8);
+    c.MaxWaves        = unsigned'(32);
+    c.TileBufEn       = 1'b1;
+    c.VtxCacheEntries = unsigned'(32);
+    c.ClearBurstBeats = unsigned'(8);
+    c.ScanQuadsPerClk = unsigned'(2);
+    c.TessGsEn        = 1'b0;
+    c.InterpFmaLanes  = unsigned'(4);
+    c.RopFastEn       = 1'b1;
+    c.InterpPipeEn    = 1'b1;
+    c.RopWcEn         = 1'b1;
+    c.VtxBurstEn      = 1'b1;
+    c.RastPipes       = unsigned'(2);
+    c.GeomFeEn        = 1'b1;
+    // Wave-40: keep the elastic draw queue opt-in — it cost ~42K cells for
+    // zero measured cycle delta on the vgsys suite (cmdexec is not the
+    // bottleneck).  DrawQueueEn stays legal and usable for draw-saturated
+    // workloads but is OFF on the shipped presets.
+    c.DrawQueueEn     = 1'b0;
+    c.MemOutstPerPort = unsigned'(2);
+    c.MemChannels     = unsigned'(1);
+    c.TexUnitEn       = 1'b1;
+    c.TexUnits        = unsigned'(2);
+    c.WavePipeEn      = 1'b1;
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusPerf = apu_venus_perf_cfg();
+
+  // Ultra throughput preset on the 2560x1080 UW-FHD panel: 8 shader cores
+  // x 8 lanes, 64 waves, tile buffer + HiZ, 64-entry vertex cache,
+  // 8-beat clear bursts, dual-quad scan skip, hardware TES/GS enabled.
+  function automatic apu_cfg_t apu_venus_ultra_cfg();
+    apu_cfg_t c;
+    c                 = ApuVenusDisplayUwfhd;
+    c.ShaderCores     = unsigned'(8);
+    c.ShaderLanes     = unsigned'(8);
+    c.MaxWaves        = unsigned'(64);
+    c.TileBufEn       = 1'b1;
+    c.VtxCacheEntries = unsigned'(64);
+    c.ClearBurstBeats = unsigned'(8);
+    c.ScanQuadsPerClk = unsigned'(2);
+    c.TessGsEn        = 1'b1;
+    c.InterpFmaLanes  = unsigned'(4);
+    c.RopFastEn       = 1'b1;
+    c.InterpPipeEn    = 1'b1;
+    c.RopWcEn         = 1'b1;
+    c.VtxBurstEn      = 1'b1;
+    c.RastPipes       = unsigned'(4);
+    c.GeomFeEn        = 1'b1;
+    c.DrawQueueEn     = 1'b0;   // opt-in only (see Perf note above)
+    c.MemOutstPerPort = unsigned'(4);
+    c.MemChannels     = unsigned'(2);
+    c.TexUnitEn       = 1'b1;
+    c.TexUnits        = unsigned'(4);
+    c.WavePipeEn      = 1'b1;
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusUltra = apu_venus_ultra_cfg();
+
+  // Max throughput preset on 2560x1080 UW-FHD: 16 shader cores x 8 lanes
+  // (128 SIMT lanes), 64 waves, 8 raster pipes, 4 interleaved memory
+  // channels (shared external DMA), 4 outstanding/port, ping-pong ROP write
+  // combiner, quad tex unit, wave pipe.
+  function automatic apu_cfg_t apu_venus_max_cfg();
+    apu_cfg_t c;
+    c             = ApuVenusUltra;
+    c.ShaderCores = unsigned'(16);
+    c.MemChannels = unsigned'(4);
+    c.RastPipes   = unsigned'(8);
+    c.GeomFeEn    = 1'b1;
+    c.DrawQueueEn = 1'b0;   // opt-in only (see Perf note above)
+    c.TexUnits   = unsigned'(8);
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuVenusMax = apu_venus_max_cfg();
+
+  // hyp8 8-FO4 SoC/testharness preset: hartless OpenSBI-root-domain Venus 1.4
+  // profile (legal on 1x1 scalar, 1x2 SMT2, and 4x2 MC hyp8 targets without
+  // reserving a firmware hart or DRAM hole) with the full streaming raster/ROP/
+  // depth/blend/rcache feature stack enabled.
+  function automatic apu_cfg_t apu_hyp8_venus_cfg();
+    apu_cfg_t c;
+    c               = ApuVenusMax;
+    c.QuadPipeEn    = 1'b1;
+    c.InterpAheadEn = 1'b1;
+    c.RopPipeEn     = 1'b1;
+    c.RopBlendEn    = 1'b1;
+    c.DepthPipeEn   = 1'b1;
+    c.TileFineEn    = 1'b1;
+    c.BatPipeEn     = 1'b1;
+    c.TileRcacheEn  = 1'b1;
+    c.PrimEarlyEn   = 1'b1;
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuHyp8Venus = apu_hyp8_venus_cfg();
+
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
+  endfunction
+
+  // Effective throughput values: a 0 field selects the legacy default so
+  // every existing preset elaborates to its historical single-issue shape.
+  function automatic int unsigned apu_eff_shader_cores(input apu_cfg_t cfg);
+    return (cfg.ShaderCores == 0) ? 1 : cfg.ShaderCores;
+  endfunction
+  function automatic int unsigned apu_eff_shader_lanes(input apu_cfg_t cfg);
+    return (cfg.ShaderLanes == 0) ? 8 : cfg.ShaderLanes;
+  endfunction
+  function automatic int unsigned apu_eff_max_waves(input apu_cfg_t cfg);
+    return (cfg.MaxWaves == 0) ? 32 : cfg.MaxWaves;
+  endfunction
+  function automatic int unsigned apu_eff_clear_burst(input apu_cfg_t cfg);
+    return (cfg.ClearBurstBeats == 0) ? 1 : cfg.ClearBurstBeats;
+  endfunction
+  function automatic int unsigned apu_eff_scan_quads(input apu_cfg_t cfg);
+    return (cfg.ScanQuadsPerClk == 0) ? 1 : cfg.ScanQuadsPerClk;
+  endfunction
+  function automatic int unsigned apu_eff_interp_fma_lanes(input apu_cfg_t cfg);
+    return (cfg.InterpFmaLanes == 0) ? 2 : cfg.InterpFmaLanes;
+  endfunction
+  function automatic bit apu_eff_interp_pipe_en(input apu_cfg_t cfg);
+    return cfg.InterpPipeEn;
+  endfunction
+  function automatic bit apu_eff_rop_wc_en(input apu_cfg_t cfg);
+    return cfg.RopWcEn;
+  endfunction
+  function automatic bit apu_eff_vtx_burst_en(input apu_cfg_t cfg);
+    return cfg.VtxBurstEn;
+  endfunction
+  function automatic int unsigned apu_eff_rast_pipes(input apu_cfg_t cfg);
+    return (cfg.RastPipes == 0) ? 1 : cfg.RastPipes;
+  endfunction
+  function automatic int unsigned apu_eff_mem_outst(input apu_cfg_t cfg);
+    return (cfg.MemOutstPerPort == 0) ? 1 : cfg.MemOutstPerPort;
+  endfunction
+  function automatic int unsigned apu_eff_mem_channels(input apu_cfg_t cfg);
+    return (cfg.MemChannels == 0) ? 1 : cfg.MemChannels;
+  endfunction
+  function automatic int unsigned apu_eff_ext_dma_channels(input apu_cfg_t cfg);
+    return (cfg.ExtDmaChannels == 0) ? 1 : cfg.ExtDmaChannels;
+  endfunction
+  function automatic apu_cfg_t apu_force_single_ext_dma(input apu_cfg_t cfg);
+    apu_cfg_t c;
+    c = cfg;
+    c.ExtDmaChannels = unsigned'(0);
+    return c;
+  endfunction
+  // Seam-2b: effective texture-unit count.  TexUnitEn off -> 0; a 0 TexUnits
+  // selects the legacy 1-per-core shape (ShaderCores units); otherwise the
+  // explicit pow2 count (already legality-capped at ShaderCores).
+  function automatic int unsigned apu_eff_tex_units(input apu_cfg_t cfg);
+    if (!cfg.TexUnitEn) return 0;
+    return (cfg.TexUnits == 0) ? apu_eff_shader_cores(cfg) : cfg.TexUnits;
   endfunction
 
   function automatic bit addr_aligned(
@@ -4897,12 +5394,12 @@ package g6lc_apu_cfg_pkg;
   endfunction
 
   // Grantable feature surface: the transport-only base plus the Venus
-  // bits (VIRGL, RESOURCE_BLOB, CONTEXT_INIT) only while VenusEn is set.
-  // The published capset table still refuses capset 1, so offering VIRGL
-  // never legalizes a virgl path the device cannot serve.
+  // bits (VIRGL=0, RESOURCE_UUID=2, RESOURCE_BLOB=3, CONTEXT_INIT=4) while
+  // VenusEn is set, plus EDID (bit 1) when a scanout is configured.
   function automatic logic [63:0] apu_impl_features(input apu_cfg_t cfg);
     return APU_IMPL_FEATURES |
-           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4)
+           (cfg.VenusEn ? (64'd1 << 0) | (64'd1 << 2) | (64'd1 << 3) | (64'd1 << 4) |
+                          (cfg.NumScanouts != 0 ? (64'd1 << 1) : 64'h0)
                         : 64'h0);
   endfunction
 
@@ -4912,7 +5409,7 @@ package g6lc_apu_cfg_pkg;
     if (cfg.FeatureRingReset)    mask |= 64'd1 << VIRTIO_F_RING_RESET_BIT;
     if (cfg.FeatureVirgl)        mask |= 64'd1 << 0;
     if (cfg.FeatureEdid)         mask |= 64'd1 << 1;
-    if (cfg.VenusEn)             mask |= (64'd1 << 0) | (64'd1 << 3) | (64'd1 << 4);
+    if (cfg.VenusEn)             mask |= (64'd1 << 0) | (64'd1 << 2) | (64'd1 << 3) | (64'd1 << 4);
     if (cfg.FeatureIndirectDesc) mask |= 64'd1 << 28;
     if (cfg.FeatureEventIdx)     mask |= 64'd1 << 29;
     if (cfg.FeatureInOrder)      mask |= 64'd1 << 35;
@@ -4958,6 +5455,102 @@ package g6lc_apu_cfg_pkg;
   function automatic bit apu_cfg_legal(input apu_cfg_t cfg);
     logic [63:0] desired;
     desired = apu_desired_features(cfg);
+    if (cfg.OrderedQuadsEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    // Wave-36: the decoupled geometry front-end needs the APU enabled;
+    // with effective RastPipes<=1 the cluster self-disables it (PW>1).
+    if (cfg.GeomFeEn && !cfg.Enable) return 1'b0;
+    if ((cfg.QuadPipeEn || cfg.InterpAheadEn || cfg.RopPipeEn) &&
+        !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    if (cfg.InterpAheadEn && !(cfg.QuadPipeEn && cfg.InterpPipeEn)) return 1'b0;
+    if (cfg.RopPipeEn && !(cfg.RopWcEn && cfg.RopFastEn)) return 1'b0;
+    // Cut-1: the dedicated blend/RMW drain path needs the concurrent
+    // ROP-pipe drain it extends plus the enabled Venus pixel path.
+    if (cfg.RopBlendEn && !(cfg.Enable && cfg.VenusEn && cfg.RopPipeEn))
+      return 1'b0;
+    // Cut-3: double-buffered VSO batch pipelining needs GeomFeEn and >=2
+    // effective raster pipes on the enabled Venus path.
+    if (cfg.BatPipeEn && !(cfg.Enable && cfg.VenusEn && cfg.GeomFeEn &&
+                           apu_eff_rast_pipes(cfg) >= 2))
+      return 1'b0;
+    // Cut-4: coherent per-pipe tile read cache needs the enabled Venus path.
+    if (cfg.TileRcacheEn && !(cfg.Enable && cfg.VenusEn))
+      return 1'b0;
+    // Cut-4: multi-channel external DMA requires VenusEn, {0,1,2,4}, and
+    // cannot exceed the internal MemChannels fan-out.
+    if (cfg.ExtDmaChannels != 0 &&
+        !(cfg.Enable && cfg.VenusEn &&
+          (cfg.ExtDmaChannels inside {1, 2, 4}) &&
+          cfg.ExtDmaChannels <= apu_eff_mem_channels(cfg)))
+      return 1'b0;
+    // Wave-N: the depth prefetch pipe needs the enabled Venus pixel path.
+    if (cfg.DepthPipeEn && !(cfg.Enable && cfg.VenusEn)) return 1'b0;
+    // Wave-N: 8x8 fine tiles need >=4 effective pipes.  Coexists with
+    // TileBufEn — the tile buffer indexes a fixed [15:4]/[3:0] window
+    // independent of the TS tile split.
+    if (cfg.TileFineEn && !(cfg.Enable && cfg.VenusEn &&
+                            apu_eff_rast_pipes(cfg) >= 4)) return 1'b0;
+    if ((cfg.PrimEarlyEn || cfg.PrimFifoDepth != 0) &&
+        (!cfg.GeomFeEn || apu_eff_rast_pipes(cfg) < 2)) return 1'b0;
+    if (!(cfg.PrimFifoDepth inside {0, 2, 4, 8})) return 1'b0;
+    // Wave-39: the elastic draw-descriptor queue sits on the enabled
+    // cmdexec->rast seam; with the APU off there is no draw stream.
+    if (cfg.DrawQueueEn && !cfg.Enable) return 1'b0;
+    // Throughput group is Venus-only: any non-legacy value without VenusEn
+    // is illegal; with VenusEn each knob must be inside its legal range.
+    if (!cfg.VenusEn) begin
+      if (cfg.ShaderCores != 0 || cfg.ShaderLanes != 0 || cfg.MaxWaves != 0 ||
+          cfg.TileBufEn || cfg.VtxCacheEntries != 0 ||
+          cfg.ClearBurstBeats != 0 || cfg.ScanQuadsPerClk != 0 ||
+          cfg.TessGsEn || cfg.InterpFmaLanes != 0 || cfg.RopFastEn ||
+          cfg.InterpPipeEn || cfg.RopWcEn || cfg.VtxBurstEn ||
+          cfg.DepthPipeEn || cfg.TileFineEn || cfg.RopBlendEn ||
+          cfg.BatPipeEn || cfg.TileRcacheEn || cfg.ExtDmaChannels != 0 ||
+          cfg.RastPipes != 0 || cfg.GeomFeEn ||
+          cfg.MemOutstPerPort != 0 || cfg.MemChannels != 0 ||
+          cfg.TexUnitEn || cfg.TexUnits != 0 || cfg.WavePipeEn)
+        return 1'b0;
+    end else begin
+      if (cfg.ShaderCores != 0 && !(pow2(cfg.ShaderCores) &&
+          cfg.ShaderCores >= 1 && cfg.ShaderCores <= 16)) return 1'b0;
+      if (!(cfg.ShaderLanes == 0 || cfg.ShaderLanes == 4 ||
+            cfg.ShaderLanes == 8)) return 1'b0;
+      if (cfg.MaxWaves != 0 && !(pow2(cfg.MaxWaves) &&
+          cfg.MaxWaves >= 8 && cfg.MaxWaves <= 64)) return 1'b0;
+      if (!(cfg.VtxCacheEntries == 0 || cfg.VtxCacheEntries == 16 ||
+            cfg.VtxCacheEntries == 32 || cfg.VtxCacheEntries == 64))
+        return 1'b0;
+      if (!(cfg.ClearBurstBeats == 0 || cfg.ClearBurstBeats == 1 ||
+            cfg.ClearBurstBeats == 2 || cfg.ClearBurstBeats == 4 ||
+            cfg.ClearBurstBeats == 8)) return 1'b0;
+      if (!(cfg.ScanQuadsPerClk == 0 || cfg.ScanQuadsPerClk == 1 ||
+            cfg.ScanQuadsPerClk == 2)) return 1'b0;
+      if (!(cfg.InterpFmaLanes == 0 || cfg.InterpFmaLanes == 2 ||
+            cfg.InterpFmaLanes == 4)) return 1'b0;
+      // Wave-4: InterpPipeEn pipelines the quad-FMA interp chain, so it
+      // requires the 4-lane FMA array; RopWcEn/VtxBurstEn are free knobs.
+      if (cfg.InterpPipeEn && apu_eff_interp_fma_lanes(cfg) < 4)
+        return 1'b0;
+      // Seam-1b: the raster cluster fans out over {1,2,4,8} parallel
+      // pipes (8 = 2D {y[4],x[5:4]} 16x16 tile partition).
+      if (!(cfg.RastPipes == 0 || cfg.RastPipes == 1 ||
+            cfg.RastPipes == 2 || cfg.RastPipes == 4 ||
+            cfg.RastPipes == 8)) return 1'b0;
+      // CS-7: per-port apmem multi-outstanding over {1,2,4}.
+      if (!(cfg.MemOutstPerPort == 0 || cfg.MemOutstPerPort == 1 ||
+            cfg.MemOutstPerPort == 2 || cfg.MemOutstPerPort == 4))
+        return 1'b0;
+      // Seam-3b: address-interleaved memory channels {1,2,4} (0->1).
+      if (!(cfg.MemChannels == 0 || cfg.MemChannels == 1 ||
+            cfg.MemChannels == 2 || cfg.MemChannels == 4)) return 1'b0;
+      // Seam-2b: texture-unit count decoupled from shader cores.  Requires
+      // TexUnitEn; 0 = 1-per-core, else pow2 in [1, ShaderCores].
+      if (cfg.TexUnitEn) begin
+        if (!(cfg.TexUnits == 0 ||
+              (pow2(cfg.TexUnits) && cfg.TexUnits >= 1 &&
+               cfg.TexUnits <= apu_eff_shader_cores(cfg))))
+          return 1'b0;
+      end else if (cfg.TexUnits != 0) return 1'b0;
+    end
     if (!cfg.Enable) return 1'b1;
     if (cfg.NumQueues != APU_NUM_QUEUES) return 1'b0;
     if (!pow2(cfg.QueueDepth) || cfg.QueueDepth < 8 || cfg.QueueDepth > 1024)
@@ -5000,12 +5593,20 @@ package g6lc_apu_cfg_pkg;
         cfg.MaxCmdBytes < 256 || cfg.MaxCmdBytes > 65536)) return 1'b0;
     if ((desired & ~apu_impl_features(cfg)) != 64'h0) return 1'b0;
     if (cfg.NumCapsets != 0 && !cfg.FeatureVirgl) return 1'b0;
-    if (cfg.NumScanouts != 0) return 1'b0;
+    if (cfg.NumScanouts > 1 || (cfg.NumScanouts != 0 && !cfg.VenusEn)) return 1'b0;
+    // Panel mode: 0x0 selects the legacy 640x480 fallback; otherwise both
+    // dimensions must be a supported 64..4095 mode (1080p / UW-FHD / VGA).
+    if (cfg.NumScanouts != 0 &&
+        !((cfg.DispWidth == 0 && cfg.DispHeight == 0) ||
+          (cfg.DispWidth >= 64 && cfg.DispWidth <= 4095 &&
+           cfg.DispHeight >= 64 && cfg.DispHeight <= 4095)))
+      return 1'b0;
     if (cfg.VenusEn) begin
-      // F1 Venus backend: the hardware walker/engines replace the
-      // firmware mailbox entirely — no hart, no exec, no SG/DMA.
-      if (!cfg.FeatureVirgl || cfg.NumCapsets != 1 ||
-          cfg.NumScanouts != 0 || !cfg.ShmEn) return 1'b0;
+      // F1 Venus + Display/GLES backend: hardware walker/engines replace
+      // the firmware mailbox — NumCapsets=1 (Venus-only) or 2 (Venus +
+      // Virgl/GLES windowing separation), NumScanouts in {0, 1}.
+      if (!cfg.FeatureVirgl || (cfg.NumCapsets != 1 && cfg.NumCapsets != 2) ||
+          cfg.NumScanouts > 1 || !cfg.ShmEn) return 1'b0;
       if (cfg.FirmwareHart != APU_FW_HART_UNASSIGNED) return 1'b0;
       if (cfg.ExecEn || cfg.MaxResources != 0 || cfg.MaxCmdBytes != 0 ||
           cfg.SgEn || cfg.DmaReadEn || cfg.DmaWriteEn) return 1'b0;
@@ -5039,7 +5640,7 @@ package g6lc_apu_cfg_pkg;
   // least one application hart remains. A transport-only device may be hartless.
   function automatic bit apu_soc_legal(
       input apu_cfg_t cfg,
-      input config_pkg::g6lc_cfg_t core_cfg
+      input config_pkg::cva6_cfg_t core_cfg
   );
     logic [63:0] total_harts;
     if (!apu_cfg_legal(cfg)) return 1'b0;
@@ -5071,7 +5672,7 @@ package g6lc_apu_cfg_pkg;
   // GPIO/AI at 0x40000000 is never an APU region.
   function automatic bit apu_domain_legal(
       input apu_cfg_t cfg,
-      input config_pkg::g6lc_cfg_t core_cfg
+      input config_pkg::cva6_cfg_t core_cfg
   );
     int unsigned ram_ord, guest_ord, ctrl_ord;
     if (!apu_soc_legal(cfg, core_cfg)) return 1'b0;
@@ -5136,7 +5737,7 @@ package g6lc_apu_cfg_pkg;
   endfunction
 
   // Testharness boot split: application cores keep the ROM reset vector;
-  // the firmware hart resets at FirmwareRamBase. Does not prove a G6LC fetch.
+  // the firmware hart resets at FirmwareRamBase. Does not prove a CVA6 fetch.
   function automatic logic [63:0] apu_core_boot_addr(
       input apu_cfg_t cfg,
       input int unsigned core,
@@ -5150,7 +5751,7 @@ package g6lc_apu_cfg_pkg;
 
   function automatic bit apu_boot_split_legal(
       input apu_cfg_t cfg,
-      input config_pkg::g6lc_cfg_t core_cfg,
+      input config_pkg::cva6_cfg_t core_cfg,
       input logic [63:0] app_boot
   );
     int unsigned i, ncores;

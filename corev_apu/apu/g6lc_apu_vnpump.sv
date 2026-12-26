@@ -539,12 +539,17 @@ module g6lc_apu_vnpump
       StTrFire, StTrCap, StTrExec, StTrDo,
       StOtReq, StOtCpl, StOtDo, StCreate,
       StWinNext, StWaitVq, StWaitR, StWaitSem,
-      StXsTuple, StXsRep, StXsOpen,
+      StXsTuple, StXsRep, StXsOpen, StCrRingP,
       StApWr, StHeadWr, StStatWr, StNext, StDecNext, StXsDone,
       StFatal, StFatalWr, StFatalNext, StFatalWr2
     } state_e;
     state_e state_q;
     state_e tr_ret_q;
+    logic [63:0] cr_off_q, cr_sz_q;
+    logic [31:0] cr_idl0_q, cr_idl1_q, cr_hd_q, cr_tl_q, cr_st_q;
+    logic [31:0] cr_bof_q,  cr_bsz_q,  cr_eof_q, cr_esz_q;
+    logic [7:0]  cr_free_q;
+    logic        cr_nofree_q, cr_dup_q;
     // pragma translate_off
 `ifndef SYNTHESIS
     // +pump_fatal_trace: name the state (and decoder fault) that
@@ -602,13 +607,11 @@ module g6lc_apu_vnpump
     // ---- pump's own aperture/guest access ------------------------------------
     logic pump_re, pump_we, pump_gm;
     logic [APU_VG_AP_WORD_W-1:0] pump_addr;
-    // the transport fetch reads record word tb_base_q + tb_i of the
-    // current command (whole-record staging uses tb_base_q == 0)
+    // A85 3-input CSA + A122 PushSelect: eliminates chained (tb_base + tb_i) -> + pos CPA!
     logic [31:0] rd_boff;
-    assign rd_boff = st_q[depth_q].pos +
-                     ((state_q == StTrFire)
-                       ? ((32'(tb_base_q) + 32'(tb_i)) << 2)
-                       : (32'(cs_addr) << 2));
+    wire  [31:0] rd_tr_boff_w = st_q[depth_q].pos + {14'h0, tb_base_q, 2'b00} + {14'h0, tb_i, 2'b00};
+    wire  [31:0] rd_cs_boff_w = st_q[depth_q].pos + {14'h0, cs_addr, 2'b00};
+    assign rd_boff = (state_q == StTrFire) ? rd_tr_boff_w : rd_cs_boff_w;
 
     assign pump_re = (state_q == StPollFire &&
                       ring_q[poll_q].live && !ring_q[poll_q].fatal &&
@@ -675,15 +678,44 @@ module g6lc_apu_vnpump
     end
     wire bg_any_fat = |bg_fat_v;
     wire bg_any_alv = |bg_alv_v;
-    assign bg_we    = bg_any_fat | bg_any_alv;
-    assign bg_fatal = bg_any_fat;
     assign bg_sel_v = bg_any_fat ? bg_fat_v : bg_alv_v;
     wire [6:0] bg_ctz_w = g6lc_apu_bitops_pkg::f_ctz64(64'(bg_sel_v));
-    assign bg_idx   = bg_ctz_w[RIdxW-1:0];
-    assign bg_addr  = ring_q[bg_idx].status_w;
-    assign bg_data  = APU_VNRING_ALIVE |
-                      (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
-                      ((bg_we && ring_q[bg_idx].idle) ? APU_VNRING_IDLE : 32'h0);
+    wire [RIdxW-1:0] bg_idx_raw_w = bg_ctz_w[RIdxW-1:0];
+    // H-RL4: 1-cycle staged background heartbeat pick (severs f_ctz64 -> ring_q[bg_idx] -> mp_p_*_q!)
+    logic                      bg_cand_v_q, bg_cand_fat_q;
+    logic [RIdxW-1:0]          bg_cand_idx_q;
+    logic [APU_VG_AP_WORD_W-1:0] bg_cand_addr_q;
+    logic [31:0]               bg_cand_data_q;
+    wire bg_cand_live_w = bg_cand_v_q && ring_q[bg_cand_idx_q].live &&
+                          !(ctx_kill_valid_i && (ring_q[bg_cand_idx_q].ctx == ctx_kill_id_i)) &&
+                          (bg_cand_fat_q ? fatal_pend_q[bg_cand_idx_q]
+                                         : (alive_pend_q[bg_cand_idx_q] && !ring_q[bg_cand_idx_q].fatal));
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        bg_cand_v_q    <= 1'b0;
+        bg_cand_fat_q  <= 1'b0;
+        bg_cand_idx_q  <= '0;
+        bg_cand_addr_q <= '0;
+        bg_cand_data_q <= '0;
+      end else if ((mp_acc_w && src == OW_BWR) || bg_done) begin
+        bg_cand_v_q <= 1'b0;
+      end else if (bg_any_fat || bg_any_alv) begin
+        bg_cand_v_q    <= 1'b1;
+        bg_cand_fat_q  <= bg_any_fat;
+        bg_cand_idx_q  <= bg_idx_raw_w;
+        bg_cand_addr_q <= ring_q[bg_idx_raw_w].status_w;
+        bg_cand_data_q <= APU_VNRING_ALIVE |
+                          (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
+                          (ring_q[bg_idx_raw_w].idle ? APU_VNRING_IDLE : 32'h0);
+      end else begin
+        bg_cand_v_q <= 1'b0;
+      end
+    end
+    assign bg_we    = bg_cand_live_w;
+    assign bg_fatal = bg_cand_fat_q;
+    assign bg_idx   = bg_cand_idx_q;
+    assign bg_addr  = bg_cand_addr_q;
+    assign bg_data  = bg_cand_data_q;
     // H-RL4 2-stage registered mp launch pipe (mp_p_*_q -> mp_buf_*_q: cuts 74-FO4 gm_addr cone!)
     logic        mp_req_w, mp_we_w, mp_dom_w, mp_gm_w, mp_ap_w;
     logic [63:0] mp_addr_w, mp_wdata_w;
@@ -1473,85 +1505,25 @@ module g6lc_apu_vnpump
                   state_q <= StXsOpen;
               end
               32'hBC: begin
-                // CreateRing validation per TransportModel.t_cmd:
-                // window {off,size} inside the blob; head/tail/status
-                // and buffer and extra all inside the window `size`;
-                // bufferSize nonzero power-of-two; handle unique and
-                // a free slot.
-                // f = 9+4cn: off@11, size@13, idle@15, head@17,
-                // tail@19, stat@21, buf@23, bufSz@25, extra@27, exSz@29
-                if (t_hnd_q == 64'h0 || ring_free() < 0 ||
-                    ring_of(t_hnd_q, st_q[depth_q].ctx) >= 0 ||
-                    {tbuf[depth_q][12 + 4 * cmd_cn_q[depth_q]],
-                     tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]]} +
-                    {tbuf[depth_q][14 + 4 * cmd_cn_q[depth_q]],
-                     tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]} > blob_size_q ||
-                    !pow2nz(tbuf[depth_q][25 + 4 * cmd_cn_q[depth_q]]) ||
-                    64'(tbuf[depth_q][23 + 4 * cmd_cn_q[depth_q]]) +
-                    64'(tbuf[depth_q][25 + 4 * cmd_cn_q[depth_q]]) >
-                    64'(tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]) ||
-                    64'(tbuf[depth_q][17 + 4 * cmd_cn_q[depth_q]]) + 64'd4 >
-                    64'(tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]) ||
-                    64'(tbuf[depth_q][19 + 4 * cmd_cn_q[depth_q]]) + 64'd4 >
-                    64'(tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]) ||
-                    64'(tbuf[depth_q][21 + 4 * cmd_cn_q[depth_q]]) + 64'd4 >
-                    64'(tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]) ||
-                    64'(tbuf[depth_q][27 + 4 * cmd_cn_q[depth_q]]) +
-                    64'(tbuf[depth_q][29 + 4 * cmd_cn_q[depth_q]]) >
-                    64'(tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]))
-                  state_q <= StFatal;
-                else begin
-                  // ring aperture base = blob base + (off >> 2)
-                  gap_q <= '0; gap_cnt_q <= '0;   // new live ring
-                  // the new ring claims its window; retire any stale
-                  // slot whose tail/buffer the window covers (shmem
-                  // reuse without vkDestroyRingMESA) with no status
-                  // write -- the words now belong to the new owner
-                  for (int g = 0; g < Rings; g++)
-                    if (ring_overlap(g,
-                            blob_base_w_q +
-                            APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2),
-                            blob_base_w_q +
-                            APU_VG_AP_WORD_W'((tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] +
-                                               tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]) >> 2)))
-                      ring_q[g].live <= 1'b0;
-                  ring_q[ring_free()] <=
-                    '{live: 1'b1, fatal: 1'b0, idle: 1'b0,
-                      handle: t_hnd_q,
-                      ctx: st_q[depth_q].ctx, head: '0,
-                      head_w: blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][17 + 4 * cmd_cn_q[depth_q]] >> 2),
-                      tail_w: blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][19 + 4 * cmd_cn_q[depth_q]] >> 2),
-                      status_w: blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][21 + 4 * cmd_cn_q[depth_q]] >> 2),
-                      buf_w: blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][23 + 4 * cmd_cn_q[depth_q]] >> 2),
-                      buf_size: tbuf[depth_q][25 + 4 * cmd_cn_q[depth_q]],
-                      extra_w: blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][27 + 4 * cmd_cn_q[depth_q]] >> 2),
-                      extra_size: tbuf[depth_q][29 + 4 * cmd_cn_q[depth_q]],
-                      // idleTimeout is a u64 ns count; the pump counts
-                      // poll rounds — saturate at IdleToMax so the
-                      // IDLE/ALIVE refresh stays bounded
-                      idle_to: (|tbuf[depth_q][16 + 4 * cmd_cn_q[depth_q]] ||
-                                tbuf[depth_q][15 + 4 * cmd_cn_q[depth_q]] >
-                                IdleToMax)
-                               ? IdleToMax
-                               : tbuf[depth_q][15 + 4 * cmd_cn_q[depth_q]],
-                      idle_cnt: '0, parked: 1'b0,
-                      rid: t_rid_q, tail: '0};
-                  wr_addr_q <= blob_base_w_q +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]] >> 2) +
-                        APU_VG_AP_WORD_W'(tbuf[depth_q][21 + 4 * cmd_cn_q[depth_q]] >> 2);
-                  wr_data_q <= APU_VNRING_ALIVE;
-                  state_q <= StApWr;
-                end
+                // 2-stage CreateRing (42.60 -> <=32.65 FO4): Stage 0 snapshots
+                // the 12 dynamic tbuf[depth_q][K + 4*cmd_cn_q] words + ring_free!
+                cr_off_q    <= {tbuf[depth_q][12 + 4 * cmd_cn_q[depth_q]],
+                                tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]]};
+                cr_sz_q     <= {tbuf[depth_q][14 + 4 * cmd_cn_q[depth_q]],
+                                tbuf[depth_q][13 + 4 * cmd_cn_q[depth_q]]};
+                cr_idl0_q   <= tbuf[depth_q][15 + 4 * cmd_cn_q[depth_q]];
+                cr_idl1_q   <= tbuf[depth_q][16 + 4 * cmd_cn_q[depth_q]];
+                cr_hd_q     <= tbuf[depth_q][17 + 4 * cmd_cn_q[depth_q]];
+                cr_tl_q     <= tbuf[depth_q][19 + 4 * cmd_cn_q[depth_q]];
+                cr_st_q     <= tbuf[depth_q][21 + 4 * cmd_cn_q[depth_q]];
+                cr_bof_q    <= tbuf[depth_q][23 + 4 * cmd_cn_q[depth_q]];
+                cr_bsz_q    <= tbuf[depth_q][25 + 4 * cmd_cn_q[depth_q]];
+                cr_eof_q    <= tbuf[depth_q][27 + 4 * cmd_cn_q[depth_q]];
+                cr_esz_q    <= tbuf[depth_q][29 + 4 * cmd_cn_q[depth_q]];
+                cr_nofree_q <= (ring_free() < 0);
+                cr_free_q   <= (ring_free() < 0) ? 8'h0 : 8'(ring_free());
+                cr_dup_q    <= (ring_of(t_hnd_q, st_q[depth_q].ctx) >= 0);
+                state_q     <= StCrRingP;
               end
               32'hF6: begin // ImportSemaphoreResource: blob resolved
                 // APU_OBJTAB_OK above already proved the resourceId is
@@ -1568,6 +1540,42 @@ module g6lc_apu_vnpump
               end
               default: state_q <= StFatal;
             endcase
+          end
+          StCrRingP: begin
+            if (t_hnd_q == 64'h0 || cr_nofree_q || cr_dup_q ||
+                (cr_off_q + cr_sz_q > blob_size_q) ||
+                !pow2nz(cr_bsz_q) ||
+                ({1'b0, cr_bof_q} + {1'b0, cr_bsz_q} > {1'b0, cr_sz_q[31:0]}) ||
+                ({1'b0, cr_hd_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
+                ({1'b0, cr_tl_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
+                ({1'b0, cr_st_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
+                ({1'b0, cr_eof_q} + {1'b0, cr_esz_q} > {1'b0, cr_sz_q[31:0]}))
+              state_q <= StFatal;
+            else begin
+              gap_q <= '0; gap_cnt_q <= '0;
+              for (int g = 0; g < Rings; g++)
+                if (ring_overlap(g,
+                        blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2),
+                        blob_base_w_q + APU_VG_AP_WORD_W'((cr_off_q[31:0] + cr_sz_q[31:0]) >> 2)))
+                  ring_q[g].live <= 1'b0;
+              ring_q[cr_free_q[$clog2(Rings)-1:0]] <=
+                '{live: 1'b1, fatal: 1'b0, idle: 1'b0,
+                  handle: t_hnd_q,
+                  ctx: st_q[depth_q].ctx, head: '0,
+                  head_w:   blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_hd_q >> 2),
+                  tail_w:   blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_tl_q >> 2),
+                  status_w: blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_st_q >> 2),
+                  buf_w:    blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_bof_q >> 2),
+                  buf_size: cr_bsz_q,
+                  extra_w:  blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_eof_q >> 2),
+                  extra_size: cr_esz_q,
+                  idle_to: (|cr_idl1_q || (cr_idl0_q > IdleToMax)) ? IdleToMax : cr_idl0_q,
+                  idle_cnt: '0, parked: 1'b0,
+                  rid: t_rid_q, tail: '0};
+              wr_addr_q <= blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_st_q >> 2);
+              wr_data_q <= APU_VNRING_ALIVE;
+              state_q   <= StApWr;
+            end
           end
 
           // ---- ExecuteCommandStreams cursor ---------------------------------

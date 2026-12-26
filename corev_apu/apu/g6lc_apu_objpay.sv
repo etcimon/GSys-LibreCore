@@ -107,7 +107,7 @@ module g6lc_apu_objpay
     typedef enum logic [4:0] {
       StInit, StIdle,
       StOmReq, StOmWait,
-      StBmpRd, StBmpCap,
+      StBmpRd, StBmpCap, StBmpDec,
       StMarkRd, StMarkWr,
       StChkRd, StChkCap,
       StWStart, StWMrg, StWFlush, StWFlushM, StWFlushW,
@@ -137,10 +137,15 @@ module g6lc_apu_objpay
     logic [31:0]        wb_line_q;
     logic [511:0]       wb_data_q;
     logic [15:0]        wb_bm_q;
-    // READN burst state: words remaining, beat index, in-line offset
+    // READN burst state: words remaining, beat index, in-line offset,
+    // incremental word cursor (A136) and cached write-buffer line hit (A134)
     logic [4:0]         nb_n_q;
     logic [4:0]         nb_i_q;
     logic [3:0]         nb_off_q;
+    logic [3:0]         nb_wi_q;
+    logic               nb_wb_hit_q;
+    logic [6:0]         bmp_lsbf_q, bmp_riw_q;
+    logic [5:0]         bmp_tops_q;
 
     // ---- bitmap SRAM ------------------------------------------------------
     logic                bmp_req, bmp_we;
@@ -280,6 +285,8 @@ module g6lc_apu_objpay
         wb_v_q <= 1'b0; wb_line_q <= '0; wb_data_q <= '0;
         wb_bm_q <= '0;
         nb_n_q <= '0; nb_i_q <= '0; nb_off_q <= '0;
+        nb_wi_q <= '0; nb_wb_hit_q <= 1'b0;
+        bmp_lsbf_q <= '0; bmp_riw_q <= '0; bmp_tops_q <= '0;
         om_we_q <= 1'b0; om_line_q <= '0; om_wdata_q <= '0;
         om_rdata_q <= '0;
       end else begin
@@ -373,16 +380,22 @@ module g6lc_apu_objpay
         // ---------------- next-fit scan (1 word/cycle) -------------------
         StBmpRd:  state_q <= StBmpCap;
         StBmpCap: begin
-          bits_q <= bmp_rdata;
-          if (run_q + 32'(bmp_lsbf_w) >= nch_q) begin
+          bits_q     <= bmp_rdata;
+          bmp_lsbf_q <= bmp_lsbf_w;
+          bmp_tops_q <= bmp_tops_w;
+          bmp_riw_q  <= bmp_riw_w;
+          state_q    <= StBmpDec;
+        end
+        StBmpDec: begin
+          if (run_q + 32'(bmp_lsbf_q) >= nch_q) begin
             mark_a_q <= run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6;
             mark_b_q <= (run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) + nch_q;
             mark_set_q <= 1'b1;
             mark_w_q   <= BmpBits'((run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) >> 6);
             state_q    <= StMarkRd;
-          end else if (nch_q <= 32'd64 && bmp_riw_w != 7'd64) begin
-            mark_a_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_w);
-            mark_b_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_w) + nch_q;
+          end else if (nch_q <= 32'd64 && bmp_riw_q != 7'd64) begin
+            mark_a_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_q);
+            mark_b_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_q) + nch_q;
             mark_set_q <= 1'b1;
             mark_w_q   <= scan_q;
             state_q    <= StMarkRd;
@@ -390,12 +403,12 @@ module g6lc_apu_objpay
             cpl_q   <= '{status: APU_OBJPAY_FULL, base: '0, rdata: '0};
             state_q <= StCpl;
           end else begin
-            if (bmp_rdata == 64'h0) begin
+            if (bits_q == 64'h0) begin
               run_q <= run_q + 32'd64;
               if (run_q == 32'h0) run_s_q <= 32'(scan_q) << 6;
             end else begin
-              run_q   <= 32'(6'd63 - bmp_tops_w);
-              run_s_q <= (32'(scan_q) << 6) + 32'(bmp_tops_w) + 32'h1;
+              run_q   <= 32'(6'd63 - bmp_tops_q);
+              run_s_q <= (32'(scan_q) << 6) + 32'(bmp_tops_q) + 32'h1;
             end
             wrap_q <= wrap_q + 1'b1;
             if (scan_q == BmpWords - 1) begin
@@ -538,6 +551,8 @@ module g6lc_apu_objpay
         // ---------------- READN burst ------------------------------------
         StNCap: begin
           // line fetched; beat 0 goes out next cycle
+          nb_wi_q     <= nb_off_q + 4'd1;
+          nb_wb_hit_q <= wb_v_q && (wb_line_q == (req_q.addr >> 4));
           cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
                        rdata: (wb_v_q &&
                                wb_line_q == (req_q.addr >> 4) &&
@@ -550,15 +565,12 @@ module g6lc_apu_objpay
           if (nb_i_q == nb_n_q - 5'd1) begin
             state_q <= StIdle;
           end else begin
-            logic [3:0] wi;
-            wi = nb_off_q + 4'(nb_i_q + 5'd1);
-            nb_i_q <= nb_i_q + 5'd1;
-            cpl_q  <= '{status: APU_OBJPAY_OK, base: '0,
-                        rdata: (wb_v_q &&
-                                wb_line_q == (req_q.addr >> 4) &&
-                                wb_bm_q[wi])
-                               ? wb_data_q[wi * 32 +: 32]
-                               : om_rdata_q[wi * 32 +: 32]};
+            nb_i_q  <= nb_i_q + 5'd1;
+            nb_wi_q <= nb_wi_q + 4'd1;
+            cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
+                         rdata: (nb_wb_hit_q && wb_bm_q[nb_wi_q])
+                                ? wb_data_q[{nb_wi_q, 5'b0} +: 32]
+                                : om_rdata_q[{nb_wi_q, 5'b0} +: 32]};
           end
         end
 

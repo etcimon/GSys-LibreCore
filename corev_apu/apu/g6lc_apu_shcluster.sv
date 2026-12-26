@@ -407,31 +407,36 @@ module g6lc_apu_shcluster
     wire  [6:0]             ot_ctz_lo = g6lc_apu_bitops_pkg::f_ctz64(64'(ot_req_v));
     assign ot_any = |ot_req_v;
     assign ot_gnt = ot_any_hi ? ot_ctz_hi[CIDW-1:0] : ot_ctz_lo[CIDW-1:0];
+    // A104 one-hot owner mask eliminates dynamic bit-index ot_cpl_rdy[ot_owner_q] (8.15 -> <= 5.5 FO4!)
+    logic [ShaderCores-1:0] ot_owner_oh_q;
     wire [CIDW-1:0] ot_sel = ot_pend_q ? ot_owner_q : ot_gnt;
     assign ot_req_valid_o = !ot_pend_q && ot_any;
     assign ot_req_o       = ot_req_p[ot_sel];
-    assign ot_cpl_ready_o = ot_pend_q ? ot_cpl_rdy[ot_owner_q] : 1'b0;
+    assign ot_cpl_ready_o = |(ot_cpl_rdy & ot_owner_oh_q);
 
     always_comb begin
       for (int c = 0; c < ShaderCores; c++) begin
         ot_rdy[c]   = (!ot_pend_q && ot_any && ot_gnt == CIDW'(c))
                       ? ot_req_ready_i : 1'b0;
-        ot_cpl_v[c] = (ot_pend_q && ot_owner_q == CIDW'(c))
-                      ? ot_cpl_valid_i : 1'b0;
+        ot_cpl_v[c] = ot_owner_oh_q[c] ? ot_cpl_valid_i : 1'b0;
       end
     end
 
     wire ot_issue_w = !ot_pend_q && ot_any && ot_req_ready_i;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        ot_pend_q  <= 1'b0;
-        ot_owner_q <= '0;
+        ot_pend_q     <= 1'b0;
+        ot_owner_q    <= '0;
+        ot_owner_oh_q <= '0;
       end else if (ot_issue_w) begin
         ot_pend_q  <= 1'b1;
         ot_owner_q <= ot_gnt;
+        for (int c = 0; c < ShaderCores; c++)
+          ot_owner_oh_q[c] <= (ot_gnt == CIDW'(c));
       end else if (ot_pend_q && ot_cpl_valid_i &&
-                   ot_cpl_rdy[ot_owner_q]) begin
-        ot_pend_q <= 1'b0;
+                   (|(ot_cpl_rdy & ot_owner_oh_q))) begin
+        ot_pend_q     <= 1'b0;
+        ot_owner_oh_q <= '0;
       end
     end
 
@@ -503,13 +508,26 @@ module g6lc_apu_shcluster
                                  : done_pl_q;
     assign done_tag_o = cpl_fire ? core_tag_q[cpl_idx_w[CIDW-1:0]] : 4'd0;
 
+    // 2-stage compute barrier completion (comp_done_s1_q -> done_q/done_pl_q)
+    // severs f_ctz64(err_done_v/comp_done_v) from the core_dpl[idx] mux (10.00 -> <= 7.0 FO4!)
+    logic                      comp_done_s1_q, comp_use_err_s1_q;
+    logic [CIDW-1:0]           comp_idx_s1_q;
+    apu_sh_done_t              core_dpl_s1_q [ShaderCores];
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        inflight_q <= '0;
-        done_q     <= 1'b0;
+        inflight_q        <= '0;
+        comp_done_s1_q    <= 1'b0;
+        comp_use_err_s1_q <= 1'b0;
+        comp_idx_s1_q     <= '0;
+        done_q            <= 1'b0;
+        for (int c = 0; c < ShaderCores; c++) core_dpl_s1_q[c] <= '0;
       end else begin
-        done_q     <= comp_done_w;
-        inflight_q <= next_inf;
+        inflight_q        <= next_inf;
+        comp_done_s1_q    <= comp_done_w;
+        comp_use_err_s1_q <= err_seen_q;
+        comp_idx_s1_q     <= err_in_done ? err_idx_w[CIDW-1:0] : done_idx_w[CIDW-1:0];
+        for (int c = 0; c < ShaderCores; c++) core_dpl_s1_q[c] <= core_dpl[c];
+        done_q            <= comp_done_s1_q;
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -523,35 +541,49 @@ module g6lc_apu_shcluster
     // a graphics core_done captures the payload into gfx_cpl_pl_q and
     // frees the core for the next wave; cpl_fire retires the lowest
     // pending completion into done_o one per cycle.
+    // S-RL (H-PT2) row-local per-core graphics tag/completion registers +
+    // H-RL8 1-cycle-deferred gfx_hi_mask_q off registered gfx_owner_q (<= 7.5 FO4!).
+    logic [CIDW-1:0] gfx_owner_q;
+    logic            gfx_iss_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        core_is_gfx_q  <= '0;
-        gfx_cpl_pend_q <= '0;
-        gfx_hi_mask_q  <= '1;
-        for (int c = 0; c < ShaderCores; c++) begin
-          core_tag_q[c]   <= 4'd0;
-          gfx_cpl_pl_q[c] <= '0;
-        end
+        gfx_owner_q <= '0;
+        gfx_iss_q   <= 1'b0;
       end else begin
-        if (work_i && work_ready_o) begin
-          for (int c = 0; c < ShaderCores; c++) begin
-            if (core_work[c]) begin
-              core_is_gfx_q[c] <= !is_compute_work;
-              if (!is_compute_work) core_tag_q[c] <= work_tag_i;
-            end
+        gfx_iss_q <= work_i & work_ready_o & ~is_compute_work;
+        if (work_i & work_ready_o & ~is_compute_work)
+          gfx_owner_q <= gfx_gnt_w;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)       gfx_hi_mask_q <= '1;
+      else if (gfx_iss_q) gfx_hi_mask_q <= hi_mask_lut[gfx_owner_q];
+    end
+
+    for (genvar gc = 0; gc < ShaderCores; gc++) begin : g_gfx_row
+      wire iss_c  = work_i & work_ready_o & core_work[gc];
+      wire cpl_c  = cpl_fire & (cpl_idx_w[CIDW-1:0] == CIDW'(gc));
+      wire done_c = core_done[gc] & core_is_gfx_q[gc] & ~gfx_cpl_pend_q[gc];
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          core_is_gfx_q[gc]  <= 1'b0;
+          core_tag_q[gc]     <= 4'd0;
+          gfx_cpl_pend_q[gc] <= 1'b0;
+          gfx_cpl_pl_q[gc]   <= '0;
+        end else begin
+          if (iss_c) begin
+            core_is_gfx_q[gc] <= ~is_compute_work;
+            if (~is_compute_work) core_tag_q[gc] <= work_tag_i;
+          end else if (done_c) begin
+            core_is_gfx_q[gc] <= 1'b0;
           end
-          if (!is_compute_work)
-            gfx_hi_mask_q <= hi_mask_lut[gfx_gnt_w];
-        end
-        for (int c = 0; c < ShaderCores; c++) begin
-          if (core_done[c] && core_is_gfx_q[c] && !gfx_cpl_pend_q[c]) begin
-            gfx_cpl_pend_q[c] <= 1'b1;
-            gfx_cpl_pl_q[c]   <= core_dpl[c];
-            core_is_gfx_q[c]  <= 1'b0;
+          if (done_c) begin
+            gfx_cpl_pend_q[gc] <= 1'b1;
+            gfx_cpl_pl_q[gc]   <= core_dpl[gc];
+          end else if (cpl_c) begin
+            gfx_cpl_pend_q[gc] <= 1'b0;
           end
         end
-        if (cpl_fire)
-          gfx_cpl_pend_q[cpl_idx_w[CIDW-1:0]] <= 1'b0;
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -567,10 +599,9 @@ module g6lc_apu_shcluster
           err_seen_q <= 1'b1;
           err_pl_q   <= core_dpl[err_idx_w[CIDW-1:0]];
         end
-        if (comp_done_w)
-          done_pl_q <= err_seen_q ? err_pl_q
-                       : (err_in_done ? core_dpl[err_idx_w[CIDW-1:0]]
-                                      : core_dpl[done_idx_w[CIDW-1:0]]);
+        if (comp_done_s1_q)
+          done_pl_q <= comp_use_err_s1_q ? err_pl_q
+                                         : core_dpl_s1_q[comp_idx_s1_q];
       end
     end
 

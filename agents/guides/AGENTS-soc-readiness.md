@@ -339,3 +339,24 @@ and `ExtDmaChannels`, exercise `+scale_blend=1`, `+scale_batches=1`
 on `g6lc_apu_sys_mc`/`g6lc_apu_sys`, and Yosys `check -assert` + zero-latch
 checks (`snoop*_pend_i` on `g6lc_apu_tile_rcache` must stay purely
 registered so ready-to-hit cones never form combinational loops).
+
+For `sv-timing` 8-FO4 screening across Venus APU + DisplayPort (`corev_apu/apu/`
+and `corev_apu/dp/`), run `sv-timing analyze --package-mode packages --target-mhz 5000`
+(`8.0` FO4 @ 20 ps, 0.2 margin, 0 skipped files): never introduce blocking
+`automatic` locals inside monolithic `always_ff` FSMs (`APU-PT-01`), keep
+`g6lc_apu_apmem` unpacked-port `rq_v` classification inside pure `function
+automatic` helpers (preserving Verilator evaluation order), keep `g6lc_apu_rop_blend`
+registered across `Blend0/Blend1` so `u_rop_blend` never stitches combinationally
+into `g6lc_apu_rast`, and verify DisplayPort (`verif/tb/dp/run-dp-tx.sh`, 50/50
+checks) alongside `verif/regress/opensbi-linux-boot.sh` (Venus-only runs in the
+OpenSBI root domain at MMIO `0x40001000`, PLIC 9, with zero firmware-hart
+domain split). To stage and verify the Venus APU + DisplayPort closure in the
+`hyp8` redesign workspace (`build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4`),
+run `python corev_apu/apu/tools/stage_hyp8_apu.py --sync && python corev_apu/apu/tools/stage_hyp8_apu.py --check`
+and lint `Flist.hyp8_venus_dp` with `-Werror-PINMISSING -Werror-IMPLICIT` across
+scalar (`g6lc64_hyp8`), SMT2 (`+define+G6LC_HYP8_SMT2`), and multicore
+(`g6lc64_hyp8_mc`) using the hartless `ApuHyp8Venus` preset (`g6lc_apu_sys_mc`
+adapts `vgsys` AXI channels field-by-field so differing `IdWidth`/`UserWidth`
+never misalign packed struct fields; `r16` board closes all 6/6 DisplayPort
+modules + `apmem_cluster` + `depth_pipe` (`49/83` R2R-closed `<= 8.00 FO4`) and
+cuts global worst path to `45.25 FO4` / `883.98 MHz`).

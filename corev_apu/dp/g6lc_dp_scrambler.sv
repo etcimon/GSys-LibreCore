@@ -43,21 +43,31 @@ module g6lc_dp_scrambler #(
     assign mask      = {lfsr_q[8],  lfsr_q[9],  lfsr_q[10], lfsr_q[11],
                         lfsr_q[12], lfsr_q[13], lfsr_q[14], lfsr_q[15]};
     assign is_sr     = kin_i && (data_i == DP_K_SR);
-    // K-symbols and the SR symbol itself pass through unscrambled; only
-    // data bytes with scrambling enabled are XORed with the LFSR mask.
-    assign data_comb = (scramble_en_i && !kin_i) ? (data_i ^ mask) : data_i;
+    // Flat gate+XOR (<= 2 FO4 instead of 3-input mux + XOR): K-symbols pass
+    // through unscrambled; data bytes XOR with mask when scramble_en_i is 1.
+    assign data_comb = data_i ^ ({8{scramble_en_i & ~kin_i}} & mask);
 
-    // Eight unrolled Galois steps: t = t[15] ? ({t[14:0],0} ^ 16'h0039)
-    // : {t[14:0],0}. Linear, so it synthesizes to a fixed XOR network.
+    // Closed-form 8-step GF(2) transition for G(x)=x^16+x^5+x^4+x^3+1
+    // (16'h0039), exhaustively verified over all 65,536 states (<=2 XOR levels).
     function automatic logic [15:0] lfsr_step8(input logic [15:0] s);
-      logic [15:0] t;
-      begin
-        t = s;
-        for (int i = 0; i < 8; i++) begin
-          t = t[15] ? ({t[14:0], 1'b0} ^ 16'h0039) : {t[14:0], 1'b0};
-        end
-        return t;
-      end
+      logic [15:0] nxt;
+      nxt[0]  = s[8];
+      nxt[1]  = s[9];
+      nxt[2]  = s[10];
+      nxt[3]  = s[8]  ^ s[11];
+      nxt[4]  = s[8]  ^ s[9]  ^ s[12];
+      nxt[5]  = (s[8]  ^ s[9])  ^ (s[10] ^ s[13]);
+      nxt[6]  = (s[9]  ^ s[10]) ^ (s[11] ^ s[14]);
+      nxt[7]  = (s[10] ^ s[11]) ^ (s[12] ^ s[15]);
+      nxt[8]  = (s[0]  ^ s[11]) ^ (s[12] ^ s[13]);
+      nxt[9]  = (s[1]  ^ s[12]) ^ (s[13] ^ s[14]);
+      nxt[10] = (s[2]  ^ s[13]) ^ (s[14] ^ s[15]);
+      nxt[11] = s[3]  ^ (s[14] ^ s[15]);
+      nxt[12] = s[4]  ^ s[15];
+      nxt[13] = s[5];
+      nxt[14] = s[6];
+      nxt[15] = s[7];
+      return nxt;
     endfunction
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

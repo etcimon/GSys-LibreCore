@@ -109,29 +109,32 @@ module g6lc_apu_tex_unit #(
     logic [3:0][3:0][15:0]     rsp_rgba_q;
     logic                      rsp_fp16_q;
 
-    // Parallel 4-lane cache tag lookup (all 4 lanes checked in 1 cycle!)
-    always_comb begin
-      all_hit    = 1'b1;
-      first_miss = 2'd0;
-      for (int l = 3; l >= 0; l--) begin
-        logic [SETW-1:0] s;
-        logic [TAGW-1:0] t;
-        logic            h0;
-        logic            h1;
-        s  = addr_q[l][4 +: SETW];
-        t  = addr_q[l][4 + SETW +: TAGW];
-        h0 = v0_q[s] && (tag0_q[s] == t);
-        h1 = v1_q[s] && (tag1_q[s] == t);
-        lane_hit_now[l]   = h0 || h1;
-        lane_cache_blk[l] = h0 ? dat0_q[s] : dat1_q[s];
-        lane_hit[l] = !mask_q[l] || cap_v_q[l] || lane_hit_now[l];
-        lane_blk[l] = cap_v_q[l] ? cap_blk_q[l] : lane_cache_blk[l];
-        if (!lane_hit[l]) begin
-          all_hit    = 1'b0;
-          first_miss = 2'(l);
-        end
-      end
+    // H-PT2 + H-PT3: parallel genvar 4-lane tag lookup with 18-bit chunked tag equality
+    // (eliminates 4-step procedural loop carry on all_hit / first_miss!)
+    for (genvar gl = 0; gl < 4; gl++) begin : g_lane_tag
+      wire [SETW-1:0] s_w = addr_q[gl][4 +: SETW];
+      wire [TAGW-1:0] t_w = addr_q[gl][4 + SETW +: TAGW];
+      wire [TAGW-1:0] t0_w = tag0_q[s_w];
+      wire [TAGW-1:0] t1_w = tag1_q[s_w];
+      wire eq0_lo = (t0_w[17:0]  == t_w[17:0]);
+      wire eq0_md = (t0_w[35:18] == t_w[35:18]);
+      wire eq0_hi = (t0_w[TAGW-1:36] == t_w[TAGW-1:36]);
+      wire eq1_lo = (t1_w[17:0]  == t_w[17:0]);
+      wire eq1_md = (t1_w[35:18] == t_w[35:18]);
+      wire eq1_hi = (t1_w[TAGW-1:36] == t_w[TAGW-1:36]);
+      wire h0_w = v0_q[s_w] && eq0_lo && eq0_md && eq0_hi;
+      wire h1_w = v1_q[s_w] && eq1_lo && eq1_md && eq1_hi;
+      assign lane_hit_now[gl]   = h0_w || h1_w;
+      assign lane_cache_blk[gl] = h0_w ? dat0_q[s_w] : dat1_q[s_w];
+      assign lane_hit[gl]       = !mask_q[gl] || cap_v_q[gl] || (h0_w || h1_w);
+      assign lane_blk[gl] = ({128{cap_v_q[gl]}}            & cap_blk_q[gl]) |
+                            ({128{~cap_v_q[gl] &  h0_w}}   & dat0_q[s_w])   |
+                            ({128{~cap_v_q[gl] & ~h0_w}}   & dat1_q[s_w]);
     end
+    assign all_hit    = &lane_hit;
+    assign first_miss = !lane_hit[0] ? 2'd0 :
+                        !lane_hit[1] ? 2'd1 :
+                        !lane_hit[2] ? 2'd2 : 2'd3;
 
     // 4 parallel BC1..BC7 hardware decoders (1-cycle decode on cache hit)
     logic [3:0][3:0][15:0] bc_rgba;

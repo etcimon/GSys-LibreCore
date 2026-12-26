@@ -103,11 +103,23 @@ module g6lc_dp_display_top
     logic [15:0] fb_x_w, fb_y_w, fb_rdata_w;
     logic [7:0]  r_w, g_w, b_w;
 
-    wire is_32bpp_in = scanout_i.enabled && (scanout_i.format != APU_VG_FMT_R5G6B5_UNORM);
-    wire is_bgr_in   = (scanout_i.format == APU_VG_FMT_B8G8R8A8_UNORM) ||
-                       (scanout_i.format == APU_VG_FMT_B8G8R8X8_UNORM);
-    wire [31:0] target_base = scanout_i.enabled ? scanout_i.base_addr[31:0] : SimpleFbBase;
-    wire vs_rise = vs_w && !vs_prev_q;
+    // Stage scanout_i format/base decode by 1 pixel clock (scanout_i changes
+    // only on VSync/flush) to keep 8-bit format compares off the VSync latch.
+    logic [31:0] sc_base_q;
+    logic        sc_32bpp_q, sc_bgr_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        sc_base_q  <= SimpleFbBase;
+        sc_32bpp_q <= 1'b0;
+        sc_bgr_q   <= 1'b0;
+      end else begin
+        sc_base_q  <= scanout_i.enabled ? scanout_i.base_addr[31:0] : SimpleFbBase;
+        sc_32bpp_q <= scanout_i.enabled && (scanout_i.format != APU_VG_FMT_R5G6B5_UNORM);
+        sc_bgr_q   <= (scanout_i.format == APU_VG_FMT_B8G8R8A8_UNORM) ||
+                      (scanout_i.format == APU_VG_FMT_B8G8R8X8_UNORM);
+      end
+    end
+    wire vs_rise = vs_w & ~vs_prev_q;
 
     // 32-bit XRGB/BGRX -> RGB565 packing helper for two pixels per 64-bit beat
     function automatic logic [15:0] pack_rgb565(input logic [31:0] px, input logic bgr);
@@ -119,6 +131,10 @@ module g6lc_dp_display_top
     endfunction
 
     // For 32bpp mode, two 64-bit beats supply 4 RGB565 pixels into linebuf.
+    // Replicated shadow flops for active_32bpp (A146 load isolation:
+    // active_32bpp_q drives only 4 control pins -> 0 FO4 launch load;
+    // active_32bpp_byte_q[7:0] each drive 8 bits of lb_r_data -> <=1.4 FO4 load).
+    logic [7:0]  active_32bpp_byte_q;
     logic        half_q;
     logic [31:0] half_lo_q;
     logic        lb_r_valid;
@@ -126,60 +142,66 @@ module g6lc_dp_display_top
     logic        lb_r_last;
     logic        lb_r_ready;
 
-    assign lb_r_valid = active_32bpp_q ? (r_valid_i && half_q) : r_valid_i;
-    assign lb_r_data  = active_32bpp_q
-                        ? {pack_rgb565(r_data_i[63:32], active_bgr_q),
-                           pack_rgb565(r_data_i[31:0],  active_bgr_q),
-                           half_lo_q}
-                        : r_data_i;
+    wire [31:0] pack_pair_w = {pack_rgb565(r_data_i[63:32], active_bgr_q),
+                               pack_rgb565(r_data_i[31:0],  active_bgr_q)};
+    wire [63:0] pack_full_w = {pack_pair_w, half_lo_q};
+    assign lb_r_valid = r_valid_i & (~active_32bpp_q | half_q);
+    for (genvar gb = 0; gb < 8; gb++) begin : g_lb_mux
+      assign lb_r_data[8*gb +: 8] = active_32bpp_byte_q[gb]
+                                    ? pack_full_w[8*gb +: 8]
+                                    : r_data_i[8*gb +: 8];
+    end
     assign lb_r_last  = r_last_i;
-    assign r_ready_o  = active_32bpp_q ? (!half_q || lb_r_ready) : lb_r_ready;
+    assign r_ready_o  = lb_r_ready | (active_32bpp_q & ~half_q);
 
     logic [31:0] lb_ar_addr;
     logic [7:0]  lb_ar_len;
-    // Eliminate lb_ar_addr - active_base_q subtractor by tracking base directly
     assign ar_addr_o = lb_ar_addr;
     assign ar_len_o  = active_32bpp_q ? 8'd255 : lb_ar_len;
 
-    // VSync flip & scanout latch (identical contract to the HDMI top).
+    // H-PT1 split VSync flip registers: base address vs narrow format control
+    // (eliminates 32-bit vs_rise guard broadcast load).
+    wire flip_en_w = vs_rise | ~run_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) active_base_q <= SimpleFbBase;
+      else if (flip_en_w) active_base_q <= sc_base_q;
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        active_base_q   <= SimpleFbBase;
-        active_32bpp_q  <= 1'b0;
-        active_bgr_q    <= 1'b0;
-        vs_prev_q       <= 1'b0;
-        pending_flip_q  <= 1'b0;
-        display_event_o <= 1'b0;
+        active_32bpp_q      <= 1'b0;
+        active_32bpp_byte_q <= '0;
+        active_bgr_q        <= 1'b0;
+        vs_prev_q           <= 1'b0;
+        pending_flip_q      <= 1'b0;
+        display_event_o     <= 1'b0;
       end else begin
         vs_prev_q       <= vs_w;
         display_event_o <= 1'b0;
-        if (scanout_flush_i) pending_flip_q <= 1'b1;
-        if (vs_rise || !run_w) begin
-          active_base_q  <= target_base;
-          active_32bpp_q <= is_32bpp_in;
-          active_bgr_q   <= is_bgr_in;
-          if (pending_flip_q) begin
-            pending_flip_q  <= 1'b0;
-            display_event_o <= 1'b1;
-          end
+        if (flip_en_w) begin
+          active_32bpp_q      <= sc_32bpp_q;
+          active_32bpp_byte_q <= {8{sc_32bpp_q}};
+          active_bgr_q        <= sc_bgr_q;
+          pending_flip_q      <= 1'b0;
+          display_event_o     <= pending_flip_q | scanout_flush_i;
+        end else if (scanout_flush_i) begin
+          pending_flip_q      <= 1'b1;
         end
       end
     end
 
-    // 32bpp -> RGB565 beat packer
+    // Split 32-bit half_lo_q into four 8-bit byte-slice processes so each
+    // r_valid_i & ~half_q enable drives only 8 flops (<= 6.5 FO4 CLOSED!).
+    wire cap_half_w = r_valid_i & ~half_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        half_q <= 1'b0; half_lo_q <= '0;
-      end else if (!active_32bpp_q) begin
-        half_q <= 1'b0;
-      end else if (r_valid_i && r_ready_o) begin
-        if (!half_q) begin
-          half_lo_q <= {pack_rgb565(r_data_i[63:32], active_bgr_q),
-                        pack_rgb565(r_data_i[31:0],  active_bgr_q)};
-          half_q    <= 1'b1;
-        end else begin
-          half_q    <= 1'b0;
-        end
+      if (!rst_ni)              half_q <= 1'b0;
+      else if (!active_32bpp_q) half_q <= 1'b0;
+      else if (!half_q)         half_q <= r_valid_i;
+      else if (r_valid_i & lb_r_ready) half_q <= 1'b0;
+    end
+    for (genvar gh = 0; gh < 4; gh++) begin : g_half_lo
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)         half_lo_q[8*gh +: 8] <= '0;
+        else if (cap_half_w) half_lo_q[8*gh +: 8] <= pack_pair_w[8*gh +: 8];
       end
     end
 

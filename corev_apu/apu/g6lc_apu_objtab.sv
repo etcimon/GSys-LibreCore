@@ -124,7 +124,7 @@ module g6lc_apu_objtab
       StParRd, StParWr,
       // list walk (RESET_CTX / RETIRE_KIDS / SCAN_OVL)
       StScanRdInit, StScanParInit,
-      StScanRd, StScanCmp,
+      StScanRd, StScanCap, StScanCmp,
       StScanKeep, StScanKeepP, StScanKeepN,
       StScanKill, StScanPush, StScanKind, StScanPar,
       StScanEmitS, StScanEmit,
@@ -167,6 +167,7 @@ module g6lc_apu_objtab
     // ctx walk
     logic [15:0]        walk_q, walk_nxt_q;
     apu_objent_mem_t    walk_rec_q;
+    logic [63:0]        scan_end_q;
     logic [15:0]        keep_q;
     apu_objent_mem_t    keep_rec_q;
     logic               keep_v_q, head_set_q;
@@ -342,7 +343,7 @@ module g6lc_apu_objtab
         alloc_bucket_q <= '0; alloc_gen_q <= '0;
         unl_rec_q <= '0; unl_kind_q <= 1'b0;
         mem_head_q <= LINK_NONE;
-        walk_q <= '0; walk_nxt_q <= '0; walk_rec_q <= '0;
+        walk_q <= '0; walk_nxt_q <= '0; walk_rec_q <= '0; scan_end_q <= '0;
         keep_q <= '0; keep_rec_q <= '0; keep_v_q <= 1'b0;
         head_set_q <= 1'b0;
         scan_kids_q <= 1'b0; scan_ovl_q <= 1'b0; scan_bind_q <= 1'b0;
@@ -905,28 +906,30 @@ module g6lc_apu_objtab
         StScanRd: begin
           if (walk_q == LINK_NONE) state_q <= StScanDone;
           else
-            om_call(APU_OMT_ERD, '0, '0, walk_q, '0, StScanCmp);
+            om_call(APU_OMT_ERD, '0, '0, walk_q, '0, StScanCap);
         end
-        StScanCmp: begin
+        StScanCap: begin
           walk_rec_q <= om_rsp_q.rec;
           walk_nxt_q <= scan_ovl_q ? om_rsp_q.rec.kind_next
                                    : om_rsp_q.rec.ctx_next;
+          scan_end_q <= {32'h0, om_rsp_q.rec.aux[63:32]} + om_rsp_q.rec.size;
+          state_q    <= StScanCmp;
+        end
+        StScanCmp: begin
           if (scan_ovl_q) begin
             // read-only overlap probe over the DEVICE_MEMORY list
-            if (om_rsp_q.rec.live &&
+            if (walk_rec_q.live &&
                 walk_q != req_q.id[15:0] &&
-                (om_rsp_q.rec.aux & APU_MEM_DEVBACKED) != 64'h0 &&
-                om_rsp_q.rec.aux[63:32] != APU_MEM_UNBACKED &&
-                64'(om_rsp_q.rec.aux[63:32]) < req_q.size &&
-                req_q.offset <
-                    64'(om_rsp_q.rec.aux[63:32]) +
-                    om_rsp_q.rec.size) begin
+                (walk_rec_q.aux & APU_MEM_DEVBACKED) != 64'h0 &&
+                walk_rec_q.aux[63:32] != APU_MEM_UNBACKED &&
+                64'(walk_rec_q.aux[63:32]) < req_q.size &&
+                req_q.offset < scan_end_q) begin
               cpl_q   <= '{status: APU_OBJTAB_OK,
-                           handle: {om_rsp_q.rec.gen, walk_q},
-                           entry: ent_of(om_rsp_q.rec)};
+                           handle: {walk_rec_q.gen, walk_q},
+                           entry: ent_of(walk_rec_q)};
               state_q <= StCpl;
             end else begin
-              walk_q  <= om_rsp_q.rec.kind_next;
+              walk_q  <= walk_nxt_q;
               state_q <= StScanRd;
             end
           end else if (scan_bind_q) begin

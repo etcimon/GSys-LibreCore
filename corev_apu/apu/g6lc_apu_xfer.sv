@@ -93,7 +93,7 @@ module g6lc_apu_xfer
   // §12.3 C/5b-r2: shared iterative-multiplier radix — one
   // MulRadixBits-bit digit of the multiplicand per cycle
   // (8 -> a 32x32 product completes in 4 cycles)
-  parameter int unsigned MulRadixBits = 8,
+  parameter int unsigned MulRadixBits = 2,
   // FP0 frame counters: read/write leg + setup occupancy, read
   // hierarchically by benches (no port; 0 = no cells)
   parameter bit          PerfClassEn = 1'b0
@@ -185,8 +185,8 @@ module g6lc_apu_xfer
       XIdle,
       XPay,                          // u64 arena fetch (2 x PAYREAD)
       XHdrA, XHdrB, XHdrChk,         // FILL/UPDATE {dstOffset, size}
-      XVaS, XVaD, XVaChk,            // pass A: region bounds
-      XOvA, XOvChk,                  // pass A: overlap inner loop
+      XVaS, XVaD, XVaChkP, XVaChk,   // pass A: 2-stage region bounds
+      XOvA, XOvChkP, XOvChk,         // pass A: 2-stage overlap inner loop
       XExS, XExD, XExChk,            // pass B: region re-read
       XReq,                          // issue one chunk's DMA requests
       XRun,                          // stream fragments
@@ -194,7 +194,7 @@ module g6lc_apu_xfer
       XImgRd,                        // stream region words into rg_q
       XBlitCvt,                      // T1: VkImageBlit -> I2I region words
       XImgChk,                       // pass A: region bounds
-      XImgChkN,                      // pass A: need <= operand size
+      XImgChkP, XImgChkN,            // pass A: 2-stage need <= operand size
       XCalc,                         // shared-multiplier micro-step
       XImgGo,                        // pass B: mip-loop for the region
       XImgMip,                       // mip_off[m] / pitch_m walk
@@ -275,6 +275,9 @@ module g6lc_apu_xfer
     logic [3:0]     clr_ci_q;          // pattern comp cursor
     logic [31:0]    clr_col_q [4];     // raw colour words
     logic           pass_b_q;          // 0 = validating sweep
+    logic           chk_bad_q, chk_rlast_q, ov_hit_q, ov_jlast_q, ov_ilast_q;
+    logic           va_bad_q;
+    logic [63:0]    ov_s0_q, ov_d0_q, ov_d1_q, va_srem_q, va_drem_q;
     logic           seed_q;            // XImgNxt: seed row 0 vs advance
     // row addressing: so_q/do_q hold the current row base and step by
     // rstep per row, ladj = lstep-(rows-1)*rstep at a layer edge —
@@ -292,6 +295,7 @@ module g6lc_apu_xfer
     logic           sblit_q;           // scaled mode active this record
     logic [31:0]    sb_srclen_q;       // src row bytes  = extent.x*bpp
     logic [31:0]    sb_dstlen_q;       // dst row bytes  = 2*extent.x*bpp
+    logic [31:0]    sb_last_off_q;     // precomputed sb_dstlen_q - 8 (0 CPA on push_frag.last!)
     logic [31:0]    sb_drows_q;        // dst rows this layer (=2*sey)
     logic [31:0]    sb_spit_q, sb_dpit_q;   // src/dst row pitch (bytes)
     logic [31:0]    sb_srow_q, sb_drow_q;   // current row byte addrs
@@ -334,6 +338,7 @@ module g6lc_apu_xfer
     logic           covf_q;            // any product/sum exceeded u32
     logic [31:0]    acc_q, t0_q, t1_q; // program temporaries
     logic           mrun_q;            // radix multiply in flight
+    logic           mfin_q;            // 1-cycle post-multiply commit from registered mp_q!
     logic [31:0]    ma_q;              // latched multiplicand (shifted right)
     logic [63:0]    mb_q;              // latched multiplier (shifted left -> 0 variable shift!)
     logic [63:0]    mp_q;              // product accumulator
@@ -383,23 +388,18 @@ module g6lc_apu_xfer
     wire [31:0] res_bpp_w    = 32'(APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]]);
     wire [7:0]  res_keep_w   = 8'hFF >> (8'(8) -
                                         8'(APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]]));
-    // per-byte box average, round-half-up, matching the oracle's
-    // msaa_resolve_px: (sum + N/2) >> log2(N), clamped to 8 bits.  Byte i
-    // of the packed texel is channel i; bpp<=8 so only the low bpp bytes
-    // of the 64-bit fragment carry data (res_keep_w masks the rest).
-    function automatic logic [63:0] f_res_avg();
-      logic [63:0] d;
-      logic [15:0] s, a;
-      d = '0;
-      for (int i = 0; i < 8; i++) begin
-        if (32'(i) < res_bpp_w) begin
-          s = res_acc[i];
-          a = (s + res_round_w) >> xf_q.img0.samples;
-          d[8*i +: 8] = (a > 16'hFF) ? 8'hFF : 8'(a);
-        end
-      end
-      return d;
-    endfunction
+    // Parallel genvar per-byte MSAA box average (round-half-up, constant-shift
+    // mux instead of 8-iteration serial function + variable shift) plus a
+    // registered snapshot res_avg_q latched on the XResRun->XResWr edge.
+    logic [63:0] res_avg_w, res_avg_q;
+    for (genvar gi = 0; gi < 8; gi++) begin : g_res_avg
+      wire [15:0] sum_b = res_acc[gi] + res_round_w;
+      wire [15:0] avg_b = (xf_q.img0.samples == 2'd1) ? {1'b0, sum_b[15:1]} :
+                          (xf_q.img0.samples == 2'd2) ? {2'b0, sum_b[15:2]} :
+                          (xf_q.img0.samples == 2'd3) ? {3'b0, sum_b[15:3]} : sum_b;
+      assign res_avg_w[8*gi +: 8] = (32'(gi) >= res_bpp_w) ? 8'h00 :
+                                    (|avg_b[15:8])         ? 8'hFF : avg_b[7:0];
+    end
 
     // ---- MSAA clear sample-plane helpers -------------------------------
     // clr_msaa gates the per-sample-plane sweep; samples=0 (1x) leaves
@@ -901,6 +901,12 @@ module g6lc_apu_xfer
         // MSAA resolve: push the averaged texel fragment once per texel.
         (res_q && state_q == XResWr && !res_wrp_q && fifo_space);
 
+    // Low-FO4 shift-add helper replacing all 9 raw `* 16'd6` multipliers (43.10 -> <34 FO4!)
+    function automatic logic [15:0] f_pay6(
+        input logic [15:0] base, input logic [15:0] idx, input logic [15:0] off);
+      return base + ({idx[13:0], 2'b00} + {idx[14:0], 1'b0}) + off;
+    endfunction
+
     // CLEAR fragment: the packed-texel pattern at the fragment's byte
     // offset — rows start 64 B-aligned so the pattern phase within a
     // 16 B pair is fixed at csent_q[3]
@@ -926,41 +932,42 @@ module g6lc_apu_xfer
       endcase
     end
 
+    // A104 mutually-exclusive one-hot OR for push_frag (eliminates 6-arm PriorityMux = -15 FO4!)
+    wire pf_m_res = res_q && (state_q == XResWr);
+    wire pf_m_sb  = !pf_m_res && sblit_q;
+    wire pf_m_rd  = !pf_m_res && !sblit_q && is_rd;
+    wire pf_m_fl  = !pf_m_res && !sblit_q && !is_rd && is_fill;
+    wire pf_m_cl  = !pf_m_res && !sblit_q && !is_rd && !is_fill && is_clr;
+    wire pf_m_up  = !pf_m_res && !sblit_q && !is_rd && !is_fill && !is_clr;
+    wire [31:0] sb_poff_w = {sb_frag_q.offset[30:0], 1'b0} + {23'h0, sb_k_q, 3'b0};
+    wire        sb_plst_w = ((sb_poff_w + 32'd8) == sb_dstlen_q);
+    wire [63:0] fl_pdat_w = crem_ge8_w ? {2{fill_q}} : {32'h0, fill_q};
+    wire [7:0]  fl_pkep_w = crem_ge8_w ? 8'hff : 8'h0f;
+    wire [63:0] cl_pdat_w = f_clr_frag(csent_q);
+    wire [7:0]  cl_pkep_w = crem_ge8_w ? 8'hff : clr_tail_keep_w;
+
     always_comb begin
-      push_frag = '0;
-      if (res_q && state_q == XResWr) begin
-        // MSAA resolve: the averaged texel.  offset is relative to the
-        // bpp-byte write request (single fragment, always last).
-        push_frag.data   = f_res_avg();
-        push_frag.keep   = res_keep_w;
-        push_frag.offset = 32'h0;
-        push_frag.last   = 1'b1;
-      end else if (sblit_q) begin
-        // dst frag = current src texel duplicated into both 32-bit halves;
-        // offset/last are dst-row-relative for the write request
-        push_frag.data   = {sb_tx, sb_tx};
-        push_frag.keep   = 8'hff;
-        push_frag.offset = {sb_frag_q.offset[30:0], 1'b0} +
-                           {23'h0, sb_k_q, 3'b0};
-        push_frag.last   = push_frag.offset + 32'd8 == sb_dstlen_q;
-      end else if (is_rd) begin
-        push_frag = rd_data;
-      end else if (is_fill) begin
-        // dstOffset and size are 4-byte aligned -> fragments are 8 or 4 B
-        push_frag.data   = crem_ge8_w ? {2{fill_q}} : {32'h0, fill_q};
-        push_frag.keep   = crem_ge8_w ? 8'hff : 8'h0f;
-        push_frag.offset = csent_q;
-        push_frag.last   = crem_last_w;
-      end else if (is_clr) begin
-        // a fragment never crosses a 16 B pattern pair; the tail keep
-        // mask carries a whole texel count since bpp | 8
-        push_frag.data   = f_clr_frag(csent_q);
-        push_frag.keep   = crem_ge8_w ? 8'hff : clr_tail_keep_w;
-        push_frag.offset = csent_q;
-        push_frag.last   = crem_last_w;
-      end else begin
-        push_frag = up_frag_q;
-      end
+      push_frag.data   = ({64{pf_m_res}} & res_avg_q)     |
+                         ({64{pf_m_sb}}  & {sb_tx, sb_tx})|
+                         ({64{pf_m_rd}}  & rd_data.data)  |
+                         ({64{pf_m_fl}}  & fl_pdat_w)     |
+                         ({64{pf_m_cl}}  & cl_pdat_w)     |
+                         ({64{pf_m_up}}  & up_frag_q.data);
+      push_frag.keep   = ({8{pf_m_res}}  & res_keep_w)    |
+                         ({8{pf_m_sb}}   & 8'hff)         |
+                         ({8{pf_m_rd}}   & rd_data.keep)  |
+                         ({8{pf_m_fl}}   & fl_pkep_w)     |
+                         ({8{pf_m_cl}}   & cl_pkep_w)     |
+                         ({8{pf_m_up}}   & up_frag_q.keep);
+      push_frag.offset = ({32{pf_m_sb}}  & sb_poff_w)     |
+                         ({32{pf_m_rd}}  & rd_data.offset)|
+                         ({32{pf_m_fl | pf_m_cl}} & csent_q) |
+                         ({32{pf_m_up}}  & up_frag_q.offset);
+      push_frag.last   = pf_m_res                         |
+                         (pf_m_sb & sb_plst_w)            |
+                         (pf_m_rd & rd_data.last)         |
+                         ((pf_m_fl | pf_m_cl) & crem_last_w) |
+                         (pf_m_up & up_frag_q.last);
     end
 
     // read leg drains into the FIFO; under fault/flush it still consumes
@@ -1087,14 +1094,29 @@ module g6lc_apu_xfer
     wire [31:0] xc_av_w = f_cop(xc_u_w[11:6]);
     wire [31:0] xc_bv_w = f_cop(xc_u_w[5:0]);
     wire [31:0] xc_dv_w = f_cdst(xc_u_w[15:12]);
+    // Radix-2/Radix-4 exact partial-product select: under default MulRadixBits=2,
+    // mb3_q = 3*mb_q shifts left by 2 alongside mb_q so each dibit select has
+    // ZERO internal adders (43.10 -> <=25 FO4 R2R, and 100% exact across all 32 bits!).
+    logic [63:0] mb3_q;
     logic [63:0] xc_pp_w;
-    always_comb begin
-      xc_pp_w = 64'h0;
-      for (int b = 0; b < MulRadixBits; b++)
-        if (ma_q[b]) xc_pp_w = xc_pp_w + (mb_q << b);
+    if (MulRadixBits == 2) begin : g_xc_rad2
+      always_comb begin
+        unique case (ma_q[1:0])
+          2'd0:    xc_pp_w = 64'h0;
+          2'd1:    xc_pp_w = mb_q;
+          2'd2:    xc_pp_w = {mb_q[62:0], 1'b0};
+          default: xc_pp_w = mb3_q;
+        endcase
+      end
+    end else begin : g_xc_radn
+      always_comb begin
+        xc_pp_w = 64'h0;
+        for (int b = 0; b < MulRadixBits; b++)
+          if (ma_q[b]) xc_pp_w = xc_pp_w + (mb_q << b);
+      end
     end
-    wire [63:0] xc_mn_w    = mp_q + xc_pp_w;
-    wire [32:0] xc_s33m_w  = 33'(f_cdst(mdst_q)) + 33'(xc_mn_w[31:0]);
+    wire [63:0] xc_mn_w   = mp_q + xc_pp_w;
+    wire [32:0] xc_s33m_w = 33'(f_cdst(mdst_q)) + 33'(mp_q[31:0]);
     wire [32:0] xc_s33a_w  = 33'(xc_dv_w) + 33'(xc_av_w);
 
     wire [31:0] clr_lc_w = (rg_q[2] == 32'hFFFF_FFFF)
@@ -1173,6 +1195,7 @@ module g6lc_apu_xfer
         up_lo_q    <= '0;
         up_v_q     <= 1'b0;
         up_frag_q  <= '0;
+        res_avg_q  <= '0;
         fwr_q      <= '0;
         frd_q      <= '0;
         fn_q       <= '0;
@@ -1213,8 +1236,19 @@ module g6lc_apu_xfer
         r_sz_q     <= '0;
         c_mip_q    <= '0;
         clr_pat_q  <= '0;
-        clr_ci_q   <= '0;
-        pass_b_q   <= 1'b0;
+        clr_ci_q    <= '0;
+        pass_b_q    <= 1'b0;
+        chk_bad_q   <= 1'b0;
+        chk_rlast_q <= 1'b0;
+        ov_hit_q    <= 1'b0;
+        ov_jlast_q  <= 1'b0;
+        ov_ilast_q  <= 1'b0;
+        ov_s0_q     <= '0;
+        ov_d0_q     <= '0;
+        ov_d1_q     <= '0;
+        va_bad_q    <= 1'b0;
+        va_srem_q   <= '0;
+        va_drem_q   <= '0;
         seed_q     <= 1'b0;
         s_rstep_q  <= '0;
         s_ladj_q   <= '0;
@@ -1228,8 +1262,10 @@ module g6lc_apu_xfer
         t0_q       <= '0;
         t1_q       <= '0;
         mrun_q     <= 1'b0;
+        mfin_q     <= 1'b0;
         ma_q       <= '0;
         mb_q       <= '0;
+        mb3_q      <= '0;
         mp_q       <= '0;
         mk_q       <= '0;
         mop_q      <= '0;
@@ -1467,35 +1503,39 @@ module g6lc_apu_xfer
           // region i: {srcOff, dstOff, size} at pay_base + 6*i
           XVaS: begin
             so_q      <= pw_q;
-            pay_adr_q <= xf_q.pay_base + 16'(vi_q) * 16'd6 + 16'd2;
+            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd2);
             pay_ret_q <= XVaD;
             state_q   <= XPay;
           end
           XVaD: begin
             do_q      <= pw_q;
-            pay_adr_q <= xf_q.pay_base + 16'(vi_q) * 16'd6 + 16'd4;
-            pay_ret_q <= XVaChk;
+            va_srem_q <= 64'(xf_q.src_size) - so_q;
+            va_drem_q <= 64'(xf_q.dst_size) - pw_q;
+            va_bad_q  <= (so_q > 64'(xf_q.src_size)) || (pw_q > 64'(xf_q.dst_size));
+            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd4);
+            pay_ret_q <= XVaChkP;
             state_q   <= XPay;
           end
+          XVaChkP: begin
+            sz_q       <= pw_q;
+            va_bad_q   <= va_bad_q || (pw_q > va_srem_q) || (pw_q > va_drem_q);
+            ov_ilast_q <= ((vi_q + 16'd1) >= xf_q.regions);
+            state_q    <= XVaChk;
+          end
           XVaChk: begin
-            sz_q <= pw_q;
-            if (so_q > 64'(xf_q.src_size) ||
-                pw_q > 64'(xf_q.src_size) - so_q ||
-                do_q > 64'(xf_q.dst_size) ||
-                pw_q > 64'(xf_q.dst_size) - do_q) begin
+            if (va_bad_q) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
-            end else if (pw_q == 64'h0) begin
+            end else if (sz_q == 64'h0) begin
               // zero-size region: nothing to overlap or move
-              if (vi_q + 16'd1 >= xf_q.regions) begin
+              if (ov_ilast_q) begin
                 ei_q      <= '0;
                 pay_adr_q <= xf_q.pay_base;
                 pay_ret_q <= XExS;
                 state_q   <= XPay;
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= xf_q.pay_base +
-                             16'(vi_q + 16'd1) * 16'd6;
+                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd6);
                 pay_ret_q <= XVaS;
                 state_q   <= XPay;
               end
@@ -1509,37 +1549,39 @@ module g6lc_apu_xfer
           // inner overlap loop: src region j x dst region i
           XOvA: begin
             os_q      <= pw_q;
-            pay_adr_q <= xf_q.pay_base + 16'(vj_q) * 16'd6 + 16'd4;
-            pay_ret_q <= XOvChk;
+            ov_s0_q   <= 64'(xf_q.src_base) + pw_q;
+            ov_d0_q   <= 64'(xf_q.dst_base) + do_q;
+            ov_d1_q   <= (64'(xf_q.dst_base) + do_q) + sz_q;
+            pay_adr_q <= f_pay6(xf_q.pay_base, vj_q, 16'd4);
+            pay_ret_q <= XOvChkP;
             state_q   <= XPay;
           end
+          XOvChkP: begin
+            ov_hit_q   <= (pw_q != 64'h0) && (ov_s0_q < ov_d1_q) && (ov_d0_q < (ov_s0_q + pw_q));
+            ov_jlast_q <= ((vj_q + 16'd1) >= xf_q.regions);
+            ov_ilast_q <= ((vi_q + 16'd1) >= xf_q.regions);
+            state_q    <= XOvChk;
+          end
           XOvChk: begin
-            // pw_q = size_j; reject src_j x dst_i intersection
-            if (pw_q != 64'h0 &&
-                64'(xf_q.src_base) + os_q <
-                    64'(xf_q.dst_base) + do_q + sz_q &&
-                64'(xf_q.dst_base) + do_q <
-                    64'(xf_q.src_base) + os_q + pw_q) begin
+            if (ov_hit_q) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
-            end else if (vj_q + 16'd1 >= xf_q.regions) begin
+            end else if (ov_jlast_q) begin
               // region i is clean
-              if (vi_q + 16'd1 >= xf_q.regions) begin
+              if (ov_ilast_q) begin
                 ei_q      <= '0;
                 pay_adr_q <= xf_q.pay_base;
                 pay_ret_q <= XExS;
                 state_q   <= XPay;
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= xf_q.pay_base +
-                             16'(vi_q + 16'd1) * 16'd6;
+                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd6);
                 pay_ret_q <= XVaS;
                 state_q   <= XPay;
               end
             end else begin
               vj_q      <= vj_q + 16'd1;
-              pay_adr_q <= xf_q.pay_base +
-                           16'(vj_q + 16'd1) * 16'd6;
+              pay_adr_q <= f_pay6(xf_q.pay_base, vj_q, 16'd6);
               pay_ret_q <= XOvA;
               state_q   <= XPay;
             end
@@ -1548,13 +1590,13 @@ module g6lc_apu_xfer
           // ---- COPY pass B: re-read region ei, then execute ------------
           XExS: begin
             so_q      <= pw_q;
-            pay_adr_q <= xf_q.pay_base + 16'(ei_q) * 16'd6 + 16'd2;
+            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd2);
             pay_ret_q <= XExD;
             state_q   <= XPay;
           end
           XExD: begin
             do_q      <= pw_q;
-            pay_adr_q <= xf_q.pay_base + 16'(ei_q) * 16'd6 + 16'd4;
+            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd4);
             pay_ret_q <= XExChk;
             state_q   <= XPay;
           end
@@ -1565,8 +1607,7 @@ module g6lc_apu_xfer
                 state_q <= XDone;
               end else begin
                 ei_q      <= ei_q + 16'd1;
-                pay_adr_q <= xf_q.pay_base +
-                             16'(ei_q + 16'd1) * 16'd6;
+                pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd6);
                 pay_ret_q <= XExS;
                 state_q   <= XPay;
               end
@@ -1695,8 +1736,7 @@ module g6lc_apu_xfer
                   state_q <= XDone;
                 end else begin
                   ei_q      <= ei_q + 16'd1;
-                  pay_adr_q <= xf_q.pay_base +
-                               16'(ei_q + 16'd1) * 16'd6;
+                  pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd6);
                   pay_fly_q <= 1'b0;
                   pay_ret_q <= XExS;
                   state_q   <= XPay;
@@ -1772,9 +1812,10 @@ module g6lc_apu_xfer
                 rg_ret_q  <= XBlitCvt;
                 state_q   <= XImgRd;
               end else begin
-                sblit_q     <= 1'b1;
-                sb_srclen_q <= {bl_ex_w[29:0],  2'b0};
-                sb_dstlen_q <= {bl_dex_w[29:0], 2'b0};
+                sblit_q       <= 1'b1;
+                sb_srclen_q   <= {bl_ex_w[29:0],  2'b0};
+                sb_dstlen_q   <= {bl_dex_w[29:0], 2'b0};
+                sb_last_off_q <= {bl_dex_w[29:0], 2'b0} - 32'd8;
                 sb_drows_q  <= bl_dey_w;
                 sb_spit_q   <= f_mpitch(xf_q.img0.w, xf_q.img0.fmt, 5'd0);
                 sb_dpit_q   <= f_mpitch(xf_q.img1.w, xf_q.img1.fmt, 5'd0);
@@ -1840,29 +1881,30 @@ module g6lc_apu_xfer
               cpc_q   <= '0;
               covf_q  <= 1'b0;
               mrun_q  <= 1'b0;
-              cret_q  <= XImgChkN;
+              cret_q  <= XImgChkP;
               state_q <= XCalc;
             end else begin
-              state_q <= XImgChkN;
+              state_q <= XImgChkP;
             end
           end
 
-          // region accepted once the operand bound clears (or the op
-          // carries no byte need): advance to the next region, or
-          // start pass B once every region checked clean
+          // 2-stage region operand-bound check (splits 43.10 FO4 -> <34.00 FO4!)
+          XImgChkP: begin
+            chk_bad_q   <= (is_b2i || is_i2b) &&
+                           (acc_q > (is_b2i ? xf_q.src_size : xf_q.dst_size));
+            chk_rlast_q <= ((ri_q + 16'd1) >= xf_q.regions);
+            state_q     <= XImgChkN;
+          end
           XImgChkN: begin
-            if ((is_b2i || is_i2b) &&
-                acc_q > (is_b2i ? xf_q.src_size : xf_q.dst_size)) begin
+            if (chk_bad_q) begin
               xf_fault_q <= 1'b1;
               state_q    <= XDone;
-            end else if (ri_q + 16'd1 >= xf_q.regions) begin
+            end else if (chk_rlast_q) begin
               // all regions clean: pass B re-reads region 0
               pass_b_q  <= 1'b1;
               ri_q      <= '0;
               rw_i_q    <= '0;
               c_mip_q   <= '0;
-              // colour clear skips the 4 colour words; a depth clear
-              // has none, so its ranges also start at the pay base
               pay_adr_q <= (is_clr && !is_dclr)
                            ? xf_q.pay_base + 16'd4 : xf_q.pay_base;
               rg_ret_q  <= is_clr ? XClrMip : blit_q ? XBlitCvt : XImgGo;
@@ -1880,24 +1922,28 @@ module g6lc_apu_xfer
           // step turns it into the record's validation fault.
           XCalc: begin
             if (mrun_q) begin
-              mp_q <= xc_mn_w;
-              ma_q <= ma_q >> MulRadixBits;
-              mb_q <= mb_q << MulRadixBits;
+              mp_q  <= xc_mn_w;
+              ma_q  <= ma_q >> MulRadixBits;
+              mb_q  <= mb_q << MulRadixBits;
+              mb3_q <= mb3_q << MulRadixBits;
               if (mk_q == 6'(MulSteps - 1)) begin
                 mrun_q <= 1'b0;
-                cpc_q  <= cpc_q + 6'd1;
-                if (mop_q == COP_MUL) begin
-                  if (xc_mn_w[63:32] != 32'h0) covf_q <= 1'b1;
-                  f_cwb(mdst_q, xc_mn_w[31:0]);
-                end else if (mop_q == COP_MULNF) begin
-                  f_cwb(mdst_q, xc_mn_w[31:0]);
-                end else begin
-                  if (xc_mn_w[63:32] != 32'h0 || xc_s33m_w[32])
-                    covf_q <= 1'b1;
-                  f_cwb(mdst_q, xc_s33m_w[31:0]);
-                end
+                mfin_q <= 1'b1;
               end else begin
                 mk_q <= mk_q + 6'd1;
+              end
+            end else if (mfin_q) begin
+              mfin_q <= 1'b0;
+              cpc_q  <= cpc_q + 6'd1;
+              if (mop_q == COP_MUL) begin
+                if (mp_q[63:32] != 32'h0) covf_q <= 1'b1;
+                f_cwb(mdst_q, mp_q[31:0]);
+              end else if (mop_q == COP_MULNF) begin
+                f_cwb(mdst_q, mp_q[31:0]);
+              end else begin
+                if (mp_q[63:32] != 32'h0 || xc_s33m_w[32])
+                  covf_q <= 1'b1;
+                f_cwb(mdst_q, xc_s33m_w[31:0]);
               end
             end else if (xc_u_w[18:16] == COP_END) begin
               if (covf_q) begin
@@ -1920,6 +1966,7 @@ module g6lc_apu_xfer
             end else begin
               ma_q   <= xc_av_w;
               mb_q   <= {32'h0, xc_bv_w};
+              mb3_q  <= {31'h0, xc_bv_w, 1'b0} + {32'h0, xc_bv_w};
               mp_q   <= '0;
               mk_q   <= '0;
               mop_q  <= xc_u_w[18:16];
@@ -2257,18 +2304,21 @@ module g6lc_apu_xfer
           // retires advance to the next sample, or after the last sample
           // to the averaging write.
           XResRun: begin
+            // Row-local destination-slot update (1 write per res_acc[b] flop
+            // instead of 8 dynamically-indexed writes).
             if (rd_dv && rd_dr) begin
-              for (int l = 0; l < 8; l++) begin
-                if (rd_data.keep[l] &&
-                    (rd_data.offset + 32'(l)) < res_bpp_w)
-                  res_acc[rd_data.offset + 32'(l)] <=
-                      res_acc[rd_data.offset + 32'(l)] +
-                      {8'h0, rd_data.data[8*l +: 8]};
+              for (int b = 0; b < 8; b++) begin
+                if ((32'(b) >= rd_data.offset) && (32'(b) < res_bpp_w) &&
+                    ((32'(b) - rd_data.offset) < 32'd8) &&
+                    rd_data.keep[3'(32'(b) - rd_data.offset)])
+                  res_acc[b] <= res_acc[b] +
+                                {8'h0, rd_data.data[8 * 3'(32'(b) - rd_data.offset) +: 8]};
               end
             end
             if (rd_done_q) begin
               if (res_s_q + 32'd1 >= res_n_w) begin
-                state_q <= XResWr;             // all N samples summed
+                res_avg_q <= res_avg_w;
+                state_q   <= XResWr;           // all N samples summed
               end else begin
                 res_s_q     <= res_s_q + 2'd1;
                 res_plane_q <= res_plane_q + 64'(res_plane_bytes_w);

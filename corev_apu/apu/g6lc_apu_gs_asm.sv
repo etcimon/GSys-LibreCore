@@ -136,21 +136,47 @@ module g6lc_apu_gs_asm #(
       end
     end
 
-    // H-PT1 Domain 2: registered primitive output launch + counter event pulse
+    // H-PT1 Domain 2: decoupled 1-bit launch strobes vs unconditional
+    // vertex-arrival payload capture (eliminates 99-bit prim_hit fanout -> <= 7.0 FO4!).
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        pv_q <= 1'b0; emit_ev_q <= 1'b0; pstr_q <= 2'd0; podd_q <= 1'b0;
-        pv0_q <= 32'h0; pv1_q <= 32'h0; pv2_q <= 32'h0;
+        pv_q      <= 1'b0;
+        emit_ev_q <= 1'b0;
       end else begin
         pv_q      <= prim_hit;
         emit_ev_q <= can_emit;
-        if (prim_hit) begin
-          pstr_q <= stream_i;
-          podd_q <= fire_tr ? st_odd_q[stream_i] : 1'b0;
-          pv0_q  <= fire_pt ? vtx_tag_i : (fire_ln ? st_v1_q[stream_i] : st_v0_q[stream_i]);
-          pv1_q  <= fire_pt ? vtx_tag_i : (fire_ln ? vtx_tag_i         : st_v1_q[stream_i]);
-          pv2_q  <= vtx_tag_i;
-        end
+      end
+    end
+    // Select directly off registered 2-bit topo_q (pv_q already gates prim_hit!),
+    // eliminating can_emit / cur_len / fire_* from the 64-bit pv0_q/pv1_q cone!
+    logic [3:0][15:0] pv0_s_q, pv1_s_q;
+    assign pv0_q = {pv0_s_q[1], pv0_s_q[0]};
+    assign pv1_q = {pv1_s_q[1], pv1_s_q[0]};
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        pstr_q  <= 2'd0;
+        podd_q  <= 1'b0;
+        pv2_q   <= 32'h0;
+        pv0_s_q <= '0;
+        pv1_s_q <= '0;
+      end else begin
+        pstr_q <= stream_i;
+        podd_q <= (topo_q == 2'd2) ? st_odd_q[stream_i] : 1'b0;
+        pv2_q  <= vtx_tag_i;
+        unique case (topo_q)
+          2'd0: begin
+            pv0_s_q[0] <= vtx_tag_i[15:0];  pv0_s_q[1] <= vtx_tag_i[31:16];
+            pv1_s_q[0] <= vtx_tag_i[15:0];  pv1_s_q[1] <= vtx_tag_i[31:16];
+          end
+          2'd1: begin
+            pv0_s_q[0] <= st_v1_q[stream_i][15:0];  pv0_s_q[1] <= st_v1_q[stream_i][31:16];
+            pv1_s_q[0] <= vtx_tag_i[15:0];          pv1_s_q[1] <= vtx_tag_i[31:16];
+          end
+          default: begin
+            pv0_s_q[0] <= st_v0_q[stream_i][15:0];  pv0_s_q[1] <= st_v0_q[stream_i][31:16];
+            pv1_s_q[0] <= st_v1_q[stream_i][15:0];  pv1_s_q[1] <= st_v1_q[stream_i][31:16];
+          end
+        endcase
       end
     end
 

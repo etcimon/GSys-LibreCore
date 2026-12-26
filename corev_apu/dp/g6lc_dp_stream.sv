@@ -58,175 +58,225 @@ module g6lc_dp_stream
     // ---------------------------------------------------------------
     // Control-symbol sequencer: uniform symbols broadcast on all lanes.
     // ---------------------------------------------------------------
-    typedef enum logic [2:0] {
-      Q_IDLE, Q_MSA, Q_BLANK, Q_BE
-    } seq_state_e;
+    // S-RL (H-PT2): One-hot sequencer shift registers (msa_oh_q[26:0],
+    // blk_oh_q[3:0], be_v_q) — eliminates 6-bit seq_idx_q's 60-load fanout
+    // and 27-way binary decoder (21.57 -> <= 6.50 FO4, 0 latency delta).
+    // ---------------------------------------------------------------
+    logic [26:0] msa_oh_q;
+    logic [3:0]  blk_oh_q;
+    logic        be_v_q, seq_active_q;
+    logic        seq_valid, seq_k;
+    logic [7:0]  seq_dat;
+    logic        vs_p, de_p;
+    logic        vs_rise, de_rise, de_fall;
+    logic        msa_pulse_q;
 
-    seq_state_e seq_q;
-    logic [5:0] seq_idx_q;
-    logic       seq_valid, seq_k;
-    logic [7:0] seq_dat;
-    logic       vs_p, de_p;
-    logic       vs_rise, de_rise, de_fall;
-    logic       msa_pulse_q;
+    assign vs_rise = vs_i & ~vs_p;
+    assign de_rise = de_i & ~de_p;
+    assign de_fall = ~de_i & de_p;
 
-    assign vs_rise  = vs_i && !vs_p;
-    assign de_rise  = de_i && !de_p;
-    assign de_fall  = !de_i && de_p;
+    logic [7:0] blank_b1;
+    assign blank_b1  = msa_i.mvid[7:0];
+    assign seq_valid = seq_active_q;
+    assign seq_k     = msa_oh_q[0] | msa_oh_q[1] | msa_oh_q[26] | blk_oh_q[0] | be_v_q;
 
-    // MSA packet: 192-bit vector, MSB = first byte on the wire.
-    logic [191:0] msa_pkt;
-    assign msa_pkt = {msa_i.mvid[23:16], msa_i.mvid[15:8], msa_i.mvid[7:0],
-                      msa_i.htotal[15:8], msa_i.htotal[7:0],
-                      msa_i.vtotal[15:8], msa_i.vtotal[7:0],
-                      msa_i.hstart[15:8], msa_i.hstart[7:0],
-                      msa_i.vstart[15:8], msa_i.vstart[7:0],
-                      msa_i.hsync_width[15:8], msa_i.hsync_width[7:0],
-                      msa_i.vsync_width[15:8], msa_i.vsync_width[7:0],
-                      msa_i.hwidth[15:8],  msa_i.hwidth[7:0],
-                      msa_i.vheight[15:8], msa_i.vheight[7:0],
-                      msa_i.nvid[23:16], msa_i.nvid[15:8], msa_i.nvid[7:0],
-                      msa_i.misc0, msa_i.misc1};
+    wire [7:0] seq_g0 = ({8{msa_oh_q[0] | msa_oh_q[1]}} & DP_K_SS)         |
+                        ({8{msa_oh_q[2]}}               & msa_i.mvid[23:16])|
+                        ({8{msa_oh_q[3]}}               & msa_i.mvid[15:8]) |
+                        ({8{msa_oh_q[4] | blk_oh_q[2]}} & blank_b1);
+    wire [7:0] seq_g1 = ({8{msa_oh_q[5]}}               & msa_i.htotal[15:8])|
+                        ({8{msa_oh_q[6]}}               & msa_i.htotal[7:0]) |
+                        ({8{msa_oh_q[7]}}               & msa_i.vtotal[15:8])|
+                        ({8{msa_oh_q[8]}}               & msa_i.vtotal[7:0]);
+    wire [7:0] seq_g2 = ({8{msa_oh_q[9]}}               & msa_i.hstart[15:8])|
+                        ({8{msa_oh_q[10]}}              & msa_i.hstart[7:0]) |
+                        ({8{msa_oh_q[11]}}              & msa_i.vstart[15:8])|
+                        ({8{msa_oh_q[12]}}              & msa_i.vstart[7:0]);
+    wire [7:0] seq_g3 = ({8{msa_oh_q[13]}}              & msa_i.hsync_width[15:8])|
+                        ({8{msa_oh_q[14]}}              & msa_i.hsync_width[7:0]) |
+                        ({8{msa_oh_q[15]}}              & msa_i.vsync_width[15:8])|
+                        ({8{msa_oh_q[16]}}              & msa_i.vsync_width[7:0]);
+    wire [7:0] seq_g4 = ({8{msa_oh_q[17]}}              & msa_i.hwidth[15:8]) |
+                        ({8{msa_oh_q[18]}}              & msa_i.hwidth[7:0])  |
+                        ({8{msa_oh_q[19]}}              & msa_i.vheight[15:8])|
+                        ({8{msa_oh_q[20]}}              & msa_i.vheight[7:0]);
+    wire [7:0] seq_g5 = ({8{msa_oh_q[21]}}              & msa_i.nvid[23:16]) |
+                        ({8{msa_oh_q[22]}}              & msa_i.nvid[15:8])  |
+                        ({8{msa_oh_q[23]}}              & msa_i.nvid[7:0])   |
+                        ({8{msa_oh_q[24]}}              & msa_i.misc0);
+    wire [7:0] seq_g6 = ({8{msa_oh_q[25]}}              & msa_i.misc1)       |
+                        ({8{msa_oh_q[26]}}              & DP_K_SE)           |
+                        ({8{blk_oh_q[0]}}               & DP_K_BS)           |
+                        ({8{be_v_q}}                    & DP_K_BE);
+    assign seq_dat = ((seq_g0 | seq_g1) | (seq_g2 | seq_g3)) |
+                     ((seq_g4 | seq_g5) | seq_g6);
 
-    // BLANK burst secondary bytes (Mvid[7:0], Maud[7:0] placeholder).
-    logic [7:0] blank_b1, blank_b2;
-    assign blank_b1 = msa_i.mvid[7:0];
-    assign blank_b2 = 8'h00;
-
-    // Current sequencer symbol (combinational).
-    always_comb begin
-      seq_valid = 1'b0; seq_k = 1'b0; seq_dat = 8'h00;
-      case (seq_q)
-        Q_MSA: begin
-          seq_valid = 1'b1;
-          if (seq_idx_q < 6'd2) begin
-            seq_k = 1'b1; seq_dat = DP_K_SS;      // SS, SS
-          end else if (seq_idx_q == 6'd26) begin
-            seq_k = 1'b1; seq_dat = DP_K_SE;      // SE
-          end else begin
-            // data byte index d = idx-2 (0..23); byte d = pkt[(23-d)*8 +:8]
-            seq_dat = msa_pkt[(25 - seq_idx_q) * 8 +: 8];
-          end
-        end
-        Q_BLANK: begin
-          seq_valid = 1'b1;
-          case (seq_idx_q[1:0])
-            2'd0: begin seq_k = 1'b1; seq_dat = DP_K_BS; end   // BS
-            2'd1: begin seq_dat = 8'h00; end                  // VB-ID
-            2'd2: begin seq_dat = blank_b1; end               // Mvid[7:0]
-            default: begin seq_dat = blank_b2; end            // Maud[7:0]
-          endcase
-        end
-        Q_BE: begin
-          seq_valid = 1'b1;
-          seq_k = 1'b1; seq_dat = DP_K_BE;                    // BE
-        end
-        default: ;
-      endcase
-    end
-
+    // A146: split msa_oh_q[26:1] out of the multi-arm start case (bits 26:1 only
+    // shift or clear, never load!) so lt_mode_i != DP_LT_ACTIVE never broadcasts
+    // across 27+4+2 = 33 bits in one bundle!
+    wire mode_act_w  = (lt_mode_i == DP_LT_ACTIVE);
+    wire mode_tps1_w = (lt_mode_i == DP_LT_TPS1);
+    wire mode_tps2_w = (lt_mode_i == DP_LT_TPS2);
+    wire seq_end_w   = msa_oh_q[26] | blk_oh_q[3] | be_v_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        seq_q       <= Q_IDLE;
-        seq_idx_q   <= '0;
-        vs_p        <= 1'b0; de_p <= 1'b0;
+        vs_p        <= 1'b0;
+        de_p        <= 1'b0;
         msa_pulse_q <= 1'b0;
       end else begin
-        vs_p <= vs_i; de_p <= de_i;
-        msa_pulse_q <= 1'b0;
-        if (lt_mode_i != DP_LT_ACTIVE) begin
-          seq_q     <= Q_IDLE;
-          seq_idx_q <= '0;
-        end else begin
-          case (seq_q)
-            Q_IDLE: begin
-              seq_idx_q <= '0;
-              if (vs_rise)      seq_q <= Q_MSA;
-              else if (de_fall) seq_q <= Q_BLANK;
-              else if (de_rise) seq_q <= Q_BE;
-            end
-            Q_MSA: begin
-              if (seq_idx_q == 6'd26) begin
-                seq_q <= Q_IDLE; seq_idx_q <= '0; msa_pulse_q <= 1'b1;
-              end else seq_idx_q <= seq_idx_q + 6'd1;
-            end
-            Q_BLANK: begin
-              if (seq_idx_q == 6'd3) begin seq_q <= Q_IDLE; seq_idx_q <= '0; end
-              else                   seq_idx_q <= seq_idx_q + 6'd1;
-            end
-            Q_BE: begin
-              seq_q <= Q_IDLE; seq_idx_q <= '0;
-            end
-            default: seq_q <= Q_IDLE;
-          endcase
+        vs_p        <= vs_i;
+        de_p        <= de_i;
+        msa_pulse_q <= mode_act_w & msa_oh_q[26];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        msa_oh_q[0]  <= 1'b0;
+        blk_oh_q     <= '0;
+        be_v_q       <= 1'b0;
+        seq_active_q <= 1'b0;
+      end else if (!mode_act_w) begin
+        msa_oh_q[0]  <= 1'b0;
+        blk_oh_q     <= '0;
+        be_v_q       <= 1'b0;
+        seq_active_q <= 1'b0;
+      end else if (!seq_active_q) begin
+        if (vs_rise) begin
+          msa_oh_q[0]  <= 1'b1;
+          seq_active_q <= 1'b1;
+        end else if (de_fall) begin
+          blk_oh_q     <= 4'd1;
+          seq_active_q <= 1'b1;
+        end else if (de_rise) begin
+          be_v_q       <= 1'b1;
+          seq_active_q <= 1'b1;
         end
+      end else begin
+        msa_oh_q[0] <= 1'b0;
+        blk_oh_q    <= {blk_oh_q[2:0], 1'b0};
+        be_v_q      <= 1'b0;
+        if (seq_end_w) seq_active_q <= 1'b0;
+      end
+    end
+    for (genvar gm = 1; gm <= 26; gm++) begin : g_msa_ring
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)     msa_oh_q[gm] <= 1'b0;
+        else if (!mode_act_w) msa_oh_q[gm] <= 1'b0;
+        else             msa_oh_q[gm] <= seq_active_q & msa_oh_q[gm - 1];
       end
     end
 
     // ---------------------------------------------------------------
-    // Pixel byte queue (16 deep) + lane-phase striping.
+    // Pixel byte queue (16 deep, S-RL row-local genvar + S-SI SelectIncrement).
     // ---------------------------------------------------------------
-    localparam int unsigned PFIFO_D  = 16;
-    // Bit width needed to index the NumLanes-entry prd tap array.
+    localparam int unsigned PFIFO_D   = 16;
     localparam int unsigned PRD_IDX_W = (NumLanes > 1) ? $clog2(NumLanes) : 1;
-    logic [7:0] pfifo [0:PFIFO_D-1];
-    logic [3:0] wr_ptr_q, rd_ptr_q;
-    logic [4:0] cnt_q;
-    logic [3:0] lane_ph_q;
+    logic [7:0]  pfifo [0:PFIFO_D-1];
+    logic [15:0] wr_oh_q;
+    logic [15:0] rd_oh_q;
+    logic [4:0]  cnt_q;
+    logic [3:0]  lane_ph_q;
 
-    // de extension: hold pixel emission DE_TAIL cycles past the de_i falling
-    // edge so the FIFO's last line/frame tail drains while the receiver's
-    // delayed de window still captures it; nothing stale leaks into the next
-    // frame.  The bench derives the identical window from dp_de.
     localparam int unsigned DE_TAIL = 16;
     logic [4:0] de_tail_q;
-    wire de_ext = de_i || (de_tail_q != 5'd0);
+    wire de_ext = de_i | (|de_tail_q);
 
-    // lanes_act = min(active_lanes_i, NumLanes); emit_n = min(cnt, lanes_act)
+    logic [3:0] lanes_act_q;
     logic [3:0] lanes_act;
     logic [3:0] emit_n;
-    assign lanes_act = (active_lanes_i[2:0] > NumLanes[2:0]) ?
-                       NumLanes[2:0] : {1'b0, active_lanes_i[2:0]};
-    assign emit_n = (cnt_q < {1'b0, lanes_act}) ? cnt_q[3:0] : lanes_act;
+    assign lanes_act = lanes_act_q;
+    assign emit_n    = (cnt_q < {1'b0, lanes_act_q}) ? cnt_q[3:0] : lanes_act_q;
 
-    wire push_px = (lt_mode_i == DP_LT_ACTIVE) && de_i &&
-                   (cnt_q <= (PFIFO_D - 3));
-    // Emit drains the pixel FIFO for the whole de_ext window (active video
-    // plus the post-de tail), so the last pixel of every line/frame is emitted
-    // while the receiver still samples it as video.
-    wire emit_px = (lt_mode_i == DP_LT_ACTIVE) && !seq_valid && de_ext;
+    wire push_px = mode_act_w & de_i & ~(cnt_q[4] | (&cnt_q[3:1]));
+    wire emit_px = mode_act_w & ~seq_valid & de_ext;
 
-    // pfifo read taps: next NumLanes bytes from rd_ptr (circular, mod16).
+    // A104 one-hot masked-OR FIFO read: when rd_oh_q[k]==1, lane gj reads pfifo[(k + gj) & 15]!
     logic [7:0] prd [0:NumLanes-1];
     for (genvar gj = 0; gj < NumLanes; gj++) begin : gen_prd
-      assign prd[gj] = pfifo[(rd_ptr_q + gj) & 4'hF];
+      wire [7:0] rg0 = ({8{rd_oh_q[0]}}  & pfifo[(0  + gj) & 15]) |
+                       ({8{rd_oh_q[1]}}  & pfifo[(1  + gj) & 15]) |
+                       ({8{rd_oh_q[2]}}  & pfifo[(2  + gj) & 15]) |
+                       ({8{rd_oh_q[3]}}  & pfifo[(3  + gj) & 15]);
+      wire [7:0] rg1 = ({8{rd_oh_q[4]}}  & pfifo[(4  + gj) & 15]) |
+                       ({8{rd_oh_q[5]}}  & pfifo[(5  + gj) & 15]) |
+                       ({8{rd_oh_q[6]}}  & pfifo[(6  + gj) & 15]) |
+                       ({8{rd_oh_q[7]}}  & pfifo[(7  + gj) & 15]);
+      wire [7:0] rg2 = ({8{rd_oh_q[8]}}  & pfifo[(8  + gj) & 15]) |
+                       ({8{rd_oh_q[9]}}  & pfifo[(9  + gj) & 15]) |
+                       ({8{rd_oh_q[10]}} & pfifo[(10 + gj) & 15]) |
+                       ({8{rd_oh_q[11]}} & pfifo[(11 + gj) & 15]);
+      wire [7:0] rg3 = ({8{rd_oh_q[12]}} & pfifo[(12 + gj) & 15]) |
+                       ({8{rd_oh_q[13]}} & pfifo[(13 + gj) & 15]) |
+                       ({8{rd_oh_q[14]}} & pfifo[(14 + gj) & 15]) |
+                       ({8{rd_oh_q[15]}} & pfifo[(15 + gj) & 15]);
+      assign prd[gj] = (rg0 | rg1) | (rg2 | rg3);
     end
 
-    // Per-lane symbol source (combinational), then registered chains.
-    logic        src_k  [0:NumLanes-1];
-    logic [7:0]  src_b  [0:NumLanes-1];
-    logic        scr_k  [0:NumLanes-1];
-    logic [7:0]  scr_b  [0:NumLanes-1];
-    logic [9:0]  enc_sym[0:NumLanes-1];
-    // Observability taps delayed to match the 8b10b register so that
-    // lane_k_o/lane_byte_o describe the same source symbol as lane_sym_o.
-    logic        scr_k_q[0:NumLanes-1];
-    logic [7:0]  scr_b_q[0:NumLanes-1];
+    logic        src_k   [0:NumLanes-1];
+    logic [7:0]  src_b   [0:NumLanes-1];
+    logic        scr_k   [0:NumLanes-1];
+    logic [7:0]  scr_b   [0:NumLanes-1];
+    logic        scr_k_q [0:NumLanes-1];
+    logic [7:0]  scr_b_q [0:NumLanes-1];
+    logic [9:0]  enc_sym [0:NumLanes-1];
     logic [NumLanes-1:0] enc_rd, enc_kerr;
-    logic [3:0]  tps2_idx_q;
+    // S-RL: 10-bit one-hot TPS2 pattern ring (eliminates 4-bit ==9 + +1 cone).
+    logic [9:0] tps2_oh_q;
 
-    // Scramble enable: on for IDLE and ACTIVE, off for TPS1/TPS2.
-    wire scramble_en = (lt_mode_i == DP_LT_ACTIVE) || (lt_mode_i == DP_LT_IDLE);
+    wire scramble_en = (lt_mode_i == DP_LT_ACTIVE) | (lt_mode_i == DP_LT_IDLE);
 
-    // lane_ph advance: (lane_ph + emit_n) mod lanes_act (one subtract).
-    logic [3:0] ph_sum, lane_next;
-    assign ph_sum    = lane_ph_q + emit_n;
-    assign lane_next = (ph_sum >= lanes_act) ? (ph_sum - lanes_act) : ph_sum;
+    // SelectIncrement (A88/A91): precompute all constant-offset candidates off
+    // lane_ph_q and cnt_q directly at Q, then select with emit_n (<= 7.0 FO4!).
+    logic [3:0] ph_cand [0:4];
+    for (genvar gk = 0; gk <= 4; gk++) begin : g_ph_cand
+      wire [4:0] s = {1'b0, lane_ph_q} + 5'(gk);
+      wire [4:0] w = s - {1'b0, lanes_act_q};
+      assign ph_cand[gk] = w[4] ? s[3:0] : w[3:0];
+    end
+    logic [3:0] lane_next;
+    always_comb begin
+      unique case (emit_n[2:0])
+        3'd0:    lane_next = ph_cand[0];
+        3'd1:    lane_next = ph_cand[1];
+        3'd2:    lane_next = ph_cand[2];
+        3'd3:    lane_next = ph_cand[3];
+        default: lane_next = ph_cand[4];
+      endcase
+    end
 
-    // next cnt: push adds 3, emit removes emit_n (only while emitting).
-    logic [4:0] cnt_next;
-    assign cnt_next = cnt_q + (push_px ? 5'd3 : 5'd0) -
-                      (emit_px ? {1'b0, emit_n} : 5'd0);
+    wire [4:0] cnt_p3 = cnt_q + 5'd3;
+    wire [4:0] cnt_p2 = cnt_q + 5'd2;
+    wire [4:0] cnt_p1 = cnt_q + 5'd1;
+    wire [4:0] cnt_m1 = cnt_q - 5'd1;
+    wire [4:0] cnt_m2 = cnt_q - 5'd2;
+    wire [4:0] cnt_m3 = cnt_q - 5'd3;
+    wire [4:0] cnt_m4 = cnt_q - 5'd4;
+    logic [4:0] cnt_only_emit, cnt_push_emit, cnt_next;
+    always_comb begin
+      unique case (emit_n[2:0])
+        3'd0:    begin cnt_only_emit = cnt_q;  cnt_push_emit = cnt_p3; end
+        3'd1:    begin cnt_only_emit = cnt_m1; cnt_push_emit = cnt_p2; end
+        3'd2:    begin cnt_only_emit = cnt_m2; cnt_push_emit = cnt_p1; end
+        3'd3:    begin cnt_only_emit = cnt_m3; cnt_push_emit = cnt_q;  end
+        default: begin cnt_only_emit = cnt_m4; cnt_push_emit = cnt_m1; end
+      endcase
+      unique case ({push_px, emit_px})
+        2'b10:   cnt_next = cnt_p3;
+        2'b01:   cnt_next = cnt_only_emit;
+        2'b11:   cnt_next = cnt_push_emit;
+        default: cnt_next = cnt_q;
+      endcase
+    end
+    logic [15:0] rd_oh_next;
+    always_comb begin
+      unique case (emit_n[2:0])
+        3'd0:    rd_oh_next = rd_oh_q;
+        3'd1:    rd_oh_next = {rd_oh_q[14:0], rd_oh_q[15]};
+        3'd2:    rd_oh_next = {rd_oh_q[13:0], rd_oh_q[15:14]};
+        3'd3:    rd_oh_next = {rd_oh_q[12:0], rd_oh_q[15:13]};
+        default: rd_oh_next = {rd_oh_q[11:0], rd_oh_q[15:12]};
+      endcase
+    end
 
     assign msa_sent_o = msa_pulse_q;
 
@@ -243,15 +293,17 @@ module g6lc_dp_stream
         // ---- default: mode pattern / fill -------------------------
         src_k[gj] = 1'b0;
         src_b[gj] = 8'h00;
-        if (lt_mode_i == DP_LT_TPS1) begin
+        if (mode_tps1_w) begin
           src_b[gj] = DP_D10_2;
-        end else if (lt_mode_i == DP_LT_TPS2) begin
-          case (tps2_idx_q)
-            4'd0, 4'd2: begin src_k[gj]=1'b1; src_b[gj]=DP_K_BS;   end
-            4'd1, 4'd3: begin src_b[gj]=DP_D11_6;                  end
-            default:    begin src_b[gj]=DP_D10_2;                  end
-          endcase
-        end else if (lt_mode_i == DP_LT_ACTIVE) begin
+        end else if (mode_tps2_w) begin
+          if (tps2_oh_q[0] | tps2_oh_q[2]) begin
+            src_k[gj] = 1'b1; src_b[gj] = DP_K_BS;
+          end else if (tps2_oh_q[1] | tps2_oh_q[3]) begin
+            src_b[gj] = DP_D11_6;
+          end else begin
+            src_b[gj] = DP_D10_2;
+          end
+        end else if (mode_act_w) begin
           if (seq_valid) begin
             src_k[gj] = seq_k; src_b[gj] = seq_dat;
           end else if (emit_px) begin
@@ -265,7 +317,6 @@ module g6lc_dp_stream
             src_b[gj] = 8'h00;     // hblank/vblank fill (FIFO empty)
           end
         end
-        // IDLE: src stays 0x00 data (scrambled below)
       end
 
       // ---- per-lane scrambler -> 8b10b ---------------------------
@@ -281,47 +332,70 @@ module g6lc_dp_stream
       );
     end
 
-    // Registered lane outputs (the encode chain is already registered).
+    // S-RL (A135) + A104 one-hot masked-OR row-local pfifo entries (<= 7.5 FO4!).
+    for (genvar ge = 0; ge < PFIFO_D; ge++) begin : g_pfifo
+      localparam int unsigned IDX_G = (ge + 15) & 15;
+      localparam int unsigned IDX_B = (ge + 14) & 15;
+      wire       hit_e = wr_oh_q[ge] | wr_oh_q[IDX_G] | wr_oh_q[IDX_B];
+      wire [7:0] wd_e  = ({8{wr_oh_q[ge]}}    & r_i) |
+                         ({8{wr_oh_q[IDX_G]}} & g_i) |
+                         ({8{wr_oh_q[IDX_B]}} & b_i);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)              pfifo[ge] <= 8'h00;
+        else if (push_px & hit_e) pfifo[ge] <= wd_e;
+      end
+    end
+
+    for (genvar gl = 0; gl < NumLanes; gl++) begin : g_lane_reg
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          scr_k_q[gl]     <= 1'b0;
+          scr_b_q[gl]     <= 8'h00;
+          lane_sym_o[gl]  <= '0;
+          lane_k_o[gl]    <= 1'b0;
+          lane_byte_o[gl] <= 8'h00;
+        end else begin
+          scr_k_q[gl]     <= scr_k[gl];
+          scr_b_q[gl]     <= scr_b[gl];
+          lane_sym_o[gl]  <= enc_sym[gl];
+          lane_k_o[gl]    <= scr_k_q[gl];
+          lane_byte_o[gl] <= scr_b_q[gl];
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) lanes_act_q <= NumLanes[3:0];
+      else lanes_act_q <= ({1'b0, active_lanes_i[2:0]} > NumLanes[3:0])
+                          ? NumLanes[3:0] : {1'b0, active_lanes_i[2:0]};
+    end
+    for (genvar gt = 0; gt < 10; gt++) begin : g_tps2_ring
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)          tps2_oh_q[gt] <= (gt == 0);
+        else if (mode_tps2_w) tps2_oh_q[gt] <= tps2_oh_q[(gt + 9) % 10];
+        else                  tps2_oh_q[gt] <= (gt == 0);
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)         de_tail_q <= '0;
+      else if (de_i)       de_tail_q <= 5'(DE_TAIL);
+      else if (|de_tail_q) de_tail_q <= de_tail_q - 5'd1;
+    end
+
+    wire emit_adv_w = emit_px & (|emit_n);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        for (int l = 0; l < NumLanes; l++) begin
-          scr_k_q[l]    <= 1'b0;
-          scr_b_q[l]    <= 8'h00;
-          lane_sym_o[l] <= '0;
-          lane_k_o[l]   <= 1'b0;
-          lane_byte_o[l]<= 8'h00;
-        end
-        wr_ptr_q   <= '0; rd_ptr_q <= '0; cnt_q <= '0; lane_ph_q <= '0;
-        tps2_idx_q <= '0; de_tail_q <= '0;
+        wr_oh_q   <= 16'h0001;
+        rd_oh_q   <= 16'h0001;
+        cnt_q     <= '0;
+        lane_ph_q <= '0;
       end else begin
-        for (int l = 0; l < NumLanes; l++) begin
-          scr_k_q[l]    <= scr_k[l];
-          scr_b_q[l]    <= scr_b[l];
-          lane_sym_o[l] <= enc_sym[l];
-          lane_k_o[l]   <= scr_k_q[l];
-          lane_byte_o[l]<= scr_b_q[l];
-        end
-        // TPS2 pattern index free-runs mod-10 in TPS2, held at 0 elsewhere.
-        if (lt_mode_i == DP_LT_TPS2)
-          tps2_idx_q <= (tps2_idx_q == 4'd9) ? 4'd0 : tps2_idx_q + 4'd1;
-        else
-          tps2_idx_q <= '0;
-
-        // Pixel queue push (r,g,b order) and emit (pop emit_n).
-        if (push_px) begin
-          pfifo[wr_ptr_q]                 <= r_i;
-          pfifo[(wr_ptr_q + 4'd1) & 4'hF] <= g_i;
-          pfifo[(wr_ptr_q + 4'd2) & 4'hF] <= b_i;
-          wr_ptr_q <= wr_ptr_q + 4'd3;
-        end
-        if (emit_px && (emit_n != 4'd0)) begin
-          rd_ptr_q  <= rd_ptr_q + emit_n;
+        if (push_px)    wr_oh_q <= {wr_oh_q[12:0], wr_oh_q[15:13]};
+        if (emit_adv_w) begin
+          rd_oh_q   <= rd_oh_next;
           lane_ph_q <= lane_next;
         end
         cnt_q <= cnt_next;
-        // de tail: reload while de_i is high, count down after it falls.
-        if (de_i)            de_tail_q <= 5'(DE_TAIL);
-        else if (de_tail_q != 5'd0) de_tail_q <= de_tail_q - 5'd1;
       end
     end
 

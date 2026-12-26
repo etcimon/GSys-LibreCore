@@ -5299,6 +5299,26 @@ package g6lc_apu_cfg_pkg;
   endfunction
   localparam apu_cfg_t ApuVenusMax = apu_venus_max_cfg();
 
+  // hyp8 8-FO4 SoC/testharness preset: hartless OpenSBI-root-domain Venus 1.4
+  // profile (legal on 1x1 scalar, 1x2 SMT2, and 4x2 MC hyp8 targets without
+  // reserving a firmware hart or DRAM hole) with the full streaming raster/ROP/
+  // depth/blend/rcache feature stack enabled.
+  function automatic apu_cfg_t apu_hyp8_venus_cfg();
+    apu_cfg_t c;
+    c               = ApuVenusMax;
+    c.QuadPipeEn    = 1'b1;
+    c.InterpAheadEn = 1'b1;
+    c.RopPipeEn     = 1'b1;
+    c.RopBlendEn    = 1'b1;
+    c.DepthPipeEn   = 1'b1;
+    c.TileFineEn    = 1'b1;
+    c.BatPipeEn     = 1'b1;
+    c.TileRcacheEn  = 1'b1;
+    c.PrimEarlyEn   = 1'b1;
+    return c;
+  endfunction
+  localparam apu_cfg_t ApuHyp8Venus = apu_hyp8_venus_cfg();
+
   function automatic bit pow2(input int unsigned v);
     return (v != 0) && ((v & (v - 1)) == 0);
   endfunction

@@ -309,7 +309,7 @@ module g6lc_apu_vnfront
       // Parked in the pool's size[63:32] = {base>>6, words}; the
       // record-store capacity keeps size[31:0].
       StDPoolFlC, StDPoolFlF, StDPoolRsF,
-      StFlRdNC, StFlSc, StFlScC, StFlWrC, StFlHit, StFlMiss, StFlIns,
+      StFlRdNC, StFlSc, StFlScC, StFlScDec, StFlWrC, StFlHit, StFlMiss, StFlIns,
       StDsFPl, StDsFLay, StDsFNs, StDsFRet,
       // §7b: payload machinery
       StOpReq, StOpCpl, StStgRd, StStgCap,
@@ -619,6 +619,7 @@ module g6lc_apu_vnfront
     logic [63:0]         cp_src_q, cp_dsid_q; // src/dst set ids
     logic [31:0]         cp_sb_q, cp_sa_q, cp_db_q, cp_da_q, cp_n_q;
     logic [24:0]         cp_sbase_q, cp_dbase_q;  // word indices
+    logic [31:0]         cp_scur_q,  cp_dcur_q;   // A136 +8B incremental beat cursors
     logic [19:0]         cp_soff_q, cp_doff_q;
     logic [15:0]         cp_scnt_q, cp_dcnt2_q;
     logic [3:0]          cp_b_q;       // 8-byte beat cursor
@@ -915,6 +916,8 @@ module g6lc_apu_vnfront
     logic [7:0]          fl_i_q;       // scan cursor
     logic [7:0]          fl_hit_q;     // alloc hit / first dead slot
     logic [15:0]         fl_off_q, fl_len_q;  // extent in 32 B units
+    logic [15:0]         fl_eoff_s_q, fl_elen_s_q;
+    logic [16:0]         fl_eend_s_q, fl_end_s_q;
     logic                fl_sig_q;     // 0=alloc scan, 1=free insert
     logic                fl_bump_q;    // set extent came from the list
     logic                fl_live_q;    // scan saw a live extent
@@ -1240,86 +1243,58 @@ module g6lc_apu_vnfront
     wire [4:0]  gp_sc_sta_n = (gp_sca_q && !gp_scdyn_q) ? gp_sc_n_q : 5'd0;
     wire        gp_mvp_w    = (gp_vp_sta_n > 5'd1) || (gp_sc_sta_n > 5'd1);
     wire [15:0] gp_pay_words_w = gp_mvp_w ? 16'd240 : 16'd72;
+    // A22 + A146 flat unique-case LUT (replaces 20-deep serial if/if priority chain!)
     function automatic logic [31:0] gp_pay_w(input logic [7:0] i);
-      if (i == 7'd0)
-        return {gp_fsm_q, gp_top_q, gp_nattr_q[3:0], gp_nbind_q,
-                gp_re_q, gp_fdep_q, gp_late_q, gp_cull_q, gp_ff_q, 1'b1};
-      if (i < 7'd17)
-        return {10'h0, gp_bnd_q[4'(i - 7'd1)]};
-      if (i < 7'd25)
-        return gp_atr_q[3'(i - 7'd17)];
-      if (i == 7'd25)
-        // [31] = gp_bary_q (FS declares BaryCoord*KHR → rast emits the
-        // 24 B barycentric payload at FS-in record +144); [23] = gp_vsf_q
-        // (TP5 VS-side-effect flag); [30:24] = Vulkan 1.4
-        // depthClampZeroOne, depthClipNegOne, MSAA samples, sampleShading,
-        // alphaToCoverage, alphaToOne
-        return {gp_bary_q, gp_a2o_q, gp_a2c_q, gp_ssh_q, gp_msaa_q,
-                gp_dclip_neg1_q, gp_dcl_z01_q, gp_vsf_q, gp_lop_q, gp_loe_q,
-                gp_sca_q && !gp_scdyn_q, gp_vpa_q && !gp_vpdyn_q,
-                gp_dcl_q, gp_natt_q[2:0], gp_rsd_q, gp_poly_q, gp_sten_q, gp_dbe_q,
-                gp_dcmp_q, gp_dbn_q, gp_bcdyn_q, gp_dwr_q, gp_dte_q};
-      if (i < 7'd30)
-        return gp_blend_q[2'(i - 7'd26)];
-      if (i < 7'd34)
-        return gp_bconst_q[2'(i - 7'd30)];
-      if (i < 7'd40)
-        return gp_vp_q[3'(i - 7'd34)];
-      if (i < 7'd44)
-        return gp_sc_q[2'(i - 7'd40)];
-      // G3b-ii: per-stage module descriptors for cmdexec's residency
-      // resolve — {handle}, then the parked pCode {chunk,words}
-      if (i == 7'd44) return gp_mh0_q;
-      if (i == 7'd45) return gp_mc0_q;
-      if (i == 7'd46) return gp_mh1_q;
-      if (i == 7'd47) return gp_mc1_q;
-      if (i == 7'd48) return gp_dbc_q;
-      if (i == 7'd49) return gp_dbk_q;
-      if (i == 7'd50) return gp_dbs_q;
-      if (i == 7'd51) return {8'h0, gp_sfr_q, gp_sfw_q, gp_sfm_q};
-      if (i == 7'd52)
-        return {20'h0, gp_sfc_q, gp_sfp_q, gp_sfd_q, gp_sff_q};
-      if (i == 7'd53) return {8'h0, gp_sbr_q, gp_sbw_q, gp_sbm_q};
-      if (i == 7'd54)
-        return {20'h0, gp_sbc_q, gp_sbp_q, gp_sbd_q, gp_sbf_q};
-      if (i == 7'd55) return gp_dbmin_q;
-      if (i == 7'd56) return gp_dbmax_q;
-      // 8-colour-attachment extension: blend states for colour
-      // attachments 4..7 ride words w57..60
-      if (i >= 7'd57 && i <= 7'd60)
-        return gp_blend_q[3'(i - 7'd53)];
-      // P4 Vulkan 1.4 draw-state extension: w61 = 24-bit per-field
-      // dynamic state mask + lgpt vs_ptsz at [24]; w62..69 = vertex
-      // attributes 8..15.
-      if (i == 7'd61)
-        // [25] = gp_pcoord_q (FS declares PointCoord → rast emits the
-        // 8 B {s,t} vec2 at FS-in record +168); [24] = gp_pts_q (VS
-        // writes gl_PointSize); [23:0] = per-field dynamic mask
-        return {6'h0, gp_pcoord_q, gp_pts_q, gp_dynmask_q};
-      if (i >= 7'd62 && i <= 7'd69)
-        return gp_atr_q[4'(i - 7'd54)];
-      // w70 = static VkPipelineRasterizationStateCreateInfo.lineWidth
-      // f32 bits — cmdexec seeds rd_q.line_width from it (dynamic
-      // VK_DYNAMIC_STATE_LINE_WIDTH still overrides via dyn_lw_q)
-      if (i == 8'd70)
-        return gp_lw_q;
-      // w71 = {22'h0, sc_static_n[9:5], vp_static_n[4:0]} — the static
-      // element counts cmdexec uses to gate the multi-viewport fetch
-      if (i == 8'd71)
-        return {22'h0, gp_sc_sta_n, gp_vp_sta_n};
-      // w72..79 pad to the 16-word ObjPay line boundary at w80
-      if (i >= 8'd72 && i < 8'd80)
+      if (i[7]) begin
+        if (i < 8'd176) return gp_vp_arr_q[gp_pv_q][gp_ps_q];
+        if (i <= 8'd239) return gp_sc_arr_q[4'((i - 8'd176) >> 2)][2'(i - 8'd176)];
         return 32'h0;
-      // w80..175 = static VkViewport[16] f32[6] — streamed through the
-      // {gp_pv_q,gp_ps_q} counters (avoids a combinational /6 %6); the
-      // counters step once per written word in StGpPayWd
-      if (i >= 8'd80 && i < 8'd176)
-        return gp_vp_arr_q[gp_pv_q][gp_ps_q];
-      // w176..239 = static VkRect2D[16] i32[4] — pure function of i:
-      // element = (i-176)>>2, field = (i-176)[1:0] (shifts, no divide)
-      if (i >= 8'd176 && i <= 8'd239)
-        return gp_sc_arr_q[4'((i - 8'd176) >> 2)][2'(i - 8'd176)];
-      return '0;
+      end
+      unique case (i[6:0])
+        7'd0:  return {gp_fsm_q, gp_top_q, gp_nattr_q[3:0], gp_nbind_q,
+                       gp_re_q, gp_fdep_q, gp_late_q, gp_cull_q, gp_ff_q, 1'b1};
+        7'd1,  7'd2,  7'd3,  7'd4,  7'd5,  7'd6,  7'd7,  7'd8,
+        7'd9,  7'd10, 7'd11, 7'd12, 7'd13, 7'd14, 7'd15, 7'd16:
+               return {10'h0, gp_bnd_q[4'(i[6:0] - 7'd1)]};
+        7'd17, 7'd18, 7'd19, 7'd20, 7'd21, 7'd22, 7'd23, 7'd24:
+               return gp_atr_q[3'(i[6:0] - 7'd17)];
+        7'd25: return {gp_bary_q, gp_a2o_q, gp_a2c_q, gp_ssh_q, gp_msaa_q,
+                       gp_dclip_neg1_q, gp_dcl_z01_q, gp_vsf_q, gp_lop_q, gp_loe_q,
+                       gp_sca_q && !gp_scdyn_q, gp_vpa_q && !gp_vpdyn_q,
+                       gp_dcl_q, gp_natt_q[2:0], gp_rsd_q, gp_poly_q, gp_sten_q, gp_dbe_q,
+                       gp_dcmp_q, gp_dbn_q, gp_bcdyn_q, gp_dwr_q, gp_dte_q};
+        7'd26, 7'd27, 7'd28, 7'd29:
+               return gp_blend_q[2'(i[6:0] - 7'd26)];
+        7'd30, 7'd31, 7'd32, 7'd33:
+               return gp_bconst_q[2'(i[6:0] - 7'd30)];
+        7'd34, 7'd35, 7'd36, 7'd37, 7'd38, 7'd39:
+               return gp_vp_q[3'(i[6:0] - 7'd34)];
+        7'd40, 7'd41, 7'd42, 7'd43:
+               return gp_sc_q[2'(i[6:0] - 7'd40)];
+        7'd44: return gp_mh0_q;
+        7'd45: return gp_mc0_q;
+        7'd46: return gp_mh1_q;
+        7'd47: return gp_mc1_q;
+        7'd48: return gp_dbc_q;
+        7'd49: return gp_dbk_q;
+        7'd50: return gp_dbs_q;
+        7'd51: return {8'h0, gp_sfr_q, gp_sfw_q, gp_sfm_q};
+        7'd52: return {20'h0, gp_sfc_q, gp_sfp_q, gp_sfd_q, gp_sff_q};
+        7'd53: return {8'h0, gp_sbr_q, gp_sbw_q, gp_sbm_q};
+        7'd54: return {20'h0, gp_sbc_q, gp_sbp_q, gp_sbd_q, gp_sbf_q};
+        7'd55: return gp_dbmin_q;
+        7'd56: return gp_dbmax_q;
+        7'd57, 7'd58, 7'd59, 7'd60:
+               return gp_blend_q[3'(i[6:0] - 7'd53)];
+        7'd61: return {6'h0, gp_pcoord_q, gp_pts_q, gp_dynmask_q};
+        7'd62, 7'd63, 7'd64, 7'd65, 7'd66, 7'd67, 7'd68, 7'd69:
+               return gp_atr_q[4'(i[6:0] - 7'd54)];
+        7'd70: return gp_lw_q;
+        7'd71: return {22'h0, gp_sc_sta_n, gp_vp_sta_n};
+        7'd72, 7'd73, 7'd74, 7'd75, 7'd76, 7'd77, 7'd78, 7'd79:
+               return 32'h0;
+        default: return gp_vp_arr_q[gp_pv_q][gp_ps_q];
+      endcase
     endfunction
     // wire format -> device id, or 8'hFF unsupported
     function automatic logic [7:0] f_img_fmt(input logic [31:0] f);
@@ -1878,6 +1853,24 @@ module g6lc_apu_vnfront
     wire [31:0] upd_bl_off_w  = f_mul12_32(imw_lstride_w, {1'b0, upd_vw_q[61], upd_vw_q[45:36]});
     wire [31:0] upd_ac_sz_w   = f_mul12_32(imw_lstride_w, {upd_vw_q[63:62], upd_vw_q[55:46]});
 
+    // Hoisted combinational helpers for StDslFszC, StDslWrC, and StDSetSize
+    // (eliminates blocking automatic locals inside always_ff so sv-timing
+    // preserves independent-LHS bundle classification across the whole FSM).
+    wire [15:0] dsl_fsz_fc_w     = dsl_bf_w ? stg_word_q[15:0] : 16'h0;
+    wire [31:0] dsl_fsz_epay_w   = 32'(op_q.pay_words) -
+                                   (dsl_bf_w ? (32'(dsl_fsz_fc_w) + 32'd1) : 32'd0);
+    wire [31:0] dsl_imm1_x2_w    = {op_q.imm[1][30:0], 1'b0};
+    wire [31:0] dsl_imm1_x5_w    = {op_q.imm[1][29:0], 2'b00} + op_q.imm[1];
+    wire        dsl_fsz_hasimm_w = dsl_fsz_epay_w > dsl_imm1_x5_w;
+    wire [31:0] dsl_fsz_words_w  = dsl_fsz_hasimm_w
+                                   ? (32'd1 + dsl_fsz_epay_w - dsl_imm1_x2_w)
+                                   : (32'd1 + dsl_imm1_x2_w);
+    wire        dsl_wrc_dyn_w    = (dsl_t_q == 8'd8) || (dsl_t_q == 8'd9);
+    wire [15:0] dset_vmin_w      = (ds_vact_q > 32'(ds_lvb_max_q))
+                                   ? ds_lvb_max_q : ds_vact_q[15:0];
+    wire [15:0] dset_vdiff_w     = ds_lvb_max_q - dset_vmin_w;
+    wire [15:0] dset_vbytes_w    = {dset_vdiff_w[10:0], 5'b0};
+
     // ---- sequential ---------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -1965,6 +1958,7 @@ module g6lc_apu_vnfront
         cp_sb_q <= '0; cp_sa_q <= '0; cp_db_q <= '0;
         cp_da_q <= '0; cp_n_q <= '0;
         cp_sbase_q <= '0; cp_dbase_q <= '0;
+        cp_scur_q  <= '0; cp_dcur_q  <= '0;
         cp_soff_q <= '0; cp_doff_q <= '0;
         cp_scnt_q <= '0; cp_dcnt2_q <= '0; cp_b_q <= '0;
         cp_dhnd_q <= '0;
@@ -2047,6 +2041,7 @@ module g6lc_apu_vnfront
         cbd_wi_q <= '0; cb_prv_q <= '0; cb_nxt_q <= '0;
         fl_base_q <= '0; fl_n_q <= '0; fl_i_q <= '0;
         fl_hit_q <= '0; fl_off_q <= '0; fl_len_q <= '0;
+        fl_eoff_s_q <= '0; fl_elen_s_q <= '0; fl_eend_s_q <= '0; fl_end_s_q <= '0;
         fl_sig_q <= 1'b0; ds_olen_q <= '0; fl_live_q <= 1'b0;
         exec_w_q <= EXEC_W_ZERO;
         ex_fence_clr_o <= '0;
@@ -3887,15 +3882,24 @@ module g6lc_apu_vnfront
           StFlScC: begin
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               state_q <= fl_sig_q ? StDsFNs : StFlMiss;
-            end else if (!fl_sig_q) begin
-              if (fl_elen_w != 16'h0) fl_live_q <= 1'b1;
-              if (fl_elen_w != 16'h0 && fl_elen_w >= fl_len_q) begin
+            end else begin
+              fl_eoff_s_q <= fl_eoff_w;
+              fl_elen_s_q <= fl_elen_w;
+              fl_eend_s_q <= {1'b0, fl_eoff_w} + {1'b0, fl_elen_w};
+              fl_end_s_q  <= {1'b0, fl_off_q}  + {1'b0, fl_len_q};
+              state_q     <= StFlScDec;
+            end
+          end
+          StFlScDec: begin
+            if (!fl_sig_q) begin
+              if (fl_elen_s_q != 16'h0) fl_live_q <= 1'b1;
+              if (fl_elen_s_q != 16'h0 && fl_elen_s_q >= fl_len_q) begin
                 fl_hit_q  <= fl_i_q;
-                fl_off_q  <= fl_eoff_w;
+                fl_off_q  <= fl_eoff_s_q;
                 opr_q     <= '{op: APU_OBJPAY_OP_WRITE,
                               addr: fl_base_q + 32'd1 + 32'(fl_i_q),
-                              wdata: {16'(fl_eoff_w + fl_len_q),
-                                      16'(fl_elen_w - fl_len_q)},
+                              wdata: {16'(fl_eoff_s_q + fl_len_q),
+                                      16'(fl_elen_s_q - fl_len_q)},
                               default: '0};
                 fl_ret_q  <= StFlHit;
                 state_q   <= StOpReq;
@@ -3905,16 +3909,14 @@ module g6lc_apu_vnfront
                 state_q <= StFlSc;
               end
             end else begin
-              if (fl_elen_w == 16'h0) begin
+              if (fl_elen_s_q == 16'h0) begin
                 if (fl_hit_q == 8'hFF) fl_hit_q <= fl_i_q;
                 fl_i_q  <= fl_i_q + 8'd1;
                 state_q <= StFlSc;
-              end else if ({16'h0, fl_eoff_w} + {16'h0, fl_elen_w} ==
-                           {16'h0, fl_off_q} ||
-                           {16'h0, fl_off_q} + {16'h0, fl_len_q} ==
-                           {16'h0, fl_eoff_w}) begin
-                fl_off_q  <= fl_eoff_w < fl_off_q ? fl_eoff_w : fl_off_q;
-                fl_len_q  <= fl_len_q + fl_elen_w;
+              end else if ((fl_eend_s_q == {1'b0, fl_off_q}) ||
+                           (fl_end_s_q  == {1'b0, fl_eoff_s_q})) begin
+                fl_off_q  <= fl_eoff_s_q < fl_off_q ? fl_eoff_s_q : fl_off_q;
+                fl_len_q  <= fl_len_q + fl_elen_s_q;
                 opr_q     <= '{op: APU_OBJPAY_OP_WRITE,
                               addr: fl_base_q + 32'd1 + 32'(fl_i_q),
                               wdata: 32'h0, default: '0};
@@ -5119,21 +5121,11 @@ module g6lc_apu_vnfront
           // records alone.  stg_word_q is pay[0]=struct bindingCount on
           // the dsl_bf_w path; the no-prefix entry leaves it unused.
           StDslFszC: begin
-            automatic logic [15:0]  fc   = dsl_bf_w ? stg_word_q[15:0]
-                                                  : 16'h0;
-            automatic logic [31:0]  epay = 32'(op_q.pay_words) -
-                                            (dsl_bf_w ? 32'(fc) + 32'd1
-                                                     : 32'd0);
-            automatic logic        hasimm = epay > 32'(5*op_q.imm[1]);
-            dsl_fcnt_q   <= fc;
-            dsl_hasimm_q <= hasimm;
-            op_words_q   <= hasimm
-                ? 16'd1 + 16'(epay) - 2*16'(op_q.imm[1])
-                : 16'd1 + 2*16'(op_q.imm[1]);
+            dsl_fcnt_q   <= dsl_fsz_fc_w;
+            dsl_hasimm_q <= dsl_fsz_hasimm_w;
+            op_words_q   <= dsl_fsz_words_w[15:0];
             opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                          words: hasimm
-                              ? 32'd1 + epay - 2*32'(op_q.imm[1])
-                              : 32'd1 + 2*32'(op_q.imm[1]),
+                          words: dsl_fsz_words_w,
                           default: '0};
             op_ret_q <= StPayAlcCpl;
             state_q  <= StOpReq;
@@ -5247,7 +5239,6 @@ module g6lc_apu_vnfront
             state_q  <= StOpReq;
           end
           StDslWrC: begin
-            automatic logic dyn = dsl_t_q == 8'd8 || dsl_t_q == 8'd9;
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
               state_q  <= StRep;
@@ -5260,11 +5251,11 @@ module g6lc_apu_vnfront
               dsl_hash_q <= fnv1a_w(
                   dsl_hash_q,
                   {dsl_b_q[15:8], dsl_off_q[11:0],
-                   dsl_t_q == 8'd8 || dsl_t_q == 8'd9,
+                   dsl_wrc_dyn_w,
                    dsl_imm_q, 6'b0, dsl_dn_q[3:0]});
               dsl_off_q  <= dsl_off_q + 20'(dsl_c_q);
               dsl_recs_q <= dsl_recs_q + dsl_c_q;
-              if (dyn) dsl_dn_q <= dsl_dn_q + dsl_c_q;
+              if (dsl_wrc_dyn_w) dsl_dn_q <= dsl_dn_q + dsl_c_q;
               dsl_i_q <= dsl_i_q + 16'd1;
               dsl_last_q <= dsl_b_q;
               dsl_h_q <= '0;
@@ -5390,20 +5381,10 @@ module g6lc_apu_vnfront
           // extent and dynamic count, then issue the pool READSLOT the
           // capacity/maxSets checks consume.
           StDSetSize: begin
-            automatic logic [15:0] vdiff;
-            automatic logic [20:0] vbytes;
-            automatic logic [31:0] vmin;
-            // shrink by (max - actual); ds_vact_q was already clamped to
-            // max at StDSetCntC so a VUID-09380 over-count can never grow
-            // the extent.  The min() is kept for clarity/safety.
-            vmin  = (ds_vact_q > 32'(ds_lvb_max_q))
-                    ? 32'(ds_lvb_max_q) : ds_vact_q;
-            vdiff = ds_lvb_max_q - 16'(vmin);
-            vbytes = 21'(vdiff) << 5;   // APU_DESC_BYTES = 32
-            if (ds_lvb_v_q && vdiff != 16'h0) begin
-              ds_sbyt_q <= ds_sbyt_q - 16'(vbytes);
+            if (ds_lvb_v_q && dset_vdiff_w != 16'h0) begin
+              ds_sbyt_q <= ds_sbyt_q - dset_vbytes_w;
               if (ds_lvb_dyn_q)
-                ds_ndyn_q <= ds_ndyn_q - vdiff;
+                ds_ndyn_q <= ds_ndyn_q - dset_vdiff_w;
             end
             // pool entry for the capacity / maxSets checks
             otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
@@ -6559,6 +6540,10 @@ module g6lc_apu_vnfront
               ap_we_q   <= 1'b0;
               ap_addr_q <= {5'h0, cp_sbase_q, 2'b00} +
                            ((32'(cp_soff_q) + cp_sa_q) << 5);
+              cp_scur_q <= {5'h0, cp_sbase_q, 2'b00} +
+                           ((32'(cp_soff_q) + cp_sa_q) << 5) + 32'd8;
+              cp_dcur_q <= {5'h0, cp_dbase_q, 2'b00} +
+                           ((32'(rw_off_q)  + cp_da_q) << 5);
               ap_ret_q  <= StUpdCpRC;
               state_q   <= StApReq;
             end
@@ -6569,10 +6554,8 @@ module g6lc_apu_vnfront
           // read beat done -> write it to the dst record
           StUpdCpRC: begin
             ap_we_q    <= 1'b1;
-            ap_addr_q  <= {5'h0, cp_dbase_q, 2'b00} +
-                          ((32'(cp_doff_q) + cp_da_q +
-                            32'(ent_j_q)) << 5) +
-                          {28'h0, cp_b_q} * 32'd8;
+            ap_addr_q  <= cp_dcur_q;
+            cp_dcur_q  <= cp_dcur_q + 32'd8;
             ap_wdata_q <= ap_rd_q;
             ap_wstrb_q <= cp_imm_q && cp_b_q == 4'd2 ? 8'h0F :
                           cp_imm_q && cp_b_q == 4'd3 ? 8'hF0 : 8'hFF;
@@ -6588,19 +6571,16 @@ module g6lc_apu_vnfront
                 ent_j_q   <= ent_j_q + 16'd1;
                 cp_b_q    <= '0;
                 ap_we_q   <= 1'b0;
-                ap_addr_q <= {5'h0, cp_sbase_q, 2'b00} +
-                             ((32'(cp_soff_q) + cp_sa_q +
-                               32'(ent_j_q) + 32'd1) << 5);
+                ap_addr_q <= cp_scur_q;
+                cp_scur_q <= cp_scur_q + 32'd8;
                 ap_ret_q  <= StUpdCpRC;
                 state_q   <= StApReq;
               end
             end else begin
               cp_b_q    <= cp_b_q + 4'd1;
               ap_we_q   <= 1'b0;
-              ap_addr_q <= {5'h0, cp_sbase_q, 2'b00} +
-                           ((32'(cp_soff_q) + cp_sa_q +
-                             32'(ent_j_q)) << 5) +
-                           {25'h0, (cp_b_q + 4'd1), 3'b000};
+              ap_addr_q <= cp_scur_q;
+              cp_scur_q <= cp_scur_q + 32'd8;
               ap_ret_q  <= StUpdCpRC;
               state_q   <= StApReq;
             end
@@ -8998,7 +8978,7 @@ module g6lc_apu_vnfront
                       }) return VF_BIND;
         if (s inside {
                       StPoolLoop, StPoolSet, StPoolSweep, StPoolSweepS, StPoolDes, StDPoolFlC,
-                      StDPoolFlF, StDPoolRsF, StFlRdNC, StFlSc, StFlScC, StFlWrC,
+                      StDPoolFlF, StDPoolRsF, StFlRdNC, StFlSc, StFlScC, StFlScDec, StFlWrC,
                       StFlHit, StFlMiss, StFlIns, StDsFPl, StDsFLay, StDsFNs,
                       StDsFRet, StDPoolSum, StDPoolSumC, StDPoolPgC, StDPoolAuxH, StDPoolAuxS,
                       StDPoolRs, StDPoolRsK, StDPoolRsHi

@@ -219,11 +219,13 @@ module g6lc_apu_alu64 #(
     // 137 UMod, 138 SRem, 139 SMod): 64-cycle 1-bit/cycle, mirroring
     // shwave's 32-bit W_IDIV.  {rem,quo} is a 128-bit shift register;
     // one 65-bit subtract per cycle keeps it 8-FO4 clean. ----
-    typedef enum logic [1:0] {IDV_IDLE, IDV_RUN, IDV_DONE} idiv_st_e;
+    typedef enum logic [2:0] {
+      IDV_IDLE, IDV_PREP, IDV_RUN, IDV_FIX1, IDV_FIX2, IDV_DONE
+    } idiv_st_e;
     idiv_st_e    idiv_st_q;
     logic [6:0]  idiv_i_q;
-    logic [63:0] idiv_r_q, idiv_q_q, idiv_d_q;
-    logic        idiv_as_q, idiv_bs_q, idiv_sg_q, idiv_md_q, idiv_sm_q;
+    logic [63:0] idiv_r_q, idiv_q_q, idiv_d_q, idiv_res_q;
+    logic        idiv_as_q, idiv_bs_q, idiv_sg_q, idiv_md_q, idiv_sm_q, idiv_neg_q;
     logic [127:0] idiv_sh;
     logic [64:0]  idiv_dif;
     logic         idiv_sub;
@@ -233,59 +235,69 @@ module g6lc_apu_alu64 #(
     assign idiv_sub  = ~idiv_dif[64];
     assign idiv_r_nx = idiv_sub ? idiv_dif[63:0] : idiv_sh[127:64];
     assign idiv_q_nx = idiv_sh[63:0] | {63'h0, idiv_sub};
-    // |a| / |b| are formed at issue (two's-complement negate on the sign
-    // bit for the signed ops); the quotient/remainder then get the
-    // opcode's sign fixup below, exactly like dv_fin_res_w.
     wire is_idiv64_sg = (opc_i == 16'd135 || opc_i == 16'd138 ||
                          opc_i == 16'd139);
     wire is_idiv64_md = (opc_i != 16'd134 && opc_i != 16'd135);
     wire is_idiv64_sm = (opc_i == 16'd139);
     wire [63:0] idiv_qf = (idiv_d_q == 64'h0) ? 64'h0 : idiv_q_q;
     wire [63:0] idiv_rf = (idiv_d_q == 64'h0) ? 64'h0 : idiv_r_q;
-    logic [63:0] idiv_res;
-    always_comb begin
-      // qq/rr are the quotient/remainder with the signed fixups applied;
-      // assigned unconditionally so no path leaves them undriven (a
-      // block-scoped temp assigned only on the else arm infers a latch).
-      logic [63:0] qq, rr;
-      qq = idiv_qf; rr = idiv_rf;
-      if (idiv_sg_q && (idiv_as_q != idiv_bs_q)) qq = ~qq + 64'd1;
-      if (idiv_sg_q && idiv_as_q)             rr = ~rr + 64'd1;
-      if (idiv_sm_q) begin
-        if (idiv_rf == 64'h0) idiv_res = 64'h0;
-        else if (idiv_as_q == idiv_bs_q)
-          idiv_res = idiv_bs_q ? (~idiv_rf + 64'd1) : idiv_rf;
-        else begin
-          idiv_res = idiv_d_q - idiv_rf;
-          if (idiv_bs_q) idiv_res = ~idiv_res + 64'd1;
-        end
-      end else begin
-        idiv_res = idiv_md_q ? rr : qq;
-      end
-    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        idiv_st_q <= IDV_IDLE; idiv_i_q <= 7'd0;
-        idiv_r_q  <= 64'h0; idiv_q_q <= 64'h0; idiv_d_q <= 64'h0;
-        idiv_as_q <= 1'b0; idiv_bs_q <= 1'b0;
-        idiv_sg_q <= 1'b0; idiv_md_q <= 1'b0; idiv_sm_q <= 1'b0;
+        idiv_st_q  <= IDV_IDLE; idiv_i_q <= 7'd0;
+        idiv_r_q   <= 64'h0; idiv_q_q <= 64'h0; idiv_d_q <= 64'h0;
+        idiv_res_q <= 64'h0; idiv_neg_q <= 1'b0;
+        idiv_as_q  <= 1'b0; idiv_bs_q <= 1'b0;
+        idiv_sg_q  <= 1'b0; idiv_md_q <= 1'b0; idiv_sm_q <= 1'b0;
       end else begin
         unique case (idiv_st_q)
           IDV_IDLE: begin
             if (valid_i && is_idiv64) begin
-              idiv_st_q <= IDV_RUN; idiv_i_q <= 7'd0;
-              idiv_q_q <= (is_idiv64_sg && a_i[63]) ? ~a_i + 64'd1 : a_i;
-              idiv_d_q <= (is_idiv64_sg && b_i[63]) ? ~b_i + 64'd1 : b_i;
-              idiv_r_q <= 64'h0;
+              idiv_st_q <= is_idiv64_sg ? IDV_PREP : IDV_RUN;
+              idiv_i_q  <= 7'd0;
+              idiv_q_q  <= a_i;
+              idiv_d_q  <= b_i;
+              idiv_r_q  <= 64'h0;
               idiv_as_q <= a_i[63]; idiv_bs_q <= b_i[63];
               idiv_sg_q <= is_idiv64_sg; idiv_md_q <= is_idiv64_md;
               idiv_sm_q <= is_idiv64_sm;
             end
           end
+          IDV_PREP: begin
+            if (idiv_as_q) idiv_q_q <= ~idiv_q_q + 64'd1;
+            if (idiv_bs_q) idiv_d_q <= ~idiv_d_q + 64'd1;
+            idiv_st_q <= IDV_RUN;
+          end
           IDV_RUN: begin
             idiv_r_q <= idiv_r_nx; idiv_q_q <= idiv_q_nx;
-            if (idiv_i_q == 7'd63) idiv_st_q <= IDV_DONE;
+            if (idiv_i_q == 7'd63) idiv_st_q <= IDV_FIX1;
             else idiv_i_q <= idiv_i_q + 7'd1;
+          end
+          IDV_FIX1: begin
+            // Stage 1 post-fixup: select unsigned magnitude (or d - rf for
+            // opposite-sign SMod) and compute the single final negate bit.
+            if (idiv_sm_q) begin
+              if (idiv_rf == 64'h0) begin
+                idiv_res_q <= 64'h0;
+                idiv_neg_q <= 1'b0;
+              end else if (idiv_as_q == idiv_bs_q) begin
+                idiv_res_q <= idiv_rf;
+                idiv_neg_q <= idiv_bs_q;
+              end else begin
+                idiv_res_q <= idiv_d_q - idiv_rf;
+                idiv_neg_q <= idiv_bs_q;
+              end
+            end else if (idiv_md_q) begin
+              idiv_res_q <= idiv_rf;
+              idiv_neg_q <= idiv_sg_q && idiv_as_q;
+            end else begin
+              idiv_res_q <= idiv_qf;
+              idiv_neg_q <= idiv_sg_q && (idiv_as_q != idiv_bs_q);
+            end
+            idiv_st_q <= IDV_FIX2;
+          end
+          IDV_FIX2: begin
+            if (idiv_neg_q) idiv_res_q <= ~idiv_res_q + 64'd1;
+            idiv_st_q <= IDV_DONE;
           end
           IDV_DONE: idiv_st_q <= IDV_IDLE;
           default:  idiv_st_q <= IDV_IDLE;
@@ -369,13 +381,16 @@ module g6lc_apu_alu64 #(
                          is_fp64_fma ? fma_in_rdy :
                          is_fdiv64   ? ds_in_rdy  :
                          is_cvt64    ? cv_in_rdy  : 1'b1;
-    assign out_valid_o = fma_out_v || mul_done_q ||
-                         (idiv_st_q == IDV_DONE) || ds_out_v ||
-                         cv_out_v || comb_v_q;
-    assign res_o       = fma_out_v          ? fma_out_res :
-                         mul_done_q         ? mul_sum_q   :
-                         (idiv_st_q == IDV_DONE) ? idiv_res :
-                         ds_out_v           ? ds_res      :
-                         cv_out_v           ? cv_res      : comb_res_q;
+    wire idiv_done_w   = (idiv_st_q == IDV_DONE);
+    assign out_valid_o = fma_out_v || mul_done_q || idiv_done_w ||
+                         ds_out_v || cv_out_v || comb_v_q;
+    // Mutually-exclusive one-hot OR result mux (shwave issues at most one
+    // alu64 operation in flight -> 0 priority-mux cascade).
+    assign res_o       = ({64{fma_out_v}}  & fma_out_res) |
+                         ({64{mul_done_q}} & mul_sum_q)   |
+                         ({64{idiv_done_w}} & idiv_res_q) |
+                         ({64{ds_out_v}}   & ds_res)      |
+                         ({64{cv_out_v}}   & cv_res)      |
+                         ({64{comb_v_q}}   & comb_res_q);
   end
 endmodule

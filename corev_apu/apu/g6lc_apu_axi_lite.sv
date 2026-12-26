@@ -172,32 +172,79 @@ module g6lc_apu_axi_lite
         end
       end
     end
-    wire [63:0] ctrl_off_w = reg_req[1].addr[63:0] - ApuCfg.ControlBase;
-    assign guest_offset = reg_req[0].addr[63:0] - ApuCfg.MmioBase;
-    assign guest_hit = reg_req[0].addr[63:0] >= ApuCfg.MmioBase &&
-                       guest_offset < ApuCfg.MmioLength;
-    assign control_hit = reg_req[1].addr[63:0] >= ApuCfg.ControlBase &&
-                         ctrl_off_w < ApuCfg.ControlLength;
+    // Tree 5 #2 + #6: aperture bit-slice hit checks (MmioBase/ControlBase are
+    // 4 KiB-aligned, MmioLength/ControlLength = 4 KiB!) + parallel compare-before-
+    // forwarding on {epoch_q, epoch_inc_q} + P6 per-output-family always_comb!
+    localparam bit MmioPow2Aligned =
+        ((ApuCfg.MmioLength != 64'h0) &&
+         ((ApuCfg.MmioLength & (ApuCfg.MmioLength - 64'd1)) == 64'h0) &&
+         ((ApuCfg.MmioBase & (ApuCfg.MmioLength - 64'd1)) == 64'h0));
+    localparam bit CtrlPow2Aligned =
+        ((ApuCfg.ControlLength != 64'h0) &&
+         ((ApuCfg.ControlLength & (ApuCfg.ControlLength - 64'd1)) == 64'h0) &&
+         ((ApuCfg.ControlBase & (ApuCfg.ControlLength - 64'd1)) == 64'h0));
+    localparam logic [63:0] MmioHiMask = ~(ApuCfg.MmioLength - 64'd1);
+    localparam logic [63:0] CtrlHiMask = ~(ApuCfg.ControlLength - 64'd1);
+
+    wire [63:0] ctrl_off_w = CtrlPow2Aligned
+                           ? (reg_req[1].addr[63:0] & ~CtrlHiMask)
+                           : (reg_req[1].addr[63:0] - ApuCfg.ControlBase);
+    assign guest_offset = MmioPow2Aligned
+                        ? (reg_req[0].addr[63:0] & ~MmioHiMask)
+                        : (reg_req[0].addr[63:0] - ApuCfg.MmioBase);
+
+    wire guest_hi_eq = ((reg_req[0].addr[63:48] & MmioHiMask[63:48]) == ApuCfg.MmioBase[63:48]) &&
+                       ((reg_req[0].addr[47:32] & MmioHiMask[47:32]) == ApuCfg.MmioBase[47:32]) &&
+                       ((reg_req[0].addr[31:16] & MmioHiMask[31:16]) == ApuCfg.MmioBase[31:16]) &&
+                       ((reg_req[0].addr[15:0]  & MmioHiMask[15:0])  == ApuCfg.MmioBase[15:0]);
+    wire ctrl_hi_eq  = ((reg_req[1].addr[63:48] & CtrlHiMask[63:48]) == ApuCfg.ControlBase[63:48]) &&
+                       ((reg_req[1].addr[47:32] & CtrlHiMask[47:32]) == ApuCfg.ControlBase[47:32]) &&
+                       ((reg_req[1].addr[31:16] & CtrlHiMask[31:16]) == ApuCfg.ControlBase[31:16]) &&
+                       ((reg_req[1].addr[15:0]  & CtrlHiMask[15:0])  == ApuCfg.ControlBase[15:0]);
+
+    assign guest_hit = MmioPow2Aligned
+                     ? guest_hi_eq
+                     : (reg_req[0].addr[63:0] >= ApuCfg.MmioBase && guest_offset < ApuCfg.MmioLength);
+    assign control_hit = CtrlPow2Aligned
+                       ? ctrl_hi_eq
+                       : (reg_req[1].addr[63:0] >= ApuCfg.ControlBase && ctrl_off_w < ApuCfg.ControlLength);
+
+    wire ep_eq_cur = (reg_req[1].addr[80:65] == epoch_q[15:0]) &&
+                     (reg_req[1].addr[96:81] == epoch_q[31:16]);
+    wire ep_eq_inc = (reg_req[1].addr[80:65] == epoch_inc_q[15:0]) &&
+                     (reg_req[1].addr[96:81] == epoch_inc_q[31:16]);
+    wire ep_match  = (epoch_event && !epoch_exhausted_q && !epoch_max_q) ? ep_eq_inc : ep_eq_cur;
+
     assign epoch_valid = !epoch_exhausted_q && !(epoch_event && epoch_max_q);
-    assign control_allowed = control_hit && reg_req[1].addr[64] &&
-                             reg_req[1].addr[96:65] == epoch && epoch_valid;
+    assign control_allowed = control_hit && reg_req[1].addr[64] && ep_match && epoch_valid;
     assign mbox_sel = ctrl_off_w >= 64'(ACTRL_MAIL_IDX) &&
                       ctrl_off_w < 64'(ACTRL_MAIL_END);
     always_comb begin
       control_reg_req = '0;
-      control_reg_req.addr = ctrl_off_w;
+      control_reg_req.addr  = ctrl_off_w;
       control_reg_req.write = reg_req[1].write;
       control_reg_req.wdata = reg_req[1].wdata;
       control_reg_req.wstrb = reg_req[1].wstrb;
       control_reg_req.valid = reg_req[1].valid && control_allowed && !mbox_sel;
-      mbox_req_o = control_reg_req;
+    end
+    always_comb begin
+      mbox_req_o       = '0;
+      mbox_req_o.addr  = ctrl_off_w;
+      mbox_req_o.write = reg_req[1].write;
+      mbox_req_o.wdata = reg_req[1].wdata;
+      mbox_req_o.wstrb = reg_req[1].wstrb;
       mbox_req_o.valid = !ApuCfg.VenusEn && reg_req[1].valid &&
                          control_allowed && mbox_sel;
-      reg_rsp[0] = '{rdata: '0, error: 1'b1, ready: reg_req[0].valid};
-      if (guest_hit) reg_rsp[0] = '{rdata: guest_data, error: guest_error, ready: guest_valid};
-      reg_rsp[1] = '{rdata: '0, error: 1'b1, ready: reg_req[1].valid};
+    end
+    always_comb begin
+      reg_rsp[0] = guest_hit
+                 ? '{rdata: guest_data, error: guest_error, ready: guest_valid}
+                 : '{rdata: '0, error: 1'b1, ready: reg_req[0].valid};
+    end
+    always_comb begin
       if (control_allowed && mbox_sel) reg_rsp[1] = mbox_rsp_i;
-      else if (control_allowed) reg_rsp[1] = control_reg_rsp;
+      else if (control_allowed)        reg_rsp[1] = control_reg_rsp;
+      else                             reg_rsp[1] = '{rdata: '0, error: 1'b1, ready: reg_req[1].valid};
     end
     assign control_irq_o = fw_irq || epoch_exhausted_q;
 

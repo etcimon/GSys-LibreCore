@@ -49,11 +49,11 @@ module g6lc_apu_dma_read
     assign bus_fault_o = 1'b0;
     assign axi_req_o = '0;
   end else begin : gen_on
-    typedef enum logic [2:0] {Idle, Check, Plan, Address, Read, Finish, Done, Halted} state_e;
+    typedef enum logic [3:0] {Idle, CheckP, Check, Plan, Address, Read, Finish, Done, Halted} state_e;
     state_e state_q;
     apu_dma_read_req_t req_q;
     apu_dma_mapping_t mapping_q;
-    apu_dma_status_e status_q, check_status;
+    apu_dma_status_e status_q, check_status, check_status_q;
     logic [63:0] cursor_q;
     logic [31:0] remaining_q, delivered_q;
     logic [8:0] beats_q;
@@ -85,22 +85,32 @@ module g6lc_apu_dma_read
     assign r_bad_frame = axi_rsp_i.r.id != 0 || axi_rsp_i.r.last != (beats_q == 1);
     assign r_bad_resp = axi_rsp_i.r.resp != axi_pkg::RESP_OKAY;
 
+    // S-CH (H-RL3): Saturate burst-beat planning to 10-bit page-beat envelope
+    // (page <= 512 beats) and evaluate min(rem, cfg, page) in parallel!
+    localparam logic [9:0] CFG_MAX_B = (ApuCfg.DmaReadBurstBeats > 512)
+                                       ? 10'd512 : 10'(ApuCfg.DmaReadBurstBeats);
+    wire [9:0] pg_beats_w  = 10'd512 - {1'b0, cursor_q[11:3]};
+    wire [9:0] rem_beats_w = (|remaining_q[31:13]) ? 10'd512 : remaining_q[12:3];
+    wire [9:0] cap_beats_w = (CFG_MAX_B < pg_beats_w) ? CFG_MAX_B : pg_beats_w;
+    wire [9:0] min_beats_w = (rem_beats_w < cap_beats_w) ? rem_beats_w : cap_beats_w;
+    wire       rem_ge8_w   = (|remaining_q[31:3]);
+    wire       rem_ge4_w   = (|remaining_q[31:2]);
+    wire       rem_ge2_w   = (|remaining_q[31:1]);
+
     always_comb begin
-      plan_beats = 1;
-      plan_size = 0;
-      plan_step = 1;
-      if (cursor_q[2:0] == 0 && remaining_q >= 8) begin
-        plan_size = 3;
-        plan_step = 8;
-        plan_beats = remaining_q >> 3;
-        if (plan_beats > ApuCfg.DmaReadBurstBeats) plan_beats = ApuCfg.DmaReadBurstBeats;
-        if (plan_beats > (32'(page_bytes) >> 3)) plan_beats = 32'(page_bytes) >> 3;
-      end else if (cursor_q[1:0] == 0 && remaining_q >= 4) begin
-        plan_size = 2;
-        plan_step = 4;
-      end else if (cursor_q[0] == 0 && remaining_q >= 2) begin
-        plan_size = 1;
-        plan_step = 2;
+      plan_beats = 32'd1;
+      plan_size  = 3'd0;
+      plan_step  = 4'd1;
+      if ((cursor_q[2:0] == 3'd0) && rem_ge8_w) begin
+        plan_size  = 3'd3;
+        plan_step  = 4'd8;
+        plan_beats = {22'd0, min_beats_w};
+      end else if ((cursor_q[1:0] == 2'd0) && rem_ge4_w) begin
+        plan_size  = 3'd2;
+        plan_step  = 4'd4;
+      end else if (!cursor_q[0] && rem_ge2_w) begin
+        plan_size  = 3'd1;
+        plan_step  = 4'd2;
       end
     end
 
@@ -124,6 +134,7 @@ module g6lc_apu_dma_read
         req_q <= '0;
         mapping_q <= '0;
         status_q <= APU_DMA_OK;
+        check_status_q <= APU_DMA_OK;
         cursor_q <= '0;
         remaining_q <= '0;
         delivered_q <= '0;
@@ -152,17 +163,26 @@ module g6lc_apu_dma_read
               mapping_q <= mapping_i;
               delivered_q <= '0;
               status_q <= APU_DMA_OK;
-              state_q <= Check;
+              state_q <= CheckP;
+            end
+          end
+          CheckP: begin
+            check_status_q <= check_status;
+            cursor_q       <= mapping_q.base + req_q.offset;
+            remaining_q    <= req_q.bytes;
+            state_q        <= kill ? Finish : Check;
+            if (axi_rsp_i.r_valid) begin
+              status_q <= APU_DMA_PROTOCOL;
+              fault_q  <= 1'b1;
+              state_q  <= Finish;
             end
           end
           Check: begin
             if (kill) state_q <= Finish;
-            else if (check_status != APU_DMA_OK) begin
-              status_q <= check_status;
+            else if (check_status_q != APU_DMA_OK) begin
+              status_q <= check_status_q;
               state_q <= Finish;
             end else begin
-              cursor_q <= mapping_q.base + req_q.offset;
-              remaining_q <= req_q.bytes;
               state_q <= Plan;
             end
             if (axi_rsp_i.r_valid) begin

@@ -58,7 +58,16 @@ module g6lc_apu_th_load
   // High while firmware RAM holds a quarantined transaction and withholds
   // its response. g6lc_apu_fault_sup watches this pin from outside the
   // fabric reset it requests.
-  output logic ram_fault_o
+  output logic ram_fault_o,
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
   `ifndef SYNTHESIS
   initial begin
@@ -141,7 +150,10 @@ module g6lc_apu_th_load
     .guest_base_o(), .guest_end_o(), .control_base_o(), .control_end_o(),
     .backend_reset_req_o(unused_reset), .backend_queue_stop_req_o(unused_stop),
     .backend_reset_done_i(1'b1), .backend_idle_i('1),
-    .dma_req_o, .dma_rsp_i
+    .dma_req_o, .dma_rsp_i,
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
   );
   logic unused_drain;
   assign unused_drain = unused_reset | |unused_stop;

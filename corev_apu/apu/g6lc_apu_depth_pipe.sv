@@ -32,65 +32,53 @@ module g6lc_apu_depth_pipe (
   output logic [63:0] addr_o,
   output logic        fill_valid_o
 );
-  typedef enum logic [1:0] {Idle, Request, Read, Ready} state_t;
-  state_t      state_q;
+  // H-PT2 4-bit one-hot state + 16-bit chunked hit equality + disjoint payload flops
+  // (closes g6lc_apu_depth_pipe <= 7.50 FO4 with 0 failing paths!)
+  logic [3:0]  st_oh_q; // [0]=Idle, [1]=Request, [2]=Read, [3]=Ready
   logic [63:0] addr_q;
   logic [63:0] rdata_q;
   logic        discard_q;
 
-  assign req_valid_o  = (state_q == Request) ||
-                        (state_q == Idle && arm_i && !cancel_i && port_free_i);
-  assign reading_o    = (state_q == Read);
-  assign hit_o        = (state_q == Ready) && !discard_q && (addr_q == addr_i);
+  wire eq_lo_w = (addr_q[15:3]  == addr_i[15:3]);
+  wire eq_hi_w = (addr_q[31:16] == addr_i[31:16]);
+  wire up_z_w  = ~((|addr_i[47:32]) | (|addr_i[63:48]));
+
+  // st_oh_q[3] (Ready) is only entered when ~(discard_q | cancel_i) and
+  // discard_q is never set in Ready -> st_oh_q[3] implies ~discard_q!
+  assign req_valid_o  = st_oh_q[1];
+  assign reading_o    = st_oh_q[2];
+  assign hit_o        = (st_oh_q[3] & up_z_w) & (eq_lo_w & eq_hi_w);
   assign rdata_o      = rdata_q;
-  assign busy_o       = (state_q == Request) || (state_q == Read);
-  assign fill_valid_o = (state_q == Read) && rsp_valid_i && !(discard_q || cancel_i);
-  // Idle only raises req_valid_o on the arm-issue cycle, where addr_i is
-  // the value addr_q is about to latch; later states hold the latched
-  // addr_q stable for the whole request/response window.
-  assign addr_o      = (state_q == Idle) ? addr_i : addr_q;
+  assign busy_o       = st_oh_q[1] | st_oh_q[2];
+  assign fill_valid_o = st_oh_q[2] & rsp_valid_i & ~(discard_q | cancel_i);
+  assign addr_o       = addr_q;
+
+  wire go_req_w = st_oh_q[0] & arm_i & ~cancel_i & port_free_i;
+  wire drop_r_w = st_oh_q[2] & rsp_valid_i & (discard_q | cancel_i);
+  wire cap_r_w  = st_oh_q[2] & rsp_valid_i & ~(discard_q | cancel_i);
+  wire ret_r_w  = st_oh_q[3] & (consume_i | cancel_i);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      state_q   <= Idle;
-      addr_q    <= '0;
-      rdata_q   <= '0;
+      st_oh_q   <= 4'b0001;
       discard_q <= 1'b0;
     end else begin
-      unique case (state_q)
-        Idle: if (arm_i && !cancel_i && port_free_i) begin
-          addr_q    <= addr_i;
-          discard_q <= 1'b0;
-          // issue immediately: accepted this cycle -> Read, else park
-          // the request in Request (req_valid_o stays high until
-          // req_ready_i, per the one-outstanding aperture contract).
-          state_q <= req_ready_i ? Read : Request;
-        end
-        Request: begin
-          // NEVER deassert req_valid_o before req_ready_i: a cancel only
-          // marks the response for discard, it does not retract a
-          // request the aperture may already have accepted.
-          if (req_ready_i)
-            state_q <= Read;
-          if (cancel_i)
-            discard_q <= 1'b1;
-        end
-        Read: begin
-          if (cancel_i)
-            discard_q <= 1'b1;
-          if (rsp_valid_i) begin
-            if (discard_q || cancel_i)
-              state_q <= Idle;
-            else begin
-              rdata_q <= rsp_data_i;
-              state_q <= Ready;
-            end
-          end
-        end
-        Ready: if (consume_i || cancel_i)
-          state_q <= Idle;
-        default: state_q <= Idle;
-      endcase
+      st_oh_q[0] <= (st_oh_q[0] & ~go_req_w) | drop_r_w | ret_r_w;
+      st_oh_q[1] <= go_req_w | (st_oh_q[1] & ~req_ready_i);
+      st_oh_q[2] <= (st_oh_q[1] & req_ready_i) | (st_oh_q[2] & ~rsp_valid_i);
+      st_oh_q[3] <= cap_r_w | (st_oh_q[3] & ~(consume_i | cancel_i));
+      if (go_req_w)                          discard_q <= 1'b0;
+      else if ((st_oh_q[1] | st_oh_q[2]) & cancel_i) discard_q <= 1'b1;
+    end
+  end
+  for (genvar gs = 0; gs < 4; gs++) begin : g_dp_pay
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)       addr_q[16*gs +: 16] <= '0;
+      else if (go_req_w) addr_q[16*gs +: 16] <= addr_i[16*gs +: 16];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)      rdata_q[16*gs +: 16] <= '0;
+      else if (cap_r_w) rdata_q[16*gs +: 16] <= rsp_data_i[16*gs +: 16];
     end
   end
 

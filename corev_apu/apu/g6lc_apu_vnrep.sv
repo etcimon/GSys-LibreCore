@@ -213,9 +213,20 @@ module g6lc_apu_vnrep
                     ? APU_VN_PROFILE[prof_idx[APU_VN_PROFILE_AW-1:0]]
                     : 32'h0;
 
+    // H-RL4: pre-registered exec_w pair (latched on StOpF and stepped on StXbuf/R_REXEC,
+    // severing the 51,712-bit exec_w_i dynamic mux from rep_wdata_o!)
+    logic [31:0]   exec_lo_q, exec_hi_q;
+    logic          rc_bad_q;
+    logic [15:0]   rc_ridx_q, rc_cnt_q;
+    wire  [47:0]   rom_nxt_w = (32'(mpc_q) < APU_VN_REPLY_ROM_WORDS)
+                             ? APU_VN_REPLY_ROM[mpc_q[APU_VN_REPLY_MPC_AW-1:0]] : 48'h0;
+    wire  [15:0]   ecur_p1_w = ecur_q + 16'd1;
+    wire  [15:0]   ecur_p2_w = ecur_q + 16'd2;
+    wire  [31:0]   exec_cur_raw_w = (ecur_q < exec_n_i)    ? exec_w_i[32*ecur_q    +: 32] : 32'h0;
+    wire  [31:0]   exec_p1_raw_w  = (ecur_p1_w < exec_n_i) ? exec_w_i[32*ecur_p1_w +: 32] : 32'h0;
+    wire  [31:0]   exec_p2_raw_w  = (ecur_p2_w < exec_n_i) ? exec_w_i[32*ecur_p2_w +: 32] : 32'h0;
     logic [31:0]   exec_w;
-    assign exec_w = ecur_q < exec_n_i
-                    ? exec_w_i[32*ecur_q +: 32] : 32'h0;
+    assign exec_w = exec_lo_q;
 
     // selected RU32/RU64 source words
     logic [31:0]   src_lo, src_hi;
@@ -227,16 +238,13 @@ module g6lc_apu_vnrep
         S_CONST: src_lo = rom_b < APU_VN_CONST_WORDS
                           ? APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]]
                           : 32'h0;
-        default: src_lo = exec_w;
+        default: src_lo = exec_lo_q;
       endcase
     end
     always_comb begin
       case (rom_a)
         S_Q:     src_hi = op_q.q[rom_b[2:0]][63:32];
-        default: src_hi = (ecur_q + 16'd1) < exec_n_i &&
-                          rom_a == S_EXEC
-                          ? exec_w_i[32*(ecur_q + 16'd1) +: 32]
-                          : 32'h0;
+        default: src_hi = (rom_a == S_EXEC) ? exec_hi_q : 32'h0;
       endcase
     end
 
@@ -396,6 +404,11 @@ module g6lc_apu_vnrep
         wr_pend_q    <= 1'b0;
         blob_ph_q    <= 1'b0;
         rd_data_q    <= '0;
+        exec_lo_q    <= '0;
+        exec_hi_q    <= '0;
+        rc_bad_q     <= 1'b0;
+        rc_ridx_q    <= '0;
+        rc_cnt_q     <= '0;
       end else begin
         // handshake bookkeeping: accept sets pend, response clears it
         if (cs_rvalid_i)      rd_pend_q <= 1'b0;
@@ -442,9 +455,13 @@ module g6lc_apu_vnrep
           end
 
           StOpF: begin
-            rom_q   <= (32'(mpc_q) < APU_VN_REPLY_ROM_WORDS)
-                       ? APU_VN_REPLY_ROM[mpc_q[APU_VN_REPLY_MPC_AW-1:0]] : 48'h0;
-            state_q <= StOp;
+            rom_q     <= rom_nxt_w;
+            rc_bad_q  <= (({1'b0, rom_nxt_w[15:0]} + {1'b0, rom_nxt_w[31:16]}) > 17'(APU_VN_PROFILE_WORDS));
+            rc_ridx_q <= rom_nxt_w[15:0] + 16'd1;
+            rc_cnt_q  <= rom_nxt_w[31:16] - 16'd1;
+            exec_lo_q <= exec_cur_raw_w;
+            exec_hi_q <= exec_p1_raw_w;
+            state_q   <= StOp;
           end
 
           StOp: begin
@@ -521,8 +538,7 @@ module g6lc_apu_vnrep
                   end
                 end
                 R_RCONST: begin
-                  if (32'(rom_b[15:0]) + {16'h0, rom_b[31:16]} >
-                      APU_VN_PROFILE_WORDS) begin
+                  if (rc_bad_q) begin
                     fault_q      <= 1'b1;
                     done_words_q <= wpos_q + 16'd1;
                     state_q      <= StDone;
@@ -540,8 +556,8 @@ module g6lc_apu_vnrep
                       state_q <= StOpF;
                     end else begin
                       wpos_q  <= wpos_q + 16'd1;
-                      ridx_q  <= 16'(rom_b[15:0]) + 16'd1;
-                      cnt_q   <= rom_b[31:16] - 16'd1;
+                      ridx_q  <= rc_ridx_q;
+                      cnt_q   <= rc_cnt_q;
                       state_q <= StConstCp;
                     end
                   end
@@ -596,6 +612,8 @@ module g6lc_apu_vnrep
                       aux_q      <= rom_b[15:0];
                       wpos_q     <= wpos_q + 16'd1;
                       ecur_q     <= ecur_q + 16'd1;
+                      exec_lo_q  <= exec_hi_q;
+                      exec_hi_q  <= exec_p2_raw_w;
                       state_q    <= StEmit2;
                     end
                   end
@@ -615,10 +633,12 @@ module g6lc_apu_vnrep
                       mpc_q   <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      ecur_q  <= ecur_q + 16'd1;
-                      cnt_q   <= 16'(rom_b) - 16'd1;
-                      state_q <= StXbuf;
+                      wpos_q    <= wpos_q + 16'd1;
+                      ecur_q    <= ecur_q + 16'd1;
+                      exec_lo_q <= exec_hi_q;
+                      exec_hi_q <= exec_p2_raw_w;
+                      cnt_q     <= 16'(rom_b) - 16'd1;
+                      state_q   <= StXbuf;
                     end
                   end
                 end
@@ -793,8 +813,10 @@ module g6lc_apu_vnrep
                 done_words_q <= wpos_q;
                 state_q      <= StDone;
               end else begin
-                wpos_q <= wpos_q + 16'd1;
-                ecur_q <= ecur_q + 16'd1;
+                wpos_q    <= wpos_q + 16'd1;
+                ecur_q    <= ecur_q + 16'd1;
+                exec_lo_q <= exec_hi_q;
+                exec_hi_q <= exec_p2_raw_w;
                 if (cnt_q <= 16'd1) begin
                   mpc_q   <= mpc_q + 16'd1;
                   state_q <= StOpF;

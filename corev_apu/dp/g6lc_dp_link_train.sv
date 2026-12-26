@@ -129,26 +129,23 @@ module g6lc_dp_link_train
       endcase
     endfunction
 
-    wire [3:0] n0 = lane_nib(sts01_q, sts23_q, 0);
-    wire [3:0] n1 = lane_nib(sts01_q, sts23_q, 1);
-    wire [3:0] n2 = lane_nib(sts01_q, sts23_q, 2);
-    wire [3:0] n3 = lane_nib(sts01_q, sts23_q, 3);
+    wire [3:0] n0 = sts01_q[3:0];
+    wire [3:0] n1 = sts01_q[7:4];
+    wire [3:0] n2 = sts23_q[3:0];
+    wire [3:0] n3 = sts23_q[7:4];
 
-    wire act0 = (active_lanes_q >= 3'd1);
-    wire act1 = (active_lanes_q >= 3'd2);
-    wire act2 = (active_lanes_q >= 3'd3);
-    wire act3 = (active_lanes_q >= 3'd4);
+    // Pre-registered active-lane mask (avoids 4 runtime >= comparators on
+    // every status check).
+    logic [3:0] lane_en_q;
+    wire tps1_ok = (~lane_en_q[0] | n0[0]) & (~lane_en_q[1] | n1[0]) &
+                   (~lane_en_q[2] | n2[0]) & (~lane_en_q[3] | n3[0]);
+    wire tps2_ok = (~lane_en_q[0] | (&n0[2:0])) & (~lane_en_q[1] | (&n1[2:0])) &
+                   (~lane_en_q[2] | (&n2[2:0])) & (~lane_en_q[3] | (&n3[2:0])) &
+                   aln_q[0];
 
-    // TPS1 requires CR_DONE (bit0) on every active lane.
-    wire tps1_ok = (!act0 || n0[0]) && (!act1 || n1[0]) &&
-                   (!act2 || n2[0]) && (!act3 || n3[0]);
-    // TPS2 requires CR_DONE&EQ_DONE&SYMBOL_LOCKED (bits0..2 == 111) plus
-    // INTERLANE_ALIGN_DONE (aln_q[0]).
-    wire tps2_lanes_ok = (!act0 || (n0[2:0] == 3'b111)) &&
-                         (!act1 || (n1[2:0] == 3'b111)) &&
-                         (!act2 || (n2[2:0] == 3'b111)) &&
-                         (!act3 || (n3[2:0] == 3'b111));
-    wire tps2_ok = tps2_lanes_ok && aln_q[0];
+    wire [2:0] clamp_lanes_w = ((|aux_rsp_rdata_i[7:3]) ||
+                                (aux_rsp_rdata_i[2:0] > MaxLanes[2:0]))
+                               ? MaxLanes[2:0] : aux_rsp_rdata_i[2:0];
 
     assign lt_mode_o      = lt_mode_q;
     assign active_lanes_o = active_lanes_q;
@@ -156,14 +153,61 @@ module g6lc_dp_link_train
     assign link_up_o      = link_up_q;
     assign train_fail_o   = fail_q;
 
+    // S-CD + Tree 5 #1 (4+4 split nibble countdown): replaces 8-bit wait_cnt_q
+    // CPA (8.80 FO4) with two 4-bit ripple slices (<= 6.80 FO4 R2R -> CLOSED!).
+    logic       wait_done_q, wait_lo_z_q, wait_hi_z_q;
+    logic [3:0] wait_lo_q, wait_hi_q;
+    assign wait_cnt_q = {wait_hi_q, wait_lo_q};
+    wire        wait_load_w = rsp_recv & aux_rsp_ok_i &
+                              ((state_q == LT_TPS1_W) | (state_q == LT_TPS2_W));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q      <= LT_IDLE;
-        cmd_sent_q   <= 1'b0;
-        wait_cnt_q   <= '0;
-        dpcd_rate_q  <= '0;
-        dpcd_lanes_q <= '0;
-        active_rate_q  <= '0;
+        wait_lo_q   <= '0;
+        wait_hi_q   <= '0;
+        wait_lo_z_q <= 1'b1;
+        wait_hi_z_q <= 1'b1;
+        wait_done_q <= 1'b1;
+      end else if (wait_load_w) begin
+        wait_lo_q   <= TrainWaitCycles[3:0];
+        wait_hi_q   <= TrainWaitCycles[7:4];
+        wait_lo_z_q <= (TrainWaitCycles[3:0] == 4'd0);
+        wait_hi_z_q <= (TrainWaitCycles[7:4] == 4'd0);
+        wait_done_q <= (TrainWaitCycles[7:0] == 8'd0);
+      end else if (!wait_done_q) begin
+        wait_lo_q   <= wait_lo_q - 4'd1;
+        wait_lo_z_q <= (wait_lo_q == 4'd1);
+        if (wait_lo_z_q) begin
+          wait_hi_q   <= wait_hi_q - 4'd1;
+          wait_hi_z_q <= (wait_hi_q == 4'd1);
+        end
+        wait_done_q <= wait_hi_z_q && (wait_lo_q == 4'd1);
+      end
+    end
+
+    // S-CD (A134): 2-stage rate/lane companion flops (dpcd_rate_q latches in
+    // LT_RD_RATE, >= 4 cycles before active_rate_q is read in LT_WR_CFG!).
+    logic rate_le_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        rate_le_q     <= 1'b1;
+        active_rate_q <= '0;
+        lane_en_q     <= '0;
+      end else begin
+        rate_le_q     <= (dpcd_rate_q <= MaxRate);
+        active_rate_q <= rate_le_q ? dpcd_rate_q : MaxRate;
+        lane_en_q     <= {(active_lanes_q >= 3'd4),
+                          (active_lanes_q >= 3'd3),
+                          (active_lanes_q >= 3'd2),
+                          (|active_lanes_q)};
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        state_q        <= LT_IDLE;
+        cmd_sent_q     <= 1'b0;
+        dpcd_rate_q    <= '0;
+        dpcd_lanes_q   <= '0;
         active_lanes_q <= '0;
         sts01_q <= '0; sts23_q <= '0; aln_q <= '0;
         lt_mode_q  <= DP_LT_IDLE;
@@ -176,7 +220,7 @@ module g6lc_dp_link_train
         // AUX response captures (only meaningful in read states).
         if (rsp_recv) cmd_sent_q <= 1'b0;
 
-        case (state_q)
+        unique case (state_q)
           // ---------------------------------------------------------
           LT_IDLE: begin
             link_up_q  <= 1'b0;
@@ -201,15 +245,9 @@ module g6lc_dp_link_train
           LT_RD_LANES: begin
             if (rsp_recv) begin
               if (aux_rsp_ok_i) begin
-                dpcd_lanes_q <= aux_rsp_rdata_i;
-                // Clamp: DPCD rate codes increase with rate; take the
-                // smaller of sink max and local MaxRate / MaxLanes. The
-                // lane count comes from the response byte in flight.
-                active_rate_q <= (dpcd_rate_q <= MaxRate) ? dpcd_rate_q
-                                                          : MaxRate;
-                active_lanes_q<= (aux_rsp_rdata_i > MaxLanes[7:0])
-                                 ? MaxLanes[2:0] : aux_rsp_rdata_i[2:0];
-                state_q       <= LT_WR_BW;
+                dpcd_lanes_q   <= aux_rsp_rdata_i;
+                active_lanes_q <= clamp_lanes_w;
+                state_q        <= LT_WR_BW;
               end else state_q <= LT_FAIL;
             end
           end
@@ -231,15 +269,13 @@ module g6lc_dp_link_train
           LT_TPS1_W: begin
             if (rsp_recv) begin
               if (aux_rsp_ok_i) begin
-                state_q    <= LT_TPS1_WAIT;
-                wait_cnt_q <= TrainWaitCycles[7:0];
-                lt_mode_q  <= DP_LT_TPS1;
+                state_q   <= LT_TPS1_WAIT;
+                lt_mode_q <= DP_LT_TPS1;
               end else state_q <= LT_FAIL;
             end
           end
           LT_TPS1_WAIT: begin
-            if (wait_cnt_q == 8'd0) state_q <= LT_TPS1_S01;
-            else                    wait_cnt_q <= wait_cnt_q - 8'd1;
+            if (wait_done_q) state_q <= LT_TPS1_S01;
           end
           LT_TPS1_S01: begin
             if (rsp_recv) begin
@@ -268,15 +304,13 @@ module g6lc_dp_link_train
           LT_TPS2_W: begin
             if (rsp_recv) begin
               if (aux_rsp_ok_i) begin
-                state_q    <= LT_TPS2_WAIT;
-                wait_cnt_q <= TrainWaitCycles[7:0];
-                lt_mode_q  <= DP_LT_TPS2;
+                state_q   <= LT_TPS2_WAIT;
+                lt_mode_q <= DP_LT_TPS2;
               end else state_q <= LT_FAIL;
             end
           end
           LT_TPS2_WAIT: begin
-            if (wait_cnt_q == 8'd0) state_q <= LT_TPS2_S01;
-            else                    wait_cnt_q <= wait_cnt_q - 8'd1;
+            if (wait_done_q) state_q <= LT_TPS2_S01;
           end
           LT_TPS2_S01: begin
             if (rsp_recv) begin

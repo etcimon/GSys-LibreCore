@@ -38,34 +38,41 @@ module g6lc_apu_rop_pipe #(
   input  logic [63:0] rsp_data_i,
   output logic [127:0] color_o,
   output logic [63:0] dst_data_o,
+  output logic blend_s0_o, blend_s1_o,
   output logic write_valid_o,
   input  logic write_ready_i,
   output logic busy_o, done_o
 );
   typedef enum logic [3:0] {Idle, Select, Request, Read, DstWait,
-                           DstRequest, DstRead, Write, Done} state_t;
+                           DstRequest, DstRead, Blend0, Blend1, Write, Done} state_t;
   state_t state_q;
   logic [IndexWidth-1:0] index_q;
   logic [2:0] att_q;
   logic [127:0] color_q;
   logic [63:0]  dst_data_q;
 
-  // lowest set bit of the mask -> attachment 0..7, or 8 when empty
+  // O(log2 8) binary-tree CTZ + constant-mask upper filter (eliminates
+  // variable shift 8'hFF<<(cur+1) and 8-level priority cascade).
   function automatic logic [3:0] f_first_att(input logic [7:0] m);
-    if      (m[0]) f_first_att = 4'd0;
-    else if (m[1]) f_first_att = 4'd1;
-    else if (m[2]) f_first_att = 4'd2;
-    else if (m[3]) f_first_att = 4'd3;
-    else if (m[4]) f_first_att = 4'd4;
-    else if (m[5]) f_first_att = 4'd5;
-    else if (m[6]) f_first_att = 4'd6;
-    else if (m[7]) f_first_att = 4'd7;
-    else           f_first_att = 4'd8;
+    logic [3:0] lo, hi;
+    lo = m[0] ? 4'd0 : m[1] ? 4'd1 : m[2] ? 4'd2 : 4'd3;
+    hi = m[4] ? 4'd4 : m[5] ? 4'd5 : m[6] ? 4'd6 : 4'd7;
+    return (|m[3:0]) ? lo : (|m[7:4]) ? hi : 4'd8;
   endfunction
-  // next set bit strictly above cur -> attachment 0..7, or 8 when none
   function automatic logic [3:0] f_next_att(input logic [7:0] m,
                                             input logic [2:0] cur);
-    f_next_att = f_first_att(m & (8'hFF << (4'(cur) + 4'd1)));
+    logic [7:0] hi_msk;
+    unique case (cur)
+      3'd0:    hi_msk = 8'b1111_1110;
+      3'd1:    hi_msk = 8'b1111_1100;
+      3'd2:    hi_msk = 8'b1111_1000;
+      3'd3:    hi_msk = 8'b1111_0000;
+      3'd4:    hi_msk = 8'b1110_0000;
+      3'd5:    hi_msk = 8'b1100_0000;
+      3'd6:    hi_msk = 8'b1000_0000;
+      default: hi_msk = 8'b0000_0000;
+    endcase
+    f_next_att = f_first_att(m & hi_msk);
   endfunction
 
   // DstWait presents the dst read only once the colour-write hazard has
@@ -75,25 +82,27 @@ module g6lc_apu_rop_pipe #(
   // DstWait takes a coherent tile-rcache hit immediately (no DRAM read
   // issues, and the resulting write enters u_rop_wc strictly after all
   // prior writes); only a DRAM miss waits on dst_hazard_i + port_free_i.
-  wire dst_issue = (state_q == DstWait) && !dst_hit_i && !dst_hazard_i && port_free_i;
+  wire dst_issue = (state_q == DstWait) & ~dst_hit_i & ~dst_hazard_i & port_free_i;
 
-  assign index_o    = index_q;
-  assign att_o      = att_q;
-  assign color_o    = color_q;
-  assign dst_data_o = dst_data_q;
-  assign req_valid_o = state_q == Request ||
-                       (state_q == Select && !helper_i && port_free_i) ||
-                       state_q == DstRequest || dst_issue;
-  assign dst_req_o   = dst_issue || (state_q == DstRequest);
-  assign dst_rsp_o   = (state_q == DstRead) && rsp_valid_i;
-  assign dst_hit_take_o = (state_q == DstWait) && dst_hit_i;
-  assign reading_o   = (state_q == Read) || (state_q == DstRead);
-  assign write_valid_o = state_q == Write;
-  assign done_o = state_q == Done;
-  assign busy_o = state_q != Idle && state_q != Done;
+  assign index_o        = index_q;
+  assign att_o          = att_q;
+  assign color_o        = color_q;
+  assign dst_data_o     = dst_data_q;
+  assign req_valid_o    = (state_q == Request) |
+                          ((state_q == Select) & ~helper_i & port_free_i) |
+                          (state_q == DstRequest) | dst_issue;
+  assign dst_req_o      = dst_issue | (state_q == DstRequest);
+  assign dst_rsp_o      = (state_q == DstRead) & rsp_valid_i;
+  assign dst_hit_take_o = (state_q == DstWait) & dst_hit_i;
+  assign reading_o      = (state_q == Read) | (state_q == DstRead);
+  assign blend_s0_o     = (state_q == Blend0);
+  assign blend_s1_o     = (state_q == Blend1);
+  assign write_valid_o  = (state_q == Write);
+  assign done_o         = (state_q == Done);
+  assign busy_o         = (state_q != Idle) & (state_q != Done);
 
-  wire        sel_helper = (state_q == Select && helper_i);
-  wire        wr_accept  = write_valid_o && write_ready_i;
+  wire        sel_helper = (state_q == Select) & helper_i;
+  wire        wr_accept  = write_valid_o & write_ready_i;
   wire        frag_last  = ({1'b0, index_q} + 1'b1 == count_i);
   wire [3:0]  att_fst_w  = f_first_att(ca_valid_i);
   wire [3:0]  att_nxt_w  = f_next_att(ca_valid_i, att_q);
@@ -106,25 +115,19 @@ module g6lc_apu_rop_pipe #(
       color_q    <= '0;
       dst_data_q <= '0;
     end else if (sel_helper) begin
-      // helper lane: completes the derivative quad only — skip every
-      // attachment of this fragment and advance the fragment cursor.
       att_q <= att_fst_w[2:0];
-      if (frag_last)
-        state_q <= Done;
+      if (frag_last) state_q <= Done;
       else begin
         index_q <= index_q + 1'b1;
         state_q <= Select;
       end
     end else if (wr_accept) begin
-      // colour write accepted: step to the next valid attachment, or
-      // (on the last one) to the next fragment / Done.
-      if (att_nxt_w < 4'd8) begin
+      if (~att_nxt_w[3]) begin
         att_q   <= att_nxt_w[2:0];
         state_q <= Select;
       end else begin
         att_q <= att_fst_w[2:0];
-        if (frag_last)
-          state_q <= Done;
+        if (frag_last) state_q <= Done;
         else begin
           index_q <= index_q + 1'b1;
           state_q <= Select;
@@ -135,32 +138,30 @@ module g6lc_apu_rop_pipe #(
         Idle: if (start_i) begin
           index_q <= '0;
           att_q   <= att_fst_w[2:0];
-          state_q <= (count_i == '0 || ca_valid_i == 8'h0) ? Done : Select;
+          state_q <= ((count_i == '0) | (ca_valid_i == 8'h0)) ? Done : Select;
         end
         Select, Request: if (req_valid_o)
           state_q <= req_ready_i ? Read : Request;
         Read: if (rsp_valid_i) begin
           if (rsp_last_i) begin
             color_q[127:64] <= rsp_data_i;
-            // blend attachment -> park for the dst read; opaque -> Write.
-            state_q <= blend_en_i ? DstWait : Write;
+            state_q         <= blend_en_i ? DstWait : Write;
           end else color_q[63:0] <= rsp_data_i;
         end
-        // dst read issue: take a coherent 0-DRAM-read tile-rcache hit
-        // immediately, else wait out the 8B-beat colour-write hazard and
-        // request the packed UNORM8 beat on the shared aperture.
         DstWait: if (dst_hit_i) begin
           dst_data_q <= dst_hit_data_i;
-          state_q    <= Write;
-        end else if (!dst_hazard_i && port_free_i) begin
+          state_q    <= Blend0;
+        end else if (~dst_hazard_i & port_free_i) begin
           state_q <= req_ready_i ? DstRead : DstRequest;
         end
         DstRequest: if (req_ready_i) state_q <= DstRead;
         DstRead: if (rsp_valid_i) begin
           dst_data_q <= rsp_data_i;
-          state_q    <= Write;
+          state_q    <= Blend0;
         end
-        Write: ; // advance only when the combiner accepts this pixel
+        Blend0: state_q <= Blend1;
+        Blend1: state_q <= Write;
+        Write: ;
         Done: if (retire_i) state_q <= Idle;
         default: state_q <= Idle;
       endcase

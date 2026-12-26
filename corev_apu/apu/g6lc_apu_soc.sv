@@ -53,7 +53,18 @@ module g6lc_apu_soc
   input  logic [31:0] guest_epoch_i,
   input  logic ctrl_hold_i,
   input  logic [31:0] ctrl_epoch_i,
-  output logic [31:0] epoch_o
+  output logic [31:0] epoch_o,
+  // DisplayPort / HDMI scanout descriptor exports (connected cleanly up to
+  // SoC / hyp8 wrappers; backward-compatible for callers leaving them open).
+  output logic        scanout_enabled_o,
+  output logic [31:0] scanout_res_id_o,
+  output logic [63:0] scanout_base_addr_o,
+  output logic [31:0] scanout_stride_o,
+  output logic [15:0] scanout_width_o,
+  output logic [15:0] scanout_height_o,
+  output logic [7:0]  scanout_format_o,
+  output logic [15:0] scanout_flush_seq_o,
+  output logic        scanout_flush_o
 );
   logic aw_auth, ar_auth, fw_irq;
 
@@ -81,11 +92,9 @@ module g6lc_apu_soc
     .used_ready_o, .cfg_display_event_i, .bus_fault_o,
     .dma_req_o, .dma_rsp_i,
     .guest_hold_i, .guest_epoch_i, .ctrl_hold_i, .ctrl_epoch_i, .epoch_o,
-    // §display scanout is consumed by the QEMU bridge off g6lc_apu_sys
-    // directly; the SoC attach box drops it (not the display path).
-    .scanout_enabled_o(), .scanout_res_id_o(), .scanout_base_addr_o(),
-    .scanout_stride_o(), .scanout_width_o(), .scanout_height_o(),
-    .scanout_format_o(), .scanout_flush_seq_o(), .scanout_flush_o()
+    .scanout_enabled_o, .scanout_res_id_o, .scanout_base_addr_o,
+    .scanout_stride_o, .scanout_width_o, .scanout_height_o,
+    .scanout_format_o, .scanout_flush_seq_o, .scanout_flush_o
   );
 
   logic unused_fw;

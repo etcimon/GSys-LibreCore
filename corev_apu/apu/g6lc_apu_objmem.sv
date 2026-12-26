@@ -683,7 +683,7 @@ module g6lc_apu_objmem
               ot_q <= OT_RSP;
             end else begin
               pr_i_q  <= pr_i_q + 6'd1;
-              pr_bk_q <= pr_base_q + DirBits'(pr_i_q + 6'd1);
+              pr_bk_q <= pr_bk_q + DirBits'(1);
               ot_q    <= OT_PR_RD;
             end
           end else if (bk_ep) begin
@@ -711,7 +711,7 @@ module g6lc_apu_objmem
               ot_q <= OT_RSP;
             end else begin
               pr_i_q  <= pr_i_q + 6'd1;
-              pr_bk_q <= pr_base_q + DirBits'(pr_i_q + 6'd1);
+              pr_bk_q <= pr_bk_q + DirBits'(1);
               ot_q    <= OT_PR_RD;
             end
           end
@@ -767,7 +767,7 @@ module g6lc_apu_objmem
             ot_q <= OT_RSP;
           end else begin
             pr_i_q  <= pr_i_q + 6'd1;
-            pr_bk_q <= pr_base_q + DirBits'(pr_i_q + 6'd1);
+            pr_bk_q <= pr_bk_q + DirBits'(1);
             ot_q    <= OT_PR_RD;
           end
         end

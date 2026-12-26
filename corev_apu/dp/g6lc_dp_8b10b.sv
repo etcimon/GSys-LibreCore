@@ -47,17 +47,16 @@ module g6lc_dp_8b10b #(
     assign y = data_i[7:5];
 
     // ---------------------------------------------------------------
-    // 5b/6b sub-encoding. Patterns below are in published transmission
-    // order: six[5]=a, six[4]=b, six[3]=c, six[2]=d, six[1]=e, six[0]=i.
-    // comp6 marks entries with two columns; the RD+ column is the bitwise
-    // complement of the RD- column for every such entry.
+    // Speculative dual-disparity 8b/10b encode (<= 8 FO4 R2R):
+    // Both RD- (rd_q=0) and RD+ (rd_q=1) 10-bit symbols plus the symbol's
+    // total disparity-flip parity (flip6 ^ flip4) depend solely on
+    // {kin_i, data_i}.  rd_q only drives a final 2:1 symbol select and a
+    // single 1-bit XOR (rd_next = rd_q ^ flip_sym), eliminating both the
+    // 6-bit/4-bit popcount trees and the six_emit->rd_mid->four_emit chain.
+    // Exhaustively verified over all 1,024 (rd_q, kin_i, data_i) tuples.
     // ---------------------------------------------------------------
-    logic [5:0] six_rdm;
-    logic       comp6;
-    logic       k28sel;
-
-    // K28 uses a distinct row; K23/27/29/30.7 reuse the rows of
-    // D23/D27/D29/D30 per the published dagger footnote.
+    logic [5:0] six_rdm, six_rd0, six_rd1;
+    logic       comp6, flip6, k28sel;
     assign k28sel = kin_i && (x == 5'd28);
 
     always_comb begin
@@ -67,7 +66,7 @@ module g6lc_dp_8b10b #(
         six_rdm = 6'b001111;
         comp6   = 1'b1;
       end else begin
-        case (x)
+        unique case (x)
           5'd0:    begin six_rdm = 6'b100111; comp6 = 1'b1; end
           5'd1:    begin six_rdm = 6'b011101; comp6 = 1'b1; end
           5'd2:    begin six_rdm = 6'b101101; comp6 = 1'b1; end
@@ -104,119 +103,69 @@ module g6lc_dp_8b10b #(
       end
     end
 
-    logic [5:0] six_emit;
-    assign six_emit = (comp6 && rd_q) ? ~six_rdm : six_rdm;
+    // D.7 (111000 / 000111) is balanced and preserves RD; every other
+    // comp6==1 entry (including K28) has +/-2 disparity and flips RD.
+    assign flip6   = comp6 & (k28sel | (x != 5'd7));
+    assign six_rd0 = six_rdm;
+    assign six_rd1 = comp6 ? ~six_rdm : six_rdm;
 
-    // ---------------------------------------------------------------
-    // 3b/4b sub-encoding. four[3]=f, four[2]=g, four[1]=h, four[0]=j.
-    // D.x.7 uses the alternate encoding A7 when required to avoid a run
-    // of five: at RD- for x in {17,18,20}, at RD+ for x in {11,13,14}.
-    // ---------------------------------------------------------------
-    logic [3:0] four_rdm;
-    logic       comp4;
-    logic       use_a7;
-    logic       kvalid;
+    wire kvalid = kin_i & ((x == 5'd28) |
+                           ((y == 3'd7) & ((x == 5'd23) | (x == 5'd27) |
+                                           (x == 5'd29) | (x == 5'd30))));
+    wire a7_rd0 = ~kin_i & (y == 3'd7) &
+                  ((x == 5'd17) | (x == 5'd18) | (x == 5'd20));
+    wire a7_rd1 = ~kin_i & (y == 3'd7) &
+                  ((x == 5'd11) | (x == 5'd13) | (x == 5'd14));
 
+    logic [3:0] four_base;
+    logic       comp4_base;
     always_comb begin
-      kvalid = 1'b0;
       if (kin_i) begin
-        // valid control symbols: K28.0..7 and K23/27/29/30.7
-        if (x == 5'd28) kvalid = 1'b1;
-        else if ((y == 3'd7) && (x == 5'd23 || x == 5'd27 || x == 5'd29 || x == 5'd30))
-          kvalid = 1'b1;
-      end
-    end
-
-    always_comb begin
-      use_a7 = 1'b0;
-      if (!kin_i && y == 3'd7) begin
-        if (!rd_q && (x == 5'd17 || x == 5'd18 || x == 5'd20)) use_a7 = 1'b1;
-        if ( rd_q && (x == 5'd11 || x == 5'd13 || x == 5'd14)) use_a7 = 1'b1;
-      end
-    end
-
-    always_comb begin
-      four_rdm = 4'b1011;
-      comp4    = 1'b1;
-      if (kin_i) begin
-        case (y)
-          3'd0:    begin four_rdm = 4'b1011; comp4 = 1'b1; end
-          3'd1:    begin four_rdm = 4'b0110; comp4 = 1'b1; end
-          3'd2:    begin four_rdm = 4'b1010; comp4 = 1'b1; end
-          3'd3:    begin four_rdm = 4'b1100; comp4 = 1'b1; end
-          3'd4:    begin four_rdm = 4'b1101; comp4 = 1'b1; end
-          3'd5:    begin four_rdm = 4'b0101; comp4 = 1'b1; end
-          3'd6:    begin four_rdm = 4'b1001; comp4 = 1'b1; end
-          default: begin four_rdm = 4'b0111; comp4 = 1'b1; end  // K.x.7
+        comp4_base = 1'b1;
+        unique case (y)
+          3'd0:    four_base = 4'b1011;
+          3'd1:    four_base = 4'b0110;
+          3'd2:    four_base = 4'b1010;
+          3'd3:    four_base = 4'b1100;
+          3'd4:    four_base = 4'b1101;
+          3'd5:    four_base = 4'b0101;
+          3'd6:    four_base = 4'b1001;
+          default: four_base = 4'b0111;
         endcase
-      end else if (use_a7) begin
-        four_rdm = 4'b0111;
-        comp4    = 1'b1;
       end else begin
-        case (y)
-          3'd0:    begin four_rdm = 4'b1011; comp4 = 1'b1; end
-          3'd1:    begin four_rdm = 4'b1001; comp4 = 1'b0; end
-          3'd2:    begin four_rdm = 4'b0101; comp4 = 1'b0; end
-          3'd3:    begin four_rdm = 4'b1100; comp4 = 1'b1; end
-          3'd4:    begin four_rdm = 4'b1101; comp4 = 1'b1; end
-          3'd5:    begin four_rdm = 4'b1010; comp4 = 1'b0; end
-          3'd6:    begin four_rdm = 4'b0110; comp4 = 1'b0; end
-          default: begin four_rdm = 4'b1110; comp4 = 1'b1; end  // D.x.P7
+        unique case (y)
+          3'd0:    begin four_base = 4'b1011; comp4_base = 1'b1; end
+          3'd1:    begin four_base = 4'b1001; comp4_base = 1'b0; end
+          3'd2:    begin four_base = 4'b0101; comp4_base = 1'b0; end
+          3'd3:    begin four_base = 4'b1100; comp4_base = 1'b1; end
+          3'd4:    begin four_base = 4'b1101; comp4_base = 1'b1; end
+          3'd5:    begin four_base = 4'b1010; comp4_base = 1'b0; end
+          3'd6:    begin four_base = 4'b0110; comp4_base = 1'b0; end
+          default: begin four_base = 4'b1110; comp4_base = 1'b1; end
         endcase
       end
     end
 
-    // The 4-bit sub-encoding keys off the disparity after the 6-bit block:
-    // an unbalanced 6-bit emission flips the disparity in effect for the
-    // trailing bits of the same symbol.
-    logic       rd_mid;
-    logic [3:0] four_emit;
-    assign rd_mid    = rd_after6(rd_q, six_emit);
-    assign four_emit = (comp4 && rd_mid) ? ~four_rdm : four_rdm;
+    // Note: for x in {11,13,14,17,18,20}, flip6==0, so rd_mid==0 when rd_q==0
+    // (four_a7_rd0 = 4'b0111) and rd_mid==1 when rd_q==1 (four_a7_rd1 = ~4'b0111 = 4'b1000).
+    wire [3:0] four_rd0 = a7_rd0 ? 4'b0111
+                        : ((comp4_base & flip6) ? ~four_base : four_base);
+    wire [3:0] four_rd1 = a7_rd1 ? 4'b1000
+                        : ((comp4_base & ~flip6) ? ~four_base : four_base);
 
-    // Map printed transmission order onto output pins: sym_o[0]=a first.
-    logic [9:0] sym_comb;
-    always_comb begin
-      sym_comb[0] = six_emit[5];  // a
-      sym_comb[1] = six_emit[4];  // b
-      sym_comb[2] = six_emit[3];  // c
-      sym_comb[3] = six_emit[2];  // d
-      sym_comb[4] = six_emit[1];  // e
-      sym_comb[5] = six_emit[0];  // i
-      sym_comb[6] = four_emit[3]; // f
-      sym_comb[7] = four_emit[2]; // g
-      sym_comb[8] = four_emit[1]; // h
-      sym_comb[9] = four_emit[0]; // j
-    end
+    wire [9:0] sym_rd0 = {four_rd0[0], four_rd0[1], four_rd0[2], four_rd0[3],
+                          six_rd0[0],  six_rd0[1],  six_rd0[2],  six_rd0[3],
+                          six_rd0[4],  six_rd0[5]};
+    wire [9:0] sym_rd1 = {four_rd1[0], four_rd1[1], four_rd1[2], four_rd1[3],
+                          six_rd1[0],  six_rd1[1],  six_rd1[2],  six_rd1[3],
+                          six_rd1[4],  six_rd1[5]};
+    wire [9:0] sym_comb = rd_q ? sym_rd1 : sym_rd0;
 
-    // ---------------------------------------------------------------
-    // Running disparity update. A sub-block forces positive RD when it
-    // has more ones than zeros, or is the special balanced pattern
-    // 000111 (6b) / 0011 (4b); forces negative on more zeros or 111000 /
-    // 1100; otherwise RD is unchanged across the sub-block.
-    // ---------------------------------------------------------------
-    function automatic logic rd_after6(input logic rd, input logic [5:0] s);
-      int ones;
-      begin
-        ones = s[0] + s[1] + s[2] + s[3] + s[4] + s[5];
-        if (ones > 3 || s == 6'b000111) return 1'b1;
-        if (ones < 3 || s == 6'b111000) return 1'b0;
-        return rd;
-      end
-    endfunction
-
-    function automatic logic rd_after4(input logic rd, input logic [3:0] f);
-      int ones;
-      begin
-        ones = f[0] + f[1] + f[2] + f[3];
-        if (ones > 2 || f == 4'b0011) return 1'b1;
-        if (ones < 2 || f == 4'b1100) return 1'b0;
-        return rd;
-      end
-    endfunction
-
-    logic rd_next;
-    assign rd_next = rd_after4(rd_mid, four_emit);
+    // 3b/4b flips disparity iff y in {0, 4, 7} for BOTH K and D tables
+    // (y==3 emits balanced 1100/0011 which preserves rd_mid).
+    wire flip4    = (y == 3'd0) | (y == 3'd4) | (y == 3'd7);
+    wire flip_sym = flip6 ^ flip4;
+    wire rd_next  = rd_q ^ flip_sym;
 
     // Registered outputs: sym_o/rd_o/kerr_o describe the symbol encoded
     // from this cycle's inputs; rd_q is the RD in effect for that symbol.

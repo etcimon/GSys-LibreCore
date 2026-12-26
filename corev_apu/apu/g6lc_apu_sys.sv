@@ -168,8 +168,10 @@ module g6lc_apu_sys_mc
     // MemChannels==2/4 merge the streams through tdma joins (2:1, or a
     // 2-level tree for 4).
     localparam int unsigned MemCh = apu_eff_mem_channels(ApuCfg);
-    dma_req_t  vg_dma_req [MemCh-1:0];
-    dma_rsp_t  vg_dma_rsp [MemCh-1:0];
+    apu_dma_axi_req_t  vg_raw_req [MemCh-1:0];
+    apu_dma_axi_resp_t vg_raw_rsp [MemCh-1:0];
+    dma_req_t          vg_dma_req [MemCh-1:0];
+    dma_rsp_t          vg_dma_rsp [MemCh-1:0];
 
     g6lc_apu_vgsys #(
       .Enable(1'b1), .WorkSink(1'b0), .ApuCfg(ApuCfg),
@@ -203,7 +205,7 @@ module g6lc_apu_sys_mc
       .last_avail_o(),
       .reset_req_i(reset_req), .reset_done_o(vg_reset_done),
       .idle_o(vg_idle), .bus_fault_o(bus_fault_o),
-      .dma_req_o(vg_dma_req), .dma_rsp_i(vg_dma_rsp),
+      .dma_req_o(vg_raw_req), .dma_rsp_i(vg_raw_rsp),
       .guest_base_i(ApuCfg.DmaWindowBase),
       .guest_bytes_i(ApuCfg.DmaWindowBytes),
       .ap_base_i(APU_SHM_BASE), .ap_bytes_i(APU_SHM_BYTES),
@@ -217,6 +219,59 @@ module g6lc_apu_sys_mc
       .dbg_ot_cpl_valid_o(), .dbg_ot_cpl_ready_i(1'b0), .dbg_ot_cpl_o(),
       .scanout_o(vg_scanout), .scanout_flush_o(scanout_flush_o)
     );
+
+    // Zero-FO4 field-by-field AXI4 master adapter between vgsys' fixed
+    // apu_dma_axi_{req,resp}_t (IdW=4, UserW=64) and arbitrary SoC/hyp8
+    // dma_{req,rsp}_t structs (e.g. g6lc_axi::req_t with IdW=4..6, UserW=1).
+    localparam int unsigned OutIdW = $bits(vg_dma_req[0].aw.id);
+    localparam int unsigned InIdW  = $bits(vg_raw_req[0].aw.id);
+    for (genvar gch = 0; gch < MemCh; gch++) begin : g_vg_axi_adapt
+      always_comb begin
+        vg_dma_req[gch]          = '0;
+        vg_dma_req[gch].aw.id    = OutIdW'(vg_raw_req[gch].aw.id);
+        vg_dma_req[gch].aw.addr  = vg_raw_req[gch].aw.addr;
+        vg_dma_req[gch].aw.len   = vg_raw_req[gch].aw.len;
+        vg_dma_req[gch].aw.size  = vg_raw_req[gch].aw.size;
+        vg_dma_req[gch].aw.burst = vg_raw_req[gch].aw.burst;
+        vg_dma_req[gch].aw.lock  = vg_raw_req[gch].aw.lock;
+        vg_dma_req[gch].aw.cache = vg_raw_req[gch].aw.cache;
+        vg_dma_req[gch].aw.prot  = vg_raw_req[gch].aw.prot;
+        vg_dma_req[gch].aw.qos   = vg_raw_req[gch].aw.qos;
+        vg_dma_req[gch].aw.region= vg_raw_req[gch].aw.region;
+        vg_dma_req[gch].aw.atop  = vg_raw_req[gch].aw.atop;
+        vg_dma_req[gch].aw_valid = vg_raw_req[gch].aw_valid;
+        vg_dma_req[gch].w.data   = vg_raw_req[gch].w.data;
+        vg_dma_req[gch].w.strb   = vg_raw_req[gch].w.strb;
+        vg_dma_req[gch].w.last   = vg_raw_req[gch].w.last;
+        vg_dma_req[gch].w_valid  = vg_raw_req[gch].w_valid;
+        vg_dma_req[gch].b_ready  = vg_raw_req[gch].b_ready;
+        vg_dma_req[gch].ar.id    = OutIdW'(vg_raw_req[gch].ar.id);
+        vg_dma_req[gch].ar.addr  = vg_raw_req[gch].ar.addr;
+        vg_dma_req[gch].ar.len   = vg_raw_req[gch].ar.len;
+        vg_dma_req[gch].ar.size  = vg_raw_req[gch].ar.size;
+        vg_dma_req[gch].ar.burst = vg_raw_req[gch].ar.burst;
+        vg_dma_req[gch].ar.lock  = vg_raw_req[gch].ar.lock;
+        vg_dma_req[gch].ar.cache = vg_raw_req[gch].ar.cache;
+        vg_dma_req[gch].ar.prot  = vg_raw_req[gch].ar.prot;
+        vg_dma_req[gch].ar.qos   = vg_raw_req[gch].ar.qos;
+        vg_dma_req[gch].ar.region= vg_raw_req[gch].ar.region;
+        vg_dma_req[gch].ar_valid = vg_raw_req[gch].ar_valid;
+        vg_dma_req[gch].r_ready  = vg_raw_req[gch].r_ready;
+
+        vg_raw_rsp[gch]          = '0;
+        vg_raw_rsp[gch].aw_ready = vg_dma_rsp[gch].aw_ready;
+        vg_raw_rsp[gch].w_ready  = vg_dma_rsp[gch].w_ready;
+        vg_raw_rsp[gch].b.id     = InIdW'(vg_dma_rsp[gch].b.id);
+        vg_raw_rsp[gch].b.resp   = vg_dma_rsp[gch].b.resp;
+        vg_raw_rsp[gch].b_valid  = vg_dma_rsp[gch].b_valid;
+        vg_raw_rsp[gch].ar_ready = vg_dma_rsp[gch].ar_ready;
+        vg_raw_rsp[gch].r.id     = InIdW'(vg_dma_rsp[gch].r.id);
+        vg_raw_rsp[gch].r.data   = vg_dma_rsp[gch].r.data;
+        vg_raw_rsp[gch].r.resp   = vg_dma_rsp[gch].r.resp;
+        vg_raw_rsp[gch].r.last   = vg_dma_rsp[gch].r.last;
+        vg_raw_rsp[gch].r_valid  = vg_dma_rsp[gch].r_valid;
+      end
+    end
     // Seam-3/3b channel merge onto the single sys DMA port: MemChannels==1
     // is a zero-cost wire; ==2 joins the two vgsys AXI masters through
     // the same transaction-locked 2:1 arbiter vgsys uses for xfer; ==4

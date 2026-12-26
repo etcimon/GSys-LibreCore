@@ -1208,6 +1208,48 @@ brief recorded in the program doc §6 and this entry:
    desc_fetch / pmu_rate / dram_backend / fp_mac / dram_timing — census-driven P6/A22.
 Board of record remains analyze-ai-hyp-final7.
 
+## venus-dp-hyp-r10 — Venus 1.4 APU + DisplayPort 1.4 SST Staging, `hyp8` Adaptation & `ALGORITHMS-EXPERTS` FO4 Sweep
+
+Board of record for Venus APU + DisplayPort: `boards/venus-dp/analyze-venus-dp-hyp-r10.json`
+(`sv-timing analyze --package-mode packages --all-modules --target-mhz 5000 --fo4-ps 20 --budget-margin 0.2`,
+`83` files, `0` skipped — structural FO4 screening, not STA).
+
+### 1. Migration & `hyp8` Adaptation (`corev_apu/apu/tools/stage_hyp8_apu.py`)
+- Synchronized all `102` live Venus 1.4 APU + DisplayPort 1.4 SST + HDMI scanout + SoC attach RTL/package files under `hyp_redesign_corev_apu_8fo4/corev_apu/{include,apu,dp,hdmi,tb,register_interface}/` (`OK: 102 files + 3 hyp8 flists in sync`).
+- Emitted three self-contained flists: `Flist.hyp8_venus_dp` (`${HYP_CORE_DIR}` + `${HYP_APU_DIR}`, zero upstream references), `Flist.hyp8_apu_venus_overlay` (deduplicated additive overlay), and `Flist.hyp8_sim_venus_dp` (`Flist.hyp8_sim` with Venus + DP spliced before `g6lc_testharness.sv`).
+- Added `ApuHyp8Venus` in `g6lc_apu_cfg_pkg.sv`: hartless OpenSBI-root-domain Venus 1.4 preset (`FirmwareHart = APU_FW_HART_UNASSIGNED`, `FirmwareRamBytes = 0`, full streaming raster/ROP/depth/blend/rcache stack enabled) passing `apu_soc_legal` across Scalar `1x1` (`g6lc64_hyp8`), SMT2 `1x2` (`+define+G6LC_HYP8_SMT2`), and Multicore `4x2` (`g6lc64_hyp8_mc`).
+- Added `g6lc_apu_dp_attach.sv` (`0.50 FO4` CLOSED) + scanout pass-through across `g6lc_apu_soc` -> `g6lc_apu_attach` -> `g6lc_apu_th` -> `g6lc_apu_xbar` -> `g6lc_apu_th_load`, adapted `g6lc_testharness.sv` (`G6LC_APU_VENUS` + `G6LC_DP` + UTF-8 normalization), and fixed a latent `IdWidth`/`UserWidth` packed-struct misalignment in `g6lc_apu_sys_mc` by bridging `vgsys` (`apu_dma_axi_{req,resp}_t`, `IdW=4, UserW=64`) onto arbitrary `dma_{req,rsp}_t` (`g6lc_axi::req_t`, `IdW=4..6, UserW=1`) field-by-field at `0.00 FO4`.
+
+### 2. Multi-Strategy `ALGORITHMS-EXPERTS` FO4 Reductions & Countercases
+- **23 modules R2R-closed `<= 8.00 FO4`** (`21` Any-closed `<= 8.00 FO4`, `failing_paths` `733 -> 717`, `regtoreg_failing` `375 -> 368`):
+  - DisplayPort (`corev_apu/dp/`, `50/50` `tb_g6lc_dp_tx` PASS): `g6lc_dp_8b10b` `6.50` (CLOSED), `g6lc_dp_display_top` `17.70 -> 6.50` (CLOSED; `A146` replicated 8-byte `active_32bpp_byte_q` + `4x8b` `half_lo_q`), `g6lc_dp_scrambler` `7.65` (CLOSED), `g6lc_dp_aux` `20.90 -> 7.90` (CLOSED; split HPD SR debounce + `irq_exp_q`), `g6lc_dp_link_train` `9.70 -> 8.80` (companion `wait_done_q` + deferred `active_rate_q`/`lane_en_q`), `g6lc_dp_stream` `22.30` (one-hot `msa_oh_q[26:0]`/`tps2_oh_q[9:0]` + row-local `pfifo` + `SelectIncrement` `cnt_next`).
+  - APU newly closed `<= 8.00`: `g6lc_apu_vgtop` `8.50 -> 8.00`, `g6lc_apu_tdma` `9.60 -> 4.50 R2R / 7.75 Any` (`A146` per-16b replicated lock flops), `g6lc_apu_drawq` `11.50 -> 5.50 R2R / 7.50 Any` (`A146` per-16b `occ_desc_q`), `g6lc_apu_th` `15.30 -> 5.50`, `g6lc_apu_xbar` `10.00 -> 1.00`, `g6lc_apu_rop_pipe` `10.55 -> 7.50 R2R`, `g6lc_apu_dp_attach` `0.50`.
+  - Mid/high-FO4 cuts: `g6lc_apu_mathelper` `50.85 -> 18.57` (`-63.5%`, 120k-case proven `9x8->17` shift-add + 34-bit overflow gates), `g6lc_apu_dma_read` `50.55 -> 31.50` (`-37.7%`, 10-bit page-beat envelope saturation), `g6lc_apu_rop_wc` `36.80 -> 23.44` (`-36.3%`, 3-bit intra-64B-line cursors), `g6lc_apu_tile_buf` `19.30 -> 10.00 R2R / 13.50 Any` (16-bit chunked HiZ bound), `g6lc_apu_dma_write` `31.85` (`keep` prefix LUT + constant-shift byte steering).
+  - **Recorded countercases (reverted):** (1) Incremental `next_off_q` in `g6lc_hdmi_linebuf` failed `tb_g6lc_dp_tx` `frame1(16bpp)` at `px5` because `want_pos_w = max(next_pos_q, min_pos_w)` skips lines across link training before `run_q`; reverted to `32'(want_pos_w % VAct) * 32'(Stride)` (`13.50 FO4`, `50/50` PASS). (2) Splitting payload flops (`addr_q` in `depth_pipe`, `dst_data_q` in `rop_pipe`) out of multi-arm `unique case (state_q)` into 2-arm `if/else` inflated `A22` `exclusive_case_mux` (`9.50 -> 29.50` and `10.55 -> 31.50`); reverted (`9.50` and `7.50 R2R`).
+
+### 3. Gate Evidence (`r10`)
+- `HYP8_ALL_THREE_PROFILES_SCALAR_SMT2_MC_PASS`: Verilator 5.020 `--lint-only --no-timing -Werror-PINMISSING -Werror-IMPLICIT` clean on `Flist.hyp8_venus_dp` + `ApuHyp8Venus` + `g6lc_apu_dp_attach(DpEn=1)` across `g6lc64_hyp8_config_pkg`, `+define+G6LC_HYP8_SMT2`, and `g6lc64_hyp8_mc_config_pkg`.
+- `PASS tb_g6lc_dp_tx cases=5 checks=50 errors=0`.
+- `PASS tb_g6lc_apu_rast cases=97 checks=70816` (`APU_RAST_MAX=1 APU_RAST_STREAM=2`).
+- `PASS tb_apu_cfg_throughput checks=214` (incl. `ApuHyp8Venus` `1x1`/`1x2`/`4x2` `apu_soc_legal`).
+- `bun build-platform/src/cli/index.ts timings validate --from-timing build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4`: `structure OK`.
+
+## venus-dp-hyp-r16 — Compute/Transport/DisplayPort Multi-Strategy FO4 Sweep (883.98 MHz, 49/83 R2R Closed, 6/6 DP Closed)
+
+Board of record: `boards/venus-dp/analyze-venus-dp-hyp-r16.json` (`sv-timing analyze --package-mode packages --all-modules --target-mhz 5000 --fo4-ps 20 --budget-margin 0.2`, `83` files, `0` skipped — structural FO4 screening, not STA).
+
+### 1. Board Summary (`r10` -> `r14` -> `r16`)
+- **Worst path:** `86.66 R2R / 93.83 Any -> 64.00 -> 45.25 FO4` (`-51.8%` Any / `-47.8%` R2R; structural `max_freq_mhz` **`461.59 -> 625.00 -> 883.98 MHz`, `+91.5%` / `1.92x`**).
+- **Closed modules (`<= 8.00 FO4`):** `42 -> 46 -> 49` R2R-closed (`40 -> 44 -> 46` Any-closed), including **100% (6/6) of DisplayPort modules (`0` failing paths across `corev_apu/dp/`)** plus `g6lc_apu_apmem_cluster` (`11.30 -> 8.00` CLOSED), `g6lc_apu_depth_pipe` (`9.50 -> 6.50` CLOSED), `g6lc_apu_gs_asm` (`10.00 -> 7.50` CLOSED), `g6lc_apu_shcluster` (`10.00 -> 7.50` CLOSED), and `g6lc_apu_tile_rcache` (`26.45 -> 6.90 R2R` CLOSED).
+- **Failing path count:** `715 -> 699 -> 673` (`intoout_failing` `123 -> 111`, `regtoreg_failing` `368 -> 340`), zero regressions on any module.
+
+### 2. Multi-Strategy Transformations & Countercases
+- **`g6lc_apu_rast` (`80.00 -> 38.00 FO4`, `-52.5%`, `1,052.6 MHz`, ZERO combinational multipliers):** Replaced all 6 scan-loop 32x32 `*` edge evaluators and two 64x64 `*` shoelace area multipliers with `A136` incremental `ec_q`/`ec_row_q` stepping + radix-4 `f_dib_sel` (`ec_edx3_q`, `area_dx10_3_q`, `0` adders inside digit mux) + `H-PT1` split setup/clear `always_ff` stages + pre-registered `crec_ce_q`/`vso_unsw_rec_q`/`ga_ib_baddr_q`/`clr_row_beats_q` + `translate_off` bit-exact `ec_ref_w`/`area_ref_w` SVA miters (`97/97` cases, `70,816` checks PASS).
+- **`g6lc_apu_shwave` (`93.83 / 86.66 -> 45.25 FO4`, `883.98 MHz`):** Pre-registered workgroup-invariant `bi_gbase_*_q` (`W_LSBI` `64.00 -> <20`), `mrd_cst_q` column pre-slice in `W_MRD0`/`W_XC0`, distributive `ls_wb_*_q` + 8-lane stride LUT (`W_LSR`), 2-stage `W_TXT0 -> W_TUP -> W_TUQ`, `W_CHX2`, 3-stage `W_BF0 -> W_BF1`, 2-stage `W_DOT0` (`4450..4455`), 2-stage `W_FCV0` (`115/116`), per-lane `W_SGR` (`349..364`), `W_AWE2`, `W_ATS1C`, `fract_pass_q`, and `H-PT6` `f_bf_mask32`/`f_ctz8`/`f_pop8`/`f_ctz32`/`f_msb32` (`1,005/1,005` cases, `222,498` checks PASS).
+- **Transport, Memory & DisplayPort Closures:** `g6lc_apu_apmem` `45.16 -> 26.00` (`-42.4%`), `g6lc_apu_cmdexec` `53.20 -> 38.30` (`-28.0%`), `g6lc_apu_vnpump` `46.80 -> 35.40` (`StCrRingP`), `g6lc_apu_vgctl` `47.00 -> 35.50` (`StMemChk` + `StMapEvMvP`/`StMapMvP`), `g6lc_apu_vnfront` `45.70 -> 38.75` (`StFlScDec`), `g6lc_apu_vndec` `38.65 -> 32.74` (`StBlobChk`), `g6lc_apu_vnrep` `42.80 -> 35.94`, `g6lc_apu_axi4_lite` `40.90 -> 16.95` (`-58.6%`), `g6lc_apu_tex_unit` `33.27 -> 12.85` (`-61.4%`), `g6lc_apu_tile_rcache` `26.45 -> 6.90 R2R / 12.50 Any`, `g6lc_apu_xfer` (`A104` `push_frag` + fixed `MulRadixBits=2` `mb3_q` exact dibit product, `36 -> 18` failing paths), **`g6lc_apu_apmem_cluster` `11.30 -> 8.00` (CLOSED, one-hot `p_bln_oh_q` + 2-bit dibits)**, **`g6lc_apu_depth_pipe` `9.50 -> 6.50` (CLOSED, 4-bit one-hot `st_oh_q` + 16b chunked hit)**, **`g6lc_dp_stream` `22.30 -> 7.50` (CLOSED)**, and **`g6lc_dp_link_train` `8.80 -> 6.50` (CLOSED)**.
+- **Recorded countercases (reverted):** (1) 33-arm `case` `f_bf_mask32` + dynamic bit-index in `shwave` (`105.10 FO4`); replaced by 5-step constant-shift `f_bf_mask32` + `W_BF0->W_BF1`. (2) Nested `f_ctz16` inside `f_pick_nq` (`70.80` vs `42.80`); reverted. (3) Blocking `automatic` locals inside `clr_f16` `always_ff` (`544.41`) and un-sliced 64-bit `clr_pix_q` (`59.60`); replaced by `genvar` wires + `8x8b` byte slices. (4) Retiming `src_k_q` ahead of `i_scr` in `dp_stream` shifted K28.0 LFSR phase; reverted retiming while keeping `A104` one-hot `rd_oh_q`/`wr_oh_q` (`7.50` CLOSED, `50/50` PASS). (5) 11-bit one-hot `state_t` in `rop_pipe` (`9.50 -> 9.85` Any); reverted (`9.50 Any / 7.50 R2R`).
+
+
 ## ai-hyp-r13 — R8 attempt (lead, 2026-10-27): board 50.8 → 41.8, leaves red, REVERTED
 
 Edit: pe_dot_float_pipe S1a decode registers ahead of the product (BLKLOOPINIT-safe `_d` comb +

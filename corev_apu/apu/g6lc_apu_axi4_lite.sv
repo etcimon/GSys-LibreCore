@@ -148,9 +148,10 @@ module g6lc_apu_axi4_lite
     assign hold_o = (state_q == IssueW) || (state_q == IssueR);
     assign admitted_o = (state_q == IssueR) ? epoch_ar_q : epoch_aw_q;
 
+    // P6 output-family split + M27 aligned field insert: wr_ok guarantees
+    // size3_q writes have addr_q[2:0]==3'b000, so addr_q + 4 is bit-2 set (0 CPA!).
     always_comb begin
       slv_rsp_o = '0;
-      lite_req_o = '0;
       unique case (state_q)
         Idle: begin
           slv_rsp_o.aw_ready = 1'b1;
@@ -158,31 +159,11 @@ module g6lc_apu_axi4_lite
           slv_rsp_o.ar_ready = !slv_req_i.aw_valid;
         end
         WaitW, DrainW: slv_rsp_o.w_ready = 1'b1;
-        IssueW: begin
-          lite_req_o.aw.addr = (size3_q && half_q) ? (addr_q + 64'd4) : addr_q;
-          lite_req_o.aw.prot = 3'b000;
-          lite_req_o.w.data = size3_q ?
-              (half_q ? wdata_q[63:32] : wdata_q[31:0]) : data_q;
-          lite_req_o.w.strb = size3_q ?
-              (half_q ? wstrb_q[7:4] : wstrb_q[3:0]) : strb_q;
-          lite_req_o.aw_valid = !aw_h;
-          lite_req_o.w_valid = !w_h;
-          lite_req_o.b_ready = 1'b1;
-        end
-        WaitWB: begin
-          lite_req_o.b_ready = 1'b1;
-        end
         SendB: begin
           slv_rsp_o.b_valid = 1'b1;
           slv_rsp_o.b.id = id_q;
           slv_rsp_o.b.resp = resp_q;
         end
-        IssueR: begin
-          lite_req_o.ar.addr = addr_q;
-          lite_req_o.ar.prot = 3'b000;
-          lite_req_o.ar_valid = 1'b1;
-        end
-        WaitRR: lite_req_o.r_ready = 1'b1;
         SendR: begin
           slv_rsp_o.r_valid = 1'b1;
           slv_rsp_o.r.id = id_q;
@@ -201,6 +182,29 @@ module g6lc_apu_axi4_lite
           slv_rsp_o.r.resp = axi_pkg::RESP_SLVERR;
           slv_rsp_o.r.last = (beats_q == '0);
         end
+        default: ;
+      endcase
+    end
+
+    always_comb begin
+      lite_req_o = '0;
+      unique case (state_q)
+        IssueW: begin
+          lite_req_o.aw.addr = {addr_q[63:3], ((size3_q && half_q) ? 1'b1 : addr_q[2]), addr_q[1:0]};
+          lite_req_o.aw.prot = 3'b000;
+          lite_req_o.w.data  = size3_q ? (half_q ? wdata_q[63:32] : wdata_q[31:0]) : data_q;
+          lite_req_o.w.strb  = size3_q ? (half_q ? wstrb_q[7:4]   : wstrb_q[3:0])   : strb_q;
+          lite_req_o.aw_valid = !aw_h;
+          lite_req_o.w_valid  = !w_h;
+          lite_req_o.b_ready  = 1'b1;
+        end
+        WaitWB: lite_req_o.b_ready = 1'b1;
+        IssueR: begin
+          lite_req_o.ar.addr  = addr_q;
+          lite_req_o.ar.prot  = 3'b000;
+          lite_req_o.ar_valid = 1'b1;
+        end
+        WaitRR: lite_req_o.r_ready = 1'b1;
         default: ;
       endcase
     end

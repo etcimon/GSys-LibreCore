@@ -43,30 +43,33 @@ Review: one additional 32-bit scalar in the existing enabled reset domain,
 no new ports, SRAM, clocks, stages or CPU-visible configuration. Encoder
 fanout and byte selection need synthesis/STA; no timing claim.
 
-### Live Venus-Only Structural Closure & 8-FO4 Redesign Map (2026-12-XX)
-Separation of concerns: all production Vulkan 1.4 graphics work lives strictly on the live Venus closure (`Flist.apu_venus` / `Flist.apu_vgsys`) and is decoupled from the frozen legacy `g6lc_apu_vgpu_*` virgl catalog:
+### Live Venus-Only + DisplayPort Structural Closure, `ALGORITHMS-EXPERTS` Passes & `hyp8` Migration (`r16`, `delay-v51`)
+Separation of concerns: all production Vulkan 1.4 graphics and display work lives strictly on the live Venus closure (`Flist.apu_venus` / `Flist.apu_vgsys`) plus the DisplayPort/HDMI scanout adapters (`corev_apu/dp/`, `corev_apu/hdmi/`, `g6lc_apu_dp_attach`), decoupled from the frozen legacy `g6lc_apu_vgpu_*` virgl catalog and requiring zero firmware hart (`0x40002000` / `0x90000000` unused under `VenusEn` / `ApuHyp8Venus`):
 ```text
-g6lc_apu_sys (OpenSBI/SoC MMIO 0x40001000, PLIC 9, apu_domain_legal)
-  --> g6lc_apu_axi_lite --> g6lc_apu_virtio_mmio (H-RL1 precomputed features_ok_q)
-  --> g6lc_apu_vgsys (8.00 FO4; Verilator -Wall --lint-only PASS)
-        --> g6lc_apu_vqwalk <--> g6lc_apu_apmem [--> g6lc_apu_storamic_mem (5.50 R2R / 6.50 Any, Storamic C4 AXI gate + 256B multi-ch stripe)]
-        --> g6lc_apu_vgtop
-              --> g6lc_apu_objmem / g6lc_apu_objtab / g6lc_apu_objpay (g6lc_apu_bitops_pkg 6-step const-shift run64)
-              --> g6lc_apu_vgpages (g6lc_apu_bitops_pkg + shift-only PG_SH) / g6lc_apu_vgctl (RESOURCE_UUID + 2D/3D scanout -> g6lc_hdmi_display_top)
-              --> g6lc_apu_vnpump --> { g6lc_apu_vndec (shift-add blob_prod), g6lc_apu_vnrep (shift-add xbuf), g6lc_apu_vnfront }
-              --> g6lc_apu_cmdrec / g6lc_apu_cmdexec / g6lc_apu_doneq (5.67 FO4) / g6lc_apu_xfer / g6lc_apu_rast
-              --> g6lc_apu_shcore [or g6lc_apu_shcluster (10.00 FO4, 1..16 cores)]
-                    --> g6lc_apu_shmod (g6lc_apu_sh_op_lut_pkg O(1) 512b opcode + 128b cap LUTs; parallel genvar md CAM)
-                    --> g6lc_apu_shwave (76.00 FO4; pow2+W_BIDIV divider-free f_bi, f_mul17x16_sa, f_mul16_32_sa, f_mul_gstr)
-                          --> g6lc_apu_shwave_cf (25.00 FO4; parallel 14-way switch + f_ctz8 4-stage pipelined reconvergence)
-  --? Optional CS2/1.4 leaf engines (all Verilator -Wall --lint-only PASS):
-        g6lc_apu_alu64 (14.50 Any, 4-cyc 16b split CSA fold), g6lc_apu_tess_unit (20.20 Any, T_NORM0/1 + precomp w),
-        g6lc_apu_gs_asm (4-stream 0..128v Geometry Shader primitive stream assembler + exact query counters),
-        g6lc_apu_bc_dec (3.00 FO4 exact div-free), g6lc_apu_tex_unit (7.50 FO4 CLOSED <=8.0),
-        g6lc_apu_shcluster (6.50 FO4 CLOSED <=8.0), g6lc_apu_tile_buf (4-bank VRS + 16-bank FSI + parallel 2x2 MSAA box resolve),
-        g6lc_hdmi_display_top --> g6lc_hdmi_linebuf (9.70) / g6lc_hdmi_scanout (7.66 R2R) / g6lc_hdmi_tmds (6.50) / g6lc_hdmi_ser (5.50).
+g6lc_apu_sys / g6lc_apu_sys_mc (1.00 FO4 CLOSED; OpenSBI root-domain MMIO 0x40001000, PLIC 9, field-exact IdW/UserW AXI4 DMA adapter)
+  --> g6lc_apu_axi_lite (9.50 R2R / 19.30 Any; NAPOT slice hit + parallel epoch compare) --> g6lc_apu_virtio_mmio (39.00 FO4; H-RL1 precomputed features_ok_q)
+  --> g6lc_apu_axi4_lite (16.95 Any / 16.50 R2R; -58.6% via M27 bit-2 aligned insert + P6 output-family split)
+  --> g6lc_apu_vgsys (8.00 FO4 CLOSED)
+        --> g6lc_apu_vqwalk (27.80) <--> g6lc_apu_apmem_cluster (8.00 CLOSED; one-hot p_bln_oh_q + 2-bit dibit fault_cnt_o) --> g6lc_apu_apmem (26.00; -98.2% vs 1,464.27 via 17b f_cl_ok + row-local ID pool + staged $countones fault_n_q)
+        --> g6lc_apu_vgtop (8.00 FO4 CLOSED)
+              --> g6lc_apu_objmem (26.86; A136 +1 pr_bk_q) / g6lc_apu_objtab (23.55; StScanCap) / g6lc_apu_objpay (13.80; StBmpDec + nb_wi_q, 1 path >8)
+              --> g6lc_apu_vgpages (33.80; A105 disjoint delta + StFound + f_run_mask64) / g6lc_apu_vgctl (35.50; StMemChk + StMapEvMvP/StMapMvP + isolated scanout_o -> g6lc_apu_dp_attach -> g6lc_dp_display_top)
+              --> g6lc_apu_vnpump (35.40; StCrRingP + 1-cy bg_cand_q + CSA rd_boff) --> { g6lc_apu_vndec (32.74; StBlobChk + StW2Lo bm_sum_q), g6lc_apu_vnrep (35.94; StOpF rc_*_q + exec_lo_q/hi_q), g6lc_apu_vnfront (38.75; -99.89% vs 34,640.19, StFlScDec + cp_scur_q/dcur_q) }
+              --> g6lc_apu_cmdrec (29.50; wk_rem_q countdown + StAppPayP, 1 path >8) / g6lc_apu_cmdexec (38.30; -28.0% via 4-group staged row-local fault_q + 34b pd_leg_w) / g6lc_apu_doneq (5.67 CLOSED) / g6lc_apu_drawq (7.50 Any / 5.50 R2R CLOSED) / g6lc_apu_xfer (43.10; A104 push_frag + exact radix-4 mb3_q, 36->18 paths >8)
+              --> g6lc_apu_rast_cluster (15.50 R2R; GeomFeEn + BatPipeEn + PrimEarlyEn + seen_q peer-fault drain)
+                    --> g6lc_apu_rast (38.00 FO4; -52.5%, 1,052.6 MHz, ZERO combinational multipliers via A136 incremental ec_q/ec_row_q + radix-4 f_dib_sel + H-PT1 split setup/clear stages + pre-registered crec_ce_q/vso_unsw_rec_q/ga_ib_baddr_q)
+                          --> g6lc_apu_rop_pipe (7.50 R2R CLOSED / 9.50 Any) --> g6lc_apu_rop_blend (12.80 R2R; 2-stage Q0.16, 0 Mul/barrel-shift)
+                          --> g6lc_apu_depth_pipe (6.50 CLOSED; 4b one-hot st_oh_q + 16b chunked hit) / g6lc_apu_xy_scoreboard (7.20 CLOSED) / g6lc_apu_tile_rcache (6.90 R2R CLOSED / 12.50 Any; A104 byte-lane + 9/8/8 tag) / g6lc_apu_rop_wc (23.44 Any / 19.80 R2R; 3b intra-64B cursors)
+                          --> g6lc_apu_tile_buf (11.64; 16b chunked gt32_u HiZ + 2-stage res_rgba_q) / g6lc_apu_gs_asm (7.50 CLOSED)
+              --> g6lc_apu_shcluster (7.50 CLOSED; one-hot ot_owner_oh_q + 2-stage comp_done_s1_q) --> g6lc_apu_shcore (18.90)
+                    --> g6lc_apu_shmod (40.65; 1-port row-local S_BRP branch queue)
+                    --> g6lc_apu_shwave (45.25 FO4; -51.8% Any / -47.8% R2R, 883.98 MHz via pre-registered bi_gbase_*_q + mrd_cst_q + ls_wb_*_q/W_LSR + W_TUP/W_CHX2/W_BF1/W_DOT0/W_FCV0/W_SGR/W_AWE2/W_ATS1C + H-PT6 trees) --> g6lc_apu_shwave_cf (25.00) / g6lc_apu_mathelper (18.57; -63.5%)
+                    --> g6lc_apu_alu64 (21.54) / g6lc_apu_tex_unit (12.85; -61.4% via genvar 18b-chunked tag + A104 lane_blk) / g6lc_apu_bc_dec (3.00 CLOSED)
+  --> DisplayPort 1.4 SST scanout chain (corev_apu/dp/, 50/50 tb_g6lc_dp_tx PASS, ALL 6/6 MODULES STRICTLY CLOSED <= 8.0 FO4, 0 failing paths!):
+        g6lc_apu_dp_attach (0.50 CLOSED) --> g6lc_dp_display_top (6.50 CLOSED) --> g6lc_dp_aux (7.90 CLOSED) + g6lc_dp_link_train (6.50 CLOSED; 4+4 split wait_cnt_q + rate_le_q)
+        --> g6lc_dp_stream (7.50 CLOSED; A104 one-hot masked-OR pfifo read/write + sliced msa_oh_q/tps2_oh_q rings) --> g6lc_dp_scrambler (7.65 CLOSED) --> g6lc_dp_8b10b (6.50 CLOSED)
 ```
-Measured `sv-timing` `delay-v50` r0->r6 (8.0 FO4 @ 5000 MHz, 20 ps, 0.2 margin, 57 modules, 0 skipped files): every single module `<= 76.00 FO4` (worst `39,084.91 -> 76.00 FO4`, -99.8% / 514x); worst cross-module stitch `39,446.78 -> 324.90 FO4` (-99.2%); 11/38 modules R2R-closed `<= 8.0 FO4` (9/38 Any-closed, incl. newly closed `g6lc_apu_shcluster` at `6.50 FO4` and `g6lc_apu_vgtop` at `8.50 FO4`). See `specs/architecture/performance-area-scalability.md` for full r0->r6 board.
+- **Migration to `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4`:** `corev_apu/apu/tools/stage_hyp8_apu.py --sync|--check` materializes all 102 live Venus APU + DisplayPort + HDMI + SoC attach files and emits self-contained `Flist.hyp8_venus_dp`, `Flist.hyp8_apu_venus_overlay`, and `Flist.hyp8_sim_venus_dp`, adapting `g6lc_testharness.sv` (`+define+G6LC_APU +define+G6LC_APU_VENUS +define+G6LC_DP` -> `ApuHyp8Venus` hartless preset + `g6lc_apu_dp_attach`). Measured `sv-timing` `r16` directly on `hyp_redesign_corev_apu_8fo4` (`83` files / `0` skipped, saved to `boards/venus-dp/analyze-venus-dp-hyp-r16.json`): **49/83 modules R2R-closed `<= 8.00 FO4`** (`46/83` Any-closed `<= 8.00 FO4`, including **100% of DisplayPort**, `apmem_cluster 8.00`, and `depth_pipe 6.50`), global worst path **`86.66 -> 45.25 FO4` (`461.59 -> 883.98 MHz`, `+91.5%` / `1.92x` structural Fmax)**, `failing_paths` `715 -> 673` (`intoout_failing` `123 -> 111`, `regtoreg_failing` `368 -> 340`; full 8.0-FO4 closure remains open on `shwave`/`rast`/transport engines per roadmap in `specs/architecture/performance-area-scalability.md`).
 
 Aliases live on `apu_cfg_t` (`g6lc_apu_cfg_pkg.sv`), on `apu_vgpu_*_t` / status / completion types (`g6lc_apu_pkg.sv`), and above each `module g6lc_apu_vgpu_*`. This page is the *call graph* of those names.
 

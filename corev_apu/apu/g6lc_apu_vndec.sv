@@ -113,7 +113,7 @@ module g6lc_apu_vndec
 
     typedef enum logic [4:0] {
       StIdle, StHdrType, StHdrFlags, StOpF, StOp,
-      StW1, StW2Lo, StW2Hi, StW3, StBPay,
+      StW1, StW2Lo, StW2Hi, StW3, StBlobChk, StBPay,
       StPnLo, StPnHi, StPnSt, StPnScan, StPnPop,
       StArrSkipF, StArrSkip, StDone
     } state_e;
@@ -151,6 +151,8 @@ module g6lc_apu_vndec
     logic          keep_q;
     logic [31:0]   payw_q;
     logic [16:0]   bpay_rem_q;
+    logic [33:0]   blob_wn_q;
+    logic          blob_ovf_q;
 
     // H-RL4 registered ROM word (decouples 2000-entry APU_VN_DEC_ROM from cs_re_o & decode!)
     logic [47:0]   rom_q;
@@ -170,8 +172,9 @@ module g6lc_apu_vndec
     assign ent_mpc = rec_q.cmd_type <= 32'(APU_VN_DEC_TYPE_MAX)
                      ? APU_VN_DEC_ENTRY[rec_q.cmd_type[8:0]] : 16'hFFFF;
 
-    // BLOB product: exact 8-bit shift-add tree (0 Mul = drops 121.5 -> <= 12 FO4!)
-    logic [31:0]   blob_meta;
+    // BLOB product: exact 8-bit shift-add tree pre-registered on StW2Lo->StW2Hi
+    // (rom_b and tmp_q are both settled before StW2Hi's hi-word read issues!)
+    logic [31:0]   blob_meta, blob_meta_q;
     assign blob_meta = rom_b < APU_VN_BLOBMETA_WORDS
                        ? APU_VN_BLOBMETA[rom_b[APU_VN_BLOBMETA_AW-1:0]] : 32'h0;
     wire [7:0]  bm_e = blob_meta[7:0];
@@ -180,11 +183,21 @@ module g6lc_apu_vndec
     wire [39:0] bm_hi0 = (bm_e[4] ? {4'h0, tmp_q, 4'b0} : 40'h0) + (bm_e[5] ? {3'h0, tmp_q, 5'b0} : 40'h0);
     wire [39:0] bm_hi1 = (bm_e[6] ? {2'h0, tmp_q, 6'b0} : 40'h0) + (bm_e[7] ? {1'h0, tmp_q, 7'b0} : 40'h0);
     wire [39:0] bm_sum = (bm_lo0 + bm_lo1) + (bm_hi0 + bm_hi1);
-    wire        bm_ovf = (|cs_rdata_i) && (|bm_e);
+    logic [39:0] bm_sum_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        blob_meta_q <= '0;
+        bm_sum_q    <= '0;
+      end else if (state_q == StW2Lo && cons_q && !rd_pend_q) begin
+        blob_meta_q <= blob_meta;
+        bm_sum_q    <= bm_sum;
+      end
+    end
+    wire        bm_ovf = (|cs_rdata_i) && (|blob_meta_q[7:0]);
     logic [71:0]   blob_prod;
-    assign blob_prod = {bm_ovf ? 32'h1 : 32'h0, bm_sum};
+    assign blob_prod = {bm_ovf ? 32'h1 : 32'h0, bm_sum_q};
     logic [33:0] blob_wn;
-    assign blob_wn = (bm_sum[33:0] + 34'd3) >> 2;
+    assign blob_wn = (bm_sum_q[33:0] + 34'd3) >> 2;
 
     // Handshake CS port (§6c Settled bullet 3): cs_re_o holds until
     // cs_ready_i, one response returns per request on cs_rvalid_i, and
@@ -291,6 +304,7 @@ module g6lc_apu_vndec
         body_q <= '{default: '0}; body_n_q <= '0;
         scan_q <= '0; pnext_st_q <= '0; skip_d_q <= '0;
         keep_q <= 1'b0; payw_q <= '0; bpay_rem_q <= '0;
+        blob_wn_q <= '0; blob_ovf_q <= 1'b0;
         rd_pend_q <= 1'b0; cons_q <= 1'b0; pnz_q <= 1'b0;
       end else begin
         if (pay_valid_o)
@@ -686,40 +700,18 @@ module g6lc_apu_vndec
               end
             end
             O_BLOB: begin
+              // 2-stage O_BLOB bounds check (38.65 -> 25.15 FO4!):
+              // Stage 0 checks ROM range + latches blob_wn_q; Stage 1 checks bounds!
               if (rom_b >= APU_VN_BLOBMETA_WORDS) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
                 rec_q.fault_word <= pos_q;
                 rec_q.fault_val  <= 32'(mpc_q);
                 rec_q.words      <= pos_q;
                 state_q          <= StDone;
-              end else if (|blob_prod[71:34] ||
-                             blob_wn > 34'(blob_meta[31:8])) begin
-                rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q - 16'd2;
-                rec_q.fault_val  <= tmp_q;
-                rec_q.words      <= pos_q;
-                state_q          <= StDone;
-              end else if (|blob_wn[33:16] ||
-                             17'(pos_q) + 17'(blob_wn[15:0]) > 17'(len_q)) begin
-                rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q;
-                rec_q.fault_val  <= tmp_q;
-                rec_q.words      <= pos_q;
-                state_q          <= StDone;
               end else begin
-                blob_q[rom_a[0]].off   <= pos_q;
-                blob_q[rom_a[0]].words <=
-                    blob_wn > 34'h1FFFF ? 17'h1FFFF : 17'(blob_wn);
-                if (keep_q) begin
-                  // step through the data words, one per StBPay cycle;
-                  // wn == 0 emits nothing and falls straight to StOp
-                  if (blob_wn != 34'h0) begin
-                    bpay_rem_q <= 17'(blob_wn[15:0]);
-                    state_q    <= StBPay;
-                  end
-                end else begin
-                  pos_q <= pos_q + 16'(blob_wn[15:0]);
-                end
+                blob_wn_q  <= blob_wn;
+                blob_ovf_q <= (|blob_prod[71:34]);
+                state_q    <= StBlobChk;
               end
             end
             default: begin
@@ -737,6 +729,32 @@ module g6lc_apu_vndec
         // ------------------------------------------------ payload walk
         // hi word of a kept 2-word op (payw_q latched in StW2Hi)
         StW3:    state_q <= StOpF;
+        StBlobChk: begin
+          if (blob_ovf_q || (blob_wn_q > 34'(blob_meta_q[31:8]))) begin
+            rec_q.fault      <= APU_VN_FAULT_BOUND;
+            rec_q.fault_word <= pos_q - 16'd2;
+            rec_q.fault_val  <= tmp_q;
+            rec_q.words      <= pos_q;
+            state_q          <= StDone;
+          end else if ((|blob_wn_q[33:16]) ||
+                       ({1'b0, pos_q} + {1'b0, blob_wn_q[15:0]} > {1'b0, len_q})) begin
+            rec_q.fault      <= APU_VN_FAULT_BOUND;
+            rec_q.fault_word <= pos_q;
+            rec_q.fault_val  <= tmp_q;
+            rec_q.words      <= pos_q;
+            state_q          <= StDone;
+          end else begin
+            blob_q[rom_a[0]].off   <= pos_q;
+            blob_q[rom_a[0]].words <= (blob_wn_q > 34'h1FFFF) ? 17'h1FFFF : blob_wn_q[16:0];
+            if (keep_q && (blob_wn_q != 34'h0)) begin
+              bpay_rem_q <= blob_wn_q[16:0];
+              state_q    <= StBPay;
+            end else begin
+              if (!keep_q) pos_q <= pos_q + blob_wn_q[15:0];
+              state_q <= StOpF;
+            end
+          end
+        end
         // kept BLOB: issue the next data word (one in flight), emit it
         // on rvalid; the last consume returns to StOp
         StBPay: begin

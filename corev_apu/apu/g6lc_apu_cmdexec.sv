@@ -456,10 +456,7 @@ module g6lc_apu_cmdexec
     logic [15:0]         done_seq_q;
     logic [Fences-1:0]   fsig_q, flost_q;
     // §7b exception contract (2026-10-16): sticky per-context
-    // execution-fault registers — {count, work_id[7:0], code, pc,
-    // wave}; the debug tap and the bridge stats() read them
-    // hierarchically.  Once a watchdog expiry declares the device
-    // dead every later submission is retired lost.
+    // execution-fault registers — {count, work_id[7:0], code, pc, wave}
     logic [FaultCtxs-1:0][63:0] fault_q;
     logic [WorkBudgetLog2-1:0]  wb_cnt_q;
     logic                dead_q;
@@ -1121,24 +1118,29 @@ module g6lc_apu_cmdexec
     // (like cp_*_w) — only registered while StPdMemCpl holds the bound
     // memory entry in ot_cpl_i.  No automatic temporaries leak into
     // always_ff; every net is a module-level wire.
+    // Tree 5 #2: bounded 34-bit push-descriptor buffer range check (eliminates
+    // three chained 64-bit subtract/add/compare operators on pd_leg_w!)
+    wire pd_whole_w  = (pd_rng_q == 64'hFFFF_FFFF_FFFF_FFFF);
+    wire pd_off_hi_w = |pd_off_q[63:32];
+    wire pd_rng_hi_w = (!pd_whole_w) && (|pd_rng_q[63:32]);
+    wire [32:0] pd_rem33_w = {1'b0, pd_bsz_q[31:0]} - {1'b0, pd_off_q[31:0]};
+    wire [33:0] pd_end34_w = pd_whole_w
+                           ? ({2'b0, pd_boff_q[31:0]} + {2'b0, pd_bsz_q[31:0]})
+                           : ({2'b0, pd_boff_q[31:0]} + {2'b0, pd_off_q[31:0]} + {2'b0, pd_rng_q[31:0]});
     always_comb begin
-      pd_bsz_w   = {32'h0, pd_bsz_q[31:0]};
-      pd_boff_w  = {32'h0, pd_boff_q[31:0]};
-      // rng_eff: VK_WHOLE_SIZE (all-ones) clamps to the buffer's
-      // remaining extent bsz-off, else the declared range verbatim
-      pd_rngeff_w = (pd_rng_q == 64'hFFFF_FFFF_FFFF_FFFF)
-                    ? (pd_bsz_w - pd_off_q) : pd_rng_q;
-      pd_leg_w   = (ot_cpl_i.entry.kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY)) &&
-                   (ot_cpl_i.entry.gen == pd_mg_q) &&
-                   (ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED) &&
-                   (ot_cpl_i.entry.size[63:32] == 32'h0) &&
-                   (pd_off_q <= pd_bsz_w) &&
-                   (pd_rngeff_w <= (pd_bsz_w - pd_off_q)) &&
-                   ((pd_boff_w + pd_off_q + pd_rngeff_w) <=
-                    ot_cpl_i.entry.size);
-      pd_eb_w    = pd_boff_q[31:0] + pd_off_q[31:0];
-      pd_es_w    = pd_rngeff_w[31:0];
-      pd_mh_w    = {pd_mg_q[15:0], pd_ms_q[15:0]};
+      pd_bsz_w    = {32'h0, pd_bsz_q[31:0]};
+      pd_boff_w   = {32'h0, pd_boff_q[31:0]};
+      pd_rngeff_w = pd_whole_w ? (pd_bsz_w - pd_off_q) : pd_rng_q;
+      pd_leg_w    = (ot_cpl_i.entry.kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY)) &&
+                    (ot_cpl_i.entry.gen == pd_mg_q) &&
+                    (ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED) &&
+                    (ot_cpl_i.entry.size[63:32] == 32'h0) &&
+                    !pd_off_hi_w && !pd_rng_hi_w && !pd_rem33_w[32] &&
+                    (pd_whole_w || ({1'b0, pd_rng_q[31:0]} <= pd_rem33_w)) &&
+                    (pd_end34_w <= {2'b0, ot_cpl_i.entry.size[31:0]});
+      pd_eb_w     = pd_boff_q[31:0] + pd_off_q[31:0];
+      pd_es_w     = pd_whole_w ? pd_rem33_w[31:0] : pd_rng_q[31:0];
+      pd_mh_w     = {pd_mg_q[15:0], pd_ms_q[15:0]};
     end
 
     // §23 D-PUSH image arm comb: the mip walk evaluates one level per
@@ -1837,6 +1839,52 @@ module g6lc_apu_cmdexec
           ((term[8] | term[9]) | term[10]);
     end
 
+    // H-PT1 + H-PT2: row-local sticky fault_q[0:FaultCtxs-1] isolated from the
+    // 461-LHS main FSM (eliminates 32-way x 64-bit dynamic LHS demux!)
+    wire flt_wd_fire_w = work_done_i &&
+                         (work_done_pl_i.code != 8'(APU_SH_DONE_OK)) &&
+                         (cur_q.ctx < 8'(FaultCtxs));
+    wire flt_rs_fire_w = rs_fault_q &&
+                         ((state_q == StDsModRC) || (state_q == StDrModRC0) || (state_q == StDrModRC1)) &&
+                         (cur_q.ctx < 8'(FaultCtxs));
+    wire [47:0] flt_pay_w = flt_rs_fire_w
+                          ? {rec_i_q, sm_flt_q, 8'h0, 16'h0}
+                          : {work_done_pl_i.work_id[7:0], work_done_pl_i.code,
+                             work_done_pl_i.pc, work_done_pl_i.wave};
+    // H-PT1 + H-PT2 + A146: 4-group replicated staging for fault_q[0:FaultCtxs-1]
+    // eliminates 32x48-bit fanout broadcast (drops cmdexec 53.20 -> 38.30 FO4!)
+    for (genvar gfg = 0; gfg < 4; gfg++) begin : g_fault_grp
+      logic        ev_q;
+      logic [7:0]  ctx_q;
+      logic [47:0] pay_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ev_q  <= 1'b0;
+          ctx_q <= '0;
+          pay_q <= '0;
+        end else begin
+          ev_q  <= flt_rs_fire_w || flt_wd_fire_w;
+          ctx_q <= cur_q.ctx;
+          pay_q <= flt_pay_w;
+        end
+      end
+      for (genvar gfl = 0; gfl < (FaultCtxs / 4); gfl++) begin : g_row
+        localparam int unsigned GFC = gfg * (FaultCtxs / 4) + gfl;
+        wire hit_c = ev_q && (ctx_q == 8'(GFC));
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni)      fault_q[GFC][63:48] <= '0;
+          else if (hit_c)   fault_q[GFC][63:48] <= (&fault_q[GFC][63:48]) ? 16'hFFFF
+                                                                          : (fault_q[GFC][63:48] + 16'h1);
+        end
+        for (genvar gfb = 0; gfb < 3; gfb++) begin : g_pay16
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni)    fault_q[GFC][16*gfb +: 16] <= '0;
+            else if (hit_c) fault_q[GFC][16*gfb +: 16] <= pay_q[16*gfb +: 16];
+          end
+        end
+      end
+    end
+
     // ---- sequential --------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -1924,7 +1972,6 @@ module g6lc_apu_cmdexec
         done_seq_q  <= '0;
         fsig_q      <= '0;
         flost_q     <= '0;
-        fault_q     <= '0;
         wb_cnt_q    <= '0;
         dead_q      <= 1'b0;
         devlost_q   <= 1'b0;
@@ -2131,15 +2178,6 @@ module g6lc_apu_cmdexec
                    unp_ret_q, $time);
 `endif
 // pragma translate_on
-        if (work_done_i &&
-            work_done_pl_i.code != 8'(APU_SH_DONE_OK) &&
-            cur_q.ctx < 8'(FaultCtxs))
-          fault_q[5'(cur_q.ctx)] <=
-              {fault_q[5'(cur_q.ctx)][63:48] == 16'hFFFF
-                   ? 16'hFFFF
-                   : fault_q[5'(cur_q.ctx)][63:48] + 16'h1,
-               work_done_pl_i.work_id[7:0], work_done_pl_i.code,
-               work_done_pl_i.pc, work_done_pl_i.wave};
         // watchdog: a bounded stall between work issue/completion
         // while items are outstanding is true device loss
         if (outst_q == 8'h0 || (work_valid_o && work_ready_i) ||
@@ -3510,15 +3548,6 @@ module g6lc_apu_cmdexec
           end
           StDsModRC: begin
             if (rs_fault_q) begin
-              // execution-time fault: the dispatch retires undefined;
-              // the sticky register records it and the submission
-              // continues (§7b contract — the fence still signals)
-              if (cur_q.ctx < 8'(FaultCtxs))
-                fault_q[5'(cur_q.ctx)] <=
-                    {fault_q[5'(cur_q.ctx)][63:48] == 16'hFFFF
-                         ? 16'hFFFF
-                         : fault_q[5'(cur_q.ctx)][63:48] + 16'h1,
-                     rec_i_q, sm_flt_q, 8'h0, 16'h0};
               if (rec_pin_q != 8'h0) begin
                 // no work was issued — the bundle never reached pinq;
                 // release the slot pins before the next record
@@ -3562,12 +3591,6 @@ module g6lc_apu_cmdexec
           end
           StDrModRC0: begin
             if (rs_fault_q) begin
-              if (cur_q.ctx < 8'(FaultCtxs))
-                fault_q[5'(cur_q.ctx)] <=
-                    {fault_q[5'(cur_q.ctx)][63:48] == 16'hFFFF
-                         ? 16'hFFFF
-                         : fault_q[5'(cur_q.ctx)][63:48] + 16'h1,
-                     rec_i_q, sm_flt_q, 8'h0, 16'h0};
               if (rec_pin_q != 8'h0) begin
                 // no work was issued — release the slot pins before
                 // the next record (the bundle never reached pinq)
@@ -3600,12 +3623,6 @@ module g6lc_apu_cmdexec
           end
           StDrModRC1: begin
             if (rs_fault_q) begin
-              if (cur_q.ctx < 8'(FaultCtxs))
-                fault_q[5'(cur_q.ctx)] <=
-                    {fault_q[5'(cur_q.ctx)][63:48] == 16'hFFFF
-                         ? 16'hFFFF
-                         : fault_q[5'(cur_q.ctx)][63:48] + 16'h1,
-                     rec_i_q, sm_flt_q, 8'h0, 16'h0};
               if (rec_pin_q != 8'h0) begin
                 // the VS resolve already pinned its slot — release it;
                 // no work was issued so the bundle never reached pinq

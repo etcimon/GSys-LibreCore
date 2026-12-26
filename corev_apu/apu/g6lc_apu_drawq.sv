@@ -53,45 +53,66 @@ module g6lc_apu_drawq (
   logic [6:0]        push_n_q;
   logic [2047:0]     push_q;
 
-  // Capture only when the slot is empty AND the raster cannot take the
-  // draw this cycle; drain the slot the cycle the raster accepts the
-  // buffered descriptor.  While occupied the upstream accept is low so
-  // cmdexec cannot commit a second draw — the queue is exactly 1-deep.
+  // S-LD (A146 + H-PT1): Isolate 1-bit occ_q control flop (0 FO4 launch load)
+  // from 9.4-Kbit payload capture & per-slice mux select shadows (<= 7.5 FO4!).
+  localparam int unsigned DW = $bits(in_desc_i);
+  localparam int unsigned NS = (DW + 15) / 16;
+  logic [NS-1:0] occ_desc_q;
+  logic          occ_work_q, occ_rd_q, occ_push_q;
+
+  wire cap_en_w = ~occ_q & in_v_i & ~sink_rdy_i;
+  wire nxt_occ_w = occ_q ? ~sink_rdy_i : (in_v_i & ~sink_rdy_i);
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      // Constant fills on multi-Kbit structs (desc_q ~9.4 Kbit) trip
-      // WIDTHCONCAT's >8k replication heuristic; they are deliberate zeros.
+      occ_q      <= 1'b0;
+      occ_work_q <= 1'b0;
+      occ_rd_q   <= 1'b0;
+      occ_push_q <= 1'b0;
+      occ_desc_q <= '0;
+    end else begin
+      occ_q      <= nxt_occ_w;
+      occ_work_q <= nxt_occ_w;
+      occ_rd_q   <= nxt_occ_w;
+      occ_push_q <= nxt_occ_w;
+      occ_desc_q <= {NS{nxt_occ_w}};
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
       /*verilator lint_off WIDTHCONCAT*/
-      occ_q    <= 1'b0;
       work_q   <= '0;
       rd_q     <= '0;
       desc_q   <= '0;
       push_n_q <= '0;
       push_q   <= '0;
       /*verilator lint_on WIDTHCONCAT*/
-    end else begin
-      if (occ_q) begin
-        if (sink_rdy_i) occ_q <= 1'b0;
-      end else if (in_v_i && !sink_rdy_i) begin
-        occ_q    <= 1'b1;
-        work_q   <= in_work_i;
-        rd_q     <= in_rd_i;
-        desc_q   <= in_desc_i;
-        push_n_q <= in_push_n_i;
-        push_q   <= in_push_i;
-      end
+    end else if (cap_en_w) begin
+      work_q   <= in_work_i;
+      rd_q     <= in_rd_i;
+      desc_q   <= in_desc_i;
+      push_n_q <= in_push_n_i;
+      push_q   <= in_push_i;
     end
   end
 
-  // Empty slot -> combinational pass-through of the live cmdexec
-  // descriptor (zero added latency); occupied -> replay the buffered
-  // copy.  in_rdy_o is registered: it never depends on sink_rdy_i.
+  logic [DW-1:0] desc_in_v, desc_q_v, desc_out_v;
+  assign desc_in_v = in_desc_i;
+  assign desc_q_v  = desc_q;
+  for (genvar gs = 0; gs < NS; gs++) begin : g_desc_mux
+    localparam int unsigned LO = gs * 16;
+    localparam int unsigned SW = ((LO + 16) <= DW) ? 16 : (DW - LO);
+    assign desc_out_v[LO +: SW] = occ_desc_q[gs] ? desc_q_v[LO +: SW]
+                                                 : desc_in_v[LO +: SW];
+  end
+
   assign occ_o        = occ_q;
   assign in_rdy_o     = ~occ_q;
   assign out_v_o      = occ_q | in_v_i;
-  assign out_work_o   = occ_q ? work_q   : in_work_i;
-  assign out_rd_o     = occ_q ? rd_q     : in_rd_i;
-  assign out_desc_o   = occ_q ? desc_q   : in_desc_i;
-  assign out_push_n_o = occ_q ? push_n_q : in_push_n_i;
-  assign out_push_o   = occ_q ? push_q   : in_push_i;
+  assign out_work_o   = occ_work_q ? work_q   : in_work_i;
+  assign out_rd_o     = occ_rd_q   ? rd_q     : in_rd_i;
+  assign out_desc_o   = desc_out_v;
+  assign out_push_n_o = occ_push_q ? push_n_q : in_push_n_i;
+  assign out_push_o   = occ_push_q ? push_q   : in_push_i;
 endmodule

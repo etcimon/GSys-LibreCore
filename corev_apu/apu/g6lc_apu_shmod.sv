@@ -193,7 +193,7 @@ module g6lc_apu_shmod
     typedef enum logic [4:0] {
       S_IDLE, S_CLR, S_HDR, S_IW, S_W0, S_LD, S_OP,
       S_DRC, S_MDC, S_TYC, S_CON, S_VRB, S_RES, S_BRC, S_ENT, S_DONE,
-      S_PTS
+      S_PTS, S_BRP, S_MDF
     } st_e;
     st_e st_q;
     logic [2:0]  slot_q;
@@ -207,6 +207,7 @@ module g6lc_apu_shmod
     // 9 bits: maxComputeWorkGroupSize.x/y reach 256 (Vulkan 1.4
     // maxComputeWorkGroupInvocations); z stays <=64 but shares the width.
     logic [8:0]  lx_q, ly_q, lz_q;
+    logic [15:0] moff_end_q;
     logic [15:0] entry_off_q;
     logic [9:0]  glsl_id_q, elem_q;
     logic        entry_seen_q, in_func_q;
@@ -281,10 +282,69 @@ module g6lc_apu_shmod
     logic [7:0]  in_mask_q, out_mask_q;
     logic [3:0]  vfl_q;
     logic [6:0]  md_n_q;
-    // forward-branch check queue
+    // forward-branch check queue (H-PT1 + H-PT2: single-port row-local flops!)
     logic [15:0] br_at_q [BRN];
     logic [9:0]  br_tg_q [BRN];
     logic [7:0]  br_n_q;
+    logic [4:0]  br_k_q, br_kn_q;
+    st_e         br_ret_q;
+    logic        br_adv_at_q;
+    logic        br_push_v_w;
+    logic [9:0]  br_push_tg_w;
+    always_comb begin
+      br_push_v_w  = 1'b0;
+      br_push_tg_w = '0;
+      if (st_q == S_BRP) begin
+        br_push_v_w  = 1'b1;
+        br_push_tg_w = (opc_q == 16'd246) ? ops_q[1][9:0] :
+                       (opc_q == 16'd250) ? ops_q[2][9:0] :
+                                            ops_q[3 + {br_k_q[3:0], 1'b0}][9:0];
+      end else if (st_q == S_OP) begin
+        unique case (opc_q)
+          16'd245: if (!(wc_q < 3 || ((wc_q - 3) & 16'd1) != 0 ||
+                         ((wc_q - 3) >> 1) > 4 ||
+                         br_n_q + 8'((wc_q - 3) >> 1) > 8'(BRN)) &&
+                       id_ok1 && (((wc_q - 3) >> 1) != 0)) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[3][9:0];
+          end
+          16'd246: if (!(lp_n_q >= 4'(CFD) || br_n_q + 8'd2 > 8'(BRN))) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[0][9:0];
+          end
+          16'd247: if (!(br_n_q >= 8'(BRN))) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[0][9:0];
+          end
+          16'd249: if (!(br_n_q >= 8'(BRN)) && id_ok0) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[0][9:0];
+          end
+          16'd250: if ((mp_q || tg_is_lc(ops_q[1][9:0]) || tg_is_lc(ops_q[2][9:0])) &&
+                       !(br_n_q + 8'd2 > 8'(BRN))) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[1][9:0];
+          end
+          16'd251: if (sw_merge_free() && !(wc_q < 3 ||
+                       br_n_q + 8'(((wc_q - 3) >> 1) + 1) > 8'(BRN))) begin
+            br_push_v_w  = 1'b1;
+            br_push_tg_w = ops_q[1][9:0];
+          end
+          default: ;
+        endcase
+      end
+    end
+    for (genvar gb = 0; gb < BRN; gb++) begin : g_br_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          br_at_q[gb] <= '0;
+          br_tg_q[gb] <= '0;
+        end else if (br_push_v_w && (br_n_q[6:0] == 7'(gb))) begin
+          br_at_q[gb] <= at_q;
+          br_tg_q[gb] <= br_push_tg_w;
+        end
+      end
+    end
     // structured-flow commit state (4b): mp_q = previous instruction was
     // OpLoopMerge/OpSelectionMerge; lp_* = open loop {merge,continue} stack
     logic        mp_q;
@@ -1544,7 +1604,7 @@ module g6lc_apu_shmod
         entry_seen_q <= 1'b0; in_func_q <= 1'b0;
         esize_q <= '0; stride_q <= '0; sz_q <= '0; voff_q <= '0;
         lw_q <= '0; lwe_q <= '0;
-        nat_off_q <= '0;
+        nat_off_q <= '0; moff_end_q <= '0;
         crow_q <= '0; cn_q <= '0; cn_i_q <= '0;
         dw_rm_q <= 1'b0; dw_bk_q <= 1'b0; dw_ph_q <= 1'b0;
         dw_rm_id_q <= '0; dw_bk_id_q <= '0; dw_ph_id_q <= '0;
@@ -1568,12 +1628,7 @@ module g6lc_apu_shmod
         end
         em_q <= APU_SH_EM_GLCOMPUTE; sbi_q <= 1'b0;
         in_mask_q <= '0; out_mask_q <= '0; vfl_q <= '0;
-        // Two 64-trips: Verilator will not unroll one 128-trip
-        // non-blocking reset (BLKLOOPINIT). BRN is 128.
-        for (int t = 0; t < 64; t++) begin
-          br_at_q[t] <= '0; br_tg_q[t] <= '0;
-          br_at_q[64 + t] <= '0; br_tg_q[64 + t] <= '0;
-        end
+        br_k_q <= '0; br_kn_q <= '0; br_ret_q <= S_IDLE; br_adv_at_q <= 1'b0;
       end else begin
         done_o <= 1'b0;
         dw_rm_q <= 1'b0; dw_bk_q <= 1'b0; dw_ph_q <= 1'b0;
@@ -1902,32 +1957,39 @@ module g6lc_apu_shmod
                   fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  for (int k = 0; k < 4; k++)
-                    if (k < (wc_q - 3) >> 1) begin
-                      br_at_q[br_n_q + 6'(k)] <= at_q;
-                      br_tg_q[br_n_q + 6'(k)] <= ops_q[3+2*k][9:0];
-                    end
-                  br_n_q <= br_n_q + 6'((wc_q - 3) >> 1);
-                  ph_q <= '0; st_q <= S_RES;
+                  if (((wc_q - 3) >> 1) == 0) begin
+                    ph_q <= '0; st_q <= S_RES;
+                  end else if (((wc_q - 3) >> 1) == 1) begin
+                    br_n_q <= br_n_q + 8'd1;
+                    ph_q <= '0; st_q <= S_RES;
+                  end else begin
+                    br_n_q      <= br_n_q + 8'd1;
+                    br_k_q      <= 5'd1;
+                    br_kn_q     <= 5'((wc_q - 3) >> 1);
+                    br_ret_q    <= S_RES;
+                    br_adv_at_q <= 1'b0;
+                    ph_q        <= '0;
+                    st_q        <= S_BRP;
+                  end
                 end
               end
               246: begin
                 // OpLoopMerge {merge, continue, ctl}: push the open loop
                 // so merge-less BranchConditional/Switch inside it may
                 // still target its merge/continue blocks (commit rule).
-                if (lp_n_q >= 4'(CFD) || br_n_q + 6'd2 > 8'(BRN)) begin
+                if (lp_n_q >= 4'(CFD) || br_n_q + 8'd2 > 8'(BRN)) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  br_at_q[br_n_q] <= at_q;
-                  br_tg_q[br_n_q] <= ops_q[0][9:0];
-                  br_at_q[br_n_q+6'd1] <= at_q;
-                  br_tg_q[br_n_q+6'd1] <= ops_q[1][9:0];
-                  br_n_q <= br_n_q + 2;
+                  br_n_q      <= br_n_q + 8'd1;
+                  br_k_q      <= 5'd0;
+                  br_kn_q     <= 5'd1;
+                  br_ret_q    <= S_IW;
+                  br_adv_at_q <= 1'b1;
                   lp_m_q[lp_n_q] <= ops_q[0][9:0];
                   lp_c_q[lp_n_q] <= ops_q[1][9:0];
                   lp_n_q <= lp_n_q + 1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  st_q   <= S_BRP;
                 end
               end
               247: begin
@@ -1936,9 +1998,7 @@ module g6lc_apu_shmod
                   fl_opc_q <= opc_q; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  br_at_q[br_n_q] <= at_q;
-                  br_tg_q[br_n_q] <= ops_q[0][9:0];
-                  br_n_q <= br_n_q + 1;
+                  br_n_q <= br_n_q + 8'd1;
                   at_q <= at_q + wc_q; st_q <= S_IW;
                 end
               end
@@ -1967,31 +2027,26 @@ module g6lc_apu_shmod
                   fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
                   fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  br_at_q[br_n_q] <= at_q;
-                  br_tg_q[br_n_q] <= ops_q[0][9:0];
-                  br_n_q <= br_n_q + 1;
+                  br_n_q <= br_n_q + 8'd1;
                   at_q <= at_q + wc_q; st_q <= S_IW;
                 end
               end
               250: begin
-                // OpBranchConditional {cond, T, F}: merge-free allowed
-                // only when the previous instruction was a merge op or
-                // a target is the innermost loop merge/continue (the
-                // continue path of a structured loop).
+                // OpBranchConditional {cond, T, F}
                 if (!mp_q && !tg_is_lc(ops_q[1][9:0]) &&
                     !tg_is_lc(ops_q[2][9:0])) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (br_n_q + 6'd2 > 8'(BRN)) begin
+                end else if (br_n_q + 8'd2 > 8'(BRN)) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else begin
-                  br_at_q[br_n_q] <= at_q;
-                  br_tg_q[br_n_q] <= ops_q[1][9:0];
-                  br_at_q[br_n_q+6'd1] <= at_q;
-                  br_tg_q[br_n_q+6'd1] <= ops_q[2][9:0];
-                  br_n_q <= br_n_q + 2;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  br_n_q      <= br_n_q + 8'd1;
+                  br_k_q      <= 5'd0;
+                  br_kn_q     <= 5'd1;
+                  br_ret_q    <= S_IW;
+                  br_adv_at_q <= 1'b1;
+                  st_q        <= S_BRP;
                 end
               end
               251: begin
@@ -2000,20 +2055,19 @@ module g6lc_apu_shmod
                   fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
                 end else if (wc_q < 3 ||
-                    br_n_q + 6'(((wc_q - 3) >> 1) + 1) > 8'(BRN)) begin
+                    br_n_q + 8'(((wc_q - 3) >> 1) + 1) > 8'(BRN)) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
                   fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else begin
-                  br_at_q[br_n_q] <= at_q;
-                  br_tg_q[br_n_q] <= ops_q[1][9:0];
-                  for (int k = 0; k < 15; k++)
-                    if (k < (wc_q - 3) >> 1) begin
-                      br_at_q[br_n_q + 6'(k) + 6'd1] <= at_q;
-                      br_tg_q[br_n_q + 6'(k) + 6'd1] <=
-                        ops_q[3+2*k][9:0];
-                    end
-                  br_n_q <= br_n_q + 6'(((wc_q - 3) >> 1) + 1);
+                end else if (((wc_q - 3) >> 1) == 0) begin
+                  br_n_q <= br_n_q + 8'd1;
                   at_q <= at_q + wc_q; st_q <= S_IW;
+                end else begin
+                  br_n_q      <= br_n_q + 8'd1;
+                  br_k_q      <= 5'd0;
+                  br_kn_q     <= 5'((wc_q - 3) >> 1);
+                  br_ret_q    <= S_IW;
+                  br_adv_at_q <= 1'b1;
+                  st_q        <= S_BRP;
                 end
               end
               52: begin
@@ -2458,17 +2512,14 @@ module g6lc_apu_shmod
                   end else begin
                     if ((ph_q >> 1) == 0)
                       sbi_q <= (mdv_bi != 7'h7F);
-                    // lgpt: remember which member ordinal is PointSize so
-                    // an OpAccessChain index can be matched to it later.
                     if (mdv_bi == 7'(APU_SH_BI_POINTSIZE)) begin
                       ptsz_midx_q  <= ph_q[5:1];
                       ptsz_midx_v_q <= 1'b1;
                     end
-                    if (moff_w + ty_size > sz_q)
-                      sz_q <= moff_w + ty_size;
-                    nat_off_q <= moff_w + ty_size;
-                    lw_q <= lw_q + ty_lw;
-                    ph_q <= ph_q + 1;
+                    moff_end_q <= moff_w + ty_size;
+                    nat_off_q  <= moff_w + ty_size;
+                    lw_q       <= lw_q + ty_lw;
+                    st_q       <= S_MDF;
                   end
                 end else if (ph_q == 6'(2 * (wc_q - 2)) + 1) begin
                   at_q <= at_q + wc_q; st_q <= S_IW;
@@ -2995,6 +3046,20 @@ module g6lc_apu_shmod
               end
               ph_q <= '0; st_q <= S_RES;
             end
+          end
+          S_BRP: begin
+            br_n_q <= br_n_q + 8'd1;
+            if (br_k_q + 5'd1 >= br_kn_q) begin
+              if (br_adv_at_q) at_q <= at_q + wc_q;
+              st_q <= br_ret_q;
+            end else begin
+              br_k_q <= br_k_q + 5'd1;
+            end
+          end
+          S_MDF: begin
+            if (moff_end_q > sz_q) sz_q <= moff_end_q;
+            ph_q <= ph_q + 8'd1;
+            st_q <= S_TYC;
           end
           // ---- queued branch-target + call-target existence check ----
           // (targets may be backward edges to a loop continue block, so

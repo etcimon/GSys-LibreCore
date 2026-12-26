@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // hyp8 provenance: REWRITTEN (synthesizable SoC top; structure derived from
-// the upstream testbench harness + peripherals — all simulation-only logic
+// the upstream testbench harness + peripherals â all simulation-only logic
 // (DPI, SimJTAG/SimDTM, TB memories, trace hooks) removed)
 //
 // g6lc_soc_top: LibreCore SoC top (single physical hart, g6lc64_ooo config).
@@ -10,7 +10,7 @@
 //
 // The hart's AXI master crosses clk_core -> clk_uncore inside g6lc_hart
 // (vendor axi_cdc gray FIFOs); in this draft both inputs may be tied to the
-// same clock — the CDC seam is real and stays (H13).
+// same clock â the CDC seam is real and stays (H13).
 //
 // Memory map and interrupt IDs are identical to g6lc_soc (pkg) so the
 // device tree is unchanged:
@@ -20,7 +20,7 @@
 //   DRAM  0x8000_0000 (exported as dram_axi_req_o/dram_axi_resp_i)
 //
 // Timing (8-FO4 budget): the crossbar runs with CUT_ALL_PORTS (vendor
-// spill registers on every demux/mux channel — rank-4 request/response
+// spill registers on every demux/mux channel â rank-4 request/response
 // registering at every SoC port); the ROM and debug slaves sit behind
 // registered simple-mem bridges (g6lc_axi2mem_reg / axi2mem); the APB
 // peripherals sit behind g6lc_axi2apb_reg (registered request + registered
@@ -153,7 +153,7 @@ module g6lc_soc_top #(
   logic ndmreset_n;
   logic core_rst_n;
   // dm_top debug_req_o is per-hart; g6lc_hart takes a single request for
-  // the physical core — any-hart halt enters debug (upstream wiring had
+  // the physical core â any-hart halt enters debug (upstream wiring had
   // NrHarts==1, so this reduces to a pass-through).
   logic [NH-1:0] debug_req_core;
 
@@ -179,7 +179,7 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // AXI crossbar — vendor axi_xbar with CUT_ALL_PORTS: a spill register on
+  // AXI crossbar â vendor axi_xbar with CUT_ALL_PORTS: a spill register on
   // every channel of every port (rank-4 boundary registering).
   // ---------------------------------------------------------------------
   g6lc_axi::req_t        [g6lc_soc::NrSlaves-1:0] slv_req;
@@ -225,7 +225,7 @@ module g6lc_soc_top #(
     MaxMstTrans: unsigned'(8),
     MaxSlvTrans: unsigned'(8),
     FallThrough: 1'b0,
-    // hyp8: spill registers on every port/channel — the SoC-side rank-4
+    // hyp8: spill registers on every port/channel â the SoC-side rank-4
     // boundary cut (covers axi_demux/axi_mux interior paths).
     LatencyMode: axi_pkg::CUT_ALL_PORTS,
     AxiIdWidthSlvPorts: unsigned'(g6lc_axi_soc::IdWidth),
@@ -278,7 +278,7 @@ module g6lc_soc_top #(
   assign net_axi_resp = slv_resp[3];
 
   // ---------------------------------------------------------------------
-  // DRAM — exported master port
+  // DRAM â exported master port
   // ---------------------------------------------------------------------
   assign dram_axi_req_o      = mst_req[g6lc_soc::DRAM];
   assign mst_resp[g6lc_soc::DRAM] = dram_axi_resp_i;
@@ -316,7 +316,7 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // PLIC — axi2apb (registered) -> apb_to_reg -> REG_BUS -> plic_top
+  // PLIC â axi2apb (registered) -> apb_to_reg -> REG_BUS -> plic_top
   // ---------------------------------------------------------------------
   logic [g6lc_soc::NumTargets-1:0] irqs;
   logic [g6lc_soc::NumSources-1:0] irq_sources;
@@ -415,7 +415,7 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // UART — axi2apb (registered) -> apb_uart
+  // UART â axi2apb (registered) -> apb_uart
   // ---------------------------------------------------------------------
   logic         uart_penable;
   logic         uart_pwrite;
@@ -470,7 +470,7 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // Timer — axi2apb (registered) -> apb_timer (registered response)
+  // Timer â axi2apb (registered) -> apb_timer (registered response)
   // ---------------------------------------------------------------------
   logic         timer_penable;
   logic         timer_pwrite;
@@ -1049,7 +1049,7 @@ module g6lc_soc_top #(
   end
 
   // ---------------------------------------------------------------------
-  // Unused peripheral windows — combinational SLVERR responder on the
+  // Unused peripheral windows â combinational SLVERR responder on the
   // (already spill-registered) xbar master ports, as upstream.
   // ---------------------------------------------------------------------
   // ---------------------------------------------------------------------
@@ -1061,7 +1061,7 @@ module g6lc_soc_top #(
   // ports; the xhci DMA engine masters back into xbar slave port 2.
   // PLIC: usb source 16+i, PCIe MSI vectors sources 20..27 (DTB contract).
   // The serial/PHY seams are simulation tie-offs for now: no USB devices
-  // connected, no PCIe endpoint attached � the host-visible contract
+  // connected, no PCIe endpoint attached -- the host-visible contract
   // (register file, DMA, interrupts, ECAM decode) is what the stock
   // xhci_hcd / pci-host-ecam-generic drivers exercise first.
   localparam int unsigned UsbNumCtrl = 1;
@@ -1199,7 +1199,7 @@ module g6lc_soc_top #(
   end
 
   // ---------------------------------------------------------------------
-  // Boot ROM — registered simple-mem bridge (request + banked read)
+  // Boot ROM â registered simple-mem bridge (request + banked read)
   // ---------------------------------------------------------------------
   logic                         rom_req;
   logic                         rom_we;
@@ -1234,9 +1234,9 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // Debug module — dmi_jtag -> dm_top; slave window via the registered
+  // Debug module â dmi_jtag -> dm_top; slave window via the registered
   // simple-mem bridge (dm_top registers request and response, and dm_mem
-  // registers its decode — RD_LAT=4: req -> slave_req_q -> dm_mem req_q ->
+  // registers its decode â RD_LAT=4: req -> slave_req_q -> dm_mem req_q ->
   // rdata_q -> slave_rdata_q).
   // ---------------------------------------------------------------------
   dm::dmi_req_t  dmi_req;
@@ -1246,7 +1246,7 @@ module g6lc_soc_top #(
   logic          dmi_resp_valid;
   logic          dmi_resp_ready;
 
-  // hyp8: the DTM (dmi_jtag) stays on the raw POR like upstream — it must
+  // hyp8: the DTM (dmi_jtag) stays on the raw POR like upstream â it must
   // remain accessible across ndmreset pulses.
   dmi_jtag i_dmi_jtag (
     .clk_i            ( clk_uncore_i   ),
@@ -1286,7 +1286,7 @@ module g6lc_soc_top #(
   g6lc_axi2mem_reg #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH ),
     .AXI_DATA_WIDTH ( AXI_DATA_WIDTH    ),
-    // hyp8: RD_LAT=4 — req_q beat -> dm_top.slave_req_q (+1) -> dm_mem
+    // hyp8: RD_LAT=4 â req_q beat -> dm_top.slave_req_q (+1) -> dm_mem
     // registered request bundle (+1) -> comb decode -> rdata_q (+1) ->
     // dm_top.slave_rdata_q (+1) = 4 cycles, matching the rd_wait counter.
     .RD_LAT         ( 4                 )
@@ -1340,7 +1340,7 @@ module g6lc_soc_top #(
   );
 
   // debug module bus master -> xbar slave port 1 (via the adapted
-  // axi_adapter — registered request assembly, group-8/9 form)
+  // axi_adapter â registered request assembly, group-8/9 form)
   g6lc_axi::req_t  dm_axi_m_req;
   g6lc_axi::resp_t dm_axi_m_resp;
   assign slv_req[1]       = dm_axi_m_req;
@@ -1374,7 +1374,7 @@ module g6lc_soc_top #(
   );
 
   // ---------------------------------------------------------------------
-  // Hart — g6lc_hart (core clock domain; noc crosses to uncore via the
+  // Hart â g6lc_hart (core clock domain; noc crosses to uncore via the
   // hart's internal axi_cdc; irq/ipi/time_irq/debug_req two-flop sync'd)
   // ---------------------------------------------------------------------
   logic [NH-1:0][1:0] hart_irq;
@@ -1435,7 +1435,7 @@ module g6lc_soc_top #(
   );
 
   //pragma translate_off
-  // M3 bring-up probe (+soc_trace): hart-AR → xbar → ROM slave path.
+  // M3 bring-up probe (+soc_trace): hart-AR â xbar â ROM slave path.
   logic soc_trace;
   int unsigned soc_lo, soc_hi;
   int unsigned soc_cyc = 0;

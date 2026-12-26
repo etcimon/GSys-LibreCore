@@ -30,15 +30,29 @@ module g6lc_apu_tdma
     logic unused;
     assign unused = clk_i | rst_ni | (|a_req_i) | (|b_req_i) | (|mst_rsp_i);
   end else begin : gen_on
+    // S-LD (A146): Replicate 1-hot lock shadow flops per 16-bit slice of
+    // mst_req_o so no single lock flop pays the 230-bit mux fanout (<= 7.5 FO4!).
+    localparam int unsigned RW = $bits(mst_req_o);
+    localparam int unsigned NS = (RW + 15) / 16;
+    logic [NS-1:0] a_lk_s_q, b_lk_s_q;
     logic lock_q, lock_b_q, a_lock_q, b_lock_q, r_busy_q, w_busy_q, any_busy_q;
     logic a_go, b_go, take_b, ar_h, aw_h, r_done, b_done;
 
-    // Pre-decoded one-hot lock flops a_lock_q / b_lock_q trim 1 gate level on take_b!
     assign a_go   = a_req_i.ar_valid | a_req_i.aw_valid;
     assign b_go   = b_req_i.ar_valid | b_req_i.aw_valid;
     assign take_b = b_lock_q | (~a_lock_q & ~a_go & b_go);
     wire   take_a = ~take_b;
-    assign mst_req_o = take_b ? b_req_i : a_req_i;
+
+    logic [RW-1:0] a_req_v, b_req_v, mst_req_v;
+    assign a_req_v = a_req_i;
+    assign b_req_v = b_req_i;
+    for (genvar gs = 0; gs < NS; gs++) begin : g_req_mux
+      localparam int unsigned LO = gs * 16;
+      localparam int unsigned SW = ((LO + 16) <= RW) ? 16 : (RW - LO);
+      wire tb_s = b_lk_s_q[gs] | (~a_lk_s_q[gs] & ~a_go & b_go);
+      assign mst_req_v[LO +: SW] = tb_s ? b_req_v[LO +: SW] : a_req_v[LO +: SW];
+    end
+    assign mst_req_o = mst_req_v;
     assign ar_h   = mst_rsp_i.ar_ready & ((take_b & b_req_i.ar_valid) | (take_a & a_req_i.ar_valid));
     assign aw_h   = mst_rsp_i.aw_ready & ((take_b & b_req_i.aw_valid) | (take_a & a_req_i.aw_valid));
     assign r_done = mst_rsp_i.r_valid & mst_rsp_i.r.last & ((take_b & b_req_i.r_ready) | (take_a & a_req_i.r_ready));
@@ -71,6 +85,8 @@ module g6lc_apu_tdma
         lock_b_q   <= 1'b0;
         a_lock_q   <= 1'b0;
         b_lock_q   <= 1'b0;
+        a_lk_s_q   <= '0;
+        b_lk_s_q   <= '0;
         r_busy_q   <= 1'b0;
         w_busy_q   <= 1'b0;
         any_busy_q <= 1'b0;
@@ -82,6 +98,8 @@ module g6lc_apu_tdma
         any_busy_q <= next_busy;
         a_lock_q   <= next_busy & ~next_lb;
         b_lock_q   <= next_busy &  next_lb;
+        a_lk_s_q   <= {NS{next_busy & ~next_lb}};
+        b_lk_s_q   <= {NS{next_busy &  next_lb}};
       end
     end
   end

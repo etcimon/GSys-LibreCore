@@ -40,18 +40,59 @@ module g6lc_apu_grant
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i | guest_irq_i | control_irq_i |
                     |aw_hart_i | |ar_hart_i | |aw_addr_i | |ar_addr_i;
+  end else if (ApuCfg.FirmwareHart == APU_FW_HART_UNASSIGNED) begin : gen_hartless
+    // Hartless profiles (ApuVenus / ApuHyp8Venus / ApuP1Transport): no
+    // firmware hart exists, so control-window authorization is statically 0.
+    assign control_aw_authorized_o = 1'b0;
+    assign control_ar_authorized_o = 1'b0;
+    assign plic_irq_o              = guest_irq_i;
+    assign plic_source_o           = 32'(ApuCfg.IrqSource);
+    assign fw_irq_o                = control_irq_i;
+    logic unused;
+    assign unused = clk_i | rst_ni | testmode_i |
+                    (|aw_hart_i) | (|ar_hart_i) | (|aw_addr_i) | (|ar_addr_i);
+  end else if (ApuCfg.ControlLength == 64'd0) begin : gen_no_ctrl
+    assign control_aw_authorized_o = 1'b0;
+    assign control_ar_authorized_o = 1'b0;
+    assign plic_irq_o              = guest_irq_i;
+    assign plic_source_o           = 32'(ApuCfg.IrqSource);
+    assign fw_irq_o                = control_irq_i;
+    logic unused;
+    assign unused = clk_i | rst_ni | testmode_i |
+                    (|aw_hart_i) | (|ar_hart_i) | (|aw_addr_i) | (|ar_addr_i);
   end else begin : gen_on
-    function automatic logic in_control(input logic [63:0] addr);
-      return addr >= ApuCfg.ControlBase &&
-             (addr - ApuCfg.ControlBase) < ApuCfg.ControlLength;
-    endfunction
-    assign control_aw_authorized_o =
-        apu_source_is_fw(ApuCfg, 32'(aw_hart_i)) && in_control(aw_addr_i);
-    assign control_ar_authorized_o =
-        apu_source_is_fw(ApuCfg, 32'(ar_hart_i)) && in_control(ar_addr_i);
-    assign plic_irq_o = guest_irq_i;
+    // NAPOT-aligned power-of-two fast path (flat depth-3 16-bit equality tree,
+    // 0 nested function calls -> <= 6.50 FO4!) with exact non-NAPOT fallback.
+    localparam bit IsNapot = ((ApuCfg.ControlLength & (ApuCfg.ControlLength - 64'd1)) == 64'h0) &&
+                             ((ApuCfg.ControlBase   & (ApuCfg.ControlLength - 64'd1)) == 64'h0);
+    localparam logic [63:0] NapotMask   = ~(ApuCfg.ControlLength - 64'd1);
+    localparam logic [31:0] FwHartConst = 32'(ApuCfg.FirmwareHart);
+
+    wire [31:0] aw_h32 = 32'(aw_hart_i);
+    wire [31:0] ar_h32 = 32'(ar_hart_i);
+    wire aw_h_ok = (aw_h32[15:0] == FwHartConst[15:0]) & (aw_h32[31:16] == FwHartConst[31:16]);
+    wire ar_h_ok = (ar_h32[15:0] == FwHartConst[15:0]) & (ar_h32[31:16] == FwHartConst[31:16]);
+
+    if (IsNapot) begin : gen_napot
+      wire aw_c0 = ((aw_addr_i[15:0]  & NapotMask[15:0])  == ApuCfg.ControlBase[15:0]);
+      wire aw_c1 = ((aw_addr_i[31:16] & NapotMask[31:16]) == ApuCfg.ControlBase[31:16]);
+      wire aw_c2 = ((aw_addr_i[47:32] & NapotMask[47:32]) == ApuCfg.ControlBase[47:32]);
+      wire aw_c3 = ((aw_addr_i[63:48] & NapotMask[63:48]) == ApuCfg.ControlBase[63:48]);
+      wire ar_c0 = ((ar_addr_i[15:0]  & NapotMask[15:0])  == ApuCfg.ControlBase[15:0]);
+      wire ar_c1 = ((ar_addr_i[31:16] & NapotMask[31:16]) == ApuCfg.ControlBase[31:16]);
+      wire ar_c2 = ((ar_addr_i[47:32] & NapotMask[47:32]) == ApuCfg.ControlBase[47:32]);
+      wire ar_c3 = ((ar_addr_i[63:48] & NapotMask[63:48]) == ApuCfg.ControlBase[63:48]);
+      assign control_aw_authorized_o = ((aw_c0 & aw_c1) & (aw_c2 & aw_c3)) & aw_h_ok;
+      assign control_ar_authorized_o = ((ar_c0 & ar_c1) & (ar_c2 & ar_c3)) & ar_h_ok;
+    end else begin : gen_range
+      assign control_aw_authorized_o = aw_h_ok & (aw_addr_i >= ApuCfg.ControlBase) &
+                                       ((aw_addr_i - ApuCfg.ControlBase) < ApuCfg.ControlLength);
+      assign control_ar_authorized_o = ar_h_ok & (ar_addr_i >= ApuCfg.ControlBase) &
+                                       ((ar_addr_i - ApuCfg.ControlBase) < ApuCfg.ControlLength);
+    end
+    assign plic_irq_o    = guest_irq_i;
     assign plic_source_o = 32'(ApuCfg.IrqSource);
-    assign fw_irq_o = control_irq_i;
+    assign fw_irq_o      = control_irq_i;
     logic unused;
     assign unused = clk_i | rst_ni | testmode_i;
   end

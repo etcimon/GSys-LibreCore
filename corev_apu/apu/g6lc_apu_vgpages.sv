@@ -132,13 +132,14 @@ module g6lc_apu_vgpages
       lo = (32'(m) * 64 >= f0) ? 32'h0 : f0 - 32'(m) * 64;
       hi = (32'(m) * 64 + 63 <= f1) ? 32'd63 : f1 - 32'(m) * 64;
       if (lo == 0 && hi == 63) return '1;
-      return ((64'h1 << (hi - lo + 1)) - 64'h1) << lo;
+      return g6lc_apu_bitops_pkg::f_run_mask64(lo[5:0], 7'(hi[5:0] - lo[5:0]) + 7'd1);
     endfunction
 
     typedef enum logic [3:0] {
       StIdle,   // request accept / dispatch
       StScan,   // ALLOC first-fit: summary consult or read issue
       StScanW,  // process the mixed word read in StScan
+      StFound,  // 1-cycle ALLOC extent finalize before StMark
       StChk,    // ALLOC_AT conflict check: summary consult or read
       StChkW,   // test the read word against the extent mask
       StMark,   // mark/unmark: write direct or issue a word read
@@ -245,17 +246,64 @@ module g6lc_apu_vgpages
     wire [31:0] scan_f0b_w = {widx_q, 6'h0} + {25'h0, scan_lr_w};
     wire [31:0] scan_f1b_w = scan_f0b_w + (npg_q - 32'd1);
 
+    // H-PT4 + A105: hoisted RMW next-word & disjoint-set page-count deltas
+    // (eliminates blocking local in always_ff and replaces two 64b popcounts
+    // + 32b subtractor with ONE 64b popcount staged into used_delta_q!)
+    wire [63:0] mk_wn_w       = clr_q ? (map_rdata & ~mk_mask) : (map_rdata | mk_mask);
+    wire [63:0] mk_dir_diff_w = clr_q ? (mk_wold & mk_mask)    : (~mk_wold & mk_mask);
+    wire [63:0] mk_rmw_diff_w = clr_q ? (map_rdata & mk_mask)  : (~map_rdata & mk_mask);
+    wire        mk_dir_fire_w = (state_q == StMark) && (mk_full || mk_known);
+    wire        mk_rmw_fire_w = (state_q == StMarkW);
+    wire [63:0] mk_fin_word_w = mk_rmw_fire_w ? mk_wn_w : mk_wdat;
+    wire        mk_fin_full_w = &mk_fin_word_w;
+    wire        mk_fin_emp_w  = ~(|mk_fin_word_w);
+    logic [6:0] used_delta_q;
+    logic       used_sub_q, used_upd_q;
+
+    // H-PT2: row-local summary flops (eliminates 1024-bit dynamic LHS demux!)
+    for (genvar gw = 0; gw < Words; gw++) begin : g_sum_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          full_q[gw]  <= 1'b0;
+          empty_q[gw] <= 1'b1;
+        end else if ((mk_dir_fire_w || mk_rmw_fire_w) && (widx_q == WBits'(gw))) begin
+          full_q[gw]  <= mk_fin_full_w;
+          empty_q[gw] <= mk_fin_emp_w;
+        end
+      end
+    end
+
+    // H-PT1: isolated cold busy-page counter updated 1 cycle after mark write
+    // (StMark/StMarkW always transition through StCpl or next StMark before StIdle!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        used_delta_q <= '0;
+        used_sub_q   <= 1'b0;
+        used_upd_q   <= 1'b0;
+        used_q       <= '0;
+      end else begin
+        used_upd_q <= mk_dir_fire_w || mk_rmw_fire_w;
+        used_sub_q <= clr_q;
+        if (mk_rmw_fire_w)
+          used_delta_q <= 7'($countones(mk_rmw_diff_w));
+        else if (mk_dir_fire_w)
+          used_delta_q <= 7'($countones(mk_dir_diff_w));
+        if (used_upd_q) begin
+          used_q <= used_sub_q ? (used_q - {25'h0, used_delta_q})
+                               : (used_q + {25'h0, used_delta_q});
+        end
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle; cpl_q <= '0;
-        full_q <= '0; empty_q <= '1;
         widx_q <= '0; wend_q <= '0; npg_q <= '0;
         clr_q <= '0;
         run_q <= '0; run_s_q <= '0;
         f0_q <= '0; f1_q <= '0; res_q <= '0;
         ep0_q <= '1; ep1_q <= '0;
         word_q <= '0; word_i_q <= '0; word_v_q <= '0;
-        used_q <= '0;
       end else begin
         // default: no cache update; set per access below
         unique case (state_q)
@@ -348,22 +396,14 @@ module g6lc_apu_vgpages
         // a mixed word is read and processed in StScanW.
         StScan: begin
           if (empty_q[widx_q]) begin
-            if (64'(run_q) + 64 >= 64'(npg_q)) begin
-              // run completes inside this all-free word
-              res_q   <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) << PG_SH;
-              f0_q    <= run_q != 0 ? run_s_q : (32'(widx_q) << 6);
-              f1_q    <= (run_q != 0 ? run_s_q : (32'(widx_q) << 6)) +
-                         npg_q - 1;
-              widx_q  <= WBits'((run_q != 0 ? run_s_q
-                                            : 32'(widx_q) * 64) >> 6);
-              wend_q  <= WBits'(((run_q != 0 ? run_s_q
-                                             : 32'(widx_q) * 64) +
-                                 npg_q - 1) >> 6);
-              state_q <= StMark;
+            if ({1'b0, run_q} + 33'd64 >= {1'b0, npg_q}) begin
+              // Stage f0_q first; StFound derives res_q, f1_q, widx_q, wend_q!
+              f0_q    <= (run_q != 32'h0) ? run_s_q : {16'h0, widx_q, 6'b0};
+              state_q <= StFound;
             end else begin
-              if (run_q == 0)
-                run_s_q <= 32'(widx_q) * 64;
-              run_q <= run_q + 64;
+              if (run_q == 32'h0)
+                run_s_q <= {16'h0, widx_q, 6'b0};
+              run_q <= run_q + 32'd64;
               if (widx_q == wend_q) begin
                 cpl_q   <= '{status: APU_VGPAGES_FULL, base: '0};
                 state_q <= StCpl;
@@ -383,6 +423,13 @@ module g6lc_apu_vgpages
             word_i_q <= widx_q;
             state_q  <= StScanW;
           end
+        end
+        StFound: begin
+          res_q   <= f0_q << PG_SH;
+          f1_q    <= f0_q + npg_q - 32'd1;
+          widx_q  <= WBits'(f0_q >> 6);
+          wend_q  <= WBits'((f0_q + npg_q - 32'd1) >> 6);
+          state_q <= StMark;
         end
 
         StScanW: begin
@@ -558,10 +605,6 @@ module g6lc_apu_vgpages
             word_q   <= mk_wdat;
             word_i_q <= widx_q;
             word_v_q <= 1'b1;
-            full_q[widx_q]  <= &mk_wdat;
-            empty_q[widx_q] <= ~(|mk_wdat);
-            used_q <= used_q + 32'($countones(mk_wdat)) -
-                      32'($countones(mk_wold));
             if (widx_q == wend_q) begin
               cpl_q   <= '{status: APU_VGPAGES_OK,
                            base: clr_q ? '0 : res_q};
@@ -576,15 +619,9 @@ module g6lc_apu_vgpages
         end
 
         StMarkW: begin
-          automatic logic [63:0] wn = clr_q ? map_rdata & ~mk_mask
-                                            : map_rdata | mk_mask;
-          word_q   <= wn;
+          word_q   <= mk_wn_w;
           word_i_q <= widx_q;
           word_v_q <= 1'b1;
-          full_q[widx_q]  <= &wn;
-          empty_q[widx_q] <= ~(|wn);
-          used_q <= used_q + 32'($countones(wn)) -
-                    32'($countones(map_rdata));
           if (widx_q == wend_q) begin
             cpl_q   <= '{status: APU_VGPAGES_OK,
                          base: clr_q ? '0 : res_q};
