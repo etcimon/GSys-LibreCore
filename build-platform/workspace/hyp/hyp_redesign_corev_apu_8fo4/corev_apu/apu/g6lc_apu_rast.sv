@@ -633,6 +633,7 @@ module g6lc_apu_rast
     // empty queue, so a read can never be accepted before every
     // earlier queued write has responded.
     logic [1:0]         wq_v_q;
+    logic [1:0]         wq_fsi_q;
     logic               wq_acked_q;
     logic [63:0]        wq_addr_q [2];
     logic [63:0]        wq_data_q [2];
@@ -649,6 +650,7 @@ module g6lc_apu_rast
     // call site and the two-entry queue are untouched.  RopWcEn=0 leaves
     // the gen_off tie-offs and the legacy direct wq->mp path identical.
     logic               wc_pix_ready, wc_idle_raw;
+    logic               wc_from_queue_q;
     wire                wc_pop_w, wc_idle_w, wq_empty_w, wc_flush_w;
     // CS-2b: FS-out scratch reads (fso_q ring) are disjoint from every
     // framebuffer attachment the wq/combiner writes — they may proceed
@@ -2428,20 +2430,29 @@ module g6lc_apu_rast
     // cycle the push wins the tail slot while the pop's head shift
     // still lands.
     task automatic t_wq(input logic [63:0] a, input logic [63:0] d,
-                         input logic [7:0] s);
+                         input logic [7:0] s, input logic fsi = 1'b0);
 // pragma translate_off
       assert (wq_ok) else $fatal(1, "write queue overflow in %s", st_q.name());
 // pragma translate_on
       if (wq_pop && wq_v_q[1]) begin
         wq_addr_q[1] <= a; wq_data_q[1] <= d; wq_strb_q[1] <= s;
+        wq_fsi_q[1] <= fsi;
         wq_v_q <= 2'b11;
       end else if (!wq_pop && wq_v_q[0]) begin
         wq_addr_q[1] <= a; wq_data_q[1] <= d; wq_strb_q[1] <= s;
+        wq_fsi_q[1] <= fsi;
         wq_v_q <= 2'b11;
       end else begin
         wq_addr_q[0] <= a; wq_data_q[0] <= d; wq_strb_q[0] <= s;
+        wq_fsi_q[0] <= fsi;
         wq_v_q <= 2'b01;
       end
+    endtask
+
+    // Only private shader-input records may pass a pending colour write.
+    task automatic t_fsi_wq(input logic [63:0] a, input logic [63:0] d,
+                            input logic [7:0] s);
+      t_wq(a, d, s, 1'b1);
     endtask
 
     // CS-1: issue the quad-FMA op0 (pv0 * V0[loc][c], c=0..3) for varying
@@ -2765,6 +2776,20 @@ module g6lc_apu_rast
     wire        drain_blend_en_w = RopBlendEn && dr_q.blend[drain_att].en &&
                                    !dr_q.cwe_disable[drain_att] &&
                                    (dr_q.blend[drain_att].mask != 4'h0);
+    // Keep an active record run together. Count accepted beats only;
+    // the fourth opportunity always belongs to a waiting drain.
+    logic [1:0] wc_defer_q;
+    wire wc_ready_raw;
+    // Blend must retire promptly to release the previous fragment bank.
+    wire prefer_fsi_w = pipe4_w && RopWcEn && wc_from_queue_q && !drain_blend_en_w &&
+                        wq_v_q[0] && wq_fsi_q[0] && !(&wc_defer_q);
+    wire wc_drain_sel = drain_write && !prefer_fsi_w;
+    assign wc_pix_ready = wc_ready_raw && !prefer_fsi_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) wc_defer_q <= '0;
+      else if (!drain_write || wc_pix_ready) wc_defer_q <= '0;
+      else if (wc_pop_w) wc_defer_q <= wc_defer_q + 2'd1;
+    end
     wire [2:0]  pack_at = drain_write ? drain_att : at_q;
     // Wave-N Early-Z depth prefetch pipe (g6lc_apu_depth_pipe): a single
     // outstanding single-beat depth-attachment read armed during fragment
@@ -4330,7 +4355,7 @@ module g6lc_apu_rast
     // head pops on its write response (accepted => acked); under CS-2 it
     // instead pops into the combiner on pix_ready_o — a push is legal
     // while entry 1 is free or the head pops this same cycle
-    assign wc_pop_w = RopWcEn && !drain_write && wq_v_q[0] && wc_pix_ready;
+    assign wc_pop_w = RopWcEn && !wc_drain_sel && wq_v_q[0] && wc_ready_raw;
     assign wq_pop = RopWcEn ? wc_pop_w
                           : (wq_v_q[0] && wq_acked_q && mp_rsp_valid_i);
     assign wq_ok  = !wq_v_q[1] || wq_pop;
@@ -4413,11 +4438,10 @@ module g6lc_apu_rast
     // A new fragment's XY normally starts a different run. Start the
     // previous queued run during edge math, but keep drain pixels open
     // for adjacent colour writes. Only accepted beats change ownership.
-    logic wc_from_queue_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) wc_from_queue_q <= 1'b0;
-      else if (RopWcEn && HasPixBe && pipe4_w && wc_pix_ready &&
-               (drain_write || wq_v_q[0])) wc_from_queue_q <= !drain_write;
+      else if (RopWcEn && HasPixBe && pipe4_w && wc_ready_raw &&
+               (drain_write || wq_v_q[0])) wc_from_queue_q <= !wc_drain_sel;
     end
     wire record_flush_w = pipe4_w && st_q == S_F_LE0 && wc_from_queue_q;
     // flush_i pushes any buffered combiner beats out at barrier states —
@@ -4654,7 +4678,7 @@ module g6lc_apu_rast
     // neither consumes the reciprocal, so an accepted background divide is
     // safe.
     task automatic t_frag_xy(input logic [31:0] x, input logic [31:0] y);
-      t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
+      t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
       if (split_take_w || split_hold_q) begin
         // Low pair parked at ik4, high pair forwarded from ik5 — or held
         // in fp3_c_q/fp4_c_q while the XY push waited in S_F_W0.
@@ -4987,7 +5011,7 @@ module g6lc_apu_rast
         mp_acked_q <= 1'b0; mp_we_q <= 1'b0; mp_addr_q <= '0;
         mp_data_q <= '0; mp_strb_q <= '0; mp_res_q <= '0;
         mp_ret_q <= S_IDLE;
-        wq_v_q <= 2'b00; wq_acked_q <= 1'b0;
+        wq_v_q <= 2'b00; wq_fsi_q <= '0; wq_acked_q <= 1'b0;
         wq_addr_q[0] <= '0; wq_addr_q[1] <= '0;
         wq_data_q[0] <= '0; wq_data_q[1] <= '0;
         wq_strb_q[0] <= '0; wq_strb_q[1] <= '0;
@@ -5193,6 +5217,7 @@ module g6lc_apu_rast
         // head shift still lands.
         if (wq_pop) begin
           wq_v_q <= {1'b0, wq_v_q[1]};
+          wq_fsi_q <= {1'b0, wq_fsi_q[1]};
           wq_addr_q[0] <= wq_addr_q[1];
           wq_data_q[0] <= wq_data_q[1];
           wq_strb_q[0] <= wq_strb_q[1];
@@ -8304,7 +8329,7 @@ module g6lc_apu_rast
                 // products, so still drain rdiv_q — but issue those
                 // products this same cycle and land on WB1 (skips WB0).
                 if (wq_ok && !rdiv_q) begin
-                  t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= '0;
                   // identical operands to S_F_WB0's quad issue
@@ -8324,7 +8349,7 @@ module g6lc_apu_rast
                 // the fragment-complete check (lc_q==8).  need_rs_w==0
                 // here so 5A already skipped the divider (rdiv_q==0).
                 if (wq_ok && !rdiv_q) begin
-                  t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= 4'd8;
                   // Wave-29 29C: no varyings — run the fragment-complete
@@ -8336,7 +8361,7 @@ module g6lc_apu_rast
                 // and no rs_q — preload conv_q and take the VW0 write
                 // path immediately, without waiting on the divider.
                 if (wq_ok) begin
-                  t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   conv_q[0] <= var_q[pv_idx_w][first_var_w[2:0]][0];
                   conv_q[1] <= var_q[pv_idx_w][first_var_w[2:0]][1];
@@ -8352,7 +8377,7 @@ module g6lc_apu_rast
                 // S_F_V0 ik5 sub-step covers a still-in-flight rs_q at
                 // op3, so no rdiv drain is needed here.
                 if (wq_ok) begin
-                  t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= first_var_w;
                   c_q  <= '0;
@@ -8367,7 +8392,7 @@ module g6lc_apu_rast
                 end
               end
             end else if (wq_ok && !rdiv_q) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                    {frag_invw_q, fz_q}, 8'hFF);
               lc_q <= '0;
               // fragmentShaderBarycentric: when the FS declares either
@@ -8415,7 +8440,7 @@ module g6lc_apu_rast
                 // CS-1: fold S_F_WB3's +144 push into this cycle —
                 // {fma2_res,fma_res} = {persp.y,persp.x} exactly as
                 // WB3's {conv_q[1],conv_q[0]} would read next cycle.
-                t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
+                t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                      64'd144, {fma2_res, fma_res}, 8'hFF);
                 st_q <= S_F_WB4;
               end else
@@ -8435,21 +8460,21 @@ module g6lc_apu_rast
           end
           S_F_WB3: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd144,
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd144,
                    {conv_q[1], conv_q[0]}, 8'hFF);   // {persp.y, persp.x}
               st_q <= S_F_WB4;
             end
           end
           S_F_WB4: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd152,
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd152,
                    {lam_q[0], conv_q[2]}, 8'hFF);    // {nopersp.x, persp.z}
               st_q <= S_F_WB5;
             end
           end
           S_F_WB5: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd160,
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd160,
                    {lam_q[2], lam_q[1]}, 8'hFF);     // {nopersp.z, nopersp.y}
               st_q <= S_F_LSET;
             end
@@ -8515,7 +8540,7 @@ module g6lc_apu_rast
                   // results above (op3, or op2 under unit_norm_w) for
                   // S_F_VW1's {comp3,comp2} push.  fma*_res still hold
                   // those same final results this cycle.
-                  t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
+                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                        64'd16 + {28'h0, lc_q[2:0], 4'h0},
                        {fma2_res, fma_res}, 8'hFF);
                   // Cut C: pre-launch the next unit of work on this
@@ -8662,7 +8687,7 @@ module g6lc_apu_rast
           end
           S_F_VW0: begin
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0},
                    {conv_q[1], conv_q[0]}, 8'hFF);
               if (pipe4_w) begin
@@ -8685,7 +8710,7 @@ module g6lc_apu_rast
               // the branches below and t_frag_done see what the accepted
               // S_F_V0 exit (ik4, or ik3 under unit_norm_w) or S_F_VW0
               // write armed.  The flag self-clears via that default.
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
               // land the cursor on the next ACTIVE location (nva_w) or 8
@@ -8783,7 +8808,7 @@ module g6lc_apu_rast
             // issued while parked on wq_ok).  vec2 {s,t}: s -> +168 low,
             // t -> +172 high, matching the FragCoord {x,y} byte order.
             if (wq_ok) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd168,
+              t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd168,
                    {fp_res_q, pc_sq_q}, 8'hFF);
               st_q <= S_F_LSET;
             end
@@ -10272,6 +10297,17 @@ module g6lc_apu_rast
     wire interp_zw = pipe4_w && st_q == S_F_W1;
     wire interp_vwrite = pipe4_w && (st_q inside {S_F_VW0, S_F_VW1});
     wire interp_full = (interp_xy || interp_zw || interp_vwrite) && !wq_ok;
+    wire interp_lost_grant = interp_full && drain_write && wc_pix_ready;
+    wire interp_wc_wait = interp_full && RopWcEn && !wc_ready_raw;
+    wire interp_zw_wait = interp_full && interp_zw;
+    wire interp_vw_wait = interp_full && interp_vwrite;
+    wire interp_pass = drain_write && wc_pop_w;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        interp_pass |-> !drain_blend_en_w && wq_fsi_q[0] && !wc_pix_ready && !(&wc_defer_q));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (RopWcEn && interp_full) |-> (interp_lost_grant ^ interp_wc_wait));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (drain_write && (&wc_defer_q)) |-> wc_drain_sel && !wc_pop_w);
     wire interp_bank = interp_xy && wq_ok && frag_bank_hold_w;
     wire interp_reuse = split_hold_q && interp_xy && wq_ok && !frag_bank_hold_w;
     assert property (@(posedge clk_i) disable iff (!rst_ni)
@@ -10292,8 +10328,8 @@ module g6lc_apu_rast
         interp_window_hit |=> !rdiv_q && rs_q == $past(wsum_rcp_w[31:0]) &&
                               frag_invw_q == $past(fma2_res));
     for (genvar j = 1; j < $bits(wq_v_q); j++) begin : g_wq_order
-      wire [135:0] row = {wq_addr_q[j], wq_data_q[j], wq_strb_q[j]};
-      wire [135:0] prev_row = {wq_addr_q[j-1], wq_data_q[j-1], wq_strb_q[j-1]};
+      wire [136:0] row = {wq_fsi_q[j], wq_addr_q[j], wq_data_q[j], wq_strb_q[j]};
+      wire [136:0] prev_row = {wq_fsi_q[j-1], wq_addr_q[j-1], wq_data_q[j-1], wq_strb_q[j-1]};
       assert property (@(posedge clk_i) disable iff (!rst_ni)
           wq_v_q[j] |-> wq_v_q[j-1]);
       assert property (@(posedge clk_i) disable iff (!rst_ni)
@@ -10447,10 +10483,10 @@ module g6lc_apu_rast
     g6lc_apu_rop_wc #(.Enable(RopWcEn && HasPixBe), .MaxBurst(8)) u_rop_wc (
       .clk_i(clk_i), .rst_ni(rst_ni),
       .pix_valid_i(drain_write || wq_v_q[0]),
-      .pix_ready_o(wc_pix_ready),
-      .pix_addr_i(drain_write ? rop_ca_addr_w : wq_addr_q[0]),
-      .pix_wdata_i(drain_write ? drain_wr_data_w : wq_data_q[0]),
-      .pix_wstrb_i(drain_write ? rop_strb : wq_strb_q[0]),
+      .pix_ready_o(wc_ready_raw),
+      .pix_addr_i(wc_drain_sel ? rop_ca_addr_w : wq_addr_q[0]),
+      .pix_wdata_i(wc_drain_sel ? drain_wr_data_w : wq_data_q[0]),
+      .pix_wstrb_i(wc_drain_sel ? rop_strb : wq_strb_q[0]),
       .pix_dom_i(1'b1),
       .flush_i(wc_flush_w),
       .idle_o(wc_idle_raw),
@@ -10486,7 +10522,7 @@ module g6lc_apu_rast
       wire [63:0] rcache_s0_data    = rcache_wq0_wr ? wq_data_q[0] : mp_data_q;
       wire [7:0]  rcache_s0_strb    = rcache_wq0_wr ? wq_strb_q[0] : mp_strb_q;
       wire        rcache_s1_pend    = RopWcEn && (drain_write || wq_v_q[0]);
-      wire        rcache_s1_v       = rcache_s1_pend && wc_pix_ready;
+      wire        rcache_s1_v       = rcache_s1_pend && wc_ready_raw;
       g6lc_apu_tile_rcache #(.Entries(16)) u_tile_rcache (
         .clk_i, .rst_ni,
         .flush_i(rcache_flush_w),
@@ -10506,9 +10542,9 @@ module g6lc_apu_rast
         .snoop0_strb_i(rcache_s0_strb),
         .snoop1_pend_i(rcache_s1_pend),
         .snoop1_valid_i(rcache_s1_v),
-        .snoop1_addr_i(drain_write ? rop_ca_addr_w : wq_addr_q[0]),
-        .snoop1_data_i(drain_write ? drain_wr_data_w : wq_data_q[0]),
-        .snoop1_strb_i(drain_write ? rop_strb : wq_strb_q[0]));
+        .snoop1_addr_i(wc_drain_sel ? rop_ca_addr_w : wq_addr_q[0]),
+        .snoop1_data_i(wc_drain_sel ? drain_wr_data_w : wq_data_q[0]),
+        .snoop1_strb_i(wc_drain_sel ? rop_strb : wq_strb_q[0]));
     end else begin : g_no_rcache
       assign rcache_a_hit_w  = 1'b0;
       assign rcache_a_data_w = '0;

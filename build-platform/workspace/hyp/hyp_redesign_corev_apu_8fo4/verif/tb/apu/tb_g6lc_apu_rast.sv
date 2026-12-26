@@ -305,6 +305,7 @@ module tb_g6lc_apu_rast;
   int unsigned edge_cycles[NE_TB], vary_cycles[NE_TB], div_wait[NE_TB], window_hits[NE_TB];
   int unsigned iw_xy[NE_TB], iw_zw[NE_TB], iw_vwrite[NE_TB];
   int unsigned iw_qfull[NE_TB], iw_bank_hold[NE_TB], iw_reused[NE_TB];
+  int unsigned iw_grant[NE_TB], iw_wait[NE_TB], iw_zw_wait[NE_TB], iw_vw_wait[NE_TB], iw_pass[NE_TB];
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
   // gen_cls partitions ITS OWN busy cycles.  The final report sums every
@@ -320,6 +321,7 @@ module tb_g6lc_apu_rast;
         edge_cycles[p] <= 0; vary_cycles[p] <= 0; div_wait[p] <= 0; window_hits[p] <= 0;
         iw_xy[p] <= 0; iw_zw[p] <= 0; iw_vwrite[p] <= 0;
         iw_qfull[p] <= 0; iw_bank_hold[p] <= 0; iw_reused[p] <= 0;
+        iw_grant[p] <= 0; iw_wait[p] <= 0; iw_zw_wait[p] <= 0; iw_vw_wait[p] <= 0; iw_pass[p] <= 0;
       end else begin
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_edges) edge_cycles[p] <= edge_cycles[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vary) vary_cycles[p] <= vary_cycles[p]+1;
@@ -331,6 +333,11 @@ module tb_g6lc_apu_rast;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_full) iw_qfull[p] <= iw_qfull[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_bank) iw_bank_hold[p] <= iw_bank_hold[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_reuse) iw_reused[p] <= iw_reused[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_lost_grant) iw_grant[p] <= iw_grant[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_wc_wait) iw_wait[p] <= iw_wait[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_zw_wait) iw_zw_wait[p] <= iw_zw_wait[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vw_wait) iw_vw_wait[p] <= iw_vw_wait[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_pass) iw_pass[p] <= iw_pass[p]+1;
       end
     end
     for (genvar k = 0; k < 11; k++) begin : g_clsk
@@ -351,6 +358,7 @@ module tb_g6lc_apu_rast;
 
   task automatic show_writeback(input int p);
     $display("INTERP_WRITE id=%0d xy=%0d zw=%0d vw=%0d full=%0d bank=%0d reused=%0d", p, iw_xy[p], iw_zw[p], iw_vwrite[p], iw_qfull[p], iw_bank_hold[p], iw_reused[p]);
+    $display("INTERP_ARB id=%0d drain_grant=%0d wc_wait=%0d zw_full=%0d vw_full=%0d passed=%0d", p, iw_grant[p], iw_wait[p], iw_zw_wait[p], iw_vw_wait[p], iw_pass[p]);
   endtask
 
   // ---- vgpages stub: ALLOC_PRIV answers with distinct carve bases ------

@@ -403,3 +403,45 @@ barriers. Two control bits per enabled pixel pipe, no new payload storage,
 FMA, clock or ABI. Review held-addend enables and flush fanout for timing.
 FP issue counts are not power measurements. Grouped-port, legacy and
 full SoC qualification remain separate from these local diagnostics.
+
+## Cut O: bounded fragment-input priority
+
+When the last combiner input came from the queue, a tagged private FS
+input write may pass a waiting non-blended colour drain. Allow at most
+three accepted beats, not three clocks. A blocked combiner does not
+consume credit. The grant selects both the combiner payload and the
+cache snoop; only an accepted colour write retires the drain scoreboard.
+The queue tag moves with the payload on simultaneous pop and push.
+This does not allow depth or attachment writes to bypass the drain.
+
+Local `bash verif/run-hyp8-apu.sh fps 8 8`, assertions enabled:
+
+| Metric | N (`180159893`) | Including blend (rejected) | Excluding blend |
+| --- | ---: | ---: | ---: |
+| Corpus wall cycles | 349300 | 346080 | 345708 |
+| Interpolation engine-cycles | 402210 | 391265 | 391862 |
+| FS wait engine-cycles | 77809 | 83712 | 82734 |
+| FP issue events | 1377624 | 1324375 | 1325841 |
+| Opaque w64 | 3257 | 3231 | 3231 |
+| Blend w64 | 6518 | 6763 | 6518 |
+| Depth w64 | 9230 | 8750 | 8750 |
+| Batch/fault w64 | 92507 | 92115 | 92115 |
+
+The first policy reduced interpolation occupancy more, but blend pipe 0
+spent 762 cycles waiting for bank reuse instead of zero. Preserving blend
+priority restored that draw and improved overall wall time. Both runs
+passed 97 cases, 70,817 checks, identical QSTAT, four scale checks and
+fault recovery with zero batch barriers.
+
+`INTERP_ARB` partitions full-queue cycles when combining is enabled.
+Summed across the final corpus, 27,231 such cycles remained (down 32.45%
+from 40,313): 2,718 accepted a drain pixel and 24,513 saw the combiner
+not ready for the selected input. By state the same total is 15,900 XY,
+2,571 ZW and 8,760 varying-write cycles. `passed` counts accepted private
+beats during contention, not stalls or cycles saved. Inspect drain-bank
+issue vs response waits next, rather than extending the priority limit.
+
+Two FIFO tag bits and a two-bit defer count per enabled pipe; no payload
+storage or software changes. Review the blend qualification to combiner
+select and ready paths for timing. Grouped-port and SoC timing/throughput
+are not established by the 8/8 diagnostic.
