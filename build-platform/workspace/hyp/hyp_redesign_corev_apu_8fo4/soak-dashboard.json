@@ -1,0 +1,16 @@
+{
+  "source": "E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4",
+  "reportJson": null,
+  "ok": false,
+  "note": "structural FO4 estimates only — not STA sign-off",
+  "closureSource": "unavailable",
+  "timingStatus": "INCONCLUSIVE",
+  "pathCount": 0,
+  "moduleCount": 0,
+  "opportunityCount": 0,
+  "staHintCount": 0,
+  "hottest": [],
+  "issues": [
+    "no analyze.json/correct.json to summarize"
+  ]
+}

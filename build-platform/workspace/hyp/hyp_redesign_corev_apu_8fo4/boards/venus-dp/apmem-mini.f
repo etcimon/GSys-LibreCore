@@ -1,0 +1,16 @@
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/include
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/register_interface/include
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/include
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/common_cells/include
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/common_cells/src
++incdir+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/g6lc_apu_apmem.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/include/g6lc_apu_bus_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/include/g6lc_apu_mp_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/include/g6lc_apu_bitops_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/apu/include/g6lc_apu_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/include/g6lc_apu_cfg_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/axi/src/axi_pkg.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_core_8fo4/third_party/vendor/pulp-platform/tech_cells_generic/src/rtl/tc_sram.sv
+E:/cva6/build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/third_party/vendor/pulp-platform/tech_cells_generic/src/rtl/tc_clk.sv
