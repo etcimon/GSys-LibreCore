@@ -811,3 +811,24 @@ protocol corner cases:
    `S_BATSYNC` (verified by `+scale_batches=1 +scale_fault=1`).
 6. **Shader front-end lookahead restart gate (`g6lc_apu_shwave`):** gated
    `la_fe_v_q <= la_fe_ok && !la_restart` symmetrically with `la_v_q`.
+
+## 29. Post-FO4 Tinterp Cut A (next-quad pre-conversion & `t_frag_done` fold) `[MEASURED RTL]`
+
+On top of the 1.0 GHz (`<=40.00 FO4`, `r21`) FO4 reduction commit (`9b8b1726f`),
+an opt-in `Tinterp`/`Tscan` cut gated by `ahead_mode = quad_mode && InterpAheadEn && pipe4_w`
+eliminates per-fragment `S_F_LNEXT` and quad-boundary `S_SCAN` dispatch bubbles:
+
+- **Cut A (`g6lc_apu_rast.sv`):** Extends `ahead_edge[k]` / `cast_pair` / `cast_last`
+  (guarded by `ahead_pair_q` so `cast_last` only fires if `cast_pair` captured the same
+  frozen `slot_q` on `ik_q == 2`) to pre-convert `slot_q.base[k]` (lane 0 of the next
+  queued quad) during lane 3, and folds `S_F_LNEXT` (lanes 0..2) and `S_SCAN` (lane 3
+  with `slot_valid_q && ahead_is_quad_q`) directly into `t_frag_done()` launching
+  `N_c = ahead_cv_q[c] * rcpa_q` at `S_F_LE0(ik_q=2)`.
+- **Measured `w48-all` 8-pipe streaming A/B (bit-exact `70,817` checks, QSTAT `1350/576/41627/49582`, `g6lc_apu_rast = 38.00 FO4` unchanged):**
+  - 97-case corpus: **`469,605 -> 458,863` cycles (`-2.29%`)**, `Tinterp` **`761,744 -> 730,956` (`-4.04%`)**, `Tscan` **`23,050 -> 12,502` (`-45.8%`)**.
+  - Opaque draws (`32/64/128` wide, `active=8`): `2,614/4,524/8,344 ->` **`2,478/4,272/7,860` (`-5.20% / -5.57% / -5.80%`)**.
+  - `+scale_depth=1`: `13,521 ->` **`13,005` (`-3.82%`)**; `+scale_blend=1`: `11,173 ->` **`10,811` (`-3.24%`)**; `+scale_batches=1 +scale_fault=1`: `134,432 ->` **`131,054` (`-2.51%`, `barriers=0`, `BATCHES_FAULT_RECOVERY PASS`)**.
+- **Negative record — Cut B (forcing 7-cycle NR `rcp_fast_w` on `!da_valid || help_q || fs_late`):**
+  Bit-exact but regressed corpus cycles (`+17.8k`, `interp +59k`, `fpn +209k`) because
+  deferring `i_dsq` to `S_F_W1` overlaps its latency with `S_F_W1` + `op0..op2` on
+  multi-varying fragments. Reverted cleanly.

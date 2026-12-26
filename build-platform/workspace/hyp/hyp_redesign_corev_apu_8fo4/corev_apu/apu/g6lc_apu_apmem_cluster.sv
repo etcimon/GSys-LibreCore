@@ -195,20 +195,26 @@ module g6lc_apu_apmem_cluster
     assign outstanding_o = |ch_out;
     assign idle_o        = (&ch_idle) && ~(|sk_pend);
     // H-RL6: 2-bit dibit carry-pipelined fault_cnt_o (every adder <= 4 bits -> <= 5.50 FO4!)
-    wire [31:0] ch_f0 = ch_fault[0];
-    wire [31:0] ch_f1 = (MemChannels > 1) ? ch_fault[1] : 32'h0;
-    wire [31:0] ch_f2 = (MemChannels > 2) ? ch_fault[2] : 32'h0;
-    wire [31:0] ch_f3 = (MemChannels > 3) ? ch_fault[3] : 32'h0;
+    // Generate-guarded channel fault taps: ch_fault is [MemChannels] deep, so index
+    // only the live channels and tie the rest off (avoids SELRANGE when MemChannels<4).
+    wire [31:0] ch_f [4];
+    for (genvar gc = 0; gc < 4; gc++) begin : g_chf
+      if (gc < MemChannels) begin : g_chf_on
+        assign ch_f[gc] = ch_fault[gc];
+      end else begin : g_chf_off
+        assign ch_f[gc] = 32'h0;
+      end
+    end
     logic [2:0] f_ab_q [16], f_cd_q [16];
     logic [3:0] f_m_q  [16];
     for (genvar gd = 0; gd < 16; gd++) begin : g_fcnt_dib
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) f_ab_q[gd] <= '0;
-        else         f_ab_q[gd] <= {1'b0, ch_f0[2*gd +: 2]} + {1'b0, ch_f1[2*gd +: 2]};
+        else         f_ab_q[gd] <= {1'b0, ch_f[0][2*gd +: 2]} + {1'b0, ch_f[1][2*gd +: 2]};
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) f_cd_q[gd] <= '0;
-        else         f_cd_q[gd] <= {1'b0, ch_f2[2*gd +: 2]} + {1'b0, ch_f3[2*gd +: 2]};
+        else         f_cd_q[gd] <= {1'b0, ch_f[2][2*gd +: 2]} + {1'b0, ch_f[3][2*gd +: 2]};
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) f_m_q[gd] <= '0;

@@ -2042,6 +2042,12 @@ module g6lc_apu_rast
     // work; only fragments that would hard-stall on dq_ov at ik7 take the
     // fixed-latency NR chain.  Declared here because help_q is only in
     // scope from this point.
+    // NOTE: a Cut-B variant that dropped the !da_valid/help_q/fs_late terms
+    // (forcing NR on every no-early-Z frag) was tried and REVERTED — it is
+    // bit-exact but a net LOSS: NR serializes ~6 in-chain FMAs where i_dsq
+    // defers its 14-cycle latency to S_F_W1 (fpn +209k, interp +59k, cycles
+    // +17.8k on the w48 corpus).  i_dsq+defer is already the faster path
+    // for fragments with no early-Z depth work to overlap.
     wire          nr_defer_w = !dr_q.da_valid || help_q || dr_q.fs_late ||
                       (dr_q.da_valid && !help_q && !dr_q.fs_late &&
                        (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT)) &&
@@ -3062,7 +3068,6 @@ module g6lc_apu_rast
     wire scan_pair = ScanQuadsPerClk >= 2 && !blk_hit && !blk_hit_nx &&
                      sx_q + 16'd2 <= bx1_q &&
                      !(PipeCount > 2 && sx_q[TS-1:0] == (TILE_PX - 2));
-    wire take_quad = quad_mode && st_q == S_SCAN && (slot_valid_q || scan_hit);
     wire ahead_mode = quad_mode && InterpAheadEn && pipe4_w;
     wire [1:0] next_lane = lane_q + 2'd1;
     function automatic logic signed [63:0] f_active_edge(input int k, input logic [1:0] l);
@@ -3070,30 +3075,69 @@ module g6lc_apu_rast
                                       + (l[1] ?  (64'(edx_q[k]) <<< 8) : 64'sd0);
     endfunction
     for (genvar k = 0; k < 3; k++) begin : g_ahead
-      assign ahead_edge[k] = 32'(f_active_edge(k, next_lane) >>> shf_q);
+      // Cut A: on the quad boundary (lane_q==3) the next fragment is
+      // slot_q's lane 0, whose edge is the bare base coefficient (no
+      // edx/edy lane offset).  slot_q is only consumed when
+      // slot_valid_q, which cast_pair/cast_last below also require.
+      assign ahead_edge[k] = (lane_q == 2'd3)
+          ? 32'($signed(slot_q.base[k]) >>> shf_q)
+          : 32'(f_active_edge(k, next_lane) >>> shf_q);
     end
-    assign cast_pair = ahead_mode && st_q == S_F_LE0 && lane_q != 3 && ik_q == 2;
-    assign cast_last = ahead_mode && st_q == S_F_LE0 && lane_q != 3 && ik_q == 3;
     logic ahead_valid_q;
+    logic ahead_pair_q;
+    // Cut A: records whether the buffered ahead_cv_q prefetch belongs to
+    // the next quad's lane 0 (slot_q, set when the casting fragment was
+    // lane_q==3) rather than the same quad's next lane.  Captured at
+    // cast_last and cleared alongside ahead_valid_q.
+    logic        ahead_is_quad_q;
+    // frag_done_fire_w is true on exactly the cycles t_frag_done() runs —
+    // all three call sites (S_F_LSET lc_q==8, the S_F_W1 no-varying fast
+    // path, and the S_F_VW1 last-location inline).  fold_nobf_w adds the
+    // non-line, non-batch-full guard t_frag_done applies internally, so
+    // fold_lane_w/fold_quad_w are precisely "this t_frag_done takes the
+    // direct S_F_LE0(ik=2) fold".  fold_quad_w is OR-ed into take_quad so
+    // the slot/active/walk advance stays in lockstep with the folded
+    // fragment launch (head_quad==slot_q because slot_valid_q==1).
+    wire frag_done_fire_w = (st_q == S_F_LSET && lc_q == 4'd8) ||
+        (st_q == S_F_W1 && pipe4_w && (|dr_q.fs_bary_mask == 2'b00) &&
+         (first_var_w == 4'd8) && wq_ok && !rdiv_q) ||
+        (st_q == S_F_VW1 && wq_ok && pipe4_w && (nva_w == 4'd8));
+    wire fold_nobf_w = !ln_q && (({1'b0, f_q} + 7'd1) != 7'(FSB));
+    wire fold_lane_w = ahead_mode && frag_done_fire_w && fold_nobf_w &&
+        (lane_q != 2'd3) && ahead_valid_q && !ahead_is_quad_q && !fp_iss_q;
+    wire fold_quad_w = ahead_mode && frag_done_fire_w && fold_nobf_w &&
+        (lane_q == 2'd3) && slot_valid_q && ahead_valid_q && ahead_is_quad_q &&
+        !fp_iss_q;
+    wire take_quad = (quad_mode && st_q == S_SCAN && (slot_valid_q || scan_hit)) ||
+                     fold_quad_w;
+    assign cast_pair = ahead_mode && st_q == S_F_LE0 &&
+                       (lane_q != 2'd3 || slot_valid_q) && ik_q == 2;
+    assign cast_last = ahead_mode && st_q == S_F_LE0 &&
+                       ahead_pair_q && ik_q == 3;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        ahead_cv_q    <= '{default:'0};
-        ahead_valid_q <= 1'b0;
-        active_q      <= '0;
-        slot_q        <= '0;
-        slot_valid_q  <= 1'b0;
-        walk_q        <= 1'b0;
+        ahead_cv_q       <= '{default:'0};
+        ahead_valid_q    <= 1'b0;
+        ahead_pair_q     <= 1'b0;
+        ahead_is_quad_q  <= 1'b0;
+        active_q         <= '0;
+        slot_q           <= '0;
+        slot_valid_q     <= 1'b0;
+        walk_q           <= 1'b0;
       end else begin
+        ahead_pair_q <= cast_pair;
         if (cast_pair) begin
           ahead_cv_q[0] <= cv2_res;
           ahead_cv_q[1] <= cv3_res;
         end
         if (cast_last) begin
-          ahead_cv_q[2] <= cv2_res;
-          ahead_valid_q <= 1'b1;
+          ahead_cv_q[2]   <= cv2_res;
+          ahead_valid_q   <= 1'b1;
+          ahead_is_quad_q <= (lane_q == 2'd3);
         end else if ((st_q inside {S_IDLE, S_FIN_BAD, S_PR_I0, S_PR_WAIT, S_F_LNEXT}) ||
-                     take_quad) begin
-          ahead_valid_q <= 1'b0;
+                     take_quad || fold_lane_w || fold_quad_w) begin
+          ahead_valid_q   <= 1'b0;
+          ahead_is_quad_q <= 1'b0;
         end
         if (st_q inside {S_IDLE, S_FIN_BAD, S_PR_I0, S_PR_WAIT}) begin
           walk_q       <= 1'b0;
@@ -4543,7 +4587,41 @@ module g6lc_apu_rast
           sx_q <= sx_q + 16'd2;
           for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - (64'(edy_q[k]) <<< 9);
         end
-        st_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
+        // Cut A: ahead-prefetch fold — launch the next fragment's
+        // interpolated N_c (I2F(edge)*rcpa) directly at S_F_LE0 ik2,
+        // skipping the S_F_LNEXT (same quad) or S_SCAN (next quad)
+        // dispatch cycle.  Produces the identical post-state to the
+        // S_F_LNEXT ahead arm / S_SCAN take_quad+ik1 entry, one or two
+        // cycles earlier.  fold_lane_w/fold_quad_w are the same
+        // predicates that clear ahead_valid_q and (for quads) extend
+        // take_quad, so slot/active/walk stay in lockstep.
+        if (fold_lane_w) begin
+          help_q <= !active_q.mask[next_lane];
+          px_q   <= active_q.x + {15'h0, next_lane[0]};
+          py_q   <= active_q.y + {15'h0, next_lane[1]};
+          for (int k = 0; k < 3; k++) e_q[k] <= f_active_edge(k, next_lane);
+          fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+          fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+          fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+          fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+          fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+          fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+          ik_q <= 5'd2; st_q <= S_F_LE0;
+        end else if (fold_quad_w) begin
+          help_q <= !slot_q.mask[0];
+          px_q   <= slot_q.x;
+          py_q   <= slot_q.y;
+          for (int k = 0; k < 3; k++) e_q[k] <= slot_q.base[k];
+          fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+          fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+          fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+          fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+          fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+          fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+          ik_q <= 5'd2; st_q <= S_F_LE0;
+        end else begin
+          st_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
+        end
       end
       end
     endtask

@@ -717,6 +717,7 @@ module g6lc_apu_apmem
       // automatic functions (no module-scope blocking temporaries, while
       // keeping rq_v sampling strictly in the always_ff evaluation region).
       logic        cf_q;   // registered classify-fault pulse (feeds fault_v)
+      logic        axif_q; // registered AXI-response fault pulse (feeds fault_v)
 
       function automatic logic [63:0] f_cl_phys(input logic [RQ_TOT-1:0] rqv);
         logic [63:0] a;
@@ -932,15 +933,20 @@ module g6lc_apu_apmem
                             : b_rsp_now ? b_last_exp
                             : cb_rsp_now ? cb_last : 1'b1;
 
-      // fault events this cycle (shared counter below)
-      assign fault_v[p] =
-          cf_q || b_err_now || q_rsp_err_rd || q_rsp_err_wr ||
+      // AXI-response fault events, captured into axif_q (registered below)
+      // so the deep resp/ID decode does not lengthen the shared
+      // countones+accumulate cone.  cf_q (classify fault) stays same-cycle.
+      wire axif_now =
+          b_err_now || q_rsp_err_rd || q_rsp_err_wr ||
           (st_q[p] == S_WR_B && axi_rsp_i.b_valid &&
            wr_idm &&
            axi_rsp_i.b.resp != axi_pkg::RESP_OKAY) ||
           (st_q[p] == S_RD_R && axi_rsp_i.r_valid &&
            rd_idm &&
            (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY || !axi_rsp_i.r.last));
+      // fault events this cycle (shared counter below); cf_q and axif_q are
+      // mutually exclusive per port (different FSM states), so the OR is exact.
+      assign fault_v[p] = cf_q || axif_q;
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
@@ -957,6 +963,7 @@ module g6lc_apu_apmem
           rdata_q[p] <= '0;
           err_q[p]   <= 1'b0;
           cf_q       <= 1'b0;
+          axif_q     <= 1'b0;
           bw_v_q[p]  <= 1'b0;
           bw_d_q[p]  <= '0;
           bw_s_q[p]  <= '0;
@@ -968,7 +975,8 @@ module g6lc_apu_apmem
           bw2_s_q[p] <= '0;
           bw2_i_q[p] <= '0;
         end else begin
-          cf_q <= 1'b0;
+          cf_q    <= 1'b0;
+          axif_q  <= axif_now;
           // CS-7: header accept is gated by the registered eligibility
           // shadow — a queue-eligible single needs queue room, anything
           // else (burst/carve/fault) needs a full drain first.
@@ -1725,16 +1733,13 @@ module g6lc_apu_apmem
       end
     end
 
-    // ---- fault counter (H-PT6 $countones + H-RL4 1-cycle staged accumulate: 47.61 -> <= 26 FO4!) ----
-    logic [5:0] fault_n_q;
+    // ---- fault counter (H-PT6 $countones same-cycle accumulate over the
+    // registered fault_v = cf_q | axif_q; both are flop pulses.  Adding
+    // unconditionally is a no-op when fault_v==0 and drops the |fault_v|
+    // case-mux from the countones+add cone, keeping it under 26 FO4.) ----
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        fault_n_q <= '0;
-        fault_q   <= '0;
-      end else begin
-        fault_n_q <= 6'($countones(fault_v));
-        if (|fault_n_q) fault_q <= fault_q + {26'd0, fault_n_q};
-      end
+      if (!rst_ni) fault_q <= '0;
+      else         fault_q <= fault_q + {26'd0, 6'($countones(fault_v))};
     end
 
     logic unused;
